@@ -274,8 +274,12 @@ import {
   makeExpEventPersister,
   makeGrowthStatsPort,
 } from '../services/persistence/exp-record';
-// 经验事件的服务侧写口（A4 收尾 / task_158）：写归 service，读侧仍走旧 IPC 读通道（读切归 B 轨）。
-import { createServiceExpWriter } from '../services/persistence/exp-service-client';
+// 经验事件的服务侧端口（A4 收尾 / task_158 写半边；B 轨收尾 / task_159_01 读半边）：
+// 写归 service，读也归 service —— 旧 IPC 读通道只作本地直连模式的回退（铁律 7）。
+import {
+  createExpEventPort,
+  createServiceExpClient,
+} from '../services/persistence/exp-service-client';
 import {
   createGameSaveCoordinator,
   gameSaveApi,
@@ -294,8 +298,12 @@ import {
   sessionExternalRefApi,
 } from '../services/persistence/session-external-ref-client';
 import { taskRecordApi, makeTaskRecordPersister, makeTaskStatsProvider } from '../services/persistence/task-record';
-// 任务快照的服务侧写口（A4 收尾 / task_158）：写归 service，读侧仍走旧 IPC 读通道（读切归 B 轨）。
-import { createServiceTaskWriter } from '../services/persistence/task-service-client';
+// 任务快照的服务侧端口（A4 收尾 / task_158 写半边；B 轨收尾 / task_159_01 读半边）：
+// 写归 service，读也归 service —— 旧 IPC 读通道只作本地直连模式的回退（铁律 7）。
+import {
+  createServiceTaskClient,
+  createTaskRecordPort,
+} from '../services/persistence/task-service-client';
 import { createPipelineService } from '../services/pipeline-service';
 import { createProgressionService } from '../services/progression-service';
 // 远程 store（@since v3.43，task_083，前后端分离 B3）：Electron 壳的**远程数据源** ——
@@ -690,18 +698,39 @@ async function boot(): Promise<void> {
   const layerController = createInfoLayerController();
   const occlusionController = createOcclusionController({ l1Dim: layerController });
 
+  // ===== 经验事件 / 任务记录的读口（@since v3.x，task_159_01：读侧切 service API）=====
+  //   写侧在 task_158 已归 service，读侧还留在 Electron main 的 IPC 通道 ——
+  //   而 Electron main 直连**它自己**打开的 SQLite ⇒ 写落 A 库、读出 B 库（两份真相）。
+  //   本段把读也切到同一台 service 的只读 API：
+  //     service 优先（唯一真相源：写进去的那条，读回来就是那条）；
+  //     本地直连模式（service 没起）允许回退旧 IPC 读通道（铁律 7：旧路径保留可用）；
+  //     远程模式**不回退** —— 壳是纯视图客户端，读 service 之外的地方 = 读一份陈旧副本。
+  //   why 判法照抄对话历史那条（remote === null ⇒ 本地直连）：同一个开关、同一份语义。
+  const serviceExpClient = createServiceExpClient({ baseUrl: serviceBaseUrl });
+  const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
+  const expEventsPort = createExpEventPort({
+    service: serviceExpClient,
+    legacy: expEventApi(),
+    allowLegacyFallback: remote === null,
+  });
+  const taskRecordsPort = createTaskRecordPort({
+    service: serviceTaskClient,
+    legacy: taskRecordApi(),
+    allowLegacyFallback: remote === null,
+  });
+
   const screen = createMainScreen(adapter, {
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。
     gateway: gatewayLink,
-    taskStats: makeTaskStatsProvider(taskRecordApi()),
+    taskStats: makeTaskStatsProvider(taskRecordsPort),
     pipelines: pipelineService.feed,
     // task_056：设置屏的注册管理组（查看 / 移除） —— 端口同向导一份（非 Electron = null 降级）。
     customAgents: customAgentsIpcPort(),
     // task_061：成长看板数据口（角色屏「成长」tab + 全场总览排行；非 Electron = 各方法
     // null 降级 —— 看板区块引导语，不拆屏可用性）。
-    growth: makeGrowthStatsPort(expEventApi(), taskRecordApi()),
+    growth: makeGrowthStatsPort(expEventsPort, taskRecordsPort),
     // task_095：会话历史的读取口 —— 会话面板「历史抽屉」的两路真 IO
     //   （角色对话历史走 preload 通道；会话事件流走 service 的只读 REST）。
     //   service 基址：远程模式从 world-sync 端点换协议得出（同一台 service）；
@@ -1662,11 +1691,11 @@ async function boot(): Promise<void> {
   // A4 收尾 / task_158：写侧经 service 的写 API 落库 —— `game:saveExpEvent` 通道（A3 退役）
   //   不存在了，渲染层再 invoke 它只会每次报一次「No handler registered」，
   //   经验事件一条不落（曲线永远是空的）。现在交给 service 落（写者仍只有一个，铁律 6）。
-  //   读侧（loadExpEvents / growthOverview）仍走旧 IPC 读通道 —— 读切 API 归 B 轨
-  //   （docs/SERVICE-SPLIT-PLAN.md §3.1 第 3 条：读侧过渡，本期不动）。
+  //   读侧（loadExpEvents / growthOverview）在 B 轨收尾 / task_159_01 也切到了 service 的
+  //   只读 API（见上面「读口」那段）—— 写归 service、读归 service 才是同一份真相。
   const stopProgressionService = createProgressionService({
     characterManager,
-    persistExpEvent: makeExpEventPersister(createServiceExpWriter({ baseUrl: serviceBaseUrl })),
+    persistExpEvent: makeExpEventPersister(serviceExpClient),
   }).start();
 
   // ===== 角色任务执行回路（@since v3.16，task_037）=====
@@ -1701,8 +1730,9 @@ async function boot(): Promise<void> {
       // A4 收尾 / task_158：写侧经 service 的写 API 落库 —— `game:saveTask` 通道（A3 退役）
       //   不存在了，渲染层再 invoke 它只会每次报一次「No handler registered」，
       //   任务快照一条不落。现在交给 service 落（写者仍只有一个，铁律 6）。
-      //   读侧（loadTasks / taskStats）仍走旧 IPC 读通道 —— 读切 API 归 B 轨。
-      persistTask: makeTaskRecordPersister(createServiceTaskWriter({ baseUrl: serviceBaseUrl })),
+      //   读侧（loadTasks / taskStats）在 B 轨收尾 / task_159_01 也切到了 service 的只读 API
+      //   （见上面「读口」那段）—— 写归 service、读归 service 才是同一份真相。
+      persistTask: makeTaskRecordPersister(serviceTaskClient),
       // task_076：completed → done；failed 无独立相位，走既有 cancel → cancelled（中止语义）。
       onMissionSettled: (record) => {
         if (!record.missionId) return;

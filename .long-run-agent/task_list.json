@@ -2691,13 +2691,13 @@
       "description": "exp事件/任务列表/统计读侧切 service API——补完 task_158 的写侧迁移，让 SQLite 三张表全部经 service 落与读",
       "template": "task",
       "priority": "P1",
-      "status": "in_progress",
+      "status": "completed",
       "parent_id": "task_159",
       "output_req": "8k",
       "context_hint": "8k",
       "task_file": "tasks/task_159_01.md",
       "created_at": "2026-12-03T07:40:09.794177",
-      "updated_at": "2026-12-03T07:40:37.939300",
+      "updated_at": "2026-12-03T07:52:11.783388",
       "dependencies": [],
       "dependency_type": "all",
       "deadline": null,
@@ -2709,7 +2709,14 @@
           "lint_passed": false,
           "acceptance_met": false
         },
-        "issues": [],
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-03T07:52:11.783380"
+          }
+        ],
         "optimization_history": []
       },
       "variables": {

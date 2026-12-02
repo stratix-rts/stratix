@@ -13,17 +13,31 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 
 import type { PersistedChatMessage } from '../../../../app/services/persistence/chat-history-dao';
+import type { PersistedActivityRow, PersistedExpEvent } from '../../../../app/services/persistence/exp-event-dao';
+import type { PersistedTaskRecord, PersistedTaskStatRow } from '../../../../app/services/persistence/task-record-dao';
 import { createStorageRoutes, type StorageReadPort } from '../storage';
 
 interface CallLog {
   readonly readTaskOutput: string[];
   readonly loadChatMessages: Array<{ characterId: string; limit: number | undefined }>;
   readonly loadEarlierChatMessages: Array<{ characterId: string; beforeId: number; limit: number | undefined }>;
+  readonly loadTasks: Array<{ characterId: string; limit: number | undefined }>;
+  loadTaskStats: number;
+  readonly loadExpEvents: Array<{ characterId: string; sinceMs: number }>;
+  loadGrowthOverview: number;
 }
 
 /** 造一个假读口：记调用参数 + 返回预置的读数。 */
 function fakePort(output: string | null, messages: PersistedChatMessage[]): { port: StorageReadPort; calls: CallLog } {
-  const calls: CallLog = { readTaskOutput: [], loadChatMessages: [], loadEarlierChatMessages: [] };
+  const calls: CallLog = {
+    readTaskOutput: [],
+    loadChatMessages: [],
+    loadEarlierChatMessages: [],
+    loadTasks: [],
+    loadTaskStats: 0,
+    loadExpEvents: [],
+    loadGrowthOverview: 0,
+  };
   return {
     calls,
     port: {
@@ -38,6 +52,22 @@ function fakePort(output: string | null, messages: PersistedChatMessage[]): { po
       loadEarlierChatMessages: (characterId, beforeId, limit) => {
         calls.loadEarlierChatMessages.push({ characterId, beforeId, limit });
         return messages;
+      },
+      loadTasks: (characterId, limit) => {
+        calls.loadTasks.push({ characterId, limit });
+        return [] as PersistedTaskRecord[];
+      },
+      loadTaskStats: () => {
+        calls.loadTaskStats += 1;
+        return [] as PersistedTaskStatRow[];
+      },
+      loadExpEvents: (characterId, sinceMs) => {
+        calls.loadExpEvents.push({ characterId, sinceMs });
+        return [] as PersistedExpEvent[];
+      },
+      loadGrowthOverview: () => {
+        calls.loadGrowthOverview += 1;
+        return [] as PersistedActivityRow[];
       },
     },
   };

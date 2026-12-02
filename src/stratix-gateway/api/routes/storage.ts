@@ -3,9 +3,26 @@
  *   拓扑（docs/SERVICE-SPLIT-PLAN.md §2 目标拓扑 / 铁律 6）：SQLite 只由 service 进程打开写，
  *   其余进程（Electron 壳 / 浏览器 / 外部 client）经 HTTP 读 —— 本文件就是那条路的 HTTP 段。
  * 输入：service 侧的读取口（ServiceStorage 的读半边；缺省 = 端口未附着）。
- * 输出：两条 GET 路由（挂载点 /api/storage）：
+ * 输出：六条 GET 路由（挂载点 /api/storage）：
  *   ① GET /api/storage/tasks/:id/output —— 任务输出全文（character_tasks.output）。
  *   ② GET /api/storage/chat/:characterId —— 某角色的对话历史（分页：limit + beforeId 游标）。
+ *   ③ GET /api/storage/tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20）。
+ *   ④ GET /api/storage/task-stats —— 按角色×状态聚合的任务统计。
+ *   ⑤ GET /api/storage/exp-events/:characterId —— 某角色 sinceMs 之后的经验事件。
+ *   ⑥ GET /api/storage/growth-overview —— 全场活跃度聚合。
+ *
+ * ============ 读侧切 API（前后端分离 B 轨收尾 / task_159_01）============
+ * why ③④⑤⑥ 放在本文件（而不是另起一个文件）：本文件的头纪律就是「**本文件只读**」——
+ *   读写分文件是 task_158 的纪律（写路由另立 storage-write-routes.ts），读路由反过来：
+ *   同为读面，凑在一个文件里才看得出「service 侧一共有哪些读口」。
+ * 这四条对应 Electron main 里被切走前的四条 IPC 读通道（game:loadTasks / game:taskStats /
+ *   game:loadExpEvents / game:growthOverview）—— 渲染层改读这里之后，
+ *   「写归 service、读归 service」才真正闭合（此前写归 service、读归 Electron ⇒ A 库写、B 库读）。
+ * 校验口径沿用既有 IPC 读通道（同一纪律，外部输入不可信）：
+ *   characterId —— 非空、非空白、长度 ≤ 200，否则 400；
+ *   limit       —— 缺省 20（与 game:loadTasks 同口径），窗口收紧到 [1, 100]；
+ *                 **非数一律 400**（不静默回落缺省值 —— 那是「换个语义继续跑」）；
+ *   sinceMs     —— 缺省 0（读该角色全部经验事件），非数一律 400。
  * 禁止事项：
  *   1. 在这里写库 —— 本文件**只读**。写入一律走 service 侧的存储件（service/storage.ts）；
  *   2. 在这里造第二条数据源 —— 每一行都从库里现读（不缓存、不预聚合）；
@@ -23,6 +40,8 @@
 import { Router, type Request, type Response } from 'express';
 
 import type { PersistedChatMessage } from '../../../app/services/persistence/chat-history-dao';
+import type { PersistedActivityRow, PersistedExpEvent } from '../../../app/services/persistence/exp-event-dao';
+import type { PersistedTaskRecord, PersistedTaskStatRow } from '../../../app/services/persistence/task-record-dao';
 
 /**
  * 读口（service 侧存储件的读半边）。
@@ -40,6 +59,14 @@ export interface StorageReadPort {
     beforeId: number,
     limit?: number
   ) => PersistedChatMessage[];
+  /** 某角色最近 limit 条任务（时间正序；task_159_01）。 */
+  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  /** 按角色×状态聚合的任务统计（task_159_01）。 */
+  readonly loadTaskStats: () => PersistedTaskStatRow[];
+  /** 某角色 sinceMs 之后的经验事件（时间正序；task_159_01）。 */
+  readonly loadExpEvents: (characterId: string, sinceMs: number) => PersistedExpEvent[];
+  /** 全场活跃度聚合（task_159_01）。 */
+  readonly loadGrowthOverview: () => PersistedActivityRow[];
 }
 
 /** 对话历史窗口的缺省条数（与抽屉的 CHAT_HISTORY_LOAD_LIMIT 同口径）。 */
@@ -48,6 +75,10 @@ export const STORAGE_CHAT_PAGE_LIMIT = 50;
 const MAX_CHAT_PAGE_LIMIT = 200;
 /** 角色 id 长度上限（与存储件的守卫同口径）。 */
 const MAX_CHARACTER_ID_LEN = 200;
+/** 任务列表窗口的缺省条数（与 game:loadTasks 的 038 队列可见性口径一致）。 */
+export const STORAGE_TASK_WINDOW_LIMIT = 20;
+/** 任务列表窗口的硬上限（与 game:loadTasks 同口径：收紧到 [1, 100]）。 */
+const MAX_TASK_WINDOW_LIMIT = 100;
 
 /**
  * 取整并收紧到 [min, max]；非数字 / NaN 一律回落缺省值（外部输入不可信）。
@@ -72,6 +103,51 @@ function parsePositiveInt(value: unknown): number | null {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
   return parsed;
+}
+
+/**
+ * 解析「窗口」型查询参数（limit）：非数一律 null（= 坏形状）。
+ *
+ * why 不用 clampInt（chat 的 limit 走的那条）：clampInt 把非数回落成缺省值 ——
+ *   对**窗口**来说那是「换个语义继续跑」（客户端要 10 条，拿到的是 20 条，却以为是自己要的）。
+ *   窗口错了就该如实报错（400），让客户端重新给一个合法的窗口。
+ */
+function parseWindowQuery(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.floor(value) : null;
+  if (typeof value === 'string') {
+    const raw = value.trim();
+    if (raw === '') return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? Math.floor(parsed) : null;
+  }
+  return null;
+}
+
+/**
+ * 解析时间戳型查询参数（sinceMs）：非数一律 null（= 坏形状）。
+ *
+ * why 与 parseWindowQuery 分开：sinceMs 是**位置**（从哪一刻起），不是窗口 ——
+ *   位置被悄悄改掉 = 读到另一段历史，客户端却以为是自己要的那段。
+ */
+function parseTimestampQuery(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const raw = value.trim();
+    if (raw === '') return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * 角色 id 是否可用：非空、非纯空白、长度 ≤ 200。
+ *
+ * why 连「纯空白」也拒（%20 解码出来是空格）：那不是角色 id —— 放过去等于查一个不存在的角色，
+ *   回一个空列表，调用方会以为「这个角色真的没有任务/事件」（假空态比报错更误导）。
+ */
+function isValidCharacterId(characterId: string): boolean {
+  return characterId.trim().length > 0 && characterId.length <= MAX_CHARACTER_ID_LEN;
 }
 
 /**
@@ -148,6 +224,121 @@ export function createStorageRoutes(port: StorageReadPort | null): Router {
       res.status(500).json({
         success: false,
         error: error instanceof Error ? error.message : 'failed to read chat history',
+      });
+    }
+  });
+
+  /**
+   * GET /tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20，收紧到 [1, 100]）。
+   *
+   * why 缺省 20 / 上限 100：与 Electron main 当年的 game:loadTasks 同口径（038 队列可见性量级）——
+   *   读口换了地方，口径不许跟着漂（否则同一个库两处读出的条数不一样）。
+   */
+  router.get('/tasks/:characterId', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    const characterId = String(req.params.characterId ?? '');
+    if (!isValidCharacterId(characterId)) {
+      res.status(400).json({ success: false, error: 'bad characterId' });
+      return;
+    }
+    const rawLimit = req.query.limit;
+    let limit = STORAGE_TASK_WINDOW_LIMIT;
+    if (rawLimit !== undefined) {
+      const parsed = parseWindowQuery(rawLimit);
+      if (parsed === null) {
+        res.status(400).json({ success: false, error: 'bad limit' });
+        return;
+      }
+      // 收紧到 [1, 100]（0 → 1、999 → 100）：窗口是「读多少」不是「位置」——
+      //   夹一下就够（外部传入的窗口不被信任，但也不因此报错，与 game:loadTasks 同纪律）。
+      limit = Math.max(1, Math.min(parsed, MAX_TASK_WINDOW_LIMIT));
+    }
+    try {
+      const tasks = port.loadTasks(characterId, limit);
+      res.json({ success: true, data: { characterId, limit, tasks } });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to read tasks',
+      });
+    }
+  });
+
+  /**
+   * GET /task-stats —— 按角色×状态聚合的任务统计（无入参）。
+   *
+   * why 没有入参：全量聚合的行数天然有界（角色数 × 六态）—— 没有可校验的外部输入，
+   *   路由只兜底「端口在不在 / 读口报不报错」（与 game:taskStats 同口径）。
+   */
+  router.get('/task-stats', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    try {
+      const rows = port.loadTaskStats();
+      res.json({ success: true, data: { rows } });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to read task stats',
+      });
+    }
+  });
+
+  /**
+   * GET /exp-events/:characterId —— 某角色 sinceMs 之后的经验事件（时间正序）。
+   *
+   * sinceMs 缺省 = 0（读该角色的全部经验事件）—— 位置语义明确（从 0 开始就是全部），
+   *   不必报错；给了但不是数 → 400（坏形状不静默改语义）。
+   */
+  router.get('/exp-events/:characterId', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    const characterId = String(req.params.characterId ?? '');
+    if (!isValidCharacterId(characterId)) {
+      res.status(400).json({ success: false, error: 'bad characterId' });
+      return;
+    }
+    const rawSinceMs = req.query.sinceMs;
+    const sinceMs = rawSinceMs === undefined ? 0 : parseTimestampQuery(rawSinceMs);
+    if (sinceMs === null) {
+      res.status(400).json({ success: false, error: 'bad sinceMs' });
+      return;
+    }
+    try {
+      const events = port.loadExpEvents(characterId, sinceMs);
+      res.json({ success: true, data: { characterId, sinceMs, events } });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to read exp events',
+      });
+    }
+  });
+
+  /**
+   * GET /growth-overview —— 全场活跃度聚合（无入参）。
+   *
+   * why 与 /task-stats 同款：聚合口径归 DAO（路由只搬运，不重算），端口不在就 503。
+   */
+  router.get('/growth-overview', (req: Request, res: Response): void => {
+    if (!port) {
+      res.status(503).json({ success: false, error: 'storage not attached' });
+      return;
+    }
+    try {
+      const rows = port.loadGrowthOverview();
+      res.json({ success: true, data: { rows } });
+    } catch (error: unknown) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'failed to read growth overview',
       });
     }
   });

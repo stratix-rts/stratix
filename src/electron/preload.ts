@@ -412,6 +412,9 @@ const electronAPI: ElectronAPI = {
   // 复用 game:saveTask 多带一列，不另开面）；
   // agent 健康事件（@since v3.30，task_054）：game:saveHealthEvent + 周期探测 agent:detected:probe；
   // 角色经验事件（@since v3.36，task_061）：game:saveExpEvent / game:loadExpEvents / game:growthOverview。
+  // ★ 读侧已切 service（@since task_159_01）：上面 game:loadTasks / game:taskStats /
+  //   game:loadExpEvents / game:growthOverview 四条**保留注册** —— 它们是本地直连模式下的
+  //   回退路径（铁律 7：旧路径全程可用），不再是渲染层的主路。
   gameSave: {
     loadSnapshot: () => ipcRenderer.invoke('game:loadSnapshot'),
     saveCharacters: (records: PersistedCharacterRecord[]) => ipcRenderer.invoke('game:saveCharacters', records),
@@ -432,6 +435,11 @@ const electronAPI: ElectronAPI = {
         ok: false,
         error: '写侧已迁 service（A4 / task_158）：请经 service 的 /api/storage/tasks 落库',
       }),
+    // 读侧已切 service（B 轨收尾 / task_159_01）：渲染层现在优先读 service 的只读 API
+    //   （/api/storage/tasks/:characterId、/api/storage/task-stats）——
+    //   写进 service 的库，读回来就是写进去的那条（单一真相源）。
+    // 这两条**保留注册**（铁律 7：不删旧代码）：本地直连模式（service 没起）时，
+    //   渲染层允许回退到它们（旧路径全程可用）；远程模式不回退（壳不读 service 之外的地方）。
     loadTasks: (characterId: string, limit?: number) => ipcRenderer.invoke('game:loadTasks', characterId, limit),
     loadTaskStats: () => ipcRenderer.invoke('game:taskStats'),
     savePipeline: (record: PersistedPipelineRecord) => ipcRenderer.invoke('game:savePipeline', record),
@@ -442,6 +450,7 @@ const electronAPI: ElectronAPI = {
         ok: false,
         error: '写侧已迁 service（A4 / task_158）：请经 service 的 /api/storage/exp-events 落库',
       }),
+    // 读侧已切 service（B 轨收尾 / task_159_01）：同任务那两条 —— 保留注册作本地直连模式的回退。
     loadExpEvents: (characterId: string, sinceMs: number) => ipcRenderer.invoke('game:loadExpEvents', characterId, sinceMs),
     growthOverview: () => ipcRenderer.invoke('game:growthOverview'),
     // 外部会话引用（@since v3.3，task_200 / N4b-1）：读写 session_external_refs 表。

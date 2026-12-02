@@ -1,10 +1,11 @@
 /**
  * 文件职责：角色任务的**渲染侧持久化端口**（task_037）—— 三件事（与 chat-history.ts 同构）：
- *   ① 声明 IPC 面（TaskRecordApi，挂在 preload 的 gameSave 扩展段上：game:saveTask / game:loadTasks）
- *      + window 探测器；
+ *   ① 声明端口面（TaskRecordApi：saveTask / loadTasks / loadTaskStats）+ window 探测器
+ *      （taskRecordApi：取 preload 的 gameSave 扩展段 —— **旧 IPC 面**，如今只是本地直连模式下的
+ *      读回退路径；正式读口是 service 的只读 API，见 task-service-client.ts）；
  *   ② 落库回调工厂（makeTaskRecordPersister）：task-service 的 persistTask 注入件，
  *      fire-and-forget（落库失败只警告，绝不打断任务执行回路）。
- * 输入：window.electronAPI.gameSave 的扩展面（saveTask / loadTasks）。
+ * 输入：service 侧端口（写 + 读的主路）+ 旧 IPC 面（本地直连模式的读回退）。
  * 输出：task-service / 组合根可直接注入的回调。
  * 禁止事项：
  *   1. import electron / 主进程模块 —— 本文件进渲染 bundle，IPC 只经 preload 暴露的面；
@@ -51,10 +52,18 @@ export interface TaskStatsLoadResult {
  * 任务快照的**写**端口（task-service 的 persistTask 注入件只要这一半）。
  *
  * why 从 TaskRecordApi 里切出来（@since task_158）：写侧已迁 service（A4 收尾）——
- *   渲染层不再经 IPC 写库，而是把快照交给 service 的写 API（task-service-client.ts）；
- *   读侧（loadTasks / taskStats）仍走旧 IPC 读通道（读切 API 归 B 轨）。
+ *   渲染层不再经 IPC 写库，而是把快照交给 service 的写 API（task-service-client.ts）。
  */
 export type TaskRecordWriter = Pick<TaskRecordApi, 'saveTask'>;
+
+/**
+ * 任务记录的**读**端口（派发推荐的统计 + 成长看板的近期任务只要这一半）。
+ *
+ * why 从 TaskRecordApi 里切出来（@since task_159_01）：读侧也切到 service 的只读 API
+ *   （task-service-client.ts 的读半边）—— 写归 service、读归 service 才是同一份真相。
+ *   读口工厂只声明它要的读那半边：它不写库，端口面上给它写口就是给了它不该有的权力。
+ */
+export type TaskRecordReader = Pick<TaskRecordApi, 'loadTasks' | 'loadTaskStats'>;
 
 /** 从 window.electronAPI 取任务通道；非 Electron 环境（纯 vite dev / node 测试）返回 null。 */
 export function taskRecordApi(): TaskRecordApi | null {
@@ -143,13 +152,13 @@ export function reduceTaskStatRows(rows: readonly PersistedTaskStatRow[]): reado
 }
 
 /**
- * 统计提供口工厂（task_050 ⑤：app 层「缓存」）：每次调用都现取（IPC → 主进程 SQL GROUP BY），
+ * 统计提供口工厂（task_050 ⑤：app 层「缓存」）：每次调用都现取（service 的只读 API → SQL GROUP BY），
  * 缓存语义在消费方（hud 表单持有上一次快照，打开时刷新一次、期间不实时订阅 —— 打开期间的
  * 新任务最多让下一次打开的读数更新，不影响本次推荐）。取不到（非 Electron / IPC 失败）返回
  * null：hud 按「无历史」中性降级，不拆表单可用性。
  */
 export function makeTaskStatsProvider(
-  api: TaskRecordApi | null,
+  api: TaskRecordReader | null,
   logger: (line: string) => void = (line) => console.warn(line)
 ): () => Promise<readonly TaskStatSummary[] | null> {
   return async () => {

@@ -59,7 +59,11 @@ import {
 import {
   ensureExpEventsTable,
   insertExpEvent,
+  aggregateCharacterActivity,
+  loadExpEventsSince,
   PERSISTED_EXP_EVENT_REASONS,
+  type PersistedActivityRow,
+  type PersistedExpEvent,
 } from '../../app/services/persistence/exp-event-dao';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import {
@@ -80,10 +84,13 @@ import {
   type SessionEventPageOptions,
 } from '../../app/services/persistence/session-event-dao';
 import {
+  aggregateTaskStatusCounts,
   ensureCharacterTasksTable,
+  loadRecentTasks,
   upsertTask,
   PERSISTED_TASK_STATUSES,
   type PersistedTaskRecord,
+  type PersistedTaskStatRow,
 } from '../../app/services/persistence/task-record-dao';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
@@ -127,6 +134,26 @@ export interface ServiceStorage {
     beforeId: number,
     limit?: number
   ) => PersistedChatMessage[];
+  /**
+   * 读某角色最近 limit 条任务（时间正序；缺省 20 —— 与 game:loadTasks 同口径）。
+   * @since task_159_01 —— 读侧切 API 的任务列表读口。
+   */
+  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  /**
+   * 读按角色×状态聚合的任务统计（DAO 的 aggregateTaskStatusCounts 透传）。
+   * @since task_159_01 —— 读侧切 API 的任务统计读口。
+   */
+  readonly loadTaskStats: () => PersistedTaskStatRow[];
+  /**
+   * 读某角色 sinceMs 之后的经验事件（时间正序）。
+   * @since task_159_01 —— 读侧切 API 的经验事件读口。
+   */
+  readonly loadExpEvents: (characterId: string, sinceMs: number) => PersistedExpEvent[];
+  /**
+   * 读全场活跃度聚合（DAO 的 aggregateCharacterActivity 透传）。
+   * @since task_159_01 —— 读侧切 API 的活跃度读口。
+   */
+  readonly loadGrowthOverview: () => PersistedActivityRow[];
   /** 读会话摘要列表（kind / status 过滤 + 分页；创建时间倒序）。 */
   readonly readSessions: (filter: SessionListFilter) => PersistedSessionRecord[];
   /** 读某会话的事件流（seq 正序；beforeSeq 游标切片）。 */
@@ -441,6 +468,53 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
+  // ===== 读侧新四条（@since task_159_01，B 轨收尾：exp / task 的读也归 service）=====
+  // why 复用 DAO 的现成查询（纯函数、接受 db）：不复制粘贴 SQL —— 改一处必须同步另一处的
+  //   漂移是真实事故源（口径散成两份 = 同一个库两处读出不同的数）。
+  // why 读失败**不**吞成空结果（与上面几条读口刻意不同）：这四条是 HTTP 读 API 的数据源，
+  //   「读口炸了」与「库里没有」必须分得开 —— 前者回 500（铁律 4：不假装成功），
+  //   后者才是空列表。上面几条之所以吞掉，是因为它们的消费方（MCP 上下文 / 会话面板）
+  //   要的是「不打断调用方」的降级口径，不是本条读 API 的契约。
+  const readTasks = (characterId: string, limit?: number): PersistedTaskRecord[] => {
+    try {
+      return loadRecentTasks(db, characterId, limit);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 任务列表读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
+      );
+      throw error;
+    }
+  };
+
+  const readTaskStats = (): PersistedTaskStatRow[] => {
+    try {
+      return aggregateTaskStatusCounts(db);
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 任务统计读取失败：${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  };
+
+  const readExpEvents = (characterId: string, sinceMs: number): PersistedExpEvent[] => {
+    try {
+      return loadExpEventsSince(db, characterId, sinceMs);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 经验事件读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
+      );
+      throw error;
+    }
+  };
+
+  const readGrowthOverview = (): PersistedActivityRow[] => {
+    try {
+      return aggregateCharacterActivity(db);
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 活跃度聚合读取失败：${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  };
+
   // 会话读口（task_092）：摘要列表 + 事件流；失败按「空」处理（读失败不打断 client，
   // 与既有读口同一口径 —— 路由层拿不到数据时如实返回空列表，不编造内容）。
   const readSessions = (filter: SessionListFilter): PersistedSessionRecord[] => {
@@ -560,6 +634,10 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     readTaskOutput,
     loadChatMessages: readChatMessages,
     loadEarlierChatMessages: readEarlierChatMessages,
+    loadTasks: readTasks,
+    loadTaskStats: readTaskStats,
+    loadExpEvents: readExpEvents,
+    loadGrowthOverview: readGrowthOverview,
     readSessions: readSessions,
     readSessionEvents: readSessionEvents,
     readSessionEventsAfter: readSessionEventsAfter,

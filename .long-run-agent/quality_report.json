@@ -1,5 +1,5 @@
 {
-  "task_id": "task_158",
+  "task_id": "task_159_01",
   "template": "task",
   "score": 75,
   "max_score": 100,
@@ -32,15 +32,15 @@
         {
           "type": "long_file",
           "severity": "medium",
-          "file": ".opencode/skills/ui-ux-pro-max/scripts/design_system.py",
-          "message": "文件过长 (1068 行)"
+          "file": "tools/texture-generator/generate-textures.js",
+          "message": "文件过长 (801 行)"
         }
       ],
       "suggestions": [
         "建议拆分超长文件，每个文件保持500行以内"
       ],
       "stats": {
-        "total_lines": 2134,
+        "total_lines": 1748,
         "files_checked": 10
       },
       "passed": true
@@ -69,9 +69,9 @@
       "issues": [],
       "suggestions": [],
       "stats": {
-        "test_files": 383,
-        "code_files": 1069,
-        "test_ratio": "35.8%"
+        "test_files": 387,
+        "code_files": 1073,
+        "test_ratio": "36.1%"
       },
       "passed": true
     }
@@ -86,13 +86,13 @@
     {
       "type": "long_file",
       "severity": "medium",
-      "file": ".opencode/skills/ui-ux-pro-max/scripts/design_system.py",
-      "message": "文件过长 (1068 行)"
+      "file": "tools/texture-generator/generate-textures.js",
+      "message": "文件过长 (801 行)"
     }
   ],
   "suggestions": [
     "建议为主要函数和类添加文档字符串",
     "建议拆分超长文件，每个文件保持500行以内"
   ],
-  "timestamp": "2026-12-03T07:26:01.727385"
+  "timestamp": "2026-12-03T07:52:08.974380"
 }
