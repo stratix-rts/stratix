@@ -2648,6 +2648,43 @@
         ],
         "design": "快速任务"
       }
+    },
+    {
+      "id": "task_159",
+      "description": "B轨收尾：exp事件/任务列表读侧切service API + 生产环境Electron与service统一dataDir（消除两物理库分叉）-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "pending",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_159.md",
+      "created_at": "2026-12-03T07:28:08.136657",
+      "updated_at": "2026-12-03T07:28:08.136667",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "B轨收尾：exp事件/任务列表读侧切service API + 生产环境Electron与service统一dataDir（消除两物理库分叉）",
+        "acceptance": [
+          "完成"
+        ],
+        "deliverables": [
+          "src/B轨收尾：exp事件/任务列表读侧切se.py"
+        ],
+        "design": "快速任务"
+      }
     }
   ]
 }

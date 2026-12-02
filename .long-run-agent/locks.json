@@ -7,6 +7,14 @@
       "claimed_at": "2026-03-05T16:59:07.970328",
       "last_heartbeat": "2026-03-05T16:59:07.970328",
       "checkpoint": null
+    },
+    "task_159": {
+      "session_id": "task_159_202612030728_8e2f",
+      "task_id": "task_159",
+      "status": "claimed",
+      "claimed_at": "2026-12-03T07:28:08.159035",
+      "last_heartbeat": "2026-12-03T07:28:08.159035",
+      "checkpoint": null
     }
   }
 }
