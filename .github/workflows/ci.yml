@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23.11.1
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=critical
+      - run: npm run doctor
+      - run: npm run check:lockfile
+      - run: npx jest tests/agent-platform/ProviderRegistry.test.ts tests/runtime --runInBand
+      - run: npm run build
+      - run: npm run smoke:production
+      - run: npm run build:electron
+      - run: npm run smoke:startup

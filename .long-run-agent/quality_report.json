@@ -1,5 +1,5 @@
 {
-  "task_id": "task_084",
+  "task_id": "task_157",
   "template": "task",
   "score": 75,
   "max_score": 100,
@@ -10,16 +10,16 @@
         {
           "type": "low_documentation",
           "severity": "high",
-          "message": "文档覆盖率过低 (21.9%)"
+          "message": "文档覆盖率过低 (21.6%)"
         }
       ],
       "suggestions": [
         "建议为主要函数和类添加文档字符串"
       ],
       "stats": {
-        "total_functions": 32,
-        "documented_functions": 14,
-        "function_coverage": "43.8%",
+        "total_functions": 37,
+        "documented_functions": 16,
+        "function_coverage": "43.2%",
         "total_classes": 2,
         "documented_classes": 0,
         "class_coverage": "0.0%"
@@ -27,11 +27,20 @@
       "passed": false
     },
     {
-      "score": 100,
-      "issues": [],
-      "suggestions": [],
+      "score": 90,
+      "issues": [
+        {
+          "type": "long_file",
+          "severity": "medium",
+          "file": "scripts/dead-code-scan.ts",
+          "message": "文件过长 (604 行)"
+        }
+      ],
+      "suggestions": [
+        "建议拆分超长文件，每个文件保持500行以内"
+      ],
       "stats": {
-        "total_lines": 1795,
+        "total_lines": 2305,
         "files_checked": 10
       },
       "passed": true
@@ -60,9 +69,9 @@
       "issues": [],
       "suggestions": [],
       "stats": {
-        "test_files": 250,
-        "code_files": 766,
-        "test_ratio": "32.6%"
+        "test_files": 379,
+        "code_files": 1061,
+        "test_ratio": "35.7%"
       },
       "passed": true
     }
@@ -72,11 +81,18 @@
     {
       "type": "low_documentation",
       "severity": "high",
-      "message": "文档覆盖率过低 (21.9%)"
+      "message": "文档覆盖率过低 (21.6%)"
+    },
+    {
+      "type": "long_file",
+      "severity": "medium",
+      "file": "scripts/dead-code-scan.ts",
+      "message": "文件过长 (604 行)"
     }
   ],
   "suggestions": [
-    "建议为主要函数和类添加文档字符串"
+    "建议为主要函数和类添加文档字符串",
+    "建议拆分超长文件，每个文件保持500行以内"
   ],
-  "timestamp": "2026-11-03T01:39:28.449997"
+  "timestamp": "2026-12-02T21:03:27.160174"
 }

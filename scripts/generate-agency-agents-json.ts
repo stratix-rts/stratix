@@ -180,13 +180,14 @@ function processAgentFile(filePath: string, domain: string): AgencyAgent | null 
  * Main generator function
  */
 function main(): void {
+  const strict = process.argv.includes('--strict');
   // Ensure output directory exists
   if (!fs.existsSync(OUTPUT_DIR)) {
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
     console.log('📁 Created directory:', OUTPUT_DIR);
   }
 
-  console.log('🔍 Scanning vendor/agency-agents directory...\n');
+  console.log('🔍 Scanning optional vendor/agency-agents templates...\n');
 
   const agents: AgencyAgent[] = [];
 
@@ -225,10 +226,18 @@ function main(): void {
     agents,
   };
 
+  // Optional content is not a startup requirement. Strict generation is used by template maintainers/CI
+  // when a non-empty catalog is expected; normal npm ci remains usable from a clean public clone.
+  if (agents.length === 0) {
+    const message = 'Optional agency-agent templates are not installed; generated an empty catalog. The application remains fully usable. See DEV.md for the optional template source.';
+    if (strict) throw new Error(`${message} Strict mode requires at least one template.`);
+    console.warn(`\nℹ ${message}`);
+  }
+
   // Write JSON
   fs.writeFileSync(OUTPUT_FILE, JSON.stringify(output, null, 2));
 
-  console.log(`\n✅ Generated ${agents.length} agents → ${OUTPUT_FILE}`);
+  console.log(`\n✅ Generated ${agents.length} optional agents → ${OUTPUT_FILE}`);
 }
 
 main();

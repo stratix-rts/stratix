@@ -87,11 +87,13 @@ See [lra.md](lra.md) for command reference.
 ## Quick Start
 
 ```bash
-# Node.js 版本：必须使用 nvm 安装 Node 23（Electron 40 内置 Node 23）
-# Node 22 与 Electron 不兼容，会导致 better-sqlite3 报错 ERR_DLOPEN_FAILED
-source ~/.nvm/nvm.sh
-nvm use 23             # 切换到 Node 23
+# 仓库固定 Node 23.11.1 / npm 10.9；.nvmrc 与 .mise.toml 均可直接使用
+nvm use                 # nvm 用户
+# 或：mise install；后续命令用 mise exec -- <命令>
+npm ci
+npm run doctor
 npm run electron:dev   # 启动 Electron + backend + frontend（三合一）
+# 无凭据体验：npm run demo
 ```
 
 ## 启动命令
@@ -100,8 +102,10 @@ npm run electron:dev   # 启动 Electron + backend + frontend（三合一）
 |------|------|
 | `npm run dev` | 仅启动 backend + frontend |
 | `npm run electron:dev` | **推荐**：Electron + backend + frontend（三合一） |
+| `npm run demo` | 隔离数据 + 离线 CLI，不调用真实模型 |
+| `npm run dev:stop` | 只清理本启动器登记的项目进程树 |
 
-> ⚠️ **重要**：Electron 40 使用 Node 23 (MODULE_VERSION 143)，系统 Node 22 不兼容。
+> 当前实际桌面依赖为 Electron 33.4.11。宿主 Node 23 是仓库工具链要求，不是 Electron 内置 Node 版本；不要沿用旧的“Electron 40 内置 Node 23”说法。
 
 ## Agent Workbench（P0 实施中）
 

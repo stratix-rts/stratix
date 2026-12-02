@@ -184,74 +184,44 @@ Stratix 星策是一个**游戏化**的多 Agent 管理平台。
 
 ## 🚀 快速开始
 
-### 方式一：Docker（推荐）
+### 无密钥演示（推荐先跑这个）
+
+要求 **Node.js 23.11+（23.x）和 npm 10.9+**。仓库提供 `.nvmrc` 与 `.mise.toml`：
 
 ```bash
-# 拉取镜像
-docker pull stratix/stratix:latest
-
-# 一键启动
-docker run -d -p 3000:3000 -p 8080:8080 stratix/stratix:latest
-```
-
-访问 `http://localhost:3000` 即可开始使用。
-
-### 方式二：源码构建
-
-> ⚠️ **本仓实际用 npm**（package.json 的 scripts 是 npm 口径；`pnpm gateway:start` 等
-> 脚本在本仓**不存在**）。完整命令清单见 [DEV.md](DEV.md) 与 [CLAUDE.md](CLAUDE.md)：
-> `npm install` → `npm run dev`（backend + frontend）或 `npm run electron:dev`（三合一）。
-
-```bash
-# 克隆仓库
 git clone https://github.com/stratix-rts/stratix.git
 cd stratix
 
-# 安装依赖
-npm install
-
-# 启动开发模式
-npm run dev
+nvm use          # 或者：mise install && mise exec -- npm ci
+npm ci
+npm run doctor
+npm run demo
 ```
 
-### 方式三：连接现有 OpenClaw
+`npm run demo` 启动 Electron、前端和后端，但只运行仓库内的离线演示 CLI。它使用独立数据目录，不读取 API Key，也不会调用真实模型。若使用 mise，请将后续 `npm` 命令写成 `mise exec -- npm …`。
 
-如果你已经有运行中的 OpenClaw 实例：
+### 启动真实 Agent
+
+安装并登录你已有的 Agent CLI（例如 `claude`），然后运行：
 
 ```bash
-# 编辑配置文件
-vim stratix.config.json
+npm run electron:dev   # Electron + 前端 + 后端
+# 或仅浏览器开发：npm run dev，访问 http://127.0.0.1:7523/
 ```
 
-```json
-{
-  "gateway": {
-    "port": 8080
-  },
-  "openclaw": {
-    "instances": [
-      {
-        "name": "local",
-        "type": "local",
-        "path": "/path/to/openclaw"
-      },
-      {
-        "name": "remote",
-        "type": "remote",
-        "url": "https://your-openclaw-instance.com"
-      }
-    ]
-  }
-}
-```
+启动器会等待服务就绪，退出时只清理自己启动的进程。端口被占用时会明确报错，不会误杀其他项目。常用端口：前端 **7523**、后端/World Sync **7524**、状态 WebSocket **7525**、Electron CDP **9222**。
+
+### Docker
 
 ```bash
-# 启动网关
-pnpm gateway:start
-
-# 启动前端
-pnpm frontend:start
+docker compose up --build
+# 打开 http://127.0.0.1:7524/，健康检查为 /health
+# 停止：docker compose down
 ```
+
+Docker 使用同一份 lockfile 构建，数据保存在 `stratix-data` volume。它运行浏览器版；Electron 桌面壳请使用上面的源码方式。构建镜像不要求本机安装 Node，但需要可访问的 Docker daemon。
+
+完整开发、数据目录、可选模板和故障排查见 [DEV.md](DEV.md)，贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ---
 
