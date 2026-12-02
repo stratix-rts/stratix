@@ -262,6 +262,11 @@ import {
   chatHistoryEntryToDrawerInput,
   makeChatMessagePersister,
 } from '../services/persistence/chat-history';
+// 对话历史的服务侧客户端（A4 收尾 / task_158）：写进 service 的库、从同一台 service 读回。
+import {
+  createChatHistoryPort,
+  createServiceChatClient,
+} from '../services/persistence/chat-service-client';
 // 经验事件审计流 + 成长看板（@since v3.36，task_061）：exp_events 表的渲染侧端口
 //（persister 注入 progression-service；growth 口注入 hud 角色屏的「成长」tab）。
 import {
@@ -269,6 +274,8 @@ import {
   makeExpEventPersister,
   makeGrowthStatsPort,
 } from '../services/persistence/exp-record';
+// 经验事件的服务侧写口（A4 收尾 / task_158）：写归 service，读侧仍走旧 IPC 读通道（读切归 B 轨）。
+import { createServiceExpWriter } from '../services/persistence/exp-service-client';
 import {
   createGameSaveCoordinator,
   gameSaveApi,
@@ -287,6 +294,8 @@ import {
   sessionExternalRefApi,
 } from '../services/persistence/session-external-ref-client';
 import { taskRecordApi, makeTaskRecordPersister, makeTaskStatsProvider } from '../services/persistence/task-record';
+// 任务快照的服务侧写口（A4 收尾 / task_158）：写归 service，读侧仍走旧 IPC 读通道（读切归 B 轨）。
+import { createServiceTaskWriter } from '../services/persistence/task-service-client';
 import { createPipelineService } from '../services/pipeline-service';
 import { createProgressionService } from '../services/progression-service';
 // 远程 store（@since v3.43，task_083，前后端分离 B3）：Electron 壳的**远程数据源** ——
@@ -428,6 +437,14 @@ async function boot(): Promise<void> {
   const remote: RemoteStore | null = isRemoteModeEnabled()
     ? createRemoteStore(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
     : null;
+  // service 的 HTTP 基址（**唯一**一台 service 的那台）：
+  //   远程模式从 world-sync 端点换协议得出（同一台 service，ws → http）；
+  //   本地直连模式用缺省的本机 gateway。
+  // why 提成常量：读写/探活/回放/会话四条路都指向**同一台** service ——
+  //   各自算一遍容易算歪（歪了 = 两份真相）。
+  const serviceBaseUrl: string = remote
+    ? httpBaseFromWorldSyncUrl(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
+    : DEFAULT_SESSION_HISTORY_BASE_URL;
 
   // 快照即状态源：全量覆盖本地投影 + 广播给 hud / world。
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
@@ -568,9 +585,7 @@ async function boot(): Promise<void> {
   //   之间没有常驻连接，总线上没有「网关死了」的事件 —— 只有探活能判（详见该服务文件头）。
   // why 挂 #hud-side（同回放角标的理由）：#hud-root 每次重绘都被 innerHTML 重写，挂里面会被抹掉。
   const gatewayLink = createGatewayLinkMonitor({
-    baseUrl: remote
-      ? httpBaseFromWorldSyncUrl(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
-      : DEFAULT_SESSION_HISTORY_BASE_URL,
+    baseUrl: serviceBaseUrl,
   });
   const { unmount: unmountGatewayBanner } = mountGatewayBanner(hudSide, { link: gatewayLink });
   const stopGatewayLink = gatewayLink.start();
@@ -629,9 +644,7 @@ async function boot(): Promise<void> {
   const minimapPositions = new Map<string, Point>();
   const replayController = createReplayController({
     port: createDayReplayPort({
-      baseUrl: remote
-        ? httpBaseFromWorldSyncUrl(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
-        : DEFAULT_SESSION_HISTORY_BASE_URL,
+      baseUrl: serviceBaseUrl,
     }),
     // 节拍出口：world 通道的 replay.beat（core runtime 接地忽略 → 桥接层转发给战场）。
     // why 不复用 task.* 事件：那条通道上有任务执行与落库的订阅者，重演会把今天的活儿再跑一遍。
@@ -694,9 +707,7 @@ async function boot(): Promise<void> {
     //   service 基址：远程模式从 world-sync 端点换协议得出（同一台 service）；
     //   本地回退模式用缺省的本机 gateway。读取口缺席时面板如实说"未附着"。
     sessionHistory: createSessionHistoryPort({
-      baseUrl: remote
-        ? httpBaseFromWorldSyncUrl(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
-        : DEFAULT_SESSION_HISTORY_BASE_URL,
+      baseUrl: serviceBaseUrl,
     }),
     // task_082：当日回放条（底栏时间轴 scrubber）—— 控制器在组合根建（它要读取口）。
     replay: { controller: replayController },
@@ -735,8 +746,18 @@ async function boot(): Promise<void> {
   // 无 Electron（纯 vite dev）时抽屉照挂、面板照嵌 —— 只是没人喏 chunk（行为退回 038 之前）。
   const taskOutputView = characterDrawer?.taskOutput ?? null;
   const cliChat = cliChatIpcApi();
-  // 历史通道与 cliChat 同源（都在 preload 的 electronAPI 上）：非 Electron 环境两者皆无，行为退回 034。
-  const chatHistory = chatHistoryApi();
+  // 历史通道（对话历史的读写口，A4 收尾 / task_158）：
+  //   写 —— **service 独占写**（铁律 6）：经 service 的写 API 交给 service 落库。
+  //        why 不再走旧路：Electron main 的 game:saveChatMessage 通道在 A3 已退役 ⇒ 每条消息
+  //        都在 stderr 报一次「No handler registered」，消息一条不落（真实的数据丢失）。
+  //   读 —— 同一台 service（读到的就是写进去的 —— 单一真相源）；
+  //        本地直连模式（service 没起）允许回退旧 IPC 读通道（铁律 7：旧路径保留可用）；
+  //        远程模式**不回退** —— 壳是纯视图客户端，读 service 之外的地方 = 读一份陈旧副本。
+  const chatHistory = createChatHistoryPort({
+    service: createServiceChatClient({ baseUrl: serviceBaseUrl }),
+    legacy: chatHistoryApi(),
+    allowLegacyFallback: remote === null,
+  });
   // ============================================================================
   // 上下文注入件组装（task_053）：读 WorldState / 开关裁决都在组合根这一层（服务零 IO，
   // 只消费 provideContextSnapshot 纯输入）。三件套：
@@ -745,13 +766,14 @@ async function boot(): Promise<void> {
   //   ② 全局开关：localStorage（settings-screen「上下文注入」行写同一键；无存储环境视为开）；
   //   ③ 世界面：worldStore.getState()（角色档案 / 同场单位 / 任务史全在里面，零额外查询）。
   // ============================================================================
-  // ============ 落库写侧已迁 service（A3 / task_079）============
-  // 渲染进程不再直写 SQLite（铁律 6）：Electron main 的 `game:saveChatMessage` 通道已退役，
-  //   写入口收在 service 进程的存储件（src/stratix-gateway/service/storage.ts）。
-  // 这里的渲染侧 persister 是**过渡期的旧接线**：写调用会因通道退役而失败（fire-and-forget
-  //   吞掉并记一行警告，不打断对话回路），A4 gateway 接线后由 service 侧落库补齐。
-  //   读侧（loadChatMessages / loadEarlierChatMessages）**暂时保留** —— 渲染层读历史的兼容
-  //   路径，读切 API 是 B 轨（Electron remote store）的收尾项。
+  // ============ 落库写侧已迁 service（A4 收尾 / task_158）============
+  // 渲染进程不再直写 SQLite（铁律 6）：写入口收在 service 进程的存储件
+  //   （src/stratix-gateway/service/storage.ts），经 service 的写 API 提交
+  //   （src/stratix-gateway/service/storage-write-routes.ts）。
+  //   why 现在才真正落库：A3 退役了 Electron main 的 `game:saveChatMessage` 通道，
+  //   却只补了读 API ⇒ 过渡期里这条 persister 写哪儿都是空的（fire-and-forget 吞成一行
+  //   警告，消息一条不落）—— 现在它有真落点了。
+  //   读侧同源：service 优先（本地直连模式回退旧 IPC 读通道，读切 API 归 B 轨）。
   const contextPersister = createTopicCachePersister(
     chatHistory ? makeChatMessagePersister(chatHistory) : undefined
   );
@@ -1637,13 +1659,14 @@ async function boot(): Promise<void> {
   // 无条件起：非 Electron 的 dev 环境里事件不会发，订阅空转零成本。
   // task_061：经验事件审计流 —— 每条 exp.gained / 升级结算逐条落 exp_events（非 Electron
   // = 端口缺席，注入件缺省：养成照常，只不落曲线真相源）。
-  const expApi = expEventApi();
-  // A3 / task_079：写侧已迁 service —— `game:saveExpEvent` 通道退役，这条渲染侧接线在 A4
-  //   接线前不再真正落库（失败被 fire-and-forget 吞成一行警告，不打断养成回路）；
-  //   读侧（loadExpEvents / growthOverview）保留，读切 API 归 B 轨。
+  // A4 收尾 / task_158：写侧经 service 的写 API 落库 —— `game:saveExpEvent` 通道（A3 退役）
+  //   不存在了，渲染层再 invoke 它只会每次报一次「No handler registered」，
+  //   经验事件一条不落（曲线永远是空的）。现在交给 service 落（写者仍只有一个，铁律 6）。
+  //   读侧（loadExpEvents / growthOverview）仍走旧 IPC 读通道 —— 读切 API 归 B 轨
+  //   （docs/SERVICE-SPLIT-PLAN.md §3.1 第 3 条：读侧过渡，本期不动）。
   const stopProgressionService = createProgressionService({
     characterManager,
-    persistExpEvent: expApi ? makeExpEventPersister(expApi) : undefined,
+    persistExpEvent: makeExpEventPersister(createServiceExpWriter({ baseUrl: serviceBaseUrl })),
   }).start();
 
   // ===== 角色任务执行回路（@since v3.16，task_037）=====
@@ -1675,13 +1698,11 @@ async function boot(): Promise<void> {
       // 换注入件即接管 —— 本服务零改动（交接注记见 task-service.ts 文件头）。
       expWeight: expWeightFor,
       provideContext: stratixContextSource,
-      // A3 / task_079：写侧已迁 service —— `game:saveTask` 通道退役，任务全文的落库入口收在
-      //   service 进程的存储件；这条渲染侧接线在 A4 接线前不再真正落库（失败被吞成警告，
-      //   不打断执行环）。读侧（loadTasks / taskStats）保留，读切 API 归 B 轨。
-      persistTask: (() => {
-        const taskApi = taskRecordApi();
-        return taskApi ? makeTaskRecordPersister(taskApi) : undefined;
-      })(),
+      // A4 收尾 / task_158：写侧经 service 的写 API 落库 —— `game:saveTask` 通道（A3 退役）
+      //   不存在了，渲染层再 invoke 它只会每次报一次「No handler registered」，
+      //   任务快照一条不落。现在交给 service 落（写者仍只有一个，铁律 6）。
+      //   读侧（loadTasks / taskStats）仍走旧 IPC 读通道 —— 读切 API 归 B 轨。
+      persistTask: makeTaskRecordPersister(createServiceTaskWriter({ baseUrl: serviceBaseUrl })),
       // task_076：completed → done；failed 无独立相位，走既有 cancel → cancelled（中止语义）。
       onMissionSettled: (record) => {
         if (!record.missionId) return;

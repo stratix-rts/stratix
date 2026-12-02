@@ -185,8 +185,13 @@ export interface ServiceStorageOptions {
 // 守卫（从 Electron main 的 IPC 校验层迁来 —— 同一口径，坏形状一律拒）
 // ============================================================================
 
-/** 一行坏形状的说明（null = 形状没问题）。 */
-type GuardResult = string | null;
+/**
+ * 一行坏形状的说明（null = 形状没问题）。
+ *
+ * why 导出（@since task_158）：写 API 路由（service/storage-write-routes.ts）要在**落库前**
+ *   先判形状 —— 否则存储件只会记一行警告就返回，路由会回 200「写成功」= 假装成功（铁律 4）。
+ */
+export type GuardResult = string | null;
 
 function guardCharacterId(value: unknown): GuardResult {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_CHARACTER_ID_LEN) {
@@ -205,8 +210,12 @@ function guardOptionalTimestamp(value: unknown): GuardResult {
   return guardTimestamp(value);
 }
 
-/** 任务快照守卫：与 Electron main 的 game:saveTask 校验同构（含成果物 JSON 可解析）。 */
-function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
+/**
+ * 任务快照守卫：与 Electron main 的 game:saveTask 校验同构（含成果物 JSON 可解析）。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（同一口径，见 guardChatMessage）。
+ */
+export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
   if (typeof record?.id !== 'string' || record.id.length === 0 || record.id.length > MAX_TASK_ID_LEN) {
     return 'bad id';
   }
@@ -250,8 +259,13 @@ function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
   return null;
 }
 
-/** 对话消息守卫：与 Electron main 的 game:saveChatMessage 校验同构。 */
-function guardChatMessage(message: ChatPersistInput): GuardResult {
+/**
+ * 对话消息守卫：与 Electron main 的 game:saveChatMessage 校验同构。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（路由与存储件同一口径 ——
+ *   改一处必须同步另一处的漂移是真实事故源）。
+ */
+export function guardChatMessage(message: ChatPersistInput): GuardResult {
   const characterId = guardCharacterId(message.characterId);
   if (characterId) return characterId;
   if (typeof message.role !== 'string' || !(PERSISTED_CHAT_ROLES as readonly string[]).includes(message.role)) {
@@ -269,8 +283,12 @@ function guardChatMessage(message: ChatPersistInput): GuardResult {
   return null;
 }
 
-/** 经验事件守卫：与 Electron main 的 game:saveExpEvent 校验同构（level 语义收敛在一处）。 */
-function guardExpEvent(insert: StratixExpEventInsert): GuardResult {
+/**
+ * 经验事件守卫：与 Electron main 的 game:saveExpEvent 校验同构（level 语义收敛在一处）。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（同一口径，见 guardChatMessage）。
+ */
+export function guardExpEvent(insert: StratixExpEventInsert): GuardResult {
   const characterId = guardCharacterId(insert.characterId);
   if (characterId) return characterId;
   if (typeof insert.delta !== 'number' || !Number.isInteger(insert.delta) || insert.delta < 0) return 'bad delta';

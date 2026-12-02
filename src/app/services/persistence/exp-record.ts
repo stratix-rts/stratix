@@ -43,6 +43,16 @@ export interface ExpEventApi {
   growthOverview(): Promise<{ readonly ok: boolean; rows?: PersistedActivityRow[]; readonly error?: string }>;
 }
 
+/**
+ * 经验事件的**写**端口（progression-service 的注入件只要这一半）。
+ *
+ * why 从 ExpEventApi 里切出来（@since task_158）：写侧已迁 service（A4 收尾）——
+ *   渲染层不再经 IPC 写库，而是把事件交给 service 的写 API（exp-service-client.ts）；
+ *   读侧（loadExpEvents / growthOverview）仍走旧 IPC 读通道（读切 API 归 B 轨）。
+ *   端口即契约：注入件只声明它真正要的那一半（与 chat 那侧同一手法）。
+ */
+export type ExpEventWriter = Pick<ExpEventApi, 'saveExpEvent'>;
+
 /** 从 window.electronAPI 取经验事件通道；非 Electron 环境（纯 vite dev / node 测试）返回 null。 */
 export function expEventApi(): ExpEventApi | null {
   // globalThis 探测：node（jest）里 window 未定义，直接读会 ReferenceError（与 taskRecordApi 同一手法）。
@@ -57,7 +67,7 @@ export function expEventApi(): ExpEventApi | null {
  * （与 makeTaskRecordPersister 同一口径）。
  */
 export function makeExpEventPersister(
-  api: ExpEventApi,
+  api: ExpEventWriter,
   logger: (line: string) => void = (line) => console.warn(line)
 ): (insert: Parameters<ExpEventApi['saveExpEvent']>[0]) => void {
   return (insert) => {

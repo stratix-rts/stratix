@@ -62,6 +62,7 @@ import { createMcpHttpRouter } from './mcp/transport/http';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { createServiceStorage } from './service/storage';
+import { createStorageWriteRoutes } from './service/storage-write-routes';
 
 
 
@@ -276,6 +277,11 @@ export async function startGatewayService(
   app.use('/api/storage', createStorageRoutes(serviceStorage));
   // 会话读 API（task_092）：同一前缀下的会话那半边（摘要列表 + 事件流；同样只读）。
   app.use('/api/storage', createSessionStorageRoutes(serviceStorage));
+  // 写 API（A4 收尾 / task_158）：SQLite 的**写**门面 —— 写者仍只有本进程（铁律 6）：
+  //   其余进程把「要写的东西」交给 service 落（Electron 壳里的对话消息 / 经验事件经这里）。
+  //   why 现在补：A3 退役了 Electron main 的两条写通道却只补了读 API ⇒ 壳里的写动作两头落空
+  //   （旧的报 No handler registered，新的没人接）—— 真实的数据丢失。
+  app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
   // 健康检查
   app.get('/health', (req, res) => {
     res.json({

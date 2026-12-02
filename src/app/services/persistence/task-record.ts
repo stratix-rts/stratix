@@ -47,6 +47,15 @@ export interface TaskStatsLoadResult {
   readonly error?: string;
 }
 
+/**
+ * 任务快照的**写**端口（task-service 的 persistTask 注入件只要这一半）。
+ *
+ * why 从 TaskRecordApi 里切出来（@since task_158）：写侧已迁 service（A4 收尾）——
+ *   渲染层不再经 IPC 写库，而是把快照交给 service 的写 API（task-service-client.ts）；
+ *   读侧（loadTasks / taskStats）仍走旧 IPC 读通道（读切 API 归 B 轨）。
+ */
+export type TaskRecordWriter = Pick<TaskRecordApi, 'saveTask'>;
+
 /** 从 window.electronAPI 取任务通道；非 Electron 环境（纯 vite dev / node 测试）返回 null。 */
 export function taskRecordApi(): TaskRecordApi | null {
   // globalThis 探测：node（jest）里 window 未定义，直接读会 ReferenceError（与 chatHistoryApi 同一手法）。
@@ -61,7 +70,7 @@ export function taskRecordApi(): TaskRecordApi | null {
  * （与 makeChatMessagePersister 同一口径）。
  */
 export function makeTaskRecordPersister(
-  api: TaskRecordApi,
+  api: TaskRecordWriter,
   logger: (line: string) => void = (line) => console.warn(line)
 ): (record: PersistedTaskRecord) => void {
   return (record) => {

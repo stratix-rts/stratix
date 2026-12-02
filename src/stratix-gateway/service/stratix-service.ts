@@ -47,6 +47,21 @@
  *   chat 的落库口由调用方拿 storage.persistChatMessage 自行包一层（话题缓存语义见
  *   app/services/stratix-context.ts 的 createTopicCachePersister）。
  *
+ * ============ A4 收尾：chat 落库口接线（task_158）============
+ * A3 把「写归 service」这条规矩立了，却**只立了规矩没接线**：storage.persistChatMessage
+ *   写好了、组合根没给它留口 ⇒ service 进程侧一条消息都不落库；
+ *   而渲染侧那条旧路（Electron main 的 game:saveChatMessage）在 A3 就已退役
+ *   ⇒ 壳里的对话消息**两头落空**（真实的数据丢失，见 electron.log 的
+ *   「No handler registered for 'game:saveChatMessage'」）。
+ * 本单把那一口接上：
+ *   ① chat 的落库口进组合根（缺省范式与 exp_events 同源：显式给了用显式的；
+ *      存储件在 → 用存储件接管；两者都缺 = 不落库，不假装落库成功）；
+ *   ② 任务报告回流（任务终态 → 报告消息）也走这个口 —— 远程模式下**任务是在
+ *      service 进程里跑的**（真相唯一，铁律 1），渲染侧那份 task-service 不再执行任务
+ *      ⇒ 没人接线的话报告永远只在渲染侧内存里，库里一条都没有（重启即失）；
+ *   ③ 渲染侧经 service 的写 API 把消息交给 service 落（见 service/storage-write-routes.ts
+ *      与 app/services/persistence/chat-service-client.ts）—— 写者仍只有一个。
+ *
  * ============ v3.2a S3：会话域接线（task_093）============
  * 组合根多挂一个写入面：**会话域 manager**（core/session）—— 与前三个 manager 同一口径
  *   （纯构造、绑同一份 store、无 IO、无订阅）。它有两个去处，必须是**同一个实例**：
@@ -61,10 +76,12 @@
  *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线。
  */
 
+import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
 import { createProgressionService } from '../../app/services/progression-service';
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
+import { createTaskReportHandler } from '../../app/services/task-report';
 import type { TaskService, TaskTransportFactory } from '../../app/services/task-service';
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
@@ -99,6 +116,14 @@ export interface StratixExpEventInsert {
 
 /** 经验事件落库口（可选注入端口）。 */
 export type StratixPersistExpEventPort = (insert: StratixExpEventInsert) => void;
+
+/**
+ * 对话消息落库口（可选注入端口，@since task_158）—— 形状 = ChatPersistInput
+ *   （app/services/persistence/chat-history.ts；与渲染侧的 chat persister 注入件**逐条同构**：
+ *   换注入件即接管，业务代码零改动）。
+ * 缺省 = 不落库（对话照常，只少一条审计流）—— 与 persistExpEvent 同一范式。
+ */
+export type StratixPersistChatMessagePort = (message: ChatPersistInput) => void;
 
 /**
  * 任务执行环的可选注入端口（service 进程内直接 spawn CLI，A2 / task_078）。
@@ -138,6 +163,15 @@ export interface StratixServiceOptions {
    *   单测与缺省场景不想落库时，端口缺席即不落（养成照常，只少一条审计流）。
    */
   readonly storage?: ServiceStorage;
+  /**
+   * 对话消息落库口（可选，@since task_158 / service-split A4 收尾）——
+   *   形状 = ChatPersistInput（见 StratixPersistChatMessagePort）。
+   *
+   * 缺省口径（与 exp_events 同一范式）：**存储件在 → 组合根自动接管**
+   *   （消息随写随落 character_chat_messages）；显式给了就以显式为准；
+   *   两者都缺 = **不落库**（消息只活在内存里 —— 缺省即缺省，不假装落库成功）。
+   */
+  readonly persistChatMessage?: StratixPersistChatMessagePort;
   /**
    * 任务执行环接线（可选，A2）—— 给出即在**本进程**跑执行环（直接 spawn CLI，不再经
    * 渲染进程 / Electron main 的 IPC 链）。缺省 = 不接：任务只落 queued，没人执行
@@ -205,6 +239,12 @@ export interface StratixService {
    * 存在即代表**本进程**会跑任务（直接 spawn CLI，不经渲染进程 / IPC）。
    */
   readonly taskService: TaskService | null;
+  /**
+   * 对话消息落库口（@since task_158）—— 组合根接好的那一个
+   *   （存储件在 → 就是存储件的 persistChatMessage；显式给了 → 就是显式的那个）。
+   * 缺省 = null（不落库）。
+   */
+  readonly chatPersister: StratixPersistChatMessagePort | null;
   /** 收干净：退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅（资源必须可清理）。幂等。 */
   stop(): void;
 }
@@ -252,6 +292,20 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   // 会话域写入面（@since v3.43，task_093）：纯构造、无 IO、无订阅 —— 与前三个同口径。
   // 持久化口缺省口径（与 exp_events 同一范式）：显式给了用显式的；没给而存储件在 → 用存储件接管；
   // 两者都缺 = 不落库（会话只活在 WorldState 里，不假装落库成功）。
+  // chat 的落库口（A4 收尾 / task_158）：显式给了用显式的；没给而存储件在 → 用存储件接管
+  //   （service 进程是 SQLite 的唯一写者，铁律 6）；两者都缺 = 不落库。
+  //   why 现在才接上：A3 只把存储件做出来，组合根没给 chat 留口 ⇒ service 侧一条不落；
+  //   渲染侧的旧写通道又已退役 ⇒ 消息两头落空（真实的数据丢失）。
+  const chatPersister: StratixPersistChatMessagePort | null =
+    options.persistChatMessage ?? options.storage?.persistChatMessage ?? null;
+  // 任务报告回流处理器（@since task_158）：任务终态 → 报告消息 → character_chat_messages。
+  //   复用渲染侧同一份报告文案（app/services/task-report.ts）—— 不另造一套格式。
+  //   service 侧没有视图口 / toast 口（那是渲染侧的活）⇒ 这里只落库。
+  const taskReportHandler = createTaskReportHandler({
+    getState: () => store.getState(),
+    ...(chatPersister ? { persistMessage: chatPersister } : {}),
+    logger: warn,
+  });
   const sessionPersister: SessionPersistPort | null =
     options.persistSession ??
     (storage
@@ -355,6 +409,19 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       // why 组合根兜底接线（而不是留给调用方）：service 进程持有 core runtime（真相唯一），
       //   没人接线的话 —— 任务在 service 里跑完了，mission 却永远停在 running。
       //   那正是「壳关了 agent 照常干活」这条主张要消解的场景（C1 剧本的验收点）。
+      // 任务报告回流落库（A4 收尾 / task_158）：任务终态 → 报告消息 → character_chat_messages。
+      //   why 在 service 侧接（而不是留给渲染侧）：远程模式下**任务是在 service 进程里跑的**
+      //   （真相唯一，铁律 1）—— 渲染侧那份 task-service 不再执行任务 ⇒ 没人接线的话，
+      //   报告永远只在渲染侧的内存里，库里一条都没有（重启即失）。
+      //   缺省口径：显式给了 onTaskSettled 就用显式的；没给而 chat 落库口在 → 走报告落库；
+      //   两者都缺 = 不落库（报告只在内存里，不假装落库成功）。
+      onTaskSettled:
+        options.taskExecution.onTaskSettled ??
+        (chatPersister
+          ? (record) => {
+              taskReportHandler(record);
+            }
+          : undefined),
       onMissionSettled:
         options.taskExecution.onMissionSettled ??
         ((record) => {
@@ -409,5 +476,5 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     stopRuntime();
   };
 
-  return { store, runtime, character, mission, task, session, taskService, stop };
+  return { store, runtime, character, mission, task, session, taskService, chatPersister, stop };
 }
