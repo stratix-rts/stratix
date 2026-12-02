@@ -1,9 +1,9 @@
 /**
  * 文件职责：**service 进程的存储归一**（前后端分离 A3 / task_079）——
- *   SQLite 在 service 侧的**唯一 owner**：打开 / 初始化 + 三个落库点（任务全文 / chat /
- *   exp_events）的写入 + 读 API 用的读取口。
+ *   SQLite 在 service 侧的**唯一 owner**：打开 / 初始化 + 四个落库点（角色档案 / 任务全文 /
+ *   chat / exp_events）的写入 + 读 API 用的读取口。
  * 输入：一个可选的 dataDir（缺省 = 沿用进程内已初始化的库单例，不重复开库）+ 日志口。
- * 输出：ServiceStorage —— { persistTask, persistChatMessage, persistExpEvent,
+ * 输出：ServiceStorage —— { persistCharacters, persistTask, persistChatMessage, persistExpEvent,
  *        readTaskOutput, loadChatMessages, loadEarlierChatMessages,
  *        readSessions, readSessionEvents, persistSession, persistSessionEvent }。
  * 禁止事项：
@@ -13,8 +13,8 @@
  *      任务执行 / 对话回路的可用性优先于历史完整性）；
  *   3. 在 Electron / 渲染进程里 import 本模块 —— 本模块住在 service 侧（铁律 6：
  *      SQLite 只由 service 进程打开写，其余进程经 API 读）；
- *   4. 改表结构 / 加列 —— 三张表（character_tasks / character_chat_messages / exp_events）
- *      结构不变（零数据迁移）；会话两张表（sessions / session_events）是**新表**（task_092），
+ *   4. 改表结构 / 加列 —— 角色与任务等既有表结构不变（零数据迁移）；
+ *      会话两张表（sessions / session_events）是**新表**（task_092），
  *      结构归既有 DAO，本模块只调 DAO；
  *   4b. 认 core 的会话写入面 —— 本模块只认**持久化行**（PersistedSessionRecord /
  *      SessionEventInsert）；core 的会话摘要 / 事件信封 → 行的翻译归 session-persister.ts
@@ -46,7 +46,7 @@
 // 容量守门 + 从属行随行清理（@since v3.3，task_205 / M2-08）：
 //   ① 事件追加后按副本口径判容量，超限滚动归档最老（落盘口由组合根注入）；
 //   ② 删角色 ⇒ 连同 exp_events / unit_positions 一起删（这两张表无独立池）。
-import { deleteCharacterCascade } from '../../app/services/persistence/capacity-limits';
+import { deleteCharacterCascade, filterCharactersWithinCapacity } from '../../app/services/persistence/capacity-limits';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import {
   ensureCharacterChatMessagesTable,
@@ -61,7 +61,12 @@ import {
   insertExpEvent,
   PERSISTED_EXP_EVENT_REASONS,
 } from '../../app/services/persistence/exp-event-dao';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  ensureGameSaveTables,
+  upsertCharacters,
+  type PersistedCharacterRecord,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import {
   ensureSessionsTable,
   listSessionRecords,
@@ -111,6 +116,8 @@ const MAX_ARTIFACTS_LEN = 100_000;
  *   渲染侧 persister **逐条同构** —— 换注入件即接管，业务代码零改动。
  */
 export interface ServiceStorage {
+  /** 落一批角色档案；缺省实现按既有容量护栏过滤新行。 */
+  readonly persistCharacters?: (records: readonly PersistedCharacterRecord[]) => void;
   /** 落一条任务快照（character_tasks 表；completed 带全文输出）。 */
   readonly persistTask: (record: PersistedTaskRecord) => void;
   /** 落一条对话消息（character_chat_messages 表；role 词表与表 CHECK 一致）。 */
@@ -326,6 +333,7 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   await initializeDatabase(options.dataDir ? { dataDir: options.dataDir } : undefined);
   const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
 
+  ensureGameSaveTables(db);
   // 三张表就位（幂等）：character_tasks / character_chat_messages / exp_events。
   ensureCharacterTasksTable(db);
   ensureCharacterChatMessagesTable(db);
@@ -333,6 +341,18 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   // 会话两张表就位（幂等，task_092）：sessions（摘要快照）/ session_events（事件流）。
   ensureSessionsTable(db);
   ensureSessionEventsTable(db);
+
+  const persistCharacters = (records: readonly PersistedCharacterRecord[]): void => {
+    try {
+      const { accepted, rejected } = filterCharactersWithinCapacity(db, records);
+      upsertCharacters(db, accepted);
+      if (rejected.length > 0) {
+        logger(`[ServiceStorage] 角色落库容量护栏拒新 ${rejected.length} 个角色（${rejected.join(', ')}）`);
+      }
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 角色落库失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
 
   const persistTask = (record: PersistedTaskRecord): void => {
     try {
@@ -536,6 +556,7 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   };
 
   return {
+    persistCharacters,
     persistTask,
     persistChatMessage,
     persistExpEvent,

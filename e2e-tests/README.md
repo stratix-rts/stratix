@@ -40,6 +40,7 @@ e2e-tests/
 ├── qa-full-flow/qa-service-process.ts # QA-01 的 service 进程装配
 ├── qa-full-flow/vite-server.ts        # QA-01 的 vite dev server（代理到本次验收自己的 service）
 ├── demo-flow.e2e.mjs                  # **演示收口剧本**（派活 → 框选 → 特效 → 回放 60s）
+├── dispatch-markdown.e2e.mjs           # **真 CLI 派发 + 任务输出面板 Markdown 验收**（驱动已在跑的 7523/7524）
 ├── demo-flow/fake-claude.mjs          # 本地模式的假 claude 二进制（替身）
 ├── fixtures/                          # **入库夹具**：各场景的最小 `.stratix` 契约面
 │   ├── m0-project/  m1-instance-b/  m2-instance-a/  m2-instance-b/
@@ -92,6 +93,10 @@ e2e-tests/
 | `probe.mjs` | `node e2e-tests/probes/probe.mjs` | 连接探测 + 打印世界状态 JSON（角色 / 单位 / 任务 / 使命 / 通知 / 检出 agent） |
 | `assign.mjs` | `node e2e-tests/probes/assign.mjs <characterId> [prompt]` | 向指定角色派一单，轮询到任务终态（completed → 退出码 0） |
 | `mission.mjs` | `node e2e-tests/probes/mission.mjs [characterId] [prompt]` | mission 全链闭环（mission 到 `done` → 退出码 0） |
+
+真 CLI + Markdown 面板闭环走 `node e2e-tests/dispatch-markdown.e2e.mjs`（Playwright 浏览器，不需要 Electron/CDP）：
+先运行 `npm run dev` 与 `npm run seed:dispatchable`，再执行该脚本。它从 Agent 侧栏真实点击派发，等待任务完成，
+断言任务输出面板里出现表格、链接、代码块与代码复制按钮，截图默认写入 `tmp/dispatch-markdown.png`。
 
 > ⚠️ **路径已变（QA-04 / task_224 归整）**：这三个走查探针从 `e2e-tests/` 顶层移到了
 > `e2e-tests/probes/`。旧路径（`node e2e-tests/probe.mjs`）**不再存在** ——

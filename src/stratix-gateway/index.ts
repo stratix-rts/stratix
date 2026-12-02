@@ -180,7 +180,7 @@ export async function startGatewayService(
   app.use('/textures', express.static(TEXTURES_DIR));
 
   // ===== 初始化 SQLite 数据库 + 存储归一（A3 / task_079）=====
-  // 本进程是 SQLite 的**唯一写者**（铁律 6）：三个落库点（任务全文 / chat / exp_events）
+  // 本进程是 SQLite 的**唯一写者**（铁律 6）：四个落库点（角色档案 / 任务全文 / chat / exp_events）
   //   经 service/storage.ts 写；其余进程（Electron 壳 / 外部 client）经下面的读 API 读。
   console.log('Initializing SQLite database...');
   const db = await initializeDatabase({ dataDir });

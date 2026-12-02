@@ -7,7 +7,7 @@
  *     ② core runtime —— 命令分发的唯一裁决点（runtime 后起）；
  *     ③ 养成回路（progression-service）—— exp.gained → 角色成长 + 升级广播；
  *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报。
- * 输入：可选注入端口（store / pipeline / persistExpEvent / persistSession / taskExecution /
+ * 输入：可选注入端口（store / pipeline / persistCharacters / persistExpEvent / persistSession / taskExecution /
  *   onUnhandled / logger）—— 缺省即缺省范式。
  * 输出：一个可独立 boot 的 StratixService：
  *   { store, runtime, character, mission, task, session, taskService, stop }。
@@ -40,10 +40,10 @@
  *   - 进程内 IPC 面（对话 / 任务传输）：service 侧直接 spawn，**不经 IPC**（本模块零引用）。
  *
  * ============ A3：存储归一（task_079）============
- * 三个落库点（任务全文 / chat / exp_events）原先散在渲染进程，经 IPC 落到 Electron main 的 DAO
+ * 角色档案与三个既有落库点（任务全文 / chat / exp_events）原先散在渲染进程，经 IPC 落到 Electron main 的 DAO
  *   —— 于是「谁开库」变成多进程开同一个文件。A3 起 SQLite 由 service 进程独占写
  *   （storage.ts 是 service 侧的唯一 owner），其余进程经 API 读（铁律 6）。
- * 本模块只做接线：storage 端口给出即接管两个落库口（任务全文 / 经验事件）；
+ * 本模块只做接线：storage 端口给出即接管角色建档 / 任务全文 / 经验事件落库口；
  *   chat 的落库口由调用方拿 storage.persistChatMessage 自行包一层（话题缓存语义见
  *   app/services/stratix-context.ts 的 createTopicCachePersister）。
  *
@@ -61,6 +61,8 @@
  *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线。
  */
 
+import { characterViewToRecord } from '../../app/services/persistence/character-record';
+import { writeSideInstanceId } from '../../app/services/persistence/instance-scope';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
 import { createProgressionService } from '../../app/services/progression-service';
@@ -69,6 +71,7 @@ import type { TaskService, TaskTransportFactory } from '../../app/services/task-
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
 import { createMissionManager, type MissionManager } from '../../core/mission';
+import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -231,18 +234,26 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   // 存储件（事件读口的来源；抽出局部量好让下面的闭包不用再判空）。
   const storage = options.storage;
   const characterBase = createCharacterManager({ store });
-  // 角色删除 ⇒ 落库侧**从属行随行清理**（@since v3.3，task_205 / M2-08）：
-  //   `exp_events` / `unit_positions` 没有独立池 —— 它们的存在意义依附于角色
-  //   ⇒ 角色删了，成长史与站位跟着删（否则这两张表照样无界增长）。
-  // why 在组合根包一层（不改 core）：core 是纯逻辑层，不该认存储；
-  //   而「删成功 ⇒ 通知落库侧」是**接线**问题，正是组合根的活。
-  const character: CharacterManager = storage?.deleteCharacter
+  // 建档与删除都在组合根接落库：core 只裁决内存态，service 独占 SQLite 写。
+  const character: CharacterManager = storage?.deleteCharacter || storage?.persistCharacters
     ? {
         ...characterBase,
+        createCharacter: (input) => {
+          const result = characterBase.createCharacter(input);
+          if (result.ok && storage?.persistCharacters) {
+            const instanceId = writeSideInstanceId(scopeOf(store.getState().activeInstanceId));
+            storage.persistCharacters([
+              characterViewToRecord(
+                { ...result.character, ...(instanceId ? { instanceId } : {}) },
+                Date.now()
+              ),
+            ]);
+          }
+          return result;
+        },
         deleteCharacter: (characterId: string) => {
           const result = characterBase.deleteCharacter(characterId);
-          // 只有**真删掉了**才清落库（被占用拒绝时角色还在，清了就是误伤）。
-          if (result.ok) storage.deleteCharacter?.(characterId);
+          if (result.ok) storage?.deleteCharacter?.(characterId);
           return result;
         },
       }

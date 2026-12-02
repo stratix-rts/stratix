@@ -322,7 +322,10 @@ pnpm frontend:start
 | `npm run fx:bake` / `npm run fx:bake:verify` | 发布期特效烘焙 / 产物校验 |
 | `node e2e-tests/probes/probe.mjs` | 走查探针：连接探测 + 世界状态快照 |
 | `node e2e-tests/qa-full-flow.e2e.mjs` | 全流程验收（QA-01） |
+| `npm run seed:dispatchable` | 幂等补齐可派发角色：优先绑定已检出的 kimi，已有可用角色时不重复创建（gateway 需已在 7524 运行） |
 
+> 0 角色环境先启动 `npm run dev`，再执行 `npm run seed:dispatchable`；脚本会等待后台 CLI 探测完成。
+> 非默认端点用 `STRATIX_MCP_URL=http://127.0.0.1:<port>/mcp` 覆盖，探测等待上限用 `STRATIX_SEED_WAIT_MS` 调整。
 > 走查 / 验收脚本的清单与端口纪律见 [e2e-tests/README.md](e2e-tests/README.md)；
 > 截图留痕的命名规范见 [reports/README.md](reports/README.md)。
 

@@ -60,7 +60,7 @@ import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './wor
 
 /** 启动接线的参数（全部可缺席；缺席即降级，不报错）。 */
 export interface ServiceBootOptions {
-  /** 存储件（A3）—— 给出即：任务全文 / 经验事件由 service 侧独占写。 */
+  /** 存储件（A3）—— 给出即：角色档案 / 任务全文 / 经验事件由 service 侧独占写。 */
   readonly storage?: ServiceStorage;
   /** 库句柄（恢复世界态用）。缺省 = 不恢复（空世界起步）。 */
   readonly db?: SqliteDatabaseLike;

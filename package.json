@@ -44,6 +44,7 @@
     "smoke:service": "tsx scripts/smoke-service.ts",
     "smoke:storage": "tsx scripts/smoke-storage.ts",
     "detect:agents": "tsx scripts/detect-agents.ts",
+    "seed:dispatchable": "tsx scripts/seed-dispatchable-character.ts",
     "nocodb:build": "cd vendor/nocodb && pnpm install && pnpm -r build --filter=nocodb",
     "nocodb:start": "node vendor/nocodb/packages/nocodb/dist/bundle.js",
     "nocodb:start:dev": "cd vendor/nocodb/packages/nocodb && pnpm start",
