@@ -2780,6 +2780,44 @@
           "测试：runtime-paths 相关单测 + 配置口径一致性测试"
         ]
       }
+    },
+    {
+      "id": "task_160",
+      "description": "流水线站任务标记（pipeline_id）写侧仍走已退役的 saveTask 面——改指 service 写 API-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "in_progress",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_160.md",
+      "created_at": "2026-12-03T07:53:52.293959",
+      "updated_at": "2026-12-03T07:54:11.468528",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实，别重推）：\n- src/app/main/main-entry.ts:566 是「const taskApi = pipelineApi ? taskRecordApi() : null;」—— taskRecordApi() 取的是 window.electronAPI.gameSave，也就是 preload 面。\n- src/app/main/main-entry.ts:572 把它接到「stampTask: makePipelineStampPersister(taskApi)」。\n- preload 的 saveTask 自 task_158 起不再 invoke「game:saveTask」（A3 已退役该通道），而是直接返回 { ok:false, error:'写侧已迁 service（A4 / task_158）...' }。\n=> 站任务的 pipeline_id 标记写不进去，会记一行「[PipelineRecord] 站任务标记 pipeline_id 被拒」。\n- 这是 **A3 起的既有遗留**（不是 task_159_01 引入的，也不是回归）：改动前 invoke 一个没有 handler 的通道，同样失败。\n- task_158 已经把任务快照的写侧改指 service（main-entry.ts 里 persistTask 用 makeTaskRecordPersister(serviceTaskClient)），写者只剩 service 进程（铁律 6）。\n\n要做的：\n1. 把 stampTask 这条链改指 service 写口 —— 与 persistTask 同源（serviceTaskClient / task-service-client.ts 的写半边）。\n2. 若 service 写口的入参/返回形状与 makePipelineStampPersister 期望的端口形状不一致，在 pipeline 侧包一层最小适配（对齐形状），**不要改 core/pipeline-service 的端口语义**（core 保持零 IO、端口即契约）。\n3. 不删旧代码（铁律 7）：preload 的 saveTask 仍保留原样返回错误，只是渲染侧不再拿它当主路。",
+        "acceptance": [
+          "站任务的 pipeline_id 标记能落库：真起 service 实测跑一条带 pipeline 的任务，character_tasks 的 pipeline_id 列有值（不是 null）",
+          "日志里不再出现「站任务标记 pipeline_id 被拒」",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿",
+          "有测试覆盖：写口确实指向 service 客户端（不是 preload 面），且标记能落库",
+          "core/ 保持零 IO；cli-transport 未引入 Electron 依赖"
+        ],
+        "design": "改动面应该很小（预计一行 + 可能的形状适配）。核心是让流水线站任务标记与任务快照走同一个 service 写口，保持「写者只有一个」。pipeline_id 是给 character_tasks 多带的一列，落库仍进同一张表。"
+      }
     }
   ]
 }
