@@ -453,6 +453,10 @@ async function boot(): Promise<void> {
   const serviceBaseUrl: string = remote
     ? httpBaseFromWorldSyncUrl(remoteWorldSyncUrl(DEFAULT_WORLD_SYNC_URL))
     : DEFAULT_SESSION_HISTORY_BASE_URL;
+  // service 侧的任务快照客户端（写 + 读都在**这一个**实例里 —— 同一台 service、同一份真相）。
+  // why 提前到这里：流水线的站任务标记（stampTask）也要用它（见下方「流水线编排器」段）——
+  //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
+  const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
 
   // 快照即状态源：全量覆盖本地投影 + 广播给 hud / world。
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
@@ -561,15 +565,20 @@ async function boot(): Promise<void> {
   // 跑站 = 逐站 task.assign 指定 targetCharacterId 直达角色 FIFO（与普通任务共用排队）；
   // 收尾信号主路 = task-service 的 onTaskSettled 回流（下方接线，全文输出去下一站
   // {{prev_output}}）；兜底路 = 自订阅总线（详见 pipeline-service 文件头「两路收尾信号」）。
-  // 持久化：pipelines 表走专用 IPC 面；站任务 pipeline_id 复用 game:saveTask 多带一列。
-  // 非 Electron：两个 IPC 面都是 null → 注入件缺省（编排照跑，只落内存 —— dev 行为可预期）。
+  // 持久化：pipelines 表走专用 IPC 面（game:savePipeline —— 那条通道**没退役**，照旧）；
+  //   站任务的 pipeline_id 标记改走 **service 的任务写口**（@since task_160）——
+  //   与 persistTask 同源：写者只有一个（铁律 6），SQLite 只由 service 进程打开写。
+  //   why 不再 gate 在「非 Electron = 端口缺席」上：写口已不是 Electron 面
+  //   （那是 preload 的 game:saveTask，A3 已退役 ⇒ 标记写不进去、只会记一行「被拒」），
+  //   而是 HTTP 客户端 —— 任何环境都在；service 不可达时 fire-and-forget 只记一行警告
+  //   （与 persistTask 同一口径：编排的可用性优先于历史完整性）。
+  //   非 Electron：pipelines 那条 IPC 面仍是 null → 流水线自身只落内存（dev 行为可预期）。
   const pipelineApi = pipelineRecordApi();
-  const taskApi = pipelineApi ? taskRecordApi() : null;
   const pipelineService = createPipelineService({
     getState: () => worldStore.getState(),
     taskManager,
     persistPipeline: pipelineApi ? makePipelinePersister(pipelineApi) : undefined,
-    stampTask: pipelineApi && taskApi ? makePipelineStampPersister(taskApi) : undefined,
+    stampTask: makePipelineStampPersister(serviceTaskClient),
   });
   const stopPipelineBus = pipelineService.start();
 
@@ -707,13 +716,13 @@ async function boot(): Promise<void> {
   //     远程模式**不回退** —— 壳是纯视图客户端，读 service 之外的地方 = 读一份陈旧副本。
   //   why 判法照抄对话历史那条（remote === null ⇒ 本地直连）：同一个开关、同一份语义。
   const serviceExpClient = createServiceExpClient({ baseUrl: serviceBaseUrl });
-  const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
   const expEventsPort = createExpEventPort({
     service: serviceExpClient,
     legacy: expEventApi(),
     allowLegacyFallback: remote === null,
   });
   const taskRecordsPort = createTaskRecordPort({
+    // serviceTaskClient 在上面（serviceBaseUrl 之后）就建好了 —— 流水线的站任务标记共用同一个实例。
     service: serviceTaskClient,
     legacy: taskRecordApi(),
     allowLegacyFallback: remote === null,

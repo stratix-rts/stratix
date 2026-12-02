@@ -5,9 +5,11 @@
  *   ② 落库回调工厂（makePipelinePersister）：pipeline-service 的 persistPipeline 注入件，
  *      fire-and-forget（落库失败只警告，绝不打断编排回路）；
  *   ③ 站任务标记工厂（makePipelineStampPersister）：pipeline-service 的 stampTask 注入件 ——
- *      把 pipeline_id 拼进 PersistedTaskRecord 后走既有 game:saveTask 通道（不另开 IPC 面，
- *      DAO 的 CASE 守卫保证相位快照不抹掉标记，见 task-record-dao 文件头）。
- * 输入：window.electronAPI.gameSave 的扩展面。
+ *      把 pipeline_id 拼进 PersistedTaskRecord 后交给**任务写口**（@since task_160 = service 的
+ *      写 API；此前 = preload 的 game:saveTask 通道，而那条 A3 已退役 ⇒ 标记写不进去）。
+ *      不另开表 / 不另开面：与相位快照同一张表同一行，DAO 的 CASE 守卫保证相位快照不抹掉标记
+ *      （见 task-record-dao 文件头）。
+ * 输入：window.electronAPI.gameSave 的扩展面（流水线自身那条）+ 任务写口（站任务标记用）。
  * 输出：组合根可直接注入的回调。
  * 禁止事项：
  *   1. import electron / 主进程模块 —— 本文件进渲染 bundle，IPC 只经 preload 暴露的面；
@@ -64,8 +66,10 @@ export function makePipelinePersister(
 }
 
 /**
- * pipeline-service 的 stampTask 注入件：站任务 pipeline_id 落列。复用既有 game:saveTask
- * 通道（相位快照同一张表同一行，只多带 pipelineId —— DAO 的 CASE 守卫收口写入口径）。
+ * pipeline-service 的 stampTask 注入件：站任务 pipeline_id 落列。
+ * 写口 = **任务快照的同一个写口**（@since task_160：service 的写 API；写者只有一个 —— 铁律 6）：
+ *   相位快照与站任务标记是同一张表同一行，只多带 pipelineId ——
+ *   DAO 的 CASE 守卫收口写入口径（相位快照不带 pipelineId 时不抹掉已有标记）。
  * fire-and-forget 同上；TaskPersistRecord 与 PersistedTaskRecord 结构同构，展开拼列。
  */
 export function makePipelineStampPersister(
