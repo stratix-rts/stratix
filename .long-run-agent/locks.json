@@ -14,7 +14,8 @@
       "status": "claimed",
       "claimed_at": "2026-12-03T07:28:08.159035",
       "last_heartbeat": "2026-12-03T07:28:08.159035",
-      "checkpoint": null
+      "checkpoint": null,
+      "children_published": true
     }
   }
 }
