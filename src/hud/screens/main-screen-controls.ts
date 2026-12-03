@@ -23,6 +23,7 @@ export interface MainScreenControlsOptions {
   readonly gateway?: GatewayLinkPort | null;
   readonly onCreateCharacter?: (() => void) | null;
   readonly onSessionsClick: () => void;
+  readonly onSettingsClick: () => void;
 }
 
 export interface MainScreenControlsHandle {
@@ -266,9 +267,6 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         applySoundState();
       };
       volumeInput?.addEventListener('input', onVolumeInput);
-      const onSettingsClick = (): void => {
-        adapter.dispatch({ type: 'ui.navigate', screen: 'settings' });
-      };
       const onCharacterClick = (): void => {
         adapter.dispatch({ type: 'ui.navigate', screen: 'character' });
       };
@@ -335,7 +333,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         else if (target?.closest('[data-role="sessions"]')) { options.onSessionsClick(); closePopovers(); }
         else if (target?.closest('[data-role="status-toggle"]')) onStatusToggle();
         else if (target?.closest('[data-role="character"]')) { onCharacterClick(); closePopovers(); }
-        else if (target?.closest('[data-role="settings"]')) { onSettingsClick(); closePopovers(); }
+        else if (target?.closest('[data-role="settings"]')) { options.onSettingsClick(); closePopovers(); }
         // 顶栏「+ 角色」（@since v3.10，task_154）：**一级入口** ——
         //   用户原话「不知道如何添加 agent」：新建角色原先只藏在 ⌘K 与战场空态里。
         //   这里给它一个常驻按钮，点击直达既有建档向导（与空态 CTA / ⌘K 同一条路）。

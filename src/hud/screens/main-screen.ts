@@ -295,6 +295,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         gateway: options.gateway,
         onCreateCharacter: options.onCreateCharacter,
         onSessionsClick: () => sessionPanelEl?.toggleCollapsed(),
+        onSettingsClick: () => adapter.dispatch({ type: 'ui.navigate', screen: 'settings' }),
       });
 
       const panelMounts = mountMainScreenPanels(adapter, rootEl, {
