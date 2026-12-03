@@ -237,6 +237,11 @@ describe('角色屏 · 编辑中心（task_059）', () => {
       ?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
     expect(harness.commands.some((c) => c.type === 'ui.navigate')).toBe(false);
 
+    // 新增的「收起档案」同样不能绕过脏保护。
+    clickAction(harness.screen, 'close-details');
+    expect(harness.screen.shadowRoot?.querySelector('[data-group="focus"]')).not.toBeNull();
+    expect(harness.screen.shadowRoot?.querySelector('[data-role="persona-warn"]')?.textContent).toContain('未保存');
+
     // 放弃修改 → 脏解除 → tab 可切。
     clickAction(harness.screen, 'discard-persona');
     expect(harness.screen.personaDraftOf('c-neo')?.dirty).toBe(false);
