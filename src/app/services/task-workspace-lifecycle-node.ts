@@ -103,7 +103,7 @@ function includePath(line: string): string {
 }
 
 /** Claude Code 风格的依赖软链 + .worktreeinclude 小文件复制。 */
-async function prepareIgnoredFiles(sourceRoot: string, directory: string): Promise<void> {
+export async function prepareWorktreeIgnoredFiles(sourceRoot: string, directory: string): Promise<void> {
   const sourceModules = path.join(sourceRoot, 'node_modules');
   const targetModules = path.join(directory, 'node_modules');
   if (await pathExists(sourceModules)) {
@@ -207,7 +207,7 @@ export function createNodeTaskWorkspaceLifecycle(
       await fs.mkdir(path.dirname(directory), { recursive: true });
       await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       created = true;
-      await prepareIgnoredFiles(sourceRoot, directory);
+      await prepareWorktreeIgnoredFiles(sourceRoot, directory);
       const entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
