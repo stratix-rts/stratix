@@ -108,6 +108,12 @@ export const MAX_TASK_PROMPT_LEN = 20_000;
 export const MAX_TASK_SUMMARY_LEN = 2_000;
 
 /**
+ * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
+ * 任务自身未指定时由 app 层服务默认值接手，最终回落到这里；持久化老行的 NULL 也按此值读取。
+ */
+export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
+
+/**
  * @since v3.40（task_091）会话记录条数上限（core/session 强制）。
  * 与 MAX_MISSIONS / MAX_TASKS 同一理由：sessions 随 WorldState 全量广播，必须有界。
  * 超限时先丢**已关闭（closed）**的最旧会话（FIFO）；全是活会话时腾不出位置就拒绝新建
@@ -527,6 +533,12 @@ export interface CharacterTask {
    * 走可选增补（与 missionId 同款惯例）：契约增补不许破既有 CharacterTask 构造点的编译。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /**
+   * @since v3.50（task-timeout）这条任务每一轮 CLI 执行的超时（毫秒）。
+   * 首轮与计划批准后的续段共用；缺省 = app 层服务默认值，最终回落 DEFAULT_TASK_TIMEOUT_MS。
+   * 走可选增补（与 missionId / instanceId 同款惯例）：契约增补不破既有构造点与老快照。
+   */
+  readonly timeoutMs?: number;
 }
 
 // ============================================================================
@@ -1874,6 +1886,8 @@ export type HudCommand =
       prompt: string;
       targetCharacterId?: string;
       missionId?: string | null;
+      /** @since v3.50（task-timeout）可选单任务超时；缺省保持 app 层既有默认值。 */
+      timeoutMs?: number;
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;

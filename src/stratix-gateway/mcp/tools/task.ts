@@ -17,7 +17,12 @@
  *   why：此前 mission_id 是裸通道（假 id 照收、任务照跑、终态回报静默蒸发，评估报告 r4 P1）。
  */
 
-import { MAX_TASKS, MAX_TASK_PROMPT_LEN, MAX_TASK_SUMMARY_LEN } from '../../../core/types';
+import {
+  DEFAULT_TASK_TIMEOUT_MS,
+  MAX_TASKS,
+  MAX_TASK_PROMPT_LEN,
+  MAX_TASK_SUMMARY_LEN,
+} from '../../../core/types';
 import {
   countCodePoints,
   optionalBoolean,
@@ -31,13 +36,8 @@ import type { ToolSpec } from '../types';
 
 import { guardCharacter } from './common';
 
-/**
- * 执行期超时的生效值（毫秒）。
- * why 是常量而不是入参：timeout_ms 属 app 层执行器口径（core 契约零 IO，不带超时字段），
- * 当前执行器尚未支持单任务超时 → 实际生效值恒为缺省 600000，回执回显生效值而非请求值
- * （docs/MCP-SPEC.md §2.2 边界补充）。
- */
-const EFFECTIVE_TASK_TIMEOUT_MS = 600_000;
+/** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
+const MAX_TASK_TIMEOUT_MS = 3_600_000;
 
 /**
  * 审计来源的合法取值全集（spec §2.0：ui | mcp | script | agent）。
@@ -61,14 +61,14 @@ export const taskAssignTool: ToolSpec = {
     '派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
-    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 timeout_ms（缺省 600000，上限 600000），',
-    '超时判失败 —— 当前执行器尚未支持单任务超时，实际生效超时恒为 600000（回执回显生效值）。',
+    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
+    '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、origin 非法）。',
+    'invalid_arguments（prompt 为空或超长、timeout_ms 越界、origin 非法）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -91,9 +91,9 @@ export const taskAssignTool: ToolSpec = {
       timeout_ms: {
         type: 'integer',
         minimum: 1000,
-        maximum: 600_000,
-        default: EFFECTIVE_TASK_TIMEOUT_MS,
-        description: '执行超时（毫秒）。当前执行器尚未支持单任务超时，生效值恒为 600000。',
+        maximum: MAX_TASK_TIMEOUT_MS,
+        default: DEFAULT_TASK_TIMEOUT_MS,
+        description: '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。',
       },
       origin: {
         type: 'string',
@@ -121,7 +121,7 @@ export const taskAssignTool: ToolSpec = {
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
-    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: 600_000 });
+    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -148,9 +148,6 @@ export const taskAssignTool: ToolSpec = {
         { hint: '把指令拆短后重试' }
       );
     }
-    // 请求了超时但当前执行器不支持单任务超时 → 不静默吞掉：回执回显生效值（下方统一用生效值）。
-    void requestedTimeout;
-
     const state = host.getWorldState();
 
     // ── mission_id 存在性校验（@since v3.8 / task_143）：**先验后派**，零副作用 ──
@@ -185,6 +182,7 @@ export const taskAssignTool: ToolSpec = {
       characterId,
       prompt,
       missionId,
+      timeoutMs: requestedTimeout,
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
@@ -211,7 +209,7 @@ export const taskAssignTool: ToolSpec = {
         status: created.status,
         mission_id: created.missionId ?? null,
         origin,
-        timeout_ms: EFFECTIVE_TASK_TIMEOUT_MS,
+        timeout_ms: created.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
         queued_at: created.createdAt,
         poll: {
           tool: 'stratix_task_status',

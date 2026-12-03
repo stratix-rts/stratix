@@ -108,6 +108,7 @@ function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     endedAt: record.endedAt,
     ...(record.plan ? { plan: record.plan } : {}),
     ...(record.missionId ? { missionId: record.missionId } : {}),
+    ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
   };
 }
 
