@@ -19,6 +19,8 @@ import type { GatewayConnectionState, GatewayLinkPort } from '../bridge/gateway-
 import { runAppAction } from '../lib/app-actions';
 import type { ThemeController, ThemeId } from '../theme/theme-controller';
 
+import { makeStylesComputableInJsdom } from './helpers/jsdom-styles';
+
 import { LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
 import { CHARACTER_SCREEN_TAG } from '../screens/character-screen';
 import {
@@ -332,6 +334,7 @@ describe('卸载与跨屏切换的资源释放', () => {
 describe('RTS 悬浮布局：HUD 环绕战场而不是分栏', () => {
   test('布局容器铺满视口且不拦事件；只有 HUD 实体面板自己开 pointer-events', () => {
     const h = mountHarness(makeState());
+    makeStylesComputableInJsdom(h.host);
     const root = h.host.querySelector<HTMLElement>('.hud-root');
     expect(root).not.toBeNull();
 
@@ -354,6 +357,7 @@ describe('RTS 悬浮布局：HUD 环绕战场而不是分栏', () => {
 
   test('四个方向的浮层各就各位：顶栏 / 左竖栏 / 右竖栏 / 底横条都是绝对定位', () => {
     const h = mountHarness(makeState());
+    makeStylesComputableInJsdom(h.host);
     const topbar = h.host.querySelector<HTMLElement>('.hud-topbar');
     const railLeft = h.host.querySelector<HTMLElement>('.hud-rail-left');
     const railRight = h.host.querySelector<HTMLElement>('.hud-rail-right');

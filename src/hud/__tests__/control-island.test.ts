@@ -24,6 +24,8 @@ import { mountDayReplay } from '../components/replay/day-replay';
 import { createReplayController } from '../components/replay/replay-controller';
 import { createMainScreen } from '../screens/main-screen';
 
+import { makeStylesComputableInJsdom } from './helpers/jsdom-styles';
+
 const EMPTY_STATE: WorldState = {
   units: [],
   missions: [],
@@ -105,6 +107,7 @@ describe('主屏结构：底栏 → 贴底居中的控制岛', () => {
 
   test('控制岛绝对定位、贴底、水平居中', () => {
     const { host, unmount } = mountScreen();
+    makeStylesComputableInJsdom(host);
     const island = host.querySelector<HTMLElement>('.hud-bottom-bar');
     expect(island).not.toBeNull();
     const style = getComputedStyle(island as HTMLElement);

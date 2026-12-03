@@ -3,34 +3,62 @@
  *
  * 覆盖四件事：
  *   1. 全量性 —— DETECTABLE_AGENT_KINDS 的 12 种 kind 每个都有预设（漏一个 = 有 agent 掉兜底）；
- *   2. 有效性 —— 每个预设引用的 itemId + variant **逐一**存在于真实素材元数据
- *      （加载 dist/frontend/spritesheets/item-metadata.json，1.4MB 直接加载可接受，
- *      见 task_031 需求 4；素材改名会被测出来）；
+ *   2. 有效性 —— 每个预设引用的 itemId + variant **逐一**存在于仓内最小素材元数据
+ *      （真素材体积大且被 .gitignore 排除，不能依赖 dist/frontend 构建产物）；
  *   3. 可解析性 —— 预设经 PartRegistry.resolveSelections 逐类别**精确命中**
  *      （itemId 属于该类别、变体真实存在，不触发任何回落路径）；
  *   4. 确定性与体面 —— getBrandPreset 同输入同输出（无随机）、未知 kind 走中性兜底、
  *      全部素材避开"不体面"黑名单（伤口/轮椅/绷带/僵尸/骷髅/兽毛/独眼…）。
  *
- * 与其它 appearance 单测的区别：那些用**手写小夹具**锁规则，本测试**读真文件**锁数据 ——
- *   品牌预设的价值就在"挑了真实素材里的具体条目"，用手写夹具等于测了个寂寞。
+ * 与其它 appearance 单测的区别：本测试除了纯函数规则，还用**独立维护的最小元数据**锁住
+ *   预设里的具体 itemId / variant / category / bodyType，防手滑编造或改错选择。
  */
-
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 
 import { DETECTABLE_AGENT_KINDS, type CharacterAppearance } from '../../../core/types';
 import { BRAND_PRESETS, COMMONER_FALLBACK_PRESET, getBrandPreset } from '../brand-presets';
 import { PartRegistry } from '../part-registry';
 
-/** 真实素材元数据（构建产物里的那份，与渲染侧 fetch 到的是同一份内容）。 */
-const METADATA_PATH = path.resolve(
-  __dirname,
-  '../../../../dist/frontend/spritesheets/item-metadata.json'
-);
+/**
+ * 品牌预设引用的最小素材清单（独立于 BRAND_PRESETS 维护）。
+ * 只保留 PartRegistry 解析与这些断言需要的 typeName / required / variants；
+ * 无文件 IO、无构建前置，预设改成清单外的 itemId 或 variant 会立即失败。
+ */
+function metadataPart(typeName: string, variants: readonly string[]) {
+  return { typeName, required: ['male'], variants: [...variants] };
+}
+
+const MINIMAL_METADATA = {
+  shadow: metadataPart('shadow', ['shadow']),
+  body: metadataPart('body', ['light', 'amber', 'taupe']),
+  heads_human_male: metadataPart('head', ['light', 'amber', 'taupe']),
+  eye_color: metadataPart('eye_color', ['brown', 'blue', 'purple', 'orange', 'green']),
+  head_ears_medium: metadataPart('ears', ['light', 'amber', 'taupe']),
+  head_ears_elven: metadataPart('ears', ['amber']),
+  head_nose_straight: metadataPart('nose', ['light', 'amber', 'taupe']),
+  hair_parted: metadataPart('hair', ['chestnut']),
+  hair_long_straight: metadataPart('hair', ['raven']),
+  hair_spiked: metadataPart('hair', ['purple']),
+  hair_shorthawk: metadataPart('hair', ['orange', 'blue']),
+  hair_buzzcut: metadataPart('hair', ['ash']),
+  hair_swoop: metadataPart('hair', ['blue']),
+  hair_plain: metadataPart('hair', ['black', 'dark brown', 'gray', 'light brown', 'chestnut']),
+  torso_clothes_longsleeve2_cardigan: metadataPart('clothes', ['orange', 'blue']),
+  torso_clothes_longsleeve: metadataPart('clothes', ['navy', 'blue']),
+  torso_clothes_tshirt: metadataPart('clothes', ['purple', 'gray']),
+  torso_clothes_longsleeve_formal: metadataPart('clothes', ['white']),
+  torso_armour_leather: metadataPart('armour', ['orange']),
+  legs_pants: metadataPart('legs', ['tan', 'black', 'charcoal', 'navy', 'brown']),
+  legs_pants2: metadataPart('legs', ['leather']),
+  legs_formal: metadataPart('legs', ['gray']),
+  feet_shoes_revised: metadataPart('shoes', ['brown', 'gray']),
+  feet_shoes_basic: metadataPart('shoes', ['black', 'blue', 'brown']),
+  feet_boots_basic: metadataPart('shoes', ['black', 'silver', 'blue']),
+  feet_boots_revised: metadataPart('shoes', ['brown']),
+};
 
 // 解析成 PartRegistry 一次，全部断言复用（parseMetadata 是纯逻辑，不需要 fetch）。
 const registry = new PartRegistry();
-registry.parseMetadata(JSON.parse(fs.readFileSync(METADATA_PATH, 'utf-8')));
+registry.parseMetadata(MINIMAL_METADATA);
 
 /** 所有要校验的预设（品牌库 + 兜底）。 */
 const ALL_PRESETS: ReadonlyArray<readonly [string, CharacterAppearance]> = [
@@ -64,7 +92,7 @@ describe('品牌预设库 · 全量性', () => {
 // 2. 有效性（itemId + variant 真实存在 + 体型支持）
 // ============================================================================
 
-describe('品牌预设库 · 素材有效性（真元数据）', () => {
+describe('品牌预设库 · 素材有效性（最小元数据）', () => {
   test.each(ALL_PRESETS)('%s：每个部位的 itemId 存在、variant 在其变体清单内、支持该体型', (_label, preset) => {
     expect(Object.keys(preset.parts).length).toBeGreaterThan(0);
     for (const [category, value] of Object.entries(preset.parts)) {
