@@ -15,18 +15,21 @@ import { createStore } from '../../core/store';
 import type { HudCommand, ScreenId, UnitView, WorldState } from '../../core/types';
 import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import { createHudBusAdapter, type HudBusAdapter } from '../bridge/bus-adapter';
+import type { GatewayConnectionState, GatewayLinkPort } from '../bridge/gateway-link-port';
+import { runAppAction } from '../lib/app-actions';
 import type { ThemeController, ThemeId } from '../theme/theme-controller';
 
-import { LOG_DRAWER_TAG } from '../panels/log-drawer';
+import { LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
 import { CHARACTER_SCREEN_TAG } from '../screens/character-screen';
 import {
   createMainScreen,
   TOPBAR_ITEM_ROLES,
   TOPBAR_OVERFLOW_ROLES,
+  type MainScreenOptions,
 } from '../screens/main-screen';
 import { demoMode } from '../theme/demo-mode';
 import { SETTINGS_SCREEN_TAG } from '../screens/settings-screen';
-import { STATUS_SCREEN_TAG } from '../screens/status-screen';
+import { STATUS_SCREEN_TAG, type StratStatusScreenElement } from '../screens/status-screen';
 
 /** 主题控制器桩：不实际落皮肤（adapter 的 theme.set 才会调；路由测试用不到） */
 function stubThemeController(): ThemeController {
@@ -68,7 +71,7 @@ interface Harness {
   host: HTMLElement;
 }
 
-function mountHarness(initial?: WorldState): Harness {
+function mountHarness(initial?: WorldState, options: MainScreenOptions = {}): Harness {
   const commands: HudCommand[] = [];
   const store = createStore(initial ?? makeState());
   const themeController = stubThemeController();
@@ -82,7 +85,7 @@ function mountHarness(initial?: WorldState): Harness {
 
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const screen = createMainScreen(adapter);
+  const screen = createMainScreen(adapter, options);
   const unmountScreen = screen.mount(host);
 
   // 首帧同步：与 settings / character 屏的测试夹具同一口径（同 store.subscribe 不会自动回放首帧）。
@@ -105,6 +108,30 @@ function mountHarness(initial?: WorldState): Harness {
       host.remove();
     },
     host,
+  };
+}
+
+/** 多订阅者网关替身：主屏与状态屏同时读同一个端口，不能互相覆盖回调。 */
+function fakeGateway(initial: GatewayConnectionState): {
+  readonly port: GatewayLinkPort;
+  set(next: GatewayConnectionState): void;
+} {
+  let state = initial;
+  const handlers = new Set<(state: GatewayConnectionState) => void>();
+  return {
+    port: {
+      get state() { return state; },
+      subscribe(handler) {
+        handlers.add(handler);
+        handler(state);
+        return () => { handlers.delete(handler); };
+      },
+      refresh: async () => state,
+    },
+    set(next) {
+      state = next;
+      handlers.forEach((handler) => handler(next));
+    },
   };
 }
 
@@ -734,6 +761,111 @@ describe('任务单存在感：主屏挂着任务确认面板', () => {
     const left = h.host.querySelector<HTMLElement>('.hud-rail-left');
     const children = Array.from(left?.children ?? []).map((c) => c.getAttribute('data-role'));
     expect(children).toEqual(['agent-panel', 'mission-confirm']);
+    h.unmount();
+  });
+});
+
+// ============================================================================
+// 低频信息渐进式披露：收起常驻版面，但每项都有可达入口
+// ============================================================================
+
+describe('主屏渐进式披露', () => {
+  test('控制岛不再常驻两枚皮肤按钮；⋯ 菜单保留切换入口', () => {
+    const h = mountHarness(makeState());
+    const panel = h.host.querySelector('strat-command-panel');
+    const ids = Array.from(panel?.shadowRoot?.querySelectorAll('[data-command]') ?? [])
+      .map((button) => button.getAttribute('data-command'));
+    expect(ids).not.toContain('theme.default');
+    expect(ids).not.toContain('theme.pixel');
+
+    h.host.querySelector<HTMLElement>('[data-role="theme"]')
+      ?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
+    expect(h.commands).toContainEqual({ type: 'theme.set', themeId: 'pixel' });
+    h.unmount();
+  });
+
+  test('信息层级收进 ⋯：三档发既有 hud.layer.set，当前档随广播回显', () => {
+    const h = mountHarness(makeState());
+    const options = Array.from(h.host.querySelectorAll<HTMLElement>('[data-role="layer-option"]'));
+    expect(options.map((button) => button.dataset.infoLayer)).toEqual(['L1', 'L2', 'L3']);
+    expect(options[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    options[2]?.click();
+    expect(h.commands).toContainEqual({ type: 'hud.layer.set', layer: 'L3' });
+    h.emit(makeState({ infoLayer: 'L3' }));
+    expect(options[2]?.getAttribute('aria-pressed')).toBe('true');
+    expect(options[0]?.getAttribute('aria-pressed')).toBe('false');
+    h.unmount();
+  });
+
+  test('日志默认折叠；既有展开入口可用，展开后真实通知入列', () => {
+    const h = mountHarness(makeState({ notices: [{
+      id: 'n1', level: 'info', text: '一条日志', createdAt: 0, expiresAt: 10_000,
+    }] }));
+    const drawer = h.host.querySelector(LOG_DRAWER_TAG) as StratLogDrawerElement;
+    expect(drawer.collapsed).toBe(true);
+    expect(drawer.hasAttribute('collapsed')).toBe(true);
+    expect(drawer.shadowRoot?.querySelectorAll('[data-role="row"]')).toHaveLength(0);
+
+    drawer.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="toggle"]')?.click();
+    expect(drawer.collapsed).toBe(false);
+    expect(drawer.shadowRoot?.querySelectorAll('[data-role="row"]')).toHaveLength(1);
+    h.unmount();
+  });
+
+  test('态势默认收起；徽标数活跃任务与存活通知，按钮和 app action 都能展开', () => {
+    const h = mountHarness(makeState({
+      missions: [
+        { id: 'm1', title: '在办', phase: 'running', unitIds: [], createdAt: 1 },
+        { id: 'm2', title: '完成', phase: 'done', unitIds: [], createdAt: 2 },
+      ],
+      notices: [{ id: 'n1', level: 'info', text: '未读', createdAt: 0, expiresAt: 10_000 }],
+    }));
+    const statusHost = h.host.querySelector<HTMLElement>('[data-role="status-screen"]');
+    const badge = h.host.querySelector<HTMLElement>('[data-role="status-badge"]');
+    expect(statusHost?.hidden).toBe(true);
+    expect(badge?.hidden).toBe(false);
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.title).toBe('活跃任务 1 · 未读通知 1');
+
+    const toggle = h.host.querySelector<HTMLElement>('[data-role="status-toggle"]');
+    toggle?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
+    expect(statusHost?.hidden).toBe(false);
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+
+    toggle?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
+    expect(statusHost?.hidden).toBe(true);
+    if (statusHost) statusHost.scrollIntoView = jest.fn();
+    expect(runAppAction('focus-status-screen')).toBe(true);
+    expect(statusHost?.hidden).toBe(false);
+    h.unmount();
+  });
+
+  test('gateway 降级自动展开系统状态；恢复在线只收自动展开的面板', () => {
+    const gateway = fakeGateway('online');
+    const h = mountHarness(makeState(), { gateway: gateway.port });
+    const statusHost = h.host.querySelector<HTMLElement>('[data-role="status-screen"]');
+    const screen = h.host.querySelector(STATUS_SCREEN_TAG) as StratStatusScreenElement;
+    const systemSection = screen.shadowRoot?.querySelector<HTMLElement>('[data-role="system-section"]');
+    expect(statusHost?.hidden).toBe(true);
+    expect(systemSection?.hidden).toBe(true);
+
+    gateway.set('degraded');
+    expect(statusHost?.hidden).toBe(false);
+    expect(statusHost?.hasAttribute('data-connection-alert')).toBe(true);
+    expect(systemSection?.hidden).toBe(false);
+    expect(h.host.querySelector('[data-role="status-toggle"]')?.getAttribute('variant')).toBe('danger');
+
+    gateway.set('online');
+    expect(statusHost?.hidden).toBe(true);
+    expect(systemSection?.hidden).toBe(true);
+
+    // 用户手动打开后，异常恢复不能把面板从用户手里收走。
+    const toggle = h.host.querySelector<HTMLElement>('[data-role="status-toggle"]');
+    toggle?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
+    gateway.set('offline');
+    gateway.set('online');
+    expect(statusHost?.hidden).toBe(false);
     h.unmount();
   });
 });

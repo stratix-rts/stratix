@@ -71,13 +71,20 @@ function makeState(partial: Partial<WorldState> = {}): WorldState {
   };
 }
 
-/** 主题控制器桩：只落皮肤不发命令（换皮肤与本体检无关）。 */
+/** 主题控制器桩：记录当前皮肤并通知订阅者，验证 ⋯ 的往返切换。 */
 function stubThemeController(): ThemeController {
+  let current: ThemeId = 'default';
+  const listeners = new Set<(id: ThemeId) => void>();
   return {
-    apply: (_id: ThemeId) => undefined,
-    get current(): ThemeId | null { return null; },
-    // 皮肤订阅（@since v3.6，task_115）：桩不通知任何人，但接口必须齐 —— 否则类型不过。
-    subscribe: () => () => undefined,
+    apply: (id: ThemeId) => {
+      current = id;
+      listeners.forEach((listener) => listener(id));
+    },
+    get current(): ThemeId | null { return current; },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }
 
@@ -549,20 +556,18 @@ describe('体检 · 小地图（Z3）', () => {
 // 体检表 · 控制岛命令面板（Z4，task_090）
 // ============================================================================
 
-describe('体检 · 控制岛命令面板（6 条）', () => {
-  test('22. 面板渲染出 6 条全局命令（1 行 6 条口径）', () => {
+describe('体检 · 控制岛命令面板（4 条高频命令）', () => {
+  test('22. 面板渲染出 4 条全局命令；皮肤切换不再常驻', () => {
     const h = mountHud();
     const buttons = Array.from(
       h.commandPanel().shadowRoot?.querySelectorAll<HTMLButtonElement>('button.command') ?? [],
     );
-    expect(buttons).toHaveLength(6);
+    expect(buttons).toHaveLength(4);
     expect(buttons.map((b) => b.getAttribute('data-command'))).toEqual([
       'mission.create',
       'chat.open',
       'character.open',
       'settings.open',
-      'theme.default',
-      'theme.pixel',
     ]);
     h.unmount();
   });
@@ -588,16 +593,19 @@ describe('体检 · 控制岛命令面板（6 条）', () => {
     h.unmount();
   });
 
-  test('26. 点「切换到像素风」→ theme.set pixel 真的派发', () => {
+  test('26. 皮肤收进 ⋯：点菜单项 → theme.set pixel 真的派发', () => {
     const h = mountHud();
-    clickCommand(h, 'theme.pixel');
+    h.hudRoot.querySelector<HTMLElement>('[data-role="theme"]')
+      ?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
     expect(h.commands).toContainEqual({ type: 'theme.set', themeId: 'pixel' });
     h.unmount();
   });
 
-  test('27. 点「切换到现代风」→ theme.set default 真的派发', () => {
+  test('27. ⋯ 菜单再点一次 → theme.set default 真的派发（功能未删）', () => {
     const h = mountHud();
-    clickCommand(h, 'theme.default');
+    const theme = h.hudRoot.querySelector<HTMLElement>('[data-role="theme"]');
+    theme?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
+    theme?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
     expect(h.commands).toContainEqual({ type: 'theme.set', themeId: 'default' });
     h.unmount();
   });

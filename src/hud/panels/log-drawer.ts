@@ -135,6 +135,8 @@ export function defineLogDrawer(): typeof HTMLElement {
     connectedCallback(): void {
       // 幂等：hot-reload / 反复挂卸会重复进入，必须能安全重建。
       if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+      // 首帧与 toggleCollapsed 使用同一个宿主属性口径，外部布局/测试无需等一次点击。
+      this.toggleAttribute('collapsed', this._collapsed);
       // 统一空态组件（task_136）：先注册再渲染（幂等，重复 define 不抛）。
       defineEmptyState();
       this.renderChrome();
@@ -470,9 +472,15 @@ export function defineLogDrawer(): typeof HTMLElement {
  * 挂载工厂：本仓库面板的统一装配口径（与 main-screen / agent-panel 一致）——
  *   建元素、注入 adapter、挂进容器，返回 unmount 闭包。
  */
-export function mountLogDrawer(deps: LogDrawerDeps, host: HTMLElement): () => void {
+export function mountLogDrawer(
+  deps: LogDrawerDeps,
+  host: HTMLElement,
+  options: { readonly collapsed?: boolean } = {},
+): () => void {
   defineLogDrawer();
   const element = document.createElement(LOG_DRAWER_TAG) as StratLogDrawerElement;
+  // 主屏首帧即折叠：在入 DOM 前走既有 toggle，避免先展开再收起造成闪帧。
+  if (options.collapsed === true) element.toggleCollapsed();
   element.adapter = deps;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订，订阅随之释放。
