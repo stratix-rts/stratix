@@ -172,6 +172,8 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
       const copilot = h.booted.copilot!;
       const collaboration = copilot.collaboration!;
       expect(collaboration).toBe(h.booted.collaboration);
+      expect(copilot.jointDebug).toBe(h.booted.jointDebug);
+      expect(copilot.jointDebug).not.toBeNull();
 
       const injected = collaboration.injectContract({
         sourceInstanceId: 'wsp_beta', targetInstanceId: 'wsp_alpha', targetCharacterId: CHARACTER_ID,

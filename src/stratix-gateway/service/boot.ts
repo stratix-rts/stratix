@@ -39,11 +39,18 @@ import {
   type AtlasCopilotService,
 } from '../../app/services/atlas-copilot-service';
 import {
+  createAtlasJointDebugService,
+  type AtlasJointDebugService,
+} from '../../app/services/atlas-joint-debug-service';
+import { createNodeAtlasJointDebugVerifier } from '../../app/services/atlas-joint-debug-verifier-node';
+import {
   createAtlasProjectionService,
   type AtlasProjectionService,
 } from '../../app/services/atlas-projection-service';
+import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
 import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
+import { createNodeAtlasJointDebugStore } from '../../app/services/persistence/atlas-joint-debug-store-node';
 import {
   readNodeAtlasProjectContract,
   verifyAtlasProjectContract,
@@ -75,6 +82,7 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { loadTaskById } from '../../app/services/persistence/task-record-dao';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -156,6 +164,8 @@ export interface BootedStratixService {
   readonly copilot: AtlasCopilotService | null;
   /** task_175：只读契约与 xproject 信箱；无数据库时不提供消息通道。 */
   readonly collaboration: AtlasCollaborationService | null;
+  /** task_176：三段式联调；必须同时具备数据库名册与编排状态落盘目录。 */
+  readonly jointDebug: AtlasJointDebugService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -301,6 +311,19 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         mailbox: createSqliteAtlasCrossProjectMessageStore(options.db),
       })
     : null;
+  const jointDebug = options.db && options.dataDir && collaboration
+    ? createAtlasJointDebugService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        getTask: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)
+          ?? loadTaskById(options.db!, taskId),
+        listCharacters,
+        collaboration,
+        verifier: createNodeAtlasJointDebugVerifier(),
+        integrationPipeline: createNodeIntegrationPipeline({ logger }),
+        store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
+      })
+    : null;
   const copilot = options.db && atlas
     ? createAtlasCopilotService({
         store,
@@ -309,6 +332,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         tasks: service.task,
         listCharacters,
         collaboration: collaboration ?? undefined,
+        jointDebug: jointDebug ?? undefined,
         projectDescription: (instanceId) => {
           const instance = instanceRegistry.get(instanceId);
           return instance ? readAtlasProjectDescription(instance) : '';
@@ -381,5 +405,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, stop };
+  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug, stop };
 }
