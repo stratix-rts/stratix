@@ -110,7 +110,7 @@
     "mitt": "^3.0.1",
     "module-alias": "^2.3.4",
     "openai": "^6.25.0",
-    "phaser": "^3.90.0",
+    "phaser": "^4.2.1",
     "sql.js": "^1.14.1",
     "tsconfig-paths": "^4.2.0",
     "vue": "^3.5.28",
