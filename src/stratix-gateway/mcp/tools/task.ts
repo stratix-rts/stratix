@@ -25,11 +25,13 @@ import {
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
   MAX_TASK_SUMMARY_LEN,
+  type TaskWorkspaceSpec,
 } from '../../../core/types';
 import {
   countCodePoints,
   optionalBoolean,
   optionalInteger,
+  optionalObject,
   optionalString,
   optionalStringOrNull,
   requireString,
@@ -57,6 +59,19 @@ const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
 
+function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
+  const value = optionalObject(args, 'workspace');
+  if (!value) return undefined;
+  const baseRef = optionalString(value, 'base_ref');
+  const branch = optionalString(value, 'branch');
+  const retain = optionalBoolean(value, 'retain', true);
+  return {
+    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+    retain,
+  };
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -70,6 +85,8 @@ export const taskAssignTool: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
+    'workspace 可声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log 后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
@@ -115,6 +132,19 @@ export const taskAssignTool: ToolSpec = {
         maximum: MAX_TASK_OUTPUT_EVENTS,
         description:
           '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
+      },
+      workspace: {
+        type: 'object',
+        properties: {
+          base_ref: { type: 'string', description: '基点 ref，缺省 HEAD；派发时固定为 commit。' },
+          branch: { type: 'string', description: '新分支名，缺省 stratix/<task_id>。' },
+          retain: {
+            type: 'boolean',
+            default: true,
+            description: '终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。',
+          },
+        },
+        additionalProperties: false,
       },
       origin: {
         type: 'string',
@@ -163,6 +193,7 @@ export const taskAssignTool: ToolSpec = {
         : requestedMaxOutputEvents === 0
           ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
           : requestedMaxOutputEvents;
+    const workspace = optionalWorkspace(args);
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -226,6 +257,7 @@ export const taskAssignTool: ToolSpec = {
       timeoutMs: requestedTimeout,
       idleTimeoutMs,
       maxOutputEvents,
+      workspace,
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
@@ -255,6 +287,13 @@ export const taskAssignTool: ToolSpec = {
         timeout_ms: created.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
         idle_timeout_ms: created.idleTimeoutMs ?? null,
         max_output_events: created.maxOutputEvents ?? null,
+        workspace: created.workspace
+          ? {
+              base_ref: created.workspace.baseRef ?? 'HEAD',
+              branch: created.workspace.branch ?? `stratix/${created.id}`,
+              retain: created.workspace.retain ?? true,
+            }
+          : null,
         queued_at: created.createdAt,
         poll: {
           tool: 'stratix_task_status',
@@ -341,6 +380,13 @@ export const taskStatusTool: ToolSpec = {
         output,
         output_truncated: outputTruncated,
         plan: task.plan ?? null,
+        workspace: task.workspace
+          ? {
+              base_ref: task.workspace.baseRef ?? 'HEAD',
+              branch: task.workspace.branch ?? `stratix/${task.id}`,
+              retain: task.workspace.retain ?? true,
+            }
+          : null,
         poll: {
           tool: 'stratix_task_status',
           args: { task_id: task.id },

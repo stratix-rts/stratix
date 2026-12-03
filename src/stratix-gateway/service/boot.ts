@@ -186,6 +186,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ...(options.createTransport ? { createTransport: options.createTransport } : {}),
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       rescueTaskArtifacts,
+      // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
+      cwdProvider: () => {
+        const active = store.getState().activeInstanceId;
+        return (active ? resolveInstanceRoot(active) : undefined) ?? nodeProcessCwd();
+      },
     },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),

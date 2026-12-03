@@ -13,6 +13,10 @@ export interface TaskArtifactRescueInput {
   readonly cwd: string;
   /** task-session-recorder 已记录的会话事件（JSONL）。 */
   readonly sessionLog: string;
+  /** 托管工作区的固定基点；给出时另存 base..HEAD 的完整 diff 与 HEAD commit 证据。 */
+  readonly baseCommit?: string;
+  /** 托管工作区即使没有未提交改动也要落 commit/diff/log；普通主检出缺省仍为 false。 */
+  readonly includeClean?: boolean;
 }
 
 export interface TaskArtifactRescueResult {
@@ -20,6 +24,8 @@ export interface TaskArtifactRescueResult {
   readonly directory: string;
   /** git status --porcelain 的非空行数。 */
   readonly changes: number;
+  /** 保存时的 HEAD（托管工作区证据）；旧调用方可忽略。 */
+  readonly headCommit?: string;
 }
 
 /**

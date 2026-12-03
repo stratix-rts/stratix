@@ -116,6 +116,7 @@ export interface TaskManager {
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
   startTask(taskId: string): CharacterTask | null;
@@ -199,6 +200,7 @@ class Manager implements TaskManager {
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const state = this.store.getState();
@@ -243,6 +245,7 @@ class Manager implements TaskManager {
         timeoutMs: input.timeoutMs,
         idleTimeoutMs: input.idleTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
+        workspace: input.workspace,
         // 盖上副本归属（@since v3.3，task_204）：与加载侧同口径（instance-loader 读出来时也盖）。
         instanceId: scope,
       });

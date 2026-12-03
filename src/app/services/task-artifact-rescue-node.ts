@@ -65,7 +65,7 @@ export function createNodeTaskArtifactRescue(
   const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
   const gitOptions = { timeoutMs, maxBuffer };
 
-  return async ({ taskId, cwd, sessionLog }): Promise<TaskArtifactRescueResult | null> => {
+  return async ({ taskId, cwd, sessionLog, baseCommit, includeClean }): Promise<TaskArtifactRescueResult | null> => {
     try {
       // taskId 会进入文件路径；core 生成的 id 天然安全，这里挡住外部注入的目录穿越。
       if (!/^[A-Za-z0-9_-]+$/.test(taskId)) {
@@ -75,7 +75,7 @@ export function createNodeTaskArtifactRescue(
       // 非 git 目录会在这里以非零退出，统一走下方 best-effort 降级。
       const status = await runGit(cwd, ['status', '--porcelain'], gitOptions);
       const changes = status.split(/\r?\n/).filter((line) => line.length > 0).length;
-      if (changes === 0) return null;
+      if (changes === 0 && !includeClean) return null;
 
       // 两项读取互不依赖，并行度固定为 2；diff HEAD 同时覆盖 staged 与 unstaged 的已跟踪改动。
       const [diff, untracked] = await Promise.all([
@@ -85,14 +85,27 @@ export function createNodeTaskArtifactRescue(
 
       const directory = path.join(options.dataDir, 'task-artifacts', taskId);
       await fs.mkdir(directory, { recursive: true });
-      // 写集合固定为 4 个文件，无随输入增长的并发；任何写失败都不返回“已保存”。
-      await Promise.all([
+      const writes: Array<Promise<void>> = [
         fs.writeFile(path.join(directory, 'status.txt'), status, 'utf8'),
         fs.writeFile(path.join(directory, 'uncommitted.diff'), diff, 'utf8'),
         fs.writeFile(path.join(directory, 'untracked.txt'), untracked, 'utf8'),
         fs.writeFile(path.join(directory, 'session.log'), sessionLog, 'utf8'),
-      ]);
-      return { directory, changes };
+      ];
+      let headCommit: string | undefined;
+      if (baseCommit) {
+        const [commit, workspaceDiff] = await Promise.all([
+          runGit(cwd, ['log', '-1', '--format=%H%n%h %s'], gitOptions),
+          runGit(cwd, ['diff', baseCommit, 'HEAD'], gitOptions),
+        ]);
+        headCommit = commit.split(/\r?\n/, 1)[0];
+        writes.push(
+          fs.writeFile(path.join(directory, 'commit.txt'), commit, 'utf8'),
+          fs.writeFile(path.join(directory, 'workspace.diff'), workspaceDiff, 'utf8')
+        );
+      }
+      // 文件集合有界；任何写失败都不返回“已保存”。
+      await Promise.all(writes);
+      return { directory, changes, ...(headCommit ? { headCommit } : {}) };
     } catch (error) {
       options.logger?.(
         `[task-artifact-rescue] 保存失败（${taskId}/${cwd}）：${describe(error)}`

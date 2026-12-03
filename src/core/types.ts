@@ -549,6 +549,19 @@ export interface CharacterTask {
   readonly idleTimeoutMs?: number;
   /** 可选输出事件预算；缺省 = 不限，保持任务既有行为。 */
   readonly maxOutputEvents?: number;
+  /**
+   * 可选隔离工作区规格。缺省 = 沿用活跃实例目录（旧行为）；给出时由 app/Node 执行环
+   * 固定 base commit、创建独立 git worktree，并把分支随任务快照保留供审计。
+   */
+  readonly workspace?: TaskWorkspaceSpec;
+}
+
+/** 派单时的隔离工作区声明；baseRef / branch 缺省分别由执行环解析为 HEAD / stratix/<taskId>。 */
+export interface TaskWorkspaceSpec {
+  readonly baseRef?: string;
+  readonly branch?: string;
+  /** true（缺省）= 任务终态后保留目录；false = 保存 WIP commit/diff/log 后回收目录。 */
+  readonly retain?: boolean;
 }
 
 // ============================================================================
@@ -1902,6 +1915,8 @@ export type HudCommand =
       idleTimeoutMs?: number;
       /** 可选输出事件预算；缺省不限。 */
       maxOutputEvents?: number;
+      /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
+      workspace?: TaskWorkspaceSpec;
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;

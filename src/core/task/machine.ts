@@ -125,6 +125,7 @@ export function createQueuedTask(input: {
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
   readonly maxOutputEvents?: number;
+  readonly workspace?: import('../types').TaskWorkspaceSpec;
 }): CharacterTask {
   return {
     id: input.id,
@@ -142,6 +143,7 @@ export function createQueuedTask(input: {
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     ...(input.idleTimeoutMs !== undefined ? { idleTimeoutMs: input.idleTimeoutMs } : {}),
     ...(input.maxOutputEvents !== undefined ? { maxOutputEvents: input.maxOutputEvents } : {}),
+    ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
   };
 }
 

@@ -802,6 +802,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           timeoutMs: command.timeoutMs,
           idleTimeoutMs: command.idleTimeoutMs,
           maxOutputEvents: command.maxOutputEvents,
+          workspace: command.workspace,
         });
         return;
       // @since v3.23 排队任务取消(task_047):同口径直调 manager。相位裁决(仅 queued 可取消)

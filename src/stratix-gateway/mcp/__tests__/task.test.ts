@@ -66,6 +66,7 @@ interface AssignData {
   timeout_ms: number;
   idle_timeout_ms: number | null;
   max_output_events: number | null;
+  workspace: { base_ref: string; branch: string; retain: boolean } | null;
   queued_at: number;
   poll: { tool: string; args: { task_id: string } };
 }
@@ -81,6 +82,7 @@ interface StatusData {
   output: string;
   output_truncated: boolean;
   plan: string | null;
+  workspace: { base_ref: string; branch: string; retain: boolean } | null;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -200,6 +202,24 @@ describe('stratix_task_assign / stratix_task_status', () => {
     });
     expect(custom.idle_timeout_ms).toBe(240000);
     expect(custom.max_output_events).toBe(10000);
+  });
+
+  it('workspace 经 MCP → runtime → core 落地，缺省 branch/base_ref/retain 可回读', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '隔离执行', workspace: { base_ref: 'master', retain: false },
+    });
+    expect(data.workspace).toEqual({
+      base_ref: 'master', branch: `stratix/${data.task_id}`, retain: false,
+    });
+    expect(store.getState().tasks?.[0]?.workspace).toEqual({ baseRef: 'master', retain: false });
+    await expect(callStatus(host, { task_id: data.task_id })).resolves.toMatchObject({
+      workspace: data.workspace,
+    });
+
+    await expect(callAssign(host, {
+      character: 'ch_kimi', prompt: '坏参数', workspace: { retain: 'yes' },
+    })).rejects.toMatchObject({ code: 'invalid_arguments' });
   });
 
   it('idle / 输出预算越界 → invalid_arguments，且零派单副作用', async () => {
