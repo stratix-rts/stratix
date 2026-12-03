@@ -85,14 +85,13 @@ import { defineEmptyState, EMPTY_STATE_TAG } from '../components/empty-state/emp
 // 成长曲线 canvas 组件（纯展示；时序聚合在上面的 growth-catalog，本屏只喂数据）。
 import {
   defineStratGrowthChart,
-  GROWTH_CHART_TAG,
-  type StratGrowthChartElement,
 } from '../components/growth-chart/growth-chart';
 import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
 
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
 import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
+import { CharacterGrowthData } from './character-growth-data';
 import {
   bindCharacterScreenEvents,
   type CharacterScreenEventHandlers,
@@ -128,8 +127,6 @@ import {
 } from './character-catalog';
 // 成长看板（@since v3.36，task_061）：纯函数目录 + 视图模型形状（数据经 GrowthStatsPort 注入）。
 import {
-  buildExpSeries,
-  extractMilestones,
   type GrowthExpEvent,
   type GrowthOverviewRow,
   type GrowthRankMode,
@@ -268,22 +265,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private _editorTab: CharacterEditorTab = 'appearance';
 
     // —— 成长看板状态（@since v3.36，task_061）——
-    /** 数据口（注入件；null = 全部区块引导语降级）。 */
-    private _growthPort: GrowthStatsPort | null = null;
-    /** overview() 最近一次成功快照（null = 未取到：未接 / 失败时保留旧值，首取失败为 null）。 */
-    private _growthRows: readonly GrowthOverviewRow[] | null = null;
-    /** overview 是否已判定不可用（端口在但持续取回 null —— 非 Electron / IPC 故障，文案降级用）。 */
-    private _growthUnavailable = false;
-    /** overview 在途标记 + 完成时刻（节流：TTL 内不重取，同 taskStats 的「打开时刷一次」口径）。 */
-    private _overviewLoading = false;
-    private _overviewLoadedAt = 0;
-    /** 单角色明细缓存（key = characterId；tab 激活时重拉，期间复用）。 */
-    private _growthEvents = new Map<string, readonly GrowthExpEvent[]>();
-    private _growthTasks = new Map<string, readonly GrowthTaskInput[]>();
-    /** 明细在途的角色 id（防同角色并发重拉；null = 空闲）。 */
-    private _growthLoadingId: string | null = null;
-    /** 聚合桶的「今天」基准（明细到达时刻定格 —— 重渲染不漂桶，纯函数可复算）。 */
-    private _growthNowMs: number | null = null;
+    private readonly _growth = new CharacterGrowthData();
     /** 全场总览排行键（等级 / 经验 / 完成率 / 活跃度；纯展示态，跨重渲染保留）。 */
     private _rankMode: GrowthRankMode = 'level';
     /** 人设草稿所属角色 id（换编辑对象即重置，与形象草稿同口径）。 */
@@ -324,32 +306,19 @@ export function defineCharacterScreen(): typeof HTMLElement {
       this.refresh();
     }
 
-    get growthPort(): GrowthStatsPort | null { return this._growthPort; }
+    get growthPort(): GrowthStatsPort | null { return this._growth.port; }
     set growthPort(value: GrowthStatsPort | null) {
-      // 端口换了：快照 / 缓存 / 不可用标记全部重置（旧端口的数据不 Guaranteed 同源），
-      // 下一次渲染重拉（与 appearancePort 同口径：换桩 = 换真相源）。
-      this._growthPort = value;
-      this._growthRows = null;
-      this._growthUnavailable = false;
-      this._overviewLoading = false;
-      this._overviewLoadedAt = 0;
-      this._growthEvents.clear();
-      this._growthTasks.clear();
-      this._growthLoadingId = null;
-      this._growthNowMs = null;
+      // 换端口 = 换真相源；快照 / 缓存 / 不可用标记全部重置后重画。
+      this._growth.setPort(value);
       this.refresh();
     }
 
-    get growthOverviewRows(): readonly GrowthOverviewRow[] | null { return this._growthRows; }
+    get growthOverviewRows(): readonly GrowthOverviewRow[] | null { return this._growth.rows; }
 
     get growthRankMode(): GrowthRankMode { return this._rankMode; }
 
     growthDetailOf(characterId: string): { readonly events: readonly GrowthExpEvent[]; readonly tasks: readonly GrowthTaskInput[] } | null {
-      if (!this._growthEvents.has(characterId) && !this._growthTasks.has(characterId)) return null;
-      return {
-        events: this._growthEvents.get(characterId) ?? [],
-        tasks: this._growthTasks.get(characterId) ?? [],
-      };
+      return this._growth.detailOf(characterId);
     }
 
     appearanceDraftOf(characterId: string): import('../../core/types').CharacterAppearance | null {
@@ -413,10 +382,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       this._nameDraft = null;
       this._nameError = null;
       // 成长看板（task_061）：缓存清空（在途回调被 isConnected 守门，卸载后不再重画）。
-      this._growthEvents.clear();
-      this._growthTasks.clear();
-      this._growthLoadingId = null;
-      this._overviewLoading = false;
+      this._growth.resetTransient();
     }
 
     refresh(): void {
@@ -589,8 +555,13 @@ export function defineCharacterScreen(): typeof HTMLElement {
       box.innerHTML = disclosed + this.renderCards(model);
       this.syncAppearanceCanvas();
       // 成长看板（task_061）：曲线画布喂数据（元素刚重建，setData 即画）+ 节流拉取数据。
-      this.syncGrowthChart();
-      this.ensureGrowthData();
+      this._growth.syncChart(this.shadowRoot, this.activeCharacter());
+      this._growth.ensureData({
+        editorTab: this._editorTab,
+        focus: this.activeCharacter(),
+        isConnected: () => this.isConnected,
+        onUpdate: () => this.forceRerender(),
+      });
       this._experience.applyPulse(this, gains);
     }
 
@@ -633,11 +604,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       // 与 taskStats 的「打开时刷一次」同口径，期间的新事件下次打开再读）。
       if (tab === 'growth') {
         const focus = this.activeCharacter();
-        if (focus) {
-          this._growthEvents.delete(focus.id);
-          this._growthTasks.delete(focus.id);
-        }
-        this._growthNowMs = null;
+        this._growth.invalidateDetail(focus?.id ?? null);
       }
       this._editorTab = tab;
       this._personaWarn = null;
@@ -663,86 +630,14 @@ export function defineCharacterScreen(): typeof HTMLElement {
             : this._editorTab === 'growth'
               ? renderCharacterGrowthTab({
                   characterId: focus.id,
-                  nowMs: this._growthNowMs ?? Date.now(),
+                  nowMs: this._growth.nowMs ?? Date.now(),
                   detail: this.growthDetailOf(focus.id),
-                  row: this._growthRows?.find((r) => r.characterId === focus.id) ?? null,
+                  row: this._growth.rows?.find((r) => r.characterId === focus.id) ?? null,
                 })
               : this.renderAppearanceEditor();
       return renderCharacterEditorCenter(focus, this._editorTab, this.isPersonaDirty(), body);
     }
 
-    // —— 成长看板（@since v3.36，task_061）——
-
-    /** overview 节流窗口：TTL 内不重取（打开屏 / 切排行时最多一次现取，之后复用快照）。 */
-    private static readonly GROWTH_OVERVIEW_TTL_MS = 60_000;
-
-    /**
-     * 节流拉取：overview（TTL 门控）+ 当前编辑对象的明细（成长 tab 激活且无缓存时）。
-     * fire-and-forget：取回后 forceRerender（growth 数据不在 WorldState 签名里，必须显式触发）；
-     * 卸载后不重画（isConnected 守门）。失败保留旧快照（null 结果只标记不可用，不清已取到的数据）。
-     */
-    private ensureGrowthData(): void {
-      const port = this._growthPort;
-      if (!port) return;
-      const now = Date.now();
-      // 重取门控：成功后 TTL 内不重取；首取失败（持续 null）不再无限重拉 —— 首败即停
-      //（_growthUnavailable 置位，文案降级「未接上」；只有换端口才重新尝试 —— 否则每次
-      // forceRerender 后果 Overview 又是 null → 又重拉 → 死循环）。
-      const overviewStale =
-        this._growthRows === null ? !this._growthUnavailable : now - this._overviewLoadedAt > CharacterScreen.GROWTH_OVERVIEW_TTL_MS;
-      if (!this._overviewLoading && overviewStale) {
-        this._overviewLoading = true;
-        void port
-          .overview()
-          .then((rows) => {
-            this._overviewLoading = false;
-            this._overviewLoadedAt = Date.now();
-            // 首败才置不可用（已有快照时刷新失败 → 保留旧快照继续展示，旧数据比误导性强）。
-            this._growthUnavailable = rows === null && this._growthRows === null;
-            if (rows !== null) this._growthRows = rows;
-            if (this.isConnected) this.forceRerender();
-          })
-          .catch(() => {
-            this._overviewLoading = false;
-            this._growthUnavailable = true;
-          });
-      }
-      if (this._editorTab !== 'growth') return;
-      const focus = this.activeCharacter();
-      if (!focus || this._growthLoadingId === focus.id || this._growthEvents.has(focus.id)) return;
-      this._growthLoadingId = focus.id;
-      const characterId = focus.id;
-      void Promise.all([port.expEvents(characterId), port.recentTasks(characterId)])
-        .then(([events, tasks]) => {
-          this._growthLoadingId = null;
-          // 桶基准定格在数据到达时刻：重渲染不再漂桶（纯函数复算同一批桶）。
-          this._growthNowMs = Date.now();
-          if (events !== null) this._growthEvents.set(characterId, events);
-          if (tasks !== null) this._growthTasks.set(characterId, tasks);
-          if (this.isConnected) this.forceRerender();
-        })
-        .catch(() => {
-          this._growthLoadingId = null;
-        });
-    }
-
-    /** 折线画布喂数据：元素每次重渲染重建，重建后 setData 即重画（无跨渲染态）。 */
-    private syncGrowthChart(): void {
-      const chart = this.shadowRoot?.querySelector<StratGrowthChartElement>('[data-role="growth-chart"]');
-      if (!chart) return;
-      const focus = this.activeCharacter();
-      if (!focus) return;
-      const events = this._growthEvents.get(focus.id);
-      if (!events || events.length === 0) return;
-      const nowMs = this._growthNowMs ?? Date.now();
-      chart.setData(buildExpSeries(events, nowMs), extractMilestones(events));
-    }
-
-    /**
-     * 成长 tab：上部 exp 折线（近 30 天 + 升级里程碑标记）/ 中部任务状态分布条（六态色块 + 计数）/
-     * 下部近 7 天活动热力（日粒度）/ 末尾履历时间线（建档 + 升级 + 终态任务）。
-     * 空数据准则：各区块无数据一律引导语，不空白不造假。
-     */
     /** 预设重套：预设覆写草稿（显式动作 = 用户要求的替换，043 同口径）；未保存前不落库。 */
     private applyPersonaPreset(presetId: string): void {
       const focus = this.activeCharacter();
@@ -970,9 +865,9 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private renderFocus(model: CharacterScreenModel): string {
       return renderCharacterFocus(model, this.activeCharacter(), (cardId) => renderCharacterCardStats({
         cardId,
-        portAvailable: this._growthPort !== null,
-        unavailable: this._growthUnavailable,
-        rows: this._growthRows,
+        portAvailable: this._growth.port !== null,
+        unavailable: this._growth.unavailable,
+        rows: this._growth.rows,
       }));
     }
 
@@ -992,7 +887,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
         rankedCards: model.cards.length === 0 ? [] : rankCharacterCards(
           model,
           this._state?.characters ?? [],
-          this._growthRows,
+          this._growth.rows,
           this._rankMode,
         ),
         activeCharacterId: this.activeCharacter()?.id ?? null,
