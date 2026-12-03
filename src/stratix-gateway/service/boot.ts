@@ -44,6 +44,8 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { worldStore, type CoreStore } from '../../core/store';
 
@@ -145,6 +147,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   两个端口共用**同一份**解析口（物化要它找 `.stratix/roster`，归档要它找 `.stratix/history`）
   //   —— 一份解析口 ⇒ 两处不会各自解释出不同的根。
   const resolveInstanceRoot = createInstanceRootResolver(instanceRegistry);
+  // 活跃失败与启动孤儿对账共用同一套现场保存实现 / 数据目录；构造本身零 IO。
+  const rescueTaskArtifacts = createNodeTaskArtifactRescue({
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+    logger,
+  });
   // 装载端口要有库才装得动（读库在 app 侧）；无库 = 不接（`project.enter` 走「未落地」，
   //   如实说清没接上，不假装能进）。
   const instanceLoader = options.db
@@ -156,6 +163,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           // 步 N6（@since v3.3，task_202 / M2-05）：物化点要知道「这个副本的项目根在哪」
           //   —— roster 契约在副本根的 `.stratix/roster`。
           resolveInstanceRoot,
+          rescueTaskArtifacts,
         }),
         pathExists: nodePathExists,
       })
@@ -177,6 +185,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     taskExecution: {
       ...(options.createTransport ? { createTransport: options.createTransport } : {}),
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+      rescueTaskArtifacts,
     },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),

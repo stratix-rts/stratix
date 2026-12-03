@@ -415,31 +415,54 @@ export function loadRecentTasks(
        LIMIT ?`
     )
     .all(characterId, ...scope.params, limit) as Array<Record<string, unknown>>;
-  return rows
-    .map((row) => ({
-      id: String(row.id),
-      characterId: String(row.character_id),
-      prompt: String(row.prompt ?? ''),
-      status: (PERSISTED_TASK_STATUSES as readonly string[]).includes(String(row.status))
-        ? (String(row.status) as PersistedTaskStatus)
-        : 'failed', // CHECK 约束兜底：词表外的 status 理论上进不来，防御性归一不抛
-      output: String(row.output ?? ''),
-      createdAt: Number(row.created_at ?? 0),
-      startedAt: row.started_at === null || row.started_at === undefined ? null : Number(row.started_at),
-      endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
-      // 老库行（v5 及以前）没有该列 → undefined（消费方口径：undefined = 无成果物，降级纯文本）。
-      artifacts: typeof row.artifacts === 'string' && row.artifacts.length > 0 ? row.artifacts : undefined,
-      // 计划草稿（task_049）：同 artifacts 口径 —— 老库行 / 非审批任务 → undefined。
-      plan: typeof row.plan === 'string' && row.plan.length > 0 ? row.plan : undefined,
-      // 流水线归属（task_051）：老库行（v7 及以前）/ 非流水线任务 → undefined。
-      pipelineId: typeof row.pipeline_id === 'string' && row.pipeline_id.length > 0 ? row.pipeline_id : undefined,
-      missionId: typeof row.mission_id === 'string' && row.mission_id.length > 0 ? row.mission_id : undefined,
-      // 副本归属镜像（task_207 / M2-10）：NULL = 未归属（老行）⇒ 不带这个键（往返保真）。
-      ...(row.instance_id === null || row.instance_id === undefined
-        ? {}
-        : { instanceId: String(row.instance_id) }),
-    }))
-    .reverse();
+  return rows.map(toPersistedTaskRecord).reverse();
+}
+
+/** SQLite 行 → 持久化任务记录；所有读口共用一份映射，避免孤儿对账与历史窗口字段漂移。 */
+function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecord {
+  return {
+    id: String(row.id),
+    characterId: String(row.character_id),
+    prompt: String(row.prompt ?? ''),
+    status: (PERSISTED_TASK_STATUSES as readonly string[]).includes(String(row.status))
+      ? (String(row.status) as PersistedTaskStatus)
+      : 'failed', // CHECK 约束兜底：词表外的 status 理论上进不来，防御性归一不抛
+    output: String(row.output ?? ''),
+    createdAt: Number(row.created_at ?? 0),
+    startedAt: row.started_at === null || row.started_at === undefined ? null : Number(row.started_at),
+    endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
+    // 老库行（v5 及以前）没有该列 → undefined（消费方口径：undefined = 无成果物，降级纯文本）。
+    artifacts: typeof row.artifacts === 'string' && row.artifacts.length > 0 ? row.artifacts : undefined,
+    // 计划草稿（task_049）：同 artifacts 口径 —— 老库行 / 非审批任务 → undefined。
+    plan: typeof row.plan === 'string' && row.plan.length > 0 ? row.plan : undefined,
+    // 流水线归属（task_051）：老库行（v7 及以前）/ 非流水线任务 → undefined。
+    pipelineId: typeof row.pipeline_id === 'string' && row.pipeline_id.length > 0 ? row.pipeline_id : undefined,
+    missionId: typeof row.mission_id === 'string' && row.mission_id.length > 0 ? row.mission_id : undefined,
+    // 副本归属镜像（task_207 / M2-10）：NULL = 未归属（老行）⇒ 不带这个键（往返保真）。
+    ...(row.instance_id === null || row.instance_id === undefined
+      ? {}
+      : { instanceId: String(row.instance_id) }),
+  };
+}
+
+/**
+ * 读某副本内全部 running 任务（启动恢复对账用）。故意不经角色 / 最近窗口：
+ * 即使角色行已缺失、或任务跌出历史窗口，遗留 running 行也必须拿到终态。
+ */
+export function loadRunningTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {}
+): PersistedTaskRecord[] {
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status = 'running'${scope.sql}
+       ORDER BY created_at, id`
+    )
+    .all(...scope.params) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
 }
 
 /**
