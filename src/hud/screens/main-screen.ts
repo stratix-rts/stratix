@@ -50,8 +50,6 @@
 import type { MissionView, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
-// 当日回放（@since v3.3，task_082）：底栏时间轴 scrubber（组件 + 控制器口径）。
-import { mountDayReplay } from '../components/replay/day-replay';
 import type { ReplayController } from '../components/replay/replay-controller';
 // 遮挡规则（@since v3.5，task_099）：全屏弹窗壳（遮罩 + 居中面板 + ESC/遮罩双关闭）
 //   + 遮挡控制器（弹窗开着 → 四角常驻件降对比禁点）。
@@ -60,17 +58,9 @@ import { mountModalShell, type OcclusionController } from '../layers/occlusion';
 //   （示例会话 / 日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
 //   走这张动作表登记；注销随本屏卸载（全局单例 —— 留着会变成「永远可用但点了没反应」的幽灵）。
 import { registerAppAction } from '../lib/app-actions';
-import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
-import { mountCommandPanel } from '../panels/command-panel';
-import { mountLogDrawer, LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
-import { mountMissionConfirm } from '../panels/mission-confirm';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
-import {
-  mountSessionPanel,
-  SESSION_PANEL_TAG,
-  type StratSessionPanelElement,
-} from '../panels/session-panel';
+import type { StratSessionPanelElement } from '../panels/session-panel';
 import type { TaskStatsProvider } from '../panels/task-assign-catalog';
 // 声音包（@since v3.3，task_083）：顶栏的总开关 + 音量滑条 —— 读写 localStorage
 //   （真源在 hud/sound-engine.ts，引擎每次播放现读，这里只做读写与回显）。
@@ -86,6 +76,7 @@ import { defineStratButton } from '../widgets/strat-button';
 
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { renderMainScreenLayout } from './main-screen-layout';
+import { mountMainScreenPanels } from './main-screen-panels';
 import { MAIN_SCREEN_STYLE } from './main-screen-style';
 import { mountCharacterScreen } from './character-screen';
 import type { CustomAgentsPort } from './custom-agents-port';
@@ -662,74 +653,14 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       };
       host.addEventListener('strat-button-click', themeHandler);
 
-      // 命令面板：唯一命令入口。注入同一个 adapter —— 与顶栏按钮共用一条派发通道，
-      // 不给面板另开总线口子。必须在 rootEl.innerHTML 之后挂（容器节点得先存在）。
-      // variant='strip'（@since v3.4，task_090）：控制岛形态 —— 1 行命令条，
-      //   两个 scope 分组的按钮摊平成一条横向滚动行（其余命令滚动可达，一条不减）。
-      // replay（@since v3.6，task_113）：当日回放控制器 —— 命令行 `replay` 的落地面；
-      //   与回放条（mountDayReplay）共用**同一个**控制器实例（两处读数必须是同一份）。
-      const panelHost = rootEl.querySelector<HTMLElement>('[data-role="command-panel"]');
-      const unmountPanel = panelHost
-        ? mountCommandPanel(adapter, panelHost, {
-            variant: 'strip',
-            replay: options.replay?.controller ?? null,
-          })
-        : null;
-
-      // 当日回放条（@since v3.3，task_082）：底栏上沿的时间轴 scrubber。
-      // 组件只被控制器驱动（它自己不读数据）；控制器由组合根注入（它才有读取口）。
-      const replayHost = rootEl.querySelector<HTMLElement>('[data-role="replay"]');
-      const unmountReplay = replayHost
-        ? mountDayReplay(replayHost, { controller: options.replay?.controller ?? null })
-        : null;
-
-      // Agent 侧栏：选中单位的业务态。与命令面板共用同一个 adapter —— 两条派发通道合成一条；
-      // task_050：可选的历史统计提供口一并注入（派发推荐「交给谁」选择器用）；
-      // task_051：可选的流水线实时读数口一并注入（发起后的流水线卡片用）。
-      const agentHost = rootEl.querySelector<HTMLElement>('[data-role="agent-panel"]');
-      const agentDeps: AgentPanelDeps =
-        options.taskStats || options.pipelines
-          ? {
-              dispatch: (command) => adapter.dispatch(command),
-              subscribe: (handler) => adapter.subscribe(handler),
-              taskStats: options.taskStats,
-              pipelines: options.pipelines,
-            }
-          : adapter;
-      const unmountAgentPanel = agentHost ? mountAgentPanel(agentDeps, agentHost) : null;
-
-      // 任务确认单（@since v3.9，task_148）：**恢复它在场** —— 任务单从「开了也没人看见」
-      // 回到左栏的常驻一段。与 Agent 侧栏共用同一个 adapter（同一份真相、同一套派发通道）。
-      const missionHost = rootEl.querySelector<HTMLElement>('[data-role="mission-confirm"]');
-      const unmountMissionConfirm = missionHost ? mountMissionConfirm(adapter, missionHost) : null;
-
-      // 日志抽屉：纯展示，不发命令 —— 只把同一个 adapter 的 subscribe 能力给它。
-      // 演示模式（@since v3.3，task_110）：日志抽屉是工程件（时间戳 / 来源 / 级别四列），
-      //   演示时不挂载 —— 既不占画面也不订阅总线（省一份无谓的订阅）。
-      const drawerHost = rootEl.querySelector<HTMLElement>('[data-role="log-drawer"]');
-      const unmountDrawer = drawerHost && !demoMode.enabled
-        ? mountLogDrawer(adapter, drawerHost, { collapsed: true })
-        : null;
-
-      // 会话面板（@since v3.43，task_095）：多会话管理的入口 —— 列表 / kind 筛选 / 状态徽标 /
-      //   中断钮（发 session.interrupt）+ 历史抽屉。历史读取口可选（缺省 = 面板说"未附着"）。
-      const sessionHost = rootEl.querySelector<HTMLElement>('[data-role="session-panel"]');
-      const unmountSession = sessionHost
-        ? mountSessionPanel(
-            {
-              adapter,
-              ...(options.sessionHistory ? { history: options.sessionHistory } : {}),
-            },
-            sessionHost,
-            { collapsed: false },
-          )
-        : null;
-      sessionPanelEl = sessionHost?.querySelector(SESSION_PANEL_TAG) as StratSessionPanelElement | null;
-      // 态势屏：默认收在「态势」入口后；挂载保持，避免每次开合重建订阅。
-      // 复用同一个 adapter —— 它唯一的出口是导航 ui.navigate，不发任何业务命令。
-      const unmountStatus = statusHost
-        ? mountStatusScreen(adapter, statusHost, options.gateway ?? null)
-        : null;
+      const panelMounts = mountMainScreenPanels(adapter, rootEl, {
+        taskStats: options.taskStats,
+        pipelines: options.pipelines,
+        sessionHistory: options.sessionHistory,
+        replayController: options.replay?.controller ?? null,
+        gateway: options.gateway,
+      });
+      sessionPanelEl = panelMounts.sessionPanelEl;
 
       // 宿主动作登记（@since v3.9，task_150）：⌘K 面板的三条本屏私有能力。
       //   · 示例会话 → 会话面板的公开方法；
@@ -742,10 +673,10 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
           sessionPanelEl?.toggleDemo();
         }));
       }
-      if (unmountDrawer) {
-        const drawerEl = drawerHost?.querySelector(LOG_DRAWER_TAG) as StratLogDrawerElement | null;
+      if (panelMounts.drawerEl) {
+        const drawerEl = panelMounts.drawerEl;
         unregisterAppActions.push(registerAppAction('toggle-log-drawer', () => {
-          if (drawerEl?.collapsed) drawerEl.toggleCollapsed();
+          if (drawerEl.collapsed) drawerEl.toggleCollapsed();
         }));
       }
       if (statusHost) {
@@ -815,13 +746,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         unsubscribeTheme?.();
         unsubscribeTheme = null;
         unsubscribeGateway?.();
-        unmountSession?.();
-        unmountDrawer?.();
-        unmountStatus?.();
-        unmountAgentPanel?.();
-        unmountMissionConfirm?.();
-        unmountPanel?.();
-        unmountReplay?.unmount();
+        panelMounts.unmount();
         // 音量滑条的 input 监听（task_083）：随本屏布局一起拆（滑条节点本也会被丢弃，
         //   但显式摘掉更符合本文件的卸载纪律）。
         volumeInput?.removeEventListener('input', onVolumeInput);
