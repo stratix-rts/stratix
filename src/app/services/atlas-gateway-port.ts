@@ -3,6 +3,10 @@
  * 本机目录选择由组合根注入（Electron IPC），本模块不 import Electron。
  */
 
+import type {
+  AtlasCopilotStatusResult,
+  AtlasCopilotSubmitResult,
+} from '../../core/project/atlas-copilot';
 import type { AtlasProjection } from '../../core/project/atlas-projection';
 import type { AtlasMoveActionResult } from '../../hud/lib/atlas-move-command';
 import type { AtlasActionResult, AtlasScreenPort } from '../../hud/screens/atlas-screen';
@@ -36,6 +40,19 @@ function isProjection(value: unknown): value is AtlasProjection {
   return typeof candidate.generatedAt === 'number'
     && typeof candidate.activeInstanceCount === 'number'
     && Array.isArray(candidate.instances);
+}
+
+function isCopilotResult(value: unknown): value is AtlasCopilotSubmitResult {
+  if (!value || typeof value !== 'object') return false;
+  const result = value as Partial<AtlasCopilotSubmitResult>;
+  return typeof result.requestId === 'string'
+    && (result.kind === 'confirmation-required' || result.kind === 'dispatched' || result.kind === 'rejected');
+}
+
+function isCopilotStatus(value: unknown): value is AtlasCopilotStatusResult {
+  return isCopilotResult(value) && value.kind === 'dispatched'
+    && typeof value.done === 'boolean'
+    && Array.isArray(value.segments);
 }
 
 export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): AtlasScreenPort {
@@ -118,6 +135,20 @@ export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): A
             : {}),
         };
       }
+    },
+    async submitCopilot(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult> {
+      const data = await request('/copilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, ...(confirmationId ? { confirmationId } : {}) }),
+      });
+      if (!isCopilotResult(data)) throw new Error('Atlas 副驾返回的结果形状不合法');
+      return data;
+    },
+    async readCopilot(requestId: string): Promise<AtlasCopilotStatusResult> {
+      const data = await request(`/copilot/${encodeURIComponent(requestId)}`, { method: 'GET' });
+      if (!isCopilotStatus(data)) throw new Error('Atlas 副驾返回的状态形状不合法');
+      return data;
     },
   };
 }

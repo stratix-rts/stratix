@@ -4,6 +4,10 @@
  * 摘要、静态缩略图和实时卡片怎么展示，不改投影，也不参与任务执行。
  */
 
+import type {
+  AtlasCopilotStatusResult,
+  AtlasCopilotSubmitResult,
+} from '../../core/project/atlas-copilot';
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
@@ -12,6 +16,7 @@ import {
   type AtlasMoveActionResult,
   type AtlasMovePort,
 } from '../lib/atlas-move-command';
+import { PromptComposer } from '../panels/prompt-composer';
 import { zVar } from '../theme/layer-tokens';
 
 import {
@@ -46,6 +51,8 @@ export interface AtlasScreenPort extends AtlasMovePort {
   /** 选择本机目录并注册；用户取消返回 canceled，不算错误。 */
   addProject(): Promise<AtlasActionResult>;
   setArchived(instanceId: string, archived: boolean): Promise<AtlasActionResult>;
+  submitCopilot?(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
+  readCopilot?(requestId: string): Promise<AtlasCopilotStatusResult>;
 }
 
 export type AtlasScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> & {
@@ -57,6 +64,7 @@ export interface StratAtlasScreenElement extends HTMLElement {
   readonly model: AtlasViewModel;
   readonly projection: AtlasProjection | null;
   readonly renderStats: AtlasRenderStats;
+  readonly copilotOutput: string;
   refresh(): Promise<void>;
 }
 
@@ -76,7 +84,7 @@ const ATLAS_STYLE = `
     font-size: var(--srf-font-size-md);
   }
   *, *::before, *::after { box-sizing: border-box; }
-  button, input { font: inherit; }
+  button, input, textarea { font: inherit; }
   .page { width: min(1440px, 100%); min-height: 100%; margin: 0 auto; padding: var(--srf-spacing-xl); }
   .head { display: flex; align-items: flex-start; gap: var(--srf-spacing-md); flex-wrap: wrap; margin-bottom: var(--srf-spacing-lg); }
   .heading { flex: 1 1 320px; min-width: 0; }
@@ -100,6 +108,17 @@ const ATLAS_STYLE = `
   .archive-toggle input { accent-color: var(--srf-accent); }
   .status { min-height: 1.5em; margin: 0 0 var(--srf-spacing-md); color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
   .status[data-tone="error"] { color: var(--srf-danger); }
+  .copilot { margin: 0 0 var(--srf-spacing-lg); padding: var(--srf-spacing-md); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel); }
+  .copilot-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--srf-spacing-sm); margin-bottom: var(--srf-spacing-sm); }
+  .copilot-title { margin: 0; font-size: var(--srf-font-size-lg); }
+  .copilot-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .copilot-row { display: flex; align-items: flex-end; gap: var(--srf-spacing-sm); }
+  .copilot-input { flex: 1; min-width: 0; min-height: 40px; max-height: 240px; resize: none; padding: var(--srf-spacing-sm); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); color: var(--srf-text); background: var(--srf-bg); line-height: 20px; }
+  .copilot-input:focus { border-color: var(--srf-accent); outline: none; }
+  .copilot-send { flex: 0 0 auto; min-height: 40px; }
+  .copilot-output { margin: var(--srf-spacing-sm) 0 0; color: var(--srf-text); font-size: var(--srf-font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .copilot-output[data-tone="error"] { color: var(--srf-danger); }
+  .copilot-output:empty { display: none; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--srf-spacing-lg); }
   .card {
     position: relative;
@@ -329,6 +348,13 @@ export function defineAtlasScreen(): typeof HTMLElement {
     private _draggedUnitId: string | null = null;
     private _connected = false;
     private _staticRefreshTimer: ReturnType<typeof setInterval> | null = null;
+    private _copilotPollTimer: ReturnType<typeof setTimeout> | null = null;
+    private _composer: PromptComposer | null = null;
+    private _copilotBusy = false;
+    private _copilotOutput = '';
+    private _pendingConfirmationId: string | null = null;
+    private _activeCopilotRequestId: string | null = null;
+    private _copilotInteraction = 0;
     private _liveFrameRequest: number | null = null;
     private _viewportObserver: IntersectionObserver | null = null;
     private readonly _visibleInstanceIds = new Set<string>();
@@ -361,6 +387,8 @@ export function defineAtlasScreen(): typeof HTMLElement {
       };
     }
 
+    get copilotOutput(): string { return this._copilotOutput; }
+
     connectedCallback(): void {
       this._connected = true;
       if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
@@ -380,6 +408,17 @@ export function defineAtlasScreen(): typeof HTMLElement {
               <label class="archive-toggle"><input type="checkbox" data-role="show-archived">显示已归档</label>
             </div>
           </header>
+          <section class="copilot" aria-label="Atlas 全局副驾">
+            <div class="copilot-head">
+              <h2 class="copilot-title">全局副驾</h2>
+              <span class="copilot-hint">说明目标即可 · 歧义先确认 · / 命令仍在项目内直发</span>
+            </div>
+            <div class="copilot-row">
+              <textarea class="copilot-input" data-role="copilot-input" rows="1" aria-label="告诉全局副驾要完成的工作" placeholder="例如：让 Alpha 修复接口，然后让 Beta 更新页面"></textarea>
+              <button class="btn primary copilot-send" type="button" data-action="copilot-submit" data-role="copilot-submit">发送</button>
+            </div>
+            <div class="copilot-output" data-role="copilot-output" aria-live="polite"></div>
+          </section>
           <p class="status" data-role="status" aria-live="polite"></p>
           <div class="empty" data-role="empty" hidden>还没有项目。点击「添加项目」选择一个本机目录。</div>
           <section class="grid" data-role="grid" aria-label="项目地图"></section>
@@ -399,7 +438,15 @@ export function defineAtlasScreen(): typeof HTMLElement {
       root.addEventListener('drop', this.onDrop);
       root.addEventListener('dragend', this.onDragEnd);
       root.querySelector('[data-role="show-archived"]')?.addEventListener('change', this.onArchiveToggle);
+      const composerInput = root.querySelector<HTMLTextAreaElement>('[data-role="copilot-input"]');
+      if (composerInput) {
+        this._composer = new PromptComposer(composerInput, {
+          storageKey: 'stratix.atlas.copilot.history.v1',
+          onSubmit: (raw) => { void this.submitCopilot(raw); },
+        });
+      }
       this.bindAdapter();
+      this.renderCopilot();
       void this.refresh();
     }
 
@@ -408,6 +455,12 @@ export function defineAtlasScreen(): typeof HTMLElement {
       this._requestVersion += 1;
       this.stopStaticRefresh();
       this.stopLiveLoop();
+      this.stopCopilotPolling();
+      this._copilotInteraction += 1;
+      this._activeCopilotRequestId = null;
+      this._copilotBusy = false;
+      this._composer?.destroy();
+      this._composer = null;
       this._viewportObserver?.disconnect();
       this._viewportObserver = null;
       this._visibleInstanceIds.clear();
@@ -511,6 +564,104 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
       const count = this.query('unassigned-count');
       if (count) count.textContent = `${model.unassignedUnits.length} 个未归属 Agent`;
+      this.renderCopilot();
+    }
+
+    private renderCopilot(): void {
+      const submit = this.query<HTMLButtonElement>('copilot-submit');
+      if (submit) {
+        submit.disabled = this._copilotBusy || !this._deps?.port?.submitCopilot;
+        submit.textContent = this._copilotBusy ? '发送中…' : '发送';
+      }
+      const output = this.query('copilot-output');
+      if (output) output.textContent = this._copilotOutput;
+    }
+
+    private setCopilotOutput(text: string, error = false): void {
+      this._copilotOutput = text;
+      const output = this.query('copilot-output');
+      if (output) {
+        output.textContent = text;
+        output.dataset.tone = error ? 'error' : 'info';
+      }
+    }
+
+    private stopCopilotPolling(): void {
+      if (this._copilotPollTimer !== null) clearTimeout(this._copilotPollTimer);
+      this._copilotPollTimer = null;
+    }
+
+    private scheduleCopilotPoll(requestId: string): void {
+      this.stopCopilotPolling();
+      if (!this._deps?.port?.readCopilot) return;
+      const interaction = this._copilotInteraction;
+      this._copilotPollTimer = setTimeout(() => {
+        this._copilotPollTimer = null;
+        void this.pollCopilot(requestId, interaction);
+      }, 500);
+    }
+
+    private async pollCopilot(requestId: string, interaction: number): Promise<void> {
+      const read = this._deps?.port?.readCopilot;
+      if (!read || !this._connected) return;
+      try {
+        const result = await read(requestId);
+        if (!this._connected || interaction !== this._copilotInteraction
+          || this._activeCopilotRequestId !== requestId) return;
+        this.setCopilotOutput(result.reply);
+        if (!result.done) this.scheduleCopilotPoll(requestId);
+      } catch (error) {
+        if (interaction !== this._copilotInteraction) return;
+        this.setCopilotOutput(`全局结果读取失败：${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    }
+
+    private async submitCopilot(raw: string): Promise<void> {
+      const prompt = raw.trim();
+      if (!prompt || this._copilotBusy) return;
+      const submit = this._deps?.port?.submitCopilot;
+      if (!submit) {
+        this.setCopilotOutput('Atlas 副驾服务未连接，这次没有派单', true);
+        return;
+      }
+      if (prompt.startsWith('/')) {
+        this.setCopilotOutput('/ 命令仍在项目内命令面板直发；这里请输入自然语言工作指令');
+        return;
+      }
+      this.stopCopilotPolling();
+      const interaction = ++this._copilotInteraction;
+      this._copilotBusy = true;
+      this.setCopilotOutput(this._pendingConfirmationId ? '正在确认路由…' : '正在理解指令并路由…');
+      this.renderCopilot();
+      try {
+        const result = await submit(prompt, this._pendingConfirmationId ?? undefined);
+        if (!this._connected || interaction !== this._copilotInteraction) return;
+        this._composer?.clear();
+        if (result.kind === 'confirmation-required') {
+          this._pendingConfirmationId = result.requestId;
+          this._activeCopilotRequestId = null;
+          this.setCopilotOutput(`${result.question}\n回复「对」确认；确认前不会派单。`);
+          return;
+        }
+        this._pendingConfirmationId = null;
+        if (result.kind === 'rejected') {
+          this._activeCopilotRequestId = null;
+          this.setCopilotOutput(result.error, true);
+          return;
+        }
+        this._activeCopilotRequestId = result.requestId;
+        this.setCopilotOutput(result.reply);
+        if (!result.done) this.scheduleCopilotPoll(result.requestId);
+      } catch (error) {
+        if (interaction === this._copilotInteraction) {
+          this.setCopilotOutput(error instanceof Error ? error.message : String(error), true);
+        }
+      } finally {
+        if (interaction === this._copilotInteraction) {
+          this._copilotBusy = false;
+          this.renderCopilot();
+        }
+      }
     }
 
     private renderProjectCards(): void {
@@ -733,6 +884,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
       if (action) {
         const kind = action.dataset.action;
         if (kind === 'refresh') { void this.refresh(); return; }
+        if (kind === 'copilot-submit') {
+          if (this._composer) void this.submitCopilot(this._composer.value);
+          return;
+        }
         if (kind === 'add') {
           const port = this._deps?.port;
           if (port) void this.mutate(() => port.addProject());

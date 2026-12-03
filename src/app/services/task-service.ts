@@ -298,9 +298,10 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
  */
 export function guardTaskCharacter(
   state: Pick<WorldState, 'characters' | 'detectedAgents' | 'units'>,
-  characterId: string
+  characterId: string,
+  resolveCharacter?: (characterId: string) => CharacterView | undefined,
 ): { readonly ok: true; readonly character: CharacterView; readonly kind: AgentKind } | { readonly ok: false; readonly reason: string; readonly offline?: string } {
-  const character = state.characters.find((c) => c.id === characterId);
+  const character = state.characters.find((c) => c.id === characterId) ?? resolveCharacter?.(characterId);
   if (!character) return { ok: false, reason: TASK_MSG_NO_PROFILE };
   const kind = character.agentKind;
   if (!kind) return { ok: false, reason: TASK_MSG_UNBOUND };
@@ -552,6 +553,8 @@ export interface TaskServiceDeps {
    * 组合根与测试注入的都是完整 getState，零改动兼容。
    */
   readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'>;
+  /** Atlas 全局派单的持久化名册只读口；缺省保持原守门行为。 */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** transport 工厂（生产：复用 chat-transport-bridge 的 IPC 工厂；单测：打桩）。 */
   readonly createTransport: TaskTransportFactory;
   /**
@@ -1174,7 +1177,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return;
     }
 
-    const guard = guardTaskCharacter(deps.getState(), characterId);
+    const guard = guardTaskCharacter(deps.getState(), characterId, deps.resolveCharacter);
     if (!guard.ok) {
       // 规格⑤：agent 未检出等 → 任务直接 failed 带原因，不进 transport。
       // task_054：离线拦截补一条轻提示（去重口径见 offlineNotified）。

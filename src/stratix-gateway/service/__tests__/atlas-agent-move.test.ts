@@ -160,6 +160,45 @@ function cleanup(h: Harness): void {
 }
 
 describe('Atlas Agent 归属移动（真实 service 接线）', () => {
+  it('全局副驾从持久化名册路由非活跃项目，经真实执行环汇总且不改项目文件', async () => {
+    const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const h = await makeHarness(immediateFactory(calls));
+    try {
+      const copilot = h.booted.copilot!;
+      expect(copilot).toBeDefined();
+      const projectFile = path.join(h.dir, 'alpha', '.stratix', 'project.json');
+      const before = fs.readFileSync(projectFile, 'utf8');
+      // 模拟已经退出项目：全局态没有角色/单位，派单必须走 SQLite 名册补读而非 activeInstanceId。
+      h.booted.service.store.replaceEntities({
+        missions: [], tasks: [], sessions: [], characters: [], units: [],
+      });
+      h.booted.service.store.patch({ activeInstanceId: null });
+
+      const submitted = await copilot.submit('项目 alpha 检查登录接口');
+      expect(submitted).toMatchObject({
+        kind: 'dispatched',
+        segments: [{ target: { instanceId: 'wsp_alpha' }, characterId: CHARACTER_ID }],
+      });
+      if (submitted.kind !== 'dispatched') throw new Error('副驾未派单');
+      await waitFor(() => copilot.status(submitted.requestId)?.done === true, '副驾全局终态汇总');
+      const result = copilot.status(submitted.requestId)!;
+      expect(result.reply).toContain('wsp_alpha（已完成）：完成');
+      expect(calls[0]?.options?.cwd).toBe(path.join(h.dir, 'alpha'));
+      expect(calls[0]?.prompt).toContain('检查登录接口');
+      expect(calls[0]?.prompt).not.toContain('项目 beta');
+      expect(h.booted.service.store.getState().activeInstanceId).toBeNull();
+      expect(fs.readFileSync(projectFile, 'utf8')).toBe(before);
+      const auditFile = path.join(h.dir, 'atlas-copilot-audit.jsonl');
+      const audit = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) =>
+        JSON.parse(line) as { action: string });
+      expect(audit.map((entry) => entry.action)).toEqual(expect.arrayContaining([
+        'received', 'segment_planned', 'assignment_started', 'task_assigned', 'task_settled',
+      ]));
+    } finally {
+      cleanup(h);
+    }
+  });
+
   it('移动只改当前归属并留日志；后续任务 cwd、任务归属与项目块都来自目标项目', async () => {
     const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
     const h = await makeHarness(immediateFactory(calls));

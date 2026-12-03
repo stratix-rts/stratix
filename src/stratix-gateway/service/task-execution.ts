@@ -143,6 +143,7 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
   });
   return createTaskService({
     getState: () => deps.store.getState(),
+    resolveCharacter: deps.resolveCharacter,
     taskManager: deps.taskManager,
     createTransport: deps.createTransport ?? createNodeCliTransportFactory({ logger: deps.logger }),
     persistTask: deps.persistTask,

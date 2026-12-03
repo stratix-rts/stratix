@@ -24,22 +24,34 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
+import path from 'path';
+
 import {
   createAtlasAgentMoveService,
   type AtlasAgentMoveService,
 } from '../../app/services/atlas-agent-move-service';
 import {
+  createAtlasCopilotService,
+  type AtlasCopilotService,
+} from '../../app/services/atlas-copilot-service';
+import {
   createAtlasProjectionService,
   type AtlasProjectionService,
 } from '../../app/services/atlas-projection-service';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
+import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
 import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
+import { readAtlasProjectDescription } from '../../app/services/persistence/atlas-workspace-node';
+import { recordToCharacterView } from '../../app/services/persistence/character-record';
 import {
   createInstanceRegistryWithDefaultSandbox,
   publishProjectInstances,
 } from '../../app/services/persistence/default-sandbox';
 import { nodeProcessCwd, nodeProcessGitBranch } from '../../app/services/persistence/default-sandbox-node';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  loadCharacters,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import {
   createInstanceLoader,
   createStoreMissionsProvider,
@@ -60,6 +72,7 @@ import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { worldStore, type CoreStore } from '../../core/store';
+import type { CharacterView } from '../../core/types';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import type { ServiceStorage } from './storage';
@@ -130,6 +143,8 @@ export interface BootedStratixService {
   readonly atlas: AtlasProjectionService | null;
   /** Agent 当前归属移动；无数据库时为 null。 */
   readonly agentMoves: AtlasAgentMoveService | null;
+  /** Atlas 系统级副驾；无持久化名册时不接，避免产生无法执行的任务。 */
+  readonly copilot: AtlasCopilotService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -164,11 +179,15 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   —— 一份解析口 ⇒ 两处不会各自解释出不同的根。
   const resolveInstanceRoot = createInstanceRootResolver(instanceRegistry);
   // cwd 与 <stratix-project> 必须看同一个角色当前归属；Atlas 移动后不能再只读活跃实例。
+  const resolveCharacter = (characterId: string) => {
+    const inMemory = store.getState().characters.find((character) => character.id === characterId);
+    if (inMemory || !options.db) return inMemory;
+    const persisted = loadCharacters(options.db).find((character) => character.id === characterId);
+    return persisted ? recordToCharacterView(persisted) ?? undefined : undefined;
+  };
   const resolveDispatchInstanceId = (characterId?: string) => {
     const state = store.getState();
-    const character = characterId
-      ? state.characters.find((item) => item.id === characterId)
-      : undefined;
+    const character = characterId ? resolveCharacter(characterId) : undefined;
     if (!character) return state.activeInstanceId;
     // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
     return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
@@ -241,8 +260,36 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
     projectArchive,
+    resolveCharacter,
     logger,
   });
+  const copilot = options.db && atlas
+    ? createAtlasCopilotService({
+        store,
+        registry: instanceRegistry,
+        projection: atlas,
+        tasks: service.task,
+        listCharacters: (instanceId) => {
+          const byId = new Map<string, CharacterView>();
+          for (const record of loadCharacters(options.db!, { instanceId })) {
+            const character = recordToCharacterView(record);
+            if (character) byId.set(character.id, character);
+          }
+          for (const character of store.getState().characters) {
+            if (character.instanceId === instanceId) byId.set(character.id, character);
+          }
+          return [...byId.values()];
+        },
+        projectDescription: (instanceId) => {
+          const instance = instanceRegistry.get(instanceId);
+          return instance ? readAtlasProjectDescription(instance) : '';
+        },
+        audit: options.dataDir
+          ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
+          : undefined,
+        logger,
+      })
+    : null;
   const agentMoves = options.db
     ? createAtlasAgentMoveService({
         store,
@@ -305,5 +352,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, atlas, agentMoves, stop };
+  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, stop };
 }

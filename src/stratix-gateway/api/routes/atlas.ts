@@ -3,6 +3,7 @@
 import { Router, type Request, type Response } from 'express';
 
 import type { AtlasAgentMoveResult, AtlasAgentMoveService } from '../../../app/services/atlas-agent-move-service';
+import type { AtlasCopilotService } from '../../../app/services/atlas-copilot-service';
 import type { AtlasInstanceResult, AtlasInstanceService } from '../../../app/services/atlas-instance-service';
 import type { AtlasProjectionService } from '../../../app/services/atlas-projection-service';
 
@@ -10,6 +11,7 @@ export interface AtlasRouteOptions {
   readonly projection: AtlasProjectionService | null;
   readonly instances: AtlasInstanceService;
   readonly agentMoves?: AtlasAgentMoveService | null;
+  readonly copilot?: AtlasCopilotService | null;
 }
 
 function failureStatus(result: Extract<AtlasInstanceResult, { ok: false }>): number {
@@ -74,6 +76,62 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
       return;
     }
     sendResult(res, options.instances.setArchived(instanceId, archived));
+  });
+
+  router.post('/copilot', async (req: Request, res: Response): Promise<void> => {
+    if (!options.copilot) {
+      res.status(503).json({ success: false, error: 'Atlas 副驾未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    const body = req.body as { prompt?: unknown; confirmationId?: unknown } | undefined;
+    if (typeof body?.prompt !== 'string'
+      || (body.confirmationId !== undefined && typeof body.confirmationId !== 'string')) {
+      res.status(400).json({
+        success: false,
+        error: 'prompt 必须是字符串，confirmationId 只能是字符串',
+        code: 'bad-request',
+      });
+      return;
+    }
+    try {
+      res.json({
+        success: true,
+        data: await options.copilot.submit(body.prompt, body.confirmationId),
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : 'Atlas 副驾处理失败',
+        code: 'internal',
+      });
+    }
+  });
+
+  router.get('/copilot/audit', (req: Request, res: Response): void => {
+    if (!options.copilot) {
+      res.status(503).json({ success: false, error: 'Atlas 副驾未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    const rawLimit = req.query.limit;
+    const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 200) {
+      res.status(400).json({ success: false, error: 'limit 必须是 1..200 的整数', code: 'bad-request' });
+      return;
+    }
+    res.json({ success: true, data: options.copilot.audit(limit) });
+  });
+
+  router.get('/copilot/:requestId', (req: Request, res: Response): void => {
+    if (!options.copilot) {
+      res.status(503).json({ success: false, error: 'Atlas 副驾未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    const result = options.copilot.status(String(req.params.requestId ?? ''));
+    if (!result) {
+      res.status(404).json({ success: false, error: '副驾请求不存在', code: 'not-found' });
+      return;
+    }
+    res.json({ success: true, data: result });
   });
 
   router.post('/agents/:unitId/move', async (req: Request, res: Response): Promise<void> => {

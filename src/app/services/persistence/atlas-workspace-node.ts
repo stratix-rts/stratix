@@ -52,6 +52,19 @@ export function createAtlasInstanceId(_path: string): string {
   return `wsp_${randomUUID()}`;
 }
 
+/** 路由只读项目契约里的描述；缺失/坏档都按空描述，不用路径或分支编造语义。 */
+export function readAtlasProjectDescription(instance: ProjectInstanceView): string {
+  try {
+    const raw = JSON.parse(fs.readFileSync(
+      path.join(instance.path, '.stratix', 'project.json'),
+      'utf8',
+    )) as { description?: unknown };
+    return typeof raw.description === 'string' ? raw.description.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export interface AtlasWorkspaceStore {
   load(): readonly ProjectInstanceView[];
   save(views: readonly ProjectInstanceView[]): void;

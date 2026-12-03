@@ -5,6 +5,7 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 
 import { buildAtlasProjection, type AtlasProjection } from '../../core/project/atlas-projection';
+import type { AtlasCopilotSubmitResult } from '../../core/project/atlas-copilot';
 import { createStore } from '../../core/store';
 import { createAtlasGatewayPort } from '../services/atlas-gateway-port';
 import type { AtlasAgentMoveInput, AtlasAgentMoveResult } from '../services/atlas-agent-move-service';
@@ -38,6 +39,14 @@ describe('Atlas gateway 端口', () => {
     },
   }));
 
+  const copilotSubmit = jest.fn(async (prompt: string, _confirmationId?: string): Promise<AtlasCopilotSubmitResult> => ({
+    kind: 'dispatched',
+    requestId: 'req_http',
+    done: true,
+    reply: `Atlas 全局回复（已汇总）\n- Alpha（已完成）：${prompt}`,
+    segments: [],
+  }));
+
   beforeAll(async () => {
     projection = buildAtlasProjection([], NOW);
     registry = createInstanceRegistryWithDefaultSandbox({ cwd: '/work/sandbox' });
@@ -54,6 +63,16 @@ describe('Atlas gateway 端口', () => {
       projection: { snapshot: async () => projection },
       instances,
       agentMoves: { move },
+      copilot: {
+        submit: copilotSubmit,
+        status: (requestId) => requestId === 'req_http' ? {
+          kind: 'dispatched', requestId, done: true,
+          reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口完成', segments: [],
+        } : null,
+        audit: () => [{
+          id: 'audit_http', requestId: 'req_http', at: NOW, action: 'task_assigned', taskId: 'task_http',
+        }],
+      },
     }));
     server = await new Promise<Server>((resolve) => {
       const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
@@ -94,6 +113,21 @@ describe('Atlas gateway 端口', () => {
     });
     expect(await port.moveAgent('unit_agent_one', 'wsp_beta', true)).toEqual({ ok: true });
     expect(move.mock.calls.map(([input]) => input.force)).toEqual([false, true]);
+  });
+
+  it('副驾提交与全局结果读取走真实 HTTP，审计端点可读', async () => {
+    const port = createAtlasGatewayPort({ baseUrl });
+    expect(await port.submitCopilot?.('Alpha 修接口')).toMatchObject({
+      kind: 'dispatched', requestId: 'req_http', done: true,
+    });
+    expect(copilotSubmit).toHaveBeenCalledWith('Alpha 修接口', undefined);
+    expect((await port.readCopilot?.('req_http'))?.reply).toContain('接口完成');
+    const response = await fetch(`${baseUrl}/api/atlas/copilot/audit?limit=10`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      success: true,
+      data: [{ action: 'task_assigned', taskId: 'task_http' }],
+    });
   });
 
   it('服务错误变成可读结果，不伪装成功', async () => {

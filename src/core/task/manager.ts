@@ -55,6 +55,7 @@ import {
   type NoticeLevel,
   type TaskStatus,
   type UnitView,
+  type WorldState,
 } from '../types';
 
 import {
@@ -94,6 +95,11 @@ export interface TaskManagerOptions {
   readonly createId?: (prefix: string) => string;
   /** 任务条数上限；默认契约常量 MAX_TASKS。 */
   readonly maxTasks?: number;
+  /**
+   * Atlas 全局派单的名册只读口（task_174）。仅当角色不在当前 WorldState 时调用；
+   * 由 service 组合根注入持久化名册，core 本身仍零 IO。缺省保持原有“只在当前状态找”行为。
+   */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
 }
 
 export interface TaskManager {
@@ -183,6 +189,7 @@ class Manager implements TaskManager {
   private readonly now: () => number;
   private readonly createId: (prefix: string) => string;
   private readonly maxTasks: number;
+  private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   private seq = 0;
 
   constructor(options: TaskManagerOptions = {}) {
@@ -190,6 +197,11 @@ class Manager implements TaskManager {
     this.now = options.now ?? ((): number => Date.now());
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
+    this.resolveCharacter = options.resolveCharacter;
+  }
+
+  private character(characterId: string, state: WorldState): CharacterView | undefined {
+    return state.characters.find((item) => item.id === characterId) ?? this.resolveCharacter?.(characterId);
   }
 
   assignTask(input: {
@@ -204,7 +216,7 @@ class Manager implements TaskManager {
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const state = this.store.getState();
-    const character = state.characters.find((c) => c.id === input.characterId);
+    const character = this.character(input.characterId, state);
     if (!character) {
       this.notify('warn', '未找到该角色的档案，任务未派发');
       return null;
@@ -212,7 +224,7 @@ class Manager implements TaskManager {
     // @since v3.26（task_050）：指定承接人 —— 与表单角色分开校验。error 级（不是 warn）：
     // 指定目标不存在是「名单外的输入」，比「档案丢了」亚异常态更硬，拒绝要显眼。
     const targetId = input.targetCharacterId ?? input.characterId;
-    const target = targetId === input.characterId ? character : state.characters.find((c) => c.id === targetId);
+    const target = targetId === input.characterId ? character : this.character(targetId, state);
     if (!target) {
       this.notify('error', `指定的承接人「${targetId}」不在档案里，任务未派发`);
       return null;

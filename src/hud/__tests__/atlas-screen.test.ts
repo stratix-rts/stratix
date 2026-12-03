@@ -12,6 +12,10 @@ import {
   type AtlasProjection,
 } from '../../core/project/atlas-projection';
 import type {
+  AtlasCopilotStatusResult,
+  AtlasCopilotSubmitResult,
+} from '../../core/project/atlas-copilot';
+import type {
   CharacterTask,
   HudCommand,
   ProjectInstanceView,
@@ -120,6 +124,8 @@ interface Harness {
   readonly added: jest.Mock<Promise<AtlasActionResult>, []>;
   readonly moved: jest.Mock<Promise<AtlasMoveActionResult>, [string, string | null, boolean?]>;
   readonly confirmMove: jest.Mock<Promise<boolean>, [string]>;
+  readonly submitted: jest.Mock<Promise<AtlasCopilotSubmitResult>, [string, string?]>;
+  readonly readCopilot: jest.Mock<Promise<AtlasCopilotStatusResult>, [string]>;
   emit(state: WorldState): void;
   subscriberCount(): number;
   unmount(): void;
@@ -132,12 +138,20 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
   const added = jest.fn(async (): Promise<AtlasActionResult> => ({ ok: true }));
   const moved = jest.fn(async (_unit: string, _target: string | null, _force?: boolean): Promise<AtlasMoveActionResult> => ({ ok: true }));
   const confirmMove = jest.fn(async (_message: string): Promise<boolean> => true);
+  const submitted = jest.fn(async (prompt: string, _confirmationId?: string): Promise<AtlasCopilotSubmitResult> => ({
+    kind: 'rejected', requestId: 'req_default', error: `未配置：${prompt}`,
+  }));
+  const readCopilot = jest.fn(async (_requestId: string): Promise<AtlasCopilotStatusResult> => {
+    throw new Error('未配置副驾状态');
+  });
   const port: AtlasScreenPort = {
     canAddProject: true,
     read: jest.fn(async () => projection),
     addProject: added,
     setArchived: archived,
     moveAgent: moved,
+    submitCopilot: submitted,
+    readCopilot,
   };
   const unbindMove = bindAtlasAgentMoveCommands(port, confirmMove);
   const host = document.createElement('div');
@@ -159,6 +173,8 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
     added,
     moved,
     confirmMove,
+    submitted,
+    readCopilot,
     emit: (next) => subscribers.forEach((handler) => handler(next)),
     subscriberCount: () => subscribers.size,
     unmount: () => { unbindMove(); mounted.unmount(); host.remove(); },
@@ -297,6 +313,108 @@ describe('Atlas 组件', () => {
     document.body.innerHTML = '';
     jest.useRealTimers();
     while (restoreGlobals.length > 0) restoreGlobals.pop()?.();
+  });
+
+  it('全局文本框先确认模糊路由，确认后在原处展示全局结果摘要', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    h.submitted.mockResolvedValueOnce({
+      kind: 'confirmation-required',
+      requestId: 'req_confirm',
+      question: '我理解为 Alpha 项目的「修一下接口」，对吗？',
+      candidates: [{ instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' }],
+      proposedSegments: [{
+        prompt: '修一下接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'description',
+        dependsOn: null,
+      }],
+    });
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = '修一下接口';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).toHaveBeenNthCalledWith(1, '修一下接口', undefined);
+    expect(h.screen.copilotOutput).toContain('确认前不会派单');
+    expect(h.commands).toEqual([]);
+
+    h.submitted.mockResolvedValueOnce({
+      kind: 'dispatched',
+      requestId: 'req_confirm',
+      done: true,
+      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口已修复',
+      segments: [{
+        segmentId: 'req_confirm_segment_1',
+        prompt: '修一下接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'description',
+        dependsOn: null,
+        dependsOnTaskId: null,
+        taskId: 'task_alpha',
+        characterId: 'agent-alpha',
+        characterName: 'Agent Alpha',
+        status: 'completed',
+        summary: '接口已修复',
+      }],
+    });
+    inputEl.value = '对';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).toHaveBeenNthCalledWith(2, '对', 'req_confirm');
+    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口已修复');
+    expect(h.readCopilot).not.toHaveBeenCalled();
+    expect(h.commands).toEqual([]);
+    h.unmount();
+  });
+
+  it('在办任务不长期占用提交请求；轮询到终态后原处更新全局回复', async () => {
+    jest.useFakeTimers();
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const queued: AtlasCopilotStatusResult = {
+      kind: 'dispatched',
+      requestId: 'req_poll',
+      done: false,
+      reply: 'Atlas 全局回复（执行中）\n- Alpha（排队中）：排队中',
+      segments: [{
+        segmentId: 'req_poll_segment_1', prompt: 'Alpha 修接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'explicit', dependsOn: null, dependsOnTaskId: null,
+        taskId: 'task_poll', characterId: 'agent-alpha', characterName: 'Agent Alpha',
+        status: 'queued', summary: '',
+      }],
+    };
+    h.submitted.mockResolvedValueOnce(queued);
+    h.readCopilot.mockResolvedValueOnce({
+      ...queued,
+      done: true,
+      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口与测试均完成',
+      segments: [{ ...queued.segments[0]!, status: 'completed', summary: '接口与测试均完成' }],
+    });
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = 'Alpha 修接口';
+    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
+    await flush();
+    expect(h.screen.copilotOutput).toContain('执行中');
+    expect(h.readCopilot).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(500);
+    await flush();
+    expect(h.readCopilot).toHaveBeenCalledWith('req_poll');
+    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口与测试均完成');
+    h.unmount();
+  });
+
+  it('Atlas 的 / 输入不被副驾吞掉，原命令直发语义保持分离', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = '/help';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).not.toHaveBeenCalled();
+    expect(h.screen.copilotOutput).toContain('项目内命令面板');
+    expect(h.commands).toEqual([]);
+    h.unmount();
   });
 
   it('两个以上项目同屏，各自 Agent 五色状态与计数来自自己的 Instance', async () => {
