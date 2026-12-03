@@ -257,11 +257,13 @@ function pointer(type: string, clientX: number, clientY: number): MouseEvent {
 // ============================================================================
 
 describe('体检 · 顶栏 7 元素位', () => {
-  test('1. 品牌：纯展示文本 —— 点它不发命令、不改任何状态（非可点元素，设计如此）', () => {
+  test('1. 品牌：项目外不可点 —— 按钮 disabled，点它不发命令、不改任何状态', () => {
     const h = mountHud();
-    const brand = h.hudRoot.querySelector<HTMLElement>('[data-topbar-item="brand"]');
+    const brand = h.hudRoot.querySelector<HTMLButtonElement>('[data-topbar-item="brand"]');
     expect(brand).not.toBeNull();
-    expect(brand?.textContent).toBe('Stratix');
+    expect(brand?.textContent).toContain('Stratix');
+    // Atlas：品牌位兼作「返回全局」按钮，但只在项目内可用；项目外必须 disabled。
+    expect(brand?.disabled).toBe(true);
     brand?.click();
     expect(h.commands).toHaveLength(0);
     h.unmount();
@@ -400,12 +402,13 @@ describe('体检 · 顶栏 7 元素位', () => {
     const h = mountHud();
     const panel = h.hudRoot.querySelector('strat-session-panel');
     expect(panel).not.toBeNull();
-    expect(panel?.hasAttribute('collapsed')).toBe(true);
+    // 会话默认展开（owner 评审意见）：初态无 collapsed 属性，点菜单项后收起。
+    expect(panel?.hasAttribute('collapsed')).toBe(false);
 
     clickStratButton(h.hudRoot.querySelector('[data-role="overflow"]'));
     clickStratButton(h.hudRoot.querySelector('[data-role="sessions"]'));
 
-    expect(h.hudRoot.querySelector('strat-session-panel')?.hasAttribute('collapsed')).toBe(false);
+    expect(h.hudRoot.querySelector('strat-session-panel')?.hasAttribute('collapsed')).toBe(true);
     h.unmount();
   });
 

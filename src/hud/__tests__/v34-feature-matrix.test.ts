@@ -223,11 +223,14 @@ afterEach(() => {
 // ============================================================================
 
 describe('§4 A 组 · 顶栏 7 元素位（v3.4 task_089）', () => {
-  test('A1 品牌标识：顶栏左仍在（Stratix 品牌字样）', () => {
+  test('A1 品牌标识：顶栏左仍在（Stratix 品牌字样），项目外不显示返回全局', () => {
     const h = mountScreen();
     const brand = h.host.querySelector('[data-topbar-item="brand"]');
     expect(brand).not.toBeNull();
-    expect(brand?.textContent).toBe('Stratix');
+    // Atlas：品牌位兼作「返回全局」入口，文本里多了隐藏标签；品牌字样仍在。
+    expect(brand?.textContent).toContain('Stratix');
+    const returnLabel = h.host.querySelector<HTMLElement>('[data-role="return-atlas-label"]');
+    expect(returnLabel?.hidden).toBe(true);
     h.unmount();
   });
 
@@ -354,10 +357,11 @@ describe('§4 A 组 · 顶栏 7 元素位（v3.4 task_089）', () => {
     const panel = h.host.querySelector(SESSION_PANEL_TAG) as (HTMLElement & { collapsed: boolean }) | null;
     expect(panel).not.toBeNull();
     expect(panel?.closest('.hud-rail-right')).not.toBeNull();
-    expect(panel?.collapsed).toBe(true);
+    // 会话默认展开（owner 评审意见）：初态为展开，点入口收起。
+    expect(panel?.collapsed).toBe(false);
 
     pressButton(sessionsItem);
-    expect(panel?.collapsed).toBe(false);
+    expect(panel?.collapsed).toBe(true);
     h.unmount();
   });
 
