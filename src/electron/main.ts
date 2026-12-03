@@ -20,6 +20,7 @@ import {
   detectCustomAgents,
   mergeDetectedAgents,
   verifyAgentRoster,
+  AGENT_DETECTION_TARGETS,
   T1_AGENT_DETECTION_TARGETS,
   type CustomDetectionTarget,
 } from '../app/services/agent-detector';
@@ -94,6 +95,7 @@ import {
   loadRecentTasks,
   aggregateTaskStatusCounts,
 } from '../app/services/persistence/task-record-dao';
+import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import {
   canRegisterMoreCustomAgents,
   isAllowedCustomAgentCmd,
@@ -115,6 +117,7 @@ import { WebSocketOpenClawAdapter } from '../stratix-openclaw-adapter/WebSocketO
 import { EmbeddedTailscale } from '../stratix-tailscale/EmbeddedTailscale';
 
 let mainWindow: BrowserWindow | null = null;
+let isQuitting = false;
 let tailscale: EmbeddedTailscale | null = null;
 let activeOpenClawConnection: WebSocketOpenClawAdapter | null = null;
 let userDataPath: string = '';
@@ -220,8 +223,9 @@ function isBakedSheetMeta(value: unknown): boolean {
  */
 async function initializeServices() {
   userDataPath = app.getPath('userData');
-  // 1. 确定数据目录（Electron userData）
-  const dataDir = path.join(userDataPath, 'data');
+  const runtimePaths = resolveRuntimePaths(process.env, process.cwd(), path.join(userDataPath, 'data'));
+  // Business data follows DATA_DIR/XDG; existing Electron userData/data remains compatible.
+  const dataDir = runtimePaths.dataDir;
   console.log('[Electron] Data directory:', dataDir);
 
   // 设置纹理存储目录
@@ -230,7 +234,7 @@ async function initializeServices() {
   console.log('[Electron] Textures directory:', texturesDir);
 
   // 角色烘焙缓存目录（@since v3.3，task_195 / CP-01）：整精灵图 + atlas 元数据落这里。
-  characterBakesDir = path.join(userDataPath, 'character-bakes');
+  characterBakesDir = path.join(runtimePaths.cacheDir, 'character-bakes');
   ensureDirSync(characterBakesDir);
   console.log('[Electron] Character bakes directory:', characterBakesDir);
 
@@ -304,20 +308,24 @@ function createWindow() {
     // 显式指定的 dev server（环境变量）优先于端口扫描。
     // why 需要它：端口扫描是「谁先占着 7523 就连谁」—— 实测场景（e2e 剧本）里别人的
     //   dev 实例正占着 7523，壳连过去就等于跑到别人的服务上去了。显式指址才可控。
-    //   扫描失败（没响应）时回退到端口扫描，不让这一个开关成为单点故障。
+    // 扫描失败时只在没有显式指址时发生；启动器指定了 URL 就绝不误连另一个实例。
     const explicitUrl = process.env.STRATIX_DEV_SERVER_URL;
     if (explicitUrl) {
       try {
         const response = await fetch(explicitUrl, { method: 'HEAD' });
+        if (isQuitting || win.isDestroyed()) return true;
         if (response.ok) {
           console.log('[Electron] Loading from Vite dev server (env):', explicitUrl);
           await win.loadURL(explicitUrl);
           // 不开 devtools：显式指址的场合（实测 / 远程壳）要的是安静的画面，不是调试面板。
           return true;
         }
-        console.warn(`[Electron] STRATIX_DEV_SERVER_URL 无响应（HTTP ${response.status}），回退端口扫描`);
+        console.warn(`[Electron] STRATIX_DEV_SERVER_URL 无响应（HTTP ${response.status}）`);
+        return false;
       } catch (err) {
-        console.warn('[Electron] STRATIX_DEV_SERVER_URL 连不上，回退端口扫描:', err);
+        if (isQuitting || win.isDestroyed()) return true;
+        console.warn('[Electron] STRATIX_DEV_SERVER_URL 连不上；不会扫描并连接其他实例:', err);
+        return false;
       }
     }
     for (const port of DEV_PORTS) {
@@ -341,12 +349,16 @@ function createWindow() {
 
   // 尝试开发服务器，失败则加载本地文件
   loadDevUrl().then(success => {
-    if (!success) {
+    if (!success && !isQuitting && mainWindow && !mainWindow.isDestroyed()) {
       // 正式产物：dist/electron/electron → ../../frontend/<入口路径>（与 vite 多入口产物同构）
       const filePath = path.join(__dirname, '../../frontend', entryPath);
       console.log('[Electron] Loading from local file:', filePath);
-      mainWindow!.loadFile(filePath);
+      void mainWindow.loadFile(filePath).catch((error) => {
+        if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) console.error('[Electron] Failed to load local file:', error);
+      });
     }
+  }).catch((error) => {
+    if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) console.error('[Electron] Failed to load window:', error);
   });
 
   mainWindow.on('closed', () => {
@@ -370,6 +382,9 @@ function startAgentDetection(): void {
   const execFn = createNodeExec();
   void detectAllAgents({
     execFn,
+    targets: process.env.STRATIX_DEMO === '1'
+      ? AGENT_DETECTION_TARGETS.filter((target) => target.kind === 'claude-code')
+      : AGENT_DETECTION_TARGETS,
     signal: detectionAbort.signal,
     logger: (line) => console.log(line),
     onResult: (result) => {
@@ -1433,6 +1448,7 @@ app.on('window-all-closed', () => {
  * 应用退出前清理资源
  */
 app.on('before-quit', () => {
+  isQuitting = true;
   console.log('[Electron] Shutting down...');
 
   // 停止本地 agent 检测（不再开始下一项；正在跑的那条由它自己的超时兜底）

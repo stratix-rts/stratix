@@ -24,7 +24,7 @@ const OLLAMA_CONFIG: Readonly<ProviderConfig> = {
     'gemma2',
   ],
   langchainClass: 'ChatOllama',
-  langchainModule: '@langchain/community/chat_models/ollama',
+  langchainModule: '@langchain/ollama',
   envKey: null,
 };
 

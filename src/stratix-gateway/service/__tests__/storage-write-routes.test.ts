@@ -1,0 +1,137 @@
+/**
+ * 文件职责：service 侧写 API（storage-write-routes.ts）的单测 —— 验 A4 收尾那条链的**中段**：
+ *   「渲染层 POST 过来 → service 落库 → 读 API 读回的就是写进去的那条」。
+ * 输入：真 SQLite（临时目录）+ 真 express（随机端口）+ 真 HTTP 请求。
+ * 输出：断言失败即红。
+ * 禁止事项：
+ *   1. mock 掉数据库 —— 这里验的就是「真落库」；
+ *   2. 只测路由不回读 —— 读回才是「单一真相源」的证据；
+ *   3. 用真浏览器 —— fetch 足够（跨进程那一跳由客户端单测覆盖）。
+ */
+
+import express from 'express';
+import * as fs from 'fs';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import * as os from 'os';
+import * as path from 'path';
+
+import { createStorageRoutes } from '../../api/routes/storage';
+import { destroyDatabase } from '../../../stratix-database';
+import { createServiceStorage, type ServiceStorage } from '../storage';
+import { createStorageWriteRoutes } from '../storage-write-routes';
+
+describe('service 侧写 API（/api/storage 的写半边）', () => {
+  let dir: string;
+  let storage: ServiceStorage;
+  let server: Server;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-storage-write-'));
+    storage = await createServiceStorage({ dataDir: dir, logger: () => undefined });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/storage', createStorageRoutes(storage));
+    app.use('/api/storage', createStorageWriteRoutes(storage));
+    server = await new Promise<Server>((resolve) => {
+      const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+    });
+    const address = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}/api/storage`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    destroyDatabase();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('POST /chat → 落库；GET /chat/:characterId 读回的就是写进去的那条', async () => {
+    const response = await fetch(`${baseUrl}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        characterId: 'char-rt',
+        role: 'user',
+        content: '写进去的那条',
+        sessionRef: null,
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+
+    const read = await fetch(`${baseUrl}/chat/char-rt`);
+    expect(read.status).toBe(200);
+    const payload = (await read.json()) as { success: boolean; data: { messages: Array<{ content: string; role: string }> } };
+    expect(payload.success).toBe(true);
+    expect(payload.data.messages).toHaveLength(1);
+    expect(payload.data.messages[0]).toMatchObject({ role: 'user', content: '写进去的那条' });
+  });
+
+  it('POST /chat 坏形状 → 400 且**没写进库**（不假装写成功）', async () => {
+    const before = storage.loadChatMessages('char-bad').length;
+    const response = await fetch(`${baseUrl}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ characterId: 'char-bad', role: 'not-a-role', content: '坏形状' }),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ success: false });
+    expect(storage.loadChatMessages('char-bad').length).toBe(before);
+  });
+
+  it('POST /exp-events → 落库（经验事件不再两头落空）', async () => {
+    const response = await fetch(`${baseUrl}/exp-events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        characterId: 'char-exp',
+        delta: 5,
+        reason: 'chat_round',
+        level: null,
+        createdAt: 1700000000000,
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+  });
+
+  it('POST /tasks → 落库（任务快照不再两头落空）', async () => {
+    const response = await fetch(`${baseUrl}/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'task-rt',
+        characterId: 'char-rt',
+        prompt: '干一件事',
+        status: 'completed',
+        output: '干完了',
+        createdAt: 1700000000000,
+        startedAt: 1700000000001,
+        endedAt: 1700000000002,
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ success: true });
+    expect(storage.readTaskOutput('task-rt')).toBe('干完了');
+  });
+
+  it('存储未附着 → 503（如实说没接上，不假装写成功）', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/storage', createStorageWriteRoutes(null));
+    const listener = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const address = listener.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/storage/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ characterId: 'c', role: 'user', content: 'x' }),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ success: false, error: 'storage not attached' });
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+  });
+});
