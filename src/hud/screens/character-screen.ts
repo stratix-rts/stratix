@@ -93,6 +93,10 @@ import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/stra
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
 import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
+import {
+  bindCharacterScreenEvents,
+  type CharacterScreenEventHandlers,
+} from './character-screen-events';
 
 export { EXP_GAINED_EVENT, EXP_PULSE_MS } from './character-experience';
 export type { ExpGainedDetail } from './character-experience';
@@ -126,7 +130,6 @@ import {
 import {
   buildExpSeries,
   extractMilestones,
-  GROWTH_RANK_MODES,
   type GrowthExpEvent,
   type GrowthOverviewRow,
   type GrowthRankMode,
@@ -219,6 +222,26 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private _lastRenderKey: string | null = null;
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
+    private readonly _eventHandlers: CharacterScreenEventHandlers = {
+      backToMain: () => this.backToMain(),
+      openChat: () => this.openChat(),
+      requestCreateCharacter: () => this.requestCreateCharacter(),
+      inspectCharacter: (characterId) => this.inspectCharacter(characterId),
+      closeDetails: () => this.closeDetails(),
+      switchEditorTab: (tab) => this.switchEditorTab(tab),
+      setGrowthRankMode: (mode) => {
+        this._rankMode = mode;
+        this.forceRerender();
+      },
+      applyPersonaPreset: (presetId) => this.applyPersonaPreset(presetId),
+      savePersona: () => this.savePersona(),
+      discardPersona: () => this.discardPersona(),
+      renameCharacter: () => this.renameCharacter(),
+      randomizeAppearance: () => this.randomizeAppearance(),
+      saveAppearance: () => this.saveAppearance(),
+      onChange: (ev) => this.onChange(ev),
+      onInput: (ev) => this.onInput(ev),
+    };
     /** 卡片选择的角色（仅屏内展示态）；null = 跟随单选战场单位。 */
     private _inspectedCharacterId: string | null = null;
     /** 用户显式收起后抑制战场单选的自动展开，直到选择集变化或再次点卡片。 */
@@ -485,85 +508,9 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
       if (!this._listenersBound) {
         this._listenersBound = true;
-        // 事件委托绑在外壳上：内容区每次重渲染都重建，绑在内容上会随重渲染反复泄漏（perf 硬约束）。
-        root.addEventListener('click', (ev: Event) => this.onClick(ev));
-        root.addEventListener('strat-button-click', (ev: Event) => this.onClick(ev));
-        // 形象编辑面板（task_041）的 select 走 change（change 才意味着用户选定了，不响应每次按键）。
-        root.addEventListener('change', (ev: Event) => this.onChange(ev));
-        // 编辑中心（task_059）：人设 textarea / 改名输入框走 input（草稿即时入内存，不重画不打断输入）。
-        root.addEventListener('input', (ev: Event) => this.onInput(ev));
+        // 事件委托绑在稳定外壳上：内容区每次重渲染都重建，不累积监听器。
+        bindCharacterScreenEvents(root, this._eventHandlers);
       }
-    }
-
-    /** 一个 click 可能来自顶栏两个按钮；按 data-role 就近解析。 */
-    private onClick(ev: Event): void {
-      const target = ev.target as HTMLElement | null;
-      if (!target?.closest) return;
-      if (target.closest('[data-role="back"]')) {
-        this.backToMain();
-        return;
-      }
-      if (target.closest('[data-role="chat"]')) {
-        this.openChat();
-        return;
-      }
-      // 「＋ 新建角色」（@since v3.3，task_226）：顶栏常驻钮与空态 CTA 同一动作 ——
-      //   本屏只派 DOM 事件（CHARACTER_CREATE_EVENT），由组合根接既有建档向导。
-      if (target.closest('[data-role="create-character"], [data-role="create-character-empty"]')) {
-        this.requestCreateCharacter();
-        return;
-      }
-      const card = target.closest('[data-action="inspect-character"]');
-      if (card) {
-        this.inspectCharacter(card.getAttribute('data-character-id') ?? '');
-        return;
-      }
-      if (target.closest('[data-action="close-details"]')) {
-        this.closeDetails();
-        return;
-      }
-      // 编辑中心（task_059）：tab 切换（脏保护在 switchEditorTab 里拦）。
-      const tabButton = target.closest('[data-role="editor-tab"]');
-      if (tabButton) {
-        const tab = tabButton.getAttribute('data-tab');
-        if (tab === 'profile' || tab === 'persona' || tab === 'appearance' || tab === 'growth') {
-          this.switchEditorTab(tab);
-        }
-        return;
-      }
-      // 成长看板（task_061）：全场总览排行键切换（纯展示态，切了就重排）。
-      const rankChip = target.closest('[data-action="growth-rank"]');
-      if (rankChip) {
-        const mode = rankChip.getAttribute('data-mode');
-        if ((GROWTH_RANK_MODES as readonly { readonly id: GrowthRankMode }[]).some((m) => m.id === mode)) {
-          this._rankMode = mode as GrowthRankMode;
-          this.forceRerender();
-        }
-        return;
-      }
-      if (target.closest('[data-action="apply-persona-preset"]')) {
-        const chip = target.closest('[data-action="apply-persona-preset"]');
-        this.applyPersonaPreset(chip?.getAttribute('data-preset-id') ?? '');
-        return;
-      }
-      if (target.closest('[data-action="save-persona"]')) {
-        this.savePersona();
-        return;
-      }
-      if (target.closest('[data-action="discard-persona"]')) {
-        this.discardPersona();
-        return;
-      }
-      if (target.closest('[data-action="rename-character"]')) {
-        this.renameCharacter();
-        return;
-      }
-      // 形象编辑面板（task_041）：strat-button 的两个动作位。
-      if (target.closest('[data-action="randomize-appearance"]')) {
-        this.randomizeAppearance();
-        return;
-      }
-      if (target.closest('[data-action="save-appearance"]')) this.saveAppearance();
     }
 
     /** 编辑中心（task_059）：输入类草稿入内存。不重画（重画会把光标 / 焦点打断）。 */
