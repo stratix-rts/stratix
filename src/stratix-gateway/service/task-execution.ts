@@ -165,6 +165,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     cwdProvider: deps.cwdProvider,
     provideProjectContext: deps.provideProjectContext,
     timeoutMs: deps.timeoutMs,
+    idleTimeoutMs: deps.idleTimeoutMs,
+    maxOutputEvents: deps.maxOutputEvents,
     // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
     rescueTaskArtifacts:
       deps.rescueTaskArtifacts ??

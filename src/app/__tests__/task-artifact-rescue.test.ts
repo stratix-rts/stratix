@@ -206,6 +206,37 @@ test('非 git 目录：不生成现场，原失败原因不变', async () => {
   expect(existsSync(path.join(dataDir, 'task-artifacts'))).toBe(false);
 });
 
+test('idle_timeout 与 wall-clock 文案可区分，并同样保存失败现场', async () => {
+  const cwd = await makeGitRepo();
+  const dataDir = await tempDir('stratix-rescue-idle-data-');
+  await writeFile(path.join(cwd, 'tracked.txt'), 'idle partial change\n', 'utf8');
+  const statusBefore = git(cwd, 'status', '--porcelain');
+  const h = makeHarness({
+    cwd,
+    dataDir,
+    script: [
+      { type: 'message', text: '卡住前已写入一部分' },
+      { type: 'error', code: 'idle_timeout', message: '连续 180000ms 无输出，已终止进程' },
+    ],
+  });
+  const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '写代码' });
+  if (!task) throw new Error('任务创建失败');
+  await waitFor(() => h.settled.length === 1, 'idle 失败任务收尾');
+
+  const reason = taskErrorText('idle_timeout', '连续 180000ms 无输出，已终止进程');
+  expect(reason).toContain('空闲超时');
+  expect(reason).not.toContain('执行超时：');
+  expect(h.settled[0]?.output).toContain(reason);
+  const directory = path.join(dataDir, 'task-artifacts', task.id);
+  await expect(readFile(path.join(directory, 'status.txt'), 'utf8')).resolves.toBe(statusBefore);
+  await expect(readFile(path.join(directory, 'uncommitted.diff'), 'utf8')).resolves.toContain(
+    'idle partial change'
+  );
+  const sessionLog = await readFile(path.join(directory, 'session.log'), 'utf8');
+  expect(sessionLog).toContain('卡住前已写入一部分');
+  expect(sessionLog).toContain('"type":"failed"');
+});
+
 test('git 工作区无改动：不生成现场，原失败原因不变', async () => {
   const cwd = await makeGitRepo();
   const dataDir = await tempDir('stratix-rescue-data-');

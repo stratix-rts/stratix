@@ -130,6 +130,10 @@ export interface PersistedTaskRecord {
    * 写入缺省 = NULL；读取时 NULL（含老行）归一为 DEFAULT_TASK_TIMEOUT_MS（600000）。
    */
   readonly timeoutMs?: number;
+  /** 可选 idle 超时；NULL / 缺省 = 不启用。 */
+  readonly idleTimeoutMs?: number;
+  /** 可选输出事件预算；NULL / 缺省 = 不限。 */
+  readonly maxOutputEvents?: number;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -173,7 +177,9 @@ const CHARACTER_TASKS_DDL = `
     pipeline_id TEXT NOT NULL DEFAULT '',
     mission_id TEXT,
     instance_id TEXT,
-    timeout_ms INTEGER
+    timeout_ms INTEGER,
+    idle_timeout_ms INTEGER,
+    max_output_events INTEGER
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -221,11 +227,13 @@ function migrateTaskStatusCheckToFive(db: SqliteDatabaseLike): void {
       started_at INTEGER,
       ended_at INTEGER,
       instance_id TEXT,
-      timeout_ms INTEGER
+      timeout_ms INTEGER,
+      idle_timeout_ms INTEGER,
+      max_output_events INTEGER
     );
     INSERT INTO ${CHARACTER_TASKS_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -275,11 +283,13 @@ function migrateTaskStatusCheckToSix(db: SqliteDatabaseLike): void {
       artifacts TEXT NOT NULL DEFAULT '',
       plan TEXT NOT NULL DEFAULT '',
       instance_id TEXT,
-      timeout_ms INTEGER
+      timeout_ms INTEGER,
+      idle_timeout_ms INTEGER,
+      max_output_events INTEGER
     );
     INSERT INTO ${CHARACTER_TASKS_V7_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_V7_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -322,15 +332,24 @@ function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
 }
 
 /**
- * timeout_ms 列兑底（@since v3.50，task-timeout）：可空、无 DEFAULT，纯 ALTER ADD。
- * 老行保持 NULL，由读口归一为 600000；两次 CHECK 重建前先补列并随 INSERT SELECT 搬运，避免丢值。
+ * 执行护栏三列兑底：可空、无 DEFAULT，纯 ALTER ADD。老行保持 NULL；
+ * 两次 CHECK 重建前先补列并随 INSERT SELECT 搬运，避免丢值。
  */
-function ensureTimeoutMsColumn(db: SqliteDatabaseLike): void {
+function ensureTaskExecutionColumns(db: SqliteDatabaseLike): void {
   const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
     name?: string;
   }>;
-  if (columns.length === 0 || columns.some((column) => column.name === 'timeout_ms')) return;
-  db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN timeout_ms INTEGER`);
+  if (columns.length === 0) return;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('timeout_ms')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN timeout_ms INTEGER`);
+  }
+  if (!names.has('idle_timeout_ms')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN idle_timeout_ms INTEGER`);
+  }
+  if (!names.has('max_output_events')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN max_output_events INTEGER`);
+  }
 }
 
 /**
@@ -342,8 +361,8 @@ function ensureTimeoutMsColumn(db: SqliteDatabaseLike): void {
  * id 冲突时全字段覆盖。
  */
 export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
-  // timeout_ms 与 instance_id 一样带数据：CHECK 重建前先补列，临时表 INSERT SELECT 才能搬它。
-  ensureTimeoutMsColumn(db);
+  // 执行护栏列与 instance_id 一样带数据：CHECK 重建前先补列，临时表 INSERT SELECT 才能搬它们。
+  ensureTaskExecutionColumns(db);
   // instance_id 先行（task_198）：两次重建的 INSERT SELECT 都要搬它（列带数据，不能丢）。
   ensureInstanceIdColumn(db, CHARACTER_TASKS_TABLE);
   migrateTaskStatusCheckToFive(db);
@@ -378,13 +397,13 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
  * upsert 一条任务（按 id 冲突时全字段覆盖 —— core 的相位推进会多次写同一条任务：
  * queued 落一次、running 落一次、终态落一次（终态带全文输出））。
  * pipeline_id 用 CASE 守卫只允许非空值改写（task_051）：相位快照不抹掉 stamp 注入件归属。
- * timeout_ms / instance_id 用 COALESCE：缺字段的旧写方不会清掉已经持久化的值。
+ * 执行护栏列 / instance_id 用 COALESCE：缺字段的旧写方不会清掉已经持久化的值。
  */
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
       output = excluded.output,
@@ -395,7 +414,9 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       pipeline_id = CASE WHEN excluded.pipeline_id <> '' THEN excluded.pipeline_id ELSE ${CHARACTER_TASKS_TABLE}.pipeline_id END,
       mission_id = excluded.mission_id,
       instance_id = COALESCE(excluded.instance_id, ${CHARACTER_TASKS_TABLE}.instance_id),
-      timeout_ms = COALESCE(excluded.timeout_ms, ${CHARACTER_TASKS_TABLE}.timeout_ms)
+      timeout_ms = COALESCE(excluded.timeout_ms, ${CHARACTER_TASKS_TABLE}.timeout_ms),
+      idle_timeout_ms = COALESCE(excluded.idle_timeout_ms, ${CHARACTER_TASKS_TABLE}.idle_timeout_ms),
+      max_output_events = COALESCE(excluded.max_output_events, ${CHARACTER_TASKS_TABLE}.max_output_events)
   `).run(
     record.id,
     record.characterId,
@@ -410,7 +431,9 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.pipelineId ?? '',
     record.missionId ?? null,
     record.instanceId ?? null,
-    record.timeoutMs ?? null
+    record.timeoutMs ?? null,
+    record.idleTimeoutMs ?? null,
+    record.maxOutputEvents ?? null
   );
 }
 
@@ -432,7 +455,7 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
@@ -471,6 +494,12 @@ function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecor
       row.timeout_ms === null || row.timeout_ms === undefined
         ? DEFAULT_TASK_TIMEOUT_MS
         : Number(row.timeout_ms),
+    ...(row.idle_timeout_ms === null || row.idle_timeout_ms === undefined
+      ? {}
+      : { idleTimeoutMs: Number(row.idle_timeout_ms) }),
+    ...(row.max_output_events === null || row.max_output_events === undefined
+      ? {}
+      : { maxOutputEvents: Number(row.max_output_events) }),
   };
 }
 
@@ -485,7 +514,7 @@ export function loadRunningTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'running'${scope.sql}
        ORDER BY created_at, id`

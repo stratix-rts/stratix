@@ -326,6 +326,80 @@ describe('runtime：AbortSignal → 终止进程树', () => {
     expect(events.map((event) => event.type)).toEqual(['error']);
     expect(events[0]).toMatchObject({ code: 'timeout' });
   });
+
+  test('idle 超时：错误码与文案均区别于 wall-clock timeout', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('你好', { timeoutMs: 500, idleTimeoutMs: 20 })
+    );
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'error',
+      code: 'idle_timeout',
+      message: '连续 20ms 无输出，已终止进程',
+    });
+    expect(events[0]).not.toMatchObject({ code: 'timeout', message: '调用超时，已终止进程' });
+  });
+
+  test('持续输出的长任务总时长超过 idle 阈值也不会被误杀', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    const pumping = collect(
+      transport.spawn('持续工作', { timeoutMs: 1_000, idleTimeoutMs: 120 })
+    );
+    await waitFor(() => fake.calls.length === 1);
+
+    // 总跨度约 180ms > idle=120ms，但每 30ms 都有 stdout，看门狗必须持续重置。
+    for (let index = 0; index < 6; index += 1) {
+      fake.pushStdout(JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: `进展 ${index}` }] },
+      }));
+      await delay(30);
+    }
+    fake.close();
+    const events = await pumping;
+
+    expect(events.filter((event) => event.type === 'message')).toHaveLength(6);
+    expect(events.at(-1)).toMatchObject({ type: 'done', exitCode: 0 });
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+  });
+
+  test('输出事件预算：第 N+1 条不再上送，以独立错误码杀树收尾', async () => {
+    const line = (text: string): string => JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'text', text }] },
+    });
+    const fake = createFakeProcessFactory({ stdout: [line('一'), line('二'), line('三')] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(transport.spawn('控制输出量', { maxOutputEvents: 2 }));
+
+    expect(events.map((event) => event.type)).toEqual(['message', 'message', 'error']);
+    expect(events[2]).toMatchObject({
+      code: 'output_budget_exceeded',
+      message: '输出事件数超过预算 2，已终止进程',
+    });
+    expect(fake.kills).toEqual(['SIGTERM']);
+  });
+
+  test('不传 idle / 预算参数：没有新增看门狗，静默后正常退出仍按原行为完成', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    const pumping = collect(transport.spawn('保持旧行为'));
+    await waitFor(() => fake.calls.length === 1);
+
+    await delay(40);
+    fake.close();
+    const events = await pumping;
+
+    expect(events).toEqual([{ type: 'done', exitCode: 0, text: null, sessionId: null }]);
+    expect(fake.kills).toEqual([]);
+  });
 });
 
 // ============================================================================
@@ -378,6 +452,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error('等待条件超时');
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 读 pid 文件里的孙进程 pid。 */

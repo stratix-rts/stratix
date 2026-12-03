@@ -166,7 +166,11 @@ import {
   TASK_PLAN_WAIT_MARKER,
 } from '../../core/types';
 
-export { DEFAULT_TASK_TIMEOUT_MS } from '../../core/types';
+export {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  DEFAULT_TASK_TIMEOUT_MS,
+} from '../../core/types';
 
 import type { SpawnOptions, TransportErrorCode, TransportEvent } from './cli-transport/transport';
 import {
@@ -240,6 +244,8 @@ export interface TaskPersistRecord {
   readonly instanceId?: ProjectInstanceId | null;
   /** @since v3.50（task-timeout）：任务自身超时；缺省 / NULL 老行按 DEFAULT_TASK_TIMEOUT_MS 读取。 */
   readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
+  readonly maxOutputEvents?: number;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -267,6 +273,8 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   spawn_failed: 'CLI 拉起失败',
   aborted: '已中断',
   timeout: '执行超时',
+  idle_timeout: '空闲超时',
+  output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
 };
@@ -497,6 +505,8 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
       ? { instanceId: task.instanceId }
       : {}),
     ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
+    ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
+    ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
   };
 }
 
@@ -623,6 +633,10 @@ export interface TaskServiceDeps {
   readonly provideProjectContext?: ProjectContextSource;
   /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
+  /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
+  readonly idleTimeoutMs?: number;
+  /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
+  readonly maxOutputEvents?: number;
   /**
    * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
    * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
@@ -689,6 +703,18 @@ export interface TaskService {
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const executionOptionsFor = (task: CharacterTask): Pick<
+    SpawnOptions,
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
+  > => {
+    const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
+    const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    return {
+      timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+    };
+  };
   /**
    * 派发 cwd 供给口（@since v3.44，task_166）：缺省恒 undefined（M0 行为不变）。
    * 每轮派发现问一次 —— 活跃实例可在两次派发之间换（取值点见 dispatch-cwd.ts）。
@@ -1191,7 +1217,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
-        timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+        ...executionOptionsFor(task),
         cwd,
       })) {
         if (event.type === 'message') {
@@ -1310,7 +1336,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
         sessionId,
-        timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+        ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
       })) {

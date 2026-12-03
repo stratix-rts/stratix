@@ -113,6 +113,12 @@ export const MAX_TASK_SUMMARY_LEN = 2_000;
  */
 export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
 
+/** 启用 idle 看门狗但未给具体阈值时的推荐值：大于正常模型首 token 延迟。 */
+export const DEFAULT_TASK_IDLE_TIMEOUT_MS = 180_000;
+
+/** 启用输出事件预算但未给具体上限时的推荐值。 */
+export const DEFAULT_TASK_MAX_OUTPUT_EVENTS = 10_000;
+
 /**
  * @since v3.40（task_091）会话记录条数上限（core/session 强制）。
  * 与 MAX_MISSIONS / MAX_TASKS 同一理由：sessions 随 WorldState 全量广播，必须有界。
@@ -539,6 +545,10 @@ export interface CharacterTask {
    * 走可选增补（与 missionId / instanceId 同款惯例）：契约增补不破既有构造点与老快照。
    */
   readonly timeoutMs?: number;
+  /** 可选 idle 超时；缺省 = 不启用，保持任务既有行为。 */
+  readonly idleTimeoutMs?: number;
+  /** 可选输出事件预算；缺省 = 不限，保持任务既有行为。 */
+  readonly maxOutputEvents?: number;
 }
 
 // ============================================================================
@@ -1888,6 +1898,10 @@ export type HudCommand =
       missionId?: string | null;
       /** @since v3.50（task-timeout）可选单任务超时；缺省保持 app 层既有默认值。 */
       timeoutMs?: number;
+      /** 可选 idle 超时；缺省不启用。 */
+      idleTimeoutMs?: number;
+      /** 可选输出事件预算；缺省不限。 */
+      maxOutputEvents?: number;
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;

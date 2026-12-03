@@ -41,6 +41,10 @@ export type TransportErrorCode =
   | 'aborted'
   /** 超过 timeoutMs。 */
   | 'timeout'
+  /** 连续 idleTimeoutMs 没有任何 stdout 活动。 */
+  | 'idle_timeout'
+  /** 输出事件数超过 maxOutputEvents。 */
+  | 'output_budget_exceeded'
   /** 进程非 0 退出（CLI 自己失败）。 */
   | 'nonzero_exit'
   /** CLI 在事件流里自报了错误（如模型不存在）。 */
@@ -81,6 +85,16 @@ export interface SpawnOptions {
   readonly signal?: AbortSignal;
   /** 超时（ms）：缺省不限。超时按 abort 路径处理，只是错误码不同。 */
   readonly timeoutMs?: number;
+  /**
+   * 空闲超时（ms）：连续这么久没有非空 stdout 活动即终止；缺省 / 非正数 = 不启用。
+   * 与 timeoutMs 正交：前者看「是否还在产出」，后者看「总耗时」。
+   */
+  readonly idleTimeoutMs?: number;
+  /**
+   * 输出事件预算：最多上送多少条非终态 TransportEvent；缺省 / 非正数 = 不限。
+   * 采用事件数而不是 token 数，六家 CLI 无需各自估算 token，语义可测且一致。
+   */
+  readonly maxOutputEvents?: number;
   /**
    * 工作目录（缺省 = 继承当前进程 cwd）。
    *

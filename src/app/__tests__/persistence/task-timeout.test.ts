@@ -75,7 +75,7 @@ describe('character_tasks.timeout_ms', () => {
     try {
       await first.initialize();
       ensureCharacterTasksTable(first);
-      upsertTask(first, record({ timeoutMs: 1_800_000 }));
+      upsertTask(first, record({ timeoutMs: 1_800_000, idleTimeoutMs: 180_000, maxOutputEvents: 10_000 }));
       await first.save();
     } finally {
       first.close();
@@ -86,10 +86,18 @@ describe('character_tasks.timeout_ms', () => {
       await reopened.initialize();
       ensureCharacterTasksTable(reopened);
       const raw = reopened
-        .prepare('SELECT timeout_ms FROM character_tasks WHERE id = ?')
-        .get('task_timeout') as { timeout_ms?: number | null } | undefined;
+        .prepare('SELECT timeout_ms, idle_timeout_ms, max_output_events FROM character_tasks WHERE id = ?')
+        .get('task_timeout') as
+        | { timeout_ms?: number | null; idle_timeout_ms?: number | null; max_output_events?: number | null }
+        | undefined;
       expect(raw?.timeout_ms).toBe(1_800_000);
-      expect(loadRecentTasks(reopened, 'ch-1')[0]?.timeoutMs).toBe(1_800_000);
+      expect(raw?.idle_timeout_ms).toBe(180_000);
+      expect(raw?.max_output_events).toBe(10_000);
+      expect(loadRecentTasks(reopened, 'ch-1')[0]).toMatchObject({
+        timeoutMs: 1_800_000,
+        idleTimeoutMs: 180_000,
+        maxOutputEvents: 10_000,
+      });
     } finally {
       reopened.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -116,6 +124,8 @@ describe('character_tasks.timeout_ms', () => {
       expect(timeoutColumn).toBeDefined();
       expect(Number(timeoutColumn?.notnull)).toBe(0);
       expect(timeoutColumn?.dflt_value ?? null).toBeNull();
+      expect(columns.some((column) => column.name === 'idle_timeout_ms')).toBe(true);
+      expect(columns.some((column) => column.name === 'max_output_events')).toBe(true);
       expect(
         raw.prepare('SELECT timeout_ms FROM character_tasks WHERE id = ?').get('task_legacy')
       ).toMatchObject({ timeout_ms: null });
@@ -124,6 +134,8 @@ describe('character_tasks.timeout_ms', () => {
         prompt: '老任务',
         timeoutMs: 600_000,
       });
+      expect(loadRecentTasks(raw, 'ch-1')[0]).not.toHaveProperty('idleTimeoutMs');
+      expect(loadRecentTasks(raw, 'ch-1')[0]).not.toHaveProperty('maxOutputEvents');
       expect(() => db.initialize()).not.toThrow();
     } finally {
       db.close();

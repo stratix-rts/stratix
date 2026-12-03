@@ -318,6 +318,8 @@ describe('buildTaskPrompt：persona 内嵌（任务语境）', () => {
 describe('taskErrorText：错误码 → 人话原因', () => {
   test('带码带消息', () => {
     expect(taskErrorText('timeout', '等了 600 秒')).toBe('执行超时：等了 600 秒');
+    expect(taskErrorText('idle_timeout', '连续 180000ms 无输出')).toBe('空闲超时：连续 180000ms 无输出');
+    expect(taskErrorText('output_budget_exceeded', '超过 10000 条')).toBe('输出预算耗尽：超过 10000 条');
     expect(taskErrorText('spawn_failed', 'no such file')).toBe('CLI 拉起失败：no such file');
   });
 });
@@ -345,6 +347,8 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     expect(h.calls[0].prompt).toBe(buildTaskPrompt(character, '侦察北门')); // persona 内嵌
     expect(h.calls[0].options?.sessionId ?? null).toBeNull(); // 会话隔离：不复用聊天 sessionRef
     expect(h.calls[0].options?.timeoutMs).toBe(DEFAULT_TASK_TIMEOUT_MS); // 10min 档
+    expect(h.calls[0].options).not.toHaveProperty('idleTimeoutMs');
+    expect(h.calls[0].options).not.toHaveProperty('maxOutputEvents');
 
     const stored = h.store.getState().tasks![0];
     expect(stored).toMatchObject({ status: 'completed', startedAt: 1234, endedAt: 1234 });
@@ -373,6 +377,26 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     expect(
       h.persisted.filter((record) => record.id === task!.id).every((record) => record.timeoutMs === 1_800_000)
     ).toBe(true);
+  });
+
+  test('任务级 idle 阈值与输出事件预算透传首轮，且随每份快照落库', async () => {
+    const h = makeHarness({
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '带执行护栏的任务',
+      idleTimeoutMs: 45_000,
+      maxOutputEvents: 321,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    expect(h.calls[0].options).toMatchObject({ idleTimeoutMs: 45_000, maxOutputEvents: 321 });
+    const snapshots = h.persisted.filter((record) => record.id === task!.id);
+    expect(snapshots).toHaveLength(3);
+    expect(snapshots.every((record) => record.idleTimeoutMs === 45_000)).toBe(true);
+    expect(snapshots.every((record) => record.maxOutputEvents === 321)).toBe(true);
   });
 
   test('超长输出：状态里是截断摘要，库里是全文', async () => {
@@ -1233,7 +1257,7 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(second).not.toBeNull();
   });
 
-  test('任务 timeoutMs=1800000 在批准后的续段仍生效', async () => {
+  test('任务 timeout / idle / 输出预算在批准后的续段仍生效', async () => {
     const h = makeHarness({
       characters: [planFirstCharacter],
       scripts: [
@@ -1245,6 +1269,8 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
       characterId: 'ch-3',
       prompt: '长代码修复',
       timeoutMs: 1_800_000,
+      idleTimeoutMs: 180_000,
+      maxOutputEvents: 10_000,
     });
     expect(task).not.toBeNull();
     await flush();
@@ -1255,6 +1281,8 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
 
     expect(h.calls).toHaveLength(2);
     expect(h.calls.map((call) => call.options?.timeoutMs)).toEqual([1_800_000, 1_800_000]);
+    expect(h.calls.map((call) => call.options?.idleTimeoutMs)).toEqual([180_000, 180_000]);
+    expect(h.calls.map((call) => call.options?.maxOutputEvents)).toEqual([10_000, 10_000]);
   });
 
   test('驳回 → failed(rejected)：output 写死、计划存档、占位释放 + 队列续泵', async () => {

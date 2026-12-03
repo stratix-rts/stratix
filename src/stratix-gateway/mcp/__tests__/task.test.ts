@@ -64,6 +64,8 @@ interface AssignData {
   mission_id: string | null;
   origin: string;
   timeout_ms: number;
+  idle_timeout_ms: number | null;
+  max_output_events: number | null;
   queued_at: number;
   poll: { tool: string; args: { task_id: string } };
 }
@@ -153,6 +155,8 @@ describe('stratix_task_assign / stratix_task_status', () => {
     expect(data.character).toEqual({ id: 'ch_kimi', name: 'Kimi', agent_kind: 'kimi' });
     expect(data.mission_id).toBeNull();
     expect(data.timeout_ms).toBe(600000);
+    expect(data.idle_timeout_ms).toBeNull();
+    expect(data.max_output_events).toBeNull();
     expect(typeof data.queued_at).toBe('number');
     expect(data.poll).toEqual({
       tool: 'stratix_task_status',
@@ -168,6 +172,52 @@ describe('stratix_task_assign / stratix_task_status', () => {
       status: 'queued',
       prompt: '补一条单测',
     });
+    expect(tasks[0]).not.toHaveProperty('idleTimeoutMs');
+    expect(tasks[0]).not.toHaveProperty('maxOutputEvents');
+  });
+
+  it('idle_timeout_ms / max_output_events 随派单落地；0 展开为推荐默认值', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '带 idle 与输出预算的长任务',
+      idle_timeout_ms: 0,
+      max_output_events: 25,
+    });
+
+    expect(data.idle_timeout_ms).toBe(180000);
+    expect(data.max_output_events).toBe(25);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      idleTimeoutMs: 180000,
+      maxOutputEvents: 25,
+    });
+
+    const custom = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '自定义 idle，预算也用默认值',
+      idle_timeout_ms: 240000,
+      max_output_events: 0,
+    });
+    expect(custom.idle_timeout_ms).toBe(240000);
+    expect(custom.max_output_events).toBe(10000);
+  });
+
+  it('idle / 输出预算越界 → invalid_arguments，且零派单副作用', async () => {
+    const host = makeHost();
+    for (const args of [
+      { idle_timeout_ms: -1 },
+      { idle_timeout_ms: 3_600_001 },
+      { max_output_events: -1 },
+      { max_output_events: 1_000_001 },
+    ]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '越界护栏', ...args });
+        throw new Error('应当抛错');
+      } catch (error) {
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+      }
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('origin 缺省记 mcp，显式传 agent 记 agent，显式传 ui 被拒', async () => {

@@ -49,12 +49,12 @@ import {
   type SessionRecord,
   type UnitView,
 } from '../../../core/types';
-
 import {
   appendTaskArtifactNotice,
   taskArtifactRescueNotice,
   type TaskArtifactRescue,
 } from '../task-artifact-rescue';
+
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
 import type { InstanceDataSource, InstanceMissionsProvider } from './instance-loader';
@@ -109,6 +109,8 @@ function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.plan ? { plan: record.plan } : {}),
     ...(record.missionId ? { missionId: record.missionId } : {}),
     ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
+    ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
+    ...(record.maxOutputEvents !== undefined ? { maxOutputEvents: record.maxOutputEvents } : {}),
   };
 }
 

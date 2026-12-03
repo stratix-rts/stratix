@@ -1,7 +1,8 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的三个工具。
- * 输入：assign = character / prompt / mission_id / timeout_ms / origin；status = task_id / include_output；
+ * 输入：assign = character / prompt / mission_id / timeout_ms / idle_timeout_ms /
+ *      max_output_events / origin；status = task_id / include_output；
  *      cancel = task_id。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
@@ -18,6 +19,8 @@
  */
 
 import {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
@@ -38,6 +41,8 @@ import { guardCharacter } from './common';
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
 const MAX_TASK_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_OUTPUT_EVENTS = 1_000_000;
 
 /**
  * 审计来源的合法取值全集（spec §2.0：ui | mcp | script | agent）。
@@ -63,12 +68,14 @@ export const taskAssignTool: ToolSpec = {
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
     '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
     '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
+    'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
+    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、timeout_ms 越界、origin 非法）。',
+    'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -94,6 +101,20 @@ export const taskAssignTool: ToolSpec = {
         maximum: MAX_TASK_TIMEOUT_MS,
         default: DEFAULT_TASK_TIMEOUT_MS,
         description: '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。',
+      },
+      idle_timeout_ms: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_IDLE_TIMEOUT_MS,
+        description:
+          '连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。',
+      },
+      max_output_events: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_OUTPUT_EVENTS,
+        description:
+          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
       },
       origin: {
         type: 'string',
@@ -122,6 +143,26 @@ export const taskAssignTool: ToolSpec = {
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
     const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
+    const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
+      min: 0,
+      max: MAX_TASK_IDLE_TIMEOUT_MS,
+    });
+    const requestedMaxOutputEvents = optionalInteger(args, 'max_output_events', {
+      min: 0,
+      max: MAX_TASK_OUTPUT_EVENTS,
+    });
+    const idleTimeoutMs =
+      requestedIdleTimeout === undefined
+        ? undefined
+        : requestedIdleTimeout === 0
+          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          : requestedIdleTimeout;
+    const maxOutputEvents =
+      requestedMaxOutputEvents === undefined
+        ? undefined
+        : requestedMaxOutputEvents === 0
+          ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
+          : requestedMaxOutputEvents;
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -183,6 +224,8 @@ export const taskAssignTool: ToolSpec = {
       prompt,
       missionId,
       timeoutMs: requestedTimeout,
+      idleTimeoutMs,
+      maxOutputEvents,
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
@@ -210,6 +253,8 @@ export const taskAssignTool: ToolSpec = {
         mission_id: created.missionId ?? null,
         origin,
         timeout_ms: created.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+        idle_timeout_ms: created.idleTimeoutMs ?? null,
+        max_output_events: created.maxOutputEvents ?? null,
         queued_at: created.createdAt,
         poll: {
           tool: 'stratix_task_status',

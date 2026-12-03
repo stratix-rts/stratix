@@ -273,6 +273,8 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   spawn_failed: 'CLI 拉起失败',
   aborted: '已中断',
   timeout: '调用超时',
+  idle_timeout: '空闲超时',
+  output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
 };
