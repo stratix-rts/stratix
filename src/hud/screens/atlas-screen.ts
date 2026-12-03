@@ -1,7 +1,7 @@
 /**
- * Atlas V0 展示与交互（task_171）。HUD 只消费 core 的只读摘要、经 adapter 派
- * project.enter；目录注册和归档通过注入端口完成。缩略战场是纯 DOM/CSS 网格，
- * 本文件及 atlas-catalog 均不依赖 Phaser。
+ * Atlas 展示与交互（task_171 / task_172）。HUD 只消费 core 的只读摘要、经
+ * adapter 派 project.enter；目录注册和归档通过注入端口完成。渲染预算只决定
+ * 摘要、静态缩略图和实时卡片怎么展示，不改投影，也不参与任务执行。
  */
 
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
@@ -18,6 +18,17 @@ import {
 } from './atlas-catalog';
 
 export const ATLAS_SCREEN_TAG = 'strat-atlas-screen';
+export const ATLAS_STATIC_REFRESH_MS = 30_000;
+
+/** 可累计探针 + 当帧卡片数；只读，供性能验收确认降级确实生效。 */
+export interface AtlasRenderStats {
+  readonly liveFrames: number;
+  readonly staticRefreshes: number;
+  readonly liveCards: number;
+  readonly staticCards: number;
+  readonly lightCards: number;
+  readonly viewportSummaries: number;
+}
 
 export type AtlasActionResult =
   | { readonly ok: true }
@@ -40,6 +51,7 @@ export interface StratAtlasScreenElement extends HTMLElement {
   deps: AtlasScreenDeps | null;
   readonly model: AtlasViewModel;
   readonly projection: AtlasProjection | null;
+  readonly renderStats: AtlasRenderStats;
   refresh(): Promise<void>;
 }
 
@@ -103,6 +115,9 @@ const ATLAS_STYLE = `
   .card[data-archived="true"] { cursor: default; }
   .card-head { display: flex; align-items: flex-start; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md); }
   .identity { min-width: 0; flex: 1 1 auto; }
+  .status-dot { flex: 0 0 auto; width: 9px; height: 9px; margin-top: .45em; border-radius: 50%; background: var(--srf-text-disabled); }
+  .status-dot[data-status-color="green"] { background: var(--srf-success); }
+  .status-dot[data-status-color="red"] { background: var(--srf-danger); }
   .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--srf-font-weight-semibold); font-size: var(--srf-font-size-lg); }
   .meta { display: block; margin-top: var(--srf-spacing-xxs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
   .archive-action { flex: 0 0 auto; min-height: 26px; padding: 0 var(--srf-spacing-sm); font-size: var(--srf-font-size-xs); }
@@ -124,6 +139,8 @@ const ATLAS_STYLE = `
   }
   .card[data-render-mode="static"] .battlefield { background-size: 32px 32px; }
   .card[data-render-mode="light"] .battlefield { min-height: 56px; background-image: none; }
+  .card[data-render-mode="light"], .card[data-viewport="outside"] { box-shadow: none; }
+  .card[data-viewport="outside"] { min-height: 126px; }
   .units { position: absolute; inset: 0; display: flex; align-content: center; align-items: center; justify-content: center; gap: var(--srf-spacing-md); flex-wrap: wrap; padding: var(--srf-spacing-lg); }
   .unit { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: var(--srf-spacing-xxs); min-width: 42px; max-width: 76px; color: var(--srf-text-muted); }
   .agent-icon {
@@ -202,30 +219,42 @@ function badge(label: string, value: string | number, kind?: string): HTMLElemen
   return el;
 }
 
-function buildCard(card: AtlasCardModel): HTMLElement {
+function buildCard(card: AtlasCardModel, inViewport = true): HTMLElement {
   const el = element('article', 'card');
+  // 轻量降级与视口外摘要都只保留名称、状态色和计数，不创建单位/战场节点。
+  const summaryOnly = card.renderMode === 'light' || !inViewport;
   el.dataset.role = 'project-card';
   el.dataset.instanceId = card.instanceId;
   el.dataset.archived = String(card.archived);
+  el.dataset.active = String(card.active);
   el.dataset.activeTasks = String(card.activeTaskCount > 0);
   el.dataset.enterable = String(card.enterable);
   el.dataset.renderMode = card.renderMode;
+  el.dataset.viewport = inViewport ? 'inside' : 'outside';
+  el.dataset.renderDetail = summaryOnly ? 'summary' : 'full';
   el.tabIndex = card.enterable ? 0 : -1;
   el.setAttribute('role', 'button');
   el.setAttribute('aria-label', `${card.enterable ? '进入' : ''}${card.projectName}`.trim());
   el.setAttribute('aria-disabled', String(!card.enterable));
 
   const head = element('div', 'card-head');
+  const status = element('span', 'status-dot');
+  status.dataset.statusColor = card.anomalyLabels.length > 0 ? 'red' : card.active ? 'green' : 'gray';
+  status.title = card.active ? '近期活跃' : '空闲';
+  head.appendChild(status);
   const identity = element('div', 'identity');
   const name = element('span', 'name', card.projectName);
   name.dataset.role = 'project-name';
   name.title = card.projectName;
-  const branch = element('span', 'meta', card.branch);
-  branch.dataset.role = 'branch';
-  const path = element('span', 'meta', card.pathLabel);
-  path.dataset.role = 'path';
-  path.title = card.path;
-  identity.append(name, branch, path);
+  identity.appendChild(name);
+  if (!summaryOnly) {
+    const branch = element('span', 'meta', card.branch);
+    branch.dataset.role = 'branch';
+    const path = element('span', 'meta', card.pathLabel);
+    path.dataset.role = 'path';
+    path.title = card.path;
+    identity.append(branch, path);
+  }
   head.appendChild(identity);
   if (!card.sandbox) {
     const archive = element('button', 'btn archive-action', card.archived ? '取消归档' : '归档');
@@ -248,27 +277,30 @@ function buildCard(card: AtlasCardModel): HTMLElement {
   }
   el.appendChild(badges);
 
-  const battlefield = element('div', 'battlefield');
-  battlefield.dataset.role = 'battlefield';
-  const units = element('div', 'units');
-  if (card.units.length === 0) units.appendChild(element('span', 'empty-units', '暂无 Agent'));
-  else for (const unit of card.units) units.appendChild(buildUnit(unit));
-  battlefield.appendChild(units);
-  el.appendChild(battlefield);
+  if (!summaryOnly) {
+    const battlefield = element('div', 'battlefield');
+    battlefield.dataset.role = 'battlefield';
+    battlefield.dataset.thumbnail = card.renderMode;
+    const units = element('div', 'units');
+    if (card.units.length === 0) units.appendChild(element('span', 'empty-units', '暂无 Agent'));
+    else for (const unit of card.units) units.appendChild(buildUnit(unit));
+    battlefield.appendChild(units);
+    el.appendChild(battlefield);
 
-  const foot = element('div', 'card-foot');
-  foot.appendChild(element('span', 'enter-hint', card.archived
-    ? '已归档 · 数据保留'
-    : card.active ? '近期活跃' : '空闲'));
-  const enter = element('button', 'btn primary', card.archived ? '已收起' : '进入项目');
-  enter.type = 'button';
-  enter.dataset.role = 'enter';
-  enter.dataset.action = 'enter';
-  enter.dataset.instanceId = card.instanceId;
-  enter.disabled = !card.enterable;
-  enter.title = card.enterHint;
-  foot.appendChild(enter);
-  el.appendChild(foot);
+    const foot = element('div', 'card-foot');
+    foot.appendChild(element('span', 'enter-hint', card.archived
+      ? '已归档 · 数据保留'
+      : card.active ? '近期活跃' : '空闲'));
+    const enter = element('button', 'btn primary', card.archived ? '已收起' : '进入项目');
+    enter.type = 'button';
+    enter.dataset.role = 'enter';
+    enter.dataset.action = 'enter';
+    enter.dataset.instanceId = card.instanceId;
+    enter.disabled = !card.enterable;
+    enter.title = card.enterHint;
+    foot.appendChild(enter);
+    el.appendChild(foot);
+  }
   return el;
 }
 
@@ -286,6 +318,20 @@ export function defineAtlasScreen(): typeof HTMLElement {
     private _requestVersion = 0;
     private _busy = false;
     private _connected = false;
+    private _staticRefreshTimer: ReturnType<typeof setInterval> | null = null;
+    private _liveFrameRequest: number | null = null;
+    private _viewportObserver: IntersectionObserver | null = null;
+    private readonly _visibleInstanceIds = new Set<string>();
+    private _liveFrameCount = 0;
+    private _staticRefreshCount = 0;
+    private _renderStats: AtlasRenderStats = {
+      liveFrames: 0,
+      staticRefreshes: 0,
+      liveCards: 0,
+      staticCards: 0,
+      lightCards: 0,
+      viewportSummaries: 0,
+    };
 
     get deps(): AtlasScreenDeps | null { return this._deps; }
     set deps(value: AtlasScreenDeps | null) {
@@ -297,6 +343,13 @@ export function defineAtlasScreen(): typeof HTMLElement {
     }
     get model(): AtlasViewModel { return this._model; }
     get projection(): AtlasProjection | null { return this._projection; }
+    get renderStats(): AtlasRenderStats {
+      return {
+        ...this._renderStats,
+        liveFrames: this._liveFrameCount,
+        staticRefreshes: this._staticRefreshCount,
+      };
+    }
 
     connectedCallback(): void {
       this._connected = true;
@@ -339,6 +392,11 @@ export function defineAtlasScreen(): typeof HTMLElement {
     disconnectedCallback(): void {
       this._connected = false;
       this._requestVersion += 1;
+      this.stopStaticRefresh();
+      this.stopLiveLoop();
+      this._viewportObserver?.disconnect();
+      this._viewportObserver = null;
+      this._visibleInstanceIds.clear();
       this._unsubscribe?.();
       this._unsubscribe = null;
       const root = this.shadowRoot;
@@ -409,14 +467,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
       const empty = this.query('empty');
       if (empty) empty.hidden = !model.empty;
       const grid = this.query('grid');
-      if (grid) {
-        grid.hidden = model.empty;
-        grid.replaceChildren(...model.cards.map(buildCard));
-      }
+      if (grid) grid.hidden = model.empty;
       const archivedSection = this.query('archived-section');
       if (archivedSection) archivedSection.hidden = !this._showArchived || model.archivedCards.length === 0;
-      const archivedGrid = this.query('archived-grid');
-      if (archivedGrid) archivedGrid.replaceChildren(...model.archivedCards.map(buildCard));
+      this.renderProjectCards();
       const archivedToggle = this.query<HTMLInputElement>('show-archived');
       if (archivedToggle) {
         archivedToggle.checked = this._showArchived;
@@ -439,6 +493,113 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
       const count = this.query('unassigned-count');
       if (count) count.textContent = `${model.unassignedUnits.length} 个未归属 Agent`;
+    }
+
+    private renderProjectCards(): void {
+      this._viewportObserver?.disconnect();
+      this._viewportObserver = null;
+      let liveCards = 0;
+      let staticCards = 0;
+      let lightCards = 0;
+      let viewportSummaries = 0;
+      const nodes: HTMLElement[] = [];
+
+      const appendCards = (cards: readonly AtlasCardModel[], role: string): void => {
+        const grid = this.query(role);
+        if (!grid) return;
+        const rendered = cards.map((card) => {
+          const inViewport = typeof IntersectionObserver === 'undefined'
+            || this._visibleInstanceIds.has(card.instanceId);
+          if (!inViewport) viewportSummaries += 1;
+          else if (card.renderMode === 'live') liveCards += 1;
+          else if (card.renderMode === 'static') staticCards += 1;
+          else lightCards += 1;
+          const node = buildCard(card, inViewport);
+          nodes.push(node);
+          return node;
+        });
+        grid.replaceChildren(...rendered);
+      };
+      appendCards(this._model.cards, 'grid');
+      appendCards(this._model.archivedCards, 'archived-grid');
+      this._renderStats = {
+        liveFrames: this._liveFrameCount,
+        staticRefreshes: this._staticRefreshCount,
+        liveCards,
+        staticCards,
+        lightCards,
+        viewportSummaries,
+      };
+
+      // 没有 IO 的旧环境保持完整展示；支持 IO 的浏览器先给摘要，再只展开可见格。
+      if (typeof IntersectionObserver !== 'undefined' && nodes.length > 0) {
+        this._viewportObserver = new IntersectionObserver(this.onViewportChange);
+        for (const node of nodes) this._viewportObserver.observe(node);
+      }
+      this.syncLiveLoop();
+      this.syncStaticRefresh();
+    }
+
+    private onViewportChange = (entries: readonly IntersectionObserverEntry[]): void => {
+      let changed = false;
+      for (const entry of entries) {
+        const instanceId = (entry.target as HTMLElement).dataset.instanceId;
+        if (!instanceId) continue;
+        const wasVisible = this._visibleInstanceIds.has(instanceId);
+        if (entry.isIntersecting) this._visibleInstanceIds.add(instanceId);
+        else this._visibleInstanceIds.delete(instanceId);
+        if (wasVisible !== entry.isIntersecting) changed = true;
+      }
+      if (changed && this._connected) this.renderProjectCards();
+    };
+
+    private syncStaticRefresh(): void {
+      const needsRefresh = this._connected
+        && this._deps?.port != null
+        && [...this._model.cards, ...this._model.archivedCards].some((card) => !card.active);
+      if (!needsRefresh) {
+        this.stopStaticRefresh();
+        return;
+      }
+      if (this._staticRefreshTimer !== null) return;
+      this._staticRefreshTimer = setInterval(() => {
+        if (!this._connected || !this._deps?.port) return;
+        this._staticRefreshCount += 1;
+        void this.refresh();
+      }, ATLAS_STATIC_REFRESH_MS);
+    }
+
+    private stopStaticRefresh(): void {
+      if (this._staticRefreshTimer !== null) clearInterval(this._staticRefreshTimer);
+      this._staticRefreshTimer = null;
+    }
+
+    private syncLiveLoop(): void {
+      const shouldRun = this._connected
+        && this._renderStats.liveCards > 0
+        && typeof requestAnimationFrame === 'function';
+      if (!shouldRun) {
+        this.stopLiveLoop();
+        return;
+      }
+      if (this._liveFrameRequest === null) {
+        this._liveFrameRequest = requestAnimationFrame(this.onLiveFrame);
+      }
+    }
+
+    private onLiveFrame = (): void => {
+      this._liveFrameRequest = null;
+      if (!this._connected || this._renderStats.liveCards === 0) return;
+      // CSS 负责连续动画；这个 RAF 是活跃卡片独占的实时调度探针，静态/轻量/屏外格永不进入。
+      this._liveFrameCount += 1;
+      this.syncLiveLoop();
+    };
+
+    private stopLiveLoop(): void {
+      if (this._liveFrameRequest !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._liveFrameRequest);
+      }
+      this._liveFrameRequest = null;
     }
 
     private enter(instanceId: string): void {
