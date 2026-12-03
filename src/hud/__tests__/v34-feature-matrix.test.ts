@@ -782,7 +782,7 @@ describe('§4 D 组 · 当日回放与角标（v3.4 task_090 / 093 / 094）', ()
 // ============================================================================
 
 describe('§4 E 组 · 命令与面板（v3.4 task_089 / 090）', () => {
-  test('E1 命令面板：12 条命令一条不减（无选中 6 条 + 有选中 12 条），岛内 1 行 6 条', () => {
+  test('E1 命令面板：catalog 功能不减；strip 只露高频命令（无选中 4 条 + 有选中 10 条）', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const commands: HudCommand[] = [];
@@ -802,15 +802,18 @@ describe('§4 E 组 · 命令与面板（v3.4 task_089 / 090）', () => {
     const panel = host.querySelector(COMMAND_PANEL_TAG);
     if (!panel?.shadowRoot) throw new Error('命令面板未 upgrade');
 
-    // 无选中：只有全局 6 条。
+    // 无选中：4 条全局高频命令；两枚皮肤按钮收进 ⋯ / ⌘K / `/theme`。
     subscribers.forEach((handler) => handler(state()));
-    expect(panel.shadowRoot.querySelectorAll('button.command')).toHaveLength(6);
+    expect(panel.shadowRoot.querySelectorAll('button.command')).toHaveLength(4);
+    expect(panel.shadowRoot.querySelector('[data-command="theme.default"]')).toBeNull();
+    expect(panel.shadowRoot.querySelector('[data-command="theme.pixel"]')).toBeNull();
 
-    // 有选中：6 条全局 + 6 条选中组 = 12 条。
+    // 有选中：4 条全局 + 6 条选中组 = 10 条；catalog 的选中能力一项不少。
     subscribers.forEach((handler) =>
       handler(state({ selection: { unitIds: ['u-1'], previewUnitIds: [], revision: 1 } }))
     );
-    expect(panel.shadowRoot.querySelectorAll('button.command')).toHaveLength(12);
+    expect(panel.shadowRoot.querySelectorAll('button.command')).toHaveLength(10);
+    // 视觉规格的横向容量仍是 6；实际常驻项减少后不撑满这个上限。
     expect(CONTROL_ISLAND_METRICS.visibleCommandCount).toBe(6);
     expect(panel.getAttribute('variant')).toBe('strip');
 

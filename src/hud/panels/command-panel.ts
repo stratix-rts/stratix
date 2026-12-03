@@ -386,7 +386,12 @@ export function defineCommandPanel(): typeof HTMLElement {
       //   去模糊匹配命令名，结果一定是「一条都不剩」，命令条当场消失，用户连「发起任务」
       //   都点不到（154 的教训）。命令模式里筛是另一回事：用户正在找命令，筛它正是他要的。
       const filter = isCommandInput(this._query) ? this._query.trim().slice(1) : '';
-      return filterCommands(resolveCommands(this.context()), filter);
+      const commands = filterCommands(resolveCommands(this.context()), filter);
+      // 主屏控制岛只放高频命令：皮肤切换收进顶栏 ⋯ / ⌘K / `/theme`，不再用两枚
+      // 常驻按钮占版面。只过滤 strip 呈现，catalog 与默认面板仍保留完整功能。
+      if (this.getAttribute('variant') !== 'strip') return commands;
+      return commands.filter((command) =>
+        command.spec.id !== 'theme.default' && command.spec.id !== 'theme.pixel');
     }
 
     /**

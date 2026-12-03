@@ -309,6 +309,14 @@ export function defineStatusScreen(): typeof HTMLElement {
           .metric-value { font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); font-variant-numeric: tabular-nums; }
           .metric-hint { color: var(--srf-text-disabled); font-size: var(--srf-font-size-caption); overflow-wrap: anywhere; }
           .metric[data-tone="busy"] .metric-value { color: var(--srf-accent); }
+          .system-section { display: grid; gap: var(--srf-spacing-xxs); }
+          .system-section[hidden] { display: none; }
+          :host([data-system-alert]) .system-section {
+            padding: var(--srf-spacing-xs);
+            border: var(--srf-border-width) solid var(--srf-danger);
+            border-radius: var(--srf-radius);
+            background: var(--srf-panel-elevated);
+          }
           .system, .events { display: grid; gap: var(--srf-spacing-xxs); }
           .sys-row, .event {
             display: grid;
@@ -352,8 +360,10 @@ export function defineStatusScreen(): typeof HTMLElement {
             </div>
           </div>
           <div class="metrics" data-role="metrics"></div>
-          <div class="section-name">系统状态</div>
-          <div class="system" data-role="system"></div>
+          <div class="system-section" data-role="system-section" hidden>
+            <div class="section-name">系统状态</div>
+            <div class="system" data-role="system"></div>
+          </div>
           <div class="section-name">最近事件</div>
           <div class="events" data-role="events"></div>
         </div>
@@ -413,6 +423,16 @@ export function defineStatusScreen(): typeof HTMLElement {
         'beforeend',
         sysRow('uptime', this._model.uptime.label, this._model.uptime.tone, this._model.uptime.value, '自首次收到状态起'),
       );
+      this.renderSystemVisibility();
+    }
+
+    /** 正常读数不占版面；只有 gateway 降级 / 离线（warn/error）才显示系统状态。 */
+    private renderSystemVisibility(): void {
+      const section = this.shadowRoot?.querySelector<HTMLElement>('[data-role="system-section"]');
+      if (!section) return;
+      const alert = this._model.connection.tone === 'warn' || this._model.connection.tone === 'error';
+      section.hidden = !alert;
+      this.toggleAttribute('data-system-alert', alert);
     }
 
     /**

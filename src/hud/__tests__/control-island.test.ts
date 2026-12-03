@@ -62,7 +62,7 @@ describe('控制岛度量（唯一事实源）', () => {
     );
   });
 
-  test('宽度占屏宽 56%，一行 6 条命令', () => {
+  test('宽度占屏宽 56%，一行容量上限仍由唯一事实源管理', () => {
     expect(CONTROL_ISLAND_METRICS.widthRatio).toBeCloseTo(0.56);
     expect(CONTROL_ISLAND_METRICS.visibleCommandCount).toBe(6);
   });

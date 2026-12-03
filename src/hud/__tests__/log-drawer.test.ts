@@ -451,6 +451,10 @@ describe('装配进 main-screen（dev 页走的就是这条路径）', () => {
     subs.forEach((handler) =>
       handler(makeState({ notices: [notice({ id: 'n-1', level: 'warn', text: '主屏链路' })] })),
     );
+    expect(drawer.collapsed).toBe(true);
+    expect(rows(drawer)).toHaveLength(0);
+    drawer.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="toggle"]')?.click();
+    expect(drawer.collapsed).toBe(false);
     expect(rows(drawer)).toHaveLength(1);
     expect(rows(drawer)[0].getAttribute('data-level')).toBe('warn');
 

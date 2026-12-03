@@ -944,9 +944,16 @@ export function defineSessionPanel(): typeof HTMLElement {
  * 挂载工厂：本仓库面板的统一装配口径（与 mountLogDrawer / mountCommandPanel 一致）——
  *   建元素、注入 deps、挂进容器，返回 unmount 闭包。
  */
-export function mountSessionPanel(deps: SessionPanelDeps, host: HTMLElement): () => void {
+export function mountSessionPanel(
+  deps: SessionPanelDeps,
+  host: HTMLElement,
+  options: { readonly collapsed?: boolean } = {},
+): () => void {
   defineSessionPanel();
   const element = document.createElement(SESSION_PANEL_TAG) as StratSessionPanelElement;
+  // 会话默认展开（owner 评审意见）：组件自身缺省仍是折叠，主屏显式传 collapsed:false。
+  // 入 DOM 前走既有 toggle，避免先折叠再展开造成闪帧（与 log-drawer 的 collapsed 选项同款写法）。
+  if (options.collapsed === false) element.toggleCollapsed();
   element.deps = deps;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订，订阅随之释放。
