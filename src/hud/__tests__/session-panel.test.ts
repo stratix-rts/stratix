@@ -757,7 +757,7 @@ describe('资源清理', () => {
 });
 
 describe('装配进 main-screen（dev 页走的就是这条路径）', () => {
-  test('主屏挂上会话面板，顶栏「会话面板」钮能展开它', () => {
+  test('主屏挂上会话面板默认展开，顶栏「会话面板」钮能收起再展开', () => {
     const subs = new Set<(state: WorldState) => void>();
     const adapter: HudBusAdapter = {
       dispatch: () => { /* 本用例只关心面板挂载与展开 */ },
@@ -778,7 +778,8 @@ describe('装配进 main-screen（dev 页走的就是这条路径）', () => {
 
     const panel = host.querySelector(SESSION_PANEL_TAG) as StratSessionPanelElement;
     if (!panel?.shadowRoot) throw new Error('主屏未挂上会话面板');
-    expect(panel.collapsed).toBe(true);
+    // 会话默认展开（owner 评审意见）：主屏挂载即展开，顶栏钮是「收起 / 展开」的切换。
+    expect(panel.collapsed).toBe(false);
 
     const button = host.querySelector('[data-role="sessions"]');
     if (!button) throw new Error('顶栏没有「会话面板」入口');
@@ -787,6 +788,10 @@ describe('装配进 main-screen（dev 页走的就是这条路径）', () => {
     if (!inner) throw new Error('会话面板按钮没渲染出来');
     inner.click();
 
+    expect(panel.collapsed).toBe(true);
+
+    // 再点一次 → 重新展开（切换语义不变，只是初态反过来）。
+    inner.click();
     expect(panel.collapsed).toBe(false);
 
     unmount();
