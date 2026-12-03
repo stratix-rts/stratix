@@ -140,6 +140,27 @@ function normalizeUnreadCount(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+/**
+ * 单位摘要的唯一派生口。项目格与 Atlas 的「待分配」区共用这一份五色口径，
+ * 避免 HUD 为未归属单位另抄一套状态规则。
+ */
+export function summarizeAtlasUnits(
+  unitViews: readonly UnitView[],
+  tasks: readonly CharacterTask[]
+): readonly AtlasUnitSummary[] {
+  return Object.freeze(
+    unitViews.map((unit) => {
+      const status = resolveAtlasUnitStatus(unit, tasks);
+      return Object.freeze({
+        id: unit.id,
+        name: unit.name,
+        status,
+        statusColor: UNIT_COLORS[status],
+      });
+    })
+  );
+}
+
 /** 生成一个 Instance 的冻结摘要；不修改输入，也不读写任何 store。 */
 export function projectAtlasInstance(input: AtlasInstanceProjectionInput): AtlasInstanceSummary {
   const { instance, entities } = input;
@@ -155,17 +176,7 @@ export function projectAtlasInstance(input: AtlasInstanceProjectionInput): Atlas
     serviceError: input.serviceError === true,
     pendingApproval: entities.tasks.some((task) => task.status === 'awaiting_approval'),
   });
-  const units = Object.freeze(
-    entities.units.map((unit) => {
-      const status = resolveAtlasUnitStatus(unit, entities.tasks);
-      return Object.freeze({
-        id: unit.id,
-        name: unit.name,
-        status,
-        statusColor: UNIT_COLORS[status],
-      });
-    })
-  );
+  const units = summarizeAtlasUnits(entities.units, entities.tasks);
 
   return Object.freeze({
     instanceId: instance.instanceId,
