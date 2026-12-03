@@ -177,6 +177,11 @@ import {
   type SessionReferenceService,
 } from './session-reference';
 import { resolveStratixContextBlock, type StratixContextSource } from './stratix-context';
+import {
+  appendTaskArtifactNotice,
+  taskArtifactRescueNotice,
+  type TaskArtifactRescue,
+} from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
 import { createTaskSessionRecorder } from './task-session-recorder';
 
@@ -611,6 +616,11 @@ export interface TaskServiceDeps {
   readonly provideProjectContext?: ProjectContextSource;
   /** 单轮执行超时；缺省 DEFAULT_TASK_TIMEOUT_MS（10min，主进程上限同档）。 */
   readonly timeoutMs?: number;
+  /**
+   * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
+   * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
+   */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
   /** 日志口；缺省静默。 */
   readonly logger?: (line: string) => void;
   /**
@@ -829,6 +839,42 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       outcome: completed ? 'completed' : 'failed',
       summary: completed ? (stateTaskSummary(record.id) ?? '') : record.output,
     });
+  };
+
+  /**
+   * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
+   *
+   * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
+   * 终态幂等保证随后 settle 不会记第二遍。只有真正派发了 cwd 的执行路径会进这里，
+   * 所以守门拦截 / completed 不会意外产生现场。
+   */
+  const failTaskWithRescue = async (
+    task: CharacterTask,
+    reason: string,
+    cwd: string | undefined
+  ): Promise<void> => {
+    let output = reason;
+    if (deps.rescueTaskArtifacts && cwd) {
+      try {
+        recordTaskSession({
+          ...taskEventToRecord(task),
+          status: 'failed',
+          output: reason,
+        });
+        const rescued = await deps.rescueTaskArtifacts({
+          taskId: task.id,
+          cwd,
+          sessionLog: recorder.sessionLog(task.id),
+        });
+        if (rescued) {
+          output = appendTaskArtifactNotice(output, taskArtifactRescueNotice(cwd, rescued));
+        }
+      } catch (error) {
+        // 保存现场是旁路：注入件即便违约抛错，也只能记日志，原失败原因一字不改。
+        logger(`[task-service] 工作区现场保存抛错（${task.id}）：${describe(error)}`);
+      }
+    }
+    manager.failTask(task.id, output);
   };
 
   /**
@@ -1128,6 +1174,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     let output = '';
     // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
     let sessionId: string | null = null;
+    const cwd = resolveDispatchCwd(cwdProvider, logger);
 
     try {
       const transport = transportFor(kind);
@@ -1138,7 +1185,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
         timeoutMs,
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        cwd,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1207,18 +1254,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd);
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
       }
       // 流自然结束却没有 done / error —— runtime 契约上不该发生，防御性失败收尾。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd);
     } catch (error) {
       // runtime 不该抛（内部全转 error 事件）；真抛了也要给任务一个 failed 收尾，别把它吊死在 running。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd);
     }
     return 'settled';
   };
@@ -1249,6 +1296,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
           );
     let output = '';
+    const cwd = resolveDispatchCwd(cwdProvider, logger);
     try {
       const transport = transportFor(kind);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
@@ -1257,7 +1305,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         sessionId,
         timeoutMs,
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        cwd,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1287,16 +1335,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd);
           return;
         }
         // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
       }
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd);
     } catch (error) {
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd);
     } finally {
       busy.delete(task.characterId);
       pump(task.characterId);

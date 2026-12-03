@@ -62,6 +62,8 @@ import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './wor
 export interface ServiceBootOptions {
   /** 存储件（A3）—— 给出即：任务全文 / 经验事件由 service 侧独占写。 */
   readonly storage?: ServiceStorage;
+  /** 数据目录（与 SQLite / world snapshot 同源）；失败任务现场落在其 task-artifacts 下。 */
+  readonly dataDir?: string;
   /** 库句柄（恢复世界态用）。缺省 = 不恢复（空世界起步）。 */
   readonly db?: SqliteDatabaseLike;
   /**
@@ -172,7 +174,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
-    taskExecution: options.createTransport ? { createTransport: options.createTransport } : {},
+    taskExecution: {
+      ...(options.createTransport ? { createTransport: options.createTransport } : {}),
+      ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
     projectArchive,

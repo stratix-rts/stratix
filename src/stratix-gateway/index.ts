@@ -227,6 +227,7 @@ export async function startGatewayService(
     try {
       return bootStratixService({
         storage: serviceStorage,
+        dataDir,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,

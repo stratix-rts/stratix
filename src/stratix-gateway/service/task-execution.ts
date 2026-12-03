@@ -36,6 +36,8 @@
 import { createTransportFor } from '../../app/services/cli-transport';
 import type { CliAdapterOptions } from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskService } from '../../app/services/task-service';
 import type { TaskService, TaskServiceDeps, TaskTransportFactory, TaskTransportPort } from '../../app/services/task-service';
 import type { CoreStore } from '../../core/store';
@@ -63,6 +65,8 @@ export interface ServiceTaskExecutionDeps extends ServiceTaskExecutionPorts {
   readonly store: CoreStore;
   /** core 任务域写入面（相位回报：start / complete / fail）。 */
   readonly taskManager: TaskManager;
+  /** Stratix 数据目录；缺省按 runtime-paths 解析（与 gateway 正常启动同口径）。 */
+  readonly dataDir?: string;
   /**
    * transport 工厂（缺省 = 直接 spawn 子进程的那种，见 createNodeCliTransportFactory）。
    * 单测注入 fake adapter（echo 型测试替身）；生产走真实子进程。
@@ -161,6 +165,13 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     cwdProvider: deps.cwdProvider,
     provideProjectContext: deps.provideProjectContext,
     timeoutMs: deps.timeoutMs,
+    // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
+    rescueTaskArtifacts:
+      deps.rescueTaskArtifacts ??
+      createNodeTaskArtifactRescue({
+        dataDir: deps.dataDir ?? resolveRuntimePaths().dataDir,
+        logger: deps.logger,
+      }),
     logger: deps.logger,
     onTransportError: deps.onTransportError,
     notify: deps.notify,
