@@ -75,7 +75,6 @@
 import { PERSONA_MAX_LEN } from '../../core/character/persona';
 import { hasDuplicateCharacterName } from '../../core/character/profile';
 import {
-  appearancePartVariant,
   MAX_CHARACTER_NAME_LEN,
   type AppearanceBodyType,
   type CharacterView,
@@ -94,29 +93,36 @@ import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/stra
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
 import {
+  rankCharacterCards,
+  renderCharacterAppearanceEditor,
+  renderCharacterCards,
+  renderCharacterCardStats,
+  renderCharacterEditorCenter,
+  renderCharacterFocus,
+  renderCharacterGrowthTab,
+  renderCharacterLinks,
+  renderCharacterPersonaTab,
+  renderCharacterProfileTab,
+  type CharacterEditorTab,
+} from './character-screen-templates';
+
+export type { CharacterEditorTab } from './character-screen-templates';
+import {
   lockedCategoryBadge,
   mergeUnlockedRoll,
 } from './appearance-unlock-catalog';
 import {
   characterSignature,
-  MAX_CHARACTER_LINKS,
-  personaSectionSummary,
   resolveCharacterModel,
   resolveFocusedCharacter,
   type CharacterCardModel,
-  type CharacterLinkModel,
   type CharacterScreenModel,
 } from './character-catalog';
 // 成长看板（@since v3.36，task_061）：纯函数目录 + 视图模型形状（数据经 GrowthStatsPort 注入）。
 import {
   buildExpSeries,
-  buildGrowthTimeline,
-  buildHeatmap,
   extractMilestones,
-  formatRelative,
   GROWTH_RANK_MODES,
-  rankCharacters,
-  successRate,
   type GrowthExpEvent,
   type GrowthOverviewRow,
   type GrowthRankMode,
@@ -124,7 +130,7 @@ import {
   type GrowthTaskInput,
 } from './growth-catalog';
 import { cloneAppearance } from './onboarding-catalog';
-import { PERSONA_PRESETS, presetsForKind } from './persona-presets';
+import { PERSONA_PRESETS } from './persona-presets';
 
 export const CHARACTER_SCREEN_TAG = 'strat-character-screen';
 
@@ -147,20 +153,6 @@ export const EXP_PULSE_MS = 600;
 
 /** 人设保存成功轻提示的存活时长（ms）：读完一句话的节奏（与 toast-host 的 TOAST_TTL_MS 同档）。 */
 export const PERSONA_SAVED_HINT_MS = 4000;
-
-/**
- * 编辑中心的四个 tab（@since v3.35，task_059：档案 / 人设 / 形象；@since v3.36，task_061 增成长）：
- * 成长 tab = 角色成长看板（exp 曲线 / 任务分布 / 活动热力 / 履历时间线，数据经 growthPort 注入）。
- */
-export type CharacterEditorTab = 'profile' | 'persona' | 'appearance' | 'growth';
-
-/** tab 定义（渲染序即声明序：档案 / 人设 / 形象 / 成长）。 */
-const EDITOR_TABS: readonly { readonly id: CharacterEditorTab; readonly label: string }[] = [
-  { id: 'profile', label: '档案' },
-  { id: 'persona', label: '人设' },
-  { id: 'appearance', label: '形象' },
-  { id: 'growth', label: '成长' },
-];
 
 /** 本屏需要的最小能力面：只要"发命令"与"订阅状态"，与 screens / panels 同一约定。 */
 export type CharacterScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'>;
@@ -748,81 +740,25 @@ export function defineCharacterScreen(): typeof HTMLElement {
       const focus = this.activeCharacter();
       if (!focus) return '';
       this.ensureEditorTarget(focus);
-      const tabs = EDITOR_TABS.map(({ id, label }) => {
-        const active = id === this._editorTab;
-        return `<button type="button" class="editor-tab" data-role="editor-tab" data-tab="${id}" data-active="${active}" data-dirty="${id === 'persona' && this.isPersonaDirty() ? 'true' : 'false'}" aria-selected="${active}">${label}</button>`;
-      }).join('');
       const body =
         this._editorTab === 'profile'
-          ? this.renderProfileTab(focus)
+          ? renderCharacterProfileTab(this._nameDraft ?? focus.name, this._nameError)
           : this._editorTab === 'persona'
-            ? this.renderPersonaTab(focus)
+            ? renderCharacterPersonaTab({
+                focus,
+                draft: this._personaText ?? focus.persona,
+                warn: this._personaWarn,
+                savedHint: this._personaSavedHint,
+              })
             : this._editorTab === 'growth'
-              ? this.renderGrowthTab(focus)
+              ? renderCharacterGrowthTab({
+                  characterId: focus.id,
+                  nowMs: this._growthNowMs ?? Date.now(),
+                  detail: this.growthDetailOf(focus.id),
+                  row: this._growthRows?.find((r) => r.characterId === focus.id) ?? null,
+                })
               : this.renderAppearanceEditor();
-      return `
-        <div class="group" data-group="character-editor">
-          <div class="group-name">角色编辑 · ${escapeHtml(focus.name)}</div>
-          <div class="editor-tabs" role="tablist">${tabs}</div>
-          ${body}
-        </div>
-      `;
-    }
-
-    /** 档案 tab：改名（上下文注入开关不迁入 —— 已住 agent-panel 角色卡，此处只指路）。 */
-    private renderProfileTab(focus: CharacterView): string {
-      const draft = this._nameDraft ?? focus.name;
-      const error = this._nameError;
-      return `
-        <div class="editor-tab-body" data-tab-body="profile">
-          <label class="name-field">
-            <span class="appearance-field-name">名字</span>
-            <input type="text" class="name-input" data-role="name-input" value="${escapeHtml(draft)}">
-          </label>
-          <div class="appearance-actions">
-            <${STRAT_BUTTON_TAG} label="改名" variant="primary" data-action="rename-character"></${STRAT_BUTTON_TAG}>
-          </div>
-          <div class="appearance-error" data-role="name-error" ${error ? '' : 'hidden'}>${escapeHtml(error ?? '')}</div>
-          <div class="summary">改名立即生效：档案与战场单位同步刷新。上下文注入开关在战场角色卡（agent 面板）上，本处不重复。</div>
-        </div>
-      `;
-    }
-
-    /** 人设 tab：分节概览（只读）+ 全文 textarea + 预设重套 + 脏保护 + 保存 / 放弃。 */
-    private renderPersonaTab(focus: CharacterView): string {
-      const draft = this._personaText ?? focus.persona;
-      // 只读分节概览：分节头留在正文里（全文编辑口径，043「预览可直接改」同款取舍）。
-      const sections = personaSectionSummary(focus.persona);
-      const sectionStrip =
-        sections.length > 0
-          ? `<div class="persona-sections" data-role="persona-sections">分节：${sections.map(escapeHtml).join(' · ')}</div>`
-          : '<div class="persona-sections muted" data-role="persona-sections">自由文本（无分节结构）</div>';
-      const presets = presetsForKind(focus.agentKind ?? '');
-      const chips = presets
-        .map(
-          (entry) =>
-            `<button type="button" class="preset-chip${entry.recommended ? ' recommended' : ''}" data-action="apply-persona-preset" data-preset-id="${escapeHtml(entry.preset.id)}">${escapeHtml(entry.preset.name)}${entry.recommended ? '（推荐）' : ''}</button>`
-        )
-        .join('');
-      const warn = this._personaWarn
-        ? `<div class="appearance-error" data-role="persona-warn">${escapeHtml(this._personaWarn)}</div>`
-        : '';
-      const hint = this._personaSavedHint
-        ? `<div class="saved-hint" data-role="persona-saved-hint">${escapeHtml(this._personaSavedHint)}</div>`
-        : '';
-      return `
-        <div class="editor-tab-body" data-tab-body="persona">
-          ${sectionStrip}
-          <textarea class="persona-textarea" data-role="persona-textarea" rows="14" spellcheck="false">${escapeHtml(draft)}</textarea>
-          <div class="preset-row"><span class="preset-label">重套预设：</span>${chips}</div>
-          ${warn}${hint}
-          <div class="appearance-actions">
-            <${STRAT_BUTTON_TAG} label="保存人设" variant="primary" data-action="save-persona"></${STRAT_BUTTON_TAG}>
-            <${STRAT_BUTTON_TAG} label="放弃修改" variant="default" data-action="discard-persona"></${STRAT_BUTTON_TAG}>
-          </div>
-          <div class="summary">保存后下次对话生效（进行中的对话仍用旧人设）。</div>
-        </div>
-      `;
+      return renderCharacterEditorCenter(focus, this._editorTab, this.isPersonaDirty(), body);
     }
 
     // —— 成长看板（@since v3.36，task_061）——
@@ -897,86 +833,6 @@ export function defineCharacterScreen(): typeof HTMLElement {
      * 下部近 7 天活动热力（日粒度）/ 末尾履历时间线（建档 + 升级 + 终态任务）。
      * 空数据准则：各区块无数据一律引导语，不空白不造假。
      */
-    private renderGrowthTab(focus: CharacterView): string {
-      const nowMs = this._growthNowMs ?? Date.now();
-      const detail = this.growthDetailOf(focus.id);
-      const events = detail?.events ?? [];
-      const tasks = detail?.tasks ?? [];
-      const row = this._growthRows?.find((r) => r.characterId === focus.id) ?? null;
-      const counts = row?.taskCounts ?? null;
-      const taskTotal = counts
-        ? counts.queued + counts.running + counts.awaiting + counts.completed + counts.failed + counts.cancelled
-        : 0;
-
-      // 上部：经验曲线（空事件 → 引导语；有事件才画 —— 全零折线不算「成长记录」）。
-      const curveSection =
-        events.length === 0
-          ? `<${EMPTY_STATE_TAG} data-role="growth-curve-empty">还没有成长记录：完成任务或对话拿到经验后，这里会长出曲线</${EMPTY_STATE_TAG}>`
-          : `<${GROWTH_CHART_TAG} data-role="growth-chart"></${GROWTH_CHART_TAG}>`;
-
-      // 中部：任务状态分布条（六态色块 + 计数；零计数态不占位 —— 色块只报实有）。
-      const distSection =
-        !counts || taskTotal === 0
-          ? `<${EMPTY_STATE_TAG} data-role="growth-tasks-empty">还没有任务记录，派一个试试</${EMPTY_STATE_TAG}>`
-          : `<div class="task-dist" data-role="growth-task-dist">${([
-              ['queued', '排队', counts.queued],
-              ['running', '执行', counts.running],
-              ['awaiting', '待批', counts.awaiting],
-              ['completed', '完成', counts.completed],
-              ['failed', '失败', counts.failed],
-              ['cancelled', '取消', counts.cancelled],
-            ] as const)
-              .filter(([, , n]) => n > 0)
-              .map(([key, label, n]) => `<span class="task-seg" data-seg="${key}">${label} ${n}</span>`)
-              .join('')}</div>`;
-
-      // 下部：近 7 天活动热力（日粒度；强度按当日事件数 / 窗口峰值分五档）。
-      const heat = buildHeatmap(events, nowMs);
-      const heatMax = Math.max(0, ...heat.map((cell) => cell.count));
-      const heatSection =
-        heatMax === 0
-          ? `<${EMPTY_STATE_TAG} data-role="growth-heat-empty">近 7 天暂无活动：派任务或聊一轮就会点亮</${EMPTY_STATE_TAG}>`
-          : `<div class="heat-row" data-role="growth-heat">${heat
-              .map((cell) => {
-                const level = Math.max(1, Math.ceil((cell.count / heatMax) * 4));
-                return `<span class="heat-cell" data-count="${cell.count}" data-heat="${level}" title="${cell.count} 次活动"></span>`;
-              })
-              .join('')}</div>`;
-
-      // 末尾：履历时间线（建档锚点来自 overview 行的 createdAt；无档案行则从升级 / 任务起笔）。
-      const timeline = buildGrowthTimeline(row?.createdAt ?? null, events, tasks);
-      const timelineSection =
-        timeline.length === 0
-          ? `<${EMPTY_STATE_TAG} data-role="growth-timeline-empty">暂无履历：完成第一个任务，这里会记下每一步</${EMPTY_STATE_TAG}>`
-          : `<div class="growth-timeline" data-role="growth-timeline">${timeline
-              .map(
-                (entry) =>
-                  `<div class="tl-entry" data-kind="${entry.kind}"><span class="tl-when">${escapeHtml(formatRelative(entry.atMs, nowMs))}</span><span class="tl-what" title="${escapeHtml(entry.label)}">${escapeHtml(entry.label)}</span></div>`
-              )
-              .join('')}</div>`;
-
-      return `
-        <div class="editor-tab-body" data-tab-body="growth">
-          <div class="growth-section">
-            <div class="growth-section-name">经验曲线（近 30 天 · 升级标记）</div>
-            ${curveSection}
-          </div>
-          <div class="growth-section">
-            <div class="growth-section-name">任务状态分布</div>
-            ${distSection}
-          </div>
-          <div class="growth-section">
-            <div class="growth-section-name">近 7 天活动</div>
-            ${heatSection}
-          </div>
-          <div class="growth-section">
-            <div class="growth-section-name">履历时间线</div>
-            ${timelineSection}
-          </div>
-        </div>
-      `;
-    }
-
     /** 预设重套：预设覆写草稿（显式动作 = 用户要求的替换，043 同口径）；未保存前不落库。 */
     private applyPersonaPreset(presetId: string): void {
       const focus = this.activeCharacter();
@@ -1128,84 +984,21 @@ export function defineCharacterScreen(): typeof HTMLElement {
       const focus = this.activeCharacter();
       if (!focus) return '';
       if (!this._appearancePort) {
-        return `
-          <div class="group" data-group="appearance-edit">
-            <div class="group-name">形象编辑</div>
-            <div class="empty" data-role="appearance-unavailable">形象预览没接上：编辑形象需要形象服务</div>
-          </div>
-        `;
+        return renderCharacterAppearanceEditor({
+          focus,
+          port: null,
+          draft: null,
+          error: this._appearanceError,
+        });
       }
       this.askAppearanceReady();
       const draft = this.ensureEditDraft(focus);
-      if (!draft) {
-        return `
-          <div class="group" data-group="appearance-edit">
-            <div class="group-name">形象编辑</div>
-            <div class="empty" data-role="appearance-loading">素材还没加载出来，稍候会自动补上（重进本屏也可）</div>
-          </div>
-        `;
-      }
-      const error = this._appearanceError;
-      return `
-        <div class="group" data-group="appearance-edit">
-          <div class="group-name">形象编辑 · Lv.${focus.level}</div>
-          <div class="appearance-layout">
-            <div class="appearance-canvas-slot" data-role="appearance-canvas-slot"></div>
-            <div class="appearance-controls">
-              <div class="appearance-fields" data-role="appearance-fields">${this.renderAppearanceControls(draft, focus.level)}</div>
-              <div class="appearance-actions">
-                <${STRAT_BUTTON_TAG} label="重随机" variant="default" data-action="randomize-appearance"></${STRAT_BUTTON_TAG}>
-                <${STRAT_BUTTON_TAG} label="保存形象" variant="primary" data-action="save-appearance"></${STRAT_BUTTON_TAG}>
-              </div>
-              <div class="appearance-error" data-role="appearance-error" ${error ? '' : 'hidden'}>${escapeHtml(error ?? '')}</div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    /** 选择器（体型 + 全量类别，未解锁灰显 + 角标 —— 需求①）。 */
-    private renderAppearanceControls(draft: import('../../core/types').CharacterAppearance, level: number): string {
-      const port = this._appearancePort;
-      if (!port) return '';
-      // 编辑路径用全量类别（listAllCategories，task_041）；端口没实现该可选能力则退回向导五类。
-      const categories = port.listAllCategories?.(draft.bodyType) ?? port.listCategories(draft.bodyType);
-
-      const bodyTypeOptions = port.bodyTypes
-        .map((type) => `<option value="${escapeHtml(type)}"${type === draft.bodyType ? ' selected' : ''}>${escapeHtml(type)}</option>`)
-        .join('');
-      const bodyTypeField = `
-        <label class="appearance-field" data-locked="false">
-          <span class="appearance-field-name">体型</span>
-          <select data-field="body-type" data-role="body-type">${bodyTypeOptions}</select>
-        </label>
-      `;
-
-      const partFields = categories
-        .map((info) => {
-          const badge = lockedCategoryBadge(info.category, level);
-          const locked = badge !== null;
-          const value = appearancePartVariant(draft.parts[info.category] ?? '');
-          const options = [
-            // 草稿里有值但清单里没有（素材未就绪 / 体型不支持）→ 保留当前值可见，不假装它不存在。
-            ...(value && !info.variants.includes(value) ? [value] : []),
-            ...info.variants,
-          ]
-            .map(
-              (variant) =>
-                `<option value="${escapeHtml(variant)}"${variant === value ? ' selected' : ''}>${escapeHtml(variant || '（无）')}</option>`
-            )
-            .join('');
-          return `
-            <label class="appearance-field" data-category="${escapeHtml(info.category)}" data-locked="${locked}">
-              <span class="appearance-field-name">${escapeHtml(info.name)}${badge ? ` <span class="lock-badge" data-role="lock-badge">${escapeHtml(badge)}</span>` : ''}</span>
-              <select data-field="appearance-part" data-category="${escapeHtml(info.category)}"${locked ? ' disabled' : ''}>${options}</select>
-            </label>
-          `;
-        })
-        .join('');
-
-      return bodyTypeField + partFields;
+      return renderCharacterAppearanceEditor({
+        focus,
+        port: this._appearancePort,
+        draft,
+        error: this._appearanceError,
+      });
     }
 
     /** 画布宿主归位 + 推预览（引用比较：草稿没换不重复合成）。 */
@@ -1265,170 +1058,35 @@ export function defineCharacterScreen(): typeof HTMLElement {
     }
 
     private renderFocus(model: CharacterScreenModel): string {
-      const focus = this.activeCharacter();
-      if (!focus) return '';
-      const card = model.cards.find((entry) => entry.id === focus.id) ??
-        (model.focus?.id === focus.id ? model.focus : null);
-      if (!card) return '';
-      const growth = card.growth;
-      const expText = growth.maxed
-        ? `累计经验 ${growth.experience} · 已满级`
-        : `累计经验 ${growth.experience} · 距下一级 ${growth.toNext ?? 0}`;
-      return `
-        <section class="group detail-panel" id="character-detail" data-group="focus" data-character-id="${escapeHtml(focus.id)}">
-          <div class="detail-heading">
-            <div>
-              <div class="group-name">角色档案</div>
-              <div class="detail-title"><span class="card-name">${escapeHtml(focus.name)}</span><span class="level">Lv.${growth.level}</span></div>
-            </div>
-            <${STRAT_BUTTON_TAG} label="收起档案" variant="default" data-action="close-details"></${STRAT_BUTTON_TAG}>
-          </div>
-          <div class="detail-metrics"><span>本级进度 ${growth.percent}%</span><span data-role="exp">${escapeHtml(expText)}</span></div>
-          <div class="bar" data-role="exp-bar" data-pulse="false" role="progressbar" aria-label="本级经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${growth.percent}">
-            <div class="bar-fill" style="width: ${growth.percent}%"></div>
-          </div>
-          ${this.renderCardStats(card.id)}
-          <div class="persona persona-preview" data-role="persona">${escapeHtml(card.persona)}</div>
-        </section>
-      `;
+      return renderCharacterFocus(model, this.activeCharacter(), (cardId) => renderCharacterCardStats({
+        cardId,
+        portAvailable: this._growthPort !== null,
+        unavailable: this._growthUnavailable,
+        rows: this._growthRows,
+      }));
     }
 
     private renderLinks(model: CharacterScreenModel): string {
-      const focus = this.activeCharacter();
-      const showingCharacterLinks = focus !== null && this._inspectedCharacterId !== null;
-      const characterLinks: readonly CharacterLinkModel[] = focus && this._inspectedCharacterId
-        ? (this._state?.units ?? [])
-          .filter((unit) => unit.characterId === focus.id)
-          .slice(0, MAX_CHARACTER_LINKS)
-          .map((unit) => ({
-            unitId: unit.id,
-            unitName: unit.name,
-            characterId: focus.id,
-            characterName: focus.name,
-            level: focus.level,
-          }))
-        : [];
-      const links = showingCharacterLinks ? characterLinks : model.links;
-      if (!focus && links.length === 0) return '';
-      const rows = links.map((link) => this.renderLink(link)).join('');
-      const unbound =
-        !showingCharacterLinks && model.unboundUnits > 0
-          ? `<div class="hint" data-role="unbound-hint">编组内有 ${model.unboundUnits} 个单位尚未关联角色</div>`
-          : '';
-      const overflow =
-        !showingCharacterLinks && model.linkOverflow > 0
-          ? `<div class="summary" data-role="link-overflow">还有 ${model.linkOverflow} 个单位未显示</div>`
-          : '';
-      const empty = links.length === 0
-        ? '<div class="summary" data-role="links-empty">该角色尚未关联单位</div>'
-        : '';
-      return `
-        <section class="group" data-group="links">
-          <div class="group-name">编组关联</div>
-          <div class="links">${rows}</div>
-          ${empty}
-          ${unbound}
-          ${overflow}
-        </section>
-      `;
-    }
-
-    private renderLink(link: CharacterLinkModel): string {
-      const bound = link.characterId !== null;
-      const who = bound ? `${escapeHtml(link.characterName ?? '')} · Lv.${link.level ?? 1}` : '未关联角色';
-      return `
-        <div class="link" data-unit-id="${escapeHtml(link.unitId)}" data-bound="${bound}">
-          <span class="link-unit">${escapeHtml(link.unitName)}</span>
-          <span class="link-level">${who}</span>
-        </div>
-      `;
+      return renderCharacterLinks({
+        model,
+        focus: this.activeCharacter(),
+        inspectedCharacterId: this._inspectedCharacterId,
+        units: this._state?.units ?? [],
+      });
     }
 
     private renderCards(model: CharacterScreenModel): string {
-      const overflow =
-        model.cardOverflow > 0
-          ? `<div class="summary" data-role="card-overflow">还有 ${model.cardOverflow} 个角色未显示</div>`
-          : '';
-      // 全场总览（task_061）：排行键切换（等级 / 经验 / 完成率 / 活跃度）+ 按键排序的排行卡。
-      // 无角色时仍是引导语（排行没有候选可排，不画空壳）。统计行降级口径见 renderCardStats。
-      if (model.cards.length === 0) {
-        return `
-          <section class="group" data-group="cards">
-            <div class="group-name">全场总览</div>
-            <div class="cards-empty" data-role="cards-empty">
-              <span class="cards-empty-text">还没有角色档案，新建一个角色开始吧。</span>
-              <${STRAT_BUTTON_TAG} icon="plus" label="新建角色" variant="primary" data-role="create-character-empty"></${STRAT_BUTTON_TAG}>
-            </div>
-          </section>
-        `;
-      }
-      const chips = GROWTH_RANK_MODES.map(
-        ({ id, label }) =>
-          `<button type="button" class="rank-chip" data-action="growth-rank" data-mode="${id}" data-active="${id === this._rankMode}" aria-pressed="${id === this._rankMode}">${label}</button>`
-      ).join('');
-      const rankedCards = this.rankCards(model);
-      return `
-        <section class="group cards-panel" data-group="cards">
-          <div class="cards-heading">
-            <div class="group-name">全场总览 · 排行</div>
-            <span class="summary">${model.cards.length + model.cardOverflow} 个角色</span>
-          </div>
-          <div class="rank-row" data-role="rank-modes" aria-label="角色排行方式">${chips}</div>
-          <div class="cards">${rankedCards.map((card) => this.renderCard(card)).join('')}</div>
-          ${overflow}
-        </section>
-      `;
-    }
-
-    /** 按 _rankMode 重排卡片（WorldState.characters 参与排序，卡片模型按 id 对位回填 ——
-     *  排序真相源在 growth-catalog 的 rankCharacters，这里只做模型对位，不另写比较器）。 */
-    private rankCards(model: CharacterScreenModel): readonly CharacterCardModel[] {
-      const characters = this._state?.characters ?? [];
-      const ranked = rankCharacters(characters, this._growthRows, this._rankMode);
-      const byId = new Map(model.cards.map((card) => [card.id, card] as const));
-      const ordered: CharacterCardModel[] = [];
-      for (const entry of ranked) {
-        const card = byId.get(entry.character.id);
-        if (card) ordered.push(card);
-      }
-      return ordered;
-    }
-
-    /** 选中摘要里的成长统计行（task_061）：对话 / 任务计数 + 完成率 + 最近活跃；降级三档 ——
-     *  未接端口 / 取不可用 → 「未接上」；未取到（在途 / 首取失败）→「读取中」；无终态 → 完成率「—」。 */
-    private renderCardStats(cardId: string): string {
-      if (!this._growthPort || this._growthUnavailable) {
-        return '<span class="card-stats muted" data-role="card-stats">成长统计未接上</span>';
-      }
-      if (this._growthRows === null) {
-        return '<span class="card-stats muted" data-role="card-stats">统计读取中…</span>';
-      }
-      const row = this._growthRows.find((r) => r.characterId === cardId) ?? null;
-      if (!row) {
-        return '<span class="card-stats muted" data-role="card-stats">暂无统计</span>';
-      }
-      const rate = successRate(row.taskCounts);
-      const rateText = rate === null ? '完成率 —' : `完成率 ${Math.round(rate * 100)}%`;
-      const activeText = row.lastActiveAt === null ? '未见活动' : `活跃 ${formatRelative(row.lastActiveAt, Date.now())}`;
-      return `<span class="card-stats" data-role="card-stats">对话 ${row.chatCount} · 任务 ${row.taskCount} · ${rateText} · ${activeText}</span>`;
-    }
-
-    private renderCard(card: CharacterCardModel): string {
-      const growth = card.growth;
-      const active = this.activeCharacter()?.id === card.id;
-      const linked = card.linkedUnits.length === 0 ? '无关联单位' : `${card.linkedUnits.length} 个关联单位`;
-      return `
-        <button type="button" class="card" data-role="card" data-action="inspect-character"
-                data-character-id="${escapeHtml(card.id)}" data-focused="${active}" data-maxed="${growth.maxed}"
-                aria-controls="character-detail" aria-expanded="${active}" aria-label="查看 ${escapeHtml(card.name)} 的角色档案">
-          <span class="card-top"><span class="card-name">${escapeHtml(card.name)}</span><span class="level">Lv.${growth.level}</span></span>
-          <span class="bar" data-role="exp-bar" data-pulse="false" role="progressbar" aria-label="本级经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${growth.percent}">
-            <span class="bar-fill" style="width: ${growth.percent}%"></span>
-          </span>
-          <span class="card-meta"><span>本级 ${growth.percent}%</span><span>${linked}</span></span>
-          <span class="card-open">查看档案</span>
-        </button>
-      `;
+      return renderCharacterCards({
+        model,
+        rankMode: this._rankMode,
+        rankedCards: model.cards.length === 0 ? [] : rankCharacterCards(
+          model,
+          this._state?.characters ?? [],
+          this._growthRows,
+          this._rankMode,
+        ),
+        activeCharacterId: this.activeCharacter()?.id ?? null,
+      });
     }
 
     /**
