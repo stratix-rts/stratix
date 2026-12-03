@@ -358,6 +358,23 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     expect(h.store.getState().characters[0].externalSessionId).toBe('chat-sess-1');
   });
 
+  test('任务 timeoutMs=1800000 覆盖服务默认值，首轮 spawn 收到 1800000 且快照落库', async () => {
+    const h = makeHarness({
+      timeoutMs: 120_000,
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '长任务完成', sessionId: null })],
+    });
+    const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '长代码修复', timeoutMs: 1_800_000 });
+    expect(task).not.toBeNull();
+    await flush();
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].options?.timeoutMs).toBe(1_800_000);
+    expect(h.persisted.filter((record) => record.id === task!.id)).toHaveLength(3);
+    expect(
+      h.persisted.filter((record) => record.id === task!.id).every((record) => record.timeoutMs === 1_800_000)
+    ).toBe(true);
+  });
+
   test('超长输出：状态里是截断摘要，库里是全文', async () => {
     const full = 'x'.repeat(5000);
     const h = makeHarness({
@@ -1214,6 +1231,30 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     await flush();
     expect(h.calls).toHaveLength(3);
     expect(second).not.toBeNull();
+  });
+
+  test('任务 timeoutMs=1800000 在批准后的续段仍生效', async () => {
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [
+        planRoundScript(),
+        scripted({ type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7' }),
+      ],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-3',
+      prompt: '长代码修复',
+      timeoutMs: 1_800_000,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    h.manager.approveTask(task!.id);
+    await flush();
+
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls.map((call) => call.options?.timeoutMs)).toEqual([1_800_000, 1_800_000]);
   });
 
   test('驳回 → failed(rejected)：output 写死、计划存档、占位释放 + 队列续泵', async () => {

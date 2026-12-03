@@ -58,7 +58,7 @@
  *   它**带数据**（行归属哪个副本）⇒ 重建迁移必须把它**搬过去**（见下方 rebuild 的 DDL 注释）。
  */
 
-import type { ProjectInstanceId } from '../../../core/types';
+import { DEFAULT_TASK_TIMEOUT_MS, type ProjectInstanceId } from '../../../core/types';
 
 import type { SqliteDatabaseLike } from './game-save-dao';
 import {
@@ -125,6 +125,11 @@ export interface PersistedTaskRecord {
    * 缺省 / null = 未归属（老行 / 不带归属的来件）。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /**
+   * @since v3.50（task-timeout）任务自身的单轮执行超时（`timeout_ms` 列镜像）。
+   * 写入缺省 = NULL；读取时 NULL（含老行）归一为 DEFAULT_TASK_TIMEOUT_MS（600000）。
+   */
+  readonly timeoutMs?: number;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -150,7 +155,7 @@ export interface PersistedTaskStatRow {
   readonly avgDurationMs: number | null;
 }
 
-/** 建表 DDL（六态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id）
+/** 建表 DDL（六态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id + timeout_ms）
  *  —— 与 StratixDatabase 的 DDL 同构，两处同步改。
  *  why instance_id 放最后：与 ALTER ADD 落地的列序一致（新建库与老库升级后形状逐列相同）。 */
 const CHARACTER_TASKS_DDL = `
@@ -167,7 +172,8 @@ const CHARACTER_TASKS_DDL = `
     plan TEXT NOT NULL DEFAULT '',
     pipeline_id TEXT NOT NULL DEFAULT '',
     mission_id TEXT,
-    instance_id TEXT
+    instance_id TEXT,
+    timeout_ms INTEGER
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -214,11 +220,12 @@ function migrateTaskStatusCheckToFive(db: SqliteDatabaseLike): void {
       created_at INTEGER NOT NULL,
       started_at INTEGER,
       ended_at INTEGER,
-      instance_id TEXT
+      instance_id TEXT,
+      timeout_ms INTEGER
     );
     INSERT INTO ${CHARACTER_TASKS_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -267,11 +274,12 @@ function migrateTaskStatusCheckToSix(db: SqliteDatabaseLike): void {
       ended_at INTEGER,
       artifacts TEXT NOT NULL DEFAULT '',
       plan TEXT NOT NULL DEFAULT '',
-      instance_id TEXT
+      instance_id TEXT,
+      timeout_ms INTEGER
     );
     INSERT INTO ${CHARACTER_TASKS_V7_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_V7_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -314,6 +322,18 @@ function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
 }
 
 /**
+ * timeout_ms 列兑底（@since v3.50，task-timeout）：可空、无 DEFAULT，纯 ALTER ADD。
+ * 老行保持 NULL，由读口归一为 600000；两次 CHECK 重建前先补列并随 INSERT SELECT 搬运，避免丢值。
+ */
+function ensureTimeoutMsColumn(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0 || columns.some((column) => column.name === 'timeout_ms')) return;
+  db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN timeout_ms INTEGER`);
+}
+
+/**
  * 建表 + 索引（幂等，旧库新库都能直接调）：
  * 老库全谱就位 —— 补 instance_id 列（task_198；重建要搬它 ⇒ 必须最先）→ 四态重建五态（047）→ CREATE IF NOT EXISTS（新库直接建六态全列表）→
  * 补 artifacts 列（048，六态重建的前置）→ 五态重建六态（049）→ 补 plan 列（兑底）。
@@ -322,6 +342,8 @@ function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
  * id 冲突时全字段覆盖。
  */
 export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
+  // timeout_ms 与 instance_id 一样带数据：CHECK 重建前先补列，临时表 INSERT SELECT 才能搬它。
+  ensureTimeoutMsColumn(db);
   // instance_id 先行（task_198）：两次重建的 INSERT SELECT 都要搬它（列带数据，不能丢）。
   ensureInstanceIdColumn(db, CHARACTER_TASKS_TABLE);
   migrateTaskStatusCheckToFive(db);
@@ -355,14 +377,14 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
 /**
  * upsert 一条任务（按 id 冲突时全字段覆盖 —— core 的相位推进会多次写同一条任务：
  * queued 落一次、running 落一次、终态落一次（终态带全文输出））。
- * pipeline_id 是唯一不「全字段覆盖」的列（task_051）：CASE 守卫只允许非空值改写 ——
- * 相位快照（不带 pipelineId）永远不抹掉 stamp 注入件标记的归属。见文件头写入口径。
+ * pipeline_id 用 CASE 守卫只允许非空值改写（task_051）：相位快照不抹掉 stamp 注入件归属。
+ * timeout_ms / instance_id 用 COALESCE：缺字段的旧写方不会清掉已经持久化的值。
  */
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
       output = excluded.output,
@@ -372,7 +394,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       plan = excluded.plan,
       pipeline_id = CASE WHEN excluded.pipeline_id <> '' THEN excluded.pipeline_id ELSE ${CHARACTER_TASKS_TABLE}.pipeline_id END,
       mission_id = excluded.mission_id,
-      instance_id = COALESCE(excluded.instance_id, ${CHARACTER_TASKS_TABLE}.instance_id)
+      instance_id = COALESCE(excluded.instance_id, ${CHARACTER_TASKS_TABLE}.instance_id),
+      timeout_ms = COALESCE(excluded.timeout_ms, ${CHARACTER_TASKS_TABLE}.timeout_ms)
   `).run(
     record.id,
     record.characterId,
@@ -386,7 +409,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.plan ?? '',
     record.pipelineId ?? '',
     record.missionId ?? null,
-    record.instanceId ?? null
+    record.instanceId ?? null,
+    record.timeoutMs ?? null
   );
 }
 
@@ -408,7 +432,7 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
@@ -438,6 +462,11 @@ export function loadRecentTasks(
       ...(row.instance_id === null || row.instance_id === undefined
         ? {}
         : { instanceId: String(row.instance_id) }),
+      // NULL = 老行 / 未显式指定：读口统一兑现为既有默认 10 分钟，不把 null 泄漏给消费方。
+      timeoutMs:
+        row.timeout_ms === null || row.timeout_ms === undefined
+          ? DEFAULT_TASK_TIMEOUT_MS
+          : Number(row.timeout_ms),
     }))
     .reverse();
 }

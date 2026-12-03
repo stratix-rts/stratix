@@ -195,6 +195,36 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
+  it('timeout_ms=1800000 随命令落到任务，回执回显实际值', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '跑一单长代码修复',
+      timeout_ms: 1_800_000,
+    });
+
+    expect(data.timeout_ms).toBe(1_800_000);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)?.timeoutMs).toBe(1_800_000);
+    expect(taskAssignTool.inputSchema.properties?.timeout_ms).toMatchObject({
+      minimum: 1000,
+      maximum: 3_600_000,
+      default: 600_000,
+    });
+  });
+
+  it('timeout_ms 越界 → invalid_arguments，且零派单副作用', async () => {
+    const host = makeHost();
+    for (const timeoutMs of [999, 3_600_001]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '越界超时', timeout_ms: timeoutMs });
+        throw new Error('应当抛错');
+      } catch (error) {
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+      }
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
+  });
+
   it('origin 显式传 mcp 也合法（与缺省同义；schema 的 default 必须在 enum 内）', async () => {
     const host = makeHost();
 

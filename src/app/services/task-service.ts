@@ -159,7 +159,14 @@ import type {
   WorldEvent,
   WorldState,
 } from '../../core/types';
-import { MISSION_TITLE_PENDING, NOTICE_TTL_MS, TASK_PLAN_WAIT_MARKER } from '../../core/types';
+import {
+  DEFAULT_TASK_TIMEOUT_MS,
+  MISSION_TITLE_PENDING,
+  NOTICE_TTL_MS,
+  TASK_PLAN_WAIT_MARKER,
+} from '../../core/types';
+
+export { DEFAULT_TASK_TIMEOUT_MS } from '../../core/types';
 
 import type { SpawnOptions, TransportErrorCode, TransportEvent } from './cli-transport/transport';
 import {
@@ -226,10 +233,9 @@ export interface TaskPersistRecord {
    * 缺省 / null = 未标注（老行 / 不带归属的来件）。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /** @since v3.50（task-timeout）：任务自身超时；缺省 / NULL 老行按 DEFAULT_TASK_TIMEOUT_MS 读取。 */
+  readonly timeoutMs?: number;
 }
-
-/** 任务单轮执行超时（ms）。CLI 跑任务比聊天长得多，取 035 档主进程上限：10 分钟。 */
-export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
@@ -485,6 +491,7 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.instanceId !== undefined && task.instanceId !== null
       ? { instanceId: task.instanceId }
       : {}),
+    ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
   };
 }
 
@@ -609,7 +616,7 @@ export interface TaskServiceDeps {
    *   - provider 抛错 ⇒ 吞错降级为无块（「上下文是增强，不是依赖」，不绑架任务回路）。
    */
   readonly provideProjectContext?: ProjectContextSource;
-  /** 单轮执行超时；缺省 DEFAULT_TASK_TIMEOUT_MS（10min，主进程上限同档）。 */
+  /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
   /** 日志口；缺省静默。 */
   readonly logger?: (line: string) => void;
@@ -671,7 +678,7 @@ export interface TaskService {
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
   /**
    * 派发 cwd 供给口（@since v3.44，task_166）：缺省恒 undefined（M0 行为不变）。
    * 每轮派发现问一次 —— 活跃实例可在两次派发之间换（取值点见 dispatch-cwd.ts）。
@@ -1137,7 +1144,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
-        timeoutMs,
+        timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
         cwd: resolveDispatchCwd(cwdProvider, logger),
       })) {
         if (event.type === 'message') {
@@ -1255,7 +1262,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
         sessionId,
-        timeoutMs,
+        timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd: resolveDispatchCwd(cwdProvider, logger),
       })) {
