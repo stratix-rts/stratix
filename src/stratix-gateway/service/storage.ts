@@ -59,7 +59,11 @@ import {
 import {
   ensureExpEventsTable,
   insertExpEvent,
+  aggregateCharacterActivity,
+  loadExpEventsSince,
   PERSISTED_EXP_EVENT_REASONS,
+  type PersistedActivityRow,
+  type PersistedExpEvent,
 } from '../../app/services/persistence/exp-event-dao';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import {
@@ -80,10 +84,13 @@ import {
   type SessionEventPageOptions,
 } from '../../app/services/persistence/session-event-dao';
 import {
+  aggregateTaskStatusCounts,
   ensureCharacterTasksTable,
+  loadRecentTasks,
   upsertTask,
   PERSISTED_TASK_STATUSES,
   type PersistedTaskRecord,
+  type PersistedTaskStatRow,
 } from '../../app/services/persistence/task-record-dao';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
@@ -102,6 +109,11 @@ const MAX_TASK_ID_LEN = 64;
 const MAX_CONTENT_LEN = 200_000;
 /** 成果物 JSON 体积上限（同上）。 */
 const MAX_ARTIFACTS_LEN = 100_000;
+/**
+ * 副本 id 长度上限（@since task_161）。
+ * why 与其它 id 列（characterId / pipelineId / missionId）同量级：上限只挡脏行，不表达语义。
+ */
+const MAX_INSTANCE_ID_LEN = 200;
 
 /**
  * service 侧的存储端口（读写两半）。
@@ -127,6 +139,26 @@ export interface ServiceStorage {
     beforeId: number,
     limit?: number
   ) => PersistedChatMessage[];
+  /**
+   * 读某角色最近 limit 条任务（时间正序；缺省 20 —— 与 game:loadTasks 同口径）。
+   * @since task_159_01 —— 读侧切 API 的任务列表读口。
+   */
+  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  /**
+   * 读按角色×状态聚合的任务统计（DAO 的 aggregateTaskStatusCounts 透传）。
+   * @since task_159_01 —— 读侧切 API 的任务统计读口。
+   */
+  readonly loadTaskStats: () => PersistedTaskStatRow[];
+  /**
+   * 读某角色 sinceMs 之后的经验事件（时间正序）。
+   * @since task_159_01 —— 读侧切 API 的经验事件读口。
+   */
+  readonly loadExpEvents: (characterId: string, sinceMs: number) => PersistedExpEvent[];
+  /**
+   * 读全场活跃度聚合（DAO 的 aggregateCharacterActivity 透传）。
+   * @since task_159_01 —— 读侧切 API 的活跃度读口。
+   */
+  readonly loadGrowthOverview: () => PersistedActivityRow[];
   /** 读会话摘要列表（kind / status 过滤 + 分页；创建时间倒序）。 */
   readonly readSessions: (filter: SessionListFilter) => PersistedSessionRecord[];
   /** 读某会话的事件流（seq 正序；beforeSeq 游标切片）。 */
@@ -185,8 +217,13 @@ export interface ServiceStorageOptions {
 // 守卫（从 Electron main 的 IPC 校验层迁来 —— 同一口径，坏形状一律拒）
 // ============================================================================
 
-/** 一行坏形状的说明（null = 形状没问题）。 */
-type GuardResult = string | null;
+/**
+ * 一行坏形状的说明（null = 形状没问题）。
+ *
+ * why 导出（@since task_158）：写 API 路由（service/storage-write-routes.ts）要在**落库前**
+ *   先判形状 —— 否则存储件只会记一行警告就返回，路由会回 200「写成功」= 假装成功（铁律 4）。
+ */
+export type GuardResult = string | null;
 
 function guardCharacterId(value: unknown): GuardResult {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_CHARACTER_ID_LEN) {
@@ -205,8 +242,12 @@ function guardOptionalTimestamp(value: unknown): GuardResult {
   return guardTimestamp(value);
 }
 
-/** 任务快照守卫：与 Electron main 的 game:saveTask 校验同构（含成果物 JSON 可解析）。 */
-function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
+/**
+ * 任务快照守卫：与 Electron main 的 game:saveTask 校验同构（含成果物 JSON 可解析）。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（同一口径，见 guardChatMessage）。
+ */
+export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
   if (typeof record?.id !== 'string' || record.id.length === 0 || record.id.length > MAX_TASK_ID_LEN) {
     return 'bad id';
   }
@@ -247,11 +288,30 @@ function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
   if (record.missionId != null && (typeof record.missionId !== 'string' || record.missionId.length > MAX_CHARACTER_ID_LEN)) {
     return 'bad missionId';
   }
+  // 副本归属（@since task_161）：带了归属就得是**像样的归属** ——
+  //   非串 / 空串 / 超长一律 400，不静默洗成 NULL（洗掉 = 归属丢了却没人知道，
+  //   那正是「任务行永远落 NULL」这个病本身）。
+  //   why 空串也要拒：instance_id 落 '' 时，读口的 COALESCE(instance_id, 'wsp_sandbox')
+  //   只替 NULL、不替 '' ⇒ 那行对**任何**副本都不可见（比 NULL 更糟：NULL = 未归属 = 沙盒可见）。
+  if (record.instanceId != null) {
+    if (
+      typeof record.instanceId !== 'string' ||
+      record.instanceId.length === 0 ||
+      record.instanceId.length > MAX_INSTANCE_ID_LEN
+    ) {
+      return 'bad instanceId';
+    }
+  }
   return null;
 }
 
-/** 对话消息守卫：与 Electron main 的 game:saveChatMessage 校验同构。 */
-function guardChatMessage(message: ChatPersistInput): GuardResult {
+/**
+ * 对话消息守卫：与 Electron main 的 game:saveChatMessage 校验同构。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（路由与存储件同一口径 ——
+ *   改一处必须同步另一处的漂移是真实事故源）。
+ */
+export function guardChatMessage(message: ChatPersistInput): GuardResult {
   const characterId = guardCharacterId(message.characterId);
   if (characterId) return characterId;
   if (typeof message.role !== 'string' || !(PERSISTED_CHAT_ROLES as readonly string[]).includes(message.role)) {
@@ -269,8 +329,12 @@ function guardChatMessage(message: ChatPersistInput): GuardResult {
   return null;
 }
 
-/** 经验事件守卫：与 Electron main 的 game:saveExpEvent 校验同构（level 语义收敛在一处）。 */
-function guardExpEvent(insert: StratixExpEventInsert): GuardResult {
+/**
+ * 经验事件守卫：与 Electron main 的 game:saveExpEvent 校验同构（level 语义收敛在一处）。
+ *
+ * why 导出（@since task_158）：写 API 路由要复用它（同一口径，见 guardChatMessage）。
+ */
+export function guardExpEvent(insert: StratixExpEventInsert): GuardResult {
   const characterId = guardCharacterId(insert.characterId);
   if (characterId) return characterId;
   if (typeof insert.delta !== 'number' || !Number.isInteger(insert.delta) || insert.delta < 0) return 'bad delta';
@@ -423,6 +487,53 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
+  // ===== 读侧新四条（@since task_159_01，B 轨收尾：exp / task 的读也归 service）=====
+  // why 复用 DAO 的现成查询（纯函数、接受 db）：不复制粘贴 SQL —— 改一处必须同步另一处的
+  //   漂移是真实事故源（口径散成两份 = 同一个库两处读出不同的数）。
+  // why 读失败**不**吞成空结果（与上面几条读口刻意不同）：这四条是 HTTP 读 API 的数据源，
+  //   「读口炸了」与「库里没有」必须分得开 —— 前者回 500（铁律 4：不假装成功），
+  //   后者才是空列表。上面几条之所以吞掉，是因为它们的消费方（MCP 上下文 / 会话面板）
+  //   要的是「不打断调用方」的降级口径，不是本条读 API 的契约。
+  const readTasks = (characterId: string, limit?: number): PersistedTaskRecord[] => {
+    try {
+      return loadRecentTasks(db, characterId, limit);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 任务列表读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
+      );
+      throw error;
+    }
+  };
+
+  const readTaskStats = (): PersistedTaskStatRow[] => {
+    try {
+      return aggregateTaskStatusCounts(db);
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 任务统计读取失败：${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  };
+
+  const readExpEvents = (characterId: string, sinceMs: number): PersistedExpEvent[] => {
+    try {
+      return loadExpEventsSince(db, characterId, sinceMs);
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 经验事件读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
+      );
+      throw error;
+    }
+  };
+
+  const readGrowthOverview = (): PersistedActivityRow[] => {
+    try {
+      return aggregateCharacterActivity(db);
+    } catch (error: unknown) {
+      logger(`[ServiceStorage] 活跃度聚合读取失败：${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  };
+
   // 会话读口（task_092）：摘要列表 + 事件流；失败按「空」处理（读失败不打断 client，
   // 与既有读口同一口径 —— 路由层拿不到数据时如实返回空列表，不编造内容）。
   const readSessions = (filter: SessionListFilter): PersistedSessionRecord[] => {
@@ -542,6 +653,10 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     readTaskOutput,
     loadChatMessages: readChatMessages,
     loadEarlierChatMessages: readEarlierChatMessages,
+    loadTasks: readTasks,
+    loadTaskStats: readTaskStats,
+    loadExpEvents: readExpEvents,
+    loadGrowthOverview: readGrowthOverview,
     readSessions: readSessions,
     readSessionEvents: readSessionEvents,
     readSessionEventsAfter: readSessionEventsAfter,

@@ -2560,6 +2560,316 @@
         ],
         "optimization_history": []
       }
+    },
+    {
+      "id": "task_157",
+      "description": "开源用户与开发者启动体验改造-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "completed",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_157.md",
+      "created_at": "2026-12-02T19:53:42.784179",
+      "updated_at": "2026-12-02T21:03:29.965199",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-02T21:03:29.965186"
+          }
+        ],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "开源用户与开发者启动体验改造",
+        "acceptance": [
+          "完成"
+        ],
+        "deliverables": [
+          "src/开源用户与开发者启动体验改造.py"
+        ],
+        "design": "快速任务"
+      }
+    },
+    {
+      "id": "task_158",
+      "description": "A4收尾：service进程侧chat落库接线——persistChatMessage未接，character_chat_messages在远程模式下永不落库-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "completed",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_158.md",
+      "created_at": "2026-12-03T07:08:12.255081",
+      "updated_at": "2026-12-03T07:26:04.682443",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-03T07:26:04.682437"
+          }
+        ],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "A4收尾：service进程侧chat落库接线——persistChatMessage未接，character_chat_messages在远程模式下永不落库",
+        "acceptance": [
+          "完成"
+        ],
+        "deliverables": [
+          "src/A4收尾：service进程侧chat落.py"
+        ],
+        "design": "快速任务"
+      }
+    },
+    {
+      "id": "task_159",
+      "description": "B轨收尾：exp事件/任务列表读侧切service API + 生产环境Electron与service统一dataDir（消除两物理库分叉）-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "pending",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_159.md",
+      "created_at": "2026-12-03T07:28:08.136657",
+      "updated_at": "2026-12-03T07:28:08.136667",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "B轨收尾：exp事件/任务列表读侧切service API + 生产环境Electron与service统一dataDir（消除两物理库分叉）",
+        "acceptance": [
+          "完成"
+        ],
+        "deliverables": [
+          "src/B轨收尾：exp事件/任务列表读侧切se.py"
+        ],
+        "design": "快速任务"
+      }
+    },
+    {
+      "id": "task_159_01",
+      "description": "exp事件/任务列表/统计读侧切 service API——补完 task_158 的写侧迁移，让 SQLite 三张表全部经 service 落与读",
+      "template": "task",
+      "priority": "P1",
+      "status": "completed",
+      "parent_id": "task_159",
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_159_01.md",
+      "created_at": "2026-12-03T07:40:09.794177",
+      "updated_at": "2026-12-03T07:52:11.783388",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-03T07:52:11.783380"
+          }
+        ],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实的事实，别重推）：\n- task_158 已把 chat / exp / task 三类「写」切到 service（POST /api/storage/chat|exp-events|tasks），写者只剩 service 进程（铁律 6）。\n- 但四条「读」通道仍在 Electron main 侧 ipcMain.handle：game:loadTasks / game:taskStats / game:loadExpEvents / game:growthOverview —— 它们直连 Electron main 自己打开的 SQLite。写归 service、读归 Electron ⇒ 写入 A 库、读出 B 库。\n- 读侧 DAO 现成可复用，不必重写查询：src/app/services/persistence/exp-event-dao.ts 的 loadExpEventsSince / aggregateCharacterActivity；src/app/services/persistence/task-record-dao.ts 的 aggregateTaskStatusCounts / loadRecentTasks。\n- 渲染侧读口在 src/app/services/persistence/exp-record.ts 与 task-record.ts（端口定义与注入口都在这两个文件）。\n- 读路由加在 src/stratix-gateway/api/routes/storage.ts（当前只有 GET /tasks/:id/output 与 GET /chat/:characterId）。不要另起文件：task_158 的写路由单独成 storage-write-routes.ts 是因为读路由文件有「本文件只读」纪律，读路由反过来。\n- 响应口径沿用 api/routes/storage.ts 现有风格，子任务自己读该文件确认，不要自己发明包装格式。\n\n要做的：\n1. service 侧新增 4 条读 API（GET）：\n   - GET /api/storage/tasks/:characterId?limit=  任务列表，窗口收紧 [1,100]、缺省 20（与现 game:loadTasks 口径一致）\n   - GET /api/storage/task-stats  按角色×状态聚合\n   - GET /api/storage/exp-events/:characterId?sinceMs=  某角色 sinceMs 之后的经验事件\n   - GET /api/storage/growth-overview  全场活跃度聚合\n   入参校验沿用现口径（characterId 非空且长度 ≤200；sinceMs 必须是数；limit 收紧窗口），坏形状回 400 —— 不是「记一行警告就回 200」（铁律 4 绝不假装成功）。\n   service 侧直接复用上列 DAO 函数（纯函数，接受 db），不要复制粘贴查询。\n2. 渲染侧读口切到 service API，模式与 task_158 的 src/app/services/persistence/chat-service-client.ts 完全一致：\n   - service 优先；\n   - service 读失败时，本地直连模式可回退旧 IPC 读通道（铁律 7：旧路径全程可用）；\n   - 远程模式不回退 —— 读 service 之外的地方 = 两份真相；\n   - 远程/本地的判法照抄 chat-service-client 现成实现（src/app/main/dev-flags.ts 的 STRATIX_REMOTE 口径），不要自己造开关。\n3. preload：旧读通道保留注册（不删，铁律 7），但渲染侧不再 invoke —— 与 task_158 的 preload-retired-channels 同款做法。\n4. core/ 保持零 IO；cli-transport 不得引入 Electron 依赖。",
+        "acceptance": [
+          "exp 事件：service 写入 → GET /api/storage/exp-events/:characterId?sinceMs= 读回同一条",
+          "任务：service 写入 → GET /api/storage/tasks/:characterId?limit= 读回同一条；limit 窗口 [1,100] 生效（0/999 被收紧）",
+          "聚合：GET /api/storage/task-stats 与 /api/storage/growth-overview 返回与库内一致的聚合行（非空）",
+          "坏入参回 400（characterId 空/超长、sinceMs 非数、limit 非数），不是 200 + 空结果",
+          "渲染侧：远程模式读只走 service；本地直连模式 service 不可达时回退旧 IPC 读路 —— 两条分支都有测试覆盖",
+          "旧 IPC 读通道仍可用（回归测试直接验旧路径没被删）",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿；新增测试 ≥ 4 套"
+        ],
+        "deliverables": [
+          "src/stratix-gateway/api/routes/storage.ts —— 新增 4 条 GET 读 API",
+          "src/app/services/persistence/exp-service-client.ts、task-service-client.ts —— 补读半边（与 task_158 已有的写半边同文件同风格）",
+          "src/app/services/persistence/exp-record.ts、task-record.ts —— 读口接线",
+          "src/electron/preload.ts —— 旧读通道保留；确认渲染侧不再 invoke",
+          "测试：src/stratix-gateway/service/__tests__/ 下的读路由测试 + src/app/__tests__/persistence/ 下的客户端测试"
+        ]
+      }
+    },
+    {
+      "id": "task_159_02",
+      "description": "生产环境 dataDir 与 cwd 解耦——消除 Electron 与 service 落到两个物理库的分叉（JSON 库双开归属另附决策文档）",
+      "template": "task",
+      "priority": "P1",
+      "status": "pending",
+      "parent_id": "task_159",
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_159_02.md",
+      "created_at": "2026-12-03T07:40:09.815724",
+      "updated_at": "2026-12-03T07:40:09.815729",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "已核实的现状（别重推）：\n- dataDir 解析在 src/app/services/runtime-paths.ts 的 resolveRuntimePaths()：DATA_DIR > cwd 下的 legacy stratix-data/ > XDG data home（Linux ~/.local/share/stratix）。\n- gateway：src/stratix-gateway/index.ts:137 用 resolveRuntimePaths().dataDir；Electron main：src/electron/main.ts:228 用 runtimePaths.dataDir。\n- 本机实测：仓库内有 stratix-data/（stratix.db.sqlite 602KB），~/.local/share/stratix 不存在 ⇒ 本机所有进程都落到仓库内，开发态不分叉。\n- 分叉的触发条件：service 从仓库 cwd 启动（落 stratix-data/），而打包后的 Electron cwd 在别处（落 XDG 目录）⇒ 两个物理库。\n- 两张库：SQLite（stratix.db.sqlite，service 独占写）+ JSON（dataStoreService：角色/站位/流水线/世界存档）。JSON 库目前 Electron main 与 gateway 都在 initialize 并使用（Electron 写角色/站位/流水线；gateway api/routes/agent.ts 读 store）。\n- 方案 docs/SERVICE-SPLIT-PLAN.md §3.1 rule 1：dataStoreService 本期冻结；rule 6：SQLite 只由 service 进程打开写。\n\n要做的：\n1. 让 dataDir 解析不再依赖 cwd：service 与 Electron 用同一个显式配置源（约定一个 env，如 STRATIX_DATA_DIR，或一份共享配置文件），优先级高于 cwd 推断。保持向后兼容：现有 DATA_DIR 仍生效；开发态仓库内 legacy stratix-data/ 仍可用。\n2. 给出 JSON 库双开的归属方案并落成 docs/ 文档，两条路都要写：\n   (a) JSON 库写也归 service，Electron 经 API 写 —— 彻底，但要动 dataStoreService 的写语义，与 §3.1 rule 1「冻结」冲突；\n   (b) JSON 库维持各开各的，但明确配置同一个 dataDir —— 收敛分叉，接受双进程共写同一 JSON 的竞争风险。\n   文档必须写清两条路的代价、铁律冲突点、以及**需要 owner 拍板的是哪一条**。\n   本单不实施 (a)（动冻结区要 owner 拍板）；本单只做 (b) 的配置口径 + 文档。\n3. 加一个可验证的一致性口径：同机两个进程（service 与 Electron）在同一配置下解析出同一个绝对路径 —— 写测试锁住。\n\n前置：建议在 task_160（exp/task 读侧切 API）之后做 —— 读侧切完后 Electron 对 SQLite 的依赖面更小，分叉的收敛更容易说清。",
+        "acceptance": [
+          "resolveRuntimePaths 不再因 cwd 不同而解析出不同 dataDir（同配置 ⇒ 同绝对路径），有单测锁定",
+          "现有 DATA_DIR 行为不变（回归）；开发态仓库内 legacy stratix-data/ 仍可用（回归）",
+          "docs/ 下有一份 dataDir/JSON 库归属说明：两条路的代价、铁律冲突点、待 owner 拍板项",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿"
+        ],
+        "deliverables": [
+          "src/app/services/runtime-paths.ts —— dataDir 解析改造（与 cwd 解耦）",
+          "src/electron/main.ts、src/stratix-gateway/index.ts —— 若需显式传参/统一配置",
+          "docs/ 下一份 dataDir 与 JSON 库归属说明文档",
+          "测试：runtime-paths 相关单测 + 配置口径一致性测试"
+        ]
+      }
+    },
+    {
+      "id": "task_160",
+      "description": "流水线站任务标记（pipeline_id）写侧仍走已退役的 saveTask 面——改指 service 写 API-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "completed",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_160.md",
+      "created_at": "2026-12-03T07:53:52.293959",
+      "updated_at": "2026-12-03T07:59:14.791591",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-03T07:59:14.791580"
+          }
+        ],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实，别重推）：\n- src/app/main/main-entry.ts:566 是「const taskApi = pipelineApi ? taskRecordApi() : null;」—— taskRecordApi() 取的是 window.electronAPI.gameSave，也就是 preload 面。\n- src/app/main/main-entry.ts:572 把它接到「stampTask: makePipelineStampPersister(taskApi)」。\n- preload 的 saveTask 自 task_158 起不再 invoke「game:saveTask」（A3 已退役该通道），而是直接返回 { ok:false, error:'写侧已迁 service（A4 / task_158）...' }。\n=> 站任务的 pipeline_id 标记写不进去，会记一行「[PipelineRecord] 站任务标记 pipeline_id 被拒」。\n- 这是 **A3 起的既有遗留**（不是 task_159_01 引入的，也不是回归）：改动前 invoke 一个没有 handler 的通道，同样失败。\n- task_158 已经把任务快照的写侧改指 service（main-entry.ts 里 persistTask 用 makeTaskRecordPersister(serviceTaskClient)），写者只剩 service 进程（铁律 6）。\n\n要做的：\n1. 把 stampTask 这条链改指 service 写口 —— 与 persistTask 同源（serviceTaskClient / task-service-client.ts 的写半边）。\n2. 若 service 写口的入参/返回形状与 makePipelineStampPersister 期望的端口形状不一致，在 pipeline 侧包一层最小适配（对齐形状），**不要改 core/pipeline-service 的端口语义**（core 保持零 IO、端口即契约）。\n3. 不删旧代码（铁律 7）：preload 的 saveTask 仍保留原样返回错误，只是渲染侧不再拿它当主路。",
+        "acceptance": [
+          "站任务的 pipeline_id 标记能落库：真起 service 实测跑一条带 pipeline 的任务，character_tasks 的 pipeline_id 列有值（不是 null）",
+          "日志里不再出现「站任务标记 pipeline_id 被拒」",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿",
+          "有测试覆盖：写口确实指向 service 客户端（不是 preload 面），且标记能落库",
+          "core/ 保持零 IO；cli-transport 未引入 Electron 依赖"
+        ],
+        "design": "改动面应该很小（预计一行 + 可能的形状适配）。核心是让流水线站任务标记与任务快照走同一个 service 写口，保持「写者只有一个」。pipeline_id 是给 character_tasks 多带的一列，落库仍进同一张表。"
+      }
+    },
+    {
+      "id": "task_161",
+      "description": "service 任务写口丢 instance_id——经 service 写的任务行 instance_id 恒为 NULL（非默认沙盒副本的任务落进沙盒池）-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "completed",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_161.md",
+      "created_at": "2026-12-03T08:02:52.243471",
+      "updated_at": "2026-12-03T08:07:05.359123",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [
+          {
+            "round": 0,
+            "type": "unknown_issue",
+            "message": "文档覆盖率过低 (21.6%)",
+            "timestamp": "2026-12-03T08:07:05.359117"
+          }
+        ],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实，别重推）：\n- src/app/services/persistence/task-service-client.ts 的 saveTask 用**显式字段白名单**构造 JSON 载荷：id / characterId / prompt / status / output / createdAt / startedAt / endedAt / artifacts / plan / pipelineId / missionId —— **没有 instanceId**。\n- 写路由（src/stratix-gateway/service/storage-write-routes.ts 的 POST /api/storage/tasks）把 req.body 整包透传给 port.persistTask(record)，**没有白名单过滤** ⇒ 只要载荷带上就会到。\n- 存储件 persistTask（src/stratix-gateway/service/storage.ts）调 upsertTask(db, record)，DAO 的 upsertTask（src/app/services/persistence/task-record-dao.ts:361+）SQL 里**有** instance_id 列，值取 record.instanceId ?? null，ON CONFLICT 用 COALESCE(excluded.instance_id, 原值) ⇒ 不带归属时不清已有归属。\n- ⇒ 丢失点唯一：**client 载荷那一层**。task_158 写侧迁移时把写口换成了 service HTTP 客户端，载荷是手写白名单，instanceId 没被带上。\n- 后果：经 service 写的任务行 instance_id 恒为 NULL ⇒ 非默认沙盒副本里派的任务会落进沙盒池（读口按副本过滤时归属丢失）。\n- 现成参照：src/app/__tests__/persistence/task-instance-id.test.ts 已有 5 条 instance_id 写侧测试（含「app 层：core 盖的 instanceId 随任务快照一起落到落库记录里」），但它们测的是**直接调 DAO**，绕过了 service 客户端 —— 所以这层漏了测试也漏了功能。\n\n要做的：\n1. client 载荷带上 instanceId（按 plan / pipelineId / missionId 的既有写法：record.instanceId === undefined 就不带该键）。\n2. 写路由侧确认整包透传不被裁剪；若 guardTaskRecord 需要对 instanceId 做形状校验（类型/长度），按既有 guard 口径补上，坏形状回 400（别静默吞成 NULL —— 那正是本单要修的病）。\n3. **顺带核实读侧**：service 的 GET /api/storage/tasks/:characterId（task_159_01 新加的）现在按副本过滤吗？DAO 的读口有 instanceScopeWhere(options.instanceId) 口径；若 service 读口不按副本过滤，要明确口径：读全部还是读当前副本（若按当前副本，需要把副本标识从调用方传进去 —— 这一条如果牵动面太大，**先在报告里说清再定**，不要擅自扩大范围）。\n4. 补一条**穿过 service HTTP 的**测试（不能只测 DAO）：带 instanceId 的任务经 service 写入后，库里 instance_id 就是它；不带时是 NULL 且不覆盖已有值。\n5. core/ 零 IO；铁律 6（写者只有 service）；铁律 7（不删旧代码）。",
+        "acceptance": [
+          "带 instanceId 的任务经 service 的写 API 落库后，character_tasks 的 instance_id 就是它（真库真 HTTP 实测，不是只测 DAO）",
+          "不带 instanceId 的写入落 NULL；且 ON CONFLICT 更新时不带归属不会清掉已有归属（COALESCE 口径保持）",
+          "坏形状的 instanceId（如超长/非字符串）回 400，不是静默吞成 NULL",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿",
+          "core/ 保持零 IO；cli-transport 未引入 Electron 依赖"
+        ],
+        "design": "丢失点唯一（client 载荷白名单漏字段），所以主改动很小：补载荷 + 必要时补 guard + 一条穿过 HTTP 的回归测试。第 3 条读侧口径需要先查清再定，若牵动面大就只做前两条并在报告里说清读侧现状。"
+      }
     }
   ]
 }

@@ -1,0 +1,278 @@
+/**
+ * 单测：service 侧任务记录客户端 + 组合端口（app/services/persistence/task-service-client.ts，
+ *   B 轨收尾 / task_159_01）。
+ * 覆盖三面：
+ *   1. 客户端：写走 service 的 POST /api/storage/tasks；读走同一台 service 的 GET
+ *      （/api/storage/tasks/:characterId、/api/storage/task-stats）——
+ *      读到的就是写进去的（单一真相源）；
+ *   2. 写侧只认 service —— 旧 IPC 写口（已退役）**一次都不会被调**；
+ *   3. 读侧的回退纪律：本地直连模式允许回退旧读通道；远程模式不回退（如实报失败，
+ *      不返回空态假装正常）。
+ * 输入：假 fetch（记调用）+ 假端口。
+ * 输出：jest 断言。
+ */
+
+import {
+  createServiceTaskClient,
+  createTaskRecordPort,
+  SERVICE_TASK_STATS_PATH,
+  SERVICE_TASKS_PATH,
+} from '../../services/persistence/task-service-client';
+import type { TaskRecordApi } from '../../services/persistence/task-record';
+import type { PersistedTaskRecord } from '../../services/persistence/task-record-dao';
+
+interface FetchCall {
+  readonly url: string;
+  readonly method: string;
+  readonly body: unknown;
+}
+
+/** 一条任务快照（库行口径）。 */
+function task(patch: Partial<PersistedTaskRecord> = {}): PersistedTaskRecord {
+  return {
+    id: 'task-1',
+    characterId: 'char-1',
+    prompt: '干活',
+    status: 'completed',
+    output: '干完了',
+    createdAt: 1700000000000,
+    startedAt: null,
+    endedAt: null,
+    ...patch,
+  };
+}
+
+/** 造一个假 fetch：按 url 形状回固定响应，并把调用记下来。 */
+function fakeFetch(
+  handler: (call: FetchCall) => { status?: number; payload: unknown }
+): { fetchImpl: typeof fetch; calls: FetchCall[] } {
+  const calls: FetchCall[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const call: FetchCall = {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    };
+    calls.push(call);
+    const { status = 200, payload } = handler(call);
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => JSON.stringify(payload),
+    } as Response;
+  }) as unknown as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+/** 造一个假旧端口（preload 的 IPC 面形状）。 */
+function fakeLegacy(): TaskRecordApi & { saveCalls: number; loadCalls: number; statsCalls: number } {
+  const api = {
+    saveCalls: 0,
+    loadCalls: 0,
+    statsCalls: 0,
+    saveTask: async () => {
+      api.saveCalls += 1;
+      return { ok: true };
+    },
+    loadTasks: async () => {
+      api.loadCalls += 1;
+      return { ok: true, tasks: [] };
+    },
+    loadTaskStats: async () => {
+      api.statsCalls += 1;
+      return { ok: true, rows: [] };
+    },
+  };
+  return api;
+}
+
+/** 造一个「service 不可达」的 fetch（连接被拒）。 */
+function refusedFetch(): typeof fetch {
+  return (async () => {
+    throw new Error('connect ECONNREFUSED');
+  }) as unknown as typeof fetch;
+}
+
+describe('service 侧任务记录客户端（读半边 · task_159_01）', () => {
+  it('写：POST 到 service 的 /api/storage/tasks（载荷 = 库行口径）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    const result = await client.saveTask(task());
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`http://127.0.0.1:7524${SERVICE_TASKS_PATH}`);
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].body).toMatchObject({ id: 'task-1', characterId: 'char-1', status: 'completed' });
+  });
+
+  it('写：副本归属 instanceId 随载荷带上（@since task_161 —— 白名单漏字段 = 那一列永远写不进去）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.saveTask(task({ instanceId: 'wsp_sandbox' }));
+
+    expect((calls[0].body as Record<string, unknown>).instanceId).toBe('wsp_sandbox');
+  });
+
+  it('写：缺省 / null 的副本归属**不带该键**（未归属 ≠ 归属丢失，DAO 侧 COALESCE 保留旧值）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.saveTask(task());
+    await client.saveTask(task({ instanceId: null }));
+
+    expect('instanceId' in (calls[0].body as Record<string, unknown>)).toBe(false);
+    expect('instanceId' in (calls[1].body as Record<string, unknown>)).toBe(false);
+  });
+
+  it('读：从同一台 service 取回任务列表（GET + limit 查询串）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char-1', limit: 20, tasks: [task()] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    const result = await client.loadTasks('char-1', 20);
+
+    expect(result.ok).toBe(true);
+    expect(result.tasks?.[0]?.id).toBe('task-1');
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toContain(`${SERVICE_TASKS_PATH}/char-1`);
+    expect(calls[0].url).toContain('limit=20');
+  });
+
+  it('读：不传 limit 时不带查询串（窗口缺省交给 service 收紧 —— 口径只有一份）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char-1', limit: 20, tasks: [] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.loadTasks('char-1');
+
+    expect(calls[0].url).toBe(`http://127.0.0.1:7524${SERVICE_TASKS_PATH}/char-1`);
+  });
+
+  it('读：任务统计走 /api/storage/task-stats', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: {
+        success: true,
+        data: { rows: [{ characterId: 'char-1', status: 'completed', count: 3, avgDurationMs: 1200 }] },
+      },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    const result = await client.loadTaskStats();
+
+    expect(result.ok).toBe(true);
+    expect(result.rows?.[0]?.count).toBe(3);
+    expect(calls[0].url).toBe(`http://127.0.0.1:7524${SERVICE_TASK_STATS_PATH}`);
+  });
+
+  it('service 不可达：如实回失败（不假装读到了空态）', async () => {
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() });
+
+    const result = await client.loadTasks('char-1', 20);
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('ECONNREFUSED');
+    expect(result.tasks).toBeUndefined();
+  });
+});
+
+describe('组合根的任务记录端口（service 优先 + 旧路兜底）', () => {
+  it('写：只走 service —— 旧 IPC 写口（已退役）一次都不被调', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl }),
+      legacy,
+      allowLegacyFallback: true,
+    });
+
+    const result = await port!.saveTask(task());
+
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(legacy.saveCalls).toBe(0);
+  });
+
+  it('读：service 读得到就用它（不回退旧路）', async () => {
+    const { fetchImpl } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'c', limit: 20, tasks: [] } },
+    }));
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl }),
+      legacy,
+      allowLegacyFallback: true,
+    });
+
+    const result = await port!.loadTasks('c', 20);
+
+    expect(result.ok).toBe(true);
+    expect(legacy.loadCalls).toBe(0);
+  });
+
+  it('读：本地直连模式（允许兜底）→ service 读失败时回退旧读通道（铁律 7：旧路径保留可用）', async () => {
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
+      legacy,
+      allowLegacyFallback: true,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTasks('c', 20);
+
+    expect(result.ok).toBe(true);
+    expect(legacy.loadCalls).toBe(1);
+  });
+
+  it('读：本地直连模式 → 任务统计同样可回退旧读通道', async () => {
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
+      legacy,
+      allowLegacyFallback: true,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTaskStats();
+
+    expect(result.ok).toBe(true);
+    expect(legacy.statsCalls).toBe(1);
+  });
+
+  it('读：远程模式（不回退）→ 如实报失败，不读 service 之外的地方（不返回空态假装正常）', async () => {
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
+      legacy,
+      allowLegacyFallback: false,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTasks('c', 20);
+
+    expect(result.ok).toBe(false);
+    expect(result.tasks).toBeUndefined();
+    expect(legacy.loadCalls).toBe(0);
+  });
+
+  it('读：远程模式 → 任务统计也不回退（两份真相的防线）', async () => {
+    const legacy = fakeLegacy();
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
+      legacy,
+      allowLegacyFallback: false,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTaskStats();
+
+    expect(result.ok).toBe(false);
+    expect(result.rows).toBeUndefined();
+    expect(legacy.statsCalls).toBe(0);
+  });
+});

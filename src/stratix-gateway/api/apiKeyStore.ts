@@ -1,24 +1,35 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { safeStorage , app } from 'electron';
+// Keep the package specifier dynamic: tsc-alias otherwise mistakes the src/electron directory
+// for the npm package and emits require('../../electron'), which breaks the standalone backend.
+const electronModule = 'electron';
+let electronApi: typeof import('electron') | null = null;
+try {
+  const candidate = require(electronModule) as Partial<typeof import('electron')>;
+  // In plain Node, the electron package resolves to a binary path string rather than the main-process API.
+  if (candidate.safeStorage && candidate.app) electronApi = candidate as typeof import('electron');
+} catch {
+  // Standalone/Docker installations intentionally omit Electron; API-key storage is optional there.
+}
 
 export interface ApiKeyStore {
   [providerId: string]: string;
 }
 
 export function getApiKeysFilePath(): string {
-  const userDataPath = app.getPath('userData');
+  if (!electronApi) throw new Error('Electron safeStorage is unavailable');
+  const userDataPath = electronApi.app.getPath('userData');
   return path.join(userDataPath, 'api-keys.encrypted');
 }
 
 export async function saveApiKey(providerId: string, apiKey: string): Promise<{ success: boolean; error?: string }> {
   try {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (!electronApi || !electronApi.safeStorage.isEncryptionAvailable()) {
       return { success: false, error: 'Encryption not available' };
     }
 
-    const encrypted = safeStorage.encryptString(apiKey);
+    const encrypted = electronApi!.safeStorage.encryptString(apiKey);
     const keysPath = getApiKeysFilePath();
 
     let keys: ApiKeyStore = {};
@@ -39,7 +50,7 @@ export async function saveApiKey(providerId: string, apiKey: string): Promise<{ 
 
 export async function loadApiKey(providerId: string): Promise<{ success: boolean; data: string | null; error?: string }> {
   try {
-    if (!safeStorage.isEncryptionAvailable()) {
+    if (!electronApi || !electronApi.safeStorage.isEncryptionAvailable()) {
       return { success: false, data: null, error: 'Encryption not available' };
     }
 
@@ -55,7 +66,7 @@ export async function loadApiKey(providerId: string): Promise<{ success: boolean
       return { success: true, data: null };
     }
 
-    const decrypted = safeStorage.decryptString(Buffer.from(encrypted, 'base64'));
+    const decrypted = electronApi!.safeStorage.decryptString(Buffer.from(encrypted, 'base64'));
     return { success: true, data: decrypted };
   } catch (error) {
     console.error('[ApiKeyStore] Failed to load API key:', error);

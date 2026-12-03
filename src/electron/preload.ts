@@ -179,13 +179,32 @@ export interface ElectronAPI {
      *   不带 = 未归属 ⇒ 行落 NULL（步 N2 的 COALESCE 口径归默认沙盒）。
      */
     saveUnitPositions: (entries: PersistedUnitPosition[]) => Promise<{ ok: boolean; error?: string }>;
-    /** 写一条角色对话历史（@since v3.15，task_036）。 */
+    /**
+     * 写一条角色对话历史（@since v3.15，task_036）。
+     *
+     * ★ **已退役**（A3 / task_079 退役写通道；A4 收尾 / task_158 补上真落点）：
+     *   写侧改由 service 进程独占（铁律 6）—— 渲染层经 service 的写 API 提交
+     *   （src/stratix-gateway/service/storage-write-routes.ts）。
+     *   本方法**不再 invoke 任何 IPC 通道**：旧通道 game:saveChatMessage 在 Electron main
+     *   里已不存在 ⇒ 每 invoke 一次就往 stderr 报一次
+     *   「Error occurred in handler for 'game:saveChatMessage': No handler registered」。
+     *   现在它只如实回一句「写侧已迁 service」（不假装成功），旧调用点拿到的也是
+     *   一句人话而不是一条 Electron 崩溃日志。
+     */
     saveChatMessage: (message: ChatMessageInsert) => Promise<{ ok: boolean; error?: string }>;
     /** 读某角色最近 N 条对话历史（默认 50）。 */
     loadChatMessages: (characterId: string, limit?: number) => Promise<{ ok: boolean; messages?: PersistedChatMessage[]; error?: string }>;
     /** 读 beforeId 之前最近 N 条对话历史（默认 50，时间正序）。 */
     loadEarlierChatMessages: (characterId: string, beforeId: number, limit?: number) => Promise<{ ok: boolean; messages?: PersistedChatMessage[]; error?: string }>;
-    /** upsert 一条角色任务记录（@since v3.16，task_037，落 character_tasks 表）。 */
+    /**
+     * upsert 一条角色任务记录（@since v3.16，task_037，落 character_tasks 表）。
+     *
+     * ★ **已退役**（A3 / task_079 退役写通道；A4 收尾 / task_158 补上真落点）：
+     *   写侧改由 service 进程独占（铁律 6）—— 渲染层经 service 的写 API 提交
+     *   （src/stratix-gateway/service/storage-write-routes.ts 的 POST /api/storage/tasks）。
+     *   本方法**不再 invoke 任何 IPC 通道**（旧通道 game:saveTask 在 Electron main 里
+     *   已不存在 ⇒ invoke 只会往 stderr 报「No handler registered」）。
+     */
     saveTask: (record: PersistedTaskRecord) => Promise<{ ok: boolean; error?: string }>;
     /** 读某角色最近 N 条任务（默认 20；038 队列可见性）。 */
     loadTasks: (characterId: string, limit?: number) => Promise<{ ok: boolean; tasks?: PersistedTaskRecord[]; error?: string }>;
@@ -195,7 +214,13 @@ export interface ElectronAPI {
     savePipeline: (record: PersistedPipelineRecord) => Promise<{ ok: boolean; error?: string }>;
     /** 插入一条 agent 健康事件（@since v3.30，task_054，落 agent_health_events 表）。 */
     saveHealthEvent: (insert: AgentHealthEventInsert) => Promise<{ ok: boolean; error?: string }>;
-    /** 插入一条角色经验事件（@since v3.36，task_061，落 exp_events 表；曲线 / 热力真相源）。 */
+    /**
+     * 插入一条角色经验事件（@since v3.36，task_061，落 exp_events 表；曲线 / 热力真相源）。
+     *
+     * ★ **已退役**（A3 / task_079 退役写通道；A4 收尾 / task_158 补上真落点）：
+     *   与 saveChatMessage 同因 —— 写侧归 service 独占，本方法不再 invoke 退役通道
+     *   （旧通道 game:saveExpEvent 已不存在 ⇒ invoke 只会往 stderr 报错）。
+     */
     saveExpEvent: (insert: ExpEventInsert) => Promise<{ ok: boolean; error?: string }>;
     /** 读某角色自 sinceMs 起的经验事件（created_at 升序）。 */
     loadExpEvents: (characterId: string, sinceMs: number) => Promise<{ ok: boolean; events?: PersistedExpEvent[]; error?: string }>;
@@ -387,19 +412,45 @@ const electronAPI: ElectronAPI = {
   // 复用 game:saveTask 多带一列，不另开面）；
   // agent 健康事件（@since v3.30，task_054）：game:saveHealthEvent + 周期探测 agent:detected:probe；
   // 角色经验事件（@since v3.36，task_061）：game:saveExpEvent / game:loadExpEvents / game:growthOverview。
+  // ★ 读侧已切 service（@since task_159_01）：上面 game:loadTasks / game:taskStats /
+  //   game:loadExpEvents / game:growthOverview 四条**保留注册** —— 它们是本地直连模式下的
+  //   回退路径（铁律 7：旧路径全程可用），不再是渲染层的主路。
   gameSave: {
     loadSnapshot: () => ipcRenderer.invoke('game:loadSnapshot'),
     saveCharacters: (records: PersistedCharacterRecord[]) => ipcRenderer.invoke('game:saveCharacters', records),
     saveUnitPositions: (entries: PersistedUnitPosition[]) => ipcRenderer.invoke('game:saveUnitPositions', entries),
-    saveChatMessage: (message: ChatMessageInsert) => ipcRenderer.invoke('game:saveChatMessage', message),
+    // 写侧已迁 service（A4 收尾 / task_158）：不再 invoke 已退役的 game:saveChatMessage
+    //   （那条通道在 Electron main 里已不存在 ⇒ invoke 只会报「No handler registered」）。
+    //   这里如实回「写侧已迁 service」—— 不假装写成功，也不往 stderr 扔 Electron 崩溃日志。
+    saveChatMessage: (_message: ChatMessageInsert) =>
+      Promise.resolve({
+        ok: false,
+        error: '写侧已迁 service（A4 / task_158）：请经 service 的 /api/storage/chat 落库',
+      }),
     loadChatMessages: (characterId: string, limit?: number) => ipcRenderer.invoke('game:loadChatMessages', characterId, limit),
     loadEarlierChatMessages: (characterId: string, beforeId: number, limit?: number) => ipcRenderer.invoke('game:loadEarlierChatMessages', characterId, beforeId, limit),
-    saveTask: (record: PersistedTaskRecord) => ipcRenderer.invoke('game:saveTask', record),
+    // 写侧已迁 service（A4 收尾 / task_158）：不再 invoke 已退役的 game:saveTask（同 chat 那条）。
+    saveTask: (_record: PersistedTaskRecord) =>
+      Promise.resolve({
+        ok: false,
+        error: '写侧已迁 service（A4 / task_158）：请经 service 的 /api/storage/tasks 落库',
+      }),
+    // 读侧已切 service（B 轨收尾 / task_159_01）：渲染层现在优先读 service 的只读 API
+    //   （/api/storage/tasks/:characterId、/api/storage/task-stats）——
+    //   写进 service 的库，读回来就是写进去的那条（单一真相源）。
+    // 这两条**保留注册**（铁律 7：不删旧代码）：本地直连模式（service 没起）时，
+    //   渲染层允许回退到它们（旧路径全程可用）；远程模式不回退（壳不读 service 之外的地方）。
     loadTasks: (characterId: string, limit?: number) => ipcRenderer.invoke('game:loadTasks', characterId, limit),
     loadTaskStats: () => ipcRenderer.invoke('game:taskStats'),
     savePipeline: (record: PersistedPipelineRecord) => ipcRenderer.invoke('game:savePipeline', record),
     saveHealthEvent: (insert: AgentHealthEventInsert) => ipcRenderer.invoke('game:saveHealthEvent', insert),
-    saveExpEvent: (insert: ExpEventInsert) => ipcRenderer.invoke('game:saveExpEvent', insert),
+    // 写侧已迁 service（A4 收尾 / task_158）：不再 invoke 已退役的 game:saveExpEvent（同上）。
+    saveExpEvent: (_insert: ExpEventInsert) =>
+      Promise.resolve({
+        ok: false,
+        error: '写侧已迁 service（A4 / task_158）：请经 service 的 /api/storage/exp-events 落库',
+      }),
+    // 读侧已切 service（B 轨收尾 / task_159_01）：同任务那两条 —— 保留注册作本地直连模式的回退。
     loadExpEvents: (characterId: string, sinceMs: number) => ipcRenderer.invoke('game:loadExpEvents', characterId, sinceMs),
     growthOverview: () => ipcRenderer.invoke('game:growthOverview'),
     // 外部会话引用（@since v3.3，task_200 / N4b-1）：读写 session_external_refs 表。

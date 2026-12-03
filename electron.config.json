@@ -2,8 +2,7 @@
   "appId": "com.stratix.app",
   "productName": "Stratix",
   "directories": {
-    "output": "release",
-    "buildResources": "electron/resources"
+    "output": "release"
   },
   "files": [
     "dist/**/*",
@@ -21,16 +20,15 @@
   ],
   "mac": {
     "category": "public.app-category.productivity",
-    "target": ["dmg", "zip"],
-    "icon": "electron/icons/icon.icns"
+    "target": ["dmg", "zip"]
   },
   "win": {
-    "target": ["nsis", "portable"],
-    "icon": "electron/icons/icon.ico"
+    "target": ["nsis", "portable"]
   },
   "linux": {
     "target": ["AppImage", "deb"],
-    "icon": "electron/icons"
+    "category": "Utility",
+    "maintainer": "Stratix Team"
   },
   "nsis": {
     "oneClick": false,

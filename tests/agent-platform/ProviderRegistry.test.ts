@@ -142,7 +142,7 @@ jest.mock('@/agent-platform/providers/adapters', () => ({
       defaultEndpoint: 'http://localhost:11434',
       models: ['llama2', 'mistral'],
       langchainClass: 'ChatOllama',
-      langchainModule: '@langchain/community',
+      langchainModule: '@langchain/ollama',
       envKey: null,
     }),
     getModels: () => ['llama2', 'mistral'],

@@ -66,7 +66,14 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
   const env = options.env ? { ...process.env, ...options.env } : process.env;
 
   return (command, args, spawnOptions) => {
-    const child = spawn(command, [...args], {
+    let effectiveCommand = command;
+    if (process.env.STRATIX_DEMO === '1') {
+      const demoCli = process.env.STRATIX_DEMO_CLI;
+      if (!demoCli) throw new Error('演示模式缺少 STRATIX_DEMO_CLI，已拒绝启动外部 CLI');
+      if (command !== 'claude') throw new Error(`演示模式只允许内置离线 CLI，已拒绝执行：${command}`);
+      effectiveCommand = demoCli;
+    }
+    const child = spawn(effectiveCommand, [...args], {
       cwd: spawnOptions.cwd ?? options.cwd,
       env: spawnOptions.env ? { ...env, ...spawnOptions.env } : env,
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -19,7 +19,7 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
-import { detectAllAgents, type ExecFn } from '../../app/services/agent-detector';
+import { AGENT_DETECTION_TARGETS, detectAllAgents, type ExecFn } from '../../app/services/agent-detector';
 import { createNodeExec } from '../../app/services/node-exec';
 import type { CoreStore } from '../../core/store';
 import type { DetectedAgent } from '../../core/types';
@@ -62,6 +62,9 @@ export function startAgentDetection(
 
   const running = detectAllAgents({
     execFn,
+    targets: process.env.STRATIX_DEMO === '1'
+      ? AGENT_DETECTION_TARGETS.filter((target) => target.kind === 'claude-code')
+      : AGENT_DETECTION_TARGETS,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     signal: controller.signal,
     logger,

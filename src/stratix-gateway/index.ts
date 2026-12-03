@@ -31,6 +31,7 @@ import {
   createNodeArchiveAppender,
 } from '../app/services/persistence/project-archive-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
+import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import type { TaskTransportFactory } from '../app/services/task-service';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
@@ -61,6 +62,7 @@ import { createMcpHttpRouter } from './mcp/transport/http';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { createServiceStorage } from './service/storage';
+import { createStorageWriteRoutes } from './service/storage-write-routes';
 
 
 
@@ -132,7 +134,7 @@ export async function startGatewayService(
   const {
     port = parseInt(process.env.PORT || '7524', 10),
     bindAddress = process.env.BIND_ADDRESS || '127.0.0.1',
-    dataDir = process.env.DATA_DIR || 'stratix-data',
+    dataDir = resolveRuntimePaths().dataDir,
     mode = 'standalone',
   } = options;
 
@@ -275,6 +277,11 @@ export async function startGatewayService(
   app.use('/api/storage', createStorageRoutes(serviceStorage));
   // 会话读 API（task_092）：同一前缀下的会话那半边（摘要列表 + 事件流；同样只读）。
   app.use('/api/storage', createSessionStorageRoutes(serviceStorage));
+  // 写 API（A4 收尾 / task_158）：SQLite 的**写**门面 —— 写者仍只有本进程（铁律 6）：
+  //   其余进程把「要写的东西」交给 service 落（Electron 壳里的对话消息 / 经验事件经这里）。
+  //   why 现在补：A3 退役了 Electron main 的两条写通道却只补了读 API ⇒ 壳里的写动作两头落空
+  //   （旧的报 No handler registered，新的没人接）—— 真实的数据丢失。
+  app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
   // 健康检查
   app.get('/health', (req, res) => {
     res.json({
@@ -290,6 +297,19 @@ export async function startGatewayService(
     });
   });
   
+  if (process.env.STRATIX_SERVE_FRONTEND === '1') {
+    const frontendDir = path.resolve(__dirname, '../frontend');
+    app.use(express.static(frontendDir));
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && req.accepts('html') && !req.path.startsWith('/api/') && req.path !== '/mcp') {
+        res.sendFile(path.join(frontendDir, 'index.html'));
+        return;
+      }
+      next();
+    });
+    console.log(`[Gateway] Serving frontend from ${frontendDir}`);
+  }
+
   // 错误处理
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     console.error('Error:', err);
