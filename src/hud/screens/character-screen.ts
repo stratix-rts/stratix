@@ -1,6 +1,7 @@
 /**
- * 文件职责：角色屏 Web Component（`<strat-character-screen>`）—— 角色（养成）总览屏：
- *   单选单位的角色详情卡 + 编组内单位↔角色关联列表 + 全部角色养成总览卡片。
+ * 文件职责：角色屏 Web Component（`<strat-character-screen>`）—— 渐进式披露的角色档案屏：
+ *   默认以全部角色列表为主；点卡片或单选战场单位后才展开角色摘要、编组关联与编辑中心。
+ *   卡片只保留身份 / 等级 / 本级进度，累计经验、成长统计、人设与编辑操作收进选中层和详情 tab。
  *   数值模型来自 core/progression（task_040 起的等级曲线；旧 SharedSkillStore 的
  *   level/experience/addExperience 语义提炼为纯函数，本屏只渲染、绝不重算阈值）。
  *   来源：docs/REFACTOR_PLAN_V3.md §2 screens/ 层级 + D3「角色提示词保留；技能树砍；数值系统保留」
@@ -98,6 +99,7 @@ import {
 } from './appearance-unlock-catalog';
 import {
   characterSignature,
+  MAX_CHARACTER_LINKS,
   personaSectionSummary,
   resolveCharacterModel,
   resolveFocusedCharacter,
@@ -234,6 +236,10 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private _lastRenderKey: string | null = null;
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
+    /** 卡片选择的角色（仅屏内展示态）；null = 跟随单选战场单位。 */
+    private _inspectedCharacterId: string | null = null;
+    /** 用户显式收起后抑制战场单选的自动展开，直到选择集变化或再次点卡片。 */
+    private _detailsCollapsed = false;
     /** 最近一次各角色的成长观测值（key = characterId）。每次渲染按当前卡片裁剪，长度天然有界。 */
     private _lastGrowth = new Map<string, { readonly experience: number; readonly level: number }>();
     /** 经验条高亮的清理定时器；同一时刻只有一个（重复增长就重新计时）。 */
@@ -351,12 +357,21 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     personaDraftOf(characterId: string): { readonly text: string; readonly dirty: boolean } | null {
       if (this._personaCharacterId !== characterId) return null;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       return { text: this._personaText ?? focus?.persona ?? '', dirty: this.isPersonaDirty() };
     }
 
     get lastState(): WorldState | null { return this._state; }
     get model(): CharacterScreenModel { return resolveCharacterModel(this._state); }
+
+    /** 当前披露对象：卡片选择优先，否则跟随单选战场单位；显式收起时不返回对象。 */
+    private activeCharacter(): CharacterView | null {
+      if (this._detailsCollapsed) return null;
+      if (this._inspectedCharacterId) {
+        return this._state?.characters.find((character) => character.id === this._inspectedCharacterId) ?? null;
+      }
+      return resolveFocusedCharacter(this._state);
+    }
 
     connectedCallback(): void {
       if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
@@ -374,6 +389,8 @@ export function defineCharacterScreen(): typeof HTMLElement {
       this.clearPulseTimer();
       this._lastGrowth.clear();
       this._lastRenderKey = null;
+      this._inspectedCharacterId = null;
+      this._detailsCollapsed = false;
       // 形象编辑面板（task_041）：镜像向导的卸载口径 —— 销毁预览实例（Phaser 不泄漏；
       // port 对象 destroy 后仍可 attach 重建，与向导共享同一实例不冲突）+ 清草稿 / 宿主 / 就绪标记。
       this._appearancePort?.destroy();
@@ -418,6 +435,13 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private bindAdapter(): void {
       if (!this.isConnected || !this._adapter || this._unsubscribe) return;
       this._unsubscribe = this._adapter.subscribe((state) => {
+        const selectionChanged =
+          this._state !== null &&
+          this._state.selection.unitIds.join(',') !== state.selection.unitIds.join(',');
+        if (selectionChanged) {
+          this._inspectedCharacterId = null;
+          this._detailsCollapsed = false;
+        }
         this._state = state;
         this.refresh();
       });
@@ -462,6 +486,24 @@ export function defineCharacterScreen(): typeof HTMLElement {
         return;
       }
       this._adapter?.dispatch({ type: 'ui.navigate', screen: 'main' });
+    }
+
+    private inspectCharacter(characterId: string): void {
+      if (!this._state?.characters.some((character) => character.id === characterId)) return;
+      this._inspectedCharacterId = characterId;
+      this._detailsCollapsed = false;
+      this.forceRerender();
+    }
+
+    private closeDetails(): void {
+      if (this.isPersonaDirty()) {
+        this._personaWarn = '人设有未保存的修改：请先「保存人设」或「放弃修改」';
+        this.forceRerender();
+        return;
+      }
+      this._inspectedCharacterId = null;
+      this._detailsCollapsed = true;
+      this.forceRerender();
     }
 
     private openChat(): void {
@@ -535,26 +577,43 @@ export function defineCharacterScreen(): typeof HTMLElement {
           .group-name, .growth-section-name { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); letter-spacing: 0.04em; }
           .group[data-group="focus"] { border-color: var(--srf-accent); }
           .summary { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
-          .cards { display: grid; gap: var(--srf-spacing-md); grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+          .cards { display: grid; gap: var(--srf-spacing-md); grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+          .cards-heading, .detail-heading, .card-top, .detail-metrics {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--srf-spacing-sm);
+          }
+          .detail-title { display: flex; align-items: baseline; gap: var(--srf-spacing-sm); margin-top: var(--srf-spacing-xs); }
+          .detail-title .card-name { font-size: var(--srf-font-size-lg); }
+          .detail-metrics { justify-content: flex-start; flex-wrap: wrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
           .card {
             display: grid;
             gap: var(--srf-spacing-sm);
+            width: 100%;
             padding: var(--srf-spacing-md);
+            color: var(--srf-text);
+            font-family: inherit;
+            text-align: left;
             background: var(--srf-panel-elevated);
             border: var(--srf-border-width) solid var(--srf-border);
             border-radius: var(--srf-radius);
+            cursor: pointer;
             transition: border-color var(--srf-motion-hover), box-shadow var(--srf-motion-hover);
           }
           .card:hover { border-color: var(--srf-border-strong); }
+          .card:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
           .card[data-focused="true"] { border-color: var(--srf-accent); box-shadow: var(--srf-shadow); }
-          .card-name { font-weight: var(--srf-font-weight-semibold); }
-          .card-meta { display: flex; gap: var(--srf-spacing-sm); flex-wrap: wrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
-          .level { color: var(--srf-accent); font-size: var(--srf-font-size-sm); font-weight: var(--srf-font-weight-semibold); }
-          .bar { height: var(--srf-spacing-sm); background: var(--srf-panel); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); overflow: hidden; }
-          .bar-fill { height: 100%; background: var(--srf-accent); transition: background var(--srf-motion-panel); }
+          .card-name { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; }
+          .card-meta { display: flex; justify-content: space-between; gap: var(--srf-spacing-sm); flex-wrap: wrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .card-open { color: var(--srf-accent); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); }
+          .level { color: var(--srf-accent); font-size: var(--srf-font-size-sm); font-weight: var(--srf-font-weight-semibold); white-space: nowrap; }
+          .bar { display: block; height: var(--srf-spacing-sm); background: var(--srf-panel); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); overflow: hidden; box-sizing: border-box; }
+          .bar-fill { display: block; height: 100%; background: var(--srf-accent); transition: background var(--srf-motion-panel); }
           .card[data-maxed="true"] .bar-fill, .bar[data-pulse="true"] .bar-fill { background: var(--srf-success); }
           .persona { color: var(--srf-text); font-size: var(--srf-font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
           .persona:empty { display: none; }
+          .persona-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
           .links { display: grid; gap: var(--srf-spacing-xs); }
           .link {
             display: grid;
@@ -569,10 +628,9 @@ export function defineCharacterScreen(): typeof HTMLElement {
           .link[data-bound="false"] { color: var(--srf-text-muted); }
           .link-level { color: var(--srf-accent); }
           .empty { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); padding: var(--srf-spacing-lg); text-align: center; border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
-          /* 角色中心空态（task_226）：一句话 + 主 CTA + 多路提示，竖排居中（内容走插槽，样式在本屏作用域）。 */
-          .cards-empty-body { display: flex; flex-direction: column; align-items: center; gap: var(--srf-spacing-sm); }
+          /* 无角色是轻量引导，不与「尚未选择」混为大型空态。 */
+          .cards-empty { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-sm) 0; }
           .cards-empty-text { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
-          .cards-empty-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); opacity: 0.85; }
           .hint, .appearance-error { font-size: var(--srf-font-size-sm); }
           .hint { color: var(--srf-warn); }
           .appearance-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--srf-spacing-lg); }
@@ -705,6 +763,15 @@ export function defineCharacterScreen(): typeof HTMLElement {
         this.requestCreateCharacter();
         return;
       }
+      const card = target.closest('[data-action="inspect-character"]');
+      if (card) {
+        this.inspectCharacter(card.getAttribute('data-character-id') ?? '');
+        return;
+      }
+      if (target.closest('[data-action="close-details"]')) {
+        this.closeDetails();
+        return;
+      }
       // 编辑中心（task_059）：tab 切换（脏保护在 switchEditorTab 里拦）。
       const tabButton = target.closest('[data-role="editor-tab"]');
       if (tabButton) {
@@ -753,7 +820,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private onInput(ev: Event): void {
       const target = ev.target as HTMLInputElement | HTMLTextAreaElement | null;
       if (!target || typeof target.value !== 'string') return;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return;
       this.ensureEditorTarget(focus);
 
@@ -792,7 +859,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
         const category = target.getAttribute('data-category');
         if (!category) return;
         // 未解锁类别的 select 是 disabled：真有变更进来（理论不可能）也不改 —— 防御而非信任。
-        const level = resolveFocusedCharacter(this._state)?.level ?? 1;
+        const level = this.activeCharacter()?.level ?? 1;
         if (lockedCategoryBadge(category, level) !== null) return;
         const parts = { ...draft.parts };
         if (target.value) parts[category] = target.value;
@@ -819,7 +886,10 @@ export function defineCharacterScreen(): typeof HTMLElement {
       const gains = this.diffExperience(model.cards);
       // 形象编辑面板的预览画布宿主跨重渲染存活（同向导口径）：先摘出，重画后放回。
       this._canvasHost?.remove();
-      box.innerHTML = this.renderFocus(model) + this.renderEditorCenter() + this.renderLinks(model) + this.renderCards(model);
+      const disclosed = this._detailsCollapsed
+        ? ''
+        : this.renderFocus(model) + this.renderLinks(model) + this.renderEditorCenter();
+      box.innerHTML = disclosed + this.renderCards(model);
       this.syncAppearanceCanvas();
       // 成长看板（task_061）：曲线画布喂数据（元素刚重建，setData 即画）+ 节流拉取数据。
       this.syncGrowthChart();
@@ -850,7 +920,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     /** 人设草稿是否脏（与广播 persona 比对；trim 后比较 —— core 落库的就是 trim 后版本）。 */
     private isPersonaDirty(): boolean {
       if (this._personaText === null) return false;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       return focus !== null && this._personaText.trim() !== focus.persona;
     }
 
@@ -865,7 +935,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       // 成长 tab（task_061）：重进重拉明细（打开看板 = 现取，缓存只在停留期间复用 ——
       // 与 taskStats 的「打开时刷一次」同口径，期间的新事件下次打开再读）。
       if (tab === 'growth') {
-        const focus = resolveFocusedCharacter(this._state);
+        const focus = this.activeCharacter();
         if (focus) {
           this._growthEvents.delete(focus.id);
           this._growthTasks.delete(focus.id);
@@ -880,7 +950,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 编辑中心整组（tab 栏 + 当前 tab 内容）；无编辑对象（未单选 / 未关联）不渲染。 */
     private renderEditorCenter(): string {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return '';
       this.ensureEditorTarget(focus);
       const tabs = EDITOR_TABS.map(({ id, label }) => {
@@ -997,7 +1067,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
           });
       }
       if (this._editorTab !== 'growth') return;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus || this._growthLoadingId === focus.id || this._growthEvents.has(focus.id)) return;
       this._growthLoadingId = focus.id;
       const characterId = focus.id;
@@ -1019,7 +1089,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private syncGrowthChart(): void {
       const chart = this.shadowRoot?.querySelector<StratGrowthChartElement>('[data-role="growth-chart"]');
       if (!chart) return;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return;
       const events = this._growthEvents.get(focus.id);
       if (!events || events.length === 0) return;
@@ -1114,7 +1184,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 预设重套：预设覆写草稿（显式动作 = 用户要求的替换，043 同口径）；未保存前不落库。 */
     private applyPersonaPreset(presetId: string): void {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return;
       const preset = PERSONA_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
@@ -1127,7 +1197,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 保存人设：前置校验（空 / 超长）→ 发 character.persona.update；回读在 reconcilePersonaSave。 */
     private savePersona(): void {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       const draft = this._personaText;
       if (!focus || draft === null) return;
       // 无实质变更不白跑一趟（core 侧同值不广播，pending 会永远挂着）。
@@ -1163,7 +1233,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
      */
     private reconcilePersonaSave(): void {
       if (!this._personaSavePending) return;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus || this._personaText === null) return;
       if (focus.persona !== this._personaText.trim()) return;
       this._personaSavePending = false;
@@ -1195,7 +1265,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 改名：前置校验（非空 / 超长 / 重名除自己，与 core 同口径）→ 发 character.name.update。 */
     private renameCharacter(): void {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return;
       this.ensureEditorTarget(focus);
       const name = (this._nameDraft ?? focus.name).trim();
@@ -1249,7 +1319,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       this._appearanceReadyAsked = true;
       void port.whenReady().then(() => {
         if (!this.isConnected) return;
-        const focus = resolveFocusedCharacter(this._state);
+        const focus = this.activeCharacter();
         if (focus && this._editCharacterId === focus.id && this._editDraft === null && !focus.appearance) {
           const preset = port.preset(focus.agentKind ?? '');
           this._editDraft = preset ? cloneAppearance(preset) : null;
@@ -1260,7 +1330,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 编辑面板整组（无 focus 角色 / 无端口 / 无草稿各有各的空态文案，不编数据）。 */
     private renderAppearanceEditor(): string {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!focus) return '';
       if (!this._appearancePort) {
         return `
@@ -1366,7 +1436,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private randomizeAppearance(): void {
       const port = this._appearancePort;
       const draft = this._editDraft;
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       if (!port || !draft || !focus) return;
       const roll = port.randomizeNormal();
       if (!roll) {
@@ -1380,7 +1450,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     /** 保存形象（需求①的落地动作）：发 HudCommand，落库与否由 core 裁决。 */
     private saveAppearance(): void {
-      const focus = resolveFocusedCharacter(this._state);
+      const focus = this.activeCharacter();
       const draft = this._editDraft;
       if (!focus || !draft) return;
       this._adapter?.dispatch({
@@ -1400,55 +1470,71 @@ export function defineCharacterScreen(): typeof HTMLElement {
     }
 
     private renderFocus(model: CharacterScreenModel): string {
-      if (!model.focus) {
-        const why =
-          model.mode === 'single'
-            ? '该单位未关联角色档案'
-            : model.mode === 'group'
-              ? '编组下不展开单个角色详情：编组形态看下方关联列表'
-              : '未选中单位：选中单个单位即可看它的角色详情';
-        return `
-          <div class="group" data-group="focus">
-            <div class="group-name">角色详情</div>
-            <div class="summary">${escapeHtml(model.summary)}</div>
-            <div class="empty" data-role="focus-empty">${escapeHtml(why)}</div>
-          </div>
-        `;
-      }
+      const focus = this.activeCharacter();
+      if (!focus) return '';
+      const card = model.cards.find((entry) => entry.id === focus.id) ??
+        (model.focus?.id === focus.id ? model.focus : null);
+      if (!card) return '';
+      const growth = card.growth;
+      const expText = growth.maxed
+        ? `累计经验 ${growth.experience} · 已满级`
+        : `累计经验 ${growth.experience} · 距下一级 ${growth.toNext ?? 0}`;
       return `
-        <div class="group" data-group="focus">
-          <div class="group-name">角色详情</div>
-          <div class="summary">${escapeHtml(model.summary)}</div>
-          ${this.renderCard(model.focus, true)}
-        </div>
+        <section class="group detail-panel" id="character-detail" data-group="focus" data-character-id="${escapeHtml(focus.id)}">
+          <div class="detail-heading">
+            <div>
+              <div class="group-name">角色档案</div>
+              <div class="detail-title"><span class="card-name">${escapeHtml(focus.name)}</span><span class="level">Lv.${growth.level}</span></div>
+            </div>
+            <${STRAT_BUTTON_TAG} label="收起档案" variant="default" data-action="close-details"></${STRAT_BUTTON_TAG}>
+          </div>
+          <div class="detail-metrics"><span>本级进度 ${growth.percent}%</span><span data-role="exp">${escapeHtml(expText)}</span></div>
+          <div class="bar" data-role="exp-bar" data-pulse="false" role="progressbar" aria-label="本级经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${growth.percent}">
+            <div class="bar-fill" style="width: ${growth.percent}%"></div>
+          </div>
+          ${this.renderCardStats(card.id)}
+          <div class="persona persona-preview" data-role="persona">${escapeHtml(card.persona)}</div>
+        </section>
       `;
     }
 
     private renderLinks(model: CharacterScreenModel): string {
-      if (model.links.length === 0) {
-        return `
-          <div class="group" data-group="links">
-            <div class="group-name">编组关联</div>
-            <div class="empty" data-role="links-empty">未选中任何单位，无关联可看</div>
-          </div>
-        `;
-      }
-      const rows = model.links.map((link) => this.renderLink(link)).join('');
+      const focus = this.activeCharacter();
+      const showingCharacterLinks = focus !== null && this._inspectedCharacterId !== null;
+      const characterLinks: readonly CharacterLinkModel[] = focus && this._inspectedCharacterId
+        ? (this._state?.units ?? [])
+          .filter((unit) => unit.characterId === focus.id)
+          .slice(0, MAX_CHARACTER_LINKS)
+          .map((unit) => ({
+            unitId: unit.id,
+            unitName: unit.name,
+            characterId: focus.id,
+            characterName: focus.name,
+            level: focus.level,
+          }))
+        : [];
+      const links = showingCharacterLinks ? characterLinks : model.links;
+      if (!focus && links.length === 0) return '';
+      const rows = links.map((link) => this.renderLink(link)).join('');
       const unbound =
-        model.unboundUnits > 0
+        !showingCharacterLinks && model.unboundUnits > 0
           ? `<div class="hint" data-role="unbound-hint">编组内有 ${model.unboundUnits} 个单位尚未关联角色</div>`
           : '';
       const overflow =
-        model.linkOverflow > 0
-          ? `<div class="empty" data-role="link-overflow">还有 ${model.linkOverflow} 个单位未显示</div>`
+        !showingCharacterLinks && model.linkOverflow > 0
+          ? `<div class="summary" data-role="link-overflow">还有 ${model.linkOverflow} 个单位未显示</div>`
           : '';
+      const empty = links.length === 0
+        ? '<div class="summary" data-role="links-empty">该角色尚未关联单位</div>'
+        : '';
       return `
-        <div class="group" data-group="links">
+        <section class="group" data-group="links">
           <div class="group-name">编组关联</div>
           <div class="links">${rows}</div>
+          ${empty}
           ${unbound}
           ${overflow}
-        </div>
+        </section>
       `;
     }
 
@@ -1466,39 +1552,36 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private renderCards(model: CharacterScreenModel): string {
       const overflow =
         model.cardOverflow > 0
-          ? `<div class="empty" data-role="card-overflow">还有 ${model.cardOverflow} 个角色未显示</div>`
+          ? `<div class="summary" data-role="card-overflow">还有 ${model.cardOverflow} 个角色未显示</div>`
           : '';
       // 全场总览（task_061）：排行键切换（等级 / 经验 / 完成率 / 活跃度）+ 按键排序的排行卡。
       // 无角色时仍是引导语（排行没有候选可排，不画空壳）。统计行降级口径见 renderCardStats。
       if (model.cards.length === 0) {
-        // 空态**必须带出口**（设计文档 §3.B / 原则二「没有出口的空态是禁止的」）：
-        //   0 角色时这里是用户唯一能建角色的地方 —— 主 CTA「＋ 新建角色」直接派
-        //   strat-character-create（组合根接建档向导），另附一句多路提示，不把用户绑死在单一入口。
         return `
-          <div class="group" data-group="cards">
+          <section class="group" data-group="cards">
             <div class="group-name">全场总览</div>
-            <${EMPTY_STATE_TAG} data-role="cards-empty">
-              <div class="cards-empty-body">
-                <div class="cards-empty-text">尚无角色档案：建好角色后，这里会显示全部角色</div>
-                <${STRAT_BUTTON_TAG} icon="plus" label="新建角色" variant="primary" data-role="create-character-empty"></${STRAT_BUTTON_TAG}>
-                <div class="cards-empty-hint">也可以回战场点右下角命令行，或按 ⌘K</div>
-              </div>
-            </${EMPTY_STATE_TAG}>
-          </div>
+            <div class="cards-empty" data-role="cards-empty">
+              <span class="cards-empty-text">还没有角色档案，新建一个角色开始吧。</span>
+              <${STRAT_BUTTON_TAG} icon="plus" label="新建角色" variant="primary" data-role="create-character-empty"></${STRAT_BUTTON_TAG}>
+            </div>
+          </section>
         `;
       }
       const chips = GROWTH_RANK_MODES.map(
         ({ id, label }) =>
-          `<button type="button" class="rank-chip" data-action="growth-rank" data-mode="${id}" data-active="${id === this._rankMode}">${label}</button>`
+          `<button type="button" class="rank-chip" data-action="growth-rank" data-mode="${id}" data-active="${id === this._rankMode}" aria-pressed="${id === this._rankMode}">${label}</button>`
       ).join('');
       const rankedCards = this.rankCards(model);
       return `
-        <div class="group" data-group="cards">
-          <div class="group-name">全场总览 · 排行</div>
-          <div class="rank-row" data-role="rank-modes">${chips}</div>
-          <div class="cards">${rankedCards.map((card) => this.renderCard(card, false)).join('')}</div>
+        <section class="group cards-panel" data-group="cards">
+          <div class="cards-heading">
+            <div class="group-name">全场总览 · 排行</div>
+            <span class="summary">${model.cards.length + model.cardOverflow} 个角色</span>
+          </div>
+          <div class="rank-row" data-role="rank-modes" aria-label="角色排行方式">${chips}</div>
+          <div class="cards">${rankedCards.map((card) => this.renderCard(card)).join('')}</div>
           ${overflow}
-        </div>
+        </section>
       `;
     }
 
@@ -1516,7 +1599,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       return ordered;
     }
 
-    /** 卡片上的成长统计行（task_061）：对话 / 任务计数 + 完成率 + 最近活跃；降级三档 ——
+    /** 选中摘要里的成长统计行（task_061）：对话 / 任务计数 + 完成率 + 最近活跃；降级三档 ——
      *  未接端口 / 取不可用 → 「未接上」；未取到（在途 / 首取失败）→「读取中」；无终态 → 完成率「—」。 */
     private renderCardStats(cardId: string): string {
       if (!this._growthPort || this._growthUnavailable) {
@@ -1535,27 +1618,21 @@ export function defineCharacterScreen(): typeof HTMLElement {
       return `<span class="card-stats" data-role="card-stats">对话 ${row.chatCount} · 任务 ${row.taskCount} · ${rateText} · ${activeText}</span>`;
     }
 
-    private renderCard(card: CharacterCardModel, inFocus: boolean): string {
+    private renderCard(card: CharacterCardModel): string {
       const growth = card.growth;
-      const expText = growth.maxed
-        ? `经验 ${growth.experience} · 已满级`
-        : `经验 ${growth.experience} · 距下一级 ${growth.toNext ?? 0}`;
-      const linked =
-        card.linkedUnits.length > 0
-          ? `关联单位：${card.linkedUnits.map((name) => escapeHtml(name)).join('、')}`
-          : '关联单位：无';
+      const active = this.activeCharacter()?.id === card.id;
+      const linked = card.linkedUnits.length === 0 ? '无关联单位' : `${card.linkedUnits.length} 个关联单位`;
       return `
-        <div class="card" data-role="card" data-character-id="${escapeHtml(card.id)}"
-             data-focused="${card.focused || inFocus}" data-maxed="${growth.maxed}">
-          <span class="card-name">${escapeHtml(card.name)}</span>
-          <span class="level">Lv.${growth.level}</span>
-          <span class="card-meta"><span data-role="exp">${escapeHtml(expText)}</span><span>${linked}</span></span>
-          <div class="bar" data-role="exp-bar" data-pulse="false">
-            <div class="bar-fill" style="width: ${growth.percent}%"></div>
-          </div>
-          ${this.renderCardStats(card.id)}
-          <div class="persona" data-role="persona">${escapeHtml(card.persona)}</div>
-        </div>
+        <button type="button" class="card" data-role="card" data-action="inspect-character"
+                data-character-id="${escapeHtml(card.id)}" data-focused="${active}" data-maxed="${growth.maxed}"
+                aria-controls="character-detail" aria-expanded="${active}" aria-label="查看 ${escapeHtml(card.name)} 的角色档案">
+          <span class="card-top"><span class="card-name">${escapeHtml(card.name)}</span><span class="level">Lv.${growth.level}</span></span>
+          <span class="bar" data-role="exp-bar" data-pulse="false" role="progressbar" aria-label="本级经验进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${growth.percent}">
+            <span class="bar-fill" style="width: ${growth.percent}%"></span>
+          </span>
+          <span class="card-meta"><span>本级 ${growth.percent}%</span><span>${linked}</span></span>
+          <span class="card-open">查看档案</span>
+        </button>
       `;
     }
 
