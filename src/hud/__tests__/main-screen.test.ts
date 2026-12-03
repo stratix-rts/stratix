@@ -231,6 +231,29 @@ describe('顶栏按钮：派发 ui.navigate，不在本屏内直接改屏位', (
   });
 });
 
+describe('Atlas 往返接线', () => {
+  test('项目内点品牌位「返回全局」⇒ 只派 project.exit，由 core 切换 activeInstanceId', () => {
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }));
+    const button = h.host.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
+    expect(button?.disabled).toBe(false);
+    expect(h.host.querySelector('[data-role="return-atlas-label"]')?.hasAttribute('hidden')).toBe(false);
+    button?.click();
+    expect(h.commands).toContainEqual({ type: 'project.exit' });
+    // 本屏不直接改 activeInstanceId；真实 core 裁决由 project-exit-runtime 套件覆盖。
+    expect(h.store.getState().activeInstanceId).toBe('wsp_alpha');
+    h.unmount();
+  });
+
+  test('全局态品牌位不派退出命令；进入项目后入口随 core 快照出现', () => {
+    const h = mountHarness(makeState({ activeInstanceId: null }));
+    const button = h.host.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
+    expect(button?.disabled).toBe(true);
+    h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
+    expect(button?.disabled).toBe(false);
+    h.unmount();
+  });
+});
+
 // ============================================================================
 // 4. 卸载与跨屏切换的资源释放
 // ============================================================================

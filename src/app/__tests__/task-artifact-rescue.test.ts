@@ -16,6 +16,7 @@ import { createStore } from '../../core/store';
 import type { CharacterView, DetectedAgent } from '../../core/types';
 import { createServiceTaskExecution } from '../../stratix-gateway/service/task-execution';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import type { TaskArtifactRescue } from '../services/task-artifact-rescue';
 import {
   taskErrorText,
@@ -85,6 +86,7 @@ interface HarnessOptions {
   readonly script: readonly TransportEvent[];
   readonly detected?: readonly DetectedAgent[];
   readonly rescue?: TaskArtifactRescue;
+  readonly factory?: TaskTransportFactory;
 }
 
 function makeHarness(options: HarnessOptions): {
@@ -93,6 +95,7 @@ function makeHarness(options: HarnessOptions): {
   readonly settled: TaskPersistRecord[];
   readonly logs: string[];
   readonly store: ReturnType<typeof createStore>;
+  readonly service: ReturnType<typeof createServiceTaskExecution>;
 } {
   resetBus();
   idSeq = 0;
@@ -115,7 +118,7 @@ function makeHarness(options: HarnessOptions): {
   const service = createServiceTaskExecution({
     store,
     dataDir: options.dataDir,
-    createTransport: scriptedFactory(options.script),
+    createTransport: options.factory ?? scriptedFactory(options.script),
     taskManager: manager,
     cwdProvider: () => options.cwd,
     rescueTaskArtifacts: options.rescue,
@@ -125,7 +128,7 @@ function makeHarness(options: HarnessOptions): {
     logger: (line) => logs.push(line),
   });
   stops.push(service.start());
-  return { manager, persisted, settled, logs, store };
+  return { manager, persisted, settled, logs, store, service };
 }
 
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
@@ -302,4 +305,54 @@ test('出队守门失败不是 transport 失败：不调用现场保存器', asy
   expect(h.settled[0]?.output).toBe(TASK_MSG_NOT_INSTALLED);
   expect(rescue).not.toHaveBeenCalled();
   expect(existsSync(path.join(dataDir, 'task-artifacts'))).toBe(false);
+});
+
+test('归属移动强制停止：abort 后等待 task_163 现场保存完成才释放移动锁', async () => {
+  const cwd = await makeGitRepo();
+  const dataDir = await tempDir('stratix-rescue-move-data-');
+  await writeFile(path.join(cwd, 'tracked.txt'), '移动前必须保存的改动\n', 'utf8');
+  const events: string[] = [];
+  const nodeRescue = createNodeTaskArtifactRescue({ dataDir });
+  const rescue = jest.fn<ReturnType<TaskArtifactRescue>, Parameters<TaskArtifactRescue>>(
+    async (input) => {
+      events.push('rescue:start');
+      const result = await nodeRescue(input);
+      events.push('rescue:end');
+      return result;
+    },
+  );
+  const factory: TaskTransportFactory = () => ({
+    spawn: (_prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => ({
+      async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+        yield { type: 'message', text: '移动到一半前的工作' };
+        await new Promise<void>((resolve) => {
+          const signal = options?.signal;
+          if (!signal) throw new Error('没有 AbortSignal');
+          if (signal.aborted) { events.push('abort'); resolve(); }
+          else signal.addEventListener('abort', () => { events.push('abort'); resolve(); }, { once: true });
+        });
+        yield { type: 'error', code: 'aborted', message: '已取消' };
+      },
+    }),
+  });
+  const h = makeHarness({ cwd, dataDir, script: [], factory, rescue });
+  const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '执行中移动' });
+  if (!task) throw new Error('任务创建失败');
+  await waitFor(() => h.service.isBusy('ch-1'), '任务进入执行');
+
+  const stopped = await h.service.stopForAssignmentMove('ch-1');
+  events.push('stop:returned');
+  stopped.release();
+
+  expect(stopped.taskId).toBe(task.id);
+  expect(events).toEqual(['abort', 'rescue:start', 'rescue:end', 'stop:returned']);
+  expect(rescue).toHaveBeenCalledTimes(1);
+  const directory = path.join(dataDir, 'task-artifacts', task.id);
+  await expect(readFile(path.join(directory, 'uncommitted.diff'), 'utf8')).resolves.toContain(
+    '移动前必须保存的改动',
+  );
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)).toMatchObject({
+    status: 'failed',
+    output: expect.stringContaining(directory),
+  });
 });

@@ -112,6 +112,7 @@ import type { ReplayController } from '../components/replay/replay-controller';
 //   ⌘K 面板与底栏 composer 共用**一份事实源** —— 命令定义在 hud/lib/command-registry.ts，
 //   草稿（用户正在敲的任务标题）经 draft-store 共享（两块面说的必须是同一句话）。
 import { registerAppAction } from '../lib/app-actions';
+import { parseAtlasMoveArguments, requestAtlasAgentMove } from '../lib/atlas-move-command';
 import { setDraftTitle as publishDraftTitle } from '../lib/draft-store';
 // markdown 管线（@since v3.9，task_145）：回执区按 markdown 渲染（marked → DOMPurify → DOM）。
 import { enhanceMarkdown, MARKDOWN_CLASS, MARKDOWN_CSS, renderMarkdown } from '../lib/markdown';
@@ -510,6 +511,24 @@ export function defineCommandPanel(): typeof HTMLElement {
           this.requestNewTaskDialog(title);
           this.setOutput(`已打开新建任务对话框，标题已预填「${title}」`);
           this.clearQuery();
+          return;
+        }
+        case 'move': {
+          const request = parseAtlasMoveArguments(arg);
+          if (!request) {
+            this.setOutput(cliUsageHint(spec));
+            return;
+          }
+          this.setOutput('正在移动 Agent…');
+          const result = await requestAtlasAgentMove(this, request);
+          if (result.ok) {
+            this.setOutput(request.targetInstanceId === null
+              ? `已把 ${request.unitId} 移回待分配区`
+              : `已把 ${request.unitId} 加入 ${request.targetInstanceId}`);
+            this.clearQuery();
+          } else {
+            this.setOutput(result.error ?? 'Agent 移动失败');
+          }
           return;
         }
         case 'theme': {
