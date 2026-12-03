@@ -586,7 +586,7 @@ export function readProjectContextInput(
 // ============================================================================
 
 /** 项目根供给口（= 活跃实例的项目根）；给不出 ⇒ 无快照（不注入）。 */
-export type ProjectRootProvider = () => string | null | undefined;
+export type ProjectRootProvider = (characterId?: string) => string | null | undefined;
 
 /** 缺省项目根供给：恒给不出（活跃实例注册表 S6b 未接 ⇒ 行为与今天一致）。 */
 export const defaultProjectRootProvider: ProjectRootProvider = (): string | null | undefined =>
@@ -597,7 +597,7 @@ export interface ProjectContextLoaderDeps {
   /** 项目根供给口（缺省恒给不出）。 */
   readonly root?: ProjectRootProvider;
   /** 当前分支供给口（运行态事实；缺省没有）。 */
-  readonly branch?: () => string | null | undefined;
+  readonly branch?: (characterId?: string) => string | null | undefined;
   /** 日志口（缺省静默）。 */
   readonly logger?: Logger;
 }
@@ -614,10 +614,10 @@ export function createProjectContextLoader(
 ): ProjectContextLoader {
   const rootProvider = deps.root ?? defaultProjectRootProvider;
   const logger = deps.logger ?? silentLogger;
-  return (): ProjectContextInput | null => {
+  return (characterId?: string): ProjectContextInput | null => {
     let root: string | null | undefined;
     try {
-      root = rootProvider();
+      root = rootProvider(characterId);
     } catch (error) {
       logger(
         `[ProjectContextLoader] 项目根供给口抛错，本轮不注入：${error instanceof Error ? error.message : String(error)}`
@@ -628,7 +628,7 @@ export function createProjectContextLoader(
 
     let branch: string | null = null;
     try {
-      branch = deps.branch?.() ?? null;
+      branch = deps.branch?.(characterId) ?? null;
     } catch {
       branch = null;
     }

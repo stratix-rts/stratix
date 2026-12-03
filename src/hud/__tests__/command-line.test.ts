@@ -17,6 +17,7 @@
  */
 
 import type { HudCommand, WorldState } from '../../core/types';
+import { bindAtlasAgentMoveCommands, type AtlasMoveActionResult } from '../lib/atlas-move-command';
 import { COMMAND_PANEL_TAG, mountCommandPanel, type StratCommandPanelElement } from '../panels/command-panel';
 import {
   CLI_COMMANDS,
@@ -156,6 +157,11 @@ describe('注册表：命令名 / 别名 / 参数', () => {
     expect(bad.spec?.id).toBe('theme');
   });
 
+  test('move 需要 unitId 与目标 instanceId，参数原样交给同一 Atlas 请求通路', () => {
+    expect(parseCliInput('move unit_neo wsp_alpha').kind).toBe('matched');
+    expect(parseCliInput('move unit_neo').kind).toBe('matched'); // 语法完整性由 Atlas 参数解析器再判
+  });
+
   test('未命中 → unknown，并给一个近似候选', () => {
     const parsed = parseCliInput('sett');
     expect(parsed.kind).toBe('unknown');
@@ -193,6 +199,30 @@ describe('注册表：命令名 / 别名 / 参数', () => {
 });
 
 describe('命令面板：回车即执行', () => {
+  test('/move 经同一 Atlas 请求事件执行，不是另写一套移动逻辑', async () => {
+    const harness = mountPanel();
+    const moveAgent = jest.fn(async (_unit: string, _target: string | null, _force?: boolean): Promise<AtlasMoveActionResult> => ({ ok: true }));
+    const unbind = bindAtlasAgentMoveCommands({ moveAgent }, async () => true);
+    mounted.push(unbind, harness.unmount);
+
+    await harness.run('/move unit_neo wsp_alpha');
+
+    expect(moveAgent).toHaveBeenCalledWith('unit_neo', 'wsp_alpha', false);
+    expect(harness.output()).toContain('已把 unit_neo 加入 wsp_alpha');
+    expect(harness.commands).toEqual([]);
+  });
+
+  test('/move 缺目标时给用法，不发移动请求', async () => {
+    const harness = mountPanel();
+    const moveAgent = jest.fn(async (): Promise<AtlasMoveActionResult> => ({ ok: true }));
+    const unbind = bindAtlasAgentMoveCommands({ moveAgent }, async () => true);
+    mounted.push(unbind, harness.unmount);
+
+    await harness.run('/move unit_neo');
+    expect(harness.output()).toContain('move <unitId> <instanceId|unassigned>');
+    expect(moveAgent).not.toHaveBeenCalled();
+  });
+
   test('mission <标题> → 打开新建任务对话框（预填标题），且不自己派单', async () => {
     const harness = mountPanel();
     mounted.push(harness.unmount);

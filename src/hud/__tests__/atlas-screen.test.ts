@@ -12,6 +12,10 @@ import {
   type AtlasProjection,
 } from '../../core/project/atlas-projection';
 import type {
+  AtlasCopilotStatusResult,
+  AtlasCopilotSubmitResult,
+} from '../../core/project/atlas-copilot';
+import type {
   CharacterTask,
   HudCommand,
   ProjectInstanceView,
@@ -19,11 +23,14 @@ import type {
   WorldState,
 } from '../../core/types';
 
+import { bindAtlasAgentMoveCommands, type AtlasMoveActionResult } from '../lib/atlas-move-command';
+
 import {
   abbreviateAtlasPath,
   resolveAtlasViewModel,
 } from '../screens/atlas-catalog';
 import {
+  ATLAS_STATIC_REFRESH_MS,
   ATLAS_SCREEN_TAG,
   mountAtlasScreen,
   type AtlasActionResult,
@@ -115,6 +122,10 @@ interface Harness {
   readonly port: AtlasScreenPort;
   readonly archived: jest.Mock<Promise<AtlasActionResult>, [string, boolean]>;
   readonly added: jest.Mock<Promise<AtlasActionResult>, []>;
+  readonly moved: jest.Mock<Promise<AtlasMoveActionResult>, [string, string | null, boolean?]>;
+  readonly confirmMove: jest.Mock<Promise<boolean>, [string]>;
+  readonly submitted: jest.Mock<Promise<AtlasCopilotSubmitResult>, [string, string?]>;
+  readonly readCopilot: jest.Mock<Promise<AtlasCopilotStatusResult>, [string]>;
   emit(state: WorldState): void;
   subscriberCount(): number;
   unmount(): void;
@@ -125,12 +136,24 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
   const subscribers = new Set<(state: WorldState) => void>();
   const archived = jest.fn(async (_id: string, _value: boolean): Promise<AtlasActionResult> => ({ ok: true }));
   const added = jest.fn(async (): Promise<AtlasActionResult> => ({ ok: true }));
+  const moved = jest.fn(async (_unit: string, _target: string | null, _force?: boolean): Promise<AtlasMoveActionResult> => ({ ok: true }));
+  const confirmMove = jest.fn(async (_message: string): Promise<boolean> => true);
+  const submitted = jest.fn(async (prompt: string, _confirmationId?: string): Promise<AtlasCopilotSubmitResult> => ({
+    kind: 'rejected', requestId: 'req_default', error: `未配置：${prompt}`,
+  }));
+  const readCopilot = jest.fn(async (_requestId: string): Promise<AtlasCopilotStatusResult> => {
+    throw new Error('未配置副驾状态');
+  });
   const port: AtlasScreenPort = {
     canAddProject: true,
     read: jest.fn(async () => projection),
     addProject: added,
     setArchived: archived,
+    moveAgent: moved,
+    submitCopilot: submitted,
+    readCopilot,
   };
+  const unbindMove = bindAtlasAgentMoveCommands(port, confirmMove);
   const host = document.createElement('div');
   document.body.appendChild(host);
   const mounted = mountAtlasScreen({
@@ -148,9 +171,13 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
     port,
     archived,
     added,
+    moved,
+    confirmMove,
+    submitted,
+    readCopilot,
     emit: (next) => subscribers.forEach((handler) => handler(next)),
     subscriberCount: () => subscribers.size,
-    unmount: () => { mounted.unmount(); host.remove(); },
+    unmount: () => { unbindMove(); mounted.unmount(); host.remove(); },
   };
 }
 
@@ -167,6 +194,90 @@ function qa<T extends HTMLElement>(screen: StratAtlasScreenElement, selector: st
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 6; index += 1) await Promise.resolve();
+}
+
+function dragUnit(source: HTMLElement, target: HTMLElement): void {
+  const values = new Map<string, string>();
+  const dataTransfer = {
+    effectAllowed: 'move',
+    setData: (kind: string, value: string) => { values.set(kind, value); },
+    getData: (kind: string) => values.get(kind) ?? '',
+  } as unknown as DataTransfer;
+  const start = new Event('dragstart', { bubbles: true, cancelable: true });
+  Object.defineProperty(start, 'dataTransfer', { value: dataTransfer });
+  source.dispatchEvent(start);
+  const drop = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, 'dataTransfer', { value: dataTransfer });
+  target.dispatchEvent(drop);
+}
+
+const restoreGlobals: Array<() => void> = [];
+
+function replaceGlobal<T>(key: string, value: T): void {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  restoreGlobals.push(() => {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  });
+}
+
+function stubAnimationFrame(): {
+  readonly request: jest.Mock<number, [FrameRequestCallback]>;
+  readonly cancel: jest.Mock<void, [number]>;
+  runFrame(): void;
+} {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const request = jest.fn((callback: FrameRequestCallback): number => {
+    const id = nextId++;
+    callbacks.set(id, callback);
+    return id;
+  });
+  const cancel = jest.fn((id: number): void => { callbacks.delete(id); });
+  replaceGlobal('requestAnimationFrame', request);
+  replaceGlobal('cancelAnimationFrame', cancel);
+  return {
+    request,
+    cancel,
+    runFrame: () => {
+      const pending = [...callbacks.values()];
+      callbacks.clear();
+      for (const callback of pending) callback(1_000);
+    },
+  };
+}
+
+function stubIntersectionObserver(): {
+  emit(visibility: Readonly<Record<string, boolean>>): void;
+} {
+  let callback: IntersectionObserverCallback | null = null;
+  let observer: IntersectionObserver | null = null;
+  const targets = new Set<Element>();
+  class MockIntersectionObserver {
+    constructor(next: IntersectionObserverCallback) {
+      callback = next;
+      observer = this as unknown as IntersectionObserver;
+    }
+    observe(target: Element): void { targets.add(target); }
+    unobserve(target: Element): void { targets.delete(target); }
+    disconnect(): void { targets.clear(); }
+  }
+  replaceGlobal('IntersectionObserver', MockIntersectionObserver);
+  return {
+    emit: (visibility) => {
+      const entries = [...targets]
+        .filter((target) => Object.prototype.hasOwnProperty.call(
+          visibility,
+          (target as HTMLElement).dataset.instanceId ?? '',
+        ))
+        .map((target) => ({
+          target,
+          isIntersecting: visibility[(target as HTMLElement).dataset.instanceId ?? ''],
+        } as IntersectionObserverEntry));
+      if (callback && observer) callback(entries, observer);
+    },
+  };
 }
 
 describe('Atlas 纯视图模型', () => {
@@ -198,7 +309,113 @@ describe('Atlas 纯视图模型', () => {
 });
 
 describe('Atlas 组件', () => {
-  afterEach(() => { document.body.innerHTML = ''; });
+  afterEach(() => {
+    document.body.innerHTML = '';
+    jest.useRealTimers();
+    while (restoreGlobals.length > 0) restoreGlobals.pop()?.();
+  });
+
+  it('全局文本框先确认模糊路由，确认后在原处展示全局结果摘要', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    h.submitted.mockResolvedValueOnce({
+      kind: 'confirmation-required',
+      requestId: 'req_confirm',
+      question: '我理解为 Alpha 项目的「修一下接口」，对吗？',
+      candidates: [{ instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' }],
+      proposedSegments: [{
+        prompt: '修一下接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'description',
+        dependsOn: null,
+      }],
+    });
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = '修一下接口';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).toHaveBeenNthCalledWith(1, '修一下接口', undefined);
+    expect(h.screen.copilotOutput).toContain('确认前不会派单');
+    expect(h.commands).toEqual([]);
+
+    h.submitted.mockResolvedValueOnce({
+      kind: 'dispatched',
+      requestId: 'req_confirm',
+      done: true,
+      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口已修复',
+      segments: [{
+        segmentId: 'req_confirm_segment_1',
+        prompt: '修一下接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'description',
+        dependsOn: null,
+        dependsOnTaskId: null,
+        taskId: 'task_alpha',
+        characterId: 'agent-alpha',
+        characterName: 'Agent Alpha',
+        status: 'completed',
+        summary: '接口已修复',
+      }],
+    });
+    inputEl.value = '对';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).toHaveBeenNthCalledWith(2, '对', 'req_confirm');
+    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口已修复');
+    expect(h.readCopilot).not.toHaveBeenCalled();
+    expect(h.commands).toEqual([]);
+    h.unmount();
+  });
+
+  it('在办任务不长期占用提交请求；轮询到终态后原处更新全局回复', async () => {
+    jest.useFakeTimers();
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const queued: AtlasCopilotStatusResult = {
+      kind: 'dispatched',
+      requestId: 'req_poll',
+      done: false,
+      reply: 'Atlas 全局回复（执行中）\n- Alpha（排队中）：排队中',
+      segments: [{
+        segmentId: 'req_poll_segment_1', prompt: 'Alpha 修接口',
+        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
+        routeReason: 'explicit', dependsOn: null, dependsOnTaskId: null,
+        taskId: 'task_poll', characterId: 'agent-alpha', characterName: 'Agent Alpha',
+        status: 'queued', summary: '',
+      }],
+    };
+    h.submitted.mockResolvedValueOnce(queued);
+    h.readCopilot.mockResolvedValueOnce({
+      ...queued,
+      done: true,
+      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口与测试均完成',
+      segments: [{ ...queued.segments[0]!, status: 'completed', summary: '接口与测试均完成' }],
+    });
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = 'Alpha 修接口';
+    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
+    await flush();
+    expect(h.screen.copilotOutput).toContain('执行中');
+    expect(h.readCopilot).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(500);
+    await flush();
+    expect(h.readCopilot).toHaveBeenCalledWith('req_poll');
+    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口与测试均完成');
+    h.unmount();
+  });
+
+  it('Atlas 的 / 输入不被副驾吞掉，原命令直发语义保持分离', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    inputEl.value = '/help';
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await flush();
+    expect(h.submitted).not.toHaveBeenCalled();
+    expect(h.screen.copilotOutput).toContain('项目内命令面板');
+    expect(h.commands).toEqual([]);
+    h.unmount();
+  });
 
   it('两个以上项目同屏，各自 Agent 五色状态与计数来自自己的 Instance', async () => {
     const alphaUnits = [unit('alpha-worker', 'alpha', { status: 'busy' })];
@@ -297,6 +514,42 @@ describe('Atlas 组件', () => {
     h.unmount();
   });
 
+  it('拖拽与移动端口走同一请求通路；执行中取消不强停，确认后才带 force 重试', async () => {
+    const projection = projectionWith(
+      input('alpha', [unit('worker', 'alpha', { status: 'busy' })], [task('work', 'worker', 'alpha')]),
+      input('beta', [], []),
+    );
+    const h = mountHarness(projection);
+    await h.screen.refresh();
+    const alpha = q(h.screen, '[data-instance-id="alpha"][data-role="project-card"]')!;
+    const beta = q(h.screen, '[data-instance-id="beta"][data-role="project-card"]')!;
+    const worker = alpha.querySelector<HTMLElement>('[data-role="unit"]')!;
+
+    h.moved.mockResolvedValueOnce({ ok: false, requiresConfirmation: true, error: '是否强制停止当前工作？' });
+    h.confirmMove.mockResolvedValueOnce(false);
+    dragUnit(worker, beta);
+    await flush();
+    expect(h.moved).toHaveBeenCalledTimes(1);
+    expect(h.moved).toHaveBeenLastCalledWith('unit_worker', 'beta', false);
+    expect(q(h.screen, 'status')?.textContent).toContain('保持原归属');
+
+    h.moved.mockClear();
+    h.moved
+      .mockResolvedValueOnce({ ok: false, requiresConfirmation: true, error: '是否强制停止当前工作？' })
+      .mockResolvedValueOnce({ ok: true });
+    h.confirmMove.mockResolvedValueOnce(true);
+    const currentWorker = q<HTMLElement>(h.screen, '[data-instance-id="alpha"] [data-role="unit"]')!;
+    const currentBeta = q<HTMLElement>(h.screen, '[data-instance-id="beta"][data-role="project-card"]')!;
+    dragUnit(currentWorker, currentBeta);
+    await flush();
+    expect(h.moved.mock.calls).toEqual([
+      ['unit_worker', 'beta', false],
+      ['unit_worker', 'beta', true],
+    ]);
+    expect(h.confirmMove).toHaveBeenCalledTimes(2);
+    h.unmount();
+  });
+
   it('目录丢失与异常如实显示且禁止进入；卸载释放订阅', async () => {
     const h = mountHarness(projectionWith(input('lost', [], [], { directoryMissing: true, serviceError: true })));
     await h.screen.refresh();
@@ -319,6 +572,110 @@ describe('Atlas 组件', () => {
     }
     // 双皮肤只换 --srf-* token，组件不携带固定十六进制色。
     expect(h.screen.shadowRoot?.querySelector('style')?.textContent).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    h.unmount();
+  });
+
+  it('非活跃项目只有静态缩略图：无 RAF 循环，30s 才重读并更新摘要', async () => {
+    jest.useFakeTimers();
+    const raf = stubAnimationFrame();
+    let current = projectionWith(input(
+      'idle',
+      [unit('busy-without-task', 'idle', { status: 'busy' })],
+      [],
+    ));
+    const h = mountHarness(current);
+    const read = h.port.read as jest.MockedFunction<AtlasScreenPort['read']>;
+    read.mockImplementation(async () => current);
+    await h.screen.refresh();
+    read.mockClear();
+
+    const card = q(h.screen, '[data-role="project-card"]')!;
+    expect(card.dataset.renderMode).toBe('static');
+    expect(card.querySelector('[data-role="battlefield"]')?.getAttribute('data-thumbnail')).toBe('static');
+    expect(card.querySelector('.unit')?.getAttribute('data-status')).toBe('executing');
+    expect(h.screen.renderStats).toMatchObject({ liveCards: 0, staticCards: 1, liveFrames: 0 });
+    expect(raf.request).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(ATLAS_STATIC_REFRESH_MS - 1);
+    expect(read).not.toHaveBeenCalled();
+    current = projectionWith(input('idle', [], [], { projectName: '三十秒后的摘要' }));
+    await jest.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(q(h.screen, 'project-name')?.textContent).toBe('三十秒后的摘要');
+    expect(h.screen.renderStats.staticRefreshes).toBe(1);
+    expect(raf.request).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it('活跃数超过 4 全部变轻量卡片，回落后实时与静态形态自动恢复', async () => {
+    const raf = stubAnimationFrame();
+    const inputs = ['a', 'b', 'c', 'd', 'e'].map((id) => input(
+      id,
+      [unit(id, id, { status: 'busy' })],
+      [task(`task_${id}`, id, id)],
+    ));
+    const h = mountHarness(projectionWith(...inputs));
+    await h.screen.refresh();
+    const cards = qa(h.screen, '[data-role="project-card"]');
+    expect(cards).toHaveLength(5);
+    expect(cards.every((card) => card.dataset.renderMode === 'light')).toBe(true);
+    expect(cards.every((card) => card.querySelector('[data-role="battlefield"]') === null)).toBe(true);
+    expect(cards.every((card) => card.querySelector('.unit') === null)).toBe(true);
+    expect(cards.every((card) => card.querySelector('.status-dot') !== null)).toBe(true);
+    expect(h.screen.renderStats).toMatchObject({ lightCards: 5, liveCards: 0, staticCards: 0 });
+    expect(raf.request).not.toHaveBeenCalled();
+
+    const recovered = projectionWith(
+      ...inputs.slice(0, 4),
+      input('idle', [unit('rest', 'idle')], []),
+    );
+    const read = h.port.read as jest.MockedFunction<AtlasScreenPort['read']>;
+    read.mockResolvedValue(recovered);
+    await h.screen.refresh();
+    const byId = new Map(qa(h.screen, '[data-role="project-card"]')
+      .map((card) => [card.dataset.instanceId, card]));
+    expect(['a', 'b', 'c', 'd'].every((id) => byId.get(id)?.dataset.renderMode === 'live')).toBe(true);
+    expect(byId.get('idle')?.dataset.renderMode).toBe('static');
+    expect(h.screen.renderStats).toMatchObject({ lightCards: 0, liveCards: 4, staticCards: 1 });
+    expect(raf.request).toHaveBeenCalledTimes(1);
+    raf.runFrame();
+    expect(h.screen.renderStats.liveFrames).toBe(1);
+    h.unmount();
+  });
+
+  it('视口外只保留摘要，不建战场/单位节点，也不给屏外活跃项目开实时循环', async () => {
+    const io = stubIntersectionObserver();
+    const raf = stubAnimationFrame();
+    const h = mountHarness(projectionWith(
+      input('active', [unit('worker', 'active', { status: 'busy' })], [task('work', 'worker', 'active')]),
+      input('idle', [unit('rest', 'idle')], []),
+    ));
+    await h.screen.refresh();
+
+    expect(h.screen.renderStats).toMatchObject({ viewportSummaries: 2, liveCards: 0, staticCards: 0 });
+    expect(qa(h.screen, '[data-role="battlefield"]')).toHaveLength(0);
+    expect(raf.request).not.toHaveBeenCalled();
+
+    io.emit({ active: false, idle: true });
+    const offscreen = q(h.screen, '[data-instance-id="active"][data-role="project-card"]')!;
+    expect(offscreen.dataset.viewport).toBe('outside');
+    expect(offscreen.dataset.renderDetail).toBe('summary');
+    expect(offscreen.querySelector('[data-role="battlefield"]')).toBeNull();
+    expect(offscreen.querySelector('.unit')).toBeNull();
+    expect(offscreen.textContent).toContain('活跃任务 1');
+    expect(q(h.screen, '[data-instance-id="idle"][data-role="project-card"]')?.dataset.renderDetail).toBe('full');
+    expect(h.screen.renderStats).toMatchObject({ viewportSummaries: 1, liveCards: 0, staticCards: 1 });
+    expect(raf.request).not.toHaveBeenCalled();
+
+    io.emit({ active: true, idle: false });
+    expect(q(h.screen, '[data-instance-id="active"][data-role="project-card"]')?.dataset.renderDetail).toBe('full');
+    expect(h.screen.renderStats).toMatchObject({ viewportSummaries: 1, liveCards: 1, staticCards: 0 });
+    expect(raf.request).toHaveBeenCalledTimes(1);
+
+    io.emit({ active: false });
+    expect(h.screen.renderStats.liveCards).toBe(0);
+    expect(raf.cancel).toHaveBeenCalled();
     h.unmount();
   });
 });

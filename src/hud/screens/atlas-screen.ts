@@ -1,12 +1,22 @@
 /**
- * Atlas V0 展示与交互（task_171）。HUD 只消费 core 的只读摘要、经 adapter 派
- * project.enter；目录注册和归档通过注入端口完成。缩略战场是纯 DOM/CSS 网格，
- * 本文件及 atlas-catalog 均不依赖 Phaser。
+ * Atlas 展示与交互（task_171 / task_172）。HUD 只消费 core 的只读摘要、经
+ * adapter 派 project.enter；目录注册和归档通过注入端口完成。渲染预算只决定
+ * 摘要、静态缩略图和实时卡片怎么展示，不改投影，也不参与任务执行。
  */
 
+import type {
+  AtlasCopilotStatusResult,
+  AtlasCopilotSubmitResult,
+} from '../../core/project/atlas-copilot';
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import {
+  requestAtlasAgentMove,
+  type AtlasMoveActionResult,
+  type AtlasMovePort,
+} from '../lib/atlas-move-command';
+import { PromptComposer } from '../panels/prompt-composer';
 import { zVar } from '../theme/layer-tokens';
 
 import {
@@ -18,18 +28,31 @@ import {
 } from './atlas-catalog';
 
 export const ATLAS_SCREEN_TAG = 'strat-atlas-screen';
+export const ATLAS_STATIC_REFRESH_MS = 30_000;
+
+/** 可累计探针 + 当帧卡片数；只读，供性能验收确认降级确实生效。 */
+export interface AtlasRenderStats {
+  readonly liveFrames: number;
+  readonly staticRefreshes: number;
+  readonly liveCards: number;
+  readonly staticCards: number;
+  readonly lightCards: number;
+  readonly viewportSummaries: number;
+}
 
 export type AtlasActionResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly canceled?: boolean; readonly error?: string };
 
 /** 组合根实现的窄端口；HUD 不认识 HTTP、Electron 或文件系统。 */
-export interface AtlasScreenPort {
+export interface AtlasScreenPort extends AtlasMovePort {
   readonly canAddProject: boolean;
   read(): Promise<AtlasProjection>;
   /** 选择本机目录并注册；用户取消返回 canceled，不算错误。 */
   addProject(): Promise<AtlasActionResult>;
   setArchived(instanceId: string, archived: boolean): Promise<AtlasActionResult>;
+  submitCopilot?(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
+  readCopilot?(requestId: string): Promise<AtlasCopilotStatusResult>;
 }
 
 export type AtlasScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> & {
@@ -40,6 +63,8 @@ export interface StratAtlasScreenElement extends HTMLElement {
   deps: AtlasScreenDeps | null;
   readonly model: AtlasViewModel;
   readonly projection: AtlasProjection | null;
+  readonly renderStats: AtlasRenderStats;
+  readonly copilotOutput: string;
   refresh(): Promise<void>;
 }
 
@@ -59,7 +84,7 @@ const ATLAS_STYLE = `
     font-size: var(--srf-font-size-md);
   }
   *, *::before, *::after { box-sizing: border-box; }
-  button, input { font: inherit; }
+  button, input, textarea { font: inherit; }
   .page { width: min(1440px, 100%); min-height: 100%; margin: 0 auto; padding: var(--srf-spacing-xl); }
   .head { display: flex; align-items: flex-start; gap: var(--srf-spacing-md); flex-wrap: wrap; margin-bottom: var(--srf-spacing-lg); }
   .heading { flex: 1 1 320px; min-width: 0; }
@@ -83,6 +108,17 @@ const ATLAS_STYLE = `
   .archive-toggle input { accent-color: var(--srf-accent); }
   .status { min-height: 1.5em; margin: 0 0 var(--srf-spacing-md); color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
   .status[data-tone="error"] { color: var(--srf-danger); }
+  .copilot { margin: 0 0 var(--srf-spacing-lg); padding: var(--srf-spacing-md); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel); }
+  .copilot-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--srf-spacing-sm); margin-bottom: var(--srf-spacing-sm); }
+  .copilot-title { margin: 0; font-size: var(--srf-font-size-lg); }
+  .copilot-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .copilot-row { display: flex; align-items: flex-end; gap: var(--srf-spacing-sm); }
+  .copilot-input { flex: 1; min-width: 0; min-height: 40px; max-height: 240px; resize: none; padding: var(--srf-spacing-sm); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); color: var(--srf-text); background: var(--srf-bg); line-height: 20px; }
+  .copilot-input:focus { border-color: var(--srf-accent); outline: none; }
+  .copilot-send { flex: 0 0 auto; min-height: 40px; }
+  .copilot-output { margin: var(--srf-spacing-sm) 0 0; color: var(--srf-text); font-size: var(--srf-font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .copilot-output[data-tone="error"] { color: var(--srf-danger); }
+  .copilot-output:empty { display: none; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--srf-spacing-lg); }
   .card {
     position: relative;
@@ -103,6 +139,9 @@ const ATLAS_STYLE = `
   .card[data-archived="true"] { cursor: default; }
   .card-head { display: flex; align-items: flex-start; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md); }
   .identity { min-width: 0; flex: 1 1 auto; }
+  .status-dot { flex: 0 0 auto; width: 9px; height: 9px; margin-top: .45em; border-radius: 50%; background: var(--srf-text-disabled); }
+  .status-dot[data-status-color="green"] { background: var(--srf-success); }
+  .status-dot[data-status-color="red"] { background: var(--srf-danger); }
   .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--srf-font-weight-semibold); font-size: var(--srf-font-size-lg); }
   .meta { display: block; margin-top: var(--srf-spacing-xxs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
   .archive-action { flex: 0 0 auto; min-height: 26px; padding: 0 var(--srf-spacing-sm); font-size: var(--srf-font-size-xs); }
@@ -124,6 +163,8 @@ const ATLAS_STYLE = `
   }
   .card[data-render-mode="static"] .battlefield { background-size: 32px 32px; }
   .card[data-render-mode="light"] .battlefield { min-height: 56px; background-image: none; }
+  .card[data-render-mode="light"], .card[data-viewport="outside"] { box-shadow: none; }
+  .card[data-viewport="outside"] { min-height: 126px; }
   .units { position: absolute; inset: 0; display: flex; align-content: center; align-items: center; justify-content: center; gap: var(--srf-spacing-md); flex-wrap: wrap; padding: var(--srf-spacing-lg); }
   .unit { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: var(--srf-spacing-xxs); min-width: 42px; max-width: 76px; color: var(--srf-text-muted); }
   .agent-icon {
@@ -143,6 +184,9 @@ const ATLAS_STYLE = `
   .unit[data-status-color="blue"] .agent-icon { border-color: var(--srf-accent); }
   .unit[data-status-color="dark"] { opacity: .48; }
   .unit[data-status-color="dark"] .agent-icon { border-color: var(--srf-border-strong); }
+  .unit[draggable="true"] { cursor: grab; }
+  .unit[data-dragging="true"] { opacity: .45; }
+  [data-drop-active="true"] { outline: 2px solid var(--srf-accent); outline-offset: 2px; }
   .card[data-render-mode="live"] .unit[data-status="executing"] .agent-icon { animation: atlas-work var(--srf-motion-environment) ease-in-out infinite; }
   .unit-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: var(--srf-font-size-xs); }
   .empty-units { align-self: center; color: var(--srf-text-disabled); font-size: var(--srf-font-size-sm); }
@@ -182,6 +226,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function buildUnit(unit: AtlasUnitSummary): HTMLElement {
   const el = element('span', 'unit');
+  el.draggable = true;
   el.dataset.role = 'unit';
   el.dataset.unitId = unit.id;
   el.dataset.status = unit.status;
@@ -202,30 +247,42 @@ function badge(label: string, value: string | number, kind?: string): HTMLElemen
   return el;
 }
 
-function buildCard(card: AtlasCardModel): HTMLElement {
+function buildCard(card: AtlasCardModel, inViewport = true): HTMLElement {
   const el = element('article', 'card');
+  // 轻量降级与视口外摘要都只保留名称、状态色和计数，不创建单位/战场节点。
+  const summaryOnly = card.renderMode === 'light' || !inViewport;
   el.dataset.role = 'project-card';
   el.dataset.instanceId = card.instanceId;
   el.dataset.archived = String(card.archived);
+  el.dataset.active = String(card.active);
   el.dataset.activeTasks = String(card.activeTaskCount > 0);
   el.dataset.enterable = String(card.enterable);
   el.dataset.renderMode = card.renderMode;
+  el.dataset.viewport = inViewport ? 'inside' : 'outside';
+  el.dataset.renderDetail = summaryOnly ? 'summary' : 'full';
   el.tabIndex = card.enterable ? 0 : -1;
   el.setAttribute('role', 'button');
   el.setAttribute('aria-label', `${card.enterable ? '进入' : ''}${card.projectName}`.trim());
   el.setAttribute('aria-disabled', String(!card.enterable));
 
   const head = element('div', 'card-head');
+  const status = element('span', 'status-dot');
+  status.dataset.statusColor = card.anomalyLabels.length > 0 ? 'red' : card.active ? 'green' : 'gray';
+  status.title = card.active ? '近期活跃' : '空闲';
+  head.appendChild(status);
   const identity = element('div', 'identity');
   const name = element('span', 'name', card.projectName);
   name.dataset.role = 'project-name';
   name.title = card.projectName;
-  const branch = element('span', 'meta', card.branch);
-  branch.dataset.role = 'branch';
-  const path = element('span', 'meta', card.pathLabel);
-  path.dataset.role = 'path';
-  path.title = card.path;
-  identity.append(name, branch, path);
+  identity.appendChild(name);
+  if (!summaryOnly) {
+    const branch = element('span', 'meta', card.branch);
+    branch.dataset.role = 'branch';
+    const path = element('span', 'meta', card.pathLabel);
+    path.dataset.role = 'path';
+    path.title = card.path;
+    identity.append(branch, path);
+  }
   head.appendChild(identity);
   if (!card.sandbox) {
     const archive = element('button', 'btn archive-action', card.archived ? '取消归档' : '归档');
@@ -248,27 +305,30 @@ function buildCard(card: AtlasCardModel): HTMLElement {
   }
   el.appendChild(badges);
 
-  const battlefield = element('div', 'battlefield');
-  battlefield.dataset.role = 'battlefield';
-  const units = element('div', 'units');
-  if (card.units.length === 0) units.appendChild(element('span', 'empty-units', '暂无 Agent'));
-  else for (const unit of card.units) units.appendChild(buildUnit(unit));
-  battlefield.appendChild(units);
-  el.appendChild(battlefield);
+  if (!summaryOnly) {
+    const battlefield = element('div', 'battlefield');
+    battlefield.dataset.role = 'battlefield';
+    battlefield.dataset.thumbnail = card.renderMode;
+    const units = element('div', 'units');
+    if (card.units.length === 0) units.appendChild(element('span', 'empty-units', '暂无 Agent'));
+    else for (const unit of card.units) units.appendChild(buildUnit(unit));
+    battlefield.appendChild(units);
+    el.appendChild(battlefield);
 
-  const foot = element('div', 'card-foot');
-  foot.appendChild(element('span', 'enter-hint', card.archived
-    ? '已归档 · 数据保留'
-    : card.active ? '近期活跃' : '空闲'));
-  const enter = element('button', 'btn primary', card.archived ? '已收起' : '进入项目');
-  enter.type = 'button';
-  enter.dataset.role = 'enter';
-  enter.dataset.action = 'enter';
-  enter.dataset.instanceId = card.instanceId;
-  enter.disabled = !card.enterable;
-  enter.title = card.enterHint;
-  foot.appendChild(enter);
-  el.appendChild(foot);
+    const foot = element('div', 'card-foot');
+    foot.appendChild(element('span', 'enter-hint', card.archived
+      ? '已归档 · 数据保留'
+      : card.active ? '近期活跃' : '空闲'));
+    const enter = element('button', 'btn primary', card.archived ? '已收起' : '进入项目');
+    enter.type = 'button';
+    enter.dataset.role = 'enter';
+    enter.dataset.action = 'enter';
+    enter.dataset.instanceId = card.instanceId;
+    enter.disabled = !card.enterable;
+    enter.title = card.enterHint;
+    foot.appendChild(enter);
+    el.appendChild(foot);
+  }
   return el;
 }
 
@@ -285,7 +345,29 @@ export function defineAtlasScreen(): typeof HTMLElement {
     private _showArchived = false;
     private _requestVersion = 0;
     private _busy = false;
+    private _draggedUnitId: string | null = null;
     private _connected = false;
+    private _staticRefreshTimer: ReturnType<typeof setInterval> | null = null;
+    private _copilotPollTimer: ReturnType<typeof setTimeout> | null = null;
+    private _composer: PromptComposer | null = null;
+    private _copilotBusy = false;
+    private _copilotOutput = '';
+    private _pendingConfirmationId: string | null = null;
+    private _activeCopilotRequestId: string | null = null;
+    private _copilotInteraction = 0;
+    private _liveFrameRequest: number | null = null;
+    private _viewportObserver: IntersectionObserver | null = null;
+    private readonly _visibleInstanceIds = new Set<string>();
+    private _liveFrameCount = 0;
+    private _staticRefreshCount = 0;
+    private _renderStats: AtlasRenderStats = {
+      liveFrames: 0,
+      staticRefreshes: 0,
+      liveCards: 0,
+      staticCards: 0,
+      lightCards: 0,
+      viewportSummaries: 0,
+    };
 
     get deps(): AtlasScreenDeps | null { return this._deps; }
     set deps(value: AtlasScreenDeps | null) {
@@ -297,6 +379,15 @@ export function defineAtlasScreen(): typeof HTMLElement {
     }
     get model(): AtlasViewModel { return this._model; }
     get projection(): AtlasProjection | null { return this._projection; }
+    get renderStats(): AtlasRenderStats {
+      return {
+        ...this._renderStats,
+        liveFrames: this._liveFrameCount,
+        staticRefreshes: this._staticRefreshCount,
+      };
+    }
+
+    get copilotOutput(): string { return this._copilotOutput; }
 
     connectedCallback(): void {
       this._connected = true;
@@ -317,6 +408,17 @@ export function defineAtlasScreen(): typeof HTMLElement {
               <label class="archive-toggle"><input type="checkbox" data-role="show-archived">显示已归档</label>
             </div>
           </header>
+          <section class="copilot" aria-label="Atlas 全局副驾">
+            <div class="copilot-head">
+              <h2 class="copilot-title">全局副驾</h2>
+              <span class="copilot-hint">说明目标即可 · 歧义先确认 · / 命令仍在项目内直发</span>
+            </div>
+            <div class="copilot-row">
+              <textarea class="copilot-input" data-role="copilot-input" rows="1" aria-label="告诉全局副驾要完成的工作" placeholder="例如：让 Alpha 修复接口，然后让 Beta 更新页面"></textarea>
+              <button class="btn primary copilot-send" type="button" data-action="copilot-submit" data-role="copilot-submit">发送</button>
+            </div>
+            <div class="copilot-output" data-role="copilot-output" aria-live="polite"></div>
+          </section>
           <p class="status" data-role="status" aria-live="polite"></p>
           <div class="empty" data-role="empty" hidden>还没有项目。点击「添加项目」选择一个本机目录。</div>
           <section class="grid" data-role="grid" aria-label="项目地图"></section>
@@ -331,19 +433,46 @@ export function defineAtlasScreen(): typeof HTMLElement {
         </main>`;
       root.addEventListener('click', this.onClick);
       root.addEventListener('keydown', this.onKeydown);
+      root.addEventListener('dragstart', this.onDragStart);
+      root.addEventListener('dragover', this.onDragOver);
+      root.addEventListener('drop', this.onDrop);
+      root.addEventListener('dragend', this.onDragEnd);
       root.querySelector('[data-role="show-archived"]')?.addEventListener('change', this.onArchiveToggle);
+      const composerInput = root.querySelector<HTMLTextAreaElement>('[data-role="copilot-input"]');
+      if (composerInput) {
+        this._composer = new PromptComposer(composerInput, {
+          storageKey: 'stratix.atlas.copilot.history.v1',
+          onSubmit: (raw) => { void this.submitCopilot(raw); },
+        });
+      }
       this.bindAdapter();
+      this.renderCopilot();
       void this.refresh();
     }
 
     disconnectedCallback(): void {
       this._connected = false;
       this._requestVersion += 1;
+      this.stopStaticRefresh();
+      this.stopLiveLoop();
+      this.stopCopilotPolling();
+      this._copilotInteraction += 1;
+      this._activeCopilotRequestId = null;
+      this._copilotBusy = false;
+      this._composer?.destroy();
+      this._composer = null;
+      this._viewportObserver?.disconnect();
+      this._viewportObserver = null;
+      this._visibleInstanceIds.clear();
       this._unsubscribe?.();
       this._unsubscribe = null;
       const root = this.shadowRoot;
       root?.removeEventListener('click', this.onClick);
       root?.removeEventListener('keydown', this.onKeydown);
+      root?.removeEventListener('dragstart', this.onDragStart);
+      root?.removeEventListener('dragover', this.onDragOver);
+      root?.removeEventListener('drop', this.onDrop);
+      root?.removeEventListener('dragend', this.onDragEnd);
       root?.querySelector('[data-role="show-archived"]')?.removeEventListener('change', this.onArchiveToggle);
     }
 
@@ -409,14 +538,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
       const empty = this.query('empty');
       if (empty) empty.hidden = !model.empty;
       const grid = this.query('grid');
-      if (grid) {
-        grid.hidden = model.empty;
-        grid.replaceChildren(...model.cards.map(buildCard));
-      }
+      if (grid) grid.hidden = model.empty;
       const archivedSection = this.query('archived-section');
       if (archivedSection) archivedSection.hidden = !this._showArchived || model.archivedCards.length === 0;
-      const archivedGrid = this.query('archived-grid');
-      if (archivedGrid) archivedGrid.replaceChildren(...model.archivedCards.map(buildCard));
+      this.renderProjectCards();
       const archivedToggle = this.query<HTMLInputElement>('show-archived');
       if (archivedToggle) {
         archivedToggle.checked = this._showArchived;
@@ -439,6 +564,211 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
       const count = this.query('unassigned-count');
       if (count) count.textContent = `${model.unassignedUnits.length} 个未归属 Agent`;
+      this.renderCopilot();
+    }
+
+    private renderCopilot(): void {
+      const submit = this.query<HTMLButtonElement>('copilot-submit');
+      if (submit) {
+        submit.disabled = this._copilotBusy || !this._deps?.port?.submitCopilot;
+        submit.textContent = this._copilotBusy ? '发送中…' : '发送';
+      }
+      const output = this.query('copilot-output');
+      if (output) output.textContent = this._copilotOutput;
+    }
+
+    private setCopilotOutput(text: string, error = false): void {
+      this._copilotOutput = text;
+      const output = this.query('copilot-output');
+      if (output) {
+        output.textContent = text;
+        output.dataset.tone = error ? 'error' : 'info';
+      }
+    }
+
+    private stopCopilotPolling(): void {
+      if (this._copilotPollTimer !== null) clearTimeout(this._copilotPollTimer);
+      this._copilotPollTimer = null;
+    }
+
+    private scheduleCopilotPoll(requestId: string): void {
+      this.stopCopilotPolling();
+      if (!this._deps?.port?.readCopilot) return;
+      const interaction = this._copilotInteraction;
+      this._copilotPollTimer = setTimeout(() => {
+        this._copilotPollTimer = null;
+        void this.pollCopilot(requestId, interaction);
+      }, 500);
+    }
+
+    private async pollCopilot(requestId: string, interaction: number): Promise<void> {
+      const read = this._deps?.port?.readCopilot;
+      if (!read || !this._connected) return;
+      try {
+        const result = await read(requestId);
+        if (!this._connected || interaction !== this._copilotInteraction
+          || this._activeCopilotRequestId !== requestId) return;
+        this.setCopilotOutput(result.reply);
+        if (!result.done) this.scheduleCopilotPoll(requestId);
+      } catch (error) {
+        if (interaction !== this._copilotInteraction) return;
+        this.setCopilotOutput(`全局结果读取失败：${error instanceof Error ? error.message : String(error)}`, true);
+      }
+    }
+
+    private async submitCopilot(raw: string): Promise<void> {
+      const prompt = raw.trim();
+      if (!prompt || this._copilotBusy) return;
+      const submit = this._deps?.port?.submitCopilot;
+      if (!submit) {
+        this.setCopilotOutput('Atlas 副驾服务未连接，这次没有派单', true);
+        return;
+      }
+      if (prompt.startsWith('/')) {
+        this.setCopilotOutput('/ 命令仍在项目内命令面板直发；这里请输入自然语言工作指令');
+        return;
+      }
+      this.stopCopilotPolling();
+      const interaction = ++this._copilotInteraction;
+      this._copilotBusy = true;
+      this.setCopilotOutput(this._pendingConfirmationId ? '正在确认路由…' : '正在理解指令并路由…');
+      this.renderCopilot();
+      try {
+        const result = await submit(prompt, this._pendingConfirmationId ?? undefined);
+        if (!this._connected || interaction !== this._copilotInteraction) return;
+        this._composer?.clear();
+        if (result.kind === 'confirmation-required') {
+          this._pendingConfirmationId = result.requestId;
+          this._activeCopilotRequestId = null;
+          this.setCopilotOutput(`${result.question}\n回复「对」确认；确认前不会派单。`);
+          return;
+        }
+        this._pendingConfirmationId = null;
+        if (result.kind === 'rejected') {
+          this._activeCopilotRequestId = null;
+          this.setCopilotOutput(result.error, true);
+          return;
+        }
+        this._activeCopilotRequestId = result.requestId;
+        this.setCopilotOutput(result.reply);
+        if (!result.done) this.scheduleCopilotPoll(result.requestId);
+      } catch (error) {
+        if (interaction === this._copilotInteraction) {
+          this.setCopilotOutput(error instanceof Error ? error.message : String(error), true);
+        }
+      } finally {
+        if (interaction === this._copilotInteraction) {
+          this._copilotBusy = false;
+          this.renderCopilot();
+        }
+      }
+    }
+
+    private renderProjectCards(): void {
+      this._viewportObserver?.disconnect();
+      this._viewportObserver = null;
+      let liveCards = 0;
+      let staticCards = 0;
+      let lightCards = 0;
+      let viewportSummaries = 0;
+      const nodes: HTMLElement[] = [];
+
+      const appendCards = (cards: readonly AtlasCardModel[], role: string): void => {
+        const grid = this.query(role);
+        if (!grid) return;
+        const rendered = cards.map((card) => {
+          const inViewport = typeof IntersectionObserver === 'undefined'
+            || this._visibleInstanceIds.has(card.instanceId);
+          if (!inViewport) viewportSummaries += 1;
+          else if (card.renderMode === 'live') liveCards += 1;
+          else if (card.renderMode === 'static') staticCards += 1;
+          else lightCards += 1;
+          const node = buildCard(card, inViewport);
+          nodes.push(node);
+          return node;
+        });
+        grid.replaceChildren(...rendered);
+      };
+      appendCards(this._model.cards, 'grid');
+      appendCards(this._model.archivedCards, 'archived-grid');
+      this._renderStats = {
+        liveFrames: this._liveFrameCount,
+        staticRefreshes: this._staticRefreshCount,
+        liveCards,
+        staticCards,
+        lightCards,
+        viewportSummaries,
+      };
+
+      // 没有 IO 的旧环境保持完整展示；支持 IO 的浏览器先给摘要，再只展开可见格。
+      if (typeof IntersectionObserver !== 'undefined' && nodes.length > 0) {
+        this._viewportObserver = new IntersectionObserver(this.onViewportChange);
+        for (const node of nodes) this._viewportObserver.observe(node);
+      }
+      this.syncLiveLoop();
+      this.syncStaticRefresh();
+    }
+
+    private onViewportChange = (entries: readonly IntersectionObserverEntry[]): void => {
+      let changed = false;
+      for (const entry of entries) {
+        const instanceId = (entry.target as HTMLElement).dataset.instanceId;
+        if (!instanceId) continue;
+        const wasVisible = this._visibleInstanceIds.has(instanceId);
+        if (entry.isIntersecting) this._visibleInstanceIds.add(instanceId);
+        else this._visibleInstanceIds.delete(instanceId);
+        if (wasVisible !== entry.isIntersecting) changed = true;
+      }
+      if (changed && this._connected) this.renderProjectCards();
+    };
+
+    private syncStaticRefresh(): void {
+      const needsRefresh = this._connected
+        && this._deps?.port != null
+        && [...this._model.cards, ...this._model.archivedCards].some((card) => !card.active);
+      if (!needsRefresh) {
+        this.stopStaticRefresh();
+        return;
+      }
+      if (this._staticRefreshTimer !== null) return;
+      this._staticRefreshTimer = setInterval(() => {
+        if (!this._connected || !this._deps?.port) return;
+        this._staticRefreshCount += 1;
+        void this.refresh();
+      }, ATLAS_STATIC_REFRESH_MS);
+    }
+
+    private stopStaticRefresh(): void {
+      if (this._staticRefreshTimer !== null) clearInterval(this._staticRefreshTimer);
+      this._staticRefreshTimer = null;
+    }
+
+    private syncLiveLoop(): void {
+      const shouldRun = this._connected
+        && this._renderStats.liveCards > 0
+        && typeof requestAnimationFrame === 'function';
+      if (!shouldRun) {
+        this.stopLiveLoop();
+        return;
+      }
+      if (this._liveFrameRequest === null) {
+        this._liveFrameRequest = requestAnimationFrame(this.onLiveFrame);
+      }
+    }
+
+    private onLiveFrame = (): void => {
+      this._liveFrameRequest = null;
+      if (!this._connected || this._renderStats.liveCards === 0) return;
+      // CSS 负责连续动画；这个 RAF 是活跃卡片独占的实时调度探针，静态/轻量/屏外格永不进入。
+      this._liveFrameCount += 1;
+      this.syncLiveLoop();
+    };
+
+    private stopLiveLoop(): void {
+      if (this._liveFrameRequest !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._liveFrameRequest);
+      }
+      this._liveFrameRequest = null;
     }
 
     private enter(instanceId: string): void {
@@ -471,12 +801,93 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
     }
 
+    private async moveAgent(unitId: string, targetInstanceId: string | null): Promise<AtlasMoveActionResult> {
+      if (this._busy) return { ok: false, error: '另一个 Atlas 操作仍在进行' };
+      this._busy = true;
+      this.setStatus('正在移动 Agent…');
+      this.render();
+      try {
+        const result = await requestAtlasAgentMove(this, { unitId, targetInstanceId });
+        if (result.ok) {
+          this.setStatus(targetInstanceId === null ? 'Agent 已移回待分配区' : 'Agent 已加入目标项目');
+          await this.refresh();
+        } else {
+          this.setStatus(result.error ?? '移动失败', result.canceled !== true);
+        }
+        return result;
+      } catch (error) {
+        const result = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+        this.setStatus(result.error, true);
+        return result;
+      } finally {
+        if (this._connected) {
+          this._busy = false;
+          this.render();
+        }
+      }
+    }
+
+    private onDragStart = (event: Event): void => {
+      const drag = event as DragEvent;
+      const unit = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-role="unit"]');
+      const unitId = unit?.dataset.unitId;
+      if (!unit || !unitId || this._busy) {
+        event.preventDefault();
+        return;
+      }
+      this._draggedUnitId = unitId;
+      unit.dataset.dragging = 'true';
+      if (drag.dataTransfer) {
+        drag.dataTransfer.effectAllowed = 'move';
+        drag.dataTransfer.setData('application/x-stratix-agent', unitId);
+        drag.dataTransfer.setData('text/plain', unitId);
+      }
+    };
+
+    private onDragOver = (event: Event): void => {
+      if (!this._draggedUnitId) return;
+      const target = event.target as HTMLElement | null;
+      const dropTarget = target?.closest<HTMLElement>('[data-role="project-card"], [data-role="unassigned"]');
+      if (!dropTarget) return;
+      event.preventDefault();
+      dropTarget.dataset.dropActive = 'true';
+    };
+
+    private onDrop = (event: Event): void => {
+      const drag = event as DragEvent;
+      const target = event.target as HTMLElement | null;
+      const dropTarget = target?.closest<HTMLElement>('[data-role="project-card"], [data-role="unassigned"]');
+      const unitId = drag.dataTransfer?.getData('application/x-stratix-agent') || this._draggedUnitId;
+      if (!dropTarget || !unitId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const targetInstanceId = dropTarget.dataset.instanceId ?? null;
+      this.clearDragState();
+      void this.moveAgent(unitId, targetInstanceId);
+    };
+
+    private onDragEnd = (): void => {
+      this.clearDragState();
+    };
+
+    private clearDragState(): void {
+      this._draggedUnitId = null;
+      this.shadowRoot?.querySelectorAll<HTMLElement>('[data-dragging], [data-drop-active]').forEach((node) => {
+        delete node.dataset.dragging;
+        delete node.dataset.dropActive;
+      });
+    }
+
     private onClick = (event: Event): void => {
       const target = event.target as HTMLElement | null;
       const action = target?.closest<HTMLElement>('[data-action]');
       if (action) {
         const kind = action.dataset.action;
         if (kind === 'refresh') { void this.refresh(); return; }
+        if (kind === 'copilot-submit') {
+          if (this._composer) void this.submitCopilot(this._composer.value);
+          return;
+        }
         if (kind === 'add') {
           const port = this._deps?.port;
           if (port) void this.mutate(() => port.addProject());
