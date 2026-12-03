@@ -1,0 +1,352 @@
+/**
+ * HUD 主屏与子屏宿主的样式表。
+ *
+ * 独立成模块让屏位装配只负责生命周期；样式仍由 main-screen 挂到自有子树，
+ * 不在模块加载时触碰 document。
+ */
+import {
+  CONTROL_ISLAND_METRICS,
+  CONTROL_ISLAND_SIDE_INSET_PX,
+  HUD_OVERLAY_BAND_METRICS,
+  TOPBAR_METRICS,
+} from '../../core/theme/visual-spec';
+import { zVar } from '../theme/layer-tokens';
+import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
+import { TRUNCATE_CSS } from '../theme/type-scale';
+
+export const MAIN_SCREEN_STYLE = `
+  .hud-root {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    pointer-events: none;
+    container-type: size;
+    --hud-topbar-h: ${TOPBAR_METRICS.heightPx}px;
+    --hud-gap: var(--srf-spacing-md);
+    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。
+       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，
+       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。
+       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */
+    --hud-island-w: ${Math.round(CONTROL_ISLAND_METRICS.widthRatio * 100)}%;
+    --hud-island-max-h: ${CONTROL_ISLAND_METRICS.maxHeightPx}px;
+    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。
+       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */
+    --hud-island-inset: ${CONTROL_ISLAND_SIDE_INSET_PX}px;
+    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */
+    --hud-corner-stack-h: ${CONTROL_ISLAND_METRICS.cornerStackHeightPx}px;
+    /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，
+       不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */
+    --hud-corner-band-h: ${HUD_OVERLAY_BAND_METRICS.cornerBandPx - HUD_OVERLAY_BAND_METRICS.layerSwitchBandPx}px;
+    color: var(--srf-text);
+    font-family: var(--srf-font-ui);
+    font-size: var(--srf-font-size-md);
+    scrollbar-width: thin;
+    scrollbar-color: var(--srf-border-strong) transparent;
+  }
+  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }
+  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
+  .hud-surface {
+    --srf-panel: var(--srf-panel-overlay);
+    --srf-panel-elevated: var(--srf-panel-elevated-overlay);
+    pointer-events: auto;
+  }
+  .hud-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    min-height: var(--hud-topbar-h);
+    z-index: ${zVar('raised')};
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--srf-space-room);
+    padding: var(--srf-space-tight) var(--srf-space-room);
+    background: var(--srf-panel-overlay);
+    border-bottom: var(--srf-border-width) solid var(--srf-border);
+    box-shadow: var(--srf-shadow);
+    pointer-events: auto;
+  }
+  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，
+     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */
+  .hud-brand {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--srf-text-muted);
+    font-family: inherit;
+    font-size: var(--srf-font-size-caption);
+    font-weight: var(--srf-font-weight-semibold);
+    letter-spacing: 0.08em;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .hud-brand:disabled { cursor: default; }
+  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。
+     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /
+     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */
+  .hud-task {
+    display: flex;
+    align-items: baseline;
+    gap: var(--srf-space-tight);
+    flex: 1 1 auto;
+    /* 上限：任务标题不许吃掉态势胶囊与右侧操作区的位置（长标题靠截断收敛，不靠挤压别人）。 */
+    max-width: 48%;
+    min-width: 0;
+  }
+  .hud-task-kicker {
+    color: var(--srf-text-disabled);
+    font-size: var(--srf-font-size-caption);
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+  }
+  .hud-task-title {
+    color: var(--srf-text);
+    font-size: var(--srf-font-size-title);
+    line-height: var(--srf-line-height-title);
+    font-weight: var(--srf-font-weight-semibold);
+    min-width: 0;
+  }
+  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */
+  .hud-capsule {
+    display: flex;
+    align-items: center;
+    gap: var(--srf-spacing-xs);
+    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);
+    border-radius: var(--srf-radius-pill);
+    border: var(--srf-border-width) solid var(--srf-border);
+    background: var(--srf-panel);
+    color: var(--srf-text-muted);
+    font-size: var(--srf-font-size-caption);
+    white-space: nowrap;
+  }
+  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }
+  .hud-capsule-value {
+    color: var(--srf-text);
+    font-size: var(--srf-font-size-body);
+    font-weight: var(--srf-font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+  .hud-actions {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--srf-spacing-sm);
+    margin-left: auto;
+  }
+  .hud-notice-badge {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 var(--srf-spacing-xs);
+    box-sizing: border-box;
+    border-radius: var(--srf-radius-pill);
+    background: var(--srf-danger);
+    color: var(--srf-bg);
+    font-size: var(--srf-font-size-caption);
+    font-weight: var(--srf-font-weight-semibold);
+    line-height: 18px;
+    text-align: center;
+  }
+  .hud-notice-badge[hidden] { display: none; }
+  /* 弹出层（@since v3.4）：音量层 + ⋯ 溢出菜单共用一套外观；默认 hidden（不占顶栏宽度）。 */
+  .hud-popover {
+    position: absolute;
+    top: calc(100% + var(--srf-spacing-xs));
+    z-index: ${zVar('sticky')};
+    display: flex;
+    align-items: center;
+    gap: var(--srf-spacing-xs);
+    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
+    border-radius: var(--srf-radius);
+    border: var(--srf-border-width) solid var(--srf-border-strong);
+    background: var(--srf-panel-elevated);
+    box-shadow: var(--srf-shadow);
+    pointer-events: auto;
+    /* 出入场过渡（@since v3.6）：200ms 淡入淡出（--srf-motion-panel）+ 轻微上浮。
+       why 用 allow-discrete + @starting-style：hidden 属性的 display:none 会**掐断**过渡，
+       改成"display 离散过渡"后收起时能播完淡出、展开时能播淡入（纯 CSS，无 JS 计时器）。 */
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity var(--srf-motion-panel), transform var(--srf-motion-panel), display var(--srf-motion-panel) allow-discrete;
+  }
+  .hud-popover[hidden] { display: none; opacity: 0; transform: translateY(-6px); }
+  @starting-style {
+    .hud-popover { opacity: 0; transform: translateY(-6px); }
+  }
+  .hud-menu { right: 0; flex-direction: column; align-items: stretch; min-width: 200px; }
+  /* 菜单分组隔断（@since v3.8，task_137）：收纳项按「开关 / 导航」两段分组。 */
+  .hud-menu-divider { height: 1px; background: var(--srf-border); margin: var(--srf-space-xxs) 0; }
+  /* 信息层级作为 ⋯ 里的复合控制组：三档可达，但不新增顶栏常驻位。 */
+  .hud-menu-layers { display: grid; gap: var(--srf-spacing-xxs); padding: var(--srf-spacing-xxs) 0; }
+  .hud-menu-layers-label { color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); padding: 0 var(--srf-spacing-xs); }
+  .hud-menu-layers-row { display: flex; gap: var(--srf-spacing-xxs); }
+  .hud-layer-option {
+    flex: 1 1 0;
+    padding: var(--srf-spacing-xxs) var(--srf-spacing-xs);
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius-pill);
+    background: transparent;
+    color: var(--srf-text-muted);
+    font-family: var(--srf-font-ui);
+    font-size: var(--srf-font-size-caption);
+    cursor: pointer;
+  }
+  .hud-layer-option[aria-pressed="true"] { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
+  .hud-layer-option:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }
+  /* 声音段（@since v3.8，task_137）：音量滑条从「顶栏浮层」改成「菜单内行内展开」——
+     声音件已经收进 ⋯ 菜单，浮层再浮一层就是两层套娃。 */
+  .hud-menu .hud-sound-slot { width: 100%; }
+  .hud-menu .hud-sound-popover {
+    position: static;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+  }
+  .hud-popover-value { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
+  /* 声音件（@since v3.4）：🔊 开关 + 音量计（音量层的入口，见 §4 A7/A8）。 */
+  .hud-sound-slot { position: relative; display: flex; align-items: center; gap: var(--srf-spacing-xxs); }
+  .hud-sound-popover { left: 0; }
+  .hud-sound-level {
+    /* @since v3.6：20×6px 的小条看不出是音量、也不知道能点 ——
+       放大到 28×8px（顶栏高度不变，仍在一行内），并把 fill 做成可读的档位指示。 */
+    width: 28px;
+    height: 8px;
+    padding: 0;
+    border-radius: var(--srf-radius-pill);
+    border: var(--srf-border-width) solid var(--srf-border);
+    background: var(--srf-panel);
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .hud-sound-level-fill { display: block; height: 100%; width: 0%; background: var(--srf-accent); }
+  /* 音量滑条（@since v3.3，@since v3.4 收进 🔊 弹出层）：0-100。 */
+  .hud-volume {
+    width: 84px;
+    accent-color: var(--srf-accent);
+    cursor: pointer;
+  }
+  .hud-volume:disabled { opacity: 0.4; cursor: not-allowed; }
+  .hud-rail-left {
+    position: absolute;
+    left: var(--hud-gap);
+    /* 模式状态条（@since v3.6）：细条亮出时下方版面整体下移一条 ——
+       让位量由 mode-strip 组件写在 <html> 上的 --srf-mode-strip-h 给（没亮 = 0）。 */
+    top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--hud-gap));
+    /* 下边界避开控制岛与左下事件轨。信息层级开关不再常驻，
+       但 task_146 的事件轨让位仍保留，不能把旧重叠问题换一个方向请回来。 */
+    bottom: var(--hud-corner-band-h);
+    width: min(320px, 28vw);
+    z-index: ${zVar('panel')};
+    overflow: auto;
+    /* 左栏改成竖向两段（@since v3.9，task_148）：
+       ① Agent 侧栏（选中单位的业务态，高度随内容）；
+       ② 任务确认单（mission-confirm）—— **恢复它的存在感**：
+          146 的堆叠重构把它从界面上撤掉了，任务单从此「开了也没人看见」。
+          why 放左栏：左栏本来就是「人 / 事」两根竖条，任务单归在下面不抢战场视线；
+          why 不动 146 的堆叠秩序：两段都在同一条栏里顺序排列，不叠、不压角件。 */
+    display: flex;
+    flex-direction: column;
+    gap: var(--srf-gap);
+  }
+  .hud-rail-left-agent { flex: 0 0 auto; }
+  .hud-mission-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .hud-rail-right {
+    position: absolute;
+    right: var(--hud-gap);
+    /* 同 .hud-rail-left：模式状态条亮出时让位一条（--srf-mode-strip-h）。 */
+    top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--hud-gap));
+    /* 右下角是小地图（200×120 + 标题栏）—— 右栏的下边界按它的高度让开。 */
+    bottom: calc(var(--hud-corner-stack-h) + var(--hud-gap));
+    width: min(360px, 30vw);
+    z-index: ${zVar('panel')};
+    display: flex;
+    flex-direction: column;
+    gap: var(--hud-gap);
+    pointer-events: none;
+  }
+  .hud-status-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .hud-status-slot[hidden] { display: none; }
+  .hud-status-slot[data-connection-alert] { outline: var(--srf-border-width) solid var(--srf-danger); outline-offset: var(--srf-spacing-xxs); }
+  .hud-disclosure-bar { display: flex; justify-content: flex-end; pointer-events: auto; }
+  .hud-status-entry { position: relative; display: inline-flex; }
+  .hud-status-entry .hud-notice-badge { position: absolute; top: -8px; right: -8px; pointer-events: none; }
+  .hud-drawer-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
+  .hud-session-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
+  /* 控制岛（Z4；@since v3.4）：贴底居中一块，内容自适应、高度封顶。
+     why 不再是「通栏底栏」：通栏底栏在 720p 下高 245px（34% 视口高），中轴只剩 66%；
+     岛收成 56% 屏宽、约 60-90px 高之后，中轴在 720p 下回到 85% 以上。 */
+  .hud-bottom-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    /* 贴底居中：用 translate 而不是 left/right 各半 —— 宽度是 min() 的结果，两侧留白自动均分。 */
+    transform: translateX(-50%);
+    /* 宽度 = 56% 屏宽，但不得越过「屏宽 − 两侧角件留边」——
+       留边 = 角件留边 + 角件宽 + ≥40px 间距（CONTROL_ISLAND_SIDE_INSET_PX）。 */
+    width: min(var(--hud-island-w), calc(100% - 2 * var(--hud-island-inset)));
+    max-height: var(--hud-island-max-h);
+    z-index: ${zVar('island')};
+    box-sizing: border-box;
+    display: flex;
+    /* 回放条在上、命令面板在下：岛内竖排（列方向 flex）—— 同岛上下分层。 */
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-end;
+    gap: 3px;
+    padding: 4px 6px;
+    background: var(--srf-panel-overlay);
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius);
+    box-shadow: var(--srf-shadow);
+    pointer-events: auto;
+  }
+  /* 命令面板槽位：整行铺满岛的宽度（面板本体在 strip 形态里自己排成 1 行）。 */
+  .hud-bottom-bar > .hud-surface { width: 100%; flex: 0 0 auto; min-height: 0; }
+  /* 回放条槽位：自己接指针事件（岛内其余部分让位给画布）。
+     底色 / 边框由岛统一提供 —— 槽位只管排版。
+     why 热力条变矮：岛的高度预算是 100px（硬验收），且 720p 下中轴可用高度要 ≥85% ——
+       留 14px 给热力条（96 根柱子仍是缩略图口径），剩下的留给命令行。 */
+  .hud-replay-slot {
+    width: 100%;
+    flex: 0 0 auto;
+    pointer-events: auto;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    --replay-strip-h: 14px;
+    --replay-pad-y: 1px;
+    --replay-pad-x: 0px;
+  }
+  .hud-sub-screen {
+    position: absolute;
+    inset: 0;
+    z-index: ${zVar('modal')};
+    pointer-events: auto;
+    /* 透明：这层只是**弹窗宿主** —— 底色由弹窗壳的遮罩（--srf-backdrop）给。
+       why 不是不透明：全屏弹窗开着时，四角常驻件要在遮罩**之下**可见并降对比
+       （v3.5 遮挡规则 R1）—— 铺一层不透明底色会把它们整个盖掉，降对比就白做了。 */
+    background: transparent;
+  }
+  @container (max-width: 700px) {
+    .hud-topbar { position: static; }
+    .hud-rail-left,
+    .hud-rail-right,
+    .hud-bottom-bar {
+      position: static;
+      width: auto;
+      height: auto;
+      max-height: none;
+    }
+    /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
+    .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }
+    .hud-bottom-bar > .hud-surface { width: auto; height: auto; overflow: visible; }
+  }
+  /* 统一截断规则（@since v3.8，task_137）：单行 ellipsis，完整文本由 title 属性兜底。 */
+${TRUNCATE_CSS}
+${MOTION_REDUCED_CSS}
+`;
