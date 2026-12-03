@@ -173,9 +173,9 @@ import { createOcclusionController } from '../../hud/layers/occlusion';
 import { registerAppAction } from '../../hud/lib/app-actions';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
+import { mountAtlasScreen } from '../../hud/screens/atlas-screen';
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
-import { mountLobbyPanel } from '../../hud/screens/lobby-panel';
 import { createMainScreen } from '../../hud/screens/main-screen';
 // 恢复 toast 的 kind 显示名（词表单一真相源在 onboarding-catalog，与 agent-panel 同源）。
 import { agentKindLabel } from '../../hud/screens/onboarding-catalog';
@@ -240,6 +240,7 @@ import { createAgentChatService, resolvePeerTurnTimeoutMs, type AgentChatService
 import { createBrowserAppearanceEnvironment } from '../services/appearance-environment';
 import { createPhaserPreviewGame } from '../services/appearance-preview-game';
 import { createAppearancePreviewService } from '../services/appearance-preview-service';
+import { createAtlasGatewayPort } from '../services/atlas-gateway-port';
 import { createCharacterBakeService } from '../services/character-bake-service';
 import {
   characterBakeIpcApi,
@@ -410,6 +411,20 @@ function reportBootFailure(error: unknown): void {
     host.hidden = false;
     host.textContent = `Stratix 启动失败\n${message}`;
   }
+}
+
+/** Electron 才提供本机目录选择器；纯浏览器返回 undefined，Atlas 会禁用添加入口。 */
+function atlasDirectoryPicker(): (() => Promise<string | null>) | undefined {
+  const dialog = (window as unknown as {
+    electronAPI?: { dialog?: { openDirectory?: () => Promise<{ success: boolean; canceled?: boolean; path?: string }> } };
+  }).electronAPI?.dialog;
+  if (!dialog?.openDirectory) return undefined;
+  return async () => {
+    const result = await dialog.openDirectory!();
+    if (result.canceled) return null;
+    if (!result.success || !result.path) throw new Error('目录选择未完成');
+    return result.path;
+  };
 }
 
 async function boot(): Promise<void> {
@@ -607,27 +622,27 @@ async function boot(): Promise<void> {
   const { unmount: unmountGatewayBanner } = mountGatewayBanner(hudSide, { link: gatewayLink });
   const stopGatewayLink = gatewayLink.start();
 
-  // ===== 大厅面板（@since v3.3，task_188 / M1-14）=====
-  // 大厅态 = 「当前没有活跃副本」（core 广播的 `activeInstanceId === null`）⇒ 盖一层副本卡片网格。
-  // why 由组合根挂、而不是 main-screen 的一个屏位：设计 D4「大厅态 = 独立的世界场景，不是一个 HUD 屏位」
-  //   ⇒ HUD 侧不新增 ScreenId（不动总线契约）；大厅面板是**世界状态驱动**的覆盖层，
-  //   与 world 的场景切换（LobbyScene ⇄ BattlefieldScene，M1-12）读同一份事实。
-  // why 挂 #hud-side（与网关横幅 / 回放角标同一口径）：#hud-root 每次重绘都被 innerHTML 重写，挂里面会被抹掉。
-  // why 判据只认**显式 null**：undefined = 未知（开机首帧 / 老快照 / 单测夹具都属此类）——
-  //   把它们一律当大厅会让开机就盖住战场（world 开机不进大厅，见 M1-12 的 LobbyScene 文件头）⇒ HUD 与 world 打架。
-  const lobbyHost = document.createElement('div');
-  hudSide.appendChild(lobbyHost);
-  let unmountLobbyPanel: (() => void) | null = null;
-  const syncLobbyLayer = (state: WorldState): void => {
+  // ===== Atlas 全局地图（task_171 / V0）=====
+  // activeInstanceId === null 仍是唯一的大厅/全局事实；world 继续切 LobbyScene，
+  // HUD 这里只把旧副本清单升级成多 Instance 只读投影，不新增第二份执行世界态。
+  const atlasPicker = atlasDirectoryPicker();
+  const atlasPort = createAtlasGatewayPort({
+    baseUrl: serviceBaseUrl,
+    ...(atlasPicker ? { selectDirectory: atlasPicker } : {}),
+  });
+  const atlasHost = document.createElement('div');
+  hudSide.appendChild(atlasHost);
+  let unmountAtlasScreen: (() => void) | null = null;
+  const syncAtlasLayer = (state: WorldState): void => {
     const inLobby = state.activeInstanceId === null;
-    if (inLobby && !unmountLobbyPanel) {
-      unmountLobbyPanel = mountLobbyPanel(adapter, lobbyHost).unmount;
-    } else if (!inLobby && unmountLobbyPanel) {
-      unmountLobbyPanel();
-      unmountLobbyPanel = null;
+    if (inLobby && !unmountAtlasScreen) {
+      unmountAtlasScreen = mountAtlasScreen({ ...adapter, port: atlasPort }, atlasHost).unmount;
+    } else if (!inLobby && unmountAtlasScreen) {
+      unmountAtlasScreen();
+      unmountAtlasScreen = null;
     }
   };
-  const stopLobbyLayer = adapter.subscribe(syncLobbyLayer);
+  const stopAtlasLayer = adapter.subscribe(syncAtlasLayer);
 
   // ===== 模式状态条（@since v3.6，task_117）=====
   // 顶栏下方的一条全局细条：演示模式 / 导演镜头任一开启就亮出「开着的是什么 + 怎么关」。
@@ -1873,10 +1888,10 @@ async function boot(): Promise<void> {
       // 网关连通性横幅（task_114）：停周期探测（清定时器）+ 卸横幅宿主（退订）。
       stopGatewayLink();
       unmountGatewayBanner();
-      // 大厅面板（task_188）：退状态订阅 + 卸面板（元素内部退订总线）。
-      stopLobbyLayer();
-      unmountLobbyPanel?.();
-      unmountLobbyPanel = null;
+      // Atlas（task_171）：退状态订阅 + 卸面板（元素内部退订并废弃在途读取）。
+      stopAtlasLayer();
+      unmountAtlasScreen?.();
+      unmountAtlasScreen = null;
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。
       unmountModeStrip();
       // 屏幕空间特效（task_086）：退总线订阅 + 卸两个覆盖层宿主（同卸载纪律；

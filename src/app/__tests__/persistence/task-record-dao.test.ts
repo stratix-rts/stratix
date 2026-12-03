@@ -77,6 +77,7 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
           startedAt: 1700000001000,
           endedAt: 1700000010000,
           missionId: 'mission-1',
+          timeoutMs: 600_000,
         },
       ]);
     });

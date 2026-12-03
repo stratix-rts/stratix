@@ -35,7 +35,7 @@
  *   v3.47（task_104 / v3.2b-B5）追加**自动起名接线**：建会话后异步起名（旁路，不阻塞任务开工）。
  */
 
-import type { SessionEventInput, SessionManager, SessionTitleService } from '../../core/session';
+import type { SessionEvent, SessionEventInput, SessionManager, SessionTitleService } from '../../core/session';
 
 /** 同一 task 的会话事件数上限（env 缺省值）。 */
 export const DEFAULT_TASK_EVENT_CAP = 50;
@@ -80,6 +80,12 @@ export interface TaskSessionRecorder {
   reference(taskId: string, targetSessionId: string): void;
   /** 终态：记 completed / failed 并收尾会话（收尾后不再记任何事件）。 */
   finish(input: TaskSessionFinishInput): void;
+  /**
+   * 导出这条任务已经落下的会话事件（JSONL，每行一个原事件信封）。
+   *
+   * 任务失败救现场时复用同一份记录，不另造一套执行日志；没有会话域 / 没开工时返回空串。
+   */
+  sessionLog(taskId: string): string;
 }
 
 export interface TaskSessionRecorderOptions {
@@ -116,6 +122,8 @@ interface TrackedSession {
   recorded: number;
   /** 已收尾（终态幂等：重复 finish 不再记事件）。 */
   finished: boolean;
+  /** 已成功落下的事件本体（供任务失败现场导出；条数受 eventCap + 终态事件约束）。 */
+  readonly events: SessionEvent[];
 }
 
 /**
@@ -166,7 +174,10 @@ export function createTaskSessionRecorder(
     if (!sessions || !state.sessionId) return;
     try {
       const event = sessions.appendEvent(state.sessionId, input);
-      if (event) state.recorded = event.seq; // 序号即已落事件数（不另设计数器）
+      if (event) {
+        state.recorded = event.seq; // 序号即已落事件数（不另设计数器）
+        state.events.push(event);
+      }
     } catch (error) {
       logger(`[task-session] 会话事件记账抛错（${state.sessionId}/${input.type}）：${describe(error)}`);
     }
@@ -241,7 +252,7 @@ export function createTaskSessionRecorder(
       if (tracked.has(input.taskId)) return; // 幂等：同一任务只开工一次
       makeRoom();
       const sessionId = createSession(input);
-      const state: TrackedSession = { sessionId, recorded: 0, finished: false };
+      const state: TrackedSession = { sessionId, recorded: 0, finished: false, events: [] };
       tracked.set(input.taskId, state);
       if (!sessionId) return; // 建会话失败（达上限等）：本条任务不再记事件
       // 开工事件：taskId + 描述摘要（指令原文；core 侧按上限收口）。
@@ -286,7 +297,7 @@ export function createTaskSessionRecorder(
         // 这时补建一条会话，把终态记上 —— 会话存在的意义就是"这单跑过没有、成了没有"。
         makeRoom();
         const sessionId = createSession(input);
-        state = { sessionId, recorded: 0, finished: false };
+        state = { sessionId, recorded: 0, finished: false, events: [] };
         tracked.set(input.taskId, state);
         if (!sessionId) return;
       }
@@ -312,6 +323,12 @@ export function createTaskSessionRecorder(
       state.finished = true;
       // **不**从表里删：留着这条是为了终态幂等（同一 task 重复收尾不再建第二条会话）。
       // 内存表的增长由 MAX_TRACKED_TASK_SESSIONS 硬顶兜住（makeRoom 淘汰）。
+    },
+
+    sessionLog(taskId: string): string {
+      const state = tracked.get(taskId);
+      if (!state || state.events.length === 0) return '';
+      return `${state.events.map((event) => JSON.stringify(event)).join('\n')}\n`;
     },
   };
 }

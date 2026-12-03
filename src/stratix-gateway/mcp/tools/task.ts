@@ -1,7 +1,8 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的三个工具。
- * 输入：assign = character / prompt / mission_id / timeout_ms / origin；status = task_id / include_output；
+ * 输入：assign = character / prompt / mission_id / timeout_ms / idle_timeout_ms /
+ *      max_output_events / origin；status = task_id / include_output；
  *      cancel = task_id。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
@@ -17,11 +18,20 @@
  *   why：此前 mission_id 是裸通道（假 id 照收、任务照跑、终态回报静默蒸发，评估报告 r4 P1）。
  */
 
-import { MAX_TASKS, MAX_TASK_PROMPT_LEN, MAX_TASK_SUMMARY_LEN } from '../../../core/types';
+import {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  DEFAULT_TASK_TIMEOUT_MS,
+  MAX_TASKS,
+  MAX_TASK_PROMPT_LEN,
+  MAX_TASK_SUMMARY_LEN,
+  type TaskWorkspaceSpec,
+} from '../../../core/types';
 import {
   countCodePoints,
   optionalBoolean,
   optionalInteger,
+  optionalObject,
   optionalString,
   optionalStringOrNull,
   requireString,
@@ -31,13 +41,10 @@ import type { ToolSpec } from '../types';
 
 import { guardCharacter } from './common';
 
-/**
- * 执行期超时的生效值（毫秒）。
- * why 是常量而不是入参：timeout_ms 属 app 层执行器口径（core 契约零 IO，不带超时字段），
- * 当前执行器尚未支持单任务超时 → 实际生效值恒为缺省 600000，回执回显生效值而非请求值
- * （docs/MCP-SPEC.md §2.2 边界补充）。
- */
-const EFFECTIVE_TASK_TIMEOUT_MS = 600_000;
+/** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
+const MAX_TASK_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_OUTPUT_EVENTS = 1_000_000;
 
 /**
  * 审计来源的合法取值全集（spec §2.0：ui | mcp | script | agent）。
@@ -52,6 +59,19 @@ const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
 
+function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
+  const value = optionalObject(args, 'workspace');
+  if (!value) return undefined;
+  const baseRef = optionalString(value, 'base_ref');
+  const branch = optionalString(value, 'branch');
+  const retain = optionalBoolean(value, 'retain', true);
+  return {
+    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+    retain,
+  };
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -61,14 +81,18 @@ export const taskAssignTool: ToolSpec = {
     '派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
-    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 timeout_ms（缺省 600000，上限 600000），',
-    '超时判失败 —— 当前执行器尚未支持单任务超时，实际生效超时恒为 600000（回执回显生效值）。',
+    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
+    '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
+    'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
+    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
+    'workspace 可声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log 后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、origin 非法）。',
+    'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -91,9 +115,36 @@ export const taskAssignTool: ToolSpec = {
       timeout_ms: {
         type: 'integer',
         minimum: 1000,
-        maximum: 600_000,
-        default: EFFECTIVE_TASK_TIMEOUT_MS,
-        description: '执行超时（毫秒）。当前执行器尚未支持单任务超时，生效值恒为 600000。',
+        maximum: MAX_TASK_TIMEOUT_MS,
+        default: DEFAULT_TASK_TIMEOUT_MS,
+        description: '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。',
+      },
+      idle_timeout_ms: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_IDLE_TIMEOUT_MS,
+        description:
+          '连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。',
+      },
+      max_output_events: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_OUTPUT_EVENTS,
+        description:
+          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
+      },
+      workspace: {
+        type: 'object',
+        properties: {
+          base_ref: { type: 'string', description: '基点 ref，缺省 HEAD；派发时固定为 commit。' },
+          branch: { type: 'string', description: '新分支名，缺省 stratix/<task_id>。' },
+          retain: {
+            type: 'boolean',
+            default: true,
+            description: '终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。',
+          },
+        },
+        additionalProperties: false,
       },
       origin: {
         type: 'string',
@@ -121,7 +172,28 @@ export const taskAssignTool: ToolSpec = {
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
-    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: 600_000 });
+    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
+    const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
+      min: 0,
+      max: MAX_TASK_IDLE_TIMEOUT_MS,
+    });
+    const requestedMaxOutputEvents = optionalInteger(args, 'max_output_events', {
+      min: 0,
+      max: MAX_TASK_OUTPUT_EVENTS,
+    });
+    const idleTimeoutMs =
+      requestedIdleTimeout === undefined
+        ? undefined
+        : requestedIdleTimeout === 0
+          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          : requestedIdleTimeout;
+    const maxOutputEvents =
+      requestedMaxOutputEvents === undefined
+        ? undefined
+        : requestedMaxOutputEvents === 0
+          ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
+          : requestedMaxOutputEvents;
+    const workspace = optionalWorkspace(args);
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -148,9 +220,6 @@ export const taskAssignTool: ToolSpec = {
         { hint: '把指令拆短后重试' }
       );
     }
-    // 请求了超时但当前执行器不支持单任务超时 → 不静默吞掉：回执回显生效值（下方统一用生效值）。
-    void requestedTimeout;
-
     const state = host.getWorldState();
 
     // ── mission_id 存在性校验（@since v3.8 / task_143）：**先验后派**，零副作用 ──
@@ -185,6 +254,10 @@ export const taskAssignTool: ToolSpec = {
       characterId,
       prompt,
       missionId,
+      timeoutMs: requestedTimeout,
+      idleTimeoutMs,
+      maxOutputEvents,
+      workspace,
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
@@ -211,7 +284,16 @@ export const taskAssignTool: ToolSpec = {
         status: created.status,
         mission_id: created.missionId ?? null,
         origin,
-        timeout_ms: EFFECTIVE_TASK_TIMEOUT_MS,
+        timeout_ms: created.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+        idle_timeout_ms: created.idleTimeoutMs ?? null,
+        max_output_events: created.maxOutputEvents ?? null,
+        workspace: created.workspace
+          ? {
+              base_ref: created.workspace.baseRef ?? 'HEAD',
+              branch: created.workspace.branch ?? `stratix/${created.id}`,
+              retain: created.workspace.retain ?? true,
+            }
+          : null,
         queued_at: created.createdAt,
         poll: {
           tool: 'stratix_task_status',
@@ -298,6 +380,13 @@ export const taskStatusTool: ToolSpec = {
         output,
         output_truncated: outputTruncated,
         plan: task.plan ?? null,
+        workspace: task.workspace
+          ? {
+              base_ref: task.workspace.baseRef ?? 'HEAD',
+              branch: task.workspace.branch ?? `stratix/${task.id}`,
+              retain: task.workspace.retain ?? true,
+            }
+          : null,
         poll: {
           tool: 'stratix_task_status',
           args: { task_id: task.id },

@@ -1,0 +1,534 @@
+/**
+ * Atlas V0 展示与交互（task_171）。HUD 只消费 core 的只读摘要、经 adapter 派
+ * project.enter；目录注册和归档通过注入端口完成。缩略战场是纯 DOM/CSS 网格，
+ * 本文件及 atlas-catalog 均不依赖 Phaser。
+ */
+
+import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
+import type { WorldState } from '../../core/types';
+import type { HudBusAdapter } from '../bridge/bus-adapter';
+import { zVar } from '../theme/layer-tokens';
+
+import {
+  ATLAS_TITLE,
+  ATLAS_UNASSIGNED_TITLE,
+  resolveAtlasViewModel,
+  type AtlasCardModel,
+  type AtlasViewModel,
+} from './atlas-catalog';
+
+export const ATLAS_SCREEN_TAG = 'strat-atlas-screen';
+
+export type AtlasActionResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly canceled?: boolean; readonly error?: string };
+
+/** 组合根实现的窄端口；HUD 不认识 HTTP、Electron 或文件系统。 */
+export interface AtlasScreenPort {
+  readonly canAddProject: boolean;
+  read(): Promise<AtlasProjection>;
+  /** 选择本机目录并注册；用户取消返回 canceled，不算错误。 */
+  addProject(): Promise<AtlasActionResult>;
+  setArchived(instanceId: string, archived: boolean): Promise<AtlasActionResult>;
+}
+
+export type AtlasScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> & {
+  readonly port: AtlasScreenPort | null;
+};
+
+export interface StratAtlasScreenElement extends HTMLElement {
+  deps: AtlasScreenDeps | null;
+  readonly model: AtlasViewModel;
+  readonly projection: AtlasProjection | null;
+  refresh(): Promise<void>;
+}
+
+const ATLAS_STYLE = `
+  :host {
+    all: initial;
+    position: absolute;
+    inset: 0;
+    z-index: ${zVar('overlay')};
+    display: block;
+    box-sizing: border-box;
+    overflow: auto;
+    pointer-events: auto;
+    color: var(--srf-text);
+    background: var(--srf-bg);
+    font-family: var(--srf-font-ui);
+    font-size: var(--srf-font-size-md);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  button, input { font: inherit; }
+  .page { width: min(1440px, 100%); min-height: 100%; margin: 0 auto; padding: var(--srf-spacing-xl); }
+  .head { display: flex; align-items: flex-start; gap: var(--srf-spacing-md); flex-wrap: wrap; margin-bottom: var(--srf-spacing-lg); }
+  .heading { flex: 1 1 320px; min-width: 0; }
+  h1 { margin: 0; font-size: var(--srf-font-size-title); line-height: var(--srf-line-height-title); letter-spacing: .04em; }
+  .sub { margin: var(--srf-spacing-xs) 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
+  .toolbar { display: flex; align-items: center; gap: var(--srf-spacing-sm); flex-wrap: wrap; }
+  .btn {
+    min-height: 32px;
+    padding: var(--srf-spacing-xs) var(--srf-spacing-md);
+    border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius);
+    color: var(--srf-text);
+    background: var(--srf-panel);
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled), .btn:focus-visible { border-color: var(--srf-accent); color: var(--srf-accent); }
+  .btn.primary { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
+  .btn.danger:hover:not(:disabled) { color: var(--srf-danger); border-color: var(--srf-danger); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .archive-toggle { display: inline-flex; align-items: center; gap: var(--srf-spacing-xs); color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); cursor: pointer; }
+  .archive-toggle input { accent-color: var(--srf-accent); }
+  .status { min-height: 1.5em; margin: 0 0 var(--srf-spacing-md); color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
+  .status[data-tone="error"] { color: var(--srf-danger); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--srf-spacing-lg); }
+  .card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius);
+    background: var(--srf-panel);
+    box-shadow: var(--srf-shadow);
+    cursor: pointer;
+    transition: border-color var(--srf-motion-hover), transform var(--srf-motion-hover);
+  }
+  .card:hover, .card:focus-visible { border-color: var(--srf-accent); transform: translateY(-2px); outline: none; }
+  .card[data-active-tasks="true"] { border-color: var(--srf-success); }
+  .card[data-archived="true"], .card[data-enterable="false"] { opacity: .68; }
+  .card[data-archived="true"] { cursor: default; }
+  .card-head { display: flex; align-items: flex-start; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md); }
+  .identity { min-width: 0; flex: 1 1 auto; }
+  .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--srf-font-weight-semibold); font-size: var(--srf-font-size-lg); }
+  .meta { display: block; margin-top: var(--srf-spacing-xxs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .archive-action { flex: 0 0 auto; min-height: 26px; padding: 0 var(--srf-spacing-sm); font-size: var(--srf-font-size-xs); }
+  .badges { display: flex; gap: var(--srf-spacing-xs); flex-wrap: wrap; padding: 0 var(--srf-spacing-md) var(--srf-spacing-md); }
+  .badge { display: inline-flex; align-items: center; gap: var(--srf-spacing-xxs); padding: 1px var(--srf-spacing-sm); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
+  .badge[data-kind="active"] { color: var(--srf-success); border-color: var(--srf-success); }
+  .badge[data-kind="unread"] { color: var(--srf-accent); border-color: var(--srf-accent); }
+  .badge[data-kind="anomaly"], .badge[data-kind="missing"] { color: var(--srf-danger); border-color: var(--srf-danger); }
+  .battlefield {
+    position: relative;
+    min-height: 150px;
+    margin: 0 var(--srf-spacing-md);
+    overflow: hidden;
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius);
+    background-color: var(--srf-panel-elevated);
+    background-image: linear-gradient(var(--srf-border) var(--srf-border-width), transparent var(--srf-border-width)), linear-gradient(90deg, var(--srf-border) var(--srf-border-width), transparent var(--srf-border-width));
+    background-size: 24px 24px;
+  }
+  .card[data-render-mode="static"] .battlefield { background-size: 32px 32px; }
+  .card[data-render-mode="light"] .battlefield { min-height: 56px; background-image: none; }
+  .units { position: absolute; inset: 0; display: flex; align-content: center; align-items: center; justify-content: center; gap: var(--srf-spacing-md); flex-wrap: wrap; padding: var(--srf-spacing-lg); }
+  .unit { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: var(--srf-spacing-xxs); min-width: 42px; max-width: 76px; color: var(--srf-text-muted); }
+  .agent-icon {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border: 2px solid var(--srf-text-disabled);
+    border-radius: 50%;
+    color: var(--srf-text);
+    background: var(--srf-panel);
+    font-weight: var(--srf-font-weight-bold);
+    box-shadow: 0 0 0 3px var(--srf-panel);
+  }
+  .unit[data-status-color="green"] .agent-icon { border-color: var(--srf-success); }
+  .unit[data-status-color="red"] .agent-icon { border-color: var(--srf-danger); }
+  .unit[data-status-color="blue"] .agent-icon { border-color: var(--srf-accent); }
+  .unit[data-status-color="dark"] { opacity: .48; }
+  .unit[data-status-color="dark"] .agent-icon { border-color: var(--srf-border-strong); }
+  .card[data-render-mode="live"] .unit[data-status="executing"] .agent-icon { animation: atlas-work var(--srf-motion-environment) ease-in-out infinite; }
+  .unit-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: var(--srf-font-size-xs); }
+  .empty-units { align-self: center; color: var(--srf-text-disabled); font-size: var(--srf-font-size-sm); }
+  .card-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md); }
+  .enter-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .section { margin-top: var(--srf-spacing-xl); }
+  .section-head { display: flex; align-items: baseline; gap: var(--srf-spacing-sm); margin: 0 0 var(--srf-spacing-md); }
+  .section-title { margin: 0; font-size: var(--srf-font-size-lg); }
+  .section-sub { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
+  .unassigned { padding: var(--srf-spacing-lg); border: var(--srf-border-width) dashed var(--srf-border-strong); border-radius: var(--srf-radius); background: var(--srf-panel); }
+  .unassigned .units { position: static; justify-content: flex-start; min-height: 54px; padding: 0; }
+  .empty { padding: var(--srf-spacing-xl); border: var(--srf-border-width) dashed var(--srf-border-strong); border-radius: var(--srf-radius); text-align: center; color: var(--srf-text-muted); }
+  .empty[hidden], [hidden] { display: none !important; }
+  @keyframes atlas-work { 50% { transform: translateY(-4px); } }
+  @media (max-width: 640px) { .page { padding: var(--srf-spacing-md); } .grid { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { .card { transition: none; } .agent-icon { animation: none !important; } }
+`;
+
+const UNIT_STATUS_LABEL: Readonly<Record<AtlasUnitSummary['status'], string>> = {
+  idle: '空闲',
+  executing: '执行中',
+  failed: '失败',
+  completed: '完成',
+  offline: '离线',
+};
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function buildUnit(unit: AtlasUnitSummary): HTMLElement {
+  const el = element('span', 'unit');
+  el.dataset.role = 'unit';
+  el.dataset.unitId = unit.id;
+  el.dataset.status = unit.status;
+  el.dataset.statusColor = unit.statusColor;
+  el.title = `${unit.name} · ${UNIT_STATUS_LABEL[unit.status]}`;
+  el.setAttribute('aria-label', el.title);
+  el.append(
+    element('span', 'agent-icon', unit.name.trim().slice(0, 1) || '?'),
+    element('span', 'unit-name', unit.name),
+  );
+  return el;
+}
+
+function badge(label: string, value: string | number, kind?: string): HTMLElement {
+  const el = element('span', 'badge', `${label} ${value}`);
+  el.dataset.role = kind ? `${kind}-badge` : 'badge';
+  if (kind) el.dataset.kind = kind;
+  return el;
+}
+
+function buildCard(card: AtlasCardModel): HTMLElement {
+  const el = element('article', 'card');
+  el.dataset.role = 'project-card';
+  el.dataset.instanceId = card.instanceId;
+  el.dataset.archived = String(card.archived);
+  el.dataset.activeTasks = String(card.activeTaskCount > 0);
+  el.dataset.enterable = String(card.enterable);
+  el.dataset.renderMode = card.renderMode;
+  el.tabIndex = card.enterable ? 0 : -1;
+  el.setAttribute('role', 'button');
+  el.setAttribute('aria-label', `${card.enterable ? '进入' : ''}${card.projectName}`.trim());
+  el.setAttribute('aria-disabled', String(!card.enterable));
+
+  const head = element('div', 'card-head');
+  const identity = element('div', 'identity');
+  const name = element('span', 'name', card.projectName);
+  name.dataset.role = 'project-name';
+  name.title = card.projectName;
+  const branch = element('span', 'meta', card.branch);
+  branch.dataset.role = 'branch';
+  const path = element('span', 'meta', card.pathLabel);
+  path.dataset.role = 'path';
+  path.title = card.path;
+  identity.append(name, branch, path);
+  head.appendChild(identity);
+  if (!card.sandbox) {
+    const archive = element('button', 'btn archive-action', card.archived ? '取消归档' : '归档');
+    archive.type = 'button';
+    archive.dataset.action = card.archived ? 'unarchive' : 'archive';
+    archive.dataset.instanceId = card.instanceId;
+    head.appendChild(archive);
+  }
+  el.appendChild(head);
+
+  const badges = element('div', 'badges');
+  badges.append(
+    badge('Agent', card.units.length),
+    badge('活跃任务', card.activeTaskCount, card.activeTaskCount > 0 ? 'active' : undefined),
+    badge('未读', card.unreadNotificationCount, card.unreadNotificationCount > 0 ? 'unread' : undefined),
+  );
+  if (card.sandbox) badges.appendChild(badge('', '默认沙盒'));
+  for (const label of card.anomalyLabels) {
+    badges.appendChild(badge('', label, label === '目录丢失' ? 'missing' : 'anomaly'));
+  }
+  el.appendChild(badges);
+
+  const battlefield = element('div', 'battlefield');
+  battlefield.dataset.role = 'battlefield';
+  const units = element('div', 'units');
+  if (card.units.length === 0) units.appendChild(element('span', 'empty-units', '暂无 Agent'));
+  else for (const unit of card.units) units.appendChild(buildUnit(unit));
+  battlefield.appendChild(units);
+  el.appendChild(battlefield);
+
+  const foot = element('div', 'card-foot');
+  foot.appendChild(element('span', 'enter-hint', card.archived
+    ? '已归档 · 数据保留'
+    : card.active ? '近期活跃' : '空闲'));
+  const enter = element('button', 'btn primary', card.archived ? '已收起' : '进入项目');
+  enter.type = 'button';
+  enter.dataset.role = 'enter';
+  enter.dataset.action = 'enter';
+  enter.dataset.instanceId = card.instanceId;
+  enter.disabled = !card.enterable;
+  enter.title = card.enterHint;
+  foot.appendChild(enter);
+  el.appendChild(foot);
+  return el;
+}
+
+export function defineAtlasScreen(): typeof HTMLElement {
+  const existing = customElements.get(ATLAS_SCREEN_TAG);
+  if (existing) return existing as unknown as typeof HTMLElement;
+
+  class AtlasScreen extends HTMLElement implements StratAtlasScreenElement {
+    private _deps: AtlasScreenDeps | null = null;
+    private _state: WorldState | null = null;
+    private _projection: AtlasProjection | null = null;
+    private _model: AtlasViewModel = resolveAtlasViewModel(null, null);
+    private _unsubscribe: (() => void) | null = null;
+    private _showArchived = false;
+    private _requestVersion = 0;
+    private _busy = false;
+    private _connected = false;
+
+    get deps(): AtlasScreenDeps | null { return this._deps; }
+    set deps(value: AtlasScreenDeps | null) {
+      this._deps = value;
+      if (this._connected) {
+        this.bindAdapter();
+        void this.refresh();
+      }
+    }
+    get model(): AtlasViewModel { return this._model; }
+    get projection(): AtlasProjection | null { return this._projection; }
+
+    connectedCallback(): void {
+      this._connected = true;
+      if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+      const root = this.shadowRoot;
+      if (!root) return;
+      root.innerHTML = `
+        <style>${ATLAS_STYLE}</style>
+        <main class="page" data-role="atlas">
+          <header class="head">
+            <div class="heading">
+              <h1>${ATLAS_TITLE} <span class="sub">Atlas</span></h1>
+              <p class="sub" data-role="summary">正在读取项目摘要…</p>
+            </div>
+            <div class="toolbar">
+              <button class="btn primary" type="button" data-action="add" data-role="add">添加项目</button>
+              <button class="btn" type="button" data-action="refresh" data-role="refresh">刷新</button>
+              <label class="archive-toggle"><input type="checkbox" data-role="show-archived">显示已归档</label>
+            </div>
+          </header>
+          <p class="status" data-role="status" aria-live="polite"></p>
+          <div class="empty" data-role="empty" hidden>还没有项目。点击「添加项目」选择一个本机目录。</div>
+          <section class="grid" data-role="grid" aria-label="项目地图"></section>
+          <section class="section" data-role="archived-section" hidden>
+            <div class="section-head"><h2 class="section-title">已归档</h2><span class="section-sub">数据仍保留，可随时恢复</span></div>
+            <div class="grid" data-role="archived-grid"></div>
+          </section>
+          <section class="section" data-role="unassigned-section">
+            <div class="section-head"><h2 class="section-title">${ATLAS_UNASSIGNED_TITLE}</h2><span class="section-sub" data-role="unassigned-count"></span></div>
+            <div class="unassigned"><div class="units" data-role="unassigned"></div></div>
+          </section>
+        </main>`;
+      root.addEventListener('click', this.onClick);
+      root.addEventListener('keydown', this.onKeydown);
+      root.querySelector('[data-role="show-archived"]')?.addEventListener('change', this.onArchiveToggle);
+      this.bindAdapter();
+      void this.refresh();
+    }
+
+    disconnectedCallback(): void {
+      this._connected = false;
+      this._requestVersion += 1;
+      this._unsubscribe?.();
+      this._unsubscribe = null;
+      const root = this.shadowRoot;
+      root?.removeEventListener('click', this.onClick);
+      root?.removeEventListener('keydown', this.onKeydown);
+      root?.querySelector('[data-role="show-archived"]')?.removeEventListener('change', this.onArchiveToggle);
+    }
+
+    async refresh(): Promise<void> {
+      const port = this._deps?.port;
+      const version = ++this._requestVersion;
+      if (!port) {
+        this.setStatus('Atlas 数据端口未连接', true);
+        this.render();
+        return;
+      }
+      if (!this._projection) this.setStatus('正在读取真实项目与 Agent 状态…');
+      try {
+        const projection = await port.read();
+        if (!this._connected || version !== this._requestVersion) return;
+        this._projection = projection;
+        this.setStatus('');
+      } catch (error) {
+        if (!this._connected || version !== this._requestVersion) return;
+        this.setStatus(error instanceof Error ? error.message : String(error), true);
+      }
+      this.render();
+    }
+
+    private bindAdapter(): void {
+      this._unsubscribe?.();
+      this._unsubscribe = null;
+      const deps = this._deps;
+      if (!deps || !this._connected) return;
+      let previousActive: string | null | undefined = this._state?.activeInstanceId;
+      this._unsubscribe = deps.subscribe((state) => {
+        const nextActive = state.activeInstanceId;
+        const shouldRender = !this._state
+          || this._state.units !== state.units
+          || this._state.tasks !== state.tasks
+          || this._state.projectInstances !== state.projectInstances
+          || this._state.activeInstanceId !== nextActive;
+        this._state = state;
+        if (shouldRender) this.render();
+        // 返回全局后重读非活跃实例的真实摘要；普通广播只更新本地待分配区。
+        if (previousActive != null && nextActive === null) void this.refresh();
+        previousActive = nextActive;
+      });
+    }
+
+    private query<T extends HTMLElement>(role: string): T | null {
+      return this.shadowRoot?.querySelector<T>(`[data-role="${role}"]`) ?? null;
+    }
+
+    private setStatus(text: string, error = false): void {
+      const status = this.query('status');
+      if (!status) return;
+      status.textContent = text;
+      status.dataset.tone = error ? 'error' : 'info';
+    }
+
+    private render(): void {
+      if (!this.shadowRoot || !this._connected) return;
+      this._model = resolveAtlasViewModel(this._projection, this._state, this._showArchived);
+      const model = this._model;
+      const summary = this.query('summary');
+      if (summary) summary.textContent = `${model.cards.length} 个项目同屏 · ${model.activeInstanceCount} 个活跃 · ${model.archivedCount} 个已归档`;
+      const empty = this.query('empty');
+      if (empty) empty.hidden = !model.empty;
+      const grid = this.query('grid');
+      if (grid) {
+        grid.hidden = model.empty;
+        grid.replaceChildren(...model.cards.map(buildCard));
+      }
+      const archivedSection = this.query('archived-section');
+      if (archivedSection) archivedSection.hidden = !this._showArchived || model.archivedCards.length === 0;
+      const archivedGrid = this.query('archived-grid');
+      if (archivedGrid) archivedGrid.replaceChildren(...model.archivedCards.map(buildCard));
+      const archivedToggle = this.query<HTMLInputElement>('show-archived');
+      if (archivedToggle) {
+        archivedToggle.checked = this._showArchived;
+        archivedToggle.disabled = model.archivedCount === 0;
+      }
+      const add = this.query<HTMLButtonElement>('add');
+      if (add) {
+        add.disabled = this._busy || this._deps?.port?.canAddProject !== true;
+        add.title = this._deps?.port?.canAddProject === true ? '选择本机目录并注册为 Instance' : '当前环境没有本机目录选择器';
+      }
+      const refresh = this.query<HTMLButtonElement>('refresh');
+      if (refresh) refresh.disabled = this._busy || !this._deps?.port;
+      const unassigned = this.query('unassigned');
+      if (unassigned) {
+        if (model.unassignedUnits.length === 0) {
+          unassigned.replaceChildren(element('span', 'empty-units', '没有未归属 Agent'));
+        } else {
+          unassigned.replaceChildren(...model.unassignedUnits.map(buildUnit));
+        }
+      }
+      const count = this.query('unassigned-count');
+      if (count) count.textContent = `${model.unassignedUnits.length} 个未归属 Agent`;
+    }
+
+    private enter(instanceId: string): void {
+      if (this._busy) return;
+      const card = [...this._model.cards, ...this._model.archivedCards]
+        .find((item) => item.instanceId === instanceId);
+      if (!card?.enterable) return;
+      this._deps?.dispatch({ type: 'project.enter', instanceId });
+    }
+
+    private async mutate(action: () => Promise<AtlasActionResult>): Promise<void> {
+      if (this._busy) return;
+      this._busy = true;
+      this.setStatus('正在更新项目…');
+      this.render();
+      try {
+        const result = await action();
+        if (!result.ok) {
+          this.setStatus(result.canceled ? '' : result.error ?? '操作失败', !result.canceled);
+          return;
+        }
+        await this.refresh();
+      } catch (error) {
+        this.setStatus(error instanceof Error ? error.message : String(error), true);
+      } finally {
+        if (this._connected) {
+          this._busy = false;
+          this.render();
+        }
+      }
+    }
+
+    private onClick = (event: Event): void => {
+      const target = event.target as HTMLElement | null;
+      const action = target?.closest<HTMLElement>('[data-action]');
+      if (action) {
+        const kind = action.dataset.action;
+        if (kind === 'refresh') { void this.refresh(); return; }
+        if (kind === 'add') {
+          const port = this._deps?.port;
+          if (port) void this.mutate(() => port.addProject());
+          return;
+        }
+        const instanceId = action.dataset.instanceId;
+        if (!instanceId) return;
+        if (kind === 'enter') { this.enter(instanceId); return; }
+        if (kind === 'archive' || kind === 'unarchive') {
+          const port = this._deps?.port;
+          if (port) void this.mutate(() => port.setArchived(instanceId, kind === 'archive'));
+        }
+        return;
+      }
+      const card = target?.closest<HTMLElement>('[data-role="project-card"]');
+      if (card?.dataset.instanceId) this.enter(card.dataset.instanceId);
+    };
+
+    private onKeydown = (event: Event): void => {
+      const keyboard = event as KeyboardEvent;
+      if (keyboard.key !== 'Enter' && keyboard.key !== ' ') return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('button, input')) return;
+      const card = target?.closest<HTMLElement>('[data-role="project-card"]');
+      if (!card?.dataset.instanceId) return;
+      event.preventDefault();
+      this.enter(card.dataset.instanceId);
+    };
+
+    private onArchiveToggle = (event: Event): void => {
+      this._showArchived = (event.target as HTMLInputElement).checked;
+      this.render();
+    };
+  }
+
+  customElements.define(ATLAS_SCREEN_TAG, AtlasScreen);
+  return AtlasScreen as unknown as typeof HTMLElement;
+}
+
+export function mountAtlasScreen(
+  deps: AtlasScreenDeps,
+  host: HTMLElement,
+): { readonly element: StratAtlasScreenElement; readonly unmount: () => void } {
+  defineAtlasScreen();
+  const screen = document.createElement(ATLAS_SCREEN_TAG) as StratAtlasScreenElement;
+  screen.deps = deps;
+  host.appendChild(screen);
+  return {
+    element: screen,
+    unmount: () => {
+      screen.deps = null;
+      screen.remove();
+    },
+  };
+}

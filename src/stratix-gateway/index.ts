@@ -20,6 +20,12 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { ensureDirSync } from 'fs-extra';
 
+import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
+import {
+  createAtlasInstanceId,
+  createNodeAtlasWorkspaceStore,
+  inspectAtlasDirectory,
+} from '../app/services/persistence/atlas-workspace-node';
 import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
 import {
   nodeProcessCwd,
@@ -44,6 +50,7 @@ import { AgentRuntimeService } from './agent-runtime/AgentRuntimeService';
 import agentRoutes from './api/routes/agent';
 import agentOrchestrationRoutes from './api/routes/agentOrchestration';
 import agentTaskRoutes from './api/routes/agentTask';
+import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
 import lraRoutes from './api/routes/lra';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
@@ -189,9 +196,11 @@ export async function startGatewayService(
   console.log('SQLite database initialized:', db.getPath());
   // 实例注册表（副本清单；默认沙盒恒在）—— **进程里唯一一份**：
   //   组合根用它装载副本，容量守门用它定位副本根（归档到 `.stratix/history`）。
+  const atlasWorkspaceStore = createNodeAtlasWorkspaceStore(path.join(dataDir, 'workspaces.json'));
   const instanceRegistry = createInstanceRegistryWithDefaultSandbox({
     cwd: nodeProcessCwd(),
     branch: nodeProcessGitBranch(),
+    views: atlasWorkspaceStore.load(),
   });
   // 编排链的**实例维度**接线（@since v3.3，task_206 / M2-09）：agent 的工作目录 =
   //   **实例注册表查到的 path**（不再由调用方自带 projectPath —— 该链路已退役）。
@@ -227,6 +236,7 @@ export async function startGatewayService(
     try {
       return bootStratixService({
         storage: serviceStorage,
+        dataDir,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
@@ -241,6 +251,13 @@ export async function startGatewayService(
     }
   })();
   const service = booted.service;
+  const atlasInstances = createAtlasInstanceService({
+    registry: instanceRegistry,
+    store: service.store,
+    inspectDirectory: inspectAtlasDirectory,
+    createInstanceId: createAtlasInstanceId,
+    persist: (views) => atlasWorkspaceStore.save(views),
+  });
   console.log(
     `[service] boot ok（characters=${booted.restore.characters} units=${booted.restore.units} ` +
       `records=${booted.restore.records} runtime=${service.runtime.running ? 'running' : 'stopped'}）`
@@ -273,6 +290,7 @@ export async function startGatewayService(
   app.use('/api/lra', lraRoutes);
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);
   app.use('/api/skills', skillRoutes);
+  app.use('/api/atlas', createAtlasRoutes({ projection: booted.atlas, instances: atlasInstances }));
   // 读 API（A3 / task_079）：SQLite 的只读门面 —— 写在本进程独占，读经这里。
   app.use('/api/storage', createStorageRoutes(serviceStorage));
   // 会话读 API（task_092）：同一前缀下的会话那半边（摘要列表 + 事件流；同样只读）。

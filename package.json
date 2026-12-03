@@ -33,6 +33,7 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
+    "integrate": "tsx src/app/services/integration-pipeline-cli.ts",
     "test:arch": "jest src/architecture",
     "arch:scan": "tsx scripts/arch-scan.ts",
     "arch:scan:strict": "tsx scripts/arch-scan.ts --strict",

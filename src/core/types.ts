@@ -108,6 +108,18 @@ export const MAX_TASK_PROMPT_LEN = 20_000;
 export const MAX_TASK_SUMMARY_LEN = 2_000;
 
 /**
+ * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
+ * 任务自身未指定时由 app 层服务默认值接手，最终回落到这里；持久化老行的 NULL 也按此值读取。
+ */
+export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
+
+/** 启用 idle 看门狗但未给具体阈值时的推荐值：大于正常模型首 token 延迟。 */
+export const DEFAULT_TASK_IDLE_TIMEOUT_MS = 180_000;
+
+/** 启用输出事件预算但未给具体上限时的推荐值。 */
+export const DEFAULT_TASK_MAX_OUTPUT_EVENTS = 10_000;
+
+/**
  * @since v3.40（task_091）会话记录条数上限（core/session 强制）。
  * 与 MAX_MISSIONS / MAX_TASKS 同一理由：sessions 随 WorldState 全量广播，必须有界。
  * 超限时先丢**已关闭（closed）**的最旧会话（FIFO）；全是活会话时腾不出位置就拒绝新建
@@ -527,6 +539,29 @@ export interface CharacterTask {
    * 走可选增补（与 missionId 同款惯例）：契约增补不许破既有 CharacterTask 构造点的编译。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /**
+   * @since v3.50（task-timeout）这条任务每一轮 CLI 执行的超时（毫秒）。
+   * 首轮与计划批准后的续段共用；缺省 = app 层服务默认值，最终回落 DEFAULT_TASK_TIMEOUT_MS。
+   * 走可选增补（与 missionId / instanceId 同款惯例）：契约增补不破既有构造点与老快照。
+   */
+  readonly timeoutMs?: number;
+  /** 可选 idle 超时；缺省 = 不启用，保持任务既有行为。 */
+  readonly idleTimeoutMs?: number;
+  /** 可选输出事件预算；缺省 = 不限，保持任务既有行为。 */
+  readonly maxOutputEvents?: number;
+  /**
+   * 可选隔离工作区规格。缺省 = 沿用活跃实例目录（旧行为）；给出时由 app/Node 执行环
+   * 固定 base commit、创建独立 git worktree，并把分支随任务快照保留供审计。
+   */
+  readonly workspace?: TaskWorkspaceSpec;
+}
+
+/** 派单时的隔离工作区声明；baseRef / branch 缺省分别由执行环解析为 HEAD / stratix/<taskId>。 */
+export interface TaskWorkspaceSpec {
+  readonly baseRef?: string;
+  readonly branch?: string;
+  /** true（缺省）= 任务终态后保留目录；false = 保存 WIP commit/diff/log 后回收目录。 */
+  readonly retain?: boolean;
 }
 
 // ============================================================================
@@ -1874,6 +1909,14 @@ export type HudCommand =
       prompt: string;
       targetCharacterId?: string;
       missionId?: string | null;
+      /** @since v3.50（task-timeout）可选单任务超时；缺省保持 app 层既有默认值。 */
+      timeoutMs?: number;
+      /** 可选 idle 超时；缺省不启用。 */
+      idleTimeoutMs?: number;
+      /** 可选输出事件预算；缺省不限。 */
+      maxOutputEvents?: number;
+      /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
+      workspace?: TaskWorkspaceSpec;
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;

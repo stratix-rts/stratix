@@ -11,7 +11,8 @@
  *
  * 取消语义（AGENT-MATRIX「集成要点」第 5 条）：
  *   AbortSignal → 立刻 killTree（**整个进程树**）→ 流以 error{code:'aborted'} 收尾。
- *   超时走同一条路径，只是错误码是 timeout —— 两条路径的清理动作完全一样，不分叉。
+ *   超时走同一条路径，只是错误码不同（wall-clock=timeout / idle=idle_timeout /
+ *   输出预算=output_budget_exceeded）—— 各条路径的清理动作完全一样，不分叉。
  *
  * stderr 收割（@since v3.31，task_055）：adapter 可选地解析 stderr 行（parseStderrLine），
  *   session 事件在进程退出、stderr 排干之后统一上送（见下「stderr 收割」注）。
@@ -116,7 +117,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      * 只有对外的错误码不同。故用个字段记原因，而不是两个布尔量（两个布尔量容易漏判：
      * 超时后进程非 0 退出，若先判「非 0 退出」就会把超时误报成 CLI 失败）。
      */
-    let terminateReason: 'aborted' | 'timeout' | null = null;
+    let terminateReason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded' | null = null;
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
     /** 已经报过错就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
@@ -134,7 +135,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       return true;
     };
 
-    const terminate = (reason: 'aborted' | 'timeout'): void => {
+    const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
+      // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
+      if (terminateReason !== null) return;
       terminateReason = reason;
       try {
         handle.killTree('SIGTERM');
@@ -149,6 +152,34 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     if (effective.timeoutMs !== undefined && effective.timeoutMs > 0) {
       timer = setTimeout(() => terminate('timeout'), effective.timeoutMs);
     }
+
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const noteOutputActivity = (): void => {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
+      if (
+        terminateReason === null &&
+        effective.idleTimeoutMs !== undefined &&
+        effective.idleTimeoutMs > 0
+      ) {
+        idleTimer = setTimeout(() => terminate('idle_timeout'), effective.idleTimeoutMs);
+      }
+    };
+    // 首 token 也受 idle 看门狗保护；缺省 / 非正数不装 timer ⇒ 未传参数时行为不变。
+    noteOutputActivity();
+
+    let outputEventCount = 0;
+    /** true = 这条事件在预算内可以上送；false = 已超额并终止，不再上送业务事件。 */
+    const admitOutputEvent = (): boolean => {
+      if (terminateReason !== null) return false;
+      if (effective.maxOutputEvents === undefined || effective.maxOutputEvents <= 0) return true;
+      if (outputEventCount >= effective.maxOutputEvents) {
+        terminate('output_budget_exceeded');
+        return false;
+      }
+      outputEventCount += 1;
+      return true;
+    };
 
     if (effective.signal) {
       if (effective.signal.aborted) {
@@ -185,12 +216,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (adapter.outputMode === 'jsonl') {
         for await (const line of handle.stdout) {
           if (line.trim().length === 0) continue;
+          noteOutputActivity();
           const events = safeParse(adapter, line, logger);
           for (const event of events) {
             if (event.type === 'message') lastText = event.text;
             if (event.type === 'session') {
               if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
             }
+            if (!admitOutputEvent()) continue;
             if (event.type === 'error') failed = true;
             yield event;
           }
@@ -201,6 +234,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   而 pretty-print 的 JSON 逐行解必然失败（每行都不是完整 JSON）。
         const chunks: string[] = [];
         for await (const line of handle.stdout) {
+          if (line.trim().length > 0) noteOutputActivity();
           chunks.push(line);
         }
         const whole = chunks.join('\n').trim();
@@ -212,35 +246,55 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               if (event.type === 'session') {
                 if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
               }
+              if (!admitOutputEvent()) continue;
               if (event.type === 'error') failed = true;
               yield event;
             }
           } else if (adapter.outputMode === 'text') {
             // 解析不出来 = 这就是一段普通文本（kimi 的常态）—— 整段当一条消息。
-            lastText = whole;
-            yield { type: 'message', text: whole };
+            if (!admitOutputEvent()) {
+              // 预算已终止：不把整段文本再当作一条正常回复上送。
+            } else {
+              lastText = whole;
+              yield { type: 'message', text: whole };
+            }
           } else {
             // json 模式却解析不出来：输出坏了，必须报错而不是假装没事。
-            failed = true;
-            yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error' };
+            if (!admitOutputEvent()) {
+              // 预算已终止：统一由下方终止原因收尾。
+            } else {
+              failed = true;
+              yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error' };
+            }
           }
         }
       }
 
       const exitCode = await handle.exit;
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
       // 进程退出后排干 stderr（exit 在 stdio 关闭后落地，泵此时必然很快结束）：
       // 一是为了非 0 退出的错误尾巴更完整，二是让 stderr 收割的 session 事件先于收尾事件上送。
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
       for (const event of stderrSessions) {
         if (event.type !== 'session') continue; // 类型双保险（钩子契约已限 session/error）
         if (!applySession(event.sessionId)) continue; // 与 stdout 重复的同一个 id 不重复上送
+        if (!admitOutputEvent()) continue;
         yield event;
       }
 
       if (terminateReason) {
+        const message =
+          terminateReason === 'timeout'
+            ? '调用超时，已终止进程'
+            : terminateReason === 'idle_timeout'
+              ? `连续 ${effective.idleTimeoutMs}ms 无输出，已终止进程`
+              : terminateReason === 'output_budget_exceeded'
+                ? `输出事件数超过预算 ${effective.maxOutputEvents}，已终止进程`
+                : '调用被取消，已终止进程';
         yield {
           type: 'error',
-          message: terminateReason === 'timeout' ? '调用超时，已终止进程' : '调用被取消，已终止进程',
+          message,
           code: terminateReason,
         };
         return;
@@ -260,6 +314,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       yield { type: 'done', exitCode, text: lastText, sessionId };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
     }

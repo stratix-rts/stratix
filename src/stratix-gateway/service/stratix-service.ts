@@ -136,6 +136,8 @@ export type StratixTaskExecutionOptions = ServiceTaskExecutionPorts & {
    * 单测注入 fake adapter（echo 型测试替身）。
    */
   readonly createTransport?: TaskTransportFactory;
+  /** 失败现场的数据目录；gateway 启动时传与 SQLite 相同的 dataDir。 */
+  readonly dataDir?: string;
 };
 
 /** 组合根的可选注入端口（全部可缺席，缺席即降级，不报错）。 */

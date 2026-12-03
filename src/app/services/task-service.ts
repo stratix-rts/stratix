@@ -159,7 +159,18 @@ import type {
   WorldEvent,
   WorldState,
 } from '../../core/types';
-import { MISSION_TITLE_PENDING, NOTICE_TTL_MS, TASK_PLAN_WAIT_MARKER } from '../../core/types';
+import {
+  DEFAULT_TASK_TIMEOUT_MS,
+  MISSION_TITLE_PENDING,
+  NOTICE_TTL_MS,
+  TASK_PLAN_WAIT_MARKER,
+} from '../../core/types';
+
+export {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  DEFAULT_TASK_TIMEOUT_MS,
+} from '../../core/types';
 
 import type { SpawnOptions, TransportErrorCode, TransportEvent } from './cli-transport/transport';
 import {
@@ -177,8 +188,18 @@ import {
   type SessionReferenceService,
 } from './session-reference';
 import { resolveStratixContextBlock, type StratixContextSource } from './stratix-context';
+import {
+  appendTaskArtifactNotice,
+  taskArtifactRescueNotice,
+  type TaskArtifactRescue,
+} from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
 import { createTaskSessionRecorder } from './task-session-recorder';
+import {
+  taskWorkspaceSettlementNotice,
+  type TaskWorkspaceLease,
+  type TaskWorkspaceLifecycle,
+} from './task-workspace-lifecycle';
 
 // ============================================================================
 // 端口与常量
@@ -226,10 +247,11 @@ export interface TaskPersistRecord {
    * 缺省 / null = 未标注（老行 / 不带归属的来件）。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /** @since v3.50（task-timeout）：任务自身超时；缺省 / NULL 老行按 DEFAULT_TASK_TIMEOUT_MS 读取。 */
+  readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
+  readonly maxOutputEvents?: number;
 }
-
-/** 任务单轮执行超时（ms）。CLI 跑任务比聊天长得多，取 035 档主进程上限：10 分钟。 */
-export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
@@ -256,6 +278,8 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   spawn_failed: 'CLI 拉起失败',
   aborted: '已中断',
   timeout: '执行超时',
+  idle_timeout: '空闲超时',
+  output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
 };
@@ -485,6 +509,9 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.instanceId !== undefined && task.instanceId !== null
       ? { instanceId: task.instanceId }
       : {}),
+    ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
+    ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
+    ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
   };
 }
 
@@ -609,8 +636,19 @@ export interface TaskServiceDeps {
    *   - provider 抛错 ⇒ 吞错降级为无块（「上下文是增强，不是依赖」，不绑架任务回路）。
    */
   readonly provideProjectContext?: ProjectContextSource;
-  /** 单轮执行超时；缺省 DEFAULT_TASK_TIMEOUT_MS（10min，主进程上限同档）。 */
+  /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
+  /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
+  readonly idleTimeoutMs?: number;
+  /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
+  readonly maxOutputEvents?: number;
+  /**
+   * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
+   * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
+   */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /** 可选任务级 worktree 托管器；仅 task.workspace 非空时调用。 */
+  readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
   /** 日志口；缺省静默。 */
   readonly logger?: (line: string) => void;
   /**
@@ -671,7 +709,19 @@ export interface TaskService {
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const executionOptionsFor = (task: CharacterTask): Pick<
+    SpawnOptions,
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
+  > => {
+    const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
+    const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    return {
+      timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+    };
+  };
   /**
    * 派发 cwd 供给口（@since v3.44，task_166）：缺省恒 undefined（M0 行为不变）。
    * 每轮派发现问一次 —— 活跃实例可在两次派发之间换（取值点见 dispatch-cwd.ts）。
@@ -703,6 +753,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      * 否则重讲出来的就不是用户交代的那件事了（同 session 续发时上下文里已经有了）。
      */
     readonly referenceBlock: string;
+    /** 首轮与续段必须落在同一租约，不能因活跃实例切换而改 cwd。 */
+    readonly workspaceLease: TaskWorkspaceLease | null;
   }
   const awaitingTasks = new Map<string, AwaitingEntry>();
 
@@ -827,8 +879,69 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       characterId: record.characterId,
       prompt: record.prompt,
       outcome: completed ? 'completed' : 'failed',
-      summary: completed ? (stateTaskSummary(record.id) ?? '') : record.output,
+      // 托管工作区会在 completeTask 之前保存现场，此时状态摘要尚未写入；用终态记录全文兑底，
+      // 避免 session.log 的 completed 事件带空摘要。
+      summary: completed ? (stateTaskSummary(record.id) || record.output) : record.output,
     });
+  };
+
+  /**
+   * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
+   *
+   * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
+   * 终态幂等保证随后 settle 不会记第二遍。只有真正派发了 cwd 的执行路径会进这里，
+   * 所以守门拦截 / completed 不会意外产生现场。
+   */
+  const failTaskWithRescue = async (
+    task: CharacterTask,
+    reason: string,
+    cwd: string | undefined,
+    workspaceLease: TaskWorkspaceLease | null = null
+  ): Promise<void> => {
+    let output = reason;
+    if (workspaceLease) {
+      output = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
+    } else if (deps.rescueTaskArtifacts && cwd) {
+      try {
+        recordTaskSession({
+          ...taskEventToRecord(task),
+          status: 'failed',
+          output: reason,
+        });
+        const rescued = await deps.rescueTaskArtifacts({
+          taskId: task.id,
+          cwd,
+          sessionLog: recorder.sessionLog(task.id),
+        });
+        if (rescued) {
+          output = appendTaskArtifactNotice(output, taskArtifactRescueNotice(cwd, rescued));
+        }
+      } catch (error) {
+        // 保存现场是旁路：注入件即便违约抛错，也只能记日志，原失败原因一字不改。
+        logger(`[task-service] 工作区现场保存抛错（${task.id}）：${describe(error)}`);
+      }
+    }
+    manager.failTask(task.id, output);
+  };
+
+  /** 托管工作区在任务相位收尾前落 commit/diff/log，确保终态回调发生时现场已完整。 */
+  const settleTaskWorkspace = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    outcome: 'completed' | 'failed',
+    output: string
+  ): Promise<string> => {
+    recordTaskSession({ ...taskEventToRecord(task), status: outcome, output });
+    try {
+      const result = await lease.settle({ outcome, sessionLog: recorder.sessionLog(task.id) });
+      const notice = taskWorkspaceSettlementNotice(lease, result);
+      logger(`[task-service] ${notice}`);
+      return appendTaskArtifactNotice(output, notice);
+    } catch (error) {
+      const notice = `任务工作区 ${lease.branch} 收尾失败：${describe(error)}；请检查登记处并保留现场`;
+      logger(`[task-service] ${notice}`);
+      return appendTaskArtifactNotice(output, notice);
+    }
   };
 
   /**
@@ -960,9 +1073,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 挂起任务占位不占队列（它早已出队），这里不需要动 queues。
    */
   const releaseAwaitingHold = (task: CharacterTask): void => {
+    const entry = awaitingTasks.get(task.id);
     awaitingTasks.delete(task.id);
-    busy.delete(task.characterId);
-    pump(task.characterId);
+    const release = (): void => {
+      busy.delete(task.characterId);
+      pump(task.characterId);
+    };
+    if (entry?.workspaceLease) {
+      void settleTaskWorkspace(task, entry.workspaceLease, 'failed', task.output)
+        .catch(() => undefined) // settleTaskWorkspace 已兜底；这里绝不把 busy 永久占住。
+        .then(release);
+    } else {
+      release();
+    }
   };
 
   /**
@@ -1128,6 +1251,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     let output = '';
     // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
     let sessionId: string | null = null;
+    const sourceCwd = resolveDispatchCwd(cwdProvider, logger);
+    let workspaceLease: TaskWorkspaceLease | null = null;
+    if (task.workspace) {
+      if (!deps.workspaceLifecycle || !sourceCwd) {
+        manager.failTask(task.id, '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器');
+        return 'settled';
+      }
+      try {
+        workspaceLease = await deps.workspaceLifecycle.prepare({
+          taskId: task.id,
+          sourceCwd,
+          workspace: task.workspace,
+        });
+        recorder.step(task.id, '工作区已创建', `${workspaceLease.branch} @ ${workspaceLease.cwd}`);
+      } catch (error) {
+        manager.failTask(task.id, `隔离工作区创建失败：${describe(error)}`);
+        return 'settled';
+      }
+    }
+    const cwd = workspaceLease?.cwd ?? sourceCwd;
 
     try {
       const transport = transportFor(kind);
@@ -1137,8 +1280,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
-        timeoutMs,
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        ...executionOptionsFor(task),
+        cwd,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1170,6 +1313,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
                   kind,
                   sessionId,
                   referenceBlock: references.block,
+                  workspaceLease,
                 });
                 // 会话埋点（@since v3.46，task_105）：关键节点二 —— 计划待批准（门在等人裁决）。
                 recorder.step(task.id, '计划待批准', draft);
@@ -1180,10 +1324,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             }
           }
           // 空输出也给一句占位（与 chat 的空回复占位同一口径），失败/成功都有可读的 output。
-          const fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
+          let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字，core 侧收口）。
           // 记在 completeTask **之前**：收尾事件（completed）之后会话即终态，终态拒收事件。
           recorder.outputTail(task.id, output);
+          if (workspaceLease) {
+            fullText = await settleTaskWorkspace(task, workspaceLease, 'completed', fullText);
+          }
           const finished = manager.completeTask(task.id, fullText); // 状态里存摘要
           // 成果物解析（task_048）：同步算、永不抛（解析器内部兜底空）；解析不出 → 缺省字段。
           // 空输出（占位文案）不解析 —— 占位符不是执行产出，解析它只会造出假 summary。
@@ -1207,18 +1354,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, workspaceLease);
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
       }
       // 流自然结束却没有 done / error —— runtime 契约上不该发生，防御性失败收尾。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, workspaceLease);
     } catch (error) {
       // runtime 不该抛（内部全转 error 事件）；真抛了也要给任务一个 failed 收尾，别把它吊死在 running。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, workspaceLease);
     }
     return 'settled';
   };
@@ -1249,15 +1396,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
           );
     let output = '';
+    const cwd = entry.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger);
     try {
       const transport = transportFor(kind);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
         sessionId,
-        timeoutMs,
+        ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        cwd,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1265,9 +1413,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'done') {
-          const fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
+          let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
+          if (entry.workspaceLease) {
+            fullText = await settleTaskWorkspace(task, entry.workspaceLease, 'completed', fullText);
+          }
           const finished = manager.completeTask(task.id, fullText);
           const artifactsJson =
             output.length > 0 ? serializeTaskArtifacts(parseTaskArtifacts(fullText)) : '';
@@ -1287,16 +1438,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, entry.workspaceLease);
           return;
         }
         // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
       }
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, entry.workspaceLease);
     } catch (error) {
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, entry.workspaceLease);
     } finally {
       busy.delete(task.characterId);
       pump(task.characterId);
