@@ -736,7 +736,7 @@ export function createChatService(deps: ChatServiceDeps): ChatService {
         signal: run.controller.signal,
         timeoutMs,
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        cwd: resolveDispatchCwd(cwdProvider, logger, characterId),
       })) {
         if (event.type === 'message') {
           sawText = true;

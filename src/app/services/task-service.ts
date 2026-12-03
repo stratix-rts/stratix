@@ -705,6 +705,20 @@ export interface TaskService {
   isBusy(characterId: string): boolean;
   /** 某角色的待执行队列长度（观察口：038 的队列可见性读 WorldState，这里仅供测试）。 */
   queueLength(characterId: string): number;
+  /**
+   * Atlas 归属移动专用：暂停后续出队；若正在执行则 abort 并等待 task_163 现场保存完成。
+   * 返回的 release 必须在归属事务结束（成功或失败）后调用，期间新任务只排队、不派发。
+   */
+  stopForAssignmentMove(characterId: string): Promise<TaskAssignmentMoveStop>;
+}
+
+export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
+
+export interface TaskAssignmentMoveStop {
+  /** 被停止的任务；调用时不在执行则为 null。 */
+  readonly taskId: string | null;
+  /** 释放移动期间的出队锁。幂等。 */
+  readonly release: () => void;
 }
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
@@ -734,6 +748,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const queues = new Map<string, CharacterTask[]>();
   /** 正在执行的角色集合（并发 1 的执行纪律；core 侧另有状态机兜底）。 */
   const busy = new Set<string>();
+  /** 归属事务期间锁住出队；运行中的那一条仍由 activeRuns 负责 abort 与现场保存。 */
+  const assignmentHolds = new Set<string>();
+  interface ActiveTaskRun {
+    readonly taskId: string;
+    readonly controller: AbortController;
+    readonly done: Promise<void>;
+    readonly finish: () => void;
+  }
+  /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
+  const activeRuns = new Map<string, ActiveTaskRun>();
   /** kind → transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
   const transports = new Map<AgentKind, TaskTransportPort>();
 
@@ -1139,7 +1163,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 已被取消/收尾 → 跳过继续泵（task_047：cancelled 绝不进 transport）。
    */
   const pump = (characterId: string): void => {
-    if (busy.has(characterId)) return;
+    if (busy.has(characterId) || assignmentHolds.has(characterId)) return;
     const queue = queues.get(characterId);
     if (!queue || queue.length === 0) return;
     const task = queue.shift();
@@ -1190,8 +1214,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       });
   };
 
-  /** 一轮任务执行的完整生命周期（守门已过）；返回 'awaiting' = 挂起占位（task_049）。 */
+  const trackActiveRun = (task: CharacterTask): ActiveTaskRun => {
+    let finish = (): void => { /* 构造时替换 */ };
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    const entry: ActiveTaskRun = {
+      taskId: task.id,
+      controller: new AbortController(),
+      done,
+      finish,
+    };
+    activeRuns.set(task.characterId, entry);
+    return entry;
+  };
+
+  /** 包装 actual run：无论成功、失败或 abort，都先解除 active 句柄再唤醒停止方。 */
   const runTask = async (
+    task: CharacterTask,
+    character: CharacterView,
+    kind: AgentKind
+  ): Promise<'awaiting' | 'settled'> => {
+    const active = trackActiveRun(task);
+    try {
+      return await runTaskInner(task, character, kind);
+    } finally {
+      activeRuns.delete(task.characterId);
+      active.finish();
+    }
+  };
+
+  /** 一轮任务执行的完整生命周期（守门已过）；返回 'awaiting' = 挂起占位（task_049）。 */
+  const runTaskInner = async (
     task: CharacterTask,
     character: CharacterView,
     kind: AgentKind
@@ -1245,13 +1297,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       references.block.length > 0 ? references.block : undefined,
       {
         askTitle: titlePending,
-        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger) || undefined,
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
       }
     );
     let output = '';
     // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
     let sessionId: string | null = null;
-    const sourceCwd = resolveDispatchCwd(cwdProvider, logger);
+    const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
     let workspaceLease: TaskWorkspaceLease | null = null;
     if (task.workspace) {
       if (!deps.workspaceLifecycle || !sourceCwd) {
@@ -1280,6 +1332,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
+        signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
         cwd,
       })) {
@@ -1378,6 +1431,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * busy 释放放在 finally：任何路径都不许把角色吊死在审批门后。
    */
   const runContinuation = async (entry: AwaitingEntry): Promise<void> => {
+    const active = trackActiveRun(entry.task);
+    try {
+      await runContinuationInner(entry);
+    } finally {
+      activeRuns.delete(entry.task.characterId);
+      active.finish();
+    }
+  };
+
+  const runContinuationInner = async (entry: AwaitingEntry): Promise<void> => {
     const { task, character, kind, sessionId } = entry;
     const plan = task.plan ?? '';
     const prompt =
@@ -1396,13 +1459,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
           );
     let output = '';
-    const cwd = entry.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger);
+    const cwd = entry.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     try {
       const transport = transportFor(kind);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
         sessionId,
+        signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
@@ -1472,5 +1536,42 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     isBusy: (characterId: string): boolean => busy.has(characterId),
 
     queueLength: (characterId: string): number => queues.get(characterId)?.length ?? 0,
+
+    stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
+      assignmentHolds.add(characterId);
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        assignmentHolds.delete(characterId);
+        pump(characterId);
+      };
+      const active = activeRuns.get(characterId);
+      const awaiting = [...awaitingTasks.values()].find((entry) => entry.task.characterId === characterId);
+      const taskId = active?.taskId ?? awaiting?.task.id ?? null;
+      try {
+        if (active) {
+          active.controller.abort(TASK_ASSIGNMENT_MOVE_STOP_REASON);
+          await active.done;
+        } else if (awaiting) {
+          // 审批挂起没有 transport 可 abort；走同一失败现场保存，再由 task.failed 释放挂单。
+          // worktree 由 releaseAwaitingHold 的 lease.settle 保存，不能在这里重复 settle。
+          const cwd = awaiting.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, characterId);
+          if (awaiting.workspaceLease) {
+            manager.failTask(awaiting.task.id, TASK_ASSIGNMENT_MOVE_STOP_REASON);
+          } else {
+            await failTaskWithRescue(awaiting.task, TASK_ASSIGNMENT_MOVE_STOP_REASON, cwd);
+          }
+        }
+        // active.done 在 runTask finally 触发；pump 的 .then 与审批 lease 收尾可能还晚一拍。
+        while (busy.has(characterId) || activeRuns.has(characterId) || awaitingTasks.has(characterId)) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+        return { taskId, release };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
   };
 }

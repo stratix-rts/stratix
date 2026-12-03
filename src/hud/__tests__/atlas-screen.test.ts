@@ -19,6 +19,8 @@ import type {
   WorldState,
 } from '../../core/types';
 
+import { bindAtlasAgentMoveCommands, type AtlasMoveActionResult } from '../lib/atlas-move-command';
+
 import {
   abbreviateAtlasPath,
   resolveAtlasViewModel,
@@ -116,6 +118,8 @@ interface Harness {
   readonly port: AtlasScreenPort;
   readonly archived: jest.Mock<Promise<AtlasActionResult>, [string, boolean]>;
   readonly added: jest.Mock<Promise<AtlasActionResult>, []>;
+  readonly moved: jest.Mock<Promise<AtlasMoveActionResult>, [string, string | null, boolean?]>;
+  readonly confirmMove: jest.Mock<Promise<boolean>, [string]>;
   emit(state: WorldState): void;
   subscriberCount(): number;
   unmount(): void;
@@ -126,12 +130,16 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
   const subscribers = new Set<(state: WorldState) => void>();
   const archived = jest.fn(async (_id: string, _value: boolean): Promise<AtlasActionResult> => ({ ok: true }));
   const added = jest.fn(async (): Promise<AtlasActionResult> => ({ ok: true }));
+  const moved = jest.fn(async (_unit: string, _target: string | null, _force?: boolean): Promise<AtlasMoveActionResult> => ({ ok: true }));
+  const confirmMove = jest.fn(async (_message: string): Promise<boolean> => true);
   const port: AtlasScreenPort = {
     canAddProject: true,
     read: jest.fn(async () => projection),
     addProject: added,
     setArchived: archived,
+    moveAgent: moved,
   };
+  const unbindMove = bindAtlasAgentMoveCommands(port, confirmMove);
   const host = document.createElement('div');
   document.body.appendChild(host);
   const mounted = mountAtlasScreen({
@@ -149,9 +157,11 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
     port,
     archived,
     added,
+    moved,
+    confirmMove,
     emit: (next) => subscribers.forEach((handler) => handler(next)),
     subscriberCount: () => subscribers.size,
-    unmount: () => { mounted.unmount(); host.remove(); },
+    unmount: () => { unbindMove(); mounted.unmount(); host.remove(); },
   };
 }
 
@@ -168,6 +178,21 @@ function qa<T extends HTMLElement>(screen: StratAtlasScreenElement, selector: st
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 6; index += 1) await Promise.resolve();
+}
+
+function dragUnit(source: HTMLElement, target: HTMLElement): void {
+  const values = new Map<string, string>();
+  const dataTransfer = {
+    effectAllowed: 'move',
+    setData: (kind: string, value: string) => { values.set(kind, value); },
+    getData: (kind: string) => values.get(kind) ?? '',
+  } as unknown as DataTransfer;
+  const start = new Event('dragstart', { bubbles: true, cancelable: true });
+  Object.defineProperty(start, 'dataTransfer', { value: dataTransfer });
+  source.dispatchEvent(start);
+  const drop = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, 'dataTransfer', { value: dataTransfer });
+  target.dispatchEvent(drop);
 }
 
 const restoreGlobals: Array<() => void> = [];
@@ -368,6 +393,42 @@ describe('Atlas 组件', () => {
     expect(pool.textContent).toContain('free');
     expect(pool.textContent).not.toContain('owned');
     expect(pool.querySelector('.unit')?.getAttribute('data-status-color')).toBe('green');
+    h.unmount();
+  });
+
+  it('拖拽与移动端口走同一请求通路；执行中取消不强停，确认后才带 force 重试', async () => {
+    const projection = projectionWith(
+      input('alpha', [unit('worker', 'alpha', { status: 'busy' })], [task('work', 'worker', 'alpha')]),
+      input('beta', [], []),
+    );
+    const h = mountHarness(projection);
+    await h.screen.refresh();
+    const alpha = q(h.screen, '[data-instance-id="alpha"][data-role="project-card"]')!;
+    const beta = q(h.screen, '[data-instance-id="beta"][data-role="project-card"]')!;
+    const worker = alpha.querySelector<HTMLElement>('[data-role="unit"]')!;
+
+    h.moved.mockResolvedValueOnce({ ok: false, requiresConfirmation: true, error: '是否强制停止当前工作？' });
+    h.confirmMove.mockResolvedValueOnce(false);
+    dragUnit(worker, beta);
+    await flush();
+    expect(h.moved).toHaveBeenCalledTimes(1);
+    expect(h.moved).toHaveBeenLastCalledWith('unit_worker', 'beta', false);
+    expect(q(h.screen, 'status')?.textContent).toContain('保持原归属');
+
+    h.moved.mockClear();
+    h.moved
+      .mockResolvedValueOnce({ ok: false, requiresConfirmation: true, error: '是否强制停止当前工作？' })
+      .mockResolvedValueOnce({ ok: true });
+    h.confirmMove.mockResolvedValueOnce(true);
+    const currentWorker = q<HTMLElement>(h.screen, '[data-instance-id="alpha"] [data-role="unit"]')!;
+    const currentBeta = q<HTMLElement>(h.screen, '[data-instance-id="beta"][data-role="project-card"]')!;
+    dragUnit(currentWorker, currentBeta);
+    await flush();
+    expect(h.moved.mock.calls).toEqual([
+      ['unit_worker', 'beta', false],
+      ['unit_worker', 'beta', true],
+    ]);
+    expect(h.confirmMove).toHaveBeenCalledTimes(2);
     h.unmount();
   });
 

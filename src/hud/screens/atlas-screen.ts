@@ -7,6 +7,11 @@
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import {
+  requestAtlasAgentMove,
+  type AtlasMoveActionResult,
+  type AtlasMovePort,
+} from '../lib/atlas-move-command';
 import { zVar } from '../theme/layer-tokens';
 
 import {
@@ -35,7 +40,7 @@ export type AtlasActionResult =
   | { readonly ok: false; readonly canceled?: boolean; readonly error?: string };
 
 /** 组合根实现的窄端口；HUD 不认识 HTTP、Electron 或文件系统。 */
-export interface AtlasScreenPort {
+export interface AtlasScreenPort extends AtlasMovePort {
   readonly canAddProject: boolean;
   read(): Promise<AtlasProjection>;
   /** 选择本机目录并注册；用户取消返回 canceled，不算错误。 */
@@ -160,6 +165,9 @@ const ATLAS_STYLE = `
   .unit[data-status-color="blue"] .agent-icon { border-color: var(--srf-accent); }
   .unit[data-status-color="dark"] { opacity: .48; }
   .unit[data-status-color="dark"] .agent-icon { border-color: var(--srf-border-strong); }
+  .unit[draggable="true"] { cursor: grab; }
+  .unit[data-dragging="true"] { opacity: .45; }
+  [data-drop-active="true"] { outline: 2px solid var(--srf-accent); outline-offset: 2px; }
   .card[data-render-mode="live"] .unit[data-status="executing"] .agent-icon { animation: atlas-work var(--srf-motion-environment) ease-in-out infinite; }
   .unit-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: var(--srf-font-size-xs); }
   .empty-units { align-self: center; color: var(--srf-text-disabled); font-size: var(--srf-font-size-sm); }
@@ -199,6 +207,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function buildUnit(unit: AtlasUnitSummary): HTMLElement {
   const el = element('span', 'unit');
+  el.draggable = true;
   el.dataset.role = 'unit';
   el.dataset.unitId = unit.id;
   el.dataset.status = unit.status;
@@ -317,6 +326,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
     private _showArchived = false;
     private _requestVersion = 0;
     private _busy = false;
+    private _draggedUnitId: string | null = null;
     private _connected = false;
     private _staticRefreshTimer: ReturnType<typeof setInterval> | null = null;
     private _liveFrameRequest: number | null = null;
@@ -384,6 +394,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
         </main>`;
       root.addEventListener('click', this.onClick);
       root.addEventListener('keydown', this.onKeydown);
+      root.addEventListener('dragstart', this.onDragStart);
+      root.addEventListener('dragover', this.onDragOver);
+      root.addEventListener('drop', this.onDrop);
+      root.addEventListener('dragend', this.onDragEnd);
       root.querySelector('[data-role="show-archived"]')?.addEventListener('change', this.onArchiveToggle);
       this.bindAdapter();
       void this.refresh();
@@ -402,6 +416,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
       const root = this.shadowRoot;
       root?.removeEventListener('click', this.onClick);
       root?.removeEventListener('keydown', this.onKeydown);
+      root?.removeEventListener('dragstart', this.onDragStart);
+      root?.removeEventListener('dragover', this.onDragOver);
+      root?.removeEventListener('drop', this.onDrop);
+      root?.removeEventListener('dragend', this.onDragEnd);
       root?.querySelector('[data-role="show-archived"]')?.removeEventListener('change', this.onArchiveToggle);
     }
 
@@ -630,6 +648,83 @@ export function defineAtlasScreen(): typeof HTMLElement {
           this.render();
         }
       }
+    }
+
+    private async moveAgent(unitId: string, targetInstanceId: string | null): Promise<AtlasMoveActionResult> {
+      if (this._busy) return { ok: false, error: '另一个 Atlas 操作仍在进行' };
+      this._busy = true;
+      this.setStatus('正在移动 Agent…');
+      this.render();
+      try {
+        const result = await requestAtlasAgentMove(this, { unitId, targetInstanceId });
+        if (result.ok) {
+          this.setStatus(targetInstanceId === null ? 'Agent 已移回待分配区' : 'Agent 已加入目标项目');
+          await this.refresh();
+        } else {
+          this.setStatus(result.error ?? '移动失败', result.canceled !== true);
+        }
+        return result;
+      } catch (error) {
+        const result = { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+        this.setStatus(result.error, true);
+        return result;
+      } finally {
+        if (this._connected) {
+          this._busy = false;
+          this.render();
+        }
+      }
+    }
+
+    private onDragStart = (event: Event): void => {
+      const drag = event as DragEvent;
+      const unit = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-role="unit"]');
+      const unitId = unit?.dataset.unitId;
+      if (!unit || !unitId || this._busy) {
+        event.preventDefault();
+        return;
+      }
+      this._draggedUnitId = unitId;
+      unit.dataset.dragging = 'true';
+      if (drag.dataTransfer) {
+        drag.dataTransfer.effectAllowed = 'move';
+        drag.dataTransfer.setData('application/x-stratix-agent', unitId);
+        drag.dataTransfer.setData('text/plain', unitId);
+      }
+    };
+
+    private onDragOver = (event: Event): void => {
+      if (!this._draggedUnitId) return;
+      const target = event.target as HTMLElement | null;
+      const dropTarget = target?.closest<HTMLElement>('[data-role="project-card"], [data-role="unassigned"]');
+      if (!dropTarget) return;
+      event.preventDefault();
+      dropTarget.dataset.dropActive = 'true';
+    };
+
+    private onDrop = (event: Event): void => {
+      const drag = event as DragEvent;
+      const target = event.target as HTMLElement | null;
+      const dropTarget = target?.closest<HTMLElement>('[data-role="project-card"], [data-role="unassigned"]');
+      const unitId = drag.dataTransfer?.getData('application/x-stratix-agent') || this._draggedUnitId;
+      if (!dropTarget || !unitId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const targetInstanceId = dropTarget.dataset.instanceId ?? null;
+      this.clearDragState();
+      void this.moveAgent(unitId, targetInstanceId);
+    };
+
+    private onDragEnd = (): void => {
+      this.clearDragState();
+    };
+
+    private clearDragState(): void {
+      this._draggedUnitId = null;
+      this.shadowRoot?.querySelectorAll<HTMLElement>('[data-dragging], [data-drop-active]').forEach((node) => {
+        delete node.dataset.dragging;
+        delete node.dataset.dropActive;
+      });
     }
 
     private onClick = (event: Event): void => {

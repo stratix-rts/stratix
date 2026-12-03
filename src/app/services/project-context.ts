@@ -171,7 +171,7 @@ export interface ProjectContextInput {
 }
 
 /** provider 端口：产出项目契约输入或 null（null = 不注入）。约定：实现方零抛错由 resolve 兜底。 */
-export type ProjectContextSource = () => ProjectContextInput | null;
+export type ProjectContextSource = (characterId?: string) => ProjectContextInput | null;
 
 // ============================================================================
 // 契约文本的截断与注入特征过滤（§3.3 约束 4 的两把刀）
@@ -459,7 +459,7 @@ function readEnabledFlag(isEnabled: () => boolean): boolean {
  * 约定：本口**允许抛错**（读盘失败 / 契约损坏等）—— 唯一的兜底点是 resolveProjectContextBlock
  *   （provider 本身不吞错，与 stratix-context 的既有范式一致：单一兜底点，日志不重复）。
  */
-export type ProjectContextLoader = () => ProjectContextInput | null | undefined;
+export type ProjectContextLoader = (characterId?: string) => ProjectContextInput | null | undefined;
 
 export interface ProjectContextProviderDeps {
   /**
@@ -497,10 +497,10 @@ export function createProjectContextProvider(
 ): ProjectContextSource {
   const load = deps.load;
   const isEnabled = deps.isEnabled;
-  return (): ProjectContextInput | null => {
+  return (characterId?: string): ProjectContextInput | null => {
     if (isEnabled && !readEnabledFlag(isEnabled)) return null;
     if (!load) return null;
-    const input = load();
+    const input = load(characterId);
     return input ?? null;
   };
 }
@@ -517,11 +517,12 @@ export function resolveProjectContextBlock(
   source: ProjectContextSource | null | undefined,
   logger: (line: string) => void = (): void => {
     /* 缺省静默 */
-  }
+  },
+  characterId?: string
 ): string {
   if (!source) return '';
   try {
-    const input = source();
+    const input = source(characterId);
     if (!input) return '';
     return buildProjectContextBlock(input);
   } catch (error) {

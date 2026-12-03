@@ -429,13 +429,25 @@ export const APP_COMMANDS: readonly AppCommandSpec[] = Object.freeze([
   },
 ]);
 
-/** 命令行绑定表（composer 的词表来源 —— 收编自 task_113 的五条 CLI 命令）。 */
+const APP_CLI_BINDINGS: readonly CliBinding[] = APP_COMMANDS
+  .filter((c) => c.cli !== undefined)
+  .map((c) => c.cli as CliBinding);
+
+/** Atlas 移动只有参数化 CLI 形态；没有可脱离参数直接执行的 ⌘K 按钮。 */
+export const ATLAS_MOVE_CLI_BINDING: CliBinding = Object.freeze({
+  id: 'move',
+  name: 'move',
+  aliases: ['移动'],
+  usage: 'move <unitId> <instanceId|unassigned>',
+  summary: '把 Agent 移到目标项目（执行中会先询问是否停止并保存现场）',
+  argRequired: true,
+  order: 15,
+});
+
+/** 命令行绑定表（composer 的词表来源）。 */
 export const CLI_BINDINGS: readonly CliBinding[] = Object.freeze(
-  APP_COMMANDS
-    .filter((c) => c.cli !== undefined)
-    .map((c) => c.cli as CliBinding)
-    // 按显式序排（老词表顺序：mission · theme · settings · replay · help）——
-    //   分组序 ≠ 词表序（见 CliBinding.order 的注释）。
+  [...APP_CLI_BINDINGS, ATLAS_MOVE_CLI_BINDING]
+    // 按显式序排（应用命令保持老顺序；move 插在 mission 之后）。
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 );
 

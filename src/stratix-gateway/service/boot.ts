@@ -25,9 +25,14 @@
  */
 
 import {
+  createAtlasAgentMoveService,
+  type AtlasAgentMoveService,
+} from '../../app/services/atlas-agent-move-service';
+import {
   createAtlasProjectionService,
   type AtlasProjectionService,
 } from '../../app/services/atlas-projection-service';
+import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
 import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
 import {
   createInstanceRegistryWithDefaultSandbox,
@@ -49,6 +54,8 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { createProjectContextProvider } from '../../app/services/project-context';
+import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskTransportFactory } from '../../app/services/task-service';
@@ -121,6 +128,8 @@ export interface BootedStratixService {
   readonly detection: ServiceAgentDetection | null;
   /** Atlas 只读聚合口；无数据库时为 null。调用它不会切换或重载活跃实例。 */
   readonly atlas: AtlasProjectionService | null;
+  /** Agent 当前归属移动；无数据库时为 null。 */
+  readonly agentMoves: AtlasAgentMoveService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -154,6 +163,30 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   两个端口共用**同一份**解析口（物化要它找 `.stratix/roster`，归档要它找 `.stratix/history`）
   //   —— 一份解析口 ⇒ 两处不会各自解释出不同的根。
   const resolveInstanceRoot = createInstanceRootResolver(instanceRegistry);
+  // cwd 与 <stratix-project> 必须看同一个角色当前归属；Atlas 移动后不能再只读活跃实例。
+  const resolveDispatchInstanceId = (characterId?: string) => {
+    const state = store.getState();
+    const character = characterId
+      ? state.characters.find((item) => item.id === characterId)
+      : undefined;
+    if (!character) return state.activeInstanceId;
+    // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
+    return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
+  };
+  const resolveDispatchRoot = (characterId?: string): string => {
+    const instanceId = resolveDispatchInstanceId(characterId);
+    return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
+  };
+  const provideProjectContext = createProjectContextProvider({
+    load: createProjectContextLoader({
+      root: resolveDispatchRoot,
+      branch: (characterId) => {
+        const instanceId = resolveDispatchInstanceId(characterId);
+        return instanceId ? instanceRegistry.get(instanceId)?.vcs?.branch ?? null : null;
+      },
+      logger,
+    }),
+  });
   // 活跃失败与启动孤儿对账共用同一套现场保存实现 / 数据目录；构造本身零 IO。
   const rescueTaskArtifacts = createNodeTaskArtifactRescue({
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
@@ -202,16 +235,23 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       rescueTaskArtifacts,
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
-      cwdProvider: () => {
-        const active = store.getState().activeInstanceId;
-        return (active ? resolveInstanceRoot(active) : undefined) ?? nodeProcessCwd();
-      },
+      cwdProvider: resolveDispatchRoot,
+      provideProjectContext,
     },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
     projectArchive,
     logger,
   });
+  const agentMoves = options.db
+    ? createAtlasAgentMoveService({
+        store,
+        registry: instanceRegistry,
+        assignments: createSqliteAgentAssignmentStore(options.db),
+        pathExists: nodePathExists,
+        taskService: service.taskService,
+      })
+    : null;
   // 实例清单进世界态（大厅卡片的数据源）—— 一次写入 = 一次广播（state 通道）。
   publishProjectInstances(store, instanceRegistry);
 
@@ -265,5 +305,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, atlas, stop };
+  return { service, restore, snapshot, persister, detection, atlas, agentMoves, stop };
 }

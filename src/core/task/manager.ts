@@ -246,8 +246,9 @@ class Manager implements TaskManager {
         idleTimeoutMs: input.idleTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
         workspace: input.workspace,
-        // 盖上副本归属（@since v3.3，task_204）：与加载侧同口径（instance-loader 读出来时也盖）。
-        instanceId: scope,
+        // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
+        // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。
+        instanceId: target.instanceId !== undefined ? target.instanceId : scope,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(state.tasks ?? [], scoped, kept), task];

@@ -4,6 +4,7 @@
  */
 
 import type { AtlasProjection } from '../../core/project/atlas-projection';
+import type { AtlasMoveActionResult } from '../../hud/lib/atlas-move-command';
 import type { AtlasActionResult, AtlasScreenPort } from '../../hud/screens/atlas-screen';
 
 import { DEFAULT_SESSION_HISTORY_BASE_URL } from './session-history/session-history';
@@ -18,7 +19,15 @@ export interface AtlasGatewayPortOptions {
 interface AtlasResponse {
   readonly success?: boolean;
   readonly error?: string;
+  readonly code?: string;
   readonly data?: unknown;
+}
+
+class AtlasRequestError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = 'AtlasRequestError';
+  }
 }
 
 function isProjection(value: unknown): value is AtlasProjection {
@@ -47,7 +56,7 @@ export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): A
       throw new Error(`Atlas 服务返回了不可读响应（HTTP ${response.status}）`);
     }
     if (!response.ok || body.success === false) {
-      throw new Error(body.error || `Atlas 操作失败（HTTP ${response.status}）`);
+      throw new AtlasRequestError(body.error || `Atlas 操作失败（HTTP ${response.status}）`, body.code);
     }
     return body.data;
   };
@@ -91,6 +100,24 @@ export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): A
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ archived }),
       });
+    },
+    async moveAgent(unitId: string, targetInstanceId: string | null, force = false): Promise<AtlasMoveActionResult> {
+      try {
+        await request(`/agents/${encodeURIComponent(unitId)}/move`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetInstanceId, force }),
+        });
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          ...(error instanceof AtlasRequestError && error.code === 'confirmation-required'
+            ? { requiresConfirmation: true }
+            : {}),
+        };
+      }
     },
   };
 }

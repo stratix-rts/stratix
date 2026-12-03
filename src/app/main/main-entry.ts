@@ -171,6 +171,7 @@ import { createOcclusionController } from '../../hud/layers/occlusion';
 // 宿主动作登记口（@since v3.9，task_150）：⌘K 面板要能叫到组合根这一层的能力
 //   （建档向导 / 回放控制器 / 快捷键帮助浮层）—— 它们不落总线契约，走这张动作表登记。
 import { registerAppAction } from '../../hud/lib/app-actions';
+import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
 import { mountAtlasScreen } from '../../hud/screens/atlas-screen';
@@ -630,6 +631,10 @@ async function boot(): Promise<void> {
     baseUrl: serviceBaseUrl,
     ...(atlasPicker ? { selectDirectory: atlasPicker } : {}),
   });
+  const unbindAtlasAgentMove = bindAtlasAgentMoveCommands(
+    atlasPort,
+    (message) => window.confirm(message),
+  );
   const atlasHost = document.createElement('div');
   hudSide.appendChild(atlasHost);
   let unmountAtlasScreen: (() => void) | null = null;
@@ -1892,6 +1897,7 @@ async function boot(): Promise<void> {
       stopAtlasLayer();
       unmountAtlasScreen?.();
       unmountAtlasScreen = null;
+      unbindAtlasAgentMove();
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。
       unmountModeStrip();
       // 屏幕空间特效（task_086）：退总线订阅 + 卸两个覆盖层宿主（同卸载纪律；

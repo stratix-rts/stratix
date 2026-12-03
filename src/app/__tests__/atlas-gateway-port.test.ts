@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net';
 import { buildAtlasProjection, type AtlasProjection } from '../../core/project/atlas-projection';
 import { createStore } from '../../core/store';
 import { createAtlasGatewayPort } from '../services/atlas-gateway-port';
+import type { AtlasAgentMoveInput, AtlasAgentMoveResult } from '../services/atlas-agent-move-service';
 import { createAtlasInstanceService } from '../services/atlas-instance-service';
 import { createInstanceRegistryWithDefaultSandbox } from '../services/persistence/default-sandbox';
 import { createAtlasRoutes } from '../../stratix-gateway/api/routes/atlas';
@@ -18,6 +19,24 @@ describe('Atlas gateway 端口', () => {
   let baseUrl: string;
   let projection: AtlasProjection;
   let registry: ReturnType<typeof createInstanceRegistryWithDefaultSandbox>;
+  const move = jest.fn(async (_input: AtlasAgentMoveInput): Promise<AtlasAgentMoveResult> => ({
+    ok: true,
+    characterId: 'agent_one',
+    unitId: 'unit_agent_one',
+    sourceInstanceId: 'wsp_alpha',
+    targetInstanceId: 'wsp_beta',
+    stoppedTaskId: null,
+    log: {
+      id: 1,
+      characterId: 'agent_one',
+      unitId: 'unit_agent_one',
+      sourceInstanceId: 'wsp_alpha',
+      targetInstanceId: 'wsp_beta',
+      forcedStop: false,
+      stoppedTaskId: null,
+      createdAt: NOW,
+    },
+  }));
 
   beforeAll(async () => {
     projection = buildAtlasProjection([], NOW);
@@ -34,6 +53,7 @@ describe('Atlas gateway 端口', () => {
     app.use('/api/atlas', createAtlasRoutes({
       projection: { snapshot: async () => projection },
       instances,
+      agentMoves: { move },
     }));
     server = await new Promise<Server>((resolve) => {
       const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
@@ -63,6 +83,17 @@ describe('Atlas gateway 端口', () => {
     selected = null;
     expect(await port.addProject()).toEqual({ ok: false, canceled: true });
     expect(registry.list().filter((item) => item.instanceId === 'wsp_alpha')).toHaveLength(1);
+  });
+
+  it('Agent 移动走真实 HTTP；确认要求以结构化结果返回，force 仍走同一端点', async () => {
+    move.mockClear();
+    move.mockResolvedValueOnce({ ok: false, code: 'confirmation-required', error: '是否强制停止当前工作？' });
+    const port = createAtlasGatewayPort({ baseUrl });
+    expect(await port.moveAgent('unit_agent_one', 'wsp_beta')).toMatchObject({
+      ok: false, requiresConfirmation: true,
+    });
+    expect(await port.moveAgent('unit_agent_one', 'wsp_beta', true)).toEqual({ ok: true });
+    expect(move.mock.calls.map(([input]) => input.force)).toEqual([false, true]);
   });
 
   it('服务错误变成可读结果，不伪装成功', async () => {

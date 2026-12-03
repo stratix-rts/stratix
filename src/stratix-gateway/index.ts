@@ -290,7 +290,11 @@ export async function startGatewayService(
   app.use('/api/lra', lraRoutes);
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);
   app.use('/api/skills', skillRoutes);
-  app.use('/api/atlas', createAtlasRoutes({ projection: booted.atlas, instances: atlasInstances }));
+  app.use('/api/atlas', createAtlasRoutes({
+    projection: booted.atlas,
+    instances: atlasInstances,
+    agentMoves: booted.agentMoves,
+  }));
   // 读 API（A3 / task_079）：SQLite 的只读门面 —— 写在本进程独占，读经这里。
   app.use('/api/storage', createStorageRoutes(serviceStorage));
   // 会话读 API（task_092）：同一前缀下的会话那半边（摘要列表 + 事件流；同样只读）。
