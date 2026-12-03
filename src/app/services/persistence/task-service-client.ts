@@ -101,6 +101,14 @@ export function createServiceTaskClient(options: ServiceTaskClientOptions = {}):
             ...(record.plan === undefined ? {} : { plan: record.plan }),
             ...(record.pipelineId === undefined ? {} : { pipelineId: record.pipelineId }),
             ...(record.missionId === undefined ? {} : { missionId: record.missionId }),
+            // 副本归属（@since task_161）：**白名单漏字段的教训** —— 载荷是手写字段表，
+            //   少一个字段 = 那一列永远写不进去。instance_id 漏过一次 ⇒ 任务行永远落 NULL
+            //   ⇒ 副本里派的任务落进沙盒池（读口按副本过滤时归属丢失，M2-10 的老账）。
+            //   why 用「undefined / null 就不带该键」：缺省 = 未归属（DAO 写 NULL，
+            //   COALESCE 保留旧归属），与 task-service.ts 的落库记录同一写法。
+            ...(record.instanceId === undefined || record.instanceId === null
+              ? {}
+              : { instanceId: record.instanceId }),
           }),
         });
       } catch (error: unknown) {

@@ -109,6 +109,11 @@ const MAX_TASK_ID_LEN = 64;
 const MAX_CONTENT_LEN = 200_000;
 /** 成果物 JSON 体积上限（同上）。 */
 const MAX_ARTIFACTS_LEN = 100_000;
+/**
+ * 副本 id 长度上限（@since task_161）。
+ * why 与其它 id 列（characterId / pipelineId / missionId）同量级：上限只挡脏行，不表达语义。
+ */
+const MAX_INSTANCE_ID_LEN = 200;
 
 /**
  * service 侧的存储端口（读写两半）。
@@ -282,6 +287,20 @@ export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
   }
   if (record.missionId != null && (typeof record.missionId !== 'string' || record.missionId.length > MAX_CHARACTER_ID_LEN)) {
     return 'bad missionId';
+  }
+  // 副本归属（@since task_161）：带了归属就得是**像样的归属** ——
+  //   非串 / 空串 / 超长一律 400，不静默洗成 NULL（洗掉 = 归属丢了却没人知道，
+  //   那正是「任务行永远落 NULL」这个病本身）。
+  //   why 空串也要拒：instance_id 落 '' 时，读口的 COALESCE(instance_id, 'wsp_sandbox')
+  //   只替 NULL、不替 '' ⇒ 那行对**任何**副本都不可见（比 NULL 更糟：NULL = 未归属 = 沙盒可见）。
+  if (record.instanceId != null) {
+    if (
+      typeof record.instanceId !== 'string' ||
+      record.instanceId.length === 0 ||
+      record.instanceId.length > MAX_INSTANCE_ID_LEN
+    ) {
+      return 'bad instanceId';
+    }
   }
   return null;
 }

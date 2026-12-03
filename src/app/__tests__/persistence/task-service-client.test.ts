@@ -107,6 +107,26 @@ describe('service 侧任务记录客户端（读半边 · task_159_01）', () =>
     expect(calls[0].body).toMatchObject({ id: 'task-1', characterId: 'char-1', status: 'completed' });
   });
 
+  it('写：副本归属 instanceId 随载荷带上（@since task_161 —— 白名单漏字段 = 那一列永远写不进去）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.saveTask(task({ instanceId: 'wsp_sandbox' }));
+
+    expect((calls[0].body as Record<string, unknown>).instanceId).toBe('wsp_sandbox');
+  });
+
+  it('写：缺省 / null 的副本归属**不带该键**（未归属 ≠ 归属丢失，DAO 侧 COALESCE 保留旧值）', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({ payload: { success: true } }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.saveTask(task());
+    await client.saveTask(task({ instanceId: null }));
+
+    expect('instanceId' in (calls[0].body as Record<string, unknown>)).toBe(false);
+    expect('instanceId' in (calls[1].body as Record<string, unknown>)).toBe(false);
+  });
+
   it('读：从同一台 service 取回任务列表（GET + limit 查询串）', async () => {
     const { fetchImpl, calls } = fakeFetch(() => ({
       payload: { success: true, data: { characterId: 'char-1', limit: 20, tasks: [task()] } },
