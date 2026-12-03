@@ -2870,6 +2870,44 @@
         ],
         "design": "丢失点唯一（client 载荷白名单漏字段），所以主改动很小：补载荷 + 必要时补 guard + 一条穿过 HTTP 的回归测试。第 3 条读侧口径需要先查清再定，若牵动面大就只做前两条并在报告里说清读侧现状。"
       }
+    },
+    {
+      "id": "task_162",
+      "description": "service 任务读侧按副本过滤——读 API 要不要带 instanceId、两种口径各自的代价-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "pending",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_162.md",
+      "created_at": "2026-12-03T12:24:07.674549",
+      "updated_at": "2026-12-03T12:24:07.674560",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实，别重推）：\n- 写侧已修（task_161）：经 service 写的任务行 instance_id 现在真的落库了（PR #4）。真库实测：沙盒(wsp_sandbox) 命中两行、别的副本(wsp_x) 命中空、不过滤命中两行。\n- 读侧现状：service 的 GET /api/storage/tasks/:characterId **不过滤副本 —— 读全部**。链路：api/routes/storage.ts 路由 → ServiceStorage.loadTasks → loadRecentTasks(db, characterId, limit) **不传 options** ⇒ DAO 里 instanceScopeWhere(undefined) ⇒ 空谓词 ⇒ 读全表。\n- 与它替换掉的旧 IPC game:loadTasks（electron/main.ts:615）**同口径**（也不传 options）⇒ 两个读口当前一致，不会打架。\n- 全仓唯一按副本读任务行的地方是 instance-loader-node.ts:189（副本世界装载，显式传 { instanceId }），它不经 HTTP。\n\n**待 owner 拍板的口径（这是本单的核心决策点）**：\n(a) 读全部（现状）：与旧 IPC 读口一致；本地直连回退路与 service 读口结果不会打架；改动面 0。代价：跨副本的任务行混在一起，副本隔离在读这一侧不成立（写侧归属现在是真的了，但读侧看不见差别）。\n(b) 只读当前副本：副本隔离真正成立；与 instance-loader-node 的口径一致。代价：要动读 API 契约（加 instanceId 参数）+ service 读口 + 客户端 + 渲染层传参（当前副本从 worldStore 取）+ **本地直连回退路同步** —— 旧 IPC 读路没有这个参数 ⇒ 回退时读到的行数与 service 不同 ⇒ 两个读口打架，铁律 7 的「旧路径全程可用」会退化成「旧路径给另一份数据」。\n\n要做的：\n1. 先把 (a)/(b) 的取舍写成一份短的决策说明（放 docs/ 或任务文件里），把两种口径各自会让什么行为变掉列清楚，**交给 owner 拍板**。\n2. owner 定完口径后再实施：(a) 基本不用改（也许补一条测试锁住「读全部」这个口径，别以后被无声改掉）；(b) 则按上面的清单逐处改。\n3. 若选 (b)，本地直连回退路必须同步改或明确降级（例如回退时如实报「该读口不支持副本过滤」而不是给出另一份数据）。\n4. core/ 保持零 IO；铁律 6/7 保持。",
+        "acceptance": [
+          "有一份写明 (a)/(b) 两种口径各自行为差异的决策说明，并记录 owner 的选择",
+          "选定口径后有测试锁住它（读全部 ⇒ 断言跨副本的行都在；按副本 ⇒ 断言别的副本的行读不到）",
+          "若选 (b)：本地直连回退路要么同步支持副本过滤，要么如实报「该读口不支持副本过滤」，**不能静默给另一份数据**",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿",
+          "core/ 保持零 IO；cli-transport 未引入 Electron 依赖"
+        ],
+        "design": "本单**先不动代码**，第一交付物是决策说明 + owner 的选择；选定后才实施。写侧已修（task_161），读侧口径是最后一块拼图。"
+      }
     }
   ]
 }
