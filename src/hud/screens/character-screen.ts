@@ -92,6 +92,10 @@ import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/stra
 
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
+import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
+
+export { EXP_GAINED_EVENT, EXP_PULSE_MS } from './character-experience';
+export type { ExpGainedDetail } from './character-experience';
 import {
   rankCharacterCards,
   renderCharacterAppearanceEditor,
@@ -134,9 +138,6 @@ import { PERSONA_PRESETS } from './persona-presets';
 
 export const CHARACTER_SCREEN_TAG = 'strat-character-screen';
 
-/** 经验增长 DOM 事件名（world 侧像素动画将来订阅它）。 */
-export const EXP_GAINED_EVENT = 'character-exp-gained';
-
 /**
  * 「新建角色」DOM 事件名（@since v3.3，task_226；设计文档 docs/DESIGN-character-creation.md §3.B）。
  *
@@ -148,21 +149,11 @@ export const EXP_GAINED_EVENT = 'character-exp-gained';
  */
 export const CHARACTER_CREATE_EVENT = 'strat-character-create';
 
-/** 经验条高亮持续时长（ms）。到期自动摘 .pulse 类，一个定时器即可（perf：同类动画合并）。 */
-export const EXP_PULSE_MS = 600;
-
 /** 人设保存成功轻提示的存活时长（ms）：读完一句话的节奏（与 toast-host 的 TOAST_TTL_MS 同档）。 */
 export const PERSONA_SAVED_HINT_MS = 4000;
 
 /** 本屏需要的最小能力面：只要"发命令"与"订阅状态"，与 screens / panels 同一约定。 */
 export type CharacterScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'>;
-
-/** 经验增长钩子的载荷。gained / levelUps 为 HUD 侧观测值（见文件头说明）。 */
-export interface ExpGainedDetail {
-  readonly characterId: string;
-  readonly gained: number;
-  readonly levelUps: number;
-}
 
 /** 自定义元素的对外形状（测试与挂载方按它断言）。 */
 export interface StratCharacterScreenElement extends HTMLElement {
@@ -232,10 +223,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
     private _inspectedCharacterId: string | null = null;
     /** 用户显式收起后抑制战场单选的自动展开，直到选择集变化或再次点卡片。 */
     private _detailsCollapsed = false;
-    /** 最近一次各角色的成长观测值（key = characterId）。每次渲染按当前卡片裁剪，长度天然有界。 */
-    private _lastGrowth = new Map<string, { readonly experience: number; readonly level: number }>();
-    /** 经验条高亮的清理定时器；同一时刻只有一个（重复增长就重新计时）。 */
-    private _pulseTimer: ReturnType<typeof setTimeout> | null = null;
+    private readonly _experience = new CharacterExperienceObserver();
 
     // —— 形象编辑面板状态（@since v3.20，task_041）——
     private _appearancePort: AppearancePreviewPort | null = null;
@@ -378,8 +366,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     disconnectedCallback(): void {
       this.releaseAdapter();
-      this.clearPulseTimer();
-      this._lastGrowth.clear();
+      this._experience.reset();
       this._lastRenderKey = null;
       this._inspectedCharacterId = null;
       this._detailsCollapsed = false;
@@ -443,30 +430,6 @@ export function defineCharacterScreen(): typeof HTMLElement {
       if (!this._unsubscribe) return;
       this._unsubscribe();
       this._unsubscribe = null;
-    }
-
-    // —— 经验增长钩子 ——
-    /**
-     * 比对本次渲染与上一帧的成长数值，把"涨了"的角色挑出来。
-     * 观测表按当前卡片整体重建 —— 已不在屏上的角色（被 core 剔除）随之消失，长度天然有界。
-     * 新角色没有上一帧数据 → 不算增长，避免挂载瞬间全体"涨经验"。
-     */
-    private diffExperience(cards: readonly CharacterCardModel[]): ExpGainedDetail[] {
-      const gains: ExpGainedDetail[] = [];
-      for (const card of cards) {
-        const before = this._lastGrowth.get(card.id);
-        if (before && card.growth.experience > before.experience) {
-          gains.push({
-            characterId: card.id,
-            gained: card.growth.experience - before.experience,
-            levelUps: card.growth.level - before.level,
-          });
-        }
-      }
-      this._lastGrowth = new Map(
-        cards.map((card) => [card.id, { experience: card.growth.experience, level: card.growth.level }] as const)
-      );
-      return gains;
     }
 
     // —— 交互 → HudCommand ——
@@ -670,7 +633,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       // 放在渲染前：本次重画就要看到清位后的 textarea 与提示。
       this.reconcilePersonaSave();
       const model = this.model;
-      const gains = this.diffExperience(model.cards);
+      const gains = this._experience.diff(model.cards);
       // 形象编辑面板的预览画布宿主跨重渲染存活（同向导口径）：先摘出，重画后放回。
       this._canvasHost?.remove();
       const disclosed = this._detailsCollapsed
@@ -681,7 +644,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       // 成长看板（task_061）：曲线画布喂数据（元素刚重建，setData 即画）+ 节流拉取数据。
       this.syncGrowthChart();
       this.ensureGrowthData();
-      this.applyPulse(gains);
+      this._experience.applyPulse(this, gains);
     }
 
     // —— 编辑中心（@since v3.35，task_059：三 tab 统一编辑面板）——
@@ -1089,48 +1052,6 @@ export function defineCharacterScreen(): typeof HTMLElement {
       });
     }
 
-    /**
-     * 派发经验增长钩子：打高亮 + 发 DOM 事件。
-     * 定时器只有一个（重复增长重置计时），卸载时清掉（perf：定时器必须可清理）。
-     */
-    private applyPulse(gains: readonly ExpGainedDetail[]): void {
-      if (gains.length === 0) return;
-      const root = this.shadowRoot;
-      if (!root) return;
-
-      // 按 data-character-id 逐个比对定位卡片（不用 CSS.escape 选择器拼 id：
-      // 角色 id 是外部数据，拼进选择器既要转义又容易踩到 jsdom/浏览器的实现差异）。
-      const bars = new Map<string, Element>();
-      root.querySelectorAll('[data-role="card"]').forEach((card) => {
-        const bar = card.querySelector('[data-role="exp-bar"]');
-        const id = card.getAttribute('data-character-id');
-        if (bar && id !== null) bars.set(id, bar);
-      });
-
-      for (const gain of gains) {
-        const bar = bars.get(gain.characterId);
-        if (bar) bar.setAttribute('data-pulse', 'true');
-        this.dispatchEvent(
-          new CustomEvent<ExpGainedDetail>(EXP_GAINED_EVENT, {
-            bubbles: true,
-            composed: true,
-            detail: gain,
-          })
-        );
-      }
-
-      this.clearPulseTimer();
-      this._pulseTimer = setTimeout(() => {
-        root.querySelectorAll('[data-role="exp-bar"]').forEach((bar) => bar.setAttribute('data-pulse', 'false'));
-        this._pulseTimer = null;
-      }, EXP_PULSE_MS);
-    }
-
-    private clearPulseTimer(): void {
-      if (this._pulseTimer === null) return;
-      clearTimeout(this._pulseTimer);
-      this._pulseTimer = null;
-    }
   }
 
   customElements.define(CHARACTER_SCREEN_TAG, CharacterScreen);
