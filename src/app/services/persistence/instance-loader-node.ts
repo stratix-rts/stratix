@@ -96,7 +96,7 @@ export function nodePathExists(path: string): boolean {
 // ============================================================================
 
 /** 持久化任务行 → core 任务视图（只带 core 契约上的字段；artifacts / pipelineId 是存储件的事）。 */
-function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
+export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
   return {
     id: record.id,
     characterId: record.characterId,
@@ -115,7 +115,7 @@ function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
 }
 
 /** 持久化会话行 → core 会话摘要视图（refId 空 = 无关联，不带这个键）。 */
-function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
+export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
   return {
     id: record.id,
     kind: record.kind,

@@ -25,6 +25,11 @@
  */
 
 import {
+  createAtlasProjectionService,
+  type AtlasProjectionService,
+} from '../../app/services/atlas-projection-service';
+import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
+import {
   createInstanceRegistryWithDefaultSandbox,
   publishProjectInstances,
 } from '../../app/services/persistence/default-sandbox';
@@ -114,6 +119,8 @@ export interface BootedStratixService {
   readonly persister: WorldPersister | null;
   /** agent 探测句柄（未起探测时为 null）。 */
   readonly detection: ServiceAgentDetection | null;
+  /** Atlas 只读聚合口；无数据库时为 null。调用它不会切换或重载活跃实例。 */
+  readonly atlas: AtlasProjectionService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -168,6 +175,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         pathExists: nodePathExists,
       })
     : undefined;
+  const atlas = options.db
+    ? createAtlasProjectionService({
+        store,
+        registry: instanceRegistry,
+        source: createSqliteAtlasProjectionSource(options.db),
+        pathExists: nodePathExists,
+      })
+    : null;
   // 归档端口：退出副本时把未终结 mission 追加进 `.stratix/history/*.jsonl`（append-only）。
   const projectArchive = createProjectArchive({
     missions: createStoreMissionsProvider(store),
@@ -250,5 +265,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, stop };
+  return { service, restore, snapshot, persister, detection, atlas, stop };
 }
