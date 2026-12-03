@@ -5,6 +5,7 @@ import { Router, type Request, type Response } from 'express';
 import type { AtlasAgentMoveResult, AtlasAgentMoveService } from '../../../app/services/atlas-agent-move-service';
 import type { AtlasCopilotService } from '../../../app/services/atlas-copilot-service';
 import type { AtlasInstanceResult, AtlasInstanceService } from '../../../app/services/atlas-instance-service';
+import type { AtlasJointDebugStartInput } from '../../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../../app/services/atlas-projection-service';
 
 export interface AtlasRouteOptions {
@@ -50,7 +51,16 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
       return;
     }
     try {
-      res.json({ success: true, data: await options.projection.snapshot() });
+      // 地图轮询同时驱动串行状态机；响应只带分段摘要，不带任何项目 prompt/完整报告。
+      const jointDebug = options.copilot?.jointDebug;
+      await jointDebug?.advanceAll();
+      const snapshot = await options.projection.snapshot();
+      res.json({
+        success: true,
+        data: jointDebug
+          ? { ...snapshot, jointDebugs: jointDebug.list() }
+          : snapshot,
+      });
     } catch (error) {
       res.status(500).json({
         success: false,
@@ -76,6 +86,60 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
       return;
     }
     sendResult(res, options.instances.setArchived(instanceId, archived));
+  });
+
+  router.post('/joint-debug', async (req: Request, res: Response): Promise<void> => {
+    const jointDebug = options.copilot?.jointDebug;
+    if (!jointDebug) {
+      res.status(503).json({ success: false, error: 'Atlas 三段式联调未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object') {
+      res.status(400).json({ success: false, error: '请求体必须是三段式联调结构', code: 'bad-request' });
+      return;
+    }
+    try {
+      const state = await jointDebug.start(req.body as AtlasJointDebugStartInput);
+      res.json({ success: true, data: state });
+    } catch (error) {
+      res.status(400).json({
+        success: false,
+        error: error instanceof Error ? error.message : '三段式联调参数不合法',
+        code: 'bad-request',
+      });
+    }
+  });
+
+  router.get('/joint-debug', (_req: Request, res: Response): void => {
+    const jointDebug = options.copilot?.jointDebug;
+    if (!jointDebug) {
+      res.status(503).json({ success: false, error: 'Atlas 三段式联调未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    res.json({ success: true, data: jointDebug.list() });
+  });
+
+  router.get('/joint-debug/:orchestrationId', async (req: Request, res: Response): Promise<void> => {
+    const jointDebug = options.copilot?.jointDebug;
+    if (!jointDebug) {
+      res.status(503).json({ success: false, error: 'Atlas 三段式联调未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    const orchestrationId = String(req.params.orchestrationId ?? '');
+    try {
+      const result = await jointDebug.advance(orchestrationId);
+      if (!result) {
+        res.status(404).json({ success: false, error: '联调编排不存在', code: 'not-found' });
+        return;
+      }
+      res.json({ success: true, data: result });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : '联调状态推进失败',
+        code: 'internal',
+      });
+    }
   });
 
   router.post('/copilot', async (req: Request, res: Response): Promise<void> => {

@@ -437,6 +437,22 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
   );
 }
 
+/** 按稳定任务 id 读取单个快照，供 Atlas 串行编排跨副本推进；不装载任何项目上下文。 */
+export function loadTaskById(
+  db: SqliteDatabaseLike,
+  taskId: string,
+): PersistedTaskRecord | null {
+  const row = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE id = ?
+       LIMIT 1`
+    )
+    .get(taskId) as Record<string, unknown> | undefined;
+  return row ? toPersistedTaskRecord(row) : null;
+}
+
 /**
  * 读某角色最近 limit 条任务（按 created_at 倒序取窗口后反转为时间正序 —— 与
  * loadChatMessages 同一口径：窗口是「尾部 N 条」，顺序是「从旧到新」）。
