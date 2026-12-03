@@ -30,15 +30,13 @@
  * @since v3.44（task_166）
  */
 
-import type { CwdProvider } from './cli-transport/transport';
-
 /**
- * 派发链的 cwd 供给口：给出**活跃实例的项目根**；给不出（未接 S6b / 无活跃实例）时返回 undefined。
+ * 派发链的 cwd 供给口：给出承接角色的**当前项目根**；给不出时返回 undefined。
  *
- * 形状与 cli-transport 的 `CwdProvider` 同（无参、给一个绝对路径或 undefined）——
- *   同一份供给源可以同时喂这两层，故用别名而非另立一个同构类型。
+ * 参数可选是为了保留 task_166 的无参实现：旧供给口仍按活跃实例解析；Atlas 移动接入后，
+ * 组合根用 characterId 查角色的当前 instanceId，不能再只看活跃实例。
  */
-export type DispatchCwdProvider = CwdProvider;
+export type DispatchCwdProvider = (characterId?: string) => string | undefined;
 
 /**
  * 缺省派发 cwd 供给实现：恒返回 `undefined`（= 继承当前进程 cwd）。
@@ -59,10 +57,11 @@ export const defaultDispatchCwdProvider: DispatchCwdProvider = (): string | unde
  */
 export function resolveDispatchCwd(
   provider: DispatchCwdProvider,
-  logger?: (line: string) => void
+  logger?: (line: string) => void,
+  characterId?: string
 ): string | undefined {
   try {
-    return provider();
+    return provider(characterId);
   } catch (error) {
     logger?.(`[dispatch-cwd] cwdProvider 失败：${describe(error)}`);
     return undefined;

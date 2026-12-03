@@ -2,8 +2,9 @@
  * 文件职责：切副本的 **node 侧 IO 适配**（task_179 / M1-05）—— 给 `InstanceLoaderPort`
  *   实现（instance-loader.ts）提供两件有 IO 的零件：
  *   ① 路径可达性判定（`nodePathExists`）；
- *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 从**真实的 SQLite 行**读出
- *      characters / units / sessions / tasks，配上**内存态**的 missions，整份交给 store。
+ *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 恢复前先把本副本的孤儿 running
+ *      任务对账为 failed，再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，
+ *      配上**内存态**的 missions，整份交给 store。
  * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ mission 来源口。
  * 输出：InstanceDataSource 实现 / 路径判定函数。
  * 禁止事项：
@@ -11,7 +12,8 @@
  *   2. 改表结构 / 加列 —— **M1 零 DDL**（design §7.1 M1-16 验收③）：
  *      库里没有 instance_id 列，行按「全局行」进出（默认沙盒 = 现有全部数据）；
  *   3. 造数据 —— 读不到就是读不到（空集合），不编造角色 / 任务 / 会话；
- *   4. 直接写 store —— 本模块只**读**，写由端口实现经 store.replaceEntities 落（一次写入一次广播）。
+ *   4. 直接写 store —— 内存态仍只由端口实现经 store.replaceEntities 落（一次写入一次广播）；
+ *      这里唯一的写是 SQLite 孤儿任务终态对账，不重跑任务、不发执行事件。
  *
  * why 行 → 视图的翻译住在这里而不是 DAO：DAO 只搬数据（行 ↔ 持久化记录），
  *   「持久化记录 ↔ core 视图」是**core 契约的形状**，归 app 层的翻译件（与 character-record.ts 同源纪律）。
@@ -47,6 +49,11 @@ import {
   type SessionRecord,
   type UnitView,
 } from '../../../core/types';
+import {
+  appendTaskArtifactNotice,
+  taskArtifactRescueNotice,
+  type TaskArtifactRescue,
+} from '../task-artifact-rescue';
 
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
@@ -57,8 +64,17 @@ import { TASK_HISTORY_LOAD_LIMIT } from './task-record';
 import {
   ensureCharacterTasksTable,
   loadRecentTasks,
+  loadRunningTasks,
+  upsertTask,
   type PersistedTaskRecord,
 } from './task-record-dao';
+
+/** service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。 */
+export const ORPHAN_TASK_INTERRUPT_REASON = '服务重启导致执行中断';
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * 路径可达性判定（node 侧）。
@@ -80,7 +96,7 @@ export function nodePathExists(path: string): boolean {
 // ============================================================================
 
 /** 持久化任务行 → core 任务视图（只带 core 契约上的字段；artifacts / pipelineId 是存储件的事）。 */
-function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
+export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
   return {
     id: record.id,
     characterId: record.characterId,
@@ -92,11 +108,14 @@ function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     endedAt: record.endedAt,
     ...(record.plan ? { plan: record.plan } : {}),
     ...(record.missionId ? { missionId: record.missionId } : {}),
+    ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
+    ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
+    ...(record.maxOutputEvents !== undefined ? { maxOutputEvents: record.maxOutputEvents } : {}),
   };
 }
 
 /** 持久化会话行 → core 会话摘要视图（refId 空 = 无关联，不带这个键）。 */
-function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
+export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
   return {
     id: record.id,
     kind: record.kind,
@@ -129,6 +148,10 @@ export interface SqliteInstanceDataSourceOptions {
    * 缺省 = 不物化（没有根 ⇒ 不知道该读哪份 roster ⇒ 什么都不做，不猜）。
    */
   readonly resolveInstanceRoot?: (instanceId: ProjectInstanceId) => string | undefined;
+  /** 孤儿 running 任务的工作区现场保存口；复用 task_163 的 Node 实现，由 service 组合根注入。 */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /** 终态时间戳来源（测试可注入固定值）。 */
+  readonly now?: () => number;
   /** 日志口（缺省静默）。 */
   readonly logger?: (line: string) => void;
 }
@@ -149,6 +172,44 @@ export function createSqliteInstanceDataSource(
 ): InstanceDataSource {
   const taskWindow = options.taskWindow ?? TASK_HISTORY_LOAD_LIMIT;
 
+  /**
+   * 进程消失时执行环随之消失，running 已不可能再收到终态。恢复时只做「保存现场 → failed」，
+   * 绝不重新入队或调用 transport。任务派发 cwd 的唯一口径是活跃副本项目根，因此在其所属
+   * 副本恢复时，resolveInstanceRoot(instanceId) 就是这条中断任务最后的执行 cwd。
+   */
+  const reconcileOrphanedTasks = async (
+    instanceId: ProjectInstanceId,
+    cwd: string | undefined
+  ): Promise<void> => {
+    for (const task of loadRunningTasks(db, { instanceId })) {
+      let output = ORPHAN_TASK_INTERRUPT_REASON;
+      if (options.rescueTaskArtifacts && cwd) {
+        try {
+          const rescued = await options.rescueTaskArtifacts({
+            taskId: task.id,
+            cwd,
+            // 原执行进程的内存 recorder 已消失；落盘事件不属于本对账口径，空日志不伪造现场。
+            sessionLog: '',
+          });
+          if (rescued) {
+            output = appendTaskArtifactNotice(output, taskArtifactRescueNotice(cwd, rescued));
+          }
+        } catch (error) {
+          // 现场保存是旁路：即便注入件违约抛错，也必须把孤儿任务落到 failed。
+          options.logger?.(
+            `[instance-loader] 孤儿任务现场保存失败（${task.id}）：${describe(error)}`
+          );
+        }
+      }
+      upsertTask(db, {
+        ...task,
+        status: 'failed',
+        output,
+        endedAt: (options.now ?? Date.now)(),
+      });
+    }
+  };
+
   const read = async (instanceId: ProjectInstanceId): Promise<EntitySnapshot> => {
     // 建表兜底（幂等）：老库 / 测试库上直接调也能读，不要求调用方先建表。
     ensureGameSaveTables(db);
@@ -166,6 +227,9 @@ export function createSqliteInstanceDataSource(
         ...(options.logger ? { logger: options.logger } : {}),
       });
     }
+
+    // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 failed。
+    await reconcileOrphanedTasks(instanceId, projectRoot);
 
     const characters: CharacterView[] = [];
     for (const record of loadCharacters(db, { instanceId })) {

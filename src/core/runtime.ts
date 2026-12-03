@@ -789,6 +789,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       // @since v3.26(task_050):可选 targetCharacterId 透传 —— 指定承接人直达其队列,
       // 在档校验在 manager(不存在 → error Notice);「自动」的择人决策在 HUD 推荐纯函数。
       // @since v3.36(task_076):可选 missionId 原样透传,终态回报由 app 层 task-service 完成。
+      // @since v3.50(task-timeout):可选 timeoutMs 原样透传,首轮与续段由 app 层 task-service 使用。
       // @since v3.11(task_155):可选 createMission —— **顺带立一条任务单**(提示词直发路径)。
       //   立单与派工在同一个 core runtime 里原子落地:任务单的 id 就是回报链的钥匙
       //   (HUD 派发是 fire-and-forget 的,拿不到新任务单的 id —— 两步走必然断链)。
@@ -798,6 +799,10 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           prompt: command.prompt,
           targetCharacterId: command.targetCharacterId,
           missionId: launchMissionId(command),
+          timeoutMs: command.timeoutMs,
+          idleTimeoutMs: command.idleTimeoutMs,
+          maxOutputEvents: command.maxOutputEvents,
+          workspace: command.workspace,
         });
         return;
       // @since v3.23 排队任务取消(task_047):同口径直调 manager。相位裁决(仅 queued 可取消)

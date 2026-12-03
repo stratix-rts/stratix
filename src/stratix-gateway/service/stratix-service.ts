@@ -91,6 +91,7 @@ import { createSessionManager, type SessionManager, type SessionPersistPort } fr
 import { worldStore, type CoreStore } from '../../core/store';
 import { createTaskManager, type PipelineRunnerPort, type TaskManager } from '../../core/task';
 import type {
+  CharacterView,
   HudCommand,
   InstanceLoaderPort,
   ProjectArchivePort,
@@ -136,6 +137,8 @@ export type StratixTaskExecutionOptions = ServiceTaskExecutionPorts & {
    * 单测注入 fake adapter（echo 型测试替身）。
    */
   readonly createTransport?: TaskTransportFactory;
+  /** 失败现场的数据目录；gateway 启动时传与 SQLite 相同的 dataDir。 */
+  readonly dataDir?: string;
 };
 
 /** 组合根的可选注入端口（全部可缺席，缺席即降级，不报错）。 */
@@ -178,6 +181,8 @@ export interface StratixServiceOptions {
    *   （此时本模块会就每条 task.queued 记一行警告 —— 如实说清没人干活，不假装成功）。
    */
   readonly taskExecution?: StratixTaskExecutionOptions;
+  /** Atlas 全局副驾使用的名册只读口；core 与执行环共用同一解析结果。 */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /**
    * 未落地的命令 / 事件出口（可选）。缺省 = 记一行警告（不打断服务）。
    */
@@ -288,7 +293,10 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       }
     : characterBase;
   const mission = createMissionManager({ store });
-  const task = createTaskManager({ store });
+  const task = createTaskManager({
+    store,
+    ...(options.resolveCharacter ? { resolveCharacter: options.resolveCharacter } : {}),
+  });
   // 会话域写入面（@since v3.43，task_093）：纯构造、无 IO、无订阅 —— 与前三个同口径。
   // 持久化口缺省口径（与 exp_events 同一范式）：显式给了用显式的；没给而存储件在 → 用存储件接管；
   // 两者都缺 = 不落库（会话只活在 WorldState 里，不假装落库成功）。
@@ -454,6 +462,7 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         }),
       store,
       taskManager: task,
+      resolveCharacter: options.taskExecution.resolveCharacter ?? options.resolveCharacter,
       // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话
       // （LITE 两事件，见 app/services/task-service.ts 文件头）。
       sessions: session,

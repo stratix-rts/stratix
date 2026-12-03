@@ -1,0 +1,252 @@
+/** task_166：真实 git worktree 生命周期集成验收。 */
+
+import { execFileSync } from 'child_process';
+import { existsSync } from 'fs';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import os from 'os';
+import path from 'path';
+
+import { resetBus } from '../../core/bus';
+import { createSessionManager } from '../../core/session';
+import { createStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
+import type { CharacterView, DetectedAgent } from '../../core/types';
+import { createServiceTaskExecution } from '../../stratix-gateway/service/task-execution';
+import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import type { TaskPersistRecord, TaskTransportFactory } from '../services/task-service';
+import { readTaskWorkspaceRegistry } from '../services/task-workspace-lifecycle-node';
+
+const detected: DetectedAgent = {
+  kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: '1', path: '/fake',
+};
+const characters: CharacterView[] = ['ch-1', 'ch-2'].map((id) => ({
+  id, name: id, persona: '', level: 1, experience: 0, agentKind: 'claude-code', skinId: null,
+  externalSessionId: null,
+}));
+const temps: string[] = [];
+const stops: Array<() => void> = [];
+let idSeq = 0;
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  temps.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
+}
+
+async function makeRepo(): Promise<string> {
+  const repo = await tempDir('stratix-worktree-repo-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'workspace-test@example.invalid');
+  git(repo, 'config', 'user.name', 'Workspace Test');
+  await writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.env\n', 'utf8');
+  await writeFile(path.join(repo, '.worktreeinclude'), '.env\n', 'utf8');
+  await writeFile(path.join(repo, '.env'), 'TOKEN=from-main\n', 'utf8');
+  await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
+  await mkdir(path.join(repo, 'node_modules'));
+  await writeFile(path.join(repo, 'node_modules', 'marker.txt'), 'shared\n', 'utf8');
+  git(repo, 'add', '.gitignore', '.worktreeinclude', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  return repo;
+}
+
+type Script = (options: SpawnOptions | undefined) => AsyncGenerator<TransportEvent>;
+
+interface HarnessOptions {
+  readonly repo: string;
+  readonly dataDir: string;
+  readonly scripts: Script[];
+}
+
+function makeHarness(options: HarnessOptions): {
+  readonly manager: ReturnType<typeof createTaskManager>;
+  readonly settled: TaskPersistRecord[];
+  readonly spawns: Array<SpawnOptions | undefined>;
+} {
+  resetBus();
+  idSeq = 0;
+  const store = createStore();
+  store.setState((state) => ({ ...state, characters, detectedAgents: [detected], units: [] }));
+  const manager = createTaskManager({
+    store, now: () => 1_700_000_000_000, createId: (prefix) => `${prefix}_${++idSeq}`,
+  });
+  const sessions = createSessionManager({ store });
+  const settled: TaskPersistRecord[] = [];
+  const spawns: Array<SpawnOptions | undefined> = [];
+  let index = 0;
+  const createTransport: TaskTransportFactory = () => ({
+    spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
+      spawns.push(spawnOptions);
+      const script = options.scripts[Math.min(index++, options.scripts.length - 1)];
+      const run = script(spawnOptions);
+      return { [Symbol.asyncIterator]: () => run };
+    },
+  });
+  const service = createServiceTaskExecution({
+    store, taskManager: manager, sessions, createTransport,
+    cwdProvider: () => options.repo,
+    dataDir: options.dataDir,
+    persistTask: () => undefined,
+    onTaskSettled: (record) => settled.push(record),
+  });
+  stops.push(service.start());
+  return { manager, settled, spawns };
+}
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release = (): void => undefined;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+afterEach(async () => {
+  stops.splice(0).forEach((stop) => stop());
+  resetBus();
+  await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 WIP/commit/diff/log，主检出不改', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD').trim();
+  await writeFile(path.join(repo, 'main-only.txt'), 'main moved\n', 'utf8');
+  git(repo, 'add', 'main-only.txt');
+  git(repo, 'commit', '-m', 'main moves after base');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const mainStatus = git(repo, 'status', '--porcelain');
+
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    if (!options?.cwd) throw new Error('缺少 cwd');
+    await writeFile(path.join(options.cwd, 'tracked.txt'), 'agent success\n', 'utf8');
+    await writeFile(path.join(options.cwd, 'new.txt'), 'new from agent\n', 'utf8');
+    yield { type: 'message', text: '完成' };
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '成功任务',
+    workspace: { baseRef: baseCommit, branch: 'agent/success', retain: true },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, '成功任务收尾');
+
+  const cwd = h.spawns[0]?.cwd;
+  expect(cwd).toBe(path.join(dataDir, 'task-workspaces', task.id, 'worktree'));
+  expect(cwd).not.toBe(repo);
+  expect(git(cwd!, 'branch', '--show-current').trim()).toBe('agent/success');
+  expect(git(cwd!, 'rev-list', '--count', 'HEAD').trim()).toBe('2');
+  expect(git(cwd!, 'show', '--format=%s', '--no-patch', 'HEAD').trim()).toBe(`chore(stratix): WIP ${task.id}`);
+  expect(existsSync(path.join(cwd!, 'main-only.txt'))).toBe(false); // base 被固定，而非跟随主 HEAD
+  expect((await lstat(path.join(cwd!, 'node_modules'))).isSymbolicLink()).toBe(true);
+  await expect(readFile(path.join(cwd!, '.env'), 'utf8')).resolves.toBe('TOKEN=from-main\n');
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: task.id, state: 'retained', outcome: 'completed', branch: 'agent/success', baseCommit,
+  });
+  expect(entry.headCommit).not.toBe(baseCommit);
+  const artifacts = entry.artifactDirectory!;
+  await expect(readFile(path.join(artifacts, 'commit.txt'), 'utf8')).resolves.toContain(entry.headCommit);
+  await expect(readFile(path.join(artifacts, 'workspace.diff'), 'utf8')).resolves.toContain('agent success');
+  const log = await readFile(path.join(artifacts, 'session.log'), 'utf8');
+  expect(log).toContain('"type":"completed"');
+  expect(h.settled[0].output).toContain(artifacts);
+
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
+});
+
+test('失败任务先保存 commit/diff/log 再回收；分支和登记仍可查，主检出不改', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const mainStatus = git(repo, 'status', '--porcelain');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'failure.txt'), 'partial failure\n', 'utf8');
+    yield { type: 'message', text: '做到一半' };
+    yield { type: 'error', code: 'cli_error', message: '模拟失败' };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '失败任务', workspace: { branch: 'agent/failure', retain: false },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, '失败任务收尾');
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ taskId: task.id, state: 'recycled', outcome: 'failed' });
+  expect(existsSync(entry.directory)).toBe(false);
+  expect(git(repo, 'rev-parse', 'agent/failure').trim()).toBe(entry.headCommit);
+  expect(entry.headCommit).not.toBe(mainHead);
+  const artifacts = entry.artifactDirectory!;
+  await expect(readFile(path.join(artifacts, 'commit.txt'), 'utf8')).resolves.toContain('WIP');
+  await expect(readFile(path.join(artifacts, 'workspace.diff'), 'utf8')).resolves.toContain('partial failure');
+  const log = await readFile(path.join(artifacts, 'session.log'), 'utf8');
+  expect(log).toContain('"type":"failed"');
+  expect(log).toContain('做到一半');
+  expect(h.settled[0].output).toContain('工作区已回收');
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
+});
+
+test('两个并行任务同时持有不同 worktree/branch，主检出保持不变', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const gate1 = deferred();
+  const gate2 = deferred();
+  const script = (name: string, gate: ReturnType<typeof deferred>): Script => async function* (options) {
+    await writeFile(path.join(options!.cwd!, `${name}.txt`), name, 'utf8');
+    await gate.promise;
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  };
+  const h = makeHarness({ repo, dataDir, scripts: [script('one', gate1), script('two', gate2)] });
+  const first = h.manager.assignTask({ characterId: 'ch-1', prompt: '并行一', workspace: {} });
+  const second = h.manager.assignTask({ characterId: 'ch-2', prompt: '并行二', workspace: {} });
+  if (!first || !second) throw new Error('派单失败');
+  await waitFor(() => h.spawns.length === 2, '两个 agent 同时开工');
+  const active = await readTaskWorkspaceRegistry(dataDir);
+  expect(active.map((entry) => entry.state)).toEqual(['active', 'active']);
+  expect(new Set(active.map((entry) => entry.directory)).size).toBe(2);
+  expect(new Set(active.map((entry) => entry.branch)).size).toBe(2);
+  expect(h.spawns.map((spawn) => spawn?.cwd).sort()).toEqual(active.map((entry) => entry.directory).sort());
+
+  gate1.release();
+  gate2.release();
+  await waitFor(() => h.settled.length === 2, '两个并行任务收尾');
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+});
+
+test('并行任务声明同一分支时后者如实失败，绝不共用工作区', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const gate = deferred();
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    await gate.promise;
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const first = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '占用分支', workspace: { branch: 'agent/shared' },
+  });
+  await waitFor(() => h.spawns.length === 1, '首个任务开工');
+  h.manager.assignTask({
+    characterId: 'ch-2', prompt: '同分支冲突', workspace: { branch: 'agent/shared' },
+  });
+  await waitFor(() => h.settled.length === 1, '冲突任务失败');
+  expect(h.settled[0]).toMatchObject({ characterId: 'ch-2', status: 'failed' });
+  expect(h.settled[0].output).toContain('占用');
+  expect(h.spawns).toHaveLength(1);
+  gate.release();
+  await waitFor(() => h.settled.length === 2, '首个任务收尾');
+  expect(first).not.toBeNull();
+});

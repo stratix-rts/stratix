@@ -220,6 +220,18 @@ export function listSessionRecords(
   filter: SessionListFilter = {}
 ): PersistedSessionRecord[] {
   ensureSessionsTable(db);
+  return readSessionRecords(db, filter);
+}
+
+/**
+ * 已就位表上的纯 SELECT 读口（Atlas 用）。与 listSessionRecords 共用完整查询，
+ * 但不自动建表/迁移：只读聚合不能把摘要刷新变成 DDL 写入。
+ * 表未就位时由数据库如实抛错，服务层把该实例标为 serviceError。
+ */
+export function readSessionRecords(
+  db: SqliteDatabaseLike,
+  filter: SessionListFilter = {}
+): PersistedSessionRecord[] {
   const limit = clampLimit(filter.limit);
   const offset = clampOffset(filter.offset);
   const conditions: string[] = [];

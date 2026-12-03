@@ -118,6 +118,11 @@ const DEFAULT_FILENAME = 'stratix.db';
  * ⚠️ 迁移链顺序：本条排在 `migrateTasks()`（character_tasks 那一族）之后 —— 两者表名近但
  *   **不是同一张表**（`tasks` = agent 平台队列 / zone 形状；`character_tasks` = 游戏存档域）。
  */
+/**
+ * @since v3.50（task-timeout）：character_tasks 增可空 `timeout_ms` 列（单任务首轮 / 续段超时）。
+ * 不增 schema_version（与 mission_id 的纯加列先例一致）：旧行保持 NULL，DAO 读口按 600000 归一。
+ * 加列在 initialize 中无条件兜底，故已经处于最新版本的老库也会升级；CHECK 重建随 INSERT SELECT 搬值。
+ */
 const TARGET_SCHEMA_VERSION = 17;
 
 /**
@@ -244,6 +249,8 @@ export class StratixDatabase {
       migration();
       log('info', `Migration complete. Now at version ${TARGET_SCHEMA_VERSION}`);
     }
+    // task-timeout：纯加列不占新版本号；最新版本老库也要在这里补上，幂等直过新库。
+    this.migrateTaskExecutionColumns();
   }
 
   private ensureSchemaVersionTable(): void {
@@ -300,6 +307,26 @@ export class StratixDatabase {
     this.migrateSessionExternalRefs();
   }
 
+  /** 执行护栏三列纯加列：可空、无 DEFAULT，旧行数据不改写；表不存在时交给新建 DDL。 */
+  private migrateTaskExecutionColumns(): void {
+    const columns = this.getColumnNames('character_tasks');
+    if (columns.size === 0) return;
+    let changed = false;
+    if (!columns.has('timeout_ms')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN timeout_ms INTEGER');
+      changed = true;
+    }
+    if (!columns.has('idle_timeout_ms')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN idle_timeout_ms INTEGER');
+      changed = true;
+    }
+    if (!columns.has('max_output_events')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN max_output_events INTEGER');
+      changed = true;
+    }
+    if (changed) log('info', 'Added execution guardrail columns to character_tasks');
+  }
+
   /**
    * 角色任务表（@since v3.16，task_037）：task-service 随相位快照 upsert（completed 带全文输出）。
    * IF NOT EXISTS 幂等：新库在 createTables 里建过，这里是旧库（schema_version ≤ 3）的升级路径。
@@ -333,7 +360,11 @@ export class StratixDatabase {
           pipeline_id TEXT NOT NULL DEFAULT '',
           mission_id TEXT,
           -- 副本归属（task_198，步 N1）：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒
-          instance_id TEXT
+          instance_id TEXT,
+          -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
+          timeout_ms INTEGER,
+          idle_timeout_ms INTEGER,
+          max_output_events INTEGER
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -347,6 +378,9 @@ export class StratixDatabase {
     // why 不在这里 return：下面的 v6 加列对「重建过的 v4 表」和「原生的 v5 表」都要跑
     // （重建产物不带 artifacts 列；v5 表天然也没有）—— 早退会跳过加列。
     //
+    // timeout_ms 同样带数据：CHECK 重建前先补列，并随两次 INSERT SELECT 搬走（task-timeout）。
+    this.migrateTaskExecutionColumns();
+
     // v14（task_198）：instance_id **在重建之前**先补上 ——
     //   重建的 INSERT SELECT 只搬临时表 DDL 里有的列，而 instance_id **带数据**
     //   （这行属于哪个副本）⇒ 不搬就是静默抹平副本归属（与 artifacts 的「无数据可丢」不同）。
@@ -371,11 +405,14 @@ export class StratixDatabase {
         created_at INTEGER NOT NULL,
         started_at INTEGER,
         ended_at INTEGER,
-        instance_id TEXT
+        instance_id TEXT,
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER
       );
       INSERT INTO character_tasks_v5
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v5 RENAME TO character_tasks;
@@ -415,11 +452,14 @@ export class StratixDatabase {
         ended_at INTEGER,
         artifacts TEXT NOT NULL DEFAULT '',
         plan TEXT NOT NULL DEFAULT '',
-        instance_id TEXT
+        instance_id TEXT,
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER
       );
       INSERT INTO character_tasks_v7
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v7 RENAME TO character_tasks;
@@ -1566,7 +1606,11 @@ export class StratixDatabase {
         -- 关联 mission（task_076）：角色任务终态回报的关联键，NULL = 普通任务
         mission_id TEXT,
         -- 副本归属（task_198，步 N1）：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒
-        instance_id TEXT
+        instance_id TEXT,
+        -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER
       );
 
       -- 索引

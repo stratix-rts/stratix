@@ -29,7 +29,7 @@
 import { CLI_BINDINGS } from '../lib/command-registry';
 
 /** 命令行的命令 id（稳定标识；与 HudCommand.type 不同名是刻意的 —— 命令与契约变体不是一回事）。 */
-export type CliCommandId = 'mission' | 'theme' | 'settings' | 'replay' | 'help';
+export type CliCommandId = 'mission' | 'move' | 'theme' | 'settings' | 'replay' | 'help';
 
 export interface CliCommandSpec {
   readonly id: CliCommandId;
@@ -203,6 +203,8 @@ export function cliUnknownText(input: string): string {
 
 /** 用法提示（参数缺失时）：用法串 + 一个能直接抄的例子。 */
 export function cliUsageHint(spec: CliCommandSpec): string {
-  const example = spec.id === 'mission' ? 'mission 整理战场' : spec.usage;
+  const example = spec.id === 'mission' ? 'mission 整理战场'
+    : spec.id === 'move' ? 'move unit_scout wsp_alpha'
+      : spec.usage;
   return `用法：${spec.usage} —— 例如 ${example}`;
 }

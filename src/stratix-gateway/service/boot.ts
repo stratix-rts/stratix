@@ -24,12 +24,50 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
+import path from 'path';
+
+import {
+  createAtlasAgentMoveService,
+  type AtlasAgentMoveService,
+} from '../../app/services/atlas-agent-move-service';
+import {
+  createAtlasCollaborationService,
+  type AtlasCollaborationService,
+} from '../../app/services/atlas-collaboration-service';
+import {
+  createAtlasCopilotService,
+  type AtlasCopilotService,
+} from '../../app/services/atlas-copilot-service';
+import {
+  createAtlasJointDebugService,
+  type AtlasJointDebugService,
+} from '../../app/services/atlas-joint-debug-service';
+import { createNodeAtlasJointDebugVerifier } from '../../app/services/atlas-joint-debug-verifier-node';
+import {
+  createAtlasProjectionService,
+  type AtlasProjectionService,
+} from '../../app/services/atlas-projection-service';
+import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
+import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
+import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
+import { createNodeAtlasJointDebugStore } from '../../app/services/persistence/atlas-joint-debug-store-node';
+import {
+  readNodeAtlasProjectContract,
+  verifyAtlasProjectContract,
+} from '../../app/services/persistence/atlas-project-contract-node';
+import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
+import { readAtlasProjectDescription } from '../../app/services/persistence/atlas-workspace-node';
+import { createSqliteAtlasCrossProjectMessageStore } from '../../app/services/persistence/atlas-xproject-message-dao';
+import { recordToCharacterView } from '../../app/services/persistence/character-record';
 import {
   createInstanceRegistryWithDefaultSandbox,
   publishProjectInstances,
 } from '../../app/services/persistence/default-sandbox';
 import { nodeProcessCwd, nodeProcessGitBranch } from '../../app/services/persistence/default-sandbox-node';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  loadCharacters,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import {
   createInstanceLoader,
   createStoreMissionsProvider,
@@ -44,8 +82,14 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { loadTaskById } from '../../app/services/persistence/task-record-dao';
+import { createProjectContextProvider } from '../../app/services/project-context';
+import { createProjectContextLoader } from '../../app/services/project-context-loader';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { worldStore, type CoreStore } from '../../core/store';
+import type { CharacterView } from '../../core/types';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import type { ServiceStorage } from './storage';
@@ -62,6 +106,8 @@ import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './wor
 export interface ServiceBootOptions {
   /** 存储件（A3）—— 给出即：任务全文 / 经验事件由 service 侧独占写。 */
   readonly storage?: ServiceStorage;
+  /** 数据目录（与 SQLite / world snapshot 同源）；失败任务现场落在其 task-artifacts 下。 */
+  readonly dataDir?: string;
   /** 库句柄（恢复世界态用）。缺省 = 不恢复（空世界起步）。 */
   readonly db?: SqliteDatabaseLike;
   /**
@@ -110,6 +156,16 @@ export interface BootedStratixService {
   readonly persister: WorldPersister | null;
   /** agent 探测句柄（未起探测时为 null）。 */
   readonly detection: ServiceAgentDetection | null;
+  /** Atlas 只读聚合口；无数据库时为 null。调用它不会切换或重载活跃实例。 */
+  readonly atlas: AtlasProjectionService | null;
+  /** Agent 当前归属移动；无数据库时为 null。 */
+  readonly agentMoves: AtlasAgentMoveService | null;
+  /** Atlas 系统级副驾；无持久化名册时不接，避免产生无法执行的任务。 */
+  readonly copilot: AtlasCopilotService | null;
+  /** task_175：只读契约与 xproject 信箱；无数据库时不提供消息通道。 */
+  readonly collaboration: AtlasCollaborationService | null;
+  /** task_176：三段式联调；必须同时具备数据库名册与编排状态落盘目录。 */
+  readonly jointDebug: AtlasJointDebugService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -143,6 +199,39 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   两个端口共用**同一份**解析口（物化要它找 `.stratix/roster`，归档要它找 `.stratix/history`）
   //   —— 一份解析口 ⇒ 两处不会各自解释出不同的根。
   const resolveInstanceRoot = createInstanceRootResolver(instanceRegistry);
+  // cwd 与 <stratix-project> 必须看同一个角色当前归属；Atlas 移动后不能再只读活跃实例。
+  const resolveCharacter = (characterId: string) => {
+    const inMemory = store.getState().characters.find((character) => character.id === characterId);
+    if (inMemory || !options.db) return inMemory;
+    const persisted = loadCharacters(options.db).find((character) => character.id === characterId);
+    return persisted ? recordToCharacterView(persisted) ?? undefined : undefined;
+  };
+  const resolveDispatchInstanceId = (characterId?: string) => {
+    const state = store.getState();
+    const character = characterId ? resolveCharacter(characterId) : undefined;
+    if (!character) return state.activeInstanceId;
+    // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
+    return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
+  };
+  const resolveDispatchRoot = (characterId?: string): string => {
+    const instanceId = resolveDispatchInstanceId(characterId);
+    return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
+  };
+  const provideProjectContext = createProjectContextProvider({
+    load: createProjectContextLoader({
+      root: resolveDispatchRoot,
+      branch: (characterId) => {
+        const instanceId = resolveDispatchInstanceId(characterId);
+        return instanceId ? instanceRegistry.get(instanceId)?.vcs?.branch ?? null : null;
+      },
+      logger,
+    }),
+  });
+  // 活跃失败与启动孤儿对账共用同一套现场保存实现 / 数据目录；构造本身零 IO。
+  const rescueTaskArtifacts = createNodeTaskArtifactRescue({
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+    logger,
+  });
   // 装载端口要有库才装得动（读库在 app 侧）；无库 = 不接（`project.enter` 走「未落地」，
   //   如实说清没接上，不假装能进）。
   const instanceLoader = options.db
@@ -154,10 +243,19 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           // 步 N6（@since v3.3，task_202 / M2-05）：物化点要知道「这个副本的项目根在哪」
           //   —— roster 契约在副本根的 `.stratix/roster`。
           resolveInstanceRoot,
+          rescueTaskArtifacts,
         }),
         pathExists: nodePathExists,
       })
     : undefined;
+  const atlas = options.db
+    ? createAtlasProjectionService({
+        store,
+        registry: instanceRegistry,
+        source: createSqliteAtlasProjectionSource(options.db),
+        pathExists: nodePathExists,
+      })
+    : null;
   // 归档端口：退出副本时把未终结 mission 追加进 `.stratix/history/*.jsonl`（append-only）。
   const projectArchive = createProjectArchive({
     missions: createStoreMissionsProvider(store),
@@ -172,12 +270,88 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
-    taskExecution: options.createTransport ? { createTransport: options.createTransport } : {},
+    taskExecution: {
+      ...(options.createTransport ? { createTransport: options.createTransport } : {}),
+      ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+      rescueTaskArtifacts,
+      // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
+      cwdProvider: resolveDispatchRoot,
+      provideProjectContext,
+    },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
     projectArchive,
+    resolveCharacter,
     logger,
   });
+  const listCharacters = (instanceId: string): readonly CharacterView[] => {
+    const byId = new Map<string, CharacterView>();
+    if (options.db) {
+      for (const record of loadCharacters(options.db, { instanceId })) {
+        const character = recordToCharacterView(record);
+        if (character) byId.set(character.id, character);
+      }
+    }
+    for (const character of store.getState().characters) {
+      if (character.instanceId === instanceId) byId.set(character.id, character);
+    }
+    return [...byId.values()];
+  };
+  const collaboration = options.db
+    ? createAtlasCollaborationService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        listCharacters,
+        readContract: (sourceInstanceId, contractPath) => {
+          const source = instanceRegistry.get(sourceInstanceId);
+          if (!source) throw new Error('来源项目不在 Atlas 注册表中');
+          return readNodeAtlasProjectContract(source, contractPath);
+        },
+        verifyContract: verifyAtlasProjectContract,
+        mailbox: createSqliteAtlasCrossProjectMessageStore(options.db),
+      })
+    : null;
+  const jointDebug = options.db && options.dataDir && collaboration
+    ? createAtlasJointDebugService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        getTask: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)
+          ?? loadTaskById(options.db!, taskId),
+        listCharacters,
+        collaboration,
+        verifier: createNodeAtlasJointDebugVerifier(),
+        integrationPipeline: createNodeIntegrationPipeline({ logger }),
+        store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
+      })
+    : null;
+  const copilot = options.db && atlas
+    ? createAtlasCopilotService({
+        store,
+        registry: instanceRegistry,
+        projection: atlas,
+        tasks: service.task,
+        listCharacters,
+        collaboration: collaboration ?? undefined,
+        jointDebug: jointDebug ?? undefined,
+        projectDescription: (instanceId) => {
+          const instance = instanceRegistry.get(instanceId);
+          return instance ? readAtlasProjectDescription(instance) : '';
+        },
+        audit: options.dataDir
+          ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
+          : undefined,
+        logger,
+      })
+    : null;
+  const agentMoves = options.db
+    ? createAtlasAgentMoveService({
+        store,
+        registry: instanceRegistry,
+        assignments: createSqliteAgentAssignmentStore(options.db),
+        pathExists: nodePathExists,
+        taskService: service.taskService,
+      })
+    : null;
   // 实例清单进世界态（大厅卡片的数据源）—— 一次写入 = 一次广播（state 通道）。
   publishProjectInstances(store, instanceRegistry);
 
@@ -231,5 +405,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, stop };
+  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug, stop };
 }

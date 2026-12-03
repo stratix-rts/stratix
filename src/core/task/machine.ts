@@ -121,6 +121,11 @@ export function createQueuedTask(input: {
    * 缺省 = 不落该键（形状与 M2-07 之前一致）；归属口径见 core/project/entity-scope.ts。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /** @since v3.50（task-timeout）可选单任务超时；缺省不写字段，保持既有构造形状。 */
+  readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
+  readonly maxOutputEvents?: number;
+  readonly workspace?: import('../types').TaskWorkspaceSpec;
 }): CharacterTask {
   return {
     id: input.id,
@@ -135,6 +140,10 @@ export function createQueuedTask(input: {
     ...(input.instanceId !== undefined && input.instanceId !== null
       ? { instanceId: input.instanceId }
       : {}),
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.idleTimeoutMs !== undefined ? { idleTimeoutMs: input.idleTimeoutMs } : {}),
+    ...(input.maxOutputEvents !== undefined ? { maxOutputEvents: input.maxOutputEvents } : {}),
+    ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
   };
 }
 

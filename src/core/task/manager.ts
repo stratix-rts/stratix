@@ -55,6 +55,7 @@ import {
   type NoticeLevel,
   type TaskStatus,
   type UnitView,
+  type WorldState,
 } from '../types';
 
 import {
@@ -94,6 +95,11 @@ export interface TaskManagerOptions {
   readonly createId?: (prefix: string) => string;
   /** 任务条数上限；默认契约常量 MAX_TASKS。 */
   readonly maxTasks?: number;
+  /**
+   * Atlas 全局派单的名册只读口（task_174）。仅当角色不在当前 WorldState 时调用；
+   * 由 service 组合根注入持久化名册，core 本身仍零 IO。缺省保持原有“只在当前状态找”行为。
+   */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
 }
 
 export interface TaskManager {
@@ -106,12 +112,17 @@ export interface TaskManager {
    *   error Notice 拒绝，不是静默回落：发命令的 UI 已列过名单，指定的人凭空消失是异常态），
    *   任务建在**目标角色**名下（直达其 FIFO 队列）；缺省 = characterId（037 现行为）。
    * @since v3.36（task_076）可选 missionId 随任务快照保留，供 app 层终态回报；core 不裁决关联关系。
+   * @since v3.50（task-timeout）可选 timeoutMs 随任务快照保留，供 app 层首轮与续段执行使用。
    */
   assignTask(input: {
     readonly characterId: string;
     readonly prompt: string;
     readonly targetCharacterId?: string;
     readonly missionId?: string | null;
+    readonly timeoutMs?: number;
+    readonly idleTimeoutMs?: number;
+    readonly maxOutputEvents?: number;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
   startTask(taskId: string): CharacterTask | null;
@@ -178,6 +189,7 @@ class Manager implements TaskManager {
   private readonly now: () => number;
   private readonly createId: (prefix: string) => string;
   private readonly maxTasks: number;
+  private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   private seq = 0;
 
   constructor(options: TaskManagerOptions = {}) {
@@ -185,6 +197,11 @@ class Manager implements TaskManager {
     this.now = options.now ?? ((): number => Date.now());
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
+    this.resolveCharacter = options.resolveCharacter;
+  }
+
+  private character(characterId: string, state: WorldState): CharacterView | undefined {
+    return state.characters.find((item) => item.id === characterId) ?? this.resolveCharacter?.(characterId);
   }
 
   assignTask(input: {
@@ -192,10 +209,14 @@ class Manager implements TaskManager {
     readonly prompt: string;
     readonly targetCharacterId?: string;
     readonly missionId?: string | null;
+    readonly timeoutMs?: number;
+    readonly idleTimeoutMs?: number;
+    readonly maxOutputEvents?: number;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const state = this.store.getState();
-    const character = state.characters.find((c) => c.id === input.characterId);
+    const character = this.character(input.characterId, state);
     if (!character) {
       this.notify('warn', '未找到该角色的档案，任务未派发');
       return null;
@@ -203,7 +224,7 @@ class Manager implements TaskManager {
     // @since v3.26（task_050）：指定承接人 —— 与表单角色分开校验。error 级（不是 warn）：
     // 指定目标不存在是「名单外的输入」，比「档案丢了」亚异常态更硬，拒绝要显眼。
     const targetId = input.targetCharacterId ?? input.characterId;
-    const target = targetId === input.characterId ? character : state.characters.find((c) => c.id === targetId);
+    const target = targetId === input.characterId ? character : this.character(targetId, state);
     if (!target) {
       this.notify('error', `指定的承接人「${targetId}」不在档案里，任务未派发`);
       return null;
@@ -233,8 +254,13 @@ class Manager implements TaskManager {
         prompt,
         createdAt: this.now(),
         missionId: input.missionId,
-        // 盖上副本归属（@since v3.3，task_204）：与加载侧同口径（instance-loader 读出来时也盖）。
-        instanceId: scope,
+        timeoutMs: input.timeoutMs,
+        idleTimeoutMs: input.idleTimeoutMs,
+        maxOutputEvents: input.maxOutputEvents,
+        workspace: input.workspace,
+        // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
+        // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。
+        instanceId: target.instanceId !== undefined ? target.instanceId : scope,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(state.tasks ?? [], scoped, kept), task];

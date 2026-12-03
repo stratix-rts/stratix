@@ -209,12 +209,19 @@ const MAIN_SCREEN_STYLE = `
   /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，
      品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */
   .hud-brand {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--srf-text-muted);
+    font-family: inherit;
     font-size: var(--srf-font-size-caption);
     font-weight: var(--srf-font-weight-semibold);
     letter-spacing: 0.08em;
-    color: var(--srf-text-muted);
+    text-align: left;
     white-space: nowrap;
+    cursor: pointer;
   }
+  .hud-brand:disabled { cursor: default; }
   /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。
      why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /
      有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */
@@ -667,7 +674,9 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       const initialTask = currentTaskLine(adapter.latest?.missions ?? []);
       rootEl.innerHTML = `
         <header class="hud-topbar" data-role="topbar">
-          <span class="hud-brand" data-topbar-item="brand">Stratix</span>
+          <button class="hud-brand" type="button" data-topbar-item="brand" data-role="return-atlas" title="返回全局地图" disabled>
+            Stratix<span class="hud-return-label" data-role="return-atlas-label" hidden> / 返回全局</span>
+          </button>
           <div class="hud-task" data-topbar-item="task" data-role="current-task">
             <span class="hud-task-kicker">当前任务</span>
             <span class="hud-task-title truncate" data-role="current-task-title" title="${escapeHtml(initialTask)}">${escapeHtml(initialTask)}</span>
@@ -729,6 +738,20 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       // 顶栏主角位：当前任务一句话（@since v3.8，task_137）—— 文本 + title 双写，
       // 省略号截断后仍可悬停读到完整标题（截断规则的一半是"被截掉的内容还在"）。
       const taskTitle = rootEl.querySelector<HTMLElement>('[data-role="current-task-title"]');
+
+      // V0 ⇄ V1 唯一必要的壳层接线：品牌位在项目内变为「返回全局」。
+      const returnAtlasButton = rootEl.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
+      const returnAtlasLabel = rootEl.querySelector<HTMLElement>('[data-role="return-atlas-label"]');
+      const syncReturnAtlas = (state: WorldState | null): void => {
+        const inProject = state?.activeInstanceId != null;
+        if (returnAtlasButton) returnAtlasButton.disabled = !inProject;
+        if (returnAtlasLabel) returnAtlasLabel.hidden = !inProject;
+      };
+      syncReturnAtlas(adapter.latest);
+      const onReturnAtlasClick = (): void => {
+        if (adapter.latest?.activeInstanceId != null) adapter.dispatch({ type: 'project.exit' });
+      };
+      returnAtlasButton?.addEventListener('click', onReturnAtlasClick);
 
       /**
        * 开关态回显（@since v3.4，task_089）：**点亮即状态** —— 顶栏不再挂 on/off 文本标签
@@ -1077,6 +1100,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         // 导演开关回显（task_081 / task_089）：点亮即状态 —— 读 core 广播的同一份真相，
         //   不再另写一份 on/off 文本。
         applySwitchState(directorButton, state.directorEnabled === true);
+        syncReturnAtlas(state);
       });
 
       // 工程件过滤（骨架机制）：标了 data-engineering 的节点在演示模式下隐藏。
@@ -1111,6 +1135,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         volumeOpenButton?.removeEventListener('click', onVolumeOpenClick);
         document.removeEventListener('click', onDocumentClick);
         document.removeEventListener('keydown', onDocumentKeydown);
+        returnAtlasButton?.removeEventListener('click', onReturnAtlasClick);
         // 声音偏好订阅（task_139）：摘掉 —— 监听器留着就是泄漏（perf 铁律）。
         unsubscribeSound();
         host.removeEventListener('strat-button-click', themeHandler);
