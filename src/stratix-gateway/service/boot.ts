@@ -31,6 +31,10 @@ import {
   type AtlasAgentMoveService,
 } from '../../app/services/atlas-agent-move-service';
 import {
+  createAtlasCollaborationService,
+  type AtlasCollaborationService,
+} from '../../app/services/atlas-collaboration-service';
+import {
   createAtlasCopilotService,
   type AtlasCopilotService,
 } from '../../app/services/atlas-copilot-service';
@@ -40,8 +44,13 @@ import {
 } from '../../app/services/atlas-projection-service';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
 import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
+import {
+  readNodeAtlasProjectContract,
+  verifyAtlasProjectContract,
+} from '../../app/services/persistence/atlas-project-contract-node';
 import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
 import { readAtlasProjectDescription } from '../../app/services/persistence/atlas-workspace-node';
+import { createSqliteAtlasCrossProjectMessageStore } from '../../app/services/persistence/atlas-xproject-message-dao';
 import { recordToCharacterView } from '../../app/services/persistence/character-record';
 import {
   createInstanceRegistryWithDefaultSandbox,
@@ -145,6 +154,8 @@ export interface BootedStratixService {
   readonly agentMoves: AtlasAgentMoveService | null;
   /** Atlas 系统级副驾；无持久化名册时不接，避免产生无法执行的任务。 */
   readonly copilot: AtlasCopilotService | null;
+  /** task_175：只读契约与 xproject 信箱；无数据库时不提供消息通道。 */
+  readonly collaboration: AtlasCollaborationService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -263,23 +274,41 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     resolveCharacter,
     logger,
   });
+  const listCharacters = (instanceId: string): readonly CharacterView[] => {
+    const byId = new Map<string, CharacterView>();
+    if (options.db) {
+      for (const record of loadCharacters(options.db, { instanceId })) {
+        const character = recordToCharacterView(record);
+        if (character) byId.set(character.id, character);
+      }
+    }
+    for (const character of store.getState().characters) {
+      if (character.instanceId === instanceId) byId.set(character.id, character);
+    }
+    return [...byId.values()];
+  };
+  const collaboration = options.db
+    ? createAtlasCollaborationService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        listCharacters,
+        readContract: (sourceInstanceId, contractPath) => {
+          const source = instanceRegistry.get(sourceInstanceId);
+          if (!source) throw new Error('来源项目不在 Atlas 注册表中');
+          return readNodeAtlasProjectContract(source, contractPath);
+        },
+        verifyContract: verifyAtlasProjectContract,
+        mailbox: createSqliteAtlasCrossProjectMessageStore(options.db),
+      })
+    : null;
   const copilot = options.db && atlas
     ? createAtlasCopilotService({
         store,
         registry: instanceRegistry,
         projection: atlas,
         tasks: service.task,
-        listCharacters: (instanceId) => {
-          const byId = new Map<string, CharacterView>();
-          for (const record of loadCharacters(options.db!, { instanceId })) {
-            const character = recordToCharacterView(record);
-            if (character) byId.set(character.id, character);
-          }
-          for (const character of store.getState().characters) {
-            if (character.instanceId === instanceId) byId.set(character.id, character);
-          }
-          return [...byId.values()];
-        },
+        listCharacters,
+        collaboration: collaboration ?? undefined,
         projectDescription: (instanceId) => {
           const instance = instanceRegistry.get(instanceId);
           return instance ? readAtlasProjectDescription(instance) : '';
@@ -352,5 +381,5 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, stop };
+  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, stop };
 }

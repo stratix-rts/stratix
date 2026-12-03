@@ -160,6 +160,60 @@ function cleanup(h: Harness): void {
 }
 
 describe('Atlas Agent 归属移动（真实 service 接线）', () => {
+  it('task_175：副驾拿到真实契约/信箱通道，投递只产生目标项目任务与消息回执', async () => {
+    const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const h = await makeHarness(immediateFactory(calls));
+    try {
+      const contracts = path.join(h.dir, 'beta', '.stratix', 'contracts');
+      fs.mkdirSync(contracts, { recursive: true });
+      const contractFile = path.join(contracts, 'api.ts');
+      const contractText = 'export interface BetaApi { readonly version: string; }\n';
+      fs.writeFileSync(contractFile, contractText);
+      const copilot = h.booted.copilot!;
+      const collaboration = copilot.collaboration!;
+      expect(collaboration).toBe(h.booted.collaboration);
+
+      const injected = collaboration.injectContract({
+        sourceInstanceId: 'wsp_beta', targetInstanceId: 'wsp_alpha', targetCharacterId: CHARACTER_ID,
+        contractPath: 'api.ts', prompt: '按只读契约完成 Alpha 侧联调',
+      });
+      expect(injected.ok).toBe(true);
+      if (!injected.ok) throw new Error(injected.error);
+      expect(injected.task.instanceId).toBe('wsp_alpha');
+      expect(injected.contract.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(injected.task.prompt).toContain(injected.contract.sha256);
+      expect(fs.readFileSync(contractFile, 'utf8')).toBe(contractText);
+
+      const sent = collaboration.sendMessage({
+        sourceInstanceId: 'wsp_beta', targetInstanceId: 'wsp_alpha',
+        subject: '接口联调', body: '请只阅读这封信', artifactPath: 'artifacts/api.json',
+      });
+      expect(sent.ok).toBe(true);
+      if (!sent.ok) throw new Error(sent.error);
+      const delivered = collaboration.deliverMessage({
+        messageId: sent.message.id, targetCharacterId: CHARACTER_ID,
+      });
+      expect(delivered.ok).toBe(true);
+      if (!delivered.ok) throw new Error(delivered.error);
+      expect(delivered.task.instanceId).toBe('wsp_alpha');
+      expect(delivered.task.prompt).toContain('kind: xproject');
+      expect(delivered.task.prompt).not.toContain(contractText);
+      expect(collaboration.listMessages('wsp_alpha')[0]).toMatchObject({
+        id: sent.message.id, deliveredTaskId: delivered.task.id,
+      });
+      const persisted = h.db.prepare(
+        'SELECT kind, target_instance_id, delivered_task_id FROM atlas_xproject_messages WHERE id = ?',
+      ).get(sent.message.id);
+      expect(persisted).toEqual({
+        kind: 'xproject', target_instance_id: 'wsp_alpha', delivered_task_id: delivered.task.id,
+      });
+      await waitFor(() => calls.length === 2, '契约与消息目标任务执行');
+      expect(calls.every((call) => call.options?.cwd === path.join(h.dir, 'alpha'))).toBe(true);
+    } finally {
+      cleanup(h);
+    }
+  });
+
   it('全局副驾从持久化名册路由非活跃项目，经真实执行环汇总且不改项目文件', async () => {
     const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
     const h = await makeHarness(immediateFactory(calls));

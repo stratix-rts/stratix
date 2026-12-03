@@ -23,6 +23,7 @@ import {
   type CharacterView,
 } from '../../core/types';
 
+import type { AtlasCollaborationService } from './atlas-collaboration-service';
 import {
   createMemoryAtlasCopilotAudit,
   type AtlasCopilotAuditStore,
@@ -68,11 +69,14 @@ export interface AtlasCopilotServiceOptions {
   /** 项目契约描述只读口；缺省读 WorldState.projects。 */
   readonly projectDescription?: (instanceId: string) => string;
   readonly audit?: AtlasCopilotAuditStore;
+  /** task_175：副驾显式选择契约/消息时使用的两条窄数据通道。 */
+  readonly collaboration?: AtlasCollaborationService;
   readonly now?: () => number;
   readonly logger?: (line: string) => void;
 }
 
 export interface AtlasCopilotService {
+  readonly collaboration?: AtlasCollaborationService | null;
   submit(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
   status(requestId: string): AtlasCopilotStatusResult | null;
   audit(limit?: number): readonly AtlasCopilotAuditEntry[];
@@ -270,6 +274,8 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
   };
 
   return {
+    collaboration: options.collaboration ?? null,
+
     async submit(rawPrompt, confirmationId): Promise<AtlasCopilotSubmitResult> {
       prune();
       const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
