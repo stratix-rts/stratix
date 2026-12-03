@@ -1112,11 +1112,11 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
               adapter,
               ...(options.sessionHistory ? { history: options.sessionHistory } : {}),
             },
-            sessionHost
+            sessionHost,
+            { collapsed: false },
           )
         : null;
       sessionPanelEl = sessionHost?.querySelector(SESSION_PANEL_TAG) as StratSessionPanelElement | null;
-
       // 态势屏：默认收在「态势」入口后；挂载保持，避免每次开合重建订阅。
       // 复用同一个 adapter —— 它唯一的出口是导航 ui.navigate，不发任何业务命令。
       const unmountStatus = statusHost
