@@ -130,9 +130,11 @@ describe('共享注册表：一份事实源', () => {
   });
 
   test('底栏 composer 的五命令 + 中文别名收编在注册表里（词表同源）', () => {
-    expect(CLI_BINDINGS.map((b) => b.name)).toEqual(['mission', 'theme', 'settings', 'replay', 'help']);
+    expect(CLI_BINDINGS.map((b) => b.name)).toEqual(['mission', 'move', 'theme', 'settings', 'replay', 'help']);
     const aliasOf = (name: string): readonly string[] =>
       CLI_BINDINGS.find((b) => b.name === name)?.aliases ?? [];
+    // Atlas /move 是参数化命令，只有 CLI 形态，但词表与别名同样收编在注册表里。
+    expect(aliasOf('move')).toEqual(['移动']);
     expect(aliasOf('mission')).toEqual(['任务', '新建任务']);
     expect(aliasOf('theme')).toEqual(['主题', '皮肤']);
     expect(aliasOf('settings')).toEqual(['设置']);

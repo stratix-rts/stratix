@@ -1,6 +1,6 @@
 /**
- * 文件职责：**信息层级三档开关**（@since v3.4，task_096）—— 一个演示 / 调试用的浮层，
- *   把「L1 常驻 / L2 事件 / L3 沉浸」三档摆在屏幕角落，点一下即生效。
+ * 文件职责：**信息层级三档开关**（@since v3.4，task_096）—— 演示 / 调试兼容组件。
+ *   主屏的正式入口已收进顶栏 ⋯ 菜单；本组件挂载后默认 hidden，不再占左下角常驻版面。
  *   依据：docs/hud-redesign-proposal.html §2.3（信息三层级）。
  * 输入：层级状态机（InfoLayerController —— 呈现层）+ 命令出口（dispatch）；
  *      DOM 宿主（挂载点）。
@@ -94,6 +94,7 @@ const LAYER_SWITCH_STYLE = `
   font-size: var(--srf-font-size-xs);
   color: var(--srf-text);
 }
+.hud-layer-switch[hidden] { display: none; }
 .hud-layer-switch-head { color: var(--srf-text-muted); padding: 0 var(--srf-spacing-xs); }
 .hud-layer-switch-row { display: flex; gap: var(--srf-spacing-xs); }
 .hud-layer-switch-btn {
@@ -150,6 +151,9 @@ export function mountLayerSwitch(options: LayerSwitchOptions, host: HTMLElement)
   const element = document.createElement('div');
   element.className = 'hud-layer-switch';
   element.setAttribute('data-role', 'layer-switch');
+  // 低频调试控制不再常驻。三档功能由 main-screen 的 ⋯ 菜单发同一条 hud.layer.set；
+  // 保留本组件的挂载 API 与控制器接线，避免复制第二份层级状态。
+  element.hidden = true;
   element.innerHTML = `
     <style>${LAYER_SWITCH_STYLE}</style>
     <div class="hud-layer-switch-head">信息层级</div>

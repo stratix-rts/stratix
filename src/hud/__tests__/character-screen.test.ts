@@ -228,14 +228,21 @@ describe('角色屏派生模型', () => {
 // ============================================================================
 
 describe('角色屏渲染', () => {
-  test('挂载即渲染全部角色卡：等级 / 经验 / 提示词', () => {
+  test('默认只渲染列表卡：身份 / 等级 / 本级进度，次级信息不铺开', () => {
     const h = mountScreen();
     const cards = all(h.screen, '[data-role="card"]');
     expect(cards).toHaveLength(2);
     expect(cards[0]?.textContent).toContain('Neo');
     expect(cards[0]?.textContent).toContain('Lv.2');
-    expect(cards[0]?.textContent).toContain('距下一级 120');
-    expect(cards[0]?.querySelector('[data-role="persona"]')?.textContent).toBe('谨慎的数据分析师');
+    expect(cards[0]?.textContent).toContain('本级 20%');
+    expect(cards[0]?.textContent).toContain('1 个关联单位');
+    expect(cards[0]?.textContent).not.toContain('距下一级');
+    expect(cards[0]?.querySelector('[data-role="persona"]')).toBeNull();
+    expect(cards[0]?.querySelector('[data-role="card-stats"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="links"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="character-editor"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-role="body"]')?.firstElementChild?.getAttribute('data-group')).toBe('cards');
     h.unmount();
   });
 
@@ -244,22 +251,51 @@ describe('角色屏渲染', () => {
     h.emit({ characters: [{ ...(CHARACTERS[0] as CharacterView), name: 'Neo-改名', level: 20, experience: 443175 }] });
     const card = h.screen.shadowRoot?.querySelector('[data-role="card"]');
     expect(card?.textContent).toContain('Neo-改名');
-    expect(card?.textContent).toContain('已满级');
+    expect(card?.getAttribute('data-maxed')).toBe('true');
+    expect(card?.querySelector('[data-role="exp-bar"]')?.getAttribute('aria-valuenow')).toBe('100');
     h.unmount();
   });
 
-  test('单选单位 → 详情位显示它的角色（验收：单选显示角色详情）', () => {
+  test('单选单位 → 展开它的角色摘要与编组关联', () => {
     const h = mountScreen({ selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 } });
-    const focus = h.screen.shadowRoot?.querySelector('[data-group="focus"] [data-role="card"]');
+    const focus = h.screen.shadowRoot?.querySelector('[data-group="focus"]');
     expect(focus?.getAttribute('data-character-id')).toBe('c-neo');
-    expect(focus?.textContent).toContain('关联单位：Neo-单元');
+    expect(focus?.textContent).toContain('累计经验 130');
+    expect(focus?.textContent).toContain('距下一级 120');
+    expect(text(h.screen, '[data-group="links"]')).toContain('Neo-单元');
+    expect(h.screen.shadowRoot?.querySelector('[data-group="character-editor"]')).not.toBeNull();
+
+    clickInScreen(h.screen, '[data-role="card"][data-character-id="c-trinity"]');
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')?.getAttribute('data-character-id')).toBe('c-trinity');
+    expect(h.screen.shadowRoot?.querySelector('[data-group="links"] [data-unit-id="u-trin"]')).not.toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="links"] [data-unit-id="u-neo"]')).toBeNull();
     h.unmount();
   });
 
-  test('单选但未关联角色 → 明说未关联，不显示别人的角色', () => {
+  test('点列表卡片 → 展开详情与关联；收起后回到纯列表且不发业务命令', () => {
+    const h = mountScreen();
+    clickInScreen(h.screen, '[data-role="card"][data-character-id="c-neo"]');
+
+    const focus = h.screen.shadowRoot?.querySelector('[data-group="focus"]');
+    expect(focus?.getAttribute('data-character-id')).toBe('c-neo');
+    expect(focus?.querySelector('[data-role="persona"]')?.textContent).toBe('谨慎的数据分析师');
+    expect(text(h.screen, '[data-group="links"] [data-unit-id="u-neo"]')).toContain('Neo-单元');
+    expect(h.screen.shadowRoot?.querySelector('[data-role="card"][data-character-id="c-neo"]')?.getAttribute('aria-expanded')).toBe('true');
+
+    clickInScreen(h.screen, '[data-action="close-details"]');
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="links"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="character-editor"]')).toBeNull();
+    expect(all(h.screen, '[data-role="card"]')).toHaveLength(2);
+    expect(h.commands).toEqual([]);
+    h.unmount();
+  });
+
+  test('单选但未关联角色 → 不显示别人的详情，只用关联行表达未关联', () => {
     const h = mountScreen({ selection: { unitIds: ['u-ghost'], previewUnitIds: [], revision: 1 } });
-    expect(text(h.screen, '[data-role="focus-empty"]')).toBe('该单位未关联角色档案');
-    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"] [data-role="card"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-role="focus-empty"]')).toBeNull();
+    expect(text(h.screen, '[data-group="links"] [data-unit-id="u-ghost"]')).toContain('未关联角色');
     h.unmount();
   });
 
@@ -273,9 +309,26 @@ describe('角色屏渲染', () => {
     h.unmount();
   });
 
-  test('一个角色都没有时给空态说明，不编数据', () => {
+  test('战场选择变化优先于卡片选择；收起不会被无关广播重新打开', () => {
+    const h = mountScreen();
+    clickInScreen(h.screen, '[data-role="card"][data-character-id="c-trinity"]');
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')?.getAttribute('data-character-id')).toBe('c-trinity');
+
+    h.emit({ selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 } });
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')?.getAttribute('data-character-id')).toBe('c-neo');
+
+    clickInScreen(h.screen, '[data-action="close-details"]');
+    h.emit({ notices: [{ id: 'n1', level: 'info', text: '无关更新', createdAt: 1, expiresAt: 9e12 }] });
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')).toBeNull();
+
+    h.emit({ selection: { unitIds: ['u-trin'], previewUnitIds: [], revision: 2 } });
+    expect(h.screen.shadowRoot?.querySelector('[data-group="focus"]')?.getAttribute('data-character-id')).toBe('c-trinity');
+    h.unmount();
+  });
+
+  test('一个角色都没有时给轻量空态说明，不编数据', () => {
     const h = mountScreen({ characters: [], selection: { unitIds: [], previewUnitIds: [], revision: 0 } });
-    expect(text(h.screen, '[data-role="cards-empty"]')).toContain('尚无角色档案');
+    expect(text(h.screen, '[data-role="cards-empty"]')).toContain('还没有角色档案');
     h.unmount();
   });
 
@@ -285,8 +338,12 @@ describe('角色屏渲染', () => {
     });
     const card = h.screen.shadowRoot?.querySelector('[data-role="card"]');
     expect(card?.querySelector('img')).toBeNull();
-    expect(card?.querySelector('b')).toBeNull();
-    expect(card?.querySelector('[data-role="persona"]')?.textContent).toBe('<b>注入</b>');
+    expect(card?.textContent).toContain('<img src=x onerror=1>');
+
+    clickInScreen(h.screen, '[data-role="card"]');
+    const focus = h.screen.shadowRoot?.querySelector('[data-group="focus"]');
+    expect(focus?.querySelector('b')).toBeNull();
+    expect(focus?.querySelector('[data-role="persona"]')?.textContent).toBe('<b>注入</b>');
     h.unmount();
   });
 
@@ -411,9 +468,8 @@ describe('新建角色入口（@since v3.3，task_226；设计文档 §3.B）', 
     const cta = h.screen.shadowRoot?.querySelector('[data-role="cards-empty"] [data-role="create-character-empty"]');
     expect(cta).not.toBeNull();
     expect(cta?.getAttribute('label')).toBe('新建角色');
-    // 空态文案同步（多路提示，不把用户绑死在单一入口）。
-    expect(text(h.screen, '[data-role="cards-empty"]')).toContain('尚无角色档案');
-    expect(text(h.screen, '[data-role="cards-empty"]')).toContain('⌘K');
+    // 轻量空态只有一句引导与主出口，不再平铺多路提示。
+    expect(text(h.screen, '[data-role="cards-empty"]')).toContain('还没有角色档案');
     h.unmount();
   });
 
