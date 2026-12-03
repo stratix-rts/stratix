@@ -2825,6 +2825,44 @@
         ],
         "design": "改动面应该很小（预计一行 + 可能的形状适配）。核心是让流水线站任务标记与任务快照走同一个 service 写口，保持「写者只有一个」。pipeline_id 是给 character_tasks 多带的一列，落库仍进同一张表。"
       }
+    },
+    {
+      "id": "task_161",
+      "description": "service 任务写口丢 instance_id——经 service 写的任务行 instance_id 恒为 NULL（非默认沙盒副本的任务落进沙盒池）-模块",
+      "template": "task",
+      "priority": "P1",
+      "status": "in_progress",
+      "parent_id": null,
+      "output_req": "8k",
+      "context_hint": "8k",
+      "task_file": "tasks/task_161.md",
+      "created_at": "2026-12-03T08:02:52.243471",
+      "updated_at": "2026-12-03T08:02:56.135535",
+      "dependencies": [],
+      "dependency_type": "all",
+      "deadline": null,
+      "ralph": {
+        "iteration": 0,
+        "max_iterations": 7,
+        "quality_checks": {
+          "tests_passed": false,
+          "lint_passed": false,
+          "acceptance_met": false
+        },
+        "issues": [],
+        "optimization_history": []
+      },
+      "variables": {
+        "requirements": "背景（已核实，别重推）：\n- src/app/services/persistence/task-service-client.ts 的 saveTask 用**显式字段白名单**构造 JSON 载荷：id / characterId / prompt / status / output / createdAt / startedAt / endedAt / artifacts / plan / pipelineId / missionId —— **没有 instanceId**。\n- 写路由（src/stratix-gateway/service/storage-write-routes.ts 的 POST /api/storage/tasks）把 req.body 整包透传给 port.persistTask(record)，**没有白名单过滤** ⇒ 只要载荷带上就会到。\n- 存储件 persistTask（src/stratix-gateway/service/storage.ts）调 upsertTask(db, record)，DAO 的 upsertTask（src/app/services/persistence/task-record-dao.ts:361+）SQL 里**有** instance_id 列，值取 record.instanceId ?? null，ON CONFLICT 用 COALESCE(excluded.instance_id, 原值) ⇒ 不带归属时不清已有归属。\n- ⇒ 丢失点唯一：**client 载荷那一层**。task_158 写侧迁移时把写口换成了 service HTTP 客户端，载荷是手写白名单，instanceId 没被带上。\n- 后果：经 service 写的任务行 instance_id 恒为 NULL ⇒ 非默认沙盒副本里派的任务会落进沙盒池（读口按副本过滤时归属丢失）。\n- 现成参照：src/app/__tests__/persistence/task-instance-id.test.ts 已有 5 条 instance_id 写侧测试（含「app 层：core 盖的 instanceId 随任务快照一起落到落库记录里」），但它们测的是**直接调 DAO**，绕过了 service 客户端 —— 所以这层漏了测试也漏了功能。\n\n要做的：\n1. client 载荷带上 instanceId（按 plan / pipelineId / missionId 的既有写法：record.instanceId === undefined 就不带该键）。\n2. 写路由侧确认整包透传不被裁剪；若 guardTaskRecord 需要对 instanceId 做形状校验（类型/长度），按既有 guard 口径补上，坏形状回 400（别静默吞成 NULL —— 那正是本单要修的病）。\n3. **顺带核实读侧**：service 的 GET /api/storage/tasks/:characterId（task_159_01 新加的）现在按副本过滤吗？DAO 的读口有 instanceScopeWhere(options.instanceId) 口径；若 service 读口不按副本过滤，要明确口径：读全部还是读当前副本（若按当前副本，需要把副本标识从调用方传进去 —— 这一条如果牵动面太大，**先在报告里说清再定**，不要擅自扩大范围）。\n4. 补一条**穿过 service HTTP 的**测试（不能只测 DAO）：带 instanceId 的任务经 service 写入后，库里 instance_id 就是它；不带时是 NULL 且不覆盖已有值。\n5. core/ 零 IO；铁律 6（写者只有 service）；铁律 7（不删旧代码）。",
+        "acceptance": [
+          "带 instanceId 的任务经 service 的写 API 落库后，character_tasks 的 instance_id 就是它（真库真 HTTP 实测，不是只测 DAO）",
+          "不带 instanceId 的写入落 NULL；且 ON CONFLICT 更新时不带归属不会清掉已有归属（COALESCE 口径保持）",
+          "坏形状的 instanceId（如超长/非字符串）回 400，不是静默吞成 NULL",
+          "npm run typecheck 绿；npm run lint 无新增 error；相关 jest 全绿",
+          "core/ 保持零 IO；cli-transport 未引入 Electron 依赖"
+        ],
+        "design": "丢失点唯一（client 载荷白名单漏字段），所以主改动很小：补载荷 + 必要时补 guard + 一条穿过 HTTP 的回归测试。第 3 条读侧口径需要先查清再定，若牵动面大就只做前两条并在报告里说清读侧现状。"
+      }
     }
   ]
 }
