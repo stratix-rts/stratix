@@ -10,6 +10,8 @@ import type { CharacterTask } from '../../core/types';
 
 import type { AtlasCopilotService } from './atlas-copilot-service';
 import type { AtlasJointDebugService, AtlasJointDebugState, AtlasJointDebugStage } from './atlas-joint-debug-service';
+import type { EvalOptimizeLoopReader } from './eval-optimize-loop';
+import { projectTaskResultEvaluation } from './eval-optimize-loop';
 import type { SqliteDatabaseLike } from './persistence/game-save-dao';
 import {
   listTaskPage,
@@ -40,6 +42,7 @@ export interface NodeTaskResultServiceOptions {
   readonly store: CoreStore;
   readonly copilot?: Pick<AtlasCopilotService, 'taskRelation'> | null;
   readonly jointDebug?: Pick<AtlasJointDebugService, 'list' | 'get'> | null;
+  readonly evaluationLoops?: EvalOptimizeLoopReader | null;
 }
 
 function fromCore(task: CharacterTask): PersistedTaskRecord {
@@ -260,6 +263,8 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       readTaskWorkspaceRegistry(options.dataDir),
       context(taskId),
     ]);
+    const evaluationState = options.evaluationLoops?.getForTask(taskId) ?? null;
+    const evaluationAttempt = evaluationState?.attempts[evaluationState.attempts.length - 1] ?? null;
     const entry = registry.find((item) => item.taskId === taskId) ?? null;
     const workspace = await workspaceChanges(entry, task);
     const rescueDir = await existingPath(entry?.artifactDirectory ?? null);
@@ -269,20 +274,26 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       : null;
     const sessionLogPath = rescueDir ? await existingPath(path.join(rescueDir, 'session.log')) : null;
     const stageVerification = related.joint?.stage.verification ?? [];
-    const selectedVerification = stageVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
+    const evaluationVerification = evaluationAttempt?.verification ?? [];
+    const selectedVerification = evaluationVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
+      ?? evaluationVerification[evaluationVerification.length - 1]
+      ?? stageVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
       ?? stageVerification[stageVerification.length - 1]
       ?? null;
     const verificationText = selectedVerification
       ? `${selectedVerification.stdout}\n${selectedVerification.stderr}`
       : task.output;
     const counts = taskVerificationCounts(verificationText);
+    const evaluationLogPath = evaluationState
+      ? await existingPath(path.join(options.dataDir, 'eval-optimize-loops', `${evaluationState.loopId}.json`))
+      : null;
     const verification: TaskResultVerification = {
       command: selectedVerification?.command ?? null,
       exitCode: selectedVerification?.exitCode ?? null,
       ...counts,
-      logPath: related.joint
+      logPath: evaluationLogPath ?? (related.joint
         ? await existingPath(jointFile(options.dataDir, related.joint.state.orchestrationId))
-        : sessionLogPath,
+        : sessionLogPath),
     };
     const dependencies = related.relation.dependsOn.map((id) => record(id));
     const blocker = dependencies.find((item) => item?.status === 'failed' || item?.status === 'cancelled');
@@ -302,13 +313,20 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         baseCommit: entry.baseCommit,
         headCommit: workspace.headCommit,
         wipCommit: workspace.wipCommit,
+      } : evaluationState ? {
+        path: evaluationState.workspace.cwd,
+        branch: evaluationState.workspace.branch,
+        baseCommit: evaluationState.workspace.baseCommit,
+        headCommit: evaluationAttempt?.diff?.headCommit ?? null,
+        wipCommit: null,
       } : null,
-      changes: workspace.changes,
+      changes: evaluationAttempt?.diff?.changes ?? workspace.changes,
       verification,
       artifacts: { reportPath, rescueDir, diffPath, sessionLogPath },
       dependsOn: related.relation.dependsOn,
       blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,
       segments: related.relation.segments,
+      evaluation: evaluationState ? projectTaskResultEvaluation(evaluationState) : null,
     };
   };
 

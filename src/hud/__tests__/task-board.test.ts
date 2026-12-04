@@ -55,6 +55,33 @@ function envelope(
   };
 }
 
+function evaluation(
+  status: 'running' | 'needs_human',
+): NonNullable<TaskResultEnvelope['evaluation']> {
+  return {
+    loopId: 'eval_board', status, currentAttempt: 1, maxAttempts: 3,
+    implementerId: 'worker', reviewerId: 'reviewer',
+    budget: {
+      timeoutMs: 1000, deadlineAt: 2000, maxOutputEvents: 8, usedOutputEvents: 2,
+      maxCostUnits: null, usedCostUnits: 0,
+    },
+    attempts: [{
+      attempt: 1, status: status === 'running' ? 'running' : 'rework', startedAt: 1, endedAt: null,
+      implementation: { summary: '实施摘要', claimedCompleted: true, usage: { outputEvents: 1 } },
+      verification: [{ command: 'npm test', status: 'failed', exitCode: 1, timedOut: false, durationMs: 5, stdout: '', stderr: '1 failed' }],
+      diff: null,
+      review: {
+        reviewerId: 'reviewer', decision: 'rework', effectiveDecision: 'rework', summary: '需返修',
+        differences: [{ path: 'src/a.ts', expected: 'fixed', actual: 'broken' }], usage: { outputEvents: 1 },
+      },
+      failureReason: '真实验证失败：npm test', reworkPrompt: null,
+    }],
+    humanAction: status === 'needs_human'
+      ? { kind: 'intervention', reason: 'max_attempts', summary: '达到轮次上限，转人工' }
+      : null,
+  };
+}
+
 function taskOf(result: TaskResultEnvelope, prompt = `目标 ${result.taskId}`): CharacterTask {
   return {
     id: result.taskId,
@@ -297,6 +324,31 @@ describe('任务看板组件', () => {
       { type: 'task.cancel', taskId: 'q' },
     ]);
     expect(harness.panel.results.map((result) => [result.taskId, result.status])).toEqual(before);
+  });
+
+  test('自循环每轮差异/共享预算可见，Halt 只调用专用端口且不改 core 相位', async () => {
+    const running = envelope('loop', 'running', { evaluation: evaluation('running') });
+    harness = await mountHarness([running]);
+    const halt = jest.fn(async (_taskId: string) => ({ status: 'halted' }));
+    (harness.port as TaskBoardReadPort & { haltEvaluation: typeof halt }).haltEvaluation = halt;
+    const detail = await expand(harness.panel, 'loop');
+    expect(detail.querySelector('[data-role="evaluation-budget"]')?.textContent).toContain('2/8');
+    expect(detail.querySelector('[data-role="evaluation-round"]')?.textContent).toContain('真实验证失败');
+    expect(detail.querySelector('[data-role="evaluation-differences"]')?.textContent).toContain('fixed');
+    detail.querySelector<HTMLButtonElement>('[data-action="halt-loop"]')?.click();
+    for (let index = 0; index < 10 && halt.mock.calls.length === 0; index += 1) await Promise.resolve();
+    expect(halt).toHaveBeenCalledWith('loop');
+    expect(harness.commands).toEqual([]);
+    expect(harness.panel.results[0]?.status).toBe('running');
+  });
+
+  test('轮次上限在看板状态与人工摘要中如实显示', async () => {
+    const stopped = envelope('limited', 'completed', { evaluation: evaluation('needs_human') });
+    harness = await mountHarness([stopped]);
+    expect(harness.panel.shadowRoot?.querySelector('[data-task-card="limited"] [data-role="status"]')?.textContent)
+      .toContain('已达轮次上限');
+    const detail = await expand(harness.panel, 'limited');
+    expect(detail.querySelector('[data-role="evaluation-human"]')?.textContent).toBe('达到轮次上限，转人工');
   });
 
   test('卸载退订；读取口缺省是明确错误而非假日志', async () => {

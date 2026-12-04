@@ -1,0 +1,838 @@
+/**
+ * task_186：评估-优化自循环（evaluator-optimizer）。
+ *
+ * 独立编排器，不改变普通 TaskService「failed 即终态」的纪律。调用方提供同一任务已
+ * 创建的 worktree/branch；所有返修都在该目录续作。本服务没有 merge/rebase/push/cleanup
+ * 端口，完成也只生成「等待人工合并」状态，因而不能自行合并或丢现场。
+ *
+ * 停止条件 = 全部真实验证命令 exit 0 + 不同 reviewer 的 pass。实现者自述完成只是审计
+ * 字段，绝不参与完成判定。reviewer 在测试失败时说 pass 会被强制降为 rework。
+ *
+ * 所有阶段共享一个 deadline、输出事件预算与可选成本单位预算；每轮不重算。halt 通过
+ * AbortSignal 立即中止当前阶段并保留已落盘轮次、diff、测试输出和 worktree 路径。
+ * 审计只写结构化摘要/差异/真实进程输出，不定义或保存原始思维链字段。
+ */
+
+import type { TaskResultChanges } from './task-result';
+
+export const DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS = 3;
+export const DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS = 10 * 60_000;
+export const MAX_EVAL_OPTIMIZE_ATTEMPTS = 20;
+export const MAX_EVAL_SUMMARY_LENGTH = 12_000;
+export const MAX_EVAL_REWORK_EVIDENCE_LENGTH = 64_000;
+
+export type EvalOptimizeStatus = 'running' | 'completed' | 'needs_human' | 'halted';
+export type EvalOptimizeHumanReason =
+  | 'merge_confirmation'
+  | 'max_attempts'
+  | 'deadline_exceeded'
+  | 'budget_exceeded'
+  | 'implementation_failed'
+  | 'verification_failed'
+  | 'diff_failed'
+  | 'review_failed'
+  | 'reviewer_identity_mismatch'
+  | 'execution_failed';
+
+export interface EvalOptimizeUsage {
+  /** 与 CLI transport 的 maxOutputEvents 同口径；本轮实际消耗，由执行适配器回报。 */
+  readonly outputEvents: number;
+  /** 可选宿主成本单位（token/费用折算由适配器决定）；缺省为 0。 */
+  readonly costUnits?: number;
+}
+
+export interface EvalOptimizeBudget {
+  readonly timeoutMs: number;
+  readonly deadlineAt: number;
+  readonly maxOutputEvents: number | null;
+  readonly usedOutputEvents: number;
+  readonly maxCostUnits: number | null;
+  readonly usedCostUnits: number;
+}
+
+export interface EvalOptimizeWorkspace {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+}
+
+export interface EvalOptimizeVerificationRecord {
+  readonly command: string;
+  readonly status: 'passed' | 'failed';
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export interface EvalOptimizeDiff {
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  readonly patch: string;
+  readonly truncated: boolean;
+  readonly changes: TaskResultChanges;
+}
+
+export interface EvalOptimizeImplementation {
+  /** 有界结构化交付摘要，不是执行全文或思维链。 */
+  readonly summary: string;
+  readonly usage: EvalOptimizeUsage;
+  /** 只用于证明「自称完成不算通过」，不参与通过裁决。 */
+  readonly claimedCompleted: boolean;
+}
+
+export interface EvalOptimizeReviewDifference {
+  readonly path: string | null;
+  readonly expected: string;
+  readonly actual: string;
+}
+
+export interface EvalOptimizeReview {
+  /** 执行适配器必须返回实际承接者；与配置不符即转人工，绝不接受实现者自批。 */
+  readonly reviewerId: string;
+  readonly decision: 'pass' | 'rework';
+  readonly summary: string;
+  readonly differences: readonly EvalOptimizeReviewDifference[];
+  readonly usage: EvalOptimizeUsage;
+}
+
+export interface EvalOptimizeReviewRecord extends EvalOptimizeReview {
+  /** 测试失败时即使 decision=pass，这里也必须是 rework。 */
+  readonly effectiveDecision: 'pass' | 'rework';
+}
+
+export interface EvalOptimizeAttempt {
+  readonly attempt: number;
+  readonly status: 'running' | 'passed' | 'rework' | 'failed' | 'halted';
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  readonly implementation: EvalOptimizeImplementation | null;
+  readonly verification: readonly EvalOptimizeVerificationRecord[];
+  readonly diff: EvalOptimizeDiff | null;
+  readonly review: EvalOptimizeReviewRecord | null;
+  readonly failureReason: string | null;
+  /** 下一轮实际收到的结构化差异载荷；首轮为 null。 */
+  readonly reworkPrompt: string | null;
+}
+
+export interface EvalOptimizeAuditEvent {
+  readonly at: number;
+  readonly type:
+    | 'loop_started'
+    | 'attempt_started'
+    | 'implementation_completed'
+    | 'verification_completed'
+    | 'review_completed'
+    | 'rework_requested'
+    | 'loop_completed'
+    | 'human_required'
+    | 'halted';
+  readonly attempt: number | null;
+  readonly summary: string;
+}
+
+export interface EvalOptimizeHumanAction {
+  readonly kind: 'merge' | 'intervention';
+  readonly reason: EvalOptimizeHumanReason;
+  readonly summary: string;
+}
+
+export interface EvalOptimizeLoopState {
+  readonly version: 1;
+  readonly loopId: string;
+  readonly taskId: string;
+  readonly prompt: string;
+  readonly implementerId: string;
+  readonly reviewerId: string;
+  readonly workspace: EvalOptimizeWorkspace;
+  readonly verificationCommands: readonly string[];
+  readonly status: EvalOptimizeStatus;
+  readonly currentAttempt: number;
+  readonly maxAttempts: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly endedAt: number | null;
+  readonly budget: EvalOptimizeBudget;
+  readonly attempts: readonly EvalOptimizeAttempt[];
+  readonly humanAction: EvalOptimizeHumanAction | null;
+  readonly audit: readonly EvalOptimizeAuditEvent[];
+}
+
+export interface EvalOptimizeStartInput {
+  readonly taskId: string;
+  readonly prompt: string;
+  readonly implementerId: string;
+  readonly reviewerId: string;
+  readonly workspace: EvalOptimizeWorkspace;
+  readonly verificationCommands: readonly string[];
+  /** 总实施轮次（含首轮），默认 3，不是「首轮之后再返修 3 次」。 */
+  readonly maxAttempts?: number;
+  /** 整个循环的硬超时，覆盖实施、验证、复核所有阶段。 */
+  readonly timeoutMs?: number;
+  /** 跨所有实施/复核轮次共享；缺省不限。 */
+  readonly maxOutputEvents?: number;
+  readonly maxCostUnits?: number;
+}
+
+export interface EvalOptimizePhaseOptions {
+  readonly signal: AbortSignal;
+  readonly remainingMs: number;
+  readonly remainingOutputEvents: number | null;
+  readonly remainingCostUnits: number | null;
+}
+
+export interface EvalOptimizeImplementInput extends EvalOptimizePhaseOptions {
+  readonly loopId: string;
+  readonly taskId: string;
+  readonly attempt: number;
+  readonly implementerId: string;
+  readonly prompt: string;
+  readonly workspace: EvalOptimizeWorkspace;
+  readonly previousReview: EvalOptimizeReviewRecord | null;
+}
+
+export interface EvalOptimizeReviewInput extends EvalOptimizePhaseOptions {
+  readonly loopId: string;
+  readonly taskId: string;
+  readonly attempt: number;
+  readonly implementerId: string;
+  readonly reviewerId: string;
+  readonly originalPrompt: string;
+  readonly implementation: EvalOptimizeImplementation;
+  readonly verification: readonly EvalOptimizeVerificationRecord[];
+  readonly verificationPassed: boolean;
+  readonly diff: EvalOptimizeDiff;
+  readonly workspace: EvalOptimizeWorkspace;
+  readonly previousAttempts: readonly EvalOptimizeAttempt[];
+}
+
+export interface EvalOptimizeImplementer {
+  run(input: EvalOptimizeImplementInput): Promise<EvalOptimizeImplementation>;
+}
+
+export interface EvalOptimizeReviewer {
+  review(input: EvalOptimizeReviewInput): Promise<EvalOptimizeReview>;
+}
+
+export interface EvalOptimizeVerifyInput extends EvalOptimizePhaseOptions {
+  readonly cwd: string;
+  readonly commands: readonly string[];
+}
+
+export interface EvalOptimizeVerifier {
+  run(input: EvalOptimizeVerifyInput): Promise<readonly EvalOptimizeVerificationRecord[]>;
+}
+
+export interface EvalOptimizeDiffInput extends EvalOptimizePhaseOptions {
+  readonly cwd: string;
+  readonly baseCommit: string;
+}
+
+export interface EvalOptimizeDiffReader {
+  capture(input: EvalOptimizeDiffInput): Promise<EvalOptimizeDiff>;
+}
+
+export interface EvalOptimizeLoopStore {
+  save(state: EvalOptimizeLoopState): void;
+  get(loopId: string): EvalOptimizeLoopState | null;
+  list(): readonly EvalOptimizeLoopState[];
+}
+
+export interface EvalOptimizeLoopReader {
+  get(loopId: string): EvalOptimizeLoopState | null;
+  getForTask(taskId: string): EvalOptimizeLoopState | null;
+  list(): readonly EvalOptimizeLoopState[];
+}
+
+export interface EvalOptimizeLoopService extends EvalOptimizeLoopReader {
+  start(input: EvalOptimizeStartInput): Promise<EvalOptimizeLoopState>;
+  halt(loopId: string): EvalOptimizeLoopState | null;
+  haltForTask(taskId: string): EvalOptimizeLoopState | null;
+}
+
+export interface EvalOptimizeLoopServiceOptions {
+  readonly implementer: EvalOptimizeImplementer;
+  readonly reviewer: EvalOptimizeReviewer;
+  readonly verifier: EvalOptimizeVerifier;
+  readonly diffReader: EvalOptimizeDiffReader;
+  readonly store?: EvalOptimizeLoopStore;
+  readonly now?: () => number;
+  readonly createId?: (createdAt: number, sequence: number) => string;
+}
+
+/** 结果信封里的有界投影；完整原始验证输出仍在每轮 verification/Node 审计文件。 */
+export interface TaskResultEvaluation {
+  readonly loopId: string;
+  readonly status: EvalOptimizeStatus;
+  readonly currentAttempt: number;
+  readonly maxAttempts: number;
+  readonly implementerId: string;
+  readonly reviewerId: string;
+  readonly budget: EvalOptimizeBudget;
+  readonly attempts: readonly EvalOptimizeAttempt[];
+  readonly humanAction: EvalOptimizeHumanAction | null;
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function bounded(value: string, max = MAX_EVAL_SUMMARY_LENGTH): string {
+  return value.length <= max ? value : `${value.slice(0, max)}\n[摘要过长已截断]`;
+}
+
+function nonEmpty(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error(`${label}不能为空`);
+  return trimmed;
+}
+
+function positiveInteger(value: number, label: string, max = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > max) {
+    throw new Error(`${label}必须是 1..${max} 的安全整数`);
+  }
+  return value;
+}
+
+function optionalBudget(value: number | undefined, label: string): number | null {
+  return value === undefined ? null : positiveInteger(value, label);
+}
+
+function usageOf(usage: EvalOptimizeUsage): { readonly outputEvents: number; readonly costUnits: number } {
+  if (!Number.isSafeInteger(usage.outputEvents) || usage.outputEvents < 0) {
+    throw new Error('执行器回报了非法 outputEvents 用量');
+  }
+  const costUnits = usage.costUnits ?? 0;
+  if (typeof costUnits !== 'number' || !Number.isFinite(costUnits) || costUnits < 0) {
+    throw new Error('执行器回报了非法 costUnits 用量');
+  }
+  return { outputEvents: usage.outputEvents, costUnits };
+}
+
+function validAttempt(attempt: EvalOptimizeAttempt): EvalOptimizeAttempt {
+  return {
+    ...attempt,
+    implementation: attempt.implementation
+      ? { ...attempt.implementation, summary: bounded(attempt.implementation.summary) }
+      : null,
+    review: attempt.review
+      ? {
+          ...attempt.review,
+          summary: bounded(attempt.review.summary),
+          differences: attempt.review.differences.map((difference) => ({
+            path: difference.path,
+            expected: bounded(difference.expected),
+            actual: bounded(difference.actual),
+          })),
+        }
+      : null,
+  };
+}
+
+export function createMemoryEvalOptimizeLoopStore(
+  initial: readonly EvalOptimizeLoopState[] = [],
+): EvalOptimizeLoopStore {
+  const states = new Map(initial.map((state) => [state.loopId, clone(state)]));
+  return {
+    save(state): void { states.set(state.loopId, clone(state)); },
+    get(loopId): EvalOptimizeLoopState | null {
+      const state = states.get(loopId);
+      return state ? clone(state) : null;
+    },
+    list(): readonly EvalOptimizeLoopState[] {
+      return [...states.values()]
+        .sort((a, b) => b.createdAt - a.createdAt || a.loopId.localeCompare(b.loopId))
+        .map(clone);
+    },
+  };
+}
+
+export function evalOptimizeVerificationPassed(
+  records: readonly EvalOptimizeVerificationRecord[],
+  commands: readonly string[],
+): boolean {
+  return records.length === commands.length && records.every((record, index) =>
+    record.command === commands[index]
+    && record.status === 'passed'
+    && record.exitCode === 0
+    && !record.timedOut
+  );
+}
+
+function verificationFailure(
+  records: readonly EvalOptimizeVerificationRecord[],
+  commands: readonly string[],
+): string {
+  const failed = records.find((record) => record.status !== 'passed' || record.exitCode !== 0 || record.timedOut);
+  if (failed) {
+    return `真实验证失败：${failed.command}（exit=${failed.exitCode}${failed.timedOut ? '，已超时' : ''}）`;
+  }
+  if (records.length !== commands.length || records.some((record, index) => record.command !== commands[index])) {
+    return '真实验证结果不完整或命令顺序不一致，拒绝判 pass';
+  }
+  return '真实验证未通过';
+}
+
+function renderVerificationEvidence(records: readonly EvalOptimizeVerificationRecord[]): string {
+  return records.map((record) => [
+    `command: ${record.command}`,
+    `exitCode: ${record.exitCode}; timedOut: ${record.timedOut}`,
+    '--- STDOUT BEGIN ---', record.stdout, '--- STDOUT END ---',
+    '--- STDERR BEGIN ---', record.stderr, '--- STDERR END ---',
+  ].join('\n')).join('\n\n');
+}
+
+/** 返修只携带结构化差异、真实验证和当前 diff；不携带 reviewer 的原始推理文本。 */
+export function buildEvalOptimizeReworkPrompt(
+  originalPrompt: string,
+  attempt: EvalOptimizeAttempt,
+): string {
+  if (!attempt.review) throw new Error('没有独立复核结论，不能构造返修载荷');
+  const differences = attempt.review.differences.map((difference) => ({
+    path: difference.path,
+    expected: difference.expected,
+    actual: difference.actual,
+  }));
+  const payload = [
+    '[STRATIX_EVAL_REWORK]',
+    '在原来的 worktree 和分支上续作；不要切分支、不要合并。只根据下列结构化差异与真实验证修复。',
+    `originalTask: ${originalPrompt.trim()}`,
+    `failedAttempt: ${attempt.attempt}`,
+    `reviewer: ${attempt.review.reviewerId}`,
+    `reviewSummary: ${attempt.review.summary}`,
+    `failureReason: ${attempt.failureReason ?? '复核要求返修'}`,
+    `differences:\n${JSON.stringify(differences, null, 2)}`,
+    `verification:\n${renderVerificationEvidence(attempt.verification)}`,
+    `diff:\n${attempt.diff?.patch ?? '(diff 未记录)'}`,
+    '[/STRATIX_EVAL_REWORK]',
+  ].join('\n\n');
+  return bounded(payload, MAX_EVAL_REWORK_EVIDENCE_LENGTH);
+}
+
+export function projectTaskResultEvaluation(state: EvalOptimizeLoopState): TaskResultEvaluation {
+  return clone({
+    loopId: state.loopId,
+    status: state.status,
+    currentAttempt: state.currentAttempt,
+    maxAttempts: state.maxAttempts,
+    implementerId: state.implementerId,
+    reviewerId: state.reviewerId,
+    budget: state.budget,
+    attempts: state.attempts,
+    humanAction: state.humanAction,
+  });
+}
+
+class HaltError extends Error {}
+class DeadlineError extends Error {}
+class BudgetError extends Error {}
+class PhaseError extends Error {
+  constructor(readonly reason: EvalOptimizeHumanReason, message: string) {
+    super(message);
+  }
+}
+
+export function createEvalOptimizeLoopService(
+  options: EvalOptimizeLoopServiceOptions,
+): EvalOptimizeLoopService {
+  const now = options.now ?? Date.now;
+  const store = options.store ?? createMemoryEvalOptimizeLoopStore();
+  const controls = new Map<string, AbortController>();
+  let sequence = 0;
+
+  const persist = (state: EvalOptimizeLoopState, event?: EvalOptimizeAuditEvent): EvalOptimizeLoopState => {
+    const saved: EvalOptimizeLoopState = {
+      ...state,
+      updatedAt: now(),
+      attempts: state.attempts.map(validAttempt),
+      audit: event ? [...state.audit, event] : state.audit,
+    };
+    store.save(saved);
+    return saved;
+  };
+
+  const event = (
+    type: EvalOptimizeAuditEvent['type'],
+    attempt: number | null,
+    summary: string,
+  ): EvalOptimizeAuditEvent => ({ at: now(), type, attempt, summary: bounded(summary) });
+
+  const get = (loopId: string): EvalOptimizeLoopState | null => store.get(loopId);
+  const getForTask = (taskId: string): EvalOptimizeLoopState | null =>
+    store.list().find((state) => state.taskId === taskId) ?? null;
+
+  const assertActive = (state: EvalOptimizeLoopState): void => {
+    const persisted = store.get(state.loopId);
+    if (!persisted || persisted.status !== 'running' || controls.get(state.loopId)?.signal.aborted) {
+      throw new HaltError();
+    }
+  };
+
+  const assertBudget = (state: EvalOptimizeLoopState): void => {
+    assertActive(state);
+    if (now() >= state.budget.deadlineAt) throw new DeadlineError();
+    const { budget } = state;
+    if ((budget.maxOutputEvents !== null && budget.usedOutputEvents >= budget.maxOutputEvents)
+      || (budget.maxCostUnits !== null && budget.usedCostUnits >= budget.maxCostUnits)) {
+      throw new BudgetError();
+    }
+  };
+
+  const runPhase = async <T>(
+    state: EvalOptimizeLoopState,
+    reason: EvalOptimizeHumanReason,
+    operation: (phase: EvalOptimizePhaseOptions) => Promise<T>,
+  ): Promise<T> => {
+    assertBudget(state);
+    const remainingMs = state.budget.deadlineAt - now();
+    const control = controls.get(state.loopId);
+    if (!control) throw new HaltError();
+    const phaseControl = new AbortController();
+    let timedOut = false;
+    const abort = (): void => phaseControl.abort();
+    control.signal.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      phaseControl.abort();
+    }, Math.max(0, remainingMs));
+    const phase: EvalOptimizePhaseOptions = {
+      signal: phaseControl.signal,
+      remainingMs,
+      remainingOutputEvents: state.budget.maxOutputEvents === null
+        ? null : Math.max(0, state.budget.maxOutputEvents - state.budget.usedOutputEvents),
+      remainingCostUnits: state.budget.maxCostUnits === null
+        ? null : Math.max(0, state.budget.maxCostUnits - state.budget.usedCostUnits),
+    };
+    try {
+      // 适配器必须遵守 signal；race 另外保证超时/ halt 不被一个不返回的 Promise 永久卡住。
+      let rejectAbort: ((error: Error) => void) | null = null;
+      const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+      const onAbort = (): void => rejectAbort?.(timedOut ? new DeadlineError() : new HaltError());
+      phaseControl.signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        return await Promise.race([
+          Promise.resolve().then(() => operation(phase)),
+          aborted,
+        ]);
+      } finally {
+        phaseControl.signal.removeEventListener('abort', onAbort);
+      }
+    } catch (error) {
+      if (error instanceof HaltError || error instanceof DeadlineError || error instanceof BudgetError) throw error;
+      if (control.signal.aborted || store.get(state.loopId)?.status === 'halted') throw new HaltError();
+      const failure = error as { readonly code?: unknown; readonly usage?: EvalOptimizeUsage };
+      if (failure.code === 'output_budget_exceeded') {
+        // transport 在单阶段中途撞到剩余预算也会留下实际用量，不能把预算重置给下一轮。
+        if (failure.usage) charge(state, failure.usage);
+        throw new BudgetError();
+      }
+      if (timedOut || failure.code === 'timeout' || now() >= state.budget.deadlineAt) throw new DeadlineError();
+      throw new PhaseError(reason, describe(error));
+    } finally {
+      clearTimeout(timer);
+      control.signal.removeEventListener('abort', abort);
+    }
+  };
+
+  const charge = (state: EvalOptimizeLoopState, usage: EvalOptimizeUsage): EvalOptimizeLoopState => {
+    const actual = usageOf(usage);
+    const next = persist({
+      ...state,
+      budget: {
+        ...state.budget,
+        usedOutputEvents: state.budget.usedOutputEvents + actual.outputEvents,
+        usedCostUnits: state.budget.usedCostUnits + actual.costUnits,
+      },
+    });
+    const { budget } = next;
+    if ((budget.maxOutputEvents !== null && budget.usedOutputEvents > budget.maxOutputEvents)
+      || (budget.maxCostUnits !== null && budget.usedCostUnits > budget.maxCostUnits)) {
+      throw new BudgetError();
+    }
+    return next;
+  };
+
+  const replaceAttempt = (
+    state: EvalOptimizeLoopState,
+    attempt: number,
+    patch: Partial<EvalOptimizeAttempt>,
+    auditEvent?: EvalOptimizeAuditEvent,
+  ): EvalOptimizeLoopState => {
+    assertActive(state);
+    const attempts = state.attempts.map((item) => item.attempt === attempt ? { ...item, ...patch } : item);
+    return persist({ ...state, attempts }, auditEvent);
+  };
+
+  const human = (
+    state: EvalOptimizeLoopState,
+    reason: EvalOptimizeHumanReason,
+    summary: string,
+  ): EvalOptimizeLoopState => {
+    if (state.status === 'halted') return state;
+    const attempts = state.attempts.map((attempt) =>
+      attempt.attempt === state.currentAttempt && attempt.status === 'running'
+        ? { ...attempt, status: 'failed' as const, endedAt: now(), failureReason: attempt.failureReason ?? summary }
+        : attempt
+    );
+    return persist({
+      ...state,
+      status: 'needs_human',
+      endedAt: now(),
+      attempts,
+      humanAction: {
+        kind: 'intervention',
+        reason,
+        summary: bounded(summary),
+      },
+    }, event('human_required', state.currentAttempt || null, summary));
+  };
+
+  const run = async (initial: EvalOptimizeLoopState): Promise<EvalOptimizeLoopState> => {
+    let state = initial;
+    try {
+      for (let attemptNumber = 1; attemptNumber <= state.maxAttempts; attemptNumber += 1) {
+        assertBudget(state);
+        const previous = state.attempts[state.attempts.length - 1] ?? null;
+        const prompt = previous?.reworkPrompt ?? state.prompt;
+        const startedAt = now();
+        state = persist({
+          ...state,
+          currentAttempt: attemptNumber,
+          attempts: [...state.attempts, {
+            attempt: attemptNumber,
+            status: 'running',
+            startedAt,
+            endedAt: null,
+            implementation: null,
+            verification: [],
+            diff: null,
+            review: null,
+            failureReason: null,
+            reworkPrompt: null,
+          }],
+        }, event('attempt_started', attemptNumber,
+          previous ? `携带第 ${previous.attempt} 轮结构化差异在原 worktree 返修` : '开始首轮实施'));
+
+        const implementation = await runPhase(state, 'implementation_failed', (phase) => options.implementer.run({
+          ...phase,
+          loopId: state.loopId,
+          taskId: state.taskId,
+          attempt: attemptNumber,
+          implementerId: state.implementerId,
+          prompt,
+          workspace: state.workspace,
+          previousReview: previous?.review ?? null,
+        }));
+        assertActive(state);
+        state = replaceAttempt(state, attemptNumber, { implementation },
+          event('implementation_completed', attemptNumber, bounded(implementation.summary)));
+        state = charge(state, implementation.usage);
+        assertBudget(state);
+
+        const verification = await runPhase(state, 'verification_failed', (phase) => options.verifier.run({
+          ...phase,
+          cwd: state.workspace.cwd,
+          commands: state.verificationCommands,
+        }));
+        assertActive(state);
+        const verificationPassed = evalOptimizeVerificationPassed(verification, state.verificationCommands);
+        const failureReason = verificationPassed ? null : verificationFailure(verification, state.verificationCommands);
+        state = replaceAttempt(state, attemptNumber, { verification, failureReason },
+          event('verification_completed', attemptNumber,
+            verificationPassed ? `${verification.length} 条真实验证全部 exit 0` : failureReason ?? '验证失败'));
+
+        const diff = await runPhase(state, 'diff_failed', (phase) => options.diffReader.capture({
+          ...phase,
+          cwd: state.workspace.cwd,
+          baseCommit: state.workspace.baseCommit,
+        }));
+        state = replaceAttempt(state, attemptNumber, { diff });
+
+        const review = await runPhase(state, 'review_failed', (phase) => options.reviewer.review({
+          ...phase,
+          loopId: state.loopId,
+          taskId: state.taskId,
+          attempt: attemptNumber,
+          implementerId: state.implementerId,
+          reviewerId: state.reviewerId,
+          originalPrompt: state.prompt,
+          implementation,
+          verification,
+          verificationPassed,
+          diff,
+          workspace: state.workspace,
+          previousAttempts: state.attempts.slice(0, -1),
+        }));
+        if (review.reviewerId !== state.reviewerId || review.reviewerId === state.implementerId) {
+          state = replaceAttempt(state, attemptNumber, {
+            failureReason: `复核者身份不符：期望 ${state.reviewerId}，实际 ${review.reviewerId}`,
+          });
+          return human(state, 'reviewer_identity_mismatch',
+            `复核者身份不符：期望 ${state.reviewerId}，实际 ${review.reviewerId}；已拒绝自批/冒名复核`);
+        }
+        const effectiveDecision = verificationPassed && review.decision === 'pass' ? 'pass' : 'rework';
+        const differences = verificationPassed
+          ? review.differences
+          : [...review.differences, {
+              path: null,
+              expected: '全部真实验证命令 exit 0',
+              actual: failureReason ?? '真实验证未通过',
+            }];
+        const reviewRecord: EvalOptimizeReviewRecord = {
+          ...review,
+          differences,
+          effectiveDecision,
+        };
+        state = replaceAttempt(state, attemptNumber, { review: reviewRecord },
+          event('review_completed', attemptNumber,
+            `${review.reviewerId}: ${review.decision}; effective=${effectiveDecision}; ${bounded(review.summary)}`));
+        state = charge(state, review.usage);
+
+        if (effectiveDecision === 'pass') {
+          assertActive(state);
+          state = replaceAttempt(state, attemptNumber, { status: 'passed', endedAt: now(), failureReason: null });
+          return persist({
+            ...state,
+            status: 'completed',
+            endedAt: now(),
+            humanAction: {
+              kind: 'merge',
+              reason: 'merge_confirmation',
+              summary: '真实验证与独立复核均通过；等待人工确认合并，自循环未执行合并',
+            },
+          }, event('loop_completed', attemptNumber, '通过；合并仍等待人工确认'));
+        }
+
+        const reworkReason = failureReason ?? bounded(review.summary) ?? '独立复核要求返修';
+        state = replaceAttempt(state, attemptNumber, { status: 'rework', failureReason: reworkReason });
+        const current = state.attempts[state.attempts.length - 1]!;
+        const reworkPrompt = buildEvalOptimizeReworkPrompt(state.prompt, current);
+        state = replaceAttempt(state, attemptNumber, { endedAt: now(), reworkPrompt },
+          event('rework_requested', attemptNumber, reworkReason));
+        if (attemptNumber >= state.maxAttempts) {
+          return human(state, 'max_attempts',
+            `已达到最大 ${state.maxAttempts} 轮；最后差异：${reworkReason}；现场保留在 ${state.workspace.cwd}`);
+        }
+        // 下一轮不能获得新预算；这里同时检查“恰好用尽”和 deadline。
+        assertBudget(state);
+      }
+      return human(state, 'max_attempts', `已达到最大 ${state.maxAttempts} 轮`);
+    } catch (error) {
+      if (error instanceof HaltError) return store.get(state.loopId) ?? state;
+      if (error instanceof DeadlineError) {
+        return human(state, 'deadline_exceeded',
+          `整个自循环共享的 ${state.budget.timeoutMs}ms 硬超时已耗尽；现场保留在 ${state.workspace.cwd}`);
+      }
+      if (error instanceof BudgetError) {
+        state = store.get(state.loopId) ?? state;
+        return human(state, 'budget_exceeded',
+          `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）；现场保留`);
+      }
+      if (error instanceof PhaseError) return human(state, error.reason, error.message);
+      return human(state, 'execution_failed', describe(error));
+    } finally {
+      controls.delete(state.loopId);
+    }
+  };
+
+  const halt = (loopId: string): EvalOptimizeLoopState | null => {
+    const state = store.get(loopId);
+    if (!state) return null;
+    if (state.status !== 'running') return state;
+    controls.get(loopId)?.abort();
+    const attempts = state.attempts.map((attempt) =>
+      attempt.attempt === state.currentAttempt && attempt.status === 'running'
+        ? { ...attempt, status: 'halted' as const, endedAt: now(), failureReason: '用户一键 halt；现场与已产出保留' }
+        : attempt
+    );
+    return persist({
+      ...state,
+      status: 'halted',
+      endedAt: now(),
+      attempts,
+      humanAction: null,
+    }, event('halted', state.currentAttempt || null,
+      `用户一键 halt；未清理 worktree：${state.workspace.cwd}`));
+  };
+
+  const validate = (input: EvalOptimizeStartInput): void => {
+    nonEmpty(input.taskId, 'taskId');
+    if (!/^[A-Za-z0-9_-]+$/.test(input.taskId) || input.taskId.length > 64) throw new Error('taskId 含非法字符或过长');
+    nonEmpty(input.prompt, '任务指令');
+    nonEmpty(input.implementerId, '实现者');
+    nonEmpty(input.reviewerId, '复核者');
+    if (input.implementerId === input.reviewerId) throw new Error('实现者与复核者必须不同，禁止自批');
+    nonEmpty(input.workspace.cwd, 'worktree 目录');
+    nonEmpty(input.workspace.branch, '分支');
+    nonEmpty(input.workspace.baseCommit, 'baseCommit');
+    if (input.verificationCommands.length === 0 || input.verificationCommands.some((command) => !command.trim())) {
+      throw new Error('至少要有一条非空真实验证命令');
+    }
+    positiveInteger(input.maxAttempts ?? DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS, '最大轮次', MAX_EVAL_OPTIMIZE_ATTEMPTS);
+    positiveInteger(input.timeoutMs ?? DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS, '共享硬超时');
+    optionalBudget(input.maxOutputEvents, '输出事件预算');
+    optionalBudget(input.maxCostUnits, '成本预算');
+    if (getForTask(input.taskId)?.status === 'running') throw new Error(`任务 ${input.taskId} 已有运行中的自循环`);
+  };
+
+  return {
+    get,
+    getForTask,
+    list: () => store.list(),
+    halt,
+    haltForTask(taskId): EvalOptimizeLoopState | null {
+      const state = getForTask(taskId);
+      return state ? halt(state.loopId) : null;
+    },
+
+    async start(input): Promise<EvalOptimizeLoopState> {
+      validate(input);
+      const createdAt = now();
+      sequence += 1;
+      const loopId = options.createId?.(createdAt, sequence) ?? `eval_${createdAt}_${sequence}`;
+      if (!/^[A-Za-z0-9_-]+$/.test(loopId)) throw new Error('loopId 含非法路径字符');
+      if (store.get(loopId)) throw new Error(`自循环 id 冲突：${loopId}`);
+      const timeoutMs = input.timeoutMs ?? DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS;
+      let state: EvalOptimizeLoopState = {
+        version: 1,
+        loopId,
+        taskId: input.taskId,
+        prompt: input.prompt.trim(),
+        implementerId: input.implementerId.trim(),
+        reviewerId: input.reviewerId.trim(),
+        workspace: {
+          cwd: input.workspace.cwd.trim(),
+          branch: input.workspace.branch.trim(),
+          baseCommit: input.workspace.baseCommit.trim(),
+        },
+        verificationCommands: input.verificationCommands.map((command) => command.trim()),
+        status: 'running',
+        currentAttempt: 0,
+        maxAttempts: input.maxAttempts ?? DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
+        createdAt,
+        updatedAt: createdAt,
+        endedAt: null,
+        budget: {
+          timeoutMs,
+          deadlineAt: createdAt + timeoutMs,
+          maxOutputEvents: optionalBudget(input.maxOutputEvents, '输出事件预算'),
+          usedOutputEvents: 0,
+          maxCostUnits: optionalBudget(input.maxCostUnits, '成本预算'),
+          usedCostUnits: 0,
+        },
+        attempts: [],
+        humanAction: null,
+        audit: [],
+      };
+      controls.set(loopId, new AbortController());
+      state = persist(state, event('loop_started', null,
+        `worker=${state.implementerId}; reviewer=${state.reviewerId}; maxAttempts=${state.maxAttempts}; deadlineAt=${state.budget.deadlineAt}`));
+      return run(state);
+    },
+  };
+}

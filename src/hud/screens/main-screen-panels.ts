@@ -82,8 +82,8 @@ export function mountMainScreenPanels(
           : adapter;
       const unmountAgentPanel = agentHost ? mountAgentPanel(agentDeps, agentHost) : null;
 
-      // task_185：原任务确认区升级为结果信封驱动的四列只读看板。写动作仍与
-      // Agent 侧栏共用同一个 adapter；展示状态只从批量/单条结果 API 读取。
+      // task_185：原任务确认区升级为结果信封驱动的四列看板。core 写动作仍与
+      // Agent 侧栏共用同一个 adapter；自循环 halt 走 port 的专用 API，不改 core 相位。
       const missionHost = rootEl.querySelector<HTMLElement>('[data-role="mission-confirm"]');
       const unmountTaskBoard = missionHost
         ? mountTaskBoard({

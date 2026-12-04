@@ -3,7 +3,8 @@
  *
  * - active / done / failed 三个批量视图拉取完整结果信封，分栏后不复制相位真相；
  * - 点卡片时才补拉该任务的 GET /result 与既有全文输出，展开态只是 UI 状态；
- * - 无拖拽、无本地乐观改状态。取消/重派/去审批/查看现场均复用既有 HudCommand；
+ * - 无拖拽、无本地乐观改状态。取消/重派/去审批/查看现场复用既有 HudCommand；
+ *   自循环 halt 走 evaluation/halt 专用端口，不冒充 core 取消；
  * - diff 的逐文件增删来自信封，原始 diff/报告/现场以 file 链接打开信封给出的路径；
  * - 断开组件即退订；过期的异步刷新不会覆盖较新的结果。
  */
@@ -69,6 +70,39 @@ function renderChangeFile(file: TaskResultFile): string {
   const added = file.added === null ? '—' : `+${file.added}`;
   const removed = file.removed === null ? '—' : `-${file.removed}`;
   return `<li data-file="${escapeHtml(file.path)}"><code>${escapeHtml(file.path)}</code><span>${added} / ${removed}</span></li>`;
+}
+
+function renderEvaluation(result: TaskResultEnvelope): string {
+  const evaluation = result.evaluation;
+  if (!evaluation) return '';
+  const outputBudget = evaluation.budget.maxOutputEvents === null
+    ? `${evaluation.budget.usedOutputEvents}/∞`
+    : `${evaluation.budget.usedOutputEvents}/${evaluation.budget.maxOutputEvents}`;
+  const costBudget = evaluation.budget.maxCostUnits === null
+    ? `${evaluation.budget.usedCostUnits}/∞`
+    : `${evaluation.budget.usedCostUnits}/${evaluation.budget.maxCostUnits}`;
+  const human = evaluation.humanAction
+    ? `<div class="warning" data-role="evaluation-human">${escapeHtml(evaluation.humanAction.summary)}</div>`
+    : '';
+  const rounds = evaluation.attempts.map((attempt) => {
+    const differences = attempt.review?.differences.map((difference) =>
+      `<li><code>${escapeHtml(difference.path ?? '全局')}</code>：期望 ${escapeHtml(difference.expected)}；实际 ${escapeHtml(difference.actual)}</li>`
+    ).join('') ?? '';
+    const commands = attempt.verification.map((record) =>
+      `<li><code>${escapeHtml(record.command)}</code> · exit ${record.exitCode} · ${record.status}</li>`
+    ).join('');
+    return `<details class="evaluation-round" data-role="evaluation-round" data-attempt="${attempt.attempt}">
+      <summary>第 ${attempt.attempt} 轮 · ${escapeHtml(attempt.review?.effectiveDecision ?? attempt.status)}${attempt.failureReason ? ` · ${escapeHtml(attempt.failureReason)}` : ''}</summary>
+      <div class="small">实施：${escapeHtml(attempt.implementation?.summary ?? '未产出')}；复核：${escapeHtml(attempt.review?.summary ?? '未复核')}</div>
+      ${commands ? `<ul class="files">${commands}</ul>` : ''}
+      ${differences ? `<ul class="files" data-role="evaluation-differences">${differences}</ul>` : ''}
+    </details>`;
+  }).join('');
+  return `<section data-role="evaluation"><h3>评估-优化自循环</h3>
+    <div class="small muted">worker ${escapeHtml(evaluation.implementerId)} · reviewer ${escapeHtml(evaluation.reviewerId)} · ${evaluation.currentAttempt}/${evaluation.maxAttempts} 轮</div>
+    <div class="small muted" data-role="evaluation-budget">共享输出预算 ${escapeHtml(outputBudget)} · 共享成本 ${escapeHtml(costBudget)} · 统一 deadline ${evaluation.budget.deadlineAt}</div>
+    ${human}${rounds || '<div class="muted small">尚未完成首轮</div>'}
+  </section>`;
 }
 
 export interface StratTaskBoardElement extends HTMLElement {
@@ -275,6 +309,15 @@ export function defineTaskBoard(): typeof HTMLElement {
         this.dispatch(buildTaskCancelCommand(taskId));
         return;
       }
+      if (action === 'halt-loop' && card.result.evaluation?.status === 'running') {
+        const port = this._deps?.port;
+        if (!port?.haltEvaluation) return;
+        void port.haltEvaluation(taskId).then(() => this.refresh()).catch((error: unknown) => {
+          this._error = `自循环 halt 失败：${describe(error)}`;
+          this.render();
+        });
+        return;
+      }
       if (action === 'reassign' && card.canReassign) {
         // 重派是同一原始 prompt 的新任务；绝不能拿卡片截断文案伪造指令。
         const prompt = this._state?.tasks?.find((task) => task.id === taskId)?.prompt;
@@ -473,6 +516,7 @@ export function defineTaskBoard(): typeof HTMLElement {
       const promptAvailable = this._state?.tasks?.some((task) => task.id === result.taskId && task.prompt.trim().length > 0) ?? false;
       const unitAvailable = this._state?.units.some((unit) => unit.characterId === result.characterId) ?? false;
       const actions = [
+        result.evaluation?.status === 'running' ? `<button type="button" class="action" data-action="halt-loop" data-task="${escapeHtml(result.taskId)}">Halt 自循环</button>` : '',
         card.canCancel ? `<button type="button" class="action" data-action="cancel" data-task="${escapeHtml(result.taskId)}">取消</button>` : '',
         card.canReassign && promptAvailable ? `<button type="button" class="action" data-action="reassign" data-task="${escapeHtml(result.taskId)}">重派</button>` : '',
         card.canApprove && unitAvailable ? `<button type="button" class="action" data-action="approval" data-task="${escapeHtml(result.taskId)}">去审批</button>` : '',
@@ -483,6 +527,7 @@ export function defineTaskBoard(): typeof HTMLElement {
       return `<div class="detail" data-role="detail">
         ${detail.resultError ? `<div class="error">单条信封刷新失败：${escapeHtml(detail.resultError)}</div>` : ''}
         ${blocked}
+        ${renderEvaluation(result)}
         <section><h3>Diff</h3>${files}<div class="small">${fileLink(result.artifacts.diffPath, '打开原始 diff', 'diff-link')}</div></section>
         <section><h3>测试原始输出</h3><div class="small muted"><code>${escapeHtml(command)}</code></div>${output}<div class="small">${fileLink(result.verification.logPath, '原始日志', 'log-link')}</div></section>
         <section><h3>现场目录</h3><code class="path" data-role="workspace-path">${escapeHtml(result.workspace?.path ?? result.artifacts.rescueDir ?? '未记录')}</code><div class="small">${fileLink(result.artifacts.rescueDir, '成果物现场', 'rescue-link')}</div></section>

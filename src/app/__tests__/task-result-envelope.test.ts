@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'child_process';
 import express from 'express';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import http from 'http';
 import os from 'os';
 import path from 'path';
@@ -21,6 +21,7 @@ import {
 import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import { createNodeTaskResultService } from '../services/task-result-node';
 import { createNodeTaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle-node';
+import type { EvalOptimizeLoopState } from '../services/eval-optimize-loop';
 
 const temps: string[] = [];
 
@@ -99,6 +100,58 @@ test('结果信封与真实 SQLite/worktree/现场逐项一致，wip/diff/log �
   expect(result?.changes.untracked).toEqual([]); // 既有 settle 已把 untracked 一并纳入 WIP。
   await expect(readFile(result!.artifacts.diffPath!, 'utf8')).resolves.toContain('+second');
   await expect(readFile(result!.artifacts.sessionLogPath!, 'utf8')).resolves.toContain('completed');
+  db.close();
+});
+
+test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与人工合并点可回看', async () => {
+  const dataDir = await temp('stratix-result-eval-');
+  const cwd = path.join(dataDir, 'worktree');
+  const auditDir = path.join(dataDir, 'eval-optimize-loops');
+  await mkdir(auditDir, { recursive: true });
+  await writeFile(path.join(auditDir, 'eval_result.json'), '{"audit":true}\n');
+  const evaluation: EvalOptimizeLoopState = {
+    version: 1, loopId: 'eval_result', taskId: 'task_eval', prompt: 'fix',
+    implementerId: 'worker', reviewerId: 'reviewer',
+    workspace: { cwd, branch: 'stratix/task_eval', baseCommit: 'a'.repeat(40) },
+    verificationCommands: ['npm test'], status: 'completed', currentAttempt: 1, maxAttempts: 3,
+    createdAt: 1, updatedAt: 2, endedAt: 2,
+    budget: { timeoutMs: 1000, deadlineAt: 1001, maxOutputEvents: 4, usedOutputEvents: 2, maxCostUnits: null, usedCostUnits: 0 },
+    attempts: [{
+      attempt: 1, status: 'passed', startedAt: 1, endedAt: 2,
+      implementation: { summary: 'fixed', claimedCompleted: true, usage: { outputEvents: 1 } },
+      verification: [{ command: 'npm test', status: 'passed', exitCode: 0, timedOut: false, durationMs: 5, stdout: 'Tests: 3 passed, 0 failed', stderr: '' }],
+      diff: {
+        baseCommit: 'a'.repeat(40), headCommit: 'b'.repeat(40), patch: 'diff --git a/a.ts b/a.ts', truncated: false,
+        changes: { files: [{ path: 'a.ts', added: 2, removed: 1 }], untracked: [] },
+      },
+      review: { reviewerId: 'reviewer', decision: 'pass', effectiveDecision: 'pass', summary: 'verified', differences: [], usage: { outputEvents: 1 } },
+      failureReason: null, reworkPrompt: null,
+    }],
+    humanAction: { kind: 'merge', reason: 'merge_confirmation', summary: '等待人工合并' }, audit: [],
+  };
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_eval', status: 'completed', output: 'agent claimed done', endedAt: 2 }));
+  const service = createNodeTaskResultService({
+    db, dataDir, store: createStore(),
+    evaluationLoops: {
+      get: (loopId) => loopId === evaluation.loopId ? evaluation : null,
+      getForTask: (taskId) => taskId === evaluation.taskId ? evaluation : null,
+      list: () => [evaluation],
+    },
+  });
+  const envelope = await service.get('task_eval');
+  expect(envelope).toMatchObject({
+    workspace: { path: cwd, branch: 'stratix/task_eval', headCommit: 'b'.repeat(40) },
+    changes: { files: [{ path: 'a.ts', added: 2, removed: 1 }] },
+    verification: { command: 'npm test', exitCode: 0, passed: 3, failed: 0, logPath: path.join(auditDir, 'eval_result.json') },
+    evaluation: {
+      loopId: 'eval_result', status: 'completed', implementerId: 'worker', reviewerId: 'reviewer',
+      attempts: [{ verification: [{ exitCode: 0 }], review: { effectiveDecision: 'pass' } }],
+      humanAction: { kind: 'merge', reason: 'merge_confirmation' },
+    },
+  });
   db.close();
 });
 
