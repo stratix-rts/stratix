@@ -111,6 +111,7 @@ interface StatusData {
     priority: string;
     unit_count: number;
     created_at: number;
+    depends_on: string[];
     units: Array<{ id: string; name: string | null }>;
     brief?: {
       requirements?: string;
@@ -128,7 +129,14 @@ interface StatusData {
     returned: number;
     total: number;
     truncated: boolean;
-    items: Array<{ id: string; title: string; phase: string; priority: string; unit_count: number }>;
+    items: Array<{
+      id: string;
+      title: string;
+      phase: string;
+      priority: string;
+      unit_count: number;
+      depends_on: string[];
+    }>;
   };
 }
 
@@ -698,9 +706,9 @@ describe('stratix_mission_checkpoint', () => {
 
 /**
  * mission_status 的**读回面**（task_119 / MCP 评估 P2）：
- *   经 MCP 写进去的 brief 与 checkpoints 必须读得回来 —— 否则记账流与契约正文都是"只写不读"。
+ *   经 MCP 写进去的 brief、depends_on 与 checkpoints 必须读得回来 —— 否则记账流、契约正文与依赖都是"只写不读"。
  */
-describe('mission_status 读回面：brief / checkpoints', () => {
+describe('mission_status 读回面：brief / depends_on / checkpoints', () => {
   let store: CoreStore;
   let stopRuntime: () => void;
 
@@ -716,6 +724,30 @@ describe('mission_status 读回面：brief / checkpoints', () => {
 
   const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
     createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  it('depends_on 单条与列表完整读回；无依赖统一为空数组', async () => {
+    const host = makeHost();
+    const first = await callCreate(host, { title: '前置：加固城墙', units: ['unit_kimi'] });
+    const second = await callCreate(host, {
+      title: '后置：进攻北门',
+      units: ['unit_codex'],
+      depends_on: [first.mission_id],
+    });
+
+    const single = await callStatus(host, { mission_id: second.mission_id });
+    expect(single.mission?.depends_on).toEqual([first.mission_id]);
+
+    const list = await callStatus(host, {});
+    expect(
+      list.missions?.items.find((mission) => mission.id === second.mission_id)?.depends_on
+    ).toEqual([first.mission_id]);
+
+    const noDependencies = await callStatus(host, { mission_id: first.mission_id });
+    expect(noDependencies.mission?.depends_on).toEqual([]);
+    expect(
+      list.missions?.items.find((mission) => mission.id === first.mission_id)?.depends_on
+    ).toEqual([]);
+  });
 
   it('brief 正文读得回来（create 回执只报段名，status 给全文）', async () => {
     const host = makeHost();
