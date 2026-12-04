@@ -362,8 +362,9 @@ export const missionStatusTool: ToolSpec = {
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
     '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
-    '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
-    '写进去的契约与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
+    '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
+    '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
+    '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
     '错误：mission_not_found / invalid_arguments。',
   ].join('\n'),
   inputSchema: {
@@ -414,6 +415,7 @@ export const missionStatusTool: ToolSpec = {
             priority: missionPriorityOf(mission),
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
+            depends_on: [...(mission.dependsOn ?? [])],
             units: mission.unitIds.map((unitId) => ({
               id: unitId,
               name: unitName(state, unitId),
@@ -462,6 +464,7 @@ export const missionStatusTool: ToolSpec = {
             priority: missionPriorityOf(mission),
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
+            depends_on: [...(mission.dependsOn ?? [])],
           })),
         },
         limit,
