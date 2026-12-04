@@ -67,6 +67,16 @@ import {
   createCopilotModelService,
   type CopilotModelService,
 } from '../../app/services/copilot-model-service';
+import { createTaskEvalOptimizeAgent } from '../../app/services/eval-optimize-agent';
+import {
+  createNodeEvalOptimizeDiffReader,
+  createNodeEvalOptimizeVerifier,
+} from '../../app/services/eval-optimize-evidence-node';
+import {
+  createEvalOptimizeLoopService,
+  createMemoryEvalOptimizeLoopStore,
+  type EvalOptimizeLoopService,
+} from '../../app/services/eval-optimize-loop';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
@@ -92,6 +102,7 @@ import {
   publishProjectInstances,
 } from '../../app/services/persistence/default-sandbox';
 import { nodeProcessCwd, nodeProcessGitBranch } from '../../app/services/persistence/default-sandbox-node';
+import { createNodeEvalOptimizeLoopStore } from '../../app/services/persistence/eval-optimize-loop-store-node';
 import {
   loadCharacters,
   type SqliteDatabaseLike,
@@ -128,6 +139,7 @@ import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
+import { createNodeCliTransportFactory } from './task-execution';
 import {
   createWorldPersister,
   readWorldSnapshotFile,
@@ -216,6 +228,8 @@ export interface BootedStratixService {
   readonly copilotModel: CopilotModelService | null;
   /** 默认副驾的 dataDir 持久化口；HTTP 设置与 CLI 装配共读这一份。 */
   readonly copilotAgents: AtlasCopilotAgentStore | null;
+  /** task_186：评估-优化自循环；复用同一 CLI transport 与角色名册，审计落 dataDir。 */
+  readonly evalLoops: EvalOptimizeLoopService;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
@@ -398,6 +412,19 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
       })
     : null;
+  const evalAgent = createTaskEvalOptimizeAgent({
+    createTransport: options.createTransport ?? createNodeCliTransportFactory({ logger }),
+    resolveCharacter,
+  });
+  const evalLoops = createEvalOptimizeLoopService({
+    implementer: evalAgent,
+    reviewer: evalAgent,
+    verifier: createNodeEvalOptimizeVerifier(),
+    diffReader: createNodeEvalOptimizeDiffReader(),
+    store: options.dataDir
+      ? createNodeEvalOptimizeLoopStore(path.join(options.dataDir, 'eval-optimize-loops'))
+      : createMemoryEvalOptimizeLoopStore(),
+  });
   const copilotAgents = options.dataDir
     ? createNodeAtlasCopilotAgentStore(path.join(options.dataDir, ATLAS_COPILOT_AGENT_FILENAME))
     : null;
@@ -526,11 +553,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
     persister?.stop();
     stopDriverAudit();
+    for (const loop of evalLoops.list()) {
+      if (loop.status === 'running') evalLoops.halt(loop.loopId);
+    }
     service.stop();
   };
 
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
-    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, stop,
+    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops, stop,
   };
 }

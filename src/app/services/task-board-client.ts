@@ -1,8 +1,8 @@
 /**
- * task_185 M0：任务结果信封的只读 HTTP 客户端。
+ * task_185/186：任务结果信封 HTTP 客户端 + 自循环专用 halt。
  *
- * 只消费 task_182 的批量/单条结果读口，以及既有 storage 全文输出读口；
- * 不创建任务、不写库，也不在这里保存一份任务相位。看板需要的展示事实全部由
+ * 消费 task_182 的批量/单条结果读口、既有 storage 全文输出读口，以及 task_186
+ * evaluation/halt 写口；不创建 core 任务、不直接写库，也不在这里保存任务相位。看板需要的展示事实全部由
  * 返回的 TaskResultEnvelope 投影，输出全文只用于卡片展开后的审计视图。
  */
 
@@ -32,10 +32,10 @@ export function createTaskBoardClient(options: TaskBoardClientOptions = {}) {
   const baseUrl = (options.baseUrl ?? DEFAULT_SESSION_HISTORY_BASE_URL).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? ((input: string, init?: RequestInit) => fetch(input, init));
 
-  const getJson = async (url: string, label: string): Promise<unknown> => {
+  const requestJson = async (url: string, label: string, init: RequestInit): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetchImpl(url, { method: 'GET' });
+      response = await fetchImpl(url, init);
     } catch (error) {
       throw new Error(`${label}失败（${describe(error)}）`);
     }
@@ -51,6 +51,9 @@ export function createTaskBoardClient(options: TaskBoardClientOptions = {}) {
     if (body.data === undefined) throw new Error(`${label}返回了空数据`);
     return body.data;
   };
+
+  const getJson = async (url: string, label: string): Promise<unknown> =>
+    requestJson(url, label, { method: 'GET' });
 
   return {
     async list(
@@ -81,6 +84,14 @@ export function createTaskBoardClient(options: TaskBoardClientOptions = {}) {
         throw new Error('读取任务原始输出返回了非法内容');
       }
       return data.output;
+    },
+
+    async haltEvaluation(taskId: string): Promise<unknown> {
+      return requestJson(
+        `${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/evaluation/halt`,
+        'halt 自循环',
+        { method: 'POST' },
+      );
     },
   };
 }

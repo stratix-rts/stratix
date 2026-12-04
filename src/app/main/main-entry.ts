@@ -825,7 +825,8 @@ async function boot(): Promise<void> {
   });
 
   const screen = createMainScreen(adapter, {
-    // task_185：四列看板与演示回放共用同一台 service；只读结果信封，不接任务写 API。
+    // task_185/186：四列看板与演示回放共用同一台 service；不接 core 任务写 API，
+    // 自循环 halt 由 client 的专用 evaluation/halt 端口承担。
     taskBoard: createTaskBoardClient({ baseUrl: serviceBaseUrl }),
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的

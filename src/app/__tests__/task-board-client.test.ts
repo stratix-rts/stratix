@@ -39,6 +39,19 @@ test('list/get/readOutput 只调用既有 GET API，信封原样透传', async (
   expect(calls[2]).toBe('http://127.0.0.1:7524/api/storage/tasks/task_1/output');
 });
 
+test('haltEvaluation 使用专用 POST，不伪装成 GET/cancel', async () => {
+  const calls: Array<{ url: string; method?: string }> = [];
+  const client = createTaskBoardClient({
+    baseUrl: 'http://127.0.0.1:7524',
+    fetchImpl: async (input, init) => {
+      calls.push({ url: String(input), method: init?.method });
+      return json({ loopId: 'eval_1', status: 'halted' });
+    },
+  });
+  await expect(client.haltEvaluation('task_1')).resolves.toEqual({ loopId: 'eval_1', status: 'halted' });
+  expect(calls).toEqual([{ url: 'http://127.0.0.1:7524/api/tasks/task_1/evaluation/halt', method: 'POST' }]);
+});
+
 test('HTTP/业务错误如实抛出，不把失败变成空看板', async () => {
   const client = createTaskBoardClient({
     fetchImpl: async () => new Response(JSON.stringify({ success: false, error: 'database unavailable' }), { status: 503 }),

@@ -309,6 +309,7 @@ export async function startGatewayService(
     store: service.store,
     copilot: booted.copilot,
     jointDebug: booted.jointDebug,
+    evaluationLoops: booted.evalLoops,
   });
   const mcpHost = createCoreMcpHost({
     store: service.store,
@@ -340,7 +341,7 @@ export async function startGatewayService(
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
-  app.use('/api/tasks', createTaskResultRoutes(taskResults));
+  app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({

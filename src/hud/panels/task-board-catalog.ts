@@ -54,6 +54,8 @@ export interface TaskBoardReadPort {
   list(view: 'active' | 'done' | 'failed', cursor?: string, limit?: number): Promise<TaskBoardListPage>;
   get(taskId: string): Promise<TaskResultEnvelope>;
   readOutput(taskId: string): Promise<string | null>;
+  /** task_186：自循环专用 halt；不是 core 的 queued cancel。 */
+  haltEvaluation?(taskId: string): Promise<unknown>;
 }
 
 export const TASK_BOARD_COLUMN_TITLES: Readonly<Record<TaskBoardColumnId, string>> = {
@@ -146,6 +148,17 @@ export function taskBoardVerificationLabel(result: TaskResultEnvelope): string {
   return `${passed} passed / ${failed} failed${skipped}${exit}`;
 }
 
+function evaluationStatusLabel(result: TaskResultEnvelope): string | null {
+  const evaluation = result.evaluation;
+  if (!evaluation) return null;
+  if (evaluation.status === 'needs_human') {
+    return evaluation.humanAction?.reason === 'max_attempts' ? '待人工 · 已达轮次上限' : '待人工 · 护栏停止';
+  }
+  if (evaluation.status === 'halted') return '已 halt · 现场保留';
+  if (evaluation.status === 'completed') return '待人工合并';
+  return `自循环 ${evaluation.currentAttempt}/${evaluation.maxAttempts}`;
+}
+
 function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoardCardModel {
   const status = result.status;
   return {
@@ -153,7 +166,7 @@ function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoard
     goal: goalOf(result, state),
     agentLabel: agentLabelOf(result, state),
     projectLabel: projectLabelOf(result, state),
-    statusLabel: result.blockedBy ? '依赖阻断' : TASK_BOARD_STATUS_LABELS[status],
+    statusLabel: result.blockedBy ? '依赖阻断' : evaluationStatusLabel(result) ?? TASK_BOARD_STATUS_LABELS[status],
     changesLabel: taskBoardChangesLabel(result),
     verificationLabel: taskBoardVerificationLabel(result),
     canCancel: status === 'queued',

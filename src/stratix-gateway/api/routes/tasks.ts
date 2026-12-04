@@ -1,7 +1,8 @@
-/** Agent 任务读 API：结果信封、keyset 批量视图与终态长等待；不创建任务。 */
+/** Agent 任务读 API + task_186 自循环启动/halt；不创建或改写 core 任务相位。 */
 
 import { Router, type Request, type Response } from 'express';
 
+import type { EvalOptimizeLoopService, EvalOptimizeStartInput } from '../../../app/services/eval-optimize-loop';
 import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
 
 export const DEFAULT_TASK_WAIT_TIMEOUT_MS = 30_000;
@@ -18,8 +19,76 @@ function integerQuery(value: unknown, fallback: number, min: number, max: number
   return Number.isSafeInteger(parsed) && parsed >= min && parsed <= max ? parsed : null;
 }
 
-export function createTaskResultRoutes(service: TaskResultService | null): Router {
+export function createTaskResultRoutes(
+  service: TaskResultService | null,
+  evaluationLoops: Pick<EvalOptimizeLoopService, 'start' | 'haltForTask'> | null = null,
+): Router {
   const router = Router();
+
+  router.post('/:id/evaluation', async (req: Request, res: Response): Promise<void> => {
+    if (!service || !evaluationLoops) {
+      res.status(503).json({ success: false, error: 'evaluation loop service not attached', code: 'unavailable' });
+      return;
+    }
+    const taskId = String(req.params.id ?? '');
+    const body = req.body as Partial<EvalOptimizeStartInput> | null;
+    const workspace = body?.workspace;
+    const numericKeys = ['maxAttempts', 'timeoutMs', 'maxOutputEvents', 'maxCostUnits'] as const;
+    if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64
+      || !body || typeof body.prompt !== 'string'
+      || typeof body.implementerId !== 'string' || typeof body.reviewerId !== 'string'
+      || !workspace || typeof workspace.cwd !== 'string' || typeof workspace.branch !== 'string'
+      || typeof workspace.baseCommit !== 'string'
+      || !Array.isArray(body.verificationCommands)
+      || body.verificationCommands.some((command) => typeof command !== 'string')
+      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')) {
+      bad(res, 'bad evaluation loop input');
+      return;
+    }
+    try {
+      if (!await service.get(taskId)) {
+        res.status(404).json({ success: false, error: 'task not found', code: 'not-found' });
+        return;
+      }
+      const input: EvalOptimizeStartInput = {
+        taskId,
+        prompt: body.prompt!,
+        implementerId: body.implementerId!,
+        reviewerId: body.reviewerId!,
+        workspace: { cwd: workspace.cwd, branch: workspace.branch, baseCommit: workspace.baseCommit },
+        verificationCommands: body.verificationCommands!,
+        ...(body.maxAttempts !== undefined ? { maxAttempts: body.maxAttempts } : {}),
+        ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+        ...(body.maxOutputEvents !== undefined ? { maxOutputEvents: body.maxOutputEvents } : {}),
+        ...(body.maxCostUnits !== undefined ? { maxCostUnits: body.maxCostUnits } : {}),
+      };
+      res.json({ success: true, data: await evaluationLoops.start(input) });
+    } catch (error) {
+      bad(res, error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  router.post('/:id/evaluation/halt', (req: Request, res: Response): void => {
+    if (!evaluationLoops) {
+      res.status(503).json({ success: false, error: 'evaluation loop service not attached', code: 'unavailable' });
+      return;
+    }
+    const taskId = String(req.params.id ?? '');
+    if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64) {
+      bad(res, 'bad task id');
+      return;
+    }
+    try {
+      const state = evaluationLoops.haltForTask(taskId);
+      if (!state) {
+        res.status(404).json({ success: false, error: 'evaluation loop not found', code: 'not-found' });
+        return;
+      }
+      res.json({ success: true, data: state });
+    } catch (error) {
+      res.status(500).json({ success: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
 
   router.get('/:id/result', async (req: Request, res: Response): Promise<void> => {
     if (!service) {

@@ -3,6 +3,7 @@
  * Atlas 编排记录的即时投影；本文件只定义形状与纯解析，不保存第二份展示状态。
  */
 
+import type { TaskResultEvaluation } from './eval-optimize-loop';
 import type { PersistedTaskRecord, PersistedTaskStatus } from './persistence/task-record-dao';
 
 export interface TaskResultWorkspace {
@@ -73,6 +74,8 @@ export interface TaskResultEnvelope {
   readonly dependsOn: readonly string[];
   readonly blockedBy: TaskBlockedBy | null;
   readonly segments: readonly TaskResultSegment[];
+  /** task_186：自循环轮次/共享预算/人工确认点；普通任务为 null。 */
+  readonly evaluation?: TaskResultEvaluation | null;
 }
 
 export interface TaskResultRelation {
