@@ -339,6 +339,49 @@ test('G2 forbidden 优先于 allowed，越界任务 failed、mission 不 done �
   expect(existsSync(entry.artifactDirectory!)).toBe(true);
 });
 
+test('G2 验证命令写入越界文件后，最终采集仍判定 write_scope_violation', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-verification-scope-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const verificationCommand = 'node -e "require(\'fs\').writeFileSync(\'verification-only.txt\', \'written by verification\'); process.exit(0)"';
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '验证命令越界', missionId: 'mission_verification_scope', workspace: {
+      branch: 'agent/g2-verification-scope', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: ['verification-only.txt'],
+        verificationCommands: [verificationCommand],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 验证命令越界收尾');
+
+  expect(h.settled).toHaveLength(1);
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('写范围越界：verification-only.txt');
+  expect(h.settled.filter((record) => record.status === 'completed')).toEqual([]);
+  expect(h.missionSettled).toHaveLength(1);
+  expect(h.missionSettled[0].status).toBe('failed');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('failed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
+    status: 'failed', failureCode: 'write_scope_violation',
+    changes: ['verification-only.txt'],
+    writeScope: { status: 'failed', violations: ['verification-only.txt'] },
+    verification: [{ command: verificationCommand, exitCode: 0, timedOut: false }],
+  } });
+  const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
+    failureCode: string; changes: string[]; writeScope: { violations: string[] };
+  };
+  expect(audit).toMatchObject({
+    failureCode: 'write_scope_violation',
+    changes: ['verification-only.txt'],
+    writeScope: { violations: ['verification-only.txt'] },
+  });
+});
+
 test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker 自述', async () => {
   const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-verify-data-');

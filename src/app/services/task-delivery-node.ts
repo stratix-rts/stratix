@@ -114,26 +114,6 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       return { status: 'failed', failureCode: audit.failureCode, auditPath: input.auditPath, audit };
     }
 
-    const baseCommit = input.baseCommit;
-    let headCommit = '';
-    let changes: string[] = [];
-    let evidenceError: string | undefined;
-    try {
-      const [tracked, untracked, head, nodeModulesSymlink] = await Promise.all([
-        git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
-        git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
-        git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
-        hasNodeModulesSymlink(input.cwd),
-      ]);
-      headCommit = head.trim();
-      const untrackedFiles = nulLines(untracked)
-        .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
-      changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
-      if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
-    } catch (error) {
-      evidenceError = `无法采集 base/head/changes：${describe(error)}`;
-    }
-
     const verification: TaskDeliveryVerificationRecord[] = [];
     for (const command of contract.verificationCommands) {
       const started = Date.now();
@@ -165,6 +145,26 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
         });
       });
       verification.push(record);
+    }
+
+    const baseCommit = input.baseCommit;
+    let headCommit = '';
+    let changes: string[] = [];
+    let evidenceError: string | undefined;
+    try {
+      const [tracked, untracked, head, nodeModulesSymlink] = await Promise.all([
+        git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
+        git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
+        git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
+        hasNodeModulesSymlink(input.cwd),
+      ]);
+      headCommit = head.trim();
+      const untrackedFiles = nulLines(untracked)
+        .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+      changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
+      if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
+    } catch (error) {
+      evidenceError = `无法采集 base/head/changes：${describe(error)}`;
     }
 
     const writeScope = auditTaskWriteScope(changes, contract);
