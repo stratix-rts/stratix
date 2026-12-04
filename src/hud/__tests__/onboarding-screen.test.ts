@@ -11,6 +11,7 @@
 import type { CharacterAppearance, DetectedAgent, HudCommand, WorldState } from '../../core/types';
 import { DETECTABLE_AGENT_KINDS } from '../../core/types';
 import { createSkinRandomizer } from '../../core/theme/skin-registry';
+import type { CopilotAgentPort } from '../screens/copilot-agent-port';
 
 import {
   buildPersona,
@@ -50,6 +51,7 @@ function detected(partial: Partial<DetectedAgent> & { kind: DetectedAgent['kind'
 
 const CLAUDE = detected({ kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: '1.2.3', path: '/usr/bin/claude' });
 const CODEX = detected({ kind: 'codex', tier: 'T1', installed: true, status: 'installed', version: '0.9.0', path: '/usr/bin/codex' });
+const KIMI = detected({ kind: 'kimi', tier: 'T1', installed: true, status: 'installed', version: '2.8.1', path: '/usr/bin/kimi' });
 /** openclaw：有专属预设（夜间值守）的 kind —— 测 kind 推荐与预填（task_044）。 */
 const OPENCLAW = detected({ kind: 'openclaw', tier: 'T1', installed: true, status: 'installed', version: '2.1.0' });
 /** T2：探到了，但还没适配 —— 不该出现在起名清单里。 */
@@ -80,7 +82,7 @@ interface Harness {
   unmount(): void;
 }
 
-function mountScreen(initial?: WorldState): Harness {
+function mountScreen(initial?: WorldState, copilotAgents?: CopilotAgentPort): Harness {
   const commands: HudCommand[] = [];
   // why 用数组而不是单个 handler 变量：TS 的控制流分析会把"只在回调里赋值"的变量收窄成 null，
   // 后面再调用就变成 "never has no call signatures"。数组不参与这种收窄。
@@ -106,7 +108,7 @@ function mountScreen(initial?: WorldState): Harness {
 
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const unmountScreen = mountOnboardingScreen(deps, host);
+  const unmountScreen = mountOnboardingScreen(deps, host, copilotAgents ? { copilotAgents } : {});
   const screen = host.querySelector(ONBOARDING_SCREEN_TAG) as StratOnboardingScreenElement;
   if (!screen?.shadowRoot) throw new Error('向导屏未 upgrade（shadowRoot 为空）');
   // 皮肤抽签源固定种子 → 测试可复现。
@@ -400,6 +402,7 @@ describe('① 扫描 · 勾选导入（task_044）', () => {
 
     click(h.screen, '[data-action="next"]'); // → persona
     answerAll(h.screen);
+    click(h.screen, '[data-action="next"]'); // → copilot
     click(h.screen, '[data-action="next"]'); // → confirm
     expect(all(h.screen, '[data-role="summary-row"]')).toHaveLength(1); // 确认页只列勾选的
     click(h.screen, '[data-action="submit"]');
@@ -582,6 +585,7 @@ describe('③ 人设生成', () => {
     expect(preview.value).toContain('# 沟通风格 STYLE');
 
     click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-action="next"]'); // → copilot → confirm
     expect(h.screen.step).toBe('confirm');
     expect(all(h.screen, '[data-role="summary-row"]')).toHaveLength(1);
     h.unmount();
@@ -717,6 +721,7 @@ describe('③ 人设生成 · 预设与脏保护（UI）', () => {
 
     // 预设路径免答问卷：直接下一步 → 确认页展示预设全文
     click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-action="next"]'); // → copilot → confirm
     expect(h.screen.step).toBe('confirm');
     expect(one(h.screen, '[data-role="persona-preview"]').textContent).toContain('# 角色定位 ROLE');
     h.unmount();
@@ -874,6 +879,7 @@ describe('③ 逐个配置 · per-agent 人设（task_044）', () => {
 
     // 两人都配置好 → 直接进确认
     click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-action="next"]'); // → copilot → confirm
     expect(h.screen.step).toBe('confirm');
     h.unmount();
   });
@@ -933,6 +939,7 @@ describe('③ 逐个配置 · per-agent 人设（task_044）', () => {
 
     // 预设路径免问卷：直接下一步 → 确认
     click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-action="next"]'); // → copilot → confirm
     expect(h.screen.step).toBe('confirm');
     h.unmount();
   });
@@ -962,6 +969,7 @@ describe('④ 确认 · 逐 agent 人设预览（task_044）', () => {
     click(h.screen, '[data-preset="mentor"]'); // codex 先配：预设
     selectAgent(h.screen, 'claude-code');
     answerAll(h.screen); // claude：问卷
+    click(h.screen, '[data-action="next"]'); // → copilot
     click(h.screen, '[data-action="next"]'); // → confirm
 
     expect(h.screen.step).toBe('confirm');
@@ -1003,6 +1011,7 @@ describe('④ 确认与提交', () => {
     answerAll(h.screen); // claude-code 的问卷
     selectAgent(h.screen, 'codex');
     click(h.screen, '[data-preset="mentor"]'); // codex 用预设（每人各走各的路径）
+    click(h.screen, '[data-action="next"]'); // → copilot
     click(h.screen, '[data-action="next"]'); // → confirm
     click(h.screen, '[data-action="submit"]');
 
@@ -1064,6 +1073,7 @@ describe('④ 确认与提交', () => {
     choose(h.screen, 'tone', 'terse');
     choose(h.screen, 'autonomy', 'balanced');
     choose(h.screen, 'delivery', 'iterative');
+    click(h.screen, '[data-action="next"]'); // → copilot
     click(h.screen, '[data-action="next"]'); // → confirm
 
     const preview = one(h.screen, '[data-role="persona-preview"]');
@@ -1093,6 +1103,47 @@ describe('④ 确认与提交', () => {
 // 6. 生命周期
 // ============================================================================
 
+describe('④ 默认副驾', () => {
+  test('Kimi 默认可选；切换 Codex 经端口保存后进确认，未安装/未适配项禁用并给原因', async () => {
+    const writes: string[] = [];
+    const port: CopilotAgentPort = {
+      get: async () => ({ agentKind: 'kimi' }),
+      set: async (agentKind) => { writes.push(agentKind); return { agentKind }; },
+    };
+    const missingClaude = detected({ kind: 'claude-code', installed: false, status: 'not-installed' });
+    const h = mountScreen(makeState([KIMI, CODEX, GEMINI, missingClaude]), port);
+    toggleImport(h.screen, 'codex', false); // 角色只导入 Kimi；副驾仍可从全部已装 CLI 中选。
+    click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-action="next"]');
+    click(h.screen, '[data-preset="architect"]');
+    click(h.screen, '[data-action="next"]');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.screen.step).toBe('copilot');
+    const kimi = one(h.screen, 'input[data-field="copilot-agent"][value="kimi"]') as HTMLInputElement;
+    expect(kimi.checked).toBe(true);
+    const unavailable = one(h.screen, 'input[data-field="copilot-agent"][value="claude-code"]') as HTMLInputElement;
+    expect(unavailable.disabled).toBe(true);
+    expect(one(h.screen, '[data-role="copilot-option"][data-kind="claude-code"]').textContent).toContain('未安装，不可选');
+    expect((one(h.screen, 'input[data-field="copilot-agent"][value="gemini"]') as HTMLInputElement).disabled).toBe(true);
+    expect(one(h.screen, '[data-role="copilot-option"][data-kind="gemini"]').textContent).toContain('尚未适配');
+
+    const codex = one(h.screen, 'input[data-field="copilot-agent"][value="codex"]') as HTMLInputElement;
+    codex.checked = true;
+    codex.dispatchEvent(new Event('change', { bubbles: true }));
+    click(h.screen, '[data-action="next"]');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(writes).toEqual(['codex']);
+    expect(h.screen.step).toBe('confirm');
+    expect(one(h.screen, '[data-role="confirm-copilot"]').textContent).toContain('Codex');
+    h.unmount();
+  });
+});
+
 describe('生命周期', () => {
   test('卸载即退订（不留监听器在全局）', () => {
     const h = mountScreen(makeState([CLAUDE]));
@@ -1104,7 +1155,7 @@ describe('生命周期', () => {
   test('步骤条标出当前步', () => {
     const h = mountScreen(makeState([CLAUDE]));
     const steps = all(h.screen, '[data-role="step"]');
-    expect(steps).toHaveLength(4);
+    expect(steps).toHaveLength(5);
     expect(steps[0]?.getAttribute('data-state')).toBe('active');
 
     click(h.screen, '[data-action="next"]');

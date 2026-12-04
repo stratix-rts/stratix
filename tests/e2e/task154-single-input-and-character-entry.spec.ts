@@ -229,7 +229,11 @@ test.describe('新建角色一级入口（task_154）', () => {
     await preset.click();
     await wizard.locator('[data-action="next"]').click();
 
-    // ④ 确认步 → 完成建档。
+    // ④ 默认副驾：保留默认选择并保存，再进确认。
+    await expect(wizard.locator('[data-group="copilot"]')).toBeVisible();
+    await wizard.locator('[data-action="next"]').click();
+
+    // ⑤ 确认步 → 完成建档。
     await expect(wizard.locator('[data-role="summary-row"]')).toBeVisible({ timeout: 5000 });
     const started = Date.now();
     await wizard.locator('[data-action="submit"]').click();

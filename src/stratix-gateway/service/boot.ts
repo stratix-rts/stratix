@@ -57,6 +57,11 @@ import { createTransportFor } from '../../app/services/cli-transport';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
+import {
+  ATLAS_COPILOT_AGENT_FILENAME,
+  createNodeAtlasCopilotAgentStore,
+  type AtlasCopilotAgentStore,
+} from '../../app/services/persistence/atlas-copilot-agent-node';
 import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
 import { prepareNodeAtlasCopilotWorkspace } from '../../app/services/persistence/atlas-copilot-session-node';
 import { createNodeAtlasJointDebugStore } from '../../app/services/persistence/atlas-joint-debug-store-node';
@@ -186,6 +191,8 @@ export interface BootedStratixService {
   readonly integrationPipeline: IntegrationPipeline | null;
   /** 常驻副驾会话观察口；无专用工作区时为 null。 */
   readonly copilotSession: AtlasCopilotSessionService | null;
+  /** 默认副驾的 dataDir 持久化口；HTTP 设置与 CLI 装配共读这一份。 */
+  readonly copilotAgents: AtlasCopilotAgentStore | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -347,6 +354,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
       })
     : null;
+  const copilotAgents = options.dataDir
+    ? createNodeAtlasCopilotAgentStore(path.join(options.dataDir, ATLAS_COPILOT_AGENT_FILENAME))
+    : null;
   let copilotSession: AtlasCopilotSessionService | null = null;
   if (options.db && options.dataDir && options.copilotMcpEndpoint && options.copilotEnabled !== false) {
     const workspace = prepareNodeAtlasCopilotWorkspace({
@@ -359,11 +369,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       sessionStore: workspace.sessionStore,
       workspaceDir: workspace.workspaceDir,
       mcpAuditedAtServer: true,
-      transport: options.copilotTransport ?? createTransportFor('kimi', {
+      agentKind: () => copilotAgents?.load() ?? 'kimi',
+      transport: options.copilotTransport ?? ((agentKind) => createTransportFor(agentKind, agentKind === 'kimi' ? {
         agentFile: workspace.agentFile,
         streamJson: true,
         env: ATLAS_COPILOT_KIMI_ENV,
-      }, { logger }),
+      } : {}, { logger })),
       logger,
     });
   }
@@ -451,6 +462,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
 
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
-    integrationPipeline, copilotSession, stop,
+    integrationPipeline, copilotSession, copilotAgents, stop,
   };
 }

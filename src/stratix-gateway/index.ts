@@ -323,6 +323,7 @@ export async function startGatewayService(
     instances: atlasInstances,
     agentMoves: booted.agentMoves,
     copilot: booted.copilot,
+    copilotAgents: booted.copilotAgents,
   }));
   // 读 API（A3 / task_079）：SQLite 的只读门面 —— 写在本进程独占，读经这里。
   app.use('/api/storage', createStorageRoutes(serviceStorage));

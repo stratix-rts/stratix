@@ -66,6 +66,7 @@ import {
   STRATIX_CONTEXT_TOGGLE_KEY,
   STRATIX_NAMETAGS_TOGGLE_KEY,
   STRATIX_NOTIFICATIONS_TOGGLE_KEY,
+  type BuiltinAgentKind,
   type WorldState,
 } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
@@ -88,8 +89,14 @@ import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 import type { ThemeId } from '../theme/theme-controller';
 import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
 
+import {
+  DEFAULT_COPILOT_AGENT,
+  isBuiltinAgentKind,
+  resolveCopilotAgentOptions,
+} from './copilot-agent-port';
 // 自定义 agent 注册端口（@since v3.32，task_056）：类型 only —— hud 不 import electron（铁律）。
 import type { CustomAgentsPort, CustomAgentView } from './custom-agents-port';
+import { agentKindLabel } from './onboarding-catalog';
 
 export const SETTINGS_SCREEN_TAG = 'strat-settings-screen';
 
@@ -99,7 +106,10 @@ export const SETTINGS_SCREEN_TAG = 'strat-settings-screen';
  *   （设置屏开着时用户可能从顶栏 ⋯ 菜单切皮肤，高亮要跟上）。
  */
 export type SettingsScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> &
-  Pick<HudBusAdapter, 'themeId' | 'subscribeTheme'>;
+  Pick<HudBusAdapter, 'themeId' | 'subscribeTheme'> & {
+    /** 组合根附加的 service 端口；main-screen 原样透传 adapter。 */
+    readonly copilotAgents?: import('./copilot-agent-port').CopilotAgentPort | null;
+  };
 
 // ============================================================================
 // 词表（静态标签集中一处：渲染与单测共用同一份，不各写一套中文）
@@ -303,6 +313,11 @@ export function defineSettingsScreen(): typeof HTMLElement {
     private _customRows: readonly CustomAgentView[] = [];
     private _customRowsLoaded = false;
     private _customNotice: string | null = null;
+    private _copilotCurrent: BuiltinAgentKind = DEFAULT_COPILOT_AGENT;
+    private _copilotLoaded = false;
+    private _copilotSaving = false;
+    private _copilotNotice: string | null = null;
+    private _copilotLoadGeneration = 0;
     // 危险区确认框（@since v3.6，task_116）：遮挡控制器 + 自兜底的 ESC 监听。
     private _occlusion: OcclusionController | null = null;
     private _escBound = false;
@@ -353,6 +368,7 @@ export function defineSettingsScreen(): typeof HTMLElement {
       this.bindAdapter();
       this.refresh();
       this.renderConfirm();
+      this.loadCopilotAgent();
       if (this._customAgents) this.loadCustomAgents();
     }
 
@@ -363,7 +379,9 @@ export function defineSettingsScreen(): typeof HTMLElement {
     }
 
     refresh(): void {
-      const key = `${settingsSignature()}|${this.currentThemeId}`;
+      const detected = (this._state?.detectedAgents ?? [])
+        .map((agent) => `${agent.kind}:${agent.installed}:${agent.status}`).join('|');
+      const key = `${settingsSignature()}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${detected}`;
       if (key === this._lastRenderKey) return;
       this._lastRenderKey = key;
       this.renderBody();
@@ -646,6 +664,7 @@ export function defineSettingsScreen(): typeof HTMLElement {
         root.addEventListener('click', (ev: Event) => this.onClick(ev));
         root.addEventListener('strat-button-click', (ev: Event) => this.onClick(ev));
         root.addEventListener('input', (ev: Event) => this.onInput(ev));
+        root.addEventListener('change', (ev: Event) => this.onChange(ev));
       }
     }
 
@@ -770,6 +789,31 @@ export function defineSettingsScreen(): typeof HTMLElement {
       }
     }
 
+    private onChange(ev: Event): void {
+      const target = ev.target as HTMLSelectElement | null;
+      if (target?.getAttribute('data-role') !== 'copilot-agent') return;
+      const kind = target.value;
+      const option = resolveCopilotAgentOptions(this._state).find((item) => item.kind === kind);
+      if (!option?.selectable || !isBuiltinAgentKind(kind)) return;
+      const port = this._adapter?.copilotAgents;
+      if (!port || this._copilotSaving) return;
+      this._copilotSaving = true;
+      this._copilotNotice = '正在保存副驾 Agent…';
+      this.renderBody();
+      void port.set(kind)
+        .then((saved) => {
+          this._copilotCurrent = saved.agentKind;
+          this._copilotNotice = `已切换为 ${agentKindLabel(saved.agentKind)}，下一条副驾会话消息生效`;
+        })
+        .catch((error: unknown) => {
+          this._copilotNotice = `保存失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          this._copilotSaving = false;
+          if (this.isConnected) this.renderBody();
+        });
+    }
+
     private renderBody(): void {
       const root = this.shadowRoot;
       const box = root?.querySelector('[data-role="body"]');
@@ -777,12 +821,77 @@ export function defineSettingsScreen(): typeof HTMLElement {
 
       const sections: string[] = [
         this.renderAppearance(),
+        this.renderCopilotAgent(),
         this.renderPreferences(),
         // 自定义 agent 注册管理（@since v3.32，task_056）：端口注入了才渲染（非 Electron 降级）。
         ...(this._customAgents ? [this.renderCustomAgents()] : []),
         this.renderDanger(),
       ];
       box.innerHTML = sections.join('');
+    }
+
+    private loadCopilotAgent(): void {
+      const port = this._adapter?.copilotAgents;
+      if (!port || this._copilotLoaded) return;
+      const generation = ++this._copilotLoadGeneration;
+      void port.get()
+        .then((saved) => {
+          if (generation !== this._copilotLoadGeneration) return;
+          this._copilotCurrent = saved.agentKind;
+          this._copilotLoaded = true;
+          this._copilotNotice = null;
+        })
+        .catch((error: unknown) => {
+          if (generation !== this._copilotLoadGeneration) return;
+          this._copilotLoaded = true;
+          this._copilotNotice = `读取失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          if (this.isConnected) this.renderBody();
+        });
+    }
+
+    private renderCopilotAgent(): string {
+      const port = this._adapter?.copilotAgents;
+      const detected = resolveCopilotAgentOptions(this._state);
+      const currentRow = detected.find((option) => option.kind === this._copilotCurrent);
+      const rows = currentRow || detected.length === 0 ? detected : [
+        {
+          kind: this._copilotCurrent,
+          label: agentKindLabel(this._copilotCurrent),
+          installed: false,
+          supported: true,
+          selectable: false,
+          reason: '当前值尚未出现在探测结果中',
+        },
+        ...detected,
+      ];
+      const options = rows.map((option) => `
+        <option value="${escapeHtml(option.kind)}" ${option.kind === this._copilotCurrent ? 'selected' : ''}
+                ${option.selectable ? '' : 'disabled'}>
+          ${escapeHtml(option.label)}${option.selectable ? '' : `（${escapeHtml(option.reason ?? '不可用')}）`}
+        </option>
+      `).join('');
+      const hint = this._copilotNotice
+        ?? (port ? '修改后写入 service 配置；下一条副驾消息会使用新 Agent 开启对应会话。' : '副驾设置服务未连接，当前只能显示缺省值。');
+      return `
+        <div class="group" data-group="copilot-agent">
+          <div class="group-name">副驾 Agent</div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">默认副驾</span>
+              <span class="row-hint">当前值：<strong data-role="copilot-agent-current">${escapeHtml(agentKindLabel(this._copilotCurrent))}</strong></span>
+              <span class="row-hint" data-role="copilot-agent-notice">${escapeHtml(hint)}</span>
+            </div>
+            <div class="row-ctl">
+              <select class="ctl" data-role="copilot-agent" aria-label="副驾 Agent"
+                      ${port && !this._copilotSaving ? '' : 'disabled'}>
+                ${options || `<option value="${this._copilotCurrent}" selected disabled>${escapeHtml(agentKindLabel(this._copilotCurrent))}（等待探测）</option>`}
+              </select>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     // —— 自定义 agent 注册管理（@since v3.32，task_056）——

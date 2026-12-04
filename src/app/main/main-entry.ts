@@ -250,6 +250,7 @@ import {
 import { createChatService } from '../services/chat-service';
 import { cliChatIpcApi, createIpcChatTransportFactory } from '../services/chat-transport-bridge';
 // 当日回放读取口（@since v3.3，task_082）：读 service 的只读 REST（当天 task_run 事件流）。
+import { createCopilotAgentClient } from '../services/copilot-agent-client';
 import { createDayReplayPort } from '../services/day-replay';
 // 网关连通性监测（@since v3.6，task_114）：探 /health 判定 service 生死 —— 全局断连横幅的唯一判定方。
 import { createGatewayLinkMonitor } from '../services/gateway-link';
@@ -473,6 +474,7 @@ async function boot(): Promise<void> {
   // why 提前到这里：流水线的站任务标记（stampTask）也要用它（见下方「流水线编排器」段）——
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
+  const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
 
   // 快照即状态源：全量覆盖本地投影 + 广播给 hud / world。
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
@@ -537,6 +539,8 @@ async function boot(): Promise<void> {
     emitCommand: remote ? (command) => { remote.emitCommand(command); } : emitCommand,
     themeController,
   });
+  // main-screen 会把同一 adapter 原样交给设置屏；附加端口避免改动既有主屏装配接口。
+  (adapter as typeof adapter & { copilotAgents?: typeof copilotAgents }).copilotAgents = copilotAgents;
 
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
   // why 需要：浏览器里没有 Electron 的 agent 探测 → 首启向导起不来 → 自动化没法自己建角色，
@@ -1323,6 +1327,7 @@ async function boot(): Promise<void> {
     host: onboardingHost,
     appearance: appearancePreview,
     customAgents: customAgentsIpcPort(),
+    copilotAgents,
     force: isOnboardingForced(),
     onComplete: (detail) => {
       // task_154：建档完成 = 「单位上场」的那一声轻提示 ——

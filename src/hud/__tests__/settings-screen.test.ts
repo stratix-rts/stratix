@@ -25,6 +25,7 @@ import { createOcclusionController } from '../layers/occlusion';
 import { readSoundVolume } from '../sound-engine';
 import { createThemeController, STYLE_ID_PREFIX } from '../theme/theme-controller';
 import type { CustomAgentsPort } from '../screens/custom-agents-port';
+import type { CopilotAgentPort } from '../screens/copilot-agent-port';
 
 import {
   DANGER_ACTIONS,
@@ -77,7 +78,7 @@ interface Harness {
   unmount(): void;
 }
 
-function mountScreen(partialState: Partial<WorldState> = {}): Harness {
+function mountScreen(partialState: Partial<WorldState> = {}, copilotAgents?: CopilotAgentPort): Harness {
   const commands: HudCommand[] = [];
   const store = createStore(partialState);
   const themeController = createThemeController({
@@ -106,6 +107,7 @@ function mountScreen(partialState: Partial<WorldState> = {}): Harness {
     // why 用 getter 而不是快照值：皮肤是活的真相，快照会在切完之后停在旧皮肤上。
     get themeId() { return adapter.themeId; },
     subscribeTheme: (listener) => adapter.subscribeTheme(listener),
+    ...(copilotAgents ? { copilotAgents } : {}),
   };
 
   const host = document.createElement('div');
@@ -239,6 +241,50 @@ describe('设置屏：挂载与渲染', () => {
     if (!inner) throw new Error('返回按钮未渲染');
     inner.click();
     expect(h.commands).toContainEqual({ type: 'ui.navigate', screen: 'main' });
+  });
+});
+
+describe('副驾 Agent 设置', () => {
+  test('显示 service 当前值，可改成其它已装 Agent；不可用项带原因且禁止选择', async () => {
+    const writes: string[] = [];
+    const port: CopilotAgentPort = {
+      get: async () => ({ agentKind: 'kimi' }),
+      set: async (agentKind) => { writes.push(agentKind); return { agentKind }; },
+    };
+    const h = mountScreen({
+      detectedAgents: [
+        { kind: 'kimi', tier: 'T1', installed: true, status: 'installed', version: '2.8.1', path: '/bin/kimi' },
+        { kind: 'codex', tier: 'T1', installed: true, status: 'installed', version: '1.0.0', path: '/bin/codex' },
+        { kind: 'gemini', tier: 'T2', installed: true, status: 'installed', version: '1.0.0', path: '/bin/gemini' },
+        { kind: 'claude-code', tier: 'T1', installed: false, status: 'not-installed', version: null, path: null },
+      ],
+    }, port);
+    try {
+      h.emit(h.store.getState());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(screenText(h.screen, '[data-role="copilot-agent-current"]')).toBe('Kimi');
+      const gemini = h.screen.shadowRoot?.querySelector<HTMLOptionElement>('option[value="gemini"]');
+      const claude = h.screen.shadowRoot?.querySelector<HTMLOptionElement>('option[value="claude-code"]');
+      expect(gemini?.disabled).toBe(true);
+      expect(gemini?.textContent).toContain('尚未适配');
+      expect(claude?.disabled).toBe(true);
+      expect(claude?.textContent).toContain('未安装');
+
+      const select = h.screen.shadowRoot?.querySelector<HTMLSelectElement>('select[data-role="copilot-agent"]');
+      if (!select) throw new Error('副驾下拉未渲染');
+      select.value = 'codex';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writes).toEqual(['codex']);
+      expect(screenText(h.screen, '[data-role="copilot-agent-current"]')).toBe('Codex');
+      expect(screenText(h.screen, '[data-role="copilot-agent-notice"]')).toContain('下一条副驾会话消息生效');
+    } finally {
+      h.unmount();
+    }
   });
 });
 
