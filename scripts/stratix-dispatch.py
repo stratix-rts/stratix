@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""通过 Stratix MCP 派单、等待终态并读取结构化结果。
+
+用法：
+  stratix-dispatch.py status
+  stratix-dispatch.py assign --instance wsp_xxx --character kimi --prompt-file spec.md \
+      [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--wait]
+  stratix-dispatch.py result --task-id task_xxx
+
+STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+
+MCP_PORTS = (7724, 7524, 7624, 7525, 7625)
+NEW_TOOLS = {"stratix_task_result", "stratix_driver_status", "stratix_task_wait"}
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+MAX_WAIT_TIMEOUT_MS = 60000
+_id = [100]
+
+
+def candidates() -> list[str]:
+    urls = [os.environ.get("STRATIX_MCP_URL")] + [
+        f"http://127.0.0.1:{port}/mcp" for port in MCP_PORTS
+    ]
+    return list(dict.fromkeys(url for url in urls if url))
+
+
+def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
+    _id[0] += 1
+    body = json.dumps({"jsonrpc": "2.0", "method": method, "id": _id[0],
+                       "params": params}).encode()
+    req = urllib.request.Request(base, data=body, headers={
+        "content-type": "application/json", "accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        payload = json.loads(response.read())
+    if "error" in payload:
+        raise RuntimeError(json.dumps(payload["error"], ensure_ascii=False))
+    return payload.get("result", {})
+
+
+def call(base: str, tool: str, args: dict, timeout: float = 90):
+    result = request(base, "tools/call", {"name": tool, "arguments": args}, timeout)
+    structured = result.get("structuredContent", {})
+    if result.get("isError") or (isinstance(structured, dict) and structured.get("ok") is False):
+        detail = structured or result.get("content") or result
+        raise RuntimeError(f"{tool} 失败: {json.dumps(detail, ensure_ascii=False)}")
+    if isinstance(structured, dict) and "data" in structured and (
+            "ok" in structured or len(structured) == 1):
+        return structured["data"]
+    return structured
+
+
+def tools(base: str, timeout: float = 5) -> list[str]:
+    result = request(base, "tools/list", {}, timeout)
+    return [tool["name"] for tool in result.get("tools", [])]
+
+
+def discover(candidate_urls: list[str] | None = None) -> str:
+    fallback = None
+    for base in candidate_urls if candidate_urls is not None else candidates():
+        try:
+            names = set(tools(base))
+        except Exception:
+            continue
+        if NEW_TOOLS.issubset(names):
+            return base
+        if fallback is None and any(name.startswith("stratix_") for name in names):
+            fallback = base
+    if fallback is not None:
+        return fallback
+    raise SystemExit("未发现运行中的 Stratix MCP（7724/7524/7624/7525/7625）")
+
+
+def task_id_of(value) -> str | None:
+    if not isinstance(value, dict):
+        return None
+    task_id = value.get("task_id") or value.get("taskId")
+    if task_id:
+        return task_id
+    task = value.get("task")
+    if isinstance(task, dict):
+        return task.get("task_id") or task.get("taskId") or task.get("id")
+    return None
+
+
+def worktree_path_of(value):
+    if isinstance(value, dict):
+        for key in ("worktreePath", "worktree_path"):
+            path = value.get(key)
+            if isinstance(path, str) and path:
+                return path
+        for key in ("worktree", "workspace"):
+            child = value.get(key)
+            if isinstance(child, dict) and isinstance(child.get("path"), str) and child["path"]:
+                return child["path"]
+        for child in value.values():
+            path = worktree_path_of(child)
+            if path:
+                return path
+    elif isinstance(value, list):
+        for child in value:
+            path = worktree_path_of(child)
+            if path:
+                return path
+    return None
+
+
+def is_terminal(value) -> bool:
+    return isinstance(value, dict) and value.get("status") in TERMINAL_STATUSES
+
+
+def wait_until_terminal(base: str, task_id: str, overall_timeout: float | None = None):
+    deadline = time.monotonic() + overall_timeout if overall_timeout is not None else None
+    while True:
+        timeout_ms = MAX_WAIT_TIMEOUT_MS
+        if deadline is not None:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise TimeoutError(f"等待任务 {task_id} 超过 {overall_timeout} 秒")
+            timeout_ms = min(timeout_ms, remaining_ms)
+        waited = call(base, "stratix_task_wait", {
+            "task_id": task_id,
+            "timeout": timeout_ms,
+        }, timeout=timeout_ms / 1000 + 5)
+        if is_terminal(waited):
+            return waited
+
+
+def print_json(value) -> None:
+    print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("cmd", choices=["status", "assign", "result"])
+    ap.add_argument("--instance", help="项目实例 id，仅用于 driver_claim")
+    ap.add_argument("--character")
+    ap.add_argument("--prompt-file")
+    ap.add_argument("--idempotency-key")
+    ap.add_argument("--base-ref", default="origin/master")
+    ap.add_argument("--branch")
+    ap.add_argument("--no-retain", dest="retain", action="store_false", default=True)
+    ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
+    ap.add_argument("--driver", default="external:xunji")
+    ap.add_argument("--task-id")
+    ap.add_argument("--wait", action="store_true", help="循环等待到终态，再调用 result")
+    ap.add_argument("--wait-timeout", type=float,
+                    help="可选的总等待秒数；单次 MCP wait 始终不超过 60000ms")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = parser()
+    a = ap.parse_args(argv)
+    if a.wait_timeout is not None and a.wait_timeout <= 0:
+        ap.error("--wait-timeout 必须大于 0")
+    if a.cmd == "assign" and not all([a.instance, a.character, a.prompt_file]):
+        ap.error("assign 需要 --instance、--character 和 --prompt-file")
+    if a.cmd == "result" and not a.task_id:
+        ap.error("result 需要 --task-id")
+
+    base = discover()
+    print(f"# MCP: {base}", file=sys.stderr)
+
+    if a.cmd == "status":
+        names = tools(base)
+        print("可用工具:", ", ".join(names))
+        if "stratix_driver_status" in names:
+            print_json(call(base, "stratix_driver_status", {}))
+        else:
+            print("\n注意：运行中的服务没有 stratix_driver_status，说明它跑的是旧代码；\n"
+                  "结果信封/driver/自循环相关工具需要重启服务到最新 master 后才可用。")
+        return 0
+
+    if a.cmd == "result":
+        print_json(call(base, "stratix_task_result", {"task_id": a.task_id}))
+        return 0
+
+    try:
+        call(base, "stratix_driver_claim", {"instance": a.instance, "driver": a.driver})
+    except Exception as error:
+        print(f"driver_claim 失败，未继续派单: {error}", file=sys.stderr)
+        return 1
+
+    with open(a.prompt_file, encoding="utf-8") as prompt_file:
+        prompt = prompt_file.read()
+    workspace = {"base_ref": a.base_ref, "retain": a.retain}
+    if a.branch:
+        workspace["branch"] = a.branch
+    args = {
+        "character": a.character,
+        "prompt": prompt,
+        "workspace": workspace,
+        "origin": a.origin,
+        "driver": a.driver,
+    }
+    if a.idempotency_key:
+        args["idempotencyKey"] = a.idempotency_key
+    out = call(base, "stratix_task_assign", args)
+    print_json(out)
+    task_id = task_id_of(out)
+    if task_id:
+        print(f"task_id: {task_id}")
+    worktree_path = worktree_path_of(out)
+    if worktree_path:
+        print(f"worktree: {worktree_path}")
+    if a.wait:
+        if not task_id:
+            print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
+            return 1
+        waited = wait_until_terminal(base, task_id, a.wait_timeout)
+        print_json(waited)
+        final = call(base, "stratix_task_result", {"task_id": task_id})
+        print_json(final)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
