@@ -141,7 +141,7 @@ import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
 import { SpeechBubbleLayer } from '../objects/speech-bubble-layer';
 import { SpeechTrigger } from '../objects/speech-trigger';
-import { MapBoard, BUILDING_SIZE, type MapSyncResult } from '../objects/task-building';
+import { MapBoard, BUILDING_SIZE, type MapBuilding, type MapSyncResult } from '../objects/task-building';
 import { TaskFxBoard, applyTaskFxEvent, fxKindForTaskPhase } from '../objects/task-fx';
 import { TaskFxLayer } from '../objects/task-fx-layer';
 import { UnitLayer } from '../objects/unit-layer';
@@ -216,6 +216,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private groundLayer!: GroundLayer;
   /** 地图对账板（@since v3.3，task_078）：core 任务状态 → 建筑/区域布局与跳变事件。 */
   private readonly mapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /** 最近一次真实任务→建筑投影；M0 镜头据此定位地块，不猜坐标。 */
+  private mapBuildings: readonly MapBuilding[] = [];
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
   private buildingLayer!: BuildingLayer;
   /**
@@ -357,6 +359,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.replayBoard.reset();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
+    this.mapBuildings = [];
   }
 
   create(): void {
@@ -555,6 +558,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    */
   syncTasks(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void {
     const result = this.mapBoard.sync(missions, tasks);
+    this.mapBuildings = result.buildings;
     this.buildingLayer.sync(result);
     this.playTaskPointFx(result);
     // 动画八态（@since v3.8，task_141）：快照路的任务相位 → 单位基态。
@@ -877,13 +881,18 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.replayBubbleTick = 0;
       // 回放插的旗子跟着收（画面要回到那一刻的样子，不是那一刻 + 后来）。
       this.taskFxLayer.clearFlagsWithPrefix('replay:');
+      this.buildingLayer.clearHighlight();
       return;
     }
     const avatar = this.replayBoard.apply(beat);
     if (!avatar) return;
 
     const unit = this.units.list().find((item) => item.characterId === avatar.characterId);
-    const position = replayAvatarPosition(
+    const building = beat.taskId
+      ? this.mapBuildings.find((item) => item.id === beat.taskId) ?? null
+      : null;
+    if (building) this.buildingLayer.highlight(building.id);
+    const position = building ?? replayAvatarPosition(
       avatar,
       unit ? unit.position : null,
       DEFAULT_WORLD_BOUNDS
@@ -914,6 +923,28 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
+   * M0 Atlas 双击项目格：推进到项目基地；若项目有当前任务，直接落在真实建筑上并高亮。
+   * 找不到任务建筑时退到角色，再退到世界中心，不伪造地块坐标。
+   */
+  syncDemoFocus(taskId?: string, characterId?: string): void {
+    const building = taskId ? this.mapBuildings.find((item) => item.id >= taskId) ?? null : null;
+    const unit = characterId
+      ? this.units.list().find((item) => item.characterId === characterId) ?? null
+      : null;
+    if (building) this.buildingLayer.highlight(building.id);
+    else this.buildingLayer.clearHighlight();
+    const target = building
+      ?? (unit ? { x: unit.position.x, y: unit.position.y } : null)
+      ?? {
+        x: DEFAULT_WORLD_BOUNDS.x + DEFAULT_WORLD_BOUNDS.width / 2,
+        y: DEFAULT_WORLD_BOUNDS.y + DEFAULT_WORLD_BOUNDS.height / 2,
+      };
+    this.releaseDirector();
+    this.releaseFollow();
+    this.tweenCameraTo({ center: target, zoom: CAMERA_METRICS.demoFocusZoom });
+  }
+
+  /**
    * 回放镜头跟到某个点（@since v3.3，task_082：「60 秒看完今天」的自动导演镜头）。
    *
    * why 归 world 而不是 hud：化身的确切落位只有 world 知道（真实单位位置 / 稳定槽位），
@@ -931,8 +962,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.replayFocusTarget = null;
       if (!target) return;
       // 跟随镜头让位（两处镜头控制不能同时开 —— 同手动优先的口径）。
+      this.releaseDirector();
       this.releaseFollow();
-      this.tweenCameraTo({ center: { x: target.x, y: target.y }, zoom: this.view.current.zoom });
+      this.tweenCameraTo({ center: { x: target.x, y: target.y }, zoom: CAMERA_METRICS.demoFocusZoom });
     });
   }
 

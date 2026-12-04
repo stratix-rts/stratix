@@ -45,6 +45,8 @@ export interface AtlasInstanceSummary {
   readonly archived: boolean;
   readonly units: readonly AtlasUnitSummary[];
   readonly activeTaskCount: number;
+  /** 当前最新在办任务；Atlas 双击后用它高亮真实任务地块。无在办任务为 null。 */
+  readonly currentTaskId: string | null;
   readonly unreadNotificationCount: number;
   readonly active: boolean;
   readonly lastActivityAt: number | null;
@@ -87,6 +89,15 @@ const UNIT_COLORS: Readonly<Record<AtlasUnitStatus, AtlasUnitStatusColor>> = {
   completed: 'blue',
   offline: 'dark',
 };
+
+function currentTask(entities: AtlasInstanceEntities): CharacterTask | null {
+  let current: CharacterTask | null = null;
+  for (const task of entities.tasks) {
+    if (task.status !== 'queued' && task.status !== 'running' && task.status !== 'awaiting_approval') continue;
+    if (!current || taskActivityAt(task) >= taskActivityAt(current)) current = task;
+  }
+  return current;
+}
 
 function taskActivityAt(task: CharacterTask): number {
   return Math.max(task.createdAt, task.startedAt ?? 0, task.endedAt ?? 0);
@@ -188,6 +199,7 @@ export function projectAtlasInstance(input: AtlasInstanceProjectionInput): Atlas
     archived: instance.archived,
     units,
     activeTaskCount,
+    currentTaskId: currentTask(entities)?.id ?? null,
     unreadNotificationCount: normalizeUnreadCount(input.unreadNotificationCount),
     active,
     lastActivityAt,

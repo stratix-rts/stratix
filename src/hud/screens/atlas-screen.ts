@@ -29,6 +29,13 @@ import {
 
 export const ATLAS_SCREEN_TAG = 'strat-atlas-screen';
 export const ATLAS_STATIC_REFRESH_MS = 30_000;
+/** Atlas 双击项目格 → 组合根推进镜头（HUD 不直接认识 world）。 */
+export const ATLAS_FOCUS_EVENT = 'stratix:atlas-focus';
+
+export interface AtlasFocusDetail {
+  readonly instanceId: string;
+  readonly taskId: string | null;
+}
 
 /** 可累计探针 + 当帧卡片数；只读，供性能验收确认降级确实生效。 */
 export interface AtlasRenderStats {
@@ -256,6 +263,7 @@ function buildCard(card: AtlasCardModel, inViewport = true): HTMLElement {
   el.dataset.archived = String(card.archived);
   el.dataset.active = String(card.active);
   el.dataset.activeTasks = String(card.activeTaskCount > 0);
+  if (card.currentTaskId) el.dataset.taskId = card.currentTaskId;
   el.dataset.enterable = String(card.enterable);
   el.dataset.renderMode = card.renderMode;
   el.dataset.viewport = inViewport ? 'inside' : 'outside';
@@ -433,6 +441,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
           </section>
         </main>`;
       root.addEventListener('click', this.onClick);
+      root.addEventListener('dblclick', this.onDoubleClick);
       root.addEventListener('keydown', this.onKeydown);
       root.addEventListener('dragstart', this.onDragStart);
       root.addEventListener('dragover', this.onDragOver);
@@ -469,6 +478,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
       this._unsubscribe = null;
       const root = this.shadowRoot;
       root?.removeEventListener('click', this.onClick);
+      root?.removeEventListener('dblclick', this.onDoubleClick);
       root?.removeEventListener('keydown', this.onKeydown);
       root?.removeEventListener('dragstart', this.onDragStart);
       root?.removeEventListener('dragover', this.onDragOver);
@@ -790,6 +800,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
 
     private enter(instanceId: string): void {
       if (this._busy) return;
+      if (this._state?.activeInstanceId === instanceId) return;
       const card = [...this._model.cards, ...this._model.archivedCards]
         .find((item) => item.instanceId === instanceId);
       if (!card?.enterable) return;
@@ -924,7 +935,25 @@ export function defineAtlasScreen(): typeof HTMLElement {
         return;
       }
       const card = target?.closest<HTMLElement>('[data-role="project-card"]');
+      // 第二次 click 交给 dblclick；否则一次双击会重复进入同一 Instance。
+      if ((event as MouseEvent).detail > 1) return;
       if (card?.dataset.instanceId) this.enter(card.dataset.instanceId);
+    };
+
+    private onDoubleClick = (event: Event): void => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-action="archive"], [data-action="unarchive"]')) return;
+      const card = target?.closest<HTMLElement>('[data-role="project-card"]');
+      const instanceId = card?.dataset.instanceId;
+      if (!instanceId) return;
+      event.preventDefault();
+      // 原生 dblclick 前已有一次 click 负责进入；这里只推进镜头，避免重复 project.enter。
+      const detail: AtlasFocusDetail = { instanceId, taskId: card?.dataset.taskId ?? null };
+      this.dispatchEvent(new CustomEvent<AtlasFocusDetail>(ATLAS_FOCUS_EVENT, {
+        bubbles: true,
+        composed: true,
+        detail,
+      }));
     };
 
     private onKeydown = (event: Event): void => {

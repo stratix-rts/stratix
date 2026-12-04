@@ -12,7 +12,8 @@ import {
   type AtlasProjection,
   type AtlasUnitSummary,
 } from '../../core/project/atlas-projection';
-import { DEFAULT_INSTANCE_ID, type WorldState } from '../../core/types';
+import { scopeOf } from '../../core/project/entity-scope';
+import { DEFAULT_INSTANCE_ID, type CharacterTask, type WorldState } from '../../core/types';
 
 export const ATLAS_TITLE = '全局地图';
 export const ATLAS_UNASSIGNED_TITLE = '待分配';
@@ -31,6 +32,7 @@ export interface AtlasCardModel {
   readonly sandbox: boolean;
   readonly units: readonly AtlasUnitSummary[];
   readonly activeTaskCount: number;
+  readonly currentTaskId: string | null;
   readonly unreadNotificationCount: number;
   readonly active: boolean;
   readonly anomalyLabels: readonly string[];
@@ -74,6 +76,19 @@ function renderMode(summary: AtlasInstanceSummary, activeInstanceCount: number):
   return summary.active ? 'live' : 'static';
 }
 
+function currentTaskIdFromState(state: WorldState | null, instanceId: string): string | null {
+  const active = (state?.tasks ?? [])
+    .filter((task) => scopeOf(task.instanceId) === instanceId
+      && (task.status === 'queued' || task.status === 'running' || task.status === 'awaiting_approval'))
+    .sort(compareTaskActivity);
+  return active[active.length - 1]?.id ?? null;
+}
+
+function compareTaskActivity(a: CharacterTask, b: CharacterTask): number {
+  const activity = (task: CharacterTask): number => Math.max(task.createdAt, task.startedAt ?? 0, task.endedAt ?? 0);
+  return activity(a) - activity(b) || a.id.localeCompare(b.id);
+}
+
 function buildCard(
   summary: AtlasInstanceSummary,
   state: WorldState | null,
@@ -93,6 +108,9 @@ function buildCard(
     sandbox,
     units: summary.units,
     activeTaskCount: summary.activeTaskCount,
+    // SQLite 投影若因名册缺行漏掉任务，仍可用 core 的活快照补齐当前地块；
+    // 两边都只读，且 instance scope 口径一致，不拿别的项目任务顶替。
+    currentTaskId: summary.currentTaskId ?? currentTaskIdFromState(state, summary.instanceId),
     unreadNotificationCount: summary.unreadNotificationCount,
     active: summary.active,
     anomalyLabels: anomalyLabels(summary),

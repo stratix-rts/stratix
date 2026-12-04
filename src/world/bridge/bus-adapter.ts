@@ -164,6 +164,8 @@ export interface WorldScenePort {
    *   也不该留在状态快照里 —— 它是"把今天再演一遍"，不是"今天是什么"）。
    */
   syncReplayBeat?(beat: ReplayBeat): void;
+  /** M0 演示镜头：高亮当前任务地块并平滑推进；纯表现，不改业务状态。 */
+  syncDemoFocus?(taskId?: string, characterId?: string): void;
   /**
    * 导演模式事件钩子（@since v3.3，task_081）：world 通道上的 task.started / completed / failed
    * 转发进场景 —— 导演控制器据此编排镜头（缓动到事件点 → 停留 → 回全景）。
@@ -418,6 +420,9 @@ export function createWorldBridge(
       // 回放节拍（task_082）：hud 侧回放控制器发的重演指令 → 战场按节拍重演。
       case 'replay.beat':
         port.syncReplayBeat?.(event.beat);
+        break;
+      case 'demo.focus':
+        port.syncDemoFocus?.(event.taskId, event.characterId);
         break;
       // 导演模式开关（task_081）：core → world 的落位指令（hud 顶栏「🎬 导演」按钮经 core 转发）。
       //   反向也走这一条：world 检测到手动介入时发 enabled=false，core 据此把开关写回并广播。

@@ -114,6 +114,8 @@ import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacte
 import { mountCommandPalette } from '../../hud/components/command-palette/command-palette';
 // 网关连通性横幅（@since v3.6，task_114）：断连时顶栏下方挂一条全局横幅（首屏第一眼可见）。
 import { mountGatewayBanner } from '../../hud/components/gateway-banner/gateway-banner';
+// M0：真实终态任务剧本回放 + 战报卡 PNG（只读结果信封与 task_run）。
+import { mountDemoPlayback } from '../../hud/components/demo-mode/demo-playback';
 // 事件跑马灯 + 里程碑大字（@since v3.3，task_080）：左下角最近 5 条事件流 + 每 10 个完成任务
 // 一次的中央金色大字（文案模板与分级配色在 marquee-catalog，纯逻辑）。
 import { mountMarquee, type StratMarqueeElement } from '../../hud/components/marquee/marquee';
@@ -174,7 +176,7 @@ import { registerAppAction } from '../../hud/lib/app-actions';
 import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
-import { mountAtlasScreen } from '../../hud/screens/atlas-screen';
+import { mountAtlasScreen, ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/screens/atlas-screen';
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
 import { createMainScreen } from '../../hud/screens/main-screen';
@@ -234,6 +236,7 @@ import { FxAssetScene } from '../../world/scenes/fx-asset-scene';
 import { switchToBattlefield, switchToLobby } from '../../world/scenes/scene-switch';
 // 入口 HTML 相对站点根的目录层数（音频基址等相对 URL 的事实源，见 app/entry-paths.ts）。
 import { ENTRY_PATH_DEPTH } from '../entry-paths';
+import { createDemoTaskPort } from '../demo/demo-task-port';
 // 代码路由特效源（@since v3.3，task_194 / AP-04）：pixelfx 效果 → world 契约的装配。
 //   动态 import：加载失败不炸启动，只是没有代码源 ⇒ 战场静默回落 sheet 路由。
 import { loadProductionCodeFxSources } from '../fx/code-fx-sources';
@@ -662,6 +665,64 @@ async function boot(): Promise<void> {
     }
   };
   const stopAtlasLayer = adapter.subscribe(syncAtlasLayer);
+
+  // ===== M0 演示镜头与单任务剧本（task_184）=====
+  // demo.focus 与 replay.beat 都是本机纯表现事件：不上行、不改 WorldState、不碰 task.* 真链路。
+  // Instance 切换只是观众导航；等待真实 activeInstanceId 到位后再落镜头，避免打到旧场景。
+  const focusDemoTarget = async (target: {
+    readonly instanceId: string | null;
+    readonly taskId?: string;
+    readonly characterId?: string;
+  }): Promise<void> => {
+    const instanceId = target.instanceId ?? DEFAULT_INSTANCE_ID;
+    if (worldStore.getState().activeInstanceId !== instanceId) {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+          unsubscribe();
+          reject(new Error(`进入项目 ${instanceId} 超时，未开始回放`));
+        }, 5000);
+        const unsubscribe = adapter.subscribe((state) => {
+          if (state.activeInstanceId !== instanceId) return;
+          window.clearTimeout(timeout);
+          unsubscribe();
+          resolve();
+        });
+        adapter.dispatch({ type: 'project.enter', instanceId });
+      });
+    }
+    // project.changed → Phaser 重启 create 有一拍间隔；延后一帧让新建筑层先就位。
+    await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
+    emitWorldEvent({
+      type: 'demo.focus',
+      ...(target.taskId ? { taskId: target.taskId } : {}),
+      ...(target.characterId ? { characterId: target.characterId } : {}),
+    });
+  };
+  const onAtlasFocus = (event: Event): void => {
+    const detail = (event as CustomEvent<AtlasFocusDetail>).detail;
+    if (!detail) return;
+    void focusDemoTarget({
+      instanceId: detail.instanceId,
+      taskId: detail.taskId ?? undefined,
+    }).catch((error: unknown) => {
+      console.warn('[demo] Atlas 镜头推进失败', error);
+    });
+  };
+  atlasHost.addEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
+  const demoPlayback = mountDemoPlayback(hudSide, {
+    demo: demoMode,
+    port: createDemoTaskPort({ baseUrl: serviceBaseUrl }),
+    emitBeat: (beat) => { emitWorldEvent({ type: 'replay.beat', beat }); },
+    enterInstance: async (data) => {
+      await focusDemoTarget({
+        instanceId: data.result.instanceId,
+        taskId: data.result.taskId,
+        characterId: data.result.characterId,
+      });
+    },
+    characterName: (characterId) =>
+      worldStore.getState().characters.find((character) => character.id === characterId)?.name ?? null,
+  });
 
   // ===== 模式状态条（@since v3.6，task_117）=====
   // 顶栏下方的一条全局细条：演示模式 / 导演镜头任一开启就亮出「开着的是什么 + 怎么关」。
@@ -1911,9 +1972,12 @@ async function boot(): Promise<void> {
       unmountGatewayBanner();
       // Atlas（task_171）：退状态订阅 + 卸面板（元素内部退订并废弃在途读取）。
       stopAtlasLayer();
+      atlasHost.removeEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
       unmountAtlasScreen?.();
       unmountAtlasScreen = null;
       unbindAtlasAgentMove();
+      // M0 单任务回放：停唯一播放计时器、发 reset 清表现层并退演示订阅。
+      demoPlayback.unmount();
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。
       unmountModeStrip();
       // 屏幕空间特效（task_086）：退总线订阅 + 卸两个覆盖层宿主（同卸载纪律；

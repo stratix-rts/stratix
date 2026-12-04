@@ -85,6 +85,7 @@ import { worldStore } from './store';
 import { createTaskManager, type PipelineRunnerPort, type TaskManager } from './task';
 import {
   MAX_CONTROL_GROUP_SLOT,
+  DEFAULT_INSTANCE_ID,
   MAX_NOTICES,
   MISSION_TITLE_PENDING,
   MIN_CONTROL_GROUP_SLOT,
@@ -471,6 +472,20 @@ async function adjudicateProjectEnter(
   const rejection = inspectRejection(inspection);
   if (rejection) {
     rejectProjectEnter(instanceId, rejection);
+    return;
+  }
+  // 内存里的 running / awaiting_approval 是 service 正在执行或挂起的活任务，
+  // 不是 SQLite 孤儿。再次进入同一 Instance 时若重新走 loader，旧实现会把它们
+  // 误写成「服务重启导致执行中断」。复用活快照，既保留真实执行，也避免演示/Atlas
+  // 的纯导航把在办任务收尾；目标没有活任务时仍走原有完整装载与孤儿对账。
+  const hasLiveExecution = (store.getState().tasks ?? []).some((task) =>
+    (task.instanceId ?? DEFAULT_INSTANCE_ID) === instanceId
+    && (task.status === 'running' || task.status === 'awaiting_approval'));
+  if (hasLiveExecution) {
+    store.setState((state) =>
+      state.activeInstanceId === instanceId ? state : { ...state, activeInstanceId: instanceId }
+    );
+    emitWorldEvent({ type: 'project.changed', instanceId });
     return;
   }
   const loaded = await safeLoad(loader, instanceId);
@@ -1053,6 +1068,9 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   不写 WorldState -- 同 unit.bubble 惯例显式接地,不进 onUnhandled
         //   (否则拖一次时间轴就会报一串「未处理」噪音)。
         if (event.type === 'replay.beat') return;
+        // demo.focus 与 replay.beat 同为纯表现事件：由组合根本机发给战场，
+        // core 不消费坐标、不写 WorldState，显式接地即可。
+        if (event.type === 'demo.focus') return;
         // project.changed / project.enter.failed / project.exit.failed(@since v3.3,
         //   task_177 / M1-03;task_178 / M1-04):core 自己在
         //   world 通道上发出的三条事件(切换信号 / 拒绝信号),会绕回本订阅一次 —— 显式接地

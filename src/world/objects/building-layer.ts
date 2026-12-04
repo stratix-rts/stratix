@@ -130,6 +130,9 @@ export class BuildingLayer {
   private readonly style: BuildingStyle;
   private readonly buildings = new Map<string, BuildingNode>();
   private readonly regions = new Map<string, RegionNode>();
+  private highlightedId: string | null = null;
+  private highlightGraphic: Phaser.GameObjects.Graphics | null = null;
+  private highlightTween: Phaser.Tweens.Tween | null = null;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene, options: BuildingLayerOptions = {}) {
@@ -154,10 +157,48 @@ export class BuildingLayer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.clearHighlight();
     for (const node of this.buildings.values()) this.disposeBuilding(node);
     this.buildings.clear();
     for (const node of this.regions.values()) node.rect.destroy();
     this.regions.clear();
+  }
+
+  /** M0：高亮一条真实任务建筑；全图只保留一个焦点和一个呼吸 tween。 */
+  highlight(buildingId: string): void {
+    if (this.destroyed || this.highlightedId === buildingId) return;
+    this.clearHighlight();
+    const node = this.buildings.get(buildingId);
+    if (!node) return;
+    this.highlightedId = buildingId;
+    const graphic = this.scene.add.graphics();
+    const half = BUILDING_SIZE / 2 + 9;
+    graphic.lineStyle(3, WORLD_PALETTE.accent, 1);
+    graphic.strokeRect(-half, -half, half * 2, half * 2);
+    graphic.lineStyle(2, WORLD_PALETTE.unit, 0.9);
+    const corner = 12;
+    graphic.lineBetween(-half, -half, -half + corner, -half);
+    graphic.lineBetween(-half, -half, -half, -half + corner);
+    graphic.lineBetween(half, half, half - corner, half);
+    graphic.lineBetween(half, half, half, half - corner);
+    node.container.add(graphic);
+    this.highlightGraphic = graphic;
+    this.highlightTween = this.scene.tweens.add({
+      targets: graphic,
+      alpha: { from: 1, to: 0.35 },
+      duration: 600,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+  }
+
+  clearHighlight(): void {
+    this.highlightTween?.remove();
+    this.highlightTween = null;
+    this.highlightGraphic?.destroy();
+    this.highlightGraphic = null;
+    this.highlightedId = null;
   }
 
   // ==========================================================================
@@ -279,6 +320,7 @@ export class BuildingLayer {
     }
     for (const [id, node] of Array.from(this.buildings.entries())) {
       if (live.has(id)) continue;
+      if (this.highlightedId === id) this.clearHighlight();
       this.disposeBuilding(node);
       this.buildings.delete(id);
     }
