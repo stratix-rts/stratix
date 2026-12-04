@@ -39,6 +39,11 @@ import {
   type AtlasCopilotService,
 } from '../../app/services/atlas-copilot-service';
 import {
+  createAtlasCopilotSessionService,
+  ATLAS_COPILOT_KIMI_ENV,
+  type AtlasCopilotSessionService,
+} from '../../app/services/atlas-copilot-session';
+import {
   createAtlasJointDebugService,
   type AtlasJointDebugService,
 } from '../../app/services/atlas-joint-debug-service';
@@ -47,9 +52,13 @@ import {
   createAtlasProjectionService,
   type AtlasProjectionService,
 } from '../../app/services/atlas-projection-service';
+import type { ChatTransportPort } from '../../app/services/chat-service';
+import { createTransportFor } from '../../app/services/cli-transport';
+import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
 import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
+import { prepareNodeAtlasCopilotWorkspace } from '../../app/services/persistence/atlas-copilot-session-node';
 import { createNodeAtlasJointDebugStore } from '../../app/services/persistence/atlas-joint-debug-store-node';
 import {
   readNodeAtlasProjectContract,
@@ -90,6 +99,7 @@ import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-r
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { worldStore, type CoreStore } from '../../core/store';
 import type { CharacterView } from '../../core/types';
+import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import type { ServiceStorage } from './storage';
@@ -131,6 +141,12 @@ export interface ServiceBootOptions {
    *   （生产路径与测试路径必须一眼分得开）；谁造 service 谁决定用哪个执行器。
    */
   readonly createTransport?: TaskTransportFactory;
+  /** 副驾 transport 注入口；生产缺省为带 agent-file + stream-json 的真实 Kimi。 */
+  readonly copilotTransport?: ChatTransportPort;
+  /** 专用、已按白名单裁剪的 MCP endpoint；缺省不装常驻会话（嵌入式旧行为）。 */
+  readonly copilotMcpEndpoint?: string;
+  /** 显式 false 可关掉主通路，规则路由仍可用。 */
+  readonly copilotEnabled?: boolean;
   /** 日志口（缺省 = console.log）。 */
   readonly logger?: (line: string) => void;
   /**
@@ -166,6 +182,10 @@ export interface BootedStratixService {
   readonly collaboration: AtlasCollaborationService | null;
   /** task_176：三段式联调；必须同时具备数据库名册与编排状态落盘目录。 */
   readonly jointDebug: AtlasJointDebugService | null;
+  /** 与联调共用的受控集成管线；供全局 MCP 工具复用。 */
+  readonly integrationPipeline: IntegrationPipeline | null;
+  /** 常驻副驾会话观察口；无专用工作区时为 null。 */
+  readonly copilotSession: AtlasCopilotSessionService | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -311,7 +331,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         mailbox: createSqliteAtlasCrossProjectMessageStore(options.db),
       })
     : null;
-  const jointDebug = options.db && options.dataDir && collaboration
+  const integrationPipeline = options.db && options.dataDir
+    ? createNodeIntegrationPipeline({ logger })
+    : null;
+  const jointDebug = options.db && options.dataDir && collaboration && integrationPipeline
     ? createAtlasJointDebugService({
         registry: instanceRegistry,
         tasks: service.task,
@@ -320,10 +343,30 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         listCharacters,
         collaboration,
         verifier: createNodeAtlasJointDebugVerifier(),
-        integrationPipeline: createNodeIntegrationPipeline({ logger }),
+        integrationPipeline,
         store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
       })
     : null;
+  let copilotSession: AtlasCopilotSessionService | null = null;
+  if (options.db && options.dataDir && options.copilotMcpEndpoint && options.copilotEnabled !== false) {
+    const workspace = prepareNodeAtlasCopilotWorkspace({
+      dataDir: options.dataDir,
+      mcpEndpoint: options.copilotMcpEndpoint,
+      allowedTools: ATLAS_COPILOT_MCP_TOOL_NAMES,
+    });
+    copilotSession = createAtlasCopilotSessionService({
+      store,
+      sessionStore: workspace.sessionStore,
+      workspaceDir: workspace.workspaceDir,
+      mcpAuditedAtServer: true,
+      transport: options.copilotTransport ?? createTransportFor('kimi', {
+        agentFile: workspace.agentFile,
+        streamJson: true,
+        env: ATLAS_COPILOT_KIMI_ENV,
+      }, { logger }),
+      logger,
+    });
+  }
   const copilot = options.db && atlas
     ? createAtlasCopilotService({
         store,
@@ -333,6 +376,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         listCharacters,
         collaboration: collaboration ?? undefined,
         jointDebug: jointDebug ?? undefined,
+        ...(copilotSession ? { session: copilotSession } : {}),
         projectDescription: (instanceId) => {
           const instance = instanceRegistry.get(instanceId);
           return instance ? readAtlasProjectDescription(instance) : '';
@@ -405,5 +449,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug, stop };
+  return {
+    service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
+    integrationPipeline, copilotSession, stop,
+  };
 }

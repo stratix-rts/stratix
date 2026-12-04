@@ -91,6 +91,51 @@ export function parseKimiStderrLine(line: string): readonly TransportEvent[] {
   return match ? [{ type: 'session', sessionId: match[1] }] : [];
 }
 
+/**
+ * Atlas 常驻副驾使用的 stream-json 解析。普通角色聊天仍走纯文本，二者互不改变。
+ * Kimi 2.8.1 实测：assistant.content 是回复文本，session.resume_hint.session_id 是续接凭据。
+ * 工具事件兼容 content block 与顶层 tool_* 两种输出，统一进公共 TransportEvent 词表。
+ */
+export function parseKimiStreamJsonLine(line: string): readonly TransportEvent[] {
+  const doc = tryParseJson(line);
+  if (!doc) return [];
+  const events: TransportEvent[] = [];
+  const sessionId = asString(doc.session_id) ?? asString(doc.sessionId) ?? null;
+  if (sessionId) events.push({ type: 'session', sessionId });
+
+  const parseTool = (item: Record<string, unknown>, fallbackType = ''): void => {
+    const itemType = asString(item.type) ?? fallbackType;
+    const name = asString(item.tool_name) ?? asString(item.toolName) ?? asString(item.tool) ?? asString(item.name);
+    const id = asString(item.tool_call_id) ?? asString(item.toolUseId) ?? asString(item.id) ?? undefined;
+    if (name && /tool[_-]?(?:call|use)/i.test(itemType)) {
+      events.push({ type: 'tool_use', tool: name, input: item.arguments ?? item.input, ...(id ? { id } : {}) });
+      return;
+    }
+    if (/tool[_-]?result/i.test(itemType) || asString(item.role) === 'tool') {
+      const text = asString(item.text) ?? asString(item.content)
+        ?? (item.content === undefined ? undefined : JSON.stringify(item.content));
+      events.push({ type: 'tool_result', ...(name ? { tool: name } : {}), ...(text ? { text } : {}), ...(id ? { id } : {}) });
+    }
+  };
+
+  const content = doc.content;
+  if (typeof content === 'string' && asString(doc.role) === 'assistant') {
+    events.push({ type: 'message', text: content });
+  } else {
+    for (const raw of asArray(content)) {
+      const item = asRecord(raw);
+      if (!item) continue;
+      if (item.type === 'text' && typeof item.text === 'string') {
+        events.push({ type: 'message', text: item.text });
+      } else {
+        parseTool(item);
+      }
+    }
+  }
+  parseTool(doc, asString(doc.type) ?? '');
+  return events;
+}
+
 export interface KimiAdapterOptions {
   /** 旧配置兼容：2.x prompt 模式不可与 --yolo 同用，adapter 忽略此值。 */
   readonly yolo?: boolean;
@@ -98,6 +143,10 @@ export interface KimiAdapterOptions {
   readonly workDir?: string;
   /** 追加的环境变量。 */
   readonly env?: Readonly<Record<string, string>>;
+  /** Atlas 副驾首发使用工具白名单 agent；续发时 CLI 会话已保存该 profile。 */
+  readonly agentFile?: string;
+  /** 仅专用副驾开启，以获得可审计的工具调用事件。 */
+  readonly streamJson?: boolean;
 }
 
 /** 造 Kimi adapter。 */
@@ -105,16 +154,18 @@ export function createKimiAdapter(options: KimiAdapterOptions = {}): CliAdapter 
   return {
     kind: 'kimi',
     binary: 'kimi',
-    outputMode: 'text',
+    outputMode: options.streamJson === true ? 'jsonl' : 'text',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       const args: string[] = [];
       // 会话 id 原样透传：kimi 的语义是「resume 那个 session」。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--session', sessionId);
+      else if (options.agentFile) args.push('--agent-file', options.agentFile);
+      if (options.streamJson === true) args.push('--output-format', 'stream-json');
       args.push('--prompt', prompt);
       return args;
     },
-    parseLine: parseKimiOutput,
+    parseLine: options.streamJson === true ? parseKimiStreamJsonLine : parseKimiOutput,
     parseStderrLine: parseKimiStderrLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       if (!options.env) return spawnOptions;

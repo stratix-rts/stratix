@@ -12,6 +12,20 @@
 
 import type { SessionReadPort } from '../../core/session/types';
 import type { HudCommand, WorldState } from '../../core/types';
+import type {
+  AtlasAgentMoveInput,
+  AtlasAgentMoveResult,
+} from '../../app/services/atlas-agent-move-service';
+import type {
+  AtlasJointDebugMapEntry,
+  AtlasJointDebugStartInput,
+  AtlasJointDebugState,
+} from '../../app/services/atlas-joint-debug-service';
+import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
+import type {
+  IntegrationPipelineInput,
+  IntegrationPipelineReport,
+} from '../../app/services/integration-pipeline';
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -193,6 +207,17 @@ export interface ChatRoundOutcome {
   readonly messageId: string | null;
 }
 
+/** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
+export interface AtlasMcpHost {
+  readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
+  moveAgent(input: AtlasAgentMoveInput): Promise<AtlasAgentMoveResult>;
+  startJointDebug(input: AtlasJointDebugStartInput): Promise<AtlasJointDebugState>;
+  advanceJointDebug(orchestrationId: string): Promise<AtlasJointDebugState | null>;
+  getJointDebug(orchestrationId: string): AtlasJointDebugState | null;
+  listJointDebug(): readonly AtlasJointDebugMapEntry[];
+  runIntegration(input: IntegrationPipelineInput): Promise<IntegrationPipelineReport>;
+}
+
 /**
  * 数据面端口（MCP 侧对 core 总线与状态的**唯一**依赖面）。
  *
@@ -231,4 +256,6 @@ export interface McpHost {
    * 绝不自己造一条回复。
    */
   readonly sendChatRound?: (characterId: string, text: string) => Promise<ChatRoundOutcome>;
+  /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
+  readonly atlas?: AtlasMcpHost;
 }

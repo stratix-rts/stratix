@@ -411,7 +411,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
           <section class="copilot" aria-label="Atlas 全局副驾">
             <div class="copilot-head">
               <h2 class="copilot-title">全局副驾</h2>
-              <span class="copilot-hint">说明目标即可 · 歧义先确认 · / 命令仍在项目内直发</span>
+              <span class="copilot-hint">常驻会话 + 全局 MCP · 歧义先确认 · CLI 不可用时明确降级</span>
             </div>
             <div class="copilot-row">
               <textarea class="copilot-input" data-role="copilot-input" rows="1" aria-label="告诉全局副驾要完成的工作" placeholder="例如：让 Alpha 修复接口，然后让 Beta 更新页面"></textarea>
@@ -586,6 +586,14 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
     }
 
+    private copilotResultText(result: AtlasCopilotSubmitResult, text: string): string {
+      if (result.degraded) {
+        return `【已降级为规则路由】${result.degradationReason ?? '常驻 CLI 会话不可用'}\n${text}`;
+      }
+      if (result.kind === 'responded') return `【常驻会话 · 全局 MCP】\n${text}`;
+      return text;
+    }
+
     private stopCopilotPolling(): void {
       if (this._copilotPollTimer !== null) clearTimeout(this._copilotPollTimer);
       this._copilotPollTimer = null;
@@ -608,7 +616,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
         const result = await read(requestId);
         if (!this._connected || interaction !== this._copilotInteraction
           || this._activeCopilotRequestId !== requestId) return;
-        this.setCopilotOutput(result.reply);
+        this.setCopilotOutput(this.copilotResultText(result, result.reply));
         if (!result.done) this.scheduleCopilotPoll(requestId);
       } catch (error) {
         if (interaction !== this._copilotInteraction) return;
@@ -640,17 +648,25 @@ export function defineAtlasScreen(): typeof HTMLElement {
         if (result.kind === 'confirmation-required') {
           this._pendingConfirmationId = result.requestId;
           this._activeCopilotRequestId = null;
-          this.setCopilotOutput(`${result.question}\n回复「对」确认；确认前不会派单。`);
+          this.setCopilotOutput(this.copilotResultText(
+            result,
+            `${result.question}\n回复「对」确认；确认前不会派单。`,
+          ));
           return;
         }
         this._pendingConfirmationId = null;
         if (result.kind === 'rejected') {
           this._activeCopilotRequestId = null;
-          this.setCopilotOutput(result.error, true);
+          this.setCopilotOutput(this.copilotResultText(result, result.error), true);
+          return;
+        }
+        if (result.kind === 'responded') {
+          this._activeCopilotRequestId = null;
+          this.setCopilotOutput(this.copilotResultText(result, result.reply));
           return;
         }
         this._activeCopilotRequestId = result.requestId;
-        this.setCopilotOutput(result.reply);
+        this.setCopilotOutput(this.copilotResultText(result, result.reply));
         if (!result.done) this.scheduleCopilotPoll(result.requestId);
       } catch (error) {
         if (interaction === this._copilotInteraction) {

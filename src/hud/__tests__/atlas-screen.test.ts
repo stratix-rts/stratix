@@ -417,6 +417,34 @@ describe('Atlas 组件', () => {
     h.unmount();
   });
 
+  it('常驻会话回复回到结果区；规则降级时界面显示原因', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
+    h.submitted.mockResolvedValueOnce({
+      kind: 'responded', requestId: 'req_session', done: true,
+      reply: 'Alpha 有 1 个可承接 Agent，已创建任务 task_alpha',
+      mode: 'session', sessionId: 'session_alpha',
+    });
+    inputEl.value = '查询 Alpha 并派单';
+    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
+    await flush();
+    expect(h.screen.copilotOutput).toContain('常驻会话 · 全局 MCP');
+    expect(h.screen.copilotOutput).toContain('已创建任务 task_alpha');
+    expect(h.readCopilot).not.toHaveBeenCalled();
+
+    h.submitted.mockResolvedValueOnce({
+      kind: 'rejected', requestId: 'req_fallback', error: '当前没有可接收任务的项目',
+      mode: 'rules', degraded: true, degradationReason: '未检测到可用的本机 Kimi CLI',
+    });
+    inputEl.value = '继续处理';
+    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
+    await flush();
+    expect(h.screen.copilotOutput).toContain('已降级为规则路由');
+    expect(h.screen.copilotOutput).toContain('未检测到可用的本机 Kimi CLI');
+    h.unmount();
+  });
+
   it('两个以上项目同屏，各自 Agent 五色状态与计数来自自己的 Instance', async () => {
     const alphaUnits = [unit('alpha-worker', 'alpha', { status: 'busy' })];
     const betaUnits = [unit('beta-failed', 'beta', { status: 'error' })];

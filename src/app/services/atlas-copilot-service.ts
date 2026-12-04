@@ -1,19 +1,20 @@
 /**
- * Atlas 系统级副驾（task_174）：路由 → 分段 → 既有 task.assign 落点 → 全局摘要。
+ * Atlas 系统级副驾：task_178 主通路为常驻 Kimi 会话 + 白名单 MCP，task_174 规则路由保留为降级。
  *
- * 副驾没有项目文件写口，也不调用 shell/模型；能产生的业务副作用只有 TaskManager.assignTask。
- * 歧义计划有十分钟有效期，确认前不会调用派单。多项目段只记录 dependsOnTaskId 骨架，
- * 不把上一段输出或其他项目上下文拼进下一段（真正联调归 task_176）。
+ * 副驾没有业务项目文件写口；主通路只能经专用 MCP 服务产生 Atlas 副作用，降级通路只有 TaskManager.assignTask。
+ * 规则侧歧义计划有十分钟有效期。CLI 已发出工具调用后失败时禁止降级重放，避免重复派单。
  */
 
 import {
   planAtlasCopilot,
   type AtlasCopilotAuditEntry,
+  type AtlasCopilotHistoryMessage,
   type AtlasCopilotPlannedSegment,
   type AtlasCopilotProjectContext,
   type AtlasCopilotResultSegment,
   type AtlasCopilotStatusResult,
   type AtlasCopilotSubmitResult,
+  type AtlasCopilotResultMetadata,
 } from '../../core/project/atlas-copilot';
 import type { CoreStore } from '../../core/store';
 import type { TaskManager } from '../../core/task';
@@ -28,6 +29,7 @@ import {
   createMemoryAtlasCopilotAudit,
   type AtlasCopilotAuditStore,
 } from './atlas-copilot-audit';
+import type { AtlasCopilotSessionService } from './atlas-copilot-session';
 import type { AtlasJointDebugService } from './atlas-joint-debug-service';
 import type { AtlasProjectionService } from './atlas-projection-service';
 import type { InstanceRegistry } from './persistence/instance-loader';
@@ -42,6 +44,7 @@ interface PendingConfirmation {
   readonly prompt: string;
   readonly createdAt: number;
   readonly segments: readonly AtlasCopilotPlannedSegment[];
+  readonly metadata?: AtlasCopilotResultMetadata;
 }
 
 interface MutableResultSegment extends AtlasCopilotResultSegment {
@@ -58,6 +61,7 @@ interface RequestRecord {
   readonly requestId: string;
   readonly createdAt: number;
   readonly segments: MutableResultSegment[];
+  readonly metadata?: AtlasCopilotResultMetadata;
 }
 
 export interface AtlasCopilotServiceOptions {
@@ -74,6 +78,8 @@ export interface AtlasCopilotServiceOptions {
   readonly collaboration?: AtlasCollaborationService;
   /** task_176：显式结构化输入的三段式跨项目联调编排。 */
   readonly jointDebug?: AtlasJointDebugService;
+  /** 常驻 CLI + 白名单 MCP 主通路；缺省保留旧嵌入式规则路由。 */
+  readonly session?: AtlasCopilotSessionService;
   readonly now?: () => number;
   readonly logger?: (line: string) => void;
 }
@@ -84,6 +90,7 @@ export interface AtlasCopilotService {
   submit(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
   status(requestId: string): AtlasCopilotStatusResult | null;
   audit(limit?: number): readonly AtlasCopilotAuditEntry[];
+  history(limit?: number): readonly AtlasCopilotHistoryMessage[];
 }
 
 function describe(error: unknown): string {
@@ -193,6 +200,7 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       return `- ${segment.target.projectName}（${statusLabel(segment.status)}）：${summary}`;
     });
     return {
+      ...request.metadata,
       kind: 'dispatched',
       requestId: request.requestId,
       done,
@@ -204,6 +212,7 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
   const dispatch = (
     requestId: string,
     plans: readonly AtlasCopilotPlannedSegment[],
+    metadata?: AtlasCopilotResultMetadata,
   ): AtlasCopilotStatusResult => {
     const segments: MutableResultSegment[] = plans.map((plan, index) => ({
       ...plan,
@@ -216,7 +225,7 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       summary: '',
       settledAuditWritten: false,
     }));
-    const request: RequestRecord = { requestId, createdAt: now(), segments };
+    const request: RequestRecord = { requestId, createdAt: now(), segments, ...(metadata ? { metadata } : {}) };
     requests.delete(requestId);
     requests.set(requestId, request);
     prune();
@@ -277,27 +286,30 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     return resultFor(request);
   };
 
-  return {
-    collaboration: options.collaboration ?? null,
-    jointDebug: options.jointDebug ?? null,
-
-    async submit(rawPrompt, confirmationId): Promise<AtlasCopilotSubmitResult> {
+  const submitRules = async (
+    rawPrompt: string,
+    confirmationId?: string,
+    fallback?: { readonly requestId: string; readonly reason: string },
+  ): Promise<AtlasCopilotSubmitResult> => {
       prune();
       const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+      const metadata: AtlasCopilotResultMetadata | undefined = fallback
+        ? { mode: 'rules', degraded: true, degradationReason: fallback.reason }
+        : undefined;
       if (confirmationId !== undefined) {
         const waiting = pending.get(confirmationId);
         if (!waiting) {
-          return { kind: 'rejected', requestId: confirmationId, error: '确认已过期或不存在，请重新输入完整指令' };
+          return { ...metadata, kind: 'rejected', requestId: confirmationId, error: '确认已过期或不存在，请重新输入完整指令' };
         }
         if (!isAffirmative(prompt)) {
-          return { kind: 'rejected', requestId: confirmationId, error: '尚未确认；请回复「对」，或重新输入点名项目的完整指令' };
+          return { ...metadata, kind: 'rejected', requestId: confirmationId, error: '尚未确认；请回复「对」，或重新输入点名项目的完整指令' };
         }
         pending.delete(confirmationId);
         record(confirmationId, 'received', { prompt, detail: 'confirmation accepted' });
-        return dispatch(confirmationId, waiting.segments);
+        return dispatch(confirmationId, waiting.segments, waiting.metadata);
       }
 
-      const requestId = nextId('atlas_copilot');
+      const requestId = fallback?.requestId ?? nextId('atlas_copilot');
       record(requestId, 'received', { prompt });
       let plan: ReturnType<typeof planAtlasCopilot>;
       try {
@@ -305,11 +317,11 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       } catch (error) {
         const message = `项目路由信息读取失败：${describe(error)}`;
         record(requestId, 'route_rejected', { detail: message });
-        return { kind: 'rejected', requestId, error: message };
+        return { ...metadata, kind: 'rejected', requestId, error: message };
       }
       if (plan.kind === 'rejected') {
         record(requestId, 'route_rejected', { detail: plan.error });
-        return { kind: 'rejected', requestId, error: plan.error };
+        return { ...metadata, kind: 'rejected', requestId, error: plan.error };
       }
       if (plan.kind === 'confirmation-required') {
         pending.set(requestId, {
@@ -317,12 +329,14 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
           prompt,
           createdAt: now(),
           segments: plan.confirmation.proposedSegments,
+          ...(metadata ? { metadata } : {}),
         });
         record(requestId, 'route_confirmation', {
           prompt,
           detail: plan.confirmation.candidates.map((candidate) => candidate.instanceId).join(','),
         });
         return {
+          ...metadata,
           kind: 'confirmation-required',
           requestId,
           question: plan.confirmation.question,
@@ -330,7 +344,40 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
           proposedSegments: plan.confirmation.proposedSegments,
         };
       }
-      return dispatch(requestId, plan.segments);
+      return dispatch(requestId, plan.segments, metadata);
+  };
+
+  return {
+    collaboration: options.collaboration ?? null,
+    jointDebug: options.jointDebug ?? null,
+
+    async submit(rawPrompt, confirmationId): Promise<AtlasCopilotSubmitResult> {
+      const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+      // 已有规则确认单必须沿原通道收尾；/ 命令也保持旧语义，不送模型。
+      if (!options.session || confirmationId !== undefined || prompt.length === 0 || prompt.startsWith('/')) {
+        return submitRules(rawPrompt, confirmationId);
+      }
+      const requestId = nextId('atlas_copilot');
+      record(requestId, 'received', { prompt, detail: 'channel=persistent-session' });
+      const turn = await options.session.send({
+        requestId,
+        prompt,
+        record: (action, details = {}) => record(requestId, action, details),
+      });
+      if (turn.status === 'completed') return turn.result;
+      if (turn.status === 'busy') {
+        return { kind: 'rejected', requestId, error: turn.reason, mode: 'session' };
+      }
+      if (!turn.safeToFallback) {
+        return {
+          kind: 'rejected',
+          requestId,
+          error: `${turn.reason}\n本轮已产生工具调用，为避免重复执行，未启用规则路由重放。请查看审计与任务状态后继续。`,
+          mode: 'session',
+        };
+      }
+      record(requestId, 'fallback', { detail: turn.reason });
+      return submitRules(prompt, undefined, { requestId, reason: turn.reason });
     },
 
     status(requestId): AtlasCopilotStatusResult | null {
@@ -363,6 +410,10 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
 
     audit(limit): readonly AtlasCopilotAuditEntry[] {
       return audit.list(limit);
+    },
+
+    history(limit): readonly AtlasCopilotHistoryMessage[] {
+      return options.session?.history(limit) ?? [];
     },
   };
 }

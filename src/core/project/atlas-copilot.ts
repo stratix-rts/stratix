@@ -58,26 +58,41 @@ export interface AtlasCopilotResultSegment extends AtlasCopilotPlannedSegment {
   readonly summary: string;
 }
 
+/** 全局文本框的执行通道与降级原因；旧调用方缺省仍可视为规则路由。 */
+export interface AtlasCopilotResultMetadata {
+  readonly mode?: 'session' | 'rules';
+  readonly degraded?: boolean;
+  readonly degradationReason?: string;
+  /** Kimi 等 CLI 的外部会话 id；用于恢复与审计，不是业务项目会话。 */
+  readonly sessionId?: string | null;
+}
+
 export type AtlasCopilotSubmitResult =
-  | {
+  | ({
       readonly kind: 'confirmation-required';
       readonly requestId: string;
       readonly question: string;
       readonly candidates: readonly AtlasCopilotRouteTarget[];
       readonly proposedSegments: readonly AtlasCopilotPlannedSegment[];
-    }
-  | {
+    } & AtlasCopilotResultMetadata)
+  | ({
       readonly kind: 'dispatched';
       readonly requestId: string;
       readonly done: boolean;
       readonly reply: string;
       readonly segments: readonly AtlasCopilotResultSegment[];
-    }
-  | {
+    } & AtlasCopilotResultMetadata)
+  | ({
+      readonly kind: 'responded';
+      readonly requestId: string;
+      readonly done: true;
+      readonly reply: string;
+    } & AtlasCopilotResultMetadata)
+  | ({
       readonly kind: 'rejected';
       readonly requestId: string;
       readonly error: string;
-    };
+    } & AtlasCopilotResultMetadata);
 
 export type AtlasCopilotStatusResult = Extract<AtlasCopilotSubmitResult, { kind: 'dispatched' }>;
 
@@ -89,7 +104,14 @@ export type AtlasCopilotAuditAction =
   | 'assignment_started'
   | 'task_assigned'
   | 'assignment_failed'
-  | 'task_settled';
+  | 'task_settled'
+  | 'session_message'
+  | 'session_restored'
+  | 'session_created'
+  | 'session_failed'
+  | 'mcp_tool_use'
+  | 'mcp_tool_result'
+  | 'fallback';
 
 /** 审计只记录调度动作；copilot 自身没有项目文件写口。 */
 export interface AtlasCopilotAuditEntry {
@@ -101,7 +123,19 @@ export interface AtlasCopilotAuditEntry {
   readonly instanceId?: string;
   readonly segmentId?: string;
   readonly taskId?: string;
+  readonly sessionId?: string;
+  readonly tool?: string;
   readonly detail?: string;
+}
+
+/** 常驻副驾的可回看消息；持久化实现与业务项目档案完全分离。 */
+export interface AtlasCopilotHistoryMessage {
+  readonly id: string;
+  readonly requestId: string;
+  readonly at: number;
+  readonly role: 'user' | 'assistant' | 'system';
+  readonly text: string;
+  readonly sessionId: string | null;
 }
 
 interface SegmentRouting {

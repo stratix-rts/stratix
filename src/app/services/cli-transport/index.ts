@@ -40,7 +40,13 @@ export {
   DSH_RUNNER_BINARY,
   type DshAdapterOptions,
 } from './adapters/dsh';
-export { createKimiAdapter, parseKimiOutput, parseKimiStderrLine, type KimiAdapterOptions } from './adapters/kimi';
+export {
+  createKimiAdapter,
+  parseKimiOutput,
+  parseKimiStderrLine,
+  parseKimiStreamJsonLine,
+  type KimiAdapterOptions,
+} from './adapters/kimi';
 export { createOpenclawAdapter, parseOpenclawOutput, type OpenclawAdapterOptions } from './adapters/openclaw';
 export {
   createOpencodeAdapter,

@@ -57,6 +57,7 @@ describe('Atlas 三段式联调 HTTP 与全局地图', () => {
         submit: jest.fn(),
         status: () => null,
         audit: () => [],
+        history: () => [],
       },
     }));
     server = await new Promise<Server>((resolve) => {

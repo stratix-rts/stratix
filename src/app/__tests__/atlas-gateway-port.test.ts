@@ -72,6 +72,10 @@ describe('Atlas gateway 端口', () => {
         audit: () => [{
           id: 'audit_http', requestId: 'req_http', at: NOW, action: 'task_assigned', taskId: 'task_http',
         }],
+        history: () => [{
+          id: 'msg_http', requestId: 'req_http', at: NOW, role: 'assistant' as const,
+          text: '接口完成', sessionId: 'session_http',
+        }],
       },
     }));
     server = await new Promise<Server>((resolve) => {
@@ -115,7 +119,7 @@ describe('Atlas gateway 端口', () => {
     expect(move.mock.calls.map(([input]) => input.force)).toEqual([false, true]);
   });
 
-  it('副驾提交与全局结果读取走真实 HTTP，审计端点可读', async () => {
+  it('副驾提交与全局结果读取走真实 HTTP，审计与常驻历史端点可读', async () => {
     const port = createAtlasGatewayPort({ baseUrl });
     expect(await port.submitCopilot?.('Alpha 修接口')).toMatchObject({
       kind: 'dispatched', requestId: 'req_http', done: true,
@@ -127,6 +131,12 @@ describe('Atlas gateway 端口', () => {
     expect(await response.json()).toMatchObject({
       success: true,
       data: [{ action: 'task_assigned', taskId: 'task_http' }],
+    });
+    const history = await fetch(`${baseUrl}/api/atlas/copilot/history?limit=10`);
+    expect(history.status).toBe(200);
+    expect(await history.json()).toMatchObject({
+      success: true,
+      data: [{ text: '接口完成', sessionId: 'session_http' }],
     });
   });
 

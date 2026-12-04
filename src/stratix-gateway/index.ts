@@ -21,6 +21,7 @@ import express from 'express';
 import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
+import type { ChatTransportPort } from '../app/services/chat-service';
 import {
   createAtlasInstanceId,
   createNodeAtlasWorkspaceStore,
@@ -64,8 +65,10 @@ import { attachWorldSyncEndpoint, type WorldSyncEndpoint } from './api/websocket
 import { WORLD_SYNC_PATH } from './api/websocket/world-sync/protocol';
 import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
+import { createAtlasCopilotMcpServer } from './mcp/copilot';
 import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
 import { createMcpHttpRouter } from './mcp/transport/http';
+import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { createServiceStorage } from './service/storage';
@@ -100,6 +103,10 @@ export interface GatewayServiceOptions {
    *   「按环境变量换执行器」会让生产路径与测试路径在代码里分叉（看不清谁在跑什么）。
    */
   serviceTransport?: TaskTransportFactory;
+  /** 常驻副驾的 CLI 注入口；e2e 可据此注入确定性 transport。 */
+  copilotTransport?: ChatTransportPort;
+  /** 显式 false 关闭常驻主通路，保留规则路由。 */
+  copilotEnabled?: boolean;
 }
 
 /**
@@ -241,6 +248,9 @@ export async function startGatewayService(
         snapshotPath,
         instanceRegistry,
         ...(options.serviceTransport ? { createTransport: options.serviceTransport } : {}),
+        ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
+        copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
+        ...(options.copilotEnabled === false ? { copilotEnabled: false } : {}),
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
@@ -275,7 +285,25 @@ export async function startGatewayService(
   //   全局解析器若先解析，畸形 JSON 会在到达本路由之前抛错 → 跳过 /mcp 路由 →
   //   落到 app 级错误处理器 → 客户端收到裸 {"code":500}（违反 JSON-RPC 2.0 的 -32700）。
   //   MCP 路由自带解析器（transport/http.ts，1mb 上限）并自己把解析错误读成 JSON-RPC 帧。
-  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(createCoreMcpHost({ store: service.store }))));
+  const atlasMcp: AtlasMcpHost | undefined = booted.atlas && booted.agentMoves && booted.jointDebug && booted.integrationPipeline
+    ? {
+        projection: booted.atlas,
+        moveAgent: (input) => booted.agentMoves!.move(input),
+        startJointDebug: (input) => booted.jointDebug!.start(input),
+        advanceJointDebug: (id) => booted.jointDebug!.advance(id),
+        getJointDebug: (id) => booted.jointDebug!.get(id),
+        listJointDebug: () => booted.jointDebug!.list(),
+        runIntegration: (input) => booted.integrationPipeline!.run(input),
+      }
+    : undefined;
+  const mcpHost = createCoreMcpHost({
+    store: service.store,
+    ...(atlasMcp ? { atlas: atlasMcp } : {}),
+  });
+  app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(mcpHost, {
+    observe: (event) => booted.copilotSession?.recordMcpCall(event),
+  })));
+  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost)));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）

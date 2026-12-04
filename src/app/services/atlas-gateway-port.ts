@@ -46,7 +46,8 @@ function isCopilotResult(value: unknown): value is AtlasCopilotSubmitResult {
   if (!value || typeof value !== 'object') return false;
   const result = value as Partial<AtlasCopilotSubmitResult>;
   return typeof result.requestId === 'string'
-    && (result.kind === 'confirmation-required' || result.kind === 'dispatched' || result.kind === 'rejected');
+    && (result.kind === 'confirmation-required' || result.kind === 'dispatched'
+      || result.kind === 'responded' || result.kind === 'rejected');
 }
 
 function isCopilotStatus(value: unknown): value is AtlasCopilotStatusResult {
