@@ -96,3 +96,11 @@
 6. **启动即对账**：`recover_task_list` 扫描需恢复任务并标 `needs_recovery`（`task_manager.py:1312-1529`）。→ 我们已有孤儿对账，应对齐其"需要恢复"的显式状态与呈现。
 7. **依赖完成态归一**：`completed/success/finalized/done` 统一视为完成（`task_manager.py:928-945`）。→ 跨来源状态映射集中在引擎内，不散落各调用方。
 8. **自检体系**：`doctor.py`、`system_check.py`、`regression_test.py`。→ 引擎自带走查与回归入口，便于自动驾驶自检。
+
+### 模板化与引导填写（owner 2026-12-04 20:38 补充，源码 `template_manager.py`）
+
+9. **模板即合同生成器**：内置任务类型模板（通用任务、代码模块、数据管线、文档更新、联调、自循环），Jinja2 或等效渲染，**模板带版本号且可比较升级**（`template_manager.py:149`）。
+10. **任务文件自带"位置与交付说明"**：LRA 模板开头直接写"当前位置 / 工作目录 / 产出物"（`template_manager.py:160` 起）。agent 读到的第一份东西就回答"我在哪、交什么"，不靠口头交代。
+11. **空缺即引导**：缺字段渲染为"在此填写"占位并进入引导补全流程；与 **G1 接单门联动**——关键字段不齐不许派出。
+12. **`required_for_completion`**：模板声明完成所必需的字段（`template_manager.py:251,410`），与宪章/G2 交付门对齐，缺则不许置完成。
+13. 模板可自定义、可从既有模板派生（`create_template(from_template=...)`），便于用户沉淀自己团队的打法。
