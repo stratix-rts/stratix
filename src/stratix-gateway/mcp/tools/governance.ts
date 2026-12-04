@@ -53,7 +53,7 @@ export const missionReadyTool: ToolSpec = {
   name: 'stratix_mission_ready',
   domain: 'mission',
   verb: 'ready',
-  order: 6.1,
+  order: 10.1,
   description: [
     '读取一个项目实例的可开工 mission 就绪队列。',
     '何时用：选择下一条应确认的 pending mission，或确认当前在制是否已满。',
@@ -98,8 +98,7 @@ async function latestDelivery(host: McpHost, state: WorldState, instanceId: stri
     result = page.tasks[0] ?? null;
   }
   const completed = tasks.filter((task) => task.status === 'completed');
-  const task = latestCoreTask(result ? tasks.filter((item) => item.id === result.taskId) : completed)
-    ?? latestCoreTask(completed);
+  const task = latestCoreTask(result ? tasks.filter((item) => item.id === result.taskId) : completed);
   if (!result && !task) return null;
   return {
     task_id: result?.taskId ?? task!.id,
@@ -132,7 +131,7 @@ export const copilotStatusTool: ToolSpec = {
   name: 'stratix_copilot_status',
   domain: 'copilot',
   verb: 'status',
-  order: 6.2,
+  order: 10.2,
   description: [
     '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',

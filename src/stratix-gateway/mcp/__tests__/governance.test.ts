@@ -250,4 +250,25 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     expect(dispatched).toEqual([]);
     expect(store.getState()).toBe(before);
   });
+
+  it('结果信封的 task 不在 core tasks 时不拼接其他完成任务的时间与摘要', async () => {
+    const unrelated = task('task-unrelated', {
+      status: 'completed',
+      endedAt: 9000,
+      output: '不相关任务摘要',
+    });
+    const delivered = task('task-result-only', { status: 'completed' });
+    const store = createStore({ activeInstanceId: 'project-a', tasks: [unrelated] });
+    const { host } = harness(store, resultEnvelope(delivered));
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.latest_delivery).toMatchObject({
+      task_id: 'task-result-only',
+      status: 'completed',
+      ended_at: null,
+      summary: null,
+      result_available: true,
+    });
+  });
 });

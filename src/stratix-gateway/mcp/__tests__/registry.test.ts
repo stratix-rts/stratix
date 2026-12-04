@@ -67,12 +67,12 @@ describe('MCP 工具注册表', () => {
       'stratix_task_cancel', //    §2.4
       'stratix_mission_create', // §2.5
       'stratix_mission_status', // §2.6
-      'stratix_mission_ready',
-      'stratix_copilot_status',
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
       'stratix_mission_cancel', //   §2.15（mission 域写面：撤掉没开工的编组任务）
       'stratix_chat_send', //      §2.7
+      'stratix_mission_ready',
+      'stratix_copilot_status',
       'stratix_registry', //      §2.8
       'stratix_session_list', //   §2.10（session 域新开）
       'stratix_session_get', //    §2.11
@@ -108,6 +108,17 @@ describe('MCP 工具注册表', () => {
     expect(names.indexOf('stratix_mission_checkpoint')).toBeLessThan(
       names.indexOf('stratix_registry')
     );
+  });
+
+  it('治理新工具位于 chat_send 与 registry 之间，不破坏旧工具相邻关系', () => {
+    const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
+    const names = registry.listTools().map((tool) => tool.name);
+    expect(names.indexOf('stratix_mission_ready')).toBeGreaterThan(
+      names.indexOf('stratix_mission_cancel')
+    );
+    expect(names.indexOf('stratix_mission_ready')).toBe(names.indexOf('stratix_chat_send') + 1);
+    expect(names.indexOf('stratix_copilot_status')).toBe(names.indexOf('stratix_mission_ready') + 1);
+    expect(names.indexOf('stratix_registry')).toBe(names.indexOf('stratix_copilot_status') + 1);
   });
 
   it('没有显式排序位的工具排在有排序位的之后，仍按 name 码位序（兜底口径）', () => {

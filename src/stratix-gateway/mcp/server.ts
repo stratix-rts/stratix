@@ -83,12 +83,12 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskCancelTool, //       §2.4
   missionCreateTool, //    §2.5
   missionStatusTool, //    §2.6
-  missionReadyTool,
-  copilotStatusTool,
   missionCheckpointTool, // §2.9（位次插在 mission 域内）
   missionConfirmTool, //   §2.14（mission 域写面：放行一条待确认的编组任务）
   missionCancelTool, //    §2.15（mission 域写面：撤掉一条没开工的编组任务）
   chatSendTool, //         §2.7
+  missionReadyTool,
+  copilotStatusTool,
   registryTool, //         §2.8
   sessionListTool, //      §2.10（session 域新开，排在既有九件之后）
   sessionGetTool, //       §2.11
