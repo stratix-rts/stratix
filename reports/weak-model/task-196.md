@@ -17,11 +17,12 @@
 
 | 指标 | 结果 |
 |---|---|
-| 一次通过率 | 待父会话验收，不预记 |
-| 返修轮数 | 暂 0 |
+| 一次通过率 | 1/1（100%） |
+| 返修轮数 | 0 |
 | 越界次数 | 0 |
 | 人工介入次数 | 0 |
-| 最终父会话验收 | 待父会话（含全量 Jest），不预记 |
+| 单任务耗时 | 约 7 分钟（派单至父会话全量验收） |
+| 最终父会话验收 | 通过 |
 
 ## 本地验收
 
@@ -32,3 +33,9 @@
 - `npm run typecheck:tests`：通过。
 - `git diff --check`：通过。
 - 最终范围审计仅包含本任务允许的 `src/app/services/task-delivery-node.ts`、`src/app/__tests__/task-workspace-lifecycle.test.ts` 与本报告；未 push、未创建 PR、未 merge、未写主检出。
+
+## 父会话最终验收
+
+- 指定 Jest：4 suites / 53 tests 全过；全量 Jest：423 suites / 6546 passed / 6 skipped / 0 failed，`JEST_EXIT=0`。
+- 三套 typecheck、变更源码 ESLint 与 `git diff --check origin/master...HEAD` 全过。
+- 代码复核确认仅移动证据采集位置并新增一条验证命令越界回归，没有改动门禁规则、失败优先级或既有断言。
