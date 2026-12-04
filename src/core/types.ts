@@ -599,17 +599,14 @@ export interface SelectionState {
 //   偏好的唯一真相源现在在**本机持久层**（localStorage），键名冻结在各处的常量里：
 //     通知提示 / 上下文注入 / 单位名字 → 本文件下方的三个 KEY 常量；
 //     音效总开关 / 音量 → hud/sound-engine.ts（两个读侧都在 HUD 侧）。
-//   ★ 皮肤（theme.set）同样不在契约里：它是每客户端本地的展示偏好，由 hud bridge
-//     本地消费 token 完成切换，core 侧没有回读通道 —— 另立字段只会造出第二个真相源。
+//   ★ 皮肤（theme.set）同样不在契约里：它是每客户端本地的展示偏好，由 hud bridge 消费。
+// task_180 更新：纯展示偏好仍走 localStorage；上下文注入已迁到 service 的 dataDir。
+// 下面的 STRATIX_CONTEXT_TOGGLE_KEY 仅为旧版本一次性迁移保留，不再是运行时真相源。
 
 /**
- * 上下文注入全局开关的 localStorage 键（@since v3.29，task_053）。
- * 值 '0' = 关；无键 / 其它值 = 开。why 冻结在 core：写入方（hud/settings-screen 的
- * 「上下文注入」行）与读取方（app/services/stratix-context 的全局开关裁决）都在
- * core 之上，公共底座冻结一份键名，两侧不各抄字面量。why 走 localStorage 而不进契约的
- * 偏好视图（task_130 已把那个死字段删掉，见上方「用户偏好」段）：偏好要「刷新后仍保持」，
- * 而这个开关只在本机渲染进程内生效（不进 WorldState、不随广播），localStorage
- * 的轻量落地是刻意的取舍（task_053 规格③）。
+ * 旧版上下文注入开关的 localStorage 键（task_053）。
+ * @deprecated task_180 起真相在 backend-preferences.json；只供首次启动迁移读取一次。
+ * 值 '0' = 关，其余 / 无键 = 开。迁移成功后立即移除，设置屏与注入服务均不得再读它。
  */
 export const STRATIX_CONTEXT_TOGGLE_KEY = 'stratix.context.enabled';
 

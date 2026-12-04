@@ -55,6 +55,7 @@ import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
 import lraRoutes from './api/routes/lra';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
+import { createPreferencesRoutes } from './api/routes/preferences';
 import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
@@ -316,6 +317,12 @@ export async function startGatewayService(
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
+  if (booted.backendPreferences && booted.copilotModel) {
+    app.use('/api/preferences', createPreferencesRoutes({
+      preferences: booted.backendPreferences,
+      model: booted.copilotModel,
+    }));
+  }
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);
   app.use('/api/skills', skillRoutes);
   app.use('/api/atlas', createAtlasRoutes({
@@ -364,7 +371,8 @@ export async function startGatewayService(
 
   // 错误处理
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    console.error('Error:', err);
+    // body-parser 的 SyntaxError 可能携带原始 body；只记 message，避免 API Key 因畸形请求进入日志。
+    console.error('Error:', err instanceof Error ? err.message : String(err));
     // /mcp 端点**绝不**漏裸错误体（task_118）：MCP 走 JSON-RPC 2.0，
     // 客户端要的是错误码（-32700 / -32603 之类），不是一句 "Internal server error"。
     // 这里只兜住"绕过 MCP 路由、才落到 app 级"的漏网异常 → -32603。

@@ -412,6 +412,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
             <div class="copilot-head">
               <h2 class="copilot-title">全局副驾</h2>
               <span class="copilot-hint">常驻会话 + 全局 MCP · 歧义先确认 · CLI 不可用时明确降级</span>
+              <button class="btn" type="button" data-action="copilot-settings" data-role="copilot-settings">配置模型与副驾</button>
             </div>
             <div class="copilot-row">
               <textarea class="copilot-input" data-role="copilot-input" rows="1" aria-label="告诉全局副驾要完成的工作" placeholder="例如：让 Alpha 修复接口，然后让 Beta 更新页面"></textarea>
@@ -900,6 +901,10 @@ export function defineAtlasScreen(): typeof HTMLElement {
       if (action) {
         const kind = action.dataset.action;
         if (kind === 'refresh') { void this.refresh(); return; }
+        if (kind === 'copilot-settings') {
+          this._deps?.dispatch({ type: 'ui.navigate', screen: 'settings' });
+          return;
+        }
         if (kind === 'copilot-submit') {
           if (this._composer) void this.submitCopilot(this._composer.value);
           return;

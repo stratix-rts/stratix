@@ -26,6 +26,8 @@ import { readSoundVolume } from '../sound-engine';
 import { createThemeController, STYLE_ID_PREFIX } from '../theme/theme-controller';
 import type { CustomAgentsPort } from '../screens/custom-agents-port';
 import type { CopilotAgentPort } from '../screens/copilot-agent-port';
+import type { BackendPreferencesPort } from '../screens/backend-preferences-port';
+import type { CopilotModelSnapshot } from '../../core/preferences';
 
 import {
   DANGER_ACTIONS,
@@ -39,6 +41,23 @@ import {
   type SettingsScreenDeps,
   type StratSettingsScreenElement,
 } from '../screens/settings-screen';
+
+const MODEL_SNAPSHOT: CopilotModelSnapshot = {
+  source: 'cli', endpoint: '', model: '', hasApiKey: false, configured: true,
+  status: 'configured', statusText: '本机 CLI · 可用性由 Agent 探测决定',
+  credentialError: null, lastCheck: null,
+};
+
+function backendPort(overrides: Partial<BackendPreferencesPort> = {}): BackendPreferencesPort {
+  return {
+    getContext: async () => ({ contextEnabled: true, initialized: true }),
+    setContext: async (enabled) => ({ contextEnabled: enabled, initialized: true }),
+    getModel: async () => MODEL_SNAPSHOT,
+    saveModel: async () => MODEL_SNAPSHOT,
+    testModel: async () => ({ ok: true, message: '连接成功', at: 1, latencyMs: 2 }),
+    ...overrides,
+  };
+}
 
 const UNITS: UnitView[] = [
   { id: 'u-neo', name: 'Neo', status: 'idle', missionId: null, power: 3 },
@@ -78,7 +97,11 @@ interface Harness {
   unmount(): void;
 }
 
-function mountScreen(partialState: Partial<WorldState> = {}, copilotAgents?: CopilotAgentPort): Harness {
+function mountScreen(
+  partialState: Partial<WorldState> = {},
+  copilotAgents?: CopilotAgentPort,
+  backendPreferences?: BackendPreferencesPort,
+): Harness {
   const commands: HudCommand[] = [];
   const store = createStore(partialState);
   const themeController = createThemeController({
@@ -108,6 +131,7 @@ function mountScreen(partialState: Partial<WorldState> = {}, copilotAgents?: Cop
     get themeId() { return adapter.themeId; },
     subscribeTheme: (listener) => adapter.subscribeTheme(listener),
     ...(copilotAgents ? { copilotAgents } : {}),
+    ...(backendPreferences ? { backendPreferences } : {}),
   };
 
   const host = document.createElement('div');
@@ -140,6 +164,10 @@ function clickInScreen(screen: StratSettingsScreenElement, selector: string): vo
   node.click();
 }
 
+async function flushScreen(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 function screenText(screen: StratSettingsScreenElement, selector: string): string {
   return screen.shadowRoot?.querySelector(selector)?.textContent ?? '';
 }
@@ -162,7 +190,7 @@ describe('纯派生函数', () => {
   test('preference 值为 0 → 读作关（键值口径：\'0\' = 关，其余 = 开）', () => {
     localStorage.setItem('stratix.sound.enabled', '0');
     localStorage.setItem('stratix.context.enabled', '0');
-    const values = resolvePreferences();
+    const values = resolvePreferences(false);
     expect(values.sfx).toBe(false);
     expect(values.context).toBe(false);
     // 没动的那两行不受影响
@@ -288,6 +316,60 @@ describe('副驾 Agent 设置', () => {
   });
 });
 
+describe('模型与副驾设置（task_180）', () => {
+  const custom: CopilotModelSnapshot = {
+    source: 'custom-api', endpoint: 'https://api.example.test/v1', model: 'old-model',
+    hasApiKey: true, configured: true, status: 'configured', statusText: '已配置，尚未自检',
+    credentialError: null, lastCheck: null,
+  };
+
+  test('保存自定义 API：Key 只进入端口请求，DOM/localStorage 均不回显', async () => {
+    let submitted: unknown;
+    const h = mountScreen({}, undefined, backendPort({
+      getModel: async () => custom,
+      saveModel: async (input) => { submitted = input; return { ...custom, model: 'new-model' }; },
+    }));
+    try {
+      await flushScreen();
+      const endpoint = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-endpoint"]')!;
+      const model = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-name"]')!;
+      const key = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-api-key"]')!;
+      model.value = 'new-model';
+      key.value = 'sk-ui-secret-never-render';
+      clickInScreen(h.screen, 'button[data-role="model-save"]');
+      await flushScreen();
+      expect(submitted).toEqual({
+        source: 'custom-api', endpoint: endpoint.value, model: 'new-model', apiKey: 'sk-ui-secret-never-render',
+      });
+      expect(h.screen.shadowRoot?.innerHTML).not.toContain('sk-ui-secret-never-render');
+      expect(h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-api-key"]')?.value).toBe('');
+      expect(localStorage.getItem('stratix.model.apiKey')).toBeNull();
+    } finally {
+      h.unmount();
+    }
+  });
+
+  test('自检失败原因回到界面；成功后状态变为 ready', async () => {
+    let result = { ok: false, message: 'HTTP 401：Key 无效', at: 1, latencyMs: null as number | null };
+    const h = mountScreen({}, undefined, backendPort({
+      getModel: async () => ({ ...custom, status: result.ok ? 'ready' : 'error', statusText: result.message }),
+      testModel: async () => result,
+    }));
+    try {
+      await flushScreen();
+      clickInScreen(h.screen, 'button[data-role="model-test"]');
+      await flushScreen();
+      expect(screenText(h.screen, '[data-role="model-status"]')).toContain('HTTP 401：Key 无效');
+      result = { ok: true, message: '连接成功：模型已响应', at: 2, latencyMs: 20 };
+      clickInScreen(h.screen, 'button[data-role="model-test"]');
+      await flushScreen();
+      expect(screenText(h.screen, '[data-role="model-status"]')).toContain('连接成功：模型已响应');
+    } finally {
+      h.unmount();
+    }
+  });
+});
+
 describe('皮肤切换：实测 token 换掉（真 theme-controller + 真 token 文件）', () => {
   let h: Harness | undefined;
   afterEach(() => { h?.unmount(); h = undefined; });
@@ -339,11 +421,10 @@ describe('偏好开关：localStorage 直写 → 文字翻转 → 刷新保持',
   beforeEach(() => { localStorage.clear(); });
   afterEach(() => { h?.unmount(); h = undefined; localStorage.clear(); });
 
-  /** 四行偏好各自的存储键（与词表一致，写在用例里避免"用实现验证实现"）。 */
+  /** 纯展示三行仍走 localStorage；上下文行由后端端口的专项测试覆盖。 */
   const ROWS: ReadonlyArray<{ id: string; key: string; selector: string }> = [
     { id: 'notificationsEnabled', key: 'stratix.notifications.enabled', selector: 'button[data-pref="notificationsEnabled"]' },
     { id: 'sfx', key: 'stratix.sound.enabled', selector: 'button[data-pref="sfx"]' },
-    { id: 'context', key: 'stratix.context.enabled', selector: 'button[data-pref="context"]' },
     { id: 'nametags', key: 'stratix.unit.nametags', selector: 'button[data-pref="nametags"]' },
   ];
 
@@ -626,7 +707,7 @@ describe('生命周期', () => {
 // 上下文注入全局开关（@since v3.29，task_053）：localStorage 落地（不走总线）
 // ============================================================================
 
-describe('上下文注入全局开关（task_053）', () => {
+describe('上下文注入全局开关（task_180：后端唯一真相）', () => {
   let h: Harness | undefined;
   beforeEach(() => {
     localStorage.removeItem('stratix.context.enabled');
@@ -637,36 +718,52 @@ describe('上下文注入全局开关（task_053）', () => {
     localStorage.removeItem('stratix.context.enabled');
   });
 
-  test('偏好组渲染「上下文注入」行；缺省读作开', () => {
-    h = mountScreen();
+  test('偏好组渲染后端值；即使旧 localStorage 相反也不读取它', async () => {
+    localStorage.setItem('stratix.context.enabled', '1');
+    const getItem = jest.spyOn(Storage.prototype, 'getItem');
+    h = mountScreen({}, undefined, backendPort({
+      getContext: async () => ({ contextEnabled: false, initialized: true }),
+    }));
     h.emit(h.store.getState());
+    await flushScreen();
     const row = h.screen.shadowRoot?.querySelector('[data-pref-row="context"]');
     const btn = h.screen.shadowRoot?.querySelector('button[data-context-toggle]');
     expect(row).not.toBeNull();
-    expect(btn?.textContent).toContain('开');
-    expect(btn?.getAttribute('aria-checked')).toBe('true');
+    expect(btn?.textContent).toContain('关');
+    expect(btn?.getAttribute('aria-checked')).toBe('false');
+    expect(getItem).not.toHaveBeenCalledWith('stratix.context.enabled');
+    getItem.mockRestore();
   });
 
-  test('点击 → 写 localStorage 值 0 并本屏重画为关；再点回 1；全程零命令派发', () => {
-    h = mountScreen();
+  test('点击 → 后端写入并本屏重画；再点恢复；旧键和命令总线都不写', async () => {
+    const writes: boolean[] = [];
+    h = mountScreen({}, undefined, backendPort({
+      setContext: async (enabled) => { writes.push(enabled); return { contextEnabled: enabled, initialized: true }; },
+    }));
     h.emit(h.store.getState());
+    await flushScreen();
     clickInScreen(h.screen, 'button[data-context-toggle]');
-    expect(localStorage.getItem('stratix.context.enabled')).toBe('0');
+    await flushScreen();
+    expect(writes).toEqual([false]);
+    expect(localStorage.getItem('stratix.context.enabled')).toBeNull();
     expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('关');
 
     clickInScreen(h.screen, 'button[data-context-toggle]');
-    expect(localStorage.getItem('stratix.context.enabled')).toBe('1');
+    await flushScreen();
+    expect(writes).toEqual([false, true]);
+    expect(localStorage.getItem('stratix.context.enabled')).toBeNull();
     expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('开');
 
-    // 开关只在本机生效：不发 HudCommand（与 settings.set 的偏好键区分 —— 断言零派发）
     expect(h.commands).toHaveLength(0);
   });
 
-  test('预置 0（全局关）→ 挂载即读作关', () => {
+  test('后端端口缺席时开关禁用，不回退 localStorage', () => {
     localStorage.setItem('stratix.context.enabled', '0');
     h = mountScreen();
     h.emit(h.store.getState());
-    expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('关');
+    const button = h.screen.shadowRoot?.querySelector<HTMLButtonElement>('button[data-context-toggle]');
+    expect(button?.disabled).toBe(true);
+    expect(button?.textContent).toContain('开');
   });
 });
 
