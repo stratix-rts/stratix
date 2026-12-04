@@ -1,6 +1,6 @@
 /**
  * Atlas 副驾审计口。默认内存实现用于嵌入式与单测；生产由 node 适配器追加 JSONL。
- * 审计事件只描述路由/派单/读终态，不提供服务工作区的文件写能力。
+ * 审计覆盖规则路由、常驻会话消息与 MCP 调用；服务工作区仍不提供业务文件写能力。
  */
 
 import type { AtlasCopilotAuditEntry } from '../../core/project/atlas-copilot';

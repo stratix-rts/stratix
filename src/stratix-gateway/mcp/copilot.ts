@@ -1,0 +1,78 @@
+/** Atlas 副驾专用 MCP 服务端白名单；与 Kimi enabledTools/agent tools 使用同一份名单。 */
+
+import { buildToolRegistry } from './registry';
+import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from './server';
+import { ATLAS_MCP_TOOLS } from './tools/atlas';
+import type { McpHost } from './types';
+
+export interface AtlasCopilotMcpObservation {
+  readonly phase: 'use' | 'result';
+  readonly tool: string;
+  readonly detail: unknown;
+}
+
+export interface AtlasCopilotMcpServerOptions {
+  /** 服务端真实调用留痕；与 CLI 是否输出 tool_use 事件解耦。 */
+  readonly observe?: (event: AtlasCopilotMcpObservation) => void;
+}
+
+export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
+  'stratix_world_snapshot',
+  'stratix_task_assign',
+  'stratix_task_status',
+  'stratix_task_cancel',
+  'stratix_mission_create',
+  'stratix_mission_status',
+  'stratix_mission_checkpoint',
+  'stratix_mission_confirm',
+  'stratix_mission_cancel',
+  'stratix_registry',
+  'stratix_session_list',
+  'stratix_session_get',
+  'stratix_session_interrupt',
+  'stratix_session_resume',
+  'stratix_session_fork',
+  'stratix_character_create',
+  'stratix_character_delete',
+  'stratix_character_edit',
+  'stratix_atlas_snapshot',
+  'stratix_atlas_agent_move',
+  'stratix_atlas_joint_debug_start',
+  'stratix_atlas_joint_debug_status',
+  'stratix_atlas_joint_debug_advance',
+  'stratix_integration_run',
+];
+
+/** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */
+export function createAtlasCopilotMcpServer(
+  host: McpHost,
+  options: AtlasCopilotMcpServerOptions = {},
+): McpServer {
+  const allowed = new Set(ATLAS_COPILOT_MCP_TOOL_NAMES);
+  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS].filter((tool) => allowed.has(tool.name));
+  if (specs.length !== allowed.size) {
+    const present = new Set(specs.map((tool) => tool.name));
+    const missing = ATLAS_COPILOT_MCP_TOOL_NAMES.filter((name) => !present.has(name));
+    throw new Error(`Atlas 副驾 MCP 白名单含有未注册工具：${missing.join(', ')}`);
+  }
+  const audited = options.observe
+    ? specs.map((spec) => ({
+        ...spec,
+        handler: async (args: Readonly<Record<string, unknown>>, toolHost: McpHost) => {
+          options.observe?.({ phase: 'use', tool: spec.name, detail: args });
+          try {
+            const result = await spec.handler(args, toolHost);
+            options.observe?.({ phase: 'result', tool: spec.name, detail: result });
+            return result;
+          } catch (error) {
+            options.observe?.({
+              phase: 'result', tool: spec.name,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            throw error;
+          }
+        },
+      }))
+    : specs;
+  return createMcpServer({ host, registry: buildToolRegistry(audited) });
+}

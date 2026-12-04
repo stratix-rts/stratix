@@ -185,6 +185,20 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
     res.json({ success: true, data: options.copilot.audit(limit) });
   });
 
+  router.get('/copilot/history', (req: Request, res: Response): void => {
+    if (!options.copilot) {
+      res.status(503).json({ success: false, error: 'Atlas 副驾未接入持久化服务', code: 'unavailable' });
+      return;
+    }
+    const rawLimit = req.query.limit;
+    const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 500) {
+      res.status(400).json({ success: false, error: 'limit 必须是 1..500 的整数', code: 'bad-request' });
+      return;
+    }
+    res.json({ success: true, data: options.copilot.history(limit) });
+  });
+
   router.get('/copilot/:requestId', (req: Request, res: Response): void => {
     if (!options.copilot) {
       res.status(503).json({ success: false, error: 'Atlas 副驾未接入持久化服务', code: 'unavailable' });

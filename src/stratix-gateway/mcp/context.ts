@@ -19,7 +19,7 @@ import type { HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
-import type { ChatRoundOutcome, McpHost } from './types';
+import type { AtlasMcpHost, ChatRoundOutcome, McpHost } from './types';
 
 export interface CoreMcpHostOptions {
   /** 状态持有者；缺省 = core/store 的 worldStore 单例（与 hud / world 两侧同一份世界态）。 */
@@ -40,6 +40,8 @@ export interface CoreMcpHostOptions {
    * 会话读口（会话摘要列表 / 单条 / 事件流）；缺省 = 同进程直读 SQLite（见 readSessionsFromDatabase）。
    */
   readonly readSessions?: SessionReadPort;
+  /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
+  readonly atlas?: AtlasMcpHost;
 }
 
 /**
@@ -132,6 +134,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const readOutput = options.readTaskOutput ?? readTaskOutputFromDatabase;
   const sendChatRound = options.sendChatRound;
   const readSessions = options.readSessions ?? readSessionsFromDatabase();
+  const atlas = options.atlas;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -141,6 +144,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     readTaskOutput: async (taskId: string) => readOutput(taskId),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
+    ...(atlas ? { atlas } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。
