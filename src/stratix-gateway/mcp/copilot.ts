@@ -26,6 +26,8 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_task_cancel',
   'stratix_mission_create',
   'stratix_mission_status',
+  'stratix_mission_ready',
+  'stratix_copilot_status',
   'stratix_mission_checkpoint',
   'stratix_mission_confirm',
   'stratix_mission_cancel',

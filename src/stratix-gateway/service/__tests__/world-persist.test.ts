@@ -18,7 +18,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { createCharacterManager } from '../../../core/character';
-import { createMissionManager } from '../../../core/mission';
+import { createMissionManager, missionPriorityOf } from '../../../core/mission';
 import { createStore } from '../../../core/store';
 
 import { createWorldPersister, readWorldSnapshotFile } from '../world-persist';
@@ -56,6 +56,7 @@ describe('世界态快照落盘（missions + characters）', () => {
     const mission = missions.createMission({
       title: '加固城墙',
       unitIds: [],
+      priority: 'P0',
       brief: { requirements: '把墙修到 3 格高', acceptance: '截图里墙高 ≥ 3' },
     });
     expect(mission).not.toBeNull();
@@ -80,6 +81,7 @@ describe('世界态快照落盘（missions + characters）', () => {
 
     const restoredMission = restoredStore.getState().missions[0];
     expect(restoredMission?.title).toBe('加固城墙');
+    expect(restoredMission?.priority).toBe('P0');
     expect(restoredMission?.brief?.requirements).toBe('把墙修到 3 格高');
     expect(restoredMission?.brief?.acceptance).toBe('截图里墙高 ≥ 3');
     expect(restoredMission?.checkpoints?.map((c) => c.note)).toEqual([
@@ -202,5 +204,6 @@ describe('世界态快照落盘（missions + characters）', () => {
     const snapshot = readWorldSnapshotFile(filePath);
     expect(snapshot).not.toBeNull();
     expect(snapshot!.missions.map((m) => m.id)).toEqual(['m1']);
+    expect(missionPriorityOf(snapshot!.missions[0])).toBe('P2');
   });
 });

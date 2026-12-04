@@ -13,9 +13,11 @@
 import { emitCommand, onState, resetBus, type Unsubscribe } from '../bus';
 import {
   appendMissionCheckpoint,
+  buildMissionQueue,
   createMission,
   createMissionManager,
   isMissionUnlocked,
+  missionPriorityOf,
   normalizeBrief,
   normalizeDependsOn,
 } from '../mission';
@@ -46,6 +48,14 @@ describe('契约：新增字段都是可选的，旧构造点零破坏', () => {
     expect(legacy.brief).toBeUndefined();
     expect(legacy.checkpoints).toBeUndefined();
     expect(legacy.dependsOn).toBeUndefined();
+  });
+
+  test('priority 缺省按 P2 读取，显式 P0 原样保留', () => {
+    const legacy = createMission({ id: 'legacy', title: '旧任务', unitIds: [], createdAt: 1 });
+    const urgent = createMission({ id: 'urgent', title: '紧急任务', unitIds: [], createdAt: 1, priority: 'P0' });
+    expect(missionPriorityOf(legacy)).toBe('P2');
+    expect(legacy.priority).toBeUndefined();
+    expect(urgent.priority).toBe('P0');
   });
 
   test('createMission 不带新字段：产物里连这两个键都不出现（裸任务形状与过去一致）', () => {
@@ -171,6 +181,36 @@ describe('isMissionUnlocked：依赖判定（只判定，不调度）', () => {
   test('依赖 id 查不到 → 视为已满足（历史被裁掉后不至于永久死锁）', () => {
     const mission = missionAt('draft', { dependsOn: ['gone'] });
     expect(isMissionUnlocked(mission, [])).toBe(true);
+  });
+});
+
+describe('buildMissionQueue：依赖、在制上限与稳定排序', () => {
+  test('只收本实例未阻断的 pending，按 priority、createdAt、id 排序', () => {
+    const missions = [
+      missionAt('pending', { id: 'p2-b', createdAt: 10, instanceId: 'project-a' }),
+      missionAt('pending', { id: 'p0', priority: 'P0', createdAt: 20, instanceId: 'project-a' }),
+      missionAt('pending', { id: 'p2-a', priority: 'P2', createdAt: 10, instanceId: 'project-a' }),
+      missionAt('pending', { id: 'p1', priority: 'P1', createdAt: 30, instanceId: 'project-a' }),
+      missionAt('pending', { id: 'blocked', priority: 'P0', dependsOn: ['dep'], instanceId: 'project-a' }),
+      missionAt('running', { id: 'dep', instanceId: 'project-a' }),
+      missionAt('pending', { id: 'other', priority: 'P0', instanceId: 'project-b' }),
+    ];
+    const queue = buildMissionQueue(missions, 'project-a');
+    expect(queue.ready.map((mission) => mission.id)).toEqual(['p0', 'p1', 'p2-a', 'p2-b']);
+    expect(queue.blocked.map((blockage) => blockage.mission.id)).toEqual(['blocked']);
+    expect(queue.blocked[0].dependencies.map((dependency) => dependency.id)).toEqual(['dep']);
+  });
+
+  test('在制达到 2 时就绪为空，任务本身不被改写', () => {
+    const missions = [
+      missionAt('running', { id: 'running-1', instanceId: 'project-a' }),
+      missionAt('confirmed', { id: 'running-2', instanceId: 'project-a' }),
+      missionAt('pending', { id: 'third', instanceId: 'project-a' }),
+    ];
+    const queue = buildMissionQueue(missions, 'project-a');
+    expect(queue).toMatchObject({ inProgress: 2, limit: 2, ready: [] });
+    expect(missions[2].phase).toBe('pending');
+    expect(buildMissionQueue(missions, 'project-a', 3).ready.map((mission) => mission.id)).toEqual(['third']);
   });
 });
 

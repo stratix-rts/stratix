@@ -1,0 +1,206 @@
+import type { TaskResultEnvelope } from '../../../app/services/task-result';
+import {
+  buildMissionQueue,
+  missionPriorityOf,
+  type MissionQueue,
+} from '../../../core/mission';
+import { filterInstanceScope } from '../../../core/project/entity-scope';
+import {
+  DEFAULT_INSTANCE_ID,
+  DEFAULT_MISSION_WIP_LIMIT,
+  DEFAULT_TASK_TIMEOUT_MS,
+  type CharacterTask,
+  type MissionView,
+  type WorldState,
+} from '../../../core/types';
+import { optionalInteger, optionalString } from '../args';
+import { toToolResult } from '../envelope';
+import type { McpHost, ToolSpec } from '../types';
+
+const MAX_WIP_LIMIT = 100;
+
+function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
+  return optionalString(args, 'instance_id') ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+}
+
+function readWipLimit(args: Readonly<Record<string, unknown>>): number {
+  return optionalInteger(args, 'wip_limit', { min: 0, max: MAX_WIP_LIMIT })
+    ?? DEFAULT_MISSION_WIP_LIMIT;
+}
+
+function missionItem(mission: MissionView) {
+  return {
+    id: mission.id,
+    title: mission.title,
+    phase: mission.phase,
+    priority: missionPriorityOf(mission),
+    created_at: mission.createdAt,
+  };
+}
+
+function readyData(queue: MissionQueue) {
+  return {
+    instance_id: queue.instanceId,
+    in_progress: queue.inProgress,
+    wip_limit: queue.limit,
+    capacity_available: Math.max(0, queue.limit - queue.inProgress),
+    returned: queue.ready.length,
+    items: queue.ready.map(missionItem),
+  };
+}
+
+export const missionReadyTool: ToolSpec = {
+  name: 'stratix_mission_ready',
+  domain: 'mission',
+  verb: 'ready',
+  order: 6.1,
+  description: [
+    '读取一个项目实例的可开工 mission 就绪队列。',
+    '何时用：选择下一条应确认的 pending mission，或确认当前在制是否已满。',
+    '何时不用：查单条任务详情用 stratix_mission_status；查项目完整进度用 stratix_copilot_status。',
+    '边界：只读且按 instance_id 隔离；只返回依赖已满足的 pending，按 P0→P3、createdAt、id 稳定排序。',
+    'wip_limit 缺省 2，可为 0..100；在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
+    '错误：invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
+      wip_limit: {
+        type: 'integer', minimum: 0, maximum: MAX_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
+        description: '同时在制的 confirmed/running mission 上限，缺省 2。',
+      },
+    },
+    additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  readOnly: true,
+  handler: (args, host) => {
+    const state = host.getWorldState();
+    const queue = buildMissionQueue(state.missions, readInstanceId(args, state), readWipLimit(args));
+    return toToolResult({ ok: true, data: readyData(queue) });
+  },
+};
+
+function latestCoreTask(tasks: readonly CharacterTask[]): CharacterTask | null {
+  return [...tasks].sort((a, b) => {
+    const activity = (b.endedAt ?? b.startedAt ?? b.createdAt) - (a.endedAt ?? a.startedAt ?? a.createdAt);
+    if (activity !== 0) return activity;
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+  })[0] ?? null;
+}
+
+async function latestDelivery(host: McpHost, state: WorldState, instanceId: string) {
+  const tasks = filterInstanceScope(state.tasks ?? [], instanceId);
+  let result: TaskResultEnvelope | null = null;
+  if (host.taskResults) {
+    const page = await host.taskResults.list({ view: 'done', instanceId, limit: 1 });
+    result = page.tasks[0] ?? null;
+  }
+  const completed = tasks.filter((task) => task.status === 'completed');
+  const task = latestCoreTask(result ? tasks.filter((item) => item.id === result.taskId) : completed)
+    ?? latestCoreTask(completed);
+  if (!result && !task) return null;
+  return {
+    task_id: result?.taskId ?? task!.id,
+    status: result?.status ?? task!.status,
+    ended_at: task?.endedAt ?? null,
+    summary: task?.output.trim() || null,
+    result_available: result !== null,
+    hint: `用 stratix_task_result 读取 task_id=${result?.taskId ?? task!.id} 的完整结果信封`,
+  };
+}
+
+function timeoutRisks(tasks: readonly CharacterTask[], now: number) {
+  return tasks.flatMap((task) => {
+    if (task.status !== 'running' || task.startedAt === null) return [];
+    const timeoutMs = task.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+    const elapsedMs = now - task.startedAt;
+    if (elapsedMs < timeoutMs) return [];
+    return [{
+      task_id: task.id,
+      mission_id: task.missionId ?? null,
+      started_at: task.startedAt,
+      timeout_ms: timeoutMs,
+      elapsed_ms: elapsedMs,
+      overdue_ms: elapsedMs - timeoutMs,
+    }];
+  });
+}
+
+export const copilotStatusTool: ToolSpec = {
+  name: 'stratix_copilot_status',
+  domain: 'copilot',
+  verb: 'status',
+  order: 6.2,
+  description: [
+    '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
+    '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
+    '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
+    '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
+    '对应风险集合恒为空，并在 risk_capabilities 中明确标为 not_available，不表示已经检测通过。',
+    '错误：invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      instance_id: { type: 'string', description: '项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。' },
+      wip_limit: {
+        type: 'integer', minimum: 0, maximum: MAX_WIP_LIMIT, default: DEFAULT_MISSION_WIP_LIMIT,
+        description: '同时在制的 confirmed/running mission 上限，缺省 2。',
+      },
+    },
+    additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  readOnly: true,
+  handler: async (args, host) => {
+    const state = host.getWorldState();
+    const instanceId = readInstanceId(args, state);
+    const queue = buildMissionQueue(state.missions, instanceId, readWipLimit(args));
+    const missions = filterInstanceScope(state.missions, instanceId);
+    const running = missions.filter((mission) => mission.phase === 'confirmed' || mission.phase === 'running');
+    const done = missions.filter((mission) => mission.phase === 'done');
+    const driver = host.drivers?.get(instanceId) ?? null;
+    const delivery = await latestDelivery(host, state, instanceId);
+    const risks = timeoutRisks(filterInstanceScope(state.tasks ?? [], instanceId), Date.now());
+    return toToolResult({
+      ok: true,
+      data: {
+        instance_id: instanceId,
+        ready: { count: queue.ready.length, items: queue.ready.map(missionItem) },
+        running: { count: running.length, items: running.map(missionItem) },
+        blocked: {
+          count: queue.blocked.length,
+          items: queue.blocked.map((blockage) => ({
+            ...missionItem(blockage.mission),
+            blocked_by_dependencies: blockage.dependencies.map((dependency) => ({
+              id: dependency.id,
+              title: dependency.title,
+              phase: dependency.phase,
+            })),
+          })),
+        },
+        done: { count: done.length, items: done.map(missionItem) },
+        in_progress: queue.inProgress,
+        wip_limit: queue.limit,
+        driver: driver ? {
+          instance_id: driver.instanceId,
+          driver: driver.driver,
+          updated_at: driver.updatedAt,
+        } : null,
+        latest_delivery: delivery,
+        risks: {
+          timeout: risks,
+          out_of_bounds: [],
+          budget_near_limit: [],
+        },
+        risk_capabilities: {
+          timeout: { status: 'available' },
+          out_of_bounds: { status: 'not_available', reason: '写范围结构化事实由 M2 提供' },
+          budget_near_limit: { status: 'not_available', reason: '当前没有结构化预算用量数据' },
+        },
+      },
+    });
+  },
+};

@@ -79,6 +79,7 @@ interface CreateData {
   mission_id: string;
   title: string;
   phase: string;
+  priority: string;
   auto_confirm_applied: boolean;
   units: Array<{ id: string; name: string | null }>;
   dropped_units: number;
@@ -107,6 +108,7 @@ interface StatusData {
     id: string;
     title: string;
     phase: string;
+    priority: string;
     unit_count: number;
     created_at: number;
     units: Array<{ id: string; name: string | null }>;
@@ -126,7 +128,7 @@ interface StatusData {
     returned: number;
     total: number;
     truncated: boolean;
-    items: Array<{ id: string; title: string; phase: string; unit_count: number }>;
+    items: Array<{ id: string; title: string; phase: string; priority: string; unit_count: number }>;
   };
 }
 
@@ -203,6 +205,37 @@ describe('stratix_mission_create / stratix_mission_status', () => {
     const mission = store.getState().missions.find((item) => item.id === data.mission_id);
     expect(mission).toMatchObject({ phase: 'running', title: '重构路由层' });
     expect(mission?.unitIds).toEqual(['unit_kimi', 'unit_codex']);
+  });
+
+  it('priority 创建后可在单条、列表与 world snapshot 读回；缺省为 P2', async () => {
+    const host = makeHost();
+    const urgent = await callCreate(host, {
+      title: '紧急任务', units: ['unit_kimi'], auto_confirm: false, priority: 'P0',
+    });
+    const normal = await callCreate(host, {
+      title: '普通任务', units: ['unit_codex'], auto_confirm: false,
+    });
+
+    expect(urgent.priority).toBe('P0');
+    expect(normal.priority).toBe('P2');
+    expect((await callStatus(host, { mission_id: urgent.mission_id })).mission?.priority).toBe('P0');
+    const list = await callStatus(host, {});
+    expect(list.missions?.items.find((mission) => mission.id === urgent.mission_id)?.priority).toBe('P0');
+    expect(list.missions?.items.find((mission) => mission.id === normal.mission_id)?.priority).toBe('P2');
+
+    const snapshot = await worldSnapshotTool.handler({ filters: { domains: ['missions'] } }, host);
+    const data = (snapshot.structuredContent as {
+      data: { missions: { items: Array<{ id: string; priority: string }> } };
+    }).data;
+    expect(data.missions.items.find((mission) => mission.id === urgent.mission_id)?.priority).toBe('P0');
+  });
+
+  it('priority 非法取值 → invalid_arguments，且不建任务', async () => {
+    const host = makeHost();
+    await expect(callCreate(host, {
+      title: '错误优先级', units: ['unit_kimi'], priority: 'high',
+    })).rejects.toMatchObject({ code: 'invalid_arguments' });
+    expect(store.getState().missions).toEqual([]);
   });
 
   it('auto_confirm=false：任务停在 pending 待确认（不自己开工）', async () => {
