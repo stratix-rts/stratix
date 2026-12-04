@@ -193,14 +193,14 @@ export interface ExpEventPortOptions {
  * 造经验事件端口（写 = service；读 = service 优先 + 可选旧路兜底）。
  *
  * @param options service / 旧路 / 是否允许兜底 / 日志口。
- * @returns 端口；service 与旧路都没有时返回 null（该路未附着 —— 面板如实说「未附着」）。
+ * @returns 端口；service 与允许使用的旧路都没有时返回 null（该路未附着 —— 面板如实说「未附着」）。
  */
 export function createExpEventPort(options: ExpEventPortOptions): ExpEventApi | null {
   const service = options.service ?? null;
   const legacy = options.legacy ?? null;
   const allowLegacy = options.allowLegacyFallback === true;
   const logger = options.logger ?? ((line: string): void => console.warn(line));
-  if (!service && !legacy) return null;
+  if (!service && (!allowLegacy || !legacy)) return null;
 
   return {
     saveExpEvent: async (insert): Promise<{ ok: boolean; error?: string }> => {

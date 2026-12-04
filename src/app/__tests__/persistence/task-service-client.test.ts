@@ -275,4 +275,14 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
     expect(result.rows).toBeUndefined();
     expect(legacy.statsCalls).toBe(0);
   });
+
+  it('读：远程模式且 service 未附着时不启用旧路', () => {
+    const legacy = fakeLegacy();
+
+    const port = createTaskRecordPort({ service: null, legacy, allowLegacyFallback: false });
+
+    expect(port).toBeNull();
+    expect(legacy.loadCalls).toBe(0);
+    expect(legacy.statsCalls).toBe(0);
+  });
 });
