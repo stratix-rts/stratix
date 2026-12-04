@@ -16,6 +16,11 @@ import {
   type AtlasCopilotSubmitResult,
   type AtlasCopilotResultMetadata,
 } from '../../core/project/atlas-copilot';
+import {
+  atlasTaskDependencyHandoff,
+  evaluateAtlasTaskDependency,
+  renderAtlasTaskDependencyPrompt,
+} from '../../core/project/atlas-task-dependency';
 import type { CoreStore } from '../../core/store';
 import type { TaskManager } from '../../core/task';
 import {
@@ -38,6 +43,8 @@ export const ATLAS_COPILOT_CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 100;
 const PENDING_CONFIRMATION_LIMIT = 100;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const RESULT_TERMINAL_STATUSES = new Set([...TERMINAL_STATUSES, 'blocked']);
+const MAX_STRUCTURED_SEGMENTS = 32;
 
 interface PendingConfirmation {
   readonly requestId: string;
@@ -64,6 +71,18 @@ interface RequestRecord {
   readonly metadata?: AtlasCopilotResultMetadata;
 }
 
+export interface AtlasCopilotDispatchSegmentInput {
+  readonly instanceId: string;
+  readonly prompt: string;
+  readonly characterId?: string;
+  /** 从前一段实例读取并随摘要注入；只允许非首段声明。 */
+  readonly contractPath?: string;
+}
+
+export interface AtlasCopilotDispatchInput {
+  readonly segments: readonly AtlasCopilotDispatchSegmentInput[];
+}
+
 export interface AtlasCopilotServiceOptions {
   readonly store: CoreStore;
   readonly registry: InstanceRegistry;
@@ -88,6 +107,8 @@ export interface AtlasCopilotService {
   readonly collaboration?: AtlasCollaborationService | null;
   readonly jointDebug?: AtlasJointDebugService | null;
   submit(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
+  /** 常驻副驾 MCP 的结构化入口；与自然语言降级共用下面的串行依赖执行器。 */
+  dispatch(input: AtlasCopilotDispatchInput): Promise<AtlasCopilotStatusResult>;
   status(requestId: string): AtlasCopilotStatusResult | null;
   audit(limit?: number): readonly AtlasCopilotAuditEntry[];
   history(limit?: number): readonly AtlasCopilotHistoryMessage[];
@@ -109,6 +130,7 @@ function statusLabel(status: AtlasCopilotResultSegment['status']): string {
     case 'completed': return '已完成';
     case 'failed': return '失败';
     case 'cancelled': return '已取消';
+    case 'blocked': return '已阻断';
     case 'missing': return '状态暂不可读';
   }
 }
@@ -194,7 +216,7 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
 
   const resultFor = (request: RequestRecord): AtlasCopilotStatusResult => {
     const segments = request.segments.map(publicSegment);
-    const done = request.segments.every((segment) => TERMINAL_STATUSES.has(segment.status));
+    const done = request.segments.every((segment) => RESULT_TERMINAL_STATUSES.has(segment.status));
     const lines = request.segments.map((segment) => {
       const summary = segment.summary.trim() || statusLabel(segment.status);
       return `- ${segment.target.projectName}（${statusLabel(segment.status)}）：${summary}`;
@@ -209,6 +231,171 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     };
   };
 
+  const blockFollowing = (request: RequestRecord, index: number, reason: string): void => {
+    for (let cursor = index; cursor < request.segments.length; cursor += 1) {
+      const segment = request.segments[cursor]!;
+      if (segment.taskId !== null || segment.settledAuditWritten) continue;
+      segment.status = 'blocked';
+      segment.summary = reason;
+      segment.settledAuditWritten = true;
+      record(request.requestId, 'assignment_blocked', {
+        instanceId: segment.target.instanceId,
+        segmentId: segment.segmentId,
+        detail: reason,
+      });
+    }
+  };
+
+  const assignSegment = (request: RequestRecord, segment: MutableResultSegment): void => {
+    const predecessor = segment.dependsOn === null ? null : request.segments[segment.dependsOn];
+    const sourceTask = predecessor?.taskId
+      ? (options.store.getState().tasks ?? []).find((task) => task.id === predecessor.taskId)
+      : null;
+    if (predecessor && (!sourceTask || sourceTask.status !== 'completed')) {
+      segment.status = 'blocked';
+      segment.summary = '前序任务尚未 completed，本段未派单';
+      return;
+    }
+    const character = segment.characterId
+      ? charactersFor(segment.target.instanceId).find((item) => item.id === segment.characterId) ?? null
+      : chooseCharacter(segment.target.instanceId);
+    if (!character) {
+      segment.status = 'failed';
+      segment.summary = segment.characterId
+        ? `点名的 Agent 不属于该项目或不存在：${segment.characterId}，未派单`
+        : '该项目没有可承接的 Agent，未派单';
+      record(request.requestId, 'assignment_failed', {
+        instanceId: segment.target.instanceId,
+        segmentId: segment.segmentId,
+        detail: segment.summary,
+      });
+      return;
+    }
+    segment.characterId = character.id;
+    segment.characterName = character.name;
+    record(request.requestId, 'assignment_started', {
+      prompt: segment.prompt,
+      instanceId: segment.target.instanceId,
+      segmentId: segment.segmentId,
+      detail: `character=${character.id}`,
+    });
+
+    const prompt = predecessor && sourceTask
+      ? renderAtlasTaskDependencyPrompt(
+          atlasTaskDependencyHandoff(sourceTask, predecessor.target.instanceId),
+          segment.prompt,
+        )
+      : segment.prompt;
+    let task: CharacterTask | null = null;
+    try {
+      if (segment.contractPath && predecessor) {
+        if (!options.collaboration) throw new Error('只读契约交接服务未接入');
+        const injected = options.collaboration.injectContract({
+          sourceInstanceId: predecessor.target.instanceId,
+          targetInstanceId: segment.target.instanceId,
+          targetCharacterId: character.id,
+          contractPath: segment.contractPath,
+          prompt,
+        });
+        if (!injected.ok) throw new Error(injected.error);
+        task = injected.task;
+      } else {
+        task = options.tasks.assignTask({ characterId: character.id, prompt });
+      }
+    } catch (error) {
+      segment.status = 'failed';
+      segment.summary = `派单失败：${describe(error)}`;
+    }
+    if (!task) {
+      if (segment.status !== 'failed') segment.summary = '派单被 core 拒绝，未创建任务';
+      segment.status = 'failed';
+      record(request.requestId, 'assignment_failed', {
+        instanceId: segment.target.instanceId,
+        segmentId: segment.segmentId,
+        detail: segment.summary,
+      });
+      return;
+    }
+    segment.taskId = task.id;
+    segment.status = task.status;
+    segment.summary = '';
+    record(request.requestId, 'task_assigned', {
+      instanceId: segment.target.instanceId,
+      segmentId: segment.segmentId,
+      taskId: task.id,
+      detail: `character=${character.id}; dependsOnTaskId=${segment.dependsOnTaskId ?? 'none'}; contract=${segment.contractPath ?? 'none'}`,
+    });
+  };
+
+  /** 每次调用最多沿真实终态向前推进；任何等待/失败都会阻止更后面的段建单。 */
+  const refresh = (request: RequestRecord): void => {
+    const tasks = options.store.getState().tasks ?? [];
+    for (let index = 0; index < request.segments.length; index += 1) {
+      const segment = request.segments[index]!;
+      if (segment.taskId !== null) {
+        const task = tasks.find((item) => item.id === segment.taskId);
+        if (!task) {
+          segment.status = 'missing';
+          segment.summary = '任务不在当前世界态中，请从任务历史核查';
+        } else {
+          segment.status = task.status;
+          segment.summary = task.output;
+          if (TERMINAL_STATUSES.has(task.status) && !segment.settledAuditWritten) {
+            segment.settledAuditWritten = true;
+            record(request.requestId, 'task_settled', {
+              instanceId: segment.target.instanceId,
+              segmentId: segment.segmentId,
+              taskId: task.id,
+              detail: `status=${task.status}; summary=${task.output}`,
+            });
+          }
+        }
+      }
+      if (segment.status === 'completed') continue;
+      const next = request.segments[index + 1];
+      if (next?.dependsOn === index) next.dependsOnTaskId = segment.taskId;
+      if (segment.status === 'failed' || segment.status === 'cancelled') {
+        const label = segment.status === 'failed' ? '失败' : '已取消';
+        blockFollowing(request, index + 1, `前序任务 ${segment.taskId ?? segment.segmentId} ${label}，本段未派单`);
+        break;
+      }
+      if (segment.status === 'blocked' && segment.settledAuditWritten) break;
+
+      if (segment.taskId === null) {
+        const predecessor = segment.dependsOn === null ? null : request.segments[segment.dependsOn];
+        if (!predecessor) {
+          segment.status = 'queued';
+          assignSegment(request, segment);
+        } else {
+          segment.dependsOnTaskId = predecessor.taskId;
+          if (predecessor.status === 'completed') {
+            segment.status = 'queued';
+            assignSegment(request, segment);
+          } else if (predecessor.status === 'failed' || predecessor.status === 'cancelled'
+            || (predecessor.status === 'blocked' && predecessor.settledAuditWritten)) {
+            blockFollowing(request, index, predecessor.summary || '前序段未成功完成，本段未派单');
+          } else {
+            const sourceTask = predecessor.taskId
+              ? tasks.find((task) => task.id === predecessor.taskId)
+              : null;
+            const decision = evaluateAtlasTaskDependency(sourceTask);
+            segment.status = 'blocked';
+            segment.summary = decision.kind === 'blocked' ? decision.summary : decision.kind === 'wait'
+              ? decision.summary
+              : '等待前序任务完成后派单';
+          }
+        }
+      }
+      const assignedStatus = segment.status as AtlasCopilotResultSegment['status'];
+      const dependent = request.segments[index + 1];
+      if (dependent?.dependsOn === index) dependent.dependsOnTaskId = segment.taskId;
+      if (assignedStatus === 'failed' || assignedStatus === 'cancelled') {
+        blockFollowing(request, index + 1, `前序段 ${segment.segmentId} 未成功完成，本段未派单`);
+      }
+      if (assignedStatus !== 'completed') break;
+    }
+  };
+
   const dispatch = (
     requestId: string,
     plans: readonly AtlasCopilotPlannedSegment[],
@@ -219,70 +406,25 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       segmentId: `${requestId}_segment_${index + 1}`,
       dependsOnTaskId: null,
       taskId: null,
-      characterId: null,
+      characterId: plan.characterId ?? null,
       characterName: null,
-      status: 'queued',
-      summary: '',
+      status: plan.dependsOn === null ? 'queued' : 'blocked',
+      summary: plan.dependsOn === null ? '' : '等待前序任务 completed 后派单',
       settledAuditWritten: false,
     }));
     const request: RequestRecord = { requestId, createdAt: now(), segments, ...(metadata ? { metadata } : {}) };
     requests.delete(requestId);
     requests.set(requestId, request);
     prune();
-
-    segments.forEach((segment, index) => {
+    for (const segment of segments) {
       record(requestId, 'segment_planned', {
         prompt: segment.prompt,
         instanceId: segment.target.instanceId,
         segmentId: segment.segmentId,
         detail: `route=${segment.routeReason}; dependsOn=${segment.dependsOn ?? 'none'}`,
       });
-      const character = chooseCharacter(segment.target.instanceId);
-      if (!character) {
-        segment.status = 'failed';
-        segment.summary = '该项目没有可承接的 Agent，未派单';
-        record(requestId, 'assignment_failed', {
-          instanceId: segment.target.instanceId,
-          segmentId: segment.segmentId,
-          detail: segment.summary,
-        });
-        return;
-      }
-      segment.characterId = character.id;
-      segment.characterName = character.name;
-      record(requestId, 'assignment_started', {
-        prompt: segment.prompt,
-        instanceId: segment.target.instanceId,
-        segmentId: segment.segmentId,
-        detail: `character=${character.id}`,
-      });
-      let task: CharacterTask | null = null;
-      try {
-        task = options.tasks.assignTask({ characterId: character.id, prompt: segment.prompt });
-      } catch (error) {
-        segment.status = 'failed';
-        segment.summary = `派单失败：${describe(error)}`;
-      }
-      if (!task) {
-        if (segment.status !== 'failed') segment.summary = '派单被 core 拒绝，未创建任务';
-        segment.status = 'failed';
-        record(requestId, 'assignment_failed', {
-          instanceId: segment.target.instanceId,
-          segmentId: segment.segmentId,
-          detail: segment.summary,
-        });
-        return;
-      }
-      segment.taskId = task.id;
-      segment.status = task.status;
-      segment.dependsOnTaskId = index > 0 ? segments[index - 1]?.taskId ?? null : null;
-      record(requestId, 'task_assigned', {
-        instanceId: segment.target.instanceId,
-        segmentId: segment.segmentId,
-        taskId: task.id,
-        detail: `character=${character.id}; dependsOnTaskId=${segment.dependsOnTaskId ?? 'none'}`,
-      });
-    });
+    }
+    refresh(request);
     return resultFor(request);
   };
 
@@ -380,31 +522,48 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       return submitRules(prompt, undefined, { requestId, reason: turn.reason });
     },
 
+    async dispatch(input): Promise<AtlasCopilotStatusResult> {
+      if (!Array.isArray(input.segments) || input.segments.length === 0
+        || input.segments.length > MAX_STRUCTURED_SEGMENTS) {
+        throw new Error(`有序派单需要 1-${MAX_STRUCTURED_SEGMENTS} 个任务段`);
+      }
+      const available = await contexts();
+      const plans = input.segments.map((segment, index): AtlasCopilotPlannedSegment => {
+        const project = available.find((item) => item.instance.instanceId === segment.instanceId);
+        if (!project || project.instance.archived || project.instance.status === 'archived'
+          || project.instance.status === 'missing' || project.instance.missing === true) {
+          throw new Error(`任务段 ${index + 1} 的项目不存在、已归档或目录缺失：${segment.instanceId}`);
+        }
+        const prompt = typeof segment.prompt === 'string' ? segment.prompt.trim() : '';
+        if (!prompt) throw new Error(`任务段 ${index + 1} 的 prompt 不能为空`);
+        const contractPath = segment.contractPath?.trim();
+        if (index === 0 && contractPath) throw new Error('首段没有前序项目，不能声明 contractPath');
+        if (contractPath && input.segments[index - 1]?.instanceId === segment.instanceId) {
+          throw new Error('contractPath 只用于跨项目只读契约交接；同项目请直接在工作指令中说明路径');
+        }
+        return {
+          prompt,
+          target: {
+            instanceId: project.instance.instanceId,
+            projectId: project.instance.projectId,
+            projectName: project.projectName,
+          },
+          routeReason: 'explicit',
+          dependsOn: index === 0 ? null : index - 1,
+          ...(segment.characterId ? { characterId: segment.characterId } : {}),
+          ...(contractPath ? { contractPath } : {}),
+        };
+      });
+      const requestId = nextId('atlas_copilot');
+      record(requestId, 'received', { detail: `channel=structured-mcp; segments=${plans.length}` });
+      return dispatch(requestId, plans, { mode: 'session' });
+    },
+
     status(requestId): AtlasCopilotStatusResult | null {
       prune();
       const request = requests.get(requestId);
       if (!request) return null;
-      const tasks = options.store.getState().tasks ?? [];
-      for (const segment of request.segments) {
-        if (segment.taskId === null) continue;
-        const task = tasks.find((item) => item.id === segment.taskId);
-        if (!task) {
-          segment.status = 'missing';
-          segment.summary = '任务不在当前世界态中，请从任务历史核查';
-          continue;
-        }
-        segment.status = task.status;
-        segment.summary = task.output;
-        if (TERMINAL_STATUSES.has(task.status) && !segment.settledAuditWritten) {
-          segment.settledAuditWritten = true;
-          record(requestId, 'task_settled', {
-            instanceId: segment.target.instanceId,
-            segmentId: segment.segmentId,
-            taskId: task.id,
-            detail: `status=${task.status}; summary=${task.output}`,
-          });
-        }
-      }
+      refresh(request);
       return resultFor(request);
     },
 

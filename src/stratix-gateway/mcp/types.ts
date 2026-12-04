@@ -10,12 +10,13 @@
  *   4. 在这里复制 core 的状态形状 —— 世界态只有 core/types.ts 一份真相，本文件只引用它。
  */
 
-import type { SessionReadPort } from '../../core/session/types';
-import type { HudCommand, WorldState } from '../../core/types';
 import type {
   AtlasAgentMoveInput,
   AtlasAgentMoveResult,
 } from '../../app/services/atlas-agent-move-service';
+import type {
+  AtlasCopilotDispatchInput,
+} from '../../app/services/atlas-copilot-service';
 import type {
   AtlasJointDebugMapEntry,
   AtlasJointDebugStartInput,
@@ -26,6 +27,9 @@ import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
 } from '../../app/services/integration-pipeline';
+import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
+import type { SessionReadPort } from '../../core/session/types';
+import type { HudCommand, WorldState } from '../../core/types';
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -210,6 +214,8 @@ export interface ChatRoundOutcome {
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
+  dispatch(input: AtlasCopilotDispatchInput): Promise<AtlasCopilotStatusResult>;
+  dispatchStatus(requestId: string): AtlasCopilotStatusResult | null;
   moveAgent(input: AtlasAgentMoveInput): Promise<AtlasAgentMoveResult>;
   startJointDebug(input: AtlasJointDebugStartInput): Promise<AtlasJointDebugState>;
   advanceJointDebug(orchestrationId: string): Promise<AtlasJointDebugState | null>;

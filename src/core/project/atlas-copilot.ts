@@ -29,8 +29,12 @@ export interface AtlasCopilotPlannedSegment {
   readonly prompt: string;
   readonly target: AtlasCopilotRouteTarget;
   readonly routeReason: AtlasCopilotRouteReason;
-  /** 多段骨架：只记录前一段，不在这里传递任何跨项目上下文。 */
+  /** 前一段下标；执行层只在它 completed 后解锁本段。 */
   readonly dependsOn: number | null;
+  /** 常驻 MCP 结构化派单可点名承接角色；自然语言规则路由缺省自动选。 */
+  readonly characterId?: string | null;
+  /** 本段需要的前段只读契约路径（相对前段项目 `.stratix/contracts/`）。 */
+  readonly contractPath?: string;
 }
 
 export interface AtlasCopilotConfirmation {
@@ -45,11 +49,11 @@ export type AtlasCopilotPlan =
   | { readonly kind: 'confirmation-required'; readonly confirmation: AtlasCopilotConfirmation }
   | { readonly kind: 'rejected'; readonly error: string };
 
-export type AtlasCopilotSegmentStatus = TaskStatus | 'missing';
+export type AtlasCopilotSegmentStatus = TaskStatus | 'missing' | 'blocked';
 
 export interface AtlasCopilotResultSegment extends AtlasCopilotPlannedSegment {
   readonly segmentId: string;
-  /** 前一段的 task id；未派出或首段为 null。真实产物串接留给 task_176。 */
+  /** 前一段的 task id；首段或前段尚未建单时为 null。 */
   readonly dependsOnTaskId: string | null;
   readonly taskId: string | null;
   readonly characterId: string | null;
@@ -104,6 +108,7 @@ export type AtlasCopilotAuditAction =
   | 'assignment_started'
   | 'task_assigned'
   | 'assignment_failed'
+  | 'assignment_blocked'
   | 'task_settled'
   | 'session_message'
   | 'session_restored'

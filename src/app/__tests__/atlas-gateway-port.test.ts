@@ -65,6 +65,7 @@ describe('Atlas gateway 端口', () => {
       agentMoves: { move },
       copilot: {
         submit: copilotSubmit,
+        dispatch: jest.fn(),
         status: (requestId) => requestId === 'req_http' ? {
           kind: 'dispatched', requestId, done: true,
           reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口完成', segments: [],
