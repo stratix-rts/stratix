@@ -112,10 +112,10 @@ import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacte
 // ⌘K 命令面板（@since v3.9，task_150）：全应用键盘可达 —— 命令定义在共享注册表
 //   （hud/lib/command-registry.ts），底栏 composer 与本面板共用一份事实源。
 import { mountCommandPalette } from '../../hud/components/command-palette/command-palette';
-// 网关连通性横幅（@since v3.6，task_114）：断连时顶栏下方挂一条全局横幅（首屏第一眼可见）。
-import { mountGatewayBanner } from '../../hud/components/gateway-banner/gateway-banner';
 // M0：真实终态任务剧本回放 + 战报卡 PNG（只读结果信封与 task_run）。
 import { mountDemoPlayback } from '../../hud/components/demo-mode/demo-playback';
+// 网关连通性横幅（@since v3.6，task_114）：断连时顶栏下方挂一条全局横幅（首屏第一眼可见）。
+import { mountGatewayBanner } from '../../hud/components/gateway-banner/gateway-banner';
 // 事件跑马灯 + 里程碑大字（@since v3.3，task_080）：左下角最近 5 条事件流 + 每 10 个完成任务
 // 一次的中央金色大字（文案模板与分级配色在 marquee-catalog，纯逻辑）。
 import { mountMarquee, type StratMarqueeElement } from '../../hud/components/marquee/marquee';
@@ -234,9 +234,9 @@ import { LobbyScene } from '../../world/scenes/LobbyScene';
 import { FxAssetScene } from '../../world/scenes/fx-asset-scene';
 // 场景切换策略（@since v3.3，task_186 / M1-12）：大厅 ⇄ 战场互斥、FxAssetScene 常驻 —— 唯一切换入口。
 import { switchToBattlefield, switchToLobby } from '../../world/scenes/scene-switch';
+import { createDemoTaskPort } from '../demo/demo-task-port';
 // 入口 HTML 相对站点根的目录层数（音频基址等相对 URL 的事实源，见 app/entry-paths.ts）。
 import { ENTRY_PATH_DEPTH } from '../entry-paths';
-import { createDemoTaskPort } from '../demo/demo-task-port';
 // 代码路由特效源（@since v3.3，task_194 / AP-04）：pixelfx 效果 → world 契约的装配。
 //   动态 import：加载失败不炸启动，只是没有代码源 ⇒ 战场静默回落 sheet 路由。
 import { loadProductionCodeFxSources } from '../fx/code-fx-sources';
@@ -330,6 +330,7 @@ import {
   createTopicCachePersister,
 } from '../services/stratix-context';
 import { formatTaskArtifactsBlock, parseTaskArtifactsJson } from '../services/task-artifacts';
+import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
 import { createTaskService } from '../services/task-service';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
@@ -824,6 +825,8 @@ async function boot(): Promise<void> {
   });
 
   const screen = createMainScreen(adapter, {
+    // task_185：四列看板与演示回放共用同一台 service；只读结果信封，不接任务写 API。
+    taskBoard: createTaskBoardClient({ baseUrl: serviceBaseUrl }),
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。

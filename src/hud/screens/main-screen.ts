@@ -62,6 +62,7 @@ import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
 import type { StratSessionPanelElement } from '../panels/session-panel';
 import type { TaskStatsProvider } from '../panels/task-assign-catalog';
+import type { TaskBoardReadPort } from '../panels/task-board-catalog';
 // 声音包（@since v3.3，task_083）：顶栏的总开关 + 音量滑条 —— 读写 localStorage
 //   （真源在 hud/sound-engine.ts，引擎每次播放现读，这里只做读写与回显）。
 import { readSoundVolume } from '../sound-engine';
@@ -69,18 +70,17 @@ import { demoMode } from '../theme/demo-mode';
 import { defineStratButton } from '../widgets/strat-button';
 
 import type { AppearancePreviewPort } from './appearance-preview-port';
+import { mountCharacterScreen } from './character-screen';
+import type { CustomAgentsPort } from './custom-agents-port';
+import type { GrowthStatsPort } from './growth-catalog';
 import { mountMainScreenControls } from './main-screen-controls';
 import { renderMainScreenLayout } from './main-screen-layout';
 import { mountMainScreenPanels } from './main-screen-panels';
 import { MAIN_SCREEN_STYLE } from './main-screen-style';
 import { currentTaskLine, volumeLabel } from './main-screen-view';
+import { mountSettingsScreen } from './settings-screen';
 
 export { currentTaskLine, nextVolumePreset, volumeLabel, VOLUME_PRESETS } from './main-screen-view';
-import { mountCharacterScreen } from './character-screen';
-import type { CustomAgentsPort } from './custom-agents-port';
-import type { GrowthStatsPort } from './growth-catalog';
-import { mountSettingsScreen } from './settings-screen';
-import { mountStatusScreen } from './status-screen';
 
 /** currentScreen 缺省回落（与读取 WorldState.currentScreen 的各处共用）。 */
 const DEFAULT_SCREEN: WorldState['currentScreen'] = 'main';
@@ -168,6 +168,8 @@ export interface MainScreenHandle {
  *   表单仍可发起 —— 只是发起后看不到站序读数）。
  */
 export interface MainScreenOptions {
+  /** task_185：任务结果信封只读取口；缺省时看板明确显示未附着，不编造任务。 */
+  readonly taskBoard?: TaskBoardReadPort | null;
   readonly appearance?: AppearancePreviewPort;
   readonly taskStats?: TaskStatsProvider;
   readonly pipelines?: PipelineFeedInput;
@@ -299,6 +301,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       });
 
       const panelMounts = mountMainScreenPanels(adapter, rootEl, {
+        taskBoard: options.taskBoard,
         taskStats: options.taskStats,
         pipelines: options.pipelines,
         sessionHistory: options.sessionHistory,
