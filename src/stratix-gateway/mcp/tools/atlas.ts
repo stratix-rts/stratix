@@ -105,14 +105,22 @@ export const atlasJointDebugStartTool: ToolSpec = {
   description: '启动既有三段式跨项目联调（产出→消费→独立集成）。input 使用 AtlasJointDebugStartInput；歧义或缺字段时先向用户确认，不得编造项目与角色 id。',
   inputSchema: {
     type: 'object',
-    properties: { input: { type: 'object', additionalProperties: true } },
+    properties: {
+      input: { type: 'object', additionalProperties: true },
+      driver: { type: 'string', minLength: 1, maxLength: 100, description: '编排者标识；缺省使用当前 MCP 端点身份。' },
+    },
     required: ['input'],
     additionalProperties: false,
   },
   errors: ['invalid_arguments', 'internal_error'],
   readOnly: false,
   handler: async (args, host) => toToolResult(ok(
-    await atlas(host).startJointDebug(requiredObject(args, 'input') as unknown as AtlasJointDebugStartInput),
+    await atlas(host).startJointDebug({
+      ...requiredObject(args, 'input'),
+      ...(optionalString(args, 'driver') ?? host.defaultDriver
+        ? { driver: optionalString(args, 'driver') ?? host.defaultDriver }
+        : {}),
+    } as unknown as AtlasJointDebugStartInput),
   )),
 };
 
@@ -163,6 +171,7 @@ export const atlasDispatchTool: ToolSpec = {
   description: [
     '启动一条有序 Atlas 任务链。segments 按数组顺序依赖：首段立即派单，后段只在前段 completed 后才派出。',
     '多项目或同项目的「先 A 后 B」必须使用本工具一次性提交，不得拆成多个独立 stratix_task_assign。',
+    'driver 是这条编排链的来源；外部 agent 必须先接管各目标项目，并携同一 driver。',
     '每段必须给真实 instance_id 与 prompt；character_id 可省略由项目内现有角色承接。contract_path 只用于非首段，表示从前段实例读取该只读契约并连同摘要注入。',
     '返回 queued/running 不是完成；用 stratix_atlas_dispatch_status 查询并推进。前段 failed/cancelled 时后段为 blocked，reply 会如实汇总。',
     '隔离边界：后段只收到前段 bounded 结果摘要的结构化 JSON 与显式契约，不会收到前段 prompt、persona、会话或完整项目上下文。',
@@ -185,6 +194,7 @@ export const atlasDispatchTool: ToolSpec = {
           additionalProperties: false,
         },
       },
+      driver: { type: 'string', minLength: 1, maxLength: 100, description: '编排者标识；缺省使用当前 MCP 端点身份。' },
     },
     required: ['segments'],
     additionalProperties: false,
@@ -204,7 +214,12 @@ export const atlasDispatchTool: ToolSpec = {
         ...(optionalString(segment, 'contract_path') ? { contractPath: optionalString(segment, 'contract_path') } : {}),
       };
     });
-    const input: AtlasCopilotDispatchInput = { segments };
+    const input: AtlasCopilotDispatchInput = {
+      segments,
+      ...(optionalString(args, 'driver') ?? host.defaultDriver
+        ? { driver: optionalString(args, 'driver') ?? host.defaultDriver }
+        : {}),
+    };
     try {
       return toToolResult(ok(await atlas(host).dispatch(input)));
     } catch (error) {

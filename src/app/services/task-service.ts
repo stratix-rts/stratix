@@ -253,6 +253,8 @@ export interface TaskPersistRecord {
   readonly maxOutputEvents?: number;
   /** 幂等派单键随快照落库；与 core 的 CharacterTask 字段一一对应。 */
   readonly idempotencyKey?: string;
+  /** 驱动者来源随每次快照保留；后续写方缺字段时 DAO 会保留首次值。 */
+  readonly driver?: string;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -516,6 +518,7 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
+    ...(task.driver !== undefined ? { driver: task.driver } : {}),
   };
 }
 

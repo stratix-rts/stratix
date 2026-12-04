@@ -11,9 +11,10 @@
  */
 
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
-import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
-import type { TaskResultService } from '../../app/services/task-result';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
+import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { TaskDriverService } from '../../app/services/task-driver';
+import type { TaskResultService } from '../../app/services/task-result';
 import { emitCommand } from '../../core/bus';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -33,6 +34,8 @@ export interface CoreMcpHostOptions {
   readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null> | PersistedTaskRecord | null;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
+  readonly drivers?: TaskDriverService;
+  readonly defaultDriver?: string;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -154,6 +157,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
       return loadTaskByIdempotencyKey(db, key);
     },
     ...(taskResults ? { taskResults } : {}),
+    ...(options.drivers ? { drivers: options.drivers } : {}),
+    ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),

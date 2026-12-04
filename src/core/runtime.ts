@@ -818,6 +818,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           idleTimeoutMs: command.idleTimeoutMs,
           maxOutputEvents: command.maxOutputEvents,
           idempotencyKey: command.idempotencyKey,
+          driver: command.driver,
           workspace: command.workspace,
         });
         return;

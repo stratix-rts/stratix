@@ -23,6 +23,8 @@ export interface AtlasContractInjectionInput {
   readonly contractPath: string;
   /** 目标项目自己的工作指令；不是来源项目的任务或会话上下文。 */
   readonly prompt: string;
+  /** 发起这次投递的编排者；缺省 ui-copilot。 */
+  readonly driver?: string;
 }
 
 export interface AtlasCrossProjectMessage {
@@ -52,6 +54,7 @@ export interface AtlasMessageDeliveryInput {
   readonly targetCharacterId: string;
   /** 可选的目标项目处理指令，缺省只要求阅读并回复这封信。 */
   readonly prompt?: string;
+  readonly driver?: string;
 }
 
 export type AtlasCollaborationFailureCode =

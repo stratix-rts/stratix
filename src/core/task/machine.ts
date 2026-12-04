@@ -126,6 +126,7 @@ export function createQueuedTask(input: {
   readonly idleTimeoutMs?: number;
   readonly maxOutputEvents?: number;
   readonly idempotencyKey?: string;
+  readonly driver?: string;
   readonly workspace?: import('../types').TaskWorkspaceSpec;
 }): CharacterTask {
   return {
@@ -145,6 +146,7 @@ export function createQueuedTask(input: {
     ...(input.idleTimeoutMs !== undefined ? { idleTimeoutMs: input.idleTimeoutMs } : {}),
     ...(input.maxOutputEvents !== undefined ? { maxOutputEvents: input.maxOutputEvents } : {}),
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+    ...(input.driver !== undefined ? { driver: input.driver } : {}),
     ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
   };
 }

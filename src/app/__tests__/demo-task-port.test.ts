@@ -4,7 +4,7 @@ import { createDemoTaskPort } from '../demo/demo-task-port';
 import type { TaskResultEnvelope } from '../services/task-result';
 
 const envelope: TaskResultEnvelope = {
-  taskId: 'task_http', characterId: 'ch_http', instanceId: 'wsp_http', status: 'completed', failureCode: null,
+  taskId: 'task_http', characterId: 'ch_http', instanceId: 'wsp_http', status: 'completed', failureCode: null, driver: null,
   workspace: { path: '/work/http', branch: 'feat/http', baseCommit: 'a', headCommit: 'b', wipCommit: null },
   changes: { files: [{ path: 'real.ts', added: 2, removed: 1 }], untracked: [] },
   verification: { command: 'npm test', exitCode: 0, passed: 1, failed: 0, skipped: null, logPath: '/tmp/log' },

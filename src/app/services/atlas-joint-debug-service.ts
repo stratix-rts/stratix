@@ -15,7 +15,7 @@ import {
   evaluateAtlasTaskDependency,
   renderAtlasTaskDependencyPrompt,
 } from '../../core/project/atlas-task-dependency';
-import type { TaskManager } from '../../core/task';
+import { DEFAULT_TASK_DRIVER, type TaskManager } from '../../core/task';
 import type {
   CharacterTask,
   ProjectInstanceId,
@@ -95,6 +95,7 @@ export interface AtlasJointDebugIntegrationInput {
 
 export interface AtlasJointDebugStartInput {
   readonly title?: string;
+  readonly driver?: string;
   readonly producer: AtlasJointDebugProducerInput;
   readonly consumer: AtlasJointDebugProjectStageInput;
   readonly integration: AtlasJointDebugIntegrationInput;
@@ -143,6 +144,8 @@ export interface AtlasJointDebugState {
   readonly version: 1;
   readonly orchestrationId: string;
   readonly title: string;
+  /** 老编排记录可缺省；读取时按 ui-copilot 处理。 */
+  readonly driver?: string;
   readonly status: AtlasJointDebugStatus;
   readonly currentStageIndex: 0 | 1 | 2;
   readonly createdAt: number;
@@ -573,6 +576,7 @@ export function createAtlasJointDebugService(
         targetCharacterId: state.consumer.characterId,
         contractPath: state.producer.contractPath,
         prompt: changeEnvelope,
+        driver: state.driver ?? DEFAULT_TASK_DRIVER,
       });
     } catch (error) {
       injected = { ok: false, code: 'invalid-input', error: describe(error) };
@@ -646,7 +650,11 @@ export function createAtlasJointDebugService(
     let repairTask: CharacterTask | null = null;
     let assignmentError = '';
     try {
-      repairTask = options.tasks.assignTask({ characterId: target.characterId, prompt });
+      repairTask = options.tasks.assignTask({
+        characterId: target.characterId,
+        prompt,
+        driver: state.driver ?? DEFAULT_TASK_DRIVER,
+      });
       if (!repairTask) assignmentError = '返修任务被 core 拒绝';
     } catch (error) {
       assignmentError = describe(error);
@@ -734,6 +742,7 @@ export function createAtlasJointDebugService(
       version: 1,
       orchestrationId,
       title: input.title?.trim() || `${projectName(input.producer.instanceId)} → ${projectName(input.consumer.instanceId)} 联调`,
+      driver: input.driver ?? DEFAULT_TASK_DRIVER,
       status: 'running',
       currentStageIndex: 0,
       createdAt,
@@ -762,7 +771,11 @@ export function createAtlasJointDebugService(
     ].join('\n');
     let task: CharacterTask | null = null;
     try {
-      task = options.tasks.assignTask({ characterId: input.producer.characterId, prompt: producerPrompt });
+      task = options.tasks.assignTask({
+        characterId: input.producer.characterId,
+        prompt: producerPrompt,
+        driver: input.driver ?? DEFAULT_TASK_DRIVER,
+      });
     } catch (error) {
       state = replaceStage({ ...state, status: 'failed' }, 0, {
         status: 'failed', summary: `产出任务派发失败：${describe(error)}`, endedAt: now(),

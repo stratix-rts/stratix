@@ -22,7 +22,7 @@ import {
   renderAtlasTaskDependencyPrompt,
 } from '../../core/project/atlas-task-dependency';
 import type { CoreStore } from '../../core/store';
-import type { TaskManager } from '../../core/task';
+import { DEFAULT_TASK_DRIVER, normalizeTaskDriver, type TaskManager } from '../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
   type CharacterTask,
@@ -68,6 +68,7 @@ interface MutableResultSegment extends AtlasCopilotResultSegment {
 interface RequestRecord {
   readonly requestId: string;
   readonly createdAt: number;
+  readonly driver: string;
   readonly segments: MutableResultSegment[];
   readonly metadata?: AtlasCopilotResultMetadata;
 }
@@ -82,6 +83,8 @@ export interface AtlasCopilotDispatchSegmentInput {
 
 export interface AtlasCopilotDispatchInput {
   readonly segments: readonly AtlasCopilotDispatchSegmentInput[];
+  /** 公共 MCP 外部 agent 的来源；缺省为内置副驾。 */
+  readonly driver?: string;
 }
 
 export interface AtlasCopilotServiceOptions {
@@ -89,11 +92,15 @@ export interface AtlasCopilotServiceOptions {
   readonly registry: InstanceRegistry;
   readonly projection: AtlasProjectionService;
   readonly tasks: Pick<TaskManager, 'assignTask'>;
+  /** 与 core manager 同一仲裁口；用于把非活跃 driver 的原因放进编排结果，而非泛化失败。 */
+  readonly authorizeDriver?: (instanceId: string, driver: string) => string | null;
   /** 非活跃实例的名册只读口；缺省只读当前 WorldState.characters。 */
   readonly listCharacters?: (instanceId: string) => readonly CharacterView[];
   /** 项目契约描述只读口；缺省读 WorldState.projects。 */
   readonly projectDescription?: (instanceId: string) => string;
   readonly audit?: AtlasCopilotAuditStore;
+  /** 缺省 true：独立服务自记 task_assigned；生产 boot 置 false，由 core 事实点统一记，避免双行。 */
+  readonly auditTasks?: boolean;
   /** task_175：副驾显式选择契约/消息时使用的两条窄数据通道。 */
   readonly collaboration?: AtlasCollaborationService;
   /** task_176：显式结构化输入的三段式跨项目联调编排。 */
@@ -160,7 +167,14 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     details: Omit<AtlasCopilotAuditEntry, 'id' | 'requestId' | 'at' | 'action'> = {},
   ): void => {
     try {
-      audit.append({ id: nextId('atlas_audit'), requestId, at: now(), action, ...details });
+      audit.append({
+        id: nextId('atlas_audit'),
+        requestId,
+        at: now(),
+        action,
+        driver: requests.get(requestId)?.driver ?? DEFAULT_TASK_DRIVER,
+        ...details,
+      });
     } catch (error) {
       logger(`[atlas-copilot] 审计写入失败（${requestId}/${action}）：${describe(error)}`);
     }
@@ -250,6 +264,17 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
   };
 
   const assignSegment = (request: RequestRecord, segment: MutableResultSegment): void => {
+    const driverRejection = options.authorizeDriver?.(segment.target.instanceId, request.driver);
+    if (driverRejection) {
+      segment.status = 'failed';
+      segment.summary = driverRejection;
+      record(request.requestId, 'assignment_failed', {
+        instanceId: segment.target.instanceId,
+        segmentId: segment.segmentId,
+        detail: driverRejection,
+      });
+      return;
+    }
     const predecessor = segment.dependsOn === null ? null : request.segments[segment.dependsOn];
     const sourceTask = predecessor?.taskId
       ? (options.store.getState().tasks ?? []).find((task) => task.id === predecessor.taskId)
@@ -299,11 +324,12 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
           targetCharacterId: character.id,
           contractPath: segment.contractPath,
           prompt,
+          driver: request.driver,
         });
         if (!injected.ok) throw new Error(injected.error);
         task = injected.task;
       } else {
-        task = options.tasks.assignTask({ characterId: character.id, prompt });
+        task = options.tasks.assignTask({ characterId: character.id, prompt, driver: request.driver });
       }
     } catch (error) {
       segment.status = 'failed';
@@ -322,12 +348,14 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     segment.taskId = task.id;
     segment.status = task.status;
     segment.summary = '';
-    record(request.requestId, 'task_assigned', {
-      instanceId: segment.target.instanceId,
-      segmentId: segment.segmentId,
-      taskId: task.id,
-      detail: `character=${character.id}; dependsOnTaskId=${segment.dependsOnTaskId ?? 'none'}; contract=${segment.contractPath ?? 'none'}`,
-    });
+    if (options.auditTasks !== false) {
+      record(request.requestId, 'task_assigned', {
+        instanceId: segment.target.instanceId,
+        segmentId: segment.segmentId,
+        taskId: task.id,
+        detail: `character=${character.id}; dependsOnTaskId=${segment.dependsOnTaskId ?? 'none'}; contract=${segment.contractPath ?? 'none'}`,
+      });
+    }
   };
 
   /** 每次调用最多沿真实终态向前推进；任何等待/失败都会阻止更后面的段建单。 */
@@ -403,6 +431,7 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     requestId: string,
     plans: readonly AtlasCopilotPlannedSegment[],
     metadata?: AtlasCopilotResultMetadata,
+    driver = DEFAULT_TASK_DRIVER,
   ): AtlasCopilotStatusResult => {
     const segments: MutableResultSegment[] = plans.map((plan, index) => ({
       ...plan,
@@ -415,7 +444,13 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       summary: plan.dependsOn === null ? '' : '等待前序任务 completed 后派单',
       settledAuditWritten: false,
     }));
-    const request: RequestRecord = { requestId, createdAt: now(), segments, ...(metadata ? { metadata } : {}) };
+    const request: RequestRecord = {
+      requestId,
+      createdAt: now(),
+      driver,
+      segments,
+      ...(metadata ? { metadata } : {}),
+    };
     requests.delete(requestId);
     requests.set(requestId, request);
     prune();
@@ -526,6 +561,8 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
     },
 
     async dispatch(input): Promise<AtlasCopilotStatusResult> {
+      const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
+      if (!driver) throw new Error('driver 不能含空白或控制字符，且最长 100 字');
       if (!Array.isArray(input.segments) || input.segments.length === 0
         || input.segments.length > MAX_STRUCTURED_SEGMENTS) {
         throw new Error(`有序派单需要 1-${MAX_STRUCTURED_SEGMENTS} 个任务段`);
@@ -558,8 +595,8 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
         };
       });
       const requestId = nextId('atlas_copilot');
-      record(requestId, 'received', { detail: `channel=structured-mcp; segments=${plans.length}` });
-      return dispatch(requestId, plans, { mode: 'session' });
+      record(requestId, 'received', { detail: `channel=structured-mcp; segments=${plans.length}`, driver });
+      return dispatch(requestId, plans, { mode: 'session' }, driver);
     },
 
     status(requestId): AtlasCopilotStatusResult | null {

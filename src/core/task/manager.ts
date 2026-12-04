@@ -58,12 +58,16 @@ import {
   type WorldState,
 } from '../types';
 
+import { DEFAULT_TASK_DRIVER, normalizeTaskDriver } from './driver';
 import {
   applyTaskAction,
   createQueuedTask,
   dropSettledTasks,
   type TaskAction,
 } from './machine';
+
+/** 由 app 层注入的项目级驱动者裁决；返回字符串表示拒绝原因，null 表示允许。 */
+export type TaskDriverAuthorizer = (instanceId: string, driver: string) => string | null;
 
 /** 命令/调用被拒的机器可读原因。 */
 export type TaskRejectionCode =
@@ -100,6 +104,8 @@ export interface TaskManagerOptions {
    * 由 service 组合根注入持久化名册，core 本身仍零 IO。缺省保持原有“只在当前状态找”行为。
    */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /** 单活跃驱动者守门；缺省用于无外部编排器的独立 core/单测，保持旧行为。 */
+  readonly authorizeDriver?: TaskDriverAuthorizer;
 }
 
 export interface TaskManager {
@@ -123,6 +129,7 @@ export interface TaskManager {
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
     readonly idempotencyKey?: string;
+    readonly driver?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
@@ -191,6 +198,7 @@ class Manager implements TaskManager {
   private readonly createId: (prefix: string) => string;
   private readonly maxTasks: number;
   private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  private readonly authorizeDriver?: TaskDriverAuthorizer;
   private seq = 0;
 
   constructor(options: TaskManagerOptions = {}) {
@@ -199,6 +207,7 @@ class Manager implements TaskManager {
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
     this.resolveCharacter = options.resolveCharacter;
+    this.authorizeDriver = options.authorizeDriver;
   }
 
   private character(characterId: string, state: WorldState): CharacterView | undefined {
@@ -214,10 +223,16 @@ class Manager implements TaskManager {
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
     readonly idempotencyKey?: string;
+    readonly driver?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
+    const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
     const state = this.store.getState();
+    if (!driver) {
+      this.notify('warn', 'driver 标识不能为空、不能含空白或控制字符，且最长 100 字');
+      return null;
+    }
     // 幂等先于其它守门：重复提交是在取首次回执，不是重新校验并执行一遍。
     // 直接返回且不发 task.queued，执行环因此不会再次启动同一任务。
     if (input.idempotencyKey !== undefined) {
@@ -235,6 +250,11 @@ class Manager implements TaskManager {
     const target = targetId === input.characterId ? character : this.character(targetId, state);
     if (!target) {
       this.notify('error', `指定的承接人「${targetId}」不在档案里，任务未派发`);
+      return null;
+    }
+    const driverRejection = this.authorizeDriver?.(target.instanceId ?? scopeOf(state.activeInstanceId), driver);
+    if (driverRejection) {
+      this.notify('warn', driverRejection);
       return null;
     }
     if (prompt.length === 0) {
@@ -266,6 +286,7 @@ class Manager implements TaskManager {
         idleTimeoutMs: input.idleTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
         idempotencyKey: input.idempotencyKey,
+        driver,
         workspace: input.workspace,
         // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
         // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。

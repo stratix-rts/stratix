@@ -308,6 +308,12 @@ export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
       || record.idempotencyKey.length > 200)) {
     return 'bad idempotencyKey';
   }
+  if (record.driver != null
+    && (typeof record.driver !== 'string'
+      || record.driver.length === 0
+      || record.driver.length > 100)) {
+    return 'bad driver';
+  }
   return null;
 }
 

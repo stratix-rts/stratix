@@ -124,6 +124,8 @@ export interface AtlasCopilotAuditEntry {
   readonly requestId: string;
   readonly at: number;
   readonly action: AtlasCopilotAuditAction;
+  /** 发起这次编排的 driver；老审计行可缺省，新行由 service 固定写入。 */
+  readonly driver?: string;
   readonly prompt?: string;
   readonly instanceId?: string;
   readonly segmentId?: string;

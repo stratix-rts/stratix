@@ -23,12 +23,13 @@ import type {
   AtlasJointDebugState,
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
-import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
-import type { TaskResultService } from '../../app/services/task-result';
 import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
 } from '../../app/services/integration-pipeline';
+import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { TaskDriverService } from '../../app/services/task-driver';
+import type { TaskResultService } from '../../app/services/task-result';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { HudCommand, WorldState } from '../../core/types';
@@ -161,6 +162,7 @@ export type McpErrorCode =
   | 'task_not_found'
   | 'task_not_cancellable'
   | 'task_capacity_exceeded'
+  | 'driver_not_active'
   | 'mission_not_found'
   | 'mission_capacity_exceeded'
   /**
@@ -244,6 +246,10 @@ export interface McpHost {
   readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null>;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
+  /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */
+  readonly drivers?: TaskDriverService;
+  /** 当前 MCP 端点的缺省来源：公共端点 external:mcp，内置副驾端点 ui-copilot。 */
+  readonly defaultDriver?: string;
   /**
    * 只读：会话读口（core/session 的 SessionReadPort —— 会话摘要列表 / 单条 / 事件流）。
    *

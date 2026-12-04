@@ -81,6 +81,11 @@ export function createTaskResultRoutes(service: TaskResultService | null): Route
       bad(res, 'bad instance');
       return;
     }
+    const driver = req.query.driver === undefined ? undefined : String(req.query.driver);
+    if (driver !== undefined && (driver.length === 0 || driver.length > 100)) {
+      bad(res, 'bad driver');
+      return;
+    }
     const limit = integerQuery(req.query.limit, 20, 1, 100);
     if (limit === null || (req.query.cursor !== undefined && typeof req.query.cursor !== 'string')) {
       bad(res, 'bad limit or cursor');
@@ -90,6 +95,7 @@ export function createTaskResultRoutes(service: TaskResultService | null): Route
       view,
       limit,
       ...(instanceId !== undefined ? { instanceId } : {}),
+      ...(driver !== undefined ? { driver } : {}),
       ...(typeof req.query.cursor === 'string' ? { cursor: req.query.cursor } : {}),
     };
     try {

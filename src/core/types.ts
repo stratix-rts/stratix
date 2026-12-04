@@ -551,6 +551,8 @@ export interface CharacterTask {
   readonly maxOutputEvents?: number;
   /** 调用方提供的幂等派单键；重复提交返回首次任务，不再次入队或执行。 */
   readonly idempotencyKey?: string;
+  /** 发起这次编排的驱动者；task_183 起新任务必有，老快照/老库行可缺省。 */
+  readonly driver?: string;
   /**
    * 可选隔离工作区规格。缺省 = 沿用活跃实例目录（旧行为）；给出时由 app/Node 执行环
    * 固定 base commit、创建独立 git worktree，并把分支随任务快照保留供审计。
@@ -1916,6 +1918,8 @@ export type HudCommand =
       maxOutputEvents?: number;
       /** 可选幂等派单键；core 与 SQLite 唯一索引共同防止重复执行。 */
       idempotencyKey?: string;
+      /** 派单来源；缺省为内置副驾 ui-copilot，外部 agent 必须显式携带自己的标识。 */
+      driver?: string;
       /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
       workspace?: TaskWorkspaceSpec;
       createMission?: {

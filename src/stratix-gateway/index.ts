@@ -42,6 +42,7 @@ import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
+import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
 import { initializeDatabase } from '../stratix-database';
 import { createNocoDBService, type NocoDBServiceOptions } from '../stratix-nocodb';
@@ -54,6 +55,7 @@ import agentOrchestrationRoutes from './api/routes/agentOrchestration';
 import agentTaskRoutes from './api/routes/agentTask';
 import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
+import { createDriverRoutes } from './api/routes/drivers';
 import lraRoutes from './api/routes/lra';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
 import { createPreferencesRoutes } from './api/routes/preferences';
@@ -311,9 +313,18 @@ export async function startGatewayService(
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
+    drivers: booted.drivers,
+    defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
-  app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(mcpHost, {
+  const copilotMcpHost = createCoreMcpHost({
+    store: service.store,
+    taskResults,
+    drivers: booted.drivers,
+    defaultDriver: DEFAULT_TASK_DRIVER,
+    ...(atlasMcp ? { atlas: atlasMcp } : {}),
+  });
+  app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {
     observe: (event) => booted.copilotSession?.recordMcpCall(event),
   })));
   app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost)));
@@ -330,6 +341,7 @@ export async function startGatewayService(
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
   app.use('/api/tasks', createTaskResultRoutes(taskResults));
+  app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
       preferences: booted.backendPreferences,

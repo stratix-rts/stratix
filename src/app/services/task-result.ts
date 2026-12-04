@@ -62,6 +62,8 @@ export interface TaskResultEnvelope {
   readonly taskId: string;
   readonly characterId: string;
   readonly instanceId: string | null;
+  /** 谁发起了这条任务；null 仅用于 driver 字段落地前的历史行。 */
+  readonly driver: string | null;
   readonly status: PersistedTaskStatus;
   readonly failureCode: string | null;
   readonly workspace: TaskResultWorkspace | null;
@@ -81,6 +83,7 @@ export interface TaskResultRelation {
 export interface TaskResultListFilter {
   readonly view: 'active' | 'done' | 'failed';
   readonly instanceId?: string;
+  readonly driver?: string;
   readonly cursor?: string;
   readonly limit?: number;
 }

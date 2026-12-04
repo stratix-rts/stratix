@@ -176,6 +176,9 @@ export function createStorageWriteRoutes(port: StorageWritePort | null): Router 
       ...(body.idempotencyKey === undefined || body.idempotencyKey === null
         ? {}
         : { idempotencyKey: body.idempotencyKey as string }),
+      ...(body.driver === undefined || body.driver === null
+        ? {}
+        : { driver: body.driver as string }),
       // 副本归属（@since task_161）：载荷带上就会到 —— 但**原样带上**，不预先洗形状：
       //   坏形状（非串 / 空串 / 超长）交给下面的 guardTaskRecord 判 400，
       //   静默洗成 NULL 正是本单要修的病（归属丢了却没人知道）。

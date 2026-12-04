@@ -21,9 +21,14 @@
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import {
+  DEFAULT_EXTERNAL_TASK_DRIVER,
+  normalizeTaskDriver,
+} from '../../../core/task';
+import {
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
   DEFAULT_TASK_TIMEOUT_MS,
+  DEFAULT_INSTANCE_ID,
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
   MAX_TASK_SUMMARY_LEN,
@@ -76,6 +81,7 @@ function assignmentReceipt(
     character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
     status: task.status,
     mission_id: task.missionId ?? null,
+    driver: task.driver ?? null,
     origin,
     idempotency_key: task.idempotencyKey ?? null,
     idempotent_replay: replay,
@@ -125,6 +131,7 @@ export const taskAssignTool: ToolSpec = {
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
+    'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
     'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法）。',
@@ -190,6 +197,7 @@ export const taskAssignTool: ToolSpec = {
       },
       idempotencyKey: { type: 'string', minLength: 1, maxLength: 200, description: '幂等派单键；同键重复提交返回首次任务。' },
       idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
+      driver: { type: 'string', minLength: 1, maxLength: 100, description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。' },
     },
     required: ['character', 'prompt'],
     additionalProperties: false,
@@ -201,6 +209,7 @@ export const taskAssignTool: ToolSpec = {
     'agent_not_installed',
     'character_offline',
     'task_capacity_exceeded',
+    'driver_not_active',
     'mission_not_found',
     'internal_error',
   ],
@@ -240,6 +249,10 @@ export const taskAssignTool: ToolSpec = {
     if (idempotencyKey && idempotencyKey.length > 200) {
       throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
     }
+    const driver = normalizeTaskDriver(optionalString(args, 'driver')
+      ?? host.defaultDriver
+      ?? DEFAULT_EXTERNAL_TASK_DRIVER);
+    if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -306,6 +319,15 @@ export const taskAssignTool: ToolSpec = {
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
     guardCharacter(state, characterId, 'assign');
+    const character = state.characters.find((item) => item.id === characterId);
+    const instanceId = character?.instanceId ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+    const driverRejection = host.drivers?.authorize(instanceId, driver);
+    if (driverRejection) {
+      throw new McpToolError('driver_not_active', driverRejection, {
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${instanceId} 显式接管 driver=${driver}，或改用当前活跃 driver`,
+      });
+    }
     if ((state.tasks ?? []).length >= MAX_TASKS) {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
@@ -323,6 +345,7 @@ export const taskAssignTool: ToolSpec = {
       idleTimeoutMs,
       maxOutputEvents,
       idempotencyKey,
+      driver,
       workspace,
     });
 
@@ -331,6 +354,8 @@ export const taskAssignTool: ToolSpec = {
       .filter((task) => !before.has(task.id) && task.characterId === characterId && task.prompt === prompt)
       .pop();
     if (!created) {
+      const rejection = host.drivers?.authorize(instanceId, driver);
+      if (rejection) throw new McpToolError('driver_not_active', rejection, { retryable: false });
       throw new McpToolError(
         'internal_error',
         '派单未落地：本进程没有 core 运行时接管这条命令',
@@ -371,6 +396,7 @@ export const taskListTool: ToolSpec = {
     type: 'object', properties: {
       view: { type: 'string', enum: ['active', 'done', 'failed'], default: 'active' },
       instance: { type: 'string' }, cursor: { type: 'string' },
+      driver: { type: 'string', description: '可选：只读指定来源发起的任务。' },
       limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
     }, additionalProperties: false,
   },
@@ -382,17 +408,19 @@ export const taskListTool: ToolSpec = {
     }
     const limit = optionalInteger(args, 'limit', { min: 1, max: 100 }) ?? 20;
     const instanceId = optionalString(args, 'instance');
+    const driver = optionalString(args, 'driver');
     const cursor = optionalString(args, 'cursor');
     try {
       const page: TaskResultListPage = await taskResults(host).list({
         view, limit,
         ...(instanceId ? { instanceId } : {}),
+        ...(driver ? { driver } : {}),
         ...(cursor ? { cursor } : {}),
       });
       return toToolResult({ ok: true, data: { tasks: page.tasks, next_cursor: page.nextCursor } });
     } catch (error) {
       if (error instanceof Error && error.message === 'bad cursor') {
-        throw new McpToolError('invalid_arguments', 'cursor 无效或与当前 view/instance 不匹配');
+        throw new McpToolError('invalid_arguments', 'cursor 无效或与当前 view/instance/driver 不匹配');
       }
       throw error;
     }
@@ -488,6 +516,7 @@ export const taskStatusTool: ToolSpec = {
         },
         status: task.status,
         mission_id: task.missionId ?? null,
+        driver: task.driver ?? null,
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,

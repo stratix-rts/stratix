@@ -85,6 +85,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '等在办任务收尾后重试',
   },
+  driver_not_active: {
+    message: '当前 driver 不是该项目的活跃编排者',
+    retryable: false,
+    hint: '用 stratix_driver_status 查活跃 driver，再用 stratix_driver_claim 显式接管后重试',
+  },
   mission_not_found: {
     message: '编组任务不存在',
     retryable: false,

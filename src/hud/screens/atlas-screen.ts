@@ -9,6 +9,7 @@ import type {
   AtlasCopilotSubmitResult,
 } from '../../core/project/atlas-copilot';
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
+import { DEFAULT_TASK_DRIVER, type ProjectDriverState } from '../../core/task';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import {
@@ -60,6 +61,8 @@ export interface AtlasScreenPort extends AtlasMovePort {
   setArchived(instanceId: string, archived: boolean): Promise<AtlasActionResult>;
   submitCopilot?(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
   readCopilot?(requestId: string): Promise<AtlasCopilotStatusResult>;
+  readDrivers?(): Promise<readonly ProjectDriverState[]>;
+  claimDriver?(instanceId: string, driver: string): Promise<AtlasActionResult>;
 }
 
 export type AtlasScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> & {
@@ -126,6 +129,7 @@ const ATLAS_STYLE = `
   .copilot-output { margin: var(--srf-spacing-sm) 0 0; color: var(--srf-text); font-size: var(--srf-font-size-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
   .copilot-output[data-tone="error"] { color: var(--srf-danger); }
   .copilot-output:empty { display: none; }
+  .driver-status { display: flex; align-items: center; gap: var(--srf-spacing-sm); flex-wrap: wrap; margin: 0 0 var(--srf-spacing-sm); padding: var(--srf-spacing-sm); color: var(--srf-accent); border: var(--srf-border-width) solid var(--srf-accent); border-radius: var(--srf-radius); background: var(--srf-bg); font-size: var(--srf-font-size-sm); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--srf-spacing-lg); }
   .card {
     position: relative;
@@ -254,7 +258,11 @@ function badge(label: string, value: string | number, kind?: string): HTMLElemen
   return el;
 }
 
-function buildCard(card: AtlasCardModel, inViewport = true): HTMLElement {
+function buildCard(
+  card: AtlasCardModel,
+  inViewport = true,
+  driver?: ProjectDriverState,
+): HTMLElement {
   const el = element('article', 'card');
   // 轻量降级与视口外摘要都只保留名称、状态色和计数，不创建单位/战场节点。
   const summaryOnly = card.renderMode === 'light' || !inViewport;
@@ -308,6 +316,11 @@ function buildCard(card: AtlasCardModel, inViewport = true): HTMLElement {
     badge('未读', card.unreadNotificationCount, card.unreadNotificationCount > 0 ? 'unread' : undefined),
   );
   if (card.sandbox) badges.appendChild(badge('', '默认沙盒'));
+  if (driver && driver.driver !== DEFAULT_TASK_DRIVER) {
+    const external = badge('外部驱动', driver.driver, 'anomaly');
+    external.dataset.role = 'external-driver-badge';
+    badges.appendChild(external);
+  }
   for (const label of card.anomalyLabels) {
     badges.appendChild(badge('', label, label === '目录丢失' ? 'missing' : 'anomaly'));
   }
@@ -348,6 +361,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
     private _deps: AtlasScreenDeps | null = null;
     private _state: WorldState | null = null;
     private _projection: AtlasProjection | null = null;
+    private _drivers: readonly ProjectDriverState[] = [];
     private _model: AtlasViewModel = resolveAtlasViewModel(null, null);
     private _unsubscribe: (() => void) | null = null;
     private _showArchived = false;
@@ -422,6 +436,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
               <span class="copilot-hint">常驻会话 + 全局 MCP · 歧义先确认 · CLI 不可用时明确降级</span>
               <button class="btn" type="button" data-action="copilot-settings" data-role="copilot-settings">配置模型与副驾</button>
             </div>
+            <div class="driver-status" data-role="driver-status" aria-live="polite" hidden></div>
             <div class="copilot-row">
               <textarea class="copilot-input" data-role="copilot-input" rows="1" aria-label="告诉全局副驾要完成的工作" placeholder="例如：让 Alpha 修复接口，然后让 Beta 更新页面"></textarea>
               <button class="btn primary copilot-send" type="button" data-action="copilot-submit" data-role="copilot-submit">发送</button>
@@ -497,9 +512,13 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
       if (!this._projection) this.setStatus('正在读取真实项目与 Agent 状态…');
       try {
-        const projection = await port.read();
+        const [projection, drivers] = await Promise.all([
+          port.read(),
+          port.readDrivers?.() ?? Promise.resolve([]),
+        ]);
         if (!this._connected || version !== this._requestVersion) return;
         this._projection = projection;
+        this._drivers = drivers;
         this.setStatus('');
       } catch (error) {
         if (!this._connected || version !== this._requestVersion) return;
@@ -579,6 +598,7 @@ export function defineAtlasScreen(): typeof HTMLElement {
     }
 
     private renderCopilot(): void {
+      this.renderDriverStatus();
       const submit = this.query<HTMLButtonElement>('copilot-submit');
       if (submit) {
         submit.disabled = this._copilotBusy || !this._deps?.port?.submitCopilot;
@@ -586,6 +606,34 @@ export function defineAtlasScreen(): typeof HTMLElement {
       }
       const output = this.query('copilot-output');
       if (output) output.textContent = this._copilotOutput;
+    }
+
+    private renderDriverStatus(): void {
+      const status = this.query('driver-status');
+      if (!status) return;
+      const external = this._drivers.filter((state) => state.driver !== DEFAULT_TASK_DRIVER);
+      status.hidden = external.length === 0;
+      if (external.length === 0) {
+        status.replaceChildren();
+        return;
+      }
+      const cards = [...this._model.cards, ...this._model.archivedCards];
+      const label = external.map((state) => {
+        const project = cards.find((card) => card.instanceId === state.instanceId)?.projectName ?? state.instanceId;
+        return `${project}（${state.driver}）`;
+      }).join('、');
+      status.replaceChildren(element(
+        'span',
+        undefined,
+        `当前由外部 agent 驱动：${label}。内置副驾在这些项目仅只读观察与解释，不会派单。`,
+      ));
+      for (const state of external) {
+        const reclaim = element('button', 'btn', '交还内置副驾');
+        reclaim.type = 'button';
+        reclaim.dataset.action = 'claim-copilot';
+        reclaim.dataset.instanceId = state.instanceId;
+        status.appendChild(reclaim);
+      }
     }
 
     private setCopilotOutput(text: string, error = false): void {
@@ -710,7 +758,11 @@ export function defineAtlasScreen(): typeof HTMLElement {
           else if (card.renderMode === 'live') liveCards += 1;
           else if (card.renderMode === 'static') staticCards += 1;
           else lightCards += 1;
-          const node = buildCard(card, inViewport);
+          const node = buildCard(
+            card,
+            inViewport,
+            this._drivers.find((state) => state.instanceId === card.instanceId),
+          );
           nodes.push(node);
           return node;
         });
@@ -927,6 +979,11 @@ export function defineAtlasScreen(): typeof HTMLElement {
         }
         const instanceId = action.dataset.instanceId;
         if (!instanceId) return;
+        if (kind === 'claim-copilot') {
+          const port = this._deps?.port;
+          if (port?.claimDriver) void this.mutate(() => port.claimDriver!(instanceId, DEFAULT_TASK_DRIVER));
+          return;
+        }
         if (kind === 'enter') { this.enter(instanceId); return; }
         if (kind === 'archive' || kind === 'unarchive') {
           const port = this._deps?.port;

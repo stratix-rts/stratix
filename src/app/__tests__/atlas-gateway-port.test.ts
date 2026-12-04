@@ -12,6 +12,8 @@ import type { AtlasAgentMoveInput, AtlasAgentMoveResult } from '../services/atla
 import { createAtlasInstanceService } from '../services/atlas-instance-service';
 import { createInstanceRegistryWithDefaultSandbox } from '../services/persistence/default-sandbox';
 import { createAtlasRoutes } from '../../stratix-gateway/api/routes/atlas';
+import { createDriverRoutes } from '../../stratix-gateway/api/routes/drivers';
+import { createTaskDriverService } from '../services/task-driver';
 
 const NOW = 1_700_000_000_000;
 
@@ -20,6 +22,7 @@ describe('Atlas gateway 端口', () => {
   let baseUrl: string;
   let projection: AtlasProjection;
   let registry: ReturnType<typeof createInstanceRegistryWithDefaultSandbox>;
+  const drivers = createTaskDriverService({ now: () => NOW });
   const move = jest.fn(async (_input: AtlasAgentMoveInput): Promise<AtlasAgentMoveResult> => ({
     ok: true,
     characterId: 'agent_one',
@@ -59,6 +62,7 @@ describe('Atlas gateway 端口', () => {
     });
     const app = express();
     app.use(express.json());
+    app.use('/api/drivers', createDriverRoutes(drivers));
     app.use('/api/atlas', createAtlasRoutes({
       projection: { snapshot: async () => projection },
       instances,
@@ -71,7 +75,7 @@ describe('Atlas gateway 端口', () => {
           reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口完成', segments: [],
         } : null,
         audit: () => [{
-          id: 'audit_http', requestId: 'req_http', at: NOW, action: 'task_assigned', taskId: 'task_http',
+          id: 'audit_http', requestId: 'req_http', at: NOW, action: 'task_assigned', taskId: 'task_http', driver: 'ui-copilot',
         }],
         history: () => [{
           id: 'msg_http', requestId: 'req_http', at: NOW, role: 'assistant' as const,
@@ -133,12 +137,25 @@ describe('Atlas gateway 端口', () => {
       success: true,
       data: [{ action: 'task_assigned', taskId: 'task_http' }],
     });
+    const wrongDriver = await fetch(`${baseUrl}/api/atlas/copilot/audit?limit=10&driver=xunji`);
+    expect(await wrongDriver.json()).toMatchObject({ success: true, data: [] });
     const history = await fetch(`${baseUrl}/api/atlas/copilot/history?limit=10`);
     expect(history.status).toBe(200);
     expect(await history.json()).toMatchObject({
       success: true,
       data: [{ text: '接口完成', sessionId: 'session_http' }],
     });
+  });
+
+  it('driver 状态与显式切换走真实 HTTP，端口读回同一后端状态', async () => {
+    const port = createAtlasGatewayPort({ baseUrl });
+    expect(await port.claimDriver?.('wsp_alpha', 'xunji:main')).toEqual({ ok: true });
+    expect(await port.readDrivers?.()).toEqual([
+      { instanceId: 'wsp_alpha', driver: 'xunji:main', updatedAt: NOW },
+    ]);
+    expect(drivers.authorize('wsp_alpha', 'ui-copilot')).toContain('只读观察与解释');
+    expect(await port.claimDriver?.('wsp_alpha', 'ui-copilot')).toEqual({ ok: true });
+    expect(drivers.get('wsp_alpha').driver).toBe('ui-copilot');
   });
 
   it('服务错误变成可读结果，不伪装成功', async () => {

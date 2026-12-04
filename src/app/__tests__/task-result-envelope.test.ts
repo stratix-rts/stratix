@@ -108,9 +108,9 @@ test('批量 HTTP 按状态与实例过滤，keyset 游标翻页无重漏且防�
   await db.initialize();
   ensureCharacterTasksTable(db);
   const rows = [
-    task({ id: 'task_a1', status: 'completed', output: 'ok', createdAt: 100, endedAt: 500 }),
-    task({ id: 'task_a2', status: 'completed', output: 'ok', createdAt: 200, endedAt: 400 }),
-    task({ id: 'task_a3', status: 'completed', output: 'ok', createdAt: 300, endedAt: 300 }),
+    task({ id: 'task_a1', status: 'completed', output: 'ok', createdAt: 100, endedAt: 500, driver: 'xunji:main' }),
+    task({ id: 'task_a2', status: 'completed', output: 'ok', createdAt: 200, endedAt: 400, driver: 'xunji:main' }),
+    task({ id: 'task_a3', status: 'completed', output: 'ok', createdAt: 300, endedAt: 300, driver: 'ui-copilot' }),
     task({ id: 'task_b1', status: 'completed', output: 'ok', createdAt: 400, endedAt: 600, instanceId: 'wsp_b' }),
     task({ id: 'task_running', status: 'running', createdAt: 500, startedAt: 700 }),
     task({ id: 'task_failed', status: 'failed', output: '空闲超时：没有输出', createdAt: 600, endedAt: 800 }),
@@ -134,6 +134,12 @@ test('批量 HTTP 按状态与实例过滤，keyset 游标翻页无重漏且防�
     expect(second.data.tasks.map((item) => item.taskId)).toEqual(['task_a3']);
     expect(second.data.nextCursor).toBeNull();
     expect([...first.data.tasks, ...second.data.tasks].map((item) => item.taskId)).not.toContain('task_b1');
+    expect((await service.get('task_a1'))?.driver).toBe('xunji:main');
+    const byDriver = await (await fetch(
+      `${base}?view=done&instance=wsp_a&driver=${encodeURIComponent('xunji:main')}`,
+    )).json() as { data: { tasks: Array<{ taskId: string; driver: string }> } };
+    expect(byDriver.data.tasks.map((item) => item.taskId)).toEqual(['task_a1', 'task_a2']);
+    expect(byDriver.data.tasks.every((item) => item.driver === 'xunji:main')).toBe(true);
 
     const active = await (await fetch(`${base}?view=active&instance=wsp_a`)).json() as {
       data: { tasks: Array<{ taskId: string }> };

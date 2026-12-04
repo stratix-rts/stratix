@@ -328,6 +328,10 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN idempotency_key TEXT');
       changed = true;
     }
+    if (!columns.has('driver')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN driver TEXT');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -373,7 +377,8 @@ export class StratixDatabase {
           timeout_ms INTEGER,
           idle_timeout_ms INTEGER,
           max_output_events INTEGER,
-          idempotency_key TEXT
+          idempotency_key TEXT,
+          driver TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -418,11 +423,12 @@ export class StratixDatabase {
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
         max_output_events INTEGER,
-        idempotency_key TEXT
+        idempotency_key TEXT,
+        driver TEXT
       );
       INSERT INTO character_tasks_v5
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v5 RENAME TO character_tasks;
@@ -466,11 +472,12 @@ export class StratixDatabase {
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
         max_output_events INTEGER,
-        idempotency_key TEXT
+        idempotency_key TEXT,
+        driver TEXT
       );
       INSERT INTO character_tasks_v7
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v7 RENAME TO character_tasks;
@@ -1622,7 +1629,8 @@ export class StratixDatabase {
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
         max_output_events INTEGER,
-        idempotency_key TEXT
+        idempotency_key TEXT,
+        driver TEXT
       );
 
       -- 索引
