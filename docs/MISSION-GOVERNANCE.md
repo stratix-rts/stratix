@@ -79,5 +79,5 @@
 ## 8. 任务引擎归属决定（2026-12-04 20:36 owner 拍板）
 
 - **先在 Stratix 内抽纯 TS 包 `@stratix/task-engine`**（状态机/brief/依赖/门禁/就绪队列/结果信封，不依赖 Electron），边界清晰、可独立测试、可被其他 Node 项目复用。
-- **Go 任务引擎往后排，且归属 LRA 项目**（不在 Stratix 里另起 Go 模块）；若未来要做，用 MCP/HTTP 与 Stratix 对接，先 spike 验证跨语言代价再谈迁移。
+- **Stratix 不混入任何 Go 代码**（owner 2026-12-04 20:37 明确）。Go 任务引擎若未来要做，**只在 LRA 项目里**，与 Stratix 仅通过 MCP/HTTP 交互，先进程外对接，不存在同仓混合。
 - 原则：先抽边界，再换语言；最简单方案优先。
