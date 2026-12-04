@@ -17,20 +17,14 @@
  *     @since v3.6（task_115）：**皮肤有回读通道了** —— 真相源是主题控制器（token + localStorage
  *     记忆），adapter 暴露 themeId / subscribeTheme；本屏的高亮直接读它，不再自存一份
  *     （自存那份在「刷新后恢复皮肤」时会和真相对不上 —— 高亮指向旧皮肤，肉眼看着像没切成功）。
- *   - 偏好：**本机持久层（localStorage）** —— 四个开关统一口径，见下「偏好为什么走 localStorage」。
+ *   - 纯展示偏好：通知 / 音效 / 单位名字仍在本机 localStorage；皮肤由主题控制器持有。
+ *   - 上下文注入：@since task_180 唯一真相在 service 的 dataDir，经 BackendPreferencesPort 读写。
+ *     旧 STRATIX_CONTEXT_TOGGLE_KEY 只供组合根首次启动迁移，本屏不读、不写它。
+ *   - 模型与副驾：非敏感配置同样落后端；Key 只经端口进入系统凭据服务，密码框不回显。
  *   - 危险区：破坏性动作，一律两步确认（先点按钮 → 弹确认框 → 再点确认）才发命令。
  *
- * ★ 偏好为什么走 localStorage（@since v3.6，task_116 —— 死功能 #4 的根因与修法）：
- *   ① **WorldState 是进程内状态，刷新即回默认值** —— 偏好要「刷新后仍保持」，真相必须落在
- *      本机持久层。core 的 WorldState.settings 满足不了这条验收。
- *   ② **core 从未接线 settings.set**：store.setPreference 是 v3.5 就有的落库入口，但命令分发
- *      那一段一直是 TODO —— HUD 派发 settings.set 只换来一条 console 警告「未处理 command」，
- *      界面等不到广播回来，按钮看着就是"点不动"（死功能报告 #4 的原症状）。
- *   ⇒ 偏好四行（通知提示 / 音效 / 上下文注入 / 单位名字）**统一走 localStorage 直写**：
- *      值现读现写（'0' = 关，其余 = 开），写完立刻重画 → 文字在「开 / 关」之间翻转，
- *      刷新后仍是上次那个值。本屏**不再**发 settings.set（发出去也没有消费方）。
- *      键名冻结在 core/types.ts（通知 / 上下文注入 / 单位名字三键）与 hud/sound-engine.ts
- *      （音效总开关与音量 —— 两个读侧都在 HUD 侧，键归声音引擎管），两侧不各抄字面量。
+ * 历史说明：task_116 曾把四个偏好统一写 localStorage；task_180 只拆出跨进程上下文开关，
+ * 其余三行保持原路径，避免把纯展示偏好无差别搬进后端。
  *
  * ★ 音量为什么接声音引擎（@since v3.6，task_116 —— 死功能 #5 的根因与修法；
  *   @since v3.7，task_130 —— 双键收敛）：
@@ -59,9 +53,14 @@
  *   core 每次状态变更都全量广播，本屏用 settingsSignature 判重 —— 只有偏好值变了才重绘，
  *   单位 / 任务 / 日志的变动一律不触发本屏重渲染。
  *
- * 本屏不渲染任何用户输入（所有文案都是契约内的静态标签），因此不需要 HTML 转义函数。
+ * 动态配置值一律经 escapeHtml 渲染；API Key 只从密码框短暂取出，绝不拼进 DOM。
  */
 
+import type {
+  CopilotModelInput,
+  CopilotModelSnapshot,
+  CopilotModelSource,
+} from '../../core/preferences';
 import {
   STRATIX_CONTEXT_TOGGLE_KEY,
   STRATIX_NAMETAGS_TOGGLE_KEY,
@@ -89,6 +88,7 @@ import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 import type { ThemeId } from '../theme/theme-controller';
 import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
 
+import type { BackendPreferencesPort } from './backend-preferences-port';
 import {
   DEFAULT_COPILOT_AGENT,
   isBuiltinAgentKind,
@@ -109,6 +109,8 @@ export type SettingsScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> &
   Pick<HudBusAdapter, 'themeId' | 'subscribeTheme'> & {
     /** 组合根附加的 service 端口；main-screen 原样透传 adapter。 */
     readonly copilotAgents?: import('./copilot-agent-port').CopilotAgentPort | null;
+    /** 上下文与模型的后端唯一真相源。 */
+    readonly backendPreferences?: BackendPreferencesPort | null;
   };
 
 // ============================================================================
@@ -126,8 +128,7 @@ export type PreferenceId = 'notificationsEnabled' | 'sfx' | 'context' | 'nametag
 
 /** 偏好开关的展示元数据 + 存储口径。
  *   why 四行统一走 localStorage（@since v3.6，task_116）：见文件头「偏好为什么走 localStorage」。
- *   storageKey 是本机持久层的键（'0' = 关；无键 / 其它值 = 开）—— DOM 上带出来
- *   （data-storage-key），单测与 e2e 不用猜键名就能断言"写进了哪一格"。 */
+ *   storageKey 对纯展示行是本机持久层键；context 行保留旧键仅作迁移标识，运行时严禁读写。 */
 export interface PreferenceRowSpec {
   readonly id: PreferenceId;
   readonly label: string;
@@ -245,13 +246,13 @@ export function writePreference(storageKey: string, enabled: boolean): void {
 }
 
 /** 读全部偏好开关的当前值（四个键各读一次 —— 渲染前调一次，不在渲染里反复读）。 */
-export function resolvePreferences(): Readonly<Record<PreferenceId, boolean>> {
+export function resolvePreferences(contextEnabled = true): Readonly<Record<PreferenceId, boolean>> {
   // 老键迁移（@since v3.7，task_130）：音效行读的是收敛后的唯一键，老用户机器上的
   //   老键值必须先搬过来，否则这一行会显示"开"而实际是老键里的"关"。
   migrateLegacySoundPreferences();
   const values = {} as Record<PreferenceId, boolean>;
   for (const row of PREFERENCE_ROWS) {
-    values[row.id] = readPreference(row.storageKey);
+    values[row.id] = row.id === 'context' ? contextEnabled : readPreference(row.storageKey);
   }
   return values;
 }
@@ -262,9 +263,11 @@ export function resolvePreferences(): Readonly<Record<PreferenceId, boolean>> {
  *   why 不含 core 状态：偏好真相在本机持久层（localStorage），core 广播与本屏显示无关。
  *   why 含 localStorage 值：本屏之外的写入方（未来的设置同步）改了值也要跟上 —— 一行字符串的代价。
  */
-export function settingsSignature(): string {
+export function settingsSignature(contextEnabled = true): string {
   migrateLegacySoundPreferences();
-  return PREFERENCE_ROWS.map((row) => (readPreference(row.storageKey) ? '1' : '0')).join('');
+  return PREFERENCE_ROWS.map((row) => (
+    row.id === 'context' ? contextEnabled : readPreference(row.storageKey)
+  ) ? '1' : '0').join('');
 }
 
 /** 自定义元素的对外形状（测试与挂载方按它断言）。 */
@@ -307,6 +310,7 @@ export function defineSettingsScreen(): typeof HTMLElement {
     private _unsubscribe: (() => void) | null = null;
     /** 皮肤订阅的退订闭包（@since v3.6，task_115）：皮肤从别处变了 → 高亮跟上。 */
     private _unsubscribeTheme: (() => void) | null = null;
+    private _unsubscribeContext: (() => void) | null = null;
     private _listenersBound = false;
     // 自定义 agent 注册（@since v3.32，task_056）：端口 + 注册行快照（异步拉，拉到后补画）。
     private _customAgents: CustomAgentsPort | null = null;
@@ -318,6 +322,19 @@ export function defineSettingsScreen(): typeof HTMLElement {
     private _copilotSaving = false;
     private _copilotNotice: string | null = null;
     private _copilotLoadGeneration = 0;
+    private _contextEnabled = true;
+    private _contextLoaded = false;
+    private _contextSaving = false;
+    private _contextNotice: string | null = null;
+    private _model: CopilotModelSnapshot = {
+      source: 'cli', endpoint: '', model: '', hasApiKey: false, configured: true,
+      status: 'configured', statusText: '正在读取后端模型配置…', credentialError: null, lastCheck: null,
+    };
+    private _modelSourceDraft: CopilotModelSource = 'cli';
+    private _modelLoaded = false;
+    private _modelSaving = false;
+    private _modelTesting = false;
+    private _modelNotice: string | null = null;
     // 危险区确认框（@since v3.6，task_116）：遮挡控制器 + 自兜底的 ESC 监听。
     private _occlusion: OcclusionController | null = null;
     private _escBound = false;
@@ -357,7 +374,11 @@ export function defineSettingsScreen(): typeof HTMLElement {
      */
     get currentThemeId(): ThemeId { return this._adapter?.themeId ?? 'default'; }
     get model(): SettingsScreenModel {
-      return { themeId: this.currentThemeId, preferences: resolvePreferences(), pending: this._pending };
+      return {
+        themeId: this.currentThemeId,
+        preferences: resolvePreferences(this._contextEnabled),
+        pending: this._pending,
+      };
     }
 
     connectedCallback(): void {
@@ -369,6 +390,8 @@ export function defineSettingsScreen(): typeof HTMLElement {
       this.refresh();
       this.renderConfirm();
       this.loadCopilotAgent();
+      this.loadBackendPreferences();
+      this.loadModel();
       if (this._customAgents) this.loadCustomAgents();
     }
 
@@ -381,7 +404,7 @@ export function defineSettingsScreen(): typeof HTMLElement {
     refresh(): void {
       const detected = (this._state?.detectedAgents ?? [])
         .map((agent) => `${agent.kind}:${agent.installed}:${agent.status}`).join('|');
-      const key = `${settingsSignature()}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${detected}`;
+      const key = `${settingsSignature(this._contextEnabled)}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${this._contextLoaded}:${this._contextSaving}:${this._contextNotice ?? ''}|${this._model.status}:${this._modelNotice ?? ''}|${detected}`;
       if (key === this._lastRenderKey) return;
       this._lastRenderKey = key;
       this.renderBody();
@@ -397,9 +420,16 @@ export function defineSettingsScreen(): typeof HTMLElement {
       // 皮肤订阅（@since v3.6，task_115）：设置屏开着时用户可能从顶栏 ⋯ 菜单切皮肤 ——
       //   高亮必须跟上，否则看着像「切了没生效」。
       this._unsubscribeTheme = this._adapter.subscribeTheme(() => this.refresh());
+      this._unsubscribeContext = this._adapter.backendPreferences?.subscribeContext?.((enabled) => {
+        this._contextEnabled = enabled;
+        this._contextLoaded = true;
+        if (this.isConnected) this.renderBody();
+      }) ?? null;
     }
 
     private releaseAdapter(): void {
+      this._unsubscribeContext?.();
+      this._unsubscribeContext = null;
       this._unsubscribeTheme?.();
       this._unsubscribeTheme = null;
       if (!this._unsubscribe) return;
@@ -420,12 +450,13 @@ export function defineSettingsScreen(): typeof HTMLElement {
     }
 
     /**
-     * 偏好开关：写本机持久层（localStorage）+ 本屏重画（@since v3.6，task_116）。
-     *   why 不发 settings.set：core 从未接线那条命令，派发出去只会等不到广播（死功能 #4）；
-     *   why 不做"本地乐观更新"：写完 localStorage 立刻**重读**再画 —— 值来自持久层，
-     *   不是内存里的临时计数，所以刷新后仍是同一个值（这正是验收要的"刷新后仍保持"）。
+     * 纯展示偏好写 localStorage；上下文注入单列走 BackendPreferencesPort。
      */
     private togglePreference(row: PreferenceRowSpec): void {
+      if (row.id === 'context') {
+        this.toggleContext();
+        return;
+      }
       const next = !readPreference(row.storageKey);
       // 音效行走声音引擎的写入口（@since v3.8，task_139）：写完广播一声，
       //   顶栏那个声音钮立刻跟着变（图标 / aria-pressed）—— 以前两处各写各的，
@@ -433,6 +464,41 @@ export function defineSettingsScreen(): typeof HTMLElement {
       if (row.storageKey === SOUND_ENABLED_KEY) writeSoundEnabled(next);
       else writePreference(row.storageKey, next);
       this.renderBody();
+    }
+
+    private toggleContext(): void {
+      const port = this._adapter?.backendPreferences;
+      if (!port || this._contextSaving || !this._contextLoaded) return;
+      this._contextSaving = true;
+      this._contextNotice = '正在写入后端偏好…';
+      this.renderBody();
+      void port.setContext(!this._contextEnabled)
+        .then((saved) => {
+          this._contextEnabled = saved.contextEnabled;
+          this._contextNotice = null;
+        })
+        .catch((error: unknown) => {
+          this._contextNotice = `保存失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          this._contextSaving = false;
+          if (this.isConnected) this.renderBody();
+        });
+    }
+
+    private loadBackendPreferences(): void {
+      const port = this._adapter?.backendPreferences;
+      if (!port || this._contextLoaded) return;
+      void port.getContext()
+        .then((saved) => {
+          this._contextEnabled = saved.contextEnabled;
+          this._contextLoaded = true;
+          this._contextNotice = null;
+        })
+        .catch((error: unknown) => {
+          this._contextNotice = `后端偏好读取失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => { if (this.isConnected) this.renderBody(); });
     }
 
     /**
@@ -586,6 +652,16 @@ export function defineSettingsScreen(): typeof HTMLElement {
           .row-label { font-weight: var(--srf-font-weight-semibold); }
           .row-hint { color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); }
           .row-ctl { display: flex; align-items: center; gap: var(--srf-spacing-sm); }
+          .field {
+            min-width: 220px; max-width: 320px; box-sizing: border-box;
+            padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
+            color: var(--srf-text); background: var(--srf-bg);
+            border: var(--srf-border-width) solid var(--srf-border-strong);
+            border-radius: var(--srf-radius); font-family: var(--srf-font-ui);
+          }
+          .field:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          [data-role="model-status"][data-status="ready"] { color: var(--srf-success); }
+          [data-role="model-status"][data-status="error"] { color: var(--srf-danger); }
           button.ctl {
             padding: var(--srf-spacing-xs) var(--srf-spacing-md);
             background: transparent;
@@ -744,6 +820,18 @@ export function defineSettingsScreen(): typeof HTMLElement {
         return;
       }
 
+      // 模型配置动作：Key 只从密码框取出并直接交给端口，不写入组件状态或 localStorage。
+      const modelSave = target.closest<HTMLElement>('button[data-role="model-save"]');
+      if (modelSave) {
+        this.saveModel();
+        return;
+      }
+      const modelTest = target.closest<HTMLElement>('button[data-role="model-test"]');
+      if (modelTest) {
+        this.testModel();
+        return;
+      }
+
       // 偏好开关（@since v3.6，task_116）：四行统一走 localStorage 直写 —— 一条路径处理，
       // 行与键的对应关系在 PREFERENCE_ROWS 词表里（DOM 上带 data-storage-key 可断言）。
       const pref = target.closest<HTMLElement>('button[data-pref]');
@@ -791,6 +879,14 @@ export function defineSettingsScreen(): typeof HTMLElement {
 
     private onChange(ev: Event): void {
       const target = ev.target as HTMLSelectElement | null;
+      if (target?.getAttribute('data-role') === 'model-source') {
+        if (target.value === 'cli' || target.value === 'custom-api') {
+          this._modelSourceDraft = target.value;
+          this._modelNotice = null;
+          this.renderBody();
+        }
+        return;
+      }
       if (target?.getAttribute('data-role') !== 'copilot-agent') return;
       const kind = target.value;
       const option = resolveCopilotAgentOptions(this._state).find((item) => item.kind === kind);
@@ -851,8 +947,75 @@ export function defineSettingsScreen(): typeof HTMLElement {
         });
     }
 
+    private loadModel(): void {
+      const port = this._adapter?.backendPreferences;
+      if (!port || this._modelLoaded) return;
+      void port.getModel()
+        .then((snapshot) => {
+          this._model = snapshot;
+          this._modelSourceDraft = snapshot.source;
+          this._modelLoaded = true;
+          this._modelNotice = null;
+        })
+        .catch((error: unknown) => {
+          this._modelNotice = `模型配置读取失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => { if (this.isConnected) this.renderBody(); });
+    }
+
+    private saveModel(): void {
+      const port = this._adapter?.backendPreferences;
+      if (!port || this._modelSaving || this._modelTesting) return;
+      const source = this._modelSourceDraft;
+      const input: CopilotModelInput = { source };
+      if (source === 'custom-api') {
+        const endpoint = this.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-endpoint"]')?.value ?? '';
+        const model = this.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-name"]')?.value ?? '';
+        const apiKey = this.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-api-key"]')?.value ?? '';
+        Object.assign(input, { endpoint, model, ...(apiKey ? { apiKey } : {}) });
+      }
+      this._modelSaving = true;
+      this._modelNotice = '正在保存模型配置…';
+      this.renderBody();
+      void port.saveModel(input)
+        .then((snapshot) => {
+          this._model = snapshot;
+          this._modelSourceDraft = snapshot.source;
+          this._modelLoaded = true;
+          this._modelNotice = `已保存：${snapshot.statusText}`;
+        })
+        .catch((error: unknown) => {
+          this._modelNotice = `保存失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          this._modelSaving = false;
+          if (this.isConnected) this.renderBody();
+        });
+    }
+
+    private testModel(): void {
+      const port = this._adapter?.backendPreferences;
+      if (!port || this._modelSaving || this._modelTesting) return;
+      this._modelTesting = true;
+      this._modelNotice = '正在发起真实最小调用…';
+      this.renderBody();
+      void port.testModel()
+        .then(async (result) => {
+          this._modelNotice = result.message;
+          this._model = await port.getModel();
+        })
+        .catch((error: unknown) => {
+          this._modelNotice = `自检失败：${error instanceof Error ? error.message : String(error)}`;
+        })
+        .finally(() => {
+          this._modelTesting = false;
+          if (this.isConnected) this.renderBody();
+        });
+    }
+
     private renderCopilotAgent(): string {
       const port = this._adapter?.copilotAgents;
+      const preferences = this._adapter?.backendPreferences;
       const detected = resolveCopilotAgentOptions(this._state);
       const currentRow = detected.find((option) => option.kind === this._copilotCurrent);
       const rows = currentRow || detected.length === 0 ? detected : [
@@ -874,9 +1037,38 @@ export function defineSettingsScreen(): typeof HTMLElement {
       `).join('');
       const hint = this._copilotNotice
         ?? (port ? '修改后写入 service 配置；下一条副驾消息会使用新 Agent 开启对应会话。' : '副驾设置服务未连接，当前只能显示缺省值。');
+      const custom = this._modelSourceDraft === 'custom-api';
+      const customRows = custom ? `
+        <div class="row">
+          <div class="row-text"><span class="row-label">API 地址</span><span class="row-hint">OpenAI 兼容 base URL 或完整 /chat/completions 地址</span></div>
+          <input class="field" data-role="model-endpoint" type="url" value="${escapeHtml(this._model.endpoint)}" placeholder="https://api.openai.com/v1" />
+        </div>
+        <div class="row">
+          <div class="row-text"><span class="row-label">模型名</span><span class="row-hint">例如 gpt-4o-mini；自检会真实调用这个模型</span></div>
+          <input class="field" data-role="model-name" value="${escapeHtml(this._model.model)}" placeholder="gpt-4o-mini" />
+        </div>
+        <div class="row">
+          <div class="row-text"><span class="row-label">API Key</span><span class="row-hint">${this._model.hasApiKey ? '已存入系统凭据服务；留空表示不更换' : '仅写入桌面凭据服务，不进入配置文件'}</span></div>
+          <input class="field" data-role="model-api-key" type="password" value="" autocomplete="new-password" placeholder="${this._model.hasApiKey ? '留空保持原 Key' : '输入 API Key'}" />
+        </div>
+      ` : `
+        <div class="row">
+          <div class="row-text"><span class="row-label">本机 CLI</span><span class="row-hint">无需 API Key；上方选择已安装 Agent，探测不可用时副驾自动降级为规则路由。</span></div>
+        </div>
+      `;
       return `
         <div class="group" data-group="copilot-agent">
-          <div class="group-name">副驾 Agent</div>
+          <div class="group-name">模型与副驾</div>
+          <div class="row">
+            <div class="row-text">
+              <span class="row-label">模型来源</span>
+              <span class="row-hint" data-role="model-status" data-status="${this._model.status}">${escapeHtml(this._modelNotice ?? this._model.statusText)}</span>
+            </div>
+            <select class="field" data-role="model-source" aria-label="模型来源" ${preferences && !this._modelSaving ? '' : 'disabled'}>
+              <option value="cli" ${custom ? '' : 'selected'}>本机 CLI</option>
+              <option value="custom-api" ${custom ? 'selected' : ''}>自定义 API</option>
+            </select>
+          </div>
           <div class="row">
             <div class="row-text">
               <span class="row-label">默认副驾</span>
@@ -884,10 +1076,18 @@ export function defineSettingsScreen(): typeof HTMLElement {
               <span class="row-hint" data-role="copilot-agent-notice">${escapeHtml(hint)}</span>
             </div>
             <div class="row-ctl">
-              <select class="ctl" data-role="copilot-agent" aria-label="副驾 Agent"
+              <select class="field" data-role="copilot-agent" aria-label="副驾 Agent"
                       ${port && !this._copilotSaving ? '' : 'disabled'}>
                 ${options || `<option value="${this._copilotCurrent}" selected disabled>${escapeHtml(agentKindLabel(this._copilotCurrent))}（等待探测）</option>`}
               </select>
+            </div>
+          </div>
+          ${customRows}
+          <div class="row">
+            <div class="row-text"><span class="row-hint">自检针对已保存配置；失败会返回真实 HTTP、网络或超时原因。</span></div>
+            <div class="row-ctl">
+              <button type="button" class="ctl" data-role="model-save" ${preferences && !this._modelSaving && !this._modelTesting ? '' : 'disabled'}>${this._modelSaving ? '保存中…' : '保存配置'}</button>
+              ${custom ? `<button type="button" class="ctl" data-role="model-test" ${preferences && this._model.configured && !this._modelSaving && !this._modelTesting ? '' : 'disabled'}>${this._modelTesting ? '自检中…' : '连通性自检'}</button>` : ''}
             </div>
           </div>
         </div>
@@ -1000,20 +1200,23 @@ export function defineSettingsScreen(): typeof HTMLElement {
      */
     private renderPreferences(): string {
       const rows = PREFERENCE_ROWS.map((row) => {
-        const on = readPreference(row.storageKey);
+        const on = row.id === 'context' ? this._contextEnabled : readPreference(row.storageKey);
         // 音效行多一个音量控件（@since v3.6，task_116）：档位按钮 + 滑条，写声音引擎的音量键。
         const extra = row.id === 'sfx' ? this.renderSfxVolume() : '';
         const legacy = row.legacyAttr ? ` ${row.legacyAttr}="1"` : '';
+        const disabled = row.id === 'context'
+          && (!this._adapter?.backendPreferences || !this._contextLoaded || this._contextSaving);
+        const hint = row.id === 'context' && this._contextNotice ? this._contextNotice : row.hint;
         return `
           <div class="row" data-pref-row="${row.id}">
             <div class="row-text">
               <span class="row-label">${row.label}</span>
-              <span class="row-hint">${row.hint}</span>
+              <span class="row-hint"${row.id === 'context' ? ' data-role="context-notice"' : ''}>${escapeHtml(hint)}</span>
             </div>
             <div class="row-ctl">
               ${extra}
               <button type="button" class="ctl" role="switch" aria-checked="${on}"
-                      data-pref="${row.id}" data-storage-key="${row.storageKey}"${legacy}>${on ? '开' : '关'}</button>
+                      data-pref="${row.id}" data-storage-key="${row.storageKey}"${legacy}${disabled ? ' disabled' : ''}>${on ? '开' : '关'}</button>
             </div>
           </div>
         `;

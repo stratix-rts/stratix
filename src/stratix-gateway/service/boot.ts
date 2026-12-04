@@ -52,8 +52,17 @@ import {
   createAtlasProjectionService,
   type AtlasProjectionService,
 } from '../../app/services/atlas-projection-service';
+import {
+  BACKEND_PREFERENCES_FILENAME,
+  type BackendPreferencesStore,
+} from '../../app/services/backend-preferences';
 import type { ChatTransportPort } from '../../app/services/chat-service';
 import { createTransportFor } from '../../app/services/cli-transport';
+import { createNodeCopilotCredentialStore } from '../../app/services/copilot-credential-store';
+import {
+  createCopilotModelService,
+  type CopilotModelService,
+} from '../../app/services/copilot-model-service';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
@@ -72,6 +81,7 @@ import {
 import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
 import { readAtlasProjectDescription } from '../../app/services/persistence/atlas-workspace-node';
 import { createSqliteAtlasCrossProjectMessageStore } from '../../app/services/persistence/atlas-xproject-message-dao';
+import { createNodeBackendPreferencesStore } from '../../app/services/persistence/backend-preferences-node';
 import { recordToCharacterView } from '../../app/services/persistence/character-record';
 import {
   createInstanceRegistryWithDefaultSandbox,
@@ -100,6 +110,7 @@ import { loadTaskById } from '../../app/services/persistence/task-record-dao';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -191,6 +202,10 @@ export interface BootedStratixService {
   readonly integrationPipeline: IntegrationPipeline | null;
   /** 常驻副驾会话观察口；无专用工作区时为 null。 */
   readonly copilotSession: AtlasCopilotSessionService | null;
+  /** 跨进程运行偏好的 dataDir 真相源。 */
+  readonly backendPreferences: BackendPreferencesStore | null;
+  /** 自定义模型配置、自检与 transport；无 dataDir 时为 null。 */
+  readonly copilotModel: CopilotModelService | null;
   /** 默认副驾的 dataDir 持久化口；HTTP 设置与 CLI 装配共读这一份。 */
   readonly copilotAgents: AtlasCopilotAgentStore | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
@@ -291,6 +306,16 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   });
 
   // ===== ① 组合根（A1）+ 执行环接线（A2）+ 存储接线（A3）=====
+  const backendPreferences = options.dataDir
+    ? createNodeBackendPreferencesStore(path.join(options.dataDir, BACKEND_PREFERENCES_FILENAME))
+    : null;
+  const copilotModel = options.dataDir && backendPreferences && options.copilotMcpEndpoint
+    ? createCopilotModelService({
+        preferences: backendPreferences,
+        credentials: createNodeCopilotCredentialStore({ dataDir: options.dataDir }),
+        mcpEndpoint: options.copilotMcpEndpoint,
+      })
+    : null;
   const service = createStratixService({
     store,
     ...(options.storage ? { storage: options.storage } : {}),
@@ -304,6 +329,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,
       provideProjectContext,
+      // 全局上下文开关与 HUD 共读 dataDir；角色级开关仍由 provider 读 characters。
+      provideContext: createStratixContextProvider({
+        getState: () => store.getState(),
+        isEnabled: () => backendPreferences?.load().contextEnabled ?? true,
+      }),
     },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
@@ -370,6 +400,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       workspaceDir: workspace.workspaceDir,
       mcpAuditedAtServer: true,
       agentKind: () => copilotAgents?.load() ?? 'kimi',
+      modelSource: () => backendPreferences?.load().model.source ?? 'cli',
+      ...(copilotModel ? { customTransport: copilotModel } : {}),
       transport: options.copilotTransport ?? ((agentKind) => createTransportFor(agentKind, agentKind === 'kimi' ? {
         agentFile: workspace.agentFile,
         streamJson: true,
@@ -462,6 +494,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
 
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
-    integrationPipeline, copilotSession, copilotAgents, stop,
+    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, stop,
   };
 }

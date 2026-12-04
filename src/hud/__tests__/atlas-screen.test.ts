@@ -315,6 +315,16 @@ describe('Atlas 组件', () => {
     while (restoreGlobals.length > 0) restoreGlobals.pop()?.();
   });
 
+  it('未配置模型时也有可见引导入口，点击进入既有设置屏', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const guide = q<HTMLButtonElement>(h.screen, 'copilot-settings');
+    expect(guide?.textContent).toContain('配置模型与副驾');
+    guide?.click();
+    expect(h.commands).toContainEqual({ type: 'ui.navigate', screen: 'settings' });
+    h.unmount();
+  });
+
   it('全局文本框先确认模糊路由，确认后在原处展示全局结果摘要', async () => {
     const h = mountHarness(projectionWith(input('alpha', [], [])));
     await h.screen.refresh();

@@ -242,6 +242,7 @@ import { createBrowserAppearanceEnvironment } from '../services/appearance-envir
 import { createPhaserPreviewGame } from '../services/appearance-preview-game';
 import { createAppearancePreviewService } from '../services/appearance-preview-service';
 import { createAtlasGatewayPort } from '../services/atlas-gateway-port';
+import { createBackendPreferencesClient } from '../services/backend-preferences-client';
 import { createCharacterBakeService } from '../services/character-bake-service';
 import {
   characterBakeIpcApi,
@@ -324,7 +325,6 @@ import { createSessionTitleServiceFromEnv } from '../services/session-title';
 import {
   createStratixContextProvider,
   createTopicCachePersister,
-  isGlobalContextEnabled,
 } from '../services/stratix-context';
 import { formatTaskArtifactsBlock, parseTaskArtifactsJson } from '../services/task-artifacts';
 import { createTaskReportHandler } from '../services/task-report';
@@ -475,6 +475,12 @@ async function boot(): Promise<void> {
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
   const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
+  const backendPreferences = createBackendPreferencesClient({ baseUrl: serviceBaseUrl });
+  // 首帧前完成后端读取与一次性迁移；失败只短时降级，服务恢复后刷新会重试。
+  await backendPreferences.getContext().catch((error: unknown) => {
+    console.warn(`[preferences] 后端上下文偏好暂不可读：${error instanceof Error ? error.message : String(error)}`);
+  });
+  const stopBackendPreferences = backendPreferences.startContextSync();
 
   // 快照即状态源：全量覆盖本地投影 + 广播给 hud / world。
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
@@ -540,7 +546,11 @@ async function boot(): Promise<void> {
     themeController,
   });
   // main-screen 会把同一 adapter 原样交给设置屏；附加端口避免改动既有主屏装配接口。
-  (adapter as typeof adapter & { copilotAgents?: typeof copilotAgents }).copilotAgents = copilotAgents;
+  (adapter as typeof adapter & {
+    copilotAgents?: typeof copilotAgents;
+    backendPreferences?: typeof backendPreferences;
+  }).copilotAgents = copilotAgents;
+  (adapter as typeof adapter & { backendPreferences?: typeof backendPreferences }).backendPreferences = backendPreferences;
 
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
   // why 需要：浏览器里没有 Electron 的 agent 探测 → 首启向导起不来 → 自动化没法自己建角色，
@@ -643,7 +653,7 @@ async function boot(): Promise<void> {
   hudSide.appendChild(atlasHost);
   let unmountAtlasScreen: (() => void) | null = null;
   const syncAtlasLayer = (state: WorldState): void => {
-    const inLobby = state.activeInstanceId === null;
+    const inLobby = state.activeInstanceId === null && state.currentScreen !== 'settings';
     if (inLobby && !unmountAtlasScreen) {
       unmountAtlasScreen = mountAtlasScreen({ ...adapter, port: atlasPort }, atlasHost).unmount;
     } else if (!inLobby && unmountAtlasScreen) {
@@ -825,7 +835,7 @@ async function boot(): Promise<void> {
   // 只消费 provideContextSnapshot 纯输入）。三件套：
   //   ① 话题缓存：包住聊天落库回调，顺手记每角色最近一条用户消息（「最近对话」数据源）——
   //      下方三个消费方（chat / 互聊 / 报告回流）共用同一个包过的 persister，缓存才齐全；
-  //   ② 全局开关：localStorage（settings-screen「上下文注入」行写同一键；无存储环境视为开）；
+  //   ② 全局开关：后端 dataDir（仅首次启动迁移旧 localStorage；Electron / 浏览器同源）；
   //   ③ 世界面：worldStore.getState()（角色档案 / 同场单位 / 任务史全在里面，零额外查询）。
   // ============================================================================
   // ============ 落库写侧已迁 service（A4 收尾 / task_158）============
@@ -842,7 +852,7 @@ async function boot(): Promise<void> {
   const stratixContextSource = createStratixContextProvider({
     getState: () => worldStore.getState(),
     lastTopicFor: contextPersister.lastTopicFor,
-    isEnabled: () => isGlobalContextEnabled(typeof localStorage === 'undefined' ? null : localStorage),
+    isEnabled: () => backendPreferences.contextEnabled,
   });
   // ============================================================================
   // agent 健康监测（@since v3.30，task_054）
@@ -1897,6 +1907,7 @@ async function boot(): Promise<void> {
       unmountReplayClock();
       // 网关连通性横幅（task_114）：停周期探测（清定时器）+ 卸横幅宿主（退订）。
       stopGatewayLink();
+      stopBackendPreferences();
       unmountGatewayBanner();
       // Atlas（task_171）：退状态订阅 + 卸面板（元素内部退订并废弃在途读取）。
       stopAtlasLayer();
