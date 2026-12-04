@@ -65,6 +65,15 @@ function boundedOutput(text: string, limit: number): { text: string; truncated: 
   };
 }
 
+async function hasNodeModulesSymlink(cwd: string): Promise<boolean> {
+  try {
+    return (await fs.lstat(path.join(cwd, 'node_modules'))).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const temporary = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
@@ -110,13 +119,16 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     let changes: string[] = [];
     let evidenceError: string | undefined;
     try {
-      const [tracked, untracked, head] = await Promise.all([
+      const [tracked, untracked, head, nodeModulesSymlink] = await Promise.all([
         git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
         git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
         git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
+        hasNodeModulesSymlink(input.cwd),
       ]);
       headCommit = head.trim();
-      changes = [...new Set([...nulLines(tracked), ...nulLines(untracked)])].sort();
+      const untrackedFiles = nulLines(untracked)
+        .filter((file) => file !== 'node_modules' || !nodeModulesSymlink);
+      changes = [...new Set([...nulLines(tracked), ...untrackedFiles])].sort();
       if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
     } catch (error) {
       evidenceError = `无法采集 base/head/changes：${describe(error)}`;

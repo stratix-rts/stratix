@@ -144,6 +144,7 @@ class DispatchTest(unittest.TestCase):
         code, _, stderr = self.run_main([
             "assign", "--instance", "wsp_1", "--character", "kimi",
             "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
 
         self.assertEqual(code, 1)
@@ -164,6 +165,7 @@ class DispatchTest(unittest.TestCase):
         code, stdout, _ = self.run_main([
             "assign", "--instance", "wsp_1", "--character", "kimi",
             "--prompt-file", self.prompt_file(), "--wait",
+            "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
 
         self.assertEqual(code, 0)

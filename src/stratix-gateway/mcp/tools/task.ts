@@ -580,6 +580,9 @@ export const taskStatusTool: ToolSpec = {
               base_ref: task.workspace.baseRef ?? 'HEAD',
               branch: task.workspace.branch ?? `stratix/${task.id}`,
               retain: task.workspace.retain ?? true,
+              allowed_paths: task.workspace.delivery?.allowedPaths ?? null,
+              forbidden_paths: task.workspace.delivery?.forbiddenPaths ?? null,
+              verification_commands: task.workspace.delivery?.verificationCommands ?? null,
             }
           : null,
         poll: {
