@@ -22,6 +22,7 @@ import type { Unsubscribe } from '../../core/bus';
 import { emitCommand, onState } from '../../core/bus';
 import type { HudCommand, WorldState } from '../../core/types';
 import { demoMode } from '../theme/demo-mode';
+import { isDemoWriteCommand, notifyDemoWriteBlocked } from '../theme/demo-readonly';
 import type { ThemeController, ThemeId } from '../theme/theme-controller';
 
 /** 适配器依赖注入接口：把 core/bus 的 mitt 订阅函数抽出来，便于单测纯逻辑。 */
@@ -85,6 +86,12 @@ export function createHudBusAdapter(
   };
 
   const dispatch = (command: HudCommand): void => {
+    // M0 演示模式是只读观众席：派单/审批/改档案等业务写命令在唯一入口拦截。
+    // 项目进入、屏位、选择与相机仍放行，否则 Atlas 推进和剧本镜头无法工作。
+    if (demoMode.enabled && isDemoWriteCommand(command)) {
+      notifyDemoWriteBlocked(command);
+      return;
+    }
     // 本地落皮肤：避免 'theme.set' 走完 core 又被 hud 监听回来的回路，
     // 直接在 adapter 入口消费即可；同时仍 emit 给 core 让它记账（后续任务可能用到）。
     if (command.type === 'theme.set') {

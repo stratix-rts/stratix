@@ -1012,3 +1012,19 @@ describe('bridge 按 instanceId 过滤（task_184 / M1-10）', () => {
     expect(bridge.scope()).toBe(DEFAULT_INSTANCE_ID);
   });
 });
+
+describe('M0 demo.focus 纯表现事件转发', () => {
+  test('任务/角色 id 原样交给场景，不进入 WorldState', () => {
+    const calls: Array<{ taskId?: string; characterId?: string }> = [];
+    const { port, unitSyncs, selectionSyncs } = createFakePort();
+    const bridge = createWorldBridge({
+      ...port,
+      syncDemoFocus: (taskId, characterId) => { calls.push({ taskId, characterId }); },
+    }, { now: clock });
+    stops.push(() => bridge.destroy());
+    emitWorldEvent({ type: 'demo.focus', taskId: 'task_real', characterId: 'ch_real' });
+    expect(calls).toEqual([{ taskId: 'task_real', characterId: 'ch_real' }]);
+    expect(unitSyncs).toEqual([]);
+    expect(selectionSyncs).toEqual([]);
+  });
+});

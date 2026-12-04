@@ -2300,6 +2300,12 @@ export type WorldEvent =
    */
   | { type: 'replay.beat'; beat: ReplayBeat }
   /**
+   * M0 演示镜头推进（Atlas 双击 / 单任务剧本）。这是本机纯表现事件：
+   * taskId 命中当前项目的真实任务建筑时高亮并对焦，否则聚焦角色或基地中心；
+   * 不进入 WorldState，不上行 world-sync，也绝不改任务相位。
+   */
+  | { type: 'demo.focus'; taskId?: string; characterId?: string }
+  /**
    * @since v3.3（task_177 / M1-03）激活副本变更（core → world）。
    * 载荷：instanceId（null = 回到大厅态；非 null = 进入/切到该物理副本）。
    * 消费者：world 层场景路由（大厅 ⇄ 战场 + 载入仪式）。

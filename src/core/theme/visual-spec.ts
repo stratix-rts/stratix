@@ -611,6 +611,8 @@ export const CAMERA_METRICS = Object.freeze({
   doubleClickSlopPx: 8,
   /** 全景 / 跟随镜头的移动时长（ms）= 通用摄像机移动口径（ease Cubic.easeInOut）。 */
   moveDurationMs: VISUAL_METRICS.camera.durationMs,
+  /** M0 Atlas 双击与任务剧本的推进倍率：能看清建筑，同时保留周边战场上下文。 */
+  demoFocusZoom: 1.35,
 });
 
 /**

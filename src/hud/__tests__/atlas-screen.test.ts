@@ -31,6 +31,7 @@ import {
 } from '../screens/atlas-catalog';
 import {
   ATLAS_STATIC_REFRESH_MS,
+  ATLAS_FOCUS_EVENT,
   ATLAS_SCREEN_TAG,
   mountAtlasScreen,
   type AtlasActionResult,
@@ -489,6 +490,29 @@ describe('Atlas 组件', () => {
     expect(h.commands).toEqual([{ type: 'project.enter', instanceId: 'alpha' }]);
     // 组件不越权写 activeInstanceId；后续由组合根卸载 Atlas、world 切战场。
     expect(h.commands).toHaveLength(1);
+    h.unmount();
+  });
+
+  it('双击项目格只进入一次，并携带当前任务地块给镜头推进事件', async () => {
+    const h = mountHarness(projectionWith(input(
+      'alpha',
+      [unit('worker', 'alpha', { status: 'busy' })],
+      [],
+    )), makeState({
+      tasks: [task('task_current', 'worker', 'alpha')],
+    }));
+    await h.screen.refresh();
+    const focused: unknown[] = [];
+    h.screen.addEventListener(ATLAS_FOCUS_EVENT, (event) => {
+      focused.push((event as CustomEvent).detail);
+    });
+    const card = q<HTMLElement>(h.screen, '[data-role="project-card"]')!;
+    expect(card.dataset.taskId).toBe('task_current');
+    card.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    card.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+    card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2, cancelable: true }));
+    expect(h.commands).toEqual([{ type: 'project.enter', instanceId: 'alpha' }]);
+    expect(focused).toEqual([{ instanceId: 'alpha', taskId: 'task_current' }]);
     h.unmount();
   });
 
