@@ -5,13 +5,14 @@
 - 任务：治理 M2（G1 接单门、G2 真实执行与结构化写范围交付门）
 - R1 Stratix task：`task_1796393238448_4`
 - R2 Stratix task：`task_1796395054993_7`，第 1 轮带差异返修
+- R3 Stratix task：`task_1796395463057_10`，第 2 轮返修（仅 ESLint）
 
 ## 指标
 
 | 指标 | 结果 |
 |---|---|
 | 一次通过率 | 0/1（0%） |
-| 返修轮数 | 1 |
+| 返修轮数 | 2 |
 | 超时次数 | 1（R1 超时） |
 | R1 越界次数 | 0 |
 | 最终父会话验收 | 待父会话后续补记 |
@@ -33,3 +34,18 @@
 - `npm run typecheck:app`：通过。
 - `npm run typecheck:tests`：通过。
 - 最终全量 Jest 与父会话范围审计由父会话重新执行，本报告不预记通过。
+
+## R2 父会话复验与 R3 返修
+
+- R2 父会话复验：相关 Jest 4 suites / 52 tests、Python 8 tests、`typecheck`、`typecheck:app`、`typecheck:tests` 全部通过；变更源码 ESLint 仍有 5 个 error。
+- R3 为第 2 轮返修，只修正 `prefer-const` 与 `import/order` 静态错误，不改变行为，不删除、跳过或放宽测试及 lint 规则。
+- 最终返修轮数为 2；最终父会话验收仍待父会话补记。
+
+## R3 独立验证
+
+- 指定 ESLint：通过，0 errors / 0 warnings。
+- 指定 Jest：4 suites / 52 tests，全部通过。
+- `npm run typecheck`：通过。
+- `npm run typecheck:app`：通过。
+- `npm run typecheck:tests`：通过。
+- 全量 Jest 与最终父会话验收由父会话执行。

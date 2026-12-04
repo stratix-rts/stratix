@@ -19,8 +19,8 @@
  */
 
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
-import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
+import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   normalizeTaskDriver,

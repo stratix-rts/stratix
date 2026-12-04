@@ -114,7 +114,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       return { status: 'failed', failureCode: audit.failureCode, auditPath: input.auditPath, audit };
     }
 
-    let baseCommit = input.baseCommit;
+    const baseCommit = input.baseCommit;
     let headCommit = '';
     let changes: string[] = [];
     let evidenceError: string | undefined;

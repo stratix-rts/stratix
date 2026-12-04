@@ -3,9 +3,9 @@
  * Atlas 编排记录的即时投影；本文件只定义形状与纯解析，不保存第二份展示状态。
  */
 
-import type { TaskDeliveryFailureCode, TaskDeliveryVerificationRecord } from './task-delivery';
 import type { TaskResultEvaluation } from './eval-optimize-loop';
 import type { PersistedTaskRecord, PersistedTaskStatus } from './persistence/task-record-dao';
+import type { TaskDeliveryFailureCode, TaskDeliveryVerificationRecord } from './task-delivery';
 
 export interface TaskResultWorkspace {
   readonly path: string;
