@@ -22,6 +22,7 @@ import type {
   UnitView,
   WorldState,
 } from '../../core/types';
+import type { ProjectDriverState } from '../../core/task';
 
 import { bindAtlasAgentMoveCommands, type AtlasMoveActionResult } from '../lib/atlas-move-command';
 
@@ -127,12 +128,17 @@ interface Harness {
   readonly confirmMove: jest.Mock<Promise<boolean>, [string]>;
   readonly submitted: jest.Mock<Promise<AtlasCopilotSubmitResult>, [string, string?]>;
   readonly readCopilot: jest.Mock<Promise<AtlasCopilotStatusResult>, [string]>;
+  readonly claimDriver: jest.Mock<Promise<AtlasActionResult>, [string, string]>;
   emit(state: WorldState): void;
   subscriberCount(): number;
   unmount(): void;
 }
 
-function mountHarness(projection: AtlasProjection, state = makeState()): Harness {
+function mountHarness(
+  projection: AtlasProjection,
+  state = makeState(),
+  drivers: readonly ProjectDriverState[] = [],
+): Harness {
   const commands: HudCommand[] = [];
   const subscribers = new Set<(state: WorldState) => void>();
   const archived = jest.fn(async (_id: string, _value: boolean): Promise<AtlasActionResult> => ({ ok: true }));
@@ -145,6 +151,7 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
   const readCopilot = jest.fn(async (_requestId: string): Promise<AtlasCopilotStatusResult> => {
     throw new Error('未配置副驾状态');
   });
+  const claimDriver = jest.fn(async (_instanceId: string, _driver: string): Promise<AtlasActionResult> => ({ ok: true }));
   const port: AtlasScreenPort = {
     canAddProject: true,
     read: jest.fn(async () => projection),
@@ -153,6 +160,8 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
     moveAgent: moved,
     submitCopilot: submitted,
     readCopilot,
+    readDrivers: jest.fn(async () => drivers),
+    claimDriver,
   };
   const unbindMove = bindAtlasAgentMoveCommands(port, confirmMove);
   const host = document.createElement('div');
@@ -176,6 +185,7 @@ function mountHarness(projection: AtlasProjection, state = makeState()): Harness
     confirmMove,
     submitted,
     readCopilot,
+    claimDriver,
     emit: (next) => subscribers.forEach((handler) => handler(next)),
     subscriberCount: () => subscribers.size,
     unmount: () => { unbindMove(); mounted.unmount(); host.remove(); },
@@ -323,6 +333,27 @@ describe('Atlas 组件', () => {
     expect(guide?.textContent).toContain('配置模型与副驾');
     guide?.click();
     expect(h.commands).toContainEqual({ type: 'ui.navigate', screen: 'settings' });
+    h.unmount();
+  });
+
+  it('外部 driver 活跃时明确显示内置副驾只读，并可显式交还驱动权', async () => {
+    const h = mountHarness(
+      projectionWith(input('alpha', [], []), input('beta', [], [])),
+      makeState(),
+      [{ instanceId: 'alpha', driver: 'xunji:main', updatedAt: 42 }],
+    );
+    await h.screen.refresh();
+    const notice = q(h.screen, 'driver-status');
+    expect(notice?.hidden).toBe(false);
+    expect(notice?.textContent).toContain('当前由外部 agent 驱动');
+    expect(notice?.textContent).toContain('ALPHA（xunji:main）');
+    expect(notice?.textContent).toContain('只读观察与解释');
+    expect(q(h.screen, 'external-driver-badge')?.textContent).toContain('xunji:main');
+
+    const reclaim = h.screen.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="claim-copilot"]');
+    reclaim?.click();
+    await flush();
+    expect(h.claimDriver).toHaveBeenCalledWith('alpha', 'ui-copilot');
     h.unmount();
   });
 

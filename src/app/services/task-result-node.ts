@@ -59,6 +59,7 @@ function fromCore(task: CharacterTask): PersistedTaskRecord {
     ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
+    ...(task.driver !== undefined ? { driver: task.driver } : {}),
   };
 }
 
@@ -201,12 +202,17 @@ function jointFile(dataDir: string, orchestrationId: string): string {
   return path.join(dataDir, 'atlas-joint-debug', `${orchestrationId}.json`);
 }
 
-function encodeCursor(view: string, instanceId: string | undefined, cursor: TaskPageCursor): string {
-  return Buffer.from(JSON.stringify({ v: view, i: instanceId ?? null, a: cursor.activityAt, t: cursor.id }), 'utf8')
-    .toString('base64url');
+function encodeCursor(view: string, instanceId: string | undefined, driver: string | undefined, cursor: TaskPageCursor): string {
+  return Buffer.from(JSON.stringify({
+    v: view,
+    i: instanceId ?? null,
+    d: driver ?? null,
+    a: cursor.activityAt,
+    t: cursor.id,
+  }), 'utf8').toString('base64url');
 }
 
-function decodeCursor(raw: string, view: string, instanceId: string | undefined): TaskPageCursor {
+function decodeCursor(raw: string, view: string, instanceId: string | undefined, driver: string | undefined): TaskPageCursor {
   let value: unknown;
   try {
     value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
@@ -214,8 +220,8 @@ function decodeCursor(raw: string, view: string, instanceId: string | undefined)
     throw new Error('bad cursor');
   }
   if (!value || typeof value !== 'object') throw new Error('bad cursor');
-  const cursor = value as { v?: unknown; i?: unknown; a?: unknown; t?: unknown };
-  if (cursor.v !== view || cursor.i !== (instanceId ?? null)
+  const cursor = value as { v?: unknown; i?: unknown; d?: unknown; a?: unknown; t?: unknown };
+  if (cursor.v !== view || cursor.i !== (instanceId ?? null) || cursor.d !== (driver ?? null)
     || typeof cursor.a !== 'number' || !Number.isSafeInteger(cursor.a) || cursor.a < 0
     || typeof cursor.t !== 'string' || cursor.t.length === 0) {
     throw new Error('bad cursor');
@@ -287,6 +293,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       taskId: task.id,
       characterId: task.characterId,
       instanceId: task.instanceId ?? null,
+      driver: task.driver ?? null,
       status: task.status,
       failureCode: taskFailureCode(task),
       workspace: entry ? {
@@ -310,10 +317,11 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
 
     async list(filter): Promise<TaskResultListPage> {
       const limit = Math.max(1, Math.min(filter.limit ?? 20, 100));
-      const cursor = filter.cursor ? decodeCursor(filter.cursor, filter.view, filter.instanceId) : undefined;
+      const cursor = filter.cursor ? decodeCursor(filter.cursor, filter.view, filter.instanceId, filter.driver) : undefined;
       const page = listTaskPage(options.db, {
         view: filter.view,
         ...(filter.instanceId !== undefined ? { instanceId: filter.instanceId } : {}),
+        ...(filter.driver !== undefined ? { driver: filter.driver } : {}),
         ...(cursor ? { cursor } : {}),
         limit,
       });
@@ -324,7 +332,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       }
       return {
         tasks,
-        nextCursor: page.nextCursor ? encodeCursor(filter.view, filter.instanceId, page.nextCursor) : null,
+        nextCursor: page.nextCursor ? encodeCursor(filter.view, filter.instanceId, filter.driver, page.nextCursor) : null,
       };
     },
 

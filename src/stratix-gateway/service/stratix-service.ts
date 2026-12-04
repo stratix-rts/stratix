@@ -81,6 +81,7 @@ import { createSessionPersister } from '../../app/services/persistence/session-p
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
 import { createProgressionService } from '../../app/services/progression-service';
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
+import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
 import type { TaskService, TaskTransportFactory } from '../../app/services/task-service';
 import { onWorldEvent } from '../../core/bus';
@@ -166,6 +167,8 @@ export interface StratixServiceOptions {
    *   单测与缺省场景不想落库时，端口缺席即不落（养成照常，只少一条审计流）。
    */
   readonly storage?: ServiceStorage;
+  /** 项目级单活跃驱动者；缺省不守门，供独立 core 测试与旧嵌入式装配使用。 */
+  readonly drivers?: TaskDriverService;
   /**
    * 对话消息落库口（可选，@since task_158 / service-split A4 收尾）——
    *   形状 = ChatPersistInput（见 StratixPersistChatMessagePort）。
@@ -296,6 +299,7 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   const task = createTaskManager({
     store,
     ...(options.resolveCharacter ? { resolveCharacter: options.resolveCharacter } : {}),
+    ...(options.drivers ? { authorizeDriver: options.drivers.authorize } : {}),
   });
   // 会话域写入面（@since v3.43，task_093）：纯构造、无 IO、无订阅 —— 与前三个同口径。
   // 持久化口缺省口径（与 exp_events 同一范式）：显式给了用显式的；没给而存储件在 → 用存储件接管；

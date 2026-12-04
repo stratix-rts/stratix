@@ -60,7 +60,10 @@ interface Harness {
   readonly tasks: TaskManager;
 }
 
-function harness(options: { readonly collaboration?: AtlasCollaborationService } = {}): Harness {
+function harness(options: {
+  readonly collaboration?: AtlasCollaborationService;
+  readonly authorizeDriver?: (instanceId: string, driver: string) => string | null;
+} = {}): Harness {
   const instances = [instance('a', 'Alpha'), instance('b', 'Beta')];
   const characters = [character('agent-a', 'wsp_a'), character('agent-b', 'wsp_b')];
   const units = [unit('agent-a', 'wsp_a'), unit('agent-b', 'wsp_b')];
@@ -83,6 +86,7 @@ function harness(options: { readonly collaboration?: AtlasCollaborationService }
     store,
     registry,
     tasks,
+    ...(options.authorizeDriver ? { authorizeDriver: options.authorizeDriver } : {}),
     ...(options.collaboration ? { collaboration: options.collaboration } : {}),
     now: () => ++clock,
     projection: {
@@ -116,6 +120,39 @@ describe('AtlasCopilotService', () => {
     expect(dispatched.kind).toBe('dispatched');
     expect(h.store.getState().tasks).toHaveLength(1);
     expect(h.service.audit().some((entry) => entry.action === 'task_assigned')).toBe(true);
+  });
+
+  it('结构化外部编排把 driver 写进任务与审计，内置提交仍标 ui-copilot', async () => {
+    const h = harness();
+    const internal = await h.service.submit('让 Beta 检查页面');
+    if (internal.kind !== 'dispatched') throw new Error('内置派单失败');
+    expect(h.store.getState().tasks?.[0]?.driver).toBe('ui-copilot');
+    expect(h.service.audit().find((entry) => entry.taskId === internal.segments[0]?.taskId)?.driver)
+      .toBe('ui-copilot');
+
+    const external = await h.service.dispatch({
+      driver: 'xunji:main',
+      segments: [{ instanceId: 'wsp_a', characterId: 'agent-a', prompt: '外部编排任务' }],
+    });
+    const taskId = external.segments[0]?.taskId;
+    expect(h.store.getState().tasks?.find((task) => task.id === taskId)?.driver).toBe('xunji:main');
+    expect(h.service.audit().find((entry) => entry.action === 'task_assigned' && entry.taskId === taskId))
+      .toMatchObject({ driver: 'xunji:main', instanceId: 'wsp_a' });
+  });
+
+  it('外部 driver 活跃时内置副驾返回明确只读原因且不建单', async () => {
+    const h = harness({
+      authorizeDriver: (_instanceId, driver) => driver === 'ui-copilot'
+        ? '当前由外部 agent「xunji」驱动；内置副驾仅只读观察与解释，本次未派单'
+        : null,
+    });
+    const result = await h.service.submit('让 Beta 检查页面');
+    expect(result).toMatchObject({
+      kind: 'dispatched',
+      done: true,
+      segments: [{ status: 'failed', summary: expect.stringContaining('只读观察与解释') }],
+    });
+    expect(h.store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('点名项目正确路由，终态后全局回复包含该项目真实结果摘要', async () => {

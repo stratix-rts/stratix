@@ -53,7 +53,7 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
 
   describe('upsert + load 全字段往返', () => {
     it('queued → running → completed 三段相位推进：同 id 覆盖，终态行带全文与时间戳', () => {
-      upsertTask(db, record());
+      upsertTask(db, record({ driver: 'xunji:main' }));
       upsertTask(db, record({ status: 'running', startedAt: 1700000001000 }));
       upsertTask(
         db,
@@ -77,6 +77,7 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
           startedAt: 1700000001000,
           endedAt: 1700000010000,
           missionId: 'mission-1',
+          driver: 'xunji:main',
           timeoutMs: 600_000,
         },
       ]);

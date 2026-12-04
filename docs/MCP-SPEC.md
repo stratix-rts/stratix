@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -292,8 +292,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 > 派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。
 > **何时用**：需要某个角色干一件具体的事（写代码、查资料、审阅）。
 > **何时不用**：只问一句话或要一次讨论 —— 用 `stratix_chat_send`；要编组多人协同 —— 用 `stratix_mission_create`。
-> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 `timeout_ms`（默认 600000，上限 600000），超时判失败。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `invalid_arguments`（prompt 为空或超长、origin 非法）。
+> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 `timeout_ms`（默认 600000，上限 600000），超时判失败。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。`driver` 标识派单来源；同一项目只有当前活跃 driver 可派单，外部 agent 先调 `stratix_driver_claim` 显式接管。
+> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `invalid_arguments`（prompt 为空或超长、origin / driver 非法）。
 
 **inputSchema**
 
@@ -305,7 +305,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
     "prompt": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "任务指令原文。上限 20000 码点（MAX_TASK_PROMPT_LEN）。" },
     "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id；缺省 = 普通派发。" },
     "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "default": 600000, "description": "执行超时（毫秒）。" },
-    "origin": { "type": "string", "enum": ["mcp", "agent", "script"], "default": "mcp", "description": "审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。" }
+    "origin": { "type": "string", "enum": ["mcp", "agent", "script"], "default": "mcp", "description": "审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
   },
   "required": ["character", "prompt"],
   "additionalProperties": false
@@ -1086,6 +1087,16 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ---
 
+### 2.19 `stratix_driver_status`
+
+只读查询项目当前活跃驱动者。可选 `instance`；缺省列出所有显式记录，未登记的项目默认 `ui-copilot`。不同项目可有不同 driver，同一项目只有一个活跃编排者。
+
+### 2.20 `stratix_driver_claim`
+
+显式接管项目驱动权，必填 `instance` 与 `driver`。传 `ui-copilot` 可交还内置副驾。切换只改当前编排权，不改写历史任务的 driver；任务、结果信封与审计仍由同一后端提供。`stratix_task_assign` 不会隐式接管，非活跃调用方返回 `driver_not_active`。
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -1176,7 +1187,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1188,7 +1199,7 @@ src/stratix-gateway/mcp/
 
 > **已转正（原预留位）**：`stratix_mission_confirm` —— 原为 `mission` 域的预留命名位（"人工确认编组任务（第一期确认权留给 UI）"）；**v1.9 起已实现**（§2.14），预留位转正，命名位按 §4.2 的"预留 ≠ 已实现"规矩撤销占用。
 
-**动作词受控表**：新增工具优先取自 `list` / `get` / `create` / `update` / `assign` / `send` / `cancel` / `start` / `status` / `snapshot` / `search`。确需新动词时先在本节登记再用 —— 动词词表膨胀会让"同类工具"失去可预测性。
+**动作词受控表**：新增工具优先取自 `list` / `get` / `create` / `update` / `assign` / `send` / `cancel` / `start` / `status` / `snapshot` / `search` / `claim`。确需新动词时先在本节登记再用 —— 动词词表膨胀会让"同类工具"失去可预测性。
 
 **已登记的扩展动词**：`checkpoint`（`stratix_mission_checkpoint`，§2.9）—— 在一条编组任务上追加一条 append-only 记账行（不改相位）。登记理由：它是"写一条记账"这一个动作，与 `create`（立任务）、`assign`（派活）都不是同一件事；不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
 
@@ -1791,6 +1802,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `task_not_found` | 任务 id 不在状态里 | ❌ | `TaskRejectionCode.not-found` |
 | `task_not_cancellable` | 任务不在 `queued` 相位 | ❌ | `TaskCancelOutcome.code='not-queued'` |
 | `task_capacity_exceeded` | 任务队列已满（100） | ✅ | `TaskRejectionCode.limit-exceeded` |
+| `driver_not_active` | 当前 driver 不是项目活跃编排者 | ❌ | 外部/内置 driver 未显式接管就派单 |
 | `mission_not_found` | 编组任务 id 不存在 | ❌ | `MissionRejectionCode.not-found` |
 | `mission_capacity_exceeded` | 编组任务数已满（100） | ✅ | `MissionRejectionCode.limit-exceeded` |
 | `mission_terminal` | 编组任务已收尾（done / cancelled），不再接受该操作 | ❌ | 终态拒绝（`appendMissionCheckpoint` 的终态分支；`stratix_mission_confirm` / `stratix_mission_cancel` 对终态任务同样拒绝，§2.14 / §2.15） |

@@ -19,7 +19,7 @@ import {
   type AtlasMessageSendResult,
   type AtlasProjectContractSnapshot,
 } from '../../core/project/atlas-collaboration';
-import type { TaskManager } from '../../core/task';
+import { DEFAULT_TASK_DRIVER, type TaskManager } from '../../core/task';
 import { MAX_TASK_PROMPT_LEN, type CharacterView } from '../../core/types';
 
 import type { AtlasCrossProjectMessageStore } from './atlas-xproject-message-store';
@@ -83,11 +83,11 @@ export function createAtlasCollaborationService(
       .find((character) => character.id === targetCharacterId) ?? null;
   };
 
-  const assign = (targetCharacterId: string, prompt: string) => {
+  const assign = (targetCharacterId: string, prompt: string, driver = DEFAULT_TASK_DRIVER) => {
     if (prompt.length > MAX_TASK_PROMPT_LEN) {
       return failure('invalid-input', `信封与工作指令超过任务 ${MAX_TASK_PROMPT_LEN} 字上限`);
     }
-    const task = options.tasks.assignTask({ characterId: targetCharacterId, prompt });
+    const task = options.tasks.assignTask({ characterId: targetCharacterId, prompt, driver });
     return task ?? failure('assignment-failed', '目标任务创建失败，消息/契约未投递');
   };
 
@@ -112,6 +112,7 @@ export function createAtlasCollaborationService(
       const assigned = assign(
         input.targetCharacterId,
         renderAtlasContractInjection(contract, input.prompt),
+        input.driver,
       );
       return 'id' in assigned ? { ok: true, contract, task: assigned } : assigned;
     },
@@ -162,6 +163,7 @@ export function createAtlasCollaborationService(
       const assigned = assign(
         input.targetCharacterId,
         renderAtlasMessageDelivery(message, input.prompt),
+        input.driver,
       );
       if (!('id' in assigned)) return assigned;
       try {

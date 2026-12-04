@@ -215,7 +215,15 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
       res.status(400).json({ success: false, error: 'limit 必须是 1..200 的整数', code: 'bad-request' });
       return;
     }
-    res.json({ success: true, data: options.copilot.audit(limit) });
+    const driver = req.query.driver === undefined ? null : String(req.query.driver);
+    if (driver !== null && (driver.length === 0 || driver.length > 100)) {
+      res.status(400).json({ success: false, error: 'driver 不合法', code: 'bad-request' });
+      return;
+    }
+    const entries = driver === null
+      ? options.copilot.audit(limit)
+      : options.copilot.audit(200).filter((entry) => entry.driver === driver).slice(0, limit);
+    res.json({ success: true, data: entries });
   });
 
   router.get('/copilot/history', (req: Request, res: Response): void => {

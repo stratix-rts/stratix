@@ -111,6 +111,7 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
     ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
     ...(record.maxOutputEvents !== undefined ? { maxOutputEvents: record.maxOutputEvents } : {}),
+    ...(record.driver !== undefined ? { driver: record.driver } : {}),
   };
 }
 

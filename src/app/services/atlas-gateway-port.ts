@@ -8,6 +8,7 @@ import type {
   AtlasCopilotSubmitResult,
 } from '../../core/project/atlas-copilot';
 import type { AtlasProjection } from '../../core/project/atlas-projection';
+import type { ProjectDriverState } from '../../core/task';
 import type { AtlasMoveActionResult } from '../../hud/lib/atlas-move-command';
 import type { AtlasActionResult, AtlasScreenPort } from '../../hud/screens/atlas-screen';
 
@@ -56,14 +57,22 @@ function isCopilotStatus(value: unknown): value is AtlasCopilotStatusResult {
     && Array.isArray(value.segments);
 }
 
+function isDriverState(value: unknown): value is ProjectDriverState {
+  if (!value || typeof value !== 'object') return false;
+  const state = value as Partial<ProjectDriverState>;
+  return typeof state.instanceId === 'string'
+    && typeof state.driver === 'string'
+    && (state.updatedAt === null || typeof state.updatedAt === 'number');
+}
+
 export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): AtlasScreenPort {
   const baseUrl = (options.baseUrl ?? DEFAULT_SESSION_HISTORY_BASE_URL).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? ((input: string, init?: RequestInit) => fetch(input, init));
 
-  const request = async (path: string, init?: RequestInit): Promise<unknown> => {
+  const request = async (path: string, init?: RequestInit, root = '/api/atlas'): Promise<unknown> => {
     let response: Response;
     try {
-      response = await fetchImpl(`${baseUrl}/api/atlas${path}`, init);
+      response = await fetchImpl(`${baseUrl}${root}${path}`, init);
     } catch (error) {
       throw new Error(`Atlas 服务不可达：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -79,9 +88,9 @@ export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): A
     return body.data;
   };
 
-  const mutation = async (path: string, init: RequestInit): Promise<AtlasActionResult> => {
+  const mutation = async (path: string, init: RequestInit, root = '/api/atlas'): Promise<AtlasActionResult> => {
     try {
-      await request(path, init);
+      await request(path, init, root);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -150,6 +159,20 @@ export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): A
       const data = await request(`/copilot/${encodeURIComponent(requestId)}`, { method: 'GET' });
       if (!isCopilotStatus(data)) throw new Error('Atlas 副驾返回的状态形状不合法');
       return data;
+    },
+    async readDrivers(): Promise<readonly ProjectDriverState[]> {
+      const data = await request('', { method: 'GET' }, '/api/drivers');
+      if (!Array.isArray(data) || !data.every(isDriverState)) {
+        throw new Error('驱动者服务返回的状态形状不合法');
+      }
+      return data;
+    },
+    claimDriver(instanceId: string, driver: string): Promise<AtlasActionResult> {
+      return mutation(`/${encodeURIComponent(instanceId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ driver }),
+      }, '/api/drivers');
     },
   };
 }

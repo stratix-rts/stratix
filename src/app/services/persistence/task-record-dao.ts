@@ -137,6 +137,8 @@ export interface PersistedTaskRecord {
   readonly maxOutputEvents?: number;
   /** 可选幂等派单键；`idempotency_key` 上的部分唯一索引负责跨重启去重。 */
   readonly idempotencyKey?: string;
+  /** 派单来源；老行 NULL/缺省表示该字段落地前的历史任务。 */
+  readonly driver?: string;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -183,7 +185,8 @@ const CHARACTER_TASKS_DDL = `
     timeout_ms INTEGER,
     idle_timeout_ms INTEGER,
     max_output_events INTEGER,
-    idempotency_key TEXT
+    idempotency_key TEXT,
+    driver TEXT
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -234,11 +237,12 @@ function migrateTaskStatusCheckToFive(db: SqliteDatabaseLike): void {
       timeout_ms INTEGER,
       idle_timeout_ms INTEGER,
       max_output_events INTEGER,
-      idempotency_key TEXT
+      idempotency_key TEXT,
+      driver TEXT
     );
     INSERT INTO ${CHARACTER_TASKS_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -291,11 +295,12 @@ function migrateTaskStatusCheckToSix(db: SqliteDatabaseLike): void {
       timeout_ms INTEGER,
       idle_timeout_ms INTEGER,
       max_output_events INTEGER,
-      idempotency_key TEXT
+      idempotency_key TEXT,
+      driver TEXT
     );
     INSERT INTO ${CHARACTER_TASKS_V7_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_V7_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -359,6 +364,9 @@ function ensureTaskExecutionColumns(db: SqliteDatabaseLike): void {
   if (!names.has('idempotency_key')) {
     db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN idempotency_key TEXT`);
   }
+  if (!names.has('driver')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN driver TEXT`);
+  }
 }
 
 /**
@@ -413,8 +421,8 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
       output = excluded.output,
@@ -428,7 +436,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       timeout_ms = COALESCE(excluded.timeout_ms, ${CHARACTER_TASKS_TABLE}.timeout_ms),
       idle_timeout_ms = COALESCE(excluded.idle_timeout_ms, ${CHARACTER_TASKS_TABLE}.idle_timeout_ms),
       max_output_events = COALESCE(excluded.max_output_events, ${CHARACTER_TASKS_TABLE}.max_output_events),
-      idempotency_key = COALESCE(excluded.idempotency_key, ${CHARACTER_TASKS_TABLE}.idempotency_key)
+      idempotency_key = COALESCE(excluded.idempotency_key, ${CHARACTER_TASKS_TABLE}.idempotency_key),
+      driver = COALESCE(excluded.driver, ${CHARACTER_TASKS_TABLE}.driver)
   `).run(
     record.id,
     record.characterId,
@@ -446,7 +455,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.timeoutMs ?? null,
     record.idleTimeoutMs ?? null,
     record.maxOutputEvents ?? null,
-    record.idempotencyKey ?? null
+    record.idempotencyKey ?? null,
+    record.driver ?? null
   );
 }
 
@@ -457,7 +467,7 @@ export function loadTaskById(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE id = ?
        LIMIT 1`
@@ -473,7 +483,7 @@ export function loadTaskByIdempotencyKey(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE idempotency_key = ?
        LIMIT 1`
@@ -493,6 +503,7 @@ export interface TaskPageCursor {
 export interface TaskPageFilter {
   readonly view: TaskResultView;
   readonly instanceId?: string;
+  readonly driver?: string;
   readonly cursor?: TaskPageCursor;
   readonly limit?: number;
 }
@@ -518,13 +529,17 @@ export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): Ta
     conditions.push(scope.sql);
     params.push(...scope.params);
   }
+  if (filter.driver !== undefined) {
+    conditions.push('driver = ?');
+    params.push(filter.driver);
+  }
   const activity = 'COALESCE(ended_at, started_at, created_at)';
   if (filter.cursor) {
     conditions.push(`(${activity} < ? OR (${activity} = ? AND id < ?))`);
     params.push(filter.cursor.activityAt, filter.cursor.activityAt, filter.cursor.id);
   }
   const rows = db.prepare(
-    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key,
+    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver,
             ${activity} AS activity_at
      FROM ${CHARACTER_TASKS_TABLE}
      WHERE ${conditions.join(' AND ')}
@@ -559,7 +574,7 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
@@ -607,6 +622,9 @@ function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecor
     ...(typeof row.idempotency_key === 'string' && row.idempotency_key.length > 0
       ? { idempotencyKey: row.idempotency_key }
       : {}),
+    ...(typeof row.driver === 'string' && row.driver.length > 0
+      ? { driver: row.driver }
+      : {}),
   };
 }
 
@@ -621,7 +639,7 @@ export function loadRunningTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'running'${scope.sql}
        ORDER BY created_at, id`

@@ -35,6 +35,10 @@ import {
   type AtlasCollaborationService,
 } from '../../app/services/atlas-collaboration-service';
 import {
+  createMemoryAtlasCopilotAudit,
+  type AtlasCopilotAuditStore,
+} from '../../app/services/atlas-copilot-audit';
+import {
   createAtlasCopilotService,
   type AtlasCopilotService,
 } from '../../app/services/atlas-copilot-service';
@@ -106,14 +110,18 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { createNodeTaskDriverStateStore } from '../../app/services/persistence/task-driver-node';
 import { loadTaskById } from '../../app/services/persistence/task-record-dao';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
+import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskTransportFactory } from '../../app/services/task-service';
+import { onWorldEvent } from '../../core/bus';
 import { worldStore, type CoreStore } from '../../core/store';
+import { DEFAULT_TASK_DRIVER } from '../../core/task';
 import type { CharacterView } from '../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
@@ -208,6 +216,8 @@ export interface BootedStratixService {
   readonly copilotModel: CopilotModelService | null;
   /** 默认副驾的 dataDir 持久化口；HTTP 设置与 CLI 装配共读这一份。 */
   readonly copilotAgents: AtlasCopilotAgentStore | null;
+  /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
+  readonly drivers: TaskDriverService;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -316,8 +326,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         mcpEndpoint: options.copilotMcpEndpoint,
       })
     : null;
+  const drivers = createTaskDriverService({
+    ...(options.dataDir ? { store: createNodeTaskDriverStateStore(options.dataDir) } : {}),
+  });
   const service = createStratixService({
     store,
+    drivers,
     ...(options.storage ? { storage: options.storage } : {}),
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
@@ -410,12 +424,16 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       logger,
     });
   }
+  const copilotAudit: AtlasCopilotAuditStore = options.dataDir
+    ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
+    : createMemoryAtlasCopilotAudit();
   const copilot = options.db && atlas
     ? createAtlasCopilotService({
         store,
         registry: instanceRegistry,
         projection: atlas,
         tasks: service.task,
+        authorizeDriver: drivers.authorize,
         listCharacters,
         collaboration: collaboration ?? undefined,
         jointDebug: jointDebug ?? undefined,
@@ -424,12 +442,30 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           const instance = instanceRegistry.get(instanceId);
           return instance ? readAtlasProjectDescription(instance) : '';
         },
-        audit: options.dataDir
-          ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
-          : undefined,
+        audit: copilotAudit,
+        auditTasks: false,
         logger,
       })
     : null;
+  // 所有派单都在 core 事实点留审计；生产 Atlas 服务关闭自己的 task_assigned 写面，避免双行。
+  // 这覆盖外部 agent 直接 stratix_task_assign、内置副驾、流水线与联调。
+  const stopDriverAudit = onWorldEvent((event) => {
+    if (event.type !== 'task.queued') return;
+    try {
+      copilotAudit.append({
+        id: `atlas_audit_${event.task.id}`,
+        requestId: `driver_${event.task.id}`,
+        at: event.task.createdAt,
+        action: 'task_assigned',
+        driver: event.task.driver ?? DEFAULT_TASK_DRIVER,
+        instanceId: event.task.instanceId ?? undefined,
+        taskId: event.task.id,
+        detail: 'channel=core/task.queued',
+      });
+    } catch (error) {
+      logger(`[driver-audit] 任务 ${event.task.id} 审计写入失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
   const agentMoves = options.db
     ? createAtlasAgentMoveService({
         store,
@@ -489,11 +525,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     detection?.stop();
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
     persister?.stop();
+    stopDriverAudit();
     service.stop();
   };
 
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
-    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, stop,
+    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, stop,
   };
 }

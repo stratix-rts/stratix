@@ -16,6 +16,7 @@ import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
+import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { missionCreateTool, missionCancelTool, missionCheckpointTool, missionConfirmTool, missionStatusTool } from './tools/mission';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
@@ -46,7 +47,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套二十二件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套二十四件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -60,7 +61,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（二十二件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（二十四件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -71,6 +72,8 @@ export interface McpServer {
  */
 export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   worldSnapshotTool, //    §2.1
+  driverStatusTool,
+  driverClaimTool,
   taskAssignTool, //       §2.2
   taskStatusTool, //       §2.3
   taskResultTool,
@@ -361,7 +364,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（二十二件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（二十四件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

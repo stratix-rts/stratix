@@ -160,6 +160,41 @@ function cleanup(h: Harness): void {
 }
 
 describe('Atlas Agent 归属移动（真实 service 接线）', () => {
+  it('task_183：外部接管后内置不能重复派单，任务/审计同源且切回后历史不变', async () => {
+    const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
+    const h = await makeHarness(immediateFactory(calls));
+    try {
+      h.booted.drivers.claim('wsp_alpha', 'xunji:main');
+      expect(h.booted.service.task.assignTask({ characterId: CHARACTER_ID, prompt: '内置重复派单' })).toBeNull();
+      const task = h.booted.service.task.assignTask({
+        characterId: CHARACTER_ID, prompt: '外部驱动任务', driver: 'xunji:main',
+      });
+      expect(task).toMatchObject({ driver: 'xunji:main', instanceId: 'wsp_alpha' });
+      if (!task) throw new Error('外部任务未创建');
+      await waitFor(() => {
+        const status = h.booted.service.store.getState().tasks?.find((item) => item.id === task.id)?.status;
+        return status === 'completed' || status === 'failed' || status === 'cancelled';
+      }, '外部任务终态落 core');
+      expect(h.booted.service.store.getState().tasks?.find((item) => item.id === task.id))
+        .toMatchObject({ driver: 'xunji:main', status: 'completed', output: '完成' });
+      expect(h.booted.copilot!.audit(200).filter((entry) => entry.driver === 'xunji:main'))
+        .toEqual(expect.arrayContaining([
+          expect.objectContaining({ action: 'task_assigned', taskId: task.id, instanceId: 'wsp_alpha' }),
+        ]));
+
+      h.booted.drivers.claim('wsp_alpha', 'ui-copilot');
+      expect(h.booted.service.task.assignTask({
+        characterId: CHARACTER_ID, prompt: '旧外部继续派单', driver: 'xunji:main',
+      })).toBeNull();
+      expect(h.booted.service.store.getState().tasks?.find((item) => item.id === task.id)).toMatchObject({
+        id: task.id, status: 'completed', output: '完成', driver: 'xunji:main',
+      });
+      expect(calls).toHaveLength(1);
+    } finally {
+      cleanup(h);
+    }
+  });
+
   it('task_175：副驾拿到真实契约/信箱通道，投递只产生目标项目任务与消息回执', async () => {
     const calls: Array<{ prompt: string; options?: SpawnOptions }> = [];
     const h = await makeHarness(immediateFactory(calls));
@@ -246,10 +281,13 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
       expect(fs.readFileSync(projectFile, 'utf8')).toBe(before);
       const auditFile = path.join(h.dir, 'atlas-copilot-audit.jsonl');
       const audit = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map((line) =>
-        JSON.parse(line) as { action: string });
+        JSON.parse(line) as { action: string; taskId?: string; driver?: string });
       expect(audit.map((entry) => entry.action)).toEqual(expect.arrayContaining([
         'received', 'segment_planned', 'assignment_started', 'task_assigned', 'task_settled',
       ]));
+      const assignedTaskId = result.segments[0]?.taskId;
+      expect(audit.filter((entry) => entry.action === 'task_assigned' && entry.taskId === assignedTaskId))
+        .toEqual([expect.objectContaining({ driver: 'ui-copilot' })]);
     } finally {
       cleanup(h);
     }
