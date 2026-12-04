@@ -137,3 +137,36 @@ B 项目（消费段）        [████ 按契约修改 ✅]
 - 不做第二份"展示状态"或人工编辑卡片内容。
 - 不做甘特的关键路径/资源负载分析。
 - 不把泳道图塞进主界面常驻区（它是编排视图，不是默认视图）。
+
+---
+
+## 10. Agent 优先修正：先结果信封，后看板（2026-12-04 owner 提醒）
+
+owner 提醒：本项目是 **Agent 优先**，寻迹自己也是 Stratix 的用户。**看板对 agent 没有体验价值**——agent 不读板，agent 读结构化数据。因此实施顺序调整为：**先定义机器可读的任务结果契约，卡片只是它的投影。**
+
+### 10.1 结果信封 `GET /api/tasks/<id>/result`
+
+```json
+{
+  "taskId": "…", "characterId": "…", "instanceId": "…",
+  "status": "failed", "failureCode": "idle_timeout",
+  "workspace": { "path": "…", "branch": "…", "baseCommit": "…", "headCommit": "…", "wipCommit": "…" },
+  "changes": { "files": [{ "path": "lra/task_manager.py", "added": 337, "removed": 166 }], "untracked": [] },
+  "verification": { "command": "pytest -q", "exitCode": 0, "passed": 236, "failed": 3, "skipped": 1, "logPath": "…" },
+  "artifacts": { "reportPath": "…", "rescueDir": "…", "diffPath": "…", "sessionLogPath": "…" },
+  "dependsOn": [], "blockedBy": null, "segments": []
+}
+```
+
+### 10.2 配套三件套
+
+1. **批量视图**：`GET /api/tasks?view=active|done|failed&instance=<id>&cursor=<c>&limit=<n>`，给 agent 一份"我在办的全部任务及交付物"，而不是让它逐个 id 轮询。
+2. **等待订阅**：`wait_task(task_id, timeout)` 长轮询或 WebSocket 推送，取代手写 curl 轮询循环。
+3. **幂等派单键**：`idempotencyKey`，重复提交返回同一 task id，杜绝"以为派了实际没建单"。
+
+### 10.3 两个读者一份数据
+
+- **Agent**（含副驾）读结果信封与批量视图，直接拿到结构化交付物，不需要父会话式的手工复核。
+- **人**看卡片与泳道图，字段全部由信封投影（§3 的六件事与 §5 的泳道都从这里取数）。
+
+**先信封、后看板**；看板不做成第二个真相源，否则 agent 与人会看到两个版本的事实。
