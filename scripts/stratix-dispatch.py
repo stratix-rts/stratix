@@ -4,7 +4,10 @@
 用法：
   stratix-dispatch.py status
   stratix-dispatch.py assign --instance wsp_xxx --character kimi --prompt-file spec.md \
-      [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--wait]
+      [--base-ref origin/master] [--branch BRANCH] [--no-retain] \
+      --allowed-path PATH [--allowed-path PATH ...] \
+      [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
+      [--timeout-ms MS] [--wait]
   stratix-dispatch.py result --task-id task_xxx
 
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
@@ -145,6 +148,13 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--base-ref", default="origin/master")
     ap.add_argument("--branch")
     ap.add_argument("--no-retain", dest="retain", action="store_false", default=True)
+    ap.add_argument("--allowed-path", action="append", default=[],
+                    help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次")
+    ap.add_argument("--forbidden-path", action="append", default=[],
+                    help="禁止写入的 repo-relative 文件或目录前缀；可重复，优先于 allowed")
+    ap.add_argument("--verification-command", action="append", default=[],
+                    help="在任务 worktree 内真实执行的验收命令；可重复，至少一次")
+    ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -161,6 +171,12 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--wait-timeout 必须大于 0")
     if a.cmd == "assign" and not all([a.instance, a.character, a.prompt_file]):
         ap.error("assign 需要 --instance、--character 和 --prompt-file")
+    if a.cmd == "assign" and not a.allowed_path:
+        ap.error("assign 至少需要一个显式 --allowed-path；脚本不会伪造默认白名单")
+    if a.cmd == "assign" and not a.verification_command:
+        ap.error("assign 至少需要一个显式 --verification-command；脚本不会伪造默认测试命令")
+    if a.cmd == "assign" and a.timeout_ms is not None and a.timeout_ms <= 0:
+        ap.error("--timeout-ms 必须大于 0")
     if a.cmd == "result" and not a.task_id:
         ap.error("result 需要 --task-id")
 
@@ -196,11 +212,16 @@ def main(argv: list[str] | None = None) -> int:
         "character": a.character,
         "prompt": prompt,
         "workspace": workspace,
+        "allowedPaths": a.allowed_path,
+        "forbiddenPaths": a.forbidden_path,
+        "verificationCommands": a.verification_command,
         "origin": a.origin,
         "driver": a.driver,
     }
     if a.idempotency_key:
         args["idempotencyKey"] = a.idempotency_key
+    if a.timeout_ms is not None:
+        args["timeout_ms"] = a.timeout_ms
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)

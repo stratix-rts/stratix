@@ -165,14 +165,18 @@ describe('Atlas 常驻 CLI + 全局 MCP 副驾', () => {
         yield { type: 'tool_use', tool: 'mcp__atlas__stratix_atlas_snapshot', input: {} };
         yield { type: 'tool_result', tool: 'mcp__atlas__stratix_atlas_snapshot', text: snapshot };
         expect(snapshot).toContain('wsp_alpha');
-        const assigned = await callTool(h.server, 'stratix_task_assign', {
+        const assignment = {
           character: CHARACTER.id,
           prompt,
           origin: 'agent',
-        });
+          workspace: {},
+          allowedPaths: ['src/app'],
+          verificationCommands: ['npm test -- --runInBand'],
+        };
+        const assigned = await callTool(h.server, 'stratix_task_assign', assignment);
         expect(assigned).toContain('\"origin\":\"agent\"');
         toolCalls.push('stratix_task_assign');
-        yield { type: 'tool_use', tool: 'mcp__atlas__stratix_task_assign', input: { character: CHARACTER.id, prompt } };
+        yield { type: 'tool_use', tool: 'mcp__atlas__stratix_task_assign', input: assignment };
         yield { type: 'tool_result', tool: 'mcp__atlas__stratix_task_assign', text: assigned };
         yield { type: 'session', sessionId: 'session_atlas_live' };
         yield { type: 'message', text: `已查询 Alpha 并派单：${assigned}` };

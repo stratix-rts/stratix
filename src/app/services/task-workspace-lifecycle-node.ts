@@ -9,7 +9,11 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import type { TaskDeliveryContract } from '../../core/types';
+
 import type { TaskArtifactRescue } from './task-artifact-rescue';
+import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
+import { createNodeTaskDeliveryReviewer } from './task-delivery-node';
 import type {
   TaskWorkspaceLease,
   TaskWorkspaceLifecycle,
@@ -41,6 +45,8 @@ export interface TaskWorkspaceRegistryEntry {
   readonly headCommit?: string;
   readonly artifactDirectory?: string | null;
   readonly error?: string;
+  readonly delivery?: TaskDeliveryContract;
+  readonly deliveryAudit?: TaskDeliveryAudit;
 }
 
 interface RegistryFile {
@@ -166,6 +172,9 @@ export function createNodeTaskWorkspaceLifecycle(
     timeoutMs: options.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
     maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
   };
+  const reviewDelivery = createNodeTaskDeliveryReviewer({
+    ...(options.maxBuffer !== undefined ? { maxBuffer: options.maxBuffer } : {}),
+  });
   // 同一执行环内的 registry read-modify-write 串行；agent 执行本身仍跨角色并行。
   let mutations: Promise<void> = Promise.resolve();
   const mutate = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -208,17 +217,35 @@ export function createNodeTaskWorkspaceLifecycle(
       await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       created = true;
       await prepareWorktreeIgnoredFiles(sourceRoot, directory);
-      const entry: TaskWorkspaceRegistryEntry = {
+      let entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
+        ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
       };
       await updateEntry(entry);
 
+      let review: Promise<TaskDeliveryReview | null> | null = null;
       let settlement: Promise<TaskWorkspaceSettlement> | null = null;
       const lease: TaskWorkspaceLease = {
         cwd: directory,
         branch,
         baseCommit,
+        reviewDelivery: (): Promise<TaskDeliveryReview | null> => {
+          if (!entry.delivery) return Promise.resolve(null);
+          review ??= mutate(async () => {
+            const result = await reviewDelivery({
+              taskId,
+              cwd: directory,
+              baseCommit,
+              contract: entry.delivery!,
+              auditPath: path.join(dataDir, 'task-artifacts', taskId, 'delivery.json'),
+            });
+            entry = { ...entry, deliveryAudit: result.audit };
+            await updateEntry(entry);
+            return result;
+          });
+          return review;
+        },
         settle: (settleInput: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement> => {
           settlement ??= mutate(() => settle(entry, lease, settleInput));
           return settlement;
@@ -287,7 +314,7 @@ export function createNodeTaskWorkspaceLifecycle(
       ...entry,
       state: retained ? 'retained' : 'recycled',
       endedAt: new Date().toISOString(),
-      outcome: input.outcome,
+      outcome: errorText && entry.deliveryAudit ? 'failed' : input.outcome,
       headCommit,
       artifactDirectory,
       ...(errorText ? { error: errorText } : {}),

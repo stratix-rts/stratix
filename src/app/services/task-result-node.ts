@@ -20,6 +20,7 @@ import {
   type TaskPageCursor,
 } from './persistence/task-record-dao';
 import { parseTaskArtifacts, parseTaskArtifactsJson } from './task-artifacts';
+import { readTaskDeliveryAudit } from './task-delivery-node';
 import {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
@@ -266,6 +267,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const evaluationState = options.evaluationLoops?.getForTask(taskId) ?? null;
     const evaluationAttempt = evaluationState?.attempts[evaluationState.attempts.length - 1] ?? null;
     const entry = registry.find((item) => item.taskId === taskId) ?? null;
+    const registryDelivery = entry?.deliveryAudit ?? null;
+    const deliveryAudit = registryDelivery
+      ? await readTaskDeliveryAudit(registryDelivery.auditPath) ?? registryDelivery
+      : null;
     const workspace = await workspaceChanges(entry, task);
     const rescueDir = await existingPath(entry?.artifactDirectory ?? null);
     const diffPath = rescueDir
@@ -275,7 +280,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const sessionLogPath = rescueDir ? await existingPath(path.join(rescueDir, 'session.log')) : null;
     const stageVerification = related.joint?.stage.verification ?? [];
     const evaluationVerification = evaluationAttempt?.verification ?? [];
-    const selectedVerification = evaluationVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
+    const deliveryVerification = deliveryAudit?.verification ?? [];
+    const selectedVerification = deliveryVerification.find((item) => item.exitCode !== 0 || item.timedOut)
+      ?? deliveryVerification[deliveryVerification.length - 1]
+      ?? evaluationVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
       ?? evaluationVerification[evaluationVerification.length - 1]
       ?? stageVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
       ?? stageVerification[stageVerification.length - 1]
@@ -291,7 +299,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       command: selectedVerification?.command ?? null,
       exitCode: selectedVerification?.exitCode ?? null,
       ...counts,
-      logPath: evaluationLogPath ?? (related.joint
+      logPath: deliveryAudit?.auditPath ?? evaluationLogPath ?? (related.joint
         ? await existingPath(jointFile(options.dataDir, related.joint.state.orchestrationId))
         : sessionLogPath),
     };
@@ -322,6 +330,22 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       } : null,
       changes: evaluationAttempt?.diff?.changes ?? workspace.changes,
       verification,
+      writeScope: deliveryAudit ? {
+        status: deliveryAudit.writeScope.status,
+        allowedPaths: deliveryAudit.writeScope.allowedPaths,
+        forbiddenPaths: deliveryAudit.writeScope.forbiddenPaths,
+        violations: deliveryAudit.writeScope.violations,
+        auditPath: deliveryAudit.auditPath,
+      } : null,
+      g2: deliveryAudit ? {
+        status: deliveryAudit.status,
+        failureCode: deliveryAudit.failureCode,
+        baseCommit: deliveryAudit.baseCommit,
+        headCommit: deliveryAudit.headCommit,
+        changes: deliveryAudit.changes,
+        verification: deliveryAudit.verification,
+        auditPath: deliveryAudit.auditPath,
+      } : null,
       artifacts: { reportPath, rescueDir, diffPath, sessionLogPath },
       dependsOn: related.relation.dependsOn,
       blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,

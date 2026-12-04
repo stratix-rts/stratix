@@ -5,6 +5,8 @@
 
 import type { TaskWorkspaceSpec } from '../../core/types';
 
+import type { TaskDeliveryReview } from './task-delivery';
+
 export interface TaskWorkspacePrepareInput {
   readonly taskId: string;
   /** 活跃实例项目根，也是 git worktree 元数据操作的发生地。 */
@@ -31,6 +33,7 @@ export interface TaskWorkspaceLease {
   readonly branch: string;
   readonly baseCommit: string;
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
+  reviewDelivery(): Promise<TaskDeliveryReview | null>;
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
 }
 

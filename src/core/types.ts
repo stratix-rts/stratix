@@ -570,12 +570,20 @@ export interface CharacterTask {
   readonly workspace?: TaskWorkspaceSpec;
 }
 
+export interface TaskDeliveryContract {
+  readonly allowedPaths: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly verificationCommands: readonly string[];
+}
+
 /** 派单时的隔离工作区声明；baseRef / branch 缺省分别由执行环解析为 HEAD / stratix/<taskId>。 */
 export interface TaskWorkspaceSpec {
   readonly baseRef?: string;
   readonly branch?: string;
   /** true（缺省）= 任务终态后保留目录；false = 保存 WIP commit/diff/log 后回收目录。 */
   readonly retain?: boolean;
+  /** 可选 G2 交付合同；外部 MCP 派单必填，既有内部调用可继续不带。 */
+  readonly delivery?: TaskDeliveryContract;
 }
 
 // ============================================================================

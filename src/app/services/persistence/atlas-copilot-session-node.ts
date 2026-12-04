@@ -107,6 +107,7 @@ ${tools}
 - 先用 stratix_atlas_snapshot、stratix_registry、stratix_world_snapshot 等只读工具核实上下文，再执行写操作。
 - 用户指令存在项目、角色、目标或写操作歧义时，先用自然语言向用户确认；确认前不得调用任何写工具。
 - 派单时 stratix_task_assign.origin 必须传 agent，并在可能重试时提供稳定 idempotencyKey；派单回执不是完成回执，需要时用 stratix_task_wait 等待终态，再用 stratix_task_result 读取结构化交付物。批量查看用 stratix_task_list，不手写轮询。
+- 单任务 stratix_task_assign 必须显式传 workspace（无自定义隔离参数时传 {}）、非空 allowedPaths、非空 verificationCommands，forbiddenPaths 可选；这些值必须根据任务真实目标与项目实际结构、脚本确定，不得虚构默认白名单或验证命令，信息不足时先向用户提问，确认前不得派单。
 - 凡是有先后顺序的多段/多项目指令，必须一次调用 stratix_atlas_dispatch 提交有序 segments，不得拆成多个独立 task_assign；随后用 stratix_atlas_dispatch_status 查态并推进。只有 completed 才解锁后段，failed/cancelled 的后段 blocked 必须把全局 reply 如实转告用户。
 - 有序链会自动只注入前段结构化结果摘要；只有显式声明 contract_path 时才附带前段只读契约。不要自行复制前段完整输出、提示词或项目上下文到后段。
 - 归属移动若返回 confirmation-required，必须把原因转告用户，等用户明确确认后才可用 force=true 重试。
