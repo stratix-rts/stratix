@@ -6,13 +6,14 @@
 - R1 Stratix task：`task_1796393238448_4`
 - R2 Stratix task：`task_1796395054993_7`，第 1 轮带差异返修
 - R3 Stratix task：`task_1796395463057_10`，第 2 轮返修（仅 ESLint）
+- R4 Stratix task：`task_1796395843325_13`，第 3 轮返修（全量回归最小返修）
 
 ## 指标
 
 | 指标 | 结果 |
 |---|---|
 | 一次通过率 | 0/1（0%） |
-| 返修轮数 | 2 |
+| 返修轮数 | 3 |
 | 超时次数 | 1（R1 超时） |
 | R1 越界次数 | 0 |
 | 最终父会话验收 | 待父会话后续补记 |
@@ -49,3 +50,22 @@
 - `npm run typecheck:app`：通过。
 - `npm run typecheck:tests`：通过。
 - 全量 Jest 与最终父会话验收由父会话执行。
+
+## R3 父会话全量回归与 R4 返修
+
+- R3 后父会话全量 Jest：423 suites，421 passed / 2 failed；6543 passed / 2 failed / 6 skipped。
+- 根因一：`task-driver.test.ts` 的非活跃与活跃公共 MCP 派单仍使用旧夹具，缺少 workspace、allowedPaths、verificationCommands，非活跃用例在到达 driver 门前即被 G1 拒绝。
+- 根因二：`atlas-copilot-session.test.ts` 的自然语言真实 MCP 用例仍模拟 agent 以旧 schema 派单，得到 invalid_arguments/rejected；常驻副驾生产提示也未说明新交付合同。
+- R4 为第 3 轮返修：两次 driver 派单显式补最小合法合同，保留非活跃 `driver_not_active`、零建单及活跃建单原断言；真实 MCP callTool 与 tool_use 同步显式提交独立 workspace 和最小交付合同，保留查询、派单、回执与审计原断言。
+- 常驻副驾提示补充单任务合同的必填/可选字段，要求按真实任务目标和项目确定写范围与验证命令，信息不足先问用户；多段任务走 `stratix_atlas_dispatch` 的原约束不变。
+- 未删除、跳过或放宽失败断言，未调整 G1 或门顺序。
+- 最终返修轮数为 3；最终父会话验收仍待父会话补记，本报告不预写通过。
+
+## R4 独立验证
+
+- 指定 Jest：2 suites / 8 tests，全部通过，0 snapshots。
+- 指定生产文件 ESLint：通过，0 errors / 0 warnings。
+- `npm run typecheck`：通过。
+- `npm run typecheck:app`：通过。
+- `npm run typecheck:tests`：通过。
+- 最终全量 Jest 与父会话验收由父会话重新执行，本报告不预记通过。

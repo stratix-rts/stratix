@@ -112,7 +112,10 @@ describe('task_183 driver 模型', () => {
       defaultDriver: DEFAULT_TASK_DRIVER,
     });
     try {
-      await expect(taskAssignTool.handler({ character: 'ch_a', prompt: '内置越权派单' }, host))
+      await expect(taskAssignTool.handler({
+        character: 'ch_a', prompt: '内置越权派单', workspace: {},
+        allowedPaths: ['src'], verificationCommands: ['npm test'],
+      }, host))
         .rejects.toMatchObject({ code: 'driver_not_active' });
       expect(store.getState().tasks ?? []).toHaveLength(0);
 
@@ -122,7 +125,8 @@ describe('task_183 driver 模型', () => {
         data: { instance_id: INSTANCE_A, driver: 'external:winner', previous_driver: 'external:winner', changed: false },
       });
       const assigned = await taskAssignTool.handler({
-        character: 'ch_a', prompt: '活跃外部任务', driver: 'external:winner',
+        character: 'ch_a', prompt: '活跃外部任务', driver: 'external:winner', workspace: {},
+        allowedPaths: ['src'], verificationCommands: ['npm test'],
       }, host);
       expect(assigned.structuredContent).toMatchObject({
         ok: true,
