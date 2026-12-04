@@ -1,7 +1,7 @@
 /**
  * 文件职责：**首启向导覆盖层的挂载管理**（app 层）—— 决定何时挂、挂了怎么收。
  *   来源：.long-run-agent/tasks/task_026.md「main-entry.ts 首启触发逻辑」。
- *   背景：向导屏（hud/screens/onboarding-screen.ts）只负责屏内四步与事件派发，
+ *   背景：向导屏（hud/screens/onboarding-screen.ts）只负责屏内五步与事件派发，
  *   "什么时候出现、出现到哪儿、什么时候收起"由 app 层（组合根）负责 —— 屏不自己改 mount 接线。
  * 输入：WorldState 快照（经 evaluate 逐次喂入）+ 注入的 HUD 适配器 + 覆盖层宿主 DOM。
  * 输出：覆盖层 DOM（`<strat-onboarding-screen>`）+ 完成 / 跳过回调。
@@ -14,6 +14,7 @@
 
 import type { WorldState } from '../../core/types';
 import type { AppearancePreviewPort } from '../../hud/screens/appearance-preview-port';
+import type { CopilotAgentPort } from '../../hud/screens/copilot-agent-port';
 import type { CustomAgentsPort } from '../../hud/screens/custom-agents-port';
 import {
   ONBOARDING_COMPLETE_EVENT,
@@ -40,6 +41,7 @@ export interface OnboardingHostOptions {
    * 表单靠它。缺省 = 不带注册功能（屏自己跑得起来，扫描步没有那个入口）。
    */
   readonly customAgents?: CustomAgentsPort | null;
+  readonly copilotAgents?: CopilotAgentPort | null;
   /** 开发期强制开关（STRATIX_ONBOARDING_FORCE=1）。 */
   readonly force?: boolean;
   /** 引导走完（建档完成）时的回调。 */
@@ -103,6 +105,7 @@ export function createOnboardingHost(options: OnboardingHostOptions): Onboarding
     unmount = mountOnboardingScreen(options.deps, options.host, {
       ...(options.appearance ? { appearance: options.appearance } : {}),
       ...(options.customAgents ? { customAgents: options.customAgents } : {}),
+      ...(options.copilotAgents ? { copilotAgents: options.copilotAgents } : {}),
     });
 
     // 完成 / 跳过事件由向导屏派发（冒泡 + composed，故在宿主上收即可）。

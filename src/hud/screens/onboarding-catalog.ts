@@ -1,7 +1,7 @@
 /**
  * 文件职责：首启向导屏的**纯逻辑层**（零 DOM）—— 扫描报告派生 / 名字校验 / 人设问答拼装 / 建档清单派生。
  *   UI 呈现全在 onboarding-screen.ts；本文件只算"什么算合法、什么算装好了"。
- *   来源：.long-run-agent/tasks/task_025.md「hud 首启向导屏（扫描报告→起名+皮肤→人设生成→完成 四步）」。
+ *   来源：.long-run-agent/tasks/task_025.md「hud 首启向导屏」；task_179 在确认前加入默认副驾步。
  *   依赖的既有能力：task_022（WorldState.detectedAgents 检测结果）、task_021（character.create 建档口径）、
  *   task_024（皮肤库 skin-registry）。
  * 输入：WorldState 快照（只读）+ 用户填的名字 / 答卷。
@@ -44,14 +44,15 @@ import {
 // 步骤
 // ============================================================================
 
-/** 向导的四步。顺序即推进顺序，倒退一步即上一个。 */
-export type OnboardingStep = 'scan' | 'identity' | 'persona' | 'confirm';
+/** 向导的五步。副驾选择排在角色人设之后、最终确认之前。 */
+export type OnboardingStep = 'scan' | 'identity' | 'persona' | 'copilot' | 'confirm';
 
 /** 全部步骤（顺序 = 推进顺序）。 */
 export const ONBOARDING_STEPS: readonly OnboardingStep[] = Object.freeze([
   'scan',
   'identity',
   'persona',
+  'copilot',
   'confirm',
 ]);
 
@@ -60,6 +61,7 @@ export const STEP_LABELS: Readonly<Record<OnboardingStep, string>> = Object.free
   scan: '扫描报告',
   identity: '起名与皮肤',
   persona: '人设生成',
+  copilot: '默认副驾',
   confirm: '确认建档',
 });
 

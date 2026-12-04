@@ -201,6 +201,7 @@ describe('C1 人设步 · 禁用带原因 + 用默认模板', () => {
     expect(one(h.screen, '[data-role="default-template-state"]').textContent).toContain('已用默认模板');
 
     h.screen.next();
+    h.screen.next(); // 默认副驾 → 确认
     expect(h.screen.step).toBe('confirm');
 
     let completed: OnboardingCompleteDetail | null = null;

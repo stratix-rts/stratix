@@ -11,6 +11,7 @@ import type {
   AtlasCopilotSubmitResult,
 } from '../../core/project/atlas-copilot';
 import type { CoreStore } from '../../core/store';
+import type { BuiltinAgentKind } from '../../core/types';
 
 import type { ChatTransportPort } from './chat-service';
 
@@ -82,7 +83,10 @@ export interface AtlasCopilotSessionServiceOptions {
   readonly sessionStore: AtlasCopilotSessionStore;
   /** 只能指向副驾专用目录；每轮原样交给 transport，绝不取活跃项目 cwd。 */
   readonly workspaceDir: string;
-  readonly transport: ChatTransportPort;
+  /** 固定 transport（测试/旧装配）或按当前选择造 transport（生产）。 */
+  readonly transport: ChatTransportPort | ((agentKind: BuiltinAgentKind) => ChatTransportPort);
+  /** 生产从 dataDir 配置现读；缺省保持 task_178 的 Kimi 行为。 */
+  readonly agentKind?: BuiltinAgentKind | (() => BuiltinAgentKind);
   /** 生产为 true：MCP 服务端留痕，CLI 工具事件只用于副作用检测，避免双写。 */
   readonly mcpAuditedAtServer?: boolean;
   readonly now?: () => number;
@@ -131,6 +135,13 @@ export function createAtlasCopilotSessionService(
       details?: Omit<AtlasCopilotAuditEntry, 'id' | 'requestId' | 'at' | 'action'>,
     ) => void;
   } | null = null;
+  const readAgentKind = (): BuiltinAgentKind => typeof options.agentKind === 'function'
+    ? options.agentKind()
+    : options.agentKind ?? 'kimi';
+  const transportFor = (agentKind: BuiltinAgentKind): ChatTransportPort => typeof options.transport === 'function'
+    ? options.transport(agentKind)
+    : options.transport;
+  let activeAgentKind = readAgentKind();
 
   const load = (): AtlasCopilotSessionState => {
     if (state) return state;
@@ -172,17 +183,24 @@ export function createAtlasCopilotSessionService(
     save({ ...current, sessionId });
   };
 
-  const unavailableReason = (): string | null => {
+  const unavailableReason = (agentKind: BuiltinAgentKind): string | null => {
     const detected = options.store.getState().detectedAgents ?? [];
-    return detected.some((agent) => agent.kind === 'kimi' && agent.installed)
+    return detected.some((agent) => agent.kind === agentKind && agent.installed)
       ? null
-      : '未检测到可用的本机 Kimi CLI';
+      : `未检测到可用的本机 ${agentKind === 'kimi' ? 'Kimi' : agentKind} CLI`;
   };
 
   return {
     async send({ requestId, prompt, record }): Promise<AtlasCopilotSessionTurn> {
       if (busy) return { status: 'busy', reason: 'Atlas 常驻副驾正在处理上一条消息，请稍后再发' };
-      const unavailable = unavailableReason();
+      const agentKind = readAgentKind();
+      if (agentKind !== activeAgentKind) {
+        // 各家外部 session id 不通用；保留历史文本，但下一条必须开新会话。
+        const previous = load();
+        if (previous.sessionId !== null) save({ ...previous, sessionId: null });
+        activeAgentKind = agentKind;
+      }
+      const unavailable = unavailableReason(agentKind);
       if (unavailable) return { status: 'unavailable', reason: unavailable, safeToFallback: true };
 
       busy = true;
@@ -199,7 +217,7 @@ export function createAtlasCopilotSessionService(
           detail: `cwd=${options.workspaceDir}`,
         });
 
-        for await (const event of options.transport.spawn(prompt, {
+        for await (const event of transportFor(agentKind).spawn(prompt, {
           sessionId: current.sessionId,
           cwd: options.workspaceDir,
           timeoutMs,
@@ -255,18 +273,18 @@ export function createAtlasCopilotSessionService(
             };
           }
           if (event.type === 'error') {
-            const reason = `Kimi 常驻会话失败（${event.code}）：${event.message}`;
+            const reason = `${agentKind === 'kimi' ? 'Kimi' : agentKind} 常驻会话失败（${event.code}）：${event.message}`;
             append(requestId, 'system', reason);
             record('session_failed', { sessionId: load().sessionId ?? undefined, detail: reason });
             return { status: 'unavailable', reason, safeToFallback: !sawToolUse };
           }
         }
-        const reason = 'Kimi 常驻会话异常结束：没有收到 done 事件';
+        const reason = `${agentKind === 'kimi' ? 'Kimi' : agentKind} 常驻会话异常结束：没有收到 done 事件`;
         append(requestId, 'system', reason);
         record('session_failed', { sessionId: load().sessionId ?? undefined, detail: reason });
         return { status: 'unavailable', reason, safeToFallback: !sawToolUse };
       } catch (error) {
-        const reason = `Kimi 常驻会话不可用：${describe(error)}`;
+        const reason = `${agentKind === 'kimi' ? 'Kimi' : agentKind} 常驻会话不可用：${describe(error)}`;
         try {
           append(requestId, 'system', reason);
           record('session_failed', { sessionId: load().sessionId ?? undefined, detail: reason });

@@ -7,12 +7,15 @@ import type { AtlasCopilotService } from '../../../app/services/atlas-copilot-se
 import type { AtlasInstanceResult, AtlasInstanceService } from '../../../app/services/atlas-instance-service';
 import type { AtlasJointDebugStartInput } from '../../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../../app/services/atlas-projection-service';
+import type { AtlasCopilotAgentStore } from '../../../app/services/persistence/atlas-copilot-agent-node';
+import { AGENT_KINDS, type BuiltinAgentKind } from '../../../core/types';
 
 export interface AtlasRouteOptions {
   readonly projection: AtlasProjectionService | null;
   readonly instances: AtlasInstanceService;
   readonly agentMoves?: AtlasAgentMoveService | null;
   readonly copilot?: AtlasCopilotService | null;
+  readonly copilotAgents?: AtlasCopilotAgentStore | null;
 }
 
 function failureStatus(result: Extract<AtlasInstanceResult, { ok: false }>): number {
@@ -138,6 +141,36 @@ export function createAtlasRoutes(options: AtlasRouteOptions): Router {
         success: false,
         error: error instanceof Error ? error.message : '联调状态推进失败',
         code: 'internal',
+      });
+    }
+  });
+
+  router.get('/copilot-agent', (_req: Request, res: Response): void => {
+    if (!options.copilotAgents) {
+      res.status(503).json({ success: false, error: '副驾设置存储未接入 dataDir', code: 'unavailable' });
+      return;
+    }
+    res.json({ success: true, data: { agentKind: options.copilotAgents.load() } });
+  });
+
+  router.put('/copilot-agent', (req: Request, res: Response): void => {
+    if (!options.copilotAgents) {
+      res.status(503).json({ success: false, error: '副驾设置存储未接入 dataDir', code: 'unavailable' });
+      return;
+    }
+    const agentKind = (req.body as { agentKind?: unknown } | undefined)?.agentKind;
+    if (typeof agentKind !== 'string' || !(AGENT_KINDS as readonly string[]).includes(agentKind)) {
+      res.status(400).json({ success: false, error: 'agentKind 必须是受支持的内置 Agent', code: 'bad-request' });
+      return;
+    }
+    try {
+      options.copilotAgents.save(agentKind as BuiltinAgentKind);
+      res.json({ success: true, data: { agentKind: options.copilotAgents.load() } });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        error: error instanceof Error ? error.message : '副驾设置保存失败',
+        code: 'persistence',
       });
     }
   });

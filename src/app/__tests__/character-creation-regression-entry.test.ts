@@ -169,7 +169,7 @@ describe('V11 · 完成建档（沙盒）→ 角色+单位落地 / 落角色屏 
     const wizard = a.wizardScreen();
     if (!wizard) throw new Error('向导未挂');
 
-    // 扫描 → 起名 → 人设 → 确认。
+    // 扫描 → 起名 → 人设 → 默认副驾 → 确认。
     wizard.next();
     expect(wizard.step).toBe('identity');
     // 起名：改成回归用例的名字（默认名是 agent 标签，改了才知道落地的是哪个）。
@@ -180,6 +180,7 @@ describe('V11 · 完成建档（沙盒）→ 角色+单位落地 / 落角色屏 
     const defaultBtn = wizard.shadowRoot?.querySelector('[data-action="use-default-template"]');
     expect(defaultBtn).not.toBeNull();
     (defaultBtn as HTMLElement).click();
+    wizard.next();
     wizard.next();
     expect(wizard.step).toBe('confirm');
 
