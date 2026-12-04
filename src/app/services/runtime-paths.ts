@@ -9,8 +9,9 @@ export interface RuntimePaths {
 }
 
 /**
- * Resolve persistent files by platform/XDG convention. An existing legacy directory wins,
- * so upgrades keep using the user's current database instead of silently starting empty.
+ * Resolve persistent files by platform/XDG convention. STRATIX_DATA_DIR is the shared,
+ * cwd-independent override; DATA_DIR retains its legacy cwd-relative behavior. An existing
+ * legacy directory wins over the platform default so upgrades keep using the current database.
  */
 export function resolveRuntimePaths(
   env: NodeJS.ProcessEnv = process.env,
@@ -34,10 +35,17 @@ export function resolveRuntimePaths(
       ? path.join(home, 'Library', 'Application Support')
       : path.join(home, '.local', 'state'));
 
+  const sharedDataDir = env.STRATIX_DATA_DIR;
+  if (sharedDataDir && !path.isAbsolute(sharedDataDir)) {
+    throw new Error('STRATIX_DATA_DIR must be an absolute path');
+  }
+
   return {
-    dataDir: env.DATA_DIR
-      ? path.resolve(cwd, env.DATA_DIR)
-      : fs.existsSync(legacyDataDir) ? legacyDataDir : path.join(dataHome, 'stratix'),
+    dataDir: sharedDataDir
+      ? path.resolve(sharedDataDir)
+      : env.DATA_DIR
+        ? path.resolve(cwd, env.DATA_DIR)
+        : fs.existsSync(legacyDataDir) ? legacyDataDir : path.join(dataHome, 'stratix'),
     cacheDir: path.join(cacheHome, 'stratix'),
     logDir: env.STRATIX_LOG_DIR || path.join(stateHome, 'stratix', 'logs'),
   };
