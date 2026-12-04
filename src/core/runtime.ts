@@ -802,6 +802,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           timeoutMs: command.timeoutMs,
           idleTimeoutMs: command.idleTimeoutMs,
           maxOutputEvents: command.maxOutputEvents,
+          idempotencyKey: command.idempotencyKey,
           workspace: command.workspace,
         });
         return;

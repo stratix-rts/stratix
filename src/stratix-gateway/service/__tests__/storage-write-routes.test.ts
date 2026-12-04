@@ -97,7 +97,7 @@ describe('service 侧写 API（/api/storage 的写半边）', () => {
     expect(await response.json()).toMatchObject({ success: true });
   });
 
-  it('POST /tasks → 落库（任务快照不再两头落空）', async () => {
+  it('POST /tasks → 落库并透传幂等键（任务快照不再两头落空）', async () => {
     const response = await fetch(`${baseUrl}/tasks`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -110,10 +110,24 @@ describe('service 侧写 API（/api/storage 的写半边）', () => {
         createdAt: 1700000000000,
         startedAt: 1700000000001,
         endedAt: 1700000000002,
+        idempotencyKey: 'storage-write-req-1',
       }),
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ success: true });
+    expect(storage.readTaskOutput('task-rt')).toBe('干完了');
+
+    // 若写路由丢掉 idempotencyKey，这条不同 id/同 key 的快照会错误落库。
+    await fetch(`${baseUrl}/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: 'task-rt-duplicate', characterId: 'char-rt', prompt: '干一件事', status: 'completed',
+        output: '不应落库', createdAt: 1700000000000, startedAt: null, endedAt: null,
+        idempotencyKey: 'storage-write-req-1',
+      }),
+    });
+    expect(storage.readTaskOutput('task-rt-duplicate')).toBeNull();
     expect(storage.readTaskOutput('task-rt')).toBe('干完了');
   });
 

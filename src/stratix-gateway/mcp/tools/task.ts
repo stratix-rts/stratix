@@ -1,6 +1,6 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
- *   —— 角色任务域的三个工具。
+ *   —— 角色任务域的六个工具。
  * 输入：assign = character / prompt / mission_id / timeout_ms / idle_timeout_ms /
  *      max_output_events / origin；status = task_id / include_output；
  *      cancel = task_id。
@@ -18,6 +18,8 @@
  *   why：此前 mission_id 是裸通道（假 id 照收、任务照跑、终态回报静默蒸发，评估报告 r4 P1）。
  */
 
+import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
+import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import {
   DEFAULT_TASK_IDLE_TIMEOUT_MS,
   DEFAULT_TASK_MAX_OUTPUT_EVENTS,
@@ -25,7 +27,9 @@ import {
   MAX_TASKS,
   MAX_TASK_PROMPT_LEN,
   MAX_TASK_SUMMARY_LEN,
+  type CharacterTask,
   type TaskWorkspaceSpec,
+  type WorldState,
 } from '../../../core/types';
 import {
   countCodePoints,
@@ -37,7 +41,7 @@ import {
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-import type { ToolSpec } from '../types';
+import type { McpHost, ToolSpec } from '../types';
 
 import { guardCharacter } from './common';
 
@@ -58,6 +62,36 @@ const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
+
+function assignmentReceipt(
+  task: CharacterTask | PersistedTaskRecord,
+  state: WorldState,
+  origin: Origin,
+  replay: boolean,
+) {
+  const character = state.characters.find((item) => item.id === task.characterId);
+  const workspace = 'workspace' in task ? task.workspace : undefined;
+  return {
+    task_id: task.id,
+    character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
+    status: task.status,
+    mission_id: task.missionId ?? null,
+    origin,
+    idempotency_key: task.idempotencyKey ?? null,
+    idempotent_replay: replay,
+    timeout_ms: task.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    idle_timeout_ms: task.idleTimeoutMs ?? null,
+    max_output_events: task.maxOutputEvents ?? null,
+    workspace: workspace ? {
+      base_ref: workspace.baseRef ?? 'HEAD',
+      branch: workspace.branch ?? `stratix/${task.id}`,
+      retain: workspace.retain ?? true,
+    } : null,
+    queued_at: task.createdAt,
+    poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
+    wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
+  };
+}
 
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
   const value = optionalObject(args, 'workspace');
@@ -90,6 +124,7 @@ export const taskAssignTool: ToolSpec = {
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
+    'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
     'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法）。',
@@ -153,6 +188,8 @@ export const taskAssignTool: ToolSpec = {
         description:
           '审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。',
       },
+      idempotencyKey: { type: 'string', minLength: 1, maxLength: 200, description: '幂等派单键；同键重复提交返回首次任务。' },
+      idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
     },
     required: ['character', 'prompt'],
     additionalProperties: false,
@@ -168,7 +205,7 @@ export const taskAssignTool: ToolSpec = {
     'internal_error',
   ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
@@ -194,6 +231,15 @@ export const taskAssignTool: ToolSpec = {
           ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
           : requestedMaxOutputEvents;
     const workspace = optionalWorkspace(args);
+    const camelKey = optionalString(args, 'idempotencyKey');
+    const snakeKey = optionalString(args, 'idempotency_key');
+    if (camelKey && snakeKey && camelKey !== snakeKey) {
+      throw new McpToolError('invalid_arguments', 'idempotencyKey 与 idempotency_key 同时给出时必须一致');
+    }
+    const idempotencyKey = camelKey ?? snakeKey;
+    if (idempotencyKey && idempotencyKey.length > 200) {
+      throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
+    }
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -222,6 +268,25 @@ export const taskAssignTool: ToolSpec = {
     }
     const state = host.getWorldState();
 
+    // 重复键先于角色/容量守门：原角色可能已删除，原任务也可能已终态；重放仍只取原回执。
+    if (idempotencyKey) {
+      const inMemory = (state.tasks ?? []).find((task) => task.idempotencyKey === idempotencyKey);
+      let persisted: PersistedTaskRecord | null = null;
+      if (!inMemory && host.findTaskByIdempotencyKey) {
+        try {
+          persisted = await host.findTaskByIdempotencyKey(idempotencyKey);
+        } catch (error) {
+          throw new McpToolError('internal_error', '幂等派单键读取失败；为避免重复执行，本次未派单', {
+            hint: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      const existing = inMemory ?? persisted;
+      if (existing) {
+        return toToolResult({ ok: true, data: assignmentReceipt(existing, host.getWorldState(), origin, true) });
+      }
+    }
+
     // ── mission_id 存在性校验（@since v3.8 / task_143）：**先验后派**，零副作用 ──
     // why 必须先验：mission_id 是**引用型入参**，此前是裸通道 —— 手滑一位（mission_R1_ID）
     //   照收照跑，任务真执行、产出可取，但终态回报无处可落（编组永远等不到回报），
@@ -240,7 +305,7 @@ export const taskAssignTool: ToolSpec = {
     }
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
-    const character = guardCharacter(state, characterId, 'assign');
+    guardCharacter(state, characterId, 'assign');
     if ((state.tasks ?? []).length >= MAX_TASKS) {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
@@ -257,6 +322,7 @@ export const taskAssignTool: ToolSpec = {
       timeoutMs: requestedTimeout,
       idleTimeoutMs,
       maxOutputEvents,
+      idempotencyKey,
       workspace,
     });
 
@@ -272,35 +338,83 @@ export const taskAssignTool: ToolSpec = {
       );
     }
 
-    return toToolResult({
-      ok: true,
-      data: {
-        task_id: created.id,
-        character: {
-          id: character.id,
-          name: character.name,
-          agent_kind: character.agentKind ?? null,
-        },
-        status: created.status,
-        mission_id: created.missionId ?? null,
-        origin,
-        timeout_ms: created.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
-        idle_timeout_ms: created.idleTimeoutMs ?? null,
-        max_output_events: created.maxOutputEvents ?? null,
-        workspace: created.workspace
-          ? {
-              base_ref: created.workspace.baseRef ?? 'HEAD',
-              branch: created.workspace.branch ?? `stratix/${created.id}`,
-              retain: created.workspace.retain ?? true,
-            }
-          : null,
-        queued_at: created.createdAt,
-        poll: {
-          tool: 'stratix_task_status',
-          args: { task_id: created.id },
-        },
-      },
+    return toToolResult({ ok: true, data: assignmentReceipt(created, host.getWorldState(), origin, false) });
+  },
+};
+
+function taskResults(host: McpHost) {
+  if (!host.taskResults) {
+    throw new McpToolError('internal_error', '任务结果读口未接入本进程', {
+      hint: '需要与 service 同进程的 gateway MCP 端点',
     });
+  }
+  return host.taskResults;
+}
+
+export const taskResultTool: ToolSpec = {
+  name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
+  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、verification、artifacts 与编排依赖；数据来自 core/SQLite、worktree 与现场，不是 output 尾部摘要。',
+  inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'], additionalProperties: false },
+  errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const result = await taskResults(host).get(taskId);
+    if (!result) throw new McpToolError('task_not_found', `任务「${taskId}」不存在`);
+    return toToolResult({ ok: true, data: result });
+  },
+};
+
+export const taskListTool: ToolSpec = {
+  name: 'stratix_task_list', domain: 'task', verb: 'list', order: 3.2, readOnly: true,
+  description: '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
+  inputSchema: {
+    type: 'object', properties: {
+      view: { type: 'string', enum: ['active', 'done', 'failed'], default: 'active' },
+      instance: { type: 'string' }, cursor: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+    }, additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  handler: async (args, host) => {
+    const view = optionalString(args, 'view') ?? 'active';
+    if (view !== 'active' && view !== 'done' && view !== 'failed') {
+      throw new McpToolError('invalid_arguments', 'view 只能是 active / done / failed');
+    }
+    const limit = optionalInteger(args, 'limit', { min: 1, max: 100 }) ?? 20;
+    const instanceId = optionalString(args, 'instance');
+    const cursor = optionalString(args, 'cursor');
+    try {
+      const page: TaskResultListPage = await taskResults(host).list({
+        view, limit,
+        ...(instanceId ? { instanceId } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      return toToolResult({ ok: true, data: { tasks: page.tasks, next_cursor: page.nextCursor } });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'bad cursor') {
+        throw new McpToolError('invalid_arguments', 'cursor 无效或与当前 view/instance 不匹配');
+      }
+      throw error;
+    }
+  },
+};
+
+export const taskWaitTool: ToolSpec = {
+  name: 'stratix_task_wait', domain: 'task', verb: 'wait', order: 3.3, readOnly: true,
+  description: '长等待一条任务到 completed/failed/cancelled，终态立即返回完整结果信封，调用方无需手写轮询。timeout 为毫秒（0..60000，缺省30000）；超时返回 timed_out=true 与当时真实相位。',
+  inputSchema: {
+    type: 'object', properties: {
+      task_id: { type: 'string' },
+      timeout: { type: 'integer', minimum: 0, maximum: 60000, default: 30000 },
+    }, required: ['task_id'], additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const timeout = optionalInteger(args, 'timeout', { min: 0, max: 60000 }) ?? 30000;
+    const waited: TaskWaitResult | null = await taskResults(host).wait(taskId, timeout);
+    if (!waited) throw new McpToolError('task_not_found', `任务「${taskId}」不存在`);
+    return toToolResult({ ok: true, data: { ...waited.result, timed_out: waited.timedOut } });
   },
 };
 

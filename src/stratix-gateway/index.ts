@@ -39,6 +39,7 @@ import {
 } from '../app/services/persistence/project-archive-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
+import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
@@ -59,6 +60,7 @@ import { createPreferencesRoutes } from './api/routes/preferences';
 import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
+import { createTaskResultRoutes } from './api/routes/tasks';
 import templateRoutes from './api/routes/template';
 import textureRoutes from './api/routes/texture';
 import { StatusSyncService } from './api/websocket/StatusSync';
@@ -299,8 +301,16 @@ export async function startGatewayService(
         runIntegration: (input) => booted.integrationPipeline!.run(input),
       }
     : undefined;
+  const taskResults = createNodeTaskResultService({
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    dataDir,
+    store: service.store,
+    copilot: booted.copilot,
+    jointDebug: booted.jointDebug,
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
+    taskResults,
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(mcpHost, {
@@ -319,6 +329,7 @@ export async function startGatewayService(
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
+  app.use('/api/tasks', createTaskResultRoutes(taskResults));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
       preferences: booted.backendPreferences,

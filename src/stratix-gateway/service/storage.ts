@@ -302,6 +302,12 @@ export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
       return 'bad instanceId';
     }
   }
+  if (record.idempotencyKey != null
+    && (typeof record.idempotencyKey !== 'string'
+      || record.idempotencyKey.length === 0
+      || record.idempotencyKey.length > 200)) {
+    return 'bad idempotencyKey';
+  }
   return null;
 }
 

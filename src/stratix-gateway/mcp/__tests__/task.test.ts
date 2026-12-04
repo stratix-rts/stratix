@@ -68,6 +68,8 @@ interface AssignData {
   max_output_events: number | null;
   workspace: { base_ref: string; branch: string; retain: boolean } | null;
   queued_at: number;
+  idempotency_key: string | null;
+  idempotent_replay: boolean;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -428,6 +430,21 @@ describe('stratix_task_assign / stratix_task_status', () => {
     } catch (error) {
       expect((error as McpToolError).code).toBe('task_not_found');
     }
+  });
+
+  it('同一 idempotencyKey 重复派单返回原 task id，core 只建单一次', async () => {
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const first = await callAssign(host, {
+      character: 'ch_kimi', prompt: '只执行一次', idempotencyKey: 'req-20261204-1',
+    });
+    const second = await callAssign(host, {
+      character: 'ch_kimi', prompt: '只执行一次', idempotencyKey: 'req-20261204-1',
+    });
+    expect(second.task_id).toBe(first.task_id);
+    expect(first.idempotent_replay).toBe(false);
+    expect(second.idempotent_replay).toBe(true);
+    expect(second.idempotency_key).toBe('req-20261204-1');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
   });
 
   // ── mission_id 存在性校验（@since v3.8 / task_143）──

@@ -324,6 +324,14 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN max_output_events INTEGER');
       changed = true;
     }
+    if (!columns.has('idempotency_key')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN idempotency_key TEXT');
+      changed = true;
+    }
+    // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
+    );
     if (changed) log('info', 'Added execution guardrail columns to character_tasks');
   }
 
@@ -364,7 +372,8 @@ export class StratixDatabase {
           -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
           timeout_ms INTEGER,
           idle_timeout_ms INTEGER,
-          max_output_events INTEGER
+          max_output_events INTEGER,
+          idempotency_key TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -408,11 +417,12 @@ export class StratixDatabase {
         instance_id TEXT,
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
-        max_output_events INTEGER
+        max_output_events INTEGER,
+        idempotency_key TEXT
       );
       INSERT INTO character_tasks_v5
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v5 RENAME TO character_tasks;
@@ -455,11 +465,12 @@ export class StratixDatabase {
         instance_id TEXT,
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
-        max_output_events INTEGER
+        max_output_events INTEGER,
+        idempotency_key TEXT
       );
       INSERT INTO character_tasks_v7
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v7 RENAME TO character_tasks;
@@ -1610,7 +1621,8 @@ export class StratixDatabase {
         -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
         timeout_ms INTEGER,
         idle_timeout_ms INTEGER,
-        max_output_events INTEGER
+        max_output_events INTEGER,
+        idempotency_key TEXT
       );
 
       -- 索引
@@ -1623,6 +1635,14 @@ export class StratixDatabase {
       CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at);
     `;
     this.db.exec(sql);
+
+    // 与 role_id 索引同理：老库在 createTables 阶段可能还没有 idempotency_key，
+    // 这里仅在列已存在时建；缺列老库由 migrateTaskExecutionColumns 补列后建索引。
+    if (this.getColumnNames('character_tasks').has('idempotency_key')) {
+      this.db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
+      );
+    }
 
     // 复合唯一索引（task_199，步 N4a）：一个副本内一个 roster 角色只能有一行角色档案。
     // NULL 视为彼此不同 ⇒ 旧行（role_id IS NULL）不冲突 ⇒ role_id 可延后回填。
