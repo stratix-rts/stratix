@@ -38,6 +38,7 @@ import type { AtlasCopilotSessionService } from './atlas-copilot-session';
 import type { AtlasJointDebugService } from './atlas-joint-debug-service';
 import type { AtlasProjectionService } from './atlas-projection-service';
 import type { InstanceRegistry } from './persistence/instance-loader';
+import type { TaskResultRelation } from './task-result';
 
 export const ATLAS_COPILOT_CONFIRMATION_TTL_MS = 10 * 60 * 1000;
 const REQUEST_HISTORY_LIMIT = 100;
@@ -110,6 +111,8 @@ export interface AtlasCopilotService {
   /** 常驻副驾 MCP 的结构化入口；与自然语言降级共用下面的串行依赖执行器。 */
   dispatch(input: AtlasCopilotDispatchInput): Promise<AtlasCopilotStatusResult>;
   status(requestId: string): AtlasCopilotStatusResult | null;
+  /** 按已建任务 id 读取既有有序链投影；只读，不推进依赖或派新单。 */
+  taskRelation?: (taskId: string) => TaskResultRelation | null;
   audit(limit?: number): readonly AtlasCopilotAuditEntry[];
   history(limit?: number): readonly AtlasCopilotHistoryMessage[];
 }
@@ -565,6 +568,33 @@ export function createAtlasCopilotService(options: AtlasCopilotServiceOptions): 
       if (!request) return null;
       refresh(request);
       return resultFor(request);
+    },
+
+    taskRelation(taskId): TaskResultRelation | null {
+      const tasks = options.store.getState().tasks ?? [];
+      for (const request of requests.values()) {
+        const selected = request.segments.find((segment) => segment.taskId === taskId);
+        if (!selected) continue;
+        const segments = request.segments.map((segment) => {
+          const current = segment.taskId ? tasks.find((task) => task.id === segment.taskId) : null;
+          return {
+            source: 'atlas_dispatch' as const,
+            requestId: request.requestId,
+            segmentId: segment.segmentId,
+            instanceId: segment.target.instanceId,
+            characterId: segment.characterId,
+            taskId: segment.taskId,
+            status: current?.status ?? segment.status,
+            summary: current?.output ?? segment.summary,
+            dependsOnTaskId: segment.dependsOnTaskId,
+          };
+        });
+        return {
+          dependsOn: selected.dependsOnTaskId ? [selected.dependsOnTaskId] : [],
+          segments,
+        };
+      }
+      return null;
     },
 
     audit(limit): readonly AtlasCopilotAuditEntry[] {

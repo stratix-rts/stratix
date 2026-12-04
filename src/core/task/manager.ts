@@ -122,6 +122,7 @@ export interface TaskManager {
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
+    readonly idempotencyKey?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
@@ -212,10 +213,17 @@ class Manager implements TaskManager {
     readonly timeoutMs?: number;
     readonly idleTimeoutMs?: number;
     readonly maxOutputEvents?: number;
+    readonly idempotencyKey?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const state = this.store.getState();
+    // 幂等先于其它守门：重复提交是在取首次回执，不是重新校验并执行一遍。
+    // 直接返回且不发 task.queued，执行环因此不会再次启动同一任务。
+    if (input.idempotencyKey !== undefined) {
+      const existing = (state.tasks ?? []).find((task) => task.idempotencyKey === input.idempotencyKey);
+      if (existing) return existing;
+    }
     const character = this.character(input.characterId, state);
     if (!character) {
       this.notify('warn', '未找到该角色的档案，任务未派发');
@@ -257,6 +265,7 @@ class Manager implements TaskManager {
         timeoutMs: input.timeoutMs,
         idleTimeoutMs: input.idleTimeoutMs,
         maxOutputEvents: input.maxOutputEvents,
+        idempotencyKey: input.idempotencyKey,
         workspace: input.workspace,
         // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
         // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。

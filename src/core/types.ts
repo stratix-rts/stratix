@@ -549,6 +549,8 @@ export interface CharacterTask {
   readonly idleTimeoutMs?: number;
   /** 可选输出事件预算；缺省 = 不限，保持任务既有行为。 */
   readonly maxOutputEvents?: number;
+  /** 调用方提供的幂等派单键；重复提交返回首次任务，不再次入队或执行。 */
+  readonly idempotencyKey?: string;
   /**
    * 可选隔离工作区规格。缺省 = 沿用活跃实例目录（旧行为）；给出时由 app/Node 执行环
    * 固定 base commit、创建独立 git worktree，并把分支随任务快照保留供审计。
@@ -1912,6 +1914,8 @@ export type HudCommand =
       idleTimeoutMs?: number;
       /** 可选输出事件预算；缺省不限。 */
       maxOutputEvents?: number;
+      /** 可选幂等派单键；core 与 SQLite 唯一索引共同防止重复执行。 */
+      idempotencyKey?: string;
       /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
       workspace?: TaskWorkspaceSpec;
       createMission?: {

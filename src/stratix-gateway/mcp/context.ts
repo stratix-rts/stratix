@@ -11,6 +11,8 @@
  */
 
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { TaskResultService } from '../../app/services/task-result';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { emitCommand } from '../../core/bus';
 import type { SessionReadPort } from '../../core/session/types';
@@ -28,6 +30,9 @@ export interface CoreMcpHostOptions {
   readonly dispatch?: (command: HudCommand) => void;
   /** 任务全文输出读取口；缺省 = SQLite 的 character_tasks 表。 */
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
+  readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null> | PersistedTaskRecord | null;
+  /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
+  readonly taskResults?: TaskResultService;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -135,6 +140,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const sendChatRound = options.sendChatRound;
   const readSessions = options.readSessions ?? readSessionsFromDatabase();
   const atlas = options.atlas;
+  const taskResults = options.taskResults;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -142,6 +148,12 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
       dispatch(command);
     },
     readTaskOutput: async (taskId: string) => readOutput(taskId),
+    findTaskByIdempotencyKey: async (key: string) => {
+      if (options.findTaskByIdempotencyKey) return options.findTaskByIdempotencyKey(key);
+      const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+      return loadTaskByIdempotencyKey(db, key);
+    },
+    ...(taskResults ? { taskResults } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),

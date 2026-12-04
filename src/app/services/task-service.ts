@@ -251,6 +251,8 @@ export interface TaskPersistRecord {
   readonly timeoutMs?: number;
   readonly idleTimeoutMs?: number;
   readonly maxOutputEvents?: number;
+  /** 幂等派单键随快照落库；与 core 的 CharacterTask 字段一一对应。 */
+  readonly idempotencyKey?: string;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -513,6 +515,7 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
     ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
+    ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
   };
 }
 

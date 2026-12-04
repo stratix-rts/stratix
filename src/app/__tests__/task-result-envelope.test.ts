@@ -1,0 +1,197 @@
+/** task_182：真实 SQLite + git worktree + HTTP 的结果信封/批量/等待验收。 */
+
+import { execFileSync } from 'child_process';
+import express from 'express';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+
+import { createStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
+import { Database } from '@/stratix-database/sqlite-adapter';
+import { createTaskResultRoutes } from '../../stratix-gateway/api/routes/tasks';
+import type { SqliteDatabaseLike } from '../services/persistence/game-save-dao';
+import {
+  ensureCharacterTasksTable,
+  loadTaskByIdempotencyKey,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '../services/persistence/task-record-dao';
+import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
+import { createNodeTaskResultService } from '../services/task-result-node';
+import { createNodeTaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle-node';
+
+const temps: string[] = [];
+
+async function temp(prefix: string): Promise<string> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix));
+  temps.push(directory);
+  return directory;
+}
+
+function task(patch: Partial<PersistedTaskRecord> & Pick<PersistedTaskRecord, 'id'>): PersistedTaskRecord {
+  return {
+    characterId: 'ch_1', prompt: `prompt ${patch.id}`, status: 'queued', output: '',
+    createdAt: 1000, startedAt: null, endedAt: null, instanceId: 'wsp_a', ...patch,
+  };
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
+}
+
+afterEach(async () => {
+  await Promise.all(temps.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+test('结果信封与真实 SQLite/worktree/现场逐项一致，wip/diff/log 可定位', async () => {
+  const repo = await temp('stratix-result-repo-');
+  const dataDir = await temp('stratix-result-data-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'result@example.invalid');
+  git(repo, 'config', 'user.name', 'Result Test');
+  await writeFile(path.join(repo, 'tracked.txt'), 'old\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD').trim();
+
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir,
+    rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({ taskId: 'task_real', sourceCwd: repo, workspace: { retain: true } });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'new\nsecond\n', 'utf8');
+  await writeFile(path.join(lease.cwd, 'new.txt'), 'created\n', 'utf8');
+
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  const output = ' implemented\nTests: 2 passed, 1 skipped\n';
+  upsertTask(db, task({
+    id: 'task_real', status: 'completed', output, startedAt: 1001, endedAt: 1002,
+  }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  const result = await service.get('task_real');
+
+  expect(result).toMatchObject({
+    taskId: 'task_real', characterId: 'ch_1', instanceId: 'wsp_a', status: 'completed', failureCode: null,
+    workspace: {
+      path: lease.cwd, branch: lease.branch, baseCommit,
+      headCommit: settlement.headCommit, wipCommit: settlement.headCommit,
+    },
+    verification: {
+      command: null, exitCode: null, passed: 2, failed: null, skipped: 1,
+      logPath: path.join(settlement.artifactDirectory!, 'session.log'),
+    },
+    artifacts: {
+      reportPath: null, rescueDir: settlement.artifactDirectory,
+      diffPath: path.join(settlement.artifactDirectory!, 'workspace.diff'),
+      sessionLogPath: path.join(settlement.artifactDirectory!, 'session.log'),
+    },
+    dependsOn: [], blockedBy: null, segments: [],
+  });
+  expect(result?.changes.files).toEqual(expect.arrayContaining([
+    { path: 'tracked.txt', added: 2, removed: 1 },
+    { path: 'new.txt', added: 1, removed: 0 },
+  ]));
+  expect(result?.changes.untracked).toEqual([]); // 既有 settle 已把 untracked 一并纳入 WIP。
+  await expect(readFile(result!.artifacts.diffPath!, 'utf8')).resolves.toContain('+second');
+  await expect(readFile(result!.artifacts.sessionLogPath!, 'utf8')).resolves.toContain('completed');
+  db.close();
+});
+
+test('批量 HTTP 按状态与实例过滤，keyset 游标翻页无重漏且防串视图', async () => {
+  const dataDir = await temp('stratix-result-list-');
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  const rows = [
+    task({ id: 'task_a1', status: 'completed', output: 'ok', createdAt: 100, endedAt: 500 }),
+    task({ id: 'task_a2', status: 'completed', output: 'ok', createdAt: 200, endedAt: 400 }),
+    task({ id: 'task_a3', status: 'completed', output: 'ok', createdAt: 300, endedAt: 300 }),
+    task({ id: 'task_b1', status: 'completed', output: 'ok', createdAt: 400, endedAt: 600, instanceId: 'wsp_b' }),
+    task({ id: 'task_running', status: 'running', createdAt: 500, startedAt: 700 }),
+    task({ id: 'task_failed', status: 'failed', output: '空闲超时：没有输出', createdAt: 600, endedAt: 800 }),
+  ];
+  rows.forEach((row) => upsertTask(db, row));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const app = express();
+  app.use('/api/tasks', createTaskResultRoutes(service));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/tasks`;
+  try {
+    const firstResponse = await fetch(`${base}?view=done&instance=wsp_a&limit=2`);
+    const first = await firstResponse.json() as { data: { tasks: Array<{ taskId: string }>; nextCursor: string } };
+    expect(firstResponse.status).toBe(200);
+    expect(first.data.tasks.map((item) => item.taskId)).toEqual(['task_a1', 'task_a2']);
+    const second = await (await fetch(
+      `${base}?view=done&instance=wsp_a&limit=2&cursor=${encodeURIComponent(first.data.nextCursor)}`,
+    )).json() as { data: { tasks: Array<{ taskId: string }>; nextCursor: string | null } };
+    expect(second.data.tasks.map((item) => item.taskId)).toEqual(['task_a3']);
+    expect(second.data.nextCursor).toBeNull();
+    expect([...first.data.tasks, ...second.data.tasks].map((item) => item.taskId)).not.toContain('task_b1');
+
+    const active = await (await fetch(`${base}?view=active&instance=wsp_a`)).json() as {
+      data: { tasks: Array<{ taskId: string }> };
+    };
+    expect(active.data.tasks.map((item) => item.taskId)).toEqual(['task_running']);
+    const failed = await service.get('task_failed');
+    expect(failed).toMatchObject({ status: 'failed', failureCode: 'idle_timeout' });
+    const mismatch = await fetch(
+      `${base}?view=active&instance=wsp_a&cursor=${encodeURIComponent(first.data.nextCursor)}`,
+    );
+    expect(mismatch.status).toBe(400);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    db.close();
+  }
+});
+
+test('wait 在 core 真实终态到来时立即返回；预算耗尽只报 timedOut，不改任务相位', async () => {
+  const dataDir = await temp('stratix-result-wait-');
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_wait' }));
+  const store = createStore({
+    tasks: [{ ...task({ id: 'task_wait' }) }],
+    characters: [{ id: 'ch_1', name: 'One', persona: '', level: 1, experience: 0 }],
+  });
+  const manager = createTaskManager({ store, now: () => 2000 });
+  const service = createNodeTaskResultService({ db, dataDir, store });
+  const started = Date.now();
+  const waiting = service.wait('task_wait', 2000);
+  setTimeout(() => {
+    manager.startTask('task_wait');
+    manager.completeTask('task_wait', 'done');
+  }, 20);
+  const completed = await waiting;
+  expect(completed).toMatchObject({ timedOut: false, result: { taskId: 'task_wait', status: 'completed' } });
+  expect(Date.now() - started).toBeLessThan(1000);
+
+  upsertTask(db, task({ id: 'task_timeout' }));
+  store.setState((state) => ({
+    ...state,
+    tasks: [...(state.tasks ?? []), { ...task({ id: 'task_timeout' }) }],
+  }));
+  const timeout = await service.wait('task_timeout', 20);
+  expect(timeout).toMatchObject({ timedOut: true, result: { status: 'queued' } });
+  expect(store.getState().tasks?.find((item) => item.id === 'task_timeout')?.status).toBe('queued');
+  db.close();
+});
+
+test('idempotency_key 有 SQLite 唯一约束且可反查首次 task id', async () => {
+  const dataDir = await temp('stratix-result-key-');
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_first', idempotencyKey: 'dispatch-1' }));
+  expect(loadTaskByIdempotencyKey(db, 'dispatch-1')?.id).toBe('task_first');
+  expect(() => upsertTask(db, task({ id: 'task_second', idempotencyKey: 'dispatch-1' }))).toThrow(/UNIQUE/);
+  expect(loadTaskByIdempotencyKey(db, 'dispatch-1')?.id).toBe('task_first');
+  db.close();
+});

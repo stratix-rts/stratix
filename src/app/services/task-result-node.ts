@@ -1,0 +1,384 @@
+/** Node 侧任务结果投影：SQLite + git/worktree registry + 现场 + Atlas 编排，即时读不写。 */
+
+import { execFile } from 'child_process';
+import { promises as fs } from 'fs';
+import path from 'path';
+
+import type { CoreStore } from '../../core/store';
+import { isTerminalTaskStatus } from '../../core/task/machine';
+import type { CharacterTask } from '../../core/types';
+
+import type { AtlasCopilotService } from './atlas-copilot-service';
+import type { AtlasJointDebugService, AtlasJointDebugState, AtlasJointDebugStage } from './atlas-joint-debug-service';
+import type { SqliteDatabaseLike } from './persistence/game-save-dao';
+import {
+  listTaskPage,
+  loadTaskById,
+  type PersistedTaskRecord,
+  type TaskPageCursor,
+} from './persistence/task-record-dao';
+import { parseTaskArtifacts, parseTaskArtifactsJson } from './task-artifacts';
+import {
+  EMPTY_TASK_RESULT_CHANGES,
+  taskFailureCode,
+  taskVerificationCounts,
+  type TaskResultChanges,
+  type TaskResultEnvelope,
+  type TaskResultFile,
+  type TaskResultRelation,
+  type TaskResultListPage,
+  type TaskResultSegment,
+  type TaskResultService,
+  type TaskResultVerification,
+  type TaskWaitResult,
+} from './task-result';
+import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
+
+export interface NodeTaskResultServiceOptions {
+  readonly db: SqliteDatabaseLike;
+  readonly dataDir: string;
+  readonly store: CoreStore;
+  readonly copilot?: Pick<AtlasCopilotService, 'taskRelation'> | null;
+  readonly jointDebug?: Pick<AtlasJointDebugService, 'list' | 'get'> | null;
+}
+
+function fromCore(task: CharacterTask): PersistedTaskRecord {
+  return {
+    id: task.id,
+    characterId: task.characterId,
+    prompt: task.prompt,
+    status: task.status,
+    output: task.output,
+    createdAt: task.createdAt,
+    startedAt: task.startedAt,
+    endedAt: task.endedAt,
+    ...(task.plan ? { plan: task.plan } : {}),
+    ...(task.missionId !== undefined ? { missionId: task.missionId } : {}),
+    ...(task.instanceId !== undefined ? { instanceId: task.instanceId } : {}),
+    ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
+    ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
+    ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
+    ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
+  };
+}
+
+async function exists(target: string): Promise<boolean> {
+  try {
+    await fs.stat(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function existingPath(target: string | null | undefined): Promise<string | null> {
+  return target && await exists(target) ? target : null;
+}
+
+function git(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', [...args], {
+      cwd,
+      timeout: 10_000,
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+}
+
+function parseNumstat(text: string): TaskResultFile[] {
+  return text.split(/\r?\n/).flatMap((line): TaskResultFile[] => {
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(line);
+    if (!match) return [];
+    return [{
+      path: match[3]!,
+      added: match[1] === '-' ? null : Number(match[1]),
+      removed: match[2] === '-' ? null : Number(match[2]),
+    }];
+  });
+}
+
+function lines(text: string): string[] {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+async function readIfExists(target: string): Promise<string | null> {
+  try {
+    return await fs.readFile(target, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function fallbackChanges(record: PersistedTaskRecord): TaskResultChanges {
+  const artifacts = parseTaskArtifactsJson(record.artifacts);
+  if (!artifacts) return EMPTY_TASK_RESULT_CHANGES;
+  return {
+    files: artifacts.files.map((file) => ({
+      path: file.path,
+      added: file.added ?? null,
+      removed: file.removed ?? null,
+    })),
+    untracked: [],
+  };
+}
+
+async function workspaceChanges(
+  entry: TaskWorkspaceRegistryEntry | null,
+  record: PersistedTaskRecord,
+): Promise<{ readonly changes: TaskResultChanges; readonly headCommit: string | null; readonly wipCommit: string | null }> {
+  if (!entry) return { changes: fallbackChanges(record), headCommit: null, wipCommit: null };
+  const rescueDir = entry.artifactDirectory ?? null;
+  if (await exists(entry.directory)) {
+    try {
+      const [numstat, untracked, head, subject] = await Promise.all([
+        git(entry.directory, ['diff', '--numstat', entry.baseCommit]),
+        git(entry.directory, ['ls-files', '--others', '--exclude-standard']),
+        git(entry.directory, ['rev-parse', 'HEAD']),
+        git(entry.directory, ['show', '-s', '--format=%s', 'HEAD']),
+      ]);
+      const headCommit = head.trim();
+      return {
+        changes: { files: parseNumstat(numstat), untracked: lines(untracked) },
+        headCommit,
+        wipCommit: subject.trim() === `chore(stratix): WIP ${entry.taskId}` ? headCommit : null,
+      };
+    } catch {
+      // 目录被外部移动/损坏时改读既有现场；不能让一个坏 worktree 把任务历史变成 500。
+    }
+  }
+
+  let changes = fallbackChanges(record);
+  let wipCommit: string | null = null;
+  if (rescueDir) {
+    const [workspaceDiff, uncommittedDiff, untracked, commit] = await Promise.all([
+      readIfExists(path.join(rescueDir, 'workspace.diff')),
+      readIfExists(path.join(rescueDir, 'uncommitted.diff')),
+      readIfExists(path.join(rescueDir, 'untracked.txt')),
+      readIfExists(path.join(rescueDir, 'commit.txt')),
+    ]);
+    const diff = workspaceDiff ?? uncommittedDiff;
+    if (diff !== null) {
+      const parsed = parseTaskArtifacts(diff);
+      changes = {
+        files: parsed.files.map((file) => ({
+          path: file.path,
+          added: file.added ?? null,
+          removed: file.removed ?? null,
+        })),
+        untracked: untracked === null ? [] : lines(untracked),
+      };
+    }
+    const subject = commit?.split(/\r?\n/)[1]?.trim() ?? '';
+    if (subject.endsWith(` chore(stratix): WIP ${entry.taskId}`)) wipCommit = entry.headCommit ?? null;
+  }
+  return { changes, headCommit: entry.headCommit ?? null, wipCommit };
+}
+
+function jointRelation(
+  state: AtlasJointDebugState,
+  selected: AtlasJointDebugStage,
+): TaskResultRelation {
+  const previous = selected.index > 0 ? state.stages[selected.index - 1] : null;
+  const segments: TaskResultSegment[] = state.stages.map((stage) => ({
+    source: 'joint_debug',
+    requestId: state.orchestrationId,
+    segmentId: stage.stageId,
+    instanceId: stage.instanceId,
+    characterId: stage.characterId,
+    taskId: stage.taskId,
+    status: stage.status,
+    summary: stage.summary,
+    dependsOnTaskId: stage.index > 0 ? state.stages[stage.index - 1]?.taskId ?? null : null,
+  }));
+  return { dependsOn: previous?.taskId ? [previous.taskId] : [], segments };
+}
+
+function jointFile(dataDir: string, orchestrationId: string): string {
+  return path.join(dataDir, 'atlas-joint-debug', `${orchestrationId}.json`);
+}
+
+function encodeCursor(view: string, instanceId: string | undefined, cursor: TaskPageCursor): string {
+  return Buffer.from(JSON.stringify({ v: view, i: instanceId ?? null, a: cursor.activityAt, t: cursor.id }), 'utf8')
+    .toString('base64url');
+}
+
+function decodeCursor(raw: string, view: string, instanceId: string | undefined): TaskPageCursor {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('bad cursor');
+  }
+  if (!value || typeof value !== 'object') throw new Error('bad cursor');
+  const cursor = value as { v?: unknown; i?: unknown; a?: unknown; t?: unknown };
+  if (cursor.v !== view || cursor.i !== (instanceId ?? null)
+    || typeof cursor.a !== 'number' || !Number.isSafeInteger(cursor.a) || cursor.a < 0
+    || typeof cursor.t !== 'string' || cursor.t.length === 0) {
+    throw new Error('bad cursor');
+  }
+  return { activityAt: cursor.a, id: cursor.t };
+}
+
+export function createNodeTaskResultService(options: NodeTaskResultServiceOptions): TaskResultService {
+  const record = (taskId: string): PersistedTaskRecord | null => {
+    const persisted = loadTaskById(options.db, taskId);
+    const current = (options.store.getState().tasks ?? []).find((task) => task.id === taskId);
+    if (!current) return persisted;
+    // core 相位优先；SQLite 全文/成果物补充 core 的有界摘要。
+    return { ...persisted, ...fromCore(current), ...(persisted?.output ? { output: persisted.output } : {}) };
+  };
+
+  const context = async (taskId: string): Promise<{
+    relation: TaskResultRelation;
+    joint: { state: AtlasJointDebugState; stage: AtlasJointDebugStage } | null;
+  }> => {
+    const fromCopilot = options.copilot?.taskRelation?.(taskId);
+    if (fromCopilot) return { relation: fromCopilot, joint: null };
+    for (const summary of options.jointDebug?.list() ?? []) {
+      const state = options.jointDebug?.get(summary.orchestrationId);
+      if (!state) continue;
+      const stage = state.stages.find((item) => item.taskId === taskId);
+      if (stage) return { relation: jointRelation(state, stage), joint: { state, stage } };
+    }
+    return { relation: { dependsOn: [], segments: [] }, joint: null };
+  };
+
+  const get = async (taskId: string): Promise<TaskResultEnvelope | null> => {
+    const task = record(taskId);
+    if (!task) return null;
+    const [registry, related] = await Promise.all([
+      readTaskWorkspaceRegistry(options.dataDir),
+      context(taskId),
+    ]);
+    const entry = registry.find((item) => item.taskId === taskId) ?? null;
+    const workspace = await workspaceChanges(entry, task);
+    const rescueDir = await existingPath(entry?.artifactDirectory ?? null);
+    const diffPath = rescueDir
+      ? await existingPath(path.join(rescueDir, 'workspace.diff'))
+        ?? await existingPath(path.join(rescueDir, 'uncommitted.diff'))
+      : null;
+    const sessionLogPath = rescueDir ? await existingPath(path.join(rescueDir, 'session.log')) : null;
+    const stageVerification = related.joint?.stage.verification ?? [];
+    const selectedVerification = stageVerification.find((item) => item.status === 'failed' || item.exitCode !== 0)
+      ?? stageVerification[stageVerification.length - 1]
+      ?? null;
+    const verificationText = selectedVerification
+      ? `${selectedVerification.stdout}\n${selectedVerification.stderr}`
+      : task.output;
+    const counts = taskVerificationCounts(verificationText);
+    const verification: TaskResultVerification = {
+      command: selectedVerification?.command ?? null,
+      exitCode: selectedVerification?.exitCode ?? null,
+      ...counts,
+      logPath: related.joint
+        ? await existingPath(jointFile(options.dataDir, related.joint.state.orchestrationId))
+        : sessionLogPath,
+    };
+    const dependencies = related.relation.dependsOn.map((id) => record(id));
+    const blocker = dependencies.find((item) => item?.status === 'failed' || item?.status === 'cancelled');
+    const reportPath = related.joint?.stage.integrationReport
+      ? await existingPath(related.joint.stage.integrationReport.reportMarkdownPath)
+      : null;
+    return {
+      taskId: task.id,
+      characterId: task.characterId,
+      instanceId: task.instanceId ?? null,
+      status: task.status,
+      failureCode: taskFailureCode(task),
+      workspace: entry ? {
+        path: entry.directory,
+        branch: entry.branch,
+        baseCommit: entry.baseCommit,
+        headCommit: workspace.headCommit,
+        wipCommit: workspace.wipCommit,
+      } : null,
+      changes: workspace.changes,
+      verification,
+      artifacts: { reportPath, rescueDir, diffPath, sessionLogPath },
+      dependsOn: related.relation.dependsOn,
+      blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,
+      segments: related.relation.segments,
+    };
+  };
+
+  return {
+    get,
+
+    async list(filter): Promise<TaskResultListPage> {
+      const limit = Math.max(1, Math.min(filter.limit ?? 20, 100));
+      const cursor = filter.cursor ? decodeCursor(filter.cursor, filter.view, filter.instanceId) : undefined;
+      const page = listTaskPage(options.db, {
+        view: filter.view,
+        ...(filter.instanceId !== undefined ? { instanceId: filter.instanceId } : {}),
+        ...(cursor ? { cursor } : {}),
+        limit,
+      });
+      const tasks: TaskResultEnvelope[] = [];
+      for (const item of page.tasks) {
+        const result = await get(item.id);
+        if (result) tasks.push(result);
+      }
+      return {
+        tasks,
+        nextCursor: page.nextCursor ? encodeCursor(filter.view, filter.instanceId, page.nextCursor) : null,
+      };
+    },
+
+    async wait(taskId, timeoutMs): Promise<TaskWaitResult | null> {
+      const initial = record(taskId);
+      if (!initial) return null;
+      if (isTerminalTaskStatus(initial.status) || timeoutMs === 0) {
+        const result = await get(taskId);
+        return result ? { result, timedOut: !isTerminalTaskStatus(result.status) } : null;
+      }
+      return new Promise<TaskWaitResult | null>((resolve, reject) => {
+        let settled = false;
+        let checking = false;
+        let unsubscribe: (() => void) | null = null;
+        let poll: NodeJS.Timeout | null = null;
+        let deadline: NodeJS.Timeout | null = null;
+        const cleanup = (): void => {
+          unsubscribe?.();
+          if (poll) clearInterval(poll);
+          if (deadline) clearTimeout(deadline);
+        };
+        const finish = async (terminalOnly: boolean): Promise<void> => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          try {
+            const result = await get(taskId);
+            resolve(result ? { result, timedOut: !terminalOnly && !isTerminalTaskStatus(result.status) } : null);
+          } catch (error) {
+            reject(error);
+          }
+        };
+        const check = async (): Promise<void> => {
+          if (settled || checking) return;
+          checking = true;
+          try {
+            const current = record(taskId);
+            if (!current) await finish(true);
+            else if (isTerminalTaskStatus(current.status)) await finish(true);
+          } catch (error) {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(error);
+            }
+          } finally {
+            checking = false;
+          }
+        };
+        unsubscribe = options.store.subscribe(() => { void check(); });
+        poll = setInterval(() => { void check(); }, 100);
+        deadline = setTimeout(() => { void finish(false); }, timeoutMs);
+        void check(); // 关闭初次读取与订阅之间的终态竞态。
+      });
+    },
+  };
+}

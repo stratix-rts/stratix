@@ -23,6 +23,8 @@ import type {
   AtlasJointDebugState,
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
+import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { TaskResultService } from '../../app/services/task-result';
 import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
@@ -238,6 +240,10 @@ export interface McpHost {
   readonly dispatchCommand: (command: HudCommand) => void;
   /** 只读：取任务输出**全文**（SQLite 投影）；取不到返回 null（此时回摘要）。 */
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
+  /** 幂等派单键的跨重启反查；仅在请求携带 key 时调用。 */
+  readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null>;
+  /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
+  readonly taskResults?: TaskResultService;
   /**
    * 只读：会话读口（core/session 的 SessionReadPort —— 会话摘要列表 / 单条 / 事件流）。
    *
