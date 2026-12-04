@@ -37,6 +37,8 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_character_edit',
   'stratix_atlas_snapshot',
   'stratix_atlas_agent_move',
+  'stratix_atlas_dispatch',
+  'stratix_atlas_dispatch_status',
   'stratix_atlas_joint_debug_start',
   'stratix_atlas_joint_debug_status',
   'stratix_atlas_joint_debug_advance',

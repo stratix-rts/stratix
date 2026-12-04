@@ -3,6 +3,10 @@
 import type {
   AtlasAgentMoveInput,
 } from '../../../app/services/atlas-agent-move-service';
+import type {
+  AtlasCopilotDispatchInput,
+  AtlasCopilotDispatchSegmentInput,
+} from '../../../app/services/atlas-copilot-service';
 import type { AtlasJointDebugStartInput } from '../../../app/services/atlas-joint-debug-service';
 import type { IntegrationPipelineInput } from '../../../app/services/integration-pipeline';
 import {
@@ -33,6 +37,17 @@ function requiredObject(
     throw new McpToolError('invalid_arguments', `参数 ${key} 必须是对象`);
   }
   return value as Readonly<Record<string, unknown>>;
+}
+
+function requiredArray(
+  args: Readonly<Record<string, unknown>>,
+  key: string,
+): readonly unknown[] {
+  const value = args[key];
+  if (!Array.isArray(value)) {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 必须是数组`);
+  }
+  return value;
 }
 
 export const atlasSnapshotTool: ToolSpec = {
@@ -140,11 +155,91 @@ export const atlasJointDebugAdvanceTool: ToolSpec = {
   )),
 };
 
+export const atlasDispatchTool: ToolSpec = {
+  name: 'stratix_atlas_dispatch',
+  domain: 'atlas',
+  verb: 'dispatch',
+  order: 25,
+  description: [
+    '启动一条有序 Atlas 任务链。segments 按数组顺序依赖：首段立即派单，后段只在前段 completed 后才派出。',
+    '多项目或同项目的「先 A 后 B」必须使用本工具一次性提交，不得拆成多个独立 stratix_task_assign。',
+    '每段必须给真实 instance_id 与 prompt；character_id 可省略由项目内现有角色承接。contract_path 只用于非首段，表示从前段实例读取该只读契约并连同摘要注入。',
+    '返回 queued/running 不是完成；用 stratix_atlas_dispatch_status 查询并推进。前段 failed/cancelled 时后段为 blocked，reply 会如实汇总。',
+    '隔离边界：后段只收到前段 bounded 结果摘要的结构化 JSON 与显式契约，不会收到前段 prompt、persona、会话或完整项目上下文。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      segments: {
+        type: 'array',
+        maxItems: 32,
+        items: {
+          type: 'object',
+          properties: {
+            instance_id: { type: 'string', description: '真实 Atlas 实例 id。' },
+            character_id: { type: 'string', description: '可选，该实例的真实角色 id。' },
+            prompt: { type: 'string', minLength: 1, description: '本段自己的工作指令，不要复制前段上下文。' },
+            contract_path: { type: 'string', description: '可选，前段项目 .stratix/contracts/ 下的只读契约相对路径。' },
+          },
+          required: ['instance_id', 'prompt'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['segments'],
+    additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  readOnly: false,
+  handler: async (args, host) => {
+    const segments = requiredArray(args, 'segments').map((value, index): AtlasCopilotDispatchSegmentInput => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new McpToolError('invalid_arguments', `segments[${index}] 必须是对象`);
+      }
+      const segment = value as Readonly<Record<string, unknown>>;
+      return {
+        instanceId: requireString(segment, 'instance_id'),
+        prompt: requireString(segment, 'prompt'),
+        ...(optionalString(segment, 'character_id') ? { characterId: optionalString(segment, 'character_id') } : {}),
+        ...(optionalString(segment, 'contract_path') ? { contractPath: optionalString(segment, 'contract_path') } : {}),
+      };
+    });
+    const input: AtlasCopilotDispatchInput = { segments };
+    try {
+      return toToolResult(ok(await atlas(host).dispatch(input)));
+    } catch (error) {
+      throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
+        retryable: false,
+        hint: '先用 stratix_atlas_snapshot / stratix_registry 核实真实实例与角色 id',
+      });
+    }
+  },
+};
+
+export const atlasDispatchStatusTool: ToolSpec = {
+  name: 'stratix_atlas_dispatch_status',
+  domain: 'atlas',
+  verb: 'status',
+  order: 26,
+  description: '读取有序任务链并推进依赖：只有前段 completed 才注入结构化摘要并派下一段；failed/cancelled 会把后续标 blocked。request_id 来自 stratix_atlas_dispatch。未找到返回 null。',
+  inputSchema: {
+    type: 'object',
+    properties: { request_id: { type: 'string' } },
+    required: ['request_id'],
+    additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  readOnly: false,
+  handler: (args, host) => toToolResult(ok(
+    atlas(host).dispatchStatus(requireString(args, 'request_id')),
+  )),
+};
+
 export const integrationRunTool: ToolSpec = {
   name: 'stratix_integration_run',
   domain: 'integration',
   verb: 'run',
-  order: 25,
+  order: 27,
   description: '运行既有受控集成管线：固定 base、独立 worktree 串行 merge、至少一条测试、完整报告。input 使用 IntegrationPipelineInput；它不是业务项目文件直写口。',
   inputSchema: {
     type: 'object',
@@ -165,5 +260,7 @@ export const ATLAS_MCP_TOOLS: readonly ToolSpec[] = [
   atlasJointDebugStartTool,
   atlasJointDebugStatusTool,
   atlasJointDebugAdvanceTool,
+  atlasDispatchTool,
+  atlasDispatchStatusTool,
   integrationRunTool,
 ];

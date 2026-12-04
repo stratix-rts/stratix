@@ -11,6 +11,10 @@ import type {
   AtlasContractInjectionResult,
   AtlasProjectContractSnapshot,
 } from '../../core/project/atlas-collaboration';
+import {
+  evaluateAtlasTaskDependency,
+  renderAtlasTaskDependencyPrompt,
+} from '../../core/project/atlas-task-dependency';
 import type { TaskManager } from '../../core/task';
 import type {
   CharacterTask,
@@ -222,7 +226,6 @@ export interface AtlasJointDebugService {
   list(): readonly AtlasJointDebugMapEntry[];
 }
 
-const TERMINAL_STATUSES = new Set<TaskStatus>(['completed', 'failed', 'cancelled']);
 const MAX_REPAIR_EVIDENCE_LENGTH = 12_000;
 
 function clone<T>(value: T): T {
@@ -533,10 +536,11 @@ export function createAtlasJointDebugService(
     if (!stage.taskId) return state;
     const task = options.getTask(stage.taskId);
     if (!task) return replaceStage(state, 0, { summary: '任务状态暂不可读，保持产出段' });
-    if (!TERMINAL_STATUSES.has(task.status)) {
+    const dependency = evaluateAtlasTaskDependency(task);
+    if (dependency.kind === 'blocked') return failTaskStage(state, 0, task);
+    if (dependency.kind === 'wait') {
       return replaceStage(state, 0, { status: task.status, summary: taskSummary(task) });
     }
-    if (task.status !== 'completed') return failTaskStage(state, 0, task);
 
     const verified = await verifyCurrentStage({ ...state, currentStageIndex: 0 }, 0);
     if (!verified.passed) return verified.state;
@@ -547,20 +551,20 @@ export function createAtlasJointDebugService(
       endedAt: now(),
     }, '产出任务与全部验证通过，允许注入唯一契约快照');
 
-    const changeEnvelope = [
-      '[ATLAS_JOINT_CHANGE_SUMMARY]',
+    const changeEnvelope = renderAtlasTaskDependencyPrompt({
+      sourceTaskId: task.id,
+      sourceInstanceId: state.producer.instanceId,
+      sourceStatus: 'completed',
+      // task_176 的显式变更摘要而非 task.output：来源执行全文/上下文仍不跨项目。
+      summary: state.producer.changeSummary.trim(),
+    }, [
       `orchestrationId: ${state.orchestrationId}`,
-      `sourceInstanceId: ${state.producer.instanceId}`,
-      '--- CHANGE SUMMARY BEGIN ---',
-      state.producer.changeSummary.trim(),
-      '--- CHANGE SUMMARY END ---',
       '--- PRODUCER VERIFICATION (PASSED) ---',
       ...completedProduce.stages[0].verification.map((record) =>
         `PASS exit=${record.exitCode} command=${record.command}`),
-      '[/ATLAS_JOINT_CHANGE_SUMMARY]',
       '',
       state.consumer.prompt.trim(),
-    ].join('\n');
+    ].join('\n'));
     let injected: AtlasContractInjectionResult;
     try {
       injected = options.collaboration.injectContract({
@@ -673,10 +677,11 @@ export function createAtlasJointDebugService(
     if (!stage.taskId) return state;
     const task = options.getTask(stage.taskId);
     if (!task) return replaceStage(state, 1, { summary: '任务状态暂不可读，保持消费段' });
-    if (!TERMINAL_STATUSES.has(task.status)) {
+    const dependency = evaluateAtlasTaskDependency(task);
+    if (dependency.kind === 'blocked') return failTaskStage(state, 1, task);
+    if (dependency.kind === 'wait') {
       return replaceStage(state, 1, { status: task.status, summary: taskSummary(task) });
     }
-    if (task.status !== 'completed') return failTaskStage(state, 1, task);
     const verified = await verifyCurrentStage({ ...state, currentStageIndex: 1 }, 1);
     if (!verified.passed) return verified.state;
     const completedConsume = replaceStage(verified.state, 1, {

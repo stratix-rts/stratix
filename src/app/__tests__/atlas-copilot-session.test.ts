@@ -117,6 +117,8 @@ function harness(options: {
     },
     atlas: {
       projection,
+      dispatch: async () => { throw new Error('not used'); },
+      dispatchStatus: () => null,
       moveAgent: async () => { throw new Error('not used'); },
       startJointDebug: async () => { throw new Error('not used'); },
       advanceJointDebug: async () => null,

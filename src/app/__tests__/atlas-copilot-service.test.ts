@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { renderAtlasContractInjection, type AtlasProjectContractSnapshot } from '../../core/project/atlas-collaboration';
 import { buildAtlasProjection } from '../../core/project/atlas-projection';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager, type TaskManager } from '../../core/task';
@@ -11,6 +12,7 @@ import type {
   UnitView,
 } from '../../core/types';
 import { createAtlasCopilotService, type AtlasCopilotService } from '../services/atlas-copilot-service';
+import type { AtlasCollaborationService } from '../services/atlas-collaboration-service';
 import { createInMemoryInstanceRegistry } from '../services/persistence/instance-loader';
 
 const NOW = 1_700_000_000_000;
@@ -58,7 +60,7 @@ interface Harness {
   readonly tasks: TaskManager;
 }
 
-function harness(): Harness {
+function harness(options: { readonly collaboration?: AtlasCollaborationService } = {}): Harness {
   const instances = [instance('a', 'Alpha'), instance('b', 'Beta')];
   const characters = [character('agent-a', 'wsp_a'), character('agent-b', 'wsp_b')];
   const units = [unit('agent-a', 'wsp_a'), unit('agent-b', 'wsp_b')];
@@ -81,6 +83,7 @@ function harness(): Harness {
     store,
     registry,
     tasks,
+    ...(options.collaboration ? { collaboration: options.collaboration } : {}),
     now: () => ++clock,
     projection: {
       snapshot: async () => buildAtlasProjection(instances.map((item) => ({
@@ -147,23 +150,98 @@ describe('AtlasCopilotService', () => {
     expect(h.service.audit()).toHaveLength(before);
   });
 
-  it('多项目按段独立派单并记录 task 依赖骨架，不互塞提示词', async () => {
+  it('多项目有序段等待 completed，后段只收到结构化摘要而不含前段上下文', async () => {
     const h = harness();
     const result = await h.service.submit('Alpha 修支付接口；然后 Beta 更新页面');
     expect(result.kind).toBe('dispatched');
     if (result.kind !== 'dispatched') return;
-    expect(result.segments).toHaveLength(2);
-    expect(result.segments.map((segment) => segment.prompt)).toEqual([
-      'Alpha 修支付接口', 'Beta 更新页面',
-    ]);
+    expect(result.segments.map((segment) => segment.status)).toEqual(['queued', 'blocked']);
     expect(result.segments[1]?.dependsOnTaskId).toBe(result.segments[0]?.taskId);
+    expect(h.store.getState().tasks).toHaveLength(1);
+    expect(h.service.status(result.requestId)?.segments[1]?.status).toBe('blocked');
+    expect(h.store.getState().tasks).toHaveLength(1);
+
+    const first = h.store.getState().tasks?.[0];
+    if (!first) throw new Error('首段任务未创建');
+    h.tasks.startTask(first.id);
+    h.tasks.completeTask(first.id, '支付接口已完成：Payment.id 改为 string，12 项测试通过');
+    const advanced = h.service.status(result.requestId);
+    expect(advanced?.segments.map((segment) => segment.status)).toEqual(['completed', 'queued']);
     const tasks = h.store.getState().tasks ?? [];
-    expect(tasks.map((task) => [task.instanceId, task.prompt])).toEqual([
-      ['wsp_a', 'Alpha 修支付接口'],
-      ['wsp_b', 'Beta 更新页面'],
-    ]);
-    const planned = h.service.audit().filter((entry) => entry.action === 'segment_planned');
-    expect(planned.map((entry) => entry.instanceId)).toEqual(['wsp_b', 'wsp_a']);
+    expect(tasks).toHaveLength(2);
+    expect(tasks.map((task) => task.instanceId)).toEqual(['wsp_a', 'wsp_b']);
+    expect(tasks[1]?.prompt).toContain('"source_status":"completed"');
+    expect(tasks[1]?.prompt).toContain('支付接口已完成：Payment.id 改为 string，12 项测试通过');
+    expect(tasks[1]?.prompt).toContain('Beta 更新页面');
+    expect(tasks[1]?.prompt).not.toContain('Alpha 修支付接口');
+    expect(tasks[1]?.prompt).not.toContain(first.prompt);
+  });
+
+  it('前段 failed 时后段标 blocked，不建单且全局回复可见', async () => {
+    const h = harness();
+    const result = await h.service.submit('Alpha 修支付接口；然后 Beta 更新页面');
+    if (result.kind !== 'dispatched') throw new Error('计划未派出');
+    const first = h.store.getState().tasks?.[0];
+    if (!first) throw new Error('首段任务未创建');
+    h.tasks.startTask(first.id);
+    h.tasks.failTask(first.id, '类型检查失败');
+
+    const status = h.service.status(result.requestId);
+    expect(status).toMatchObject({ done: true });
+    expect(status?.segments.map((segment) => segment.status)).toEqual(['failed', 'blocked']);
+    expect(status?.segments[1]?.summary).toContain(first.id);
+    expect(status?.reply).toContain('Beta（已阻断）');
+    expect(status?.reply).toContain('本段未派单');
+    expect(h.store.getState().tasks).toHaveLength(1);
+    expect(h.service.audit().some((entry) =>
+      entry.action === 'assignment_blocked' && entry.segmentId === status?.segments[1]?.segmentId)).toBe(true);
+  });
+
+  it('前段 cancelled 同样阻断；显式契约与结构化摘要一起注入后段', async () => {
+    const contract: AtlasProjectContractSnapshot = {
+      sourceInstanceId: 'wsp_a', contractPath: 'payment.ts',
+      content: 'export interface Payment { id: string }', sha256: 'abc123', readOnly: true,
+    };
+    let h: Harness;
+    const injectContract = jest.fn((input: {
+      readonly targetCharacterId: string;
+      readonly prompt: string;
+    }) => ({
+      ok: true as const,
+      contract,
+      task: h.tasks.assignTask({
+        characterId: input.targetCharacterId,
+        prompt: renderAtlasContractInjection(contract, input.prompt),
+      })!,
+    }));
+    h = harness({ collaboration: { injectContract } as unknown as AtlasCollaborationService });
+    const result = await h.service.dispatch({ segments: [
+      { instanceId: 'wsp_a', characterId: 'agent-a', prompt: '产出支付契约' },
+      { instanceId: 'wsp_b', characterId: 'agent-b', prompt: '消费支付契约', contractPath: 'payment.ts' },
+    ] });
+    const first = h.store.getState().tasks?.[0];
+    if (!first) throw new Error('首段任务未创建');
+    h.tasks.cancelTask(first.id);
+    const blocked = h.service.status(result.requestId);
+    expect(blocked?.segments[1]?.status).toBe('blocked');
+    expect(injectContract).not.toHaveBeenCalled();
+
+    const success = await h.service.dispatch({ segments: [
+      { instanceId: 'wsp_a', characterId: 'agent-a', prompt: '产出支付契约' },
+      { instanceId: 'wsp_b', characterId: 'agent-b', prompt: '消费支付契约', contractPath: 'payment.ts' },
+    ] });
+    const producer = (h.store.getState().tasks ?? []).find((task) => task.id === success.segments[0]?.taskId);
+    if (!producer) throw new Error('第二个首段任务未创建');
+    h.tasks.startTask(producer.id);
+    h.tasks.completeTask(producer.id, '契约 payment.ts 已产出并通过校验');
+    const advanced = h.service.status(success.requestId);
+    expect(advanced?.segments[1]?.status).toBe('queued');
+    expect(injectContract).toHaveBeenCalledTimes(1);
+    const consumer = (h.store.getState().tasks ?? []).find((task) => task.id === advanced?.segments[1]?.taskId);
+    expect(consumer?.prompt).toContain(contract.content);
+    expect(consumer?.prompt).toContain('契约 payment.ts 已产出并通过校验');
+    expect(consumer?.prompt).toContain('消费支付契约');
+    expect(consumer?.prompt).not.toContain('产出支付契约');
   });
 
   it('副驾实现没有项目文件、shell 或 transport 写口；审计动作只覆盖调度', async () => {

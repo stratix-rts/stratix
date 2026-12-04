@@ -55,6 +55,7 @@ describe('Atlas 三段式联调 HTTP 与全局地图', () => {
       copilot: {
         jointDebug,
         submit: jest.fn(),
+        dispatch: jest.fn(),
         status: () => null,
         audit: () => [],
         history: () => [],

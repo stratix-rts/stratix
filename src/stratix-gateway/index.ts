@@ -286,9 +286,11 @@ export async function startGatewayService(
   //   全局解析器若先解析，畸形 JSON 会在到达本路由之前抛错 → 跳过 /mcp 路由 →
   //   落到 app 级错误处理器 → 客户端收到裸 {"code":500}（违反 JSON-RPC 2.0 的 -32700）。
   //   MCP 路由自带解析器（transport/http.ts，1mb 上限）并自己把解析错误读成 JSON-RPC 帧。
-  const atlasMcp: AtlasMcpHost | undefined = booted.atlas && booted.agentMoves && booted.jointDebug && booted.integrationPipeline
+  const atlasMcp: AtlasMcpHost | undefined = booted.atlas && booted.agentMoves && booted.jointDebug && booted.integrationPipeline && booted.copilot
     ? {
         projection: booted.atlas,
+        dispatch: (input) => booted.copilot!.dispatch(input),
+        dispatchStatus: (requestId) => booted.copilot!.status(requestId),
         moveAgent: (input) => booted.agentMoves!.move(input),
         startJointDebug: (input) => booted.jointDebug!.start(input),
         advanceJointDebug: (id) => booted.jointDebug!.advance(id),
