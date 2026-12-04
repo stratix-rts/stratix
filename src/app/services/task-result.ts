@@ -3,6 +3,7 @@
  * Atlas 编排记录的即时投影；本文件只定义形状与纯解析，不保存第二份展示状态。
  */
 
+import type { TaskDeliveryFailureCode, TaskDeliveryVerificationRecord } from './task-delivery';
 import type { TaskResultEvaluation } from './eval-optimize-loop';
 import type { PersistedTaskRecord, PersistedTaskStatus } from './persistence/task-record-dao';
 
@@ -41,6 +42,24 @@ export interface TaskResultArtifacts {
   readonly sessionLogPath: string | null;
 }
 
+export interface TaskResultWriteScope {
+  readonly status: 'passed' | 'failed';
+  readonly allowedPaths: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly violations: readonly string[];
+  readonly auditPath: string;
+}
+
+export interface TaskResultG2 {
+  readonly status: 'passed' | 'failed';
+  readonly failureCode: TaskDeliveryFailureCode | null;
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  readonly changes: readonly string[];
+  readonly verification: readonly TaskDeliveryVerificationRecord[];
+  readonly auditPath: string;
+}
+
 export interface TaskResultSegment {
   readonly source: 'atlas_dispatch' | 'joint_debug';
   readonly requestId: string;
@@ -70,6 +89,8 @@ export interface TaskResultEnvelope {
   readonly workspace: TaskResultWorkspace | null;
   readonly changes: TaskResultChanges;
   readonly verification: TaskResultVerification;
+  readonly writeScope?: TaskResultWriteScope | null;
+  readonly g2?: TaskResultG2 | null;
   readonly artifacts: TaskResultArtifacts;
   readonly dependsOn: readonly string[];
   readonly blockedBy: TaskBlockedBy | null;
@@ -114,6 +135,9 @@ export function taskFailureCode(record: Pick<PersistedTaskRecord, 'status' | 'ou
   if (record.status !== 'failed') return null;
   const output = record.output;
   const prefixes: readonly [string, string][] = [
+    ['写范围越界', 'write_scope_violation'],
+    ['交付验证失败', 'verification_failed'],
+    ['交付证据不完整', 'delivery_evidence_incomplete'],
     ['空闲超时', 'idle_timeout'],
     ['输出预算耗尽', 'output_budget_exceeded'],
     ['CLI 拉起失败', 'spawn_failed'],

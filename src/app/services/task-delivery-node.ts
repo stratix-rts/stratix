@@ -1,0 +1,198 @@
+import { exec, execFile } from 'child_process';
+import { promises as fs } from 'fs';
+import path from 'path';
+
+import type { TaskDeliveryContract } from '../../core/types';
+
+import {
+  auditTaskWriteScope,
+  normalizeTaskDeliveryContract,
+  type TaskDeliveryAudit,
+  type TaskDeliveryFailureCode,
+  type TaskDeliveryReview,
+  type TaskDeliveryVerificationRecord,
+} from './task-delivery';
+
+interface ProcessError extends Error {
+  readonly code?: number | string | null;
+  readonly killed?: boolean;
+  readonly signal?: string | null;
+}
+
+export interface NodeTaskDeliveryOptions {
+  readonly timeoutMs?: number;
+  readonly maxBuffer?: number;
+  readonly maxOutputChars?: number;
+}
+
+export interface NodeTaskDeliveryReviewInput {
+  readonly taskId: string;
+  readonly cwd: string;
+  readonly baseCommit: string;
+  readonly contract: TaskDeliveryContract;
+  readonly auditPath: string;
+}
+
+const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+const DEFAULT_MAX_OUTPUT_CHARS = 64_000;
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function git(cwd: string, args: readonly string[], maxBuffer: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', [...args], {
+      cwd,
+      timeout: 10_000,
+      maxBuffer,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+}
+
+function nulLines(text: string): string[] {
+  return text.split('\0').filter((item) => item.length > 0);
+}
+
+function boundedOutput(text: string, limit: number): { text: string; truncated: boolean } {
+  if (text.length <= limit) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, limit)}\n[输出过长已截断；完整命令退出状态与时长仍如实记录]`,
+    truncated: true,
+  };
+}
+
+async function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const temporary = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  await fs.rename(temporary, filePath);
+}
+
+export async function readTaskDeliveryAudit(auditPath: string): Promise<TaskDeliveryAudit | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(auditPath, 'utf8')) as Partial<TaskDeliveryAudit>;
+    if (parsed.version !== 1 || !parsed.writeScope || !Array.isArray(parsed.verification)) return null;
+    return parsed as TaskDeliveryAudit;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return null;
+  }
+}
+
+export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions = {}) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBuffer = options.maxBuffer ?? DEFAULT_MAX_BUFFER;
+  const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
+
+  return async (input: NodeTaskDeliveryReviewInput): Promise<TaskDeliveryReview> => {
+    const startedAt = new Date().toISOString();
+    let contract: TaskDeliveryContract;
+    try {
+      contract = normalizeTaskDeliveryContract(input.contract);
+    } catch (error) {
+      contract = { allowedPaths: [], forbiddenPaths: [], verificationCommands: [] };
+      const audit: TaskDeliveryAudit = {
+        version: 1, taskId: input.taskId, status: 'failed', failureCode: 'delivery_evidence_incomplete',
+        baseCommit: input.baseCommit, headCommit: '', changes: [], verificationCommands: [], verification: [],
+        writeScope: { status: 'failed', allowedPaths: [], forbiddenPaths: [], violations: [] },
+        auditPath: input.auditPath, startedAt, endedAt: new Date().toISOString(), evidenceError: describe(error),
+      };
+      await atomicWriteJson(input.auditPath, audit);
+      return { status: 'failed', failureCode: audit.failureCode, auditPath: input.auditPath, audit };
+    }
+
+    let baseCommit = input.baseCommit;
+    let headCommit = '';
+    let changes: string[] = [];
+    let evidenceError: string | undefined;
+    try {
+      const [tracked, untracked, head] = await Promise.all([
+        git(input.cwd, ['diff', '--name-only', '--no-renames', '-z', input.baseCommit, '--'], maxBuffer),
+        git(input.cwd, ['ls-files', '--others', '--exclude-standard', '-z'], maxBuffer),
+        git(input.cwd, ['rev-parse', 'HEAD'], maxBuffer),
+      ]);
+      headCommit = head.trim();
+      changes = [...new Set([...nulLines(tracked), ...nulLines(untracked)])].sort();
+      if (!baseCommit || !headCommit) throw new Error('base/head commit 缺失');
+    } catch (error) {
+      evidenceError = `无法采集 base/head/changes：${describe(error)}`;
+    }
+
+    const verification: TaskDeliveryVerificationRecord[] = [];
+    for (const command of contract.verificationCommands) {
+      const started = Date.now();
+      const record = await new Promise<TaskDeliveryVerificationRecord>((resolve) => {
+        exec(command, {
+          cwd: input.cwd,
+          timeout: timeoutMs,
+          maxBuffer,
+          windowsHide: true,
+          encoding: 'utf8',
+        }, (error: ProcessError | null, stdout, stderr) => {
+          const timedOut = error?.killed === true || error?.signal === 'SIGTERM';
+          const exitCode = error
+            ? typeof error.code === 'number' ? error.code : error.killed || error.signal ? -1 : 127
+            : 0;
+          const boundedStdout = boundedOutput(stdout, maxOutputChars);
+          const boundedStderr = boundedOutput(stderr, maxOutputChars);
+          resolve({
+            command,
+            cwd: input.cwd,
+            exitCode,
+            timedOut,
+            durationMs: Date.now() - started,
+            stdout: boundedStdout.text,
+            stderr: boundedStderr.text,
+            ...(boundedStdout.truncated ? { stdoutTruncated: true } : {}),
+            ...(boundedStderr.truncated ? { stderrTruncated: true } : {}),
+          });
+        });
+      });
+      verification.push(record);
+    }
+
+    const writeScope = auditTaskWriteScope(changes, contract);
+    let failureCode: TaskDeliveryFailureCode | null = null;
+    if (writeScope.status === 'failed') failureCode = 'write_scope_violation';
+    else if (
+      verification.length !== contract.verificationCommands.length ||
+      verification.some((record) => record.exitCode !== 0 || record.timedOut)
+    ) failureCode = 'verification_failed';
+    else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
+
+    const audit: TaskDeliveryAudit = {
+      version: 1,
+      taskId: input.taskId,
+      status: failureCode ? 'failed' : 'passed',
+      failureCode,
+      baseCommit,
+      headCommit,
+      changes,
+      verificationCommands: contract.verificationCommands,
+      verification,
+      writeScope,
+      auditPath: input.auditPath,
+      startedAt,
+      endedAt: new Date().toISOString(),
+      ...(evidenceError ? { evidenceError } : {}),
+    };
+    try {
+      await atomicWriteJson(input.auditPath, audit);
+    } catch (error) {
+      const failedAudit: TaskDeliveryAudit = {
+        ...audit,
+        status: 'failed',
+        failureCode: 'delivery_evidence_incomplete',
+        evidenceError: `审计写入失败：${describe(error)}`,
+      };
+      return {
+        status: 'failed', failureCode: 'delivery_evidence_incomplete', auditPath: input.auditPath, audit: failedAudit,
+      };
+    }
+    return { status: audit.status, failureCode, auditPath: input.auditPath, audit };
+  };
+}

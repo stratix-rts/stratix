@@ -195,10 +195,12 @@ import {
 } from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
 import { createTaskSessionRecorder } from './task-session-recorder';
+import { taskDeliveryFailureText } from './task-delivery';
 import {
   taskWorkspaceSettlementNotice,
   type TaskWorkspaceLease,
   type TaskWorkspaceLifecycle,
+  type TaskWorkspaceSettlement,
 } from './task-workspace-lifecycle';
 
 // ============================================================================
@@ -933,7 +935,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   ): Promise<void> => {
     let output = reason;
     if (workspaceLease) {
-      output = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
+      output = (await settleTaskWorkspace(task, workspaceLease, 'failed', reason)).output;
     } else if (deps.rescueTaskArtifacts && cwd) {
       try {
         recordTaskSession({
@@ -963,18 +965,50 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     lease: TaskWorkspaceLease,
     outcome: 'completed' | 'failed',
     output: string
-  ): Promise<string> => {
+  ): Promise<{ output: string; settlement: TaskWorkspaceSettlement | null }> => {
     recordTaskSession({ ...taskEventToRecord(task), status: outcome, output });
     try {
       const result = await lease.settle({ outcome, sessionLog: recorder.sessionLog(task.id) });
       const notice = taskWorkspaceSettlementNotice(lease, result);
       logger(`[task-service] ${notice}`);
-      return appendTaskArtifactNotice(output, notice);
+      return { output: appendTaskArtifactNotice(output, notice), settlement: result };
     } catch (error) {
       const notice = `任务工作区 ${lease.branch} 收尾失败：${describe(error)}；请检查登记处并保留现场`;
       logger(`[task-service] ${notice}`);
-      return appendTaskArtifactNotice(output, notice);
+      return { output: appendTaskArtifactNotice(output, notice), settlement: null };
     }
+  };
+
+  const settleCompletedTaskWorkspace = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    output: string,
+    cwd: string | undefined,
+  ): Promise<string | null> => {
+    let review;
+    try {
+      review = await lease.reviewDelivery();
+    } catch (error) {
+      await failTaskWithRescue(task, `交付证据不完整：${describe(error)}`, cwd, lease);
+      return null;
+    }
+    if (review?.status === 'failed') {
+      await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease);
+      return null;
+    }
+    const settled = await settleTaskWorkspace(task, lease, 'completed', output);
+    if (review && (
+      !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
+      !review.auditPath || !review.audit.baseCommit || !review.audit.headCommit ||
+      review.audit.verification.length !== review.audit.verificationCommands.length
+    )) {
+      manager.failTask(
+        task.id,
+        appendTaskArtifactNotice('交付证据不完整：commit/diff/log/审计未能完整保存', settled.output),
+      );
+      return null;
+    }
+    return settled.output;
   };
 
   /**
@@ -1391,7 +1425,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 记在 completeTask **之前**：收尾事件（completed）之后会话即终态，终态拒收事件。
           recorder.outputTail(task.id, output);
           if (workspaceLease) {
-            fullText = await settleTaskWorkspace(task, workspaceLease, 'completed', fullText);
+            const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
+            if (settledOutput === null) return 'settled';
+            fullText = settledOutput;
           }
           const finished = manager.completeTask(task.id, fullText); // 状态里存摘要
           // 成果物解析（task_048）：同步算、永不抛（解析器内部兜底空）；解析不出 → 缺省字段。
@@ -1490,7 +1526,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
           if (entry.workspaceLease) {
-            fullText = await settleTaskWorkspace(task, entry.workspaceLease, 'completed', fullText);
+            const settledOutput = await settleCompletedTaskWorkspace(task, entry.workspaceLease, fullText, cwd);
+            if (settledOutput === null) return;
+            fullText = settledOutput;
           }
           const finished = manager.completeTask(task.id, fullText);
           const artifactsJson =

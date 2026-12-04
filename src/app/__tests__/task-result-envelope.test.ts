@@ -20,6 +20,7 @@ import {
 } from '../services/persistence/task-record-dao';
 import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import { createNodeTaskResultService } from '../services/task-result-node';
+import { taskFailureCode } from '../services/task-result';
 import { createNodeTaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle-node';
 import type { EvalOptimizeLoopState } from '../services/eval-optimize-loop';
 
@@ -101,6 +102,69 @@ test('结果信封与真实 SQLite/worktree/现场逐项一致，wip/diff/log �
   await expect(readFile(result!.artifacts.diffPath!, 'utf8')).resolves.toContain('+second');
   await expect(readFile(result!.artifacts.sessionLogPath!, 'utf8')).resolves.toContain('completed');
   db.close();
+});
+
+test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证据读回', async () => {
+  const repo = await temp('stratix-result-g2-repo-');
+  const dataDir = await temp('stratix-result-g2-data-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'g2@example.invalid');
+  git(repo, 'config', 'user.name', 'G2 Result Test');
+  await writeFile(path.join(repo, 'tracked.txt'), 'old\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_g2', sourceCwd: repo, workspace: {
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt', 'new-dir'], forbiddenPaths: ['new-dir/blocked.txt'],
+        verificationCommands: ['node -e "console.log(\'persisted verification\')"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'new\n', 'utf8');
+  await mkdir(path.join(lease.cwd, 'new-dir'));
+  await writeFile(path.join(lease.cwd, 'new-dir', 'untracked.txt'), 'new file\n', 'utf8');
+  const review = await lease.reviewDelivery();
+  expect(review?.status).toBe('passed');
+  await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_g2', status: 'completed', output: 'worker 自称全部通过', endedAt: 2 }));
+  const first = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const beforeRestart = await first.get('task_g2');
+  const reconstructed = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const afterRestart = await reconstructed.get('task_g2');
+  expect(afterRestart).toMatchObject({
+    status: 'completed', failureCode: null,
+    writeScope: {
+      status: 'passed', allowedPaths: ['tracked.txt', 'new-dir'],
+      forbiddenPaths: ['new-dir/blocked.txt'], violations: [], auditPath: review!.auditPath,
+    },
+    g2: {
+      status: 'passed', failureCode: null, baseCommit: lease.baseCommit,
+      changes: ['new-dir/untracked.txt', 'tracked.txt'], auditPath: review!.auditPath,
+      verification: [{ cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: 'persisted verification\n', stderr: '' }],
+    },
+    verification: {
+      command: 'node -e "console.log(\'persisted verification\')"', exitCode: 0,
+      logPath: review!.auditPath,
+    },
+  });
+  expect(afterRestart?.g2).toEqual(beforeRestart?.g2);
+  await expect(readFile(afterRestart!.g2!.auditPath, 'utf8')).resolves.toContain('persisted verification');
+  db.close();
+});
+
+test('G2 失败文案投影稳定 failureCode', () => {
+  expect(taskFailureCode(task({ id: 'scope', status: 'failed', output: '写范围越界：src/no.ts' }))).toBe('write_scope_violation');
+  expect(taskFailureCode(task({ id: 'verify', status: 'failed', output: '交付验证失败：exit=1' }))).toBe('verification_failed');
+  expect(taskFailureCode(task({ id: 'evidence', status: 'failed', output: '交付证据不完整：missing' }))).toBe('delivery_evidence_incomplete');
 });
 
 test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与副驾合并确认可回看', async () => {

@@ -4,6 +4,7 @@
  */
 
 import type { TaskWorkspaceSpec } from '../../core/types';
+import type { TaskDeliveryReview } from './task-delivery';
 
 export interface TaskWorkspacePrepareInput {
   readonly taskId: string;
@@ -31,6 +32,7 @@ export interface TaskWorkspaceLease {
   readonly branch: string;
   readonly baseCommit: string;
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
+  reviewDelivery(): Promise<TaskDeliveryReview | null>;
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
 }
 

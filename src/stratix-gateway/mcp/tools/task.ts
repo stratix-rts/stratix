@@ -20,6 +20,7 @@
 
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   normalizeTaskDriver,
@@ -42,6 +43,7 @@ import {
   optionalInteger,
   optionalObject,
   optionalString,
+  optionalStringArray,
   optionalStringOrNull,
   requireString,
 } from '../args';
@@ -92,6 +94,9 @@ function assignmentReceipt(
       base_ref: workspace.baseRef ?? 'HEAD',
       branch: workspace.branch ?? `stratix/${task.id}`,
       retain: workspace.retain ?? true,
+      allowed_paths: workspace.delivery?.allowedPaths ?? null,
+      forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
+      verification_commands: workspace.delivery?.verificationCommands ?? null,
     } : null,
     queued_at: task.createdAt,
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
@@ -112,6 +117,29 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
   };
 }
 
+function requiredDelivery(args: Readonly<Record<string, unknown>>) {
+  const allowedPaths = optionalStringArray(args, 'allowedPaths');
+  const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
+  const verificationCommands = optionalStringArray(args, 'verificationCommands');
+  if (!allowedPaths || allowedPaths.length === 0) {
+    throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
+      hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
+    });
+  }
+  if (!verificationCommands || verificationCommands.length === 0) {
+    throw new McpToolError('invalid_arguments', 'verificationCommands 必须是非空命令数组', {
+      hint: '给出会在任务 worktree 内真实执行的验收命令，例如 verificationCommands:["npm test -- --runInBand"]',
+    });
+  }
+  try {
+    return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+  } catch (error) {
+    throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
+      hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+    });
+  }
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -125,8 +153,10 @@ export const taskAssignTool: ToolSpec = {
     '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
     'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
-    'workspace 可声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
-    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log 后回收目录，分支与登记记录保留。',
+    'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
+    'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
+    'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
@@ -188,6 +218,22 @@ export const taskAssignTool: ToolSpec = {
         },
         additionalProperties: false,
       },
+      allowedPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。',
+      },
+      forbiddenPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        default: [],
+        description: '禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。',
+      },
+      verificationCommands: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。',
+      },
       origin: {
         type: 'string',
         enum: [...ORIGIN_VALUES],
@@ -199,7 +245,7 @@ export const taskAssignTool: ToolSpec = {
       idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
       driver: { type: 'string', minLength: 1, maxLength: 100, description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。' },
     },
-    required: ['character', 'prompt'],
+    required: ['character', 'prompt', 'workspace', 'allowedPaths', 'verificationCommands'],
     additionalProperties: false,
   },
   errors: [
@@ -239,7 +285,13 @@ export const taskAssignTool: ToolSpec = {
         : requestedMaxOutputEvents === 0
           ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
           : requestedMaxOutputEvents;
-    const workspace = optionalWorkspace(args);
+    const workspaceValue = optionalWorkspace(args);
+    if (!workspaceValue) {
+      throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
+        hint: '传入 workspace:{}（可选 base_ref/branch/retain），由 Stratix 创建并托管独立 worktree；不要传本地绝对路径',
+      });
+    }
+    const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
     const camelKey = optionalString(args, 'idempotencyKey');
     const snakeKey = optionalString(args, 'idempotency_key');
     if (camelKey && snakeKey && camelKey !== snakeKey) {
@@ -378,7 +430,7 @@ function taskResults(host: McpHost) {
 
 export const taskResultTool: ToolSpec = {
   name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
-  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、verification、artifacts 与编排依赖；数据来自 core/SQLite、worktree 与现场，不是 output 尾部摘要。',
+  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。',
   inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'], additionalProperties: false },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   handler: async (args, host) => {

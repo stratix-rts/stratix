@@ -66,7 +66,10 @@ interface AssignData {
   timeout_ms: number;
   idle_timeout_ms: number | null;
   max_output_events: number | null;
-  workspace: { base_ref: string; branch: string; retain: boolean } | null;
+  workspace: {
+    base_ref: string; branch: string; retain: boolean;
+    allowed_paths: string[] | null; forbidden_paths: string[] | null; verification_commands: string[] | null;
+  } | null;
   queued_at: number;
   idempotency_key: string | null;
   idempotent_replay: boolean;
@@ -84,7 +87,10 @@ interface StatusData {
   output: string;
   output_truncated: boolean;
   plan: string | null;
-  workspace: { base_ref: string; branch: string; retain: boolean } | null;
+  workspace: {
+    base_ref: string; branch: string; retain: boolean;
+    allowed_paths: string[] | null; forbidden_paths: string[] | null; verification_commands: string[] | null;
+  } | null;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -100,7 +106,9 @@ async function callAssign(
   host: McpHost,
   args: Record<string, unknown>
 ): Promise<AssignData> {
-  const result = await taskAssignTool.handler(args, host);
+  const result = await taskAssignTool.handler({
+    workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'], ...args,
+  }, host);
   const envelope = result.structuredContent as { ok: boolean; data: AssignData };
   expect(envelope.ok).toBe(true);
   return envelope.data;
@@ -149,6 +157,54 @@ describe('stratix_task_assign / stratix_task_status', () => {
       readTaskOutput: async (taskId: string) => fullOutputs.get(taskId) ?? null,
       ...overrides,
     });
+
+  it('G1 缺 prompt、workspace、allowedPaths、verificationCommands 或路径非法均零副作用拒单', async () => {
+    const host = makeHost();
+    const valid = {
+      character: 'ch_kimi', prompt: '合规任务', workspace: {},
+      allowedPaths: ['src/app'], forbiddenPaths: ['src/app/secret.ts'], verificationCommands: ['npm test'],
+    };
+    const invalidCases: Array<Record<string, unknown>> = [
+      { ...valid, prompt: undefined },
+      { ...valid, workspace: undefined },
+      { ...valid, allowedPaths: undefined },
+      { ...valid, allowedPaths: [] },
+      { ...valid, verificationCommands: undefined },
+      { ...valid, verificationCommands: [] },
+      { ...valid, allowedPaths: ['../outside'] },
+      { ...valid, allowedPaths: ['/absolute/path'] },
+      { ...valid, forbiddenPaths: ['.git'] },
+    ];
+    for (const args of invalidCases) {
+      try {
+        await taskAssignTool.handler(args, host);
+        throw new Error(`应当拒单：${JSON.stringify(args)}`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(McpToolError);
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+        expect((error as McpToolError).hint).toBeTruthy();
+      }
+    }
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('G1 合法合同完整落入 core 快照与回执', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '合规合同', workspace: { base_ref: 'HEAD' },
+      allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      verificationCommands: ['npm test', 'npm run typecheck'],
+    });
+    expect(data.workspace).toMatchObject({
+      allowed_paths: ['src/app', 'scripts/tool.py'],
+      forbidden_paths: ['src/app/forbidden.ts'],
+      verification_commands: ['npm test', 'npm run typecheck'],
+    });
+    expect(store.getState().tasks?.[0]?.workspace?.delivery).toEqual({
+      allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      verificationCommands: ['npm test', 'npm run typecheck'],
+    });
+  });
 
   it('派单落进 core 状态，回执含标识 + 角色 + 状态 + 查法', async () => {
     const host = makeHost();
@@ -213,8 +269,12 @@ describe('stratix_task_assign / stratix_task_status', () => {
     });
     expect(data.workspace).toEqual({
       base_ref: 'master', branch: `stratix/${data.task_id}`, retain: false,
+      allowed_paths: ['src'], forbidden_paths: [], verification_commands: ['npm test'],
     });
-    expect(store.getState().tasks?.[0]?.workspace).toEqual({ baseRef: 'master', retain: false });
+    expect(store.getState().tasks?.[0]?.workspace).toEqual({
+      baseRef: 'master', retain: false,
+      delivery: { allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['npm test'] },
+    });
     await expect(callStatus(host, { task_id: data.task_id })).resolves.toMatchObject({
       workspace: data.workspace,
     });
