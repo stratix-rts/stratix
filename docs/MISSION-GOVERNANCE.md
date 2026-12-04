@@ -81,3 +81,18 @@
 - **先在 Stratix 内抽纯 TS 包 `@stratix/task-engine`**（状态机/brief/依赖/门禁/就绪队列/结果信封，不依赖 Electron），边界清晰、可独立测试、可被其他 Node 项目复用。
 - **Stratix 不混入任何 Go 代码**（owner 2026-12-04 20:37 明确）。Go 任务引擎若未来要做，**只在 LRA 项目里**，与 Stratix 仅通过 MCP/HTTP 交互，先进程外对接，不存在同仓混合。
 - 原则：先抽边界，再换语言；最简单方案优先。
+
+---
+
+## 9. 状态机与管理逻辑向 LRA 学什么（2026-12-04 owner 指定；已读源码）
+
+以下来自 `/home/hotjp/Work/long-run-agent` 的真实实现，抽 `@stratix/task-engine`（task_192）时逐条对照移植，**不要重新发明**：
+
+1. **完成不是单一状态**：`completed` 之外还有 `optimizing`（返修中）与 `truly_completed`（真实完成）。区分"自称完成"与"验证后完成"，并允许 `optimizing → in_progress` 的返修回路（`task_manager.py:590-680`）。→ 对应我们的真实验证门与 eval loop，但**状态语义要显式建模**，别只在服务层隐式表达。
+2. **宪章强制（constitution enforcement）**：置为 completed 前必须过宪章校验，不达标不能完成（`task_manager.py:590`、`_validate_constitution:844`）。→ 这就是 G2 交付门的强制化。
+3. **卡死恢复走"唯一受控通道"，而不是放开状态机**：`in_progress → pending` 平时非法，但为"worker 超时被 kill"留一个**受审计的专用入口**（`task_manager.py:784-803` 注释明写这是唯一允许的绕过）。→ 对应孤儿对账/恢复；**不许为了省事放宽整个状态机**。
+4. **锁与孤儿锁接管**：锁带 session_id、孤儿检测、父子任务锁继承（`locks_manager.py:41-82`）。→ 多 agent 占用与接管。
+5. **质量门不止测试**：文档、复杂度、命名、结构、测试五类检查并落盘报告（`quality_checker.py:166-356`）。→ 交付条件可扩展，不只"jest 绿"。
+6. **启动即对账**：`recover_task_list` 扫描需恢复任务并标 `needs_recovery`（`task_manager.py:1312-1529`）。→ 我们已有孤儿对账，应对齐其"需要恢复"的显式状态与呈现。
+7. **依赖完成态归一**：`completed/success/finalized/done` 统一视为完成（`task_manager.py:928-945`）。→ 跨来源状态映射集中在引擎内，不散落各调用方。
+8. **自检体系**：`doctor.py`、`system_check.py`、`regression_test.py`。→ 引擎自带走查与回归入口，便于自动驾驶自检。
