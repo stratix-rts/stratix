@@ -2,37 +2,35 @@
 """把 A/B 两版截图左右拼进同一张图，供 agent 横向对比评审。
 
 用法：ab-stitch.py LEFT.png RIGHT.png OUT.png "A · 基线" "B · 候选"
-两图等宽缩放（取较大宽度），顶部 40px 标注条，中间 4px 分隔线。
+依赖 ImageMagick（convert/identify），两图等宽缩放，顶部 40px 标注条，中间 4px 分隔线。
 """
+import subprocess
 import sys
-from PIL import Image, ImageDraw
+
+
+def run(*args: str) -> str:
+    return subprocess.run(args, check=True, capture_output=True, text=True).stdout.strip()
+
 
 def main() -> int:
     if len(sys.argv) != 6:
         print(__doc__)
         return 2
-    left_path, right_path, out_path, left_label, right_label = sys.argv[1:6]
-    left, right = Image.open(left_path).convert("RGB"), Image.open(right_path).convert("RGB")
-    width = max(left.width, right.width)
-
-    def fit(img: Image.Image) -> Image.Image:
-        if img.width == width:
-            return img
-        return img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
-
-    left, right = fit(left), fit(right)
-    header, gap = 40, 4
-    height = max(left.height, right.height)
-    canvas = Image.new("RGB", (width * 2 + gap, height + header), (18, 20, 24))
-    canvas.paste(left, (0, header))
-    canvas.paste(right, (width + gap, header))
-    draw = ImageDraw.Draw(canvas)
-    draw.rectangle([width, 0, width + gap, height + header], fill=(90, 96, 104))
-    draw.text((12, 12), left_label, fill=(230, 234, 240))
-    draw.text((width + gap + 12, 12), right_label, fill=(230, 234, 240))
-    canvas.save(out_path)
-    print(f"{out_path} {canvas.width}x{canvas.height}")
+    left, right, out, left_label, right_label = sys.argv[1:6]
+    width = max(int(run("identify", "-format", "%w", p)) for p in (left, right))
+    height = max(int(run("identify", "-format", "%h", p)) for p in (left, right))
+    # 等宽缩放 → 左右拼接 → 加顶部标注条与中间分隔线
+    run("convert", left, "-resize", f"{width}x", f"/tmp/_ab_left_{width}.png")
+    run("convert", right, "-resize", f"{width}x", f"/tmp/_ab_right_{width}.png")
+    run("convert", f"/tmp/_ab_left_{width}.png", f"/tmp/_ab_right_{width}.png", "+append",
+        "-background", "#121418", "-splice", "0x40",
+        "-fill", "#5a6068", "-draw", f"rectangle {width},0 {width + 3},{height + 40}",
+        "-fill", "#e6eaf0", "-pointsize", "18", "-gravity", "NorthWest", "-annotate", "+12+10", left_label,
+        "-gravity", "NorthEast", "-annotate", "+12+10", right_label,
+        out)
+    print(run("identify", "-format", f"{out} %wx%h", out))
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
