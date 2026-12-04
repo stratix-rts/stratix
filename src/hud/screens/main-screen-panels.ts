@@ -10,7 +10,6 @@ import type { ReplayController } from '../components/replay/replay-controller';
 import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
 import { mountCommandPanel } from '../panels/command-panel';
 import { mountLogDrawer, LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
-import { mountMissionConfirm } from '../panels/mission-confirm';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
 import {
@@ -19,7 +18,10 @@ import {
   type StratSessionPanelElement,
 } from '../panels/session-panel';
 import type { TaskStatsProvider } from '../panels/task-assign-catalog';
+import { mountTaskBoard } from '../panels/task-board';
+import type { TaskBoardReadPort } from '../panels/task-board-catalog';
 import { demoMode } from '../theme/demo-mode';
+
 import { mountStatusScreen } from './status-screen';
 
 export interface MainScreenPanelOptions {
@@ -28,6 +30,7 @@ export interface MainScreenPanelOptions {
   readonly sessionHistory?: SessionHistoryPort;
   readonly replayController: ReplayController | null;
   readonly gateway?: GatewayLinkPort | null;
+  readonly taskBoard?: TaskBoardReadPort | null;
 }
 
 export interface MainScreenPanelMounts {
@@ -79,10 +82,16 @@ export function mountMainScreenPanels(
           : adapter;
       const unmountAgentPanel = agentHost ? mountAgentPanel(agentDeps, agentHost) : null;
 
-      // 任务确认单（@since v3.9，task_148）：**恢复它在场** —— 任务单从「开了也没人看见」
-      // 回到左栏的常驻一段。与 Agent 侧栏共用同一个 adapter（同一份真相、同一套派发通道）。
+      // task_185：原任务确认区升级为结果信封驱动的四列只读看板。写动作仍与
+      // Agent 侧栏共用同一个 adapter；展示状态只从批量/单条结果 API 读取。
       const missionHost = rootEl.querySelector<HTMLElement>('[data-role="mission-confirm"]');
-      const unmountMissionConfirm = missionHost ? mountMissionConfirm(adapter, missionHost) : null;
+      const unmountTaskBoard = missionHost
+        ? mountTaskBoard({
+            dispatch: (command) => adapter.dispatch(command),
+            subscribe: (handler) => adapter.subscribe(handler),
+            port: options.taskBoard ?? null,
+          }, missionHost)
+        : null;
 
       // 日志抽屉：纯展示，不发命令 —— 只把同一个 adapter 的 subscribe 能力给它。
       // 演示模式（@since v3.3，task_110）：日志抽屉是工程件（时间戳 / 来源 / 级别四列），
@@ -123,7 +132,7 @@ export function mountMainScreenPanels(
           unmountDrawer?.();
           unmountStatus?.();
           unmountAgentPanel?.();
-          unmountMissionConfirm?.();
+          unmountTaskBoard?.();
           unmountPanel?.();
           unmountReplay?.unmount();
         },

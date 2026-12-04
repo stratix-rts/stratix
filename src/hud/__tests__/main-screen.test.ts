@@ -771,19 +771,20 @@ describe('Z1 顶栏瘦身：19 元素降 7', () => {
 // disconnectedCallback 释放订阅与定时器）。本文件专注壳层路由。
 
 // ============================================================================
-// 任务确认单的装配（@since v3.9，task_148）
+// 任务确认区升级为任务看板（task_185）
 // ============================================================================
 
-describe('任务单存在感：主屏挂着任务确认面板', () => {
-  test('主屏左栏挂着任务确认面板（此前只在单测里存在，生产界面根本没挂）', () => {
+describe('任务看板：主屏左栏挂载结果信封看板', () => {
+  test('主屏左栏挂着四列任务看板，不再挂旧任务确认面板', () => {
     const h = mountHarness(makeState());
     const slot = h.host.querySelector<HTMLElement>('[data-role="mission-confirm"]');
     expect(slot).not.toBeNull();
-    expect(slot?.querySelector('strat-mission-confirm')).not.toBeNull();
+    expect(slot?.querySelector('strat-task-board')).not.toBeNull();
+    expect(slot?.querySelector('strat-mission-confirm')).toBeNull();
     h.unmount();
   });
 
-  test('任务单面板在左栏 agent 面板之下（同栏堆叠，各占一段）', () => {
+  test('任务看板在左栏 agent 面板之下（同栏堆叠，各占一段）', () => {
     const h = mountHarness(makeState());
     const left = h.host.querySelector<HTMLElement>('.hud-rail-left');
     const children = Array.from(left?.children ?? []).map((c) => c.getAttribute('data-role'));

@@ -243,12 +243,11 @@ export const MAIN_SCREEN_STYLE = `
     width: min(320px, 28vw);
     z-index: ${zVar('panel')};
     overflow: auto;
-    /* 左栏改成竖向两段（@since v3.9，task_148）：
+    /* 左栏竖向两段：
        ① Agent 侧栏（选中单位的业务态，高度随内容）；
-       ② 任务确认单（mission-confirm）—— **恢复它的存在感**：
-          146 的堆叠重构把它从界面上撤掉了，任务单从此「开了也没人看见」。
-          why 放左栏：左栏本来就是「人 / 事」两根竖条，任务单归在下面不抢战场视线；
-          why 不动 146 的堆叠秩序：两段都在同一条栏里顺序排列，不叠、不压角件。 */
+       ② task_185 任务看板（原任务确认槽位，四列结果信封只读视图）。
+          why 放左栏：左栏本来就是「人 / 事」两根竖条，看板归在下面不抢战场视线；
+          两段都在同一条栏里顺序排列，不叠、不压角件。 */
     display: flex;
     flex-direction: column;
     gap: var(--srf-gap);
