@@ -42,6 +42,7 @@ import {
   type ConfirmDecision,
   type MissionBrief,
   type MissionPhase,
+  type MissionPriority,
   type MissionView,
   type ProjectInstanceId,
 } from '../types';
@@ -183,6 +184,7 @@ export function createMission(input: {
   readonly createdAt: number;
   readonly brief?: MissionBrief;
   readonly dependsOn?: readonly string[];
+  readonly priority?: MissionPriority;
   /**
    * @since v3.3（task_204 / M2-07）所属副本 id（manager 按当前活跃副本盖）。
    * 缺省 = 不落该键（形状与 M2-07 之前一致）；落了就必须是**真 id**
@@ -199,6 +201,7 @@ export function createMission(input: {
     unitIds,
     createdAt: input.createdAt,
     phase: unitIds.length > 0 ? 'pending' : 'draft',
+    ...(input.priority ? { priority: input.priority } : {}),
     ...(brief ? { brief } : {}),
     ...(dependsOn ? { dependsOn } : {}),
     ...(input.instanceId !== undefined && input.instanceId !== null

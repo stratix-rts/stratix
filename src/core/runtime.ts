@@ -735,6 +735,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           unitIds: command.unitIds,
           brief: command.brief,
           dependsOn: command.dependsOn,
+          priority: command.priority,
         });
         return;
       case 'mission.assign':

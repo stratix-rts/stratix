@@ -88,6 +88,14 @@ export const MISSION_TITLE_PENDING = '生成中…';
  */
 export const MAX_MISSION_DEPENDENCIES = 32;
 
+/** Mission 优先级，P0 最高、P3 最低；旧数据缺省按 P2 读取。 */
+export const MISSION_PRIORITIES = ['P0', 'P1', 'P2', 'P3'] as const;
+export type MissionPriority = (typeof MISSION_PRIORITIES)[number];
+export const DEFAULT_MISSION_PRIORITY: MissionPriority = 'P2';
+
+/** 单个项目实例允许同时在制的 mission 缺省上限。 */
+export const DEFAULT_MISSION_WIP_LIMIT = 2;
+
 /**
  * @since v3.16 角色任务（task.assign 派发）条数上限（core/task 强制）。
  * 与 MAX_MISSIONS 同一理由：tasks 随 WorldState 全量广播，超限时先丢终态
@@ -371,6 +379,8 @@ export interface MissionView {
    * 判定函数 isMissionUnlocked 见 core/mission/machine.ts。
    */
   readonly dependsOn?: readonly string[];
+  /** 可选以兼容旧构造点与旧快照；读取时缺省为 P2（DEFAULT_MISSION_PRIORITY）。 */
+  readonly priority?: MissionPriority;
   /**
    * @since v3.3（task_175 / M1-01）所属项目实例 id。
    * ★ **null 语义写死**：缺省 / null = **未归属**（老数据语义：一个没有项目归属的全局战场）。
@@ -1718,6 +1728,7 @@ export type HudCommand =
    *   unitIds 为空表示"待指派"的草稿任务（先立任务、后选人），非空表示直接指派给这些单位。
    * @since v3.38（task_077）可选 brief（结构化正文）与 dependsOn（前置任务 id 列表）透传：
    *   两者都**可选**，缺省即"裸任务"——既有构造点零改动即可编译。
+   *   priority 同样可选；缺省按 P2 读取，不改变既有生命周期。
    */
   | {
       type: 'mission.create';
@@ -1725,6 +1736,7 @@ export type HudCommand =
       unitIds: string[];
       brief?: MissionBrief;
       dependsOn?: string[];
+      priority?: MissionPriority;
     }
   /**
    * @since v3.1 任务取消。契约里 MissionPhase 早已冻结了 'cancelled' 相位，

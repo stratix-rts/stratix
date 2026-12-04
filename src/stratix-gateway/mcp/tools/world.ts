@@ -9,6 +9,7 @@
  *   4. 按对象的插入序返回 —— 各段顺序沿用 WorldState 的既有顺序（稳定、可预期）。
  */
 
+import { missionPriorityOf } from '../../../core/mission';
 import type {
   CharacterTask,
   MissionPhase,
@@ -281,6 +282,7 @@ export const worldSnapshotTool: ToolSpec = {
           id: mission.id,
           title: mission.title,
           phase: mission.phase,
+          priority: missionPriorityOf(mission),
           unit_count: mission.unitIds.length,
         })),
       };

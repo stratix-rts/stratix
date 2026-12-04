@@ -30,6 +30,7 @@
 import {
   findMissingDependencies,
   isTerminalPhase,
+  missionPriorityOf,
   reconcileAssignedUnits,
 } from '../../../core/mission';
 import {
@@ -37,6 +38,8 @@ import {
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
   MAX_SELECTION_SIZE,
+  MISSION_PRIORITIES,
+  DEFAULT_MISSION_PRIORITY,
   type MissionBrief,
   type MissionPhase,
   type WorldState,
@@ -44,6 +47,7 @@ import {
 import {
   countCodePoints,
   optionalBoolean,
+  optionalEnum,
   optionalInteger,
   optionalObject,
   optionalStringArray,
@@ -99,6 +103,7 @@ export const missionCreateTool: ToolSpec = {
     'auto_confirm=true 时若有效名单为空（units 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：',
     '名册里不会留下孤儿草稿），返回 illegal_transition 并说明为什么没建成；只想立一条待指派的草稿就传',
     'auto_confirm=false。编组任务上限 100 条，超限拒绝新建。',
+    'priority 为 P0/P1/P2/P3，P0 最高、缺省 P2；就绪队列用 stratix_mission_ready 查询。',
     'brief 是这条任务的结构化正文契约：requirements 需求 / acceptance 验收标准 / deliverables 交付物 / constraints 约束，',
     '四段都可省，只记不校验。depends_on 是前置编组任务 id 列表（上限 32）：**带依赖的编组会在依赖满足前拒绝 confirm** ——',
     '任务停在 pending，回执的 blocked_by_dependencies 报出还差哪几个前置。',
@@ -125,6 +130,12 @@ export const missionCreateTool: ToolSpec = {
         default: true,
         description:
           'true = 内部完成建任务→指派→接单开工（落到 running）；false = 停在 pending 待确认（用 stratix_mission_confirm 放行）。',
+      },
+      priority: {
+        type: 'string',
+        enum: [...MISSION_PRIORITIES],
+        default: DEFAULT_MISSION_PRIORITY,
+        description: '任务优先级：P0 最高、P3 最低；缺省 P2。用于 stratix_mission_ready 排序。',
       },
       brief: {
         type: 'object',
@@ -184,6 +195,7 @@ export const missionCreateTool: ToolSpec = {
       );
     }
     const autoConfirm = optionalBoolean(args, 'auto_confirm', true);
+    const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES) ?? DEFAULT_MISSION_PRIORITY;
     const brief = readBrief(args);
     const dependsOn = readDependsOn(args);
 
@@ -226,6 +238,7 @@ export const missionCreateTool: ToolSpec = {
       type: 'mission.create',
       title,
       unitIds: requestedUnits,
+      priority,
       ...(brief ? { brief } : {}),
       ...(dependsOn ? { dependsOn } : {}),
     });
@@ -302,6 +315,7 @@ export const missionCreateTool: ToolSpec = {
         mission_id: mission.id,
         title: mission.title,
         phase: mission.phase,
+        priority: missionPriorityOf(mission),
         // auto_confirm **是否真的生效**（落到 running 才算生效）：依赖未满足时 core 拒绝了 confirm，
         // 这时它是 false —— 不糊报"已自动开工"。
         auto_confirm_applied: autoConfirm && mission.phase === 'running',
@@ -348,7 +362,7 @@ export const missionStatusTool: ToolSpec = {
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
     '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
-    '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
+    '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
     '错误：mission_not_found / invalid_arguments。',
   ].join('\n'),
@@ -397,6 +411,7 @@ export const missionStatusTool: ToolSpec = {
             id: mission.id,
             title: mission.title,
             phase: mission.phase,
+            priority: missionPriorityOf(mission),
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
             units: mission.unitIds.map((unitId) => ({
@@ -444,6 +459,7 @@ export const missionStatusTool: ToolSpec = {
             id: mission.id,
             title: mission.title,
             phase: mission.phase,
+            priority: missionPriorityOf(mission),
             unit_count: mission.unitIds.length,
             created_at: mission.createdAt,
           })),

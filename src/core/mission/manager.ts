@@ -45,6 +45,7 @@ import {
   NOTICE_TTL_MS,
   type ConfirmDecision,
   type MissionBrief,
+  type MissionPriority,
   type MissionView,
   type NoticeLevel,
   type UnitView,
@@ -112,6 +113,7 @@ export interface MissionManager {
     readonly unitIds: readonly string[];
     readonly brief?: MissionBrief;
     readonly dependsOn?: readonly string[];
+    readonly priority?: MissionPriority;
   }): MissionView | null;
   /** 编组指派 / 改指派（unitIds 为空 = 收回指派，退回 draft）。 */
   assignMission(missionId: string, unitIds: readonly string[]): MissionView | null;
@@ -231,6 +233,7 @@ class Manager implements MissionManager {
     readonly unitIds: readonly string[];
     readonly brief?: MissionBrief;
     readonly dependsOn?: readonly string[];
+    readonly priority?: MissionPriority;
   }): MissionView | null {
     const title = input.title.trim();
     if (title.length === 0) {
@@ -261,6 +264,7 @@ class Manager implements MissionManager {
         // @since v3.38（task_077）：结构化正文与依赖链原样透传（归一在 machine.ts 里做）。
         brief: input.brief,
         dependsOn: input.dependsOn,
+        priority: input.priority,
         // 盖上副本归属（@since v3.3，task_204）：新建的实体必须说清自己属于谁 ——
         //   与加载侧同口径（instance-loader 读出来时也盖），否则它落进「默认沙盒」名下。
         instanceId: scope,

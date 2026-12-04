@@ -30,8 +30,10 @@ import {
   MAX_MISSIONS,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
+  MISSION_PRIORITIES,
   type MissionCheckpoint,
   type MissionPhase,
+  type MissionPriority,
   type MissionView,
   type WorldState,
 } from '../../core/types';
@@ -121,6 +123,7 @@ function toMissionRecord(mission: MissionView): MissionView {
     phase: mission.phase,
     unitIds: [...mission.unitIds],
     createdAt: mission.createdAt,
+    ...(mission.priority ? { priority: mission.priority } : {}),
     ...(mission.brief ? { brief: mission.brief } : {}),
     ...(mission.checkpoints ? { checkpoints: mission.checkpoints.map((c) => ({ ...c })) } : {}),
     ...(mission.dependsOn ? { dependsOn: [...mission.dependsOn] } : {}),
@@ -179,6 +182,9 @@ function parseMissionRecord(raw: unknown): MissionView | null {
   const dependsOn = Array.isArray(obj.dependsOn)
     ? obj.dependsOn.filter((v): v is string => typeof v === 'string').slice(0, MAX_MISSION_DEPENDENCIES)
     : [];
+  const priority = MISSION_PRIORITIES.includes(obj.priority as MissionPriority)
+    ? obj.priority as MissionPriority
+    : undefined;
 
   const briefRaw = (typeof obj.brief === 'object' && obj.brief !== null
     ? obj.brief
@@ -196,6 +202,7 @@ function parseMissionRecord(raw: unknown): MissionView | null {
     phase,
     unitIds,
     createdAt: Number(obj.createdAt ?? 0) || 0,
+    ...(priority ? { priority } : {}),
     ...(brief ? { brief } : {}),
     ...(checkpoints.length > 0 ? { checkpoints } : {}),
     ...(dependsOn.length > 0 ? { dependsOn } : {}),
