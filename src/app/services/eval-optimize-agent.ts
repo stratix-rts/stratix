@@ -8,6 +8,8 @@ import type { CharacterView } from '../../core/types';
 import type { SpawnOptions, TransportErrorCode } from './cli-transport/transport';
 import type {
   EvalOptimizeImplementer,
+  EvalOptimizeDriverConfirmInput,
+  EvalOptimizeDriverDecision,
   EvalOptimizePhaseOptions,
   EvalOptimizeReviewDifference,
   EvalOptimizeReviewer,
@@ -65,6 +67,90 @@ function reviewPrompt(input: Parameters<EvalOptimizeReviewer['review']>[0]): str
     evidence.length <= 96_000 ? evidence : `${evidence.slice(0, 96_000)}\n[证据过长已截断；worktree 与审计文件仍保留]`,
     '[/STRATIX_TASK_RESULT]',
   ].join('\n\n');
+}
+
+/** 给当前活跃副驾的确认载荷只含结构化结果，不索取或保存原始思维链。 */
+export function buildEvalOptimizeDriverConfirmationPrompt(
+  input: EvalOptimizeDriverConfirmInput,
+): string {
+  const attempt = input.state.attempts[input.state.attempts.length - 1] ?? null;
+  const evidence = JSON.stringify({
+    task_id: input.taskId,
+    loop_id: input.loopId,
+    instance_id: input.instanceId,
+    driver_id: input.driverId,
+    reason: input.reason,
+    summary: input.summary,
+    current_attempt: input.state.currentAttempt,
+    max_attempts: input.state.maxAttempts,
+    budget: input.state.budget,
+    workspace: input.state.workspace,
+    latest_attempt: attempt ? {
+      attempt: attempt.attempt,
+      status: attempt.status,
+      failure_reason: attempt.failureReason,
+      implementation: attempt.implementation?.summary ?? null,
+      verification: attempt.verification,
+      diff: attempt.diff?.patch ?? null,
+      review: attempt.review ? {
+        reviewer_id: attempt.review.reviewerId,
+        decision: attempt.review.effectiveDecision,
+        summary: attempt.review.summary,
+        differences: attempt.review.differences,
+      } : null,
+    } : null,
+  }, null, 2);
+  return [
+    '你是该项目当前活跃副驾，必须亲自决策这个评估-优化自循环的确认点；不得让人类成为默认确认者。',
+    '你只能输出一个 JSON 对象，不要 markdown、不要思维链、不要调用写工具、不要自行 merge/push。',
+    'decision 可取 continue（继续并追加所需轮次/预算）、rework（按摘要返修）、abort（停止并保留现场）、approve_merge（仅 merge_confirmation 可用，表示授权后续合并）。',
+    '预算耗尽而 continue/rework 时必须给对应 additional_output_events 或 additional_cost_units 正整数；需要更多实施轮次时给 additional_attempts 正整数。',
+    '{"driver_id":"当前活跃 driver id","decision":"continue|rework|abort|approve_merge","summary":"不超过 2000 字的结构化依据","additional_attempts":1,"additional_output_events":10,"additional_cost_units":10}',
+    '三个 additional_* 字段均可按需要省略，不要把示例数值当成必须照抄的决策。',
+    '[STRATIX_DRIVER_CONFIRMATION]',
+    evidence.length <= 96_000 ? evidence : `${evidence.slice(0, 96_000)}\n[证据过长已截断；完整现场与审计仍保留]`,
+    '[/STRATIX_DRIVER_CONFIRMATION]',
+  ].join('\n\n');
+}
+
+export function parseEvalOptimizeDriverDecisionOutput(
+  text: string,
+  expectedDriverId: string,
+): EvalOptimizeDriverDecision {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  let value: unknown;
+  try {
+    value = JSON.parse(fenced?.[1] ?? trimmed);
+  } catch {
+    throw new Error('活跃副驾未返回纯 JSON，拒绝代其决策');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('活跃副驾决策必须是 JSON 对象');
+  }
+  const decision = value as Record<string, unknown>;
+  if (decision.driver_id !== expectedDriverId) throw new Error('活跃副驾决策的 driver_id 不匹配');
+  if (!['continue', 'rework', 'abort', 'approve_merge'].includes(String(decision.decision))
+    || typeof decision.summary !== 'string' || !decision.summary.trim()) {
+    throw new Error('活跃副驾 JSON 必须含合法 decision/summary');
+  }
+  const numeric = (key: string): number | undefined => {
+    const item = decision[key];
+    if (item === undefined) return undefined;
+    if (typeof item !== 'number') throw new Error(`活跃副驾 ${key} 必须是数字`);
+    return item;
+  };
+  const additionalAttempts = numeric('additional_attempts');
+  const additionalOutputEvents = numeric('additional_output_events');
+  const additionalCostUnits = numeric('additional_cost_units');
+  return {
+    driverId: expectedDriverId,
+    decision: decision.decision as EvalOptimizeDriverDecision['decision'],
+    summary: decision.summary.trim(),
+    ...(additionalAttempts !== undefined ? { additionalAttempts } : {}),
+    ...(additionalOutputEvents !== undefined ? { additionalOutputEvents } : {}),
+    ...(additionalCostUnits !== undefined ? { additionalCostUnits } : {}),
+  };
 }
 
 function parseDifference(value: unknown): EvalOptimizeReviewDifference {

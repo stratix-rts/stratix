@@ -68,6 +68,8 @@ export interface AtlasCopilotSessionService {
   send(input: {
     readonly requestId: string;
     readonly prompt: string;
+    /** 自循环 halt 可中止副驾确认所用的同一 CLI 进程树。 */
+    readonly signal?: AbortSignal;
     readonly record: (
       action: AtlasCopilotAuditEntry['action'],
       details?: Omit<AtlasCopilotAuditEntry, 'id' | 'requestId' | 'at' | 'action'>,
@@ -200,7 +202,7 @@ export function createAtlasCopilotSessionService(
   };
 
   return {
-    async send({ requestId, prompt, record }): Promise<AtlasCopilotSessionTurn> {
+    async send({ requestId, prompt, signal, record }): Promise<AtlasCopilotSessionTurn> {
       if (busy) return { status: 'busy', reason: 'Atlas 常驻副驾正在处理上一条消息，请稍后再发' };
       const agentKind = readAgentKind();
       const modelSource = readModelSource();
@@ -235,6 +237,7 @@ export function createAtlasCopilotSessionService(
           sessionId: current.sessionId,
           cwd: options.workspaceDir,
           timeoutMs,
+          signal,
         })) {
           if (event.type === 'session') {
             applySession(event.sessionId);

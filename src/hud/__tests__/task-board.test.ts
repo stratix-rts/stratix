@@ -56,7 +56,7 @@ function envelope(
 }
 
 function evaluation(
-  status: 'running' | 'needs_human',
+  status: 'running' | 'needs_driver' | 'needs_human',
 ): NonNullable<TaskResultEnvelope['evaluation']> {
   return {
     loopId: 'eval_board', status, currentAttempt: 1, maxAttempts: 3,
@@ -79,6 +79,11 @@ function evaluation(
     humanAction: status === 'needs_human'
       ? { kind: 'intervention', reason: 'max_attempts', summary: '达到轮次上限，转人工' }
       : null,
+    instanceId: 'wsp_alpha',
+    driverAction: status === 'needs_driver'
+      ? { driverId: 'ui-copilot', reason: 'max_attempts', summary: '达到轮次上限，待副驾确认', requestedAt: 2, automatic: false }
+      : null,
+    confirmations: [],
   };
 }
 
@@ -340,6 +345,16 @@ describe('任务看板组件', () => {
     expect(halt).toHaveBeenCalledWith('loop');
     expect(harness.commands).toEqual([]);
     expect(harness.panel.results[0]?.status).toBe('running');
+  });
+
+  test('活跃副驾确认点默认展示待副驾，而不是转人工', async () => {
+    const stopped = envelope('driver-confirm', 'running', { evaluation: evaluation('needs_driver') });
+    harness = await mountHarness([stopped]);
+    expect(harness.panel.shadowRoot?.querySelector('[data-task-card="driver-confirm"] [data-role="status"]')?.textContent)
+      .toContain('待副驾确认');
+    const detail = await expand(harness.panel, 'driver-confirm');
+    expect(detail.querySelector('[data-role="evaluation-driver"]')?.textContent).toContain('ui-copilot');
+    expect(detail.querySelector('[data-role="evaluation-human"]')).toBeNull();
   });
 
   test('轮次上限在看板状态与人工摘要中如实显示', async () => {

@@ -67,7 +67,11 @@ import {
   createCopilotModelService,
   type CopilotModelService,
 } from '../../app/services/copilot-model-service';
-import { createTaskEvalOptimizeAgent } from '../../app/services/eval-optimize-agent';
+import {
+  buildEvalOptimizeDriverConfirmationPrompt,
+  createTaskEvalOptimizeAgent,
+  parseEvalOptimizeDriverDecisionOutput,
+} from '../../app/services/eval-optimize-agent';
 import {
   createNodeEvalOptimizeDiffReader,
   createNodeEvalOptimizeVerifier,
@@ -416,15 +420,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     createTransport: options.createTransport ?? createNodeCliTransportFactory({ logger }),
     resolveCharacter,
   });
-  const evalLoops = createEvalOptimizeLoopService({
-    implementer: evalAgent,
-    reviewer: evalAgent,
-    verifier: createNodeEvalOptimizeVerifier(),
-    diffReader: createNodeEvalOptimizeDiffReader(),
-    store: options.dataDir
-      ? createNodeEvalOptimizeLoopStore(path.join(options.dataDir, 'eval-optimize-loops'))
-      : createMemoryEvalOptimizeLoopStore(),
-  });
   const copilotAgents = options.dataDir
     ? createNodeAtlasCopilotAgentStore(path.join(options.dataDir, ATLAS_COPILOT_AGENT_FILENAME))
     : null;
@@ -451,6 +446,30 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       logger,
     });
   }
+  const evalLoops = createEvalOptimizeLoopService({
+    implementer: evalAgent,
+    reviewer: evalAgent,
+    verifier: createNodeEvalOptimizeVerifier(),
+    diffReader: createNodeEvalOptimizeDiffReader(),
+    getActiveDriver: (instanceId) => drivers.get(instanceId).driver,
+    driverConfirmer: {
+      async confirm(input) {
+        // 外部 agent 通过 evaluation/confirmation 自己提交；绝不用内置模型冒名决策。
+        if (input.driverId !== DEFAULT_TASK_DRIVER || !copilotSession) return null;
+        const turn = await copilotSession.send({
+          requestId: `eval_confirm_${input.loopId}_${input.state.confirmations?.length ?? 0}`,
+          prompt: buildEvalOptimizeDriverConfirmationPrompt(input),
+          signal: input.signal,
+          record: () => undefined,
+        });
+        if (turn.status !== 'completed') return null;
+        return parseEvalOptimizeDriverDecisionOutput(turn.result.reply, input.driverId);
+      },
+    },
+    store: options.dataDir
+      ? createNodeEvalOptimizeLoopStore(path.join(options.dataDir, 'eval-optimize-loops'))
+      : createMemoryEvalOptimizeLoopStore(),
+  });
   const copilotAudit: AtlasCopilotAuditStore = options.dataDir
     ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
     : createMemoryAtlasCopilotAudit();
@@ -554,7 +573,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     persister?.stop();
     stopDriverAudit();
     for (const loop of evalLoops.list()) {
-      if (loop.status === 'running') evalLoops.halt(loop.loopId);
+      if (loop.status === 'running' || loop.status === 'needs_driver') evalLoops.halt(loop.loopId);
     }
     service.stop();
   };

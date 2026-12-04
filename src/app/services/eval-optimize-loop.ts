@@ -1,9 +1,9 @@
 /**
- * task_186：评估-优化自循环（evaluator-optimizer）。
+ * task_186 / task_187：评估-优化自循环（evaluator-optimizer）与活跃副驾确认。
  *
  * 独立编排器，不改变普通 TaskService「failed 即终态」的纪律。调用方提供同一任务已
  * 创建的 worktree/branch；所有返修都在该目录续作。本服务没有 merge/rebase/push/cleanup
- * 端口，完成也只生成「等待人工合并」状态，因而不能自行合并或丢现场。
+ * 端口，验证通过后也必须由当前活跃 driver 确认，因而不能自行合并或丢现场。
  *
  * 停止条件 = 全部真实验证命令 exit 0 + 不同 reviewer 的 pass。实现者自述完成只是审计
  * 字段，绝不参与完成判定。reviewer 在测试失败时说 pass 会被强制降为 rework。
@@ -21,7 +21,7 @@ export const MAX_EVAL_OPTIMIZE_ATTEMPTS = 20;
 export const MAX_EVAL_SUMMARY_LENGTH = 12_000;
 export const MAX_EVAL_REWORK_EVIDENCE_LENGTH = 64_000;
 
-export type EvalOptimizeStatus = 'running' | 'completed' | 'needs_human' | 'halted';
+export type EvalOptimizeStatus = 'running' | 'completed' | 'needs_driver' | 'needs_human' | 'halted';
 export type EvalOptimizeHumanReason =
   | 'merge_confirmation'
   | 'max_attempts'
@@ -116,6 +116,33 @@ export interface EvalOptimizeAttempt {
   readonly reworkPrompt: string | null;
 }
 
+export type EvalOptimizeConfirmationReason = 'merge_confirmation' | 'max_attempts' | 'budget_exceeded';
+export type EvalOptimizeDriverDecisionKind = 'continue' | 'rework' | 'abort' | 'approve_merge';
+
+/** 副驾只交付有界结构化决策；增量用于继续/返修时抬高对应护栏。 */
+export interface EvalOptimizeDriverDecision {
+  readonly driverId: string;
+  readonly decision: EvalOptimizeDriverDecisionKind;
+  readonly summary: string;
+  readonly additionalAttempts?: number;
+  readonly additionalOutputEvents?: number;
+  readonly additionalCostUnits?: number;
+}
+
+export interface EvalOptimizeDriverAction {
+  readonly driverId: string;
+  readonly reason: EvalOptimizeConfirmationReason;
+  readonly summary: string;
+  readonly requestedAt: number;
+  /** 自动副驾调用在途时不接受同一请求的并发 HTTP 决策，避免双跑。 */
+  readonly automatic: boolean;
+}
+
+export interface EvalOptimizeConfirmation extends EvalOptimizeDriverDecision {
+  readonly reason: EvalOptimizeConfirmationReason;
+  readonly decidedAt: number;
+}
+
 export interface EvalOptimizeAuditEvent {
   readonly at: number;
   readonly type:
@@ -125,6 +152,8 @@ export interface EvalOptimizeAuditEvent {
     | 'verification_completed'
     | 'review_completed'
     | 'rework_requested'
+    | 'driver_confirmation_requested'
+    | 'driver_decided'
     | 'loop_completed'
     | 'human_required'
     | 'halted';
@@ -142,6 +171,8 @@ export interface EvalOptimizeLoopState {
   readonly version: 1;
   readonly loopId: string;
   readonly taskId: string;
+  /** 老 version=1 审计可能没有项目 id；没有它就无法定位活跃 driver。 */
+  readonly instanceId?: string | null;
   readonly prompt: string;
   readonly implementerId: string;
   readonly reviewerId: string;
@@ -156,11 +187,14 @@ export interface EvalOptimizeLoopState {
   readonly budget: EvalOptimizeBudget;
   readonly attempts: readonly EvalOptimizeAttempt[];
   readonly humanAction: EvalOptimizeHumanAction | null;
+  readonly driverAction?: EvalOptimizeDriverAction | null;
+  readonly confirmations?: readonly EvalOptimizeConfirmation[];
   readonly audit: readonly EvalOptimizeAuditEvent[];
 }
 
 export interface EvalOptimizeStartInput {
   readonly taskId: string;
+  readonly instanceId?: string;
   readonly prompt: string;
   readonly implementerId: string;
   readonly reviewerId: string;
@@ -233,6 +267,22 @@ export interface EvalOptimizeDiffReader {
   capture(input: EvalOptimizeDiffInput): Promise<EvalOptimizeDiff>;
 }
 
+export interface EvalOptimizeDriverConfirmInput {
+  readonly signal: AbortSignal;
+  readonly loopId: string;
+  readonly taskId: string;
+  readonly instanceId: string;
+  readonly driverId: string;
+  readonly reason: EvalOptimizeConfirmationReason;
+  readonly summary: string;
+  readonly state: EvalOptimizeLoopState;
+}
+
+export interface EvalOptimizeDriverConfirmer {
+  /** null = 该 driver 走外部确认；状态保持 needs_driver，绝不冒充它自动决策。 */
+  confirm(input: EvalOptimizeDriverConfirmInput): Promise<EvalOptimizeDriverDecision | null>;
+}
+
 export interface EvalOptimizeLoopStore {
   save(state: EvalOptimizeLoopState): void;
   get(loopId: string): EvalOptimizeLoopState | null;
@@ -247,6 +297,8 @@ export interface EvalOptimizeLoopReader {
 
 export interface EvalOptimizeLoopService extends EvalOptimizeLoopReader {
   start(input: EvalOptimizeStartInput): Promise<EvalOptimizeLoopState>;
+  decide(loopId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState>;
+  decideForTask(taskId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState | null>;
   halt(loopId: string): EvalOptimizeLoopState | null;
   haltForTask(taskId: string): EvalOptimizeLoopState | null;
 }
@@ -256,6 +308,8 @@ export interface EvalOptimizeLoopServiceOptions {
   readonly reviewer: EvalOptimizeReviewer;
   readonly verifier: EvalOptimizeVerifier;
   readonly diffReader: EvalOptimizeDiffReader;
+  readonly getActiveDriver?: (instanceId: string) => string | null;
+  readonly driverConfirmer?: EvalOptimizeDriverConfirmer;
   readonly store?: EvalOptimizeLoopStore;
   readonly now?: () => number;
   readonly createId?: (createdAt: number, sequence: number) => string;
@@ -272,6 +326,9 @@ export interface TaskResultEvaluation {
   readonly budget: EvalOptimizeBudget;
   readonly attempts: readonly EvalOptimizeAttempt[];
   readonly humanAction: EvalOptimizeHumanAction | null;
+  readonly instanceId: string | null;
+  readonly driverAction: EvalOptimizeDriverAction | null;
+  readonly confirmations: readonly EvalOptimizeConfirmation[];
 }
 
 function clone<T>(value: T): T {
@@ -425,12 +482,16 @@ export function projectTaskResultEvaluation(state: EvalOptimizeLoopState): TaskR
     budget: state.budget,
     attempts: state.attempts,
     humanAction: state.humanAction,
+    instanceId: state.instanceId ?? null,
+    driverAction: state.driverAction ?? null,
+    confirmations: state.confirmations ?? [],
   });
 }
 
 class HaltError extends Error {}
 class DeadlineError extends Error {}
 class BudgetError extends Error {}
+class DriverDecisionError extends Error {}
 class PhaseError extends Error {
   constructor(readonly reason: EvalOptimizeHumanReason, message: string) {
     super(message);
@@ -449,6 +510,8 @@ export function createEvalOptimizeLoopService(
     const saved: EvalOptimizeLoopState = {
       ...state,
       updatedAt: now(),
+      driverAction: state.driverAction ?? null,
+      confirmations: state.confirmations ?? [],
       attempts: state.attempts.map(validAttempt),
       audit: event ? [...state.audit, event] : state.audit,
     };
@@ -584,18 +647,225 @@ export function createEvalOptimizeLoopService(
       status: 'needs_human',
       endedAt: now(),
       attempts,
+      driverAction: null,
       humanAction: {
-        kind: 'intervention',
+        kind: reason === 'merge_confirmation' ? 'merge' : 'intervention',
         reason,
         summary: bounded(summary),
       },
     }, event('human_required', state.currentAttempt || null, summary));
   };
 
+  const activeDriver = (state: EvalOptimizeLoopState): string | null => {
+    if (!state.instanceId || !options.getActiveDriver) return null;
+    const driver = options.getActiveDriver(state.instanceId)?.trim();
+    return driver || null;
+  };
+
+  const driverIncrement = (value: number, label: string): number => {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new DriverDecisionError(`${label}必须是正安全整数`);
+    }
+    return value;
+  };
+
+  const applyDriverDecision = (
+    pending: EvalOptimizeLoopState,
+    decision: EvalOptimizeDriverDecision,
+  ): EvalOptimizeLoopState => {
+    const action = pending.driverAction;
+    if (pending.status !== 'needs_driver' || !action) {
+      throw new DriverDecisionError('自循环当前没有待副驾确认请求');
+    }
+    const currentDriver = activeDriver(pending);
+    const driverId = decision.driverId.trim();
+    if (!currentDriver || currentDriver !== action.driverId || driverId !== action.driverId) {
+      throw new DriverDecisionError(`确认者必须是当前活跃 driver「${action.driverId}」`);
+    }
+    if (driverId === pending.implementerId) {
+      throw new DriverDecisionError('实现者不能冒充活跃副驾确认自己的自循环');
+    }
+    const summary = decision.summary.trim();
+    if (!summary) throw new DriverDecisionError('副驾决策摘要不能为空');
+    if (!['continue', 'rework', 'abort', 'approve_merge'].includes(decision.decision)) {
+      throw new DriverDecisionError('副驾决策必须是 continue/rework/abort/approve_merge');
+    }
+    if (action.reason === 'merge_confirmation'
+      ? decision.decision === 'continue'
+      : decision.decision === 'approve_merge') {
+      throw new DriverDecisionError('副驾决策与当前确认点不匹配');
+    }
+
+    const additionalAttempts = decision.additionalAttempts === undefined
+      ? undefined : driverIncrement(decision.additionalAttempts, '副驾追加轮次');
+    const additionalOutputEvents = decision.additionalOutputEvents === undefined
+      ? undefined : driverIncrement(decision.additionalOutputEvents, '副驾追加输出预算');
+    const additionalCostUnits = decision.additionalCostUnits === undefined
+      ? undefined : driverIncrement(decision.additionalCostUnits, '副驾追加成本预算');
+    const needsAttempt = decision.decision === 'rework'
+      || ((decision.decision === 'continue') && pending.currentAttempt >= pending.maxAttempts);
+    const attemptIncrement = additionalAttempts ?? (needsAttempt ? 1 : 0);
+    const maxAttempts = pending.maxAttempts + attemptIncrement;
+    if (decision.decision !== 'abort' && decision.decision !== 'approve_merge'
+      && maxAttempts > MAX_EVAL_OPTIMIZE_ATTEMPTS) {
+      throw new DriverDecisionError(`副驾续作后的总轮次不能超过 ${MAX_EVAL_OPTIMIZE_ATTEMPTS}`);
+    }
+    const maxOutputEvents = pending.budget.maxOutputEvents === null
+      ? null : pending.budget.maxOutputEvents + (additionalOutputEvents ?? 0);
+    const maxCostUnits = pending.budget.maxCostUnits === null
+      ? null : pending.budget.maxCostUnits + (additionalCostUnits ?? 0);
+    if (decision.decision === 'continue' || decision.decision === 'rework') {
+      if (maxOutputEvents !== null && pending.budget.usedOutputEvents >= maxOutputEvents) {
+        throw new DriverDecisionError('输出预算已耗尽，continue/rework 必须追加 outputEvents');
+      }
+      if (maxCostUnits !== null && pending.budget.usedCostUnits >= maxCostUnits) {
+        throw new DriverDecisionError('成本预算已耗尽，continue/rework 必须追加 costUnits');
+      }
+    }
+
+    const confirmation: EvalOptimizeConfirmation = {
+      driverId,
+      decision: decision.decision,
+      summary: bounded(summary),
+      reason: action.reason,
+      decidedAt: now(),
+      ...(additionalAttempts !== undefined ? { additionalAttempts } : {}),
+      ...(additionalOutputEvents !== undefined ? { additionalOutputEvents } : {}),
+      ...(additionalCostUnits !== undefined ? { additionalCostUnits } : {}),
+    };
+    const next = persist({
+      ...pending,
+      maxAttempts,
+      budget: { ...pending.budget, maxOutputEvents, maxCostUnits },
+      confirmations: [...pending.confirmations ?? [], confirmation],
+    }, event('driver_decided', pending.currentAttempt || null,
+      `${driverId}: ${decision.decision}; ${summary}`));
+
+    if (decision.decision === 'abort') {
+      return persist({
+        ...next,
+        status: 'halted',
+        endedAt: now(),
+        driverAction: null,
+        humanAction: null,
+      }, event('halted', next.currentAttempt || null,
+        `活跃副驾 ${driverId} 决策 abort；现场与已产出保留`));
+    }
+    if (decision.decision === 'approve_merge') {
+      return persist({
+        ...next,
+        status: 'completed',
+        endedAt: now(),
+        driverAction: null,
+        humanAction: null,
+      }, event('loop_completed', next.currentAttempt || null,
+        `活跃副驾 ${driverId} 已 approve_merge；自循环未执行合并`));
+    }
+
+    const current = next.attempts[next.attempts.length - 1];
+    const driverPrompt = [
+      '[STRATIX_DRIVER_CONFIRMATION]',
+      `driver: ${driverId}`,
+      `decision: ${decision.decision}`,
+      `summary: ${summary}`,
+      '[/STRATIX_DRIVER_CONFIRMATION]',
+      current?.reworkPrompt ?? next.prompt,
+    ].join('\n\n');
+    const attempts = next.attempts.map((attempt) => attempt.attempt === next.currentAttempt
+      ? {
+          ...attempt,
+          status: decision.decision === 'rework' ? 'rework' as const : attempt.status,
+          failureReason: decision.decision === 'rework'
+            ? `活跃副驾要求返修：${bounded(summary)}` : attempt.failureReason,
+          reworkPrompt: bounded(driverPrompt, MAX_EVAL_REWORK_EVIDENCE_LENGTH),
+        }
+      : attempt);
+    return persist({
+      ...next,
+      status: 'running',
+      endedAt: null,
+      attempts,
+      driverAction: null,
+      humanAction: null,
+    });
+  };
+
+  const requestDriver = async (
+    state: EvalOptimizeLoopState,
+    reason: EvalOptimizeConfirmationReason,
+    summary: string,
+  ): Promise<EvalOptimizeLoopState> => {
+    if (state.status === 'halted') return state;
+    const driverId = activeDriver(state);
+    if (!driverId || driverId === state.implementerId) {
+      return human(state, reason,
+        `${summary}；${driverId === state.implementerId ? '活跃 driver 是实现者本人，禁止自确认' : '当前没有可确认的活跃副驾'}，升级为人工处理`);
+    }
+    const attempts = state.attempts.map((attempt) =>
+      attempt.attempt === state.currentAttempt && attempt.status === 'running'
+        ? { ...attempt, status: 'failed' as const, endedAt: now(), failureReason: attempt.failureReason ?? summary }
+        : attempt
+    );
+    let pending = persist({
+      ...state,
+      status: 'needs_driver',
+      endedAt: null,
+      attempts,
+      humanAction: null,
+      driverAction: {
+        driverId,
+        reason,
+        summary: bounded(summary),
+        requestedAt: now(),
+        automatic: Boolean(options.driverConfirmer),
+      },
+    }, event('driver_confirmation_requested', state.currentAttempt || null,
+      `待副驾 ${driverId} 确认：${summary}`));
+    if (!options.driverConfirmer) return pending;
+
+    let decision: EvalOptimizeDriverDecision | null;
+    try {
+      decision = await options.driverConfirmer.confirm({
+        signal: controls.get(state.loopId)?.signal ?? new AbortController().signal,
+        loopId: state.loopId,
+        taskId: state.taskId,
+        instanceId: state.instanceId!,
+        driverId,
+        reason,
+        summary: pending.driverAction!.summary,
+        state: pending,
+      });
+    } catch {
+      decision = null;
+    }
+    const latest = store.get(state.loopId);
+    if (!latest || latest.status !== 'needs_driver') return latest ?? pending;
+    pending = latest;
+    if (!decision) {
+      // 自动通道不可用/被 halt 时保留同一确认点；外部活跃 driver 可随后 decide。
+      return persist({
+        ...pending,
+        driverAction: { ...pending.driverAction!, automatic: false },
+      });
+    }
+    let next: EvalOptimizeLoopState;
+    try {
+      next = applyDriverDecision(pending, decision);
+    } catch (error) {
+      if (!(error instanceof DriverDecisionError)) throw error;
+      return persist({
+        ...pending,
+        driverAction: { ...pending.driverAction!, automatic: false },
+      }, event('driver_confirmation_requested', pending.currentAttempt || null,
+        `副驾决策未接受：${describe(error)}；仍待活跃副驾 ${driverId} 确认`));
+    }
+    return next.status === 'running' ? run(next) : next;
+  };
+
   const run = async (initial: EvalOptimizeLoopState): Promise<EvalOptimizeLoopState> => {
     let state = initial;
     try {
-      for (let attemptNumber = 1; attemptNumber <= state.maxAttempts; attemptNumber += 1) {
+      for (let attemptNumber = state.currentAttempt + 1; attemptNumber <= state.maxAttempts; attemptNumber += 1) {
         assertBudget(state);
         const previous = state.attempts[state.attempts.length - 1] ?? null;
         const prompt = previous?.reworkPrompt ?? state.prompt;
@@ -696,16 +966,8 @@ export function createEvalOptimizeLoopService(
         if (effectiveDecision === 'pass') {
           assertActive(state);
           state = replaceAttempt(state, attemptNumber, { status: 'passed', endedAt: now(), failureReason: null });
-          return persist({
-            ...state,
-            status: 'completed',
-            endedAt: now(),
-            humanAction: {
-              kind: 'merge',
-              reason: 'merge_confirmation',
-              summary: '真实验证与独立复核均通过；等待人工确认合并，自循环未执行合并',
-            },
-          }, event('loop_completed', attemptNumber, '通过；合并仍等待人工确认'));
+          return await requestDriver(state, 'merge_confirmation',
+            '真实验证与独立复核均通过；待副驾确认合并，自循环未执行合并');
         }
 
         const reworkReason = failureReason ?? bounded(review.summary) ?? '独立复核要求返修';
@@ -715,13 +977,13 @@ export function createEvalOptimizeLoopService(
         state = replaceAttempt(state, attemptNumber, { endedAt: now(), reworkPrompt },
           event('rework_requested', attemptNumber, reworkReason));
         if (attemptNumber >= state.maxAttempts) {
-          return human(state, 'max_attempts',
-            `已达到最大 ${state.maxAttempts} 轮；最后差异：${reworkReason}；现场保留在 ${state.workspace.cwd}`);
+          return await requestDriver(state, 'max_attempts',
+            `已达到最大 ${state.maxAttempts} 轮；最后差异：${reworkReason}；待副驾决策继续、返修或停止；现场保留在 ${state.workspace.cwd}`);
         }
         // 下一轮不能获得新预算；这里同时检查“恰好用尽”和 deadline。
         assertBudget(state);
       }
-      return human(state, 'max_attempts', `已达到最大 ${state.maxAttempts} 轮`);
+      return await requestDriver(state, 'max_attempts', `已达到最大 ${state.maxAttempts} 轮；待副驾确认`);
     } catch (error) {
       if (error instanceof HaltError) return store.get(state.loopId) ?? state;
       if (error instanceof DeadlineError) {
@@ -730,8 +992,8 @@ export function createEvalOptimizeLoopService(
       }
       if (error instanceof BudgetError) {
         state = store.get(state.loopId) ?? state;
-        return human(state, 'budget_exceeded',
-          `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）；现场保留`);
+        return await requestDriver(state, 'budget_exceeded',
+          `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）；待副驾决策追加预算或停止；现场保留`);
       }
       if (error instanceof PhaseError) return human(state, error.reason, error.message);
       return human(state, 'execution_failed', describe(error));
@@ -743,7 +1005,7 @@ export function createEvalOptimizeLoopService(
   const halt = (loopId: string): EvalOptimizeLoopState | null => {
     const state = store.get(loopId);
     if (!state) return null;
-    if (state.status !== 'running') return state;
+    if (state.status !== 'running' && state.status !== 'needs_driver') return state;
     controls.get(loopId)?.abort();
     const attempts = state.attempts.map((attempt) =>
       attempt.attempt === state.currentAttempt && attempt.status === 'running'
@@ -756,6 +1018,7 @@ export function createEvalOptimizeLoopService(
       endedAt: now(),
       attempts,
       humanAction: null,
+      driverAction: null,
     }, event('halted', state.currentAttempt || null,
       `用户一键 halt；未清理 worktree：${state.workspace.cwd}`));
   };
@@ -763,6 +1026,7 @@ export function createEvalOptimizeLoopService(
   const validate = (input: EvalOptimizeStartInput): void => {
     nonEmpty(input.taskId, 'taskId');
     if (!/^[A-Za-z0-9_-]+$/.test(input.taskId) || input.taskId.length > 64) throw new Error('taskId 含非法字符或过长');
+    if (input.instanceId !== undefined) nonEmpty(input.instanceId, 'instanceId');
     nonEmpty(input.prompt, '任务指令');
     nonEmpty(input.implementerId, '实现者');
     nonEmpty(input.reviewerId, '复核者');
@@ -777,13 +1041,33 @@ export function createEvalOptimizeLoopService(
     positiveInteger(input.timeoutMs ?? DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS, '共享硬超时');
     optionalBudget(input.maxOutputEvents, '输出事件预算');
     optionalBudget(input.maxCostUnits, '成本预算');
-    if (getForTask(input.taskId)?.status === 'running') throw new Error(`任务 ${input.taskId} 已有运行中的自循环`);
+    const existing = getForTask(input.taskId);
+    if (existing?.status === 'running' || existing?.status === 'needs_driver') {
+      throw new Error(`任务 ${input.taskId} 已有运行中或待副驾确认的自循环`);
+    }
   };
 
   return {
     get,
     getForTask,
     list: () => store.list(),
+    async decide(loopId, decision): Promise<EvalOptimizeLoopState> {
+      const pending = store.get(loopId);
+      if (!pending) throw new Error(`找不到自循环：${loopId}`);
+      if (pending.driverAction?.automatic) throw new Error('自动副驾正在决策，暂不接受并发确认');
+      if (controls.has(loopId)) throw new Error('自循环正在按上一项副驾决策续作，暂不接受并发确认');
+      controls.set(loopId, new AbortController());
+      try {
+        const next = applyDriverDecision(pending, decision);
+        return next.status === 'running' ? await run(next) : next;
+      } finally {
+        controls.delete(loopId);
+      }
+    },
+    async decideForTask(taskId, decision): Promise<EvalOptimizeLoopState | null> {
+      const state = getForTask(taskId);
+      return state ? this.decide(state.loopId, decision) : null;
+    },
     halt,
     haltForTask(taskId): EvalOptimizeLoopState | null {
       const state = getForTask(taskId);
@@ -802,6 +1086,7 @@ export function createEvalOptimizeLoopService(
         version: 1,
         loopId,
         taskId: input.taskId,
+        instanceId: input.instanceId?.trim() ?? null,
         prompt: input.prompt.trim(),
         implementerId: input.implementerId.trim(),
         reviewerId: input.reviewerId.trim(),
@@ -827,6 +1112,8 @@ export function createEvalOptimizeLoopService(
         },
         attempts: [],
         humanAction: null,
+        driverAction: null,
+        confirmations: [],
         audit: [],
       };
       controls.set(loopId, new AbortController());

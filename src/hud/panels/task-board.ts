@@ -84,6 +84,13 @@ function renderEvaluation(result: TaskResultEnvelope): string {
   const human = evaluation.humanAction
     ? `<div class="warning" data-role="evaluation-human">${escapeHtml(evaluation.humanAction.summary)}</div>`
     : '';
+  const driver = evaluation.driverAction
+    ? `<div class="warning" data-role="evaluation-driver">待副驾 ${escapeHtml(evaluation.driverAction.driverId)} 确认：${escapeHtml(evaluation.driverAction.summary)}</div>`
+    : '';
+  const confirmations = evaluation.confirmations.length > 0
+    ? `<div class="small" data-role="evaluation-confirmations">${evaluation.confirmations.map((item) =>
+      `副驾 ${escapeHtml(item.driverId)} · ${escapeHtml(item.decision)} · ${escapeHtml(item.summary)}`).join('<br>')}</div>`
+    : '';
   const rounds = evaluation.attempts.map((attempt) => {
     const differences = attempt.review?.differences.map((difference) =>
       `<li><code>${escapeHtml(difference.path ?? '全局')}</code>：期望 ${escapeHtml(difference.expected)}；实际 ${escapeHtml(difference.actual)}</li>`
@@ -101,7 +108,7 @@ function renderEvaluation(result: TaskResultEnvelope): string {
   return `<section data-role="evaluation"><h3>评估-优化自循环</h3>
     <div class="small muted">worker ${escapeHtml(evaluation.implementerId)} · reviewer ${escapeHtml(evaluation.reviewerId)} · ${evaluation.currentAttempt}/${evaluation.maxAttempts} 轮</div>
     <div class="small muted" data-role="evaluation-budget">共享输出预算 ${escapeHtml(outputBudget)} · 共享成本 ${escapeHtml(costBudget)} · 统一 deadline ${evaluation.budget.deadlineAt}</div>
-    ${human}${rounds || '<div class="muted small">尚未完成首轮</div>'}
+    ${human}${driver}${confirmations}${rounds || '<div class="muted small">尚未完成首轮</div>'}
   </section>`;
 }
 
