@@ -103,6 +103,10 @@ class DispatchTest(unittest.TestCase):
             "--prompt-file", self.prompt_file(), "--idempotency-key", "stable-key",
             "--base-ref", "origin/master", "--branch", "feature/task-1",
             "--no-retain", "--origin", "agent", "--driver", "external:test",
+            "--allowed-path", "src/app", "--allowed-path", "scripts/tool.py",
+            "--forbidden-path", "src/app/secret.ts", "--forbidden-path", "scripts/old.py",
+            "--verification-command", "npm test", "--verification-command", "npm run typecheck",
+            "--timeout-ms", "1800000",
         ], server)
 
         self.assertEqual(code, 0)
@@ -121,6 +125,10 @@ class DispatchTest(unittest.TestCase):
             },
             "origin": "agent",
             "driver": "external:test",
+            "allowedPaths": ["src/app", "scripts/tool.py"],
+            "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
+            "verificationCommands": ["npm test", "npm run typecheck"],
+            "timeout_ms": 1800000,
             "idempotencyKey": "stable-key",
         })
         self.assertNotIn("instanceId", args)
@@ -136,6 +144,7 @@ class DispatchTest(unittest.TestCase):
         code, _, stderr = self.run_main([
             "assign", "--instance", "wsp_1", "--character", "kimi",
             "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
 
         self.assertEqual(code, 1)
@@ -156,6 +165,7 @@ class DispatchTest(unittest.TestCase):
         code, stdout, _ = self.run_main([
             "assign", "--instance", "wsp_1", "--character", "kimi",
             "--prompt-file", self.prompt_file(), "--wait",
+            "--allowed-path", "src/app", "--verification-command", "npm test",
         ], server)
 
         self.assertEqual(code, 0)
