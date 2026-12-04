@@ -12,7 +12,7 @@ import { createTaskResultRoutes } from '../../stratix-gateway/api/routes/tasks';
 
 function result(taskId: string): TaskResultEnvelope {
   return {
-    taskId, characterId: 'worker', instanceId: null, driver: null, status: 'running', failureCode: null,
+    taskId, characterId: 'worker', instanceId: 'wsp_api', driver: null, status: 'running', failureCode: null,
     workspace: null, changes: { files: [], untracked: [] },
     verification: { command: null, exitCode: null, passed: null, failed: null, skipped: null, logPath: null },
     artifacts: { reportPath: null, rescueDir: null, diffPath: null, sessionLogPath: null },
@@ -65,7 +65,7 @@ test('POST evaluation 启动真实循环，POST evaluation/halt 立即停且两�
     const haltResponse = await fetch(`${base}/evaluation/halt`, { method: 'POST' });
     const halted = await haltResponse.json() as { success: boolean; data: { status: string; loopId: string; workspace: { cwd: string } } };
     expect(haltResponse.status).toBe(200);
-    expect(halted.data).toMatchObject({ status: 'halted', workspace: { cwd: root } });
+    expect(halted.data).toMatchObject({ status: 'halted', instanceId: 'wsp_api', workspace: { cwd: root } });
     const startResponse = await starting;
     const startedBody = await startResponse.json() as { data: { status: string; loopId: string } };
     expect(startedBody.data).toMatchObject({ status: 'halted', loopId: halted.data.loopId });

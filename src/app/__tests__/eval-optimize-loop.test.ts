@@ -94,6 +94,14 @@ test('首轮真实失败会自动带 diff/测试差异返修，第二轮在原 w
   const service = createEvalOptimizeLoopService({
     ...evidence(),
     reviewer: reviewing(reviews),
+    getActiveDriver: () => 'ui-copilot',
+    driverConfirmer: {
+      confirm: async (confirmInput) => ({
+        driverId: confirmInput.driverId,
+        decision: 'approve_merge',
+        summary: '验证和独立复核均通过，授权后续合并',
+      }),
+    },
     implementer: {
       async run(implementInput) {
         implementations.push(implementInput);
@@ -108,7 +116,7 @@ test('首轮真实失败会自动带 diff/测试差异返修，第二轮在原 w
     },
   });
 
-  const state = await service.start(input(site));
+  const state = await service.start(input(site, { instanceId: 'wsp_eval' }));
   expect(state.status).toBe('completed');
   expect(state.attempts).toHaveLength(2);
   expect(state.attempts[0]).toMatchObject({
@@ -133,9 +141,14 @@ test('首轮真实失败会自动带 diff/测试差异返修，第二轮在原 w
     status: 'passed', verification: [{ status: 'passed', exitCode: 0 }],
     review: { effectiveDecision: 'pass' },
   });
-  expect(state.humanAction).toMatchObject({ kind: 'merge', reason: 'merge_confirmation' });
+  expect(state.humanAction).toBeNull();
+  expect(state.confirmations).toEqual([
+    expect.objectContaining({
+      driverId: 'ui-copilot', decision: 'approve_merge', reason: 'merge_confirmation',
+    }),
+  ]);
   expect(state.budget.usedOutputEvents).toBe(4);
-  console.log(`[task_186 acceptance] first=exit ${state.attempts[0]?.verification[0]?.exitCode}, second=exit ${state.attempts[1]?.verification[0]?.exitCode}, attempts=${state.attempts.length}, merge=${state.humanAction?.kind}`);
+  console.log(`[task_186 acceptance] first=exit ${state.attempts[0]?.verification[0]?.exitCode}, second=exit ${state.attempts[1]?.verification[0]?.exitCode}, attempts=${state.attempts.length}, merge=${state.confirmations?.[0]?.decision}`);
 });
 
 test('默认三轮上限自动停止转人工，每轮都有真实失败原因、diff 与返修差异', async () => {
@@ -310,6 +323,133 @@ test('实现者不能自批；测试失败时 reviewer 的 pass 也会被真实�
   expect(state.status).toBe('needs_human');
   expect(state.attempts[0]?.review).toMatchObject({ decision: 'pass', effectiveDecision: 'rework' });
   expect(state.attempts[0]?.failureReason).toContain('真实验证失败');
+});
+
+test('task_187：超轮次由活跃副驾加轮并批准合并，全程无需人类且身份可审计', async () => {
+  const site = workspace();
+  const confirmations: string[] = [];
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    getActiveDriver: (instanceId) => instanceId === 'wsp_eval' ? 'ui-copilot' : null,
+    driverConfirmer: {
+      confirm: async (confirmInput) => {
+        confirmations.push(`${confirmInput.reason}:${confirmInput.driverId}`);
+        if (confirmInput.reason === 'max_attempts') {
+          return {
+            driverId: 'ui-copilot', decision: 'continue', summary: '只差一处修复，追加一轮',
+            additionalAttempts: 1,
+          };
+        }
+        return { driverId: 'ui-copilot', decision: 'approve_merge', summary: '真实验证已通过，授权合并' };
+      },
+    },
+    implementer: {
+      run: async (implementInput) => {
+        const fixed = implementInput.attempt === 2;
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), fixed ? 'fixed\n' : 'broken\n');
+        return { summary: fixed ? '副驾加轮后修复' : '首轮未修好', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval', maxAttempts: 1 }));
+  expect(state.status).toBe('completed');
+  expect(state.maxAttempts).toBe(2);
+  expect(state.attempts.map((attempt) => attempt.verification[0]?.exitCode)).toEqual([1, 0]);
+  expect(state.humanAction).toBeNull();
+  expect(confirmations).toEqual(['max_attempts:ui-copilot', 'merge_confirmation:ui-copilot']);
+  expect(state.confirmations).toEqual([
+    expect.objectContaining({ driverId: 'ui-copilot', decision: 'continue', additionalAttempts: 1 }),
+    expect.objectContaining({ driverId: 'ui-copilot', decision: 'approve_merge' }),
+  ]);
+  expect(state.audit.filter((item) => item.type === 'driver_decided')).toHaveLength(2);
+  console.log(`[task_187 acceptance] active-driver rounds=${state.attempts.length}, exits=${state.attempts.map((attempt) => attempt.verification[0]?.exitCode).join(',')}, decisions=${state.confirmations?.map((item) => `${item.driverId}:${item.decision}`).join(',')}, human=${state.humanAction === null ? 'none' : 'required'}`);
+});
+
+test('task_187：超输出预算由活跃副驾 abort，保留现场且不转人工', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    getActiveDriver: () => 'external:budget-driver',
+    driverConfirmer: {
+      confirm: async (confirmInput) => ({
+        driverId: confirmInput.driverId, decision: 'abort', summary: '预算不足，停止并保留现场',
+      }),
+    },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'partial-budget-output\n');
+        return { summary: '已消耗预算', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval', maxOutputEvents: 1 }));
+  expect(state.status).toBe('halted');
+  expect(state.humanAction).toBeNull();
+  expect(state.driverAction).toBeNull();
+  expect(state.confirmations).toEqual([
+    expect.objectContaining({
+      driverId: 'external:budget-driver', decision: 'abort', reason: 'budget_exceeded',
+    }),
+  ]);
+  expect(fs.readFileSync(path.join(site.cwd, 'result.txt'), 'utf8')).toBe('partial-budget-output\n');
+  console.log(`[task_187 acceptance] budget-driver=${state.confirmations?.[0]?.driverId}, decision=${state.confirmations?.[0]?.decision}, status=${state.status}, retained=true`);
+});
+
+test('task_187：外部活跃 driver 可从 needs_driver 提交返修与合并决策，无活跃 driver 才转人工', async () => {
+  const site = workspace();
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    getActiveDriver: () => 'external:openclaw',
+    implementer: {
+      run: async (implementInput) => {
+        const fixed = implementInput.attempt === 2;
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), fixed ? 'fixed\n' : 'broken\n');
+        return { summary: `第 ${implementInput.attempt} 轮`, claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const pending = await service.start(input(site, { instanceId: 'wsp_eval', maxAttempts: 1 }));
+  expect(pending).toMatchObject({
+    status: 'needs_driver', humanAction: null,
+    driverAction: { driverId: 'external:openclaw', reason: 'max_attempts' },
+  });
+  const reworked = await service.decideForTask(pending.taskId, {
+    driverId: 'external:openclaw', decision: 'rework', summary: '按失败差异再修一轮', additionalAttempts: 1,
+  });
+  expect(reworked).toMatchObject({
+    status: 'needs_driver', currentAttempt: 2,
+    driverAction: { driverId: 'external:openclaw', reason: 'merge_confirmation' },
+  });
+  const completed = await service.decideForTask(pending.taskId, {
+    driverId: 'external:openclaw', decision: 'approve_merge', summary: '第二轮证据充分，授权合并',
+  });
+  expect(completed?.status).toBe('completed');
+  expect(completed?.confirmations?.map((item) => [item.driverId, item.decision])).toEqual([
+    ['external:openclaw', 'rework'], ['external:openclaw', 'approve_merge'],
+  ]);
+  expect(service.get(pending.loopId)?.audit.some((item) =>
+    item.type === 'driver_decided' && item.summary.includes('external:openclaw'))).toBe(true);
+
+  const humanSite = workspace();
+  let automaticCalls = 0;
+  const withoutDriver = createEvalOptimizeLoopService({
+    ...evidence(), reviewer: reviewing(), getActiveDriver: () => null,
+    driverConfirmer: { confirm: async () => { automaticCalls += 1; return null; } },
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(humanSite.cwd, 'result.txt'), 'broken\n');
+        return { summary: '失败', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const human = await withoutDriver.start(input(humanSite, { instanceId: 'wsp_none', maxAttempts: 1 }));
+  expect(human.status).toBe('needs_human');
+  expect(human.humanAction?.reason).toBe('max_attempts');
+  expect(automaticCalls).toBe(0);
+  console.log(`[task_187 acceptance] external=${completed?.confirmations?.map((item) => item.decision).join(',')}; no-driver=${human.status}`);
 });
 
 test('内存 store 深拷贝隔离审计，调用方不能篡改持久化状态', async () => {

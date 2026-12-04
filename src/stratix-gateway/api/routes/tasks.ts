@@ -2,7 +2,11 @@
 
 import { Router, type Request, type Response } from 'express';
 
-import type { EvalOptimizeLoopService, EvalOptimizeStartInput } from '../../../app/services/eval-optimize-loop';
+import type {
+  EvalOptimizeDriverDecision,
+  EvalOptimizeLoopService,
+  EvalOptimizeStartInput,
+} from '../../../app/services/eval-optimize-loop';
 import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
 
 export const DEFAULT_TASK_WAIT_TIMEOUT_MS = 30_000;
@@ -21,7 +25,7 @@ function integerQuery(value: unknown, fallback: number, min: number, max: number
 
 export function createTaskResultRoutes(
   service: TaskResultService | null,
-  evaluationLoops: Pick<EvalOptimizeLoopService, 'start' | 'haltForTask'> | null = null,
+  evaluationLoops: Pick<EvalOptimizeLoopService, 'start' | 'decideForTask' | 'haltForTask'> | null = null,
 ): Router {
   const router = Router();
 
@@ -46,12 +50,14 @@ export function createTaskResultRoutes(
       return;
     }
     try {
-      if (!await service.get(taskId)) {
+      const task = await service.get(taskId);
+      if (!task) {
         res.status(404).json({ success: false, error: 'task not found', code: 'not-found' });
         return;
       }
       const input: EvalOptimizeStartInput = {
         taskId,
+        ...(task.instanceId ? { instanceId: task.instanceId } : {}),
         prompt: body.prompt!,
         implementerId: body.implementerId!,
         reviewerId: body.reviewerId!,
@@ -63,6 +69,41 @@ export function createTaskResultRoutes(
         ...(body.maxCostUnits !== undefined ? { maxCostUnits: body.maxCostUnits } : {}),
       };
       res.json({ success: true, data: await evaluationLoops.start(input) });
+    } catch (error) {
+      bad(res, error instanceof Error ? error.message : String(error));
+    }
+  });
+
+  router.post('/:id/evaluation/confirmation', async (req: Request, res: Response): Promise<void> => {
+    if (!evaluationLoops) {
+      res.status(503).json({ success: false, error: 'evaluation loop service not attached', code: 'unavailable' });
+      return;
+    }
+    const taskId = String(req.params.id ?? '');
+    const body = req.body as Partial<EvalOptimizeDriverDecision> | null;
+    const numericKeys = ['additionalAttempts', 'additionalOutputEvents', 'additionalCostUnits'] as const;
+    if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64 || !body
+      || typeof body.driverId !== 'string' || typeof body.summary !== 'string'
+      || !['continue', 'rework', 'abort', 'approve_merge'].includes(String(body.decision))
+      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')) {
+      bad(res, 'bad evaluation driver decision');
+      return;
+    }
+    try {
+      const decision: EvalOptimizeDriverDecision = {
+        driverId: body.driverId!,
+        decision: body.decision!,
+        summary: body.summary!,
+        ...(body.additionalAttempts !== undefined ? { additionalAttempts: body.additionalAttempts } : {}),
+        ...(body.additionalOutputEvents !== undefined ? { additionalOutputEvents: body.additionalOutputEvents } : {}),
+        ...(body.additionalCostUnits !== undefined ? { additionalCostUnits: body.additionalCostUnits } : {}),
+      };
+      const state = await evaluationLoops.decideForTask(taskId, decision);
+      if (!state) {
+        res.status(404).json({ success: false, error: 'evaluation loop not found', code: 'not-found' });
+        return;
+      }
+      res.json({ success: true, data: state });
     } catch (error) {
       bad(res, error instanceof Error ? error.message : String(error));
     }

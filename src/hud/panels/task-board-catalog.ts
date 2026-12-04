@@ -151,11 +151,17 @@ export function taskBoardVerificationLabel(result: TaskResultEnvelope): string {
 function evaluationStatusLabel(result: TaskResultEnvelope): string | null {
   const evaluation = result.evaluation;
   if (!evaluation) return null;
+  if (evaluation.status === 'needs_driver') {
+    return evaluation.driverAction?.reason === 'merge_confirmation' ? '待副驾确认合并' : '待副驾确认 · 护栏决策';
+  }
   if (evaluation.status === 'needs_human') {
-    return evaluation.humanAction?.reason === 'max_attempts' ? '待人工 · 已达轮次上限' : '待人工 · 护栏停止';
+    return evaluation.humanAction?.reason === 'max_attempts' ? '待人工 · 已达轮次上限（无活跃副驾）' : '待人工 · 无活跃副驾或执行异常';
   }
   if (evaluation.status === 'halted') return '已 halt · 现场保留';
-  if (evaluation.status === 'completed') return '待人工合并';
+  if (evaluation.status === 'completed') {
+    return evaluation.confirmations.some((item) => item.decision === 'approve_merge')
+      ? '副驾已确认合并' : '待人工合并';
+  }
   return `自循环 ${evaluation.currentAttempt}/${evaluation.maxAttempts}`;
 }
 

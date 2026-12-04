@@ -103,7 +103,7 @@ test('结果信封与真实 SQLite/worktree/现场逐项一致，wip/diff/log �
   db.close();
 });
 
-test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与人工合并点可回看', async () => {
+test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮次与副驾合并确认可回看', async () => {
   const dataDir = await temp('stratix-result-eval-');
   const cwd = path.join(dataDir, 'worktree');
   const auditDir = path.join(dataDir, 'eval-optimize-loops');
@@ -127,7 +127,14 @@ test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮�
       review: { reviewerId: 'reviewer', decision: 'pass', effectiveDecision: 'pass', summary: 'verified', differences: [], usage: { outputEvents: 1 } },
       failureReason: null, reworkPrompt: null,
     }],
-    humanAction: { kind: 'merge', reason: 'merge_confirmation', summary: '等待人工合并' }, audit: [],
+    humanAction: null,
+    instanceId: 'wsp_a',
+    driverAction: null,
+    confirmations: [{
+      driverId: 'ui-copilot', decision: 'approve_merge', summary: '证据充分，授权合并',
+      reason: 'merge_confirmation', decidedAt: 2,
+    }],
+    audit: [],
   };
   const db = new Database(path.join(dataDir, 'tasks.sqlite'));
   await db.initialize();
@@ -149,7 +156,9 @@ test('自循环审计进入同一结果信封：worktree/diff/真实验证/轮�
     evaluation: {
       loopId: 'eval_result', status: 'completed', implementerId: 'worker', reviewerId: 'reviewer',
       attempts: [{ verification: [{ exitCode: 0 }], review: { effectiveDecision: 'pass' } }],
-      humanAction: { kind: 'merge', reason: 'merge_confirmation' },
+      humanAction: null,
+      driverAction: null,
+      confirmations: [{ driverId: 'ui-copilot', decision: 'approve_merge', reason: 'merge_confirmation' }],
     },
   });
   db.close();
