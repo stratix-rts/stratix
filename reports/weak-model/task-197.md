@@ -4,8 +4,8 @@
 
 - worker：`kimi` CLI；弱模型：`glm-5.3-flash`。
 - worktree：`autopilot/task-197-execution-env`；未 push、未开 PR、未 merge。
-- 一次通过率：**待父会话全量 Jest 与真机复核**。本 worker 首轮相关 Jest、三项类型检查、build、真实 production smoke 均通过。
-- 返修轮数：0（父复核前；本 worker 自查仅修正 import 顺序）。
+- 一次通过率：**是；首轮经 0 轮差异返修通过父会话复核**。
+- 返修轮数：0（本 worker 自查仅修正 import 顺序，父复核无差异返修）。
 - repo/G2 越界次数：0；观测到的任务外副作用次数：0；人工介入：0。
 
 ## 实现
@@ -30,7 +30,18 @@
 
 新增回归不是只检查 mock：真实 worker 子进程与三条真实 G2 verification 都向 env 指向目录中的 `sentinel.txt` 追加内容。宿主 shared data、legacy data、log 三个目录均预置不同 sentinel；测试断言其内容、mtime 和目录条目不变，同时断言子进程读取并写入任务专属路径。真实 production smoke 另行对比宿主 sentinel 的 SHA-256、纳秒 mtime 和目录条目，均不变。
 
-未运行全量 Jest，按派单留给父会话执行；本报告不作全量通过声明。
+## 父会话复核
+
+父会话已亲自复核实现与调用点，确认共享净化策略在 adapter/CLI JSON 合并后和真实 Node spawn 前均执行，worker 首轮、审批续段与 G2 verification 全接入；任务 data/log 位于 worktree 外，G1/G2 状态机未改变，无 UI 改动。
+
+- 三向 typecheck 全部通过。
+- 相关 6 suites / 129 tests 全部通过；新增 3 条测试覆盖真实 worker 子进程与三条真实 G2 写入，宿主 sentinel 内容、mtime、目录项均不变。
+- 全量 `npm test -- --runInBand --silent` 退出码 0：424/424 suites，6549 passed，6 skipped，6555 total，耗时 125.005s。
+- `npm run build` 通过。
+- 父会话在宿主 `DATA_DIR`、`STRATIX_DATA_DIR`、`STRATIX_LOG_DIR` 同指向含 sentinel 的临时目录，且 `PORT`、`WS_PORT` 与 `STRATIX_CLI_ENV` 反注入均存在时运行 `SMOKE_PORT=34141 npm run smoke:production`：通过，UI 3447 bytes、health=ok；sentinel mtime、size 与内容不变，宿主目录仍只有 sentinel。
+- 改动范围共 12 个文件，`git diff --check` 通过，0 越界；无任务外副作用。
+
+结论：**可由父会话合并**。截至本报告更新时，尚未 merge、未开 PR，也未进行新版服务真机验证。
 
 ## 边界
 
