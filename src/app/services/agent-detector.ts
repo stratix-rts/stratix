@@ -9,7 +9,7 @@
  *   1. 在本文件里直接 spawn 子进程 —— 命令执行一律走注入的 execFn
  *      （真实实现见同目录 node-exec.ts；单测注入假 execFn 覆盖已装 / 未装 / 超时三态）；
  *   2. 阻塞式探测（等全部结果再返回）—— 必须逐条出结果逐条回调：
- *      名单 12 项、每项 10s 超量，全等完再出结果等于首启白屏几十秒；
+ *      名单 13 项、每项 10s 超量，全等完再出结果等于首启白屏几十秒；
  *   3. 把名单抄到别处 —— 名单只在本文件一份（AGENT_DETECTION_TARGETS），其余地方引用它；
  *   4. 碰 hud / world 渲染层 —— 检测结果只进 WorldState，怎么渲染归 hud；
  *   5. 引入新依赖 —— 只用 Node 内置能力 + 既有 core 契约。
@@ -33,6 +33,12 @@ import {
   type DetectedAgent,
 } from '../../core/types';
 
+// minimax 的启动常量（启动器 / mcode 版本 argv）—— 直接引叶子模块，避免与 cli-transport/index 形成环。
+import {
+  MINIMAX_LAUNCHER_BINARY,
+  minimaxVersionArgv,
+} from './cli-transport/adapters/minimax';
+
 // ============================================================================
 // 名单（与 docs/AGENT-MATRIX.md 一一对应）
 // ============================================================================
@@ -50,7 +56,7 @@ export interface AgentDetectionTarget {
 }
 
 /**
- * 待探测名单（T1-T3 全量 12 项）。
+ * 待探测名单（T1-T3 全量 13 项）。
  * why 名单在这里而不是散落各处：AGENT-MATRIX.md 是文档（会被人改），
  * 代码里需要一份**可测**的对照物 —— 单测据此断言"代码里的名单与文档口径一致"
  * （项数、分层分布、二进制名唯一），文档改了而代码没改会被测出来。
@@ -70,6 +76,17 @@ export const AGENT_DETECTION_TARGETS: readonly AgentDetectionTarget[] = [
   // why 版本列报的是 npx/npm 的版本：探 dsh 包要真下载（冷缓存几十秒，会被 10s 超时打断
   //   并把「拉包」拖成永久失败）。dsh 自身的版本由它在运行时自报（`dsh --version`）。
   { kind: 'dsh', tier: 'T1', binary: 'npx', versionArgs: ['--version'] },
+  // minimax（MiniMax 官方 mcode，@since task_217_02_02）：**没有本地安装** —— 它按需经
+  // `npx -y -p @minimax-ai/code@0.8.3 mcode` 拉取运行（双 bin 必须 `-p <pkg> mcode`，
+  // 否则 npx 报 "could not determine executable to run"）。
+  // 探测口径：**which 只定位启动器（mise）**，版本命令复用 adapter 的同一份 mcode 启动常量
+  // （见 cli-transport/adapters/minimax.ts 的 minimaxVersionArgv）—— 探测到的必须是
+  // **mcode 的版本（0.8.3）**，不是 npx / mise 的版本。
+  // why 走 mise：包声明 engines `>=22.19 <23 || >=24 <27`，本机默认 node 23.11.1 被排除，
+  //   进程**静默失败**（stdout 空 + exit 1，最难排查的那种）；26.14.0 是本机已验证可用的版本。
+  // 代价（如实说明）：首次探测可能要现拉包，冷缓存会超过 10s 超时 —— 那就报 timeout，
+  //   不谎报「已安装」也不谎报「未安装」。
+  { kind: 'minimax', tier: 'T1', binary: MINIMAX_LAUNCHER_BINARY, versionArgs: minimaxVersionArgv() },
   // —— T2：基础适配（headless 可用，会话 / 结构化能力有限）——
   { kind: 'gemini', tier: 'T2', binary: 'gemini', versionArgs: ['--version'] },
   { kind: 'qwen', tier: 'T2', binary: 'qwen', versionArgs: ['--version'] },
@@ -174,7 +191,7 @@ async function runGuarded(
     if (error instanceof DetectionTimeoutError) return { kind: 'timeout' };
     return { kind: 'failed' };
   } finally {
-    // 计时器必须清理：探测 12 项就会挂 12 个定时器，不清会拖住 Node 进程退出（资源必须可清理）。
+    // 计时器必须清理：探测 13 项就会挂 13 个定时器，不清会拖住 Node 进程退出（资源必须可清理）。
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -536,8 +553,8 @@ export interface DetectAllAgentsOptions extends DetectAgentOptions {
 
 /**
  * 跑完一整轮探测：**逐条**探测、**逐条**回调。
- * why 顺序执行而不是并发：11 个 agent 并发 spawn 会一次性拉起一堆外部进程（本机 CPU / IO 抖动），
- *   而探测本身不是性能关键路径；顺序跑最坏情况 11×10s，但结果是流式出来的，
+ * why 顺序执行而不是并发：13 个 agent 并发 spawn 会一次性拉起一堆外部进程（本机 CPU / IO 抖动），
+ *   而探测本身不是性能关键路径；顺序跑最坏情况 13×10s，但结果是流式出来的，
  *   用户看到第一条的时间不受后面几项拖累。
  */
 export async function detectAllAgents(options: DetectAllAgentsOptions): Promise<DetectedAgent[]> {

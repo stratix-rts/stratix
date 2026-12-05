@@ -1,5 +1,5 @@
 /**
- * 文件职责：**Adapter Manifest 能力合同（读侧）** —— 六家内置 CLI adapter 的能力元数据
+ * 文件职责：**Adapter Manifest 能力合同（读侧）** —— 七家内置 CLI adapter 的能力元数据
  *   投影成**同一形状**，每项能力显式携带证据状态与证据引用/诊断说明。
  *   证据权威来源：reports/agent-compat/task-217-01/probe.json（真实探测归档）+
  *   src/app/services/cli-transport/adapters/__fixtures__/task-217-01/（固定真实样例）。
@@ -12,7 +12,7 @@
  *   3. 把未探测写成 unsupported —— 没证据就 unknown；unsupported 只给「明确没有」的能力；
  *   4. 读取 / 输出 / 持久化任何 token / key / cookie —— auth 缺省恒 unknown
  *      （现有探测器不执行认证探测，读回里也没有 auth 结论）；
- *   5. 认识自定义 agent —— 自定义段（`custom:<id>`）不属于六家内置合同，进来就抛。
+ *   5. 认识自定义 agent —— 自定义段（`custom:<id>`）不属于七家内置合同，进来就抛。
  *
  * 证据状态词表（五值，固定；语义互斥）：
  *   - verified   ：代码行为 + 固定真实 fixture / 本任务可重放测试支持（实测）；
@@ -20,7 +20,7 @@
  *   - unknown    ：尚未探测或证据不足；
  *   - unsupported：明确没有该能力（有明确负向证据）；
  *   - blocked    ：已知阻塞（例：MiniMax 探测的认证阻塞 —— 见 probe.json vendors.minimax；
- *                  MiniMax 不在本单六家内置 Adapter 内，此处只保证词表可表达该状态）。
+ *                  MiniMax 自 task_217_02_02 起是内置七家之一，auth 按实测为 blocked）。
  *
  * @since task_217_02_01（Agent 兼容②a）
  */
@@ -67,7 +67,7 @@ export interface ManifestValueField<T> extends CapabilityClaim {
 }
 
 // ============================================================================
-// Manifest 形状（六家同形）
+// Manifest 形状（七家同形）
 // ============================================================================
 
 /** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型。 */
@@ -86,9 +86,9 @@ export interface AdapterCapabilities {
   readonly model: CapabilityClaim;
 }
 
-/** 六家内置 adapter 的统一 Manifest 形状。 */
+/** 七家内置 adapter 的统一 Manifest 形状。 */
 export interface AdapterManifest {
-  /** 种类（内置六家词表内；custom 段不在本合同）。 */
+  /** 种类（内置七家词表内；custom 段不在本合同）。 */
   readonly kind: BuiltinAgentKind;
   /** 二进制文件名（与 adapter 实例逐字节一致 —— 形状不与实现漂移）。 */
   readonly binary: string;
@@ -143,7 +143,7 @@ interface AdapterCapabilityEvidence {
 const AUTH_UNPROBED_NOTE = '现有探测器不执行认证探测 ⇒ auth 恒 unknown；线索只进 note，不存凭据值';
 
 /**
- * 静态证据表（内置六家，key 与 BuiltinAgentKind 一一对应 —— 少一家会在单测暴露）。
+ * 静态证据表（内置七家，key 与 BuiltinAgentKind 一一对应 —— 少一家会在单测暴露）。
  * 证据分级纪律：
  *   - 只有「固定真实 fixture / 归档真实探测 / 内嵌真实样例的可重放测试」支持 ⇒ verified；
  *   - 只有文档 / help / 代码注释级出处 ⇒ documented（evidence 必须给出处）；
@@ -211,30 +211,30 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     capabilities: {
       drivability: {
         status: 'verified',
-        note: '`kimi -p` 实测可指挥（K1/K2/K3 exit 0）；`--prompt` 不可与 `--yolo` 同用（2.x 实测）。普通 worker 缺省仍为 text 模式。',
+        note: '`kimi --prompt … --output-format stream-json` 实测可指挥（K2/K3 exit 0）；**普通 worker 缺省即该形态**（task_217_02_02 起 adapter 默认 stream-json，不再是整段纯文本）；`--prompt` 不可与 `--yolo` 同用（2.x 实测，adapter 也不传 --yolo）。',
         evidence: [
-          probe('vendors.kimi.calls.K1_text'),
           probe('vendors.kimi.calls.K2_stream_json'),
-          fixture('kimi-text-stdout-2.9.0.txt'),
+          probe('vendors.kimi.calls.K3_resume'),
+          fixture('kimi-stream-json-2.9.0.jsonl'),
           ADAPTERS_TEST,
         ],
       },
       machineEvents: {
         status: 'verified',
-        note: '`--output-format stream-json`（既有 streamJson 显式选项）实测 3 事件：system.version / assistant / session.resume_hint（fixture 可重放）；普通 worker 缺省 text 模式不变。',
+        note: '普通 worker 缺省走 `--output-format stream-json`（jsonl 逐行解析），实测 3 事件：system.version / assistant / session.resume_hint（fixture 可重放）；旧 text 兼容面（streamJson=false）仍在，但不再是默认执行面。',
         evidence: [fixture('kimi-stream-json-2.9.0.jsonl'), probe('vendors.kimi.calls.K2_stream_json')],
       },
       finalStructuredOutput: {
         status: 'verified',
-        note: '终局输出实测为纯文本 assistant 消息，**无 result 信封**（最终 assistant 文本不是 result envelope；结构化仅到事件粒度）。',
+        note: '终局输出实测为纯文本 assistant 消息，**无 result 信封**（最终 assistant 文本不是 result envelope；结构化仅到事件粒度）。kimi 无 JSON Schema 终局校验能力，不得谎称已支持。',
         evidence: [fixture('kimi-stream-json-2.9.0.jsonl'), probe('vendors.kimi.capabilities')],
       },
       session: {
         status: 'verified',
-        note: 'text 模式会话 id 在 stderr 尾行（To resume this session: kimi -r <id>）；stream-json 模式在 session.resume_hint.session_id；`--session` 续接命中同 id（K3 跨轮记忆命中）。',
+        note: 'stream-json 模式会话 id 在 session.resume_hint.session_id（id 原样透传）；text 兼容面仍在 stderr 尾行（To resume this session: kimi -r <id>）；`--session` 续接命中同 id（K3 跨轮记忆命中）。',
         evidence: [
-          fixture('kimi-text-stderr-2.9.0.txt'),
           fixture('kimi-stream-json-2.9.0.jsonl'),
+          fixture('kimi-text-stderr-2.9.0.txt'),
           probe('vendors.kimi.calls.K3_resume'),
         ],
       },
@@ -376,6 +376,56 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       model: { status: 'unknown', note: '无模型归属证据（测试样例只见 provider 路由缺 key 报错，不含模型字段）。' },
     },
   },
+  minimax: {
+    auth: {
+      status: 'blocked',
+      value: null,
+      note: '官方 mcode CLI **自身无登录态**（MCODE5 exit 3：Sign in to MiniMax … Run `mcode login`）—— 这是「已知阻塞」，不是「明确没有该能力」（blocked ≠ unsupported）。凭据值全程未读取 / 未复制。',
+      evidence: [probe('vendors.minimax.status'), fixture('mcode-exec-nocredentials-0.8.3.txt')],
+    },
+    installSource: {
+      status: 'documented',
+      value: 'mise',
+      note: 'mcode 无本地安装：运行链 = mise（挑 node 版本）+ npx（按需拉包）。探测口径 = which 定位启动器（mise），版本命令跑 mcode 本身（0.8.3）。真实 launch 路径仍以探测读回为准。',
+      evidence: [probe('vendors.minimax.official_cli_discovery.mcode'), ADAPTERS_TEST],
+    },
+    capabilities: {
+      drivability: {
+        status: 'blocked',
+        note: '**对真实模型执行**是 blocked：`mcode exec` 真实调用被凭据挡住（MCODE5 exit 3）。但安装/版本/help 面已实测可用（node26 下 `--version` → 0.8.3、`--help` / `exec --help` exit 0；node23 下静默失败，故默认走 mise exec node@26.14.0）。版本与帮助面按证据为 verified，真实执行为 blocked。',
+        evidence: [
+          probe('vendors.minimax.calls.MCODE2_node26_version'),
+          probe('vendors.minimax.calls.MCODE4_exec_help'),
+          probe('vendors.minimax.calls.MCODE5_exec_noauth'),
+          fixture('mcode-exec-nocredentials-0.8.3.txt'),
+        ],
+      },
+      machineEvents: {
+        status: 'documented',
+        note: '`mcode exec --output-format stream-json` 的旗标面出自 help 实读（MCODE4）；**真实事件样例缺失**（无登录态没跑成）⇒ 只 documented，不升 verified。adapter 按合同保守归一：system/session→只产 session、assistant 文本→message、tool_use/tool_result→工具事件、result.is_error=true→cli_error、未知形状→跳过。',
+        evidence: [probe('vendors.minimax.calls.MCODE4_exec_help'), ADAPTERS_TEST],
+      },
+      finalStructuredOutput: {
+        status: 'documented',
+        note: 'help 实读存在 `--output-schema <schema>`（JSON Schema 文件路径或内联对象）与 `--output-format json|stream-json`；**本轮无成功样例** ⇒ documented（既不升 verified，也不谎称已真实生效）。',
+        evidence: [probe('vendors.minimax.official_cli_discovery.mcode'), ADAPTERS_TEST],
+      },
+      session: {
+        status: 'documented',
+        note: 'help 实读存在 `exec --session <id>` / `--continue`（adapter 原样透传 id）；无登录态未实测续接 ⇒ documented。',
+        evidence: [probe('vendors.minimax.calls.MCODE4_exec_help'), ADAPTERS_TEST],
+      },
+      vision: {
+        status: 'documented',
+        note: 'help 实读存在 `exec --file <path>`（附件，可重复）⇒ documented；本轮无成功样例，不升 verified。',
+        evidence: [probe('vendors.minimax.calls.MCODE4_exec_help')],
+      },
+      model: {
+        status: 'unknown',
+        note: '无成功执行样例 ⇒ 无模型归属证据（help 里的 `--model provider/model` 只是旗标存在，不构成「本次调用用的哪个模型」的证据）。',
+      },
+    },
+  },
 };
 
 // ============================================================================
@@ -386,7 +436,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
 export type AdapterManifestSource = Pick<CliAdapter, 'kind' | 'binary' | 'outputMode'>;
 
 /**
- * 把一个内置 adapter 投影成 Manifest（六家同形）。
+ * 把一个内置 adapter 投影成 Manifest（七家同形）。
  * binary / outputMode 取自 adapter 实例本身（形状不与实现漂移）；
  * 证据行来自静态证据表（kind 索引）—— custom 段不在表内，进来就抛（与 createAdapter 同口径）。
  */
@@ -396,7 +446,7 @@ export function projectAdapterManifest(adapter: AdapterManifestSource): AdapterM
   ];
   if (!evidence) {
     throw new Error(
-      `没有 ${String(adapter.kind)} 的 Adapter Manifest（静态证据表只盖内置六家；自定义段不属于本合同）`
+      `没有 ${String(adapter.kind)} 的 Adapter Manifest（静态证据表只盖内置七家；自定义段不属于本合同）`
     );
   }
   return {

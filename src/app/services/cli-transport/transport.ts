@@ -93,7 +93,7 @@ export interface SpawnOptions {
   readonly idleTimeoutMs?: number;
   /**
    * 输出事件预算：最多上送多少条非终态 TransportEvent；缺省 / 非正数 = 不限。
-   * 采用事件数而不是 token 数，六家 CLI 无需各自估算 token，语义可测且一致。
+   * 采用事件数而不是 token 数，七家 CLI 无需各自估算 token，语义可测且一致。
    */
   readonly maxOutputEvents?: number;
   /**
