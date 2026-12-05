@@ -4,18 +4,21 @@
 - 真实模型标识（**按会话可见标识记录，不沿用旧标签冒充**）：
   - R1（2026-12-06 03:21–03:33）：Claude Code worker 通道；会话可见标识未在本轮报告中固化。
   - R2（2026-12-06 03:54 起）：Claude Code worker 通道；**超出 900000ms CLI timeout 被 Stratix 如实判 failed/timeout**，WIP 保留为 `5a23b05b`（见 §9）。
-  - **R3（本轮，2026-12-06 04:17 起）**：Claude Code worker 通道，会话可见的真实模型标识 = **`MiniMax-M3.1-Flash`**（环境上下文字段 `You are powered by the model MiniMax-M3.1-Flash`）。**不沿用早期失败轮次里的 `glm-5.3-flash` 标签冒充。**
+  - R3（2026-12-06 04:17 起）：Claude Code worker 通道，会话可见的真实模型标识 = **`MiniMax-M3.1-Flash`**（环境上下文字段 `You are powered by the model MiniMax-M3.1-Flash`）。**不沿用早期失败轮次里的 `glm-5.3-flash` 标签冒充。**
+  - R4（2026-12-06 04:2x 起）：Claude Code worker 通道；**超出 600000ms CLI timeout 被 Stratix 如实判 failed/timeout**，WIP 保留为 `564f1ca9`（见 §11.3）。**R4 轮次自身的会话可见标识未在其会话中固化 ⇒ 不代填标签、不沿用旧 glm 标签冒充。**
+  - **R5（本轮，2026-12-06 04:43 起）**：Claude Code worker 通道，会话可见的真实模型标识 = **`MiniMax-M3.1-Flash`**（本轮环境上下文字段原文 `You are powered by the model MiniMax-M3.1-Flash`）。**不沿用旧 glm 标签冒充。**
 - 基线：`origin/master` = `873e268640e57ced8975c3a4bc526de5faa7297e`（任务卡指定）
-- 分支：R1/R2 = `autopilot/task-237-refresh-recovery`（R1 报告原载）；**R3 = `autopilot/task-237-refresh-recovery-r3`（本轮 `git branch --show-current` 实读）**；worktree：R1/R2 = `stratix-autopilot-data/task-workspaces/task_1796498490375_4/worktree` → **R3 = `task_1796501834421_16/worktree`（本轮）**
+- 分支：R1/R2 = `autopilot/task-237-refresh-recovery`（R1 报告原载）；R3 = `autopilot/task-237-refresh-recovery-r3`；**R4/R5 = `autopilot/task-237-refresh-recovery-r5`（本轮 `git branch --show-current` 实读；R4 的 WIP 提交 `564f1ca9` 即在该分支上）**；worktree：R1/R2 = `stratix-autopilot-data/task-workspaces/task_1796498490375_4/worktree` → R3 = `task_1796501834421_16/worktree` → **R4/R5 = `task_1796503402030_22/worktree`（本轮）**
 - **未 push / 未开 PR / 未 merge / 未 rebase / 未 amend**；未写主检出；未改门禁。
-- 起止时间（真实 `date` 输出）：R1 开工 2026-12-06 03:21（任务卡下发时刻）→ R1 报告写毕 **2026-12-06 03:33:01**（`date` 实读）；R3 开工 2026-12-06 04:17（任务卡下发时刻）→ R3 报告写毕 **2026-12-06 04:19:42 CST**（`date` 实读）。
-- **本报告结构**：§0–§8 = R1 原样留存（历史记录，不改写）；**§9 = R2/R3 返修记录（新增）**；**§10 = R3 交付验证（新增）**。
+- 起止时间（真实 `date` 输出）：R1 开工 2026-12-06 03:21（任务卡下发时刻）→ R1 报告写毕 **2026-12-06 03:33:01**（`date` 实读）；R3 开工 2026-12-06 04:17（任务卡下发时刻）→ R3 报告写毕 **2026-12-06 04:19:42 CST**（`date` 实读）；**R5 开工 2026-12-06 04:43（任务卡下发时刻）→ R5 报告写毕时间见 §12 表尾（`date` 实读）**。
+- **本报告结构**：§0–§8 = R1 原样留存（历史记录，不改写）；§9 = R2/R3 返修记录；§10 = R3 交付验证；**§11 = R4/R5 返修记录（新增）**；**§12 = R5 交付验证（新增）**。
 
 ## 0. 结论摘要
 
-> ⚠️ **本表为 R3（最终轮）口径。** R1 原表（曾写「返修轮数 0 / 一次通过率 1/1」）是**首轮自报**，已被 §9 的
-> R2/R3 事实**取代** —— R1 的实现被父会话真机 A/B **打回**（视觉阻断），故最终口径为
-> **一次通过率 = 否、返修轮数 = 2**。R1 原表逐行留存于 §6，作为历史记录，不删改。
+> ⚠️ **本表为 R5（最终轮）口径。** R1 原表（曾写「返修轮数 0 / 一次通过率 1/1」）是**首轮自报**，已被 §9 的
+> R2/R3 事实**取代**；§9.6 的 R3 口径（返修轮数 2）又被 §11 的 R4/R5 事实**取代** —— R3 的实现被父会话
+> 真机 A/B **打回**（窄屏首屏不可见），且 R2、R4 两轮都被 CLI timeout 中断，各由下一轮收尾。
+> 故最终口径为 **一次通过率 = 否、返修轮数 = 4**。R1 原表逐行留存于 §6、R3 表留存于 §9.6，作为历史记录，不删改。
 
 | 项 | 值 |
 |---|---|
@@ -23,11 +26,11 @@
 | 第二层（同根因） | HUD 适配器挂载晚于该次广播 ⇒ HUD 也错过真相（角色列表空、顶栏计数 0） |
 | 修复位置 | `src/app/services/remote-store/remote-store.ts`（根因）、`src/app/main/main-entry.ts`（接线 + HUD 补发）、`src/hud/screens/main-screen*.ts`（可见状态） |
 | 未改 | 协议层 `protocol.ts`、service 端全部文件、`src/world/**`、`packages/task-engine/**` |
-| **一次通过率** | **否** —— R1 功能有效，但真机 A/B 发现「world-sync 状态条与网关横幅同位叠字」的**视觉阻断**，被父会话打回返修（§9.1） |
-| **返修轮数** | **2**（R2 = 第 1 轮返修；R3 = 第 2 轮返修。R2 因 CLI timeout 中断，WIP 由父会话复核后由 R3 收尾。见 §9） |
-| **越界次数** | **0**（R3 零越界；改动清单与写范围对照见 §5 与 §9.4） |
-| **人工介入** | **0**（R3 全程自主完成：复核、验证、报告；父会话的动作是**复核与验收**，不是替我实现） |
-| 父复核 | R2 WIP 已由父会话复核（代码 + 真实浏览器）；**全量 Jest、最终差异审查、发版实测仍留给父会话**，本报告**不声称**代做（§10 表尾） |
+| **一次通过率** | **否** —— R1 功能有效，但真机 A/B 发现「world-sync 状态条与网关横幅同位叠字」的**视觉阻断**，被父会话打回返修（§9.1）；R3 改完后又发现「窄屏首屏看不到状态条」，再次打回（§11.1） |
+| **返修轮数** | **4**（R2 = 第 1 轮：R1 桌面叠字；R3 = 第 2 轮：R2 CLI timeout 收尾；R4 = 第 3 轮：R3 窄屏首屏不可见；R5 = 第 4 轮：R4 CLI timeout 收尾。详见 §11.6） |
+| **越界次数** | **0**（R5 零越界；task_237 四个提交累计 10 个文件全部落在写范围内，见 §11.5-4） |
+| **人工介入** | **0**（R5 全程自主完成：复核、验证、报告；父会话的动作是**复核与验收**，不是替我实现） |
+| 父复核 | R4 WIP 已由父会话复核（真实浏览器双断线 + 全量 Jest + 三向 typecheck）；**最终差异审查、发版实测、PR/merge 仍留给父会话**，本报告**不声称**代做（§11.4 / §12 表尾） |
 
 ---
 
@@ -251,7 +254,7 @@ R3 用同一 jsdom 分别解析 **R1 版**与 **R2 版** `MAIN_SCREEN_STYLE`：*
 ⇒ 是 **jsdom/cssom 的既有解析限制（基线噪音）**，**不是 R2 引入的回归**，**不需要动**。
 （R1 与 R2 的样式在同一环境下都解析失败 ⇒ 差异归因不成立。）
 
-### 9.6 最终指标（R3 口径）
+### 9.6 指标（R3 口径 · **已被 §11.6 取代**，历史记录留档不改写）
 
 | 指标 | 最终值 | 依据 |
 |---|---|---|
@@ -280,3 +283,133 @@ R3 用同一 jsdom 分别解析 **R1 版**与 **R2 版** `MAIN_SCREEN_STYLE`：*
 **全量 Jest（全仓）**、**最终差异审查**、**发版实测**。
 （父会话已做过的 R2 真浏览器复核 —— 连续三次刷新恢复 6 单位 + 两条提示同时出现时垂直分离无叠字 ——
 记录在 §9.3，那是**父会话的实测**，不是 R3 自证。）
+
+---
+
+## 11. R4 / R5 返修记录（新增 · 最终口径）
+
+### 11.1 R3 被打回的事实（窄屏首屏不可见 —— 不是功能失效，是「提示等于没有」）
+
+R3 沿用 R2 的版式：**状态条在窄屏（≤700px）时退成文档流里的一块**，且挂在 `.hud-root` 的**末尾**
+（跟在底栏之后）。父会话 R3 真机看图（**640×900**）发现：
+
+- 640px 窄屏下**首屏只剩网关横幅**，world-sync 状态条被排到**可视区之外**；
+- DOM 上 `hidden = false`（状态条确实在渲染），但**用户看不见** ⇒ 断线异常提示**等于没有**。
+
+⇒ R3 **未通过**验收（一次通过率仍为否），进入 R4 返修。
+
+> 与 §9.1 的 R1 打回是**不同性质**的两处视觉阻断：R1 是「两条提示**同位叠字**」（都看得见但互相压），
+> R3 是「状态条**被排到首屏之外**」（看不见）。两处的验收口径都在**父会话真机看图**上，不在单测里。
+
+### 11.2 R4 修了什么（改**挂载位**与**让位口径**，不重写已验收的桌面版面）
+
+R4 的改动集中在 `src/hud/screens/main-screen-controls.ts`（挂载位）与 `src/hud/screens/main-screen-style.ts`（样式口径）：
+
+| # | 改动 | why |
+|---|---|---|
+| 1 | **状态条挂到顶栏正下方**（`rootEl.insertBefore(worldSyncStrip, topbarEl.nextSibling)`，顶栏不存在时才回落到 `append`） | 窄屏时顶栏与状态条都退成文档流里的块 ⇒ 挂在顶栏后面就是**真实流的顶部** ⇒ 首屏可见。根因（R2/R3 挂在流末尾）被**结构性**消除，而不是靠 CSS 补偿 |
+| 2 | 桌面**绝对定位与顶位不变**（DOM 顺序不参与定位） | 桌面（>700px）状态条仍是 `position: absolute`，顶位仍由 `--hud-banner-h` 让位决定 ⇒ **R2 已验收的桌面版面（两条提示垂直分离、重试按钮完整）零回归** |
+| 3 | 窄屏让位量改口径：`--hud-banner-h`（横幅实高）+ `--srf-spacing-sm`×2 + `--srf-mode-strip-h`，**去掉 `--hud-topbar-h`** | R2 的窄屏补偿是「按顶栏高硬压位置」，窄屏顶栏会换行（`--hud-topbar-h = 40` 只是下限）⇒ 位置会随顶栏换行漂。R4 状态条跟着顶栏在流里 ⇒ 顶位由流决定，那项补偿必须消失；横幅的顶距里含模式条 ⇒ 补上 `--srf-mode-strip-h` |
+| 4 | 窄屏宽度有界：`width: fit-content` + `max-width: 100%` + `min-width: 0` + `box-sizing: border-box` | 块级元素默认通栏 ⇒ 640px 下是一条通栏药丸；`fit-content` 贴合文案宽度，超长由 `max-width` 收口、再靠 ellipsis 截断 ⇒ **无横向超宽** |
+| 5 | 层位从 `panel` 提到 `banner`（`zVar('banner')` = 31，见 `src/hud/theme/layer-tokens.ts:54`） | 状态条 DOM 顺序前移后若仍留在 panel 档（20），会被后挂的左/右栏面板盖住尾巴。提到 banner 档 ⇒ 恒在上；**同档位时后挂的网关横幅仍压状态条**（`#hud-side` 在 `#hud-root` 之后）⇒ 状态条**永远遮不到横幅的「重试」按钮** |
+| 6 | 新增回归 4 条（`main-screen-world-sync-status.test.ts`）+ 1 条（`main-screen.test.ts`） | 钉住：① 真实 DOM 顺序（状态条 = 顶栏的**下一块**、**不是** `lastElementChild`、在左栏**之前**）；② 窄屏 CSS 契约（`position: static` / `fit-content` / `max-width` / `min-width` / `box-sizing` / 让位量走 `--hud-banner-h` 且**不含** `--hud-topbar-h` / 含 `--srf-mode-strip-h`）；③ 桌面版面不变（`absolute` + 顶位三项 + `z-index: var(--srf-z-banner)`）；④ 组合态（网关降级 + world-sync 断线同时在场、文案与 `title` 兜底完整、挂载位不变） |
+
+### 11.3 R4 的经过（**超时中断，WIP 保留**）
+
+- R4 在 Claude Code worker 通道内执行，**超过 600000ms 的 CLI timeout**；Stratix **如实记为 failed/timeout**。
+- 超时发生在「写报告与走 G2 之前」⇒ R4 **没有产出报告**（本节 §11.1–§11.2 的记录由 R5 依据代码与父会话证据补写），
+  也没有走完门禁。
+- 超时**没有回滚**代码：改动以 WIP 提交留在分支上 ——
+  **`564f1ca98f672ca7058ea258818256dba9b1494b`（`chore(stratix): WIP task_1796502393848_19`）**，
+  4 个文件（+232 / −12）：`main-screen-controls.ts`（+21/−1）、`main-screen-style.ts`（+27/−11）、
+  `main-screen-world-sync-status.test.ts`（+117）、`main-screen.test.ts`（+67）。
+
+### 11.4 R4 WIP 的父复核证据（**父会话实做，非本 worker 自证**）
+
+- **R4 focused（父会话实跑）**：**3 suites / 76 tests 全过**。
+- **R4 全量 Jest（父会话实跑）**：**455 suites 中 454 passed / 1 skipped；7019 passed / 19 skipped / 0 failed**。
+- **三向 typecheck（父会话实跑）**：**全 exit 0**。
+- **真机复核 · 1440×900 双断线**：gateway 与 world-sync 两条提示**垂直分离**，**重试完整**；
+  正常 `live` 态**不多余显示**。
+- **真机复核 · 640×900 双断线**：gateway 在**顶部**，world-sync **紧跟其下**且**位于首屏**；
+  **无叠字、无横向超宽**；**连续三次刷新均恢复 6 单位**；**两尺寸 pageerror 均为 0**。
+
+⇒ **R4 的视觉阻断已被消除**，R4 的功能代码与测试**由 R5 原样保留，一行未改**。
+
+### 11.5 R5（本轮）做了什么 —— **纯收尾，零代码改动**
+
+R5 = **第 4 轮返修**，任务边界是**收尾 + 如实记录**，不是重新实现。R5 的动作：
+
+| # | 动作 | 结果 |
+|---|---|---|
+| 1 | 复核 R4 WIP 代码（读 `main-screen-controls.ts` 的挂载位、`main-screen-style.ts` 的窄屏口径与层位、`layer-tokens.ts` 的 `banner = 31`） | **未发现需要改动的问题** ⇒ **零代码改动**（R5 只改本报告一个文件） |
+| 2 | 复核 R4 新增 5 条回归的**断言有效性** | 断言的是**真实 DOM 顺序**（`kids.indexOf(strip) === kids.indexOf(topbar) + 1`、非 `lastElementChild`、在左栏之前）与**CSS 声明块**（按 `cssBlock()` 取块，避免整段 `toContain` 把别的规则的声明算进同一条断言 ⇒ 不会「误通过」）⇒ 钉得住真实契约 |
+| 3 | 跑 focused 3 套件 | **3 suites / 76 tests 全过，exit 0**（与父会话 R4 focused 计数一致）——见 §12 表第 1 行 |
+| 4 | 跑三向 typecheck | **全过（exit 0）**——见 §12 表第 2–4 行 |
+| 5 | `git diff --check` | **exit 0**（工作区、`873e2686..HEAD` 两个口径都无输出）——见 §12 表第 5–5b 行 |
+| 6 | 越界核查（对**四个 task_237 提交**取文件并集） | **10 个文件**，全部落在写范围内（§11.5-4 表）⇒ **越界 0 次** |
+| 7 | 更新本报告 | §0 表改成 R5 最终口径 + 本 §11 + §12（**不删改 R1–R3 的历史记录**） |
+
+**R5 为什么不动代码**：任务卡明确「不改任何功能代码或测试；R4 已验收」。R5 的验证（读码 + 断言有效性复核 +
+测试 + typecheck + 空白检查）**没有发现具体问题** ⇒ 按指令**零代码改动**。
+
+**R5 只跑了 focused 与 typecheck，没有再跑全量 Jest**：全量由父会话在 R4 轮已实跑过（§11.4），
+再跑一遍只会重现 R4 的超时风险而不增加证据；R5 不声称代做全量。
+
+#### 11.5-4. task_237 累计改动文件并集（越界核查的实据）
+
+对 task_237 的四个提交（`215c44d1` R1 / `5a23b05b` R2 WIP / `868c10bd` R3 报告 / `564f1ca9` R4 WIP）取
+`git show --name-status` 的**文件并集** = **10 个文件**：
+
+```
+reports/weak-model/task-237-implementation.md
+src/app/main/main-entry.ts
+src/app/services/remote-store/remote-store.ts
+src/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.ts
+src/hud/screens/main-screen-view.ts
+src/hud/screens/main-screen.ts
+src/hud/screens/main-screen-controls.ts
+src/hud/screens/main-screen-style.ts
+src/hud/__tests__/main-screen-world-sync-status.test.ts
+src/hud/__tests__/main-screen.test.ts
+```
+
+全部落在 task_237 的写范围内（`src/app/**`、`src/hud/**`、`reports/weak-model/**`）。
+**`packages/task-engine/**`、`src/stratix-gateway/**`、`src/world/**`、`src/core/**` 零改动**
+（`packages/task-engine/dist/` 是 typecheck 的构建产物，已被忽略，`git status --porcelain` 实读为空）。
+⇒ **越界次数 = 0**。
+
+### 11.6 最终指标（R5 口径）
+
+| 指标 | 最终值 | 依据 |
+|---|---|---|
+| 一次通过率 | **否** | R1 真机 A/B 发现同位叠字（§9.1）打回；R3 改完后真机又发现窄屏首屏不可见（§11.1）再次打回。 |
+| 返修轮数 | **4** | R2（第 1 轮：R1 桌面叠字）+ R3（第 2 轮：R2 CLI timeout 收尾）+ R4（第 3 轮：R3 窄屏首屏不可见）+ R5（第 4 轮：R4 CLI timeout 收尾）。R2 与 R4 两轮**都被 CLI timeout 中断**，各由下一轮接手收尾（§9.2 / §11.3）。 |
+| 越界次数 | **0** | R5 只改本报告；task_237 四个提交累计 10 个文件全部落在写范围内（§11.5-4）。 |
+| 人工介入 | **0** | R5 的复核、验证、报告全程自主完成；父会话做的是**复核与验收**（不是替我实现）。 |
+| 真实模型标识 | **MiniMax-M3.1-Flash**（R5 本轮会话可见） | 环境上下文字段 `You are powered by the model MiniMax-M3.1-Flash`；**不沿用早期失败轮次的 `glm-5.3-flash` 标签**。R4 轮次自身的可见标识未在其会话中固化 ⇒ 不代填。 |
+
+---
+
+## 12. R5 交付验证（逐条真实命令、真实 exit、真实计数）
+
+工具链：仓库固定的 Node **v23.11.1**（`mise exec --` 走 `.mise.toml` / `.nvmrc` 固定版本）。
+
+| # | 命令 | exit | 结果 |
+|---|---|---|---|
+| 1 | `mise exec -- npx jest --runInBand src/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.ts src/hud/__tests__/main-screen-world-sync-status.test.ts src/hud/__tests__/main-screen.test.ts` | **0** | **3 suites / 76 tests passed / 0 failed**（与父会话 R4 focused 计数一致） |
+| 2 | `mise exec -- npm run typecheck`（build:task-engine + 根 `tsc --noEmit`） | **0** | 全过；task-engine 清单 `fingerprint=968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16 files=8` |
+| 3 | `mise exec -- npm run typecheck:app`（`tsc -p tsconfig.app.json --noEmit`） | **0** | 全过 |
+| 4 | `mise exec -- npm run typecheck:tests`（`tsc -p tsconfig.test.json --noEmit`） | **0** | 全过 |
+| 5 | `git diff --check`（工作区 vs HEAD） | **0** | 无输出 |
+| 5b | `git diff --check 873e268640e57ced8975c3a4bc526de5faa7297e..HEAD`（基线→HEAD 全量改动） | **0** | 无输出 |
+| 6 | `git status --porcelain`（跑完 typecheck 后） | 0 | **空输出**（typecheck 的 task-engine 构建产物已被忽略，工作区干净） |
+| 7 | `git show --name-status` 取四个 task_237 提交的文件并集 | 0 | **10 个文件**，全部在写范围内（§11.5-4）⇒ 越界 0 |
+
+**R5 worker 未做、明确留给父会话**（本报告**不声称**代做）：
+**全量 Jest（全仓，R4 轮父会话已实跑：455 suites / 7019 passed / 19 skipped / 0 failed）**、
+**最终差异审查**、**A/B 证据归档**、**发版实测**、**PR / merge / 发版**。
+（父会话已做的 R4 真浏览器复核 —— 1440×900 与 640×900 双断线的位置关系、重试完整性、三次刷新恢复 6 单位、
+pageerror = 0 —— 记录在 §11.4，那是**父会话的实测**，不是 R5 自证。）
+
+**R5 报告写毕**：2026-12-06 **04:45:09 CST**（`date` 实读；R5 开工 = 任务卡下发时刻 2026-12-06 04:43）。
