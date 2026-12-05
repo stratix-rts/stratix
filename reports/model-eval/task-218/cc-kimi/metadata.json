@@ -4,6 +4,7 @@
   "model_requested": "kimi/k3.1-pro",
   "model_observed": "kimi/k3.1-pro",
   "transport": "http",
+  "status": "succeeded",
   "started_at": "2026-12-05T23:34:41+08:00",
   "completed_at": "2026-12-05T23:35:12+08:00",
   "wallclock_ms": 30883,
