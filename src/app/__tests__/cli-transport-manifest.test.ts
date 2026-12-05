@@ -113,10 +113,10 @@ describe('Adapter Manifest：六家内置同形投影', () => {
     const keys = (value: unknown): string[] =>
       Object.keys(value as Record<string, unknown>).sort();
     const shapeKeys = keys(projected[0]);
-    const capabilityKeys = keys((projected[0] as Record<string, unknown>)['capabilities']);
+    const capabilityKeys = keys(projected[0].capabilities);
     for (const manifest of projected.slice(1)) {
       expect(keys(manifest)).toEqual(shapeKeys);
-      expect(keys((manifest as unknown as Record<string, unknown>)['capabilities'])).toEqual(capabilityKeys);
+      expect(keys(manifest.capabilities)).toEqual(capabilityKeys);
     }
     // 合同字段齐：launch path / 安装来源 / 版本 / auth / 诊断 + 六项能力
     expect(shapeKeys).toEqual(
@@ -212,7 +212,8 @@ describe('证据状态词表：五值互斥，缺证据不自动 verified', () =
   test('缺证据不会自动变 verified：adapter 存在 ≠ 能力已证实（codex 无模型证据）', () => {
     const codex = manifestForKind('codex');
     expect(codex.capabilities.model.status).toBe('unknown');
-    expect(codex.capabilities.model.value ?? null).toBeNull();
+    // 无证据合同：unknown 声明不携带 evidence 引用（不冒充实测、也不给 CapabilityClaim 编 value 字段）。
+    expect(codex.capabilities.model.evidence).toBeUndefined();
   });
 
   test('known blockers 可表达：MiniMax 认证阻塞是 blocked（不是 unsupported / unknown）', () => {

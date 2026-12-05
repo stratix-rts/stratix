@@ -219,7 +219,7 @@ function firstNonEmptyLine(output: string): string | null {
 export type InstallSourceKind =
   /** mise 管理的安装（installs / shims / command-wrappers 路径）。 */
   | 'mise'
-  /** 系统路径（/usr*/bin、/bin 等）。 */
+  /** 系统路径（/usr/bin、/usr/local/bin、/bin 等）。 */
   | 'system-path'
   /** npx 运行器（dsh 这类按需拉包执行的入口）。 */
   | 'npx-runner'

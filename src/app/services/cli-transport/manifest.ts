@@ -26,8 +26,8 @@
  */
 
 import type { BuiltinAgentKind } from '../../../core/types';
-
 import type { AgentProbeReadback, InstallSourceKind } from '../agent-detector';
+
 import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
 import type { CliAdapter, CliOutputMode } from './transport';
 
@@ -178,14 +178,14 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
       finalStructuredOutput: {
         status: 'verified',
         note: 'result 信封实测（result=PONG-217-GLM、subtype=success、is_error=false）收尾；result 文本不重复上送成 message（assistant 已带同段文本）。`--json-schema` 旗标仅在 help 可见（documented），本轮未实测。',
-        evidence: [fixture('claude-result-json-2.1.337-glm-5.3-flash.jsonl'), probe('vendors.glm_on_claude_code.capabilities')],
+        evidence: [fixture('claude-result-json-2.1.337-glm-5.3-flash.json'), probe('vendors.glm_on_claude_code.capabilities')],
       },
       session: {
         status: 'verified',
         note: 'init/result 事件携带 session_id；`--resume` 同 id 命中（G3 与 G1 同 session_id）；adapter 原样透传。',
         evidence: [
           fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
-          fixture('claude-result-json-2.1.337-glm-5.3-flash.jsonl'),
+          fixture('claude-result-json-2.1.337-glm-5.3-flash.json'),
           probe('vendors.glm_on_claude_code.calls.G3_resume'),
         ],
       },
@@ -195,7 +195,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
         note: '模型身份由机器输出自证：assistant.message.model 与 result.modelUsage["glm-5.3-flash"].canonicalModel = glm-5.3-flash（provider=firstParty）。',
         evidence: [
           fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
-          fixture('claude-result-json-2.1.337-glm-5.3-flash.jsonl'),
+          fixture('claude-result-json-2.1.337-glm-5.3-flash.json'),
         ],
       },
     },
