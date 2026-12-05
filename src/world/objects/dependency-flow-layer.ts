@@ -1,8 +1,11 @@
 /**
  * 文件职责：**把依赖接力光路画到战场上**（task_210_02 / M1②）——
  *   成功接通 = 青绿流光（循环流动）、失败断红 = 绯红断线（中间断口 + ✕）、
- *   未完成 = 灰色虚线（下游灰化）、缺失 = 琥珀紫虚线环 + 感叹号（诚实标缺失，不猜位置）。
- *   方案来源：task_210_02 任务卡「演示 M1②：联调依赖接力光路」。
+ *   未完成 = 灰色虚线（下游灰化）、缺失 = 琥珀紫虚线环 + 感叹号（诚实标缺失，不猜位置）；
+ *   flowing / blocked / broken 三态一律在 segment.to 补**静态方向箭头**（R2 父复核返修：
+ *   方向不能只靠流动脉冲暗示 —— 静态截图也必须能读出「上游 → 下游」；missing 不猜方向，
+ *   仍只在已知端画审计环）。
+ *   方案来源：task_210_02 任务卡「演示 M1②：联调依赖接力光路」+ 父 A/B 复核返修单（R2）。
  * 输入：Phaser 场景 + objects/dependency-flow.ts 的投影产物（DependencyFlowEdge[]）。
  * 输出：与光路边一一对应的显示节点（每边一块独立 Graphics）+ 全层共享至多一个流光时钟。
  * 禁止事项：
@@ -64,6 +67,13 @@ export interface DependencyFlowStyle {
   readonly brokenGapRatio: number;
   /** 断口 ✕ 记号的半臂长（px）。 */
   readonly breakMarkSize: number;
+  /**
+   * 方向箭头单臂沿线的长度（px；R2 父复核返修新增）。尖端落在 segment.to
+   * （该点已在目标区域边界外 EDGE_PAD 处），两臂向来向张开 —— 不压建筑主体。
+   */
+  readonly arrowArmLengthPx: number;
+  /** 方向箭头两臂的半开距（px，垂直于线方向；两臂 = 一枚「>」形箭头头部）。 */
+  readonly arrowArmSpreadPx: number;
   /** 未完成灰线的颜色（中性灰 = 地基灰，不冒充任何状态色）。 */
   readonly blockedColor: number;
   /** 灰虚线透明度。 */
@@ -96,6 +106,8 @@ export const DEPENDENCY_FLOW_STYLE: DependencyFlowStyle = Object.freeze({
   brokenAlpha: 0.6,
   brokenGapRatio: 0.12,
   breakMarkSize: 6,
+  arrowArmLengthPx: 8,
+  arrowArmSpreadPx: 4,
   blockedColor: DEFAULT_UNIT_COLOR,
   blockedAlpha: 0.4,
   dashLengthPx: 8,
@@ -181,15 +193,26 @@ export class DependencyFlowLayer {
   /** 建节点：一块独立 Graphics + 按状态定深度（缺失标记在建筑之上，光路线在建筑之下）。 */
   private createNode(edge: DependencyFlowEdge): FlowNode {
     const node: FlowNode = { graphic: this.scene.add.graphics(), edge };
-    node.graphic.setDepth(
-      edge.state === 'missing' ? DEPENDENCY_FLOW_DEPTH.marker : DEPENDENCY_FLOW_DEPTH.line
-    );
+    node.graphic.setDepth(this.depthFor(edge));
     this.nodes.set(edge.id, node);
     return node;
   }
 
+  /**
+   * 深度只由**当前**状态决定（R2 父复核返修）：缺失审计环在建筑之上（marker），
+   * 光路线在建筑之下（line）。why 每次重画都要重设：createNode 只在新建时定一次深，
+   * 同一条边 missing ↔ 非 missing 状态翻转后若不重设，深度残留 ——
+   * missing→其余停在 marker（光路盖到建筑上），其余→missing 停在 line（审计环被楼盖住）。
+   */
+  private depthFor(edge: DependencyFlowEdge): number {
+    return edge.state === 'missing' ? DEPENDENCY_FLOW_DEPTH.marker : DEPENDENCY_FLOW_DEPTH.line;
+  }
+
   /** 按边的状态画一遍（静态边只在 sync 时画；flowing 边另受 tick 驱动）。 */
   private drawNode(node: FlowNode): void {
+    // 深度跟现态重设（见 depthFor）—— 重画是状态切换的必经之路，在这里设一次，
+    // 新建路径（createNode）与翻转路径（复用节点重画）就都收敛到同一口径。
+    node.graphic.setDepth(this.depthFor(node.edge));
     switch (node.edge.state) {
       case 'flowing':
         this.drawFlowing(node);
@@ -206,13 +229,20 @@ export class DependencyFlowLayer {
     }
   }
 
-  /** 成功接通：暗色底线 + 沿线流动的脉冲（脉冲位置由共享 tick × id 相位解析算出）。 */
+  /** 成功接通：暗色底线 + 静态方向箭头 + 沿线流动的脉冲（脉冲位置由共享 tick × id 相位解析算出）。 */
   private drawFlowing(node: FlowNode): void {
     const segment = node.edge.segment;
     if (!segment) return;
     const graphic = node.graphic;
     graphic.clear();
     this.drawBaseLine(graphic, segment, this.style.flowColor, this.style.flowBaseAlpha);
+    // 静态方向箭头（R2）：脉冲只在流动时暗示方向，静态截图也要读得出上游 → 下游。
+    this.drawArrowHead(
+      graphic,
+      segment,
+      this.style.flowColor,
+      this.style.flowPulseAlpha
+    );
     const style = this.style;
     const period = style.flowPeriodMs;
     const phase = flowPhaseForId(node.edge.id, period);
@@ -226,7 +256,10 @@ export class DependencyFlowLayer {
     }
   }
 
-  /** 失败断红：绯红实线从两端画到中间断口为止，断口处一枚 ✕（铁律：失败不许看着像通）。 */
+  /**
+   * 失败断红：绯红实线从两端画到中间断口为止，断口处一枚 ✕（铁律：失败不许看着像通），
+   * segment.to 一枚红箭头 —— 失败也要读得出「是**这条**上游 → 下游断了」（R2 父复核返修）。
+   */
   private drawBroken(node: FlowNode): void {
     const segment = node.edge.segment;
     if (!segment) return;
@@ -238,22 +271,27 @@ export class DependencyFlowLayer {
     graphic.lineStyle(style.lineWidth, color, style.brokenAlpha);
     this.drawSubSegment(graphic, segment, 0, 0.5 - halfGap);
     this.drawSubSegment(graphic, segment, 0.5 + halfGap, 1);
-    // 断口 ✕：两笔短斜线交叉（与建筑工地红叉同一语言）。
+    // 断口 ✕：两笔短斜线交叉（与建筑工地红叉同一语言；标记级全透明度）。
     const mid = pointAt(segment, 0.5);
     const arm = style.breakMarkSize;
     graphic.lineStyle(style.lineWidth, color, 1);
     graphic.lineBetween(mid.x - arm, mid.y - arm, mid.x + arm, mid.y + arm);
     graphic.lineBetween(mid.x + arm, mid.y - arm, mid.x - arm, mid.y + arm);
+    // 断红箭头：同为标记级全透明度（与 ✕ 同一档），颜色跟随 broken 状态。
+    this.drawArrowHead(graphic, segment, color, 1);
   }
 
-  /** 未完成：灰色虚线（下游灰化 —— 还没被放行，不发亮）。 */
+  /** 未完成：灰色虚线（下游灰化 —— 还没被放行，不发亮）+ 灰色方向箭头（R2）。 */
   private drawBlocked(node: FlowNode): void {
     const segment = node.edge.segment;
     if (!segment) return;
     const graphic = node.graphic;
     graphic.clear();
-    graphic.lineStyle(this.style.lineWidth, this.style.blockedColor, this.style.blockedAlpha);
+    const style = this.style;
+    graphic.lineStyle(style.lineWidth, style.blockedColor, style.blockedAlpha);
     this.drawDashedSegment(graphic, segment);
+    // 灰箭头与灰虚线同色同透明度 —— 未完成不冒充成功，但方向必须可读。
+    this.drawArrowHead(graphic, segment, style.blockedColor, style.blockedAlpha);
   }
 
   /**
@@ -339,6 +377,45 @@ export class DependencyFlowLayer {
       );
       walked += stepLength;
     }
+  }
+
+  /**
+   * 方向箭头头部（R2 父复核返修）：尖端落在**既有 segment.to**（投影已把该点收在目标
+   * 区域边界外 EDGE_PAD 处 ⇒ 箭头天然不压建筑主体），两臂沿来向向后张开成「>」形 ——
+   * 整枚箭头几何上恒指向 segment.to。颜色/透明度由调用方按边状态给（跟随该边状态）。
+   * 零长 / 非有限长度线段方向未定义：不画箭头、不抛错（防御，正常布局不发生）。
+   */
+  private drawArrowHead(
+    graphic: Phaser.GameObjects.Graphics,
+    segment: FlowSegment,
+    color: number,
+    alpha: number
+  ): void {
+    const dx = segment.to.x - segment.from.x;
+    const dy = segment.to.y - segment.from.y;
+    const length = Math.hypot(dx, dy);
+    if (!(length > 0)) return;
+    const ux = dx / length;
+    const uy = dy / length;
+    const { arrowArmLengthPx, arrowArmSpreadPx, lineWidth } = this.style;
+    // 两臂共用底边中点：尖端向来向回退 armLen，再垂直张开 ±spread。
+    const baseX = segment.to.x - ux * arrowArmLengthPx;
+    const baseY = segment.to.y - uy * arrowArmLengthPx;
+    const perpX = -uy;
+    const perpY = ux;
+    graphic.lineStyle(lineWidth, color, alpha);
+    graphic.lineBetween(
+      segment.to.x,
+      segment.to.y,
+      baseX + perpX * arrowArmSpreadPx,
+      baseY + perpY * arrowArmSpreadPx
+    );
+    graphic.lineBetween(
+      segment.to.x,
+      segment.to.y,
+      baseX - perpX * arrowArmSpreadPx,
+      baseY - perpY * arrowArmSpreadPx
+    );
   }
 
   // ==========================================================================
