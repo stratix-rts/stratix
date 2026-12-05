@@ -93,6 +93,7 @@ import type {
   ReplayBeat,
   SelectionState,
   UnitView,
+  WorldState,
 } from '../../core/types';
 import { readCodeFxSources } from '../appearance/code-fx-sources';
 import { SPRITE_FX_SOURCES } from '../appearance/fx-sources.generated';
@@ -101,6 +102,7 @@ import type { UnitTaskPhase } from '../appearance/unit-animation';
 import {
   CAMERA_EVENT_INTERVAL_MS,
   createWorldBridge,
+  WORLD_STATE_READ_KEY,
   type TaskFxPhase,
   type WorldBridge,
   type WorldScenePort,
@@ -403,8 +405,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.focusLink = new FocusLinkLayer(this);
     this.directorFrame = new DirectorFrameLayer(this);
 
-    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿
-    this.bridge = createWorldBridge(this);
+    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿。
+    // ★ task_210_06 / R8：把组合根给的**世界状态读口**接上（registry 注入，缺省即没有）。
+    //   why 现在接：读口只是「取当前快照」的能力，此刻接与稍后接等价 ——
+    //   但**重放**必须等表现层齐了才能做（见 create() 末尾的 refresh）。
+    const readState = this.registry.get(WORLD_STATE_READ_KEY) as (() => WorldState) | undefined;
+    this.bridge = createWorldBridge(this, { readState });
 
     // 导演控制器（@since v3.3，task_081）：默认关闭，由 core 经 camera.director 事件开启。
     // 宿主把 Phaser 能力（补间 / 场景时钟 / 延时）注入 —— 编排逻辑本身零渲染依赖（可单测）。
@@ -527,6 +533,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       });
       this.nameplate.start(this.nameplateData());
     }
+
+    // ★ task_210_06 / R8：**主动重放当前世界态**（快照早于桥订阅到达时的确定性补丁）。
+    //   why 在**全部表现层与相机控制器装配之后**：重放走的是与总线同一份投影，
+    //   它会调 syncUnits / syncTasks / syncInstanceView ⇒ 建筑层、光路层、单位层、
+    //   相机控制器、副本名牌都得先在场（否则第一批数据打在空引用上）。
+    //   why 不能在桥构造时立刻做：那时 buildingLayer / dependencyFlowLayer / 相机控制器都还没建。
+    //   why 不会反复抢镜头：R7 的 FirstRegionFraming 闸门是**一次性**的 ——
+    //   首帧取景之后，后续 refresh / project.changed / POST_RENDER 都不再动相机。
+    this.bridge.refresh?.();
 
     this.input.on('pointerdown', this.onPointerDown, this);
     this.input.on('pointermove', this.onPointerMove, this);

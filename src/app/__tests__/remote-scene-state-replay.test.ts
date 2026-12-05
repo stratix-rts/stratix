@@ -427,3 +427,32 @@ describe('task_210_06 R3：main-entry.ts 装配契约（源码钉住）', () => 
     expect(block).toContain('cancelPendingSceneStateReplay?.()');
   });
 });
+
+// ============================================================================
+// R8：组合根注入**唯一**的世界状态读口（task_210_06 / R8）
+//
+// R3 的延迟重放只是「补发一次」—— 仍依赖时序运气（R7 连续两轮真实 A/B 的第二轮实测：
+// worldStore 已有 10 条任务，场景 mapBuildings 仍为 0）。R8 的确定性补丁 =
+// 组合根把 worldStore 的读口交给战场（registry 注入），战场在装配完成后主动重放一次。
+// ============================================================================
+
+describe('task_210_06 R8：世界状态读口的组合根接线', () => {
+  test('preBoot 注册表注入 worldStore 读口（真相唯一，world 不 import store）', () => {
+    expect(MAIN_ENTRY_SOURCE).toMatch(
+      /booting\.registry\.set\(WORLD_STATE_READ_KEY, \(\) => worldStore\.getState\(\)\)/
+    );
+    // 读的是**现读**的 worldStore（不缓存快照 ⇒ 不会过期成第二份真相）
+    expect(MAIN_ENTRY_SOURCE).not.toMatch(/WORLD_STATE_READ_KEY,\s*\(\)\s*=>\s*createInitialState/);
+  });
+
+  test('读口只接一次（不重复注入 ⇒ 不会有两个来源各说各话）', () => {
+    const matches = MAIN_ENTRY_SOURCE.match(/booting\.registry\.set\(WORLD_STATE_READ_KEY/g);
+    expect(matches).toHaveLength(1);
+  });
+
+  test('R3 的延迟重放接线原样保留（两套机制并存，互不替代）', () => {
+    expect(MAIN_ENTRY_SOURCE).toContain('scheduleRemoteSceneStateReplay(event.instanceId');
+    expect(MAIN_ENTRY_SOURCE).toContain('if (!remote)');
+    expect(MAIN_ENTRY_SOURCE).toContain('emitState(worldStore.getState())');
+  });
+});

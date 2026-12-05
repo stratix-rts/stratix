@@ -224,6 +224,9 @@ import { CODE_FX_SOURCES_KEY } from '../../world/appearance/code-fx-sources';
 import { FX_ASSET_BASE_URL_KEY, fxBaseUrl } from '../../world/appearance/fx-asset-path';
 import { FX_PALETTE_KEY } from '../../world/appearance/fx-palette';
 import { PartRegistry } from '../../world/appearance/part-registry';
+// 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
+//   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
+import { WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
 // 输入焦点探针键（@since v3.3，task_217 / IX-04）：画布键盘让路的事实来源（world 零 DOM，判在 app 层）。
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
@@ -1791,6 +1794,12 @@ async function boot(): Promise<void> {
         // 代码路由特效的调色板（@since v3.3，task_194 / AP-04）：皮肤 token 的热读结果。
         // why 在 app 层读：world 零 DOM —— getComputedStyle 只有组合根能碰（同上口径）。
         booting.registry.set(FX_PALETTE_KEY, readFxPaletteTokens(document));
+        // 世界状态读口（@since v3.3，task_210_06 / R8）：战场的**唯一**状态读口。
+        // why 注入「读口」而不是「快照」：快照会过期（真相随时在变），读口每次现取。
+        // why 在组合根接：world 只认识 core/types 与 core/bus —— store 只有组合根认识（铁律）。
+        // why 独立一个键：这条读口与「重放时机」无关（时机由场景自己裁决），
+        //   组合根只负责把读口交出去；快照早到 / 晚到由战场在装配完成后主动重放覆盖。
+        booting.registry.set(WORLD_STATE_READ_KEY, () => worldStore.getState());
       },
     },
   });
