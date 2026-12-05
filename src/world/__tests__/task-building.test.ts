@@ -6,7 +6,9 @@
  *   - 跳变识别：建筑「刚完工」只报一次、区域「刚点亮」只报一次（点亮是一次性过渡）；
  *   - 区域点亮口径：区域内全部完工 或 mission 收工（phase='done'）；
  *   - 未挂 mission 的普通派发落进「未归属任务」空地，不冒充某个区域；
- *   - 区域位置稳定：新增任务不漂移既有区域（占格不回收）。
+ *   - 区域位置稳定：新增任务不漂移既有区域（占格不回收）；
+ *   - 失败工地的标志与恢复：failed/cancelled 的 failed=true，恢复回
+ *     queued/building/done 后标志与状态正确、无假完成事件（task_210_01）。
  *
  * @jest-environment node
  */
@@ -234,6 +236,65 @@ describe('MapBoard：任务被认领的跳变（task_077 翻卡）', () => {
     const done = board.sync([makeMission('m1')], [makeTask('t1', 'completed', 'm1')]);
     expect(done.claimedBuildingIds).toEqual([]);
     expect(done.completedBuildingIds).toEqual(['t1']);
+  });
+});
+
+describe('MapBoard：失败工地的标志与恢复（task_210_01）', () => {
+  test('failed / cancelled → 仍是地基态但 failed=true；其他状态 failed=false', () => {
+    const board = new MapBoard();
+    const result = board.sync(
+      [makeMission('m1')],
+      [makeTask('t1', 'failed', 'm1'), makeTask('t2', 'cancelled', 'm1'), makeTask('t3', 'queued', 'm1')]
+    );
+    const byId = new Map(result.buildings.map((building) => [building.id, building]));
+    expect(byId.get('t1')?.state).toBe('foundation');
+    expect(byId.get('t1')?.failed).toBe(true);
+    expect(byId.get('t2')?.state).toBe('foundation');
+    expect(byId.get('t2')?.failed).toBe(true);
+    expect(byId.get('t3')?.state).toBe('foundation');
+    expect(byId.get('t3')?.failed).toBe(false);
+  });
+
+  test('queued → failed：state 不变（都是地基）但 failed 标志翻真，不报任何事件', () => {
+    const board = new MapBoard();
+    board.sync([makeMission('m1')], [makeTask('t1', 'queued', 'm1')]);
+    const failed = board.sync([makeMission('m1')], [makeTask('t1', 'failed', 'm1')]);
+    expect(failed.buildings[0].state).toBe('foundation');
+    expect(failed.buildings[0].failed).toBe(true);
+    expect(failed.completedBuildingIds).toEqual([]);
+    expect(failed.claimedBuildingIds).toEqual([]);
+  });
+
+  test('failed → queued：标志翻回 false，不报假完成/假认领事件', () => {
+    const board = new MapBoard();
+    board.sync([makeMission('m1')], [makeTask('t1', 'failed', 'm1')]);
+    const requeued = board.sync([makeMission('m1')], [makeTask('t1', 'queued', 'm1')]);
+    expect(requeued.buildings[0].state).toBe('foundation');
+    expect(requeued.buildings[0].failed).toBe(false);
+    expect(requeued.completedBuildingIds).toEqual([]);
+    expect(requeued.claimedBuildingIds).toEqual([]);
+  });
+
+  test('failed → building：重派后是真认领（报一次 claimed），failed 标志清除', () => {
+    const board = new MapBoard();
+    board.sync([makeMission('m1')], [makeTask('t1', 'failed', 'm1')]);
+    const running = board.sync([makeMission('m1')], [makeTask('t1', 'running', 'm1')]);
+    expect(running.buildings[0].state).toBe('building');
+    expect(running.buildings[0].failed).toBe(false);
+    expect(running.claimedBuildingIds).toEqual(['t1']);
+    const again = board.sync([makeMission('m1')], [makeTask('t1', 'running', 'm1')]);
+    expect(again.claimedBuildingIds).toEqual([]);
+  });
+
+  test('failed → completed：报一次真实完工，failed 标志清除；重复 sync 不再报（无假完成事件）', () => {
+    const board = new MapBoard();
+    board.sync([makeMission('m1')], [makeTask('t1', 'failed', 'm1')]);
+    const done = board.sync([makeMission('m1')], [makeTask('t1', 'completed', 'm1')]);
+    expect(done.buildings[0].state).toBe('done');
+    expect(done.buildings[0].failed).toBe(false);
+    expect(done.completedBuildingIds).toEqual(['t1']);
+    const again = board.sync([makeMission('m1')], [makeTask('t1', 'completed', 'm1')]);
+    expect(again.completedBuildingIds).toEqual([]);
   });
 });
 

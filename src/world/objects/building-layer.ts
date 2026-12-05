@@ -9,7 +9,11 @@
  *   2. import hud / app / vue —— 铁律：world 不认识 hud（色值走 world/theme 门面）；
  *   3. 每个建筑各开一个常驻定时器 —— 逐窗点亮用「一次性延时链」，
  *      画完即焚（perf：资源必须可清理，节点销毁时定时器一并撤掉）；
- *   4. 重复点亮同一个区域 —— 点亮是**一次性过渡**（MapBoard 只报一次跳变，本层再兜一层已点亮集合）。
+ *      失败烟雾是唯一的例外也是唯一的共享 timer（task_210_01）：全层至多一个，
+ *      有失败工地才跑，无失败即停掉并置空句柄，重复 sync 不叠加；
+ *   4. 重复点亮同一个区域 —— 点亮是**一次性过渡**（MapBoard 只报一次跳变，本层再兜一层已点亮集合）；
+ *   5. 只比 state 不比 failed 就跳过重画 —— queued↔failed/cancelled 的 state 都是地基，
+ *      failed 标志变化（红叉/烟雾的增删）必须同样触发重画（task_210_01 修的真实缺陷）。
  *
  * ★ 三态与 core 的对应（见 objects/task-building.ts 头注）：
  *   地基 = queued / failed / cancelled；施工 = running / awaiting_approval；完工 = completed。
@@ -41,6 +45,23 @@ export const BUILDING_DEPTH = Object.freeze({
 /** 窗户数量（2 列 × 3 行）。 */
 export const WINDOW_COUNT = 6;
 
+/** 失败烟雾的烟团数（克制：三团小烟，升起即散 —— 不做浓烟滚滚）。 */
+export const SMOKE_PUFF_COUNT = 3;
+
+/**
+ * 建筑 id → 烟雾循环内的确定性相位（ms，∈ [0, periodMs)）。
+ * why 不用 Math.random：多栋失败工地的烟要错开，但必须可复现（测试可断言、回放可重演）；
+ *   FNV-1a 哈希把 id 摊开到相位环上 —— 同一 id 恒定，不同 id 大概率错开。
+ */
+export function smokePhaseForId(id: string, periodMs: number): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < id.length; index += 1) {
+    hash ^= id.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return Math.abs(hash | 0) % periodMs;
+}
+
 /** 建筑层样式（可调参数集中一处，改观感只动这里）。 */
 export interface BuildingStyle {
   /** 地基框色（中性灰：调色板无灰，取 world/theme 的兜底灰）。 */
@@ -61,6 +82,10 @@ export interface BuildingStyle {
   readonly windowSize: number;
   /** 窗户逐个点亮的间隔（ms，DEMO-PLAN §5：200ms）。 */
   readonly windowIntervalMs: number;
+  /** 失败烟雾 tick 的步长（ms）—— 全层共享的那个烟雾 timer 用它计时。 */
+  readonly smokeTickMs: number;
+  /** 一团烟升起散掉一个循环的时长（ms；须为 smokeTickMs 的整数倍，相位环才无缝）。 */
+  readonly smokePeriodMs: number;
   /** 区域底色（装饰紫）。 */
   readonly regionColor: number;
   /** 区域未点亮时的底色透明度（5%）。 */
@@ -88,6 +113,8 @@ export const BUILDING_STYLE: BuildingStyle = Object.freeze({
   windowColor: WORLD_PALETTE.success,
   windowSize: 8,
   windowIntervalMs: 200,
+  smokeTickMs: 150,
+  smokePeriodMs: 1350,
   regionColor: WORLD_PALETTE.accent,
   regionAlphaFrom: 0.05,
   regionAlphaTo: 0.12,
@@ -102,6 +129,8 @@ interface BuildingNode {
   readonly container: Phaser.GameObjects.Container;
   readonly body: Phaser.GameObjects.Graphics;
   readonly crane: Phaser.GameObjects.Graphics | null;
+  /** 失败烟雾画布（仅失败工地绘制；烟雾 tick 只 clear/重画这一小块，不动建筑主体）。 */
+  readonly smoke: Phaser.GameObjects.Graphics;
   craneTween: Phaser.Tweens.Tween | null;
   /** 当态模型（重绘时按它取三态与失败标记）。 */
   building: MapBuilding;
@@ -130,6 +159,12 @@ export class BuildingLayer {
   private readonly style: BuildingStyle;
   private readonly buildings = new Map<string, BuildingNode>();
   private readonly regions = new Map<string, RegionNode>();
+  /** 失败工地的建筑 id 集合（烟雾 tick 只画这些 —— 非失败建筑零开销）。 */
+  private readonly failedIds = new Set<string>();
+  /** 全层共享的烟雾 timer（至多一个；没有失败工地即停掉并置空）。 */
+  private smokeTimer: Phaser.Time.TimerEvent | null = null;
+  /** 烟雾 tick 计数（烟雾相位的时钟；共享 timer 重开时归零）。 */
+  private smokeTicks = 0;
   private highlightedId: string | null = null;
   private highlightGraphic: Phaser.GameObjects.Graphics | null = null;
   private highlightTween: Phaser.Tweens.Tween | null = null;
@@ -158,6 +193,8 @@ export class BuildingLayer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.clearHighlight();
+    this.stopSmokeTimer();
+    this.failedIds.clear();
     for (const node of this.buildings.values()) this.disposeBuilding(node);
     this.buildings.clear();
     for (const node of this.regions.values()) node.rect.destroy();
@@ -296,7 +333,7 @@ export class BuildingLayer {
   // 内部：建筑
   // ==========================================================================
 
-  /** 建筑节点对账：新建 / 换态重画 / 销节点。 */
+  /** 建筑节点对账：新建 / 换态或换失败标记重画 / 销节点。 */
   private syncBuildings(buildings: readonly MapBuilding[]): void {
     const live = new Set<string>();
     for (const building of buildings) {
@@ -305,13 +342,17 @@ export class BuildingLayer {
       if (!node) {
         node = this.createBuilding(building);
         this.buildings.set(building.id, node);
+        this.applyFailure(node, building.failed);
         this.drawBuilding(node);
         continue;
       }
-      if (node.building.state !== building.state) {
+      // failed 标志与 state 同判：queued↔failed/cancelled 的 state 都是地基，
+      // 只比 state 会漏掉红叉/烟雾的增删（task_210_01 的真实缺陷）。
+      if (node.building.state !== building.state || node.building.failed !== building.failed) {
         node.building = building;
         node.litWindows = 0;
         this.stopCrane(node);
+        this.applyFailure(node, building.failed);
         this.drawBuilding(node);
       } else {
         node.building = building;
@@ -324,9 +365,11 @@ export class BuildingLayer {
       this.disposeBuilding(node);
       this.buildings.delete(id);
     }
+    // 兜底对账（幂等）：上面删节点路径可能清空了失败集合，共享 timer 该停就停。
+    this.reconcileSmokeTimer();
   }
 
-  /** 建节点：主体 + 吊臂（吊臂单独一个 Graphics，绕自身枢轴旋转不带动脚手架）。 */
+  /** 建节点：主体 + 吊臂 + 烟雾画布（吊臂/烟雾各自单独 Graphics，重画互不牵连）。 */
   private createBuilding(building: MapBuilding): BuildingNode {
     const container = this.scene.add.container(building.x, building.y);
     container.setDepth(BUILDING_DEPTH.building);
@@ -335,10 +378,13 @@ export class BuildingLayer {
     const crane = this.scene.add.graphics();
     crane.setPosition(0, -BUILDING_SIZE / 2 - 6);
     container.add(crane);
+    const smoke = this.scene.add.graphics();
+    container.add(smoke);
     return {
       container,
       body,
       crane,
+      smoke,
       craneTween: null,
       building,
       litWindows: 0,
@@ -430,6 +476,83 @@ export class BuildingLayer {
     }
   }
 
+  // ==========================================================================
+  // 内部：失败烟雾（task_210_01）—— 全层共享至多一个 timer，tick 只画失败节点
+  // ==========================================================================
+
+  /**
+   * 失败标记落地：红叉由 drawBuilding 画；这里管烟雾的进出场与共享 timer 的开停。
+   * failed=true 时先画一帧（不等下一个 tick 才见烟）。
+   */
+  private applyFailure(node: BuildingNode, failed: boolean): void {
+    if (failed) {
+      this.failedIds.add(node.building.id);
+      this.drawSmoke(node);
+    } else {
+      this.failedIds.delete(node.building.id);
+      node.smoke.clear();
+    }
+    this.reconcileSmokeTimer();
+  }
+
+  /**
+   * 共享烟雾 timer 对账：有失败工地才跑（全层至多一个，重复对账不叠加）；
+   * 没有失败工地就停掉并置空句柄（不留空转的 tick）。
+   */
+  private reconcileSmokeTimer(): void {
+    if (this.destroyed) return;
+    if (this.failedIds.size > 0) {
+      if (this.smokeTimer) return;
+      this.smokeTicks = 0;
+      this.smokeTimer = this.scene.time.addEvent({
+        delay: this.style.smokeTickMs,
+        repeat: -1,
+        callback: () => this.tickSmoke(),
+      });
+      return;
+    }
+    this.stopSmokeTimer();
+  }
+
+  /** 停掉共享烟雾 timer（句柄必须置空 —— 否则销毁后残留的 timer 还在 tick）。 */
+  private stopSmokeTimer(): void {
+    if (!this.smokeTimer) return;
+    this.smokeTimer.remove(false);
+    this.smokeTimer = null;
+  }
+
+  /** 烟雾 tick：只重画失败节点的烟雾（一小块 Graphics），非失败建筑零开销。 */
+  private tickSmoke(): void {
+    if (this.destroyed) return;
+    this.smokeTicks += 1;
+    for (const id of this.failedIds) {
+      const node = this.buildings.get(id);
+      if (node) this.drawSmoke(node);
+    }
+  }
+
+  /**
+   * 失败烟雾：SMOKE_PUFF_COUNT 团灰烟从工地上缘升起、随风右偏、顶端淡出。
+   * 全部形状由「tick × 步长 + id 相位」解析算出（smokePhaseForId），禁 Math.random —— 测试可复现。
+   */
+  private drawSmoke(node: BuildingNode): void {
+    const smoke = node.smoke;
+    smoke.clear();
+    const period = this.style.smokePeriodMs;
+    const phase = smokePhaseForId(node.building.id, period);
+    const t = ((this.smokeTicks * this.style.smokeTickMs + phase) % period) / period;
+    const top = -BUILDING_SIZE / 2;
+    for (let puff = 0; puff < SMOKE_PUFF_COUNT; puff += 1) {
+      const progress = (t + puff / SMOKE_PUFF_COUNT) % 1;
+      const x = -4 + puff * 4 + progress * 5;
+      const y = top - 4 - progress * 16;
+      const radius = 2.5 + progress * 2.5;
+      const alpha = Math.sin(Math.PI * progress) * 0.3;
+      smoke.fillStyle(this.style.foundationColor, alpha);
+      smoke.fillCircle(x, y, radius);
+    }
+  }
+
   /** 完工：实心小塔 + 窗户（逐个点亮）+ 屋顶灯（全部点亮后亮起）。 */
   private drawTower(graphic: Phaser.GameObjects.Graphics, litWindows: number): void {
     const bodyColor = this.style.bodyColor;
@@ -487,8 +610,9 @@ export class BuildingLayer {
     node.timers.length = 0;
   }
 
-  /** 销毁节点（显示对象 + 定时器 + 吊臂 tween）。 */
+  /** 销毁节点（显示对象 + 定时器 + 吊臂 tween + 失败集合登记）。 */
   private disposeBuilding(node: BuildingNode): void {
+    this.failedIds.delete(node.building.id);
     this.clearTimers(node);
     this.stopCrane(node);
     node.container.destroy();
