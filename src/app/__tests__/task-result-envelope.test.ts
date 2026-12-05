@@ -116,12 +116,14 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   const lifecycle = createNodeTaskWorkspaceLifecycle({
     dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
   });
+  const persistedVerificationCommand =
+    'node -e "console.log(\'persisted verification\'); console.log(\'Test Suites: 59 passed, 59 total\'); console.log(\'Tests:       833 passed, 833 total\')"';
   const lease = await lifecycle.prepare({
     taskId: 'task_g2', sourceCwd: repo, workspace: {
       retain: true,
       delivery: {
         allowedPaths: ['tracked.txt', 'new-dir'], forbiddenPaths: ['new-dir/blocked.txt'],
-        verificationCommands: ['node -e "console.log(\'persisted verification\')"'],
+        verificationCommands: [persistedVerificationCommand],
       },
     },
   });
@@ -140,6 +142,8 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   const beforeRestart = await first.get('task_g2');
   const reconstructed = createNodeTaskResultService({ db, dataDir, store: createStore() });
   const afterRestart = await reconstructed.get('task_g2');
+  const persistedStdout =
+    'persisted verification\nTest Suites: 59 passed, 59 total\nTests:       833 passed, 833 total\n';
   expect(afterRestart).toMatchObject({
     status: 'completed', failureCode: null,
     writeScope: {
@@ -149,15 +153,76 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
     g2: {
       status: 'passed', failureCode: null, baseCommit: lease.baseCommit,
       changes: ['new-dir/untracked.txt', 'tracked.txt'], auditPath: review!.auditPath,
-      verification: [{ cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: 'persisted verification\n', stderr: '' }],
+      verification: [{ cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: persistedStdout, stderr: '' }],
     },
     verification: {
-      command: 'node -e "console.log(\'persisted verification\')"', exitCode: 0,
+      command: persistedVerificationCommand, exitCode: 0,
+      passed: 833, failed: null, skipped: null,
       logPath: review!.auditPath,
     },
   });
+  // 同一 G2 命令、同一日志：顶层计数与所选 record 同源（833 而非 59+833=892）。
+  expect(afterRestart?.verification.passed).toBe(833);
+  expect(afterRestart?.verification.command).toBe(afterRestart?.g2?.verification[0]?.command);
   expect(afterRestart?.g2).toEqual(beforeRestart?.g2);
   await expect(readFile(afterRestart!.g2!.auditPath, 'utf8')).resolves.toContain('persisted verification');
+  db.close();
+});
+
+test('G2 失败优先选择不变：顶层计数只取所选 record 自己的日志，最后一条成功日志不串数', async () => {
+  const repo = await temp('stratix-result-priority-repo-');
+  const dataDir = await temp('stratix-result-priority-data-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'priority@example.invalid');
+  git(repo, 'config', 'user.name', 'Priority Test');
+  await writeFile(path.join(repo, 'tracked.txt'), 'old\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  const failedCommand = 'node -e "console.error(\'Tests: 2 failed, 3 passed, 5 total\'); process.exit(1)"';
+  const jestCommand =
+    'node -e "console.log(\'Test Suites: 59 passed, 59 total\'); console.log(\'Tests:       833 passed, 833 total\')"';
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_priority', sourceCwd: repo, workspace: {
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: [failedCommand, jestCommand],
+      },
+    },
+  });
+  const review = await lease.reviewDelivery();
+  expect(review?.status).toBe('failed');
+  expect(review?.failureCode).toBe('verification_failed');
+  await lease.settle({ outcome: 'failed', sessionLog: '{"type":"completed"}\n' });
+
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_priority', status: 'failed', output: '交付验证失败：exit=1', endedAt: 2 }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const result = await service.get('task_priority');
+  expect(result).toMatchObject({
+    status: 'failed',
+    verification: {
+      command: failedCommand, exitCode: 1,
+      passed: 3, failed: 2, skipped: null,
+      logPath: review!.auditPath,
+    },
+    g2: {
+      status: 'failed', failureCode: 'verification_failed',
+      verification: [
+        { command: failedCommand, exitCode: 1, stdout: '', stderr: 'Tests: 2 failed, 3 passed, 5 total\n' },
+        { command: jestCommand, exitCode: 0, stdout: 'Test Suites: 59 passed, 59 total\nTests:       833 passed, 833 total\n' },
+      ],
+    },
+  });
+  // 失败 record 排在第一条：顶层计数来自它自己的日志（passed=3/failed=2），
+  // 而不是"最后一条"成功日志里的 833 —— 选择语义与计数同源性同时被钉住。
+  expect(result?.verification.passed).toBe(3);
+  expect(result?.verification.failed).toBe(2);
   db.close();
 });
 
