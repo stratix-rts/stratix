@@ -1,0 +1,285 @@
+import {
+  DEFAULT_INSTANCE_ID,
+  MAX_MISSION_CHECKPOINTS,
+  MAX_MISSION_DEPENDENCIES,
+  MAX_SELECTION_SIZE,
+  type ConfirmDecision,
+  type MissionBrief,
+  type MissionPhase,
+  type MissionPriority,
+  type MissionView,
+  type ProjectInstanceId,
+} from './types';
+
+export type MissionErrorCode = 'illegal-transition';
+
+export interface MissionTransition {
+  readonly next: MissionView;
+  readonly changed: boolean;
+  readonly error?: MissionErrorCode;
+}
+
+export type MissionAction =
+  | { type: 'assign'; unitIds: readonly string[] }
+  | { type: 'decide'; decision: ConfirmDecision }
+  | { type: 'start' }
+  | { type: 'complete' }
+  | { type: 'cancel' };
+
+const TERMINAL_PHASES: readonly MissionPhase[] = ['done', 'cancelled'];
+const COMPLETED_STATUSES: readonly string[] = ['completed', 'success', 'finalized', 'done'];
+
+export function isTerminalPhase(phase: MissionPhase): boolean {
+  return TERMINAL_PHASES.includes(phase);
+}
+
+export function isDependencyStatusSatisfied(status: string): boolean {
+  return COMPLETED_STATUSES.includes(status) || status === 'cancelled';
+}
+
+export function canRemoveMission(mission: MissionView): boolean {
+  return mission.phase === 'draft' || mission.phase === 'pending';
+}
+
+export function isActivePhase(phase: MissionPhase): boolean {
+  return !isTerminalPhase(phase);
+}
+
+function normalizeUnitIds(unitIds: readonly string[]): string[] {
+  return Array.from(new Set(unitIds.filter((id) => id.length > 0))).slice(0, MAX_SELECTION_SIZE);
+}
+
+function sameMembers(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(b);
+  return a.every((id) => set.has(id));
+}
+
+function reject(current: MissionView): MissionTransition {
+  return { next: current, changed: false, error: 'illegal-transition' };
+}
+
+function move(
+  current: MissionView,
+  phase: MissionPhase,
+  patch: Partial<MissionView> = {},
+): MissionTransition {
+  return { next: { ...current, ...patch, phase }, changed: true };
+}
+
+const BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
+
+export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {
+  if (!brief) return undefined;
+  const next: { -readonly [K in keyof MissionBrief]?: string } = {};
+  for (const field of BRIEF_FIELDS) {
+    const raw = brief[field];
+    if (raw === undefined) continue;
+    const value = raw.trim();
+    if (value.length > 0) next[field] = value;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function normalizeDependsOn(
+  dependsOn: readonly string[] | undefined,
+  selfId: string,
+): string[] | undefined {
+  if (!dependsOn || dependsOn.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of dependsOn) {
+    if (id.length === 0 || id === selfId || seen.has(id)) continue;
+    if (out.length >= MAX_MISSION_DEPENDENCIES) break;
+    seen.add(id);
+    out.push(id);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function createMission(input: {
+  readonly id: string;
+  readonly title: string;
+  readonly unitIds: readonly string[];
+  readonly createdAt: number;
+  readonly brief?: MissionBrief;
+  readonly dependsOn?: readonly string[];
+  readonly priority?: MissionPriority;
+  readonly instanceId?: ProjectInstanceId | null;
+}): MissionView {
+  const unitIds = normalizeUnitIds(input.unitIds);
+  const brief = normalizeBrief(input.brief);
+  const dependsOn = normalizeDependsOn(input.dependsOn, input.id);
+  return {
+    id: input.id,
+    title: input.title,
+    unitIds,
+    createdAt: input.createdAt,
+    phase: unitIds.length > 0 ? 'pending' : 'draft',
+    ...(input.priority ? { priority: input.priority } : {}),
+    ...(brief ? { brief } : {}),
+    ...(dependsOn ? { dependsOn } : {}),
+    ...(input.instanceId !== undefined && input.instanceId !== null
+      ? { instanceId: input.instanceId }
+      : {}),
+  };
+}
+
+export function applyMissionAction(current: MissionView, action: MissionAction): MissionTransition {
+  if (isTerminalPhase(current.phase)) return reject(current);
+
+  switch (action.type) {
+    case 'assign': {
+      if (current.phase !== 'draft' && current.phase !== 'pending') return reject(current);
+      const unitIds = normalizeUnitIds(action.unitIds);
+      const phase: MissionPhase = unitIds.length > 0 ? 'pending' : 'draft';
+      if (sameMembers(current.unitIds, unitIds) && current.phase === phase) {
+        return { next: current, changed: false };
+      }
+      return move(current, phase, { unitIds });
+    }
+    case 'decide': {
+      if (current.phase !== 'pending') return reject(current);
+      return action.decision === 'accept'
+        ? move(current, 'confirmed')
+        : move(current, 'cancelled');
+    }
+    case 'start': {
+      if (current.phase !== 'confirmed') return reject(current);
+      return move(current, 'running');
+    }
+    case 'complete': {
+      if (current.phase !== 'running') return reject(current);
+      return move(current, 'done');
+    }
+    case 'cancel': {
+      return move(current, 'cancelled');
+    }
+  }
+}
+
+export function appendMissionCheckpoint(
+  current: MissionView,
+  note: string,
+  at: number,
+): MissionTransition {
+  if (isTerminalPhase(current.phase)) return reject(current);
+  const checkpoints = [...(current.checkpoints ?? []), { at, note }];
+  const trimmed = checkpoints.length > MAX_MISSION_CHECKPOINTS
+    ? checkpoints.slice(checkpoints.length - MAX_MISSION_CHECKPOINTS)
+    : checkpoints;
+  return { next: { ...current, checkpoints: trimmed }, changed: true };
+}
+
+export function renameMission(current: MissionView, title: string): MissionTransition {
+  if (isTerminalPhase(current.phase)) return reject(current);
+  const next = title.trim();
+  if (next.length === 0) return reject(current);
+  if (next === current.title) return { next: current, changed: false };
+  return { next: { ...current, title: next }, changed: true };
+}
+
+export function isMissionUnlocked(
+  mission: MissionView,
+  allMissions: readonly MissionView[],
+): boolean {
+  return findMissingDependencies(mission, allMissions).length === 0;
+}
+
+export interface MissionDependencyStatus {
+  readonly id: string;
+  readonly shortId: string;
+  readonly title: string | null;
+  readonly phase: MissionPhase | null;
+  readonly satisfied: boolean;
+}
+
+function scopeOf(instanceId?: ProjectInstanceId | null): ProjectInstanceId {
+  return instanceId ?? DEFAULT_INSTANCE_ID;
+}
+
+function filterInstanceScope<T extends { readonly instanceId?: ProjectInstanceId | null }>(
+  items: readonly T[],
+  instanceId?: ProjectInstanceId | null,
+): T[] {
+  const scope = scopeOf(instanceId);
+  return items.filter((item) => scopeOf(item.instanceId) === scope);
+}
+
+export function resolveMissionDependencies(
+  mission: MissionView,
+  allMissions: readonly MissionView[],
+): MissionDependencyStatus[] {
+  const dependsOn = mission.dependsOn ?? [];
+  if (dependsOn.length === 0) return [];
+  const byId = new Map(
+    filterInstanceScope(allMissions, scopeOf(mission.instanceId)).map((item) => [item.id, item]),
+  );
+  return dependsOn.map((depId) => {
+    const dep = byId.get(depId);
+    const satisfied = depId === mission.id
+      ? false
+      : dep
+        ? isDependencyStatusSatisfied(dep.phase)
+        : true;
+    return {
+      id: depId,
+      shortId: shortMissionId(depId),
+      title: dep?.title ?? null,
+      phase: dep?.phase ?? null,
+      satisfied,
+    };
+  });
+}
+
+export function findMissingDependencies(
+  mission: MissionView,
+  allMissions: readonly MissionView[],
+): string[] {
+  return resolveMissionDependencies(mission, allMissions)
+    .filter((dep) => !dep.satisfied)
+    .map((dep) => dep.id);
+}
+
+export function shortMissionId(id: string): string {
+  const trimmed = id.trim();
+  const parts = trimmed.split('_');
+  if (parts.length < 2) return trimmed;
+  const head = parts[0];
+  const tail = parts[parts.length - 1];
+  if (!head || !tail) return trimmed;
+  return `${head}_${tail}`;
+}
+
+export function collectNewlyUnlocked(
+  before: readonly MissionView[],
+  after: readonly MissionView[],
+  finishedId: string,
+): MissionView[] {
+  const beforeById = new Map(before.map((mission) => [mission.id, mission]));
+  const unlocked: MissionView[] = [];
+  for (const mission of after) {
+    if (mission.id === finishedId) continue;
+    if (!(mission.dependsOn ?? []).includes(finishedId)) continue;
+    const previous = beforeById.get(mission.id);
+    const wasUnlocked = previous ? isMissionUnlocked(previous, before) : false;
+    if (wasUnlocked) continue;
+    if (isMissionUnlocked(mission, after)) unlocked.push(mission);
+  }
+  return unlocked;
+}
+
+export function dropSettledMissions(
+  missions: readonly MissionView[],
+  keep: number,
+): MissionView[] {
+  const drop = new Set<number>();
+  let remaining = missions.length;
+  for (let i = 0; i < missions.length && remaining > keep; i += 1) {
+    if (isTerminalPhase(missions[i].phase)) {
+      drop.add(i);
+      remaining -= 1;
+    }
+  }
+  return drop.size === 0 ? missions.slice() : missions.filter((_, i) => !drop.has(i));
+}
