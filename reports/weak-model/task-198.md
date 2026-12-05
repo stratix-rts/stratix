@@ -40,3 +40,26 @@
 
 - 本单只完成 service HTTP 读口的可选过滤；客户端 `task-service-client.ts`、渲染层和旧 IPC 回退路均未改，客户端尚不会自动携带当前副本 id。
 - 非字符串或空串 `instanceId` 不报错，按本单契约视为未过滤；`limit` 的既有校验与收紧规则不变。
+
+## 父复核记录（收口）
+
+- 父会话已亲自逐行复核实现、测试和调用契约：可选 `instanceId` 从 HTTP 路由经 ServiceStorage 传到既有 DAO；缺省或空串保持全副本读取，旧式二参直调保持兼容。
+- 未修改客户端、旧 IPC、DAO、core、状态机或 UI，符合 task_198 的第一刀边界。
+- 一次通过率：**首轮 0 轮差异返修通过父复核**。本次仅追加报告收口记录，不计为代码返修。
+
+### 父复核实际验收结果
+
+| 命令或检查 | 真实结果 |
+| --- | --- |
+| `npm run typecheck` | 退出码 0。 |
+| `npm run typecheck:app` | 退出码 0。 |
+| `npm run typecheck:tests` | 退出码 0。 |
+| 相关 3 个测试 suites | 3/3 suites、19/19 tests 全通过。 |
+| `npm test -- --runInBand --silent` | 退出码 0；424/424 suites，6551 passed，6 skipped，6557 total，125.57s，0 failed。 |
+| `npm run build` | 退出码 0；仅有既有大 chunk 警告。 |
+| 两个改动实现文件 ESLint | 0 errors / 0 warnings；worker 记录中的 3 个 warnings 均为既有测试文件 ignore 提示。 |
+| `git diff --check e88185c6..HEAD` | 通过；改动严格只有 5 个合同内文件（实现 2、测试 2、报告 1），0 越界，无 UI 改动。 |
+
+### 父复核结论
+
+实现可由父会话合并。本报告任务不声称已经 push、开 PR、merge、发版或完成真机验证。
