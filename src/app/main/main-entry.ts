@@ -372,6 +372,14 @@ function must<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+export function projectEnterCommandForWorldEvent(
+  event: WorldEvent,
+): Extract<HudCommand, { type: 'project.enter' }> | null {
+  return event.type === 'project.click'
+    ? { type: 'project.enter', instanceId: event.instanceId }
+    : null;
+}
+
 /**
  * preload 暴露的检测接口（形状取自 src/electron/preload.ts 的 agentDetection）。
  * why 这里自己声明一份而不是 import preload 的类型：preload 依赖 electron 模块，
@@ -655,6 +663,10 @@ async function boot(): Promise<void> {
     backendPreferences?: typeof backendPreferences;
   }).copilotAgents = copilotAgents;
   (adapter as typeof adapter & { backendPreferences?: typeof backendPreferences }).backendPreferences = backendPreferences;
+  const stopProjectOverviewClick = onWorldEvent((event) => {
+    const command = projectEnterCommandForWorldEvent(event);
+    if (command) adapter.dispatch(command);
+  });
 
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
   // why 需要：浏览器里没有 Electron 的 agent 探测 → 首启向导起不来 → 自动化没法自己建角色，
@@ -2092,6 +2104,7 @@ async function boot(): Promise<void> {
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
       stopProjectFocusMemory();
+      stopProjectOverviewClick();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopSceneSwitch();
       // 远程场景态补发（task_210_06 R3）：撤掉尚未触发的延迟回调（不留悬空定时器）。

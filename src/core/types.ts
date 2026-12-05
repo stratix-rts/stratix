@@ -1219,6 +1219,17 @@ export interface ProjectView {
  * why 与 ProjectView 分开：主仓与 worktree 的 id / 名字 / 契约完全相同，
  *   但路径、运行态、任务史各不相同 —— 合成一个类型就没有「同源不同物」的表达力。
  */
+export interface ProjectInstanceOverviewSummary {
+  /** Atlas 单实例口径的活动摘要；不代表 Agent 在线状态。 */
+  readonly active: boolean;
+  /** 该实例自己的未终结任务数。 */
+  readonly activeTaskCount: number;
+  /** 该实例自己的目录、服务或审批异常摘要。 */
+  readonly hasAnomaly: boolean;
+  /** 该实例自己的目录可达性摘要。 */
+  readonly directoryMissing: boolean;
+}
+
 export interface ProjectInstanceView {
   /** 实例稳定 id（注册表分配，路径移动后不变）。 */
   readonly instanceId: ProjectInstanceId;
@@ -1264,6 +1275,11 @@ export interface ProjectInstanceView {
     /** 当前分支名（短名，如 `demo/v3.3`）；null / 缺省 = 未知或不在分支上（detached HEAD）。 */
     readonly branch?: string | null;
   };
+  /**
+   * @since task_239_02_01 可选的实例级只读摘要，可由 Atlas 投影或 world-sync 快照透传。
+   * 缺省 = 当前快照没有该副本的实体/摘要，读取方必须显示未知，不得把缺省当成 0 或离线。
+   */
+  readonly overview?: ProjectInstanceOverviewSummary;
 }
 
 /**
@@ -2037,6 +2053,11 @@ export interface ReplayBeat {
 
 export type WorldEvent =
   | { type: 'unit.click'; unitId: string; mods: ClickMods }
+  /**
+   * @since task_239_02_01 RTS 全项目总览里的有效项目标记点击。
+   * world 只上报表现层命中；组合根翻译成既有 project.enter，core 不在这里复制进入裁决。
+   */
+  | { type: 'project.click'; instanceId: ProjectInstanceId }
   /**
    * @since v3.3（task_214 / IX-03）画布双击 agent → 打开该 agent 的**单独聊天框**。
    *   发出方是 world（画布双击命中单位）；消费者是 HUD 聊天抽屉 —— 但**不直接**给 HUD：

@@ -18,6 +18,7 @@ import {
   type CharacterTask,
   type ClickMods,
   type MissionView,
+  type ProjectInstanceView,
   type UnitView,
   type WorldEvent,
   type WorldState,
@@ -1010,6 +1011,92 @@ describe('bridge 按 instanceId 过滤（task_184 / M1-10）', () => {
 
     emitState(stateWith({ activeInstanceId: null }));
     expect(bridge.scope()).toBe(DEFAULT_INSTANCE_ID);
+  });
+});
+
+describe('全项目总览 state → DTO（task_239_02_01）', () => {
+  function instance(instanceId: string, patch: Partial<ProjectInstanceView> = {}): ProjectInstanceView {
+    return {
+      instanceId,
+      projectId: `spx_${instanceId}`,
+      path: `/work/${instanceId}`,
+      title: `${instanceId} 标题`,
+      lastOpenedAt: 1,
+      pinned: false,
+      archived: false,
+      status: 'idle',
+      ...patch,
+    };
+  }
+
+  test('当前副本用真实实体派生，其他副本只读自己的摘要，不跨副本借任务', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const port: WorldScenePort = {
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    };
+    const bridge = createWorldBridge(port, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const running = (id: string, instanceId: string): CharacterTask => ({
+      id,
+      characterId: 'ch',
+      prompt: id,
+      status: 'running',
+      createdAt: 9_999,
+      startedAt: 9_999,
+      endedAt: null,
+      output: '',
+      instanceId,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+        { id: 'spx_wsp_b', name: 'Beta', description: '', formatVersion: 1 },
+        { id: 'spx_wsp_c', name: 'Gamma', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: false, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      tasks: [running('task_a', 'wsp_a'), running('task_b', 'wsp_b')],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    expect(syncs[0]).toEqual([
+      expect.objectContaining({ instanceId: 'wsp_a', projectName: 'Alpha', current: true, active: true, activeTaskCount: 1 }),
+      expect.objectContaining({ instanceId: 'wsp_b', projectName: 'Beta', current: false, active: false, activeTaskCount: 7 }),
+      expect.objectContaining({ instanceId: 'wsp_c', projectName: 'Gamma', current: false, active: null, activeTaskCount: null, hasAnomaly: null }),
+    ]);
+  });
+
+  test('已收到的空项目清单原样派生为空数组', () => {
+    const syncs: number[] = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items.length),
+    });
+    stops.push(() => bridge.destroy());
+
+    emitState(stateWith({ projectInstances: [] }));
+    expect(syncs).toEqual([0]);
+  });
+
+  test('projectClick 发出真实 instanceId；destroy 后不派', () => {
+    const { port } = createFakePort();
+    const bridge = createWorldBridge(port);
+    const { events, stop } = collectWorldEvents();
+    stops.push(stop);
+
+    bridge.projectClick('wsp_real');
+    expect(events).toEqual([{ type: 'project.click', instanceId: 'wsp_real' }]);
+    bridge.destroy();
+    bridge.projectClick('wsp_late');
+    expect(events).toHaveLength(1);
   });
 });
 
