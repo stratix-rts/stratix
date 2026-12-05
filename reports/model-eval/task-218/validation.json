@@ -1,0 +1,47 @@
+{
+  "all_passed": true,
+  "groups": {
+    "official-kimi": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "succeeded",
+      "wallclock_ms": 24742
+    },
+    "official-minimax": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "failed",
+      "wallclock_ms": 27991
+    },
+    "official-glm": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "failed",
+      "wallclock_ms": 26655
+    },
+    "cc-kimi": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "succeeded",
+      "wallclock_ms": 30883
+    },
+    "cc-minimax": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "succeeded",
+      "wallclock_ms": 111615
+    },
+    "cc-glm": {
+      "required_keys": true,
+      "raw_answer_match": true,
+      "credential_pattern_absent": true,
+      "status": "succeeded",
+      "wallclock_ms": 40692
+    }
+  }
+}

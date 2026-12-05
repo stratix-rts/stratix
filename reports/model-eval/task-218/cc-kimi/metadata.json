@@ -1,0 +1,75 @@
+{
+  "group": "cc-kimi",
+  "harness": "Claude Code Harness",
+  "model_requested": "kimi/k3.1-pro",
+  "model_observed": "kimi/k3.1-pro",
+  "transport": "http",
+  "status": "succeeded",
+  "started_at": "2026-12-05T23:34:41+08:00",
+  "completed_at": "2026-12-05T23:35:12+08:00",
+  "wallclock_ms": 30883,
+  "exit_code": 0,
+  "http_status": null,
+  "usage": {
+    "input_tokens": 9861,
+    "output_tokens": 1371,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "thinking_tokens": 974,
+    "service_tier": "standard",
+    "web_search_requests": 0,
+    "web_fetch_requests": 0,
+    "by_model": {
+      "kimi/k3.1-pro": {
+        "inputTokens": 9861,
+        "outputTokens": 1371,
+        "cacheReadInputTokens": 0,
+        "cacheCreationInputTokens": 0,
+        "thinkingTokens": 974,
+        "contextWindow": 262144,
+        "maxOutputTokens": 32000,
+        "canonicalModel": "kimi/k3.1-pro",
+        "provider": "firstParty"
+      }
+    },
+    "source": "claude-code --output-format json 'result' payload (usage / modelUsage)"
+  },
+  "cost": {
+    "total_cost_usd": 0.08358,
+    "currency": "USD",
+    "cost_basis": "unknown",
+    "source": "claude-code total_cost_usd (modelUsage.costUSD identical)"
+  },
+  "error": null,
+  "command_semantics": {
+    "runner": "/tmp/cc-kimi-run.sh (bash, one-shot, no retry)",
+    "argv": [
+      "claude",
+      "-p",
+      "--model",
+      "kimi/k3.1-pro",
+      "--output-format",
+      "json",
+      "--permission-mode",
+      "dontAsk",
+      "--permission-prompts",
+      "none",
+      "--disallowedTools",
+      "Bash Read Write Edit Glob Grep WebFetch WebSearch Task NotebookEdit"
+    ],
+    "stdin": "verbatim task prompt (UTF-8 file /tmp/cc-kimi-prompt.txt), no appended scoring hints",
+    "stdout": "reports/model-eval/task-218/cc-kimi/raw-output.txt (raw bytes of --output-format json result)",
+    "stderr": "reports/model-eval/task-218/cc-kimi/stderr.txt (raw bytes)",
+    "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796484795122_8/worktree",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "/tmp/cc-kimi-cfg",
+      "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
+      "ANTHROPIC_API_KEY": "<read from secret-tool in-shell, exported to child process only, not logged>",
+      "ANTHROPIC_AUTH_TOKEN": "<same value as ANTHROPIC_API_KEY, same handling>"
+    },
+    "isolation": "fresh CLAUDE_CONFIG_DIR created via 'install -d -m 700 /tmp/cc-kimi-cfg'; ~/.claude/settings.json never read or written; no other task-218 group directory or /home/hotjp/Work/stratix-docs/reports/model-eval was read",
+    "tool_policy": "all tools denied (Bash/Read/Write/Edit/Glob/Grep/WebFetch/WebSearch/Task/NotebookEdit) so the inner model answers text-only and cannot write outside this group directory",
+    "notes": "stderr contained one benign harness notice '[claude-code:unrecognized_model] {\"model\":\"kimi/k3.1-pro\"}' (model id is not a Claude Code built-in alias); the run still completed successfully against the gateway and the response reports canonicalModel kimi/k3.1-pro.",
+    "answer_extraction": "answer.md is the verbatim 'result' string of the raw-output.json (json.load then write, no rewriting)"
+  }
+}
