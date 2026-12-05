@@ -3,7 +3,8 @@
  *   实现（instance-loader.ts）提供两件有 IO 的零件：
  *   ① 路径可达性判定（`nodePathExists`）；
  *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 恢复前先把本副本的孤儿 running
- *      任务对账为 failed，再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，
+ *      任务对账为 failed（对账实现住在本文件的 `reconcileOrphanedTasks`，开机恢复也用它），
+ *      再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，
  *      配上**内存态**的 missions，整份交给 store。
  * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ mission 来源口。
  * 输出：InstanceDataSource 实现 / 路径判定函数。
@@ -13,7 +14,7 @@
  *      库里没有 instance_id 列，行按「全局行」进出（默认沙盒 = 现有全部数据）；
  *   3. 造数据 —— 读不到就是读不到（空集合），不编造角色 / 任务 / 会话；
  *   4. 直接写 store —— 内存态仍只由端口实现经 store.replaceEntities 落（一次写入一次广播）；
- *      这里唯一的写是 SQLite 孤儿任务终态对账，不重跑任务、不发执行事件。
+ *      这里唯一的写是 SQLite 孤儿任务终态对账（对账件自己的写），不重跑任务、不发执行事件。
  *
  * why 行 → 视图的翻译住在这里而不是 DAO：DAO 只搬数据（行 ↔ 持久化记录），
  *   「持久化记录 ↔ core 视图」是**core 契约的形状**，归 app 层的翻译件（与 character-record.ts 同源纪律）。
@@ -73,7 +74,9 @@ import {
   type PersistedTaskRecord,
 } from './task-record-dao';
 
-/** service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。 */
+/**
+ * service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。
+ */
 export const ORPHAN_TASK_INTERRUPT_REASON = '服务重启导致执行中断';
 
 function describe(error: unknown): string {
@@ -136,6 +139,129 @@ export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
 }
 
 // ============================================================================
+// 孤儿 running 任务对账（启动恢复）
+// ============================================================================
+
+/**
+ * **启动恢复时的孤儿 running 任务对账**（task_243）——
+ *   把「执行进程已随 service 消失」的 running 任务行落成**既有 failed 终态**。
+ *
+ * 为什么住在 node 侧这个既有文件里（而不是另起一件）：对账是**启动恢复**的义务，
+ *   不是「读某副本」的副作用 —— 开机是大厅态（activeInstanceId = null），
+ *   没人进副本 ⇒ 挂在读口上的对账永远不会发生（真机事故 task_1796484860562_16：
+ *   service 23:41:54 重启后该行到 23:56 仍是 running / ended_at=NULL）。
+ *   两个调用方（开机恢复 / 进副本读口）共用这一份实现 ⇒ 口径不会漂移。
+ *
+ * 禁止事项：
+ *   1. 重新入队 / 调用 transport —— 进程已消失，任务**绝不自动重跑**（task_164 合同）；
+ *   2. 发明新状态词 —— 复用既有 failed 终态（status='failed'），失败原因写进 output；
+ *   3. 碰 queued / completed / failed / cancelled —— 只有 running 是孤儿；
+ *   4. 把「保存现场」当前置 —— 现场保存是旁路：它坏了也必须把任务落成 failed；
+ *   5. 跨副本改写 —— 每条行只在自己的副本里收尾（instance_id 原样保留）。
+ *
+ * ============ 两段式：终态先落，现场后补 ============
+ *   ① **同步段**（无 await）：先把 running 行落成 failed（output=中断原因、endedAt=now）。
+ *      调用方在同一个同步块里就能看到终态 —— 开机那一刻库里不该再有「进程已死却仍 running」的行。
+ *   ② **异步段**（现场保存）：git 现场是 IO，不能挡住终态；保存完把现场位置**追加**进 output。
+ *      两段写的是同一行、同一 endedAt ⇒ 幂等（重复对账不会改写终态时间）。
+ */
+
+export interface OrphanTaskReconcileOptions {
+  /**
+   * 副本范围（缺省 = **全副本**）。
+   *
+   * why 缺省不过滤：SQLite 由 service 进程独占（铁律 6）⇒ service 进程是本仓唯一的
+   *   任务执行者 ⇒ 它重启 ⇒ 库里**每一条** running 行的执行进程都已消失 ⇒ 全表都是孤儿。
+   *   `project.enter` 的读口仍按副本范围调用（那一侧口径不变），开机对账走这一口径。
+   */
+  readonly instanceId?: ProjectInstanceId;
+  /**
+   * 任务的执行现场目录（cwd）解析口 —— 现场保存用它。
+   *
+   * 给不出（undefined）= 不保存现场（**不猜目录**：猜错就把别人的改动当成本任务的现场）。
+   * 可以是异步（读工作区登记处要 IO）。
+   */
+  readonly resolveCwd?: (
+    task: PersistedTaskRecord
+  ) => string | undefined | Promise<string | undefined>;
+  /** 现场保存件（缺省 = 不保存现场）。 */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /** 终态时间戳来源（测试可注入固定值）。 */
+  readonly now?: () => number;
+  /** 日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+}
+
+export interface OrphanTaskReconcileResult {
+  /** 对账成 failed 的行数。 */
+  readonly reconciled: number;
+  /** 被对账的任务 id（审计 / 日志用）。 */
+  readonly taskIds: readonly string[];
+}
+
+/**
+ * 对账：把范围内仍处于 running 的任务行落成既有 failed 终态。
+ *
+ * 幂等：只认 running 行 ⇒ 已收尾的行（completed / failed / cancelled）与 queued 行一个不碰；
+ *   重复调用第二次是空转（没有 running 行可对账）。
+ */
+export async function reconcileOrphanedTasks(
+  db: SqliteDatabaseLike,
+  options: OrphanTaskReconcileOptions = {}
+): Promise<OrphanTaskReconcileResult> {
+  // 建表兜底（幂等）：开机这条路不经过读口的建表步骤，老库 / 空库也得能跑。
+  ensureCharacterTasksTable(db);
+  const tasks = loadRunningTasks(
+    db,
+    options.instanceId === undefined ? {} : { instanceId: options.instanceId }
+  );
+  if (tasks.length === 0) return { reconciled: 0, taskIds: [] };
+
+  const endedAt = (options.now ?? Date.now)();
+
+  // ===== ① 同步段：终态先落（这一段没有 await ⇒ 调用方在同一个同步块里就能看到终态）=====
+  for (const task of tasks) {
+    upsertTask(db, {
+      ...task,
+      status: 'failed',
+      output: ORPHAN_TASK_INTERRUPT_REASON,
+      endedAt,
+    });
+  }
+
+  // ===== ② 异步段：现场保存（旁路）→ 把现场位置追加进 output =====
+  for (const task of tasks) {
+    try {
+      const cwd = await options.resolveCwd?.(task);
+      if (!options.rescueTaskArtifacts || !cwd) continue;
+      const rescued = await options.rescueTaskArtifacts({
+        taskId: task.id,
+        cwd,
+        // 原执行进程的内存 recorder 已消失；落盘事件不属于本对账口径，空日志不伪造现场。
+        sessionLog: '',
+      });
+      if (!rescued) continue;
+      upsertTask(db, {
+        ...task,
+        status: 'failed',
+        output: appendTaskArtifactNotice(
+          ORPHAN_TASK_INTERRUPT_REASON,
+          taskArtifactRescueNotice(cwd, rescued)
+        ),
+        endedAt,
+      });
+    } catch (error) {
+      // 现场保存是旁路：即便注入件违约抛错，终态（①）已经落好，这里只记日志。
+      options.logger?.(
+        `[orphan-reconcile] 孤儿任务现场保存失败（${task.id}）：${describe(error)}`
+      );
+    }
+  }
+
+  return { reconciled: tasks.length, taskIds: tasks.map((task) => task.id) };
+}
+
+// ============================================================================
 // 实例数据源（SQLite 行 → 整份快照）
 // ============================================================================
 
@@ -171,6 +297,16 @@ export interface SqliteInstanceDataSourceOptions {
   readonly resolveInstanceRoot?: (instanceId: ProjectInstanceId) => string | undefined;
   /** 孤儿 running 任务的工作区现场保存口；复用 task_163 的 Node 实现，由 service 组合根注入。 */
   readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /**
+   * 孤儿任务的执行现场目录（cwd）解析口（@since task_243）。
+   *
+   * 缺省 = 该副本的项目根（`resolveInstanceRoot`）—— 既有口径。
+   * 组合根可给更准的口径（隔离工作区任务用它自己的 worktree 目录：主检出里看不到那些
+   *   未提交改动，拿项目根当 cwd 会把**别人的**改动当成本任务的现场）。
+   */
+  readonly resolveTaskCwd?: (
+    task: PersistedTaskRecord
+  ) => string | undefined | Promise<string | undefined>;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -193,44 +329,6 @@ export function createSqliteInstanceDataSource(
 ): InstanceDataSource {
   const taskWindow = options.taskWindow ?? TASK_HISTORY_LOAD_LIMIT;
 
-  /**
-   * 进程消失时执行环随之消失，running 已不可能再收到终态。恢复时只做「保存现场 → failed」，
-   * 绝不重新入队或调用 transport。任务派发 cwd 的唯一口径是活跃副本项目根，因此在其所属
-   * 副本恢复时，resolveInstanceRoot(instanceId) 就是这条中断任务最后的执行 cwd。
-   */
-  const reconcileOrphanedTasks = async (
-    instanceId: ProjectInstanceId,
-    cwd: string | undefined
-  ): Promise<void> => {
-    for (const task of loadRunningTasks(db, { instanceId })) {
-      let output = ORPHAN_TASK_INTERRUPT_REASON;
-      if (options.rescueTaskArtifacts && cwd) {
-        try {
-          const rescued = await options.rescueTaskArtifacts({
-            taskId: task.id,
-            cwd,
-            // 原执行进程的内存 recorder 已消失；落盘事件不属于本对账口径，空日志不伪造现场。
-            sessionLog: '',
-          });
-          if (rescued) {
-            output = appendTaskArtifactNotice(output, taskArtifactRescueNotice(cwd, rescued));
-          }
-        } catch (error) {
-          // 现场保存是旁路：即便注入件违约抛错，也必须把孤儿任务落到 failed。
-          options.logger?.(
-            `[instance-loader] 孤儿任务现场保存失败（${task.id}）：${describe(error)}`
-          );
-        }
-      }
-      upsertTask(db, {
-        ...task,
-        status: 'failed',
-        output,
-        endedAt: (options.now ?? Date.now)(),
-      });
-    }
-  };
-
   const read = async (instanceId: ProjectInstanceId): Promise<EntitySnapshot> => {
     // 建表兜底（幂等）：老库 / 测试库上直接调也能读，不要求调用方先建表。
     ensureGameSaveTables(db);
@@ -250,7 +348,17 @@ export function createSqliteInstanceDataSource(
     }
 
     // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 failed。
-    await reconcileOrphanedTasks(instanceId, projectRoot);
+    //   进程消失时执行环随之消失，running 已不可能再收到终态 —— 只做「保存现场 → failed」，
+    //   绝不重新入队或调用 transport（task_164 合同）。任务派发 cwd 的唯一口径是活跃副本
+    //   项目根，因此在其所属副本恢复时，resolveInstanceRoot(instanceId) 就是这条中断任务
+    //   最后的执行 cwd（组合根给了更准的 resolveTaskCwd 时以它为准）。
+    await reconcileOrphanedTasks(db, {
+      instanceId,
+      resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
+      ...(options.rescueTaskArtifacts ? { rescueTaskArtifacts: options.rescueTaskArtifacts } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
 
     // 角色档案 = **store 运行真相先占位 + 库行按 id 补缺**（task_210_06，口径见 options.characters）。
     //   专用服务拓扑里 characters 表没有写入点：只读库会把开机水合好的角色读没
