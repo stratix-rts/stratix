@@ -132,7 +132,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/stratix-mem.py --root "$PWD" \
 | 形态 | role | PID | RSS MiB | PSS MiB | 窗口 CPU% | 状态 |
 |---|---|---:|---:|---:|---:|---|
 | dev | service（tsx 启动器） | 555376 | 65.05 | 26.51 | 0.000 | alive |
-| dev | service（实际 Node） | 555399 | 138.12 | 95.00 | 0.167 | alive |
+| dev | service（实际 Node） | 555399 | 138.12 | 94.98 | 0.167 | alive |
 | dev | Vite | 555377 | 187.19 | 144.03 | 0.500 | alive |
 | dev | esbuild | 555410 | 26.45 | 23.20 | 0.033 | alive |
 | dev | 其它：agent 探测 | 555628 | 未测得（退出） | 未测得（退出） | 未测得（退出） | exited |
@@ -196,7 +196,7 @@ Electron 的 main 是无 `--type` 的父进程；renderer、GPU、zygote、netwo
 - Electron 与 Agent 已完成真实测量，不再是缺失值；但全量总计来自不同时间的角色样本合成，不是同一时刻全进程快照。Agent 由两侧共享一份样本，不能用来比较 UI 形态差异。
 - 本轮是窗口打开并稳定后的基线，不覆盖高负载、长时间运行、多 renderer、多个客户端或 Agent 工具调用密集型任务。Agent 样本是模型生成审查文本的真实工作负载，未调用工具。
 - 没有帧率、渲染函数、GPU 内部指标或 SQLite 慢查询数据；renderer/GPU 的进程级 CPU 不等于已定位热点，更没有完成对应优化。
-- 下列 JSON 是原始留档，路径描述采样当时的临时目录。进程已按本轮 PGID 清理；文档更新与数值校验完成后删除临时目录，不删除或回滚首轮误写的外部数据库。
+- 下列 JSON 是原始留档，路径描述采样当时的临时目录。进程已按本轮 PGID 清理。为供父会话复核，R2 暂保留 `/tmp/stratix-task188-electron-dev.WsdtvN`、`/tmp/stratix-task188-electron-production.HaLNy1`、`/tmp/stratix-task188-agent-final.TlC5FE` 三份样本目录，待复核后清理；不删除或回滚首轮误写的外部数据库。
 
 ## 原始 JSON
 
@@ -370,6 +370,322 @@ Electron 的 main 是无 `--type` 的父进程；renderer、GPU、zygote、netwo
       }
     ],
     "totalBytes": 606208
+  }
+}
+```
+
+### Electron dev
+
+```json
+{
+  "timestamp": "2026-12-05T00:50:00.698229+00:00",
+  "root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+  "sampleSeconds": 30.025759361014934,
+  "requestedSampleSeconds": 30.0,
+  "clockTicksPerSecond": 100,
+  "processes": [
+    {
+      "pid": 563062,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --config --remote-debugging-port=38569 --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data . electron.config.json",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 250216,
+      "pssKb": 132299,
+      "cpuPercent": 2.531159964556215,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563068,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 67396,
+      "pssKb": 13489,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563069,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote",
+      "cwd": "/proc/563072/fdinfo",
+      "rssKb": 68856,
+      "pssKb": 11409,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563073,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote",
+      "cwd": "/proc/563072/fdinfo",
+      "rssKb": 17416,
+      "pssKb": 4412,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563114,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=39a25b08-f4b4-42d0-be2f-d100e0e5b286,no_channel --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAA --shared-files --field-trial-handle=3,i,4575337560711000626,6769259847696380268,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 180200,
+      "pssKb": 85898,
+      "cpuPercent": 9.591764076213025,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563120,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --enable-crash-reporter=39a25b08-f4b4-42d0-be2f-d100e0e5b286,no_channel --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,4575337560711000626,6769259847696380268,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 106236,
+      "pssKb": 32517,
+      "cpuPercent": 0.199828418254438,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563189,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=39a25b08-f4b4-42d0-be2f-d100e0e5b286,no_channel --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data --app-path=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree --enable-sandbox --remote-debugging-port=38569 --ozone-platform=wayland --lang=zh-CN --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=4 --time-ticks-at-unix-epoch=-1796219113605601 --launch-time-ticks=212644849459 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,4575337560711000626,6769259847696380268,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/proc/563072/fdinfo",
+      "rssKb": 306092,
+      "pssKb": 218623,
+      "cpuPercent": 12.988847186538472,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563296,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=utility --utility-sub-type=audio.mojom.AudioService --lang=zh-CN --service-sandbox-type=none --enable-crash-reporter=39a25b08-f4b4-42d0-be2f-d100e0e5b286,no_channel --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,4575337560711000626,6769259847696380268,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 83580,
+      "pssKb": 21695,
+      "cpuPercent": 0.6993994638905331,
+      "status": "alive",
+      "exitPhase": null
+    }
+  ],
+  "byRole": {
+    "客户端 Electron": {
+      "processCount": 8,
+      "rssKb": 1079992,
+      "pssKb": 520342,
+      "cpuPercent": 26.01099910945268
+    }
+  },
+  "totals": {
+    "processCount": 8,
+    "exitedProcessCount": 0,
+    "rssKb": 1079992,
+    "pssKb": 520342,
+    "cpuPercent": 26.010999109452683
+  },
+  "sqlite": {
+    "note": "SQLite is embedded; its RSS/PSS is already included in the owning service/Electron process. File sizes are reported separately.",
+    "files": [
+      {
+        "path": "/tmp/stratix-task188-electron-dev.WsdtvN/data/stratix.db.sqlite",
+        "sizeBytes": 606208
+      }
+    ],
+    "totalBytes": 606208
+  }
+}
+```
+
+### Electron production
+
+```json
+{
+  "timestamp": "2026-12-05T00:51:13.386414+00:00",
+  "root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+  "sampleSeconds": 30.02984922498581,
+  "requestedSampleSeconds": 30.0,
+  "clockTicksPerSecond": 100,
+  "processes": [
+    {
+      "pid": 563919,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --config --remote-debugging-port=44767 --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data . electron.config.json",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 250404,
+      "pssKb": 132180,
+      "cpuPercent": 2.364314235081996,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563925,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote --no-zygote-sandbox",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 66200,
+      "pssKb": 12822,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563926,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote",
+      "cwd": "/proc/563927/fdinfo",
+      "rssKb": 67552,
+      "pssKb": 11336,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563928,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=zygote",
+      "cwd": "/proc/563927/fdinfo",
+      "rssKb": 17112,
+      "pssKb": 4429,
+      "cpuPercent": 0.0,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563969,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=gpu-process --ozone-platform=wayland --enable-crash-reporter=fb539139-2749-4e38-a2d3-6d26b1405c93,no_channel --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data --gpu-preferences=UAAAAAAAAAAgAAAEAAAAAAAAAAAAAAAAAABgAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAA --shared-files --field-trial-handle=3,i,15645848417701901370,8839961164917510743,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 178100,
+      "pssKb": 85037,
+      "cpuPercent": 9.823559145763223,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 563977,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=utility --utility-sub-type=network.mojom.NetworkService --lang=zh-CN --service-sandbox-type=none --enable-crash-reporter=fb539139-2749-4e38-a2d3-6d26b1405c93,no_channel --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15645848417701901370,8839961164917510743,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 100512,
+      "pssKb": 28992,
+      "cpuPercent": 0.26640160395290097,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 564097,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=renderer --enable-crash-reporter=fb539139-2749-4e38-a2d3-6d26b1405c93,no_channel --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data --app-path=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree --enable-sandbox --remote-debugging-port=44767 --ozone-platform=wayland --lang=zh-CN --num-raster-threads=4 --enable-main-frame-before-activation --renderer-client-id=4 --time-ticks-at-unix-epoch=-1796219113605600 --launch-time-ticks=212717540404 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15645848417701901370,8839961164917510743,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/proc/563927/fdinfo",
+      "rssKb": 312800,
+      "pssKb": 226578,
+      "cpuPercent": 13.253479796656823,
+      "status": "alive",
+      "exitPhase": null
+    },
+    {
+      "pid": 564222,
+      "role": "客户端 Electron",
+      "exe": "electron",
+      "args": "/home/hotjp/Work/stratix/node_modules/electron/dist/electron --type=utility --utility-sub-type=audio.mojom.AudioService --lang=zh-CN --service-sandbox-type=none --enable-crash-reporter=fb539139-2749-4e38-a2d3-6d26b1405c93,no_channel --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15645848417701901370,8839961164917510743,262144 --disable-features=SpareRendererForSitePerProcess --variations-seed-version",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 84276,
+      "pssKb": 22055,
+      "cpuPercent": 0.7326044108704777,
+      "status": "alive",
+      "exitPhase": null
+    }
+  ],
+  "byRole": {
+    "客户端 Electron": {
+      "processCount": 8,
+      "rssKb": 1076956,
+      "pssKb": 523429,
+      "cpuPercent": 26.44035919232542
+    }
+  },
+  "totals": {
+    "processCount": 8,
+    "exitedProcessCount": 0,
+    "rssKb": 1076956,
+    "pssKb": 523429,
+    "cpuPercent": 26.44035919232542
+  },
+  "sqlite": {
+    "note": "SQLite is embedded; its RSS/PSS is already included in the owning service/Electron process. File sizes are reported separately.",
+    "files": [
+      {
+        "path": "/tmp/stratix-task188-electron-production.HaLNy1/data/stratix.db.sqlite",
+        "sizeBytes": 606208
+      }
+    ],
+    "totalBytes": 606208
+  }
+}
+```
+
+### Agent final
+
+```json
+{
+  "timestamp": "2026-12-05T00:46:31.309908+00:00",
+  "root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+  "sampleSeconds": 15.012420493992977,
+  "requestedSampleSeconds": 15.0,
+  "clockTicksPerSecond": 100,
+  "processes": [
+    {
+      "pid": 562319,
+      "role": "Agent CLI",
+      "exe": "node",
+      "args": "kimi-code",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree",
+      "rssKb": 405112,
+      "pssKb": 361790,
+      "cpuPercent": 2.797683425987551,
+      "status": "alive",
+      "exitPhase": null
+    }
+  ],
+  "byRole": {
+    "Agent CLI": {
+      "processCount": 1,
+      "rssKb": 405112,
+      "pssKb": 361790,
+      "cpuPercent": 2.797683425987551
+    }
+  },
+  "totals": {
+    "processCount": 1,
+    "exitedProcessCount": 0,
+    "rssKb": 405112,
+    "pssKb": 361790,
+    "cpuPercent": 2.797683425987551
+  },
+  "sqlite": {
+    "note": "SQLite is embedded; its RSS/PSS is already included in the owning service/Electron process. File sizes are reported separately.",
+    "files": [],
+    "totalBytes": 0
   }
 }
 ```
