@@ -66,6 +66,7 @@ import {
   type PersistedExpEvent,
 } from '../../app/services/persistence/exp-event-dao';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import type { InstanceReadOptions } from '../../app/services/persistence/instance-scope';
 import {
   ensureSessionsTable,
   listSessionRecords,
@@ -141,9 +142,14 @@ export interface ServiceStorage {
   ) => PersistedChatMessage[];
   /**
    * 读某角色最近 limit 条任务（时间正序；缺省 20 —— 与 game:loadTasks 同口径）。
+   * options.instanceId 给了则只读该副本；缺省保持全副本读取。
    * @since task_159_01 —— 读侧切 API 的任务列表读口。
    */
-  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  readonly loadTasks: (
+    characterId: string,
+    limit?: number,
+    options?: InstanceReadOptions
+  ) => PersistedTaskRecord[];
   /**
    * 读按角色×状态聚合的任务统计（DAO 的 aggregateTaskStatusCounts 透传）。
    * @since task_159_01 —— 读侧切 API 的任务统计读口。
@@ -506,9 +512,13 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   //   「读口炸了」与「库里没有」必须分得开 —— 前者回 500（铁律 4：不假装成功），
   //   后者才是空列表。上面几条之所以吞掉，是因为它们的消费方（MCP 上下文 / 会话面板）
   //   要的是「不打断调用方」的降级口径，不是本条读 API 的契约。
-  const readTasks = (characterId: string, limit?: number): PersistedTaskRecord[] => {
+  const readTasks = (
+    characterId: string,
+    limit?: number,
+    options: InstanceReadOptions = {}
+  ): PersistedTaskRecord[] => {
     try {
-      return loadRecentTasks(db, characterId, limit);
+      return loadRecentTasks(db, characterId, limit, options);
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 任务列表读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
