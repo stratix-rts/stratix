@@ -8,7 +8,7 @@
 | 标准名 | 代码位置 | 职责 |
 |---|---|---|
 | **RTS 画布**（首屏） | `src/hud/screens/main-screen.ts`、`src/world/scenes/BattlefieldScene.ts` | 基地与角色的实时世界，首屏即它 |
-| **Atlas 全局地图** | `src/hud/screens/atlas-screen.ts` | 多项目总览（可选视图，非首屏） |
+| ~~Atlas 全局地图~~（**2026-12-05 owner 决定整个下掉**，见 task_226） | 原 `src/hud/screens/atlas-screen.ts` | 已废弃，多项目能力收进 RTS 画布与看板；**后续派单不得再引用它** |
 | **角色屏** | `src/hud/screens/character-screen.ts` | 角色列表→选中→详情（渐进披露） |
 | **设置屏** | 设置相关模块 | 模型、副驾、偏好（后端持久化） |
 
