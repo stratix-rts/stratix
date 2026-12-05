@@ -1,0 +1,56 @@
+{
+  "group": "cc-minimax",
+  "harness": "Claude Code Harness",
+  "model_requested": "MiniMax-M4",
+  "model_observed": "MiniMax-M4",
+  "transport": "claude-code-print-mode-json (claude -p --output-format json) over Anthropic Messages API to local new-api gateway via ANTHROPIC_BASE_URL=http://127.0.0.1:3000",
+  "status": "succeeded",
+  "started_at": "2026-12-05T15:34:13Z",
+  "completed_at": "2026-12-05T15:36:05Z",
+  "wallclock_ms": 111615,
+  "exit_code": 0,
+  "http_status": null,
+  "usage": {
+    "input_tokens": 245,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 128,
+    "output_tokens": 11532,
+    "output_tokens_details": {
+      "thinking_tokens": 11206
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "",
+    "iterations": [],
+    "speed": "standard",
+    "fallback_credit": null,
+    "model_usage": {
+      "MiniMax-M4": {
+        "inputTokens": 245,
+        "outputTokens": 11532,
+        "cacheReadInputTokens": 128,
+        "cacheCreationInputTokens": 0,
+        "webSearchRequests": 0,
+        "costUSD": 0.289589,
+        "contextWindow": 262144,
+        "maxOutputTokens": 32000,
+        "thinkingTokens": 11206,
+        "cacheCreationEphemeral5mInputTokens": 0,
+        "cacheCreationEphemeral1hInputTokens": 0,
+        "canonicalModel": "minimax-m4",
+        "provider": "firstParty",
+        "costBasis": "unknown"
+      }
+    }
+  },
+  "cost": 0.289589,
+  "error": null,
+  "command_semantics": "Single-shot harness invocation, executed once, from cwd /tmp/cc-minimax-run: CLAUDE_CONFIG_DIR=/tmp/cc-minimax-cfg ANTHROPIC_BASE_URL=http://127.0.0.1:3000 ANTHROPIC_API_KEY=<redacted-from-shell-via-secret-tool> ANTHROPIC_AUTH_TOKEN=<same-value-redacted> claude -p --bare --strict-mcp-config --model MiniMax-M4 --output-format json --max-turns 5 --disallowedTools Bash Read Write Edit MultiEdit NotebookEdit Glob Grep WebFetch WebSearch Task TodoWrite ExitPlanMode AskUserQuestion --debug-file /tmp/cc-minimax-run/debug.log \"<verbatim task prompt>\". stdout of claude (the --output-format json envelope) was redirected byte-for-byte to raw-output.txt; stderr to stderr.txt; exit code captured by the shell. --bare suppresses CLAUDE.md auto-discovery, keychain/OAuth reads and plugin sync, so the inner model received only the verbatim prompt (no repo instructions, no scoring hints). All tools were disallowed so the run was a single-turn text-only answer with no filesystem side effects. Exactly one upstream call was issued (POST /v1/messages to the local new-api gateway on 127.0.0.1:3000); no retry, no re-run, no prompt rewrite. The API key was read from secret-tool inside the shell only, exported as ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN, never written to argv-visible files and unset after the run (no secret appears in any delivered file). Observed upstream model was MiniMax-M4 (CC modelUsage key 'MiniMax-M4', canonicalModel 'minimax-m4'). http_status is null because Claude Code print mode does not expose the upstream HTTP status code and the gateway container filesystem/logs are unreadable (docker socket permission denied); the raw JSON reports api_error_status=null and a successful stream (first byte 1214ms after dispatch, stop_reason=end_turn), but no numeric status was observable, so it is left null rather than estimated."
+}
