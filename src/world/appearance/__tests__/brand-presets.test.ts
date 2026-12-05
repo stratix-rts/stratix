@@ -14,7 +14,12 @@
  *   预设里的具体 itemId / variant / category / bodyType，防手滑编造或改错选择。
  */
 
-import { DETECTABLE_AGENT_KINDS, type CharacterAppearance } from '../../../core/types';
+import {
+  DETECTABLE_AGENT_KINDS,
+  appearancePartItemId,
+  appearancePartVariant,
+  type CharacterAppearance,
+} from '../../../core/types';
 import { BRAND_PRESETS, COMMONER_FALLBACK_PRESET, getBrandPreset } from '../brand-presets';
 import { PartRegistry } from '../part-registry';
 
@@ -75,8 +80,8 @@ describe('品牌预设库 · 全量性', () => {
     expect(Object.keys(BRAND_PRESETS).sort()).toEqual([...DETECTABLE_AGENT_KINDS].sort());
   });
 
-  test('T1 各家（claude-code/codex/opencode/kimi/openclaw/dsh/minimax）各有独立预设且互不相同', () => {
-    const t1 = ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh', 'minimax'] as const;
+  test('T1 各家（claude-code/codex/opencode/kimi/openclaw/dsh）各有独立预设且互不相同', () => {
+    const t1 = ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh'] as const;
     const seen = new Set<string>();
     for (const kind of t1) {
       const preset = BRAND_PRESETS[kind];
@@ -85,6 +90,22 @@ describe('品牌预设库 · 全量性', () => {
       expect(seen.has(key)).toBe(false); // T1 预设两两不同（品牌辨识度的底线）
       seen.add(key);
     }
+  });
+
+  /**
+   * minimax（@since task_217_02_02 R2）：**没有**独立品牌形象。
+   * why 单独钉住：MiniMax 认证被凭据挡住（auth/drivability = blocked），此时沿用既有中性
+   *   平民形象是工程兜底；视觉设计只由强视觉模型产出，弱模型不得自创「暖橙瞳 + 蓝色侧刘海」
+   *   之类的专属配色。断言用引用相等（toBe）而非深比较 —— 必须是**同一份**兜底常量，
+   *   不是另造一份等值副本冒充独立设计。
+   */
+  test('minimax：复用既有 COMMONER_FALLBACK_PRESET，不冒充独立视觉设计', () => {
+    expect(BRAND_PRESETS.minimax).toBe(COMMONER_FALLBACK_PRESET); // 同一份常量引用
+    expect(getBrandPreset('minimax')).toBe(COMMONER_FALLBACK_PRESET);
+    // 兜底里不出现 minimax 专属的「暖橙瞳 + 蓝色侧刘海」自创配色
+    expect(appearancePartVariant(BRAND_PRESETS.minimax.parts.eyes)).toBe('brown');
+    expect(appearancePartVariant(BRAND_PRESETS.minimax.parts.hair)).toBe('dark brown');
+    expect(appearancePartItemId(BRAND_PRESETS.minimax.parts.hair)).toBe('hair_plain');
   });
 });
 
