@@ -1,0 +1,4 @@
+Model                                      Input      Ctx         Local Auth  Tags
+minimax-portal/MiniMax-M3                  text+image 1000k       no    yes   configured,alias:minimax-m3
+minimax-portal/MiniMax-M3.1-Flash          text+image 1000k       no    yes   configured,alias:minimax-flash
+minimax-portal/MiniMax-M4                  text+image 1000k       no    yes   

@@ -1,0 +1,13 @@
+{
+  "ok": false,
+  "status": "error",
+  "final": "",
+  "payloads": [],
+  "model": null,
+  "provider": null,
+  "sessionId": "b3733ef1-fce8-4535-b249-f6770b0c2b9f",
+  "error": {
+    "message": "No API key found for provider \"minimax-portal\". Auth store: <exec-ephemeral-state-dir>/agents/main/agent/openclaw-agent.sqlite (agentDir: <exec-ephemeral-state-dir>/agents/main/agent). Configure an API key (openclaw models auth paste-api-key --provider minimax-portal; add --agent <id> for a non-default agent) or copy only portable static auth profiles from the main agentDir. | missing-provider-auth",
+    "kind": "exception"
+  }
+}

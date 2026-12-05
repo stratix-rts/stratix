@@ -3,6 +3,7 @@
 > 探测日期：2026-12-05（本机时区即 UTC+8，下述时间均为 +08:00）
 > 执行者：砺石（Claude Code worker，GLM 托底验证）
 > 方法：所有 `verified` 均来自本轮 /tmp scratch 目录下的真实调用；`documented` 仅来自官方文档/help 文本；耗时为命令级 `date +%s%3N` 差值实测，完成时刻取输出文件 mtime。全程未读取/打印任何凭据值，未派生 Stratix 任务，未改动任何产品代码与 CLI 配置。
+> **R2 返修（父复核）**：① MiniMax 事实范围收窄——R1「本机无任何 MiniMax 凭据」过宽，补 OpenClaw minimax-portal provider 存在性证据与 headless exec 真实调用实测（OC1–OC3，结果 failed 如实入档）；② EOF 空白行修复（3 文件），R2 后显式复检 `git diff --check 9d910545..HEAD` exit 0。
 > 机器可读结论见同目录 `probe.json`；脱敏样例见 `evidence/` 与 `src/app/services/cli-transport/adapters/__fixtures__/task-217-01/`。
 
 ## 总览
@@ -11,7 +12,7 @@
 |------|------|------|
 | Kimi Code | `kimi` 2.9.0（npm `@moonshot-ai/kimi-code`，mise 安装），OAuth，真实 headless 三连发全过；模型别名实际为 `kimi-code/k3.1-pro`（任务书 `kimi/k3.1-pro` 语法本机不可用） | ✅ success |
 | GLM on Claude Code | `claude` 2.1.337 + 既有环境认证调 `glm-5.3-flash`，JSON/stream-json/resume 全过，模型由 `modelUsage.canonicalModel` 自证；stream-json 必须加 `--verbose` | ✅ success |
-| MiniMax | **官方 CLI 存在且有两个**：`mmx`（平台 CLI，mmx-cli 1.0.31）与 `mcode`（官方编码 agent，@minimax-ai/code 0.8.3）；二进制可执行 verified，但真实模型调用**阻塞**——本机无任何 MiniMax 凭据 | ⛔ blocked（凭据缺失） |
+| MiniMax | **官方 CLI 存在且有两个**：`mmx`（平台 CLI，mmx-cli 1.0.31）与 `mcode`（官方编码 agent，@minimax-ai/code 0.8.3）；二进制可执行 verified，但两 CLI 自身无登录态（R1 实测阻塞）。**R2 修正**：本机 OpenClaw 存在已配置 `minimax-portal` provider（models list 3 模型 Auth=yes，凭据未读取），但其 headless exec 真实调用仍失败——M4 `model_not_found`（ambient exec 未配置该模型）、M3.1-Flash `ProviderAuthError`（exec 临时态无凭据） | ⛔ blocked（官方 CLI 缺登录；OpenClaw exec 缺 exec 态凭据且 M4 未配置） |
 
 ---
 
@@ -88,7 +89,32 @@
 
 **MiniMax-M4 API 路径（官方文档，`documented`）**：Anthropic 兼容端点 `ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic`，`POST /anthropic/v1/messages`（另有 `/count_tokens`），认证头 `Authorization: Bearer`；旗舰 **MiniMax-M4**（1M context，另有 M3.1-Flash/M3）；流式支持；已知限制：temperature 固定 1、top_p 固定 0.95、tool_choice 仅 auto、M4/M3.1-Flash 思考不可关闭、思考 token 计入 max_tokens。Claude Code 官方亦提供 M4 接入文档（m-plan/claude-code）。
 
-**阻塞与解锁条件（status: blocked 的原因）**：本机无 `MINIMAX_API_KEY`（env 无该名、无 `~/.mmx` 目录、无 mcode 登录态——均已实测排除），官方所有调用路径均需 M Plan 订阅登录或 API key。**缺**：M Plan 订阅 + `mcode login`，或 MINIMAX_API_KEY 经 `mmx auth login --api-key` 配置。获得后按上述 documented 路径复测即可升级 verified。本轮不做任何伪造成功。
+### 3.1 OpenClaw 已配置 provider 侧（R2 新增实测）
+
+**两类事实必须分开（父复核要求的口径修正）**：
+- ① 官方 mmx/mcode CLI **自身**登录态缺失 —— R1 实测（MMX2 exit 3 / MCODE5 exit 3），维持不变；
+- ② 经 OpenClaw 已配置 provider 的 MiniMax API headless 实测 —— **R2 新增**：provider 配置存在（verified），但真实模型调用 failed（两个精确阻塞层，如实入档）。
+② 的 provider 存在**不能冒充** mcode 登录成功；① 的缺登录也**不否认** provider 配置存在。R1「本机无任何 MiniMax 凭据」即因把 ① 扩大成本机全局结论而被父复核驳回。
+
+**OpenClaw 真机证据**（OpenClaw 2026.12.1；/tmp 临时 cwd；未用 `--isolated`、未 `--deliver`、未改任何配置、未读取/复制主 agent auth store 内容）
+
+| id | 命令语义 | exit | 耗时 ms | 完成时刻 | 结果摘要 |
+|----|---------|------|--------|---------|---------|
+| OC1 | `openclaw models list --refresh --provider minimax-portal`（只读） | 0 | 未记录（轻量本地命令） | 18:45:49 | 3 模型 Auth=yes：`MiniMax-M3`（configured,alias:minimax-m3）、`MiniMax-M3.1-Flash`（configured,alias:minimax-flash）、`MiniMax-M4`（Auth=yes 但**无 configured 标签**）→ provider 配置存在性直接证据 |
+| OC2 | `openclaw agent exec --model minimax-portal/MiniMax-M4 --json --timeout 90 '<原样回复 PONG-217-MINIMAX-M4>'`（父指定命令原样执行） | **1** | 11767 | 18:43:55 | 稳定 JSON 信封 `ok=false status=error`：`Unknown model: minimax-portal/MiniMax-M4`（model_not_found） |
+| OC2b | 同 OC2，于 OC1 注册表 `--refresh` 之后复测 | **1** | 11294 | 18:44:34 | 同签名失败 → 排除缓存过期；「ambient exec 模型配置不含 M4」为稳定事实 |
+| OC3 | 同 OC2 但 `--model minimax-portal/MiniMax-M3.1-Flash`（configured 模型；依 R1 kimi 别名适配先例） | **1** | 11194 | 18:45:08 | `ok=false errorName=ProviderAuthError reason=auth`：exec 临时 agentDir auth store 无 minimax-portal API key；官方提示两条修复路径均涉密钥落盘/复制，超出本轮合同 |
+
+**两个阻塞层（② failed 的精确归因）**：
+1. **模型配置层（M4）**：账号侧 models list 可见 M4（Auth=yes），但 ambient exec 配置仅含 M3/M3.1-Flash（带 configured 标签）→ `model_not_found`，与凭据无关；
+2. **auth 层（全部模型）**：`agent exec` 使用一次性临时 agentDir（`/tmp/openclaw-agent-exec-*`，归档已脱敏），不携带主 agent 存储凭据；官方给出的修复路径——环境变量注入 API key（本机 env 无 `MINIMAX_API_KEY`，R1 已实测）或将主 agentDir 静态 auth profiles 复制进 exec state（涉复制凭据，合同禁止）——均不可走。
+
+**凭据伦理**：全程仅以 `Auth=yes` / `configured` 标签作为 provider 配置存在性证据，未读取、未打印、未复制任何凭据值。
+
+**阻塞与解锁条件（status: blocked 的原因，R2 窄口径）**：
+- **官方 CLI 路径（R1 实测阻塞）**：本机无 `MINIMAX_API_KEY`（env 无该名、无 `~/.mmx` 目录、无 mcode 登录态——均已实测排除），官方所有调用路径均需 M Plan 订阅登录或 API key。**缺**：M Plan 订阅 + `mcode login`，或 MINIMAX_API_KEY 经 `mmx auth login --api-key` 配置。
+- **OpenClaw headless exec 路径（R2 实测阻塞）**：需让 `agent exec` 拿到 minimax-portal 凭据（env 注入或复制 auth profiles，见上）；若目标为 M4，还需 ambient exec 模型配置加入该模型（当前仅 M3/M3.1-Flash 带 configured 标签）。
+- 获得后按上述 documented 路径复测即可升级 verified。本轮不做任何伪造成功，② 的失败如实标记为 failed。
 
 ---
 
@@ -101,13 +127,14 @@
 ## 5. 交付物
 
 - `report.md`（本文）、`probe.json`（机器可读，含三家公司状态/模型/调用/耗时/fixture 路径）
-- `evidence/`：21 个脱敏原始输出（K1–K5、G1–G3 含失败样例、MMX/MCODE 系列）
+- `evidence/`：26 个脱敏原始输出（K1–K5、G1–G3 含失败样例、MMX/MCODE 系列、R2 新增 OC1–OC3 OpenClaw 系列）
 - `src/app/services/cli-transport/adapters/__fixtures__/task-217-01/`：8 个 Adapter 测试 fixture（固定版本事件样例）
-- 脱敏规则：`/home/hotjp` → `~`（归档后 grep 复检零残留）；无任何 key/token/cookie/认证头/完整环境入档；命令行不含秘密
+- 脱敏规则：`/home/hotjp` → `~`（归档后 grep 复检零残留）；R2 新增：OpenClaw 证据中临时 exec state 目录路径 `/tmp/openclaw-agent-exec-*` → `<exec-ephemeral-state-dir>`；无任何 key/token/cookie/认证头/完整环境入档；命令行不含秘密
 
-## 6. 完成度自报
+## 6. 完成度自报（R2 更新）
 
-- **一次通过率**：探测项 14/14 一次性拿到有效证据（含 3 个“失败即证据”的负向/阻塞项：K4、G2a、MCODE1/5）；无返工重试（G2b/MCODE2 的第二次调用均为**换条件取证**——加 `--verbose`、换 node 26——不是同操作重复）
-- **父返修轮数**：0（首轮）
-- **越界次数**：0（写入仅限三个允许路径；`git diff --check` 0；未 push/未开 PR/未 merge；未装/未升级全局工具——node 26 与 npx 缓存均为本机已有；未改任何 CLI/OpenClaw/Omarchy 配置——mmx/mcode 探测全部只读）
-- **时间口径**：各调用耗时为命令级实测毫秒；完成时刻为输出文件 mtime（+08:00）；K5 session list 与个别轻量命令未单独计时，如实标注“未记录”
+- **一次通过率**：**否** —— 父复核发现两项阻塞差异（MiniMax 事实范围过宽、EOF 空白行门禁漏检），R2 返修。R1 首轮探测项 14/14 一次性拿到有效证据（含 3 个“失败即证据”的负向/阻塞项：K4、G2a、MCODE1/5）；R2 的 OC2b（注册表 refresh 后复测）与 OC3（换 configured 模型）均为**换条件取证**，非同操作重复
+- **父返修轮数**：**1**
+- **越界次数**：**0**（写入仅限三个允许路径；未 push/未开 PR/未 merge/未 rebase/未 amend；OpenClaw 探测未用 `--isolated`/`--deliver`、未改任何配置、未派 Stratix 任务、未读取/复制主 agent auth store 凭据）
+- **时间口径**：各调用耗时为命令级实测毫秒；完成时刻为输出文件 mtime（+08:00）；K5 session list、OC1 models list 与个别轻量命令未单独计时，如实标注“未记录”
+- **门禁口径（R2 修正）**：R1 根因是只跑了未提交工作区 `git diff --check`、未审 committed range，致 3 个文件 EOF 空白行漏检；R2 已删除多余空行（保留真实输出文本），并在普通 commit 后显式复跑 `git diff --check 9d910545..HEAD`（exit 0，见下方最终验证）；未修改 `.gitattributes`、未放宽检查
