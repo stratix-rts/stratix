@@ -235,6 +235,36 @@ describe('task-engine build evidence（构建指纹运行期检测）', () => {
     expect(evidence.packageDir).toBeNull();
   });
 
+  it('注入解析器显式返回 null：即使默认定位可用也不回落（不得把未定位洗成 fresh）', async () => {
+    const fixture = await newFixture();
+    runWriter(fixture);
+    // 默认定位器此时**能**解析出一个真实的、指纹一致的包目录（= fresh），
+    // 若实现用 ?? 把 null 回落默认定位器，本例就会错报 fresh —— 正是 task_242 的复验缺口。
+    const evidence = captureTaskEngineBuildEvidence({
+      env: { STRATIX_TASK_ENGINE_DIR: fixture.directory },
+      resolvePackageDir: () => null,
+    });
+
+    expect(evidence.status).toBe('package-unresolved');
+    expect(evidence.fresh).toBeNull();
+    expect(evidence.packageDir).toBeNull();
+    expect(evidence.sourceFingerprint).toBeNull();
+    expect(evidence.distFingerprint).toBeNull();
+  });
+
+  it('未提供注入解析器（undefined）：保留默认包定位', async () => {
+    const fixture = await newFixture();
+    runWriter(fixture);
+
+    const evidence = captureTaskEngineBuildEvidence({
+      env: { STRATIX_TASK_ENGINE_DIR: fixture.directory },
+    });
+
+    expect(evidence.packageDir).toBe(fixture.directory);
+    expect(evidence.status).toBe('fresh');
+    expect(evidence.fresh).toBe(true);
+  });
+
   it('check CLI：fresh 退出 0；stale / 缺 manifest 退出非零并说明原因', async () => {
     const freshFixture = await newFixture();
     runWriter(freshFixture);
