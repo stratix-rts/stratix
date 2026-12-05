@@ -226,6 +226,40 @@ test('连续导航作废旧等待，迟到 project.changed 不聚焦旧目标', 
   h.offEvents();
 });
 
+test('旧场景 50ms 回调已排程后连续导航，旧回调不会误投且只聚焦新目标', async () => {
+  jest.useFakeTimers();
+  const oldUnit = unit('agent_b', 'wsp_b');
+  const newTask = task('task_c', 'wsp_c');
+  const h = harness(state({ units: [oldUnit], tasks: [newTask] }));
+  const first = h.navigation.focus({ kind: 'unit', instanceId: 'wsp_b', unitId: 'agent_b' });
+  h.store.patch(state({ activeInstanceId: 'wsp_b', units: [oldUnit], tasks: [newTask] }));
+  emitWorldEvent({ type: 'project.changed', instanceId: 'wsp_b' });
+  await jest.advanceTimersByTimeAsync(25);
+
+  const firstRejection = expect(first).rejects.toBeInstanceOf(WorldFocusNavigationCancelledError);
+  const second = h.navigation.focus({ kind: 'task', instanceId: 'wsp_c', taskId: 'task_c', characterId: 'chr_agent' });
+  await firstRejection;
+  await jest.advanceTimersByTimeAsync(25);
+  expect(h.commands).toEqual([
+    { type: 'project.enter', instanceId: 'wsp_b' },
+    { type: 'project.enter', instanceId: 'wsp_c' },
+  ]);
+  expect(h.events.filter((event) => event.type === 'demo.focus')).toEqual([]);
+
+  h.store.patch(state({ activeInstanceId: 'wsp_c', units: [oldUnit], tasks: [newTask] }));
+  emitWorldEvent({ type: 'project.changed', instanceId: 'wsp_c' });
+  emitWorldEvent({ type: 'project.changed', instanceId: 'wsp_c' });
+  await jest.advanceTimersByTimeAsync(50);
+  await second;
+  expect(h.commands.filter((command) => command.type === 'unit.focus')).toEqual([]);
+  expect(h.events.filter((event) => event.type === 'demo.focus')).toEqual([
+    { type: 'demo.focus', taskId: 'task_c', characterId: 'chr_agent' },
+  ]);
+  expect(jest.getTimerCount()).toBe(0);
+  h.navigation.dispose();
+  h.offEvents();
+});
+
 test('pagehide 对应 dispose 会取消等待并忽略后续场景事件', async () => {
   jest.useFakeTimers();
   const target = unit('agent_b', 'wsp_b');

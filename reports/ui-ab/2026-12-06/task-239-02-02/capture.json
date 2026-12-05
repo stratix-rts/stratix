@@ -521,5 +521,65 @@
   "errors": {
     "A": [],
     "B": []
+  },
+  "r2Supplement": {
+    "generatedBy": "r2-probe.mjs",
+    "candidate": "autopilot/task-239-02-02-focus-r2",
+    "fixture": "真实 createStore/createWorldFocusNavigation + Chromium；仅补跨项目任务焦点与迟到回调零误投，不重拍 A/B",
+    "scenarios": {
+      "crossTaskFocus": {
+        "activeInstanceId": "wsp_01",
+        "commands": [
+          "project.enter:wsp_01"
+        ],
+        "trace": [
+          "command project.enter:wsp_01",
+          "state activeInstanceId:wsp_01",
+          "event project.changed:wsp_01",
+          "event demo.focus:task_01"
+        ],
+        "focusEvents": [
+          {
+            "type": "demo.focus",
+            "taskId": "task_01",
+            "characterId": "chr_agent"
+          }
+        ]
+      },
+      "staleScheduledCallback": {
+        "firstCancellation": "WorldFocusNavigationCancelledError",
+        "beforeNewScope": {
+          "commands": [
+            "project.enter:wsp_01",
+            "project.enter:wsp_02"
+          ],
+          "focusEvents": []
+        },
+        "activeInstanceId": "wsp_02",
+        "commands": [
+          "project.enter:wsp_01",
+          "project.enter:wsp_02"
+        ],
+        "trace": [
+          "command project.enter:wsp_01",
+          "state activeInstanceId:wsp_01",
+          "event project.changed:wsp_01",
+          "command project.enter:wsp_02",
+          "state activeInstanceId:wsp_02",
+          "event project.changed:wsp_02",
+          "event project.changed:wsp_02",
+          "event demo.focus:task_02"
+        ],
+        "focusEvents": [
+          {
+            "type": "demo.focus",
+            "taskId": "task_02",
+            "characterId": "chr_agent"
+          }
+        ]
+      }
+    },
+    "pageerrorCount": 0,
+    "errors": []
   }
 }
