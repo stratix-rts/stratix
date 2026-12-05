@@ -344,6 +344,124 @@ class DispatchTest(unittest.TestCase):
             ])
         self.assertEqual(raised.exception.code, 2)
 
+    # ── task_227：assign 透传 idle_timeout_ms / max_output_events ──
+
+    def assign_argv(self, *extra):
+        return [
+            "assign", "--instance", "wsp_1", "--character", "kimi",
+            "--prompt-file", self.prompt_file(),
+            "--allowed-path", "src/app", "--verification-command", "npm test",
+            *extra,
+        ]
+
+    def test_assign_passes_custom_budget_values_verbatim(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {
+            "task_id": "task_1",
+            "idle_timeout_ms": 90000,
+            "max_output_events": 500,
+        })
+
+        code, stdout, _ = self.run_main(self.assign_argv(
+            "--idle-timeout-ms", "90000", "--max-output-events", "500",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertEqual(args["idle_timeout_ms"], 90000)
+        self.assertEqual(args["max_output_events"], 500)
+        # 回执完整打印，实际生效值可读。
+        self.assertIn('"idle_timeout_ms": 90000', stdout)
+        self.assertIn('"max_output_events": 500', stdout)
+        self.assertIn("idle_timeout_ms: 90000", stdout)
+        self.assertIn("max_output_events: 500", stdout)
+
+    def test_assign_passes_zero_verbatim_without_expanding_in_script(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {
+            "task_id": "task_1",
+            "idle_timeout_ms": 180000,
+            "max_output_events": 10000,
+        })
+
+        code, _, _ = self.run_main(self.assign_argv(
+            "--idle-timeout-ms", "0", "--max-output-events", "0",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 脚本不自行把 0 展开成默认：原样透传 0，由 MCP 权威展开。
+        self.assertEqual(args["idle_timeout_ms"], 0)
+        self.assertEqual(args["max_output_events"], 0)
+
+    def test_assign_omits_budget_keys_by_default(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {
+            "task_id": "task_1", "idle_timeout_ms": None, "max_output_events": None,
+        })
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省不发送 → 保持公开默认 idle_timeout_ms=null / max_output_events=null。
+        self.assertNotIn("idle_timeout_ms", args)
+        self.assertNotIn("max_output_events", args)
+
+    def test_invalid_budget_values_exit_before_any_mcp_call(self):
+        cases = [
+            ("--idle-timeout-ms", "-1"),
+            ("--max-output-events", "-5"),
+            ("--idle-timeout-ms", "3600001"),
+            ("--max-output-events", "1000001"),
+            ("--idle-timeout-ms", "abc"),
+            ("--max-output-events", "1.5"),
+            ("--idle-timeout-ms", "1_0"),
+        ]
+        for flag, value in cases:
+            with self.subTest(flag=flag, value=value):
+                server = self.server()
+                discover = mock.Mock(return_value=server.url)
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", discover):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main(self.assign_argv(flag, value))
+                self.assertEqual(raised.exception.code, 2)
+                # 零副作用：既没 discover，也没 driver_claim / assign。
+                discover.assert_not_called()
+                self.assertEqual(server.calls, [])
+                self.assertEqual(stdout.getvalue(), "")
+
+    def test_budget_flags_are_rejected_for_non_assign_commands(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args, "--idle-timeout-ms", "1000"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_budget_help_documents_semantics_caps_and_zero_expansion(self):
+        help_text = dispatch.parser().format_help()
+        self.assertIn("--idle-timeout-ms", help_text)
+        self.assertIn("--max-output-events", help_text)
+        self.assertIn("3600000", help_text)
+        self.assertIn("1000000", help_text)
+        self.assertIn("180000", help_text)
+        self.assertIn("缺省不发送", help_text)
+
 
 if __name__ == "__main__":
     unittest.main()
