@@ -32,6 +32,8 @@
  *   v3.x（task_159_01 / B 轨收尾）追加：读半边 + 组合端口（service 优先 + 旧路兜底）。
  */
 
+import type { ProjectInstanceId } from '../../../core/types';
+
 import type { TaskRecordApi, TaskRecordWriter } from './task-record';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from './task-record-dao';
 
@@ -129,10 +131,16 @@ export function createServiceTaskClient(options: ServiceTaskClientOptions = {}):
      */
     async loadTasks(
       characterId: string,
-      limit?: number
+      limit?: number,
+      readOptions?: Parameters<TaskRecordApi['loadTasks']>[2]
     ): Promise<{ ok: boolean; tasks?: PersistedTaskRecord[]; error?: string }> {
-      const query = limit === undefined ? '' : `?limit=${encodeURIComponent(String(limit))}`;
-      const url = `${baseUrl}${SERVICE_TASKS_PATH}/${encodeURIComponent(characterId)}${query}`;
+      const query = new URLSearchParams();
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (readOptions?.instanceId) query.set('instanceId', readOptions.instanceId);
+      const search = query.toString();
+      const url = `${baseUrl}${SERVICE_TASKS_PATH}/${encodeURIComponent(characterId)}${
+        search === '' ? '' : `?${search}`
+      }`;
       let response: Response;
       try {
         response = await doFetch(url, { method: 'GET' });
@@ -193,6 +201,8 @@ export interface TaskRecordPortOptions {
   readonly legacy?: TaskRecordApi | null;
   /** 允许旧读路径兜底（本地直连 = true；远程模式 = false）。 */
   readonly allowLegacyFallback?: boolean;
+  /** 当前副本；每次 service 读取时现取，缺省 / null 保持全副本读取。 */
+  readonly getInstanceId?: () => ProjectInstanceId | null | undefined;
   /** 日志口（回退与失败各记一行）。缺省 = console.warn。 */
   readonly logger?: (line: string) => void;
 }
@@ -228,7 +238,11 @@ export function createTaskRecordPort(options: TaskRecordPortOptions): TaskRecord
     loadTasks: async (characterId, limit) => {
       if (service) {
         try {
-          const result = await service.loadTasks(characterId, limit);
+          const result = options.getInstanceId
+            ? await service.loadTasks(characterId, limit, {
+                instanceId: options.getInstanceId() ?? undefined,
+              })
+            : await service.loadTasks(characterId, limit);
           if (result.ok) return result;
           if (!allowLegacy || !legacy) return result;
           logger(

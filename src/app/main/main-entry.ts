@@ -98,6 +98,7 @@ import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '.
 import { createCharacterManager } from '../../core/character';
 import { createMissionManager } from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
+import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
@@ -822,6 +823,7 @@ async function boot(): Promise<void> {
     service: serviceTaskClient,
     legacy: taskRecordApi(),
     allowLegacyFallback: remote === null,
+    getInstanceId: () => scopeOf(worldStore.getState().activeInstanceId),
   });
 
   const screen = createMainScreen(adapter, {
