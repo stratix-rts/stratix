@@ -32,7 +32,7 @@ sudo docker run -d \
 
 - 管理员口令：系统钥匙串，`service=new-api`、`username=root`
 - Stratix 推理令牌：系统钥匙串，`service=new-api`、`username=stratix-local`
-- 上游 MiniMax/Kimi/GLM 凭据：从既有 OpenClaw/Claude 本机存储直接读取并写入渠道，没有打印、写入额外明文文件或发送到聊天
+- 上游凭据：MiniMax 从 owner 提供的 `~/.openclaw/credentials/minimax-plan.key`（权限 `0600`）读取；Kimi/GLM 从既有 OpenClaw/Claude 本机存储读取；均未打印、写入额外明文文件或发送到聊天
 - 推理令牌限制为 `MiniMax-M4`、`kimi/k3.1-pro`、`glm-5.3-flash` 三个模型
 - 已关闭公开密码注册；服务本身又只监听回环地址
 
@@ -53,6 +53,8 @@ secret-tool lookup service new-api username root
 | GLM Coding | `https://open.bigmodel.cn/api/anthropic` | `glm-5.3-flash` | HTTP 200，上游型号一致并返回真实 usage；首轮输出 24 tokens，因思考预算达到 `max_tokens`，无可见正文 | **951 ms** |
 
 GLM 也受支持，不存在需要跳过的渠道。其第二轮把 `max_tokens` 提至 128 后仍为 HTTP 200、真实计量可读，但仍在思考阶段达到 `max_tokens`；这不影响 MiniMax/Kimi 两项强制验收。
+
+**MiniMax TokenPlan 订阅 Key 复测（2026-12-05 追加）**：渠道凭据已从原 OAuth 快照替换为 owner 提供的新订阅 Key。经 New API 调用 `MiniMax-M4` 返回 **HTTP 200**，耗时 **1113 ms**，正文精确返回 `TOKEN_POOL_OK`；同时新增一条消费日志，`quota=8138`、输入 14、缓存读 192、输出 11 tokens，确认更换凭据后的统一计量仍正常。
 
 可复测示例（密钥只存入 shell 变量，不应 `echo`）：
 
@@ -106,7 +108,7 @@ unset NEW_API_KEY
 
 ## 遗留事项
 
-1. MiniMax 渠道使用当前 OpenClaw OAuth access token 的静态快照；若上游轮换/撤销该 token，需要同步更新 New API 渠道，New API 不会代替 OpenClaw 刷新 OAuth。
+1. MiniMax 渠道已改用 owner 的 TokenPlan 订阅 Key，不再依赖 OpenClaw OAuth 快照或其轮换；订阅 Key 本身若被撤销或更换，仍需同步更新渠道。
 2. `latest` 是可变标签；升级前应记录当前 digest 并备份数据卷，不要把升级与渠道配置变更混在一起。
 3. 统一日志可读已验证，但真实人民币/美元成本仍取决于 `task_204` 对 TokenPlan 价格及 New API 模型倍率的校准。
 
