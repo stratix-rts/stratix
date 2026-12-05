@@ -2,7 +2,7 @@
  * 单测：**品牌 agent 默认形象库**（src/world/appearance/brand-presets.ts）。
  *
  * 覆盖四件事：
- *   1. 全量性 —— DETECTABLE_AGENT_KINDS 的 12 种 kind 每个都有预设（漏一个 = 有 agent 掉兜底）；
+ *   1. 全量性 —— DETECTABLE_AGENT_KINDS 的 13 种 kind 每个都有预设（漏一个 = 有 agent 掉兜底）；
  *   2. 有效性 —— 每个预设引用的 itemId + variant **逐一**存在于仓内最小素材元数据
  *      （真素材体积大且被 .gitignore 排除，不能依赖 dist/frontend 构建产物）；
  *   3. 可解析性 —— 预设经 PartRegistry.resolveSelections 逐类别**精确命中**
@@ -75,8 +75,8 @@ describe('品牌预设库 · 全量性', () => {
     expect(Object.keys(BRAND_PRESETS).sort()).toEqual([...DETECTABLE_AGENT_KINDS].sort());
   });
 
-  test('T1 各家（claude-code/codex/opencode/kimi/openclaw/dsh）各有独立预设且互不相同', () => {
-    const t1 = ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh'] as const;
+  test('T1 各家（claude-code/codex/opencode/kimi/openclaw/dsh/minimax）各有独立预设且互不相同', () => {
+    const t1 = ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh', 'minimax'] as const;
     const seen = new Set<string>();
     for (const kind of t1) {
       const preset = BRAND_PRESETS[kind];

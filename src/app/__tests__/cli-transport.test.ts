@@ -20,6 +20,7 @@ import {
   createCodexAdapter,
   createDshAdapter,
   createKimiAdapter,
+  createMinimaxAdapter,
   createNodeProcessFactory,
   createOpenclawAdapter,
   createOpencodeAdapter,
@@ -39,7 +40,7 @@ describe('CliTransport 抽象', () => {
     const { ok, missing } = verifyAdapterRoster();
     expect(missing).toEqual([]);
     expect(ok).toBe(true);
-    expect(AGENT_KINDS).toHaveLength(6);
+    expect(AGENT_KINDS).toHaveLength(7);
   });
 
   test('每家 adapter 都声明了自己的 kind / binary / 输出形态', () => {
@@ -50,6 +51,7 @@ describe('CliTransport 抽象', () => {
       [createKimiAdapter(), 'kimi', 'kimi'],
       [createOpenclawAdapter(), 'openclaw', 'openclaw'],
       [createDshAdapter(), 'dsh', 'npx'],
+      [createMinimaxAdapter(), 'minimax', 'mise'],
     ];
     for (const [adapter, kind, binary] of cases) {
       expect(adapter.kind).toBe(kind);
@@ -204,9 +206,9 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     expect(events[1]).toMatchObject({ code: 'cli_error', message: 'Model is unavailable.' });
   });
 
-  test('kimi：纯文本输出整段作为一条 message（不逐行拆）', async () => {
+  test('kimi（text 兼容面）：纯文本输出整段作为一条 message（不逐行拆）', async () => {
     const fake = createFakeProcessFactory({ stdout: ['pong', '第二行', '第三行'] });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 
@@ -230,13 +232,13 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     expect(events[1]).toEqual({ type: 'message', text: 'pong' });
   });
 
-  test('kimi：stderr 收尾提示行的会话 id → session 事件先于 done，done 带上 id（task_055）', async () => {
+  test('kimi（text 兼容面）：stderr 收尾提示行的会话 id → session 事件先于 done，done 带上 id（task_055）', async () => {
     // 真机形状：stdout 是整段回答文本，stderr 尾行带 resume 提示（成功/失败轮都打）。
     const fake = createFakeProcessFactory({
       stdout: ['pong'],
       stderr: ['To resume this session: kimi -r 1303b488-0da8-4870-817e-40ed13a45143'],
     });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 
@@ -247,13 +249,13 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     ]);
   });
 
-  test('kimi：非 0 退出但 stderr 带会话 id —— session 事件照常上送（失败轮的会话也建立了）', async () => {
+  test('kimi（text 兼容面）：非 0 退出但 stderr 带会话 id —— session 事件照常上送（失败轮的会话也建立了）', async () => {
     const fake = createFakeProcessFactory({
       stdout: ['Authorization failed.'],
       stderr: ['', 'To resume this session: kimi -r 79ffbdd1-4e9d-402e-94fb-93c783d6541a'],
       exitCode: 1,
     });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 

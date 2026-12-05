@@ -2,13 +2,13 @@
  * 单测：**Adapter Manifest 能力合同**（app/services/cli-transport/manifest.ts，task_217_02_01）。
  *
  * 覆盖五块：
- *   1. 六家内置 Adapter 同形投影 —— roster 完整（AGENT_KINDS 一家不少）、形状键集一致、
+ *   1. 七家内置 Adapter 同形投影 —— roster 完整（AGENT_KINDS 一家不少）、形状键集一致、
  *      binary/outputMode 与真实 adapter 实例零漂移；custom 段不在合同内；
  *   2. 五值证据状态（verified / documented / unknown / unsupported / blocked）可表达且语义
  *      不混淆 —— 缺证据不会自动变 verified；verified/documented 必须带真实证据引用；
  *   3. Kimi 2.9.0 与 Claude 2.1.337 固定真实 fixture 的**合同级重放**（走真实 runtime +
  *      真实 adapter）：stream 机器事件、session、最终结构化输出口径、模型证据；
- *   4. 其余四家 honest 证据分级（无本任务真实证据 ⇒ documented/unknown，不冒充 verified）；
+ *   4. 其余各家 honest 证据分级（无本任务真实证据 ⇒ documented/unknown，不冒充 verified）；
  *   5. 探测读回合并（withProbeFacts）：实际 path / installSource / version / 诊断落位，
  *      auth 恒 unknown（探测器不探认证）。
  *
@@ -27,10 +27,12 @@ import {
   createClaudeAdapter,
   createCliTransport,
   createKimiAdapter,
+  createMinimaxAdapter,
   isCapabilityEvidenceStatus,
   manifestForKind,
   parseClaudeLine,
   parseKimiStderrLine,
+  parseMinimaxStderrLine,
   projectAdapterManifest,
   withProbeFacts,
   type AdapterManifest,
@@ -71,6 +73,8 @@ const CLAUDE_STREAM_LINES = fixtureLines('claude-stream-json-2.1.337-glm-5.3-fla
 const CLAUDE_STREAM_SESSION = 'b5673f1e-23de-42da-9de4-c704e467ac96';
 /** Claude headless result 信封（task_217_01 G1 真实输出，单行 JSON）。 */
 const CLAUDE_RESULT_LINE = readFixture('claude-result-json-2.1.337-glm-5.3-flash.json').trim();
+/** mcode 缺登录态的 stderr（task_217_01 MCODE5 真实输出）。 */
+const MCODE_NOCREDENTIALS = fixtureLines('mcode-exec-nocredentials-0.8.3.txt');
 
 /** 造一个读回（测试合成；真实读回由 detectAgentReadback 产出，在 agent-detector.test.ts 覆盖）。 */
 function readbackOf(
@@ -88,18 +92,19 @@ function readbackOf(
 // 1. 六家同形投影 + roster 完整
 // ============================================================================
 
-describe('Adapter Manifest：六家内置同形投影', () => {
+describe('Adapter Manifest：七家内置同形投影', () => {
   const manifests = (): readonly AdapterManifest[] => AGENT_KINDS.map((kind) => manifestForKind(kind));
 
-  test('roster 完整：AGENT_KINDS 六家一家不少，且 kind/binary/outputMode 与真实 adapter 一致', () => {
-    expect(AGENT_KINDS).toHaveLength(6);
+  test('roster 完整：AGENT_KINDS 七家一家不少，且 kind/binary/outputMode 与真实 adapter 一致', () => {
+    expect(AGENT_KINDS).toHaveLength(7);
     const expected: readonly [BuiltinAgentKind, string, string][] = [
       ['claude-code', 'claude', 'jsonl'],
       ['codex', 'codex', 'jsonl'],
       ['opencode', 'opencode', 'jsonl'],
-      ['kimi', 'kimi', 'text'], // 普通 worker 缺省 text（streamJson 是显式选项）
+      ['kimi', 'kimi', 'jsonl'], // task_217_02_02：普通 worker 缺省即 2.9.0 stream-json
       ['openclaw', 'openclaw', 'json'],
       ['dsh', 'npx', 'jsonl'],
+      ['minimax', 'mise', 'jsonl'], // minimax：binary = 启动器（mise 选 node 版本）
     ];
     const projected = manifests();
     expect(projected.map((manifest) => manifest.kind)).toEqual(AGENT_KINDS);
@@ -108,7 +113,7 @@ describe('Adapter Manifest：六家内置同形投影', () => {
     }
   });
 
-  test('六家形状键集完全一致（同形合同，不许某家多字段少字段）', () => {
+  test('七家形状键集完全一致（同形合同，不许某家多字段少字段）', () => {
     const projected = manifests();
     const keys = (value: unknown): string[] =>
       Object.keys(value as Record<string, unknown>).sort();
@@ -148,12 +153,17 @@ describe('Adapter Manifest：六家内置同形投影', () => {
       status: 'documented',
       value: 'npx-runner',
     });
+    // minimax 同理：探测对象即启动器（mise 选 node 版本 + npx 拉包）——documented 且有出处。
+    expect(manifestForKind('minimax').installSource).toMatchObject({
+      status: 'documented',
+      value: 'mise',
+    });
   });
 
-  test('custom 段不在合同内（六家内置计数不含 custom）', () => {
+  test('custom 段不在合同内（七家内置计数不含 custom）', () => {
     expect(
       () => projectAdapterManifest({ kind: 'custom:abc' as never, binary: 'x', outputMode: 'text' })
-    ).toThrow(/内置六家/);
+    ).toThrow(/内置七家/);
     expect(Object.keys(ADAPTER_MANIFEST_EVIDENCE).sort()).toEqual([...AGENT_KINDS].sort());
   });
 });
@@ -190,7 +200,7 @@ describe('证据状态词表：五值互斥，缺证据不自动 verified', () =
     }
   });
 
-  test('六家 Manifest 的每个状态都在词表内；verified/documentd 必须带证据引用', () => {
+  test('七家 Manifest 的每个状态都在词表内；verified/documentd 必须带证据引用', () => {
     const claimsOf = (manifest: AdapterManifest): readonly CapabilityClaim[] => [
       manifest.auth,
       manifest.installSource,
@@ -233,9 +243,10 @@ describe('证据状态词表：五值互斥，缺证据不自动 verified', () =
 // ============================================================================
 
 describe('Kimi 2.9.0 合同：stream-json / text / 错误样例', () => {
-  test('stream-json（既有 streamJson 选项）：3 事件 → message + session + done（无 result 信封）', async () => {
+  test('stream-json（**普通 worker 缺省**，task_217_02_02）：3 事件 → message + session + done（无 result 信封）', async () => {
     const fake = createFakeProcessFactory({ stdout: KIMI_STREAM_LINES, exitCode: 0 });
-    const transport = createCliTransport(createKimiAdapter({ streamJson: true }), { factory: fake.factory });
+    // 缺省即真实 2.9.0 stream-json（不再需要显式 streamJson:true）。
+    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
 
     const events = await collect(transport.spawn('原样回复令牌 PING-217-STREAM'));
 
@@ -264,11 +275,12 @@ describe('Kimi 2.9.0 合同：stream-json / text / 错误样例', () => {
     expect(first['version']).toBe('2.9.0');
   });
 
-  test('text 模式（普通 worker 缺省）：stdout 整段为最终文本，session 从 stderr 收尾行收割', async () => {
+  test('text 兼容面（显式 streamJson=false）：stdout 整段为最终文本，session 从 stderr 收尾行收割', async () => {
     const stdout = fixtureLines('kimi-text-stdout-2.9.0.txt');
     const stderr = fixtureLines('kimi-text-stderr-2.9.0.txt');
     const fake = createFakeProcessFactory({ stdout, stderr, exitCode: 0 });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    // 兼容面保留，但**不是默认执行面**（缺省走 stream-json）。
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('原样回复令牌 PONG-217-K3'));
 
@@ -312,6 +324,59 @@ describe('Kimi 2.9.0 合同：stream-json / text / 错误样例', () => {
     expect(manifest.capabilities.model.status).toBe('verified');
     expect(manifest.capabilities.model.note ?? '').toContain('不含 model 字段');
     expect(manifest.auth).toMatchObject({ status: 'unknown', value: null });
+  });
+});
+
+// ============================================================================
+// 3.5 MiniMax mcode 固定 fixture：受控执行合同（blocked ≠ unsupported）
+// ============================================================================
+
+describe('MiniMax mcode 合同：受控执行 + 诚实阻塞', () => {
+  test('负向样例（缺登录态）：stderr 认成明确 cli_error（带 `mcode login` 恢复路径）', () => {
+    const line = MCODE_NOCREDENTIALS[0] as string;
+    const events = parseMinimaxStderrLine(line);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'cli_error' });
+    expect((events[0] as { readonly message: string }).message).toContain('mcode login');
+    // stderr 不是对话内容：不产 message / session。
+    expect(events.some((event) => event.type === 'message')).toBe(false);
+    expect(events.some((event) => event.type === 'session')).toBe(false);
+  });
+
+  test('缺凭据 + 非 0 退出：整轮只有 error（不产成功 done）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [], stderr: MCODE_NOCREDENTIALS, exitCode: 3 });
+    const transport = createCliTransport(createMinimaxAdapter(), { factory: fake.factory });
+
+    const events = await collect(transport.spawn('回复 pong'));
+
+    expect(events.some((event) => event.type === 'done')).toBe(false);
+    expect(events.some((event) => event.type === 'message')).toBe(false);
+    expect(events.some((event) => event.type === 'session')).toBe(false);
+    expect(events[0]).toMatchObject({ type: 'error' });
+    expect((events[0] as { readonly message: string }).message).toContain('mcode login');
+  });
+
+  test('Manifest：auth/drivability 按实测为 blocked；无真实样例处 documented / unknown', () => {
+    const manifest = manifestForKind('minimax');
+    // 认证按实测阻塞（官方 CLI 无登录态）——blocked 不是 unsupported。
+    expect(manifest.auth.status).toBe('blocked');
+    expect(manifest.auth.value).toBeNull();
+    // 真实模型执行同样被凭据挡住。
+    expect(manifest.capabilities.drivability.status).toBe('blocked');
+    // 没有成功样例的能力：documented / unknown（不冒充 verified）。
+    expect(manifest.capabilities.machineEvents.status).toBe('documented');
+    expect(manifest.capabilities.finalStructuredOutput.status).toBe('documented');
+    expect(manifest.capabilities.session.status).toBe('documented');
+    expect(manifest.capabilities.vision.status).toBe('documented');
+    expect(manifest.capabilities.model.status).toBe('unknown');
+    expect(manifest.capabilities.machineEvents.status).not.toBe('verified');
+    expect(manifest.capabilities.finalStructuredOutput.note ?? '').toContain('documented');
+  });
+
+  test('binary / outputMode 与真实 adapter 实例一致（启动器 = mise）', () => {
+    const manifest = manifestForKind('minimax');
+    expect(manifest.binary).toBe(createMinimaxAdapter().binary);
+    expect(manifest.outputMode).toBe('jsonl');
   });
 });
 
@@ -430,7 +495,7 @@ describe('其余四家 Manifest：documented / unknown 不冒充 verified', () =
     expect(dsh.auth.status).toBe('unknown');
   });
 
-  test('证据引用真实性：六家全部 evidence 引用（文件 + probe.json 片段）逐条存在', () => {
+  test('证据引用真实性：七家全部 evidence 引用（文件 + probe.json 片段）逐条存在', () => {
     const claimsOf = (manifest: AdapterManifest): readonly CapabilityClaim[] => [
       manifest.auth,
       manifest.installSource,

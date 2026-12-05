@@ -47,6 +47,25 @@ export {
   parseKimiStreamJsonLine,
   type KimiAdapterOptions,
 } from './adapters/kimi';
+export {
+  assertMinimaxPermission,
+  createMinimaxAdapter,
+  minimaxLaunchArgv,
+  minimaxMcodeArgv,
+  minimaxVersionArgv,
+  parseMinimaxLine,
+  parseMinimaxStderrLine,
+  MINIMAX_BIN_NAME,
+  MINIMAX_DEFAULT_PERMISSION,
+  MINIMAX_LAUNCHER_BINARY,
+  MINIMAX_NODE_VERSION,
+  MINIMAX_PACKAGE_NAME,
+  MINIMAX_PACKAGE_SPEC,
+  MINIMAX_PACKAGE_VERSION,
+  MINIMAX_RUNNER_BINARY,
+  type MinimaxAdapterOptions,
+  type MinimaxPermissionPolicy,
+} from './adapters/minimax';
 export { createOpenclawAdapter, parseOpenclawOutput, type OpenclawAdapterOptions } from './adapters/openclaw';
 export {
   createOpencodeAdapter,
@@ -133,7 +152,7 @@ export interface TransportDeps {
 
 /**
  * 一站式造一个 transport（生产用）。
- * @param kind agent 种类（内置六家；自定义段走 createTransportForCustomAgent —— 那要注册行）
+ * @param kind agent 种类（内置七家；自定义段走 createTransportForCustomAgent —— 那要注册行）
  * @param options adapter 参数（各家可选参数）
  * @param deps 子进程工厂（缺省用真实的 child_process 工厂；单测注入假工厂）
  */

@@ -6,7 +6,7 @@
  * 输入：无（纯静态数据 + 纯查表函数）。素材事实来源：dist/frontend/spritesheets/item-metadata.json
  *   —— 本文件里每个 itemId + variant 都是**从元数据里实挑的**（单测逐一断言存在，
  *   见 __tests__/brand-presets.test.ts；素材改名会被测出来，不许手滑编造）。
- * 输出：BRAND_PRESETS（12 种 kind 全量预设）/ COMMONER_FALLBACK_PRESET（未知 kind 的中性
+ * 输出：BRAND_PRESETS（13 种 kind 全量预设）/ COMMONER_FALLBACK_PRESET（未知 kind 的中性
  *   平民兜底）/ getBrandPreset(kind)（查表 + 兜底，**确定性** —— 同一 kind 永远同一份）。
  * 禁止事项：
  *   1. 在 getBrandPreset 里调随机 —— 品牌预设的存在意义就是"确定性"，兜底也用静态
@@ -27,6 +27,7 @@
  *   - codex（OpenAI）：冷绿/白/灰极简（灰色板寸 + 绿瞳 + 白衬衫 + 灰西裤）；
  *   - gemini：蓝色系（蓝刘海 + 蓝瞳 + 蓝衣）；
  *   - dsh（DeepSeek Harness）：深蓝/银白（蓝色短狼尾 + 蓝开衫 + 银靴）；
+ *   - minimax（MiniMax Code）：暖橙瞳 + 蓝色侧刘海 + 灰 T 恤（暖冷撞色）；
  *   - T2/T3 其余：中性色平民兜底（共用一套选配，仅发色按 kind 微调以便战场上区分）。
  */
 
@@ -37,7 +38,7 @@ import type {
 } from '../../core/types';
 
 // ============================================================================
-// 预设构造辅助（纯缩写，避免 12 份重复字面量）
+// 预设构造辅助（纯缩写，避免 13 份重复字面量）
 // ============================================================================
 
 /** 精确选择的缩写（品牌预设一律带 itemId —— 不带就退化回"第一个命中项"）。 */
@@ -149,6 +150,23 @@ const DSH_PRESET: CharacterAppearance = {
   },
 };
 
+/**
+ * minimax（MiniMax Code，@since task_217_02_02）：暖橙瞳 + 蓝色侧刘海 + 灰 T 恤 —— 暖冷撞色。
+ * why 这么挑：MiniMax 品牌是**暖橙**渐变（橙瞳承接），发型用蓝色侧刘海把「暖瞳 + 冷发」
+ *   的反差做成辨识点；衣裤鞋走中性（灰 T + 棕裤 + 棕鞋），避免与 openclaw（橙皮革甲）、
+ *   gemini（全蓝系）撞脸。
+ */
+const MINIMAX_PRESET: CharacterAppearance = {
+  bodyType: 'male',
+  parts: {
+    ...humanoidBase('light', 'orange'),
+    hair: sel('blue', 'hair_swoop'),
+    torso: sel('gray', 'torso_clothes_tshirt'),
+    legs: sel('tan', 'legs_pants'),
+    feet: sel('brown', 'feet_shoes_basic'),
+  },
+};
+
 // ============================================================================
 // T2 品牌预设（gemini 有明确配色方向；其余 T2/T3 共用平民选配、仅发色区分）
 // ============================================================================
@@ -183,7 +201,7 @@ function commoner(hairVariant: string): CharacterAppearance {
 }
 
 // ============================================================================
-// 预设库（12 种 kind 全量）
+// 预设库（13 种 kind 全量）
 // ============================================================================
 
 /**
@@ -199,6 +217,7 @@ export const BRAND_PRESETS: Readonly<Record<DetectableAgentKind, CharacterAppear
   kimi: KIMI_PRESET,
   openclaw: OPENCLAW_PRESET,
   dsh: DSH_PRESET,
+  minimax: MINIMAX_PRESET,
   // —— T2 ——
   gemini: GEMINI_PRESET,
   qwen: commoner('black'),
