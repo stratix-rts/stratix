@@ -2,7 +2,7 @@
  * 文件职责：编排链的**实例维度**单测（@since v3.3，task_206 / M2-09）——
  *   agent 的工作目录必须来自**实例注册表**（`instanceId` ⇒ 副本项目根），
  *   旧的「调用方自带 projectPath」链路已退役。
- * 输入：真编排服务（单例）+ 假 agent 类（只记构造参数，不连网）+ 假解析口（注入口）。
+ * 输入：真编排服务（单例）+ 假 agent 类（只记构造参数，不连网）+ 假解析口与派单口。
  * 输出：jest 断言。
  * 禁止事项：
  *   1. 不连真 OpenClaw（agent 类整体打桩 —— 这里要验的是「路径从哪来」，不是「怎么连」）；
@@ -10,6 +10,7 @@
  */
 
 import type { StratixAgentConfig } from '../../../stratix-core';
+import { agentRouter } from '../../../stratix-core/agent/AgentRouter';
 
 import { AgentOrchestrationService } from '../AgentOrchestrationService';
 import { OpenClawAgent } from '../agents/OpenClawAgent';
@@ -47,7 +48,17 @@ describe('编排链的实例维度（task_206 / M2-09）', () => {
     openClawMock.mockClear();
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('工作目录来自实例注册表（instanceId ⇒ path），不是调用方给的路径', async () => {
+    const dispatchMock = jest.spyOn(agentRouter, 'dispatch').mockResolvedValue({
+      taskId: 'agent-a',
+      status: 'completed',
+      abort: async (): Promise<void> => undefined,
+      startedAt: new Date(),
+    });
     orchestrator.setInstancePathResolver((instanceId) =>
       instanceId === 'inst-a' ? '/tmp/inst-a' : undefined
     );
@@ -58,6 +69,14 @@ describe('编排链的实例维度（task_206 / M2-09）', () => {
     expect(openClawMock).toHaveBeenCalledTimes(1);
     // 构造参数第二位 = 工作目录 ⇒ 必须是注册表查到的副本根
     expect(openClawMock.mock.calls[0][1]).toBe('/tmp/inst-a');
+    expect(dispatchMock).toHaveBeenCalledWith({
+      taskId: 'agent-a',
+      type: 'teammate',
+      agentId: 'agent-a',
+      isolation: 'worktree',
+      runInBackground: true,
+      prompt: 'session-start:agent-a',
+    });
   });
 
   it('副本查不到 path ⇒ 抛错且不起 agent（查不到就是查不到，不猜路径）', async () => {
