@@ -57,7 +57,11 @@ import {
 
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
-import type { InstanceDataSource, InstanceMissionsProvider } from './instance-loader';
+import type {
+  InstanceCharactersProvider,
+  InstanceDataSource,
+  InstanceMissionsProvider,
+} from './instance-loader';
 import { materializeInstanceRoster } from './roster-materializer';
 import { listSessionRecords, type PersistedSessionRecord } from './session-dao';
 import { TASK_HISTORY_LOAD_LIMIT } from './task-record';
@@ -141,6 +145,22 @@ export interface SqliteInstanceDataSourceOptions {
    * 缺省 = 该副本没有编组任务（空集合）—— 读口不编造。
    */
   readonly missions?: InstanceMissionsProvider;
+  /**
+   * 角色档案的**运行态**来源（@since task_210_06 —— 见 InstanceCharactersProvider 的注释）。
+   *
+   * 专用服务拓扑里 characters 表没有写入点（角色跨重启的唯一事实源是 world-snapshot.json，
+   * 开机水合进 core store）⇒ 读口必须把这份运行真相读进来，否则 `project.enter`
+   * 的整份替换会把水合好的角色 / 单位 / 任务擦掉（task_210_06 真实事故）。
+   *
+   * 合并口径：**store 先占位，库行按 id 补缺**（与 boot 恢复「快照先到先占、库补缺」同款）：
+   *   - store 侧已按副本过滤（provider 口径），库行继续走 COALESCE 读侧 —— 双侧都不串副本；
+   *   - store 赢 id 冲突：store 是运行期裁决后的最新真相（改名 / 升级 / 会话绑定都在它身上），
+   *     库行是渲染侧旧档案，拿它覆盖运行态 = 状态回退；
+   *   - 每副本上限照旧（MAX_CHARACTERS_PER_INSTANCE），store 排前（运行真相优先可见）；
+   *   - 脏行（id / name 为空）照旧跳过 —— 不编造档案。
+   * 缺省 = 只读库（嵌入式旧口径，行为不变）。
+   */
+  readonly characters?: InstanceCharactersProvider;
   /** 每个角色最多读回多少条任务（缺省 = TASK_HISTORY_LOAD_LIMIT = 20，与历史面板同窗口）。 */
   readonly taskWindow?: number;
   /**
@@ -232,13 +252,31 @@ export function createSqliteInstanceDataSource(
     // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 failed。
     await reconcileOrphanedTasks(instanceId, projectRoot);
 
+    // 角色档案 = **store 运行真相先占位 + 库行按 id 补缺**（task_210_06，口径见 options.characters）。
+    //   专用服务拓扑里 characters 表没有写入点：只读库会把开机水合好的角色读没
+    //   ⇒ units（同一投影）与 tasks（按角色循环读）一起归零，replaceEntities 再整份擦掉。
     const characters: CharacterView[] = [];
+    const knownCharacterIds = new Set<string>();
+    for (const view of options.characters?.(instanceId) ?? []) {
+      // 上限 = **每副本**口径（本 loader 只读该副本的行）。
+      if (characters.length >= MAX_CHARACTERS_PER_INSTANCE) break;
+      // 脏行（id / name 为空）跳过 —— 与 buildRestoreInjection 同一口径（不编造档案）。
+      if (!view.id || !view.name) continue;
+      if (knownCharacterIds.has(view.id)) continue;
+      knownCharacterIds.add(view.id);
+      characters.push(view);
+    }
     for (const record of loadCharacters(db, { instanceId })) {
       // 上限 = **每副本**口径（本 loader 只读该副本的行）。
       if (characters.length >= MAX_CHARACTERS_PER_INSTANCE) break;
+      // store 已占位的 id 由 store 赢（运行真相优先，见 options.characters 注释）。
+      if (knownCharacterIds.has(record.id)) continue;
       const view = recordToCharacterView(record);
       // 脏行（id / name 为空）跳过 —— 与 buildRestoreInjection 同一口径（不编造档案）。
-      if (view) characters.push(view);
+      if (view) {
+        knownCharacterIds.add(view.id);
+        characters.push(view);
+      }
     }
     const units: UnitView[] = characters.map(toCharacterUnit);
 

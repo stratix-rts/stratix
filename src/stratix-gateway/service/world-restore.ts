@@ -21,8 +21,15 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
+import { filterCharactersWithinCapacity } from '../../app/services/persistence/capacity-limits';
 import { buildRestoreInjection } from '../../app/services/persistence/character-record';
-import { loadGameSnapshot, type SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  ensureGameSaveTables,
+  loadGameSnapshot,
+  upsertCharacters,
+  type PersistedCharacterRecord,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import type { CoreStore } from '../../core/store';
 
 /** 恢复结果（供启动日志与测试断言用）。 */
@@ -79,4 +86,52 @@ export function restoreWorldFromDatabase(
   }
 
   return { characters, units, records };
+}
+
+/**
+ * 把恢复基线的角色记录**回写**进 characters 表（@since task_210_06）。
+ *
+ * why 需要这一步（与 restoreWorldFromDatabase 配对的「水合反向补齐」）：
+ *   专用服务拓扑里 characters 表**没有写入点**（渲染侧落库被 `!remote` 拦住，
+ *   service storage 只写 tasks / chat / exp / sessions）—— 角色跨重启的唯一事实源是
+ *   world-snapshot.json。若只把快照角色水合进 store（MCP 看得见）而不落库，
+ *   `project.enter` 的读侧（loadCharacters 按 COALESCE 读库）就会读到 0 行 ⇒
+ *   整份替换把角色 / 单位 / 任务擦掉 —— task_210_06 的真实事故（registry 3 角色，UI 同副本 0）。
+ *   回写后，任意进入 / 切回副本（store 已被上一份副本整份替换时）都能从库里读回角色。
+ *
+ * 口径：
+ *   - **upsert 幂等**：同 id 覆盖字段；`instance_id` 走 upsert 的 `COALESCE(excluded, 原值)`
+ *     —— 快照记录的归属（task_210_06 起随档序列化；老档缺键 = 无归属）为 NULL 时
+ *     已有行的归属**原样保留**（步 N2「落库不改写」），缺行按记录落（无归属落 NULL，
+ *     = 按读侧 COALESCE 归默认沙盒，与恢复后的运行态视图同款口径）；
+ *   - **容量护栏**：新行走 M2-08 的既有守门（老行改档照写、新行超上限拒入），
+ *     与 Electron 侧唯一角色写库通道同一口径；
+ *   - **失败不抛**：回写失败降级成一行警告，服务照常启动（读档恢复不因回写卡死）。
+ *
+ * @returns 实际写入（含更新）的行数；失败 / 空清单返回 0。
+ */
+export function writeBackRestoredCharacters(
+  db: SqliteDatabaseLike,
+  records: readonly PersistedCharacterRecord[],
+  logger: (line: string) => void = (line) => console.warn(line)
+): number {
+  if (records.length === 0) return 0;
+  try {
+    ensureGameSaveTables(db);
+    const { accepted, rejected } = filterCharactersWithinCapacity(db, records);
+    if (accepted.length > 0) upsertCharacters(db, accepted);
+    if (rejected.length > 0) {
+      logger(
+        `[service] 恢复基线回写：${rejected.length} 个新角色超容量上限未入库（${rejected.join(', ')}）`
+      );
+    }
+    return accepted.length;
+  } catch (error) {
+    logger(
+      `[service] 恢复基线回写失败（不影响服务，project.enter 读侧将读不到这些角色）：${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+    return 0;
+  }
 }
