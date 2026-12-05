@@ -16,8 +16,8 @@ import http from 'http';
 import path from 'path';
 
 import cors from 'cors';
-import dotenv from 'dotenv';
-import express from 'express';
+import { config as loadDotenvConfig } from 'dotenv';
+import express, { json as expressJson, static as expressStatic } from 'express';
 import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
@@ -42,6 +42,7 @@ import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
+import { createTeamPlanService } from '../app/services/team-plan';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
@@ -65,6 +66,7 @@ import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
 import { createTaskResultRoutes } from './api/routes/tasks';
+import { createTeamPlanRoutes } from './api/routes/team-plans';
 import templateRoutes from './api/routes/template';
 import textureRoutes from './api/routes/texture';
 import { StatusSyncService } from './api/websocket/StatusSync';
@@ -142,7 +144,7 @@ export async function startGatewayService(
   options: GatewayServiceOptions = {}
 ): Promise<GatewayServiceInstance> {
   // 加载环境变量
-  dotenv.config({ path: path.resolve(__dirname, '.env') });
+  loadDotenvConfig({ path: path.resolve(__dirname, '.env') });
   const runtimeIdentity = captureRuntimeIdentity();
   
   // 端口缺省值 = 7524 / 7525。
@@ -202,7 +204,7 @@ export async function startGatewayService(
   });
   
   // 静态文件服务
-  app.use('/textures', express.static(TEXTURES_DIR));
+  app.use('/textures', expressStatic(TEXTURES_DIR));
 
   // ===== 初始化 SQLite 数据库 + 存储归一（A3 / task_079）=====
   // 本进程是 SQLite 的**唯一写者**（铁律 6）：三个落库点（任务全文 / chat / exp_events）
@@ -347,7 +349,7 @@ export async function startGatewayService(
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
-  app.use(express.json({ limit: '5mb' }));
+  app.use(expressJson({ limit: '5mb' }));
   app.use('/api/stratix/agent', agentRoutes);
   app.use('/api/stratix/config/agent', agentRoutes);
   app.use('/api/agent', agentTaskRoutes);
@@ -357,6 +359,16 @@ export async function startGatewayService(
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
   app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
+  // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
+  //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
+  //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。
+  app.use('/api/team-plans', createTeamPlanRoutes(createTeamPlanService({
+    resolveContext: (instanceId) => ({
+      characters: service.store.getState().characters,
+      units: service.store.getState().units,
+      activeDriver: booted.drivers.get(instanceId).driver ?? null,
+    }),
+  })));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
@@ -399,7 +411,7 @@ export async function startGatewayService(
   
   if (process.env.STRATIX_SERVE_FRONTEND === '1') {
     const frontendDir = path.resolve(__dirname, '../frontend');
-    app.use(express.static(frontendDir));
+    app.use(expressStatic(frontendDir));
     app.use((req, res, next) => {
       if (req.method === 'GET' && req.accepts('html') && !req.path.startsWith('/api/') && req.path !== '/mcp') {
         res.sendFile(path.join(frontendDir, 'index.html'));
