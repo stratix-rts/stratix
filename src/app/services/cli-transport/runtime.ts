@@ -27,6 +27,8 @@
  * @since v3.8（task_023）
  */
 
+import { resolveTaskExecutionEnv } from '../task-execution-environment';
+
 import { resolveSpawnEnv } from './spawn-env';
 import {
   defaultCwdProvider,
@@ -101,10 +103,15 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 各 adapter 零改动 —— 注入点就在这层 spawn options 组装处。
     const envAssembly = resolveSpawnEnv(effective.env);
     for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
+    const executionEnvironment = options.executionEnvironment;
+    const env = executionEnvironment
+      ? resolveTaskExecutionEnv(envAssembly.env, executionEnvironment)
+      : envAssembly.env;
     try {
       handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, effective), {
         cwd: resolveCwd(effective),
-        env: envAssembly.env,
+        env,
+        ...(executionEnvironment ? { executionEnvironment } : {}),
       });
     } catch (error) {
       yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed' };

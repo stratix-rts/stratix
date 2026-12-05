@@ -23,6 +23,8 @@
 import { execFile, spawn, type ChildProcessByStdio } from 'child_process';
 import type { Readable } from 'stream';
 
+import { resolveTaskExecutionEnv } from '../task-execution-environment';
+
 import type { CliProcessHandle, ProcessFactory } from './transport';
 
 export interface NodeProcessFactoryOptions {
@@ -73,9 +75,12 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       if (command !== 'claude') throw new Error(`演示模式只允许内置离线 CLI，已拒绝执行：${command}`);
       effectiveCommand = demoCli;
     }
+    const mergedEnv = spawnOptions.env ? { ...env, ...spawnOptions.env } : env;
     const child = spawn(effectiveCommand, [...args], {
       cwd: spawnOptions.cwd ?? options.cwd,
-      env: spawnOptions.env ? { ...env, ...spawnOptions.env } : env,
+      env: spawnOptions.executionEnvironment
+        ? resolveTaskExecutionEnv(mergedEnv, spawnOptions.executionEnvironment)
+        : mergedEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // POSIX：让子进程自成一个进程组组长 —— killTree 才能一发收掉整棵树。

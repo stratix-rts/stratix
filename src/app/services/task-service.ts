@@ -1378,6 +1378,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
         cwd,
+        executionEnvironment: workspaceLease?.executionEnvironment ?? {},
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1515,6 +1516,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
+        executionEnvironment: entry.workspaceLease?.executionEnvironment ?? {},
       })) {
         if (event.type === 'message') {
           output += event.text;
