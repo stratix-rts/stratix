@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+/**
+ * task_238：发布启动器 —— 自动驾驶切换 master 后用它替代裸 tsx 启动。
+ *
+ * 事故（4c093207 发布）：checkout 切新 commit 后直接 tsx，`@stratix/task-engine`
+ * 的 exports 指向 dist，dist 还是旧构建 → 「health 新 commit + 运行包旧代码」。
+ * 本启动器把构建与 stale 检查硬编码进启动序列，任一步失败即非零退出、绝不起服务：
+ *
+ *   ① npm run build:task-engine   构建 workspace 包（含写 dist 指纹清单）
+ *   ② write-dist-manifest --check 对 freshly 构建的 dist 再核对一次（防构建链漂移：
+ *      清单缺失 / 指纹不一致 / 不可读都算失败）
+ *   ③ spawn tsx src/stratix-gateway/index.ts（stdio / 环境变量 / 信号透传，argv 原样续接）
+ *
+ * 零 npm 依赖（node: 内置模块 + 仓库现有命令）。其余包如何纳入指纹门禁由
+ * docs/POST-RELEASE-VERIFICATION.md 说明。
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+function runStep(step, command, args) {
+  console.log(`[start:verified] ${step}：${[command, ...args].join(' ')}`);
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: process.env });
+  if (result.status !== 0 || result.error) {
+    const reason = result.error ? result.error.message : `exit=${result.status}`;
+    console.error(`[start:verified] ${step} 失败（${reason}）：不得带旧 dist 启动，中止。`);
+    process.exit(result.status ?? 1);
+  }
+}
+
+runStep('① 构建 task-engine', npmBin, ['run', 'build:task-engine']);
+runStep(
+  '② dist stale 检查',
+  process.execPath,
+  [path.join(root, 'packages', 'task-engine', 'scripts', 'write-dist-manifest.mjs'), '--check']
+);
+
+console.log('[start:verified] 构建指纹核实通过，启动 gateway…');
+const tsxCli = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const child = spawn(
+  process.execPath,
+  [tsxCli, 'src/stratix-gateway/index.ts', ...process.argv.slice(2)],
+  { cwd: root, stdio: 'inherit', env: process.env }
+);
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    child.kill(signal);
+  });
+}
+child.on('exit', (code, signal) => {
+  process.exit(code ?? (signal ? 1 : 0));
+});
