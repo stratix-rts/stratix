@@ -335,6 +335,53 @@ export default defineConfig(async () => {
       host: '127.0.0.1',
       port: 7523,
       /**
+       * **watch 排除：大素材与上游缓存**（@since task_213 R3）。
+       *
+       * ★ 事故背景（2026-12-06 父会话实测）：
+       *   装上 LPC 素材后，`vite` dev server 直接起不来 ——
+       *     `Error: ENOSPC: System limit for number of file watchers reached`
+       *
+       * ★ 根因（读 chokidar 3.6 源码确认，不是猜的）：
+       *   vite 的 dev server 用 chokidar **递归监听整个项目根**，
+       *   而 chokidar 3 的 `NodeFsHandler._handleFile` 对**每一个文件**都单独
+       *   `fs.watch` 一次（不是「一个目录一个 watch」）⇒
+       *   LPC 素材 `assets/spritesheets/`（**304,155 张 PNG**）
+       *   加上游浅克隆缓存 `temp/lpc-upstream/` 里的**第二份一模一样的**
+       *   ⇒ 六十四万多个 inotify watch（实测 642,817）⇒ 直接顶到系统上限
+       *   （`fs.inotify.max_user_watches`，本机 524288）⇒ dev server 起不来 ⇒
+       *   连「真实起个界面看一眼」这种最基础的验证都做不了。
+       *
+       * ★ why 是「排除 watch」而不是「排除 publicDir」：
+       *   `publicDir: 'assets'` 是**素材能被 HTTP 取到**的前提（站点根 `/spritesheets/…`）——
+       *   动它等于把素材服务打断（R2 明确不许动）。而 `server.watch.ignored`
+       *   **只影响文件监听**，静态中间件照旧按盘上文件发 ⇒
+       *   **静态文件仍然 200 可读，只是不再触发 HMR**。
+       *
+       * ★ why 排除是**有意取舍**（不是「漏掉了」）：
+       *   素材是**安装脚本的产物**（`bash scripts/setup-lpc-assets.sh`），
+       *   不是手写的源码 —— 改素材的正规路径是「改上游/改安装脚本 → 重装 → 刷新页面」。
+       *   素材本身不参与模块图、没有需要热替换的语义，watch 它纯属浪费系统资源。
+       *   反过来，**代码必须继续被 watch**：`src/`、配置文件、依赖清单一律不碰。
+       *
+       * ★ why glob 要带 `**` 前缀（而不是 `assets/spritesheets/**`）：
+       *   chokidar 的 `ignored` 走 anymatch/picomatch，匹配的是**绝对路径**；
+       *   `assets/spritesheets/**` 这种相对写法匹配不上 `/…/worktree/assets/spritesheets/…`
+       *   （实测 false），而「`**` 前缀 + `/assets/spritesheets/**`」匹配得上（实测 true）——
+       *   这也是 vite 自己默认那几条（`**` 前缀 + `/node_modules/**` 等）的写法。
+       *   结尾的 `/**` 同时命中目录**本身**（`**` 前缀 + `/assets/spritesheets` ⇒ true）——
+       *   chokidar 靠这个把整棵子树剪掉（目录不进 ⇒ 里面的文件自然也不会被 watch）。
+       */
+      watch: {
+        ignored: [
+          // 运行时真实素材（304k PNG）—— 静态服务照旧，HMR 不再盯它。
+          '**/assets/spritesheets/**',
+          // 上游素材定义（670 个 JSON）—— 同上。
+          '**/assets/sheet_definitions/**',
+          // 上游浅克隆缓存 —— **第二份**一模一样的素材。
+          '**/temp/lpc-upstream/**',
+        ],
+      },
+      /**
        * 文件服务白名单：**已无特例**（@since v3.3，task_191）。
        * why：pixelfx 源码已 vendor 进仓（vendor/pixelfx/），别名指仓内路径 ——
        *   vite 默认就服务项目根内的文件，仓外那条例外（放行父目录）已随 vendor 化删除。

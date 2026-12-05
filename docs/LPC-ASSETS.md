@@ -153,6 +153,7 @@ npx tsx scripts/probe-lpc-composition.ts                          # 真合成一
 npx jest --runInBand src/world/appearance/__tests__/lpc-real-assets.test.ts
 npx jest --runInBand src/world/appearance/__tests__/lpc-node-canvas.test.ts
 npx jest --runInBand tests/asset-pipeline/lpc-assets-pipeline.test.ts
+npx jest --runInBand tests/asset-pipeline/vite-watch-ignores.test.ts  # dev server 的 watcher 排除
 ```
 
 - `src/world/appearance/__tests__/lpc-real-assets.test.ts` —— 真素材 × 真合成器：
@@ -161,6 +162,9 @@ npx jest --runInBand tests/asset-pipeline/lpc-assets-pipeline.test.ts
   （源矩形真裁剪 / 目标尺寸真缩放 / 画布可当源 / `toDataURL` 是真 PNG）。**不需要真素材**。
 - `tests/asset-pipeline/lpc-assets-pipeline.test.ts` —— 安装脚本契约、**可执行的 fail-closed 验证**
   （未知参数 / 缓存目录非空 / 上游布局对不上 ⇒ 非零退出）、元数据确定性、许可逐档、版本记录。
+- `tests/asset-pipeline/vite-watch-ignores.test.ts` —— **真起一个 vite dev server**，
+  断言它的 watcher **没有**去递归那三条大目录、代码目录**仍在**监听
+  （配套探针：`tests/asset-pipeline/vite-watch-probe.ts`，可单独 `npx tsx` 跑）。
 
 **素材没装时这两个 suite 显式 skip**（CI 无网络不许被迫下 1.4G）；
 **装了素材的机器上必须真跑**（skip 条件只看「运行时元数据在不在」）。
@@ -175,3 +179,30 @@ npx jest --runInBand tests/asset-pipeline/lpc-assets-pipeline.test.ts
 - **master 布局不兼容**：若上游把 `old-version` 分支删掉，需要另找同布局快照，
   或改造运行时拼图约定（**那是合成器改造，不在本单范围**）。
 - 本单**不做视觉设计**：不创作新美术、不改 UI 视觉方案；只做素材供应链与工程接线。
+
+### 7.1 dev server 不 watch 全量素材（**有意取舍**，不是漏配）
+
+`vite.config.ts` 的 `server.watch.ignored` 明确排除了三条路径：
+
+| 排除的路径 | 是什么 | 体量（实测） |
+|---|---|---|
+| `assets/spritesheets/**` | 运行时真实素材 | 304,162 个文件 / 16,502 个目录 |
+| `assets/sheet_definitions/**` | 上游素材定义 | 670 个 JSON |
+| `temp/lpc-upstream/**` | 上游浅克隆缓存（**第二份**素材） | 304,951 个文件 / 16,531 个目录 |
+
+**why 必须排除**（不是优化，是「不排除就起不来」）：
+vite 的 dev server 用 chokidar 递归监听整个项目根，而 chokidar 3 对**每个文件**单独
+`fs.watch` 一次 ⇒ 这三条路径合计 **642,146 个 inotify watch**，
+而 `fs.inotify.max_user_watches` 典型是 524,288 ⇒ 直接
+`Error: ENOSPC: System limit for number of file watchers reached`，
+**dev server 起不来**（2026-12-06 实测复现，报错的正是 `temp/lpc-upstream/spritesheets/…`）。
+排除之后实测只占 **3,882 个 watch**。
+
+**取舍的代价（如实说）**：
+- **静态素材不触发 HMR** —— 改了 `assets/spritesheets/` 里的图，dev server **不会**热更新；
+- **改素材的正规路径是安装脚本**：改上游 / 改 `scripts/setup-lpc-assets.sh` ⇒
+  `bash scripts/setup-lpc-assets.sh`（幂等，会重新同步并重新生成元数据与署名）⇒ **刷新页面**即可；
+- 素材**照旧能被 HTTP 取到**（`publicDir: 'assets'` 没动）——
+  `/spritesheets/item-metadata.json`、`/spritesheets/ATTRIBUTION.md`、各张 PNG 都是 200；
+- **代码不受影响**：`src/`、配置文件、依赖清单**照旧被 watch**，HMR 正常
+  （回归用例 `tests/asset-pipeline/vite-watch-ignores.test.ts` 守着这条）。
