@@ -2,9 +2,10 @@
 
 - 分支：`autopilot/task-192-task-engine`
 - Model：`glm-5.3-flash`（按派单标识记录）
-- 一次通过：待定，留父复核确认；本 worker 不自称父复核已完成。
-- 返修轮数：3（测试自包名 TS 映射；core 类型本地作用域与过期架构豁免；CJS/ESM 生产双产物及 lint 顺序）。
-- 越界次数：0。
+- 一次通过：否。首轮 G2 判定 `write_scope_violation`，唯一越界文件为根 `jest.config.js`；首轮 SPEC 错把允许路径写成 `jest.config.cjs`，R2 明确允许真实文件，但未取消写范围门禁。
+- 首轮自返修轮数：3（测试自包名 TS 映射；core 类型本地作用域与过期架构豁免；CJS/ESM 生产双产物及 lint 顺序）。
+- 父会话带差异返修轮数：R2 为第 1 轮。
+- 截至 R2 的 G2 越界次数：1（即上述首轮根 `jest.config.js`）。
 - 人工介入：0。
 - 耗时：约 15 分钟（2026-12-05 14:09:10–14:23:57，Asia/Shanghai）。
 - 全量 Jest：未运行，按派单由父会话负责；以下均为明确列出的包级/定向/架构测试。
@@ -130,3 +131,25 @@ Regenerate the entry with the public https://registry.npmjs.org/ registry.
 ## 写范围
 
 最终 git diff 仅包含派单允许的包目录、列出的 core/app/架构/根配置与锁文件，以及本报告。`git diff --check` 通过。构建产生的 `dist`、安装产生的 `node_modules` 均未进入 git diff。
+
+## R2 差异返修与真实验收
+
+R2 保留首轮提交 `cefb7dca43039ee67d292db8c844cb9a84ee2f71`，只修复锁文件检查器、增加针对性回归测试并修正本报告；未重设计任务状态机，未新增 LRA 功能，未修改 Electron/HUD/world/gateway 或门禁阈值。
+
+- `scripts/check-lockfile.mjs` 仅接受 `link: true` 的 npm 本地相对路径锁项；普通非法相对路径仍判为 `invalid URL`，私有/非公开 HTTP(S) registry URL 即使带 `link: true` 也仍被拒绝。
+- 新增 `scripts/__tests__/check-lockfile.test.mjs`，使用 Node 内置测试运行器覆盖上述放行与拒绝路径。
+- 按 R2 指定的真实脚本 `build:task-engine` 和包级 `npm test` 验收，未为旧 SPEC 中不存在的命令重命名脚本。
+
+以下命令均在任务 worktree 根目录真实执行：
+
+- `npm run check:lockfile`：exit 0。
+- `npm run build:task-engine`：exit 0。
+- `npm --prefix packages/task-engine test`：exit 0；`5 passed` suites，`44 passed` tests。
+- `npm run typecheck`：首次 exit 2，原因是当前环境没有 `node_modules/@stratix/task-engine` 本地链接，并非源码类型错误；执行 `npm install --ignore-scripts` 补齐依赖后重跑 exit 0。安装未改动 tracked 锁文件。
+- `npm run typecheck:app`：exit 0。
+- `npm run typecheck:tests`：exit 0。
+- 派单指定的 `npx jest src/core/__tests__/task.test.ts src/core/__tests__/mission.test.ts src/core/__tests__/mission-model.test.ts src/core/__tests__/mission-unlock.test.ts src/app/__tests__/task-delivery.test.ts src/app/__tests__/task-result-envelope.test.ts --runInBand`：exit 0；`6 passed` suites，`183 passed` tests。
+- `node --test scripts/__tests__/check-lockfile.test.mjs`：exit 0；`3 passed`，`0 failed`。
+- `git diff --check`：exit 0。
+
+R2 全量 Jest、完整 `npm run build`、lint 和架构测试均未运行；按派单由父会话负责全量 Jest、最终改动范围审查及后续集成。本 worker 不自称父复核已完成。
