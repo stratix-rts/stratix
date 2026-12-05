@@ -48,4 +48,11 @@ A=`4f8a03d8`，B 的截图取自 R1 `autopilot/task-239-02-02-focus`；R2 只补
 - G2 写范围通过，R3 focused：**5 suites / 44 tests / 0 failed**；R2 完整相关集：**7 suites / 93 tests / 0 failed**。
 - R3 明确只有 `demoPlayback.enterInstance` 开启结果信封缺失容忍；搜索和 Atlas 默认仍拒绝新 scope 中不存在的任务。
 - 一次通过=否：R1 超时，R2 收尾，R3 修父审查发现的 `null` 实例/历史结果信封回归；外部返修累计 2 轮。
-- 本裁决不代替父会话全量 Jest、三向 typecheck、PR/merge 与发版后真实任务验证。
+- 本裁决形成后不代替验证；父会话已继续完成下述集成门。
+
+## 父会话集成后最终验证
+
+- 先把 PR #80 的 master `9cb0b535` 合入本分支，解决串行集成；生产代码无冲突。
+- 全量 Jest：**467 suites passed / 1 skipped；7112 tests passed / 19 skipped / 0 failed**（7131 total），耗时 156.198s。
+- 三向 typecheck：`typecheck`、`typecheck:app`、`typecheck:tests` 均 exit 0；`git diff --check origin/master...HEAD` 通过。
+- R1+R2+R3 的 G2 写范围均 passed；父会话实际查看 10 张 AB 拼图，UI-LENSES 25 条无合并阻断。
