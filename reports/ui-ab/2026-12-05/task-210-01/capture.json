@@ -1,0 +1,112 @@
+[
+  {
+    "label": "A",
+    "scenario": "main",
+    "counts": {
+      "missions": 1,
+      "tasks": 4,
+      "buildings": 4,
+      "failed": 0
+    },
+    "path": "/tmp/stratix-task-210-01-ab/A-main.png"
+  },
+  {
+    "label": "A",
+    "scenario": "failure",
+    "counts": {
+      "missions": 1,
+      "tasks": 6,
+      "buildings": 6,
+      "failed": 3
+    },
+    "path": "/tmp/stratix-task-210-01-ab/A-failure.png"
+  },
+  {
+    "label": "A",
+    "scenario": "empty",
+    "counts": {
+      "missions": 0,
+      "tasks": 0,
+      "buildings": 0,
+      "failed": 0
+    },
+    "path": "/tmp/stratix-task-210-01-ab/A-empty.png"
+  },
+  {
+    "label": "A",
+    "scenario": "long",
+    "counts": {
+      "missions": 1,
+      "tasks": 4,
+      "buildings": 4,
+      "failed": 1
+    },
+    "path": "/tmp/stratix-task-210-01-ab/A-long.png"
+  },
+  {
+    "label": "A",
+    "scenario": "stress",
+    "counts": {
+      "missions": 12,
+      "tasks": 120,
+      "buildings": 120,
+      "failed": 36
+    },
+    "path": "/tmp/stratix-task-210-01-ab/A-stress.png"
+  },
+  {
+    "label": "B",
+    "scenario": "main",
+    "counts": {
+      "missions": 1,
+      "tasks": 4,
+      "buildings": 4,
+      "failed": 0
+    },
+    "path": "/tmp/stratix-task-210-01-ab/B-main.png"
+  },
+  {
+    "label": "B",
+    "scenario": "failure",
+    "counts": {
+      "missions": 1,
+      "tasks": 6,
+      "buildings": 6,
+      "failed": 3
+    },
+    "path": "/tmp/stratix-task-210-01-ab/B-failure.png"
+  },
+  {
+    "label": "B",
+    "scenario": "empty",
+    "counts": {
+      "missions": 0,
+      "tasks": 0,
+      "buildings": 0,
+      "failed": 0
+    },
+    "path": "/tmp/stratix-task-210-01-ab/B-empty.png"
+  },
+  {
+    "label": "B",
+    "scenario": "long",
+    "counts": {
+      "missions": 1,
+      "tasks": 4,
+      "buildings": 4,
+      "failed": 1
+    },
+    "path": "/tmp/stratix-task-210-01-ab/B-long.png"
+  },
+  {
+    "label": "B",
+    "scenario": "stress",
+    "counts": {
+      "missions": 12,
+      "tasks": 120,
+      "buildings": 120,
+      "failed": 36
+    },
+    "path": "/tmp/stratix-task-210-01-ab/B-stress.png"
+  }
+]
