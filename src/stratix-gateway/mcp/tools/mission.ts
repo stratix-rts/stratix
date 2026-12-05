@@ -1,8 +1,10 @@
 /**
- * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_status`（查编组任务）、
- *   `stratix_mission_checkpoint`（记检查点）、`stratix_mission_confirm`（确认并开工）、
- *   `stratix_mission_cancel`（撤掉没开工的编组任务）—— 战场编组域的五个工具。
+ * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_decompose`（一次拆解成子任务树）、
+ *   `stratix_mission_status`（查编组任务）、`stratix_mission_checkpoint`（记检查点）、
+ *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_cancel`（撤掉没开工的编组任务）
+ *   —— 战场编组域的六个工具。
  * 输入：create = title / units / auto_confirm / brief / depends_on；
+ *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；
  *      status = mission_id（缺省即列表）/ limit；checkpoint = mission_id / note；
  *      confirm = mission_id；cancel = mission_id。
  * 输出：受理回执（标识 + 相位 + 查法 poll）或编组任务与其名下角色任务的摘要。
@@ -13,6 +15,12 @@
  *   3. 在工具里"直接置完成" —— 编组任务只能由 running 走到 done，MCP 不提供这种后门
  *      （docs/MCP-SPEC.md §3.2）；想收尾就派一条带 mission_id 的角色任务；
  *   4. 回灌任务输出全文 —— 只回状态与摘要。
+ * @since task_201_03 新增 `stratix_mission_decompose`（task_201_02 已在 core 交付原子拆解命令
+ *   mission.decompose，本单把它接进 MCP 工具面）：实际写入**只发一条**
+ *   `host.dispatchCommand({ type: 'mission.decompose', ... })`，合同 / DAG / 物化 / 父聚合规则
+ *   全部在 core 与 `@stratix/task-engine`（dispatch 前的领域预校验也只调**同一份**包纯函数，
+ *   不在 MCP 复制规则）；同时 mission_status 单条模式补齐父子关系的**审计读回面**
+ *   （parent_id / instance_id / decomposition / children / aggregation）。
  * @since v3.6（task_120）补上编组任务的**生命周期收尾**（确认 / 撤掉）：
  *   此前 auto_confirm=false 造出的 pending / draft 编组任务在 MCP 内是**死路** ——
  *   没有确认工具（创建工具的描述自认「第一期不提供确认工具」），也没有撤掉工具，
@@ -28,12 +36,16 @@
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
 import {
+  evaluateParentMissionCompletion,
   findMissingDependencies,
   isTerminalPhase,
   missionPriorityOf,
   reconcileAssignedUnits,
+  validateMissionDecomposition,
+  type MissionDecompositionIssue,
 } from '../../../core/mission';
 import {
+  MAX_DECOMPOSITION_CHILDREN,
   MAX_MISSIONS,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
@@ -41,7 +53,9 @@ import {
   MISSION_PRIORITIES,
   DEFAULT_MISSION_PRIORITY,
   type MissionBrief,
+  type MissionDecompositionSpec,
   type MissionPhase,
+  type MissionPriority,
   type WorldState,
 } from '../../../core/types';
 import {
@@ -79,6 +93,50 @@ const MAX_BRIEF_FIELD_LEN = 500;
  * 单条无界的 note 就能把广播体积撑起来。500 码点足够记一句"这一刻发生了什么"。
  */
 const MAX_CHECKPOINT_NOTE_LEN = 500;
+
+/**
+ * 拆解子任务数量的下限（MCP 侧自设，与 schema 描述及包常量 MIN_DECOMPOSITION_CHILDREN 同值；
+ * 上限直接用 core/types 再导出的 MAX_DECOMPOSITION_CHILDREN）。
+ * why 下限不上 core 出口再导：core/types 只再导出 MAX（容量估算消费），MIN 未过统一出口 ——
+ *   这里按「schema 字面量镜像」处理（与 DEFAULT_LIMIT / MAX_LIMIT 同款：schema 里写一次，
+ *   代码侧兜底同值）；真正的数量裁决权仍在包纯函数 validateMissionDecomposition，
+ *   两处字面量若漂移会被预校验与 core 裁决的不一致当场暴露。
+ */
+const MIN_DECOMPOSE_CHILDREN = 2;
+
+/**
+ * 拆解子任务 key 的码点上限（MCP 侧自设）。key 进 decomposition 审计记录并随父任务
+ * 进状态广播，必须像标题一样有界；64 码点足够表达一个稳定的客户端键。
+ */
+const MAX_DECOMPOSE_KEY_LEN = 64;
+
+/**
+ * 拆解子任务 instance_id 的码点上限（MCP 侧自设）。instanceId 随 MissionView 进状态广播，
+ * 无界字符串会撑广播体积；128 码点远超真实副本 id（如 wsp_sandbox）的长度。
+ */
+const MAX_DECOMPOSE_INSTANCE_LEN = 128;
+
+/**
+ * 单个子任务 depends_on_keys 的条数上限 = 兄弟数上限 - 1。
+ * why 是数学上限而不是拍脑袋：依赖只能引用本次拆解内的其他 key，兄弟最多 5 个，
+ * 超过 5 条的依赖列表必然含未知 / 重复 / 自依赖（core 侧必拒）—— 在这里提前拒绝
+ * 不可能合法的入参，不掩盖任何合法合同（合法计划至多 5 条依赖）。
+ */
+const MAX_DECOMPOSE_DEPS_PER_CHILD = MAX_DECOMPOSITION_CHILDREN - 1;
+
+/** 拆解子任务条目的字段词表（schema 与运行期校验共用；additionalProperties: false 的白名单）。 */
+const DECOMPOSE_CHILD_FIELDS = [
+  'key',
+  'title',
+  'units',
+  'priority',
+  'instance_id',
+  'brief',
+  'depends_on_keys',
+] as const;
+
+/** 拆解工具顶层的字段词表（运行期没有 schema 校验器，additionalProperties: false 由这里执行）。 */
+const DECOMPOSE_TOP_FIELDS = ['mission_id', 'children'] as const;
 
 /** brief 的四段（契约词表见 core/types.ts 的 MissionBrief）—— 顺序即展示顺序。 */
 const BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
@@ -352,6 +410,296 @@ export const missionCreateTool: ToolSpec = {
   },
 };
 
+/**
+ * `stratix_mission_decompose` —— 把一条既有编组任务一次拆解成 2–6 个带完整 brief 与依赖 DAG
+ *   的子任务（task_201_03；core 侧的原子拆解命令由 task_201_02 交付）。
+ *
+ * why 只发一条命令：拆解的合同校验、DAG 判定、物化、每副本容量与原子写入**全部**在 core
+ *   （manager.decomposeMission → @stratix/task-engine 的 validate / materialize 纯函数）——
+ *   MCP 在这里重写任何一条规则都会造出第二份真相（§3.1 投影而非新功能层）。
+ *   dispatch 前的领域预校验调的是**同一份**包纯函数（validateMissionDecomposition），
+ *   只为把"不可能合法"的合同挡在零副作用处，规则本身没有第二份。
+ */
+export const missionDecomposeTool: ToolSpec = {
+  name: 'stratix_mission_decompose',
+  domain: 'mission',
+  verb: 'decompose',
+  // 清单位次：mission 域聚拢，排在 create（5）与 status（6）之间。
+  order: 5.5,
+  description: [
+    '把一条既有编组任务（mission）一次拆解成 2–6 个带完整 brief 与依赖关系（DAG）的子任务 —— 父子树一次原子落库，不产生半棵树。',
+    '何时用：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。',
+    '何时不用：任务还没建 —— 用 stratix_mission_create；只想看已有子任务与聚合进度 —— 用 stratix_mission_status（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 stratix_mission_create 即可，不必拆。',
+    '边界：mission_id 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；children 2–6 条，每条 key（≤64 码点、本次拆解内唯一）/ title（≤200 码点）/ brief 四段（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）必填，units / priority（P0–P3，缺省继承父任务）/ instance_id（缺省继承父任务）/ depends_on_keys（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。',
+    '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务落在 draft（无 units）或 pending（带 units），**不擅自 confirm**，分别用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
+    '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
+    '错误：mission_not_found（父任务不存在）/ mission_terminal（父任务已收尾）/ illegal_transition（父任务已拆解过，或 core 拒绝了这次拆解）/',
+    'mission_capacity_exceeded（子任务归属副本的编组任务数已满，可重试）/ invalid_arguments（children 数量、key / title / brief / depends_on_keys 的形状长度非法，或依赖 DAG 不合法）/ internal_error（命令没人接管，未落地）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要拆解的既有父编组任务 id（见 stratix_mission_status）。',
+      },
+      children: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: {
+              type: 'string',
+              minLength: 1,
+              maxLength: MAX_DECOMPOSE_KEY_LEN,
+              description:
+                '客户端 key：本次拆解内稳定且唯一（≤64 码点），依赖用它互相引用，落库后进父任务的 decomposition 审计记录。',
+            },
+            title: {
+              type: 'string',
+              minLength: 1,
+              maxLength: MAX_MISSION_TITLE_LEN,
+              description: '子任务标题（≤200 码点，与 stratix_mission_create 同一上限）。',
+            },
+            units: {
+              type: 'array',
+              items: { type: 'string' },
+              maxItems: MAX_SELECTION_SIZE,
+              description:
+                '指派的战场单位 id 列表（可选，上限 256）。缺省 = 待指派草稿；非空名单的子任务落在 pending 待确认。不存在的单位 id 由 core 按既有口径静默剔除。',
+            },
+            priority: {
+              type: 'string',
+              enum: [...MISSION_PRIORITIES],
+              description: '子任务优先级 P0–P3；缺省继承父任务的 priority。',
+            },
+            instance_id: {
+              type: 'string',
+              maxLength: MAX_DECOMPOSE_INSTANCE_LEN,
+              description: '子任务归属副本 id（可选，≤128 码点）；缺省继承父任务的副本归属。',
+            },
+            brief: {
+              type: 'object',
+              properties: {
+                requirements: {
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: MAX_BRIEF_FIELD_LEN,
+                  description: '需求：要做什么（必填，≤500 码点）。',
+                },
+                acceptance: {
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: MAX_BRIEF_FIELD_LEN,
+                  description: '验收标准：怎样算做完（必填，≤500 码点）。',
+                },
+                deliverables: {
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: MAX_BRIEF_FIELD_LEN,
+                  description: '交付物：交什么出来（必填，≤500 码点）。',
+                },
+                constraints: {
+                  type: 'string',
+                  minLength: 1,
+                  maxLength: MAX_BRIEF_FIELD_LEN,
+                  description: '约束：不能碰什么 / 必须怎么做（必填，≤500 码点）。',
+                },
+              },
+              required: ['requirements', 'acceptance', 'deliverables', 'constraints'],
+              additionalProperties: false,
+              description:
+                '子任务的结构化正文契约 —— 四段**全部必填**（拆出来的子任务必须自带完整合同，空段拒绝）。',
+            },
+            depends_on_keys: {
+              type: 'array',
+              items: { type: 'string', minLength: 1, maxLength: MAX_DECOMPOSE_KEY_LEN },
+              maxItems: MAX_DECOMPOSE_DEPS_PER_CHILD,
+              description:
+                '前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。',
+            },
+          },
+          required: ['key', 'title', 'brief'],
+          additionalProperties: false,
+        },
+        maxItems: MAX_DECOMPOSITION_CHILDREN,
+        description:
+          '子任务计划（2–6 条，按输入顺序落库与返回）。数量下限 2 由运行期校验把关（非法即 invalid_arguments，零副作用）。',
+      },
+    },
+    required: ['mission_id', 'children'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'mission_terminal',
+    'illegal_transition',
+    'mission_capacity_exceeded',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: (args, host) => {
+    // ⓪ 顶层未知字段拒绝（schema 的 additionalProperties: false 在运行期的落地：
+    //    运行期没有 schema 校验器，未知字段不能悄悄透传给 core）。
+    const unknownTopField = Object.keys(args).find(
+      (key) => !DECOMPOSE_TOP_FIELDS.includes(key as (typeof DECOMPOSE_TOP_FIELDS)[number])
+    );
+    if (unknownTopField) {
+      throw new McpToolError('invalid_arguments', `参数 ${unknownTopField} 不是已知字段`, {
+        hint: `本工具只接受这些参数：${DECOMPOSE_TOP_FIELDS.join(' / ')}`,
+      });
+    }
+    const missionId = requireString(args, 'mission_id');
+    // ① 入参形状：key / title / brief / 依赖列表的形状与长度在这里判，非法即
+    //    invalid_arguments —— 此时一条命令都没发（零副作用），名册里不会多出任何东西。
+    const children = readDecomposeChildren(args);
+
+    // ② 父任务的存在性与状态：存在性是查出来的（不在状态里就是 not-found）；
+    //    终态与"已拆解过"是 core 口径的快筛（isTerminalPhase / decomposition 记录，
+    //    与 core 的 materializeMissionDecomposition 同一判据的字面读数，不是第二套规则）。
+    const state = host.getWorldState();
+    const parent = (state.missions ?? []).find((item) => item.id === missionId);
+    if (!parent) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        hint: '用 stratix_mission_status 列出编组任务，确认要拆解的父任务 id',
+      });
+    }
+    if (isTerminalPhase(parent.phase)) {
+      throw new McpToolError(
+        'mission_terminal',
+        `编组任务「${parent.title}」已收尾（${parent.phase} 相位），不能再拆解`,
+        { hint: '终态任务不改写历史；要继续就把这些活建成新的编组任务（stratix_mission_create）' }
+      );
+    }
+    if (parent.decomposition) {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${parent.title}」已拆解过（${parent.decomposition.children.length} 个子任务），不能重复拆解`,
+        {
+          hint:
+            '一次拆解不可重复；用 stratix_mission_status 查看这条父任务的 decomposition 与 children 段，在既有子任务上继续推进',
+        }
+      );
+    }
+
+    // ③ 领域预校验 —— 调包/core 统一出口的**同一份**纯函数（validateMissionDecomposition，
+    //    core 落库前跑的也是它）：key 唯一性、依赖引用、成环等规则不在这里重写。
+    //    不合法 → invalid_arguments，仍然是零副作用（一条命令都没发）。
+    const validation = validateMissionDecomposition(children.map((child) => child.spec));
+    if (!validation.ok) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `拆解计划不合法：${validation.issues.map(describeDecomposeIssue).join('；')}`,
+        {
+          hint:
+            '按上面逐条修正 children 后重试：key 本次拆解内唯一、brief 四段齐全、依赖只能引用本次拆解内的其他 key 且不能成环',
+        }
+      );
+    }
+
+    // ④ 拆解 —— 只发一条 mission.decompose 命令，落库、容量与原子性由 core 裁决。
+    //    派发前记下既有通知的 id：core 的拒绝走 Notice（同步落库），回执据此分辨
+    //    "命令没人接管"与"core 拒绝"，绝不把"命令后状态没变"当成功。
+    const noticeIdsBefore = new Set((state.notices ?? []).map((notice) => notice.id));
+    host.dispatchCommand({
+      type: 'mission.decompose',
+      missionId,
+      specs: children.map((child) => child.spec),
+    });
+
+    const afterState = host.getWorldState();
+    const after = (afterState.missions ?? []).find((item) => item.id === missionId);
+    if (!after) {
+      throw new McpToolError('internal_error', '编组任务在拆解过程中消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (!after.decomposition) {
+      // 命令之后父任务没有拆解审计记录 = 没落成。区分两种情况：
+      //   a) core 拒绝（容量 / 撞 id 等 —— 同步落了一条 warn Notice）→ 把真实文案报出去；
+      //   b) 一条新 Notice 都没有 = 命令没人接管 → 与 stratix_mission_create 同一口径的
+      //      internal_error（明说"没落地"，绝不假装拆成功）。
+      const rejection = (afterState.notices ?? []).find(
+        (notice) => !noticeIdsBefore.has(notice.id) && notice.level === 'warn'
+      );
+      if (!rejection) {
+        throw new McpToolError('internal_error', '拆解未落地：本进程没有 core 运行时接管这条命令', {
+          hint: '确认 Stratix 运行时在本进程已启动后再拆解',
+        });
+      }
+      if (rejection.text.includes('任务数已达上限')) {
+        throw new McpToolError('mission_capacity_exceeded', rejection.text, {
+          retryable: true,
+          hint: '子任务归属副本的在办编组任务收尾（或撤掉悬空任务）后重试',
+        });
+      }
+      throw new McpToolError('illegal_transition', `拆解被 core 拒绝：${rejection.text}`, {
+        hint: '用 stratix_mission_status 查看父任务当前状态，修正拆解计划后再试',
+      });
+    }
+
+    // ⑤ 成功投影：按审计记录顺序（= 输入顺序）回子任务，依赖边由 core 实际落库的
+    //    dependsOn（真实 mission id）投影 —— 不从入参反推，状态里有什么才回什么。
+    const record = after.decomposition;
+    const childById = new Map((afterState.missions ?? []).map((item) => [item.id, item]));
+    const resolved = record.children.map((childRecord) => {
+      const child = childById.get(childRecord.missionId);
+      if (!child) {
+        throw new McpToolError(
+          'internal_error',
+          `拆解声明的子任务「${childRecord.missionId}」没有落地（不应发生）`,
+          { hint: '查服务端日志确认 core 运行时是否异常' }
+        );
+      }
+      return { childRecord, child };
+    });
+
+    const childrenOut = resolved.map(({ childRecord, child }) => ({
+      key: childRecord.key,
+      mission_id: child.id,
+      title: child.title,
+      phase: child.phase,
+      depends_on: [...(child.dependsOn ?? [])],
+      unit_ids: [...child.unitIds],
+      instance_id: child.instanceId ?? null,
+    }));
+    // 依赖边：from = 依赖方（被阻塞的子任务），to = 它的前置（要先完成的子任务）。
+    const dependencyEdges = childrenOut.flatMap((child) =>
+      child.depends_on.map((to) => ({ from: child.mission_id, to }))
+    );
+    // 请求名单 − core 实际采纳名单（core 对账剔除了不存在的单位 id），与 create 的 dropped 同口径。
+    const droppedUnits = children.reduce(
+      (sum, child, index) => sum + Math.max(0, countUnique(child.requestedUnits) - resolved[index].child.unitIds.length),
+      0
+    );
+
+    return toToolResult({
+      ok: true,
+      data: {
+        parent_id: after.id,
+        parent_phase: after.phase,
+        children: childrenOut,
+        decomposition: {
+          at: record.at,
+          children: record.children.map((childRecord) => ({
+            key: childRecord.key,
+            mission_id: childRecord.missionId,
+          })),
+        },
+        dependency_edges: dependencyEdges,
+        dropped_units: droppedUnits,
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: after.id },
+        },
+      },
+    });
+  },
+};
+
+
 export const missionStatusTool: ToolSpec = {
   name: 'stratix_mission_status',
   domain: 'mission',
@@ -365,6 +713,10 @@ export const missionStatusTool: ToolSpec = {
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
     '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
+    '单条模式同时是父子关系的**审计读回面**（task_201_03）：拆解过的父任务回 parent_id（作为子任务时）/',
+    'instance_id（有才出现）/ decomposition（core 原样审计记录）/ children（按记录顺序投影 key / id / title / phase / depends_on / instance_id；',
+    '记录声明但名册里缺失的子任务以 missing:true 标出，不静默消失）/ aggregation（父聚合验收门的实时判定：allowed 与完整 incomplete_child_ids，',
+    '含 cancelled、缺失与跨副本子任务；无子任务的旧任务恒 allowed=true、空数组）。列表模式每条可附 parent_id / child_count。',
     '错误：mission_not_found / invalid_arguments。',
   ].join('\n'),
   inputSchema: {
@@ -405,6 +757,27 @@ export const missionStatusTool: ToolSpec = {
       // why：读面是"给人看的那一份"，万一状态里出现了超量条目，只回最新的 64 条，
       // 不把一份无界的数组塞进模型上下文（状态广播的体积纪律，docs/PERFORMANCE_GUIDELINES.md）。
       const checkpoints = (mission.checkpoints ?? []).slice(-MAX_MISSION_CHECKPOINTS);
+      // 父子关系审计读回（task_201_03）：children 按 core 的 decomposition 审计记录顺序投影
+      //（记录声明但名册里缺失的子任务以 missing:true 标出 —— 不能"看不见就当没有"，
+      // 否则父任务卡在聚合验收门时调用方无从知道是谁挡的）；aggregation 调 core 的**同一份**
+      // evaluateParentMissionCompletion（与 completeMission 落库前的守门是同一个函数），
+      // 不在 MCP 另写一套"子任务算不算完成"。
+      const missionById = new Map(missions.map((item) => [item.id, item]));
+      const recordChildren = mission.decomposition?.children;
+      const childrenProjection = recordChildren?.map((childRecord) => {
+        const child = missionById.get(childRecord.missionId);
+        return child
+          ? {
+              key: childRecord.key,
+              id: child.id,
+              title: child.title,
+              phase: child.phase,
+              depends_on: [...(child.dependsOn ?? [])],
+              instance_id: child.instanceId ?? null,
+            }
+          : { key: childRecord.key, id: childRecord.missionId, missing: true };
+      });
+      const aggregation = evaluateParentMissionCompletion(mission, missions);
       return toToolResult({
         ok: true,
         data: {
@@ -420,9 +793,25 @@ export const missionStatusTool: ToolSpec = {
               id: unitId,
               name: unitName(state, unitId),
             })),
+            // 父子关系（有才出现）：作为子任务时回父 id；归属副本照原样回（旧数据无该字段则不出现）。
+            ...(mission.parentId ? { parent_id: mission.parentId } : {}),
+            ...(mission.instanceId !== undefined ? { instance_id: mission.instanceId } : {}),
             // brief 正文（create 的回执只报段名 —— 那是给"刚发来的人"看的；
             // status 是**读回面**，读者可能是另一个 agent，正文必须给全）。
             ...(mission.brief ? { brief: { ...mission.brief } } : {}),
+            // 拆解审计记录（core 原样，key → mission_id 映射保序）。
+            ...(mission.decomposition
+              ? {
+                  decomposition: {
+                    at: mission.decomposition.at,
+                    children: mission.decomposition.children.map((childRecord) => ({
+                      key: childRecord.key,
+                      mission_id: childRecord.missionId,
+                    })),
+                  },
+                }
+              : {}),
+            ...(childrenProjection ? { children: childrenProjection } : {}),
             // 记账行全量（append-only，顺序即记账顺序：旧 → 新）。
             checkpoints: checkpoints.map((checkpoint) => ({
               at: checkpoint.at,
@@ -430,6 +819,12 @@ export const missionStatusTool: ToolSpec = {
             })),
             checkpoint_count: checkpoints.length,
             checkpoint_limit: MAX_MISSION_CHECKPOINTS,
+            // 父聚合验收门的实时判定（与 core completeMission 的守门同一份函数、同一时刻的状态）。
+            aggregation: {
+              allowed: aggregation.allowed,
+              reason: aggregation.reason,
+              incomplete_child_ids: [...aggregation.incompleteChildIds],
+            },
           },
           tasks: tasks.map((task) => ({
             id: task.id,
@@ -457,15 +852,24 @@ export const missionStatusTool: ToolSpec = {
           returned: items.length,
           total,
           truncated: total > items.length,
-          items: items.map((mission) => ({
-            id: mission.id,
-            title: mission.title,
-            phase: mission.phase,
-            priority: missionPriorityOf(mission),
-            unit_count: mission.unitIds.length,
-            created_at: mission.createdAt,
-            depends_on: [...(mission.dependsOn ?? [])],
-          })),
+          items: items.map((mission) => {
+            // 父子关系（有才出现）：作为子任务时回父 id；拆解过的父任务回声明的子任务数
+            //（记录权威），legacy 父任务回名册里 parentId 指向它的条数 —— 都是单值，无界输出零风险。
+            const childCount = mission.decomposition
+              ? mission.decomposition.children.length
+              : missions.filter((item) => item.parentId === mission.id).length;
+            return {
+              id: mission.id,
+              title: mission.title,
+              phase: mission.phase,
+              priority: missionPriorityOf(mission),
+              unit_count: mission.unitIds.length,
+              created_at: mission.createdAt,
+              depends_on: [...(mission.dependsOn ?? [])],
+              ...(mission.parentId ? { parent_id: mission.parentId } : {}),
+              ...(childCount > 0 ? { child_count: childCount } : {}),
+            };
+          }),
         },
         limit,
       },
@@ -917,6 +1321,308 @@ function readDependsOn(args: Readonly<Record<string, unknown>>): string[] | unde
     );
   }
   return dependsOn;
+}
+
+/** 一条拆解子任务的解析产物：core 命令载荷（spec）+ 请求原始名单（算 dropped_units 用）。 */
+interface DecomposeChildInput {
+  readonly spec: MissionDecompositionSpec;
+  readonly requestedUnits: readonly string[];
+}
+
+/**
+ * 带路径的必填字符串（args.requireString 的路径化变体）。why 不直接用 requireString(entry, path)：
+ *   它按第二个参数**查找字段**，传路径会把查找键变成 "children[0].key"（永远读不到）；
+ *   而条目级报错又必须能定位到第几条 —— args.ts 是共用读取器（不在本单写范围），
+ *   这里在工具内做路径化变体，语义与 requireString 逐行同款（缺失 / 类型错 / 空白三分）。
+ */
+function requireStringAt(
+  source: Readonly<Record<string, unknown>>,
+  name: string,
+  path: string
+): string {
+  const value = source[name];
+  if (value === undefined || value === null) {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 缺失`, {
+      hint: `补齐必填参数 ${path} 后重试`,
+    });
+  }
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 必须是字符串`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 不能为空`);
+  }
+  return trimmed;
+}
+
+/** 带路径的选填字符串（args.optionalString 的路径化变体，同款语义：空串按缺省）。 */
+function optionalStringAt(
+  source: Readonly<Record<string, unknown>>,
+  name: string,
+  path: string
+): string | undefined {
+  const value = source[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 必须是字符串`);
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+/** 带路径的字符串数组（args.optionalStringArray 的路径化变体；缺省 = undefined）。 */
+function optionalStringArrayAt(
+  source: Readonly<Record<string, unknown>>,
+  name: string,
+  path: string
+): string[] | undefined {
+  const value = source[name];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 必须是字符串数组`);
+  }
+  return value.map((item, index) => {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new McpToolError('invalid_arguments', `参数 ${path}[${index}] 必须是非空字符串`);
+    }
+    return item.trim();
+  });
+}
+
+/**
+ * 读拆解的 children 入参 —— 只判**形状与长度**（数量、字段词表、key / title / brief 段 /
+ * 依赖列表的类型与上限）；key 唯一性、依赖引用与成环等**领域规则**归下一步的包纯函数预校验，
+ * 未知单位剔除归 core 对账 —— 这里都不做，也不静默去重 / 截断任何东西。
+ * why 路径化报错（children[0].brief.acceptance）：一次拆解最多 6×(1+4+5) 个入参位，
+ *   只说"children 不合法"等于让调用方盲猜是哪一条哪一段。
+ */
+function readDecomposeChildren(args: Readonly<Record<string, unknown>>): DecomposeChildInput[] {
+  const raw = args['children'];
+  if (!Array.isArray(raw)) {
+    throw new McpToolError('invalid_arguments', '参数 children 必须是数组', {
+      hint: `children 传 ${MIN_DECOMPOSE_CHILDREN}–${MAX_DECOMPOSITION_CHILDREN} 条子任务计划，每条含 key / title / brief（四段）`,
+    });
+  }
+  if (raw.length < MIN_DECOMPOSE_CHILDREN || raw.length > MAX_DECOMPOSITION_CHILDREN) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `children 需要 ${MIN_DECOMPOSE_CHILDREN}–${MAX_DECOMPOSITION_CHILDREN} 条（收到 ${raw.length} 条）`,
+      { hint: '一次拆解至少 2 个子任务、至多 6 个；更小的活直接用 stratix_mission_create 建' }
+    );
+  }
+  return raw.map((item, index) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new McpToolError('invalid_arguments', `children[${index}] 必须是对象`);
+    }
+    const entry = item as Readonly<Record<string, unknown>>;
+    const unknownField = Object.keys(entry).find(
+      (key) => !DECOMPOSE_CHILD_FIELDS.includes(key as (typeof DECOMPOSE_CHILD_FIELDS)[number])
+    );
+    if (unknownField) {
+      throw new McpToolError('invalid_arguments', `children[${index}].${unknownField} 不是已知字段`, {
+        hint: `子任务条目只接受这些字段：${DECOMPOSE_CHILD_FIELDS.join(' / ')}`,
+      });
+    }
+    const field = (name: string): string => `children[${index}].${name}`;
+
+    const key = requireStringAt(entry, 'key', field('key'));
+    if (countCodePoints(key) > MAX_DECOMPOSE_KEY_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `${field('key')} 超过 ${MAX_DECOMPOSE_KEY_LEN} 码点上限`,
+        { hint: 'key 是本次拆解内的稳定短键（如 research / implement），写短一点' }
+      );
+    }
+    const title = requireStringAt(entry, 'title', field('title'));
+    if (countCodePoints(title) > MAX_MISSION_TITLE_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `${field('title')} 超过 ${MAX_MISSION_TITLE_LEN} 码点上限`,
+        { hint: '把标题写短一点（只写这件事是什么）' }
+      );
+    }
+    const units = optionalStringArrayAt(entry, 'units', field('units')) ?? [];
+    if (units.length > MAX_SELECTION_SIZE) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `${field('units')} 超过 ${MAX_SELECTION_SIZE} 条上限`,
+        { hint: '拆成多条子任务，或先收窄指派范围' }
+      );
+    }
+    const priorityRaw = entry['priority'];
+    let priority: MissionPriority | undefined;
+    if (priorityRaw !== undefined && priorityRaw !== null) {
+      if (
+        typeof priorityRaw !== 'string' ||
+        !MISSION_PRIORITIES.includes(priorityRaw as MissionPriority)
+      ) {
+        throw new McpToolError(
+          'invalid_arguments',
+          `参数 ${field('priority')} 只能是：${MISSION_PRIORITIES.join(' / ')}`
+        );
+      }
+      priority = priorityRaw as MissionPriority;
+    }
+    const instanceId = optionalStringAt(entry, 'instance_id', field('instance_id'));
+    if (instanceId !== undefined && countCodePoints(instanceId) > MAX_DECOMPOSE_INSTANCE_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `${field('instance_id')} 超过 ${MAX_DECOMPOSE_INSTANCE_LEN} 码点上限`,
+        { hint: 'instance_id 是副本 id（如 wsp_sandbox），写完整的真实 id' }
+      );
+    }
+    const brief = readRequiredBrief(entry, field('brief'));
+    const dependsOnKeys = readDependsOnKeys(entry, 'depends_on_keys', field('depends_on_keys'));
+
+    return {
+      requestedUnits: units,
+      spec: {
+        key,
+        title,
+        unitIds: units,
+        brief,
+        ...(dependsOnKeys ? { dependsOnKeys } : {}),
+        ...(priority ? { priority } : {}),
+        ...(instanceId !== undefined ? { instanceId } : {}),
+      },
+    };
+  });
+}
+
+/**
+ * 读拆解子任务的 brief —— 与 stratix_mission_create 的 readBrief 两个关键差异：
+ *   ① **必填**（拆出来的子任务必须自带完整合同，缺段 / 空段直接拒绝，不做"空段 = 没写"的宽松处理）；
+ *   ② 报错带路径（children[N].brief.xxx），一次拆解的入参位多，报错必须能定位。
+ * 归一（trim）在这里做完再透传 —— 与 core 的 normalizeBrief 同口径，不产生第二份语义。
+ */
+function readRequiredBrief(
+  entry: Readonly<Record<string, unknown>>,
+  path: string
+): MissionBrief {
+  const raw = entry['brief'];
+  if (raw === undefined || raw === null) {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 缺失`, {
+      hint: '拆解出的子任务必须自带完整合同：brief 四段（requirements / acceptance / deliverables / constraints）缺一不可',
+    });
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new McpToolError('invalid_arguments', `参数 ${path} 必须是对象`);
+  }
+  const segments = raw as Readonly<Record<string, unknown>>;
+  const unknownField = Object.keys(segments).find(
+    (key) => !BRIEF_FIELDS.includes(key as (typeof BRIEF_FIELDS)[number])
+  );
+  if (unknownField) {
+    throw new McpToolError('invalid_arguments', `${path}.${unknownField} 不是已知字段`, {
+      hint: `brief 只接受这四段：${BRIEF_FIELDS.join(' / ')}`,
+    });
+  }
+  const next: { -readonly [K in keyof MissionBrief]: string } = {
+    requirements: '',
+    acceptance: '',
+    deliverables: '',
+    constraints: '',
+  };
+  for (const briefField of BRIEF_FIELDS) {
+    const value = segments[briefField];
+    if (value === undefined || value === null) {
+      throw new McpToolError('invalid_arguments', `${path}.${briefField} 缺失`, {
+        hint: '拆解出的子任务必须自带完整合同：brief 四段缺一不可（这里与 stratix_mission_create 的可选 brief 不同）',
+      });
+    }
+    if (typeof value !== 'string') {
+      throw new McpToolError('invalid_arguments', `${path}.${briefField} 必须是字符串`);
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      throw new McpToolError('invalid_arguments', `${path}.${briefField} 不能为空`, {
+        hint: '空段拒绝：子任务合同必须四段齐全，没有内容就不要拆这一条',
+      });
+    }
+    if (countCodePoints(trimmed) > MAX_BRIEF_FIELD_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `${path}.${briefField} 超过 ${MAX_BRIEF_FIELD_LEN} 码点上限`,
+        { hint: '把这段写短一点（只写这件事的关键约束与判据）' }
+      );
+    }
+    next[briefField] = trimmed;
+  }
+  return next;
+}
+
+/**
+ * 读拆解子任务的 depends_on_keys —— 只判形状与上限（≤5 条、每条 ≤64 码点、非空字符串）。
+ * why 不在 MCP 去重 / 丢未知依赖：重复依赖、未知引用、自依赖、成环是**领域规则**，
+ *   由包纯函数（预校验）与 core（落库裁决）执行 —— 悄悄丢一半依赖比报错危险得多
+ *   （模型会以为依赖都在）。条数上限 5 是数学上限：兄弟最多 5 个，超过必含非法引用。
+ */
+function readDependsOnKeys(
+  entry: Readonly<Record<string, unknown>>,
+  name: string,
+  path: string
+): string[] | undefined {
+  const dependsOnKeys = optionalStringArrayAt(entry, name, path);
+  if (!dependsOnKeys) return undefined;
+  if (dependsOnKeys.length > MAX_DECOMPOSE_DEPS_PER_CHILD) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `${path} 超过 ${MAX_DECOMPOSE_DEPS_PER_CHILD} 条上限（一次拆解最多 ${MAX_DECOMPOSITION_CHILDREN} 个兄弟）`,
+      { hint: '检查是否把同一个依赖写了多次；依赖只能引用本次拆解内的其他 key' }
+    );
+  }
+  const oversized = dependsOnKeys.find((dep) => countCodePoints(dep) > MAX_DECOMPOSE_KEY_LEN);
+  if (oversized) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `${path} 里有超过 ${MAX_DECOMPOSE_KEY_LEN} 码点的 key`,
+      { hint: '依赖引用的 key 必须与某个子任务条目的 key 一致（≤64 码点）' }
+    );
+  }
+  return dependsOnKeys;
+}
+
+/**
+ * 拆解结构化 issue → MCP 错误文案。**只是文案**：判"合不合法"的规则只有包纯函数一份
+ * （core/mission/manager.ts 里另有一份给 Notice 用的同源文案，那是 core 的播报面；
+ * 这里是 MCP 错误信封的播报面 —— 两处各说各的话，规则本身没有第二份）。
+ */
+function describeDecomposeIssue(issue: MissionDecompositionIssue): string {
+  const key = issue.key ? `（${issue.key}）` : '';
+  const detail = issue.detail ? `：${issue.detail}` : '';
+  switch (issue.code) {
+    case 'children-count':
+      return `子任务数量不在允许区间 ${issue.detail ?? ''}`;
+    case 'missing-key':
+      return `子任务缺少 key ${issue.detail ?? ''}`;
+    case 'duplicate-key':
+      return `子任务 key 重复${key}`;
+    case 'missing-title':
+      return `子任务缺少标题${key}`;
+    case 'missing-brief':
+      return `子任务 brief 四段合同不全${key}${detail}`;
+    case 'self-dependency':
+      return `子任务依赖自己${key}`;
+    case 'unknown-dependency':
+      return `子任务引用了拆解外的依赖${key}${detail}`;
+    case 'duplicate-dependency':
+      return `子任务重复依赖同一项${key}${detail}`;
+    case 'circular-dependency':
+      return `子任务依赖成环${detail}`;
+    case 'parent-terminal':
+      return `父任务已收尾（${issue.detail ?? ''}），不能再拆`;
+    case 'parent-already-decomposed':
+      return '任务已拆解过，不能重复拆解';
+    case 'missing-mission-id':
+      return `内部错误：子任务 id 缺失${key}`;
+    case 'unknown-mission-id-key':
+      return `内部错误：id 映射包含计划外 key${key}`;
+    case 'duplicate-mission-id':
+      return `子任务 id 冲突${detail}`;
+    case 'parent-id-in-mapping':
+      return `内部错误：id 映射包含父任务自身 id${detail}`;
+  }
 }
 
 /** 去重后的名单长度（core 的 dropped 口径：按去重后的入参个数算）。 */

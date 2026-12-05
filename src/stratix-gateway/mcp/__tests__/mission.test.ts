@@ -11,6 +11,7 @@
  */
 
 import { emitCommand } from '../../../core/bus';
+import { createMissionManager } from '../../../core/mission';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { MAX_MISSIONS, type HudCommand, type WorldState } from '../../../core/types';
@@ -21,6 +22,7 @@ import {
   missionCheckpointTool,
   missionConfirmTool,
   missionCreateTool,
+  missionDecomposeTool,
   missionStatusTool,
 } from '../tools/mission';
 import { worldSnapshotTool } from '../tools/world';
@@ -113,15 +115,33 @@ interface StatusData {
     created_at: number;
     depends_on: string[];
     units: Array<{ id: string; name: string | null }>;
+    parent_id?: string;
+    instance_id?: string | null;
     brief?: {
       requirements?: string;
       acceptance?: string;
       deliverables?: string;
       constraints?: string;
     };
+    decomposition?: {
+      at: number;
+      children: Array<{ key: string; mission_id: string }>;
+    };
+    children?: Array<
+      | {
+          key: string;
+          id: string;
+          title: string;
+          phase: string;
+          depends_on: string[];
+          instance_id: string | null;
+        }
+      | { key: string; id: string; missing: true }
+    >;
     checkpoints?: Array<{ at: number; note: string }>;
     checkpoint_count?: number;
     checkpoint_limit?: number;
+    aggregation?: { allowed: boolean; reason: string; incomplete_child_ids: string[] };
   };
   tasks?: Array<{ id: string; character: { id: string; name: string | null }; status: string }>;
   task_totals?: { total: number; completed: number; running: number; failed: number };
@@ -136,8 +156,28 @@ interface StatusData {
       priority: string;
       unit_count: number;
       depends_on: string[];
+      parent_id?: string;
+      child_count?: number;
     }>;
   };
+}
+
+interface DecomposeData {
+  parent_id: string;
+  parent_phase: string;
+  children: Array<{
+    key: string;
+    mission_id: string;
+    title: string;
+    phase: string;
+    depends_on: string[];
+    unit_ids: string[];
+    instance_id: string | null;
+  }>;
+  decomposition: { at: number; children: Array<{ key: string; mission_id: string }> };
+  dependency_edges: Array<{ from: string; to: string }>;
+  dropped_units: number;
+  poll: { tool: string; args: Record<string, unknown> };
 }
 
 async function callCreate(
@@ -1040,5 +1080,719 @@ describe('stratix_mission_confirm / stratix_mission_cancel', () => {
       { mission_id: created.mission_id },
       'mission_terminal'
     );
+  });
+});
+
+/**
+ * stratix_mission_decompose（task_201_03）：真核拆解、原子落库与审计读回。
+ * 独立 describe：拆解改的是"一变多"的树形写入，与建任务 / 收尾的用例互不干扰。
+ */
+describe('stratix_mission_decompose', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  /** 合法的子任务条目（四段 brief 齐全）。 */
+  function okChild(key: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key,
+      title: `子任务 ${key}`,
+      brief: {
+        requirements: `把 ${key} 做完`,
+        acceptance: `${key} 的验收标准`,
+        deliverables: `${key} 的交付物`,
+        constraints: `${key} 的约束`,
+      },
+      ...extra,
+    };
+  }
+
+  async function callDecompose(host: McpHost, args: Record<string, unknown>): Promise<DecomposeData> {
+    const result = await missionDecomposeTool.handler(args, host);
+    const envelope = result.structuredContent as { ok: boolean; data: DecomposeData };
+    expect(envelope.ok).toBe(true);
+    return envelope.data;
+  }
+
+  it('真核一次拆解：a 依赖 b，返回真实 id / 依赖边 / 合同 / 名单 / 副本归属；store 里只有一棵完整树', async () => {
+    const host = makeHost();
+    const parent = await callCreate(host, {
+      title: '大任务：重构路由层',
+      auto_confirm: false,
+    });
+
+    const dispatched: HudCommand[] = [];
+    const countingHost = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+
+    const data = await callDecompose(countingHost, {
+      mission_id: parent.mission_id,
+      children: [
+        okChild('a', {
+          units: ['unit_kimi', 'unit_ghost'],
+          priority: 'P1',
+          depends_on_keys: ['b'],
+        }),
+        okChild('b', { units: ['unit_codex'], instance_id: 'wsp_test_b' }),
+      ],
+    });
+
+    // 实际写入只有一条 mission.decompose 命令（载荷形状 = core 合同的 camelCase）。
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({
+      type: 'mission.decompose',
+      missionId: parent.mission_id,
+      specs: [
+        {
+          key: 'a',
+          title: '子任务 a',
+          unitIds: ['unit_kimi', 'unit_ghost'],
+          priority: 'P1',
+          dependsOnKeys: ['b'],
+          brief: {
+            requirements: '把 a 做完',
+            acceptance: 'a 的验收标准',
+            deliverables: 'a 的交付物',
+            constraints: 'a 的约束',
+          },
+        },
+        { key: 'b', instanceId: 'wsp_test_b' },
+      ],
+    });
+
+    // 回执：父 + 按输入顺序的子任务 + 真实依赖边。
+    expect(data.parent_id).toBe(parent.mission_id);
+    expect(data.parent_phase).toBe('draft');
+    expect(data.children.map((child) => child.key)).toEqual(['a', 'b']);
+    const [childA, childB] = data.children;
+    expect(childA.depends_on).toEqual([childB.mission_id]);
+    expect(childB.depends_on).toEqual([]);
+    expect(data.dependency_edges).toEqual([{ from: childA.mission_id, to: childB.mission_id }]);
+    expect(data.decomposition.children).toEqual([
+      { key: 'a', mission_id: childA.mission_id },
+      { key: 'b', mission_id: childB.mission_id },
+    ]);
+    expect(typeof data.decomposition.at).toBe('number');
+    expect(data.dropped_units).toBe(1); // unit_ghost 被 core 对账剔除
+    expect(childA.unit_ids).toEqual(['unit_kimi']);
+    expect(childA.phase).toBe('pending'); // 带名单 → 待确认
+    expect(childB.phase).toBe('pending');
+    expect(childA.instance_id).toBe('wsp_sandbox'); // 缺省继承父任务
+    expect(childB.instance_id).toBe('wsp_test_b'); // 显式覆盖
+    expect(data.poll).toEqual({
+      tool: 'stratix_mission_status',
+      args: { mission_id: parent.mission_id },
+    });
+
+    // store 只有一棵完整树：父（带审计记录）+ 2 子，没有半成品也没有多余任务。
+    const missions = store.getState().missions;
+    expect(missions).toHaveLength(3);
+    const storedParent = missions.find((mission) => mission.id === parent.mission_id);
+    expect(storedParent?.decomposition).toEqual({
+      at: data.decomposition.at,
+      children: [
+        { key: 'a', missionId: childA.mission_id },
+        { key: 'b', missionId: childB.mission_id },
+      ],
+    });
+    const storedA = missions.find((mission) => mission.id === childA.mission_id);
+    const storedB = missions.find((mission) => mission.id === childB.mission_id);
+    expect(storedA).toMatchObject({
+      parentId: parent.mission_id,
+      phase: 'pending',
+      priority: 'P1',
+      unitIds: ['unit_kimi'],
+      dependsOn: [childB.mission_id],
+      brief: {
+        requirements: '把 a 做完',
+        acceptance: 'a 的验收标准',
+        deliverables: 'a 的交付物',
+        constraints: 'a 的约束',
+      },
+    });
+    expect(storedB).toMatchObject({
+      parentId: parent.mission_id,
+      instanceId: 'wsp_test_b',
+    });
+    // 单位占用同步：unit_kimi 被子任务 a 占住。
+    expect(store.getState().units.find((unit) => unit.id === 'unit_kimi')?.missionId).toBe(
+      childA.mission_id
+    );
+  });
+
+  it('decompose 不擅自 confirm 子任务：子任务分别经既有 confirm / cancel 路径推进', async () => {
+    const host = makeHost();
+    const parent = await callCreate(host, { title: '两步走', auto_confirm: false });
+
+    const data = await callDecompose(host, {
+      mission_id: parent.mission_id,
+      children: [
+        okChild('a', { units: ['unit_kimi'], depends_on_keys: ['b'] }),
+        okChild('b', { units: ['unit_codex'] }),
+      ],
+    });
+
+    // 拆解完的两个子任务都停在 pending（没人被擅自放行）。
+    expect(data.children.map((child) => child.phase)).toEqual(['pending', 'pending']);
+    const childA = data.children[0];
+    const childB = data.children[1];
+
+    // confirm 前置 b：走既有确认链 → running。
+    const confirmB = await missionConfirmTool.handler(
+      { mission_id: childB.mission_id },
+      host
+    );
+    expect(
+      (confirmB.structuredContent as { data: { phase: string } }).data.phase
+    ).toBe('running');
+
+    // confirm 被依赖的 a：前置 b 在跑（未终态）→ 仍停在 pending，报出还差谁。
+    const blockedA = await missionConfirmTool.handler(
+      { mission_id: childA.mission_id },
+      host
+    );
+    const blockedData = (blockedA.structuredContent as {
+      data: { phase: string; confirmed: boolean; blocked_by_dependencies?: string[] };
+    }).data;
+    expect(blockedData).toMatchObject({ phase: 'pending', confirmed: false });
+    expect(blockedData.blocked_by_dependencies).toEqual([childB.mission_id]);
+
+    // 叫停 b（进终态 cancelled）→ a 的依赖满足 → confirm 放行到 running。
+    host.dispatchCommand({ type: 'mission.cancel', missionId: childB.mission_id });
+    const confirmA = await missionConfirmTool.handler(
+      { mission_id: childA.mission_id },
+      host
+    );
+    expect(
+      (confirmA.structuredContent as { data: { phase: string } }).data.phase
+    ).toBe('running');
+
+    const missions = store.getState().missions;
+    expect(missions.find((mission) => mission.id === childB.mission_id)?.phase).toBe('cancelled');
+    expect(missions.find((mission) => mission.id === childA.mission_id)?.phase).toBe('running');
+  });
+});
+
+/**
+ * stratix_mission_decompose 的失败面：非法入参零副作用（dispatch=0），core 拒绝零半成品。
+ */
+describe('stratix_mission_decompose：非法入参与 core 拒绝', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  function okChild(key: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key,
+      title: `子任务 ${key}`,
+      brief: {
+        requirements: `把 ${key} 做完`,
+        acceptance: `${key} 的验收标准`,
+        deliverables: `${key} 的交付物`,
+        constraints: `${key} 的约束`,
+      },
+      ...extra,
+    };
+  }
+
+  async function createParent(host: McpHost): Promise<string> {
+    const result = await missionCreateTool.handler(
+      { title: '待拆解的父任务', auto_confirm: false },
+      host
+    );
+    return ((result.structuredContent as { data: { mission_id: string } }).data).mission_id;
+  }
+
+  /**
+   * decompose 的 handler 是同步函数（与既有 mission 工具一致），非法入参会在调用瞬间
+   * 同步抛错 —— 包一层 Promise 才能走 expect().rejects 断言。
+   */
+  function decomposeAsync(host: McpHost, args: Record<string, unknown>): Promise<unknown> {
+    return Promise.resolve().then(() => missionDecomposeTool.handler(args, host));
+  }
+
+  it('非法 JSON 形状 / 未知字段 / 数量 / 空 brief 段 → invalid_arguments，dispatch=0，状态零变化', async () => {
+    const host = makeHost();
+    const parentId = await createParent(host);
+    const missionsBefore = store.getState().missions;
+    let dispatched = 0;
+    const countingHost = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched += 1;
+        emitCommand(command);
+      },
+    });
+
+    const badArgs: Array<Record<string, unknown>> = [
+      { mission_id: parentId }, // children 缺失
+      { mission_id: parentId, children: '不是数组' },
+      { mission_id: parentId, children: [okChild('a')] }, // 只有 1 条
+      {
+        mission_id: parentId,
+        children: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((key) => okChild(key)), // 7 条
+      },
+      { mission_id: parentId, children: [okChild('a'), okChild('b')], foo: 1 }, // 顶层未知字段
+      { mission_id: parentId, children: ['a', 'b'] }, // 条目不是对象
+      { mission_id: parentId, children: [{ ...okChild('a'), extra: 1 }, okChild('b')] }, // 条目未知字段
+      { mission_id: parentId, children: [{ title: '没 key', brief: {} }, okChild('b')] },
+      { mission_id: parentId, children: [okChild('  '), okChild('b')] }, // key 空白
+      { mission_id: parentId, children: [okChild('x'.repeat(65)), okChild('b')] }, // key 超长
+      { mission_id: parentId, children: [{ key: 'a', brief: {} }, okChild('b')] }, // title 缺失
+      { mission_id: parentId, children: [okChild('a', { title: 'x'.repeat(201) }), okChild('b')] },
+      { mission_id: parentId, children: [{ key: 'a', title: '没 brief' }, okChild('b')] },
+      { mission_id: parentId, children: [{ key: 'a', title: 't', brief: '字符串' }, okChild('b')] },
+      {
+        mission_id: parentId,
+        children: [
+          {
+            key: 'a',
+            title: 't',
+            brief: {
+              requirements: 'r',
+              acceptance: 'a',
+              deliverables: 'd',
+              constraints: 'c',
+              extra: '多一段',
+            },
+          },
+          okChild('b'),
+        ],
+      },
+      {
+        mission_id: parentId,
+        children: [
+          {
+            key: 'a',
+            title: 't',
+            brief: { requirements: 'r', acceptance: 'a', deliverables: 'd' }, // 缺 constraints
+          },
+          okChild('b'),
+        ],
+      },
+      {
+        mission_id: parentId,
+        children: [
+          {
+            key: 'a',
+            title: 't',
+            brief: {
+              requirements: 'r',
+              acceptance: '   ', // 空段
+              deliverables: 'd',
+              constraints: 'c',
+            },
+          },
+          okChild('b'),
+        ],
+      },
+      {
+        mission_id: parentId,
+        children: [
+          {
+            key: 'a',
+            title: 't',
+            brief: { requirements: 1, acceptance: 'a', deliverables: 'd', constraints: 'c' },
+          },
+          okChild('b'),
+        ],
+      },
+      {
+        mission_id: parentId,
+        children: [
+          {
+            key: 'a',
+            title: 't',
+            brief: { requirements: 'x'.repeat(501), acceptance: 'a', deliverables: 'd', constraints: 'c' },
+          },
+          okChild('b'),
+        ],
+      },
+      { mission_id: parentId, children: [okChild('a', { units: '不是数组' }), okChild('b')] },
+      { mission_id: parentId, children: [okChild('a', { units: [1] }), okChild('b')] },
+      { mission_id: parentId, children: [okChild('a', { priority: 'high' }), okChild('b')] },
+      {
+        mission_id: parentId,
+        children: [okChild('a', { instance_id: 'i'.repeat(129) }), okChild('b')],
+      },
+      { mission_id: parentId, children: [okChild('a', { depends_on_keys: 'b' }), okChild('b')] },
+      { mission_id: parentId, children: [okChild('a', { depends_on_keys: ['  '] }), okChild('b')] },
+      {
+        mission_id: parentId,
+        children: [
+          okChild('a', { depends_on_keys: ['b', 'c', 'd', 'e', 'f', 'g'] }), // 6 条 > 5
+          okChild('b'),
+        ],
+      },
+      {
+        mission_id: parentId,
+        children: [okChild('a', { depends_on_keys: ['y'.repeat(65)] }), okChild('b')],
+      },
+    ];
+
+    for (const args of badArgs) {
+      await expect(decomposeAsync(countingHost, args)).rejects.toMatchObject({
+        code: 'invalid_arguments',
+      });
+    }
+    // 全部在 dispatch 前被拒：一条命令都没发；名册原样（无半棵树、无孤儿）。
+    expect(dispatched).toBe(0);
+    expect(store.getState().missions).toEqual(missionsBefore);
+  });
+
+  it('成环 DAG → invalid_arguments（同一份纯函数预校验，零 dispatch、零半成品，错误里带环路径）', async () => {
+    const host = makeHost();
+    const parentId = await createParent(host);
+    const missionsBefore = store.getState().missions;
+
+    try {
+      await missionDecomposeTool.handler(
+        {
+          mission_id: parentId,
+          children: [
+            okChild('a', { depends_on_keys: ['b'] }),
+            okChild('b', { depends_on_keys: ['a'] }),
+          ],
+        },
+        host
+      );
+      throw new Error('应当抛错');
+    } catch (error) {
+      const toolError = error as McpToolError;
+      expect(toolError.code).toBe('invalid_arguments');
+      expect(toolError.message).toContain('依赖成环');
+    }
+    expect(store.getState().missions).toEqual(missionsBefore);
+  });
+
+  it('引用拆解外的 key → invalid_arguments（不在 MCP 静默丢弃未知依赖）', async () => {
+    const host = makeHost();
+    const parentId = await createParent(host);
+
+    await expect(
+      decomposeAsync(host, {
+        mission_id: parentId,
+        children: [okChild('a', { depends_on_keys: ['不存在的key'] }), okChild('b')],
+      })
+    ).rejects.toMatchObject({ code: 'invalid_arguments' });
+    expect(store.getState().missions).toHaveLength(1);
+  });
+
+  it('父不存在 → mission_not_found；父终态 → mission_terminal；均零 dispatch', async () => {
+    let dispatched = 0;
+    const host = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched += 1;
+        emitCommand(command);
+      },
+    });
+
+    await expect(
+      decomposeAsync(host, {
+        mission_id: 'mission_ghost',
+        children: [okChild('a'), okChild('b')],
+      })
+    ).rejects.toMatchObject({ code: 'mission_not_found' });
+    expect(dispatched).toBe(0); // 父不存在：在派发命令之前就被拒
+
+    const parentId = await createParent(host);
+    host.dispatchCommand({ type: 'mission.cancel', missionId: parentId });
+    const dispatchedBeforeTerminal = dispatched; // 建父 + 叫停的合法 dispatch 到此为止，只量拆解拒绝
+    await expect(
+      decomposeAsync(host, {
+        mission_id: parentId,
+        children: [okChild('a'), okChild('b')],
+      })
+    ).rejects.toMatchObject({ code: 'mission_terminal' });
+
+    expect(dispatched).toBe(dispatchedBeforeTerminal); // 终态拒绝零 dispatch
+    expect(store.getState().missions).toHaveLength(1);
+  });
+
+  it('重复拆解 → illegal_transition（名册里仍是原来那一棵树）', async () => {
+    const host = makeHost();
+    const parentId = await createParent(host);
+    let dispatched = 0;
+    const countingHost = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched += 1;
+        emitCommand(command);
+      },
+    });
+
+    const first = await missionDecomposeTool.handler(
+      { mission_id: parentId, children: [okChild('a'), okChild('b')] },
+      countingHost
+    );
+    expect((first.structuredContent as { ok: boolean }).ok).toBe(true);
+
+    await expect(
+      decomposeAsync(countingHost, {
+        mission_id: parentId,
+        children: [okChild('c'), okChild('d')],
+      })
+    ).rejects.toMatchObject({ code: 'illegal_transition' });
+
+    // 第二次调用零 dispatch（预检挡下），树没有被复制或覆盖。
+    const secondDispatch = dispatched - 1; // 减去第一次成功的 1 条
+    expect(secondDispatch).toBe(0);
+    expect(store.getState().missions).toHaveLength(3);
+  });
+
+  it('容量失败 → mission_capacity_exceeded（可重试；core 原子拒绝，零半棵树，错误含真实 Notice 文案）', async () => {
+    const full = makeStore({
+      missions: Array.from({ length: MAX_MISSIONS }, (_, index) => ({
+        id: `mission_old_${index}`,
+        title: `老任务 ${index}`,
+        phase: 'running' as const,
+        unitIds: [],
+        createdAt: 1754000000000 + index,
+      })),
+    });
+    const stopRuntimeFull = createCoreRuntime({ store: full }).start();
+    try {
+      const host = createCoreMcpHost({ store: full, dispatch: emitCommand });
+      await expect(
+        decomposeAsync(host, {
+          mission_id: 'mission_old_0',
+          children: [okChild('a'), okChild('b')],
+        })
+      ).rejects.toMatchObject({ code: 'mission_capacity_exceeded', retryable: true });
+
+      // core 原子拒绝：仍是 100 条在办任务，父任务没有审计记录，也没有任何子任务。
+      const missions = full.getState().missions;
+      expect(missions).toHaveLength(MAX_MISSIONS);
+      expect(missions.find((mission) => mission.id === 'mission_old_0')?.decomposition).toBeUndefined();
+    } finally {
+      stopRuntimeFull();
+    }
+  });
+
+  it('命令没人接管时如实报 internal_error（与 create 的诚实口径一致），不假装拆成功', async () => {
+    const host = makeHost();
+    const parentId = await createParent(host);
+    const offline = createCoreMcpHost({ store, dispatch: () => { /* 无人消费 */ } });
+
+    try {
+      await missionDecomposeTool.handler(
+        { mission_id: parentId, children: [okChild('a'), okChild('b')] },
+        offline
+      );
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect((error as McpToolError).code).toBe('internal_error');
+    }
+    expect(store.getState().missions).toHaveLength(1);
+  });
+});
+
+/**
+ * mission_status 的父子审计读回面（task_201_03）：parent / children / decomposition /
+ * aggregation —— 读回的是 core 状态的事实，不是回执自说自话。
+ */
+describe('mission_status 审计读回：父子树与聚合门', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  function okChild(key: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key,
+      title: `子任务 ${key}`,
+      brief: {
+        requirements: `把 ${key} 做完`,
+        acceptance: `${key} 的验收标准`,
+        deliverables: `${key} 的交付物`,
+        constraints: `${key} 的约束`,
+      },
+      ...extra,
+    };
+  }
+
+  async function callStatus(host: McpHost, args: Record<string, unknown>): Promise<StatusData> {
+    const result = await missionStatusTool.handler(args, host);
+    const envelope = result.structuredContent as { ok: boolean; data: StatusData };
+    expect(envelope.ok).toBe(true);
+    return envelope.data;
+  }
+
+  it('读回 parent / children / decomposition / depends_on；running + cancelled + missing + 跨副本的 aggregation 完整列出', async () => {
+    const host = makeHost();
+    const parent = await callCreate(host, { title: '跨副本的大任务', auto_confirm: false });
+
+    const result = await missionDecomposeTool.handler(
+      {
+        mission_id: parent.mission_id,
+        children: [
+          okChild('impl', { units: ['unit_kimi'], instance_id: 'wsp_far' }), // 跨副本
+          okChild('verify', { units: ['unit_codex'] }),
+          okChild('cleanup'), // 无名单 → draft，下面把它撤下制造"声明但缺失"
+        ],
+      },
+      host
+    );
+    const data = (result.structuredContent as { data: DecomposeData }).data;
+    const [impl, verify, cleanup] = data.children;
+
+    // impl：confirm → running；verify：叫停 → cancelled；cleanup：draft 被撤 → 记录里声明但名册缺失。
+    host.dispatchCommand({ type: 'mission.confirm', missionId: impl.mission_id, decision: 'accept' });
+    host.dispatchCommand({ type: 'mission.cancel', missionId: verify.mission_id });
+    host.dispatchCommand({ type: 'mission.remove', missionId: cleanup.mission_id });
+
+    const status = await callStatus(host, { mission_id: parent.mission_id });
+    const mission = status.mission;
+    expect(mission?.decomposition).toEqual({
+      at: data.decomposition.at,
+      children: [
+        { key: 'impl', mission_id: impl.mission_id },
+        { key: 'verify', mission_id: verify.mission_id },
+        { key: 'cleanup', mission_id: cleanup.mission_id },
+      ],
+    });
+    expect(mission?.children).toEqual([
+      {
+        key: 'impl',
+        id: impl.mission_id,
+        title: '子任务 impl',
+        phase: 'running',
+        depends_on: [],
+        instance_id: 'wsp_far',
+      },
+      {
+        key: 'verify',
+        id: verify.mission_id,
+        title: '子任务 verify',
+        phase: 'cancelled',
+        depends_on: [],
+        instance_id: 'wsp_sandbox',
+      },
+      { key: 'cleanup', id: cleanup.mission_id, missing: true }, // 声明但缺失：不静默消失
+    ]);
+    // 聚合门（同一份 evaluateParentMissionCompletion）：running + cancelled + missing 全部算未完成。
+    expect(mission?.aggregation).toEqual({
+      allowed: false,
+      reason: 'children-incomplete',
+      incomplete_child_ids: [impl.mission_id, verify.mission_id, cleanup.mission_id],
+    });
+
+    // 子任务自己的读回：带 parent_id；列表模式带 parent_id / child_count。
+    const childStatus = await callStatus(host, { mission_id: verify.mission_id });
+    expect(childStatus.mission?.parent_id).toBe(parent.mission_id);
+    const list = await callStatus(host, {});
+    expect(list.missions?.items.find((item) => item.id === parent.mission_id)?.child_count).toBe(3);
+    expect(
+      list.missions?.items.find((item) => item.id === verify.mission_id)?.parent_id
+    ).toBe(parent.mission_id);
+  });
+
+  it('全部子任务 done 后 aggregation allowed=true；父任务随即可收尾（读回与聚合门同一口径）', async () => {
+    const host = makeHost();
+    const manager = createMissionManager({ store });
+    const parent = await callCreate(host, { title: '能收尾的大任务', auto_confirm: false });
+
+    const result = await missionDecomposeTool.handler(
+      {
+        mission_id: parent.mission_id,
+        children: [okChild('first'), okChild('second')],
+      },
+      host
+    );
+    const children = (result.structuredContent as { data: DecomposeData }).data.children;
+
+    // 子任务分别经既有路径推进到 running，再由世界侧的完成链（task-service 同款入口）回报 done。
+    for (const [index, child] of children.entries()) {
+      host.dispatchCommand({
+        type: 'mission.assign',
+        missionId: child.mission_id,
+        unitIds: [index === 0 ? 'unit_kimi' : 'unit_codex'],
+      });
+      host.dispatchCommand({
+        type: 'mission.confirm',
+        missionId: child.mission_id,
+        decision: 'accept',
+      });
+      expect(manager.completeMission(child.mission_id)?.phase).toBe('done');
+    }
+
+    const status = await callStatus(host, { mission_id: parent.mission_id });
+    const childPhases = (status.mission?.children ?? []).map((child) =>
+      'phase' in child ? child.phase : 'missing'
+    );
+    expect(childPhases).toEqual(['done', 'done']);
+    expect(status.mission?.aggregation).toEqual({ allowed: true, reason: 'ok', incomplete_child_ids: [] });
+
+    // 读回说 allowed，core 的父聚合验收门也放行 —— 同一份函数，不是两套口径。
+    // （父任务走既有链到 running：complete 只认 running，MCP 没有也不该有"直接置完成"的后门。）
+    host.dispatchCommand({
+      type: 'mission.assign',
+      missionId: parent.mission_id,
+      unitIds: ['unit_kimi'],
+    });
+    host.dispatchCommand({
+      type: 'mission.confirm',
+      missionId: parent.mission_id,
+      decision: 'accept',
+    });
+    expect(manager.completeMission(parent.mission_id)?.phase).toBe('done');
+  });
+
+  it('无子任务的旧 mission：aggregation 恒 allowed=true、空数组；decomposition / children / parent_id 不出现', async () => {
+    const host = makeHost();
+    const created = await callCreate(host, { title: '普通任务', units: ['unit_kimi'] });
+
+    const status = await callStatus(host, { mission_id: created.mission_id });
+    expect(status.mission?.aggregation).toEqual({ allowed: true, reason: 'ok', incomplete_child_ids: [] });
+    expect(status.mission?.decomposition).toBeUndefined();
+    expect(status.mission?.children).toBeUndefined();
+    expect(status.mission?.parent_id).toBeUndefined();
+    expect(status.mission?.instance_id).toBe('wsp_sandbox');
+
+    const list = await callStatus(host, {});
+    const item = list.missions?.items.find((entry) => entry.id === created.mission_id);
+    expect(item?.child_count).toBeUndefined();
+    expect(item?.parent_id).toBeUndefined();
   });
 });
