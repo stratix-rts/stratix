@@ -7,9 +7,21 @@
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
-      [--timeout-ms MS] [--wait]
+      [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
   stratix-dispatch.py result --task-id task_xxx
   stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
+
+预算参数（仅 assign 生效；缺省不发送，保持公开默认）：
+  --idle-timeout-ms   连续无输出判死阈值（毫秒），透传 MCP 的 idle_timeout_ms。
+                      缺省不发送 → 公开默认 idle_timeout_ms=null（不启用判死）。
+                      传 0 由 MCP 展开为推荐默认 180000ms；正整数原样透传。
+                      上限 3600000（1 小时）。
+  --max-output-events 非终态输出事件数预算，透传 MCP 的 max_output_events。
+                      缺省不发送 → 公开默认 max_output_events=null（不限）。
+                      传 0 由 MCP 展开为默认 10000；正整数原样透传。
+                      上限 1000000。
+  负数、非整数、超上限的值在派单前直接拒绝（零副作用：不 discover、不 driver_claim、
+  不建单不派活）；脚本不自行把 0 展开成默认值 —— 权威门禁留在 MCP。
 
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
   --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
@@ -27,6 +39,7 @@ STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服�
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -35,6 +48,9 @@ MCP_PORTS = (7724, 7524, 7624, 7525, 7625)
 NEW_TOOLS = {"stratix_task_result", "stratix_driver_status", "stratix_task_wait"}
 TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 MAX_WAIT_TIMEOUT_MS = 60000
+# 预算参数上限（与 MCP 侧 task.ts 的 MAX_TASK_IDLE_TIMEOUT_MS / MAX_TASK_OUTPUT_EVENTS 对齐）。
+MAX_IDLE_TIMEOUT_MS = 3_600_000
+MAX_OUTPUT_EVENTS = 1_000_000
 _id = [100]
 
 
@@ -43,6 +59,18 @@ def candidates() -> list[str]:
         f"http://127.0.0.1:{port}/mcp" for port in MCP_PORTS
     ]
     return list(dict.fromkeys(url for url in urls if url))
+
+
+def budget_int(value: str) -> int:
+    """把命令行预算参数解析成整数：非整数在这里就拒收（零副作用，退出码 2）。
+
+    用严格十进制字面量判定（不借用 int() 的宽松解析：int() 还会接受 "1_0"、
+    "١٢" 这类下划线/unicode 数字，那不是调用方写下的十进制整数）。
+    """
+    text = str(value).strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", text):
+        raise argparse.ArgumentTypeError(f"必须是整数（收到 {value!r}）")
+    return int(text)
 
 
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
@@ -226,6 +254,14 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--verification-command", action="append", default=[],
                     help="在任务 worktree 内真实执行的验收命令；可重复，至少一次")
     ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
+    ap.add_argument("--idle-timeout-ms", type=budget_int, metavar="MS",
+                    help="可选：透传 idle_timeout_ms（连续无输出判死阈值，毫秒）；"
+                         "缺省不发送（公开默认 null = 不启用判死）；"
+                         "传 0 由 MCP 展开为推荐默认 180000ms，正整数原样透传；上限 3600000")
+    ap.add_argument("--max-output-events", type=budget_int, metavar="N",
+                    help="可选：透传 max_output_events（非终态输出事件数预算）；"
+                         "缺省不发送（公开默认 null = 不限）；"
+                         "传 0 由 MCP 展开为默认 10000，正整数原样透传；上限 1000000")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -251,6 +287,25 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--timeout-ms 必须大于 0")
     if a.cmd == "result" and not a.task_id:
         ap.error("result 需要 --task-id")
+    # 预算参数门禁：必须在 discover / driver_claim 之前拒收，保证零副作用
+    # （不建单、不派活、不占 driver）。0 是合法值 —— 由 MCP 展开成推荐默认，
+    # 脚本不自行展开（权威门禁留在 MCP 侧）。
+    if a.cmd != "assign":
+        for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
+                            ("--max-output-events", a.max_output_events)):
+            if value is not None:
+                ap.error(f"{flag} 只适用于 assign")
+    else:
+        if a.idle_timeout_ms is not None:
+            if a.idle_timeout_ms < 0:
+                ap.error("--idle-timeout-ms 不能为负数")
+            if a.idle_timeout_ms > MAX_IDLE_TIMEOUT_MS:
+                ap.error(f"--idle-timeout-ms 不能超过 {MAX_IDLE_TIMEOUT_MS}")
+        if a.max_output_events is not None:
+            if a.max_output_events < 0:
+                ap.error("--max-output-events 不能为负数")
+            if a.max_output_events > MAX_OUTPUT_EVENTS:
+                ap.error(f"--max-output-events 不能超过 {MAX_OUTPUT_EVENTS}")
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
@@ -293,6 +348,13 @@ def main(argv: list[str] | None = None) -> int:
         args["idempotencyKey"] = a.idempotency_key
     if a.timeout_ms is not None:
         args["timeout_ms"] = a.timeout_ms
+    # 预算参数：只在调用方显式提供时透传（snake_case 原样交给 MCP），
+    # 缺省不发送 —— 保持公开默认 idle_timeout_ms=null / max_output_events=null。
+    # 0 也原样透传：MCP 负责把 0 展开成推荐默认，脚本不自行展开。
+    if a.idle_timeout_ms is not None:
+        args["idle_timeout_ms"] = a.idle_timeout_ms
+    if a.max_output_events is not None:
+        args["max_output_events"] = a.max_output_events
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)
@@ -301,6 +363,12 @@ def main(argv: list[str] | None = None) -> int:
     worktree_path = worktree_path_of(out)
     if worktree_path:
         print(f"worktree: {worktree_path}")
+    # 回执里回显实际生效的预算值（MCP 展开后的真值），便于调用方确认。
+    if isinstance(out, dict):
+        for key in ("idle_timeout_ms", "max_output_events"):
+            value = out.get(key)
+            if value is not None:
+                print(f"{key}: {value}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
