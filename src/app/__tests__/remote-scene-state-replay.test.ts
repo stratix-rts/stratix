@@ -347,6 +347,30 @@ describe('task_210_06 R3：remote 场景态重放（延迟 + 副本守卫）', (
     bridge.destroy();
   });
 
+  test('取消：scheduler 的取消函数被真正调用（R4），定时器撤销后回调不再 emit', () => {
+    // R4 之前的缺陷：helper 丢弃 ports.schedule 返回的取消函数，cancel 只置位标志 ——
+    // 定时器本体仍挂在事件环里直到到期（窗口里白等一拍）。这里钉住「真撤销」语义。
+    let schedulerCancelCalls = 0;
+    const cancel = replayHelper(INSTANCE_A, {
+      getState: () => worldStore.getState(),
+      emitState,
+      schedule: (callback) => {
+        const timer = setTimeout(callback, REPLAY_DELAY_MS);
+        return () => {
+          schedulerCancelCalls += 1;
+          clearTimeout(timer);
+        };
+      },
+    });
+
+    const mark = emitted.length;
+    cancel();
+    expect(schedulerCancelCalls).toBe(1); // helper 的 cancel 必须调用 scheduler 的取消函数
+
+    jest.advanceTimersByTime(REPLAY_DELAY_MS);
+    expect(emitted.length - mark).toBe(0); // 定时器已真撤 —— 到点也不触发、不 emit
+  });
+
   test('补发读的是触发那一刻的 worldStore：延迟期间来了更新快照 → 发新的那份', () => {
     const cancel = scheduleReplay(INSTANCE_A);
     // 延迟期间同一副本来了更新快照（feed 两行原样覆盖投影并广播）。

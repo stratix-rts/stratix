@@ -478,7 +478,8 @@ export interface RemoteSceneStateReplayPorts {
  *
  * @param instanceId 本次要进入的副本 id。
  * @param ports 注入面（状态读口 / 补发口 / 延迟机制）。
- * @returns 取消挂起回调（切走时调用，双保险 —— 触发时守卫本身已能拦截迟到回调）。
+ * @returns 取消挂起回调（切走时调用：置位标志 + 真正撤销 scheduler 定时器，
+ *          双保险 —— 触发时守卫本身已能拦截迟到回调）。
  */
 export function scheduleRemoteSceneStateReplay(
   instanceId: ProjectInstanceId,
@@ -488,7 +489,9 @@ export function scheduleRemoteSceneStateReplay(
   // ⇒ 不排程 —— 等下一份真实快照，而不是把旧世界说成这个副本的现状。
   if (ports.getState().activeInstanceId !== instanceId) return () => undefined;
   let cancelled = false;
-  ports.schedule(() => {
+  // R4：保存 scheduler 返回的取消函数 —— cancel 时真正 clearTimeout，而非只置位标志
+  // （置位只拦「回调已触发后的 emit」，定时器本体仍挂在事件环里直到到期）。
+  const cancelScheduled = ports.schedule(() => {
     if (cancelled) return;
     // 触发时守卫：延迟期间切到别的副本 / 大厅 ⇒ 迟到回调丢弃，不污染新场景。
     if (ports.getState().activeInstanceId !== instanceId) return;
@@ -496,6 +499,7 @@ export function scheduleRemoteSceneStateReplay(
   });
   return () => {
     cancelled = true;
+    cancelScheduled();
   };
 }
 
