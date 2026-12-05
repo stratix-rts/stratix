@@ -42,6 +42,7 @@ import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
+import { createTeamPlanService } from '../app/services/team-plan';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
@@ -65,6 +66,7 @@ import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
 import { createTaskResultRoutes } from './api/routes/tasks';
+import { createTeamPlanRoutes } from './api/routes/team-plans';
 import templateRoutes from './api/routes/template';
 import textureRoutes from './api/routes/texture';
 import { StatusSyncService } from './api/websocket/StatusSync';
@@ -357,6 +359,16 @@ export async function startGatewayService(
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
   app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
+  // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
+  //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
+  //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。
+  app.use('/api/team-plans', createTeamPlanRoutes(createTeamPlanService({
+    resolveContext: (instanceId) => ({
+      characters: service.store.getState().characters,
+      units: service.store.getState().units,
+      activeDriver: booted.drivers.get(instanceId).driver ?? null,
+    }),
+  })));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
