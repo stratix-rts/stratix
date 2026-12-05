@@ -124,21 +124,12 @@ const MAX_DECOMPOSE_INSTANCE_LEN = 128;
  */
 const MAX_DECOMPOSE_DEPS_PER_CHILD = MAX_DECOMPOSITION_CHILDREN - 1;
 
-/** 拆解子任务条目的字段词表（schema 与运行期校验共用；additionalProperties: false 的白名单）。 */
-const DECOMPOSE_CHILD_FIELDS = [
-  'key',
-  'title',
-  'units',
-  'priority',
-  'instance_id',
-  'brief',
-  'depends_on_keys',
-] as const;
-
-/** 拆解工具顶层的字段词表（运行期没有 schema 校验器，additionalProperties: false 由这里执行）。 */
-const DECOMPOSE_TOP_FIELDS = ['mission_id', 'children'] as const;
-
-/** brief 的四段（契约词表见 core/types.ts 的 MissionBrief）—— 顺序即展示顺序。 */
+/**
+ * brief 的四段（契约词表见 core/types.ts 的 MissionBrief）—— 顺序即展示顺序。
+ * why 仍需要这份常量：readBrief / readRequiredBrief 按它**逐段读取**入参；"未知段拒绝"则由
+ *   统一运行期 schema 门（task_201_06，brief 的 additionalProperties: false 递归执行）把关，
+ *   这里不再复制一份字段词表来拒未知键。
+ */
 const BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
 
 /** 列表模式默认返回条数 / 上限（与 schema 同值；此处是代码侧兜底）。 */
@@ -541,16 +532,10 @@ export const missionDecomposeTool: ToolSpec = {
   ],
   readOnly: false,
   handler: (args, host) => {
-    // ⓪ 顶层未知字段拒绝（schema 的 additionalProperties: false 在运行期的落地：
-    //    运行期没有 schema 校验器，未知字段不能悄悄透传给 core）。
-    const unknownTopField = Object.keys(args).find(
-      (key) => !DECOMPOSE_TOP_FIELDS.includes(key as (typeof DECOMPOSE_TOP_FIELDS)[number])
-    );
-    if (unknownTopField) {
-      throw new McpToolError('invalid_arguments', `参数 ${unknownTopField} 不是已知字段`, {
-        hint: `本工具只接受这些参数：${DECOMPOSE_TOP_FIELDS.join(' / ')}`,
-      });
-    }
+    // 顶层 / 嵌套未知字段拒绝（task_201_03 引入局部词表、task_201_06 收敛）：统一 schema 门
+    //    （mcp/validation.ts，registry.ts 注册时包装）按本工具 inputSchema 递归执行
+    //    additionalProperties: false —— 顶层、children 条目、children[i].brief 三层的未知字段
+    //    都在 handler 之前拒收（invalid_arguments、零副作用），这里不再保留第二份词表。
     const missionId = requireString(args, 'mission_id');
     // ① 入参形状：key / title / brief / 依赖列表的形状与长度在这里判，非法即
     //    invalid_arguments —— 此时一条命令都没发（零副作用），名册里不会多出任何东西。
@@ -1268,21 +1253,13 @@ function cancelRejectionHint(phase: MissionPhase): string {
 
 /**
  * 读 brief 入参 —— 形状与长度校验在此，归一（trim / 丢空段）在 core 的 normalizeBrief 里。
- * why 自己校验：运行期**没有** schema 校验器（§4.4 要求"入参一律走 schema 校验后再落命令"，
- * 这里的 schema 校验就是这一段手写代码）；宽松透传会让未知字段悄悄进状态。
+ * why 形状校验仍在这里兜底：统一 schema 门（task_201_06）已按 inputSchema 拒掉未知段与
+ * 非字符串值（brief 的 additionalProperties: false 递归执行），本函数是 handler 内的
+ * 同口径读取器 —— 未知段检查不在这里复制第二份词表。
  */
 function readBrief(args: Readonly<Record<string, unknown>>): MissionBrief | undefined {
   const raw = optionalObject(args, 'brief');
   if (!raw) return undefined;
-
-  const unknownField = Object.keys(raw).find(
-    (key) => !BRIEF_FIELDS.includes(key as (typeof BRIEF_FIELDS)[number])
-  );
-  if (unknownField) {
-    throw new McpToolError('invalid_arguments', `brief.${unknownField} 不是已知字段`, {
-      hint: `brief 只接受这四段：${BRIEF_FIELDS.join(' / ')}`,
-    });
-  }
 
   const next: { -readonly [K in keyof MissionBrief]?: string } = {};
   for (const field of BRIEF_FIELDS) {
@@ -1416,14 +1393,8 @@ function readDecomposeChildren(args: Readonly<Record<string, unknown>>): Decompo
       throw new McpToolError('invalid_arguments', `children[${index}] 必须是对象`);
     }
     const entry = item as Readonly<Record<string, unknown>>;
-    const unknownField = Object.keys(entry).find(
-      (key) => !DECOMPOSE_CHILD_FIELDS.includes(key as (typeof DECOMPOSE_CHILD_FIELDS)[number])
-    );
-    if (unknownField) {
-      throw new McpToolError('invalid_arguments', `children[${index}].${unknownField} 不是已知字段`, {
-        hint: `子任务条目只接受这些字段：${DECOMPOSE_CHILD_FIELDS.join(' / ')}`,
-      });
-    }
+    // 条目未知字段由统一 schema 门按 inputSchema 拒（children 的 items.additionalProperties:
+    // false 递归执行），这里不再复制第二份条目词表。
     const field = (name: string): string => `children[${index}].${name}`;
 
     const key = requireStringAt(entry, 'key', field('key'));
@@ -1510,14 +1481,8 @@ function readRequiredBrief(
     throw new McpToolError('invalid_arguments', `参数 ${path} 必须是对象`);
   }
   const segments = raw as Readonly<Record<string, unknown>>;
-  const unknownField = Object.keys(segments).find(
-    (key) => !BRIEF_FIELDS.includes(key as (typeof BRIEF_FIELDS)[number])
-  );
-  if (unknownField) {
-    throw new McpToolError('invalid_arguments', `${path}.${unknownField} 不是已知字段`, {
-      hint: `brief 只接受这四段：${BRIEF_FIELDS.join(' / ')}`,
-    });
-  }
+  // 未知段由统一 schema 门按 inputSchema 拒（children[i].brief 的 additionalProperties: false），
+  // 这里按 BRIEF_FIELDS 逐段读取必填四段。
   const next: { -readonly [K in keyof MissionBrief]: string } = {
     requirements: '',
     acceptance: '',

@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.14）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.15）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -1259,13 +1259,28 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 ```
 src/stratix-gateway/mcp/
 ├── server.ts      # MCP server 实例装配（协议层）
-├── registry.ts    # 工具注册表：ToolSpec 集合 + 按名查找 + 确定性排序
+├── registry.ts    # 工具注册表：ToolSpec 集合 + 按名查找 + 确定性排序（注册时包 schema 门）
+├── validation.ts  # 运行期 schema 校验门（v1.15：有界 JSON Schema 子集校验，纯函数）
 ├── envelope.ts    # 成功/失败信封与错误码映射（附录 A 的唯一实现处）
 ├── transport/     # stdio.ts（stdio）· http.ts（Streamable HTTP + 旧版 SSE 兼容端点）
 └── tools/         # world.ts · task.ts · mission.ts · chat.ts · registry.ts（按域一文件）
 ```
 
 **注册表的确定性**：`tools/list` 按每件工具自己的**排序位**（`ToolSpec.order`）返回（不是注册顺序、不是文件顺序）；同位再按 `name` 码位序兜底。顺序稳定 = 客户端提示词缓存稳定。排序位与本文档条目号是两套编号（见 §2.0）。
+
+**运行期 schema 门（v1.15 起，task_201_06）**：`inputSchema` 不只是广播给客户端的文档 —— 注册表在**注册时**用统一校验门包装 handler（`registry.ts` 的 `registerTool` → `validation.ts` 的 `withSchemaValidationGate`），HTTP（`/mcp`）、stdio（`stratix-mcp`）、Atlas Copilot（`/mcp/copilot`）与一切经注册表的调用共享同一道门。执行规则：
+
+| 规则 | 说明 |
+|------|------|
+| 校验的 schema 子集 | 顶层/嵌套 `type: object` 与 `properties` / `required` / `additionalProperties`；`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `type: ["string","null"]` 联合）；`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength` / `maxItems`；`additionalProperties: true` 的显式自由对象（Atlas 自由 input 合同，不误伤） |
+| `default` 只是元数据 | 校验器**不注入缺省值、不修改 arguments**；缺省回落仍是 handler 内既有读取器的职责 |
+| 未知字段最优先 | `additionalProperties: false` 的层（顶层与嵌套同规则递归）上，未知字段在 `required` / 类型检查**之前**拒绝；错误指名道姓（含嵌套路径，如 `children[0].brief.extra`），码为 `invalid_arguments`（业务信封 + `isError`，不进 JSON-RPC error 层） |
+| 显式 null 由 `type` 决定 | `required` 判键是否存在（键值 `undefined` 视同缺失）；显式 `null` 只有 type 声明了 `'null'` 才合法 |
+| 长度按码点 | `minLength` / `maxLength` 按 Unicode 码点计数（与各 handler 的既有口径同一把尺），不是 UTF-16 code unit |
+| 有界校验 | 递归深度固定上界（现实现 8 层，现役最深 3 层），只报告**首个**错误；零 npm 依赖、零 IO、纯函数 |
+| 入口归一 | 非 object 的 `tools/call arguments` 先按协议归一为 `{}` 再过门（缺 `required` 报 `invalid_arguments`，不崩） |
+
+契约纪律：不得为绕开门拒收而改工具的公开 schema；`task_assign` 的 `idempotencyKey` / `idempotency_key` 双别名是既有公开合同（两个字段都在 schema 里），不受"拼写变体不静默兼容"影响。工具**不得**再自备第二份字段词表来拒未知字段（历史局部词表已于 v1.15 收敛进统一门）—— handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机）。
 
 ### 4.2 域前缀与命名位
 
@@ -1335,7 +1350,7 @@ src/stratix-gateway/mcp/
 
 两种模式**共享同一份注册表与 handler** —— 传输层只负责收发帧，工具语义完全一致。这是硬要求：stdio 下跑通的行为，HTTP 下必须一模一样（否则调试时永远在怀疑"是不是 transport 的问题"）。
 
-**安全边界**（第一期）：MCP client 与 Stratix 同机同用户，**不做多租户鉴权**；但 HTTP 端点**必须**绑 `127.0.0.1`（不绑 `0.0.0.0`）—— 工作台的数据面（角色档案、任务内容）不应暴露到局域网。工具入参一律走 schema 校验后再落命令，不允许"万能透传"绕过 core 的守门；origin 字段用于审计留痕，但**不作为信任凭据**（它由调用方自称，不构成鉴权）。
+**安全边界**（第一期）：MCP client 与 Stratix 同机同用户，**不做多租户鉴权**；但 HTTP 端点**必须**绑 `127.0.0.1`（不绑 `0.0.0.0`）—— 工作台的数据面（角色档案、任务内容）不应暴露到局域网。工具入参一律走 schema 校验后再落命令，不允许"万能透传"绕过 core 的守门（v1.15 起这道校验由注册表的统一 schema 门在 handler 之前真实执行，见 §4.1）；origin 字段用于审计留痕，但**不作为信任凭据**（它由调用方自称，不构成鉴权）。
 
 **传输层错误信封（协议级失败一律 JSON-RPC 帧）**：MCP 端点上的**任何**失败都必须长成 JSON-RPC 帧 —— 绝不允许把宿主框架的裸错误体（如 `{"code":500,"message":"Internal server error"}`）漏给 client。漏出去等于把"可判定的错误码"降级成一句"内部错误"，agent 无法据此决定"重试 / 改参 / 查日志"，只能盲重试。
 
@@ -1407,6 +1422,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.15 | 2026-12-05 | **运行期 schema 门**（§4.1 新增小节；`inputSchema` 从"只广播不执行"变为**注册时统一执行**）—— 注册表在注册时用统一校验门包装 handler（`registry.ts` → 新增 `validation.ts`，有界 JSON Schema 子集纯函数校验：`properties` / `required` / `additionalProperties`（含嵌套递归与 `additionalProperties:true` 自由对象）、`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `["string","null"]`）、`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength`（码点口径） / `maxItems`；`default` 仅元数据不注入、不改 arguments；固定递归深度、只报首个错误）；未知字段在 `required` / 类型检查**之前**拒收，码 `invalid_arguments`（业务信封 + `isError`）、错误含嵌套路径、业务 handler 零执行零副作用；HTTP / stdio / Atlas Copilot 经同一注册表共享同一道门；非 object `arguments` 先归一 `{}` 再过门；**历史局部词表收敛**：`task_assign` 的 `ASSIGN_TOP_FIELDS`（task_201_05）与 `mission_decompose` 的顶层 / children 条目 / brief 三层手写词表（task_201_03）退役，handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机原样） | ✅ 工具面**零变更**：35 件工具（默认 27 + Atlas 8）的名字、参数名、语义、返回形状、`tools/list` 顺序全部未动；schema 对象逐字未动（tools/list 广播的与运行期执行的是**同一对象**）；**不新增任何错误码**（复用 `invalid_arguments`）；合法调用逐字未变（含 `idempotencyKey` / `idempotency_key` 双别名、显式 `mission_id: null`）；⚠️ 行为**收紧**两点（都是把 schema 写明的合同真实执行，不是改合同）：① 显式 `null` 落在未声明 `'null'` 的字段上（此前部分 handler 当缺省）与 ② 越界 / 超长 / 词表外取值，现在统一在 handler 之前 `invalid_arguments` 拒收 |
 | v1.14 | 2026-12-05 | **新增工具** `stratix_mission_decompose`（§2.21，**动态拆解面**：把一条既有编组任务一次拆成 2–6 个带完整四段 brief 与依赖 DAG 的子任务 —— 落点 = task_201_02 已接线的 `HudCommand.mission.decompose`，core 契约零增补；合同 / DAG 预校验调包的**同一份** `validateMissionDecomposition` 纯函数，实际落库只走命令，未知字段 / 非法形状在派发前 `invalid_arguments` 零副作用）；**mission_status 审计读回扩充**（§2.6）：单条模式新增 `parent_id` / `instance_id` / `decomposition` / `children`（缺失 child 以 `missing:true` 标出）/ `aggregation`（与 core completeMission 守门**同一个** `evaluateParentMissionCompletion`），列表模式每条可附 `parent_id` / `child_count`；§2.0 错误码映射、§3.1 投影表、§3.2 聚合门约束、§3.4 写面清单同步；`tools/list` 新增一件（二十六件 → 二十七件），排序位 5.5 插在 `mission_create` 与 `mission_status` 之间（既有工具之间的相对次序不变） | ✅ 纯增量：既有二十六件工具的名字、参数、语义与缺省行为**均未变**；`mission_status` 的既有字段逐字未动（v1.14 只**加字段**：单条 `parent_id` / `instance_id` / `decomposition` / `children` / `aggregation`，列表 `parent_id` / `child_count`）；**不新增任何错误码**（复用 `mission_not_found` / `mission_terminal` / `illegal_transition` / `mission_capacity_exceeded` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走 task_201_02 已交付的 `mission.decompose` 命令与 core manager） |
 | v1.13 | 2026-11-04 | **传输层错误文案与事实对齐**（§4.4「传输层错误信封」表扩充 + 新增文案纪律）—— `Content-Type` 不是 `application/json` 的请求不再被说成「请求帧不是合法的 JSON-RPC 2.0 请求」（帧其实合法），改说 Content-Type 并给出 `expected_content_type` / `received_content_type`；空 body 报 `received:"empty"`、JSON 数组报 `received:"array"`、裸标量（**是**合法 JSON、只是顶层不是对象/数组）单列一条文案；帧不合法时点名是 `jsonrpc` / `method` / `id` 哪个字段不对；未知方法 / 未知工具 / 缺工具名 / GET 405 / body 超限 / 未捕获异常补 `data.hint`（面向模型的下一步）；`Accept` 显式点名非 `application/json` 时按 `-32600` 拒（缺 `Accept` 不拦 —— 简单客户端常省这个头） | ✅ 协议层**文案**修正，**错误码分型一字未动**（`-32700` / `-32600` / `-32601` / `-32602` / `-32603` 的触发点与 task_118 逐条一致）；工具面**零变更**（十九件工具的名字 / 参数 / 语义 / 返回形状 / `tools/list` 顺序全部未动）；成功路径逐字未变；HTTP 状态码恒 200、通知类 202 的纪律未变 |
 | v1.12 | 2026-11-04 | **新增工具** `stratix_character_edit`（§2.18，**名册维护面**：改一个已有角色档案的名字 / 人设 / 上下文开关 —— 落点 = **既有**的 `HudCommand.character.name.update` / `character.persona.update` / `character.contextEnabled.update`，core 契约零增补，回执带 `changed` / `unchanged` 两段）；**新增动词** `edit` 登记（§4.2）；**受保护字段**（皮肤 / 绑定 CLI / 等级 / 经验 / 形象）拒绝并说明原因；`tools/list` 新增一件（十八件 → 十九件），排在 `character_delete` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 的既有次序逐字未动；**不新增任何错误码**（复用 `invalid_arguments` / `unknown_character` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机；§2.16 的 description 里「改档走界面」改为指向本工具 |
