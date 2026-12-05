@@ -1,0 +1,9 @@
+{
+  "dataDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796436735316_1/execution/data",
+  "legacyDataDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796436735316_1/execution/data",
+  "logDir": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796436735316_1/execution/logs",
+  "port": null,
+  "wsPort": null,
+  "cliEnv": null,
+  "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796436735316_1/worktree"
+}
