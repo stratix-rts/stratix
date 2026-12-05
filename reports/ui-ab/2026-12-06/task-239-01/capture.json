@@ -1,0 +1,168 @@
+{
+  "initial": {
+    "a-baseline": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "snapshots": 1,
+      "commands": [],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "lastProject": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    },
+    "b-candidate": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "snapshots": 1,
+      "commands": [],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "lastProject": "\"wsp_sandbox\"",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    }
+  },
+  "baselineExit": {
+    "units": "0",
+    "activeId": null,
+    "snapshots": 3,
+    "commands": [
+      "project.exit"
+    ],
+    "returnLabel": " / 返回全局",
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "lastProject": null,
+    "body": "Stratix 当前任务 暂无进行中的任务 0 任务 0 单位 0 会话 2 2"
+  },
+  "candidateOverview": {
+    "units": "6",
+    "activeId": "wsp_sandbox",
+    "snapshots": 6,
+    "commands": [
+      "project.enter",
+      "ui.navigate",
+      "camera.overview"
+    ],
+    "returnLabel": " / 返回全局",
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "lastProject": "\"wsp_sandbox\"",
+    "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 2"
+  },
+  "restored": {
+    "units": "6",
+    "activeId": "wsp_sandbox",
+    "snapshots": 3,
+    "commands": [
+      "project.enter",
+      "ui.navigate"
+    ],
+    "returnLabel": " / 返回全局",
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "lastProject": "\"wsp_sandbox\"",
+    "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 2"
+  },
+  "failure": {
+    "a-baseline": {
+      "units": "6",
+      "activeId": "wsp_sandbox",
+      "snapshots": 10,
+      "commands": [
+        "project.exit",
+        "project.exit"
+      ],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "lastProject": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    },
+    "b-candidate": {
+      "units": "6",
+      "activeId": "wsp_sandbox",
+      "snapshots": 3,
+      "commands": [
+        "project.enter",
+        "ui.navigate"
+      ],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "lastProject": "\"wsp_sandbox\"",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    }
+  },
+  "narrow": {
+    "a-baseline": {
+      "units": "6",
+      "activeId": "wsp_sandbox",
+      "snapshots": 10,
+      "commands": [
+        "project.exit",
+        "project.exit"
+      ],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "lastProject": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    },
+    "b-candidate": {
+      "units": "6",
+      "activeId": "wsp_sandbox",
+      "snapshots": 3,
+      "commands": [
+        "project.enter",
+        "ui.navigate"
+      ],
+      "returnLabel": " / 返回全局",
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "lastProject": "\"wsp_sandbox\"",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    }
+  },
+  "errors": {
+    "a-baseline": [],
+    "b-candidate": []
+  },
+  "baselineClick": true,
+  "candidateBeforeClick": {
+    "units": "6",
+    "activeId": "wsp_sandbox",
+    "snapshots": 6,
+    "commands": [
+      "project.enter",
+      "ui.navigate"
+    ],
+    "returnLabel": " / 返回全局",
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "lastProject": "\"wsp_sandbox\"",
+    "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 6 单位 0 会话 2 2"
+  },
+  "candidateClick": true
+}
