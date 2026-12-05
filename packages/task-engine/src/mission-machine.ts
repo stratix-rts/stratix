@@ -45,7 +45,7 @@ export function isActivePhase(phase: MissionPhase): boolean {
   return !isTerminalPhase(phase);
 }
 
-function normalizeUnitIds(unitIds: readonly string[]): string[] {
+export function normalizeUnitIds(unitIds: readonly string[]): string[] {
   return Array.from(new Set(unitIds.filter((id) => id.length > 0))).slice(0, MAX_SELECTION_SIZE);
 }
 
@@ -67,12 +67,12 @@ function move(
   return { next: { ...current, ...patch, phase }, changed: true };
 }
 
-const BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
+export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
 
 export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {
   if (!brief) return undefined;
   const next: { -readonly [K in keyof MissionBrief]?: string } = {};
-  for (const field of BRIEF_FIELDS) {
+  for (const field of MISSION_BRIEF_FIELDS) {
     const raw = brief[field];
     if (raw === undefined) continue;
     const value = raw.trim();
@@ -106,6 +106,7 @@ export function createMission(input: {
   readonly dependsOn?: readonly string[];
   readonly priority?: MissionPriority;
   readonly instanceId?: ProjectInstanceId | null;
+  readonly parentId?: string | null;
 }): MissionView {
   const unitIds = normalizeUnitIds(input.unitIds);
   const brief = normalizeBrief(input.brief);
@@ -121,6 +122,9 @@ export function createMission(input: {
     ...(dependsOn ? { dependsOn } : {}),
     ...(input.instanceId !== undefined && input.instanceId !== null
       ? { instanceId: input.instanceId }
+      : {}),
+    ...(input.parentId !== undefined && input.parentId !== null
+      ? { parentId: input.parentId }
       : {}),
   };
 }
@@ -194,7 +198,7 @@ export interface MissionDependencyStatus {
   readonly satisfied: boolean;
 }
 
-function scopeOf(instanceId?: ProjectInstanceId | null): ProjectInstanceId {
+export function scopeOf(instanceId?: ProjectInstanceId | null): ProjectInstanceId {
   return instanceId ?? DEFAULT_INSTANCE_ID;
 }
 
