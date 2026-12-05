@@ -49,6 +49,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "start": "node dist/stratix-gateway/index.js",
     "start:dev": "tsx src/stratix-gateway/index.ts",
+    "start:verified": "node scripts/start-gateway-verified.mjs",
     "electron": "npm run build:electron && electron . --config electron.config.json",
     "electron:dev": "node scripts/dev.mjs --electron",
     "electron:build": "npm run build && npm run build:electron && electron-builder --config electron.config.json",
@@ -70,6 +71,7 @@
     "textures:generate": "node tools/texture-generator/generate-textures.js",
     "textures:deploy": "node tools/texture-generator/generate-textures.js --deploy",
     "dev:setup": "bash scripts/setup-textures.sh",
+    "verify:task-engine-dist": "node packages/task-engine/scripts/write-dist-manifest.mjs --check",
     "verify:post-release": "tsx scripts/verify-post-release.ts"
   },
   "keywords": [

@@ -28,6 +28,11 @@ import {
   type ExecFn,
   type ExecOutcome,
 } from '../services/agent-detector';
+import {
+  MINIMAX_BIN_NAME,
+  MINIMAX_NODE_VERSION,
+  MINIMAX_PACKAGE_SPEC,
+} from '../services/cli-transport';
 
 const APP_DIR = path.join(__dirname, '..');
 const MAIN_ENTRY = path.join(APP_DIR, 'main', 'main-entry.ts');
@@ -87,13 +92,31 @@ describe('检测名单（与 docs/AGENT-MATRIX.md 对齐）', () => {
     expect(ok).toBe(true);
   });
 
-  test('T1-T3 全量 12 项，分层分布 6 / 4 / 2', () => {
-    expect(AGENT_DETECTION_TARGETS).toHaveLength(12);
+  test('T1-T3 全量 13 项，分层分布 7 / 4 / 2', () => {
+    expect(AGENT_DETECTION_TARGETS).toHaveLength(13);
     const byTier = (tier: string): number =>
       AGENT_DETECTION_TARGETS.filter((target) => target.tier === tier).length;
-    expect(byTier('T1')).toBe(6);
+    expect(byTier('T1')).toBe(7);
     expect(byTier('T2')).toBe(4);
     expect(byTier('T3')).toBe(2);
+  });
+
+  test('minimax 探测目标：which 只定位启动器（mise），版本命令复用 mcode 启动常量', () => {
+    const target = targetOf('minimax');
+    expect(target.tier).toBe('T1');
+    expect(target.binary).toBe('mise');
+    // 版本命令跑的是 **mcode**（不是 npx / mise 的版本）。
+    expect(target.versionArgs).toEqual([
+      'exec',
+      `node@${MINIMAX_NODE_VERSION}`,
+      '--',
+      'npx',
+      '-y',
+      '-p',
+      MINIMAX_PACKAGE_SPEC,
+      MINIMAX_BIN_NAME,
+      '--version',
+    ]);
   });
 
   test('名单覆盖契约词表 DETECTABLE_AGENT_KINDS 的每一个种类', () => {

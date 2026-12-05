@@ -6,7 +6,7 @@
  * 输入：无（纯静态数据 + 纯查表函数）。素材事实来源：dist/frontend/spritesheets/item-metadata.json
  *   —— 本文件里每个 itemId + variant 都是**从元数据里实挑的**（单测逐一断言存在，
  *   见 __tests__/brand-presets.test.ts；素材改名会被测出来，不许手滑编造）。
- * 输出：BRAND_PRESETS（12 种 kind 全量预设）/ COMMONER_FALLBACK_PRESET（未知 kind 的中性
+ * 输出：BRAND_PRESETS（13 种 kind 全量预设）/ COMMONER_FALLBACK_PRESET（未知 kind 的中性
  *   平民兜底）/ getBrandPreset(kind)（查表 + 兜底，**确定性** —— 同一 kind 永远同一份）。
  * 禁止事项：
  *   1. 在 getBrandPreset 里调随机 —— 品牌预设的存在意义就是"确定性"，兜底也用静态
@@ -27,6 +27,8 @@
  *   - codex（OpenAI）：冷绿/白/灰极简（灰色板寸 + 绿瞳 + 白衬衫 + 灰西裤）；
  *   - gemini：蓝色系（蓝刘海 + 蓝瞳 + 蓝衣）；
  *   - dsh（DeepSeek Harness）：深蓝/银白（蓝色短狼尾 + 蓝开衫 + 银靴）；
+ *   - minimax（MiniMax Code）：**不设独立品牌形象** —— 认证 blocked 阶段复用既有中性平民
+ *     兜底（COMMONER_FALLBACK_PRESET），视觉设计只由强视觉模型产出；
  *   - T2/T3 其余：中性色平民兜底（共用一套选配，仅发色按 kind 微调以便战场上区分）。
  */
 
@@ -37,7 +39,7 @@ import type {
 } from '../../core/types';
 
 // ============================================================================
-// 预设构造辅助（纯缩写，避免 12 份重复字面量）
+// 预设构造辅助（纯缩写，避免 13 份重复字面量）
 // ============================================================================
 
 /** 精确选择的缩写（品牌预设一律带 itemId —— 不带就退化回"第一个命中项"）。 */
@@ -168,6 +170,7 @@ const GEMINI_PRESET: CharacterAppearance = {
 /** 中性平民选配（灰 T + 棕裤棕鞋 + 普通短发 hair_plain），发色按 kind 微调 ——
  * T2/T3 未给品牌方向的 agent（qwen/crush/goose/aider/copilot）共用这套选配，
  * 战场上至少发色可辨。全部发色都是 hair_plain 真实存在的变体。
+ * @since task_217_02_02 R2：minimax 也复用本工厂（认证 blocked 阶段的既有中性形象兜底）。
  */
 function commoner(hairVariant: string): CharacterAppearance {
   return {
@@ -182,14 +185,24 @@ function commoner(hairVariant: string): CharacterAppearance {
   };
 }
 
+/**
+ * 未知 kind 的中性平民兜底（确定性静态配置 —— 等价于 minimal 档随机一次后冻结）。
+ * why 不在 getBrandPreset 里现场调随机：见文件头禁止事项 1。
+ * @since task_217_02_02 R2：声明上移到 BRAND_PRESETS 之前 —— minimax 直接复用**同一份**
+ *   常量（不是另造一份等值副本），避免"冒充独立视觉设计"。
+ */
+export const COMMONER_FALLBACK_PRESET: CharacterAppearance = commoner('dark brown');
+
 // ============================================================================
-// 预设库（12 种 kind 全量）
+// 预设库（13 种 kind 全量）
 // ============================================================================
 
 /**
  * 品牌 agent 默认形象库（key 与 agent-detector 的 DetectableAgentKind 一致）。
  * why 全量而不是只放 T1：检测器 T1-T3 都会注册进战场，漏一个就有一个 agent
  *   掉进兜底 —— 兜底该留给"词表外"的未知 kind，不该留给已知却忘写的。
+ * @since task_217_02_02 R2：minimax 条目**直接指向** COMMONER_FALLBACK_PRESET ——
+ *   认证 blocked 阶段的工程兜底（沿用既有中性形象），不是为 minimax 新做的视觉设计。
  */
 export const BRAND_PRESETS: Readonly<Record<DetectableAgentKind, CharacterAppearance>> = {
   // —— T1 ——
@@ -199,6 +212,7 @@ export const BRAND_PRESETS: Readonly<Record<DetectableAgentKind, CharacterAppear
   kimi: KIMI_PRESET,
   openclaw: OPENCLAW_PRESET,
   dsh: DSH_PRESET,
+  minimax: COMMONER_FALLBACK_PRESET,
   // —— T2 ——
   gemini: GEMINI_PRESET,
   qwen: commoner('black'),
@@ -208,12 +222,6 @@ export const BRAND_PRESETS: Readonly<Record<DetectableAgentKind, CharacterAppear
   aider: commoner('light brown'),
   copilot: commoner('chestnut'),
 };
-
-/**
- * 未知 kind 的中性平民兜底（确定性静态配置 —— 等价于 minimal 档随机一次后冻结）。
- * why 不在 getBrandPreset 里现场调随机：见文件头禁止事项 1。
- */
-export const COMMONER_FALLBACK_PRESET: CharacterAppearance = commoner('dark brown');
 
 // ============================================================================
 // 查表入口

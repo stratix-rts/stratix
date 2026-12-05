@@ -7,19 +7,61 @@
  *   3. opencode 的 serve 探测 —— 探测到就 --attach，探测失败就降级（不带 --attach，且**不算错误**）。
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+
 import {
   createClaudeAdapter,
   createCodexAdapter,
   createKimiAdapter,
+  createMinimaxAdapter,
   createOpenclawAdapter,
   createOpencodeAdapter,
+  minimaxVersionArgv,
   parseClaudeLine,
   parseCodexLine,
   parseKimiOutput,
   parseKimiStderrLine,
+  parseKimiStreamJsonLine,
+  parseMinimaxLine,
+  parseMinimaxStderrLine,
   parseOpenclawOutput,
   parseOpencodeLine,
+  MINIMAX_BIN_NAME,
+  MINIMAX_NODE_VERSION,
+  MINIMAX_PACKAGE_SPEC,
+  type MinimaxPermissionPolicy,
 } from '../services/cli-transport';
+
+// ============================================================================
+// 固定真实样例（task_217_01 归档；脱敏后的原样输出）
+// ============================================================================
+
+const FIXTURES_DIR = path.join(
+  __dirname,
+  '..',
+  'services',
+  'cli-transport',
+  'adapters',
+  '__fixtures__',
+  'task-217-01'
+);
+
+const readFixture = (name: string): string => fs.readFileSync(path.join(FIXTURES_DIR, name), 'utf-8');
+const fixtureLines = (name: string): readonly string[] =>
+  readFixture(name)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+/** Kimi 2.9.0 stream-json 固定样例（task_217_01 K2 真实输出）。 */
+const KIMI_STREAM_LINES = fixtureLines('kimi-stream-json-2.9.0.jsonl');
+/** Kimi 2.9.0 text 模式 stderr 收尾行（task_217_01 K1 真实输出）。 */
+const KIMI_TEXT_STDERR = fixtureLines('kimi-text-stderr-2.9.0.txt');
+/** Claude 2.1.337 headless result 信封（task_217_01 G1 真实输出，单行 JSON）。 */
+const CLAUDE_RESULT_LINE = readFixture('claude-result-json-2.1.337-glm-5.3-flash.json').trim();
+/** mcode 缺登录态的 stderr（task_217_01 MCODE5 真实输出）。 */
+const MCODE_NOCREDENTIALS = fixtureLines('mcode-exec-nocredentials-0.8.3.txt');
 
 // ============================================================================
 // 1. 拼参数
@@ -62,14 +104,32 @@ describe('adapter.buildArgs：headless 命令形态', () => {
     expect(resumed).toEqual(['run', '--format', 'json', '--session', 'ses-1', '继续']);
   });
 
-  test('kimi：新会话只传 --prompt，忽略旧 yolo/workDir 配置', () => {
+  test('kimi：新会话走真实 2.9.0 stream-json，忽略旧 yolo/workDir 配置', () => {
     const args = createKimiAdapter({ yolo: true, workDir: '/ignored' }).buildArgs('回复 pong');
-    expect(args).toEqual(['--prompt', '回复 pong']);
+    // task_217_02_02：普通 worker 缺省即 `--output-format stream-json`（不再是整段纯文本）。
+    expect(args).toEqual(['--output-format', 'stream-json', '--prompt', '回复 pong']);
+    // --yolo 与 --prompt 互斥（2.x 实测）：adapter 任何档位都不传 --yolo。
+    expect(args).not.toContain('--yolo');
   });
 
-  test('kimi：恢复会话时 --session 原样透传', () => {
+  test('kimi：恢复会话时 --session 原样透传（stream-json 档位）', () => {
     const resumed = createKimiAdapter().buildArgs('继续', { sessionId: 'session_k-1' });
-    expect(resumed).toEqual(['--session', 'session_k-1', '--prompt', '继续']);
+    expect(resumed).toEqual([
+      '--session',
+      'session_k-1',
+      '--output-format',
+      'stream-json',
+      '--prompt',
+      '继续',
+    ]);
+  });
+
+  test('kimi：显式 text 兼容面仍可用（streamJson=false → 不带 --output-format）', () => {
+    const args = createKimiAdapter({ streamJson: false }).buildArgs('回复 pong');
+    expect(args).toEqual(['--prompt', '回复 pong']);
+    expect(createKimiAdapter({ streamJson: false }).outputMode).toBe('text');
+    // 缺省档位是 jsonl（普通 worker 已升级）。
+    expect(createKimiAdapter().outputMode).toBe('jsonl');
   });
 
   test('openclaw：agent --message --json；带会话时 --session-id', () => {
@@ -319,5 +379,191 @@ describe('opencode：serve 探测 → --attach / 降级', () => {
     const prepared = await adapter.prepare?.({ attachUrl: 'http://explicit:1234' });
     expect(probed).toBe(false);
     expect(prepared?.attachUrl).toBe('http://explicit:1234');
+  });
+});
+
+// ============================================================================
+// 4. Kimi 2.9.0 stream-json 契约（task_217_02_02：普通 worker 默认执行面）
+// ============================================================================
+
+describe('kimi 2.9.0 stream-json：按真实 fixture 的形状归一', () => {
+  test('固定样例三行 → message + session；system.version 与 resume_hint 不当对话文本', () => {
+    const events = KIMI_STREAM_LINES.flatMap((line) => parseKimiStreamJsonLine(line));
+
+    // system.version（meta）不产 message / session。
+    expect(parseKimiStreamJsonLine(KIMI_STREAM_LINES[0] as string)).toEqual([]);
+    // assistant 文本 → 一条 message（不重复上送）。
+    expect(parseKimiStreamJsonLine(KIMI_STREAM_LINES[1] as string)).toEqual([
+      { type: 'message', text: 'PING-217-STREAM' },
+    ]);
+    // resume_hint → 一条 session（id 原样透传），**且它的 content 不是对话文本**。
+    expect(parseKimiStreamJsonLine(KIMI_STREAM_LINES[2] as string)).toEqual([
+      { type: 'session', sessionId: 'session_93084590-e576-48ba-80aa-c19b67402ce1' },
+    ]);
+
+    expect(events.map((event) => event.type)).toEqual(['message', 'session']);
+    expect(events.filter((event) => event.type === 'message')).toHaveLength(1);
+  });
+
+  test('非 JSON 行 / 未知形状静默跳过（协议演进留口）', () => {
+    expect(parseKimiStreamJsonLine('Welcome to Kimi Code!')).toEqual([]);
+    expect(parseKimiStreamJsonLine('')).toEqual([]);
+    expect(parseKimiStreamJsonLine('{"role":"meta","type":"future.event"}')).toEqual([]);
+    expect(parseKimiStreamJsonLine('{"role":"unknown","content":"不该被当对话文本"}')).toEqual([]);
+  });
+
+  test('stderr 收尾提示行的会话 id 解析保留（text 兼容面与旧版本仍靠它）', () => {
+    const hint = KIMI_TEXT_STDERR[KIMI_TEXT_STDERR.length - 1] as string;
+    expect(parseKimiStderrLine(hint)).toEqual([
+      { type: 'session', sessionId: 'session_5b246a04-d459-4a66-b2d6-c412a060fe08' },
+    ]);
+  });
+});
+
+// ============================================================================
+// 5. Claude 回归钉子（task_217_02_02：B 段 —— 不重写 Claude adapter，只钉住不回归）
+// ============================================================================
+
+describe('claude 2.1.337 回归：verbose 条件 + result 的 is_error 语义', () => {
+  test('stream-json 必须搭配 --verbose（2.1.337 实测：无 --verbose 直接 exit 1）', () => {
+    const args = createClaudeAdapter().buildArgs('回复 pong');
+    expect(args).toContain('--verbose');
+    expect(args[args.indexOf('--output-format') + 1]).toBe('stream-json');
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+    // 其余既有语义不动：-p / --resume / --output-format stream-json。
+    expect(args.slice(0, 2)).toEqual(['-p', '回复 pong']);
+    expect(createClaudeAdapter().buildArgs('继续', { sessionId: 's-1' })).toContain('--resume');
+  });
+
+  test('result 信封 fixture：is_error=false → 不产 error（也不重复上送成 message）', () => {
+    const envelope = JSON.parse(CLAUDE_RESULT_LINE) as Record<string, unknown>;
+    expect(envelope['is_error']).toBe(false);
+    expect(envelope['subtype']).toBe('success');
+    expect(parseClaudeLine(CLAUDE_RESULT_LINE)).toEqual([]);
+  });
+
+  test('result 信封同形状但 is_error=true → 明确 cli_error（消息取 result 文本）', () => {
+    const failed = JSON.parse(CLAUDE_RESULT_LINE) as Record<string, unknown>;
+    failed['is_error'] = true;
+    failed['result'] = '炸了';
+    expect(parseClaudeLine(JSON.stringify(failed))).toEqual([
+      { type: 'error', message: '炸了', code: 'cli_error' },
+    ]);
+  });
+});
+
+// ============================================================================
+// 6. MiniMax 官方 mcode：受控执行（task_217_02_02：C 段）
+// ============================================================================
+
+describe('minimax（mcode）：双 bin + node 门槛 + 受控旗标', () => {
+  test('启动链：mise exec node@<ver> -- npx -y -p <pkg> mcode（双 bin 必须点名）', () => {
+    const args = createMinimaxAdapter().buildArgs('回复 pong');
+    expect(args.slice(0, 4)).toEqual(['exec', `node@${MINIMAX_NODE_VERSION}`, '--', 'npx']);
+    expect(args.slice(4, 8)).toEqual(['-y', '-p', MINIMAX_PACKAGE_SPEC, MINIMAX_BIN_NAME]);
+    // 双 bin 的反面：裸 `npx @minimax-ai/code` 会 "could not determine executable"（MCODE0 实测）。
+    expect(args).not.toContain('@minimax-ai/code');
+    expect(args[args.indexOf('-p') + 1]).toBe(MINIMAX_PACKAGE_SPEC);
+    // binary = 启动器（mise）；node 版本可配置。
+    expect(createMinimaxAdapter().binary).toBe('mise');
+    expect(createMinimaxAdapter({ nodeVersion: '24.0.0' }).buildArgs('x')[1]).toBe('node@24.0.0');
+    // 不用 mise 时退回裸 npx（调用方自担 engines 风险）。
+    expect(createMinimaxAdapter({ nodeVersion: '' }).binary).toBe('npx');
+  });
+
+  test('执行子命令：`mcode exec <prompt> --output-format stream-json`；权限缺省 smart', () => {
+    const args = createMinimaxAdapter().buildArgs('回复 pong');
+    const mcodeAt = args.indexOf(MINIMAX_BIN_NAME);
+    expect(args[mcodeAt + 1]).toBe('exec');
+    expect(args[mcodeAt + 2]).toBe('回复 pong');
+    expect(args[mcodeAt + 3]).toBe('--output-format');
+    expect(args[mcodeAt + 4]).toBe('stream-json');
+    // 权限只认 smart|full|off，缺省 smart（不得默认 full/off）。
+    expect(args[args.indexOf('--permission') + 1]).toBe('smart');
+    expect(args).not.toContain('--full');
+    expect(createMinimaxAdapter({ permission: 'full' }).buildArgs('x')).toContain('full');
+    expect(createMinimaxAdapter({ permission: 'off' }).buildArgs('x')).toContain('off');
+    expect(() => createMinimaxAdapter({ permission: 'yolo' as MinimaxPermissionPolicy })).toThrow(
+      /smart \/ full \/ off/
+    );
+  });
+
+  test('会话 id 原样透传（--session <id>）；可选 model / schema / timeout / max-steps', () => {
+    const resumed = createMinimaxAdapter().buildArgs('继续', { sessionId: 'sess-mc-1' });
+    expect(resumed[resumed.indexOf('--session') + 1]).toBe('sess-mc-1');
+
+    const full = createMinimaxAdapter({
+      model: 'minimax/MiniMax-M4',
+      outputSchema: '{"type":"object"}',
+      timeoutMs: 30_000,
+      maxSteps: 7,
+    }).buildArgs('x');
+    expect(full[full.indexOf('--model') + 1]).toBe('minimax/MiniMax-M4');
+    expect(full[full.indexOf('--output-schema') + 1]).toBe('{"type":"object"}');
+    expect(full[full.indexOf('--timeout') + 1]).toBe('30s');
+    expect(full[full.indexOf('--max-steps') + 1]).toBe('7');
+  });
+
+  test('timeout / max-steps 只在明确给出且有限正数时加（非有限 / 非正数不加）', () => {
+    const none = createMinimaxAdapter().buildArgs('x');
+    expect(none).not.toContain('--timeout');
+    expect(none).not.toContain('--max-steps');
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const args = createMinimaxAdapter({ timeoutMs: bad, maxSteps: bad }).buildArgs('x');
+      expect(args).not.toContain('--timeout');
+      expect(args).not.toContain('--max-steps');
+    }
+  });
+
+  test('stdout 解析：保守归一（session / message / 工具事件 / result 错误）', () => {
+    expect(parseMinimaxLine(JSON.stringify({ type: 'system', session_id: 's-1' }))).toEqual([
+      { type: 'session', sessionId: 's-1' },
+    ]);
+    expect(parseMinimaxLine(JSON.stringify({ type: 'assistant', content: 'pong' }))).toEqual([
+      { type: 'message', text: 'pong' },
+    ]);
+    expect(
+      parseMinimaxLine(
+        JSON.stringify({ type: 'tool_use', name: 'Read', input: { file: 'a.ts' }, id: 'c1' })
+      )
+    ).toEqual([{ type: 'tool_use', tool: 'Read', input: { file: 'a.ts' }, id: 'c1' }]);
+    expect(
+      parseMinimaxLine(JSON.stringify({ type: 'tool_result', tool_name: 'Read', text: 'ok', id: 'c1' }))
+    ).toEqual([{ type: 'tool_result', tool: 'Read', text: 'ok', id: 'c1' }]);
+    expect(
+      parseMinimaxLine(JSON.stringify({ type: 'result', is_error: true, result: '炸了' }))
+    ).toEqual([{ type: 'error', message: '炸了', code: 'cli_error' }]);
+    // 未知形状跳过（非 JSON 行 / 认不出的 type 一律不臆造事件）。
+    expect(parseMinimaxLine('mcode: booting')).toEqual([]);
+    expect(parseMinimaxLine(JSON.stringify({ type: 'mystery.event', content: 'x' }))).toEqual([]);
+  });
+
+  test('缺凭据负向样例：parseStderrLine 认成明确 cli_error（带 `mcode login` 恢复路径）', () => {
+    const line = MCODE_NOCREDENTIALS[0] as string;
+    const events = parseMinimaxStderrLine(line);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'cli_error' });
+    const message = (events[0] as { readonly message: string }).message;
+    expect(message).toContain('mcode login');
+    // 不产 message / session（stderr 不是对话内容）。
+    expect(events.some((event) => event.type === 'message')).toBe(false);
+    expect(events.some((event) => event.type === 'session')).toBe(false);
+    // 噪声行不产事件。
+    expect(parseMinimaxStderrLine('npm warn deprecated')).toEqual([]);
+    expect(parseMinimaxStderrLine('')).toEqual([]);
+  });
+
+  test('版本探测复用同一份启动常量（detector 与 adapter 不许漂移）', () => {
+    expect(minimaxVersionArgv()).toEqual([
+      'exec',
+      `node@${MINIMAX_NODE_VERSION}`,
+      '--',
+      'npx',
+      '-y',
+      '-p',
+      MINIMAX_PACKAGE_SPEC,
+      MINIMAX_BIN_NAME,
+      '--version',
+    ]);
   });
 });

@@ -61,6 +61,8 @@ describe('常量（规格：常量集中）', () => {
   test('探测周期缺省 60s；防抖阈值 2；监测面 = T1 那几家', () => {
     expect(DEFAULT_HEALTH_PROBE_INTERVAL_MS).toBe(60_000);
     expect(HEALTH_OFFLINE_FAILURE_THRESHOLD).toBe(2);
+    // 监测面 = T1 名单派生（health-monitor 从 T1_AGENT_DETECTION_TARGETS 过孵而来，
+    // 顺序即主名单顺序）—— task_217_02_02 起 minimax 是第七家 T1。
     expect(HEALTH_MONITORED_KINDS).toEqual([
       'claude-code',
       'codex',
@@ -68,7 +70,16 @@ describe('常量（规格：常量集中）', () => {
       'kimi',
       'openclaw',
       'dsh',
+      'minimax',
     ]);
+    // 六家旧成员一个不丢（新增 T1 不得挤掉任何既有监测面）。
+    for (const legacy of ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh']) {
+      expect(HEALTH_MONITORED_KINDS).toContain(legacy);
+    }
+    // minimax 排在 dsh 之后（新增项在主名单末尾，不插队）。
+    expect(HEALTH_MONITORED_KINDS.indexOf('minimax')).toBeGreaterThan(
+      HEALTH_MONITORED_KINDS.indexOf('dsh')
+    );
   });
 });
 
