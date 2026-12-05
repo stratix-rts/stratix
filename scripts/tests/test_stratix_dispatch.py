@@ -197,6 +197,120 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout), result)
         self.assertEqual(dispatch.worktree_path_of(result), "/native/task-9")
 
+    def test_result_without_wait_never_calls_wait(self):
+        server = self.server()
+        server.respond("stratix_task_result", {"task_id": "task_9", "status": "running"})
+
+        code, stdout, _ = self.run_main(["result", "--task-id", "task_9"], server)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([name for name, _ in server.calls], ["stratix_task_result"])
+        self.assertEqual(json.loads(stdout), {"task_id": "task_9", "status": "running"})
+
+    def test_result_wait_loops_to_terminal_then_fetches_result(self):
+        server = self.server()
+        server.respond("stratix_task_wait", {"task_id": "task_1", "status": "running", "timed_out": True})
+        server.respond("stratix_task_wait", {"task_id": "task_1", "status": "completed", "timed_out": False})
+        server.respond("stratix_task_result", {
+            "task_id": "task_1", "status": "completed", "summary": "done",
+        })
+
+        code, stdout, _ = self.run_main([
+            "result", "--task-id", "task_1", "--wait",
+        ], server)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([name for name, _ in server.calls], [
+            "stratix_task_wait", "stratix_task_wait", "stratix_task_result",
+        ])
+        for name, args in server.calls[:2]:
+            self.assertEqual(name, "stratix_task_wait")
+            self.assertEqual(args["task_id"], "task_1")
+            self.assertLessEqual(args["timeout"], 60000)
+        self.assertEqual(server.calls[2], ("stratix_task_result", {"task_id": "task_1"}))
+        self.assertEqual(json.loads(stdout), {
+            "task_id": "task_1", "status": "completed", "summary": "done",
+        })
+
+    def test_result_wait_total_timeout_reports_timed_out_without_faking_completed(self):
+        server = self.server()
+        server.respond("stratix_task_wait", {
+            "task_id": "task_1", "status": "running", "timed_out": True,
+        })
+
+        code, stdout, stderr = self.run_main([
+            "result", "--task-id", "task_1", "--wait", "--wait-timeout", "0.3",
+        ], server)
+
+        self.assertNotEqual(code, 0)
+        payload = json.loads(stdout)
+        self.assertIs(payload["timed_out"], True)
+        self.assertEqual(payload["task_id"], "task_1")
+        self.assertIn("error", payload)
+        self.assertNotIn("completed", stdout)
+        self.assertNotIn("completed", stderr)
+        self.assertIn("等待超时", stderr)
+        names = [name for name, _ in server.calls]
+        self.assertIn("stratix_task_wait", names)
+        self.assertNotIn("stratix_task_result", names)
+
+    def test_result_wait_terminal_failure_keeps_real_result_and_fails(self):
+        for terminal, key in (("failed", "failure_reason"), ("cancelled", "reason")):
+            with self.subTest(status=terminal):
+                server = self.server()
+                server.respond("stratix_task_wait", {
+                    "task_id": "task_1", "status": terminal, "timed_out": False,
+                })
+                server.respond("stratix_task_result", {
+                    "task_id": "task_1", "status": terminal, key: "真实原因",
+                })
+
+                code, stdout, stderr = self.run_main([
+                    "result", "--task-id", "task_1", "--wait",
+                ], server)
+
+                self.assertNotEqual(code, 0)
+                self.assertEqual([name for name, _ in server.calls], [
+                    "stratix_task_wait", "stratix_task_result",
+                ])
+                payload = json.loads(stdout)
+                self.assertEqual(payload["status"], terminal)
+                self.assertEqual(payload[key], "真实原因")
+                self.assertIn(terminal, stderr)
+
+    def test_result_missing_task_fails_without_fake_result(self):
+        server = self.server()
+        server.respond("stratix_task_result", structured={
+            "ok": False,
+            "error": {"code": "not_found", "message": "任务不存在"},
+        })
+
+        code, stdout, stderr = self.run_main([
+            "result", "--task-id", "task_missing",
+        ], server)
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("结果失败", stderr)
+        self.assertIn("not_found", stderr)
+        self.assertNotIn("completed", stderr)
+
+    def test_result_wait_missing_task_fails_honestly(self):
+        server = self.server()
+        server.respond("stratix_task_wait", structured={
+            "ok": False,
+            "error": {"code": "not_found", "message": "任务不存在"},
+        })
+
+        code, stdout, stderr = self.run_main([
+            "result", "--task-id", "task_missing", "--wait",
+        ], server)
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("等待任务 task_missing 失败", stderr)
+        self.assertIn("not_found", stderr)
+
     def test_status_accepts_empty_data(self):
         server = self.server()
         server.respond("stratix_driver_status", [])
