@@ -110,7 +110,7 @@ export {
   type PidNamespaceInvocation,
 } from './pid-namespace-command';
 
-export { createCliTransport, type CliTransportDeps } from './runtime';
+export { createCliTransport, KILL_ESCALATION_DELAY_MS, type CliTransportDeps } from './runtime';
 
 export {
   assembleSpawnEnv,
