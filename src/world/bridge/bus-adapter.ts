@@ -31,6 +31,12 @@
  *     转发的同名事件）→ syncUnitFocus，场景把镜头对到该单位；
  *   - world 通道 → 场景（@since v3.3，task_161）：level.up（app 层 progression-service 广播的
  *     角色升级事件）→ syncLevelUp，场景在该角色所在单位脚下播升级光环（sheet 动画特效）。
+ *   - 主动重放（@since v3.3，task_210_06 / R8）：WorldBridgeOptions.readState 注入**唯一**状态读口
+ *     （组合根给的 worldStore 读口），refresh() 让桥把**当前**快照走一遍与 onState **同一份**
+ *     applyState 投影（scope 过滤 / 单位 / 选择 / 任务 / 副本视图）——
+ *     why 需要它：远程合同「state 快照先于 world project.changed」⇒ 快照可能在桥订阅**之前**到达
+ *     （store.subscribe 不回放历史）⇒ 那份快照对战场永远缺席（R3 的延迟重放只是补发，仍依赖时序运气）。
+ *     场景在**全部表现层与相机控制器装配完成后**主动 refresh 一次 ⇒ 早晚两种到达顺序都覆盖。
  * 输出：端口回调（渲染侧）+ bus 的 world 通道（业务侧）。
  * 禁止事项：
  *   1. import phaser 或任何 hud / vue / legacy(stratix-rts) 文件 —— 铁律：world 只认识 core/types 与 core/bus；
@@ -67,6 +73,18 @@ export type { TaskFxPhase } from '../objects/task-fx';
 
 /** 相机事件的最小上报间隔（ms）。窗口内只保留最后一个位姿，等 flush 或下一次放行再发。 */
 export const CAMERA_EVENT_INTERVAL_MS = 120;
+
+/**
+ * **世界状态读口**在 game.registry 里的键（@since v3.3，task_210_06 / R8）。
+ *
+ * 值形状 = `() => WorldState`（组合根注入的唯一读口：生产传 `() => worldStore.getState()`）。
+ * why 走 registry（而不是构造器注入）：场景由 Phaser 实例化，构造器拿不到注入 ——
+ *   与 UNIT_SPRITE_SOURCE_KEY / REDUCED_MOTION_KEY 同一模式。
+ * why 键名带命名空间（`stratix:`）：registry 是全局键仓，别人的键不许撞车。
+ * why world 不 import core/store：铁律 —— world 只认识 core/types 与 core/bus，
+ *   状态的**取用**由组合根（唯一认识 store 的人）接上，world 只拿到一个「读口」。
+ */
+export const WORLD_STATE_READ_KEY = 'stratix:world-state-read';
 
 // 实体的**有效归属**（副本 scope）—— COALESCE 口径（design §1.2.1 / R1-03）。
 //   ★ 口径的**唯一**出处在 core（@since v3.3，task_204 / M2-07）：
@@ -282,6 +300,16 @@ export interface WorldBridge extends WorldEventSink {
    *   与 scope 过滤同一口径（见 createWorldBridge 内部注释）。
    */
   scope(): ProjectInstanceId;
+  /**
+   * 主动重放**当前**世界态（@since v3.3，task_210_06 / R8）。
+   *
+   * why 需要：远程合同「state 快照先于 world project.changed」⇒ 快照可能在桥订阅**之前**到达
+   *   （core/store.ts 的 subscribe 不回放历史）⇒ 那份快照对战场永远缺席（建筑一栋都不出）。
+   *   场景在**全部表现层与相机控制器装配完成后**调一次 ⇒ 快照早到 / 晚到都覆盖。
+   * 可选成员：没注入读口（dev / 老夹具）时整个方法缺席 ⇒ 调用方 `bridge.refresh?.()` 安全跳过，
+   *   行为与从前完全一致（不逼所有 fake port 改签名）。
+   */
+  refresh?(): void;
   /** 退订总线。场景 shutdown 时必须调用。 */
   destroy(): void;
 }
@@ -289,6 +317,16 @@ export interface WorldBridge extends WorldEventSink {
 export interface WorldBridgeOptions {
   /** 时钟注入（默认 Date.now），供单测确定性地推进合并窗口。 */
   readonly now?: () => number;
+  /**
+   * **世界状态读口**（@since v3.3，task_210_06 / R8）：组合根注入的唯一状态读口
+   * （生产 = `() => worldStore.getState()`）。
+   *
+   * why 不在桥里 import store：铁律 —— world 只认识 core/types 与 core/bus；
+   *   状态的**取用**由组合根（唯一认识 store 的人）接上。
+   * why 缺省即「不主动重放」：dev 页面 / 老测试夹具没注入读口 ⇒ refresh() 是空操作，
+   *   既有行为一字不变。
+   */
+  readonly readState?: () => WorldState;
 }
 
 /**
@@ -320,7 +358,13 @@ export function createWorldBridge(
   const inScope = (instanceId?: ProjectInstanceId | null): boolean =>
     scopeOf(instanceId) === currentScope;
 
-  const unsubscribeState = onState((state: WorldState) => {
+  /**
+   * state → 场景的**唯一一份**投影（@since v3.3，task_210_06 / R8 收敛于此）。
+   *
+   * why 收敛：onState（总线下行）与 refresh（主动重放当前快照）走**同一份**逻辑 ——
+   *   两份投影必然漂移（scope 过滤口径、任务转发、副本视图归拢各写一遍 = 两份真相）。
+   */
+  const applyState = (state: WorldState): void => {
     if (destroyed) return;
     currentScope = scopeOf(state.activeInstanceId);
     // scope 过滤（task_184 / M1-10）：转发给场景的实体必须**全部**属于当前副本 ——
@@ -342,6 +386,10 @@ export function createWorldBridge(
     //   此时**没有**活跃副本 ⇒ 传 null（名牌不画）；currentScope 是 COALESCE 后的口径
     //   （null ⇒ 默认沙盒），拿它去挑会把大厅态说成「站在默认沙盒」。
     port.syncInstanceView?.(activeInstanceView(state));
+  };
+
+  const unsubscribeState = onState((state: WorldState) => {
+    applyState(state);
   });
 
   // world 通道 → 场景（@since v3.17，task_038；@since v3.21，task_045 补 unit.position）：
@@ -520,6 +568,22 @@ export function createWorldBridge(
     // （真相来源 = state 通道的 activeInstanceId）⇒ 场景取站位种子与转发实体用同一口径。
     scope(): ProjectInstanceId {
       return currentScope;
+    },
+
+    /**
+     * 主动重放当前世界态（@since v3.3，task_210_06 / R8）。
+     *
+     * 走的是 applyState —— 与总线下行**同一份**投影（不复制第二份 scope 过滤 / 任务转发）。
+     * 三个空操作条件：
+     *   ① 桥已 destroy（场景没了 ⇒ 不为死场景驱动表现）；
+     *   ② 没注入读口（dev / 老夹具 ⇒ 行为与从前一字不变）；
+     *   ③ 读口缺席时的默认：直接返回，不自己造一份状态（真相只在 worldStore）。
+     */
+    refresh(): void {
+      if (destroyed) return;
+      const readState = options.readState;
+      if (!readState) return;
+      applyState(readState());
     },
 
     destroy(): void {

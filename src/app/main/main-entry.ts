@@ -86,6 +86,12 @@
  *   里程碑组件与回放控制器各发一条 HudCommand `hud.layer.hold`（组合根只接线），
  *   导演开关那条由 core 的 setDirectorEnabled 自动同步占用（两条入口同一落点）。
  *
+ * @since v3.51（task_210_06 R3）远程场景态补发：project.changed 后新场景桥晚一拍订阅，
+ *   进副本的那份快照（按远程合同先于本事件到达）会被永久错过 —— 战场任务建筑间歇为 0
+ *   的根因。stopSceneSwitch 的远程分支改为延迟重放（scheduleRemoteSceneStateReplay，
+ *   重放前后核 activeInstanceId 防串副本）；本机同步补发行为不变；R2 的挂 window 临时
+ *   调试探针按交付禁令删除。
+ *
  * 加载路径：dev 走 vite dev server 的站点根 /（task_122 起入口 HTML 在站点根）；
  *   正式构建走 dist/frontend/index.html（由 vite.config.ts 的 input 产出）。
  *   本页是**唯一**入口：旧 Vue 入口链随 task_017 退役，STRATIX_LEGACY 开关已下线，
@@ -103,7 +109,7 @@ import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
-import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type WorldEvent, type WorldState } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type ProjectInstanceId, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
@@ -218,6 +224,9 @@ import { CODE_FX_SOURCES_KEY } from '../../world/appearance/code-fx-sources';
 import { FX_ASSET_BASE_URL_KEY, fxBaseUrl } from '../../world/appearance/fx-asset-path';
 import { FX_PALETTE_KEY } from '../../world/appearance/fx-palette';
 import { PartRegistry } from '../../world/appearance/part-registry';
+// 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
+//   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
+import { WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
 // 输入焦点探针键（@since v3.3，task_217 / IX-04）：画布键盘让路的事实来源（world 零 DOM，判在 app 层）。
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
@@ -431,6 +440,69 @@ function atlasDirectoryPicker(): (() => Promise<string | null>) | undefined {
     if (result.canceled) return null;
     if (!result.success || !result.path) throw new Error('目录选择未完成');
     return result.path;
+  };
+}
+
+// ============================================================================
+// 远程模式的场景态补发（@since v3.51，task_210_06 R3）
+// ============================================================================
+// 根因（R2 真机探针的裁决）：远程合同的时序是「state 快照先于 world project.changed」
+//   （core/types.ts 的 project.changed 注释 + world/bridge/bus-adapter.ts 的 currentScope 注释）。
+//   进副本的那份快照到达时，旧场景的桥还没退订（或场景已 shutdown 无人接收）；
+//   project.changed 才触发 scene.start —— init() 清空 mapBuildings、create() 里新桥
+//   只订阅**未来**的 onState ⇒ 那份快照对战场永远缺席，建筑出不出来取决于之后
+//   是否恰好还有别的快照（真机上 mapBuildings 间歇 7 / 0 的现象）。
+// 本机模式的场景切换同步补发（stopSceneSwitch 的 `if (!remote)` 那行）不动；
+//   远程模式此前「完全不回发」（担心快照未到时把空世界说成现状）—— 但这个担心
+//   现在可以精确回答：worldStore.activeInstanceId 已等于事件的 instanceId 才补发。
+// 重放不新建数据、不等新任务事件：唯一内容 = 触发那一刻 worldStore 里的当前快照
+//   （唯一投影缓存，读的是既有状态）。
+
+/** 远程场景态补发的延迟（ms）：scene.start 后新桥晚一拍订阅 —— 与 focusDemoTarget 的 50ms 先例同一机制。 */
+const REMOTE_SCENE_STATE_REPLAY_DELAY_MS = 50;
+
+/** 远程场景态补发的注入面（全注入 —— helper 零模块依赖，node 单测可直接装载生产实现）。 */
+export interface RemoteSceneStateReplayPorts {
+  /** 唯一状态读口：生产传 `() => worldStore.getState()`（远程模式 worldStore = service 快照的投影缓存）。 */
+  readonly getState: () => WorldState;
+  /** 补发口：生产传 core/bus 的 emitState（state 通道 —— 新桥订阅后即能收到）。 */
+  readonly emitState: (state: WorldState) => void;
+  /** 延迟机制：生产用 window.setTimeout 延到新场景 create 就位；注入便于单测（假时钟推进）。 */
+  readonly schedule: (callback: () => void) => () => void;
+}
+
+/**
+ * 场景创建后补发当前态（远程模式专用），返回取消函数。
+ *
+ * 守卫锚点 = 本次 project.changed 的 instanceId：重放**前**（调度时）与**后**（回调触发时）
+ * 都核对 `activeInstanceId === instanceId` —— 迟到（延迟期间切走）、跨副本、回大厅
+ * （active=null）一律不补。旧副本的状态重放进新副本的场景 = 串副本（第二份真相），
+ * 宁可这一帧空着等下一份真实快照。
+ *
+ * @param instanceId 本次要进入的副本 id。
+ * @param ports 注入面（状态读口 / 补发口 / 延迟机制）。
+ * @returns 取消挂起回调（切走时调用：置位标志 + 真正撤销 scheduler 定时器，
+ *          双保险 —— 触发时守卫本身已能拦截迟到回调）。
+ */
+export function scheduleRemoteSceneStateReplay(
+  instanceId: ProjectInstanceId,
+  ports: RemoteSceneStateReplayPorts,
+): () => void {
+  // 调度前守卫：project.changed 到达时快照还没把 store 站上该副本（断连恢复半途等合同破例）
+  // ⇒ 不排程 —— 等下一份真实快照，而不是把旧世界说成这个副本的现状。
+  if (ports.getState().activeInstanceId !== instanceId) return () => undefined;
+  let cancelled = false;
+  // R4：保存 scheduler 返回的取消函数 —— cancel 时真正 clearTimeout，而非只置位标志
+  // （置位只拦「回调已触发后的 emit」，定时器本体仍挂在事件环里直到到期）。
+  const cancelScheduled = ports.schedule(() => {
+    if (cancelled) return;
+    // 触发时守卫：延迟期间切到别的副本 / 大厅 ⇒ 迟到回调丢弃，不污染新场景。
+    if (ports.getState().activeInstanceId !== instanceId) return;
+    ports.emitState(ports.getState());
+  });
+  return () => {
+    cancelled = true;
+    cancelScheduled();
   };
 }
 
@@ -1722,6 +1794,12 @@ async function boot(): Promise<void> {
         // 代码路由特效的调色板（@since v3.3，task_194 / AP-04）：皮肤 token 的热读结果。
         // why 在 app 层读：world 零 DOM —— getComputedStyle 只有组合根能碰（同上口径）。
         booting.registry.set(FX_PALETTE_KEY, readFxPaletteTokens(document));
+        // 世界状态读口（@since v3.3，task_210_06 / R8）：战场的**唯一**状态读口。
+        // why 注入「读口」而不是「快照」：快照会过期（真相随时在变），读口每次现取。
+        // why 在组合根接：world 只认识 core/types 与 core/bus —— store 只有组合根认识（铁律）。
+        // why 独立一个键：这条读口与「重放时机」无关（时机由场景自己裁决），
+        //   组合根只负责把读口交出去；快照早到 / 晚到由战场在装配完成后主动重放覆盖。
+        booting.registry.set(WORLD_STATE_READ_KEY, () => worldStore.getState());
       },
     },
   });
@@ -1739,8 +1817,13 @@ async function boot(): Promise<void> {
   // （大厅 ⇄ 战场互停；FxAssetScene 常驻，素材管线不随切换断掉）。
   // why 组合根接：world 不订阅业务事件（铁律 1）—— 大厅场景零业务状态，
   //   战场场景的桥接层只认 world 通道的业务事件；场景切换是**装配级**动作，归组合根。
+  // ★ task_210_06 R3：远程补发的挂起句柄 —— 新切换 / 页面销毁都要撤（守卫能拦迟到回调，取消是双保险）。
+  let cancelPendingSceneStateReplay: (() => void) | null = null;
   const stopSceneSwitch = onWorldEvent((event) => {
     if (event.type !== 'project.changed') return;
+    // 换副本 / 回大厅：上一份尚未触发的补发作废（不留悬空定时器，perf 资源纪律）。
+    cancelPendingSceneStateReplay?.();
+    cancelPendingSceneStateReplay = null;
     if (event.instanceId === null) {
       switchToLobby(game.scene);
       return;
@@ -1748,8 +1831,23 @@ async function boot(): Promise<void> {
     switchToBattlefield(game.scene, event.instanceId);
     // 场景重建 ⇒ 桥接层重新订阅 ⇒ store.subscribe 不回放历史（core/store.ts）
     // ⇒ 补发一次当前态（与首帧 POST_RENDER 那次补发同一理由）。
-    // 远程模式不回发：此刻 worldStore 不是真相源（task_083，远程快照未到时补发等于说「战场空了」）。
-    if (!remote) emitState(worldStore.getState());
+    // 本机：worldStore 就是真相源，同步补发（既有行为，零回归）。
+    // 远程（task_210_06 R3）：进副本快照按合同先于本事件到达（bus-adapter.ts 的 currentScope 注释），
+    //   但新桥要等 scene.create 才订阅 ⇒ 此前的「完全不回发」把那份快照永久错过了
+    //   （间歇 mapBuildings=0 的根因）。改为延迟重放：从唯一 worldStore 读当前态，
+    //   重放前后核 activeInstanceId（迟到 / 跨副本 / 大厅态一律不发 —— 见 helper 注释）。
+    if (!remote) {
+      emitState(worldStore.getState());
+      return;
+    }
+    cancelPendingSceneStateReplay = scheduleRemoteSceneStateReplay(event.instanceId, {
+      getState: () => worldStore.getState(),
+      emitState,
+      schedule: (callback) => {
+        const timer = window.setTimeout(callback, REMOTE_SCENE_STATE_REPLAY_DELAY_MS);
+        return () => window.clearTimeout(timer);
+      },
+    });
   });
 
   // ===== core 侧：闭环接线（command/world → store → state 广播）=====
@@ -1931,6 +2029,9 @@ async function boot(): Promise<void> {
       stopCharacterBakeWatch();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopSceneSwitch();
+      // 远程场景态补发（task_210_06 R3）：撤掉尚未触发的延迟回调（不留悬空定时器）。
+      cancelPendingSceneStateReplay?.();
+      cancelPendingSceneStateReplay = null;
       // 特效调色板的皮肤订阅（task_194 / AP-04）：退订（页面销毁前退干净）。
       stopThemePalette();
       // 预览实例（Phaser）由向导屏 / 角色屏在各自卸载时销毁；这里再兜一次底（两个屏都没挂过时也不会有事）。

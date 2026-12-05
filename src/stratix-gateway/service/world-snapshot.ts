@@ -20,6 +20,9 @@
  *   一并序列化与恢复（依赖 dependsOn 原有口径不变）—— 重启后父任务聚合验收门仍按
  *   原子任务关系工作、跨副本拆解不串 scope。坏形状的 decomposition 整条丢弃（不截断、
  *   不修补成"合法"审计），不让启动崩溃。
+ * @since task_210_06 角色归属随档：character 的 instanceId 一并序列化与恢复（可选键，
+ *   老档零变化）—— 专用服务拓扑里这份文件是角色跨重启的唯一事实源，丢了归属
+ *   重启后别副本的角色会被缺省口径归进沙盒（跨副本串入）。
  */
 
 import {
@@ -121,6 +124,11 @@ export function buildWorldSnapshot(input: BuildWorldSnapshotInput): WorldSnapsho
       externalSessionId: character.externalSessionId ?? null,
       contextEnabled: character.contextEnabled ?? true,
       createdAt: input.characterCreatedAt(character.id),
+      // 归属随档（@since task_210_06）：characters 表在专用服务拓扑里没有写入点，
+      //   这份文件是角色跨重启的唯一事实源 —— 丢了归属，重启后别的副本的角色会被
+      //   按「缺省 = 默认沙盒」口径归进沙盒（跨副本串入）。missions 早在 task_201_02
+      //   就带 instanceId 入档，characters 补齐同一口径。缺省（未归属）不写键，老档零变化。
+      ...(character.instanceId ? { instanceId: character.instanceId } : {}),
     })),
   };
 }
@@ -302,6 +310,11 @@ function parseCharacterRecord(raw: unknown): PersistedCharacterRecord | null {
     externalSessionId: str(obj.externalSessionId),
     contextEnabled: obj.contextEnabled !== false,
     createdAt: Number(obj.createdAt ?? 0) || 0,
+    // 归属随档（@since task_210_06）：缺省（老档无此键）→ 不带 instanceId ——
+    //   行为与过去一致（按 COALESCE 口径归默认沙盒），零数据改写。
+    ...(typeof obj.instanceId === 'string' && obj.instanceId.length > 0
+      ? { instanceId: obj.instanceId }
+      : {}),
   };
 }
 

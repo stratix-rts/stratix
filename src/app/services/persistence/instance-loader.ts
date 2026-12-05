@@ -27,6 +27,7 @@
 import type { CoreStore, EntitySnapshot } from '../../../core/store';
 import {
   DEFAULT_INSTANCE_ID,
+  type CharacterView,
   type InstanceInspection,
   type InstanceLoaderPort,
   type MissionView,
@@ -73,6 +74,39 @@ export interface InstanceDataSource {
  *   读口必须显式承认这件事，而不是悄悄返回空数组假装「这个副本没有编组任务」。
  */
 export type InstanceMissionsProvider = (instanceId: ProjectInstanceId) => readonly MissionView[];
+
+/**
+ * 角色档案的来源口（**运行态内存**优先，库行为补 —— @since task_210_06）。
+ *
+ * why 需要这个口：专用服务拓扑（前后端分离 A3/A4）里 characters 表**没有写入点**
+ *   （渲染侧落库被 `!remote` 拦住，service storage 只写 tasks / chat / exp / sessions）
+ *   —— 角色跨进程重启的唯一事实源是 world-snapshot.json，开机水合进 core store。
+ *   `project.enter` 的读侧若只认 characters 表，进入副本会把水合好的角色 /
+ *   单位 / 任务（按角色循环读）整份擦掉 —— task_210_06 的真实事故
+ *   （MCP registry 看得见 3 角色，UI 同副本却是 0）。
+ *
+ * 口径与 `createStoreMissionsProvider` 同款：按副本归属过滤
+ * （`instanceId ?? DEFAULT_INSTANCE_ID` —— 缺省归默认沙盒，COALESCE 读侧同款），
+ * 不做跨副本合并。
+ */
+export type InstanceCharactersProvider = (
+  instanceId: ProjectInstanceId
+) => readonly CharacterView[];
+
+/**
+ * 从 store 的运行态取某 instance 的角色档案（store 是开机恢复 + 运行期裁决的唯一运行真相）。
+ *
+ * why 按 instance 过滤：与 COALESCE 读侧同款口径 —— `instanceId` 缺省 = 未归属 = 默认沙盒；
+ *   缺省不填会把别的副本的角色串进来（副本隔离）。
+ */
+export function createStoreCharactersProvider(store: CoreStore): InstanceCharactersProvider {
+  return (instanceId) =>
+    store
+      .getState()
+      .characters.filter(
+        (character) => (character.instanceId ?? DEFAULT_INSTANCE_ID) === instanceId
+      );
+}
 
 export interface InstanceLoaderOptions {
   /** 状态持有者（切副本的目标 store）。 */

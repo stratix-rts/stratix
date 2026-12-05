@@ -113,6 +113,7 @@ import {
 } from '../../app/services/persistence/game-save-dao';
 import {
   createInstanceLoader,
+  createStoreCharactersProvider,
   createStoreMissionsProvider,
   type InstanceRegistry,
 } from '../../app/services/persistence/instance-loader';
@@ -149,7 +150,7 @@ import {
   readWorldSnapshotFile,
   type WorldPersister,
 } from './world-persist';
-import { restoreWorldFromDatabase, type WorldRestoreResult } from './world-restore';
+import { restoreWorldFromDatabase, writeBackRestoredCharacters, type WorldRestoreResult } from './world-restore';
 import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './world-snapshot';
 
 /** 启动接线的参数（全部可缺席；缺席即降级，不报错）。 */
@@ -310,6 +311,12 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         registry: instanceRegistry,
         source: createSqliteInstanceDataSource(options.db, {
           missions: createStoreMissionsProvider(store),
+          // 角色同源（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
+          //   角色跨重启的唯一事实源是 world-snapshot.json（上面 ② 已水合进这份 store）。
+          //   `project.enter` 的读侧必须把这份运行真相读进来 —— 否则整份替换会把
+          //   MCP 看得见的角色 / 单位 / 任务擦掉（真实事故：registry 3 角色，UI 同副本 0）。
+          //   合并口径见 InstanceCharactersProvider：store 先占位、库行按 id 补缺、双侧按副本过滤。
+          characters: createStoreCharactersProvider(store),
           // 步 N6（@since v3.3，task_202 / M2-05）：物化点要知道「这个副本的项目根在哪」
           //   —— roster 契约在副本根的 `.stratix/roster`。
           resolveInstanceRoot,
@@ -550,6 +557,16 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const snapshot: WorldSnapshotRestoreResult = snapshotFile
     ? restoreWorldFromSnapshot(service.store, snapshotFile)
     : { characters: 0, units: 0, missions: 0, skipped: 0 };
+  // 恢复基线回写（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
+  //   快照角色是唯一跨重启事实源。把基线落回 characters 表，`project.enter` 的读侧
+  //   （loadCharacters 按 COALESCE 读库）才能在**任意进入 / 切回**时读回角色 ——
+  //   否则首次进入之后 store 被上一份副本整份替换、表里又没有行，实体就永久丢失
+  //   （真实事故：registry 3 角色，UI 同副本 0 单位 0 任务，基地地图投影消失）。
+  //   排在 restoreWorldFromDatabase **之前**：库恢复读的就是回写后的行（同一基线，零重复注入）。
+  //   失败只警告不挡 boot（与快照恢复降级同口径 —— 见 writeBackRestoredCharacters）。
+  if (snapshotFile && options.db) {
+    writeBackRestoredCharacters(options.db, snapshotFile.characters, logger);
+  }
   const restore = options.db
     ? restoreWorldFromDatabase(service.store, options.db, logger)
     : { characters: 0, units: 0, records: 0 };

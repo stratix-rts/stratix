@@ -93,6 +93,7 @@ import type {
   ReplayBeat,
   SelectionState,
   UnitView,
+  WorldState,
 } from '../../core/types';
 import { readCodeFxSources } from '../appearance/code-fx-sources';
 import { SPRITE_FX_SOURCES } from '../appearance/fx-sources.generated';
@@ -101,6 +102,7 @@ import type { UnitTaskPhase } from '../appearance/unit-animation';
 import {
   CAMERA_EVENT_INTERVAL_MS,
   createWorldBridge,
+  WORLD_STATE_READ_KEY,
   type TaskFxPhase,
   type WorldBridge,
   type WorldScenePort,
@@ -108,10 +110,13 @@ import {
 import {
   CameraController,
   DEFAULT_WORLD_BOUNDS,
+  FirstRegionFraming,
   clampCameraCenter,
   overviewPose,
+  regionFocusPose,
   rubberBandDisplay,
   rubberBandOffset,
+  sceneInitialPose,
   zoomWithUserLimits,
   type CameraPose,
   type ClickStamp,
@@ -222,6 +227,13 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private groundLayer!: GroundLayer;
   /** 地图对账板（@since v3.3，task_078）：core 任务状态 → 建筑/区域布局与跳变事件。 */
   private readonly mapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /**
+   * 首个非空任务区域的**一次性**取景闸门（@since v3.3，task_210_06 / R7）。
+   * why 是对象而不是裸 bool：闸门本身带「peek / commit」语义（位姿算不出来就不消耗机会），
+   *   且这套策略能在 node 下真跑真测（Phaser 在 node 里起不来）。
+   * 复位点 = init()（Phaser 复用场景实例 ⇒ 上一次的取景不能带进下一场）。
+   */
+  private readonly taskRegionFraming = new FirstRegionFraming();
   /** 最近一次真实任务→建筑投影；M0 镜头据此定位地块，不猜坐标。 */
   private mapBuildings: readonly MapBuilding[] = [];
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
@@ -371,6 +383,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.replayBoard.reset();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
+    // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
+    this.taskRegionFraming.reset();
     this.mapBuildings = [];
   }
 
@@ -391,8 +405,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.focusLink = new FocusLinkLayer(this);
     this.directorFrame = new DirectorFrameLayer(this);
 
-    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿
-    this.bridge = createWorldBridge(this);
+    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿。
+    // ★ task_210_06 / R8：把组合根给的**世界状态读口**接上（registry 注入，缺省即没有）。
+    //   why 现在接：读口只是「取当前快照」的能力，此刻接与稍后接等价 ——
+    //   但**重放**必须等表现层齐了才能做（见 create() 末尾的 refresh）。
+    const readState = this.registry.get(WORLD_STATE_READ_KEY) as (() => WorldState) | undefined;
+    this.bridge = createWorldBridge(this, { readState });
 
     // 导演控制器（@since v3.3，task_081）：默认关闭，由 core 经 camera.director 事件开启。
     // 宿主把 Phaser 能力（补间 / 场景时钟 / 延时）注入 —— 编排逻辑本身零渲染依赖（可单测）。
@@ -479,6 +497,18 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.view = new CameraController(this.cameras.main, {
       viewport: () => ({ width: this.scale.width, height: this.scale.height }),
       worldBounds: DEFAULT_WORLD_BOUNDS,
+      // 初始位姿 = 全景（@since v3.3，task_210_06 / R6）：
+      //   why：过去的初态是「世界正中 + zoom=1」（CameraController 的默认值），那不是全景 ——
+      //   战场（3200×2400）远大于视口，zoom=1 的视口只盖住世界正中一小块，
+      //   散落在世界左上区的任务建筑（实测 x=532..887 / y=96..384）首屏**一栋都看不见**
+      //   （真实服务 + 真实 UI 探针实证：scrollX=1000/scrollY=825/zoom=1 ⇒ 建筑屏幕坐标为负）。
+      //   首屏不能指望「进副本仪式」的相机归位兜底：开机直接进战场时 scene data 为空
+      //   ⇒ instanceId=null ⇒ 仪式不演 ⇒ 首屏位姿只能由**初始装配**决定。
+      //   how：直接复用 overviewPose（唯一全景入口）与 CameraController 的 initial 位姿写入口，
+      //   不另写一套缩放/钳制公式；只在初始装配时设一次 ——
+      //   syncTasks / 每帧都不碰相机（不抢用户镜头），仪式 / ESC 归位 / 拖拽 / 缩放 /
+      //   导演模式 / camera.moved 上报语义一律不变。
+      initial: sceneInitialPose(this.viewport(), DEFAULT_WORLD_BOUNDS) ?? undefined,
       // 姿态变化两路消费：上报总线（camera.moved 合并窗口）+ 喂单位层（task_062：名字
       // 标签/气泡的低缩放自动隐藏阈值要读 zoom；只存值，可见性裁决在 presence tick）。
       onChange: (pose) => {
@@ -503,6 +533,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       });
       this.nameplate.start(this.nameplateData());
     }
+
+    // ★ task_210_06 / R8：**主动重放当前世界态**（快照早于桥订阅到达时的确定性补丁）。
+    //   why 在**全部表现层与相机控制器装配之后**：重放走的是与总线同一份投影，
+    //   它会调 syncUnits / syncTasks / syncInstanceView ⇒ 建筑层、光路层、单位层、
+    //   相机控制器、副本名牌都得先在场（否则第一批数据打在空引用上）。
+    //   why 不能在桥构造时立刻做：那时 buildingLayer / dependencyFlowLayer / 相机控制器都还没建。
+    //   why 不会反复抢镜头：R7 的 FirstRegionFraming 闸门是**一次性**的 ——
+    //   首帧取景之后，后续 refresh / project.changed / POST_RENDER 都不再动相机。
+    this.bridge.refresh?.();
 
     this.input.on('pointerdown', this.onPointerDown, this);
     this.input.on('pointermove', this.onPointerMove, this);
@@ -589,6 +628,41 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   ⇒ 这里的条数就是「本副本在办几条」，不需要场景再判归属。
     this.activeTaskCount = countActiveTasks(tasks);
     this.refreshNameplate();
+    // 首个非空任务区域的**一次性**取景（@since v3.3，task_210_06 / R7）：
+    //   放在全部表现层投影之后 —— 先把该画的画完，再决定镜头往哪儿摆。
+    this.frameFirstTaskRegion(result);
+  }
+
+  /**
+   * 首个非空任务区域的一次性取景（@since v3.3，task_210_06 / R7）。
+   *
+   * why 需要这一步（R6 之后仍不可合并 —— 父会话真实 A/B 实看图裁决）：
+   *   R6 的首屏全景（zoom=0.3125）确实看得见「世界里有建筑」，但建筑被缩到几十像素、
+   *   又全挤在世界左上（未归属任务区）⇒ 截图里只剩零星小点，左侧 Agent 面板与顶栏还压着它们。
+   *   这里在**首批真实任务数据**到达时，把镜头一次性对到第一个非空区域，
+   *   让那 10 栋 done/foundation 建筑以 1:1 的可读尺度落在画面中央。
+   * why 一次性（闸门在 camera 层，可单测）：取景之后 syncTasks / 任务完成 / 单位同步 /
+   *   每帧 update 都不再动相机 —— 用户的拖拽与缩放归用户，ESC 仍回 R6 全景。
+   * why 缩放不放大过 1：`regionFocusPose` 的 zoom 上限是既有 DEFAULT_ZOOM(1)
+   *   （再放大区域就钻到 HUD 面板后面去了），世界边界钳制仍由 CameraController 负责。
+   */
+  private frameFirstTaskRegion(result: MapSyncResult): void {
+    const region = this.taskRegionFraming.peek(result.regions, result.buildings.length);
+    if (!region) return;
+    const pose = regionFocusPose(this.viewport(), {
+      x: region.x,
+      y: region.y,
+      width: region.width,
+      height: region.height,
+    });
+    // 视口还没布局好 ⇒ 位姿算不出来 ⇒ 不消耗这次机会，等下一批数据再取景。
+    if (!pose) return;
+    this.taskRegionFraming.commit();
+    this.view.apply(pose);
+    // 位姿上报：小地图的视口框得跟上这次取景。
+    // why 要显式补发：onChange 的 camera.moved 可能落在桥接层的合并窗口（120ms）里被吞掉
+    //   ⇒ 不补发的话小地图的框会停在旧的全景位姿上（与 syncCameraCenter 同一口径）。
+    this.scheduleCameraFlush();
   }
 
   /**

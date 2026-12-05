@@ -1,0 +1,57 @@
+{
+  "A": {
+    "errors": [
+      "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "overviewFallback": true,
+    "viewNotes": [
+      "failure: clicked 异常阻断",
+      "stress: clicked 已完成",
+      "long: clicked 任务"
+    ]
+  },
+  "B": {
+    "errors": [
+      "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "overviewFallback": true,
+    "viewNotes": [
+      "failure: clicked 异常阻断",
+      "stress: clicked 已完成",
+      "long: clicked 任务"
+    ]
+  },
+  "B2": {
+    "errors": [
+      "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "overviewFallback": false,
+    "viewNotes": [
+      "failure: clicked 异常阻断",
+      "stress: clicked 已完成",
+      "long: clicked 任务"
+    ]
+  },
+  "A-empty": {
+    "errors": [
+      "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "overviewFallback": true,
+    "viewNotes": [
+      "failure: clicked 异常阻断",
+      "stress: clicked 已完成",
+      "long: clicked 任务"
+    ]
+  },
+  "B-empty": {
+    "errors": [
+      "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "overviewFallback": true,
+    "viewNotes": [
+      "failure: clicked 异常阻断",
+      "stress: clicked 已完成",
+      "long: clicked 任务"
+    ]
+  }
+}
