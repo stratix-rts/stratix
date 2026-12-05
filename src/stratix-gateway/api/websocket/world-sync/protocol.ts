@@ -253,15 +253,15 @@ export interface EventForwardMessage {
 /**
  * 可**下行**的世界事件（@since v3.3，task_216 / IX-02）—— **视图事实**事件白名单。
  *
- * why 首批只有 `unit.position`：位置是**共享真相**（所有客户端看到同一份站位），
- *   但它**不进 WorldState 快照**（core 契约里 UnitView 无坐标字段 —— 位置真相在世界层）⇒
- *   它只能经**事件流**下发。快照通道不动（WorldState 不加坐标字段 —— 那是契约层的破坏性变更）。
+ * `unit.position` 是**共享真相**（所有客户端看到同一份站位），但它不进 WorldState 快照
+ *   （core 契约里 UnitView 无坐标字段 —— 位置真相在世界层）⇒ 只能经事件流下发。
+ * `camera.overview` 是客户端全景指令经 service core 转发后的本机视图事件；两者都不含第二份业务状态。
  *
  * why 与上行白名单**互斥**（硬要求，防回环）：同一事件类型若同时在两个白名单里 ⇒
  *   service 推给客户端 → 客户端喂回本地总线 → 本地转发器又上行 → service 再推…… **无限回环**。
  *   编译期断言见 `UpstreamDownstreamEventOverlap`。
  */
-export type PushableWorldEvent = Extract<WorldEvent, { type: 'unit.position' }>;
+export type PushableWorldEvent = Extract<WorldEvent, { type: 'unit.position' | 'camera.overview' }>;
 
 /**
  * 下行白名单的类型名 → 在册。
@@ -270,11 +270,13 @@ export type PushableWorldEvent = Extract<WorldEvent, { type: 'unit.position' }>;
  */
 const PUSHABLE_WORLD_EVENT_FLAGS: Readonly<Record<PushableWorldEvent['type'], true>> = {
   'unit.position': true,
+  'camera.overview': true,
 };
 
 /** 下行白名单的类型名清单（常量，供 service 端点 / 客户端 / 文档 / 单测对齐）。 */
 export const PUSHABLE_WORLD_EVENT_TYPES: readonly PushableWorldEvent['type'][] = [
   'unit.position',
+  'camera.overview',
 ] as const;
 
 /** 类型层面的 never 断言（T 非 never 时编译报错）。 */
@@ -302,7 +304,7 @@ export type UpstreamDownstreamEventOverlap = AssertNever<
  *   world 桥接层照旧驱动 tween（unit-layer 的 applyUnitPosition）、小地图累积表照旧更新、
  *   落库订阅者照旧落 unit_positions —— **三处自动恢复，无需各自新增代码**。
  *
- * 载荷 = 白名单化的视图事件（首批只放 `unit.position`）—— 与 `event.forward` 的上行白名单**互斥**。
+ * 载荷 = 白名单化的视图事件（`unit.position` / `camera.overview`）—— 与上行白名单**互斥**。
  */
 export interface EventPushMessage {
   readonly type: 'event.push';
@@ -415,6 +417,7 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   // @since v3.4（task_091）事件轨点选单位（HUD Z2 事件轨条目点击 → core → world 通道）。
   'focus.unit': true,
   'camera.center': true,
+  'camera.overview': true,
   'camera.shake': true,
   'camera.director': true,
   'unit.move': true,
@@ -650,6 +653,8 @@ export function isPushableWorldEvent(value: unknown): value is PushableWorldEven
         isFiniteNumber(value.x) &&
         isFiniteNumber(value.y)
       );
+    case 'camera.overview':
+      return true;
     default:
       return false;
   }

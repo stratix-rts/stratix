@@ -348,6 +348,7 @@ import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
 import { createTaskService } from '../services/task-service';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
+import { createProjectFocusMemory } from '../services/world-navigation-preferences';
 
 // 自定义 agent 注册端口（@since v3.32，task_056）：向导扫描步的「+ 添加自定义 agent」表单 /
 // 设置屏的注册管理经它进主进程（IPC 面 = preload 的 customAgents）。非 Electron → null，降级。
@@ -967,6 +968,11 @@ async function boot(): Promise<void> {
   //   后果与战场同款：角色列表空、顶栏计数 0 —— 用户只看到「什么都没有」。
   //   故挂载后立刻补发一次当前真相；**只在收到过快照时补**（铁律 4：没收到 ≠ 空）。
   if (remote && remote.getSeq() !== null) emitState(worldStore.getState());
+  const projectFocusMemory = createProjectFocusMemory({
+    dispatch: (command) => adapter.dispatch(command),
+  });
+  const stopProjectFocusMemory = adapter.subscribe((state) => projectFocusMemory.observeState(state));
+  projectFocusMemory.observeState(worldStore.getState());
 
   // ===== 角色对话回路（@since v3.14，task_035）=====
   // 抽屉（hud 组件）↔ chat-service（app）↔ IPC 桥 → 主进程跑 CLI transport（渲染层无 child_process）。
@@ -1876,6 +1882,7 @@ async function boot(): Promise<void> {
   let cancelPendingSceneStateReplay: (() => void) | null = null;
   const stopSceneSwitch = onWorldEvent((event) => {
     if (event.type !== 'project.changed') return;
+    projectFocusMemory.projectChanged(event.instanceId);
     // 换副本 / 回大厅：上一份尚未触发的补发作废（不留悬空定时器，perf 资源纪律）。
     cancelPendingSceneStateReplay?.();
     cancelPendingSceneStateReplay = null;
@@ -2084,6 +2091,7 @@ async function boot(): Promise<void> {
       onboarding.dispose();
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
+      stopProjectFocusMemory();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopSceneSwitch();
       // 远程场景态补发（task_210_06 R3）：撤掉尚未触发的延迟回调（不留悬空定时器）。

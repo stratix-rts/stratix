@@ -9,6 +9,8 @@
  *     —— 右击移动时 runtime 把编队终值广播回来，场景立即写进 UnitObject 并 tween 过渡；
  *   - core/bus 的 world 通道上的 camera.center（@since v3.33，task_057，转发到 syncCameraCenter）
  *     —— 小地图点击/拖拽的跳转指令，场景把相机对中到目标世界点；
+ *   - core/bus 的 world 通道上的 camera.overview（task_239_01，转发到 syncCameraOverview，
+ *     顶栏「返回全局」= 当前画布缩小到全景，不退出副本）；
  *   - core/bus 的 world 通道上的 camera.shake（@since v3.3，task_080，转发到 syncCameraShake，
  *     里程碑大字落下时的一记小震）
  *   - core/bus 的 world 通道上的 unit.speaking（@since v3.37，task_062，转发到 syncUnitSpeaking，
@@ -754,6 +756,14 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.scheduleCameraFlush();
   }
 
+  syncCameraOverview(): void {
+    this.releaseFollow();
+    this.releaseDirector();
+    this.view.clearOvershoot();
+    this.rubberOffset = { x: 0, y: 0 };
+    this.cameraHome(CAMERA_METRICS.moveDurationMs);
+  }
+
   /**
    * 镜头震动（@since v3.3，task_080；由桥接层转发 world 通道的 camera.shake）。
    * 里程碑大字落下时的一记小震：走 Phaser 相机的 shake 效果 —— 它在渲染期给相机矩阵加偏移，
@@ -1489,12 +1499,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     }
     // 输入焦点在输入框里 ⇒ 这次 ESC 归输入框：画布不动。
     if (owner === 'input') return;
-    this.releaseFollow();
-    // 手动优先（task_081）：ESC 回全景也是手动操作 —— 导演让位。
-    this.releaseDirector();
-    this.view.clearOvershoot();
-    this.rubberOffset = { x: 0, y: 0 };
-    this.tweenCameraTo(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS));
+    this.syncCameraOverview();
   }
 
   /**

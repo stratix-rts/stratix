@@ -344,6 +344,23 @@ describe('createRemoteStore（前后端分离 B3：Electron 远程 store）', ()
     store.dispose();
   });
 
+  it('⑦ camera.overview 下行后进入本地总线，且不作为世界事件回传', () => {
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+
+    socket.deliver({ type: 'event.push', event: { type: 'camera.overview' } });
+
+    expect(seen).toEqual([{ type: 'camera.overview' }]);
+    expect(store.emitWorldEvent({ type: 'camera.overview' })).toBe(false);
+    expect(socket.sentMessages().filter((message) => message.type === 'event.forward')).toHaveLength(0);
+
+    unsubscribe();
+    store.dispose();
+  });
+
   it('⑦′ 缺省落地口是**本地 core 总线**（不注入时也喂回总线）', () => {
     const seen: WorldEvent[] = [];
     const unsubscribe = onWorldEvent((event) => seen.push(event));
