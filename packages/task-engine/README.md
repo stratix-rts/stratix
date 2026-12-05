@@ -34,7 +34,7 @@ npm run build
 
 ## 动态拆解（父任务 → 子任务 DAG）
 
-粗需求先拆成 2–6 个有完整合同的子任务，形成客户端 key 的 DAG，子任务全部 `done` 后父任务才允许聚合验收。与 LRA `split_task` 语义的取舍：只移植"父带子、按计划创建"的结构，**不复制其"父任务完成后才释放子任务"的旧口径**——这里父任务先拆、子任务执行、最后父任务聚合验收；且 LRA 对非法拆解项悄悄降级成 "Part N"，这里一律结构化拒绝。core/MCP 只需调用下面三个纯函数，不必复制校验/DAG/聚合规则。
+粗需求先拆成 2–6 个有完整合同的子任务，形成客户端 key 的 DAG，子任务全部 `done` 后父任务才允许聚合验收。与 LRA `split_task` 语义的取舍：只移植"父带子、按计划创建"的结构，**不复制其"父任务完成后才释放子任务"的旧口径**——这里父任务先拆、子任务执行、最后父任务聚合验收；且 LRA 对非法拆解项悄悄降级成 "Part N"，这里一律结构化拒绝。core/MCP 只需调用下面三个纯函数，不必复制校验/DAG/聚合规则。父聚合门以物化时的 `decomposition` 审计记录为准（记录权威）：子任务可依公开合同跨副本（`instanceId` 覆盖）物化，父门必须按记录中的 `missionId` 全局判定，不得因 instance 不同而跳过；详见下面第 3 步。
 
 ```ts
 import {
@@ -78,10 +78,14 @@ const result = materializeMissionDecomposition({
 if (!result.ok) throw new Error(JSON.stringify(result.issues));
 const { parent: nextParent, children } = result; // children[1].dependsOn === ['mission_a1']
 
-// 3) 父聚合验收门：同 instance（legacy 按 DEFAULT_INSTANCE_ID 归一）且
-//    parentId === 父 id 的子任务必须全部 phase === 'done'；cancelled 不算完成。
-//    无子任务的既有 mission 保持可完成；拒绝时返回全部未完成子任务 id，供上层形成
-//    children-incomplete 证据；本函数不改任何 phase。
+// 3) 父聚合验收门，记录权威：带 decomposition 审计记录的父任务按记录中的
+//    missionId 全局判定（跨副本子任务同样计入）——记录声明的子任务在 missions
+//    数组中缺失或非 done（cancelled 不算完成）一律拒绝，缺失的 missionId 也列入
+//    incompleteChildIds，不"看不见就放行"；parentId 指向父任务但不在记录中的
+//    mission 不影响物化父门。无分解记录的 legacy 父任务保持既有口径：同 instance
+//    （按 DEFAULT_INSTANCE_ID 归一）且 parentId === 父 id 的子任务必须全部
+//    phase === 'done'。无子任务的既有 mission 保持可完成；拒绝时返回全部未完成
+//    子任务 id，供上层形成 children-incomplete 证据；本函数不改任何 phase。
 const gate = evaluateParentMissionCompletion(nextParent, [...children, ...otherMissions]);
 if (!gate.allowed) throw new Error(`children-incomplete: ${gate.incompleteChildIds.join(', ')}`);
 ```

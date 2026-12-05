@@ -426,3 +426,102 @@ describe('parent aggregation gate', () => {
     ]).incompleteChildIds).toEqual(['sandbox_child']);
   });
 });
+
+describe('parent aggregation gate with decomposition record', () => {
+  function atPhase(mission: MissionView, phase: MissionPhase): MissionView {
+    return { ...mission, phase };
+  }
+
+  /**
+   * 复现父会话差异场景：父任务在 wsp_a，两个子任务经本包合法物化，
+   * 其中子任务 a 依公开合同覆盖 instanceId 到 wsp_b（跨副本）。
+   */
+  function materializeCrossInstanceTree() {
+    const plan = expectPlan(validateMissionDecomposition([
+      childSpec('a', { instanceId: 'wsp_b' }),
+      childSpec('b'),
+    ]));
+    const result = materializeMissionDecomposition({
+      parent: parentAt(),
+      plan,
+      missionIds: { a: 'mission_a', b: 'mission_b' },
+      at: 42,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(`unexpected issues: ${JSON.stringify(result.issues)}`);
+    expect(result.children[0].instanceId).toBe('wsp_b');
+    expect(result.children[1].instanceId).toBe('wsp_a');
+    expect(result.parent.decomposition?.children).toEqual([
+      { key: 'a', missionId: 'mission_a' },
+      { key: 'b', missionId: 'mission_b' },
+    ]);
+    return result;
+  }
+
+  it('blocks a materialized parent while a cross-instance record child is running', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    const gate = evaluateParentMissionCompletion(parent, [
+      atPhase(children[0], 'running'),
+      atPhase(children[1], 'done'),
+    ]);
+    expect(gate).toEqual({
+      allowed: false,
+      reason: 'children-incomplete',
+      incompleteChildIds: ['mission_a'],
+    });
+  });
+
+  it('allows a materialized parent once every cross-instance record child is done', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    expect(evaluateParentMissionCompletion(parent, [
+      atPhase(children[0], 'done'),
+      atPhase(children[1], 'done'),
+    ])).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+  });
+
+  it('counts cancelled record children as incomplete', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    const gate = evaluateParentMissionCompletion(parent, [
+      atPhase(children[0], 'done'),
+      atPhase(children[1], 'cancelled'),
+    ]);
+    expect(gate).toEqual({
+      allowed: false,
+      reason: 'children-incomplete',
+      incompleteChildIds: ['mission_b'],
+    });
+  });
+
+  it('rejects when a declared record child is missing from the missions array', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    const missingOnly = evaluateParentMissionCompletion(parent, [atPhase(children[1], 'done')]);
+    expect(missingOnly).toEqual({
+      allowed: false,
+      reason: 'children-incomplete',
+      incompleteChildIds: ['mission_a'],
+    });
+    const missingAndRunning = evaluateParentMissionCompletion(parent, [atPhase(children[1], 'running')]);
+    expect(missingAndRunning.incompleteChildIds).toEqual(['mission_a', 'mission_b']);
+  });
+
+  it('keeps legacy instance isolation for parents without a decomposition record', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    const missions = [atPhase(children[0], 'running'), atPhase(children[1], 'done')];
+    expect(evaluateParentMissionCompletion(parent, missions).allowed).toBe(false);
+
+    const { decomposition, ...legacyParent } = parent;
+    expect(decomposition).toBeDefined();
+    const legacyGate = evaluateParentMissionCompletion(legacyParent, missions);
+    expect(legacyGate).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+  });
+
+  it('ignores missions whose parentId points at the parent but are absent from the record', () => {
+    const { parent, children } = materializeCrossInstanceTree();
+    const gate = evaluateParentMissionCompletion(parent, [
+      atPhase(children[0], 'done'),
+      atPhase(children[1], 'done'),
+      childAt(PARENT_ID, 'stray_foreign', 'running', { instanceId: 'wsp_zzz' }),
+    ]);
+    expect(gate).toEqual({ allowed: true, reason: 'ok', incompleteChildIds: [] });
+  });
+});

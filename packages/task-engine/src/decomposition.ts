@@ -106,7 +106,10 @@ export interface ParentMissionCompletionDecision {
   readonly allowed: boolean;
   /** ok：无子任务或全部子任务 done；children-incomplete：存在未 done 的子任务。 */
   readonly reason: 'ok' | 'children-incomplete';
-  /** 拒绝时为全部未完成子任务 id（cancelled 不算完成）；允许时为空数组。 */
+  /**
+   * 拒绝时为全部未完成子任务 id（cancelled 不算完成）；带 decomposition
+   * 记录的父任务还包括记录声明但 missions 数组中缺失的 missionId。允许时为空数组。
+   */
   readonly incompleteChildIds: readonly string[];
 }
 
@@ -330,8 +333,14 @@ export function materializeMissionDecomposition(input: {
 /**
  * 父任务聚合验收门。
  *
- * - 与父任务同 instance（legacy 缺省按 `DEFAULT_INSTANCE_ID` 归一）且
- *   `parentId === 父 id` 的 mission 视为子任务；其余忽略。
+ * - 带可审计 `decomposition` 记录的父任务（本包物化产物）：**记录权威**判定——按
+ *   记录中的 `missionId` 全局查找子任务，跨副本（`instanceId` 不同于父任务）的
+ *   合法子任务同样计入；记录声明的子任务缺失或 `phase !== 'done'`（含 cancelled）
+ *   一律拒绝，缺失的 missionId 也列入 `incompleteChildIds`，不"看不见就放行"。
+ *   `parentId` 指向父任务但不在记录中的其他 mission 不影响物化父门。
+ * - 无分解记录的 legacy 父任务保持既有口径：与父任务同 instance（缺省按
+ *   `DEFAULT_INSTANCE_ID` 归一）且 `parentId === 父 id` 的 mission 视为子任务；
+ *   其余忽略。
  * - 无子任务的既有 mission 保持可完成，行为不变。
  * - 存在子任务时必须全部 `phase === 'done'` 才允许聚合验收；`cancelled` 不算完成。
  * - 拒绝时返回全部未完成子任务 id，供上层形成 `children-incomplete` 证据；不改任何 phase。
@@ -340,6 +349,16 @@ export function evaluateParentMissionCompletion(
   parent: MissionView,
   missions: readonly MissionView[],
 ): ParentMissionCompletionDecision {
+  const recordChildren = parent.decomposition?.children;
+  if (recordChildren && recordChildren.length > 0) {
+    const missionById = new Map(missions.map((mission) => [mission.id, mission]));
+    const incompleteChildIds = recordChildren
+      .filter((child) => missionById.get(child.missionId)?.phase !== 'done')
+      .map((child) => child.missionId);
+    return incompleteChildIds.length > 0
+      ? { allowed: false, reason: 'children-incomplete', incompleteChildIds }
+      : { allowed: true, reason: 'ok', incompleteChildIds: [] };
+  }
   const parentScope = scopeOf(parent.instanceId);
   const incompleteChildIds = missions
     .filter((mission) => mission.parentId === parent.id && scopeOf(mission.instanceId) === parentScope)
