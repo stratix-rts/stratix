@@ -13,6 +13,8 @@
  *   AbortSignal → 立刻 killTree（**整个进程树**）→ 流以 error{code:'aborted'} 收尾。
  *   超时走同一条路径，只是错误码不同（wall-clock=timeout / idle=idle_timeout /
  *   输出预算=output_budget_exceeded）—— 各条路径的清理动作完全一样，不分叉。
+ *   TERM 之后还有**有界 KILL 兜底**（@since task_241）：CLI 忽略 SIGTERM 时，
+ *   边界必须仍能被强杀收掉 —— 否则本任务拉起的 detached 后代会一直活（占端口）。
  *
  * stderr 收割（@since v3.31，task_055）：adapter 可选地解析 stderr 行（parseStderrLine），
  *   session 事件在进程退出、stderr 排干之后统一上送（见下「stderr 收割」注）。
@@ -40,6 +42,19 @@ import {
   type SpawnOptions,
   type TransportEvent,
 } from './transport';
+
+/**
+ * 终止后**有界**的 KILL 兜底延迟（ms）—— @since task_241。
+ *
+ * why 需要：CLI 可能忽略 / 吞掉 SIGTERM。没有兜底就会出现两种坏结果：
+ *   ① 这一轮任务**永不收尾**（流一直等 stdout EOF）；
+ *   ② 本任务拉起的 detached 后代（setsid / double-fork 拉起的验收 service / UI）
+ *      会跟着一直活、一直占着端口 —— 正是 task_241 要堵的历史事故洞。
+ * 取值口径：够 CLI 优雅收尾（2s），又不会让任务长时间挂死。
+ * 只在**终止路径**上挂（取消 / 超时 / idle / 输出预算）；正常完成路径不挂 ——
+ *   正常完成时进程早已退出，这里再杀一次就是「无差别杀别的进程」。
+ */
+export const KILL_ESCALATION_DELAY_MS = 2000;
 
 /** runtime 依赖。 */
 export interface CliTransportDeps {
@@ -142,6 +157,15 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       return true;
     };
 
+    /**
+     * TERM 之后**有界**的 KILL 兜底定时器（@since task_241）。
+     * why 是「有界」而不是「无限等」：CLI 可能忽略 SIGTERM ⇒ 边界不退出 ⇒
+     *   detached 后代一直活、端口一直占着（历史事故的形状）。
+     * why 只杀本任务的边界：killTree 走的是**本任务自己的进程组 / PID namespace**，
+     *   不按进程名、不按端口扫 ⇒ owner dev 与并行角色任务不受影响。
+     */
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
     const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
       // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
       if (terminateReason !== null) return;
@@ -151,6 +175,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       } catch (error) {
         logger(`[cli-transport] killTree 失败：${describe(error)}`);
       }
+      // 兜底：TERM 之后边界仍未退出 ⇒ 强杀（只针对本任务的边界）。
+      killTimer = setTimeout(() => {
+        try {
+          handle.killTree('SIGKILL');
+        } catch (error) {
+          logger(`[cli-transport] killTree(SIGKILL) 失败：${describe(error)}`);
+        }
+      }, KILL_ESCALATION_DELAY_MS);
     };
 
     const onAbort = (): void => terminate('aborted');
@@ -322,6 +354,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
+      // KILL 兜底定时器随本轮结束一起撤掉：进程已经退出（或已被强杀），不必再补一刀。
+      if (killTimer !== undefined) clearTimeout(killTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
     }
