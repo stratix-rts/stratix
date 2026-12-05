@@ -28,10 +28,13 @@ import {
   TOPBAR_ITEM_ROLES,
   TOPBAR_OVERFLOW_ROLES,
   type MainScreenOptions,
+  type WorldSyncStatus,
+  type WorldSyncStatusPort,
 } from '../screens/main-screen';
 import { demoMode } from '../theme/demo-mode';
 import { SETTINGS_SCREEN_TAG } from '../screens/settings-screen';
 import { STATUS_SCREEN_TAG, type StratStatusScreenElement } from '../screens/status-screen';
+import { MAIN_SCREEN_STYLE } from '../screens/main-screen-style';
 
 /** 主题控制器桩：不实际落皮肤（adapter 的 theme.set 才会调；路由测试用不到） */
 function stubThemeController(): ThemeController {
@@ -894,6 +897,110 @@ describe('主屏渐进式披露', () => {
     gateway.set('offline');
     gateway.set('online');
     expect(statusHost?.hidden).toBe(false);
+    h.unmount();
+  });
+
+  /**
+   * task_237 R2：网关横幅与 world-sync 状态条**同时存在**时的版面契约。
+   * 父会话复核（真机 A/B）：R1 的状态条与既有横幅都在顶栏正下方居中 ⇒ 同位叠字
+   *   （状态条穿过横幅文字与「重试」按钮）。这里钉住「两条提示同屏 ⇒ 状态条让位一条」。
+   */
+  test('网关横幅与 world-sync 状态条同屏：状态条让位，不与横幅同位', () => {
+    const gateway = fakeGateway('online');
+    const worldSyncHandlers = new Set<(status: WorldSyncStatus) => void>();
+    const worldSyncPort: WorldSyncStatusPort = {
+      get status(): WorldSyncStatus { return 'live'; },
+      subscribe(handler: (status: WorldSyncStatus) => void) {
+        worldSyncHandlers.add(handler);
+        handler('live');
+        return () => { worldSyncHandlers.delete(handler); };
+      },
+    };
+    const h = mountHarness(makeState(), { gateway: gateway.port, worldSync: worldSyncPort });
+
+    const strip = h.host.querySelector<HTMLElement>('[data-role="worldsync-strip"]');
+    const root = h.host.querySelector<HTMLElement>('.hud-root');
+    const bandPx = (): number =>
+      Number.parseFloat(root?.style.getPropertyValue('--hud-banner-h') ?? '0') || 0;
+
+    // 横幅不亮 ⇒ 状态条不讓位（R1 的版面不动）。
+    expect(strip?.getAttribute('data-banner')).toBe('off');
+    expect(bandPx()).toBe(0);
+
+    // 状态条亮出 + 横幅亮出 ⇒ 让位量 > 0（两者不再同位）。
+    worldSyncHandlers.forEach((handler) => handler('stale'));
+    gateway.set('degraded');
+    expect(strip?.hidden).toBe(false);
+    expect(strip?.getAttribute('data-banner')).toBe('on');
+    expect(bandPx()).toBeGreaterThan(0);
+    expect(strip?.textContent).toContain('战场连接已断开');
+
+    h.unmount();
+  });
+
+  /**
+   * task_237 R4：窄屏（≤700px）下两条提示必须**都在首屏**。
+   *
+   * 父会话 R3 真看图（640×900）：R2 把状态条退成文档流的**末尾** ⇒ 首屏只剩网关横幅，
+   *   状态条被排到可视区之外（DOM hidden=false 但用户看不见）。R4 改挂载位 ——
+   *   状态条挂到顶栏正下方（窄屏真实流的顶部），并让位到横幅下沿之下。
+   *
+   * 这里钉住两件**可验证**的事（不只断言字符串）：
+   *   ① 真实 DOM 挂载顺序：状态条紧跟顶栏、且不是流的最后一块；
+   *   ② 窄屏 CSS 契约：状态条留在流里、宽度有界、让位量走 --hud-banner-h。
+   */
+  test('窄屏：状态条挂在顶栏正下方（真实流的顶部），两条提示同时在场', () => {
+    const gateway = fakeGateway('degraded');
+    const worldSyncHandlers = new Set<(status: WorldSyncStatus) => void>();
+    const worldSyncPort: WorldSyncStatusPort = {
+      get status(): WorldSyncStatus { return 'stale'; },
+      subscribe(handler: (status: WorldSyncStatus) => void) {
+        worldSyncHandlers.add(handler);
+        handler('stale');
+        return () => { worldSyncHandlers.delete(handler); };
+      },
+    };
+    const h = mountHarness(makeState(), { gateway: gateway.port, worldSync: worldSyncPort });
+
+    const root = h.host.querySelector<HTMLElement>('.hud-root');
+    const topbar = root?.querySelector<HTMLElement>('[data-role="topbar"]');
+    const strip = h.host.querySelector<HTMLElement>('[data-role="worldsync-strip"]');
+    expect(root).not.toBeNull();
+    expect(topbar).not.toBeNull();
+    expect(strip).not.toBeNull();
+
+    // ① 真实 DOM 顺序：状态条 = 顶栏的下一块（窄屏时它就在真实流的顶部 ⇒ 首屏可见）。
+    const kids = Array.from(root?.children ?? []);
+    expect(kids.indexOf(strip as Element)).toBe(kids.indexOf(topbar as Element) + 1);
+    // 关键回归点：不再是流的末尾（R2/R3 窄屏首屏看不到它的根因）。
+    expect(root?.lastElementChild).not.toBe(strip);
+
+    // ② 窄屏 CSS 契约：留在流里 + 宽度有界 + 让位量走 --hud-banner-h。
+    const narrowStart = MAIN_SCREEN_STYLE.indexOf('@container (max-width: 700px)');
+    expect(narrowStart).toBeGreaterThan(-1);
+    const narrowCss = MAIN_SCREEN_STYLE.slice(narrowStart);
+    const narrowStrip = narrowCss.slice(narrowCss.indexOf('.hud-worldsync-strip {'));
+    const narrowStripEnd = narrowStrip.indexOf('}');
+    const decls = narrowStrip.slice(0, narrowStripEnd);
+    expect(decls).toMatch(/position:\s*static/);
+    expect(decls).toMatch(/max-width:\s*100%/);
+    expect(decls).toMatch(/min-width:\s*0/);
+    expect(decls).toMatch(/box-sizing:\s*border-box/);
+    const narrowBannerOn = narrowCss.slice(narrowCss.indexOf('.hud-worldsync-strip[data-banner="on"] {'));
+    expect(narrowBannerOn.slice(0, narrowBannerOn.indexOf('}'))).toContain('var(--hud-banner-h');
+
+    // ③ 组合态：两条提示同时在场且各自文案完整（窄屏不会把任一条藏起来）。
+    expect(strip?.hidden).toBe(false);
+    expect(strip?.getAttribute('data-banner')).toBe('on');
+    expect(strip?.textContent).toContain('战场连接已断开');
+    expect(strip?.textContent).toContain('正在重连');
+    expect(strip?.title).toContain('战场连接已断开');
+
+    // ④ 桌面（>700px）版面不变：状态条仍是**绝对定位**（jsdom 里剥掉 @container 后
+    //   桌面规则生效 ⇒ 计算样式可断言；窄屏的顶位由浏览器端截图/DOM 断言验收）。
+    makeStylesComputableInJsdom(h.host);
+    expect(getComputedStyle(strip as HTMLElement).position).toBe('absolute');
+
     h.unmount();
   });
 });

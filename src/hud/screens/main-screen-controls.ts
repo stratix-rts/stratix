@@ -6,6 +6,8 @@
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
+// 网关横幅的标签名（@since task_237 R2）—— 只用来**量**它占的那条带（不碰它的 DOM）。
+import { GATEWAY_BANNER_TAG } from '../components/gateway-banner/gateway-banner';
 import {
   readSoundEnabled,
   readSoundVolume,
@@ -14,13 +16,27 @@ import {
   writeSoundVolume,
 } from '../sound-engine';
 import { demoMode } from '../theme/demo-mode';
-import { currentTaskLine, nextVolumePreset, volumeLabel } from './main-screen-view';
+
+import { GATEWAY_BANNER_HEIGHT_FALLBACK_PX } from './main-screen-style';
+import {
+  currentTaskLine,
+  nextVolumePreset,
+  volumeLabel,
+  worldSyncStatusText,
+  type WorldSyncStatus,
+  type WorldSyncStatusPort,
+} from './main-screen-view';
 
 export interface MainScreenControlsOptions {
   readonly adapter: HudBusAdapter;
   readonly host: HTMLElement;
   readonly rootEl: HTMLElement;
   readonly gateway?: GatewayLinkPort | null;
+  /**
+   * world-sync 视图存活性端口（@since task_237）—— 状态条的真相源。
+   * 缺省 = 本地直连模式（没有 world-sync 连接）⇒ 状态条不出现。
+   */
+  readonly worldSync?: WorldSyncStatusPort | null;
   readonly onCreateCharacter?: (() => void) | null;
   readonly onSessionsClick: () => void;
   readonly onSettingsClick: () => void;
@@ -32,6 +48,22 @@ export interface MainScreenControlsHandle {
   readonly openStatus: () => void;
   readonly subscribeState: () => void;
   readonly unmount: () => void;
+}
+
+/**
+ * 顶中带让位决策（纯函数；@since task_237 R2 —— 单独导出便于回归测试）。
+ *
+ * @param gatewayUp 网关横幅是否亮出（降级 / 离线 ⇒ 亮出；在线 ⇒ 横幅整条收起）。
+ * @param measuredHeightPx 横幅实测高（px；0 = 量不到 —— 横幅不在场或还没排版）。
+ * @returns world-sync 状态条要让出多少（横幅实高；横幅不在 = 0）。
+ *
+ * why 实测优先、保底兜底：横幅是**别的组件**（#hud-side 里的 strat-gateway-banner），
+ *   它的实高只有它自己知道 —— 实测最准；万一量不到（元素不在场 / 还没排版），
+ *   用 token 口径的保底值顶上。两条路都不会让状态条回到横幅的坐标上。
+ */
+export function reservedBannerHeightPx(gatewayUp: boolean, measuredHeightPx: number): number {
+  if (!gatewayUp) return 0;
+  return measuredHeightPx > 0 ? measuredHeightPx : GATEWAY_BANNER_HEIGHT_FALLBACK_PX;
 }
 
 /** 绑定一次主屏布局的控件；布局重建时由调用方统一 unmount。 */
@@ -70,7 +102,92 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       };
       syncStatusEntry();
 
+      /**
+       * world-sync 状态条（@since task_237）——「还没收到第一份快照 / 断线重连中 / service 不可用」
+       * 三种情况**必须可见**：客户端此前把「没收到真相」显示成「战场是空的」（假空世界），
+       * 用户完全看不出画布是坏的 —— 事故现场正是「刷新后画布空、角色没、小地图空」却毫无提示。
+       *
+       * why 只在非 live 态出现：可信时状态条是噪音（真相已经在画布上）；
+       *   真实空世界（收到空快照）由既有的战场空态层承担 —— 那是正常空态，不是故障。
+       *
+       * 顺序要点（@since task_237 R2）：状态条**先于**下面的网关订阅建好 ——
+       *   网关端口在注册时立刻推一次当前态，那一刻状态条已存在，才好把「横幅带让位」写到它身上。
+       */
+      const worldSyncStrip = document.createElement('div');
+      worldSyncStrip.className = 'hud-worldsync-strip';
+      worldSyncStrip.setAttribute('data-role', 'worldsync-strip');
+      worldSyncStrip.setAttribute('role', 'status');
+      worldSyncStrip.hidden = true;
+      const worldSyncLabel = document.createElement('span');
+      worldSyncLabel.className = 'hud-worldsync-label';
+      const worldSyncDetail = document.createElement('span');
+      worldSyncDetail.className = 'hud-worldsync-detail';
+      worldSyncStrip.append(worldSyncLabel, worldSyncDetail);
+      /**
+       * 挂载位（@since task_237 R4）：**顶栏正下方**，不是 .hud-root 的末尾。
+       *
+       * why 挪位置（R3 被父会话真看图打回的事实）：R2 把状态条挂在 .hud-root 末尾，
+       *   而窄屏（≤700px）时顶栏 / 状态条都退成文档流里的块 —— 挂在末尾 ⇒ 它排在
+       *   整条流的最下面（底栏之后），640px 窄屏首屏只剩网关横幅，状态条**被排到可视区之外**
+       *   （DOM 上 hidden=false，但用户看不见 —— 异常提示等于没有）。
+       *   挂到顶栏后面 ⇒ 窄屏时它在**真实流的顶部**（首屏可见）。
+       *
+       * why 桌面版面不变：桌面（>700px）状态条是**绝对定位**（顶位由 --hud-banner-h 让位决定），
+       *   DOM 顺序不参与定位 ⇒ 顶位、横向居中、让位量都与 R2 一致（R4 回归里钉住这一点）。
+       *
+       * why 不怕后挂的左/右栏盖住它：状态条提到 banner 档（与网关横幅同档），
+       *   而左/右栏是 panel 档 ⇒ 状态条恒在上（详见 main-screen-style 的层位注释）。
+       */
+      const topbarEl = rootEl.querySelector('[data-role="topbar"]');
+      if (topbarEl?.nextSibling) {
+        rootEl.insertBefore(worldSyncStrip, topbarEl.nextSibling);
+      } else {
+        rootEl.append(worldSyncStrip);
+      }
+      /** 把某一态画出来（live ⇒ 收起状态条）。 */
+      const syncWorldSyncStrip = (status: WorldSyncStatus): void => {
+        const text = worldSyncStatusText(status);
+        worldSyncLabel.textContent = text.label;
+        worldSyncDetail.textContent = text.detail;
+        worldSyncStrip.hidden = status === 'live';
+        worldSyncStrip.setAttribute('data-status', status);
+        // 截断策略：标题与说明都是单行 ellipsis ⇒ 完整文本由 title 兜底（悬停可读）。
+        worldSyncStrip.title = `${text.label} · ${text.detail}`;
+      };
+      const unsubscribeWorldSync = options.worldSync
+        ? options.worldSync.subscribe((status) => syncWorldSyncStrip(status))
+        : null;
+
+      /**
+       * 顶中两条提示的组合态（@since task_237 R2）—— **让位**，不是再写死一个 top 像素值。
+       *
+       * why 有这回事：网关横幅（挂 #hud-side）与 world-sync 状态条（挂 .hud-root）
+       *   都在顶栏正下方居中 —— R1 的状态条与横幅**同位**，真机叠字：
+       *   状态条穿过横幅文字与「重试」按钮（父会话同数据 A/B 复现）。
+       *
+       * 修法沿用模式状态条那套让位口径（--srf-mode-strip-h）：横幅亮出时，把「它占的那条带」
+       *   的高度写进 .hud-root 的 --hud-banner-h，状态条按这个变量整体下移。
+       *   带高取**实测**（横幅元素在 DOM 里就量它），量不到就用 token 口径的保底值 ——
+       *   两条路都不会让状态条回到横幅的坐标上。
+       */
+      /** 量横幅实高（px）—— 量不到返回 0（横幅不在场 / 还没排版）。 */
+      const measureBannerHeightPx = (): number => {
+        const host = rootEl.ownerDocument?.querySelector(GATEWAY_BANNER_TAG);
+        if (!host) return 0;
+        const height = host.getBoundingClientRect().height;
+        return Number.isFinite(height) && height > 0 ? height : 0;
+      };
+      /** 把让位量写进 .hud-root（状态条据此下移）+ 标出组合态（供样式与测试断言）。 */
+      const syncBannerBand = (gatewayUp: boolean): void => {
+        const reserved = reservedBannerHeightPx(gatewayUp, measureBannerHeightPx());
+        rootEl.style.setProperty('--hud-banner-h', `${reserved}px`);
+        worldSyncStrip.setAttribute('data-banner', gatewayUp ? 'on' : 'off');
+      };
+      syncBannerBand(false);
+
       // 与状态屏读同一个 gateway 端口：异常才自动展开；恢复时只收自动展开的那一份。
+      // why 也在这里让位：横幅亮不亮由**同一个端口**决定（横幅与状态屏同源，task_127）——
+      //   本屏据此知道横幅占没占那条带，不用去猜。
       const unsubscribeGateway = options.gateway?.subscribe((connection) => {
         statusAlert = connection !== 'online';
         statusHost?.toggleAttribute('data-connection-alert', statusAlert);
@@ -81,6 +198,8 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
           statusAutoOpened = false;
           setStatusOpen(false);
         }
+        // 横幅亮出（降级 / 离线）⇒ 状态条下移一条（组合态让位）。
+        syncBannerBand(statusAlert);
         syncStatusEntry();
       }) ?? null;
 
@@ -390,6 +509,10 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
           unsubscribeState?.();
           unsubscribeState = null;
           unsubscribeGateway?.();
+          unsubscribeWorldSync?.();
+          worldSyncStrip.remove();
+          // 让位量随状态条一起撤（.hud-root 会被重写重建，别把上一轮的让位量带过去）。
+          rootEl.style.removeProperty('--hud-banner-h');
           volumeInput?.removeEventListener('input', onVolumeInput);
           volumeOpenButton?.removeEventListener('click', onVolumeOpenClick);
           overflowMenu?.removeEventListener('click', onLayerOptionClick);

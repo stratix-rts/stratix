@@ -1,0 +1,84 @@
+{
+  "live": {
+    "a-baseline": {
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": null,
+      "sockets": 34
+    },
+    "b-candidate": {
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": {
+        "status": "live",
+        "hidden": true,
+        "text": "战场服务已连接画布显示的是实时战场"
+      },
+      "sockets": 34
+    }
+  },
+  "reloads": [
+    {
+      "reload": 1,
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": {
+        "status": "live",
+        "hidden": true,
+        "text": "战场服务已连接画布显示的是实时战场"
+      },
+      "sockets": 2
+    },
+    {
+      "reload": 2,
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": {
+        "status": "live",
+        "hidden": true,
+        "text": "战场服务已连接画布显示的是实时战场"
+      },
+      "sockets": 2
+    },
+    {
+      "reload": 3,
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": {
+        "status": "live",
+        "hidden": true,
+        "text": "战场服务已连接画布显示的是实时战场"
+      },
+      "sockets": 2
+    }
+  ],
+  "stale": {
+    "a-baseline": {
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": null,
+      "sockets": 39
+    },
+    "b-candidate": {
+      "units": "6",
+      "missions": "0",
+      "task": "暂无进行中的任务",
+      "worldSync": {
+        "status": "stale",
+        "hidden": false,
+        "text": "战场连接已断开正在重连 —— 画布暂时是最后一份快照"
+      },
+      "sockets": 4
+    }
+  },
+  "errors": {
+    "a-baseline": [],
+    "b-candidate": []
+  }
+}
