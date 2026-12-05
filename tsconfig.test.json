@@ -15,7 +15,19 @@
   },
   "include": [
     "tests/**/*",
-    "src/**/*"
+    "src/**/*",
+    // LPC 素材供应链的脚本（task_213）—— 必须进类型门禁。
+    // why 单列而不写 "scripts/**/*"：仓里其余脚本（smoke-* / dead-code-scan 等）
+    //   历史上没进过类型检查，且现在有既存报错（不是本单引入的）。
+    //   本单这几个是**新写**的代码 —— 让它们一开始就受 `npm run typecheck:tests` 管着，
+    //   免得再出现「脚本里的类型错没人看见」（tsx 只脱类型、不做类型检查）。
+    "scripts/lib/lpc-assets.ts",
+    "scripts/lib/lpc-node-canvas.ts",
+    "scripts/lib/png-decode.ts",
+    "scripts/lib/png-encode.ts",
+    "scripts/generate-metadata.ts",
+    "scripts/generate-lpc-attribution.ts",
+    "scripts/probe-lpc-composition.ts"
   ],
   "exclude": [
     "node_modules",
