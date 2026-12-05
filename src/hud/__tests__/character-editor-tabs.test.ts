@@ -400,4 +400,29 @@ describe('角色屏 · 编辑中心（task_059）', () => {
 
     harness.unmount();
   });
+
+  test('能力 tab（@since task_217_03_02）：tab 栏多一项，缺省 tab 不变，切得过去', () => {
+    const harness = mountScreen();
+
+    // 缺省 tab 仍是 appearance（041 行为不变）。
+    expect(harness.screen.activeEditorTab).toBe('appearance');
+    const tabs = Array.from(
+      harness.screen.shadowRoot?.querySelectorAll<HTMLElement>('[data-role="editor-tab"]') ?? []
+    );
+    expect(tabs.map((tab) => tab.getAttribute('data-tab'))).toEqual([
+      'profile',
+      'persona',
+      'appearance',
+      'growth',
+      'capabilities',
+    ]);
+
+    // 切到能力 tab：没注端口时是「能力信息未接上」的降级（不是空白、不是报错）。
+    clickTab(harness.screen, 'capabilities');
+    expect(harness.screen.activeEditorTab).toBe('capabilities');
+    expect(harness.screen.shadowRoot?.querySelector('[data-tab-body="capabilities"]')).not.toBeNull();
+    expect(harness.screen.shadowRoot?.querySelector('[data-role="capabilities-unavailable"]')).not.toBeNull();
+
+    harness.unmount();
+  });
 });
