@@ -16,6 +16,7 @@
  *   （loadTaskStats / reduceTaskStatRows / makeTaskStatsProvider —— 派发推荐的数据源）。
  */
 
+import type { InstanceReadOptions } from './instance-scope';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from './task-record-dao';
 
 /** 任务历史加载窗口缺省值（038 的队列可见性量级；与 DAO 的 loadRecentTasks 缺省一致）。 */
@@ -35,8 +36,8 @@ export interface TaskHistoryLoadResult {
 export interface TaskRecordApi {
   /** upsert 一条任务（task-service 回调触发，落 character_tasks 表；失败返回 ok=false，不抛）。 */
   saveTask(record: PersistedTaskRecord): Promise<{ readonly ok: boolean; readonly error?: string }>;
-  /** 读某角色最近 limit 条任务（缺省 TASK_HISTORY_LOAD_LIMIT）。 */
-  loadTasks(characterId: string, limit?: number): Promise<TaskHistoryLoadResult>;
+  /** 读某角色最近 limit 条任务（缺省 TASK_HISTORY_LOAD_LIMIT）；可按当前副本过滤。 */
+  loadTasks(characterId: string, limit?: number, options?: InstanceReadOptions): Promise<TaskHistoryLoadResult>;
   /** 全量按角色×状态聚合统计（DAO 的 aggregateTaskStatusCounts 透传）。 */
   loadTaskStats(): Promise<TaskStatsLoadResult>;
 }

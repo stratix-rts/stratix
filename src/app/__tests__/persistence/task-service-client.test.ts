@@ -133,13 +133,16 @@ describe('service 侧任务记录客户端（读半边 · task_159_01）', () =>
     }));
     const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
 
-    const result = await client.loadTasks('char-1', 20);
+    const result = await client.loadTasks('char-1', 20, { instanceId: 'wsp_a' });
 
     expect(result.ok).toBe(true);
     expect(result.tasks?.[0]?.id).toBe('task-1');
     expect(calls[0].method).toBe('GET');
     expect(calls[0].url).toContain(`${SERVICE_TASKS_PATH}/char-1`);
     expect(calls[0].url).toContain('limit=20');
+    const url = new URL(calls[0].url);
+    expect(url.searchParams.get('limit')).toBe('20');
+    expect(url.searchParams.get('instanceId')).toBe('wsp_a');
   });
 
   it('读：不传 limit 时不带查询串（窗口缺省交给 service 收紧 —— 口径只有一份）', async () => {
@@ -151,6 +154,34 @@ describe('service 侧任务记录客户端（读半边 · task_159_01）', () =>
     await client.loadTasks('char-1');
 
     expect(calls[0].url).toBe(`http://127.0.0.1:7524${SERVICE_TASKS_PATH}/char-1`);
+  });
+
+  it('读：instanceId 经查询串安全编码，角色 id 继续独立转义', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char/1', limit: 20, tasks: [] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+    const instanceId = 'wsp_a/东区 ?&=#';
+
+    await client.loadTasks('char/1', 20, { instanceId });
+
+    const url = new URL(calls[0].url);
+    expect(calls[0].url).toContain(`${SERVICE_TASKS_PATH}/char%2F1`);
+    expect(url.searchParams.get('limit')).toBe('20');
+    expect(url.searchParams.get('instanceId')).toBe(instanceId);
+  });
+
+  it('读：未传 options 或 instanceId 为 undefined 时不带 instanceId 键', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char-1', limit: 20, tasks: [] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.loadTasks('char-1', 20);
+    await client.loadTasks('char-1', 20, { instanceId: undefined });
+
+    expect(new URL(calls[0].url).searchParams.has('instanceId')).toBe(false);
+    expect(new URL(calls[1].url).searchParams.has('instanceId')).toBe(false);
   });
 
   it('读：任务统计走 /api/storage/task-stats', async () => {
@@ -214,8 +245,34 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
     expect(legacy.loadCalls).toBe(0);
   });
 
+  it('读：getInstanceId 每次现取，A/B 切换不会冻结在首次副本', async () => {
+    const readCalls: Array<{ characterId: string; limit?: number; instanceId?: string }> = [];
+    const service: TaskRecordApi = {
+      saveTask: async () => ({ ok: true }),
+      loadTasks: async (characterId, limit, readOptions) => {
+        readCalls.push({ characterId, limit, instanceId: readOptions?.instanceId });
+        return { ok: true, tasks: [] };
+      },
+      loadTaskStats: async () => ({ ok: true, rows: [] }),
+    };
+    let currentInstanceId: string | null = 'wsp_a';
+    const getInstanceId = jest.fn(() => currentInstanceId);
+    const port = createTaskRecordPort({ service, getInstanceId });
+
+    await port!.loadTasks('char-1', 20);
+    currentInstanceId = 'wsp_b';
+    await port!.loadTasks('char-1', 20);
+
+    expect(getInstanceId).toHaveBeenCalledTimes(2);
+    expect(readCalls).toEqual([
+      { characterId: 'char-1', limit: 20, instanceId: 'wsp_a' },
+      { characterId: 'char-1', limit: 20, instanceId: 'wsp_b' },
+    ]);
+  });
+
   it('读：本地直连模式（允许兜底）→ service 读失败时回退旧读通道（铁律 7：旧路径保留可用）', async () => {
     const legacy = fakeLegacy();
+    const legacyLoadTasks = jest.spyOn(legacy, 'loadTasks');
     const port = createTaskRecordPort({
       service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
       legacy,
@@ -227,6 +284,8 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
 
     expect(result.ok).toBe(true);
     expect(legacy.loadCalls).toBe(1);
+    expect(legacyLoadTasks).toHaveBeenCalledWith('c', 20);
+    expect(legacyLoadTasks.mock.calls[0]).toHaveLength(2);
   });
 
   it('读：本地直连模式 → 任务统计同样可回退旧读通道', async () => {
