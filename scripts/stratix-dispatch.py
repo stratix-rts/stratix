@@ -9,6 +9,18 @@
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--timeout-ms MS] [--wait]
   stratix-dispatch.py result --task-id task_xxx
+  stratix-dispatch.py result --task-id task_xxx --wait [--wait-timeout SEC]
+
+等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
+  --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
+                   再调用 stratix_task_result 打印真实结果。
+  --wait-timeout   总等待秒数上限；单次 MCP wait 始终不超过 60000ms。
+  不带 --wait 的 result 保持旧行为：立即读取一次并打印结果。
+
+退出码：
+  0   成功（result --wait 走到 completed 终态）
+  1   等待总超时（stdout 输出 {"timed_out": true, ...}）、终态 failed/cancelled
+      （仍打印真实结果）、任务不存在或 MCP 调用报错（错误如实输出，不吞错）
 
 STRATIX_MCP_URL 优先参与探测；具备 result/driver/wait 新工具的服务优先于旧服务。
 """
@@ -117,7 +129,13 @@ def is_terminal(value) -> bool:
     return isinstance(value, dict) and value.get("status") in TERMINAL_STATUSES
 
 
-def wait_until_terminal(base: str, task_id: str, overall_timeout: float | None = None):
+def wait_until_terminal(base: str, task_id: str, overall_timeout: float | None = None,
+                        on_wait=None):
+    """等待任务进入终态。
+
+    overall_timeout 是总等待秒数上限；单次 MCP wait 始终不超过 MAX_WAIT_TIMEOUT_MS。
+    on_wait 是可选回调，每轮拿到 wait 结果后调用一次（用于如实回显最后观测到的状态）。
+    """
     deadline = time.monotonic() + overall_timeout if overall_timeout is not None else None
     while True:
         timeout_ms = MAX_WAIT_TIMEOUT_MS
@@ -130,12 +148,65 @@ def wait_until_terminal(base: str, task_id: str, overall_timeout: float | None =
             "task_id": task_id,
             "timeout": timeout_ms,
         }, timeout=timeout_ms / 1000 + 5)
+        if on_wait is not None:
+            on_wait(waited)
         if is_terminal(waited):
             return waited
 
 
 def print_json(value) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) -> int:
+    """读取任务结果。
+
+    不带 wait：立即读一次（公开默认行为不变）。
+    带 wait：复用 assign --wait 的 wait_until_terminal 等到终态，再读真实结果。
+    """
+    if not wait:
+        try:
+            print_json(call(base, "stratix_task_result", {"task_id": task_id}))
+        except Exception as error:
+            print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
+            return 1
+        return 0
+
+    last_waited: list = []
+
+    def remember(waited) -> None:
+        last_waited.clear()
+        last_waited.append(waited)
+
+    try:
+        waited = wait_until_terminal(base, task_id, wait_timeout, on_wait=remember)
+    except TimeoutError as error:
+        payload = {
+            "timed_out": True,
+            "task_id": task_id,
+            "error": str(error),
+        }
+        if last_waited:
+            payload["last_observed"] = last_waited[0]
+        print_json(payload)
+        print(f"result 等待超时，未到终态: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:
+        print(f"等待任务 {task_id} 失败: {error}", file=sys.stderr)
+        return 1
+
+    print(f"等待到终态: {json.dumps(waited, ensure_ascii=False)}", file=sys.stderr)
+    try:
+        final = call(base, "stratix_task_result", {"task_id": task_id})
+    except Exception as error:
+        print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
+        return 1
+    print_json(final)
+    status = final.get("status") if isinstance(final, dict) else None
+    if status in ("failed", "cancelled"):
+        print(f"任务 {task_id} 终态为 {status}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def parser() -> argparse.ArgumentParser:
@@ -158,7 +229,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
-    ap.add_argument("--wait", action="store_true", help="循环等待到终态，再调用 result")
+    ap.add_argument("--wait", action="store_true",
+                    help="循环等待到终态，再调用 result（assign 与 result 均适用）")
     ap.add_argument("--wait-timeout", type=float,
                     help="可选的总等待秒数；单次 MCP wait 始终不超过 60000ms")
     return ap
@@ -194,8 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "result":
-        print_json(call(base, "stratix_task_result", {"task_id": a.task_id}))
-        return 0
+        return run_result(base, a.task_id, a.wait, a.wait_timeout)
 
     try:
         call(base, "stratix_driver_claim", {"instance": a.instance, "driver": a.driver})
