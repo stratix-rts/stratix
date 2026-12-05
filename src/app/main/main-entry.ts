@@ -963,16 +963,16 @@ async function boot(): Promise<void> {
   });
   const unmountScreen = screen.mount(hudRoot);
   const unmountAdapter = adapter.mount();
-  const projectFocusMemory = createProjectFocusMemory({
-    dispatch: (command) => adapter.dispatch(command),
-  });
-  const stopProjectFocusMemory = adapter.subscribe((state) => projectFocusMemory.observeState(state));
-  projectFocusMemory.observeState(worldStore.getState());
   // ★ task_237：HUD 适配器**挂载晚于**首帧快照的广播（快照在上面的 remote 订阅处就被
   //   emitState 了，那时适配器还没挂 ⇒ core 总线不回放历史 ⇒ HUD 错过那份真相）。
   //   后果与战场同款：角色列表空、顶栏计数 0 —— 用户只看到「什么都没有」。
   //   故挂载后立刻补发一次当前真相；**只在收到过快照时补**（铁律 4：没收到 ≠ 空）。
   if (remote && remote.getSeq() !== null) emitState(worldStore.getState());
+  const projectFocusMemory = createProjectFocusMemory({
+    dispatch: (command) => adapter.dispatch(command),
+  });
+  const stopProjectFocusMemory = adapter.subscribe((state) => projectFocusMemory.observeState(state));
+  projectFocusMemory.observeState(worldStore.getState());
 
   // ===== 角色对话回路（@since v3.14，task_035）=====
   // 抽屉（hud 组件）↔ chat-service（app）↔ IPC 桥 → 主进程跑 CLI transport（渲染层无 child_process）。
