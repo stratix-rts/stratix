@@ -32,6 +32,154 @@ import {
 /** 权限模式。默认 bypassPermissions（headless 无 TTY，交互式确认必然失败）。 */
 export type ClaudePermissionMode = 'bypassPermissions' | 'acceptEdits' | 'default';
 
+// ============================================================================
+// 限流（429 / rate_limit）识别（@since task_246）
+// ============================================================================
+
+/**
+ * 文本里的限流信号（**宁窄勿宽**）。
+ *
+ * why 这么挑：事故里出现过普通正文里的「429 suites」（测试计数），把它误判成限流
+ *   会白白熔断整条通道 ⇒ 判据必须同时含「限流语义」与「429」，
+ *   单独的 `429` 数字**不构成**限流信号，单单独的限流词也不构成。
+ *
+ * 覆盖的三种真机形状（2026-12-06 事故）：
+ *   - `429 已达到 Token Plan 用量上限`（system/api_error 的 formatted）
+ *   - `429 ... rate_limit_error ...`（system/api_error 的 message）
+ *   - `API Error: Request rejected (429)`（终局 assistant 的正文）
+ */
+const RATE_LIMIT_TEXT_PATTERNS: readonly RegExp[] = [
+  /rate_limit_error/i, // 明确的错误码（snake_case，不会撞普通正文）
+  /\b429\b[^\n]{0,60}(rate[\s-]?limit|too\s+many\s+requests|用量上限|token\s*plan|quota|api\s*error)/i,
+  /(rate[\s-]?limit|too\s+many\s+requests|用量上限|token\s*plan|quota|api\s*error)[^\n]{0,60}\b429\b/i,
+];
+
+/**
+ * 终局 assistant 的正文形状（唯一允许「只凭文本」判限流的 assistant 形态）。
+ *
+ * why 单独一条：agent 在正文里**汇报**「刚才撞了 429 Too Many Requests」是常态 ——
+ *   那不是「本次运行被限流」。只有 CLI 自己吐出的这行终局文案才算信号。
+ */
+const TERMINAL_RATE_LIMIT_TEXT = /api\s*error[^\n]{0,60}\(?\b429\b\)?/i;
+
+/** 限流信号：文案 + 可选的上游建议等待时间 + 是否由结构化字段判定。 */
+interface RateLimitSignal {
+  readonly message: string;
+  readonly retryAfterMs?: number;
+  /** true = 结构化字段命中（error.status=429 / error=rate_limit / api_error_status=429）。 */
+  readonly structured: boolean;
+  /** 命中的文本（文本兜底时才有）。 */
+  readonly text?: string;
+}
+
+/** 取数字字段（非有限数不算）。 */
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** 取「限流类型」标记：error 可能是字符串（'rate_limit'）也可能是对象（{type/code/subtype}）。 */
+function rateLimitType(value: unknown): string | null {
+  const record = asRecord(value);
+  if (!record) return asString(value);
+  return asString(record.type) ?? asString(record.code) ?? asString(record.subtype);
+}
+
+/**
+ * 从事件里挖限流信号：**结构化优先，文本兜底**。
+ *
+ * 结构化判据（任一命中即判定）：
+ *   - `error.status === 429`（system/api_error 的真机形状）
+ *   - `api_error_status === 429`（result 的真机形状）
+ *   - `error` / `message.error` 的 type/code/subtype 是 rate_limit（终局 assistant 的真机形状）
+ */
+function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null {
+  const errorValue = event.error;
+  const errorRecord = asRecord(errorValue);
+  const messageRecord = asRecord(event.message);
+  const messageError = messageRecord ? messageRecord.error : undefined;
+
+  const status = errorRecord ? asNumber(errorRecord.status) : undefined;
+  const apiStatus = asNumber(event.api_error_status);
+  const errorType = rateLimitType(errorValue);
+  const messageErrorType = rateLimitType(messageError);
+
+  const structured =
+    status === 429 ||
+    apiStatus === 429 ||
+    errorType === 'rate_limit' ||
+    errorType === 'rate_limit_error' ||
+    messageErrorType === 'rate_limit' ||
+    messageErrorType === 'rate_limit_error';
+
+  // 文本兜底：把事件里可能承载人话的字段都扫一遍（正文块 / result 文本 / error 文案）。
+  const texts = collectTexts(event);
+  const textHit = texts.find((text) =>
+    RATE_LIMIT_TEXT_PATTERNS.some((pattern) => pattern.test(text))
+  );
+
+  if (!structured && textHit === undefined) return null;
+
+  const message =
+    asString(errorRecord?.formatted) ??
+    asString(errorRecord?.message) ??
+    textHit ??
+    '上游限流（429）';
+  const retryAfterMs =
+    extractRetryAfterMs(errorRecord) ?? extractRetryAfterMs(event) ?? extractRetryAfterMs(messageRecord);
+  return {
+    message,
+    structured,
+    ...(textHit !== undefined ? { text: textHit } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
+}
+
+/** 事件里所有「可能承载人话」的文本字段（限流文案通常在这些地方）。 */
+function collectTexts(event: Record<string, unknown>): string[] {
+  const texts: string[] = [];
+  const push = (value: unknown): void => {
+    const text = asString(value);
+    if (text) texts.push(text);
+  };
+  const errorRecord = asRecord(event.error);
+  push(errorRecord?.formatted);
+  push(errorRecord?.message);
+  push(event.result);
+  push(event.error);
+  const messageRecord = asRecord(event.message);
+  for (const raw of asArray(messageRecord?.content)) {
+    const block = asRecord(raw);
+    if (!block) continue;
+    push(block.text);
+  }
+  return texts;
+}
+
+/**
+ * 上游建议的重试等待（毫秒）。
+ *
+ * 字段口径：`retryAfterMs` / `retry_after_ms` = 毫秒；`retryAfter` / `retry_after` = 秒
+ *   （HTTP Retry-After 的通用口径）。取不到就没有 —— 上层用本地退避值。
+ */
+function extractRetryAfterMs(record: Record<string, unknown> | null): number | undefined {
+  if (!record) return undefined;
+  const ms = asNumber(record.retryAfterMs) ?? asNumber(record.retry_after_ms);
+  if (ms !== undefined && ms >= 0) return ms;
+  const seconds = asNumber(record.retryAfter) ?? asNumber(record.retry_after);
+  if (seconds !== undefined && seconds >= 0) return seconds * 1000;
+  return undefined;
+}
+
+/** 造限流 error 事件（公共词汇表里的 rate_limited 码）。 */
+function rateLimitEvent(signal: RateLimitSignal): TransportEvent {
+  return {
+    type: 'error',
+    message: signal.message,
+    code: 'rate_limited',
+    ...(signal.retryAfterMs !== undefined ? { retryAfterMs: signal.retryAfterMs } : {}),
+  };
+}
+
 export interface ClaudeAdapterOptions {
   /** 权限模式；缺省 bypassPermissions（见上）。 */
   readonly permissionMode?: ClaudePermissionMode;
@@ -63,14 +211,37 @@ export function parseClaudeLine(line: string): readonly TransportEvent[] {
   }
 }
 
-/** system/init：带 session_id —— 原样透传给 AgentProfile.externalSessionId。 */
+/**
+ * system/init：带 session_id —— 原样透传给 AgentProfile.externalSessionId。
+ *
+ * task_246：system 也可能是 **api_error 信封**（真机形状
+ *   `{"type":"system","subtype":"api_error","error":{"status":429,...}}`）——
+ *   命中限流就产 error{rate_limited}（session 照旧上送：会话确实建立过）。
+ */
 function parseSystem(event: Record<string, unknown>): readonly TransportEvent[] {
+  const events: TransportEvent[] = [];
   const sessionId = asString(event.session_id);
-  return sessionId ? [{ type: 'session', sessionId }] : [];
+  if (sessionId) events.push({ type: 'session', sessionId });
+  const rateLimit = detectRateLimit(event);
+  if (rateLimit) events.push(rateLimitEvent(rateLimit));
+  return events;
 }
 
-/** assistant：content 里的 text → message；tool_use → tool_use。 */
+/**
+ * assistant：content 里的 text → message；tool_use → tool_use。
+ *
+ * task_246：**终局 assistant** 带 `error=rate_limit` 与正文 `API Error: Request rejected (429)`
+ *   —— 那是限流的终局信号，产 error{rate_limited}（不再把这段正文当正常回复上送）。
+ *
+ * 判据：结构化标记（`error=rate_limit`）**或**正文命中终局文案形状。
+ *   为什么正文只认这一种形状：agent 在正文里**汇报**「撞了 429」是常态 ——
+ *   那种汇报不是「本次运行被限流」，误判会把正常任务打成失败并白白熔断通道。
+ */
 function parseAssistant(event: Record<string, unknown>): readonly TransportEvent[] {
+  const rateLimit = detectRateLimit(event);
+  if (rateLimit && (rateLimit.structured || (rateLimit.text !== undefined && TERMINAL_RATE_LIMIT_TEXT.test(rateLimit.text)))) {
+    return [rateLimitEvent(rateLimit)];
+  }
   const message = asRecord(event.message);
   const blocks = asArray(message?.content);
   const events: TransportEvent[] = [];
@@ -117,8 +288,17 @@ function parseUser(event: Record<string, unknown>): readonly TransportEvent[] {
  * why 不把 result 的文本再上送成 message：assistant 事件里已经有同一段文本，
  *   重复上送会让聊天记录里同一句话出现两次。收尾信息由 runtime 的 done 事件带（text = 最后一条 message）。
  * 但 is_error 为真时必须报错 —— 那一轮其实是失败的。
+ *
+ * task_246：result 可能带 `api_error_status=429`（真机形状）—— **先判限流**：
+ *   限流是「通道不可用」，与普通 cli_error 的处置不同（要熔断，不只是失败一次）。
+ *   判据：结构化标记，**或**这一轮本身就是失败轮（is_error）且正文命中限流形状 ——
+ *   成功的 result 只凭正文提到 429 不翻脸（那多半是任务内容本身）。
  */
 function parseResult(event: Record<string, unknown>): readonly TransportEvent[] {
+  const rateLimit = detectRateLimit(event);
+  if (rateLimit && (rateLimit.structured || event.is_error === true)) {
+    return [rateLimitEvent(rateLimit)];
+  }
   if (event.is_error === true) {
     const message = asString(event.result) ?? asString(event.subtype) ?? 'claude 执行失败';
     return [{ type: 'error', message, code: 'cli_error' }];

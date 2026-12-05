@@ -142,8 +142,15 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let terminateReason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded' | null = null;
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
-    /** 已经报过错就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
+    /** 已经报错过就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
     let failed = false;
+    /**
+     * 结构化限流已命中（@since task_246）：收到 error{code:'rate_limited'} 后立刻杀树，
+     *   不让 CLI 内部把剩余重试跑完（事故里单个任务撞了 10 次 429 才失败）。
+     *   终局只有一个失败语义：这条 error 即终态，**不再补 done / 不再补 error**，
+     *   随后的非 0 退出（killTree 造成的 143）也不许改写分类。
+     */
+    let rateLimited = false;
 
     /**
      * 记下会话 id；**重复的同一个 id 不再上送**。
@@ -166,10 +173,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
-      // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
-      if (terminateReason !== null) return;
-      terminateReason = reason;
+    /**
+     * 杀进程树（失败只记日志 —— 杀不掉不该把整轮对话也炸了）。
+     * @since task_241：TERM 之后挂**有界 KILL 兜底** —— CLI 忽略 SIGTERM 时边界仍能被强杀收掉。
+     * @since task_246：从 terminate 里**抽成独立函数** —— 「结构化限流」终局要求
+     *   立刻杀树（不让 CLI 把内部剩余重试跑完），那条路径不走 terminate，
+     *   但同样需要 TERM + 有界 KILL 兜底，不能只发一个软信号。
+     */
+    const killTree = (): void => {
       try {
         handle.killTree('SIGTERM');
       } catch (error) {
@@ -183,6 +194,13 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           logger(`[cli-transport] killTree(SIGKILL) 失败：${describe(error)}`);
         }
       }, KILL_ESCALATION_DELAY_MS);
+    };
+
+    const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
+      // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
+      if (terminateReason !== null) return;
+      terminateReason = reason;
+      killTree();
     };
 
     const onAbort = (): void => terminate('aborted');
@@ -251,21 +269,39 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
     })();
 
+    /**
+     * 事件上送（统一口径 —— @since task_246 抽出，两条 stdout 分支共用一份）：
+     *   - message / tool_* / session 照常上送；
+     *   - **结构化限流（error{code:'rate_limited'}）立刻杀树**：不让 CLI 内部继续剩余重试，
+     *     且这条 error 即终态（不再补 done / 不再补 error，随后的非 0 退出也不改写分类）。
+     */
+    const pumpEvents = function* (events: readonly TransportEvent[]): Generator<TransportEvent> {
+      for (const event of events) {
+        if (event.type === 'message') lastText = event.text;
+        if (event.type === 'session') {
+          if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
+        }
+        if (event.type === 'error' && event.code === 'rate_limited') {
+          rateLimited = true;
+          failed = true;
+          killTree();
+          yield event;
+          return; // 本批到此为止（后面的事件不再上送）
+        }
+        if (!admitOutputEvent()) continue;
+        if (event.type === 'error') failed = true;
+        yield event;
+      }
+    };
+
     try {
       if (adapter.outputMode === 'jsonl') {
         for await (const line of handle.stdout) {
           if (line.trim().length === 0) continue;
           noteOutputActivity();
           const events = safeParse(adapter, line, logger);
-          for (const event of events) {
-            if (event.type === 'message') lastText = event.text;
-            if (event.type === 'session') {
-              if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
-            }
-            if (!admitOutputEvent()) continue;
-            if (event.type === 'error') failed = true;
-            yield event;
-          }
+          for (const event of pumpEvents(events)) yield event;
+          if (rateLimited) break; // 已杀树：不再往下读剩余输出
         }
       } else {
         // 非 jsonl 模式：整段收下 stdout（纯文本回答 / 一个 pretty-print 的 JSON 文档）。
@@ -280,15 +316,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         if (whole.length > 0) {
           const events = safeParse(adapter, whole, logger);
           if (events.length > 0) {
-            for (const event of events) {
-              if (event.type === 'message') lastText = event.text;
-              if (event.type === 'session') {
-                if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
-              }
-              if (!admitOutputEvent()) continue;
-              if (event.type === 'error') failed = true;
-              yield event;
-            }
+            for (const event of pumpEvents(events)) yield event;
           } else if (adapter.outputMode === 'text') {
             // 解析不出来 = 这就是一段普通文本（kimi 的常态）—— 整段当一条消息。
             if (!admitOutputEvent()) {
@@ -321,6 +349,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         if (!admitOutputEvent()) continue;
         yield event;
       }
+
+      // task_246：结构化限流已命中 —— **终局只有一个失败语义**：
+      //   这条 error{rate_limited} 就是终态，不再补 error / 不再补 done；
+      //   killTree 造成的非 0 退出（143）也不许把分类改写成 nonzero_exit。
+      if (rateLimited) return;
 
       if (terminateReason) {
         const message =
