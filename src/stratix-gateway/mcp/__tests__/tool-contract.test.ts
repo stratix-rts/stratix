@@ -70,4 +70,29 @@ describe('工具面契约自洽', () => {
     expect(origin?.default).toBe('mcp');
     expect(origin?.enum).toEqual(['mcp', 'agent', 'script']);
   });
+
+  it('mission_decompose 的 schema：顶层 / 子任务条目 / brief 三层都是 additionalProperties:false（未知字段不能悄悄透传）', () => {
+    const decompose = registry.getTool('stratix_mission_decompose');
+    expect(decompose).toBeDefined();
+    const schema = decompose?.inputSchema;
+    expect(schema?.additionalProperties).toBe(false);
+
+    const children = schema?.properties?.children;
+    const childItems = (children?.items as { additionalProperties?: boolean } | undefined) ?? {};
+    expect(childItems.additionalProperties).toBe(false);
+
+    const brief = (
+      (childItems as { properties?: Record<string, { items?: unknown; properties?: Record<string, unknown> }> })
+        .properties?.brief ?? {}
+    ) as { additionalProperties?: boolean };
+    expect(brief.additionalProperties).toBe(false);
+  });
+
+  it('mission_decompose：默认 27 件工具面的一员，readOnly=false（写面）', () => {
+    const decompose = registry.getTool('stratix_mission_decompose');
+    expect(decompose?.domain).toBe('mission');
+    expect(decompose?.verb).toBe('decompose');
+    expect(decompose?.readOnly).toBe(false);
+    expect(decompose?.order).toBe(5.5);
+  });
 });

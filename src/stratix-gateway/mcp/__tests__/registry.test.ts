@@ -5,9 +5,10 @@
  * 禁止事项：不引入真实 core 依赖 —— 本用例只关心注册表这一层。
  */
 
+import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
 import { buildToolRegistry, createToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
-import type { ToolSpec } from '../types';
+import type { McpHost, ToolSpec } from '../types';
 
 function stubTool(name: string): ToolSpec {
   return {
@@ -53,7 +54,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（二十六件，顺序固定）', () => {
+  it('工具面按清单位次返回（二十七件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -66,6 +67,7 @@ describe('MCP 工具注册表', () => {
       'stratix_task_wait',
       'stratix_task_cancel', //    §2.4
       'stratix_mission_create', // §2.5
+      'stratix_mission_decompose', // §2.21（task_201_03：位次插在 create 与 status 之间）
       'stratix_mission_status', // §2.6
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
@@ -83,6 +85,37 @@ describe('MCP 工具注册表', () => {
       'stratix_character_delete', // §2.17（character 域写面：名册清理）
       'stratix_character_edit', //   §2.18（character 域写面：名册维护 —— 改档）
     ]);
+  });
+
+  it('拆解工具插在 create 与 status 之间（mission 域聚拢，既有工具相对次序不变）', () => {
+    const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
+    const names = registry.listTools().map((tool) => tool.name);
+    expect(names.indexOf('stratix_mission_decompose')).toBe(
+      names.indexOf('stratix_mission_create') + 1
+    );
+    expect(names.indexOf('stratix_mission_status')).toBe(
+      names.indexOf('stratix_mission_decompose') + 1
+    );
+  });
+
+  it('Atlas 副驾白名单包含拆解工具（专用端点装配不抛错 = 白名单没有悬空项）', () => {
+    expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain('stratix_mission_decompose');
+    // copilot.ts 装配时校验白名单 ⊆ 默认工具面 ∪ Atlas 工具面，悬空项直接抛错 ——
+    // 新工具必须先注册再进白名单，这里借同一条守卫自证。
+    const host: McpHost = {
+      getWorldState: () => ({
+        units: [],
+        missions: [],
+        selection: { unitIds: [], previewUnitIds: [], revision: 0 },
+        characters: [],
+        notices: [],
+        links: [],
+        messages: [],
+        tasks: [],
+      }),
+      dispatchCommand: () => undefined,
+    };
+    expect(() => createAtlasCopilotMcpServer(host)).not.toThrow();
   });
 
   it('session 域的五件工具排在既有九件之后（既有工具相对次序不变）', () => {

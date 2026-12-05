@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.13）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.14）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -219,6 +219,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | `MissionRejectionCode.limit-exceeded` / `TaskRejectionCode.limit-exceeded` | `mission_capacity_exceeded` / `task_capacity_exceeded` |
 | `MissionRejectionCode.illegal-transition` / `MissionErrorCode.illegal-transition` | `illegal_transition` |
 | 终态拒绝（`appendMissionCheckpoint` 的终态分支，`src/core/mission/machine.ts`） | `mission_terminal` |
+| 拆解被拒（`MissionRejectionCode.decompose-rejected`：拆解合同 / DAG / id 冲突类 issue，`src/core/mission/manager.ts`）—— MCP 侧先用包的**同一份** `validateMissionDecomposition` 纯函数预校验（§2.21），不合法在派发命令前即回 `invalid_arguments`；漏到 core 才拒的（容量 / 撞 id）按文案分别落 `mission_capacity_exceeded` / `illegal_transition` | `invalid_arguments` / `mission_capacity_exceeded` / `illegal_transition` |
 | `TaskRejectionCode.not-found` | `task_not_found` |
 | `TaskRejectionCode.illegal-transition` / `TaskCancelOutcome.code='not-queued'` | `task_not_cancellable` |
 | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE`（`src/app/services/task-service.ts`） | `unknown_character` |
@@ -481,6 +482,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **何时用**：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。
 > **何时不用**：查单个角色的任务 —— 用 `stratix_task_status`；查全场忙闲 —— 用 `stratix_world_snapshot`。
 > **边界**：只读。列模式默认返回最近 20 条（`limit` 可调，上限 100），按创建时间倒序；被截断时 `truncated=true`。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 `brief`（结构化正文）与 `checkpoints`（append-only 记账行，全量，上限 64 条）—— 写进去的契约与记账都读得回来。
+> **父子审计读回面（v1.14）**：单条模式同时回 `parent_id`（作为子任务时）/ `instance_id`（有才出现）/ `decomposition`（core 原样审计记录，有才出现）/ `children`（按记录顺序投影 `key / id / title / phase / depends_on / instance_id`；记录声明但名册缺失的子任务以 `missing:true` 标出，不静默消失）/ `aggregation`（调 core 的同一份 `evaluateParentMissionCompletion`：`allowed` + 完整 `incomplete_child_ids`，含 cancelled / 缺失 / 跨副本子任务；无子任务恒 `allowed=true`、空数组）。列表模式每条可附 `parent_id` / `child_count`（均为单值，无界输出零风险）。
 > **错误**：`mission_not_found` / `invalid_arguments`。
 
 **inputSchema**
@@ -514,6 +516,8 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 **映射**：只读 `WorldState.missions` + 按 `CharacterTask.missionId` 关联 `WorldState.tasks`。
 
 **读回面（v1.8 补齐）**：单条模式回 `brief` 正文与 `checkpoints` 全量（`brief` 缺省时该字段不出现；`checkpoints` 恒为数组，未记账时为空数组；顺序即记账顺序，旧 → 新）。why 必须有这一面：经 MCP 写进去的契约与记账若读不回来，就成了"只写不读"的审计流 —— 调用方只能靠 create 回执里那句 `brief_fields`（只报段名）猜正文。`checkpoint_limit` 与 `stratix_mission_checkpoint` 回执里的 `checkpoint_limit` 同值（core 的 `MAX_MISSION_CHECKPOINTS` = 64，超限丢最旧；读面另兜一层尾截断，只回最新 64 条）。
+
+**父子审计读回面（v1.14 补齐，随 §2.21）**：`stratix_mission_decompose` 写进去的父子树同样要读得回来 —— 单条模式的 `decomposition`（core 原样审计记录）/ `children`（按记录顺序投影）与 `aggregation`（父聚合验收门的实时判定，**与 core `completeMission` 落库前守门是同一个函数** `evaluateParentMissionCompletion`，读回说 allowed 与 core 放行 complete 是同一份口径）。声明但缺失的 child 以 `missing:true` 可读：父任务卡在聚合门时，调用方必须能看见"是谁挡的"，不能"看不见就当没有"。
 
 ### 2.7 `stratix_chat_send`
 
@@ -1097,6 +1101,82 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ---
 
+### 2.21 `stratix_mission_decompose`（v1.14 新增）
+
+**description**
+
+> 把一条既有编组任务（mission）一次拆解成 2–6 个带完整 brief 与依赖关系（DAG）的子任务 —— 父子树一次原子落库，不产生半棵树。
+> **何时用**：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。
+> **何时不用**：任务还没建 —— 用 `stratix_mission_create`；只想看已有子任务与聚合进度 —— 用 `stratix_mission_status`（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 `stratix_mission_create` 即可，不必拆。
+> **边界**：`mission_id` 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；`children` 2–6 条，每条 `key`（≤64 码点、本次拆解内唯一）/ `title`（≤200 码点）/ `brief` 四段（`requirements / acceptance / deliverables / constraints`，每段必填、≤500 码点）必填，`units` / `priority`（P0–P3，缺省继承父任务）/ `instance_id`（缺省继承父任务）/ `depends_on_keys`（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。
+> 合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 `invalid_arguments`，零副作用）；实际落库只经 `mission.decompose` 命令由 core 原子裁决 —— 子任务落在 `draft`（无 units）或 `pending`（带 units），**不擅自 confirm**，分别用 `stratix_mission_confirm` 放行、`stratix_mission_cancel` 撤掉。拆解后父任务带上拆解审计记录（`decomposition`），它的收尾要等全部子任务 done（父聚合验收门，见 §2.6 的 aggregation 读回）。回执的 `dependency_edges` 方向：`from` = 依赖方子任务（被阻塞的一方），`to` = 它的前置子任务（要先完成的一方）。
+> **错误**：`mission_not_found`（父任务不存在）/ `mission_terminal`（父任务已收尾）/ `illegal_transition`（父任务已拆解过，或 core 拒绝了这次拆解）/ `mission_capacity_exceeded`（子任务归属副本的编组任务数已满，可重试）/ `invalid_arguments`（children 数量、key / title / brief / depends_on_keys 的形状长度非法，或依赖 DAG 不合法）/ `internal_error`（命令没人接管，未落地）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": { "type": "string", "minLength": 1, "description": "要拆解的既有父编组任务 id（见 stratix_mission_status）。" },
+    "children": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 64, "description": "客户端 key：本次拆解内稳定且唯一（≤64 码点），依赖用它互相引用，落库后进父任务的 decomposition 审计记录。" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "子任务标题（≤200 码点，与 stratix_mission_create 同一上限）。" },
+          "units": { "type": "array", "items": { "type": "string" }, "maxItems": 256, "description": "指派的战场单位 id 列表（可选，上限 256）。缺省 = 待指派草稿；非空名单的子任务落在 pending 待确认。" },
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "子任务优先级 P0–P3；缺省继承父任务的 priority。" },
+          "instance_id": { "type": "string", "maxLength": 128, "description": "子任务归属副本 id（可选，≤128 码点）；缺省继承父任务的副本归属。" },
+          "brief": {
+            "type": "object",
+            "properties": {
+              "requirements": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "acceptance": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "deliverables": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "constraints": { "type": "string", "minLength": 1, "maxLength": 500 }
+            },
+            "required": ["requirements", "acceptance", "deliverables", "constraints"],
+            "additionalProperties": false
+          },
+          "depends_on_keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "maxItems": 5, "description": "前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。" }
+        },
+        "required": ["key", "title", "brief"],
+        "additionalProperties": false
+      },
+      "maxItems": 6
+    }
+  },
+  "required": ["mission_id", "children"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "parent_id": "mission_1753..._1", "parent_phase": "draft",
+  "children": [
+    { "key": "implementation", "mission_id": "mission_1754..._2", "title": "实现子任务", "phase": "pending",
+      "depends_on": [ "mission_1754..._3" ], "unit_ids": [ "unit_kimi" ], "instance_id": "wsp_sandbox" },
+    { "key": "research", "mission_id": "mission_1754..._3", "title": "研究子任务", "phase": "pending",
+      "depends_on": [], "unit_ids": [ "unit_codex" ], "instance_id": "wsp_sandbox" } ],
+  "decomposition": { "at": 1754000000000,
+    "children": [ { "key": "implementation", "mission_id": "mission_1754..._2" },
+                  { "key": "research", "mission_id": "mission_1754..._3" } ] },
+  "dependency_edges": [ { "from": "mission_1754..._2", "to": "mission_1754..._3" } ],
+  "dropped_units": 0,
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1753..._1" } } } }
+```
+
+**映射**：只发**一条** `HudCommand.mission.decompose`（`missionId` + `specs`，specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`）；合同校验 / DAG 判定 / 物化 / 每副本容量 / 原子写入全在 core（`src/core/mission/manager.ts` 的 `decomposeMission` → 包里的 `validateMissionDecomposition` / `materializeMissionDecomposition` 纯函数）。MCP 在派发前调**同一份** `validateMissionDecomposition` 做领域预校验（规则只有一份，只为把非法合同挡在零副作用处），不复制、不改写任何 DAG / 物化 / 聚合规则；`children` 的 `depends_on` / `dependency_edges` / `decomposition` 一律由 core 实际落库的状态投影，不从入参反推。
+
+**失败口径**：core 的拒绝走 Notice（同步落库），工具在派发前记录既有通知 id、派发后比对 —— "命令后状态没变"绝不当成功：有拒绝 Notice 时把真实文案报出去（容量 → `mission_capacity_exceeded`，其余 → `illegal_transition`），一条新 Notice 都没有 = 命令没人接管 → `internal_error`（与 §2.5 create 的诚实口径一致）。core 的拆解是**原子**的（任一步失败整条作废），不存在半棵树。
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -1111,6 +1191,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
 | `stratix_mission_cancel` | `HudCommand.mission.remove` | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失 |
+| `stratix_mission_decompose` | `HudCommand.mission.decompose` | core 一次原子拆解（合同 / DAG / 物化 / 容量 / 写入全在 core，MCP 只发一条命令并投影落库结果，见 §2.21） |
 | `stratix_chat_send` | app 层 `chat-service.send` | 角色会话（非 link 会话） |
 | `stratix_session_interrupt` | `HudCommand.session.interrupt` | core 状态机裁决相位（只认 active / idle） |
 | `stratix_session_resume` | `HudCommand.session.resume` | core 会话域裁决准入（只认 peer_chat + interrupted）+ 回灌上下文快照 |
@@ -1131,6 +1212,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 | 编组任务的「撤掉」只认**从未开工**（`draft` / `pending`） | `core/mission/machine.ts` 的 `canRemoveMission` + `core/mission/manager.ts` 的 `removeMission` | `stratix_mission_cancel` 对已确认 / 在跑的任务拒绝（`illegal_transition`），对终态拒绝（`mission_terminal`）—— 撤任务不等于撤活儿 |
 | 带依赖的编组任务在**依赖满足前不被允许确认** | `core/mission/machine.ts` 的 `findMissingDependencies` + `core/mission/manager.ts` 的 confirm 守门 | `stratix_mission_create` / `stratix_mission_confirm` 的 `confirm` 被拒 → 任务停在 `pending`，回执 `blocked_by_dependencies` 报出还差哪几个（**不是失败**：任务已建成） |
 | **编组任务只有 `running` 才能被回报完成** | `core/mission/machine.ts` 的 `complete` 分支（仅认 `running`） | 不存在"直接置完成"的 MCP 工具；完成只能由 `running → done` 到达 |
+| **拆解过的父任务收尾需全部子任务 done（父聚合验收门）** | `core/mission/manager.ts` 的 `completeMission` 前置 `evaluateParentMissionCompletion`（记录权威：含 cancelled / 记录声明但缺失 / 跨副本子任务） | 不存在绕过聚合门的完成通道；`stratix_mission_decompose`（§2.21）只拆不完成，`stratix_mission_status`（§2.6）的 `aggregation` 读回与这道守门是**同一个函数** |
 | 终态不改写历史 | 两个 machine 的终态守卫 | 重复取消 / 重复回报一律拒绝；终态任务不接受检查点记账 → `mission_terminal` |
 | 失败不自动重试 | `core/task/machine.ts`（无 retry 动作） | 重派 = 新的一次 `stratix_task_assign` |
 | 队列/历史上限 | `MAX_TASKS=100` / `MAX_MISSIONS=100` / `MAX_CHARACTERS=64`（**每副本**口径 = 单副本名册上限；跨副本总量上限另在落库层 `MAX_CHARACTERS_TOTAL`） | 满则拒绝并回 `*_capacity_exceeded`，绝不静默挤掉在办条目（角色名册满 → `invalid_arguments` + hint 先移除不需要的角色，§2.16） |
@@ -1150,7 +1232,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 ### 3.4 只读面与写面的分界
 
 - **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -1325,6 +1407,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.14 | 2026-12-05 | **新增工具** `stratix_mission_decompose`（§2.21，**动态拆解面**：把一条既有编组任务一次拆成 2–6 个带完整四段 brief 与依赖 DAG 的子任务 —— 落点 = task_201_02 已接线的 `HudCommand.mission.decompose`，core 契约零增补；合同 / DAG 预校验调包的**同一份** `validateMissionDecomposition` 纯函数，实际落库只走命令，未知字段 / 非法形状在派发前 `invalid_arguments` 零副作用）；**mission_status 审计读回扩充**（§2.6）：单条模式新增 `parent_id` / `instance_id` / `decomposition` / `children`（缺失 child 以 `missing:true` 标出）/ `aggregation`（与 core completeMission 守门**同一个** `evaluateParentMissionCompletion`），列表模式每条可附 `parent_id` / `child_count`；§2.0 错误码映射、§3.1 投影表、§3.2 聚合门约束、§3.4 写面清单同步；`tools/list` 新增一件（二十六件 → 二十七件），排序位 5.5 插在 `mission_create` 与 `mission_status` 之间（既有工具之间的相对次序不变） | ✅ 纯增量：既有二十六件工具的名字、参数、语义与缺省行为**均未变**；`mission_status` 的既有字段逐字未动（v1.14 只**加字段**：单条 `parent_id` / `instance_id` / `decomposition` / `children` / `aggregation`，列表 `parent_id` / `child_count`）；**不新增任何错误码**（复用 `mission_not_found` / `mission_terminal` / `illegal_transition` / `mission_capacity_exceeded` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走 task_201_02 已交付的 `mission.decompose` 命令与 core manager） |
 | v1.13 | 2026-11-04 | **传输层错误文案与事实对齐**（§4.4「传输层错误信封」表扩充 + 新增文案纪律）—— `Content-Type` 不是 `application/json` 的请求不再被说成「请求帧不是合法的 JSON-RPC 2.0 请求」（帧其实合法），改说 Content-Type 并给出 `expected_content_type` / `received_content_type`；空 body 报 `received:"empty"`、JSON 数组报 `received:"array"`、裸标量（**是**合法 JSON、只是顶层不是对象/数组）单列一条文案；帧不合法时点名是 `jsonrpc` / `method` / `id` 哪个字段不对；未知方法 / 未知工具 / 缺工具名 / GET 405 / body 超限 / 未捕获异常补 `data.hint`（面向模型的下一步）；`Accept` 显式点名非 `application/json` 时按 `-32600` 拒（缺 `Accept` 不拦 —— 简单客户端常省这个头） | ✅ 协议层**文案**修正，**错误码分型一字未动**（`-32700` / `-32600` / `-32601` / `-32602` / `-32603` 的触发点与 task_118 逐条一致）；工具面**零变更**（十九件工具的名字 / 参数 / 语义 / 返回形状 / `tools/list` 顺序全部未动）；成功路径逐字未变；HTTP 状态码恒 200、通知类 202 的纪律未变 |
 | v1.12 | 2026-11-04 | **新增工具** `stratix_character_edit`（§2.18，**名册维护面**：改一个已有角色档案的名字 / 人设 / 上下文开关 —— 落点 = **既有**的 `HudCommand.character.name.update` / `character.persona.update` / `character.contextEnabled.update`，core 契约零增补，回执带 `changed` / `unchanged` 两段）；**新增动词** `edit` 登记（§4.2）；**受保护字段**（皮肤 / 绑定 CLI / 等级 / 经验 / 形象）拒绝并说明原因；`tools/list` 新增一件（十八件 → 十九件），排在 `character_delete` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 的既有次序逐字未动；**不新增任何错误码**（复用 `invalid_arguments` / `unknown_character` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机；§2.16 的 description 里「改档走界面」改为指向本工具 |
 | v1.11 | 2026-11-04 | **新增工具** `stratix_character_delete`（§2.17，**名册清理面**：删除一个 agent 角色档案 —— 落点 = 新增的 `HudCommand.character.delete`，core 同一次 `setState` 里撤下角色与它的战场单位，回执带 `character_id` + `name` + `removed_unit_id`）；**core 契约增补** —— `HudCommand` 新增 `character.delete`，占用裁决在 core（`character/manager.ts` 的 `deleteCharacter` + `character/delete-guard.ts` 的纯函数：① 在任务中（未收尾任务 / 单位仍挂在编组任务上）② 在线（该角色有在办会话））；`tools/list` 新增一件（十七件 → 十八件），排在 `character_create` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有十七件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 的既有次序逐字未动；**不新增任何错误码**（复用 `unknown_character` / `illegal_transition` / `chat_busy` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走既有 character manager 与既有 `WorldState` 字段）；占用判定**只有一份**（core 的 `findCharacterDeleteBlock`，工具只做发命令前的快筛） |
