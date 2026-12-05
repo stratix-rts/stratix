@@ -8,10 +8,19 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = process.env.SMOKE_ROOT ? path.resolve(process.env.SMOKE_ROOT) : projectRoot;
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-production-'));
+const logsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-production-logs-'));
 const port = Number(process.env.SMOKE_PORT || 7754);
 const child = spawn(process.execPath, ['dist/stratix-gateway/index.js'], {
   cwd: root,
-  env: { ...process.env, PORT: String(port), WS_PORT: String(port + 1), DATA_DIR: data, STRATIX_SERVE_FRONTEND: '1' },
+  env: {
+    ...process.env,
+    PORT: String(port),
+    WS_PORT: String(port + 1),
+    DATA_DIR: data,
+    STRATIX_DATA_DIR: data,
+    STRATIX_LOG_DIR: logsDir,
+    STRATIX_SERVE_FRONTEND: '1',
+  },
   detached: process.platform !== 'win32',
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
@@ -59,4 +68,5 @@ try {
 } finally {
   await stop();
   fs.rmSync(data, { recursive: true, force: true });
+  fs.rmSync(logsDir, { recursive: true, force: true });
 }
