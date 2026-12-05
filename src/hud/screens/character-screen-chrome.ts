@@ -198,6 +198,23 @@ export const CHARACTER_SCREEN_CHROME = `
           .tl-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .name-field { display: grid; gap: var(--srf-spacing-xs); font-size: var(--srf-font-size-sm); max-width: 320px; }
           .name-input { background: var(--srf-panel-elevated); }
+          /* 能力表（@since task_217_03_02）：窄屏横滚 + 长文本换行，绝不横向撑破。 */
+          .cap-table-wrap { max-width: 100%; overflow-x: auto; }
+          .cap-table { width: 100%; border-collapse: collapse; font-size: var(--srf-font-size-sm); }
+          .cap-table th, .cap-table td { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); text-align: left; vertical-align: top; border-bottom: var(--srf-border-width) solid var(--srf-border); overflow-wrap: anywhere; word-break: break-word; }
+          .cap-table th { color: var(--srf-text-muted); font-weight: var(--srf-font-weight-semibold); }
+          .cap-label { color: var(--srf-text); white-space: nowrap; }
+          .cap-value { color: var(--srf-text); }
+          .cap-status { color: var(--srf-text-muted); white-space: nowrap; }
+          .cap-status[data-status="verified"] { color: var(--srf-success); }
+          .cap-status[data-status="documented"] { color: var(--srf-warn); }
+          .cap-status[data-status="blocked"], .cap-status[data-status="unsupported"] { color: var(--srf-danger); }
+          .cap-detail-cell { min-width: 0; }
+          .cap-details summary { cursor: pointer; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }
+          .cap-details summary:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          .cap-detail-body { display: grid; gap: var(--srf-spacing-xxs); padding-top: var(--srf-spacing-xs); color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+          .cap-detail-line { overflow-wrap: anywhere; }
+          .cap-none { color: var(--srf-text-muted); }
         ${MOTION_REDUCED_CSS}
         </style>
         <div class="screen" part="screen">

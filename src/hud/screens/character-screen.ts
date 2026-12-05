@@ -61,6 +61,16 @@
  *   growth-chart 组件（纯 canvas，无依赖，057 minimap 同范式）。空数据准则：每个区块
  *   无数据一律引导语（「派一个试试」等），不空白、不编造。
  *
+ * ★ 能力 tab（@since task_217_03_02）：编辑中心第五 tab「能力」—— 把 ③a 的 Adapter Manifest
+ *   变成**人读能力表**（Harness / 版本 / 可指挥性 / 最终结构化输出 / 视觉 / 设计评审资格）。
+ *   事实源只有一个：service 侧探测出的 Manifest（HTTP 只读面 GET /api/agents/manifests）；
+ *   屏经注入的 AgentManifestPort（窄端口，hud 不 import app/service）取**一份**全量快照，
+ *   按当前角色的 agentKind 查同一份 —— 32 个角色也只一次请求，角色卡里不复制整张表。
+ *   诚实口径：端口缺席 = 「能力信息未接上」；读取失败 = 真实原因 + 重试入口（不写成「无能力」）；
+ *   证据状态逐项显式（unknown = 「未记录」）；note / evidence 收进可展开详情。
+ *   设计评审资格**只**由 capabilities.vision.status === 'verified' 决定（纯函数，
+ *   见 character-screen-templates 的 designReviewEligibility）—— 不按模型名开白名单。
+ *
  * ★ 新建角色出口（@since v3.3，task_226；设计文档 docs/DESIGN-character-creation.md §3.B）：
  *   0 角色时角色中心原先是**死胡同**（空态只有一句话，主屏顶栏的「＋角色」在子屏不在场）——
  *   故本屏加两处入口：顶栏常驻「＋ 新建角色」钮（任何角色数都在）+ 空态主 CTA（0 角色时）。
@@ -88,32 +98,8 @@ import {
 } from '../components/growth-chart/growth-chart';
 import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
 
+import type { AgentManifestPort, AgentManifestView } from './agent-manifest-port';
 import type { AppearancePreviewPort } from './appearance-preview-port';
-import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
-import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
-import { CharacterGrowthData } from './character-growth-data';
-import {
-  bindCharacterScreenEvents,
-  type CharacterScreenEventHandlers,
-} from './character-screen-events';
-
-export { EXP_GAINED_EVENT, EXP_PULSE_MS } from './character-experience';
-export type { ExpGainedDetail } from './character-experience';
-import {
-  rankCharacterCards,
-  renderCharacterAppearanceEditor,
-  renderCharacterCards,
-  renderCharacterCardStats,
-  renderCharacterEditorCenter,
-  renderCharacterFocus,
-  renderCharacterGrowthTab,
-  renderCharacterLinks,
-  renderCharacterPersonaTab,
-  renderCharacterProfileTab,
-  type CharacterEditorTab,
-} from './character-screen-templates';
-
-export type { CharacterEditorTab } from './character-screen-templates';
 import {
   lockedCategoryBadge,
   mergeUnlockedRoll,
@@ -125,6 +111,27 @@ import {
   type CharacterCardModel,
   type CharacterScreenModel,
 } from './character-catalog';
+import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
+import { CharacterGrowthData } from './character-growth-data';
+import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
+import {
+  bindCharacterScreenEvents,
+  type CharacterScreenEventHandlers,
+} from './character-screen-events';
+import {
+  rankCharacterCards,
+  renderCharacterAppearanceEditor,
+  renderCharacterCards,
+  renderCharacterCardStats,
+  renderCharacterCapabilitiesTab,
+  renderCharacterEditorCenter,
+  renderCharacterFocus,
+  renderCharacterGrowthTab,
+  renderCharacterLinks,
+  renderCharacterPersonaTab,
+  renderCharacterProfileTab,
+  type CharacterEditorTab,
+} from './character-screen-templates';
 // 成长看板（@since v3.36，task_061）：纯函数目录 + 视图模型形状（数据经 GrowthStatsPort 注入）。
 import {
   type GrowthExpEvent,
@@ -135,6 +142,10 @@ import {
 } from './growth-catalog';
 import { cloneAppearance } from './onboarding-catalog';
 import { PERSONA_PRESETS } from './persona-presets';
+
+export { EXP_GAINED_EVENT, EXP_PULSE_MS } from './character-experience';
+export type { ExpGainedDetail } from './character-experience';
+export type { CharacterEditorTab } from './character-screen-templates';
 
 export const CHARACTER_SCREEN_TAG = 'strat-character-screen';
 
@@ -155,6 +166,101 @@ export const PERSONA_SAVED_HINT_MS = 4000;
 /** 本屏需要的最小能力面：只要"发命令"与"订阅状态"，与 screens / panels 同一约定。 */
 export type CharacterScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'>;
 
+/**
+ * 「能力」tab 的清单快照与异步读取（@since task_217_03_02）。
+ *
+ * why 屏内缓存而不是每角色各取一次：端口一次给的是**全量清单**（七家内置，天然有界），
+ *   屏内按 kind 查同一份快照 ⇒ 32 个角色也只发**一次**请求，角色卡里也不复制整张表。
+ *
+ * why 有令牌（_token）：换端口 / 卸载时自增 ⇒ 在途回执回来时令牌已变，直接作废 ——
+ *   防止「旧端口的慢响应覆盖新端口的快照」与「卸载后陈旧回写」（perf + 正确性硬约束）。
+ */
+class CharacterCapabilityData {
+  private _port: AgentManifestPort | null = null;
+  private _manifests: readonly AgentManifestView[] | null = null;
+  private _error: string | null = null;
+  private _loading = false;
+  /** 在途令牌：端口替换 / 卸载时自增，旧回执一律作废。 */
+  private _token = 0;
+
+  get port(): AgentManifestPort | null { return this._port; }
+  get manifests(): readonly AgentManifestView[] | null { return this._manifests; }
+  get error(): string | null { return this._error; }
+  get loading(): boolean { return this._loading; }
+
+  /** 换端口 = 换真相源：快照 / 失败态 / 在途令牌全部重置。 */
+  setPort(value: AgentManifestPort | null): void {
+    this._port = value;
+    this._token += 1;
+    this._manifests = null;
+    this._error = null;
+    this._loading = false;
+  }
+
+  /** 按 agent 种类查快照里那一份（没命中 = null）。 */
+  manifestOf(kind: string | null): AgentManifestView | null {
+    if (kind === null || kind.length === 0 || this._manifests === null) return null;
+    return this._manifests.find((manifest) => manifest.kind === kind) ?? null;
+  }
+
+  /**
+   * 需要数据时调一次：已有快照 / 正在读 / 上次失败（等用户点重试）⇒ 都不重复发请求。
+   * 失败态不自动重试：反复重试一个 503（探测未启用）只会刷日志 —— 重试是用户的显式动作。
+   */
+  ensureData(context: CharacterCapabilityContext): void {
+    if (!this._port) return;
+    // 只有「能力」tab 激活时才去取（用户没开这个 tab 就不该产生这次请求）。
+    if (context.editorTab !== 'capabilities') return;
+    if (this._manifests !== null || this._loading || this._error !== null) return;
+    this.load(context);
+  }
+
+  /** 用户点「重试」：清掉失败态，重新读一次。 */
+  retry(context: CharacterCapabilityContext): void {
+    if (!this._port) return;
+    this._error = null;
+    this._manifests = null;
+    this._loading = false;
+    this.load(context);
+  }
+
+  private load(context: CharacterCapabilityContext): void {
+    const port = this._port;
+    if (!port) return;
+    this._loading = true;
+    const token = ++this._token;
+    void port
+      .list()
+      .then((manifests) => {
+        if (token !== this._token) return; // 陈旧回执：端口已换 / 已卸载
+        this._loading = false;
+        this._manifests = manifests;
+        this._error = null;
+        if (context.isConnected()) context.onUpdate();
+      })
+      .catch((error: unknown) => {
+        if (token !== this._token) return; // 同上
+        this._loading = false;
+        this._manifests = null;
+        this._error = error instanceof Error ? error.message : String(error);
+        if (context.isConnected()) context.onUpdate();
+      });
+  }
+
+  /** 卸载：作废在途回执（不写回任何状态）。 */
+  resetTransient(): void {
+    this._token += 1;
+    this._loading = false;
+  }
+}
+
+/** 能力数据的异步回调上下文（组件层给；数据层不碰 DOM 与命令）。 */
+interface CharacterCapabilityContext {
+  readonly editorTab: CharacterEditorTab;
+  readonly isConnected: () => boolean;
+  readonly onUpdate: () => void;
+}
+
 /** 自定义元素的对外形状（测试与挂载方按它断言）。 */
 export interface StratCharacterScreenElement extends HTMLElement {
   /** 注入的适配器；connected 之前或之后设置都生效。 */
@@ -170,6 +276,11 @@ export interface StratCharacterScreenElement extends HTMLElement {
    * 同口径：没接端口不是错误，屏照常可用）。
    */
   growthPort: GrowthStatsPort | null;
+  /**
+   * Agent 能力清单端口（@since task_217_03_02）：「能力」tab 的数据源（Adapter Manifest 只读投影）。
+   * 缺省 null = 能力区降级成「能力信息未接上」（与 appearancePort / growthPort 同口径：没接端口不是错误）。
+   */
+  agentManifestPort: AgentManifestPort | null;
   /** 强制重算重渲染。 */
   refresh(): void;
   /** 最近一次派生出的视图模型。 */
@@ -236,6 +347,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
       renameCharacter: () => this.renameCharacter(),
       randomizeAppearance: () => this.randomizeAppearance(),
       saveAppearance: () => this.saveAppearance(),
+      retryCapabilities: () => this.retryCapabilities(),
       onChange: (ev) => this.onChange(ev),
       onInput: (ev) => this.onInput(ev),
     };
@@ -266,6 +378,8 @@ export function defineCharacterScreen(): typeof HTMLElement {
 
     // —— 成长看板状态（@since v3.36，task_061）——
     private readonly _growth = new CharacterGrowthData();
+    // —— 能力清单状态（@since task_217_03_02）——
+    private readonly _capabilities = new CharacterCapabilityData();
     /** 全场总览排行键（等级 / 经验 / 完成率 / 活跃度；纯展示态，跨重渲染保留）。 */
     private _rankMode: GrowthRankMode = 'level';
     /** 人设草稿所属角色 id（换编辑对象即重置，与形象草稿同口径）。 */
@@ -310,6 +424,13 @@ export function defineCharacterScreen(): typeof HTMLElement {
     set growthPort(value: GrowthStatsPort | null) {
       // 换端口 = 换真相源；快照 / 缓存 / 不可用标记全部重置后重画。
       this._growth.setPort(value);
+      this.refresh();
+    }
+
+    get agentManifestPort(): AgentManifestPort | null { return this._capabilities.port; }
+    set agentManifestPort(value: AgentManifestPort | null) {
+      // 换端口 = 换真相源；快照 / 失败态 / 在途回执全部作废后重画（防旧端口回写覆盖新快照）。
+      this._capabilities.setPort(value);
       this.refresh();
     }
 
@@ -383,6 +504,8 @@ export function defineCharacterScreen(): typeof HTMLElement {
       this._nameError = null;
       // 成长看板（task_061）：缓存清空（在途回调被 isConnected 守门，卸载后不再重画）。
       this._growth.resetTransient();
+      // 能力清单（task_217_03_02）：作废在途回执（卸载后旧响应不许回写）。
+      this._capabilities.resetTransient();
     }
 
     refresh(): void {
@@ -545,6 +668,14 @@ export function defineCharacterScreen(): typeof HTMLElement {
       // 保存回读（task_059）：广播的 persona 与待确认草稿一致 → 清草稿 + 点亮「下次对话生效」。
       // 放在渲染前：本次重画就要看到清位后的 textarea 与提示。
       this.reconcilePersonaSave();
+      // 能力清单（task_217_03_02）：**先**发起读取再渲染 —— 否则本次重画看不到「读取中」
+      //   （请求是在渲染之后才发的，标志位来不及进模板）。屏内按 kind 查同一份快照，
+      //   32 个角色也只一次请求；读回按当前选择渲染，不做第二份表。
+      this._capabilities.ensureData({
+        editorTab: this._editorTab,
+        isConnected: () => this.isConnected,
+        onUpdate: () => this.forceRerender(),
+      });
       const model = this.model;
       const gains = this._experience.diff(model.cards);
       // 形象编辑面板的预览画布宿主跨重渲染存活（同向导口径）：先摘出，重画后放回。
@@ -634,8 +765,35 @@ export function defineCharacterScreen(): typeof HTMLElement {
                   detail: this.growthDetailOf(focus.id),
                   row: this._growth.rows?.find((r) => r.characterId === focus.id) ?? null,
                 })
-              : this.renderAppearanceEditor();
+              : this._editorTab === 'capabilities'
+                ? this.renderCapabilitiesTab(focus)
+                : this.renderAppearanceEditor();
       return renderCharacterEditorCenter(focus, this._editorTab, this.isPersonaDirty(), body);
+    }
+
+    /**
+     * 「能力」tab（@since task_217_03_02）：当前角色按 agentKind 查**同一份** Manifest 快照。
+     * why 不在角色卡里复制整张表：一份快照、七家，按 kind 取一行；换角色不换请求。
+     */
+    private renderCapabilitiesTab(focus: CharacterView): string {
+      const agentKind = focus.agentKind ?? null;
+      return renderCharacterCapabilitiesTab({
+        agentKind,
+        manifest: this._capabilities.manifestOf(agentKind),
+        portAvailable: this._capabilities.port !== null,
+        loading: this._capabilities.loading,
+        error: this._capabilities.error,
+      });
+    }
+
+    /** 能力读取失败后的显式重试（重试是用户动作，不自动重试 503）。 */
+    private retryCapabilities(): void {
+      this._capabilities.retry({
+        editorTab: this._editorTab,
+        isConnected: () => this.isConnected,
+        onUpdate: () => this.forceRerender(),
+      });
+      this.forceRerender();
     }
 
     /** 预设重套：预设覆写草稿（显式动作 = 用户要求的替换，043 同口径）；未保存前不落库。 */
@@ -910,6 +1068,11 @@ export interface MountCharacterScreenOptions {
   readonly appearance?: AppearancePreviewPort;
   /** 成长看板数据口（@since v3.36，task_061）；null/缺省 = 引导语降级。 */
   readonly growth?: GrowthStatsPort | null;
+  /**
+   * Agent 能力清单端口（@since task_217_03_02）：「能力」tab 的数据源。
+   * 缺省 / null = 能力区降级成「能力信息未接上」（不是「无能力」）。
+   */
+  readonly agentManifests?: AgentManifestPort | null;
 }
 
 export function mountCharacterScreen(
@@ -922,6 +1085,7 @@ export function mountCharacterScreen(
   element.adapter = deps;
   if (options.appearance) element.appearancePort = options.appearance;
   if (options.growth) element.growthPort = options.growth;
+  if (options.agentManifests) element.agentManifestPort = options.agentManifests;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订 + 清定时器 + 销毁预览实例，订阅与计时随之释放。
   return () => { element.remove(); };

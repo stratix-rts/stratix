@@ -189,7 +189,8 @@ describe('成长 tab：渲染 / 空态 / 数据注入', () => {
   test('第四 tab「成长」在列；激活后四区块各给引导语（空数据准则，不空白）', () => {
     const { screen, unmount } = mountScreen();
     const tabs = queryAll(screen, '[data-role="editor-tab"]');
-    expect(tabs.map((t) => t.getAttribute('data-tab'))).toEqual(['profile', 'persona', 'appearance', 'growth']);
+    // tab 列表：成长是第四项；第五项「能力」是 task_217_03_02 加的（不改本用例断言的成长位次）。
+    expect(tabs.map((t) => t.getAttribute('data-tab'))).toEqual(['profile', 'persona', 'appearance', 'growth', 'capabilities']);
     expect(tabs[3]!.textContent).toContain('成长');
 
     clickTab(screen, 'growth');
