@@ -1,0 +1,25 @@
+{
+  "group": "official-minimax",
+  "harness": "MiniMax 官方 Anthropic 兼容 API（经本机 New API MiniMax Portal 渠道）",
+  "model_requested": "MiniMax-M4",
+  "model_observed": "MiniMax-M4",
+  "transport": "http",
+  "status": "failed",
+  "started_at": "2026-12-05T15:33:48Z",
+  "completed_at": "2026-12-05T15:34:16Z",
+  "wallclock_ms": 27991,
+  "exit_code": 0,
+  "http_status": 200,
+  "usage": {
+    "input_tokens": 191,
+    "output_tokens": 2048,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 128,
+    "output_tokens_details": {
+      "thinking_tokens": 2048
+    }
+  },
+  "cost": null,
+  "error": "API 调用本身成功（HTTP 200，base_resp.status_code=0，curl exit 0），但模型未产出任何最终答案：响应 content 仅含 1 个 type=thinking 块（content types=['thinking']），没有 text 块；stop_reason=max_tokens，output_tokens=2048（其中 thinking_tokens=2048），全部 max_tokens=2048 预算被思考过程耗尽并截断。因此 answer.md 按规定写空文件，不做任何补答或重跑。cost 字段为 null：New API /v1/messages 响应体未返回任何计费字段，无实测数据，不估填。",
+  "command_semantics": "外层在 worktree 内用 curl 单次 POST http://127.0.0.1:3000/v1/messages （--config - 由 stdin 传入配置，Authorization: Bearer <secret-tool 取出的 New API key>，anthropic-version: 2023-06-01，content-type: application/json），请求体为 /tmp/task218-official-minimax/request.json：{\"model\":\"MiniMax-M4\",\"max_tokens\":2048,\"messages\":[{\"role\":\"user\",\"content\":\"<同题原文逐字>\"}]}。响应体原始字节写入 raw-output.txt，curl stderr 写入 stderr.txt，HTTP 状态码与退出码由 date/curl 实测记录。密钥仅存在于 shell 变量，用后 unset，未写入任何文件或 argv。"
+}
