@@ -14,9 +14,10 @@ import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import type { WorldState } from '../../../core/types';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
-import { McpToolError } from '../envelope';
+import { McpToolError, type McpEnvelope } from '../envelope';
+import { createDefaultMcpServer } from '../server';
 import { taskAssignTool, taskCancelTool, taskStatusTool } from '../tools/task';
-import type { McpHost } from '../types';
+import type { JsonRpcSuccessResponse, McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
   return createStore({
@@ -112,6 +113,31 @@ async function callAssign(
   const envelope = result.structuredContent as { ok: boolean; data: AssignData };
   expect(envelope.ok).toBe(true);
   return envelope.data;
+}
+
+/**
+ * 经统一 schema 门派单（task_201_06）：走 createDefaultMcpServer 的完整分发路径
+ * （协议层 → 注册表（注册时包装的 schema 门）→ 业务 handler），与 HTTP / stdio 同一条路。
+ * 拒收时不再以异常形式出现，而是 isError 信封 —— 拒收/放行都从 structuredContent 读。
+ */
+async function callAssignViaGate(
+  host: McpHost,
+  args: Record<string, unknown>
+): Promise<McpEnvelope<AssignData>> {
+  const server = createDefaultMcpServer(host);
+  const response = (await server.handlePayload({
+    jsonrpc: '2.0',
+    id: 'task-gate',
+    method: 'tools/call',
+    params: {
+      name: 'stratix_task_assign',
+      arguments: {
+        workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'], ...args,
+      },
+    },
+  })) as JsonRpcSuccessResponse;
+  const result = response.result as ToolCallResult;
+  return result.structuredContent as McpEnvelope<AssignData>;
 }
 
 async function callStatus(
@@ -557,8 +583,9 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
-  // ── 顶层未知字段运行期拒收（task_201_05：missionId camelCase 静默忽略真实事故）──
-  it('未知字段 missionId → invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
+  // ── 顶层未知字段运行期拒收（task_201_05 事故回归；task_201_06 起改经统一 schema 门验证：
+  //    词表检查已从 handler 收敛到注册表的统一门，测试必须从统一入口进来才打得着那道门）──
+  it('未知字段 missionId → 统一门 invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
     // 事故现场：编组任务在跑，调用方把 mission_id 手滑成 camelCase 的 missionId。
     const withMission = makeStore({
       missions: [
@@ -569,19 +596,16 @@ describe('stratix_task_assign / stratix_task_status', () => {
     const stop = runtime.start();
     try {
       const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
-      try {
-        await callAssign(host, {
-          character: 'ch_kimi',
-          prompt: '手滑传了 camelCase 关联键',
-          missionId: 'mission_live_1',
-        });
-        throw new Error('应当拒单');
-      } catch (error) {
-        const failure = error as McpToolError;
-        expect(failure.code).toBe('invalid_arguments');
-        // 话术要把调用方引回正确的键（mission_id 在合法词表里），不是一句干巴巴的"参数错了"。
-        expect(failure.hint).toContain('mission_id');
-      }
+      const envelope = await callAssignViaGate(host, {
+        character: 'ch_kimi',
+        prompt: '手滑传了 camelCase 关联键',
+        missionId: 'mission_live_1',
+      });
+      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      const failure = (envelope as { ok: false; error: { code: string; message: string; hint: string } }).error;
+      expect(failure.message).toContain('missionId');
+      // 话术要把调用方引回正确的键（mission_id 在合法词表里），不是一句干巴巴的"参数错了"。
+      expect(failure.hint).toContain('mission_id');
       // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），mission 原样未动。
       expect(withMission.getState().tasks ?? []).toEqual([]);
       expect(withMission.getState().missions?.[0]).toMatchObject({
@@ -593,7 +617,7 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
-  it('其余未知字段（含 camelCase 变体家族）一律 invalid_arguments，不做静默兼容', async () => {
+  it('其余未知字段（含 camelCase 变体家族）经统一门一律 invalid_arguments，不做静默兼容', async () => {
     const host = makeHost();
     for (const unknownKey of [
       'timeoutMs',
@@ -603,17 +627,50 @@ describe('stratix_task_assign / stratix_task_status', () => {
       'missionID',
       'foo',
     ]) {
-      try {
-        await callAssign(host, { character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1 });
-        throw new Error(`应当拒单：${unknownKey}`);
-      } catch (error) {
-        const failure = error as McpToolError;
-        expect(failure.code).toBe('invalid_arguments');
-        // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
-        expect(failure.message).toContain(unknownKey);
-      }
+      const envelope = await callAssignViaGate(host, {
+        character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1,
+      });
+      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
+      expect((envelope as { ok: false; error: { message: string } }).error.message).toContain(unknownKey);
     }
     expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey / idempotency_key 双别名经同一门放行（task_201_06）', async () => {
+    // 幂等键走内存查重：显式给空持久层（与既有幂等用例同做法），隔离测试不碰 SQLite。
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const fullFields = {
+      character: 'ch_kimi',
+      prompt: '统一门放行的全字段合同',
+      mission_id: null,
+      timeout_ms: 1_100_000,
+      idle_timeout_ms: 90_000,
+      max_output_events: 300,
+      workspace: { base_ref: 'HEAD', branch: 'stratix/gate', retain: true },
+      allowedPaths: ['src/app'],
+      forbiddenPaths: [],
+      verificationCommands: ['npm test'],
+      origin: 'agent',
+      driver: 'driver_gate',
+    };
+    // camelCase 幂等键路径（显式双别名合同的一侧 —— 与 missionId 手滑不同类，不得误伤）。
+    const viaCamel = await callAssignViaGate(host, { ...fullFields, idempotencyKey: 'req-gate-camel' });
+    expect(viaCamel.ok).toBe(true);
+    expect((viaCamel as { data: AssignData }).data).toMatchObject({
+      status: 'queued',
+      origin: 'agent',
+      idempotency_key: 'req-gate-camel',
+      driver: 'driver_gate',
+    });
+    // snake_case 别名路径。
+    const viaSnake = await callAssignViaGate(host, { ...fullFields, idempotency_key: 'req-gate-snake' });
+    expect(viaSnake.ok).toBe(true);
+    expect((viaSnake as { data: AssignData }).data).toMatchObject({
+      status: 'queued',
+      idempotency_key: 'req-gate-snake',
+    });
+    expect(store.getState().tasks ?? []).toHaveLength(2);
   });
 
   it('合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段）', async () => {
