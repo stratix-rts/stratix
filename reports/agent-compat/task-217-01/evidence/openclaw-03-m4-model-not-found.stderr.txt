@@ -1,0 +1,4 @@
+[model-fallback/decision] model fallback decision: decision=candidate_failed requested=minimax-portal/MiniMax-M4 candidate=minimax-portal/MiniMax-M4 reason=model_not_found next=none
+[state/agent-db] agent database clean-close receipt: written; agent=main
+Unknown model: minimax-portal/MiniMax-M4. Run `openclaw models list --refresh --provider minimax-portal` to inspect this provider's model choices, then retry with a model supported by your account.
+[openclaw] log file append failed; records dropped; check that the path is a writable regular file; file=openclaw-2026-12-05.log

@@ -1,0 +1,4 @@
+kimi version 2.9.0
+• I need respond exactly token nothing else, no tools. Should comply. Response PONG-217-K3.
+
+To resume this session: kimi -r session_5b246a04-d459-4a66-b2d6-c412a060fe08
