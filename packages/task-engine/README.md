@@ -1,6 +1,6 @@
 # @stratix/task-engine
 
-Stratix 任务域的纯 TypeScript 包。包含 task/mission 状态机、mission brief 与依赖判定、副本隔离、优先级/WIP 就绪队列、G1 写范围合同归一、G2 纯写范围审计，以及 Agent 结果信封和既有测试计数解析。
+Stratix 任务域的纯 TypeScript 包。包含 task/mission 状态机、mission brief 与依赖判定、动态拆解（父任务 → 子任务 DAG）、副本隔离、优先级/WIP 就绪队列、G1 写范围合同归一、G2 纯写范围审计，以及 Agent 结果信封和既有测试计数解析。
 
 ## 独立命令
 
@@ -31,3 +31,57 @@ npm run build
 - G1 要求非空 allowedPaths 与 verificationCommands，并拒绝绝对路径、反斜杠、空段、`.`、`..` 和 `.git`；G2 先判 forbidden，再判 allowed，越界集合稳定去重排序。
 - LRA 的模板版本与 `required_for_completion` 对应这里的显式 brief、合同与验证硬门；本包不新增模板渲染器。
 - LRA 的 session_id、孤儿锁和父子锁继承留待后续锁任务；本包不提前实现锁系统或自造任务流程。
+
+## 动态拆解（父任务 → 子任务 DAG）
+
+粗需求先拆成 2–6 个有完整合同的子任务，形成客户端 key 的 DAG，子任务全部 `done` 后父任务才允许聚合验收。与 LRA `split_task` 语义的取舍：只移植"父带子、按计划创建"的结构，**不复制其"父任务完成后才释放子任务"的旧口径**——这里父任务先拆、子任务执行、最后父任务聚合验收；且 LRA 对非法拆解项悄悄降级成 "Part N"，这里一律结构化拒绝。core/MCP 只需调用下面三个纯函数，不必复制校验/DAG/聚合规则。
+
+```ts
+import {
+  evaluateParentMissionCompletion,
+  materializeMissionDecomposition,
+  validateMissionDecomposition,
+} from '@stratix/task-engine';
+
+// 1) 拆解合同校验：2..6 个子任务；key 稳定唯一、title 非空、四段 brief（
+//    requirements/acceptance/deliverables/constraints）trim 后全非空；
+//    dependsOnKeys 只能引用本次拆解内的其他 key（无自/重复/未知依赖、无环）。
+//    非法输入一次性聚合成 issues 返回，不悄悄丢弃；归一化计划保留输入顺序，
+//    合法空 unitIds 仍表示待指派草稿。
+const validation = validateMissionDecomposition([
+  {
+    key: 'schema', title: '定表结构', unitIds: [],
+    brief: {
+      requirements: '给出表结构', acceptance: '评审通过',
+      deliverables: 'schema.md', constraints: '只在 worktree 内改',
+    },
+  },
+  {
+    key: 'import', title: '跑导入', unitIds: ['unit_1'],
+    brief: { /* 同上四段 */ },
+    dependsOnKeys: ['schema'], // 客户端 key 的 DAG 边
+  },
+]);
+if (!validation.ok) throw new Error(JSON.stringify(validation.issues));
+
+// 2) 物化（纯函数，不改传入对象）：子任务经 createMission 构造，带 parentId、
+//    缺省继承父任务 instanceId/priority、同一 createdAt；dependsOnKeys 映射成真实
+//    mission id。父任务带可审计 decomposition 记录（拆解时间戳 + 按输入顺序的
+//    key/missionId 映射），父子关系与依赖图重进状态后仍可完整审计。
+//    id 映射缺失/多余/重复/含父 id、终态父任务、重复拆解一律结构化拒绝，不产半棵树。
+const result = materializeMissionDecomposition({
+  parent,
+  plan: validation.plan,
+  missionIds: { schema: 'mission_a1', import: 'mission_b2' }, // 每个 key 一个新 id
+  at: Date.now(),
+});
+if (!result.ok) throw new Error(JSON.stringify(result.issues));
+const { parent: nextParent, children } = result; // children[1].dependsOn === ['mission_a1']
+
+// 3) 父聚合验收门：同 instance（legacy 按 DEFAULT_INSTANCE_ID 归一）且
+//    parentId === 父 id 的子任务必须全部 phase === 'done'；cancelled 不算完成。
+//    无子任务的既有 mission 保持可完成；拒绝时返回全部未完成子任务 id，供上层形成
+//    children-incomplete 证据；本函数不改任何 phase。
+const gate = evaluateParentMissionCompletion(nextParent, [...children, ...otherMissions]);
+if (!gate.allowed) throw new Error(`children-incomplete: ${gate.incompleteChildIds.join(', ')}`);
+```
