@@ -25,7 +25,11 @@ import {
   type CustomDetectionTarget,
 } from '../app/services/agent-detector';
 import type { CliChatEventEnvelope, CliChatRunRequest } from '../app/services/chat-transport-bridge';
-import { createTransportFor, createTransportForCustomAgent } from '../app/services/cli-transport';
+import {
+  createNodeProcessFactory,
+  createTransportFor,
+  createTransportForCustomAgent,
+} from '../app/services/cli-transport';
 import { createNodeExec } from '../app/services/node-exec';
 // agent 健康事件表 IPC（@since v3.30，task_054）：DAO 与 game:saveHealthEvent 通道
 // （写入时机在渲染层 health-monitor，这里只做形状校验 + 落库；insert 内部自带建表兑底）。
@@ -482,8 +486,14 @@ function broadcastDetectedAgents(): void {
 
 /**
  * 设置 IPC 处理程序
+ *
+ * @since task_244_03 —— **导出**（原先是模块私有函数）。
+ *   why 导出：chat:run 的 PID namespace 装配（真实外部 CLI 路径必须显式接 `pidNamespace: true`）
+ *   需要被单测直接验证（src/electron/__tests__/chat-run-pid-namespace.test.ts）。
+ *   单测只调本函数注册处理器，**不跑** initializeServices / createWindow / startAgentDetection
+ *   （那三步会连真实服务与窗口），故导出本函数不改变任何运行时行为。
  */
-function setupIPC() {
+export function setupIPC() {
   // ==================== 本地 CLI agent 检测 IPC ====================
   // 渲染层启动时拉一次快照（补上「订阅之前就检测完」的那部分），之后靠推送更新。
   ipcMain.handle('agent:detected:snapshot', async () => detectedAgents);
@@ -834,6 +844,16 @@ function setupIPC() {
         mainWindow.webContents.send('chat:event', envelope);
       };
       try {
+        // PID namespace 隔离（@since task_244_03）：Electron 主进程拉起的**真实外部 CLI**
+        //   与 service worker（src/stratix-gateway/service/task-execution.ts:125）走**同一份合同** ——
+        //   cli-transport/pid-namespace-command.ts 的 bwrap 包裹 + 内层守卫自检（参数只此一份，不复制）。
+        //   fail closed：非 Linux / 宿主 ns 读不到 / bwrap 缺失 / ns 建立失败 ⇒ **拒绝执行**，
+        //   绝不退回「宿主直跑原命令」；失败经 transport 的 error 事件回渲染层（不是白屏）。
+        //   why 在这里造工厂（而不是让 transport 用缺省工厂）：缺省工厂 = 宿主直跑，
+        //   本路径必须显式 opt-in，与 service worker 口径一致。
+        //   demo / 离线替身语义不变：STRATIX_DEMO 的命令替换发生在工厂内部（node-process.ts），
+        //   替换后再被包裹；显式注入的 fake 工厂（单测）不经这里。
+        const processFactory = createNodeProcessFactory({ pidNamespace: true });
         // task_056：自定义段（custom:<id>）按注册行动态造 transport；注册行不在了 → 拒发（错误
         // 事件回渲染层）。内置五家照旧查静态注册表。sessionId 对自定义段强制置空：
         // 注册模板没有会话恢复语义，每轮新会话（渲染层 adapter 同一约定）。
@@ -855,10 +875,16 @@ function setupIPC() {
                     runCmdTemplate: registration.runCmdTemplate,
                     outputParser: registration.outputParser,
                   },
-                  { logger: (line) => console.log(`[chat:${runId}] ${line}`) }
+                  {
+                    factory: processFactory,
+                    logger: (line) => console.log(`[chat:${runId}] ${line}`),
+                  }
                 );
               })()
-            : createTransportFor(kind, {}, { logger: (line) => console.log(`[chat:${runId}] ${line}`) });
+            : createTransportFor(kind, {}, {
+                factory: processFactory,
+                logger: (line) => console.log(`[chat:${runId}] ${line}`),
+              });
         for await (const event of transport.spawn(request.prompt, {
           sessionId: customId !== null ? null : (request.sessionId ?? null),
           signal: controller.signal,

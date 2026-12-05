@@ -17,6 +17,11 @@ import { readlinkSync } from 'fs';
 
 import { createNodeProcessFactory } from '../services/cli-transport/node-process';
 import {
+  createTransportFor,
+  createTransportForCustomAgent,
+} from '../services/cli-transport';
+import type { ProcessFactory } from '../services/cli-transport/transport';
+import {
   buildPidNamespaceInvocation,
   PID_NAMESPACE_BWRAP_ARGS,
   PID_NAMESPACE_BWRAP_BINARY,
@@ -292,4 +297,63 @@ describe('PID namespace 包裹（fail closed · 真 spawn）', () => {
       expect(result.stdout).toBe('OK');
     }
   );
+});
+
+// ============================================================================
+// 4. 注入语义（@since task_244_03：Electron 主进程 chat:run 也走同一份合同）
+// ============================================================================
+
+describe('PID namespace 与「显式注入的替身」的关系', () => {
+  /** 记录式假工厂：离线测试替身用它顶掉真实 spawn。 */
+  function recordingFactory(): { factory: ProcessFactory; calls: { command: string; args: readonly string[] }[] } {
+    const calls: { command: string; args: readonly string[] }[] = [];
+    const factory: ProcessFactory = (command, args) => {
+      calls.push({ command, args: [...args] });
+      return {
+        stdout: {
+          async *[Symbol.asyncIterator](): AsyncIterator<string> {
+            /* 空 */
+          },
+        },
+        stderr: {
+          async *[Symbol.asyncIterator](): AsyncIterator<string> {
+            /* 空 */
+          },
+        },
+        exit: Promise.resolve(0),
+        killTree: () => undefined,
+      };
+    };
+    return { factory, calls };
+  }
+
+  it('显式注入的假工厂原样生效（不被 bwrap 包裹）—— 离线替身语义保留', async () => {
+    const { factory, calls } = recordingFactory();
+    const transport = createTransportFor('claude-code', {}, { factory });
+
+    for await (const _event of transport.spawn('hi')) {
+      /* 事件内容本单不关心 */
+    }
+
+    expect(calls).toHaveLength(1);
+    // 注入优先：拿到的是**原命令**，不是 bwrap（注入即「显式离线替身」语义）。
+    expect(calls[0]?.command).not.toBe(PID_NAMESPACE_BWRAP_BINARY);
+    expect(calls[0]?.command).toContain('claude');
+  });
+
+  it('自定义 agent 的注入工厂同样原样生效（不被 bwrap 包裹）', async () => {
+    const { factory, calls } = recordingFactory();
+    const transport = createTransportForCustomAgent(
+      { id: 'demo', runCmdTemplate: 'demo-cli {prompt}', outputParser: 'plain' },
+      { factory }
+    );
+
+    for await (const _event of transport.spawn('hi')) {
+      /* 事件内容本单不关心 */
+    }
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toBe('demo-cli');
+    expect(calls[0]?.args).toEqual(['hi']);
+  });
 });
