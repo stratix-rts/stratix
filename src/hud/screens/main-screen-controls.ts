@@ -123,7 +123,27 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       const worldSyncDetail = document.createElement('span');
       worldSyncDetail.className = 'hud-worldsync-detail';
       worldSyncStrip.append(worldSyncLabel, worldSyncDetail);
-      rootEl.append(worldSyncStrip);
+      /**
+       * 挂载位（@since task_237 R4）：**顶栏正下方**，不是 .hud-root 的末尾。
+       *
+       * why 挪位置（R3 被父会话真看图打回的事实）：R2 把状态条挂在 .hud-root 末尾，
+       *   而窄屏（≤700px）时顶栏 / 状态条都退成文档流里的块 —— 挂在末尾 ⇒ 它排在
+       *   整条流的最下面（底栏之后），640px 窄屏首屏只剩网关横幅，状态条**被排到可视区之外**
+       *   （DOM 上 hidden=false，但用户看不见 —— 异常提示等于没有）。
+       *   挂到顶栏后面 ⇒ 窄屏时它在**真实流的顶部**（首屏可见）。
+       *
+       * why 桌面版面不变：桌面（>700px）状态条是**绝对定位**（顶位由 --hud-banner-h 让位决定），
+       *   DOM 顺序不参与定位 ⇒ 顶位、横向居中、让位量都与 R2 一致（R4 回归里钉住这一点）。
+       *
+       * why 不怕后挂的左/右栏盖住它：状态条提到 banner 档（与网关横幅同档），
+       *   而左/右栏是 panel 档 ⇒ 状态条恒在上（详见 main-screen-style 的层位注释）。
+       */
+      const topbarEl = rootEl.querySelector('[data-role="topbar"]');
+      if (topbarEl?.nextSibling) {
+        rootEl.insertBefore(worldSyncStrip, topbarEl.nextSibling);
+      } else {
+        rootEl.append(worldSyncStrip);
+      }
       /** 把某一态画出来（live ⇒ 收起状态条）。 */
       const syncWorldSyncStrip = (status: WorldSyncStatus): void => {
         const text = worldSyncStatusText(status);

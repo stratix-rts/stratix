@@ -296,7 +296,12 @@ export const MAIN_SCREEN_STYLE = `
      颜色随态变（accent / warn / danger）。可信（live）时整条隐藏 —— 那时真相就在画布上。
      why 居中而不是角上：它说的是**整块画布**的可信度，角件会被误读成局部告警。
      @since task_237 R2：这条与**网关横幅**都在顶栏正下方居中 —— R1 的状态条与横幅同位，
-     真机叠字（状态条穿过横幅文字与「重试」按钮）。改法是**让位**（见下面的 [data-banner="on"]）。 */
+     真机叠字（状态条穿过横幅文字与「重试」按钮）。改法是**让位**（见下面的 [data-banner="on"]）。
+     @since task_237 R4：档位从 panel 提到 **banner** —— 状态条与网关横幅同属「顶中横幅带」
+     （同一条带上的两段提示，横向要压得住左/右栏的顶行；R4 把状态条挂到顶栏后面 ——
+     DOM 顺序前移，若仍留在 panel 档就会被后挂的左/右栏面板盖住尾巴）。
+     同档位时**后挂的网关横幅仍压状态条**（#hud-side 里横幅在 #hud-root 之后）⇒
+     状态条**永远遮不到横幅的「重试」按钮**。 */
   .hud-worldsync-strip {
     position: absolute;
     left: 50%;
@@ -305,7 +310,7 @@ export const MAIN_SCREEN_STYLE = `
        why 缝是 8px：网关横幅自己的顶距也是「顶栏下沿 + 8px」（TOPBAR_METRICS.heightPx + 8）——
        两条提示的基准线一致，叠不叠只取决于让位量。横幅不在时这就是 R1 的位置（版面不动）。 */
     top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--srf-spacing-sm));
-    z-index: ${zVar('panel')};
+    z-index: ${zVar('banner')};
     display: flex;
     align-items: center;
     gap: var(--srf-spacing-sm);
@@ -427,26 +432,37 @@ export const MAIN_SCREEN_STYLE = `
       height: auto;
       max-height: none;
     }
-    /* 窄屏：状态条也退成文档流里的一块（顶栏不再绝对定位 ⇒ 顶栏高度变量不再等于实际占位）。
-       why 退成流里就不与横幅叠：横幅是覆盖层里的绝对定位件（盖在流的顶部），
-       状态条是流的**最后**一块（跟在底栏之后）⇒ 两者天然错开。
+    /* 窄屏（R4）：状态条回到**真实流的顶部** —— 顶栏正下方的一块，**不是流的末尾**。
+       why 不用绝对定位：窄屏顶栏会**换行**（--hud-topbar-h=40 只是下限，不是实高），
+         绝对定位的顶位会压到顶栏第二行；跟着顶栏在流里 ⇒ 顶位永远在顶栏下沿之下。
+       why 不是「流末尾」（R3 被父会话真看图打回的原因）：R2 把状态条退成流的**最后**一块
+         （跟在底栏之后）⇒ 640px 窄屏首屏只剩网关横幅，状态条被排到可视区之外 ——
+         DOM 上 hidden=false，但用户看不见（异常提示等于没有）。
+         R4 把它挂到顶栏后面（main-screen-controls 的挂载位）⇒ 窄屏时它在真实流的顶部，首屏可见。
        max-width:100% + min-width:0（见上）⇒ 长文案截断而不是横向溢出。 */
     .hud-worldsync-strip {
       position: static;
       transform: none;
       margin: var(--srf-spacing-sm) auto 0;
+      /* fit-content：块级元素默认撑满整行（640px 一条通栏药丸，不像「提示」）；
+         fit-content 让它贴着文案宽度，超长时由 max-width:100% 收口（再靠 ellipsis 截断）。 */
+      width: fit-content;
       max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
     }
-    /* 窄屏 + 横幅亮出：把流里的位置再压到横幅下沿之下 ——
-       why 不靠「流够长」：窄屏内容少时流可能很短，状态条会顶到横幅那条带上。
-       压的量 = 横幅自己的顶距（顶栏高 + 8px）+ 横幅实高 + 8px 缝
-       （--hud-topbar-h 与横幅用的是同一个事实源 TOPBAR_METRICS.heightPx）。 */
+    /* 窄屏 + 横幅亮出：状态条让到**横幅下沿之下**（让位量 = 横幅实高 --hud-banner-h）。
+       why 两条 8px 缝：一条补「横幅顶距（顶栏高 + 8px）超出顶栏下沿」的那 8px，
+         一条是两条提示之间的可视缝 ⇒ 窄屏下两条提示**上下分离**，不叠字、不遮「重试」。
+       why 加模式状态条让位（--srf-mode-strip-h）：横幅的顶距里含它（横幅顶 = 模式条 + 顶栏 + 8px），
+         状态条要压到横幅下沿之下就必须把这一项算进去。
+       why 用 margin-top（不是 top）：状态条在流里，margin 才真正占位（相对偏移不挤动流）。 */
     .hud-worldsync-strip[data-banner="on"] {
       margin-top: calc(
-        var(--hud-topbar-h)
+        var(--hud-banner-h, 0px)
         + var(--srf-spacing-sm)
-        + var(--hud-banner-h, 0px)
         + var(--srf-spacing-sm)
+        + var(--srf-mode-strip-h, 0px)
       );
     }
     /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
