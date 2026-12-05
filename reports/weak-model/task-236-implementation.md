@@ -173,3 +173,10 @@ R1 报告原文写的是「一次通过=是（自报初值）/ 返修轮数=0（
 | 指标如实记一次通过=否 / 返修=1 / 越界=1 | ✅ 见 §0、§0.1（并作废 R1 的不实初值，见 §6.1） |
 | 报告补上一轮 task id / G2 failureCode / 越界文件 / 本轮被授权原因 | ✅ 上一轮 task id = `task_1796493571707_13`；failureCode = `write_scope_violation`；越界文件 = `src/hud/panels/task-board-catalog.ts`；被授权原因见 §0.2（父副驾修正首轮遗漏的写范围） |
 | worker commit 字段不猜本轮 commit | ✅ 见 §6.3 |
+
+## 8. 父会话最终复核
+
+- R2 任务 `task_1796494139482_16` completed，G2 passed，R2 越界 0；R2 结果信封 commit=`743e53c6938549804e23d534adb260668a24f3f9`。
+- 父会话相关回归：7 suites / 107 passed / 0 failed；三向 typecheck 均 exit 0。
+- 父会话全量 Jest：447 suites，6956 passed / 6 skipped / 0 failed（6962 total）。
+- G5：`reports/ui-ab/2026-12-06/task-236/verdict.md` 与 `ab-rts.png` 已留档；父会话实际读图，B 胜出。
