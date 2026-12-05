@@ -59,6 +59,21 @@ export {
 } from './adapters/opencode';
 
 export {
+  ADAPTER_MANIFEST_EVIDENCE,
+  CAPABILITY_EVIDENCE_STATUSES,
+  isCapabilityEvidenceStatus,
+  manifestForKind,
+  projectAdapterManifest,
+  withProbeFacts,
+  type AdapterCapabilities,
+  type AdapterManifest,
+  type AdapterManifestSource,
+  type CapabilityClaim,
+  type CapabilityEvidenceStatus,
+  type ManifestValueField,
+} from './manifest';
+
+export {
   createNodeProcessFactory,
   killTree,
   type NodeProcessFactoryOptions,

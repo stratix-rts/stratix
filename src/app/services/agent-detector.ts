@@ -211,58 +211,227 @@ function firstNonEmptyLine(output: string): string | null {
   return line ?? null;
 }
 
+// ============================================================================
+// 安装来源分类（纯函数；task_217_02_01 读侧合同）
+// ============================================================================
+
+/** 安装来源词表：由**启动路径事实**分类，不凭文档断言、不硬编码某台机器的布局。 */
+export type InstallSourceKind =
+  /** mise 管理的安装（installs / shims / command-wrappers 路径）。 */
+  | 'mise'
+  /** 系统路径（/usr/bin、/usr/local/bin、/bin 等）。 */
+  | 'system-path'
+  /** npx 运行器（dsh 这类按需拉包执行的入口）。 */
+  | 'npx-runner'
+  /** npm 包 bin（node_modules/.bin，且不在 mise 之下）。 */
+  | 'npm-global'
+  /** 路径存在但不属于任何已知模式 —— 来源未定，调用方按 unknown 处理。 */
+  | 'other';
+
+/** 安装来源分类结论。kind=null = 没有路径可分类（未装 / 未定位到）。 */
+export interface InstallSourceClassification {
+  readonly kind: InstallSourceKind | null;
+  /** 一句话依据（有界，无秘密）。 */
+  readonly note: string | null;
+}
+
+/** 系统路径前缀（POSIX；win32 的 System32 不在探测目标里，先不扩词表）。 */
+const SYSTEM_PATH_PREFIXES: readonly string[] = [
+  '/usr/bin/',
+  '/usr/local/bin/',
+  '/usr/sbin/',
+  '/usr/local/sbin/',
+  '/sbin/',
+  '/bin/',
+];
+
 /**
- * 探测单个 agent：先 which 定位，再跑一次版本命令。
+ * 从 which 给出的启动路径分类安装来源。
+ * why 只看**启动路径文本**、坚决不 readlink：which 给出的路径本身就是「启动入口」事实；
+ *   跟随符号链接会把 wrapper（mise shim / command-wrapper）一路解析到分发器，
+ *   反而把来源搞错（例：把 `~/.local/share/mise/shims/kimi` readlink 成 mise 自身的二进制，
+ *   得出「装在 /usr/bin/mise」这种荒谬结论）。启动入口 = 用户实际会跑的那个路径。
+ * why 顺序固定：同一物理路径可能命中多条模式（如 mise installs 下的 node_modules/.bin），
+ *   先判更具体的来源（npx 入口 → mise → npm bin → 系统路径），后到的不覆盖先到的。
+ */
+export function classifyInstallSource(path: string | null | undefined): InstallSourceClassification {
+  if (typeof path !== 'string' || path.length === 0) return { kind: null, note: null };
+  // 统一分隔符与大小写再匹配（win32 反斜杠 / 大小写不敏感文件系统都能命中同一词表）。
+  const normalized = path.replace(/\\/g, '/').toLowerCase();
+  const segments = normalized.split('/');
+  const basename = segments[segments.length - 1] ?? '';
+  if (basename === 'npx') {
+    return { kind: 'npx-runner', note: 'npx 运行器路径（按需拉包执行的入口）' };
+  }
+  if (
+    normalized.includes('/.local/share/mise/') ||
+    normalized.includes('/.mise/') ||
+    /\/mise\/(?:shims|installs|command-wrappers)\//.test(normalized)
+  ) {
+    return { kind: 'mise', note: 'mise 管理的安装（installs / shims / command-wrappers 路径）' };
+  }
+  if (normalized.includes('/node_modules/.bin/')) {
+    return { kind: 'npm-global', note: 'npm 包 bin（node_modules/.bin）' };
+  }
+  if (SYSTEM_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return { kind: 'system-path', note: '系统路径（/usr*/bin、/bin 等）' };
+  }
+  return { kind: 'other', note: '路径不属于已知来源模式（mise / 系统 / npm / npx）' };
+}
+
+// ============================================================================
+// 探测诊断（有界 + 脱敏；task_217_02_01 读侧合同）
+// ============================================================================
+
+/** 单条诊断长度上限：诊断来自外部命令输出，必须有界（perf：进状态的数据不许无界）。 */
+export const MAX_PROBE_DIAGNOSTIC_LEN = 160;
+
+/** 单次探测最多保留几条诊断（每个阶段至多一条，这里再兜一道硬上限）。 */
+export const MAX_PROBE_DIAGNOSTICS = 4;
+
+/**
+ * 可能携带秘密的行文模式：命中即整段替换为 [redacted]。
+ * why 宁滥勿缺：诊断只该回答「探测为什么失败」，任何 key/token/cookie 形状都不许落地。
+ */
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /\b(?:sk|pk)-[A-Za-z0-9_-]{8,}/g,
+  /\b(?:api[-_]?key|token|secret|password|passwd|cookie|authorization|credential)[a-z0-9_-]*\s*[=:：]\s*\S+/gi,
+  /\bBearer\s+\S+/gi,
+];
+
+/**
+ * 把一段外部输出压成**有界、脱敏**的单行诊断。
+ * 口径：只取首个非空行 → 秘密形状整段涂掉 → 超长截断（尾部加省略号）。
+ */
+export function sanitizeDiagnosticLine(text: string): string | null {
+  const line = firstNonEmptyLine(text);
+  if (!line) return null;
+  let safe = line;
+  for (const pattern of SECRET_PATTERNS) {
+    safe = safe.replace(pattern, '[redacted]');
+  }
+  return safe.length > MAX_PROBE_DIAGNOSTIC_LEN ? `${safe.slice(0, MAX_PROBE_DIAGNOSTIC_LEN)}…` : safe;
+}
+
+// ============================================================================
+// 探测读回（DetectedAgent + 安装来源 + 诊断；core 形状零改动）
+// ============================================================================
+
+/**
+ * 一次探测的**读回**：既有 DetectedAgent 原样在内（消费者兼容），旁边挂安装来源分类
+ * 与有界脱敏诊断。why 不扩 core 的 DetectedAgent：那是随 WorldState 全量广播的形状，
+ * 加字段等于给两侧广播扩容；读侧扩展只给需要的调用方（Manifest 投影等）按需取用。
+ */
+export interface AgentProbeReadback {
+  /** 既有检测结论（与 detectAgent 的返回逐字段一致）。 */
+  readonly detection: DetectedAgent;
+  /** 启动路径的安装来源分类（path 为 null 时 kind 也是 null）。 */
+  readonly installSource: InstallSourceClassification;
+  /** 有界脱敏诊断（每阶段至多一条；干净成功 = 空数组）。 */
+  readonly diagnostics: readonly string[];
+}
+
+/**
+ * 探测单个 agent 的完整内部流程（先 which 定位，再跑一次版本命令），产出读回。
  * why 分两步而不是一条 `claude --version` 了事：
  *   没装时版本命令会报 "command not found"（各家文案还不一样），
  *   先 which 才知道「到底装没装」，报错文案与退出码也更可预期。
- * 语义：
+ * 语义（detectAgent 与 detectAgentReadback 共用同一份，不许漂移）：
  *   - which 失败（非 0）→ 未装（not-installed），**不再**跑版本命令（装了才谈版本）；
  *   - which 成功 → 已确认安装（installed=true），版本命令超时/失败只影响 version，不影响"装没装"；
  *   - 任一步超时 → status='timeout'（安装状态未确认，除非 which 已成功）。
+ * 诊断边界：每阶段至多一条、单条有界、秘密涂掉 —— stderr/stdout 摘要只留状态，不留秘密。
  */
-export async function detectAgent(
-  target: AgentDetectionTarget,
-  options: DetectAgentOptions
-): Promise<DetectedAgent> {
+async function probeAgent(target: AgentDetectionTarget, options: DetectAgentOptions): Promise<AgentProbeReadback> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DETECTION_TIMEOUT_MS;
   const whichCommand = options.whichCommand ?? defaultWhichCommand();
   const base = { kind: target.kind, tier: target.tier } as const;
+  const diagnostics: string[] = [];
+  const pushDiag = (line: string | null): void => {
+    if (line && diagnostics.length < MAX_PROBE_DIAGNOSTICS) diagnostics.push(line);
+  };
+  const describeOutcome = (prefix: string, outcome: ExecOutcome): string =>
+    sanitizeDiagnosticLine(outcome.stderr) ?? sanitizeDiagnosticLine(outcome.stdout) ?? prefix;
+  const finish = (detection: DetectedAgent): AgentProbeReadback => ({
+    detection,
+    installSource: classifyInstallSource(detection.path),
+    diagnostics,
+  });
 
   // —— 第一步：定位二进制 ——
   const located = await runGuarded(options.execFn, whichCommand, [target.binary], timeoutMs);
   if (located.kind === 'timeout') {
-    return { ...base, installed: false, status: 'timeout', version: null, path: null };
+    pushDiag(`which ${target.binary} 超时（安装状态未确认）`);
+    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null });
   }
   if (located.kind === 'failed') {
-    return { ...base, installed: false, status: 'failed', version: null, path: null };
+    pushDiag(`which ${target.binary} 执行失败`);
+    return finish({ ...base, installed: false, status: 'failed', version: null, path: null });
   }
   if (located.outcome.timedOut) {
-    return { ...base, installed: false, status: 'timeout', version: null, path: null };
+    pushDiag(`which ${target.binary} 被执行方判超时`);
+    return finish({ ...base, installed: false, status: 'timeout', version: null, path: null });
   }
   if (located.outcome.code !== 0) {
-    return { ...base, installed: false, status: 'not-installed', version: null, path: null };
+    pushDiag(describeOutcome(`which ${target.binary} exit ${located.outcome.code}`, located.outcome));
+    return finish({ ...base, installed: false, status: 'not-installed', version: null, path: null });
   }
   const path = firstNonEmptyLine(located.outcome.stdout);
   if (!path) {
     // which 说成功却没给路径：环境异常（PATH 被改坏 / which 被替身），不能当成"装了"。
-    return { ...base, installed: false, status: 'failed', version: null, path: null };
+    pushDiag(`which ${target.binary} exit 0 但无路径输出`);
+    return finish({ ...base, installed: false, status: 'failed', version: null, path: null });
   }
 
   // —— 第二步：读版本（用解析出的绝对路径，避免 PATH 歧义）——
   const versioned = await runGuarded(options.execFn, path, target.versionArgs, timeoutMs);
   if (versioned.kind === 'timeout') {
-    return { ...base, installed: true, status: 'timeout', version: null, path };
+    pushDiag(`${path} ${target.versionArgs.join(' ')} 超时（安装已确认，版本未知）`);
+    return finish({ ...base, installed: true, status: 'timeout', version: null, path });
   }
   if (versioned.kind === 'failed') {
-    return { ...base, installed: true, status: 'failed', version: null, path };
+    pushDiag(`${path} ${target.versionArgs.join(' ')} 执行失败`);
+    return finish({ ...base, installed: true, status: 'failed', version: null, path });
   }
   if (versioned.outcome.timedOut) {
-    return { ...base, installed: true, status: 'timeout', version: null, path };
+    pushDiag(`${path} ${target.versionArgs.join(' ')} 被执行方判超时（安装已确认，版本未知）`);
+    return finish({ ...base, installed: true, status: 'timeout', version: null, path });
   }
-  // 版本命令非 0 退出不影响"装没装"：路径已确认存在，只是版本读不出来。
+  if (versioned.outcome.code !== 0) {
+    // 版本命令非 0 退出不影响"装没装"：路径已确认存在，只是版本读不出来。
+    // 与既有口径逐字节一致：非 0 退出仍尝试从输出解析版本（有的 CLI 版本走 stderr）。
+    pushDiag(describeOutcome(`${path} ${target.versionArgs.join(' ')} exit ${versioned.outcome.code}`, versioned.outcome));
+    const failedVersion = parseVersion(versioned.outcome.stdout) ?? parseVersion(versioned.outcome.stderr);
+    return finish({ ...base, installed: true, status: 'installed', version: failedVersion, path });
+  }
   const version = parseVersion(versioned.outcome.stdout) ?? parseVersion(versioned.outcome.stderr);
-  return { ...base, installed: true, status: 'installed', version, path };
+  if (!version) {
+    pushDiag(describeOutcome('版本输出无法解析', versioned.outcome));
+  }
+  return finish({ ...base, installed: true, status: 'installed', version, path });
+}
+
+/**
+ * 探测单个 agent（既有入口，语义与返回形状零变更）。
+ * 需要安装来源分类 / 诊断的调用方走 {@link detectAgentReadback}。
+ */
+export async function detectAgent(
+  target: AgentDetectionTarget,
+  options: DetectAgentOptions
+): Promise<DetectedAgent> {
+  return (await probeAgent(target, options)).detection;
+}
+
+/**
+ * 探测单个 agent 并取**完整读回**：实际 path、可判定的 installSource、version 与
+ * 有界脱敏诊断（task_217_02_01 读侧合同）。认证不在此列 —— 现有探测器不执行任何
+ * 认证探测，读回里也就没有 auth 结论（Manifest 读侧恒标 unknown）。
+ */
+export async function detectAgentReadback(
+  target: AgentDetectionTarget,
+  options: DetectAgentOptions
+): Promise<AgentProbeReadback> {
+  return probeAgent(target, options);
 }
 
 // ============================================================================
