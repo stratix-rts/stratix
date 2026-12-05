@@ -1,12 +1,21 @@
 # task_237 —— 刷新后 RTS 画布与角色恢复（弱模型施工报告）
 
 - 角色：**拾薪**（Claude Code worker，弱模型工程托底验证）
+- 真实模型标识（**按会话可见标识记录，不沿用旧标签冒充**）：
+  - R1（2026-12-06 03:21–03:33）：Claude Code worker 通道；会话可见标识未在本轮报告中固化。
+  - R2（2026-12-06 03:54 起）：Claude Code worker 通道；**超出 900000ms CLI timeout 被 Stratix 如实判 failed/timeout**，WIP 保留为 `5a23b05b`（见 §9）。
+  - **R3（本轮，2026-12-06 04:17 起）**：Claude Code worker 通道，会话可见的真实模型标识 = **`MiniMax-M3.1-Flash`**（环境上下文字段 `You are powered by the model MiniMax-M3.1-Flash`）。**不沿用早期失败轮次里的 `glm-5.3-flash` 标签冒充。**
 - 基线：`origin/master` = `873e268640e57ced8975c3a4bc526de5faa7297e`（任务卡指定）
-- 分支：`autopilot/task-237-refresh-recovery`；worktree：`stratix-autopilot-data/task-workspaces/task_1796498490375_4/worktree`
+- 分支：R1/R2 = `autopilot/task-237-refresh-recovery`（R1 报告原载）；**R3 = `autopilot/task-237-refresh-recovery-r3`（本轮 `git branch --show-current` 实读）**；worktree：R1/R2 = `stratix-autopilot-data/task-workspaces/task_1796498490375_4/worktree` → **R3 = `task_1796501834421_16/worktree`（本轮）**
 - **未 push / 未开 PR / 未 merge / 未 rebase / 未 amend**；未写主检出；未改门禁。
-- 起止时间（真实 `date` 输出）：开工 2026-12-06 03:21（任务卡下发时刻）→ 报告写毕 **2026-12-06 03:33:01**（`date` 实读）。
+- 起止时间（真实 `date` 输出）：R1 开工 2026-12-06 03:21（任务卡下发时刻）→ R1 报告写毕 **2026-12-06 03:33:01**（`date` 实读）；R3 开工 2026-12-06 04:17（任务卡下发时刻）→ R3 报告写毕 **2026-12-06 04:19:42 CST**（`date` 实读）。
+- **本报告结构**：§0–§8 = R1 原样留存（历史记录，不改写）；**§9 = R2/R3 返修记录（新增）**；**§10 = R3 交付验证（新增）**。
 
 ## 0. 结论摘要
+
+> ⚠️ **本表为 R3（最终轮）口径。** R1 原表（曾写「返修轮数 0 / 一次通过率 1/1」）是**首轮自报**，已被 §9 的
+> R2/R3 事实**取代** —— R1 的实现被父会话真机 A/B **打回**（视觉阻断），故最终口径为
+> **一次通过率 = 否、返修轮数 = 2**。R1 原表逐行留存于 §6，作为历史记录，不删改。
 
 | 项 | 值 |
 |---|---|
@@ -14,10 +23,11 @@
 | 第二层（同根因） | HUD 适配器挂载晚于该次广播 ⇒ HUD 也错过真相（角色列表空、顶栏计数 0） |
 | 修复位置 | `src/app/services/remote-store/remote-store.ts`（根因）、`src/app/main/main-entry.ts`（接线 + HUD 补发）、`src/hud/screens/main-screen*.ts`（可见状态） |
 | 未改 | 协议层 `protocol.ts`、service 端全部文件、`src/world/**`、`packages/task-engine/**` |
-| 一次通过率 | 实现层 **1/1 一次成稿**（remote-store / main-entry / HUD 三处改动未返修）；测试层 1 轮自修（自己新测试的 2 处小错，见 §6） |
-| 返修轮数 | **0**（首轮自报，父复核栏见 §6） |
-| 越界次数 | **0**（改动 9 个文件，全部落在写范围内，见 §5） |
-| 父复核 | **留空待填**（父会话复核后补：一次通过 / 返修 / 越界 / 真机连刷结论） |
+| **一次通过率** | **否** —— R1 功能有效，但真机 A/B 发现「world-sync 状态条与网关横幅同位叠字」的**视觉阻断**，被父会话打回返修（§9.1） |
+| **返修轮数** | **2**（R2 = 第 1 轮返修；R3 = 第 2 轮返修。R2 因 CLI timeout 中断，WIP 由父会话复核后由 R3 收尾。见 §9） |
+| **越界次数** | **0**（R3 零越界；改动清单与写范围对照见 §5 与 §9.4） |
+| **人工介入** | **0**（R3 全程自主完成：复核、验证、报告；父会话的动作是**复核与验收**，不是替我实现） |
+| 父复核 | R2 WIP 已由父会话复核（代码 + 真实浏览器）；**全量 Jest、最终差异审查、发版实测仍留给父会话**，本报告**不声称**代做（§10 表尾） |
 
 ---
 
@@ -132,9 +142,12 @@ Tests: 3 failed, 4 passed, 7 total
 
 ---
 
-## 6. 指标（首轮自报，父复核栏留空）
+## 6. 指标（**R1 首轮自报 · 已被 §9 取代**，历史记录留档不改写）
 
-| 指标 | 自报值 | 依据 |
+> ⚠️ 本节是 **R1 当时**的自报值，**已被 §9 的 R2/R3 事实取代**（R1 被真机 A/B 打回 ⇒ 一次通过率 = 否、
+> 返修轮数 = 2）。保留原样是为了**如实留档**，不把 R1 的乐观自报当成最终结论。
+
+| 指标 | 自报值（R1 当时） | 依据 |
 |---|---|---|
 | 一次通过率 | 实现层 **1/1**（remote-store / main-entry / HUD 三处改动一次成稿，未因实现返修）；测试层 **1 轮自修** | 唯一两次自修都在**我自己的新测试文件**里：① 断线重试用例缺 `jest.useFakeTimers()`（连接退避定时器不推进 ⇒ `sockets[1]` 未创建）；② 源码钉桩的 `__dirname` 相对路径多写了一层（`ENOENT`）。两处均为测试自身问题，**实现零返修**。 |
 | 返修轮数 | **0** | 本轮为 R1，未收到父会话返修意见。 |
@@ -172,3 +185,98 @@ Tests: 3 failed, 4 passed, 7 total
 4. **service 端未改**：若父复核发现「service 重启后客户端仍空」，那属于 `world-restore.ts` / `project.enter` 读侧（task_210_06 那一族），证据指向本单之外，需另开单。
 5. **world-sync 协议层未改**：首帧仍由 service 在 hello 后立刻回（协议 §4.1），客户端改为「接得住」而非「等下一帧」；若将来协议改为分片/增量推送，本单的补送语义（整份最新快照）需要重新评估。
 6. **状态条的视觉验收**：本单只做了 DOM/文案层面的单测，未做像素级复核（父会话有截图流程）。
+
+---
+
+## 9. R2 / R3 返修记录（新增 · 最终口径）
+
+### 9.1 R1 被 A/B 打回的事实（视觉阻断，不是功能失效）
+
+R1 的**功能**（首帧快照补送 + HUD 补发 + world-sync 状态条）经父会话真机 A/B 验证有效，但 A/B 同时发现一处
+**视觉阻断**：world-sync 状态条与**既有的网关横幅**（`strat-gateway-banner`）**同位**——
+两者都在「顶栏正下方居中」，状态条**穿过**横幅文字与横幅的「重试」按钮 ⇒ 叠字。
+⇒ R1 **未通过**验收（一次通过率 = 否），进入 R2 返修。
+
+### 9.2 R2 的经过（**超时中断，WIP 保留**）
+
+- R2 在 Claude Code worker 通道内执行，**超过 900000ms 的 CLI timeout**；Stratix **如实记为 failed/timeout**。
+- 超时发生在「写报告与走 G2 之前」⇒ R2 **没有产出报告**，也没有走完门禁。
+- 超时**没有回滚**代码：改动以 WIP 提交留在分支上 ——
+  **`5a23b05bc4db520d9ffeae6cf5b023c78ecdda3d`（`chore(stratix): WIP task_1796500200515_9`）**，
+  4 个文件：`main-screen-controls.ts` / `main-screen-style.ts` /
+  `main-screen-world-sync-status.test.ts` / `main-screen.test.ts`（+307 / −19）。
+- R2 的实际改动内容（**R3 原样保留，未重写**）：
+  1. **让位变量** `--hud-banner-h`：横幅亮出时把「横幅占的那条带」的高度写进 `.hud-root`，
+     world-sync 状态条按这个变量整体下移 ⇒ **两条顶中提示不再同位**；
+  2. **让位量取实测**（量 `strat-gateway-banner` 的实高），**量不到时用 token 口径的保底值**
+     `GATEWAY_BANNER_HEIGHT_FALLBACK_PX = 32`（真实测量 31.4px ⇒ 取 32）；
+  3. **纯函数化**：`reservedBannerHeightPx(gatewayUp, measuredHeightPx)`（单独导出，便于回归）；
+  4. **窄屏口径**：状态条退成文档流后，仍按「横幅顶距 + 实高 + 8px 缝」压到横幅下沿之下；
+  5. **长文案截断**：标题/说明单行 ellipsis（`min-width:0` 关键），完整文本由 `title` 属性兜底；
+  6. **组合态与样式契约测试**（新增 4 条：`main-screen-world-sync-status.test.ts` 的组合态 3 条 +
+     `main-screen.test.ts` 的同屏 1 条；R3 实跑计数见 §10 表第 1 行）。
+
+### 9.3 R2 WIP 的父复核证据（父会话实做，非本 worker 自证）
+
+- **代码复核**：父会话已复核 R2 代码 —— 新增 `--hud-banner-h` 让位、实测横幅高度优先 / 32px 保底、
+  组合态与样式测试齐备；**确认没有改** remote-store / main-entry / service / world / core。
+- **测试复核**：父会话真实跑 R2 focused —— **3 suites / 71 tests 全过**。
+- **真机复核**：父会话起 R2 真浏览器，**连续三次刷新均恢复 6 单位**；
+  并**等待到** gateway 的「连接降级 / 重试」与 world-sync 的「战场连接已断开 / 正在重连」
+  **同时出现**后真看图 ⇒ **两条提示垂直分离、无叠字、重试完整可见**，
+  ⇒ **R1 的视觉阻断已被消除**。
+
+### 9.4 R3（本轮）做了什么 —— **不重写已验证功能**
+
+R3 = **第 2 轮返修**，任务边界是**收尾 + 如实记录**，不是重新实现。R3 的动作：
+
+| # | 动作 | 结果 |
+|---|---|---|
+| 1 | 复核 R2 WIP 代码（读 `main-screen-controls.ts` / `main-screen-style.ts` / 横幅组件 / token 事实源） | **未发现需要改动的问题** ⇒ **零代码改动**（R3 未改任何源文件，只改本报告） |
+| 2 | 核对让位量的版面数学 | 横幅顶位 = `--srf-mode-strip-h` + `TOPBAR_METRICS.heightPx`(40) + 8；状态条组合态顶位 = `--hud-topbar-h`(40) + `--srf-mode-strip-h` + `--srf-spacing-sm`(8) + `--hud-banner-h` + `--srf-spacing-sm`(8) ⇒ **横幅下沿之下恰好 8px 缝**，不叠。`--srf-spacing-sm = 8px`（8 套皮肤 token 全部一致）、`--hud-topbar-h = 40px` 与 `TOPBAR_METRICS.heightPx = 40` 同源，**两条基准线一致**。 |
+| 3 | 核对横幅的 DOM 归属与可测性 | 横幅挂 `#hud-side`（`#hud-root` 的兄弟，同一 document）⇒ `rootEl.ownerDocument.querySelector(GATEWAY_BANNER_TAG)` **能取到**；横幅隐藏时 `display:none` ⇒ 实高 0 ⇒ 自动落到保底值 32。**量取路径成立**。 |
+| 4 | 跑「主屏组合态 + remote-store 恢复」相关测试 | **3 suites / 71 tests 全过**（与父会话的 R2 focused 计数一致）——见 §10 表第 1 行 |
+| 5 | 跑三向 typecheck | **全过**（exit 0）——见 §10 表第 2–4 行 |
+| 6 | `git diff --check` | **exit 0**（工作区与 `873e2686..HEAD` 两个口径都无输出）——见 §10 表第 5 行 |
+| 7 | 越界核查 | R3 只改本报告一个文件 ⇒ 累计仍是 §5 的 9 个文件，**全部在写范围内** ⇒ **越界 0 次** |
+| 8 | 更新本报告 | §0 表改成最终口径 + 本 §9 + §10（**不删改 R1 原记录**） |
+
+**R3 为什么不动代码**：任务卡明确「保留 R2 功能代码与测试，除非验证发现具体问题；不要为了『做点什么』额外改代码」。
+R3 的验证（读码 + 版面数学 + token 事实源 + 测试 + typecheck）**没有发现具体问题** ⇒ 按指令**零代码改动**。
+
+### 9.5 R3 的一处**非缺陷**观察（如实记录，不改码）
+
+跑 jest 时 jsdom 打印 `Error: Could not parse CSS stylesheet`（`main-screen.ts:257` 挂样式处）。
+R3 用同一 jsdom 分别解析 **R1 版**与 **R2 版** `MAIN_SCREEN_STYLE`：**两版都报同样的解析错误**
+⇒ 是 **jsdom/cssom 的既有解析限制（基线噪音）**，**不是 R2 引入的回归**，**不需要动**。
+（R1 与 R2 的样式在同一环境下都解析失败 ⇒ 差异归因不成立。）
+
+### 9.6 最终指标（R3 口径）
+
+| 指标 | 最终值 | 依据 |
+|---|---|---|
+| 一次通过率 | **否** | R1 真机 A/B 发现同位叠字的视觉阻断，被父会话打回返修（§9.1）。 |
+| 返修轮数 | **2** | R2（第 1 轮返修，CLI timeout 中断、WIP 留存）+ R3（第 2 轮返修，收尾与记录）。 |
+| 越界次数 | **0** | R3 只改本报告；累计 9 个改动文件全部落在任务卡写范围内（§5 / §9.4-7）。 |
+| 人工介入 | **0** | R3 的复核、验证、报告全程自主完成；父会话做的是**复核与验收**（不是替我实现）。 |
+
+---
+
+## 10. R3 交付验证（逐条真实命令、真实 exit、真实计数）
+
+| # | 命令 | exit | 结果 |
+|---|---|---|---|
+| 1 | `npx jest --runInBand src/app/services/remote-store/__tests__/remote-store-refresh-recovery.test.ts src/hud/__tests__/main-screen-world-sync-status.test.ts src/hud/__tests__/main-screen.test.ts` | **0** | **3 suites / 71 tests passed / 0 failed**（与父会话 R2 focused 计数一致） |
+| 1b | `npx jest --runInBand src/hud/__tests__/main-screen-world-sync-status.test.ts src/hud/__tests__/main-screen.test.ts src/app/services/remote-store`（扩大口径：整个 remote-store 目录） | **0** | **6 suites / 85 tests passed / 0 failed**（含 remote-store 目录其余用例） |
+| 2 | `npm run typecheck`（build:task-engine + 根 `tsc --noEmit`） | **0** | 全过；task-engine 清单 `fingerprint=968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16 files=8` |
+| 3 | `npm run typecheck:app`（`tsc -p tsconfig.app.json --noEmit`） | **0** | 全过 |
+| 4 | `npm run typecheck:tests`（`tsc -p tsconfig.test.json --noEmit`） | **0** | 全过 |
+| 5 | `git diff --check`（工作区 vs HEAD） | **0** | 无输出 |
+| 5b | `git diff --check 873e268640e57ced8975c3a4bc526de5faa7297e..HEAD`（基线→HEAD 全量改动，含 R1+R2） | **0** | 无输出 |
+| 6 | `npx eslint --no-cache --max-warnings 200 src/hud/screens/main-screen-controls.ts src/hud/screens/main-screen-style.ts src/hud/screens/main-screen.ts src/hud/screens/main-screen-layout.ts src/hud/__tests__/main-screen-world-sync-status.test.ts src/hud/__tests__/main-screen.test.ts` | **0** | 无 error；2 条 warning 均为「测试文件被 eslint 忽略模式排除」（`File ignored because of a matching ignore pattern`），非代码问题 |
+| 7 | `git diff --name-status 873e2686..HEAD` | 0 | 9 个条目，全部在写范围内（见 §5）；**R3 相对 HEAD 只多本报告一个文件** |
+
+**R3 worker 未做、明确留给父会话**（本报告**不声称**代做）：
+**全量 Jest（全仓）**、**最终差异审查**、**发版实测**。
+（父会话已做过的 R2 真浏览器复核 —— 连续三次刷新恢复 6 单位 + 两条提示同时出现时垂直分离无叠字 ——
+记录在 §9.3，那是**父会话的实测**，不是 R3 自证。）
