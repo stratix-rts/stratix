@@ -17,8 +17,8 @@
  *    只看「运行时元数据在不在」，在 ⇒ 一律真跑）。
  */
 
-import { execFileSync } from 'child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
@@ -74,6 +74,74 @@ describe('LPC 素材供应链 · 安装脚本契约', () => {
     const source = readFileSync(SETUP_SCRIPT, 'utf-8');
     expect(source).toContain('scripts/generate-metadata.ts');
     expect(source).toContain('scripts/generate-lpc-attribution.ts');
+  });
+});
+
+/**
+ * ★ fail closed 的**可执行**验证（task_213 R2 补）。
+ *
+ * why 不能只靠「读脚本源码找关键字」：
+ *   源码里有 `die` / `exit 1` 不等于**真的**会非零退出。
+ *   这里直接跑脚本，断言它的**退出码**与**副作用**——
+ *   而且三条用例都**不碰网络**（要么在 fetch 之前就退出，要么用的只是本地假仓库）。
+ */
+describe('LPC 素材供应链 · 安装脚本 fail closed（可执行）', () => {
+  /** 跑脚本，拿退出码与输出（不抛 —— 失败退出正是被断言的对象）。 */
+  const run = (args: readonly string[]): { code: number; out: string } => {
+    const result = spawnSync('bash', [SETUP_SCRIPT, ...args], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      timeout: 60000,
+    });
+    return { code: result.status ?? -1, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+  };
+
+  test('未知参数 ⇒ 非零退出（不猜、不吞）', () => {
+    const { code } = run(['--no-such-flag']);
+    expect(code).not.toBe(0);
+  });
+
+  test('缓存目录非空且不是 git 仓库 ⇒ 拒绝清空、**保留用户数据**、非零退出', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lpc-cache-guard-'));
+    try {
+      const precious = join(dir, 'do-not-delete.txt');
+      writeFileSync(precious, '这是用户的数据，不是缓存\n');
+
+      const { code, out } = run(['--cache-dir', dir]);
+
+      // 非零退出（fail closed）。
+      expect(code).not.toBe(0);
+      expect(out).toContain('缓存目录非空');
+      // ★ 最要紧的一条：用户的文件**还在**。
+      //   （R1 的实现是裸 rm -rf ⇒ 这一条会挂 —— 误指到 ~/Documents 就是一场事故。）
+      expect(existsSync(precious)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('上游快照布局对不上 ⇒ 非零退出（不装出坏素材），且不碰网络', () => {
+    // 造一个**本地假上游**：是个 git 仓库、HEAD 可解析，但**没有** spritesheets/。
+    const dir = mkdtempSync(join(tmpdir(), 'lpc-layout-guard-'));
+    try {
+      execFileSync('git', ['init', '-q', dir], { stdio: 'pipe' });
+      execFileSync('git', ['-C', dir, 'config', 'user.email', 'test@example.com'], { stdio: 'pipe' });
+      execFileSync('git', ['-C', dir, 'config', 'user.name', 'test'], { stdio: 'pipe' });
+      writeFileSync(join(dir, 'README.md'), 'not an LPC asset repo\n');
+      execFileSync('git', ['-C', dir, 'add', '.'], { stdio: 'pipe' });
+      execFileSync('git', ['-C', dir, 'commit', '-q', '-m', 'empty'], { stdio: 'pipe' });
+      const sha = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf-8',
+      }).trim();
+
+      // 命中缓存分支（缓存 commit == 要求的 commit）⇒ **不联网**，直接进布局体检。
+      const { code, out } = run(['--cache-dir', dir, '--commit', sha]);
+
+      expect(code).not.toBe(0);
+      expect(out).toMatch(/spritesheets|sheet_definitions|布局/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

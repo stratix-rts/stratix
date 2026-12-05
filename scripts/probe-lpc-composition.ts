@@ -123,7 +123,9 @@ async function main(): Promise<void> {
         `  ${existsSync(file) ? '✔ 文件在位' : '✘ 文件缺失'}`,
     );
   }
-  console.log(`[probe] 真缺件：${result.failedParts.length}；合法缺失：${result.missingParts.length}`);
+  console.log(
+    `[probe] 真缺件：${result.failedParts?.length ?? 0}；合法缺失：${result.missingParts?.length ?? 0}`,
+  );
   console.log(`[probe] 取图成功 ${images.loaded.length} 张 / 失败 ${images.failed.length} 张`);
 
   console.log(`[probe] 署名（作者 / 许可）：`);

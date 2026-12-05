@@ -488,7 +488,7 @@ export interface AttributionModel {
 
 /** 从 sheet 定义派生署名模型。 */
 export function buildAttribution(sheetFiles: readonly LpcSheetFile[]): AttributionModel {
-  const items: Record<string, LpcCredit[]> = {};
+  const items: Record<string, readonly LpcCredit[]> = {};
   const licenseCounts = new Map<string, number>();
   const authorItems = new Map<string, Set<string>>();
   const authorLicenses = new Map<string, Set<string>>();

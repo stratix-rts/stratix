@@ -54,7 +54,8 @@ bash scripts/setup-lpc-assets.sh     # 或：npm run assets:lpc
 1. **前置检查** —— `git` / `rsync` 在位；`assets/spritesheets/`、`assets/sheet_definitions/`
    确实被 `.gitignore` 忽略（**否则拒绝安装**：1.4G 进 git 是事故）。
 2. **取上游快照** —— 浅取单个 commit（`--depth 1`）到 `temp/lpc-upstream`（gitignored）；
-   同一 commit 再跑**复用缓存，不重新下载**（实测第二次跑 2.2s）。
+   同一 commit 再跑**复用缓存，不重新下载**（实测重复跑约 15s：304k 文件的 rsync 主导；
+   热页缓存下 R1 实测 2.2s）。
 3. **布局体检** —— 运行时关键样本必须在（见 2.1）。
 4. **同步到既有运行时目录** —— `assets/spritesheets/` + `assets/sheet_definitions/`；
    上游的 `CREDITS.csv`（逐图署名表）与 `LICENSE`（GPL-3.0 全文）一并落进运行时资产目录。
@@ -77,7 +78,7 @@ bash scripts/setup-lpc-assets.sh     # 或：npm run assets:lpc
 |---|---|---|
 | `LPC_ASSETS_REPO_URL` | 官方上游地址 | 换源用 |
 | `LPC_ASSETS_COMMIT` | `3c8bd05cebcb92fc30a41a8baea7f659c79829b9` | 换版本用 |
-| `LPC_ASSETS_CACHE_DIR` | `temp/lpc-upstream` | 本地缓存（浅克隆）位置 |
+| `LPC_ASSETS_CACHE_DIR` | `temp/lpc-upstream` | 本地缓存（浅克隆）位置。**指向任意路径**：脚本只在它是**空目录**时才会清理它；非空且不是 git 仓库 ⇒ **拒绝执行**（不清空、不覆盖你的数据） |
 | `--force` | — | 强制重新下载（不走缓存） |
 | `--skip-generate` | — | 只装素材，不生成元数据/署名 |
 
@@ -150,12 +151,16 @@ bash scripts/setup-lpc-assets.sh                                   # 装素材 +
 bash scripts/setup-lpc-assets.sh                                   # 再跑一次 = 幂等（复用缓存）
 npx tsx scripts/probe-lpc-composition.ts                          # 真合成一个角色 + 落 PNG 证据
 npx jest --runInBand src/world/appearance/__tests__/lpc-real-assets.test.ts
+npx jest --runInBand src/world/appearance/__tests__/lpc-node-canvas.test.ts
 npx jest --runInBand tests/asset-pipeline/lpc-assets-pipeline.test.ts
 ```
 
 - `src/world/appearance/__tests__/lpc-real-assets.test.ts` —— 真素材 × 真合成器：
   元数据加载、每一层的 URL 落到磁盘上真实文件、walk 帧**真的在动**、署名是上游真实作者与许可。
-- `tests/asset-pipeline/lpc-assets-pipeline.test.ts` —— 安装脚本契约、元数据确定性、许可逐档、版本记录。
+- `src/world/appearance/__tests__/lpc-node-canvas.test.ts` —— node 侧画布替身与浏览器同口径
+  （源矩形真裁剪 / 目标尺寸真缩放 / 画布可当源 / `toDataURL` 是真 PNG）。**不需要真素材**。
+- `tests/asset-pipeline/lpc-assets-pipeline.test.ts` —— 安装脚本契约、**可执行的 fail-closed 验证**
+  （未知参数 / 缓存目录非空 / 上游布局对不上 ⇒ 非零退出）、元数据确定性、许可逐档、版本记录。
 
 **素材没装时这两个 suite 显式 skip**（CI 无网络不许被迫下 1.4G）；
 **装了素材的机器上必须真跑**（skip 条件只看「运行时元数据在不在」）。

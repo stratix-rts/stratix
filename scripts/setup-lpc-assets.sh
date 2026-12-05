@@ -105,6 +105,15 @@ if [ "$FORCE" = "1" ] || [ "$CACHE_COMMIT" != "$LPC_ASSETS_COMMIT" ]; then
     log "取上游快照：$LPC_ASSETS_REPO_URL @ $LPC_ASSETS_COMMIT"
   fi
   if [ ! -d "$LPC_ASSETS_CACHE_DIR/.git" ]; then
+    # ★ 只清「空目录」——
+    #   LPC_ASSETS_CACHE_DIR 是**调用方给的可变路径**（可以是任意目录），
+    #   裸 rm -rf 会把用户目录里的数据整个删掉（误指到 ~/Documents 就是一场事故）。
+    #   这里看清空再动手：非空 ⇒ 拒绝，**不替用户做删除决定**（fail closed）。
+    if [ -e "$LPC_ASSETS_CACHE_DIR" ] && [ -n "$(ls -A "$LPC_ASSETS_CACHE_DIR" 2>/dev/null)" ]; then
+      die "缓存目录非空、且不是 git 仓库：$LPC_ASSETS_CACHE_DIR
+   拒绝清空它（那可能是你的数据，不是缓存）。请换个空目录，或用默认缓存
+   （temp/lpc-upstream），或先自己把它清空。"
+    fi
     rm -rf "$LPC_ASSETS_CACHE_DIR"
     mkdir -p "$LPC_ASSETS_CACHE_DIR"
     git init -q "$LPC_ASSETS_CACHE_DIR"
