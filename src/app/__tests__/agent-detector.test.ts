@@ -25,6 +25,7 @@ import {
   mergeDetectedAgents,
   verifyAgentRoster,
   type AgentDetectionTarget,
+  type AgentProbeReadback,
   type ExecFn,
   type ExecOutcome,
 } from '../services/agent-detector';
@@ -301,6 +302,67 @@ describe('detectAllAgents：逐条探测、逐条回调', () => {
       onResult: (result) => seen.push(result.kind),
       logger: () => { /* 单测里不打日志 */ },
       signal: controller.signal,
+    });
+
+    expect(seen).toEqual(['claude-code']);
+    expect(results).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// 3b. 读回回调（@since task_217_03_01：整轮探测的兼容扩展）
+// ============================================================================
+
+describe('detectAllAgents：逐条读回回调（onReadback，兼容扩展）', () => {
+  test('读回逐条抵达，携带安装来源与诊断；onResult 拿到的仍是同一条检测结论', async () => {
+    const readbacks: AgentProbeReadback[] = [];
+    const results: DetectedAgent[] = [];
+    const { execFn } = makeFakeExec((call) => {
+      if (call.command === 'which') {
+        if (call.args[0] === 'claude') {
+          return { code: 0, stdout: '/usr/local/bin/claude\n', stderr: '' };
+        }
+        return { code: 1, stdout: '', stderr: 'not found' };
+      }
+      return { code: 0, stdout: '2.0.14\n', stderr: '' };
+    });
+    const targets = [
+      syntheticTarget('claude-code', 'claude'),
+      syntheticTarget('codex', 'codex'),
+    ];
+
+    await detectAllAgents({
+      execFn,
+      targets,
+      onReadback: (readback) => readbacks.push(readback),
+      onResult: (result) => results.push(result),
+      logger: () => { /* 单测里不打日志 */ },
+    });
+
+    // 逐条、顺序与名单一致 —— 不等整轮结束。
+    expect(readbacks.map((readback) => readback.detection.kind)).toEqual(['claude-code', 'codex']);
+    // 读回里的 detection 与 onResult 收到的是**同一条**（既有消费面零回归）。
+    expect(readbacks.map((readback) => readback.detection)).toEqual(results);
+    // 读回多了「安装来源分类」与「有界脱敏诊断」这两样 onResult 拿不到的东西。
+    expect(readbacks[0].installSource).toEqual({
+      kind: 'system-path',
+      note: expect.any(String),
+    });
+    expect(readbacks[0].detection.path).toBe('/usr/local/bin/claude');
+    expect(readbacks[1].installSource.kind).toBeNull();
+    expect(readbacks[1].diagnostics).toEqual(expect.any(Array));
+  });
+
+  test('不传 onReadback 时既有行为不变（没有读回回调也不报错、结果照常逐条出）', async () => {
+    const seen: string[] = [];
+    const { execFn } = makeFakeExec(() => ({ code: 1, stdout: '', stderr: '' }));
+    const targets = [syntheticTarget('claude-code', 'claude')];
+
+    const results = await detectAllAgents({
+      execFn,
+      targets,
+      onResult: (result) => seen.push(result.kind),
+      logger: () => { /* 单测里不打日志 */ },
     });
 
     expect(seen).toEqual(['claude-code']);

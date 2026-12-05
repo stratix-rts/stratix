@@ -2,7 +2,8 @@
  * 文件职责：**service 进程内的本地 CLI agent 探测接线**（前后端分离 A4 / task_080）——
  *   探测本机装了哪些 CLI（claude / codex / kimi …），结果并入 WorldState.detectedAgents。
  * 输入：世界态持有者（CoreStore）+ 可选的执行器注入（单测用假 execFn）。
- * 输出：一个可停的探测句柄（逐条出结果 → 写 store）；已探到的结果快照。
+ * 输出：一个可停的探测句柄（逐条出结果 → 写 store）；已探到的结果快照；
+ *   以及 Adapter Manifest 投影（task_217_03_01：内置七家，逐条随探测读回更新）。
  * 禁止事项：
  *   1. 自己写探测逻辑 —— 名单与判定口径只有一份，在 app/services/agent-detector.ts
  *      （渲染侧主进程与 service 侧共用同一份探测）；
@@ -19,15 +20,35 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
-import { AGENT_DETECTION_TARGETS, detectAllAgents, type ExecFn } from '../../app/services/agent-detector';
+import {
+  AGENT_DETECTION_TARGETS,
+  detectAllAgents,
+  type AgentProbeReadback,
+  type ExecFn,
+} from '../../app/services/agent-detector';
+import {
+  manifestForKind,
+  withProbeFacts,
+  type AdapterManifest,
+} from '../../app/services/cli-transport/manifest';
 import { createNodeExec } from '../../app/services/node-exec';
 import type { CoreStore } from '../../core/store';
-import type { DetectedAgent } from '../../core/types';
+import { AGENT_KINDS, type BuiltinAgentKind, type DetectedAgent } from '../../core/types';
 
 /** 探测句柄（可停、可等）。 */
 export interface ServiceAgentDetection {
   /** 已探到的结果（逐条累加，顺序 = 名单顺序）。 */
   readonly results: readonly DetectedAgent[];
+  /**
+   * Adapter Manifest 投影（@since task_217_03_01）：内置七家，顺序恒与 AGENT_KINDS 一致。
+   *
+   * why 是**读侧投影**而不是新事实源：能力证据（drivability / machineEvents / …）与
+   *   auth 状态完全来自 app/services/cli-transport/manifest.ts 的既有合同，
+   *   这里只把**本机事实**（launch path / installSource / version / 诊断）用真实探测读回填进去。
+   * why 只有七家：T2/T3 与自定义段没有 Adapter Manifest（静态证据表只盖内置七家），
+   *   投影里绝不为它们编一条。
+   */
+  readonly manifests: readonly AdapterManifest[];
   /** 等这一轮探测跑完（测试用；生产不 await —— 探测不该挡住 boot）。 */
   wait(): Promise<void>;
   /** 停止后续探测（已在跑的那条由它自己的超时兜底）。幂等。 */
@@ -59,6 +80,11 @@ export function startAgentDetection(
   const execFn = options.execFn ?? createNodeExec();
   const controller = new AbortController();
   const results: DetectedAgent[] = [];
+  // Adapter Manifest 投影（task_217_03_01）：初始 = 内置七家的 manifestForKind
+  //   （静态能力证据 + 待填的本机事实）。Map 保插入序 ⇒ 取值顺序恒与 AGENT_KINDS 一致。
+  const manifests = new Map<BuiltinAgentKind, AdapterManifest>(
+    AGENT_KINDS.map((kind) => [kind, manifestForKind(kind)])
+  );
 
   const running = detectAllAgents({
     execFn,
@@ -68,6 +94,15 @@ export function startAgentDetection(
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     signal: controller.signal,
     logger,
+    onReadback: (readback: AgentProbeReadback) => {
+      // 只更新内置七家：T2/T3 与自定义段没有 Adapter Manifest（静态证据表只盖内置七家），
+      //   硬调 manifestForKind 会抛 —— 这里按名单守卫跳过，绝不伪造。
+      const kind = readback.detection.kind;
+      if (!isBuiltinKind(kind)) return;
+      const current = manifests.get(kind);
+      if (!current) return;
+      manifests.set(kind, withProbeFacts(current, readback));
+    },
     onResult: (result) => {
       results.push(result);
       store.setDetectedAgents([...results]);
@@ -78,6 +113,9 @@ export function startAgentDetection(
     get results(): readonly DetectedAgent[] {
       return results;
     },
+    get manifests(): readonly AdapterManifest[] {
+      return [...manifests.values()];
+    },
     wait: async () => {
       await running;
     },
@@ -85,4 +123,9 @@ export function startAgentDetection(
       controller.abort();
     },
   };
+}
+
+/** kind 是否是内置七家之一（T2/T3 与自定义段一律 false）。 */
+function isBuiltinKind(kind: string): kind is BuiltinAgentKind {
+  return (AGENT_KINDS as readonly string[]).includes(kind);
 }
