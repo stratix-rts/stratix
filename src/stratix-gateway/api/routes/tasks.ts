@@ -8,6 +8,7 @@ import type {
   EvalOptimizeStartInput,
 } from '../../../app/services/eval-optimize-loop';
 import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
+import { isWorkerContextShape } from '../../../app/services/worker-context';
 
 export const DEFAULT_TASK_WAIT_TIMEOUT_MS = 30_000;
 export const MAX_TASK_WAIT_TIMEOUT_MS = 60_000;
@@ -38,6 +39,8 @@ export function createTaskResultRoutes(
     const body = req.body as Partial<EvalOptimizeStartInput> | null;
     const workspace = body?.workspace;
     const numericKeys = ['maxAttempts', 'timeoutMs', 'maxOutputEvents', 'maxCostUnits'] as const;
+    // task_209：可选 workerContext 必须形状合法才透传，坏形状直接 400 —— 不能只在类型里添加后被路由丢弃。
+    const hasWorkerContext = body?.workerContext !== undefined && body?.workerContext !== null;
     if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64
       || !body || typeof body.prompt !== 'string'
       || typeof body.implementerId !== 'string' || typeof body.reviewerId !== 'string'
@@ -45,7 +48,8 @@ export function createTaskResultRoutes(
       || typeof workspace.baseCommit !== 'string'
       || !Array.isArray(body.verificationCommands)
       || body.verificationCommands.some((command) => typeof command !== 'string')
-      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')) {
+      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')
+      || (hasWorkerContext && !isWorkerContextShape(body.workerContext))) {
       bad(res, 'bad evaluation loop input');
       return;
     }
@@ -67,6 +71,7 @@ export function createTaskResultRoutes(
         ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
         ...(body.maxOutputEvents !== undefined ? { maxOutputEvents: body.maxOutputEvents } : {}),
         ...(body.maxCostUnits !== undefined ? { maxCostUnits: body.maxCostUnits } : {}),
+        ...(hasWorkerContext ? { workerContext: body.workerContext } : {}),
       };
       res.json({ success: true, data: await evaluationLoops.start(input) });
     } catch (error) {

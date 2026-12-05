@@ -145,3 +145,199 @@ test('reviewer 自由文本或非法差异不会被误认为结构化 pass', () 
   expect(() => parseEvalOptimizeReviewOutput('{"decision":"pass","summary":"ok","differences":[{}]}'))
     .toThrow('path/expected/actual');
 });
+
+test('task_209：实现者同任务返修续会话（首轮 null → 第二轮带首轮真实会话 id），reviewer 恒为独立会话', async () => {
+  const workspace = site();
+  const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+        spawns.push({ prompt, options });
+        return (async function *(): AsyncGenerator<TransportEvent> {
+          if (prompt.includes('你是独立复核者')) {
+            const passed = prompt.includes('"verification_passed": true');
+            yield { type: 'message', text: JSON.stringify({
+              decision: passed ? 'pass' : 'rework',
+              summary: passed ? '证据通过' : '第 1 轮真实验证失败，result.txt 仍是 broken',
+              differences: passed ? [] : [{ path: 'result.txt', expected: 'fixed', actual: 'broken' }],
+            }) };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: 'reviewer-session-must-not-resume' };
+          } else {
+            const rework = prompt.includes('[STRATIX_EVAL_REWORK]');
+            fs.writeFileSync(path.join(workspace.cwd, 'result.txt'), rework ? 'fixed\n' : 'broken\n');
+            yield { type: 'session', sessionId: ' sess-from-stderr ' };
+            yield { type: 'message', text: rework ? '续会话返修完成' : '首轮自称完成' };
+            yield { type: 'done', exitCode: 0, text: null, sessionId: rework ? 'sess-round-2' : 'sess-round-1-done' };
+          }
+        })();
+      },
+    }),
+  });
+  const service = createEvalOptimizeLoopService({
+    implementer: agent,
+    reviewer: agent,
+    verifier: createNodeEvalOptimizeVerifier(),
+    diffReader: createNodeEvalOptimizeDiffReader(),
+  });
+  const state = await service.start({
+    taskId: 'task_session', prompt: '修复文件', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace, verificationCommands: [VERIFY], maxOutputEvents: 20,
+  });
+  expect(state.status).toBe('needs_human');
+  const [round1Impl, round1Review, round2Impl, round2Review] = spawns;
+  expect(round1Impl?.options?.sessionId).toBeNull();
+  expect(round1Review?.options?.sessionId).toBeNull();
+  expect(round2Review?.options?.sessionId).toBeNull();
+  // 第二轮实现者续接第一轮 done.sessionId 的真实会话 id（done 收尾值优先于流中 session 事件）。
+  expect(round2Impl?.options?.sessionId).toBe('sess-round-1-done');
+  expect(round1Impl?.prompt).not.toContain('[STRATIX_EVAL_REWORK]');
+  expect(round2Impl?.prompt).toContain('[STRATIX_EVAL_REWORK]');
+  expect(round2Impl?.prompt).toContain('第 1 轮真实验证失败');
+  expect(round2Impl?.prompt).toContain('"expected": "fixed"');
+  // 真实会话 id 进入该轮结构化 implementation 审计。
+  expect(state.attempts[0]?.implementation?.sessionId).toBe('sess-round-1-done');
+  expect(state.attempts[1]?.implementation?.sessionId).toBe('sess-round-2');
+});
+
+test('task_209：不同 task/loop 首轮一律 null，同一 adapter 实例不串会话', async () => {
+  const siteA = site();
+  const siteB = site();
+  const sites = [siteA, siteB];
+  const spawns: Array<{ prompt: string; options?: SpawnOptions }> = [];
+  const agent = createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+        spawns.push({ prompt, options });
+        const target = sites.find((candidate) => candidate.cwd === options?.cwd) ?? siteA;
+        return (async function *(): AsyncGenerator<TransportEvent> {
+          if (prompt.includes('你是独立复核者')) {
+            const passed = prompt.includes('"verification_passed": true');
+            yield { type: 'message', text: JSON.stringify({
+              decision: passed ? 'pass' : 'rework', summary: passed ? '通过' : '返修', differences: [],
+            }) };
+          } else {
+            fs.writeFileSync(path.join(target.cwd, 'result.txt'), 'fixed\n');
+            yield { type: 'done', exitCode: 0, text: '完成', sessionId: target === siteA ? 'sess-A' : 'sess-B' };
+          }
+        })();
+      },
+    }),
+  });
+  const base = {
+    implementer: agent, reviewer: agent,
+    verifier: createNodeEvalOptimizeVerifier(), diffReader: createNodeEvalOptimizeDiffReader(),
+  };
+  const stateA = await createEvalOptimizeLoopService(base).start({
+    taskId: 'task_a', prompt: '任务 A', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace: siteA, verificationCommands: [VERIFY], maxOutputEvents: 10,
+  });
+  const stateB = await createEvalOptimizeLoopService(base).start({
+    taskId: 'task_b', prompt: '任务 B', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace: siteB, verificationCommands: [VERIFY], maxOutputEvents: 10,
+  });
+  expect(spawns).toHaveLength(4);
+  expect(spawns.map((spawn) => spawn.options?.sessionId)).toEqual([null, null, null, null]);
+  expect(stateA.attempts[0]?.implementation?.sessionId).toBe('sess-A');
+  expect(stateB.attempts[0]?.implementation?.sessionId).toBe('sess-B');
+});
+
+function contextAgent(workspace: { cwd: string }, prompts: string[]) {
+  return createTaskEvalOptimizeAgent({
+    resolveCharacter: (id) => character(id),
+    createTransport: () => ({
+      spawn(prompt: string): AsyncIterable<TransportEvent> {
+        prompts.push(prompt);
+        return (async function *(): AsyncGenerator<TransportEvent> {
+          if (prompt.includes('你是独立复核者')) {
+            const passed = prompt.includes('"verification_passed": true');
+            yield { type: 'message', text: JSON.stringify({
+              decision: passed ? 'pass' : 'rework', summary: passed ? '通过' : '返修', differences: [],
+            }) };
+          } else {
+            fs.writeFileSync(path.join(workspace.cwd, 'result.txt'), 'fixed\n');
+            yield { type: 'done', exitCode: 0, text: '完成', sessionId: null };
+          }
+        })();
+      },
+    }),
+  });
+}
+
+test('task_209：分层上下文按序注入实现者 prompt，摘要与只读展开口同时存在；reviewer prompt 无 worker 上下文', async () => {
+  const workspace = site();
+  const prompts: string[] = [];
+  const agent = contextAgent(workspace, prompts);
+  const service = createEvalOptimizeLoopService({
+    implementer: agent, reviewer: agent,
+    verifier: createNodeEvalOptimizeVerifier(), diffReader: createNodeEvalOptimizeDiffReader(),
+  });
+  const state = await service.start({
+    taskId: 'task_ctx', prompt: '实现本子任务合同', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace, verificationCommands: [VERIFY], maxOutputEvents: 10,
+    workerContext: {
+      projectGoal: 'PROJECT-GOAL-XYZ',
+      parentTask: { taskId: 'parent-1', title: '父任务标题', contractSummary: 'PARENT-CONTRACT-SUMMARY' },
+      completedSiblings: [
+        { taskId: 'sib-1', title: '兄弟一', deliverySummary: 'SIB-1-DELIVERY' },
+        { taskId: 'sib-2', title: '', deliverySummary: '' },
+      ],
+    },
+  });
+  expect(state.status).toBe('needs_human');
+  const implementerPrompt = prompts.find((prompt) => !prompt.includes('你是独立复核者'))!;
+  const reviewerPrompt = prompts.find((prompt) => prompt.includes('你是独立复核者'))!;
+  // 顺序：角色人设 → 项目目标 → 父任务 → 已完成兄弟摘要 → 本子任务合同 → 任务指令。
+  const markers = ['你将扮演', '项目目标', '父任务', '已完成兄弟任务', '本子任务合同', '【任务指令】']
+    .map((marker) => implementerPrompt.indexOf(marker));
+  expect(markers.every((position) => position >= 0)).toBe(true);
+  expect([...markers].sort((a, b) => a - b)).toEqual(markers);
+  expect(implementerPrompt).toContain('PROJECT-GOAL-XYZ');
+  expect(implementerPrompt).toContain('PARENT-CONTRACT-SUMMARY');
+  expect(implementerPrompt).toContain('SIB-1-DELIVERY');
+  expect(implementerPrompt).toContain('taskId=task_ctx');
+  // 摘要不是唯一信息通道：既有只读查询口 + 真实 id 同时出现在 prompt。
+  expect(implementerPrompt).toContain('stratix_mission_status');
+  expect(implementerPrompt).toContain('"mission_id":"parent-1"');
+  expect(implementerPrompt).toContain('"task_id":"sib-1"');
+  expect(implementerPrompt).toContain('"task_id":"task_ctx"');
+  // reviewer prompt 不注入 worker 上下文，保持独立复核。
+  expect(reviewerPrompt).not.toContain('PROJECT-GOAL-XYZ');
+  expect(reviewerPrompt).not.toContain('分层上下文');
+  expect(reviewerPrompt).not.toContain('stratix_mission_status');
+  expect(state.workerContext).toMatchObject({ projectGoal: 'PROJECT-GOAL-XYZ' });
+});
+
+test('task_209：上下文逐层截断与兄弟省略在 prompt 留可见证据，未知思维链字段不进 prompt/state', async () => {
+  const workspace = site();
+  const prompts: string[] = [];
+  const agent = contextAgent(workspace, prompts);
+  const service = createEvalOptimizeLoopService({
+    implementer: agent, reviewer: agent,
+    verifier: createNodeEvalOptimizeVerifier(), diffReader: createNodeEvalOptimizeDiffReader(),
+  });
+  const state = await service.start({
+    taskId: 'task_trunc', prompt: '实现合同', implementerId: 'worker', reviewerId: 'reviewer',
+    workspace, verificationCommands: [VERIFY], maxOutputEvents: 10,
+    workerContext: {
+      projectGoal: `${'G'.repeat(2500)}GOAL-TAIL-NEVER`,
+      completedSiblings: [
+        { taskId: 'sib-big', title: '大兄弟', deliverySummary: `${'D'.repeat(2500)}SIB-TAIL-NEVER`, reasoning: 'cot-big' },
+        ...Array.from({ length: 6 }, (_, index) => ({
+          taskId: `sib-${index}`, title: `兄弟${index}`, deliverySummary: `摘要${index}`, reasoning: `cot-${index}`,
+        })),
+      ],
+    },
+  });
+  const implementerPrompt = prompts.find((prompt) => !prompt.includes('你是独立复核者'))!;
+  expect(implementerPrompt).toContain('[...已截断...]');
+  expect(implementerPrompt).not.toContain('GOAL-TAIL-NEVER');
+  expect(implementerPrompt).not.toContain('SIB-TAIL-NEVER');
+  expect(implementerPrompt).toContain('[...已省略 2 个已完成兄弟任务');
+  expect(implementerPrompt).not.toContain('reasoning');
+  expect(implementerPrompt).not.toContain('cot-');
+  expect(state.workerContext?.completedSiblings).toHaveLength(5);
+  expect(state.workerContext?.omittedSiblings).toBe(2);
+  expect(JSON.stringify(state)).not.toContain('reasoning');
+});

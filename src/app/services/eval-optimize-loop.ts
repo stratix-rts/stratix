@@ -14,6 +14,7 @@
  */
 
 import type { TaskResultChanges } from './task-result';
+import { normalizeWorkerContext, type EvalOptimizeWorkerContext } from './worker-context';
 
 export const DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS = 3;
 export const DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS = 10 * 60_000;
@@ -80,6 +81,12 @@ export interface EvalOptimizeImplementation {
   readonly usage: EvalOptimizeUsage;
   /** 只用于证明「自称完成不算通过」，不参与通过裁决。 */
   readonly claimedCompleted: boolean;
+  /**
+   * task_209：实现者本轮外部 CLI 会话 id（transport 的 session / done.sessionId 原样回传）。
+   * 只作为同一 loop/task 下一轮返修的续会话凭据；跨任务不复用，reviewer 不使用。
+   * 老 version=1 审计没有该字段，读作 null。
+   */
+  readonly sessionId?: string | null;
 }
 
 export interface EvalOptimizeReviewDifference {
@@ -173,6 +180,11 @@ export interface EvalOptimizeLoopState {
   readonly taskId: string;
   /** 老 version=1 审计可能没有项目 id；没有它就无法定位活跃 driver。 */
   readonly instanceId?: string | null;
+  /**
+   * task_209：归一后有界的分层 worker 上下文（白名单字段、逐层截断）。
+   * 老 version=1 状态没有该字段，读作 null；持久化只存同样的有界结构，不存原始思维链。
+   */
+  readonly workerContext?: EvalOptimizeWorkerContext | null;
   readonly prompt: string;
   readonly implementerId: string;
   readonly reviewerId: string;
@@ -207,6 +219,11 @@ export interface EvalOptimizeStartInput {
   /** 跨所有实施/复核轮次共享；缺省不限。 */
   readonly maxOutputEvents?: number;
   readonly maxCostUnits?: number;
+  /**
+   * task_209：可选有界分层 worker 上下文（项目目标/父任务/已完成兄弟摘要 + 真实任务 id）。
+   * 调用方必须提供结构化摘要与真实 id，服务不核实/编造父兄完成状态；坏形状在 start 时直接拒绝。
+   */
+  readonly workerContext?: unknown;
 }
 
 export interface EvalOptimizePhaseOptions {
@@ -222,6 +239,13 @@ export interface EvalOptimizeImplementInput extends EvalOptimizePhaseOptions {
   readonly attempt: number;
   readonly implementerId: string;
   readonly prompt: string;
+  /**
+   * task_209：同一 loop/task 上一轮实现者的会话 id；首轮为 null。
+   * 由 loop 按轮次显式传递，不按 characterId 共享，不同 task/loop 一律 null。
+   */
+  readonly sessionId: string | null;
+  /** task_209：有界分层 worker 上下文（项目目标/父任务/已完成兄弟摘要）；reviewer 不注入。 */
+  readonly workerContext: EvalOptimizeWorkerContext | null;
   readonly workspace: EvalOptimizeWorkspace;
   readonly previousReview: EvalOptimizeReviewRecord | null;
 }
@@ -375,7 +399,14 @@ function validAttempt(attempt: EvalOptimizeAttempt): EvalOptimizeAttempt {
   return {
     ...attempt,
     implementation: attempt.implementation
-      ? { ...attempt.implementation, summary: bounded(attempt.implementation.summary) }
+      ? {
+          ...attempt.implementation,
+          summary: bounded(attempt.implementation.summary),
+          // 会话凭据只存非空字符串；其余（含缺省）一律 null，绝不携带执行文本或思维链。
+          sessionId: typeof attempt.implementation.sessionId === 'string' && attempt.implementation.sessionId.trim()
+            ? attempt.implementation.sessionId.trim()
+            : null,
+        }
       : null,
     review: attempt.review
       ? {
@@ -869,6 +900,8 @@ export function createEvalOptimizeLoopService(
         assertBudget(state);
         const previous = state.attempts[state.attempts.length - 1] ?? null;
         const prompt = previous?.reworkPrompt ?? state.prompt;
+        // task_209：同任务返修续会话 —— 上一轮实现者会话 id 原样传入；首轮为 null，跨 task/loop 不复用。
+        const previousSessionId = previous?.implementation?.sessionId ?? null;
         const startedAt = now();
         state = persist({
           ...state,
@@ -886,7 +919,9 @@ export function createEvalOptimizeLoopService(
             reworkPrompt: null,
           }],
         }, event('attempt_started', attemptNumber,
-          previous ? `携带第 ${previous.attempt} 轮结构化差异在原 worktree 返修` : '开始首轮实施'));
+          previous
+            ? `携带第 ${previous.attempt} 轮结构化差异在原 worktree 返修${previousSessionId ? `；续实现者会话 ${previousSessionId}` : ''}`
+            : '开始首轮实施'));
 
         const implementation = await runPhase(state, 'implementation_failed', (phase) => options.implementer.run({
           ...phase,
@@ -895,6 +930,8 @@ export function createEvalOptimizeLoopService(
           attempt: attemptNumber,
           implementerId: state.implementerId,
           prompt,
+          sessionId: previousSessionId,
+          workerContext: state.workerContext ?? null,
           workspace: state.workspace,
           previousReview: previous?.review ?? null,
         }));
@@ -1076,6 +1113,9 @@ export function createEvalOptimizeLoopService(
 
     async start(input): Promise<EvalOptimizeLoopState> {
       validate(input);
+      // task_209：坏形状的 workerContext 在 start 时直接拒绝（HTTP 层转 400）；
+      // 归一化只保留白名单字段并逐层截断，原始思维链等未知内容不会进入 state。
+      const workerContext = normalizeWorkerContext(input.workerContext);
       const createdAt = now();
       sequence += 1;
       const loopId = options.createId?.(createdAt, sequence) ?? `eval_${createdAt}_${sequence}`;
@@ -1087,6 +1127,7 @@ export function createEvalOptimizeLoopService(
         loopId,
         taskId: input.taskId,
         instanceId: input.instanceId?.trim() ?? null,
+        workerContext,
         prompt: input.prompt.trim(),
         implementerId: input.implementerId.trim(),
         reviewerId: input.reviewerId.trim(),

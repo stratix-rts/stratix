@@ -1,6 +1,30 @@
-# 评估-优化自循环（task_186 / task_187）
+# 评估-优化自循环（task_186 / task_187 / task_209）
 
-实现位置：`src/app/services/eval-optimize-loop.ts`。生产由 `service/boot.ts` 装配，worker 与 reviewer 复用同一套 CLI transport，但必须是不同 characterId，且每次调用都是独立会话。超轮次、超预算与合并确认由项目当前活跃 driver 决策，而不是默认等待人类。
+实现位置：`src/app/services/eval-optimize-loop.ts`。生产由 `service/boot.ts` 装配，worker 与 reviewer 复用同一套 CLI transport，但必须是不同 characterId。**会话策略（task_209 起不再"每次调用都是独立会话"）**：实现者首轮 `sessionId=null`，从 transport 的 `session` / `done.sessionId` 收集真实会话 id 存入该轮 `implementation.sessionId`；**同一 loop/task 的后续返修轮**把上一轮实现者会话 id 显式传入 `SpawnOptions.sessionId`（Claude `--resume` / Codex `resume` / Kimi `--session` 由各 transport 完成）；**跨 task/loop 一律新会话**（凭据只按 loop 内上一轮传递，不按 characterId 共享，无全局复用）。**reviewer 每轮都是独立会话**（`sessionId` 恒为 null），且不注入实现者上下文，保证独立复核。超轮次、超预算与合并确认由项目当前活跃 driver 决策，而不是默认等待人类。
+
+## Worker 分层上下文与只读展开口（task_209）
+
+启动时可传可选 `workerContext`，经 `src/app/services/worker-context.ts` 归一（坏形状在路由层 400 / `start` 时抛错）后持久化进 loop state，并只注入**实现者** prompt。注入顺序固定：**角色人设 → 项目目标 → 父任务 → 已完成兄弟摘要 → 本子任务合同（即 `prompt` 原文，返修轮附带上轮差异）**。
+
+各层预算（超限截断并在原层标注 `[...已截断...]` / `[...已省略 N 个已完成兄弟任务...]`，不静默丢弃）：
+
+| 层 | 上限 |
+| --- | --- |
+| `projectGoal` | 2000 字符 |
+| `parentTask.title` / `parentTask.contractSummary` | 300 / 2000 字符 |
+| 兄弟 `title` / `deliverySummary`（单个） | 300 / 2000 字符 |
+| 已完成兄弟条数 / 摘要总长 | 5 条 / 8000 字符（超出记入 `omittedSiblings`） |
+| 摘要层合计 | 20000 字符（本子任务合同与返修差异不在此预算内，各有既有限制） |
+
+归一化只保留白名单字段（`taskId`/`title`/`contractSummary`/`deliverySummary`/`projectGoal`），原始思维链等未知字段不进 state 也不进 prompt。服务不核实、不编造父/兄弟完成状态——「已完成」语义由调用方的输入合同保证。
+
+**摘要与可展开的只读查询口必须同时存在**（渐进披露）。实现者 prompt 末尾列出既有 Stratix 只读 MCP 通道与真实 id（不是新写的工具）：
+
+- 父任务全文：`stratix_mission_status {"mission_id":"<父任务id>"}`
+- 兄弟 diff/结果信封（workspace、changes、artifacts）：`stratix_task_result {"task_id":"<兄弟task id>"}`（逐个兄弟一条）
+- 本任务结果信封（evaluation/artifacts/sessionLogPath，返修轮含上轮失败日志）：`stratix_task_result {"task_id":"<当前task id>"}`（返修轮必须出现）
+
+某层没有父/兄弟时对应摘要段与展开口可省略；老持久化 state 缺 `workerContext` / `implementation.sessionId` 字段时按 null 兼容读取。
 
 ## 护栏
 
@@ -38,9 +62,22 @@ Content-Type: application/json
   "verificationCommands": ["npm test -- --runInBand"],
   "maxAttempts": 3,
   "timeoutMs": 600000,
-  "maxOutputEvents": 100
+  "maxOutputEvents": 100,
+  "workerContext": {
+    "projectGoal": "项目目标的有界摘要（≤2000 字符）",
+    "parentTask": {
+      "taskId": "<真实父任务 id>",
+      "title": "父任务标题",
+      "contractSummary": "MissionBrief 四段合同摘要（≤2000 字符）"
+    },
+    "completedSiblings": [
+      { "taskId": "<已完成兄弟任务 id>", "title": "标题", "deliverySummary": "结构化交付摘要（≤2000 字符）" }
+    ]
+  }
 }
 ```
+
+`workerContext` 可选；形状非法（非对象、字段类型错误、兄弟项缺 id）返回 400。调用方只提供结构化摘要与真实任务 id；不要 diff 全文、原始输出或思维链。
 
 外部活跃 driver 提交确认（`driverId` 必须与当前活跃 driver 完全一致）：
 
