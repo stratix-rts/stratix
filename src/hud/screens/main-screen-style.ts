@@ -130,6 +130,69 @@ export const MAIN_SCREEN_STYLE = `
     font-weight: var(--srf-font-weight-semibold);
     min-width: 0;
   }
+  .hud-focus-search {
+    position: relative;
+    flex: 0 1 280px;
+    min-width: 160px;
+    pointer-events: auto;
+  }
+  .hud-focus-search-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius-pill);
+    background: var(--srf-panel);
+    color: var(--srf-text);
+    font-family: var(--srf-font-ui);
+    font-size: var(--srf-font-size-caption);
+    line-height: var(--srf-line-height);
+  }
+  .hud-focus-search-input::placeholder { color: var(--srf-text-disabled); }
+  .hud-focus-search-input:focus { border-color: var(--srf-accent); outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: 1px; }
+  .hud-focus-search-popover {
+    position: absolute;
+    top: calc(100% + var(--srf-spacing-xs));
+    right: 0;
+    z-index: ${zVar('sticky')};
+    display: flex;
+    flex-direction: column;
+    width: min(420px, calc(100vw - 2 * var(--srf-spacing-md)));
+    max-height: min(60vh, 420px);
+    box-sizing: border-box;
+    padding: var(--srf-spacing-xs);
+    border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius);
+    background: var(--srf-panel-elevated);
+    box-shadow: var(--srf-shadow);
+  }
+  .hud-focus-search-popover[hidden] { display: none; }
+  .hud-focus-search-hint {
+    flex: 0 0 auto;
+    padding: var(--srf-spacing-xs);
+    color: var(--srf-text-muted);
+    font-size: var(--srf-font-size-xs);
+  }
+  .hud-focus-search-results { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .hud-focus-search-option {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--srf-spacing-xs);
+    padding: var(--srf-spacing-xs);
+    border-radius: var(--srf-radius);
+    cursor: pointer;
+  }
+  .hud-focus-search-option.is-active { background: var(--srf-panel); box-shadow: inset 2px 0 var(--srf-accent); color: var(--srf-text); }
+  .hud-focus-search-option.is-disabled { color: var(--srf-text-disabled); cursor: not-allowed; }
+  .hud-focus-search-option-kind { flex: 0 0 auto; color: var(--srf-accent); font-size: var(--srf-font-size-xs); }
+  .hud-focus-search-option-copy { display: flex; flex: 1 1 auto; min-width: 0; flex-direction: column; }
+  .hud-focus-search-option-label,
+  .hud-focus-search-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hud-focus-search-option-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .hud-focus-search-empty { padding: var(--srf-spacing-md); color: var(--srf-text-muted); text-align: center; }
+  .hud-focus-search-status { flex: 0 0 auto; padding: var(--srf-spacing-xs); color: var(--srf-accent); font-size: var(--srf-font-size-xs); }
+  .hud-focus-search-status[data-tone="error"] { color: var(--srf-danger); }
   /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */
   .hud-capsule {
     display: flex;
@@ -424,6 +487,8 @@ export const MAIN_SCREEN_STYLE = `
   }
   @container (max-width: 700px) {
     .hud-topbar { position: static; }
+    .hud-focus-search { flex: 1 1 100%; min-width: 0; }
+    .hud-focus-search-popover { left: 0; right: 0; width: auto; max-height: 55vh; }
     .hud-rail-left,
     .hud-rail-right,
     .hud-bottom-bar {

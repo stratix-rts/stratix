@@ -5,6 +5,7 @@
  */
 import { INFO_LAYERS } from '../../core/info-layer';
 import type { WorldState } from '../../core/types';
+import { renderRtsFocusSearch } from '../components/rts-focus-search/rts-focus-search';
 import { INFO_LAYER_LABELS } from '../layers/info-layer';
 import { escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
 
@@ -15,6 +16,7 @@ export interface MainScreenLayoutModel {
   readonly themeLabel: string;
   readonly themeId: 'default' | 'pixel';
   readonly infoLayer: WorldState['infoLayer'];
+  readonly focusSearch?: boolean;
 }
 
 /** 生成主屏顶栏、左右栏、控制岛及各面板槽位。 */
@@ -26,6 +28,7 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
     themeLabel,
     themeId,
     infoLayer,
+    focusSearch = false,
   } = model;
   return `
         <header class="hud-topbar" data-role="topbar">
@@ -36,6 +39,7 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
             <span class="hud-task-kicker">当前任务</span>
             <span class="hud-task-title truncate" data-role="current-task-title" title="${escapeHtml(initialTask)}">${escapeHtml(initialTask)}</span>
           </div>
+          ${focusSearch ? renderRtsFocusSearch() : ''}
           <div class="hud-capsule" data-topbar-item="capsule" data-role="status-capsule" title="单位 / 任务 / 会话">
             <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="mission-count">0</b> 任务</span>
             <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="unit-count">0</b> 单位</span>

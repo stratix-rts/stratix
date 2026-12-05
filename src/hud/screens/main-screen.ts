@@ -74,7 +74,7 @@ import type { AppearancePreviewPort } from './appearance-preview-port';
 import { mountCharacterScreen } from './character-screen';
 import type { CustomAgentsPort } from './custom-agents-port';
 import type { GrowthStatsPort } from './growth-catalog';
-import { mountMainScreenControls } from './main-screen-controls';
+import { mountMainScreenControls, type MainScreenFocusSearchOptions } from './main-screen-controls';
 import { renderMainScreenLayout } from './main-screen-layout';
 import { mountMainScreenPanels } from './main-screen-panels';
 import { MAIN_SCREEN_STYLE } from './main-screen-style';
@@ -226,6 +226,8 @@ export interface MainScreenOptions {
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
    */
   readonly onCreateCharacter?: (() => void) | null;
+  /** RTS 顶栏统一搜索；组合根注入 world 的项目总览只读投影与统一焦点协调器。 */
+  readonly focusSearch?: MainScreenFocusSearchOptions;
 }
 
 /** 工厂：构造 main-screen 句柄；接受一个已建好的 bus-adapter（依赖注入）。 */
@@ -302,6 +304,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         themeLabel,
         themeId: adapter.themeId,
         infoLayer: adapter.latest?.infoLayer,
+        focusSearch: options.focusSearch !== undefined,
       });
 
       // 会话面板的元素引用（顶栏「会话面板」钮要能展开/收起它 —— 入口常驻可见）。
@@ -313,6 +316,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         gateway: options.gateway,
         worldSync: options.worldSync ?? null,
         onCreateCharacter: options.onCreateCharacter,
+        focusSearch: options.focusSearch,
         onSessionsClick: () => sessionPanelEl?.toggleCollapsed(),
         onSettingsClick: () => adapter.dispatch({ type: 'ui.navigate', screen: 'settings' }),
       });

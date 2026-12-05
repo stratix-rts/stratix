@@ -228,7 +228,7 @@ import { FX_PALETTE_KEY } from '../../world/appearance/fx-palette';
 import { PartRegistry } from '../../world/appearance/part-registry';
 // 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
 //   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
-import { WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
+import { projectOverviewItems, WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
 import { DEFAULT_WORLD_BOUNDS, type CameraPose, type Viewport } from '../../world/camera/camera-math';
 import { overviewPose } from '../../world/camera/camera-nav';
 // 输入焦点探针键（@since v3.3，task_217 / IX-04）：画布键盘让路的事实来源（world 零 DOM，判在 app 层）。
@@ -350,6 +350,7 @@ import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
 import { createTaskService } from '../services/task-service';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
+import { createWorldFocusNavigation } from '../services/world-focus-navigation';
 import { createProjectFocusMemory } from '../services/world-navigation-preferences';
 
 // 自定义 agent 注册端口（@since v3.32，task_056）：向导扫描步的「+ 添加自定义 agent」表单 /
@@ -515,7 +516,7 @@ function atlasDirectoryPicker(): (() => Promise<string | null>) | undefined {
 // 重放不新建数据、不等新任务事件：唯一内容 = 触发那一刻 worldStore 里的当前快照
 //   （唯一投影缓存，读的是既有状态）。
 
-/** 远程场景态补发的延迟（ms）：scene.start 后新桥晚一拍订阅 —— 与 focusDemoTarget 的 50ms 先例同一机制。 */
+/** 远程场景态补发的延迟（ms）：scene.start 后新桥晚一拍订阅 —— 与统一焦点协调器的 50ms 场景等待一致。 */
 const REMOTE_SCENE_STATE_REPLAY_DELAY_MS = 50;
 
 /** 远程场景态补发的注入面（全注入 —— helper 零模块依赖，node 单测可直接装载生产实现）。 */
@@ -826,39 +827,18 @@ async function boot(): Promise<void> {
   // ===== M0 演示镜头与单任务剧本（task_184）=====
   // demo.focus 与 replay.beat 都是本机纯表现事件：不上行、不改 WorldState、不碰 task.* 真链路。
   // Instance 切换只是观众导航；等待真实 activeInstanceId 到位后再落镜头，避免打到旧场景。
-  const focusDemoTarget = async (target: {
-    readonly instanceId: string | null;
-    readonly taskId?: string;
-    readonly characterId?: string;
-  }): Promise<void> => {
-    const instanceId = target.instanceId ?? DEFAULT_INSTANCE_ID;
-    if (worldStore.getState().activeInstanceId !== instanceId) {
-      await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => {
-          unsubscribe();
-          reject(new Error(`进入项目 ${instanceId} 超时，未开始回放`));
-        }, 5000);
-        const unsubscribe = adapter.subscribe((state) => {
-          if (state.activeInstanceId !== instanceId) return;
-          window.clearTimeout(timeout);
-          unsubscribe();
-          resolve();
-        });
-        adapter.dispatch({ type: 'project.enter', instanceId });
-      });
-    }
-    // project.changed → Phaser 重启 create 有一拍间隔；延后一帧让新建筑层先就位。
-    await new Promise<void>((resolve) => { window.setTimeout(resolve, 50); });
-    emitWorldEvent({
-      type: 'demo.focus',
-      ...(target.taskId ? { taskId: target.taskId } : {}),
-      ...(target.characterId ? { characterId: target.characterId } : {}),
-    });
-  };
+  const worldFocusNavigation = createWorldFocusNavigation({
+    getState: () => worldStore.getState(),
+    subscribeState: (handler) => adapter.subscribe(handler),
+    onWorldEvent,
+    dispatch: (command) => adapter.dispatch(command),
+    emitWorldEvent,
+  });
   const onAtlasFocus = (event: Event): void => {
     const detail = (event as CustomEvent<AtlasFocusDetail>).detail;
     if (!detail) return;
-    void focusDemoTarget({
+    void worldFocusNavigation.focus({
+      kind: 'task',
       instanceId: detail.instanceId,
       taskId: detail.taskId ?? undefined,
     }).catch((error: unknown) => {
@@ -871,7 +851,8 @@ async function boot(): Promise<void> {
     port: createDemoTaskPort({ baseUrl: serviceBaseUrl }),
     emitBeat: (beat) => { emitWorldEvent({ type: 'replay.beat', beat }); },
     enterInstance: async (data) => {
-      await focusDemoTarget({
+      await worldFocusNavigation.focus({
+        kind: 'task',
         instanceId: data.result.instanceId,
         taskId: data.result.taskId,
         characterId: data.result.characterId,
@@ -992,6 +973,11 @@ async function boot(): Promise<void> {
     // world-sync 视图存活性（@since task_237）：顶栏下方的状态条 ——
     //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
     worldSync: worldSyncStatus,
+    focusSearch: {
+      projectOverview: (state) => projectOverviewItems(state),
+      onNavigate: (target) => worldFocusNavigation.focus(target),
+      onCancelNavigate: () => worldFocusNavigation.cancel(),
+    },
     taskStats: makeTaskStatsProvider(taskRecordsPort),
     pipelines: pipelineService.feed,
     // task_056：设置屏的注册管理组（查看 / 移除） —— 端口同向导一份（非 Electron = null 降级）。
@@ -2154,6 +2140,7 @@ async function boot(): Promise<void> {
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
       stopProjectFocusMemory();
+      worldFocusNavigation.dispose();
       stopProjectOverviewClick();
       stopRtsOverviewChrome();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。

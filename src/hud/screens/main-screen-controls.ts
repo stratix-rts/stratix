@@ -9,6 +9,11 @@ import type { GatewayLinkPort } from '../bridge/gateway-link-port';
 // 网关横幅的标签名（@since task_237 R2）—— 只用来**量**它占的那条带（不碰它的 DOM）。
 import { GATEWAY_BANNER_TAG } from '../components/gateway-banner/gateway-banner';
 import {
+  mountRtsFocusSearch,
+  type RtsFocusSearchProject,
+  type RtsFocusSearchTarget,
+} from '../components/rts-focus-search/rts-focus-search';
+import {
   readSoundEnabled,
   readSoundVolume,
   subscribeSoundChanges,
@@ -27,6 +32,12 @@ import {
   type WorldSyncStatusPort,
 } from './main-screen-view';
 
+export interface MainScreenFocusSearchOptions {
+  readonly projectOverview: (state: WorldState) => readonly RtsFocusSearchProject[];
+  readonly onNavigate: (target: RtsFocusSearchTarget) => void | Promise<void>;
+  readonly onCancelNavigate?: () => void;
+}
+
 export interface MainScreenControlsOptions {
   readonly adapter: HudBusAdapter;
   readonly host: HTMLElement;
@@ -38,6 +49,7 @@ export interface MainScreenControlsOptions {
    */
   readonly worldSync?: WorldSyncStatusPort | null;
   readonly onCreateCharacter?: (() => void) | null;
+  readonly focusSearch?: MainScreenFocusSearchOptions;
   readonly onSessionsClick: () => void;
   readonly onSettingsClick: () => void;
 }
@@ -227,6 +239,18 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       };
       returnAtlasButton?.addEventListener('click', onReturnAtlasClick);
 
+      const focusSearchHost = rootEl.querySelector<HTMLElement>('[data-role="focus-search"]');
+      const focusSearch = options.focusSearch && focusSearchHost
+        ? mountRtsFocusSearch({
+            host: focusSearchHost,
+            getState: () => adapter.latest,
+            subscribeState: (handler) => adapter.subscribe(handler),
+            projectOverview: options.focusSearch.projectOverview,
+            onNavigate: options.focusSearch.onNavigate,
+            onCancelNavigate: options.focusSearch.onCancelNavigate,
+          })
+        : null;
+
       /**
        * 开关态回显（@since v3.4，task_089）：**点亮即状态** —— 顶栏不再挂 on/off 文本标签
        *   （§4 A13：那是"把开关状态用文字再写一遍"）。视觉用 variant（primary = 亮），
@@ -293,7 +317,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       };
       /** 收起弹层；返回「刚才确实开着某个弹层吗」（给 ESC 的栈顶语义用）。 */
       const closePopovers = (): boolean => {
-        let closed = false;
+        let closed = focusSearch?.close() ?? false;
         if (overflowMenu && !overflowMenu.hidden) {
           setPopover(overflowMenu, false);
           closed = true;
@@ -414,6 +438,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
        */
       const onOverflowClick = (): void => {
         const nextOpen = overflowMenu?.hidden ?? true;
+        focusSearch?.close();
         setPopover(overflowMenu, nextOpen);
         setPopover(soundPopover, false);
       };
@@ -506,6 +531,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         openStatus,
         subscribeState,
         unmount: () => {
+          focusSearch?.unmount();
           unsubscribeState?.();
           unsubscribeState = null;
           unsubscribeGateway?.();

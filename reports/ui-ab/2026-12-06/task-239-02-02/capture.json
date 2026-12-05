@@ -1,0 +1,525 @@
+{
+  "baseline": "4f8a03d8de29cc318292267157f10d99febddb01",
+  "candidate": "autopilot/task-239-02-02-focus",
+  "fixture": "隔离 createStore + 真实 createMainScreen/projectOverviewItems；B 使用真实 createWorldFocusNavigation",
+  "viewports": {
+    "desktop": {
+      "width": 1440,
+      "height": 900
+    },
+    "narrow": {
+      "width": 640,
+      "height": 900
+    }
+  },
+  "scenarios": {
+    "empty-desktop": {
+      "A": {
+        "file": "A-empty-desktop.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-empty-desktop.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 32,
+          "emptyText": null,
+          "firstTitle": "衡镜项目实例·跨团队统一焦点与超长名称验收·完整标题保留·0123456789·ABCDEFGHIJKLMN",
+          "popover": {
+            "hidden": false,
+            "height": 420,
+            "width": 420,
+            "scrollHeight": 1408,
+            "clientHeight": 386
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-empty-desktop.png"
+    },
+    "no-result-desktop": {
+      "A": {
+        "file": "A-no-result-desktop.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-no-result-desktop.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 0,
+          "emptyText": "无匹配结果",
+          "firstTitle": null,
+          "popover": {
+            "hidden": false,
+            "height": 78,
+            "width": 420,
+            "scrollHeight": 44,
+            "clientHeight": 44
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-no-result-desktop.png"
+    },
+    "long-32-desktop": {
+      "A": {
+        "file": "A-long-32-desktop.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-long-32-desktop.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 32,
+          "emptyText": null,
+          "firstTitle": "衡镜项目实例·跨团队统一焦点与超长名称验收·完整标题保留·0123456789·ABCDEFGHIJKLMN",
+          "popover": {
+            "hidden": false,
+            "height": 420,
+            "width": 420,
+            "scrollHeight": 1408,
+            "clientHeight": 386
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-long-32-desktop.png"
+    },
+    "cross-focus-desktop": {
+      "A": {
+        "file": "A-cross-focus-desktop.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_01",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索",
+            "state activeInstanceId:wsp_01",
+            "event project.changed:wsp_01"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-cross-focus-desktop.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_01",
+          "projectCount": 32,
+          "commands": [
+            "project.enter:wsp_01",
+            "unit.focus:agent_01"
+          ],
+          "trace": [
+            "B · 真实统一焦点协调器",
+            "command project.enter:wsp_01",
+            "state activeInstanceId:wsp_01",
+            "event project.changed:wsp_01",
+            "command unit.focus:agent_01"
+          ],
+          "expanded": "false",
+          "resultCount": 1,
+          "emptyText": null,
+          "firstTitle": "观澜",
+          "popover": {
+            "hidden": true,
+            "height": 0,
+            "width": 0,
+            "scrollHeight": 0,
+            "clientHeight": 0
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-cross-focus-desktop.png"
+    },
+    "return-global-desktop": {
+      "A": {
+        "file": "A-return-global-desktop.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [
+            "camera.overview"
+          ],
+          "trace": [
+            "A · 基线无统一搜索",
+            "command camera.overview",
+            "fixture data-rts-overview:true（CSS 让位场景）"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": "true",
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-return-global-desktop.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [
+            "camera.overview"
+          ],
+          "trace": [
+            "B · 真实统一焦点协调器",
+            "command camera.overview",
+            "fixture data-rts-overview:true（CSS 让位场景）"
+          ],
+          "expanded": "false",
+          "resultCount": 1,
+          "emptyText": null,
+          "firstTitle": "观澜",
+          "popover": {
+            "hidden": true,
+            "height": 0,
+            "width": 0,
+            "scrollHeight": 0,
+            "clientHeight": 0
+          },
+          "overview": "true",
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-return-global-desktop.png"
+    },
+    "empty-narrow": {
+      "A": {
+        "file": "A-empty-narrow.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-empty-narrow.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 32,
+          "emptyText": null,
+          "firstTitle": "衡镜项目实例·跨团队统一焦点与超长名称验收·完整标题保留·0123456789·ABCDEFGHIJKLMN",
+          "popover": {
+            "hidden": false,
+            "height": 495,
+            "width": 608,
+            "scrollHeight": 1408,
+            "clientHeight": 461
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-empty-narrow.png"
+    },
+    "no-result-narrow": {
+      "A": {
+        "file": "A-no-result-narrow.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-no-result-narrow.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 0,
+          "emptyText": "无匹配结果",
+          "firstTitle": null,
+          "popover": {
+            "hidden": false,
+            "height": 78,
+            "width": 608,
+            "scrollHeight": 44,
+            "clientHeight": 44
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-no-result-narrow.png"
+    },
+    "long-32-narrow": {
+      "A": {
+        "file": "A-long-32-narrow.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-long-32-narrow.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "B · 真实统一焦点协调器"
+          ],
+          "expanded": "true",
+          "resultCount": 32,
+          "emptyText": null,
+          "firstTitle": "衡镜项目实例·跨团队统一焦点与超长名称验收·完整标题保留·0123456789·ABCDEFGHIJKLMN",
+          "popover": {
+            "hidden": false,
+            "height": 495,
+            "width": 608,
+            "scrollHeight": 1408,
+            "clientHeight": 461
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-long-32-narrow.png"
+    },
+    "cross-focus-narrow": {
+      "A": {
+        "file": "A-cross-focus-narrow.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_01",
+          "projectCount": 32,
+          "commands": [],
+          "trace": [
+            "A · 基线无统一搜索",
+            "state activeInstanceId:wsp_01",
+            "event project.changed:wsp_01"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "B": {
+        "file": "B-cross-focus-narrow.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_01",
+          "projectCount": 32,
+          "commands": [
+            "project.enter:wsp_01",
+            "unit.focus:agent_01"
+          ],
+          "trace": [
+            "B · 真实统一焦点协调器",
+            "command project.enter:wsp_01",
+            "state activeInstanceId:wsp_01",
+            "event project.changed:wsp_01",
+            "command unit.focus:agent_01"
+          ],
+          "expanded": "false",
+          "resultCount": 1,
+          "emptyText": null,
+          "firstTitle": "观澜",
+          "popover": {
+            "hidden": true,
+            "height": 0,
+            "width": 0,
+            "scrollHeight": 0,
+            "clientHeight": 0
+          },
+          "overview": null,
+          "leftRailDisplay": "flex"
+        }
+      },
+      "file": "AB-cross-focus-narrow.png"
+    },
+    "return-global-narrow": {
+      "A": {
+        "file": "A-return-global-narrow.png",
+        "snapshot": {
+          "candidate": false,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [
+            "camera.overview"
+          ],
+          "trace": [
+            "A · 基线无统一搜索",
+            "command camera.overview",
+            "fixture data-rts-overview:true（CSS 让位场景）"
+          ],
+          "expanded": null,
+          "resultCount": 0,
+          "emptyText": null,
+          "firstTitle": null,
+          "popover": null,
+          "overview": "true",
+          "leftRailDisplay": "none"
+        }
+      },
+      "B": {
+        "file": "B-return-global-narrow.png",
+        "snapshot": {
+          "candidate": true,
+          "activeInstanceId": "wsp_00",
+          "projectCount": 32,
+          "commands": [
+            "camera.overview"
+          ],
+          "trace": [
+            "B · 真实统一焦点协调器",
+            "command camera.overview",
+            "fixture data-rts-overview:true（CSS 让位场景）"
+          ],
+          "expanded": "false",
+          "resultCount": 1,
+          "emptyText": null,
+          "firstTitle": "观澜",
+          "popover": {
+            "hidden": true,
+            "height": 0,
+            "width": 0,
+            "scrollHeight": 0,
+            "clientHeight": 0
+          },
+          "overview": "true",
+          "leftRailDisplay": "none"
+        }
+      },
+      "file": "AB-return-global-narrow.png"
+    }
+  },
+  "errors": {
+    "A": [],
+    "B": []
+  }
+}
