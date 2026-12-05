@@ -146,3 +146,10 @@ npx jest --runInBand \
 - **生产关机路径没有专门等句柄**：`src/stratix-gateway/index.ts` 的 `shutdown()` 仍是 `booted.stop()`（同步）。
   之所以不补：关机路径**不关库** ⇒ 待收尾的对账不会写已关的库；且合同要求「不改 stop 的同步公共合同」。
   若将来关机要关库，先在 `shutdown()` 里 `await booted.orphanReconcile`（句柄已备好）。
+
+## R5 父会话收尾
+
+- R5 worker 只完成 `/tmp` 夹具隔离后被 5 分钟硬超时终止，未交出 G2；父会话保留该事实并亲自复核最终 diff。
+- 目标四套件：**4 suites / 19 passed / 0 failed**，无 late-log；三向 typecheck 全过。
+- 全量：**441 suites / 6898 passed / 6 skipped / 0 failed**（6904 total），日志 `/tmp/task243-r5-parent-full.log`。
+- 最终相对 master 仅 5 个合同内文件：对账实现/开机组合根、两份既有测试、本报告；R1 两个越界新文件均已消失。
