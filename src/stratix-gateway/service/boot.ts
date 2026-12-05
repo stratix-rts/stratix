@@ -120,6 +120,8 @@ import {
 import {
   createSqliteInstanceDataSource,
   nodePathExists,
+  reconcileOrphanedTasks,
+  type OrphanTaskReconcileResult,
 } from '../../app/services/persistence/instance-loader-node';
 import { createProjectArchive } from '../../app/services/persistence/project-archive';
 import {
@@ -127,7 +129,10 @@ import {
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
 import { createNodeTaskDriverStateStore } from '../../app/services/persistence/task-driver-node';
-import { loadTaskById } from '../../app/services/persistence/task-record-dao';
+import {
+  loadTaskById,
+  type PersistedTaskRecord,
+} from '../../app/services/persistence/task-record-dao';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -135,10 +140,11 @@ import { createStratixContextProvider } from '../../app/services/stratix-context
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskTransportFactory } from '../../app/services/task-service';
+import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
 import { worldStore, type CoreStore } from '../../core/store';
 import { DEFAULT_TASK_DRIVER } from '../../core/task';
-import type { CharacterView } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterView } from '../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
@@ -152,6 +158,11 @@ import {
 } from './world-persist';
 import { restoreWorldFromDatabase, writeBackRestoredCharacters, type WorldRestoreResult } from './world-restore';
 import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './world-snapshot';
+
+/** 把任意异常压成一行人读的话（启动路径的日志口径：不泄栈、不吞事实）。 */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** 启动接线的参数（全部可缺席；缺席即降级，不报错）。 */
 export interface ServiceBootOptions {
@@ -237,6 +248,21 @@ export interface BootedStratixService {
   readonly evalLoops: EvalOptimizeLoopService;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
+  /**
+   * 开机孤儿任务对账的**完成句柄**（@since task_243 R4）。
+   *
+   * why 要交出这个 Promise：开机对账是**异步**的（现场保存是 IO），收尾包含
+   *   「现场保存 → 最终 upsert → 日志」三段。此前 boot 里只有一句游离的 `void reconcileOrphanedTasks(...)`
+   *   ⇒ 调用方无从知道它什么时候收完 ⇒ 收尾可能落在「库已关 / 测试已结束」之后
+   *   （真实现象：Jest 摘要已打印，异步 rescue 还在 console.log ⇒ `Cannot log after tests are done` ⇒ exit 1）。
+   *   现在 boot 保存并返回**实际那个 Promise**（含 then/catch 的日志收尾）⇒ 收尾**可观察、可等待**。
+   *
+   * 语义：
+   *   - 无数据库（没给 db）⇒ **null**（压根没对账这一件事 —— 不用「0 对账」冒充做过）；
+   *   - 有数据库 ⇒ resolve 时**全部收尾已完成**（终态先落 + 现场保存 + 日志都结束）；
+   *   - 对账本身失败 ⇒ 记日志后 resolve 成「0 对账」（不挡 boot，与快照恢复降级同口径）。
+   */
+  readonly orphanReconcile: Promise<OrphanTaskReconcileResult> | null;
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -303,6 +329,29 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
     logger,
   });
+  /**
+   * 孤儿任务的执行现场目录（cwd）—— **一个口径，两处用**（开机对账 / 进副本读口）。
+   *
+   * why 优先用工作区登记处（task_163 的 worktree 目录）：隔离工作区任务真跑过的地方是
+   *   它自己的 worktree，主检出里**看不到**那些未提交改动 ⇒ 拿项目根当 cwd 会把
+   *   「项目根的改动」当成本任务的现场（张冠李戴），真任务的现场反而丢了。
+   *   登记处没有这条任务（普通任务 / 读不到）⇒ 回落该副本的项目根（既有口径）。
+   *   读不到就 undefined（不猜目录）。
+   */
+  const resolveOrphanTaskCwd = async (
+    task: PersistedTaskRecord
+  ): Promise<string | undefined> => {
+    if (options.dataDir) {
+      try {
+        const entries = await readTaskWorkspaceRegistry(options.dataDir);
+        const entry = entries.find((item) => item.taskId === task.id);
+        if (entry && entry.state !== 'recycled') return entry.directory;
+      } catch (error) {
+        logger(`[service] 任务工作区登记处读取失败（${task.id}）：${describe(error)}`);
+      }
+    }
+    return resolveInstanceRoot(task.instanceId ?? DEFAULT_INSTANCE_ID);
+  };
   // 装载端口要有库才装得动（读库在 app 侧）；无库 = 不接（`project.enter` 走「未落地」，
   //   如实说清没接上，不假装能进）。
   const instanceLoader = options.db
@@ -321,6 +370,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           //   —— roster 契约在副本根的 `.stratix/roster`。
           resolveInstanceRoot,
           rescueTaskArtifacts,
+          // 孤儿对账的现场 cwd（task_243）：与开机对账同一个口径（worktree 优先）。
+          resolveTaskCwd: resolveOrphanTaskCwd,
         }),
         pathExists: nodePathExists,
       })
@@ -571,6 +622,42 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ? restoreWorldFromDatabase(service.store, options.db, logger)
     : { characters: 0, units: 0, records: 0 };
 
+  // ===== ②-b 启动孤儿任务对账（task_243）=====
+  // why 必须在**开机这一刻**做：service 进程重启 ⇒ 库里 running 行的执行进程已随旧进程消失 ⇒
+  //   新进程里没有那条任务的执行环，超时守门（timeout_ms）也无从收束 ⇒ 那一行会永远停在
+  //   running（真机事故：task_1796484860562_16 于 23:41:54 重启后，到 23:56 仍是
+  //   status=running / ended_at=NULL，MCP 结果信封也仍 running）。
+  // why 原来没生效：旧实现把对账挂在 `project.enter` 的读口上 ⇒ 开机是大厅态
+  //   （activeInstanceId = null），没人进副本 ⇒ 那次 read 永远不发生（真机证据）。
+  //   对账是**启动恢复**的义务，不是「读某副本」的副作用 ⇒ 落到开机这一层。
+  // 口径：落既有 failed 终态（output = 服务重启导致执行中断 + 现场位置），不重跑、不新增状态词。
+  //   失败只记日志不挡 boot（读档恢复不因对账卡死 —— 与快照恢复降级同口径）。
+  //
+  // R4：这条异步对账不再是**游离**的 `void` —— boot 保存并交出**实际那个 Promise**
+  //   （含 then/catch 的日志收尾）⇒ 调用方能等到「现场保存 + 最终 upsert + 日志」全部收完。
+  //   同步终态先落（① 段）与异步 rescue 旁路（② 段）的语义**不变**：调用点仍在同一个同步块里，
+  //   终态在 boot 返回前就已落库（① 段里没有 await）。
+  const orphanReconcile: Promise<OrphanTaskReconcileResult> | null = options.db
+    ? reconcileOrphanedTasks(options.db, {
+        resolveCwd: resolveOrphanTaskCwd,
+        rescueTaskArtifacts,
+        logger,
+      })
+        .then((result) => {
+          if (result.reconciled > 0) {
+            logger(
+              `[service] 启动孤儿任务对账：${result.reconciled} 条 running 任务已落 failed（${result.taskIds.join(', ')}）`
+            );
+          }
+          return result;
+        })
+        .catch((error) => {
+          logger(`[service] 启动孤儿任务对账失败（不影响服务启动）：${describe(error)}`);
+          // 失败也是一次「收完」的收尾：resolve 成 0 对账（await 它的人不会挂住）。
+          return { reconciled: 0, taskIds: [] };
+        })
+    : null;
+
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
     ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
@@ -597,6 +684,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
 
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
-    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops, stop,
+    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
+    orphanReconcile, stop,
   };
 }

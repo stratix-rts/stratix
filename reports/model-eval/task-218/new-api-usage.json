@@ -1,0 +1,60 @@
+{
+  "note": "quota 是 New API 内部计量，不是法币成本；official-kimi 走 CLI OAuth，无 New API 行。",
+  "groups": {
+    "official-minimax": {
+      "created_at": 1796484856,
+      "request_id": "202612051533485810115358268d9d6uC4WTdmU",
+      "token_name": "stratix-local",
+      "model_name": "MiniMax-M4",
+      "channel": 1,
+      "prompt_tokens": 191,
+      "completion_tokens": 2048,
+      "quota": 88763,
+      "use_time": 28
+    },
+    "official-glm": {
+      "created_at": 1796484850,
+      "request_id": "202612051533435135686188268d9d6FgXdTpQY",
+      "token_name": "stratix-local",
+      "model_name": "glm-5.3-flash",
+      "channel": 3,
+      "prompt_tokens": 144,
+      "completion_tokens": 2048,
+      "quota": 82200,
+      "use_time": 27
+    },
+    "cc-kimi": {
+      "created_at": 1796484912,
+      "request_id": "202612051534422040370038268d9d621a7fLVw",
+      "token_name": "stratix-local",
+      "model_name": "kimi/k3.1-pro",
+      "channel": 2,
+      "prompt_tokens": 9861,
+      "completion_tokens": 1371,
+      "quota": 421200,
+      "use_time": 30
+    },
+    "cc-minimax": {
+      "created_at": 1796484965,
+      "request_id": "202612051534139834373748268d9d6D3sv7lOj",
+      "token_name": "stratix-local",
+      "model_name": "MiniMax-M4",
+      "channel": 1,
+      "prompt_tokens": 245,
+      "completion_tokens": 11532,
+      "quota": 446438,
+      "use_time": 112
+    },
+    "cc-glm": {
+      "created_at": 1796484860,
+      "request_id": "202612051533432836799198268d9d6ReYvUAAN",
+      "token_name": "stratix-local",
+      "model_name": "glm-5.3-flash",
+      "channel": 3,
+      "prompt_tokens": 11224,
+      "completion_tokens": 1779,
+      "quota": 506813,
+      "use_time": 37
+    }
+  }
+}
