@@ -1,0 +1,483 @@
+/**
+ * 文件职责：**Adapter Manifest 能力合同（读侧）** —— 六家内置 CLI adapter 的能力元数据
+ *   投影成**同一形状**，每项能力显式携带证据状态与证据引用/诊断说明。
+ *   证据权威来源：reports/agent-compat/task-217-01/probe.json（真实探测归档）+
+ *   src/app/services/cli-transport/adapters/__fixtures__/task-217-01/（固定真实样例）。
+ * 输入：一个内置 adapter（或种类）+ 可选的探测读回（agent-detector 的 AgentProbeReadback）。
+ * 输出：AdapterManifest（launch path / 安装来源 / 版本 / auth / 诊断 / 可指挥性 / 机器事件 /
+ *   最终结构化输出 / session / 视觉 / 模型 —— 每项都带证据状态）。
+ * 禁止事项：
+ *   1. 在这里做 IO —— 本文件纯 TS（类型 + 纯函数 + 静态证据表），探测读回由调用方注入；
+ *   2. 把 help / 文档声明写成 verified —— 证据状态词表五值语义见下，绝不混淆；
+ *   3. 把未探测写成 unsupported —— 没证据就 unknown；unsupported 只给「明确没有」的能力；
+ *   4. 读取 / 输出 / 持久化任何 token / key / cookie —— auth 缺省恒 unknown
+ *      （现有探测器不执行认证探测，读回里也没有 auth 结论）；
+ *   5. 认识自定义 agent —— 自定义段（`custom:<id>`）不属于六家内置合同，进来就抛。
+ *
+ * 证据状态词表（五值，固定；语义互斥）：
+ *   - verified   ：代码行为 + 固定真实 fixture / 本任务可重放测试支持（实测）；
+ *   - documented ：只有文档或 help（拼写/能力有出处，但无真实样例进仓）；
+ *   - unknown    ：尚未探测或证据不足；
+ *   - unsupported：明确没有该能力（有明确负向证据）；
+ *   - blocked    ：已知阻塞（例：MiniMax 探测的认证阻塞 —— 见 probe.json vendors.minimax；
+ *                  MiniMax 不在本单六家内置 Adapter 内，此处只保证词表可表达该状态）。
+ *
+ * @since task_217_02_01（Agent 兼容②a）
+ */
+
+import type { BuiltinAgentKind } from '../../../core/types';
+import type { AgentProbeReadback, InstallSourceKind } from '../agent-detector';
+
+import { CLI_ADAPTER_FACTORIES, type CliAdapterOptions } from './adapters';
+import type { CliAdapter, CliOutputMode } from './transport';
+
+// ============================================================================
+// 证据状态词表
+// ============================================================================
+
+/** 五值证据状态词表（运行时可枚举的一份 —— 单测据此断言词表齐全且互斥）。 */
+export const CAPABILITY_EVIDENCE_STATUSES = [
+  'verified',
+  'documented',
+  'unknown',
+  'unsupported',
+  'blocked',
+] as const;
+
+export type CapabilityEvidenceStatus = (typeof CAPABILITY_EVIDENCE_STATUSES)[number];
+
+/** 状态守卫：词表外的值（含形近词）一律不认。 */
+export function isCapabilityEvidenceStatus(value: unknown): value is CapabilityEvidenceStatus {
+  return (CAPABILITY_EVIDENCE_STATUSES as readonly unknown[]).includes(value);
+}
+
+/** 一条能力的证据声明：状态必填，出处/口径说明可选（有界文本，无秘密）。 */
+export interface CapabilityClaim {
+  readonly status: CapabilityEvidenceStatus;
+  /** 口径说明：这个状态到底断言了什么（例如「实测无 result 信封」）。 */
+  readonly note?: string;
+  /** 证据引用：fixture 路径 / probe.json 锚点 / 文档或测试出处（repo 相对路径[#片段]）。 */
+  readonly evidence?: readonly string[];
+}
+
+/** 带值的能力字段（本机事实：launch path / installSource / version / auth）。 */
+export interface ManifestValueField<T> extends CapabilityClaim {
+  /** 事实值；status ≠ verified 时允许为 null（不编值）。 */
+  readonly value: T | null;
+}
+
+// ============================================================================
+// Manifest 形状（六家同形）
+// ============================================================================
+
+/** 能力声明组：可指挥性 / 机器事件 / 最终结构化输出 / session / 视觉 / 模型。 */
+export interface AdapterCapabilities {
+  /** 可指挥性：headless 非交互能否真跑通（exit 0 级别的实测/文档）。 */
+  readonly drivability: CapabilityClaim;
+  /** 机器事件：stdout 是否有机器可读事件流（JSONL / NDJSON / JSON 文档）。 */
+  readonly machineEvents: CapabilityClaim;
+  /** 最终结构化输出：终局输出的准确口径（result 信封 / 纯文本 / final 事件）。 */
+  readonly finalStructuredOutput: CapabilityClaim;
+  /** session：外部会话 id 能否拿到并续接。 */
+  readonly session: CapabilityClaim;
+  /** 视觉（图片输入等）：当前全部未探测 —— unknown，不冒充其它状态。 */
+  readonly vision: CapabilityClaim;
+  /** 模型证据：模型归属能否从机器输出/证据链确立。 */
+  readonly model: CapabilityClaim;
+}
+
+/** 六家内置 adapter 的统一 Manifest 形状。 */
+export interface AdapterManifest {
+  /** 种类（内置六家词表内；custom 段不在本合同）。 */
+  readonly kind: BuiltinAgentKind;
+  /** 二进制文件名（与 adapter 实例逐字节一致 —— 形状不与实现漂移）。 */
+  readonly binary: string;
+  /** 缺省 stdout 形态（与 adapter 实例一致；kimi 缺省 text，streamJson 是显式选项）。 */
+  readonly outputMode: CliOutputMode;
+  /** 实际 launch path（本机事实：探测读回填充；缺省 unknown/null）。 */
+  readonly launchPath: ManifestValueField<string>;
+  /** 安装来源（本机事实：classifyInstallSource 分类；缺省 unknown/null）。 */
+  readonly installSource: ManifestValueField<InstallSourceKind>;
+  /** 版本（本机事实：版本命令实测解析；缺省 unknown/null）。 */
+  readonly version: ManifestValueField<string>;
+  /**
+   * 认证方式：**缺省恒 unknown** —— 现有探测器不执行认证探测。
+   * 观察到的认证线索（枚举名 / 自报方式）只进 note，不升级状态、更不存任何凭据值。
+   */
+  readonly auth: ManifestValueField<string>;
+  /** 探测诊断摘要（有界 + 脱敏；干净成功 = 空数组）。 */
+  readonly probeDiagnostics: readonly string[];
+  /** 能力声明组。 */
+  readonly capabilities: AdapterCapabilities;
+}
+
+// ============================================================================
+// 证据引用出处（repo 相对路径；单测会逐条验证引用真实存在）
+// ============================================================================
+
+const FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-217-01/';
+const PROBE_REPORT = 'reports/agent-compat/task-217-01/probe.json';
+const AGENT_MATRIX = 'docs/AGENT-MATRIX.md';
+const ADAPTERS_TEST = 'src/app/__tests__/cli-transport-adapters.test.ts';
+const DSH_TEST = 'src/app/__tests__/cli-transport-dsh.test.ts';
+
+/** probe.json 锚点引用（#片段在单测里验证真实存在，防止引用造假）。 */
+const probe = (fragment: string): string => `${PROBE_REPORT}#${fragment}`;
+/** 固定真实 fixture 引用。 */
+const fixture = (name: string): string => `${FIXTURE_DIR}${name}`;
+
+// ============================================================================
+// 静态证据表（每家一份；本机事实字段缺省 unknown，由探测读回填充）
+// ============================================================================
+
+/** 本机事实模板字段：探测读回之前的缺省口径（unknown，不编值）。 */
+const PENDING_LOCAL_FACT_NOTE = '本机事实：由探测读回填充（withProbeFacts），探测前为 unknown';
+
+/** 每家 adapter 的静态证据行（认证/安装来源模板 + 六项能力声明）。 */
+interface AdapterCapabilityEvidence {
+  readonly auth: ManifestValueField<string>;
+  readonly installSource: ManifestValueField<InstallSourceKind>;
+  readonly capabilities: AdapterCapabilities;
+}
+
+const AUTH_UNPROBED_NOTE = '现有探测器不执行认证探测 ⇒ auth 恒 unknown；线索只进 note，不存凭据值';
+
+/**
+ * 静态证据表（内置六家，key 与 BuiltinAgentKind 一一对应 —— 少一家会在单测暴露）。
+ * 证据分级纪律：
+ *   - 只有「固定真实 fixture / 归档真实探测 / 内嵌真实样例的可重放测试」支持 ⇒ verified；
+ *   - 只有文档 / help / 代码注释级出处 ⇒ documented（evidence 必须给出处）；
+ *   - 没证据 ⇒ unknown（不冒充 unsupported）；
+ *   - verified / documented 的 evidence 必须非空（单测强制：无引用的状态不许可）。
+ */
+export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, AdapterCapabilityEvidence>> = {
+  'claude-code': {
+    auth: {
+      status: 'unknown',
+      value: null,
+      note: `${AUTH_UNPROBED_NOTE}。task_217_01 样例 init 事件自报 apiKeySource=ANTHROPIC_API_KEY（枚举名，无密钥值）——fixture 证据，不外推为所有机器事实。`,
+      evidence: [fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl')],
+    },
+    installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    capabilities: {
+      drivability: {
+        status: 'verified',
+        note: '`claude -p` + `--output-format stream-json --verbose` 实测可指挥（G1/G2b/G3 exit 0）；无 --verbose 时 stream-json 直接 exit 1（G2a 反证）；stderr 每轮 unrecognized_model 提示不影响调用。',
+        evidence: [
+          probe('vendors.glm_on_claude_code.calls.G1_headless_json'),
+          probe('vendors.glm_on_claude_code.calls.G2b_stream_verbose'),
+          probe('vendors.glm_on_claude_code.calls.G2a_stream_no_verbose'),
+          ADAPTERS_TEST,
+        ],
+      },
+      machineEvents: {
+        status: 'verified',
+        note: 'stream-json 机器事件实测：system/init（session_id/版本/模型）→ thinking_tokens 心跳 → assistant → result；fixture 全量可重放。',
+        evidence: [fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl')],
+      },
+      finalStructuredOutput: {
+        status: 'verified',
+        note: 'result 信封实测（result=PONG-217-GLM、subtype=success、is_error=false）收尾；result 文本不重复上送成 message（assistant 已带同段文本）。`--json-schema` 旗标仅在 help 可见（documented），本轮未实测。',
+        evidence: [fixture('claude-result-json-2.1.337-glm-5.3-flash.json'), probe('vendors.glm_on_claude_code.capabilities')],
+      },
+      session: {
+        status: 'verified',
+        note: 'init/result 事件携带 session_id；`--resume` 同 id 命中（G3 与 G1 同 session_id）；adapter 原样透传。',
+        evidence: [
+          fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
+          fixture('claude-result-json-2.1.337-glm-5.3-flash.json'),
+          probe('vendors.glm_on_claude_code.calls.G3_resume'),
+        ],
+      },
+      vision: { status: 'unknown', note: '未探测（task_217_01 记录 vision=unknown），不冒充其它状态。' },
+      model: {
+        status: 'verified',
+        note: '模型身份由机器输出自证：assistant.message.model 与 result.modelUsage["glm-5.3-flash"].canonicalModel = glm-5.3-flash（provider=firstParty）。',
+        evidence: [
+          fixture('claude-stream-json-2.1.337-glm-5.3-flash.jsonl'),
+          fixture('claude-result-json-2.1.337-glm-5.3-flash.json'),
+        ],
+      },
+    },
+  },
+  kimi: {
+    auth: {
+      status: 'unknown',
+      value: null,
+      note: `${AUTH_UNPROBED_NOTE}。task_217_01 记录 \`kimi provider list\` 自报 OAuth（managed:kimi-code / source=oauth；未读取凭据值）——归档证据，非本仓库探测器实测。`,
+      evidence: [probe('vendors.kimi.auth_mode')],
+    },
+    installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    capabilities: {
+      drivability: {
+        status: 'verified',
+        note: '`kimi -p` 实测可指挥（K1/K2/K3 exit 0）；`--prompt` 不可与 `--yolo` 同用（2.x 实测）。普通 worker 缺省仍为 text 模式。',
+        evidence: [
+          probe('vendors.kimi.calls.K1_text'),
+          probe('vendors.kimi.calls.K2_stream_json'),
+          fixture('kimi-text-stdout-2.9.0.txt'),
+          ADAPTERS_TEST,
+        ],
+      },
+      machineEvents: {
+        status: 'verified',
+        note: '`--output-format stream-json`（既有 streamJson 显式选项）实测 3 事件：system.version / assistant / session.resume_hint（fixture 可重放）；普通 worker 缺省 text 模式不变。',
+        evidence: [fixture('kimi-stream-json-2.9.0.jsonl'), probe('vendors.kimi.calls.K2_stream_json')],
+      },
+      finalStructuredOutput: {
+        status: 'verified',
+        note: '终局输出实测为纯文本 assistant 消息，**无 result 信封**（最终 assistant 文本不是 result envelope；结构化仅到事件粒度）。',
+        evidence: [fixture('kimi-stream-json-2.9.0.jsonl'), probe('vendors.kimi.capabilities')],
+      },
+      session: {
+        status: 'verified',
+        note: 'text 模式会话 id 在 stderr 尾行（To resume this session: kimi -r <id>）；stream-json 模式在 session.resume_hint.session_id；`--session` 续接命中同 id（K3 跨轮记忆命中）。',
+        evidence: [
+          fixture('kimi-text-stderr-2.9.0.txt'),
+          fixture('kimi-stream-json-2.9.0.jsonl'),
+          probe('vendors.kimi.calls.K3_resume'),
+        ],
+      },
+      vision: { status: 'unknown', note: '未探测（task_217_01 记录 vision=unknown），不冒充其它状态。' },
+      model: {
+        status: 'verified',
+        note: '模型归属证据链（task_217_01）：非法别名启动期 exit 1（K4 负向对照，fixture 可重放）+ `provider list` 默认 kimi-code/k3.1-pro + 调用 exit 0。注意：stream-json 事件不含 model 字段，事件级模型自证不存在（适配器需知悉）。',
+        evidence: [fixture('kimi-error-invalid-model-2.9.0.txt'), probe('vendors.kimi.model_selected')],
+      },
+    },
+  },
+  codex: {
+    auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 codex，无认证线索。` },
+    installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    capabilities: {
+      drivability: {
+        status: 'documented',
+        note: 'headless 语义 `codex exec`（exec 即非交互模式）出自 docs/AGENT-MATRIX 与 CLI 文档；本机无真实调用样例（不升 verified）。',
+        evidence: [AGENT_MATRIX],
+      },
+      machineEvents: {
+        status: 'documented',
+        note: '`--json` 事件流有两代格式（rollout v2 `type/item.*` 与 legacy `msg.*` 信封），adapter 双代兼容；样例出自文档/help，仓内无真实 fixture。',
+        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+      },
+      finalStructuredOutput: {
+        status: 'documented',
+        note: '`item.completed`（agent_message）事件粒度收尾；无 result 信封的真实样例证据。',
+        evidence: [AGENT_MATRIX],
+      },
+      session: {
+        status: 'documented',
+        note: '`codex exec resume <id>` 拼写与 --help/文档一致（本机未装 codex，未实测续接，不臆改）。',
+        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+      },
+      vision: { status: 'unknown', note: '未探测，无文档线索。' },
+      model: { status: 'unknown', note: 'adapter 不带模型旗标，无模型归属证据。' },
+    },
+  },
+  opencode: {
+    auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 未覆盖 opencode，无认证线索。` },
+    installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    capabilities: {
+      drivability: {
+        status: 'documented',
+        note: '`opencode run` headless + serve 端口优先 / `--attach` 降级策略（AGENT-MATRIX 集成要点第 3 条）；降级路径有测试，真实调用样例不在本任务证据内。',
+        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+      },
+      machineEvents: {
+        status: 'documented',
+        note: '事件信封两家族（A 扁平形状为 task_023 时代本机实测记录，B SDK properties.part）；形状凭代码头注与既有测试，仓内无固定真实 fixture ⇒ 不升 verified。',
+        evidence: [ADAPTERS_TEST],
+      },
+      finalStructuredOutput: {
+        status: 'documented',
+        note: '`run --format json`；无真实样例 fixture。',
+        evidence: [AGENT_MATRIX],
+      },
+      session: {
+        status: 'documented',
+        note: 'session 由 server 天然持久（AGENT-MATRIX）；adapter `--session <id>` 与 --help 一致，未实测续接。',
+        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+      },
+      vision: { status: 'unknown', note: '未探测，无文档线索。' },
+      model: {
+        status: 'documented',
+        note: '`--model provider/model` 旗标存在（adapter + AGENT-MATRIX 调用形态）；无实测模型归属证据。',
+        evidence: [AGENT_MATRIX, ADAPTERS_TEST],
+      },
+    },
+  },
+  openclaw: {
+    auth: { status: 'unknown', value: null, note: `${AUTH_UNPROBED_NOTE}。task_217_01 仅经 OpenClaw 查 minimax-portal provider 元数据，未涉及 openclaw 自身认证探测。` },
+    installSource: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    capabilities: {
+      drivability: {
+        status: 'verified',
+        note: '`openclaw agent --message --json` 经本机 gateway 真机两轮验证（task_055，2026-10-25，openclaw 2026.4.2）；真实信封样例内嵌于既有测试可重放。`--local` 路径未实测。',
+        evidence: [ADAPTERS_TEST, AGENT_MATRIX],
+      },
+      machineEvents: {
+        status: 'verified',
+        note: '输出为 pretty-print JSON 单文档（`--json`，json 模式而非 jsonl）；gateway 实测信封（runId/status/result.payloads/meta.agentMeta）回放测试覆盖。',
+        evidence: [ADAPTERS_TEST],
+      },
+      finalStructuredOutput: {
+        status: 'verified',
+        note: '文本在 result.payloads[].text、会话 id 在 result.meta.agentMeta.sessionId（task_055 实证形状，测试回放）。',
+        evidence: [ADAPTERS_TEST],
+      },
+      session: {
+        status: 'verified',
+        note: '`--session-id` 自选 id 建同名会话且续发命中（task_055 两轮暗号记忆命中）；无 sessionId/agentId 时 prepare 种 uuid，避免落 gateway 主会话。',
+        evidence: [ADAPTERS_TEST],
+      },
+      vision: { status: 'unknown', note: '未探测，无文档线索。' },
+      model: {
+        status: 'verified',
+        note: '真实信封 result.meta.agentMeta 携带 provider/model 归属（task_055 样例内嵌于测试；TransportEvent 公共词表不含 model，模型信息不进事件流）。',
+        evidence: [ADAPTERS_TEST],
+      },
+    },
+  },
+  dsh: {
+    auth: {
+      status: 'unknown',
+      value: null,
+      note: `${AUTH_UNPROBED_NOTE}。task_088 实测缺 key 时 turn_end reason=error（MISSING_CREDENTIAL）——负向证据；正常认证链路未探测。`,
+      evidence: [DSH_TEST],
+    },
+    installSource: {
+      status: 'documented',
+      value: 'npx-runner',
+      note: 'dsh 无本地安装：探测口径即运行器 npx（AGENT_DETECTION_TARGETS 探 npx / `npx --version`）；真实 launch 路径仍以探测读回为准。',
+      evidence: [AGENT_MATRIX, DSH_TEST],
+    },
+    capabilities: {
+      drivability: {
+        status: 'verified',
+        note: 'task_088 真机实测：新建 DSH_HOME 首次 `npx -y @deepseek-ai/dsh --profile headless --json` 跑通（profile 自动铺设）。',
+        evidence: [AGENT_MATRIX, DSH_TEST],
+      },
+      machineEvents: {
+        status: 'verified',
+        note: 'NDJSON 运行事件：session/status 实测 + text/thinking/tool_call/tool_result 形状经 dsh-headless@0.2.1-rc.5 源码 projectJsonRun 双向印证；样例回放测试覆盖。',
+        evidence: [DSH_TEST, AGENT_MATRIX],
+      },
+      finalStructuredOutput: {
+        status: 'verified',
+        note: '`final` 事件携带最终答案（实测 + 源码双向印证）；adapter 不把 final 重复上送成 message（与 claude result 同口径）。',
+        evidence: [DSH_TEST],
+      },
+      session: {
+        status: 'verified',
+        note: 'session 事件携带 sessionId（实测）；`--session-id` 未知 id 时 dsh 写顶层 error 事件并 exit 1（负向实测）；正向续接按 dsh 源码/文档口径。',
+        evidence: [DSH_TEST, AGENT_MATRIX],
+      },
+      vision: { status: 'unknown', note: '未探测，无文档线索。' },
+      model: { status: 'unknown', note: '无模型归属证据（测试样例只见 provider 路由缺 key 报错，不含模型字段）。' },
+    },
+  },
+};
+
+// ============================================================================
+// 投影入口
+// ============================================================================
+
+/** 可投影的 adapter 来源面（真实 CliAdapter 的子集形状）。 */
+export type AdapterManifestSource = Pick<CliAdapter, 'kind' | 'binary' | 'outputMode'>;
+
+/**
+ * 把一个内置 adapter 投影成 Manifest（六家同形）。
+ * binary / outputMode 取自 adapter 实例本身（形状不与实现漂移）；
+ * 证据行来自静态证据表（kind 索引）—— custom 段不在表内，进来就抛（与 createAdapter 同口径）。
+ */
+export function projectAdapterManifest(adapter: AdapterManifestSource): AdapterManifest {
+  const evidence = (ADAPTER_MANIFEST_EVIDENCE as Readonly<Partial<Record<string, AdapterCapabilityEvidence>>>)[
+    adapter.kind
+  ];
+  if (!evidence) {
+    throw new Error(
+      `没有 ${String(adapter.kind)} 的 Adapter Manifest（静态证据表只盖内置六家；自定义段不属于本合同）`
+    );
+  }
+  return {
+    kind: adapter.kind as BuiltinAgentKind,
+    binary: adapter.binary,
+    outputMode: adapter.outputMode,
+    launchPath: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    installSource: evidence.installSource,
+    version: { status: 'unknown', value: null, note: PENDING_LOCAL_FACT_NOTE },
+    auth: evidence.auth,
+    probeDiagnostics: [],
+    capabilities: evidence.capabilities,
+  };
+}
+
+/**
+ * 按种类投影（经既有 adapter 注册表取真实实例 ⇒ binary/outputMode 与实现零漂移）。
+ * options 走各 adapter 缺省（kimi 缺省 text 模式 —— 普通 worker 口径）。
+ */
+export function manifestForKind(
+  kind: BuiltinAgentKind,
+  options: CliAdapterOptions = {}
+): AdapterManifest {
+  return projectAdapterManifest(CLI_ADAPTER_FACTORIES[kind](options));
+}
+
+/**
+ * 把一次探测读回（agent-detector.detectAgentReadback）并进 Manifest：
+ * 填 launch path / installSource / version / 诊断。规则：
+ *   - 路径/版本来自 which 与版本命令的**实测** ⇒ verified；
+ *   - not-installed（which 明确没找到）⇒ unsupported（明确没有，不是 unknown）；
+ *   - timeout / failed / 版本读不出 ⇒ unknown（未确认 ≠ 没装，绝不自动升 verified）；
+ *   - installSource 分类为 other ⇒ unknown（路径真实但来源模式未定）；
+ *   - auth 与六项能力声明**原样保留**（探测器不探认证，读回也不改能力证据）。
+ */
+export function withProbeFacts(manifest: AdapterManifest, readback: AgentProbeReadback): AdapterManifest {
+  if (readback.detection.kind !== manifest.kind) {
+    throw new Error(`探测读回与 Manifest 种类不一致：${String(readback.detection.kind)} ≠ ${manifest.kind}`);
+  }
+  const { status, path, version } = readback.detection;
+  const classification = readback.installSource;
+
+  const launchPath: ManifestValueField<string> = path
+    ? { status: 'verified', value: path, note: 'which 实测定位（探测读回）' }
+    : status === 'not-installed'
+      ? { status: 'unsupported', value: null, note: '本机未安装（which 明确无二进制）' }
+      : {
+          status: 'unknown',
+          value: null,
+          note:
+            status === 'timeout'
+              ? '探测超时，安装状态未确认（未知 ≠ 没装）'
+              : status === 'failed'
+                ? '探测执行失败，状态未确认'
+                : PENDING_LOCAL_FACT_NOTE,
+        };
+
+  const sourceKnown = classification.kind !== null && classification.kind !== 'other';
+  const installSource: ManifestValueField<InstallSourceKind> = sourceKnown
+    ? { status: 'verified', value: classification.kind, note: classification.note ?? undefined }
+    : {
+        status: path ? 'unknown' : launchPath.status,
+        value: null,
+        note: path
+          ? (classification.note ?? '路径不属于已知来源模式')
+          : '无启动路径可分类（见 launchPath 状态）',
+      };
+
+  const versionField: ManifestValueField<string> = version
+    ? { status: 'verified', value: version, note: '版本命令实测解析（parseVersion）' }
+    : {
+        status: 'unknown',
+        value: null,
+        note: status === 'timeout' ? '版本命令超时（安装已确认时路径仍可信）' : '版本未知（未探测到或读不出）',
+      };
+
+  return {
+    ...manifest,
+    launchPath,
+    installSource,
+    version: versionField,
+    probeDiagnostics: readback.diagnostics,
+  };
+}
