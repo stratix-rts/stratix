@@ -7,6 +7,8 @@
  *   ④ 集成 —— fake CLI adapter（echo 型测试替身）跑通 assign → queued → running → completed，
  *      全程在 service 进程内：**子进程由 cli-transport 的 node-process 工厂直接拉起**
  *      （echo 输出里带 ppid —— 断言它就是本进程，证明没有中间一跳的 IPC 链路）。
+ *   ⑤ PID namespace 装配（task_244_02）—— 默认真实工厂带 `pidNamespace: true`，
+ *      显式注入的 fake transport 原样不受影响。
  * 输入：无（自足单测；store 用 createStore() 隔离世界态，总线用 resetBus() 隔离订阅）。
  * 输出：断言失败即红。
  * 禁止事项：
@@ -23,6 +25,23 @@ import { createNodeProcessFactory } from '../../../app/services/cli-transport/no
 import type { CliAdapter, SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import type { TaskPersistRecord, TaskTransportFactory } from '../../../app/services/task-service';
 import { createStratixService, type StratixService } from '../stratix-service';
+import { createNodeCliTransportFactory } from '../task-execution';
+
+// node-process 打桩：**只记调用，不换行为** —— 委托回真实实现。
+// why 不是整块替换成假工厂：本文件里另有一条用例会真的拉起 node 子进程（集成用例），
+//   换成不 spawn 的假工厂那条就废了。这里做成「记调用 + 转发真实现」，
+//   既能断言「真实工厂是被怎么造出来的」，又不影响既有集成用例。
+jest.mock('../../../app/services/cli-transport/node-process', () => {
+  const actual = jest.requireActual('../../../app/services/cli-transport/node-process');
+  return {
+    ...actual,
+    createNodeProcessFactory: jest.fn((options?: unknown) =>
+      actual.createNodeProcessFactory(options)
+    ),
+  };
+});
+
+const createNodeProcessFactoryMock = createNodeProcessFactory as unknown as jest.Mock;
 
 // ============================================================================
 // 夹具
@@ -347,5 +366,86 @@ describe('service 侧任务执行环（service-split A2）', () => {
     expect(task?.status).toBe('queued');
     expect(service.taskService).toBeNull();
     expect(warnings.some((line) => line.includes('未接任务执行环'))).toBe(true);
+  });
+});
+
+// ============================================================================
+// PID namespace 隔离的装配（task_244_02）
+// ============================================================================
+
+/**
+ * 证明两件事：
+ *   ① 默认真实工厂带 `pidNamespace: true`（service worker 的 CLI 一律关进独立 PID ns）；
+ *   ② 显式注入的 fake transport **原样不变**（单测 / e2e 剧本那条路不受影响）。
+ * 禁止事项：
+ *   1. 真拉 CLI / 真起 bwrap —— 那是集成测的活（app/__tests__/pid-namespace-process.test.ts）；
+ *   2. 改产品代码来迁就测试。
+ */
+describe('service 侧 PID namespace 隔离的装配（task_244_02）', () => {
+  beforeEach(() => {
+    resetBus();
+    createNodeProcessFactoryMock.mockClear();
+  });
+
+  afterEach(() => {
+    resetBus();
+  });
+
+  it('默认真实工厂带 pidNamespace=true（service worker 的 CLI 默认关进独立 PID ns）', () => {
+    const transport = createNodeCliTransportFactory()('claude-code');
+
+    expect(createNodeProcessFactoryMock).toHaveBeenCalledTimes(1);
+    expect(createNodeProcessFactoryMock).toHaveBeenCalledWith({ pidNamespace: true });
+    expect(typeof transport.spawn).toBe('function');
+  });
+
+  it('自定义 agent 仍走「不支持」那条路（不碰真实工厂）', () => {
+    const transport = createNodeCliTransportFactory()('custom:whatever' as never);
+
+    expect(createNodeProcessFactoryMock).not.toHaveBeenCalled();
+    expect(typeof transport.spawn).toBe('function');
+  });
+
+  it('显式注入的 fake transport 原样生效：走 fake 那一路，真实工厂一次都不造', async () => {
+    const store = createStore();
+    const prompts: string[] = [];
+    const fakeTransport: TaskTransportFactory = () => ({
+      spawn: (prompt: string) => {
+        prompts.push(prompt);
+        return {
+          async *[Symbol.asyncIterator](): AsyncIterator<never> {
+            yield { type: 'message', text: 'fake' } as never;
+            yield { type: 'done', exitCode: 0, text: 'fake', sessionId: null } as never;
+          },
+        };
+      },
+    });
+
+    const service = createStratixService({
+      store,
+      taskExecution: { createTransport: fakeTransport },
+    });
+    try {
+      const created = service.character.createCharacter({
+        name: '阿尔法',
+        agentKind: 'claude-code',
+        skinId: 'skin-default',
+        persona: '冷静的战术分析师。',
+      });
+      if (!created.ok) throw new Error(`建档失败：${created.code}`);
+      store.setDetectedAgents([
+        { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+      ]);
+
+      const task = service.task.assignTask({ characterId: created.character.id, prompt: '跑一轮' });
+      if (!task) throw new Error('派发失败');
+
+      await waitFor(() => prompts.length === 1, 'fake transport 被调用一次');
+
+      expect(prompts[0]).toContain('跑一轮');
+      expect(createNodeProcessFactoryMock).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
   });
 });

@@ -33,7 +33,7 @@
  * @since v3.41（task_078 / service-split A2）。
  */
 
-import { createTransportFor } from '../../app/services/cli-transport';
+import { createNodeProcessFactory, createTransportFor } from '../../app/services/cli-transport';
 import type { CliAdapterOptions } from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -111,13 +111,20 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
  *
  * 自定义 agent（`custom:<id>`）：其 adapter 要按**注册行模板**动态构造（注册行在主进程 DB 里，
  *   归 A3 存储归一 / A4 gateway 接线），本单不接 —— 如实返回一条失败 transport（原因不失真）。
+ *
+ * PID namespace 隔离（@since task_244_02）：service worker 拉起的 CLI **默认**关进独立
+ *   PID namespace（bwrap 包裹 + 内层守卫自检）—— 真实工厂显式带 `pidNamespace: true`。
+ *   注入的 fake transport（`deps.createTransport`）不受影响：那是另一条路，本函数不碰。
  */
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
 ): TaskTransportFactory {
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
-    return createTransportFor(kind, options.adapterOptions ?? {}, { logger: options.logger });
+    return createTransportFor(kind, options.adapterOptions ?? {}, {
+      factory: createNodeProcessFactory({ pidNamespace: true }),
+      logger: options.logger,
+    });
   };
 }
 
