@@ -14,13 +14,26 @@ import {
   writeSoundVolume,
 } from '../sound-engine';
 import { demoMode } from '../theme/demo-mode';
-import { currentTaskLine, nextVolumePreset, volumeLabel } from './main-screen-view';
+
+import {
+  currentTaskLine,
+  nextVolumePreset,
+  volumeLabel,
+  worldSyncStatusText,
+  type WorldSyncStatus,
+  type WorldSyncStatusPort,
+} from './main-screen-view';
 
 export interface MainScreenControlsOptions {
   readonly adapter: HudBusAdapter;
   readonly host: HTMLElement;
   readonly rootEl: HTMLElement;
   readonly gateway?: GatewayLinkPort | null;
+  /**
+   * world-sync 视图存活性端口（@since task_237）—— 状态条的真相源。
+   * 缺省 = 本地直连模式（没有 world-sync 连接）⇒ 状态条不出现。
+   */
+  readonly worldSync?: WorldSyncStatusPort | null;
   readonly onCreateCharacter?: (() => void) | null;
   readonly onSessionsClick: () => void;
   readonly onSettingsClick: () => void;
@@ -83,6 +96,37 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         }
         syncStatusEntry();
       }) ?? null;
+
+      /**
+       * world-sync 状态条（@since task_237）——「还没收到第一份快照 / 断线重连中 / service 不可用」
+       * 三种情况**必须可见**：客户端此前把「没收到真相」显示成「战场是空的」（假空世界），
+       * 用户完全看不出画布是坏的 —— 事故现场正是「刷新后画布空、角色没、小地图空」却毫无提示。
+       *
+       * why 只在非 live 态出现：可信时状态条是噪音（真相已经在画布上）；
+       *   真实空世界（收到空快照）由既有的战场空态层承担 —— 那是正常空态，不是故障。
+       */
+      const worldSyncStrip = document.createElement('div');
+      worldSyncStrip.className = 'hud-worldsync-strip';
+      worldSyncStrip.setAttribute('data-role', 'worldsync-strip');
+      worldSyncStrip.setAttribute('role', 'status');
+      worldSyncStrip.hidden = true;
+      const worldSyncLabel = document.createElement('span');
+      worldSyncLabel.className = 'hud-worldsync-label';
+      const worldSyncDetail = document.createElement('span');
+      worldSyncDetail.className = 'hud-worldsync-detail';
+      worldSyncStrip.append(worldSyncLabel, worldSyncDetail);
+      rootEl.append(worldSyncStrip);
+      /** 把某一态画出来（live ⇒ 收起状态条）。 */
+      const syncWorldSyncStrip = (status: WorldSyncStatus): void => {
+        const text = worldSyncStatusText(status);
+        worldSyncLabel.textContent = text.label;
+        worldSyncDetail.textContent = text.detail;
+        worldSyncStrip.hidden = status === 'live';
+        worldSyncStrip.setAttribute('data-status', status);
+      };
+      const unsubscribeWorldSync = options.worldSync
+        ? options.worldSync.subscribe((status) => syncWorldSyncStrip(status))
+        : null;
 
       // 信息层级是 ⋯ 菜单里的复合组，仍只发既有 core 命令，不存第二份业务状态。
       const layerButtons = Array.from(rootEl.querySelectorAll<HTMLElement>('[data-role="layer-option"]'));
@@ -390,6 +434,8 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
           unsubscribeState?.();
           unsubscribeState = null;
           unsubscribeGateway?.();
+          unsubscribeWorldSync?.();
+          worldSyncStrip.remove();
           volumeInput?.removeEventListener('input', onVolumeInput);
           volumeOpenButton?.removeEventListener('click', onVolumeOpenClick);
           overflowMenu?.removeEventListener('click', onLayerOptionClick);

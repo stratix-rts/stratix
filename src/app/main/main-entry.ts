@@ -187,6 +187,8 @@ import { mountAtlasScreen, ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../.
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
 import { createMainScreen } from '../../hud/screens/main-screen';
+// world-sync 视图存活性契约（@since task_237）：契约与文案在 HUD 一处，app 只实现。
+import type { WorldSyncStatus, WorldSyncStatusPort } from '../../hud/screens/main-screen-view';
 // 恢复 toast 的 kind 显示名（词表单一真相源在 onboarding-catalog，与 agent-panel 同源）。
 import { agentKindLabel } from '../../hud/screens/onboarding-catalog';
 // 向导扫描步「重新扫描」意图事件（@since v3.3，task_227 · CC-02）。
@@ -563,10 +565,28 @@ async function boot(): Promise<void> {
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
   //   写侧只有这一处 —— 本地不再有任何写入（见下方各 guard）。
   // why 覆盖而不是合并：协议 §1.2「重连 = 全量 snapshot 覆盖，不做增量合并」。
+  // ★ task_237：这里的订阅**可能晚于首帧快照**（上面那个 await 让出了事件循环，
+  //   service 在 hello 之后立刻回快照）⇒ remote-store 的 subscribe 会把已到达的那份
+  //   快照**补送**给晚到的订阅者（remote-store.ts 的 subscribe 注释）——
+  //   否则 worldStore 永远空，角色列表空、RTS 画布 0 单位、小地图无点，且毫无报错。
   const stopRemoteFeed = remote?.subscribe((state) => {
     worldStore.setState(() => state);
     emitState(state);
   });
+
+  // world-sync 视图存活性端口（@since task_237）—— HUD 状态条的真相源。
+  // why 需要：客户端必须能说清「还没收到第一份快照」与「战场真的是空的」——
+  //   混为一谈就是 task_237 的假空世界（画布空 + 角色没 + 小地图空，却显示「战场待命中」）。
+  // why 在组合根接：remote-store 是 app 层的，HUD 不许 import app（分层铁律）——
+  //   端口契约在 HUD 一处（hud/screens/main-screen-view.ts），这里只做**转发**（不另判一份）。
+  const worldSyncStatus: WorldSyncStatusPort | null = remote
+    ? {
+        get status(): WorldSyncStatus {
+          return remote.getStatus();
+        },
+        subscribe: (handler) => remote.subscribeStatus(handler),
+      }
+    : null;
 
   // ===== 远程模式：画布交互的世界事件改走转发（@since v3.3，task_156）=====
   //   远程模式**不启动本地 core runtime**（真相在 service，铁律 1）—— 画布交互（点选 / 框选 /
@@ -906,6 +926,9 @@ async function boot(): Promise<void> {
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。
     gateway: gatewayLink,
+    // world-sync 视图存活性（@since task_237）：顶栏下方的状态条 ——
+    //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
+    worldSync: worldSyncStatus,
     taskStats: makeTaskStatsProvider(taskRecordsPort),
     pipelines: pipelineService.feed,
     // task_056：设置屏的注册管理组（查看 / 移除） —— 端口同向导一份（非 Electron = null 降级）。
@@ -931,6 +954,11 @@ async function boot(): Promise<void> {
   });
   const unmountScreen = screen.mount(hudRoot);
   const unmountAdapter = adapter.mount();
+  // ★ task_237：HUD 适配器**挂载晚于**首帧快照的广播（快照在上面的 remote 订阅处就被
+  //   emitState 了，那时适配器还没挂 ⇒ core 总线不回放历史 ⇒ HUD 错过那份真相）。
+  //   后果与战场同款：角色列表空、顶栏计数 0 —— 用户只看到「什么都没有」。
+  //   故挂载后立刻补发一次当前真相；**只在收到过快照时补**（铁律 4：没收到 ≠ 空）。
+  if (remote && remote.getSeq() !== null) emitState(worldStore.getState());
 
   // ===== 角色对话回路（@since v3.14，task_035）=====
   // 抽屉（hud 组件）↔ chat-service（app）↔ IPC 桥 → 主进程跑 CLI transport（渲染层无 child_process）。
@@ -1544,8 +1572,27 @@ async function boot(): Promise<void> {
   // ===== 战场空态覆盖层（@since v3.8，task_136）=====
   // 0 单位 → 亮出「战场待命中」；建了角色（core 投影出单位）→ 消失；删了 → 回来。
   // 两个动作都走**既有能力**：新建角色 = 既有首启向导（建档正路）；打开命令行 = 既有命令面板输入框。
+  // ★ task_237：远程模式加一道**可信闸** —— 「尚未收到可信快照」≠「战场是空的」。
+  //   此前这一层无条件读世界态，于是首帧没到 / 断线时它照样喊「战场待命中」：
+  //   用户看到的是「可信的空世界」，而真相是**客户端还没拿到世界**（假空世界）。
+  //   现在只有当前可信（live）才把世界态交给它；不可信期间由顶栏下方的状态条说明实情。
   const { unmount: unmountBattlefieldEmpty } = mountBattlefieldEmpty(hudRoot, {
-    subscribe: (handler) => adapter.subscribe(handler),
+    subscribe: (handler) => {
+      const unsubscribe = adapter.subscribe((state) => {
+        if (remote && remote.getStatus() !== 'live') return;
+        handler(state);
+      });
+      // 转为可信的那一刻（首帧到达 / 重连恢复）补推一次当前态 ——
+      //   否则空态层要等下一次世界态变更才更新（首帧那次变更已经在闸门外了）。
+      const unsubscribeStatus = remote?.subscribeStatus((status) => {
+        if (status !== 'live') return;
+        handler(worldStore.getState());
+      });
+      return () => {
+        unsubscribe();
+        unsubscribeStatus?.();
+      };
+    },
     onCreateCharacter: () => {
       // 向导是「新建角色」的正路（core/character 的建档口径在向导里）。
       // @since v3.9（task_148）：与新建任务对话框的死按钮出口**同一条路**（一处口径）。
@@ -2013,9 +2060,11 @@ async function boot(): Promise<void> {
    * 不补这一次，HUD 与战场都要等下一次真实变更才拿到初始状态（与 world/dev/main.ts 同一推理）。
    */
   game.events.once(Phaser.Core.Events.POST_RENDER, () => {
-    // ★ 远程模式（task_083）不发这一帧：此刻 worldStore 还是空世界（快照没到）——
-    //   发出去等于告诉 hud「战场真的空了」（未连接 ≠ 空，铁律 4）。远程模式等第一份快照。
-    if (remote) return;
+    // ★ 远程模式（task_237 改口径）：**收到过可信快照**时照发（那一帧是真相，不是空态）；
+    //   还没收到快照时**不发** —— 发出去等于告诉 hud「战场真的空了」（未连接 ≠ 空，铁律 4）。
+    //   why 现在能发了：remote-store 的 subscribe 会把早到的首帧补送给组合根（见上），
+    //   于是 worldStore 可能已经有真相 —— 这时补发正是 HUD / world 订阅者需要的。
+    if (remote && remote.getSeq() === null) return;
     emitState(worldStore.getState());
   });
 

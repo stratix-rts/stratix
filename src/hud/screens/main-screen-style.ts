@@ -271,6 +271,35 @@ export const MAIN_SCREEN_STYLE = `
   .hud-status-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
   .hud-status-slot[hidden] { display: none; }
   .hud-status-slot[data-connection-alert] { outline: var(--srf-border-width) solid var(--srf-danger); outline-offset: var(--srf-spacing-xxs); }
+  /* world-sync 状态条（@since task_237）：顶栏下方居中的一条 ——
+     「还没收到第一份快照 / 断线重连中 / service 不可用」三态共用这一条，
+     颜色随态变（accent / warn / danger）。可信（live）时整条隐藏 —— 那时真相就在画布上。
+     why 居中而不是角上：它说的是**整块画布**的可信度，角件会被误读成局部告警。 */
+  .hud-worldsync-strip {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--srf-spacing-sm));
+    z-index: ${zVar('panel')};
+    display: flex;
+    align-items: center;
+    gap: var(--srf-spacing-sm);
+    max-width: min(560px, 80vw);
+    padding: var(--srf-spacing-xs) var(--srf-spacing-md);
+    border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius-pill);
+    background: var(--srf-panel-overlay);
+    box-shadow: var(--srf-shadow);
+    color: var(--srf-text);
+    font-family: var(--srf-font-ui);
+    font-size: var(--srf-font-size-caption);
+    pointer-events: none;
+  }
+  .hud-worldsync-strip[hidden] { display: none; }
+  .hud-worldsync-strip[data-status="stale"] { border-color: var(--srf-warn); }
+  .hud-worldsync-strip[data-status="unavailable"] { border-color: var(--srf-danger); }
+  .hud-worldsync-label { font-weight: var(--srf-font-weight-semibold); white-space: nowrap; }
+  .hud-worldsync-detail { color: var(--srf-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hud-disclosure-bar { display: flex; justify-content: flex-end; pointer-events: auto; }
   .hud-status-entry { position: relative; display: inline-flex; }
   .hud-status-entry .hud-notice-badge { position: absolute; top: -8px; right: -8px; pointer-events: none; }
@@ -340,6 +369,13 @@ export const MAIN_SCREEN_STYLE = `
       width: auto;
       height: auto;
       max-height: none;
+    }
+    /* 窄屏：状态条也退成文档流里的一块（顶栏不再绝对定位 ⇒ 顶栏高度变量不再等于实际占位）。 */
+    .hud-worldsync-strip {
+      position: static;
+      transform: none;
+      margin: var(--srf-spacing-sm) auto 0;
+      max-width: none;
     }
     /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
     .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }

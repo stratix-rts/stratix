@@ -5,6 +5,74 @@ import type { CharacterTask } from '../../core/types';
 import { ONGOING_TASK_STATUSES } from '../panels/task-board-catalog';
 
 /**
+ * **world-sync 视图存活性**（@since task_237）—— 客户端侧「现在能不能信这块画布」的四态。
+ *
+ * why 是四态而不是「连上 / 没连」二值（task_127 的同款教训：二值模型会把互相矛盾的
+ *   画面说成一个答案）：本单的事故正是**二值模型伪装出来的假空世界** ——
+ *   「尚未收到可信快照」被当成「战场确实是空的」⇒ 画布空、角色没、小地图空，
+ *   而界面还端着「战场待命中」的脸。
+ *
+ *   connecting —— **尚未收到任何可信快照**（正在连 / 等首帧）：没有真相，别装成空世界；
+ *   live      —— 已收到快照且连接可信：画布上看到的就是真相（空就是真空）；
+ *   stale     —— 收到过快照但当前连接不可信（断线重连中）：画面是**最后一份**快照，
+ *                不是此刻的真相；
+ *   unavailable —— service 明确报错（状态面未附着 / 协议不兼容）：那是**故障**，不是「等一等」。
+ *
+ * 词表与契约放在 HUD 这一层（与 gateway-link-port.ts 同一纪律：契约与文案一处，
+ *   app 层只实现、不另写一份）—— app/services/remote-store 按类型引用本 union。
+ */
+export type WorldSyncStatus = 'connecting' | 'live' | 'stale' | 'unavailable';
+
+/** 存活性文案（横幅与状态行共用同一份 —— 不各写一套）。 */
+export interface WorldSyncStatusText {
+  /** 短标签（横幅上的那一句）。 */
+  readonly label: string;
+  /** 说明句：说清「现在能不能信这块画布」。 */
+  readonly detail: string;
+}
+
+/** 四态词表（唯一事实源）。 */
+export const WORLD_SYNC_STATUS_TEXT: Readonly<Record<WorldSyncStatus, WorldSyncStatusText>> = {
+  connecting: {
+    label: '正在连接战场服务',
+    detail: '还没收到第一份战场快照 —— 画布暂时不代表真实状态',
+  },
+  live: {
+    label: '战场服务已连接',
+    detail: '画布显示的是实时战场',
+  },
+  stale: {
+    label: '战场连接已断开',
+    detail: '正在重连 —— 画布暂时是最后一份快照',
+  },
+  unavailable: {
+    label: '战场服务不可用',
+    detail: '服务没有提供战场状态（状态面未附着或协议不兼容）',
+  },
+};
+
+/** 取某一态的文案（未知态按最保守的「不可用」说 —— 绝不假装正常）。 */
+export function worldSyncStatusText(status: WorldSyncStatus): WorldSyncStatusText {
+  return WORLD_SYNC_STATUS_TEXT[status] ?? WORLD_SYNC_STATUS_TEXT.unavailable;
+}
+
+/**
+ * world-sync 视图存活性端口（@since task_237）—— **契约在 HUD 一处，app 层实现**，
+ * 与 gateway-link-port.ts 同一纪律（各写各的判定 ⇒ 迟早给出两个矛盾的答案）。
+ *
+ * why 需要它：客户端必须能把「**尚未收到可信快照**」与「**真实空快照**」分开说 ——
+ *   前者是故障（画布空不代表战场空），后者是事实（画布空就是战场空）。
+ *   不区分就会出现 task_237 的事故观感：刷新后画布空、角色没、小地图空，
+ *   而界面还端着「战场待命中」的脸 —— 用户完全看不出这是坏了。
+ */
+export interface WorldSyncStatusPort {
+  /** 当前存活性四态（同步读 —— 首帧渲染要用）。 */
+  readonly status: WorldSyncStatus;
+  /** 订阅存活性变化（注册后立刻推一次当前值）；返回退订闭包。 */
+  subscribe(handler: (status: WorldSyncStatus) => void): () => void;
+}
+
+/**
  * 音量档位（@since v3.6，task_116）：点顶栏音量计 = 循环切到下一档。
  * why 有档位而不是连续调：20×6px 的小条上连续调无从下手，循环档位是能被「点出来」的交互。
  */
