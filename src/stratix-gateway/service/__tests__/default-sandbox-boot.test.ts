@@ -11,6 +11,7 @@
  *   2. 直接往 store 塞角色来「造」存量数据 —— 角色必须经**真实库**进来。
  */
 
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,10 +22,21 @@ import {
   type PersistedCharacterRecord,
   type SqliteDatabaseLike,
 } from '../../../app/services/persistence/game-save-dao';
+import { createInMemoryInstanceRegistry } from '../../../app/services/persistence/instance-loader';
+import { ORPHAN_TASK_INTERRUPT_REASON } from '../../../app/services/persistence/instance-loader-node';
+import {
+  ensureCharacterTasksTable,
+  loadRecentTasks,
+  loadTaskById,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '../../../app/services/persistence/task-record-dao';
+import { createNodeTaskResultService } from '../../../app/services/task-result-node';
 import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore } from '../../../core/store';
 import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import { destroyDatabase, initializeDatabase } from '../../../stratix-database';
+import { Database } from '../../../stratix-database/sqlite-adapter';
 
 import { bootStratixService } from '../boot';
 
@@ -93,5 +105,365 @@ describe('默认沙盒在 service 组合根的接线（task_181 / M1-07）', () 
     expect(store.getState().characters.some((c) => c.id === 'ch-sandbox-boot')).toBe(true);
 
     booted.stop();
+  });
+});
+
+// ============================================================================
+// 开机恢复：孤儿 running 任务对账（task_243）
+// ============================================================================
+
+/**
+ * 真机事故（task_1796484860562_16）：
+ *   23:34 创建并进入 running；23:41:54 专用服务重启后对应 `claude` 进程已不存在；
+ *   到 23:56 SQLite `character_tasks` 该行仍是 `status=running / ended_at=NULL`，
+ *   MCP 结果信封也仍 running ⇒ 用户看到「一直在跑但其实没人跑」。
+ *
+ * 根因（本组测试锁定的接缝）：
+ *   旧实现把孤儿对账挂在 `createSqliteInstanceDataSource.read()` 里 —— 那是
+ *   `project.enter` 的读口。开机是大厅态（`activeInstanceId = null`），**没有人进副本**
+ *   ⇒ 那次 read 永远不发生 ⇒ 对账永远不做（不是「晚到写覆盖」，见报告）。
+ *
+ * 复现口径（全部真实件，不 mock 库、不 mock store）：
+ *   ① 真 SQLite（生产同款 sql.js 适配器）+ 真 world-snapshot.json；
+ *   ② 真 bootStratixService（生产组合根）；
+ *   ③ **不发 project.enter** —— 这一条就是本测试与旧行为的分水岭。
+ *
+ * 验收（区分四份真相）：
+ *   - boot 水合：快照角色进 store、开机仍是大厅态；
+ *   - SQLite：孤儿 running 行在 boot 返回时**已经是 failed**（output 含中断原因、endedAt 有值）；
+ *   - WorldState：进副本后 store 里的这条任务也是 failed（读侧与库同源）；
+ *   - 结果信封（/api/tasks + MCP）：状态收敛成 failed；
+ *   - 不变量：queued / completed / failed / cancelled 一个字都不改；副本隔离不回归；
+ *     隔离工作区任务的未提交现场被保存到 task-artifacts（复用 task_163 的现场保存件）。
+ */
+
+const T0 = 1_700_000_000_000;
+
+/** 一条任务行（character_tasks 表 —— service 专用拓扑里真实有写入的那张表）。 */
+function taskRow(
+  patch: Partial<PersistedTaskRecord> & { id: string }
+): PersistedTaskRecord {
+  return {
+    characterId: 'ch-a',
+    prompt: '把基地东侧的补给线修好',
+    status: 'completed',
+    output: '补给线已修复。',
+    createdAt: T0 + 1_000,
+    startedAt: T0 + 2_000,
+    endedAt: T0 + 60_000,
+    ...patch,
+  };
+}
+
+/** 轮询等一个条件成立（现场保存是异步旁路，测试等它落盘）。 */
+async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error('等待条件超时');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
+}
+
+/** 一个带未提交改动的真 git 仓库（隔离工作区任务的现场就在这里）。 */
+function createDirtyRepo(root: string): string {
+  const repo = path.join(root, 'worktree');
+  fs.mkdirSync(repo);
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'orphan-boot@example.invalid');
+  git(repo, 'config', 'user.name', 'Orphan Boot');
+  fs.writeFileSync(path.join(repo, 'tracked.txt'), 'before\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'initial');
+  fs.writeFileSync(path.join(repo, 'tracked.txt'), 'interrupted\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'new.ts'), 'export const interrupted = true;\n', 'utf8');
+  return repo;
+}
+
+/** 工作区登记处（task_163 的 registry.json）—— 隔离工作区任务的执行现场目录就在这行里。 */
+function writeWorkspaceRegistry(
+  dataDir: string,
+  entry: { taskId: string; directory: string; branch: string }
+): void {
+  const directory = path.join(dataDir, 'task-workspaces');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, 'registry.json'),
+    JSON.stringify({
+      version: 1,
+      tasks: [
+        {
+          taskId: entry.taskId,
+          sourceRoot: entry.directory,
+          directory: entry.directory,
+          branch: entry.branch,
+          baseRef: 'HEAD',
+          baseCommit: 'HEAD',
+          retainRequested: true,
+          state: 'active',
+          createdAt: '2026-12-05T23:34:00.000Z',
+        },
+      ],
+    }),
+    'utf8'
+  );
+}
+
+describe('service 开机恢复：孤儿 running 任务对账（task_243）', () => {
+  let root: string;
+  let db: Database;
+  let dbHandle: SqliteDatabaseLike;
+  let snapshotPath: string;
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-orphan-'));
+    db = new Database(path.join(root, 'gateway.sqlite'));
+    await db.initialize();
+    dbHandle = db as unknown as SqliteDatabaseLike;
+    ensureGameSaveTables(dbHandle);
+    ensureCharacterTasksTable(dbHandle);
+    // 快照档：一个角色（专用服务拓扑里 characters 表没有写入点，角色跨重启只认这份档）。
+    snapshotPath = path.join(root, 'world-snapshot.json');
+    fs.writeFileSync(
+      snapshotPath,
+      JSON.stringify({
+        version: 1,
+        savedAt: T0,
+        missions: [],
+        characters: [
+          {
+            id: 'ch-a',
+            name: '拾薪',
+            agentKind: 'claude-code',
+            persona: '干活的',
+            level: 2,
+            exp: 30,
+            appearanceJson: null,
+            bodyType: null,
+            skinId: 'skin-default',
+            externalSessionId: null,
+            contextEnabled: true,
+            createdAt: T0,
+          },
+        ],
+      }),
+      'utf8'
+    );
+  });
+
+  afterEach(() => {
+    resetBus();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function boot(store = createStore()): ReturnType<typeof bootStratixService> {
+    return bootStratixService({
+      store,
+      db: dbHandle,
+      snapshotPath,
+      dataDir: root,
+      detectAgents: false,
+      instanceRegistry: createInMemoryInstanceRegistry([
+        {
+          instanceId: DEFAULT_INSTANCE_ID,
+          projectId: 'spx_sandbox',
+          path: root,
+          title: '默认沙盒',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+          sandbox: true,
+        },
+        {
+          instanceId: 'wsp_other',
+          projectId: 'spx_other',
+          path: path.join(root, 'other'),
+          title: '副本 B',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+        },
+      ]),
+    });
+  }
+
+  test('开机即对账：running 行落 failed（原因 + endedAt），不依赖 project.enter', async () => {
+    // ===== 事故现场：一条真在跑的任务 + 四个不该被碰的相位 =====
+    upsertTask(
+      dbHandle,
+      taskRow({ id: 'task-running', status: 'running', output: '', endedAt: null })
+    );
+    upsertTask(
+      dbHandle,
+      taskRow({
+        id: 'task-queued',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+      })
+    );
+    upsertTask(dbHandle, taskRow({ id: 'task-done' }));
+    upsertTask(
+      dbHandle,
+      taskRow({
+        id: 'task-failed',
+        status: 'failed',
+        output: '原来就失败了',
+        endedAt: T0 + 30_000,
+      })
+    );
+    upsertTask(
+      dbHandle,
+      taskRow({
+        id: 'task-cancelled',
+        status: 'cancelled',
+        output: '被取消了',
+        endedAt: T0 + 20_000,
+      })
+    );
+    // 另一个副本里同样在跑的任务（service 是唯一执行者 ⇒ 它重启后也是孤儿）。
+    upsertTask(
+      dbHandle,
+      taskRow({
+        id: 'task-other-running',
+        status: 'running',
+        output: '',
+        endedAt: null,
+        instanceId: 'wsp_other',
+      })
+    );
+
+    const store = createStore();
+    const booted = boot(store);
+
+    try {
+      // ===== ① SQLite 真相：boot 返回的那一刻，孤儿行已经是 failed =====
+      const rows = loadRecentTasks(dbHandle, 'ch-a', 20, { instanceId: DEFAULT_INSTANCE_ID });
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const orphan = byId.get('task-running');
+      expect(orphan?.status).toBe('failed');
+      expect(orphan?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
+      expect(typeof orphan?.endedAt).toBe('number');
+      expect(orphan?.endedAt).toBeGreaterThan(0);
+      // 现场没有可保存的东西时，失败原因就是中断原因本身（不编造现场）。
+      expect(orphan?.output).toBe(ORPHAN_TASK_INTERRUPT_REASON);
+
+      // ===== ② 不变量：queued / completed / failed / cancelled 一个字都不改 =====
+      expect(byId.get('task-queued')).toMatchObject({
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+      });
+      expect(byId.get('task-done')).toMatchObject({
+        status: 'completed',
+        output: '补给线已修复。',
+        endedAt: T0 + 60_000,
+      });
+      expect(byId.get('task-failed')).toMatchObject({
+        status: 'failed',
+        output: '原来就失败了',
+        endedAt: T0 + 30_000,
+      });
+      expect(byId.get('task-cancelled')).toMatchObject({
+        status: 'cancelled',
+        output: '被取消了',
+        endedAt: T0 + 20_000,
+      });
+
+      // ===== ③ 副本隔离：别的副本的孤儿行也收尾，但归属不动，沙盒读不到它 =====
+      const other = loadTaskById(dbHandle, 'task-other-running');
+      expect(other?.status).toBe('failed');
+      expect(other?.instanceId).toBe('wsp_other');
+      expect(byId.has('task-other-running')).toBe(false);
+
+      // ===== ④ boot 水合真相：角色来自快照档；开机仍是大厅态（没有 project.enter）=====
+      expect(store.getState().characters.map((character) => character.id)).toEqual(['ch-a']);
+      expect(store.getState().activeInstanceId).toBeNull();
+      // 任务不进内存态（进副本才读库）—— 但库里的那一行已经是终态。
+      expect(store.getState().tasks).toEqual([]);
+
+      // ===== ⑤ 结果信封真相（/api/tasks + MCP 读的是这一份）=====
+      const results = createNodeTaskResultService({
+        db: dbHandle,
+        dataDir: root,
+        store,
+      });
+      const envelope = await results.get('task-running');
+      expect(envelope?.status).toBe('failed');
+
+      // ===== ⑥ WorldState 真相：进副本后读回的也是 failed（读侧与库同源）=====
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID);
+      const inStore = (store.getState().tasks ?? []).find((task) => task.id === 'task-running');
+      expect(inStore?.status).toBe('failed');
+      expect(inStore?.endedAt).not.toBeNull();
+      expect(inStore?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('幂等：再开一次机不会改写已落终态的行（endedAt 不动）', async () => {
+    upsertTask(
+      dbHandle,
+      taskRow({ id: 'task-running', status: 'running', output: '', endedAt: null })
+    );
+
+    const first = boot();
+    const afterFirst = loadTaskById(dbHandle, 'task-running');
+    expect(afterFirst?.status).toBe('failed');
+    first.stop();
+
+    const second = boot();
+    try {
+      const afterSecond = loadTaskById(dbHandle, 'task-running');
+      expect(afterSecond?.status).toBe('failed');
+      expect(afterSecond?.endedAt).toBe(afterFirst?.endedAt);
+      expect(afterSecond?.output).toBe(afterFirst?.output);
+    } finally {
+      second.stop();
+    }
+  });
+
+  test('隔离工作区任务：未提交现场被保存，失败原因里带上现场位置', async () => {
+    const repo = createDirtyRepo(root);
+    writeWorkspaceRegistry(root, {
+      taskId: 'task-running',
+      directory: repo,
+      branch: 'stratix/task-running',
+    });
+    upsertTask(
+      dbHandle,
+      taskRow({ id: 'task-running', status: 'running', output: '', endedAt: null })
+    );
+
+    const booted = boot();
+    try {
+      const directory = path.join(root, 'task-artifacts', 'task-running');
+      await waitFor(() => fs.existsSync(path.join(directory, 'uncommitted.diff')));
+      // 现场是**那个 worktree** 的（不是主检出的）—— 任务真跑过的地方。
+      expect(fs.readFileSync(path.join(directory, 'uncommitted.diff'), 'utf8')).toContain(
+        'interrupted'
+      );
+      expect(fs.readFileSync(path.join(directory, 'untracked.txt'), 'utf8')).toBe('new.ts\n');
+      // 现场位置补进失败原因（终态本身不变）。
+      const row = loadTaskById(dbHandle, 'task-running');
+      expect(row?.status).toBe('failed');
+      expect(row?.output).toContain(ORPHAN_TASK_INTERRUPT_REASON);
+      expect(row?.output).toContain(`工作区 ${repo} 有 2 处未提交改动`);
+      expect(row?.output).toContain(directory);
+      // 保存现场不清理、不提交用户改动。
+      expect(git(repo, 'status', '--porcelain')).toContain('new.ts');
+    } finally {
+      booted.stop();
+    }
   });
 });
