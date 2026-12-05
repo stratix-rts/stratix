@@ -1,0 +1,165 @@
+{
+  "before": {
+    "a-baseline": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    },
+    "b-candidate": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": "false",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    }
+  },
+  "overview": {
+    "a-baseline": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [
+        "camera.overview"
+      ],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    },
+    "b-candidate": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [
+        "camera.overview"
+      ],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": "true",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    }
+  },
+  "narrow": {
+    "a-baseline": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [
+        "camera.overview"
+      ],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+    },
+    "b-candidate": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 1,
+      "commands": [
+        "camera.overview"
+      ],
+      "worldSync": {
+        "status": "live",
+        "hidden": true
+      },
+      "overviewChrome": "true",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2"
+    }
+  },
+  "narrowRestore": {
+    "units": "7",
+    "activeId": "wsp_sandbox",
+    "projectCount": 1,
+    "snapshots": 1,
+    "commands": [
+      "camera.overview"
+    ],
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "overviewChrome": "false",
+    "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2"
+  },
+  "markerClick": {
+    "units": "7",
+    "activeId": "wsp_sandbox",
+    "projectCount": 1,
+    "snapshots": 2,
+    "commands": [
+      "camera.overview",
+      "camera.overview",
+      "project.enter"
+    ],
+    "worldSync": {
+      "status": "live",
+      "hidden": true
+    },
+    "overviewChrome": "true",
+    "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 2",
+    "commandCountBefore": 3
+  },
+  "failure": {
+    "a-baseline": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 2,
+      "commands": [
+        "camera.overview"
+      ],
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "overviewChrome": null,
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    },
+    "b-candidate": {
+      "units": "7",
+      "activeId": "wsp_sandbox",
+      "projectCount": 1,
+      "snapshots": 2,
+      "commands": [
+        "camera.overview",
+        "camera.overview",
+        "project.enter"
+      ],
+      "worldSync": {
+        "status": "stale",
+        "hidden": false
+      },
+      "overviewChrome": "true",
+      "body": "Stratix / 返回全局 当前任务 暂无进行中的任务 0 任务 7 单位 0 会话 2 战场连接已断开 正在重连 —— 画布暂时是最后一份快照 2"
+    }
+  },
+  "errors": {
+    "a-baseline": [],
+    "b-candidate": []
+  }
+}
