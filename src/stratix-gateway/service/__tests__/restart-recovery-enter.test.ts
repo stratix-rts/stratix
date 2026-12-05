@@ -208,6 +208,12 @@ describe('重启恢复：进入副本不擦掉水合进 store 的真实实体（
     });
 
     try {
+      // ★ 开机孤儿对账是异步的（现场保存是 IO）⇒ 等它**收完**再断言、收摊（task_243 R4）。
+      //   本库里有真 running 孤儿（task-orphan）⇒ 对账确实会跑；
+      //   不等它 ⇒ 收尾（最终 upsert + 日志）落在用例结束之后 ⇒
+      //   Jest 在收尾期打日志 ⇒ `Cannot log after tests are done` ⇒ 退出码 1。
+      await booted.orphanReconcile;
+
       // ===== 开机后（MCP 的 registry / world_snapshot 读的就是这份 store）=====
       // 快照文件恢复 3 角色（+DB 全局恢复把别副本的 ch-other 也带进来 —— 既有口径）。
       const bootedState = store.getState();
@@ -280,6 +286,9 @@ describe('重启恢复：进入副本不擦掉水合进 store 的真实实体（
       await waitForState(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID);
       expect(store.getState().characters.map((c) => c.id)).toEqual(['ch-a', 'ch-b', 'ch-c']);
     } finally {
+      // ★ 收摊前也等一次：断言中途失败时，对账的收尾（现场保存 / 日志）同样收完，
+      //   不把收尾动作漏到用例之外（task_243 R4）。
+      await booted.orphanReconcile;
       booted.stop();
     }
   });

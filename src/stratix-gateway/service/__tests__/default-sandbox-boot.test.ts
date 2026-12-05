@@ -155,7 +155,7 @@ function taskRow(
   };
 }
 
-/** 轮询等一个条件成立（现场保存是异步旁路，测试等它落盘）。 */
+/** 轮询等 core 裁决落地（`project.enter` 是异步链：inspect → load → 写状态）。 */
 async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   const start = Date.now();
   while (!check()) {
@@ -344,6 +344,11 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
     const booted = boot(store);
 
     try {
+      // ★ 开机对账是异步的（现场保存是 IO）⇒ 断言前先等它**收完**（task_243 R4）。
+      //   否则收尾（最终 upsert + 日志）会落到「用例已结束 / 库已关」之后 ⇒
+      //   Jest 在收尾期打日志 ⇒ `Cannot log after tests are done` ⇒ 退出码 1。
+      await booted.orphanReconcile;
+
       // ===== ① SQLite 真相：boot 返回的那一刻，孤儿行已经是 failed =====
       const rows = loadRecentTasks(dbHandle, 'ch-a', 20, { instanceId: DEFAULT_INSTANCE_ID });
       const byId = new Map(rows.map((row) => [row.id, row]));
@@ -418,12 +423,15 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
     );
 
     const first = boot();
+    // ★ 等第一次开机的对账收完（现场保存 + 最终 upsert + 日志）再收摊（task_243 R4）。
+    await first.orphanReconcile;
     const afterFirst = loadTaskById(dbHandle, 'task-running');
     expect(afterFirst?.status).toBe('failed');
     first.stop();
 
     const second = boot();
     try {
+      await second.orphanReconcile;
       const afterSecond = loadTaskById(dbHandle, 'task-running');
       expect(afterSecond?.status).toBe('failed');
       expect(afterSecond?.endedAt).toBe(afterFirst?.endedAt);
@@ -447,8 +455,11 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
 
     const booted = boot();
     try {
+      // ★ 现场保存是对账的**异步旁路** ⇒ 等对账句柄收完（终态 + 现场 + 日志都落定）。
+      //   不轮询、不加 sleep：句柄 resolve 时现场文件已经写完（task_243 R4）。
+      await booted.orphanReconcile;
       const directory = path.join(root, 'task-artifacts', 'task-running');
-      await waitFor(() => fs.existsSync(path.join(directory, 'uncommitted.diff')));
+      expect(fs.existsSync(path.join(directory, 'uncommitted.diff'))).toBe(true);
       // 现场是**那个 worktree** 的（不是主检出的）—— 任务真跑过的地方。
       expect(fs.readFileSync(path.join(directory, 'uncommitted.diff'), 'utf8')).toContain(
         'interrupted'

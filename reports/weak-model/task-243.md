@@ -5,6 +5,8 @@
 - **基线 commit**：`687bfca9`（R2 交付点：对账实现已折回 `instance-loader-node.ts`）
 - **报告时间**：2026-12-06 00:31 CST（系统 `date` 读取）
 - **禁止动作复核**：未 push / 未开 PR / 未 merge-rebase-amend / 未写主检出 / 未起停真实服务
+- **⚠️ 后续追加**：R3 交付后父会话复核拿到 **exit 1**（late-log）⇒ **R4 修掉了它**，见文末
+  [§5. R4 追加](#5-r4-追加修掉父会话抓到的异步收尾-late-log不掩盖测试)（本节之前的内容仍是 R3 的原文，未改）。
 
 ## 1. 迭代沿革（前两轮的失败口径）
 
@@ -56,3 +58,91 @@ R1/R2 的失败形态是 **timeout 而非显式报错**：两轮都在时限内�
   「服务重启 ⇒ 孤儿 running 行落 failed」这条端到端路径。本轮验证全部是
   **真件（真 SQLite + 真 boot 组合根 + 真 git 仓库）在进程内**的回归，不等于真机复验。
 - 本轮 diff 只含 1 个测试文件的改写 + 1 个测试文件的删除；产品源码零改动。
+
+---
+
+## 5. R4 追加：修掉父会话抓到的异步收尾 late-log（不掩盖测试）
+
+- **执行者**：衡宇（claude-code worker）
+- **基线 commit**：`e777d2a9`（R3 交付点）
+- **报告时间**：2026-12-06 00:36 CST
+- **返修次数**：R4 是**第 3 次差异返修**（相对 R1 返修 1 次、相对 R2 返修 2 次、相对 R3 返修 3 次）
+- **禁止动作复核**：未 push / 未开 PR / 未 merge-rebase-amend / 未删任何测试 / 未静默 logger / 未忽略 late-log / 未改全局配置
+
+### 5.1 父会话的复核结果（原文口径）
+
+R3 交付后，**父会话在同一条目标命令上拿到 exit 1**：Jest 摘要 `19/19`（4 suites / 19 tests passed）**之后**才报
+
+```
+Cannot log after tests are done. Did you forget to wait for something async in your test?
+```
+
+⇒ **exit 1 不是「通过」**：R3 的交付结论（exit 0）只在本机成立，父会话环境下**不成立**。
+
+### 5.2 根因（已复现，不是猜的）
+
+`boot.ts` 里开机对账是**游离**的 `void reconcileOrphanedTasks(...)`：
+
+- 它的收尾分三段：**终态先落（同步段）→ 现场保存（异步 IO）→ 最终 upsert + 日志**；
+- 调用方（测试 / 宿主）**拿不到这个 Promise** ⇒ 无从知道它什么时候收完；
+- 于是收尾可能落在「用例已结束 / 库已关」之后 ⇒ Jest 在 teardown 期打日志 ⇒ 上面那条 late-log ⇒ exit 1。
+- 为什么本机复现不出来：**竞态**。现场保存走 `git` 子进程，快的话在用例结束前就收完了（本机连跑多次都 exit 0）；
+  父会话环境更慢（机器负载更高）⇒ 收尾跨过了用例边界 ⇒ 必炸。
+
+### 5.3 本轮改动（3 个文件，最小面）
+
+| 文件 | 改动 |
+|---|---|
+| `src/stratix-gateway/service/boot.ts` | `BootedStratixService` 新增只读句柄 **`orphanReconcile: Promise<OrphanTaskReconcileResult> \| null`**；boot **保存并返回实际那个 Promise**（含 then/catch 的日志收尾），不再只有游离 `void`。无 db ⇒ `null`（「压根没对账这一件事」，不用「0 对账」冒充做过）；有 db ⇒ resolve 时终态 / 现场 / 日志**全部收完**；对账自身失败 ⇒ 记日志后 resolve 成 0 对账（不挡 boot，与快照恢复降级同口径）。 |
+| `src/stratix-gateway/service/__tests__/default-sandbox-boot.test.ts` | 迁入的三条开机回归在关库 / stop 前**真实 `await booted.orphanReconcile`**（含幂等用例的两次开机）；现场那条把 `waitFor` 轮询换成 await 句柄 + 直接断言文件存在（**不加 sleep、不轮询**）。 |
+| `src/stratix-gateway/service/__tests__/restart-recovery-enter.test.ts` | 有 running 孤儿（`task-orphan`）的那条用例在断言前 await 句柄，并在 `finally` 里再 await 一次（断言中途失败时收尾同样收完）再 `stop()`。 |
+
+**没做的事**（按合同）：没删测试、没静默 logger、没吞 late-log、没改 `stop()` 的同步公共合同、没做额外重构、
+没改 `instance-loader-node.ts`（对账实现与两段式语义一字未动：① 同步段无 await ⇒ 终态仍在 boot 返回前落库；
+② 异步 rescue 仍是旁路 ⇒ 语义不变）、没动 `src/stratix-gateway/index.ts`（关机路径不关库 ⇒ 无「对账写已关的库」风险）。
+
+### 5.4 证据：修复前能复现、修复后不复现（临时探针，验证完已删）
+
+临时探针（`src/stratix-gateway/service/__tests__/zz-latelog-probe.test.ts`，**未留在仓里**）boot 一个带 running 孤儿的服务：
+
+| 探针写法 | exit | 输出 |
+|---|---|---|
+| **不等句柄**（= 修复前的 `void reconcileOrphanedTasks(...)`） | **1** | `Cannot log after tests are done. Did you forget to wait for something async in your test?` + `Attempted to log "[service] 启动孤儿任务对账：1 条 running 任务已落 failed（task-orphan）"`（栈指到 `boot.ts:648` 的 then 日志行） |
+| **`await booted.orphanReconcile`**（修复后口径） | **0** | 同一条日志正常打在用例内（`[service] 启动孤儿任务对账：1 条 running 任务已落 failed（task-orphan）`） |
+
+⇒ 父会话的 exit 1 **就是这个机制**，本轮改动打在机制上，不是压日志。
+
+### 5.5 验证（本机真实执行，exit code 为真）
+
+合同命令（连续跑两次，**两次都干净**）：
+
+```
+npx jest --runInBand \
+  src/app/__tests__/persistence/task-orphan-reconcile.test.ts \
+  src/app/__tests__/persistence/instance-loader.test.ts \
+  src/stratix-gateway/service/__tests__/restart-recovery-enter.test.ts \
+  src/stratix-gateway/service/__tests__/default-sandbox-boot.test.ts
+```
+
+| 轮次 | exit | 计数 | late-log |
+|---|---|---|---|
+| 第 1 次 | **0** | **4 suites passed / 19 tests passed**，0 failed（Time 3.482 s） | 无 `Cannot log after tests are done` |
+| 第 2 次 | **0** | **4 suites passed / 19 tests passed**，0 failed（Time 3.208 s） | 无 `Cannot log after tests are done` |
+
+| 命令 | exit | 结果 |
+|---|---|---|
+| `npm run typecheck` | **0** | tsc 无诊断 |
+| `npm run typecheck:app` | **0** | tsc 无诊断 |
+| `npm run typecheck:tests` | **0** | tsc 无诊断 |
+| `git diff --check` | **0** | 无空白错误 |
+| `npx eslint src/stratix-gateway/service/boot.ts` | **0** | 无告警（测试目录按 eslint 配置忽略） |
+
+未跑全量 Jest（按任务合同禁止）；未起停真实服务（禁止）。
+
+### 5.6 遗留 / 未做
+
+- **真机重启仍未复验**：本轮验证仍是「真 SQLite + 真 boot 组合根 + 真 git 仓库」在进程内的回归；
+  没有在真机上起停专用 service 复现「重启 ⇒ 孤儿 running 行落 failed」这条端到端路径。
+- **生产关机路径没有专门等句柄**：`src/stratix-gateway/index.ts` 的 `shutdown()` 仍是 `booted.stop()`（同步）。
+  之所以不补：关机路径**不关库** ⇒ 待收尾的对账不会写已关的库；且合同要求「不改 stop 的同步公共合同」。
+  若将来关机要关库，先在 `shutdown()` 里 `await booted.orphanReconcile`（句柄已备好）。
