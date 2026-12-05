@@ -105,6 +105,7 @@ import {
   CAMERA_EVENT_INTERVAL_MS,
   createWorldBridge,
   WORLD_STATE_READ_KEY,
+  type ProjectOverviewItem,
   type TaskFxPhase,
   type WorldBridge,
   type WorldScenePort,
@@ -149,6 +150,7 @@ import {
   InstanceNameplate,
   type InstanceNameplateData,
 } from '../objects/instance-nameplate';
+import { canEnterProject, ProjectOverviewLayer } from '../objects/project-overview-layer';
 import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';import { ReplayLayer } from '../objects/replay-layer';
 import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
@@ -182,8 +184,8 @@ const BOUNDS_FILL = WORLD_PALETTE.background;
 /** 超过该屏幕位移才算"拖拽"，否则按点击处理。 */
 const DRAG_THRESHOLD_PX = 4;
 
-/** 拖拽模式：pan = 平移镜头，box = 框选，click = 候选点击（尚未松手）。 */
-type DragMode = 'none' | 'pan' | 'box' | 'click';
+/** 拖拽模式：pan = 平移镜头，box = 框选，click/project = 候选点击（尚未松手）。 */
+type DragMode = 'none' | 'pan' | 'box' | 'click' | 'project';
 
 /** 指针原生事件里的修饰键；TouchEvent 没有这些字段，故用可选结构收窄。 */
 interface ModifierBag {
@@ -321,6 +323,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private instanceView: ProjectInstanceView | null = null;
   /** 在办任务数（未终结的任务条数；null = 还没收到任务快照）。 */
   private activeTaskCount: number | null = null;
+  private projectOverviewLayer: ProjectOverviewLayer | null = null;
 
   private dragMode: DragMode = 'none';
   private dragStartScreen: Point = { x: 0, y: 0 };
@@ -524,6 +527,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 初始 zoom 同样要补喂（task_062）：onChange 不回放初始姿态，不补的话名字标签的
     // 可见性要等第一次拖拽/滚轮才被纠正。
     this.unitLayer.setCameraZoom(this.view.current.zoom);
+    this.projectOverviewLayer = new ProjectOverviewLayer(this, DEFAULT_WORLD_BOUNDS);
 
     // 进副本仪式（@since v3.3，task_187 / M1-13；design §2.2 两拍表）：
     //   本次是「进副本」（scene data 带了 instanceId）才演 —— 开机直接进战场不演（老行为不变）。
@@ -660,6 +664,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 视口还没布局好 ⇒ 位姿算不出来 ⇒ 不消耗这次机会，等下一批数据再取景。
     if (!pose) return;
     this.taskRegionFraming.commit();
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     this.view.apply(pose);
     // 位姿上报：小地图的视口框得跟上这次取景。
     // why 要显式补发：onChange 的 camera.moved 可能落在桥接层的合并窗口（120ms）里被吞掉
@@ -676,6 +681,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   syncInstanceView(view: ProjectInstanceView | null): void {
     this.instanceView = view;
     this.refreshNameplate();
+  }
+
+  syncProjectOverview(items: readonly ProjectOverviewItem[]): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.sync(items);
   }
 
   /**
@@ -752,6 +761,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * 小地图视口框才不会停在倒数第二帧。
    */
   syncCameraCenter(x: number, y: number): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     this.view.apply({ center: { x, y }, zoom: this.view.current.zoom });
     this.scheduleCameraFlush();
   }
@@ -1106,6 +1116,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.dragStartScreen = { x: pointer.x, y: pointer.y };
     this.dragStartWorld = world;
     this.draggedFar = false;
+    if (this.projectOverviewLayer?.hitTest(world.x, world.y)) {
+      this.dragMode = 'project';
+      return;
+    }
 
     // 起点落在单位上就先按"点击"处理；落在空地才是框选
     this.dragMode = this.unitLayer.hitTest(world.x, world.y) === null ? 'box' : 'click';
@@ -1116,6 +1130,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // why 拖拽中不判 hover：拖拽是在操作（框选 / 平移），不是悬停 —— 边拖边放大很吵。
     if (this.dragMode === 'none') {
       const hoverWorld = this.toWorldPoint(pointer);
+      if (this.projectOverviewLayer?.hitTest(hoverWorld.x, hoverWorld.y)) {
+        this.unitLayer.setHovered(null);
+        return;
+      }
       const hovered = this.unitLayer.hitTest(hoverWorld.x, hoverWorld.y);
       this.unitLayer.setHovered(hovered ? hovered.id : null);
       return;
@@ -1157,6 +1175,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       // 无选中 = 纯无操作（不硬凑聚焦）；中键短按 = 无操作。
       if (this.panButton === 'right' && !this.draggedFar) this.issueMoveCommand(pointer);
       this.panButton = null;
+      return;
+    }
+
+    if (mode === 'project') {
+      const start = this.projectOverviewLayer?.hitTest(this.dragStartWorld.x, this.dragStartWorld.y);
+      const end = this.toWorldPoint(pointer);
+      const hit = this.projectOverviewLayer?.hitTest(end.x, end.y);
+      if (!this.draggedFar && start && hit?.instanceId === start.instanceId && canEnterProject(start)) {
+        this.bridge.projectClick(start.instanceId);
+      }
       return;
     }
 
@@ -1299,6 +1327,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.releaseFollow();
     // 手动优先（task_081）：导演让位，本次切换退出。
     this.releaseDirector();
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     this.view.apply({ center: this.view.current.center, zoom });
     this.scheduleCameraFlush();
   }
@@ -1354,6 +1383,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   而相机位姿必须始终在边界内（上报 / 小地图视野框都按它算）。
    */
   private applyPanDelta(dx: number, dy: number): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     const desired = this.panDesired ?? { ...this.view.current.center };
     this.panDesired = { x: desired.x + dx, y: desired.y + dy };
     const zoom = this.view.current.zoom;
@@ -1435,6 +1465,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       now: () => this.time.now,
       tweenTo: (pose, durationMs) => this.tweenCameraTo(pose, durationMs),
       place: (pose) => {
+        if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
         this.view.apply(pose);
       },
       schedule: (ms, fn) => {
@@ -1455,6 +1486,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   中间帧也得落在边界内 —— 补间相机 scroll 会绕过钳制。
    */
   private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     this.cameraTween?.remove();
     const from = this.view.current;
     const lerp = (a: number, b: number, k: number): number => a + (b - a) * k;
@@ -1548,6 +1580,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   /** 相机归位（进副本仪式的正常收尾）：补间回 `overviewPose()`。 */
   private cameraHome(durationMs: number): void {
     this.tweenCameraTo(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS), durationMs);
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(true);
   }
 
   /** 相机归位（进副本仪式被跳过）：**瞬跳**回 `overviewPose()`（跳到末态，不补间）。 */
@@ -1555,6 +1588,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.cameraTween?.remove();
     this.cameraTween = null;
     this.view.apply(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS));
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(true);
   }
 
   /**
@@ -1651,6 +1685,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.buildingLayer.destroy();
     // 依赖接力光路层（task_210_02）：显示节点 + 共享流光时钟一并回收（perf：资源必须可清理）。
     this.dependencyFlowLayer.destroy();
+    if (this.projectOverviewLayer) this.projectOverviewLayer.destroy();
     this.groundLayer.destroy();
     // 氛围彩蛋层（task_079）：小云的 tween / 定时器 + 入夜巡检定时器一并回收。
     this.cloudLayer.destroy();

@@ -444,6 +444,47 @@ describe('RTS 悬浮布局：HUD 环绕战场而不是分栏', () => {
     expect(onChatOpen.mock.calls[0][0].detail).toEqual({ characterId: 'c-neo' });
     h.unmount();
   });
+
+  test('窄屏真实全景只隐藏工作覆盖件；桌面即使带标记也保持原布局', () => {
+    const mediaStart = MAIN_SCREEN_STYLE.indexOf('@media (max-width: 720px)');
+    const mediaEnd = MAIN_SCREEN_STYLE.indexOf('/* 统一截断规则', mediaStart);
+    expect(mediaStart).toBeGreaterThan(-1);
+    expect(mediaEnd).toBeGreaterThan(mediaStart);
+    const media = MAIN_SCREEN_STYLE.slice(mediaStart, mediaEnd);
+    const bodyStart = media.indexOf('{') + 1;
+    const ruleStart = media.indexOf('{', bodyStart);
+    const ruleEnd = media.indexOf('}', ruleStart);
+    const selectors = media.slice(bodyStart, ruleStart).split(',').map((item) => item.trim());
+    expect(selectors).toEqual([
+      'html[data-rts-overview="true"] .hud-rail-left',
+      'html[data-rts-overview="true"] .hud-rail-right',
+      'html[data-rts-overview="true"] .hud-bottom-bar',
+      'html[data-rts-overview="true"] strat-minimap',
+      'html[data-rts-overview="true"] strat-marquee',
+      'html[data-rts-overview="true"] strat-character-chat-drawer',
+    ]);
+    expect(media.slice(0, ruleEnd)).toMatch(/display:\s*none/);
+    expect(media.match(/display:\s*none/g)).toHaveLength(1);
+    for (const preserved of [
+      '.hud-topbar',
+      '.hud-worldsync-strip',
+      'strat-gateway-banner',
+      'strat-battlefield-empty',
+      'strat-toast-host',
+      'strat-error-glow',
+    ]) {
+      expect(selectors.some((selector) => selector.includes(preserved))).toBe(false);
+    }
+
+    document.documentElement.setAttribute('data-rts-overview', 'true');
+    const h = mountHarness(makeState());
+    makeStylesComputableInJsdom(h.host);
+    expect(getComputedStyle(h.host.querySelector<HTMLElement>('.hud-rail-left') as HTMLElement).display).toBe('flex');
+    expect(getComputedStyle(h.host.querySelector<HTMLElement>('.hud-rail-right') as HTMLElement).display).toBe('flex');
+    expect(getComputedStyle(h.host.querySelector<HTMLElement>('.hud-bottom-bar') as HTMLElement).display).toBe('flex');
+    h.unmount();
+    document.documentElement.removeAttribute('data-rts-overview');
+  });
 });
 
 // ============================================================================

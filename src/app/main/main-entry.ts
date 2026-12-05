@@ -229,6 +229,8 @@ import { PartRegistry } from '../../world/appearance/part-registry';
 // 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
 //   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
 import { WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
+import { DEFAULT_WORLD_BOUNDS, type CameraPose, type Viewport } from '../../world/camera/camera-math';
+import { overviewPose } from '../../world/camera/camera-nav';
 // 输入焦点探针键（@since v3.3，task_217 / IX-04）：画布键盘让路的事实来源（world 零 DOM，判在 app 层）。
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
@@ -370,6 +372,56 @@ function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`main-entry: #${id} not found`);
   return el as T;
+}
+
+export function projectEnterCommandForWorldEvent(
+  event: WorldEvent,
+): Extract<HudCommand, { type: 'project.enter' }> | null {
+  return event.type === 'project.click'
+    ? { type: 'project.enter', instanceId: event.instanceId }
+    : null;
+}
+
+export const RTS_OVERVIEW_ATTRIBUTE = 'data-rts-overview';
+const RTS_OVERVIEW_EPSILON = 1e-6;
+
+/** 与场景回全景共用 overviewPose；浮点尾差不视为离开全景。 */
+export function isRtsOverviewPose(
+  pose: CameraPose,
+  viewport: Viewport,
+  bounds = DEFAULT_WORLD_BOUNDS,
+): boolean {
+  if (!(viewport.width > 0) || !(viewport.height > 0)) return false;
+  if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return false;
+  const expected = overviewPose(viewport, bounds);
+  return Math.abs(pose.center.x - expected.center.x) <= RTS_OVERVIEW_EPSILON
+    && Math.abs(pose.center.y - expected.center.y) <= RTS_OVERVIEW_EPSILON
+    && Math.abs(pose.zoom - expected.zoom) <= RTS_OVERVIEW_EPSILON;
+}
+
+export interface RtsOverviewChromePorts {
+  readonly root: HTMLElement;
+  readonly viewport: () => Viewport;
+  readonly onWorldEvent: (handler: (event: WorldEvent) => void) => () => void;
+}
+
+/** 只把真实相机全景映射成展示属性；返回闭包同时退订并清理属性。 */
+export function mountRtsOverviewChrome(ports: RtsOverviewChromePorts): () => void {
+  let current: boolean | null = null;
+  const write = (next: boolean): void => {
+    if (current === next) return;
+    current = next;
+    ports.root.setAttribute(RTS_OVERVIEW_ATTRIBUTE, String(next));
+  };
+  write(false);
+  const unsubscribe = ports.onWorldEvent((event) => {
+    if (event.type !== 'camera.moved') return;
+    write(isRtsOverviewPose(event, ports.viewport()));
+  });
+  return () => {
+    unsubscribe();
+    ports.root.removeAttribute(RTS_OVERVIEW_ATTRIBUTE);
+  };
 }
 
 /**
@@ -655,6 +707,10 @@ async function boot(): Promise<void> {
     backendPreferences?: typeof backendPreferences;
   }).copilotAgents = copilotAgents;
   (adapter as typeof adapter & { backendPreferences?: typeof backendPreferences }).backendPreferences = backendPreferences;
+  const stopProjectOverviewClick = onWorldEvent((event) => {
+    const command = projectEnterCommandForWorldEvent(event);
+    if (command) adapter.dispatch(command);
+  });
 
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
   // why 需要：浏览器里没有 Electron 的 agent 探测 → 首启向导起不来 → 自动化没法自己建角色，
@@ -1677,6 +1733,12 @@ async function boot(): Promise<void> {
   const { element: minimap, unmount: unmountMinimap } = mountMinimap(hudRoot, {
     dispatch: (command) => adapter.dispatch(command),
   });
+  // task_239_02_01 R4：须在 Phaser 创建前订阅，初始全景补报才能立即收起窄屏工作面板。
+  const stopRtsOverviewChrome = mountRtsOverviewChrome({
+    root: document.documentElement,
+    viewport: () => ({ width: battlefieldHost.clientWidth, height: battlefieldHost.clientHeight }),
+    onWorldEvent,
+  });
   // 站位种子灌进位置累积表（表本身在上方建 —— 小地图 / 快捷键居中都用它）。
   for (const [unitId, point] of injection.positionsByUnitId) minimapPositions.set(unitId, point);
   const syncMinimapUnits = (): void => {
@@ -2092,6 +2154,8 @@ async function boot(): Promise<void> {
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
       stopProjectFocusMemory();
+      stopProjectOverviewClick();
+      stopRtsOverviewChrome();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopSceneSwitch();
       // 远程场景态补发（task_210_06 R3）：撤掉尚未触发的延迟回调（不留悬空定时器）。

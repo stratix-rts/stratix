@@ -1090,6 +1090,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   world 通道上发出的三条事件(切换信号 / 拒绝信号),会绕回本订阅一次 —— 显式接地
         //   (同 camera.center 惯例),不进 onUnhandled(否则每次切副本都报一次「未处理」噪音)。
         if (event.type === 'project.changed') return;
+        // project.click 由组合根翻译成 project.enter；core 只接地，不复制项目进入状态机。
+        if (event.type === 'project.click') return;
         if (event.type === 'project.enter.failed') return;
         if (event.type === 'project.exit.failed') return;
         reportUnhandled('world', event);

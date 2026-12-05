@@ -48,7 +48,9 @@
  */
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
-import { scopeOf } from '../../core/project/entity-scope';
+import { projectAtlasInstance } from '../../core/project/atlas-projection';
+import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
+import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
 import {
   DEFAULT_INSTANCE_ID,
@@ -105,6 +107,63 @@ function activeInstanceView(state: WorldState): ProjectInstanceView | null {
   const activeId = state.activeInstanceId ?? null;
   if (!activeId) return null;
   return (state.projectInstances ?? []).find((view) => view.instanceId === activeId) ?? null;
+}
+
+export interface ProjectOverviewItem {
+  readonly instanceId: ProjectInstanceId;
+  readonly projectName: string;
+  readonly current: boolean;
+  readonly archived: boolean;
+  readonly active: boolean | null;
+  readonly activeTaskCount: number | null;
+  readonly hasAnomaly: boolean | null;
+  readonly directoryMissing: boolean;
+}
+
+export function projectOverviewItems(state: WorldState, now = Date.now()): readonly ProjectOverviewItem[] {
+  const projectNames = new Map((state.projects ?? []).map((project) => [project.id, project.name]));
+  return Object.freeze((state.projectInstances ?? []).map((instance) => {
+    const current = state.activeInstanceId === instance.instanceId;
+    const projectName = projectNames.get(instance.projectId)?.trim()
+      || instanceDisplayName(instance, instance.projectId);
+    const archived = instance.archived || instance.status === 'archived';
+    if (current) {
+      const summary = projectAtlasInstance({
+        instance,
+        entities: {
+          units: filterInstanceScope(state.units, instance.instanceId),
+          tasks: filterInstanceScope(state.tasks ?? [], instance.instanceId),
+          sessions: filterInstanceScope(state.sessions ?? [], instance.instanceId),
+        },
+        now,
+        projectName,
+      });
+      return Object.freeze({
+        instanceId: instance.instanceId,
+        projectName: summary.projectName,
+        current,
+        archived,
+        active: summary.active,
+        activeTaskCount: summary.activeTaskCount,
+        hasAnomaly: summary.hasAnomaly,
+        directoryMissing: summary.directoryMissing,
+      });
+    }
+
+    const summary = instance.overview;
+    const directoryMissing = summary?.directoryMissing
+      ?? (instance.missing === true || instance.status === 'missing');
+    return Object.freeze({
+      instanceId: instance.instanceId,
+      projectName,
+      current,
+      archived,
+      active: summary?.active ?? null,
+      activeTaskCount: summary?.activeTaskCount ?? null,
+      hasAnomaly: summary?.hasAnomaly ?? (directoryMissing ? true : null),
+      directoryMissing,
+    });
+  }));
 }
 
 /** 场景侧需要被 state 驱动的接口（由 BattlefieldScene 实现）。 */
@@ -241,11 +300,14 @@ export interface WorldScenePort {
    *   `activeInstanceId` 为 null（大厅态）⇒ 传 null（名牌不画）。
    */
   syncInstanceView?(view: ProjectInstanceView | null): void;
+  /** 全部真实实例的只读总览摘要；空数组只来自已收到的空清单。 */
+  syncProjectOverview?(items: readonly ProjectOverviewItem[]): void;
 }
 
 /** 场景侧的交互出口：场景调这些方法，桥接层负责转成 WorldEvent 发给 core。 */
 export interface WorldEventSink {
   unitClick(unitId: string, mods: ClickMods): void;
+  projectClick(instanceId: ProjectInstanceId): void;
   /**
    * 双击单位 → 打开该 agent 的**单独聊天框**（@since v3.3，task_214 / IX-03）。
    * 走 WorldEvent 的 `unit.chat.open`（铁律：世界层不发 HudCommand，也不直调 HUD）——
@@ -388,6 +450,7 @@ export function createWorldBridge(
     //   此时**没有**活跃副本 ⇒ 传 null（名牌不画）；currentScope 是 COALESCE 后的口径
     //   （null ⇒ 默认沙盒），拿它去挑会把大厅态说成「站在默认沙盒」。
     port.syncInstanceView?.(activeInstanceView(state));
+    port.syncProjectOverview?.(projectOverviewItems(state, now()));
   };
 
   const unsubscribeState = onState((state: WorldState) => {
@@ -506,6 +569,11 @@ export function createWorldBridge(
   };
 
   const bridge: WorldBridge = {
+    projectClick(instanceId: ProjectInstanceId): void {
+      if (destroyed) return;
+      emitWorldEvent({ type: 'project.click', instanceId });
+    },
+
     unitClick(unitId: string, mods: ClickMods): void {
       // 场景已 destroy 后的迟到输入直接丢弃：core 收到的事件必须对应一个活着的场景
       if (destroyed) return;
