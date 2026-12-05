@@ -9,6 +9,7 @@ import {
   createEvalOptimizeLoopService,
   createMemoryEvalOptimizeLoopStore,
   type EvalOptimizeImplementInput,
+  type EvalOptimizeLoopState,
   type EvalOptimizeReviewInput,
   type EvalOptimizeStartInput,
 } from '../services/eval-optimize-loop';
@@ -17,6 +18,7 @@ import {
   createNodeEvalOptimizeVerifier,
 } from '../services/eval-optimize-evidence-node';
 import { createNodeEvalOptimizeLoopStore } from '../services/persistence/eval-optimize-loop-store-node';
+import { MAX_WORKER_CONTEXT_PROJECT_GOAL_LENGTH, type EvalOptimizeWorkerContext } from '../services/worker-context';
 
 const temps: string[] = [];
 
@@ -468,4 +470,116 @@ test('内存 store 深拷贝隔离审计，调用方不能篡改持久化状态'
   const read = service.get(completed.loopId)!;
   (read.budget as { usedOutputEvents: number }).usedOutputEvents = 999;
   expect(service.get(completed.loopId)?.budget.usedOutputEvents).toBe(1);
+});
+
+test('task_209：workerContext 坏形状在 start 即被拒绝，不会带病进入循环', async () => {
+  const site = workspace();
+  let implementCalls = 0;
+  const service = createEvalOptimizeLoopService({
+    ...evidence(), reviewer: reviewing(),
+    implementer: { run: async () => { implementCalls += 1; return { summary: '不应执行', claimedCompleted: true, usage: { outputEvents: 0 } }; } },
+  });
+  await expect(service.start(input(site, { workerContext: 'nope' }))).rejects.toThrow('必须是普通对象');
+  await expect(service.start(input(site, { workerContext: { projectGoal: 42 } }))).rejects.toThrow('projectGoal 必须是字符串');
+  await expect(service.start(input(site, {
+    workerContext: { parentTask: { taskId: 'p1', title: 't', contractSummary: 1 } },
+  }))).rejects.toThrow('parentTask.contractSummary 必须是字符串');
+  await expect(service.start(input(site, {
+    workerContext: { parentTask: { title: '缺少 id' } },
+  }))).rejects.toThrow('parentTask.taskId 必须是非空字符串');
+  await expect(service.start(input(site, { workerContext: { completedSiblings: 'nope' } })))
+    .rejects.toThrow('completedSiblings 必须是数组');
+  await expect(service.start(input(site, { workerContext: { completedSiblings: [{ taskId: 's1' }, 'bad'] } })))
+    .rejects.toThrow('completedSiblings[] 必须是普通对象');
+  await expect(service.start(input(site, { workerContext: { completedSiblings: [{ taskId: '   ' }] } })))
+    .rejects.toThrow('completedSiblings[].taskId 必须是非空字符串');
+  expect(implementCalls).toBe(0);
+});
+
+test('task_209：上下文归一后有界持久化（逐层截断 + 兄弟省略计数），思维链字段不进 state/implement input', async () => {
+  const site = workspace();
+  const seen: Array<EvalOptimizeWorkerContext | null> = [];
+  const service = createEvalOptimizeLoopService({
+    ...evidence(), reviewer: reviewing(),
+    implementer: {
+      run: async (implementInput) => {
+        seen.push(implementInput.workerContext);
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, {
+    workerContext: {
+      projectGoal: `${'G'.repeat(2500)}GOAL-TAIL`,
+      parentTask: { taskId: 'parent-9', title: '父任务', contractSummary: `${'C'.repeat(2500)}CONTRACT-TAIL` },
+      completedSiblings: [
+        { taskId: 'sib-big', title: '大兄弟', deliverySummary: `${'D'.repeat(2500)}SIB-TAIL`, reasoning: 'hidden-chain' },
+        ...Array.from({ length: 6 }, (_, index) => ({
+          taskId: `s-${index}`, title: '', deliverySummary: `d${index}`,
+        })),
+      ],
+    },
+  }));
+  const context = state.workerContext!;
+  expect(context.projectGoal).toContain('[...已截断...]');
+  expect(context.projectGoal).not.toContain('GOAL-TAIL');
+  expect(context.projectGoal!.length).toBeLessThanOrEqual(MAX_WORKER_CONTEXT_PROJECT_GOAL_LENGTH + '[...已截断...]'.length);
+  expect(context.parentTask?.contractSummary).toContain('[...已截断...]');
+  expect(context.parentTask?.contractSummary).not.toContain('CONTRACT-TAIL');
+  expect(context.completedSiblings).toHaveLength(5);
+  expect(context.omittedSiblings).toBe(2);
+  expect(context.completedSiblings?.[0]?.deliverySummary).toContain('[...已截断...]');
+  const serialized = JSON.stringify(state);
+  expect(serialized).not.toContain('reasoning');
+  expect(serialized).not.toContain('hidden-chain');
+  expect(serialized).not.toContain('SIB-TAIL');
+  // 实现者收到的也是同一份有界结构（含省略计数），不是原始输入。
+  expect(seen[0]?.completedSiblings).toHaveLength(5);
+  expect(seen[0]?.omittedSiblings).toBe(2);
+});
+
+test('task_209：老持久化状态缺 session/workerContext 字段也能读取并续作（会话凭据为 null）', async () => {
+  const site = workspace();
+  const store = createMemoryEvalOptimizeLoopStore();
+  const first = createEvalOptimizeLoopService({
+    ...evidence(), reviewer: reviewing(), store, getActiveDriver: () => 'external:legacy',
+    implementer: {
+      run: async () => {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'broken\n');
+        return { summary: '老首轮', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const pending = await first.start(input(site, { instanceId: 'wsp_old', maxAttempts: 1 }));
+  expect(pending.status).toBe('needs_driver');
+
+  // 模拟老版本审计文件：删除 task_209 新增字段后重新载入。
+  const legacy = JSON.parse(JSON.stringify(pending)) as Record<string, unknown>;
+  delete legacy.workerContext;
+  const legacyAttempts = legacy.attempts as Array<Record<string, unknown>>;
+  delete (legacyAttempts[0]!.implementation as Record<string, unknown>).sessionId;
+  const oldStore = createMemoryEvalOptimizeLoopStore([legacy as unknown as EvalOptimizeLoopState]);
+  const sessionIdsSeen: Array<string | null> = [];
+  const contextsSeen: Array<unknown> = [];
+  const restored = createEvalOptimizeLoopService({
+    ...evidence(), reviewer: reviewing(), store: oldStore, getActiveDriver: () => 'external:legacy',
+    implementer: {
+      run: async (implementInput) => {
+        sessionIdsSeen.push(implementInput.sessionId);
+        contextsSeen.push(implementInput.workerContext);
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '老数据续作修复', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  expect(restored.get(pending.loopId)?.status).toBe('needs_driver');
+  const next = await restored.decide(pending.loopId, {
+    driverId: 'external:legacy', decision: 'rework', summary: '老审计续作，追加一轮', additionalAttempts: 1,
+  });
+  expect(next.status).toBe('needs_driver');
+  expect(next.currentAttempt).toBe(2);
+  expect(sessionIdsSeen).toEqual([null]);
+  expect(contextsSeen).toEqual([null]);
+  expect(next.attempts[1]?.implementation?.summary).toBe('老数据续作修复');
 });

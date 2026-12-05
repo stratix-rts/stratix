@@ -38,9 +38,11 @@ import {
   createNodeArchiveAppender,
 } from '../app/services/persistence/project-archive-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
+import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
+import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
@@ -313,6 +315,17 @@ export async function startGatewayService(
     jointDebug: booted.jointDebug,
     evaluationLoops: booted.evalLoops,
   });
+  // task_209 R2：worker context 的生产水合口 ——「id 由调用方给、事实由服务端水合」。
+  // 父 mission 读 service 进程那份 core store 的真实 MissionView；task 记录先读内存态、
+  // 缺了再读 SQLite（与 jointDebug 的 getTask 同一口径）；兄弟结果信封复用同一个
+  // TaskResultService。不新增 MCP 工具，不改 core，不接 LRA。
+  const workerContextHydrator = createWorkerContextHydrator({
+    getMission: (missionId) =>
+      service.store.getState().missions.find((mission) => mission.id === missionId) ?? null,
+    getTask: (taskId) => service.store.getState().tasks?.find((task) => task.id === taskId)
+      ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId),
+    getTaskResult: (taskId) => taskResults.get(taskId),
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -343,7 +356,7 @@ export async function startGatewayService(
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
-  app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops));
+  app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({
