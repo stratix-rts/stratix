@@ -187,3 +187,45 @@ function extractMethod(source: string, signature: string): string {
   }
   throw new Error(`方法体括号不配对：${signature}`);
 }
+
+/**
+ * 依赖接力光路层的接线与生命周期（@since v3.3，task_210_02 / M1②）。
+ *
+ * why 源码结构断言：光路层与建筑层一样是 create() 建、shutdown() 析构的渲染层，
+ *   node 环境跑不起真场景（本文件顶部的 Phaser 桩只够 init() 碰纯逻辑板）——
+ *   接线三处（建层 / 喂投影 / 析构）用既有的 extractMethod 模式钉住，
+ *   防止后续改动把层漏在 create/shutdown 之外（残留 = 泄漏）。
+ */
+describe('依赖接力光路层的接线与生命周期（task_210_02）', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', 'scenes', 'BattlefieldScene.ts'),
+    'utf-8'
+  );
+  const createMethod = extractMethod(source, 'create(): void {');
+  const syncTasksMethod = extractMethod(
+    source,
+    'syncTasks(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void {'
+  );
+  const shutdownMethod = extractMethod(source, 'private onShutdown(): void {');
+  const initMethod = extractMethod(source, 'init(data?: unknown): void {');
+
+  test('create() 建层、syncTasks() 用同一次 mapBoard 对账的 result 纯投影喂层', () => {
+    expect(createMethod).toMatch(/this\.dependencyFlowLayer = new DependencyFlowLayer\(this\)/);
+    // 投影吃的实参 = 桥接层转发的 missions/tasks + mapBoard.sync 的真实 regions（不猜坐标）
+    expect(syncTasksMethod).toMatch(
+      /this\.dependencyFlowLayer\.sync\(projectDependencyFlows\(missions, tasks, result\.regions\)\)/
+    );
+    // 投影排在建筑层同步之后（同一份 result，不另做第二次对账/第二份真相）
+    const buildingIdx = syncTasksMethod.indexOf('this.buildingLayer.sync(result)');
+    const flowIdx = syncTasksMethod.indexOf('this.dependencyFlowLayer.sync(');
+    expect(buildingIdx).toBeGreaterThanOrEqual(0);
+    expect(flowIdx).toBeGreaterThan(buildingIdx);
+  });
+
+  test('shutdown() 析构层；init() 不碰它（投影纯函数无状态，层生命周期 = create/shutdown）', () => {
+    expect(shutdownMethod).toMatch(/this\.dependencyFlowLayer\.destroy\(\)/);
+    // 与 speechBoard 相反的口径：光路层不是 create() 里 new 完就不管的「天然零残留」板，
+    //   它持有显示节点与共享时钟 ⇒ 必须走 shutdown 析构；init() 清它反而会把刚建的层清掉。
+    expect(initMethod).not.toMatch(/dependencyFlow/);
+  });
+});

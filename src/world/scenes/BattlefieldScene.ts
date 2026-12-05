@@ -20,7 +20,10 @@
  *   - core/bus 的 world 通道上的 camera.director（@since v3.3，task_081，转发到 syncDirectorMode）
  *     —— 导演模式开合：镜头接管 + 中屏取景框标识（task_092 的 L3 提示）；
  *   - core/bus 的 state 通道上的 missions + tasks（@since v3.3，task_078，转发到 syncTasks，
- *     地图上的任务建筑三态与区域点亮 —— 区域 = 编组任务，建筑 = 角色任务）；
+ *     地图上的任务建筑三态与区域点亮 —— 区域 = 编组任务，建筑 = 角色任务；
+ *     @since v3.3，task_210_02 / M1②：同一份广播再驱动依赖接力光路 —— 真实 dependsOn
+ *     与父 decomposition 声明的「上游 → 下游」光路，成功接通 / 失败断红 / 未完成灰化 /
+ *     缺失诚实标缺失）；
  *   - core/bus 的 world 通道上的 task.queued / started / completed / failed（@since v3.3，task_076，
  *     转发到 syncTaskSpeech）—— 单位头顶冒离线模板气泡（派活 / 开工 / 完成 / 报错）；
  *   - core/bus 的 world 通道上的 unit.bubble（@since v3.3，task_076，转发到 syncUnitBubble）
@@ -127,6 +130,9 @@ import { BuildingLayer } from '../objects/building-layer';
 import { CloudLayer } from '../objects/cloud-layer';
 // 代码路由特效层（@since v3.3，task_194 / AP-04）：运行时逐像素算出来的特效（DESIGN §1.3）。
 import { CodeFxLayer } from '../objects/code-fx-layer';
+// 依赖接力光路（@since v3.3，task_210_02 / M1②）：dependsOn / decomposition → 上游到下游的光路。
+import { projectDependencyFlows } from '../objects/dependency-flow';
+import { DependencyFlowLayer } from '../objects/dependency-flow-layer';
 import { DirectorFrameLayer } from '../objects/director-frame-layer';
 import { FocusLinkLayer } from '../objects/focus-link-layer';
 // 特效路由（@since v3.3，task_194 / AP-04）：代码路由优先，播不成静默回落 sheet 路由。
@@ -220,6 +226,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private mapBuildings: readonly MapBuilding[] = [];
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
   private buildingLayer!: BuildingLayer;
+  /**
+   * 依赖接力光路层（@since v3.3，task_210_02 / M1②）：真实 dependsOn 与父 decomposition
+   * 声明的「上游 → 下游」光路 —— 成功接通流光、失败断红、未完成灰化、缺失诚实标缺失。
+   * 投影是纯函数（无内部状态），本层生命周期与建筑层一致：create() 建、shutdown 析构。
+   */
+  private dependencyFlowLayer!: DependencyFlowLayer;
   /**
    * 气泡板（@since v3.3，task_076）：同屏 ≤3 / 同单位 5s 冷却 / 存活 4s 的频率规则真相。
    * why 在 create() 里建（而不是字段初始化器）：时钟取场景时钟（this.time.now），
@@ -430,6 +442,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 数据源是 core 广播的 missions/tasks（经桥接层 syncTasks 转发），场景只被驱动。
     this.buildingLayer = new BuildingLayer(this);
 
+    // 依赖接力光路层（@since v3.3，task_210_02 / M1②）：与建筑层同一批状态广播驱动，
+    // 画在建筑之下（区域底色之上）—— 光路从街区之间穿过。建在建筑层之后只是阅读顺序，
+    // 数据源完全一致（mapBoard.sync 的真实区域 + 桥接层转发的 missions/tasks）。
+    this.dependencyFlowLayer = new DependencyFlowLayer(this);
+
     // 回放化身层（@since v3.3，task_082）：回放节拍（经桥接层 syncReplayBeat 转发）驱动的
     // 战场重演。相位裁决在 ReplayBoard，本层只画。
     this.replayLayer = new ReplayLayer(this);
@@ -560,6 +577,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     const result = this.mapBoard.sync(missions, tasks);
     this.mapBuildings = result.buildings;
     this.buildingLayer.sync(result);
+    // 依赖接力光路（@since v3.3，task_210_02 / M1②）：同一份真实 missions/tasks +
+    //   mapBoard 的真实区域 → 纯投影 → 光路层对账。不另造任务真相、不猜坐标
+    //   （区域坐标是光路端点的唯一来源）。
+    this.dependencyFlowLayer.sync(projectDependencyFlows(missions, tasks, result.regions));
     this.playTaskPointFx(result);
     // 动画八态（@since v3.8，task_141）：快照路的任务相位 → 单位基态。
     this.syncUnitTaskPhases(tasks);
@@ -1549,6 +1570,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.selectionBox.destroy();
     // 地面层与建筑层的显示对象 / tween / 定时器一并回收（perf：资源必须可清理）。
     this.buildingLayer.destroy();
+    // 依赖接力光路层（task_210_02）：显示节点 + 共享流光时钟一并回收（perf：资源必须可清理）。
+    this.dependencyFlowLayer.destroy();
     this.groundLayer.destroy();
     // 氛围彩蛋层（task_079）：小云的 tween / 定时器 + 入夜巡检定时器一并回收。
     this.cloudLayer.destroy();
