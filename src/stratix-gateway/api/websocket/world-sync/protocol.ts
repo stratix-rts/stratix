@@ -470,6 +470,9 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   // @since v3.3（task_178 / M1-04）退出副本：同 project.enter 的理由 —— 切换裁决在
   //   service 侧的 core ⇒ 远程端要能退出副本，这条命令必须入册。
   'project.exit': true,
+  // @since task_201_02 一次原子拆解（core 契约新增，本表由类型驱动缺键即编译报错 —— 见上方注释）。
+  //   裁决全在 core/mission/manager.ts 的一次 setState 里；此处只是白名单补键，无额外协议逻辑。
+  'mission.decompose': true,
 };
 
 /**

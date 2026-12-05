@@ -34,6 +34,10 @@
  *   （design §1.4 B4a「副本配额不互相挤」）—— 裁剪只吃**当前副本**的任务，
  *   别的副本的任务既不占本副本的位子，也不被本副本的裁剪顺手丢掉。
  *   归属口径（缺省 ⇒ 默认沙盒）见 core/project/entity-scope.ts（唯一出处）。
+ * @since task_201_02 **动态拆解接入**：decomposeMission 一次原子拆解（父子树 + 单位占用
+ *   同一次 setState 落库，合同/DAG/物化规则全在 @stratix/task-engine，本文件只做接线）；
+ *   completeMission 前置父聚合验收门（evaluateParentMissionCompletion）—— 有未 done 子任务
+ *   （含 cancelled / 审计记录声明但缺失的 child）拒绝 done，新增 children-incomplete 拒绝码。
  */
 
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
@@ -58,11 +62,16 @@ import {
   collectNewlyUnlocked,
   createMission as createMissionView,
   dropSettledMissions,
+  evaluateParentMissionCompletion,
   findMissingDependencies,
   isTerminalPhase,
+  materializeMissionDecomposition,
   renameMission,
   shortMissionId,
+  validateMissionDecomposition,
   type MissionAction,
+  type MissionDecompositionIssue,
+  type MissionDecompositionSpec,
 } from './machine';
 
 /** 命令/调用被拒的机器可读原因。 */
@@ -76,7 +85,17 @@ export type MissionRejectionCode =
    * 与 illegal-transition 分开的原因：两类拒绝要给人不同的说法 —— 非法迁移是"这一步本来就不该做"，
    * 依赖未满足是"再等一下就能做"，后者还得报出**还差哪几个**（缺了信息用户就只能干瞪眼）。
    */
-  | 'dependencies-unmet';
+  | 'dependencies-unmet'
+  /**
+   * @since task_201_02 父任务聚合验收未过：complete 时存在未 done 的子任务
+   * （含 cancelled、审计记录声明但缺失的 child）。附 incompleteChildIds 证据。
+   */
+  | 'children-incomplete'
+  /**
+   * @since task_201_02 拆解被拒：父终态 / 重复拆解 / 非法合同 / DAG / id 冲突 ——
+   * 结构化 issue 列表随 Notice 一起给到人。
+   */
+  | 'decompose-rejected';
 
 type CommitResult =
   | {
@@ -91,6 +110,13 @@ type CommitResult =
       readonly code: MissionRejectionCode;
       /** @since v3.39（task_078）依赖未满足时，缺哪几个依赖 id（仅 dependencies-unmet 非空）。 */
       readonly missing?: readonly string[];
+      /**
+       * @since task_201_02 聚合验收未过时，全部未完成子任务 id（仅 children-incomplete 非空；
+       * 含审计记录声明但 missions 里缺失的 child id）。
+       */
+      readonly incomplete?: readonly string[];
+      /** @since task_201_02 拆解被拒时的结构化 issue 列表（仅 decompose-rejected 非空）。 */
+      readonly issues?: readonly MissionDecompositionIssue[];
     };
 
 export interface MissionManagerOptions {
@@ -138,6 +164,22 @@ export interface MissionManager {
    * 免得回报落地时再回头改状态机 —— 迁移规则早写在 machine.ts 并有单测兜着。
    */
   completeMission(missionId: string): MissionView | null;
+  /**
+   * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
+   *
+   * 单次 setState 内完成：找父 → 未知单位对账 → 包里 validateMissionDecomposition 校验
+   * → createId 生成子任务真实 id 注入 materializeMissionDecomposition 物化 → 各相关副本
+   * 容量检查 → 原子写 parent + 全量 children + 单位占用投影。
+   * 任一失败（父不存在 / 终态 / 重复拆解 / 非法合同 / DAG / id 冲突 / 容量不足）返回原 state
+   * —— 零半棵树、零部分单位占用，失败原因转成 Notice。
+   *
+   * specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`；成功返回更新后的
+   * parent（带 decomposition 审计记录）+ 全量 children，失败返回 null。
+   */
+  decomposeMission(
+    parentId: string,
+    specs: readonly MissionDecompositionSpec[]
+  ): { readonly parent: MissionView; readonly children: readonly MissionView[] } | null;
   /**
    * 追加一条检查点（@since v3.38，task_077）—— 静默记账：**不发 Notice**（成功与失败都不发）。
    * why 静默：记账是高频后台动作，逐条通知会把通知队列冲垮、盖掉真正该让人看见的消息。
@@ -353,6 +395,133 @@ class Manager implements MissionManager {
   }
 
   /**
+   * 一次原子拆解（@since task_201_02）—— 与 commit(actions) 分开的**独立写入路径**：
+   * 拆解不是相位迁移（硬塞成 MissionAction 会把"拆解"混进"相位机"），它一次要写
+   * parent + 全量 children + 单位占用投影三样东西，且任何一步失败都必须整条作废。
+   *
+   * 为什么合同/DAG/id 规则不在这里重写：那是 @stratix/task-engine 的
+   * validateMissionDecomposition / materializeMissionDecomposition 的职责（task_201_01 交付，
+   * 语义来源 LRA split_task 的结构化改造版）—— 本方法只做四件事：
+   * 找父 → 对账单位 → 用包校验物化（真实 id 由本 manager 的 createId 生成注入）→ 容量检查后原子写入。
+   * 副本容量沿用 createMission 的同一口径：每副本上限，先丢终态历史腾位（dropSettledMissions），
+   * 腾不出就拒绝 —— 绝不为拆解挤掉任何副本的在办任务。
+   */
+  decomposeMission(
+    parentId: string,
+    specs: readonly MissionDecompositionSpec[]
+  ): { readonly parent: MissionView; readonly children: readonly MissionView[] } | null {
+    const outcome: {
+      parent?: MissionView;
+      children?: readonly MissionView[];
+      code?: MissionRejectionCode;
+      issues?: readonly MissionDecompositionIssue[];
+      droppedUnits?: number;
+    } = {};
+
+    this.store.setState((state) => {
+      const index = state.missions.findIndex((mission) => mission.id === parentId);
+      if (index < 0) {
+        outcome.code = 'not-found';
+        return state;
+      }
+      const parent = state.missions[index];
+      const at = this.now();
+
+      // ① 未知单位对账（与 createMission 同一口径）：悬空 id 不进子任务，差额播报。
+      const knownUnitIds = state.units.map((unit) => unit.id);
+      let droppedUnits = 0;
+      const reconciledSpecs = (specs ?? []).map((spec) => {
+        const unitIds = reconcileAssignedUnits(spec?.unitIds ?? [], knownUnitIds);
+        droppedUnits += countUnique(spec?.unitIds ?? []) - unitIds.length;
+        return { ...spec, unitIds };
+      });
+
+      // ② 合同 / DAG 校验（包里的规则只有一份；非法输入一次性聚合 issue，不悄悄丢弃）。
+      const validation = validateMissionDecomposition(reconciledSpecs);
+      if (!validation.ok) {
+        outcome.code = 'decompose-rejected';
+        outcome.issues = validation.issues;
+        return state;
+      }
+
+      // ③ 子任务真实 id 由本 manager 的 createId 生成（注入物化函数 —— 包不认识 id 从哪来）。
+      const missionIds: Record<string, string> = {};
+      for (const child of validation.plan.children) {
+        missionIds[child.key] = this.createId('mission');
+      }
+      // 生成的 id 与既有任务撞车 = 拒绝（原子性：拆解绝不覆盖任何已存在的任务）。
+      const existingIds = new Set(state.missions.map((mission) => mission.id));
+      const collided = Object.values(missionIds).filter((id) => existingIds.has(id));
+      if (collided.length > 0) {
+        outcome.code = 'decompose-rejected';
+        outcome.issues = [
+          { code: 'duplicate-mission-id', key: null, detail: collided.join(', ') },
+        ];
+        return state;
+      }
+
+      // ④ 物化（纯函数）：终态 / 重复拆解 / id 映射非法都在包里判 —— 任一命中不出半棵树。
+      const materialized = materializeMissionDecomposition({ parent, plan: validation.plan, missionIds, at });
+      if (!materialized.ok) {
+        outcome.code = 'decompose-rejected';
+        outcome.issues = materialized.issues;
+        return state;
+      }
+
+      // ⑤ 容量：按**子任务实际归属的副本**逐个检查（子任务可覆盖 instanceId）。
+      //    与 createMission 同一口径：每副本上限、先丢终态历史腾位、在办任务一条不挤。
+      const childrenByScope = new Map<string, MissionView[]>();
+      for (const child of materialized.children) {
+        const scope = scopeOf(child.instanceId);
+        const bucket = childrenByScope.get(scope);
+        if (bucket) bucket.push(child);
+        else childrenByScope.set(scope, [child]);
+      }
+      let missions = state.missions;
+      for (const [scope, children] of childrenByScope) {
+        const scoped = filterInstanceScope(missions, scope);
+        const kept = dropSettledMissions(scoped, this.maxMissions - children.length);
+        if (kept.length + children.length > this.maxMissions) {
+          outcome.code = 'limit-exceeded';
+          return state;
+        }
+        missions = mergeScopedTrim(missions, scoped, kept);
+      }
+      // 父任务换新（带上拆解审计记录）—— 审计记录是父聚合验收门的权威依据，漏写它
+      // 等于拆解白做（父门会退回 legacy 口径，跨副本子任务从此看不见）。
+      // 父任务非终态（materialize 已拒终态），腾位裁剪不会丢它，按 id 原位替换。
+      missions = missions.map((mission) => (mission.id === parent.id ? materialized.parent : mission));
+      missions = [...missions, ...materialized.children];
+
+      // ⑥ 单位占用投影：新子任务占住指派名单里的单位（与指派同一口径 syncUnitMissions）。
+      //    任一步都没失败才走到这里 —— state 一次性换新，零半成品。
+      const units = materialized.children.reduce(syncUnitMissions, state.units);
+
+      outcome.parent = materialized.parent;
+      outcome.children = materialized.children;
+      outcome.droppedUnits = droppedUnits;
+      return { ...state, missions, units };
+    });
+
+    const parent = outcome.parent;
+    const children = outcome.children;
+    if (!parent || !children) {
+      if (outcome.code === 'decompose-rejected') {
+        this.notify('warn', `拆解被拒：${describeDecompositionIssues(outcome.issues ?? [])}`);
+      } else {
+        this.notify('warn', rejectionText(outcome.code ?? 'decompose-rejected', this.maxMissions));
+      }
+      return null;
+    }
+    this.notify(
+      'info',
+      `任务「${parent.title}」已拆解为 ${children.length} 个子任务，父任务收尾需全部子任务完成`
+    );
+    this.reportDroppedUnits(outcome.droppedUnits ?? 0);
+    return { parent, children };
+  }
+
+  /**
    * 追加一条检查点（@since v3.38，task_077）—— 与其它命令不同：**全程静默**（不发 Notice）。
    *
    * 为什么不走 commit(actions)：checkpoint 不改相位（既不是迁移也不是回退），
@@ -422,6 +591,8 @@ class Manager implements MissionManager {
       code?: MissionRejectionCode;
       droppedUnits?: number;
       missing?: string[];
+      incomplete?: readonly string[];
+      issues?: readonly MissionDecompositionIssue[];
       unlocked?: MissionView[];
     } = {};
 
@@ -462,6 +633,21 @@ class Manager implements MissionManager {
         }
       }
 
+      // 父任务聚合验收门（@since task_201_02）：complete 把任务推进 done 前，用包里的
+      // evaluateParentMissionCompletion 判定子任务是否全部收尾 —— 带拆解审计记录的父任务
+      // 按记录权威判定（含跨副本子任务、记录声明但缺失的 child），无记录的 legacy 父任务
+      // 按「同 instance + parentId」口径；无子任务的 mission 恒放行（既有行为不变）。
+      // 放在相位裁决**之后**：非法迁移（draft 上 complete 等）仍按 illegal-transition 说话，
+      // 优先级不变；叫停（cancel）不守这道门 —— 收不了尾也得能撤。
+      if (actions.some((action) => action.type === 'complete')) {
+        const decision = evaluateParentMissionCompletion(next, state.missions);
+        if (!decision.allowed) {
+          outcome.code = 'children-incomplete';
+          outcome.incomplete = decision.incompleteChildIds;
+          return state;
+        }
+      }
+
       if (next === state.missions[index]) return state;
 
       const missions = state.missions.slice();
@@ -480,6 +666,8 @@ class Manager implements MissionManager {
         ok: false,
         code: outcome.code ?? 'illegal-transition',
         ...(outcome.missing ? { missing: outcome.missing } : {}),
+        ...(outcome.incomplete ? { incomplete: outcome.incomplete } : {}),
+        ...(outcome.issues ? { issues: outcome.issues } : {}),
       };
     }
     return {
@@ -498,6 +686,19 @@ class Manager implements MissionManager {
     if (!result.ok) {
       if (result.code === 'dependencies-unmet') {
         this.notify('warn', `依赖未满足：还差 ${this.describeMissing(result.missing ?? [])}`);
+        return null;
+      }
+      if (result.code === 'children-incomplete') {
+        // 聚合验收未过：人要看得懂"哪几个还没完"（标题 + 短码，与依赖未满足同一口径）。
+        const incomplete = result.incomplete ?? [];
+        this.notify(
+          'warn',
+          `聚合验收未过：还有 ${incomplete.length} 个子任务未完成（${this.describeMissing(incomplete)}）`
+        );
+        return null;
+      }
+      if (result.code === 'decompose-rejected') {
+        this.notify('warn', `拆解被拒：${describeDecompositionIssues(result.issues ?? [])}`);
         return null;
       }
       this.notify('warn', rejectionText(result.code, this.maxMissions));
@@ -569,6 +770,55 @@ function countUnique(unitIds: readonly string[]): number {
   return new Set(unitIds.filter((id) => id.length > 0)).size;
 }
 
+/**
+ * 拆解结构化 issue → 人话（@since task_201_02）。一次拆解可能同时踩多条非法
+ * （数量不对 + 依赖成环……），逐条翻出来一次说全，不让人修一条再撞下一条。
+ * id 映射类 issue 正常情况下到不了这里（真实 id 由 manager 生成）——留着兜底，
+ * 出现即意味着上游 id 注入出了 bug，文案按"内部错误"说话。
+ */
+function decompositionIssueText(issue: MissionDecompositionIssue): string {
+  const key = issue.key ? `（${issue.key}）` : '';
+  const detail = issue.detail ? `：${issue.detail}` : '';
+  switch (issue.code) {
+    case 'parent-terminal':
+      return `父任务已收尾（${issue.detail ?? ''}），不能再拆`;
+    case 'parent-already-decomposed':
+      return '任务已拆解过，不能重复拆解';
+    case 'children-count':
+      return `子任务数量不在允许区间 ${issue.detail ?? ''}`;
+    case 'missing-key':
+      return `子任务缺少 key ${issue.detail ?? ''}`;
+    case 'duplicate-key':
+      return `子任务 key 重复${key}`;
+    case 'missing-title':
+      return `子任务缺少标题${key}`;
+    case 'missing-brief':
+      return `子任务 brief 四段合同不全${key}${detail}`;
+    case 'self-dependency':
+      return `子任务依赖自己${key}`;
+    case 'unknown-dependency':
+      return `子任务引用了拆解外的依赖${key}${detail}`;
+    case 'duplicate-dependency':
+      return `子任务重复依赖同一项${key}${detail}`;
+    case 'circular-dependency':
+      return `子任务依赖成环${detail}`;
+    case 'missing-mission-id':
+      return `内部错误：子任务 id 缺失${key}`;
+    case 'unknown-mission-id-key':
+      return `内部错误：id 映射包含计划外 key${key}`;
+    case 'duplicate-mission-id':
+      return `子任务 id 冲突${detail}`;
+    case 'parent-id-in-mapping':
+      return `内部错误：id 映射包含父任务自身 id${detail}`;
+  }
+}
+
+/** 拆解 issue 列表 → 一条 Notice 文案（列表为空时给兜底说法，绝不静默无解释）。 */
+function describeDecompositionIssues(issues: readonly MissionDecompositionIssue[]): string {
+  if (issues.length === 0) return '拆解计划不合法';
+  return issues.map(decompositionIssueText).join('；');
+}
+
 /** 被拒原因的人话表述。用户点了没反应是最伤的一种体验 —— 每种被拒都必须有说法。 */
 function rejectionText(code: MissionRejectionCode, maxMissions: number): string {
   switch (code) {
@@ -583,6 +833,12 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'dependencies-unmet':
       // 具体缺哪几个由 finish() 单独播报（要带标题 + 短码），这里只兜底。
       return '依赖未满足：前置任务还没收尾';
+    case 'children-incomplete':
+      // 具体哪几个由 finish() 单独播报（标题 + 短码），这里只兜底。
+      return '聚合验收未过：还有子任务未完成';
+    case 'decompose-rejected':
+      // 结构化 issue 列表由调用处拼好播报，这里只兜底。
+      return '拆解被拒：计划不合法或父任务当前状态不允许';
   }
 }
 

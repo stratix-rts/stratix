@@ -16,6 +16,10 @@
  *   文件落在 gateway 的 dataDir 下（与 SQLite 同级）—— 纯文本、可人工检查、可手工写坏做降级演练。
  *
  * @since v3.7（task_133）missions + characters 持久化落盘（重启可恢复）。
+ * @since task_201_02 快照保留拆解关系：parentId / decomposition / instanceId 随 missions
+ *   一并序列化与恢复（依赖 dependsOn 原有口径不变）—— 重启后父任务聚合验收门仍按
+ *   原子任务关系工作、跨副本拆解不串 scope。坏形状的 decomposition 整条丢弃（不截断、
+ *   不修补成"合法"审计），不让启动崩溃。
  */
 
 import {
@@ -24,9 +28,15 @@ import {
 } from '../../app/services/persistence/character-record';
 import type { PersistedCharacterRecord } from '../../app/services/persistence/game-save-dao';
 import { toCharacterUnit } from '../../core/character';
-import { normalizeBrief, syncUnitMissions } from '../../core/mission';
+import {
+  normalizeBrief,
+  syncUnitMissions,
+  type MissionDecompositionChildRecord,
+  type MissionDecompositionRecord,
+} from '../../core/mission';
 import type { CoreStore } from '../../core/store';
 import {
+  MAX_DECOMPOSITION_CHILDREN,
   MAX_MISSIONS,
   MAX_MISSION_CHECKPOINTS,
   MAX_MISSION_DEPENDENCIES,
@@ -115,7 +125,13 @@ export function buildWorldSnapshot(input: BuildWorldSnapshotInput): WorldSnapsho
   };
 }
 
-/** MissionView → 快照条目（纯拷贝：去掉 undefined 的可选字段，免得 JSON 里出现 undefined）。 */
+/**
+ * MissionView → 快照条目（纯拷贝：去掉 undefined 的可选字段，免得 JSON 里出现 undefined）。
+ *
+ * @since task_201_02 拆解关系一并入档：`parentId` / `decomposition` / `instanceId` 都要
+ *   原样落盘 —— 父子关系与拆解审计是**重启后父任务聚合验收门仍能工作**的前提，
+ *   instanceId 丢了则跨副本拆解恢复后会串 scope（children 与 parent 落进同一副本）。
+ */
 function toMissionRecord(mission: MissionView): MissionView {
   return {
     id: mission.id,
@@ -127,6 +143,20 @@ function toMissionRecord(mission: MissionView): MissionView {
     ...(mission.brief ? { brief: mission.brief } : {}),
     ...(mission.checkpoints ? { checkpoints: mission.checkpoints.map((c) => ({ ...c })) } : {}),
     ...(mission.dependsOn ? { dependsOn: [...mission.dependsOn] } : {}),
+    ...(mission.instanceId !== undefined && mission.instanceId !== null
+      ? { instanceId: mission.instanceId }
+      : {}),
+    ...(mission.parentId !== undefined && mission.parentId !== null
+      ? { parentId: mission.parentId }
+      : {}),
+    ...(mission.decomposition
+      ? {
+          decomposition: {
+            at: mission.decomposition.at,
+            children: mission.decomposition.children.map((child) => ({ ...child })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -196,6 +226,13 @@ function parseMissionRecord(raw: unknown): MissionView | null {
     ...(typeof briefRaw?.constraints === 'string' ? { constraints: briefRaw.constraints } : {}),
   });
 
+  // @since task_201_02 拆解关系与副本归属：缺省（老档）→ 字段不出现，行为与过去一致。
+  const instanceId =
+    typeof obj.instanceId === 'string' && obj.instanceId.length > 0 ? obj.instanceId : undefined;
+  const parentId =
+    typeof obj.parentId === 'string' && obj.parentId.length > 0 ? obj.parentId : undefined;
+  const decomposition = parseDecompositionRecord(obj.decomposition);
+
   return {
     id,
     title,
@@ -206,7 +243,42 @@ function parseMissionRecord(raw: unknown): MissionView | null {
     ...(brief ? { brief } : {}),
     ...(checkpoints.length > 0 ? { checkpoints } : {}),
     ...(dependsOn.length > 0 ? { dependsOn } : {}),
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    ...(parentId !== undefined ? { parentId } : {}),
+    ...(decomposition ? { decomposition } : {}),
   };
+}
+
+/**
+ * 解析一条拆解审计记录（@since task_201_02，坏 → undefined 整条丢弃）。
+ *
+ * 审计记录是父任务聚合验收门的**权威依据**，所以坏形状的处理口径比其它字段更保守：
+ * **整条丢弃，绝不截断/修补成一份看起来合法的审计** —— 截断一份"声明 4 个子任务但
+ * 只有 3 条合法"的记录，等于替坏档伪造了一个"少一个孩子的合法拆解"，父门会放行
+ * 本该阻塞的任务。合法物化产物的形状（包合同）：2..MAX 个子任务、key/missionId
+ * trim 后非空、key 与 missionId 各自全程唯一。对不上任何一条 = 坏档。
+ */
+function parseDecompositionRecord(raw: unknown): MissionDecompositionRecord | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const at = Number(obj.at);
+  if (!Number.isFinite(at)) return undefined;
+  if (!Array.isArray(obj.children) || obj.children.length === 0) return undefined;
+  // 超出包合同上限的记录不可能是合法物化产物 → 整条丢弃（截断 = 伪造审计）。
+  if (obj.children.length > MAX_DECOMPOSITION_CHILDREN) return undefined;
+  const children: MissionDecompositionChildRecord[] = [];
+  for (const entry of obj.children) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined;
+    const child = entry as Record<string, unknown>;
+    const key = typeof child.key === 'string' ? child.key.trim() : '';
+    const missionId = typeof child.missionId === 'string' ? child.missionId.trim() : '';
+    if (key.length === 0 || missionId.length === 0) return undefined;
+    children.push({ key, missionId });
+  }
+  const keys = new Set(children.map((child) => child.key));
+  const missionIds = new Set(children.map((child) => child.missionId));
+  if (keys.size !== children.length || missionIds.size !== children.length) return undefined;
+  return { at, children };
 }
 
 /** 解析单条角色记录（脏 → null）。 */

@@ -71,6 +71,8 @@
  *   归档失败 ⇒ 拒绝退出(activeInstanceId 保持不变、**不广播** project.changed)。
  *   归档 IO 在 app 层注入的 ProjectArchivePort 里;与 project.enter 共用同一条串行链
  *   (切换方向相反 ⇒ 必须互斥)。
+ * @since task_201_02 追加 mission.decompose 命令接线:一次原子拆解(父任务 → 2..6 个子任务,
+ *   同一 manager 实例、同一 store 直调;合同/物化/容量裁决全在 core/mission/manager.ts)。
  */
 
 import type { AgentLinkManager } from './agent-link';
@@ -755,6 +757,12 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       // @since v3.38(task_077):检查点记账 —— 静默(不发 Notice),终态由 core/mission 裁决并静默拒绝。
       case 'mission.checkpoint':
         mission.checkpointMission(command.missionId, command.note);
+        return;
+      // @since task_201_02 一次原子拆解:直调同一 manager(与 mission.* 同一口径 —— 任务域无 IO
+      //   无长驻资源,四行 case 换一层归属判定不值)。合同校验 / 物化 / 容量 / 原子写入全在
+      //   manager 的同一次 setState 里;本单只接 core 命令通道,不接 MCP / HTTP / UI。
+      case 'mission.decompose':
+        mission.decomposeMission(command.missionId, command.specs);
         return;
       // @since v3.6 角色提示词写入:落到 character manager(不再走 onUnhandled)。
       // 合法性与 trim 由 core/character/persona.ts 校验;被拒走 Notice(manager 内部完成)。

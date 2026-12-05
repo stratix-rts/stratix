@@ -21,6 +21,7 @@ import type {
   CharacterTask,
   ConfirmDecision,
   MissionBrief,
+  MissionDecompositionSpec,
   MissionPriority,
   MissionView,
   ProjectInstanceId,
@@ -354,6 +355,27 @@ export type { MissionBrief } from '@stratix/task-engine';
 export type { MissionCheckpoint } from '@stratix/task-engine';
 
 export type { ConfirmDecision, MissionView } from '@stratix/task-engine';
+
+/**
+ * @since task_201_02 一次动态拆解的**子任务合同**（specs 元素形状）—— 由 `@stratix/task-engine`
+ *   持有（mission.decompose 命令载荷复用它，不另造一套子任务合同类型）。
+ * key / title / brief 四段 / dependsOnKeys（客户端键 DAG）等合法性全部由包里的
+ *   validateMissionDecomposition 裁决，本契约面只描述"长什么样"。
+ */
+export type { MissionDecompositionSpec } from '@stratix/task-engine';
+
+/**
+ * @since task_201_02 父任务上的**拆解审计记录**（物化产物：拆解时刻 + key → missionId 映射）。
+ * 快照持久化按它恢复父子关系；父任务聚合验收门（evaluateParentMissionCompletion）以它为权威。
+ */
+export type { MissionDecompositionRecord } from '@stratix/task-engine';
+
+/**
+ * @since task_201_02 一次拆解的**子任务数量**上限（含）。同一来源还有下限
+ *   MIN_DECOMPOSITION_CHILDREN —— 两者都冻结在包里，core 侧只在容量估算时消费上限
+ *   （world-snapshot 解析侧用它拒绝"不可能合法"的超员审计记录，不截断伪造）。
+ */
+export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
 
 // ============================================================================
 // 角色任务（@since v3.16 —— core/task 的状态投影，状态机实现在 core/task/）
@@ -1661,6 +1683,22 @@ export type HudCommand =
    *     代价是"记上了吗"没有即时回执 —— 读方看 mission.checkpoints 即可（状态里有）。
    */
   | { type: 'mission.checkpoint'; missionId: string; note: string }
+  /**
+   * @since task_201_02 **一次原子拆解**：把一条父任务拆成 2..6 个子任务（一次动态拆解）。
+   *
+   * 语义：
+   *   - specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`（客户端 key +
+   *     完整四段 brief + `dependsOnKeys` 客户端键 DAG），不另造一套子任务合同；
+   *   - **原子**：找父 → 校验物化 → 每副本容量 → 写 parent + 全量 children + 单位占用投影
+   *     全在 manager 的**同一次 setState** 里；任一失败（父不存在 / 终态 / 重复拆解 /
+   *     非法合同 / DAG / id 冲突 / 容量不足）状态原样返回、零半棵树，失败原因走 Notice；
+   *   - 子任务真实 id 由 core 的 createId 生成注入物化函数；未知 unitId 按既有 reconcile
+   *     口径丢弃并播报；每副本上限不因拆解被挤掉在办任务；
+   *   - 父任务带上拆解审计记录（decomposition）；此后父任务 complete 需全部子任务 done。
+   *
+   * 本单只接 core 命令通道（runtime 直调 manager），不接 MCP / HTTP / UI。
+   */
+  | { type: 'mission.decompose'; missionId: string; specs: MissionDecompositionSpec[] }
   /**
    * @since v3.6 已接线：core/runtime.ts 在收到本命令时调 core/character/manager.updatePersona，
    *   落库 + 失败转 Notice（source = 'core/character'）。合法性与 trim 由 persona.ts 校验。
