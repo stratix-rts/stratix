@@ -159,4 +159,16 @@ describe('统一搜索下的 RTS overview 回归', () => {
     expect(search).toBeGreaterThan(-1);
     expect(SOURCE.slice(search, SOURCE.indexOf('taskStats:', search))).not.toContain('project.exit');
   });
+
+  test('仅 demoPlayback 开启结果信封回放，Atlas 保持默认任务存在性检查', () => {
+    const atlas = SOURCE.indexOf('const onAtlasFocus');
+    const playback = SOURCE.indexOf('const demoPlayback');
+    const playbackEnd = SOURCE.indexOf('characterName:', playback);
+    expect(atlas).toBeGreaterThan(-1);
+    expect(playback).toBeGreaterThan(atlas);
+    expect(playbackEnd).toBeGreaterThan(playback);
+    expect(SOURCE.slice(atlas, playback)).not.toContain("source: 'result-envelope'");
+    expect(SOURCE.slice(playback, playbackEnd)).toContain("source: 'result-envelope'");
+    expect(SOURCE.match(/source: 'result-envelope'/g)).toHaveLength(1);
+  });
 });

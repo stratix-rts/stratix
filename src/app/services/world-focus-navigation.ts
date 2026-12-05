@@ -15,6 +15,7 @@ export type WorldFocusTarget =
       readonly instanceId: ProjectInstanceId | null;
       readonly taskId?: string;
       readonly characterId?: string;
+      readonly source?: 'result-envelope';
     };
 
 export class WorldFocusNavigationCancelledError extends Error {
@@ -46,9 +47,10 @@ function targetExists(state: WorldState, target: WorldFocusTarget): boolean {
     return state.units.some((unit) =>
       unit.id === target.unitId && unit.instanceId === target.instanceId);
   }
-  if (!target.taskId) return true;
+  if (!target.taskId || target.source === 'result-envelope') return true;
+  const instanceId = target.instanceId ?? DEFAULT_INSTANCE_ID;
   return (state.tasks ?? []).some((task) =>
-    task.id === target.taskId && task.instanceId === target.instanceId);
+    task.id === target.taskId && task.instanceId === instanceId);
 }
 
 function enterError(state: WorldState, instanceId: ProjectInstanceId): Error | null {

@@ -856,6 +856,7 @@ async function boot(): Promise<void> {
         instanceId: data.result.instanceId,
         taskId: data.result.taskId,
         characterId: data.result.characterId,
+        source: 'result-envelope',
       });
     },
     characterName: (characterId) =>
