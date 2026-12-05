@@ -68,7 +68,8 @@
     "fx:bake:verify": "tsx scripts/bake-fx-release.ts --verify",
     "textures:generate": "node tools/texture-generator/generate-textures.js",
     "textures:deploy": "node tools/texture-generator/generate-textures.js --deploy",
-    "dev:setup": "bash scripts/setup-textures.sh"
+    "dev:setup": "bash scripts/setup-textures.sh",
+    "verify:post-release": "tsx scripts/verify-post-release.ts"
   },
   "keywords": [
     "stratix",

@@ -76,6 +76,7 @@ import { createMcpHttpRouter } from './mcp/transport/http';
 import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { bootStratixService, type BootedStratixService } from './service/boot';
+import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
 
@@ -140,6 +141,7 @@ export async function startGatewayService(
 ): Promise<GatewayServiceInstance> {
   // 加载环境变量
   dotenv.config({ path: path.resolve(__dirname, '.env') });
+  const runtimeIdentity = captureRuntimeIdentity();
   
   // 端口缺省值 = 7524 / 7525。
   // why：整条链路的端口口径早已定在 7524/7525 —— 渲染层固定连
@@ -369,7 +371,7 @@ export async function startGatewayService(
   app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
   // 健康检查
   app.get('/health', (req, res) => {
-    res.json({
+    res.json(withRuntimeIdentity({
       status: 'ok',
       timestamp: Date.now(),
       mode,
@@ -379,7 +381,7 @@ export async function startGatewayService(
         dataStore: dataStoreService.isInitialized() ? 'initialized' : 'not initialized',
         sqlite: 'initialized',
       },
-    });
+    }, runtimeIdentity));
   });
   
   if (process.env.STRATIX_SERVE_FRONTEND === '1') {
