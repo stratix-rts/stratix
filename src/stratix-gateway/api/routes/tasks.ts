@@ -8,7 +8,12 @@ import type {
   EvalOptimizeStartInput,
 } from '../../../app/services/eval-optimize-loop';
 import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
-import { isWorkerContextShape } from '../../../app/services/worker-context';
+import type { EvalOptimizeWorkerContext } from '../../../app/services/worker-context';
+import {
+  parseWorkerContextRequest,
+  type WorkerContextHydrator,
+  type WorkerContextRequest,
+} from '../../../app/services/worker-context-resolver';
 
 export const DEFAULT_TASK_WAIT_TIMEOUT_MS = 30_000;
 export const MAX_TASK_WAIT_TIMEOUT_MS = 60_000;
@@ -27,6 +32,8 @@ function integerQuery(value: unknown, fallback: number, min: number, max: number
 export function createTaskResultRoutes(
   service: TaskResultService | null,
   evaluationLoops: Pick<EvalOptimizeLoopService, 'start' | 'decideForTask' | 'haltForTask'> | null = null,
+  // task_209 R2：worker context 的服务端水合口（生产由 index.ts 用真实 store + TaskResultService 装配）。
+  workerContextHydrator: WorkerContextHydrator | null = null,
 ): Router {
   const router = Router();
 
@@ -39,8 +46,18 @@ export function createTaskResultRoutes(
     const body = req.body as Partial<EvalOptimizeStartInput> | null;
     const workspace = body?.workspace;
     const numericKeys = ['maxAttempts', 'timeoutMs', 'maxOutputEvents', 'maxCostUnits'] as const;
-    // task_209：可选 workerContext 必须形状合法才透传，坏形状直接 400 —— 不能只在类型里添加后被路由丢弃。
     const hasWorkerContext = body?.workerContext !== undefined && body?.workerContext !== null;
+    // task_209 R2：调用方请求只信真实 id（与可选 projectGoal）；坏形状在这里就 400（带具体原因）。
+    // 调用方传入的 title/contractSummary/deliverySummary 等摘要字段被忽略 —— 摘要事实必须来自服务端水合。
+    let workerContextRequest: WorkerContextRequest | null = null;
+    if (hasWorkerContext) {
+      try {
+        workerContextRequest = parseWorkerContextRequest(body?.workerContext);
+      } catch (error) {
+        bad(res, error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
     if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64
       || !body || typeof body.prompt !== 'string'
       || typeof body.implementerId !== 'string' || typeof body.reviewerId !== 'string'
@@ -48,8 +65,7 @@ export function createTaskResultRoutes(
       || typeof workspace.baseCommit !== 'string'
       || !Array.isArray(body.verificationCommands)
       || body.verificationCommands.some((command) => typeof command !== 'string')
-      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')
-      || (hasWorkerContext && !isWorkerContextShape(body.workerContext))) {
+      || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')) {
       bad(res, 'bad evaluation loop input');
       return;
     }
@@ -58,6 +74,17 @@ export function createTaskResultRoutes(
       if (!task) {
         res.status(404).json({ success: false, error: 'task not found', code: 'not-found' });
         return;
+      }
+      // task_209 R2：在 start 之前按真实 id 服务端水合父/兄摘要 —— 父 mission 缺失、兄弟缺失或
+      // 未完成（WorkerContextHydrationError）落到下方 catch 显式 400，实现器不会启动；
+      // 水合产物交给 loop.start 归一（白名单 + 截断的唯一关口），再进 state 与实现者 prompt。
+      let workerContext: EvalOptimizeWorkerContext | null = null;
+      if (workerContextRequest) {
+        if (!workerContextHydrator) {
+          res.status(503).json({ success: false, error: 'worker context hydrator not attached', code: 'unavailable' });
+          return;
+        }
+        workerContext = await workerContextHydrator.hydrate(workerContextRequest);
       }
       const input: EvalOptimizeStartInput = {
         taskId,
@@ -71,7 +98,7 @@ export function createTaskResultRoutes(
         ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
         ...(body.maxOutputEvents !== undefined ? { maxOutputEvents: body.maxOutputEvents } : {}),
         ...(body.maxCostUnits !== undefined ? { maxCostUnits: body.maxCostUnits } : {}),
-        ...(hasWorkerContext ? { workerContext: body.workerContext } : {}),
+        ...(workerContext ? { workerContext } : {}),
       };
       res.json({ success: true, data: await evaluationLoops.start(input) });
     } catch (error) {

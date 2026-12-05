@@ -6,8 +6,11 @@
  * （原始思维链等未知字段一律丢弃、不进 state 也不进 prompt）、逐层有界截断并留下可见证据、
  * 渲染分层 prompt 段（项目目标 → 父任务 → 已完成兄弟摘要 → 本子任务合同 → 只读展开口）。
  *
- * 本文件不查询任何数据源、不编造父/兄弟的完成状态；「已完成」语义由调用方的输入合同保证，
- * 服务只原样呈现调用方给出的摘要与真实任务 id。
+ * 本文件不查询任何数据源、不编造父/兄弟的完成状态。task_209 R2 起生产 HTTP 路由经
+ * `worker-context-resolver.ts` 按「id 由调用方给、事实由服务端水合」装配父/兄摘要
+ * （真实 MissionView + TaskResultEnvelope），调用方传入的伪造摘要一律忽略；直接调用
+ * loop 服务的调用方仍可传完整摘要结构，由本文件的归一化白名单处理（「已完成」语义
+ * 由该调用方的输入合同保证，服务只呈现收到的摘要与真实任务 id）。
  *
  * 渐进披露（MISSION-GOVERNANCE §11）：**注入摘要与可展开的只读查询口必须同时存在** ——
  * renderWorkerContext 在摘要之后列出既有 Stratix 只读 MCP 通道（stratix_mission_status /
@@ -53,7 +56,7 @@ export interface EvalOptimizeWorkerContextSiblingTask {
 export interface EvalOptimizeWorkerContext {
   readonly projectGoal?: string | null;
   readonly parentTask?: EvalOptimizeWorkerContextParentTask | null;
-  /** 仅已完成兄弟任务；调用方保证摘要真实，服务不核实完成状态。 */
+  /** 仅已完成兄弟任务；直接调用 loop 服务时「已完成」由调用方合同保证（生产路由已服务端核实）。 */
   readonly completedSiblings?: readonly EvalOptimizeWorkerContextSiblingTask[];
   /** 因条数/总长上限被省略的已完成兄弟任务数量。 */
   readonly omittedSiblings?: number;

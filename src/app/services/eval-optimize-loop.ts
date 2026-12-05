@@ -221,7 +221,9 @@ export interface EvalOptimizeStartInput {
   readonly maxCostUnits?: number;
   /**
    * task_209：可选有界分层 worker 上下文（项目目标/父任务/已完成兄弟摘要 + 真实任务 id）。
-   * 调用方必须提供结构化摘要与真实 id，服务不核实/编造父兄完成状态；坏形状在 start 时直接拒绝。
+   * 直接调用 loop 服务的调用方提供结构化摘要与真实 id，服务不核实/编造父兄完成状态；
+   * 生产 HTTP 路由在 start 之前已经 worker-context-resolver 服务端水合（只信 id，不信调用方摘要）。
+   * 坏形状在 start 时直接拒绝；归一是唯一的有界化关口（水合产物不做预归一，避免省略计数丢失）。
    */
   readonly workerContext?: unknown;
 }
