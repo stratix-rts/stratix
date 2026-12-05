@@ -1,0 +1,22 @@
+{
+  "group": "official-glm",
+  "harness": "GLM 现有 Anthropic 兼容通道（本机 New API 的 GLM Coding 渠道）",
+  "model_requested": "glm-5.3-flash",
+  "model_observed": "glm-5.3-flash",
+  "transport": "anthropic-compatible-http",
+  "status": "failed",
+  "started_at": "2026-12-05T23:33:43+08:00",
+  "completed_at": "2026-12-05T23:34:10+08:00",
+  "wallclock_ms": 26655,
+  "exit_code": 0,
+  "http_status": 200,
+  "usage": {
+    "input_tokens": 144,
+    "output_tokens": 2048,
+    "cache_read_input_tokens": 0,
+    "stop_reason": "max_tokens"
+  },
+  "cost": null,
+  "error": "HTTP 200 但内层答案被 max_tokens=2048 截断：响应的 stop_reason= max_tokens，output_tokens 恰好用满 2048。content 块顺序为 [thinking(7095 字符), text(\"# 区块\")]，最终 text 块仅剩标题开头 \"# 区块\" 后被切断，无可交付的规范正文。status 判为 failed（未取得可用答案），不使用 succeeded 掩盖截断。本机 New API 未返回任何计费/价格信息，故 cost=null（未估填）。",
+  "command_semantics": "单次真实生成，无重试、无改题、外层不代答。命令语义：export NEW_API_KEY=\"$(secret-tool lookup service new-api username stratix-local)\"；export ANTHROPIC_API_KEY=\"$NEW_API_KEY\" ANTHROPIC_AUTH_TOKEN=\"$NEW_API_KEY\"（本组走 HTTP API 通道，未启动 CC 子进程）；python3 /tmp/task218-official-glm/run_request.py <raw-output.txt> <http-meta.json>；脚本以 urllib 单次 POST http://127.0.0.1:3000/v1/messages，请求头 Authorization: Bearer $NEW_API_KEY、anthropic-version: 2023-06-01、content-type: application/json，请求体 {model: \"glm-5.3-flash\", max_tokens: 2048, messages: [{role: \"user\", content: <同题原文逐字>]} }，timeout=300s；密钥仅存在于环境变量，用完 unset，未写入文件/argv/日志。"
+}
