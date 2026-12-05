@@ -557,6 +557,143 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
+  // ── 顶层未知字段运行期拒收（task_201_05：missionId camelCase 静默忽略真实事故）──
+  it('未知字段 missionId → invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
+    // 事故现场：编组任务在跑，调用方把 mission_id 手滑成 camelCase 的 missionId。
+    const withMission = makeStore({
+      missions: [
+        { id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 },
+      ],
+    });
+    const runtime = createCoreRuntime({ store: withMission });
+    const stop = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
+      try {
+        await callAssign(host, {
+          character: 'ch_kimi',
+          prompt: '手滑传了 camelCase 关联键',
+          missionId: 'mission_live_1',
+        });
+        throw new Error('应当拒单');
+      } catch (error) {
+        const failure = error as McpToolError;
+        expect(failure.code).toBe('invalid_arguments');
+        // 话术要把调用方引回正确的键（mission_id 在合法词表里），不是一句干巴巴的"参数错了"。
+        expect(failure.hint).toContain('mission_id');
+      }
+      // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），mission 原样未动。
+      expect(withMission.getState().tasks ?? []).toEqual([]);
+      expect(withMission.getState().missions?.[0]).toMatchObject({
+        id: 'mission_live_1',
+        phase: 'running',
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  it('其余未知字段（含 camelCase 变体家族）一律 invalid_arguments，不做静默兼容', async () => {
+    const host = makeHost();
+    for (const unknownKey of [
+      'timeoutMs',
+      'idleTimeoutMs',
+      'maxOutputEvents',
+      'allowedpaths',
+      'missionID',
+      'foo',
+    ]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1 });
+        throw new Error(`应当拒单：${unknownKey}`);
+      } catch (error) {
+        const failure = error as McpToolError;
+        expect(failure.code).toBe('invalid_arguments');
+        // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
+        expect(failure.message).toContain(unknownKey);
+      }
+    }
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段）', async () => {
+    // 幂等键走内存查重：显式给空持久层（与幂等用例同一做法），隔离测试不碰 SQLite。
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '全字段合同',
+      mission_id: null,
+      timeout_ms: 1_200_000,
+      idle_timeout_ms: 120_000,
+      max_output_events: 500,
+      workspace: { base_ref: 'HEAD', branch: 'stratix/custom', retain: false },
+      allowedPaths: ['src/app'],
+      forbiddenPaths: ['src/app/secret.ts'],
+      verificationCommands: ['npm test'],
+      origin: 'agent',
+      idempotency_key: 'req-full-fields-1', // snake_case 别名路径（camelCase 路径由幂等用例覆盖）
+      driver: 'driver_alpha',
+    });
+    expect(data).toMatchObject({
+      status: 'queued',
+      mission_id: null,
+      timeout_ms: 1_200_000,
+      idle_timeout_ms: 120_000,
+      max_output_events: 500,
+      origin: 'agent',
+      idempotency_key: 'req-full-fields-1',
+      idempotent_replay: false,
+      driver: 'driver_alpha',
+    });
+    expect(data.workspace).toEqual({
+      base_ref: 'HEAD',
+      branch: 'stratix/custom',
+      retain: false,
+      allowed_paths: ['src/app'],
+      forbidden_paths: ['src/app/secret.ts'],
+      verification_commands: ['npm test'],
+    });
+    const stored = store.getState().tasks?.find((item) => item.id === data.task_id);
+    expect(stored).toMatchObject({
+      timeoutMs: 1_200_000,
+      idleTimeoutMs: 120_000,
+      maxOutputEvents: 500,
+      driver: 'driver_alpha',
+    });
+    // mission_id 显式 null = 无关联：core 不落 missionId 键（与 idleTimeoutMs 缺省同一约定，
+    // 回执侧归一为 null —— 见上方回执断言）。
+    expect(stored).not.toHaveProperty('missionId');
+  });
+
+  it('mission 关联存活到终态：completed 后 missionId 仍在任务记录上（app 层终态回报链的钥匙不丢）', async () => {
+    const withMission = makeStore({
+      missions: [
+        { id: 'mission_ok_flow', title: '等回报的编组', phase: 'running', unitIds: [], createdAt: 1 },
+      ],
+    });
+    const runtime = createCoreRuntime({ store: withMission });
+    const stop = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
+      const data = await callAssign(host, {
+        character: 'ch_kimi',
+        prompt: '挂在编组上的单，跑完要回报',
+        mission_id: 'mission_ok_flow',
+      });
+      // 走 core 状态机推到终态（queued → running → completed）——
+      // app 层回报链（task-service 的 onMissionSettled：completed→completeMission）读的
+      // 就是这份记录的 missionId；camelCase 事故的后果正是这个键为空、回报链哑火。
+      const manager = createTaskManager({ store: withMission });
+      manager.startTask(data.task_id);
+      manager.completeTask(data.task_id, '干完了');
+      const settled = withMission.getState().tasks?.find((item) => item.id === data.task_id);
+      expect(settled?.status).toBe('completed');
+      expect(settled?.missionId).toBe('mission_ok_flow');
+    } finally {
+      stop();
+    }
+  });
+
   it('prompt 为空 / 超长 → invalid_arguments', async () => {
     const host = makeHost();
     await expect(callAssign(host, { character: 'ch_kimi', prompt: '   ' })).rejects.toBeInstanceOf(
