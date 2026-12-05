@@ -19,8 +19,11 @@
  * @since task_201_05 **顶层未知字段运行期拒收**：schema 的 additionalProperties: false 此前只写在
  *   文档上 —— 运行期没有 schema 校验器（server.ts 只广播 schema，不做入参校验），调用方把
  *   mission_id 手滑成 camelCase 的 missionId 会被静默忽略：任务照派、照跑、照 completed，
- *   但 mission 关联键从未落库，父聚合永远等不到终态回报。现在 handler 入口先对齐
- *   ASSIGN_TOP_FIELDS 白名单，未知字段一律 invalid_arguments 零副作用拒收。
+ *   但 mission 关联键从未落库，父聚合永远等不到终态回报。
+ * @since task_201_06 **局部词表退役**：本工具的 ASSIGN_TOP_FIELDS 手写白名单被统一运行期
+ *   schema 门（mcp/validation.ts + registry.ts 注册时包装）替代 —— 全部工具按各自
+ *   inputSchema 在 handler 之前拒收未知字段（invalid_arguments、零副作用）。本文件不再
+ *   保留第二份字段词表；camelCase 拒收的合同语义不变，执行点从 handler 内移到统一门。
  */
 
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
@@ -74,33 +77,6 @@ const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
-
-/**
- * assign 顶层字段词表 —— schema `additionalProperties: false` 的运行期落地。
- * why 必须有这道门：运行期没有 schema 校验器，schema 是否被遵守取决于客户端自觉；
- *   不设门 = camelCase 手滑（missionId）静默透传，任务照派但 mission 关联丢失，
- *   父聚合永远等不到终态回报（task_201_05 真实事故：任务 completed、G2 passed、mission 卡 running）。
- * why 不做 camelCase 静默兼容：schema 写的是哪个键就用哪个 —— 兼容等于教调用方继续写错，
- *   且两套键名会慢慢漂移出第二套事实合同。
- * why idempotencyKey / idempotency_key 双键都在词表里：双键是既有公开合同（历史调用方两种
- *   都可能在用，两者一致时任意一个生效），不是 camelCase 手滑 —— 与 missionId 情形不同类。
- */
-const ASSIGN_TOP_FIELDS = [
-  'character',
-  'prompt',
-  'mission_id',
-  'timeout_ms',
-  'idle_timeout_ms',
-  'max_output_events',
-  'workspace',
-  'allowedPaths',
-  'forbiddenPaths',
-  'verificationCommands',
-  'origin',
-  'idempotencyKey',
-  'idempotency_key',
-  'driver',
-] as const;
 
 function assignmentReceipt(
   task: CharacterTask | PersistedTaskRecord,
@@ -293,16 +269,10 @@ export const taskAssignTool: ToolSpec = {
   ],
   readOnly: false,
   handler: async (args, host) => {
-    // ⓪ 顶层未知字段拒绝（task_201_05）：先于一切读取与副作用 —— 此刻连世界态都还没读，
-    //    拒收天然零副作用（不建单、不派 CLI、不动 mission）。词表依据见 ASSIGN_TOP_FIELDS。
-    const unknownTopField = Object.keys(args).find(
-      (key) => !ASSIGN_TOP_FIELDS.includes(key as (typeof ASSIGN_TOP_FIELDS)[number])
-    );
-    if (unknownTopField) {
-      throw new McpToolError('invalid_arguments', `参数 ${unknownTopField} 不是已知字段`, {
-        hint: `本工具只接受这些参数：${ASSIGN_TOP_FIELDS.join(' / ')}；键名逐字按 schema 写（编组关联是 mission_id，camelCase 的 missionId 不做静默兼容）`,
-      });
-    }
+    // 顶层未知字段拒绝（task_201_05 引入、task_201_06 收敛）：由注册表的统一 schema 门
+    //    （mcp/validation.ts，registry.ts 注册时包装）在 handler 之前执行 —— 拒收点先于
+    //    本函数的一切读取与副作用，天然零副作用（不建单、不派 CLI、不动 mission）。
+    //    本函数只处理 schema 允许的字段；不再保留第二份字段词表（防漂移）。
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;

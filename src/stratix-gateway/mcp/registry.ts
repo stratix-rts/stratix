@@ -1,7 +1,7 @@
 /**
  * 文件职责：工具注册表 —— ToolSpec 集合、按名查找、确定性排序（docs/MCP-SPEC.md §4.1）。
  * 输入：registerTool 的 ToolSpec（name / description / inputSchema / handler / errors / readOnly / order）。
- * 输出：listTools 的有序工具清单（tools/list 的唯一来源）、getTool 的按名查找。
+ * 输出：listTools 的有序工具清单（tools/list 的唯一来源）、getTool 的按名查找（handler 已包运行期 schema 门）。
  * 禁止事项：
  *   1. 让返回顺序依赖注册顺序 / 文件顺序 / 对象键序 —— 顺序抖动会让客户端提示词缓存失效；
  *      本实现按**显式排序位**（ToolSpec.order = 工具在清单里的位次）排序，同位按 name 的
@@ -11,9 +11,16 @@
  *   2. 允许重名 —— 重名会让 tools/call 的路由变成「先注册者赢」，是查不出来的歧义；
  *   3. 在注册表里放业务逻辑 —— 注册表只管「有哪些工具、怎么找到它们」；
  *   4. 私自改写 ToolSpec —— 注册项是契约，改写等于悄悄改契约。
+ *      （唯一例外是 registerTool 的**统一 schema 门包装**，task_201_06：注册时用
+ *      withSchemaValidationGate 包一层 handler，让 inputSchema 在运行期真实执行 ——
+ *      这是把 schema 当合同来执行，不是改合同：schema 对象按同一引用透传，tools/list
+ *      广播的与运行期校验的是同一个对象。落点选在注册而非 dispatch，是因为 HTTP（/mcp）、
+ *      stdio（stratix-mcp）、Atlas Copilot（/mcp/copilot）与全部单测装配都经 buildToolRegistry
+ *      / registerTool 进来 —— 在这里包一次，所有入口共享同一道门，没有第二处分发。）
  */
 
 import type { ToolSpec } from './types';
+import { withSchemaValidationGate } from './validation';
 
 export interface ToolRegistry {
   /** 注册一条工具；重名抛错（契约歧义必须当场暴露）。 */
@@ -54,6 +61,11 @@ function compareBySpec(a: ToolSpec, b: ToolSpec): number {
  * 构造一张空注册表。
  * why 是工厂而不是全局单例：单测要能各持一张干净表（工具注册是**全局副作用**，
  * 共享单例会让「上一个用例注册的工具」漏进下一个用例的清单）。
+ *
+ * registerTool 在入库前用 withSchemaValidationGate 包装 handler（task_201_06 统一 schema 门）：
+ * 入参不合 inputSchema 时 invalid_arguments 拒收、业务 handler 零执行。包装对象是浅拷贝 ——
+ * 调用方手里的原 ToolSpec 原样不动，inputSchema 与 name / description / order 等字段
+ * 按同一引用/同值透传（listTools 的顺序与内容因此不受包装影响）。
  */
 export function createToolRegistry(): ToolRegistry {
   const tools = new Map<string, ToolSpec>();
@@ -62,8 +74,9 @@ export function createToolRegistry(): ToolRegistry {
     if (tools.has(spec.name)) {
       throw new Error(`MCP 工具重名：${spec.name}（工具名必须全局唯一）`);
     }
-    tools.set(spec.name, spec);
-    return spec;
+    const guarded = withSchemaValidationGate(spec);
+    tools.set(spec.name, guarded);
+    return guarded;
   };
 
   return {

@@ -16,7 +16,8 @@ import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { MAX_MISSIONS, type HudCommand, type WorldState } from '../../../core/types';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
-import { McpToolError } from '../envelope';
+import { McpToolError, type McpFailureEnvelope } from '../envelope';
+import { createDefaultMcpServer } from '../server';
 import {
   missionCancelTool,
   missionCheckpointTool,
@@ -26,7 +27,7 @@ import {
   missionStatusTool,
 } from '../tools/mission';
 import { worldSnapshotTool } from '../tools/world';
-import type { McpHost, ToolSpec } from '../types';
+import type { JsonRpcSuccessResponse, McpHost, ToolCallResult, ToolSpec } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
   return createStore({
@@ -607,11 +608,10 @@ describe('stratix_mission_create：brief / depends_on', () => {
     expect(second.blocked_by_dependencies).toBeUndefined();
   });
 
-  it('brief 段名非法 / 段非字符串 / 段超长 → invalid_arguments（不静默透传）', async () => {
+  it('brief 段非字符串 / 段超长 → invalid_arguments（handler 内形状读取器兜底，不静默透传）', async () => {
     const host = makeHost();
 
     for (const badBrief of [
-      { foo: '不认识的一段' },
       { requirements: 123 },
       { acceptance: 'x'.repeat(501) },
     ]) {
@@ -622,6 +622,30 @@ describe('stratix_mission_create：brief / depends_on', () => {
         expect((error as McpToolError).code).toBe('invalid_arguments');
       }
     }
+  });
+
+  it('brief 段名非法由统一 schema 门拒收 → invalid_arguments，零建档（task_201_06 迁移）', async () => {
+    // brief 的 additionalProperties: false 现由注册表的统一 schema 门递归执行（task_201_06
+    // 收敛了 readBrief 的手写词表）—— 未知段必须经 server 分发路径才打得着那道门。
+    const host = makeHost();
+    const server = createDefaultMcpServer(host);
+    const response = (await server.handlePayload({
+      jsonrpc: '2.0',
+      id: 'brief-gate',
+      method: 'tools/call',
+      params: {
+        name: 'stratix_mission_create',
+        arguments: { title: '坏 brief', units: ['unit_kimi'], brief: { foo: '不认识的一段' } },
+      },
+    })) as JsonRpcSuccessResponse;
+    const result = response.result as ToolCallResult;
+    expect(result.isError).toBe(true);
+    const envelope = result.structuredContent as McpFailureEnvelope;
+    expect(envelope.ok).toBe(false);
+    expect(envelope.error.code).toBe('invalid_arguments');
+    expect(envelope.error.message).toContain('brief.foo');
+    // 零建档：拒收发生在 handler 之前，名册里一条编组任务都不多。
+    expect(store.getState().missions ?? []).toEqual([]);
   });
 
   it('depends_on 超过 32 条 → invalid_arguments（不静默截断依赖链）', async () => {
@@ -1340,7 +1364,70 @@ describe('stratix_mission_decompose：非法入参与 core 拒绝', () => {
     return Promise.resolve().then(() => missionDecomposeTool.handler(args, host));
   }
 
-  it('非法 JSON 形状 / 未知字段 / 数量 / 空 brief 段 → invalid_arguments，dispatch=0，状态零变化', async () => {
+  it('未知字段（顶层 / children 条目 / brief 段）由统一 schema 门拒收 → invalid_arguments，dispatch=0（task_201_06 迁移）', async () => {
+    // 词表检查已从 handler 收敛到注册表的统一 schema 门（registry.ts 注册时包装）——
+    // 这三个用例 task_201_03 起在 handler 内手写把关，现在必须经 server 分发路径才打得着那道门。
+    const host = makeHost();
+    const parentId = await createParent(host);
+    const missionsBefore = store.getState().missions;
+    let dispatched = 0;
+    const countingHost = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched += 1;
+        emitCommand(command);
+      },
+    });
+    const server = createDefaultMcpServer(countingHost);
+
+    const unknownArgs: Array<{ args: Record<string, unknown>; expectField: string }> = [
+      // 顶层未知字段。
+      { args: { mission_id: parentId, children: [okChild('a'), okChild('b')], foo: 1 }, expectField: 'foo' },
+      // 条目未知字段。
+      { args: { mission_id: parentId, children: [{ ...okChild('a'), extra: 1 }, okChild('b')] }, expectField: 'children[0].extra' },
+      // brief 未知段（三层嵌套的 additionalProperties:false 递归执行）。
+      {
+        args: {
+          mission_id: parentId,
+          children: [
+            {
+              key: 'a',
+              title: 't',
+              brief: {
+                requirements: 'r',
+                acceptance: 'a',
+                deliverables: 'd',
+                constraints: 'c',
+                extra: '多一段',
+              },
+            },
+            okChild('b'),
+          ],
+        },
+        expectField: 'children[0].brief.extra',
+      },
+    ];
+
+    for (const { args, expectField } of unknownArgs) {
+      const response = (await server.handlePayload({
+        jsonrpc: '2.0',
+        id: 'decompose-gate',
+        method: 'tools/call',
+        params: { name: 'stratix_mission_decompose', arguments: args },
+      })) as JsonRpcSuccessResponse;
+      const result = response.result as ToolCallResult;
+      expect(result.isError).toBe(true);
+      const envelope = result.structuredContent as McpFailureEnvelope;
+      expect(envelope.ok).toBe(false);
+      expect(envelope.error.code).toBe('invalid_arguments');
+      expect(envelope.error.message).toContain(expectField);
+    }
+    // 全部在门内被拒（业务 handler 没跑）：一条命令都没发；名册原样（无半棵树、无孤儿）。
+    expect(dispatched).toBe(0);
+    expect(store.getState().missions).toEqual(missionsBefore);
+  });
+
+  it('非法 JSON 形状 / 数量 / 空 brief 段 → invalid_arguments，dispatch=0，状态零变化', async () => {
     const host = makeHost();
     const parentId = await createParent(host);
     const missionsBefore = store.getState().missions;
@@ -1361,9 +1448,7 @@ describe('stratix_mission_decompose：非法入参与 core 拒绝', () => {
         mission_id: parentId,
         children: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((key) => okChild(key)), // 7 条
       },
-      { mission_id: parentId, children: [okChild('a'), okChild('b')], foo: 1 }, // 顶层未知字段
       { mission_id: parentId, children: ['a', 'b'] }, // 条目不是对象
-      { mission_id: parentId, children: [{ ...okChild('a'), extra: 1 }, okChild('b')] }, // 条目未知字段
       { mission_id: parentId, children: [{ title: '没 key', brief: {} }, okChild('b')] },
       { mission_id: parentId, children: [okChild('  '), okChild('b')] }, // key 空白
       { mission_id: parentId, children: [okChild('x'.repeat(65)), okChild('b')] }, // key 超长
@@ -1371,23 +1456,6 @@ describe('stratix_mission_decompose：非法入参与 core 拒绝', () => {
       { mission_id: parentId, children: [okChild('a', { title: 'x'.repeat(201) }), okChild('b')] },
       { mission_id: parentId, children: [{ key: 'a', title: '没 brief' }, okChild('b')] },
       { mission_id: parentId, children: [{ key: 'a', title: 't', brief: '字符串' }, okChild('b')] },
-      {
-        mission_id: parentId,
-        children: [
-          {
-            key: 'a',
-            title: 't',
-            brief: {
-              requirements: 'r',
-              acceptance: 'a',
-              deliverables: 'd',
-              constraints: 'c',
-              extra: '多一段',
-            },
-          },
-          okChild('b'),
-        ],
-      },
       {
         mission_id: parentId,
         children: [
