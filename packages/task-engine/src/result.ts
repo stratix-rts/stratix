@@ -136,16 +136,27 @@ function total(matches: Iterable<RegExpMatchArray>, index = 1): number | null {
   return found ? sum : null;
 }
 
+const JEST_TESTS_SUMMARY_LINE = /^[^\S\n]*Tests:[^\n]*$/gm;
+const JEST_SUMMARY_HAS_COUNTS = /\b\d+\s+(?:passed|failed|skipped|pending)\b/i;
+
 export function taskVerificationCounts(
   text: string,
 ): Pick<TaskResultVerification, 'passed' | 'failed' | 'skipped'> {
-  const matches = (word: string): RegExpMatchArray[] => [
-    ...text.matchAll(new RegExp(`\\b(\\d+)\\s+${word}\\b`, 'gi')),
+  const matchesIn = (source: string, word: string): RegExpMatchArray[] => [
+    ...source.matchAll(new RegExp(`\\b(\\d+)\\s+${word}\\b`, 'gi')),
   ];
+  // 同一条 Jest 日志里 `Test Suites:` 与 `Tests:` 都含 "N passed"，把套件数无差别求和会把
+  // 套件数混进用例数（真实事故：59+833=892）。只要出现带计数的 Jest `Tests:` 汇总行，
+  // passed/failed/skipped 就只从该行投影；多条汇总行（多次运行拼接的日志）取最后一条。
+  const summaryLine = [...text.matchAll(JEST_TESTS_SUMMARY_LINE)]
+    .map((match) => match[0])
+    .filter((line) => JEST_SUMMARY_HAS_COUNTS.test(line))
+    .pop();
+  const source = summaryLine ?? text;
   return {
-    passed: total(matches('passed')),
-    failed: total(matches('failed')),
-    skipped: total(matches('(?:skipped|pending)')),
+    passed: total(matchesIn(source, 'passed')),
+    failed: total(matchesIn(source, 'failed')),
+    skipped: total(matchesIn(source, '(?:skipped|pending)')),
   };
 }
 
