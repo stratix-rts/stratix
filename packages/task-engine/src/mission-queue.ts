@@ -1,3 +1,4 @@
+import { resolveMissionDependencies, type MissionDependencyStatus } from './mission-machine';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_PRIORITY,
@@ -7,7 +8,6 @@ import {
   type MissionView,
   type ProjectInstanceId,
 } from './types';
-import { resolveMissionDependencies, type MissionDependencyStatus } from './mission-machine';
 
 export interface MissionBlockage {
   readonly mission: MissionView;

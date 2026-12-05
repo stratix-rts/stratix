@@ -4,8 +4,8 @@
 - Model：`glm-5.3-flash`（按派单标识记录）
 - 一次通过：否。首轮 G2 判定 `write_scope_violation`，唯一越界文件为根 `jest.config.js`；首轮 SPEC 错把允许路径写成 `jest.config.cjs`，R2 明确允许真实文件，但未取消写范围门禁。
 - 首轮自返修轮数：3（测试自包名 TS 映射；core 类型本地作用域与过期架构豁免；CJS/ESM 生产双产物及 lint 顺序）。
-- 父会话带差异返修轮数：R2 为第 1 轮。
-- 截至 R2 的 G2 越界次数：1（即上述首轮根 `jest.config.js`）。
+- 父会话带差异返修轮数：R2 为第 1 轮，R3 为第 2 轮。
+- 截至 R3 的 G2 越界次数：1（即上述首轮根 `jest.config.js`）。
 - 人工介入：0。
 - 耗时：约 15 分钟（2026-12-05 14:09:10–14:23:57，Asia/Shanghai）。
 - 全量 Jest：未运行，按派单由父会话负责；以下均为明确列出的包级/定向/架构测试。
@@ -153,3 +153,23 @@ R2 保留首轮提交 `cefb7dca43039ee67d292db8c844cb9a84ee2f71`，只修复锁�
 - `git diff --check`：exit 0。
 
 R2 全量 Jest、完整 `npm run build`、lint 和架构测试均未运行；按派单由父会话负责全量 Jest、最终改动范围审查及后续集成。本 worker 不自称父复核已完成。
+
+## R3 差异返修与真实验收
+
+R3 是父会话带差异返修第 2 轮。R2 父复核已通过 G2、包独立 5 suites / 44 tests、根三向 typecheck、生产 build、架构 3 suites / 21 tests、锁文件检查及 3 个 Node 回归测试；父会话追加完整 scoped ESLint 时发现 7 个 `packages/task-engine/src/*.ts` 文件均因未纳入 `tsconfig.eslint.json` 类型工程而报 parsing error。
+
+本轮仅将 `packages/task-engine/src/**/*` 加入 ESLint 专用工程的 `include`，保留原有 src/e2e/bin/tools 覆盖、继承的 exclude 语义和构建 tsconfig 产物边界；未修改 ESLint 规则、豁免或门禁阈值。接线后首次 ESLint exit 1，揭示 `packages/task-engine/src/mission-queue.ts` 的 1 个真实 `import/order` 错误，以及本地包尚未构建导致兼容出口的 11 个 `import/no-unresolved` 错误。修复 import 排序，执行 `npm install --ignore-scripts` 补齐本地依赖链接并构建包后，完整 scoped ESLint 通过。
+
+以下命令均在任务 worktree 根目录真实执行：
+
+- `npx eslint --max-warnings 0 packages/task-engine/src src/core/types.ts src/core/task/machine.ts src/core/mission/machine.ts src/core/mission/queue.ts src/app/services/task-delivery.ts src/app/services/task-result.ts src/architecture/law-waivers.ts`：exit 0，无输出。
+- `npm run build:task-engine`：exit 0。
+- `npm --prefix packages/task-engine test`：exit 0；`5 passed` suites，`44 passed` tests。
+- `npm run typecheck`：exit 0。
+- `npm run typecheck:app`：exit 0。
+- `npm run typecheck:tests`：exit 0。
+- `npm run check:lockfile`：exit 0。
+- `node --test scripts/__tests__/check-lockfile.test.mjs`：exit 0；`3 passed`，`0 failed`。
+- `git diff --check`：exit 0。
+
+R3 未运行全量 Jest，也未处理父会话单独对照的“全量 Jest 用例全过但进程 exit 1”问题；未触碰 gateway、Electron、HUD、world。全量 Jest 基线对照、最终改动范围审查及 PR/merge 仍由父会话负责。
