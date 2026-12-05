@@ -8,6 +8,8 @@ export const DEFAULT_MISSION_WIP_LIMIT = 2;
 export const MAX_TASK_SUMMARY_LEN = 2_000;
 export const MAX_TASK_PLAN_LEN = 8_000;
 export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
+export const MIN_DECOMPOSITION_CHILDREN = 2;
+export const MAX_DECOMPOSITION_CHILDREN = 6;
 
 export type ProjectInstanceId = string;
 export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done' | 'cancelled';
@@ -24,6 +26,20 @@ export interface MissionCheckpoint {
   readonly note: string;
 }
 
+export interface MissionDecompositionChildRecord {
+  /** 客户端 key：拆解计划内的稳定标识，重进状态后据此关联子任务。 */
+  readonly key: string;
+  /** 物化出的子 mission id。 */
+  readonly missionId: string;
+}
+
+export interface MissionDecompositionRecord {
+  /** 拆解时间戳。 */
+  readonly at: number;
+  /** 按输入顺序排列的 key -> missionId 映射。 */
+  readonly children: readonly MissionDecompositionChildRecord[];
+}
+
 export interface MissionView {
   readonly id: string;
   readonly title: string;
@@ -35,6 +51,8 @@ export interface MissionView {
   readonly dependsOn?: readonly string[];
   readonly priority?: MissionPriority;
   readonly instanceId?: ProjectInstanceId | null;
+  readonly parentId?: string | null;
+  readonly decomposition?: MissionDecompositionRecord;
 }
 
 export type ConfirmDecision = 'accept' | 'reject';
