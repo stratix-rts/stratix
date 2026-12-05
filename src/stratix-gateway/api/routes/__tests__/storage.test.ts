@@ -14,6 +14,7 @@ import type { AddressInfo } from 'net';
 
 import type { PersistedChatMessage } from '../../../../app/services/persistence/chat-history-dao';
 import type { PersistedActivityRow, PersistedExpEvent } from '../../../../app/services/persistence/exp-event-dao';
+import type { InstanceReadOptions } from '../../../../app/services/persistence/instance-scope';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from '../../../../app/services/persistence/task-record-dao';
 import { createStorageRoutes, type StorageReadPort } from '../storage';
 
@@ -21,7 +22,11 @@ interface CallLog {
   readonly readTaskOutput: string[];
   readonly loadChatMessages: Array<{ characterId: string; limit: number | undefined }>;
   readonly loadEarlierChatMessages: Array<{ characterId: string; beforeId: number; limit: number | undefined }>;
-  readonly loadTasks: Array<{ characterId: string; limit: number | undefined }>;
+  readonly loadTasks: Array<{
+    characterId: string;
+    limit: number | undefined;
+    options: InstanceReadOptions | undefined;
+  }>;
   loadTaskStats: number;
   readonly loadExpEvents: Array<{ characterId: string; sinceMs: number }>;
   loadGrowthOverview: number;
@@ -53,8 +58,8 @@ function fakePort(output: string | null, messages: PersistedChatMessage[]): { po
         calls.loadEarlierChatMessages.push({ characterId, beforeId, limit });
         return messages;
       },
-      loadTasks: (characterId, limit) => {
-        calls.loadTasks.push({ characterId, limit });
+      loadTasks: (characterId, limit, options) => {
+        calls.loadTasks.push({ characterId, limit, options });
         return [] as PersistedTaskRecord[];
       },
       loadTaskStats: () => {
@@ -162,6 +167,27 @@ describe('storage 读 API', () => {
         { characterId: 'char-1', beforeId: 42, limit: 10 },
       ]);
       expect(calls.loadChatMessages).toHaveLength(0);
+    } finally {
+      await served.close();
+    }
+  });
+
+  it('GET /tasks/:characterId：limit 与 instanceId 透传；缺省 / 空串不过滤副本', async () => {
+    const { port, calls } = fakePort(null, []);
+    const served = await serveWith(port);
+    try {
+      const filtered = await fetch(`${served.baseUrl}/tasks/char-1?limit=7&instanceId=wsp_a`);
+      expect(filtered.status).toBe(200);
+      const unfiltered = await fetch(`${served.baseUrl}/tasks/char-1?limit=9`);
+      expect(unfiltered.status).toBe(200);
+      const empty = await fetch(`${served.baseUrl}/tasks/char-1?instanceId=`);
+      expect(empty.status).toBe(200);
+
+      expect(calls.loadTasks).toEqual([
+        { characterId: 'char-1', limit: 7, options: { instanceId: 'wsp_a' } },
+        { characterId: 'char-1', limit: 9, options: { instanceId: undefined } },
+        { characterId: 'char-1', limit: 20, options: { instanceId: undefined } },
+      ]);
     } finally {
       await served.close();
     }

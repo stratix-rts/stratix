@@ -6,7 +6,7 @@
  * 输出：六条 GET 路由（挂载点 /api/storage）：
  *   ① GET /api/storage/tasks/:id/output —— 任务输出全文（character_tasks.output）。
  *   ② GET /api/storage/chat/:characterId —— 某角色的对话历史（分页：limit + beforeId 游标）。
- *   ③ GET /api/storage/tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20）。
+ *   ③ GET /api/storage/tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20；可选 instanceId 过滤）。
  *   ④ GET /api/storage/task-stats —— 按角色×状态聚合的任务统计。
  *   ⑤ GET /api/storage/exp-events/:characterId —— 某角色 sinceMs 之后的经验事件。
  *   ⑥ GET /api/storage/growth-overview —— 全场活跃度聚合。
@@ -22,6 +22,7 @@
  *   characterId —— 非空、非空白、长度 ≤ 200，否则 400；
  *   limit       —— 缺省 20（与 game:loadTasks 同口径），窗口收紧到 [1, 100]；
  *                 **非数一律 400**（不静默回落缺省值 —— 那是「换个语义继续跑」）；
+ *   instanceId  —— 只取非空字符串；缺省 / 空串 / 其它形状 = 不按副本过滤；
  *   sinceMs     —— 缺省 0（读该角色全部经验事件），非数一律 400。
  * 禁止事项：
  *   1. 在这里写库 —— 本文件**只读**。写入一律走 service 侧的存储件（service/storage.ts）；
@@ -41,6 +42,7 @@ import { Router, type Request, type Response } from 'express';
 
 import type { PersistedChatMessage } from '../../../app/services/persistence/chat-history-dao';
 import type { PersistedActivityRow, PersistedExpEvent } from '../../../app/services/persistence/exp-event-dao';
+import type { InstanceReadOptions } from '../../../app/services/persistence/instance-scope';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from '../../../app/services/persistence/task-record-dao';
 
 /**
@@ -59,8 +61,12 @@ export interface StorageReadPort {
     beforeId: number,
     limit?: number
   ) => PersistedChatMessage[];
-  /** 某角色最近 limit 条任务（时间正序；task_159_01）。 */
-  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  /** 某角色最近 limit 条任务（时间正序；可选按副本过滤）。 */
+  readonly loadTasks: (
+    characterId: string,
+    limit?: number,
+    options?: InstanceReadOptions
+  ) => PersistedTaskRecord[];
   /** 按角色×状态聚合的任务统计（task_159_01）。 */
   readonly loadTaskStats: () => PersistedTaskStatRow[];
   /** 某角色 sinceMs 之后的经验事件（时间正序；task_159_01）。 */
@@ -229,7 +235,8 @@ export function createStorageRoutes(port: StorageReadPort | null): Router {
   });
 
   /**
-   * GET /tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20，收紧到 [1, 100]）。
+   * GET /tasks/:characterId —— 某角色的任务列表（窗口 limit，缺省 20，收紧到 [1, 100]；
+   * 非空 instanceId 只读该副本，缺省 / 空串保持全副本读取）。
    *
    * why 缺省 20 / 上限 100：与 Electron main 当年的 game:loadTasks 同口径（038 队列可见性量级）——
    *   读口换了地方，口径不许跟着漂（否则同一个库两处读出的条数不一样）。
@@ -256,8 +263,12 @@ export function createStorageRoutes(port: StorageReadPort | null): Router {
       //   夹一下就够（外部传入的窗口不被信任，但也不因此报错，与 game:loadTasks 同纪律）。
       limit = Math.max(1, Math.min(parsed, MAX_TASK_WINDOW_LIMIT));
     }
+    const rawInstanceId = req.query.instanceId;
+    const instanceId = typeof rawInstanceId === 'string' && rawInstanceId.length > 0
+      ? rawInstanceId
+      : undefined;
     try {
-      const tasks = port.loadTasks(characterId, limit);
+      const tasks = port.loadTasks(characterId, limit, { instanceId });
       res.json({ success: true, data: { characterId, limit, tasks } });
     } catch (error: unknown) {
       res.status(500).json({
