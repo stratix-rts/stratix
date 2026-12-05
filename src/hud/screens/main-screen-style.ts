@@ -469,6 +469,18 @@ export const MAIN_SCREEN_STYLE = `
     .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }
     .hud-bottom-bar > .hud-surface { width: auto; height: auto; overflow: visible; }
   }
+  /* task_239_02_01 R4：仅在真实全景的窄屏收起工作覆盖件；相机离开后原 DOM 自动恢复。
+     顶栏、gateway/world-sync、战场空态、toast 与错误光晕均不在隐藏清单内。 */
+  @media (max-width: 720px) {
+    html[data-rts-overview="true"] .hud-rail-left,
+    html[data-rts-overview="true"] .hud-rail-right,
+    html[data-rts-overview="true"] .hud-bottom-bar,
+    html[data-rts-overview="true"] strat-minimap,
+    html[data-rts-overview="true"] strat-marquee,
+    html[data-rts-overview="true"] strat-character-chat-drawer {
+      display: none;
+    }
+  }
   /* 统一截断规则（@since v3.8，task_137）：单行 ellipsis，完整文本由 title 属性兜底。 */
 ${TRUNCATE_CSS}
 ${MOTION_REDUCED_CSS}
