@@ -26,13 +26,19 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import type { CharacterTask, MissionView } from '../../core/types';
 import {
   CameraController,
   DEFAULT_WORLD_BOUNDS,
+  DEFAULT_ZOOM,
+  FirstRegionFraming,
+  firstPopulatedRegion,
   overviewPose,
+  regionFocusPose,
   sceneInitialPose,
   type Viewport,
 } from '../camera';
+import { FREE_REGION_ID, MapBoard } from '../objects/task-building';
 
 /** R5 探针里的首屏视口（真实 UI 尺寸）。 */
 const VIEWPORT: Viewport = { width: 1200, height: 750 };
@@ -192,7 +198,7 @@ describe('场景接线：初态只在初始装配设一次，其余地方不抢�
     expect(createMethod).toMatch(/this\.unitLayer\.setCameraZoom\(this\.view\.current\.zoom\)/);
   });
 
-  test('syncTasks 不碰相机（任务数据到达不得把用户镜头拉回初态）', () => {
+  test('syncTasks 不直接写相机（任务数据到达不得把用户镜头拉回初态）', () => {
     expect(syncTasksMethod).not.toMatch(/this\.view\./);
     expect(syncTasksMethod).not.toMatch(/overviewPose|sceneInitialPose/);
   });
@@ -218,3 +224,248 @@ function extractMethod(source: string, signature: string): string {
   }
   throw new Error(`方法体括号不配对：${signature}`);
 }
+
+// ============================================================================
+// R7：首个非空任务区域的一次性取景（task_210_06 / R7）
+// ============================================================================
+
+/**
+ * 真实快照的任务构成（父会话同数据 A/B 探针实测口径：9 missions / 10 终态任务，
+ * 10 条任务**全部未挂 mission** ⇒ 10 栋建筑全落在「未归属任务」空地区域里）。
+ * why 用真数据形状：本单的验收点就是「当前真实数据下第一个且唯一非空区域是未归属区」。
+ */
+const REAL_MISSIONS: readonly MissionView[] = Array.from({ length: 9 }, (_, index) => ({
+  id: `mission_${index + 1}`,
+  title: `区域 ${index + 1}`,
+  phase: 'running' as MissionView['phase'],
+  unitIds: [],
+  createdAt: index + 1,
+}));
+
+const REAL_TASKS: readonly CharacterTask[] = Array.from({ length: 10 }, (_, index) => ({
+  id: `task_${index + 1}`,
+  characterId: `char_${index + 1}`,
+  prompt: `任务 ${index + 1}`,
+  status: (index % 3 === 0 ? 'failed' : 'completed') as CharacterTask['status'],
+  createdAt: index + 1,
+  startedAt: null,
+  endedAt: null,
+  output: '',
+  missionId: null,
+}));
+
+/** 真实数据的一次对账（真 MapBoard ⇒ 真区域 / 真建筑坐标）。 */
+function syncRealData(): ReturnType<MapBoard['sync']> {
+  return new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS }).sync(REAL_MISSIONS, REAL_TASKS);
+}
+
+describe('首个非空任务区域的选择（纯函数）', () => {
+  test('取数组顺序里第一个 buildingCount > 0 的区域（跳过前面的空区域）', () => {
+    const regions = [
+      { x: 0, y: 0, width: 100, height: 100, buildingCount: 0 },
+      { x: 10, y: 10, width: 100, height: 100, buildingCount: 3 },
+      { x: 20, y: 20, width: 100, height: 100, buildingCount: 9 },
+    ];
+    expect(firstPopulatedRegion(regions)?.buildingCount).toBe(3);
+  });
+
+  test('全是空区域 ⇒ null（空态不取景）', () => {
+    expect(firstPopulatedRegion([{ x: 0, y: 0, width: 100, height: 100, buildingCount: 0 }])).toBeNull();
+    expect(firstPopulatedRegion([])).toBeNull();
+  });
+
+  test('真实数据：9 个 mission 区域都空，第一个（也是唯一）非空区域是未归属区', () => {
+    const result = syncRealData();
+    expect(result.regions).toHaveLength(10);
+    const region = firstPopulatedRegion(result.regions);
+    expect(region?.id).toBe(FREE_REGION_ID);
+    expect(region?.buildingCount).toBe(10);
+    // 9 个 mission 区域都空（真实数据里没有任务挂到 mission 上）
+    expect(result.regions.filter((item) => item.buildingCount > 0)).toHaveLength(1);
+  });
+});
+
+describe('区域取景位姿（纯函数）', () => {
+  test('缩放上限 cap 到 DEFAULT_ZOOM(1)，中心落在区域中心', () => {
+    const pose = regionFocusPose(VIEWPORT, { x: 481, y: 24, width: 409, height: 432 });
+    expect(pose).not.toBeNull();
+    // overviewPose 的「装满视口」缩放 = min(1200/409, 750/432) = 1.736 ⇒ cap 到 1
+    expect(pose?.zoom).toBeLessThanOrEqual(DEFAULT_ZOOM);
+    expect(pose?.zoom).toBeCloseTo(DEFAULT_ZOOM, 6);
+    expect(pose?.center.x).toBeCloseTo(481 + 409 / 2, 6);
+    expect(pose?.center.y).toBeCloseTo(24 + 432 / 2, 6);
+  });
+
+  test('小区域也不放大过 1（不许把区域撑到 HUD 面板后面）', () => {
+    const pose = regionFocusPose(VIEWPORT, { x: 100, y: 100, width: 60, height: 60 });
+    expect(pose?.zoom).toBeCloseTo(DEFAULT_ZOOM, 6);
+  });
+
+  test('退化视口 / 退化区域 ⇒ null（不写坏缩放）', () => {
+    expect(regionFocusPose({ width: 0, height: 0 }, { x: 0, y: 0, width: 10, height: 10 })).toBeNull();
+    expect(regionFocusPose(VIEWPORT, { x: 0, y: 0, width: 0, height: 10 })).toBeNull();
+    expect(
+      regionFocusPose({ width: Number.NaN, height: 750 }, { x: 0, y: 0, width: 10, height: 10 })
+    ).toBeNull();
+  });
+});
+
+describe('一次性取景闸门（纯函数）', () => {
+  test('第一次问要给区域，commit 之后不再给（一次性）', () => {
+    const result = syncRealData();
+    const gate = new FirstRegionFraming();
+    expect(gate.done).toBe(false);
+    expect(gate.peek(result.regions, result.buildings.length)?.id).toBe(FREE_REGION_ID);
+
+    gate.commit();
+    expect(gate.done).toBe(true);
+    expect(gate.peek(result.regions, result.buildings.length)).toBeNull();
+    // 后续每次状态同步 / 任务完成 / 单位同步都只是再问一次 ⇒ 永远拿不到新区域
+    for (let i = 0; i < 5; i += 1) {
+      expect(gate.peek(result.regions, result.buildings.length)).toBeNull();
+    }
+  });
+
+  test('空态不触发取景（没有建筑 ⇒ 没有区域可取景，也不锁定闸门）', () => {
+    const result = syncRealData();
+    const gate = new FirstRegionFraming();
+    expect(gate.peek(result.regions, 0)).toBeNull();
+    expect(gate.peek(result.regions, Number.NaN)).toBeNull();
+    expect(gate.done).toBe(false);
+  });
+
+  test('init 复位后可以再来一次（场景实例被 Phaser 复用 ⇒ 新场景重新取景）', () => {
+    const result = syncRealData();
+    const gate = new FirstRegionFraming();
+    gate.peek(result.regions, result.buildings.length);
+    gate.commit();
+    expect(gate.peek(result.regions, result.buildings.length)).toBeNull();
+
+    gate.reset();
+    expect(gate.done).toBe(false);
+    expect(gate.peek(result.regions, result.buildings.length)?.id).toBe(FREE_REGION_ID);
+  });
+});
+
+describe('真接缝：真实 CameraController + 真实数据 ⇒ 建筑进入世界视口', () => {
+  test('首个非空区域取景后，10 栋建筑全部落在世界视口内（可读尺度）', () => {
+    const result = syncRealData();
+    const region = firstPopulatedRegion(result.regions);
+    expect(region).not.toBeNull();
+
+    const camera = fakeCamera(VIEWPORT);
+    const controller = new CameraController(camera, {
+      viewport: () => VIEWPORT,
+      worldBounds: DEFAULT_WORLD_BOUNDS,
+      initial: sceneInitialPose(VIEWPORT, DEFAULT_WORLD_BOUNDS) ?? undefined,
+    });
+    // R6 的首屏全景先落在那儿（zoom=0.3125）
+    expect(controller.current.zoom).toBeCloseTo(0.3125, 6);
+
+    // R7：首批真实数据到达 ⇒ 对第一个非空区域取景一次
+    const pose = regionFocusPose(VIEWPORT, {
+      x: region?.x ?? 0,
+      y: region?.y ?? 0,
+      width: region?.width ?? 0,
+      height: region?.height ?? 0,
+    });
+    expect(pose).not.toBeNull();
+    controller.apply(pose!);
+
+    expect(controller.current.zoom).toBeCloseTo(DEFAULT_ZOOM, 6);
+    const view = worldViewOf(camera);
+    for (const building of result.buildings) {
+      expect(contains(view, { x: building.x, y: building.y })).toBe(true);
+    }
+    // 整块区域也在视口内（不是只露几栋）
+    expect(contains(view, { x: region?.x ?? 0, y: region?.y ?? 0 })).toBe(true);
+    expect(
+      contains(view, { x: (region?.x ?? 0) + (region?.width ?? 0), y: (region?.y ?? 0) + (region?.height ?? 0) })
+    ).toBe(true);
+  });
+
+  test('取景后的建筑尺度 = 1:1，比 R6 全景（0.3125）大 3.2 倍（这才叫可读）', () => {
+    const result = syncRealData();
+    const region = firstPopulatedRegion(result.regions);
+    const camera = fakeCamera(VIEWPORT);
+    const controller = new CameraController(camera, {
+      viewport: () => VIEWPORT,
+      worldBounds: DEFAULT_WORLD_BOUNDS,
+      initial: sceneInitialPose(VIEWPORT, DEFAULT_WORLD_BOUNDS) ?? undefined,
+    });
+    const pose = regionFocusPose(VIEWPORT, {
+      x: region?.x ?? 0,
+      y: region?.y ?? 0,
+      width: region?.width ?? 0,
+      height: region?.height ?? 0,
+    });
+    controller.apply(pose!);
+
+    const overview = overviewPose(VIEWPORT, DEFAULT_WORLD_BOUNDS);
+    expect(controller.current.zoom / overview.zoom).toBeCloseTo(3.2, 6);
+    // 建筑在屏幕上的边长：全景下 48*0.3125 = 15px（只剩小点）⇒ 取景后 48px
+    expect(48 * overview.zoom).toBeLessThan(20);
+    expect(48 * controller.current.zoom).toBeCloseTo(48, 6);
+  });
+});
+
+describe('场景接线（R7）：一次性取景 + ESC 全景不变', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'scenes', 'BattlefieldScene.ts'), 'utf-8');
+  const initMethod = extractMethod(source, 'init(data?: unknown): void {');
+  const syncTasksMethod = extractMethod(
+    source,
+    'syncTasks(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void {'
+  );
+  const frameMethod = extractMethod(
+    source,
+    'private frameFirstTaskRegion(result: MapSyncResult): void {'
+  );
+  const onEscapeMethod = extractMethod(source, 'private onEscape(): void {');
+
+  test('init() 复位取景闸门（场景实例复用 ⇒ 新场景可再取景一次）', () => {
+    expect(initMethod).toMatch(/this\.taskRegionFraming\.reset\(\)/);
+  });
+
+  test('syncTasks 仍先做同一份 mapBoard.sync 与全部表现层投影，再谈取景', () => {
+    const syncIndex = syncTasksMethod.indexOf('this.mapBoard.sync(');
+    const buildingIndex = syncTasksMethod.indexOf('this.buildingLayer.sync(result)');
+    const flowIndex = syncTasksMethod.indexOf('this.dependencyFlowLayer.sync(');
+    const frameIndex = syncTasksMethod.indexOf('this.frameFirstTaskRegion(result)');
+    expect(syncIndex).toBeGreaterThanOrEqual(0);
+    expect(buildingIndex).toBeGreaterThan(syncIndex);
+    expect(flowIndex).toBeGreaterThan(buildingIndex);
+    // 取景排在全部投影之后
+    expect(frameIndex).toBeGreaterThan(flowIndex);
+  });
+
+  test('syncTasks 不直接写相机（相机写入只走一次性取景入口）', () => {
+    expect(syncTasksMethod).not.toMatch(/this\.view\./);
+    expect(syncTasksMethod).not.toMatch(/panBy|zoomBy|tweenCameraTo/);
+  });
+
+  test('取景入口：peek → regionFocusPose → apply → commit（一次性，且不另写钳制公式）', () => {
+    expect(frameMethod).toMatch(/this\.taskRegionFraming\.peek\(result\.regions, result\.buildings\.length\)/);
+    expect(frameMethod).toMatch(/regionFocusPose\(this\.viewport\(\)/);
+    expect(frameMethod).toMatch(/this\.view\.apply\(pose\)/);
+    expect(frameMethod).toMatch(/this\.taskRegionFraming\.commit\(\)/);
+    // 顺序：先算位姿（算不出来就不消耗机会）⇒ 再 commit ⇒ 最后 apply
+    expect(frameMethod.indexOf('regionFocusPose(')).toBeLessThan(frameMethod.indexOf('commit()'));
+    expect(frameMethod.indexOf('commit()')).toBeLessThan(frameMethod.indexOf('this.view.apply(pose)'));
+    // 不许出现第二套钳制 / 平移缩放公式
+    expect(frameMethod).not.toMatch(/clampCameraCenter|panBy|zoomBy|scrollX|scrollY/);
+  });
+
+  test('取景后补报位姿（小地图视口框要跟上这次取景）', () => {
+    expect(frameMethod).toMatch(/this\.scheduleCameraFlush\(\)/);
+  });
+
+  test('全仓只有一处取景闸门（不会多处抢镜头）', () => {
+    expect(source.match(/new FirstRegionFraming\(/g)).toHaveLength(1);
+  });
+
+  test('ESC 仍回 R6 全景（取景不改变归位语义）', () => {
+    expect(onEscapeMethod).toMatch(/overviewPose\(this\.viewport\(\), DEFAULT_WORLD_BOUNDS\)/);
+    // ESC 不重置取景闸门 ⇒ 回全景之后 syncTasks 也不会再把镜头抢回区域
+    expect(onEscapeMethod).not.toMatch(/taskRegionFraming/);
+  });
+});

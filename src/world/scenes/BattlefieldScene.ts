@@ -108,8 +108,10 @@ import {
 import {
   CameraController,
   DEFAULT_WORLD_BOUNDS,
+  FirstRegionFraming,
   clampCameraCenter,
   overviewPose,
+  regionFocusPose,
   rubberBandDisplay,
   rubberBandOffset,
   sceneInitialPose,
@@ -223,6 +225,13 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private groundLayer!: GroundLayer;
   /** 地图对账板（@since v3.3，task_078）：core 任务状态 → 建筑/区域布局与跳变事件。 */
   private readonly mapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /**
+   * 首个非空任务区域的**一次性**取景闸门（@since v3.3，task_210_06 / R7）。
+   * why 是对象而不是裸 bool：闸门本身带「peek / commit」语义（位姿算不出来就不消耗机会），
+   *   且这套策略能在 node 下真跑真测（Phaser 在 node 里起不来）。
+   * 复位点 = init()（Phaser 复用场景实例 ⇒ 上一次的取景不能带进下一场）。
+   */
+  private readonly taskRegionFraming = new FirstRegionFraming();
   /** 最近一次真实任务→建筑投影；M0 镜头据此定位地块，不猜坐标。 */
   private mapBuildings: readonly MapBuilding[] = [];
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
@@ -372,6 +381,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.replayBoard.reset();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
+    // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
+    this.taskRegionFraming.reset();
     this.mapBuildings = [];
   }
 
@@ -602,6 +613,41 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   ⇒ 这里的条数就是「本副本在办几条」，不需要场景再判归属。
     this.activeTaskCount = countActiveTasks(tasks);
     this.refreshNameplate();
+    // 首个非空任务区域的**一次性**取景（@since v3.3，task_210_06 / R7）：
+    //   放在全部表现层投影之后 —— 先把该画的画完，再决定镜头往哪儿摆。
+    this.frameFirstTaskRegion(result);
+  }
+
+  /**
+   * 首个非空任务区域的一次性取景（@since v3.3，task_210_06 / R7）。
+   *
+   * why 需要这一步（R6 之后仍不可合并 —— 父会话真实 A/B 实看图裁决）：
+   *   R6 的首屏全景（zoom=0.3125）确实看得见「世界里有建筑」，但建筑被缩到几十像素、
+   *   又全挤在世界左上（未归属任务区）⇒ 截图里只剩零星小点，左侧 Agent 面板与顶栏还压着它们。
+   *   这里在**首批真实任务数据**到达时，把镜头一次性对到第一个非空区域，
+   *   让那 10 栋 done/foundation 建筑以 1:1 的可读尺度落在画面中央。
+   * why 一次性（闸门在 camera 层，可单测）：取景之后 syncTasks / 任务完成 / 单位同步 /
+   *   每帧 update 都不再动相机 —— 用户的拖拽与缩放归用户，ESC 仍回 R6 全景。
+   * why 缩放不放大过 1：`regionFocusPose` 的 zoom 上限是既有 DEFAULT_ZOOM(1)
+   *   （再放大区域就钻到 HUD 面板后面去了），世界边界钳制仍由 CameraController 负责。
+   */
+  private frameFirstTaskRegion(result: MapSyncResult): void {
+    const region = this.taskRegionFraming.peek(result.regions, result.buildings.length);
+    if (!region) return;
+    const pose = regionFocusPose(this.viewport(), {
+      x: region.x,
+      y: region.y,
+      width: region.width,
+      height: region.height,
+    });
+    // 视口还没布局好 ⇒ 位姿算不出来 ⇒ 不消耗这次机会，等下一批数据再取景。
+    if (!pose) return;
+    this.taskRegionFraming.commit();
+    this.view.apply(pose);
+    // 位姿上报：小地图的视口框得跟上这次取景。
+    // why 要显式补发：onChange 的 camera.moved 可能落在桥接层的合并窗口（120ms）里被吞掉
+    //   ⇒ 不补发的话小地图的框会停在旧的全景位姿上（与 syncCameraCenter 同一口径）。
+    this.scheduleCameraFlush();
   }
 
   /**
