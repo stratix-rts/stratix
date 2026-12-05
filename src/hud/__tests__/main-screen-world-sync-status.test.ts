@@ -20,7 +20,13 @@
 import { createStore } from '../../core/store';
 import type { HudCommand, WorldState } from '../../core/types';
 import { createHudBusAdapter, type HudBusAdapter } from '../bridge/bus-adapter';
+import type { GatewayConnectionState, GatewayLinkPort } from '../bridge/gateway-link-port';
+import { reservedBannerHeightPx } from '../screens/main-screen-controls';
 import { createMainScreen, type MainScreenOptions } from '../screens/main-screen';
+import {
+  GATEWAY_BANNER_HEIGHT_FALLBACK_PX,
+  MAIN_SCREEN_STYLE,
+} from '../screens/main-screen-style';
 import type { WorldSyncStatus, WorldSyncStatusPort } from '../screens/main-screen-view';
 import type { ThemeController, ThemeId } from '../theme/theme-controller';
 
@@ -69,9 +75,35 @@ function fakeWorldSync(initial: WorldSyncStatus): {
   };
 }
 
+/** 网关连通性端口替身（可推状态）—— 与横幅读的是同一份真相（task_127）。 */
+function fakeGateway(initial: GatewayConnectionState): {
+  readonly port: GatewayLinkPort;
+  set(next: GatewayConnectionState): void;
+} {
+  let state = initial;
+  const handlers = new Set<(state: GatewayConnectionState) => void>();
+  return {
+    port: {
+      get state() { return state; },
+      subscribe(handler) {
+        handlers.add(handler);
+        handler(state);
+        return () => { handlers.delete(handler); };
+      },
+      refresh: async () => state,
+    },
+    set(next) {
+      state = next;
+      handlers.forEach((handler) => handler(next));
+    },
+  };
+}
+
 interface Harness {
   readonly host: HTMLElement;
   readonly strip: HTMLElement | null;
+  /** 让位量（px）：横幅亮出时状态条要下移的那条带（0 = 横幅没亮）。 */
+  bandPx(): number;
   unmount(): void;
 }
 
@@ -92,9 +124,11 @@ function mountHarness(options: MainScreenOptions = {}): Harness {
   const unmountScreen = screen.mount(host);
   store.patch(makeState());
 
+  const root = host.querySelector<HTMLElement>('.hud-root');
   return {
     host,
     strip: host.querySelector<HTMLElement>('[data-role="worldsync-strip"]'),
+    bandPx: () => Number.parseFloat(root?.style.getPropertyValue('--hud-banner-h') ?? '0') || 0,
     unmount: () => {
       unmountScreen();
       host.remove();
@@ -170,5 +204,90 @@ describe('world-sync 状态条（task_237）', () => {
     // 卸载后再推状态不应抛错（订阅已退订）。
     expect(() => link.set('live')).not.toThrow();
     expect(h.host.querySelector('[data-role="worldsync-strip"]')).toBeNull();
+  });
+
+  // ── R2（task_237 带差异返修）：与网关横幅的**组合态** ──────────────────
+  // 父会话复核：R1 的状态条与既有 gateway 横幅都在顶栏正下方居中 ⇒ 同位叠字
+  //   （状态条穿过横幅文字与「重试」按钮）。这里钉住「两条提示同时存在」的布局契约。
+
+  test('组合态：网关横幅亮出 ⇒ 状态条让位一条（两条顶中提示不同位）', () => {
+    const gateway = fakeGateway('online');
+    const worldSync = fakeWorldSync('stale');
+    const h = mountHarness({ gateway: gateway.port, worldSync: worldSync.port });
+
+    // 网关在线 ⇒ 横幅收起 ⇒ 状态条不讓位（R1 的版面不动）。
+    expect(h.strip?.getAttribute('data-banner')).toBe('off');
+    expect(h.bandPx()).toBe(0);
+
+    // 网关降级 ⇒ 横幅亮出 ⇒ 状态条让位「横幅占的那条带」。
+    gateway.set('degraded');
+    expect(h.strip?.getAttribute('data-banner')).toBe('on');
+    expect(h.bandPx()).toBeGreaterThan(0);
+
+    // 两条提示**同时**在场且各自可读：横幅的文案/重试钮是横幅自己的事，
+    //   状态条这边文案完整、没被收起。
+    expect(h.strip?.hidden).toBe(false);
+    expect(h.strip?.textContent).toContain('战场连接已断开');
+    expect(h.strip?.textContent).toContain('正在重连');
+
+    // 离线态同理（横幅换文案，让位量不变）。
+    gateway.set('offline');
+    expect(h.strip?.getAttribute('data-banner')).toBe('on');
+    expect(h.bandPx()).toBeGreaterThan(0);
+
+    // 恢复在线 ⇒ 让位量收回（状态条回到顶栏正下方）。
+    gateway.set('online');
+    expect(h.strip?.getAttribute('data-banner')).toBe('off');
+    expect(h.bandPx()).toBe(0);
+
+    h.unmount();
+  });
+
+  test('组合态：横幅亮出但 world-sync 可信 ⇒ 状态条仍收起，让位量照旧', () => {
+    const gateway = fakeGateway('offline');
+    const worldSync = fakeWorldSync('live');
+    const h = mountHarness({ gateway: gateway.port, worldSync: worldSync.port });
+
+    expect(h.strip?.hidden).toBe(true);   // R1 语义：可信时状态条收起
+    expect(h.bandPx()).toBeGreaterThan(0); // 但横幅占的那条带照样让出来
+
+    h.unmount();
+  });
+
+  test('让位决策是纯函数：实测优先，量不到用 token 口径的保底值', () => {
+    // 横幅不亮 ⇒ 不让位。
+    expect(reservedBannerHeightPx(false, 30)).toBe(0);
+    // 实测得到 ⇒ 按实测（横幅真长什么样就怎么让位）。
+    expect(reservedBannerHeightPx(true, 30)).toBe(30);
+    // 量不到 ⇒ token 口径的保底值（不让状态条回到横幅的坐标上）。
+    expect(reservedBannerHeightPx(true, 0)).toBe(GATEWAY_BANNER_HEIGHT_FALLBACK_PX);
+    expect(GATEWAY_BANNER_HEIGHT_FALLBACK_PX).toBeGreaterThan(0);
+  });
+
+  test('样式契约：状态条顶位走让位变量，不是写死的第二个 top 像素值', () => {
+    // 组合态规则存在，且读的是 --hud-banner-h（横幅实高的让位量）。
+    expect(MAIN_SCREEN_STYLE).toContain('.hud-worldsync-strip[data-banner="on"]');
+    const combined = MAIN_SCREEN_STYLE.slice(
+      MAIN_SCREEN_STYLE.indexOf('.hud-worldsync-strip[data-banner="on"]'),
+    );
+    expect(combined).toContain('var(--hud-banner-h');
+    // 两条规则里的 top 声明里**不许**出现裸 px（写死的第二个 top 值就是这么来的）。
+    // var(...) 的兜底值不算 —— 那是变量自己的默认值，不是写死的版面。
+    const barePx = (decl: string): string => decl.replace(/var\([^)]*\)/g, '');
+    const stripBlock = MAIN_SCREEN_STYLE.slice(
+      MAIN_SCREEN_STYLE.indexOf('.hud-worldsync-strip {'),
+      MAIN_SCREEN_STYLE.indexOf('.hud-worldsync-strip[data-banner="on"]'),
+    );
+    const tops = [...stripBlock.matchAll(/top:\s*([^;]+);/g)].map((m) => m[1]);
+    expect(tops.length).toBeGreaterThan(0);
+    for (const top of tops) {
+      expect(barePx(top)).not.toMatch(/\d+px/);
+      expect(top).toContain('var(--hud-topbar-h)');
+      expect(top).toContain('var(--srf-mode-strip-h');
+    }
+    const combinedTop = combined.match(/top:\s*([^;]+);/)?.[1] ?? '';
+    expect(combinedTop).not.toBe('');
+    expect(barePx(combinedTop)).not.toMatch(/\d+px/);
+    expect(combinedTop).toContain('var(--hud-banner-h');
   });
 });

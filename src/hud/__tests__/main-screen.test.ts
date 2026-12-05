@@ -28,6 +28,8 @@ import {
   TOPBAR_ITEM_ROLES,
   TOPBAR_OVERFLOW_ROLES,
   type MainScreenOptions,
+  type WorldSyncStatus,
+  type WorldSyncStatusPort,
 } from '../screens/main-screen';
 import { demoMode } from '../theme/demo-mode';
 import { SETTINGS_SCREEN_TAG } from '../screens/settings-screen';
@@ -894,6 +896,44 @@ describe('主屏渐进式披露', () => {
     gateway.set('offline');
     gateway.set('online');
     expect(statusHost?.hidden).toBe(false);
+    h.unmount();
+  });
+
+  /**
+   * task_237 R2：网关横幅与 world-sync 状态条**同时存在**时的版面契约。
+   * 父会话复核（真机 A/B）：R1 的状态条与既有横幅都在顶栏正下方居中 ⇒ 同位叠字
+   *   （状态条穿过横幅文字与「重试」按钮）。这里钉住「两条提示同屏 ⇒ 状态条让位一条」。
+   */
+  test('网关横幅与 world-sync 状态条同屏：状态条让位，不与横幅同位', () => {
+    const gateway = fakeGateway('online');
+    const worldSyncHandlers = new Set<(status: WorldSyncStatus) => void>();
+    const worldSyncPort: WorldSyncStatusPort = {
+      get status(): WorldSyncStatus { return 'live'; },
+      subscribe(handler: (status: WorldSyncStatus) => void) {
+        worldSyncHandlers.add(handler);
+        handler('live');
+        return () => { worldSyncHandlers.delete(handler); };
+      },
+    };
+    const h = mountHarness(makeState(), { gateway: gateway.port, worldSync: worldSyncPort });
+
+    const strip = h.host.querySelector<HTMLElement>('[data-role="worldsync-strip"]');
+    const root = h.host.querySelector<HTMLElement>('.hud-root');
+    const bandPx = (): number =>
+      Number.parseFloat(root?.style.getPropertyValue('--hud-banner-h') ?? '0') || 0;
+
+    // 横幅不亮 ⇒ 状态条不讓位（R1 的版面不动）。
+    expect(strip?.getAttribute('data-banner')).toBe('off');
+    expect(bandPx()).toBe(0);
+
+    // 状态条亮出 + 横幅亮出 ⇒ 让位量 > 0（两者不再同位）。
+    worldSyncHandlers.forEach((handler) => handler('stale'));
+    gateway.set('degraded');
+    expect(strip?.hidden).toBe(false);
+    expect(strip?.getAttribute('data-banner')).toBe('on');
+    expect(bandPx()).toBeGreaterThan(0);
+    expect(strip?.textContent).toContain('战场连接已断开');
+
     h.unmount();
   });
 });

@@ -14,6 +14,19 @@ import { zVar } from '../theme/layer-tokens';
 import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 import { TRUNCATE_CSS } from '../theme/type-scale';
 
+/**
+ * 网关横幅的保底实高（px）—— 横幅**不在场 / 还没排版**时量不到它时的兜底值。
+ *
+ * 口径（与 hud/components/gateway-banner 的横幅逐项对齐；真机实测 31.4px）：
+ *   横幅的实高由它最高的那个子件决定 ——「重试」按钮：
+ *   文字 11px（--srf-font-size-xs）× 行高 1.4（--srf-line-height）+ 上下内边距 2×2
+ *   + 边框 2×1 = 21.4；再加热横幅自己的内边距 2×4（--srf-spacing-xs）+ 边框 2×1
+ *   （--srf-border-width）= 31.4 → 取 32。
+ * why 是「保底」不是「事实」：横幅亮出时优先用**实测**高（见 main-screen-controls 的
+ *   reservedBannerHeightPx）—— 横幅哪天换行 / 变高，状态条跟着让位，不会叠回去。
+ */
+export const GATEWAY_BANNER_HEIGHT_FALLBACK_PX = 32;
+
 export const MAIN_SCREEN_STYLE = `
   .hud-root {
     position: relative;
@@ -38,6 +51,13 @@ export const MAIN_SCREEN_STYLE = `
     /* 左下事件轨带高：信息层级开关已收进 ⋯，只为事件轨保留让位，
        不再为 hidden 的旧开关带预留 92px。仍沿用 task_146 的唯一事实源，避免左栏压事件轨。 */
     --hud-corner-band-h: ${HUD_OVERLAY_BAND_METRICS.cornerBandPx - HUD_OVERLAY_BAND_METRICS.layerSwitchBandPx}px;
+    /* 顶中横幅带的让位高（px）—— 网关横幅亮出时由 main-screen-controls 写入
+       （实测横幅实高；量不到就写 GATEWAY_BANNER_HEIGHT_FALLBACK_PX）。
+       world-sync 状态条按它整体下移 —— 两条顶中提示因此**不同位**：
+       不叠字、不遮横幅的「重试」按钮（task_237 R2 的真机叠字回归）。
+       why 是让位变量而不是再写死一个 top 像素值：横幅的实高只有横幅组件自己知道，
+       跟着它变才不会叠回去 —— 与模式状态条（--srf-mode-strip-h）同一套口径。 */
+    --hud-banner-h: 0px;
     color: var(--srf-text);
     font-family: var(--srf-font-ui);
     font-size: var(--srf-font-size-md);
@@ -274,17 +294,23 @@ export const MAIN_SCREEN_STYLE = `
   /* world-sync 状态条（@since task_237）：顶栏下方居中的一条 ——
      「还没收到第一份快照 / 断线重连中 / service 不可用」三态共用这一条，
      颜色随态变（accent / warn / danger）。可信（live）时整条隐藏 —— 那时真相就在画布上。
-     why 居中而不是角上：它说的是**整块画布**的可信度，角件会被误读成局部告警。 */
+     why 居中而不是角上：它说的是**整块画布**的可信度，角件会被误读成局部告警。
+     @since task_237 R2：这条与**网关横幅**都在顶栏正下方居中 —— R1 的状态条与横幅同位，
+     真机叠字（状态条穿过横幅文字与「重试」按钮）。改法是**让位**（见下面的 [data-banner="on"]）。 */
   .hud-worldsync-strip {
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
+    /* 顶位 = 顶栏下沿 + 模式状态条让位 + 8px 缝。
+       why 缝是 8px：网关横幅自己的顶距也是「顶栏下沿 + 8px」（TOPBAR_METRICS.heightPx + 8）——
+       两条提示的基准线一致，叠不叠只取决于让位量。横幅不在时这就是 R1 的位置（版面不动）。 */
     top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--srf-spacing-sm));
     z-index: ${zVar('panel')};
     display: flex;
     align-items: center;
     gap: var(--srf-spacing-sm);
     max-width: min(560px, 80vw);
+    box-sizing: border-box;
     padding: var(--srf-spacing-xs) var(--srf-spacing-md);
     border: var(--srf-border-width) solid var(--srf-border-strong);
     border-radius: var(--srf-radius-pill);
@@ -295,11 +321,42 @@ export const MAIN_SCREEN_STYLE = `
     font-size: var(--srf-font-size-caption);
     pointer-events: none;
   }
+  /* 组合态（@since task_237 R2）：网关横幅亮出（降级 / 离线）时，状态条整体下移
+     「横幅实高 + 8px 缝」—— 两条提示不再同位：各自文案完整可读，横幅的「重试」按钮不被遮。
+     why 条件化：横幅不在时状态条仍停在原来的位置（R1 的版面不动）。
+     why 让位量是变量（--hud-banner-h，实测横幅实高）而不是写死的第二个 top 值：
+     横幅哪天变高 / 换行，状态条跟着让位，不会叠回去。 */
+  .hud-worldsync-strip[data-banner="on"] {
+    top: calc(
+      var(--hud-topbar-h)
+      + var(--srf-mode-strip-h, 0px)
+      + var(--srf-spacing-sm)
+      + var(--hud-banner-h, 0px)
+      + var(--srf-spacing-sm)
+    );
+  }
   .hud-worldsync-strip[hidden] { display: none; }
   .hud-worldsync-strip[data-status="stale"] { border-color: var(--srf-warn); }
   .hud-worldsync-strip[data-status="unavailable"] { border-color: var(--srf-danger); }
-  .hud-worldsync-label { font-weight: var(--srf-font-weight-semibold); white-space: nowrap; }
-  .hud-worldsync-detail { color: var(--srf-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 长文案策略（@since task_237 R2）：标题与说明都**单行截断**（ellipsis），
+     min-width:0 是关键 —— flex 项默认 min-width:auto，不置 0 就不会截断而是把整条撑宽
+     （窄屏横向溢出）。完整文本由状态条自身的 title 属性兜底（悬停可读）。 */
+  .hud-worldsync-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: var(--srf-font-weight-semibold);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-worldsync-detail {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--srf-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .hud-disclosure-bar { display: flex; justify-content: flex-end; pointer-events: auto; }
   .hud-status-entry { position: relative; display: inline-flex; }
   .hud-status-entry .hud-notice-badge { position: absolute; top: -8px; right: -8px; pointer-events: none; }
@@ -370,12 +427,27 @@ export const MAIN_SCREEN_STYLE = `
       height: auto;
       max-height: none;
     }
-    /* 窄屏：状态条也退成文档流里的一块（顶栏不再绝对定位 ⇒ 顶栏高度变量不再等于实际占位）。 */
+    /* 窄屏：状态条也退成文档流里的一块（顶栏不再绝对定位 ⇒ 顶栏高度变量不再等于实际占位）。
+       why 退成流里就不与横幅叠：横幅是覆盖层里的绝对定位件（盖在流的顶部），
+       状态条是流的**最后**一块（跟在底栏之后）⇒ 两者天然错开。
+       max-width:100% + min-width:0（见上）⇒ 长文案截断而不是横向溢出。 */
     .hud-worldsync-strip {
       position: static;
       transform: none;
       margin: var(--srf-spacing-sm) auto 0;
-      max-width: none;
+      max-width: 100%;
+    }
+    /* 窄屏 + 横幅亮出：把流里的位置再压到横幅下沿之下 ——
+       why 不靠「流够长」：窄屏内容少时流可能很短，状态条会顶到横幅那条带上。
+       压的量 = 横幅自己的顶距（顶栏高 + 8px）+ 横幅实高 + 8px 缝
+       （--hud-topbar-h 与横幅用的是同一个事实源 TOPBAR_METRICS.heightPx）。 */
+    .hud-worldsync-strip[data-banner="on"] {
+      margin-top: calc(
+        var(--hud-topbar-h)
+        + var(--srf-spacing-sm)
+        + var(--hud-banner-h, 0px)
+        + var(--srf-spacing-sm)
+      );
     }
     /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
     .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }
