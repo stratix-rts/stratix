@@ -278,7 +278,9 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       //   不再另挂一个 theme-tag 文本（§4 A13：状态不写第二遍）。
       const themeLabel = adapter.themeId === 'pixel' ? '像素' : '默认';
       // 顶栏主角位的一句话（@since v3.8，task_137）：初始取世界态最新快照，订阅后再刷新。
-      const initialTask = currentTaskLine(adapter.latest?.missions ?? []);
+      // task_236：口径改为角色任务投影（WorldState.tasks）—— 与任务看板「进行中」列同源，
+      //   不再读 missions（战场编组是另一领域，回答不了"哪条角色任务正在执行"）。
+      const initialTask = currentTaskLine(adapter.latest?.tasks ?? []);
       rootEl.innerHTML = renderMainScreenLayout({
         initialTask,
         soundVolume,

@@ -361,8 +361,10 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         }
         syncLayerControls(state.infoLayer);
         // 顶栏主角位刷新（@since v3.8，task_137）：当前任务一句话随世界态走。
+        // task_236：与初始渲染同一口径 —— 读角色任务投影（WorldState.tasks），
+        //   「进行中」= running / awaiting_approval（与任务看板「进行中」列一致）。
         if (taskTitle) {
-          const line = currentTaskLine(state.missions);
+          const line = currentTaskLine(state.tasks);
           taskTitle.textContent = line;
           taskTitle.setAttribute('title', line);
         }
