@@ -2,36 +2,38 @@
 
 ## 结论
 
-同一 worktree、同一基点上，以编译后 service 直接提供静态前端，替代 dev 的 tsx + Vite 常驻链，在本轮 30 秒空闲窗口中实测：
+以编译后 service 直接提供静态前端，替代 dev 的 tsx + Vite 常驻链。首轮 service/Vite/esbuild/SQLite 数据原样保留；返修 R1 补测两侧 Electron 各 30 秒窗口及一组真实 Agent CLI 工作负载 15 秒窗口。Electron 与 Agent 加入后，按各分项窗口合成 dev / production 对照：
 
-- 总 RSS：416.81 → 136.07 MiB，减少 280.74 MiB（67.35%）。
-- 总 PSS：288.72 → 99.61 MiB，减少 189.11 MiB（65.50%）。
-- 窗口 CPU：0.700% → 0.267%，减少 0.433 个百分点（相对减少 61.90%）。这里 100% 指一个逻辑 CPU 的满载，不是整机百分比。
+- 全量分项合成 RSS：1,867.11 → 1,583.41 MiB，减少 283.70 MiB（15.19%）；存活进程数为 13 → 10。
+- 全量分项合成 PSS：1,150.18 → 964.09 MiB，减少 186.09 MiB（16.18%）。
+- 全量分项合成窗口 CPU：29.508% → 29.505%，减少 0.004 个百分点（相对减少 0.01%）。这里 100% 指一个逻辑 CPU 的满载，不是整机百分比。
+- 原 service/Vite/esbuild 小计仍为 RSS 416.81 → 136.07 MiB、PSS 288.72 → 99.61 MiB、CPU 0.700% → 0.267%；production 没有常驻 Vite、tsx、esbuild。
+- Electron 本体：RSS 1,054.68 → 1,051.71 MiB（-2.96 MiB，-0.28%）；PSS 508.15 → 511.16 MiB（+3.01 MiB）；CPU 26.011% → 26.440%（+0.429 个百分点）。单次窗口不能把小幅差异归因为稳定优化或回归。
+- Agent CLI 是 UI 形态无关的同一份真实 `kimi -p` 模型任务样本，因此两侧均列 395.62 MiB RSS / 353.31 MiB PSS / 2.798% CPU，差值为 0 只是共享口径，不是两次独立测量。
 - production 的 service 自身相比 dev 的 tsx 父进程 + 实际 service 子进程合计，RSS 减少 67.09 MiB（33.02%），PSS 减少 21.88 MiB（18.01%）。
-- 两侧新建空库均为 606,208 bytes；文件体积差为 0。这不是额外产品优化，而是同一初始化数据的实测结果。
-- production 样本没有常驻 Vite、tsx、esbuild；现有 production 路径已经满足本单要求，因此没有为制造差异而修改业务代码或 JS 启动脚本。
+- 原 dev / production 及本轮 Electron 两侧的新建空库均为 606,208 bytes；文件体积差为 0。这不是额外产品优化，而是同一初始化数据的实测结果。
 
-本单只证明“编译后生产路径替代 dev 常驻链”的瘦身效果。没有实施或声称额外热点优化。
+“全量分项合成”是把各角色独立采样窗口的末态 RSS/PSS 与窗口 CPU 相加，不是同一时刻的整机快照，也不包含桌面或其它应用。本单证明编译后生产路径消除 dev-only 常驻链，并补齐 Electron / Agent 基线；没有实施或声称额外热点优化。
 
 ## 环境、边界与方法
 
 | 项 | 值 |
 |---|---|
 | 日期 | 2026-12-05（Asia/Shanghai） |
-| worktree | `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796429362848_4/worktree` |
-| 基点 | `a7cfbec1432316f6514798cdec80ffbc9f1ae6b2` |
+| R1 worktree | `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796431036051_7/worktree` |
+| R1 基点 | `951b2b46650c1474826fb2e1614fdde85b7f55fc`（含首轮 WIP；其前基点为 `a7cfbec1432316f6514798cdec80ffbc9f1ae6b2`） |
 | OS | Linux x86_64，kernel `7.2.15-4-omarchy` |
 | Node | v23.11.1 |
 | Python | 3.14.8 |
 | 采样器 | `scripts/stratix-mem.py`，显式 PID 集合，不扫描或纳入其它 Stratix 实例 |
-| 稳定与采样 | 两个 HTTP 入口就绪后空闲 8 秒；两侧均请求 30 秒窗口，实际墙钟窗口见原始 JSON |
-| 构建时序 | `npm run build` 在采样前完成；采样期间未并行运行 Jest 或 build |
-| 数据隔离 | 每侧独立 `mktemp -d`；同时设置 `DATA_DIR` 和优先级更高的 `STRATIX_DATA_DIR` |
-| 清理 | 启动时记录 PID/PGID；trap 只终止命令行属于本 worktree 的本次进程组，并删除各自临时目录 |
+| 稳定与采样 | 原 service/Vite 样本为入口就绪后空闲 8 秒、30 秒窗口；Electron 为 CDP 确认本轮页面后稳定 12 秒、30 秒窗口；Agent 为真实任务活跃期 15 秒窗口。实际墙钟见各 JSON |
+| 构建时序 | `npm run build`、`npm run build:electron` 在采样前完成；采样期间未并行运行 Jest 或 build |
+| 数据隔离 | 每侧独立 `mktemp -d`；同时设置 `DATA_DIR` 和优先级更高的 `STRATIX_DATA_DIR`；Electron 另设独立 `STRATIX_LOG_DIR`、XDG 三目录及 `--user-data-dir` |
+| 清理 | 启动时记录 PID/PGID；trap 只终止本轮显式记录的进程组。采样后核对所有本轮 PGID 均无残留，不连接或关闭既有窗口 |
 
 RSS 来自 `/proc/<pid>/stat` 驻留页，PSS 来自 `/proc/<pid>/smaps_rollup`。CPU% 严格按两次 stat 的 `utime + stime` tick 差值 ÷ `SC_CLK_TCK` ÷ 实际墙钟窗口 × 100 计算，不是累计 CPU 秒。
 
-正式测量前的预备轮没有进入 A/B。正式样本使用下列动态端口与 PID；其它 owner/dev/自动驾驶进程均未计入。
+正式测量前的预备轮没有进入 A/B。正式样本使用下列动态端口与 PID；其它 owner/dev/自动驾驶进程均未计入。原 dev / production JSON 的 `root` 指向首轮 worktree，这是保留的首轮原始记录；R1 新样本均指向本单 R1 worktree。
 
 ### dev 命令摘要
 
@@ -73,6 +75,56 @@ python3 scripts/stratix-mem.py --root "$PWD" \
 
 `/health` 返回 `status=ok`，`/` 返回含 `<title>` 的静态 HTML。日志确认数据库位于临时目录，且前端来自 `dist/frontend`。采样起点进程树只有编译后 service 与一个短时 agent 探测进程；后者在窗口内退出并被标为 `exited/null`。service 命令行不含 Vite、tsx、esbuild，采样树中也没有这三类常驻进程。
 
+### R1 Electron 命令摘要
+
+```bash
+npm run build
+npm run build:electron
+
+# dev：另起本轮 tsx service（35357/41263）与 Vite（38861），再启动 Electron。
+STRATIX_DEV_SERVER_URL=http://127.0.0.1:38861/ \
+  DATA_DIR=/tmp/stratix-task188-electron-dev.WsdtvN/data \
+  STRATIX_DATA_DIR=/tmp/stratix-task188-electron-dev.WsdtvN/data \
+  STRATIX_LOG_DIR=/tmp/stratix-task188-electron-dev.WsdtvN/logs \
+  setsid electron . --config electron.config.json \
+  --remote-debugging-port=38569 \
+  --user-data-dir=/tmp/stratix-task188-electron-dev.WsdtvN/electron-user-data
+
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/stratix-mem.py --root "$PWD" \
+  --sqlite-dir /tmp/stratix-task188-electron-dev.WsdtvN/data --interval 30 \
+  --pid 563062 --pid 563068 --pid 563069 --pid 563073 \
+  --pid 563114 --pid 563120 --pid 563189 --pid 563296 \
+  --json /tmp/stratix-task188-electron-dev.WsdtvN/electron-dev.json
+
+# production：编译后 service 在 35927 提供 UI，WS=36525，CDP=44767。
+STRATIX_DEV_SERVER_URL=http://127.0.0.1:35927/ \
+  DATA_DIR=/tmp/stratix-task188-electron-production.HaLNy1/data \
+  STRATIX_DATA_DIR=/tmp/stratix-task188-electron-production.HaLNy1/data \
+  STRATIX_LOG_DIR=/tmp/stratix-task188-electron-production.HaLNy1/logs \
+  setsid electron . --config electron.config.json \
+  --remote-debugging-port=44767 \
+  --user-data-dir=/tmp/stratix-task188-electron-production.HaLNy1/electron-user-data
+
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/stratix-mem.py --root "$PWD" \
+  --sqlite-dir /tmp/stratix-task188-electron-production.HaLNy1/data --interval 30 \
+  --pid 563919 --pid 563925 --pid 563926 --pid 563928 \
+  --pid 563969 --pid 563977 --pid 564097 --pid 564222 \
+  --json /tmp/stratix-task188-electron-production.HaLNy1/electron-production.json
+```
+
+两侧还分别设置独立 `XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_STATE_HOME`，并移除继承的 Tailscale auth key。CDP `/json/list` 分别确认 page URL 为 `http://127.0.0.1:38861/` 与 `http://127.0.0.1:35927/`；显式 URL 阻止 Electron 扫描并连接既有 7523–7530 实例。PID 集合只从本轮 Electron PGID 中选取 exe 为 `electron` 或 `tailscaled` 的进程；实际样本为 8 个 Electron 进程，无存活 tailscaled，版本探针未混入。
+
+### R1 Agent CLI 工作负载命令摘要
+
+```bash
+setsid kimi -p '只读分析 Node CLI transport 的进程生命周期、取消语义和错误传播；不要修改文件、不要调用工具；输出不少于 1200 字审查清单。'
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/stratix-mem.py --root "$PWD" \
+  --sqlite-dir /tmp/stratix-task188-agent-final.TlC5FE --interval 15 --pid 562319 \
+  --json /tmp/stratix-task188-agent-final.TlC5FE/agent.json
+```
+
+这里展示的是实际 prompt 的摘要；操作系统进程标题显示为 `kimi-code`。任务真实调用模型并在采样结束后正常退出 0，stdout 11,991 bytes、stderr 2,818 bytes，内容为进程生命周期审查清单；不是 `--version` 探针。采样器首轮把 `kimi-code` 误归为“其他”，R1 修正分类并加入回归用例后重新跑了上述正式样本，没有事后修改旧 JSON 来伪造分类。
+
 ## 分项实测
 
 ### 每 PID
@@ -86,6 +138,25 @@ python3 scripts/stratix-mem.py --root "$PWD" \
 | dev | 其它：agent 探测 | 555628 | 未测得（退出） | 未测得（退出） | 未测得（退出） | exited |
 | production | service | 555011 | 136.07 | 99.61 | 0.267 | alive |
 | production | 其它：agent 探测 | 555213 | 未测得（退出） | 未测得（退出） | 未测得（退出） | exited |
+| dev Electron | main | 563062 | 244.35 | 129.20 | 2.531 | alive |
+| dev Electron | zygote | 563068 | 65.82 | 13.17 | 0.000 | alive |
+| dev Electron | zygote | 563069 | 67.24 | 11.14 | 0.000 | alive |
+| dev Electron | zygote | 563073 | 17.01 | 4.31 | 0.000 | alive |
+| dev Electron | GPU | 563114 | 175.98 | 83.88 | 9.592 | alive |
+| dev Electron | network utility | 563120 | 103.75 | 31.75 | 0.200 | alive |
+| dev Electron | renderer | 563189 | 298.92 | 213.50 | 12.989 | alive |
+| dev Electron | audio utility | 563296 | 81.62 | 21.19 | 0.699 | alive |
+| production Electron | main | 563919 | 244.54 | 129.08 | 2.364 | alive |
+| production Electron | zygote | 563925 | 64.65 | 12.52 | 0.000 | alive |
+| production Electron | zygote | 563926 | 65.97 | 11.07 | 0.000 | alive |
+| production Electron | zygote | 563928 | 16.71 | 4.33 | 0.000 | alive |
+| production Electron | GPU | 563969 | 173.93 | 83.04 | 9.824 | alive |
+| production Electron | network utility | 563977 | 98.16 | 28.31 | 0.266 | alive |
+| production Electron | renderer | 564097 | 305.47 | 221.27 | 13.253 | alive |
+| production Electron | audio utility | 564222 | 82.30 | 21.54 | 0.733 | alive |
+| 共享 Agent CLI | 真实 `kimi -p` 工作负载 | 562319 | 395.62 | 353.31 | 2.798 | alive（采样后退出 0） |
+
+Electron 的 main 是无 `--type` 的父进程；renderer、GPU、zygote、network/audio utility 均按本轮 PGID 和命令行 `--type` / `--utility-sub-type` 归组。没有把其它桌面窗口或既有 Electron 算入。
 
 ### role 汇总与 dev → production 差值
 
@@ -94,11 +165,11 @@ python3 scripts/stratix-mem.py --root "$PWD" \
 | service 合计 | 203.17 / 121.50 | 0.167 | 136.07 / 99.61 | 0.267 | RSS -67.09 MiB（-33.02%）；PSS -21.88 MiB（-18.01%）；CPU +0.100 个百分点 |
 | Vite | 187.19 / 144.03 | 0.500 | 不常驻 | 不常驻 | 该 dev 常驻项消除 |
 | esbuild | 26.45 / 23.20 | 0.033 | 不常驻 | 不常驻 | 该 dev 常驻项消除 |
-| Electron | 未测 | 未测 | 未测 | 未测 | 见“缺口” |
-| Agent CLI 工作负载 | 未测 | 未测 | 未测 | 未测 | 见“缺口” |
-| **常驻总计** | **416.81 / 288.72** | **0.700** | **136.07 / 99.61** | **0.267** | **RSS -280.74 MiB（-67.35%）；PSS -189.11 MiB（-65.50%）；CPU -0.433 个百分点（-61.90%）** |
+| Electron 合计（8 进程） | 1,054.68 / 508.15 | 26.011 | 1,051.71 / 511.16 | 26.440 | RSS -2.96 MiB（-0.28%）；PSS +3.01 MiB（+0.59%）；CPU +0.429 个百分点 |
+| Agent CLI 工作负载（共享样本） | 395.62 / 353.31 | 2.798 | 395.62 / 353.31 | 2.798 | 同一样本，按口径差值为 0 |
+| **全量分项合成总计** | **1,867.11 / 1,150.18** | **29.508** | **1,583.41 / 964.09** | **29.505** | **RSS -283.70 MiB（-15.19%）；PSS -186.09 MiB（-16.18%）；CPU -0.004 个百分点（-0.01%）** |
 
-service 的 CPU 单列略有上升，而总 CPU 下降；单次空闲窗口适合作为本轮基线，不足以把 0.1 个百分点的差归因为稳定回归。
+原始 KiB 合计：dev RSS/PSS = 1,911,920 / 1,177,784，production = 1,621,408 / 987,224；对应差值 290,512 / 190,560 KiB。CPU 使用未四舍五入值求和，dev = 29.5083597921%，production = 29.5046533581%。service 的 CPU 单列略有上升，Electron 的 PSS/CPU 也有小幅反向变化；单次窗口适合作为基线，不足以把这些差归因为稳定回归。
 
 ### SQLite 内嵌口径与文件
 
@@ -108,22 +179,24 @@ service 的 CPU 单列略有上升，而总 CPU 下降；单次空闲窗口适�
 |---|---|---:|
 | dev | 临时 DATA_DIR 下 `stratix.db.sqlite` | 606,208 bytes（0.578 MiB） |
 | production | 临时 DATA_DIR 下 `stratix.db.sqlite` | 606,208 bytes（0.578 MiB） |
+| dev Electron | R1 独立临时 DATA_DIR 下 `stratix.db.sqlite` | 606,208 bytes（0.578 MiB） |
+| production Electron | R1 独立临时 DATA_DIR 下 `stratix.db.sqlite` | 606,208 bytes（0.578 MiB） |
 | 差值 | 同一空库初始化口径 | 0 bytes |
 
 ## 代码与样本复核
 
 - **重复 esbuild**：dev 进程树只观察到一个 esbuild，PPID 为 Vite；tsx 链没有另一个常驻 esbuild 可执行进程。本轮没有“重复 esbuild”证据，也不能把这个低 CPU 进程称为热点。
 - **watch / 轮询**：`scripts/dev.mjs:220` 直接启动 tsx，不是 `tsx watch`；Vite 自带开发期文件监听。`package.json:22` 另有 `dev:backend` 的 nodemon watch 入口，但它不是本次 `npm run dev` 对应链路，也未纳入样本。Vite 整进程窗口 CPU 为 0.500%，未单独插桩 watcher，不能归因成 watch 热点。production 样本没有 Vite、tsx watch、nodemon 或 esbuild 常驻。
-- **渲染预算**：本次 build 的 `main` 为 1,065.26 kB（gzip 323.77 kB），`phaser` 为 1,208.13 kB（gzip 332.22 kB），Vite 对二者发出 500 kB chunk 警告。这是构建体积证据；本轮未启动浏览器/Electron 做渲染 CPU、帧率或堆内存测量，因此不声称渲染运行时热点，也未优化它。
-- **SQLite 查询**：`src/stratix-gateway/service/storage.ts:399` 复用进程内初始化单例，本轮只见 service 内嵌库和一个初始化文件。没有查询次数、慢查询或逐语句 CPU 数据，不能称 SQLite 查询热点，更没有“已优化”的结论。
-- **production 静态路径**：`src/stratix-gateway/index.ts:385` 在 `STRATIX_SERVE_FRONTEND=1` 时直接托管 `dist/frontend`；`scripts/smoke-production.mjs:12` 直接启动编译后 gateway。本轮真实进程树与 smoke 均支持“不常驻 dev-only 进程”的结论。
+- **渲染预算**：本次 build 的 `main` 为 1,065.26 kB（gzip 323.77 kB），`phaser` 为 1,208.13 kB（gzip 332.22 kB），Vite 对二者发出 500 kB chunk 警告。R1 已实测 Electron renderer/GPU 的进程级 RSS/PSS/窗口 CPU，但没有帧率、长任务、堆内存或函数级插桩，不能把进程 CPU 直接归因为某个渲染热点，也未优化它。
+- **SQLite 查询**：`src/stratix-gateway/service/storage.ts:399` 复用进程内初始化单例，本轮只见 service / Electron 内嵌库和初始化文件。没有查询次数、慢查询或逐语句 CPU 数据，不能称 SQLite 查询热点，更没有“已优化”的结论。
+- **production 静态路径**：`src/stratix-gateway/index.ts:385` 在 `STRATIX_SERVE_FRONTEND=1` 时直接托管 `dist/frontend`；`scripts/smoke-production.mjs` 直接启动编译后 gateway。R1 让 smoke 子进程显式使用内部临时 `DATA_DIR` / `STRATIX_DATA_DIR` / `STRATIX_LOG_DIR`，并以宿主三变量指向空临时目录的真实运行验证：运行期间每 20ms 检查及结束后检查均为空。真实进程树与 smoke 均支持“不常驻 dev-only 进程”的结论。
 
-## 缺口
+## 仍存在的边界
 
-- **Electron 未测**：现有 Electron 启动还涉及构建主进程、窗口/CDP 和用户桌面会话；本轮没有安全隔离窗口样本，未把缺失值写成 0。
-- **Agent CLI 工作负载未测**：没有派发真实模型任务，也没有启动常驻 CLI；短暂的 `copilot --version` 探测不是工作负载，且已退出。Agent CLI 的 RSS/PSS/CPU 仍是缺口。
-- 本轮是启动后空闲基线，不覆盖高负载、长时间运行、浏览器渲染或多个客户端。
-- 临时 DATA_DIR 已按安全纪律删除；下列 JSON 是本轮原始留档，路径描述的是采样当时的临时目录。
+- Electron 与 Agent 已完成真实测量，不再是缺失值；但全量总计来自不同时间的角色样本合成，不是同一时刻全进程快照。Agent 由两侧共享一份样本，不能用来比较 UI 形态差异。
+- 本轮是窗口打开并稳定后的基线，不覆盖高负载、长时间运行、多 renderer、多个客户端或 Agent 工具调用密集型任务。Agent 样本是模型生成审查文本的真实工作负载，未调用工具。
+- 没有帧率、渲染函数、GPU 内部指标或 SQLite 慢查询数据；renderer/GPU 的进程级 CPU 不等于已定位热点，更没有完成对应优化。
+- 下列 JSON 是原始留档，路径描述采样当时的临时目录。进程已按本轮 PGID 清理；文档更新与数值校验完成后删除临时目录，不删除或回滚首轮误写的外部数据库。
 
 ## 原始 JSON
 

@@ -25,10 +25,13 @@ def read_text(path):
 def classify(exe, args, cwd=""):
     name = os.path.basename(exe).lower()
     lowered = args.lower()
+    command = os.path.basename(args.strip().split(maxsplit=1)[0]).lower() if args.strip() else ""
     if "electron" in name:
         return "客户端 Electron"
-    if name in {"kimi", "claude", "opencode"} or any(
-        f"/{agent}" in lowered for agent in ("kimi", "claude", "opencode")
+    if name in {"kimi", "kimi-code", "claude", "opencode"} or command in {
+        "kimi", "kimi-code", "claude", "opencode"
+    } or any(
+        f"/{agent}" in lowered for agent in ("kimi", "kimi-code", "claude", "opencode")
     ):
         return "Agent CLI"
     if "esbuild" in name or "esbuild" in lowered:

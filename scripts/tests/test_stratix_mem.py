@@ -34,6 +34,7 @@ class StratixMemTest(unittest.TestCase):
             (("node", "node node_modules/vite/bin/vite.js --port 18000", "/work/stratix"), "前端 Vite"),
             (("esbuild", "esbuild --service=0.28.0 --ping", "/work/stratix"), "构建器 esbuild"),
             (("kimi", "kimi --work /work/stratix", "/work/stratix"), "Agent CLI"),
+            (("node", "kimi-code", "/work/stratix"), "Agent CLI"),
             (("claude", "claude", "/work/stratix"), "Agent CLI"),
             (("opencode", "opencode", "/work/stratix"), "Agent CLI"),
         ]
