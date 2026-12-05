@@ -25,7 +25,7 @@ import type { Readable } from 'stream';
 
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
-import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace';
+import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
 import type { CliProcessHandle, ProcessFactory } from './transport';
 
 export interface NodeProcessFactoryOptions {

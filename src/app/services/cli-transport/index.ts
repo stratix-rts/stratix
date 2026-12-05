@@ -108,7 +108,7 @@ export {
   PID_NAMESPACE_GUARD_SCRIPT,
   PID_NAMESPACE_GUARD_SHELL,
   type PidNamespaceInvocation,
-} from './pid-namespace';
+} from './pid-namespace-command';
 
 export { createCliTransport, type CliTransportDeps } from './runtime';
 

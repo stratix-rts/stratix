@@ -4,7 +4,7 @@
  * 输入：无（自足单测；spawn 打桩，只观察「spawn 收到了什么」）。
  * 输出：jest 断言。
  * 禁止事项：
- *   1. 真拉 CLI —— 本单只验参数形状（真机 bwrap 另见 cli-transport-pid-namespace.integration.test.ts）；
+ *   1. 真拉 CLI —— 本单只验参数形状（真机 bwrap 另见 pid-namespace-process.test.ts）；
  *   2. 依赖 bwrap 存在 —— 纯合同单测在任何机器上都要能跑；
  *   3. 改动产品代码来迁就测试。
  */
@@ -24,7 +24,7 @@ import {
   PID_NAMESPACE_GUARD_SCRIPT,
   PID_NAMESPACE_GUARD_SHELL,
   type PidNamespaceInvocation,
-} from '../services/cli-transport/pid-namespace';
+} from '../services/cli-transport/pid-namespace-command';
 
 /**
  * 拿到 child_process 的**真模块对象**（不是 `import * as` 的命名空间副本 ——
