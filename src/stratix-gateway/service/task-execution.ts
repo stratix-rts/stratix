@@ -115,6 +115,14 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
  * PID namespace 隔离（@since task_244_02）：service worker 拉起的 CLI **默认**关进独立
  *   PID namespace（bwrap 包裹 + 内层守卫自检）—— 真实工厂显式带 `pidNamespace: true`。
  *   注入的 fake transport（`deps.createTransport`）不受影响：那是另一条路，本函数不碰。
+ *
+ * 进程回收边界（@since task_241）：本文件的 `pidNamespace: true` 同时也是**任务级回收边界** ——
+ *   每个 spawn 一个独立 ns ⇒ ns 的 init 退出时，内核把 ns 内**所有**进程一起收掉
+ *   （含 worker 用 setsid / nohup / double-fork 拉起、已经换了进程组的后代）；
+ *   配合 runtime 的**有界 KILL 兜底**（TERM 之后边界仍不退出 ⇒ SIGKILL），
+ *   四条终态路径（正常 / 非零 / 取消 / 超时）都不会留下监听端口或孤儿进程。
+ *   边界只作用于**本任务自己的 ns** ⇒ owner dev 与并行角色任务不受影响。
+ *   真机证据见 `reports/weak-model/task-241.md` 与 `src/app/__tests__/task-process-cleanup.test.ts`。
  */
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
