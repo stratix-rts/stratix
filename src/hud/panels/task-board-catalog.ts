@@ -13,6 +13,15 @@ import type { CharacterTask, TaskStatus, WorldState } from '../../core/types';
 export const RECENT_COMPLETED_LIMIT = 20;
 export const TASK_BOARD_VIEWS = ['active', 'done', 'failed'] as const;
 
+/**
+ * 「进行中」的相位集合（@since task_236）：任务看板「进行中」列与 RTS 顶栏「当前任务」共用这一份定义。
+ *
+ * why 不复用 @stratix/task-engine 的 isActiveTaskStatus：它把 queued 也算 active，
+ *   而 queued 在看板上属于「待完成」列 —— 顶栏不能因此把排队任务说成"正在做"。
+ *   终态（completed / failed / cancelled）两处都不显示。
+ */
+export const ONGOING_TASK_STATUSES: readonly TaskStatus[] = ['running', 'awaiting_approval'];
+
 export type TaskBoardColumnId = 'queued' | 'running' | 'completed' | 'failed';
 
 export interface TaskBoardCardModel {
@@ -77,14 +86,12 @@ export const TASK_BOARD_STATUS_LABELS: Readonly<Record<TaskStatus, string>> = {
 /** 依赖失败/取消优先于自身 queued 等相位，进入异常阻断列。 */
 export function taskBoardColumn(result: TaskResultEnvelope): TaskBoardColumnId {
   if (result.blockedBy) return 'failed';
-  switch (result.status) {
-    case 'queued': return 'queued';
-    case 'running':
-    case 'awaiting_approval': return 'running';
-    case 'completed': return 'completed';
-    case 'failed':
-    case 'cancelled': return 'failed';
-  }
+  const status = result.status;
+  // 「进行中」只有一份定义（ONGOING_TASK_STATUSES），看板列与顶栏当前任务据此对齐。
+  if (ONGOING_TASK_STATUSES.includes(status)) return 'running';
+  if (status === 'queued') return 'queued';
+  if (status === 'completed') return 'completed';
+  return 'failed';
 }
 
 function taskMetadata(state: WorldState | null, taskId: string): CharacterTask | null {
