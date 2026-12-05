@@ -18,6 +18,7 @@ import type { Bounds, Point } from '../../core/types';
 import { CAMERA_METRICS } from '../theme';
 
 import {
+  DEFAULT_WORLD_BOUNDS,
   DEFAULT_ZOOM_LIMITS,
   clampCameraCenter,
   clampZoom,
@@ -78,6 +79,29 @@ export function overviewPose(
     bounds
   );
   return { center, zoom };
+}
+
+/**
+ * 场景**初始位姿**：全景（与 ESC 归位 / 进副本仪式归位同一份 overviewPose）。
+ *
+ * why 单独一个入口（@since v3.3，task_210_06 / R6）：
+ *   场景首次装配相机时用的初态，过去是「世界正中 + zoom=1」（CameraController 的默认值），
+ *   那不是全景 —— 战场比视口大得多时，zoom=1 的视口只盖住世界正中一小块，
+ *   散落在世界别处的任务建筑（实测 x=532..887 / y=96..384）在首屏**一栋都看不见**。
+ *   进副本仪式的「相机归位」救不了首屏：开机直接进战场（scene data 为空 ⇒ instanceId=null）
+ *   根本不演仪式 ⇒ 首屏只能靠**初始位姿本身**是全景。
+ *   首屏与回全景必须**同源**（同一个 overviewPose），否则两处口径一漂，首屏又对不上。
+ *
+ * 视口退化（宽高非正 / 非有限 —— Phaser 尚未完成布局）时返回 null：
+ *   交回 CameraController 的默认位姿兜底，绝不把一个「除以 0」的缩放写进相机。
+ */
+export function sceneInitialPose(
+  viewport: Viewport,
+  bounds: Bounds = DEFAULT_WORLD_BOUNDS
+): CameraPose | null {
+  if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return null;
+  if (viewport.width <= 0 || viewport.height <= 0) return null;
+  return overviewPose(viewport, bounds);
 }
 
 /**

@@ -112,6 +112,7 @@ import {
   overviewPose,
   rubberBandDisplay,
   rubberBandOffset,
+  sceneInitialPose,
   zoomWithUserLimits,
   type CameraPose,
   type ClickStamp,
@@ -479,6 +480,18 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.view = new CameraController(this.cameras.main, {
       viewport: () => ({ width: this.scale.width, height: this.scale.height }),
       worldBounds: DEFAULT_WORLD_BOUNDS,
+      // 初始位姿 = 全景（@since v3.3，task_210_06 / R6）：
+      //   why：过去的初态是「世界正中 + zoom=1」（CameraController 的默认值），那不是全景 ——
+      //   战场（3200×2400）远大于视口，zoom=1 的视口只盖住世界正中一小块，
+      //   散落在世界左上区的任务建筑（实测 x=532..887 / y=96..384）首屏**一栋都看不见**
+      //   （真实服务 + 真实 UI 探针实证：scrollX=1000/scrollY=825/zoom=1 ⇒ 建筑屏幕坐标为负）。
+      //   首屏不能指望「进副本仪式」的相机归位兜底：开机直接进战场时 scene data 为空
+      //   ⇒ instanceId=null ⇒ 仪式不演 ⇒ 首屏位姿只能由**初始装配**决定。
+      //   how：直接复用 overviewPose（唯一全景入口）与 CameraController 的 initial 位姿写入口，
+      //   不另写一套缩放/钳制公式；只在初始装配时设一次 ——
+      //   syncTasks / 每帧都不碰相机（不抢用户镜头），仪式 / ESC 归位 / 拖拽 / 缩放 /
+      //   导演模式 / camera.moved 上报语义一律不变。
+      initial: sceneInitialPose(this.viewport(), DEFAULT_WORLD_BOUNDS) ?? undefined,
       // 姿态变化两路消费：上报总线（camera.moved 合并窗口）+ 喂单位层（task_062：名字
       // 标签/气泡的低缩放自动隐藏阈值要读 zoom；只存值，可见性裁决在 presence tick）。
       onChange: (pose) => {
