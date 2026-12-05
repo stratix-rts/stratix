@@ -205,9 +205,11 @@ R1 transcript（`~/.claude/projects/…task-1796511854840-6-worktree/f81cec4d-�
 - 兜底延迟固定 2s：CLI 需在 2s 内优雅收尾；超过则被 SIGKILL（有意取舍，不是缺陷）。
 - 兜底定时器未 `unref()`：若调用方**永不消费**事件流，Node 事件循环最多多挂 2s；正常消费路径由 `finally` 撤销。
 
-## 11. 父会话最终复核（留空，由父会话填写）
+## 11. 父会话最终复核
 
-- 合同 5 suites：R2 实跑 5 passed / 56 tests / 0 skipped。
-- 三向 typecheck：R2 实跑 3/3 exit 0。
-- `git diff --check 4f8a03d8…HEAD`：R2 实跑无输出。
-- 全量 Jest、越界判定、G2 结论：**以父会话为准**。
+- 父会话独立复跑合同 5 suites：**56 passed / 0 failed / 0 skipped**；真 bwrap 四路、并行隔离与 KILL 兜底均实际命中。
+- 父会话全量 Jest：**464 suites passed / 1 skipped；7077 tests passed / 19 skipped / 0 failed**（7096 total），耗时 152.666s。
+- 父会话三向 typecheck：`npm run typecheck`、`typecheck:app`、`typecheck:tests` 均 exit 0。
+- `git diff --check 4f8a03d8…HEAD` 通过；G2 写范围 passed，越界 0。
+- 最终 `git status` 干净；父会话残留扫描无 `stratix-t241` / `task-process-cleanup` 进程。
+- 一次通过=否（R1 20 分钟 timeout），外部返修 1 轮；实际 Harness=Claude Code 2.1.337，主模型=MiniMax-M3.1-Flash。
