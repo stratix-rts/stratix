@@ -545,6 +545,17 @@ export interface DetectAllAgentsOptions extends DetectAgentOptions {
   readonly targets?: readonly AgentDetectionTarget[];
   /** 逐条回调：每探测完一项立刻调用（首启引导据此渐进展示）。 */
   readonly onResult?: (result: DetectedAgent) => void;
+  /**
+   * 逐条**读回**回调（@since task_217_03_01）：每探测完一项立刻调用，携带完整读回
+   * （detection + 安装来源分类 + 有界脱敏诊断）。
+   *
+   * why 与 onResult **并存**而不是替换它：onResult 是既有消费面（写 WorldState.detectedAgents），
+   *   读回只给需要「本机事实」（Adapter Manifest 投影）的调用方按需取用。
+   *   既有调用方零改动 —— 这是兼容扩展，不是改契约。
+   * why 逐条给而不等整轮结束：与本文件「不等全部结束就出结果」的既有纪律一致
+   *   （Manifest 的本机事实字段随探测逐条落位，不搞批量回填）。
+   */
+  readonly onReadback?: (readback: AgentProbeReadback) => void;
   /** 日志回调；缺省打到 console.log（真机跑一次就能看到探测日志）。 */
   readonly logger?: (line: string) => void;
   /** 取消信号：置为 aborted 后不再开始下一项（当前正在跑的那条由它自己的超时兜底）。 */
@@ -567,9 +578,13 @@ export async function detectAllAgents(options: DetectAllAgentsOptions): Promise<
       logger(`[agent-detector] 已取消，跳过剩余 ${targets.length - results.length} 项`);
       break;
     }
-    const result = await detectAgent(target, options);
+    const readback = await detectAgentReadback(target, options);
+    const result = readback.detection;
     results.push(result);
     // 先回调再记日志：回调方（写状态 → 广播）先于日志看到结果，顺序不纠结，但固定下来好排查。
+    // 读回回调排在 onResult 之前：读回里带着本机事实（路径 / 安装来源 / 诊断），
+    //   先到者（Manifest 投影）先于状态写入方看到同一份读回，避免两边看到的事实版本不一致。
+    options.onReadback?.(readback);
     options.onResult?.(result);
     logger(formatDetectionLog(result));
   }

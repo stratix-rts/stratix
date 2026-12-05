@@ -79,6 +79,7 @@ import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/ser
 import { createMcpHttpRouter } from './mcp/transport/http';
 import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
+import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
@@ -391,6 +392,9 @@ export async function startGatewayService(
     }));
   }
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);
+  // Adapter Manifest 只读投影（task_217_03_01）：复用 booted.detection 那一轮探测的读回，
+  //   **不另跑 CLI**（重跑会和健康监测抢 PATH）；探测缺席（detectAgents=false）⇒ 503 结构化 unavailable。
+  app.use('/api/agents', createAgentManifestRoutes(booted.detection));
   app.use('/api/skills', skillRoutes);
   app.use('/api/atlas', createAtlasRoutes({
     projection: booted.atlas,
