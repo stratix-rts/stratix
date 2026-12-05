@@ -76,19 +76,19 @@ claude -p --bare --strict-mcp-config \
 
 | 文件 | 内容 |
 |---|---|
-| `answer.md` | 内层最终答案原文，由 `jq -r '.result' raw-output.txt` 机械提取，未改字（提取结果 md5 与原始 JSON 中 `result` 字段一致） |
+| `answer.md` | 内层最终答案原文，由 `jq -r '.result' raw-output.txt` 机械提取，随后**仅做行尾空白清理**（删除每行行尾空格）；正文文字、行序与内容一字未改。规范化（每行 `rstrip` + 整体 `strip`）后与原始 JSON 的 `result` 字段完全一致：两侧规范化内容 md5 同为 `00ba76829bce3bed65325bad75117fe9`（原始 `result` 字段未清理时的 md5 为 `feac1cadf1611b670a5a4407e469641b`，差异仅为那 4 处行尾空格） |
 | `raw-output.txt` | `claude -p --output-format json` 的 stdout 原始字节（2646 B），未改写 |
 | `stderr.txt` | stderr 原始字节（77 B），未改写 |
 | `metadata.json` | 固定 15 字段的元数据，时间/耗时/退出码/用量/成本均取自实测 |
 | `report.md` | 本文件 |
 
-答案篇幅（机械统计）：非空白字符 395，字面长度 407 字符 —— 由内层模型自行控制，外层未做任何裁剪或补写。
+答案篇幅（机械统计）：非空白字符 395；原始 `result` 字段字面长度 407 字符，`answer.md` 清理行尾空白后为 399 字符（加结尾换行共 400 字符 / 963 字节）—— 由内层模型自行控制，外层未做任何裁剪或补写。
 
-**关于 `git diff --check`**：在本工作区（文件尚未 stage）执行 `git diff --check` 通过，退出码 0。若评审方先行 `git add` 再检查，`answer.md` 的第 1–4 行会被报为 `trailing whitespace` —— 这是内层模型 markdown 硬换行所用的两个尾随空格，属于答案原文的组成部分。按"内层答案仅做机械提取、不改字"的要求，这 4 处尾随空格被原样保留，未做裁剪；`report.md` / `metadata.json` / `raw-output.txt` / `stderr.txt` 四个文件均无任何空白告警。
+**关于 `git diff --check`（R2 修订）**：R1 交付的 `answer.md` 第 1–4 行保留了内层模型 markdown 硬换行所用的两个尾随空格，父聚合在 `git diff --check origin/master...HEAD` 上报出 4 处 `trailing whitespace`（R1 自身只在工作区执行 `git diff --check`，未检查已提交区间，故未发现）。R2 按父聚合要求删除 `answer.md` 全部行尾空格，未改动任何文字、顺序或内容；`raw-output.txt` 保持原始字节不动（与 R1 的 git blob 逐字节一致）。复核结果：`git diff --check d46e344daaaca8be6d805af8e095c1016053846b..HEAD` 通过，退出码 0；`report.md` / `metadata.json` / `raw-output.txt` / `stderr.txt` 四个文件均无任何空白告警；答案内容未重跑模型、未重新请求。
 
 ## 6. 隔离与合规自查
 
 - 本次仅写入 `reports/model-eval/task-218/cc-minimax/`（仓库内唯一改动）；临时产物只在 `/tmp/cc-minimax-cfg`、`/tmp/cc-minimax-run`。
 - 未读取任何其它 `task-218` 组目录，未读取 `/home/hotjp/Work/stratix-docs/reports/model-eval/` 下的既有答案。
 - 未 push / PR / merge / rebase / amend，未写主检出、其他 worktree 或 `.long-run-agent/`。
-- 内层答案只做机械提取，外层零改写、零补答。
+- 内层答案只做机械提取 + 行尾空白清理，外层零改写、零补答。
