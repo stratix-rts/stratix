@@ -147,3 +147,28 @@ describe('组合根订阅与恢复', () => {
     expect(SOURCE.slice(pagehide)).toContain('stopRtsOverviewChrome();');
   });
 });
+
+describe('统一搜索下的 RTS overview 回归', () => {
+  test('生产只保留统一焦点协调器，pagehide 清理且未引入 project.exit', () => {
+    expect(SOURCE).toContain('const worldFocusNavigation = createWorldFocusNavigation');
+    expect(SOURCE).not.toContain('const focusDemoTarget');
+    expect(SOURCE).toContain('projectOverview: (state) => projectOverviewItems(state)');
+    const pagehide = SOURCE.indexOf("'pagehide'");
+    expect(SOURCE.slice(pagehide)).toContain('worldFocusNavigation.dispose();');
+    const search = SOURCE.indexOf('focusSearch: {');
+    expect(search).toBeGreaterThan(-1);
+    expect(SOURCE.slice(search, SOURCE.indexOf('taskStats:', search))).not.toContain('project.exit');
+  });
+
+  test('仅 demoPlayback 开启结果信封回放，Atlas 保持默认任务存在性检查', () => {
+    const atlas = SOURCE.indexOf('const onAtlasFocus');
+    const playback = SOURCE.indexOf('const demoPlayback');
+    const playbackEnd = SOURCE.indexOf('characterName:', playback);
+    expect(atlas).toBeGreaterThan(-1);
+    expect(playback).toBeGreaterThan(atlas);
+    expect(playbackEnd).toBeGreaterThan(playback);
+    expect(SOURCE.slice(atlas, playback)).not.toContain("source: 'result-envelope'");
+    expect(SOURCE.slice(playback, playbackEnd)).toContain("source: 'result-envelope'");
+    expect(SOURCE.match(/source: 'result-envelope'/g)).toHaveLength(1);
+  });
+});
