@@ -51,7 +51,11 @@ export interface CaptureTaskEngineBuildEvidenceOptions {
   /** 直接指定包目录（测试 fixture / 多检出版本运维）。提供时跳过自动定位。 */
   readonly packageDir?: string;
   readonly env?: NodeJS.ProcessEnv;
-  /** 覆盖默认定位器（测试用）；返回 null 表示无法定位。 */
+  /**
+   * 覆盖默认定位器（测试用）。
+   * 返回 null 表示**无法定位**（→ package-unresolved / fresh=null），不会回落默认定位器；
+   * 不提供该选项（undefined）时才使用默认定位器。
+   */
   readonly resolvePackageDir?: () => string | null;
 }
 
@@ -192,7 +196,18 @@ export function captureTaskEngineBuildEvidence(
   const env = options.env ?? process.env;
   let packageDir: string | null;
   try {
-    packageDir = options.packageDir ?? options.resolvePackageDir?.() ?? resolveTaskEnginePackageDir(env);
+    // 定位契约（task_242）：显式 null 与「未提供」是两种语义，不得用 ?? 混为一谈。
+    //   packageDir 显式给出   → 以它为准；
+    //   resolvePackageDir 提供 → 用它的返回值（null = 无法定位 = package-unresolved），
+    //                            **不得**回落默认定位器，否则本机可解析包时会把「未定位」洗成 fresh；
+    //   未提供注入解析器（undefined）→ 走默认定位器。
+    if (options.packageDir !== undefined) {
+      packageDir = options.packageDir;
+    } else if (options.resolvePackageDir !== undefined) {
+      packageDir = options.resolvePackageDir() ?? null;
+    } else {
+      packageDir = resolveTaskEnginePackageDir(env);
+    }
   } catch {
     packageDir = null;
   }
