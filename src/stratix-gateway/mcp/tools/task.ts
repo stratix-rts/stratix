@@ -16,6 +16,11 @@
  * @since v3.8（task_143）**mission_id 存在性先验**：派单前查名册 —— 编组任务不存在时拒收
  *   （mission_not_found / 不可重试 / hint 指 mission_create 或 snapshot），零副作用（不建单不派活）。
  *   why：此前 mission_id 是裸通道（假 id 照收、任务照跑、终态回报静默蒸发，评估报告 r4 P1）。
+ * @since task_201_05 **顶层未知字段运行期拒收**：schema 的 additionalProperties: false 此前只写在
+ *   文档上 —— 运行期没有 schema 校验器（server.ts 只广播 schema，不做入参校验），调用方把
+ *   mission_id 手滑成 camelCase 的 missionId 会被静默忽略：任务照派、照跑、照 completed，
+ *   但 mission 关联键从未落库，父聚合永远等不到终态回报。现在 handler 入口先对齐
+ *   ASSIGN_TOP_FIELDS 白名单，未知字段一律 invalid_arguments 零副作用拒收。
  */
 
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
@@ -69,6 +74,33 @@ const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
+
+/**
+ * assign 顶层字段词表 —— schema `additionalProperties: false` 的运行期落地。
+ * why 必须有这道门：运行期没有 schema 校验器，schema 是否被遵守取决于客户端自觉；
+ *   不设门 = camelCase 手滑（missionId）静默透传，任务照派但 mission 关联丢失，
+ *   父聚合永远等不到终态回报（task_201_05 真实事故：任务 completed、G2 passed、mission 卡 running）。
+ * why 不做 camelCase 静默兼容：schema 写的是哪个键就用哪个 —— 兼容等于教调用方继续写错，
+ *   且两套键名会慢慢漂移出第二套事实合同。
+ * why idempotencyKey / idempotency_key 双键都在词表里：双键是既有公开合同（历史调用方两种
+ *   都可能在用，两者一致时任意一个生效），不是 camelCase 手滑 —— 与 missionId 情形不同类。
+ */
+const ASSIGN_TOP_FIELDS = [
+  'character',
+  'prompt',
+  'mission_id',
+  'timeout_ms',
+  'idle_timeout_ms',
+  'max_output_events',
+  'workspace',
+  'allowedPaths',
+  'forbiddenPaths',
+  'verificationCommands',
+  'origin',
+  'idempotencyKey',
+  'idempotency_key',
+  'driver',
+] as const;
 
 function assignmentReceipt(
   task: CharacterTask | PersistedTaskRecord,
@@ -164,7 +196,7 @@ export const taskAssignTool: ToolSpec = {
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法）。',
+    'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -182,7 +214,7 @@ export const taskAssignTool: ToolSpec = {
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。',
       },
       timeout_ms: {
         type: 'integer',
@@ -261,6 +293,16 @@ export const taskAssignTool: ToolSpec = {
   ],
   readOnly: false,
   handler: async (args, host) => {
+    // ⓪ 顶层未知字段拒绝（task_201_05）：先于一切读取与副作用 —— 此刻连世界态都还没读，
+    //    拒收天然零副作用（不建单、不派 CLI、不动 mission）。词表依据见 ASSIGN_TOP_FIELDS。
+    const unknownTopField = Object.keys(args).find(
+      (key) => !ASSIGN_TOP_FIELDS.includes(key as (typeof ASSIGN_TOP_FIELDS)[number])
+    );
+    if (unknownTopField) {
+      throw new McpToolError('invalid_arguments', `参数 ${unknownTopField} 不是已知字段`, {
+        hint: `本工具只接受这些参数：${ASSIGN_TOP_FIELDS.join(' / ')}；键名逐字按 schema 写（编组关联是 mission_id，camelCase 的 missionId 不做静默兼容）`,
+      });
+    }
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
