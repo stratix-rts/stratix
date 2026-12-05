@@ -253,6 +253,8 @@ import { ENTRY_PATH_DEPTH } from '../entry-paths';
 //   动态 import：加载失败不炸启动，只是没有代码源 ⇒ 战场静默回落 sheet 路由。
 import { loadProductionCodeFxSources } from '../fx/code-fx-sources';
 import { createAgentChatService, resolvePeerTurnTimeoutMs, type AgentChatService } from '../services/agent-chat-service';
+// Agent 能力清单读取口（@since task_217_03_02）：读 service 的只读投影（GET /api/agents/manifests）。
+import { createAgentManifestClient } from '../services/agent-manifest-client';
 import { createBrowserAppearanceEnvironment } from '../services/appearance-environment';
 import { createPhaserPreviewGame } from '../services/appearance-preview-game';
 import { createAppearancePreviewService } from '../services/appearance-preview-service';
@@ -554,6 +556,10 @@ async function boot(): Promise<void> {
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
   const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
+  // Agent 能力清单读取口（@since task_217_03_02）：角色屏「能力」tab 的数据源。
+  //   真相在**同一台 service** 的只读投影（GET /api/agents/manifests）——
+  //   探测缺席时 service 返 503，客户端原样抛错，屏显示真实原因 + 重试入口。
+  const agentManifests = createAgentManifestClient({ baseUrl: serviceBaseUrl });
   const backendPreferences = createBackendPreferencesClient({ baseUrl: serviceBaseUrl });
   // 首帧前完成后端读取与一次性迁移；失败只短时降级，服务恢复后刷新会重试。
   await backendPreferences.getContext().catch((error: unknown) => {
@@ -936,6 +942,8 @@ async function boot(): Promise<void> {
     // task_061：成长看板数据口（角色屏「成长」tab + 全场总览排行；非 Electron = 各方法
     // null 降级 —— 看板区块引导语，不拆屏可用性）。
     growth: makeGrowthStatsPort(expEventsPort, taskRecordsPort),
+    // task_217_03_02：Agent 能力清单读取口（角色屏「能力」tab）—— 与其它只读口同基址（同一台 service）。
+    agentManifests,
     // task_095：会话历史的读取口 —— 会话面板「历史抽屉」的两路真 IO
     //   （角色对话历史走 preload 通道；会话事件流走 service 的只读 REST）。
     //   service 基址：远程模式从 world-sync 端点换协议得出（同一台 service）；

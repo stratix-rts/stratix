@@ -3,8 +3,8 @@
  *
  * 事件委托只挂在稳定 chrome 上；具体草稿写入、命令派发与重渲染由组件提供的 handlers 执行。
  */
-import { GROWTH_RANK_MODES, type GrowthRankMode } from './growth-catalog';
 import type { CharacterEditorTab } from './character-screen-templates';
+import { GROWTH_RANK_MODES, type GrowthRankMode } from './growth-catalog';
 
 export interface CharacterScreenEventHandlers {
   readonly backToMain: () => void;
@@ -20,6 +20,8 @@ export interface CharacterScreenEventHandlers {
   readonly renameCharacter: () => void;
   readonly randomizeAppearance: () => void;
   readonly saveAppearance: () => void;
+  /** 能力清单读取失败后的显式重试（@since task_217_03_02）。 */
+  readonly retryCapabilities: () => void;
   readonly onChange: (ev: Event) => void;
   readonly onInput: (ev: Event) => void;
 }
@@ -52,7 +54,7 @@ export function handleCharacterScreenClick(ev: Event, handlers: CharacterScreenE
   const tabButton = target.closest('[data-role="editor-tab"]');
   if (tabButton) {
     const tab = tabButton.getAttribute('data-tab');
-    if (tab === 'profile' || tab === 'persona' || tab === 'appearance' || tab === 'growth') {
+    if (tab === 'profile' || tab === 'persona' || tab === 'appearance' || tab === 'growth' || tab === 'capabilities') {
       handlers.switchEditorTab(tab);
     }
     return;
@@ -87,6 +89,7 @@ export function handleCharacterScreenClick(ev: Event, handlers: CharacterScreenE
     return;
   }
   if (target.closest('[data-action="save-appearance"]')) handlers.saveAppearance();
+  if (target.closest('[data-action="retry-capabilities"]')) handlers.retryCapabilities();
 }
 
 /** 绑定一次稳定 ShadowRoot；内容区重渲染不会累积监听器。 */

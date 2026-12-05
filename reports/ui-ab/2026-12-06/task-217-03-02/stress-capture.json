@@ -1,0 +1,29 @@
+{
+  "a": {
+    "result": {
+      "cards": 32,
+      "rows": 0,
+      "bodyWidth": 1440,
+      "viewport": 1440
+    },
+    "errors": []
+  },
+  "b": {
+    "result": {
+      "cards": 32,
+      "rows": 6,
+      "bodyWidth": 1440,
+      "viewport": 1440
+    },
+    "errors": []
+  },
+  "empty": {
+    "result": {
+      "cards": 1,
+      "rows": 0,
+      "bodyWidth": 1440,
+      "viewport": 1440
+    },
+    "errors": []
+  }
+}

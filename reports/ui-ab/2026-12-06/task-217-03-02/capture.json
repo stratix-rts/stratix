@@ -1,0 +1,75 @@
+{
+  "normal": {
+    "a-baseline": {
+      "tabs": [
+        "profile",
+        "persona",
+        "appearance",
+        "growth"
+      ],
+      "cards": 6,
+      "rows": [],
+      "error": null,
+      "bodyWidth": 1440,
+      "viewportWidth": 1440
+    },
+    "b-candidate": {
+      "tabs": [
+        "profile",
+        "persona",
+        "appearance",
+        "growth",
+        "capabilities"
+      ],
+      "cards": 6,
+      "rows": [
+        {
+          "key": "harness",
+          "text": "Harness claude（stdout: jsonl） 实测 说明 启动路径：/home/hotjp/.local/share/mise/command-wrappers/bin/claude安装来源：mise（实测）认证方式：未记录（未记录）口径：which 实测定位（探测读回）"
+        },
+        {
+          "key": "version",
+          "text": "版本 2.1.337 实测 说明 口径：版本命令实测解析（parseVersion）"
+        },
+        {
+          "key": "drivability",
+          "text": "可指挥性 可指挥（实测） 实测 说明 口径：`claude -p` + `--output-format stream-json --verbose` 实测可指挥（G1/G2b/G3 exit 0）；无 --verbose 时 stream-json 直接 exit 1（G2a 反证）；stderr 每轮 unrecognized_model 提示不影响调用。证据：reports/agent-compat/task-217-01/probe.json#vendors.glm_on_claude_code.calls.G1_headless_json证据：reports/agent-compat/task-217-01/probe.json#vendors.glm_on_claude_code.calls.G2b_stream_verbose证据：reports/agent-compat/task-217-01/probe.json#vendors.glm_on_claude_code.calls.G2a_stream_no_verbose证据：src/app/__tests__/cli-transport-adapters.test.ts"
+        },
+        {
+          "key": "final-output",
+          "text": "最终结构化输出 实测有终局结构化输出 实测 说明 口径：result 信封实测（result=PONG-217-GLM、subtype=success、is_error=false）收尾；result 文本不重复上送成 message（assistant 已带同段文本）。`--json-schema` 旗标仅在 help 可见（documented），本轮未实测。证据：src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-result-json-2.1.337-glm-5.3-flash.json证据：reports/agent-compat/task-217-01/probe.json#vendors.glm_on_claude_code.capabilities"
+        },
+        {
+          "key": "vision",
+          "text": "视觉 未记录 未记录 说明 口径：未探测（task_217_01 记录 vision=unknown），不冒充其它状态。"
+        },
+        {
+          "key": "design-review",
+          "text": "设计评审资格 不可承担视觉评审 未记录 说明 依据：视觉能力未记录（unknown），没有实测证据口径：未探测（task_217_01 记录 vision=unknown），不冒充其它状态。"
+        }
+      ],
+      "error": null,
+      "bodyWidth": 1440,
+      "viewportWidth": 1440
+    }
+  },
+  "failure": {
+    "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+    ],
+    "cards": 6,
+    "rows": [],
+    "error": "读取失败：读取 Agent 能力清单失败：本进程未启用本地 CLI agent 探测（detectAgents=false）—— 没有可投影的探测事实。",
+    "bodyWidth": 1440,
+    "viewportWidth": 1440
+  },
+  "errors": {
+    "a-baseline": [],
+    "b-candidate": [],
+    "failure": []
+  }
+}

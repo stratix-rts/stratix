@@ -69,6 +69,7 @@ import { readSoundVolume } from '../sound-engine';
 import { demoMode } from '../theme/demo-mode';
 import { defineStratButton } from '../widgets/strat-button';
 
+import type { AgentManifestPort } from './agent-manifest-port';
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { mountCharacterScreen } from './character-screen';
 import type { CustomAgentsPort } from './custom-agents-port';
@@ -179,6 +180,11 @@ export interface MainScreenOptions {
    * 缺省 = 引导语降级（非 Electron 场景），不拆屏可用性。
    */
   readonly growth?: GrowthStatsPort | null;
+  /**
+   * Agent 能力清单端口（@since task_217_03_02）：角色屏「能力」tab 的数据源（Adapter Manifest 只读投影）。
+   * 缺省 = 能力区降级成「能力信息未接上」（与 appearance / growth 同口径：不拆屏可用性）。
+   */
+  readonly agentManifests?: AgentManifestPort | null;
   /**
    * 自定义 agent 注册端口（@since v3.32，task_056）：设置屏的注册管理组（查看 / 移除，
    * 新增入口在向导）。缺省 = 不显示该组（非 Electron 降级）。
@@ -441,6 +447,8 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       const unmountCharacter = mountCharacterScreen(adapter, shell.panel, {
         appearance: options.appearance,
         growth: options.growth,
+        // 能力清单端口（@since task_217_03_02）：与 appearance / growth 同款注入 —— 没给 = 能力区降级。
+        agentManifests: options.agentManifests,
       });
       unmountSubScreen = () => {
         unmountCharacter();

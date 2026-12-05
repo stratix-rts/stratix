@@ -12,6 +12,12 @@ import {
 import { EMPTY_STATE_TAG } from '../components/empty-state/empty-state';
 import { GROWTH_CHART_TAG } from '../components/growth-chart/growth-chart';
 import { escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
+
+import type {
+  AgentCapabilityClaim,
+  AgentCapabilityEvidenceStatus,
+  AgentManifestView,
+} from './agent-manifest-port';
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { lockedCategoryBadge } from './appearance-unlock-catalog';
 import {
@@ -35,9 +41,9 @@ import {
 } from './growth-catalog';
 import { presetsForKind } from './persona-presets';
 
-export type CharacterEditorTab = 'profile' | 'persona' | 'appearance' | 'growth';
+export type CharacterEditorTab = 'profile' | 'persona' | 'appearance' | 'growth' | 'capabilities';
 
-/** tab 定义（渲染序即声明序：档案 / 人设 / 形象 / 成长）。 */
+/** tab 定义（渲染序即声明序：档案 / 人设 / 形象 / 成长 / 能力）。 */
 export const CHARACTER_EDITOR_TABS: readonly {
   readonly id: CharacterEditorTab;
   readonly label: string;
@@ -46,6 +52,8 @@ export const CHARACTER_EDITOR_TABS: readonly {
   { id: 'persona', label: '人设' },
   { id: 'appearance', label: '形象' },
   { id: 'growth', label: '成长' },
+  // 「能力」tab（@since task_217_03_02）：Adapter Manifest 的人读能力表。
+  { id: 'capabilities', label: '能力' },
 ];
 
 export interface CharacterGrowthDetail {
@@ -213,6 +221,285 @@ export function renderCharacterGrowthTab(input: CharacterGrowthTemplateInput): s
           </div>
         </div>
       `;
+}
+
+/* ============================================================================
+ * 能力 tab（@since task_217_03_02）：Adapter Manifest → 人读能力表
+ * ========================================================================== */
+
+/** 证据状态 → 中文标签（五值词表；unknown 显式说「未记录」，不许留白或编值）。 */
+export const CAPABILITY_EVIDENCE_LABELS: Readonly<Record<AgentCapabilityEvidenceStatus, string>> = {
+  verified: '实测',
+  documented: '仅文档',
+  unknown: '未记录',
+  unsupported: '不支持',
+  blocked: '已阻塞',
+};
+
+/** 证据状态 → 中文标签（词表外的值按「未记录」兜底 —— 展示层不许崩）。 */
+export function capabilityEvidenceLabel(status: AgentCapabilityEvidenceStatus): string {
+  return CAPABILITY_EVIDENCE_LABELS[status] ?? CAPABILITY_EVIDENCE_LABELS.unknown;
+}
+
+/** 可指挥性结论短语（按证据状态说话，不按模型名说话）。 */
+function drivabilityVerdict(status: AgentCapabilityEvidenceStatus): string {
+  switch (status) {
+    case 'verified': return '可指挥（实测）';
+    case 'documented': return '可指挥（仅文档）';
+    case 'unsupported': return '不可指挥';
+    case 'blocked': return '受阻（已知阻塞）';
+    case 'unknown':
+    default: return '未记录';
+  }
+}
+
+/** 最终结构化输出结论短语。 */
+function structuredOutputVerdict(status: AgentCapabilityEvidenceStatus): string {
+  switch (status) {
+    case 'verified': return '实测有终局结构化输出';
+    case 'documented': return '仅文档描述';
+    case 'unsupported': return '明确没有';
+    case 'blocked': return '已知阻塞';
+    case 'unknown':
+    default: return '未记录';
+  }
+}
+
+/** 视觉结论短语。 */
+function visionVerdict(status: AgentCapabilityEvidenceStatus): string {
+  switch (status) {
+    case 'verified': return '支持视觉输入（实测）';
+    case 'documented': return '仅文档提及';
+    case 'unsupported': return '不支持视觉输入';
+    case 'blocked': return '已知阻塞';
+    case 'unknown':
+    default: return '未记录';
+  }
+}
+
+/** 设计评审资格裁决结果。 */
+export interface DesignReviewEligibility {
+  /** 能不能承担视觉 / 设计评审（**只**由 vision 的证据状态决定）。 */
+  readonly eligible: boolean;
+  /** 人读结论。 */
+  readonly label: string;
+  /** 为什么（资格成立 / 不成立都要说理由）。 */
+  readonly reason: string;
+}
+
+/**
+ * 设计评审资格的**纯函数**裁决（@since task_217_03_02）。
+ *
+ * 依据**只有一条**：`capabilities.vision.status === 'verified'`。
+ *   - verified → 可承担视觉评审；
+ *   - documented / unknown / unsupported / blocked → 一律「不可承担视觉评审」+ 具体原因。
+ *
+ * why 不看模型名：模型名不是证据（某个弱模型恰好叫得上名字也不构成视觉能力），
+ *   按名字开白名单等于把「模型排行榜」偷偷塞进能力表 —— 一旦模型换名或加名就漂。
+ *   也不看 drivability：**可指挥 ≠ 有视觉**（能跑 headless 与能看图是两件事）。
+ */
+export function designReviewEligibility(vision: AgentCapabilityClaim): DesignReviewEligibility {
+  switch (vision.status) {
+    case 'verified':
+      return { eligible: true, label: '可承担视觉评审', reason: '视觉能力有实测证据（verified）' };
+    case 'documented':
+      return { eligible: false, label: '不可承担视觉评审', reason: '视觉能力只有文档声明（documented），没有实测证据' };
+    case 'unsupported':
+      return { eligible: false, label: '不可承担视觉评审', reason: '视觉能力明确不支持（unsupported）' };
+    case 'blocked':
+      return { eligible: false, label: '不可承担视觉评审', reason: '视觉能力已知阻塞（blocked）' };
+    case 'unknown':
+    default:
+      return { eligible: false, label: '不可承担视觉评审', reason: '视觉能力未记录（unknown），没有实测证据' };
+  }
+}
+
+/** 能力表一行的形状。 */
+interface CapabilityRow {
+  /** 行标识（测试与样式钩子）。 */
+  readonly key: string;
+  /** 能力项名。 */
+  readonly label: string;
+  /** 结论短语（人读）。 */
+  readonly content: string;
+  /** 该行的证据状态。 */
+  readonly status: AgentCapabilityEvidenceStatus;
+  /** 详情行（口径说明 / 证据引用；收进可展开详情，不撑破表格）。 */
+  readonly details: readonly string[];
+}
+
+/** 渲染一行能力（详情收进 <details>，长文本换行不撑破）。 */
+function renderCapabilityRow(row: CapabilityRow): string {
+  const details = row.details.length === 0
+    ? '<span class="cap-none">无</span>'
+    : row.details.map((line) => `<div class="cap-detail-line">${escapeHtml(line)}</div>`).join('');
+  return `
+            <tr data-cap-row="${escapeHtml(row.key)}">
+              <td class="cap-label">${escapeHtml(row.label)}</td>
+              <td class="cap-value">${escapeHtml(row.content)}</td>
+              <td class="cap-status" data-status="${escapeHtml(row.status)}">${escapeHtml(capabilityEvidenceLabel(row.status))}</td>
+              <td class="cap-detail-cell">
+                <details class="cap-details" data-role="cap-details" data-cap="${escapeHtml(row.key)}">
+                  <summary>说明</summary>
+                  <div class="cap-detail-body">${details}</div>
+                </details>
+              </td>
+            </tr>
+          `;
+}
+
+/** 证据引用列表（收进详情里的单行一条）。 */
+function evidenceLines(claim: AgentCapabilityClaim): string[] {
+  return (claim.evidence ?? []).map((ref) => `证据：${ref}`);
+}
+
+/** 能力表的输入（组件层给数据，模板层只渲染）。 */
+export interface CharacterCapabilitiesTemplateInput {
+  /** 当前选中角色的 agent 种类（null = 该角色没绑 agent 类型）。 */
+  readonly agentKind: string | null;
+  /** 按 agentKind 命中的 Manifest（null = 没命中）。 */
+  readonly manifest: AgentManifestView | null;
+  /** 端口是否接上（false = 能力区降级成「能力信息未接上」）。 */
+  readonly portAvailable: boolean;
+  /** 读取中（还没拿到快照）。 */
+  readonly loading: boolean;
+  /** 真实读取失败原因（null = 没失败）。 */
+  readonly error: string | null;
+}
+
+/**
+ * 能力 tab 整块：人读能力表（Harness / 版本 / 可指挥性 / 最终结构化输出 / 视觉 / 设计评审资格）。
+ *
+ * 诚实口径（UI-LENSES 第 8 条「诚实镜头」）：
+ *   - 端口缺席 → 「能力信息未接上」（不是「无能力」）；
+ *   - 读取失败 → 真实错误 + 重试入口（不是空表）；
+ *   - 证据状态逐项显式（unknown = 「未记录」）；
+ *   - 角色没绑 agent 类型 → 说「没绑」，不说「没能力」。
+ */
+export function renderCharacterCapabilitiesTab(input: CharacterCapabilitiesTemplateInput): string {
+  const { agentKind, manifest, portAvailable, loading, error } = input;
+
+  const wrap = (body: string): string => `
+        <div class="editor-tab-body" data-tab-body="capabilities">
+          ${body}
+        </div>
+      `;
+
+  if (!portAvailable) {
+    return wrap('<div class="empty" data-role="capabilities-unavailable">能力信息未接上：能力表需要 agent 能力服务</div>');
+  }
+  if (error !== null) {
+    return wrap(`
+          <div class="appearance-error" data-role="capabilities-error">读取失败：${escapeHtml(error)}</div>
+          <div class="appearance-actions">
+            <${STRAT_BUTTON_TAG} label="重试" variant="primary" data-action="retry-capabilities"></${STRAT_BUTTON_TAG}>
+          </div>
+        `);
+  }
+  // 角色没绑 agent 类型：这一条与读取无关，先说清楚（别让用户对着「读取中」等一个空答案）。
+  if (agentKind === null || agentKind.length === 0) {
+    return wrap('<div class="empty" data-role="capabilities-no-kind">该角色未绑定 agent 类型，没有能力记录</div>');
+  }
+  if (loading) {
+    return wrap('<div class="empty" data-role="capabilities-loading">能力读取中…</div>');
+  }
+  if (manifest === null) {
+    return wrap(
+      `<div class="empty" data-role="capabilities-missing">没有 ${escapeHtml(agentKind)} 的能力记录：该 agent 类型不在内置能力清单内</div>`
+    );
+  }
+
+  const caps = manifest.capabilities;
+  const eligibility = designReviewEligibility(caps.vision);
+  const rows: readonly CapabilityRow[] = [
+    {
+      key: 'harness',
+      label: 'Harness',
+      content: `${manifest.binary}（stdout: ${manifest.outputMode}）`,
+      status: manifest.launchPath.status,
+      details: [
+        `启动路径：${manifest.launchPath.value ?? '未记录'}`,
+        `安装来源：${manifest.installSource.value ?? '未记录'}（${capabilityEvidenceLabel(manifest.installSource.status)}）`,
+        `认证方式：${manifest.auth.value ?? '未记录'}（${capabilityEvidenceLabel(manifest.auth.status)}）`,
+        ...(manifest.launchPath.note ? [`口径：${manifest.launchPath.note}`] : []),
+      ],
+    },
+    {
+      key: 'version',
+      label: '版本',
+      content: manifest.version.value ?? '未记录',
+      status: manifest.version.status,
+      details: [
+        ...(manifest.version.note ? [`口径：${manifest.version.note}`] : []),
+        ...evidenceLines(manifest.version),
+      ],
+    },
+    {
+      key: 'drivability',
+      label: '可指挥性',
+      content: drivabilityVerdict(caps.drivability.status),
+      status: caps.drivability.status,
+      details: [
+        ...(caps.drivability.note ? [`口径：${caps.drivability.note}`] : []),
+        ...evidenceLines(caps.drivability),
+      ],
+    },
+    {
+      key: 'final-output',
+      label: '最终结构化输出',
+      content: structuredOutputVerdict(caps.finalStructuredOutput.status),
+      status: caps.finalStructuredOutput.status,
+      details: [
+        ...(caps.finalStructuredOutput.note ? [`口径：${caps.finalStructuredOutput.note}`] : []),
+        ...evidenceLines(caps.finalStructuredOutput),
+      ],
+    },
+    {
+      key: 'vision',
+      label: '视觉',
+      content: visionVerdict(caps.vision.status),
+      status: caps.vision.status,
+      details: [
+        ...(caps.vision.note ? [`口径：${caps.vision.note}`] : []),
+        ...evidenceLines(caps.vision),
+      ],
+    },
+    {
+      key: 'design-review',
+      label: '设计评审资格',
+      content: eligibility.label,
+      status: caps.vision.status,
+      details: [
+        `依据：${eligibility.reason}`,
+        ...(caps.vision.note ? [`口径：${caps.vision.note}`] : []),
+        ...evidenceLines(caps.vision),
+      ],
+    },
+  ];
+
+  const diagnostics = manifest.probeDiagnostics.length === 0
+    ? ''
+    : `
+          <details class="cap-details" data-role="capabilities-diagnostics">
+            <summary>探测诊断（${manifest.probeDiagnostics.length} 条）</summary>
+            <div class="cap-detail-body">${manifest.probeDiagnostics
+              .map((line) => `<div class="cap-detail-line">${escapeHtml(line)}</div>`)
+              .join('')}</div>
+          </details>
+        `;
+
+  return wrap(`
+          <div class="cap-table-wrap">
+            <table class="cap-table">
+              <thead>
+                <tr><th>能力项</th><th>结论</th><th>证据状态</th><th>详情</th></tr>
+              </thead>
+              <tbody>${rows.map(renderCapabilityRow).join('')}</tbody>
+            </table>
+          </div>
+          ${diagnostics}
+          <div class="summary">能力事实来自本机 CLI 探测的 Adapter Manifest；证据状态以「实测 / 仅文档 / 未记录」为准。</div>
+        `);
 }
 
 export interface CharacterAppearanceTemplateInput {
