@@ -71,6 +71,8 @@
     "textures:generate": "node tools/texture-generator/generate-textures.js",
     "textures:deploy": "node tools/texture-generator/generate-textures.js --deploy",
     "dev:setup": "bash scripts/setup-textures.sh",
+    "assets:lpc": "bash scripts/setup-lpc-assets.sh",
+    "assets:lpc:probe": "tsx scripts/probe-lpc-composition.ts",
     "verify:task-engine-dist": "node packages/task-engine/scripts/write-dist-manifest.mjs --check",
     "verify:post-release": "tsx scripts/verify-post-release.ts"
   },
