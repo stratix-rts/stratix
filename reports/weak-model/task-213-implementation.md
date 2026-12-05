@@ -265,12 +265,12 @@ watch: {
 3. **1.4G 不入库**：别的机器要跑起来必须自己装一次（`bash scripts/setup-lpc-assets.sh`）。CI 无网络时相关 suite **显式 skip**。
 4. **构建产物会带素材**（`dist/frontend/spritesheets/` 1.4G，electron 包同理）—— 既有设计如此，非本单引入。
 5. **署名未接进游戏内 Credits 屏**：本单只把 `ATTRIBUTION.md` 随包分发，**接 Credits 屏属后续单**。
-6. **node 侧验证 ≠ 浏览器验证**：真合成在 node 里跑，无 GPU / 无色彩管理；浏览器渲染管线未在本单验证。
+6. **node 侧验证与浏览器验证已分开记录**：worker 在 node 里跑真 PNG 解码/合成；父会话随后用 Chromium 对 R3 真实 RTS 画布完成 A/B，见 `reports/ui-ab/2026-12-06/task-213/`。无 GPU 色彩管理结论仍不外推。
 7. **`old-version` 分支将来被删**：需另找同布局快照，或改造运行时拼图约定（合成器改造，另行派单）。
 8. **`scripts/` 整体仍不在类型门禁内**（仓里其余脚本有既存报错，非本单引入）。本单只把自己那 7 个脚本单列进 `typecheck:tests`。
 9. **画布替身用最近邻缩放**（与 `imageSmoothingEnabled = false` 同口径）；浏览器在**开启平滑**时是双线性，两者会有细微差别。
 10. **静态素材不触发 HMR**（本轮**有意**的取舍，见 §2.4 与 `docs/LPC-ASSETS.md` §7.1）：改素材要跑安装脚本 + 刷新页面。
-11. **R3 未跑全量 Jest**（父会话执行）；R3 跑了任务指定的范围并全绿。
+11. **R3 全量 Jest 已由父会话补跑**：450 suites / 6968 passed / 6 skipped / 0 failed（6974 total）。
 12. **本地 ENOSPC 复现用的是「chokidar + vite 默认忽略项」的口径**（不是完整的 vite dev server）；
     但触发 ENOSPC 的是 **watcher 本身**，与 vite 的插件/代理无关 ⇒ 与父会话遇到的故障同源。
 
@@ -291,3 +291,11 @@ watch: {
 - `A tests/asset-pipeline/vite-watch-ignores.test.ts`（6 条回归用例）
 - `M docs/LPC-ASSETS.md`（新增 §7.1 已知边界）
 - `M reports/weak-model/task-213-implementation.md`（本文件）
+
+## 10. 父会话最终复核
+
+- R3 任务 `task_1796496565889_25` completed，G2 passed，R3 越界 0；commit=`40c2fbb2f74d80f2e368a17543cbf6d384858782`。累计一次通过=否、返修=2、越界=2，未改写历史。
+- 父会话复跑三向 typecheck 均 exit 0；相关 23 suites / 314 passed / 0 failed。
+- 父会话全量 Jest：450 suites，6968 passed / 6 skipped / 0 failed（6974 total）。
+- 父会话独立启动 R3 Vite：服务持续 active，metadata 与 walk PNG 均 HTTP 200，未再出现 ENOSPC。
+- G5：真实 RTS 画布同数据 A/B 已实际读图，B 胜出；证据在 `reports/ui-ab/2026-12-06/task-213/`。
