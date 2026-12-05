@@ -25,6 +25,7 @@
  */
 
 import type { AgentKind } from '../../../core/types';
+import type { TaskExecutionEnvironment } from '../task-execution-environment';
 
 /** 本目录支持的 CLI agent 种类（与 core 的 AgentKind 同词表 —— T1 五家）。 */
 export type CliTransportKind = AgentKind;
@@ -105,6 +106,8 @@ export interface SpawnOptions {
   readonly cwd?: string;
   /** 追加的环境变量（不覆盖既有环境）。 */
   readonly env?: Readonly<Record<string, string>>;
+  /** 任务进程的最终环境边界；普通聊天缺省不启用。 */
+  readonly executionEnvironment?: TaskExecutionEnvironment;
   /** opencode 专用：探测到本地 serve 端口时带上 --attach（否则走 run 降级）。 */
   readonly attachUrl?: string | null;
 }
@@ -137,7 +140,11 @@ export interface CliProcessHandle {
 export type ProcessFactory = (
   command: string,
   args: readonly string[],
-  options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> }
+  options: {
+    readonly cwd?: string;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly executionEnvironment?: TaskExecutionEnvironment;
+  }
 ) => CliProcessHandle;
 
 // ============================================================================

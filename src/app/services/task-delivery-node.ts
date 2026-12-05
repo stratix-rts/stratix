@@ -12,6 +12,7 @@ import {
   type TaskDeliveryReview,
   type TaskDeliveryVerificationRecord,
 } from './task-delivery';
+import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
 
 interface ProcessError extends Error {
   readonly code?: number | string | null;
@@ -31,6 +32,7 @@ export interface NodeTaskDeliveryReviewInput {
   readonly baseCommit: string;
   readonly contract: TaskDeliveryContract;
   readonly auditPath: string;
+  readonly executionEnvironment?: TaskExecutionEnvironment;
 }
 
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -120,6 +122,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       const record = await new Promise<TaskDeliveryVerificationRecord>((resolve) => {
         exec(command, {
           cwd: input.cwd,
+          env: resolveTaskExecutionEnv(process.env, input.executionEnvironment),
           timeout: timeoutMs,
           maxBuffer,
           windowsHide: true,

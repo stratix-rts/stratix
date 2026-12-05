@@ -347,6 +347,7 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     expect(h.calls[0].prompt).toBe(buildTaskPrompt(character, '侦察北门')); // persona 内嵌
     expect(h.calls[0].options?.sessionId ?? null).toBeNull(); // 会话隔离：不复用聊天 sessionRef
     expect(h.calls[0].options?.timeoutMs).toBe(DEFAULT_TASK_TIMEOUT_MS); // 10min 档
+    expect(h.calls[0].options?.executionEnvironment).toEqual({});
     expect(h.calls[0].options).not.toHaveProperty('idleTimeoutMs');
     expect(h.calls[0].options).not.toHaveProperty('maxOutputEvents');
 

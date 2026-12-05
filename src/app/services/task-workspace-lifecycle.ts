@@ -6,6 +6,7 @@
 import type { TaskWorkspaceSpec } from '../../core/types';
 
 import type { TaskDeliveryReview } from './task-delivery';
+import type { TaskExecutionEnvironment } from './task-execution-environment';
 
 export interface TaskWorkspacePrepareInput {
   readonly taskId: string;
@@ -32,6 +33,8 @@ export interface TaskWorkspaceLease {
   readonly cwd: string;
   readonly branch: string;
   readonly baseCommit: string;
+  /** 首轮、审批续段与 G2 共用的任务专属进程环境。 */
+  readonly executionEnvironment: TaskExecutionEnvironment;
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
   reviewDelivery(): Promise<TaskDeliveryReview | null>;
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;

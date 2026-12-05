@@ -217,6 +217,15 @@ export function createNodeTaskWorkspaceLifecycle(
       await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
       created = true;
       await prepareWorktreeIgnoredFiles(sourceRoot, directory);
+      const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
+      const executionEnvironment = {
+        dataDir: path.join(executionRoot, 'data'),
+        logDir: path.join(executionRoot, 'logs'),
+      };
+      await Promise.all([
+        fs.mkdir(executionEnvironment.dataDir, { recursive: true }),
+        fs.mkdir(executionEnvironment.logDir, { recursive: true }),
+      ]);
       let entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
@@ -230,6 +239,7 @@ export function createNodeTaskWorkspaceLifecycle(
         cwd: directory,
         branch,
         baseCommit,
+        executionEnvironment,
         reviewDelivery: (): Promise<TaskDeliveryReview | null> => {
           if (!entry.delivery) return Promise.resolve(null);
           review ??= mutate(async () => {
@@ -239,6 +249,7 @@ export function createNodeTaskWorkspaceLifecycle(
               baseCommit,
               contract: entry.delivery!,
               auditPath: path.join(dataDir, 'task-artifacts', taskId, 'delivery.json'),
+              executionEnvironment,
             });
             entry = { ...entry, deliveryAudit: result.audit };
             await updateEntry(entry);

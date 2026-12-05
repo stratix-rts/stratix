@@ -147,6 +147,12 @@ test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 
 
   const cwd = h.spawns[0]?.cwd;
   expect(cwd).toBe(path.join(dataDir, 'task-workspaces', task.id, 'worktree'));
+  expect(h.spawns[0]?.executionEnvironment).toEqual({
+    dataDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'data'),
+    logDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'logs'),
+  });
+  expect(existsSync(h.spawns[0]?.executionEnvironment?.dataDir ?? '')).toBe(true);
+  expect(existsSync(h.spawns[0]?.executionEnvironment?.logDir ?? '')).toBe(true);
   expect(cwd).not.toBe(repo);
   expect(git(cwd!, 'branch', '--show-current').trim()).toBe('agent/success');
   expect(git(cwd!, 'rev-list', '--count', 'HEAD').trim()).toBe('2');
@@ -455,6 +461,11 @@ test('G2 审批续段与首轮共用同一交付门', async () => {
   h.manager.approveTask(task.id);
   await waitFor(() => h.settled.length === 1, '审批续段 G2 收尾');
   expect(h.spawns).toHaveLength(2);
+  expect(h.spawns[0]?.executionEnvironment).toEqual({
+    dataDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'data'),
+    logDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'logs'),
+  });
+  expect(h.spawns[1]?.executionEnvironment).toBe(h.spawns[0]?.executionEnvironment);
   expect(h.settled[0]).toMatchObject({ status: 'failed' });
   expect(h.settled[0].output).toContain('写范围越界：tracked.txt');
   expect(h.store.getState().tasks?.[0]?.status).toBe('failed');
