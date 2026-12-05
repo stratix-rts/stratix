@@ -5,7 +5,6 @@ import { DEFAULT_TASK_MAX_OUTPUT_EVENTS, type CharacterView, type UnitView } fro
 import { DEFAULT_MISSION_WIP_LIMIT, validateMissionDecomposition, type MissionDecompositionSpec } from '@stratix/task-engine';
 import { DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS, DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS } from '../services/eval-optimize-loop';
 import {
-  DEFAULT_TEAM_PLAN_VERIFICATION_COMMANDS,
   MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS,
   MAX_TEAM_PLAN_TITLE_CODEPOINTS,
   TeamPlanError,
@@ -51,7 +50,14 @@ function context(overrides: Partial<TeamPlanContext> = {}): TeamPlanContext {
 }
 
 function input(overrides: Partial<TeamPlanCreateInput> = {}): TeamPlanCreateInput {
-  return { goal: '把这个模块的单测补齐并通过', instanceId: INSTANCE, leadCharacterId: 'char_lead', ...overrides };
+  // 验证命令必填：正常用例显式给真实命令（缺验证是结构化拒绝，不再有生产默认回退）。
+  return {
+    goal: '把这个模块的单测补齐并通过',
+    instanceId: INSTANCE,
+    leadCharacterId: 'char_lead',
+    verificationCommands: ['git diff --check'],
+    ...overrides,
+  };
 }
 
 function generate(
@@ -146,7 +152,7 @@ test('默认护栏直接复用既有常量（轮次 3 含首轮 / 共享超时 /
     timeoutMs: DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
     maxOutputEvents: DEFAULT_TASK_MAX_OUTPUT_EVENTS,
     wipLimit: DEFAULT_MISSION_WIP_LIMIT,
-    verificationCommands: [...DEFAULT_TEAM_PLAN_VERIFICATION_COMMANDS],
+    verificationCommands: ['git diff --check'],
     mergeAndBudgetConfirmedBy: DRIVER,
     selfMergeAllowed: false,
     sharedBudgetAcrossAttempts: true,
@@ -202,18 +208,22 @@ test('命令编排用真实载荷形状：mission id 一律 null 占位 + fills 
   const evaluation = plan.creationSteps.find((step) => step.key === 'start-evaluation');
   expect(evaluation).toBeDefined();
   expect(evaluation!.command).toBe('evaluation.start');
-  const body = (evaluation!.payload as { body: Record<string, unknown> }).body;
-  expect(body).toMatchObject({
-    instanceId: INSTANCE,
+  // 既有路由从 URL path 取 taskId、从任务档案推导 instanceId —— body 只保留路由真实消费的字段。
+  const payload = evaluation!.payload as { pathParams: Record<string, unknown>; body: Record<string, unknown> };
+  expect(payload.pathParams.taskId).toBeNull();
+  expect(payload.body).toEqual({
+    prompt: expect.any(String),
     implementerId: 'char_worker',
     reviewerId: 'char_lead',
+    workspace: { cwd: null, branch: null, baseCommit: null },
     verificationCommands: ['git diff --check'],
     maxAttempts: 3,
     timeoutMs: 10 * 60_000,
     maxOutputEvents: 10_000,
   });
-  expect(body.taskId).toBeNull();
-  expect((body.workspace as Record<string, unknown>).cwd).toBeNull();
+  expect(Object.keys(payload.body)).not.toContain('taskId');
+  expect(Object.keys(payload.body)).not.toContain('instanceId');
+  expect(evaluation!.fills.map((fill) => fill.field)).toEqual(['pathParams.taskId', 'body.workspace']);
   expect(evaluation!.fills.map((fill) => fill.from)).toEqual(['execution-order:task-id', 'execution-order:workspace']);
 
   // 全计划没有任何虚构 mission id / task id（所有 id 字段只能是 null 占位）
@@ -279,11 +289,15 @@ test('结构化拒绝：显式复核者的伪造 / 跨副本 / 无可用单位 /
   expectRejection(() => generate({ reviewerCharacterId: 'char_lead' }), 'reviewer-conflicts-with-implementer');
 });
 
-test('结构化拒绝：缺活跃 driver、缺验证命令、验证命令形状非法', () => {
+test('结构化拒绝：缺活跃 driver、缺验证命令（含 undefined，不回退默认弱检查）、验证命令形状非法', () => {
   expectRejection(() => generate({}, { activeDriver: null }), 'no-active-driver');
   expectRejection(() => generate({}, { activeDriver: '   ' }), 'no-active-driver');
+  // undefined = 调用方没给验证（模拟 JS 调用方绕过类型）——缺真实验证必须拒绝。
+  expectRejection(() => generate({ verificationCommands: undefined as unknown as readonly string[] }),
+    'missing-verification-commands', '不用默认弱检查冒充');
   expectRejection(() => generate({ verificationCommands: [] }), 'missing-verification-commands');
   expectRejection(() => generate({ verificationCommands: ['   '] }), 'missing-verification-commands');
+  expectRejection(() => generate({ verificationCommands: ['', '  '] }), 'missing-verification-commands');
   expectRejection(() => generate({ verificationCommands: [42] as unknown as string[] }), 'bad-verification-commands');
   expectRejection(() => generate({ verificationCommands: ['x'.repeat(201)] }), 'bad-verification-commands');
   expectRejection(() => generate({
@@ -297,6 +311,50 @@ test('结构化拒绝：副本 id 形状非法', () => {
   expectRejection(() => generate({ instanceId: 'a'.repeat(201) }), 'bad-instance-id');
   expectRejection(() => generate({ instanceId: 'wsp_\u0007_demo' }), 'bad-instance-id');
   expectRejection(() => generate({ instanceId: 42 as unknown as string }), 'bad-instance-id');
+});
+
+test('默认沙盒归属口径：instanceId 缺省/null 的 legacy 角色按 COALESCE 归 wsp_sandbox 可生成，其他副本仍拒绝', () => {
+  // legacy 名册：instanceId 显式 null 与「字段整个缺省」各一个 —— COALESCE 口径下都归默认沙盒。
+  const unmarkedWorker: CharacterView = {
+    id: 'char_worker', name: '沙盒工人', persona: '', level: 1, experience: 0, agentKind: 'claude-code',
+  }; // 不带 instanceId 键 = 字段缺省（老档案形状）
+  const legacyContext: TeamPlanContext = {
+    characters: [
+      character('char_lead', '沙盒主控', null),
+      unmarkedWorker,
+      character('char_explicit', '别的副本', 'wsp_other'),
+      character('char_demo_lead', '本副本主控', 'wsp_demo'), // 真实归属 wsp_demo，供复核者拒绝用例放行主控检查
+    ],
+    units: [
+      unit('unit_lead', 'char_lead'),
+      unit('unit_worker', 'char_worker'),
+      unit('unit_explicit', 'char_explicit'),
+      unit('unit_demo_lead', 'char_demo_lead'),
+    ],
+    activeDriver: DRIVER,
+  };
+  // 目标副本 = 默认沙盒：legacy 角色命中 COALESCE，可以生成（实施者=沙盒工人）。
+  const sandboxPlan = generateTeamPlan(
+    input({ instanceId: 'wsp_sandbox' }),
+    legacyContext,
+    { now: () => NOW, planId: 'team_plan_sandbox' },
+  );
+  expect(sandboxPlan.instanceId).toBe('wsp_sandbox');
+  expect(sandboxPlan.lead.characterId).toBe('char_lead');
+  expect(sandboxPlan.implementer.characterId).toBe('char_worker');
+  expect(sandboxPlan.reviewer.characterId).toBe('char_lead');
+  // 同一份 legacy 名册换到非沙盒副本：缺归属不跨入，主控与自动实施者双双拒绝。
+  expectRejection(() => generateTeamPlan(
+    input({ instanceId: 'wsp_demo' }),
+    legacyContext,
+    { now: () => NOW, planId: 'team_plan_demo' },
+  ), 'lead-character-cross-instance');
+  // 显式复核者走同一口径：null 归属的复核者在非沙盒副本同样拒绝，不因换入口放宽。
+  expectRejection(() => generateTeamPlan(
+    input({ instanceId: 'wsp_demo', leadCharacterId: 'char_demo_lead', reviewerCharacterId: 'char_worker' }),
+    legacyContext,
+    { now: () => NOW, planId: 'team_plan_demo2' },
+  ), 'reviewer-character-cross-instance');
 });
 
 test('成功与失败生成都不 dispatch 任何 core 命令', () => {

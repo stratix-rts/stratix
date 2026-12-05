@@ -33,11 +33,11 @@ function parseCreateBody(req: Request): { readonly error: string } | { readonly 
   if (record.reviewerCharacterId !== undefined && typeof record.reviewerCharacterId !== 'string') {
     return { error: 'reviewerCharacterId must be a string when present' };
   }
-  if (record.verificationCommands !== undefined) {
-    const commands = record.verificationCommands;
-    if (!Array.isArray(commands) || commands.some((command) => typeof command !== 'string')) {
-      return { error: 'verificationCommands must be an array of strings when present' };
-    }
+  // 真实验证命令必填（LRA 纪律「缺真实验证必须拒绝」）：缺失在这里就 400，
+  // 空列表 / 全空白条目交给 service 的 missing-verification-commands 结构化拒绝。
+  if (!Array.isArray(record.verificationCommands)
+    || record.verificationCommands.some((command) => typeof command !== 'string')) {
+    return { error: 'verificationCommands is a required array of strings' };
   }
   return { body: record };
 }
@@ -63,9 +63,7 @@ export function createTeamPlanRoutes(service: TeamPlanService | null): Router {
         instanceId: body.instanceId as string,
         leadCharacterId: body.leadCharacterId as string,
         ...(body.reviewerCharacterId !== undefined ? { reviewerCharacterId: body.reviewerCharacterId as string } : {}),
-        ...(body.verificationCommands !== undefined
-          ? { verificationCommands: body.verificationCommands as readonly string[] }
-          : {}),
+        verificationCommands: body.verificationCommands as readonly string[],
       });
       // 防御性正文闸门：计划有界构造，正常远低于上限；超限按内部错误如实报，不截断合同。
       const serialized = JSON.stringify(plan);

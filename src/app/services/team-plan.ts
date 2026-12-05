@@ -22,7 +22,10 @@ import {
   type MissionBrief,
   type MissionDecompositionSpec,
 } from '@stratix/task-engine';
+
+import { scopeOf } from '../../core/project/entity-scope';
 import { DEFAULT_TASK_MAX_OUTPUT_EVENTS, type CharacterView, type UnitView } from '../../core/types';
+
 import {
   DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
   DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS,
@@ -48,8 +51,6 @@ export const MAX_TEAM_PLAN_MEMBER_ID_CODEPOINTS = 128;
 export const MAX_TEAM_PLANS = 64;
 /** 读回正文大小上限（JSON 字节数）；计划有界构造，这是防御性闸门。 */
 export const MAX_TEAM_PLAN_RESPONSE_BYTES = 262_144;
-/** 调用方未给验证命令时的缺省：git 侧真实可跑的最低验证（真实命令、真实 exit code）。 */
-export const DEFAULT_TEAM_PLAN_VERIFICATION_COMMANDS: readonly string[] = ['git diff --check'];
 
 // ============================================================================
 // 结构化拒绝
@@ -114,10 +115,12 @@ export interface TeamPlanCreateInput {
   /** 可选显式复核者；缺省由生成器从副本名册确定性挑选（实施者=首个非主控可用角色，复核者=主控）。 */
   readonly reviewerCharacterId?: string;
   /**
-   * 真实验证命令（全部 exit 0 才算通过）。缺省 = git diff --check；
-   * 显式给出空列表 / 全空白条目按「缺验证命令」结构化拒绝 —— 护栏不许空转。
+   * 真实验证命令（**必填**，全部真实 exit 0 才算完成）。
+   * 调用方必须显式提供至少一条非空、真实字符串命令；
+   * undefined / 空列表 / 全空白条目一律按「缺验证命令」结构化拒绝 ——
+   * LRA 纪律「缺真实验证必须拒绝」，不用默认弱检查冒充目标的真实验证。
    */
-  readonly verificationCommands?: readonly string[];
+  readonly verificationCommands: readonly string[];
 }
 
 /** 生成上下文：调用方（生产 = gateway 装配）从真实 core store 与 driver 注册表读出。 */
@@ -305,7 +308,11 @@ function normalizeMemberId(raw: unknown, code: TeamPlanIssueCode, label: string)
 }
 
 function normalizeVerificationCommands(raw: readonly string[] | undefined): readonly string[] {
-  if (raw === undefined) return [...DEFAULT_TEAM_PLAN_VERIFICATION_COMMANDS];
+  // undefined = 调用方没给验证 —— 缺真实验证必须拒绝（LRA 纪律），不回退任何默认弱检查。
+  if (raw === undefined) {
+    throw new TeamPlanError('missing-verification-commands',
+      '缺真实验证命令：调用方必须显式提供至少一条非空、真实字符串命令，全部 exit 0 才算完成 —— 不用默认弱检查冒充真实验证');
+  }
   if (!Array.isArray(raw)) throw new TeamPlanError('bad-verification-commands', '验证命令必须是字符串数组');
   if (raw.length > MAX_TEAM_PLAN_VERIFICATION_COMMANDS) {
     throw new TeamPlanError('bad-verification-commands',
@@ -327,6 +334,11 @@ function normalizeVerificationCommands(raw: readonly string[] | undefined): read
     }
     if (!trimmed.includes(command)) trimmed.push(command);
   }
+  // 空列表与「全空白条目」同样 = 没有真实验证，拒绝生成。
+  if (trimmed.length === 0) {
+    throw new TeamPlanError('missing-verification-commands',
+      '缺真实验证命令：护栏要求至少一条非空命令，全部 exit 0 才算完成，不许自称完成');
+  }
   return trimmed;
 }
 
@@ -342,10 +354,11 @@ function resolveCharacter(
     throw new TeamPlanError(codes.unknown,
       `${label}「${id}」不在当前角色名册：默认计划只能从真实存在的成员生成，不伪造角色`);
   }
-  // 副本归属以 instanceId 字段为准（N4b 规则①：禁止解析 id 字符串判身份）。
-  if (character.instanceId !== instanceId) {
+  // 副本归属以 instanceId 字段为准（N4b 规则①：禁止解析 id 字符串判身份）；
+  // 缺省 / null 按 COALESCE 口径归默认沙盒（与落库层 / 桥接层同一份 scopeOf）。
+  if (scopeOf(character.instanceId) !== scopeOf(instanceId)) {
     throw new TeamPlanError(codes.crossInstance,
-      `${label}「${character.name}」归属副本「${character.instanceId ?? '未归属'}」，不属于当前副本「${instanceId}」`);
+      `${label}「${character.name}」归属副本「${scopeOf(character.instanceId)}」，不属于当前副本「${instanceId}」`);
   }
   return character;
 }
@@ -433,7 +446,8 @@ export function generateTeamPlan(
     let worker: CharacterView | null = null;
     let workerUnit: UnitView | null = null;
     for (const candidate of characters) {
-      if (candidate.instanceId !== instanceId || candidate.id === lead.id) continue;
+      // 与 resolveCharacter 同一份归属口径：缺省 / null 归默认沙盒（COALESCE），不解析 id 字符串。
+      if (scopeOf(candidate.instanceId) !== scopeOf(instanceId) || candidate.id === lead.id) continue;
       const unit = usableUnitOf(units, candidate.id);
       if (unit) {
         worker = candidate;
@@ -488,10 +502,10 @@ export function generateTeamPlan(
       title: clip(`独立复核：${goal}`, MAX_TEAM_PLAN_TITLE_CODEPOINTS),
       unitIds: [reviewerUnit.id],
       brief: {
-        requirements: clip(`由与实施者不同角色的复核者「${reviewer.characterName}」独立复核：对照四段合同检查 diff、验证记录与目标达成度。`, MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
+        requirements: clip(`由与实施者不同角色的复核者「${reviewer.name}」独立复核：对照四段合同检查 diff、验证记录与目标达成度。`, MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
         acceptance: clip('结论为 pass 仅当真实验证全部通过且改动满足验收标准；发现差异必须给出结构化 differences（expected/actual）供返修。', MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
         deliverables: clip('结构化复核结论（pass/rework + summary + differences），作为活跃 driver 合并确认的依据。', MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
-        constraints: clip(`复核者（${reviewer.characterName}）不得是实施者（${implementer.characterName}）本人，不得自批；复核只基于真实证据（diff 与验证输出），不接受实施者自述。`, MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
+        constraints: clip(`复核者（${reviewer.name}）不得是实施者（${implementer.name}）本人，不得自批；复核只基于真实证据（diff 与验证输出），不接受实施者自述。`, MAX_TEAM_PLAN_BRIEF_FIELD_CODEPOINTS),
       },
       dependsOnKeys: ['verify'],
       instanceId,
@@ -539,7 +553,7 @@ export function generateTeamPlan(
   };
   const prompt = clip(
     `[STRATIX_TEAM_PLAN] 目标：${goal}\n`
-    + `实施者：${implementer.characterName}；独立复核者：${reviewer.characterName}；活跃 driver：${activeDriver}\n`
+    + `实施者：${implementer.name}；独立复核者：${reviewer.name}；活跃 driver：${activeDriver}\n`
     + `按团队计划子任务合同与 DAG 推进；真实验证命令全部 exit 0 且独立复核 pass 才算完成；`
     + `合并/超预算/超轮次由活跃 driver 确认；不得自行 merge。`,
     2000,
@@ -606,17 +620,17 @@ export function generateTeamPlan(
     }),
     {
       key: 'start-evaluation',
-      summary: '为执行单派生的实施任务启动评估-优化自循环（实施者/复核者/验证命令/护栏见 guardrails）；taskId 与 workspace 由执行单用真实值填入，本计划不虚构。',
+      summary: '为执行单派生的实施任务启动评估-优化自循环（实施者/复核者/验证命令/护栏见 guardrails）；taskId 填入真实 URL 路径参数、workspace 由执行单用真实值填入，本计划不虚构（instanceId 由服务端从任务档案推导，不在 body 里传）。',
       command: 'evaluation.start',
       payload: {
         type: 'evaluation.start',
         endpoint: 'POST /api/tasks/:taskId/evaluation',
+        // 既有路由从 URL path 取 taskId、从任务档案（TaskResultEnvelope）推导 instanceId —— body 不携带两者。
+        pathParams: { taskId: null },
         body: {
-          taskId: null,
-          instanceId,
           prompt,
-          implementerId: implementer.characterId,
-          reviewerId: reviewer.characterId,
+          implementerId: implementer.id,
+          reviewerId: reviewer.id,
           workspace: { cwd: null, branch: null, baseCommit: null },
           verificationCommands: [...commands],
           maxAttempts: DEFAULT_EVAL_OPTIMIZE_MAX_ATTEMPTS,
@@ -626,7 +640,7 @@ export function generateTeamPlan(
       },
       produces: [],
       fills: [
-        { field: 'body.taskId', from: 'execution-order:task-id', note: '执行单真实派生出的任务 id' },
+        { field: 'pathParams.taskId', from: 'execution-order:task-id', note: '执行单真实派生出的任务 id，填入 URL 路径参数 /api/tasks/:taskId/evaluation' },
         { field: 'body.workspace', from: 'execution-order:workspace', note: '执行单真实创建的 worktree cwd / branch / baseCommit' },
       ],
       requiresConfirmationBy: null,
@@ -641,7 +655,7 @@ export function generateTeamPlan(
   const notes: readonly string[] = [
     '草稿计划：仅生成合同，未派发任何 core 命令 —— mission.create / mission.decompose / mission.confirm 与 eval loop.start 都没有执行，每一步 executed=false。',
     `子任务合同已通过 @stratix/task-engine 的 validateMissionDecomposition 校验（${subtasks.length} 个节点 ∈ 2..6，四段 brief 齐全，DAG 无环）。`,
-    `真实验证（${commands.length} 条命令）与独立复核（${reviewer.characterName} ≠ 实施者 ${implementer.characterName}）已纳入 DAG，不允许“写完就完成”。`,
+    `真实验证（${commands.length} 条命令）与独立复核（${reviewer.name} ≠ 实施者 ${implementer.name}）已纳入 DAG，不允许“写完就完成”。`,
     `合并、超预算、超轮次由当前活跃 driver「${activeDriver}」确认；自循环不得自行 merge。`,
     '一键停止：POST /api/tasks/:taskId/evaluation/halt（既有 evaluation halt 能力，保留现场与已产出）。本合同只描述既有能力，不新造停止状态机。',
     'parent / 子任务 mission id 均以 null 占位并在 fills 里声明来源，由后续执行单在真实落地后填入；本计划不含任何虚构 mission id。',
@@ -712,7 +726,8 @@ export function createMemoryTeamPlanStore(initial: readonly TeamPlan[] = []): Te
     },
     list(): readonly TeamPlan[] {
       return [...plans.values()]
-        .sort((a, b) => b.createdAt - a.createdAt || a.planId.localeCompare(b.planId))
+        // 最新优先；同 createdAt 时按 planId 降序 tie-break（默认 id 内嵌递增 sequence ⇒ 序号大者更新）。
+        .sort((a, b) => b.createdAt - a.createdAt || b.planId.localeCompare(a.planId))
         .map(clone);
     },
   };
