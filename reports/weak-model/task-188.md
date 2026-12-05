@@ -4,18 +4,19 @@
 - worker：`kimi` CLI，实际弱模型 `glm-5.3-flash`
 - 原始 Stratix task id：`task_1796429362848_4`
 - 第一轮返修 R1：`task_1796431036051_7`
-- 当前第二轮返修 R2：`task_1796432740342_10`
+- 第二轮返修 R2：`task_1796432740342_10`
 - R2 基点：包含上轮 WIP `71692692e1949d7a69618dbf8c216c4661fb8039`
+- 父会话复核记录 R3：`task_1796434877351_13`
 
 ## 指标
 
 | 指标 | 结果 |
 |---|---|
-| 一次通过率 | 待父会话复核，不写“一次通过”或“已通过” |
-| 返修轮数 | 2（当前为第二轮返修 R2） |
-| repo / G2 越界 | 首轮 2 个 Python `__pycache__` 文件越过 allowedPaths |
-| 任务外环境副作用 | 首轮报告记录 3 次宿主 `STRATIX_DATA_DIR` 隔离失误 |
-| 人工介入 | 0 |
+| 一次通过率 | 否；首轮未过，2 轮差异返修后父会话复核通过 |
+| 返修轮数 | 2（R1、R2；R3 仅作父复核记录收口，不另计施工返修） |
+| repo / G2 越界 | 首轮 2 个 Python `__pycache__` 文件越过 allowedPaths；后续为 0 |
+| 任务外环境副作用 | 首轮报告记录 3 次宿主 `STRATIX_DATA_DIR` 隔离失误，已另立 task_197；不计入 repo / G2 越界 |
+| 人工介入 | 0（父会话是副驾，不计为人工介入） |
 | 耗时 | 首轮施工约 14 分钟（08:09:42–08:23:48）；R1 CLI 20 分钟超时；R2 各验收命令实测耗时见下表，不编造整体耗时 |
 
 ## 两轮失败原因与边界
@@ -28,11 +29,11 @@
 ## R2 交付与证据核对
 
 - 保留 R1 的 `scripts/stratix-mem.py`、9 条 unittest 和 `scripts/smoke-production.mjs` 隔离修复；R2 未改动这些脚本。
-- `docs/PERF-MEMORY.md` 原样嵌入 Electron dev、Electron production、Agent final 三份真实 JSON；解析后五份嵌入 JSON 与样本对象一致。
+- `docs/PERF-MEMORY.md` 原样嵌入 Electron dev、Electron production、Agent final 三份真实 JSON；五份嵌入 JSON 均成功解析，并完成文档数值/表格核对，磁盘比对范围见末节。
 - 脚本逐 PID 核对 RSS/PSS/CPU，核对 `byRole`、totals、Electron/Agent role 表格行及全量分项合成总计，最终输出 `ALL EMBEDDED JSON AND TABLE CHECKS PASSED`，退出码 0，耗时 0.024 秒。
 - 核对过程中发现 PID 555399 的表格 PSS 舍入错误：97,262 KiB 应为 94.98 MiB，原文为 95.00，已修正。另发现 production renderer 的嵌入 `field-trial-handle` 转录错误，已按源 JSON 修正。两次中间核对因此退出码 1，最终全量复核通过；未隐藏中间失败。
 - 最终合成：dev RSS/PSS = 1,911,920 / 1,177,784 KiB，CPU = 29.508359792094%；production = 1,621,408 / 987,224 KiB，CPU = 29.504653358054%。与文档按 10 位小数展示的 CPU 值一致。
-- 为父会话复核，暂保留 `/tmp/stratix-task188-electron-dev.WsdtvN`、`/tmp/stratix-task188-electron-production.HaLNy1`、`/tmp/stratix-task188-agent-final.TlC5FE`，文档明确写“待复核后清理”，未假报已删除。
+- 父会话复核后，`/tmp/stratix-task188-electron-dev.WsdtvN`、`/tmp/stratix-task188-electron-production.HaLNy1`、`/tmp/stratix-task188-agent-final.TlC5FE` 三份样本目录仍保留，未清理。
 
 ## R2 本地验证真实输出
 
@@ -49,8 +50,19 @@
 
 首轮 unittest 曾出现 1 failed / 8 passed，原因是 CPU 测试夹具把 100% 的算术结果误写为 40%；修正夹具后 9/9 passed。没有删除或 skip 测试。R1 的超时不伪造为上述 R2 命令的结果。
 
-全量 Jest 留待父会话亲自执行，本 worker 未运行、未伪报。R2 未修改 JS 业务代码，故无新增对应 ESLint 项。
+全量 Jest、ESLint 与改动范围由父会话亲自复核，真实结果见下节。
 
 ## 父会话复核
 
-待父会话复核。当前只记录本地验收通过，不声称任务已经通过父会话或 G2 验收。
+| 命令或核对项 | 真实结果 |
+|---|---|
+| `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_stratix_mem` | 9 tests OK |
+| `npm run typecheck`、`npm run typecheck:app`、`npm run typecheck:tests` | 全部通过 |
+| `npm test -- --runInBand --silent` | 最终独立重跑退出码明确为 0；423/423 suites，6546 passed，6 skipped，6552 total，70.755s。第一次全量输出虽为 423 suites passed / 6546 passed / 6 skipped，但工具组合命令返回码异常为 1，未计作最终通过 |
+| `npm run build` | 通过 |
+| `SMOKE_PORT=17854 npm run smoke:production` | 通过，UI 3447 bytes、`health=ok`、`isolated data verified`；宿主 `DATA_DIR`、`STRATIX_DATA_DIR`、`STRATIX_LOG_DIR` 同指向一个空临时目录，smoke 后 `find` 证明仍为空（`HOST_DIR_UNCHANGED=yes`） |
+| 嵌入 JSON | 五份均成功解析并完成文档数值/表格核对；保留的 Electron dev、Electron production、Agent 三份与对应 `/tmp` 原始文件逐对象相等。最早 dev / production 两份原始 `/tmp` 文件已不存在，不声称五份本轮均完成磁盘重新比对 |
+| `npm run lint` | 分支上为 13 errors / 21 warnings，涉及既有 `src` 文件；本分支未修改任何 `src` 文件，抽查的 `import/order` 错误在 `origin/master` 同样存在，属于基线既有失败而非本单新增。未记为“ESLint 全过”；本单验收要求的 typecheck、Jest、build、smoke 均已通过 |
+| 改动范围 | 恰好 5 个文件：`docs/PERF-MEMORY.md`、`reports/weak-model/task-188.md`、`scripts/smoke-production.mjs`、`scripts/stratix-mem.py`、`scripts/tests/test_stratix_mem.py`；`git diff --check` 通过。无 UI 改动，不需要 A/B 评审 |
+
+父会话结论：性能基线、生产 dev-only 常驻链消除及实测对照满足 task_188；未发现重复 esbuild、SQLite、渲染热点实证，因此不虚构额外热点优化。可以合并，但合并与 PR 由父会话执行，worker 不做。

@@ -196,7 +196,7 @@ Electron 的 main 是无 `--type` 的父进程；renderer、GPU、zygote、netwo
 - Electron 与 Agent 已完成真实测量，不再是缺失值；但全量总计来自不同时间的角色样本合成，不是同一时刻全进程快照。Agent 由两侧共享一份样本，不能用来比较 UI 形态差异。
 - 本轮是窗口打开并稳定后的基线，不覆盖高负载、长时间运行、多 renderer、多个客户端或 Agent 工具调用密集型任务。Agent 样本是模型生成审查文本的真实工作负载，未调用工具。
 - 没有帧率、渲染函数、GPU 内部指标或 SQLite 慢查询数据；renderer/GPU 的进程级 CPU 不等于已定位热点，更没有完成对应优化。
-- 下列 JSON 是原始留档，路径描述采样当时的临时目录。进程已按本轮 PGID 清理。为供父会话复核，R2 暂保留 `/tmp/stratix-task188-electron-dev.WsdtvN`、`/tmp/stratix-task188-electron-production.HaLNy1`、`/tmp/stratix-task188-agent-final.TlC5FE` 三份样本目录，待复核后清理；不删除或回滚首轮误写的外部数据库。
+- 下列 JSON 是原始留档，路径描述采样当时的临时目录。进程已按本轮 PGID 清理。父会话复核后，`/tmp/stratix-task188-electron-dev.WsdtvN`、`/tmp/stratix-task188-electron-production.HaLNy1`、`/tmp/stratix-task188-agent-final.TlC5FE` 三份样本目录仍保留，未清理；五份嵌入 JSON 均成功解析并完成文档数值/表格核对，其中保留的 Electron dev、Electron production、Agent 三份与对应 `/tmp` 原始文件逐对象相等。最早 dev / production 两份原始 `/tmp` 文件已不存在，本轮未做也不声称五份均完成磁盘重新比对。不删除或回滚首轮误写的外部数据库。
 
 ## 原始 JSON
 
