@@ -36,6 +36,7 @@ module.exports = {
   testTimeout: 15000,
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
+    '^@stratix/task-engine$': '<rootDir>/packages/task-engine/src/index.ts',
     '^@stratix-core/(.*)$': '<rootDir>/src/stratix-core/$1',
     // pixelfx 运行时别名 —— 与 vite.config.ts 同一套口径（仓内 vendor，task_191 / AP-01）。
     // why 要在 jest 里也映射：测试得 import 真实的 pixelfx 源码（ESM），

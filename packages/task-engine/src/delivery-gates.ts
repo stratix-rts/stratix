@@ -1,0 +1,123 @@
+import type { TaskDeliveryContract } from './types';
+
+export type TaskDeliveryFailureCode =
+  | 'verification_failed'
+  | 'write_scope_violation'
+  | 'delivery_evidence_incomplete';
+
+export interface TaskDeliveryVerificationRecord {
+  readonly command: string;
+  readonly cwd: string;
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly stdoutTruncated?: boolean;
+  readonly stderrTruncated?: boolean;
+}
+
+export interface TaskDeliveryWriteScopeAudit {
+  readonly status: 'passed' | 'failed';
+  readonly allowedPaths: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly violations: readonly string[];
+}
+
+export interface TaskDeliveryAudit {
+  readonly version: 1;
+  readonly taskId: string;
+  readonly status: 'passed' | 'failed';
+  readonly failureCode: TaskDeliveryFailureCode | null;
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  readonly changes: readonly string[];
+  readonly verificationCommands: readonly string[];
+  readonly verification: readonly TaskDeliveryVerificationRecord[];
+  readonly writeScope: TaskDeliveryWriteScopeAudit;
+  readonly auditPath: string;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly evidenceError?: string;
+}
+
+export interface TaskDeliveryReview {
+  readonly status: 'passed' | 'failed';
+  readonly failureCode: TaskDeliveryFailureCode | null;
+  readonly auditPath: string;
+  readonly audit: TaskDeliveryAudit;
+}
+
+export function normalizeRepoRelativePath(raw: string): string {
+  const value = raw.trim();
+  if (
+    value.length === 0 || value.includes('\0') || value.includes('\\') ||
+    value.startsWith('/') || /^[A-Za-z]:/.test(value)
+  ) {
+    throw new Error(`路径必须是非空 repo-relative POSIX 路径：${raw}`);
+  }
+  const withoutTrailingSlash = value.replace(/\/+$/, '');
+  const segments = withoutTrailingSlash.split('/');
+  if (
+    withoutTrailingSlash.length === 0 || withoutTrailingSlash === '.' ||
+    segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')
+  ) {
+    throw new Error(`路径不能包含空段、. 或 ..：${raw}`);
+  }
+  if (segments.includes('.git')) {
+    throw new Error(`.git 永远禁止出现在写范围合同中：${raw}`);
+  }
+  return withoutTrailingSlash;
+}
+
+export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): TaskDeliveryContract {
+  if (contract.allowedPaths.length === 0) throw new Error('allowedPaths 必须是非空数组');
+  if (contract.verificationCommands.length === 0) {
+    throw new Error('verificationCommands 必须是非空数组');
+  }
+  const allowedPaths = contract.allowedPaths.map(normalizeRepoRelativePath);
+  const forbiddenPaths = contract.forbiddenPaths.map(normalizeRepoRelativePath);
+  const verificationCommands = contract.verificationCommands.map((command) => command.trim());
+  if (verificationCommands.some((command) => command.length === 0)) {
+    throw new Error('verificationCommands 不能包含空命令');
+  }
+  return { allowedPaths, forbiddenPaths, verificationCommands };
+}
+
+function matchesPathPrefix(candidate: string, prefix: string): boolean {
+  return candidate === prefix || candidate.startsWith(`${prefix}/`);
+}
+
+export function auditTaskWriteScope(
+  changes: readonly string[],
+  contract: Pick<TaskDeliveryContract, 'allowedPaths' | 'forbiddenPaths'>,
+): TaskDeliveryWriteScopeAudit {
+  const normalized = normalizeTaskDeliveryContract({
+    ...contract,
+    verificationCommands: ['true'],
+  });
+  const violations = [...new Set(changes.filter((candidate) => {
+    if (normalized.forbiddenPaths.some((prefix) => matchesPathPrefix(candidate, prefix))) return true;
+    return !normalized.allowedPaths.some((prefix) => matchesPathPrefix(candidate, prefix));
+  }))].sort();
+  return {
+    status: violations.length === 0 ? 'passed' : 'failed',
+    allowedPaths: normalized.allowedPaths,
+    forbiddenPaths: normalized.forbiddenPaths,
+    violations,
+  };
+}
+
+export function taskDeliveryFailureText(review: TaskDeliveryReview): string {
+  const suffix = `审计：${review.auditPath}`;
+  if (review.failureCode === 'write_scope_violation') {
+    return `写范围越界：${review.audit.writeScope.violations.join(', ') || '见审计'}；${suffix}`;
+  }
+  if (review.failureCode === 'verification_failed') {
+    const failed = review.audit.verification
+      .filter((record) => record.exitCode !== 0 || record.timedOut)
+      .map((record) => `${record.command} (exit=${record.exitCode}, timedOut=${record.timedOut})`);
+    return `交付验证失败：${failed.join('；') || '验证记录不完整'}；${suffix}`;
+  }
+  return `交付证据不完整：${review.audit.evidenceError ?? 'base/head/changes/verification/audit 未齐全'}；${suffix}`;
+}

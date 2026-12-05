@@ -66,15 +66,6 @@ export const LAW_WAIVERS: readonly LawWaiver[] = [
     followUp: '另开单：把该注释里的库名改成中性表述（如「代码路由」），core 里不留第三方库名。',
   },
   {
-    id: 'W-04',
-    lawId: 'LAW-5',
-    file: 'src/stratix-core/agent/types.ts',
-    symbol: 'TaskStatus',
-    reason:
-      '遗留包 src/stratix-core（已 deprecated）自带的 agent 任务状态，与 core/types.ts 的 HUD 任务状态同名不同义；不在 v3 总线契约域内。',
-    followUp: '随 legacy 退役删除 src/stratix-core（v3 计划内），豁免自动消失。',
-  },
-  {
     id: 'W-05',
     lawId: 'LAW-5',
     file: 'src/stratix-agent/types.ts',

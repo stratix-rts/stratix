@@ -1,13 +1,14 @@
 /**
- * 文件职责：世界层(world) 与 HUD 层(hud) 之间全部通信类型的唯一事实源（总线契约）。
+ * 文件职责：世界层(world) 与 HUD 层(hud) 之间全部通信类型的兼容契约面。
  *   来源：docs/REFACTOR_PLAN_V3.md §5「总线契约草案」（V3.1 冻结版）。
- * 输入：无（纯类型 + 冻结常量，本文件无任何 import）。
+ *   task / mission 域类型与常量由 @stratix/task-engine 持有，此处原样再导出。
+ * 输入：无（纯类型 + 冻结常量）。
  * 输出：WorldState（core → 两层广播）、HudCommand（hud → core）、WorldEvent（world → core）。
  * 禁止事项：
- *   1. 引入任何 import —— 契约文件必须是依赖图的叶子，任何依赖都会让两层间接耦合；
+ *   1. 引入 IO 或运行时层依赖 —— 只允许再导出纯任务域包；
  *   2. 出现 any —— 契约类型必须可静态穷尽，any 会让调用方绕过总线铁律（编译期即失效）；
  *   3. 引用 Phaser / DOM / Vue 类型 —— 形状类型（Point/Bounds）在本文件自定义；
- *   4. 写业务逻辑或状态机 —— 状态机实现属于 core/unit、core/mission，本文件只描述"长什么样"。
+ *   4. 写业务逻辑或状态机 —— task/mission 状态机在 @stratix/task-engine，本文件只描述"长什么样"。
  *
  * 通信铁律（P3）：
  *   hud → core  只允许 HudCommand；world → core 只允许 WorldEvent；core → 两层 只广播 WorldState。
@@ -15,6 +16,16 @@
  *
  * 版本约定：新增字段走 `@since v3.x` 注释，不改已有字段语义，保证 world/hud 两层可并行开发。
  */
+
+import type {
+  CharacterTask,
+  ConfirmDecision,
+  MissionBrief,
+  MissionPriority,
+  MissionView,
+  ProjectInstanceId,
+  TaskWorkspaceSpec,
+} from '@stratix/task-engine';
 
 // ============================================================================
 // 冻结常量（契约级上限：两层共用同一份数值，避免各自硬编码出不同上限）
@@ -27,7 +38,7 @@ export const NOTICE_TTL_MS = 6000;
 export const MAX_NOTICES = 50;
 
 /** 选择集上限。全选/框选时按数组顺序保留前 N 个，避免超大编组拖垮状态广播与渲染。 */
-export const MAX_SELECTION_SIZE = 256;
+export { MAX_SELECTION_SIZE } from '@stratix/task-engine';
 
 /**
  * @since v3.34（task_058）编组槽位下限（含）。槽位即 Ctrl/⌘+数字 建组、数字键召回的那个 N。
@@ -68,7 +79,7 @@ export const MAX_MISSIONS = 100;
  * 不设上限，一条被反复记账的任务会把广播体积顶起来（perf 硬约束：广播体积必须有界）。
  * 超限时丢**最旧**的：最近发生的事才有排查价值。
  */
-export const MAX_MISSION_CHECKPOINTS = 64;
+export { MAX_MISSION_CHECKPOINTS } from '@stratix/task-engine';
 
 /**
  * @since v3.11（task_155）任务标题的**占位值** —— 任务发起时还没有标题（用户不提供标题了），
@@ -86,15 +97,13 @@ export const MISSION_TITLE_PENDING = '生成中…';
  * why 需要它：dependsOn 同样是随状态全量广播的数组，且依赖越多，isMissionUnlocked 的判定越贵
  * （逐条查表）。32 条对"一条任务等几件前置事"足够宽松。
  */
-export const MAX_MISSION_DEPENDENCIES = 32;
-
-/** Mission 优先级，P0 最高、P3 最低；旧数据缺省按 P2 读取。 */
-export const MISSION_PRIORITIES = ['P0', 'P1', 'P2', 'P3'] as const;
-export type MissionPriority = (typeof MISSION_PRIORITIES)[number];
-export const DEFAULT_MISSION_PRIORITY: MissionPriority = 'P2';
-
-/** 单个项目实例允许同时在制的 mission 缺省上限。 */
-export const DEFAULT_MISSION_WIP_LIMIT = 2;
+export {
+  DEFAULT_MISSION_PRIORITY,
+  DEFAULT_MISSION_WIP_LIMIT,
+  MAX_MISSION_DEPENDENCIES,
+  MISSION_PRIORITIES,
+} from '@stratix/task-engine';
+export type { MissionPriority } from '@stratix/task-engine';
 
 /**
  * @since v3.16 角色任务（task.assign 派发）条数上限（core/task 强制）。
@@ -113,7 +122,7 @@ export const MAX_TASK_PROMPT_LEN = 20_000;
  * @since v3.16 任务输出**摘要**长度上限。WorldState 里的 task.output 只存摘要
  * （全文落 SQLite 的 tasks 表，见 app/services/task-service）；广播体积必须有界。
  */
-export const MAX_TASK_SUMMARY_LEN = 2_000;
+export { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 
 /**
  * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
@@ -322,7 +331,7 @@ export interface UnitView {
  *   **拒绝 = 'cancelled'**：契约里没有 'rejected' —— ConfirmDecision='reject' 落到 cancelled，
  *   "被拒绝作废"与"被叫停"在业务上同源，分成两个相位只会让 HUD 多一套词表。
  */
-export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done' | 'cancelled';
+export type { MissionPhase } from '@stratix/task-engine';
 
 /**
  * @since v3.38（task_077）任务正文契约（结构化 brief）—— 四段自由文本。
@@ -336,63 +345,15 @@ export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done
  * 四段都是**可选**的：缺省段 = 该段无内容（不是空串）。全空时 brief 整体不落到状态里
  * （见 core/mission/machine.ts 的 normalizeBrief），免得给裸任务塞一个空壳对象。
  */
-export interface MissionBrief {
-  /** 需求：要做什么（做什么算满足需求）。 */
-  readonly requirements?: string;
-  /** 验收标准：怎样算做完（**机器可读的核心诉求**）。 */
-  readonly acceptance?: string;
-  /** 交付物：交什么出来（文件 / 报告 / 结论）。 */
-  readonly deliverables?: string;
-  /** 约束：不能碰什么 / 必须怎么做。 */
-  readonly constraints?: string;
-}
+export type { MissionBrief } from '@stratix/task-engine';
 
 /**
  * @since v3.38（task_077）任务检查点（checkpoint）—— 一条 append-only 的记账行。
  * at = 记账时刻（epoch ms，由写入方给，本层不读时钟）；note = 这一刻发生了什么。
  */
-export interface MissionCheckpoint {
-  readonly at: number;
-  readonly note: string;
-}
+export type { MissionCheckpoint } from '@stratix/task-engine';
 
-export interface MissionView {
-  readonly id: string;
-  readonly title: string;
-  readonly phase: MissionPhase;
-  /** 指派对象：多选集合（编组）展开的单位 id 列表。 */
-  readonly unitIds: readonly string[];
-  readonly createdAt: number;
-  /**
-   * @since v3.38（task_077）结构化正文。**可选**：缺省 = 裸任务（只有标题）。
-   * why 可选而不是必填：旧构造点（MCP / HUD / 单测里的字面量）一律零改动即可编译 ——
-   * 新字段必须是"加不加都行"，否则每处构造点都得改一遍，收益与风险不成比例。
-   */
-  readonly brief?: MissionBrief;
-  /**
-   * @since v3.38（task_077）检查点历史（append-only）。**可选**：缺省 = 还没记过账。
-   * 上限 MAX_MISSION_CHECKPOINTS（超限丢最旧）。
-   */
-  readonly checkpoints?: readonly MissionCheckpoint[];
-  /**
-   * @since v3.38（task_077）依赖的任务 id 列表（前置任务）。**可选**：缺省 = 无依赖。
-   * 判定函数 isMissionUnlocked 见 core/mission/machine.ts。
-   */
-  readonly dependsOn?: readonly string[];
-  /** 可选以兼容旧构造点与旧快照；读取时缺省为 P2（DEFAULT_MISSION_PRIORITY）。 */
-  readonly priority?: MissionPriority;
-  /**
-   * @since v3.3（task_175 / M1-01）所属项目实例 id。
-   * ★ **null 语义写死**：缺省 / null = **未归属**（老数据语义：一个没有项目归属的全局战场）。
-   *   默认沙盒有真实 id（`DEFAULT_INSTANCE_ID = 'wsp_sandbox'`），不用 null 表示。
-   * 为什么要它：mission 是纯内存状态机（不落库），但「这张图上有哪些编组任务」必须是副本内的事
-   *   —— 否则切副本时 mission 池会串。
-   * 走可选增补：契约增补不许破既有 MissionView 构造点（MCP / HUD / 单测字面量）的编译。
-   */
-  readonly instanceId?: ProjectInstanceId | null;
-}
-
-export type ConfirmDecision = 'accept' | 'reject';
+export type { ConfirmDecision, MissionView } from '@stratix/task-engine';
 
 // ============================================================================
 // 角色任务（@since v3.16 —— core/task 的状态投影，状态机实现在 core/task/）
@@ -412,20 +373,14 @@ export type ConfirmDecision = 'accept' | 'reject';
  *   被 cancel（驳回才是它的出口）。
  * **失败不自动重试**：重新派发是用户的显式动作（038 起的派发表单 / 047 的失败重派按钮）。
  */
-export type TaskStatus =
-  | 'queued'
-  | 'running'
-  | 'awaiting_approval'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+export type { TaskStatus } from '@stratix/task-engine';
 
 /**
  * @since v3.25（task_049）计划草稿长度上限。task.plan 随 WorldState.tasks 全量广播
  * （审批卡要显示计划全文，不能只存摘要），必须有界；8k 码点对一份执行计划绰绰有余
  * （超限截断存档，全文仍在任务输出流缓冲与 SQLite 的 output 快照里）。
  */
-export const MAX_TASK_PLAN_LEN = 8_000;
+export { MAX_TASK_PLAN_LEN } from '@stratix/task-engine';
 
 /**
  * @since v3.25（task_049）计划挂起标记。plan-first 人设的任务 prompt 尾部指示 agent
@@ -513,78 +468,11 @@ export const MAX_PIPELINE_ISSUE_LEN = 2_000;
  * 单位忙闲由任务派生：有 running 任务 → 单位 status='busy'（awaiting 不算忙 ——
  * 它在等用户，不在干活，头顶?浮标是它的表现，见 world/objects/task-fx）。
  */
-export interface CharacterTask {
-  readonly id: string;
-  readonly characterId: string;
-  /** 任务指令原文（trim 后非空，长度 ≤ MAX_TASK_PROMPT_LEN）。 */
-  readonly prompt: string;
-  readonly status: TaskStatus;
-  readonly createdAt: number;
-  /** 开工时间（queued→running 时盖）；未开工为 null。 */
-  readonly startedAt: number | null;
-  /** 收尾时间（终态时盖）；未收尾为 null。 */
-  readonly endedAt: number | null;
-  /** 输出摘要 / 失败原因（见上文字段语义）；长度 ≤ MAX_TASK_SUMMARY_LEN。 */
-  readonly output: string;
-  /**
-   * @since v3.25（task_049）计划草稿：plan-first 任务在 awaiting_approval 时由状态机
-   * 写入（已剥离标记行、≤ MAX_TASK_PLAN_LEN）；approve 后继续随任务携带（存档语义，
-   * completed 任务里的 plan = 「这单是按这份计划做完的」溯源），reject 的 failed 任务里
-   * 它就是被驳回的计划存档。非 plan-first 任务恒缺省（不占字段）。
-   */
-  readonly plan?: string;
-  /**
-   * @since v3.36（task_076）关联的战场任务（mission）id：**这条角色任务是为哪条 mission 跑的**。
-   * 缺省 / null = 与 mission 无关的普通派发（老行为，零影响）。
-   * 它是回报链的钥匙：任务到终态时由 app 层 task-service 据此把终态回报给 mission
-   * （completed → mission 收尾；failed → mission 按中止收尾）。
-   * 走可选增补（与 Notice.missionId / Notice.source 同款惯例）：契约增补不许破既有构造点
-   * （core / hud 单测夹具、老快照都不带它）。
-   */
-  readonly missionId?: string | null;
-  /**
-   * @since v3.3（task_175 / M1-01）所属项目实例 id。
-   * ★ **null 语义写死**：缺省 / null = **未归属**（老数据语义：没有项目归属的散兵任务）。
-   *   默认沙盒有真实 id（`DEFAULT_INSTANCE_ID = 'wsp_sandbox'`），不用 null 表示。
-   * 走可选增补（与 missionId 同款惯例）：契约增补不许破既有 CharacterTask 构造点的编译。
-   */
-  readonly instanceId?: ProjectInstanceId | null;
-  /**
-   * @since v3.50（task-timeout）这条任务每一轮 CLI 执行的超时（毫秒）。
-   * 首轮与计划批准后的续段共用；缺省 = app 层服务默认值，最终回落 DEFAULT_TASK_TIMEOUT_MS。
-   * 走可选增补（与 missionId / instanceId 同款惯例）：契约增补不破既有构造点与老快照。
-   */
-  readonly timeoutMs?: number;
-  /** 可选 idle 超时；缺省 = 不启用，保持任务既有行为。 */
-  readonly idleTimeoutMs?: number;
-  /** 可选输出事件预算；缺省 = 不限，保持任务既有行为。 */
-  readonly maxOutputEvents?: number;
-  /** 调用方提供的幂等派单键；重复提交返回首次任务，不再次入队或执行。 */
-  readonly idempotencyKey?: string;
-  /** 发起这次编排的驱动者；task_183 起新任务必有，老快照/老库行可缺省。 */
-  readonly driver?: string;
-  /**
-   * 可选隔离工作区规格。缺省 = 沿用活跃实例目录（旧行为）；给出时由 app/Node 执行环
-   * 固定 base commit、创建独立 git worktree，并把分支随任务快照保留供审计。
-   */
-  readonly workspace?: TaskWorkspaceSpec;
-}
-
-export interface TaskDeliveryContract {
-  readonly allowedPaths: readonly string[];
-  readonly forbiddenPaths: readonly string[];
-  readonly verificationCommands: readonly string[];
-}
-
-/** 派单时的隔离工作区声明；baseRef / branch 缺省分别由执行环解析为 HEAD / stratix/<taskId>。 */
-export interface TaskWorkspaceSpec {
-  readonly baseRef?: string;
-  readonly branch?: string;
-  /** true（缺省）= 任务终态后保留目录；false = 保存 WIP commit/diff/log 后回收目录。 */
-  readonly retain?: boolean;
-  /** 可选 G2 交付合同；外部 MCP 派单必填，既有内部调用可继续不带。 */
-  readonly delivery?: TaskDeliveryContract;
-}
+export type {
+  CharacterTask,
+  TaskDeliveryContract,
+  TaskWorkspaceSpec,
+} from '@stratix/task-engine';
 
 // ============================================================================
 // 选择 / 编组
@@ -1243,7 +1131,7 @@ export type LayerTrigger = 'milestone' | 'replay' | 'director';
  * = 注册表里的稳定 id（DESIGN-workspace.md §2.4 的 `instanceId`），**路径移动后不变** ——
  * 它不是路径派生：路径会变，id 不该变。
  */
-export type ProjectInstanceId = string;
+export type { ProjectInstanceId } from '@stratix/task-engine';
 
 /**
  * @since v3.3（task_175 / M1-01）逻辑项目 id（= `.stratix/project.json` 的 id，随 git 传播，同源副本相同）。
@@ -1360,7 +1248,7 @@ export interface ProjectInstanceView {
  * 旧行的 `instance_id IS NULL` 在**查询时**按 `COALESCE(instance_id, 'wsp_sandbox')`
  * 命中默认沙盒（**落库不改写**）。
  */
-export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
+export { DEFAULT_INSTANCE_ID } from '@stratix/task-engine';
 
 // ============================================================================
 // ★ core 端口契约（@since v3.3 / task_176 / M1-02 —— 切副本的 IO 接缝）
