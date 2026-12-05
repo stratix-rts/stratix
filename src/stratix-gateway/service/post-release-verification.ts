@@ -19,6 +19,8 @@ export interface PostReleaseAudit {
   readonly expectedCommit: string;
   readonly observedCommit: string | null;
   readonly serviceStartedAt: number | null;
+  /** task_238：health.build.taskEngine 的结构化快照（证据缺失时为 null）。 */
+  readonly observedTaskEngineBuild: ObservedTaskEngineBuild | null;
   readonly mcpUrl: string;
   readonly requiredTools: readonly string[];
   readonly observedTools: readonly string[];
@@ -27,6 +29,13 @@ export interface PostReleaseAudit {
   readonly checks: readonly PostReleaseCheck[];
   readonly startedAt: string;
   readonly finishedAt: string;
+}
+
+export interface ObservedTaskEngineBuild {
+  readonly status: string;
+  readonly fresh: boolean | null;
+  readonly sourceFingerprint: string | null;
+  readonly distFingerprint: string | null;
 }
 
 export interface PostReleaseVerificationOptions {
@@ -209,6 +218,43 @@ export async function runPostReleaseVerification(
       : `服务启动时间 ${serviceStartedAt}`
   );
 
+  // task_238：构建指纹核实门 —— commit 对但 dist 旧的事故形态由这两条检查永久挡住。
+  // fresh!==true（stale / 缺 manifest / 不可读 / 无源码 / 包未定位）一律不通过；
+  // 「无法核实」不得冒充 fresh，所以通过条件是严格相等 fresh===true。
+  const build = isObject(health?.build) ? health.build : null;
+  const taskEngineBuild = isObject(build?.taskEngine) ? build.taskEngine : null;
+  const rawTaskEngineStatus = taskEngineBuild?.status;
+  const taskEngineStatus = typeof rawTaskEngineStatus === 'string' ? rawTaskEngineStatus : null;
+  check(
+    'health.build.taskEngine',
+    taskEngineStatus !== null,
+    taskEngineStatus === null
+      ? `health.build.taskEngine 缺失或缺少 status 字段（${valueText(build?.taskEngine)}）`
+      : `构建证据在位：status=${taskEngineStatus}`
+  );
+  const rawTaskEngineFresh = taskEngineBuild?.fresh;
+  const rawTaskEngineDetail = taskEngineBuild?.detail;
+  const taskEngineDetail = typeof rawTaskEngineDetail === 'string' ? rawTaskEngineDetail : '';
+  check(
+    'health.build.taskEngine.fresh',
+    rawTaskEngineFresh === true,
+    rawTaskEngineFresh === true
+      ? `task-engine 构建指纹一致：${valueText(taskEngineBuild?.sourceFingerprint ?? null)}`
+      : taskEngineStatus === null
+        ? 'health.build.taskEngine 缺失，无法核实 task-engine 构建指纹'
+        : `task-engine 构建不可通过（status=${taskEngineStatus}，fresh=${valueText(rawTaskEngineFresh)}）：${taskEngineDetail}`
+  );
+  const observedTaskEngineBuild: ObservedTaskEngineBuild | null = taskEngineStatus === null
+    ? null
+    : {
+        status: taskEngineStatus,
+        fresh: typeof rawTaskEngineFresh === 'boolean' ? rawTaskEngineFresh : null,
+        sourceFingerprint:
+          typeof taskEngineBuild?.sourceFingerprint === 'string' ? taskEngineBuild.sourceFingerprint : null,
+        distFingerprint:
+          typeof taskEngineBuild?.distFingerprint === 'string' ? taskEngineBuild.distFingerprint : null,
+      };
+
   let observedTools: string[] = [];
   try {
     const result = await callMcp(fetchFn, mcpUrl, 'tools/list');
@@ -320,6 +366,7 @@ export async function runPostReleaseVerification(
     expectedCommit,
     observedCommit,
     serviceStartedAt,
+    observedTaskEngineBuild,
     mcpUrl,
     requiredTools,
     observedTools,

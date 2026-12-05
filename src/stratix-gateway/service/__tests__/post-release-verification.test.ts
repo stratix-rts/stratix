@@ -37,6 +37,17 @@ function validEvidence(): Evidence {
       services: { http: 'running' },
       commit: COMMIT,
       startedAt: 123456,
+      build: {
+        taskEngine: {
+          packageName: '@stratix/task-engine',
+          status: 'fresh',
+          fresh: true,
+          sourceFingerprint: 'f'.repeat(64),
+          distFingerprint: 'f'.repeat(64),
+          packageDir: '/repo/packages/task-engine',
+          detail: 'dist 指纹与源码指纹一致',
+        },
+      },
     },
     tools: [...DEFAULT_REQUIRED_TOOLS],
     task: {
@@ -150,6 +161,12 @@ describe('post-release verification', () => {
       finishedAt: '1970-01-01T00:00:02.000Z',
     });
     expect(audit.checks.every((check) => check.ok)).toBe(true);
+    expect(audit.observedTaskEngineBuild).toEqual({
+      status: 'fresh',
+      fresh: true,
+      sourceFingerprint: 'f'.repeat(64),
+      distFingerprint: 'f'.repeat(64),
+    });
     expect(JSON.parse(await fs.readFile(auditFile, 'utf8'))).toEqual(audit);
     expect(await fs.readdir(temporaryDirectory)).toEqual(['audit.json']);
     expect(fetchFn).toHaveBeenCalledTimes(3);
@@ -241,6 +258,60 @@ describe('post-release verification', () => {
       mutate: (evidence) => { evidence.task.g2.verification[0].timedOut = true; },
       check: 'task.g2.verification.timedOut',
       reason: '[0]',
+    },
+    {
+      title: 'task-engine 构建证据缺失',
+      mutate: (evidence) => { delete evidence.health.build; },
+      check: 'health.build.taskEngine',
+      reason: '缺失或缺少 status',
+    },
+    {
+      title: 'task-engine dist 旧于源码（stale）',
+      mutate: (evidence) => {
+        evidence.health.build = { taskEngine: {
+          packageName: '@stratix/task-engine',
+          status: 'stale',
+          fresh: false,
+          sourceFingerprint: 'a'.repeat(64),
+          distFingerprint: 'b'.repeat(64),
+          packageDir: '/repo/packages/task-engine',
+          detail: `dist 指纹 ${'b'.repeat(64)} 与源码指纹 ${'a'.repeat(64)} 不一致：旧 dist + 新 src`,
+        } };
+      },
+      check: 'health.build.taskEngine.fresh',
+      reason: /status=stale.*旧 dist \+ 新 src/,
+    },
+    {
+      title: 'task-engine 缺 dist manifest',
+      mutate: (evidence) => {
+        evidence.health.build = { taskEngine: {
+          packageName: '@stratix/task-engine',
+          status: 'dist-manifest-missing',
+          fresh: null,
+          sourceFingerprint: 'a'.repeat(64),
+          distFingerprint: null,
+          packageDir: '/repo/packages/task-engine',
+          detail: 'dist/build-manifest.json 缺失：dist 早于指纹门禁构建',
+        } };
+      },
+      check: 'health.build.taskEngine.fresh',
+      reason: /status=dist-manifest-missing.*缺失/,
+    },
+    {
+      title: 'task-engine 构建证据不可读',
+      mutate: (evidence) => {
+        evidence.health.build = { taskEngine: {
+          packageName: '@stratix/task-engine',
+          status: 'dist-manifest-unreadable',
+          fresh: null,
+          sourceFingerprint: 'a'.repeat(64),
+          distFingerprint: null,
+          packageDir: '/repo/packages/task-engine',
+          detail: 'dist/build-manifest.json 不可读/不合法：JSON 解析失败',
+        } };
+      },
+      check: 'health.build.taskEngine.fresh',
+      reason: 'dist-manifest-unreadable',
     },
   ];
 

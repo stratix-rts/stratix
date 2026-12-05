@@ -83,6 +83,10 @@ import { bootStratixService, type BootedStratixService } from './service/boot';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
+import {
+  captureTaskEngineBuildEvidence,
+  withTaskEngineBuildEvidence,
+} from './service/task-engine-build-evidence';
 
 
 
@@ -146,6 +150,16 @@ export async function startGatewayService(
   // 加载环境变量
   loadDotenvConfig({ path: path.resolve(__dirname, '.env') });
   const runtimeIdentity = captureRuntimeIdentity();
+  // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
+  // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，
+  // 硬拦截发生在 /health 的 build.taskEngine 字段与发布后核实门（fresh!==true 即 fail）。
+  const taskEngineBuildEvidence = captureTaskEngineBuildEvidence();
+  console.log(
+    `[Gateway] task-engine build evidence: status=${taskEngineBuildEvidence.status} ` +
+      `fresh=${taskEngineBuildEvidence.fresh} ` +
+      `fingerprint=${taskEngineBuildEvidence.sourceFingerprint ?? 'n/a'} ` +
+      `dir=${taskEngineBuildEvidence.packageDir ?? 'n/a'}`
+  );
   
   // 端口缺省值 = 7524 / 7525。
   // why：整条链路的端口口径早已定在 7524/7525 —— 渲染层固定连
@@ -396,7 +410,7 @@ export async function startGatewayService(
   app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
   // 健康检查
   app.get('/health', (req, res) => {
-    res.json(withRuntimeIdentity({
+    res.json(withTaskEngineBuildEvidence(withRuntimeIdentity({
       status: 'ok',
       timestamp: Date.now(),
       mode,
@@ -406,7 +420,7 @@ export async function startGatewayService(
         dataStore: dataStoreService.isInitialized() ? 'initialized' : 'not initialized',
         sqlite: 'initialized',
       },
-    }, runtimeIdentity));
+    }, runtimeIdentity), taskEngineBuildEvidence));
   });
   
   if (process.env.STRATIX_SERVE_FRONTEND === '1') {
