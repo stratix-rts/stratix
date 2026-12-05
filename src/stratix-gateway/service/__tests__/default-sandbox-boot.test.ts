@@ -139,6 +139,22 @@ describe('默认沙盒在 service 组合根的接线（task_181 / M1-07）', () 
 
 const T0 = 1_700_000_000_000;
 
+/**
+ * 本组夹具的临时根**必须**落在真正的系统 `/tmp`，**不能**用 `os.tmpdir()`。
+ *
+ * why（task_243 R5）：
+ *   `os.tmpdir()` 跟随 `TMPDIR`；OpenClaw 把 `TMPDIR` 指到
+ *   `~/.openclaw/workspace/.openclaw/tmp` —— 那是**另一个 git 工作区内部**
+ *   （`git rev-parse --show-toplevel` ⇒ `~/.openclaw/workspace`）。
+ *   临时根落在那里 ⇒ 本组的「假项目 root」并不是「无仓库目录」⇒
+ *   现场保存的 `git status --porcelain` 会**向上**找到那个父仓库，
+ *   把 6818 处**与本任务无关**的改动当成本任务的现场 ⇒
+ *   `output` 不再等于纯中断原因（本组第一条用例当场红）。
+ *   显式落 `/tmp` ⇒ 临时根不在任何 git 工作区内 ⇒ 现场保存如实返回「无现场」。
+ *   （同款修法与理由见 `src/app/__tests__/task-artifact-rescue.test.ts`。）
+ */
+const SYSTEM_TMP_ROOT = '/tmp';
+
 /** 一条任务行（character_tasks 表 —— service 专用拓扑里真实有写入的那张表）。 */
 function taskRow(
   patch: Partial<PersistedTaskRecord> & { id: string }
@@ -219,7 +235,7 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
   let snapshotPath: string;
 
   beforeEach(async () => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-orphan-'));
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-boot-orphan-'));
     db = new Database(path.join(root, 'gateway.sqlite'));
     await db.initialize();
     dbHandle = db as unknown as SqliteDatabaseLike;
