@@ -1,6 +1,8 @@
 /**
  * task_186 生产 agent 适配器：复用既有 TaskTransportFactory，不另建 CLI/会话通道。
  * worker 与 reviewer 分别按 characterId 解析真实角色；reviewer 仅接受严格 JSON 摘要。
+ * task_209：实现者收集 transport 真实会话 id 并在同任务返修轮续会话；分层上下文只进实现者
+ * prompt（人设 → 项目目标 → 父任务 → 已完成兄弟 → 本子任务合同 → 返修差异），reviewer 独立会话。
  */
 
 import type { CharacterView } from '../../core/types';
@@ -15,6 +17,7 @@ import type {
   EvalOptimizeReviewer,
 } from './eval-optimize-loop';
 import type { TaskTransportFactory } from './task-service';
+import { renderWorkerContext } from './worker-context';
 
 export interface TaskEvalOptimizeAgentOptions {
   readonly createTransport: TaskTransportFactory;
@@ -23,6 +26,8 @@ export interface TaskEvalOptimizeAgentOptions {
 
 interface AgentRunResult {
   readonly text: string;
+  /** transport 真实回传的外部会话 id（session / done.sessionId）；没有则为 null。 */
+  readonly sessionId: string | null;
   readonly usage: { readonly outputEvents: number; readonly costUnits: number };
 }
 
@@ -36,10 +41,13 @@ class AgentRunError extends Error {
   }
 }
 
-function characterPrompt(character: CharacterView, instruction: string): string {
+function characterPrompt(character: CharacterView, instruction: string, contextBlock: string | null): string {
   return [
     `你将扮演「${character.name}」执行 Stratix 自循环中的一个角色。`,
     character.persona.trim() ? `【角色设定】\n${character.persona.trim()}` : '',
+    // task_209：分层上下文（项目目标 → 父任务 → 已完成兄弟 → 本子任务合同标记 → 只读展开口）
+    // 只注入实现者 prompt；reviewer 保持独立复核，绝不注入 worker 上下文。
+    contextBlock,
     `【任务指令】\n${instruction}`,
   ].filter(Boolean).join('\n\n');
 }
@@ -206,25 +214,34 @@ export function createTaskEvalOptimizeAgent(
     instruction: string,
     phase: EvalOptimizePhaseOptions,
     cwd: string,
+    sessionId: string | null,
+    contextBlock: string | null,
   ): Promise<AgentRunResult> => {
     const character = options.resolveCharacter(characterId);
     if (!character) throw new Error(`找不到自循环角色：${characterId}`);
     if (!character.agentKind) throw new Error(`自循环角色未绑定 CLI agent：${characterId}`);
     const transport = options.createTransport(character.agentKind);
     const spawnOptions: SpawnOptions = {
-      sessionId: null,
+      // task_209：会话凭据由 loop 按「同一 task 上一轮实现者会话 id」显式传入；
+      // 首轮 / 跨 task、loop / reviewer 一律 null，这里不做任何按 characterId 的跨任务复用。
+      sessionId,
       signal: phase.signal,
       timeoutMs: phase.remainingMs,
       ...(phase.remainingOutputEvents !== null ? { maxOutputEvents: phase.remainingOutputEvents } : {}),
       cwd,
     };
     let text = '';
+    let capturedSessionId: string | null = null;
     let outputEvents = 0;
     const usage = (): AgentRunResult['usage'] => ({ outputEvents, costUnits: 0 });
     try {
-      for await (const event of transport.spawn(characterPrompt(character, instruction), spawnOptions)) {
+      for await (const event of transport.spawn(characterPrompt(character, instruction, contextBlock), spawnOptions)) {
         if (event.type !== 'done') outputEvents += 1;
         if (event.type === 'message') text += event.text;
+        // task_209：session / done.sessionId 的真实会话 id 原样收集，作为该轮实现者会话凭据；
+        // done.sessionId 是收尾值，优先于流中的 session 事件。
+        if (event.type === 'session' && event.sessionId.trim()) capturedSessionId = event.sessionId.trim();
+        if (event.type === 'done' && event.sessionId?.trim()) capturedSessionId = event.sessionId.trim();
         if (event.type === 'error') throw new AgentRunError(event.message, event.code, usage());
         if (event.type === 'done' && event.exitCode !== 0) {
           throw new AgentRunError(`CLI 非零退出：${event.exitCode}`, 'nonzero_exit', usage());
@@ -234,21 +251,30 @@ export function createTaskEvalOptimizeAgent(
       if (error instanceof AgentRunError) throw error;
       throw new AgentRunError(error instanceof Error ? error.message : String(error), 'cli_error', usage());
     }
-    return { text, usage: usage() };
+    return { text, sessionId: capturedSessionId, usage: usage() };
   };
 
   return {
     async run(input) {
-      const result = await runAgent(input.implementerId, input.prompt, input, input.workspace.cwd);
+      // task_209：实现者 prompt 顺序 = 人设 → 分层上下文（项目目标/父任务/已完成兄弟/本子任务合同）
+      // → 【任务指令】（首轮为合同原文，返修轮为含上轮差异的 [STRATIX_EVAL_REWORK] 载荷）。
+      const contextBlock = input.workerContext
+        ? renderWorkerContext(input.workerContext, input.taskId)
+        : null;
+      const result = await runAgent(
+        input.implementerId, input.prompt, input, input.workspace.cwd, input.sessionId, contextBlock,
+      );
       return {
         summary: result.text.trim() || 'CLI 已结束，但没有文本摘要；以 diff 与真实验证为准',
         usage: result.usage,
         claimedCompleted: true,
+        sessionId: result.sessionId,
       };
     },
 
     async review(input) {
-      const result = await runAgent(input.reviewerId, reviewPrompt(input), input, input.workspace.cwd);
+      // task_209：reviewer 每轮都是独立会话（sessionId 恒 null），不注入实现者上下文，避免污染独立复核。
+      const result = await runAgent(input.reviewerId, reviewPrompt(input), input, input.workspace.cwd, null, null);
       let parsed: ReturnType<typeof parseReview>;
       try {
         parsed = parseReview(result.text);
