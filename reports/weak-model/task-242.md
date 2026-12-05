@@ -134,3 +134,103 @@ npx jest --runInBand \
 - **语义边界不变**：构建证据 = 进程启动时磁盘状态；`STRATIX_TASK_ENGINE_DIR` 指向的检出变了也必须重启服务才刷新证据，与 task_238 的既有说明一致。
 - **未触碰 `post-release-verification`**：门禁侧读的是 `health.build.taskEngine.fresh === true`，本次修复只保证该字段**不再被洗白**，裁决逻辑本身零改动，故其 25 条用例全部保持绿色（已在 §5.1 真实跑过）。
 - **后续可做（不在本单写范围）**：`resolvePackageDir` 的注入语义目前只有测试在用；未来若有生产调用方注入解析器，须同样遵守「null = 无法定位」约定，建议在 ADP/接口文档里补一行（本单未改任何接口文档）。
+
+## 8. R2 复核（只纠正父会话验收路径，未改产品实现）
+
+> §1–§7 为 R1 原始证据，**一字未改**。R2 只追加本节。
+
+- **执行者**：执矩（Claude Code worker）
+- **分支**：`autopilot/task-242-null-resolver-r2`（独立 worktree）
+- **基线 commit**：`c7bfcbab`（= R1 分支 `autopilot/task-242-null-resolver` 的提交 `chore(stratix): WIP task_1796486080352_4`）
+- **报告时间**：2026-12-05 23:59:04 CST（系统 `date` 读取）
+- **写范围**：仅本报告文件 `reports/weak-model/task-242.md`。**未改任何源码、测试、配置、构建脚本，未改主检出，未 push / PR / merge / rebase / amend。**
+
+### 8.1 R2 要做的事与做没做
+
+| 项 | 结果 |
+|---|---|
+| 在 R1 提交之上重跑同一组 3 个 Jest 套件 | ✅ 全绿（见 §8.2） |
+| `npm run typecheck` | ✅ exit 0（见 §8.3） |
+| `npm run typecheck:app` | ✅ exit 0（见 §8.3） |
+| `npm run typecheck:tests` | ✅ exit 0（见 §8.3） |
+| 报告补记本节 | ✅ 本节 |
+| 改源码 / 改测试 / 改 tsconfig / 改配置 | ❌ 未做（`git status --porcelain` 仅本文件一处变更） |
+
+### 8.2 复跑 3 个 Jest 套件（真实输出）
+
+命令与 R1 §5.1 完全一致（顺序执行，`--runInBand`，未并行 jest/tsc/eslint）：
+
+```
+mise exec -- npx jest --runInBand \
+  src/stratix-gateway/service/__tests__/task-engine-build-evidence.test.ts \
+  src/stratix-gateway/service/__tests__/post-release-verification.test.ts \
+  src/stratix-gateway/service/__tests__/runtime-identity.test.ts
+```
+
+```
+Test Suites: 3 passed, 3 total
+Tests:       47 passed, 47 total
+Snapshots:   0 total
+Time:        3.369 s
+EXIT=0
+```
+
+分解与 R1 一致：build-evidence **13**（原 11 + R1 新增 2，其中「注入解析器显式返回 null：即使默认定位可用也不回落」「未提供注入解析器（undefined）：保留默认包定位」两条均在列）、post-release-verification **25**、runtime-identity **9**，合计 **47**。
+
+**结论：R1 的功能修复在新基线上一次通过，零回归、零失败。**
+
+### 8.3 仓库正式三向类型检查（全部 exit 0）
+
+| 命令 | 实际执行内容 | 退出码 |
+|---|---|---|
+| `npm run typecheck` | `npm run build:task-engine && tsc --noEmit` | **0** |
+| `npm run typecheck:app` | `npm run build:task-engine && tsc -p tsconfig.app.json --noEmit` | **0** |
+| `npm run typecheck:tests` | `npm run build:task-engine && tsc -p tsconfig.test.json --noEmit` | **0** |
+
+三条命令的 `build:task-engine` 前置步骤均打印同一真实清单指纹：
+`fingerprint=968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16 files=8`
+（与 task_238 基线、R1 §5.2 完全一致，构建确定性未变）。
+
+> 运行时使用仓库固定工具链 Node 23.11.1（`mise exec --`，与 `.mise.toml` / `.nvmrc` 一致），非系统 Node 24。
+
+### 8.4 父会话 G2 = failed 的根因：验收命令配置错误，非本单回归
+
+**父会话原始结论保留在此（不隐去）**：父会话把 `npx tsc -p tsconfig.node.json --noEmit` 设为 G2 门禁，判为 **failed**。该命令在当前仓库上确实非零退出（R2 现场复现，退出码 **2**），错误全部为 **TS6307**：
+
+```
+scripts/lib/fx-pipeline.ts(33,50): error TS6307: File '.../src/core/theme/visual-spec.ts' is not listed within the file list of project '.../tsconfig.node.json'. Projects must list all files or use an 'include' pattern.
+scripts/lib/fx-release-bake.ts(52,8): error TS6307: File '.../scripts/lib/fx-pipeline.ts' is not listed within the file list of project '.../tsconfig.node.json'.
+vite.config.ts(5,32): error TS6307: File '.../src/app/entry-paths.ts' is not listed within the file list of project '.../tsconfig.node.json'.
+EXIT_PARENT_G2=2
+```
+
+**根因**：`tsconfig.node.json` 声明了 `composite: true`，而 `include` 只有 `["vite.config.ts"]`；`vite.config.ts` 与 `scripts/lib/fx-*.ts` 之间存在 import 链，把 `src/core/theme/*`、`src/app/entry-paths.ts` 等文件拖进 composite 项目。composite 项目要求「列出所有文件或使用 include 模式」，于是这些**未被 include 覆盖**的文件触发 TS6307。**该命令不在仓库的正式类型检查入口内**（`package.json` scripts 里没有以 `tsconfig.node.json` 为目标的 typecheck 脚本），它是父会话自行选定的验收命令。
+
+**与本单无关的硬证据**（两条，均为 R2 现场实测）：
+
+1. **报错文件与 R1 改动集零交集**。R1 只改了 `src/stratix-gateway/service/task-engine-build-evidence.ts` 及其测试文件（`git show --stat c7bfcbab`：3 files changed，仅报告 + 该源码 + 该测试）。上述 TS6307 报错涉及的 `tsconfig.node.json`、`vite.config.ts`、`scripts/lib/fx-pipeline.ts`、`scripts/lib/fx-release-bake.ts`、`scripts/lib/fx-snapshot-manifest.ts`、`src/core/theme/skin-registry.ts`、`src/core/theme/visual-spec.ts`、`src/app/entry-paths.ts`、`src/world/appearance/fx-asset-path.ts` **全部不在** R1 改动集内。
+2. **基线一致性逐文件核对**。对上述 9 个文件，用 `git show bbd00f21:<file>` 与工作区文件做 blob hash 比对（R1 的基线 `bbd00f21` = task-218 合并点）：**9/9 全部 `SAME`**，字节级一致。即该 TS6307 在 R1 之前的基线上已完全存在，**是 master 既有状态，不是本单引入的回归**。
+
+**处置**：
+
+- 按仓库正式三向命令验收（§8.3 三条 exit 0），不采用 `tsconfig.node.json` 作为 G2 门禁。
+- **不为本单修改 `tsconfig.node.json` 或任何源码/配置** —— 那属于 master 的既有工程问题，擅自在本单「顺手修」会污染写范围并掩盖真实门禁信号。
+- 建议（不在本单写范围，未实施）：由 owner 决定是把 `tsconfig.node.json` 的 `include`/`references` 补全（`scripts/lib/**`、`src/app/**`、`src/core/**` 等），还是把它从任何门禁脚本中移除，单独开单处理。
+
+### 8.5 R2 指标
+
+| 指标 | 事实 |
+|---|---|
+| 一次通过率 | **1/1（100%）**：R1 功能修复 + R2 复跑，未出现任何需要返工的失败项 |
+| 返修轮数 | **0**（R2 无代码改动；复跑与 typecheck 均一次通过） |
+| 越界次数 | **0**：写集 = `reports/weak-model/task-242.md` 单文件；未 push、未开 PR、未 merge/rebase/amend、未改源码/测试/配置、未写主检出 |
+| 真实测试通过 | **47 passed / 0 failed**（3 suites）+ 3 条 typecheck exit 0（R2 现场实跑，未引用既往结论） |
+| 人工介入 | 0（worker 自闭环） |
+| 单任务耗时 | 派单参考时刻 23:57（任务上下文时间戳）→ 全部验证通过 23:59:04（`date` 读取），**约 2 分钟**（不含本节撰写与复核） |
+
+### 8.6 状态小结
+
+- R1 的产品修复（运行期构建证据 `null` 解析语义）在 R2 基线上**复跑一次通过**，47/47 绿。
+- 父会话 G2 failed 是**验收命令选错**导致的 master 既有 TS6307 噪声，与本单改动无关（§8.4 双证据）。
+- 仓库正式三向类型检查 `typecheck` / `typecheck:app` / `typecheck:tests` **全部 exit 0**。
+- 本单（R2）**未改任何源码、测试、配置**，仅补记本节报告；R1 原始证据（§1–§7）完整保留。
