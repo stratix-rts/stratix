@@ -9,7 +9,7 @@
 | 项 | 值 |
 |---|---|
 | 模型（按会话环境实际可见标识） | `MiniMax-M3.1-Flash`（会话环境自报「You are powered by the model MiniMax-M3.1-Flash」；角色档案另标注 `claude-code` —— 以环境自报标识为准，不编造） |
-| 是否一次通过 | **待父会话补判**（worker 不自评） |
+| 是否一次通过 | **是**（父会话首轮复核通过，无返修） |
 | 返修轮数 | **0**（自报初值，以父会话 G2 判定为准） |
 | 越界次数 | **0**（自报初值；**以 G2 判定为准**） |
 | 人工介入 | **0** |
@@ -122,4 +122,10 @@
 - `M src/app/__tests__/pid-namespace-command.test.ts`
 - `A src/electron/__tests__/chat-run-pid-namespace.test.ts`
 - `A src/electron/__tests__/chat-run-pid-namespace-e2e.test.ts`
-- `A reports/weak-model/task-244-03-implementation.md`（本文件）
+## 7. 父会话复核与合并门证据
+
+- G2 写范围：passed，越界 0；worker commit `a34a3e13735bd554233ac2ca9a5e222045f3675b`。
+- 父会话复跑相关测试：7 suites / 52 passed / 0 failed；三向 typecheck 与 `npm run build:electron` 均 exit 0。
+- 父会话全量 Jest：446 suites，6934 passed / 6 skipped / 0 failed（6940 total），`git diff --check` 通过。
+- 父会话确认生产 worker 两条入口均显式复用 `createNodeProcessFactory({pidNamespace:true})`；`boot.ts` 是副驾会话而非 worker，不在本单验收的 worker 集合内。
+- 发布后双真实 worker 并行验证由父会话另行留证，不由 worker 预写结论。
