@@ -120,8 +120,8 @@ import {
 import {
   createSqliteInstanceDataSource,
   nodePathExists,
+  reconcileOrphanedTasks,
 } from '../../app/services/persistence/instance-loader-node';
-import { reconcileOrphanedTasks } from '../../app/services/persistence/orphan-task-reconcile';
 import { createProjectArchive } from '../../app/services/persistence/project-archive';
 import {
   createInstanceRootResolver,
