@@ -124,3 +124,6 @@ sudo rm -rf -- "$HOME/.local/share/new-api"
 ```bash
 sudo docker rmi calciumion/new-api@sha256:3015ce453f9a0cc1b4f332e145b5006a813f0b9a03e7c7573fde9a6ae528f015
 ```
+
+## 口径（owner 2026-12-05 18:43）
+**只统计内部 token 计量，不做费用层。** task_204 成本账单相应收窄为"token 用量账"：按项目/角色/任务统计 token 与次数，不做价格校准、不显示金额。
