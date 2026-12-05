@@ -234,3 +234,10 @@ EXIT_PARENT_G2=2
 - 父会话 G2 failed 是**验收命令选错**导致的 master 既有 TS6307 噪声，与本单改动无关（§8.4 双证据）。
 - 仓库正式三向类型检查 `typecheck` / `typecheck:app` / `typecheck:tests` **全部 exit 0**。
 - 本单（R2）**未改任何源码、测试、配置**，仅补记本节报告；R1 原始证据（§1–§7）完整保留。
+
+## 9. 父会话复核与 R2 终态补记
+
+- R2 worker 已提交报告并产出 §8 的全部验证证据，但 Claude Code 进程未退出，Stratix 最终以 `failureCode=timeout` 收束；本段如实补记，不把该任务信封写成 completed。
+- 父会话在 R2 提交 `4788a311` 上亲自重跑：目标 3 suites / **47 passed / 0 failed**；`npm run typecheck`、`npm run typecheck:app`、`npm run typecheck:tests` 均 exit 0。
+- 行为改动全量回归：**441 suites / 6895 passed / 6 skipped / 0 failed**（Jest 原值 6901 total），日志为 `/tmp/task242-parent-full.log`。
+- 改动范围仍为构建证据源码、对应测试与本报告；无配置/UI/任务状态机改动。R1 的 G2 命令错误与 R2 的 CLI timeout 都保留，不计为功能返修，也不据此放宽任何门禁。
