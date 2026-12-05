@@ -1726,6 +1726,12 @@ async function boot(): Promise<void> {
     },
   });
 
+  // FIXME(task_210_06 R2 临时调试句柄，交付前移除)：真机探针用 —— 画布上的 Phaser game 实例。
+  (window as unknown as { __srfWorldDebug?: unknown }).__srfWorldDebug = {
+    game,
+    scene: () => game.scene.getScene('battlefield'),
+  };
+
   // 皮肤一变就重推特效调色板（@since v3.3，task_194 / AP-04）：下一个代码路由特效实例立刻用新色
   //   —— 不需要重跑任何生成脚本（这正是代码路由相对 sheet 的核心优势：调色板是热读的）。
   // why 订阅在这里（组合根）：hud 侧能读 DOM、world 侧不能；两边唯一的公共面是 registry。
