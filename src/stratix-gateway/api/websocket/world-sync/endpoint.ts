@@ -225,7 +225,7 @@ export interface WorldSyncEndpointOptions {
    *   且单测要能起一个「内存 service 实例」而不牵动全局总线单例。
    * 缺省 = **不订阅**（没有下行源就没有下行事件 —— 如实不推，不假装有）。
    *
-   * 语义：端点把 core 总线上**下行白名单内**的事件（首批只放 `unit.position`）广播给
+   * 语义：端点把 core 总线上**下行白名单内**的事件（`unit.position` / `camera.overview`）广播给
    *   所有已 hello 的连接；白名单外的一律不推（纯视图事件 + 防回环的第一道闸）。
    */
   readonly subscribeWorldEvents?: (

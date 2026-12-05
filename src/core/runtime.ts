@@ -691,6 +691,9 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         emitWorldEvent({ type: 'camera.center', x: clamped.x, y: clamped.y });
         return;
       }
+      case 'camera.overview':
+        emitWorldEvent({ type: 'camera.overview' });
+        return;
       // @since v3.3 镜头震动(task_080):里程碑大字的那记小震。钳制(core/camera.ts 的 clampShake:
       //   时长 ≤ 500ms、强度 ≤ 2% 视口)后以同名 WorldEvent 转发到 world 通道 ——
       //   消费者是场景相机(bridge 转发 syncCameraShake)。core 不持有相机状态,只做钳制与转交
@@ -1040,6 +1043,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   小地图跳转指令,消费者在世界场景(bridge 转发 syncCameraCenter) -- core 发出后
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 unit.position 惯例,不进 onUnhandled)。
         if (event.type === 'camera.center') return;
+        if (event.type === 'camera.overview') return;
         // camera.shake(@since v3.3,task_080):同名 WorldEvent 是 handleCommand 转发出去的
         //   里程碑震动指令,消费者在世界场景(bridge 转发 syncCameraShake) -- core 发出后
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 camera.center 惯例,不进 onUnhandled)。

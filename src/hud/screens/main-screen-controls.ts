@@ -213,7 +213,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       };
       syncLayerControls(adapter.latest?.infoLayer);
 
-      // V0 ⇄ V1 唯一必要的壳层接线：品牌位在项目内变为「返回全局」。
+      // 品牌位在项目内变为「返回全局」：缩小到当前 RTS 世界全景，不退出副本。
       const returnAtlasButton = rootEl.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
       const returnAtlasLabel = rootEl.querySelector<HTMLElement>('[data-role="return-atlas-label"]');
       const syncReturnAtlas = (state: WorldState | null): void => {
@@ -223,7 +223,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       };
       syncReturnAtlas(adapter.latest);
       const onReturnAtlasClick = (): void => {
-        if (adapter.latest?.activeInstanceId != null) adapter.dispatch({ type: 'project.exit' });
+        if (adapter.latest?.activeInstanceId != null) adapter.dispatch({ type: 'camera.overview' });
       };
       returnAtlasButton?.addEventListener('click', onReturnAtlasClick);
 

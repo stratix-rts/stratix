@@ -214,6 +214,7 @@ describe('isCommandForwardMessage', () => {
 
   it('isHudCommand：只认在册的命令类型名', () => {
     expect(isHudCommand({ type: 'ui.navigate', screen: 'settings' })).toBe(true);
+    expect(isHudCommand({ type: 'camera.overview' })).toBe(true);
     // @since v3.7(task_130)：'settings.set' 已随契约里的死偏好字段一并移除 —— 偏好走本机持久层。
     expect(isHudCommand({ type: 'settings.set', key: 'soundEnabled', value: true })).toBe(false);
     expect(isHudCommand({ type: 'nope' })).toBe(false);
@@ -330,6 +331,13 @@ describe('event.push（下行事件面）', () => {
     );
   });
 
+  it('camera.overview 可作为纯视图事件下行，载荷不含坐标', () => {
+    const event: WorldEvent = { type: 'camera.overview' };
+    expect(isPushableWorldEvent(event)).toBe(true);
+    expect(isEventPushMessage({ type: 'event.push', event })).toBe(true);
+    expect(createEventPushMessage(event)).toEqual({ type: 'event.push', event });
+  });
+
   it('非法样例 1：形状不对（缺 unitId / 坐标非数 / id 非串）', () => {
     expect(isPushableWorldEvent({ type: 'unit.position', x: 1, y: 2 })).toBe(false);
     expect(isPushableWorldEvent({ type: 'unit.position', unitId: 'u1', x: 'NaN', y: 2 })).toBe(false);
@@ -353,8 +361,8 @@ describe('event.push（下行事件面）', () => {
     expect(isEventPushMessage({ type: 'event.forward', event: position })).toBe(false);
   });
 
-  it('白名单词表：下行首批只放 unit.position', () => {
-    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual(['unit.position']);
+  it('白名单词表：位置共享与顶栏全景视图指令', () => {
+    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual(['unit.position', 'camera.overview']);
   });
 
   it('★ 防回环不变式：上行白名单与下行白名单**互斥**', () => {
@@ -364,7 +372,7 @@ describe('event.push（下行事件面）', () => {
     for (const type of PUSHABLE_WORLD_EVENT_TYPES) {
       expect(upstream.has(type)).toBe(false);
     }
-    // 反向：上行白名单里的那几条**也不在**下行白名单（首批下行只放 unit.position）
+    // 反向：上行白名单里的那几条**也不在**下行白名单
     const downstream = new Set<string>(PUSHABLE_WORLD_EVENT_TYPES);
     for (const type of FORWARDABLE_WORLD_EVENT_TYPES) {
       expect(downstream.has(type)).toBe(false);

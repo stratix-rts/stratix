@@ -263,23 +263,25 @@ describe('顶栏按钮：派发 ui.navigate，不在本屏内直接改屏位', (
   });
 });
 
-describe('Atlas 往返接线', () => {
-  test('项目内点品牌位「返回全局」⇒ 只派 project.exit，由 core 切换 activeInstanceId', () => {
+describe('RTS 画布返回全局接线', () => {
+  test('项目内点品牌位「返回全局」⇒ 只派 camera.overview，不退出项目', () => {
     const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }));
     const button = h.host.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
     expect(button?.disabled).toBe(false);
     expect(h.host.querySelector('[data-role="return-atlas-label"]')?.hasAttribute('hidden')).toBe(false);
     button?.click();
-    expect(h.commands).toContainEqual({ type: 'project.exit' });
-    // 本屏不直接改 activeInstanceId；真实 core 裁决由 project-exit-runtime 套件覆盖。
+    expect(h.commands).toEqual([{ type: 'camera.overview' }]);
+    expect(h.commands).not.toContainEqual({ type: 'project.exit' });
     expect(h.store.getState().activeInstanceId).toBe('wsp_alpha');
     h.unmount();
   });
 
-  test('全局态品牌位不派退出命令；进入项目后入口随 core 快照出现', () => {
+  test('全局态品牌位不派相机命令；进入项目后入口随 core 快照出现', () => {
     const h = mountHarness(makeState({ activeInstanceId: null }));
     const button = h.host.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
     expect(button?.disabled).toBe(true);
+    button?.click();
+    expect(h.commands).toEqual([]);
     h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
     expect(button?.disabled).toBe(false);
     h.unmount();

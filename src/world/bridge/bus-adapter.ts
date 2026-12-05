@@ -132,6 +132,8 @@ export interface WorldScenePort {
    * 视口钳制（比 core 的点钳制多一层视口半宽，双重钳制同源无害）。
    */
   syncCameraCenter?(x: number, y: number): void;
+  /** 回到当前战场的全景；只动镜头，不改变项目或任务状态。 */
+  syncCameraOverview?(): void;
   /**
    * 镜头震动钩子（@since v3.3，task_080）：world 通道上的 camera.shake（HudCommand 同名命令
    *   经 core 钳制后的转发形态）转发进场景 —— 里程碑大字落下时的一记小震（Phaser 相机 shake）。
@@ -452,6 +454,9 @@ export function createWorldBridge(
       // 小地图跳转（task_057）：core 转发来的相机对中指令 → 场景应用并回发 camera.moved。
       case 'camera.center':
         port.syncCameraCenter?.(event.x, event.y);
+        break;
+      case 'camera.overview':
+        port.syncCameraOverview?.();
         break;
       // 镜头震动（task_080）：里程碑大字的那记小震 → 场景相机 shake（不改 scroll）。
       case 'camera.shake':

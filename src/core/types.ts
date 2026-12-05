@@ -1600,6 +1600,8 @@ export type HudCommand =
    *   zoom 不变 —— 只跳转不缩放，语义最小。
    */
   | { type: 'camera.center'; x: number; y: number }
+  /** @since task_239_01 顶栏「返回全局」：只在当前 RTS 画布回到全景，不退出项目。 */
+  | { type: 'camera.overview' }
   /**
    * @since v3.3 镜头震动（task_080）：里程碑大字落下时的一记小震。
    *   发出方是 HUD 的里程碑 overlay（它判定「每 10 个任务完成」那一刻），core 只做钳制
@@ -2066,6 +2068,8 @@ export type WorldEvent =
    *   core 状态机不消费 —— 坐标真相在世界层，core 只做钳制与转交（runtime 接地）。
    */
   | { type: 'camera.center'; x: number; y: number }
+  /** @since task_239_01 camera.overview 的 core → world 转发形态；不含坐标或业务载荷。 */
+  | { type: 'camera.overview' }
   /**
    * @since v3.3 镜头震动（task_080）：HudCommand camera.shake 经 core 钳制后的**转发形态**
    *   （同名不同向，与 camera.center 同一先例 —— 命令是 hud → core 的意向，这条是 core → world

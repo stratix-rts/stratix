@@ -425,11 +425,13 @@ describe('world-sync 端点（task_082）', () => {
 
     const pushes = client.messagesOfType<EventPushMessage>('event.push');
     expect(pushes).toHaveLength(1);
-    expect(pushes[0].event.type).toBe('unit.position');
-    expect(pushes[0].event.unitId).toBe('u-alpha');
+    const event = pushes[0].event;
+    expect(event.type).toBe('unit.position');
+    if (event.type !== 'unit.position') throw new Error('预期 unit.position');
+    expect(event.unitId).toBe('u-alpha');
     // 落位是**编队终值**（core 算的），不是客户端随手写的坐标
-    expect(pushes[0].event.x).toBe(300);
-    expect(pushes[0].event.y).toBe(400);
+    expect(event.x).toBe(300);
+    expect(event.y).toBe(400);
   });
 
   it('⑦′ 下行白名单外的事件不推（纯视图事件 / 上行语义事件都不推）', async () => {
@@ -459,7 +461,23 @@ describe('world-sync 端点（task_082）', () => {
     await flush();
     const pushes = client.messagesOfType<EventPushMessage>('event.push');
     expect(pushes).toHaveLength(1);
-    expect(pushes[0].event.x).toBe(30);
+    const event = pushes[0].event;
+    if (event.type !== 'unit.position') throw new Error('预期 unit.position');
+    expect(event.x).toBe(30);
+  });
+
+  it('⑦ camera.overview 下行到已注册客户端', async () => {
+    const { endpoint } = makeEndpoint();
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    emitWorldEvent({ type: 'camera.overview' });
+    await flush();
+
+    expect(client.messagesOfType<EventPushMessage>('event.push')).toEqual([
+      { type: 'event.push', event: { type: 'camera.overview' } },
+    ]);
   });
 
   it('⑦‴ 客户端发 event.push → 拒（方向反了：它是 service → 客户端方向）', () => {

@@ -204,7 +204,7 @@ describe('场景接线：初态只在初始装配设一次，其余地方不抢�
   });
 
   test('仪式 / ESC 归位语义保留（仍回 overviewPose）', () => {
-    expect(onEscapeMethod).toMatch(/overviewPose\(this\.viewport\(\), DEFAULT_WORLD_BOUNDS\)/);
+    expect(onEscapeMethod).toMatch(/this\.syncCameraOverview\(\)/);
     expect(cameraHomeMethod).toMatch(/overviewPose\(this\.viewport\(\), DEFAULT_WORLD_BOUNDS\)/);
     expect(cameraHomeNowMethod).toMatch(/overviewPose\(this\.viewport\(\), DEFAULT_WORLD_BOUNDS\)/);
   });
@@ -464,7 +464,7 @@ describe('场景接线（R7）：一次性取景 + ESC 全景不变', () => {
   });
 
   test('ESC 仍回 R6 全景（取景不改变归位语义）', () => {
-    expect(onEscapeMethod).toMatch(/overviewPose\(this\.viewport\(\), DEFAULT_WORLD_BOUNDS\)/);
+    expect(onEscapeMethod).toMatch(/this\.syncCameraOverview\(\)/);
     // ESC 不重置取景闸门 ⇒ 回全景之后 syncTasks 也不会再把镜头抢回区域
     expect(onEscapeMethod).not.toMatch(/taskRegionFraming/);
   });
