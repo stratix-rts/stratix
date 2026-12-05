@@ -98,6 +98,18 @@ export {
   type NodeProcessFactoryOptions,
 } from './node-process';
 
+export {
+  buildPidNamespaceInvocation,
+  readHostPidNamespace,
+  PID_NAMESPACE_BWRAP_ARGS,
+  PID_NAMESPACE_BWRAP_BINARY,
+  PID_NAMESPACE_GUARD_ARGV0,
+  PID_NAMESPACE_GUARD_EXIT,
+  PID_NAMESPACE_GUARD_SCRIPT,
+  PID_NAMESPACE_GUARD_SHELL,
+  type PidNamespaceInvocation,
+} from './pid-namespace';
+
 export { createCliTransport, type CliTransportDeps } from './runtime';
 
 export {
