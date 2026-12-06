@@ -525,12 +525,13 @@ describe('角色屏 · 能力 tab · 模型绑定只读行（task_254_01）', ()
   });
 
   /*
-   * 组件层现状（tripwire）：模型绑定的事实现在**只到模板层** —— 角色屏组件
-   * （character-screen.ts 的 renderCapabilitiesTab）还没把 focus.model 传进来，那一行接线
-   * 不在本单写范围。于是真屏幕上此刻如实显示「模型：未接入」。
-   * 接线之后本条必须改成断言真实绑定（有 model ⇒「模型：<model>」）——它变红就是提醒。
+   * 组件层（@since task_254_01 R2）：模型绑定的事实已经**接到真屏幕上** ——
+   * 角色屏组件（character-screen.ts 的 renderCapabilitiesTab）把 focus.model 传进模板，
+   * 于是能力 tab 顶部那一行显示的是**该角色档案里真实的模型**，
+   * 而不是模板层没接线时的「未接入」，也不是把「没绑」冒充成别的值。
+   * （模板层「调用方没接线 ⇒ 未接入」那条用例保留不动：它钉的是模板函数本身的三态。）
    */
-  test('组件层未接线期间：真屏幕的能力 tab 如实显示「模型：未接入」（不冒充「默认」）', async () => {
+  test('组件层已接线：真屏幕的能力 tab 显示该角色绑定的模型', async () => {
     const port = new FakeManifestPort();
     const bound: CharacterView = { ...CHARACTERS[0]!, model: 'minimax/MiniMax-M4' };
     const harness = mountScreen({
@@ -544,9 +545,28 @@ describe('角色屏 · 能力 tab · 模型绑定只读行（task_254_01）', ()
     await settle();
 
     const line = textOf(harness.screen, '[data-tab-body="capabilities"] [data-role="capabilities-model"]');
-    expect(line).toBe('模型：未接入');
-    expect(line).not.toContain('默认');
+    expect(line).toBe('模型：minimax/MiniMax-M4');
+    expect(line).not.toContain('未接入');
     // 能力表本身照常出表（模型行没挤掉既有内容）。
+    expect(harness.screen.shadowRoot?.querySelector('[data-cap-row="harness"]')).not.toBeNull();
+
+    harness.unmount();
+  });
+
+  test('组件层已接线：老档案（没绑模型）的能力 tab 显示「模型：默认」', async () => {
+    const port = new FakeManifestPort();
+    // CHARACTERS[0] 是老档案形状：字段缺省 = 未绑定（core 不替它编默认值）。
+    const harness = mountScreen({ port });
+
+    clickTab(harness.screen, 'capabilities');
+    await settle();
+    port.resolveNext([manifest()]);
+    await settle();
+
+    const line = textOf(harness.screen, '[data-tab-body="capabilities"] [data-role="capabilities-model"]');
+    expect(line).toBe('模型：默认');
+    expect(line).not.toContain('未接入');
+    // 能力表本身照常出表。
     expect(harness.screen.shadowRoot?.querySelector('[data-cap-row="harness"]')).not.toBeNull();
 
     harness.unmount();

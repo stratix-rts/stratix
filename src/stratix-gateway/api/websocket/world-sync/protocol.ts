@@ -434,6 +434,8 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   'character.appearance.update': true,
   'character.contextEnabled.update': true,
   'character.name.update': true,
+  // @since task_254_01 角色档案写命令：绑定 / 解绑角色级模型（与 character.name.update 同类 —— 都改角色档案）。
+  'character.model.update': true,
   'character.create': true,
   // @since v3.7(task_129):删除角色档案（名册清理 —— core/character/manager.ts 的 deleteCharacter）。
   'character.delete': true,
