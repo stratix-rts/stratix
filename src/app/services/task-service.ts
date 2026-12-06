@@ -1,7 +1,8 @@
 /**
  * 文件职责：**角色任务执行服务**（task_037）—— 每角色 FIFO 队列、并发 1，把 core/task 派出的
  *   queued 任务经 CLI transport 执行完一个回合，并把相位回报给 core（start / complete / fail）。
- * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队、其余转发落库）；
+ * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队；TeamPlan evaluation lane 只建档，
+ *   由执行单显式准备 worktree 并交给 EvalOptimizeLoopService；其余转发落库）；
  *   WorldState 快照（characters + detectedAgents，守门用）；注入的 transport 工厂。
  * 输出：core TaskManager 的相位迁移调用（写 WorldState.tasks + 单位忙闲派生 + 再发事件）；
  *   任务落库回调（tasks 表：状态快照随事件落，**全文输出**随 complete 落 —— 状态里只有摘要）。
@@ -1146,7 +1147,12 @@ export type TaskStopOutcome =
       readonly message: string;
     };
 
+/** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
+export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
+
 export interface TaskService {
+  /** 为 TeamPlan 的真实 CharacterTask 准备隔离 worktree；不迁移相位、不启动普通 implementer。 */
+  prepareEvaluationWorkspace(taskId: string): Promise<TaskWorkspaceLease>;
   /**
    * 接上总线（订阅 task.* 生命周期事件）。必须在 runtime.start 之后调：core/task 的
    * assignTask 在命令处理里同步发 task.queued，晚订阅只会漏掉启动前的派发（无害）。
@@ -1878,7 +1884,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     switch (event.type) {
       case 'task.queued':
         persist(taskEventToRecord(event.task));
-        enqueue(event.task);
+        if (!event.task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+          enqueue(event.task);
+        }
         return;
       case 'task.started':
         persist(taskEventToRecord(event.task));
@@ -2585,9 +2593,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
+  const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
+  const prepareEvaluationWorkspace = (taskId: string): Promise<TaskWorkspaceLease> => {
+    const active = evaluationWorkspacePreparations.get(taskId);
+    if (active) return active;
+    const preparation = (async (): Promise<TaskWorkspaceLease> => {
+      const task = coreTaskById(taskId);
+      if (!task || !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+        throw new Error(`任务 ${taskId} 不是 TeamPlan evaluation lane 任务`);
+      }
+      if (!task.workspace) throw new Error(`任务 ${taskId} 未声明隔离工作区`);
+      if (!deps.workspaceLifecycle) throw new Error('当前执行环没有 worktree 托管器');
+      const sourceCwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+      if (!sourceCwd) throw new Error('当前执行环没有项目根，无法准备隔离工作区');
+      return deps.workspaceLifecycle.prepare({
+        taskId: task.id,
+        sourceCwd,
+        workspace: task.workspace,
+      });
+    })();
+    evaluationWorkspacePreparations.set(taskId, preparation);
+    preparation.then(
+      () => evaluationWorkspacePreparations.delete(taskId),
+      () => evaluationWorkspacePreparations.delete(taskId),
+    );
+    return preparation;
+  };
+
   let stop: (() => void) | null = null;
 
   return {
+    prepareEvaluationWorkspace,
+
     // 直连 core/bus 单例（与 game-save-coordinator 同一手法：app → core 是合法依赖方向，
     // 单测隔离靠 resetBus，不必为订阅口多开一层注入）。
     start: (): (() => void) => {
