@@ -763,4 +763,3 @@ function unitPoseAt(characterId: string, t: number, world: WorldTimeline): UnitP
 - **未目视** `ab-m4/set1/*.png`、`A-cross-focus-desktop.png` 等既有截图（本文视觉判断只引用三份概念书与 innovation-proposals 的实测记录）。
 - **未生成 mock**（`interaction-mock.cjs` / `interaction-mock.png`）：本轮时间预算用于把 A–I 九节与附录写到可落地，未做 960×720 示意渲染。
 - **待 owner 拍板**：D1–D5（`0.2）。D1（建筑语义）与 D3（事件落盘）不定，A–F 的落地顺序无法排。
-
