@@ -274,6 +274,41 @@ describe('限流熔断器：状态机（task_246）', () => {
     expect(concurrent.allowed).toBe(false);
   });
 
+  test('half-open 未结算前严格单路：越过冷却上限也不放第二路', () => {
+    const { breaker, advance, clock } = setup(); // base 1_000ms，max 8_000ms
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited');
+    advance(1_500);
+
+    const probe = breaker.admit('claude-code');
+    expect(probe.allowed).toBe(true);
+    expect(breaker.stateOf('claude-code').status).toBe('half_open');
+
+    // 时钟越过冷却上限（> maxCooldownMs）：原试通**尚未结算** ⇒ 仍不许第二路试通
+    //   （旧实现的 stale 兜底会让第二个真实任务与仍在运行的试通并发）。
+    advance(9_000);
+    const concurrent = breaker.admit('claude-code');
+    expect(concurrent.allowed).toBe(false);
+    expect(breaker.stateOf('claude-code').status).toBe('half_open');
+
+    // 原试通 failed（CLI 崩了）⇒ 结算后通道退回 open（重新冷却），随后走 open → half-open。
+    breaker.settle('claude-code', probe.generation, 'failed');
+    expect(breaker.stateOf('claude-code').status).toBe('open');
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 1_000);
+    expect(breaker.admit('claude-code').allowed).toBe(false); // 冷却期内仍拒
+
+    advance(1_500);
+    expect(breaker.admit('claude-code').allowed).toBe(true); // 冷却到期 → 又一轮单路试通
+    expect(breaker.stateOf('claude-code').status).toBe('half_open');
+  });
+
+  test('closed 通道：并发准入不变（都放行）', () => {
+    const { breaker } = setup();
+    expect(breaker.admit('claude-code').allowed).toBe(true);
+    expect(breaker.admit('claude-code').allowed).toBe(true);
+    expect(breaker.stateOf('claude-code').status).toBe('closed');
+  });
+
   test('half-open 试通 done → 关闭并清零退避', () => {
     const { breaker, advance } = setup();
     const first = breaker.admit('claude-code');
@@ -310,7 +345,7 @@ describe('限流熔断器：状态机（task_246）', () => {
     expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 8_000);
   });
 
-  test('上游给了 retryAfterMs：采纳它，且受上限封顶', () => {
+  test('上游给了 retryAfterMs：直接采纳它，且受上限封顶', () => {
     const { breaker, clock } = setup();
     const first = breaker.admit('claude-code');
     breaker.settle('claude-code', first.generation, 'rate_limited', 3_000);
@@ -320,6 +355,14 @@ describe('限流熔断器：状态机（task_246）', () => {
     const first2 = breaker.admit('claude-code');
     breaker.settle('claude-code', first2.generation, 'rate_limited', 999_999);
     expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 8_000);
+  });
+
+  test('上游给的 retryAfterMs 比本地退避短：直接采纳（不许擅自拉长）', () => {
+    const { breaker, clock } = setup(); // baseCooldownMs = 1_000，maxCooldownMs = 8_000
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', 250);
+    // 上游说 250ms 就等 250ms（本地退避 1s 不许把它拉长 —— 拉长只会多撞配额）。
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 250);
   });
 
   test('换代保护：旧任务的成功不得覆盖更新的 429 状态', () => {

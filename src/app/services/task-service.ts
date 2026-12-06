@@ -359,8 +359,6 @@ interface RateLimitChannel {
   cooldownUntil: number;
   failures: number;
   generation: number;
-  /** half-open 试通的起始时刻（超时可回收名额）。 */
-  halfOpenAt: number | null;
 }
 
 /**
@@ -375,8 +373,11 @@ interface RateLimitChannel {
  *   - **open**：同 kind 的新任务在**调用真实 transport.spawn 之前**快速失败
  *     （不创建 CLI 进程）—— 事故里两个任务各撞了 10 次 429，就是缺这道闸；
  *   - **half_open**：只放**一路**真实任务试通，同 kind 的并发另一路快速失败；
+ *     **试通结算前严格单路**（不设超时回收兜底 —— 兜底会让第二个真实任务与
+ *     仍在运行的试通并发，一起撞上游配额）；
  *   - **done**：通道恢复（closed）并清零退避 ⇒ 下次 429 从第一档重新算；
- *   - **再次 429**：冷却按有界指数退避增长（上游给了 retryAfterMs 就采纳它，仍受上限封顶）。
+ *   - **再次 429**：冷却按有界指数退避增长（上游给了 retryAfterMs 就**直接采纳**它，
+ *     仅受上限封顶 —— 不许用本地退避把它拉长）。
  */
 export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
   const now = options.now ?? ((): number => Date.now());
@@ -396,7 +397,6 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       cooldownUntil: 0,
       failures: 0,
       generation: 0,
-      halfOpenAt: null,
     };
     channels.set(kind, created);
     return created;
@@ -422,24 +422,21 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       }
       // 冷却到期 → half-open：**本路占用唯一的试通名额**。
       state.status = 'half_open';
-      state.halfOpenAt = at;
       return { allowed: true, generation: state.generation };
     }
 
     if (state.status === 'half_open') {
       // 试通名额已被占（同一 kind 的并发另一路 → 快速失败）。
-      // 回收兜底：上一次试通迟迟不落地（进程卡死）→ 名额过期，重新试通。
-      const stale = state.halfOpenAt !== null && at - state.halfOpenAt >= maxCooldownMs;
-      if (!stale) {
-        return {
-          allowed: false,
-          generation: state.generation,
-          message: `「${kind}」正在试通（half-open），同 kind 的并发任务快速失败`,
-          retryAfterMs: baseCooldownMs,
-        };
-      }
-      state.halfOpenAt = at;
-      return { allowed: true, generation: state.generation };
+      // **严格单路**：试通结算（done / rate_limited / failed）之前一律拒绝 ——
+      //   不设超时回收兜底（兜底会让第二个真实任务与仍在运行的试通并发，
+      //   两个进程一起撞上游配额）。既有任务的 timeout / abort / transport 收尾
+      //   都会 settleOnce('failed')，不需要额外的自动重试。
+      return {
+        allowed: false,
+        generation: state.generation,
+        message: `「${kind}」正在试通（half-open），同 kind 的并发任务快速失败`,
+        retryAfterMs: baseCooldownMs,
+      };
     }
 
     return { allowed: true, generation: state.generation };
@@ -458,15 +455,14 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
 
     if (outcome === 'rate_limited') {
       state.failures += 1;
-      const backoff = backoffFor(state.failures);
-      // 上游给了建议等待就采纳它（但不许短于本地退避、不许超过上限）。
+      // 上游给了建议等待就**直接采纳**它（仅受上限封顶）：
+      //   不用本地退避把它拉长（上游说 250ms 就等 250ms —— 拉长只会多撞配额）。
       const cooldown =
         retryAfterMs === undefined
-          ? backoff
-          : Math.min(Math.max(retryAfterMs, backoff), maxCooldownMs);
+          ? backoffFor(state.failures)
+          : Math.min(retryAfterMs, maxCooldownMs);
       state.status = 'open';
       state.cooldownUntil = now() + cooldown;
-      state.halfOpenAt = null;
       state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
       return;
     }
@@ -477,14 +473,12 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       state.status = 'closed';
       state.failures = 0; // 退避清零：下次 429 从第一档重新算
       state.cooldownUntil = 0;
-      state.halfOpenAt = null;
       return;
     }
 
     // 试通失败（但不是 429 —— 例如 CLI 崩了）：通道仍未证明可用 ⇒ 退回 open 重新冷却。
     state.status = 'open';
     state.cooldownUntil = now() + baseCooldownMs;
-    state.halfOpenAt = null;
   };
 
   const stateOf = (kind: AgentKind): RateLimitChannelView => {
