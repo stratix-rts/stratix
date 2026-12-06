@@ -242,3 +242,16 @@ gitignore 只对**未跟踪**文件生效，所以这 3 个旧 `.pyc` 一直留�
   `git ls-files | grep -c __pycache__` = **0**。
 - 报告时间戳来源：真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"` → `2026-12-06T21:36:47Z`
   （本机 `date`：`2026年 12月 07日 星期一 05:36:47 CST`）。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**实现一次通过**（R1 的 `--title`、测试 31 → 38、报告在 R1 就已完整，四条验收命令全部退出码 0）；两次被判 `write_scope_violation` 的都是**仓库卫生缺口 + 父会话写范围清单不全**，不是质量返修。质量返修 0；通道 Claude Code（会话自报 `MiniMax-M3.1-Flash`）。
+- 两次越界的来龙去脉（如实记）：
+  1. R1：Python 单测在 worktree 里生成 `scripts/__pycache__/*.pyc` 与 `scripts/tests/__pycache__/*.pyc`，仓库 `.gitignore` 没盖住 ⇒ Stratix 现场保存（`git add -A`）把它们提交进 WIP ⇒ 写范围越界。父会话 SPEC 的失误：让 worker 跑 Python 却没先确认忽略规则，也没把这些路径列进写范围。
+  2. R2：worker 先把 `__pycache__/`、`*.pyc` 加进 `.gitignore`（验收命令会再生成缓存，必须先忽略），`git rm` 掉 4 个缓存；又因为验收命令要求 `git ls-files | grep __pycache__` 为空，它查出 **master 上早就跟踪着 3 个 `.pyc`**（`.opencode/skills/ui-ux-pro-max/scripts/__pycache__/{core,design_system,search}.cpython-314.pyc`，目录本身在 `.gitignore:100` 被忽略却被强制加过库）并一并删除。这 3 个路径不在 R2 的写范围清单里 ⇒ 再次越界。
+- **父会话对第二次越界的裁决：接受。** 逐项核过越界的改动：恰好是那 3 个已入库的生成物二进制的**删除**，没有任何内容改动；删除它们正是本单验收命令「`git ls-files` 里不许有 `__pycache__`」所要求的，也是仓库本该有的状态。没有重跑门禁、没有改写范围清单去「让它过」—— 门禁如实报了越界，由复核者裁定这 3 个删除是否该留。集成分支 `autopilot/task-269-dispatch-title-final` = `origin/master cccbea36` + 单提交（R1 实现 + R2 卫生修复挤压成一个，R1 WIP 里的 4 个 `.pyc` 不出现在净 diff 里）。
+- 合同核对：`--title`（argparse 自定义校验 `title_text`：trim 后非空 / 不含 `\r` `\n` / ≤ 80 码点；派单前拒收，不 discover、不 driver_claim）；只适用于 `assign`；给了才在请求体里出现 `title` 键（trim 后原样透传），缺省不出现；摘要行 `title: …`（assign）/ `goal_title: …`（result，走 stderr —— stdout 仍是合法 JSON，worker 自己想到并做了）；`--help` 与模块 docstring 同步。包装脚本零改动、`--title` 天然透传。
+- 父会话实跑（集成分支，干净检出）：`python3 -m unittest discover -s scripts/tests -p "test_stratix_dispatch*.py"` ⇒ **38 tests OK**；`--help` 含 `--title`；空白 `--title` ⇒ `rejected-before-discovery`（非零退出、输出里没有 `# MCP:`）；`git ls-files | grep __pycache__` 为空、`git check-ignore` 对两处 `__pycache__/x.pyc` 都命中；经包装脚本 `--help` 能看到 `--title`；`git diff --check` rc=0。Python 命令都带 `PYTHONDONTWRITEBYTECODE=1`。
+- 未跑全量 Jest：本单只动 Python 脚本、其单测、`.gitignore` 与文档，不触及任何 TypeScript 运行时路径。
+- 真机：合并并重启专用服务后，自动驾驶改用真源的 `--title` 派单（临时入口 `assign-with-title.py` 作废），第一条真实派单的回执 / 信封读回补在 PR 评论。
+- 教训入库：① 让 worker 跑 Python 的单子，SPEC 必须先确认 `.gitignore` 盖住 `__pycache__/` 与 `*.pyc`（现已盖住）；② 写范围清单要从「验收命令会触碰到的所有路径」倒推，而不是只列源码文件；③ master 上跟踪着生成物二进制（3 个 `.pyc`）这类历史遗留，碰到一次清一次。
