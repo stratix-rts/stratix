@@ -126,6 +126,8 @@ import {
   createSqliteInstanceDataSource,
   nodePathExists,
   reconcileOrphanedTasks,
+  reconcileOrphanQueuedTasks,
+  type OrphanQueuedReconcileResult,
   type OrphanTaskReconcileResult,
 } from '../../app/services/persistence/instance-loader-node';
 import { createProjectArchive } from '../../app/services/persistence/project-archive';
@@ -149,7 +151,7 @@ import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lif
 import { onWorldEvent } from '../../core/bus';
 import { worldStore, type CoreStore } from '../../core/store';
 import { DEFAULT_TASK_DRIVER } from '../../core/task';
-import { DEFAULT_INSTANCE_ID, type CharacterView } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterView, type ProjectInstanceId } from '../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
@@ -268,6 +270,15 @@ export interface BootedStratixService {
    *   - 对账本身失败 ⇒ 记日志后 resolve 成「0 对账」（不挡 boot，与快照恢复降级同口径）。
    */
   readonly orphanReconcile: Promise<OrphanTaskReconcileResult> | null;
+  /**
+   * 开机孤儿**排队**任务对账的结果（task_255）。
+   *
+   * why 交出它：开机对账是**同步**的（未派发的任务没有现场要存），收尾即返回值本身；
+   *   交出它 ⇒ 调用方能证明「启动时真的对账了、作废了几条、哪几条」，
+   *   而不只是看到一个方法存在。
+   * 语义：无数据库 ⇒ 「0 对账」（没对账这件事，不冒充做过）；对账失败 ⇒ 记日志后 0 对账。
+   */
+  readonly orphanQueuedReconcile: OrphanQueuedReconcileResult;
   /**
    * 自循环启动对账的结果（task_250）。
    *
@@ -699,6 +710,47 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   if (snapshotFile && options.db) {
     writeBackRestoredCharacters(options.db, snapshotFile.characters, logger);
   }
+
+  // ===== ②-b-2 启动孤儿**排队**任务对账（task_255）=====
+  // why 必须在**开机这一刻**做：幽灵排队任务的角色 / 副本都已不存在 ⇒ 永远不会有执行环
+  //   来认领它 ⇒ 它永远停在 queued（真机现象：`stratix_task_list view=active` 长期返回
+  //   `task_198_live_a/b`，而 `stratix_task_status` 对同一 id 回 task_not_found ——
+  //   列表看得到、状态查不到 ⇒ 一条永远排不完的幽灵任务）。
+  // why 排在 `restoreWorldFromDatabase` **之前**：先对账再恢复 ⇒ store 里不会出现
+  //   「已被判作废却还是 queued」的任务（读口与库同源，库已是终态）。
+  // why 是**同步**的：本单没有现场保存（未派发的任务没有现场可存）⇒ 整个对账在同一个
+  //   同步块里完成 ⇒ boot 返回时库里已经是终态（不需要 await 句柄）。
+  // 口径：落既有 failed 终态（output 写明角色没了 / 副本没了），不重跑、不新增状态词。
+  //   失败只记日志不挡 boot（与 running 对账同口径 —— 读档恢复不因对账卡死）。
+  const orphanQueuedReconcile: OrphanQueuedReconcileResult = (() => {
+    try {
+      if (!options.db) return { reconciled: 0, taskIds: [], reasons: [] };
+      // 角色真相 = 库行（快照角色已在上一行回写进表）+ store 运行态（快照水合进来的）。
+      //   两侧取并集：任一侧还认得这个角色 ⇒ 任务不算孤儿（保守，不误杀活任务）。
+      const knownCharacterIds = new Set<string>();
+      for (const record of loadCharacters(options.db)) knownCharacterIds.add(record.id);
+      for (const character of service.store.getState().characters) {
+        knownCharacterIds.add(character.id);
+      }
+      const result = reconcileOrphanQueuedTasks(options.db, {
+        characterExists: (characterId) => knownCharacterIds.has(characterId),
+        // 副本真相 = 实例注册表（照 boot 里既有的 instanceRegistry.get 用法）。
+        instanceExists: (instanceId) =>
+          instanceRegistry.get(instanceId as ProjectInstanceId) != null,
+        logger,
+      });
+      if (result.reconciled > 0) {
+        logger(
+          `[service] 启动孤儿排队任务对账：${result.reconciled} 条 queued 任务已落 failed（${result.taskIds.join(', ')}）`
+        );
+      }
+      return result;
+    } catch (error) {
+      logger(`[service] 启动孤儿排队任务对账失败（不影响服务启动）：${describe(error)}`);
+      return { reconciled: 0, taskIds: [], reasons: [] };
+    }
+  })();
+
   const restore = options.db
     ? restoreWorldFromDatabase(service.store, options.db, logger)
     : { characters: 0, units: 0, records: 0 };
@@ -766,6 +818,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
-    orphanReconcile, evalLoopReconcile, stop,
+    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
   };
 }

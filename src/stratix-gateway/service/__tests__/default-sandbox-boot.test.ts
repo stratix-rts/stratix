@@ -494,3 +494,136 @@ describe('service 开机恢复：孤儿 running 任务对账（task_243）', () 
     }
   });
 });
+
+// ============================================================================
+// 开机恢复：孤儿**排队**任务对账（task_255）
+// ============================================================================
+
+/**
+ * 幽灵排队任务（真机现象）：`stratix_task_list view=active` 长期返回这条 queued 行，
+ * 而 `stratix_task_status` 对同一 id 回 task_not_found —— 列表看得到、状态查不到。
+ *
+ * 根因：开机对账只收 running 行 ⇒ queued 行没人管 ⇒ 角色 / 副本都没了也永远排不完。
+ *
+ * 验收：boot **不发 project.enter**（开机即对账，与 running 对账同一条受控通道）⇒
+ *   库里那条 queued 行在 boot 返回时已经是 failed（原因写明角色没了），
+ *   且 boot 返回值的 `orphanQueuedReconcile.reconciled === 1`。
+ */
+describe('service 开机恢复：孤儿排队任务对账（task_255）', () => {
+  let root: string;
+  let db: Database;
+  let dbHandle: SqliteDatabaseLike;
+  let snapshotPath: string;
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-boot-orphan-queued-'));
+    db = new Database(path.join(root, 'gateway.sqlite'));
+    await db.initialize();
+    dbHandle = db as unknown as SqliteDatabaseLike;
+    ensureGameSaveTables(dbHandle);
+    ensureCharacterTasksTable(dbHandle);
+    // 快照档：一个角色（角色跨重启只认这份档）⇒ 队列行的角色必须**不在**这里。
+    snapshotPath = path.join(root, 'world-snapshot.json');
+    fs.writeFileSync(
+      snapshotPath,
+      JSON.stringify({
+        version: 1,
+        savedAt: T0,
+        missions: [],
+        characters: [
+          {
+            id: 'ch-a',
+            name: '拾薪',
+            agentKind: 'claude-code',
+            persona: '干活的',
+            level: 2,
+            exp: 30,
+            appearanceJson: null,
+            bodyType: null,
+            skinId: 'skin-default',
+            externalSessionId: null,
+            contextEnabled: true,
+            createdAt: T0,
+          },
+        ],
+      }),
+      'utf8'
+    );
+  });
+
+  afterEach(() => {
+    resetBus();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function boot(store = createStore()): ReturnType<typeof bootStratixService> {
+    return bootStratixService({
+      store,
+      db: dbHandle,
+      snapshotPath,
+      dataDir: root,
+      detectAgents: false,
+      instanceRegistry: createInMemoryInstanceRegistry([
+        {
+          instanceId: DEFAULT_INSTANCE_ID,
+          projectId: 'spx_sandbox',
+          path: root,
+          title: '默认沙盒',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+          sandbox: true,
+        },
+        {
+          instanceId: 'wsp_other',
+          projectId: 'spx_other',
+          path: path.join(root, 'other'),
+          title: '副本 B',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+        },
+      ]),
+    });
+  }
+
+  test('开机即对账：角色已不存在的 queued 行落 failed（不依赖 project.enter）', () => {
+    upsertTask(
+      dbHandle,
+      taskRow({
+        id: 'task-198-live-a',
+        characterId: 'ch-gone',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+        instanceId: 'wsp_gone',
+      })
+    );
+
+    const store = createStore();
+    const booted = boot(store);
+
+    try {
+      // 对账是**同步**的 ⇒ boot 返回时结果就已经在手（不是 Promise）。
+      expect(booted.orphanQueuedReconcile.reconciled).toBe(1);
+      expect(booted.orphanQueuedReconcile.taskIds).toEqual(['task-198-live-a']);
+      expect(booted.orphanQueuedReconcile.reasons).toEqual([
+        { taskId: 'task-198-live-a', reason: 'character_missing' },
+      ]);
+
+      const row = loadTaskById(dbHandle, 'task-198-live-a');
+      expect(row?.status).toBe('failed');
+      expect(row?.output).toContain('角色已不存在');
+      expect(typeof row?.endedAt).toBe('number');
+      expect(row?.endedAt).toBeGreaterThan(0);
+      // 归属原样保留（落库不改写归属）。
+      expect(row?.instanceId).toBe('wsp_gone');
+    } finally {
+      booted.stop();
+    }
+  });
+});
