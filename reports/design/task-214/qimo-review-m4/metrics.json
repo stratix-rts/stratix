@@ -1,0 +1,473 @@
+{
+ "palette": {
+  "background": {
+   "hex": "#0d1126",
+   "s": 49,
+   "l": 10,
+   "lum": 0.0063
+  },
+  "grid": {
+   "hex": "#1a2140",
+   "s": 42.2,
+   "l": 17.6,
+   "lum": 0.0168
+  },
+  "unit": {
+   "hex": "#4fc3f7",
+   "s": 91.3,
+   "l": 63.9,
+   "lum": 0.4741
+  },
+  "progress": {
+   "hex": "#f0a020",
+   "s": 87.4,
+   "l": 53.3,
+   "lum": 0.4377
+  },
+  "success": {
+   "hex": "#2ecc71",
+   "s": 63.2,
+   "l": 49,
+   "lum": 0.4496
+  },
+  "danger": {
+   "hex": "#ff5470",
+   "s": 100,
+   "l": 66.5,
+   "lum": 0.2877
+  },
+  "accent": {
+   "hex": "#8a6bff",
+   "s": 100,
+   "l": 71,
+   "lum": 0.2314
+  },
+  "env-heath": {
+   "hex": "#1a2140",
+   "s": 42.2,
+   "l": 17.6,
+   "lum": 0.0168
+  },
+  "env-heath-hollow": {
+   "hex": "#151b36",
+   "s": 44,
+   "l": 14.7,
+   "lum": 0.0121
+  },
+  "env-heath-tuft": {
+   "hex": "#232b4d",
+   "s": 37.5,
+   "l": 22,
+   "lum": 0.0262
+  },
+  "env-night-600": {
+   "hex": "#202747",
+   "s": 37.9,
+   "l": 20.2,
+   "lum": 0.0221
+  },
+  "env-earth-pad": {
+   "hex": "#161a30",
+   "s": 37.1,
+   "l": 13.7,
+   "lum": 0.0112
+  },
+  "env-paved": {
+   "hex": "#272f52",
+   "s": 35.5,
+   "l": 23.7,
+   "lum": 0.0307
+  },
+  "env-paved-dark": {
+   "hex": "#1c2240",
+   "s": 39.1,
+   "l": 18,
+   "lum": 0.0176
+  },
+  "env-paved-light": {
+   "hex": "#36406c",
+   "s": 33.3,
+   "l": 31.8,
+   "lum": 0.0553
+  },
+  "env-night-700": {
+   "hex": "#181d36",
+   "s": 38.5,
+   "l": 15.3,
+   "lum": 0.0134
+  },
+  "env-night-500": {
+   "hex": "#2b3359",
+   "s": 34.8,
+   "l": 25.9,
+   "lum": 0.036
+  },
+  "env-night-400": {
+   "hex": "#3e4872",
+   "s": 29.5,
+   "l": 34.5,
+   "lum": 0.0687
+  },
+  "env-wood-dark": {
+   "hex": "#2a2433",
+   "s": 17.2,
+   "l": 17.1,
+   "lum": 0.0199
+  },
+  "env-wood": {
+   "hex": "#3b3346",
+   "s": 15.7,
+   "l": 23.7,
+   "lum": 0.0374
+  },
+  "env-wood-light": {
+   "hex": "#50465c",
+   "s": 13.6,
+   "l": 31.8,
+   "lum": 0.0686
+  },
+  "env-stone-dark": {
+   "hex": "#1c2240",
+   "s": 39.1,
+   "l": 18,
+   "lum": 0.0176
+  },
+  "env-stone-light": {
+   "hex": "#36406c",
+   "s": 33.3,
+   "l": 31.8,
+   "lum": 0.0553
+  },
+  "env-roof": {
+   "hex": "#2a345c",
+   "s": 37.3,
+   "l": 26.3,
+   "lum": 0.0372
+  },
+  "env-roof-light": {
+   "hex": "#3a4676",
+   "s": 34.1,
+   "l": 34.5,
+   "lum": 0.0659
+  },
+  "env-roof-high": {
+   "hex": "#3c4773",
+   "s": 31.4,
+   "l": 34.3,
+   "lum": 0.067
+  },
+  "env-ink": {
+   "hex": "#070912",
+   "s": 44,
+   "l": 4.9,
+   "lum": 0.0028
+  },
+  "neutral-200": {
+   "hex": "#94a3b8",
+   "s": 20.2,
+   "l": 65.1,
+   "lum": 0.3595
+  },
+  "neutral-100": {
+   "hex": "#c9d1e2",
+   "s": 30.1,
+   "l": 83.7,
+   "lum": 0.6351
+  }
+ },
+ "stateBBox": {
+  "queued": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -24,
+    23
+   ],
+   "heightAboveContact": 36,
+   "belowContact": 11
+  },
+  "running": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -30,
+    23
+   ],
+   "heightAboveContact": 42,
+   "belowContact": 11
+  },
+  "awaiting": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -30,
+    23
+   ],
+   "heightAboveContact": 42,
+   "belowContact": 11
+  },
+  "done": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -57,
+    23
+   ],
+   "heightAboveContact": 69,
+   "belowContact": 11
+  },
+  "failed": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -24,
+    23
+   ],
+   "heightAboveContact": 36,
+   "belowContact": 11
+  },
+  "cancelled": {
+   "x": [
+    -24,
+    23
+   ],
+   "y": [
+    -24,
+    23
+   ],
+   "heightAboveContact": 36,
+   "belowContact": 11
+  }
+ },
+ "chip": {
+  "queued": {
+   "inner": "env-night-400",
+   "innerHex": "#3e4872",
+   "mark": "env-night-400",
+   "markHex": "#3e4872",
+   "grayInner": [
+    73,
+    73,
+    73
+   ],
+   "deutanInner": [
+    66,
+    65,
+    104
+   ],
+   "lumInner": 0.069,
+   "lumMark": 0.069,
+   "grayLumInner": 0.067,
+   "deutanLumInner": 0.059
+  },
+  "running": {
+   "inner": "progress",
+   "innerHex": "#f0a020",
+   "mark": "progress",
+   "markHex": "#f0a020",
+   "grayInner": [
+    168,
+    168,
+    168
+   ],
+   "deutanInner": [
+    215,
+    220,
+    95
+   ],
+   "lumInner": 0.438,
+   "lumMark": 0.438,
+   "grayLumInner": 0.392,
+   "deutanLumInner": 0.665
+  },
+  "awaiting": {
+   "inner": "accent",
+   "innerHex": "#8a6bff",
+   "mark": "accent",
+   "markHex": "#8a6bff",
+   "grayInner": [
+    124,
+    124,
+    124
+   ],
+   "deutanInner": [
+    127,
+    130,
+    224
+   ],
+   "lumInner": 0.231,
+   "lumMark": 0.231,
+   "grayLumInner": 0.202,
+   "deutanLumInner": 0.259
+  },
+  "done": {
+   "inner": "env-night-500",
+   "innerHex": "#2b3359",
+   "mark": "success",
+   "markHex": "#2ecc71",
+   "grayInner": [
+    52,
+    52,
+    52
+   ],
+   "deutanInner": [
+    46,
+    46,
+    80
+   ],
+   "lumInner": 0.036,
+   "lumMark": 0.45,
+   "grayLumInner": 0.034,
+   "deutanLumInner": 0.031
+  },
+  "failed": {
+   "inner": "danger",
+   "innerHex": "#ff5470",
+   "mark": "danger",
+   "markHex": "#ff5470",
+   "grayInner": [
+    122,
+    122,
+    122
+   ],
+   "deutanInner": [
+    212,
+    221,
+    105
+   ],
+   "lumInner": 0.288,
+   "lumMark": 0.288,
+   "grayLumInner": 0.195,
+   "deutanLumInner": 0.667
+  },
+  "cancelled": {
+   "inner": "env-night-400",
+   "innerHex": "#3e4872",
+   "mark": "neutral-200",
+   "markHex": "#94a3b8",
+   "grayInner": [
+    73,
+    73,
+    73
+   ],
+   "deutanInner": [
+    66,
+    65,
+    104
+   ],
+   "lumInner": 0.069,
+   "lumMark": 0.36,
+   "grayLumInner": 0.067,
+   "deutanLumInner": 0.059
+  }
+ },
+ "chipPairs": [
+  {
+   "pair": "queued/cancelled",
+   "dLumGray": 0,
+   "dLumDeutan": 0,
+   "crGray": 1,
+   "crDeutan": 1
+  },
+  {
+   "pair": "awaiting/failed",
+   "dLumGray": 0.007,
+   "dLumDeutan": 0.408,
+   "crGray": 1.03,
+   "crDeutan": 2.32
+  },
+  {
+   "pair": "queued/done",
+   "dLumGray": 0.033,
+   "dLumDeutan": 0.028,
+   "crGray": 1.38,
+   "crDeutan": 1.35
+  },
+  {
+   "pair": "done/cancelled",
+   "dLumGray": 0.033,
+   "dLumDeutan": 0.028,
+   "crGray": 1.38,
+   "crDeutan": 1.35
+  },
+  {
+   "pair": "running/awaiting",
+   "dLumGray": 0.19,
+   "dLumDeutan": 0.406,
+   "crGray": 1.76,
+   "crDeutan": 2.32
+  },
+  {
+   "pair": "running/failed",
+   "dLumGray": 0.197,
+   "dLumDeutan": 0.002,
+   "crGray": 1.81,
+   "crDeutan": 1
+  },
+  {
+   "pair": "queued/failed",
+   "dLumGray": 0.128,
+   "dLumDeutan": 0.608,
+   "crGray": 2.1,
+   "crDeutan": 6.56
+  },
+  {
+   "pair": "failed/cancelled",
+   "dLumGray": 0.128,
+   "dLumDeutan": 0.608,
+   "crGray": 2.1,
+   "crDeutan": 6.56
+  }
+ ],
+ "gridVsHeath": {
+  "gridHex": "#1a2140",
+  "heathHex": "#1a2140",
+  "contrast": 1
+ },
+ "vignetteCross": {
+  "dangerHex": "#ff5470",
+  "vsPad": 5.52,
+  "vsPadVignetteEdge": 1.91
+ },
+ "files": [
+  "a-states-x1.png",
+  "a-states-x4.png",
+  "b-panorama-zoom0.3.png",
+  "d-panorama-gray.png",
+  "d-panorama-deutan.png",
+  "c-detail-zoom0.6.png",
+  "c-detail-zoom1.0.png",
+  "c-detail-zoom1.6.png",
+  "e-narrow-640x900.png",
+  "f-vignette-over-vs-under.png"
+ ],
+ "zoom": {
+  "panorama": 0.3,
+  "narrow": 0.25,
+  "detail": [
+   0.6,
+   1,
+   1.6
+  ]
+ },
+ "screenSizes": {
+  "chipInnerPxAt0_3": 10.8,
+  "chipOuterPxAt0_3": 13.2,
+  "charBodyPxAt0_3": [
+   7.7,
+   11.5
+  ],
+  "chipInnerAreaAt0_3": 116.6,
+  "charBodyAreaAt0_3": 88.5
+ }
+}

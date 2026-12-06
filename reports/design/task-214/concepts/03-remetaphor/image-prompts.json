@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "concept": "03-remetaphor · 《灯楼夜班》",
+    "note": "所有 prompt 统一使用同一套风格锚点，保证 6 张图风格一致。风格锚点 = LPC 兼容像素规格 + 深夜灯港 + 灯楼/窗分层。",
+    "styleAnchor": "pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline (#080b1a), 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, LPC-compatible character sprite scale",
+    "paletteAnchor": "deep night navy #0d1126 background, deck #141b38, stone tower #29335e with #3b487e highlight, eave #8a99c4, amber window light #f0a020 / #ffd27a, green window light #2ecc71, red #ff5470, cyan #4fc3f7, purple #8a6bff, warm white beam #ffe9a8",
+    "negativeCommon": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, watermark, signature, UI elements, HUD, characters with wrong proportions, realistic humans, high-resolution smooth shading, jpeg artifacts, noisy dithering"
+  },
+  "images": [
+    {
+      "id": "01-panorama-atmosphere",
+      "file": "01-panorama-atmosphere.png",
+      "aspectRatio": "16:9",
+      "purpose": "一张图看懂题材 / 颜色 / 氛围：深夜灯港上的灯楼群，LPC 风格像素人在楼前干活",
+      "prompt": "Pixel art wide establishing shot of a night harbor district called the Lighthouse Quarter. Several tall narrow stone lighthouse-towers stand on square stone plinths on a dark navy deck. Each tower has a grid of 4 columns by 3 rows of windows on its front wall; some windows glow warm amber, some glow green, a few are dark, one glows red with a thin wisp of smoke. One fully lit tower has a bright beacon on its roof casting a tall vertical cone of warm white light up into the night sky. A dark sea band and horizon line at the top of the frame. Small chibi pixel-art workers in warm orange overalls with dark outlines stand at the foot of the towers, carrying a small terminal, a telescope and an easel. Deep night navy palette, stone towers in cool blue-grey, warm amber and green window light spilling onto the deck as small trapezoids of light. Calm, quiet, night-shift mood. pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, LPC-compatible character sprite scale.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, watermark, signature, UI elements, HUD, realistic humans, high-resolution smooth shading, jpeg artifacts, daytime, bright sky, noisy dithering"
+    },
+    {
+      "id": "02-windows-under-construction",
+      "file": "02-windows-under-construction.png",
+      "aspectRatio": "16:9",
+      "purpose": "四种任务类型的窗「施工中」，从左到右 开发 / 测试 / 调研 / 设计，各自可辨（形状编码类型，琥珀编码 running）",
+      "prompt": "Pixel art reference sheet, four separate stone window frames side by side on a dark navy stone wall, evenly spaced, left to right, all lit warm amber to show they are under construction. First window: a square window with a cross mullion, inside it four horizontal code lines of different lengths. Second window: an arched window with a rounded top, inside it a bold checkmark with a thin horizontal scan line crossing it. Third window: a perfectly round porthole window, inside it a four-point star with three small star dots around it. Fourth window: a slanted parallelogram window, inside it a triangle, a circle and a color bar. Each window has a small wooden scaffold pole beside it and a small amber flag on its sill. Each window casts a small amber trapezoid of light onto the stone deck below. pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, dark navy background.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, labels, letters, watermark, signature, UI elements, realistic humans, green light, red light, daytime, noisy dithering"
+    },
+    {
+      "id": "03-windows-completed",
+      "file": "03-windows-completed.png",
+      "aspectRatio": "16:9",
+      "purpose": "同四栋「完工」：形状不变，光转翠绿，剪影静止，窗台插绿旗",
+      "prompt": "Pixel art reference sheet, four separate stone window frames side by side on a dark navy stone wall, evenly spaced, left to right, all lit bright green to show they are completed. First window: a square window with a cross mullion, inside it four static horizontal code lines. Second window: an arched window with a rounded top, inside it a bold static checkmark. Third window: a perfectly round porthole window, inside it a four-point star with three star dots connected by thin lines forming a small constellation. Fourth window: a slanted parallelogram window, inside it a triangle, a circle and a color bar with a thin highlight edge. Each window has a small green flag planted on its sill. Each window casts a small green trapezoid of light onto the stone deck below. No scaffold. pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, dark navy background.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, labels, letters, watermark, signature, UI elements, realistic humans, amber light, red light, daytime, noisy dithering"
+    },
+    {
+      "id": "04-mission-block-topdown",
+      "file": "04-mission-block-topdown.png",
+      "aspectRatio": "16:9",
+      "purpose": "一个 Mission 街区俯视：地基平台 + 灯楼 + 12 窗位 + 角色 + 装饰与道具",
+      "prompt": "Pixel art 3/4 top-down view of a single mission block on a dark navy stone deck. A square stone plinth with four small bollards at its corners. On the plinth stands one tall narrow stone lighthouse-tower with a flat roof and an unlit beacon on top. The tower front wall has a grid of 4 columns by 3 rows of window slots: three of them are framed windows (one square glowing amber, one arched glowing green, one round dark), the other nine are bare recessed wall panels with no frame. A wooden scaffold runs up both sides of the tower. A small stone milestone row sits at the foot of the tower. Three chibi pixel-art workers in warm orange overalls with dark outlines stand on the deck in front of the tower: one facing a small terminal, one holding a small whiteboard with a green checkmark, one looking up through a small telescope on a tripod. One worker has a cyan selection ring under its feet. Quiet night-shift mood. pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, LPC-compatible character sprite scale.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, watermark, signature, UI elements, HUD, realistic humans, daytime, bright sky, noisy dithering"
+    },
+    {
+      "id": "05-status-moments",
+      "file": "05-status-moments.png",
+      "aspectRatio": "16:9",
+      "purpose": "状态瞬间：等待审批 / 失败 / 取消 三扇窗并排 + 特效",
+      "prompt": "Pixel art reference sheet, three separate stone windows side by side on a dark navy stone wall, evenly spaced, showing three task states. Left window, awaiting approval: a square window with a cross mullion glowing dim amber with a brighter amber halo ring around it, a small amber flag on its sill, and a tiny pixel worker below it with one arm raised. Middle window, failed: a square window glowing red with dark crack lines across the glass and three small puffs of reddish-grey smoke rising above it, and a tiny pixel worker below it rendered in grey with a red exclamation mark over its head. Right window, cancelled: a square window with dark desaturated grey glass and a thin grey tape crossed in an X over the lower half of the glass, no light, no smoke, and a tiny greyed pixel worker standing still below it. pixel art, 16-bit era, 3/4 top-down RPG perspective, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, dark navy background.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, labels, letters, watermark, signature, UI elements, realistic humans, green light, daytime, noisy dithering"
+    },
+    {
+      "id": "06-props-and-decor-sheet",
+      "file": "06-props-and-decor-sheet.png",
+      "aspectRatio": "1:1",
+      "purpose": "装饰与道具表：纯色底，像素材表",
+      "prompt": "Pixel art sprite sheet on a flat solid dark navy background, items arranged in a neat grid with generous spacing, each item small and isolated, no shadows, no text. Row one, worker props: a small computer terminal with a dark screen and amber code lines, a small whiteboard with a green checkmark on a short stick, a small telescope on a tripod with a purple lens, a small easel with a canvas showing three color blocks, a small brown toolbox, a small amber lantern. Row two, window props: a small wooden sign, a small green flag on a pole, a small amber flag on a pole, a small grey flag on a pole, a small nameplate. Row three, decor: a small stone bollard, a small milestone stone, a small wooden scaffold segment, a small beacon lamp. pixel art, 16-bit era, 1px dark outline, 3-tone shading per material, no anti-aliasing, no gradients, crisp pixels, limited palette, flat solid background.",
+      "negativePrompt": "anti-aliasing, blur, soft gradients, photorealistic, 3D render, isometric, text, labels, letters, numbers, watermark, signature, UI elements, realistic humans, drop shadows, perspective distortion, noisy dithering, busy background"
+    }
+  ]
+}

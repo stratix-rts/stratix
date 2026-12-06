@@ -1,0 +1,50 @@
+{
+  "schema": "stratix.concept.image-prompts/v1",
+  "concept": "02-aigc-first · 夜班工坊城（Nightshift Foundry）",
+  "notes": [
+    "所有提示词共用同一套 STYLE / NEGATIVE 后缀，保证跨图一致。",
+    "镜头固定：3/4 俯视（top-down three-quarter），与 LPC 像素角色同透视；禁止 isometric。",
+    "建筑母版只生成『完工态』；施工态 / 失败态由遮罩重绘（见 CONCEPT.md §2.4）。",
+    "模型与许可待 owner 提供；seed / steps / cfg 需在首次出图后冻结并记入 CREDITS.md。"
+  ],
+  "styleSuffix": "pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, deep night blue ambient lighting with warm amber lamp glow, tiny LPC-style pixel worker characters in warm orange clothing with dark outlines, low-contrast desaturated ground, high-contrast warm lights, no anti-aliasing, no blur, no gradient banding, game asset sheet style",
+  "negativePrompt": "isometric, 45 degree diamond view, photorealistic, 3d render, blurry, anti-aliased, soft gradients, noise, jpeg artifacts, watermark, text, letters, logo, signature, UI elements, human faces closeup, anime eyes, modern cars, sci-fi neon cyberpunk, bright daylight, noon sun, snow, rain, cluttered details, too many colors, oversaturated, pure white background inside scene, drop shadow blur, perspective distortion, fisheye",
+  "images": [
+    {
+      "id": "01-panorama-mood",
+      "title": "全景氛围图：一张图看懂题材 / 颜色 / 氛围",
+      "aspectRatio": "16:9",
+      "prompt": "Wide establishing shot of a night-shift foundry town seen from a 3/4 top-down game camera: a cluster of small stone-and-timber workshops on dark blue-grey cobblestone streets, each workshop lit from inside by warm amber windows, wooden fences enclosing each street block, small wooden street lamps, thin mist at the map edges, deep navy sky-less ground plane. Six tiny pixel worker characters in warm orange clothing carry tools and work in front of the buildings: one hammering at a forge, one looking through a spyglass, one painting at an easel, one inspecting a tower with a lantern. Palette dominated by #0d1126 and #1a2140 night blues, warm amber #f0a020 lamp glow, cool cyan #4fc3f7 accents. Pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, low-contrast desaturated ground, high-contrast warm lights, no anti-aliasing, no blur, game screenshot style."
+    },
+    {
+      "id": "02-four-types-construction",
+      "title": "四种任务类型的建筑『施工中』（左→右：开发 / 测试 / 调研 / 设计）",
+      "aspectRatio": "16:9",
+      "prompt": "Four separate small buildings under construction, arranged left to right in one row with clear gaps, on a dark night cobblestone ground, 3/4 top-down game camera, each with wooden scaffolding and a small amber construction lamp: (1) far left a wide square blacksmith forge with a tall brick chimney on its right side, open furnace with faint ember glow, anvil signboard; (2) second a slender tall inspection tower, narrow stone shaft, empty lamp housing on top, no searchlight installed yet, bricks stacked at its base; (3) third an observatory with an exposed hemispherical dome skeleton made of brass ribs, no telescope mounted yet; (4) far right a painter's studio with a slanted timber roof, exposed roof beams, an empty easel, windows not yet installed. Pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, deep night blue ambient with warm amber lamp glow, no anti-aliasing, no blur, game asset sheet style."
+    },
+    {
+      "id": "03-four-types-complete",
+      "title": "同四栋『完工』（与 02 同机位、同位置）",
+      "aspectRatio": "16:9",
+      "prompt": "The same four small buildings, now completed, arranged left to right in one row with clear gaps, on a dark night cobblestone ground, 3/4 top-down game camera: (1) far left a wide square blacksmith forge with a tall brick chimney on its right side, steady orange furnace fire visible through the open furnace door, warm white smoke puff from the chimney, anvil signboard; (2) second a slender tall inspection tower with a mounted searchlight on top casting a cool cyan light cone, cool cyan glass windows lit; (3) third an observatory with a closed dark-blue dome with an open slit, a brass telescope pointing to the upper left, two tiny star glints; (4) far right a painter's studio with a slanted timber roof, a skylight glowing blueprint blue, warm amber windows, a paintbrush-and-scroll signboard. Pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, deep night blue ambient with warm amber lamp glow, no anti-aliasing, no blur, game asset sheet style."
+    },
+    {
+      "id": "04-mission-block-topdown",
+      "title": "一个 Mission 街区俯视 + 角色 + 装饰与道具",
+      "aspectRatio": "16:9",
+      "prompt": "Top-down 3/4 view of one fenced street block of a night-shift foundry town: a rectangular area enclosed by a low wooden fence with one gate, dark stone-paved ground inside, four small workshops arranged in a 4 by 3 grid with empty slots, a small wooden name plate at the gate, three small flags on poles at the gate, four street lamps at the corners, a few wooden crates and barrels, three tiny pixel worker characters in warm orange clothing standing in front of the buildings, one with a hammer, one with goggles, one with a scroll tube. Outside the fence the ground is bare dark earth with a few cracks. Thin mist at the edges. Pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, deep night blue ambient with warm amber lamp glow, no anti-aliasing, no blur, game screenshot style."
+    },
+    {
+      "id": "05-state-moments",
+      "title": "状态瞬间：等待审批 / 失败 / 取消 三栋并排 + 特效",
+      "aspectRatio": "16:9",
+      "prompt": "Three small buildings side by side with clear gaps, on a dark night cobblestone ground, 3/4 top-down game camera, showing three different task states: (1) left a half-built workshop with scaffolding, a single lonely amber lamp on its roof, a small paper lantern with a question mark hanging at its door, crane arm stopped; (2) middle a collapsed construction site with crooked scaffolding, all lights off, a few crimson embers glowing in the rubble, three small puffs of grey smoke rising, a red cross mark; (3) right a bare stone foundation outline with scaffolding removed, a grey diagonal seal tape across it, no lights, no smoke, a grey circle-slash mark. Pixel art, 3/4 top-down three-quarter view, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, deep night blue ambient, no anti-aliasing, no blur, game asset sheet style."
+    },
+    {
+      "id": "06-props-decor-sheet",
+      "title": "装饰与道具表（纯色底，像素材表）",
+      "aspectRatio": "1:1",
+      "prompt": "Sprite sheet of small game props and decorations arranged in a neat grid on a flat solid dark navy background #0d1126, each item isolated with clear spacing, 3/4 top-down pixel art: a wooden fence segment, a fence corner, a wooden gate, a street lamp, a wooden crate, a wooden barrel, a small flag on a pole, a stone paver tile, a name plate, a hammer, goggles, a magnifying glass, a notebook, a scroll tube, an anvil signboard, a magnifier signboard, an astrolabe signboard, a paintbrush-and-scroll signboard, a construction lamp, a paper lantern with a question mark, a grey seal tape, a scaffold segment, a crane arm, an amber window light tile. Pixel art, crisp hard-edged pixels, 1px dark outline, limited palette of 24 colors, no anti-aliasing, no blur, no drop shadows, no text labels, flat solid background, game asset sheet style."
+    }
+  ]
+}
