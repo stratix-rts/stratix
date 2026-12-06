@@ -343,11 +343,22 @@ export async function startGatewayService(
       ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId),
     getTaskResult: (taskId) => taskResults.get(taskId),
   });
+  /**
+   * 受控停止端口（@since task_252）—— 外部 driver 停止在跑 / 待批准的角色任务的唯一入口。
+   *
+   * why 接的是**执行环**（app 层 task-service）：只有它握着那一轮的 AbortController 与
+   *   transport 现场 ⇒ 才能真的把 CLI 进程树收掉（core 碰不到进程）。
+   *   没接执行环的宿主（不该有）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假停止。
+   */
+  const stopTask = service.taskService
+    ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
+    : undefined;
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     drivers: booted.drivers,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+    ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
   const copilotMcpHost = createCoreMcpHost({
@@ -355,6 +366,7 @@ export async function startGatewayService(
     taskResults,
     drivers: booted.drivers,
     defaultDriver: DEFAULT_TASK_DRIVER,
+    ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {

@@ -134,7 +134,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **规则**：① 名称形态 `stratix_<域>_<动词>_<资源>`（单域工具可省域，如 `stratix_registry`），全小写 `snake_case`；② 一个工具**只对应一个状态迁移或一个只读查询**；③ **禁止 `action` 万能参数** —— 不得出现 `action: 'create' | 'cancel' | 'status'` 这类把多动作压进一个枚举的写法；④ 允许的参数化维度是**过滤/选择**（`filters`、`include_output`）而非动作分支 —— 过滤器不改变状态，且各有独立 schema 描述。
 
-**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`。三者的参数与边界完全不同：取消**只认 `queued` 相位**（`src/core/task/machine.ts` 的 `applyTaskAction` → `cancel` 分支），running 与终态一律 `illegal-transition` —— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
+**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`。三者的参数与边界完全不同：取消这条工具**分两段边界**（@since task_252）—— `queued` 走 core 状态机的 `cancel` 分支（`src/core/task/machine.ts` 的 `applyTaskAction`），`running` / `awaiting_approval` 走 app 层注入端口 `TaskService.stopTask`（受控停止：中止那一轮执行 → 进程树被杀 → 既有 `failed` 收尾），终态一律拒（历史不改写）—— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
 
 **反例**：
 
@@ -370,19 +370,28 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **description**
 
-> 取消一条**排队中**的角色任务。
-> **何时用**：派错了单、任务不再需要，在它开跑之前叫停。
-> **何时不用**：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 `task_not_cancellable`（在跑的任务只能等它跑完或失败）；任务已终态 —— 同上，历史不改写。
-> **边界**：只有 `queued` 相位可取消；`running` / `awaiting_approval` / 终态一律拒绝并回当前相位。取消不产生结果输出（`output` 恒为固定占位文案「任务在排队时被取消」）。
-> **错误**：`task_not_found` / `task_not_cancellable`。
+> 取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。
+> **何时用**：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。
+> **何时不用**：任务已终态 —— 历史不改写（回 `task_not_cancellable`）；要停一条**评估自循环** —— 自循环走既有 evaluation halt（`POST /api/tasks/:taskId/evaluation/halt`），本工具不代劳、也不冒名。
+> **边界**：`queued` → 撤掉（不产生结果输出，`output` 恒为「任务在排队时被取消」）；`running` / `awaiting_approval` → 受控停止：中止那一轮执行 → CLI 进程树被杀 → 任务按既有语义收尾为 `failed`（**不新增状态**），现场（worktree / diff / log）保留，角色占位释放后同角色队列继续跑。停止需要**当前副本的活跃 driver 身份**（否则 `driver_not_active`）与副本归属（不在当前副本的任务按 `task_not_found` 拒）。重复停止是幂等的 —— 第二次不会二次收尾，回执里 `idempotent=true`。挂着**进行中的评估自循环**时拒绝普通停止（`task_not_cancellable`，自循环的停止归既有 evaluation halt）；自循环状态**读口不可用**时同样拒绝停止（`internal_error`）—— 确认不了「没有进行中的自循环」就不停（fail-closed，不靠猜测放行）。
+> **错误**：`task_not_found` / `task_not_cancellable` / `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有执行环，或自循环状态读口不可用）。
 
 **inputSchema**
 
 ```json
-{ "type": "object", "properties": { "task_id": { "type": "string" } }, "required": ["task_id"], "additionalProperties": false }
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id（派单回执里给的那个）。" },
+    "reason": { "type": "string", "maxLength": 200, "description": "停止原因（一句话，会写进任务失败原因 ⇒ 审计可见）；缺省 = 「任务已被受控停止」。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
 ```
 
-**返回（成功）**
+**返回（成功 · 排队取消）**
 
 ```json
 { "ok": true, "data": {
@@ -391,7 +400,20 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._4" } } } }
 ```
 
-**映射**：`HudCommand.task.cancel`（`src/core/types.ts` 第 1146 行）→ `core/task/manager.ts` 的 `cancelTask`，其结构化结果区分 `not-found` 与 `not-queued`（`TaskCancelOutcome`）。
+**返回（成功 · 受控停止）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1754..._4", "status": "failed", "previous_status": "running",
+  "stopped": true, "idempotent": false, "reason": "任务已被 driver「external:mcp」请求停止：卡住了",
+  "output": "已中断：任务已被 driver「external:mcp」请求停止：卡住了",
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._4" } } } }
+```
+
+**映射**：
+- `queued` → `HudCommand.task.cancel`（`src/core/types.ts` 第 1146 行）→ `core/task/manager.ts` 的 `cancelTask`，其结构化结果区分 `not-found` 与 `not-queued`（`TaskCancelOutcome`）。
+- `running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask`（`src/app/services/task-service.ts`）—— **权威实现只有这一份**：它持有那一轮执行的 `AbortController`，中止后走既有传输层语义（`AbortSignal` → `killTree` → `error{code:'aborted'}` → 既有失败收尾），因此终态是既有的 `failed`，失败原因前缀沿用既有的「已中断：」（结果信封的 `failureCode` 仍是既有的 `aborted`，不新增错误码）。`awaiting_approval` 没有 CLI 在跑 ⇒ 释放审批占位、消费 continuation，按既有失败路径收尾一次。
+- **评估自循环边界（fail-closed）**：停止前先读同进程任务结果读口（`McpHost.taskResults`）确认这条任务**没有**进行中的自循环 —— 读口只有**明确**回报「没有」才放行；读口缺席 / 抛错 / 读不到该任务的结果信封 ⇒ **无法确认** ⇒ 拒绝停止（`internal_error`，任务状态不改写），因为「任务已死、自循环还在跑」是半截现场。宿主连 `stopTask` 都没有（既缺读口又缺执行环）⇒ 走既有的「本进程没有执行环」错误，不新增状态、不新增工具。
 
 ### 2.5 `stratix_mission_create`
 
@@ -997,7 +1019,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 > 删除一个 agent 角色档案：角色从名册消失，它在战场上的单位也一并撤下。
 > **何时用**：名册里留着试错 / 废弃 / 出错的角色要清掉（角色建错了、重复了、CLI 换掉了）；名册满了建不出新角色时，先删掉用不上的那些。
-> **何时不用**：只想看现有名册 —— 用 `stratix_registry`；只想改角色的名字 / 人设 / 形象 —— 那是改档不是删档；想停掉角色手头的活 —— 用 `stratix_task_cancel` 撤任务（任务撤不掉就等它收尾），删角色不撤任务。
+> **何时不用**：只想看现有名册 —— 用 `stratix_registry`；只想改角色的名字 / 人设 / 形象 —— 那是改档不是删档；想停掉角色手头的活 —— 用 `stratix_task_cancel`（在跑的任务走受控停止，@since task_252），删角色不撤任务。
 > **边界**：`character_id` 必填（要删的角色 id，用 `stratix_registry` 查）。**占用中的角色删不掉**（会先说清原因，不静默跳过）：① 在任务中（还有没收尾的任务 / 战场单位还在执行编组任务）；② 在线（该角色有在办会话、正在对话）。删除后名册与战场同时少一位（不会出现"名册没了、战场上还留个单位"的幽灵单位）。删一个不存在的 id → 报 `unknown_character`（明确说没有这条角色），不当成删成功。
 > **错误**：`invalid_arguments`（character_id 缺失）/ `unknown_character`（名册里没有这个 id）/ `illegal_transition`（角色在任务中）/ `chat_busy`（角色在线、有在办会话）/ `internal_error`。
 
@@ -1186,7 +1208,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 | MCP 工具 | 落点 | 说明 |
 |----------|------|------|
 | `stratix_task_assign` | `HudCommand.task.assign` | app 层 `task-service` 出队执行 |
-| `stratix_task_cancel` | `HudCommand.task.cancel` | core 状态机裁决相位 |
+| `stratix_task_cancel` | `queued` → `HudCommand.task.cancel`；`running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask` | core 状态机裁决排队取消；受控停止由 app 层执行环裁决（中止那一轮 → 既有 `failed` 收尾） |
 | `stratix_mission_create` | `HudCommand.mission.create` + `.assign` + `.confirm` | 内部串起，见 §1.2 |
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
@@ -1310,7 +1332,7 @@ src/stratix-gateway/mcp/
 
 `delete`（`stratix_character_delete`，§2.17）—— 把一个角色档案从名册里删掉。登记理由：它与 `cancel`（撤掉一条还没开跑的活）**不是同一件事** —— `cancel` 撤的是"任务"，`delete` 删的是"角色"；一个角色可能手上一条活都没有（试错留下的废角色），那就没有可 `cancel` 的东西，只能删。用 `cancel` 硬套会把"撤活"与"删人"混成一个动词，模型分不清该撤任务还是该清名册。
 
-**`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 两者都只认"还没开跑的那一个"，都不动已经在跑的东西。
+**`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
 ### 4.3 新工具提案到上线的流程
 
@@ -1559,7 +1581,7 @@ if (!landed) throw ...;        // 失败时状态已被改动，pre 的"无副�
 | 1 | `stratix_world_snapshot` | 过滤器词表校验（`domains` / `unit_status` / `mission_phase` / `task_status`）+ `limit` 上下界 | 无（只读） | 无 | 段位未标注；过滤器校验与词表定义同文件两份（`world.ts` 的 `DOMAINS` 与 spec §2.1 各一份） |
 | 2 | `stratix_task_assign` | `origin` 值域校验 + `prompt` 非空/上限 + `guardCharacter('assign')` + 队列容量（`MAX_TASKS`） | `dispatchCommand(task.assign)` | 差分任务集合 + 匹配 `characterId` + `prompt` 相等的新任务 | `mission_id` **存在性未校验**（指向不存在的编组时任务照派，终态回报链找不到收尾对象，错误只落日志，调用方看不见）；`origin` 不落库；差分匹配抗不了同 prompt 并发 |
 | 3 | `stratix_task_status` | `task_id` 形状校验 | 无（只读） | 无 | `include_output=true` 时全文来自 SQLite（跨投影面），回落摘要时用 `output_truncated=true` 表达（见 §6.3） |
-| 4 | `stratix_task_cancel` | `task_id` 形状校验 + **存在性**（查状态，不判状态） | `dispatchCommand(task.cancel)` | before/after 相位比对：`queued → cancelled` 才算成功；状态机拒了 → `task_not_cancellable`；没变 → `internal_error`（命令没人接管） | 段位未标注；「仍 queued」与「没人接管」靠推断区分（当前靠"排队中的任务被取消后必然变 cancelled"这一不变量） |
+| 4 | `stratix_task_cancel` | `task_id` 形状校验 + **存在性**（查状态，不判状态）+ 副本归属 + 活跃 driver 授权（@since task_252） | `queued` → `dispatchCommand(task.cancel)`；`running` / `awaiting_approval` → `host.stopTask`（受控停止） | before/after 相位比对：`queued → cancelled` 才算成功；状态机拒了 → `task_not_cancellable`；受控停止回执带 `stopped` / `idempotent` / `reason`；没变 → `internal_error`（命令没人接管 / 本进程没有执行环） | 段位未标注；「仍 queued」与「没人接管」靠推断区分（当前靠"排队中的任务被取消后必然变 cancelled"这一不变量） |
 | 5 | `stratix_mission_create` | `title` 非空/上限 + `units` 条数上限 + `brief` 四段形状与长度 + `depends_on` 条数上限 + 容量（`MAX_MISSIONS`） | **三步**：`mission.create` → `mission.assign` →（`auto_confirm` 时）`mission.confirm(accept)` | 回读最终相位；以 `phase==='running'` 判 `auto_confirm_applied`；依赖未满足时用 core 的 `findMissingDependencies` 判定（**不另写一份依赖规则**） | post 段里混着"落地核对"与"依赖是否满足"两件事；多步执行的段位无规范口径 |
 | 6 | `stratix_mission_status` | `mission_id` 形状 + `limit` 上下界 | 无（只读） | 无 | 列模式截断标记齐全（`returned`/`total`/`truncated`），无缺口 |
 | 7 | `stratix_mission_checkpoint` | `mission_id` / `note` 形状 + `note` 上限（500 码点）+ **存在性** + **终态**（`isTerminalPhase`） | `dispatchCommand(mission.checkpoint)` | 回读最后一条 checkpoint 的 note 是否与入参相等（core 记账是静默的） | 记账是 domain 里**唯一的 append-only 事件行**，但没有统一的"事件已记录"契约（见 §6.3） |
@@ -1573,7 +1595,7 @@ if (!landed) throw ...;        // 失败时状态已被改动，pre 的"无副�
 | 1 | `stratix_world_snapshot` | 过滤器词表校验（词表单一来源） | 无 | 无（读工具不核对） | P1：词表与 spec 同源 |
 | 2 | `stratix_task_assign` | 形状 + 上限 + `origin` 值域 + **origin 落库位** + 角色守门 + 队列容量 + **`mission_id` 存在性** | `task.assign` | 落地判据（P2：变更计数 / 命令回执，抗同 prompt 并发） | P1 + P2 |
 | 3 | `stratix_task_status` | 形状 | 无 | 无（**加** `output_source` 字段标来源，见 §6.3） | P0（文档）+ 后续加字段（§5.1 允许加参数/加字段） |
-| 4 | `stratix_task_cancel` | 形状 + 存在性 | `task.cancel` | 相位比对不变（已是状态事实判据） | P0（标注段位） |
+| 4 | `stratix_task_cancel` | 形状 + 存在性 + 副本归属 + driver 授权 | `task.cancel`（排队）/ `stopTask`（受控停止） | 相位比对不变（已是状态事实判据） | P0（标注段位） |
 | 5 | `stratix_mission_create` | 形状 + 上限 + 容量 + **`brief` / `depends_on` 归一仍交 core** | 三步串起（每步独立裁决） | 一次核对最终落点 | P0（口径写死） |
 | 6 | `stratix_mission_status` | 形状 + `limit` | 无 | 无 | P0 |
 | 7 | `stratix_mission_checkpoint` | 形状 + 上限 + 存在性 + 终态 | `mission.checkpoint` | 核对最后一条（不变） | P0 |
@@ -1938,11 +1960,11 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 
 **样例（`stratix_task_cancel` 的 description 原文）**：
 
-> 取消一条**排队中**的角色任务。
-> 何时用：派错了单、任务不再需要，在它开跑之前叫停。
-> 何时不用：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 `task_not_cancellable`（在跑的任务只能等它跑完或失败）；任务已终态 —— 同上，历史不改写。
-> 边界：只有 `queued` 相位可取消；`running` / `awaiting_approval` / 终态一律拒绝并回当前相位。取消不产生结果输出（`output` 恒为固定占位文案「任务在排队时被取消」）。
-> 错误：`task_not_found` / `task_not_cancellable`。
+> 取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。
+> 何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。
+> 何时不用：任务已终态 —— 历史不改写（回 `task_not_cancellable`）；要停一条**评估自循环** —— 自循环走既有 evaluation halt，本工具不代劳、也不冒名。
+> 边界：`queued` → 撤掉（`output` 恒为「任务在排队时被取消」）；`running` / `awaiting_approval` → 受控停止（中止那一轮 → CLI 进程树被杀 → 按既有语义收尾为 `failed`，不新增状态；现场保留；角色占位释放后同角色队列继续跑）；停止需要当前副本的活跃 driver 身份；重复停止幂等（`idempotent=true`）；挂着进行中的评估自循环时拒绝普通停止，自循环状态读口不可用时同样拒绝（确认不了就不停）。
+> 错误：`task_not_found` / `task_not_cancellable` / `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有执行环，或自循环状态读口不可用）。
 
 **反例**："取消任务。" —— 没有何时用、何时不用、边界与错误，模型不知道"running 能不能取消"，只能试。"取消一个还没开始执行的任务，如果任务已经在运行将会返回错误。" —— 有边界，但没有**错误码**、没有可重试性、没有"何时不用"。
 

@@ -3,7 +3,7 @@
  *   —— 角色任务域的六个工具。
  * 输入：assign = character / prompt / mission_id / timeout_ms / idle_timeout_ms /
  *      max_output_events / origin；status = task_id / include_output；
- *      cancel = task_id。
+ *      cancel = task_id / reason / driver。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 派单只发 HudCommand.task.assign，由 core 状态机裁决落库；
@@ -11,7 +11,27 @@
  *      同一份判定口径），**不改变 app 层出队时的裁决权**；
  *   3. 回显角色人设全文 —— 人设不进回执（那是角色自己的设定，不是这次派单的结果）；
  *   4. 把 origin 当鉴权凭据 —— origin 是审计留痕（调用方自称），不构成任何信任；
- *   5. 在工具侧另写一套相位判定 —— 取消能不能成由 core 状态机裁决，工具只读回结果。
+ *   5. 在工具侧另写一套相位判定 —— 排队取消能不能成由 core 状态机裁决，工具只读回结果；
+ *      受控停止（@since task_252）的相位裁决同样不在工具侧另写：能不能停由 app 层的
+ *      `TaskService.stopTask` 裁决（它握着执行现场），工具只做**归属闸**（副本 / driver /
+ *      评估自循环边界）与结果映射。
+ *
+ * @since task_252 **`stratix_task_cancel` 同时是「停止在跑的任务」的入口**：
+ *   事故（`task_1796529617753_9` 在 running 相位挂了 20 多分钟）：外部 driver 手里只有
+ *   `stratix_task_cancel`（只认 queued）与 `stratix_session_interrupt`（只认 peer_chat），
+ *   两个入口都停不住在跑的 worker ⇒ 只能等硬超时。
+ *   现在排队取消仍是**原样**（core 的 task.cancel 命令，排队口径逐字保留），
+ *   而 running / awaiting_approval 走**受控停止**：app 层 task-service 的 `stopTask`
+ *   （唯一权威实现 —— 它握着 AbortController 与 transport 现场）abort 那一轮 ⇒
+ *   CLI 进程树被杀 ⇒ 任务按**既有**语义收尾为 failed（不新增状态；失败原因以「已中断：」
+ *   开头 ⇒ 结果信封的 failureCode 仍是既有的 aborted）。
+ *   停止路径另加三道闸：副本归属（只停当前副本的任务）、driver 归属（该项目的活跃 driver）、
+ *   评估自循环边界（挂着进行中的自循环时拒 —— 自循环的停止仍走既有 evaluation halt，
+ *   普通取消**不冒名**）。
+ * @since task_252 R2 **自循环边界 fail-closed**：读口（taskResults）读不到 / 读抛错时，
+ *   首轮口径是"读不到就不拒"⇒ 读口一坏，普通停止照放行 ⇒ 自循环还在跑、父任务被打死 ⇒ 半截现场。
+ *   现在改成：读口只有**明确**回报"没有进行中的自循环"才放行；读不到 = 不确认 = 不停
+ *   （可读 internal_error，任务状态不改）。宿主连 stopTask 都没有 ⇒ 走既有的「无执行环」错误。
  *
  * @since v3.8（task_143）**mission_id 存在性先验**：派单前查名册 —— 编组任务不存在时拒收
  *   （mission_not_found / 不可重试 / hint 指 mission_create 或 snapshot），零副作用（不建单不派活）。
@@ -29,6 +49,7 @@
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+import { scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   normalizeTaskDriver,
@@ -518,7 +539,7 @@ export const taskStatusTool: ToolSpec = {
   description: [
     '读取一条角色任务的当前状态与结果摘要。',
     '何时用：派单后查进展；任务回报完成时取结果。',
-    '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消一条排队中的任务 —— 用 stratix_task_cancel。',
+    '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消或停止一条角色任务 —— 用 stratix_task_cancel。',
     '边界：include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
     'include_output=true 时取 SQLite 里的全文（可能很长，仅在确需原文时用；库里还没有这一条时回落摘要并把',
     'output_truncated 置为 true）。任务处于 awaiting_approval 时额外返回 plan（计划草稿，待用户裁决；此时任务不会自行继续）。',
@@ -606,35 +627,138 @@ export const taskStatusTool: ToolSpec = {
   },
 };
 
+/**
+ * 评估自循环边界的读口结论（@since task_252 R2）。
+ *
+ * - `'none'`：读口**明确**回报这条任务没有进行中的自循环 ⇒ 可以继续；
+ * - `'running'`：挂着进行中的自循环 ⇒ 必须拒（普通停止不代劳自循环的停止）；
+ * - `'unavailable'`：读口缺席 / 读口抛错 / 读不到这条任务的结果信封 ⇒ **无法确认**。
+ */
+type EvaluationProbe = 'none' | 'running' | 'unavailable';
+
+/**
+ * 停止在跑 / 待批准的任务前，先查这条任务有没有挂着**进行中的评估自循环**。
+ *
+ * why 边界在这里守（@since task_252）：自循环的停止走**既有 evaluation halt**
+ *   （POST /api/tasks/:taskId/evaluation/halt）—— 那是另一套状态机（自循环自己的相位、
+ *   预算、审计）。普通任务取消**不冒名**：它既不去 halt 自循环，也不该在自循环还活着的时候
+ *   把它的父任务打死（那会留下"任务已死、自循环还在跑"的半截现场）。
+ *
+ * why 读口不可用 ⇒ **fail-closed**（@since task_252 R2 修正首轮口径）：首轮这里"读不到就不拒"
+ *   （`get` 抛错 / 读口缺席一律当"没查到自循环"）⇒ 读口一坏，普通停止照样放行 ⇒ 自循环还在跑、
+ *   父任务被打死 ⇒ 留下半截现场。**猜不得**：读口只有明确回报"没有进行中的自循环"才放行；
+ *   读不到 / 读崩了 = 无法确认 = 不放行（见调用处的 internal_error）。
+ *
+ * @returns 读口结论：'none' 可继续 / 'running' 必须拒 / 'unavailable' 无法确认（不放行）。
+ */
+async function probeActiveEvaluation(host: McpHost, taskId: string): Promise<EvaluationProbe> {
+  if (!host.taskResults) return 'unavailable';
+  try {
+    const envelope = await host.taskResults.get(taskId);
+    // 读不到这条任务的结果信封 = 同样无法确认（不是"确认没有自循环"）。
+    if (!envelope) return 'unavailable';
+    return envelope.evaluation?.status === 'running' ? 'running' : 'none';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/**
+ * 停止原因 → 写进任务失败原因的那句话（@since task_252）。
+ *
+ * why 把 driver 写进原因：失败原因 = 审计痕迹 ⇒ 事后能看出「谁叫停的」。
+ */
+function stopReasonFor(driver: string, note: string | undefined): string {
+  return `任务已被 driver「${driver}」请求停止${note ? `：${note}` : ''}`;
+}
+
+/**
+ * 受控停止后的终态等待上限（ms）—— **有界**。
+ *
+ * why 要等：停止是「发起」（abort），收尾（进程退出 → 失败落库）是**异步**的 ——
+ *   立刻回读世界态大概率还是 running ⇒ 回执会说"停了但还在跑"，读的人不信。
+ * 取 3s 的依据：传输层 TERM 之后 2s 才升 SIGKILL（`KILL_ESCALATION_DELAY_MS`），
+ *   3s 足够让终态落下来；再久就是拖住调用方了。
+ */
+const STOP_SETTLE_WAIT_MS = 3_000;
+/** 终态等待的轮询间隔（ms）。 */
+const STOP_SETTLE_POLL_MS = 50;
+/** 任务的终态相位全集（既有六态里的三个终态）。 */
+const TERMINAL_TASK_STATUSES: readonly string[] = ['completed', 'failed', 'cancelled'];
+
+/**
+ * 等停止后的终态落下来（有界）。
+ *
+ * why 有界而不是无限等：CLI 可能吞掉 SIGTERM（虽有 KILL 兜底，但兜底本身也可能失败）；
+ *   等不到就如实回**观测到的**相位（不假装成功、也不假装失败）。
+ */
+async function waitForTerminalStatus(
+  host: McpHost,
+  taskId: string,
+): Promise<{ status: string | undefined; output: string | undefined }> {
+  const deadline = Date.now() + STOP_SETTLE_WAIT_MS;
+  for (;;) {
+    const task = (host.getWorldState().tasks ?? []).find((item) => item.id === taskId);
+    const status = task?.status;
+    if (status && TERMINAL_TASK_STATUSES.includes(status)) {
+      return { status, output: task?.output };
+    }
+    if (Date.now() >= deadline) return { status, output: task?.output };
+    await new Promise((resolve) => setTimeout(resolve, STOP_SETTLE_POLL_MS));
+  }
+}
+
 export const taskCancelTool: ToolSpec = {
   name: 'stratix_task_cancel',
   domain: 'task',
   verb: 'cancel',
   order: 4,
   description: [
-    '取消一条**排队中**的角色任务。',
-    '何时用：派错了单、任务不再需要，在它开跑之前叫停。',
-    '何时不用：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 task_not_cancellable（在跑的任务只能等它跑完或失败）；',
-    '任务已终态 —— 同上，历史不改写。',
-    '边界：只有 queued 相位可取消；running / awaiting_approval / 终态一律拒绝并回当前相位。',
-    '取消不产生结果输出（output 恒为固定占位文案「任务在排队时被取消」）。',
-    '错误：task_not_found / task_not_cancellable。',
+    '取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。',
+    '何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。',
+    '何时不用：任务已终态 —— 历史不改写（回 task_not_cancellable）；',
+    '要停一条**评估自循环** —— 自循环走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt），本工具不代劳、也不冒名。',
+    '边界：queued → 撤掉（不产生结果输出，output 恒为「任务在排队时被取消」）；',
+    'running / awaiting_approval → 受控停止：中止那一轮执行 → CLI 进程树被杀 → 任务按既有语义收尾为 failed（不新增状态），现场（worktree / diff / log）保留；',
+    '停止需要**当前副本的活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
+    '重复停止是幂等的 —— 第二次不会二次收尾，回执里 idempotent=true；',
+    '评估自循环进行中时拒绝普通停止（task_not_cancellable）：自循环的停止归 evaluation halt。',
+    '自循环状态**读口不可用**时同样拒绝停止（internal_error）：确认不了"没有进行中的自循环"就不停 —— 不靠猜测放行。',
+    '错误：task_not_found（任务不存在 / 不在当前副本）/ task_not_cancellable（已终态 / 挂着进行中的自循环）/ driver_not_active / invalid_arguments / internal_error（本进程没有执行环，或自循环状态读口不可用）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
     properties: {
       task_id: { type: 'string', description: '任务 id（派单回执里给的那个）。' },
+      reason: {
+        type: 'string',
+        maxLength: 200,
+        description: '停止原因（一句话，会写进任务失败原因 ⇒ 审计可见）；缺省 = 「任务已被受控停止」。',
+      },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
     },
     required: ['task_id'],
     additionalProperties: false,
   },
-  errors: ['task_not_found', 'task_not_cancellable', 'invalid_arguments'],
+  errors: [
+    'task_not_found',
+    'task_not_cancellable',
+    'driver_not_active',
+    'invalid_arguments',
+    'internal_error',
+  ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
 
     // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
-    const before = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    const state = host.getWorldState();
+    const before = (state.tasks ?? []).find((task) => task.id === taskId);
     if (!before) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
         hint: '用 stratix_world_snapshot 确认任务 id',
@@ -642,44 +766,163 @@ export const taskCancelTool: ToolSpec = {
     }
     const previousStatus = before.status;
 
+    // ── 排队取消（既有口径，逐字保留）──
     // 相位裁决交给 core 状态机（core/task/machine.ts 的 cancel 分支：只认 queued）——
     // 工具侧不另写一套判定，否则两套规则必然漂移。命令是同步的，投完就能读回结果。
-    host.dispatchCommand({ type: 'task.cancel', taskId });
+    if (before.status === 'queued') {
+      host.dispatchCommand({ type: 'task.cancel', taskId });
 
-    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
-    if (!after) {
-      throw new McpToolError('internal_error', '取消后任务从状态里消失了（不应发生）', {
-        hint: '查服务端日志确认 core 运行时是否异常',
+      const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+      if (!after) {
+        throw new McpToolError('internal_error', '取消后任务从状态里消失了（不应发生）', {
+          hint: '查服务端日志确认 core 运行时是否异常',
+        });
+      }
+      if (after.status === 'cancelled') {
+        return toToolResult({
+          ok: true,
+          data: {
+            task_id: after.id,
+            status: after.status,
+            previous_status: previousStatus,
+            output: after.output,
+            poll: {
+              tool: 'stratix_task_status',
+              args: { task_id: after.id },
+            },
+          },
+        });
+      }
+      // 仍是 queued —— 排队中的任务被取消后必然变 cancelled，所以"没变"只可能是命令没人接管。
+      throw new McpToolError(
+        'internal_error',
+        '取消未落地：本进程没有 core 运行时接管这条命令',
+        { hint: '确认 Stratix 运行时在本进程已启动后再取消' }
+      );
+    }
+
+    // ── 受控停止（running / awaiting_approval）──
+    // ① 副本归属：只停**当前副本**的任务（其它副本的活儿归别的项目管）。
+    const taskInstance = scopeOf(before.instanceId);
+    const activeInstance = scopeOf(state.activeInstanceId);
+    if (taskInstance !== activeInstance) {
+      throw new McpToolError(
+        'task_not_found',
+        `任务「${taskId}」不在当前副本（${activeInstance}）里`,
+        { hint: `该任务属于副本 ${taskInstance}；切到那个副本再停，或用 stratix_world_snapshot 确认任务 id` },
+      );
+    }
+    // ② driver 归属：停止是编排动作 ⇒ 必须由该项目的**活跃 driver** 发起。
+    const driver = normalizeTaskDriver(optionalString(args, 'driver')
+      ?? host.defaultDriver
+      ?? DEFAULT_EXTERNAL_TASK_DRIVER);
+    if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
+    const driverRejection = host.drivers?.authorize(taskInstance, driver);
+    if (driverRejection) {
+      throw new McpToolError('driver_not_active', driverRejection, {
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${taskInstance} 显式接管 driver=${driver}，或改用当前活跃 driver`,
       });
     }
-    if (before.status === 'queued' && after.status === 'cancelled') {
+    // ③ 评估自循环边界：普通停止不冒名自循环的停止（自循环走既有 evaluation halt）。
+    const evaluationProbe = await probeActiveEvaluation(host, taskId);
+    if (evaluationProbe === 'running') {
+      throw new McpToolError(
+        'task_not_cancellable',
+        `任务「${taskId}」挂着进行中的评估自循环，普通停止不代劳自循环的停止`,
+        {
+          retryable: false,
+          hint: '自循环请走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt）；本工具只停角色任务本身',
+        },
+      );
+    }
+    // ③b fail-closed（@since task_252 R2）：读口不可用 ⇒ **无法确认**这条任务没挂着进行中的自循环
+    //     ⇒ 宁可不停止，也不留下「任务已死、自循环还在跑」的半截现场（首轮此处是"读不到就放行"，
+    //     读口一崩就等于自循环边界形同虚设）。可读地报 internal_error：说清是**读口**不可用，
+    //     不是"停不掉"，任务状态一个字不改。
+    //     宿主同时缺 taskResults 与 stopTask ⇒ 不在这里拦（那儿根本停不了 ⇒ 走既有的「无执行环」错误）。
+    if (evaluationProbe === 'unavailable' && host.stopTask) {
+      throw new McpToolError(
+        'internal_error',
+        `任务「${taskId}」的评估自循环状态读口不可用，无法确认它是否挂着进行中的自循环；` +
+          '为避免留下「任务已死、自循环还在跑」的半截现场，本次未停止（任务状态未改写）',
+        {
+          hint: '读口恢复后重试；若这条任务确实挂着自循环，请走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt）',
+        },
+      );
+    }
+    // ④ 终态：历史不改写（与排队取消同一条边界 —— 不是"停不掉"，是"已经收尾了"）。
+    //    **例外**：这条任务刚被停过 ⇒ 那不是"又停一次"，而是同一次停止的第二次观测
+    //    （幂等）—— 判据在权威实现手里（stopTask 记得受理记录）⇒ 问它，不在这里另判。
+    if (before.status !== 'running' && before.status !== 'awaiting_approval') {
+      if (!host.stopTask) {
+        throw new McpToolError(
+          'task_not_cancellable',
+          `任务「${taskId}」当前是 ${before.status} 相位，已收尾的任务不改写历史`,
+          { hint: '用 stratix_task_status 看当前相位与结果；终态任务只能新派一条' },
+        );
+      }
+      const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+      if (!outcome.ok) {
+        throw new McpToolError('task_not_cancellable', outcome.message, {
+          retryable: false,
+          hint: '先查 stratix_task_status 看当前相位；终态任务不改写历史',
+        });
+      }
+      // 幂等命中：这条任务此前已被受理过停止 —— 回执如实说"停过了"，不二次收尾。
       return toToolResult({
         ok: true,
         data: {
-          task_id: after.id,
-          status: after.status,
-          previous_status: previousStatus,
-          output: after.output,
-          poll: {
-            tool: 'stratix_task_status',
-            args: { task_id: after.id },
-          },
+          task_id: taskId,
+          status: before.status,
+          previous_status: outcome.previousStatus,
+          stopped: true,
+          idempotent: outcome.idempotent,
+          reason: outcome.reason,
+          output: before.output,
+          poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
         },
       });
     }
-    if (after.status !== 'queued') {
-      // 状态机拒了（running / awaiting_approval / 终态）—— 如实回当前相位。
-      throw new McpToolError(
-        'task_not_cancellable',
-        `任务「${taskId}」当前是 ${after.status} 相位，只有排队中的任务可取消`,
-        { hint: '先查 stratix_task_status 看当前相位；在跑的任务只能等它跑完或失败' }
-      );
+    // ⑤ 执行现场：本进程没有执行环就**如实说清** —— 绝不"改个状态就算停掉了"。
+    if (!host.stopTask) {
+      throw new McpToolError('internal_error', '本进程没有任务执行环，无法受控停止在跑的任务', {
+        hint: '受控停止需要与执行环同进程（MCP 与 service 同进程时可用）',
+      });
     }
-    // 仍是 queued —— 排队中的任务被取消后必然变 cancelled，所以"没变"只可能是命令没人接管。
-    throw new McpToolError(
-      'internal_error',
-      '取消未落地：本进程没有 core 运行时接管这条命令',
-      { hint: '确认 Stratix 运行时在本进程已启动后再取消' }
-    );
+    const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+    if (!outcome.ok) {
+      if (outcome.code === 'not-found') {
+        throw new McpToolError('task_not_found', outcome.message, {
+          hint: '用 stratix_world_snapshot 确认任务 id',
+        });
+      }
+      throw new McpToolError('task_not_cancellable', outcome.message, {
+        retryable: false,
+        hint:
+          outcome.code === 'no-active-run'
+            ? '该任务的执行不在本进程（或已收尾）；本进程没有它的执行现场，不能只改状态 —— 请在执行所在的那一侧停它'
+            : '先查 stratix_task_status 看当前相位；终态任务不改写历史',
+      });
+    }
+    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    const settled = await waitForTerminalStatus(host, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: taskId,
+        status: settled.status ?? after?.status ?? outcome.status,
+        previous_status: outcome.previousStatus,
+        stopped: true,
+        /** true = 这条任务此前已被受理过停止（重复停止是同一次停止的第二次观测，不二次收尾）。 */
+        idempotent: outcome.idempotent,
+        reason: outcome.reason,
+        output: settled.output ?? after?.output ?? '',
+        poll: {
+          tool: 'stratix_task_status',
+          args: { task_id: taskId },
+        },
+      },
+    });
   },
 };

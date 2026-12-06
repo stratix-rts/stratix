@@ -30,6 +30,7 @@ import type {
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskStopOutcome } from '../../app/services/task-service';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { HudCommand, WorldState } from '../../core/types';
@@ -248,6 +249,18 @@ export interface McpHost {
   readonly taskResults?: TaskResultService;
   /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */
   readonly drivers?: TaskDriverService;
+  /**
+   * **受控停止一条在跑 / 待批准的角色任务**（@since task_252）—— 外部 driver 唯一的停止入口。
+   *
+   * why 是**端口**而不是 HudCommand：停止要真的**杀进程**（transport 的 AbortSignal →
+   *   killTree → PID namespace 边界退出），那件事只有握着执行现场的 app 层 task-service 做得成；
+   *   core 只判相位、碰不到进程（core 零 IO 铁律）—— 与 session.resume / pipeline.start
+   *   同一纪律（core 不认识"活儿怎么跑"，只转发）。
+   *
+   * 权威实现 = app/services/task-service.ts 的 `TaskService.stopTask`（唯一一份语义）。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装停掉了。
+   */
+  readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
   /** 当前 MCP 端点的缺省来源：公共端点 external:mcp，内置副驾端点 ui-copilot。 */
   readonly defaultDriver?: string;
   /**

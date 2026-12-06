@@ -181,6 +181,47 @@ describe('旁路：fail 从 queued / running 都可直达终态', () => {
   });
 });
 
+describe('受控停止的相位边界：仍是既有六态，不新增第七态（@since task_252）', () => {
+  test('running 受控停止的落点仍是 failed（既有 fail 旁路，不造 stopped 相位）', () => {
+    const step = apply(taskAt('running', { startedAt: 1000 }), {
+      type: 'fail',
+      at: 1200,
+      reason: '已中断：任务已被受控停止',
+    });
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('failed');
+    expect(step.next.output).toBe('已中断：任务已被受控停止');
+    expect(isTerminalTaskStatus(step.next.status)).toBe(true);
+  });
+
+  test('awaiting_approval 受控停止同样落在 failed（既有 fail 旁路）', () => {
+    const step = apply(taskAt('awaiting_approval', { startedAt: 1000 }), {
+      type: 'fail',
+      at: 1200,
+      reason: '已中断：任务已被受控停止',
+    });
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('failed');
+  });
+
+  test('相位全集仍是六态（没有第七态）', () => {
+    const statuses: readonly TaskStatus[] = [
+      'queued',
+      'running',
+      'awaiting_approval',
+      'completed',
+      'failed',
+      'cancelled',
+    ];
+    expect(statuses).toHaveLength(6);
+    for (const status of statuses) {
+      expect(isTerminalTaskStatus(status)).toBe(
+        status === 'completed' || status === 'failed' || status === 'cancelled',
+      );
+    }
+  });
+});
+
 describe('非法迁移：原样返回 + error', () => {
   test('终态不可再动（completed/failed 对任何动作都拒）', () => {
     for (const status of ['completed', 'failed'] as const) {

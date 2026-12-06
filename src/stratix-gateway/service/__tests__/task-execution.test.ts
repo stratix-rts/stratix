@@ -9,6 +9,9 @@
  *      （echo 输出里带 ppid —— 断言它就是本进程，证明没有中间一跳的 IPC 链路）。
  *   ⑤ PID namespace 装配（task_244_02）—— 默认真实工厂带 `pidNamespace: true`，
  *      显式注入的 fake transport 原样不受影响。
+ *   ⑥ 受控停止在跑的任务（task_252）—— 脚本化 transport 挂起 → stopTask → AbortSignal 触发
+ *      → 传输层收尾（aborted）→ 终态 failed（既有六态）→ 角色占位释放 → 队列下一条接着跑；
+ *      失败现场（worktree diff / 会话 log）落盘保留。
  * 输入：无（自足单测；store 用 createStore() 隔离世界态，总线用 resetBus() 隔离订阅）。
  * 输出：断言失败即红。
  * 禁止事项：
@@ -26,7 +29,8 @@ import { createNodeProcessFactory } from '../../../app/services/cli-transport/no
 import type { CliAdapter, SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import type { TaskPersistRecord, TaskTransportFactory } from '../../../app/services/task-service';
 import { existsSync } from 'fs';
-import { mkdtemp, rm } from 'fs/promises';
+import { execFile } from 'child_process';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { createStratixService, type StratixService } from '../stratix-service';
@@ -568,5 +572,264 @@ describe('service 执行环的审批续段持久化接线（task_249）', () => 
     } finally {
       stopSecond();
     }
+  });
+});
+
+// ============================================================================
+// service 侧执行环的受控停止（task_252）
+// ============================================================================
+
+/**
+ * 受控停止在跑的任务（task_252）—— service 侧端到端。
+ *
+ * 事故背景：外部 driver 只能取消 queued 任务；running 的活儿既没有 stop 入口，
+ *   也没有中断口（`stratix_session_interrupt` 对 task_run 只回 unsupported_kind），
+ *   driver 只能等硬超时。本用例钉住那条**唯一**的停止链：
+ *
+ *   脚本化 transport 挂起 → stopTask → AbortSignal 触发 → 传输层收尾（error{aborted}）
+ *     → 既有失败收尾路径 → 终态 failed（六态之一，不新增第七态）
+ *     → 角色占位释放 → 队列下一条接着跑 → 失败现场（worktree diff / 会话 log）落盘保留。
+ *
+ * 纪律：
+ *   1. 断言**真实后果**（信号真的触发了、进程真的收尾了、队列真的续跑了、现场真的落盘了），
+ *      不只看 stopTask 的返回值；
+ *   2. 不新增错误码 / 不新增状态 —— 终态就是 failed，原因前缀沿用既有的「已中断：」。
+ */
+describe('service 侧执行环的受控停止（task_252）', () => {
+  const temps: string[] = [];
+  let stops: Array<() => void> = [];
+
+  beforeEach(() => {
+    resetBus();
+    stops = [];
+  });
+
+  afterEach(async () => {
+    stops.forEach((stop) => stop());
+    resetBus();
+    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  /** 造一个带未提交改动的真 git 检出（现场要能被救下来 ⇒ 得是真 git 目录）。 */
+  async function makeRepoWithChange(): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'stratix-stop-repo-'));
+    temps.push(dir);
+    const git = async (...args: string[]): Promise<void> => {
+      await new Promise<void>((resolve, reject) => {
+        execFile('git', args, { cwd: dir }, (error) =>
+          error ? reject(error) : resolve()
+        );
+      });
+    };
+    await git('init', '-q');
+    await git('config', 'user.email', 'test@example.invalid');
+    await git('config', 'user.name', 'Stratix Test');
+    await writeFile(path.join(dir, 'README.md'), '# 现场\n', 'utf8');
+    await git('add', '.');
+    await git('commit', '-qm', 'init');
+    // 留一处未提交改动 —— 受控停止后现场（diff/log）要能被保存下来。
+    await writeFile(path.join(dir, 'README.md'), '# 现场\n未提交的改动\n', 'utf8');
+    return dir;
+  }
+
+  it('挂起中的任务被受控停止：AbortSignal 触发 → aborted 收尾 → 终态 failed → 队列下一条接着跑（现场保留）', async () => {
+    const repo = await makeRepoWithChange();
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-stop-data-'));
+    temps.push(dataDir);
+
+    const store = createStore();
+    const settled: TaskPersistRecord[] = [];
+    const calls: Array<{ prompt: string; aborted: boolean }> = [];
+    let round = 0;
+
+    // 脚本化 transport：第一轮挂起（等 AbortSignal），第二轮正常收尾。
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+        const index = round;
+        round += 1;
+        const record = { prompt, aborted: false };
+        calls.push(record);
+        return {
+          [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
+            yield { type: 'message', text: `第${index + 1}轮开工` };
+            if (index === 0) {
+              const signal = options?.signal;
+              if (!signal) {
+                yield { type: 'error', message: '缺少 AbortSignal', code: 'cli_error' };
+                return;
+              }
+              await new Promise<void>((resolve) => {
+                if (signal.aborted) {
+                  resolve();
+                  return;
+                }
+                signal.addEventListener('abort', () => resolve(), { once: true });
+              });
+              record.aborted = true;
+              // 传输层的既有语义：被取消 ⇒ error{aborted}（进程已终止）。
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            yield { type: 'done', exitCode: 0, text: '第2轮干完了', sessionId: null };
+          },
+        };
+      },
+    });
+
+    const service = createStratixService({
+      store,
+      taskExecution: {
+        createTransport,
+        dataDir,
+        cwdProvider: () => repo,
+        onTaskSettled: (record) => settled.push(record),
+      },
+    });
+    stops.push(() => service.stop());
+
+    const created = service.character.createCharacter({
+      name: '德尔塔',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      persona: '冷静的战术分析师。',
+    });
+    if (!created.ok) throw new Error(`建档失败：${created.code}`);
+    const characterId = created.character.id;
+    store.setDetectedAgents([
+      { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+    ]);
+
+    const taskService = service.taskService;
+    if (!taskService) throw new Error('执行环没接上');
+
+    // 第一条：挂起中；第二条：排队等着（角色占位未释放前不许出队）。
+    const first = service.task.assignTask({ characterId, prompt: '跑很久的活' });
+    const second = service.task.assignTask({ characterId, prompt: '下一件事' });
+    if (!first || !second) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === first.id)?.status === 'running',
+      '第一条进入 running'
+    );
+    expect(store.getState().tasks?.find((item) => item.id === second.id)?.status).toBe('queued');
+    expect(calls).toHaveLength(1);
+
+    // 停止：走唯一权威入口（app 层 TaskService.stopTask）。
+    const outcome = await taskService.stopTask(first.id, '任务已被 driver「external:mcp」请求停止');
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error('应当停止成功');
+    expect(outcome.previousStatus).toBe('running');
+    expect(outcome.idempotent).toBe(false);
+
+    // 传输层真被中断了（AbortSignal 真的触发了 ⇒ 挂起的脚本被唤醒收尾）。
+    await waitFor(() => calls[0]?.aborted === true, 'AbortSignal 触发');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === first.id)?.status === 'failed',
+      '第一条收尾为 failed'
+    );
+
+    // 终态：既有六态里的 failed；失败原因沿用既有「已中断：」前缀（信封 failureCode 仍是 aborted）。
+    const stored = store.getState().tasks?.find((item) => item.id === first.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.output).toContain('已中断：');
+    expect(stored?.output).toContain('任务已被 driver「external:mcp」请求停止');
+
+    // 回流：带全文（log 现场没被吞）。
+    const failedRecord = settled.find((record) => record.id === first.id);
+    expect(failedRecord?.status).toBe('failed');
+    expect(failedRecord?.output).toContain('已中断：');
+
+    // 失败现场落盘保留（worktree diff + 会话 log）。
+    const artifactDir = path.join(dataDir, 'task-artifacts', first.id);
+    expect(existsSync(path.join(artifactDir, 'uncommitted.diff'))).toBe(true);
+    expect(existsSync(path.join(artifactDir, 'session.log'))).toBe(true);
+
+    // 角色占位释放 → 队列下一条接着跑。
+    await waitFor(() => calls.length === 2, '第二条出队');
+    expect(calls[1]?.prompt).toContain('下一件事');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === second.id)?.status === 'completed',
+      '第二条收尾'
+    );
+    expect(taskService.isBusy(characterId)).toBe(false);
+  });
+
+  it('重复停止幂等：第二次不二次收尾（只 settle 一次）', async () => {
+    const store = createStore();
+    const settled: TaskPersistRecord[] = [];
+    const calls: Array<{ aborted: boolean }> = [];
+    let round = 0;
+
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (_prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+        const index = round;
+        round += 1;
+        const record = { aborted: false };
+        calls.push(record);
+        return {
+          [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
+            yield { type: 'message', text: '开工了' };
+            if (index === 0) {
+              const signal = options?.signal;
+              await new Promise<void>((resolve) => {
+                if (!signal) {
+                  resolve();
+                  return;
+                }
+                if (signal.aborted) {
+                  resolve();
+                  return;
+                }
+                signal.addEventListener('abort', () => resolve(), { once: true });
+              });
+              record.aborted = true;
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+          },
+        };
+      },
+    });
+
+    const service = createStratixService({
+      store,
+      taskExecution: { createTransport, onTaskSettled: (record) => settled.push(record) },
+    });
+    stops.push(() => service.stop());
+
+    const created = service.character.createCharacter({
+      name: '艾普西龙',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+    });
+    if (!created.ok) throw new Error(`建档失败：${created.code}`);
+    store.setDetectedAgents([
+      { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+    ]);
+
+    const taskService = service.taskService;
+    if (!taskService) throw new Error('执行环没接上');
+
+    const task = service.task.assignTask({ characterId: created.character.id, prompt: '跑很久的活' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'running',
+      '任务进入 running'
+    );
+
+    const first = await taskService.stopTask(task.id, '停');
+    expect(first.ok).toBe(true);
+    const second = await taskService.stopTask(task.id, '停');
+    expect(second.ok).toBe(true);
+    if (!second.ok) throw new Error('应当停止成功');
+    expect(second.idempotent).toBe(true);
+
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'failed',
+      '任务收尾'
+    );
+    // 只 settle 一次（没有第二条 failed 回流）。
+    expect(settled.filter((record) => record.id === task.id)).toHaveLength(1);
+    expect(calls).toHaveLength(1);
   });
 });
