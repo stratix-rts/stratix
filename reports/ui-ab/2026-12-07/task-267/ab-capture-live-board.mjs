@@ -130,7 +130,8 @@ const ensureOpen = async (selector) => {
 await ensureOpen('details.column[data-column="completed"]');
 await ensureOpen('[data-role="completed-history"]');
 const oldOnes = record.completedOpen.cards.filter((c) => c.column === 'completed' && c.titleIsTaskId);
-const pick = oldOnes[oldOnes.length - 1]?.taskId ?? record.completedOpen.cards.find((c) => c.column === 'completed')?.taskId ?? null;
+// PICK=<taskId>：两侧拍同一张「旧卡」的详情（B 侧标题已不再是 taskId，按 taskId 标题挑不到它）。
+const pick = process.env.PICK ?? oldOnes[oldOnes.length - 1]?.taskId ?? record.completedOpen.cards.find((c) => c.column === 'completed')?.taskId ?? null;
 record.detailPick = { taskId: pick, fromTaskIdTitled: oldOnes.length > 0 };
 if (pick) {
   await page.evaluate((taskId) => {
