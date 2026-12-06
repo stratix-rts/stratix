@@ -1,0 +1,171 @@
+{
+  "task": "task_211_02_01",
+  "startedAt": "2026-12-06T01:17:13.124Z",
+  "root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+  "versions": {
+    "A": {
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "appPort": 17681,
+      "servicePort": 17881,
+      "statusWsPort": 17883
+    },
+    "B": {
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "appPort": 17682,
+      "servicePort": 17882,
+      "statusWsPort": 17884
+    }
+  },
+  "chromium": "/usr/bin/chromium",
+  "stitch": "/home/hotjp/Work/stratix-docs/scripts/ab-stitch.py",
+  "node": "v24.22.1",
+  "commands": [
+    {
+      "step": "create-a-worktree",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "git worktree add --detach /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree 54a38870c7a2b62d2c337b316be13da9f4ca6cc4"
+    },
+    {
+      "version": "A",
+      "step": "start-gateway",
+      "cwd": "/tmp/stratix-task-211-02-01-ab-YNNecd/A",
+      "command": "HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/home PATH=/tmp/stratix-task-211-02-01-ab-YNNecd/A/fake-bin:/tmp/stratix-task-211-02-01-ab-YNNecd/A/tool-bin STRATIX_DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/data DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/data STRATIX_LOG_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/logs XDG_CACHE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/cache XDG_STATE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/state NOCO_ENABLED=false BIND_ADDRESS=127.0.0.1 PORT=17881 WS_PORT=17883 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/node_modules/.bin/tsx --tsconfig /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree/tsconfig.json /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree/src/stratix-gateway/index.ts"
+    },
+    {
+      "version": "A",
+      "step": "start-vite",
+      "cwd": "/tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree",
+      "command": "HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/home PATH=/tmp/stratix-task-211-02-01-ab-YNNecd/A/fake-bin:/tmp/stratix-task-211-02-01-ab-YNNecd/A/tool-bin STRATIX_DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/data DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/data STRATIX_LOG_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/A/logs XDG_CACHE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/cache XDG_STATE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/A/state NOCO_ENABLED=false BIND_ADDRESS=127.0.0.1 SX_QA_VITE_PORT=17681 SX_QA_SERVICE_PORT=17881 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/node_modules/.bin/tsx --tsconfig /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree/tsconfig.json /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree/e2e-tests/qa-full-flow/vite-server.ts"
+    },
+    {
+      "version": "A",
+      "step": "capture",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "TASK_211_VERSION=A TASK_211_COMMIT=54a38870c7a2b62d2c337b316be13da9f4ca6cc4 TASK_211_APP_URL=http://127.0.0.1:17681/ TASK_211_WORLD_SYNC_URL=ws://127.0.0.1:17881/ws/world-sync TASK_211_OUTPUT_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A TASK_211_CHROMIUM_EXECUTABLE=/usr/bin/chromium TASK_211_FAKE_GATE=/tmp/stratix-task-211-02-01-ab-YNNecd/A/fake-cli-ready /home/hotjp/.openclaw/tools/node-v24.22.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/capture.mjs"
+    },
+    {
+      "version": "A",
+      "step": "stop-A-vite",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "killTree(3145) # only this run's recorded PID and descendants"
+    },
+    {
+      "version": "A",
+      "step": "stop-A-gateway",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "killTree(3086) # only this run's recorded PID and descendants"
+    },
+    {
+      "version": "B",
+      "step": "start-gateway",
+      "cwd": "/tmp/stratix-task-211-02-01-ab-YNNecd/B",
+      "command": "HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/home PATH=/tmp/stratix-task-211-02-01-ab-YNNecd/B/fake-bin:/tmp/stratix-task-211-02-01-ab-YNNecd/B/tool-bin STRATIX_DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/data DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/data STRATIX_LOG_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/logs XDG_CACHE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/cache XDG_STATE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/state NOCO_ENABLED=false BIND_ADDRESS=127.0.0.1 PORT=17882 WS_PORT=17884 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/node_modules/.bin/tsx --tsconfig /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/tsconfig.json /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/src/stratix-gateway/index.ts"
+    },
+    {
+      "version": "B",
+      "step": "start-vite",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/home PATH=/tmp/stratix-task-211-02-01-ab-YNNecd/B/fake-bin:/tmp/stratix-task-211-02-01-ab-YNNecd/B/tool-bin STRATIX_DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/data DATA_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/data STRATIX_LOG_DIR=/tmp/stratix-task-211-02-01-ab-YNNecd/B/logs XDG_CACHE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/cache XDG_STATE_HOME=/tmp/stratix-task-211-02-01-ab-YNNecd/B/state NOCO_ENABLED=false BIND_ADDRESS=127.0.0.1 SX_QA_VITE_PORT=17682 SX_QA_SERVICE_PORT=17882 /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/node_modules/.bin/tsx --tsconfig /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/tsconfig.json /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/e2e-tests/qa-full-flow/vite-server.ts"
+    },
+    {
+      "version": "B",
+      "step": "capture",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "TASK_211_VERSION=B TASK_211_COMMIT=2e5c517a7460953f0b4466c233eb712f576291de TASK_211_APP_URL=http://127.0.0.1:17682/ TASK_211_WORLD_SYNC_URL=ws://127.0.0.1:17882/ws/world-sync TASK_211_OUTPUT_DIR=/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B TASK_211_CHROMIUM_EXECUTABLE=/usr/bin/chromium TASK_211_FAKE_GATE=/tmp/stratix-task-211-02-01-ab-YNNecd/B/fake-cli-ready /home/hotjp/.openclaw/tools/node-v24.22.1/bin/node /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/capture.mjs"
+    },
+    {
+      "version": "B",
+      "step": "stop-B-vite",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "killTree(3584) # only this run's recorded PID and descendants"
+    },
+    {
+      "version": "B",
+      "step": "stop-B-gateway",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "killTree(3525) # only this run's recorded PID and descendants"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/empty-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/empty-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/empty-1440x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/empty-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/empty-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/empty-640x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/preview-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/preview-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/preview-1440x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/preview-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/preview-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/preview-640x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/long-goal-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/long-goal-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/long-goal-1440x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/long-goal-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/long-goal-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/long-goal-640x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/service-failure-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/service-failure-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/service-failure-1440x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/service-failure-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/service-failure-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/service-failure-640x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/large-roster-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/large-roster-1440x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/large-roster-1440x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "stitch",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "python3 /home/hotjp/Work/stratix-docs/scripts/ab-stitch.py /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/A/large-roster-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/B/large-roster-640x900.png /home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree/reports/shots/task-211-02-01/ab/large-roster-640x900.png A 54a38870 baseline - no TeamPlan preview B 2e5c517a candidate"
+    },
+    {
+      "step": "remove-a-worktree",
+      "cwd": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "command": "git worktree remove --force /tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree"
+    }
+  ],
+  "runs": [
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "root": "/tmp/stratix-task-211-02-01-ab-YNNecd/A-worktree",
+      "dataDir": "/tmp/stratix-task-211-02-01-ab-YNNecd/A/data",
+      "appUrl": "http://127.0.0.1:17681/",
+      "worldSyncUrl": "ws://127.0.0.1:17881/ws/world-sync",
+      "status": "captured",
+      "stopped": true
+    },
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "root": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796518871142_13/worktree",
+      "dataDir": "/tmp/stratix-task-211-02-01-ab-YNNecd/B/data",
+      "appUrl": "http://127.0.0.1:17682/",
+      "worldSyncUrl": "ws://127.0.0.1:17882/ws/world-sync",
+      "status": "captured",
+      "stopped": true
+    }
+  ],
+  "status": "captured",
+  "runtimeDir": "/tmp/stratix-task-211-02-01-ab-YNNecd",
+  "aWorktreeRemoved": true,
+  "runtimeRemoved": true,
+  "completedAt": "2026-12-06T01:17:41.385Z"
+}

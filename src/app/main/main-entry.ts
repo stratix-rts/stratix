@@ -349,6 +349,7 @@ import { formatTaskArtifactsBlock, parseTaskArtifactsJson } from '../services/ta
 import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
 import { createTaskService } from '../services/task-service';
+import { createTeamPlanClient } from '../services/team-plan-client';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
 import { createWorldFocusNavigation } from '../services/world-focus-navigation';
 import { createProjectFocusMemory } from '../services/world-navigation-preferences';
@@ -1562,6 +1563,7 @@ async function boot(): Promise<void> {
     appearance: appearancePreview,
     customAgents: customAgentsIpcPort(),
     copilotAgents,
+    teamPlans: createTeamPlanClient({ baseUrl: serviceBaseUrl }),
     force: isOnboardingForced(),
     onComplete: (detail) => {
       // task_154：建档完成 = 「单位上场」的那一声轻提示 ——
