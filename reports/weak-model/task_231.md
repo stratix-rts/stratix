@@ -268,3 +268,19 @@ R1 的既有断言与本轮新增断言在同一次 jest 运行里**一起绿**�
 ### 六、时间
 
 - R3 报告生成时间（真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）：`2026-12-06T19:32:00Z`
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**一次通过 = 否**；返修轮数 2（R1 → R2 → R3）；越界 0；人工介入 0（没有替 worker 改过一行实现）。
+- 三轮的失败原因如实分开记：
+  - **R1 `725037f5`**：实现与 96 条 jsdom 测试全绿，但 G2 `verification_failed` —— **合同写错**（父会话的 eslint 验收命令列了两个 `__tests__` 文件，仓内 `.eslintrc.cjs` 的 ignorePatterns 本来就排除测试文件，`--max-warnings 0` 必然退出码 1；worker 报告如实证明且没有越界去改 lint 配置）。更要紧的是父会话在真实浏览器 A/B 里量出 **R1 判不通过**：320px 宽的看板里紧凑行 `summary.row` 实测 983px、全字段卡片 813px，验证与时间整段被裁到面板外、标题硬切无省略号（根因：nowrap 之后 grid 轨道 `auto` + grid item `min-width: auto`，收缩链没放开）。证据 `reports/ui-ab/2026-12-07/task-231/r1/`。
+  - **R2 `d14d211c`**：G2 passed；溢出归零（四列 `scrollWidth == clientWidth`、紧凑行 282×45px）、「已完成」列表胜出；MiniMax-M4 看图又指出全字段卡片标题被状态胶囊挤成十来个字、紧凑行胶囊 6em 太紧、Diff 行数拆成两行（`r2/`）。
+  - **R3 `fd63d9c3`**：G2 passed；三处修掉，复核通过（`verdict.md`）。
+- 教训（父会话侧，已写进后续 SPEC 纪律）：SPEC 里的 eslint 命令只列源码文件；界面改动必须先在真实浏览器里量几何，jsdom 全绿不代表布局成立；A/B 截图用「槽位在视口内的可见区」裁剪，不做超长元素的整元素截图。
+- 逐文件看 diff：R1–R3 共改 `src/hud/panels/task-board.ts`、`src/hud/panels/task-board-catalog.ts`、`src/hud/__tests__/task-board.test.ts`、`src/hud/__tests__/task-board-real-data.test.ts` 与本报告，全部在授权写范围内；`current-task-projection.test.ts` 未改（它断言 `card.goal` 是需求全文，仍绿）。
+- 父会话实跑（集成分支 `autopilot/task-231-board-progressive-disclosure-final` = `origin/master 34b371fb` + R1 / R2 / R3 三个提交 cherry-pick，无冲突，干净检出）：
+  - 合同 4 个测试文件 `--runInBand`：**4 suites / 100 tests passed**；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：三条 rc=0；eslint（两个源文件）rc=0；`git diff --check` rc=0；
+  - 全量 Jest（并行）：**484 suites passed / 1 skipped（485），7497 tests passed / 19 skipped / 0 failed**。
+- A/B：同数据（222 条任务，SQLite 只读导出）五镜头几何断言两侧均无横向溢出；同一份数据下看板「已完成」展开的内容总高度 A 59685px / B 1352px，「异常阻断」展开 A 261423px / B 12356px；M4 两轮看图 B 胜出，裁决与 25 条镜头见 `reports/ui-ab/2026-12-07/task-231/verdict.md`。
+- 同族缺口（不在本单范围）：派单带目标标题、结果信封回带 goalTitle 与起止时间（service 重启后 WorldState 不再带历史任务的 prompt / 时间，看板标题与时间会退化；首句套话导致标题同质）—— 已记 task_266。
