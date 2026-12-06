@@ -19,6 +19,8 @@
 1. **Stratix 可以接其他厂商的云端 Agent，但不是把 OpenAgents 的 Agent 列表或 Provider Logo 复制过来就能获得能力。**必须有该厂商真实、获授权、版本化的任务/会话 API，并新增独立 `CloudWorkerAdapter`；或者明确选择“经 OpenAgents Workspace 间接调用”的另一条 Adapter 路径。
 2. **Acenta 的托管运行时与 BYO Agent 在 Workspace 的 join、心跳、消息事件层汇合，但生命周期管理不共用，执行客户端也未被证明共用。**Acenta 的 launch/status/connect/disconnect/terminate 是独立的 OpenAgents↔Acenta 服务端集成 API；任务本身不走这套 API，而由托管运行时进入普通 Workspace 消息协议。
 3. **本快照没有证据证明 Acenta 提供可供任意第三方直接派任务的公开 API。**可见的是 `/api/integrations/openagents/...` 专用集成端点和 `ACENTA_INTEGRATION_SECRET`，不是用户自助 API Key、公开注册流程或版本化公共合同。对“Stratix 直接调用 Acenta 派任务”的结论只能是：**未公开、未验证，不能编造端点。**
+
+   > **更正（2026-12-06 21:40）**：本条只对 OpenAgents 仓库快照成立，不能外推成“Acenta 没有公开任务 API”。Acenta 自己的官方文档（`https://acenta.ai/api.md`，本地快照 `/tmp/cloud-agent-research/acenta-api.md`，2026-12-06 14:20 抓取）写明了一套 Platform API：`https://acenta.ai/api/v1`，Bearer API Key 在 dashboard 自助创建；`POST /agents`（可带 `Idempotency-Key`）、`POST /agents/{id}/start|stop`、`DELETE /agents/{id}`、`POST /agents/{id}/tasks`（`prompt`、`session_id?`、`timeout_minutes?` 1–240，默认 30）、`GET /agents/{id}/tasks`、`GET /tasks/{task_id}?wait=60`、`POST /tasks/{task_id}/cancel`、`GET /account`。限制同样写在文档里：任务对象只有文本 `output`，没有文件/diff 下载端点，没有 repo/branch 入参，一个 agent 同时只跑一个任务，按用量从余额扣费（余额为空返回 402）。ToS 写明处于 private preview，且“需要 OpenAgents 账号”才能管理 Agent Box。所以准确结论是：**Acenta 有公开任务 API，但产物只有文本、账号绑定 OpenAgents、未做授权实测**；它算不算 owner 已排除的 OpenAgents 通道，需要 owner 裁定。详见 `docs/CLOUD-AGENT-PROVIDERS.md`。
 4. OpenAgents 根目录确为 **Apache License 2.0**；但 `packages/agent-connector` 的 `package.json` 与 README 又明确声明 **MIT**。因此不能把根许可无条件外推到该 npm 子包；若复制源码，应按实际复制对象分别保留许可与声明。本报告只借鉴机制，不复制其实现。
 5. **当前不建议把真实云 Agent 接入列为 P0 产品功能。**可以只预留上层 Adapter 接缝，不改 Stratix 的单机 task/worktree/结果核心；真实接入应在有明确用户、厂商公开合同和授权测试环境后按 P1 条件启动。Acenta 直接接入和完整 Worker 生命周期属于 P2/暂缓。
 6. 云端执行只能是**显式选择的一种远程执行后端**：不得在本机失败时静默切云，不得上传整个 HOME、Key 或无关仓库；私有代码外传必须取得 owner 对该次披露范围的明确授权。云 Agent 的“已完成”自述不是 Stratix 的 G2 或真实验证。
@@ -252,7 +254,7 @@ Stratix 的既有定位是“成熟 Harness 之上的组织与治理层”，不
 4. **上层扩展点**：`docs/AGENT-COMPAT.md` 已建议统一 `AgentAdapter`，要求 accepted 与执行终态分离、外部 id opaque、事件带 runId+seq、未知能力为 unknown（该文档 §7）。云 Worker 可预留为此层的新 kind，不侵入纯 `CliAdapter`。
 5. **非代码交付物**：研究、文案、图片等可以先走“显式选择远程服务 + 最小资料 + 结果回信封”的路径，比私有代码 Worker 更适合作为未来试点。
 
-“当前就能做”不代表今天已经能调用 Acenta；后者没有公开可用性和授权证据。
+“当前就能做”不代表今天已经能调用 Acenta；后者有公开任务 API 文档（见 §0.3 的更正），但没有授权实测，且账号体系绑定 OpenAgents。
 
 ### 5.2 需新增 `CloudWorkerAdapter`
 
@@ -448,7 +450,7 @@ interface CloudWorkerAdapter {
 
 ### P0：不做真实云接入；只保留接缝和防误导
 
-**建议：当前不开“接 Acenta/云 Worker”的 P0 实现单。**理由是没有明确用户需求、Acenta 公共任务合同和授权实测；现有恢复、结构化回执、真实用量和治理闭环也比无合同的云接入更贴近当前定位。
+**建议：当前不开“接 Acenta/云 Worker”的 P0 实现单。**理由是没有明确用户需求、Acenta 授权实测和确定的账号通道（Acenta 有公开任务 API，见 §0.3 的更正，但账号绑定 OpenAgents，是否算被排除的通道待 owner 裁定）；现有恢复、结构化回执、真实用量和治理闭环也比无合同的云接入更贴近当前定位。
 
 如果近期本来就在修改统一 `AgentAdapter`，可顺手做**零外部调用**的预留：
 
