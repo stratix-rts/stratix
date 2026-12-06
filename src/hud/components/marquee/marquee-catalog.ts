@@ -10,6 +10,8 @@
  *   —— 渲染由 marquee.ts 负责。
  * 禁止事项：
  *   1. import world / phaser / app —— 铁律：hud 只认识 core；
+ *      （@stratix/task-engine 不在此列：它是 core 自己转出的纯领域引擎，
+ *        目标标题推导只有那一份实现 —— @since task_271）
  *   2. 碰 DOM —— 本文件是纯函数（单测直打，不起浏览器）；
  *   3. 自己订阅总线 —— 事件订阅归组合根（与 toast / 音效同一装配口径）；
  *   4. 在这里写死色值字面量 —— 颜色取自唯一事实源 core/theme/visual-spec.ts 的
@@ -21,6 +23,8 @@
  *   派活 = 蓝（unit）、完成 = 绿（success）、报错 = 红（danger）、里程碑 = 金（progress）。
  * 四色全部来自唯一事实源的七色语义色 —— 事件轨不另立一套色表。
  */
+
+import { deriveGoalTitle } from '@stratix/task-engine';
 
 import { MARQUEE_METRICS, VISUAL_PALETTE } from '../../../core/theme/visual-spec';
 import type { CharacterTask, MissionView, UnitView, WorldEvent } from '../../../core/types';
@@ -126,8 +130,29 @@ export function formatRelativeTime(at: number, now: number): string {
 }
 
 /**
- * 解析任务短标题：mission 标题优先（那是人起的、够短），否则退回任务原文截断。
+ * 首行是不是 Markdown 一级标题（ATX：`#`..`######` 后跟空白与非空白字符）。
+ *
+ * why 只做**布尔判定**：这个正则不剥记号、也不算标题文本 ——
+ *   标题文本一律取 @stratix/task-engine 的 deriveGoalTitle（目标标题推导的**唯一一份实现**，
+ *   任务看板与结果信封的 goalTitle 用的是同一份），这里只回答
+ *   「这条任务的标题是不是写在需求全文的首行标题里」。
+ */
+const ATX_HEADING = /^#{1,6}[ \t]+\S/;
+
+/** 需求全文的第一条非空行是不是 ATX 标题（首行是标题行 ⇒ 标题就写在那行里）。 */
+function startsWithAtxHeading(prompt: string): boolean {
+  const line = prompt.split('\n').find((item) => item.trim().length > 0)?.trim() ?? '';
+  return ATX_HEADING.test(line);
+}
+
+/**
+ * 解析任务短标题：mission 标题优先（那是人起的、够短），否则退回**目标标题**再截断。
  * why 优先 mission：任务原文是给 agent 的指令（又长又技术），跑马灯要给观众看。
+ *
+ * @since task_271：退回的那一支不再是「任务原文截断」，而是
+ *   **目标标题**（@stratix/task-engine 的 deriveGoalTitle）——
+ *   带 title 的任务需求全文首行是「# <标题>」，取原值会让跑马灯露出「# 」记号；
+ *   标题文本仍由包里那一份规则给出，这里不另写一遍剥记号的正则。
  */
 export function resolveTaskTitle(
   task: CharacterTask,
@@ -139,7 +164,7 @@ export function resolveTaskTitle(
     const title = mission?.title?.trim();
     if (title) return shortenText(title);
   }
-  return shortenText(task.prompt ?? '');
+  return shortenText(deriveGoalTitle(task.prompt ?? ''));
 }
 
 /**
@@ -147,6 +172,9 @@ export function resolveTaskTitle(
  * 用途：hover 详情行（一条 ≤260px 的轨道放不下完整任务名，详情行才展开全文）。
  * why 与 resolveTaskTitle 分开：短标题是「一行扫完」的展示口径，完整标题是「看清这条」的
  * 详情口径 —— 两种口径各有调用方，合成一个函数反而要在调用处传开关。
+ *
+ * @since task_271：需求全文首行是 Markdown 标题时，完整标题就是那个**目标标题**
+ *   （deriveGoalTitle —— 不带「# 」记号）；其余仍是「完整需求全文折叠空白」的既有口径。
  */
 export function resolveTaskTitleFull(
   task: CharacterTask,
@@ -158,7 +186,9 @@ export function resolveTaskTitleFull(
     const title = mission?.title?.trim();
     if (title) return title.replace(/\s+/g, ' ').trim();
   }
-  return (task.prompt ?? '').replace(/\s+/g, ' ').trim();
+  const prompt = task.prompt ?? '';
+  if (startsWithAtxHeading(prompt)) return deriveGoalTitle(prompt);
+  return prompt.replace(/\s+/g, ' ').trim();
 }
 
 /**

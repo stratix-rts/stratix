@@ -293,8 +293,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 > 派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。
 > **何时用**：需要某个角色干一件具体的事（写代码、查资料、审阅）。
 > **何时不用**：只问一句话或要一次讨论 —— 用 `stratix_chat_send`；要编组多人协同 —— 用 `stratix_mission_create`。
-> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 `timeout_ms`（默认 600000，上限 600000），超时判失败。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。`driver` 标识派单来源；同一项目只有当前活跃 driver 可派单，外部 agent 先调 `stratix_driver_claim` 显式接管。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `invalid_arguments`（prompt 为空或超长、origin / driver 非法）。
+> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。`timeout_ms` 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），超时判失败。`idle_timeout_ms` 是连续无输出判死阈值（缺省不启用；传 0 用推荐默认 180000，正整数为自定义阈值，上限 3600000）。`max_output_events` 是输出事件数预算（缺省不限；传 0 用默认 10000，正整数为自定义上限，上限 1000000）。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）；`mission_id` 不存在一律拒收（`mission_not_found`，零副作用）。`driver` 标识派单来源；同一项目只有当前活跃 driver 可派单，外部 agent 先调 `stratix_driver_claim` 显式接管。`workspace` 必填并声明隔离工作区（`base_ref` 缺省 HEAD、`branch` 缺省 `stratix/<task_id>`、`retain` 缺省 true）；`allowedPaths`（非空）与 `verificationCommands`（非空）必填、`forbiddenPaths` 可缺省 `[]`，它们是持久化交付合同（worker done 后在 worktree 内逐条真实执行）。
+> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `mission_not_found` / `invalid_arguments`（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。
 
 **inputSchema**
 
@@ -304,12 +304,29 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "properties": {
     "character": { "type": "string", "description": "角色 id（见 stratix_registry）。" },
     "prompt": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "任务指令原文。上限 20000 码点（MAX_TASK_PROMPT_LEN）。" },
-    "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id；缺省 = 普通派发。" },
-    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "default": 600000, "description": "执行超时（毫秒）。" },
+    "title": { "type": "string", "description": "目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（\"# <标题>\" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。长度按 trim 后的码点裁决（在本工具的 handler 里做一次；schema 不再按原值判长度）。" },
+    "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。" },
+    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 600000, "description": "这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。" },
+    "idle_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 3600000, "description": "连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。" },
+    "max_output_events": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。" },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "base_ref": { "type": "string", "description": "基点 ref，缺省 HEAD；派发时固定为 commit。" },
+        "branch": { "type": "string", "description": "新分支名，缺省 stratix/<task_id>。" },
+        "retain": { "type": "boolean", "default": true, "description": "终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。" }
+      },
+      "additionalProperties": false
+    },
+    "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。" },
+    "forbiddenPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。" },
+    "verificationCommands": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。" },
     "origin": { "type": "string", "enum": ["mcp", "agent", "script"], "default": "mcp", "description": "审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。" },
+    "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 200, "description": "幂等派单键；同键重复提交返回首次任务。" },
+    "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "idempotencyKey 的 snake_case 别名。" },
     "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
   },
-  "required": ["character", "prompt"],
+  "required": ["character", "prompt", "workspace", "allowedPaths", "verificationCommands"],
   "additionalProperties": false
 }
 ```
@@ -320,9 +337,25 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 { "ok": true, "data": {
   "task_id": "task_1754..._3",
   "character": { "id": "ch_kimi", "name": "Kimi", "agent_kind": "kimi" },
-  "status": "queued", "mission_id": null, "origin": "agent", "timeout_ms": 600000, "queued_at": 1754000000000,
-  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._3" } } } }
+  "status": "queued",
+  "title": "熔断可观测口补齐",
+  "mission_id": null,
+  "driver": "external:mcp",
+  "origin": "agent",
+  "idempotency_key": null,
+  "idempotent_replay": false,
+  "timeout_ms": 600000,
+  "idle_timeout_ms": null,
+  "max_output_events": null,
+  "workspace": {
+    "base_ref": "HEAD", "branch": "stratix/task_1754..._3", "retain": true,
+    "allowed_paths": ["src/app"], "forbidden_paths": [], "verification_commands": ["npm test"] },
+  "queued_at": 1754000000000,
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._3" } },
+  "wait": { "tool": "stratix_task_wait", "args": { "task_id": "task_1754..._3" } } } }
 ```
+
+（`title` = 派单方给的目标标题（trim 后）；没给为 `null`，此时标题由需求全文首句推导。`idempotent_replay` = true 表示这是同一幂等键的重放，回执只回显**本次调用**给的 `title`。）
 
 **映射**：`HudCommand.task.assign`（`src/core/types.ts` 第 1133 行）→ `core/task/manager` → app 层 `task-service` 出队执行。
 

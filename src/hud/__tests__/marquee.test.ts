@@ -159,6 +159,52 @@ describe('任务短标题解析', () => {
   });
 });
 
+/**
+ * 带 title 的任务（@since task_271）—— 需求全文首行是「# <标题>」。
+ * why 要钉住：跑马灯这一层曾把需求全文原样取来，于是短句与详情行都露出「# 」记号。
+ */
+describe('任务标题：带 title 的任务不露出「#」记号（task_271）', () => {
+  const titledTask: CharacterTask = {
+    id: 't-titled',
+    characterId: 'ch-1',
+    prompt: '# 熔断可观测口补齐\n\n你是 Stratix worker，执行 task_271。',
+    status: 'running',
+    createdAt: 0,
+    startedAt: 0,
+    endedAt: null,
+    output: '',
+  };
+
+  test('短标题：就是目标标题（剥掉「# 」记号），不带记号', () => {
+    const short = resolveTaskTitle(titledTask, []);
+    expect(short).toBe('熔断可观测口补齐');
+    expect(short).not.toContain('#');
+  });
+
+  test('完整标题（hover 详情）：首行是 Markdown 标题时用目标标题，不带记号', () => {
+    const full = resolveTaskTitleFull(titledTask, []);
+    expect(full).toBe('熔断可观测口补齐');
+    expect(full).not.toContain('#');
+  });
+
+  test('有 mission 时仍是 mission 标题优先（既有口径不动）', () => {
+    const missions: MissionView[] = [
+      { id: 'm1', title: '登录页改版', phase: 'running', unitIds: ['u1'], createdAt: 0 },
+    ];
+    const task = { ...titledTask, missionId: 'm1' };
+    expect(resolveTaskTitle(task, missions)).toBe('登录页改版');
+    expect(resolveTaskTitleFull(task, missions)).toBe('登录页改版');
+  });
+
+  test('首行不是 Markdown 标题时：完整标题仍是折叠后的需求全文（既有口径）', () => {
+    const task: CharacterTask = {
+      ...titledTask,
+      prompt: '修复登录页\n\n顺带看一眼 #123 那个 issue',
+    };
+    expect(resolveTaskTitleFull(task, [])).toBe('修复登录页 顺带看一眼 #123 那个 issue');
+  });
+});
+
 describe('里程碑判定与文案', () => {
   test('每 10 个触发一次（10 / 20 / 30）', () => {
     expect(isMilestoneCount(9)).toBe(false);

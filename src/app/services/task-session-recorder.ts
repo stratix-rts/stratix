@@ -35,6 +35,8 @@
  *   v3.47（task_104 / v3.2b-B5）追加**自动起名接线**：建会话后异步起名（旁路，不阻塞任务开工）。
  */
 
+import { deriveGoalTitle } from '@stratix/task-engine';
+
 import type { SessionEvent, SessionEventInput, SessionManager, SessionTitleService } from '../../core/session';
 
 /** 同一 task 的会话事件数上限（env 缺省值）。 */
@@ -50,7 +52,7 @@ export type TaskSessionOutcome = 'completed' | 'failed';
 export interface TaskSessionBeginInput {
   readonly taskId: string;
   readonly characterId: string;
-  /** 任务指令原文（描述摘要的来源，也是自动起名的首条消息）。 */
+  /** 任务指令原文（描述摘要的来源；自动起名取它折出的目标标题 —— @since task_271）。 */
   readonly prompt: string;
 }
 
@@ -221,22 +223,27 @@ export function createTaskSessionRecorder(
   const createSession = (input: TaskSessionBeginInput): string | null => {
     if (!sessions) return null;
     try {
+      // 起名素材 = **目标标题**（@since task_271）：需求全文按 @stratix/task-engine 的
+      //   deriveGoalTitle 折成短标题 —— 带 title 的任务首行是「# <标题>」，取原值会把
+      //   「# 」记号带进面板上的会话标题（「任务执行：# 熔断可观测口 你是 St…」）。
+      //   规则只有一份（包里那份），这里不另写一遍剥记号的正则。
+      const goalTitle = deriveGoalTitle(input.prompt);
       const session = sessions.createSession({
         kind: 'task_run',
         participants: [input.characterId],
         refId: input.taskId,
-        // 首条消息只用于**自动起名**（不进事件流）：拿任务指令当标题主体，面板上一眼认得出是哪单。
-        firstMessage: input.prompt,
+        // 首条消息只用于**自动起名**（不进事件流）：拿目标标题当标题主体，面板上一眼认得出是哪单。
+        firstMessage: goalTitle,
       });
       const sessionId = session?.id ?? null;
       // 自动起名（@since v3.47，task_104 / v3.2b-B5）：**异步旁路** —— 不阻塞任务开工。
-      //   素材用 taskTitle（任务指令）—— 与建会话时那条规则版标题同源，
+      //   素材用 taskTitle（目标标题）—— 与建会话时那条规则版标题同源，
       //   无 env 配置时算出的标题一字不差 → 写回时同名不改（行为与 2a 完全一致）。
       if (sessionId && titles) {
         void titles.retitle(sessionId, {
           kind: 'task_run',
           participants: [input.characterId],
-          taskTitle: input.prompt,
+          taskTitle: goalTitle,
         });
       }
       return sessionId;
