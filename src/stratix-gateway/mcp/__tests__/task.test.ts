@@ -811,6 +811,103 @@ describe('stratix_task_assign / stratix_task_status', () => {
     ).rejects.toBeInstanceOf(McpToolError);
   });
 
+  // ── task_272：prompt 长度一把尺子（码点）+ core 拒收原因如实透出 ──
+
+  it('星平面字符（😀）按码点算长度：19999 个照常派单成功（此前被 core 按 UTF-16 单元拒收 → 误报 internal_error）', async () => {
+    const host = makeHost();
+    // 19999 个 emoji = 19999 码点（UTF-16 单元则是 39998）。
+    // task_272 之前：工具按码点放行、core 按单元拒收 ⇒ 工具回读发现没落地 ⇒ 误报
+    //   internal_error「本进程没有 core 运行时接管这条命令」（排查方向被带偏）。
+    // task_272 之后：core 与工具同尺 ⇒ 真落地、真成功。
+    // 走真实 MCP 分发路径（统一 schema 门 → handler）：schema 的 maxLength 同样按码点判
+    //   （validation.ts 用 countCodePoints），三条路径必须给出同一个结论。
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi', prompt: '😀'.repeat(19999),
+    });
+    if (!envelope.ok) throw new Error(`应当派单成功：${JSON.stringify(envelope.error)}`);
+    const data = envelope.data;
+
+    expect(data.status).toBe('queued');
+    const tasks = store.getState().tasks ?? [];
+    expect(tasks).toHaveLength(1);
+    expect(countCodePoints(tasks[0].prompt)).toBe(19999);
+    // 没有「core 拒收」的痕迹：不存在 warn 级「任务指令过长」Notice
+    expect(
+      store.getState().notices.some((n) => n.level === 'warn' && n.text.includes('任务指令过长'))
+    ).toBe(false);
+  });
+
+  it('core 拒收（派单时发「任务指令过长」Notice 且不建单）→ 工具回 invalid_arguments 并透出 core 原句', async () => {
+    // 夹具：模拟 core 的 assignTask 拒收 —— 发一条 warn Notice、不建单。
+    // why 用夹具而不是真派单：task_272 之后工具与 core 同尺（都按码点判），
+    //   真派单时**工具先拒**（零副作用），core 根本收不到这条命令 ——
+    //   「core 拒了但工具没拦住」这个局面只能由夹具制造。
+    const rejectText = `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`;
+    const host = makeHost({
+      dispatch: () => {
+        store.pushNotice({
+          id: 'notice_core_reject',
+          level: 'warn',
+          text: rejectText,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+          source: 'core/task',
+        });
+      },
+    });
+
+    try {
+      await callAssign(host, { character: 'ch_kimi', prompt: '干活' });
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      expect((error as McpToolError).code).toBe('invalid_arguments');
+      // message 是 core 那句原文（调用方据此知道是「指令超限」而不是「运行时没起来」）
+      expect((error as McpToolError).message).toContain(rejectText);
+      expect((error as McpToolError).hint).toContain('缩短 prompt');
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
+  });
+
+  it('派单前就有的旧「任务指令过长」Notice 不当成本次的拒收原因：这次派单正常落地 ⇒ 不受影响', async () => {
+    // 先在世界里留一条**旧**的「任务指令过长」Notice（几分钟前 core 拒的）。
+    store.pushNotice({
+      id: 'notice_old_reject',
+      level: 'warn',
+      text: `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      source: 'core/task',
+    });
+    const host = makeHost();
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '正常的一条单' });
+
+    expect(data.status).toBe('queued');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('「本次派单刚产生」的判定有界：旧 Notice 在场、这次没落地且无新 Notice ⇒ 仍是 internal_error（不误判成 core 拒收）', async () => {
+    store.pushNotice({
+      id: 'notice_old_reject',
+      level: 'warn',
+      text: `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      source: 'core/task',
+    });
+    // dispatch 换成空实现 = 总线无人消费这条命令（这次没落地，也没有新 Notice）。
+    const host = makeHost({ dispatch: () => { /* 无人消费 */ } });
+
+    try {
+      await callAssign(host, { character: 'ch_kimi', prompt: '干活' });
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      expect((error as McpToolError).code).toBe('internal_error');
+    }
+  });
+
   // ── task_267_02：stratix_task_assign 增 title（目标标题作为需求全文首行标题随 prompt 落库）──
 
   /** title 三条业务校验各自的 hint（与实现逐字对齐 —— hint 是给模型的下一步，改了要过这里）。 */

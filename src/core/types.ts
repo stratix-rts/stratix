@@ -116,6 +116,12 @@ export const MAX_TASKS = 100;
 /**
  * @since v3.16 任务指令长度上限。prompt 会随 WorldState.tasks 全量广播，必须有界；
  * 20k 码点对一条自由文本任务指令绰绰有余（对齐 chat 侧 IPC 的 prompt 上限档）。
+ *
+ * **单位：码点（Unicode code point），不是 UTF-16 code unit**（@since task_272）。
+ * why 写死在这里：core 的 assignTask 守门、MCP 工具的入参校验（countCodePoints）、
+ *   schema 的 maxLength 三处判的是同一个上限 —— 三处必须用同一把尺子。
+ *   按 UTF-16 单元判时，一个星平面字符（emoji 等）占 2 个单元 ⇒ 19999 个 emoji 在工具侧
+ *   （按码点）放行、在 core（按单元）拒收，同一批输入两侧结论相反（task_267_02 R2 观察）。
  */
 export const MAX_TASK_PROMPT_LEN = 20_000;
 

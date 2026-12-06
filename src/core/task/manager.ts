@@ -261,8 +261,14 @@ class Manager implements TaskManager {
       this.notify('warn', '任务指令不能为空');
       return null;
     }
-    if (prompt.length > MAX_TASK_PROMPT_LEN) {
-      this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 字）`);
+    // 长度上限按**码点**判（@since task_272），与 MCP 工具的 countCodePoints、schema 的
+    //   maxLength 同一把尺子（MAX_TASK_PROMPT_LEN 的单位就是码点）。
+    // why 改口径：此前这里按 UTF-16 code unit 判（prompt.length）—— 一个星平面字符
+    //   （emoji 等）占 2 个单元，于是「19999 个 emoji」在工具侧（按码点）放行、在 core
+    //   （按单元）拒收，同一批输入两侧结论相反，且工具把 core 的拒收误报成
+    //   「本进程没有 core 运行时接管这条命令」（排查方向被带偏，task_267_02 R2 观察）。
+    if (codePointLength(prompt) > MAX_TASK_PROMPT_LEN) {
+      this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`);
       return null;
     }
 
@@ -486,6 +492,17 @@ class Manager implements TaskManager {
       source: 'core/task',
     });
   }
+}
+
+/**
+ * 码点长度（不是 UTF-16 code unit）—— 与 MCP 侧 args.ts 的 countCodePoints 同一把尺子。
+ * why 自己写一份而不跨层 import：core 不依赖 gateway（分层：gateway → core），
+ *   两处各留一个 3 行纯函数，比引入反向依赖便宜。
+ * why 必须按码点：星平面字符（emoji 等）一个占 2 个 UTF-16 单元 —— 按单元判长度时
+ *   同一批 prompt 在 core 与工具侧结论相反（task_267_02 R2 观察）。
+ */
+function codePointLength(text: string): number {
+  return Array.from(text).length;
 }
 
 /** 摘要的首行（Notice 里放整段摘要会刷屏；全文在状态与库里，不在通知里）。 */

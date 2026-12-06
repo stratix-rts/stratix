@@ -434,6 +434,13 @@ export const taskAssignTool: ToolSpec = {
       });
     }
     const prompt = title ? `# ${title}\n\n${body}` : body;
+    // 长度上限按**码点**判，与 core 的 assignTask（@since task_272 已同尺）、schema 的
+    //   maxLength 是同一把尺子 ⇒ 本工具放行的 prompt，core 不会再按另一种口径拒收。
+    // 纵深说明：core 判的是**拼接后**的 prompt 的码点数，判据与此处完全相同
+    //   （core 侧 trim 后再数，工具侧 body 已 trim ⇒ 两者数值相等）。
+    //   ⇒ 不需要再补一道「按 UTF-16 单元也不会让 core 拒收」的额外校验 ——
+    //   那道校验在旧口径下才有意义（旧时 core 按 code unit 判，19999 个 emoji
+    //   在工具侧放行、在 core 被拒，工具随后误报 internal_error）。task_272 之后已同尺。
     if (countCodePoints(prompt) > MAX_TASK_PROMPT_LEN) {
       // 长度判**拼接后**的 prompt：标题也占额度（标题 + 空行 + 正文一起进落库的那份需求全文）。
       throw new McpToolError(
@@ -506,6 +513,10 @@ export const taskAssignTool: ToolSpec = {
 
     // ── 派单：只发 core 命令，落库与相位由 core 状态机裁决 ──
     const before = new Set((state.tasks ?? []).map((task) => task.id));
+    // 派单**前**的 Notice 快照：core 的拒收走 Notice（同步落库，回执据此分辨
+    //   「命令没人接管」与「core 拒收」—— 两者排查方向完全不同）。
+    // 快照是**有界**的：只认这次派单之后新增的 Notice，几分钟前的旧 Notice 不算这次的。
+    const noticeIdsBefore = new Set((host.getWorldState().notices ?? []).map((notice) => notice.id));
     host.dispatchCommand({
       type: 'task.assign',
       characterId,
@@ -520,12 +531,28 @@ export const taskAssignTool: ToolSpec = {
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
-    const created = (host.getWorldState().tasks ?? [])
+    const afterState = host.getWorldState();
+    const created = (afterState.tasks ?? [])
       .filter((task) => !before.has(task.id) && task.characterId === characterId && task.prompt === prompt)
       .pop();
     if (!created) {
       const rejection = host.drivers?.authorize(instanceId, driver);
       if (rejection) throw new McpToolError('driver_not_active', rejection, { retryable: false });
+      // core 拒收的原因如实透出（@since task_272）：本次派单刚产生的 warn Notice 里，
+      //   若是「任务指令过长 / 不能为空」这两条，说明**指令本身**被 core 拒了 ——
+      //   报 internal_error「本进程没有 core 运行时接管这条命令」会把排查方向带偏
+      //   （真因是 prompt 超限，不是运行时没起来；task_267_02 R2 观察）。
+      const coreRejection = (afterState.notices ?? []).find(
+        (notice) =>
+          !noticeIdsBefore.has(notice.id) &&
+          notice.level === 'warn' &&
+          (notice.text.startsWith('任务指令过长') || notice.text.startsWith('任务指令不能为空'))
+      );
+      if (coreRejection) {
+        throw new McpToolError('invalid_arguments', coreRejection.text, {
+          hint: '缩短 prompt（或 title）后重试：需求全文超过 core 的长度上限，core 不建单',
+        });
+      }
       throw new McpToolError(
         'internal_error',
         '派单未落地：本进程没有 core 运行时接管这条命令',
