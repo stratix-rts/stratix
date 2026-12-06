@@ -442,6 +442,19 @@ export const UNIT_ANIMATION_METRICS = Object.freeze({
 });
 
 /**
+ * 人设个性动作的度量（@since task_210_03_01，DEMO-MODE §2「角色个性」）。
+ * 与单位动画八态同一事实源：战场动画层与 dev 验收页都从这里取，避免各处抄数字。
+ */
+export const PERSONALITY_GESTURE_METRICS = Object.freeze({
+  /** 敬礼（接单开工）：前倾后回正，700ms。 */
+  salute: Object.freeze({ durationMs: 700, leanDeg: 14 }),
+  /** 转圈（完工）：绕纵轴一整圈，900ms。 */
+  twirl: Object.freeze({ durationMs: 900 }),
+  /** 挠头（失败）：每秒 5 次的衰减摆头，900ms。 */
+  scratch: Object.freeze({ durationMs: 900, tiltDeg: 7, hz: 5 }),
+});
+
+/**
  * 点击与指令特效的度量（DEMO-PLAN §4「点击与指令特效」）。
  *
  * why 也落在唯一事实源：框选 / 指令 / 翻卡 / 插旗 / 集火的**时长与尺寸**是规格数字
