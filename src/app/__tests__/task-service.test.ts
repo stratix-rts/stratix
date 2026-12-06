@@ -14,7 +14,7 @@
 
 import { emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
-import { createTaskManager } from '../../core/task';
+import { createQueuedTask, createTaskManager } from '../../core/task';
 import type { CoreStore } from '../../core/store';
 import { createStore } from '../../core/store';
 import type {
@@ -60,6 +60,7 @@ import type {
   TaskContinuationStore,
 } from '../services/task-continuation-store';
 import { parseTaskArtifactsJson } from '../services/task-artifacts';
+import { taskFailureCode } from '../services/task-result';
 import { createProjectContextProvider } from '../services/project-context';
 import type {
   TaskWorkspaceLease,
@@ -2408,5 +2409,186 @@ describe('标题回写：worker 首轮回报 → 任务单标题（@since v3.11�
     expect(written).toEqual([]);
     const mission2 = h.store.getState().missions.find((m) => m.id === (mission as { id: string }).id);
     expect(mission2?.title).toBe('人工起的标题');
+  });
+});
+
+// ============================================================================
+// 受控停止在跑 / 待批准的任务（task_252）
+// ============================================================================
+
+/**
+ * 挂起脚本：吐一条 message 后**等 AbortSignal**，被中止时按 transport 的既有口径收尾
+ * （error{aborted}）—— 复刻 cli-transport 的终止路径（真实实现里是 killTree 杀进程树）。
+ */
+function abortableScript(message = '开工了'): Script {
+  return async function* script(record): AsyncGenerator<TransportEvent> {
+    yield { type: 'message', text: message };
+    const signal = record.options?.signal;
+    if (!signal) return;
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+  };
+}
+
+describe('受控停止在跑 / 待批准的任务（task_252）', () => {
+  test('running：停止 → AbortSignal 触发 → 执行收尾 → 终态 failed（既有 aborted 语义）+ 队列下一条继续跑', async () => {
+    const h = makeHarness({
+      scripts: [abortableScript(), scripted({ type: 'done', exitCode: 0, text: '下一件事完成。', sessionId: null })],
+    });
+    const task = assign(h, '跑很久的活');
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task.id)?.status).toBe('running');
+
+    // 排队一条：停止后它必须接着跑（角色占位释放 → 队列续泵）
+    const second = assign(h, '下一件事');
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === second.id)?.status).toBe('queued');
+
+    const outcome = await h.service.stopTask(task.id, '任务已被 driver「external:mcp」请求停止');
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error('应当停止成功');
+    expect(outcome.previousStatus).toBe('running');
+    expect(outcome.idempotent).toBe(false);
+    expect(outcome.reason).toBe('任务已被 driver「external:mcp」请求停止');
+
+    await flush();
+
+    // 终态：既有六态里的 failed（不新增第七态）；失败原因以「已中断：」开头 ⇒
+    // 结果信封的 failureCode 仍是**既有**的 aborted（@stratix/task-engine 的口径）。
+    const stored = h.store.getState().tasks!.find((t) => t.id === task.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.output).toContain('已中断：');
+    expect(stored?.output).toContain('任务已被 driver「external:mcp」请求停止');
+    expect(taskFailureCode({ status: 'failed', output: stored!.output })).toBe('aborted');
+
+    // 落库 / 回流各一次（不双 settle）
+    expect(h.persisted.filter((r) => r.id === task.id && r.status === 'failed')).toHaveLength(1);
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(1);
+
+    // 角色占位释放 → 同角色队列的下一条接着跑
+    expect(h.service.isBusy('ch-1')).toBe(false);
+    expect(h.calls).toHaveLength(2);
+    expect(h.store.getState().tasks!.find((t) => t.id === second.id)?.status).toBe('completed');
+  });
+
+  test('重复停止幂等：第二次不再二次收尾（只有一条 failed 落库 / 一次回流 / 一次 settle）', async () => {
+    const h = makeHarness({ scripts: [abortableScript()] });
+    const task = assign(h, '跑很久的活');
+    await flush();
+
+    const first = await h.service.stopTask(task.id, '停');
+    expect(first.ok).toBe(true);
+    const second = await h.service.stopTask(task.id, '停');
+    expect(second.ok).toBe(true);
+    if (!second.ok) throw new Error('应当停止成功');
+    expect(second.idempotent).toBe(true);
+
+    await flush();
+
+    // 收尾后再停一次仍然是幂等成功（不是错误），且**不**产生第二次收尾
+    const third = await h.service.stopTask(task.id, '停');
+    expect(third.ok).toBe(true);
+    if (!third.ok) throw new Error('应当幂等成功');
+    expect(third.idempotent).toBe(true);
+    await flush();
+
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(1);
+    expect(h.persisted.filter((r) => r.id === task.id && r.status === 'failed')).toHaveLength(1);
+  });
+
+  test('awaiting_approval：无 CLI 在跑 → 释放审批占位、消费续段记录、worktree 只 settle 一次', async () => {
+    const lifecycle = makeFakeWorkspaceLifecycle();
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript(), scripted({ type: 'done', exitCode: 0, text: '下一件事完成。', sessionId: null })],
+      continuationStore: store,
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-3',
+      prompt: '重构登录模块',
+      workspace: { branch: 'stratix/fake-task', retain: true },
+    });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+    expect(h.service.isBusy('ch-3')).toBe(true);
+
+    const outcome = await h.service.stopTask(task!.id, '任务已被 driver「external:mcp」请求停止');
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error('应当停止成功');
+    expect(outcome.previousStatus).toBe('awaiting_approval');
+    await flush();
+
+    // 终态 failed（既有六态之一）
+    const stored = h.store.getState().tasks![0];
+    expect(stored.status).toBe('failed');
+    expect(stored.output).toContain('已中断：');
+    expect(taskFailureCode({ status: 'failed', output: stored.output })).toBe('aborted');
+    // 续段记录被消费（不会再被批准续发）
+    expect(store.get(task!.id)).toBeNull();
+    // worktree 现场只 settle 一次
+    expect(lifecycle.settled.filter((s) => s.outcome === 'failed')).toHaveLength(1);
+    // 审批占位释放 → 角色不再 busy
+    expect(h.service.isBusy('ch-3')).toBe(false);
+  });
+
+  test('排队中的任务：stopTask 拒（not-running）—— 排队取消仍走既有 task.cancel 命令', async () => {
+    const h = makeHarness({ scripts: [abortableScript()] });
+    const first = assign(h, '跑很久的活');
+    await flush();
+    const queued = assign(h, '排队的活');
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === queued.id)?.status).toBe('queued');
+
+    const outcome = await h.service.stopTask(queued.id, '停');
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('应当拒绝');
+    expect(outcome.code).toBe('not-running');
+    expect(outcome.status).toBe('queued');
+    // 排队的那条**没被**停掉（排队取消是 core 的 task.cancel 的事）
+    expect(h.store.getState().tasks!.find((t) => t.id === queued.id)?.status).toBe('queued');
+
+    // 收尾干净：把在跑的那条停掉，避免测试留下悬挂执行
+    await h.service.stopTask(first.id, '收尾');
+    await flush();
+  });
+
+  test('状态说在跑但本进程没有执行现场 → 如实拒绝（不假停止：状态不许被改写）', async () => {
+    const h = makeHarness({ scripts: [] });
+    const orphan = createQueuedTask({
+      id: 'task_orphan',
+      characterId: 'ch-1',
+      prompt: '执行在别处的活',
+      createdAt: 1,
+    });
+    h.store.setState((state) => ({
+      ...state,
+      tasks: [...(state.tasks ?? []), { ...orphan, status: 'running', startedAt: 2 }],
+    }));
+
+    const outcome = await h.service.stopTask('task_orphan', '停');
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('应当拒绝');
+    expect(outcome.code).toBe('no-active-run');
+    expect(outcome.status).toBe('running');
+    // 状态纹丝不动（假停止会留下一条死任务 + 还在跑的进程）
+    expect(h.store.getState().tasks!.find((t) => t.id === 'task_orphan')?.status).toBe('running');
+  });
+
+  test('不存在的任务 → not-found（如实说清，不编造）', async () => {
+    const h = makeHarness({ scripts: [] });
+    const outcome = await h.service.stopTask('task_ghost', '停');
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error('应当拒绝');
+    expect(outcome.code).toBe('not-found');
   });
 });

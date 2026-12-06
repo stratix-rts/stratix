@@ -89,6 +89,22 @@
  *   泵下一条（防外部直改状态的同帧竞态与未来新路径）。取消的任务：不进 transport、不发 exp、
  *   不触发 onTaskSettled 回流（没跑过，没有可回的结果）；cancelled 快照照常落库（审计可见）。
  *
+ * ============ 受控停止在跑的任务（task_252）============
+ * 事故：`task_1796529617753_9` 在 running 相位挂了 20 多分钟没有产出，而外部 driver 手里的
+ *   两个入口都停不住它 —— `stratix_task_cancel` 只认 queued（返 task_not_cancellable）、
+ *   `stratix_session_interrupt` 只认 peer_chat（返 unsupported_kind）⇒ 只能等硬超时。
+ * 口径（**权威实现只有这一份**，工具层只是它的入口，不另写一套判定）：
+ *   - 权威实现 = 本服务的 `stopTask`：只有它握着那一轮执行的 AbortController 与 transport 现场；
+ *   - running ⇒ `AbortController.abort` ⇒ transport 走**既有**终止路径（killTree 杀整棵进程树 /
+ *     PID namespace 边界退出 / 有界 KILL 兜底）⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾落 failed；
+ *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ 走**既有**失败收尾（释放审批占位 + 消费续段记录 +
+ *     worktree 现场保存一次）；
+ *   - **不新增第七态**：停止后的终态仍是既有六态里的 failed；失败原因仍以「已中断：」开头
+ *     （@stratix/task-engine 的 taskFailureCode 据此把 failureCode 判成既有的 aborted）；
+ *   - 幂等：同一条任务的第二次停止直接回「已受理过」—— 不二次 abort、不二次 settle（不双收尾）；
+ *   - 角色占位与队列：收尾走既有路径 ⇒ busy 释放 + 同角色队列的下一条继续跑；
+ *   - 停止**不碰评估自循环**：自循环的停止仍走既有 evaluation halt（见 MCP 侧任务工具的边界说明）。
+ *
  * ============ 落库口径（独立 tasks 表，与聊天审计分离）============
  * persistTask 回调随每条 task.* 事件落状态快照（queued / running / failed 的 output 都很短）；
  * completed 单独走：本服务持有执行**全文输出**（transport 流式拼接），complete 时全文落库 ——
@@ -944,6 +960,50 @@ export interface TaskServiceDeps {
   readonly continuationStore?: TaskContinuationStore;
 }
 
+/**
+ * 受控停止的默认原因（@since task_252）—— 调用方没给理由时用它。
+ *
+ * why 是一句人话而不是错误码：它会被写进任务的失败原因（= 审计痕迹），
+ *   模型/人读这条任务时能一眼看出"这不是跑挂了，是被叫停的"。
+ */
+export const TASK_STOPPED_REASON = '任务已被受控停止';
+
+/** 停止原因的长度上限（码点）—— 原因要进任务输出（落库 + 状态摘要），必须有界。 */
+export const MAX_TASK_STOP_REASON_LEN = 200;
+
+/**
+ * 受控停止的结构化结果（@since task_252）。
+ *
+ * why 不用 `CharacterTask | null`：停止要能区分**为什么没停成**
+ *   （不在跑 / 本进程没有执行现场 / 根本不存在），null 装不下这几种失败面
+ *   —— 与 core 的 TaskCancelOutcome 同一设计口径。
+ */
+export type TaskStopOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 受理停止那一刻的相位（running ⇒ 仍是 running：进程还在退，收尾尚未发生）。 */
+      readonly status: TaskStatus;
+      /** 受理停止前的相位（running / awaiting_approval）。 */
+      readonly previousStatus: TaskStatus;
+      /**
+       * true = 这条任务此前已被受理过停止（幂等重入：不再二次 abort、不再二次 settle）。
+       * 重复停止**不是错误** —— 它只是同一次停止的第二次观测。
+       */
+      readonly idempotent: boolean;
+      /** 停止原因（写进任务失败原因 ⇒ 审计可见）。 */
+      readonly reason: string;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；not-running：没有在跑的执行（终态 / 排队）；no-active-run：状态说在跑，但本进程没有它的执行现场。 */
+      readonly code: 'not-found' | 'not-running' | 'no-active-run';
+      /** 被拒时的当前相位（not-found 时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** 面向人的一句话（工具据此如实回，不编造）。 */
+      readonly message: string;
+    };
+
 export interface TaskService {
   /**
    * 接上总线（订阅 task.* 生命周期事件）。必须在 runtime.start 之后调：core/task 的
@@ -965,6 +1025,23 @@ export interface TaskService {
    * 返回的 release 必须在归属事务结束（成功或失败）后调用，期间新任务只排队、不派发。
    */
   stopForAssignmentMove(characterId: string): Promise<TaskAssignmentMoveStop>;
+  /**
+   * **受控停止一条在跑 / 待批准的角色任务**（@since task_252）—— 外部 driver 的唯一合法
+   * 停止入口（权威实现；MCP 的 `stratix_task_cancel` 只是它的调用方）。
+   *
+   * 语义：
+   *   - running ⇒ abort 那一轮的 AbortController ⇒ transport 杀整棵进程树 ⇒ 流以
+   *     error{aborted} 收尾 ⇒ **既有**失败收尾（现场保存 / worktree settle / 落库 / 回流）
+   *     ⇒ 终态 failed（既有六态之一，不新增状态）；角色占位释放、同角色队列继续下一条；
+   *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ **既有**失败收尾（释放审批占位、消费续段记录、
+   *     worktree 现场保存一次）；
+   *   - 重复停止 ⇒ 幂等（回「已受理过」，不二次 abort、不二次 settle）；
+   *   - 排队 / 终态 ⇒ 拒（排队取消走 core 的 task.cancel 命令，不走这里）。
+   *
+   * @param taskId 要停的任务 id。
+   * @param reason 停止原因（人话；写进失败原因 ⇒ 审计可见；超长按上限截断）。
+   */
+  stopTask(taskId: string, reason: string): Promise<TaskStopOutcome>;
 }
 
 export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
@@ -2071,7 +2148,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
-          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, workspaceLease);
+          await failTaskWithRescue(task, transportFailureText(task.id, event), cwd, workspaceLease);
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
@@ -2180,7 +2257,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, lease);
+          await failTaskWithRescue(task, transportFailureText(task.id, event), cwd, lease);
           return;
         }
         // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
@@ -2194,6 +2271,165 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       releaseBusy(task.characterId);
       pump(task.characterId);
     }
+  };
+
+  // ==========================================================================
+  // 受控停止（@since task_252）—— 停止在跑 / 待批准任务的**唯一权威实现**
+  // ==========================================================================
+
+  /**
+   * 停止受理记录：taskId → {reason, at}。
+   *
+   * why 要留档（而不是 abort 完就忘）：
+   *   ① **幂等**：第二次停止靠它认出「这条已经停过了」⇒ 不二次 abort、不二次 settle；
+   *   ② **审计**：transport 报上来的 error{aborted} 本身不带原因，原因在这里 ⇒
+   *      失败原因能写成「已中断：任务已被 … 停止（调用被取消，已终止进程）」——
+   *      前缀仍是既有的「已中断：」⇒ 结果信封的 failureCode 仍是既有的 aborted。
+   *
+   * 有界：停止记录**不许无限增长**（perf 硬约束）—— 超过上限时淘汰最老的一条。
+   */
+  const stopRequests = new Map<
+    string,
+    { readonly reason: string; readonly at: number; readonly previousStatus: TaskStatus }
+  >();
+  /** 停止受理记录条数上限（超限淘汰最老的一条 —— Map 保插入序）。 */
+  const MAX_STOP_RECORDS = 200;
+
+  const recordStopRequest = (taskId: string, reason: string, previousStatus: TaskStatus): void => {
+    if (stopRequests.size >= MAX_STOP_RECORDS) {
+      const oldest = stopRequests.keys().next();
+      if (!oldest.done) stopRequests.delete(oldest.value);
+    }
+    stopRequests.set(taskId, { reason, at: Date.now(), previousStatus });
+  };
+
+  /** 这条任务有没有被受理过停止（幂等判定 + 失败原因取用）。 */
+  const stopRequestOf = (
+    taskId: string,
+  ): { readonly reason: string; readonly at: number; readonly previousStatus: TaskStatus } | null =>
+    stopRequests.get(taskId) ?? null;
+
+  /**
+   * 停止原因 → 失败原因文本（**既有**形状：以「已中断：」开头 ⇒ failureCode 仍是 aborted）。
+   *
+   * why 不另造错误码 / 不新增状态：停止是「被叫停」，不是「跑挂了」——
+   *   但它复用的仍是既有的 aborted 通道（transport 的终止错误码），不新开第七态。
+   */
+  const stoppedFailureText = (reason: string, detail?: string): string =>
+    taskErrorText('aborted', detail ? `${reason}（${detail}）` : reason);
+
+  /**
+   * transport 的 error 事件 → 失败原因文本（@since task_252 追加停止原因）。
+   *
+   * why 要在这里拼：transport 只知道"被取消了"，不知道"是谁让它停的"——
+   *   停止原因记在本服务的受理记录里 ⇒ 这里补进失败原因（审计可见），
+   *   而前缀仍是既有的「已中断：」⇒ 结果信封的 failureCode 仍是既有的 aborted（不新造码）。
+   */
+  const transportFailureText = (
+    taskId: string,
+    event: { readonly code: TransportErrorCode; readonly message: string },
+  ): string => {
+    const stop = stopRequestOf(taskId);
+    if (!stop || event.code !== 'aborted') return taskErrorText(event.code, event.message);
+    return stoppedFailureText(stop.reason, event.message);
+  };
+
+  /**
+   * 受控停止一条在跑 / 待批准的任务（@since task_252）。
+   *
+   * ============ 幂等口径 ============
+   * 受理记录先于一切判定：同一条任务的第二次停止**直接回「已受理过」**——
+   *   不再 abort（abort 第二次虽无害，但语义上不该有第二次停止）、不再 settle（不双收尾）。
+   *   已收尾（终态）的任务同样命中这条：停止已经发生过 ⇒ 幂等成功，不是错误。
+   *
+   * ============ 为什么 running 只能经 AbortSignal 收尾 ============
+   * 进程在 transport 手里（PID namespace 边界 + 进程组），core 碰不到它；
+   *   唯一能真正回收子进程的就是 transport 的 abort 路径（killTree + 有界 KILL 兜底）。
+   *   所以「停止」= abort，让**既有**的终止/收尾链去完成剩下的事（现场保存 / worktree settle /
+   *   落库 / 回流 / 释放占位 / 继续队列）—— 本方法只负责发起，不另写一条收尾路径。
+   */
+  const stopTask = async (taskId: string, rawReason: string): Promise<TaskStopOutcome> => {
+    const reason =
+      rawReason.trim().slice(0, MAX_TASK_STOP_REASON_LEN) || TASK_STOPPED_REASON;
+
+    // ① 幂等：已受理过的停止直接回（不再二次 abort / 不再二次 settle）。
+    const accepted = stopRequestOf(taskId);
+    if (accepted) {
+      const task = coreTaskById(taskId);
+      const status = task?.status ?? 'failed';
+      return {
+        ok: true,
+        taskId,
+        status,
+        // 受理停止那一刻的相位（不是"此刻"的相位）—— 幂等重入时报的还是原来那一次。
+        previousStatus: accepted.previousStatus,
+        idempotent: true,
+        reason: accepted.reason,
+      };
+    }
+
+    // ② 任务存在性是**查**出来的（不是判出来的）。
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+    }
+    // ③ 相位：只有 running / awaiting_approval 有可停的东西。
+    //    排队中的任务走 core 的 task.cancel（既有口径），终态不改写历史。
+    if (task.status !== 'running' && task.status !== 'awaiting_approval') {
+      return {
+        ok: false,
+        code: 'not-running',
+        status: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，没有可停止的执行`,
+      };
+    }
+
+    // ④ awaiting_approval：没有 CLI 在跑 ⇒ 走既有失败收尾。
+    if (task.status === 'awaiting_approval') {
+      recordStopRequest(taskId, reason, 'awaiting_approval');
+      const entry = awaitingTasks.get(taskId);
+      const failure = stoppedFailureText(reason);
+      if (entry?.workspaceLease) {
+        // 有托管工作区：收尾（settle）由 task.failed 事件的 releaseAwaitingHold 统一做
+        //   （现场保存**只一次**）—— 这里只落终态，不重复 settle。
+        manager.failTask(taskId, failure);
+      } else {
+        // 无托管工作区：走既有失败现场保存口（cwd 里的产物要留下）。
+        const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+        await failTaskWithRescue(task, failure, cwd);
+      }
+      return {
+        ok: true,
+        taskId,
+        status: 'failed',
+        previousStatus: 'awaiting_approval',
+        idempotent: false,
+        reason,
+      };
+    }
+
+    // ⑤ running：必须有**本进程的执行现场**才能停。
+    //    没有 ⇒ 如实拒绝（状态说在跑但执行在别处：假停止只会留下一条死任务 + 活进程）。
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) {
+      return {
+        ok: false,
+        code: 'no-active-run',
+        status: task.status,
+        message: `任务「${taskId}」在本进程没有执行现场，无法受控停止（不能只改状态而让进程继续跑）`,
+      };
+    }
+    recordStopRequest(taskId, reason, 'running');
+    // ⑥ 发起停止：abort ⇒ transport 杀进程树 ⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾。
+    active.controller.abort(reason);
+    return {
+      ok: true,
+      taskId,
+      status: task.status,
+      previousStatus: 'running',
+      idempotent: false,
+      reason,
+    };
   };
 
   let stop: (() => void) | null = null;
@@ -2222,6 +2458,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     },
 
     queueLength: (characterId: string): number => queues.get(characterId)?.length ?? 0,
+
+    // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
+    stopTask,
 
     stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
       assignmentHolds.add(characterId);

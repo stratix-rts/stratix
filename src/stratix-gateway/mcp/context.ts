@@ -15,6 +15,7 @@ import { createSessionReader } from '../../app/services/persistence/session-read
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
+import type { TaskStopOutcome } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -36,6 +37,14 @@ export interface CoreMcpHostOptions {
   readonly taskResults?: TaskResultService;
   readonly drivers?: TaskDriverService;
   readonly defaultDriver?: string;
+  /**
+   * 受控停止端口（@since task_252）—— 停止在跑 / 待批准的角色任务。
+   *
+   * 生产实现 = app 层 task-service 的 `stopTask`（权威语义只有那一份：它握着 AbortController
+   *   与 transport 现场）。缺省 = 本进程没有执行环 ⇒ 工具如实报 internal_error，
+   *   绝不"改个状态就算停掉了"（那会留下一条死任务 + 还在跑的进程）。
+   */
+  readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -159,6 +168,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(taskResults ? { taskResults } : {}),
     ...(options.drivers ? { drivers: options.drivers } : {}),
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
+    // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
+    ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),

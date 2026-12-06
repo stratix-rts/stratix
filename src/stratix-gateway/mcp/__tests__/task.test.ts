@@ -12,7 +12,12 @@ import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
-import type { WorldState } from '../../../core/types';
+import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
+import { DEFAULT_INSTANCE_ID, type WorldState } from '../../../core/types';
+import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
+import { createTaskDriverService } from '../../../app/services/task-driver';
+import type { TaskResultService } from '../../../app/services/task-result';
+import { createTaskService, type TaskPersistRecord } from '../../../app/services/task-service';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { McpToolError, type McpEnvelope } from '../envelope';
 import { createDefaultMcpServer } from '../server';
@@ -58,6 +63,41 @@ function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
   });
 }
 
+/**
+ * 任务结果读口替身（受控停止的自循环边界从那儿读）。
+ *
+ * why 默认「明确回报没有自循环」：生产组合根同时挂 `taskResults` 与 `stopTask` ⇒
+ *   "读口坏掉"是一条**独立的**失效路径（fail-closed），不该和"正常停止"混在一条夹具里。
+ */
+function makeTaskResults(overrides: {
+  /** 结果信封里的自循环投影（缺省 = null = 明确没有自循环）。 */
+  readonly evaluation?: unknown;
+  /** 读口实现（缺省 = 回一份没有自循环的信封）；抛错即"读口不可用"。 */
+  readonly get?: (taskId: string) => Promise<unknown>;
+} = {}): TaskResultService {
+  const envelope = {
+    taskId: 'task_x',
+    characterId: 'ch_kimi',
+    instanceId: null,
+    driver: null,
+    status: 'running',
+    failureCode: null,
+    workspace: null,
+    changes: { files: [], untracked: [] },
+    verification: { commands: [], passed: 0, failed: 0, skipped: 0 },
+    artifacts: { files: [] },
+    dependsOn: [],
+    blockedBy: null,
+    segments: [],
+    evaluation: overrides.evaluation ?? null,
+  };
+  return {
+    get: overrides.get ?? (async () => envelope),
+    list: async () => ({ tasks: [], nextCursor: null }),
+    wait: async () => null,
+  } as unknown as TaskResultService;
+}
+
 interface AssignData {
   task_id: string;
   character: { id: string; name: string; agent_kind: string | null };
@@ -100,6 +140,10 @@ interface CancelData {
   status: string;
   previous_status: string;
   output: string;
+  /** 受控停止路径的受理标记（排队取消路径没有这两个字段）。 */
+  stopped?: boolean;
+  idempotent?: boolean;
+  reason?: string;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -799,7 +843,7 @@ describe('stratix_task_cancel', () => {
     );
   });
 
-  it('running 相位不可取消 → task_not_cancellable（不强杀在跑的任务）', async () => {
+  it('running 相位：不再 task_not_cancellable，改走受控停止（task_252）', async () => {
     const host = makeHost();
     const assigned = await callAssign(host, { character: 'ch_kimi', prompt: '在跑的单' });
 
@@ -811,10 +855,11 @@ describe('stratix_task_cancel', () => {
       await callCancel(host, { task_id: assigned.task_id });
       throw new Error('应当抛错');
     } catch (error) {
-      expect((error as McpToolError).code).toBe('task_not_cancellable');
-      expect((error as McpToolError).retryable).toBe(false);
+      // 不再是"排队口径"的 task_not_cancellable：这个 host 没有执行环（没有 stopTask 端口），
+      // 如实报 internal_error —— 不能只改状态而让进程继续跑。
+      expect((error as McpToolError).code).toBe('internal_error');
     }
-    // 状态没被改写。
+    // 状态没被改写（停不掉就不假装停了）。
     expect(store.getState().tasks?.find((task) => task.id === assigned.task_id)?.status).toBe(
       'running'
     );
@@ -860,5 +905,322 @@ describe('stratix_task_cancel', () => {
     expect(store.getState().tasks?.find((task) => task.id === assigned.task_id)?.status).toBe(
       'queued'
     );
+  });
+});
+
+// ============================================================================
+// 受控停止在跑的任务（task_252）
+// ============================================================================
+
+/**
+ * 受控停止的真执行环夹具：core 运行时 + 真 task manager + **真 task-service**
+ * （transport 挂起到被 abort ⇒ 复刻 cli-transport 的终止路径）。
+ *
+ * why 用真执行环而不是打桩 stopTask 端口：停止这件事的成败全在
+ *   「abort → transport 收尾 → 任务终态 → 队列继续」这条链上 ——
+ *   打桩端口只能证明"工具调了端口"，证明不了"worker 真的停了"。
+ */
+describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () => {
+  interface StopHarness {
+    readonly host: McpHost;
+    readonly store: CoreStore;
+    readonly manager: ReturnType<typeof createTaskManager>;
+    /** 终态回流记录（每条任务恰好一条）。 */
+    readonly settled: TaskPersistRecord[];
+    /** 停止口的调用记录（评估自循环边界那条用它证明"没被调用"）。 */
+    readonly stopCalls: Array<{ taskId: string; reason: string }>;
+    stop(): void;
+  }
+
+  function makeStopHarness(options: {
+    /** 角色所属副本（缺省 = 默认沙盒）。 */
+    readonly characterInstanceId?: string;
+    /** 角色的活跃 driver（缺省 = 不接管 ⇒ 活跃 driver 仍是内置副驾）。 */
+    readonly activeDriver?: string;
+    /**
+     * 任务结果读口（评估自循环状态从那儿读）。
+     *
+     * 缺省 = **读口在、明确回报没有自循环**（与生产同形：生产组合根同时挂 taskResults 与
+     * stopTask）⇒ 普通停止放行。
+     * `'absent'` = 宿主没挂读口；`'broken'` = 读口抛错 ⇒ 两者都**无法确认**有没有进行中的
+     * 自循环 ⇒ fail-closed（task_252 R2：确认不了就不停）。
+     */
+    readonly taskResults?: TaskResultService | 'absent' | 'broken';
+    /** plan-first 人设 ⇒ 计划轮结束即挂起（awaiting_approval）。 */
+    readonly planFirst?: boolean;
+  } = {}): StopHarness {
+    const character = {
+      id: 'ch_kimi',
+      name: 'Kimi',
+      persona: options.planFirst ? '你是 Kimi\n# 行为规则 RULES\n- 先出计划，经批准后再执行' : '你是 Kimi',
+      level: 7,
+      experience: 120,
+      agentKind: 'kimi' as const,
+      ...(options.characterInstanceId ? { instanceId: options.characterInstanceId } : {}),
+    };
+    const store = makeStore({ characters: [character] });
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    const manager = createTaskManager({ store });
+    const settled: TaskPersistRecord[] = [];
+    const taskService = createTaskService({
+      getState: () => store.getState(),
+      taskManager: manager,
+      createTransport: () => ({
+        spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => ({
+          async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+            if (options.planFirst) {
+              // 计划轮：吐计划 + PLAN_WAIT ⇒ 任务挂起等批准（无 CLI 在跑）。
+              yield { type: 'message', text: '一、摸底。\nPLAN_WAIT\n' };
+              yield { type: 'done', exitCode: 0, text: '一、摸底。\nPLAN_WAIT\n', sessionId: 'sess-1' };
+              return;
+            }
+            yield { type: 'message', text: '开工了' };
+            const signal = spawnOptions?.signal;
+            if (!signal) return;
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) {
+                resolve();
+                return;
+              }
+              signal.addEventListener('abort', () => resolve(), { once: true });
+            });
+            yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+          },
+        }),
+      }),
+      onTaskSettled: (record) => settled.push(record),
+    });
+    const stopService = taskService.start();
+    const drivers = createTaskDriverService();
+    if (options.activeDriver) drivers.claim(DEFAULT_INSTANCE_ID, options.activeDriver);
+    const stopCalls: Array<{ taskId: string; reason: string }> = [];
+    // 读口装配（task_252 R2）：默认「读口在、明确没有自循环」⇒ 放行；
+    // 'absent' = 没挂读口；'broken' = 读口抛错 ⇒ 两者都无法确认 ⇒ fail-closed。
+    const taskResultsPort = options.taskResults === undefined
+      ? makeTaskResults()
+      : options.taskResults === 'absent'
+        ? undefined
+        : options.taskResults === 'broken'
+          ? makeTaskResults({ get: async () => { throw new Error('读口炸了'); } })
+          : options.taskResults;
+    const host = createCoreMcpHost({
+      store,
+      dispatch: emitCommand,
+      drivers,
+      defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      stopTask: (taskId, reason) => {
+        stopCalls.push({ taskId, reason });
+        return taskService.stopTask(taskId, reason);
+      },
+      ...(taskResultsPort ? { taskResults: taskResultsPort } : {}),
+    });
+    return {
+      host,
+      store,
+      manager,
+      settled,
+      stopCalls,
+      stop: () => {
+        stopService();
+        stopRuntime();
+      },
+    };
+  }
+
+  /** 让微任务跑几拍（执行环是 fire-and-forget 的异步链路）。 */
+  async function flush(times = 24): Promise<void> {
+    for (let i = 0; i < times; i += 1) await Promise.resolve();
+  }
+
+  /** 调用取消工具并断言它**失败**（拿错误码）。 */
+  async function callCancelExpectError(
+    host: McpHost,
+    args: Record<string, unknown>,
+  ): Promise<McpToolError> {
+    try {
+      await taskCancelTool.handler(args, host);
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      return error as McpToolError;
+    }
+    throw new Error('应当抛错');
+  }
+
+  it('running 相位：受控停止（不再 task_not_cancellable）→ abort → 收尾 → 终态 failed', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(data.previous_status).toBe('running');
+    expect(data.idempotent).toBe(false);
+    expect(data.reason).toContain(DEFAULT_EXTERNAL_TASK_DRIVER);
+    // 回执带的是**终态**（停止是异步收尾 ⇒ 工具侧有界等它落下来，最多 3s）。
+    expect(data.status).toBe('failed');
+    expect(data.output).toContain('已中断：');
+
+    await flush();
+    const stored = h.store.getState().tasks!.find((t) => t.id === task!.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.output).toContain('已中断：');
+    // 收尾恰好一次
+    expect(h.settled).toHaveLength(1);
+    h.stop();
+  });
+
+  it('无权 driver → driver_not_active（不是活跃编排者就停不了）', async () => {
+    const h = makeStopHarness({ activeDriver: 'someone:else' });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('driver_not_active');
+    expect(error.retryable).toBe(false);
+    // 停止口压根没被调用 ⇒ 任务没被碰
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('跨副本的任务 → task_not_found（别的项目的活儿不归这个 driver 管）', async () => {
+    const h = makeStopHarness({
+      characterInstanceId: 'proj_other',
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '别的项目在跑的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('task_not_found');
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('重复停止幂等：第二次回 idempotent=true，且只收尾一次', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const first = await callCancel(h.host, { task_id: task!.id });
+    expect(first.idempotent).toBe(false);
+    const second = await callCancel(h.host, { task_id: task!.id });
+    expect(second.idempotent).toBe(true);
+    expect(second.stopped).toBe(true);
+
+    await flush();
+    // 只收尾一次（不双 settle）
+    expect(h.settled).toHaveLength(1);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('awaiting_approval：受控停止 → 释放审批占位 → 终态 failed（无 CLI 在跑也不假停）', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER, planFirst: true });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '先出计划' });
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('awaiting_approval');
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(data.previous_status).toBe('awaiting_approval');
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('挂着进行中的评估自循环 → 拒绝普通停止（自循环的停止仍走既有 evaluation halt）', async () => {
+    const taskResults = makeTaskResults({ evaluation: { status: 'running' } });
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults,
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('task_not_cancellable');
+    expect(error.message).toContain('评估自循环');
+    // 停止口没被调用 ⇒ 普通取消**没有冒名**自循环的停止
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('自循环读口抛错 → fail-closed：拒绝停止（internal_error），停止口零调用', async () => {
+    // 首轮口径是"读不到就不拒"（读口抛错 = 当作没查到自循环）⇒ 读口一坏，普通停止照放行
+    // ⇒ 自循环还在跑、父任务被打死 ⇒ 半截现场。现在读口明确回报"不知道"就不放行。
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: 'broken',
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    // 可读：说清是"读口不可用"，不是"停不掉"
+    expect(error.message).toContain('读口不可用');
+    expect(error.hint).toContain('evaluation halt');
+    // 停止口**零调用** ⇒ 任务没被碰
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('自循环读口缺席（宿主没挂 taskResults）→ 同样 fail-closed：停止口零调用', async () => {
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: 'absent',
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    expect(error.message).toContain('读口不可用');
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('读口明确回报没有自循环 → 放行（普通停止照走）', async () => {
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: makeTaskResults({ evaluation: null }),
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(h.stopCalls).toHaveLength(1);
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('本进程没有执行环 → internal_error（如实说清，绝不假装停掉了）', async () => {
+    const store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    const manager = createTaskManager({ store });
+    const task = manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    manager.startTask(task!.id);
+
+    // 这个宿主**同时缺** taskResults 与 stopTask ⇒ 走既有的「无执行环」错误，
+    // 不是新增的"读口不可用"分支（不新增状态 / 不新增工具）。
+    const host = createCoreMcpHost({ store, dispatch: emitCommand });
+    const error = await callCancelExpectError(host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    expect(error.message).toContain('执行环');
+    // 状态没被改写
+    expect(store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    stopRuntime();
   });
 });
