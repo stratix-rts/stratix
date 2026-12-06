@@ -6,7 +6,7 @@
 
 import { StratixApiResponse } from '../stratix-protocol';
 
-import StratixIdGenerator from './StratixIdGenerator';
+import { StratixIdGenerator } from './StratixIdGenerator';
 
 export class StratixRequestHelper {
   private static instance: StratixRequestHelper;

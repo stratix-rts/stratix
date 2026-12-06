@@ -5,6 +5,7 @@
  */
 import type { CharacterView } from '../../core/types';
 import type { StratGrowthChartElement } from '../components/growth-chart/growth-chart';
+
 import type { CharacterEditorTab, CharacterGrowthDetail } from './character-screen-templates';
 import {
   buildExpSeries,

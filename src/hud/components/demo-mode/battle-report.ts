@@ -6,7 +6,6 @@
 import {
   demoTaskDurationMs,
   demoTaskTitle,
-  verificationSummary,
   type DemoTaskReplayData,
 } from './demo-task-replay';
 

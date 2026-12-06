@@ -26,7 +26,13 @@
  *   3. 引入 app / world / core-bus 依赖（hud 层边界铁律：本模块只认 DOM 与文本）。
  */
 
-import DOMPurify from 'dompurify';
+/**
+ * dompurify 的默认导出（即默认 DOMPurify 实例），本地别名 domPurify。
+ * why 不叫官方写法的 DOMPurify：dompurify 的类型声明把 `DOMPurify` 另外导出成一个**纯类型**（interface），
+ *   默认导入沿用同一个名字会被 import/no-named-as-default 判为「可能与命名导出混淆」。
+ *   绑定的是同一个默认导出，只是本地名字不同（task_205）。
+ */
+import domPurify from 'dompurify';
 import { marked, Renderer } from 'marked';
 
 import { escapeHtml } from '../widgets/strat-button';
@@ -75,7 +81,7 @@ function getPurifier(): Purifier | null {
   if (purifierResolved) return cachedPurifier;
   purifierResolved = true;
   try {
-    const candidate = DOMPurify as unknown as Purifier;
+    const candidate = domPurify as unknown as Purifier;
     // Node（无 DOM）下 dompurify 的默认导出 isSupported=false 且根本没有 sanitize 方法。
     if (typeof candidate.sanitize === 'function' && candidate.isSupported !== false) {
       cachedPurifier = candidate;

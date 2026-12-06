@@ -18,7 +18,7 @@
 
 import * as path from 'path';
 
-import fs from 'fs-extra';
+import { ensureDir, pathExists, readFile, renameSync, writeFileSync } from 'fs-extra';
 import initSqlJs from 'sql.js';
 import type { Database as SqlJsDatabase } from 'sql.js';
 
@@ -153,11 +153,11 @@ export class Database {
     await ensureSqlJs();
 
     const dir = path.dirname(this.dbPath);
-    await fs.ensureDir(dir);
+    await ensureDir(dir);
 
     let buffer: Buffer | undefined;
-    if (await fs.pathExists(this.dbPath)) {
-      buffer = await fs.readFile(this.dbPath);
+    if (await pathExists(this.dbPath)) {
+      buffer = await readFile(this.dbPath);
     }
 
     this.db = new SqlJsConstructor!(buffer);
@@ -185,7 +185,7 @@ export class Database {
     if (!this.initialized) return;
     const data = this.db.export();
     const buffer = Buffer.from(data);
-    fs.writeFileSync(this.dbPath, buffer);
+    writeFileSync(this.dbPath, buffer);
     this.dirty = false;
   }
 
@@ -201,8 +201,8 @@ export class Database {
     const data = this.db.export();
     const buffer = Buffer.from(data);
     const tmpPath = `${this.dbPath}.tmp-${process.pid}`;
-    fs.writeFileSync(tmpPath, buffer);
-    fs.renameSync(tmpPath, this.dbPath);
+    writeFileSync(tmpPath, buffer);
+    renameSync(tmpPath, this.dbPath);
     this.dirty = false;
   }
 
