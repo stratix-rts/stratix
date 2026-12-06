@@ -22,7 +22,30 @@ function validState(value: unknown): value is EvalOptimizeLoopState {
     && Array.isArray(state.attempts)
     && Array.isArray(state.audit)
     && !!state.budget
-    && typeof state.budget.deadlineAt === 'number';
+    && typeof state.budget.deadlineAt === 'number'
+    // task_250：确认点上的重启中断标记必须自洽 —— 坏形状不许进状态（宁可读不出来，
+    // 也不能拿一个看不懂的「中断原因」去驱动副驾决策）。
+    && validDriverAction(state.driverAction);
+}
+
+/**
+ * 确认点的形状校验。
+ *
+ * why 宽松到只查「读不懂就会误判」的部分：`automatic` 缺省读作 false（老审计没有这个字段），
+ * `interruption` 老审计也没有 —— 只有**存在但形状坏**才判非法。
+ */
+function validDriverAction(action: EvalOptimizeLoopState['driverAction']): boolean {
+  if (action === undefined || action === null) return true;
+  if (typeof action !== 'object') return false;
+  if (typeof action.driverId !== 'string' || !action.driverId.trim()) return false;
+  if (typeof action.reason !== 'string' || !action.reason.trim()) return false;
+  const interruption = action.interruption;
+  if (interruption === undefined || interruption === null) return true;
+  if (typeof interruption !== 'object') return false;
+  return interruption.reason === 'restart_interrupted'
+    && typeof interruption.phase === 'string'
+    && typeof interruption.at === 'number'
+    && typeof interruption.summary === 'string';
 }
 
 export function createNodeEvalOptimizeLoopStore(directory: string): EvalOptimizeLoopStore {

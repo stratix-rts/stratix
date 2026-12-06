@@ -12,6 +12,7 @@ import {
   type EvalOptimizeLoopState,
   type EvalOptimizeReviewInput,
   type EvalOptimizeStartInput,
+  type EvalOptimizeVerificationRecord,
 } from '../services/eval-optimize-loop';
 import {
   createNodeEvalOptimizeDiffReader,
@@ -582,4 +583,503 @@ test('task_209：老持久化状态缺 session/workerContext 字段也能读取�
   expect(sessionIdsSeen).toEqual([null]);
   expect(contextsSeen).toEqual([null]);
   expect(next.attempts[1]?.implementation?.summary).toBe('老数据续作修复');
+});
+
+/** task_250：启动对账（重启中断）的夹具与用例。 */
+
+const TASK250_NOW = 2_000;
+
+const task250Implementation = {
+  summary: '第 1 轮实施：写了 result.txt',
+  usage: { outputEvents: 3, costUnits: 1 },
+  claimedCompleted: true,
+  sessionId: 'session-impl-1',
+};
+
+const task250Verification = [{
+  command: VERIFY_FIXED,
+  status: 'failed' as const,
+  exitCode: 1,
+  timedOut: false,
+  durationMs: 12,
+  stdout: '',
+  stderr: 'expected fixed, got broken',
+}];
+
+const task250Diff = {
+  baseCommit: 'a'.repeat(40),
+  headCommit: 'b'.repeat(40),
+  patch: '--- a/result.txt\n+++ b/result.txt\n+broken\n',
+  truncated: false,
+  changes: { files: [{ path: 'result.txt', added: 1, removed: 0 }], untracked: ['result.txt'] },
+};
+
+/** 一条「上一个进程留在盘上」的自循环状态（真实持久 JSON 的形状）。 */
+function task250Persisted(
+  site: ReturnType<typeof workspace>,
+  overrides: Partial<EvalOptimizeLoopState> = {},
+): EvalOptimizeLoopState {
+  const state: EvalOptimizeLoopState = {
+    version: 1,
+    loopId: 'eval_task250',
+    taskId: 'task_250',
+    instanceId: 'wsp_task250',
+    workerContext: null,
+    prompt: '把 result.txt 修到真实测试通过',
+    implementerId: 'worker-agent',
+    reviewerId: 'reviewer-agent',
+    workspace: { cwd: site.cwd, branch: site.branch, baseCommit: site.baseCommit },
+    verificationCommands: [VERIFY_FIXED],
+    status: 'running',
+    currentAttempt: 1,
+    maxAttempts: 3,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    endedAt: null,
+    budget: {
+      timeoutMs: 600_000,
+      deadlineAt: 601_000,
+      maxOutputEvents: 100,
+      usedOutputEvents: 7,
+      maxCostUnits: 50,
+      usedCostUnits: 3,
+    },
+    attempts: [{
+      attempt: 1,
+      status: 'running',
+      startedAt: 1_000,
+      endedAt: null,
+      implementation: null,
+      verification: [],
+      diff: null,
+      review: null,
+      failureReason: null,
+      reworkPrompt: null,
+    }],
+    humanAction: null,
+    driverAction: null,
+    confirmations: [],
+    audit: [{ at: 1_000, type: 'loop_started', attempt: null, summary: 'worker=worker-agent; reviewer=reviewer-agent' }],
+  };
+  return { ...state, ...overrides };
+}
+
+/** 业务端口计数器：对账期间任何一次调用都必须保持 0。 */
+function task250Ports(calls: Record<string, number>) {
+  return {
+    implementer: {
+      async run(): Promise<{ summary: string; claimedCompleted: boolean; usage: { outputEvents: number } }> {
+        calls.implementer += 1;
+        return { summary: '不应在启动对账里被调用', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+    reviewer: {
+      async review(reviewInput: EvalOptimizeReviewInput) {
+        calls.reviewer += 1;
+        return {
+          reviewerId: reviewInput.reviewerId,
+          decision: 'pass' as const,
+          summary: '不应在启动对账里被调用',
+          differences: [],
+          usage: { outputEvents: 1 },
+        };
+      },
+    },
+    verifier: {
+      async run(): Promise<readonly never[]> {
+        calls.verifier += 1;
+        return [];
+      },
+    },
+    diffReader: {
+      async capture(diffInput: { baseCommit: string }) {
+        calls.diffReader += 1;
+        return {
+          baseCommit: diffInput.baseCommit,
+          headCommit: 'c'.repeat(40),
+          patch: '',
+          truncated: false,
+          changes: { files: [], untracked: [] },
+        };
+      },
+    },
+    driverConfirmer: {
+      async confirm(confirmInput: { driverId: string }) {
+        calls.confirmer += 1;
+        return { driverId: confirmInput.driverId, decision: 'approve_merge' as const, summary: '不应在启动对账里被调用' };
+      },
+    },
+  };
+}
+
+/** 通过路径的业务端口（真实验证 exit 0 + 独立复核 pass），让续办只跑一轮、可断言。 */
+function task250PassingPorts(calls: Record<string, number>) {
+  return {
+    verifier: {
+      async run(): Promise<readonly EvalOptimizeVerificationRecord[]> {
+        calls.verifier += 1;
+        return [{
+          command: VERIFY_FIXED,
+          status: 'passed' as const,
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 9,
+          stdout: 'Tests: 1 passed, 0 failed',
+          stderr: '',
+        }];
+      },
+    },
+    diffReader: {
+      async capture(diffInput: { baseCommit: string }) {
+        calls.diffReader += 1;
+        return {
+          baseCommit: diffInput.baseCommit,
+          headCommit: 'd'.repeat(40),
+          patch: 'patch',
+          truncated: false,
+          changes: { files: [], untracked: [] },
+        };
+      },
+    },
+    reviewer: {
+      async review(reviewInput: EvalOptimizeReviewInput) {
+        calls.reviewer += 1;
+        return {
+          reviewerId: reviewInput.reviewerId,
+          decision: 'pass' as const,
+          summary: '真实输出与 diff 一致，通过',
+          differences: [],
+          usage: { outputEvents: 1 },
+        };
+      },
+    },
+  };
+}
+
+/** 「重启」：把状态落到真实 JSON 文件，再用**全新的 service** 读回来对账。 */
+function task250Restart(
+  site: ReturnType<typeof workspace>,
+  persisted: EvalOptimizeLoopState,
+  extra: {
+    calls?: Record<string, number>;
+    driver?: string | null;
+    now?: () => number;
+  } = {},
+) {
+  const calls = extra.calls ?? { implementer: 0, reviewer: 0, verifier: 0, diffReader: 0, confirmer: 0 };
+  const store = createNodeEvalOptimizeLoopStore(site.auditDir);
+  store.save(persisted);
+  const service = createEvalOptimizeLoopService({
+    ...task250Ports(calls),
+    getActiveDriver: () => (extra.driver === undefined ? 'ui-copilot' : extra.driver),
+    store,
+    now: extra.now ?? (() => TASK250_NOW),
+  });
+  return { calls, store, service };
+}
+
+test('task_250：四类在途（实施/验证/复核/自动副驾确认）重启后都不再显示 running，且零自动业务副作用', async () => {
+  const site = workspace();
+  const cases = [
+    {
+      name: 'implementation 在途',
+      from: 'running',
+      persisted: task250Persisted(site),
+      phase: 'implementation',
+    },
+    {
+      name: 'verification 在途',
+      from: 'running',
+      persisted: task250Persisted(site, {
+        attempts: [{
+          attempt: 1, status: 'running', startedAt: 1_000, endedAt: null,
+          implementation: task250Implementation, verification: [], diff: null, review: null,
+          failureReason: null, reworkPrompt: null,
+        }],
+      }),
+      phase: 'verification',
+    },
+    {
+      name: 'review 在途',
+      from: 'running',
+      persisted: task250Persisted(site, {
+        attempts: [{
+          attempt: 1, status: 'running', startedAt: 1_000, endedAt: null,
+          implementation: task250Implementation, verification: task250Verification, diff: task250Diff,
+          review: null, failureReason: null, reworkPrompt: null,
+        }],
+      }),
+      phase: 'review',
+    },
+    {
+      name: 'automatic driver confirmation 在途',
+      from: 'needs_driver',
+      persisted: task250Persisted(site, {
+        status: 'needs_driver',
+        driverAction: {
+          driverId: 'ui-copilot',
+          reason: 'max_attempts',
+          summary: '待副驾确认',
+          requestedAt: 1_000,
+          automatic: true,
+        },
+        attempts: [{
+          attempt: 1, status: 'failed', startedAt: 1_000, endedAt: 1_100,
+          implementation: task250Implementation, verification: task250Verification, diff: task250Diff,
+          review: null, failureReason: '真实验证失败', reworkPrompt: null,
+        }],
+      }),
+      phase: 'driver_confirmation',
+    },
+  ];
+
+  for (const testCase of cases) {
+    const restart = task250Restart(site, testCase.persisted);
+    const entries = restart.service.reconcileInterrupted();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ from: testCase.from, phase: testCase.phase, reason: 'restart_interrupted' });
+    // 业务端口一次都没被调用：对账只是读盘 + 落一条审计。
+    expect(restart.calls).toEqual({ implementer: 0, reviewer: 0, verifier: 0, diffReader: 0, confirmer: 0 });
+    const state = restart.service.get(testCase.persisted.loopId)!;
+    expect(state.status).not.toBe('running');
+    expect(state.status).toBe('needs_driver');
+    expect(state.driverAction?.interruption?.phase).toBe(testCase.phase);
+    expect(state.driverAction?.interruption?.summary).toContain('重启对账');
+    // 现场、attempt、预算、已有证据全部保留。
+    expect(state.workspace.cwd).toBe(site.cwd);
+    expect(state.attempts).toHaveLength(1);
+    expect(state.budget.deadlineAt).toBe(601_000);
+    expect(state.budget.usedOutputEvents).toBe(7);
+    expect(state.budget.usedCostUnits).toBe(3);
+    expect(state.attempts[0]?.implementation).toEqual(testCase.persisted.attempts[0]?.implementation);
+    // 真实 JSON 文件可被 Node store 重新读回（形状合法）。
+    const reread = createNodeEvalOptimizeLoopStore(site.auditDir).get(testCase.persisted.loopId);
+    expect(reread?.status).toBe('needs_driver');
+    expect(reread?.driverAction?.interruption?.reason).toBe('restart_interrupted');
+  }
+  console.log(`[task_250 acceptance] reconciled phases=${cases.map((item) => item.phase).join(',')}; business port calls=0`);
+});
+
+test('task_250：自动副驾确认在途的中断只结算给当前活跃 driver，两次 reconcile 幂等且不重复确认/审计', async () => {
+  const site = workspace();
+  const restart = task250Restart(site, task250Persisted(site, {
+    status: 'needs_driver',
+    driverAction: {
+      driverId: 'ui-copilot',
+      reason: 'max_attempts',
+      summary: '待副驾确认',
+      requestedAt: 1_000,
+      automatic: true,
+    },
+  }));
+
+  const first = restart.service.reconcileInterrupted();
+  expect(first).toHaveLength(1);
+  const settled = restart.service.get('eval_task250')!;
+  expect(settled.status).toBe('needs_driver');
+  expect(settled.driverAction?.automatic).toBe(false);
+  expect(settled.driverAction?.driverId).toBe('ui-copilot');
+  expect(settled.confirmations).toEqual([]);
+
+  // 第二次对账：不再改状态、不再重复审计、不重复副作用。
+  const second = restart.service.reconcileInterrupted();
+  expect(second).toEqual([]);
+  const afterSecond = restart.service.get('eval_task250')!;
+  expect(afterSecond.audit.filter((item) => item.type === 'restart_interrupted')).toHaveLength(1);
+  expect(afterSecond.updatedAt).toBe(settled.updatedAt);
+  expect(restart.calls.confirmer).toBe(0);
+
+  // 当前活跃 driver 可以显式接手（这里用 abort 收尾，证明结算链路通、且不由内置副驾代决策）。
+  const aborted = await restart.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'abort', summary: '重启打断了自动确认，副驾决定停止并保留现场',
+  });
+  expect(aborted.status).toBe('halted');
+  expect(aborted.confirmations).toEqual([
+    expect.objectContaining({ driverId: 'ui-copilot', decision: 'abort' }),
+  ]);
+  expect(restart.calls.confirmer).toBe(0);
+  console.log(`[task_250 acceptance] automatic-in-flight settled by ui-copilot, confirmations=${aborted.confirmations?.length}, idempotent=true`);
+});
+
+test('task_250：continue/rework/abort 走既有状态机，deadline 与两项用量不重置', async () => {
+  const site = workspace();
+  const provable = task250Persisted(site, {
+    attempts: [{
+      attempt: 1, status: 'running', startedAt: 1_000, endedAt: null,
+      implementation: task250Implementation, verification: [], diff: null, review: null,
+      failureReason: null, reworkPrompt: null,
+    }],
+  });
+
+  // continue：从最后已持久边界续作（新 attempt 拿的是边界载荷，不是原任务 prompt）。
+  const continued = task250Restart(site, provable);
+  continued.service.reconcileInterrupted();
+  const prompts: string[] = [];
+  const resumed = createEvalOptimizeLoopService({
+    ...task250PassingPorts(continued.calls),
+    getActiveDriver: () => 'ui-copilot',
+    store: continued.store,
+    now: () => TASK250_NOW,
+    implementer: {
+      async run(input) {
+        prompts.push(input.prompt);
+        continued.calls.implementer += 1;
+        return { summary: '按边界续作', claimedCompleted: true, usage: { outputEvents: 2, costUnits: 1 } };
+      },
+    },
+  });
+  const afterContinue = await resumed.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'continue', summary: '从最后已持久边界继续',
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('[STRATIX_EVAL_RESTART_RESUME]');
+  expect(prompts[0]).toContain('lastPersistedBoundary');
+  expect(prompts[0]).toContain('把 result.txt 修到真实测试通过');
+  // deadline 与两项用量：只增不减，绝不因重启清零。
+  expect(afterContinue.budget.deadlineAt).toBe(601_000);
+  expect(afterContinue.budget.timeoutMs).toBe(600_000);
+  expect(afterContinue.budget.maxOutputEvents).toBe(100);
+  expect(afterContinue.budget.maxCostUnits).toBe(50);
+  expect(afterContinue.budget.usedOutputEvents).toBe(7 + 2 + 1);
+  expect(afterContinue.budget.usedCostUnits).toBe(3 + 1);
+  expect(afterContinue.status).toBe('needs_driver');
+  expect(afterContinue.driverAction?.reason).toBe('merge_confirmation');
+  // 上一轮证据保留，新一轮在原 worktree 续作。
+  expect(afterContinue.attempts).toHaveLength(2);
+  expect(afterContinue.attempts[0]?.implementation?.summary).toBe(task250Implementation.summary);
+  expect(afterContinue.attempts[1]?.implementation?.sessionId).toBe(null);
+  expect(afterContinue.workspace.cwd).toBe(site.cwd);
+
+  // rework：副驾明确返修，边界载荷仍随行。
+  const reworked = task250Restart(site, provable);
+  reworked.service.reconcileInterrupted();
+  const reworkPrompts: string[] = [];
+  const reworkService = createEvalOptimizeLoopService({
+    ...task250PassingPorts(reworked.calls),
+    getActiveDriver: () => 'ui-copilot',
+    store: reworked.store,
+    now: () => TASK250_NOW,
+    implementer: {
+      async run(input) {
+        reworkPrompts.push(input.prompt);
+        reworked.calls.implementer += 1;
+        return { summary: '按副驾指令返修', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const afterRework = await reworkService.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'rework', summary: '按副驾指令返修一轮',
+  });
+  expect(reworkPrompts).toHaveLength(1);
+  expect(reworkPrompts[0]).toContain('[STRATIX_DRIVER_CONFIRMATION]');
+  expect(reworkPrompts[0]).toContain('[STRATIX_EVAL_RESTART_RESUME]');
+  expect(afterRework.attempts).toHaveLength(2);
+  expect(afterRework.budget.usedOutputEvents).toBe(7 + 1);
+  expect(afterRework.status).toBe('needs_driver');
+
+  // abort：停止并保留现场。
+  const aborted = task250Restart(site, provable);
+  aborted.service.reconcileInterrupted();
+  const afterAbort = await aborted.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'abort', summary: '放弃本轮，现场保留',
+  });
+  expect(afterAbort.status).toBe('halted');
+  expect(afterAbort.attempts).toHaveLength(1);
+  expect(fs.existsSync(site.cwd)).toBe(true);
+  console.log(`[task_250 acceptance] continue/rework/abort 走既有状态机；used=${afterContinue.budget.usedOutputEvents}/${afterContinue.budget.maxOutputEvents}，deadline 未重置`);
+});
+
+test('task_250：已超 deadline/预算的不得借重启恢复 running', async () => {
+  const site = workspace();
+  const overDeadline = task250Restart(site, task250Persisted(site, {
+    budget: {
+      timeoutMs: 600_000, deadlineAt: 1_500, maxOutputEvents: 100, usedOutputEvents: 7,
+      maxCostUnits: 50, usedCostUnits: 3,
+    },
+  }));
+  const deadlineEntries = overDeadline.service.reconcileInterrupted();
+  expect(deadlineEntries).toHaveLength(1);
+  const deadlineState = overDeadline.service.get('eval_task250')!;
+  expect(deadlineState.status).toBe('needs_human');
+  expect(deadlineState.status).not.toBe('running');
+  expect(deadlineState.humanAction?.reason).toBe('deadline_exceeded');
+  expect(deadlineState.driverAction).toBeNull();
+
+  const overBudget = task250Restart(site, task250Persisted(site, {
+    budget: {
+      timeoutMs: 600_000, deadlineAt: 601_000, maxOutputEvents: 10, usedOutputEvents: 10,
+      maxCostUnits: 50, usedCostUnits: 3,
+    },
+    attempts: [{
+      attempt: 1, status: 'running', startedAt: 1_000, endedAt: null,
+      implementation: task250Implementation, verification: [], diff: null, review: null,
+      failureReason: null, reworkPrompt: null,
+    }],
+  }));
+  expect(overBudget.service.reconcileInterrupted()).toHaveLength(1);
+  const budgetState = overBudget.service.get('eval_task250')!;
+  expect(budgetState.status).toBe('needs_driver');
+  expect(budgetState.status).not.toBe('running');
+  expect(budgetState.driverAction?.reason).toBe('budget_exceeded');
+  // 既有状态机自己会拒绝「不追加预算就继续」。
+  await expect(overBudget.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'continue', summary: '想直接继续',
+  })).rejects.toThrow('输出预算已耗尽');
+  expect(overBudget.calls.implementer).toBe(0);
+  console.log('[task_250 acceptance] over-deadline=needs_human/deadline_exceeded; over-budget=needs_driver/budget_exceeded，continue 被既有预算门拒绝');
+});
+
+test('task_250：实施在途且边界不可证明时不盲重放；稳定的 needs_driver/needs_human/halted/completed 不被误改', async () => {
+  const site = workspace();
+  const unprovable = task250Restart(site, task250Persisted(site));
+  unprovable.service.reconcileInterrupted();
+  const pending = unprovable.service.get('eval_task250')!;
+  expect(pending.driverAction?.interruption?.phase).toBe('implementation');
+  expect(pending.attempts[0]?.implementation).toBeNull();
+
+  // continue 被拒：不得盲目重放未落盘的实施。
+  await expect(unprovable.service.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'continue', summary: '直接继续',
+  })).rejects.toThrow('禁止盲目重放');
+  expect(unprovable.calls.implementer).toBe(0);
+
+  // rework 允许：副驾明确返修时带着「边界不可证明」的说明走既有状态机。
+  const reworkPrompts: string[] = [];
+  const reworkService = createEvalOptimizeLoopService({
+    ...task250PassingPorts(unprovable.calls),
+    getActiveDriver: () => 'ui-copilot',
+    store: unprovable.store,
+    now: () => TASK250_NOW,
+    implementer: {
+      async run(input) {
+        reworkPrompts.push(input.prompt);
+        unprovable.calls.implementer += 1;
+        return { summary: '按副驾指令核对现场后返修', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+  });
+  const reworked = await reworkService.decide('eval_task250', {
+    driverId: 'ui-copilot', decision: 'rework', summary: '先核对现场 diff 再返修',
+  });
+  expect(unprovable.calls.implementer).toBe(1);
+  expect(reworkPrompts[0]).toContain('boundaryProvable: no');
+  expect(reworkPrompts[0]).toContain('禁止盲目重放');
+  expect(reworked.attempts).toHaveLength(2);
+
+  // 稳定状态一律不动。
+  const stable = [
+    { status: 'needs_driver' as const, driverAction: { driverId: 'external:driver', reason: 'max_attempts' as const, summary: '稳定外部确认点', requestedAt: 1_000, automatic: false } },
+    { status: 'needs_human' as const, humanAction: { kind: 'intervention' as const, reason: 'max_attempts' as const, summary: '稳定待人工' } },
+    { status: 'halted' as const },
+    { status: 'completed' as const },
+  ];
+  for (const override of stable) {
+    const untouched = task250Restart(site, task250Persisted(site, override));
+    const before = fs.readFileSync(path.join(site.auditDir, 'eval_task250.json'), 'utf8');
+    expect(untouched.service.reconcileInterrupted()).toEqual([]);
+    const after = fs.readFileSync(path.join(site.auditDir, 'eval_task250.json'), 'utf8');
+    expect(after).toBe(before);
+    expect(untouched.service.get('eval_task250')?.status).toBe(override.status);
+  }
+  console.log('[task_250 acceptance] unprovable-implementation 不盲重放；稳定状态 4 种零改动');
 });
