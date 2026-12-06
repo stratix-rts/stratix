@@ -56,13 +56,67 @@ export type RateLimitKind = 'transient' | 'quota_exhausted';
 export const RATE_LIMIT_EVIDENCE_MAX_CHARS = 500;
 
 /**
- * 疑似**凭据**的键名（@since task_268）—— 证据里一律抹掉。
+ * 疑似**凭据**的键名后缀（@since task_275，取代 task_268 的固定词表）。
  *
- * why：证据是上游事件的摘录，可能夹带 key / token —— 落进任务失败原因与
- *   session.log 之后就等于把凭据写进了日志（谁读到日志谁拿到凭据）。
+ * why 改成「整词后缀」而不是固定词表：上游各家拼法太杂 ——
+ *   `access_token` / `auth_token` / `x-api-token` / `x-api-key` / `sessionKey` / 裸 `token`
+ *   都能被固定词表漏掉；中转层一旦把令牌回显进错误体，它就随失败原因落进
+ *   session.log 与任务看板 ⇒ 凭据进明文日志。
+ *
+ * why 必须是「整词」（后缀前只能是开头或 `_`）：
+ *   - 收编各种拼法：`api_token` / `x_api_token` / `x-api-key` / `session_key` 都以整词结尾；
+ *   - 不误伤**用量计数**：`max_tokens` / `input_tokens` / `output_tokens` / `token_count`
+ *     不是以整词 `token` 结尾（`tokens` / `_tokens` / `_count` 都不算），
+ *     `key_id` 也不是以整词 `key` 结尾 —— 这些是排查限流必需的证据，必须留着。
  */
-const EVIDENCE_SECRET_KEY_PATTERN =
-  /(api[_-]?key|secret|password|passwd|credential|authorization|cookie|bearer|access[_-]?token|refresh[_-]?token|private[_-]?key)/i;
+const EVIDENCE_SECRET_KEY_SUFFIXES: readonly string[] = [
+  'api_key',
+  'apikey',
+  'key',
+  'secret',
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+  'bearer',
+  'token',
+  'private_key',
+  'session_key',
+  'signature',
+];
+
+/**
+ * 键名归一化（@since task_275）：转小写 + `-` 换成 `_` + **驼峰边界也拆成 `_`**。
+ *
+ * why：上游键名大小写与连字符各写各的（`X-Api-Key` / `x_api_key` / `apiKey` / `sessionKey`）
+ *   —— 归一化之后只剩「下划线整词后缀」一种判据。
+ * why 驼峰也要拆：`sessionKey` 若只转小写会变成 `sessionkey`，
+ *   既匹配不上整词后缀 `session_key`，也会被整词边界挡下 ⇒ 漏抹。
+ */
+function normalizeEvidenceKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/-/g, '_');
+}
+
+/**
+ * 该键名是否疑似凭据（@since task_275）—— 归一化后按**整词后缀**判。
+ *
+ * 整词的含义：后缀之前只能是「开头」或 `_`（下划线）——
+ *   `token` / `api_token` / `x_api_token` 命中；`tokens` / `max_tokens` / `token_count` 不命中。
+ */
+function isEvidenceSecretKey(key: string): boolean {
+  const normalized = normalizeEvidenceKey(key);
+  return EVIDENCE_SECRET_KEY_SUFFIXES.some((suffix) => {
+    if (!normalized.endsWith(suffix)) return false;
+    const prefix = normalized.slice(0, normalized.length - suffix.length);
+    return prefix === '' || prefix.endsWith('_');
+  });
+}
 
 /** 文本里的疑似凭据（形如 `sk-xxxx` / `Bearer xxxx`）—— @since task_268。 */
 const EVIDENCE_SECRET_TEXT_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b/gi;
@@ -74,25 +128,63 @@ const EVIDENCE_MAX_DEPTH = 4;
 const EVIDENCE_MAX_ARRAY_ITEMS = 20;
 
 /**
+ * 脱敏遍历的上下文（@since task_275）—— 记「当前祖先链」与「见没见过环」。
+ *
+ * why 需要：上游载荷是**任意外部输入**，可能自己引用自己。
+ *   没有环检测时，`JSON.stringify` 之前的那份拷贝虽然被深度截断切断了环，
+ *   产出却是一段**误导性的半截 JSON**（`{"name":"root","self":{"name":"root",…}}`）——
+ *   看着像真证据，其实是把畸形载荷当成了上游原话。
+ *   口径：**循环引用 ⇒ 没有证据**（空串），与下面 catch 分支同一条纪律（**不编造**）。
+ */
+interface EvidenceRedactionContext {
+  /** 当前递归路径上的对象/数组（进 ⇒ 加，出 ⇒ 删；不是全局 visited 集）。 */
+  readonly ancestors: Set<object>;
+  /** 见到环 ⇒ 置位（整份证据作废）。 */
+  circular: boolean;
+}
+
+/**
  * 抹掉疑似凭据的值（@since task_268）—— 递归，只留标量与定长数组。
  *
  * why 递归而不是只抹顶层：上游信封常把凭据藏在二级字段里（`error.headers.authorization`）。
  */
-function redactEvidenceValue(value: unknown, depth: number): unknown {
+function redactEvidenceValue(
+  value: unknown,
+  depth: number,
+  ctx: EvidenceRedactionContext,
+): unknown {
   if (depth > EVIDENCE_MAX_DEPTH) return '[…]';
   if (Array.isArray(value)) {
-    return value
-      .slice(0, EVIDENCE_MAX_ARRAY_ITEMS)
-      .map((item) => redactEvidenceValue(item, depth + 1));
+    if (ctx.ancestors.has(value)) {
+      ctx.circular = true;
+      return '[…]';
+    }
+    ctx.ancestors.add(value);
+    try {
+      return value
+        .slice(0, EVIDENCE_MAX_ARRAY_ITEMS)
+        .map((item) => redactEvidenceValue(item, depth + 1, ctx));
+    } finally {
+      ctx.ancestors.delete(value);
+    }
   }
   if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = EVIDENCE_SECRET_KEY_PATTERN.test(key)
-        ? '[redacted]'
-        : redactEvidenceValue(raw, depth + 1);
+    if (ctx.ancestors.has(value)) {
+      ctx.circular = true;
+      return '[…]';
     }
-    return out;
+    ctx.ancestors.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = isEvidenceSecretKey(key)
+          ? '[redacted]'
+          : redactEvidenceValue(raw, depth + 1, ctx);
+      }
+      return out;
+    } finally {
+      ctx.ancestors.delete(value);
+    }
   }
   return value;
 }
@@ -114,9 +206,12 @@ export function buildRateLimitEvidence(value: unknown): string {
   if (typeof value === 'string') {
     text = value;
   } else {
+    const ctx: EvidenceRedactionContext = { ancestors: new Set<object>(), circular: false };
     try {
-      const json = JSON.stringify(redactEvidenceValue(value, 0));
+      const json = JSON.stringify(redactEvidenceValue(value, 0, ctx));
       if (json === undefined) return '';
+      // 循环引用 ⇒ 没有证据（**不编造**：半截 JSON 会被误当成上游原话）。
+      if (ctx.circular) return '';
       text = json;
     } catch {
       return ''; // 循环引用 / 不可序列化 ⇒ 没有证据（**不编造**）
