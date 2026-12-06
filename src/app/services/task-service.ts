@@ -194,11 +194,18 @@ import {
   type TaskArtifactRescue,
 } from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
+import {
+  TASK_CONTINUATION_VERSION,
+  type TaskContinuationEntry,
+  type TaskContinuationRecord,
+  type TaskContinuationStore,
+} from './task-continuation-store';
 import { taskDeliveryFailureText } from './task-delivery';
 import { createTaskSessionRecorder } from './task-session-recorder';
 import {
   taskWorkspaceSettlementNotice,
   type TaskWorkspaceLease,
+  type TaskWorkspaceLeaseRef,
   type TaskWorkspaceLifecycle,
   type TaskWorkspaceSettlement,
 } from './task-workspace-lifecycle';
