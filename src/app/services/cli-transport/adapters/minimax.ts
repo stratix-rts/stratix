@@ -29,6 +29,10 @@
  *      `mcode exec failed: Sign in to MiniMax to use Agent features. Run 'mcode login', then retry.`
  *      （MCODE5）。⇒ adapter 必须把这句话认成明确的 cli_error 并给出恢复路径，
  *      不产 message / session、不产成功 done。
+ *   5. **配额耗尽**（@since task_260，2026-12-06 23:53 真机事故）：stderr 一行
+ *      `mcode exec failed: The run failed: 已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056). Retry after the connection recovers.`
+ *      ⇒ 必须归一成 `error{code:'rate_limited', rateLimitKind:'quota_exhausted'}`，
+ *      否则任务只落 `nonzero_exit`、**不进熔断**（额度没了还继续撞）。
  *
  * ============ 证据边界（诚实口径）============
  *   本轮**没有** mcode 成功执行的样例（MCODE5 被凭据挡住）：
@@ -40,6 +44,7 @@
  * @since task_217_02_02
  */
 
+import { classifyRateLimitKind } from '../rate-limit-breaker';
 import {
   asArray,
   asRecord,
@@ -242,17 +247,70 @@ function parseMinimaxResult(doc: Record<string, unknown>): readonly TransportEve
 }
 
 /**
- * mcode stderr 的缺登录态提示（MCODE5 实测形状）：
+ * mcode stderr 的两行「失败语境」：**缺登录态提示**与**配额耗尽**。
+ *
+ * ============ 形状①：缺登录态（MCODE5 实测）============
  *   `mcode exec failed: Sign in to MiniMax to use Agent features. Run 'mcode login', then retry.`
  *
  * why 必须认：这是**明确**的认证阻塞（带恢复路径），比「进程非 0 退出 + 一坨 stderr」可读得多。
  * 契约：只产 error（不产 message / session —— stderr 不是对话内容）。
+ *
+ * ============ 形状②：配额耗尽（@since task_260，2026-12-06 23:53 真机事故）============
+ *   `mcode exec failed: The run failed: 已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056). Retry after the connection recovers.`
+ *
+ * why 必须认：这条以前只落 `nonzero_exit`（CLI 异常退出），**不进熔断** ——
+ *   于是配额没了，任务还「换个任务再撞一轮」（额度继续烧）。
+ *   归一成 `error{code:'rate_limited', rateLimitKind:'quota_exhausted'}` 后
+ *   才能进既有熔断的**长窗口冷却**（MiniMax Token Plan 是 5 小时滚动窗口）。
+ *
+ * 口径（**宁窄勿宽**）：
+ *   - 只在 **mcode 的 stderr 失败语境**下生效（本函数只解析 stderr，且本行的
+ *     `mcode exec failed:` 前缀即失败语境）；agent 正文里提到额度**不算**；
+ *   - 分类**复用** `classifyRateLimitKind`（纯策略，不另写一套正则）：
+ *     证据 = 该行里括号内的数字码（`(2056)` 等）+ 该行文本；
+ *   - 只有裸 `(429)` 没有配额文案的行、普通日志噪声、泛化失败（退出码 1 之类）
+ *     **一律返回 `[]`** —— 不构成配额信号就不许翻成限流。
+ *
+ * 判定顺序：`mcode login`（认证阻塞）在**最前** —— 它也带 `mcode exec failed:` 前缀，
+ *   但那是「没登录」而不是「额度没了」，两者处置完全不同。
  */
 export function parseMinimaxStderrLine(line: string): readonly TransportEvent[] {
   const text = line.trim();
   if (text.length === 0) return [];
-  if (!/mcode\s+login/i.test(text)) return [];
-  return [{ type: 'error', message: text, code: 'cli_error' }];
+
+  // ① 认证阻塞（判定顺序在最前）：明确的 cli_error，不产限流。
+  if (/mcode\s+login/i.test(text)) {
+    return [{ type: 'error', message: text, code: 'cli_error' }];
+  }
+
+  // ② 配额耗尽：证据 = 括号内的数字码 + 该行文本 → 交给纯分类器裁决。
+  const numericCodes = extractParenthesizedCodes(text);
+  const kind = classifyRateLimitKind({ numericCodes, typeCodes: [], texts: [text] });
+  if (kind !== 'quota_exhausted') return [];
+
+  return [
+    {
+      type: 'error',
+      message: text,
+      code: 'rate_limited',
+      rateLimitKind: 'quota_exhausted',
+    },
+  ];
+}
+
+/**
+ * 抽出行文本里括号内的数字码（形如 `(2056)`）—— 厂商码的载体。
+ *
+ * why 只认 3–5 位：厂商码（2056）与 HTTP 状态码（429）都在这个量级；
+ *   更长的数字（时间戳、请求 id）不是配额信号。
+ */
+function extractParenthesizedCodes(text: string): number[] {
+  const codes: number[] = [];
+  for (const match of text.matchAll(/\((\d{3,5})\)/g)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) codes.push(value);
+  }
+  return codes;
 }
 
 // ============================================================================

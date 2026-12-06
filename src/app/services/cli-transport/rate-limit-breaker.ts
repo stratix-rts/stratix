@@ -3,6 +3,7 @@
  *   契约依据：task_248（MiniMax 5 小时滚动配额的分类与恢复感知）。
  * 输入：一组「证据」（结构化数值码 / 结构化类型码 / 错误语境文本）与一组恢复时间候选。
  * 输出：`RateLimitKind`（transient / quota_exhausted）与 `QuotaRecovery`（冷却时长 + 来源）。
+ *   另含**配额分组配置**的纯解析（`parseRateLimitQuotaGroups`）—— 纯函数，不读 env。
  * 禁止事项：
  *   1. 在这里 spawn 进程 / 读时钟 —— 本文件是**纯函数**（时钟由调用方注入）；
  *   2. 在这里记状态 —— 状态机在 task-service.ts 的熔断器里（复用 task_246/247 的那一个）；
@@ -31,6 +32,8 @@
  *
  * @since task_248
  */
+
+import type { AgentKind } from '../../../core/types';
 
 import type { RateLimitKind } from './transport';
 
@@ -236,4 +239,76 @@ export function resolveQuotaRecovery(request: QuotaRecoveryRequest): QuotaRecove
   const multiplier = Math.max(1, request.backoffMultiplier ?? RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER);
   const grown = base * multiplier ** Math.max(0, request.failures - 1);
   return { cooldownMs: Math.min(grown, maxCooldownMs), source: 'default_unknown' };
+}
+
+// ============================================================================
+// 配额分组（配置解析 —— @since task_260）
+// ============================================================================
+
+/**
+ * 解析「配额分组」配置串 → 分组列表（每组是若干 kind）。
+ *
+ * 格式：`claude-code+minimax`（`+` 连成员）`,` 分多组 —— 例：`claude-code+minimax, kimi+dsh`。
+ * why 需要它（@since task_260）：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax
+ *   Token Plan** —— 配额耗尽是**同一份额度**，所以两条路必须**共用一条熔断通道**
+ *   （一条耗尽 ⇒ 另一条也该停），而不是各封各的。
+ *
+ * 口径（**宁窄勿宽，不许静默降级**）：
+ *   - 未设置 / 空串 / 全空白 → `[]`（= 不分组 ⇒ 行为与今天逐字一致）；
+ *   - 未知 kind / 单成员组 / 成员重复 ⇒ **抛 Error**（消息里列出可用 kind）。
+ *     why 抛而不忽略：配额分组配错 = 「额度其实已经没了却还以为通道是通的」——
+ *       静默忽略会让真实事故重演（两条路各撞一轮额度）。
+ *
+ * @param raw 配置串（环境变量 STRATIX_RATE_LIMIT_QUOTA_GROUPS 的值）。
+ * @param validKinds 合法的 kind 词表（内置 AGENT_KINDS）。
+ */
+export function parseRateLimitQuotaGroups(
+  raw: string | undefined,
+  validKinds: readonly AgentKind[]
+): AgentKind[][] {
+  const text = (raw ?? '').trim();
+  if (text.length === 0) return [];
+
+  const available = validKinds.join(' / ');
+  const known = new Set<string>(validKinds);
+  const groups: AgentKind[][] = [];
+  /** 已入组的 kind（同一个 kind 只能出现在一个组里）。 */
+  const assigned = new Set<string>();
+
+  for (const rawGroup of text.split(',')) {
+    const members = rawGroup
+      .split('+')
+      .map((member) => member.trim())
+      .filter((member) => member.length > 0);
+
+    if (members.length === 0) {
+      throw new Error(`限流配额分组配置非法：存在空分组（${text}）。可用 kind：${available}`);
+    }
+    for (const member of members) {
+      if (!known.has(member)) {
+        throw new Error(`限流配额分组配置非法：未知 kind「${member}」。可用 kind：${available}`);
+      }
+    }
+    if (new Set(members).size !== members.length) {
+      throw new Error(
+        `限流配额分组配置非法：分组内成员重复（${members.join('+')}）。可用 kind：${available}`
+      );
+    }
+    if (members.length < 2) {
+      throw new Error(
+        `限流配额分组配置非法：分组至少要有两个成员（${members.join('+')}）。可用 kind：${available}`
+      );
+    }
+    for (const member of members) {
+      if (assigned.has(member)) {
+        throw new Error(
+          `限流配额分组配置非法：kind「${member}」出现在多个分组里。可用 kind：${available}`
+        );
+      }
+      assigned.add(member);
+    }
+    groups.push(members as AgentKind[]);
+  }
+
+  return groups;
 }

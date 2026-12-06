@@ -250,6 +250,11 @@ export interface CliAdapter {
    *   契约：这里只该产出 session / error 事件 —— stderr 不是对话内容，message 不许从这里出；
    *   事件在进程退出、stdout 排干之后统一上送（时序见 runtime「stderr 收割」），
    *   保证收尾 done 事件带的 sessionId 已经吸收了 stderr 里的id。
+   *
+   * @since task_260：stderr 里**限流**事件的采纳口径 ——
+   *   `error{code:'rate_limited'}` **只在进程非 0 退出的失败语境**被采纳
+   *   （取代 nonzero_exit，让配额耗尽能进熔断）；退出码为 0 时绝不采纳
+   *   （成功就是成功，不许翻成限流）。其余 error 事件照旧只在 stderr 尾巴里作说明。
    */
   parseStderrLine?(line: string): readonly TransportEvent[];
   /**

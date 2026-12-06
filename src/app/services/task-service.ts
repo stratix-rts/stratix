@@ -172,6 +172,7 @@ import type { SessionManager, SessionTitleService } from '../../core/session';
 import type { TaskManager } from '../../core/task';
 import type {
   AgentKind,
+  BuiltinAgentKind,
   CharacterTask,
   CharacterView,
   ExpSource,
@@ -182,6 +183,7 @@ import type {
   WorldState,
 } from '../../core/types';
 import {
+  AGENT_KINDS,
   DEFAULT_TASK_TIMEOUT_MS,
   MISSION_TITLE_PENDING,
   NOTICE_TTL_MS,
@@ -198,6 +200,7 @@ import {
   RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
   RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
   RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
+  parseRateLimitQuotaGroups,
   resolveQuotaRecovery,
 } from './cli-transport/rate-limit-breaker';
 import type {
@@ -374,6 +377,23 @@ export interface RateLimitBreakerOptions {
   readonly quotaDefaultCooldownMs?: number;
   /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
   readonly quotaBackoffMultiplier?: number;
+  /**
+   * 配额分组（@since task_260）—— 同组的 kind **共用一条熔断通道**。
+   *
+   * why 需要：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax Token Plan** ——
+   *   配额是**同一份额度**，一条耗尽另一条也该停；各封各的会让两条路轮流把额度烧穿。
+   *
+   * 语义（分组后自然成立）：
+   *   - 同组的所有 kind 落到**同一条** RateLimitChannel（status / cooldownUntil /
+   *     failures / quotaFailures / lastKind / generation **全部共享**）；
+   *   - half-open 的「只放一路试通」在**整组范围内**严格单路（整组共用一个试通名额）；
+   *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
+   *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
+   *
+   * 构造期校验（违反即 `throw new Error`，**不静默忽略**）：
+   *   同一个 kind 出现在两个分组 / 某组去重后成员少于 2 个 / 成员不是合法内置 kind。
+   */
+  readonly quotaGroups?: readonly (readonly AgentKind[])[];
 }
 
 /** 首次 429 的默认冷却时长（1 分钟）。 */
@@ -493,6 +513,15 @@ interface RateLimitChannel {
  *   - 成功（done）后**两者都清零**；
  *   - half-open 的非 429 失败（CLI 崩了 / 超时 / 被取消）**仍按既有短冷却**结算 ——
  *     不许拿配额窗口（几小时）去盖一次普通失败（那会把通道误封成小时级）。
+ *
+ * ============ 配额分组：共用一条通道（@since task_260）============
+ *   `claude-code` 与 `minimax` 在本机共用同一个 MiniMax Token Plan —— 配额是**同一份额度**，
+ *   所以分组后（同组共用一条 RateLimitChannel）的语义是：
+ *   - **同组的所有 kind 共享** status / cooldownUntil / failures / quotaFailures /
+ *     lastKind / generation（一条路配额耗尽 ⇒ 整组一起进长窗口冷却）；
+ *   - half-open 的「只放一路试通」在**整组范围内严格单路**（整组只有一个试通名额）；
+ *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
+ *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
  */
 export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
   const now = options.now ?? ((): number => Date.now());
@@ -518,8 +547,55 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   );
   const channels = new Map<AgentKind, RateLimitChannel>();
 
+  /**
+   * 配额分组的登记表（@since task_260）：kind → 通道键（= 组内首个成员）。
+   *
+   * why 用「登记表 + 通道键」而不是给每个 kind 各建一条通道：
+   *   同组的 kind 必须**共用同一条** RateLimitChannel（status / cooldownUntil /
+   *   failures / quotaFailures / lastKind / generation 全部共享）——
+   *   否则「一条路配额耗尽」封不住共用同一份额度的另一条路。
+   */
+  const groupChannel = new Map<AgentKind, AgentKind>();
+  /** 通道键 → 组员（用于拒绝文案里的分组标签）。 */
+  const groupMembers = new Map<AgentKind, readonly AgentKind[]>();
+
+  /**
+   * 登记配额分组（构造期校验 —— 违反即抛，**不静默忽略**）。
+   *
+   * why 抛而不忽略：分组配错 = 「额度其实已经没了却还以为通道是通的」——
+   *   静默降级会让真实事故重演（两条路各撞一轮额度）。
+   */
+  for (const group of options.quotaGroups ?? []) {
+    const members = [...group];
+    for (const member of members) {
+      if (!AGENT_KINDS.includes(member as BuiltinAgentKind)) {
+        throw new Error(
+          `限流配额分组配置非法：未知 kind「${member}」。可用 kind：${AGENT_KINDS.join(' / ')}`
+        );
+      }
+    }
+    const unique = [...new Set(members)];
+    if (unique.length < 2) {
+      throw new Error(
+        `限流配额分组配置非法：分组至少要有两个成员（${members.join('+')}）。可用 kind：${AGENT_KINDS.join(' / ')}`
+      );
+    }
+    for (const member of unique) {
+      if (groupChannel.has(member)) {
+        throw new Error(
+          `限流配额分组配置非法：kind「${member}」出现在多个分组里。可用 kind：${AGENT_KINDS.join(' / ')}`
+        );
+      }
+    }
+    const key = unique[0];
+    for (const member of unique) groupChannel.set(member, key);
+    groupMembers.set(key, unique);
+  }
+
   const stateFor = (kind: AgentKind): RateLimitChannel => {
-    const existing = channels.get(kind);
+    // 分组里的 kind 落到**同一条**通道（未分组的 kind 落回自己 —— 行为与今天逐字一致）。
+    const key = groupChannel.get(kind) ?? kind;
+    const existing = channels.get(key);
     if (existing) return existing;
     const created: RateLimitChannel = {
       status: 'closed',
@@ -528,8 +604,17 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       quotaFailures: 0,
       generation: 0,
     };
-    channels.set(kind, created);
+    channels.set(key, created);
     return created;
+  };
+
+  /**
+   * 拒绝文案里的标签：分组的 kind 显示整组（`claude-code / minimax`），
+   *   未分组的仍显示 kind 本身。
+   */
+  const labelFor = (kind: AgentKind): string => {
+    const members = groupMembers.get(groupChannel.get(kind) ?? kind);
+    return members ? members.join(' / ') : kind;
   };
 
   /** 有界指数退避：base * mult^(failures-1)，封顶 maxCooldownMs。 */
@@ -546,7 +631,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         return {
           allowed: false,
           generation: state.generation,
-          message: `「${kind}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
+          message: `「${labelFor(kind)}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
           retryAfterMs: remaining,
           ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
         };
@@ -562,10 +647,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       //   不设超时回收兜底（兜底会让第二个真实任务与仍在运行的试通并发，
       //   两个进程一起撞上游配额）。既有任务的 timeout / abort / transport 收尾
       //   都会 settleOnce('failed')，不需要额外的自动重试。
+      // @since task_260：分组的 kind —— 「同 kind」升级成**同通道**（整组共用一个试通名额）。
       return {
         allowed: false,
         generation: state.generation,
-        message: `「${kind}」正在试通（half-open），同 kind 的并发任务快速失败`,
+        message: `「${labelFor(kind)}」正在试通（half-open），同通道的并发任务快速失败`,
         retryAfterMs: baseCooldownMs,
         ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
       };
@@ -663,6 +749,33 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   };
 
   return { admit, settle, stateOf };
+}
+
+/**
+ * 环境变量名：**限流配额分组**（@since task_260）。
+ *
+ * 值格式：`claude-code+minimax`（`+` 连成员）`,` 分多组 —— 例：`claude-code+minimax, kimi+dsh`。
+ */
+export const STRATIX_RATE_LIMIT_QUOTA_GROUPS_ENV = 'STRATIX_RATE_LIMIT_QUOTA_GROUPS';
+
+/**
+ * 从环境变量读熔断器参数（@since task_260）—— **只读**配额分组这一项。
+ *
+ * 口径：
+ *   - 未设置 / 空串 / 全空白 ⇒ `{ quotaGroups: [] }` ⇒ **行为与今天逐字一致**（不分组）；
+ *   - 配错（未知 kind / 单成员组 / 成员重复）⇒ **抛 Error**（不静默忽略 ——
+ *     配错等于「额度没了却还以为通道是通的」）。
+ *
+ * why 是 env 而不是配置文件：本机 `claude-code` 与 `minimax` 共用同一个 MiniMax
+ *   Token Plan，这个事实**因机器而异** —— 换台机器额度就不是同一份了，
+ *   所以必须是**部署侧**可配的，而不是写死在代码里。
+ */
+export function rateLimitBreakerOptionsFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined
+): RateLimitBreakerOptions {
+  return {
+    quotaGroups: parseRateLimitQuotaGroups(env?.STRATIX_RATE_LIMIT_QUOTA_GROUPS, AGENT_KINDS),
+  };
 }
 
 // ============================================================================
@@ -1234,8 +1347,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 限流熔断器（@since task_246）：**每个服务实例一条**（状态随实例活着，不跨进程共享）。
    * 参数可注入（单测注入可控时钟 —— 不真睡）。
+   *
+   * 配额分组（@since task_260）：**显式注入优先**（deps.rateLimitBreaker 给了就不看 env ——
+   *   保证单测确定）；没给才读环境变量 STRATIX_RATE_LIMIT_QUOTA_GROUPS。
    */
-  const breaker = createRateLimitBreaker(deps.rateLimitBreaker ?? {});
+  const breakerOptions =
+    deps.rateLimitBreaker ??
+    rateLimitBreakerOptionsFromEnv(
+      typeof process !== 'undefined' && process.env ? process.env : undefined
+    );
+  const quotaGroups = breakerOptions.quotaGroups ?? [];
+  if (quotaGroups.length > 0) {
+    logger(
+      `[task-service] 限流配额分组：${quotaGroups.map((group) => group.join('+')).join(',')}（共用熔断）`
+    );
+  }
+  const breaker = createRateLimitBreaker(breakerOptions);
 
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
