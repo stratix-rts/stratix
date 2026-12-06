@@ -26,6 +26,8 @@ import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { destroyDatabase, initializeDatabase } from '../../../stratix-database';
 
+import { createNodeEvalOptimizeLoopStore } from '../../../app/services/persistence/eval-optimize-loop-store-node';
+
 import { bootStratixService } from '../boot';
 
 /** 一条角色档案（字段与 PersistedCharacterRecord 一一对应）。 */
@@ -129,5 +131,96 @@ describe('service 进程启动接线（bootStratixService）', () => {
 
     expect(booted.service.runtime.running).toBe(false);
     expect(store.getState().missions).toHaveLength(0);
+  });
+});
+
+/**
+ * task_250：开机**真的**做了自循环启动对账（不是只实现未接线的方法）。
+ *
+ * 口径：把「上一个进程死在实施途中」的 loop JSON 放进 dataDir 的审计目录，
+ *   启动 service ⇒ 那条 loop 必须离开 running，并落到明确的待确认态；
+ *   盘上的 JSON 必须被改写（对账是写动作），且能被 Node store 重新读回（形状合法）。
+ */
+describe('service 开机自循环启动对账（task_250）', () => {
+  it('持久 running 的自循环在开机时被落成中断待确认态，JSON 可重读', () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-eval-reconcile-'));
+    try {
+      const loopDir = path.join(dataDir, 'eval-optimize-loops');
+      fs.mkdirSync(loopDir, { recursive: true });
+      const deadlineAt = Date.now() + 600_000;
+      const persisted = {
+        version: 1,
+        loopId: 'eval_task250_boot',
+        taskId: 'task_250_boot',
+        instanceId: 'wsp_task250_boot',
+        workerContext: null,
+        prompt: '把 result.txt 修到真实测试通过',
+        implementerId: 'worker-agent',
+        reviewerId: 'reviewer-agent',
+        workspace: { cwd: dataDir, branch: 'stratix/boot', baseCommit: 'a'.repeat(40) },
+        verificationCommands: ['true'],
+        status: 'running',
+        currentAttempt: 1,
+        maxAttempts: 3,
+        createdAt: Date.now() - 1_000,
+        updatedAt: Date.now() - 1_000,
+        endedAt: null,
+        budget: {
+          timeoutMs: 600_000,
+          deadlineAt,
+          maxOutputEvents: 100,
+          usedOutputEvents: 7,
+          maxCostUnits: 50,
+          usedCostUnits: 3,
+        },
+        attempts: [{
+          attempt: 1,
+          status: 'running',
+          startedAt: Date.now() - 1_000,
+          endedAt: null,
+          implementation: null,
+          verification: [],
+          diff: null,
+          review: null,
+          failureReason: null,
+          reworkPrompt: null,
+        }],
+        humanAction: null,
+        driverAction: null,
+        confirmations: [],
+        audit: [{ at: Date.now() - 1_000, type: 'loop_started', attempt: null, summary: 'worker=worker-agent' }],
+      };
+      const target = path.join(loopDir, 'eval_task250_boot.json');
+      fs.writeFileSync(target, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
+
+      const store = createStore();
+      const booted = bootStratixService({ store, db: undefined, dataDir, detectAgents: false });
+
+      // 启动这一刻真的对账了（boot 把结果交出来，可被调用方复核）。
+      expect(booted.evalLoopReconcile).toHaveLength(1);
+      expect(booted.evalLoopReconcile[0]).toMatchObject({
+        loopId: 'eval_task250_boot',
+        from: 'running',
+        reason: 'restart_interrupted',
+      });
+      // 那条 loop 不再是「正常在跑」，而是明确的待确认态。
+      const reconciled = booted.evalLoops.get('eval_task250_boot')!;
+      expect(reconciled.status).not.toBe('running');
+      expect(reconciled.status).toBe('needs_driver');
+      expect(reconciled.driverAction?.interruption?.phase).toBe('implementation');
+      expect(reconciled.workspace.cwd).toBe(dataDir);
+      expect(reconciled.budget.deadlineAt).toBe(deadlineAt);
+      expect(reconciled.budget.usedOutputEvents).toBe(7);
+      expect(reconciled.budget.usedCostUnits).toBe(3);
+      // 盘上的 JSON 被改写成新状态，且 Node store 能重新读回（形状合法）。
+      const onDisk = JSON.parse(fs.readFileSync(target, 'utf8')) as { status: string };
+      expect(onDisk.status).toBe('needs_driver');
+      const reread = createNodeEvalOptimizeLoopStore(loopDir).get('eval_task250_boot');
+      expect(reread?.status).toBe('needs_driver');
+
+      booted.stop();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

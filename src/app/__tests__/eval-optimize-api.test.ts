@@ -8,7 +8,11 @@ import path from 'path';
 
 import type { CharacterView, MissionView } from '../../core/types';
 import type { TransportEvent } from '../services/cli-transport/transport';
-import { createEvalOptimizeLoopService } from '../services/eval-optimize-loop';
+import {
+  createEvalOptimizeLoopService,
+  createMemoryEvalOptimizeLoopStore,
+  type EvalOptimizeLoopState,
+} from '../services/eval-optimize-loop';
 import { createTaskEvalOptimizeAgent } from '../services/eval-optimize-agent';
 import { createWorkerContextHydrator } from '../services/worker-context-resolver';
 import type { TaskResultEnvelope, TaskResultService } from '../services/task-result';
@@ -344,6 +348,136 @@ test('task_209 R2：未接水合口时带 workerContext 的调用 503；不带 w
     console.log(`[task_209 R2 acceptance] no-hydrator workerContext=503, legacy start=needs_human`);
   } finally {
     await close(server);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * task_250：重启中断的自循环在 HTTP 面上**不再显示为 running**，
+ *   并且只能由当前活跃副驾显式结算；不可证明的实施边界不许盲目重放。
+ */
+test('task_250：中断待确认的自循环经 HTTP 结算，continue 被边界守卫拒绝、abort 由活跃副驾收尾', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-eval-api-reconcile-'));
+  const calls = { implementer: 0, reviewer: 0, verifier: 0, diffReader: 0, confirmer: 0 };
+  const persisted = {
+    version: 1,
+    loopId: 'eval_task250_api',
+    taskId: 'task_250_api',
+    instanceId: 'wsp_api',
+    workerContext: null,
+    prompt: '实现本子任务合同',
+    implementerId: 'worker',
+    reviewerId: 'reviewer',
+    workspace: { cwd: root, branch: 'stratix/api-reconcile', baseCommit: 'd'.repeat(40) },
+    verificationCommands: ['true'],
+    status: 'running',
+    currentAttempt: 1,
+    maxAttempts: 3,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    endedAt: null,
+    budget: {
+      timeoutMs: 600_000, deadlineAt: 601_000, maxOutputEvents: 100, usedOutputEvents: 7,
+      maxCostUnits: 50, usedCostUnits: 3,
+    },
+    attempts: [{
+      attempt: 1, status: 'running', startedAt: 1_000, endedAt: null,
+      implementation: null, verification: [], diff: null, review: null,
+      failureReason: null, reworkPrompt: null,
+    }],
+    humanAction: null,
+    driverAction: null,
+    confirmations: [],
+    audit: [{ at: 1_000, type: 'loop_started', attempt: null, summary: 'worker=worker' }],
+  };
+  const loops = createEvalOptimizeLoopService({
+    implementer: {
+      async run() {
+        calls.implementer += 1;
+        return { summary: '不应被调用', claimedCompleted: true, usage: { outputEvents: 0 } };
+      },
+    },
+    reviewer: {
+      async review(reviewInput) {
+        calls.reviewer += 1;
+        return {
+          reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '不应被调用',
+          differences: [], usage: { outputEvents: 0 },
+        };
+      },
+    },
+    verifier: {
+      async run() {
+        calls.verifier += 1;
+        return [];
+      },
+    },
+    diffReader: {
+      async capture(diffInput) {
+        calls.diffReader += 1;
+        return {
+          baseCommit: diffInput.baseCommit, headCommit: '0'.repeat(40), patch: '', truncated: false,
+          changes: { files: [], untracked: [] },
+        };
+      },
+    },
+    driverConfirmer: {
+      async confirm(confirmInput) {
+        calls.confirmer += 1;
+        return { driverId: confirmInput.driverId, decision: 'approve_merge' as const, summary: '不应被调用' };
+      },
+    },
+    getActiveDriver: () => 'ui-copilot',
+    store: createMemoryEvalOptimizeLoopStore([persisted as unknown as EvalOptimizeLoopState]),
+    now: () => 2_000,
+  });
+
+  // 启动对账：进程重启后立刻落成中断待确认态（零业务副作用）。
+  const entries = loops.reconcileInterrupted();
+  expect(entries).toHaveLength(1);
+  expect(calls).toEqual({ implementer: 0, reviewer: 0, verifier: 0, diffReader: 0, confirmer: 0 });
+  const reconciled = loops.get('eval_task250_api')!;
+  expect(reconciled.status).not.toBe('running');
+  expect(reconciled.status).toBe('needs_driver');
+  expect(reconciled.driverAction?.interruption?.phase).toBe('implementation');
+
+  const tasks: TaskResultService = {
+    get: async (taskId) => result(taskId),
+    list: async () => ({ tasks: [], nextCursor: null }),
+    wait: async () => null,
+  };
+  const app = express();
+  app.use(express.json());
+  app.use('/api/tasks', createTaskResultRoutes(tasks, loops));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/tasks/task_250_api`;
+  try {
+    // 实施在途且边界不可证明 ⇒ continue 被拒（HTTP 400，可读原因）。
+    const continued = await fetch(`${base}/evaluation/confirmation`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ driverId: 'ui-copilot', decision: 'continue', summary: '直接继续' }),
+    });
+    expect(continued.status).toBe(400);
+    expect(await continued.json() as { success: boolean; error: string }).toMatchObject({
+      success: false, error: expect.stringContaining('禁止盲目重放'),
+    });
+    expect(calls.implementer).toBe(0);
+
+    // 当前活跃副驾可以显式收尾（abort）：中断项只结算给活跃 driver。
+    const aborted = await fetch(`${base}/evaluation/confirmation`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ driverId: 'ui-copilot', decision: 'abort', summary: '重启打断，停止并保留现场' }),
+    });
+    expect(aborted.status).toBe(200);
+    const body = await aborted.json() as { success: boolean; data: { status: string; confirmations: unknown[] } };
+    expect(body.data.status).toBe('halted');
+    expect(body.data.confirmations).toHaveLength(1);
+    expect(calls.implementer).toBe(0);
+    console.log(`[task_250 acceptance] HTTP reconcile ⇒ needs_driver；continue=400 拒绝盲重放；abort=${body.data.status}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

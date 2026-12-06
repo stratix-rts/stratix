@@ -80,6 +80,7 @@ import {
   createEvalOptimizeLoopService,
   createMemoryEvalOptimizeLoopStore,
   type EvalOptimizeLoopService,
+  type EvalOptimizeReconcileEntry,
 } from '../../app/services/eval-optimize-loop';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
@@ -263,6 +264,13 @@ export interface BootedStratixService {
    *   - 对账本身失败 ⇒ 记日志后 resolve 成「0 对账」（不挡 boot，与快照恢复降级同口径）。
    */
   readonly orphanReconcile: Promise<OrphanTaskReconcileResult> | null;
+  /**
+   * 自循环启动对账的结果（task_250）。
+   *
+   * why 要交出这个列表：开机对账是**同步**的（只读盘 + 写一条审计），收尾即返回值本身；
+   *   交出它 ⇒ 调用方能证明「启动时真的对账了、对了哪几条」，而不是只看到一个方法存在。
+   */
+  readonly evalLoopReconcile: readonly EvalOptimizeReconcileEntry[];
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
 }
@@ -528,6 +536,29 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ? createNodeEvalOptimizeLoopStore(path.join(options.dataDir, 'eval-optimize-loops'))
       : createMemoryEvalOptimizeLoopStore(),
   });
+  // ===== ②-c 自循环启动对账（task_250）=====
+  // why 必须在**开机这一刻**做：loop 的 JSON 是持久的，但 controls（AbortController / driver 交接）
+  //   只在内存里 ⇒ 上一个进程死在实施/验证/复核/自动确认途中时，盘上留着 status=running，
+  //   新进程却没有任何执行环在跑 —— 结果信封会一直显示「正常在跑」（假事实）。
+  //   与普通任务的孤儿对账同口径：对账是**启动恢复**的义务，不是「读某副本」的副作用。
+  // 口径：落明确的中断待确认态（needs_driver + restart_interrupted，或无活跃副驾时 needs_human），
+  //   **绝不自动重放**实施/验证/复核/副驾确认 —— 首版只诚实对账，交由当前活跃 driver 决策。
+  // 失败只记日志不挡 boot（读档恢复不因对账卡死 —— 与快照恢复降级同口径）。
+  const evalLoopReconcile: readonly EvalOptimizeReconcileEntry[] = (() => {
+    try {
+      const entries = evalLoops.reconcileInterrupted();
+      for (const entry of entries) {
+        logger(
+          `[service] 自循环启动对账：${entry.loopId} 由 ${entry.from} 转 ${entry.to ?? '未完成'}`
+          + `（中断阶段=${entry.phase ?? '未知'}）；${entry.summary}`,
+        );
+      }
+      return entries;
+    } catch (error) {
+      logger(`[service] 自循环启动对账失败（不影响服务启动）：${describe(error)}`);
+      return [];
+    }
+  })();
   const copilotAudit: AtlasCopilotAuditStore = options.dataDir
     ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
     : createMemoryAtlasCopilotAudit();
@@ -685,6 +716,6 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
-    orphanReconcile, stop,
+    orphanReconcile, evalLoopReconcile, stop,
   };
 }

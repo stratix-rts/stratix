@@ -33,7 +33,31 @@ export type EvalOptimizeHumanReason =
   | 'diff_failed'
   | 'review_failed'
   | 'reviewer_identity_mismatch'
-  | 'execution_failed';
+  | 'execution_failed'
+  /** task_250：进程重启打断了在途自循环，且没有可确认的活跃副驾接手。 */
+  | 'restart_interrupted';
+
+/**
+ * task_250：重启中断的**在途阶段**词。
+ *
+ * why 不是新的 loop 状态：状态真相仍只有 running / completed / needs_driver / needs_human / halted；
+ * 这里只描述「上一进程死在哪一段」，挂在 driverAction.interruption 上做可读原因。
+ */
+export type EvalOptimizeInterruptionPhase =
+  | 'implementation'
+  | 'verification'
+  | 'diff'
+  | 'review'
+  | 'driver_confirmation';
+
+/** task_250：重启中断的显式原因标记（唯一原因词 restart_interrupted）。 */
+export interface EvalOptimizeInterruption {
+  readonly reason: 'restart_interrupted';
+  readonly phase: EvalOptimizeInterruptionPhase;
+  readonly at: number;
+  /** 人读的中断说明：最后已持久边界 + 现场位置 + 谁可以接手。 */
+  readonly summary: string;
+}
 
 export interface EvalOptimizeUsage {
   /** 与 CLI transport 的 maxOutputEvents 同口径；本轮实际消耗，由执行适配器回报。 */
@@ -123,7 +147,12 @@ export interface EvalOptimizeAttempt {
   readonly reworkPrompt: string | null;
 }
 
-export type EvalOptimizeConfirmationReason = 'merge_confirmation' | 'max_attempts' | 'budget_exceeded';
+export type EvalOptimizeConfirmationReason =
+  | 'merge_confirmation'
+  | 'max_attempts'
+  | 'budget_exceeded'
+  /** task_250：重启中断后交给当前活跃副驾的确认点（不是新的 loop 状态）。 */
+  | 'restart_interrupted';
 export type EvalOptimizeDriverDecisionKind = 'continue' | 'rework' | 'abort' | 'approve_merge';
 
 /** 副驾只交付有界结构化决策；增量用于继续/返修时抬高对应护栏。 */
@@ -143,6 +172,8 @@ export interface EvalOptimizeDriverAction {
   readonly requestedAt: number;
   /** 自动副驾调用在途时不接受同一请求的并发 HTTP 决策，避免双跑。 */
   readonly automatic: boolean;
+  /** task_250：这个确认点是不是「重启中断后交回来的」；有则带在途阶段与可读原因。 */
+  readonly interruption?: EvalOptimizeInterruption | null;
 }
 
 export interface EvalOptimizeConfirmation extends EvalOptimizeDriverDecision {
@@ -163,7 +194,9 @@ export interface EvalOptimizeAuditEvent {
     | 'driver_decided'
     | 'loop_completed'
     | 'human_required'
-    | 'halted';
+    | 'halted'
+    /** task_250：启动对账把在途自循环落到「重启中断待确认」时留的一条有界审计。 */
+    | 'restart_interrupted';
   readonly attempt: number | null;
   readonly summary: string;
 }
@@ -202,6 +235,22 @@ export interface EvalOptimizeLoopState {
   readonly driverAction?: EvalOptimizeDriverAction | null;
   readonly confirmations?: readonly EvalOptimizeConfirmation[];
   readonly audit: readonly EvalOptimizeAuditEvent[];
+}
+
+/** task_250：在途阶段的人读名（只用于可读原因，不进状态机判定）。 */
+const INTERRUPTION_PHASE_LABEL: Record<EvalOptimizeInterruptionPhase, string> = {
+  implementation: '实施',
+  verification: '真实验证',
+  diff: 'diff 采集',
+  review: '独立复核',
+  driver_confirmation: '副驾确认',
+};
+
+/** task_250：对账一条自循环后的结果（状态 + 在途阶段 + 可读原因）。 */
+interface EvalOptimizeReconcileOutcome {
+  readonly state: EvalOptimizeLoopState;
+  readonly phase: EvalOptimizeInterruptionPhase;
+  readonly summary: string;
 }
 
 export interface EvalOptimizeStartInput {
@@ -321,12 +370,39 @@ export interface EvalOptimizeLoopReader {
   list(): readonly EvalOptimizeLoopState[];
 }
 
+/** task_250：一次启动对账的结果条目（一条自循环一条，便于 boot 落日志与复核）。 */
+export interface EvalOptimizeReconcileEntry {
+  readonly loopId: string;
+  readonly taskId: string;
+  /** 对账前的持久状态（running 或 needs_driver）。 */
+  readonly from: EvalOptimizeStatus;
+  /** 对账后的状态；出错时为 null。 */
+  readonly to: EvalOptimizeStatus | null;
+  /** 上一进程死在哪一段；出错时为 null。 */
+  readonly phase: EvalOptimizeInterruptionPhase | null;
+  readonly reason: 'restart_interrupted';
+  /** 人读原因（最后已持久边界 + 现场位置 + 接手人）。 */
+  readonly summary: string;
+  /** 该条自循环对账失败时的原因（不影响其它自循环）。 */
+  readonly error?: string;
+}
+
 export interface EvalOptimizeLoopService extends EvalOptimizeLoopReader {
   start(input: EvalOptimizeStartInput): Promise<EvalOptimizeLoopState>;
   decide(loopId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState>;
   decideForTask(taskId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState | null>;
   halt(loopId: string): EvalOptimizeLoopState | null;
   haltForTask(taskId: string): EvalOptimizeLoopState | null;
+  /**
+   * task_250：启动对账 —— 把「持久 running / 自动确认在途」的自循环落到明确的中断待确认态。
+   *
+   * 口径（首版只诚实对账，绝不自动重放业务）：
+   *   - 只读持久状态 + 写一条审计，**不调用** implementer / reviewer / verifier / diffReader /
+   *     driverConfirmer，也不启动任何业务 run；
+   *   - 幂等：连续两次调用第二次不再改状态、不重复审计、不重复副作用；
+   *   - 中断项只交给**当前活跃 driver**；没有活跃 driver 时落既有 needs_human 语义。
+   */
+  reconcileInterrupted(at?: number): readonly EvalOptimizeReconcileEntry[];
 }
 
 export interface EvalOptimizeLoopServiceOptions {
@@ -500,6 +576,42 @@ export function buildEvalOptimizeReworkPrompt(
     `verification:\n${renderVerificationEvidence(attempt.verification)}`,
     `diff:\n${attempt.diff?.patch ?? '(diff 未记录)'}`,
     '[/STRATIX_EVAL_REWORK]',
+  ].join('\n\n');
+  return bounded(payload, MAX_EVAL_REWORK_EVIDENCE_LENGTH);
+}
+
+/**
+ * task_250：重启后「从最后已持久边界继续」的载荷。
+ *
+ * why 需要它：重启后下一轮 attempt 的 prompt 来自上一轮的 reworkPrompt；不写这段，
+ * 续办就会拿着原任务 prompt 从头再来 —— 那是**盲重放**，可能重复副作用。
+ * 这里只带**已持久**的事实（原任务、实施摘要、会话凭据、真实验证输出、diff），
+ * 不带任何未持久化的中间推理。
+ */
+export function buildEvalOptimizeRestartResumePayload(
+  state: EvalOptimizeLoopState,
+  attempt: EvalOptimizeAttempt | null,
+  phase: EvalOptimizeInterruptionPhase,
+  provable: boolean,
+): string {
+  const payload = [
+    '[STRATIX_EVAL_RESTART_RESUME]',
+    '上一进程在这个自循环里被重启中断；本轮从**最后已持久边界**继续，不要重做已有持久证据的工作。',
+    `originalTask: ${state.prompt.trim()}`,
+    `loop: ${state.loopId}`,
+    `interruptedPhase: ${phase}`,
+    `boundaryProvable: ${provable ? 'yes' : 'no'}`,
+    provable
+      ? 'lastPersistedBoundary: 下面的实施摘要 / 真实验证输出 / diff 就是最后已持久边界；先核对现场 diff 与这些证据再继续。'
+      : 'lastPersistedBoundary: 实施在途且没有已持久化的实施结果，边界不可证明；禁止盲目重放，先核对现场 diff 或按副驾指令返修。',
+    `workspace: ${state.workspace.cwd} (branch=${state.workspace.branch}, base=${state.workspace.baseCommit})`,
+    `attempt: ${attempt ? attempt.attempt : 'none'}`,
+    `implementationSummary: ${attempt?.implementation ? bounded(attempt.implementation.summary) : '(未持久化实施结果)'}`,
+    `implementationSession: ${attempt?.implementation?.sessionId ?? '(无会话凭据)'}`,
+    `verification:\n${renderVerificationEvidence(attempt?.verification ?? [])}`,
+    `diff:\n${bounded(attempt?.diff?.patch ?? '(diff 未记录)', 32_000)}`,
+    `review: ${attempt?.review ? `${attempt.review.reviewerId}: ${attempt.review.effectiveDecision}` : '(复核未完成)'}`,
+    '[/STRATIX_EVAL_RESTART_RESUME]',
   ].join('\n\n');
   return bounded(payload, MAX_EVAL_REWORK_EVIDENCE_LENGTH);
 }
@@ -702,6 +814,22 @@ export function createEvalOptimizeLoopService(
     return value;
   };
 
+  /**
+   * task_250：边界是否**可证明**：只有「实施在途且没有已持久化实施结果」不可证明
+   * （那种情况下可能已经有副作用，只是没落盘 ⇒ 禁止盲目重放）。
+   */
+  const boundaryProvable = (
+    state: EvalOptimizeLoopState,
+    phase: EvalOptimizeInterruptionPhase,
+  ): boolean => {
+    if (phase !== 'implementation') return true;
+    const attempt = state.attempts.find((item) => item.attempt === state.currentAttempt)
+      ?? state.attempts[state.attempts.length - 1]
+      ?? null;
+    if (!attempt) return true;
+    return attempt.implementation !== null;
+  };
+
   const applyDriverDecision = (
     pending: EvalOptimizeLoopState,
     decision: EvalOptimizeDriverDecision,
@@ -727,6 +855,16 @@ export function createEvalOptimizeLoopService(
       ? decision.decision === 'continue'
       : decision.decision === 'approve_merge') {
       throw new DriverDecisionError('副驾决策与当前确认点不匹配');
+    }
+    // task_250：重启中断后的「继续」必须从**可证明**的最后已持久边界出发。
+    // 实施在途且没有已持久化结果 ⇒ 边界不可证明（可能已有副作用）⇒ 禁止盲目重放，
+    // 只允许副驾明确 rework（带副驾指令）或 abort。
+    const interruption = action.interruption ?? null;
+    if (interruption && decision.decision === 'continue'
+      && !boundaryProvable(pending, interruption.phase)) {
+      throw new DriverDecisionError(
+        '实施在途且最后已持久边界不可证明（重启中断）：禁止盲目重放；请先核对现场 diff，或改用 rework/abort',
+      );
     }
 
     const additionalAttempts = decision.additionalAttempts === undefined
@@ -1062,6 +1200,252 @@ export function createEvalOptimizeLoopService(
       `用户一键 halt；未清理 worktree：${state.workspace.cwd}`));
   };
 
+  // ===== task_250：启动对账（重启中断）=====
+  //
+  // why 放在 service 里而不是 boot 里做判断：boot 只负责「在启动这一刻真的调用一次」，
+  //   真相（哪些 loop 在途、边界是什么、能不能证明）由持有状态的服务判定 —— 不在接线层写业务。
+
+  /** 中断发生在途的哪一段：只看当前 attempt 已持久化的边界，不猜、不重放。 */
+  const interruptionPhaseOf = (state: EvalOptimizeLoopState): {
+    phase: EvalOptimizeInterruptionPhase;
+    attempt: EvalOptimizeAttempt | null;
+  } => {
+    const attempt = state.attempts.find((item) => item.attempt === state.currentAttempt)
+      ?? state.attempts[state.attempts.length - 1]
+      ?? null;
+    // 没有任何 attempt 记录 ⇒ 实现器从未被调用过（attempt_started 先落盘，才跑实现）。
+    if (!attempt) return { phase: 'implementation', attempt: null };
+    // 该轮已收尾但循环还没推进：下一轮要么还没开始（等 maxAttempts 则等副驾），要么等副驾确认。
+    if (attempt.status === 'rework') {
+      return {
+        phase: attempt.attempt < state.maxAttempts ? 'implementation' : 'driver_confirmation',
+        attempt,
+      };
+    }
+    if (attempt.status !== 'running') return { phase: 'driver_confirmation', attempt };
+    if (!attempt.implementation) return { phase: 'implementation', attempt };
+    if (attempt.verification.length === 0) return { phase: 'verification', attempt };
+    if (!attempt.diff) return { phase: 'diff', attempt };
+    if (!attempt.review) return { phase: 'review', attempt };
+    return { phase: 'driver_confirmation', attempt };
+  };
+
+  const describeBoundary = (attempt: EvalOptimizeAttempt | null): string => {
+    if (!attempt) return '没有任何 attempt 记录（实现器从未被调用）';
+    const parts = [
+      attempt.implementation ? '实施已持久化' : '实施未持久化',
+      attempt.verification.length > 0
+        ? `真实验证已持久化（${attempt.verification.length} 条）`
+        : '真实验证未持久化',
+      attempt.diff ? 'diff 已持久化' : 'diff 未持久化',
+      attempt.review ? `独立复核已持久化（${attempt.review.effectiveDecision}）` : '独立复核未持久化',
+    ];
+    return `attempt ${attempt.attempt}：${parts.join('；')}`;
+  };
+
+  /** 中断后交给副驾的确认点原因：该轮已通过复核 ⇒ merge_confirmation；已达轮次 ⇒ max_attempts。 */
+  const reasonForPhase = (
+    phase: EvalOptimizeInterruptionPhase,
+    attempt: EvalOptimizeAttempt | null,
+  ): EvalOptimizeConfirmationReason => {
+    if (phase !== 'driver_confirmation') return 'restart_interrupted';
+    if (attempt?.status === 'passed') return 'merge_confirmation';
+    if (attempt?.status === 'rework') return 'max_attempts';
+    return 'restart_interrupted';
+  };
+
+  /** 对账一条持久 running 的自循环：落成明确的中断待确认态，绝不自动重放任何阶段。 */
+  const reconcileRunning = (state: EvalOptimizeLoopState, stamp: number): EvalOptimizeReconcileOutcome => {
+    const { phase, attempt } = interruptionPhaseOf(state);
+    const provable = boundaryProvable(state, phase);
+    const summary = [
+      `重启对账：上一进程在「${INTERRUPTION_PHASE_LABEL[phase]}」阶段被中断`,
+      `最后已持久边界：${describeBoundary(attempt)}`,
+      provable
+        ? '边界可证明：可由当前活跃副驾决定从该边界继续'
+        : '边界不可证明（实施在途且未持久化结果）：禁止盲目重放，须先核对现场 diff 或由副驾明确 rework/abort',
+      `现场保留在 ${state.workspace.cwd}`,
+    ].join('；');
+    const interruption: EvalOptimizeInterruption = {
+      reason: 'restart_interrupted',
+      phase,
+      at: stamp,
+      summary: bounded(summary),
+    };
+    // 在途 attempt 收尾为「已结束但未通过」（与既有 requestDriver/human 口径一致），
+    // 并把「从最后已持久边界继续」的载荷写进 reworkPrompt —— 下一轮拿到的就是它，不是原任务 prompt。
+    const attempts = state.attempts.map((item) => (
+      item.attempt === state.currentAttempt && item.status === 'running'
+        ? {
+            ...item,
+            status: 'failed' as const,
+            endedAt: stamp,
+            failureReason: bounded(`restart_interrupted: ${summary}`),
+            reworkPrompt: buildEvalOptimizeRestartResumePayload(state, item, phase, provable),
+          }
+        : item));
+    const audited: EvalOptimizeLoopState = {
+      ...state,
+      attempts,
+      audit: [...state.audit, {
+        at: stamp,
+        type: 'restart_interrupted',
+        attempt: state.currentAttempt || null,
+        summary: bounded(summary),
+      }],
+    };
+    const driverId = activeDriver(state);
+    // 已超 deadline：不得借重启恢复 running ⇒ 走既有 deadline 人工路径。
+    if (stamp >= state.budget.deadlineAt) {
+      const next = human(audited, 'deadline_exceeded',
+        `重启对账：${summary}；共享硬超时 ${state.budget.timeoutMs}ms 已耗尽，不得借重启恢复 running`);
+      return { state: next, phase, summary: interruption.summary };
+    }
+    // 已超预算：走既有预算失败路径（待副驾显式追加预算或停止），同样不恢复 running。
+    const budgetExhausted = (state.budget.maxOutputEvents !== null
+      && state.budget.usedOutputEvents >= state.budget.maxOutputEvents)
+      || (state.budget.maxCostUnits !== null && state.budget.usedCostUnits >= state.budget.maxCostUnits);
+    if (budgetExhausted) {
+      const budgetText = `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）`;
+      if (!driverId || driverId === state.implementerId) {
+        const next = human(audited, 'budget_exceeded', `重启对账：${summary}；${budgetText}，升级为人工处理`);
+        return { state: next, phase, summary: interruption.summary };
+      }
+      const next = persist({
+        ...audited,
+        status: 'needs_driver',
+        endedAt: null,
+        humanAction: null,
+        driverAction: {
+          driverId,
+          reason: 'budget_exceeded',
+          summary: bounded(`重启对账：${summary}；${budgetText}；待副驾决策追加预算或停止；现场保留在 ${state.workspace.cwd}`),
+          requestedAt: stamp,
+          automatic: false,
+          interruption,
+        },
+      });
+      return { state: next, phase, summary: interruption.summary };
+    }
+    // 没有可确认的活跃副驾 ⇒ 走既有 needs_human 语义（绝不让内置副驾冒名外部 driver）。
+    if (!driverId || driverId === state.implementerId) {
+      const next = human(audited, 'restart_interrupted',
+        `重启对账：${summary}；${driverId === state.implementerId ? '活跃 driver 是实现者本人，禁止自确认' : '当前没有可确认的活跃副驾'}，升级为人工处理`);
+      return { state: next, phase, summary: interruption.summary };
+    }
+    const next = persist({
+      ...audited,
+      status: 'needs_driver',
+      endedAt: null,
+      humanAction: null,
+      driverAction: {
+        driverId,
+        reason: reasonForPhase(phase, attempt),
+        summary: bounded(summary),
+        requestedAt: stamp,
+        automatic: false,
+        interruption,
+      },
+    });
+    return { state: next, phase, summary: interruption.summary };
+  };
+
+  /** 对账「自动副驾确认在途」的持久 needs_driver：清除自动标记，交回当前活跃 driver 显式确认。 */
+  const reconcileAutomatic = (state: EvalOptimizeLoopState, stamp: number): EvalOptimizeReconcileOutcome => {
+    const action = state.driverAction!;
+    const driverId = activeDriver(state);
+    const summary = [
+      '重启对账：自动副驾确认在途时进程重启，未产生任何决策',
+      `原确认点：reason=${action.reason}；driver=${action.driverId}`,
+      '确认点保留，改由当前活跃副驾显式确认（不重复确认、不代决策）',
+    ].join('；');
+    const interruption: EvalOptimizeInterruption = {
+      reason: 'restart_interrupted',
+      phase: 'driver_confirmation',
+      at: stamp,
+      summary: bounded(summary),
+    };
+    const audited: EvalOptimizeLoopState = {
+      ...state,
+      audit: [...state.audit, {
+        at: stamp,
+        type: 'restart_interrupted',
+        attempt: state.currentAttempt || null,
+        summary: bounded(summary),
+      }],
+    };
+    if (!driverId || driverId === state.implementerId) {
+      const next = human(audited, 'restart_interrupted',
+        `重启对账：${summary}；当前没有可确认的活跃副驾，升级为人工处理`);
+      return { state: next, phase: 'driver_confirmation', summary: interruption.summary };
+    }
+    const handoff = action.driverId === driverId
+      ? ''
+      : `；原确认 driver「${action.driverId}」已不是当前活跃 driver，改由「${driverId}」接手`;
+    const next = persist({
+      ...audited,
+      status: 'needs_driver',
+      endedAt: null,
+      humanAction: null,
+      driverAction: {
+        driverId,
+        reason: action.reason,
+        summary: bounded(`${summary}${handoff}`),
+        requestedAt: action.requestedAt,
+        automatic: false,
+        interruption,
+      },
+    });
+    return { state: next, phase: 'driver_confirmation', summary: interruption.summary };
+  };
+
+  /**
+   * 启动对账入口：把「上一个进程留在盘上的 running / 自动确认在途」落成明确待确认态。
+   *
+   * 幂等：第二次调用时状态已不是 running、automatic 也已清掉 ⇒ 不再改状态、不再重复审计。
+   * 只读持久状态 + 写一条有界审计；**不调用** implementer / reviewer / verifier / diffReader /
+   * driverConfirmer，也不启动任何业务 run。
+   */
+  const reconcileInterrupted = (at?: number): readonly EvalOptimizeReconcileEntry[] => {
+    const stamp = at ?? now();
+    const entries: EvalOptimizeReconcileEntry[] = [];
+    for (const listed of store.list()) {
+      // 本进程正在跑的 loop 不动：对账只处理「上一个进程留下的」持久 running。
+      if (controls.has(listed.loopId)) continue;
+      const state = store.get(listed.loopId);
+      if (!state) continue;
+      const interrupted = state.status === 'running';
+      const automatic = state.status === 'needs_driver' && Boolean(state.driverAction?.automatic);
+      if (!interrupted && !automatic) continue;
+      try {
+        const outcome = interrupted
+          ? reconcileRunning(state, stamp)
+          : reconcileAutomatic(state, stamp);
+        entries.push({
+          loopId: state.loopId,
+          taskId: state.taskId,
+          from: state.status,
+          to: outcome.state.status,
+          phase: outcome.phase,
+          reason: 'restart_interrupted',
+          summary: outcome.summary,
+        });
+      } catch (error) {
+        entries.push({
+          loopId: state.loopId,
+          taskId: state.taskId,
+          from: state.status,
+          to: null,
+          phase: null,
+          reason: 'restart_interrupted',
+          summary: `重启对账失败：${describe(error)}`,
+          error: describe(error),
+        });
+      }
+    }
+    return entries;
+  };
+
   const validate = (input: EvalOptimizeStartInput): void => {
     nonEmpty(input.taskId, 'taskId');
     if (!/^[A-Za-z0-9_-]+$/.test(input.taskId) || input.taskId.length > 64) throw new Error('taskId 含非法字符或过长');
@@ -1112,6 +1496,7 @@ export function createEvalOptimizeLoopService(
       const state = getForTask(taskId);
       return state ? halt(state.loopId) : null;
     },
+    reconcileInterrupted,
 
     async start(input): Promise<EvalOptimizeLoopState> {
       validate(input);
