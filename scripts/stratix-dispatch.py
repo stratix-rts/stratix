@@ -4,7 +4,7 @@
 用法：
   stratix-dispatch.py status
   stratix-dispatch.py assign --instance wsp_xxx --character kimi --prompt-file spec.md \
-      [--base-ref origin/master] [--branch BRANCH] [--no-retain] \
+      [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
@@ -22,6 +22,15 @@
                       上限 1000000。
   负数、非整数、超上限的值在派单前直接拒绝（零副作用：不 discover、不 driver_claim、
   不建单不派活）；脚本不自行把 0 展开成默认值 —— 权威门禁留在 MCP。
+
+目标标题（仅 assign 生效；缺省不发送，保持公开默认）：
+  --title          目标标题：trim 后 1..80 码点（Unicode code point，不是 UTF-16 单元）、
+                   单行（不含 \r / \n）。
+                   给了就把 trim 后的标题原样透传给 MCP 的 title（脚本只做读取、
+                   本地校验与原样透传，不替 MCP 做业务裁决，也不自行拼接需求全文）。
+                   缺省不发送 → 请求体里**不出现** title 键，标题由需求全文首句推导。
+                   空标题、含换行、超 80 码点在派单前直接拒绝（零副作用：不 discover、
+                   不 driver_claim、不建单不派活）。
 
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
   --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
@@ -51,6 +60,8 @@ MAX_WAIT_TIMEOUT_MS = 60000
 # 预算参数上限（与 MCP 侧 task.ts 的 MAX_TASK_IDLE_TIMEOUT_MS / MAX_TASK_OUTPUT_EVENTS 对齐）。
 MAX_IDLE_TIMEOUT_MS = 3_600_000
 MAX_OUTPUT_EVENTS = 1_000_000
+# 目标标题的码点上限（与 MCP 侧 task.ts 的 MAX_TASK_TITLE_LEN 对齐）。
+MAX_TITLE_CODE_POINTS = 80
 _id = [100]
 
 
@@ -71,6 +82,33 @@ def budget_int(value: str) -> int:
     if not re.fullmatch(r"[+-]?[0-9]+", text):
         raise argparse.ArgumentTypeError(f"必须是整数（收到 {value!r}）")
     return int(text)
+
+
+def title_text(value: str) -> str:
+    """把 --title 校验成一句可透传的标题：trim 后非空、单行、不超 80 码点。
+
+    与 budget_int 同一口径 —— **派单前直接拒收**（argparse 退出码 2，零副作用：
+    不 discover、不 driver_claim、不建单不派活）。
+
+    口径与 MCP 侧 task.ts 的 optionalTitle 一致：
+      - 空值判 **trim 后**（空标题与没给标题是两回事，后者合法）；
+      - 换行判 **原值**（尾随换行 trim 后看不见，但仍说明调用方没把标题当一行写）；
+      - 长度判 **trim 后**的 Unicode 码点数（Python 的 str.len 就是码点数，
+        不是 UTF-16 单元 —— 80 个 emoji 是 80 个码点）。
+    返回 trim 后的标题，调用方原样透传，脚本不替 MCP 做业务裁决。
+    """
+    raw = str(value)
+    trimmed = raw.strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--title 要么不给，要么给一句非空标题）")
+    if "\r" in raw or "\n" in raw:
+        raise argparse.ArgumentTypeError(
+            "不能含换行（--title 是一行短标题；展开的内容请写进 prompt 正文）")
+    if len(trimmed) > MAX_TITLE_CODE_POINTS:
+        raise argparse.ArgumentTypeError(
+            f"不能超过 {MAX_TITLE_CODE_POINTS} 码点（收到 {len(trimmed)} 码点）")
+    return trimmed
 
 
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
@@ -186,6 +224,28 @@ def print_json(value) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def summary_value(value) -> str:
+    """摘要行里的值：字符串原样打印，其余（None / 缺省）打印 null。
+
+    why 不直接用 json.dumps：摘要是给人读的 `key: 值` 行，标题不该带引号。
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
+def print_goal_title(envelope) -> None:
+    """打印结果信封里的目标标题摘要行（没有 ⇒ null）。
+
+    why 走 stderr：stdout 是结果信封的 JSON（调用方按行解析），摘要行混进去
+    会让 stdout 不再是合法 JSON —— 既有行为保持逐字不变。
+    """
+    value = envelope.get("goalTitle") if isinstance(envelope, dict) else None
+    print(f"goal_title: {summary_value(value)}", file=sys.stderr)
+
+
 def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) -> int:
     """读取任务结果。
 
@@ -194,10 +254,12 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
     """
     if not wait:
         try:
-            print_json(call(base, "stratix_task_result", {"task_id": task_id}))
+            envelope = call(base, "stratix_task_result", {"task_id": task_id})
         except Exception as error:
             print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
             return 1
+        print_json(envelope)
+        print_goal_title(envelope)
         return 0
 
     last_waited: list = []
@@ -230,6 +292,7 @@ def run_result(base: str, task_id: str, wait: bool, wait_timeout: float | None) 
         print(f"读取任务 {task_id} 结果失败: {error}", file=sys.stderr)
         return 1
     print_json(final)
+    print_goal_title(final)
     status = final.get("status") if isinstance(final, dict) else None
     if status in ("failed", "cancelled"):
         print(f"任务 {task_id} 终态为 {status}", file=sys.stderr)
@@ -262,6 +325,11 @@ def parser() -> argparse.ArgumentParser:
                     help="可选：透传 max_output_events（非终态输出事件数预算）；"
                          "缺省不发送（公开默认 null = 不限）；"
                          "传 0 由 MCP 展开为默认 10000，正整数原样透传；上限 1000000")
+    ap.add_argument("--title", type=title_text, metavar="TITLE",
+                    help="80 码点上限的目标标题（trim 后 1..80 码点、单行、不含换行）；"
+                         "给了就 trim 后原样透传给 MCP 的 title；"
+                         "缺省不发送（请求体不出现 title 键，标题由需求全文首句推导）；"
+                         "空标题、含换行、超 80 码点在派单前直接拒绝（零副作用）")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -292,7 +360,8 @@ def main(argv: list[str] | None = None) -> int:
     # 脚本不自行展开（权威门禁留在 MCP 侧）。
     if a.cmd != "assign":
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
-                            ("--max-output-events", a.max_output_events)):
+                            ("--max-output-events", a.max_output_events),
+                            ("--title", a.title)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -355,6 +424,10 @@ def main(argv: list[str] | None = None) -> int:
         args["idle_timeout_ms"] = a.idle_timeout_ms
     if a.max_output_events is not None:
         args["max_output_events"] = a.max_output_events
+    # 目标标题：只在调用方显式提供时透传（trim 后的原值），缺省不发送 ——
+    # 请求体里不出现 title 键，标题由需求全文首句推导。
+    if a.title is not None:
+        args["title"] = a.title
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)
@@ -369,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
             value = out.get(key)
             if value is not None:
                 print(f"{key}: {value}")
+    # 回执里的目标标题：派单方给了才有，没给（或回执没带）是 null。
+    print(f"title: {summary_value(out.get('title') if isinstance(out, dict) else None)}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
