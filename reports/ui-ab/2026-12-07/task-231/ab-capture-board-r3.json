@@ -1,0 +1,2829 @@
+{
+ "capturedAt": "2026-12-06T19:33:30.750Z",
+ "sides": {
+  "a-master": {
+   "shots": [
+    "a-master-full-default-1440x900.png",
+    "a-master-board-default-slot-1440x900.png",
+    "a-master-board-completed-open-slot-1440x900.png",
+    "a-master-board-completed-open-slot-1440x2000.png",
+    "a-master-board-detail-first-completed-slot-1440x2000.png",
+    "a-master-board-failed-open-slot-1440x2000.png"
+   ],
+   "clips": {
+    "board-default-slot-1440x900": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 508
+    },
+    "board-completed-open-slot-1440x900": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 508
+    },
+    "board-completed-open-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    },
+    "board-detail-first-completed-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    },
+    "board-failed-open-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    }
+   },
+   "errors": [],
+   "asset404": 0,
+   "default": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 344
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": false,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": false,
+        "heightPx": 4823,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）。当前 worktree 是 Stratix 建好的：基线是 R1 分支 `autopilot/task-231-board-progressive-dis…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6223,
+        "titleAttrChars": 6223,
+        "frontChars": 6296,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": false,
+        "heightPx": 4182,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5629,
+        "titleAttrChars": 5629,
+        "frontChars": 5637,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": false,
+        "heightPx": 974,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」。本单只验证刚发布的新版本能经这条通道真实干活，**不写任何业务代码**。\n\n只允许在当前独立 worktree（Stratix 已建好，不要 `g…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 1138,
+        "titleAttrChars": 1138,
+        "frontChars": 1265,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": false,
+        "heightPx": 5005,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6466,
+        "titleAttrChars": 6466,
+        "frontChars": 6512,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": false,
+        "heightPx": 4552,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5838,
+        "titleAttrChars": 5838,
+        "frontChars": 5955,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": false,
+        "heightPx": 2133,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 2557,
+        "titleAttrChars": 2557,
+        "frontChars": 2690,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 9289,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 7339,
+        "titleAttrChars": 7339,
+        "frontChars": 7418,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 756,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是验潮，Strix 里绑定 OpenClaw 通道的发版验收角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建好，不要 `gi…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 522,
+        "titleAttrChars": 522,
+        "frontChars": 672,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 823,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是试墨，Stratix 里绑定 MiniMax 官方 CLI（mcode）的角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 608,
+        "titleAttrChars": 608,
+        "frontChars": 741,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 504,
+        "widthPx": 284,
+        "goalText": "[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEAD 的真实哈希，不改其他文件\n实施者：执…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 242,
+        "titleAttrChars": 242,
+        "frontChars": 425,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "defaultGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 2212,
+    "ok": true
+   },
+   "completedOpen900": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 59685
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": false,
+        "heightPx": 4823,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）。当前 worktree 是 Stratix 建好的：基线是 R1 分支 `autopilot/task-231-board-progressive-dis…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6223,
+        "titleAttrChars": 6223,
+        "frontChars": 6296,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": false,
+        "heightPx": 4182,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5629,
+        "titleAttrChars": 5629,
+        "frontChars": 5637,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": false,
+        "heightPx": 974,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」。本单只验证刚发布的新版本能经这条通道真实干活，**不写任何业务代码**。\n\n只允许在当前独立 worktree（Stratix 已建好，不要 `g…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 1138,
+        "titleAttrChars": 1138,
+        "frontChars": 1265,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": false,
+        "heightPx": 5005,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6466,
+        "titleAttrChars": 6466,
+        "frontChars": 6512,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": false,
+        "heightPx": 4552,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5838,
+        "titleAttrChars": 5838,
+        "frontChars": 5955,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": false,
+        "heightPx": 2133,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 2557,
+        "titleAttrChars": 2557,
+        "frontChars": 2690,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 9289,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 7339,
+        "titleAttrChars": 7339,
+        "frontChars": 7418,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 756,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是验潮，Strix 里绑定 OpenClaw 通道的发版验收角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建好，不要 `gi…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 522,
+        "titleAttrChars": 522,
+        "frontChars": 672,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 823,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是试墨，Stratix 里绑定 MiniMax 官方 CLI（mcode）的角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 608,
+        "titleAttrChars": 608,
+        "frontChars": 741,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 504,
+        "widthPx": 284,
+        "goalText": "[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEAD 的真实哈希，不改其他文件\n实施者：执…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 242,
+        "titleAttrChars": 242,
+        "frontChars": 425,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "completedOpen900Geometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 2212,
+    "ok": true
+   },
+   "completedOpenTall": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 59685
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": false,
+        "heightPx": 4823,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）。当前 worktree 是 Stratix 建好的：基线是 R1 分支 `autopilot/task-231-board-progressive-dis…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6223,
+        "titleAttrChars": 6223,
+        "frontChars": 6296,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": false,
+        "heightPx": 4182,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5629,
+        "titleAttrChars": 5629,
+        "frontChars": 5637,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": false,
+        "heightPx": 974,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」。本单只验证刚发布的新版本能经这条通道真实干活，**不写任何业务代码**。\n\n只允许在当前独立 worktree（Stratix 已建好，不要 `g…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 1138,
+        "titleAttrChars": 1138,
+        "frontChars": 1265,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": false,
+        "heightPx": 5005,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6466,
+        "titleAttrChars": 6466,
+        "frontChars": 6512,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": false,
+        "heightPx": 4552,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5838,
+        "titleAttrChars": 5838,
+        "frontChars": 5955,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": false,
+        "heightPx": 2133,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 2557,
+        "titleAttrChars": 2557,
+        "frontChars": 2690,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 9289,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 7339,
+        "titleAttrChars": 7339,
+        "frontChars": 7418,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 756,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是验潮，Strix 里绑定 OpenClaw 通道的发版验收角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建好，不要 `gi…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 522,
+        "titleAttrChars": 522,
+        "frontChars": 672,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 823,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是试墨，Stratix 里绑定 MiniMax 官方 CLI（mcode）的角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 608,
+        "titleAttrChars": 608,
+        "frontChars": 741,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 504,
+        "widthPx": 284,
+        "goalText": "[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEAD 的真实哈希，不改其他文件\n实施者：执…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 242,
+        "titleAttrChars": 242,
+        "frontChars": 425,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "completedOpenTallGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 2212,
+    "ok": true
+   },
+   "firstCompletedDetail": {
+    "taskId": "task_1796584654243_1",
+    "loaded": true,
+    "roles": [
+     "diff-files",
+     "diff-link",
+     "test-output",
+     "log-link",
+     "workspace-path",
+     "rescue-link"
+    ],
+    "hasFacts": false,
+    "hasIdentity": false,
+    "hasPromptFull": false,
+    "promptChars": null,
+    "detailChars": 2635
+   },
+   "detailGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 2218,
+    "ok": true
+   },
+   "failedOpenTall": {
+    "board": {
+     "x": 12,
+     "y": -57876,
+     "w": 320,
+     "h": 261423
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": false,
+        "heightPx": 4823,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）。当前 worktree 是 Stratix 建好的：基线是 R1 分支 `autopilot/task-231-board-progressive-dis…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6223,
+        "titleAttrChars": 6223,
+        "frontChars": 6296,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": false,
+        "heightPx": 4182,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5629,
+        "titleAttrChars": 5629,
+        "frontChars": 5637,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": false,
+        "heightPx": 974,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」。本单只验证刚发布的新版本能经这条通道真实干活，**不写任何业务代码**。\n\n只允许在当前独立 worktree（Stratix 已建好，不要 `g…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 1138,
+        "titleAttrChars": 1138,
+        "frontChars": 1265,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": false,
+        "heightPx": 5005,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 6466,
+        "titleAttrChars": 6466,
+        "frontChars": 6512,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": false,
+        "heightPx": 4552,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 5838,
+        "titleAttrChars": 5838,
+        "frontChars": 5955,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": false,
+        "heightPx": 2133,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 2557,
+        "titleAttrChars": 2557,
+        "frontChars": 2690,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": true,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 9289,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）。只允许在当前独立 worktree（Stratix 已建好，不要 `git checkout -b`）工作；禁止 push、开 PR、merge、rebase、amend；…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 7339,
+        "titleAttrChars": 7339,
+        "frontChars": 7418,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 149,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 756,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是验潮，Strix 里绑定 OpenClaw 通道的发版验收角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建好，不要 `gi…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 522,
+        "titleAttrChars": 522,
+        "frontChars": 672,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 823,
+        "widthPx": 284,
+        "goalText": "# 发版后真实验收（master 86d36cab）\n\n你是试墨，Stratix 里绑定 MiniMax 官方 CLI（mcode）的角色。本单验证刚发布的新版本能经这条通道真实干活：\n\n1. 在当前 worktree（Stratix 已建…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 608,
+        "titleAttrChars": 608,
+        "frontChars": 741,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 504,
+        "widthPx": 284,
+        "goalText": "[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEAD 的真实哈希，不改其他文件\n实施者：执…[截断：完整文本见 verdict 的字数列]",
+        "goalTextChars": 242,
+        "titleAttrChars": 242,
+        "frontChars": 425,
+        "frontRoles": [
+         "goal",
+         "status",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": true,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "failedOpenTallGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 2218,
+    "ok": true
+   }
+  },
+  "b-candidate": {
+   "shots": [
+    "b-candidate-full-default-1440x900.png",
+    "b-candidate-board-default-slot-1440x900.png",
+    "b-candidate-board-completed-open-slot-1440x900.png",
+    "b-candidate-board-completed-open-slot-1440x2000.png",
+    "b-candidate-board-detail-first-completed-slot-1440x2000.png",
+    "b-candidate-board-failed-open-slot-1440x2000.png"
+   ],
+   "clips": {
+    "board-default-slot-1440x900": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 508
+    },
+    "board-completed-open-slot-1440x900": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 508
+    },
+    "board-completed-open-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    },
+    "board-detail-first-completed-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    },
+    "board-failed-open-slot-1440x2000": {
+     "x": 12,
+     "y": 201,
+     "width": 320,
+     "height": 1608
+    }
+   },
+   "errors": [],
+   "asset404": 0,
+   "default": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 344
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": false,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）",
+        "goalTextChars": 42,
+        "titleAttrChars": 6223,
+        "frontChars": 84,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 5629,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」",
+        "goalTextChars": 46,
+        "titleAttrChars": 1138,
+        "frontChars": 88,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 6466,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）",
+        "goalTextChars": 39,
+        "titleAttrChars": 5838,
+        "frontChars": 81,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 2557,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 7339,
+        "frontChars": 171,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 522,
+        "frontChars": 144,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 608,
+        "frontChars": 127,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEA…",
+        "goalTextChars": 81,
+        "titleAttrChars": 242,
+        "frontChars": 222,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "defaultGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 1300,
+    "ok": true
+   },
+   "completedOpen900": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 1352
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）",
+        "goalTextChars": 42,
+        "titleAttrChars": 6223,
+        "frontChars": 84,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 5629,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」",
+        "goalTextChars": 46,
+        "titleAttrChars": 1138,
+        "frontChars": 88,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 6466,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）",
+        "goalTextChars": 39,
+        "titleAttrChars": 5838,
+        "frontChars": 81,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 2557,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 7339,
+        "frontChars": 171,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 522,
+        "frontChars": 144,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 608,
+        "frontChars": 127,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEA…",
+        "goalTextChars": 81,
+        "titleAttrChars": 242,
+        "frontChars": 222,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "completedOpen900Geometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 1300,
+    "ok": true
+   },
+   "completedOpenTall": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 1352
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）",
+        "goalTextChars": 42,
+        "titleAttrChars": 6223,
+        "frontChars": 84,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 5629,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」",
+        "goalTextChars": 46,
+        "titleAttrChars": 1138,
+        "frontChars": 88,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 6466,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）",
+        "goalTextChars": 39,
+        "titleAttrChars": 5838,
+        "frontChars": 81,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 2557,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": false,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 7339,
+        "frontChars": 171,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 522,
+        "frontChars": 144,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 608,
+        "frontChars": 127,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEA…",
+        "goalTextChars": 81,
+        "titleAttrChars": 242,
+        "frontChars": 222,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "completedOpenTallGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 1300,
+    "ok": true
+   },
+   "firstCompletedDetail": {
+    "taskId": "task_1796584654243_1",
+    "loaded": true,
+    "roles": [
+     "detail-facts",
+     "fact-agent",
+     "fact-project",
+     "fact-changes",
+     "fact-verification",
+     "fact-delivery",
+     "branch-link",
+     "commit-link",
+     "site-link",
+     "report-link",
+     "detail-identity",
+     "task-id",
+     "copy-result",
+     "character-id",
+     "instance-id",
+     "prompt-full",
+     "prompt-text",
+     "diff-files",
+     "diff-link",
+     "test-output",
+     "log-link",
+     "workspace-path",
+     "rescue-link"
+    ],
+    "hasFacts": true,
+    "hasIdentity": true,
+    "hasPromptFull": true,
+    "promptChars": 6223,
+    "detailChars": 9157
+   },
+   "detailGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 1322,
+    "ok": true
+   },
+   "failedOpenTall": {
+    "board": {
+     "x": 12,
+     "y": 201,
+     "w": 320,
+     "h": 12356
+    },
+    "summary": "222 条真实任务结果 · 状态只读，点卡片查看证据",
+    "columns": {
+     "queued": {
+      "open": false,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "running": {
+      "open": true,
+      "count": "0",
+      "rendered": 0,
+      "firstCards": [],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "completed": {
+      "open": true,
+      "count": "152",
+      "rendered": 152,
+      "firstCards": [
+       {
+        "taskId": "task_1796584654243_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R2，父会话带差异返修）",
+        "goalTextChars": 42,
+        "titleAttrChars": 6223,
+        "frontChars": 84,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796581599615_4",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_264（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 5629,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796580986174_1",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行「发版后真实验收（master 19caefab）」",
+        "goalTextChars": 46,
+        "titleAttrChars": 1138,
+        "frontChars": 88,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796579566099_19",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_255（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 6466,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578860268_15",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_210_03_04（R1）",
+        "goalTextChars": 39,
+        "titleAttrChars": 5838,
+        "frontChars": 81,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796578381335_12",
+        "compact": true,
+        "heightPx": 45,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_256（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 2557,
+        "frontChars": 75,
+        "frontRoles": [
+         "status",
+         "goal",
+         "verification",
+         "time"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     },
+     "failed": {
+      "open": true,
+      "count": "70",
+      "rendered": 70,
+      "firstCards": [
+       {
+        "taskId": "task_1796583349056_6",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "你是 Stratix worker，执行 task_231（R1）",
+        "goalTextChars": 33,
+        "titleAttrChars": 7339,
+        "frontChars": 171,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_b",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_b",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_198_live_a",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "task_198 live validation task_198_live_a",
+        "goalTextChars": 40,
+        "titleAttrChars": 40,
+        "frontChars": 131,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": true,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572499447_4",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 522,
+        "frontChars": 144,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796572421381_1",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "发版后真实验收（master 86d36cab）",
+        "goalTextChars": 24,
+        "titleAttrChars": 608,
+        "frontChars": 127,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       },
+       {
+        "taskId": "task_1796564406026_18",
+        "compact": false,
+        "heightPx": 153,
+        "widthPx": 284,
+        "goalText": "目标：在隔离 worktree 新建 reports/weak-model/task-211-03-live.md 写入一行 git rev-parse HEA…",
+        "goalTextChars": 81,
+        "titleAttrChars": 242,
+        "frontChars": 222,
+        "frontRoles": [
+         "status",
+         "goal",
+         "owner",
+         "changes",
+         "verification",
+         "delivery",
+         "branch-link",
+         "commit-link",
+         "site-link",
+         "report-link"
+        ],
+        "frontHasCharacterId": false,
+        "frontHasTaskId": false,
+        "open": false
+       }
+      ],
+      "scrollW": 292,
+      "clientW": 292
+     }
+    }
+   },
+   "failedOpenTallGeometry": {
+    "contentLeft": 25,
+    "contentRight": 319,
+    "columnOverflow": [],
+    "cardOverflow": [],
+    "roleOverflow": [],
+    "sampledCards": 222,
+    "sampledRoles": 1322,
+    "ok": true
+   }
+  }
+ },
+ "_note": "归档时把每张样例卡的 goalText 截到 120 字（完整需求全文可达 7000 字，与结论无关的体积）；其余字段是探针原始读数。"
+}
