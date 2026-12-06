@@ -462,6 +462,119 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("180000", help_text)
         self.assertIn("缺省不发送", help_text)
 
+    # ── task_269：assign 透传 title（目标标题）──
+
+    def test_assign_passes_trimmed_title_verbatim(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "title": "熔断可观测口"})
+
+        code, stdout, _ = self.run_main(self.assign_argv(
+            "--title", "  熔断可观测口  ",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertEqual(args["title"], "熔断可观测口")
+        # 摘要行回显回执里的标题。
+        self.assertIn("title: 熔断可观测口", stdout)
+
+    def test_assign_title_changes_nothing_else_in_the_request_body(self):
+        with_title = self.server()
+        with_title.respond("stratix_driver_claim", {"changed": True})
+        with_title.respond("stratix_task_assign", {"task_id": "task_1", "title": "熔断可观测口"})
+        code, _, _ = self.run_main(self.assign_argv("--title", "熔断可观测口"), with_title)
+        self.assertEqual(code, 0)
+
+        without_title = self.server()
+        without_title.respond("stratix_driver_claim", {"changed": True})
+        without_title.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_title)
+        self.assertEqual(code, 0)
+
+        titled_args = dict(with_title.calls[1][1])
+        plain_args = dict(without_title.calls[1][1])
+        self.assertEqual(titled_args.pop("title"), "熔断可观测口")
+        # 其余键逐字一致（不多不少）。
+        self.assertEqual(titled_args, plain_args)
+
+    def test_assign_omits_title_key_by_default(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1", "title": None})
+
+        code, stdout, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省不发送 → 请求体里不出现 title 键。
+        self.assertNotIn("title", args)
+        self.assertIn("title: null", stdout)
+
+    def test_invalid_titles_exit_before_any_mcp_call(self):
+        cases = [
+            ("空白标题", "   "),
+            ("含换行", "熔断\n可观测口"),
+            ("81 个汉字", "熔" * 81),
+            ("81 个 emoji", "😀" * 81),
+        ]
+        for label, value in cases:
+            with self.subTest(case=label):
+                server = self.server()
+                discover = mock.Mock(return_value=server.url)
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", discover):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main(self.assign_argv("--title", value))
+                self.assertEqual(raised.exception.code, 2)
+                # 零副作用：既没 discover，也没 driver_claim / assign。
+                discover.assert_not_called()
+                self.assertEqual(server.calls, [])
+                self.assertEqual(stdout.getvalue(), "")
+
+    def test_title_is_rejected_for_non_assign_commands(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args, "--title", "熔断可观测口"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_result_summary_reports_goal_title_or_null(self):
+        server = self.server()
+        server.respond("stratix_task_result", {
+            "task_id": "task_1", "status": "completed", "goalTitle": "熔断可观测口",
+        })
+        code, stdout, stderr = self.run_main(["result", "--task-id", "task_1"], server)
+        self.assertEqual(code, 0)
+        self.assertIn("goal_title: 熔断可观测口", stderr)
+        # stdout 仍是纯 JSON（摘要行不污染结果信封的解析）。
+        self.assertEqual(json.loads(stdout)["goalTitle"], "熔断可观测口")
+
+        without = self.server()
+        without.respond("stratix_task_result", {"task_id": "task_1", "status": "completed"})
+        code, stdout, stderr = self.run_main(["result", "--task-id", "task_1"], without)
+        self.assertEqual(code, 0)
+        self.assertIn("goal_title: null", stderr)
+
+    def test_title_help_documents_semantics_and_code_point_cap(self):
+        # 多种终端宽度下都要能看到 --title 与「80 码点」的说明（help 文本会按宽度折行）。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--title", help_text)
+                self.assertIn("80 码点", help_text)
+
 
 if __name__ == "__main__":
     unittest.main()
