@@ -199,3 +199,14 @@ A、B 两项合同全部落地；越界改动 **0** 个文件；四条强制验�
 工具侧的容量守门与 core `assignTask` 现在用**同一组判定积木、同一份终态定义**（`dropSettledTasks` 实测为同一函数对象）⇒ 两边不可能再给出相反结论，2026-12-07 那个「重启后派单入口全死」的事故根因（前置守门把终态历史算进容量，命令根本没发到 core）被消除。
 
 报告人：织云 · `2026-12-06T23:26:52Z`
+
+## 父会话复核（寻迹，2026-12-07 07:30）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`，未从上游响应体回读）。派单 07:11 → 终态 07:27，约 16 分钟。
+- 派单方式（如实）：本单是在 MCP 派单入口被本缺陷堵死期间，经 Stratix 自己的 world-sync 命令面（与 HUD 同一条 `command.forward`）派出的 —— core 的 `assignTask` 腾了一个终态位子后建单成功，正好反证「core 会腾位子、堵的只是 MCP 工具的前置守门」。
+- Stratix 门禁实测（G2，专用实例）：受影响三套 + 架构铁律全绿；三段 typecheck 退出码 0；eslint 0 problems；`git diff --check` rc=0。
+- 父会话实跑（集成分支 `autopilot/task-277-task-capacity-guard-final` = `origin/master b1d73bf7` + 单提交 `3d1832e4`）：三段 typecheck 0；eslint 0 problems；受影响 + 架构铁律 6 套 **153/153**；**全量 jest：488 套通过（1 套既有 skip）、7660 条通过、0 失败**（`full-jest-277-3d1832e4.log`）。
+- 合同核对：
+  - **A 同一把尺子** ✓：前置守门改为 `scopeOf(state.activeInstanceId)` → `filterInstanceScope` → `dropSettledTasks(scoped, MAX_TASKS - 1)` → `kept.length >= MAX_TASKS` 才拒；`dropSettledTasks` 取自 `@stratix/task-engine`，`filterInstanceScope` / `scopeOf` 取自 core —— 没有第二份「什么算终态」。错误码、文案、hint 未变。
+  - **B 测试** ✓：事故复现（99 终态 + 1 在办 ⇒ 成功）、真的满了仍拒（100 在办 ⇒ 拒且零派单命令）、副本口径两组（别的副本的在办 / 终态都不占位）、边界（99 在办成功 / 100 在办拒）；既有断言 0 改动（测试文件只动了一行 import）。
+- **未验证项（如实）**：重启后的专用实例上经真源派一单读回 —— 要等没有在途任务时把服务重启到含本提交的 master 后做，届时回填 PR 评论。
