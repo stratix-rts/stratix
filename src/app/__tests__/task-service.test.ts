@@ -27,8 +27,12 @@ import type {
   WorldState,
 } from '../../core/types';
 import { MISSION_TITLE_PENDING } from '../../core/types';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import { DEFAULT_EXP_WEIGHTS } from '../services/exp-config';
+import { createNodeTaskContinuationStore } from '../services/persistence/task-continuation-store-node';
 import {
   buildResumedTaskPrompt,
   buildTaskPrompt,
@@ -50,8 +54,20 @@ import {
   type TaskService,
   type TaskTransportFactory,
 } from '../services/task-service';
+import type {
+  TaskContinuationEntry,
+  TaskContinuationRecord,
+  TaskContinuationStore,
+} from '../services/task-continuation-store';
 import { parseTaskArtifactsJson } from '../services/task-artifacts';
 import { createProjectContextProvider } from '../services/project-context';
+import type {
+  TaskWorkspaceLease,
+  TaskWorkspaceLeaseRef,
+  TaskWorkspaceLifecycle,
+  TaskWorkspacePrepareInput,
+  TaskWorkspaceSettleInput,
+} from '../services/task-workspace-lifecycle';
 
 // ============================================================================
 // 夹具
@@ -91,6 +107,8 @@ const detectedClaude: DetectedAgent = {
 interface SpawnRecord {
   readonly prompt: string;
   readonly options: SpawnOptions | undefined;
+  /** 这一轮用的是哪个 agent 种类（续段必须与重启前一致 ⇒ 断言点）。 */
+  readonly kind: AgentKind;
 }
 
 type Script = (record: SpawnRecord) => AsyncGenerator<TransportEvent>;
@@ -124,7 +142,7 @@ function makeFactory(scripts: Script[]): { factory: TaskTransportFactory; calls:
   let index = 0;
   const factory: TaskTransportFactory = (kind: AgentKind) => ({
     spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
-      const record: SpawnRecord = { prompt, options };
+      const record: SpawnRecord = { prompt, options, kind };
       calls.push(record);
       const script = scripts[Math.min(index, scripts.length - 1)];
       index += 1;
@@ -167,6 +185,15 @@ interface HarnessOptions {
   readonly missionTitle?: (missionId: string) => string | null;
   /** 标题回写口（@since v3.11，task_155）：把 worker 生成的标题写回任务单。 */
   readonly onMissionTitle?: (missionId: string, title: string) => void;
+  /**
+   * 审批续段的持久记录 store（@since task_249）；缺省 = 不注入
+   * （⇒ 旧降级：挂单只进内存，重启即丢）。
+   */
+  readonly continuationStore?: TaskContinuationStore;
+  /** worktree 租约托管器（@since task_249 恢复接缝用）；缺省 = 无隔离工作区。 */
+  readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
+  /** 派发 cwd 供给口（声明了 workspace 的任务必须有项目根）。 */
+  readonly cwdProvider?: (characterId?: string) => string | undefined;
 }
 
 interface Harness {
@@ -231,6 +258,9 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     notify: options.notify,
     missionTitle: options.missionTitle,
     onMissionTitle: options.onMissionTitle,
+    continuationStore: options.continuationStore,
+    workspaceLifecycle: options.workspaceLifecycle,
+    cwdProvider: options.cwdProvider,
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -249,11 +279,132 @@ function makeHarness(options: HarnessOptions = {}): Harness {
 
 let idSeq = 0;
 const harnessStops: Array<() => void> = [];
+const tempDirs: string[] = [];
+
+/** 临时数据目录（Node 落盘 store 用）。 */
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/**
+ * 内存版续段记录 store（@since task_249）：**跨 TaskService 实例共享** ⇒ 能模拟重启。
+ *
+ * why 要能塞"损坏记录"：`invalid` 槽直接给出 taskId + 原因，
+ *   用来验"损坏记录 ⇒ 诚实 failed、零 spawn"，不必每次都去改磁盘文件。
+ */
+interface MemoryContinuationStore extends TaskContinuationStore {
+  readonly records: Map<string, TaskContinuationRecord>;
+  readonly invalid: Map<string, string>;
+}
+
+function makeMemoryContinuationStore(): MemoryContinuationStore {
+  const records = new Map<string, TaskContinuationRecord>();
+  const invalid = new Map<string, string>();
+  return {
+    records,
+    invalid,
+    save(record: TaskContinuationRecord): void {
+      records.set(record.taskId, record);
+    },
+    remove(taskId: string): void {
+      records.delete(taskId);
+      invalid.delete(taskId);
+    },
+    get(taskId: string): TaskContinuationEntry | null {
+      const reason = invalid.get(taskId);
+      if (reason !== undefined) return { status: 'invalid', taskId, reason };
+      const record = records.get(taskId);
+      return record ? { status: 'ok', taskId, record } : null;
+    },
+    list(): readonly TaskContinuationEntry[] {
+      const broken = [...invalid.entries()].map(([taskId, reason]) =>
+        ({ status: 'invalid' as const, taskId, reason })
+      );
+      const valid = [...records.values()].map((record) =>
+        ({ status: 'ok' as const, taskId: record.taskId, record })
+      );
+      return [...broken, ...valid];
+    },
+  };
+}
+
+/** worktree 托管器打桩（@since task_249 恢复接缝用）：记录 prepare / restore / settle。 */
+interface FakeWorkspaceLifecycle extends TaskWorkspaceLifecycle {
+  readonly prepared: TaskWorkspacePrepareInput[];
+  readonly restored: TaskWorkspaceLeaseRef[];
+  readonly settled: TaskWorkspaceSettleInput[];
+  /** restore 的行为：ok = 找回同一条租约；null = 登记处找不到；throw = 读登记处炸了。 */
+  restoreMode: 'ok' | 'null' | 'throw';
+}
+
+function makeFakeWorkspaceLifecycle(): FakeWorkspaceLifecycle {
+  const prepared: TaskWorkspacePrepareInput[] = [];
+  const restored: TaskWorkspaceLeaseRef[] = [];
+  const settled: TaskWorkspaceSettleInput[] = [];
+  const base = {
+    cwd: '/tmp/fake-worktree',
+    branch: 'stratix/fake-task',
+    baseCommit: 'base-commit-1',
+    executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
+  };
+  const fake: FakeWorkspaceLifecycle = {
+    prepared,
+    restored,
+    settled,
+    restoreMode: 'ok',
+    prepare: async (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => {
+      prepared.push(input);
+      return {
+        ...base,
+        reviewDelivery: async () => null,
+        settle: async (settleInput: TaskWorkspaceSettleInput) => {
+          settled.push(settleInput);
+          return {
+            directory: base.cwd,
+            branch: base.branch,
+            headCommit: 'head-commit-1',
+            retained: true,
+            artifactDirectory: '/tmp/fake-artifacts',
+          };
+        },
+      };
+    },
+    restore: async (ref: TaskWorkspaceLeaseRef): Promise<TaskWorkspaceLease | null> => {
+      restored.push(ref);
+      if (fake.restoreMode === 'null') return null;
+      if (fake.restoreMode === 'throw') throw new Error('登记处读不出来');
+      return {
+        cwd: ref.directory,
+        branch: ref.branch,
+        baseCommit: ref.baseCommit,
+        executionEnvironment: ref.executionEnvironment,
+        reviewDelivery: async () => null,
+        settle: async (settleInput: TaskWorkspaceSettleInput) => {
+          settled.push(settleInput);
+          return {
+            directory: ref.directory,
+            branch: ref.branch,
+            headCommit: 'head-commit-1',
+            retained: true,
+            artifactDirectory: '/tmp/fake-artifacts',
+          };
+        },
+      };
+    },
+  };
+  return fake;
+}
 
 beforeEach(() => {
   idSeq = 0;
   resetBus();
   harnessStops.length = 0;
+});
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 afterEach(() => {
@@ -1362,7 +1513,7 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(h.persisted.filter((r) => r.status === 'awaiting_approval')).toHaveLength(0);
   });
 
-  test('重启丢失挂单（内存态）后被批准 → failed 兑底，不留无人驾驶的 running', async () => {
+  test('未接持久 store 的宿主（渲染侧降级，行为不变）：重启后批准 → failed 兑底，不留无人驾驶的 running', async () => {
     const h = makeHarness({ characters: [planFirstCharacter], scripts: [planRoundScript()] });
     const task = assign(h, '重构登录模块', 'ch-3');
     await flush();
@@ -1391,6 +1542,439 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(stored).toMatchObject({ status: 'failed', output: TASK_MSG_RESUME_LOST });
     expect(settled).toHaveLength(1);
     expect(factory.calls).toHaveLength(0); // 没有人真的续发
+  });
+});
+
+// ============================================================================
+// 审批续段跨重启恢复（task_249 / AGENT-AUTOLOOP P0-1）
+// ============================================================================
+
+/** 假的 @会话引用解析服务（引用块固定，便于断言"重讲时带上引用"）。 */
+const fakeReferences: import('../services/session-reference').SessionReferenceService = {
+  resolve: () => ({
+    ok: true,
+    block: '<引用会话 昨天那场>\n要点：登录页\n</引用会话>',
+    targetIds: ['sess-ref-1'],
+    invalid: [],
+  }),
+};
+
+describe('审批续段跨重启恢复（task_249）：挂单不再随进程一起消失', () => {
+  test('完整 TaskService 重建：批准只续发一次，kind/cwd/branch/baseCommit/session/引用/进程环境与重启前一致', async () => {
+    const dataDir = await tempDir('stratix-continuation-');
+    const store = createNodeTaskContinuationStore({ dataDir });
+    const lifecycle = makeFakeWorkspaceLifecycle();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+      references: fakeReferences,
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-3',
+      prompt: '重构登录模块',
+      workspace: { branch: 'stratix/fake-task', retain: true },
+    });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    // 挂起形成的同一拍：续段上下文已落盘（版本化记录）
+    const persisted = store.get(task!.id);
+    expect(persisted?.status).toBe('ok');
+    if (persisted?.status !== 'ok') throw new Error('续段记录未落盘');
+    expect(persisted.record).toMatchObject({
+      taskId: task!.id,
+      characterId: 'ch-3',
+      kind: 'claude-code',
+      sessionId: 'plan-sess-7',
+      referenceBlock: '<引用会话 昨天那场>\n要点：登录页\n</引用会话>',
+      prompt: '重构登录模块',
+      plan: '一、摸底。\n二、动手。',
+      state: 'awaiting_approval',
+    });
+    expect(persisted.record.workspaceLeaseRef).toMatchObject({
+      taskId: task!.id,
+      directory: '/tmp/fake-worktree',
+      branch: 'stratix/fake-task',
+      baseCommit: 'base-commit-1',
+      executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
+    });
+
+    // 模拟重启：停掉服务 A，新起一个 TaskService（同一持久 store + 同一 core 状态）
+    harnessStops.splice(0).forEach((stop) => stop());
+    const factory = makeFactory([
+      scripted(
+        { type: 'message', text: '续段完成' },
+        { type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7' }
+      ),
+    ]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+      references: fakeReferences,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+
+    // 重启后角色仍被审批占位（恢复出来的挂单）
+    expect(restarted.isBusy('ch-3')).toBe(true);
+
+    h.manager.approveTask(task!.id);
+    await flush();
+
+    // 只续发一次，且上下文与重启前一致
+    expect(factory.calls).toHaveLength(1);
+    const call = factory.calls[0];
+    expect(call.kind).toBe('claude-code');                    // kind 一致（不重新推导）
+    expect(call.prompt).toBe(TASK_APPROVAL_RESUME_PROMPT);   // 有 session → 只发短续段
+    expect(call.options?.sessionId).toBe('plan-sess-7');     // session 一致
+    expect(call.options?.cwd).toBe('/tmp/fake-worktree');    // cwd = 同一个 worktree
+    expect(call.options?.executionEnvironment).toEqual({
+      dataDir: '/tmp/fake-exec/data',
+      logDir: '/tmp/fake-exec/logs',
+    });
+
+    // 租约从登记处找回**同一个 active 租约**（不是新建第二套 worktree 管理）
+    expect(lifecycle.restored).toHaveLength(1);
+    expect(lifecycle.restored[0]).toMatchObject({
+      taskId: task!.id,
+      directory: '/tmp/fake-worktree',
+      branch: 'stratix/fake-task',
+      baseCommit: 'base-commit-1',
+    });
+
+    // 记录被消费（批准开始续段 ⇒ 凭据消失 ⇒ 中途崩溃由孤儿对账收尾，不二次续发）
+    expect(store.get(task!.id)).toBeNull();
+
+    // 终态：completed + 计划溯源
+    const stored = h.store.getState().tasks!.find((t) => t.id === task!.id);
+    expect(stored?.status).toBe('completed');
+    expect(stored?.output).toContain('续段完成');
+  });
+
+  test('恢复后没有可用 session → 用持久原 prompt + plan + 引用块重讲（不丢任务目标）', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [
+        scripted(
+          { type: 'message', text: '计划A\nPLAN_WAIT\n' },
+          { type: 'done', exitCode: 0, text: '计划A\nPLAN_WAIT\n', sessionId: null }
+        ),
+      ],
+      continuationStore: store,
+      references: fakeReferences,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    // 重启
+    harnessStops.splice(0).forEach((stop) => stop());
+    const factory = makeFactory([scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      references: fakeReferences,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+
+    h.manager.approveTask(task.id);
+    await flush();
+
+    expect(factory.calls).toHaveLength(1);
+    const prompt = factory.calls[0].prompt;
+    expect(factory.calls[0].options?.sessionId ?? null).toBeNull();
+    expect(prompt).toContain('参谋长');        // persona 重讲
+    expect(prompt).toContain('重构登录模块');  // 持久原 prompt
+    expect(prompt).toContain('计划A');         // 持久 plan
+    expect(prompt).toContain('要点：登录页');   // 持久 referenceBlock
+    expect(h.store.getState().tasks![0].status).toBe('completed');
+  });
+
+  test('恢复后同角色的新任务仍排队，续段到终态后才出队（不越过还等着批准的挂单）', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    // 重启
+    harnessStops.splice(0).forEach((stop) => stop());
+    const factory = makeFactory([
+      scripted({ type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7' }),
+      scripted({ type: 'done', exitCode: 0, text: '下一件事完成', sessionId: null }),
+    ]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+
+    // 重启后新派一条同角色任务 ⇒ 不得越过还等着批准的挂单
+    const queued = h.manager.assignTask({ characterId: 'ch-3', prompt: '下一件事' });
+    await flush();
+    expect(factory.calls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === queued!.id)?.status).toBe('queued');
+
+    // 批准 → 续段 → 终态后排队的下一条才出队
+    h.manager.approveTask(task.id);
+    await flush();
+    expect(factory.calls).toHaveLength(2);
+    expect(factory.calls[0].prompt).toBe(TASK_APPROVAL_RESUME_PROMPT);
+    expect(factory.calls[1].prompt).toContain('下一件事');
+    expect(h.store.getState().tasks!.find((t) => t.id === queued!.id)?.status).toBe('completed');
+  });
+
+  test('重复 / 并发批准只续发一次（续发闸 + 记录消费）', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript(), scripted({ type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7' })],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+
+    h.manager.approveTask(task.id);
+    // 外部驱动重放批准事件（重复 / 并发批准）：只续发一次
+    const running = h.store.getState().tasks!.find((t) => t.id === task.id)!;
+    emitWorldEvent({ type: 'task.approved', task: running });
+    emitWorldEvent({ type: 'task.approved', task: running });
+    await flush();
+
+    // 计划轮 + 一次续段（没有第二路）
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].prompt).toBe(TASK_APPROVAL_RESUME_PROMPT);
+    // 终态只落一次
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(1);
+    expect(h.store.getState().tasks!.find((t) => t.id === task.id)?.status).toBe('completed');
+  });
+
+  test('驳回：只收尾一次，续段记录随之消失', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript(), scripted({ type: 'done', exitCode: 0, text: '下一件事完成', sessionId: null })],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(store.records.has(task.id)).toBe(true);
+
+    // 占位期间排一条同角色任务（驳回后它才该接力开跑）
+    const queued = h.manager.assignTask({ characterId: 'ch-3', prompt: '下一件事' });
+    await flush();
+    expect(h.calls).toHaveLength(1); // 占位期间不抢跑
+
+    h.manager.rejectTask(task.id);
+    await flush();
+
+    // 记录被消费（驳回后不再"等着批准"）
+    expect(store.records.has(task.id)).toBe(false);
+    // 终态恰好一次
+    const failures = h.settled.filter((r) => r.id === task.id);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ status: 'failed', output: '计划被驳回' });
+    // 占位释放 ⇒ 排队的下一条已开跑（一次）
+    expect(h.calls).toHaveLength(2);
+    expect(h.store.getState().tasks!.find((t) => t.id === queued!.id)?.status).toBe('completed');
+  });
+
+  test('归属移动强制停止挂起任务：只收尾一次、记录随之消失', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+
+    const stop = await h.service.stopForAssignmentMove('ch-3');
+    expect(stop.taskId).toBe(task.id);
+    stop.release();
+    await flush();
+
+    expect(store.records.has(task.id)).toBe(false);
+    expect(h.settled.filter((r) => r.id === task.id)).toHaveLength(1);
+    expect(h.store.getState().tasks!.find((t) => t.id === task.id)?.status).toBe('failed');
+  });
+
+  test('续段记录损坏（坏 JSON）：零 transport spawn，任务诚实 failed 且原因可读', async () => {
+    const dataDir = await tempDir('stratix-continuation-broken-');
+    const store = createNodeTaskContinuationStore({ dataDir });
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    // 破坏落盘文件（模拟外部损坏 / 半截写入）
+    await writeFile(
+      path.join(dataDir, 'task-continuations', `${task.id}.json`),
+      '{ 这不是 JSON',
+      'utf8'
+    );
+
+    // 重启
+    harnessStops.splice(0).forEach((stop) => stop());
+    const factory = makeFactory([scripted({ type: 'done', exitCode: 0, text: '不该发生', sessionId: null })]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+    await flush();
+
+    const stored = h.store.getState().tasks!.find((t) => t.id === task.id)!;
+    expect(stored.status).toBe('failed');
+    expect(stored.output).toContain('审批续段记录不可用');
+    expect(stored.output).toContain('JSON');
+    expect(factory.calls).toHaveLength(0); // 零 spawn：损坏记录绝不自动续发
+  });
+
+  test('续段记录不可用（未知版本）：零 transport spawn，任务诚实 failed 且原因可读', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+
+    // 把落盘的记录换成"不可用"的一份（未知版本 / 缺字段都长这样）
+    store.records.delete(task.id);
+    store.invalid.set(task.id, '未知版本：99');
+
+    // 重启
+    harnessStops.splice(0).forEach((stop) => stop());
+    const factory = makeFactory([scripted({ type: 'done', exitCode: 0, text: '不该发生', sessionId: null })]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+    await flush();
+
+    const stored = h.store.getState().tasks!.find((t) => t.id === task.id)!;
+    expect(stored.status).toBe('failed');
+    expect(stored.output).toContain('审批续段记录不可用');
+    expect(stored.output).toContain('未知版本');
+    expect(factory.calls).toHaveLength(0);
+  });
+
+  test('worktree 租约恢复不了（登记处不一致）：零 transport spawn，任务诚实 failed 且原因可读', async () => {
+    const store = makeMemoryContinuationStore();
+    const lifecycle = makeFakeWorkspaceLifecycle();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-3',
+      prompt: '重构登录模块',
+      workspace: { branch: 'stratix/fake-task', retain: true },
+    });
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+    // 重启后登记处找不到那条 active 租约（被回收 / 登记不一致）
+    harnessStops.splice(0).forEach((stop) => stop());
+    lifecycle.restoreMode = 'null';
+    const factory = makeFactory([scripted({ type: 'done', exitCode: 0, text: '不该发生', sessionId: null })]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+
+    h.manager.approveTask(task!.id);
+    await flush();
+
+    const stored = h.store.getState().tasks!.find((t) => t.id === task!.id)!;
+    expect(stored.status).toBe('failed');
+    expect(stored.output).toContain('审批续段无法恢复');
+    expect(factory.calls).toHaveLength(0); // 换目录跑不是等价续段 ⇒ 宁可不跑
+  });
+
+  test('开机顺序：service.start 时 core 还是空的，之后世界才恢复 —— 首个入口前会水合，不丢挂单', async () => {
+    const store = makeMemoryContinuationStore();
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [planRoundScript()],
+      continuationStore: store,
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+    const awaitingSnapshot = h.store.getState().tasks![0];
+
+    // 模拟重启：core 先是空的（service 执行环先于 world snapshot / database restore 启动）
+    harnessStops.splice(0).forEach((stop) => stop());
+    h.store.setState((state) => ({ ...state, tasks: [] }));
+    const factory = makeFactory([
+      scripted({ type: 'done', exitCode: 0, text: '续段完成', sessionId: 'plan-sess-7' }),
+    ]);
+    const restarted: TaskService = createTaskService({
+      getState: () => h.store.getState(),
+      createTransport: factory.factory,
+      taskManager: h.manager,
+      continuationStore: store,
+      timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
+    });
+    harnessStops.push(restarted.start());
+
+    // start() 时 core 里还没有那条 awaiting 任务 ⇒ 还没恢复，但**不误判损坏**（任务没被误杀）
+    expect(restarted.isBusy('ch-3')).toBe(false);
+    expect(h.store.getState().tasks).toEqual([]);
+
+    // 世界恢复：awaiting 任务回到 core
+    h.store.setState((state) => ({ ...state, tasks: [awaitingSnapshot] }));
+    // 首个入口（isBusy）触发水合 ⇒ 占位回来了
+    expect(restarted.isBusy('ch-3')).toBe(true);
+
+    // 批准 ⇒ 续发一次（不因 start 过早而丢挂单）
+    h.manager.approveTask(task.id);
+    await flush();
+    expect(factory.calls).toHaveLength(1);
+    expect(factory.calls[0].prompt).toBe(TASK_APPROVAL_RESUME_PROMPT);
+    expect(h.store.getState().tasks!.find((t) => t.id === task.id)?.status).toBe('completed');
   });
 });
 

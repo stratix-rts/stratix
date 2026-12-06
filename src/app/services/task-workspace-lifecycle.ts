@@ -40,8 +40,35 @@ export interface TaskWorkspaceLease {
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
 }
 
+/**
+ * 租约的**可序列化引用**（@since task_249）：续段记录要跨重启保存"首轮用的那个 worktree"，
+ *   但租约本体带函数（reviewDelivery / settle）—— **不能序列化**。
+ *
+ * why 只存引用：够恢复出"同一个目录 / 同一个分支 / 同一个基点 / 同一份进程环境"，
+ *   而 reviewDelivery / settle 由 Node 实现**从 task-workspaces 登记处找回同一 active 租约**
+ *   后复用（幂等语义不变：终态只提交、保存、回收一次）。
+ *   不新建第二套 worktree 管理 —— 登记处仍是唯一真相源。
+ */
+export interface TaskWorkspaceLeaseRef {
+  readonly taskId: string;
+  /** worktree 目录（派发 cwd）。 */
+  readonly directory: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  /** 任务专属进程环境（数据目录 / 日志目录）。 */
+  readonly executionEnvironment: TaskExecutionEnvironment;
+}
+
 export interface TaskWorkspaceLifecycle {
   prepare(input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease>;
+  /**
+   * **恢复接缝**（@since task_249；可选方法）：从登记处找回**同一个 active 租约**。
+   *
+   * why 是可选方法：既有实现与单测里的 fake 不必被迫改（没有恢复能力 = 不支持恢复，
+   *   上层据此诚实失败，而不是假装租约还在）。
+   * 返回 null = 找不到可恢复的租约（登记处不一致 / 已回收）⇒ 上层不得自动续发。
+   */
+  restore?(ref: TaskWorkspaceLeaseRef): Promise<TaskWorkspaceLease | null>;
 }
 
 export function taskWorkspaceSettlementNotice(
