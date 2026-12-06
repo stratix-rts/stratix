@@ -85,6 +85,7 @@ import {
   type SpeechCopyPicker,
   type SpeechKey,
 } from '../../core/theme/bubble-copy';
+import type { PersonalityProfile } from '../../core/theme/personality';
 import type {
   Bounds,
   CharacterTask,
@@ -150,6 +151,7 @@ import {
   InstanceNameplate,
   type InstanceNameplateData,
 } from '../objects/instance-nameplate';
+import { completionLineFor, gestureCueFor } from '../objects/personality-cue';
 import { canEnterProject, ProjectOverviewLayer } from '../objects/project-overview-layer';
 import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';import { ReplayLayer } from '../objects/replay-layer';
 import { SelectionBox } from '../objects/selection-box';
@@ -340,6 +342,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private instanceView: ProjectInstanceView | null = null;
   /** 在办任务数（未终结的任务条数；null = 还没收到任务快照）。 */
   private activeTaskCount: number | null = null;
+  /**
+   * 人设个性档案索引（@since task_210_03_02）：角色 id → 口头禅 / 个性动作。
+   *
+   * 来源 = 桥接层转发的解析结果（bridge/bus-adapter 的 syncPersonalities）——
+   *   解析口径在 core/theme/personality.ts（唯一事实源），场景只存**引用**、不解析、不改写。
+   * why 是「演出镜像」不是第二份真相：真相在 core 的 WorldState.characters，
+   *   本字段只是「此刻这场戏里有哪些角色有个性」的投影（与 taskPhases 同一套路）。
+   */
+  private personalities: ReadonlyMap<string, PersonalityProfile> = new Map();
   private projectOverviewLayer: ProjectOverviewLayer | null = null;
 
   private dragMode: DragMode = 'none';
@@ -397,6 +408,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   视图 / 在办任务数都是**本副本**的投影，换副本就得清零。
     this.instanceView = null;
     this.activeTaskCount = null;
+    // 人设个性档案索引（@since task_210_03_02）：同样复位。
+    // why：桥接层是「变了才转发」，新桥的初值是空索引 ⇒ 若这一轮人设恰好是空的
+    //   （角色集体撤掉了口头禅 / 动作），它不会转发 ⇒ 场景若留着上一轮那份就会演出过期人设。
+    this.personalities = new Map();
     // 单位注册表：清 objects / restoredPositions / spawnCursor（已有析构方法，此前全仓无调用方）。
     this.units.destroy();
     // 任务表现板：清浮标（working / done / failed / awaiting 四态）。
@@ -709,6 +724,23 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
+   * 人设个性档案索引同步（@since task_210_03_02；由桥接层转发 state 通道的 characters）。
+   *
+   * why 只存引用：解析口径在 core（唯一事实源），场景不重写一份、不改写内容。
+   * why 不解析 persona 文本：persona 是自由文本，解析规则在 core/theme/personality.ts ——
+   *   world 再写一份 startsWith 就会慢慢漂移。
+   */
+  syncPersonalities(index: ReadonlyMap<string, PersonalityProfile>): void {
+    this.personalities = index;
+  }
+
+  /** 某角色的人设画像（没有这个角色 / 没有个性声明 → undefined）。 */
+  private personalityOf(characterId: string | null | undefined): PersonalityProfile | undefined {
+    if (!characterId) return undefined;
+    return this.personalities.get(characterId);
+  }
+
+  /**
    * 任务点的演出（@since v3.3，task_077 / DEMO-PLAN §4）：
    *   - 任务被**认领**（地基 → 施工）→ 3D 翻卡（背面灰 → 正面亮色 + 图标）；
    *   - 任务**完成**（→ 完工）→ 插旗（旗杆升起 + 旗面 Back.Out 弹性展开，旗子驻留）。
@@ -829,6 +861,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
               ? 'failed'
               : 'none';
       const transition = this.unitLayer.setTaskPhase(unitId, next, task.id);
+      // 人设个性动作（@since task_210_03_02）：角色声明了动作 + 此刻正是它的上演时刻
+      //   ⇒ 起一次叠加姿态（敬礼 / 转圈 / 挠头）。
+      // why 用 transition 卡一道：同一事件被事件路与快照路各送一次时只演一次。
+      const cue = gestureCueFor(this.personalityOf(task.characterId), phase, transition);
+      if (cue) this.unitLayer.triggerGesture(unitId, cue);
       // 完成演出（@since v3.3，task_075）：任务落到谁头上，谁就 squash → 跳 20px → 落地星尘。
       //   'unchanged' = 这单已经演过（快照路先到并演掉了）→ 不重复演。
       if (next === 'completed' && transition !== 'unchanged') {
@@ -863,7 +900,14 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       const next: UnitTaskPhase =
         view.phase === 'completed' && !this.unitLayer.hasTaskPhase(unit.id) ? 'none' : view.phase;
       const transition = this.unitLayer.setTaskPhase(unit.id, next, view.taskId);
-      if (transition === 'entered-completed') this.unitLayer.triggerCompleted(unit.id);
+      if (transition === 'entered-completed') {
+        this.unitLayer.triggerCompleted(unit.id);
+        // 人设个性动作（@since task_210_03_02）：快照路的完工跳变上也演一次转圈
+        //   （角色声明了「转圈」才有；其余动作在快照路不补演 ——
+        //   客户端不在场时不补演，保持既有口径：快照路只为 started / failed 不补演）。
+        const cue = gestureCueFor(this.personalityOf(unit.characterId), 'completed', transition);
+        if (cue) this.unitLayer.triggerGesture(unit.id, cue);
+      }
     }
   }
 
@@ -896,6 +940,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       // 完成 / 报错：任务结束 ⇒ 这个单位不再忙也不再思考（状态归零）。
       this.speechTrigger.setThinking(unit.id, false);
       this.speechTrigger.setBusy(unit.id, false);
+      // 完工台词（@since task_210_03_02）：角色声明了口头禅 ⇒ 说自己的那句（显式文案气泡）；
+      //   没声明 ⇒ 照旧走通用事件池文案（speak(unit.id, kind)）。
+      // why 只有 'complete' 走口头禅：口头禅是「收工」的话，报错时说它不合情境。
+      if (kind === 'complete') {
+        const line = completionLineFor(this.personalityOf(task.characterId));
+        if (line !== null) {
+          this.speechLayer.speakText(unit.id, line);
+          continue;
+        }
+      }
       this.speechLayer.speak(unit.id, kind);
     }
     // 事件气泡也是「有事发生」—— 闲置彩蛋的静默门槛看它。

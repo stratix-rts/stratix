@@ -63,6 +63,7 @@
 
 import Phaser from 'phaser';
 
+import type { PersonalityGestureKind } from '../../core/theme/personality';
 import type { Bounds, CharacterAppearance, UnitStatus } from '../../core/types';
 import { TaskPhaseBoard, type TaskPhaseTransition } from '../appearance/task-animation';
 import {
@@ -532,6 +533,21 @@ export class UnitLayer {
     const object = this.registry.get(unitId);
     if (!object) return;
     object.animation.triggerCompleted(this.scene.time.now);
+  }
+
+  /**
+   * 人设个性动作起拍（@since task_210_03_02）：敬礼 / 转圈 / 挠头。
+   *
+   * why 只搬运「演哪个动作」：动作的曲线 / 时长 / 降级口径全在
+   *   appearance/unit-animation.ts（唯一事实源），本层只把起拍时刻交给它。
+   * why 与完成演出正交：转圈（完工）与完成跳跃（收起工）要能同时出现，
+   *   动画控制器里是两个独立的瞬态槽（triggerGesture 不碰 completedAtMs）。
+   */
+  triggerGesture(unitId: string, kind: PersonalityGestureKind): void {
+    if (this.destroyed) return;
+    const object = this.registry.get(unitId);
+    if (!object) return;
+    object.animation.triggerGesture(kind, this.scene.time.now);
   }
 
   /**
@@ -1398,14 +1414,16 @@ export class UnitLayer {
       hovered: this.hovered.has(object.id),
       // 任务相位（task_141）：完成相位的 TTL 在这里惰性到期 → 演完回静息。
       taskPhase: this.taskPhases.phaseFor(object.id, now),
+      // 动效降级（@since task_210_03_02）：人设个性动作是**运动** ⇒ 降级时给静态峰值帧。
+      reducedMotion: this.reducedMotion,
     };
     const pose = object.animation.pose(ctx, now);
 
-    // —— rig 变换 ——
-    node.rig.rotation = Phaser.Math.DegToRad(pose.leanDeg);
+    // —— rig 变换（人设个性动作以**叠加姿态**的方式写进来；gesture 为 null 时逐字节同旧）——
+    node.rig.rotation = Phaser.Math.DegToRad(pose.leanDeg + (pose.gesture?.tiltDeg ?? 0));
     node.rig.x = pose.tremorOffsetX + pose.shakeOffsetX;
-    node.rig.y = pose.bobOffsetY + pose.jumpOffsetY;
-    node.rig.scaleX = pose.scaleX * pose.hoverScale;
+    node.rig.y = pose.bobOffsetY + pose.jumpOffsetY + (pose.gesture?.offsetY ?? 0);
+    node.rig.scaleX = pose.scaleX * pose.hoverScale * (pose.gesture?.flipX ?? 1);
     node.rig.scaleY = pose.scaleY * pose.hoverScale;
 
     // —— 脸部（眨眼 / 天线）——

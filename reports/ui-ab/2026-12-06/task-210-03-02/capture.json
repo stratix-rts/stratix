@@ -1,0 +1,88 @@
+{
+  "task": "task_210_03_02",
+  "date": "2026-12-06",
+  "branch": "autopilot/task-210-03-02-personality-wiring",
+  "purpose": "记录人设口头禅 / 个性动作**接线层**的机器可读证据：每个场景的输入（人设行 + 事件相位）与期望输出（演了哪个手势 / 说了哪句台词）。",
+  "method": "接线层在 node 环境真跑真测（真实 core/bus + 真实 createWorldBridge + 真 BattlefieldScene，私有表现层用假件替换）：断言「谁在什么时候被调到」。",
+  "verification": {
+    "command": "npx jest --runInBand src/world/__tests__/personality-index.test.ts src/world/__tests__/personality-cue.test.ts src/world/__tests__/personality-wiring.test.ts",
+    "exitCode": 0,
+    "summary": "Test Suites: 3 passed / 3 total；Tests: 46 passed / 46 total"
+  },
+  "scenarios": {
+    "started-salute": {
+      "title": "开工 + 敬礼",
+      "input": {
+        "characterId": "c1",
+        "personaLines": ["个性动作：敬礼"],
+        "eventPhase": "started",
+        "taskId": "t1"
+      },
+      "expected": {
+        "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "salute" }],
+        "unitLayer.triggerCompleted": [],
+        "speechLayer.speakText": [],
+        "speechLayer.speak": [{ "unitId": "u1", "kind": "working" }]
+      },
+      "notes": "同一个事件再来一次时 transition = unchanged ⇒ 不再演（只演一次）。"
+    },
+    "completed-twirl-catchphrase": {
+      "title": "完工 + 转圈 + 口头禅",
+      "input": {
+        "characterId": "c1",
+        "personaLines": ["口头禅：收工", "个性动作：转圈"],
+        "eventPhase": "completed",
+        "taskId": "t1"
+      },
+      "expected": {
+        "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "twirl" }],
+        "unitLayer.triggerCompleted": ["u1"],
+        "speechLayer.speakText": [{ "unitId": "u1", "text": "收工" }],
+        "speechLayer.speak": []
+      },
+      "notes": "口头禅只在 complete 分支生效；报错（error）仍走通用事件池文案。转圈与完成跳跃是两个正交瞬态，可同时出现。"
+    },
+    "failed-scratch": {
+      "title": "搞砸 + 挠头",
+      "input": {
+        "characterId": "c1",
+        "personaLines": ["个性动作：挠头"],
+        "eventPhase": "failed",
+        "taskId": "t1"
+      },
+      "expected": {
+        "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "scratch" }],
+        "unitLayer.triggerCompleted": [],
+        "speechLayer.speakText": [],
+        "speechLayer.speak": [{ "unitId": "u1", "kind": "error" }]
+      },
+      "notes": "started / completed 相位对挠头都不触发（动作与事件一一对应）。"
+    },
+    "snapshot-completed-twirl": {
+      "title": "快照路的完工跳变（远程壳口径）",
+      "input": {
+        "characterId": "c1",
+        "personaLines": ["个性动作：转圈"],
+        "source": "state 通道快照（scene.syncTasks）",
+        "taskStatus": "completed",
+        "priorPhase": "running（此前已有相位 ⇒ 确有跳变）"
+      },
+      "expected": {
+        "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "twirl" }],
+        "unitLayer.triggerCompleted": ["u1"]
+      },
+      "notes": "首次同步（无前相位）不补演；快照路不为 started / failed 补演（客户端不在场时不补演）。"
+    }
+  },
+  "gestureEventMatrix": {
+    "salute": { "started": "salute", "completed": null, "failed": null, "awaiting_approval": null },
+    "twirl": { "started": null, "completed": "twirl", "failed": null, "awaiting_approval": null },
+    "scratch": { "started": null, "completed": null, "failed": "scratch", "awaiting_approval": null }
+  },
+  "uiAbReview": {
+    "status": "not_performed",
+    "reason": "A/B 截图与真看图裁决由副驾完成；本文件不含图像结论。",
+    "screenshots": [],
+    "verdict": null
+  }
+}
