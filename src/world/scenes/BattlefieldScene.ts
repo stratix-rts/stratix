@@ -291,6 +291,23 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   /** 回放镜头落位是否已排期（一帧只排一次）。 */
   private replayFocusScheduled = false;
   /**
+   * 回放镜头落位的定时器句柄（@since task_210_04，M1④）。
+   * why 要留句柄：原来只记了一个「已排期」标志 ⇒ 退场/清场时**取消不掉**那个
+   *   delayedCall，它会在下一帧把镜头拉到已经退掉的回放位置（画面回不到工作界面）。
+   */
+  private replayFocusTimer: Phaser.Time.TimerEvent | null = null;
+  /**
+   * 回放表现是否冻结（@since task_210_04，M1④）：暂停拍把化身动画与镜头补间一起定格。
+   * why 单独一份：镜头归场景管、化身归层管，两边都得知道冻没冻（各自只管一半会漂）。
+   */
+  private replayPaused = false;
+  /**
+   * 回放镜头补间句柄（@since task_210_04）：暂停时冻结它、退场时取消它。
+   * why 与 cameraTween 分开记：cameraTween 是「全场镜头补间」这一位，
+   *   暂停只该冻结**回放自己发起的**那一条，不该冻住用户手动拖出来的镜头。
+   */
+  private replayCameraTween: Phaser.Tweens.Tween | null = null;
+  /**
    * 拖拽平移的目标中心（世界坐标，**未钳制**）—— 橡皮筋的真相。
    * why 单独记一份：钳制后的中心丢了「用户想拉到哪」的信息，越界量就无从算起。
    */
@@ -386,6 +403,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.taskFx.clearAll();
     // 回放表现板：清化身 / 相位 / 占位（拖动回放时的那次 reset 走的是同一份清场逻辑）。
     this.replayBoard.reset();
+    // 回放控制态（@since task_210_04）：冻结标记与未落地的镜头一并复位（场景复用 ⇒ 不能带残留）。
+    this.replayPaused = false;
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
     // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
@@ -985,18 +1006,20 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   所以用 `replay:<characterId>` 当说话方 id，位置由回放化身给（锚点覆盖）。
    */
   syncReplayBeat(beat: ReplayBeat): void {
+    // 控制拍（@since task_210_04，M1④）：pause / resume / exit —— 只动表现层，
+    //   绝不碰真实单位 / 任务相位 / 总线（控制拍不进回放态板 ⇒ 不产生化身）。
+    if (beat.control) {
+      if (beat.control === 'pause') this.setReplayPaused(true);
+      else if (beat.control === 'resume') this.setReplayPaused(false);
+      else this.exitReplayPresentation();
+      return;
+    }
     if (beat.kind === 'reset') {
-      for (const avatar of this.replayBoard.list()) {
-        const anchorId = replayAnchorId(avatar.characterId);
-        this.speechLayer.clearUnit(anchorId);
-        this.speechLayer.clearAnchor(anchorId);
-      }
-      this.replayBoard.reset();
-      this.replayLayer.clear();
-      this.replayBubbleTick = 0;
-      // 回放插的旗子跟着收（画面要回到那一刻的样子，不是那一刻 + 后来）。
-      this.taskFxLayer.clearFlagsWithPrefix('replay:');
-      this.buildingLayer.clearHighlight();
+      // 清场（seek / load 的清场语义）：顺手把「还没落地的镜头」与「在飞的镜头」收掉 ——
+      //   否则拖动时间轴后镜头还会自己飞到上一轮的位置（语义也不该混成「每次 seek 回全景」）。
+      this.cancelReplayFocus();
+      this.cancelReplayCameraTween();
+      this.clearReplayStage();
       return;
     }
     const avatar = this.replayBoard.apply(beat);
@@ -1038,6 +1061,78 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
+   * 清场（@since task_210_04）：化身、回放气泡、插的旗子、建筑高亮一并收掉。
+   * why 抽出来：reset（seek / load）与 exit（退场）都要它 —— 两者的差别只在镜头，
+   *   画面收尾口径必须**只有一份**（两份必然漂）。
+   */
+  private clearReplayStage(): void {
+    for (const avatar of this.replayBoard.list()) {
+      const anchorId = replayAnchorId(avatar.characterId);
+      this.speechLayer.clearUnit(anchorId);
+      this.speechLayer.clearAnchor(anchorId);
+    }
+    this.replayBoard.reset();
+    this.replayLayer.clear();
+    this.replayBubbleTick = 0;
+    // 回放插的旗子跟着收（画面要回到那一刻的样子，不是那一刻 + 后来）。
+    this.taskFxLayer.clearFlagsWithPrefix('replay:');
+    this.buildingLayer.clearHighlight();
+  }
+
+  /**
+   * 冻结 / 解冻回放表现（@since task_210_04，M1④）。
+   * 冻结范围：化身动画（ReplayLayer）+ 进行中的回放镜头补间 + 帧末聚焦（待落位的镜头）。
+   * why 不冻结整个 scene：真实单位 / 任务 / 总线照常走 —— 只冻结「演示回放」这一层。
+   */
+  private setReplayPaused(paused: boolean): void {
+    const changed = this.replayPaused !== paused;
+    this.replayPaused = paused;
+    this.replayLayer.setPaused(paused);
+    if (!changed) return;
+    if (paused) {
+      // 在飞的镜头补间定格；帧末聚焦（还没落地的那一拍）也按住不落地。
+      this.replayCameraTween?.pause();
+      if (this.replayFocusTimer) this.replayFocusTimer.paused = true;
+      return;
+    }
+    this.replayCameraTween?.resume();
+    if (this.replayFocusTimer) this.replayFocusTimer.paused = false;
+    // 冻结期间攒下的落位点：恢复时补上（暂停期间镜头不许自己动）。
+    if (this.replayFocusTarget) this.scheduleReplayFocus();
+  }
+
+  /** 取消未执行的帧末落位（退场 / 清场时）：否则它会在下一帧把镜头拉到旧位置。 */
+  private cancelReplayFocus(): void {
+    this.replayFocusTarget = null;
+    this.replayFocusScheduled = false;
+    this.replayFocusTimer?.remove(false);
+    this.replayFocusTimer = null;
+  }
+
+  /** 取消进行中的回放镜头补间（退场 / 清场时）。 */
+  private cancelReplayCameraTween(): void {
+    const tween = this.replayCameraTween;
+    this.replayCameraTween = null;
+    if (!tween) return;
+    tween.remove();
+    if (this.cameraTween === tween) this.cameraTween = null;
+  }
+
+  /**
+   * 退场（@since task_210_04，M1④）：Esc 退出演示时把现场收干净 ——
+   *   清化身 / 气泡 / 旗子 / 建筑高亮，取消未执行的帧末聚焦与在飞的镜头补间，镜头回全景。
+   * why 与 reset 分开：reset 是「回到某个时刻」（seek / load 的清场），exit 是「退出回放」——
+   *   语义混在一起就会出现「每次拖动时间轴都回全景」的怪事。
+   */
+  private exitReplayPresentation(): void {
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
+    this.clearReplayStage();
+    this.setReplayPaused(false);
+    this.syncCameraOverview();
+  }
+
+  /**
    * M0 Atlas 双击项目格：推进到项目基地；若项目有当前任务，直接落在真实建筑上并高亮。
    * 找不到任务建筑时退到角色，再退到世界中心，不伪造地块坐标。
    */
@@ -1069,17 +1164,36 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    */
   private focusReplay(position: Point): void {
     this.replayFocusTarget = position;
+    // 冻结中（@since task_210_04）：镜头不许自己动 —— 落位点攒着，恢复时再补。
+    if (this.replayPaused) return;
+    this.scheduleReplayFocus();
+  }
+
+  /**
+   * 帧末合并落位（perf：一帧多拍只落一次）。
+   * @since task_210_04：定时器句柄留档 ⇒ 退场 / 清场时能取消它。
+   */
+  private scheduleReplayFocus(): void {
     if (this.replayFocusScheduled) return;
     this.replayFocusScheduled = true;
-    this.time.delayedCall(0, () => {
+    this.replayFocusTimer = this.time.delayedCall(0, () => {
       this.replayFocusScheduled = false;
+      this.replayFocusTimer = null;
       const target = this.replayFocusTarget;
       this.replayFocusTarget = null;
       if (!target) return;
+      if (this.replayPaused) {
+        // 落位途中被冻结 ⇒ 攒着，恢复时再落（暂停 = 画面完全定格）。
+        this.replayFocusTarget = target;
+        return;
+      }
       // 跟随镜头让位（两处镜头控制不能同时开 —— 同手动优先的口径）。
       this.releaseDirector();
       this.releaseFollow();
-      this.tweenCameraTo({ center: { x: target.x, y: target.y }, zoom: CAMERA_METRICS.demoFocusZoom });
+      this.replayCameraTween = this.tweenCameraTo({
+        center: { x: target.x, y: target.y },
+        zoom: CAMERA_METRICS.demoFocusZoom,
+      });
     });
   }
 
@@ -1485,7 +1599,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * why 自己插值而不直接补间相机属性：相机位姿要过一遍钳制（camera-math），
    *   中间帧也得落在边界内 —— 补间相机 scroll 会绕过钳制。
    */
-  private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): void {
+  private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): Phaser.Tweens.Tween {
     if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
     this.cameraTween?.remove();
     const from = this.view.current;
@@ -1505,13 +1619,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
           zoom: lerp(from.zoom, target.zoom, k),
         });
       },
-      onComplete: () => {
+      onComplete: (tween: Phaser.Tweens.Tween) => {
         this.cameraTween = null;
+        // 回放自己发起的补间到此为止（别留一条死引用给暂停/退场去动）。
+        if (this.replayCameraTween === tween) this.replayCameraTween = null;
         // 补间途中的位姿被桥接层的合并窗口吞掉了最后一个 —— 收尾补发一次
         // （小地图视野框要落在最终位姿上，不然它会停在半路）。
         this.scheduleCameraFlush();
       },
     });
+    return this.cameraTween;
   }
 
   /**
@@ -1698,6 +1815,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.speechLayer.clearAnchor(replayAnchorId(avatar.characterId));
     }
     this.replayBoard.reset();
+    // 回放控制态（@since task_210_04）：未落地的聚焦定时器与在飞的镜头补间一并回收（幂等）。
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
+    this.replayPaused = false;
     this.warmthTimer?.remove(false);
     this.warmthTimer = null;
     this.cameraTween?.remove();

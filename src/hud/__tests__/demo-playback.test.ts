@@ -34,7 +34,7 @@ describe('demo playback element', () => {
     jest.useRealTimers();
   });
 
-  function mount() {
+  function mount(options: { port?: { load: jest.Mock } } = {}) {
     let enabled = true;
     const listeners = new Set<(value: boolean) => void>();
     const demo: DemoPlaybackModePort = {
@@ -46,7 +46,7 @@ describe('demo playback element', () => {
     document.body.appendChild(host);
     const mounted = mountDemoPlayback(host, {
       demo,
-      port: { load: jest.fn(async () => data) },
+      port: options.port ?? { load: jest.fn(async () => data) },
       emitBeat: jest.fn(),
       enterInstance: jest.fn(async () => undefined),
       characterName: () => 'DOM Agent',
@@ -54,6 +54,11 @@ describe('demo playback element', () => {
     element = mounted.element;
     unmount = () => { mounted.unmount(); host.remove(); };
     return { demo, host };
+  }
+
+  /** 面板内某个角色的节点（shadow DOM 里查）。 */
+  function role<T extends HTMLElement>(name: string): T | null {
+    return element?.shadowRoot?.querySelector<T>(`[data-role="${name}"]`) ?? null;
   }
 
   test('真实终态到达最后一拍才显示战报，字段与信封一致', async () => {
@@ -79,5 +84,135 @@ describe('demo playback element', () => {
     expect(demo.enabled).toBe(false);
     expect(element!.hidden).toBe(true);
     expect(element!.controller?.state.data).toBeNull();
+  });
+
+  /**
+   * 空态 / 读取失败（@since task_210_04，M1④）：两种「没有可播的东西」各有明确说法，
+   * 而且**控制条不出现**（空态时给一堆禁用按钮只会让人以为坏了）。
+   */
+  test('空态：文案说清「还没读到任务」，控制条不出现', () => {
+    mount();
+    const status = role<HTMLElement>('status');
+    expect(status?.textContent).toContain('空态');
+    expect(status?.dataset.tone).toBe('info');
+    expect(role<HTMLElement>('controls')?.hidden).toBe(true);
+    expect(role<HTMLButtonElement>('play')?.disabled).toBe(true);
+    expect(role<HTMLButtonElement>('load')?.textContent).toBe('读取并回放');
+  });
+
+  test('读取失败：错误原文可见且标红，控制条不出现', async () => {
+    mount({ port: { load: jest.fn(async () => { throw new Error('会话不可用'); }) } });
+    await expect(element!.load('task_dom')).resolves.toBe(false);
+    const status = role<HTMLElement>('status');
+    expect(status?.textContent).toContain('会话不可用');
+    expect(status?.dataset.tone).toBe('error');
+    expect(role<HTMLElement>('controls')?.hidden).toBe(true);
+    // 失败后可重试：读取按钮恢复可用
+    expect(role<HTMLButtonElement>('load')?.disabled).toBe(false);
+  });
+
+  /**
+   * 播放中 / 已暂停 / 已结束（@since task_210_04）：按钮说的必须是它真会做的事，
+   * 而且 disabled / aria 状态可测（面板写着「已暂停」而画面在动 = 两份真相）。
+   */
+  test('播放中 / 已暂停 / 已结束：按钮文案与 disabled、aria 都随状态走', async () => {
+    mount();
+    await expect(element!.load('task_dom')).resolves.toBe(true);
+
+    // 播放中
+    let play = role<HTMLButtonElement>('play')!;
+    let pause = role<HTMLButtonElement>('pause')!;
+    expect(element!.controller?.state.status).toBe('playing');
+    expect(play.textContent).toBe('播放中');
+    expect(play.disabled).toBe(true);
+    expect(play.getAttribute('aria-label')).toBe('播放中');
+    expect(pause.disabled).toBe(false);
+    expect(pause.getAttribute('aria-label')).toBe('暂停回放');
+    expect(role<HTMLElement>('status')?.textContent).toContain('播放中');
+
+    // 已暂停（游标保留，按钮改成「继续播放」）
+    element!.controller?.pause();
+    expect(element!.controller?.state.status).toBe('paused');
+    play = role<HTMLButtonElement>('play')!;
+    pause = role<HTMLButtonElement>('pause')!;
+    expect(play.textContent).toBe('继续播放');
+    expect(play.disabled).toBe(false);
+    expect(pause.disabled).toBe(true);
+    expect(role<HTMLElement>('status')?.textContent).toContain('已暂停');
+    expect(role<HTMLElement>('controls')?.dataset.state).toBe('paused');
+
+    // 已结束（按钮改成「重新播放」）—— 先从暂停恢复，再让它播完
+    element!.controller?.play();
+    expect(element!.controller?.state.status).toBe('playing');
+    jest.advanceTimersByTime(1400 * 6);
+    expect(element!.controller?.state.status).toBe('finished');
+    play = role<HTMLButtonElement>('play')!;
+    expect(play.textContent).toBe('重新播放');
+    expect(play.disabled).toBe(false);
+    expect(role<HTMLElement>('status')?.textContent).toContain('已结束');
+  });
+
+  /**
+   * 长文本不撑破控制条（@since task_210_04）：长文案靠 CSS 截断 / 换行，
+   * **不靠丢字** —— 状态行仍带着完整原文（可复制、可读屏）。
+   */
+  test('长文本：状态行保留完整原文，靠样式截断/换行而不撑破控制条', async () => {
+    const longWarning = '会'.repeat(400);
+    mount({
+      port: {
+        load: jest.fn(async () => ({ ...data, warning: longWarning })),
+      },
+    });
+    await expect(element!.load('task_dom')).resolves.toBe(true);
+    const status = role<HTMLElement>('status')!;
+    expect(status.textContent).toContain(longWarning);
+    expect(status.dataset.tone).toBe('warning');
+    // 截断/换行由样式负责（jsdom 不做布局 ⇒ 断言样式规则本身）。
+    const css = element!.shadowRoot?.querySelector('style')?.textContent ?? '';
+    expect(css).toMatch(/\.status\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.controls \.btn\s*\{[^}]*text-overflow:\s*ellipsis/);
+    expect(css).toMatch(/\.stage-name\s*\{[^}]*text-overflow:\s*ellipsis/);
+  });
+
+  /**
+   * 大数据量（@since task_210_04）：沿用 24 过程拍硬顶 —— 控制条**不随拍数增长**
+   * （按钮组是固定几个），只把总数显示在计数上。
+   */
+  test('大数据量：沿用 24 拍硬顶，控制条不随拍数膨胀', async () => {
+    const many = Array.from({ length: 100 }, (_, index) => ({
+      at: 2000 + index,
+      kind: 'work' as const,
+      characterId: 'ch_dom',
+      taskId: 'task_dom',
+      label: `施工 ${index}`,
+      sessionId: 's',
+    }));
+    mount({ port: { load: jest.fn(async () => ({ ...data, entries: [...data.entries, ...many] })) } });
+    await expect(element!.load('task_dom')).resolves.toBe(true);
+
+    const steps = element!.controller?.state.steps ?? [];
+    expect(steps.length).toBeLessThanOrEqual(27);
+    // 控制条是固定几个控件：拍数再多也不多长节点
+    const controls = role<HTMLElement>('controls')!;
+    expect(controls.children.length).toBe(5);
+    expect(role<HTMLElement>('step-count')?.textContent).toBe(`1 / ${steps.length}`);
+  });
+
+  /**
+   * Esc 的归属（@since task_210_04）：输入框持焦时 Esc 归输入框（既有优先级不回退），
+   * 焦点离开后 Esc 仍退出演示 —— 归属跟着焦点走，不是把 Esc 整体禁掉。
+   */
+  test('Esc 在输入框持焦时归输入框；焦点离开后仍能退出演示', () => {
+    const { demo } = mount();
+    const input = role<HTMLInputElement>('task-id')!;
+    input.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(demo.enabled).toBe(true);
+    expect(element!.hidden).toBe(false);
+
+    input.blur();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(demo.enabled).toBe(false);
+    expect(element!.hidden).toBe(true);
   });
 });
