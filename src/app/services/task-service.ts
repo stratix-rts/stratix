@@ -426,6 +426,37 @@ export interface RateLimitChannelView {
   readonly generation: number;
 }
 
+/**
+ * 通道的**只读清单条目**（@since task_264）—— 观察口的对外形状。
+ *
+ * why 是清单而不是裸视图：一条通道（channel）可能承载**多个** kind
+ *   （配额分组时同组共用一条通道）⇒ 只给 kind + 状态是不够的 ——
+ *   读口必须能说清「这条通道上有谁」。
+ */
+export interface RateLimitChannelSummary {
+  /** 通道键（分组 = 组内首个成员；未分组 = kind 本身）。 */
+  readonly key: AgentKind;
+  /** 落在这条通道上的全部 kind（未分组 = `[key]`）。 */
+  readonly kinds: readonly AgentKind[];
+  /** 既有观察口的状态（status / cooldownUntil / failures / quotaFailures / lastKind / generation）。 */
+  readonly view: RateLimitChannelView;
+}
+
+/**
+ * 限流熔断的**只读快照**（@since task_264）—— 读口唯一的数据形状。
+ *
+ * why 只是一份投影：不新增第二份状态 —— quotaGroups 是**配置**（回显），
+ *   channels 是**既有熔断器**的投影，now 是读这一刻的时刻。
+ */
+export interface TaskRateLimitSnapshot {
+  /** 解析后的配额分组（未配置 = `[]`）。 */
+  readonly quotaGroups: readonly (readonly AgentKind[])[];
+  /** 已经建出来的通道（没建过 = `[]`，如实不编造）。 */
+  readonly channels: readonly RateLimitChannelSummary[];
+  /** 读这一刻的时刻（ms 时间戳；与冷却剩余同一时钟口径）。 */
+  readonly now: number;
+}
+
 /** 准入结果：允许（带世代号）/ 拒绝（带原因与剩余冷却）。 */
 export interface RateLimitAdmission {
   readonly allowed: boolean;
@@ -471,6 +502,24 @@ export interface RateLimitBreaker {
   ): void;
   /** 观察口。 */
   stateOf(kind: AgentKind): RateLimitChannelView;
+  /**
+   * 观察口：**通道清单**（@since task_264）—— 已经建出来的那些通道。
+   *
+   * 口径：
+   *   - **懒建语义**：只列真正创建过的通道（`stateFor` 建过的）——
+   *     列清单**不得**顺手把没碰过的 kind 也建出来（否则「清单里有几条」就是假的）；
+   *   - **一条通道 = 一组 kind**：分组时（task_260）同组共用一条通道 ⇒
+   *     清单项必须带 `kinds`（这条通道上有谁），否则读口说不清「封的是哪几条路」；
+   *   - 按通道键排序（稳定序 ⇒ 读口输出可 diff）。
+   */
+  list(): readonly RateLimitChannelSummary[];
+  /**
+   * 观察口：**解析后的配额分组**（@since task_264）—— 原样回显构造期解析出的分组。
+   *
+   * why 要回显：读口得让人知道「这些通道为什么会共用」——
+   *   清单只给通道不给分组，就没法区分「分组共用」与「各管各的」。
+   */
+  quotaGroups(): readonly (readonly AgentKind[])[];
 }
 
 /** 通道内部态（可变）。 */
@@ -558,6 +607,11 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const groupChannel = new Map<AgentKind, AgentKind>();
   /** 通道键 → 组员（用于拒绝文案里的分组标签）。 */
   const groupMembers = new Map<AgentKind, readonly AgentKind[]>();
+  /**
+   * 解析后的分组（@since task_264）—— 读口回显用（不另存第二份状态：
+   *   这里存的就是上面登记表**推导**出来的分组，构造期一次算清）。
+   */
+  const parsedQuotaGroups: (readonly AgentKind[])[] = [];
 
   /**
    * 登记配额分组（构造期校验 —— 违反即抛，**不静默忽略**）。
@@ -590,6 +644,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     const key = unique[0];
     for (const member of unique) groupChannel.set(member, key);
     groupMembers.set(key, unique);
+    parsedQuotaGroups.push(unique);
   }
 
   const stateFor = (kind: AgentKind): RateLimitChannel => {
@@ -736,19 +791,50 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     state.lastKind = 'transient';
   };
 
+  /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
+  const viewOf = (state: RateLimitChannel): RateLimitChannelView => ({
+    status: state.status,
+    cooldownUntil: state.cooldownUntil,
+    failures: state.failures,
+    quotaFailures: state.quotaFailures,
+    ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
+    generation: state.generation,
+  });
+
   const stateOf = (kind: AgentKind): RateLimitChannelView => {
     const state = stateFor(kind);
-    return {
-      status: state.status,
-      cooldownUntil: state.cooldownUntil,
-      failures: state.failures,
-      quotaFailures: state.quotaFailures,
-      ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
-      generation: state.generation,
-    };
+    return viewOf(state);
   };
 
-  return { admit, settle, stateOf };
+  /**
+   * 通道清单（@since task_264）—— **只列已经建出来的通道**。
+   *
+   * why 直接遍历 `channels` 而不是拿 AGENT_KINDS 逐个问一遍：
+   *   `stateFor` 是**懒建**（第一次碰到才建通道）⇒ 遍历全部 kind 会把
+   *   没碰过的 kind 也建出来 ⇒ 「清单里有几条」就成了假话。
+   *
+   * why `kinds` 取组员而不是 `[key]`：
+   *   分组时（task_260）一条通道承载**整组** kind ⇒ 读口必须说得清这条通道封了谁。
+   */
+  const list = (): readonly RateLimitChannelSummary[] => {
+    const summaries: RateLimitChannelSummary[] = [];
+    for (const [key, channel] of channels) {
+      summaries.push({
+        key,
+        kinds: groupMembers.get(key) ?? [key],
+        view: viewOf(channel),
+      });
+    }
+    // 按通道键排序（字符串序）⇒ 读口输出稳定、可 diff。
+    summaries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return summaries;
+  };
+
+  /** 解析后的分组（@since task_264）—— 回显构造期解析出的分组（拷贝一份，防外部改坏内部态）。 */
+  const quotaGroups = (): readonly (readonly AgentKind[])[] =>
+    parsedQuotaGroups.map((group) => [...group]);
+
+  return { admit, settle, stateOf, list, quotaGroups };
 }
 
 /**
@@ -1311,6 +1397,15 @@ export interface TaskService {
    * @param reason 停止原因（人话；写进失败原因 ⇒ 审计可见；超长按上限截断）。
    */
   stopTask(taskId: string, reason: string): Promise<TaskStopOutcome>;
+  /**
+   * **限流熔断的只读快照**（@since task_264）—— 读口（HTTP / 调试）唯一的数据面。
+   *
+   * 口径：
+   *   - **只投影，不另存**：分组是**配置**（回显），通道是**既有熔断器**的投影，
+   *     `now` 是读这一刻的时刻 ⇒ 读口看到的永远是熔断器的真实状态；
+   *   - **没有通道 = `[]`**：没建过的通道不编（宁可空着，也不假装有一条通的）。
+   */
+  rateLimitSnapshot(): TaskRateLimitSnapshot;
 }
 
 export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
@@ -1364,6 +1459,53 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   }
   const breaker = createRateLimitBreaker(breakerOptions);
 
+  /**
+   * 熔断器的时钟（@since task_264）—— 与 breaker 内部用的是**同一个**。
+   *
+   * why 必须同源：读口（日志 / 快照）要把 `cooldownUntil`（绝对时刻）换算成
+   *   「还剩多少毫秒」⇒ 必须用熔断器自己的时钟；拿 Date.now 换算，
+   *   在注入了可控时钟的单测里会算出巨大值/负数 ⇒ 读出来的数是假的。
+   */
+  const breakerNow = breakerOptions.now ?? ((): number => Date.now());
+
+  /**
+   * 熔断观测日志（@since task_264）—— **只在宿主给了 logger 时**才打。
+   *
+   * why 单独一个口子而不是复用 `logger` 变量：熔断的两条观测日志是**结构化**的
+   *   （kind / 分类 / 毫秒 / 任务号），是给读口与人看的现场记录；
+   *   缺省静默 ⇒ Electron 渲染侧（不接 logger）行为**逐字不变**。
+   */
+  const logRateLimit = (line: string): void => {
+    if (!deps.logger) return;
+    deps.logger(line);
+  };
+
+  /**
+   * 通道剩余冷却毫秒（@since task_264）—— 拿不到就返回 undefined（**不编 0**）。
+   *
+   * why 会拿不到：通道压根没开闸（closed ⇒ 没有冷却点），
+   *   或这一轮结算被换代保护丢弃（迟到的旧终态）
+   *   ⇒ 这时「剩余 0」是**假话**，日志里应写 unknown。
+   */
+  const cooldownRemainingMs = (kind: AgentKind): number | undefined => {
+    const view = breaker.stateOf(kind);
+    if (view.cooldownUntil <= 0) return undefined;
+    const remaining = view.cooldownUntil - breakerNow();
+    return remaining > 0 ? remaining : undefined;
+  };
+
+  /**
+   * 限流熔断的**只读快照**（@since task_264）—— 读口的唯一数据面。
+   *
+   * why 只投影不另存：分组是**配置**（回显），通道是**既有熔断器**的投影，
+   *   `now` 是读这一刻的时刻 ⇒ 读口看到的永远是熔断器的真实状态。
+   */
+  const rateLimitSnapshot = (): TaskRateLimitSnapshot => ({
+    quotaGroups: breaker.quotaGroups(),
+    channels: breaker.list(),
+    now: breakerNow(),
+  });
+
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
   /** 正在执行的角色集合（并发 1 的执行纪律；core 侧另有状态机兜底）。 */
@@ -1378,7 +1520,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   }
   /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
   const activeRuns = new Map<string, ActiveTaskRun>();
-  /** kind → transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
+  /** kind → **真实** transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
   const transports = new Map<AgentKind, TaskTransportPort>();
 
   /**
@@ -1461,19 +1603,33 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 熔断包装：把真实 transport 包一层**按 kind 共享**的限流闸（@since task_246）。
+   * 熔断包装：把真实 transport 包一层**按通道共享**的限流闸（@since task_246）。
    *
    * why 包在 transportFor（唯一取 transport 的地方）：闸必须对**所有**派发路径生效
    *   （首发 runTask 与审批续段 runContinuation 都走这里），
-   *   且闸的状态随「按 kind 缓存的 transport」一起活着 —— 同 kind 的下一个任务
+   *   且闸的状态随熔断器活着 —— 同通道的下一个任务
    *   在冷却期内**不创建 CLI 进程**就快速失败。
+   *
+   * why 每次派发**现包**（不缓存包好的那一个）：熔断的观测日志要指名
+   *   **是哪条任务**（task_264）⇒ 闸必须带上本轮的 taskId
+   *   ⇒ 包好的闸不能是「按 kind 缓存的那一个」。
+   *   闸的**状态**在 breaker 上（按通道共享）⇒ 现包不影响熔断语义；
+   *   被缓存的仍是**真实 transport**（省一次工厂往返，行为不变）。
    */
-  const wrapWithRateLimitBreaker = (kind: AgentKind, real: TaskTransportPort): TaskTransportPort => ({
+  const wrapWithRateLimitBreaker = (
+    kind: AgentKind,
+    real: TaskTransportPort,
+    taskId: string
+  ): TaskTransportPort => ({
     async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
       const admission = breaker.admit(kind);
       if (!admission.allowed) {
         // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
         logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
+        // 观测日志（@since task_264）：结构化的一行 —— 谁被拒了 / 什么分类 / 还剩多久。
+        logRateLimit(
+          `[task-service] 熔断快速失败 kind=${kind} 分类=${admission.rateLimitKind ?? 'unknown'} 剩余=${admission.retryAfterMs === undefined ? 'unknown' : `${admission.retryAfterMs}ms`} 任务=${taskId}`
+        );
         yield {
           type: 'error',
           message: admission.message ?? '上游限流，通道已熔断',
@@ -1492,6 +1648,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         if (settled) return;
         settled = true;
         breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
+        if (outcome !== 'rate_limited') return;
+        // 观测日志（@since task_264）：结构化的一行 —— 谁被限了 / 什么分类 / 冷却多久。
+        // 冷却毫秒取**熔断器此刻的真实冷却剩余**；取不到（没开闸 / 迟到终态）写 unknown，
+        //   **绝不编 0**（0 会被读成「没有冷却」，那是假话）。
+        const cooldown = cooldownRemainingMs(kind);
+        logRateLimit(
+          `[task-service] 限流结算 kind=${kind} 分类=${rateLimit?.rateLimitKind ?? 'transient'} 冷却=${cooldown === undefined ? 'unknown' : `${cooldown}ms`} 任务=${taskId}`
+        );
       };
       try {
         for await (const event of real.spawn(prompt, options)) {
@@ -1516,12 +1680,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     },
   });
 
-  const transportFor = (kind: AgentKind): TaskTransportPort => {
-    const cached = transports.get(kind);
-    if (cached) return cached;
-    const created = wrapWithRateLimitBreaker(kind, deps.createTransport(kind));
-    transports.set(kind, created);
-    return created;
+  /**
+   * 取 transport（唯一取 transport 的地方）—— 闸在这里套上。
+   *
+   * @param taskId 本轮任务号（@since task_264）：熔断日志要指名是哪条任务。
+   */
+  const transportFor = (kind: AgentKind, taskId: string): TaskTransportPort => {
+    let real = transports.get(kind);
+    if (!real) {
+      real = deps.createTransport(kind);
+      transports.set(kind, real);
+    }
+    return wrapWithRateLimitBreaker(kind, real, taskId);
   };
 
   /** 落库（fire-and-forget）：抛错只记日志 —— 历史完整性不绑架任务执行回路。 */
@@ -2375,7 +2545,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const cwd = workspaceLease?.cwd ?? sourceCwd;
 
     try {
-      const transport = transportFor(kind);
+      const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动（transport 已就位）。
       recorder.step(task.id, '执行开始', `agent=${kind}`);
       // sessionId 恒 null：常规任务会话一次性，不复用聊天会话也不跨任务续接（见文件头「会话隔离」）。
@@ -2517,7 +2687,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     let output = '';
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     try {
-      const transport = transportFor(kind);
+      const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
@@ -2842,6 +3012,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
     stopTask,
+
+    // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
+    rateLimitSnapshot,
 
     stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
       assignmentHolds.add(characterId);

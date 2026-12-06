@@ -63,6 +63,7 @@ import { createDriverRoutes } from './api/routes/drivers';
 import lraRoutes from './api/routes/lra';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
 import { createPreferencesRoutes } from './api/routes/preferences';
+import { createRateLimitRoutes } from './api/routes/rate-limit';
 import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
@@ -387,6 +388,9 @@ export async function startGatewayService(
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
   app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
+  // 限流熔断的只读读口（@since task_264）：把熔断器当前状态摊平成 JSON。
+  //   taskService 未附着 ⇒ 挂一个恒回 503「服务未接」的实例（如实说没接，不冒充空列表）。
+  app.use('/api/rate-limit', createRateLimitRoutes({ taskService: service.taskService }));
   // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
   //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
   //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。

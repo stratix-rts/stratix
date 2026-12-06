@@ -201,8 +201,11 @@ export interface StratixServiceOptions {
    */
   readonly persistSession?: SessionPersistPort;
   /**
-   * 日志口（可选）。缺省 = console.warn —— 只用于「未接任务执行环」那条提示
-   * （其余端口缺席即静默，与 app 层各服务的缺省口径一致）。
+   * 日志口（可选）。缺省 = console.warn —— 用于「未接任务执行环」那条提示；
+   * 给了还会**透传给 task-service**（@since task_264）——
+   *   熔断的「结算 / 快速失败」观测行要走同一个口子出得来；
+   *   没给 = task-service 保持缺省静默（不往 console 乱喷）。
+   * 其余端口缺席即静默，与 app 层各服务的缺省口径一致。
    */
   readonly logger?: (line: string) => void;
   /**
@@ -466,6 +469,13 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         }),
       store,
       taskManager: task,
+      // 日志口（@since task_264）：把 service 的**真实** logger 交给 task-service ——
+      //   缺了这一条，task-service 的 `[task-service]` 观测行（包括熔断的
+      //   「结算」「快速失败」两行）在 service 进程里**一条都出不来**
+      //   （没人接 ⇒ 缺省静默 ⇒ 熔断现场永远看不见）。
+      // 口径：显式给了 taskExecution.logger 就用显式的；没给才用 service 自己的 logger；
+      //   两者都缺 = 不给 ⇒ task-service 保持缺省静默（不往 console 乱喷）。
+      logger: options.taskExecution.logger ?? options.logger,
       resolveCharacter: options.taskExecution.resolveCharacter ?? options.resolveCharacter,
       // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话
       // （LITE 两事件，见 app/services/task-service.ts 文件头）。
