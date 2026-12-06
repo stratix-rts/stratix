@@ -9,8 +9,11 @@ import {
   localFileHref,
   RECENT_COMPLETED_LIMIT,
   resolveTaskBoard,
+  TASK_BOARD_TITLE_MAX,
   taskBoardChangesLabel,
   taskBoardColumn,
+  taskBoardTimeLabel,
+  taskBoardTitle,
   taskBoardVerificationLabel,
 } from '../panels/task-board-catalog';
 import {
@@ -101,14 +104,20 @@ function taskOf(result: TaskResultEnvelope, prompt = `目标 ${result.taskId}`):
   };
 }
 
-function stateWith(results: readonly TaskResultEnvelope[]): WorldState {
+function stateWith(
+  results: readonly TaskResultEnvelope[],
+  prompts: Readonly<Record<string, string>> = {},
+  omitTasks: readonly string[] = [],
+): WorldState {
   return {
     units: [{ id: 'u-neo', characterId: 'ch_neo', name: 'Neo', status: 'idle', missionId: null, power: 1 }],
     missions: [],
     selection: { unitIds: [], previewUnitIds: [], revision: 0 },
     characters: [{ id: 'ch_neo', name: 'Neo', persona: '', level: 1, experience: 0 }],
     notices: [], links: [], messages: [],
-    tasks: results.map((result) => taskOf(result)),
+    tasks: results
+      .filter((result) => !omitTasks.includes(result.taskId))
+      .map((result) => taskOf(result, prompts[result.taskId] ?? `目标 ${result.taskId}`)),
     projects: [{ id: 'spx_alpha', name: 'Alpha', description: '', formatVersion: 1 }],
     projectInstances: [{
       instanceId: 'wsp_alpha', projectId: 'spx_alpha', path: '/tmp/alpha', title: 'Alpha 工作区',
@@ -153,6 +162,47 @@ describe('任务看板纯投影', () => {
     expect(card.verificationLabel).toBe('4 passed / 0 failed · exit 0');
     expect(card.result.workspace?.branch).toBe('stratix/task_six');
     expect(card.result.artifacts.reportPath).toBe('/tmp/task_six/report.md');
+  });
+
+  test('卡片正面标签只含显示名；需求全文仍原样保留在 goal', () => {
+    const result = envelope('task_six', 'completed');
+    const card = resolveTaskBoard([result], stateWith([result])).columns.completed.cards[0]!;
+    // 正向标签不含任何 ID —— ID 只在详情里出现。
+    expect(card.ownerLabel).toBe('Neo · Alpha 工作区');
+    expect(card.ownerLabel).not.toContain('ch_neo');
+    expect(card.ownerLabel).not.toContain('wsp_alpha');
+    // 短标题是机械推导出来的，全文一个字都没改。
+    expect(card.title).toBe('目标 task_six');
+    expect(card.goal).toBe('目标 task_six');
+  });
+
+  test('短标题按渐进披露规则从需求全文推导，不编造', () => {
+    expect(TASK_BOARD_TITLE_MAX).toBe(80);
+    expect(taskBoardTitle('你是 Stratix worker，执行 task_264（R1）。只允许在当前独立 worktree 工作；禁止 push。'))
+      .toBe('你是 Stratix worker，执行 task_264（R1）');
+    expect(taskBoardTitle('## 目标：补齐看板单测\n正文另起一行')).toBe('目标：补齐看板单测');
+    expect(taskBoardTitle('- 1、先修再测。后续不计')).toBe('先修再测');
+    expect(taskBoardTitle('字'.repeat(100))).toBe(`${'字'.repeat(80)}…`);
+    expect(taskBoardTitle('')).toBe('');
+  });
+
+  test('时间标签取 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是未记录', () => {
+    expect(taskBoardTimeLabel(null)).toBe('未记录');
+    expect(taskBoardTimeLabel(new Date(2026, 11, 6, 23, 5).getTime())).toBe('2026-12-06 23:05');
+    const result = envelope('timed', 'completed');
+    const base = stateWith([result]);
+    const at = new Date(2026, 11, 6, 23, 5).getTime();
+    const withTask = (patch: Partial<CharacterTask>): WorldState => ({
+      ...base,
+      tasks: [{ ...base.tasks![0]!, ...patch }],
+    });
+    expect(resolveTaskBoard([result], withTask({ endedAt: at })).columns.completed.cards[0]?.timeLabel)
+      .toBe('2026-12-06 23:05');
+    expect(resolveTaskBoard([result], withTask({ startedAt: at })).columns.completed.cards[0]?.timeLabel)
+      .toBe('2026-12-06 23:05');
+    expect(resolveTaskBoard([result], withTask({ createdAt: at })).columns.completed.cards[0]?.timeLabel)
+      .toBe('2026-12-06 23:05');
+    expect(resolveTaskBoard([result], null).columns.completed.cards[0]?.timeLabel).toBe('未记录');
   });
 
   test('没有 core 元数据时目标回退到编排段摘要，再回退 taskId', () => {
@@ -222,7 +272,11 @@ function fakePort(results: readonly TaskResultEnvelope[]): TaskBoardReadPort & {
   };
 }
 
-async function mountHarness(results: readonly TaskResultEnvelope[]): Promise<Harness> {
+async function mountHarness(
+  results: readonly TaskResultEnvelope[],
+  prompts: Readonly<Record<string, string>> = {},
+  omitTasks: readonly string[] = [],
+): Promise<Harness> {
   const commands: HudCommand[] = [];
   const subscribers = new Set<(state: WorldState) => void>();
   const port = fakePort(results);
@@ -231,7 +285,7 @@ async function mountHarness(results: readonly TaskResultEnvelope[]): Promise<Har
     dispatch: (command) => { commands.push(command); },
     subscribe: (handler) => {
       subscribers.add(handler);
-      handler(stateWith(results));
+      handler(stateWith(results, prompts, omitTasks));
       return () => { subscribers.delete(handler); };
     },
   };
@@ -263,26 +317,112 @@ describe('任务看板组件', () => {
   afterEach(() => { harness?.unmount(); harness = null; });
 
   test('真实信封形状渲染四列，进行中默认展开，其余折叠计数', async () => {
+    const longPrompt = '目标 q。这是需求全文的第二句，不应铺在卡片正面。';
     const results = [envelope('q', 'queued'), envelope('r', 'running'), envelope('done', 'completed'), envelope('bad', 'failed')];
-    harness = await mountHarness(results);
+    harness = await mountHarness(results, { q: longPrompt });
     const root = harness.panel.shadowRoot!;
     expect(root.querySelectorAll('[data-role="column"]')).toHaveLength(4);
     expect(root.querySelector<HTMLDetailsElement>('[data-column="running"]')?.open).toBe(true);
     for (const id of ['queued', 'completed', 'failed']) {
       expect(root.querySelector<HTMLDetailsElement>(`[data-column="${id}"]`)?.open).toBe(false);
     }
-    const front = root.querySelector('[data-task-card="done"] [data-role="card-front"]')!;
+    // 全字段卡片正面：六个事实位齐备，但只有短标题，没有需求全文，也没有 ID。
+    const front = root.querySelector('[data-task-card="q"] [data-role="card-front"]')!;
     for (const role of ['goal', 'owner', 'status', 'changes', 'verification', 'delivery']) {
       expect(front.querySelector(`[data-role="${role}"]`)).not.toBeNull();
     }
-    expect(front.textContent).toContain('目标 done');
-    expect(front.textContent).toContain('Neo · ch_neo');
-    expect(front.textContent).toContain('Alpha 工作区 · wsp_alpha');
+    expect(front.querySelector('[data-role="goal"]')?.textContent).toBe('目标 q');
+    expect(front.querySelector('[data-role="goal"]')?.getAttribute('title')).toBe(longPrompt);
+    expect(front.textContent).not.toContain('这是需求全文的第二句');
+    expect(front.textContent).not.toContain('ch_neo');
+    expect(front.textContent).not.toContain('wsp_alpha');
+    expect(front.querySelector('[data-role="owner"]')?.textContent).toContain('Neo · Alpha 工作区');
     expect(front.textContent).toContain('+12/-3');
     expect(front.textContent).toContain('4 passed / 0 failed');
-    expect(front.textContent).toContain('stratix/done');
-    expect(front.textContent).toContain('bbbbbbbbbbbb');
     expect(front.querySelectorAll('[draggable="true"]')).toHaveLength(0);
+  });
+
+  test('「已完成」列默认紧凑行：正面只有状态 / 标题 / 验证 / 时间四个事实位', async () => {
+    const results = [envelope('done', 'completed')];
+    harness = await mountHarness(results);
+    const root = harness.panel.shadowRoot!;
+    expect(root.querySelector('[data-task-card="done"]')?.classList.contains('card--row')).toBe(true);
+    const front = root.querySelector('[data-task-card="done"] [data-role="card-front"]')!;
+    const roles = Array.from(front.querySelectorAll('[data-role]'))
+      .map((node) => node.getAttribute('data-role'))
+      .sort();
+    expect(roles).toEqual(['goal', 'status', 'time', 'verification']);
+    expect(front.querySelector('[data-role="status"]')?.textContent).toBe('已完成');
+    expect(front.querySelector('[data-role="goal"]')?.textContent).toBe('目标 done');
+    expect(front.querySelector('[data-role="verification"]')?.textContent).toBe('4 passed / 0 failed · exit 0');
+    expect(front.querySelector('[data-role="time"]')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(front.textContent).not.toContain('ch_neo');
+    expect(front.textContent).not.toContain('wsp_alpha');
+  });
+
+  test('展开已完成卡片：详情补齐事实段、标识段与需求全文', async () => {
+    const results = [envelope('done', 'completed')];
+    harness = await mountHarness(results);
+    const detail = await expand(harness.panel, 'done');
+    const facts = detail.querySelector('[data-role="detail-facts"]')!;
+    expect(facts.textContent).toContain('+12/-3');
+    expect(facts.textContent).toContain('Neo · ch_neo');
+    expect(facts.textContent).toContain('Alpha 工作区 · wsp_alpha');
+    expect(facts.querySelector('[data-role="branch-link"]')?.textContent).toBe('stratix/done');
+    expect(facts.querySelector('[data-role="commit-link"]')?.getAttribute('title')).toBe('b'.repeat(40));
+    const identity = detail.querySelector('[data-role="detail-identity"]')!;
+    expect(identity.querySelector('[data-role="task-id"]')?.textContent).toBe('done');
+    expect(identity.textContent).toContain('ch_neo');
+    expect(identity.textContent).toContain('wsp_alpha');
+    expect(detail.querySelector('[data-role="prompt-full"]')).not.toBeNull();
+    expect(detail.querySelector('[data-role="prompt-text"]')?.textContent).toBe('目标 done');
+  });
+
+  test('复制 Task ID：成功写「已复制」，缺剪贴板与失败都如实写「复制失败」', async () => {
+    const results = [envelope('done', 'completed')];
+    harness = await mountHarness(results);
+    const detail = await expand(harness.panel, 'done');
+    const writeText = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      detail.querySelector<HTMLButtonElement>('[data-action="copy-id"]')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(writeText).toHaveBeenCalledWith('done');
+      expect(detail.querySelector('[data-role="copy-result"]')?.textContent).toBe('已复制');
+
+      // 剪贴板接口不存在时如实报失败，绝不谎称已复制。
+      Reflect.deleteProperty(navigator, 'clipboard');
+      detail.querySelector<HTMLButtonElement>('[data-action="copy-id"]')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(detail.querySelector('[data-role="copy-result"]')?.textContent).toMatch(/^复制失败/);
+
+      // 剪贴板拒绝时也要如实报失败原因。
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: jest.fn().mockRejectedValue(new Error('剪贴板被拒绝')) },
+        configurable: true,
+      });
+      detail.querySelector<HTMLButtonElement>('[data-action="copy-id"]')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(detail.querySelector('[data-role="copy-result"]')?.textContent).toBe('复制失败：剪贴板被拒绝');
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  test('快照里没有这条任务的 prompt 时只说未记录，不拿段摘要冒充需求全文', async () => {
+    const results = [envelope('orphan', 'completed', {
+      segments: [{
+        source: 'atlas_dispatch', requestId: 'r', segmentId: 's', instanceId: null,
+        characterId: null, taskId: 'orphan', status: 'completed', summary: '信封里的目标', dependsOnTaskId: null,
+      }],
+    })];
+    harness = await mountHarness(results, {}, ['orphan']);
+    const detail = await expand(harness.panel, 'orphan');
+    expect(detail.querySelector('[data-role="prompt-full"]')).toBeNull();
+    expect(detail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照，未记录');
+    // 正面标题仍然是从需求全文机械推导的，不编造。
+    expect(harness.panel.shadowRoot?.querySelector('[data-task-card="orphan"] [data-role="goal"]')?.textContent)
+      .toBe('信封里的目标');
   });
 
   test('完成视图游标翻页后，第 21 条起进历史而不是被批量上限截掉', async () => {

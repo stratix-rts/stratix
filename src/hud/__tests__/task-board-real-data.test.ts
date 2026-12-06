@@ -155,12 +155,15 @@ test('真实任务渲染四列，卡片字段与 GET /result 一致，展开可�
     expect(panel.model.columns.completed.count).toBe(1);
     expect(panel.model.columns.failed.count).toBe(1);
     const front = panel.shadowRoot?.querySelector('[data-task-card="task_done"] [data-role="card-front"]');
+    // 「已完成」列默认紧凑行：正面只有状态 / 标题 / 验证 / 时间四个事实位。
+    expect(panel.shadowRoot?.querySelector('[data-task-card="task_done"]')?.classList.contains('card--row')).toBe(true);
+    const frontRoles = Array.from(front?.querySelectorAll('[data-role]') ?? [])
+      .map((node) => node.getAttribute('data-role'))
+      .sort();
+    expect(frontRoles).toEqual(['goal', 'status', 'time', 'verification']);
     expect(front?.querySelector('[data-role="status"]')?.textContent).toBe('已完成');
-    expect(front?.querySelector('[data-role="changes"]')?.textContent).toContain(`+${done!.changes.files.reduce((sum, file) => sum + (file.added ?? 0), 0)}/-${done!.changes.files.reduce((sum, file) => sum + (file.removed ?? 0), 0)}`);
     expect(front?.querySelector('[data-role="verification"]')?.textContent).toContain('2 passed / 0 failed · 1 skipped');
-    expect(front?.querySelector('[data-role="branch-link"]')?.textContent).toBe(done!.workspace!.branch);
-    expect(front?.querySelector('[data-role="commit-link"]')?.getAttribute('title')).toBe(done!.workspace!.headCommit);
-    expect(front?.querySelector('[data-role="site-link"]')?.getAttribute('title')).toBe(done!.workspace!.path);
+    expect(front?.querySelector('[data-role="time"]')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 
     const card = panel.shadowRoot?.querySelector<HTMLDetailsElement>('[data-task-card="task_done"]')!;
     card.querySelector('summary')?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
@@ -174,6 +177,15 @@ test('真实任务渲染四列，卡片字段与 GET /result 一致，展开可�
     expect(detail?.querySelector('[data-role="diff-link"]')?.getAttribute('title')).toBe(done!.artifacts.diffPath);
     expect(detail?.querySelector('[data-role="diff-files"]')?.textContent).toContain('tracked.txt');
     expect(detail?.querySelector('[data-role="diff-files"]')?.textContent).toContain('new.txt');
+    // 改动量与交付链接迁到展开后的事实段（紧凑行正面不再铺这些字段）。
+    const facts = detail?.querySelector('[data-role="detail-facts"]');
+    expect(facts?.querySelector('[data-role="fact-changes"]')?.textContent).toContain(`+${done!.changes.files.reduce((sum, file) => sum + (file.added ?? 0), 0)}/-${done!.changes.files.reduce((sum, file) => sum + (file.removed ?? 0), 0)}`);
+    expect(facts?.querySelector('[data-role="branch-link"]')?.textContent).toBe(done!.workspace!.branch);
+    expect(facts?.querySelector('[data-role="commit-link"]')?.getAttribute('title')).toBe(done!.workspace!.headCommit);
+    expect(facts?.querySelector('[data-role="site-link"]')?.getAttribute('title')).toBe(done!.workspace!.path);
+    // 标识段与需求全文只在详情里出现。
+    expect(detail?.querySelector('[data-role="detail-identity"] [data-role="task-id"]')?.textContent).toBe('task_done');
+    expect(detail?.querySelector('[data-role="prompt-text"]')?.textContent).toBe(records[3]!.prompt);
   } finally {
     unmount?.();
     restoreDom();

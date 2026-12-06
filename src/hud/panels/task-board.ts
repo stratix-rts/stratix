@@ -72,6 +72,50 @@ function renderChangeFile(file: TaskResultFile): string {
   return `<li data-file="${escapeHtml(file.path)}"><code>${escapeHtml(file.path)}</code><span>${added} / ${removed}</span></li>`;
 }
 
+/** 交付链接：分支 / commit / 现场 / 报告。卡片正面与详情的事实段共用这一份。 */
+function renderDelivery(card: TaskBoardCardModel): string {
+  const { result } = card;
+  const workspace = result.workspace;
+  const commit = workspace?.headCommit ?? workspace?.wipCommit ?? null;
+  const branch = workspace?.branch ?? null;
+  const branchPart = branch && workspace
+    ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="branch-link" title="${escapeHtml(branch)}">${escapeHtml(branch)}</a>`
+    : '<span class="muted">分支未记录</span>';
+  const commitPart = commit && workspace
+    ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="commit-link" title="${escapeHtml(commit)}">${escapeHtml(shortCommit(commit))}</a>`
+    : '<span class="muted">commit 未记录</span>';
+  const sitePath = workspace?.path ?? result.artifacts.rescueDir;
+  return `${branchPart}${commitPart}${fileLink(sitePath, '现场', 'site-link')}${fileLink(result.artifacts.reportPath, '报告', 'report-link')}`;
+}
+
+/**
+ * 事实段：承接 / 项目 / 改动 / 验证 / 交付。
+ *
+ * 全字段卡片正面与卡片详情共用这一个渲染函数（scope 决定 data-role 命名与承接是否拆分），
+ * 不复制粘贴出第二份事实实现。
+ */
+function renderFacts(card: TaskBoardCardModel, scope: 'front' | 'detail'): string {
+  const agent = escapeHtml(card.agentLabel);
+  const project = escapeHtml(card.projectLabel);
+  const delivery = renderDelivery(card);
+  if (scope === 'front') {
+    // 正面只显示名：ID 不上正面（详情里才给 ID）。
+    return [
+      `<span class="meta fact" data-role="owner"><span class="fact-label">承接</span><span>${escapeHtml(card.ownerLabel)}</span></span>`,
+      `<span class="meta fact" data-role="changes"><span class="fact-label">改动</span><span>${escapeHtml(card.changesLabel)}</span></span>`,
+      `<span class="meta fact verification" data-role="verification"><span class="fact-label">验证</span><span>${escapeHtml(card.verificationLabel)}</span></span>`,
+      `<span class="delivery fact" data-role="delivery"><span class="fact-label">交付</span>${delivery}</span>`,
+    ].join('');
+  }
+  return [
+    `<div class="meta fact" data-role="fact-agent"><span class="fact-label">承接</span><span>${agent}</span></div>`,
+    `<div class="meta fact" data-role="fact-project"><span class="fact-label">项目</span><span>${project}</span></div>`,
+    `<div class="meta fact" data-role="fact-changes"><span class="fact-label">改动</span><span>${escapeHtml(card.changesLabel)}</span></div>`,
+    `<div class="meta fact verification" data-role="fact-verification"><span class="fact-label">验证</span><span>${escapeHtml(card.verificationLabel)}</span></div>`,
+    `<div class="delivery fact" data-role="fact-delivery"><span class="fact-label">交付</span>${delivery}</div>`,
+  ].join('');
+}
+
 function renderEvaluation(result: TaskResultEnvelope): string {
   const evaluation = result.evaluation;
   if (!evaluation) return '';
@@ -309,9 +353,13 @@ export function defineTaskBoard(): typeof HTMLElement {
       }
     }
 
-    private runAction(action: string, taskId: string): void {
+    private runAction(action: string, taskId: string, button?: HTMLElement): void {
       const card = this.card(taskId);
       if (!card) return;
+      if (action === 'copy-id') {
+        void this.copyTaskId(taskId, button);
+        return;
+      }
       if (action === 'cancel' && card.canCancel) {
         this.dispatch(buildTaskCancelCommand(taskId));
         return;
@@ -339,6 +387,30 @@ export function defineTaskBoard(): typeof HTMLElement {
       if (action === 'workspace' && card.result.instanceId) {
         this.dispatch({ type: 'project.enter', instanceId: card.result.instanceId });
       }
+    }
+
+    /** 复制 Task ID：成功就写「已复制」，失败如实写「复制失败：<原因>」，绝不谎称成功。 */
+    private async copyTaskId(taskId: string, button?: HTMLElement): Promise<void> {
+      const target = this.copyResultTarget(button);
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== 'function') {
+        if (target) target.textContent = '复制失败：当前环境没有剪贴板接口';
+        return;
+      }
+      try {
+        await clipboard.writeText(taskId);
+        if (target) target.textContent = '已复制';
+      } catch (error) {
+        if (target) target.textContent = `复制失败：${describe(error)}`;
+      }
+    }
+
+    /** 复制结果写在触发按钮所在那张卡片的 [data-role="copy-result"] 里。 */
+    private copyResultTarget(button?: HTMLElement): HTMLElement | null {
+      const root = this.shadowRoot;
+      if (!root) return null;
+      const scope = button?.closest('[data-task-card]') ?? root;
+      return scope.querySelector<HTMLElement>('[data-role="copy-result"]');
     }
 
     private renderChrome(): void {
@@ -378,7 +450,12 @@ export function defineTaskBoard(): typeof HTMLElement {
           .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; gap: var(--srf-spacing-xs); }
           .card > summary::-webkit-details-marker, .column > summary::-webkit-details-marker, .history > summary::-webkit-details-marker { display: none; }
           .card-head { justify-content: space-between; align-items: flex-start; }
-          .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: pre-wrap; }
+          .card-head .goal { flex: 1 1 auto; min-width: 0; }
+          .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+          .card--row > summary.row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          .card--row .goal { flex: 1 1 0; min-width: 0; }
+          .card--row .status, .card--row .verification, .card--row .time { flex: none; white-space: nowrap; }
+          .time { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
           .status { flex: none; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); }
           .status[data-column="running"] { color: var(--srf-accent); border-color: var(--srf-accent); }
           .status[data-column="completed"] { color: var(--srf-success); border-color: var(--srf-success); }
@@ -426,7 +503,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           const action = button.getAttribute('data-action') ?? '';
           event.preventDefault();
           if (action === 'refresh') void this.refresh();
-          else this.runAction(action, button.getAttribute('data-task') ?? '');
+          else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
         }
         // 明确接管卡片/列 summary 的点击：同一入口在浏览器与 jsdom 都走这条路径，
@@ -468,9 +545,13 @@ export function defineTaskBoard(): typeof HTMLElement {
 
     private renderColumn(id: TaskBoardColumnId): string {
       const column = this._model.columns[id];
-      const cards = column.cards.map((card) => this.renderCard(card)).join('');
+      // 「已完成」列默认紧凑行（一条一行）；其余三列是全字段卡片。
+      const render = id === 'completed'
+        ? (card: TaskBoardCardModel): string => this.renderRow(card)
+        : (card: TaskBoardCardModel): string => this.renderCard(card);
+      const cards = column.cards.map((card) => render(card)).join('');
       const history = column.history.length > 0
-        ? `<details class="history" data-role="completed-history"><summary>历史（${column.history.length}）</summary><div class="cards">${column.history.map((card) => this.renderCard(card)).join('')}</div></details>`
+        ? `<details class="history" data-role="completed-history"><summary>历史（${column.history.length}）</summary><div class="cards">${column.history.map((card) => render(card)).join('')}</div></details>`
         : '';
       const empty = column.count === 0 ? '<div class="empty small">这一列暂无任务</div>' : '';
       return `<details class="column" data-column="${id}" data-role="column" ${this._openColumns.has(id) ? 'open' : ''}>
@@ -479,30 +560,34 @@ export function defineTaskBoard(): typeof HTMLElement {
       </details>`;
     }
 
-    private renderCard(card: TaskBoardCardModel): string {
-      const { result } = card;
-      const id = result.taskId;
-      const workspace = result.workspace;
-      const commit = workspace?.headCommit ?? workspace?.wipCommit ?? null;
-      const branch = workspace?.branch ?? null;
-      const branchPart = branch && workspace
-        ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="branch-link" title="${escapeHtml(branch)}">${escapeHtml(branch)}</a>`
-        : '<span class="muted">分支未记录</span>';
-      const commitPart = commit && workspace
-        ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="commit-link" title="${escapeHtml(commit)}">${escapeHtml(shortCommit(commit))}</a>`
-        : '<span class="muted">commit 未记录</span>';
-      const sitePath = workspace?.path ?? result.artifacts.rescueDir;
-      const statusDetail = [card.statusLabel, result.failureCode].filter(Boolean).join(' · ');
-      return `<details class="card" data-task-card="${escapeHtml(id)}" data-column="${taskBoardColumn(card.result)}" draggable="false" ${this._expandedTasks.has(id) ? 'open' : ''}>
-        <summary data-role="card-front">
-          <span class="card-head"><span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.goal)}</span><span class="status" data-column="${taskBoardColumn(card.result)}" data-role="status">${escapeHtml(statusDetail)}</span></span>
-          <span class="meta fact" data-role="owner"><span class="fact-label">承接</span><span>${escapeHtml(card.agentLabel)}</span><span>·</span><span>${escapeHtml(card.projectLabel)}</span></span>
-          <span class="meta fact" data-role="changes"><span class="fact-label">改动</span><span>${escapeHtml(card.changesLabel)}</span></span>
-          <span class="meta fact verification" data-role="verification"><span class="fact-label">验证</span><span>${escapeHtml(card.verificationLabel)}</span></span>
-          <span class="delivery fact" data-role="delivery"><span class="fact-label">交付</span>${branchPart}${commitPart}${fileLink(sitePath, '现场', 'site-link')}${fileLink(result.artifacts.reportPath, '报告', 'report-link')}</span>
-        </summary>
+    /** 卡片外壳：details + 展开态详情。全字段卡片与紧凑行共用。 */
+    private cardShell(card: TaskBoardCardModel, className: string, summary: string): string {
+      const id = card.result.taskId;
+      return `<details class="${className}" data-task-card="${escapeHtml(id)}" data-column="${taskBoardColumn(card.result)}" draggable="false" ${this._expandedTasks.has(id) ? 'open' : ''}>
+        ${summary}
         ${this._expandedTasks.has(id) ? this.renderDetail(card) : ''}
       </details>`;
+    }
+
+    /** 全字段卡片（待完成 / 进行中 / 异常阻断）：正面只有六个事实位，不铺需求全文也不铺 ID。 */
+    private renderCard(card: TaskBoardCardModel): string {
+      const { result } = card;
+      const statusDetail = [card.statusLabel, result.failureCode].filter(Boolean).join(' · ');
+      return this.cardShell(card, 'card', `<summary data-role="card-front">
+          <span class="card-head"><span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span><span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(statusDetail)}</span></span>
+          ${renderFacts(card, 'front')}
+        </summary>`);
+    }
+
+    /** 紧凑行（「已完成」列）：一行一条，正面只有状态 / 标题 / 验证 / 时间。 */
+    private renderRow(card: TaskBoardCardModel): string {
+      const { result } = card;
+      return this.cardShell(card, 'card card--row', `<summary class="row" data-role="card-front">
+          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(card.statusLabel)}</span>
+          <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
+          <span class="verification" data-role="verification">${escapeHtml(card.verificationLabel)}</span>
+          <span class="time" data-role="time">${escapeHtml(card.timeLabel)}</span>
+        </summary>`);
     }
 
     private renderDetail(card: TaskBoardCardModel): string {
@@ -531,7 +616,19 @@ export function defineTaskBoard(): typeof HTMLElement {
       ].filter(Boolean).join('');
       const noReassign = card.canReassign && !promptAvailable
         ? '<span class="muted small">原始指令不在当前快照，未提供不安全的重派按钮</span>' : '';
+      const prompt = this._state?.tasks?.find((task) => task.id === result.taskId)?.prompt ?? '';
+      const promptSection = prompt.trim().length > 0
+        ? `<details data-role="prompt-full"><summary>需求全文</summary><pre data-role="prompt-text">${escapeHtml(prompt)}</pre></details>`
+        : '<div class="muted small" data-role="prompt-missing">需求原文不在当前快照，未记录</div>';
+      const identity = `<section data-role="detail-identity"><h3>标识</h3>
+        <div class="meta fact"><span class="fact-label">Task ID</span><code data-role="task-id">${escapeHtml(result.taskId)}</code><button type="button" class="action" data-action="copy-id" data-task="${escapeHtml(result.taskId)}">复制</button><span class="small muted" data-role="copy-result"></span></div>
+        <div class="meta fact"><span class="fact-label">角色 ID</span><code data-role="character-id">${escapeHtml(result.characterId)}</code></div>
+        <div class="meta fact"><span class="fact-label">副本 ID</span><code data-role="instance-id">${escapeHtml(result.instanceId ?? '未记录')}</code></div>
+      </section>`;
       return `<div class="detail" data-role="detail">
+        <section data-role="detail-facts"><h3>事实</h3>${renderFacts(card, 'detail')}</section>
+        ${identity}
+        ${promptSection}
         ${detail.resultError ? `<div class="error">单条信封刷新失败：${escapeHtml(detail.resultError)}</div>` : ''}
         ${blocked}
         ${renderEvaluation(result)}

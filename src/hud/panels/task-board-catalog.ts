@@ -26,8 +26,17 @@ export type TaskBoardColumnId = 'queued' | 'running' | 'completed' | 'failed';
 
 export interface TaskBoardCardModel {
   readonly result: TaskResultEnvelope;
+  /** 需求全文（任务的原始 prompt）。一个字符都不改，详情里的「需求全文」段读它。 */
   readonly goal: string;
+  /** 卡片正面用的短标题：从需求全文推导，绝不把全文铺在正面。 */
+  readonly title: string;
+  /** 卡片正面用的「角色 + 副本」，只含显示名，不含任何 ID。 */
+  readonly ownerLabel: string;
+  /** 卡片正面用的时间标签（本地时间 YYYY-MM-DD HH:mm），缺失时是「未记录」。 */
+  readonly timeLabel: string;
+  /** 详情用的承接标签（含角色 ID），只在卡片详情里出现。 */
   readonly agentLabel: string;
+  /** 详情用的项目标签（含副本 ID），只在卡片详情里出现。 */
   readonly projectLabel: string;
   readonly statusLabel: string;
   readonly changesLabel: string;
@@ -107,6 +116,77 @@ function goalOf(result: TaskResultEnvelope, state: WorldState | null): string {
   return segment?.summary.trim() || result.taskId;
 }
 
+/** 卡片正面标题的长度上限（按码位计，不是 UTF-16 单元）。 */
+export const TASK_BOARD_TITLE_MAX = 80;
+
+/** 行首记号：连续的 # / > / - / *，以及「数字 + . 或 、」。循环剥掉这些记号。 */
+const TITLE_MARKER = /^(?:#+|>+|-+|\*+|\d+[.、])\s*/;
+
+/** 句末标号：标题在第一个句末标号之前截断（标号本身不保留）。 */
+const TITLE_SENTENCE_END = /[。！？!?]/;
+
+/**
+ * 从需求全文推导卡片正面用的短标题（渐进披露：正面只放标题，全文放详情）。
+ *
+ * 规则按顺序：取第一条非空行 → 反复剥掉行首记号 → 在第一个句末标号之前截断 →
+ * 超长按码位截到 TASK_BOARD_TITLE_MAX 并追加省略号 → 结果为空则回退到需求全文前 80 字。
+ *
+ * why 不做摘要生成：看板是只读投影，标题必须能从原文机械推导，不能凭空编造。
+ */
+export function taskBoardTitle(goal: string): string {
+  const line = goal.split('\n').find((item) => item.trim().length > 0)?.trim() ?? '';
+  let text = line;
+  let previous = '';
+  while (text !== previous) {
+    previous = text;
+    text = text.replace(TITLE_MARKER, '').trim();
+  }
+  const sentenceEnd = text.search(TITLE_SENTENCE_END);
+  if (sentenceEnd >= 0) text = text.slice(0, sentenceEnd).trim();
+  if (text.length > 0) {
+    const chars = Array.from(text);
+    return chars.length > TASK_BOARD_TITLE_MAX
+      ? `${chars.slice(0, TASK_BOARD_TITLE_MAX).join('')}…`
+      : text;
+  }
+  // 剥完记号后什么都不剩（如正文只有一个 '-'）：回退到需求全文，绝不编造。
+  const fallback = Array.from(goal);
+  return fallback.length > TASK_BOARD_TITLE_MAX
+    ? `${fallback.slice(0, TASK_BOARD_TITLE_MAX).join('')}…`
+    : goal;
+}
+
+/**
+ * 时间标签：本地时间 YYYY-MM-DD HH:mm（补零）。
+ *
+ * why 不用 UTC：看板读的是同一个人的任务时间轴，本地时间才与「什么时候做的」对得上。
+ */
+export function taskBoardTimeLabel(epochMs: number | null): string {
+  if (epochMs === null) return '未记录';
+  const date = new Date(epochMs);
+  if (Number.isNaN(date.getTime())) return '未记录';
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** 卡片正面用的「角色 + 副本」：只含显示名，绝不把 character_… / wsp_… 铺在正面。 */
+function ownerLabelOf(result: TaskResultEnvelope, state: WorldState | null): string {
+  const name = state?.characters.find((character) => character.id === result.characterId)?.name;
+  const agent = name ? name : result.characterId;
+  if (!result.instanceId) return `${agent} · 未归属项目`;
+  const instance = state?.projectInstances?.find((item) => item.instanceId === result.instanceId);
+  const project = instance?.title ? instance.title : result.instanceId;
+  return `${agent} · ${project}`;
+}
+
+/** 卡片时间：任务元数据里的 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是「未记录」。 */
+function timeLabelOf(result: TaskResultEnvelope, state: WorldState | null): string {
+  const task = taskMetadata(state, result.taskId);
+  if (!task) return taskBoardTimeLabel(null);
+  return taskBoardTimeLabel(task.endedAt ?? task.startedAt ?? task.createdAt);
+}
+
 function agentLabelOf(result: TaskResultEnvelope, state: WorldState | null): string {
   const name = state?.characters.find((character) => character.id === result.characterId)?.name;
   return name ? `${name} · ${result.characterId}` : result.characterId;
@@ -174,9 +254,13 @@ function evaluationStatusLabel(result: TaskResultEnvelope): string | null {
 
 function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoardCardModel {
   const status = result.status;
+  const goal = goalOf(result, state);
   return {
     result,
-    goal: goalOf(result, state),
+    goal,
+    title: taskBoardTitle(goal),
+    ownerLabel: ownerLabelOf(result, state),
+    timeLabel: timeLabelOf(result, state),
     agentLabel: agentLabelOf(result, state),
     projectLabel: projectLabelOf(result, state),
     statusLabel: result.blockedBy ? '依赖阻断' : evaluationStatusLabel(result) ?? TASK_BOARD_STATUS_LABELS[status],
