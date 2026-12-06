@@ -134,3 +134,144 @@ test('非 JSON 与残缺 draft 都拒绝，不由 client 补造团队状态', as
   const partial = createTeamPlanClient({ fetchImpl: async () => response({ success: true, data: { status: 'draft' } }) });
   await expectCode(partial.create(input()), 'invalid-response', '残缺数据');
 });
+
+
+function executionResult(
+  draft: ReturnType<typeof plan>,
+  idempotencyKey: string,
+  patch: Record<string, unknown> = {},
+) {
+  return {
+    planId: draft.planId,
+    instanceId: draft.instanceId,
+    idempotencyKey,
+    status: 'succeeded',
+    steps: [{ key: 'create-parent', executed: true, entityIds: ['mission_parent'] }],
+    parentMissionId: 'mission_parent',
+    childMissionIds: { implement: 'mission_child' },
+    taskId: 'task_real',
+    workspace: { cwd: '/real/worktree', branch: 'stratix/real', baseCommit: 'a'.repeat(40) },
+    evaluation: { loopId: 'eval_real', status: 'running' },
+    resumeFrom: null,
+    failedStep: null,
+    failedKey: null,
+    error: null,
+    journalPersistence: 'memory-only',
+    ...patch,
+  };
+}
+
+test('execute POST 真实 URL/body，instanceId/driverId 只取 draft，失败与重试复用同键，新 draft 换键', async () => {
+  const draft = plan();
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const client = createTeamPlanClient({
+    baseUrl: 'http://service.test/',
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      const body = JSON.parse(String(init?.body)) as { idempotencyKey: string };
+      return response({ success: true, data: executionResult(draft, body.idempotencyKey) });
+    },
+  });
+
+  await client.execute(draft, { allowedPaths: [' src/app ', 'reports/weak-model'] });
+  await client.execute(draft, { allowedPaths: [' src/app ', 'reports/weak-model'] });
+  const otherDraft = { ...draft };
+  await client.execute(otherDraft, { allowedPaths: ['src/app'] });
+
+  expect(calls.map((call) => call.url)).toEqual([
+    'http://service.test/api/team-plans/team_plan_client/execute',
+    'http://service.test/api/team-plans/team_plan_client/execute',
+    'http://service.test/api/team-plans/team_plan_client/execute',
+  ]);
+  const bodies = calls.map((call) => JSON.parse(String(call.init?.body)) as Record<string, unknown>);
+  expect(bodies[0]).toEqual({
+    confirmed: true,
+    instanceId: draft.instanceId,
+    driverId: draft.activeDriver,
+    idempotencyKey: bodies[0]?.idempotencyKey,
+    allowedPaths: ['src/app', 'reports/weak-model'],
+  });
+  expect(bodies[0]?.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+  expect(bodies[1]?.idempotencyKey).toBe(bodies[0]?.idempotencyKey);
+  expect(bodies[2]?.idempotencyKey).not.toBe(bodies[0]?.idempotencyKey);
+});
+
+test('execute 写范围必填，空数组与空白条目均不发请求', async () => {
+  const fetchImpl = jest.fn();
+  const client = createTeamPlanClient({ fetchImpl });
+  await expectCode(client.execute(plan(), { allowedPaths: [] }), 'rejected', '写范围');
+  await expectCode(client.execute(plan(), { allowedPaths: ['  '] }), 'rejected', '不会默认');
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test('execute HTTP 200 + status failed 原样返回真实失败，不伪装成功', async () => {
+  const draft = plan();
+  const client = createTeamPlanClient({
+    fetchImpl: async (_url, init) => {
+      const key = (JSON.parse(String(init?.body)) as { idempotencyKey: string }).idempotencyKey;
+      return response({
+        success: true,
+        data: executionResult(draft, key, {
+          status: 'failed',
+          parentMissionId: null,
+          childMissionIds: {},
+          taskId: null,
+          workspace: null,
+          evaluation: null,
+          failedStep: 'create-parent',
+          failedKey: 'implement',
+          error: 'core 拒绝创建父 Mission',
+        }),
+      });
+    },
+  });
+  const result = await client.execute(draft, { allowedPaths: ['src/app'] });
+  expect(result.status).toBe('failed');
+  expect(result.failedStep).toBe('create-parent');
+  expect(result.error).toBe('core 拒绝创建父 Mission');
+});
+
+test.each([
+  ['网络', 'unavailable', '结果未知'],
+  ['HTTP', 'rejected', '没有活跃 driver'],
+  ['非 JSON', 'invalid-response', '非 JSON'],
+  ['残缺回执', 'invalid-response', '残缺'],
+])('execute %s 失败如实报错，不用本地数据补造', async (kind, code, expected) => {
+  const draft = plan();
+  const fetchImpl = async (_url: string, init?: RequestInit): Promise<Response> => {
+    const key = (JSON.parse(String(init?.body)) as { idempotencyKey: string }).idempotencyKey;
+    if (kind === '网络') throw new Error('ECONNRESET');
+    if (kind === 'HTTP') return response({ success: false, error: '没有活跃 driver' }, 400);
+    if (kind === '非 JSON') return new Response('not json', { status: 200 });
+    return response({ success: true, data: { ...executionResult(draft, key), steps: [{ key: 'create-parent' }] } });
+  };
+  const client = createTeamPlanClient({ fetchImpl });
+  await expectCode(client.execute(draft, { allowedPaths: ['src/app'] }), code as TeamPlanClientError['code'], expected);
+});
+
+test('execute 使用 draft 共享超时而非预览 10s，超时只报告结果未知且允许同键重试', async () => {
+  jest.useFakeTimers();
+  try {
+    const draft = { ...plan(), guardrails: { ...plan().guardrails, timeoutMs: 20_000 } };
+    let aborted = false;
+    const client = createTeamPlanClient({
+      timeoutMs: 5,
+      fetchImpl: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      }),
+    });
+    const pending = client.execute(draft, { allowedPaths: ['src/app'] });
+    const timeoutAssertion = expectCode(pending, 'timeout', '结果未知');
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(40_000);
+    await timeoutAssertion;
+    await expectCode(pending, 'timeout', '同一幂等键');
+    expect(aborted).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
