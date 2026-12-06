@@ -35,6 +35,7 @@ import {
   type StratCharacterScreenElement,
 } from '../screens/character-screen';
 import { renderCharacterCapabilitiesTab } from '../screens/character-screen-templates';
+import { CHARACTER_SCREEN_CHROME } from '../screens/character-screen-chrome';
 
 /* ------------------------------------------------------------------ 夹具 —— */
 
@@ -570,5 +571,58 @@ describe('角色屏 · 能力 tab · 模型绑定只读行（task_254_01）', ()
     expect(harness.screen.shadowRoot?.querySelector('[data-cap-row="harness"]')).not.toBeNull();
 
     harness.unmount();
+  });
+});
+
+/* ------------------------------------------------------------------
+ * R4（@since task_254_01）：超长模型名不许被面板右边缘**硬切**。
+ *
+ * 父会话 UI-AB-REVIEW 真实浏览器 A/B 发现：绑定 / 未绑定两种常规值都对，
+ * 唯一的实质问题是**超长模型名**——它既不换行也不带省略号，单行顶到右边缘被切掉，
+ * 而被切掉的模型名是一份被藏起来的事实。
+ *
+ * jsdom 量不了真实折行（没有布局引擎），所以这里钉的是**折行规则的来源**
+ * （样式表里那条规则不许被顺手删掉）+ **模板层不许截断**；
+ * 真实浏览器里的折行表现由父会话重新 A/B 取证。
+ * ------------------------------------------------------------------ */
+describe('角色屏 · 能力 tab · 模型行折行（task_254_01 R4）', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  test('样式来源钉住：模型行有专属的「长词折行」规则（含 overflow-wrap: anywhere）', () => {
+    // 只作用于模型行（选择器必须限定 data-role="capabilities-model"），否则会波及 .summary 的其他使用处。
+    const rule = /\[data-role="capabilities-model"\]\s*\{([^}]*)\}/.exec(CHARACTER_SCREEN_CHROME);
+    expect(rule).not.toBeNull();
+    expect(rule![1]).toContain('overflow-wrap: anywhere');
+    // 老内核兜底：overflow-wrap 不生效时 word-break: break-word 接住。
+    expect(rule![1]).toContain('word-break: break-word');
+    // 截断会把模型名藏起来 —— 本单要的是「完整可见」，故不得出现 ellipsis / 隐藏溢出。
+    expect(rule![1]).not.toContain('ellipsis');
+    expect(rule![1]).not.toContain('overflow: hidden');
+  });
+
+  test('波及面钉住：`.summary` 那条规则仍只有颜色与字号（其他使用处样式不变）', () => {
+    const matches = [...CHARACTER_SCREEN_CHROME.matchAll(/\.summary\s*\{([^}]*)\}/g)];
+    expect(matches).toHaveLength(1);
+    const body = matches[0]![1]!;
+    expect(body).toContain('color: var(--srf-text-muted)');
+    expect(body).toContain('font-size: var(--srf-font-size-sm)');
+    // 折行 / 截断属性一律不许落在这条共用规则上（否则 8 处 .summary 使用处被波及）。
+    expect(body).not.toContain('overflow-wrap');
+    expect(body).not.toContain('word-break');
+    expect(body).not.toContain('text-overflow');
+  });
+
+  test('模板层：超长模型名（120 码点）完整渲染，模板层不截断', () => {
+    const long = 'm'.repeat(120);
+    const html = renderCharacterCapabilitiesTab({ ...capsBase, model: long });
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    const line = container.querySelector('[data-role="capabilities-model"]');
+    expect(line).not.toBeNull();
+    expect(line!.textContent).toBe(`模型：${long}`);
+    expect(line!.textContent!.length).toBe('模型：'.length + 120);
+    expect(line!.textContent).not.toContain('…');
+    expect(line!.textContent).not.toContain('...');
   });
 });
