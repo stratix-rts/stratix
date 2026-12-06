@@ -416,6 +416,19 @@ export async function startGatewayService(
     app.use('/api/preferences', createPreferencesRoutes({
       preferences: booted.backendPreferences,
       model: booted.copilotModel,
+      // 终态任务计数口（task_212_01）：service 角色任务集合里已到终态的条数 ——
+      //   completed / failed / cancelled 三态合计（终态口径与 core/task 的任务状态机一致）。
+      //   集合读不到 ⇒ 不传这个参数 ⇒ 路由回 null（不编 0）。
+      ...(service.store.getState().tasks
+        ? {
+          countTerminalTasks: (): number => {
+            const tasks = service.store.getState().tasks;
+            if (!tasks) throw new Error('角色任务集合不可用');
+            return tasks.filter((task) => task.status === 'completed'
+              || task.status === 'failed' || task.status === 'cancelled').length;
+          },
+        }
+        : {}),
     }));
   }
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);

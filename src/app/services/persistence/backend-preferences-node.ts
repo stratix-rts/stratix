@@ -13,7 +13,9 @@ import {
 } from '../backend-preferences';
 
 function clone(state: BackendPreferencesState): BackendPreferencesState {
-  return { ...state, model: { ...state.model } };
+  // onboarding 深拷贝到这一层：不许与 DEFAULT_BACKEND_PREFERENCES.onboarding 共享引用，
+  // 否则调用方改一份就把缺省值改了。
+  return { ...state, model: { ...state.model }, onboarding: { ...state.onboarding } };
 }
 
 function readState(filePath: string): BackendPreferencesState {
@@ -26,6 +28,16 @@ function readState(filePath: string): BackendPreferencesState {
       || typeof value.model.endpoint !== 'string' || typeof value.model.model !== 'string') {
       throw new Error('配置形状不合法');
     }
+    // onboarding 是后加的切片：旧文件没有这个键 ⇒ 按缺省补齐，其它切片原样保留。
+    // 但键在、形状不对 ⇒ 与其它切片同口径（整份按缺省降级 + 一行 warn）。
+    // 磁盘上的 JSON 不可信 ⇒ 这里按 unknown 读，不信任 TS 的声明形状。
+    const rawOnboarding = (value as { readonly onboarding?: unknown }).onboarding;
+    if (rawOnboarding !== undefined) {
+      const candidate = rawOnboarding as { readonly tourDone?: unknown } | null;
+      if (!candidate || typeof candidate !== 'object' || typeof candidate.tourDone !== 'boolean') {
+        throw new Error('配置形状不合法');
+      }
+    }
     return {
       version: 1,
       contextEnabled: value.contextEnabled,
@@ -34,6 +46,11 @@ function readState(filePath: string): BackendPreferencesState {
         source: value.model.source,
         endpoint: value.model.endpoint,
         model: value.model.model,
+      },
+      onboarding: {
+        tourDone: rawOnboarding === undefined
+          ? false
+          : (rawOnboarding as { readonly tourDone: boolean }).tourDone,
       },
     };
   } catch (error) {
@@ -72,6 +89,14 @@ export function createNodeBackendPreferencesStore(filePath: string): BackendPref
     },
     saveModel(model: CopilotModelConfig): BackendPreferencesState {
       const next: BackendPreferencesState = { ...readState(filePath), model: { ...model } };
+      writeState(filePath, next);
+      return clone(next);
+    },
+    saveOnboardingTourDone(done: boolean): BackendPreferencesState {
+      // 保留其它切片：轻引导标记不许把上下文/模型写丢。
+      const next: BackendPreferencesState = {
+        ...readState(filePath), onboarding: { tourDone: done },
+      };
       writeState(filePath, next);
       return clone(next);
     },

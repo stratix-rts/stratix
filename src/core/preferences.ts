@@ -20,11 +20,22 @@ export interface BackendPreferencesState {
   /** false 表示后端尚未有显式值，允许视图壳执行一次 localStorage 迁移。 */
   readonly contextInitialized: boolean;
   readonly model: CopilotModelConfig;
+  /** 轻引导（三步）标记：走过或跳过都写 true；缺省 false ⇒ 下次启动仍会弹。 */
+  readonly onboarding: { readonly tourDone: boolean };
 }
 
 export interface ContextPreferenceSnapshot {
   readonly contextEnabled: boolean;
   readonly initialized: boolean;
+}
+
+/**
+ * 轻引导（三步）偏好快照。
+ * historyTasks：service 任务库里已到终态的任务数；读不到（未注入计数口）写 null —— 不编 0。
+ */
+export interface OnboardingPreferenceSnapshot {
+  readonly tourDone: boolean;
+  readonly historyTasks: number | null;
 }
 
 export interface CopilotModelInput {
@@ -55,6 +66,8 @@ export interface BackendPreferencesStore {
   load(): BackendPreferencesState;
   saveContextEnabled(enabled: boolean): BackendPreferencesState;
   saveModel(model: CopilotModelConfig): BackendPreferencesState;
+  /** 落盘轻引导标记；返回落盘后的完整状态。 */
+  saveOnboardingTourDone(done: boolean): BackendPreferencesState;
 }
 
 export const DEFAULT_BACKEND_PREFERENCES: BackendPreferencesState = {
@@ -62,6 +75,7 @@ export const DEFAULT_BACKEND_PREFERENCES: BackendPreferencesState = {
   contextEnabled: true,
   contextInitialized: false,
   model: { source: 'cli', endpoint: '', model: '' },
+  onboarding: { tourDone: false },
 };
 
 export function isCopilotModelSource(value: unknown): value is CopilotModelSource {
@@ -70,6 +84,17 @@ export function isCopilotModelSource(value: unknown): value is CopilotModelSourc
 
 export function contextSnapshot(state: BackendPreferencesState): ContextPreferenceSnapshot {
   return { contextEnabled: state.contextEnabled, initialized: state.contextInitialized };
+}
+
+/**
+ * 轻引导偏好快照的纯投影：只读 state，不改、不缓存。
+ * historyTasks 原样透传（含 null）—— 计数口给什么就是什么，读不到不编 0。
+ */
+export function onboardingSnapshot(
+  state: BackendPreferencesState,
+  historyTasks: number | null,
+): OnboardingPreferenceSnapshot {
+  return { tourDone: state.onboarding.tourDone, historyTasks };
 }
 
 /** 校验并规范化自定义 API 的非敏感字段。Key 的校验在凭据写入层单独进行。 */

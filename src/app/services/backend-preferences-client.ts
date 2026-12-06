@@ -5,6 +5,7 @@ import type {
   CopilotConnectionCheck,
   CopilotModelInput,
   CopilotModelSnapshot,
+  OnboardingPreferenceSnapshot,
 } from '../../core/preferences';
 import { STRATIX_CONTEXT_TOGGLE_KEY } from '../../core/types';
 import type { BackendPreferencesPort } from '../../hud/screens/backend-preferences-port';
@@ -24,6 +25,10 @@ export interface BackendPreferencesClient extends BackendPreferencesPort {
   subscribeContext(listener: (enabled: boolean) => void): () => void;
   /** 开始轻量轮询以同步其它正在运行的壳；返回完整清理闭包。 */
   startContextSync(): () => void;
+  /** 轻引导读口：生产客户端必实现（端口上刻意可选，见 backend-preferences-port.ts）。 */
+  getOnboarding(): Promise<OnboardingPreferenceSnapshot>;
+  /** 轻引导写口：生产客户端必实现。 */
+  setOnboardingDone(done: boolean): Promise<OnboardingPreferenceSnapshot>;
 }
 
 interface Envelope {
@@ -59,6 +64,21 @@ function check(value: unknown): CopilotConnectionCheck {
     throw new Error('模型自检回执形状不合法');
   }
   return data as CopilotConnectionCheck;
+}
+
+/**
+ * 轻引导回执形状校验：tourDone 必须是 boolean；historyTasks 必须是 number 或 null。
+ * 字段缺席（undefined）⇒ 形状不合法 ⇒ 抛错 —— 不许拿 undefined 当 0 用。
+ */
+function onboarding(value: unknown): OnboardingPreferenceSnapshot {
+  const data = value && typeof value === 'object'
+    ? value as { tourDone?: unknown; historyTasks?: unknown }
+    : {};
+  if (typeof data.tourDone !== 'boolean'
+    || (data.historyTasks !== null && typeof data.historyTasks !== 'number')) {
+    throw new Error('后端轻引导偏好回执形状不合法');
+  }
+  return { tourDone: data.tourDone, historyTasks: data.historyTasks as number | null };
 }
 
 function redacted(error: unknown, secret?: string): Error {
@@ -164,6 +184,19 @@ export function createBackendPreferencesClient(
 
     async testModel(): Promise<CopilotConnectionCheck> {
       return check(await request('/model/test', { method: 'POST' }));
+    },
+
+    // 轻引导只在启动与收场时各读 / 写一次 —— 不加轮询。
+    async getOnboarding(): Promise<OnboardingPreferenceSnapshot> {
+      return onboarding(await request('/onboarding', { method: 'GET' }));
+    },
+
+    async setOnboardingDone(done: boolean): Promise<OnboardingPreferenceSnapshot> {
+      return onboarding(await request('/onboarding', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tourDone: done }),
+      }));
     },
 
     startContextSync(): () => void {

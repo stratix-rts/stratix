@@ -21,6 +21,7 @@ function memoryPreferences(): BackendPreferencesStore & { readonly state: Backen
   let state: BackendPreferencesState = {
     ...DEFAULT_BACKEND_PREFERENCES,
     model: { ...DEFAULT_BACKEND_PREFERENCES.model },
+    onboarding: { ...DEFAULT_BACKEND_PREFERENCES.onboarding },
   };
   return {
     get state() { return state; },
@@ -30,6 +31,10 @@ function memoryPreferences(): BackendPreferencesStore & { readonly state: Backen
       return state;
     },
     saveModel: (model) => { state = { ...state, model }; return state; },
+    saveOnboardingTourDone: (done) => {
+      state = { ...state, onboarding: { tourDone: done } };
+      return state;
+    },
   };
 }
 

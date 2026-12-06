@@ -5,6 +5,7 @@ import { Router, type Request, type Response } from 'express';
 import {
   contextSnapshot,
   isCopilotModelSource,
+  onboardingSnapshot,
   type BackendPreferencesStore,
 } from '../../../app/services/backend-preferences';
 import {
@@ -15,6 +16,11 @@ import {
 export interface PreferencesRouteOptions {
   readonly preferences: BackendPreferencesStore;
   readonly model: CopilotModelService;
+  /**
+   * 可选的计数口：service 任务库里已到终态的任务数。
+   * 不注入 ⇒ GET /onboarding 的 historyTasks 回 null（读不到不编 0）。
+   */
+  readonly countTerminalTasks?: () => number;
 }
 
 function sendError(res: Response, error: unknown): void {
@@ -28,6 +34,20 @@ function sendError(res: Response, error: unknown): void {
 
 export function createPreferencesRoutes(options: PreferencesRouteOptions): Router {
   const router = Router();
+
+  /**
+   * 终态任务计数：没注入计数口 ⇒ null；注入但读出的数不是非负有限整数 ⇒ null。
+   * 计数口抛错也不许把整个轻引导读取拖挂 —— 计数是附加信息，读不到就写 null。
+   */
+  const historyTasks = (): number | null => {
+    if (!options.countTerminalTasks) return null;
+    try {
+      const value = options.countTerminalTasks();
+      return Number.isInteger(value) && value >= 0 ? value : null;
+    } catch {
+      return null;
+    }
+  };
 
   router.get('/', async (_req: Request, res: Response): Promise<void> => {
     try {
@@ -52,6 +72,34 @@ export function createPreferencesRoutes(options: PreferencesRouteOptions): Route
     }
     try {
       res.json({ success: true, data: contextSnapshot(options.preferences.saveContextEnabled(enabled)) });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.get('/onboarding', (_req: Request, res: Response): void => {
+    try {
+      res.json({
+        success: true,
+        data: onboardingSnapshot(options.preferences.load(), historyTasks()),
+      });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.put('/onboarding', (req: Request, res: Response): void => {
+    const body = req.body as { tourDone?: unknown } | undefined;
+    if (typeof body?.tourDone !== 'boolean') {
+      res.status(400).json({ success: false, error: 'tourDone 必须是 boolean', code: 'bad-request' });
+      return;
+    }
+    try {
+      options.preferences.saveOnboardingTourDone(body.tourDone);
+      res.json({
+        success: true,
+        data: onboardingSnapshot(options.preferences.load(), historyTasks()),
+      });
     } catch (error) {
       sendError(res, error);
     }
