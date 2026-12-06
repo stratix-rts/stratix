@@ -202,3 +202,16 @@ diff-check exit=0
 A–D 四项合同全部落地，越界改动 0 个文件，五条强制验证命令全部真实执行且全绿，改动是**新增优先、既有断言零改动**（186 增 3 删，3 删全是 `manager.ts` / `tools/task.ts` 里被替换的旧判定与旧文案行）。
 
 报告人：拾薪 · `2026-12-06T22:38:05Z`
+
+## 父会话复核（寻迹，2026-12-07 06:46）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`，未从上游响应体回读）。派单 06:27:18 → 终态 06:47:03，约 20 分钟。
+- Stratix 门禁实测（G2，专用实例）：受影响 4 套 jest 全绿；`-t \"prompt|指令|过长|assign\"` 过滤集全绿；三段 typecheck 退出码 0；eslint 三个源码文件 0 problems；`git diff --check` rc=0。
+- 父会话实跑（集成分支 `autopilot/task-272-prompt-length-ruler-final` = `origin/master 39d65573` + 单提交 `6105f9a8`）：三段 typecheck 0；eslint 0 problems；受影响 + 架构铁律 8 套 **256/256**；**全量 jest：485 套通过（1 套既有 skip）、7549 条通过、0 失败**（`full-jest-272-6105f9a8.log`）。
+- 合同核对：
+  - **A 一把尺子** ✓：core `assignTask` 改按码点判（`codePointLength`），`MAX_TASK_PROMPT_LEN` 注释写明单位是码点，Notice 文案改「码点」。core 里那份 3 行纯函数不跨层 import gateway 的 `countCodePoints`（分层方向 gateway → core，不反向依赖）—— 接受；它不是导出的契约名，架构铁律 LAW-5 未报。
+  - **B 拒收原因如实透出** ✓：派单前取 Notice id 快照；落地回读发现没建单时，只在「本次派单之后新增的 warn 级 Notice 且文案以『任务指令过长 / 任务指令不能为空』开头」时回 `invalid_arguments`（用 core 原句），否则保持 `internal_error` 的既有含义。
+  - **C 纵深** ✓：只加说明性注释，不加代码 —— A 落地后两侧同尺。
+  - **D 测试** ✓：core 追加星平面字符边界（19999 放行 / 20001 拒发）与 BMP 边界；MCP 追加 4 条（不再 `internal_error`、夹具拒收回 `invalid_arguments`、旧 Notice 不受影响、无 Notice 仍是 `internal_error`）；既有断言 0 改动。
+- **worker 列出、本单不改的遗留**（已记 LRA task_276，P2）：`src/app/services/atlas-collaboration-service.ts` 仍按 UTF-16 单元判同一上限（文案仍写「字」）；HUD 派发表单的 `textarea maxlength` 按浏览器规范是 UTF-16 单元（方向偏严，不会造成两侧结论相反）。
+- **未验证项（如实）**：没有起 Electron / 独立 core 进程做跨进程端到端 —— 进程内夹具 + 真 bus（`emitCommand` → runtime → `assignTask` 同步）层面完成；真机验证随发版后的实跑任务一并做。
