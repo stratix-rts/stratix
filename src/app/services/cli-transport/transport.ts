@@ -34,6 +34,19 @@ export type CliTransportKind = AgentKind;
 // 事件
 // ============================================================================
 
+/**
+ * 限流分类（@since task_248）：同样是「上游不让用了」，但**处置完全不同**。
+ *
+ *   - `transient`      ：普通限流（429 / rate_limit）—— 短退避 + 采纳上游 Retry-After；
+ *   - `quota_exhausted`：配额耗尽（Token Plan 用量上限 / 厂商码 2056 / 明确 quota 耗尽语义）
+ *                        —— **长窗口**（MiniMax 是 5 小时滚动窗口），
+ *                        短退避只会每分钟再撞一次、把额度继续烧掉。
+ *
+ * why 是**可选字段**而不是新错误码：公共事件词汇表只许加「有限可选字段」，
+ *   旧 fixture（只带 code/message）**仍然合法** ⇒ 老适配器 / 老日志不受影响。
+ */
+export type RateLimitKind = 'transient' | 'quota_exhausted';
+
 /** 传输层错误码：区分「为什么失败」，便于上层分类展示与重试决策。 */
 export type TransportErrorCode =
   /** 子进程拉不起来（binary 不存在 / 无权限）。 */
@@ -82,12 +95,21 @@ export type TransportEvent =
    * retryAfterMs（@since task_246）：上游建议的**重试等待**（毫秒）。
    *   只在 `code === 'rate_limited'` 时可能有值（CLI 自报的 Retry-After / retry_after）。
    *   上层（熔断器）用它决定冷却时长 —— 缺省则用本地退避值。
+   *
+   * rateLimitKind / resetAt（@since task_248）：限流的**分类**与**恢复时刻**（都是可选）。
+   *   - `rateLimitKind`：普通限流（transient）还是配额耗尽（quota_exhausted）——
+   *     两者冷却策略完全不同（短退避 vs 长窗口），判定口径见 cli-transport/rate-limit-breaker.ts；
+   *   - `resetAt`：上游明确给出的**绝对恢复时刻**（ms 时间戳）—— 上游没给就**没有**这个字段，
+   *     上层改用可审计的保守默认窗口；**绝不编造精确 resetAt**。
+   *   两者都只在 `code === 'rate_limited'` 时可能有值。
    */
   | {
       readonly type: 'error';
       readonly message: string;
       readonly code: TransportErrorCode;
       readonly retryAfterMs?: number;
+      readonly rateLimitKind?: RateLimitKind;
+      readonly resetAt?: number;
     };
 
 // ============================================================================

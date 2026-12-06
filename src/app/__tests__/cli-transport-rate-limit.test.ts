@@ -1,14 +1,17 @@
 /**
- * 单测：CLI 上游限流（429）熔断与 half-open 恢复（task_246）。
+ * 单测：CLI 上游限流（429）熔断与 half-open 恢复（task_246）+ 配额耗尽长窗口（task_248）。
  *
- * 覆盖三块（对应事故链）：
+ * 覆盖四块（对应事故链）：
  *   1. **分类** —— claude adapter 把三种真机 429 形状统一认成 error{code:'rate_limited'}；
  *      普通正文里的「429 suites」（测试计数）**不得**误判；
  *   2. **runtime** —— 收到结构化 429 **立刻 killTree**（不让 CLI 跑完剩余重试），
  *      终局只有一个失败语义（不补 done / 不补 error，非 0 退出不改写分类）；
  *   3. **熔断** —— task-service 的按 kind 共享闸：冷却期内同 kind 的新任务
  *      **不创建 CLI 进程**就快速失败；冷却后 half-open 只放一路；done 后恢复；
- *      再次 429 退避有界增长（可控时钟，**不真睡**）。
+ *      再次 429 退避有界增长（可控时钟，**不真睡**）；
+ *   4. **配额耗尽（task_248）** —— 分类（quota_exhausted vs transient）、恢复时间优先级
+ *      （resetAt > retryAfterMs > 配置 > 默认 5h，有 24h 上限）、以及**transport → 熔断器**
+ *      的真实字段传递（窗口内零 spawn、到期只放一路、done 恢复、再次耗尽有界）。
  */
 
 import { resetBus } from '../../core/bus';
@@ -21,6 +24,11 @@ import type {
   DetectedAgent,
 } from '../../core/types';
 import { createClaudeAdapter, createCliTransport } from '../services/cli-transport';
+import {
+  RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
+  RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
+  resolveQuotaRecovery,
+} from '../services/cli-transport/rate-limit-breaker';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
 import {
   createRateLimitBreaker,
@@ -432,7 +440,11 @@ const detectedClaude: DetectedAgent = {
   path: '/usr/local/bin/claude',
 };
 
-function makeHarness(scripts: Script[], now: () => number): Harness {
+function makeHarness(
+  scripts: Script[],
+  now: () => number,
+  breakerOptions: Partial<RateLimitBreakerOptions> = {}
+): Harness {
   resetBus();
   const store = createStore();
   store.setState((state) => ({
@@ -464,7 +476,8 @@ function makeHarness(scripts: Script[], now: () => number): Harness {
     taskManager: manager,
     persistTask: () => { /* 落库不观测 */ },
     onTaskSettled: (record) => settled.push(record),
-    rateLimitBreaker: { now, baseCooldownMs: 1_000, maxCooldownMs: 8_000 },
+    // 普通限流上限故意压到 8s：配额冷却若被它截断 ⇒ 测试立刻红。
+    rateLimitBreaker: { now, baseCooldownMs: 1_000, maxCooldownMs: 8_000, ...breakerOptions },
   });
   service.start();
 
@@ -596,6 +609,502 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.calls).toHaveLength(2);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
     expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+  });
+});
+
+// ============================================================================
+// 5. 分类：quota_exhausted vs transient（task_248）
+// ============================================================================
+
+/** 事故形状的配额耗尽事件（分类 + 可选的上游恢复信息）。 */
+const quotaError = (extra: { resetAt?: number; retryAfterMs?: number } = {}): TransportEvent => ({
+  type: 'error',
+  message: '429 已达到 Token Plan 用量上限',
+  code: 'rate_limited',
+  rateLimitKind: 'quota_exhausted',
+  ...extra,
+});
+
+describe('claude adapter：限流分类（配额耗尽 vs 普通限流，task_248）', () => {
+  const parse = (line: string): readonly TransportEvent[] =>
+    createClaudeAdapter().parseLine(line);
+
+  test('事故形状：429 已达到 Token Plan 用量上限 → quota_exhausted', () => {
+    const events = parse(SYSTEM_API_ERROR);
+    expect(events[0]).toMatchObject({ code: 'rate_limited', rateLimitKind: 'quota_exhausted' });
+  });
+
+  test('厂商码 2056 → quota_exhausted（哪怕状态码不是 429）', () => {
+    const events = parse(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        error: { code: 2056, message: 'request rejected' },
+      })
+    );
+    expect(events[0]).toMatchObject({ code: 'rate_limited', rateLimitKind: 'quota_exhausted' });
+  });
+
+  test('结构化配额类型码（quota_exhausted）→ quota_exhausted', () => {
+    const events = parse(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        error: { status: 429, type: 'quota_exhausted', message: 'no quota left' },
+      })
+    );
+    expect(events[0]).toMatchObject({ code: 'rate_limited', rateLimitKind: 'quota_exhausted' });
+  });
+
+  test('普通 429（无配额语义）→ transient', () => {
+    const events = parse(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        error: { status: 429, message: 'Too Many Requests' },
+      })
+    );
+    expect(events[0]).toMatchObject({ code: 'rate_limited', rateLimitKind: 'transient' });
+  });
+
+  test('套件名里提到 quota（429 quota suites）→ transient（不是配额耗尽）', () => {
+    const events = parse(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        error: { status: 429, formatted: '429 quota suites passed' },
+      })
+    );
+    expect(events[0]).toMatchObject({ code: 'rate_limited', rateLimitKind: 'transient' });
+  });
+
+  test('无关正文提 quota → 根本不是限流（照旧是普通 message）', () => {
+    const text = '本次运行的 quota 用量统计：42%';
+    const events = parse(
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
+    );
+    expect(events).toEqual([{ type: 'message', text }]);
+  });
+
+  test('上游给了 resetAt → 带上（不编造：没给就没有这个字段）', () => {
+    const resetAt = 1_800_000_000_000;
+    const events = parse(
+      JSON.stringify({
+        type: 'system',
+        subtype: 'api_error',
+        error: { status: 429, formatted: '429 已达到 Token Plan 用量上限', reset_at: resetAt },
+      })
+    );
+    expect(events[0]).toMatchObject({ rateLimitKind: 'quota_exhausted', resetAt });
+  });
+});
+
+// ============================================================================
+// 6. 恢复时间解析（纯函数，task_248）
+// ============================================================================
+
+describe('配额恢复时间解析（resolveQuotaRecovery，task_248）', () => {
+  const now = 1_000_000_000;
+
+  test('resetAt 优先于 retryAfterMs / 配置 / 默认', () => {
+    expect(
+      resolveQuotaRecovery({
+        now,
+        resetAt: now + 60_000,
+        retryAfterMs: 1_000,
+        configuredCooldownMs: 2_000,
+        failures: 1,
+      })
+    ).toEqual({ cooldownMs: 60_000, source: 'upstream_reset_at' });
+  });
+
+  test('没有 resetAt → 用上游的 retryAfterMs', () => {
+    expect(
+      resolveQuotaRecovery({
+        now,
+        retryAfterMs: 90_000,
+        configuredCooldownMs: 2_000,
+        failures: 1,
+      })
+    ).toEqual({ cooldownMs: 90_000, source: 'upstream_retry_after' });
+  });
+
+  test('上游没给 → 用调用方配置的冷却时长', () => {
+    expect(resolveQuotaRecovery({ now, configuredCooldownMs: 2_000, failures: 1 })).toEqual({
+      cooldownMs: 2_000,
+      source: 'configured',
+    });
+  });
+
+  test('全都没有 → 有界默认窗口（5h）：恢复时间**未知**，不编造精确时刻', () => {
+    expect(resolveQuotaRecovery({ now, failures: 1 })).toEqual({
+      cooldownMs: RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
+      source: 'default_unknown',
+    });
+    // 5h = MiniMax Token Plan 的滚动窗口（owner 事实），不是某次事故的时刻。
+    expect(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS).toBe(5 * 60 * 60 * 1000);
+  });
+
+  test('默认窗口有界：连续耗尽按倍数增长，但受 24h 上限封顶', () => {
+    expect(resolveQuotaRecovery({ now, failures: 2 }).cooldownMs).toBe(
+      2 * RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS
+    );
+    expect(resolveQuotaRecovery({ now, failures: 50 }).cooldownMs).toBe(
+      RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS
+    );
+    expect(RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS).toBe(24 * 60 * 60 * 1000);
+  });
+
+  test('resetAt 已过期 → 当作未知（落到下一优先级，不拿过期时刻当冷却）', () => {
+    expect(
+      resolveQuotaRecovery({ now, resetAt: now - 1, retryAfterMs: 30_000, failures: 1 })
+    ).toEqual({ cooldownMs: 30_000, source: 'upstream_retry_after' });
+  });
+});
+
+// ============================================================================
+// 7. 熔断器：配额耗尽走长窗口（task_248）
+// ============================================================================
+
+describe('限流熔断器：配额耗尽走长窗口（task_248）', () => {
+  const setup = (options: Partial<RateLimitBreakerOptions> = {}): {
+    breaker: ReturnType<typeof createRateLimitBreaker>;
+    advance: (ms: number) => void;
+    clock: () => number;
+  } => {
+    let at = 1_000_000;
+    const clock = (): number => at;
+    const breaker = createRateLimitBreaker({
+      now: clock,
+      baseCooldownMs: 1_000,
+      maxCooldownMs: 8_000,
+      maxBackoffMultiplier: 4,
+      ...options,
+    });
+    return { breaker, advance: (ms) => { at += ms; }, clock };
+  };
+
+  test('quota_exhausted：冷却按 resetAt 算，且**不受**普通 maxCooldownMs 截断', () => {
+    const { breaker, clock } = setup(); // 普通上限只有 8s —— 配额窗口若被截断这里就红
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+      resetAt: clock() + 3_600_000,
+    });
+
+    const state = breaker.stateOf('claude-code');
+    expect(state.status).toBe('open');
+    expect(state.cooldownUntil).toBe(clock() + 3_600_000); // 不是 +8s
+    expect(state.quotaFailures).toBe(1);
+    expect(state.failures).toBe(0); // 与普通 failures 分开记
+    expect(state.lastKind).toBe('quota_exhausted');
+  });
+
+  test('quota_exhausted 且上游没给恢复信息 → 默认 5h 窗口（仍不受普通上限截断）', () => {
+    const { breaker, clock } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(
+      clock() + RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS
+    );
+  });
+
+  test('quota_exhausted 的冷却受 24h 上限封顶（有界）', () => {
+    const { breaker, clock } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+      resetAt: clock() + 100 * 60 * 60_000, // 上游给了 100h
+    });
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(
+      clock() + RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS
+    );
+  });
+
+  test('transient 语义一字不改：retryAfterMs 直接采纳，仍受普通上限封顶', () => {
+    const { breaker, clock } = setup(); // maxCooldownMs = 8_000
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', 3_000);
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 3_000);
+    expect(breaker.stateOf('claude-code').failures).toBe(1);
+    expect(breaker.stateOf('claude-code').quotaFailures).toBe(0);
+
+    const second = breaker.admit('claude-code');
+    breaker.settle('claude-code', second.generation, 'rate_limited', 999_999);
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 8_000);
+  });
+
+  test('不传分类的旧调用形状 ⇒ 按普通限流结算（既有行为不变）', () => {
+    const { breaker, clock } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited');
+    const state = breaker.stateOf('claude-code');
+    expect(state.cooldownUntil).toBe(clock() + 1_000); // base 退避，不是 5h
+    expect(state.quotaFailures).toBe(0);
+    expect(state.lastKind).toBe('transient');
+  });
+
+  test('done 之后两条计数都清零（配额计数与普通计数一起恢复）', () => {
+    const { breaker, advance } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    expect(breaker.stateOf('claude-code').quotaFailures).toBe(1);
+
+    advance(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS + 1);
+    const probe = breaker.admit('claude-code');
+    breaker.settle('claude-code', probe.generation, 'done');
+
+    const state = breaker.stateOf('claude-code');
+    expect(state.status).toBe('closed');
+    expect(state.failures).toBe(0);
+    expect(state.quotaFailures).toBe(0);
+  });
+
+  test('half-open 的非 429 失败（failed / 超时 / 取消）→ 短冷却，不是配额窗口', () => {
+    const { breaker, advance, clock } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+
+    advance(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS + 1);
+    const probe = breaker.admit('claude-code');
+    expect(probe.allowed).toBe(true);
+    breaker.settle('claude-code', probe.generation, 'failed');
+
+    // 短冷却（base 1s）—— 不许拿 5h 盖一次普通失败。
+    expect(breaker.stateOf('claude-code').status).toBe('open');
+    expect(breaker.stateOf('claude-code').cooldownUntil).toBe(clock() + 1_000);
+
+    // R3：本轮冷却是**普通故障**引起的 ⇒ 分类必须回到 transient，
+    //   不得残留上一轮的 quota_exhausted（那会把短冷却误报成配额长窗口）。
+    expect(breaker.stateOf('claude-code').lastKind).toBe('transient');
+
+    // 短冷却期内 admit() 被拒 → 对外发的分类也必须是 transient，
+    //   剩余冷却仍来自 base（1s），不是 5h 配额窗口。
+    const blocked = breaker.admit('claude-code');
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.rateLimitKind).toBe('transient');
+    expect(blocked.retryAfterMs).toBe(1_000);
+  });
+
+  test('done 关闭通道后清空 lastKind（不保留历史分类）', () => {
+    const { breaker, advance } = setup();
+    const first = breaker.admit('claude-code');
+    breaker.settle('claude-code', first.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    expect(breaker.stateOf('claude-code').lastKind).toBe('quota_exhausted');
+
+    advance(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS + 1);
+    const probe = breaker.admit('claude-code');
+    expect(probe.allowed).toBe(true);
+    breaker.settle('claude-code', probe.generation, 'done');
+
+    // 通道已通 ⇒ 不该再挂着历史的 quota_exhausted。
+    const state = breaker.stateOf('claude-code');
+    expect(state.status).toBe('closed');
+    expect(state.lastKind).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// 8. task-service 接线：transport → 熔断器（task_248）
+// ============================================================================
+
+describe('task-service：配额耗尽真的进了熔断器（task_248）', () => {
+  test('transport 的 rateLimitKind + resetAt 真的被采用（不是只在 adapter 里存在）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const resetAt = at + 10 * 60_000;
+    const harness = makeHarness(
+      [
+        scripted(quotaError({ resetAt })),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+    expect(harness.calls).toHaveLength(1);
+
+    // resetAt 之前（+9min）：仍在冷却 → 快速失败，**不创建 CLI 进程**。
+    at += 9 * 60_000;
+    const blocked = harness.assign('再跑一个');
+    await tick();
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.statusOf(blocked.id)?.status).toBe('failed');
+    expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+
+    // 过 resetAt（+11min）：冷却到期 → half-open 放行。
+    //   （若 resetAt 没被采用，默认窗口是 5h，此刻仍应被拒 —— 这条断言就是防这个。）
+    at += 2 * 60_000;
+    const probe = harness.assign('试通');
+    await tick();
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.statusOf(probe.id)?.status).toBe('completed');
+  });
+
+  test('transport 的 retryAfterMs 也真的被采用（配额恢复时间的第一优先级是 resetAt）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted(quotaError({ retryAfterMs: 10 * 60_000 })),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    at += 9 * 60_000;
+    const blocked = harness.assign('再跑一个');
+    await tick();
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.statusOf(blocked.id)?.status).toBe('failed');
+
+    at += 2 * 60_000;
+    const probe = harness.assign('试通');
+    await tick();
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.statusOf(probe.id)?.status).toBe('completed');
+  });
+
+  test('上游没给恢复信息 → 默认 5h 窗口：窗口内零 spawn，到期只放一路', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted(quotaError()),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    // 4h 后：仍在 5h 窗口内 → 零 spawn。
+    at += 4 * 60 * 60_000;
+    const blocked = harness.assign('窗口内');
+    await tick();
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.statusOf(blocked.id)?.status).toBe('failed');
+    expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+
+    // 过 5h：half-open 只放一路。
+    at += 1 * 60 * 60_000 + 1_000;
+    const probe = harness.assign('到期试通');
+    await tick();
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.statusOf(probe.id)?.status).toBe('completed');
+  });
+
+  test('连续耗尽：窗口按倍数增长但**有界**（10h，不是无限也不是 5h）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted(quotaError()), // 第 1 次耗尽
+        scripted(quotaError()), // half-open 试通又耗尽
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    // 5h 后 half-open 试通 → 又耗尽 ⇒ 窗口 5h × 2 = 10h。
+    at += 5 * 60 * 60_000 + 1_000;
+    const probe = harness.assign('试通');
+    await tick();
+    expect(harness.statusOf(probe.id)?.status).toBe('failed');
+    expect(harness.calls).toHaveLength(2);
+
+    // 再过 4h（< 10h）：仍被拒 ⇒ 窗口确实变长了（不是又回到 5h）。
+    at += 4 * 60 * 60_000;
+    const blocked = harness.assign('窗口内');
+    await tick();
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.statusOf(blocked.id)?.status).toBe('failed');
+
+    // 过 10h：放行 ⇒ 有界（不是无限期封禁）。
+    at += 6 * 60 * 60_000 + 1_000;
+    const after = harness.assign('到期');
+    await tick();
+    expect(harness.calls).toHaveLength(3);
+    expect(harness.statusOf(after.id)?.status).toBe('completed');
+  });
+
+  test('half-open 试通若是**非 429** 的失败 → 短冷却（与配额窗口分离）', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted(quotaError()),
+        scripted({ type: 'error', message: 'CLI 崩了', code: 'cli_error' }),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    // 5h 后 half-open 试通 → CLI 崩了（非 429）⇒ 短冷却（base 1s）。
+    at += 5 * 60 * 60_000 + 1_000;
+    const probe = harness.assign('试通');
+    await tick();
+    expect(harness.statusOf(probe.id)?.status).toBe('failed');
+    expect(harness.calls).toHaveLength(2);
+
+    // 1s 后就能再试（短冷却，不是又封 5h）。
+    at += 2_000;
+    const retry = harness.assign('再试');
+    await tick();
+    expect(harness.calls).toHaveLength(3);
+    expect(harness.statusOf(retry.id)?.status).toBe('completed');
+  });
+
+  test('普通 429（transient）仍然只封几十秒 —— 配额口径没有污染既有短退避', async () => {
+    let at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted({
+          type: 'error',
+          message: 'Too Many Requests',
+          code: 'rate_limited',
+          rateLimitKind: 'transient',
+        }),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now
+    );
+
+    const first = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+
+    // 1s 后（普通冷却 base 1s）就能再试 ⇒ 不是 5h。
+    at += 1_500;
+    const retry = harness.assign('再试');
+    await tick();
+    expect(harness.calls).toHaveLength(2);
+    expect(harness.statusOf(retry.id)?.status).toBe('completed');
   });
 });
 

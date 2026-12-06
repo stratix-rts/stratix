@@ -193,7 +193,18 @@ export {
   DEFAULT_TASK_TIMEOUT_MS,
 } from '../../core/types';
 
-import type { SpawnOptions, TransportErrorCode, TransportEvent } from './cli-transport/transport';
+import {
+  RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
+  RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
+  RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
+  resolveQuotaRecovery,
+} from './cli-transport/rate-limit-breaker';
+import type {
+  RateLimitKind,
+  SpawnOptions,
+  TransportErrorCode,
+  TransportEvent,
+} from './cli-transport/transport';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -338,6 +349,30 @@ export interface RateLimitBreakerOptions {
   readonly maxCooldownMs?: number;
   /** 指数退避的倍数上限（缺省 8）。 */
   readonly maxBackoffMultiplier?: number;
+  /**
+   * 配额耗尽时**配置明确给出**的冷却时长（ms；@since task_248）。
+   *
+   * why 单独一项：普通限流的冷却上限是 30min，配额耗尽要走的是**长窗口**
+   *   （MiniMax Token Plan 是 5 小时滚动窗口）—— 两者不可共用同一套上限。
+   *   缺省 = 没说 ⇒ 走 `resolveQuotaRecovery` 的默认窗口策略（可审计的兜底，不是上游事实）。
+   */
+  readonly quotaCooldownMs?: number;
+  /**
+   * 配额冷却的**上限**（ms；缺省 24h）—— @since task_248。
+   *
+   * why 独立于 `maxCooldownMs`：配额冷却**不受**普通 30min 上限截断，
+   *   但任何来源（上游 / 配置 / 默认 × 退避）都必须受这个 24h 上限封顶 ⇒ 有界。
+   */
+  readonly quotaMaxCooldownMs?: number;
+  /**
+   * 配额冷却的**默认窗口**（ms；缺省 5h）—— @since task_248。
+   *
+   * why 5h：owner 事实是「MiniMax Token Plan 采用 5 小时滚动窗口」⇒ 上游没给恢复时间时，
+   *   保守下界就是等满一整个窗口（宁可多等也别提前放行去再撞一次额度）。
+   */
+  readonly quotaDefaultCooldownMs?: number;
+  /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
+  readonly quotaBackoffMultiplier?: number;
 }
 
 /** 首次 429 的默认冷却时长（1 分钟）。 */
@@ -357,6 +392,15 @@ export interface RateLimitChannelView {
   readonly cooldownUntil: number;
   /** 连续 429 次数（退避档位；成功清零）。 */
   readonly failures: number;
+  /**
+   * 连续**配额耗尽**次数（@since task_248）—— 与普通 429 的 `failures` **分开记**。
+   *
+   * why 分开：两者的退避档位完全不同（普通 429 是分钟级、配额耗尽是小时级），
+   *   混在一个计数器里会让「撞了 3 次普通 429」把配额档位也抬上去（把通道封得更久）。
+   */
+  readonly quotaFailures: number;
+  /** 最近一次限流结算的分类（@since task_248；没限流过 = undefined）。 */
+  readonly lastKind?: RateLimitKind;
   /** 状态世代：每次开闸 +1 —— 用来识别「更早那批任务」的迟到终态。 */
   readonly generation: number;
 }
@@ -367,16 +411,43 @@ export interface RateLimitAdmission {
   readonly generation: number;
   readonly message?: string;
   readonly retryAfterMs?: number;
+  /**
+   * 本次熔断的**限流分类**（@since task_248）—— 配额耗尽时是 `quota_exhausted`。
+   *
+   * why 带上：快速失败的那条 error 事件要能说明「是配额没了（等几小时）」还是
+   *   「普通限流（等几十秒）」—— 上层展示与审计都靠它。
+   */
+  readonly rateLimitKind?: RateLimitKind;
 }
 
 /** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
 export type RateLimitOutcome = 'done' | 'rate_limited' | 'failed';
 
+/**
+ * 限流结算的**附加信息**（@since task_248）—— `settle` 的可选末参。
+ *
+ * why 是可选末参而不是改既有签名：`settle(kind, generation, outcome, retryAfterMs)`
+ *   是既有调用形状（task_246 起的全部调用点），保持**逐字兼容**；
+ *   老调用不传 ⇒ 语义不变（按普通限流结算）。
+ */
+export interface RateLimitSettleInfo {
+  /** 限流分类（缺省 = 普通限流 transient）。 */
+  readonly rateLimitKind?: RateLimitKind;
+  /** 上游明确给出的**绝对恢复时刻**（ms 时间戳）；上游没给就没有这个字段。 */
+  readonly resetAt?: number;
+}
+
 export interface RateLimitBreaker {
   /** 准入：这条任务能不能真的拉起 CLI 进程。 */
   admit(kind: AgentKind): RateLimitAdmission;
   /** 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。 */
-  settle(kind: AgentKind, generation: number, outcome: RateLimitOutcome, retryAfterMs?: number): void;
+  settle(
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
+  ): void;
   /** 观察口。 */
   stateOf(kind: AgentKind): RateLimitChannelView;
 }
@@ -386,6 +457,10 @@ interface RateLimitChannel {
   status: RateLimitStatus;
   cooldownUntil: number;
   failures: number;
+  /** 连续配额耗尽次数（与 `failures` 分开）。 */
+  quotaFailures: number;
+  /** 最近一次限流结算的分类。 */
+  lastKind?: RateLimitKind;
   generation: number;
 }
 
@@ -406,6 +481,17 @@ interface RateLimitChannel {
  *   - **done**：通道恢复（closed）并清零退避 ⇒ 下次 429 从第一档重新算；
  *   - **再次 429**：冷却按有界指数退避增长（上游给了 retryAfterMs 就**直接采纳**它，
  *     仅受上限封顶 —— 不许用本地退避把它拉长）。
+ *
+ * ============ 配额耗尽 vs 普通限流（@since task_248）============
+ *   同样是「上游不让用了」，但**处置完全不同**：
+ *   - **普通限流（transient）**：短退避 + 采纳上游 Retry-After（既有语义，一字不改）；
+ *   - **配额耗尽（quota_exhausted）**：**长窗口** —— 恢复时间按
+ *     `resetAt > retryAfterMs > 配置 > 默认` 解析（`resolveQuotaRecovery`），
+ *     **不受**普通 30min 上限截断，但受配额自己的 24h 上限封顶（⇒ 有界）。
+ *   - 两条计数**分开记**（`failures` / `quotaFailures`）：退避档位不同，混记会互相抬高；
+ *   - 成功（done）后**两者都清零**；
+ *   - half-open 的非 429 失败（CLI 崩了 / 超时 / 被取消）**仍按既有短冷却**结算 ——
+ *     不许拿配额窗口（几小时）去盖一次普通失败（那会把通道误封成小时级）。
  */
 export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
   const now = options.now ?? ((): number => Date.now());
@@ -415,6 +501,20 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     options.maxCooldownMs ?? RATE_LIMIT_MAX_COOLDOWN_MS
   );
   const maxMultiplier = Math.max(1, options.maxBackoffMultiplier ?? RATE_LIMIT_MAX_BACKOFF_MULTIPLIER);
+  // 配额侧的三档（与普通限流**完全独立**）：配置冷却 / 上限 / 默认窗口。
+  const quotaCooldownMs = options.quotaCooldownMs;
+  const quotaMaxCooldownMs = Math.max(
+    0,
+    options.quotaMaxCooldownMs ?? RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS
+  );
+  const quotaDefaultCooldownMs = Math.max(
+    0,
+    options.quotaDefaultCooldownMs ?? RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS
+  );
+  const quotaBackoffMultiplier = Math.max(
+    1,
+    options.quotaBackoffMultiplier ?? RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER
+  );
   const channels = new Map<AgentKind, RateLimitChannel>();
 
   const stateFor = (kind: AgentKind): RateLimitChannel => {
@@ -424,6 +524,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       status: 'closed',
       cooldownUntil: 0,
       failures: 0,
+      quotaFailures: 0,
       generation: 0,
     };
     channels.set(kind, created);
@@ -446,6 +547,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           generation: state.generation,
           message: `「${kind}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
           retryAfterMs: remaining,
+          ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
         };
       }
       // 冷却到期 → half-open：**本路占用唯一的试通名额**。
@@ -464,6 +566,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         generation: state.generation,
         message: `「${kind}」正在试通（half-open），同 kind 的并发任务快速失败`,
         retryAfterMs: baseCooldownMs,
+        ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
       };
     }
 
@@ -474,14 +577,41 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     kind: AgentKind,
     generation: number,
     outcome: RateLimitOutcome,
-    retryAfterMs?: number
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
   ): void => {
     const state = stateFor(kind);
     // 换代保护：更早那批任务的迟到终态不许覆盖更新的状态
     //   （旧任务的成功不许把「刚开的熔断」关掉）。
     if (generation !== state.generation) return;
 
+    const at = now();
+
     if (outcome === 'rate_limited') {
+      // 分类：缺省 = 普通限流（老调用形状不变 ⇒ 既有行为逐字保持）。
+      const limitKind: RateLimitKind = rateLimit?.rateLimitKind ?? 'transient';
+      state.lastKind = limitKind;
+
+      if (limitKind === 'quota_exhausted') {
+        // 配额耗尽：**长窗口** —— 恢复时间按 resetAt > retryAfterMs > 配置 > 默认解析。
+        state.quotaFailures += 1;
+        const recovery = resolveQuotaRecovery({
+          now: at,
+          ...(rateLimit?.resetAt !== undefined ? { resetAt: rateLimit.resetAt } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          ...(quotaCooldownMs !== undefined ? { configuredCooldownMs: quotaCooldownMs } : {}),
+          defaultCooldownMs: quotaDefaultCooldownMs,
+          // 配额冷却**不受**普通 maxCooldownMs 截断，但受配额自己的上限封顶（⇒ 有界）。
+          maxCooldownMs: quotaMaxCooldownMs,
+          backoffMultiplier: quotaBackoffMultiplier,
+          failures: state.quotaFailures,
+        });
+        state.status = 'open';
+        state.cooldownUntil = at + recovery.cooldownMs;
+        state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
+        return;
+      }
+
       state.failures += 1;
       // 上游给了建议等待就**直接采纳**它（仅受上限封顶）：
       //   不用本地退避把它拉长（上游说 250ms 就等 250ms —— 拉长只会多撞配额）。
@@ -490,7 +620,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
           ? backoffFor(state.failures)
           : Math.min(retryAfterMs, maxCooldownMs);
       state.status = 'open';
-      state.cooldownUntil = now() + cooldown;
+      state.cooldownUntil = at + cooldown;
       state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
       return;
     }
@@ -500,13 +630,23 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     if (outcome === 'done') {
       state.status = 'closed';
       state.failures = 0; // 退避清零：下次 429 从第一档重新算
+      state.quotaFailures = 0; // 配额计数一并清零（两条计数都恢复）
       state.cooldownUntil = 0;
+      // 通道恢复正常 ⇒ **不保留**历史分类（@since task_248 R3）：
+      //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
+      //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
+      state.lastKind = undefined;
       return;
     }
 
     // 试通失败（但不是 429 —— 例如 CLI 崩了）：通道仍未证明可用 ⇒ 退回 open 重新冷却。
+    //   **短冷却**（baseCooldownMs）：不许拿配额窗口（几小时）盖一次普通失败。
     state.status = 'open';
-    state.cooldownUntil = now() + baseCooldownMs;
+    state.cooldownUntil = at + baseCooldownMs;
+    // 当前这一轮冷却是**普通故障**引起的 ⇒ 分类必须是 transient（@since task_248 R3）。
+    //   why：否则 lastKind 仍留着上一次的 quota_exhausted，短冷却期内的 admit()
+    //   会向外发 rateLimitKind='quota_exhausted' —— 把一次普通失败误报成配额长窗口。
+    state.lastKind = 'transient';
   };
 
   const stateOf = (kind: AgentKind): RateLimitChannelView => {
@@ -515,6 +655,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       status: state.status,
       cooldownUntil: state.cooldownUntil,
       failures: state.failures,
+      quotaFailures: state.quotaFailures,
+      ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
       generation: state.generation,
     };
   };
@@ -1196,20 +1338,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           message: admission.message ?? '上游限流，通道已熔断',
           code: 'rate_limited',
           ...(admission.retryAfterMs !== undefined ? { retryAfterMs: admission.retryAfterMs } : {}),
+          ...(admission.rateLimitKind !== undefined ? { rateLimitKind: admission.rateLimitKind } : {}),
         };
         return;
       }
       let settled = false;
-      const settleOnce = (outcome: RateLimitOutcome, retryAfterMs?: number): void => {
+      const settleOnce = (
+        outcome: RateLimitOutcome,
+        retryAfterMs?: number,
+        rateLimit?: RateLimitSettleInfo
+      ): void => {
         if (settled) return;
         settled = true;
-        breaker.settle(kind, admission.generation, outcome, retryAfterMs);
+        breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
       };
       try {
         for await (const event of real.spawn(prompt, options)) {
           if (event.type === 'error' && event.code === 'rate_limited') {
             // 限流**当场开闸**：同 kind 的并发任务从这一刻起就快速失败（不等本轮流完）。
-            settleOnce('rate_limited', event.retryAfterMs);
+            // @since task_248：分类（rateLimitKind）与上游明确的恢复时刻（resetAt）
+            //   **必须真的送到熔断器** —— 否则配额耗尽会退化成普通 429 的分钟级短退避
+            //   （那是首轮事故里「额度没了却每分钟再撞一次」的根因）。
+            settleOnce('rate_limited', event.retryAfterMs, {
+              ...(event.rateLimitKind !== undefined ? { rateLimitKind: event.rateLimitKind } : {}),
+              ...(event.resetAt !== undefined ? { resetAt: event.resetAt } : {}),
+            });
           } else if (event.type === 'done') {
             settleOnce('done');
           }

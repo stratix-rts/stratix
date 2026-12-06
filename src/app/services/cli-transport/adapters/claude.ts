@@ -20,11 +20,16 @@
  */
 
 import {
+  classifyRateLimitKind,
+  hasQuotaStructuredEvidence,
+} from '../rate-limit-breaker';
+import {
   asArray,
   asRecord,
   asString,
   tryParseJson,
   type CliAdapter,
+  type RateLimitKind,
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
@@ -62,14 +67,54 @@ const RATE_LIMIT_TEXT_PATTERNS: readonly RegExp[] = [
  */
 const TERMINAL_RATE_LIMIT_TEXT = /api\s*error[^\n]{0,60}\(?\b429\b\)?/i;
 
-/** 限流信号：文案 + 可选的上游建议等待时间 + 是否由结构化字段判定。 */
+/**
+ * 结构化数值码的候选字段（错误信封 + 事件根）。
+ *
+ * why 一组而不是一个：MiniMax 的配额码 2056 可能落在 `code` / `error_code` /
+ *   `status_code` / `api_error_status` 任一处（各家信封字段名不统一）。
+ *   ⚠️ 这些字段名属**候选集合**，未经真机实证（见交付报告「未验证项」）。
+ */
+const NUMERIC_CODE_FIELDS: readonly string[] = [
+  'status',
+  'code',
+  'error_code',
+  'err_code',
+  'status_code',
+  'quota_code',
+];
+
+/** 结构化类型码的候选字段（error 信封 + message.error 信封）。 */
+const TYPE_CODE_FIELDS: readonly string[] = ['type', 'code', 'subtype', 'error_type'];
+
+/**
+ * 上游「明确的恢复时刻」字段名（候选集合）。
+ *
+ * why 需要它：配额耗尽与普通限流的**恢复时间**差一个数量级 —— 上游若给出确切恢复时刻，
+ *   用它最准（优先级最高）；上游没给就**不知道**，此时走可审计的保守默认窗口。
+ *   ⚠️ 字段名属候选集合，未经真机实证；解析不到就当「没有恢复时间」，**绝不编造**。
+ */
+const RESET_AT_FIELDS: readonly string[] = [
+  'reset_at',
+  'resetAt',
+  'resets_at',
+  'resetsAt',
+  'quota_reset_at',
+  'next_reset_at',
+  'reset_after_at',
+];
+
+/** 限流信号：文案 + 可选的上游建议等待时间 + 是否由结构化字段判定 + 分类 + 恢复时刻。 */
 interface RateLimitSignal {
   readonly message: string;
   readonly retryAfterMs?: number;
-  /** true = 结构化字段命中（error.status=429 / error=rate_limit / api_error_status=429）。 */
+  /** true = 结构化字段命中（error.status=429 / error=rate_limit / api_error_status=429 / 配额码）。 */
   readonly structured: boolean;
   /** 命中的文本（文本兜底时才有）。 */
   readonly text?: string;
+  /** 分类：普通限流（transient）还是配额耗尽（quota_exhausted）。 */
+  readonly kind: RateLimitKind;
+  /** 上游明确的恢复时刻（ms 时间戳）；上游没给就没有这个字段。 */
+  readonly resetAt?: number;
 }
 
 /** 取数字字段（非有限数不算）。 */
@@ -84,6 +129,77 @@ function rateLimitType(value: unknown): string | null {
   return asString(record.type) ?? asString(record.code) ?? asString(record.subtype);
 }
 
+/** 收集结构化数值码（错误信封 + 事件根 + base_resp 内嵌）。 */
+function collectNumericCodes(
+  event: Record<string, unknown>,
+  errorRecord: Record<string, unknown> | null
+): number[] {
+  const codes: number[] = [];
+  const push = (value: unknown): void => {
+    const num = asNumber(value);
+    if (num !== undefined) codes.push(num);
+  };
+  if (errorRecord) {
+    for (const field of NUMERIC_CODE_FIELDS) push(errorRecord[field]);
+    // MiniMax 风格的内嵌信封（{base_resp:{status_code:…}}）—— 候选形状。
+    const baseResp = asRecord(errorRecord.base_resp);
+    if (baseResp) push(baseResp.status_code);
+  }
+  push(event.api_error_status);
+  push(event.api_error_code);
+  push(event.error_code);
+  return codes;
+}
+
+/** 收集结构化类型码（error 信封 + message.error 信封 + 顶层字符串 error）。 */
+function collectTypeCodes(
+  event: Record<string, unknown>,
+  errorRecord: Record<string, unknown> | null,
+  messageError: Record<string, unknown> | null | undefined
+): string[] {
+  const codes: string[] = [];
+  const push = (value: unknown): void => {
+    const text = asString(value);
+    if (text) codes.push(text);
+  };
+  if (errorRecord) {
+    for (const field of TYPE_CODE_FIELDS) push(errorRecord[field]);
+  }
+  if (messageError) {
+    for (const field of TYPE_CODE_FIELDS) push(messageError[field]);
+  }
+  push(event.error); // 顶层 error 可能是字符串（'rate_limit'）
+  return codes;
+}
+
+/**
+ * 提取上游明确的恢复时刻（ms 时间戳）。
+ *
+ * 口径：
+ *   - 数字：小于 1e11 视为**秒**（epoch 秒），否则视为**毫秒**（epoch 毫秒）；
+ *   - 字符串：先试 ISO-8601（`Date.parse`），再试纯数字（走上面的秒/毫秒口径）。
+ *   解析不出来 ⇒ 返回 undefined（**没有**恢复时间）—— 上层改用保守默认窗口，不编造。
+ */
+function extractResetAt(record: Record<string, unknown> | null): number | undefined {
+  if (!record) return undefined;
+  for (const field of RESET_AT_FIELDS) {
+    const raw = record[field];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw < 1e11 ? raw * 1000 : raw;
+    }
+    const text = asString(raw);
+    if (!text) continue;
+    if (/^\d+(\.\d+)?$/.test(text)) {
+      const num = Number(text);
+      if (Number.isFinite(num)) return num < 1e11 ? num * 1000 : num;
+    }
+    const parsed = Date.parse(text);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return undefined;
+}
+
 /**
  * 从事件里挖限流信号：**结构化优先，文本兜底**。
  *
@@ -91,17 +207,27 @@ function rateLimitType(value: unknown): string | null {
  *   - `error.status === 429`（system/api_error 的真机形状）
  *   - `api_error_status === 429`（result 的真机形状）
  *   - `error` / `message.error` 的 type/code/subtype 是 rate_limit（终局 assistant 的真机形状）
+ *   - **配额硬信号**（2056 / quota_exhausted 一类类型码）—— 上游明说配额没了，
+ *     那就是配额耗尽（哪怕状态码不是 429）。
+ *
+ * 分类（transient vs quota_exhausted）见 cli-transport/rate-limit-breaker.ts 的纯策略。
  */
 function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null {
   const errorValue = event.error;
   const errorRecord = asRecord(errorValue);
   const messageRecord = asRecord(event.message);
-  const messageError = messageRecord ? messageRecord.error : undefined;
+  const messageError = messageRecord ? asRecord(messageRecord.error) : undefined;
 
   const status = errorRecord ? asNumber(errorRecord.status) : undefined;
   const apiStatus = asNumber(event.api_error_status);
   const errorType = rateLimitType(errorValue);
   const messageErrorType = rateLimitType(messageError);
+
+  const numericCodes = collectNumericCodes(event, errorRecord);
+  const typeCodes = collectTypeCodes(event, errorRecord, messageError);
+
+  // 配额硬信号：厂商码 2056 或「quota_exhausted / insufficient_quota / usage_limit_reached」类类型码。
+  const quotaStructured = hasQuotaStructuredEvidence({ numericCodes, typeCodes, texts: [] });
 
   const structured =
     status === 429 ||
@@ -109,7 +235,8 @@ function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null
     errorType === 'rate_limit' ||
     errorType === 'rate_limit_error' ||
     messageErrorType === 'rate_limit' ||
-    messageErrorType === 'rate_limit_error';
+    messageErrorType === 'rate_limit_error' ||
+    quotaStructured;
 
   // 文本兜底：把事件里可能承载人话的字段都扫一遍（正文块 / result 文本 / error 文案）。
   const texts = collectTexts(event);
@@ -126,11 +253,27 @@ function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null
     '上游限流（429）';
   const retryAfterMs =
     extractRetryAfterMs(errorRecord) ?? extractRetryAfterMs(event) ?? extractRetryAfterMs(messageRecord);
+  const resetAt = extractResetAt(errorRecord) ?? extractResetAt(event) ?? extractResetAt(messageRecord);
+
+  // 分类证据只取**错误语境**的文本（错误信封文案 + 命中的限流文案）——
+  //   agent 正文里提到 quota 不是上游拒绝（负例见 adapter 单测）。
+  const kind = classifyRateLimitKind({
+    numericCodes,
+    typeCodes,
+    texts: [
+      asString(errorRecord?.formatted),
+      asString(errorRecord?.message),
+      textHit,
+    ].filter((text): text is string => text !== undefined),
+  });
+
   return {
     message,
     structured,
+    kind,
     ...(textHit !== undefined ? { text: textHit } : {}),
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(resetAt !== undefined ? { resetAt } : {}),
   };
 }
 
@@ -170,13 +313,20 @@ function extractRetryAfterMs(record: Record<string, unknown> | null): number | u
   return undefined;
 }
 
-/** 造限流 error 事件（公共词汇表里的 rate_limited 码）。 */
+/**
+ * 造限流 error 事件（公共词汇表里的 rate_limited 码）。
+ *
+ * @since task_248：带上**分类**（rateLimitKind）与上游明确的**恢复时刻**（resetAt）。
+ *   两者都是可选字段 —— 上游没给恢复时刻就**没有** resetAt（上层改用保守默认窗口）。
+ */
 function rateLimitEvent(signal: RateLimitSignal): TransportEvent {
   return {
     type: 'error',
     message: signal.message,
     code: 'rate_limited',
+    rateLimitKind: signal.kind,
     ...(signal.retryAfterMs !== undefined ? { retryAfterMs: signal.retryAfterMs } : {}),
+    ...(signal.resetAt !== undefined ? { resetAt: signal.resetAt } : {}),
   };
 }
 
