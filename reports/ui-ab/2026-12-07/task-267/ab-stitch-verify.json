@@ -1,0 +1,47 @@
+{
+ "allOk": true,
+ "results": {
+  "AB-1-default-slot-1440x900.png": {
+   "size": "648x538",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  },
+  "AB-2-completed-open-slot-1440x900.png": {
+   "size": "648x538",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  },
+  "AB-3-completed-open-slot-1440x2000.png": {
+   "size": "648x1638",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  },
+  "AB-4-old-card-detail-slot-1440x900.png": {
+   "size": "648x538",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  },
+  "AB-5-old-card-detail-card.png": {
+   "size": "560x721",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  },
+  "AB-6-failed-open-slot-1440x900.png": {
+   "size": "648x538",
+   "leftEqualsA": true,
+   "rightEqualsB": true,
+   "sizeOk": true,
+   "dividerOk": true
+  }
+ }
+}
