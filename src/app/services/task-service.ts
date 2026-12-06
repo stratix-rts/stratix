@@ -1,7 +1,8 @@
 /**
  * 文件职责：**角色任务执行服务**（task_037）—— 每角色 FIFO 队列、并发 1，把 core/task 派出的
  *   queued 任务经 CLI transport 执行完一个回合，并把相位回报给 core（start / complete / fail）。
- * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队、其余转发落库）；
+ * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队；TeamPlan evaluation lane 不进 FIFO，
+ *   由执行单显式准备 worktree、开工并交给 EvalOptimizeLoopService，终态仍走本服务收尾；其余转发落库）；
  *   WorldState 快照（characters + detectedAgents，守门用）；注入的 transport 工厂。
  * 输出：core TaskManager 的相位迁移调用（写 WorldState.tasks + 单位忙闲派生 + 再发事件）；
  *   任务落库回调（tasks 表：状态快照随事件落，**全文输出**随 complete 落 —— 状态里只有摘要）。
@@ -1146,7 +1147,20 @@ export type TaskStopOutcome =
       readonly message: string;
     };
 
+/** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
+export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
+
 export interface TaskService {
+  /** 为 TeamPlan 的真实 CharacterTask 准备并保留同一隔离租约；不迁移相位、不启动普通 implementer。 */
+  prepareEvaluationWorkspace(taskId: string): Promise<TaskWorkspaceLease>;
+  /** evaluation.start 前经 core 开工，并复用 task_run 记录工作区与执行开始步骤。 */
+  startEvaluationTask(taskId: string): Promise<TaskWorkspaceLease>;
+  /** TeamPlan evaluation 唯一终态口；G2、租约、落库与结果回流均复用普通任务路径。 */
+  settleEvaluationTask(
+    taskId: string,
+    outcome: 'completed' | 'failed',
+    output: string,
+  ): Promise<CharacterTask | null>;
   /**
    * 接上总线（订阅 task.* 生命周期事件）。必须在 runtime.start 之后调：core/task 的
    * assignTask 在命令处理里同步发 task.queued，晚订阅只会漏掉启动前的派发（无害）。
@@ -1873,12 +1887,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     emitExp(record.characterId, source);
   };
 
+  const completeTaskAndSettle = (
+    task: CharacterTask,
+    fullText: string,
+    rawOutput = fullText,
+    plan?: string,
+  ): CharacterTask | null => {
+    const finished = manager.completeTask(task.id, fullText);
+    const artifactsJson = rawOutput.length > 0
+      ? serializeTaskArtifacts(parseTaskArtifacts(fullText))
+      : '';
+    const record: TaskPersistRecord = {
+      ...taskEventToRecord(finished ?? task),
+      status: 'completed',
+      output: fullText,
+      ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
+      ...(plan ? { plan } : {}),
+    };
+    persist(record);
+    if (finished) settle(record, 'task_completed');
+    return finished;
+  };
+
   /** 总线事件处理：task.queued → 出队执行；其余相位 → 落状态快照 / 审批门驱动。 */
   const handleEvent = (event: WorldEvent): void => {
     switch (event.type) {
       case 'task.queued':
         persist(taskEventToRecord(event.task));
-        enqueue(event.task);
+        if (!event.task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+          enqueue(event.task);
+        }
         return;
       case 'task.started':
         persist(taskEventToRecord(event.task));
@@ -2278,21 +2316,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             if (settledOutput === null) return 'settled';
             fullText = settledOutput;
           }
-          const finished = manager.completeTask(task.id, fullText); // 状态里存摘要
-          // 成果物解析（task_048）：同步算、永不抛（解析器内部兜底空）；解析不出 → 缺省字段。
-          // 空输出（占位文案）不解析 —— 占位符不是执行产出，解析它只会造出假 summary。
-          const artifactsJson =
-            output.length > 0 ? serializeTaskArtifacts(parseTaskArtifacts(fullText)) : '';
-          const record: TaskPersistRecord = {
-            ...taskEventToRecord(finished ?? started),
-            status: 'completed',
-            output: fullText, // 库里存全文（状态/事件里只有摘要）
-            ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
-          };
-          persist(record);
-          // 终态副作用（task_039）：回流回调拿全文 + 发 exp。只在状态机确认收尾时发生
-          // （finished 为 null = 状态没走动，不产生副作用；防御性落库照旧，见上面 record 兑底）。
-          if (finished) settle(record, 'task_completed');
+          completeTaskAndSettle(started, fullText, output);
           return 'settled';
         }
         if (event.type === 'error') {
@@ -2391,18 +2415,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             if (settledOutput === null) return;
             fullText = settledOutput;
           }
-          const finished = manager.completeTask(task.id, fullText);
-          const artifactsJson =
-            output.length > 0 ? serializeTaskArtifacts(parseTaskArtifacts(fullText)) : '';
-          const record: TaskPersistRecord = {
-            ...taskEventToRecord(finished ?? task),
-            status: 'completed',
-            output: fullText,
-            ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
-            ...(plan.length > 0 ? { plan } : {}), // 溯源：这单是按哪份计划做完的
-          };
-          persist(record);
-          if (finished) settle(record, 'task_completed');
+          completeTaskAndSettle(task, fullText, output, plan);
           return;
         }
         if (event.type === 'error') {
@@ -2585,9 +2598,97 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
+  const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
+  const evaluationWorkspaces = new Map<string, TaskWorkspaceLease>();
+  const evaluationSettlements = new Map<string, Promise<CharacterTask | null>>();
+
+  const prepareEvaluationWorkspace = (taskId: string): Promise<TaskWorkspaceLease> => {
+    const prepared = evaluationWorkspaces.get(taskId);
+    if (prepared) return Promise.resolve(prepared);
+    const active = evaluationWorkspacePreparations.get(taskId);
+    if (active) return active;
+    const preparation = (async (): Promise<TaskWorkspaceLease> => {
+      const task = coreTaskById(taskId);
+      if (!task || !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+        throw new Error(`任务 ${taskId} 不是 TeamPlan evaluation lane 任务`);
+      }
+      if (!task.workspace) throw new Error(`任务 ${taskId} 未声明隔离工作区`);
+      if (!deps.workspaceLifecycle) throw new Error('当前执行环没有 worktree 托管器');
+      const sourceCwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+      if (!sourceCwd) throw new Error('当前执行环没有项目根，无法准备隔离工作区');
+      const lease = await deps.workspaceLifecycle.prepare({
+        taskId: task.id,
+        sourceCwd,
+        workspace: task.workspace,
+      });
+      evaluationWorkspaces.set(taskId, lease);
+      return lease;
+    })();
+    evaluationWorkspacePreparations.set(taskId, preparation);
+    preparation.then(
+      () => evaluationWorkspacePreparations.delete(taskId),
+      () => evaluationWorkspacePreparations.delete(taskId),
+    );
+    return preparation;
+  };
+
+  const startEvaluationTask = async (taskId: string): Promise<TaskWorkspaceLease> => {
+    const lease = await prepareEvaluationWorkspace(taskId);
+    const task = coreTaskById(taskId);
+    if (!task) throw new Error(`任务 ${taskId} 不存在`);
+    if (task.status === 'running') return lease;
+    if (task.status !== 'queued') throw new Error(`evaluation 任务 ${taskId} 当前是 ${task.status}，不能开工`);
+    const started = manager.startTask(taskId);
+    if (!started) throw new Error(`evaluation 任务 ${taskId} 未能从 queued 迁移到 running`);
+    recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
+    recorder.step(taskId, '工作区已创建', `${lease.branch} @ ${lease.cwd}`);
+    recorder.step(taskId, '执行开始', 'agent=evaluation');
+    return lease;
+  };
+
+  const settleEvaluationTask = (
+    taskId: string,
+    outcome: 'completed' | 'failed',
+    output: string,
+  ): Promise<CharacterTask | null> => {
+    const active = evaluationSettlements.get(taskId);
+    if (active) return active;
+    const settlement = Promise.resolve().then(async (): Promise<CharacterTask | null> => {
+      const task = coreTaskById(taskId);
+      if (!task || !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+        throw new Error(`任务 ${taskId} 不是 TeamPlan evaluation lane 任务`);
+      }
+      if (task.status === 'completed' || task.status === 'failed') return task;
+      if (task.status !== 'running' && task.status !== 'queued') return task;
+      const lease = evaluationWorkspaces.get(taskId) ?? null;
+      const fullText = output.trim() || (outcome === 'completed'
+        ? '（evaluation 已完成，无文本输出）'
+        : 'evaluation 未提供失败原因');
+      recorder.outputTail(taskId, output);
+      if (outcome === 'failed') {
+        await failTaskWithRescue(task, fullText, lease?.cwd, lease);
+        return coreTaskById(taskId);
+      }
+      if (task.status !== 'running' || !lease) {
+        await failTaskWithRescue(task, 'evaluation 任务未开工或工作区租约不存在，拒绝完成', lease?.cwd, lease);
+        return coreTaskById(taskId);
+      }
+      const settledOutput = await settleCompletedTaskWorkspace(task, lease, fullText, lease.cwd);
+      if (settledOutput === null) return coreTaskById(taskId);
+      completeTaskAndSettle(task, settledOutput, output);
+      return coreTaskById(taskId);
+    });
+    evaluationSettlements.set(taskId, settlement);
+    return settlement;
+  };
+
   let stop: (() => void) | null = null;
 
   return {
+    prepareEvaluationWorkspace,
+    startEvaluationTask,
+    settleEvaluationTask,
+
     // 直连 core/bus 单例（与 game-save-coordinator 同一手法：app → core 是合法依赖方向，
     // 单测隔离靠 resetBus，不必为订阅口多开一层注入）。
     start: (): (() => void) => {

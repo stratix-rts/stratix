@@ -91,6 +91,56 @@ afterEach(() => {
   for (const directory of temps.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test('subscribe 在每次 persist 后给只读快照，单个订阅者异常不影响自循环或其它订阅者', async () => {
+  const site = workspace();
+  const memory = createMemoryEvalOptimizeLoopStore();
+  let saves = 0;
+  const observed: EvalOptimizeLoopState[] = [];
+  const service = createEvalOptimizeLoopService({
+    store: {
+      save: (state) => { saves += 1; memory.save(state); },
+      get: (loopId) => memory.get(loopId),
+      list: () => memory.list(),
+    },
+    implementer: {
+      run: async () => ({ summary: 'implemented', claimedCompleted: true, usage: { outputEvents: 1 } }),
+    },
+    reviewer: {
+      review: async (reviewInput) => ({
+        reviewerId: reviewInput.reviewerId, decision: 'pass', summary: 'passed', differences: [], usage: { outputEvents: 1 },
+      }),
+    },
+    verifier: {
+      run: async (verifyInput) => verifyInput.commands.map((command) => ({
+        command, status: 'passed' as const, exitCode: 0, timedOut: false, durationMs: 1, stdout: 'ok', stderr: '',
+      })),
+    },
+    diffReader: {
+      capture: async (diffInput) => ({
+        baseCommit: diffInput.baseCommit, headCommit: 'b'.repeat(40), patch: 'diff', truncated: false,
+        changes: { files: [], untracked: [] },
+      }),
+    },
+    getActiveDriver: () => 'ui-copilot',
+  });
+  service.subscribe(() => { throw new Error('observer failure'); });
+  const off = service.subscribe((state) => { observed.push(state); });
+
+  const pending = await service.start(input(site, { instanceId: 'wsp_eval' }));
+  expect(pending.status).toBe('needs_driver');
+  const completed = await service.decide(pending.loopId, {
+    driverId: 'ui-copilot', decision: 'approve_merge', summary: 'approve',
+  });
+  expect(completed.status).toBe('completed');
+  expect(service.get(pending.loopId)?.status).toBe('completed');
+  expect(observed).toHaveLength(saves);
+  expect(observed[0]?.status).toBe('running');
+  expect(observed.map((state) => state.status)).toContain('needs_driver');
+  expect(observed[observed.length - 1]?.status).toBe('completed');
+  expect(observed[observed.length - 1]).toEqual(completed);
+  off();
+});
+
 test('首轮真实失败会自动带 diff/测试差异返修，第二轮在原 worktree 修复后才通过', async () => {
   const site = workspace();
   const implementations: EvalOptimizeImplementInput[] = [];

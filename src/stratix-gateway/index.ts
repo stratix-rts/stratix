@@ -43,6 +43,7 @@ import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
 import { createTeamPlanService } from '../app/services/team-plan';
+import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
@@ -389,13 +390,23 @@ export async function startGatewayService(
   // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
   //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
   //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。
-  app.use('/api/team-plans', createTeamPlanRoutes(createTeamPlanService({
+  const teamPlans = createTeamPlanService({
     resolveContext: (instanceId) => ({
       characters: service.store.getState().characters,
       units: service.store.getState().units,
       activeDriver: booted.drivers.get(instanceId).driver ?? null,
     }),
-  })));
+  });
+  const teamPlanExecution = createTeamPlanExecutionService({
+    plans: teamPlans,
+    missions: service.mission,
+    tasks: service.task,
+    taskService: service.taskService,
+    evaluations: booted.evalLoops,
+    getState: () => service.store.getState(),
+    getActiveDriver: (instanceId) => booted.drivers.get(instanceId).driver ?? null,
+  });
+  app.use('/api/team-plans', createTeamPlanRoutes(teamPlans, teamPlanExecution));
   app.use('/api/drivers', createDriverRoutes(booted.drivers));
   if (booted.backendPreferences && booted.copilotModel) {
     app.use('/api/preferences', createPreferencesRoutes({

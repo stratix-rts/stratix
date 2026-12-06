@@ -484,6 +484,7 @@ export interface EvalOptimizeReconcileEntry {
 }
 
 export interface EvalOptimizeLoopService extends EvalOptimizeLoopReader {
+  subscribe(handler: (state: EvalOptimizeLoopState) => void): () => void;
   start(input: EvalOptimizeStartInput): Promise<EvalOptimizeLoopState>;
   decide(loopId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState>;
   decideForTask(taskId: string, decision: EvalOptimizeDriverDecision): Promise<EvalOptimizeLoopState | null>;
@@ -772,6 +773,7 @@ export function createEvalOptimizeLoopService(
   const now = options.now ?? Date.now;
   const store = options.store ?? createMemoryEvalOptimizeLoopStore();
   const controls = new Map<string, AbortController>();
+  const subscribers = new Set<(state: EvalOptimizeLoopState) => void>();
   let sequence = 0;
 
   const persist = (state: EvalOptimizeLoopState, event?: EvalOptimizeAuditEvent): EvalOptimizeLoopState => {
@@ -784,6 +786,13 @@ export function createEvalOptimizeLoopService(
       audit: event ? [...state.audit, event] : state.audit,
     };
     store.save(saved);
+    for (const subscriber of subscribers) {
+      try {
+        subscriber(clone(saved));
+      } catch {
+        // 只读观察者不得打断自循环。
+      }
+    }
     return saved;
   };
 
@@ -1695,6 +1704,10 @@ export function createEvalOptimizeLoopService(
     get,
     getForTask,
     list: () => store.list(),
+    subscribe(handler): () => void {
+      subscribers.add(handler);
+      return () => { subscribers.delete(handler); };
+    },
     async decide(loopId, decision): Promise<EvalOptimizeLoopState> {
       const pending = store.get(loopId);
       if (!pending) throw new Error(`找不到自循环：${loopId}`);
