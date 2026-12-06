@@ -46,6 +46,15 @@
  *   保留第二份字段词表；camelCase 拒收的合同语义不变，执行点从 handler 内移到统一门。
  */
 
+// 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
+// GOAL_TITLE_MAX（数值 = 80）。
+// why 直接用包里那一份：任务看板正面短标题、结果信封的 goalTitle、这里的派单标题
+//   是**同一个上限**的三处显示 —— 上限散成多份本地常量，改一处另两处就悄悄漂了
+//   （task_267_02 观察项 6）。包里那份是目标标题推导所在的唯一事实源。
+// why 仍然在入参侧卡住：派单方给的标题是**直接**当短标题用的，超出上限的标题在看板正面会被
+//   截成省略号 —— 那时派单方以为自己写清了、看板却只显示半句。
+import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
@@ -96,18 +105,6 @@ const MAX_TASK_OUTPUT_EVENTS = 1_000_000;
 const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 /** 缺省来源：经 MCP 进来的派单一律记 mcp。 */
 const DEFAULT_ORIGIN = 'mcp';
-
-/**
- * 目标标题的码点上限（task_267_02）。
- *
- * why 是 80：与看板短标题的上限同口径 —— 看板侧的 TASK_BOARD_TITLE_MAX（task_267_01 起
- *   即 @stratix/task-engine 的 GOAL_TITLE_MAX），两处都是 80。本工具不 import 那两个常量：
- *   gateway 不该反向依赖 HUD，而本单基线上 task-engine 包里还没有那个常量（跨单依赖，
- *   谁先合入都不影响这里是 80）。
- * why 在入参侧卡住：派单方给的标题是**直接**当短标题用的，超出上限的标题在看板正面会被
- *   截成省略号 —— 那时派单方以为自己写清了、看板却只显示半句。
- */
-const MAX_TASK_TITLE_LEN = 80;
 
 type Origin = (typeof ORIGIN_VALUES)[number];
 
@@ -212,7 +209,7 @@ export const taskAssignTool: ToolSpec = {
   order: 2,
   description: [
     '派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。',
-    'title 是可选的目标标题（trim 后 1..80 码点、单行）：给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库 —— 任务看板与结果信封的 goalTitle 用它；',
+    `title 是可选的目标标题（trim 后 1..${GOAL_TITLE_MAX} 码点、单行）：给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库 —— 任务看板与结果信封的 goalTitle 用它；`,
     '不给时 prompt 逐字节不变，标题由 prompt 首句推导（首句是"你是 Stratix worker…"这类套话时，看板上的标题就会长得都一样）。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
@@ -231,7 +228,7 @@ export const taskAssignTool: ToolSpec = {
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。',
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -248,10 +245,8 @@ export const taskAssignTool: ToolSpec = {
       },
       title: {
         type: 'string',
-        minLength: 1,
-        maxLength: MAX_TASK_TITLE_LEN,
         description:
-          '目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。',
+          '目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。长度按 trim 后的码点裁决（在本工具的 handler 里做一次；schema 不再按原值判长度）。',
       },
       mission_id: {
         type: ['string', 'null'],
@@ -405,7 +400,7 @@ export const taskAssignTool: ToolSpec = {
       const trimmed = titleRaw.trim();
       if (trimmed.length === 0) {
         throw new McpToolError('invalid_arguments', 'title 不能为空', {
-          hint: 'title 要么不给，要么给一句不超过 80 码点的短标题',
+          hint: `title 要么不给，要么给一句不超过 ${GOAL_TITLE_MAX} 码点的短标题`,
         });
       }
       // 换行检查按**原值**判：尾随换行 trim 后看不见，但它仍说明调用方没把标题当一行写。
@@ -414,9 +409,12 @@ export const taskAssignTool: ToolSpec = {
           hint: 'title 是**一行**短标题；展开的内容请写进 prompt 正文',
         });
       }
-      if (countCodePoints(trimmed) > MAX_TASK_TITLE_LEN) {
-        throw new McpToolError('invalid_arguments', `title 超过 ${MAX_TASK_TITLE_LEN} 码点上限`, {
-          hint: '把标题压到 80 码点以内；细节写进 prompt',
+      // 长度按 **trim 后**的码点判（@since task_271）：schema 门此前按**原值**判，
+      //   于是「'  ' + 78 个汉字 + '  '」这种（trim 后合规、原值 82 码点）经真实路径被门拒、
+      //   直调 handler 却放行 —— 同一批输入两条路径结论不一致。现在长度只在 handler 裁决一次。
+      if (countCodePoints(trimmed) > GOAL_TITLE_MAX) {
+        throw new McpToolError('invalid_arguments', `title 超过 ${GOAL_TITLE_MAX} 码点上限`, {
+          hint: `把标题压到 ${GOAL_TITLE_MAX} 码点以内；细节写进 prompt`,
         });
       }
       title = trimmed;

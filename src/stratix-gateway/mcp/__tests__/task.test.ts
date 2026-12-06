@@ -8,6 +8,8 @@
  *   2. 不复用全局 worldStore —— 每个用例一份隔离的 store，跑完即弃。
  */
 
+import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
@@ -941,15 +943,18 @@ describe('stratix_task_assign / stratix_task_status', () => {
   it('title 非法经真实 MCP 分发路径（统一 schema 门 → handler）同样拒收：invalid_arguments、零派单命令', async () => {
     const { host, dispatched } = makeRecordingHost();
     // 门在前、handler 在后，谁先拒就报谁的文案：
-    //   空白 / 换行是业务规则（schema 表达不了）⇒ 过门之后由 handler 拒，文案即合同原文；
-    //   81 码点撞的是 schema 的 maxLength: 80 ⇒ 门先拒，文案带「参数」前缀（仍是同一个码）。
+    //   空白 / 换行 / 超长都是**业务规则**（schema 表达不了「trim 后 1..80 码点」这一条）
+    //   ⇒ 过门之后由 handler 拒，文案即合同原文。
+    // @since task_271：schema 不再声明 title 的 minLength / maxLength ——
+    //   长度裁决只在 handler 做一次（按 trim 后的码点），两条路径（真实分发 / 直调 handler）
+    //   对同一批输入的结论因此一致；此前 81 码点由门先拒、文案带「参数」前缀。
     const cases: ReadonlyArray<{ readonly title: string; readonly message: string; readonly hint: string }> = [
       { title: '   ', message: 'title 不能为空', hint: TITLE_HINTS.blank },
       { title: '熔断\n可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
       {
         title: '汉'.repeat(81),
-        message: '参数 title 超过 80 码点上限',
-        hint: '对照工具 inputSchema 修正 title 后重试',
+        message: 'title 超过 80 码点上限',
+        hint: TITLE_HINTS.tooLong,
       },
     ];
 
@@ -1003,12 +1008,98 @@ describe('stratix_task_assign / stratix_task_status', () => {
     expect(assignCommands(dispatched)).toHaveLength(1);
   });
 
-  it('inputSchema：title 是可选字符串（type: string / minLength: 1 / maxLength: 80），required 里没有 title', () => {
+  it('inputSchema：title 是可选字符串（type: string），长度不在 schema 里判，required 里没有 title', () => {
     const schema = taskAssignTool.inputSchema;
-    expect(schema.properties?.title).toMatchObject({ type: 'string', minLength: 1, maxLength: 80 });
+    // @since task_271：schema 不再声明 minLength / maxLength ——
+    //   schema 的长度词只能按**原值**判（门按原值数码点），而合同的尺子是「trim 后 1..80 码点」，
+    //   两把尺子不一致 ⇒ 同一批输入在两条路径上结论不同。长度裁决因此只在 handler 做一次。
+    expect(schema.properties?.title).toMatchObject({ type: 'string' });
+    expect(schema.properties?.title?.minLength).toBeUndefined();
+    expect(schema.properties?.title?.maxLength).toBeUndefined();
     // required 是真清单（prompt 在里面），而 title 不在 —— title 是可选字段。
     expect(schema.required).toContain('prompt');
     expect(schema.required).not.toContain('title');
+  });
+
+  // ── task_271：门与 handler 同一把尺子（长度按 trim 后的码点裁决，只在 handler 做一次）──
+
+  it('门与 handler 同一把尺子：同一批边界输入在「真实 MCP 分发」与「直调 handler」两条路径上结论一致', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    // 这批输入就是 task_267_02 报告里的边界组：空白 / 中间换行 / 尾随换行 / 81 汉字 /
+    // 80 与 81 个 emoji / 首尾空白 + 78 汉字。
+    // 此前两条路径结论不一致（schema 门按**原值**数码点判、handler 按 trim 后判）：
+    //   '  ' + 78 汉字 + '  '（原值 82 码点）经真实路径被门拒、直调 handler 却放行。
+    // 现在长度只在 handler 裁决（trim 后 1..80 码点）⇒ 两条路径必须给出同一个结论。
+    const rejected: ReadonlyArray<{
+      readonly label: string;
+      readonly title: string;
+      readonly message: string;
+      readonly hint: string;
+    }> = [
+      { label: '空白标题', title: '   ', message: 'title 不能为空', hint: TITLE_HINTS.blank },
+      { label: '中间换行', title: '熔断\n可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '尾随换行', title: '熔断可观测口\n', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '81 个汉字', title: '汉'.repeat(81), message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong },
+      { label: '81 个 emoji', title: '😀'.repeat(81), message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong },
+    ];
+
+    for (const { label, title, message, hint } of rejected) {
+      const direct = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      const gated = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      // 两条路径：同一个码、同一条文案、同一个 hint（结论一致 = 文案逐字也一致）。
+      expect({ label, direct: failureSnapshot(direct) }).toEqual({
+        label,
+        direct: { code: 'invalid_arguments', message, hint, retryable: false },
+      });
+      if (gated.ok) throw new Error(`应当拒收：${label}`);
+      expect({ label, gated: gated.error }).toMatchObject({
+        label, gated: { code: 'invalid_arguments', message, hint },
+      });
+    }
+
+    // 放行组：80 个 emoji（恰好到上限）、首尾空白包着 78 个汉字（trim 后 78 码点）。
+    const accepted: ReadonlyArray<{ readonly label: string; readonly title: string; readonly trimmed: string }> = [
+      { label: '80 个 emoji', title: '😀'.repeat(80), trimmed: '😀'.repeat(80) },
+      { label: '首尾空白 + 78 汉字', title: `  ${'汉'.repeat(78)}  `, trimmed: '汉'.repeat(78) },
+    ];
+
+    for (const { label, title, trimmed } of accepted) {
+      const direct = await callAssign(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      const gated = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      if (!gated.ok) throw new Error(`应当放行：${label}`);
+      expect({ label, direct: direct.title, gated: gated.data.title }).toEqual({
+        label, direct: trimmed, gated: trimmed,
+      });
+    }
+
+    // 拒的没派出去、放行的派了（每条放行输入走两条路径 ⇒ 两条派单命令）——
+    // 零副作用只对被拒的那批成立。
+    expect(assignCommands(dispatched)).toHaveLength(accepted.length * 2);
+  });
+
+  it('目标标题上限是单一来源：GOAL_TITLE_MAX（= 80）即派单标题上限，schema 不再自带一份', async () => {
+    // 钉住数值：GOAL_TITLE_MAX 一旦被改成别的数，这条先红（上限只有一个事实源）。
+    expect(GOAL_TITLE_MAX).toBe(80);
+    // schema 不再声明长度 ⇒ 上限没有第二份副本（此前 schema 的 maxLength 与 handler 各一份，且尺子不同）。
+    expect(taskAssignTool.inputSchema.properties?.title?.maxLength).toBeUndefined();
+    expect(taskAssignTool.inputSchema.properties?.title?.minLength).toBeUndefined();
+
+    const host = makeHost();
+    // handler 的边界跟着常量走：恰好 GOAL_TITLE_MAX 码点放行、+1 拒。
+    const atLimit = await callAssign(host, {
+      character: 'ch_kimi', prompt: '合规正文', title: '汉'.repeat(GOAL_TITLE_MAX),
+    });
+    expect(atLimit.title).toBe('汉'.repeat(GOAL_TITLE_MAX));
+
+    const overLimit = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: '合规正文', title: '汉'.repeat(GOAL_TITLE_MAX + 1),
+    });
+    expect(failureSnapshot(overLimit)).toEqual({
+      code: 'invalid_arguments',
+      message: `title 超过 ${GOAL_TITLE_MAX} 码点上限`,
+      hint: TITLE_HINTS.tooLong,
+      retryable: false,
+    });
   });
 
   it('title 给了但 prompt 是空白 → 仍报 prompt 不能为空（与不带 title 时同一条错误、同一 hint），零派单命令', async () => {
@@ -1029,7 +1120,7 @@ describe('stratix_task_assign / stratix_task_status', () => {
     // 「仍然」：带不带 title，空 prompt 报的是同一条错误（标题不能把空正文带过去）。
     expect(failureSnapshot(withTitle)).toEqual(failureSnapshot(withoutTitle));
 
-    // 真实分发路径同理：门放行（3 个空白 ≥ minLength: 1），handler 以同一条错误拒收。
+    // 真实分发路径同理：门放行（title 是字符串就过门），handler 以同一条错误拒收。
     const envelope = await callAssignViaGate(host, {
       character: 'ch_kimi', title: '只有标题', prompt: '   ',
     });
