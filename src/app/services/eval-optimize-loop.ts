@@ -21,6 +21,13 @@ export const DEFAULT_EVAL_OPTIMIZE_TIMEOUT_MS = 10 * 60_000;
 export const MAX_EVAL_OPTIMIZE_ATTEMPTS = 20;
 export const MAX_EVAL_SUMMARY_LENGTH = 12_000;
 export const MAX_EVAL_REWORK_EVIDENCE_LENGTH = 64_000;
+/**
+ * task_251：回执 repair-only 的最大修复次数（初次之外最多再修 2 次，共 3 次输出）。
+ *
+ * why 是 2 而不是更多：修复只解决「格式/schema/身份校验没过」，
+ * 多于两轮说明回执本身不可靠 —— 此时保留业务结果与错误证据转人工，而不是继续刷。
+ */
+export const MAX_EVAL_REPAIR_ROUNDS = 2;
 
 export type EvalOptimizeStatus = 'running' | 'completed' | 'needs_driver' | 'needs_human' | 'halted';
 export type EvalOptimizeHumanReason =
@@ -126,6 +133,12 @@ export interface EvalOptimizeReview {
   readonly summary: string;
   readonly differences: readonly EvalOptimizeReviewDifference[];
   readonly usage: EvalOptimizeUsage;
+  /**
+   * task_251：复核这一轮真实拿到的外部会话 id（transport 的 session / done.sessionId）。
+   * 只作为审计与「修复轮续同一 session」的凭据；跨 attempt 不复用（每轮独立复核）。
+   * 老 version=1 审计没有该字段，读作 null。
+   */
+  readonly sessionId?: string | null;
 }
 
 export interface EvalOptimizeReviewRecord extends EvalOptimizeReview {
@@ -196,7 +209,12 @@ export interface EvalOptimizeAuditEvent {
     | 'human_required'
     | 'halted'
     /** task_250：启动对账把在途自循环落到「重启中断待确认」时留的一条有界审计。 */
-    | 'restart_interrupted';
+    | 'restart_interrupted'
+    /** task_251：回执 repair-only —— 一次修复即将发生（有界错误证据）。 */
+    | 'review_repair_attempted'
+    | 'review_repair_exhausted'
+    | 'driver_repair_attempted'
+    | 'driver_repair_exhausted';
   readonly attempt: number | null;
   readonly summary: string;
 }
@@ -314,6 +332,70 @@ export interface EvalOptimizeReviewInput extends EvalOptimizePhaseOptions {
   readonly diff: EvalOptimizeDiff;
   readonly workspace: EvalOptimizeWorkspace;
   readonly previousAttempts: readonly EvalOptimizeAttempt[];
+  /**
+   * task_251：修复轮载荷。null/缺省 = 首次复核。
+   *
+   * 有它就意味着「上一轮已经拿到文本、但纯 JSON / schema / 身份校验没过」——
+   * 这一轮**只**修回执格式：不重新审业务、不注入实现者上下文、不新增实施。
+   */
+  readonly repair?: EvalOptimizeReviewRepair | null;
+}
+
+/**
+ * task_251：一次「只修格式」的修复载荷。
+ *
+ * 硬边界：只含格式/schema/身份校验错误 + 有界的原输出；
+ * **不含**实现者 workerContext、原实施指令、思维链，也不发起新一轮业务 diff 复核。
+ */
+export interface EvalOptimizeRepairPayload {
+  /** 修复轮序号（1..MAX_EVAL_REPAIR_ROUNDS）。 */
+  readonly number: number;
+  /** 格式/schema/身份校验错误（人读、有界）。 */
+  readonly error: string;
+  /** 上一轮的原输出（有界截断）。 */
+  readonly output: string;
+}
+
+/** task_251：复核修复载荷 —— 多带一个真实会话 id，用来续**同一个** reviewer session。 */
+export interface EvalOptimizeReviewRepair extends EvalOptimizeRepairPayload {
+  /** 初次那一轮真实拿到的会话 id；用它续同一 session（没有则 null = 只能新开一轮会话）。 */
+  readonly sessionId: string | null;
+}
+
+/**
+ * task_251：结构化坏输出的证据。
+ *
+ * 只有「**已经收到文本**、但纯 JSON / schema / 身份校验没过」才允许走 repair-only；
+ * 传输 spawn 失败、非零退出、abort、预算耗尽一律**不是**格式修复机会。
+ */
+export interface EvalOptimizeRepairableOutput {
+  readonly kind: 'review' | 'driver_decision';
+  /** 格式/schema/身份校验错误。 */
+  readonly error: string;
+  /** 有界的原输出。 */
+  readonly output: string;
+  /** 该次调用真实拿到的会话 id（reviewer 续同一 session 用）。 */
+  readonly sessionId: string | null;
+  /**
+   * 该次调用真实回报的用量（既有口径：outputEvents 事件数，**不是 token**）。
+   * 没有真实 usage 字段的通道必须留缺省 —— 绝不编造 token/费用，也不把 outputEvents 当 token。
+   */
+  readonly usage?: EvalOptimizeUsage;
+}
+
+/**
+ * task_251：可修复的结构化坏输出。
+ *
+ * why 单独一类：它既不是传输失败，也不是业务失败 —— 只是一份**格式不合规**的回执。
+ * 只有它才允许「有限次数、只修格式」的修复轮；其它错误照旧走既有失败路径。
+ */
+export class EvalOptimizeRepairableOutputError extends Error {
+  /** 结构化标记：跨模块传递时用它识别（instanceof 只在同一模块图内可靠）。 */
+  readonly repairable = true;
+  constructor(message: string, readonly detail: EvalOptimizeRepairableOutput) {
+    super(message);
+    this.name = 'EvalOptimizeRepairableOutputError';
+  }
 }
 
 export interface EvalOptimizeImplementer {
@@ -351,6 +433,20 @@ export interface EvalOptimizeDriverConfirmInput {
   readonly reason: EvalOptimizeConfirmationReason;
   readonly summary: string;
   readonly state: EvalOptimizeLoopState;
+  /**
+   * task_251：修复轮载荷。null/缺省 = 首次确认。
+   *
+   * 有它就意味着「同一活跃 driver、同一常驻 session、同一确认点」的上一轮回执格式不合规；
+   * 这一轮**只**修回执格式，不重新发起业务决策，也不换 driver、不换确认点。
+   */
+  readonly repair?: EvalOptimizeRepairPayload | null;
+  /**
+   * task_251：共享硬超时下这一轮还剩多少毫秒。
+   *
+   * 修复轮必须拿**扣减后**的剩余时间，绝不重置共享 deadline；
+   * 通道侧据此中止超时调用（到点即停，不把 deadline 拖长）。
+   */
+  readonly remainingMs?: number | null;
 }
 
 export interface EvalOptimizeDriverConfirmer {
@@ -490,6 +586,10 @@ function validAttempt(attempt: EvalOptimizeAttempt): EvalOptimizeAttempt {
       ? {
           ...attempt.review,
           summary: bounded(attempt.review.summary),
+          // 会话凭据只存非空字符串；其余（含缺省）一律 null，绝不携带执行文本或思维链。
+          sessionId: typeof attempt.review.sessionId === 'string' && attempt.review.sessionId.trim()
+            ? attempt.review.sessionId.trim()
+            : null,
           differences: attempt.review.differences.map((difference) => ({
             path: difference.path,
             expected: bounded(difference.expected),
@@ -643,6 +743,29 @@ class PhaseError extends Error {
   }
 }
 
+/** task_251：修复轮用尽 —— 保留业务结果与错误证据，转既有 needs_human 语义。 */
+class RepairExhaustedError extends Error {
+  constructor(readonly reason: EvalOptimizeHumanReason, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * task_251：识别「可修复的结构化坏输出」。
+ *
+ * why 不用纯 instanceof：适配器与本服务虽在同一模块图，但跨包/跨进程边界时
+ * instanceof 会失效 —— 用结构化标记（repairable === true + detail）兜底。
+ */
+function repairableOf(error: unknown): EvalOptimizeRepairableOutput | null {
+  if (error instanceof EvalOptimizeRepairableOutputError) return error.detail;
+  const candidate = error as { readonly repairable?: unknown; readonly detail?: unknown } | null;
+  if (!candidate || candidate.repairable !== true) return null;
+  const detail = candidate.detail as EvalOptimizeRepairableOutput | undefined;
+  if (!detail || typeof detail !== 'object') return null;
+  if (detail.kind !== 'review' && detail.kind !== 'driver_decision') return null;
+  return detail;
+}
+
 export function createEvalOptimizeLoopService(
   options: EvalOptimizeLoopServiceOptions,
 ): EvalOptimizeLoopService {
@@ -740,6 +863,9 @@ export function createEvalOptimizeLoopService(
         throw new BudgetError();
       }
       if (timedOut || failure.code === 'timeout' || now() >= state.budget.deadlineAt) throw new DeadlineError();
+      // task_251：结构化坏输出不是阶段失败 —— 原样抛给 repair-only 通道，
+      // 由它决定「有限次数只修格式」还是转人工；这里不吞、不改写。
+      if (repairableOf(error)) throw error;
       throw new PhaseError(reason, describe(error));
     } finally {
       clearTimeout(timer);
@@ -961,6 +1087,64 @@ export function createEvalOptimizeLoopService(
     });
   };
 
+  /**
+   * task_251：独立复核的 repair-only 通道。
+   *
+   * why 放在 service 而不是适配器：修复轮必须**共享同一个 loop 的护栏** ——
+   * 同一个 deadline、扣减后的剩余输出预算、同一份 charge 记账、同一份有界审计。
+   * 适配器只负责「续同一 session、把回执按 JSON 合同重发一次」。
+   *
+   * 边界：只有「已收到文本但纯 JSON / schema / 身份校验失败」才进这里；
+   * 传输失败（spawn / 非零退出 / abort / 预算耗尽）照旧走既有失败路径，不是修复机会。
+   * 修复轮不重新实施、不重新审业务、不新增 attempt、不改 workspace / baseCommit / branch。
+   */
+  const reviewWithRepair = async (
+    state: EvalOptimizeLoopState,
+    attemptNumber: number,
+    base: Omit<EvalOptimizeReviewInput, keyof EvalOptimizePhaseOptions | 'repair'>,
+  ): Promise<{ state: EvalOptimizeLoopState; review: EvalOptimizeReview }> => {
+    let current = state;
+    let repair: EvalOptimizeReviewRepair | null = null;
+    for (let round = 0; round <= MAX_EVAL_REPAIR_ROUNDS; round += 1) {
+      try {
+        const review = await runPhase(current, 'review_failed', (phase) => options.reviewer.review({
+          ...base,
+          ...phase,
+          repair,
+        }));
+        return { state: current, review };
+      } catch (error) {
+        const detail = repairableOf(error);
+        if (!detail) throw error;
+        const evidence = [
+          `复核回执第 ${round + 1} 次仍不符合 JSON 合同：${detail.error}`,
+          `原输出：${bounded(detail.output, 2_000)}`,
+          `会话：${detail.sessionId ?? '(无会话凭据)'}`,
+        ].join('；');
+        current = persist(current, event(
+          round >= MAX_EVAL_REPAIR_ROUNDS ? 'review_repair_exhausted' : 'review_repair_attempted',
+          attemptNumber,
+          evidence,
+        ));
+        if (round >= MAX_EVAL_REPAIR_ROUNDS) {
+          // 修复用尽：保留本轮 implementation / verification / diff 与错误证据，
+          // 转既有 needs_human / review_failed；**不重跑实现者**，也不把业务结果判 pass。
+          throw new RepairExhaustedError('review_failed',
+            `独立复核回执在初次 + ${MAX_EVAL_REPAIR_ROUNDS} 次修复后仍不合法：${detail.error}；${evidence}`);
+        }
+        // 坏输出那一轮的真实用量照记（outputEvents 事件数口径，不是 token）。
+        if (detail.usage) current = charge(current, detail.usage);
+        repair = {
+          number: round + 1,
+          error: detail.error,
+          output: detail.output,
+          sessionId: detail.sessionId,
+        };
+      }
+    }
+    throw new RepairExhaustedError('review_failed', '独立复核回执修复通道异常结束');
+  };
+
   const requestDriver = async (
     state: EvalOptimizeLoopState,
     reason: EvalOptimizeConfirmationReason,
@@ -994,20 +1178,51 @@ export function createEvalOptimizeLoopService(
       `待副驾 ${driverId} 确认：${summary}`));
     if (!options.driverConfirmer) return pending;
 
-    let decision: EvalOptimizeDriverDecision | null;
-    try {
-      decision = await options.driverConfirmer.confirm({
-        signal: controls.get(state.loopId)?.signal ?? new AbortController().signal,
-        loopId: state.loopId,
-        taskId: state.taskId,
-        instanceId: state.instanceId!,
-        driverId,
-        reason,
-        summary: pending.driverAction!.summary,
-        state: pending,
-      });
-    } catch {
-      decision = null;
+    // task_251：副驾回执的 repair-only 通道。
+    // 同一活跃 driver、同一确认点、同一常驻 session（会话由通道侧续），只修回执格式；
+    // 传输类失败（unavailable / busy / 非零退出 / abort）照旧视为「没有决策」，不是修复机会。
+    let decision: EvalOptimizeDriverDecision | null = null;
+    let repair: EvalOptimizeRepairPayload | null = null;
+    for (let round = 0; round <= MAX_EVAL_REPAIR_ROUNDS; round += 1) {
+      try {
+        decision = await options.driverConfirmer.confirm({
+          signal: controls.get(state.loopId)?.signal ?? new AbortController().signal,
+          loopId: state.loopId,
+          taskId: state.taskId,
+          instanceId: state.instanceId!,
+          driverId,
+          reason,
+          summary: pending.driverAction!.summary,
+          state: pending,
+          repair,
+          // 共享硬超时只减不增：修复轮拿扣减后的剩余时间，绝不重置 deadline。
+          remainingMs: Math.max(0, pending.budget.deadlineAt - now()),
+        });
+        break;
+      } catch (error) {
+        const detail = repairableOf(error);
+        if (!detail) {
+          decision = null;
+          break;
+        }
+        const evidence = [
+          `副驾回执第 ${round + 1} 次仍不符合 JSON 合同：${detail.error}`,
+          `原输出：${bounded(detail.output, 2_000)}`,
+        ].join('；');
+        // 该通道目前**没有**真实 usage 字段（常驻副驾会话不回传 token/费用）
+        // ⇒ 修复轮不计入 outputEvents，也不折算 token/费用：缺省即缺省，绝不编造。
+        pending = persist(pending, event(
+          round >= MAX_EVAL_REPAIR_ROUNDS ? 'driver_repair_exhausted' : 'driver_repair_attempted',
+          pending.currentAttempt || null,
+          evidence,
+        ));
+        if (round >= MAX_EVAL_REPAIR_ROUNDS) {
+          // 修复用尽：**不伪造任何决策**；确认点保留，交回同一活跃/外部 driver 显式处理。
+          decision = null;
+          break;
+        }
+        repair = { number: round + 1, error: detail.error, output: detail.output };
+      }
     }
     const latest = store.get(state.loopId);
     if (!latest || latest.status !== 'needs_driver') return latest ?? pending;
@@ -1100,8 +1315,7 @@ export function createEvalOptimizeLoopService(
         }));
         state = replaceAttempt(state, attemptNumber, { diff });
 
-        const review = await runPhase(state, 'review_failed', (phase) => options.reviewer.review({
-          ...phase,
+        const reviewed = await reviewWithRepair(state, attemptNumber, {
           loopId: state.loopId,
           taskId: state.taskId,
           attempt: attemptNumber,
@@ -1114,7 +1328,9 @@ export function createEvalOptimizeLoopService(
           diff,
           workspace: state.workspace,
           previousAttempts: state.attempts.slice(0, -1),
-        }));
+        });
+        state = reviewed.state;
+        const review = reviewed.review;
         if (review.reviewerId !== state.reviewerId || review.reviewerId === state.implementerId) {
           state = replaceAttempt(state, attemptNumber, {
             failureReason: `复核者身份不符：期望 ${state.reviewerId}，实际 ${review.reviewerId}`,
@@ -1173,6 +1389,11 @@ export function createEvalOptimizeLoopService(
           `跨轮共享预算已耗尽（outputEvents=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents ?? '∞'}，costUnits=${state.budget.usedCostUnits}/${state.budget.maxCostUnits ?? '∞'}）；待副驾决策追加预算或停止；现场保留`);
       }
       if (error instanceof PhaseError) return human(state, error.reason, error.message);
+      // task_251：修复轮用尽 —— 先把已记账的用量与审计读回来，再转人工（不丢证据、不重置账）。
+      if (error instanceof RepairExhaustedError) {
+        state = store.get(state.loopId) ?? state;
+        return human(state, error.reason, error.message);
+      }
       return human(state, 'execution_failed', describe(error));
     } finally {
       controls.delete(state.loopId);

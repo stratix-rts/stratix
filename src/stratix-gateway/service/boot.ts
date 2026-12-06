@@ -46,6 +46,7 @@ import {
   createAtlasCopilotSessionService,
   ATLAS_COPILOT_KIMI_ENV,
   type AtlasCopilotSessionService,
+  type AtlasCopilotSessionTurn,
 } from '../../app/services/atlas-copilot-session';
 import {
   createAtlasJointDebugService,
@@ -69,6 +70,7 @@ import {
 } from '../../app/services/copilot-model-service';
 import {
   buildEvalOptimizeDriverConfirmationPrompt,
+  buildEvalOptimizeDriverDecisionRepairPrompt,
   createTaskEvalOptimizeAgent,
   parseEvalOptimizeDriverDecisionOutput,
 } from '../../app/services/eval-optimize-agent';
@@ -79,6 +81,8 @@ import {
 import {
   createEvalOptimizeLoopService,
   createMemoryEvalOptimizeLoopStore,
+  EvalOptimizeRepairableOutputError,
+  type EvalOptimizeDriverConfirmInput,
   type EvalOptimizeLoopService,
   type EvalOptimizeReconcileEntry,
 } from '../../app/services/eval-optimize-loop';
@@ -512,6 +516,36 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       logger,
     });
   }
+  /**
+   * task_251：副驾确认这一轮的真实调用 —— 共享硬超时到点即中止。
+   *
+   * why：修复轮不得把共享 deadline 拖长（只拿扣减后的剩余时间）；
+   * 到点中止 ⇒ 通道返回 unavailable ⇒ 确认点保留，绝不伪造决策。
+   */
+  const sendCopilotWithinDeadline = async (
+    input: EvalOptimizeDriverConfirmInput,
+    requestId: string,
+    prompt: string,
+  ): Promise<AtlasCopilotSessionTurn> => {
+    const session = copilotSession;
+    if (!session) throw new Error('常驻副驾会话未就绪');
+    const remaining = input.remainingMs;
+    const base = input.signal;
+    if (remaining === undefined || remaining === null) {
+      return session.send({ requestId, prompt, signal: base, record: () => undefined });
+    }
+    // 剩余时间只减不增：剩余为 0 时立即中止（共享 deadline 已过 ⇒ 不再发起新调用）。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, remaining));
+    const onAbort = (): void => controller.abort();
+    base?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await session.send({ requestId, prompt, signal: controller.signal, record: () => undefined });
+    } finally {
+      clearTimeout(timer);
+      base?.removeEventListener('abort', onAbort);
+    }
+  };
   const evalLoops = createEvalOptimizeLoopService({
     implementer: evalAgent,
     reviewer: evalAgent,
@@ -522,14 +556,30 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       async confirm(input) {
         // 外部 agent 通过 evaluation/confirmation 自己提交；绝不用内置模型冒名决策。
         if (input.driverId !== DEFAULT_TASK_DRIVER || !copilotSession) return null;
-        const turn = await copilotSession.send({
-          requestId: `eval_confirm_${input.loopId}_${input.state.confirmations?.length ?? 0}`,
-          prompt: buildEvalOptimizeDriverConfirmationPrompt(input),
-          signal: input.signal,
-          record: () => undefined,
-        });
+        // task_251：修复轮只换 prompt（格式修复），不换 driver、不换确认点、不换常驻 session。
+        const prompt = input.repair
+          ? buildEvalOptimizeDriverDecisionRepairPrompt(input)
+          : buildEvalOptimizeDriverConfirmationPrompt(input);
+        // requestId 每次唯一：同一确认点的修复轮带 repair 序号，
+        // 于是「这是第几次修复」在常驻副驾会话历史（每条消息都带 requestId）里可审计。
+        const requestId = `eval_confirm_${input.loopId}_${input.state.confirmations?.length ?? 0}`
+          + (input.repair ? `_repair${input.repair.number}` : '');
+        const turn = await sendCopilotWithinDeadline(input, requestId, prompt);
         if (turn.status !== 'completed') return null;
-        return parseEvalOptimizeDriverDecisionOutput(turn.result.reply, input.driverId);
+        try {
+          return parseEvalOptimizeDriverDecisionOutput(turn.result.reply, input.driverId);
+        } catch (error) {
+          // task_251：只有「已收到回执但 JSON / schema / 身份校验没过」才允许有限修复；
+          // 传输类失败（unavailable / busy）不抛错，照旧返回 null 保留确认点。
+          const message = error instanceof Error ? error.message : String(error);
+          throw new EvalOptimizeRepairableOutputError(message, {
+            kind: 'driver_decision',
+            error: message,
+            output: turn.result.reply,
+            sessionId: turn.result.sessionId ?? null,
+            // 该通道没有真实 usage 字段 ⇒ 不记账、不折算 token/费用（绝不编造）。
+          });
+        }
       },
     },
     store: options.dataDir

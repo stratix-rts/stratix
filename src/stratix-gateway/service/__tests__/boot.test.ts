@@ -15,7 +15,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 
+import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import {
   ensureGameSaveTables,
   upsertCharacters,
@@ -132,6 +134,220 @@ describe('service 进程启动接线（bootStratixService）', () => {
     expect(booted.service.runtime.running).toBe(false);
     expect(store.getState().missions).toHaveLength(0);
   });
+
+  /**
+   * task_251：生产组合根里 reviewer 与 ui-copilot driver **真走** repair-only，
+   *   而不是只有游离的 helper 存在。
+   *
+   * 口径：自循环走**生产装配**的 evalAgent（同一份 CLI transport 工厂）与
+   *   生产装配的 driverConfirmer（同一常驻副驾 session）；两边第一次都返回坏 JSON，
+   *   断言修复轮真的发生、同一会话续上、requestId 每次唯一、且只结算一次确认。
+   */
+  it('reviewer 与 ui-copilot driver 的坏回执都被有限修复，最终只结算一次确认', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-eval-repair-'));
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-eval-repair-wt-'));
+    try {
+      execFileSync('git', ['init'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.email', 'boot@example.invalid'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.name', 'Boot Test'], { cwd: worktree, stdio: 'pipe' });
+      fs.writeFileSync(path.join(worktree, 'result.txt'), 'fixed\n');
+      execFileSync('git', ['add', 'result.txt'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'base'], { cwd: worktree, stdio: 'pipe' });
+      const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim();
+
+      upsertCharacters(db, [
+        { ...characterRecord('char-eval-worker', '自循环实现者'), agentKind: 'kimi' },
+        { ...characterRecord('char-eval-reviewer', '自循环复核者'), agentKind: 'kimi' },
+      ]);
+
+      const store = createStore();
+      // 常驻副驾会话的可用性守门看本机检测结果（生产由开机探测写入）。
+      store.setDetectedAgents([{
+        kind: 'kimi', tier: 'T1', installed: true, status: 'installed', version: '2.8.1', path: '/usr/bin/kimi',
+      }]);
+
+      const agentSpawns: Array<{ prompt: string; sessionId?: string | null }> = [];
+      let reviewCalls = 0;
+      const copilotSpawns: Array<{ prompt: string }> = [];
+      let copilotCalls = 0;
+
+      const booted = bootStratixService({
+        store,
+        db,
+        dataDir,
+        detectAgents: false,
+        copilotMcpEndpoint: 'http://127.0.0.1:1/mcp',
+        createTransport: () => ({
+          spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+            agentSpawns.push({ prompt, sessionId: options?.sessionId ?? null });
+            const isReview = prompt.includes('你是独立复核者') || prompt.includes('只做格式修复');
+            if (!isReview) {
+              return (async function *(): AsyncGenerator<TransportEvent> {
+                yield { type: 'message', text: '首轮自称完成' };
+                yield { type: 'done', exitCode: 0, text: null, sessionId: 'sess-impl-1' };
+              })();
+            }
+            reviewCalls += 1;
+            const bad = reviewCalls === 1;
+            return (async function *(): AsyncGenerator<TransportEvent> {
+              yield { type: 'session', sessionId: 'sess-review-1' };
+              yield { type: 'message', text: bad
+                ? '看起来没问题'
+                : JSON.stringify({ decision: 'pass', summary: '证据通过', differences: [] }) };
+              yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+            })();
+          },
+        }),
+        copilotTransport: {
+          spawn(prompt: string): AsyncIterable<TransportEvent> {
+            copilotSpawns.push({ prompt });
+            copilotCalls += 1;
+            const bad = copilotCalls === 1;
+            return (async function *(): AsyncGenerator<TransportEvent> {
+              yield { type: 'message', text: bad
+                ? '我同意合并'
+                : JSON.stringify({
+                  driver_id: 'ui-copilot', decision: 'approve_merge', summary: '补齐 JSON 后授权合并',
+                }) };
+              yield { type: 'done', exitCode: 0, text: null, sessionId: 'copilot-session-1' };
+            })();
+          },
+        },
+      });
+
+      // 当前活跃 driver = 内置副驾（外部 driver 走另一条路，绝不冒名）。
+      booted.drivers.claim('wsp_boot_repair', 'ui-copilot');
+
+      const state = await booted.evalLoops.start({
+        taskId: 'task_boot_repair',
+        instanceId: 'wsp_boot_repair',
+        prompt: '把 result.txt 修到真实测试通过',
+        implementerId: 'char-eval-worker',
+        reviewerId: 'char-eval-reviewer',
+        workspace: { cwd: worktree, branch: 'master', baseCommit },
+        verificationCommands: ['true'],
+      });
+
+      // reviewer：初次坏回执 + 一次修复（同一 session 续上），业务只实施了一次。
+      expect(reviewCalls).toBe(2);
+      const reviewSpawns = agentSpawns.filter((spawn) =>
+        spawn.prompt.includes('你是独立复核者') || spawn.prompt.includes('只做格式修复'));
+      expect(reviewSpawns).toHaveLength(2);
+      expect(reviewSpawns[0]?.sessionId).toBeNull();
+      expect(reviewSpawns[1]?.sessionId).toBe('sess-review-1');
+      expect(reviewSpawns[1]?.prompt).toContain('[STRATIX_REVIEW_REPAIR]');
+
+      // driver：初次坏回执 + 一次修复（同一常驻副驾 session，同一确认点）。
+      expect(copilotCalls).toBe(2);
+      expect(copilotSpawns[0]?.prompt).toContain('[STRATIX_DRIVER_CONFIRMATION]');
+      expect(copilotSpawns[1]?.prompt).toContain('[STRATIX_DRIVER_REPAIR]');
+      const requestIds = [...new Set(booted.copilotSession?.history().map((message) => message.requestId) ?? [])];
+      expect(requestIds).toHaveLength(2);
+      expect(requestIds.some((requestId) => requestId.includes('_repair1'))).toBe(true);
+
+      // 只结算一次确认，最终由副驾显式决策完成（自循环本身不合并）。
+      expect(state.status).toBe('completed');
+      expect(state.confirmations).toHaveLength(1);
+      expect(state.confirmations?.[0]).toMatchObject({ driverId: 'ui-copilot', decision: 'approve_merge' });
+      expect(state.audit.filter((item) => item.type === 'review_repair_attempted')).toHaveLength(1);
+      expect(state.audit.filter((item) => item.type === 'driver_repair_attempted')).toHaveLength(1);
+      expect(state.attempts).toHaveLength(1);
+
+      booted.stop();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(worktree, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * task_251：外部 driver 永不触发内置副驾的修复。
+   *
+   * 口径：活跃 driver 是外部 agent 时，内置副驾**一次都不被调用**（不冒名决策、
+   * 也不替它做格式修复）；确认点原样保留，等外部 driver 自己提交。
+   */
+  it('活跃 driver 是外部 agent 时内置副驾一次都不被调用，确认点保留给外部 driver', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-eval-external-'));
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-boot-eval-external-wt-'));
+    try {
+      execFileSync('git', ['init'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.email', 'boot@example.invalid'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['config', 'user.name', 'Boot Test'], { cwd: worktree, stdio: 'pipe' });
+      fs.writeFileSync(path.join(worktree, 'result.txt'), 'fixed\n');
+      execFileSync('git', ['add', 'result.txt'], { cwd: worktree, stdio: 'pipe' });
+      execFileSync('git', ['commit', '-m', 'base'], { cwd: worktree, stdio: 'pipe' });
+      const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8' }).trim();
+
+      upsertCharacters(db, [
+        { ...characterRecord('char-ext-worker', '外部驱动实现者'), agentKind: 'kimi' },
+        { ...characterRecord('char-ext-reviewer', '外部驱动复核者'), agentKind: 'kimi' },
+      ]);
+
+      const store = createStore();
+      store.setDetectedAgents([{
+        kind: 'kimi', tier: 'T1', installed: true, status: 'installed', version: '2.8.1', path: '/usr/bin/kimi',
+      }]);
+
+      let copilotCalls = 0;
+      const booted = bootStratixService({
+        store,
+        db,
+        dataDir,
+        detectAgents: false,
+        copilotMcpEndpoint: 'http://127.0.0.1:1/mcp',
+        createTransport: () => ({
+          spawn(prompt: string): AsyncIterable<TransportEvent> {
+            const isReview = prompt.includes('你是独立复核者');
+            return (async function *(): AsyncGenerator<TransportEvent> {
+              if (isReview) {
+                yield { type: 'message', text: JSON.stringify({
+                  decision: 'pass', summary: '证据通过', differences: [],
+                }) };
+              } else {
+                yield { type: 'message', text: '首轮自称完成' };
+              }
+              yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+            })();
+          },
+        }),
+        copilotTransport: {
+          spawn(): AsyncIterable<TransportEvent> {
+            copilotCalls += 1;
+            return (async function *(): AsyncGenerator<TransportEvent> {
+              yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+            })();
+          },
+        },
+      });
+
+      booted.drivers.claim('wsp_external_driver', 'external:openclaw');
+      const state = await booted.evalLoops.start({
+        taskId: 'task_boot_external_driver',
+        instanceId: 'wsp_external_driver',
+        prompt: '把 result.txt 修到真实测试通过',
+        implementerId: 'char-ext-worker',
+        reviewerId: 'char-ext-reviewer',
+        workspace: { cwd: worktree, branch: 'master', baseCommit },
+        verificationCommands: ['true'],
+      });
+
+      // 内置副驾一次都没被调用（更没有替外部 driver 做修复）。
+      expect(copilotCalls).toBe(0);
+      // 确认点保留，等外部 driver 自己提交；没有任何伪造决策。
+      expect(state.status).toBe('needs_driver');
+      expect(state.driverAction).toMatchObject({
+        driverId: 'external:openclaw', reason: 'merge_confirmation', automatic: false,
+      });
+      expect(state.confirmations).toEqual([]);
+      expect(state.audit.filter((item) => item.type === 'driver_repair_attempted')).toHaveLength(0);
+
+      booted.stop();
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+      fs.rmSync(worktree, { recursive: true, force: true });
+    }
+  });
+
 });
 
 /**
