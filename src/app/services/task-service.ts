@@ -489,17 +489,40 @@ export interface RateLimitSettleInfo {
   readonly resetAt?: number;
 }
 
+/**
+ * 限流结算的结果（@since task_268）—— `settle()` 的返回值。
+ *
+ * why 要返回值：观测日志必须能说清「这次结算**生效了没有**」——
+ *   此前只有一句「冷却=unknown」，读起来像「不知道」，
+ *   实际是「这次结算没生效」（换代保护丢弃）—— 两件事运维分不出来。
+ *
+ * 口径：
+ *   - `applied: true`  —— 结算**生效**（含「本来就不需要改状态」的情形：
+ *     通道本来就通、旧终态之外的普通结算）；
+ *   - `applied: false` —— 结算被**换代保护丢弃**（迟到的旧终态不许改动更新的状态）。
+ */
+export type RateLimitSettleResult =
+  | { readonly applied: true }
+  | { readonly applied: false; readonly reason: 'stale_generation' };
+
 export interface RateLimitBreaker {
   /** 准入：这条任务能不能真的拉起 CLI 进程。 */
   admit(kind: AgentKind): RateLimitAdmission;
-  /** 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。 */
+  /**
+   * 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。
+   *
+   * @since task_268：**429（rate_limited）不受换代保护丢弃** ——
+   *   429 是「此刻」的证据，与这条任务何时 admitted 无关；
+   *   `done` / `failed` 的换代语义**一字不改**（旧任务的成功不许把刚开的熔断关掉）。
+   *   返回值说明这次结算**是否生效**（见 {@link RateLimitSettleResult}）。
+   */
   settle(
     kind: AgentKind,
     generation: number,
     outcome: RateLimitOutcome,
     retryAfterMs?: number,
     rateLimit?: RateLimitSettleInfo
-  ): void;
+  ): RateLimitSettleResult;
   /** 观察口。 */
   stateOf(kind: AgentKind): RateLimitChannelView;
   /**
@@ -562,6 +585,19 @@ interface RateLimitChannel {
  *   - 成功（done）后**两者都清零**；
  *   - half-open 的非 429 失败（CLI 崩了 / 超时 / 被取消）**仍按既有短冷却**结算 ——
  *     不许拿配额窗口（几小时）去盖一次普通失败（那会把通道误封成小时级）。
+ *
+ * ============ 换代保护与「在途旧任务的 429」（@since task_268）============
+ *   换代保护的本意是「**旧任务的成功**不许把刚开的熔断关掉」；
+ *   但同一道门若把**在途旧任务此刻刚收到的 429**也丢了，熔断就会**少计失败** ——
+ *   那是真证据（CLI 刚被上游拒绝），丢掉它等于放更多注定失败的任务去撞上游。
+ *   口径（settle 的 `outcome === 'rate_limited'`）：
+ *     - **不受换代保护丢弃**（429 是「此刻」的证据，与何时 admitted 无关）；
+ *     - 通道 `closed` ⇒ 按一次失败开闸（failures + 1、冷却按既有退避 / retryAfterMs 口径）并**换代**；
+ *     - 通道 `half_open` ⇒ 重新开闸（failures + 1）并**换代**（与「试通又撞 429」逐字一致）；
+ *     - 通道 `open`（且这次结算来自**换代前派出的旧任务**）⇒ **不改冷却**（不缩短也不延长）、
+ *       **不换代**（这一轮冷却照旧），但失败**照记**；
+ *     - **同世代**的 429 走既有路径**一字不改**（含「冷却中又把冷却顶到上限」那条既有语义）；
+ *     - `done` / `failed` 的换代语义**一字不改**（世代不符 ⇒ 丢弃，返回 stale_generation）。
  *
  * ============ 配额分组：共用一条通道（@since task_260）============
  *   `claude-code` 与 `minimax` 在本机共用同一个 MiniMax Token Plan —— 配额是**同一份额度**，
@@ -721,17 +757,28 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     outcome: RateLimitOutcome,
     retryAfterMs?: number,
     rateLimit?: RateLimitSettleInfo
-  ): void => {
+  ): RateLimitSettleResult => {
     const state = stateFor(kind);
-    // 换代保护：更早那批任务的迟到终态不许覆盖更新的状态
-    //   （旧任务的成功不许把「刚开的熔断」关掉）。
-    if (generation !== state.generation) return;
-
     const at = now();
 
     if (outcome === 'rate_limited') {
       // 分类：缺省 = 普通限流（老调用形状不变 ⇒ 既有行为逐字保持）。
       const limitKind: RateLimitKind = rateLimit?.rateLimitKind ?? 'transient';
+
+      // @since task_268：**不受换代保护丢弃** ——
+      //   429 是「此刻」的证据（CLI 刚被上游拒绝），与这条任务何时 admitted 无关；
+      //   换代保护只针对「旧任务的成功/失败不许改动更新的状态」。
+      if (generation !== state.generation && state.status === 'open') {
+        // 换代前派出的旧任务，此刻在冷却期内又收到 429：
+        //   **这一轮冷却照旧**（不缩短也不延长）、**不换代**（冷却与退避档位是一对）；
+        //   但失败**照记** —— 这是一次真实的上游拒绝，少计失败会放更多注定失败的任务去撞上游。
+        //   why 不动 lastKind：这一轮冷却的成因（transient / quota）不能被后来的证据改写
+        //   （否则短冷却会被报成配额长窗口 —— 与 task_248 R3 同一纪律）。
+        if (limitKind === 'quota_exhausted') state.quotaFailures += 1;
+        else state.failures += 1;
+        return { applied: true };
+      }
+
       state.lastKind = limitKind;
 
       if (limitKind === 'quota_exhausted') {
@@ -751,7 +798,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
         state.status = 'open';
         state.cooldownUntil = at + recovery.cooldownMs;
         state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
-        return;
+        return { applied: true };
       }
 
       state.failures += 1;
@@ -764,10 +811,14 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       state.status = 'open';
       state.cooldownUntil = at + cooldown;
       state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
-      return;
+      return { applied: true };
     }
 
-    if (state.status !== 'half_open') return; // 通道本来就通：无熔断状态要改
+    // 换代保护：更早那批任务的迟到终态不许覆盖更新的状态
+    //   （旧任务的成功不许把「刚开的熔断」关掉）。
+    if (generation !== state.generation) return { applied: false, reason: 'stale_generation' };
+
+    if (state.status !== 'half_open') return { applied: true }; // 通道本来就通：无熔断状态要改
 
     if (outcome === 'done') {
       state.status = 'closed';
@@ -778,7 +829,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
       //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
       state.lastKind = undefined;
-      return;
+      return { applied: true };
     }
 
     // 试通失败（但不是 429 —— 例如 CLI 崩了）：通道仍未证明可用 ⇒ 退回 open 重新冷却。
@@ -789,6 +840,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     //   why：否则 lastKind 仍留着上一次的 quota_exhausted，短冷却期内的 admit()
     //   会向外发 rateLimitKind='quota_exhausted' —— 把一次普通失败误报成配额长窗口。
     state.lastKind = 'transient';
+    return { applied: true };
   };
 
   /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
@@ -1647,14 +1699,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       ): void => {
         if (settled) return;
         settled = true;
-        breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
-        if (outcome !== 'rate_limited') return;
-        // 观测日志（@since task_264）：结构化的一行 —— 谁被限了 / 什么分类 / 冷却多久。
+        const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
+        // 观测日志（@since task_264 / task_268）：结构化的一行 ——
+        //   谁被限了 / 什么分类 / 冷却多久 / **这次结算生效了没有**。
+        // why 要补「生效」（@since task_268）：此前「冷却=unknown」兼着两件事 ——
+        //   「不知道还剩多久」与「这次结算被丢弃」—— 运维分不出来。
+        //   现在由 settle() 的返回值说话：生效=是 / 生效=否 + 原因。
         // 冷却毫秒取**熔断器此刻的真实冷却剩余**；取不到（没开闸 / 迟到终态）写 unknown，
         //   **绝不编 0**（0 会被读成「没有冷却」，那是假话）。
+        if (outcome !== 'rate_limited' && result.applied) return;
         const cooldown = cooldownRemainingMs(kind);
+        const classification =
+          outcome === 'rate_limited'
+            ? (rateLimit?.rateLimitKind ?? 'transient')
+            : (breaker.stateOf(kind).lastKind ?? 'unknown');
         logRateLimit(
-          `[task-service] 限流结算 kind=${kind} 分类=${rateLimit?.rateLimitKind ?? 'transient'} 冷却=${cooldown === undefined ? 'unknown' : `${cooldown}ms`} 任务=${taskId}`
+          `[task-service] 限流结算 kind=${kind} 分类=${classification} 冷却=${cooldown === undefined ? 'unknown' : `${cooldown}ms`} 生效=${result.applied ? '是' : '否'}${result.applied ? '' : ' 原因=换代前派出的任务'} 任务=${taskId}`
         );
       };
       try {
@@ -2027,13 +2087,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
    * 终态幂等保证随后 settle 不会记第二遍。只有真正派发了 cwd 的执行路径会进这里，
    * 所以守门拦截 / completed 不会意外产生现场。
+   *
+   * @since task_268：限流失败额外留一份**结构化**证据（分类 / 等待 / 上游原文）到会话 ——
+   *   failed 事件的 reason 里已有「上游原文：」一行（人话），
+   *   结构化的一份留给机器读（事后分普通限流 vs 配额耗尽）。
    */
   const failTaskWithRescue = async (
     task: CharacterTask,
     reason: string,
     cwd: string | undefined,
-    workspaceLease: TaskWorkspaceLease | null = null
+    workspaceLease: TaskWorkspaceLease | null = null,
+    rateLimit?: RateLimitFailureEvidence,
   ): Promise<void> => {
+    // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
+    if (rateLimit) recorder.step(task.id, '上游限流', JSON.stringify(rateLimit));
     let output = reason;
     if (workspaceLease) {
       output = (await settleTaskWorkspace(task, workspaceLease, 'failed', reason)).output;
@@ -2622,7 +2689,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
-          await failTaskWithRescue(task, transportFailureText(task.id, event), cwd, workspaceLease);
+          await failTaskWithRescue(
+            task,
+            transportFailureText(task.id, event),
+            cwd,
+            workspaceLease,
+            rateLimitFailureOf(event),
+          );
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
@@ -2720,7 +2793,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          await failTaskWithRescue(task, transportFailureText(task.id, event), cwd, lease);
+          await failTaskWithRescue(
+            task,
+            transportFailureText(task.id, event),
+            cwd,
+            lease,
+            rateLimitFailureOf(event),
+          );
           return;
         }
         // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
@@ -2787,14 +2866,65 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * why 要在这里拼：transport 只知道"被取消了"，不知道"是谁让它停的"——
    *   停止原因记在本服务的受理记录里 ⇒ 这里补进失败原因（审计可见），
    *   而前缀仍是既有的「已中断：」⇒ 结果信封的 failureCode 仍是既有的 aborted（不新造码）。
+   *
+   * @since task_268：限流失败**追加一行**「上游原文：<evidence>」——
+   *   第一句一个字不改（`stratix_task_status` 的 output 文案靠第一句判失败类别），
+   *   追加的这一行才是「上游真的说了什么」的凭据（归一化文案分不出普通限流与配额耗尽）。
    */
   const transportFailureText = (
     taskId: string,
-    event: { readonly code: TransportErrorCode; readonly message: string },
+    event: {
+      readonly code: TransportErrorCode;
+      readonly message: string;
+      readonly evidence?: string;
+    },
   ): string => {
     const stop = stopRequestOf(taskId);
-    if (!stop || event.code !== 'aborted') return taskErrorText(event.code, event.message);
-    return stoppedFailureText(stop.reason, event.message);
+    const base =
+      !stop || event.code !== 'aborted'
+        ? taskErrorText(event.code, event.message)
+        : stoppedFailureText(stop.reason, event.message);
+    if (event.code !== 'rate_limited' || !event.evidence) return base;
+    return `${base}\n上游原文：${event.evidence}`;
+  };
+
+  /**
+   * 限流失败的**留证信息**（@since task_268）—— 结构化快照（分类 / 等待 / 文案 / 上游原文）。
+   *
+   * why 要留结构化的一份：失败原因文本只有人话（「上游限流（429）」），
+   *   事后分不出普通限流与配额耗尽，也读不到上游建议的等待时间。
+   */
+  interface RateLimitFailureEvidence {
+    /** 限流分类（普通限流 / 配额耗尽）。 */
+    readonly kind: RateLimitKind;
+    /** 上游建议的等待（毫秒）；上游没给就没有这个字段。 */
+    readonly retryAfterMs?: number;
+    /** 归一化后的失败文案。 */
+    readonly message: string;
+    /** 上游原文摘录（≤ 500 字符）；上游没给就没有这个字段。 */
+    readonly evidence?: string;
+  }
+
+  /**
+   * transport 的 error 事件 → 限流留证信息（非限流 = undefined）。
+   *
+   * why 只认 `rate_limited`：其它错误码没有「上游限流」这回事，
+   *   硬凑一份留证只会把噪声写进会话。
+   */
+  const rateLimitFailureOf = (event: {
+    readonly code: TransportErrorCode;
+    readonly message: string;
+    readonly rateLimitKind?: RateLimitKind;
+    readonly retryAfterMs?: number;
+    readonly evidence?: string;
+  }): RateLimitFailureEvidence | undefined => {
+    if (event.code !== 'rate_limited') return undefined;
+    return {
+      kind: event.rateLimitKind ?? 'transient',
+      ...(event.retryAfterMs !== undefined ? { retryAfterMs: event.retryAfterMs } : {}),
+      message: event.message,
+      ...(event.evidence !== undefined ? { evidence: event.evidence } : {}),
+    };
   };
 
   /**

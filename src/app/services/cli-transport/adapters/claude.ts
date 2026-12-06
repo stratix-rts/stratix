@@ -27,6 +27,7 @@ import {
   asArray,
   asRecord,
   asString,
+  buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
   type RateLimitKind,
@@ -115,6 +116,13 @@ interface RateLimitSignal {
   readonly kind: RateLimitKind;
   /** 上游明确的恢复时刻（ms 时间戳）；上游没给就没有这个字段。 */
   readonly resetAt?: number;
+  /**
+   * **上游原始证据**（@since task_268）—— 触发本次判定的上游载荷摘录。
+   *
+   * why 要留：归一化后的文案把「普通限流」与「配额耗尽」抹平了，
+   *   事后只留一句话就分不出该等一分钟还是五小时。
+   */
+  readonly evidence?: string;
 }
 
 /** 取数字字段（非有限数不算）。 */
@@ -267,6 +275,11 @@ function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null
     ].filter((text): text is string => text !== undefined),
   });
 
+  // 上游原始证据（@since task_268）：**错误信封优先**（那里才有 429 的原话与厂商码），
+  //   没有信封就退到整个事件（终局 assistant / result 的形状）。
+  //   why 要留：归一化文案把「普通限流」与「配额耗尽」抹平了，事后追不回。
+  const evidence = buildRateLimitEvidence(errorRecord ?? messageError ?? event);
+
   return {
     message,
     structured,
@@ -274,6 +287,7 @@ function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null
     ...(textHit !== undefined ? { text: textHit } : {}),
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
     ...(resetAt !== undefined ? { resetAt } : {}),
+    ...(evidence !== '' ? { evidence } : {}),
   };
 }
 
@@ -318,6 +332,7 @@ function extractRetryAfterMs(record: Record<string, unknown> | null): number | u
  *
  * @since task_248：带上**分类**（rateLimitKind）与上游明确的**恢复时刻**（resetAt）。
  *   两者都是可选字段 —— 上游没给恢复时刻就**没有** resetAt（上层改用保守默认窗口）。
+ * @since task_268：再带上**上游原始证据**（evidence）—— 事后要能分出普通限流与配额耗尽。
  */
 function rateLimitEvent(signal: RateLimitSignal): TransportEvent {
   return {
@@ -327,6 +342,7 @@ function rateLimitEvent(signal: RateLimitSignal): TransportEvent {
     rateLimitKind: signal.kind,
     ...(signal.retryAfterMs !== undefined ? { retryAfterMs: signal.retryAfterMs } : {}),
     ...(signal.resetAt !== undefined ? { resetAt: signal.resetAt } : {}),
+    ...(signal.evidence !== undefined ? { evidence: signal.evidence } : {}),
   };
 }
 
