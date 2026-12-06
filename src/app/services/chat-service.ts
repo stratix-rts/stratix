@@ -277,6 +277,7 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
+  rate_limited: '触发上游限流', // @since task_246：与 cli_error 分开 —— 限流是「通道暂不可用」
 };
 
 // ============================================================================

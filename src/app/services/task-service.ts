@@ -288,7 +288,217 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
+  rate_limited: 'CLI 触发上游限流',
 };
+
+// ============================================================================
+// 上游限流熔断器（@since task_246）
+// ============================================================================
+
+/**
+ * 熔断器参数（可注入时钟 —— **单测不得真睡**）。
+ *
+ * why 有界：Token Plan 的用量上限是**配额**（不是崩溃）—— 冷却必须能自己到期，
+ *   且退避有上限，否则一次事故就把这条 kind 封死到天荒地老。
+ */
+export interface RateLimitBreakerOptions {
+  /** 时钟（缺省 Date.now）。单测注入可控时钟。 */
+  readonly now?: () => number;
+  /** 首次 429 的冷却时长（ms；缺省 60s）。 */
+  readonly baseCooldownMs?: number;
+  /** 冷却上限（ms；缺省 30min）—— 指数退避与上游建议的等待都受它封顶。 */
+  readonly maxCooldownMs?: number;
+  /** 指数退避的倍数上限（缺省 8）。 */
+  readonly maxBackoffMultiplier?: number;
+}
+
+/** 首次 429 的默认冷却时长（1 分钟）。 */
+export const RATE_LIMIT_BASE_COOLDOWN_MS = 60_000;
+/** 冷却上限（30 分钟）—— 退避再高也不许超过它。 */
+export const RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
+/** 指数退避的倍数上限。 */
+export const RATE_LIMIT_MAX_BACKOFF_MULTIPLIER = 8;
+
+/** 通道状态：closed（正常） / open（冷却中） / half_open（试通中）。 */
+export type RateLimitStatus = 'closed' | 'open' | 'half_open';
+
+/** 通道状态的只读视图（观察口：单测 / 调试）。 */
+export interface RateLimitChannelView {
+  readonly status: RateLimitStatus;
+  /** 冷却到什么时候（ms 时间戳；closed 时为 0）。 */
+  readonly cooldownUntil: number;
+  /** 连续 429 次数（退避档位；成功清零）。 */
+  readonly failures: number;
+  /** 状态世代：每次开闸 +1 —— 用来识别「更早那批任务」的迟到终态。 */
+  readonly generation: number;
+}
+
+/** 准入结果：允许（带世代号）/ 拒绝（带原因与剩余冷却）。 */
+export interface RateLimitAdmission {
+  readonly allowed: boolean;
+  readonly generation: number;
+  readonly message?: string;
+  readonly retryAfterMs?: number;
+}
+
+/** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
+export type RateLimitOutcome = 'done' | 'rate_limited' | 'failed';
+
+export interface RateLimitBreaker {
+  /** 准入：这条任务能不能真的拉起 CLI 进程。 */
+  admit(kind: AgentKind): RateLimitAdmission;
+  /** 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。 */
+  settle(kind: AgentKind, generation: number, outcome: RateLimitOutcome, retryAfterMs?: number): void;
+  /** 观察口。 */
+  stateOf(kind: AgentKind): RateLimitChannelView;
+}
+
+/** 通道内部态（可变）。 */
+interface RateLimitChannel {
+  status: RateLimitStatus;
+  cooldownUntil: number;
+  failures: number;
+  generation: number;
+  /** half-open 试通的起始时刻（超时可回收名额）。 */
+  halfOpenAt: number | null;
+}
+
+/**
+ * 造熔断器（每个 kind 一条独立通道）。
+ *
+ * ============ 状态机 ============
+ *   closed  ──429──▶  open ──冷却到期──▶  half_open ──done──▶ closed（退避清零）
+ *                      ▲                    │
+ *                      └────429（退避 +1）───┘
+ *
+ * 口径：
+ *   - **open**：同 kind 的新任务在**调用真实 transport.spawn 之前**快速失败
+ *     （不创建 CLI 进程）—— 事故里两个任务各撞了 10 次 429，就是缺这道闸；
+ *   - **half_open**：只放**一路**真实任务试通，同 kind 的并发另一路快速失败；
+ *   - **done**：通道恢复（closed）并清零退避 ⇒ 下次 429 从第一档重新算；
+ *   - **再次 429**：冷却按有界指数退避增长（上游给了 retryAfterMs 就采纳它，仍受上限封顶）。
+ */
+export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
+  const now = options.now ?? ((): number => Date.now());
+  const baseCooldownMs = Math.max(0, options.baseCooldownMs ?? RATE_LIMIT_BASE_COOLDOWN_MS);
+  const maxCooldownMs = Math.max(
+    baseCooldownMs,
+    options.maxCooldownMs ?? RATE_LIMIT_MAX_COOLDOWN_MS
+  );
+  const maxMultiplier = Math.max(1, options.maxBackoffMultiplier ?? RATE_LIMIT_MAX_BACKOFF_MULTIPLIER);
+  const channels = new Map<AgentKind, RateLimitChannel>();
+
+  const stateFor = (kind: AgentKind): RateLimitChannel => {
+    const existing = channels.get(kind);
+    if (existing) return existing;
+    const created: RateLimitChannel = {
+      status: 'closed',
+      cooldownUntil: 0,
+      failures: 0,
+      generation: 0,
+      halfOpenAt: null,
+    };
+    channels.set(kind, created);
+    return created;
+  };
+
+  /** 有界指数退避：base * mult^(failures-1)，封顶 maxCooldownMs。 */
+  const backoffFor = (failures: number): number =>
+    Math.min(baseCooldownMs * maxMultiplier ** (failures - 1), maxCooldownMs);
+
+  const admit = (kind: AgentKind): RateLimitAdmission => {
+    const state = stateFor(kind);
+    const at = now();
+
+    if (state.status === 'open') {
+      if (at < state.cooldownUntil) {
+        const remaining = state.cooldownUntil - at;
+        return {
+          allowed: false,
+          generation: state.generation,
+          message: `「${kind}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
+          retryAfterMs: remaining,
+        };
+      }
+      // 冷却到期 → half-open：**本路占用唯一的试通名额**。
+      state.status = 'half_open';
+      state.halfOpenAt = at;
+      return { allowed: true, generation: state.generation };
+    }
+
+    if (state.status === 'half_open') {
+      // 试通名额已被占（同一 kind 的并发另一路 → 快速失败）。
+      // 回收兜底：上一次试通迟迟不落地（进程卡死）→ 名额过期，重新试通。
+      const stale = state.halfOpenAt !== null && at - state.halfOpenAt >= maxCooldownMs;
+      if (!stale) {
+        return {
+          allowed: false,
+          generation: state.generation,
+          message: `「${kind}」正在试通（half-open），同 kind 的并发任务快速失败`,
+          retryAfterMs: baseCooldownMs,
+        };
+      }
+      state.halfOpenAt = at;
+      return { allowed: true, generation: state.generation };
+    }
+
+    return { allowed: true, generation: state.generation };
+  };
+
+  const settle = (
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number
+  ): void => {
+    const state = stateFor(kind);
+    // 换代保护：更早那批任务的迟到终态不许覆盖更新的状态
+    //   （旧任务的成功不许把「刚开的熔断」关掉）。
+    if (generation !== state.generation) return;
+
+    if (outcome === 'rate_limited') {
+      state.failures += 1;
+      const backoff = backoffFor(state.failures);
+      // 上游给了建议等待就采纳它（但不许短于本地退避、不许超过上限）。
+      const cooldown =
+        retryAfterMs === undefined
+          ? backoff
+          : Math.min(Math.max(retryAfterMs, backoff), maxCooldownMs);
+      state.status = 'open';
+      state.cooldownUntil = now() + cooldown;
+      state.halfOpenAt = null;
+      state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
+      return;
+    }
+
+    if (state.status !== 'half_open') return; // 通道本来就通：无熔断状态要改
+
+    if (outcome === 'done') {
+      state.status = 'closed';
+      state.failures = 0; // 退避清零：下次 429 从第一档重新算
+      state.cooldownUntil = 0;
+      state.halfOpenAt = null;
+      return;
+    }
+
+    // 试通失败（但不是 429 —— 例如 CLI 崩了）：通道仍未证明可用 ⇒ 退回 open 重新冷却。
+    state.status = 'open';
+    state.cooldownUntil = now() + baseCooldownMs;
+    state.halfOpenAt = null;
+  };
+
+  const stateOf = (kind: AgentKind): RateLimitChannelView => {
+    const state = stateFor(kind);
+    return {
+      status: state.status,
+      cooldownUntil: state.cooldownUntil,
+      failures: state.failures,
+      generation: state.generation,
+    };
+  };
+
+  return { admit, settle, stateOf };
+}
 
 // ============================================================================
 // 纯函数（可独立单测）
@@ -654,6 +864,13 @@ export interface TaskServiceDeps {
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
   readonly maxOutputEvents?: number;
   /**
+   * 限流熔断器参数（@since task_246；缺省 = 走默认参数）。
+   *
+   * 口径：熔断器**默认启用**（不改既有行为 —— 只有真的收到结构化 429 才会开闸）；
+   *   参数项只用于调整冷却时长与时钟来源（单测注入可控时钟，不真睡）。
+   */
+  readonly rateLimitBreaker?: RateLimitBreakerOptions;
+  /**
    * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
    * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
    */
@@ -754,6 +971,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const cwdProvider = deps.cwdProvider ?? defaultDispatchCwdProvider;
   const manager = deps.taskManager;
   const expWeight = deps.expWeight ?? defaultExpWeight;
+  /**
+   * 限流熔断器（@since task_246）：**每个服务实例一条**（状态随实例活着，不跨进程共享）。
+   * 参数可注入（单测注入可控时钟 —— 不真睡）。
+   */
+  const breaker = createRateLimitBreaker(deps.rateLimitBreaker ?? {});
 
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
@@ -811,10 +1033,55 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
   };
 
+  /**
+   * 熔断包装：把真实 transport 包一层**按 kind 共享**的限流闸（@since task_246）。
+   *
+   * why 包在 transportFor（唯一取 transport 的地方）：闸必须对**所有**派发路径生效
+   *   （首发 runTask 与审批续段 runContinuation 都走这里），
+   *   且闸的状态随「按 kind 缓存的 transport」一起活着 —— 同 kind 的下一个任务
+   *   在冷却期内**不创建 CLI 进程**就快速失败。
+   */
+  const wrapWithRateLimitBreaker = (kind: AgentKind, real: TaskTransportPort): TaskTransportPort => ({
+    async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+      const admission = breaker.admit(kind);
+      if (!admission.allowed) {
+        // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
+        logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
+        yield {
+          type: 'error',
+          message: admission.message ?? '上游限流，通道已熔断',
+          code: 'rate_limited',
+          ...(admission.retryAfterMs !== undefined ? { retryAfterMs: admission.retryAfterMs } : {}),
+        };
+        return;
+      }
+      let settled = false;
+      const settleOnce = (outcome: RateLimitOutcome, retryAfterMs?: number): void => {
+        if (settled) return;
+        settled = true;
+        breaker.settle(kind, admission.generation, outcome, retryAfterMs);
+      };
+      try {
+        for await (const event of real.spawn(prompt, options)) {
+          if (event.type === 'error' && event.code === 'rate_limited') {
+            // 限流**当场开闸**：同 kind 的并发任务从这一刻起就快速失败（不等本轮流完）。
+            settleOnce('rate_limited', event.retryAfterMs);
+          } else if (event.type === 'done') {
+            settleOnce('done');
+          }
+          yield event;
+        }
+        settleOnce('failed'); // 流结束却没有 done：算失败（不是成功）
+      } finally {
+        settleOnce('failed'); // 消费者提前退出（错误收尾 / 取消）也结算一次
+      }
+    },
+  });
+
   const transportFor = (kind: AgentKind): TaskTransportPort => {
     const cached = transports.get(kind);
     if (cached) return cached;
-    const created = deps.createTransport(kind);
+    const created = wrapWithRateLimitBreaker(kind, deps.createTransport(kind));
     transports.set(kind, created);
     return created;
   };

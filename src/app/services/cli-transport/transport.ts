@@ -49,7 +49,15 @@ export type TransportErrorCode =
   /** 进程非 0 退出（CLI 自己失败）。 */
   | 'nonzero_exit'
   /** CLI 在事件流里自报了错误（如模型不存在）。 */
-  | 'cli_error';
+  | 'cli_error'
+  /**
+   * 上游限流（429 / rate_limit）—— **可分类、可熔断**（@since task_246）。
+   *
+   * why 单独一个码：限流不是「CLI 坏了」，而是「这条通道暂时不能用了」。
+   *   上层据此做**共享熔断**（同 kind 的后续任务在冷却期内快速失败，不再创建 CLI 进程），
+   *   而不是像普通失败那样「换个任务再撞一轮」（2026-12-06 事故：两个任务各撞 10 次 429）。
+   */
+  | 'rate_limited';
 
 /** 传输层事件：公共词汇表。 */
 export type TransportEvent =
@@ -68,8 +76,19 @@ export type TransportEvent =
       readonly text: string | null;
       readonly sessionId: string | null;
     }
-  /** 失败。 */
-  | { readonly type: 'error'; readonly message: string; readonly code: TransportErrorCode };
+  /**
+   * 失败。
+   *
+   * retryAfterMs（@since task_246）：上游建议的**重试等待**（毫秒）。
+   *   只在 `code === 'rate_limited'` 时可能有值（CLI 自报的 Retry-After / retry_after）。
+   *   上层（熔断器）用它决定冷却时长 —— 缺省则用本地退避值。
+   */
+  | {
+      readonly type: 'error';
+      readonly message: string;
+      readonly code: TransportErrorCode;
+      readonly retryAfterMs?: number;
+    };
 
 // ============================================================================
 // 调用参数
