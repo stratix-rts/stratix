@@ -178,3 +178,93 @@ R1 的既有断言与本轮新增断言在同一次 jest 运行里**一起绿**�
 ### 六、时间
 
 - R2 报告生成时间（真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）：`2026-12-06T19:21:48Z`
+
+---
+
+## R3 返修记录（父会话带差异返修，返修轮数 = 2）
+
+> 基线：父会话给的 R2 提交 `d14d211c`（**不是**一次通过：R1、R2 两轮都经父会话在真实浏览器里复核出缺陷，本节记录第 2 轮返修）。
+> 本轮 worktree：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796585350428_4/worktree`，分支 `autopilot/task-231-board-progressive-disclosure-r3`（Stratix 建好）。
+> R1 / R2 的实现整体保留，只改本节列出的范围；未重做、未回退、未 cherry-pick。
+> 统一语言沿用：任务看板 / 卡片正面 / 卡片详情。
+
+### 一、父会话看图发现的三条缺陷与根因
+
+| # | 缺陷（真实浏览器 A/B，MiniMax-M4 看图） | 根因 |
+|---|---|---|
+| 1 | 全字段卡片（待完成 / 进行中 / 异常阻断）的标题被状态胶囊挤扁：正面第一行是「标题 + 状态胶囊」并排，320px 面板里胶囊一长（如「已失败 · verification_failed」）标题只剩十来个字（可见「你是 Stratix worker，执行 t…」），一行里两处省略号，反而看不出是哪条任务 | R1/R2 的全字段卡片正面把标题与状态胶囊包在 `<span class="card-head">` 里并排（`.card-head { display:flex; justify-content: space-between }`）。并排的两个子项共享同一条横向空间，长状态胶囊吃掉固定宽度，标题只剩 `flex: 1 1 auto` 剩下的零头，于是两处同时出现省略号 |
+| 2 | 紧凑行的状态胶囊上限 6em 太紧：评估状态「副驾已确认合并」被截成「副驾已确…」 | `.card--row .status { max-width: 6em }` 的上限按 6 个字算，「副驾已确认合并」是 7 个字，必然被省略号吃掉尾字 |
+| 3 | 卡片详情里 Diff 列表的增删行数（如 `+100 / -0`）被拆成两行（`+100 /` 与 `-0`），各行数字列对不齐 | `.files` 容器带着 `white-space: pre-wrap`（R1 的 `.detail pre, .files { … white-space: pre-wrap; … }`），行数那个 `<span>+100 / -0</span>` 继承了 `pre-wrap`，` / ` 处的空格成了合法换行点；`.files li` 又是 flex，行数随内容宽度被挤到两行 |
+
+### 二、本轮改法
+
+#### A. 全字段卡片：状态胶囊独占一行，标题占满整行（`src/hud/panels/task-board.ts`）
+
+- `renderCard` 的 `<summary data-role="card-front">` 不再输出 `<span class="card-head">` 包裹，直接子元素顺序改为：`status` → `goal` → 既有四个事实位 `owner` / `changes` / `verification` / `delivery`。
+- CSS 新增（声明原样出现）：
+
+  ```css
+  .card > summary > .status { justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  ```
+
+  `<summary>` 已经是 `display: grid; grid-template-columns: minmax(0, 1fr)`，所以 `status` / `goal` 自然各占一行；`goal` 仍是单行省略（`white-space: nowrap; text-overflow: ellipsis`），`title` 属性仍是需求全文。长状态（如「已失败 · verification_failed」）在 320px 面板里换行显示，不再吃掉标题的宽度。
+- `.card-head` 相关的三条 CSS（`.card-head { … }` / `.card-head .goal { … }` / `.card-head .status { … }`）与共享的 flex 列表里那个 `.card-head` 选择器**一并删掉** —— 全仓 `card-head` 只在 `lobby-panel.ts` / `atlas-screen.ts` 里另有各自自带的 shadow DOM 样式，与任务看板不共用作用域，不受影响。
+
+#### B. 紧凑行状态胶囊上限放宽到 8em
+
+- 声明按合同改成 `max-width: 8em`（原 `6em`），其余声明一字未动：
+
+  ```css
+  .card--row .status, .card--row > summary > .status { grid-area: status; justify-self: start; min-width: 0; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ```
+
+- **一处需要父会话知情的偏差（不是偷改，是必需的）**：合同 A 的 `.card > summary > .status` 与合同 B 的 `.card--row .status` **都匹配紧凑行的状态胶囊**，而 `.card > summary > .status` 的特异度是 `(0,2,1)`、`.card--row .status` 是 `(0,2,0)` —— 只按合同字面写，A 会把 B 盖掉，紧凑行的 `max-width: 8em` 与 `white-space: nowrap` 直接失效（状态胶囊会按整段文字撑开列宽，紧凑行又被挤回横向溢出，等于把 R2 修好的缺陷请回来）。所以 B 的选择器补了一条更具体的 `.card--row > summary > .status`（`(0,3,0)`），**声明完全按合同原样**，只把选择器加强；`.card--row .status` 一并保留在选择器列表里（等价、无副作用），合同 B 的选择器字面仍在样式里。若父会话不接受这个写法，退一步的替代方案是把 A 改成 `.card:not(.card--row) > summary > .status`，但那样 A 的选择器字面就与合同不一致了 —— 我选了保 B 的行为，因为 B 是本轮要修的缺陷之一。
+
+#### C. Diff 列表的行数不拆行
+
+- 既有 `.files li { display: flex; justify-content: space-between; gap: var(--srf-spacing-xs); }` 之后新增：
+
+  ```css
+  .files li > span { flex: none; white-space: nowrap; }
+  ```
+
+  行数那个 span 不再继承 `.files` 的 `white-space: pre-wrap`，`+100 / -0` 永远在一行里，`flex: none` 保证它不被挤窄；路径 `code` 仍按既有 `overflow-wrap: anywhere` 换行，不受影响。
+
+#### D. 测试（只改 `src/hud/__tests__/task-board.test.ts`，R1/R2 的既有断言一条没删）
+
+- 「样式合同」用例：`.card--row .status` 的期望片段从 `max-width: 6em; …` 改成 `max-width: 8em; overflow: hidden; text-overflow: ellipsis;`；新增三条期望片段（`.card > summary > .status` 的 `justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere;`、`.files li > span` 的 `flex: none; white-space: nowrap;`，以及两条带完整选择器的整条规则），并新增 `expect(css).not.toContain('.card-head')` 钉死包裹层删干净。
+- 新增结构用例「全字段卡片正面：状态独占第一行、标题独占第二行，不再有 card-head 包裹」：用一张 `failed` 的全字段卡片（状态胶囊最长，最容易被挤扁），断言 `[data-role="card-front"]` 的**直接子元素** `data-role` 顺序是 `status`、`goal`、`owner`、`changes`、`verification`、`delivery`，且 `front.querySelector('.card-head')` 为 `null`。
+- 「点卡片补拉单条信封和原始输出」用例补一条：Diff 列表每行只有一个 `<span>`，内容是 `+12 / -3`（渲染层与 CSS 层一起兜住不拆行）。
+- R1 / R2 的既有断言（正面四事实位、紧凑行两行式、详情事实段 / 标识段 / 需求全文、复制 Task ID、游标翻页、取消/重派/去审批/查看现场、Halt、自循环等）**全部保留**；没有一条断言依赖 `.card-head`，因此无需改写。
+
+### 三、验证命令真实输出摘要
+
+| # | 命令 | 真实结果 | 退出码 |
+|---|---|---|---|
+| 1 | `npx jest src/hud/__tests__/task-board.test.ts src/hud/__tests__/task-board-real-data.test.ts src/hud/__tests__/current-task-projection.test.ts src/hud/__tests__/main-screen.test.ts --runInBand` | `Test Suites: 4 passed, 4 total`；`Tests: 100 passed, 100 total`；`Time: 7.099 s`（R2 同口径是 99 passed，本轮 +1 条结构用例；改 CSS 注释后又跑一次，仍是 4 passed / 100 passed） | 0 |
+| 2 | `npm run typecheck` | `tsc --noEmit` 无错误输出（仅 task-engine 依赖构建日志） | 0 |
+| 3 | `npm run typecheck:app` | `tsc -p tsconfig.app.json --noEmit` 无错误输出 | 0 |
+| 4 | `npm run typecheck:tests` | `tsc -p tsconfig.test.json --noEmit` 无错误输出 | 0 |
+| 5 | `npx eslint --max-warnings 0 src/hud/panels/task-board.ts src/hud/panels/task-board-catalog.ts` | 无输出（按 R2 合同 E 修正后的口径，只列两个源文件；`__tests__` 在仓内 `ignorePatterns` 里，不列） | 0 |
+| 6 | `git diff --check` | 无输出 | 0 |
+
+> 过程中有**一次真实的失败**，如实记录：第一次跑 jest 时 4 个 suite 全部 "failed to run"，报 `TS1005/TS2304` 等 —— 我在 `<style>` 模板字符串里的 CSS 注释写了反引号（``.card--row > summary > .status``），把模板字面量提前闭合了。修法：注释里不用反引号。改正后同一条命令 4 passed / 100 passed。
+
+### 四、未验证项（如实写明）
+
+- **真实浏览器里的几何与看图**：本单**不验**。父会话看图指出的「标题被挤扁」「6em 截断」「Diff 行数拆行」三条，本单只做了 DOM 结构断言与 CSS 规则字符串断言（jsdom 不做布局，量不出像素）；改完之后标题是否真的占满整行、状态胶囊是否真的换行而不是撑宽、Diff 行数是否真的不折行，由父会话在 A/B 夹具上量。
+- **紧凑行 8em 的真实截断位置**：`max-width: 8em` 对「副驾已确认合并」（7 字）是否刚好放得下，取决于 `--srf-font-size-xs` 的实际像素值与字体，jsdom 量不出来，由父会话看图。
+- **全量 Jest**：按任务要求未跑（父会话负责）。只跑了合同指定的 4 个测试文件。
+- **A/B 拼图与视觉评审**：未做，由父会话负责。
+- **真实浏览器里的剪贴板**：仍只验了 jsdom 注入的 `navigator.clipboard`（成功 / 缺失 / reject 三条路径），真实浏览器权限拒绝路径未验。
+
+### 五、越界与纪律
+
+- 写范围内 3 个文件：`src/hud/panels/task-board.ts`、`src/hud/__tests__/task-board.test.ts`、`reports/weak-model/task_231.md`（`task-board-catalog.ts` 本轮**未改**，纯投影口径无需动）。**未越界修改任何其它文件**。
+- 未改依赖 / lockfile / `.eslintrc.cjs` / `tsconfig*.json`。
+- 未做 push / PR / merge / rebase / amend / cherry-pick；只在 R2 提交 `d14d211c` 之上新增一个 commit（message 含 `task_231` 与 `R3`）。
+- 未写主检出，未写 `.long-run-agent`。
+
+### 六、时间
+
+- R3 报告生成时间（真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）：`2026-12-06T19:32:00Z`

@@ -427,7 +427,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             border-radius: var(--srf-radius); box-shadow: var(--srf-double-shadow, var(--srf-shadow));
             font-family: var(--srf-font-ui); font-size: var(--srf-font-size-sm); line-height: var(--srf-line-height);
           }
-          .head, .card-head, .meta, .delivery, .actions, .column-summary { display: flex; align-items: center; gap: var(--srf-spacing-xs); }
+          .head, .meta, .delivery, .actions, .column-summary { display: flex; align-items: center; gap: var(--srf-spacing-xs); }
           .head { justify-content: space-between; }
           .title { font-size: var(--srf-font-size-lg); font-weight: var(--srf-font-weight-semibold); }
           .muted { color: var(--srf-text-muted); }
@@ -449,12 +449,13 @@ export function defineTaskBoard(): typeof HTMLElement {
           .card { min-width: 0; max-width: 100%; border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
           .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); }
           .card > summary::-webkit-details-marker, .column > summary::-webkit-details-marker, .history > summary::-webkit-details-marker { display: none; }
-          .card-head { justify-content: space-between; align-items: flex-start; min-width: 0; }
-          .card-head .goal { flex: 1 1 auto; min-width: 0; }
-          .card-head .status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+          /* 全字段卡片：状态胶囊独占第一行（不与标题抢宽度），标题因此占满整行。 */
+          .card > summary > .status { justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
           .card--row > summary.row { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "status goal" "meta meta"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
-          .card--row .status { grid-area: status; justify-self: start; min-width: 0; max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          /* 紧凑行的状态胶囊仍按 8em 截断：第二条选择器 .card--row > summary > .status 比上面那条
+             .card > summary > .status 更具体，才不会被它的 max-width / white-space 盖掉。 */
+          .card--row .status, .card--row > summary > .status { grid-area: status; justify-self: start; min-width: 0; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .card--row .goal { grid-area: goal; }
           .card--row .row-meta { grid-area: meta; display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
           .card--row .verification { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-family: var(--srf-font-ui); font-size: var(--srf-font-size-xs); }
@@ -479,6 +480,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           }
           .files { list-style: none; display: grid; gap: var(--srf-spacing-xxs); }
           .files li { display: flex; justify-content: space-between; gap: var(--srf-spacing-xs); }
+          .files li > span { flex: none; white-space: nowrap; }
           .path { color: var(--srf-text-muted); font-family: var(--srf-font-mono); overflow-wrap: anywhere; }
           .error { color: var(--srf-danger); white-space: pre-wrap; }
           .warning { color: var(--srf-warn); }
@@ -573,12 +575,18 @@ export function defineTaskBoard(): typeof HTMLElement {
       </details>`;
     }
 
-    /** 全字段卡片（待完成 / 进行中 / 异常阻断）：正面只有六个事实位，不铺需求全文也不铺 ID。 */
+    /**
+     * 全字段卡片（待完成 / 进行中 / 异常阻断）：正面只有六个事实位，不铺需求全文也不铺 ID。
+     *
+     * 正面结构是「状态胶囊独占一行 + 标题独占一行」：状态与标题不再并排，
+     * 长状态（如「已失败 · verification_failed」）不会把标题挤成十来个字。
+     */
     private renderCard(card: TaskBoardCardModel): string {
       const { result } = card;
       const statusDetail = [card.statusLabel, result.failureCode].filter(Boolean).join(' · ');
       return this.cardShell(card, 'card', `<summary data-role="card-front">
-          <span class="card-head"><span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span><span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(statusDetail)}</span></span>
+          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(statusDetail)}</span>
+          <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
           ${renderFacts(card, 'front')}
         </summary>`);
     }

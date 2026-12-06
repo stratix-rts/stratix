@@ -351,6 +351,26 @@ describe('任务看板组件', () => {
     expect(front.querySelectorAll('[draggable="true"]')).toHaveLength(0);
   });
 
+  test('全字段卡片正面：状态独占第一行、标题独占第二行，不再有 card-head 包裹', async () => {
+    // 「异常阻断」列的全字段卡片：状态胶囊最长（「已失败 · task_failed」），最容易被挤扁。
+    const results = [envelope('bad', 'failed')];
+    harness = await mountHarness(results);
+    const root = harness.panel.shadowRoot!;
+    const front = root.querySelector('[data-task-card="bad"] [data-role="card-front"]')!;
+    // 正面的直接子元素按顺序就是六个事实位（状态在前、标题次之）。
+    const roles = Array.from(front.children)
+      .map((node) => node.getAttribute('data-role'))
+      .filter((role): role is string => role !== null);
+    expect(roles).toEqual(['status', 'goal', 'owner', 'changes', 'verification', 'delivery']);
+    // 标题与状态不再被 card-head 并排包在一起。
+    expect(front.querySelector('.card-head')).toBeNull();
+    expect(front.children[0]?.getAttribute('data-role')).toBe('status');
+    expect(front.children[1]?.getAttribute('data-role')).toBe('goal');
+    expect(front.querySelector('[data-role="status"]')?.textContent).toBe('已失败 · task_failed');
+    expect(front.querySelector('[data-role="goal"]')?.textContent).toBe('目标 bad');
+    expect(front.querySelector('[data-role="goal"]')?.getAttribute('title')).toBe('目标 bad');
+  });
+
   test('「已完成」列默认紧凑行：正面只有状态 / 标题 / 验证 / 时间四个事实位', async () => {
     const results = [envelope('done', 'completed')];
     harness = await mountHarness(results);
@@ -394,11 +414,20 @@ describe('任务看板组件', () => {
   test('样式合同：收缩链写死、紧凑行两行式，不再留单行 flex 残留', async () => {
     harness = await mountHarness([envelope('done', 'completed')]);
     const css = harness.panel.shadowRoot!.querySelector('style')?.textContent ?? '';
-    // 收缩链：grid 轨道可收缩、卡片可收缩、卡片正面单列可收缩、卡片头可收缩。
+    // 收缩链：grid 轨道可收缩、卡片可收缩、卡片正面单列可收缩。
     expect(css).toContain('grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs);');
     expect(css).toContain('min-width: 0; max-width: 100%;');
     expect(css).toContain('grid-template-areas: "status goal" "meta meta";');
-    expect(css).toContain('max-width: 6em; overflow: hidden; text-overflow: ellipsis;');
+    // 紧凑行的状态胶囊上限放宽到 8em（不再是 6em，评估状态「副驾已确认合并」不再被截断）。
+    expect(css).toContain('max-width: 8em; overflow: hidden; text-overflow: ellipsis;');
+    // 全字段卡片的状态胶囊独占一行：可换行、不横向溢出。
+    expect(css).toContain('justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere;');
+    expect(css).toContain('.card > summary > .status { justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }');
+    // Diff 列表的行数（+100 / -0）不拆行。
+    expect(css).toContain('flex: none; white-space: nowrap;');
+    expect(css).toContain('.files li > span { flex: none; white-space: nowrap; }');
+    // R1/R2 的 card-head 包裹已删干净，不允许两套并存。
+    expect(css).not.toContain('.card-head');
     // R1 的单行 flex 版本已经删干净，不允许两套并存。
     expect(css).not.toContain('flex-wrap: nowrap');
   });
@@ -485,6 +514,10 @@ describe('任务看板组件', () => {
     expect(harness.port.readOutput).toHaveBeenCalledWith('done');
     expect(detail.querySelector('[data-role="test-output"]')?.textContent).toBe('RAW done\nTests: 4 passed');
     expect(detail.querySelector('[data-role="diff-files"]')?.textContent).toContain('src/a.ts');
+    // 行数（+12 / -3）落在一个 span 里，靠 CSS 的 nowrap 不被拆成两行。
+    const diffItem = detail.querySelector('[data-role="diff-files"] li')!;
+    expect(diffItem.querySelectorAll('span')).toHaveLength(1);
+    expect(diffItem.querySelector('span')?.textContent).toBe('+12 / -3');
     expect(detail.querySelector('[data-role="workspace-path"]')?.textContent).toBe('/tmp/done');
     expect(detail.querySelector('[data-role="diff-link"]')?.getAttribute('title')).toBe('/tmp/done/workspace.diff');
     expect(harness.panel.expandedTaskIds).toEqual(['done']);
