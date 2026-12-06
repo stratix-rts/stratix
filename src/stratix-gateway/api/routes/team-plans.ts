@@ -1,4 +1,4 @@
-/** task_211_01：一句话建队的窄读/写 API —— 只生成草稿团队计划与读回，不碰 core 命令面。 */
+/** TeamPlan 草稿 API + 经真实 core / evaluation 服务的显式执行入口。 */
 
 import { Router, type Request, type Response } from 'express';
 
@@ -7,6 +7,10 @@ import {
   TeamPlanError,
   type TeamPlanService,
 } from '../../../app/services/team-plan';
+import {
+  TeamPlanExecutionError,
+  type TeamPlanExecutionService,
+} from '../../../app/services/team-plan-execution';
 
 /** 允许的请求字段词表：未知字段一律拒绝（不静默丢弃）。 */
 const ALLOWED_FIELDS = new Set(['goal', 'instanceId', 'leadCharacterId', 'reviewerCharacterId', 'verificationCommands']);
@@ -42,7 +46,12 @@ function parseCreateBody(req: Request): { readonly error: string } | { readonly 
   return { body: record };
 }
 
-export function createTeamPlanRoutes(service: TeamPlanService | null): Router {
+const ALLOWED_EXECUTE_FIELDS = new Set(['confirmed', 'instanceId', 'driverId', 'idempotencyKey', 'allowedPaths']);
+
+export function createTeamPlanRoutes(
+  service: TeamPlanService | null,
+  execution: TeamPlanExecutionService | null = null,
+): Router {
   const router = Router();
 
   // POST /api/team-plans —— 只生成草稿计划（不派发任何 core 命令；生成 ≠ 开工）。
@@ -79,6 +88,52 @@ export function createTeamPlanRoutes(service: TeamPlanService | null): Router {
     } catch (error) {
       if (error instanceof TeamPlanError) {
         res.status(400).json({ success: false, error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ success: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.post('/:id/execute', async (req: Request, res: Response): Promise<void> => {
+    if (!service || !execution) {
+      res.status(503).json({ success: false, error: 'team plan execution service not attached', code: 'unavailable' });
+      return;
+    }
+    const planId = String(req.params.id ?? '');
+    const body = req.body as unknown;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(planId) || !body || typeof body !== 'object' || Array.isArray(body)) {
+      bad(res, 'bad plan id or request body');
+      return;
+    }
+    const record = body as Record<string, unknown>;
+    const unknown = Object.keys(record).filter((key) => !ALLOWED_EXECUTE_FIELDS.has(key));
+    if (unknown.length > 0) {
+      bad(res, `unknown field(s): ${unknown.sort().join(', ')}`);
+      return;
+    }
+    if (record.confirmed !== true || typeof record.instanceId !== 'string'
+      || typeof record.driverId !== 'string' || typeof record.idempotencyKey !== 'string'
+      || !/^[A-Za-z0-9_-]{1,128}$/.test(record.idempotencyKey)
+      || !Array.isArray(record.allowedPaths)
+      || record.allowedPaths.some((path) => typeof path !== 'string')) {
+      bad(res, 'confirmed=true, instanceId, driverId, a bounded idempotencyKey and string[] allowedPaths are required');
+      return;
+    }
+    try {
+      const result = await execution.execute(planId, {
+        confirmed: true,
+        instanceId: record.instanceId,
+        driverId: record.driverId,
+        idempotencyKey: record.idempotencyKey,
+        allowedPaths: record.allowedPaths,
+      });
+      res.json({ success: true, data: result });
+    } catch (error) {
+      if (error instanceof TeamPlanExecutionError) {
+        const status = error.code === 'not-found' ? 404
+          : error.code === 'execution-in-progress' || error.code === 'idempotency-key-conflict'
+            || error.code === 'write-scope-conflict' ? 409 : 400;
+        res.status(status).json({ success: false, error: error.message, code: error.code });
         return;
       }
       res.status(500).json({ success: false, error: error instanceof Error ? error.message : String(error) });

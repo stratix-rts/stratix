@@ -48,6 +48,7 @@ import {
   TASK_MSG_RESUME_LOST,
   TASK_MSG_UNBOUND,
   TASK_PLAN_INSTRUCTION,
+  TEAM_PLAN_EVALUATION_TASK_PREFIX,
   taskErrorText,
   taskOfflineReason,
   type TaskPersistRecord,
@@ -2590,5 +2591,58 @@ describe('受控停止在跑 / 待批准的任务（task_252）', () => {
     expect(outcome.ok).toBe(false);
     if (outcome.ok) throw new Error('应当拒绝');
     expect(outcome.code).toBe('not-found');
+  });
+});
+
+describe('TeamPlan evaluation lane 生命周期', () => {
+  test('并发 prepare/start 复用同一租约，重复失败 settle 只迁移和保存一次', async () => {
+    const lifecycle = makeFakeWorkspaceLifecycle();
+    const h = makeHarness({
+      scripts: [],
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: 'evaluation lane',
+      idempotencyKey: `${TEAM_PLAN_EVALUATION_TASK_PREFIX}plan:request`,
+      workspace: {
+        branch: 'stratix/evaluation-lane',
+        retain: true,
+        delivery: {
+          allowedPaths: ['src/app'],
+          forbiddenPaths: ['.long-run-agent', 'package-lock.json'],
+          verificationCommands: ['git diff --check'],
+        },
+      },
+    })!;
+    expect(task.status).toBe('queued');
+    expect(h.calls).toHaveLength(0);
+
+    const [left, right] = await Promise.all([
+      h.service.prepareEvaluationWorkspace(task.id),
+      h.service.prepareEvaluationWorkspace(task.id),
+    ]);
+    expect(left).toBe(right);
+    await Promise.all([
+      h.service.startEvaluationTask(task.id),
+      h.service.startEvaluationTask(task.id),
+    ]);
+    expect(lifecycle.prepared).toHaveLength(1);
+    expect(h.store.getState().tasks?.[0]?.status).toBe('running');
+    expect(h.calls).toHaveLength(0);
+
+    await Promise.all([
+      h.service.settleEvaluationTask(task.id, 'failed', 'needs_human：保留现场'),
+      h.service.settleEvaluationTask(task.id, 'failed', 'duplicate terminal'),
+    ]);
+    await flush();
+    expect(h.store.getState().tasks?.[0]).toMatchObject({
+      status: 'failed', output: expect.stringContaining('needs_human：保留现场'),
+    });
+    expect(lifecycle.settled).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(h.settled).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
+    expect(h.persisted.filter((record) => record.id === task.id && record.status === 'failed')).toHaveLength(1);
+    expect(h.calls).toHaveLength(0);
   });
 });
