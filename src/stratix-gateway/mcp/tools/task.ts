@@ -1,7 +1,7 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的六个工具。
- * 输入：assign = character / prompt / mission_id / timeout_ms / idle_timeout_ms /
+ * 输入：assign = character / prompt / title / mission_id / timeout_ms / idle_timeout_ms /
  *      max_output_events / origin；status = task_id / include_output；
  *      cancel = task_id / reason / driver。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
@@ -97,6 +97,18 @@ const ORIGIN_VALUES = ['mcp', 'agent', 'script'] as const;
 /** 缺省来源：经 MCP 进来的派单一律记 mcp。 */
 const DEFAULT_ORIGIN = 'mcp';
 
+/**
+ * 目标标题的码点上限（task_267_02）。
+ *
+ * why 是 80：与看板短标题的上限同口径 —— 看板侧的 TASK_BOARD_TITLE_MAX（task_267_01 起
+ *   即 @stratix/task-engine 的 GOAL_TITLE_MAX），两处都是 80。本工具不 import 那两个常量：
+ *   gateway 不该反向依赖 HUD，而本单基线上 task-engine 包里还没有那个常量（跨单依赖，
+ *   谁先合入都不影响这里是 80）。
+ * why 在入参侧卡住：派单方给的标题是**直接**当短标题用的，超出上限的标题在看板正面会被
+ *   截成省略号 —— 那时派单方以为自己写清了、看板却只显示半句。
+ */
+const MAX_TASK_TITLE_LEN = 80;
+
 type Origin = (typeof ORIGIN_VALUES)[number];
 
 function assignmentReceipt(
@@ -104,6 +116,7 @@ function assignmentReceipt(
   state: WorldState,
   origin: Origin,
   replay: boolean,
+  title: string | null,
 ) {
   const character = state.characters.find((item) => item.id === task.characterId);
   const workspace = 'workspace' in task ? task.workspace : undefined;
@@ -111,6 +124,8 @@ function assignmentReceipt(
     task_id: task.id,
     character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
     status: task.status,
+    /** 派单方给的目标标题（trim 后）；没给为 null（标题由需求全文首句推导）。 */
+    title,
     mission_id: task.missionId ?? null,
     driver: task.driver ?? null,
     origin,
@@ -131,6 +146,27 @@ function assignmentReceipt(
     poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
     wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
   };
+}
+
+/**
+ * 读取可选的目标标题（task_267_02）。
+ *
+ * why 自己写而不用 optionalString：optionalString 把 trim 后为空的串当缺省处理
+ *   （返回 undefined）—— 那是「没给标题」与「给了个空白标题」两回事，后者必须报错。
+ *   这里只做**读取**（形状判：给了必须是字符串），空值 / 换行 / 长度的**业务校验**
+ *   留给调用方按合同逐条抛 invalid_arguments。
+ *
+ * why 返回**未 trim** 的原值：换行必须按原值判（尾随换行 trim 后看不见），
+ *   空值与长度则按 trim 后的值判（合同口径）。
+ */
+function optionalTitle(args: Readonly<Record<string, unknown>>): string | undefined {
+  const value = args.title;
+  if (value === undefined) return undefined;
+  // null / 非字符串：与 schema 门（type: string）同一口径 —— 显式 null 也要拒，不当缺省。
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', '参数 title 必须是字符串');
+  }
+  return value;
 }
 
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
@@ -176,6 +212,8 @@ export const taskAssignTool: ToolSpec = {
   order: 2,
   description: [
     '派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。',
+    'title 是可选的目标标题（trim 后 1..80 码点、单行）：给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库 —— 任务看板与结果信封的 goalTitle 用它；',
+    '不给时 prompt 逐字节不变，标题由 prompt 首句推导（首句是"你是 Stratix worker…"这类套话时，看板上的标题就会长得都一样）。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
     '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
@@ -193,7 +231,7 @@ export const taskAssignTool: ToolSpec = {
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。',
+    'invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -207,6 +245,13 @@ export const taskAssignTool: ToolSpec = {
         minLength: 1,
         maxLength: MAX_TASK_PROMPT_LEN,
         description: '任务指令原文。上限 20000 码点（MAX_TASK_PROMPT_LEN）。',
+      },
+      title: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_TITLE_LEN,
+        description:
+          '目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。',
       },
       mission_id: {
         type: ['string', 'null'],
@@ -351,17 +396,54 @@ export const taskAssignTool: ToolSpec = {
       origin = originRaw as Origin;
     }
 
-    const prompt = promptRaw.trim();
-    if (prompt.length === 0) {
+    // ── title（目标标题）：读取 + 校验（**零副作用**：不建单、不派活）──
+    // why 是单独一段：标题错了必须**在**派单前拒掉 —— 派出去再发现标题不合法，
+    //   任务已经在跑了，标题却没能进需求全文首行（worker 看到的是套话首句）。
+    const titleRaw = optionalTitle(args);
+    let title: string | null = null;
+    if (titleRaw !== undefined) {
+      const trimmed = titleRaw.trim();
+      if (trimmed.length === 0) {
+        throw new McpToolError('invalid_arguments', 'title 不能为空', {
+          hint: 'title 要么不给，要么给一句不超过 80 码点的短标题',
+        });
+      }
+      // 换行检查按**原值**判：尾随换行 trim 后看不见，但它仍说明调用方没把标题当一行写。
+      if (/[\r\n]/.test(titleRaw)) {
+        throw new McpToolError('invalid_arguments', 'title 不能含换行', {
+          hint: 'title 是**一行**短标题；展开的内容请写进 prompt 正文',
+        });
+      }
+      if (countCodePoints(trimmed) > MAX_TASK_TITLE_LEN) {
+        throw new McpToolError('invalid_arguments', `title 超过 ${MAX_TASK_TITLE_LEN} 码点上限`, {
+          hint: '把标题压到 80 码点以内；细节写进 prompt',
+        });
+      }
+      title = trimmed;
+    }
+
+    // 需求全文 = 标题首行（可选）+ prompt 原文。
+    // why 走 Markdown 一级标题而不是新字段：标题随 prompt 落库 ⇒ 不动数据库、
+    //   不动 core 命令；任务看板与结果信封的 goalTitle 由 deriveGoalTitle（task_267_01）从首行剥出。
+    const body = promptRaw.trim();
+    // 空值判**正文**（拼接前的 body），绝不判拼接后的 prompt：带了标题时 `# 标题\n\n` 本身非空，
+    //   判拼接后的串会把「只有标题、没有正文」放过去 ⇒ 派出去一条没有正文的任务。
+    //   今天到不了这一行（上面的 requireString 已先拒空白 prompt，文案是「参数 prompt 不能为空」）——
+    //   它是按正文写的兜底：正确性不依赖 requireString 的执行顺序。长度上限见下，判的是拼接后的 prompt。
+    if (body.length === 0) {
       throw new McpToolError('invalid_arguments', 'prompt 不能为空', {
         hint: '给出一句明确的任务指令',
       });
     }
+    const prompt = title ? `# ${title}\n\n${body}` : body;
     if (countCodePoints(prompt) > MAX_TASK_PROMPT_LEN) {
+      // 长度判**拼接后**的 prompt：标题也占额度（标题 + 空行 + 正文一起进落库的那份需求全文）。
       throw new McpToolError(
         'invalid_arguments',
-        `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
-        { hint: '把指令拆短后重试' }
+        title
+          ? `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`
+          : `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+        { hint: title ? '缩短 title 或 prompt 后重试' : '把指令拆短后重试' }
       );
     }
     const state = host.getWorldState();
@@ -381,7 +463,12 @@ export const taskAssignTool: ToolSpec = {
       }
       const existing = inMemory ?? persisted;
       if (existing) {
-        return toToolResult({ ok: true, data: assignmentReceipt(existing, host.getWorldState(), origin, true) });
+        return toToolResult({
+          ok: true,
+          // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
+          // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
+          data: assignmentReceipt(existing, host.getWorldState(), origin, true, title),
+        });
       }
     }
 
@@ -448,7 +535,10 @@ export const taskAssignTool: ToolSpec = {
       );
     }
 
-    return toToolResult({ ok: true, data: assignmentReceipt(created, host.getWorldState(), origin, false) });
+    return toToolResult({
+      ok: true,
+      data: assignmentReceipt(created, host.getWorldState(), origin, false, title),
+    });
   },
 };
 
