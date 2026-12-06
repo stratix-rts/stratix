@@ -10,8 +10,7 @@ import { createFakeCanvas } from '../../world/appearance/__tests__/helpers/fakes
 import type { CharacterComposer } from '../../world/appearance/character-composer';
 import { ANIMATION_OFFSETS, DEFAULT_ANIMATION, FRAME_SIZE } from '../../world/appearance/constants';
 import type { PartRegistry } from '../../world/appearance/part-registry';
-import { UNIT_SHEET_COLUMNS } from '../../world/objects/unit-sprite-sheet';
-
+import { UNIT_BAND_WALK_ROWS, UNIT_SHEET_COLUMNS, UNIT_SHEET_ROWS } from '../../world/objects/unit-sprite-sheet';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
 
 /** 假注册表：记录调用，返回固定的默认部位与解析结果。 */
@@ -58,8 +57,46 @@ function createFakeComposer(options: {
 
 const APPEARANCE = { bodyType: 'male' as const, parts: { hair: 'black' } };
 
+/** 精灵带里走路那几行的高度（像素）。 */
+const WALK_ROWS_HEIGHT = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
+
+/**
+ * 造一批**能读像素**的假画布（普通假画布没有 getImageData，判不了空白）。
+ * why 需要：判"idle 那几行是不是全空"是这次的关键分支（旧缓存回落）。
+ *
+ * @param options.blankIdle true = idle 那几行全透明；false = 全都有内容。
+ */
+function createPixelCanvasFactory(options: { blankIdle?: boolean } = {}): {
+  createCanvas: () => HTMLCanvasElement;
+  canvases: HTMLCanvasElement[];
+} {
+  const canvases: HTMLCanvasElement[] = [];
+  const content = new Uint8ClampedArray([0, 0, 0, 255]);
+  const blank = new Uint8ClampedArray([0, 0, 0, 0]);
+  const createCanvas = (): HTMLCanvasElement => {
+    const ctx = {
+      drawImage: jest.fn(),
+      clearRect: jest.fn(),
+      imageSmoothingEnabled: true,
+      // 按读取区域判空白：idle 那几行（y ≥ 走路行高度）可单独为空。
+      getImageData: jest.fn((_x: number, y: number) => ({
+        data: options.blankIdle && y >= WALK_ROWS_HEIGHT ? blank : content,
+      })),
+    };
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: jest.fn(() => ctx),
+      toDataURL: jest.fn(() => 'data:image/png;base64,STUB'),
+    } as unknown as HTMLCanvasElement;
+    canvases.push(canvas);
+    return canvas;
+  };
+  return { createCanvas, canvases };
+}
+
 describe('单位形象精灵源（app 层实现）', () => {
-  test('合成后裁出走路 4 行（宽度 = 走路列数 × 64，高 = 4 × 64）', async () => {
+  test('合成后裁出走路 4 行 + idle 4 行（宽度 = 走路列数 × 64，高 = 8 × 64）', async () => {
     const registry = createFakeRegistry();
     const composer = createFakeComposer();
     const band = createFakeCanvas();
@@ -74,19 +111,86 @@ describe('单位形象精灵源（app 层实现）', () => {
 
     expect(result).not.toBeNull();
     expect(result?.width).toBe(UNIT_SHEET_COLUMNS * FRAME_SIZE);
-    expect(result?.height).toBe(4 * FRAME_SIZE);
+    expect(result?.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
     // 裁剪的源区域从走路动画的行偏移开始（不是从精灵表顶部）。
     expect(band.drawImage).toHaveBeenCalledWith(
       expect.anything(),
       0,
       ANIMATION_OFFSETS[DEFAULT_ANIMATION],
       UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      4 * FRAME_SIZE,
+      WALK_ROWS_HEIGHT,
       0,
       0,
       UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      4 * FRAME_SIZE
+      WALK_ROWS_HEIGHT
     );
+    // 下半 4 行从 idle 动画的行偏移起裁（站着不迈步时播的就是这几行）。
+    expect(band.drawImage).toHaveBeenCalledWith(
+      expect.anything(),
+      0,
+      ANIMATION_OFFSETS.idle,
+      UNIT_SHEET_COLUMNS * FRAME_SIZE,
+      WALK_ROWS_HEIGHT,
+      0,
+      WALK_ROWS_HEIGHT,
+      UNIT_SHEET_COLUMNS * FRAME_SIZE,
+      WALK_ROWS_HEIGHT
+    );
+    // 合成时走路与 idle 两个动画都要合成。
+    expect(composer.composeCharacter).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ animations: [DEFAULT_ANIMATION, 'idle'] })
+    );
+  });
+
+  test('裁出的带高 8 行 ⇒ 带里含 idle 帧（渲染层据此注册 idle 帧名）', async () => {
+    const registry = createFakeRegistry();
+    const composer = createFakeComposer();
+    const { createCanvas } = createPixelCanvasFactory();
+
+    const source = createUnitSpriteSource({
+      registry,
+      composer,
+      createCanvas,
+    });
+
+    const result = await source.loadWalkBand('character_1', APPEARANCE);
+
+    expect(result).not.toBeNull();
+    // 8 行 = 走路 4 行 + idle 4 行 ⇒ 渲染层能给第 4–7 行注册 idle 帧。
+    expect(result?.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
+    expect(result?.height).toBeGreaterThan(WALK_ROWS_HEIGHT);
+  });
+
+  test('缓存整图下半空白（旧缓存没有 idle 行）⇒ 只交出走路 4 行', async () => {
+    const registry = createFakeRegistry();
+    const composer = createFakeComposer();
+    const { createCanvas } = createPixelCanvasFactory({ blankIdle: true });
+    const cachedSheet = createFakeCanvas();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const source = createUnitSpriteSource({
+        registry,
+        composer,
+        createCanvas,
+        loadCachedSheet: async () => cachedSheet.canvas,
+      });
+
+      const result = await source.loadWalkBand('character_1', APPEARANCE);
+
+      // 交出的画布只有走路 4 行（= 今天的行为）—— 不交出下半空白的 8 行。
+      expect(result?.height).toBe(WALK_ROWS_HEIGHT);
+      expect(result?.height).toBe(4 * FRAME_SIZE);
+      // 走的是缓存路径，没重新合成。
+      expect(composer.composeCharacter).not.toHaveBeenCalled();
+      // 并且有一行说明为什么回落。
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('缓存整图没有 idle 行')
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('合成前先等素材元数据就绪（没有元数据就没有部位可选）', async () => {

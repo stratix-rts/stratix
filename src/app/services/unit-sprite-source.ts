@@ -13,8 +13,9 @@
  *   5. 并发合成共用一张画布 —— 合成串行执行（见 composeChain）。
  *
  * ★ 为什么要"精灵带"而不是整张精灵表：
- *   LPC 一张完整精灵表是 832×3456（约 11MB），而战场只需要"走路"这一个动画的 4 个方向。
- *   故合成完立刻裁出走路那 4 行（832×256），上传进显存的就只有这一条。
+ *   LPC 一张完整精灵表是 832×3456（约 11MB），而战场只需要"走路"与"idle"两个动画的 4 个方向。
+ *   故合成完立刻裁出走路 4 行 + idle 4 行（832×512），上传进显存的就只有这一条。
+ *   （旧缓存整图没有 idle 行时回落只带走路 4 行 —— 见 dropIdleRows。）
  *
  * ★ 烘焙缓存优先（@since v3.3，task_195 / CP-01）：
  *   整精灵图会被烘焙进用户本地缓存（见 app/services/character-bake-service.ts），
@@ -30,8 +31,15 @@ import {
   FRAME_SIZE,
 } from '../../world/appearance/constants';
 import { PartRegistry } from '../../world/appearance/part-registry';
-import { UNIT_SHEET_COLUMNS } from '../../world/objects/unit-sprite-sheet';
+import {
+  UNIT_BAND_WALK_ROWS,
+  UNIT_SHEET_COLUMNS,
+  UNIT_SHEET_ROWS,
+} from '../../world/objects/unit-sprite-sheet';
 import type { UnitSpriteSource } from '../../world/objects/unit-sprite-source';
+
+/** idle 动画名（LPC 素材里的动画名，见 ANIMATION_OFFSETS.idle）。 */
+const IDLE_ANIMATION = 'idle';
 
 /** 合成源构造选项。 */
 export interface UnitSpriteSourceOptions {
@@ -111,25 +119,72 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
     return result;
   };
 
-  /** 裁出精灵表里的"走路"4 行（上下左右），并按走路帧裁掉用不到的列。 */
+  /**
+   * 裁出精灵表里的"走路 4 行 + idle 4 行"（共 8 行），并按走路帧裁掉用不到的列。
+   *
+   * why 8 行：站着干活的人不该迈步 —— 静止的单位播 idle 行（渲染层按"有没有在移动"选行）。
+   *   上半 4 行从走路动画的行偏移起裁，下半 4 行从 idle 动画的行偏移起裁。
+   */
   const cropWalkBand = (source: HTMLCanvasElement): HTMLCanvasElement => {
     const walk = ANIMATION_OFFSETS[DEFAULT_ANIMATION];
+    const idle = ANIMATION_OFFSETS[IDLE_ANIMATION];
     // 列数取自帧序事实源（world/objects/unit-sprite-sheet）：走路帧最大列号 + 1。
     const width = UNIT_SHEET_COLUMNS * FRAME_SIZE;
-    const height = 4 * FRAME_SIZE;
+    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
 
     const band = createCanvas();
     band.width = width;
-    band.height = height;
+    band.height = UNIT_SHEET_ROWS * FRAME_SIZE;
     const ctx = band.getContext('2d');
     if (!ctx) return band;
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, band.width, band.height);
+    // 上半：走路 4 行（上下左右）。
     ctx.drawImage(
       source,
-      0, walk, width, height,
-      0, 0, width, height
+      0, walk, width, walkHeight,
+      0, 0, width, walkHeight
+    );
+    // 下半：idle 4 行（上下左右）—— 静止时播的那几行。
+    ctx.drawImage(
+      source,
+      0, idle, width, walkHeight,
+      0, walkHeight, width, walkHeight
     );
     return band;
+  };
+
+  /**
+   * idle 那几行全空 ⇒ 只交出走路那 4 行（= 今天的精灵带）。
+   *
+   * why：旧烘焙缓存（没有 idle 行的旧版本）裁出来的带，下半是全透明的 ——
+   *   交出去的话渲染层会切到一张空帧（单位看着像"消失了"），比不切更糟。
+   *   回落到只带走路行，行为与今天逐字一致。
+   *
+   * @param band 裁出来的精灵带（8 行）。
+   * @param reason 回落原因（写进警告行）。
+   */
+  const dropIdleRows = (band: HTMLCanvasElement, reason: string): HTMLCanvasElement => {
+    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
+    const width = band.width;
+    const walkOnly = createCanvas();
+    walkOnly.width = width;
+    walkOnly.height = walkHeight;
+    const ctx = walkOnly.getContext('2d');
+    if (!ctx) return walkOnly;
+    ctx.clearRect(0, 0, width, walkHeight);
+    ctx.drawImage(
+      band,
+      0, 0, width, walkHeight,
+      0, 0, width, walkHeight
+    );
+    console.warn(`[UnitSpriteSource] ${reason}，回落只带 walk`);
+    return walkOnly;
+  };
+
+  /** 精灵带的 idle 那几行是不是全空（读不出像素时按"有内容"处理）。 */
+  const hasNoIdleRows = (band: HTMLCanvasElement): boolean => {
+    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
+    return isBlankRegion(band, walkHeight, band.height - walkHeight);
   };
 
   return {
@@ -154,7 +209,13 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
           const cached = await loadCachedSheet(characterId, effective);
           if (cached) {
             const cachedBand = cropWalkBand(cached);
-            if (!isBlankBand(cachedBand)) return cachedBand;
+            if (!isBlankBand(cachedBand)) {
+              // 旧缓存整图可能没有 idle 行（下半全空）→ 只交走路那 4 行。
+              if (hasNoIdleRows(cachedBand)) {
+                return dropIdleRows(cachedBand, `角色 ${characterId} 的缓存整图没有 idle 行`);
+              }
+              return cachedBand;
+            }
             console.warn(`[UnitSpriteSource] 角色 ${characterId} 的缓存整图为空，回落直合成`);
           }
         }
@@ -167,7 +228,8 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
           const target = sheet ?? (sheet = createCanvas());
           const composed = await composer.composeCharacter(selections, {
             bodyType: effective.bodyType,
-            animations: [DEFAULT_ANIMATION],
+            // 同时合成走路与 idle（站着不迈步 —— 渲染层按"有没有在移动"选行）。
+            animations: [DEFAULT_ANIMATION, IDLE_ANIMATION],
             targetCanvas: target,
           });
           const band = cropWalkBand(composed.canvas);
@@ -178,6 +240,10 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
               `[UnitSpriteSource] 角色 ${characterId} 的素材全缺失，回落占位形象`
             );
             return null;
+          }
+          // 素材里没有 idle 行（部分部位不支持 idle）→ 回落只带走路行（与今天一致）。
+          if (hasNoIdleRows(band)) {
+            return dropIdleRows(band, `角色 ${characterId} 的素材没有 idle 行`);
           }
           return band;
         });
@@ -203,6 +269,37 @@ export function isBlankBand(band: HTMLCanvasElement): boolean {
   if (!ctx) return true;
   try {
     const data = ctx.getImageData(0, 0, band.width, band.height).data;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] !== 0) return false;
+    }
+    return true;
+  } catch (error) {
+    // 画布被污染（tainted）读不出像素 → 保守当作"有内容"（别误伤正常精灵带）。
+    console.warn('[UnitSpriteSource] 精灵带像素读取失败，按有内容处理：', error);
+    return false;
+  }
+}
+
+/**
+ * 精灵带里某一段行是不是全空（一个非透明像素都没有）。
+ *
+ * why 需要：裁出来的带下半是 idle 行 —— 旧烘焙缓存（没有 idle 行的旧版本）
+ *   那一段是全透明的，交出去渲染层就会切到一张空帧（单位看着像消失了）。
+ *   判出来回落到只带走路行（行为与今天逐字一致）。
+ *
+ * @param band 精灵带画布。
+ * @param y 起始行（像素）。
+ * @param height 高度（像素）。
+ */
+export function isBlankRegion(
+  band: HTMLCanvasElement,
+  y: number,
+  height: number
+): boolean {
+  const ctx = band.getContext('2d');
+  if (!ctx) return false;
+  try {
+    const data = ctx.getImageData(0, y, band.width, height).data;
     for (let i = 3; i < data.length; i += 4) {
       if (data[i] !== 0) return false;
     }
