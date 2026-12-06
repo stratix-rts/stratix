@@ -32,11 +32,16 @@
  * @since v3.3（task_075）。
  */
 
+import type { PersonalityGestureKind } from '../../core/theme/personality';
+import { PERSONALITY_GESTURE_METRICS } from '../../core/theme/visual-spec';
 import type { UnitStatus } from '../../core/types';
 import { UNIT_ANIMATION_METRICS, VISUAL_METRICS } from '../theme';
 
 /** 动画度量（唯一事实源 = core/theme/visual-spec.ts）。 */
 const M = UNIT_ANIMATION_METRICS;
+
+/** 人设个性动作度量（唯一事实源 = core/theme/visual-spec.ts）。 */
+const G = PERSONALITY_GESTURE_METRICS;
 
 /** 五个互斥的基态。 */
 export type UnitAnimationBase = 'idle' | 'working' | 'stuck' | 'completed' | 'slacking';
@@ -107,6 +112,15 @@ export interface UnitAnimationContext {
    * 缺省即 075 的老行为（busy→working / error→stuck / 无任务→摸鱼）。
    */
   readonly taskPhase?: UnitTaskPhase;
+  /**
+   * 是否降级动效（reduced-motion；@since task_210_03_01）：缺省 = false。
+   *
+   * why 可选而非必填：契约增补不许破既有构造点（单测夹具 / 老调用方）——
+   *   缺省即正常动画（与 taskPhase 同款惯例）。
+   * why 需要它：人设个性动作是**运动**（转圈 / 挠头），对动效敏感的用户应当看到静态帧；
+   *   降级口径由上层（prefers-reduced-motion 探测）注入，本层只认这个布尔。
+   */
+  readonly reducedMotion?: boolean;
 }
 
 /** 摸鱼态冒出的一个 z（序号 / 透明度 / 抬升量 / 放大倍率）。 */
@@ -119,6 +133,23 @@ export interface UnitZzz {
   readonly offsetY: number;
   /** 放大倍率（越往上越大一点）。 */
   readonly scale: number;
+}
+
+/**
+ * 人设个性动作叠加在某一帧的姿态（与基态正交的一次性瞬态）。
+ *
+ * @since task_210_03_01：人设里声明的「个性动作」（敬礼 / 转圈 / 挠头）在任务生命周期事件上
+ *   演一次，作为**叠加**出现在基态之上（不改基态、不改完成演出）。
+ */
+export interface UnitGesturePose {
+  /** 动作种类。 */
+  readonly kind: PersonalityGestureKind;
+  /** 额外抬升（px，负 = 向上）。当前三个手势恒为 0。 */
+  readonly offsetY: number;
+  /** 水平翻转因子（-1..1；渲染层乘在 rig.scaleX 上）。 */
+  readonly flipX: number;
+  /** 额外倾斜（度；渲染层加在 rig.rotation 上）。 */
+  readonly tiltDeg: number;
 }
 
 /**
@@ -168,6 +199,8 @@ export interface UnitAnimationPose {
   readonly dustProgress: number | null;
   /** 灰度化程度 0..1（0 = 原色；卡住态 50%）。 */
   readonly grayscale: number;
+  /** 人设个性动作的叠加姿态（null = 本帧没有动作在演）。 */
+  readonly gesture: UnitGesturePose | null;
 }
 
 /**
@@ -193,6 +226,14 @@ export class UnitAnimationController {
   private clickAtMs = Number.NEGATIVE_INFINITY;
   /** 完成动画的起始时刻（ms）。 */
   private completedAtMs = Number.NEGATIVE_INFINITY;
+  /**
+   * 人设个性动作的瞬态槽（@since task_210_03_01）：记录**当前正在演的动作**与起拍时刻。
+   *
+   * why 独立一槽（不复用 completedAtMs / clickAtMs）：三者都是「一次性瞬态」但语义正交 ——
+   *   完成演出与点击涟漪各有各的生命周期，人设动作由**任务生命周期事件**驱动，
+   *   叠在它们之上。把它们混在一根时间线上会让「完工时演转圈」与「完成跳跃」互相顶掉。
+   */
+  private gesture: { kind: PersonalityGestureKind; atMs: number } | null = null;
   /** 眨眼计数（第几次眨眼，用于哈希取间隔）。 */
   private blinkIndex = 0;
   /** 下一次眨眼的起始时刻（ms；首次 pose 时按当前时钟起算）。 */
@@ -231,6 +272,17 @@ export class UnitAnimationController {
   /** 完成动画起拍（生产：任务完成落到该单位时调用）。 */
   triggerCompleted(nowMs: number): void {
     this.completedAtMs = nowMs;
+  }
+
+  /**
+   * 人设个性动作起拍（生产：任务生命周期事件落到该单位时调用）。
+   *
+   * why 只覆盖这一槽：动作是**叠加**的，不该动完成演出（completedAtMs）或点击涟漪（clickAtMs）——
+   *   「完工时演转圈」与「完成跳跃」要能同时出现。
+   * why 覆盖而非排队：一次性演出，前一次还在演时又来一次 → 后一次接管（后演盖前演）。
+   */
+  triggerGesture(kind: PersonalityGestureKind, nowMs: number): void {
+    this.gesture = { kind, atMs: nowMs };
   }
 
   /**
@@ -341,6 +393,9 @@ export class UnitAnimationController {
     // 水平缩放做反向补偿：压扁时略宽、拉伸时略窄（保体积观感）。
     const scaleX = 1 + (1 - scaleY) * 0.5;
 
+    // —— 人设个性动作（正交瞬态叠加，不改上面任何基态/演出/叠加层字段）——
+    const gesture = this.gesturePose(ctx, nowMs);
+
     return {
       base,
       selected,
@@ -363,7 +418,61 @@ export class UnitAnimationController {
       clickRipple,
       dustProgress,
       grayscale,
+      gesture,
     };
+  }
+
+  /**
+   * 人设个性动作的叠加姿态（@since task_210_03_01）。
+   *
+   * 口径：
+   *   - 槽为空 → null；
+   *   - t = nowMs - atMs；t < 0 或 t >= 该动作的时长 → null（**到点即无**；
+   *     不在这里改槽状态 —— 槽的清理交给下一次 triggerGesture 覆盖）；
+   *   - ctx.online === false → null（离线单位生命感全停）；
+   *   - 正常动画：按 u = t / 时长 沿各自的曲线走；
+   *   - 动效降级（reducedMotion === true）：整段窗口输出**同一个静态峰值帧**
+   *     （不随时间变化）—— 敬礼 = 前倾峰值、转圈 = 翻面、挠头 = 歪头峰值。
+   *
+   * why 降级是「静态峰值」而不是「直接不演」：动作本身是角色性格的表达，
+   *   砍掉等于这个角色没有个性；给出峰值帧既保住了表达，又不产生运动。
+   */
+  private gesturePose(ctx: UnitAnimationContext, nowMs: number): UnitGesturePose | null {
+    const slot = this.gesture;
+    if (!slot) return null;
+    const metrics = G[slot.kind];
+    const t = nowMs - slot.atMs;
+    if (t < 0 || t >= metrics.durationMs) return null;
+    if (ctx.online === false) return null;
+
+    const u = t / metrics.durationMs;
+
+    if (ctx.reducedMotion === true) {
+      // 静态峰值帧：整段窗口不变。
+      switch (slot.kind) {
+        case 'salute':
+          return { kind: 'salute', offsetY: 0, flipX: 1, tiltDeg: G.salute.leanDeg };
+        case 'twirl':
+          return { kind: 'twirl', offsetY: 0, flipX: -1, tiltDeg: 0 };
+        default:
+          return { kind: 'scratch', offsetY: 0, flipX: 1, tiltDeg: G.scratch.tiltDeg };
+      }
+    }
+
+    switch (slot.kind) {
+      case 'salute':
+        // 前倾后回正：半个正弦（起止都回到 0，中段峰值最大）。
+        return { kind: 'salute', offsetY: 0, flipX: 1, tiltDeg: G.salute.leanDeg * Math.sin(Math.PI * u) };
+      case 'twirl':
+        // 绕纵轴一整圈：cos 从 1 走到 -1 再回到 1。
+        return { kind: 'twirl', offsetY: 0, flipX: Math.cos(2 * Math.PI * u), tiltDeg: 0 };
+      default: {
+        // 挠头：每秒 hz 次的摆头，幅度随进度线性衰减到 0。
+        const decay = 1 - u;
+        const swing = Math.sin(2 * Math.PI * G.scratch.hz * (t / 1000));
+        return { kind: 'scratch', offsetY: 0, flipX: 1, tiltDeg: G.scratch.tiltDeg * swing * decay };
+      }
+    }
   }
 
   /** 当前这一拍的眨眼闭合度 0..1（120ms 窗口：闭眼 → 睁开）。 */
