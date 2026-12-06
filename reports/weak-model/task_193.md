@@ -278,3 +278,16 @@ proc5 exit=0   proc6 exit=0   proc7 exit=0   proc8 exit=0
 
 - 本轮开工实测：`2026-12-06T21:27:09Z`（CST 2026-12-07 05:27:09）。
 - 本轮收尾（提交前）实测：`2026-12-06T21:28:17Z`（CST 2026-12-07 05:28:17）。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**R2 一次通过**（G2 / 写范围门禁 passed，5 条验收命令全部退出码 0）；质量返修 0；越界 0；人工介入 0。轮数口径（如实）：R1（`task_1796586811576_3`）04:12 被 Claude Code 上游 429 打断（通道事故，与 task_267_02 R1 同一次），R1 的 WIP `87e4f89c` 已含测试改法；R2c（`task_1796591932349_6`，05:18 Token Plan 恢复后派出）以它为基续做。通道 Claude Code（会话自报 `MiniMax-M3.1-Flash`）—— 计入弱模型基线：一次通过 = 否（通道事故中断 1 次），质量返修 0。
+- 逐文件看 diff（相对 `origin/master`）：只有 `src/app/__tests__/health-monitor.test.ts`（+101 / -9）与本报告；`src/app/services/health-monitor.ts` 一个字没动；R1 留下的临时对照文件 `health-monitor.oldtmp.test.ts` 已删（净 diff 里没有它）。集成分支 `autopilot/task-193-health-monitor-final` = `origin/master 5be08f41` + `56e240e0`（两提交挤压成一个）。
+- 合同核对：
+  - **定位（复现 + 时序分析都做了）**：worker 把 R1 镜像下来的旧版测试当对照物，用**确定性的事件循环饥饿注入**（仓外 setup 文件，不入库）在同一份注入下跑出「旧版失败：`Received` 是空数组 `[]`（只完成 1 轮，1 次失败 < 防抖阈值 2）、新版全过」；轮次取证：场景 B 只跑 1 轮 ⇒ `events: []`，场景 A 跑 12 轮 ⇒ 事件正确。根因落到「轮次没跑够」，与 2026-12-04 全量 Jest 里那次偶发**症状完全一致**。`stop()` 不等在途探测轮那一条按时序分析写（代码事实 + 行号），worker 如实标注「未单独复现」—— 口径正确，没有把分析写成复现。
+  - **修**：三条用例从「固定睡眠 60 / 30 / 20ms」换成 `ProbeRoundGate`（等「probe 被调用到第 5 轮」这件事本身，5 秒超时带实际轮数的失败信息）+ `flushMicrotasks()`（读事件前让在途微任务落定）；「停表后不再有事件」拆成两条断言（轮数不变 + 事件数不变，等 25ms）。两条原断言（`events` 恰为 offline 后 online；`isOnline` 为 true）与防抖语义没动；没有 skip / only。
+- 父会话实跑（集成分支，干净检出）：
+  - 该套件单跑 **21/21**；串行连续 **30/30**；并行 **8/8** 进程各一次；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：三条 rc=0、0 条 TS 报错；`git diff --check` rc=0；
+  - 全量 Jest（并行，最容易复现旧偶发的场景）：**484 suites passed / 1 skipped（485），7513 tests passed / 19 skipped / 0 failed**，95.7s。
+- 备注：R1 的 worker 在 20 核机上并行 8 进程没挤出旧版失败，是对的 —— 靠 CPU 负载复现「两个定时器在同一 timers 阶段醒来」本来就不可靠；R2c 换成确定性注入才闭环。这个夹具做法（仓外 `--setupFiles` 饥饿注入）值得在别的「定时器类偶发」上复用。
