@@ -627,3 +627,59 @@ describe('service 开机恢复：孤儿排队任务对账（task_255）', () => 
     }
   });
 });
+
+// ============================================================================
+// 开机：限流熔断的日志出口接通（task_264）
+// ============================================================================
+
+/**
+ * task_264 之前：service 组合根**没把 logger 交给 task-service**
+ *   ⇒ `[task-service] 限流配额分组：…`（以及熔断的「结算 / 快速失败」两行）
+ *   在 service 进程里**一条都出不来**（task-service 缺省静默）——
+ *   熔断现场于是只能靠翻别处的日志猜。
+ *
+ * 本组锁住这条接线：env 设了配额分组 ⇒ **boot 期间**就打那行分组日志
+ *   （走 boot 的 logger ⇒ 进得了 service 的日志出口）。
+ */
+describe('service 开机：限流分组的日志出口（task_264）', () => {
+  let root: string;
+  let db: Database;
+  let dbHandle: SqliteDatabaseLike;
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-boot-rate-limit-'));
+    db = new Database(path.join(root, 'gateway.sqlite'));
+    await db.initialize();
+    dbHandle = db as unknown as SqliteDatabaseLike;
+    ensureGameSaveTables(dbHandle);
+    ensureCharacterTasksTable(dbHandle);
+  });
+
+  afterEach(() => {
+    resetBus();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('env 设了配额分组 ⇒ boot 打出那行分组日志（共用熔断）', () => {
+    const previous = process.env.STRATIX_RATE_LIMIT_QUOTA_GROUPS;
+    process.env.STRATIX_RATE_LIMIT_QUOTA_GROUPS = 'claude-code+minimax';
+    const lines: string[] = [];
+    try {
+      const booted = bootStratixService({
+        store: createStore(),
+        db: dbHandle,
+        detectAgents: false,
+        logger: (line) => lines.push(line),
+      });
+      try {
+        expect(lines).toContain('[task-service] 限流配额分组：claude-code+minimax（共用熔断）');
+      } finally {
+        booted.stop();
+      }
+    } finally {
+      if (previous === undefined) delete process.env.STRATIX_RATE_LIMIT_QUOTA_GROUPS;
+      else process.env.STRATIX_RATE_LIMIT_QUOTA_GROUPS = previous;
+    }
+  });
+});
