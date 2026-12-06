@@ -13,7 +13,7 @@ import {
   AgentStatusInfo,
 } from '../stratix-protocol';
 
-import StratixIdGenerator from './StratixIdGenerator';
+import { StratixIdGenerator } from './StratixIdGenerator';
 
 export class StratixEventBuilder {
   private static instance: StratixEventBuilder;

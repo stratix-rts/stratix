@@ -91,12 +91,12 @@ import {
   type WorldState,
 } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
-import { defineEmptyState, EMPTY_STATE_TAG } from '../components/empty-state/empty-state';
+import { defineEmptyState } from '../components/empty-state/empty-state';
 // 成长曲线 canvas 组件（纯展示；时序聚合在上面的 growth-catalog，本屏只喂数据）。
 import {
   defineStratGrowthChart,
 } from '../components/growth-chart/growth-chart';
-import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
+import { defineStratButton } from '../widgets/strat-button';
 
 import type { AgentManifestPort, AgentManifestView } from './agent-manifest-port';
 import type { AppearancePreviewPort } from './appearance-preview-port';
@@ -108,10 +108,9 @@ import {
   characterSignature,
   resolveCharacterModel,
   resolveFocusedCharacter,
-  type CharacterCardModel,
   type CharacterScreenModel,
 } from './character-catalog';
-import { CharacterExperienceObserver, type ExpGainedDetail } from './character-experience';
+import { CharacterExperienceObserver } from './character-experience';
 import { CharacterGrowthData } from './character-growth-data';
 import { CHARACTER_SCREEN_CHROME } from './character-screen-chrome';
 import {
