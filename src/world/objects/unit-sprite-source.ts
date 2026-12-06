@@ -2,7 +2,7 @@
  * 文件职责：战场单位**形象精灵带**的取图端口 —— world 侧只认这个接口，合成在 app 层。
  *   任务：.long-run-agent/tasks/task_029.md「战场单位渲染用 AgentProfile.appearance 合成形象」。
  * 输入：角色 id + 该角色的外观（core 广播的 UnitView.appearance）。
- * 输出：一张**走路精灵带**画布（4 个方向 × 走路帧），或 null（取不到）。
+ * 输出：一张**精灵带**画布（4 个方向 × 走路帧；可能还带 4 行 idle 帧），或 null（取不到）。
  * 禁止事项：
  *   1. import hud / app —— world 不认识组合根；实现由 app 层注入（见 app/services/unit-sprite-source.ts）；
  *   2. 在 world 层自己合成 —— world/appearance 是零 DOM 模块，画布与图片对象要 app 层注入；
@@ -26,7 +26,12 @@ export const UNIT_SPRITE_SOURCE_KEY = 'strat.unit-sprite-source';
 /** 形象精灵源（world 侧的依赖面）。 */
 export interface UnitSpriteSource {
   /**
-   * 取某角色的走路精灵带。
+   * 取某角色的精灵带（带里可能含 idle 行）。
+   *
+   * why 名字还叫 loadWalkBand：端口签名不动（避免大面积改名），
+   *   但**带里可能带 idle 行** —— 站着不动的单位播 idle 行，站着干活的人不该迈步。
+   *   实现方（旧烘焙缓存 / 素材不支持 idle）可能只交出走路那 4 行，
+   *   渲染层按纹理里有没有 idle 帧自行判断（见 unit-layer.ts 的 applyFrame）。
    *
    * @param characterId 角色 id（world 侧用它做纹理 key 与缓存键）。
    * @param appearance 角色外观（体型 + 部位变体）。
