@@ -186,6 +186,15 @@ describe('任务看板纯投影', () => {
     expect(taskBoardTitle('')).toBe('');
   });
 
+  test('短标题剥掉行首的方括号全大写机器标记', () => {
+    expect(taskBoardTitle('[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 只写 reports/weak-model 目录下的报告。其余不动。'))
+      .toBe('目标：在隔离 worktree 只写 reports/weak-model 目录下的报告');
+    // 记号可以叠在结构记号后面，循环剥到行首不再是记号为止。
+    expect(taskBoardTitle('## [STRATIX_TEAM_PLAN] 目标：补齐看板单测')).toBe('目标：补齐看板单测');
+    // 不是全大写形态的方括号正文不动（不误伤）。
+    expect(taskBoardTitle('[note] 目标：补齐看板单测')).toBe('[note] 目标：补齐看板单测');
+  });
+
   test('时间标签取 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是未记录', () => {
     expect(taskBoardTimeLabel(null)).toBe('未记录');
     expect(taskBoardTimeLabel(new Date(2026, 11, 6, 23, 5).getTime())).toBe('2026-12-06 23:05');
@@ -358,6 +367,40 @@ describe('任务看板组件', () => {
     expect(front.querySelector('[data-role="time"]')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     expect(front.textContent).not.toContain('ch_neo');
     expect(front.textContent).not.toContain('wsp_alpha');
+  });
+
+  test('紧凑行改成两行式：四个事实位不变，验证与时间同属 meta 行，状态 title 给全文', async () => {
+    // 状态够长的卡片，验证「title 放全文、正文可截断」这条契约真的生效。
+    const results = [envelope('limited', 'completed', { evaluation: evaluation('needs_human') })];
+    harness = await mountHarness(results);
+    const root = harness.panel.shadowRoot!;
+    const front = root.querySelector('[data-task-card="limited"] [data-role="card-front"]')!;
+    // 正面仍然只有四个 data-role；row-meta 是没有 data-role 的包裹层。
+    const roles = Array.from(front.querySelectorAll('[data-role]'))
+      .map((node) => node.getAttribute('data-role'))
+      .sort();
+    expect(roles).toEqual(['goal', 'status', 'time', 'verification']);
+    const status = front.querySelector('[data-role="status"]')!;
+    expect(status.textContent).toBe('待人工 · 已达轮次上限（无活跃副驾）');
+    expect(status.getAttribute('title')).toBe('待人工 · 已达轮次上限（无活跃副驾）');
+    const verification = front.querySelector('[data-role="verification"]')!;
+    const time = front.querySelector('[data-role="time"]')!;
+    expect(verification.parentElement).toBe(time.parentElement);
+    expect(verification.parentElement?.classList.contains('row-meta')).toBe(true);
+    expect(verification.getAttribute('title')).toBe('4 passed / 0 failed · exit 0');
+    expect(front.querySelector('[data-role="goal"]')?.getAttribute('title')).toBe('目标 limited');
+  });
+
+  test('样式合同：收缩链写死、紧凑行两行式，不再留单行 flex 残留', async () => {
+    harness = await mountHarness([envelope('done', 'completed')]);
+    const css = harness.panel.shadowRoot!.querySelector('style')?.textContent ?? '';
+    // 收缩链：grid 轨道可收缩、卡片可收缩、卡片正面单列可收缩、卡片头可收缩。
+    expect(css).toContain('grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs);');
+    expect(css).toContain('min-width: 0; max-width: 100%;');
+    expect(css).toContain('grid-template-areas: "status goal" "meta meta";');
+    expect(css).toContain('max-width: 6em; overflow: hidden; text-overflow: ellipsis;');
+    // R1 的单行 flex 版本已经删干净，不允许两套并存。
+    expect(css).not.toContain('flex-wrap: nowrap');
   });
 
   test('展开已完成卡片：详情补齐事实段、标识段与需求全文', async () => {

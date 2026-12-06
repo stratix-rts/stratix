@@ -78,3 +78,103 @@
 ## 时间
 
 - 报告生成时间（真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）：`2026-12-06T19:02:33Z`
+
+---
+
+## R2 返修记录（父会话带差异返修，返修轮数 = 1）
+
+> 基线：父会话给的 R1 提交 `725037f5`（**不是**一次通过；R1 经父会话在真实浏览器里复核出三条几何缺陷，本节记录第 1 轮返修）。
+> 本轮 worktree：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796584654243_1/worktree`，分支 `autopilot/task-231-board-progressive-disclosure-r2`（Stratix 建好）。
+> R1 的实现整体保留，只改本节列出的范围；未重做、未回退 R1。
+
+### 一、父会话量到的三条缺陷与根因
+
+| # | 缺陷（真实浏览器 1440×900，面板宽 320px，内容盒右边界 x=319） | 根因 |
+|---|---|---|
+| 1 | 「已完成」紧凑行 `summary.row` 实测宽 **983px**：`status` x 39–82、`goal` x 86–729、`verification` x 733–916、`time` x 920–1006 —— 验证与时间整段落在面板之外被 `.column { overflow: hidden }` 裁掉，标题在 x=319 被硬切、无省略号 | `.goal` 改成 `white-space: nowrap` 之后，**收缩链每一层都没开**：`.cards` 这层 grid 轨道是 `auto`（按 max-content 撑开）；`<details class="card">` 作为 grid item 的 `min-width` 缺省 `auto`（不许收缩）；`<summary>` 自己的 grid 轨道也是 `auto`。三层都不许收缩，nowrap 的长标题就把整张卡撑到 983px |
+| 2 | 「异常阻断」列的全字段卡片同样溢出：卡片宽 **813px**，列 `scrollWidth` 819 / `clientWidth` 292 | 同一条收缩链：`.card` 与 `.card > summary` 都没有可收缩的轨道与 `min-width: 0`，卡片宽度跟着 nowrap 的 `.goal` 走 |
+| 3 | 连带后果：点开这种卡片时详情按 983px 排版后被面板右边界裁掉（交付值、Diff 文件名、测试原始输出、现场目录路径都被切断） | 详情在同一个被撑开的 `<details class="card">` 里，卡片一撑宽，详情里 `pre` / `code` / 链接的排版宽度也跟着变宽，再被面板裁掉 |
+
+另有父会话给出的**设计层根因**：320px 宽的面板里「状态 + 验证 + 时间」三个不可压缩段合计已超过 270px，**单行本来就放不下四件事** —— 所以紧凑行必须改成两行式，而不是继续在一行里挤。
+
+### 二、本轮改法
+
+#### A. 收缩链写死（`src/hud/panels/task-board.ts` 的 `<style>`）
+
+- `.cards`：`grid-template-columns: minmax(0, 1fr);`（轨道不再按 max-content 撑开）
+- `.card`：`min-width: 0; max-width: 100%;`（grid item 允许收缩，且不超容器）
+- `.card > summary`：`grid-template-columns: minmax(0, 1fr);`（正面自己的 grid 轨道也可收缩）
+- `.card-head`：`min-width: 0;`（卡片头作为 grid item 不再顶着 min-content 撑宽）
+- 额外一条防溢出：`.card-head .status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }` —— 卡片盒子不再变宽后，长的状态标签会改成收缩省略，而不是把文字溢出到卡片外。
+
+#### B. 紧凑行改成两行式（一条仍是一个 `<details class="card card--row">`，高度占两行）
+
+正面 `<summary class="row" data-role="card-front">` 结构：
+
+```html
+<span class="status" data-column="…" data-role="status" title="<状态全文>"><状态></span>
+<span class="goal" data-role="goal" title="<需求全文>"><短标题></span>
+<span class="row-meta">
+  <span class="verification" data-role="verification" title="<验证全文>"><验证></span>
+  <span class="time" data-role="time"><时间></span>
+</span>
+```
+
+- 第 1 行：状态胶囊（自然宽度，最长 6em，超出省略，`title` 放状态全文）+ 短标题（单行省略，`title` 放需求全文）；
+- 第 2 行：验证（可收缩、单行省略，`title` 放验证全文）+ 时间（不换行，靠右）；
+- `data-role` 仍只有 `status` / `goal` / `verification` / `time` 四个；`row-meta` 是**不带** `data-role` 的包裹 span。
+- R1 里单行 flex 的那几条**已整条删掉**（`.card--row > summary.row { display: flex … flex-wrap: nowrap … }`、`.card--row .goal { flex: 1 1 0; … }`、`.card--row .status, .card--row .verification, .card--row .time { flex: none; … }`），不两套并存 —— 样式合同测试用 `not.toContain('flex-wrap: nowrap')` 钉死这一点。
+- 颜色、字体、间距只用既有 `--srf-*` token，未新增色值、未写死像素字号。
+
+#### C. 短标题去掉行首的机器标记（`src/hud/panels/task-board-catalog.ts`）
+
+新增 `TITLE_BRACKET_MARKER = /^\[[A-Z][A-Z0-9_]{1,40}\]\s*/`，与既有 `TITLE_MARKER` **在同一个循环里**反复剥，直到行首不再是记号。
+
+- `[STRATIX_TEAM_PLAN] 目标：在隔离 worktree 只写 reports/weak-model 目录下的报告。其余不动。` → `目标：在隔离 worktree 只写 reports/weak-model 目录下的报告`（句末标号截断照旧生效）。
+- 叠在结构记号后面也行：`## [STRATIX_TEAM_PLAN] 目标：…` → `目标：…`。
+- 非全大写形态的方括号正文不动（`[note] 目标：…` 原样保留）。
+
+#### D. 测试（改既有两份测试文件，R1 既有断言一条没删）
+
+- `src/hud/__tests__/task-board.test.ts`
+  - 新增「紧凑行改成两行式」：正面 `data-role` 恰好四个；`verification` 与 `time` 的父元素是同一个 `.row-meta`；`status` 的 `title` 是状态全文（用 `needs_human` 评估造出长状态标签，验证 title 确实给全文）；`verification` 的 `title` 是验证全文；`goal` 的 `title` 是需求全文。
+  - 新增「样式合同」：直接读 `shadowRoot.querySelector('style').textContent`，用**写死字符串**断言四处片段原样存在，并断言不再包含 `flex-wrap: nowrap`。
+  - 新增「短标题剥掉行首的方括号全大写机器标记」。
+  - R1 既有的紧凑行四事实位断言、详情事实段 / 标识段 / 需求全文断言、复制 Task ID、游标翻页、取消/重派/去审批/查看现场、Halt、自循环等断言**全部保留**。
+- `src/hud/__tests__/task-board-real-data.test.ts`：真实数据用例补一条两行式断言（`verification` 与 `time` 同父、该父元素带 `row-meta`），其余 R1 断言保留。
+
+#### E. 合同修正（验收口径纠正，不是放宽门禁）
+
+R1 报告里的 ESLint 验收命令列了两个 `__tests__` 文件，而仓内 `.eslintrc.cjs` 的 `ignorePatterns` 本来就排除 `**/*.test.ts` 与 `**/__tests__/**` —— 任何测试文件进 ESLint 都会产生 `File ignored because of a matching ignore pattern` warning，`--max-warnings 0` 必然退出码 1（R1 已如实证明）。**本轮 ESLint 命令只列两个源文件**；`.eslintrc.cjs` / `tsconfig.eslint.json` **未改**（两者都在写范围之外）。
+
+### 三、验证命令真实输出摘要
+
+| # | 命令 | 真实结果 | 退出码 |
+|---|---|---|---|
+| 1 | `npx jest src/hud/__tests__/task-board.test.ts src/hud/__tests__/task-board-real-data.test.ts src/hud/__tests__/current-task-projection.test.ts src/hud/__tests__/main-screen.test.ts --runInBand` | `Test Suites: 4 passed, 4 total`；`Tests: 99 passed, 99 total`；`Time: 7.031 s`（R1 同口径是 96 passed，本轮 +3 条新用例） | 0 |
+| 2 | `npm run typecheck` | `tsc --noEmit` 无错误输出 | 0 |
+| 3 | `npm run typecheck:app` | `tsc -p tsconfig.app.json --noEmit` 无错误输出 | 0 |
+| 4 | `npm run typecheck:tests` | `tsc -p tsconfig.test.json --noEmit` 无错误输出 | 0 |
+| 5 | `npx eslint --max-warnings 0 src/hud/panels/task-board.ts src/hud/panels/task-board-catalog.ts` | 无输出（按合同 E 修正后的命令，只列两个源文件） | 0 |
+| 6 | `git diff --check` | 无输出 | 0 |
+
+R1 的既有断言与本轮新增断言在同一次 jest 运行里**一起绿**，没有为了变绿删断言或放宽选择器。
+
+### 四、未验证项（如实写明）
+
+- **真实浏览器里的几何**：本单**不验**。父会话量到的 983px / 813px 溢出与本轮的 `minmax(0, 1fr)` + `min-width: 0` 收缩链、两行式布局，是否在 1440×900 真实浏览器里彻底收住，由父会话在 A/B 夹具上量。本单只做了 DOM 结构断言与 CSS 规则字符串断言（jsdom 不做布局，量不出像素）。
+- **全量 Jest**：按任务要求未跑（父会话负责）。只跑了合同指定的 4 个测试文件。
+- **A/B 拼图与视觉评审**：未做，由父会话负责。
+- **真实浏览器里的剪贴板**：仍只验了 jsdom 注入的 `navigator.clipboard`（成功 / 缺失 / reject 三条路径），真实浏览器权限拒绝路径未验。
+- **长状态标签在 320px 面板里的观感**：本轮给 `.card-head .status` 加了收缩省略兜底，但没有在真实浏览器里核对省略号是否真的出现（jsdom 无布局）。
+
+### 五、越界与纪律
+
+- 写范围内 5 个文件：`src/hud/panels/task-board.ts`、`src/hud/panels/task-board-catalog.ts`、`src/hud/__tests__/task-board.test.ts`、`src/hud/__tests__/task-board-real-data.test.ts`、`reports/weak-model/task_231.md`。**未越界修改任何其它文件**（`git status --porcelain` 只有这 5 个）。
+- 未改依赖 / lockfile / `.eslintrc.cjs` / `tsconfig*.json`。
+- 未做 push / PR / merge / rebase / amend / cherry-pick；只在 R1 提交之上新增一个 commit（message 含 `task_231` 与 `R2`）。
+- 未写主检出，未写 `.long-run-agent`。
+
+### 六、时间
+
+- R2 报告生成时间（真实命令 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）：`2026-12-06T19:21:48Z`

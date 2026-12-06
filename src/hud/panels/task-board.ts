@@ -445,16 +445,20 @@ export function defineTaskBoard(): typeof HTMLElement {
           .column > summary { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
           .column-summary { justify-content: space-between; font-weight: var(--srf-font-weight-semibold); }
           .count { color: var(--srf-text-muted); font-variant-numeric: tabular-nums; }
-          .cards { display: grid; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
-          .card { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
-          .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; gap: var(--srf-spacing-xs); }
+          .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
+          .card { min-width: 0; max-width: 100%; border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
+          .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); }
           .card > summary::-webkit-details-marker, .column > summary::-webkit-details-marker, .history > summary::-webkit-details-marker { display: none; }
-          .card-head { justify-content: space-between; align-items: flex-start; }
+          .card-head { justify-content: space-between; align-items: flex-start; min-width: 0; }
           .card-head .goal { flex: 1 1 auto; min-width: 0; }
+          .card-head .status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-          .card--row > summary.row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
-          .card--row .goal { flex: 1 1 0; min-width: 0; }
-          .card--row .status, .card--row .verification, .card--row .time { flex: none; white-space: nowrap; }
+          .card--row > summary.row { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "status goal" "meta meta"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          .card--row .status { grid-area: status; justify-self: start; min-width: 0; max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .card--row .goal { grid-area: goal; }
+          .card--row .row-meta { grid-area: meta; display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
+          .card--row .verification { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-family: var(--srf-font-ui); font-size: var(--srf-font-size-xs); }
+          .card--row .time { flex: none; white-space: nowrap; margin-left: auto; }
           .time { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
           .status { flex: none; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); }
           .status[data-column="running"] { color: var(--srf-accent); border-color: var(--srf-accent); }
@@ -579,14 +583,22 @@ export function defineTaskBoard(): typeof HTMLElement {
         </summary>`);
     }
 
-    /** 紧凑行（「已完成」列）：一行一条，正面只有状态 / 标题 / 验证 / 时间。 */
+    /**
+     * 紧凑行（「已完成」列）：一条一行，正面两行式 —— 第 1 行状态 + 短标题，第 2 行验证 + 时间。
+     *
+     * why 两行：320px 面板里「状态 + 标题 + 验证 + 时间」四件事单行本来就放不下，
+     * 硬塞一行只能靠 nowrap 把整张卡撑出面板（父会话在真实浏览器里量到 983px 溢出）。
+     */
     private renderRow(card: TaskBoardCardModel): string {
       const { result } = card;
+      const status = card.statusLabel;
       return this.cardShell(card, 'card card--row', `<summary class="row" data-role="card-front">
-          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(card.statusLabel)}</span>
+          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status" title="${escapeHtml(status)}">${escapeHtml(status)}</span>
           <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
-          <span class="verification" data-role="verification">${escapeHtml(card.verificationLabel)}</span>
-          <span class="time" data-role="time">${escapeHtml(card.timeLabel)}</span>
+          <span class="row-meta">
+            <span class="verification" data-role="verification" title="${escapeHtml(card.verificationLabel)}">${escapeHtml(card.verificationLabel)}</span>
+            <span class="time" data-role="time">${escapeHtml(card.timeLabel)}</span>
+          </span>
         </summary>`);
     }
 

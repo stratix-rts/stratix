@@ -122,6 +122,14 @@ export const TASK_BOARD_TITLE_MAX = 80;
 /** 行首记号：连续的 # / > / - / *，以及「数字 + . 或 、」。循环剥掉这些记号。 */
 const TITLE_MARKER = /^(?:#+|>+|-+|\*+|\d+[.、])\s*/;
 
+/**
+ * 行首方括号全大写记号，如 `[STRATIX_TEAM_PLAN]`。
+ *
+ * why 要剥：这是机器/队伍标签，不是需求本身，留在短标题里既占宽度又没有信息量。
+ * 只认「方括号 + 全大写字母数字下划线」的形态，避免误伤 `[TODO]` 这类正文内容。
+ */
+const TITLE_BRACKET_MARKER = /^\[[A-Z][A-Z0-9_]{1,40}\]\s*/;
+
 /** 句末标号：标题在第一个句末标号之前截断（标号本身不保留）。 */
 const TITLE_SENTENCE_END = /[。！？!?]/;
 
@@ -139,7 +147,7 @@ export function taskBoardTitle(goal: string): string {
   let previous = '';
   while (text !== previous) {
     previous = text;
-    text = text.replace(TITLE_MARKER, '').trim();
+    text = text.replace(TITLE_MARKER, '').replace(TITLE_BRACKET_MARKER, '').trim();
   }
   const sentenceEnd = text.search(TITLE_SENTENCE_END);
   if (sentenceEnd >= 0) text = text.slice(0, sentenceEnd).trim();

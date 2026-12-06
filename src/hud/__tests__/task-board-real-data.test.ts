@@ -164,6 +164,11 @@ test('真实任务渲染四列，卡片字段与 GET /result 一致，展开可�
     expect(front?.querySelector('[data-role="status"]')?.textContent).toBe('已完成');
     expect(front?.querySelector('[data-role="verification"]')?.textContent).toContain('2 passed / 0 failed · 1 skipped');
     expect(front?.querySelector('[data-role="time"]')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    // 两行式：验证与时间同属第二行的 meta 包裹层（正面仍是同四个事实位）。
+    const verification = front?.querySelector('[data-role="verification"]');
+    const time = front?.querySelector('[data-role="time"]');
+    expect(verification?.parentElement).toBe(time?.parentElement);
+    expect(verification?.parentElement?.classList.contains('row-meta')).toBe(true);
 
     const card = panel.shadowRoot?.querySelector<HTMLDetailsElement>('[data-task-card="task_done"]')!;
     card.querySelector('summary')?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
