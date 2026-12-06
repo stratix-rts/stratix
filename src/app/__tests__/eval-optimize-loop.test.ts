@@ -6,19 +6,21 @@ import os from 'os';
 import path from 'path';
 
 import {
+  createNodeEvalOptimizeDiffReader,
+  createNodeEvalOptimizeVerifier,
+} from '../services/eval-optimize-evidence-node';
+import {
   createEvalOptimizeLoopService,
   createMemoryEvalOptimizeLoopStore,
   EvalOptimizeRepairableOutputError,
+  type EvalOptimizeDiffInput,
   type EvalOptimizeImplementInput,
   type EvalOptimizeLoopState,
   type EvalOptimizeReviewInput,
   type EvalOptimizeStartInput,
   type EvalOptimizeVerificationRecord,
+  type EvalOptimizeVerifyInput,
 } from '../services/eval-optimize-loop';
-import {
-  createNodeEvalOptimizeDiffReader,
-  createNodeEvalOptimizeVerifier,
-} from '../services/eval-optimize-evidence-node';
 import { createNodeEvalOptimizeLoopStore } from '../services/persistence/eval-optimize-loop-store-node';
 import { MAX_WORKER_CONTEXT_PROJECT_GOAL_LENGTH, type EvalOptimizeWorkerContext } from '../services/worker-context';
 
@@ -67,6 +69,45 @@ function evidence() {
   return {
     verifier: createNodeEvalOptimizeVerifier(),
     diffReader: createNodeEvalOptimizeDiffReader(),
+  };
+}
+
+/**
+ * task_256：共享 deadline 用例专用的「零子进程」证据口。
+ *
+ * why 不用 createNodeEvalOptimizeVerifier / createNodeEvalOptimizeDiffReader：
+ * 真实 node / git 子进程在满载机器上要几十到上百毫秒，而共享 deadline 用例里留给
+ * 验证 / diff 阶段的窗口只有 120ms —— 机器一慢，「共享 deadline」这条用例就被拖成 flaky
+ * （2026-12-06 事故：第一轮后 deadline 已耗尽，remaining 只剩 1 条）。
+ * 这条用例要验的是「共享 deadline 的账」，不是证据适配器的真实输出；
+ * 真实 node / git 验证由同文件其它用例（真实验证失败、diff 证据）继续覆盖。
+ */
+function fastEvidence() {
+  return {
+    verifier: {
+      async run(verifyInput: EvalOptimizeVerifyInput): Promise<readonly EvalOptimizeVerificationRecord[]> {
+        return verifyInput.commands.map((command) => ({
+          command,
+          status: 'failed' as const,
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 0,
+          stdout: '',
+          stderr: 'task_256 桩：验证失败',
+        }));
+      },
+    },
+    diffReader: {
+      async capture(diffInput: EvalOptimizeDiffInput) {
+        return {
+          baseCommit: diffInput.baseCommit,
+          headCommit: 'b'.repeat(40),
+          patch: 'diff',
+          truncated: false,
+          changes: { files: [], untracked: [] },
+        };
+      },
+    },
   };
 }
 
@@ -267,36 +308,75 @@ test('输出预算跨轮累计而不重置，耗尽后不再给下一轮新预�
   console.log(`[task_186 acceptance] shared-output-budget=${state.budget.usedOutputEvents}/${state.budget.maxOutputEvents}, remaining-seen=${remaining.join(',')}, status=${state.status}`);
 });
 
+/**
+ * task_256：硬超时用例去墙钟化（语义不变，只把「时间从哪来」改成可控的）。
+ *
+ * 改前：timeoutMs 220 + 假实施者真睡 60ms，隐含假设「两轮实施 + 验证 + 复核」能在 220ms 墙钟内跑完。
+ * 全量 Jest 并行满载时机器变慢，第一轮后 deadline 就耗尽 → remaining 只剩 1 条 → 偶发红。
+ * 改后：注入可控时钟 now（createdAt / deadlineAt 都由它推导），阶段内不派生任何子进程，
+ * 剩余时间完全由测试自己推进：第 1 轮 220ms（推进 100 → 剩 120），第 2 轮 120ms（推进 200 → 越过 deadline）。
+ */
 test('硬超时跨实施/验证/复核共享，第二轮看到更小剩余时间且到时转人工', async () => {
   const site = workspace();
   const remaining: number[] = [];
+  let clock = 1_000_000;
   const service = createEvalOptimizeLoopService({
-    ...evidence(),
+    ...fastEvidence(),
+    now: () => clock,
     reviewer: reviewing(),
     implementer: {
       async run(implementInput) {
         remaining.push(implementInput.remainingMs);
         fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'broken\n');
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(resolve, 60);
-          implementInput.signal.addEventListener('abort', () => {
-            clearTimeout(timer);
-            reject(new Error('implementation aborted'));
-          }, { once: true });
-        });
-        return { summary: '慢实施', claimedCompleted: true, usage: { outputEvents: 1 } };
+        // 第 1 轮推进 100ms（余 120），第 2 轮推进 200ms（越过 deadline → 到时转人工）。
+        clock += implementInput.attempt === 1 ? 100 : 200;
+        return { summary: `第 ${implementInput.attempt} 轮假实施`, claimedCompleted: true, usage: { outputEvents: 1 } };
       },
     },
   });
   const state = await service.start(input(site, { timeoutMs: 220, maxAttempts: 4 }));
   expect(state.status).toBe('needs_human');
   expect(state.humanAction?.reason).toBe('deadline_exceeded');
-  expect(state.attempts.length).toBeGreaterThanOrEqual(1);
-  expect(remaining.length).toBeGreaterThanOrEqual(2);
-  expect(remaining[1]!).toBeLessThan(remaining[0]!);
+  expect(remaining).toEqual([220, 120]);
+  expect(state.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
+  expect(state.createdAt).toBe(1_000_000);
   expect(state.budget.timeoutMs).toBe(220);
+  expect(state.budget.deadlineAt).toBe(1_000_220);
   expect(fs.existsSync(path.join(site.cwd, 'result.txt'))).toBe(true);
-  console.log(`[task_186 acceptance] shared-deadline remaining=${remaining.join(',')}ms, reason=${state.humanAction?.reason}`);
+  console.log(`[task_256] shared-deadline remaining=${remaining.join(',')}ms, deadlineAt=${state.budget.deadlineAt}, reason=${state.humanAction?.reason}`);
+});
+
+/**
+ * task_256：保留「真实定时器到点中止挂起阶段」这条机制的覆盖。
+ *
+ * 实施者永不返回（只等 abort），服务侧 setTimeout(remainingMs) 到点触发 → phaseControl.abort()
+ * → 阶段以 DeadlineError 结束 → 整个自循环转人工。此处只有下界语义：
+ * 到点必转人工（needs_human + deadline_exceeded）、现场文件保留；不断言任何墙钟上界。
+ */
+test('真实定时器到点中止挂起阶段：到时转人工且现场文件保留', async () => {
+  const site = workspace();
+  const clock = 2_000_000;
+  const service = createEvalOptimizeLoopService({
+    ...fastEvidence(),
+    now: () => clock,
+    reviewer: reviewing(),
+    implementer: {
+      async run(implementInput) {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'partial\n');
+        await new Promise<void>((_resolve, reject) => {
+          implementInput.signal.addEventListener('abort', () => {
+            reject(new Error('implementation aborted'));
+          }, { once: true });
+        });
+        return { summary: '不应到达', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { timeoutMs: 200, maxAttempts: 4 }));
+  expect(state.status).toBe('needs_human');
+  expect(state.humanAction?.reason).toBe('deadline_exceeded');
+  expect(fs.existsSync(path.join(site.cwd, 'result.txt'))).toBe(true);
+  console.log(`[task_256] timer-abort status=${state.status}, reason=${state.humanAction?.reason}, retained=${fs.existsSync(path.join(site.cwd, 'result.txt'))}`);
 });
 
 test('一键 halt 中止在跑阶段，JSON 审计与 worktree 已产出均保留', async () => {
@@ -1195,7 +1275,7 @@ test('task_251：副驾回执连续坏到修复上限 ⇒ 保留确认点、不�
     reviewer: reviewing(),
     getActiveDriver: () => 'ui-copilot',
     driverConfirmer: {
-      async confirm(confirmInput) {
+      async confirm(_confirmInput) {
         calls += 1;
         throw new EvalOptimizeRepairableOutputError('活跃副驾 JSON 必须含合法 decision/summary', {
           kind: 'driver_decision',
