@@ -11,7 +11,7 @@ export const TEAM_ONBOARDING_VERIFICATION_COMMANDS = Object.freeze([
   'npm run typecheck && npm run typecheck:app && npm run typecheck:tests',
 ]);
 export const TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS = 1_000;
-export const TEAM_ONBOARDING_EVALUATION_MAX_POLLS = 120;
+export const TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS = 30_000;
 
 export interface TeamOnboardingCreateInput {
   readonly goal: string;
@@ -476,11 +476,17 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       void this.pollEvaluation(generation);
     }
 
+    private evaluationMaxPolls(): number {
+      const timeoutMs = this._plan?.guardrails.timeoutMs ?? 0;
+      return Math.ceil(timeoutMs / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS)
+        + Math.ceil(TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS);
+    }
+
     private scheduleEvaluationPoll(generation: number): void {
       if (generation !== this._pollGeneration || this._pollTimer || !this.isConnected) return;
       if (!this._execution?.taskId || !this._deps?.taskBoard
         || terminalEvaluation(this.currentEvaluation()?.status)
-        || this._pollCount >= TEAM_ONBOARDING_EVALUATION_MAX_POLLS) return;
+        || this._pollCount >= this.evaluationMaxPolls()) return;
       this._pollTimer = setTimeout(() => {
         this._pollTimer = null;
         void this.pollEvaluation(generation);
@@ -492,7 +498,7 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       const taskBoard = this._deps?.taskBoard;
       if (generation !== this._pollGeneration || !this.isConnected || !taskId || !taskBoard
         || this._pollInFlight || terminalEvaluation(this.currentEvaluation()?.status)
-        || this._pollCount >= TEAM_ONBOARDING_EVALUATION_MAX_POLLS) return;
+        || this._pollCount >= this.evaluationMaxPolls()) return;
       this._pollInFlight = true;
       this._pollCount += 1;
       try {
@@ -518,9 +524,9 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       } finally {
         if (generation === this._pollGeneration && this.isConnected) {
           this._pollInFlight = false;
-          if (this._pollCount >= TEAM_ONBOARDING_EVALUATION_MAX_POLLS
+          if (this._pollCount >= this.evaluationMaxPolls()
             && !terminalEvaluation(this.currentEvaluation()?.status)) {
-            this._evaluationStale = 'evaluation 轮询已达有界上限，保留最后一次真实回执；可等待后续 WorldState 广播';
+            this._evaluationStale = `evaluation 读回已达本计划有界上限（按当前 draft 的 guardrails.timeoutMs 与 30s 读回宽限派生），保留最后一次真实回执；可拿真实 taskId=${this._execution?.taskId ?? '未返回'} 到任务看板继续查看`;
           }
           this.refreshDynamic();
           this.scheduleEvaluationPoll(generation);

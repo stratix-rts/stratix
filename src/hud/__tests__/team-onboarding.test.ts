@@ -8,6 +8,8 @@ import { generateTeamPlan } from '../../app/services/team-plan';
 import {
   mountTeamOnboarding,
   TEAM_ONBOARDING_CREATE_CHARACTER_EVENT,
+  TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS,
+  TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS,
   TEAM_ONBOARDING_TAG,
   TEAM_ONBOARDING_VERIFICATION_COMMANDS,
   type StratTeamOnboardingElement,
@@ -577,6 +579,94 @@ test('新草稿使旧 evaluation 轮询失效并清理唯一 timer', async () =>
     expect(jest.getTimerCount()).toBe(0);
     await jest.advanceTimersByTimeAsync(10_000);
     expect(get).toHaveBeenCalledTimes(2);
+  } finally {
+    h.unmount();
+    jest.useRealTimers();
+  }
+});
+
+
+test('默认 1800000ms 计划在第 121 次轮询后仍读回并接收 completed', async () => {
+  jest.useFakeTimers();
+  const base = plan('默认超时持续读回');
+  const draft: TeamOnboardingPlan = {
+    ...base,
+    guardrails: { ...base.guardrails, timeoutMs: 1_800_000 },
+  };
+  const get = jest.fn().mockResolvedValue({ evaluation: { loopId: 'eval_envelope', status: 'running' } });
+  const h = mount(state(), async (url, init) => {
+    h.calls.push({ url, init });
+    if (url.endsWith('/execute')) {
+      const body = JSON.parse(String(init?.body)) as { idempotencyKey?: string };
+      return response({ success: true, data: executionResult(draft, body.idempotencyKey ?? '') });
+    }
+    return response({ success: true, data: draft });
+  }, { get });
+  try {
+    typeGoal(h.screen, '默认超时持续读回');
+    await h.screen.preview();
+    expect(h.screen.plan?.guardrails.timeoutMs).toBe(1_800_000);
+    typeScope(h.screen, 'src/app');
+    await h.screen.confirm();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(get).toHaveBeenCalledTimes(121);
+    expect(one(h.screen, '[data-role="execution-evaluation"]').textContent).toContain('running');
+    expect(h.screen.shadowRoot?.querySelector('[data-role="evaluation-stale"]')).toBeNull();
+    expect(jest.getTimerCount()).toBe(1);
+
+    get.mockResolvedValueOnce({ evaluation: { loopId: 'eval_envelope', status: 'completed' } });
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(get).toHaveBeenCalledTimes(122);
+    expect(one(h.screen, '[data-role="execution-evaluation"]').textContent).toContain('completed');
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    h.unmount();
+    jest.useRealTimers();
+  }
+});
+
+test('读回达到按计划派生的上限后保留真实值并指向任务看板，不再暗示 WorldState 广播', async () => {
+  jest.useFakeTimers();
+  const base = plan('有界读回上限');
+  const draft: TeamOnboardingPlan = {
+    ...base,
+    guardrails: { ...base.guardrails, timeoutMs: 2_000 },
+  };
+  const get = jest.fn().mockResolvedValue({ evaluation: { loopId: 'eval_envelope', status: 'running' } });
+  const h = mount(state(), async (url, init) => {
+    h.calls.push({ url, init });
+    if (url.endsWith('/execute')) {
+      const body = JSON.parse(String(init?.body)) as { idempotencyKey?: string };
+      return response({ success: true, data: executionResult(draft, body.idempotencyKey ?? '') });
+    }
+    return response({ success: true, data: draft });
+  }, { get });
+  try {
+    typeGoal(h.screen, draft.goal);
+    await h.screen.preview();
+    typeScope(h.screen, 'src/app');
+    await h.screen.confirm();
+    const maxPolls = Math.ceil(draft.guardrails.timeoutMs / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS)
+      + Math.ceil(TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS);
+
+    await jest.advanceTimersByTimeAsync((maxPolls - 1) * TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS);
+    expect(get).toHaveBeenCalledTimes(maxPolls);
+    expect(one(h.screen, '[data-role="execution-evaluation"]').textContent).toContain('eval_envelope');
+    expect(one(h.screen, '[data-role="execution-evaluation"]').textContent).toContain('running');
+    const stale = one(h.screen, '[data-role="evaluation-stale"]').textContent ?? '';
+    expect(stale).toContain('evaluation 读回已达本计划有界上限');
+    expect(stale).toContain('taskId=task_server');
+    expect(stale).toContain('任务看板');
+    expect(stale).not.toContain('WorldState');
+    expect(jest.getTimerCount()).toBe(0);
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(get).toHaveBeenCalledTimes(maxPolls);
+    h.screen.dispose();
+    h.screen.dispose();
+    expect(jest.getTimerCount()).toBe(0);
   } finally {
     h.unmount();
     jest.useRealTimers();
