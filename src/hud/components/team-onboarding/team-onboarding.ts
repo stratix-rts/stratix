@@ -10,6 +10,8 @@ export const TEAM_ONBOARDING_GOAL_MAX_CODEPOINTS = 500;
 export const TEAM_ONBOARDING_VERIFICATION_COMMANDS = Object.freeze([
   'npm run typecheck && npm run typecheck:app && npm run typecheck:tests',
 ]);
+export const TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS = 1_000;
+export const TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS = 30_000;
 
 export interface TeamOnboardingCreateInput {
   readonly goal: string;
@@ -32,6 +34,7 @@ export interface TeamOnboardingPlan {
   readonly status: 'draft';
   readonly goal: string;
   readonly instanceId: string;
+  readonly activeDriver: string;
   readonly lead: TeamOnboardingMember;
   readonly implementer: TeamOnboardingMember;
   readonly reviewer: TeamOnboardingMember;
@@ -61,13 +64,51 @@ export interface TeamOnboardingPlan {
   readonly creationSteps: readonly { readonly executed: false }[];
 }
 
+export interface TeamOnboardingExecutionResult {
+  readonly planId: string;
+  readonly instanceId: string;
+  readonly idempotencyKey: string;
+  readonly status: 'succeeded' | 'failed';
+  readonly steps: readonly {
+    readonly key: string;
+    readonly executed: boolean;
+    readonly entityIds: readonly string[];
+  }[];
+  readonly parentMissionId: string | null;
+  readonly childMissionIds: Readonly<Record<string, string>>;
+  readonly taskId: string | null;
+  readonly workspace: { readonly cwd: string; readonly branch: string; readonly baseCommit: string } | null;
+  readonly evaluation: { readonly loopId: string; readonly status: string } | null;
+  readonly resumeFrom: string | null;
+  readonly failedStep: string | null;
+  readonly failedKey: string | null;
+  readonly error: string | null;
+  readonly journalPersistence: 'memory-only';
+}
+
 export interface TeamOnboardingPlanPort {
   create(input: TeamOnboardingCreateInput): Promise<TeamOnboardingPlan>;
+  execute(
+    plan: TeamOnboardingPlan,
+    input: { readonly allowedPaths: readonly string[] },
+  ): Promise<TeamOnboardingExecutionResult>;
+}
+
+export interface TeamOnboardingEvaluation {
+  readonly loopId: string;
+  readonly status: string;
+}
+
+export interface TeamOnboardingTaskResultPort {
+  get(taskId: string): Promise<{
+    readonly evaluation?: TeamOnboardingEvaluation | null;
+  }>;
 }
 
 export interface TeamOnboardingDeps {
   readonly subscribe: (handler: (state: WorldState) => void) => () => void;
   readonly teamPlans: TeamOnboardingPlanPort;
+  readonly taskBoard?: TeamOnboardingTaskResultPort | null;
 }
 
 export interface TeamOnboardingOptions {
@@ -78,10 +119,15 @@ export interface StratTeamOnboardingElement extends HTMLElement {
   deps: TeamOnboardingDeps | null;
   setState(state: WorldState | null): void;
   preview(): Promise<void>;
+  confirm(): Promise<void>;
+  dispose(): void;
   readonly goal: string;
   readonly leadCharacterId: string;
+  readonly allowedPaths: string;
   readonly plan: TeamOnboardingPlan | null;
+  readonly execution: TeamOnboardingExecutionResult | null;
   readonly pending: boolean;
+  readonly confirming: boolean;
   readonly error: string | null;
 }
 
@@ -98,14 +144,15 @@ const STYLE = `
   .body { width: 100%; max-width: 1080px; margin: 0 auto; padding: var(--srf-spacing-md); overflow: auto; display: grid; gap: var(--srf-spacing-md); align-content: start; }
   .group { min-width: 0; display: grid; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md); background: var(--srf-panel); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); }
   .group-name { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); letter-spacing: 0.04em; }
-  .goal { width: 100%; min-height: 64px; resize: vertical; background: var(--srf-bg); color: var(--srf-text); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); font: inherit; line-height: var(--srf-line-height); }
+  .goal, .scope { width: 100%; min-height: 64px; resize: vertical; background: var(--srf-bg); color: var(--srf-text); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); font: inherit; line-height: var(--srf-line-height); }
+  .scope { min-height: 56px; font-family: var(--srf-font-mono); font-size: var(--srf-font-size-xs); }
   .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--srf-spacing-sm); align-items: end; }
   .field { min-width: 0; display: grid; gap: var(--srf-spacing-xxs); font-size: var(--srf-font-size-sm); }
   .field-name { color: var(--srf-text-muted); }
   .select { width: 100%; background: var(--srf-bg); color: var(--srf-text); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); font: inherit; }
   .goal-meta { display: flex; justify-content: space-between; gap: var(--srf-spacing-sm); flex-wrap: wrap; }
   .counter { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
-  .error { margin: 0; color: var(--srf-danger); font-size: var(--srf-font-size-sm); overflow-wrap: anywhere; }
+  .error { margin: 0; color: var(--srf-danger); font-size: var(--srf-font-size-sm); overflow-wrap: anywhere; white-space: pre-wrap; }
   .status { margin: 0; color: var(--srf-accent); font-size: var(--srf-font-size-sm); }
   .empty { margin: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); overflow-wrap: anywhere; }
   .empty-actions { display: flex; gap: var(--srf-spacing-sm); flex-wrap: wrap; }
@@ -118,7 +165,7 @@ const STYLE = `
   .member-name { margin: var(--srf-spacing-xxs) 0; font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; }
   .member-unit { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; }
   .plan-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: var(--srf-spacing-md); }
-  .dag { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--srf-spacing-xs); }
+  .dag, .execution-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--srf-spacing-xs); }
   .dag-node { position: relative; min-width: 0; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); background: var(--srf-panel-elevated); border-left: var(--srf-border-width) solid var(--srf-accent); }
   .dag-title { font-size: var(--srf-font-size-sm); font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; }
   .dag-meta, .dag-purpose { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; }
@@ -127,7 +174,11 @@ const STYLE = `
   .guardrails dd { margin: 0; overflow-wrap: anywhere; }
   code { font-family: var(--srf-font-mono); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; white-space: pre-wrap; }
   .stop-list { margin: 0; padding-left: var(--srf-spacing-md); color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
-  .readonly-note { margin: 0; color: var(--srf-warn); font-size: var(--srf-font-size-xs); }
+  .readonly-note { margin: 0; color: var(--srf-warn); font-size: var(--srf-font-size-xs); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .confirmation, .execution { min-width: 0; display: grid; gap: var(--srf-spacing-sm); padding-top: var(--srf-spacing-sm); border-top: var(--srf-border-width) solid var(--srf-border); }
+  .confirmation ${STRAT_BUTTON_TAG} { justify-self: start; }
+  .execution-step, .readback { min-width: 0; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); background: var(--srf-panel-elevated); overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--srf-font-size-xs); }
+  .readbacks { display: grid; gap: var(--srf-spacing-xxs); }
   [hidden] { display: none !important; }
   @media (max-width: 760px) {
     .body { padding: var(--srf-spacing-sm); }
@@ -162,6 +213,10 @@ function rosterSignature(state: WorldState | null): string {
   });
 }
 
+function terminalEvaluation(status: string | undefined): boolean {
+  return status === 'completed' || status === 'needs_human' || status === 'halted';
+}
+
 export function defineTeamOnboarding(): typeof HTMLElement {
   defineStratButton();
   const registered = customElements.get(TEAM_ONBOARDING_TAG);
@@ -175,10 +230,19 @@ export function defineTeamOnboarding(): typeof HTMLElement {
     private _rosterSignature = '';
     private _goal = '';
     private _leadCharacterId = '';
+    private _allowedPaths = '';
     private _plan: TeamOnboardingPlan | null = null;
+    private _execution: TeamOnboardingExecutionResult | null = null;
+    private _evaluationReadback: TeamOnboardingEvaluation | null = null;
+    private _evaluationStale: string | null = null;
     private _error: string | null = null;
     private _pending: Promise<void> | null = null;
+    private _confirmPending: Promise<void> | null = null;
     private _generation = 0;
+    private _pollTimer: ReturnType<typeof setTimeout> | null = null;
+    private _pollGeneration = 0;
+    private _pollInFlight = false;
+    private _pollCount = 0;
 
     get deps(): TeamOnboardingDeps | null { return this._deps; }
     set deps(value: TeamOnboardingDeps | null) {
@@ -188,8 +252,11 @@ export function defineTeamOnboarding(): typeof HTMLElement {
 
     get goal(): string { return this._goal; }
     get leadCharacterId(): string { return this._leadCharacterId; }
+    get allowedPaths(): string { return this._allowedPaths; }
     get plan(): TeamOnboardingPlan | null { return this._plan; }
+    get execution(): TeamOnboardingExecutionResult | null { return this._execution; }
     get pending(): boolean { return this._pending !== null; }
+    get confirming(): boolean { return this._confirmPending !== null; }
     get error(): string | null { return this._error; }
 
     connectedCallback(): void {
@@ -205,15 +272,21 @@ export function defineTeamOnboarding(): typeof HTMLElement {
     }
 
     disconnectedCallback(): void {
-      this._unsubscribe?.();
-      this._unsubscribe = null;
-      this._generation += 1;
+      this.cleanup();
+    }
+
+    dispose(): void {
+      this.cleanup();
+      this.remove();
     }
 
     setState(state: WorldState | null): void {
       this._state = state;
       const signature = rosterSignature(state);
-      if (signature === this._rosterSignature) return;
+      if (signature === this._rosterSignature) {
+        if (this._execution && this.isConnected) this.refreshDynamic();
+        return;
+      }
       this._rosterSignature = signature;
       if (!this._leadCharacterId) this._leadCharacterId = candidates(state)[0]?.id ?? '';
       if (this.isConnected) this.render();
@@ -221,35 +294,36 @@ export function defineTeamOnboarding(): typeof HTMLElement {
 
     preview(): Promise<void> {
       if (this._pending) return this._pending;
+      if (this._confirmPending) return this._confirmPending;
       const goal = this._goal.trim();
       if (!goal) {
         this._error = '先写一句目标，例如「把登录页报错补齐，并用测试验证」；目标不能为空';
-        this._plan = null;
+        this.clearPlan();
         this.refreshDynamic();
         return Promise.resolve();
       }
       if (/\r|\n/u.test(goal)) {
         this._error = '目标必须是一句话：请去掉换行后再生成 TeamPlan';
-        this._plan = null;
+        this.clearPlan();
         this.refreshDynamic();
         return Promise.resolve();
       }
       if (codePoints(goal) > TEAM_ONBOARDING_GOAL_MAX_CODEPOINTS) {
         this._error = `目标超过 ${TEAM_ONBOARDING_GOAL_MAX_CODEPOINTS} 码点上限，当前 ${codePoints(goal)} 码点；请保留最关键的一句话`;
-        this._plan = null;
+        this.clearPlan();
         this.refreshDynamic();
         return Promise.resolve();
       }
       const available = candidates(this._state);
       if (!this._state || available.length === 0) {
         this._error = '当前副本没有可用角色：请先完成角色建档，TeamPlan 不会伪造主控';
-        this._plan = null;
+        this.clearPlan();
         this.refreshDynamic();
         return Promise.resolve();
       }
       if (!this._leadCharacterId || !available.some((character) => character.id === this._leadCharacterId)) {
         this._error = '请选择一个当前副本中已绑定可用单位的主控；原目标已保留';
-        this._plan = null;
+        this.clearPlan();
         this.refreshDynamic();
         return Promise.resolve();
       }
@@ -261,7 +335,7 @@ export function defineTeamOnboarding(): typeof HTMLElement {
 
       const generation = ++this._generation;
       this._error = null;
-      this._plan = null;
+      this.clearPlan();
       const request = this._deps.teamPlans.create({
         goal,
         instanceId: scopeOf(this._state.activeInstanceId),
@@ -283,6 +357,64 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       return request;
     }
 
+    confirm(): Promise<void> {
+      if (this._confirmPending) return this._confirmPending;
+      const plan = this._plan;
+      if (!plan) {
+        this._error = '请先生成 TeamPlan 预览，再确认创建并开工';
+        this.refreshDynamic();
+        return Promise.resolve();
+      }
+      const allowedPaths = this._allowedPaths.split(/\r?\n/u).map((path) => path.trim()).filter(Boolean);
+      if (allowedPaths.length === 0) {
+        this._error = '写范围必填：请每行填写一个 repo-relative 路径；不会默认使用 "."，草稿与目标、主控均已保留';
+        this.refreshDynamic();
+        return Promise.resolve();
+      }
+      if (!this._deps) {
+        this._error = 'TeamPlan 服务尚未接入：无法确认开工，目标、主控、写范围与草稿已保留';
+        this.refreshDynamic();
+        return Promise.resolve();
+      }
+
+      const generation = this._generation;
+      this._error = null;
+      this.stopEvaluationPolling();
+      const request = this._deps.teamPlans.execute(plan, { allowedPaths }).then((execution) => {
+        if (generation !== this._generation || !this.isConnected) return;
+        this._execution = execution;
+        this._evaluationReadback = null;
+        this._evaluationStale = null;
+        this.startEvaluationPolling();
+      }).catch((error: unknown) => {
+        if (generation !== this._generation || !this.isConnected) return;
+        this._error = error instanceof Error ? error.message : String(error);
+        if (this._execution) this.startEvaluationPolling();
+      }).finally(() => {
+        if (generation !== this._generation || !this.isConnected) return;
+        this._confirmPending = null;
+        this.refreshDynamic();
+      });
+      this._confirmPending = request;
+      this.refreshDynamic();
+      return request;
+    }
+
+    private cleanup(): void {
+      this._generation += 1;
+      this._unsubscribe?.();
+      this._unsubscribe = null;
+      this.stopEvaluationPolling();
+    }
+
+    private clearPlan(): void {
+      this._plan = null;
+      this._execution = null;
+      this._evaluationReadback = null;
+      this._evaluationStale = null;
+      this.stopEvaluationPolling();
+    }
+
     private bind(): void {
       if (!this.isConnected || !this._deps || this._unsubscribe) return;
       this._unsubscribe = this._deps.subscribe((state) => this.setState(state));
@@ -292,6 +424,7 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       const target = event.target as HTMLElement | null;
       const action = target?.closest('[data-action]')?.getAttribute('data-action');
       if (action === 'preview') void this.preview();
+      if (action === 'confirm') void this.confirm();
       if (action === 'close') {
         this.dispatchEvent(new CustomEvent(TEAM_ONBOARDING_CLOSE_EVENT, { bubbles: true, composed: true }));
       }
@@ -303,16 +436,102 @@ export function defineTeamOnboarding(): typeof HTMLElement {
     private onInput(event: Event): void {
       const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
       if (!target) return;
-      if (target.getAttribute('data-role') === 'goal-input') {
+      const role = target.getAttribute('data-role');
+      if (role === 'scope-input') {
+        this._allowedPaths = target.value;
+        this._error = null;
+        const feedback = this.shadowRoot?.querySelector('[data-role="feedback"]');
+        if (feedback) feedback.innerHTML = this.renderFeedback();
+        return;
+      }
+      if (role === 'goal-input') {
         this._goal = target.value;
-      } else if (target.getAttribute('data-role') === 'lead-select') {
+      } else if (role === 'lead-select') {
         this._leadCharacterId = target.value;
       } else {
         return;
       }
-      this._plan = null;
+      this._generation += 1;
+      this.clearPlan();
       this._error = null;
       this.refreshDynamic();
+    }
+
+    private currentEvaluation(): TeamOnboardingEvaluation | null {
+      return this._evaluationReadback ?? this._execution?.evaluation ?? null;
+    }
+
+    private stopEvaluationPolling(): void {
+      this._pollGeneration += 1;
+      if (this._pollTimer) clearTimeout(this._pollTimer);
+      this._pollTimer = null;
+      this._pollInFlight = false;
+    }
+
+    private startEvaluationPolling(): void {
+      this.stopEvaluationPolling();
+      this._pollCount = 0;
+      const generation = this._pollGeneration;
+      if (this.currentEvaluation()?.status && terminalEvaluation(this.currentEvaluation()?.status)) return;
+      void this.pollEvaluation(generation);
+    }
+
+    private evaluationMaxPolls(): number {
+      const timeoutMs = this._plan?.guardrails.timeoutMs ?? 0;
+      return Math.ceil(timeoutMs / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS)
+        + Math.ceil(TEAM_ONBOARDING_EVALUATION_READBACK_GRACE_MS / TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS);
+    }
+
+    private scheduleEvaluationPoll(generation: number): void {
+      if (generation !== this._pollGeneration || this._pollTimer || !this.isConnected) return;
+      if (!this._execution?.taskId || !this._deps?.taskBoard
+        || terminalEvaluation(this.currentEvaluation()?.status)
+        || this._pollCount >= this.evaluationMaxPolls()) return;
+      this._pollTimer = setTimeout(() => {
+        this._pollTimer = null;
+        void this.pollEvaluation(generation);
+      }, TEAM_ONBOARDING_EVALUATION_POLL_INTERVAL_MS);
+    }
+
+    private async pollEvaluation(generation: number): Promise<void> {
+      const taskId = this._execution?.taskId;
+      const taskBoard = this._deps?.taskBoard;
+      if (generation !== this._pollGeneration || !this.isConnected || !taskId || !taskBoard
+        || this._pollInFlight || terminalEvaluation(this.currentEvaluation()?.status)
+        || this._pollCount >= this.evaluationMaxPolls()) return;
+      this._pollInFlight = true;
+      this._pollCount += 1;
+      try {
+        const envelope = await taskBoard.get(taskId);
+        if (generation !== this._pollGeneration || !this.isConnected) return;
+        const evaluation = envelope.evaluation as unknown;
+        if (evaluation === null || evaluation === undefined) {
+          this._evaluationReadback = null;
+        } else {
+          if (typeof evaluation !== 'object' || Array.isArray(evaluation)) {
+            throw new Error('TaskResultEnvelope.evaluation 形状残缺');
+          }
+          const value = evaluation as Record<string, unknown>;
+          if (typeof value.loopId !== 'string' || typeof value.status !== 'string') {
+            throw new Error('TaskResultEnvelope.evaluation 缺少 loopId/status');
+          }
+          this._evaluationReadback = { loopId: value.loopId, status: value.status };
+        }
+        this._evaluationStale = null;
+      } catch (error) {
+        if (generation !== this._pollGeneration || !this.isConnected) return;
+        this._evaluationStale = `evaluation 读回失败，展示最后一次真实回执（stale）：${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        if (generation === this._pollGeneration && this.isConnected) {
+          this._pollInFlight = false;
+          if (this._pollCount >= this.evaluationMaxPolls()
+            && !terminalEvaluation(this.currentEvaluation()?.status)) {
+            this._evaluationStale = `evaluation 读回已达本计划有界上限（按当前 draft 的 guardrails.timeoutMs 与 30s 读回宽限派生），保留最后一次真实回执；可拿真实 taskId=${this._execution?.taskId ?? '未返回'} 到任务看板继续查看`;
+          }
+          this.refreshDynamic();
+          this.scheduleEvaluationPoll(generation);
+        }
+      }
     }
 
     private render(): void {
@@ -323,9 +542,9 @@ export function defineTeamOnboarding(): typeof HTMLElement {
         <section class="screen" data-role="team-onboarding">
           <header class="topbar">
             <span class="title">首启向导 · 一句话建队</span>
-            <span class="steps">目标与主控 → TeamPlan 预览</span>
+            <span class="steps">目标与主控 → TeamPlan 预览 → 确认开工</span>
             <${STRAT_BUTTON_TAG} label="返回 RTS 画布" variant="default" data-action="close"></${STRAT_BUTTON_TAG}>
-            <div class="ownership" data-role="instance">当前副本：${escapeHtml(instanceId)} · 只读角色名册，只生成草稿，不开工</div>
+            <div class="ownership" data-role="instance">当前副本：${escapeHtml(instanceId)} · 预览只生成草稿，确认后才调用真实 execute API</div>
           </header>
           <main class="body">
             ${this.renderComposer()}
@@ -333,8 +552,8 @@ export function defineTeamOnboarding(): typeof HTMLElement {
             <div data-role="plan">${this.renderPlan()}</div>
           </main>
           <footer class="footer">
-            <span class="hint">预览不会创建 Mission / CharacterTask，也不会写入任务看板</span>
-            <${STRAT_BUTTON_TAG} label="完成预览，返回 RTS 画布" variant="default" data-action="close"></${STRAT_BUTTON_TAG}>
+            <span class="hint">Mission / CharacterTask / evaluation 只读真实回执与 core 广播，不由界面改相位</span>
+            <${STRAT_BUTTON_TAG} label="返回 RTS 画布" variant="default" data-action="close"></${STRAT_BUTTON_TAG}>
           </footer>
         </section>
       `;
@@ -342,6 +561,7 @@ export function defineTeamOnboarding(): typeof HTMLElement {
 
     private renderComposer(): string {
       const available = candidates(this._state);
+      const busy = this.pending || this.confirming;
       const options = available.map((character) => `
         <option value="${escapeHtml(character.id)}"${character.id === this._leadCharacterId ? ' selected' : ''}>${escapeHtml(character.name)} · ${escapeHtml(character.id)}</option>
       `).join('');
@@ -356,15 +576,15 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       return `
         <section class="group" data-role="composer">
           <div class="group-name">一句话目标</div>
-          <textarea class="goal" rows="3" data-role="goal-input" aria-label="一句话目标" placeholder="例如：把登录页的报错提示补齐，并用测试验证" ${this.pending ? 'disabled' : ''}>${escapeHtml(this._goal)}</textarea>
+          <textarea class="goal" rows="3" data-role="goal-input" aria-label="一句话目标" placeholder="例如：把登录页的报错提示补齐，并用测试验证" ${busy ? 'disabled' : ''}>${escapeHtml(this._goal)}</textarea>
           <div class="goal-meta"><span class="summary">说清要把什么做完即可；分工、DAG 与护栏由 TeamPlan 服务生成</span><span class="counter" data-role="goal-count">${codePoints(this._goal)} / ${TEAM_ONBOARDING_GOAL_MAX_CODEPOINTS}</span></div>
           <div class="controls">
             <label class="field"><span class="field-name">主控（lead）· 只列当前副本既有可用角色</span>
-              <select class="select" data-role="lead-select" ${this.pending || available.length === 0 ? 'disabled' : ''}>
+              <select class="select" data-role="lead-select" ${busy || available.length === 0 ? 'disabled' : ''}>
                 ${available.length === 0 ? '<option value="">暂无可用角色</option>' : options}
               </select>
             </label>
-            <${STRAT_BUTTON_TAG} label="${this.pending ? '正在生成…' : '生成 TeamPlan 预览'}" variant="primary" data-action="preview" ${this.pending ? 'disabled' : ''}></${STRAT_BUTTON_TAG}>
+            <${STRAT_BUTTON_TAG} label="${this.pending ? '正在生成…' : '生成 TeamPlan 预览'}" variant="primary" data-action="preview" ${busy ? 'disabled' : ''}></${STRAT_BUTTON_TAG}>
           </div>
           ${empty}
         </section>
@@ -373,14 +593,59 @@ export function defineTeamOnboarding(): typeof HTMLElement {
 
     private renderFeedback(): string {
       if (this._error) return `<p class="error" role="alert" data-role="team-error">${escapeHtml(this._error)}</p>`;
+      if (this.confirming) return '<p class="status" role="status" data-role="team-pending">正在请求真实 execute API；结果未返回前不展示任何本地执行进度</p>';
       if (this.pending) return '<p class="status" role="status" data-role="team-pending">正在请求 POST /api/team-plans 生成草稿… 不会派发 core 命令或创建任务</p>';
       return '';
+    }
+
+    private renderExecution(execution: TeamOnboardingExecutionResult): string {
+      const steps = execution.steps.map((step) => `
+        <li class="execution-step" data-role="execution-step" data-key="${escapeHtml(step.key)}">
+          <code>${escapeHtml(step.key)}</code> · executed=${step.executed ? 'true' : 'false'} · entityIds=${escapeHtml(step.entityIds.join(', ') || '[]')}
+        </li>
+      `).join('');
+      const mission = (label: string, key: string, id: string): string => {
+        const real = this._state?.missions.find((item) => item.id === id);
+        return `<div class="readback" data-role="core-mission" data-mission-key="${escapeHtml(key)}" data-mission-id="${escapeHtml(id)}">${escapeHtml(label)} <code>${escapeHtml(id)}</code> · ${real ? `core 相位：${escapeHtml(real.phase)}` : '等待 core 状态广播'}</div>`;
+      };
+      const missions = [
+        execution.parentMissionId ? mission('parent Mission', 'parent', execution.parentMissionId) : '',
+        ...Object.entries(execution.childMissionIds).map(([key, id]) => mission(`child Mission · ${key}`, key, id)),
+      ].join('');
+      const task = execution.taskId ? this._state?.tasks?.find((item) => item.id === execution.taskId) : null;
+      const taskReadback = execution.taskId
+        ? `<div class="readback" data-role="core-task" data-task-id="${escapeHtml(execution.taskId)}">CharacterTask <code>${escapeHtml(execution.taskId)}</code> · ${task ? `core 状态：${escapeHtml(task.status)}` : '等待 core 状态广播'}</div>`
+        : '<div class="readback" data-role="core-task">CharacterTask：execute 回执未返回 taskId</div>';
+      const evaluation = this.currentEvaluation();
+      const evaluationSource = this._evaluationReadback ? 'TaskResultEnvelope' : 'execute 回执';
+      const failure = execution.status === 'failed' ? `
+        <p class="error" role="alert" data-role="execution-error">真实执行失败 · failedStep=${escapeHtml(execution.failedStep ?? 'null')} · failedKey=${escapeHtml(execution.failedKey ?? 'null')} · error=${escapeHtml(execution.error ?? 'null')}</p>
+      ` : '';
+      return `
+        <section class="execution" data-role="execution" data-status="${execution.status}">
+          <div class="group-name">真实 execute 回执 · ${execution.status}</div>
+          <code data-role="execution-idempotency">idempotencyKey=${escapeHtml(execution.idempotencyKey)}</code>
+          <ol class="execution-list">${steps}</ol>
+          ${failure}
+          <div class="readbacks">
+            ${missions}
+            ${taskReadback}
+            <div class="readback" data-role="execution-workspace">${execution.workspace
+              ? `workspace · branch=<code>${escapeHtml(execution.workspace.branch)}</code> · baseCommit=<code>${escapeHtml(execution.workspace.baseCommit)}</code> · cwd=<code>${escapeHtml(execution.workspace.cwd)}</code>`
+              : 'workspace：execute 回执未返回'}</div>
+            <div class="readback" data-role="execution-evaluation">${evaluation
+              ? `evaluation（${evaluationSource}）· loopId=<code>${escapeHtml(evaluation.loopId)}</code> · status=<code>${escapeHtml(evaluation.status)}</code>`
+              : 'evaluation：execute 回执与结果信封均未返回'}</div>
+          </div>
+          ${this._evaluationStale ? `<p class="readonly-note" role="status" data-role="evaluation-stale">${escapeHtml(this._evaluationStale)}</p>` : ''}
+        </section>
+      `;
     }
 
     private renderPlan(): string {
       const plan = this._plan;
       if (!plan) {
-        return '<section class="group" data-role="plan-placeholder"><div class="group-name">TeamPlan 预览</div><p class="empty">生成后在这里查看主控 / 实施者 / 独立复核者、subtasks DAG、默认 guardrails 与 stopContract。此处没有确认创建或开工按钮。</p></section>';
+        return '<section class="group" data-role="plan-placeholder"><div class="group-name">TeamPlan 预览</div><p class="empty">生成后在这里查看分工、subtasks DAG、guardrails 与 stopContract；填写写范围后可一次确认创建并开工。</p></section>';
       }
       const members = [plan.lead, plan.implementer, plan.reviewer];
       const memberCards = members.map((member) => {
@@ -399,8 +664,8 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       const stop = plan.stopContract;
       return `
         <section class="group" data-role="team-plan" data-plan-id="${escapeHtml(plan.planId)}">
-          <div class="draft-head"><p class="draft-goal" data-role="plan-goal">${escapeHtml(plan.goal)}</p><span class="draft-badge">${plan.status} · 未开工</span></div>
-          <p class="readonly-note">唯一真相：POST /api/team-plans 返回的 ${escapeHtml(plan.planId)}；${plan.creationSteps.length} 个后续步骤全部 executed=false</p>
+          <div class="draft-head"><p class="draft-goal" data-role="plan-goal">${escapeHtml(plan.goal)}</p><span class="draft-badge">${this._execution ? this._execution.status : `${plan.status} · 未开工`}</span></div>
+          <p class="readonly-note">草稿唯一真相：POST /api/team-plans 返回的 ${escapeHtml(plan.planId)}；确认后的实体与 executed 只以下方真实 execute 回执为准</p>
           <div class="members">${memberCards}</div>
           <div class="plan-grid">
             <section><div class="group-name">subtasks DAG</div><ol class="dag">${nodes}</ol></section>
@@ -420,6 +685,13 @@ export function defineTeamOnboarding(): typeof HTMLElement {
               <ul class="stop-list">${stop.guarantees.map((guarantee) => `<li>${escapeHtml(guarantee)}</li>`).join('')}</ul>
             </section>
           </div>
+          <section class="confirmation" data-role="confirmation">
+            <label class="field"><span class="field-name">写范围 · 必填，每行一个 repo-relative 路径</span>
+              <textarea class="scope" rows="3" data-role="scope-input" aria-label="写范围" placeholder="src/app/services/team-plan-client.ts&#10;reports/weak-model" ${this.confirming ? 'disabled' : ''}>${escapeHtml(this._allowedPaths)}</textarea>
+            </label>
+            <${STRAT_BUTTON_TAG} label="${this.confirming ? '正在请求真实 execute API…' : this._execution?.status === 'failed' ? '使用同一幂等键重试开工' : '确认创建并开工'}" variant="primary" data-action="confirm" ${this.confirming ? 'disabled' : ''}></${STRAT_BUTTON_TAG}>
+          </section>
+          ${this._execution ? this.renderExecution(this._execution) : ''}
         </section>
       `;
     }
@@ -435,18 +707,18 @@ export function defineTeamOnboarding(): typeof HTMLElement {
       if (counter) counter.textContent = `${codePoints(this._goal)} / ${TEAM_ONBOARDING_GOAL_MAX_CODEPOINTS}`;
       const preview = root.querySelector('[data-action="preview"]');
       if (preview) {
-        if (this.pending) preview.setAttribute('disabled', '');
+        if (this.pending || this.confirming) preview.setAttribute('disabled', '');
         else preview.removeAttribute('disabled');
         preview.setAttribute('label', this.pending ? '正在生成…' : '生成 TeamPlan 预览');
       }
       const goal = root.querySelector('[data-role="goal-input"]');
       if (goal) {
-        if (this.pending) goal.setAttribute('disabled', '');
+        if (this.pending || this.confirming) goal.setAttribute('disabled', '');
         else goal.removeAttribute('disabled');
       }
       const lead = root.querySelector('[data-role="lead-select"]');
       if (lead) {
-        if (this.pending || candidates(this._state).length === 0) lead.setAttribute('disabled', '');
+        if (this.pending || this.confirming || candidates(this._state).length === 0) lead.setAttribute('disabled', '');
         else lead.removeAttribute('disabled');
       }
     }
@@ -466,5 +738,5 @@ export function mountTeamOnboarding(
   element.deps = deps;
   host.appendChild(element);
   if (options.initialState !== undefined) element.setState(options.initialState);
-  return () => { element.remove(); };
+  return () => { element.dispose(); };
 }

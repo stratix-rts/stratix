@@ -1,0 +1,861 @@
+{
+  "baseline": "f28bdaa151f55df453fb72588a2562cb1b844d0e",
+  "candidate": "autopilot/task-211-02-02-02-confirm-ui-final",
+  "fixture": "真实 mountTeamOnboarding + 同一 WorldState/draft/execute 回执",
+  "viewports": {
+    "desktop": {
+      "width": 1440,
+      "height": 900
+    },
+    "narrow": {
+      "width": 640,
+      "height": 900
+    }
+  },
+  "scenarios": {
+    "empty-desktop": {
+      "A": {
+        "file": "A-empty-desktop.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-empty-desktop.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "preview-desktop": {
+      "A": {
+        "file": "A-preview-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-preview-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "create-failure-desktop": {
+      "A": {
+        "file": "A-create-failure-desktop.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "TeamPlan 服务暂不可用（HTTP 503）；目标与主控选择已保留",
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-create-failure-desktop.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "TeamPlan 服务暂不可用（HTTP 503）；目标与主控选择已保留",
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "pending-desktop": {
+      "A": {
+        "file": "A-pending-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-pending-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": true,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 797
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "success-desktop": {
+      "A": {
+        "file": "A-success-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-success-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 1458
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "failed-desktop": {
+      "A": {
+        "file": "A-failed-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-failed-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "failed",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": "真实执行失败 · failedStep=prepare-workspace · failedKey=implement · error=真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：请检查路径后同键重试",
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 1516
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "driver-failure-desktop": {
+      "A": {
+        "file": "A-driver-failure-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-driver-failure-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "当前副本没有活跃 driver；目标、主控、写范围与草稿已保留",
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 797
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "long-desktop": {
+      "A": {
+        "file": "A-long-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-long-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 1581
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "big-desktop": {
+      "A": {
+        "file": "A-big-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-big-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 35,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 3798
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "big-bottom-desktop": {
+      "A": {
+        "file": "A-big-bottom-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-big-bottom-desktop.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 35,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 1080,
+            "scrollWidth": 1080,
+            "clientHeight": 789,
+            "scrollHeight": 3798
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "empty-narrow": {
+      "A": {
+        "file": "A-empty-narrow.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-empty-narrow.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "preview-narrow": {
+      "A": {
+        "file": "A-preview-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-preview-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1185
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "create-failure-narrow": {
+      "A": {
+        "file": "A-create-failure-narrow.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "TeamPlan 服务暂不可用（HTTP 503）；目标与主控选择已保留",
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-create-failure-narrow.png",
+        "snapshot": {
+          "plan": false,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "TeamPlan 服务暂不可用（HTTP 503）；目标与主控选择已保留",
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 789
+          },
+          "executeCalls": 0
+        }
+      }
+    },
+    "pending-narrow": {
+      "A": {
+        "file": "A-pending-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-pending-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": true,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1202
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "success-narrow": {
+      "A": {
+        "file": "A-success-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-success-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1893
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "failed-narrow": {
+      "A": {
+        "file": "A-failed-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-failed-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "failed",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": "真实执行失败 · failedStep=prepare-workspace · failedKey=implement · error=真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：真实 worktree 准备失败：请检查路径后同键重试",
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1969
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "driver-failure-narrow": {
+      "A": {
+        "file": "A-driver-failure-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-driver-failure-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": "当前副本没有活跃 driver；目标、主控、写范围与草稿已保留",
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1202
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "long-narrow": {
+      "A": {
+        "file": "A-long-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1260
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-long-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 7,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 2095
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "big-narrow": {
+      "A": {
+        "file": "A-big-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-big-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 35,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 4233
+          },
+          "executeCalls": 1
+        }
+      }
+    },
+    "big-bottom-narrow": {
+      "A": {
+        "file": "A-big-bottom-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": false,
+          "confirmDisabled": null,
+          "execution": null,
+          "steps": 0,
+          "coreTask": null,
+          "evaluation": null,
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 1058
+          },
+          "executeCalls": 0
+        }
+      },
+      "B": {
+        "file": "B-big-bottom-narrow.png",
+        "snapshot": {
+          "plan": true,
+          "confirm": true,
+          "confirmDisabled": false,
+          "execution": "succeeded",
+          "steps": 35,
+          "coreTask": "CharacterTask task_real · core 状态：running",
+          "evaluation": "evaluation（TaskResultEnvelope）· loopId=eval_real · status=running",
+          "error": null,
+          "body": {
+            "clientWidth": 640,
+            "scrollWidth": 640,
+            "clientHeight": 789,
+            "scrollHeight": 4233
+          },
+          "executeCalls": 1
+        }
+      }
+    }
+  },
+  "errors": {
+    "A": [],
+    "B": []
+  }
+}
