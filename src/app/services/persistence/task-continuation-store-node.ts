@@ -74,8 +74,9 @@ export function createNodeTaskContinuationStore(
 
   return {
     save(record: TaskContinuationRecord): void {
-      fs.mkdirSync(directory, { recursive: true });
+      // 先过路径安全闸再落盘：taskId 带 `..` / `/` 会把文件写到目录外 ⇒ 直接拒。
       const target = fileFor(record.taskId);
+      fs.mkdirSync(directory, { recursive: true });
       const temporary = `${target}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
       try {
         fs.writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
@@ -92,7 +93,14 @@ export function createNodeTaskContinuationStore(
     },
 
     remove(taskId: string): void {
-      const target = fileFor(taskId);
+      let target: string;
+      try {
+        target = fileFor(taskId);
+      } catch (error) {
+        // 非法 taskId 本来就没有对应的文件（写出去时就被闸拦住了）⇒ 视为已删除。
+        options.logger?.(`[task-continuation] 记录删除跳过（${taskId}）：${describe(error)}`);
+        return;
+      }
       try {
         fs.unlinkSync(target);
       } catch (error) {
@@ -103,7 +111,12 @@ export function createNodeTaskContinuationStore(
     },
 
     get(taskId: string): TaskContinuationEntry | null {
-      const target = fileFor(taskId);
+      let target: string;
+      try {
+        target = fileFor(taskId);
+      } catch (error) {
+        return { status: 'invalid', taskId, reason: `非法 taskId：${describe(error)}` };
+      }
       if (!fs.existsSync(target)) return null;
       return readEntry(target, taskId);
     },

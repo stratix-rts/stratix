@@ -19,13 +19,18 @@
 
 import { onWorldEvent, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
-import type { CharacterTask, ExpSource, WorldEvent } from '../../../core/types';
+import { createTaskManager } from '../../../core/task';
+import type { CharacterTask, CharacterView, ExpSource, WorldEvent } from '../../../core/types';
 import { createCliTransport } from '../../../app/services/cli-transport/runtime';
 import { createNodeProcessFactory } from '../../../app/services/cli-transport/node-process';
 import type { CliAdapter, SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import type { TaskPersistRecord, TaskTransportFactory } from '../../../app/services/task-service';
+import { existsSync } from 'fs';
+import { mkdtemp, rm } from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { createStratixService, type StratixService } from '../stratix-service';
-import { createNodeCliTransportFactory } from '../task-execution';
+import { createNodeCliTransportFactory, createServiceTaskExecution } from '../task-execution';
 
 // node-process 打桩：**只记调用，不换行为** —— 委托回真实实现。
 // why 不是整块替换成假工厂：本文件里另有一条用例会真的拉起 node 子进程（集成用例），
@@ -446,6 +451,122 @@ describe('service 侧 PID namespace 隔离的装配（task_244_02）', () => {
       expect(createNodeProcessFactoryMock).not.toHaveBeenCalled();
     } finally {
       service.stop();
+    }
+  });
+});
+
+// ============================================================================
+// 审批续段的跨重启持久化接线（task_249 / AGENT-AUTOLOOP P0-1）
+// ============================================================================
+
+/**
+ * 生产接线的验收：**不是"定义未接线"**。
+ *
+ * why 这条要单独钉：组合根里少一行 `continuationStore` 装配，功能就整体不存在
+ *   （源码在、单测在，生产不落盘）—— 正是首轮返修踩的坑。
+ *   这里直接验**落盘产物**（<dataDir>/task-continuations/<taskId>.json）与
+ *   **跨实例续发**（重建执行环后批准仍能续发）。
+ */
+describe('service 执行环的审批续段持久化接线（task_249）', () => {
+  const temps: string[] = [];
+  let seq = 0;
+
+  const planCharacter: CharacterView = {
+    id: 'ch-plan',
+    name: '参谋长',
+    persona: '严谨的参谋长。\n# 行为规则 RULES\n- 先出计划，经批准后再执行',
+    level: 1,
+    experience: 0,
+    agentKind: 'claude-code',
+    skinId: null,
+    externalSessionId: null,
+  };
+
+  beforeEach(() => {
+    resetBus();
+    seq = 0;
+  });
+
+  afterEach(async () => {
+    resetBus();
+    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('组合根缺省接真实 Node store：挂起落盘，重建执行环后批准仍能续发', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-continuation-'));
+    temps.push(dataDir);
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [planCharacter],
+      detectedAgents: [
+        { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+      ],
+      units: [],
+    }));
+    const manager = createTaskManager({
+      store,
+      now: () => 1_700_000_000_000,
+      createId: (prefix) => `${prefix}_${++seq}`,
+    });
+
+    const prompts: string[] = [];
+    let index = 0;
+    const scripts: SpawnScript[] = [
+      async function* planRound(): AsyncGenerator<TransportEvent> {
+        yield { type: 'session', sessionId: 'svc-plan-session' };
+        yield { type: 'message', text: '计划\nPLAN_WAIT\n' };
+        yield { type: 'done', exitCode: 0, text: '计划\nPLAN_WAIT\n', sessionId: 'svc-plan-session' };
+      },
+      async function* continuation(): AsyncGenerator<TransportEvent> {
+        yield { type: 'message', text: '续段完成' };
+        yield { type: 'done', exitCode: 0, text: '续段完成', sessionId: 'svc-plan-session' };
+      },
+    ];
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (prompt: string): AsyncIterable<TransportEvent> => {
+        prompts.push(prompt);
+        const script = scripts[Math.min(index, scripts.length - 1)];
+        index += 1;
+        return { [Symbol.asyncIterator]: () => script(prompt) };
+      },
+    });
+
+    // 执行环 A：跑计划轮 → 挂起
+    const first = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport });
+    const stopFirst = first.start();
+    const task = manager.assignTask({ characterId: 'ch-plan', prompt: '重构登录模块' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'awaiting_approval',
+      '计划轮挂起'
+    );
+
+    // 挂起的同一拍：续段上下文已落盘（真实 Node store，不是只定义未接线）
+    const recordPath = path.join(dataDir, 'task-continuations', `${task.id}.json`);
+    expect(existsSync(recordPath)).toBe(true);
+    stopFirst();
+
+    // 执行环 B（模拟重启）：同一 dataDir ⇒ 同一份持久记录
+    const second = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport });
+    const stopSecond = second.start();
+    try {
+      expect(second.isBusy('ch-plan')).toBe(true); // 恢复出来的挂单仍占着角色
+
+      manager.approveTask(task.id);
+      await waitFor(() => prompts.length === 2, '恢复后的续段发出');
+
+      // 续段只发一次，且用的是短续段（有 session）
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toBe('计划已批准，按计划执行。');
+      await waitFor(
+        () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+        '续段收尾'
+      );
+      // 记录被消费（批准即用掉凭据 ⇒ 中途崩溃不二次续发）
+      expect(existsSync(recordPath)).toBe(false);
+    } finally {
+      stopSecond();
     }
   });
 });

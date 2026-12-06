@@ -64,13 +64,18 @@
  *     （六态机 awaiting_approval，plan 字段存已剥离标记行的草稿，状态机截断到上限）；
  *   ③ 挂起期间该角色 busy **不释放**（审批门占位：批准前不泵下一条 —— 门的意义就是
  *     「这个角色先停一停」）；挂起**不限时**：等多久都行，驱动是事件（命令）不是时钟。
- *     重启后挂单表丢失（内存态），awaiting 快照留在库里做审计 —— 没人再驱动它，
- *     与其他运行期内存态（队列 / busy）同一取舍；
+ *     **跨重启（@since task_249 / AGENT-AUTOLOOP P0-1）**：挂单上下文（kind / sessionId /
+ *     referenceBlock / 原指令 / 计划 / worktree 租约引用）落进**版本化的持久记录**
+ *     （deps.continuationStore），重启后按需水合回挂单表 + 角色占位 ⇒ 批准能续发；
+ *     没接 store 的宿主（渲染进程侧）仍是内存态，重启即丢、批准走 TASK_MSG_RESUME_LOST
+ *     诚实失败（**不假装已持久化**）；
  *   ④ 批准（task.approve 命令 → manager.approveTask → task.approved 事件）：本服务听事件
  *     接手 —— 同 session 续发 TASK_APPROVAL_RESUME_PROMPT；续段完成 → completeTask（output
  *     = 续段产出全文；计划全文已在 awaiting 快照与 plan 列存档）；续段出错 → failTask；
  *     找不到挂单（重启后残留的 awaiting 任务被批准）→ failTask(TASK_MSG_RESUME_LOST)
  *     兑底，状态机不留无人驱动的 running；
+ *     **重复 / 并发批准只续发一次**（continuingTasks 闸）；批准开始续段前**先消费持久记录**
+ *     ⇒ 续段中途崩溃由既有 running 孤儿对账诚实收尾，不会二次续发；
  *   ⑤ 驳回（task.reject 命令 → manager.rejectTask → task.failed 事件）：与其它失败同面
  *     （落库 + 回流 + exp —— 计划轮也是跑过的产出，「做过就有收获」），同时释放占位的
  *     busy 并继续泵队列（task.failed 事件处理里查挂单表补释放 —— 服务外驱动的收尾也要放门）；
@@ -656,7 +661,13 @@ export const TASK_PLAN_INSTRUCTION =
 /** 批准后续发的短指令（同 session 续发语义：上下文里已有 persona 与计划全文）。 */
 export const TASK_APPROVAL_RESUME_PROMPT = '计划已批准，按计划执行。';
 
-/** 挂单丢失兑底（重启后残留 awaiting 被批准 → 续发无驱动）：failed 收尾，不留无人驾驶的 running。 */
+/**
+ * 挂单丢失兑底（重启后残留 awaiting 被批准 → 续发无驱动）：failed 收尾，不留无人驾驶的 running。
+ *
+ * @since task_249：接了持久续段 store 的宿主**很少**走到这里（记录能恢复）；
+ *   走到这里说明记录确实没有 / 不可用 —— 失败原因会写明是"记录坏了"还是"记录没了"，
+ *   不再是一句笼统的"重启丢了"。
+ */
 export const TASK_MSG_RESUME_LOST = '批准时任务服务已重启，计划续发丢失，任务未继续';
 
 /**
@@ -921,6 +932,16 @@ export interface TaskServiceDeps {
    * 缺省 = 指令里的 `@session_…` **无法解析**（此时任务如实失败并给出原因）。
    */
   readonly references?: SessionReferenceService;
+  /**
+   * **审批续段的持久记录 store**（可选，@since task_249 / AGENT-AUTOLOOP P0-1）。
+   *
+   * why 是可选端口：
+   *   - 注入 ⇒ 挂起的计划轮**跨重启可续办**（批准时按持久记录重建等价续段）；
+   *   - 未注入 ⇒ 沿用旧的内存挂单表（进程重启即丢，批准走 TASK_MSG_RESUME_LOST 诚实失败）。
+   *     **不假装已持久化** —— 没接 store 的宿主（渲染进程侧）行为逐字节不变。
+   * 生产（service 进程）由组合根接 Node 实现（见 task-execution.ts）。
+   */
+  readonly continuationStore?: TaskContinuationStore;
 }
 
 export interface TaskService {
@@ -930,7 +951,12 @@ export interface TaskService {
    * 返回 stop；重复 start 是 no-op。
    */
   start(): () => void;
-  /** 某角色是否有一轮任务在跑（观察口：测试 / 调试）。 */
+  /**
+   * 某角色是否有一轮任务在跑（观察口：测试 / 调试）。
+   *
+   * @since task_249：这也是**按需水合的入口之一** —— 批准挂单恢复后角色仍被占位，
+   *   所以这里读到的 busy 包含"审批门占位"（与重启前的口径一致）。
+   */
   isBusy(characterId: string): boolean;
   /** 某角色的待执行队列长度（观察口：038 的队列可见性读 WorldState，这里仅供测试）。 */
   queueLength(characterId: string): number;
@@ -997,9 +1023,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   /**
    * 审批门挂单表（task_049）：taskId → 计划轮的驱动上下文（角色 / kind / sessionId / 原指令）。
-   * 内存态：挂起**不限时**，但重启即丢（awaiting 快照已在库里，审计可见；丢后批准走
-   * TASK_MSG_RESUME_LOST 兑底）。只进一张：批准时立刻移除（同一任务不会二次挂起 ——
-   * 批准后的续段里再现 PLAN_WAIT 只当普通文本收尾，见 runContinuation）。
+   *
+   * ============ 跨重启（@since task_249 / AGENT-AUTOLOOP P0-1）============
+   * 挂起**不限时**，但进程重启会丢内存表 ⇒ 挂单上下文必须**可持久化**。
+   * 口径：
+   *   - 挂起形成的同一拍把驱动上下文写进 `deps.continuationStore`（同步写 —— 进程随时可能被杀，
+   *     异步写会丢窗口）；
+   *   - 重启后由**按需水合**（hydrateAwaitingEntries）从 store + 当前 core 状态重建本表与角色占位；
+   *   - 没接 store 的宿主（渲染进程侧）行为不变：仍是纯内存，重启即丢（诚实失败，不假装持久化）。
+   * 只进一张：批准时立刻移除（同一任务不会二次挂起 —— 批准后的续段里再现 PLAN_WAIT 只当普通文本
+   * 收尾，见 runContinuation）。
    */
   interface AwaitingEntry {
     readonly task: CharacterTask;
@@ -1013,8 +1046,41 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     readonly referenceBlock: string;
     /** 首轮与续段必须落在同一租约，不能因活跃实例切换而改 cwd。 */
     readonly workspaceLease: TaskWorkspaceLease | null;
+    /**
+     * worktree 租约的**可序列化引用**（@since task_249）：重启后据此从 task-workspaces 登记处
+     * 找回**同一个 active 租约**。首轮挂起时为 null（租约本体还在内存里，不必绕登记处）。
+     */
+    readonly workspaceLeaseRef: TaskWorkspaceLeaseRef | null;
+    /** 原指令（重讲兜底用；重启后取持久记录里的原文，不靠 core 快照）。 */
+    readonly prompt: string;
+    /** 计划全文（重讲兜底用）。 */
+    readonly plan: string;
   }
   const awaitingTasks = new Map<string, AwaitingEntry>();
+  /**
+   * 正在续段的任务（@since task_249）：重复 / 并发批准时**只续发一次**。
+   * 批准事件可能重复到达（外部驱动重放），续段一旦开始就不再起第二路。
+   */
+  const continuingTasks = new Set<string>();
+  /** 水合重入闸（hydrate 内部会 failTask ⇒ 同步发事件 ⇒ 可能再进 hydrate）。 */
+  let hydrating = false;
+
+  /** 该角色是否还压着一条审批挂单（占位中）。 */
+  const hasAwaitingHold = (characterId: string): boolean =>
+    [...awaitingTasks.values()].some((entry) => entry.task.characterId === characterId);
+
+  /**
+   * 释放执行位（@since task_249 加闸）。
+   *
+   * why 要看挂单：审批挂起期间 busy 不释放（门 = "这个角色先停一停"）。
+   *   恢复出来的挂单也会占 busy；若此时该角色还有别的轮次收尾，直接 `busy.delete`
+   *   会把审批占位一起抹掉 ⇒ 排队的下一条就越过了还等着批准的挂单。
+   *   所以只有"这个角色没有审批占位了"才真正释放。
+   */
+  const releaseBusy = (characterId: string): void => {
+    if (hasAwaitingHold(characterId)) return;
+    busy.delete(characterId);
+  };
 
   /**
    * 离线拦截去重表（task_054）：离线期间每角色只 toast 一次（队列里 N 条任务不炸 N 条）。
@@ -1095,6 +1161,232 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     } catch (error) {
       logger(`[task-service] 任务落库回调抛错（${record.id}/${record.status}）：${describe(error)}`);
     }
+  };
+
+  // ==========================================================================
+  // 审批续段的持久化与跨重启恢复（@since task_249 / AGENT-AUTOLOOP P0-1）
+  // ==========================================================================
+
+  /** core 当前状态里的任务（真相源；tasks 缺省 = 老快照裁剪态）。 */
+  const coreTaskById = (taskId: string): CharacterTask | null => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return null;
+    return tasks.find((task) => task.id === taskId) ?? null;
+  };
+
+  /** 角色视图（core 快照优先，resolveCharacter 兜底 —— 后者读库，能看到未进快照的档案）。 */
+  const characterById = (characterId: string): CharacterView | null => {
+    const state = deps.getState();
+    const found = state.characters.find((item) => item.id === characterId);
+    if (found) return found;
+    return deps.resolveCharacter?.(characterId) ?? null;
+  };
+
+  /** 租约 → 可序列化引用（只存"找得回同一个 worktree"所需的那几项；不存函数）。 */
+  const leaseRefOf = (taskId: string, lease: TaskWorkspaceLease): TaskWorkspaceLeaseRef => ({
+    taskId,
+    directory: lease.cwd,
+    branch: lease.branch,
+    baseCommit: lease.baseCommit,
+    executionEnvironment: lease.executionEnvironment,
+  });
+
+  /**
+   * 挂起形成时把续段上下文**同步**写进 store（@since task_249）。
+   *
+   * why 同步：进程随时可能被杀 ⇒ 异步写会丢"挂起已形成但上下文没落盘"的窗口。
+   * 写失败只记日志：持久化失败 ⇒ 重启后按"挂单丢失"诚实失败，**不假装已持久化**。
+   */
+  const saveContinuationRecord = (entry: AwaitingEntry): void => {
+    const store = deps.continuationStore;
+    if (!store) return;
+    const record: TaskContinuationRecord = {
+      version: TASK_CONTINUATION_VERSION,
+      taskId: entry.task.id,
+      characterId: entry.task.characterId,
+      kind: entry.kind,
+      sessionId: entry.sessionId,
+      referenceBlock: entry.referenceBlock,
+      prompt: entry.prompt,
+      plan: entry.plan,
+      workspaceLeaseRef: entry.workspaceLease ? leaseRefOf(entry.task.id, entry.workspaceLease) : null,
+      state: 'awaiting_approval',
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      store.save(record);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录落盘失败（${entry.task.id}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * 消费（删除）一条续段记录（@since task_249）：批准开始续段、驳回、其它收尾各删一次。
+   *
+   * why 批准时要**先删再续发**：记录是"还等着批准"的凭据；续段一旦开始，这条凭据就该消失 ——
+   *   否则进程在续段中途被杀，重启后又会拿它续发一次（同一份计划跑两遍）。
+   *   删掉之后，中途崩溃由**既有的 running 孤儿对账**诚实收尾（落 failed，不重跑）。
+   */
+  const consumeContinuationRecord = (taskId: string): void => {
+    const store = deps.continuationStore;
+    if (!store) return;
+    try {
+      store.remove(taskId);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录删除失败（${taskId}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * **按需水合**（@since task_249）：从 store + 当前 core 状态重建挂单表与角色占位。
+   *
+   * ============ 为什么是"按需"而不是 start() 时一次 ============
+   * service 执行环**先于** world snapshot / database restore 启动（boot 的组合根顺序）⇒
+   *   `start()` 那一刻 core 里还没有那条 awaiting 任务 ⇒ 那时水合必然扑空。
+   *   所以恢复挂在**入口**上：第一个 enqueue / approve / isBusy 之前先看一眼 store。
+   *
+   * ============ 四条处置口径 ============
+   *   ① 记录损坏（坏 JSON / 未知版本 / 缺字段 / 形状不合法）
+   *      ⇒ 对应的 awaiting 任务**诚实 failed**（保留可读原因），**绝不自动 spawn**。
+   *   ② core 里还没有这条任务（世界尚未恢复）⇒ **等待后续入口**，不误判损坏、不删记录。
+   *   ③ core 里这条任务已不是 awaiting（批准过 / 已收尾，记录没清干净）
+   *      ⇒ 消费掉记录（**不得二次续发**），任务交给既有对账收尾。
+   *   ④ 记录有效且任务在 awaiting ⇒ 重建挂单条目 + **重建角色 busy 占位**
+   *      （审批门占位：恢复期间该角色不再出队，后续 queued 任务不许越过）。
+   *
+   * @param exemptTaskId 豁免的任务 id（批准路径用）：**正在被批准**的任务此刻已被状态机
+   *   迁成 running（core 的 approve 先改状态、再发事件）⇒ 通用水合会把它当"过期记录"
+   *   消费掉。豁免它，改由定点恢复（restoreApprovedEntry）接手。
+   */
+  const hydrateAwaitingEntries = (exemptTaskId?: string): void => {
+    const store = deps.continuationStore;
+    if (!store || hydrating) return;
+    hydrating = true;
+    try {
+      let entries: readonly TaskContinuationEntry[];
+      try {
+        entries = store.list();
+      } catch (error) {
+        logger(`[task-service] 审批续段记录读取失败：${describe(error)}`);
+        return;
+      }
+      for (const item of entries) {
+        if (item.status === 'invalid') {
+          // ① 损坏记录：对应的 awaiting 任务诚实失败，不 spawn。
+          if (item.taskId === exemptTaskId) continue;
+          const broken = coreTaskById(item.taskId);
+          if (!broken) continue; // ② core 还没水合这条任务 → 等后续入口，不误判
+          if (broken.status !== 'awaiting_approval') continue;
+          logger(`[task-service] 审批续段记录损坏（${item.taskId}）：${item.reason}`);
+          manager.failTask(broken.id, `审批续段记录不可用：${item.reason}`);
+          continue;
+        }
+        const record = item.record;
+        if (record.taskId === exemptTaskId) continue;
+        if (awaitingTasks.has(record.taskId)) continue; // 已在挂单表里（首轮挂起的那条）
+        const task = coreTaskById(record.taskId);
+        if (!task) continue; // ② 世界尚未恢复 → 等后续入口
+        if (task.status !== 'awaiting_approval') {
+          // ③ 过期记录：批准过或已收尾 ⇒ 消费掉，绝不二次续发。
+          consumeContinuationRecord(record.taskId);
+          continue;
+        }
+        const character = characterById(record.characterId);
+        if (!character) {
+          // 角色档案没了 ⇒ 续段无从谈起（找不到"扮演谁"）⇒ 诚实失败。
+          manager.failTask(task.id, `审批续段无法恢复：角色档案缺失（${record.characterId}）`);
+          consumeContinuationRecord(record.taskId);
+          continue;
+        }
+        awaitingTasks.set(record.taskId, {
+          task,
+          character,
+          kind: record.kind,
+          sessionId: record.sessionId,
+          referenceBlock: record.referenceBlock,
+          // 租约本体要跨重启找回 ⇒ 这里只有引用（首轮那条租约还在内存里，不走登记处）。
+          workspaceLease: null,
+          workspaceLeaseRef: record.workspaceLeaseRef,
+          prompt: record.prompt,
+          plan: record.plan,
+        });
+        busy.add(record.characterId); // ④ 审批门占位：恢复期间该角色不再出队
+        logger(`[task-service] 审批续段已恢复（${record.taskId}）`);
+      }
+    } finally {
+      hydrating = false;
+    }
+  };
+
+  /**
+   * **定点恢复**（@since task_249）：批准路径专用 —— 按 taskId 从 store 取回那条记录，
+   * 直接为"正在被批准"的任务造挂单条目。
+   *
+   * why 需要它：core 的 approve 先把任务迁成 running、再发 task.approved ⇒ 通用水合看到
+   *   的状态已经不是 awaiting（会当过期记录消费掉）。而这条任务**确实**有一份待续的记录
+   *   （正常路径下它刚被批准）⇒ 得按 id 精确取回，而不是靠状态筛。
+   */
+  const restoreApprovedEntry = (task: CharacterTask): AwaitingEntry | null => {
+    const store = deps.continuationStore;
+    if (!store) return null;
+    let stored: TaskContinuationEntry | null = null;
+    try {
+      stored = store.get(task.id);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录读取失败（${task.id}）：${describe(error)}`);
+      return null;
+    }
+    if (!stored || stored.status === 'invalid') return null;
+    const record = stored.record;
+    const character = characterById(record.characterId);
+    if (!character) return null;
+    busy.add(task.characterId); // 审批门占位：定点恢复也要占住角色
+    return {
+      task,
+      character,
+      kind: record.kind,
+      sessionId: record.sessionId,
+      referenceBlock: record.referenceBlock,
+      workspaceLease: null,
+      workspaceLeaseRef: record.workspaceLeaseRef,
+      prompt: record.prompt,
+      plan: record.plan,
+    };
+  };
+
+  /**
+   * 续段要用的 worktree 租约（@since task_249）：内存里有就用内存里的；只有引用就**从登记处找回**。
+   *
+   * why 找回而不是新建：登记处（task-workspaces registry）是唯一真相源 —— 首轮建的目录 /
+   *   分支 / 基点都在那；另建一份 worktree 管理会让"终态只提交一次"的幂等承诺分叉。
+   * why 找不到就失败而不是"没有工作区地跑"：续段必须落在**同一个** worktree / 分支 / 基点上，
+   *   换地方跑 = 交付物落在另一个目录 ⇒ 与重启前不等价。
+   */
+  const resolveContinuationLease = async (
+    entry: AwaitingEntry
+  ): Promise<
+    { readonly ok: true; readonly lease: TaskWorkspaceLease | null } | { readonly ok: false; readonly reason: string }
+  > => {
+    if (entry.workspaceLease) return { ok: true, lease: entry.workspaceLease };
+    const ref = entry.workspaceLeaseRef;
+    if (!ref) return { ok: true, lease: null };
+    const lifecycle = deps.workspaceLifecycle;
+    if (!lifecycle || typeof lifecycle.restore !== 'function') {
+      return { ok: false, reason: '当前执行环不支持工作区恢复，无法续发隔离工作区任务' };
+    }
+    let lease: TaskWorkspaceLease | null = null;
+    try {
+      lease = await lifecycle.restore(ref);
+    } catch (error) {
+      return { ok: false, reason: `工作区恢复失败：${describe(error)}` };
+    }
+    if (!lease) {
+      return {
+        ok: false,
+        reason: `工作区登记不一致或已回收（${ref.directory}），无法续发隔离工作区任务`,
+      };
+    }
+    return { ok: true, lease };
   };
 
   /**
@@ -1406,39 +1698,91 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 释放挂单占住的执行位（task_049，驳回 / 挂起期外部收尾共用）：删挂单 → 释放 busy → 继续泵。
    * 挂起任务占位不占队列（它早已出队），这里不需要动 queues。
+   *
+   * @since task_249：同时**消费持久续段记录**（驳回 / 外部收尾后记录必须消失，
+   *   否则重启后又被当成"还等着批准"续发一次）；恢复出来的挂单若带 worktree 租约引用，
+   *   收尾时把租约**从登记处找回再 settle**（与首轮同一条路）—— 否则那个 worktree
+   *   会永远停在登记处的 active 状态（现场没保存、目录没回收）。
    */
   const releaseAwaitingHold = (task: CharacterTask): void => {
     const entry = awaitingTasks.get(task.id);
     awaitingTasks.delete(task.id);
+    consumeContinuationRecord(task.id);
     const release = (): void => {
-      busy.delete(task.characterId);
+      releaseBusy(task.characterId);
       pump(task.characterId);
     };
     if (entry?.workspaceLease) {
       void settleTaskWorkspace(task, entry.workspaceLease, 'failed', task.output)
         .catch(() => undefined) // settleTaskWorkspace 已兜底；这里绝不把 busy 永久占住。
         .then(release);
-    } else {
-      release();
+      return;
     }
+    if (entry?.workspaceLeaseRef) {
+      void resolveContinuationLease(entry)
+        .then((resolution) =>
+          resolution.ok && resolution.lease
+            ? settleTaskWorkspace(task, resolution.lease, 'failed', task.output)
+            : null
+        )
+        .catch(() => null) // 租约找不回来也照样释放占位（不能把角色吊在审批门后）
+        .then(release);
+      return;
+    }
+    release();
   };
 
   /**
    * 批准接手（task_049，task.approved 事件驱动）：查挂单 → 续段执行。
    * 查不到（重启后残留 awaiting 被批准 / 竞态外部直驱）→ failTask 兑底：状态机不留
    * 无人驱动的 running（挂着比诚实报错更糟 —— 用户以为在跑）。
+   *
+   * @since task_249：
+   *   - **先水合再查挂单**（批准是恢复挂单最典型的入口）；
+   *   - **重复 / 并发批准只续发一次**（continuingTasks 闸）；
+   *   - **先消费持久记录再续发**（中途崩溃由既有 running 孤儿对账收尾，不二次续发）。
    */
   const resumeApprovedTask = (task: CharacterTask): void => {
-    const entry = awaitingTasks.get(task.id);
-    if (!entry) {
-      manager.failTask(task.id, TASK_MSG_RESUME_LOST);
-      return;
+    void (async (): Promise<void> => {
+      // 先水合（豁免本条：它刚被批准成 running，通用水合会把它当"过期记录"消费掉）。
+      hydrateAwaitingEntries(task.id);
+      if (continuingTasks.has(task.id)) return; // 重复 / 并发批准：已在续段，不再起第二路
+      const entry = awaitingTasks.get(task.id) ?? restoreApprovedEntry(task);
+      if (!entry) {
+        manager.failTask(task.id, resumeLostReason(task.id));
+        return;
+      }
+      awaitingTasks.delete(task.id);
+      continuingTasks.add(task.id);
+      consumeContinuationRecord(task.id); // 凭据已用掉：续段中途崩溃 ⇒ 对账收尾，不二次续发
+      try {
+        await runContinuation(entry);
+      } finally {
+        continuingTasks.delete(task.id);
+      }
+    })();
+  };
+
+  /** 找不到挂单时的失败原因（尽量说清是"记录坏了"还是"记录没了"，不甩锅给用户）。 */
+  const resumeLostReason = (taskId: string): string => {
+    const store = deps.continuationStore;
+    if (!store) return TASK_MSG_RESUME_LOST;
+    let stored: TaskContinuationEntry | null = null;
+    try {
+      stored = store.get(taskId);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录读取失败（${taskId}）：${describe(error)}`);
+      return TASK_MSG_RESUME_LOST;
     }
-    awaitingTasks.delete(task.id);
-    void runContinuation(entry);
+    if (!stored) return TASK_MSG_RESUME_LOST;
+    if (stored.status === 'invalid') return `审批续段记录不可用：${stored.reason}`;
+    return '审批续段记录存在但无法恢复（缺少运行上下文），任务未继续';
   };
 
   const enqueue = (task: CharacterTask): void => {
+    // @since task_249：**出队前先水合** —— 恢复中的审批必须先占住角色，
+    //   否则这条新任务会越过"还等着批准的挂单"先跑（审批门的意义就没了）。
+    hydrateAwaitingEntries();
     const queue = queues.get(task.characterId) ?? [];
     queue.push(task);
     queues.set(task.characterId, queue);
@@ -1516,11 +1860,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     void runTask(task, guard.character, guard.kind)
       .then((outcome) => {
         if (outcome === 'awaiting') return;
-        busy.delete(characterId);
+        releaseBusy(characterId);
         pump(characterId); // FIFO 继续：上一条收尾（任何相位）后立刻看下一条
       })
       .catch(() => {
-        busy.delete(characterId);
+        releaseBusy(characterId);
         pump(characterId);
       });
   };
@@ -1672,14 +2016,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             if (draft !== null) {
               const awaiting = manager.requestApproval(task.id, draft);
               if (awaiting) {
-                awaitingTasks.set(task.id, {
+                const entry: AwaitingEntry = {
                   task: awaiting,
                   character,
                   kind,
                   sessionId,
                   referenceBlock: references.block,
                   workspaceLease,
-                });
+                  workspaceLeaseRef: null, // 首轮租约还在内存里，不必绕登记处找回
+                  prompt: task.prompt,
+                  plan: awaiting.plan ?? draft,
+                };
+                awaitingTasks.set(task.id, entry);
+                // @since task_249：挂起形成的**同一拍**把续段上下文落盘 ⇒ 跨重启可续办。
+                saveContinuationRecord(entry);
                 // 会话埋点（@since v3.46，task_105）：关键节点二 —— 计划待批准（门在等人裁决）。
                 recorder.step(task.id, '计划待批准', draft);
                 return 'awaiting';
@@ -1756,13 +2106,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   const runContinuationInner = async (entry: AwaitingEntry): Promise<void> => {
     const { task, character, kind, sessionId } = entry;
-    const plan = task.plan ?? '';
+    // @since task_249：租约先找回来（首轮那条在内存里；重启后从 task-workspaces 登记处找回）。
+    //   找不回 ⇒ **诚实失败**（绝不换目录 / 换分支地跑，那不是等价续段）。
+    const resolution = await resolveContinuationLease(entry);
+    if (!resolution.ok) {
+      logger(`[task-service] 审批续段无法恢复（${task.id}）：${resolution.reason}`);
+      manager.failTask(task.id, `审批续段无法恢复：${resolution.reason}`);
+      return;
+    }
+    const lease = resolution.lease;
+    // 计划全文与原指令都取**持久记录**里的那份（重启后不靠 core 快照拼凑）。
+    const plan = entry.plan;
+    const resumeTask: CharacterTask = { ...task, prompt: entry.prompt };
     const prompt =
       sessionId !== null
         ? TASK_APPROVAL_RESUME_PROMPT
         : buildResumedTaskPrompt(
             character,
-            task,
+            resumeTask,
             plan,
             // 丢 session 的重讲 = 首发语义重建（task_053）：同样附战场现状块。
             resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
@@ -1773,7 +2134,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
           );
     let output = '';
-    const cwd = entry.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     try {
       const transport = transportFor(kind);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
@@ -1784,7 +2145,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
-        executionEnvironment: entry.workspaceLease?.executionEnvironment ?? {},
+        executionEnvironment: lease?.executionEnvironment ?? {},
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1795,8 +2156,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
-          if (entry.workspaceLease) {
-            const settledOutput = await settleCompletedTaskWorkspace(task, entry.workspaceLease, fullText, cwd);
+          if (lease) {
+            const settledOutput = await settleCompletedTaskWorkspace(task, lease, fullText, cwd);
             if (settledOutput === null) return;
             fullText = settledOutput;
           }
@@ -1819,18 +2180,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, entry.workspaceLease);
+          await failTaskWithRescue(task, taskErrorText(event.code, event.message), cwd, lease);
           return;
         }
         // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
       }
       recorder.outputTail(task.id, output);
-      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, entry.workspaceLease);
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, lease);
     } catch (error) {
       recorder.outputTail(task.id, output);
-      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, entry.workspaceLease);
+      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, lease);
     } finally {
-      busy.delete(task.characterId);
+      releaseBusy(task.characterId);
       pump(task.characterId);
     }
   };
@@ -1843,6 +2204,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     start: (): (() => void) => {
       if (stop) return stop;
       const off = onWorldEvent(handleEvent);
+      // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
+      //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
+      //   后续入口（enqueue / approve / isBusy）会再水合。
+      hydrateAwaitingEntries();
       stop = () => {
         off();
         stop = null;
@@ -1850,7 +2215,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return stop;
     },
 
-    isBusy: (characterId: string): boolean => busy.has(characterId),
+    isBusy: (characterId: string): boolean => {
+      // @since task_249：观察口也是水合入口 —— 恢复中的审批必须先占住角色。
+      hydrateAwaitingEntries();
+      return busy.has(characterId);
+    },
 
     queueLength: (characterId: string): number => queues.get(characterId)?.length ?? 0,
 

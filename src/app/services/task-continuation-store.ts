@@ -24,6 +24,7 @@
  */
 
 import type { AgentKind } from '../../core/types';
+import { isBindableAgentKind } from '../../core/types';
 
 import type { TaskWorkspaceLeaseRef } from './task-workspace-lifecycle';
 
@@ -99,14 +100,13 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-/** 租约引用的形状校验（目录 / 分支 / 基点必填；进程环境可缺省）。 */
+/** 租约引用的形状校验（目录 / 分支 / 基点 / 进程环境必填；租约的 taskId 另与记录对齐）。 */
 function validLeaseRef(value: unknown): value is TaskWorkspaceLeaseRef {
   if (!isPlainObject(value)) return false;
   if (!nonEmptyString(value.taskId)) return false;
   if (!nonEmptyString(value.directory)) return false;
   if (!nonEmptyString(value.branch)) return false;
   if (!nonEmptyString(value.baseCommit)) return false;
-  if (value.executionEnvironment === undefined || value.executionEnvironment === null) return true;
   if (!isPlainObject(value.executionEnvironment)) return false;
   const env = value.executionEnvironment;
   if (env.dataDir !== undefined && typeof env.dataDir !== 'string') return false;
@@ -121,6 +121,9 @@ function validLeaseRef(value: unknown): value is TaskWorkspaceLeaseRef {
  *   - 未知版本 → 「未知版本：N」
  *   - 缺字段   → 「缺少字段：kind」
  *   - 形状不对 → 「字段 kind 不是字符串」
+ *
+ * @param taskId **文件名推导**的 taskId（写出去时文件名就是它 ⇒ 它是这条记录的唯一真相）。
+ *   记录正文里的 taskId 必须与它一致：不一致 = 这份文件被改名 / 被塞进了别人的位置 ⇒ 损坏。
  */
 export function parseTaskContinuationEntry(taskId: string, raw: unknown): TaskContinuationEntry {
   if (!isPlainObject(raw)) {
@@ -159,6 +162,19 @@ export function parseTaskContinuationEntry(taskId: string, raw: unknown): TaskCo
   if (!nonEmptyString(raw.kind)) {
     return { status: 'invalid', taskId, reason: '字段 kind 为空' };
   }
+  // kind 必须是**真实词表**里的 agent 种类：续段要按它选执行器，
+  // 认不出来的字符串拼不出等价续段 ⇒ 宁可诚实失败，也不"随便找个 agent 跑"。
+  if (!isBindableAgentKind(raw.kind)) {
+    return { status: 'invalid', taskId, reason: `字段 kind 不是合法的 agent 种类：${raw.kind}` };
+  }
+  // 正文 taskId 必须与文件名一致（文件名 = 写出去时的唯一真相）。
+  if (raw.taskId !== taskId) {
+    return {
+      status: 'invalid',
+      taskId,
+      reason: `记录 taskId 与文件名不一致：${raw.taskId} ≠ ${taskId}`,
+    };
+  }
   if (raw.sessionId !== null && typeof raw.sessionId !== 'string') {
     return { status: 'invalid', taskId, reason: '字段 sessionId 不是字符串或 null' };
   }
@@ -172,6 +188,15 @@ export function parseTaskContinuationEntry(taskId: string, raw: unknown): TaskCo
   if (raw.workspaceLeaseRef !== null && raw.workspaceLeaseRef !== undefined) {
     if (!validLeaseRef(raw.workspaceLeaseRef)) {
       return { status: 'invalid', taskId, reason: '字段 workspaceLeaseRef 形状不合法' };
+    }
+    // 租约引用的 taskId 必须与记录同一条：租约是"这条任务的那个 worktree"，
+    // 指到别的任务上 = 恢复出来的目录不是这条任务的工作区 ⇒ 不能续发。
+    if ((raw.workspaceLeaseRef as TaskWorkspaceLeaseRef).taskId !== raw.taskId) {
+      return {
+        status: 'invalid',
+        taskId,
+        reason: '字段 workspaceLeaseRef 的 taskId 与记录不一致',
+      };
     }
   }
   const record: TaskContinuationRecord = {
