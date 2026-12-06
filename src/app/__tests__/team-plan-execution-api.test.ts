@@ -56,6 +56,7 @@ const executeBody = {
   instanceId: INSTANCE,
   driverId: DRIVER,
   idempotencyKey: 'api_request_once',
+  allowedPaths: ['src/app'],
 };
 
 function result(input: TeamPlanExecuteInput): TeamPlanExecutionResult {
@@ -110,6 +111,9 @@ test('execute 未知字段与坏确认形状真实 400，service 零调用', asy
       { ...executeBody, prompt: '不得注入执行正文' },
       { ...executeBody, confirmed: false },
       { ...executeBody, idempotencyKey: 'contains spaces' },
+      { ...executeBody, allowedPaths: 'src/app' },
+      { ...executeBody, allowedPaths: ['src/app', 1] },
+      { confirmed: true, instanceId: INSTANCE, driverId: DRIVER, idempotencyKey: 'missing_scope' },
       [],
     ]) {
       const response = await fetch(`${harness.base}/team_plan_api_execution/execute`, {
@@ -119,6 +123,21 @@ test('execute 未知字段与坏确认形状真实 400，service 零调用', asy
       expect(await response.json()).toMatchObject({ success: false, code: 'bad-request' });
     }
     expect(execute).not.toHaveBeenCalled();
+  } finally {
+    await harness.close();
+  }
+});
+
+test('同键写范围冲突映射 409', async () => {
+  const harness = await startHarness({
+    execute: async () => { throw new TeamPlanExecutionError('write-scope-conflict', 'allowedPaths 必须一致'); },
+  });
+  try {
+    const response = await fetch(`${harness.base}/team_plan_api_execution/execute`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(executeBody),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ success: false, code: 'write-scope-conflict' });
   } finally {
     await harness.close();
   }

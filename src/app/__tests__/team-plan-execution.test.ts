@@ -1,5 +1,6 @@
 import { resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
+import { createSessionManager, type SessionEvent } from '../../core/session';
 import { createStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type { CharacterView, UnitView } from '../../core/types';
@@ -11,7 +12,9 @@ import {
   createTaskService,
   TEAM_PLAN_EVALUATION_TASK_PREFIX,
 } from '../services/task-service';
-import type { TaskWorkspaceLease } from '../services/task-workspace-lifecycle';
+import type { TaskDeliveryReview } from '../services/task-delivery';
+import type { TaskPersistRecord } from '../services/task-service';
+import type { TaskWorkspaceLease, TaskWorkspaceSettleInput } from '../services/task-workspace-lifecycle';
 import { createTeamPlanService } from '../services/team-plan';
 import {
   createTeamPlanExecutionService,
@@ -29,19 +32,50 @@ function unit(id: string, characterId: string): UnitView {
   return { id, name: id, status: 'idle', missionId: null, power: 1, characterId };
 }
 
+function deliveryReview(taskId: string, failureCode: 'write_scope_violation' | 'verification_failed' | null = null): TaskDeliveryReview {
+  const failed = failureCode !== null;
+  return {
+    status: failed ? 'failed' : 'passed',
+    failureCode,
+    auditPath: `/real/artifacts/${taskId}/delivery.json`,
+    audit: {
+      version: 1,
+      taskId,
+      status: failed ? 'failed' : 'passed',
+      failureCode,
+      baseCommit: 'a'.repeat(40),
+      headCommit: 'b'.repeat(40),
+      changes: failed && failureCode === 'write_scope_violation' ? ['.long-run-agent/forbidden'] : ['src/app/result.ts'],
+      verificationCommands: ['git diff --check'],
+      verification: [{
+        command: 'git diff --check', cwd: `/real/worktrees/${taskId}`,
+        exitCode: failureCode === 'verification_failed' ? 1 : 0,
+        timedOut: false, durationMs: 1, stdout: failed ? '' : 'ok', stderr: failed ? 'failed' : '',
+      }],
+      writeScope: {
+        status: failureCode === 'write_scope_violation' ? 'failed' : 'passed',
+        allowedPaths: ['src/app'], forbiddenPaths: ['.long-run-agent', 'package-lock.json'],
+        violations: failureCode === 'write_scope_violation' ? ['.long-run-agent/forbidden'] : [],
+      },
+      auditPath: `/real/artifacts/${taskId}/delivery.json`,
+      startedAt: '2026-12-06T00:00:00.000Z', endedAt: '2026-12-06T00:00:01.000Z',
+    },
+  };
+}
+
 function lease(taskId: string): TaskWorkspaceLease {
   return {
     cwd: `/real/worktrees/${taskId}`,
     branch: `stratix/${taskId}`,
     baseCommit: 'a'.repeat(40),
     executionEnvironment: {},
-    reviewDelivery: async () => null,
+    reviewDelivery: async () => deliveryReview(taskId),
     settle: async () => ({
       directory: `/real/worktrees/${taskId}`,
       branch: `stratix/${taskId}`,
       headCommit: 'b'.repeat(40),
       retained: true,
-      artifactDirectory: null,
+      artifactDirectory: `/real/artifacts/${taskId}`,
     }),
   };
 }
@@ -52,6 +86,10 @@ interface HarnessOptions {
   readonly omitImplementer?: boolean;
   readonly failWorkspaceOnce?: boolean;
   readonly holdImplementation?: boolean;
+  readonly failImplementation?: boolean;
+  readonly invalidEvaluationId?: boolean;
+  readonly deliveryFailure?: 'write_scope_violation' | 'verification_failed';
+  readonly withSessions?: boolean;
 }
 
 function makeHarness(overrides: HarnessOptions = {}) {
@@ -79,8 +117,25 @@ function makeHarness(overrides: HarnessOptions = {}) {
     store,
     createId: () => `task_real_${++taskSequence}`,
   });
+  const sessionEvents: SessionEvent[] = [];
+  let sessionSequence = 0;
+  const sessions = overrides.withSessions ? createSessionManager({
+    store,
+    createId: (prefix) => `${prefix}_${++sessionSequence}`,
+    persist: {
+      persistSession: () => undefined,
+      persistEvent: (event) => { sessionEvents.push(event); },
+    },
+  }) : undefined;
   const ordinarySpawns: string[] = [];
   const prepared: string[] = [];
+  const reviewed: string[] = [];
+  const deliveryReviews: TaskDeliveryReview[] = [];
+  const workspaceSettlements: TaskWorkspaceSettleInput[] = [];
+  const activeWorktrees = new Set<string>();
+  const persisted: TaskPersistRecord[] = [];
+  const settledTasks: TaskPersistRecord[] = [];
+  const settledMissions: TaskPersistRecord[] = [];
   let workspaceFailures = overrides.failWorkspaceOnce ? 1 : 0;
   const taskService = createTaskService({
     getState: () => store.getState(),
@@ -91,6 +146,15 @@ function makeHarness(overrides: HarnessOptions = {}) {
         yield { type: 'done' as const, exitCode: 0, text: null, sessionId: null };
       },
     }),
+    persistTask: (record) => persisted.push(record),
+    onTaskSettled: (record) => settledTasks.push(record),
+    onMissionSettled: (record) => {
+      settledMissions.push(record);
+      if (!record.missionId) return;
+      if (record.status === 'completed') missions.completeMission(record.missionId);
+      else missions.cancelMission(record.missionId);
+    },
+    ...(sessions ? { sessions } : {}),
     cwdProvider: () => '/real/project',
     workspaceLifecycle: {
       prepare: async (input) => {
@@ -99,7 +163,24 @@ function makeHarness(overrides: HarnessOptions = {}) {
           workspaceFailures -= 1;
           throw new Error('controlled worktree failure');
         }
-        return lease(input.taskId);
+        const created = lease(input.taskId);
+        activeWorktrees.add(input.taskId);
+        return {
+          ...created,
+          reviewDelivery: async () => {
+            reviewed.push(input.taskId);
+            const review = overrides.deliveryFailure
+              ? deliveryReview(input.taskId, overrides.deliveryFailure)
+              : await created.reviewDelivery();
+            if (review) deliveryReviews.push(review);
+            return review;
+          },
+          settle: async (settleInput) => {
+            workspaceSettlements.push(settleInput);
+            activeWorktrees.delete(input.taskId);
+            return created.settle(settleInput);
+          },
+        };
       },
     },
   });
@@ -110,6 +191,7 @@ function makeHarness(overrides: HarnessOptions = {}) {
     implementer: {
       run: async (input) => {
         implementationRuns.push(input);
+        if (overrides.failImplementation) throw new Error('controlled implementation failure');
         if (overrides.holdImplementation) {
           await new Promise<void>((resolve) => { releaseImplementation = resolve; });
         }
@@ -146,6 +228,7 @@ function makeHarness(overrides: HarnessOptions = {}) {
       }),
     },
     getActiveDriver: () => overrides.activeDriver === undefined ? DRIVER : overrides.activeDriver,
+    ...(overrides.invalidEvaluationId ? { createId: () => 'invalid/evaluation-id' } : {}),
   });
   const plans = createTeamPlanService({
     resolveContext: () => ({
@@ -169,10 +252,25 @@ function makeHarness(overrides: HarnessOptions = {}) {
     plans,
     execution,
     evaluations,
+    taskService,
     ordinarySpawns,
     prepared,
+    reviewed,
+    deliveryReviews,
+    workspaceSettlements,
+    activeWorktrees,
+    persisted,
+    settledTasks,
+    settledMissions,
+    sessionEvents,
     implementationRuns,
-    input: { confirmed: true as const, instanceId: INSTANCE, driverId: DRIVER, idempotencyKey: 'request_once' },
+    input: {
+      confirmed: true as const,
+      instanceId: INSTANCE,
+      driverId: DRIVER,
+      idempotencyKey: 'request_once',
+      allowedPaths: ['src/app'],
+    },
     createPlan: () => plans.create({
       goal: '交付真实团队计划执行链',
       instanceId: INSTANCE,
@@ -185,6 +283,12 @@ function makeHarness(overrides: HarnessOptions = {}) {
 }
 
 afterEach(() => resetBus());
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 12; index += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
 
 test('真实 core 全链只执行一次，子 DAG / CharacterTask / worktree / evaluation 均可读回且不双跑', async () => {
   const harness = makeHarness();
@@ -213,9 +317,19 @@ test('真实 core 全链只执行一次，子 DAG / CharacterTask / worktree / e
       characterId: 'char_worker',
       missionId: implementId,
       instanceId: INSTANCE,
-      status: 'queued',
+      status: 'running',
       idempotencyKey: `${TEAM_PLAN_EVALUATION_TASK_PREFIX}team_plan_execution:request_once`,
+      workspace: {
+        delivery: {
+          allowedPaths: ['src/app'],
+          forbiddenPaths: ['.long-run-agent', 'package-lock.json'],
+          verificationCommands: ['git diff --check'],
+        },
+      },
     });
+    expect(harness.activeWorktrees.has(task.id)).toBe(true);
+    expect(harness.reviewed).toHaveLength(0);
+    expect(harness.workspaceSettlements).toHaveLength(0);
     expect(result.workspace).toEqual({
       cwd: `/real/worktrees/${task.id}`,
       branch: `stratix/${task.id}`,
@@ -241,6 +355,155 @@ test('真实 core 全链只执行一次，子 DAG / CharacterTask / worktree / e
     expect(harness.store.getState().tasks).toHaveLength(1);
     expect(harness.evaluations.list()).toHaveLength(1);
     expect(harness.implementationRuns).toHaveLength(1);
+    expect(harness.ordinarySpawns).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test('driver approve_merge 后真实 G2 与租约收尾一次，CharacterTask/Mission 与交付证据闭环', async () => {
+  const harness = makeHarness({ withSessions: true });
+  try {
+    harness.createPlan();
+    const started = await harness.execution.execute('team_plan_execution', harness.input);
+    const taskId = started.taskId!;
+    const evaluation = harness.evaluations.getForTask(taskId)!;
+    const completed = await harness.evaluations.decide(evaluation.loopId, {
+      driverId: DRIVER,
+      decision: 'approve_merge',
+      summary: '真实验证与复核通过，批准交付',
+    });
+    expect(completed.status).toBe('completed');
+    await Promise.all([
+      harness.taskService.settleEvaluationTask(taskId, 'completed', 'duplicate terminal notification'),
+      harness.taskService.settleEvaluationTask(taskId, 'completed', 'duplicate terminal notification'),
+    ]);
+    await flush();
+
+    const task = harness.store.getState().tasks?.find((item) => item.id === taskId)!;
+    expect(task.status).toBe('completed');
+    expect(task.output).toContain(`commit ${'b'.repeat(40)}`);
+    expect(task.output).toContain(`/real/artifacts/${taskId}`);
+    expect(harness.reviewed).toEqual([taskId]);
+    expect(harness.workspaceSettlements).toHaveLength(1);
+    expect(harness.workspaceSettlements[0]?.outcome).toBe('completed');
+    expect(harness.workspaceSettlements[0]?.sessionLog).toContain('output_tail');
+    expect(harness.workspaceSettlements[0]?.sessionLog).toContain('completed');
+    expect(harness.activeWorktrees.size).toBe(0);
+    expect(harness.settledTasks).toHaveLength(1);
+    expect(harness.settledTasks[0]).toMatchObject({ id: taskId, status: 'completed' });
+    expect(harness.deliveryReviews).toEqual([
+      expect.objectContaining({
+        status: 'passed',
+        auditPath: `/real/artifacts/${taskId}/delivery.json`,
+        audit: expect.objectContaining({ headCommit: 'b'.repeat(40), changes: ['src/app/result.ts'] }),
+      }),
+    ]);
+    expect(harness.settledMissions).toEqual([
+      expect.objectContaining({ id: taskId, missionId: started.childMissionIds.implement, status: 'completed' }),
+    ]);
+    expect(harness.store.getState().missions.find((mission) => mission.id === started.childMissionIds.implement)?.phase)
+      .toBe('done');
+    const taskSession = harness.store.getState().sessions?.find((session) =>
+      session.kind === 'task_run' && session.refId === taskId);
+    const missionSession = harness.store.getState().sessions?.find((session) =>
+      session.kind === 'mission_run' && session.refId === started.childMissionIds.implement);
+    expect(taskSession?.status).toBe('closed');
+    expect(missionSession?.status).toBe('closed');
+    expect(harness.sessionEvents.filter((event) => event.sessionId === taskSession?.id).map((event) => event.type))
+      .toEqual(['created', 'task_started', 'step', 'step', 'output_tail', 'completed', 'closed']);
+    expect(harness.sessionEvents.filter((event) => event.sessionId === missionSession?.id).map((event) => event.type))
+      .toEqual(['created', 'closed']);
+    expect(harness.persisted.filter((record) => record.id === taskId && record.status === 'completed')).toHaveLength(1);
+    expect(harness.ordinarySpawns).toHaveLength(0);
+    expect(harness.implementationRuns).toHaveLength(1);
+  } finally {
+    harness.close();
+  }
+});
+
+test('needs_human 由 persist 订阅驱动失败收尾，保留 evaluation 证据且普通 implementer 仍为零', async () => {
+  const harness = makeHarness({ failImplementation: true });
+  try {
+    harness.createPlan();
+    const result = await harness.execution.execute('team_plan_execution', harness.input);
+    expect(result.evaluation?.status).toBe('needs_human');
+    await flush();
+    const task = harness.store.getState().tasks?.find((item) => item.id === result.taskId)!;
+    expect(task.status).toBe('failed');
+    expect(task.output).toContain('controlled implementation failure');
+    expect(harness.evaluations.getForTask(task.id)?.humanAction?.reason).toBe('implementation_failed');
+    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.reviewed).toHaveLength(0);
+    expect(harness.activeWorktrees.size).toBe(0);
+    expect(harness.settledTasks).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
+    expect(harness.settledMissions).toHaveLength(1);
+    expect(harness.ordinarySpawns).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test('halted 同样经订阅 settle 为 CharacterTask failed，不遗留 active worktree', async () => {
+  const harness = makeHarness({ holdImplementation: true });
+  try {
+    harness.createPlan();
+    const starting = harness.execution.execute('team_plan_execution', harness.input);
+    await flush();
+    const task = harness.store.getState().tasks?.[0]!;
+    expect(task.status).toBe('running');
+    expect(harness.activeWorktrees.has(task.id)).toBe(true);
+    expect(harness.evaluations.haltForTask(task.id)?.status).toBe('halted');
+    const result = await starting;
+    expect(result.evaluation?.status).toBe('halted');
+    await flush();
+    expect(harness.store.getState().tasks?.[0]?.status).toBe('failed');
+    expect(harness.store.getState().tasks?.[0]?.output).toContain('用户一键 halt');
+    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.activeWorktrees.size).toBe(0);
+    expect(harness.settledTasks).toHaveLength(1);
+    expect(harness.ordinarySpawns).toHaveLength(0);
+  } finally {
+    harness.releaseImplementation();
+    harness.close();
+  }
+});
+
+test.each(['write_scope_violation', 'verification_failed'] as const)('evaluation completed 但 G2 %s 时 CharacterTask 必须 failed', async (deliveryFailure) => {
+  const harness = makeHarness({ deliveryFailure });
+  try {
+    harness.createPlan();
+    const result = await harness.execution.execute('team_plan_execution', harness.input);
+    const evaluation = harness.evaluations.getForTask(result.taskId!)!;
+    await harness.evaluations.decide(evaluation.loopId, {
+      driverId: DRIVER, decision: 'approve_merge', summary: '批准进入交付门',
+    });
+    await flush();
+    const task = harness.store.getState().tasks?.find((item) => item.id === result.taskId)!;
+    expect(task.status).toBe('failed');
+    expect(task.output).toContain(deliveryFailure === 'write_scope_violation' ? '写范围越界' : '交付验证失败');
+    expect(harness.reviewed).toEqual([task.id]);
+    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.settledTasks).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
+    expect(harness.activeWorktrees.size).toBe(0);
+    expect(harness.ordinarySpawns).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test('evaluation 启动失败走失败 rescue/settle，不留 running 或 active 租约', async () => {
+  const harness = makeHarness({ invalidEvaluationId: true });
+  try {
+    harness.createPlan();
+    const result = await harness.execution.execute('team_plan_execution', harness.input);
+    expect(result).toMatchObject({ status: 'failed', failedStep: 'start-evaluation' });
+    await flush();
+    expect(harness.store.getState().tasks?.[0]).toMatchObject({ status: 'failed' });
+    expect(harness.store.getState().tasks?.[0]?.output).toContain('evaluation 启动失败');
+    expect(harness.workspaceSettlements).toEqual([{ outcome: 'failed', sessionLog: '' }]);
+    expect(harness.activeWorktrees.size).toBe(0);
+    expect(harness.evaluations.list()).toHaveLength(0);
     expect(harness.ordinarySpawns).toHaveLength(0);
   } finally {
     harness.close();
@@ -285,6 +548,8 @@ test('阶段失败保留真实上游进度，同幂等键恢复不重复创建�
     expect(failed.steps.find((step) => step.key === 'decompose-children')?.executed).toBe(true);
     expect(harness.evaluations.list()).toHaveLength(0);
     expect(harness.ordinarySpawns).toHaveLength(0);
+    expect(harness.store.getState().tasks?.[0]?.status).toBe('queued');
+    expect(harness.workspaceSettlements).toHaveLength(0);
 
     const resumed = await harness.execution.execute('team_plan_execution', harness.input);
     expect(resumed.status).toBe('succeeded');
@@ -295,8 +560,69 @@ test('阶段失败保留真实上游进度，同幂等键恢复不重复创建�
     expect(harness.store.getState().tasks).toHaveLength(1);
     expect(harness.evaluations.list()).toHaveLength(1);
     expect(harness.prepared).toEqual([failed.taskId, failed.taskId]);
+    expect(harness.store.getState().tasks?.[0]?.status).toBe('running');
+    expect(harness.activeWorktrees.has(failed.taskId!)).toBe(true);
     expect(harness.implementationRuns).toHaveLength(1);
     expect(harness.ordinarySpawns).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test.each([
+  { allowedPaths: [] as string[] },
+  { allowedPaths: ['.'] },
+  { allowedPaths: ['../outside'] },
+  { allowedPaths: ['/absolute/path'] },
+  { allowedPaths: ['src\\app'] },
+])('非法 allowedPaths $allowedPaths 在任何 core 写入前拒绝', async ({ allowedPaths }) => {
+  const harness = makeHarness();
+  try {
+    harness.createPlan();
+    await expect(Promise.resolve().then(() => harness.execution.execute('team_plan_execution', {
+      ...harness.input,
+      allowedPaths,
+    }))).rejects.toMatchObject({ code: 'invalid-delivery-contract' });
+    expect(harness.store.getState().missions).toHaveLength(0);
+    expect(harness.store.getState().tasks).toHaveLength(0);
+    expect(harness.prepared).toHaveLength(0);
+    expect(harness.evaluations.list()).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test('绕过 HTTP 直接调用 service 时，非数组 allowedPaths 也在 core 零写入前拒绝', async () => {
+  const harness = makeHarness();
+  try {
+    harness.createPlan();
+    await expect(Promise.resolve().then(() => harness.execution.execute('team_plan_execution', {
+      ...harness.input,
+      allowedPaths: 'src/app' as unknown as string[],
+    }))).rejects.toMatchObject({ code: 'invalid-delivery-contract' });
+    expect(harness.store.getState().missions).toHaveLength(0);
+    expect(harness.store.getState().tasks).toHaveLength(0);
+  } finally {
+    harness.close();
+  }
+});
+
+test('同一计划 journal 绑定首次写范围，同键冲突不重复创建任何实体', async () => {
+  const harness = makeHarness();
+  try {
+    harness.createPlan();
+    const first = await harness.execution.execute('team_plan_execution', harness.input);
+    await expect(Promise.resolve().then(() => harness.execution.execute('team_plan_execution', {
+      ...harness.input,
+      allowedPaths: ['src/other'],
+    }))).rejects.toMatchObject({ code: 'write-scope-conflict' });
+    const repeated = await harness.execution.execute('team_plan_execution', harness.input);
+    expect(repeated).toEqual(first);
+    expect(harness.store.getState().missions).toHaveLength(5);
+    expect(harness.store.getState().tasks).toHaveLength(1);
+    expect(harness.evaluations.list()).toHaveLength(1);
+    expect(harness.prepared).toEqual([first.taskId]);
+    expect(harness.implementationRuns).toHaveLength(1);
   } finally {
     harness.close();
   }

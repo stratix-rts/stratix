@@ -46,7 +46,7 @@ function parseCreateBody(req: Request): { readonly error: string } | { readonly 
   return { body: record };
 }
 
-const ALLOWED_EXECUTE_FIELDS = new Set(['confirmed', 'instanceId', 'driverId', 'idempotencyKey']);
+const ALLOWED_EXECUTE_FIELDS = new Set(['confirmed', 'instanceId', 'driverId', 'idempotencyKey', 'allowedPaths']);
 
 export function createTeamPlanRoutes(
   service: TeamPlanService | null,
@@ -113,8 +113,10 @@ export function createTeamPlanRoutes(
     }
     if (record.confirmed !== true || typeof record.instanceId !== 'string'
       || typeof record.driverId !== 'string' || typeof record.idempotencyKey !== 'string'
-      || !/^[A-Za-z0-9_-]{1,128}$/.test(record.idempotencyKey)) {
-      bad(res, 'confirmed=true, instanceId, driverId and a bounded idempotencyKey are required');
+      || !/^[A-Za-z0-9_-]{1,128}$/.test(record.idempotencyKey)
+      || !Array.isArray(record.allowedPaths)
+      || record.allowedPaths.some((path) => typeof path !== 'string')) {
+      bad(res, 'confirmed=true, instanceId, driverId, a bounded idempotencyKey and string[] allowedPaths are required');
       return;
     }
     try {
@@ -123,12 +125,14 @@ export function createTeamPlanRoutes(
         instanceId: record.instanceId,
         driverId: record.driverId,
         idempotencyKey: record.idempotencyKey,
+        allowedPaths: record.allowedPaths,
       });
       res.json({ success: true, data: result });
     } catch (error) {
       if (error instanceof TeamPlanExecutionError) {
         const status = error.code === 'not-found' ? 404
-          : error.code === 'execution-in-progress' || error.code === 'idempotency-key-conflict' ? 409 : 400;
+          : error.code === 'execution-in-progress' || error.code === 'idempotency-key-conflict'
+            || error.code === 'write-scope-conflict' ? 409 : 400;
         res.status(status).json({ success: false, error: error.message, code: error.code });
         return;
       }

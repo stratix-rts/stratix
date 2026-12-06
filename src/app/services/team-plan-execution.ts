@@ -1,22 +1,32 @@
-import { isMissionUnlocked, type MissionPriority } from '@stratix/task-engine';
+import {
+  isMissionUnlocked,
+  normalizeTaskDeliveryContract,
+  type MissionPriority,
+} from '@stratix/task-engine';
 
 import type { MissionManager } from '../../core/mission';
 import { scopeOf } from '../../core/project/entity-scope';
 import type { TaskManager } from '../../core/task';
 import type { WorldState } from '../../core/types';
 
-import type { EvalOptimizeLoopService, EvalOptimizeWorkspace } from './eval-optimize-loop';
+import type {
+  EvalOptimizeLoopService,
+  EvalOptimizeLoopState,
+  EvalOptimizeWorkspace,
+} from './eval-optimize-loop';
 import { TEAM_PLAN_EVALUATION_TASK_PREFIX, type TaskService } from './task-service';
 import type { TeamPlan, TeamPlanService } from './team-plan';
 
 export const MAX_TEAM_PLAN_EXECUTION_JOURNALS = 64;
 const MAX_EXECUTION_ERROR_LENGTH = 2_000;
+const TEAM_PLAN_EVALUATION_FORBIDDEN_PATHS = ['.long-run-agent', 'package-lock.json'] as const;
 
 export interface TeamPlanExecuteInput {
   readonly confirmed: true;
   readonly instanceId: string;
   readonly driverId: string;
   readonly idempotencyKey: string;
+  readonly allowedPaths: readonly string[];
 }
 
 export type TeamPlanExecutionErrorCode =
@@ -31,6 +41,8 @@ export type TeamPlanExecutionErrorCode =
   | 'execution-unavailable'
   | 'execution-in-progress'
   | 'idempotency-key-conflict'
+  | 'write-scope-conflict'
+  | 'invalid-delivery-contract'
   | 'journal-capacity-exceeded';
 
 export class TeamPlanExecutionError extends Error {
@@ -73,6 +85,7 @@ interface ExecutionJournalStep {
 interface ExecutionJournal {
   readonly planId: string;
   readonly idempotencyKey: string;
+  readonly allowedPaths: readonly string[];
   readonly steps: ExecutionJournalStep[];
   readonly ids: Record<string, string>;
   taskId: string | null;
@@ -88,8 +101,11 @@ export interface TeamPlanExecutionServiceOptions {
   readonly plans: Pick<TeamPlanService, 'get'>;
   readonly missions: Pick<MissionManager, 'createMission' | 'decomposeMission' | 'decideMission'>;
   readonly tasks: Pick<TaskManager, 'assignTask'>;
-  readonly taskService: Pick<TaskService, 'prepareEvaluationWorkspace'> | null;
-  readonly evaluations: Pick<EvalOptimizeLoopService, 'start' | 'getForTask'>;
+  readonly taskService: Pick<
+    TaskService,
+    'prepareEvaluationWorkspace' | 'startEvaluationTask' | 'settleEvaluationTask'
+  > | null;
+  readonly evaluations: Pick<EvalOptimizeLoopService, 'start' | 'getForTask' | 'subscribe'>;
   readonly getState: () => Pick<WorldState, 'activeInstanceId' | 'characters' | 'units' | 'missions' | 'tasks'>;
   readonly getActiveDriver: (instanceId: string) => string | null;
 }
@@ -118,11 +134,41 @@ function evaluationBody(plan: TeamPlan): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
+function evaluationTaskOutput(state: EvalOptimizeLoopState): string {
+  const attempt = state.attempts[state.attempts.length - 1];
+  const lines = [
+    `TeamPlan evaluation ${state.loopId}: ${state.status}`,
+    attempt?.implementation ? `实施摘要：${attempt.implementation.summary}` : null,
+    attempt?.review ? `复核摘要：${attempt.review.summary}` : null,
+    state.humanAction ? `人工处理：${state.humanAction.summary}` : null,
+    state.status === 'halted' ? state.audit[state.audit.length - 1]?.summary ?? 'evaluation 已停止' : null,
+  ];
+  return lines.filter((line): line is string => Boolean(line)).join('\n');
+}
+
 export function createTeamPlanExecutionService(
   options: TeamPlanExecutionServiceOptions,
 ): TeamPlanExecutionService {
   const journals = new Map<string, ExecutionJournal>();
-  const flights = new Map<string, { readonly idempotencyKey: string; readonly promise: Promise<TeamPlanExecutionResult> }>();
+  const flights = new Map<string, {
+    readonly idempotencyKey: string;
+    readonly allowedPaths: readonly string[];
+    readonly promise: Promise<TeamPlanExecutionResult>;
+  }>();
+
+  options.evaluations.subscribe((state) => {
+    const journal = [...journals.values()].find((item) => item.taskId === state.taskId);
+    if (!journal) return;
+    journal.evaluation = { loopId: state.loopId, status: state.status };
+    if (state.status !== 'completed' && state.status !== 'needs_human' && state.status !== 'halted') return;
+    const taskId = journal.taskId;
+    if (!taskId || !options.taskService) return;
+    void options.taskService.settleEvaluationTask(
+      taskId,
+      state.status === 'completed' ? 'completed' : 'failed',
+      evaluationTaskOutput(state),
+    ).catch(() => undefined);
+  });
 
   const resultOf = (journal: ExecutionJournal): TeamPlanExecutionResult => {
     const childMissionIds: Record<string, string> = {};
@@ -280,8 +326,8 @@ export function createTeamPlanExecutionService(
             branch: `stratix/team-plan-${plan.planId}`,
             retain: true,
             delivery: {
-              allowedPaths: [],
-              forbiddenPaths: [],
+              allowedPaths: [...journal.allowedPaths],
+              forbiddenPaths: [...TEAM_PLAN_EVALUATION_FORBIDDEN_PATHS],
               verificationCommands: plan.guardrails.verificationCommands,
             },
           },
@@ -313,22 +359,32 @@ export function createTeamPlanExecutionService(
       currentStep = 'start-evaluation';
       currentKey = null;
       if (!step('start-evaluation').executed) {
-        const existing = options.evaluations.getForTask(task.id);
-        const started = existing ?? await options.evaluations.start({
-          taskId: task.id,
-          instanceId: plan.instanceId,
-          prompt,
-          implementerId: String(evaluation.implementerId),
-          reviewerId: String(evaluation.reviewerId),
-          workspace,
-          verificationCommands: plan.guardrails.verificationCommands,
-          maxAttempts: plan.guardrails.maxAttempts,
-          timeoutMs: plan.guardrails.timeoutMs,
-          maxOutputEvents: plan.guardrails.maxOutputEvents,
-        });
-        journal.evaluation = { loopId: started.loopId, status: started.status };
-        step('start-evaluation').executed = true;
-        step('start-evaluation').entityIds = [started.loopId];
+        try {
+          await options.taskService!.startEvaluationTask(task.id);
+          const existing = options.evaluations.getForTask(task.id);
+          const started = existing ?? await options.evaluations.start({
+            taskId: task.id,
+            instanceId: plan.instanceId,
+            prompt,
+            implementerId: String(evaluation.implementerId),
+            reviewerId: String(evaluation.reviewerId),
+            workspace,
+            verificationCommands: plan.guardrails.verificationCommands,
+            maxAttempts: plan.guardrails.maxAttempts,
+            timeoutMs: plan.guardrails.timeoutMs,
+            maxOutputEvents: plan.guardrails.maxOutputEvents,
+          });
+          journal.evaluation = { loopId: started.loopId, status: started.status };
+          step('start-evaluation').executed = true;
+          step('start-evaluation').entityIds = [started.loopId];
+        } catch (error) {
+          await options.taskService!.settleEvaluationTask(
+            task.id,
+            'failed',
+            `evaluation 启动失败：${describe(error)}`,
+          ).catch(() => undefined);
+          throw error;
+        }
       }
       journal.succeeded = true;
       return resultOf(journal);
@@ -340,10 +396,28 @@ export function createTeamPlanExecutionService(
   return {
     execute(planId, input): Promise<TeamPlanExecutionResult> {
       const plan = preflight(planId, input);
+      let allowedPaths: readonly string[];
+      try {
+        if (!Array.isArray(input.allowedPaths) || input.allowedPaths.some((path) => typeof path !== 'string')) {
+          throw new Error('allowedPaths 必须是字符串数组');
+        }
+        allowedPaths = normalizeTaskDeliveryContract({
+          allowedPaths: [...input.allowedPaths],
+          forbiddenPaths: [...TEAM_PLAN_EVALUATION_FORBIDDEN_PATHS],
+          verificationCommands: plan.guardrails.verificationCommands,
+        }).allowedPaths;
+      } catch (error) {
+        throw new TeamPlanExecutionError('invalid-delivery-contract', describe(error));
+      }
+      const sameScope = (left: readonly string[]): boolean =>
+        JSON.stringify(left) === JSON.stringify(allowedPaths);
       const flight = flights.get(planId);
       if (flight) {
         if (flight.idempotencyKey !== input.idempotencyKey) {
           throw new TeamPlanExecutionError('execution-in-progress', `团队计划 ${planId} 正在执行`);
+        }
+        if (!sameScope(flight.allowedPaths)) {
+          throw new TeamPlanExecutionError('write-scope-conflict', '同一幂等键的 allowedPaths 必须一致');
         }
         return flight.promise;
       }
@@ -351,6 +425,9 @@ export function createTeamPlanExecutionService(
       if (journal && journal.idempotencyKey !== input.idempotencyKey) {
         throw new TeamPlanExecutionError('idempotency-key-conflict',
           `团队计划 ${planId} 已使用另一个幂等键，拒绝重复创建实体`);
+      }
+      if (journal && !sameScope(journal.allowedPaths)) {
+        throw new TeamPlanExecutionError('write-scope-conflict', '同一幂等键的 allowedPaths 必须一致');
       }
       if (!journal) {
         if (journals.size >= MAX_TEAM_PLAN_EXECUTION_JOURNALS) {
@@ -365,6 +442,7 @@ export function createTeamPlanExecutionService(
         journal = {
           planId,
           idempotencyKey: input.idempotencyKey,
+          allowedPaths,
           steps: keys.map((key) => ({ key, executed: false, entityIds: [] })),
           ids: {},
           taskId: null,
@@ -379,7 +457,7 @@ export function createTeamPlanExecutionService(
       }
       if (journal.succeeded) return Promise.resolve(resultOf(journal));
       const promise = run(plan, journal).finally(() => flights.delete(planId));
-      flights.set(planId, { idempotencyKey: input.idempotencyKey, promise });
+      flights.set(planId, { idempotencyKey: input.idempotencyKey, allowedPaths, promise });
       return promise;
     },
   };
