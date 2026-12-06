@@ -649,6 +649,30 @@ export function loadRunningTasks(
 }
 
 /**
+ * 读某副本内全部 queued 任务（@since task_255：孤儿排队任务对账用）。
+ *
+ * 与 `loadRunningTasks` **同构**：同一列清单、同一副本口径（`instanceScopeWhere`）、
+ *   同一 `toPersistedTaskRecord` 映射，只换 WHERE 里的状态词与 ORDER BY。
+ * why 单独一个读口而不是给 `loadRunningTasks` 加参数：两个对账件的语义独立
+ *   （running = 执行进程已消失；queued = 角色/副本已消失），口径一旦合并就会漂移。
+ */
+export function loadQueuedTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {}
+): PersistedTaskRecord[] {
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status = 'queued'${scope.sql}
+       ORDER BY created_at, id`
+    )
+    .all(...scope.params) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/**
  * 按角色×状态聚合统计（@since v3.26，task_050）：SQL GROUP BY character_id, status ——
  * 派发智能推荐的历史成功率（completed/(completed+failed)）与平均完成时长（completed+failed
  * 的 ended−started 均值）的数据源。一条 SQL 出全量（角色数有限、状态六枚，行数天然有界），

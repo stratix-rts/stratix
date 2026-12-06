@@ -41,6 +41,7 @@ import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { toCharacterUnit } from '../../../core/character';
 import type { EntitySnapshot } from '../../../core/store';
 import {
+  DEFAULT_INSTANCE_ID,
   MAX_SESSIONS,
   MAX_TASKS,
   type CharacterTask,
@@ -68,6 +69,7 @@ import { listSessionRecords, type PersistedSessionRecord } from './session-dao';
 import { TASK_HISTORY_LOAD_LIMIT } from './task-record';
 import {
   ensureCharacterTasksTable,
+  loadQueuedTasks,
   loadRecentTasks,
   loadRunningTasks,
   upsertTask,
@@ -259,6 +261,128 @@ export async function reconcileOrphanedTasks(
   }
 
   return { reconciled: tasks.length, taskIds: tasks.map((task) => task.id) };
+}
+
+// ============================================================================
+// 孤儿 queued 任务对账（@since task_255）
+// ============================================================================
+
+/**
+ * 排队任务的孤儿判据：**角色已不存在**（任务永远不会被派发 ⇒ 永远排不完）。
+ */
+export const ORPHAN_QUEUED_NO_CHARACTER_REASON = '排队任务对账：角色已不存在，任务未派发即作废';
+
+/**
+ * 排队任务的孤儿判据：**所属副本已不存在**（副本没了 ⇒ 派发口不在了 ⇒ 永远排不完）。
+ */
+export const ORPHAN_QUEUED_NO_INSTANCE_REASON = '排队任务对账：所属副本已不存在，任务未派发即作废';
+
+export interface OrphanQueuedReconcileOptions {
+  /**
+   * 副本范围（缺省 = **全副本**；与 running 对账同口径）。
+   */
+  readonly instanceId?: ProjectInstanceId;
+  /** 角色是否还在（注入口 —— 「角色在不在」是运行真相，存储层答不了）。 */
+  readonly characterExists: (characterId: string) => boolean;
+  /**
+   * 副本是否还登记着（注入口；缺省 = 一律当存在，**保守**）。
+   *
+   * why 缺省保守：注册表读不到不等于副本没了（读口故障 / 换机器）⇒ 误作废一条
+   *   还能派的任务比漏作废一条幽灵任务更贵（活任务被无故判死）。
+   */
+  readonly instanceExists?: (instanceId: string) => boolean;
+  /** 终态时间戳来源（测试注入）。 */
+  readonly now?: () => number;
+  /** 日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+}
+
+export interface OrphanQueuedReconcileResult {
+  /** 对账成 failed 的行数。 */
+  readonly reconciled: number;
+  /** 被对账的任务 id（审计 / 日志用）。 */
+  readonly taskIds: readonly string[];
+  /** 逐条给出作废原因（哪一条是角色没了、哪一条是副本没了）。 */
+  readonly reasons: readonly {
+    readonly taskId: string;
+    readonly reason: 'character_missing' | 'instance_missing';
+  }[];
+}
+
+/**
+ * 对账：把「角色已不存在」或「所属副本已不存在」的 **queued** 行落成既有 failed 终态。
+ *
+ * why 必须做（task_255）：启动对账只收 running 行 ⇒ 幽灵排队任务永远没人管 ——
+ *   角色的行已删、副本已删 ⇒ 永远不会有执行环来认领它 ⇒ 它永远停在 queued。
+ *
+ * 禁止事项（与 running 对账同款口径）：
+ *   1. 碰 running / awaiting_approval / completed / failed / cancelled —— **只认 queued**；
+ *   2. 新增状态词 —— 复用既有 failed 终态，原因写进 output；
+ *   3. 重新入队 / 自动重跑 —— 派发条件（角色/副本）已经不成立，重跑也是白跑；
+ *   4. 改写归属 —— `instance_id` **原样保留**（落库不改写归属，与 running 对账一致）。
+ *
+ * 幂等：第二次调用 reconciled = 0（已落 failed 的行不再是 queued）。
+ * 同步：本单没有现场保存 ⇒ 整个对账是同步的（调用方在同一个同步块里就能看到终态）。
+ */
+export function reconcileOrphanQueuedTasks(
+  db: SqliteDatabaseLike,
+  options: OrphanQueuedReconcileOptions
+): OrphanQueuedReconcileResult {
+  // 建表兜底（幂等）：开机这条路不经过读口的建表步骤，老库 / 空库也得能跑。
+  ensureCharacterTasksTable(db);
+  const tasks = loadQueuedTasks(
+    db,
+    options.instanceId === undefined ? {} : { instanceId: options.instanceId }
+  );
+  if (tasks.length === 0) return { reconciled: 0, taskIds: [], reasons: [] };
+
+  const endedAt = (options.now ?? Date.now)();
+  const taskIds: string[] = [];
+  const reasons: Array<{
+    taskId: string;
+    reason: 'character_missing' | 'instance_missing';
+  }> = [];
+
+  for (const task of tasks) {
+    let output: string;
+    let reason: 'character_missing' | 'instance_missing';
+    if (!options.characterExists(task.characterId)) {
+      // 角色没了 ⇒ 派发环认领不了它 ⇒ 未派发即作废。
+      reason = 'character_missing';
+      output = `${ORPHAN_QUEUED_NO_CHARACTER_REASON}（角色 ${task.characterId}）`;
+    } else {
+      // 归属副本按步 N2 的 COALESCE 口径取：NULL = 默认沙盒。
+      //   默认沙盒**恒视为存在**（它就是历史数据的 catch-all）⇒ 旧行永远不被误判。
+      const owner = task.instanceId ?? DEFAULT_INSTANCE_ID;
+      const ownerExists =
+        owner === DEFAULT_INSTANCE_ID
+          ? true
+          : options.instanceExists
+            ? options.instanceExists(owner)
+            : true;
+      if (ownerExists) continue; // 角色与副本都在 ⇒ **一个不碰**。
+      reason = 'instance_missing';
+      output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}（副本 ${owner}）`;
+    }
+    upsertTask(db, {
+      ...task,
+      status: 'failed',
+      output,
+      endedAt,
+    });
+    taskIds.push(task.id);
+    reasons.push({ taskId: task.id, reason });
+  }
+
+  if (taskIds.length > 0) {
+    options.logger?.(
+      `[orphan-queued-reconcile] ${taskIds.length} 条排队任务已落 failed（`
+        + reasons.map((entry) => `${entry.taskId}=${entry.reason}`).join(', ')
+        + '）'
+    );
+  }
+
+  return { reconciled: taskIds.length, taskIds, reasons };
 }
 
 // ============================================================================
