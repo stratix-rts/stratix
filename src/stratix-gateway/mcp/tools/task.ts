@@ -53,12 +53,15 @@
 //   （task_267_02 观察项 6）。包里那份是目标标题推导所在的唯一事实源。
 // why 仍然在入参侧卡住：派单方给的标题是**直接**当短标题用的，超出上限的标题在看板正面会被
 //   截成省略号 —— 那时派单方以为自己写清了、看板却只显示半句。
-import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+//
+// dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
+//   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
+import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
-import { scopeOf } from '../../../core/project/entity-scope';
+import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   normalizeTaskDriver,
@@ -505,7 +508,20 @@ export const taskAssignTool: ToolSpec = {
         hint: `先用 stratix_driver_claim 为项目 ${instanceId} 显式接管 driver=${driver}，或改用当前活跃 driver`,
       });
     }
-    if ((state.tasks ?? []).length >= MAX_TASKS) {
+    // ── 容量守门（@since task_277）：与 core 的 assignTask **同一把尺子** ──
+    // why 口径必须与 core 一致（事故：2026-12-07，重启后 MCP 派单入口全死）：
+    //   容量是「**在办任务**」的上限，不是「历史条数」的上限。终态历史由 core 在建单时
+    //   腾位子（dropSettledTasks 只丢终态，在办任务一条不丢）；前置守门若把终态历史也算进去，
+    //   命令根本发不到 core —— 而开机恢复每次都把世界态装满到上限 ⇒ 每次重启之后
+    //   MCP 派单入口都是死的，重启也解不开。
+    //   判定积木与 core 逐条同源（scopeOf(state.activeInstanceId) → filterInstanceScope →
+    //   dropSettledTasks(scoped, MAX_TASKS - 1) → kept.length >= MAX_TASKS 才算真满了），
+    //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine）。
+    //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
+    const capacityScope = scopeOf(state.activeInstanceId);
+    const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
+    const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
+    if (keptTasks.length >= MAX_TASKS) {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
       });
