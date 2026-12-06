@@ -8,6 +8,7 @@ import path from 'path';
 import {
   createEvalOptimizeLoopService,
   createMemoryEvalOptimizeLoopStore,
+  EvalOptimizeRepairableOutputError,
   type EvalOptimizeImplementInput,
   type EvalOptimizeLoopState,
   type EvalOptimizeReviewInput,
@@ -1082,4 +1083,201 @@ test('task_250：实施在途且边界不可证明时不盲重放；稳定的 ne
     expect(untouched.service.get('eval_task250')?.status).toBe(override.status);
   }
   console.log('[task_250 acceptance] unprovable-implementation 不盲重放；稳定状态 4 种零改动');
+});
+
+/** task_251：回执 repair-only —— 只修格式，不重做业务，不伪造决策。 */
+
+test('task_251：副驾回执坏 JSON 后同一 driver/同一确认点有限修复即合法，只结算一次确认', async () => {
+  const site = workspace();
+  const confirmations: Array<{ driverId: string; reason: string; repair: number | null }> = [];
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    getActiveDriver: () => 'ui-copilot',
+    driverConfirmer: {
+      async confirm(confirmInput) {
+        confirmations.push({
+          driverId: confirmInput.driverId,
+          reason: confirmInput.reason,
+          repair: confirmInput.repair?.number ?? null,
+        });
+        if (!confirmInput.repair) {
+          throw new EvalOptimizeRepairableOutputError('活跃副驾未返回纯 JSON，拒绝代其决策', {
+            kind: 'driver_decision',
+            error: '活跃副驾未返回纯 JSON，拒绝代其决策',
+            output: '我同意合并',
+            sessionId: 'copilot-session-1',
+          });
+        }
+        return {
+          driverId: confirmInput.driverId,
+          decision: 'approve_merge' as const,
+          summary: '补齐 JSON 后授权合并',
+        };
+      },
+    },
+    implementer: {
+      async run() {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval' }));
+  // 同一活跃 driver、同一确认点；修复轮带序号，requestId 由组合根据此保持唯一。
+  expect(confirmations).toEqual([
+    { driverId: 'ui-copilot', reason: 'merge_confirmation', repair: null },
+    { driverId: 'ui-copilot', reason: 'merge_confirmation', repair: 1 },
+  ]);
+  // 只结算一次确认，不因修复重复记账。
+  expect(state.status).toBe('completed');
+  expect(state.confirmations).toHaveLength(1);
+  expect(state.confirmations?.[0]).toMatchObject({ driverId: 'ui-copilot', decision: 'approve_merge' });
+  expect(state.audit.filter((item) => item.type === 'driver_repair_attempted')).toHaveLength(1);
+  expect(state.audit.filter((item) => item.type === 'driver_repair_exhausted')).toHaveLength(0);
+});
+
+test('task_251：副驾回执连续坏到修复上限 ⇒ 保留确认点、不伪造任何决策、不重复结算', async () => {
+  const site = workspace();
+  let calls = 0;
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: reviewing(),
+    getActiveDriver: () => 'ui-copilot',
+    driverConfirmer: {
+      async confirm(confirmInput) {
+        calls += 1;
+        throw new EvalOptimizeRepairableOutputError('活跃副驾 JSON 必须含合法 decision/summary', {
+          kind: 'driver_decision',
+          error: '活跃副驾 JSON 必须含合法 decision/summary',
+          output: '{"driver_id":"ui-copilot"}',
+          sessionId: 'copilot-session-1',
+        });
+      },
+    },
+    implementer: {
+      async run() {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { instanceId: 'wsp_eval' }));
+  // 初次 + 最多两次修复 = 三次回执。
+  expect(calls).toBe(3);
+  // 确认点保留给同一活跃 driver；没有任何伪造决策、没有 confirmation 记录。
+  expect(state.status).toBe('needs_driver');
+  expect(state.humanAction).toBeNull();
+  expect(state.driverAction).toMatchObject({
+    driverId: 'ui-copilot', reason: 'merge_confirmation', automatic: false,
+  });
+  expect(state.confirmations).toEqual([]);
+  expect(state.audit.filter((item) => item.type === 'driver_repair_attempted')).toHaveLength(2);
+  expect(state.audit.filter((item) => item.type === 'driver_repair_exhausted')).toHaveLength(1);
+  // 外部/活跃 driver 仍可显式提交同一确认点。
+  const decided = await service.decide(state.loopId, {
+    driverId: 'ui-copilot', decision: 'abort', summary: '回执一直不合法，停止并保留现场',
+  });
+  expect(decided.status).toBe('halted');
+  expect(decided.confirmations).toHaveLength(1);
+});
+
+test('task_251：修复轮共享同一 deadline 与剩余输出预算，坏输出那一轮的用量照记', async () => {
+  const site = workspace();
+  const seen: Array<{ remainingOutputEvents: number | null; remainingMs: number }> = [];
+  let reviewCalls = 0;
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: {
+      async review(reviewInput) {
+        reviewCalls += 1;
+        seen.push({
+          remainingOutputEvents: reviewInput.remainingOutputEvents,
+          remainingMs: reviewInput.remainingMs,
+        });
+        if (reviewCalls === 1) {
+          throw new EvalOptimizeRepairableOutputError('独立复核者未返回纯 JSON，拒绝放行', {
+            kind: 'review',
+            error: '独立复核者未返回纯 JSON，拒绝放行',
+            output: '看起来没问题',
+            sessionId: 'sess-review-1',
+            usage: { outputEvents: 2 },
+          });
+        }
+        return {
+          reviewerId: reviewInput.reviewerId,
+          decision: 'pass' as const,
+          summary: '修复后通过',
+          differences: [],
+          usage: { outputEvents: 1 },
+        };
+      },
+    },
+    implementer: {
+      async run() {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const state = await service.start(input(site, { maxOutputEvents: 10 }));
+  // 剩余预算逐轮递减（扣减后给修复轮），绝不重置。
+  expect(seen[0]?.remainingOutputEvents).toBe(9);
+  expect(seen[1]?.remainingOutputEvents).toBe(7);
+  expect(seen[1]!.remainingMs).toBeLessThanOrEqual(seen[0]!.remainingMs);
+  // 用量汇总：实现者 1 + 坏输出那一轮 2 + 修复成功那一轮 1。
+  expect(state.budget.usedOutputEvents).toBe(4);
+  expect(state.budget.maxOutputEvents).toBe(10);
+  expect(state.attempts[0]?.review).toMatchObject({ decision: 'pass', effectiveDecision: 'pass' });
+});
+
+test('task_251：修复进行中 halt 立即生效 —— 不再发起下一次修复，现场与证据保留', async () => {
+  const site = workspace();
+  let reviewCalls = 0;
+  let repairing!: () => void;
+  const repairingStarted = new Promise<void>((resolve) => { repairing = resolve; });
+  const service = createEvalOptimizeLoopService({
+    ...evidence(),
+    reviewer: {
+      async review(reviewInput) {
+        reviewCalls += 1;
+        if (reviewCalls === 1) {
+          throw new EvalOptimizeRepairableOutputError('独立复核者未返回纯 JSON，拒绝放行', {
+            kind: 'review',
+            error: '独立复核者未返回纯 JSON，拒绝放行',
+            output: '看起来没问题',
+            sessionId: 'sess-review-1',
+            usage: { outputEvents: 1 },
+          });
+        }
+        repairing();
+        await new Promise<void>((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('不应到达')), 5_000);
+          reviewInput.signal.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('修复轮被中止'));
+          }, { once: true });
+        });
+        return {
+          reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '不应到达',
+          differences: [], usage: { outputEvents: 1 },
+        };
+      },
+    },
+    implementer: {
+      async run() {
+        fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+        return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+      },
+    },
+  });
+  const starting = service.start(input(site));
+  await repairingStarted;
+  const halted = service.haltForTask('task_186_acceptance');
+  expect(halted?.status).toBe('halted');
+  const state = await starting;
+  expect(state.status).toBe('halted');
+  // 修复轮被中止后不再发起下一次修复。
+  expect(reviewCalls).toBe(2);
+  expect(fs.readFileSync(path.join(site.cwd, 'result.txt'), 'utf8')).toBe('fixed\n');
 });

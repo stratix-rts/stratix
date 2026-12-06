@@ -8,13 +8,15 @@
 import type { CharacterView } from '../../core/types';
 
 import type { SpawnOptions, TransportErrorCode } from './cli-transport/transport';
-import type {
-  EvalOptimizeImplementer,
-  EvalOptimizeDriverConfirmInput,
-  EvalOptimizeDriverDecision,
-  EvalOptimizePhaseOptions,
-  EvalOptimizeReviewDifference,
-  EvalOptimizeReviewer,
+import {
+  EvalOptimizeRepairableOutputError,
+  type EvalOptimizeImplementer,
+  type EvalOptimizeDriverConfirmInput,
+  type EvalOptimizeDriverDecision,
+  type EvalOptimizePhaseOptions,
+  type EvalOptimizeReviewDifference,
+  type EvalOptimizeReviewRepair,
+  type EvalOptimizeReviewer,
 } from './eval-optimize-loop';
 import type { TaskTransportFactory } from './task-service';
 import { renderWorkerContext } from './worker-context';
@@ -22,6 +24,17 @@ import { renderWorkerContext } from './worker-context';
 export interface TaskEvalOptimizeAgentOptions {
   readonly createTransport: TaskTransportFactory;
   readonly resolveCharacter: (characterId: string) => CharacterView | undefined;
+}
+
+/** task_251：原输出的有界上限（只作格式修复证据，不进审计正文）。 */
+const MAX_REPAIR_OUTPUT_LENGTH = 4_000;
+
+/** task_251：有界化原输出（敏感原文按既有 bounded 口径截断）。 */
+function boundedOutput(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.length <= MAX_REPAIR_OUTPUT_LENGTH
+    ? trimmed
+    : `${trimmed.slice(0, MAX_REPAIR_OUTPUT_LENGTH)}\n[原输出过长已截断]`;
 }
 
 interface AgentRunResult {
@@ -34,7 +47,7 @@ interface AgentRunResult {
 class AgentRunError extends Error {
   constructor(
     message: string,
-    readonly code: TransportErrorCode | 'invalid_review',
+    readonly code: TransportErrorCode,
     readonly usage: AgentRunResult['usage'],
   ) {
     super(message);
@@ -74,6 +87,25 @@ function reviewPrompt(input: Parameters<EvalOptimizeReviewer['review']>[0]): str
     '[STRATIX_TASK_RESULT]',
     evidence.length <= 96_000 ? evidence : `${evidence.slice(0, 96_000)}\n[证据过长已截断；worktree 与审计文件仍保留]`,
     '[/STRATIX_TASK_RESULT]',
+  ].join('\n\n');
+}
+
+/**
+ * task_251：复核回执的 repair-only prompt。
+ *
+ * 硬边界：只含格式/schema 错误 + 有界的原输出 + 原 JSON 合同；
+ * **不含**实现者上下文、原实施指令、思维链，也不发起新一轮业务 diff 复核
+ * （业务证据已经在同一 session 的上下文里，这里只要求把结论按合同重发一次）。
+ */
+function reviewRepairPrompt(repair: EvalOptimizeReviewRepair): string {
+  return [
+    '你上一条回复没有通过 JSON 合同校验。这一轮**只做格式修复**：不要重新审查业务、不要重新给结论、不要调用任何工具、不要改动任何文件。',
+    `校验错误：${repair.error}`,
+    '仍然只输出一个 JSON 对象，不要 markdown、不要思维链、不要额外字段：',
+    '{"decision":"pass|rework","summary":"不超过 2000 字的结论","differences":[{"path":"文件路径或 null","expected":"应有行为","actual":"实际差异"}]}',
+    '[STRATIX_REVIEW_REPAIR]',
+    `你上一条的原输出：\n${boundedOutput(repair.output)}`,
+    '[/STRATIX_REVIEW_REPAIR]',
   ].join('\n\n');
 }
 
@@ -118,6 +150,29 @@ export function buildEvalOptimizeDriverConfirmationPrompt(
     '[STRATIX_DRIVER_CONFIRMATION]',
     evidence.length <= 96_000 ? evidence : `${evidence.slice(0, 96_000)}\n[证据过长已截断；完整现场与审计仍保留]`,
     '[/STRATIX_DRIVER_CONFIRMATION]',
+  ].join('\n\n');
+}
+
+/**
+ * task_251：副驾回执的 repair-only prompt。
+ *
+ * 只含格式/schema 错误 + 有界的原输出 + 原 JSON 合同；
+ * 不重新发起业务决策、不换 driver、不换确认点。
+ */
+export function buildEvalOptimizeDriverDecisionRepairPrompt(
+  input: EvalOptimizeDriverConfirmInput,
+): string {
+  const repair = input.repair;
+  if (!repair) return buildEvalOptimizeDriverConfirmationPrompt(input);
+  return [
+    '你上一条回执没有通过 JSON 合同校验。这一轮**只做格式修复**：保留你原来的决策内容，不要重新决策、不要调用任何工具、不要自行 merge/push。',
+    `校验错误：${repair.error}`,
+    '仍然只输出一个 JSON 对象，不要 markdown、不要思维链：',
+    '{"driver_id":"当前活跃 driver id","decision":"continue|rework|abort|approve_merge","summary":"不超过 2000 字的结构化依据","additional_attempts":1,"additional_output_events":10,"additional_cost_units":10}',
+    `driver_id 必须与你的 driver id 完全一致（本确认点为 ${input.driverId}）；additional_* 字段可按需要省略。`,
+    '[STRATIX_DRIVER_REPAIR]',
+    `你上一条的原输出：\n${boundedOutput(repair.output)}`,
+    '[/STRATIX_DRIVER_REPAIR]',
   ].join('\n\n');
 }
 
@@ -274,12 +329,26 @@ export function createTaskEvalOptimizeAgent(
 
     async review(input) {
       // task_209：reviewer 每轮都是独立会话（sessionId 恒 null），不注入实现者上下文，避免污染独立复核。
-      const result = await runAgent(input.reviewerId, reviewPrompt(input), input, input.workspace.cwd, null, null);
+      // task_251：**修复轮**例外 —— 续初次那一轮的真实 sessionId 续同一个 reviewer 会话，
+      //   且只带格式错误 + 有界原输出 + 原 JSON 合同；不重新审业务、不注入实现者上下文。
+      const repair = input.repair ?? null;
+      const instruction = repair ? reviewRepairPrompt(repair) : reviewPrompt(input);
+      const sessionId = repair ? repair.sessionId : null;
+      const result = await runAgent(input.reviewerId, instruction, input, input.workspace.cwd, sessionId, null);
       let parsed: ReturnType<typeof parseReview>;
       try {
         parsed = parseReview(result.text);
       } catch (error) {
-        throw new AgentRunError(error instanceof Error ? error.message : String(error), 'invalid_review', result.usage);
+        // 只有「已收到文本但纯 JSON / schema 校验没过」才是可修复的结构化坏输出；
+        // 传输类失败（spawn / 非零退出 / abort / 预算耗尽）在 runAgent 里就抛了，不是修复机会。
+        const message = error instanceof Error ? error.message : String(error);
+        throw new EvalOptimizeRepairableOutputError(message, {
+          kind: 'review',
+          error: message,
+          output: boundedOutput(result.text),
+          sessionId: result.sessionId,
+          usage: result.usage,
+        });
       }
       return {
         reviewerId: input.reviewerId,
@@ -287,6 +356,7 @@ export function createTaskEvalOptimizeAgent(
         summary: parsed.summary,
         differences: parsed.differences,
         usage: result.usage,
+        sessionId: result.sessionId,
       };
     },
   };
