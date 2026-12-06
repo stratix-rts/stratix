@@ -246,3 +246,18 @@ const newSess  = deriveSessionTitle({kind:'task_run', participants:[id], firstMe
 | 真实测试通过 | 是（输出见「验证」段） |
 | 人工介入次数 | **0** |
 | 单任务耗时 | worker 侧：派单 05:58 → 本报告时间戳 06:09（CST），约 11 分钟 |
+
+## 父会话复核（寻迹，2026-12-07 06:16）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`，未从上游响应体回读）。派单 05:58:15 → 终态 06:11:02，约 13 分钟。
+- Stratix 门禁实测（G2，专用实例）：task-engine `goal-title` 8/8；受影响 8 套 **166/166**；三段 typecheck 退出码 0；eslint 四个源码文件 0 problems；`git diff --check` rc=0。
+- 父会话实跑（集成分支 `autopilot/task-271-title-fallout-final` = `origin/master 23740e38` + 单提交 `c2ee4419`）：三段 typecheck 0；eslint 0 problems；task-engine goal-title 8/8；受影响 8 套 166/166；**全量 jest：484 套通过（1 套既有 skip）、7532 条通过、0 失败**（`full-jest-271-c2ee4419.log`）。
+- 合同核对：
+  - **A 单一规则** ✓：会话起名素材（`firstMessage` 与 `titles.retitle` 的 `taskTitle`）与跑马灯 `resolveTaskTitle` / `resolveTaskTitleFull` 都取 `@stratix/task-engine` 的 `deriveGoalTitle`；`resolveTaskTitleFull` 只用一个布尔正则判「首行是不是 ATX 标题」，不剥记号、不算标题文本 —— 与派单前补充口径一致，没有第二份剥 `#` 的规则。
+  - **B 单一来源** ✓：`MAX_TASK_TITLE_LEN` 本地常量删除，改 import `GOAL_TITLE_MAX`；description / hint / 错误文案用模板串跟随常量。
+  - **C 同一把尺子** ✓：schema 去掉 `title` 的 `minLength` / `maxLength`，长度只在 handler 按 trim 后码点裁决一次；新增用例在「真实 MCP 分发」与「直调 handler」两条路径上对同一批边界输入断言同码、同文案、同 hint。
+  - **D 文档** ✓：`docs/MCP-SPEC.md` §2.2 补 `title` 与 `idle_timeout_ms` / `max_output_events` / `workspace` / 幂等键 / 回执字段（worker 逐属性对照 `tools/task.ts`，差异 0）。
+  - **E 测试** ✓：新增 9 条（gateway 2、会话起名 3、跑马灯 4）。
+- **既有断言改动 2 处，复核后接受**（都是 C 的直接后果，worker 贴了 diff 与理由）：81 码点那条从「门先拒、文案带『参数』前缀」改为「handler 拒、合同原文」；schema 形状断言改为「有 type、无长度」。
+- **复核发现**：无阻断项。`@since` 注释、文件头禁止事项的例外说明都写到位；HUD 依赖 `@stratix/task-engine` 与任务看板（task_267_01 起）同一先例。
+- **未验证项（如实）**：真机 UI 两处显示（任务会话面板标题、事件跑马灯）与「历史任务显示差异条数」未实测 —— 专用服务仍在 `58a00815`，要重启到含本提交的 master 后派一条带 title 的任务读回；届时回填 PR 评论。
