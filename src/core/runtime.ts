@@ -792,6 +792,13 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'character.name.update':
         character.updateName(command.characterId, command.name);
         return;
+      // @since task_254_01 角色级模型绑定 / 解绑（契约与读写面的改档面）：落到 character manager。
+      // 形状由 core/character/profile.ts 的 resolveCharacterModelBinding 裁决（与建档同一份）；
+      // null = 解绑；同值幂等不广播；只写 characters（战场单位不投影 model，无单位同步）。
+      // ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 本 case 只落库，不改任何派单行为。
+      case 'character.model.update':
+        character.updateModel(command.characterId, command.model);
+        return;
       // @since v3.7 角色建档(首启引导):落到 character manager(不再走 onUnhandled)。
       // 建档合法性由 core/character/profile.ts 的纯函数裁决;同名冲突 / 条数上限由 manager 判;
       // 落库后由本文件的 store 订阅把整份 WorldState(含 characters)全量广播给两侧。
@@ -802,6 +809,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           skinId: command.skinId,
           persona: command.persona,
           appearance: command.appearance,
+          // @since task_254_01：可选的角色级模型绑定（缺省 = 未绑定，档案里不带 model 键）。
+          model: command.model,
         });
         return;
       // @since v3.7(task_129) 名册清理:删除角色档案 —— 落到 character manager(不再走 onUnhandled)。

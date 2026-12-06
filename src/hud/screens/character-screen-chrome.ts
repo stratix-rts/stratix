@@ -57,6 +57,18 @@ export const CHARACTER_SCREEN_CHROME = `
           .group-name, .growth-section-name { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); letter-spacing: 0.04em; }
           .group[data-group="focus"] { border-color: var(--srf-accent); }
           .summary { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
+          /*
+           * 能力屏「模型：」行（@since task_254_01 R4）：模型标识是**外部输入**、最长 120 码点
+           * （core 的 MAX_CHARACTER_MODEL_LEN），且可以一个空格都没有。
+           * why 要单独给这一行加长词折行：默认换行规则遇到这种无空格长词不折 —— 单行一路顶到面板
+           * 右边缘被**硬切**，被切掉的是一份事实（模型名被藏起来了）。折行 = 完整可见。
+           * why 不用 text-overflow: ellipsis：截断同样是把模型名藏起来，本单要的是「完整可见」，不是「看起来整齐」。
+           * why 两条都写（overflow-wrap + word-break）：老内核不认识 overflow-wrap: anywhere 时，
+           * word-break: break-word 兜底。
+           * 影响面：.summary 这条样式在角色屏有 8 处使用处（编辑提示 / 空态说明 / 关联单位 / 角色卡…），
+           * 所以折行规则**只**限定 data-role="capabilities-model"，.summary 既有那行一字不改。
+           */
+          [data-role="capabilities-model"] { overflow-wrap: anywhere; word-break: break-word; }
           .cards { display: grid; gap: var(--srf-spacing-md); grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
           .cards-heading, .detail-heading, .card-top, .detail-metrics {
             display: flex;

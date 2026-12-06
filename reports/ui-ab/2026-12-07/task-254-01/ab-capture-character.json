@@ -1,0 +1,450 @@
+{
+ "capturedAt": "2026-12-06T22:51:31.351Z",
+ "targets": {
+  "bound": "character_1796478825287_2",
+  "unbound": "character_1796478825289_3",
+  "long": "character_1796484736671_1",
+  "longModel": "vendor-with-a-long-name/model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-x",
+  "longModelCodePoints": 123
+ },
+ "sides": {
+  "a-master": {
+   "shots": [
+    "a-master-full-bound-1440x900.png",
+    "a-master-capabilities-bound-1440x900.png",
+    "a-master-capabilities-unbound-1440x900.png",
+    "a-master-capabilities-long-1440x900.png",
+    "a-master-capabilities-bound-640x900.png",
+    "a-master-capabilities-long-640x900.png"
+   ],
+   "clips": {
+    "capabilities-bound-1440x900": {
+     "x": 273,
+     "y": 497,
+     "width": 894,
+     "height": 205
+    },
+    "capabilities-unbound-1440x900": {
+     "x": 273,
+     "y": 400,
+     "width": 894,
+     "height": 205
+    },
+    "capabilities-long-1440x900": {
+     "x": 273,
+     "y": 296,
+     "width": 894,
+     "height": 205
+    },
+    "capabilities-bound-640x900": {
+     "x": 59,
+     "y": 295,
+     "width": 523,
+     "height": 205
+    },
+    "capabilities-long-640x900": {
+     "x": 59,
+     "y": 493,
+     "width": 523,
+     "height": 205
+    }
+   },
+   "errors": [],
+   "facts": {
+    "bound": {
+     "present": true,
+     "focus": "character_1796478825287_2",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": null,
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 205,
+      "topPx": 497,
+      "bottomPx": 703
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "unbound": {
+     "present": true,
+     "focus": "character_1796478825289_3",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": null,
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 205,
+      "topPx": 400,
+      "bottomPx": 605
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "long": {
+     "present": true,
+     "focus": "character_1796484736671_1",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": null,
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 205,
+      "topPx": 296,
+      "bottomPx": 501
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "boundNarrow": {
+     "present": true,
+     "focus": "character_1796478825287_2",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": null,
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 523,
+      "clientW": 523,
+      "heightPx": 205,
+      "topPx": 295,
+      "bottomPx": 501
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "longNarrow": {
+     "present": true,
+     "focus": "character_1796484736671_1",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": null,
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 523,
+      "clientW": 523,
+      "heightPx": 205,
+      "topPx": 493,
+      "bottomPx": 699
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    }
+   },
+   "bodyWidthNarrow": {
+    "bodyW": 640,
+    "viewportW": 640
+   }
+  },
+  "b-candidate": {
+   "shots": [
+    "b-candidate-full-bound-1440x900.png",
+    "b-candidate-capabilities-bound-1440x900.png",
+    "b-candidate-capabilities-unbound-1440x900.png",
+    "b-candidate-capabilities-long-1440x900.png",
+    "b-candidate-capabilities-bound-640x900.png",
+    "b-candidate-capabilities-long-640x900.png"
+   ],
+   "clips": {
+    "capabilities-bound-1440x900": {
+     "x": 273,
+     "y": 497,
+     "width": 894,
+     "height": 230
+    },
+    "capabilities-unbound-1440x900": {
+     "x": 273,
+     "y": 376,
+     "width": 894,
+     "height": 230
+    },
+    "capabilities-long-1440x900": {
+     "x": 273,
+     "y": 271,
+     "width": 894,
+     "height": 230
+    },
+    "capabilities-bound-640x900": {
+     "x": 59,
+     "y": 270,
+     "width": 523,
+     "height": 230
+    },
+    "capabilities-long-640x900": {
+     "x": 59,
+     "y": 493,
+     "width": 523,
+     "height": 247
+    }
+   },
+   "errors": [],
+   "facts": {
+    "bound": {
+     "present": true,
+     "focus": "character_1796478825287_2",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": {
+      "text": "模型：minimax/MiniMax-M4",
+      "heightPx": 17,
+      "widthPx": 894,
+      "topPx": 497,
+      "lineHeightPx": 16.8
+     },
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 230,
+      "topPx": 497,
+      "bottomPx": 728
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "unbound": {
+     "present": true,
+     "focus": "character_1796478825289_3",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": {
+      "text": "模型：默认",
+      "heightPx": 17,
+      "widthPx": 894,
+      "topPx": 376,
+      "lineHeightPx": 16.8
+     },
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 230,
+      "topPx": 376,
+      "bottomPx": 606
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "long": {
+     "present": true,
+     "focus": "character_1796484736671_1",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": {
+      "text": "模型：vendor-with-a-long-name/model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-x",
+      "heightPx": 17,
+      "widthPx": 894,
+      "topPx": 271,
+      "lineHeightPx": 16.8
+     },
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 894,
+      "clientW": 894,
+      "heightPx": 230,
+      "topPx": 271,
+      "bottomPx": 501
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "boundNarrow": {
+     "present": true,
+     "focus": "character_1796478825287_2",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": {
+      "text": "模型：minimax/MiniMax-M4",
+      "heightPx": 17,
+      "widthPx": 523,
+      "topPx": 270,
+      "lineHeightPx": 16.8
+     },
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 523,
+      "clientW": 523,
+      "heightPx": 230,
+      "topPx": 270,
+      "bottomPx": 501
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    },
+    "longNarrow": {
+     "present": true,
+     "focus": "character_1796484736671_1",
+     "focusName": null,
+     "tabs": [
+      "profile",
+      "persona",
+      "appearance",
+      "growth",
+      "capabilities"
+     ],
+     "modelLine": {
+      "text": "模型：vendor-with-a-long-name/model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-model-segment-x",
+      "heightPx": 34,
+      "widthPx": 523,
+      "topPx": 493,
+      "lineHeightPx": 16.8
+     },
+     "rows": [
+      "Harness",
+      "版本",
+      "可指挥性",
+      "最终结构化输出",
+      "视觉",
+      "设计评审资格"
+     ],
+     "terminal": [],
+     "body": {
+      "scrollW": 523,
+      "clientW": 523,
+      "heightPx": 247,
+      "topPx": 493,
+      "bottomPx": 740
+     },
+     "overflow": [],
+     "bodyScrollOverflow": false
+    }
+   },
+   "bodyWidthNarrow": {
+    "bodyW": 640,
+    "viewportW": 640
+   }
+  }
+ }
+}

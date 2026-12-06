@@ -19,6 +19,9 @@ const WRITE_COMMANDS: ReadonlySet<HudCommand['type']> = new Set([
   'character.appearance.update',
   'character.contextEnabled.update',
   'character.name.update',
+  // @since task_254_01 角色档案写命令（绑定 / 解绑角色级模型）—— 演示模式下一律拦截，
+  //   与 character.name.update / character.delete 同一口径。
+  'character.model.update',
   'character.delete',
   'chat.send',
   'link.open',

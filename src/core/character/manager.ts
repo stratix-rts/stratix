@@ -25,6 +25,11 @@
  *   形状裁决在 profile.ts 的 resolveCharacterName（与建档同一份真相），重名（除自己）判在本文件，
  *   落库时同步刷新战场单位 name（与 updateAppearance 同构，一次 setState 两侧不漂移）。
  *
+ * @since task_254_01 角色级模型绑定（契约与读写面）：`character.create` 接受可选 model，
+ *   `character.model.update` 接线到 manager.updateModel —— 形状裁决在 profile.ts 的 resolveCharacterModelBinding
+ *   （与建档同一份真相）；只写 characters（战场单位不投影 model），同值幂等不广播。
+ *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02），本写入面落地时派单行为不变。
+ *
  * @since v3.7 角色建档（character.create）：
  *   新增 createCharacter —— 建档合法性裁决在 profile.ts（纯函数），本文件只做「找冲突 → 落库 → 上报」。
  *   落库后由 core/runtime.ts 的 store 订阅**全量广播** WorldState.characters（广播出口仍只有一处）。
@@ -53,7 +58,9 @@ import {
   hasDuplicateCharacterName,
   isSameCharacterAppearance,
   resolveAppearance,
+  resolveCharacterModelBinding,
   resolveCharacterName,
+  type CharacterModelErrorCode,
   type ProfileErrorCode,
 } from './profile';
 import { toCharacterUnit, CHARACTER_UNIT_ID_PREFIX } from './unit-projection';
@@ -83,6 +90,11 @@ export interface CharacterCreateInput {
    * 缺省 / null = 不带外观（老档案照旧合法）；非法形状由 profile.ts 裁决（拒发）。
    */
   readonly appearance?: CharacterAppearance | null;
+  /**
+   * 角色级模型绑定（@since task_254_01）：缺省 / null = 未绑定（档案里**没有** model 键，不编默认模型）；
+   * 给了就按 profile.ts 的 resolveCharacterModelBinding 裁决（非法形状拒发）。core 不校验模型是否真实存在。
+   */
+  readonly model?: string | null;
 }
 
 export type CharacterCreateResult =
@@ -184,6 +196,24 @@ export type CharacterNameResult =
       readonly characterId: string;
     };
 
+/**
+ * 绑定 / 解绑模型被拒的机器可读原因（@since task_254_01）。
+ * - not-found：状态里没有这个角色；
+ * - CharacterModelErrorCode：模型标识形状非法（profile.ts 的 resolveCharacterModelBinding 口径，与建档同一份）。
+ */
+export type CharacterModelResult =
+  | {
+      readonly ok: true;
+      readonly character: CharacterView;
+      /** 写入后生效的绑定（trim 后的标识；null = 未绑定，即用该 CLI 的默认模型）。 */
+      readonly model: string | null;
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'not-found' | CharacterModelErrorCode;
+      readonly characterId: string;
+    };
+
 export interface CharacterManagerOptions {
   /** 状态持有者；默认 worldStore 单例。单测用 createStore() 隔离。 */
   readonly store?: CoreStore;
@@ -206,6 +236,9 @@ export interface CharacterManager {
    * 成功 → 角色进 WorldState.characters，**且**同一次写入里投影出它的战场单位
    * （@since v3.9，投影见 unit-projection.ts）—— 一次广播两侧同时看到角色与单位；
    * 失败 → 拒发 + Notice（状态不变）。
+   * @since task_254_01：可选 model —— 给了且合法就随档案落库（没给 ⇒ 落库的档案没有 model 键）；
+   * 非法形状（profile.ts 的 resolveCharacterModelBinding）与其它建档错误同一出口（拒发 + warn Notice）。
+   * 战场单位**不投影** model（不画在战场上）。
    */
   createCharacter(input: CharacterCreateInput): CharacterCreateResult;
   /**
@@ -247,6 +280,15 @@ export interface CharacterManager {
    * 与自己当前名字相同（trim / 大小写不敏感）→ 幂等成功，不写库不广播。
    */
   updateName(characterId: string, name: unknown): CharacterNameResult;
+  /**
+   * 绑定 / 解绑角色级模型（@since task_254_01，对应 HudCommand 'character.model.update'）。
+   * 形状合法性在 profile.ts 的 resolveCharacterModelBinding（与建档同一份真相）；`null` = 解绑（回到
+   * 该 CLI 的默认模型）。写入只动 characters（战场单位不投影 model，故没有单位同步那一步）；
+   * 与当前绑定相同（含「未绑定 → 未绑定」）→ 幂等成功，不写库不广播；
+   * 被拒（角色不在档 / 形状非法）转 Notice（source = 'core/character'）。
+   * ★ 不校验模型是否真实存在（各家 CLI 词表不同，core 不认识）。
+   */
+  updateModel(characterId: string, model: unknown): CharacterModelResult;
   /**
    * 删除角色档案（对应 HudCommand 'character.delete'，@since v3.7 task_129）。
    * 名册供给（character.create）的逆向面：把试错 / 废弃的角色从名册里清掉。
@@ -320,6 +362,14 @@ function createRejectionLabel(code: CharacterCreateRejectionCode, maxCharacters:
       return '人设提示词过长';
     case 'empty':
       return '人设提示词不能为空';
+    case 'model-not-a-string':
+      return '模型标识必须是字符串';
+    case 'empty-model':
+      return '模型标识不能为空';
+    case 'model-has-newline':
+      return '模型标识不能含换行';
+    case 'model-too-long':
+      return '模型标识过长';
     default:
       return `角色创建被拒（${code}）`;
   }
@@ -348,6 +398,7 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
       persona: input.persona,
       externalSessionId: input.externalSessionId,
       appearance: input.appearance,
+      model: input.model,
     });
     if (!built.ok) {
       reportFailure(store, `character-create-rejected:${built.code}`, createRejectionLabel(built.code, maxCharacters));
@@ -378,6 +429,8 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
         externalSessionId: profile.externalSessionId ?? null,
         // 只有真给了外观才带上这个键：老档案的投影形状保持原样（不凭空多一个 undefined 字段）。
         ...(profile.appearance ? { appearance: profile.appearance } : {}),
+        // 同理（@since task_254_01）：没绑模型就不带这个键（未绑定 = 字段缺省，不编默认模型）。
+        ...(profile.model ? { model: profile.model } : {}),
       };
       result = { ok: true, character, profile };
       // @since v3.9（task_026）：角色建档 = 战场上多一个 agent 单位（投影见 unit-projection.ts）。
@@ -661,6 +714,61 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
   };
 
   /**
+   * 绑定 / 解绑角色级模型（@since task_254_01）—— 与 updateName 同一形状、同一写入口径
+   * （一次 setState 内原子化）：形状校验前置到 setState 外面（不需要看状态），落库在 setState 内。
+   * 与改名的两点差异：
+   *   1. 没有重名那一层（模型标识不是身份，两个角色绑同一个模型完全合法）；
+   *   2. 没有战场单位同步那一步（战场单位不投影 model —— 不画在战场上，也不新增第二份真相）。
+   * 解绑落库为显式的 `model: null`（「用户解绑过」是一条事实，与老档案的「字段缺省」同义但可区分）；
+   * 幂等判定按语义比（缺省 ≡ null ≡ 未绑定），所以「老档案 → 解绑」也算同值、不广播。
+   */
+  const updateModel = (characterId: string, model: unknown): CharacterModelResult => {
+    // 形状校验不需要看状态，前置到 setState 外面（与 updateName 同构）：裁决只有 profile.ts 那一份。
+    const resolved = resolveCharacterModelBinding(model);
+    if ('error' in resolved) {
+      reportFailure(
+        store,
+        `character-model-rejected:${characterId}:${resolved.error}`,
+        createRejectionLabel(resolved.error, maxCharacters)
+      );
+      return { ok: false, code: resolved.error, characterId };
+    }
+    const next = resolved.model;
+
+    let result: CharacterModelResult | null = null;
+
+    store.setState((current) => {
+      const index = current.characters.findIndex((c) => c.id === characterId);
+      if (index < 0) {
+        result = { ok: false, code: 'not-found', characterId };
+        return current;
+      }
+
+      const existing = current.characters[index] as CharacterView;
+      // 与当前绑定相同（语义比：字段缺省 ≡ null ≡ 未绑定）→ 幂等成功，不写库不广播
+      // （与 updateName 的「与自己当前名字相同」同一约定）。
+      if ((existing.model ?? null) === next) {
+        result = { ok: true, character: existing, model: next };
+        return current;
+      }
+
+      const characters = current.characters.slice();
+      characters[index] = { ...existing, model: next };
+      result = { ok: true, character: characters[index] as CharacterView, model: next };
+      return { ...current, characters };
+    });
+
+    if (result === null) return { ok: false, code: 'not-found', characterId };
+    const settled = result as CharacterModelResult;
+    if (!settled.ok) {
+      // 走到这里的失败只可能是 not-found（形状问题已在 setState 外拒掉）：输入问题，warn 级 ——
+      // 与 updateName 的分级口径一致（改名只有 duplicate-name 才升 error，模型标识没有重名那一层）。
+      reportFailure(store, `character-model-rejected:${characterId}:not-found`, `未找到角色：${characterId}`, 'warn');
+    }
+    return settled;
+  };
+
+  /**
    * 删除角色（@since v3.7，task_129）—— 与其它写入面同一写入口径（一次 setState 内原子化）。
    * 为什么删除必须一次写完：角色与它的战场单位是**同一次广播里的一对**，分两次写会广播两遍，
    * 且中间那一帧会出现"名册里没角色、战场上还有单位"的幽灵态。
@@ -718,6 +826,7 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
     updateAppearance,
     updateContextEnabled,
     updateName,
+    updateModel,
     deleteCharacter,
   };
 }

@@ -365,6 +365,24 @@ export interface CharacterCapabilitiesTemplateInput {
   readonly loading: boolean;
   /** 真实读取失败原因（null = 没失败）。 */
   readonly error: string | null;
+  /**
+   * 当前角色的模型绑定（@since task_254_01，角色档案的 `model`）：string = 绑定的模型标识；
+   * null = 未绑定（用该 CLI 的默认模型）。
+   * ⚠️ 可选是为了不破既有调用点的编译（契约增补的惯例）；`undefined` = 调用方**没接这根线**，
+   * 此时如实显示「模型：未接入」—— **不冒充「默认」**（冒充会让绑了模型的角色看上去像没绑）。
+   * 它是档案里的事实，与能力端口 / Manifest 无关（端口没接、读取失败时照样显示）。
+   */
+  readonly model?: string | null;
+}
+
+/**
+ * 角色级模型绑定的只读一行（@since task_254_01）：绑定了 ⇒「模型：<model>」；没绑定 ⇒「模型：默认」。
+ * why 是只读文本而不是编辑入口：本单只做「能力屏能读」；改绑定走 MCP 的 stratix_character_edit。
+ * 复用既有的 `.summary` 只读样式（不改布局 / 样式）；模型标识是外部输入，必须转义。
+ */
+function renderCharacterModelLine(model: string | null | undefined): string {
+  const text = model === undefined ? '未接入' : (model ?? '默认');
+  return `<div class="summary" data-role="capabilities-model">模型：${escapeHtml(text)}</div>`;
 }
 
 /**
@@ -377,10 +395,13 @@ export interface CharacterCapabilitiesTemplateInput {
  *   - 角色没绑 agent 类型 → 说「没绑」，不说「没能力」。
  */
 export function renderCharacterCapabilitiesTab(input: CharacterCapabilitiesTemplateInput): string {
-  const { agentKind, manifest, portAvailable, loading, error } = input;
+  const { agentKind, manifest, portAvailable, loading, error, model } = input;
 
+  // 模型绑定是档案事实，不依赖能力端口：放在 tab body 顶部、**每个状态都恰好显示一次**
+  // （不新增第二处显示）。
   const wrap = (body: string): string => `
         <div class="editor-tab-body" data-tab-body="capabilities">
+          ${renderCharacterModelLine(model)}
           ${body}
         </div>
       `;

@@ -782,6 +782,7 @@ export function defineCharacterScreen(): typeof HTMLElement {
         portAvailable: this._capabilities.port !== null,
         loading: this._capabilities.loading,
         error: this._capabilities.error,
+        model: focus.model ?? null,
       });
     }
 
