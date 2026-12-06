@@ -7,7 +7,8 @@
   "verification": {
     "command": "npx jest --runInBand src/world/__tests__/personality-index.test.ts src/world/__tests__/personality-cue.test.ts src/world/__tests__/personality-wiring.test.ts",
     "exitCode": 0,
-    "summary": "Test Suites: 3 passed / 3 total；Tests: 46 passed / 46 total"
+    "summary": "Test Suites: 3 passed / 3 total；Tests: 63 passed / 63 total",
+    "r2Note": "R2 返修轮在 R1 的 46 例之上新增 17 例（personality-cue +7；personality-wiring +10）。"
   },
   "scenarios": {
     "started-salute": {
@@ -72,6 +73,115 @@
         "unitLayer.triggerCompleted": ["u1"]
       },
       "notes": "首次同步（无前相位）不补演；快照路不为 started / failed 补演（客户端不在场时不补演）。"
+    }
+  },
+  "remoteSnapshotScenarios": {
+    "why": "正式形态 = 远程模式（isRemoteModeEnabled() 缺省即开）：task.* 事件不在 gateway 下行白名单（PUSHABLE_WORLD_EVENT_TYPES 只有 unit.position / camera.overview）⇒ 事件路为空 ⇒ 下面五个场景**只发 state 全量快照**，全程不发 task.* 事件。",
+    "method": "真实 core/bus 的 emitState → 真实 createWorldBridge → 真 BattlefieldScene（私有表现层用假件替换）：断言「谁在什么时候被调到」。",
+    "scenarios": {
+      "remote-idle-to-running-salute": {
+        "title": "远程模式 · 空闲 → running ⇒ 敬礼",
+        "input": {
+          "channel": "state（快照）",
+          "worldEvents": [],
+          "characterId": "c1",
+          "personaLines": ["个性动作：敬礼"],
+          "snapshotSequence": [
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "running" }] }
+          ]
+        },
+        "expected": {
+          "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "salute" }],
+          "unitLayer.triggerCompleted": [],
+          "speechLayer.speakText": [],
+          "speechLayer.speak": []
+        },
+        "notes": "第一份快照建立基线（此前被同步过），第二份快照里它才接单 ⇒ 这是客户端在场时的真实开工 ⇒ 演敬礼。"
+      },
+      "remote-running-to-completed-twirl-catchphrase": {
+        "title": "远程模式 · running → completed ⇒ 转圈 + 口头禅",
+        "input": {
+          "channel": "state（快照）",
+          "worldEvents": [],
+          "characterId": "c1",
+          "personaLines": ["口头禅：收工", "个性动作：转圈"],
+          "snapshotSequence": [
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "running" }] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "completed" }] }
+          ]
+        },
+        "expected": {
+          "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "twirl" }],
+          "unitLayer.triggerCompleted": ["u1"],
+          "speechLayer.speakText": [{ "unitId": "u1", "text": "收工" }],
+          "speechLayer.speak": []
+        },
+        "notes": "快照路**不新增任何通用事件池气泡** —— 只有声明了口头禅的角色才说自己的那句。同一份 completed 快照重复来 → 手势与气泡仍各一次。"
+      },
+      "remote-running-to-failed-scratch": {
+        "title": "远程模式 · running → failed ⇒ 挠头",
+        "input": {
+          "channel": "state（快照）",
+          "worldEvents": [],
+          "characterId": "c1",
+          "personaLines": ["个性动作：挠头"],
+          "snapshotSequence": [
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "running" }] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "failed" }] }
+          ]
+        },
+        "expected": {
+          "unitLayer.triggerGesture": [{ "unitId": "u1", "kind": "scratch" }],
+          "unitLayer.triggerCompleted": [],
+          "speechLayer.speakText": [],
+          "speechLayer.speak": []
+        },
+        "notes": "口头禅是「收工」的话 ⇒ 报错时不说；快照路也不落通用句池气泡。"
+      },
+      "remote-first-sync-no-replay": {
+        "title": "远程模式 · 不补演（客户端不在场）：首次同步就是 running / failed / completed",
+        "input": {
+          "channel": "state（快照）",
+          "worldEvents": [],
+          "characterId": "c1",
+          "personaLines": ["口头禅：收工", "个性动作：转圈"],
+          "snapshotSequence": [
+            { "units": [], "tasks": [] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "completed" }] }
+          ]
+        },
+        "expected": {
+          "unitLayer.triggerGesture": [],
+          "unitLayer.triggerCompleted": [],
+          "speechLayer.speakText": [],
+          "speechLayer.speak": []
+        },
+        "notes": "单位第一次出现在快照里就已经在跑/已完 ⇒ 它接单时客户端不在场 ⇒ 什么也不补演（与合并前逐帧一致）。running / failed 同理。"
+      },
+      "remote-no-persona-no-effect": {
+        "title": "远程模式 · 不补演（未声明人设）：同样三段快照 ⇒ 毫无变化",
+        "input": {
+          "channel": "state（快照）",
+          "worldEvents": [],
+          "characterId": "c1",
+          "personaLines": ["一个普通的严谨工程师"],
+          "snapshotSequence": [
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "running" }] },
+            { "units": [{ "id": "u1", "characterId": "c1" }], "tasks": [{ "id": "t1", "characterId": "c1", "status": "completed" }] }
+          ]
+        },
+        "expected": {
+          "unitLayer.triggerGesture": [],
+          "unitLayer.triggerCompleted": ["u1"],
+          "speechLayer.speakText": [],
+          "speechLayer.speak": []
+        },
+        "notes": "完成演出（triggerCompleted）是**既有**行为，与人设无关 ⇒ 照常；手势与气泡一律不出现 ⇒ 与合并前逐帧一致。"
+      }
     }
   },
   "gestureEventMatrix": {

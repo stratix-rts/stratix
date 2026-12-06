@@ -151,7 +151,7 @@ import {
   InstanceNameplate,
   type InstanceNameplateData,
 } from '../objects/instance-nameplate';
-import { completionLineFor, gestureCueFor } from '../objects/personality-cue';
+import { completionLineFor, gestureCueFor, snapshotGestureCueFor } from '../objects/personality-cue';
 import { canEnterProject, ProjectOverviewLayer } from '../objects/project-overview-layer';
 import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';import { ReplayLayer } from '../objects/replay-layer';
 import { SelectionBox } from '../objects/selection-box';
@@ -351,6 +351,18 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   本字段只是「此刻这场戏里有哪些角色有个性」的投影（与 taskPhases 同一套路）。
    */
   private personalities: ReadonlyMap<string, PersonalityProfile> = new Map();
+  /**
+   * 已被**快照路**同步过至少一次的单位 id（@since task_210_03_02 / R2）。
+   *
+   * why 需要它：快照路只拿到**全量快照**，没有「事件发生的瞬间」可依据 ——
+   *   单位从「无相位」直接变成 running 时，相位板返回的是 'seeded'（不是 'entered-running'）。
+   *   本集合回答「这个单位此前是否被同步过」：
+   *     - 同步过 ⇒ 基线已建立 ⇒ 此后它出现的相位就是**客户端在场时**发生的（可以演）；
+   *     - 没同步过 ⇒ 这是客户端看到的**第一份**快照 ⇒ 它可能早就开工了（不补演）。
+   * 复位点 = init()（Phaser 复用场景实例 ⇒ 上一场的基线不能带进下一场）。
+   * 离场的单位会被修剪掉 ⇒ 它下次回来算新基线（它离开期间客户端不在场）。
+   */
+  private taskPhaseSeen: Set<string> = new Set();
   private projectOverviewLayer: ProjectOverviewLayer | null = null;
 
   private dragMode: DragMode = 'none';
@@ -412,6 +424,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // why：桥接层是「变了才转发」，新桥的初值是空索引 ⇒ 若这一轮人设恰好是空的
     //   （角色集体撤掉了口头禅 / 动作），它不会转发 ⇒ 场景若留着上一轮那份就会演出过期人设。
     this.personalities = new Map();
+    // 快照路的「基线已建立」集合（@since task_210_03_02 / R2）：同样复位。
+    // why：上一场同步过的单位，在这一场的第一份快照里出现时不该被当成「客户端在场时接的单」。
+    this.taskPhaseSeen.clear();
     // 单位注册表：清 objects / restoredPositions / spawnCursor（已有析构方法，此前全仓无调用方）。
     this.units.destroy();
     // 任务表现板：清浮标（working / done / failed / awaiting 四态）。
@@ -893,22 +908,65 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   （客户端不在场时收到的旧完成单不补演）；failed 驻留（❗ 挂着，与 task-fx 同款语义）。
    */
   private syncUnitTaskPhases(tasks: readonly CharacterTask[]): void {
+    /** 本轮仍在场、且认了角色的单位（离场的单位下次回来算新基线）。 */
+    const alive = new Set<string>();
     for (const unit of this.units.list()) {
       if (!unit.characterId) continue;
+      alive.add(unit.id);
       const view = taskPhaseView(tasks, unit.characterId);
       // 没有前相位就不落 'completed'：客户端不在场 → 不补演庆祝（免得开局集体跳一下）。
       const next: UnitTaskPhase =
         view.phase === 'completed' && !this.unitLayer.hasTaskPhase(unit.id) ? 'none' : view.phase;
+      // 「此前是否被同步过」要在落板**之前**取：它决定这次跳变是不是客户端在场时发生的
+      //   （快照路没有事件时刻可依据，只有「基线是否已建立」这一条线索）。
+      const seenBefore = this.taskPhaseSeen.has(unit.id);
       const transition = this.unitLayer.setTaskPhase(unit.id, next, view.taskId);
+      this.taskPhaseSeen.add(unit.id);
       if (transition === 'entered-completed') {
         this.unitLayer.triggerCompleted(unit.id);
-        // 人设个性动作（@since task_210_03_02）：快照路的完工跳变上也演一次转圈
-        //   （角色声明了「转圈」才有；其余动作在快照路不补演 ——
-        //   客户端不在场时不补演，保持既有口径：快照路只为 started / failed 不补演）。
-        const cue = gestureCueFor(this.personalityOf(unit.characterId), 'completed', transition);
-        if (cue) this.unitLayer.triggerGesture(unit.id, cue);
+        // 完工口头禅（@since task_210_03_02 / R2）：快照路的完工跳变上也说那句口头禅
+        //   （角色声明了才有；没声明 ⇒ 快照路什么也不说 ——
+        //   快照路不新增任何通用事件池气泡，保持与合并前逐帧一致）。
+        this.speakCatchphraseOnComplete(unit.id, unit.characterId);
       }
+      // 人设个性动作（@since task_210_03_02 / R2）：快照路的手势闸门统一走
+      //   snapshotGestureCueFor（敬礼=开工 / 转圈=完工 / 挠头=搞砸；
+      //   客户端不在场时不补演 —— 首次同步的 'seeded' 不演）。
+      const cue = snapshotGestureCueFor(
+        this.personalityOf(unit.characterId),
+        next,
+        transition,
+        seenBefore,
+      );
+      if (cue) this.unitLayer.triggerGesture(unit.id, cue);
     }
+    // 离场的单位下次回来算新基线（它离开期间发生的相位，客户端不在场 ⇒ 不补演）。
+    for (const id of Array.from(this.taskPhaseSeen)) {
+      if (!alive.has(id)) this.taskPhaseSeen.delete(id);
+    }
+  }
+
+  /**
+   * 完工口头禅（@since task_210_03_02 / R2）：角色声明了口头禅 → 说自己的那句
+   *   （显式文案气泡 speechLayer.speakText）+ 记一次活动（speechTrigger.noteActivity）；
+   *   没声明 → 什么也不做，返回 false（调用方据此回落通用事件池文案）。
+   *
+   * why 事件路与快照路共用这一份判断：抄两份 ⇒ 两条路的口径迟早漂移
+   *   （R1 的口头禅只在事件路接，远程模式下永远不出现 —— 就是这么漏的）。
+   * why 快照路不回落通用句池：快照路**不得新增任何通用事件池气泡**
+   *   （未声明人设的角色在快照路上的行为必须与合并前逐帧一致）。
+   *
+   * @returns 该单位是否说了口头禅（true = 说了；false = 没声明，什么也没做）
+   */
+  private speakCatchphraseOnComplete(
+    unitId: string,
+    characterId: string | null | undefined,
+  ): boolean {
+    const line = completionLineFor(this.personalityOf(characterId));
+    if (line === null) return false;
+    this.speechLayer.speakText(unitId, line);
+    this.speechTrigger.noteActivity();
+    return true;
   }
 
   /**
@@ -925,6 +983,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   syncTaskSpeech(task: CharacterTask, kind: SpeechKey): void {
     const units = this.units.list().filter((unit) => unit.characterId === task.characterId);
     if (units.length === 0) return;
+    // 口头禅那次已经记过活动了（@since task_210_03_02 / R2）⇒ 末尾不重复记。
+    let activityNoted = false;
     for (const unit of units) {
       if (kind === 'thinking') {
         // 接了活还没开工 —— 状态由触发链持有，本层只喂信号。
@@ -943,17 +1003,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       // 完工台词（@since task_210_03_02）：角色声明了口头禅 ⇒ 说自己的那句（显式文案气泡）；
       //   没声明 ⇒ 照旧走通用事件池文案（speak(unit.id, kind)）。
       // why 只有 'complete' 走口头禅：口头禅是「收工」的话，报错时说它不合情境。
-      if (kind === 'complete') {
-        const line = completionLineFor(this.personalityOf(task.characterId));
-        if (line !== null) {
-          this.speechLayer.speakText(unit.id, line);
-          continue;
-        }
+      // why 走共享方法（@since task_210_03_02 / R2）：事件路与快照路同一份判断，不许抄两份。
+      if (kind === 'complete' && this.speakCatchphraseOnComplete(unit.id, task.characterId)) {
+        activityNoted = true;
+        continue;
       }
       this.speechLayer.speak(unit.id, kind);
     }
     // 事件气泡也是「有事发生」—— 闲置彩蛋的静默门槛看它。
-    if (!isSpeechStateKey(kind)) this.speechTrigger.noteActivity();
+    if (!isSpeechStateKey(kind) && !activityNoted) this.speechTrigger.noteActivity();
   }
 
   /**

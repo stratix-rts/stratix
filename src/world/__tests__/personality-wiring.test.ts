@@ -4,6 +4,8 @@
  *     ① state 通道 → 桥接层 → 场景（人设索引转发，且「变了才转发」）；
  *     ② world 通道 → 场景 → 单位层（任务事件演个性动作：敬礼 / 转圈 / 挠头）；
  *     ③ 完工台词（口头禅优先，没声明则照旧走通用事件池文案）。
+ *   外加**远程模式（正式形态）**的那一段（@since task_210_03_02 / R2）：
+ *     ④ 只发 state 快照、不发 task.* 事件时，快照路也得把口头禅与个性动作演出来。
  * 输入：真实 core/bus + 真实 createWorldBridge + 真 BattlefieldScene（私有表现层用假件替换）。
  * 输出：断言（无返回值）。
  * 禁止事项：
@@ -17,7 +19,7 @@
  *   被测的是**接线**（谁在什么时候被调到），不是渲染。
  */
 
-import { emitState, resetBus, type Unsubscribe } from '../../core/bus';
+import { emitState, emitWorldEvent, resetBus, type Unsubscribe } from '../../core/bus';
 import { createInitialState } from '../../core/store';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
 import type { PersonalityGestureKind, PersonalityProfile } from '../../core/theme/personality';
@@ -184,15 +186,22 @@ interface TextCall {
 function createSceneHarness(units: readonly { id: string; characterId: string }[]) {
   const scene = new BattlefieldScene();
   const phases = new TaskPhaseBoard();
+  /** 板上记着相位的单位 id（假件要复刻真 UnitLayer 的「离场清相位」语义）。 */
+  const phaseIds = new Set<string>();
   const gestures: GestureCall[] = [];
   const completed: string[] = [];
   const speaks: SpeakCall[] = [];
   const texts: TextCall[] = [];
 
+  const registry = (scene as unknown as { units: UnitRegistry }).units;
+
   const internals = scene as unknown as Record<string, unknown>;
   internals.unitLayer = {
-    setTaskPhase: (unitId: string, phase: UnitTaskPhase, taskId?: string) =>
-      phases.apply(unitId, phase, 0, taskId),
+    setTaskPhase: (unitId: string, phase: UnitTaskPhase, taskId?: string) => {
+      if (phase === 'none') phaseIds.delete(unitId);
+      else phaseIds.add(unitId);
+      return phases.apply(unitId, phase, 0, taskId);
+    },
     hasTaskPhase: (unitId: string) => phases.has(unitId),
     triggerCompleted: (unitId: string) => {
       completed.push(unitId);
@@ -200,6 +209,18 @@ function createSceneHarness(units: readonly { id: string; characterId: string }[
     triggerGesture: (unitId: string, kind: PersonalityGestureKind) => {
       gestures.push({ unitId, kind });
     },
+    // 快照路的单位同步（state 通道的 units 也会经桥接层转发进场景）要用的两个假件：
+    //   sync = 重画在场单位（真 UnitLayer 还会给离场的单位清相位，这里一并复刻）；
+    //   setFocused = 失焦收描边（与手势无关，只是别打空引用）。
+    sync: () => {
+      const live = new Set(registry.list().map((object) => object.id));
+      for (const unitId of Array.from(phaseIds)) {
+        if (live.has(unitId)) continue;
+        phaseIds.delete(unitId);
+        phases.clear(unitId);
+      }
+    },
+    setFocused: () => {},
   };
   internals.speechLayer = {
     speak: (unitId: string, kind: SpeechKey) => {
@@ -222,10 +243,11 @@ function createSceneHarness(units: readonly { id: string; characterId: string }[
   internals.buildingLayer = { sync: () => {} };
   internals.dependencyFlowLayer = { sync: () => {} };
   internals.bridge = { soundCue: () => {}, unitPosition: () => {} };
+  // 焦点连线层：单位同步时会读它的 unitId（失焦收描边）⇒ 给一个空的假件。
+  internals.focusLink = { unitId: null, clear: () => {} };
   // 取景闸门：node 环境没有视口 / 相机 ⇒ 让它永远不取景（不碰渲染路径）。
   internals.taskRegionFraming = { peek: () => null, commit: () => {}, reset: () => {} };
 
-  const registry = (scene as unknown as { units: UnitRegistry }).units;
   registry.sync(
     units.map((unit) => ({
       id: unit.id,
@@ -385,5 +407,246 @@ describe('快照路：syncTasks 上的完工跳变', () => {
     scene.syncTasks([], [makeTask('t1', 'c1', 'running')]);
 
     expect(gestures).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * ④ 远程模式（正式形态）：快照路 —— 只有 state 快照，没有 task.* 事件
+ * ------------------------------------------------------------------ */
+
+describe('远程模式快照路（只发 state 快照，不发 task.* 事件）', () => {
+  let stops: Unsubscribe[] = [];
+
+  beforeEach(() => {
+    resetBus();
+    stops = [];
+  });
+
+  afterEach(() => {
+    stops.forEach((stop) => stop());
+    stops = [];
+    resetBus();
+  });
+
+  /**
+   * 真桥 + 真场景：state 通道的 units / tasks / characters 一律经桥接层转发进场景。
+   *
+   * why 不 mock 总线：远程模式里视图壳**只**收到 state 全量快照（task.* 事件根本
+   *   不下行到 app —— gateway 的下行白名单只有 unit.position / camera.overview），
+   *   所以这一组用例只发 emitState，全程不发 emitWorldEvent。
+   */
+  function createRemoteHarness(units: readonly { id: string; characterId: string }[]) {
+    const harness = createSceneHarness(units);
+    const port: WorldScenePort = {
+      syncUnits: (views) => harness.scene.syncUnits(views),
+      syncSelection: () => {},
+      syncTasks: (missions, tasks) => harness.scene.syncTasks(missions, tasks),
+      syncPersonalities: (index) => harness.scene.syncPersonalities(index),
+      syncTaskEvent: (task, phase) => harness.scene.syncTaskEvent(task, phase),
+      syncTaskSpeech: (task, kind) => harness.scene.syncTaskSpeech(task, kind),
+    };
+    const bridge = createWorldBridge(port);
+    stops.push(() => bridge.destroy());
+    return harness;
+  }
+
+  /** 发一份全量快照（state 通道）—— 远程模式里视图壳拿得到的唯一东西。 */
+  function emitSnapshot(options: {
+    characters?: CharacterView[];
+    units?: readonly { id: string; characterId: string }[];
+    tasks?: CharacterTask[];
+  }): void {
+    emitState({
+      ...createInitialState(),
+      characters: options.characters ?? [],
+      units: (options.units ?? []).map((unit) => ({
+        id: unit.id,
+        name: unit.id,
+        status: 'idle' as const,
+        missionId: null,
+        power: 1,
+        characterId: unit.characterId,
+      })),
+      tasks: options.tasks ?? [],
+    });
+  }
+
+  test('单位先以「无任务」被同步一次，再同步为 running → 敬礼演一次', () => {
+    const { gestures, texts, speaks } = createRemoteHarness([{ id: 'u1', characterId: 'c1' }]);
+    const characters = [makeCharacter('c1', '个性动作：敬礼')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    // 基线：客户端在场，单位空闲。
+    emitSnapshot({ characters, units, tasks: [] });
+    expect(gestures).toHaveLength(0);
+
+    // 开工：客户端在场时接的单 ⇒ 演敬礼。
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'salute' }]);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('running → completed：转圈一次 + 完成演出照常 + 口头禅一次，且不落通用句池', () => {
+    const { gestures, completed, texts, speaks } = createRemoteHarness([
+      { id: 'u1', characterId: 'c1' },
+    ]);
+    const characters = [makeCharacter('c1', '口头禅：收工\n个性动作：转圈')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units, tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    expect(gestures).toHaveLength(0);
+
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'twirl' }]);
+    expect(completed).toEqual(['u1']);
+    expect(texts).toEqual([{ unitId: 'u1', text: '收工' }]);
+    // 快照路不新增任何通用事件池气泡。
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('running → failed：挠头演一次（失败不冒气泡）', () => {
+    const { gestures, completed, texts, speaks } = createRemoteHarness([
+      { id: 'u1', characterId: 'c1' },
+    ]);
+    const characters = [makeCharacter('c1', '个性动作：挠头')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units, tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'failed')] });
+
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'scratch' }]);
+    expect(completed).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('首次同步就是 running（客户端不在场）→ 不补演敬礼', () => {
+    const { gestures, texts, speaks } = createRemoteHarness([{ id: 'u1', characterId: 'c1' }]);
+    const characters = [makeCharacter('c1', '个性动作：敬礼')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    // 先让人设进场景（人设索引随 state 的 characters 一起转发）——
+    //   这一份快照里**没有这个单位** ⇒ 它还没有基线。
+    emitSnapshot({ characters, units: [], tasks: [] });
+
+    // 单位第一次出现在快照里就已经在干活 ⇒ 客户端不在场时它就接了单 ⇒ 不补演。
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    expect(gestures).toHaveLength(0);
+
+    // 再来一份同样的快照（此时人设已知、基线也已建立）→ 相位没跳变 ⇒ 仍不演。
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    expect(gestures).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('首次同步就是 failed（客户端不在场）→ 不补演挠头', () => {
+    const { gestures, texts, speaks } = createRemoteHarness([{ id: 'u1', characterId: 'c1' }]);
+    const characters = [makeCharacter('c1', '个性动作：挠头')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units: [], tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'failed')] });
+
+    expect(gestures).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('首次同步就是 completed（客户端不在场）→ 不补演庆祝与口头禅', () => {
+    const { gestures, completed, texts, speaks } = createRemoteHarness([
+      { id: 'u1', characterId: 'c1' },
+    ]);
+    const characters = [makeCharacter('c1', '口头禅：收工\n个性动作：转圈')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units: [], tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+
+    expect(gestures).toHaveLength(0);
+    expect(completed).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+  });
+
+  test('同一份 completed 快照再来两次 → 手势与气泡仍各一次', () => {
+    const { gestures, completed, texts } = createRemoteHarness([{ id: 'u1', characterId: 'c1' }]);
+    const characters = [makeCharacter('c1', '口头禅：收工\n个性动作：转圈')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units, tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'twirl' }]);
+    expect(completed).toEqual(['u1']);
+    expect(texts).toEqual([{ unitId: 'u1', text: '收工' }]);
+  });
+
+  test('离场的单位回来 → 又算新基线（离开期间客户端不在场，不补演敬礼）', () => {
+    const { gestures } = createRemoteHarness([{ id: 'u1', characterId: 'c1' }]);
+    const characters = [makeCharacter('c1', '个性动作：敬礼')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units, tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'salute' }]);
+
+    // 单位离场（快照里没有它了）⇒ 它的基线作废。
+    emitSnapshot({ characters, units: [], tasks: [makeTask('t1', 'c1', 'running')] });
+
+    // 单位回来时仍在干活 ⇒ 它离开期间客户端不在场 ⇒ 不补演敬礼。
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'salute' }]);
+  });
+
+  test('未声明人设的角色走同样三段快照 → 不演手势、不冒泡（与合并前逐帧一致）', () => {
+    const { gestures, completed, texts, speaks } = createRemoteHarness([
+      { id: 'u1', characterId: 'c1' },
+    ]);
+    const characters = [makeCharacter('c1', '一个普通的严谨工程师')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+
+    emitSnapshot({ characters, units, tasks: [] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'running')] });
+    emitSnapshot({ characters, units, tasks: [makeTask('t1', 'c1', 'completed')] });
+
+    expect(gestures).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+    expect(speaks).toHaveLength(0);
+    // 完成演出是既有行为（与人设无关）⇒ 照常。
+    expect(completed).toEqual(['u1']);
+  });
+
+  test('事件路先到、快照路后到 → 转圈与口头禅各只演一次', () => {
+    const { gestures, completed, texts, speaks } = createRemoteHarness([
+      { id: 'u1', characterId: 'c1' },
+    ]);
+    const characters = [makeCharacter('c1', '口头禅：收工\n个性动作：转圈')];
+    const units = [{ id: 'u1', characterId: 'c1' }];
+    const task = makeTask('t1', 'c1', 'completed');
+
+    // 基线（客户端在场）。
+    emitSnapshot({ characters, units, tasks: [] });
+
+    // 事件路先到：转圈 + 口头禅演掉。
+    emitWorldEvent({ type: 'task.completed', task });
+    expect(gestures).toEqual([{ unitId: 'u1', kind: 'twirl' }]);
+    expect(completed).toEqual(['u1']);
+    expect(texts).toEqual([{ unitId: 'u1', text: '收工' }]);
+    expect(speaks).toHaveLength(0);
+
+    // 快照路后到同一份完成单 → 相位没跳变（unchanged）⇒ 不重复演。
+    emitSnapshot({ characters, units, tasks: [task] });
+    expect(gestures).toHaveLength(1);
+    expect(completed).toHaveLength(1);
+    expect(texts).toHaveLength(1);
   });
 });

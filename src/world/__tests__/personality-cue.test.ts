@@ -12,7 +12,7 @@
 import type { PersonalityGestureKind, PersonalityProfile } from '../../core/theme/personality';
 import type { TaskPhaseTransition } from '../appearance/task-animation';
 import type { TaskFxPhase } from '../objects/task-fx';
-import { completionLineFor, gestureCueFor } from '../objects/personality-cue';
+import { completionLineFor, gestureCueFor, snapshotGestureCueFor } from '../objects/personality-cue';
 
 /** 造一份只声明了动作的画像。 */
 function profileOf(gesture: PersonalityGestureKind): PersonalityProfile {
@@ -119,5 +119,52 @@ describe('completionLineFor：完工时该说哪句', () => {
 
   test('profile 为 undefined → null', () => {
     expect(completionLineFor(undefined)).toBeNull();
+  });
+});
+
+describe('snapshotGestureCueFor：快照路（state 通道相位跳变）的手势判定', () => {
+  test('三种 entered-* 各命中对应动作', () => {
+    expect(snapshotGestureCueFor(profileOf('salute'), 'running', 'entered-running', true)).toBe('salute');
+    expect(snapshotGestureCueFor(profileOf('twirl'), 'completed', 'entered-completed', true)).toBe('twirl');
+    expect(snapshotGestureCueFor(profileOf('scratch'), 'failed', 'entered-failed', true)).toBe('scratch');
+  });
+
+  test('seeded + running + 此前同步过 → 命中敬礼（客户端在场时接的单）', () => {
+    expect(snapshotGestureCueFor(profileOf('salute'), 'running', 'seeded', true)).toBe('salute');
+  });
+
+  test('seeded + running + 此前没同步过 → null（客户端不在场，不补演）', () => {
+    expect(snapshotGestureCueFor(profileOf('salute'), 'running', 'seeded', false)).toBeNull();
+  });
+
+  test('seeded + failed / completed → null（无论此前同步过没有）', () => {
+    expect(snapshotGestureCueFor(profileOf('scratch'), 'failed', 'seeded', true)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('scratch'), 'failed', 'seeded', false)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('twirl'), 'completed', 'seeded', true)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('twirl'), 'completed', 'seeded', false)).toBeNull();
+  });
+
+  test('unchanged / cleared → null（没跳变 / 相位被撤）', () => {
+    for (const transition of ['unchanged', 'cleared'] as const) {
+      expect(snapshotGestureCueFor(profileOf('salute'), 'running', transition, true)).toBeNull();
+      expect(snapshotGestureCueFor(profileOf('twirl'), 'completed', transition, true)).toBeNull();
+      expect(snapshotGestureCueFor(profileOf('scratch'), 'failed', transition, true)).toBeNull();
+    }
+  });
+
+  test('没声明动作 / profile 为 undefined → null', () => {
+    expect(snapshotGestureCueFor(undefined, 'running', 'entered-running', true)).toBeNull();
+    const noGesture: PersonalityProfile = { catchphrase: '收工', gesture: null };
+    expect(snapshotGestureCueFor(noGesture, 'running', 'entered-running', true)).toBeNull();
+    expect(snapshotGestureCueFor(noGesture, 'completed', 'entered-completed', true)).toBeNull();
+    expect(snapshotGestureCueFor(noGesture, 'failed', 'entered-failed', true)).toBeNull();
+    expect(snapshotGestureCueFor(noGesture, 'running', 'seeded', true)).toBeNull();
+  });
+
+  test('动作与时刻不对应 → null（声明转圈的角色在开工时刻不演）', () => {
+    expect(snapshotGestureCueFor(profileOf('twirl'), 'running', 'entered-running', true)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('salute'), 'completed', 'entered-completed', true)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('scratch'), 'running', 'seeded', true)).toBeNull();
+    expect(snapshotGestureCueFor(profileOf('salute'), 'failed', 'entered-failed', true)).toBeNull();
   });
 });
