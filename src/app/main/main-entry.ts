@@ -610,6 +610,7 @@ async function boot(): Promise<void> {
   // why 提前到这里：流水线的站任务标记（stampTask）也要用它（见下方「流水线编排器」段）——
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
+  const taskBoard = createTaskBoardClient({ baseUrl: serviceBaseUrl });
   const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
   // Agent 能力清单读取口（@since task_217_03_02）：角色屏「能力」tab 的数据源。
   //   真相在**同一台 service** 的只读投影（GET /api/agents/manifests）——
@@ -967,7 +968,7 @@ async function boot(): Promise<void> {
   const screen = createMainScreen(adapter, {
     // task_185/186：四列看板与演示回放共用同一台 service；不接 core 任务写 API，
     // 自循环 halt 由 client 的专用 evaluation/halt 端口承担。
-    taskBoard: createTaskBoardClient({ baseUrl: serviceBaseUrl }),
+    taskBoard,
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。
@@ -1564,6 +1565,7 @@ async function boot(): Promise<void> {
     customAgents: customAgentsIpcPort(),
     copilotAgents,
     teamPlans: createTeamPlanClient({ baseUrl: serviceBaseUrl }),
+    taskBoard,
     force: isOnboardingForced(),
     onComplete: (detail) => {
       // task_154：建档完成 = 「单位上场」的那一声轻提示 ——

@@ -14,6 +14,7 @@ import {
   TEAM_ONBOARDING_CLOSE_EVENT,
   TEAM_ONBOARDING_CREATE_CHARACTER_EVENT,
   TEAM_ONBOARDING_TAG,
+  type StratTeamOnboardingElement,
 } from '../../hud/components/team-onboarding/team-onboarding';
 import { ONBOARDING_COMPLETE_EVENT, ONBOARDING_SCREEN_TAG } from '../../hud/screens/onboarding-screen';
 
@@ -308,16 +309,21 @@ describe('首启 TeamPlan 预览接线（task_211_02_01）', () => {
     const commands: HudCommand[] = [];
     const completed: unknown[] = [];
     const create = jest.fn();
+    const execute = jest.fn();
+    const get = jest.fn();
+    const teamPlans = { create, execute };
+    const taskBoard = { get };
     const controller = createOnboardingHost({
       deps: {
         dispatch: (command) => { commands.push(command); },
         subscribe: () => () => undefined,
       },
       host,
-      teamPlans: { create },
+      teamPlans,
+      taskBoard,
       onComplete: (detail) => { completed.push(detail); },
     });
-    return { host, commands, completed, create, controller };
+    return { host, commands, completed, create, execute, get, teamPlans, taskBoard, controller };
   }
 
   function complete(host: HTMLElement): void {
@@ -364,6 +370,20 @@ describe('首启 TeamPlan 预览接线（task_211_02_01）', () => {
     expect(h.controller.settled).toBe(false);
     expect(h.commands).toEqual([]);
     expect(h.create).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  test('TeamPlanClient 与既有 TaskBoardClient 只读口按同一实例注入，宿主不复制业务状态', () => {
+    const h = setupTeamHost();
+    h.controller.evaluate(stateWith({ detectedAgents: [CLAUDE] }));
+    complete(h.host);
+
+    const team = h.host.querySelector(TEAM_ONBOARDING_TAG) as StratTeamOnboardingElement;
+    expect(team.deps?.teamPlans).toBe(h.teamPlans);
+    expect(team.deps?.taskBoard).toBe(h.taskBoard);
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.commands).toEqual([]);
     h.controller.dispose();
   });
 });
