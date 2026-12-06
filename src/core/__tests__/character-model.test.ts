@@ -2,7 +2,7 @@
  * 单测：角色级模型绑定（task_254_01）—— core 契约 + 读写面（**只做契约与读写面**）。
  *
  * 覆盖三段（与 character.test.ts 同一套夹具口径：真 store / 真 core/bus + 真 createCoreRuntime）：
- *   1. resolveCharacterModel（profile.ts 纯函数）：未绑定 / 合法 / 空白 / 含换行 / 超长 / 非字符串，
+ *   1. resolveCharacterModelBinding（profile.ts 纯函数）：未绑定 / 合法 / 空白 / 含换行 / 超长 / 非字符串，
  *      外加「不校验模型是否真实存在」与 120 码点边界；
  *   2. character.create 带 / 不带 model：WorldState.characters 读回；不带 ⇒ **字段不出现**
  *      （`'model' in character === false`，不编默认值）；非法 model ⇒ 拒发、零副作用；
@@ -14,7 +14,7 @@
 
 import { emitCommand, onState, resetBus } from '../bus';
 import { createCharacterManager } from '../character/manager';
-import { createAgentProfile, resolveCharacterModel, toAgentProfile } from '../character/profile';
+import { createAgentProfile, resolveCharacterModelBinding, toAgentProfile } from '../character/profile';
 import { createCoreRuntime } from '../runtime';
 import { createStore } from '../store';
 import {
@@ -48,54 +48,54 @@ const CREATE_INPUT = {
 } as const;
 
 // ============================================================================
-// 1. resolveCharacterModel：模型标识形状裁决（纯函数，零 store）
+// 1. resolveCharacterModelBinding：模型标识形状裁决（纯函数，零 store）
 // ============================================================================
 
-describe('resolveCharacterModel：模型标识形状裁决（task_254_01）', () => {
+describe('resolveCharacterModelBinding：模型标识形状裁决（task_254_01）', () => {
   test('undefined ⇒ 未绑定（合法）', () => {
-    expect(resolveCharacterModel(undefined)).toEqual({ model: null });
+    expect(resolveCharacterModelBinding(undefined)).toEqual({ model: null });
   });
 
   test('null ⇒ 未绑定（合法；= 解绑）', () => {
-    expect(resolveCharacterModel(null)).toEqual({ model: null });
+    expect(resolveCharacterModelBinding(null)).toEqual({ model: null });
   });
 
   test("'  glm-5.4 ' ⇒ trim 后的值", () => {
-    expect(resolveCharacterModel('  glm-5.4 ')).toEqual({ model: 'glm-5.4' });
+    expect(resolveCharacterModelBinding('  glm-5.4 ')).toEqual({ model: 'glm-5.4' });
   });
 
   test("'   '（trim 后为空）⇒ 拒（empty-model）", () => {
-    expect(resolveCharacterModel('   ')).toEqual({ error: 'empty-model' });
+    expect(resolveCharacterModelBinding('   ')).toEqual({ error: 'empty-model' });
   });
 
   test('含换行 ⇒ 拒（model-has-newline）—— 中间 / 行尾 / 行首 / CRLF 都算，不被 trim 吃掉', () => {
     for (const raw of ['glm-5.4\nflash', 'glm-5.4\r\nflash', 'glm-5.4\n', '\nglm-5.4', 'glm\rflash']) {
-      expect(resolveCharacterModel(raw)).toEqual({ error: 'model-has-newline' });
+      expect(resolveCharacterModelBinding(raw)).toEqual({ error: 'model-has-newline' });
     }
   });
 
   test(`121 码点 ⇒ 拒（model-too-long）；恰好 120 码点合法（上限按 trim 后算）`, () => {
-    expect(resolveCharacterModel('x'.repeat(MAX_CHARACTER_MODEL_LEN + 1))).toEqual({
+    expect(resolveCharacterModelBinding('x'.repeat(MAX_CHARACTER_MODEL_LEN + 1))).toEqual({
       error: 'model-too-long',
     });
     expect(MAX_CHARACTER_MODEL_LEN).toBe(120);
-    expect(resolveCharacterModel('x'.repeat(MAX_CHARACTER_MODEL_LEN))).toEqual({
+    expect(resolveCharacterModelBinding('x'.repeat(MAX_CHARACTER_MODEL_LEN))).toEqual({
       model: 'x'.repeat(MAX_CHARACTER_MODEL_LEN),
     });
     // 两侧空白不算长度：原始 122 码点、trim 后 120 ⇒ 合法。
     const padded = `  ${'x'.repeat(MAX_CHARACTER_MODEL_LEN)}  `;
-    expect(resolveCharacterModel(padded)).toEqual({ model: 'x'.repeat(MAX_CHARACTER_MODEL_LEN) });
+    expect(resolveCharacterModelBinding(padded)).toEqual({ model: 'x'.repeat(MAX_CHARACTER_MODEL_LEN) });
   });
 
   test('非字符串 ⇒ 拒（model-not-a-string）', () => {
     for (const raw of [42, {}, [], true]) {
-      expect(resolveCharacterModel(raw)).toEqual({ error: 'model-not-a-string' });
+      expect(resolveCharacterModelBinding(raw)).toEqual({ error: 'model-not-a-string' });
     }
   });
 
   test('不校验模型是否真实存在：任意单行有界标识都放行（core 不认识各家的模型词表）', () => {
-    expect(resolveCharacterModel('minimax/MiniMax-M4')).toEqual({ model: 'minimax/MiniMax-M4' });
-    expect(resolveCharacterModel('根本不存在的模型名')).toEqual({ model: '根本不存在的模型名' });
+    expect(resolveCharacterModelBinding('minimax/MiniMax-M4')).toEqual({ model: 'minimax/MiniMax-M4' });
+    expect(resolveCharacterModelBinding('根本不存在的模型名')).toEqual({ model: '根本不存在的模型名' });
   });
 });
 

@@ -17,7 +17,7 @@
  * @since task_254_01 角色级模型绑定（**只做契约与读写面**）：
  *   - `stratix_character_create` 增可选 `model`；回执带 `model`（没绑定 = null）；
  *   - `stratix_character_edit` 把 `model` 列入可改字段（`model: null` = 解绑）；
- *   - 形状裁决**不在这里另写一套**：一律交给 core 的 resolveCharacterModel（建档与改档共用的那一份），
+ *   - 形状裁决**不在这里另写一套**：一律交给 core 的 resolveCharacterModelBinding（建档与改档共用的那一份），
  *     工具只负责把「哪一条不合法」说给调用方听；
  *   - **不做静默兼容**：`modelId` / `model_id` 之类拼写变体照旧被统一 schema 门拒收。
  *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 在那之前 model 只是档案里的一条事实，
@@ -28,7 +28,7 @@ import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { findCharacterDeleteBlock } from '../../../core/character/delete-guard';
 import {
   hasDuplicateCharacterName,
-  resolveCharacterModel,
+  resolveCharacterModelBinding,
   type CharacterModelErrorCode,
 } from '../../../core/character/profile';
 import { SKINS } from '../../../core/theme/skin-registry';
@@ -75,7 +75,7 @@ const MAX_PERSONA_LEN = 2000;
  * 模型标识形状非法的文案（@since task_254_01）—— 哪一条不合法就说哪一条，并给对应的改法。
  * why 用表而不是 switch：键集 = core 的 CharacterModelErrorCode，core 增一条错误码而这里没补文案时
  *   **编译报错**（不会静默退化成一句含糊的「不合法」）。
- * 裁决本身在 core（resolveCharacterModel），这里只有文案。
+ * 裁决本身在 core（resolveCharacterModelBinding），这里只有文案。
  */
 const MODEL_REJECTIONS: Readonly<
   Record<CharacterModelErrorCode, { readonly message: string; readonly hint: string }>
@@ -174,10 +174,10 @@ export const characterCreateTool: ToolSpec = {
         hint: '人设写短一点，或拆成几行要点',
       });
     }
-    // 模型标识（@since task_254_01）：形状交给 core 的 resolveCharacterModel 裁决（与改档同一份真相），
+    // 模型标识（@since task_254_01）：形状交给 core 的 resolveCharacterModelBinding 裁决（与改档同一份真相），
     // 传**原始值**（不先 trim）—— 首尾换行要由 core 判成「含换行」拒掉，先 trim 等于替调用方藏错误。
     // 非法 ⇒ 零副作用（还没读世界态、没发命令、不建档）。
-    const resolvedModel = resolveCharacterModel(args.model);
+    const resolvedModel = resolveCharacterModelBinding(args.model);
     if ('error' in resolvedModel) {
       throw new McpToolError(
         'invalid_arguments',
@@ -404,7 +404,7 @@ export const characterDeleteTool: ToolSpec = {
  *   4. 把"没改成"说成改成了 —— 每个字段下发后**回读状态核对**，没落地就如实报错。
  *
  * @since task_254_01 追加可改字段 `model`（角色级模型绑定 / 解绑）：发 HudCommand.character.model.update，
- *   形状裁决复用 core 的 resolveCharacterModel（与建档同一份）；`model: null` = 解绑；同值幂等。
+ *   形状裁决复用 core 的 resolveCharacterModelBinding（与建档同一份）；`model: null` = 解绑；同值幂等。
  *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 改它只改档案，不改任何派单行为。
  */
 
@@ -720,10 +720,10 @@ function readOptionalModelField(
 
 /**
  * 新模型绑定的形状快筛（@since task_254_01）：null = 解绑（合法，原样放行）；
- * 字符串交给 core 的 resolveCharacterModel（与建档同一份真相），非法时把「哪一条」说清。core 侧仍会再裁决一次。
+ * 字符串交给 core 的 resolveCharacterModelBinding（与建档同一份真相），非法时把「哪一条」说清。core 侧仍会再裁决一次。
  */
 function resolveEditableModel(raw: string | null): string | null {
-  const resolved = resolveCharacterModel(raw);
+  const resolved = resolveCharacterModelBinding(raw);
   if ('error' in resolved) {
     throw new McpToolError('invalid_arguments', MODEL_REJECTIONS[resolved.error].message, {
       hint: MODEL_REJECTIONS[resolved.error].hint,

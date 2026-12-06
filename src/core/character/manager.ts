@@ -26,7 +26,7 @@
  *   落库时同步刷新战场单位 name（与 updateAppearance 同构，一次 setState 两侧不漂移）。
  *
  * @since task_254_01 角色级模型绑定（契约与读写面）：`character.create` 接受可选 model，
- *   `character.model.update` 接线到 manager.updateModel —— 形状裁决在 profile.ts 的 resolveCharacterModel
+ *   `character.model.update` 接线到 manager.updateModel —— 形状裁决在 profile.ts 的 resolveCharacterModelBinding
  *   （与建档同一份真相）；只写 characters（战场单位不投影 model），同值幂等不广播。
  *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02），本写入面落地时派单行为不变。
  *
@@ -58,7 +58,7 @@ import {
   hasDuplicateCharacterName,
   isSameCharacterAppearance,
   resolveAppearance,
-  resolveCharacterModel,
+  resolveCharacterModelBinding,
   resolveCharacterName,
   type CharacterModelErrorCode,
   type ProfileErrorCode,
@@ -92,7 +92,7 @@ export interface CharacterCreateInput {
   readonly appearance?: CharacterAppearance | null;
   /**
    * 角色级模型绑定（@since task_254_01）：缺省 / null = 未绑定（档案里**没有** model 键，不编默认模型）；
-   * 给了就按 profile.ts 的 resolveCharacterModel 裁决（非法形状拒发）。core 不校验模型是否真实存在。
+   * 给了就按 profile.ts 的 resolveCharacterModelBinding 裁决（非法形状拒发）。core 不校验模型是否真实存在。
    */
   readonly model?: string | null;
 }
@@ -199,7 +199,7 @@ export type CharacterNameResult =
 /**
  * 绑定 / 解绑模型被拒的机器可读原因（@since task_254_01）。
  * - not-found：状态里没有这个角色；
- * - CharacterModelErrorCode：模型标识形状非法（profile.ts 的 resolveCharacterModel 口径，与建档同一份）。
+ * - CharacterModelErrorCode：模型标识形状非法（profile.ts 的 resolveCharacterModelBinding 口径，与建档同一份）。
  */
 export type CharacterModelResult =
   | {
@@ -237,7 +237,7 @@ export interface CharacterManager {
    * （@since v3.9，投影见 unit-projection.ts）—— 一次广播两侧同时看到角色与单位；
    * 失败 → 拒发 + Notice（状态不变）。
    * @since task_254_01：可选 model —— 给了且合法就随档案落库（没给 ⇒ 落库的档案没有 model 键）；
-   * 非法形状（profile.ts 的 resolveCharacterModel）与其它建档错误同一出口（拒发 + warn Notice）。
+   * 非法形状（profile.ts 的 resolveCharacterModelBinding）与其它建档错误同一出口（拒发 + warn Notice）。
    * 战场单位**不投影** model（不画在战场上）。
    */
   createCharacter(input: CharacterCreateInput): CharacterCreateResult;
@@ -282,7 +282,7 @@ export interface CharacterManager {
   updateName(characterId: string, name: unknown): CharacterNameResult;
   /**
    * 绑定 / 解绑角色级模型（@since task_254_01，对应 HudCommand 'character.model.update'）。
-   * 形状合法性在 profile.ts 的 resolveCharacterModel（与建档同一份真相）；`null` = 解绑（回到
+   * 形状合法性在 profile.ts 的 resolveCharacterModelBinding（与建档同一份真相）；`null` = 解绑（回到
    * 该 CLI 的默认模型）。写入只动 characters（战场单位不投影 model，故没有单位同步那一步）；
    * 与当前绑定相同（含「未绑定 → 未绑定」）→ 幂等成功，不写库不广播；
    * 被拒（角色不在档 / 形状非法）转 Notice（source = 'core/character'）。
@@ -724,7 +724,7 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
    */
   const updateModel = (characterId: string, model: unknown): CharacterModelResult => {
     // 形状校验不需要看状态，前置到 setState 外面（与 updateName 同构）：裁决只有 profile.ts 那一份。
-    const resolved = resolveCharacterModel(model);
+    const resolved = resolveCharacterModelBinding(model);
     if ('error' in resolved) {
       reportFailure(
         store,

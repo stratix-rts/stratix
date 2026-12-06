@@ -793,7 +793,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         character.updateName(command.characterId, command.name);
         return;
       // @since task_254_01 角色级模型绑定 / 解绑（契约与读写面的改档面）：落到 character manager。
-      // 形状由 core/character/profile.ts 的 resolveCharacterModel 裁决（与建档同一份）；
+      // 形状由 core/character/profile.ts 的 resolveCharacterModelBinding 裁决（与建档同一份）；
       // null = 解绑；同值幂等不广播；只写 characters（战场单位不投影 model，无单位同步）。
       // ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 本 case 只落库，不改任何派单行为。
       case 'character.model.update':

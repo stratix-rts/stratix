@@ -895,7 +895,7 @@ export interface CharacterView {
    *   core 不替它编一个默认模型（「默认」是 CLI 的事，不是档案里的事实）。
    * ★ **core 不校验模型是否真实存在**：各家 CLI 的模型名各不相同，core 不认识词表；
    *   形状裁决（非空 / 单行 / ≤ MAX_CHARACTER_MODEL_LEN 码点）在 core/character/profile.ts 的
-   *   resolveCharacterModel，建档与改档共用那一份。
+   *   resolveCharacterModelBinding，建档与改档共用那一份。
    * 读写面：建档 = `character.create` 带 model；改档 / 解绑 = `character.model.update`
    *   （对应 core/character/manager.updateModel）。
    * ⚠️ **运行期把 model 透传给 CLI 是第二半（task_254_02），本字段落地时派单行为不变** ——
@@ -1800,7 +1800,7 @@ export type HudCommand =
   /**
    * @since task_254_01 角色级模型绑定 / 解绑（角色档案增 model 的改档面）。
    * 载荷口径：characterId 命中 WorldState.characters；model 的形状裁决与建档同一份
-   *   （profile.ts 的 resolveCharacterModel）：`null` = **解绑**（回到该 CLI 的默认模型）；
+   *   （profile.ts 的 resolveCharacterModelBinding）：`null` = **解绑**（回到该 CLI 的默认模型）；
    *   给了就必须是 trim 后非空、单行（不含 \r / \n）、≤ MAX_CHARACTER_MODEL_LEN（120 码点）的标识 ——
    *   非法 → 拒发 + warn 级 Notice（状态不变）。
    * ★ **不校验模型是否真实存在**（各家 CLI 的模型名各不相同，core 不认识词表）。
@@ -1821,7 +1821,7 @@ export type HudCommand =
    * @since v3.10 追加 appearance：首启向导第②步选定的 LPC 形象（体型 + 部位变体）。
    *   缺省 = 不带外观（老档案照旧合法）；给了就按 profile.ts 的外观校验逐项判，非法 → 拒发。
    * @since task_254_01 追加 model（可选）：角色级模型绑定。缺省 = 未绑定（落库的档案**没有** model 键，
-   *   不编默认值）；给了就按 profile.ts 的 resolveCharacterModel 裁决（trim 后非空、单行、
+   *   不编默认值）；给了就按 profile.ts 的 resolveCharacterModelBinding 裁决（trim 后非空、单行、
    *   ≤ MAX_CHARACTER_MODEL_LEN 码点），非法 → 拒发。core 不校验模型是否真实存在。
    */
   | {

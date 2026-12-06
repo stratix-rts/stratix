@@ -83,7 +83,7 @@ export type CharacterModelErrorCode =
   | 'model-not-a-string'
   /** model trim 后为空（要么不给，要么给一个标识）。 */
   | 'empty-model'
-  /** model 含 \r 或 \n（判在原始值上，见 resolveCharacterModel）。 */
+  /** model 含 \r 或 \n（判在原始值上，见 resolveCharacterModelBinding）。 */
   | 'model-has-newline'
   /** model trim 后超过 MAX_CHARACTER_MODEL_LEN 码点。 */
   | 'model-too-long';
@@ -98,7 +98,7 @@ export interface AgentProfileInput {
   readonly externalSessionId?: unknown;
   /** 外观（@since v3.10）：缺省 / null = 无外观（老档案照旧合法，不补默认长相）。 */
   readonly appearance?: unknown;
-  /** 模型标识（@since task_254_01）：缺省 / null = 未绑定；给了就按 resolveCharacterModel 裁决。 */
+  /** 模型标识（@since task_254_01）：缺省 / null = 未绑定；给了就按 resolveCharacterModelBinding 裁决。 */
   readonly model?: unknown;
 }
 
@@ -131,7 +131,7 @@ function isAgentKind(value: unknown): value is AgentKind {
  *   6. appearance（@since v3.10）：缺省 / null → 档案不带外观（老档案照旧合法）；
  *      给了就按 resolveAppearance 的四条校验逐项判，给了但非法 → 拒发；
  *   7. model（@since task_254_01）：缺省 / null → 档案不带 model（未绑定，不编默认模型）；
- *      给了就按 resolveCharacterModel 裁决（与改档 manager.updateModel 同一份真相），给了但非法 → 拒发。
+ *      给了就按 resolveCharacterModelBinding 裁决（与改档 manager.updateModel 同一份真相），给了但非法 → 拒发。
  * 被拒一律返回错误码，**不抛异常**（命令总线是同步的）。
  */
 /**
@@ -166,8 +166,17 @@ export function resolveCharacterName(
  *   合法 → 返回 trim 后的值。
  * ★ **不校验模型是否真实存在**：各家 CLI 的模型名各不相同，core 不认识词表 ——
  *   'minimax/MiniMax-M4' 与 'glm-5.4' 对 core 同样合法，存不存在由绑定 CLI 在运行期自己报。
+ *
+ * @since task_254_01 R3：改名。原因是本函数**原名**与 `src/hud/screens/character-catalog.ts` 里
+ *   **早于本单就存在**的同名导出（角色屏**视图模型**解析器 —— model = view model，
+ *   与模型绑定无关）撞名，触发了架构铁律 LAW-5（契约名不得有第二处独立定义）：
+ *   同一个名字在仓里指两件事，读者与扫描器都分不清。改名的是**本单新来的这个**
+ *   （语义 = 模型绑定的形状裁决）；HUD 那个视图模型解析器保持原名不动。
+ *   纯改名：裁决逻辑、错误码、调用顺序一字未动。
+ *   ★ 本仓的旧名门禁要求 core / gateway / app 三处不再出现旧名字面，故此处不复述旧名
+ *     （原名与旧名全部出现位置的完整清单见 reports/weak-model/task_254_01.md 的「R3（改名过 LAW-5）」）。
  */
-export function resolveCharacterModel(
+export function resolveCharacterModelBinding(
   raw: unknown
 ): { model: string | null } | { error: CharacterModelErrorCode } {
   if (raw === undefined || raw === null) return { model: null };
@@ -208,7 +217,7 @@ export function createAgentProfile(input: AgentProfileInput): ProfileResult {
   if ('error' in appearance) return { ok: false, code: 'invalid-appearance' };
 
   // —— 模型标识（@since task_254_01，可选）——
-  const model = resolveCharacterModel(input.model);
+  const model = resolveCharacterModelBinding(input.model);
   if ('error' in model) return { ok: false, code: model.error };
 
   return {
