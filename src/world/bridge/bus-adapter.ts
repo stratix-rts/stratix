@@ -14,6 +14,9 @@
  *   - state 通道 → 场景（@since v3.3，task_184 / M1-10）：转发**前**按当前 instanceId 过滤 ——
  *     转发给场景的 units / missions / tasks **全部**属于当前副本（scope 感知转发）；
  *     当前副本的真相来源 = state 通道的 `activeInstanceId`（随 store 同步广播，见下）；
+ *   - state 通道 → 场景（@since task_210_03_02）：转发**人设个性档案索引**
+ *     （characters → 角色 id → 口头禅 / 个性动作），战场据此演个性动作、冒口头禅；
+ *     只在索引真的变了时才转发（每次广播都走 applyState ⇒ 不重发）。
  *   - state 通道 → 场景（@since v3.3，task_187 / M1-13）：再转发**活跃副本的实例视图**
  *     （`projectInstances` 里命中 `activeInstanceId` 的那一条）→ syncInstanceView，
  *     战场据此画「进副本仪式」的副本名牌（名字 / 分支 / 路径尾段）。
@@ -52,6 +55,7 @@ import { projectAtlasInstance } from '../../core/project/atlas-projection';
 import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
 import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
+import type { PersonalityProfile } from '../../core/theme/personality';
 import {
   DEFAULT_INSTANCE_ID,
   type Bounds,
@@ -70,6 +74,8 @@ import {
 } from '../../core/types';
 import type { DirectorEventKind } from '../camera/director-policy';
 import type { TaskFxPhase } from '../objects/task-fx';
+
+import { personalityIndex, samePersonalityIndex } from './personality-index';
 
 export type { TaskFxPhase } from '../objects/task-fx';
 
@@ -302,6 +308,17 @@ export interface WorldScenePort {
   syncInstanceView?(view: ProjectInstanceView | null): void;
   /** 全部真实实例的只读总览摘要；空数组只来自已收到的空清单。 */
   syncProjectOverview?(items: readonly ProjectOverviewItem[]): void;
+  /**
+   * 人设档案索引钩子（@since task_210_03_02）：state 通道上的 characters（角色档案全表）
+   * → 解析后的个性档案索引（角色 id → 口头禅 / 个性动作）转发进场景 ——
+   * 战场据此在任务事件上演个性动作、在完工时冒口头禅。
+   *
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）。
+   * 只在索引**真的变了**时才转发（见 applyState）⇒ 状态每次广播不会重复惊动场景。
+   * why 转发解析后的档案而不是整份 persona 文本：表现层只要「这个人声明了什么」，
+   *   解析口径留在 core/theme/personality.ts（唯一事实源），world 不重写一份。
+   */
+  syncPersonalities?(index: ReadonlyMap<string, PersonalityProfile>): void;
 }
 
 /** 场景侧的交互出口：场景调这些方法，桥接层负责转成 WorldEvent 发给 core。 */
@@ -418,6 +435,11 @@ export function createWorldBridge(
   // 缺省 = 默认沙盒：还没进入任何副本时，战场看的仍是默认沙盒（老数据全在它名下）。
   let currentScope: ProjectInstanceId = DEFAULT_INSTANCE_ID;
 
+  // 上一次转发出去的人设索引（@since task_210_03_02）：state 每次广播都走 applyState ⇒
+  // 用它做「变了才转发」的闸门，避免每次状态广播都重发一份同样的索引。
+  // 初值 = 空索引：场景侧的缺省也是空索引 ⇒ 空索引不必转发（真变了会带着内容来）。
+  let lastPersonalities: ReadonlyMap<string, PersonalityProfile> = new Map();
+
   /** 某个实体是否属于当前副本（scope 感知过滤的统一判据）。 */
   const inScope = (instanceId?: ProjectInstanceId | null): boolean =>
     scopeOf(instanceId) === currentScope;
@@ -451,6 +473,15 @@ export function createWorldBridge(
     //   （null ⇒ 默认沙盒），拿它去挑会把大厅态说成「站在默认沙盒」。
     port.syncInstanceView?.(activeInstanceView(state));
     port.syncProjectOverview?.(projectOverviewItems(state, now()));
+    // 人设个性档案（@since task_210_03_02）：角色档案全表 → 解析后的个性索引。
+    // why 放在桥接层：解析口径在 core（唯一事实源），桥接层只做「转发前归拢」——
+    //   场景不该自己去整份 characters 里挑（那会把「挑谁」的逻辑写两份）。
+    // why 只在变了才发：state 通道每次广播都到这里 ⇒ 每次都发等于每次都惊动场景。
+    const personalities = personalityIndex(state);
+    if (!samePersonalityIndex(lastPersonalities, personalities)) {
+      lastPersonalities = personalities;
+      port.syncPersonalities?.(personalities);
+    }
   };
 
   const unsubscribeState = onState((state: WorldState) => {
