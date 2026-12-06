@@ -29,7 +29,10 @@ import {
   parseRateLimitQuotaGroups,
 } from '../services/cli-transport/rate-limit-breaker';
 import { createCliTransport } from '../services/cli-transport/runtime';
-import type { TransportEvent } from '../services/cli-transport/transport';
+import {
+  RATE_LIMIT_EVIDENCE_MAX_CHARS,
+  type TransportEvent,
+} from '../services/cli-transport/transport';
 import {
   createRateLimitBreaker,
   createTaskService,
@@ -70,7 +73,25 @@ describe('minimax adapter：stderr 里的配额耗尽（task_260）', () => {
       message: MCODE_QUOTA_STDERR,
       code: 'rate_limited',
       rateLimitKind: 'quota_exhausted',
+      // @since task_268：上游原文进 evidence（厂商码 2056 就在里面 ——
+      //   归一化文案分不出「配额耗尽」与「普通限流」，原文能分）。
+      evidence: MCODE_QUOTA_STDERR,
     });
+  });
+
+  test('@since task_268：2056 事件带 evidence（含厂商码），分类仍是 quota_exhausted', () => {
+    const events = parse(MCODE_QUOTA_STDERR);
+    expect(events).toHaveLength(1);
+    const event = events[0];
+    expect(event.type).toBe('error');
+    expect(event.type === 'error' ? event.rateLimitKind : undefined).toBe('quota_exhausted');
+    // 上游原文（含厂商码 2056）留得住 ⇒ 事后分得出配额耗尽。
+    const evidence = event.type === 'error' ? event.evidence : undefined;
+    expect(evidence).toBeDefined();
+    expect(evidence).toContain('2056');
+    expect(evidence).toContain('用量上限');
+    // 有界：证据长度封顶（不许一条 stderr 撑爆失败原因）。
+    expect((evidence ?? '').length).toBeLessThanOrEqual(RATE_LIMIT_EVIDENCE_MAX_CHARS);
   });
 
   test('mcode login 行 → cli_error（认证阻塞，不是配额）', () => {
@@ -264,6 +285,42 @@ describe('限流熔断器：配额分组共用一条通道（task_260）', () =>
     expect(breaker.admit('minimax').allowed).toBe(false);
     expect(breaker.admit('claude-code').allowed).toBe(true);
     expect(breaker.stateOf('claude-code').status).toBe('closed');
+  });
+
+  /**
+   * @since task_268：换代前的旧任务收到的**配额** 429 —— half-open 期照样重新开长窗口。
+   *
+   * why 单独立一条：配额分类走的是**长窗口**（5h 起步）那条路，
+   *   「不受换代保护丢弃」对它同样成立 —— 额度真的没了就该继续封着，
+   *   而不是让一条旧任务的结算把窗口缩回去。
+   */
+  test('half-open 期：旧 generation 的配额 429 同样重新开长窗口（生效=是）', () => {
+    const { breaker, advance, clock } = setup();
+
+    // ① A（换代前 admitted，gen 0）；② B 的配额耗尽开闸并换代（gen → 1）。
+    const a = breaker.admit('minimax');
+    const b = breaker.admit('minimax');
+    breaker.settle('minimax', b.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    expect(breaker.stateOf('minimax').quotaFailures).toBe(1);
+
+    // ③ 窗口到期 → half-open 试通。
+    advance(RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS + 1);
+    const probe = breaker.admit('minimax');
+    expect(probe.allowed).toBe(true);
+    expect(breaker.stateOf('minimax').status).toBe('half_open');
+
+    // ④ A（旧世代）此刻又撞了配额耗尽 ⇒ 不被丢弃：重新开长窗口（窗口按倍数增长）。
+    const result = breaker.settle('minimax', a.generation, 'rate_limited', undefined, {
+      rateLimitKind: 'quota_exhausted',
+    });
+    const state = breaker.stateOf('minimax');
+    expect(result).toEqual({ applied: true });
+    expect(state.status).toBe('open');
+    expect(state.quotaFailures).toBe(2);
+    expect(state.generation).toBe(2);
+    expect(state.cooldownUntil).toBe(clock() + 2 * RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS);
   });
 });
 

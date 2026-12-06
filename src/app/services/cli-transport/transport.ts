@@ -47,6 +47,86 @@ export type CliTransportKind = AgentKind;
  */
 export type RateLimitKind = 'transient' | 'quota_exhausted';
 
+/**
+ * 上游限流**原始证据**的最大长度（字符；@since task_268）。
+ *
+ * why 有界：证据是「上游原文摘录」，进的是任务失败原因与 session.log ——
+ *   不设上限的话，一条超长 stderr / 超大 JSON 就能把失败原因撑爆。
+ */
+export const RATE_LIMIT_EVIDENCE_MAX_CHARS = 500;
+
+/**
+ * 疑似**凭据**的键名（@since task_268）—— 证据里一律抹掉。
+ *
+ * why：证据是上游事件的摘录，可能夹带 key / token —— 落进任务失败原因与
+ *   session.log 之后就等于把凭据写进了日志（谁读到日志谁拿到凭据）。
+ */
+const EVIDENCE_SECRET_KEY_PATTERN =
+  /(api[_-]?key|secret|password|passwd|credential|authorization|cookie|bearer|access[_-]?token|refresh[_-]?token|private[_-]?key)/i;
+
+/** 文本里的疑似凭据（形如 `sk-xxxx` / `Bearer xxxx`）—— @since task_268。 */
+const EVIDENCE_SECRET_TEXT_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b/gi;
+
+/** 证据摘录的最大嵌套深度（@since task_268）—— 防畸形载荷把递归带深。 */
+const EVIDENCE_MAX_DEPTH = 4;
+
+/** 证据里最多保留的数组元素数（@since task_268）—— 防超长数组撑爆摘录。 */
+const EVIDENCE_MAX_ARRAY_ITEMS = 20;
+
+/**
+ * 抹掉疑似凭据的值（@since task_268）—— 递归，只留标量与定长数组。
+ *
+ * why 递归而不是只抹顶层：上游信封常把凭据藏在二级字段里（`error.headers.authorization`）。
+ */
+function redactEvidenceValue(value: unknown, depth: number): unknown {
+  if (depth > EVIDENCE_MAX_DEPTH) return '[…]';
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, EVIDENCE_MAX_ARRAY_ITEMS)
+      .map((item) => redactEvidenceValue(item, depth + 1));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = EVIDENCE_SECRET_KEY_PATTERN.test(key)
+        ? '[redacted]'
+        : redactEvidenceValue(raw, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * 造**上游限流原始证据**（@since task_268）—— 触发本次限流判定的上游载荷摘录。
+ *
+ * why 需要：归一化后的 `上游限流（429）` 把「普通限流」与「配额耗尽」抹平了 ——
+ *   事后只剩一句话，分不出该等一分钟还是该等五小时。留一段**上游原文**才追得回。
+ *
+ * 口径：
+ *   - 字符串 ⇒ 原样（脱敏后）当证据；对象 ⇒ JSON 摘录；
+ *   - 疑似凭据一律抹掉（键名与文本两路）；
+ *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}（超出截断并标省略号）。
+ */
+export function buildRateLimitEvidence(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  let text: string;
+  if (typeof value === 'string') {
+    text = value;
+  } else {
+    try {
+      const json = JSON.stringify(redactEvidenceValue(value, 0));
+      if (json === undefined) return '';
+      text = json;
+    } catch {
+      return ''; // 循环引用 / 不可序列化 ⇒ 没有证据（**不编造**）
+    }
+  }
+  text = text.replace(EVIDENCE_SECRET_TEXT_PATTERN, '[redacted]');
+  if (text.length <= RATE_LIMIT_EVIDENCE_MAX_CHARS) return text;
+  return `${text.slice(0, RATE_LIMIT_EVIDENCE_MAX_CHARS - 1)}…`;
+}
+
 /** 传输层错误码：区分「为什么失败」，便于上层分类展示与重试决策。 */
 export type TransportErrorCode =
   /** 子进程拉不起来（binary 不存在 / 无权限）。 */
@@ -102,6 +182,11 @@ export type TransportEvent =
    *   - `resetAt`：上游明确给出的**绝对恢复时刻**（ms 时间戳）—— 上游没给就**没有**这个字段，
    *     上层改用可审计的保守默认窗口；**绝不编造精确 resetAt**。
    *   两者都只在 `code === 'rate_limited'` 时可能有值。
+   *
+   * evidence（@since task_268）：**上游原始限流证据**（触发本次判定的上游载荷摘录）。
+   *   - 可选：上游没给可留的内容就没有这个字段（旧适配器 / 旧 fixture 逐字不变）；
+   *   - 只在 `code === 'rate_limited'` 时有意义；
+   *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}，且**不含凭据**（见 buildRateLimitEvidence）。
    */
   | {
       readonly type: 'error';
@@ -110,6 +195,7 @@ export type TransportEvent =
       readonly retryAfterMs?: number;
       readonly rateLimitKind?: RateLimitKind;
       readonly resetAt?: number;
+      readonly evidence?: string;
     };
 
 // ============================================================================

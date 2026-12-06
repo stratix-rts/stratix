@@ -15,6 +15,7 @@
  */
 
 import { resetBus } from '../../core/bus';
+import { createSessionManager, type SessionEvent } from '../../core/session';
 import { createStore, type CoreStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import type {
@@ -30,6 +31,7 @@ import {
   resolveQuotaRecovery,
 } from '../services/cli-transport/rate-limit-breaker';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import { RATE_LIMIT_EVIDENCE_MAX_CHARS } from '../services/cli-transport/transport';
 import {
   createRateLimitBreaker,
   createTaskService,
@@ -421,6 +423,13 @@ interface Harness {
    */
   readonly events: TransportEvent[];
   readonly settled: TaskPersistRecord[];
+  /**
+   * 会话事件信封（@since task_268）—— session.log 的留证要能被断言。
+   *
+   * why 需要：上游原始限流证据落在会话里（failed 事件的 reason + 一条结构化 step），
+   *   不接会话域就断言不到。
+   */
+  readonly sessionEvents: SessionEvent[];
   assign(prompt: string, characterId?: string): CharacterTask;
   statusOf(taskId: string): { status: string; output: string } | null;
 }
@@ -469,7 +478,18 @@ const detectedMinimax: DetectedAgent = {
 function makeHarness(
   scripts: Script[],
   now: () => number,
-  breakerOptions: Partial<RateLimitBreakerOptions> = {}
+  breakerOptions: Partial<RateLimitBreakerOptions> = {},
+  /**
+   * 附加夹具（@since task_268）—— 观测日志口与会话域写入面。
+   *
+   * why 需要：熔断观测日志（生效 / 未生效）与 session.log 的留证都要**看得见**才能断言。
+   */
+  extras: {
+    /** 日志口（熔断观测日志走这里）。 */
+    readonly logger?: (line: string) => void;
+    /** 会话域写入面（缺省 = 接一个夹具会话域，事件进 sessionEvents）。 */
+    readonly withSessions?: boolean;
+  } = {},
 ): Harness {
   resetBus();
   const store = createStore();
@@ -497,6 +517,17 @@ function makeHarness(
     },
   });
   const settled: TaskPersistRecord[] = [];
+  // 会话域夹具（@since task_268）：事件信封截下来（不碰 SQLite）。
+  const sessionEvents: SessionEvent[] = [];
+  const sessions = createSessionManager({
+    store,
+    persist: {
+      persistSession: () => undefined,
+      persistEvent: (event) => {
+        sessionEvents.push(event);
+      },
+    },
+  });
   const service = createTaskService({
     getState: () => store.getState(),
     createTransport: factory,
@@ -505,6 +536,8 @@ function makeHarness(
     onTaskSettled: (record) => settled.push(record),
     // 普通限流上限故意压到 8s：配额冷却若被它截断 ⇒ 测试立刻红。
     rateLimitBreaker: { now, baseCooldownMs: 1_000, maxCooldownMs: 8_000, ...breakerOptions },
+    ...(extras.withSessions === false ? {} : { sessions }),
+    ...(extras.logger ? { logger: extras.logger } : {}),
   });
   service.start();
 
@@ -514,6 +547,7 @@ function makeHarness(
     calls,
     events,
     settled,
+    sessionEvents,
     assign: (prompt, characterId = 'ch-1') => {
       const task = manager.assignTask({ characterId, prompt });
       expect(task).not.toBeNull();
@@ -557,8 +591,14 @@ async function* captureEvents(
   }
 }
 
-/** 挂起脚本：进入即挂起，等 release 才吐 done（用来造「同 kind 并发」窗口）。 */
-function gated(): { script: Script; entered: Promise<void>; release: () => void } {
+/**
+ * 挂起脚本：进入即挂起，等 release 才吐终态事件（用来造「同 kind 并发」窗口）。
+ *
+ * @param final 收尾事件（@since task_268：默认 done；可换成 429 —— 造「在途旧任务迟到才收到 429」）。
+ */
+function gated(
+  final: TransportEvent = { type: 'done', exitCode: 0, text: 'ok', sessionId: null },
+): { script: Script; entered: Promise<void>; release: () => void } {
   let resolveEntered = (): void => { /* 占位 */ };
   const entered = new Promise<void>((resolve) => { resolveEntered = resolve; });
   let resolveRelease = (): void => { /* 占位 */ };
@@ -566,7 +606,7 @@ function gated(): { script: Script; entered: Promise<void>; release: () => void 
   const script: Script = async function* script(): AsyncGenerator<TransportEvent> {
     resolveEntered();
     await released;
-    yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+    yield final;
   };
   return { script, entered, release: () => resolveRelease() };
 }
@@ -1200,6 +1240,252 @@ describe('task-service：配额耗尽真的进了熔断器（task_248）', () =>
     await tick();
     expect(harness.calls).toHaveLength(2);
     expect(harness.statusOf(retry.id)?.status).toBe('completed');
+  });
+});
+
+// ============================================================================
+// 9. task_268：在途旧任务的新鲜 429 不被换代丢弃
+// ============================================================================
+
+/**
+ * 带上游原文的限流事件（@since task_268）。
+ *
+ * why 带 evidence：归一化文案（`上游限流（429）`）把「普通限流」与「配额耗尽」抹平了 ——
+ *   事后要能分出两者，就必须留住上游原文。
+ */
+const RATE_LIMIT_WITH_EVIDENCE: TransportEvent = {
+  type: 'error',
+  message: '429 已达到 Token Plan 用量上限',
+  code: 'rate_limited',
+  rateLimitKind: 'quota_exhausted',
+  evidence: '{"status":429,"formatted":"429 已达到 Token Plan 用量上限"}',
+};
+
+describe('熔断结算：换代前的旧任务收到的新鲜 429（task_268）', () => {
+  const setup = (options: Partial<RateLimitBreakerOptions> = {}): {
+    breaker: ReturnType<typeof createRateLimitBreaker>;
+    advance: (ms: number) => void;
+    clock: () => number;
+  } => {
+    let at = 1_000_000;
+    const clock = (): number => at;
+    const breaker = createRateLimitBreaker({
+      now: clock,
+      baseCooldownMs: 1_000,
+      maxCooldownMs: 8_000,
+      maxBackoffMultiplier: 4,
+      ...options,
+    });
+    return { breaker, advance: (ms) => { at += ms; }, clock };
+  };
+
+  /**
+   * 真机复现（2026-12-07 事故，专用实例 master 98636d88）：
+   *   04:06:21 一条任务撞 429 → 开闸并换代；
+   *   04:12:58 **换代前 admitted** 的那条任务也收到 429 ——
+   *   它的结算此前被换代保护整体丢弃（熔断少计失败，且日志只留一句「冷却=unknown」）。
+   */
+  test('half-open 期：在途旧任务的 429 照样重新开闸（失败 +1、换代、生效=是）', () => {
+    const { breaker, advance, clock } = setup();
+
+    // ① A（换代前 admitted，世代 g=0）。
+    const a = breaker.admit('claude-code');
+    // ② B 的 429 开闸并换代（g → 1）。
+    const b = breaker.admit('claude-code');
+    breaker.settle('claude-code', b.generation, 'rate_limited');
+    expect(breaker.stateOf('claude-code').generation).toBe(1);
+
+    // ③ 冷却到期 → C 占用 half-open 的唯一试通名额。
+    advance(1_500);
+    const c = breaker.admit('claude-code');
+    expect(c.allowed).toBe(true);
+    expect(breaker.stateOf('claude-code').status).toBe('half_open');
+
+    // ④ A（旧世代）此刻收到 429 ⇒ **不被换代保护丢弃**：通道重新开闸、失败计数 +1、换代。
+    const result = breaker.settle('claude-code', a.generation, 'rate_limited');
+    const state = breaker.stateOf('claude-code');
+    expect(result).toEqual({ applied: true });
+    expect(state.status).toBe('open');
+    expect(state.failures).toBe(2); // 少计失败 ⇒ 少一次退避档位
+    expect(state.generation).toBe(2);
+    expect(state.cooldownUntil).toBe(clock() + 4_000); // 第 2 档退避（1s × 4）
+  });
+
+  test('冷却期内：在途旧任务的 429 不改冷却、不换代（生效=是）', () => {
+    const { breaker } = setup();
+
+    const a = breaker.admit('claude-code');
+    const b = breaker.admit('claude-code');
+    breaker.settle('claude-code', b.generation, 'rate_limited');
+    const opened = breaker.stateOf('claude-code');
+    expect(opened.status).toBe('open');
+
+    // A（旧世代）在冷却期内又收到 429 ⇒ 这一轮冷却**照旧**（不缩短也不延长）、不换代。
+    const result = breaker.settle('claude-code', a.generation, 'rate_limited');
+    const after = breaker.stateOf('claude-code');
+    expect(result).toEqual({ applied: true });
+    expect(after.status).toBe('open');
+    expect(after.cooldownUntil).toBe(opened.cooldownUntil); // 冷却截止时刻不动
+    expect(after.generation).toBe(opened.generation); // 不换代
+    // 证据照记：这是一次真实的上游拒绝（少计失败会放更多注定失败的任务去撞上游）。
+    expect(after.failures).toBe(opened.failures + 1);
+  });
+
+  test('换代保护照旧：旧任务的成功/失败仍被丢弃（stale_generation，状态一字不改）', () => {
+    const { breaker } = setup();
+
+    const stale = breaker.admit('claude-code'); // 更早那批任务（gen 0）
+    const fresh = breaker.admit('claude-code');
+    breaker.settle('claude-code', fresh.generation, 'rate_limited'); // 开了闸（gen → 1）
+    const opened = breaker.stateOf('claude-code');
+
+    // 旧任务随后成功：不得把熔断关掉（既有语义一字不改）。
+    const done = breaker.settle('claude-code', stale.generation, 'done');
+    expect(done).toEqual({ applied: false, reason: 'stale_generation' });
+    expect(breaker.stateOf('claude-code')).toEqual(opened);
+
+    // 旧任务随后失败：同样丢弃。
+    const failed = breaker.settle('claude-code', stale.generation, 'failed');
+    expect(failed).toEqual({ applied: false, reason: 'stale_generation' });
+    expect(breaker.stateOf('claude-code')).toEqual(opened);
+  });
+});
+
+describe('task-service 观测：限流结算说清「生效 / 未生效」（task_268）', () => {
+  test('迟到 429 的结算行写「生效=是」；被丢弃的旧终态写「生效=否 原因=换代前派出的任务」', async () => {
+    const at = 5_000_000;
+    const now = (): number => at;
+    const logs: string[] = [];
+    const late = gated(RATE_LIMIT_EVENT); // ① 换代前派出的那条（挂起，等换代发生后再吐 429）
+    const harness = makeHarness(
+      [
+        late.script, // ch-1 的第一条（换代前 admitted）
+        scripted(RATE_LIMIT_EVENT), // ch-2 的那条：撞 429 → 开闸并换代
+      ],
+      now,
+      {},
+      { logger: (line) => logs.push(line) },
+    );
+
+    // ① ch-1 的任务在途（还没结算）。
+    const inFlight = harness.assign('在途');
+    await tick();
+    await late.entered;
+    expect(harness.calls).toHaveLength(1);
+
+    // ② ch-2 的任务撞 429 ⇒ 开闸并换代（gen 0 → 1）。
+    const breakerTask = harness.assign('撞 429', 'ch-2');
+    await tick();
+    expect(harness.statusOf(breakerTask.id)?.status).toBe('failed');
+
+    // ③ 在途那条此刻也收到 429（**旧世代**）⇒ 结算**生效**（不再被换代保护丢弃）。
+    late.release();
+    await tick();
+    await waitFor(() => harness.statusOf(inFlight.id)?.status === 'failed');
+
+    const settleLines = logs.filter((line) => line.includes('限流结算'));
+    expect(settleLines.length).toBeGreaterThan(0);
+    // 每条结算行都要能读出「生效 / 未生效」（不再让「冷却=unknown」兼做暗号）。
+    for (const line of settleLines) {
+      expect(line).toMatch(/生效=(是|否)/);
+    }
+    // 迟到 429 那条：生效=是，且冷却读得出真实剩余（不是 unknown）。
+    const lateLine = settleLines.find((line) => line.includes(`任务=${inFlight.id}`));
+    expect(lateLine).toContain('生效=是');
+    expect(lateLine).toContain('冷却=1000ms');
+  });
+
+  test('旧任务的成功（换代前派出的）被丢弃 ⇒ 结算行写「生效=否 原因=换代前派出的任务」', async () => {
+    const at = 5_000_000;
+    const now = (): number => at;
+    const logs: string[] = [];
+    const late = gated(); // 换代前派出的那条（挂起）
+    const harness = makeHarness(
+      [
+        late.script, // ch-1 的第一条（换代前 admitted）
+        scripted(RATE_LIMIT_EVENT), // ch-2 的那条：撞 429 → 开闸并换代
+      ],
+      now,
+      {},
+      { logger: (line) => logs.push(line) },
+    );
+
+    const inFlight = harness.assign('在途');
+    await tick();
+    await late.entered;
+
+    const breakerTask = harness.assign('撞 429', 'ch-2');
+    await tick();
+    expect(harness.statusOf(breakerTask.id)?.status).toBe('failed');
+
+    // 在途那条随后**成功** —— 但它是换代前派出的 ⇒ 结算被丢弃（不许关掉刚开的熔断）。
+    late.release();
+    await tick();
+    await waitFor(() => harness.statusOf(inFlight.id)?.status === 'completed');
+
+    const dropped = logs.find((line) => line.includes('生效=否'));
+    expect(dropped).toBeDefined();
+    expect(dropped).toContain('原因=换代前派出的任务');
+    expect(dropped).toContain(`任务=${inFlight.id}`);
+  });
+});
+
+describe('task-service 留证：上游原始限流证据（task_268）', () => {
+  test('claude adapter：限流事件带上游原文（错误信封摘录，含 429 与原话）', () => {
+    const parse = (line: string): readonly TransportEvent[] => createClaudeAdapter().parseLine(line);
+    const events = parse(SYSTEM_API_ERROR);
+    expect(events).toHaveLength(1);
+    const event = events[0];
+    const evidence = event.type === 'error' ? event.evidence : undefined;
+    expect(evidence).toBeDefined();
+    expect(evidence).toContain('429');
+    expect(evidence).toContain('用量上限');
+    // 有界：证据封顶（不许一条上游事件撑爆失败原因）。
+    expect((evidence ?? '').length).toBeLessThanOrEqual(RATE_LIMIT_EVIDENCE_MAX_CHARS);
+  });
+
+  test('失败原因第一句不变 + 追加「上游原文：」行；session.log 的 failed 事件带上游原文', async () => {
+    const at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness([scripted(RATE_LIMIT_WITH_EVIDENCE)], now);
+
+    const task = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(task.id)?.status).toBe('failed');
+
+    // ① 失败原因：第一句一字不改（读口靠它判失败类别），后面追加一行上游原文。
+    const output = harness.statusOf(task.id)?.output ?? '';
+    expect(output.startsWith('CLI 触发上游限流：')).toBe(true);
+    expect(output).toContain('上游原文：');
+    expect(output).toContain('429 已达到 Token Plan 用量上限');
+
+    // ② session.log：failed 事件带得上游原文（人话那一行在 reason 里）。
+    const failed = harness.sessionEvents.find((event) => event.type === 'failed');
+    expect(failed).toBeDefined();
+    expect(JSON.stringify(failed?.payload)).toContain('上游原文：');
+    expect(JSON.stringify(failed?.payload)).toContain('429 已达到 Token Plan 用量上限');
+
+    // ③ 结构化留证（分类 / 等待 / 上游原文）在会话里可被机器读。
+    const details = harness.sessionEvents
+      .filter((event) => event.type === 'step')
+      .map((event) => (event.type === 'step' ? (event.payload.detail ?? '') : ''));
+    const detail = details.find((text) => text.includes('"kind"')) ?? '';
+    expect(detail).toContain('"kind":"quota_exhausted"');
+    expect(detail).toContain('429 已达到 Token Plan 用量上限');
+  });
+
+  test('没有 evidence 的旧形状 ⇒ 不追加「上游原文：」行（既有文案逐字不变）', async () => {
+    const at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness([scripted(RATE_LIMIT_EVENT)], now);
+
+    const task = harness.assign('跑一个');
+    await tick();
+    expect(harness.statusOf(task.id)?.status).toBe('failed');
+
+    const output = harness.statusOf(task.id)?.output ?? '';
+    expect(output.startsWith('CLI 触发上游限流：')).toBe(true);
+    expect(output).not.toContain('上游原文：');
   });
 });
 

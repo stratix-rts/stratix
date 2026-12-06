@@ -49,6 +49,7 @@ import {
   asArray,
   asRecord,
   asString,
+  buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
   type SpawnOptions,
@@ -288,12 +289,17 @@ export function parseMinimaxStderrLine(line: string): readonly TransportEvent[] 
   const kind = classifyRateLimitKind({ numericCodes, typeCodes: [], texts: [text] });
   if (kind !== 'quota_exhausted') return [];
 
+  // 上游原始证据（@since task_268）：这行 stderr 原文（厂商码 `(2056)` 就在里面 ——
+  //   事后要能分出「配额耗尽」与「普通限流」，光看归一化文案是分不出的）。
+  const evidence = buildRateLimitEvidence(text);
+
   return [
     {
       type: 'error',
       message: text,
       code: 'rate_limited',
       rateLimitKind: 'quota_exhausted',
+      ...(evidence !== '' ? { evidence } : {}),
     },
   ];
 }
