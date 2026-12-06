@@ -78,3 +78,41 @@ Gemini 审交互与文案、Codex 写后端、主控查资料与整合——**�
 - **模型劝退自建 harness**：用户想让反重力改造 DeepSeek harness，模型建议直接摒弃。→ 站在成熟 harness 肩膀上是顺应模型习惯；**Stratix 要让 agent 觉得"这是标准工具"**，而非需要被说服的私有框架。
 - **"这种协作的很多遍😂"** → 赛道拥挤。差异化只能是别人没做的：**门禁与治理、弱模型托底、面向小白的可视化**，不是"又一个协同工具"。
 - 待验证工具补充：codeg、t3code（均未安装未验证）。
+
+---
+
+## 9. TapNow 设计 Token 与交互原则对照（2026-12-06）
+
+### 来源与边界
+
+- owner 提供《TapNow 设计 Token 与交互原则（提取稿）》及可交互 HTML 提取页。
+- 资料自称来自激活 Web 包 CSS 与 17 篇逆向报告；本次只把它当**外部设计参考**，未重新取得其原始 Web 包，故不独立背书其所有数值。
+- 合规沿用来源约定：读结构、读交互、读契约，不搬代码。下文涉及 Stratix 的结论均另读本机当前源码，并对照 `bfe27bc2` 发版后的真实 UI 截图。
+
+### 我们已经有，不重复建单
+
+1. **唯一事实源已存在**：战场七色语义集中在 `src/core/theme/visual-spec.ts:48`，HUD 只经 `visual-tokens.ts` 翻译注入；不是“没有 token”。
+2. **皮肤与场景分层已存在**：8 套 `tokens-*.css` 管 chrome，场景语义色不随皮肤复制；这一点比为每个子系统复制同构 token 更克制。
+3. **动效已有闭环**：`core/theme/motion-spec.ts` 集中定义 60/120/200/360ms、复合交互节拍与独立环境循环；`hud/theme/motion-tokens.ts` 同时覆盖浅 DOM 与 shadow root 的 reduced-motion 禁用。TapNow 的 120–240ms 不是天然更优，不替换既有节奏。
+4. **层级与布局已有机器门禁**：`hud/theme/layer-tokens.ts` 有 z-index 刻度、浮层登记与象限归属；不是只挑更大的 z 数字。
+5. **状态诚实与恢复已有实际交付**：结果信封、失败真因、刷新恢复、断线提示、连续缩放、窄屏 A/B、进程回收、幂等与 429 熔断均有对应任务/实现，不把竞品原则再包装成新需求。
+
+### 真正可借的差异
+
+1. **表面语义不够完整**：当前默认皮肤集中有 `bg / panel / panel-elevated / border / text`，另有 overlay 变体；没有统一命名的 `field / selected / hover / hover-strong / tint / ring`。TapNow 的这部分值得借，因为它描述的是“输入、选中、悬停、焦点”的语义，不是又加一套灰色。
+2. **消费侧仍有绕过点**：审计到 90 行颜色字面量命中，但其中大量是合法的 `var(..., fallback)`，**不得把 90 写成 90 个缺陷**。确定的反例是 `components/demo-mode/battle-report.ts:139-156` 直接在 Canvas 代码里构造 accent/bg/panel/text 等色值，应回到共享语义入口。
+3. **语义别名优先于六层堆叠**：TapNow 的六层链有参考价值，但其资料自己也把四份同构子系统 token 列为反模式。Stratix 当前 core → 门面 → 消费侧已够用；新增语义应在现有层补齐，不再发明六层命名。
+4. **字体显式中文回退可补**：默认 `--srf-font-ui` 当前依赖通用系统栈，可评估显式 PingFang SC / Noto Sans CJK SC / Source Han Sans SC；这属于小改进，不另造字体系统。
+5. **不照搬全 400 字重**：当前非测试 HUD 只有 11 处非 var 的 font-weight 字面量，字重并未失控。标题、Markdown、里程碑与游戏化签名瞬间需要保留层级；竞品编辑器的全 400 不是我们的普适目标。
+
+### 真实 UI 观察
+
+- 已实看 `post-release-bfe27bc2/live-search.png` 与 `live-overview-narrow.png`。
+- 暗色表面、像素人物、真实搜索与窄屏全景均已可见；不能用 token 改动抹掉 RTS 的身份。
+- 顶栏与侧栏信息密度仍高，但是否对比度不足必须用 `contrastRatio` 对实际前景/背景计算，不凭截图感觉写“违反 WCAG”。
+
+### 转化
+
+- 新建一单：**HUD 表面语义 token 补齐与消费侧收编**。范围只含语义别名、8 套皮肤映射、真实 Canvas 绕色点及一组高频控件试点；要求全皮肤值存在、实际 computed style 消费、对比度回归、1440/640 A/B 真看图。
+- 不建“全局改 400 字重”“六层 token 重写”“照搬 TapNow 动效数值”任务。
+- 基准用例：同一个按钮/输入框在默认、pixel、mono 三皮下，选中/悬停/焦点必须从对应语义 token 取值；reduced-motion 下仍无动画；窄屏不得因新增层次而遮挡主任务。
