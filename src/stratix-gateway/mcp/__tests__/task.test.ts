@@ -15,7 +15,7 @@ import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
-import { DEFAULT_INSTANCE_ID, MAX_TASK_PROMPT_LEN, type HudCommand, type WorldState } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID, MAX_TASK_PROMPT_LEN, MAX_TASKS, type CharacterTask, type HudCommand, type WorldState } from '../../../core/types';
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { createTaskDriverService } from '../../../app/services/task-driver';
@@ -1382,6 +1382,181 @@ describe('stratix_task_assign / stratix_task_status', () => {
     expect(store.getState().tasks?.find((task) => task.id === data.task_id)?.prompt).toBe(
       `# 门放行的标题\n\n${body}`
     );
+  });
+});
+
+// ============================================================================
+// 容量守门与 core 同一把尺子（@since task_277）
+//
+// 真机事故（2026-12-07）：服务重启后世界态里有 100 条任务（63 completed + 36 failed +
+//   1 running），经 MCP 派单被拒 task_capacity_exceeded「任务队列已满（上限 100）」——
+//   但 99 条是**终态历史**，core 的 assignTask 本来就会先腾位子（只丢终态历史）再建单。
+//   ⇒ 是 MCP 工具的**前置守门**把终态历史也算进了容量，命令根本没发到 core。
+//   开机恢复每次都把世界态装满到上限 ⇒ 每次重启之后 MCP 派单入口都是死的，重启也解不开。
+//
+// 本块断言的是**同一把尺子**：容量 = 在办任务数（终态历史不算数），
+//   且上限是**每副本**的（别的副本的任务不占本副本的位子）。
+// ============================================================================
+
+describe('stratix_task_assign：容量守门与 core 同一把尺子（task_277）', () => {
+  let store: CoreStore;
+  let stopRuntime: (() => void) | undefined;
+  let dispatched: HudCommand[];
+
+  /** 另一个物理副本的 id（与本副本的 activeInstanceId 不同）。 */
+  const OTHER_INSTANCE = 'wsp_other';
+
+  /**
+   * 造一批终态历史任务（completed / failed 混合 —— 真机事故就是这两种占绝大多数）。
+   * 终态历史**不占位子**：它们只是世界态里的旧记录。
+   */
+  const settledTasks = (count: number, tag: string, instanceId?: string): CharacterTask[] =>
+    Array.from({ length: count }, (_, i): CharacterTask => ({
+      id: `task_settled_${tag}_${i}`,
+      characterId: 'ch_kimi',
+      prompt: `历史任务 ${tag} ${i}`,
+      status: i % 2 === 0 ? 'completed' : 'failed',
+      createdAt: 1000 + i,
+      startedAt: 1100 + i,
+      endedAt: 1200 + i,
+      output: '收尾了',
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /**
+   * 造一批**在办**任务（running / queued 混合）—— 这才是真正占位子的那种。
+   */
+  const activeTasks = (count: number, tag: string, instanceId?: string): CharacterTask[] =>
+    Array.from({ length: count }, (_, i): CharacterTask => ({
+      id: `task_active_${tag}_${i}`,
+      characterId: 'ch_kimi',
+      prompt: `在办任务 ${tag} ${i}`,
+      status: i % 2 === 0 ? 'running' : 'queued',
+      createdAt: 1000 + i,
+      startedAt: i % 2 === 0 ? 1100 + i : null,
+      endedAt: null,
+      output: '',
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /**
+   * 起一份隔离的世界态：真 core 运行时 + 真总线（派单真的过一遍 core 状态机）。
+   *
+   * why 先停掉上一个运行时：core runtime 订阅的是**进程内全局总线** ——
+   *   两个 runtime 同时在跑时，一条派单命令会被两个 store 都接走（串台）。
+   */
+  const bootWorld = (tasks: CharacterTask[], activeInstanceId?: string): McpHost => {
+    stopRuntime?.();
+    store = makeStore({
+      tasks,
+      ...(activeInstanceId ? { activeInstanceId } : {}),
+    });
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+    dispatched = [];
+    return createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+  };
+
+  beforeEach(() => {
+    dispatched = [];
+  });
+
+  afterEach(() => {
+    stopRuntime?.();
+  });
+
+  /** 记录下来的派单命令（task.assign）—— 数它就知道命令到底发出去没有。 */
+  const assignCommands = (): HudCommand[] =>
+    dispatched.filter((command) => command.type === 'task.assign');
+
+  /** 派单必须失败：抓下业务错误；没抛就当场失败（不许「没报错也过」）。 */
+  const captureAssignFailure = async (
+    host: McpHost,
+    args: Record<string, unknown>
+  ): Promise<McpToolError> => {
+    try {
+      await callAssign(host, args);
+    } catch (error) {
+      if (!(error instanceof McpToolError)) throw error;
+      return error;
+    }
+    throw new Error(`应当拒单：${JSON.stringify(args)}`);
+  };
+
+  it('事故复现：99 条终态历史 + 1 条在办 ⇒ 派单成功（终态历史不算占位子）', async () => {
+    // 真机事故原样：63 completed + 36 failed + 1 running = 100 条（正好顶到上限）。
+    const host = bootWorld([
+      ...settledTasks(63, 'a'),
+      ...settledTasks(36, 'b'),
+      ...activeTasks(1, 'run'),
+    ]);
+    expect(store.getState().tasks).toHaveLength(100);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '重启后也要能派单' });
+
+    // 命令真的发出去了（不再被前置守门拦在门外）。
+    expect(assignCommands()).toHaveLength(1);
+    // 任务真的落库了（core 腾位子后建的，不只是回执自说自话）。
+    const created = store.getState().tasks?.find((task) => task.id === data.task_id);
+    expect(created).toMatchObject({ characterId: 'ch_kimi', status: 'queued', prompt: '重启后也要能派单' });
+  });
+
+  it('真的满了仍拒：100 条在办任务（running / queued）⇒ task_capacity_exceeded，零派单命令', async () => {
+    const host = bootWorld(activeTasks(100, 'full'));
+
+    const failure = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '真满了就该拒' });
+
+    expect(failure.code).toBe('task_capacity_exceeded');
+    expect(failure.message).toBe(`任务队列已满（上限 ${MAX_TASKS}）`);
+    expect(failure.hint).toBe('等在办任务收尾后重试');
+    // 命令一条都没发出去（拒单零副作用）。
+    expect(assignCommands()).toHaveLength(0);
+    expect(store.getState().tasks).toHaveLength(100);
+  });
+
+  it('副本口径：别的副本的任务（终态或在办各验一组）不占本副本的位子 ⇒ 派单成功', async () => {
+    // 本副本是空的；100 条在办任务全在别的副本上 ⇒ 本副本的位子一个没被占。
+    const host = bootWorld(activeTasks(100, 'other', OTHER_INSTANCE), DEFAULT_INSTANCE_ID);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '别的副本满不算我满' });
+
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+  });
+
+  it('副本口径：别的副本的 100 条**终态历史**也不占本副本的位子 ⇒ 派单成功', async () => {
+    const host = bootWorld(settledTasks(100, 'other', OTHER_INSTANCE), DEFAULT_INSTANCE_ID);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '别的副本的历史也不算我满' });
+
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+  });
+
+  it('边界：99 条在办 + 0 条终态 ⇒ 成功（腾位子后 99 < 100）；100 条在办 ⇒ 拒', async () => {
+    // 99 条在办：还没顶到上限 ⇒ 放行。
+    const okHost = bootWorld(activeTasks(99, 'edge'));
+    const data = await callAssign(okHost, { character: 'ch_kimi', prompt: '九十九条还能派' });
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+
+    // 100 条在办：正好顶到上限 ⇒ 拒。
+    const fullHost = bootWorld(activeTasks(100, 'edge_full'));
+    const failure = await captureAssignFailure(fullHost, { character: 'ch_kimi', prompt: '一百条就得拒' });
+    expect(failure.code).toBe('task_capacity_exceeded');
+    expect(assignCommands()).toHaveLength(0);
   });
 });
 
