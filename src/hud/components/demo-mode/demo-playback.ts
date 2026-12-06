@@ -1,11 +1,17 @@
 /**
  * M0 演示模式右侧控制条 + 战报卡预览/PNG 导出。
  * 组件只依赖只读端口与注入的 replay.beat 出口；Esc 退出，卸载时清理唯一播放计时器。
+ *
+ * @since task_210_04（M1④）：播放态显式化 —— 空态 / 读取中 / 待播 / 播放中 / 已暂停 /
+ *   已结束 / 读取失败各有明确文案与 disabled 态；长文本不撑破控制条；
+ *   Esc 在输入框持焦时归输入框（既有优先级不回退）。
  */
 
 import type { ReplayBeat } from '../../../core/types';
-import { zVar } from '../../theme/layer-tokens';
 import { DEMO_READONLY_EVENT } from '../../theme/demo-readonly';
+import { zVar } from '../../theme/layer-tokens';
+import { isEditableTarget } from '../shortcuts/shortcut-catalog';
+
 import {
   battleReportChangesText,
   battleReportFilename,
@@ -21,6 +27,7 @@ import {
   type DemoReplayController,
   type DemoReplaySpeed,
   type DemoReplayState,
+  type DemoReplayStatus,
 } from './demo-replay-controller';
 import {
   DEMO_REPLAY_STAGE_LABELS,
@@ -82,18 +89,22 @@ const STYLE = `
   .title { margin: 0; color: var(--srf-accent); font-size: var(--srf-font-size-lg); }
   .readonly { color: var(--srf-success); font-size: var(--srf-font-size-xs); }
   .hint { margin: 6px 0 10px; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; }
-  .load-row { display: flex; gap: 6px; }
+  .load-row { display: flex; gap: 6px; min-width: 0; }
   .task-input { min-width: 0; flex: 1; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 7px 8px; color: var(--srf-text); background: var(--srf-bg); }
   .task-input:focus { border-color: var(--srf-accent); outline: none; }
   .btn { min-height: 30px; border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); padding: 4px 9px; color: var(--srf-text); background: var(--srf-panel-elevated); cursor: pointer; }
   .btn:hover:not(:disabled), .btn:focus-visible { color: var(--srf-accent); border-color: var(--srf-accent); }
   .btn.primary { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
   .btn:disabled, select:disabled { opacity: .45; cursor: not-allowed; }
+  /* 长文案不许撑破控制条（@since task_210_04）：按钮与阶段名一律截断成省略号。 */
   .controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: var(--srf-border-width) solid var(--srf-border); }
   .controls[hidden] { display: none; }
+  .controls .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controls label { display: flex; align-items: center; gap: 4px; min-width: 0; }
   select { min-height: 30px; color: var(--srf-text); background: var(--srf-panel-elevated); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); }
-  .stage { margin-top: 9px; display: flex; justify-content: space-between; gap: 8px; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
-  .stage-name { color: var(--srf-accent); }
+  .stage { margin-top: 9px; display: flex; justify-content: space-between; gap: 8px; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+  .stage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-accent); }
+  .stage > span:last-child { flex: 0 0 auto; }
   .status { min-height: 1.4em; margin: 8px 0 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: 1.5; overflow-wrap: anywhere; }
   .status[data-tone="error"] { color: var(--srf-danger); }
   .status[data-tone="warning"] { color: var(--srf-warn); }
@@ -116,6 +127,43 @@ function button(role: string, label: string, className = 'btn'): string {
   return `<button type="button" class="${className}" data-role="${role}">${label}</button>`;
 }
 
+/**
+ * 播放按钮文案（@since task_210_04）：按钮说的必须是它真会做的事。
+ *   播放中 —— 正在播（按钮禁用）；
+ *   已暂停 —— 继续（从下一拍继续，不是从头）；
+ *   已结束 —— 重新播放（从头再来）；
+ *   其余   —— 播放。
+ */
+function playLabel(status: DemoReplayStatus): string {
+  if (status === 'playing') return '播放中';
+  if (status === 'paused') return '继续播放';
+  if (status === 'finished') return '重新播放';
+  return '播放';
+}
+
+/**
+ * 状态行文案（@since task_210_04）：七种状态各有明确说法（含空态与读取失败）。
+ * why 不靠 playing 布尔猜：猜错就是「面板说已暂停、画面在动」。
+ */
+function describeStatus(state: DemoReplayState): { text: string; tone: 'info' | 'error' | 'warning' } {
+  const step = state.steps[state.index];
+  const at = state.index >= 0 ? `第 ${state.index + 1}/${state.steps.length} 拍` : '';
+  const note = step && !step.fromSession ? ' · 此拍按结果信封呈现（会话没有对应过程记录）' : '';
+  if (state.status === 'error') return { text: state.error || '读取失败', tone: 'error' };
+  if (state.warning) return { text: state.warning, tone: 'warning' };
+  if (state.status === 'loading') return { text: '正在读取真实结果信封与会话事件…', tone: 'info' };
+  if (state.status === 'playing') return { text: `播放中 · ${at}${note}`, tone: note ? 'warning' : 'info' };
+  if (state.status === 'paused') return { text: `已暂停 · ${at}${note} · 按「继续播放」从下一拍继续`, tone: note ? 'warning' : 'info' };
+  if (state.status === 'finished') return { text: `已结束 · ${at}${note}`, tone: note ? 'warning' : 'info' };
+  if (state.status === 'ready') {
+    return {
+      text: `已载入 ${state.data?.result.taskId ?? ''} · 状态 ${state.data?.result.status ?? ''}`,
+      tone: 'info',
+    };
+  }
+  return { text: '空态：还没有读到任务。输入真实 task id 后点「读取并回放」。', tone: 'info' };
+}
+
 export function defineDemoPlayback(): typeof HTMLElement {
   const existing = customElements.get(DEMO_PLAYBACK_TAG);
   if (existing) return existing as unknown as typeof HTMLElement;
@@ -127,6 +175,8 @@ export function defineDemoPlayback(): typeof HTMLElement {
     private _unsubscribes: Array<() => void> = [];
     private _state: DemoReplayState | null = null;
     private _exportBusy = false;
+    /** 面板内是否有可编辑元素持焦（@since task_210_04：Esc 在输入框里归输入框）。 */
+    private _editableFocused = false;
 
     get deps(): DemoPlaybackDeps | null { return this._deps; }
     set deps(value: DemoPlaybackDeps | null) {
@@ -181,6 +231,9 @@ export function defineDemoPlayback(): typeof HTMLElement {
         root.querySelector('[data-role="speed"]')?.addEventListener('change', this.onSpeed);
         root.querySelector('[data-role="export"]')?.addEventListener('click', () => { void this.exportPng(); });
       }
+      // 面板内的焦点归属（@since task_210_04）：输入框持焦时 Esc 归输入框。
+      root.addEventListener('focusin', this.onFocusIn);
+      root.addEventListener('focusout', this.onFocusOut);
       document.addEventListener('keydown', this.onEscape, true);
       document.addEventListener(DEMO_READONLY_EVENT, this.onReadonlyBlocked as EventListener);
       this.bind();
@@ -188,6 +241,8 @@ export function defineDemoPlayback(): typeof HTMLElement {
 
     disconnectedCallback(): void {
       this.unbind();
+      this.shadowRoot?.removeEventListener('focusin', this.onFocusIn);
+      this.shadowRoot?.removeEventListener('focusout', this.onFocusOut);
       document.removeEventListener('keydown', this.onEscape, true);
       document.removeEventListener(DEMO_READONLY_EVENT, this.onReadonlyBlocked as EventListener);
       this._controller?.dispose();
@@ -252,7 +307,9 @@ export function defineDemoPlayback(): typeof HTMLElement {
       }));
       this._unsubscribes.push(deps.demo.subscribe((enabled) => {
         this.hidden = !enabled;
-        if (!enabled) this._controller?.reset();
+        // 退场（@since task_210_04）：关面板 = 退出回放 —— 停表 + 清场 + 收回镜头，
+        //   不是「清场后画面还留着」（reset 只清画面，不回全景）。
+        if (!enabled) this._controller?.exit();
         this.ownerDocument.documentElement.toggleAttribute('data-demo-playback', enabled);
       }));
       this.hidden = !deps.demo.enabled;
@@ -279,7 +336,12 @@ export function defineDemoPlayback(): typeof HTMLElement {
       const state = this._state;
       if (!state) return;
       const controls = this.query('controls');
-      if (controls) controls.hidden = !state.loaded;
+      if (controls) {
+        controls.hidden = !state.loaded;
+        // 状态机透出到 DOM（可测 + 可被外部样式判读）。
+        controls.dataset.state = state.status;
+        controls.setAttribute('aria-busy', state.loading ? 'true' : 'false');
+      }
       const load = this.query<HTMLButtonElement>('load');
       if (load) {
         load.disabled = state.loading;
@@ -291,9 +353,16 @@ export function defineDemoPlayback(): typeof HTMLElement {
         speed.value = String(state.speed);
       }
       const play = this.query<HTMLButtonElement>('play');
-      if (play) play.disabled = !state.loaded || state.playing;
+      if (play) {
+        play.disabled = !state.loaded || state.status === 'playing';
+        play.textContent = playLabel(state.status);
+        play.setAttribute('aria-label', playLabel(state.status));
+      }
       const pause = this.query<HTMLButtonElement>('pause');
-      if (pause) pause.disabled = !state.playing;
+      if (pause) {
+        pause.disabled = state.status !== 'playing';
+        pause.setAttribute('aria-label', '暂停回放');
+      }
       const previous = this.query<HTMLButtonElement>('previous');
       if (previous) previous.disabled = !state.loaded || state.index <= 0;
       const next = this.query<HTMLButtonElement>('next');
@@ -305,11 +374,8 @@ export function defineDemoPlayback(): typeof HTMLElement {
       if (stageName) stageName.textContent = step ? DEMO_REPLAY_STAGE_LABELS[step.stage] : '';
       const count = this.query('step-count');
       if (count) count.textContent = state.index >= 0 ? `${state.index + 1} / ${state.steps.length}` : '';
-      if (state.error) this.setStatus(state.error, 'error');
-      else if (state.warning) this.setStatus(state.warning, 'warning');
-      else if (state.loading) this.setStatus('正在读取真实结果信封与会话事件…');
-      else if (step && !step.fromSession) this.setStatus('此拍按结果信封呈现；会话没有对应过程记录。', 'warning');
-      else if (state.loaded) this.setStatus(`已载入 ${state.data?.result.taskId ?? ''} · 状态 ${state.data?.result.status ?? ''}`);
+      const described = describeStatus(state);
+      this.setStatus(described.text, described.tone);
       this.renderReport();
     }
 
@@ -368,14 +434,37 @@ export function defineDemoPlayback(): typeof HTMLElement {
 
     private onEscape = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || this._deps?.demo.enabled !== true) return;
+      // 输入框持焦 ⇒ 这次 Esc 归输入框（既有优先级不回退）：
+      //   画布键盘优先级链是「仪式 > 输入焦点 > 画布」（world/keyboard-priority.ts）——
+      //   演示退出条是 HUD 层的画布级行为，不该抢用户正在打字时的 Esc。
+      if (this.hasEditableFocus()) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       this._deps.demo.set(false);
     };
 
+    /**
+     * 此刻有没有可编辑元素持焦（面板内的输入框 / 页面上的输入框）。
+     * why 两处都查：焦点在面板的 shadow DOM 里时，document.activeElement 看到的是宿主元素
+     *   （不是 input）⇒ 只查 document 会漏判。
+     */
+    private hasEditableFocus(): boolean {
+      if (this._editableFocused) return true;
+      if (isEditableTarget(this.shadowRoot?.activeElement ?? null)) return true;
+      return isEditableTarget(this.ownerDocument?.activeElement ?? null);
+    }
+
     private onReadonlyBlocked = (event: CustomEvent<{ commandType?: string }>): void => {
       if (this._deps?.demo.enabled !== true) return;
       this.setStatus(`只读演示已拦截业务写操作：${event.detail?.commandType ?? 'unknown'}`, 'warning');
+    };
+
+    private onFocusIn = (event: Event): void => {
+      this._editableFocused = isEditableTarget(event.target as EventTarget | null);
+    };
+
+    private onFocusOut = (): void => {
+      this._editableFocused = false;
     };
   }
 
