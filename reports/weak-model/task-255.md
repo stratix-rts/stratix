@@ -121,3 +121,15 @@
 
 一个 commit，message 含 `task_255`；哈希见 `git log --oneline -1`（本报告写入时为提交前状态，
 提交后由 `git log` 实测）。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**一次通过 = 是**；返修轮数 0；越界 0；人工介入 0。
+- 逐文件看 diff：3 个源码 + 新测试 + `default-sandbox-boot.test.ts`（只增 1 条用例）+ 本报告，全部在授权写范围内。开机顺序核对：
+  `writeBackRestoredCharacters` → **本单 queued 对账** → `restoreWorldFromDatabase` → 既有 running 对账，与合同一致。
+- 父会话实跑（集成分支 `autopilot/task-255-orphan-queued-final` = `origin/master 4dfa15b6` + `4086d43d`，无冲突）：
+  - 合同 3 个测试文件 `--runInBand`：3 suites / 16 tests passed；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：rc=0；eslint rc=0；`git diff --check` rc=0；
+  - 全量 Jest（并行）：**482 suites passed / 1 skipped，7465 tests passed / 19 skipped / 0 failed**。
+- 真机清掉 `task_198_live_a/b` 的证据：合并后重启自动驾驶专用实例时核实，见 PR 描述回填。
+- 同族缺口（不在本单范围）：重启前合法的 queued 任务（角色与副本都在）重启后同样永不执行 —— 任务泵只订阅 `task.queued` 事件、世界态恢复不重放；已记 task_263，等 owner 拍板处置口径。
