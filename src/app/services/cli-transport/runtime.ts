@@ -19,6 +19,10 @@
  * stderr 收割（@since v3.31，task_055）：adapter 可选地解析 stderr 行（parseStderrLine），
  *   session 事件在进程退出、stderr 排干之后统一上送（见下「stderr 收割」注）。
  *
+ * stderr 里的限流（@since task_260）：stderr 里的 `error{code:'rate_limited'}` **只在进程非 0 退出的
+ *   失败语境**被采纳 —— 采纳后这条 error 即终局（取代 nonzero_exit），让配额耗尽能进既有熔断；
+ *   退出码为 0 时绝不采纳（成功就是成功，不许翻成限流）。
+ *
  * env 组装（@since v3.44，task_090）：spawn options 的 env 字段在这里**统一拼一次**
  *   （spawn-env.ts）—— STRATIX_CLI_ENV > 主进程代理类变量透传 > 调用方逐次 env。
  *   why 在这层：这是唯一「所有 CLI 都会经过」的 spawn 口，各 adapter 零改动。
@@ -55,6 +59,15 @@ import {
  *   正常完成时进程早已退出，这里再杀一次就是「无差别杀别的进程」。
  */
 export const KILL_ESCALATION_DELAY_MS = 2000;
+
+/**
+ * stderr 里收下的**限流** error 事件（@since task_260）—— `error` 且 `code === 'rate_limited'`。
+ *
+ * why 单独一个类型：它与 stdout 的限流事件**处置不同** ——
+ *   stdout 的限流是「当场杀树、立刻终止」（task_246）；stderr 的限流是
+ *   「进程已经非 0 退出后才被采纳」，不杀树（进程早就没了）。
+ */
+type StderrRateLimitEvent = Extract<TransportEvent, { readonly type: 'error' }>;
 
 /** runtime 依赖。 */
 export interface CliTransportDeps {
@@ -254,9 +267,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 等进程退出、stderr 排干之后统一上送（在收尾 done/error **之前**），
     // 保证 done.sessionId 已经吸收了 stderr 里的 id。契约上 stderr 只许出 session/error 事件
     //（adapter 钩子的 JSDoc 已锁死），这里再保险一层：只故 session 事件，其余丢弃。
+    //
+    // —— stderr 里的限流（@since task_260）——
+    // 配额耗尽可能**只**出现在 stderr（mcode 的 2056 就是：stdout 空、stderr 一行）。
+    //   故这里额外收下 `error{code:'rate_limited'}`，但**不在泵里上送** ——
+    //   它只在「进程非 0 退出」的**失败语境**下才被采纳（见收尾处的采纳点）：
+    //   退出码为 0 时成功就是成功，绝不翻成限流。
     const stderrChunks: string[] = [];
     let stderrSize = 0;
     const stderrSessions: TransportEvent[] = [];
+    const stderrRateLimits: StderrRateLimitEvent[] = [];
     const stderrPump = (async (): Promise<void> => {
       for await (const line of handle.stderr) {
         if (stderrSize >= 64 * 1024) continue; // stderr 也要有界（perf：数据不许无限增长）
@@ -264,7 +284,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         stderrSize += line.length + 1;
         if (!adapter.parseStderrLine) continue;
         for (const event of safeParse(adapter, line, logger, 'stderr')) {
-          if (event.type === 'session') stderrSessions.push(event);
+          if (event.type === 'session') {
+            stderrSessions.push(event);
+            continue;
+          }
+          if (event.type === 'error' && event.code === 'rate_limited') {
+            stderrRateLimits.push(event);
+          }
+          // 其它 error 事件照旧丢弃（既有行为不变）。
         }
       }
     })();
@@ -369,6 +396,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           message,
           code: terminateReason,
         };
+        return;
+      }
+
+      // —— stderr 里的限流（@since task_260）：**只在失败语境下采纳** ——
+      //   进程非 0 退出 + stderr 里有 error{rate_limited} ⇒ 这条 error 即终局：
+      //   取代 nonzero_exit（不补 done、不补第二条 error）。
+      //   why：配额耗尽（mcode 的 2056）只出现在 stderr —— 不采纳就只落 nonzero_exit，
+      //   任务**不进熔断**，额度没了还继续撞。
+      //   退出码为 0 ⇒ **绝不**看 stderrRateLimits（成功就是成功，不许翻成限流）。
+      if (exitCode !== 0 && stderrRateLimits.length > 0) {
+        failed = true;
+        yield stderrRateLimits[0];
         return;
       }
 
