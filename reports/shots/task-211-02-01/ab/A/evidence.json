@@ -1,0 +1,141 @@
+{
+  "version": "A",
+  "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+  "appUrl": "http://127.0.0.1:17681/",
+  "worldSyncUrl": "ws://127.0.0.1:17881/ws/world-sync",
+  "fakeCli": "the same e2e-tests/demo-flow/fake-claude.mjs copied as claude and codex; initial which discovery is gated until the empty capture completes",
+  "fakeCliDiscoveryGatedUntilAfterEmpty": true,
+  "roster": [
+    "衡镜",
+    "拾薪",
+    "角色03",
+    "角色04",
+    "角色05",
+    "角色06",
+    "角色07",
+    "角色08",
+    "角色09",
+    "角色10",
+    "角色11",
+    "角色12"
+  ],
+  "normalGoal": "把登录页报错补齐",
+  "longGoal": "完成首启建队预览与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证并保留完整目标并保留完整目标不截断内容。",
+  "largeGoal": null,
+  "scenarios": [
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "scenario": "empty",
+      "files": [
+        "empty-1440x900.png",
+        "empty-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": false,
+      "goal": null,
+      "leadCharacterId": null,
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": "基线无 TeamPlan 预览；原始截图为建档完成后的真实角色中心，未注入目标、预览 DOM 或失败文案。"
+    },
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "scenario": "preview",
+      "files": [
+        "preview-1440x900.png",
+        "preview-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": false,
+      "goal": null,
+      "leadCharacterId": null,
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": "基线无 TeamPlan 预览；原始截图为建档完成后的真实角色中心，未注入目标、预览 DOM 或失败文案。"
+    },
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "scenario": "long-goal",
+      "files": [
+        "long-goal-1440x900.png",
+        "long-goal-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": false,
+      "goal": null,
+      "leadCharacterId": null,
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": "基线无 TeamPlan 预览；原始截图为建档完成后的真实角色中心，未注入目标、预览 DOM 或失败文案。",
+      "longGoalCodePoints": 278
+    },
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "scenario": "service-failure",
+      "files": [
+        "service-failure-1440x900.png",
+        "service-failure-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": false,
+      "goal": null,
+      "leadCharacterId": null,
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": "基线无 TeamPlan 预览；原始截图为建档完成后的真实角色中心，未注入目标、预览 DOM 或失败文案。",
+      "injectedHttpStatus": null
+    },
+    {
+      "version": "A",
+      "commit": "54a38870c7a2b62d2c337b316be13da9f4ca6cc4",
+      "scenario": "large-roster",
+      "files": [
+        "large-roster-1440x900.png",
+        "large-roster-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": false,
+      "goal": null,
+      "leadCharacterId": null,
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": "基线无 TeamPlan 预览；原始截图为建档完成后的真实角色中心，未注入目标、预览 DOM 或失败文案。",
+      "roster": {
+        "activeInstanceId": "wsp_sandbox",
+        "currentCharacters": 12,
+        "usableCharacters": 12,
+        "currentUnits": 12,
+        "names": [
+          "衡镜",
+          "拾薪",
+          "角色03",
+          "角色04",
+          "角色05",
+          "角色06",
+          "角色07",
+          "角色08",
+          "角色09",
+          "角色10",
+          "角色11",
+          "角色12"
+        ]
+      },
+      "setupCharacterCreateCommands": 10,
+      "selection": null
+    }
+  ]
+}
