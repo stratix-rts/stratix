@@ -122,3 +122,15 @@ ESLint 门禁在 HEAD 上**本来就是红的**（本 worker 动手前用 `git s
   deadline 转人工处的任何一行）—— 实现真实行为与合同期望一致，无需凑数。
 - 没有跑全量 Jest（合同明确：父会话负责）。本 worker 只跑了合同列出的两个文件的组合。
 - 没有 push / 开 PR / merge / rebase / amend，没有改主检出与 `.long-run-agent`，没有改依赖或 lockfile。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**一次通过 = 是**；返修轮数 0；越界 0；人工介入 0。
+- 逐行看 diff：只改 `src/app/__tests__/eval-optimize-loop.test.ts` 与本报告；业务代码零改动。断言**收紧**而非放宽：
+  `remaining` 从「≥2 条且后者更小」改为精确 `[220, 120]`，另钉 `attempts=[1, 2]`、`createdAt`、`deadlineAt`；
+  「真实定时器到点中止挂起阶段」的机制由新增的一条下界用例继续覆盖。
+- 父会话实跑（集成分支 `7156138e` = `origin/master 3d2b7d3e` + task_260 `e53bb49f` + 本单 `c866e8d8`）：
+  - 全量 Jest（并行，默认 worker）：**481 suites passed / 1 skipped，7457 tests passed / 19 skipped / 0 failed**（86.7s）；
+  - 全量 Jest（`--runInBand`）：**481 suites passed / 1 skipped，7457 tests passed / 19 skipped / 0 failed**；
+  - `npm run typecheck:tests`：rc=0；`git diff --check`：rc=0。
+- 备注：并行全量在集成机器同时跑着 worker 任务的情况下仍 0 失败；此前 2026-12-06 的并行全量里这条用例偶发红 1 次。
