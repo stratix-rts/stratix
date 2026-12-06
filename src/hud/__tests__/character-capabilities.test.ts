@@ -34,6 +34,7 @@ import {
   mountCharacterScreen,
   type StratCharacterScreenElement,
 } from '../screens/character-screen';
+import { renderCharacterCapabilitiesTab } from '../screens/character-screen-templates';
 
 /* ------------------------------------------------------------------ 夹具 —— */
 
@@ -427,6 +428,126 @@ describe('角色屏 · 能力 tab（task_217_03_02）', () => {
 
     expect(textOf(harness.screen, '[data-role="capabilities-missing"]')).toContain('codex');
     expect(harness.screen.shadowRoot?.querySelector('[data-cap-row="harness"]')).toBeNull();
+
+    harness.unmount();
+  });
+});
+
+/* ------------------------------------------------------------------
+ * 角色级模型绑定的只读行（task_254_01）：能力 tab 顶部恒一行 ——
+ *   绑定了 ⇒「模型：<model>」；没绑定 ⇒「模型：默认」。
+ * 只增不改：上面的既有用例一条未动。
+ * ------------------------------------------------------------------ */
+
+/** 能力 tab 表格态的基础入参（端口已接、快照已到）。 */
+const capsBase = {
+  agentKind: 'claude-code',
+  manifest: manifest(),
+  portAvailable: true,
+  loading: false,
+  error: null,
+};
+
+/** 把模板输出的 HTML 解析成 DOM，读模型行的文本（不挂到页面）。 */
+function modelLineOf(html: string): { count: number; text: string | null; isFirst: boolean } {
+  const container = document.createElement('div');
+  container.innerHTML = html;
+  const lines = container.querySelectorAll('[data-role="capabilities-model"]');
+  const body = container.querySelector('[data-tab-body="capabilities"]');
+  return {
+    count: lines.length,
+    text: lines[0]?.textContent ?? null,
+    isFirst: body?.firstElementChild === lines[0],
+  };
+}
+
+describe('角色屏 · 能力 tab · 模型绑定只读行（task_254_01）', () => {
+  beforeEach(() => { document.body.innerHTML = ''; });
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  test('绑定了模型 ⇒「模型：<model>」（标识原样显示）', () => {
+    const html = renderCharacterCapabilitiesTab({ ...capsBase, model: 'minimax/MiniMax-M4' });
+    expect(modelLineOf(html)).toEqual({
+      count: 1,
+      text: '模型：minimax/MiniMax-M4',
+      isFirst: true,
+    });
+  });
+
+  test('没绑定（null）⇒「模型：默认」', () => {
+    const html = renderCharacterCapabilitiesTab({ ...capsBase, model: null });
+    expect(modelLineOf(html).text).toBe('模型：默认');
+    expect(modelLineOf(html).count).toBe(1);
+  });
+
+  test('调用方没接线（undefined）⇒ 如实显示「模型：未接入」，不冒充「默认」', () => {
+    const html = renderCharacterCapabilitiesTab(capsBase);
+    const line = modelLineOf(html);
+    expect(line.text).toBe('模型：未接入');
+    expect(line.text).not.toContain('默认');
+  });
+
+  test('模型标识是外部输入：按文本转义，不当成 HTML 注入', () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    const html = renderCharacterCapabilitiesTab({ ...capsBase, model: hostile });
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[data-role="capabilities-model"]')?.textContent).toBe(`模型：${hostile}`);
+  });
+
+  test('每个状态都恰好一处、都在 tab body 顶部（端口未接 / 读取失败 / 没绑 agent / 读取中 / 无记录 / 表格）', () => {
+    const states: Array<Parameters<typeof renderCharacterCapabilitiesTab>[0]> = [
+      { ...capsBase, model: 'glm-5.4', portAvailable: false },
+      { ...capsBase, model: 'glm-5.4', error: '503' },
+      { ...capsBase, model: 'glm-5.4', agentKind: null },
+      { ...capsBase, model: 'glm-5.4', manifest: null, loading: true },
+      { ...capsBase, model: 'glm-5.4', manifest: null },
+      { ...capsBase, model: 'glm-5.4' },
+    ];
+    for (const input of states) {
+      expect(modelLineOf(renderCharacterCapabilitiesTab(input))).toEqual({
+        count: 1,
+        text: '模型：glm-5.4',
+        isFirst: true,
+      });
+    }
+  });
+
+  test('不改表格与空态的既有内容：模型行是新增的一行，六行能力表照旧', () => {
+    const html = renderCharacterCapabilitiesTab({ ...capsBase, model: 'glm-5.4' });
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    for (const key of ['harness', 'version', 'drivability', 'final-output', 'vision', 'design-review']) {
+      expect(container.querySelector(`[data-cap-row="${key}"]`)).not.toBeNull();
+    }
+    expect(container.querySelector('[data-role="capabilities-no-kind"]')).toBeNull();
+  });
+
+  /*
+   * 组件层现状（tripwire）：模型绑定的事实现在**只到模板层** —— 角色屏组件
+   * （character-screen.ts 的 renderCapabilitiesTab）还没把 focus.model 传进来，那一行接线
+   * 不在本单写范围。于是真屏幕上此刻如实显示「模型：未接入」。
+   * 接线之后本条必须改成断言真实绑定（有 model ⇒「模型：<model>」）——它变红就是提醒。
+   */
+  test('组件层未接线期间：真屏幕的能力 tab 如实显示「模型：未接入」（不冒充「默认」）', async () => {
+    const port = new FakeManifestPort();
+    const bound: CharacterView = { ...CHARACTERS[0]!, model: 'minimax/MiniMax-M4' };
+    const harness = mountScreen({
+      port,
+      state: { characters: [bound, ...CHARACTERS.slice(1)] },
+    });
+
+    clickTab(harness.screen, 'capabilities');
+    await settle();
+    port.resolveNext([manifest()]);
+    await settle();
+
+    const line = textOf(harness.screen, '[data-tab-body="capabilities"] [data-role="capabilities-model"]');
+    expect(line).toBe('模型：未接入');
+    expect(line).not.toContain('默认');
+    // 能力表本身照常出表（模型行没挤掉既有内容）。
+    expect(harness.screen.shadowRoot?.querySelector('[data-cap-row="harness"]')).not.toBeNull();
 
     harness.unmount();
   });

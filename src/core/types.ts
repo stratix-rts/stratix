@@ -671,6 +671,15 @@ export function isBindableAgentKind(kind: string): kind is AgentKind {
 export const MAX_CHARACTER_NAME_LEN = 24;
 
 /**
+ * @since task_254_01 角色级模型标识（CharacterView.model）的长度上限（按 Unicode 码点计）。
+ *   why 要上限：model 随 WorldState.characters **全量广播**，无上限的标识会撑爆广播（perf 硬约束：数据不许无限增长）。
+ *   why 是 120：各家 CLI 的模型名长短不一（`minimax/MiniMax-M4`、带厂商前缀与日期后缀的 OpenAI 式长名），
+ *   120 码点对任何一家都绰绰有余，又足够短 —— 不必等广播出去才发现撑爆。
+ *   core **不校验模型是否真实存在**（各家词表不同，core 不认识）；只管「有界、单行、非空」。
+ */
+export const MAX_CHARACTER_MODEL_LEN = 120;
+
+/**
  * @since v3.7 皮肤 id 长度上限。skinId 是**资源键**（core 不解析、不校验资源是否存在），
  *   但它会随每次状态广播外发，故必须有界。
  */
@@ -843,6 +852,11 @@ export interface AgentProfile {
   /** 外部会话 id（各家 CLI 原样透传）；未建立会话时为 null。 */
   readonly externalSessionId?: string | null;
   /**
+   * @since task_254_01 角色级模型绑定（= CharacterView.model 的投影）。
+   * 可选：角色没绑模型 → 投影里就不带这个键（与 appearance 同一写法，不凭空多一个 undefined 字段）。
+   */
+  readonly model?: string | null;
+  /**
    * @since v3.10 角色外观（LPC 合成栈的数据面）。
    * 可选：老档案没有外观 → 字段缺省（core 不替它编一个默认长相）。
    * 渲染侧（world/appearance）据此合成精灵；core 不解析素材、不校验资源是否存在。
@@ -874,6 +888,22 @@ export interface CharacterView {
    * 可选：老档案无外观 → 缺省。core 不解析素材、不校验部位资源是否存在（那是渲染侧的事）。
    */
   readonly appearance?: CharacterAppearance | null;
+  /**
+   * @since task_254_01 角色级模型绑定（角色档案增 model 的第一半：**只做契约与读写面**）。
+   * 含义：这个角色的活交给它绑定的 CLI 时，**指定用哪个模型**（模型标识原样透传，core 不解析）。
+   * ★ 两种写法同义：**字段缺省 = null = 未绑定**（= 用该 CLI 的默认模型）—— 老档案没有这个键，
+   *   core 不替它编一个默认模型（「默认」是 CLI 的事，不是档案里的事实）。
+   * ★ **core 不校验模型是否真实存在**：各家 CLI 的模型名各不相同，core 不认识词表；
+   *   形状裁决（非空 / 单行 / ≤ MAX_CHARACTER_MODEL_LEN 码点）在 core/character/profile.ts 的
+   *   resolveCharacterModel，建档与改档共用那一份。
+   * 读写面：建档 = `character.create` 带 model；改档 / 解绑 = `character.model.update`
+   *   （对应 core/character/manager.updateModel）。
+   * ⚠️ **运行期把 model 透传给 CLI 是第二半（task_254_02），本字段落地时派单行为不变** ——
+   *   在那之前它只是档案里的一条事实（能力屏可读），不影响任何派单。
+   * ⚠️ 战场单位**不投影** model（不画在战场上）：广播出口仍只有 WorldState.characters 这一处，不新增第二份真相。
+   * 走可选增补：契约增补不许破既有 CharacterView 构造点的编译。
+   */
+  readonly model?: string | null;
   /**
    * @since v3.29 上下文注入开关（task_053）：false = 该角色的对话 / 任务首发不附带
    * <stratix-context> 战场现状块。缺省 / null / true = 开（characters 表 context_enabled
@@ -1768,6 +1798,19 @@ export type HudCommand =
    */
   | { type: 'character.name.update'; characterId: string; name: string }
   /**
+   * @since task_254_01 角色级模型绑定 / 解绑（角色档案增 model 的改档面）。
+   * 载荷口径：characterId 命中 WorldState.characters；model 的形状裁决与建档同一份
+   *   （profile.ts 的 resolveCharacterModel）：`null` = **解绑**（回到该 CLI 的默认模型）；
+   *   给了就必须是 trim 后非空、单行（不含 \r / \n）、≤ MAX_CHARACTER_MODEL_LEN（120 码点）的标识 ——
+   *   非法 → 拒发 + warn 级 Notice（状态不变）。
+   * ★ **不校验模型是否真实存在**（各家 CLI 的模型名各不相同，core 不认识词表）。
+   * 与自己当前绑定相同（含「未绑定 → 未绑定」）→ 幂等成功、不广播。
+   * 接线：core/runtime.ts → character/manager.updateModel（只写 characters —— 战场单位不投影 model，
+   *   故与改名 / 改形象不同，这里**没有**单位同步那一步）。
+   * ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02），本命令落地时派单行为不变。
+   */
+  | { type: 'character.model.update'; characterId: string; model: string | null }
+  /**
    * @since v3.7 新建角色档案（首启引导的落地动作：起名 → 选 agent → 选皮肤 → 写人设）。
    * 载荷口径：
    *   - name：trim 后非空、≤ MAX_CHARACTER_NAME_LEN（24 码点）；
@@ -1777,6 +1820,9 @@ export type HudCommand =
    * 重复同名 → 拒发 + 错误 Notice（状态不变）；core 侧落库后由 WorldState.characters 全量广播。
    * @since v3.10 追加 appearance：首启向导第②步选定的 LPC 形象（体型 + 部位变体）。
    *   缺省 = 不带外观（老档案照旧合法）；给了就按 profile.ts 的外观校验逐项判，非法 → 拒发。
+   * @since task_254_01 追加 model（可选）：角色级模型绑定。缺省 = 未绑定（落库的档案**没有** model 键，
+   *   不编默认值）；给了就按 profile.ts 的 resolveCharacterModel 裁决（trim 后非空、单行、
+   *   ≤ MAX_CHARACTER_MODEL_LEN 码点），非法 → 拒发。core 不校验模型是否真实存在。
    */
   | {
       type: 'character.create';
@@ -1785,6 +1831,7 @@ export type HudCommand =
       skinId: string;
       persona?: string;
       appearance?: CharacterAppearance;
+      model?: string;
     }
   /**
    * @since v3.7（task_129）删除角色档案（名册清理 —— `character.create` 的逆向命令）。
