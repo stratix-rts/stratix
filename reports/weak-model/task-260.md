@@ -232,3 +232,18 @@ git diff --check         → 无输出；rc=0
    确认空串 / 未设置 → `[]`；三类非法输入 → 抛 Error（消息含可用 kind）。
 6. 重跑合同验收命令（预期 5 suites / 234 tests passed）。
 7. 核对写范围：应只有上面「改动文件」列的 8 个路径（含本报告），无第 9 个。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**一次通过 = 是**；返修轮数 0；越界 0；人工介入 0。
+- 逐文件看 diff：5 个源码 + 2 个测试 + 本报告，共 8 个文件，全部在授权写范围内（`git diff --name-status 86d36cab..e53bb49f`）。
+  复核要点逐条对照上面的「复核指引」1–5，均成立。
+- 父会话实跑（集成分支 `autopilot/task-260-quota-final` = `origin/master 3d2b7d3e` + `e53bb49f`，无冲突）：
+  - 合同 5 个测试文件 `--runInBand`：**5 suites / 234 tests passed**；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：rc=0；
+  - 全量 Jest（并行；在叠加了 task_256 的集成分支 `7156138e` 上跑，task_256 只改一个测试文件）：
+    **481 suites passed / 1 skipped，7457 tests passed / 19 skipped / 0 failed**；
+  - `git diff --check`：rc=0。
+- 部署事实：本机 `claude-code` 与 `minimax` 共用同一份 MiniMax Token Plan（两条路的事故文案一致，见上），
+  自动驾驶专用实例以 `STRATIX_RATE_LIMIT_QUOTA_GROUPS=claude-code+minimax` 启用分组；未配置的部署行为逐字不变。
+- 仍未验证（如实）：真实耗尽额度后的端到端复现要等额度再次耗尽；本轮只有假进程夹具 + 真实事故文案。
