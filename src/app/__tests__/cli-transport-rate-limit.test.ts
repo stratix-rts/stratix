@@ -412,6 +412,14 @@ interface Harness {
   readonly store: CoreStore;
   /** 真实 transport 的 spawn 次数（熔断快速失败**不**计入 —— 那是关键断言点）。 */
   readonly calls: SpawnRecord[];
+  /**
+   * transport 实际产出的事件（@since task_260 新增的**增量**采集口）。
+   *
+   * why 需要：任务失败原因（`output`）只有人话，**不带**限流分类；
+   *   要断言「快速失败那条 error 带 quota_exhausted 语义」就得看事件本身。
+   *   纯增量：既有用例不读它，行为逐字不变。
+   */
+  readonly events: TransportEvent[];
   readonly settled: TaskPersistRecord[];
   assign(prompt: string, characterId?: string): CharacterTask;
   statusOf(taskId: string): { status: string; output: string } | null;
@@ -440,6 +448,24 @@ const detectedClaude: DetectedAgent = {
   path: '/usr/local/bin/claude',
 };
 
+/** minimax 角色（@since task_260：测「配额分组」—— minimax 与 claude-code 共用一条熔断通道）。 */
+const minimaxCharacter: CharacterView = {
+  ...character,
+  id: 'ch-m',
+  name: '姆敏',
+  agentKind: 'minimax',
+};
+
+/** minimax 的探测记录（出队守门要认它是「已安装的 agent」）。 */
+const detectedMinimax: DetectedAgent = {
+  kind: 'minimax',
+  tier: 'T1',
+  installed: true,
+  status: 'installed',
+  version: '0.8.3',
+  path: '/usr/local/bin/mcode',
+};
+
 function makeHarness(
   scripts: Script[],
   now: () => number,
@@ -460,13 +486,14 @@ function makeHarness(
     createId: (prefix) => `${prefix}_${++idSeq}`,
   });
   const calls: SpawnRecord[] = [];
+  const events: TransportEvent[] = [];
   let index = 0;
   const factory: TaskTransportFactory = (_kind: AgentKind) => ({
     spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
       calls.push({ prompt, options });
       const script = scripts[Math.min(index, scripts.length - 1)];
       index += 1;
-      return script();
+      return captureEvents(script(), events);
     },
   });
   const settled: TaskPersistRecord[] = [];
@@ -485,6 +512,7 @@ function makeHarness(
     manager,
     store,
     calls,
+    events,
     settled,
     assign: (prompt, characterId = 'ch-1') => {
       const task = manager.assignTask({ characterId, prompt });
@@ -511,6 +539,22 @@ function scripted(...events: TransportEvent[]): Script {
   return async function* script(): AsyncGenerator<TransportEvent> {
     for (const event of events) yield event;
   };
+}
+
+/**
+ * 采集 transport 实际产出的事件（@since task_260 的增量观测口）。
+ *
+ * why：任务失败原因（`output`）只有人话，**不带**限流分类 ——
+ *   要断言「快速失败那条 error 带 quota_exhausted 语义」必须看事件本身。
+ */
+async function* captureEvents(
+  iterable: AsyncIterable<TransportEvent>,
+  sink: TransportEvent[]
+): AsyncGenerator<TransportEvent> {
+  for await (const event of iterable) {
+    sink.push(event);
+    yield event;
+  }
 }
 
 /** 挂起脚本：进入即挂起，等 release 才吐 done（用来造「同 kind 并发」窗口）。 */
@@ -609,6 +653,57 @@ describe('task-service：按 kind 共享的限流熔断（task_246）', () => {
     expect(harness.calls).toHaveLength(2);
     expect(harness.statusOf(blocked.id)?.status).toBe('failed');
     expect(harness.statusOf(blocked.id)?.output).toContain('熔断');
+  });
+
+  /**
+   * @since task_260：配额分组（共用一条熔断通道）。
+   *
+   * 事实基础：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax Token Plan** ——
+   *   配额是同一份额度，所以一条路配额耗尽 ⇒ 另一条也该停（零 spawn 快速失败）。
+   */
+  test('配额分组：minimax 的配额耗尽让 claude-code 也零 spawn 快速失败（共用一条熔断通道）', async () => {
+    const at = 5_000_000;
+    const now = (): number => at;
+    const harness = makeHarness(
+      [
+        scripted(quotaError()),
+        scripted({ type: 'done', exitCode: 0, text: 'ok', sessionId: null }),
+      ],
+      now,
+      { quotaGroups: [['claude-code', 'minimax']] }
+    );
+
+    // 装一个 minimax 角色 + 它的探测记录（出队守门要认它是「已安装的 agent」）。
+    harness.store.setState((state) => ({
+      ...state,
+      characters: [...(state.characters ?? []), minimaxCharacter],
+      detectedAgents: [...(state.detectedAgents ?? []), detectedMinimax],
+    }));
+
+    // ① minimax 角色的任务撞配额耗尽 → 任务 failed（分类带 quota_exhausted）。
+    const first = harness.assign('跑一个', minimaxCharacter.id);
+    await tick();
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.statusOf(first.id)?.status).toBe('failed');
+    expect(harness.statusOf(first.id)?.output).toContain('用量上限');
+
+    // ② 同组 ⇒ claude-code 角色的任务**零 spawn** 快速失败（不创建 CLI 进程）。
+    const second = harness.assign('再跑一个', 'ch-1');
+    await tick();
+    expect(harness.calls).toHaveLength(1); // ← 没有第二个 CLI 进程
+    expect(harness.statusOf(second.id)?.status).toBe('failed');
+    expect(harness.statusOf(second.id)?.output).toContain('熔断');
+    // 拒绝文案里的分组标签（两条路共用一条通道）。
+    expect(harness.statusOf(second.id)?.output).toContain('claude-code / minimax');
+    // 剩余冷却 = 5h 配额窗口（18000 秒）—— 普通 429 的短退避只有 1s ⇒ 数值钉死「长窗口」。
+    expect(harness.statusOf(second.id)?.output).toContain('剩余约 18000 秒');
+
+    // ③ 失败原因带 quota_exhausted 语义（事件层：限流分类不落在 output 里）。
+    const limited = harness.events.filter(
+      (event) => event.type === 'error' && event.code === 'rate_limited'
+    );
+    expect(limited).toHaveLength(1);
+    expect(limited[0]).toMatchObject({ rateLimitKind: 'quota_exhausted' });
   });
 });
 
