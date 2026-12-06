@@ -261,3 +261,20 @@ typecheck:tests exit=0
    mcode 路取 stderr 原文一行。真实上游载荷里若还有别的形状（多行 stderr / 巨大 JSON），
    本轮只保证了**长度封顶 + 凭据脱敏 + 单行可读**这三条不变式，没有真机样本可对。
 5. **一次通过率**：由父会话复核后判定，本 worker 不预写。
+
+## 父会话复核（寻迹，2026-12-07 06:05）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（写范围审计 `passed`、`violations: []`）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`，未从响应体回读）。派单 05:31:12 → 终态 05:54:00（含 Stratix 后置验证），约 23 分钟。
+- Stratix 门禁实测（G2，真机专用实例）：受影响 jest **91/91**；`typecheck` / `typecheck:app` / `typecheck:tests` 三段退出码 0；`eslint --max-warnings 0` 四个源码文件 0 problems；`git diff --check` rc=0。写范围 7 个路径与改动逐一吻合。
+- 父会话实跑（集成分支 `autopilot/task-268-breaker-stale-429-final` = `origin/master 8e190396` + 单提交 `5a97d0f3`）：三段 typecheck 退出码 0；eslint 0 problems；受影响三套 **91/91**；**全量 jest：484 套通过（1 套既有 skip）、7523 条通过、0 失败**（`full-jest-268-5a97d0f3.log`）。
+- 合同核对（A–D 逐条读 diff）：
+  - **A 结算语义** ✓：`rate_limited` 先于换代保护处理 —— `closed` / `half_open` 按一次失败开闸并换代；`open` 且世代不符 ⇒ 只记失败（`failures` / `quotaFailures` +1），冷却、世代、`lastKind` 都不动；`done` / `failed` 的换代保护一字未改，返回 `{ applied: false, reason: 'stale_generation' }`。配额分组（claude-code + minimax 共用通道）同样受益。
+  - **B 观测日志** ✓：`限流结算` 行带 `生效=是|否`，丢弃时带 `原因=换代前派出的任务`；冷却取熔断器此刻真实剩余。
+  - **C 上游证据** ✓：`evidence?: string`（可选、≤ 500 字符、递归脱敏 + `sk-…` / `Bearer …` 文本脱敏），失败原因第一句不变、追加「上游原文：」行，旧形状不追加。
+  - **D 测试** ✓：新增 10 条（rate-limit 8 + minimax-quota 2），既有用例 0 删除。
+- **三处与合同字面的偏差，复核后接受**（worker 都按纪律「停下来写明」，没有自行放宽）：
+  1. `open` 分支只作用于**换代前派出的旧任务**：同世代 + `open` 在生产路径不可达（开闸必换代），字面执行会与既有用例「同世代的 429 在冷却中把冷却顶到上限」冲突。worker 的读法与合同本意一致（换代保护只该拦「旧任务的成功」），接受。
+  2. 结构化留证落在一条 `step` 事件（label=`上游限流`，detail=JSON `{ kind, retryAfterMs?, message, evidence? }`），而不是 `failed` 事件 `payload.rateLimit` —— `core/session` 的 `normalizeSessionEventDraft` 会重建 failed payload 只留 `reason`，那三个文件不在写范围。证据在 session.log 里两种形态都在（人话一行 + 结构化一条），合同目的达成；不追认扩写范围。
+  3. 既有断言更新 1 条：`真实 2056 行 → 恰好一条 error{…}` 用 `toEqual` 全量比对，新增 `evidence` 字段后期望值必须补上 —— 仍是全量比对，不是放宽。
+- **复核发现（不阻断，记后续单）**：凭据键名脱敏只认 `access_token` / `refresh_token`，`api_token` / `auth_token` / `x-api-token` / 裸 `token` 这类键名不会被抹（文本形态的 `sk-…` / `Bearer …` 仍会被抹）。当前两条上游（Anthropic 错误信封、mcode stderr）不带凭据，风险低；已记 LRA 任务收编。
+- **未验证项（如实）**：真机复现那一幕（04:06–04:24 的迟到 429）没有在专用实例上重放 —— 无法在不改服务环境的前提下注入真实 429。证据是按事故时间线重建的单测（可控时钟 + 假 transport）。专用服务重启到本提交后，下一次真实 429 的日志应出现 `限流结算 … 生效=是` 与失败原因里的「上游原文：」行，届时回填。
