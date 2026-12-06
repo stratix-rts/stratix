@@ -328,3 +328,23 @@ git diff --check                      → 无输出，exit 0
 - 分支上共 3 个 commit：`1ba1f02b`（R1 WIP，Stratix 自动提交）→ `a26f993c`（R1 报告）→ 本轮。
 
 先把状态画清楚：18 条全清、`lint-clean` 已打印；全量 Jest 与真实构建留给父会话。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**R1 未过、R2 一次通过**；质量返修 1 轮；越界 0；人工介入 0。通道是 OpenClaw（newapi/glm-5.4 · 砌墨），**不计入 Claude Code 弱模型基线**。
+- R1 为什么没过（两半成因，如实记）：
+  - **父会话 SPEC 自相矛盾**：允许「确认不了就不改」，却把门禁设成 `--max-warnings 0`。worker 查明 dompurify 的命名导出 `DOMPurify` 只是类型（TS2693），按 SPEC 不改，于是验收命令必然退出码 1。正解（默认导入换本地别名）不在 SPEC 的处置清单里 —— R2 SPEC 补上后一次改对。教训：**门禁必须与允许的处置一致；清单里要写全「改 / 不改 / 换写法」三条路**。
+  - **OpenClaw 通道「回合结束即判交付」**：worker 把差分冒烟放到后台、结束回合等结果，adapter 视为 CLI 正常结束 ⇒ 进入交付：没有 worker 提交（`1ba1f02b` 是 Stratix 自动 WIP）、没有报告 ⇒ G2 `verification_failed`（04:59:44）；而网关侧会话继续跑，05:11 才补交报告提交 `a26f993c`。worker 报告里把它理解成「任务时限到的超时保存现场」—— 不对，是提前判交付。已立 task_273；之后 OpenClaw worker 的 SPEC 一律写明「回合结束 = 任务结束，命令前台跑完再收尾」。
+- 逐文件看 diff（集成分支 `autopilot/task-205-eslint-baseline-final` = `origin/master 5be08f41` + `2af22bbe`，三个提交挤压成一个）：11 个源码文件 + 本报告，全部在授权写范围内。逐条处置核对：
+  - 只删真正零引用的导入 / 类型（`verificationSummary`、`EMPTY_STATE_TAG`、`escapeHtml`、`STRAT_BUTTON_TAG`、`CharacterCardModel`、`ExpGainedDetail`；`ExpGainedDetail` 的再导出语句原样保留）；
+  - `client.ts` 的 `success` 是属性省略惯用法的绑定，删不得 ⇒ 按仓库先例 `void success;`；`BackgroundAgentService` 的形参改名 `_options`（规则只对参数认 `_` 前缀，位置 / 默认值 / 类型不变）；
+  - 四处 `import X from` → `import { X }`：`StratixIdGenerator.ts`、`AgentCheckpoint.ts` 的命名导出与默认导出是同一个绑定；`ws` 的 `require('ws').WebSocket === require('ws')`；
+  - `sqlite-adapter.ts`：`fs-extra` 默认导入换成按名导入该文件实际用到的 **5 个**成员（基线只报了 3 条，另 2 个成员是 `import/namespace` 看不到的），运行时身份一致；
+  - `markdown.ts`：默认导入换本地别名 `domPurify`（同一默认导出，1 处用法同步）；`character-growth-data.ts`：分组间补 1 个空行。
+- 父会话实跑（集成分支，干净检出）：
+  - `NODE_OPTIONS='--max-old-space-size=4096' npx eslint --max-warnings 0 src`：**rc=0、0 problems**（基线 `98636d88` 实测 1 error + 17 warnings，不是单子上写的 13 / 21）；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：三条 rc=0、0 条 TS 报错；
+  - `git diff --check` rc=0；全量 Jest（并行）：**484 suites passed / 1 skipped（485），7513 tests passed / 19 skipped / 0 failed**，102.4s。
+- **环境坑（本轮新踩）**：在 worktree 里挂 `src/node_modules/@stratix/task-engine` 兼容符号链接时，`tsc` 正常，但 eslint 的 import 解析器会报 **16 条 `import/no-unresolved`（`@stratix/task-engine`）假红**。自动驾驶检出的共享 `node_modules` 已跟着 master 重建包产物（`58a00815` 起），之后**不要再挂这个链接**，除非某分支又改了包的公共 API。
+- worker 的补充证据（父会话抽查结论）：对没有测试的 5 个文件做了改前 / 改后差分冒烟 —— 两遍观测 JSON 逐字节一致（16251 字节，同一 sha256）；`WebSocketOpenClawAdapter` 起真实 `ws` 服务器连通并发帧。冒烟脚本是一次性文件（`/tmp`），不入库。
+- 未验证项与兜底：`import { WebSocket } from 'ws'` 在 Electron / vite 打包产物里的运行时没在本机跑 —— 由 PR 的 CI（`npm run build` + `npm run build:electron`）与专用实例重启（tsx 运行时加载该适配器）兜底，结果回填在 PR。
