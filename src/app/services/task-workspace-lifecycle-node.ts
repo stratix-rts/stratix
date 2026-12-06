@@ -14,8 +14,10 @@ import type { TaskDeliveryContract } from '../../core/types';
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
 import { createNodeTaskDeliveryReviewer } from './task-delivery-node';
+import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
   TaskWorkspaceLease,
+  TaskWorkspaceLeaseRef,
   TaskWorkspaceLifecycle,
   TaskWorkspacePrepareInput,
   TaskWorkspaceSettlement,
@@ -226,43 +228,14 @@ export function createNodeTaskWorkspaceLifecycle(
         fs.mkdir(executionEnvironment.dataDir, { recursive: true }),
         fs.mkdir(executionEnvironment.logDir, { recursive: true }),
       ]);
-      let entry: TaskWorkspaceRegistryEntry = {
+      const entry: TaskWorkspaceRegistryEntry = {
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
       };
       await updateEntry(entry);
 
-      let review: Promise<TaskDeliveryReview | null> | null = null;
-      let settlement: Promise<TaskWorkspaceSettlement> | null = null;
-      const lease: TaskWorkspaceLease = {
-        cwd: directory,
-        branch,
-        baseCommit,
-        executionEnvironment,
-        reviewDelivery: (): Promise<TaskDeliveryReview | null> => {
-          if (!entry.delivery) return Promise.resolve(null);
-          review ??= mutate(async () => {
-            const result = await reviewDelivery({
-              taskId,
-              cwd: directory,
-              baseCommit,
-              contract: entry.delivery!,
-              auditPath: path.join(dataDir, 'task-artifacts', taskId, 'delivery.json'),
-              executionEnvironment,
-            });
-            entry = { ...entry, deliveryAudit: result.audit };
-            await updateEntry(entry);
-            return result;
-          });
-          return review;
-        },
-        settle: (settleInput: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement> => {
-          settlement ??= mutate(() => settle(entry, lease, settleInput));
-          return settlement;
-        },
-      };
-      return lease;
+      return buildLease(entry, executionEnvironment);
     } catch (error) {
       if (created) {
         await runGit(sourceRoot, ['worktree', 'remove', '--force', directory], gitOptions).catch(
@@ -274,6 +247,71 @@ export function createNodeTaskWorkspaceLifecycle(
       throw error;
     }
   });
+
+  /**
+   * 由登记条目造一条租约（首发与恢复**共用**这一份 ⇒ 幂等语义一致）。
+   *
+   * why 抽出来：恢复接缝要找回"同一个 active 租约"——若另写一份租约逻辑，
+   *   reviewDelivery / settle 的幂等承诺就会分叉（终态可能提交两次）。
+   *   同一份实现 ⇒ 恢复出来的租约与首轮那条**行为一致**。
+   */
+  const buildLease = (
+    entry: TaskWorkspaceRegistryEntry,
+    executionEnvironment: TaskExecutionEnvironment
+  ): TaskWorkspaceLease => {
+    let current = entry;
+    let review: Promise<TaskDeliveryReview | null> | null = null;
+    let settlement: Promise<TaskWorkspaceSettlement> | null = null;
+    const lease: TaskWorkspaceLease = {
+      cwd: current.directory,
+      branch: current.branch,
+      baseCommit: current.baseCommit,
+      executionEnvironment,
+      reviewDelivery: (): Promise<TaskDeliveryReview | null> => {
+        if (!current.delivery) return Promise.resolve(null);
+        review ??= mutate(async () => {
+          const result = await reviewDelivery({
+            taskId: current.taskId,
+            cwd: current.directory,
+            baseCommit: current.baseCommit,
+            contract: current.delivery!,
+            auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'delivery.json'),
+            executionEnvironment,
+          });
+          current = { ...current, deliveryAudit: result.audit };
+          await updateEntry(current);
+          return result;
+        });
+        return review;
+      },
+      settle: (settleInput: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement> => {
+        settlement ??= mutate(() => settle(current, lease, settleInput));
+        return settlement;
+      },
+    };
+    return lease;
+  };
+
+  /**
+   * 恢复接缝（@since task_249）：从登记处找回**同一个 active 租约**。
+   *
+   * 判定「同一个」的四项：taskId / 目录 / 分支 / 基点全等，且登记状态仍是 active、
+   * worktree 目录还在。任一不符 ⇒ 返回 null（上层据此诚实失败，不自动续发）。
+   *
+   * why 不新建 worktree：登记处是唯一真相源（首轮建的目录、分支、基点都在那），
+   *   恢复只是"把租约找回来"，不是"再建一份"。
+   */
+  const restore = async (ref: TaskWorkspaceLeaseRef): Promise<TaskWorkspaceLease | null> => {
+    const registry = await readRegistry(registryPath);
+    const entry = registry.tasks.find((item) => item.taskId === ref.taskId);
+    if (!entry) return null;
+    if (entry.state !== 'active') return null;
+    if (entry.directory !== ref.directory) return null;
+    if (entry.branch !== ref.branch) return null;
+    if (entry.baseCommit !== ref.baseCommit) return null;
+    if (!(await pathExists(entry.directory))) return null;
+    return buildLease(entry, ref.executionEnvironment ?? {});
+  };
 
   const settle = async (
     entry: TaskWorkspaceRegistryEntry,
@@ -338,5 +376,5 @@ export function createNodeTaskWorkspaceLifecycle(
     };
   };
 
-  return { prepare };
+  return { prepare, restore };
 }

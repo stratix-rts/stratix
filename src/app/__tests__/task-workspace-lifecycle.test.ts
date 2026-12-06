@@ -13,8 +13,13 @@ import { createTaskManager } from '../../core/task';
 import type { CharacterView, DetectedAgent } from '../../core/types';
 import { createServiceTaskExecution } from '../../stratix-gateway/service/task-execution';
 import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import type { TaskPersistRecord, TaskTransportFactory } from '../services/task-service';
-import { readTaskWorkspaceRegistry } from '../services/task-workspace-lifecycle-node';
+import type { TaskWorkspaceLeaseRef } from '../services/task-workspace-lifecycle';
+import {
+  createNodeTaskWorkspaceLifecycle,
+  readTaskWorkspaceRegistry,
+} from '../services/task-workspace-lifecycle-node';
 
 const detected: DetectedAgent = {
   kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: '1', path: '/fake',
@@ -423,8 +428,7 @@ test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker
 });
 
 
-test('G2 审批续段与首轮共用同一交付门', async () => {
-  const repo = await makeRepo();
+test('G2 审批续段与首轮共用同一交付门', async () => {  const repo = await makeRepo();
   const dataDir = await tempDir('stratix-g2-approval-data-');
   const planCharacter: CharacterView = {
     id: 'ch-plan', name: 'Plan', persona: '先出计划', level: 1, experience: 0,
@@ -469,4 +473,63 @@ test('G2 审批续段与首轮共用同一交付门', async () => {
   expect(h.settled[0]).toMatchObject({ status: 'failed' });
   expect(h.settled[0].output).toContain('写范围越界：tracked.txt');
   expect(h.store.getState().tasks?.[0]?.status).toBe('failed');
+});
+
+test('task_249：从登记处恢复同一个 active 租约；恢复后的 settle / reviewDelivery 仍幂等，不新建第二套 worktree', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-restore-data-');
+  const rescueTaskArtifacts = createNodeTaskArtifactRescue({ dataDir });
+  const lifecycle = createNodeTaskWorkspaceLifecycle({ dataDir, rescueTaskArtifacts });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_restore',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/restore',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  const ref: TaskWorkspaceLeaseRef = {
+    taskId: 'task_restore',
+    directory: lease.cwd,
+    branch: lease.branch,
+    baseCommit: lease.baseCommit,
+    executionEnvironment: lease.executionEnvironment,
+  };
+
+  // 模拟重启：新生命周期实例从登记处找回**同一个 active 租约**（不是再建一份 worktree）
+  const restarted = createNodeTaskWorkspaceLifecycle({ dataDir, rescueTaskArtifacts });
+  expect(typeof restarted.restore).toBe('function');
+  const restored = await restarted.restore!(ref);
+  expect(restored).not.toBeNull();
+  expect(restored!.cwd).toBe(lease.cwd);
+  expect(restored!.branch).toBe(lease.branch);
+  expect(restored!.baseCommit).toBe(lease.baseCommit);
+  expect(restored!.executionEnvironment).toEqual(lease.executionEnvironment);
+
+  // 登记不一致 ⇒ 找不回（上层据此诚实失败，不换目录跑）
+  expect(await restarted.restore!({ ...ref, branch: 'agent/other' })).toBeNull();
+  expect(await restarted.restore!({ ...ref, baseCommit: 'deadbeef' })).toBeNull();
+  expect(await restarted.restore!({ ...ref, taskId: 'task_missing' })).toBeNull();
+
+  // 恢复出来的租约：reviewDelivery 幂等（同一份审计只写一次）
+  const review = await restored!.reviewDelivery();
+  expect(review?.status).toBe('passed');
+  const reviewAgain = await restored!.reviewDelivery();
+  expect(reviewAgain).toEqual(review);
+
+  // settle 幂等：同一租约只收尾一次（终态不二次提交 / 不二次回收）
+  const settled = await restored!.settle({ outcome: 'completed', sessionLog: '' });
+  expect(settled.headCommit).toBeTruthy();
+  const settledAgain = await restored!.settle({ outcome: 'completed', sessionLog: '' });
+  expect(settledAgain).toEqual(settled);
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ taskId: 'task_restore', state: 'retained', outcome: 'completed' });
+  // 租约已收尾 ⇒ 再也恢复不回来（不会有人在已回收的目录上续段）
+  expect(await restarted.restore!(ref)).toBeNull();
 });

@@ -30,12 +30,19 @@
  * （gateway 接线单）；未接入探测时守门会判「该 CLI 未安装」并把任务直接 failed ——
  *   如实失败，不假装有人能跑（铁律④：绝不假装成功）。
  *
+ * ============ 审批续段的跨重启持久化（@since task_249）============
+ * service 进程才是真正会跨重启的那一侧 ⇒ 计划轮挂起的驱动上下文必须落盘，
+ *   否则「批准」在重启后没人能续发（挂单表是内存态）。
+ * 本模块接**真实 Node store**（<dataDir>/task-continuations/*.json，原子写 + 版本化），
+ *   显式注入优先（单测可换内存实现）。渲染侧没接 ⇒ 仍是旧降级（内存态，重启即丢）。
+ *
  * @since v3.41（task_078 / service-split A2）。
  */
 
 import { createNodeProcessFactory, createTransportFor } from '../../app/services/cli-transport';
 import type { CliAdapterOptions } from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskService } from '../../app/services/task-service';
@@ -156,6 +163,21 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     dataDir,
     logger: deps.logger,
   });
+  /**
+   * 审批续段的持久记录 store（@since task_249 / AGENT-AUTOLOOP P0-1）。
+   *
+   * why 生产**必须**接真实现：service 进程才是真正跨重启的那一侧 ——
+   *   渲染进程关了 / service 重启后，计划轮的挂单上下文（kind / session / 引用块 /
+   *   worktree 租约）全在内存里 ⇒ 批准时没人能续发。
+   *   落盘目录 = <dataDir>/task-continuations（与 task-workspaces 登记处同源、互不覆盖）。
+   * 显式注入优先（单测 / 嵌入方可换成内存实现）—— 注入什么就用什么，不偷偷换。
+   */
+  const continuationStore =
+    deps.continuationStore ??
+    createNodeTaskContinuationStore({
+      dataDir,
+      ...(deps.logger ? { logger: deps.logger } : {}),
+    });
   return createTaskService({
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,
@@ -192,6 +214,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
     rescueTaskArtifacts:
       rescueTaskArtifacts,
+    // 审批续段持久记录（@since task_249）：生产接 Node 落盘实现 ⇒ 跨重启可续办。
+    continuationStore,
     workspaceLifecycle: deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
       dataDir,
       rescueTaskArtifacts,
