@@ -2033,6 +2033,26 @@ export type SoundCue = 'select' | 'command' | 'claim' | 'complete' | 'focus';
 export type ReplayBeatKind = 'reset' | 'spawn' | 'work' | 'done' | 'error';
 
 /**
+ * @since task_210_04（M1④）回放**控制拍**的种类 —— 只驱动表现层，不产生化身、不改任务。
+ *   pause  —— 冻结演示表现时钟（化身呼吸/旋转、进行中的镜头补间、帧末聚焦）；
+ *   resume —— 从同一表现现场继续（不重新 reset、不重放历史）；
+ *   exit   —— 退出演示（清化身/气泡/旗子/高亮，取消未执行的聚焦与镜头补间，回到全景）。
+ * why 走既有 `replay.beat` 通道而不是新开一条：通道即铁律（core/types 是通道词表的唯一真相），
+ *   而 `replay.beat` 已经被 runtime 显式接地（不进 WorldState、不触发任何业务）⇒
+ *   控制拍天然零副作用，绝不会误伤 task.* 那条真链路。
+ */
+export type ReplayControlKind = 'pause' | 'resume' | 'exit';
+
+/**
+ * 控制拍的**载体 kind**（@since task_210_04）。
+ * why 借用内容词表而不是另立一个：ReplayBeat.kind 是**相位词表**（相位 = 化身长什么样），
+ *   控制拍没有相位 —— 它复用 'work' 作载体，并且**一律不带 characterId** ⇒
+ *   回放态板 apply 认不出角色就直接忽略（绝不产生化身、绝不进回放目录）。
+ *   真正语义看 ReplayBeat.control（场景按 control 优先裁决，先于 kind）。
+ */
+export const REPLAY_CONTROL_BEAT_KIND: ReplayBeatKind = 'work';
+
+/**
  * @since v3.3（task_082）当日回放的一拍（契约层形状）。
  *   发出方是 HUD 侧的回放控制器（它读当天的 task_run 事件流，按时间轴重演）；
  *   消费者是世界场景（bridge 转发 syncReplayBeat → objects/replay-layer 画回放化身）。
@@ -2049,6 +2069,13 @@ export interface ReplayBeat {
   readonly taskId?: string;
   /** 短句（步骤标签 / 任务摘要截断）—— 供跑马灯与气泡取用。 */
   readonly label?: string;
+  /**
+   * 控制拍标记（@since task_210_04，M1④「统一暂停、Esc 退出与动画预算」）。
+   * 非空 ⇒ 这一拍是**控制拍**：只驱动表现层（冻结/恢复演示时钟、退场收干净）——
+   *   不产生化身、不进回放目录、不发任何任务事件（绝不走 task.* 那条真链路）。
+   * why 挂在拍上而不是另开通道：通道即铁律 —— 复用既有 `replay.beat` 通道，不另建总线。
+   */
+  readonly control?: ReplayControlKind;
 }
 
 export type WorldEvent =

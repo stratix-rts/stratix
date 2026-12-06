@@ -77,32 +77,33 @@ describe('demo task replay timeline', () => {
   });
 });
 
-describe('demo replay controller', () => {
-  function harness(data = completedData()) {
-    const emitted: ReplayBeat[] = [];
-    const pending = new Map<number, { handler: () => void; delay: number }>();
-    let nextTimer = 1;
-    const enters: string[] = [];
-    const controller = createDemoReplayController({
-      port: { load: jest.fn(async () => data) },
-      emitBeat: (beat) => emitted.push(beat),
-      enterInstance: async (loaded) => { enters.push(loaded.result.instanceId ?? ''); },
-      timers: {
-        setTimeout: (handler, delay) => { const id = nextTimer++; pending.set(id, { handler, delay }); return id; },
-        clearTimeout: (id) => { pending.delete(id); },
-      },
-    });
-    return {
-      controller, emitted, pending, enters,
-      runNext: () => {
-        const first = [...pending.entries()].sort((a, b) => a[1].delay - b[1].delay)[0];
-        expect(first).toBeDefined();
-        pending.delete(first![0]);
-        first![1].handler();
-      },
-    };
-  }
+/** 控制器测试台：假计时器（可手动推进）+ 拍收集器。 */
+function harness(data = completedData()) {
+  const emitted: ReplayBeat[] = [];
+  const pending = new Map<number, { handler: () => void; delay: number }>();
+  let nextTimer = 1;
+  const enters: string[] = [];
+  const controller = createDemoReplayController({
+    port: { load: jest.fn(async () => data) },
+    emitBeat: (beat) => emitted.push(beat),
+    enterInstance: async (loaded) => { enters.push(loaded.result.instanceId ?? ''); },
+    timers: {
+      setTimeout: (handler, delay) => { const id = nextTimer++; pending.set(id, { handler, delay }); return id; },
+      clearTimeout: (id) => { pending.delete(id); },
+    },
+  });
+  return {
+    controller, emitted, pending, enters,
+    runNext: () => {
+      const first = [...pending.entries()].sort((a, b) => a[1].delay - b[1].delay)[0];
+      expect(first).toBeDefined();
+      pending.delete(first![0]);
+      first![1].handler();
+    },
+  };
+}
 
+describe('demo replay controller', () => {
   test('加载后播放/暂停/倍速/前后步只发 replay.beat，不碰 task.*', async () => {
     const h = harness();
     await expect(h.controller.load('task_real')).resolves.toBe(true);
@@ -135,5 +136,144 @@ describe('demo replay controller', () => {
     expect(h.enters).toEqual([]);
     expect(h.controller.state.playing).toBe(false);
     expect(h.pending.size).toBe(0);
+  });
+});
+
+/**
+ * 播放控制语义（@since task_210_04，M1④「统一暂停、Esc 退出与动画预算」）。
+ *
+ * 验收点：
+ *   - 暂停：停唯一播放表、**保留游标**、冻结演示表现时钟（控制拍 pause）；
+ *   - 恢复：从**下一拍**继续（不重新 reset、不重放历史）；
+ *   - 前后步 / seek：之后**保持暂停**；
+ *   - reset / exit / dispose：清表并发**各自正确**的控制拍；
+ *   - 全程零 task.* 写命令（控制拍不带角色 ⇒ 不产生化身、不进回放目录）。
+ */
+describe('demo replay controller：暂停 / 恢复 / 退场（task_210_04）', () => {
+  test('play→pause→resume：不重复 reset、不重放历史，从下一拍继续', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+    h.runNext();
+    expect(h.controller.state.index).toBe(1);
+
+    const beforePause = h.emitted.length;
+    h.controller.pause();
+    expect(h.controller.state.status).toBe('paused');
+    expect(h.controller.state.playing).toBe(false);
+    expect(h.controller.state.index).toBe(1);      // 游标保留
+    expect(h.pending.size).toBe(0);                // 唯一播放表停了
+    const pauseBeats = h.emitted.slice(beforePause);
+    expect(pauseBeats).toHaveLength(1);
+    expect(pauseBeats[0]?.control).toBe('pause');
+    expect(pauseBeats.some((beat) => beat.kind === 'reset')).toBe(false);
+
+    h.controller.play();                            // 继续
+    expect(h.controller.state.status).toBe('playing');
+    expect(h.controller.state.index).toBe(1);        // 没有回到 0
+    const resumeBeats = h.emitted.slice(beforePause + 1);
+    expect(resumeBeats).toHaveLength(1);
+    expect(resumeBeats[0]?.control).toBe('resume');
+    expect(resumeBeats.some((beat) => beat.kind === 'reset')).toBe(false);
+
+    h.runNext();
+    expect(h.controller.state.index).toBe(2);        // 接着下一拍
+  });
+
+  test('previous / next / seek 之后保持暂停（表停、状态可测）', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+    h.runNext();
+
+    h.controller.next();
+    expect(h.controller.state.status).toBe('paused');
+    expect(h.controller.state.playing).toBe(false);
+    expect(h.pending.size).toBe(0);
+    expect(h.controller.state.index).toBe(2);
+
+    h.controller.previous();
+    expect(h.controller.state.status).toBe('paused');
+    expect(h.controller.state.index).toBe(1);
+
+    h.controller.seek(0);
+    expect(h.controller.state.status).toBe('paused');
+    expect(h.controller.state.index).toBe(0);
+    // 冻结控制拍在清场拍**之前**发（世界先定格，再重演历史）
+    const kinds = h.emitted.map((beat) => beat.control ?? beat.kind);
+    expect(kinds.indexOf('pause')).toBeLessThan(kinds.lastIndexOf('reset'));
+  });
+
+  test('reset 清场但不发退场控制拍（回全景是 exit 的语义）', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+
+    h.controller.reset();
+
+    expect(h.pending.size).toBe(0);
+    expect(h.controller.state.status).toBe('empty');
+    expect(h.controller.state.data).toBeNull();
+    expect(h.emitted.some((beat) => beat.control === 'exit')).toBe(false);
+    expect(h.emitted.at(-1)?.kind).toBe('reset');
+  });
+
+  test('exit 清表并发退场控制拍（面板关闭 = 退出回放）', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+
+    h.controller.exit();
+
+    expect(h.pending.size).toBe(0);
+    expect(h.emitted.at(-1)?.control).toBe('exit');
+    expect(h.controller.state.status).toBe('empty');
+    expect(h.controller.state.data).toBeNull();
+    expect(h.controller.state.index).toBe(-1);
+  });
+
+  test('dispose 清表并发退场控制拍（组件拆了，表现层也要收干净）', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+
+    h.controller.dispose();
+
+    expect(h.pending.size).toBe(0);
+    expect(h.emitted.at(-1)?.control).toBe('exit');
+  });
+
+  test('控制拍不带角色 ⇒ 不产生化身；全程零 task.* 写命令', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+    h.runNext();
+    h.controller.pause();
+    h.controller.next();
+    h.controller.exit();
+
+    const controls = h.emitted.filter((beat) => beat.control);
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.every((beat) => beat.characterId === undefined)).toBe(true);
+    expect(controls.every((beat) => beat.taskId === undefined)).toBe(true);
+    // 只读端口：全程只有 load（读），没有任何写动作
+    expect(h.controller.state.status).toBe('empty');
+  });
+
+  test('播到最后一拍 ⇒ 已结束；再按播放 = 重播（清场 + 从头）', async () => {
+    const h = harness();
+    await expect(h.controller.load('task_real')).resolves.toBe(true);
+    h.controller.play();
+    while (h.pending.size > 0) h.runNext();
+
+    expect(h.controller.state.status).toBe('finished');
+    expect(h.controller.state.index).toBe(h.controller.state.steps.length - 1);
+    expect(h.pending.size).toBe(0);
+
+    const before = h.emitted.length;
+    h.controller.play();
+    expect(h.controller.state.status).toBe('playing');
+    expect(h.controller.state.index).toBe(0);
+    expect(h.emitted.slice(before).some((beat) => beat.kind === 'reset')).toBe(true);
   });
 });
