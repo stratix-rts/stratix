@@ -7,6 +7,8 @@
  * 批量视图已由服务端按最近活动排序，这里分栏时稳定保序，不拿不完整的时间字段重排。
  */
 
+import { deriveGoalTitle, GOAL_TITLE_MAX } from '@stratix/task-engine';
+
 import type { TaskResultEnvelope } from '../../app/services/task-result';
 import type { CharacterTask, TaskStatus, WorldState } from '../../core/types';
 
@@ -117,52 +119,15 @@ function goalOf(result: TaskResultEnvelope, state: WorldState | null): string {
 }
 
 /** 卡片正面标题的长度上限（按码位计，不是 UTF-16 单元）。 */
-export const TASK_BOARD_TITLE_MAX = 80;
-
-/** 行首记号：连续的 # / > / - / *，以及「数字 + . 或 、」。循环剥掉这些记号。 */
-const TITLE_MARKER = /^(?:#+|>+|-+|\*+|\d+[.、])\s*/;
-
-/**
- * 行首方括号全大写记号，如 `[STRATIX_TEAM_PLAN]`。
- *
- * why 要剥：这是机器/队伍标签，不是需求本身，留在短标题里既占宽度又没有信息量。
- * 只认「方括号 + 全大写字母数字下划线」的形态，避免误伤 `[TODO]` 这类正文内容。
- */
-const TITLE_BRACKET_MARKER = /^\[[A-Z][A-Z0-9_]{1,40}\]\s*/;
-
-/** 句末标号：标题在第一个句末标号之前截断（标号本身不保留）。 */
-const TITLE_SENTENCE_END = /[。！？!?]/;
+export const TASK_BOARD_TITLE_MAX = GOAL_TITLE_MAX;
 
 /**
  * 从需求全文推导卡片正面用的短标题（渐进披露：正面只放标题，全文放详情）。
  *
- * 规则按顺序：取第一条非空行 → 反复剥掉行首记号 → 在第一个句末标号之前截断 →
- * 超长按码位截到 TASK_BOARD_TITLE_MAX 并追加省略号 → 结果为空则回退到需求全文前 80 字。
- *
- * why 不做摘要生成：看板是只读投影，标题必须能从原文机械推导，不能凭空编造。
+ * @since task_267：规则收进 @stratix/task-engine 的 deriveGoalTitle —— 这里只留薄包装，
+ *   不再有第二份实现（服务端要用同一份规则把库行的需求全文折成信封里的目标标题）。
  */
-export function taskBoardTitle(goal: string): string {
-  const line = goal.split('\n').find((item) => item.trim().length > 0)?.trim() ?? '';
-  let text = line;
-  let previous = '';
-  while (text !== previous) {
-    previous = text;
-    text = text.replace(TITLE_MARKER, '').replace(TITLE_BRACKET_MARKER, '').trim();
-  }
-  const sentenceEnd = text.search(TITLE_SENTENCE_END);
-  if (sentenceEnd >= 0) text = text.slice(0, sentenceEnd).trim();
-  if (text.length > 0) {
-    const chars = Array.from(text);
-    return chars.length > TASK_BOARD_TITLE_MAX
-      ? `${chars.slice(0, TASK_BOARD_TITLE_MAX).join('')}…`
-      : text;
-  }
-  // 剥完记号后什么都不剩（如正文只有一个 '-'）：回退到需求全文，绝不编造。
-  const fallback = Array.from(goal);
-  return fallback.length > TASK_BOARD_TITLE_MAX
-    ? `${fallback.slice(0, TASK_BOARD_TITLE_MAX).join('')}…`
-    : goal;
-}
+export const taskBoardTitle = (goal: string): string => deriveGoalTitle(goal);
 
 /**
  * 时间标签：本地时间 YYYY-MM-DD HH:mm（补零）。
@@ -188,8 +153,15 @@ function ownerLabelOf(result: TaskResultEnvelope, state: WorldState | null): str
   return `${agent} · ${project}`;
 }
 
-/** 卡片时间：任务元数据里的 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是「未记录」。 */
+/**
+ * 卡片时间：优先取信封的 endedAt ?? startedAt ?? createdAt（@since task_267），
+ * 信封没有才回退 WorldState 任务元数据；两边都没有就是「未记录」。
+ *
+ * why 优先信封：WorldState 是有界快照，超出范围的任务在那里根本没有元数据（时间全是「未记录」）。
+ */
 function timeLabelOf(result: TaskResultEnvelope, state: WorldState | null): string {
+  const fromEnvelope = result.endedAt ?? result.startedAt ?? result.createdAt ?? null;
+  if (fromEnvelope !== null) return taskBoardTimeLabel(fromEnvelope);
   const task = taskMetadata(state, result.taskId);
   if (!task) return taskBoardTimeLabel(null);
   return taskBoardTimeLabel(task.endedAt ?? task.startedAt ?? task.createdAt);
@@ -263,10 +235,12 @@ function evaluationStatusLabel(result: TaskResultEnvelope): string | null {
 function toCard(result: TaskResultEnvelope, state: WorldState | null): TaskBoardCardModel {
   const status = result.status;
   const goal = goalOf(result, state);
+  // 短标题优先用服务端算好的目标标题（@since task_267）；信封没有才自己从需求全文推导。
+  const envelopeTitle = result.goalTitle?.trim() ?? '';
   return {
     result,
     goal,
-    title: taskBoardTitle(goal),
+    title: envelopeTitle.length > 0 ? envelopeTitle : taskBoardTitle(goal),
     ownerLabel: ownerLabelOf(result, state),
     timeLabel: timeLabelOf(result, state),
     agentLabel: agentLabelOf(result, state),

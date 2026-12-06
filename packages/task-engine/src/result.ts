@@ -92,6 +92,24 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
   readonly blockedBy: TaskBlockedBy | null;
   readonly segments: readonly TaskResultSegment[];
   readonly evaluation?: TEvaluation | null;
+  /**
+   * 目标标题（@since task_267）：服务端从库行的需求全文按 deriveGoalTitle 推导；读不到为 null。
+   *
+   * why 带上它：任务看板此前只能读 WorldState 里的任务元数据，而那是有界快照 ——
+   *   超出范围的已完成任务在看板上标题退化成 taskId、时间显示「未记录」。
+   */
+  readonly goalTitle?: string | null;
+  /** 起止时间（ms 时间戳，@since task_267）：来自库行；读不到如实为 null。 */
+  readonly createdAt?: number | null;
+  readonly startedAt?: number | null;
+  readonly endedAt?: number | null;
+  /**
+   * 需求全文（@since task_267）：**只有单条读口带**，批量视图不带（列表体积不膨胀）。
+   *
+   * why 单独一口：需求全文可能很长，批量视图逐条带上会让列表体积无谓膨胀；
+   *   真正要读全文的地方（卡片详情）走单条读口。
+   */
+  readonly goalPrompt?: string | null;
 }
 
 export function taskFailureCode(record: {
