@@ -8,9 +8,10 @@
  */
 
 import type { ReplayBeat } from '../../../core/types';
-import { zVar } from '../../theme/layer-tokens';
 import { DEMO_READONLY_EVENT } from '../../theme/demo-readonly';
+import { zVar } from '../../theme/layer-tokens';
 import { isEditableTarget } from '../shortcuts/shortcut-catalog';
+
 import {
   battleReportChangesText,
   battleReportFilename,

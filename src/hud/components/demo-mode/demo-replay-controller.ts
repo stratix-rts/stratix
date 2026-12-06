@@ -16,6 +16,7 @@ import {
   type ReplayBeat,
   type ReplayControlKind,
 } from '../../../core/types';
+
 import {
   buildDemoReplaySteps,
   DEMO_REPLAY_STEP_MS,
