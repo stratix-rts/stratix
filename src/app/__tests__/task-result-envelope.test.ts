@@ -21,6 +21,8 @@ import {
 import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import { createNodeTaskResultService } from '../services/task-result-node';
 import { taskFailureCode } from '../services/task-result';
+import type { TaskResultEnvelope } from '../services/task-result';
+import { deriveGoalTitle } from '@stratix/task-engine';
 import { createNodeTaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle-node';
 import type { EvalOptimizeLoopState } from '../services/eval-optimize-loop';
 
@@ -391,4 +393,50 @@ test('idempotency_key 有 SQLite 唯一约束且可反查首次 task id', async 
   expect(() => upsertTask(db, task({ id: 'task_second', idempotencyKey: 'dispatch-1' }))).toThrow(/UNIQUE/);
   expect(loadTaskByIdempotencyKey(db, 'dispatch-1')?.id).toBe('task_first');
   db.close();
+});
+
+test('信封带出目标标题与起止时间；批量视图带标题与时间但不带需求全文', async () => {
+  const dataDir = await temp('stratix-result-goal-');
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  const prompt = '## 目标：补齐看板单测\n正文另起一行';
+  upsertTask(db, task({
+    id: 'task_goal', status: 'completed', output: 'ok', prompt,
+    createdAt: 100, startedAt: 200, endedAt: 300,
+  }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const app = express();
+  app.use('/api/tasks', createTaskResultRoutes(service));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/tasks`;
+  try {
+    // 单条读口：目标标题按包里的规则推导，起止时间与需求全文都如实带出。
+    const singleResponse = await fetch(`${base}/task_goal/result`);
+    const single = await singleResponse.json() as { data: TaskResultEnvelope };
+    expect(singleResponse.status).toBe(200);
+    expect(single.data.goalTitle).toBe(deriveGoalTitle(prompt));
+    expect(single.data.goalTitle).toBe('目标：补齐看板单测');
+    expect(single.data.createdAt).toBe(100);
+    expect(single.data.startedAt).toBe(200);
+    expect(single.data.endedAt).toBe(300);
+    expect(single.data.goalPrompt).toBe(prompt);
+
+    // 批量视图：带标题与三个时间，但**不带**需求全文（字段不出现，不是 undefined 占位）。
+    const batch = await (await fetch(`${base}?view=done`)).json() as {
+      data: { tasks: Array<Record<string, unknown>> };
+    };
+    const item = batch.data.tasks[0]!;
+    expect(item.taskId).toBe('task_goal');
+    expect(item.goalTitle).toBe('目标：补齐看板单测');
+    expect(item.createdAt).toBe(100);
+    expect(item.startedAt).toBe(200);
+    expect(item.endedAt).toBe(300);
+    expect('goalPrompt' in item).toBe(false);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    db.close();
+  }
 });

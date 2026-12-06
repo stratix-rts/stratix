@@ -636,7 +636,10 @@ export function defineTaskBoard(): typeof HTMLElement {
       ].filter(Boolean).join('');
       const noReassign = card.canReassign && !promptAvailable
         ? '<span class="muted small">原始指令不在当前快照，未提供不安全的重派按钮</span>' : '';
-      const prompt = this._state?.tasks?.find((task) => task.id === result.taskId)?.prompt ?? '';
+      // 需求全文：先读 WorldState 里这条任务的 prompt，再读信封的 goalPrompt（@since task_267）。
+      // 两者都没有才说「不在当前快照」—— 单条信封带需求全文，即使这条任务已经不在快照里。
+      const statePrompt = this._state?.tasks?.find((task) => task.id === result.taskId)?.prompt ?? '';
+      const prompt = statePrompt.trim().length > 0 ? statePrompt : (result.goalPrompt ?? '');
       const promptSection = prompt.trim().length > 0
         ? `<details data-role="prompt-full"><summary>需求全文</summary><pre data-role="prompt-text">${escapeHtml(prompt)}</pre></details>`
         : '<div class="muted small" data-role="prompt-missing">需求原文不在当前快照，未记录</div>';

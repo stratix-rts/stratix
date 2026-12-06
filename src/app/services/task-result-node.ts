@@ -4,6 +4,8 @@ import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
+import { deriveGoalTitle } from '@stratix/task-engine';
+
 import type { CoreStore } from '../../core/store';
 import { isTerminalTaskStatus } from '../../core/task/machine';
 import type { CharacterTask } from '../../core/types';
@@ -257,7 +259,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     return { relation: { dependsOn: [], segments: [] }, joint: null };
   };
 
-  const get = async (taskId: string): Promise<TaskResultEnvelope | null> => {
+  const project = async (
+    taskId: string,
+    projection: { readonly includeGoalPrompt: boolean },
+  ): Promise<TaskResultEnvelope | null> => {
     const task = record(taskId);
     if (!task) return null;
     const [registry, related] = await Promise.all([
@@ -351,8 +356,20 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,
       segments: related.relation.segments,
       evaluation: evaluationState ? projectTaskResultEvaluation(evaluationState) : null,
+      // task_267：库行里的需求全文与起止时间带出信封 —— 看板不再只依赖有界的 WorldState 快照。
+      goalTitle: task.prompt.trim().length > 0 ? deriveGoalTitle(task.prompt) : null,
+      createdAt: task.createdAt ?? null,
+      startedAt: task.startedAt ?? null,
+      endedAt: task.endedAt ?? null,
+      // 需求全文只走单条读口：批量视图不带这个字段（列表体积不膨胀）。
+      ...(projection.includeGoalPrompt
+        ? { goalPrompt: task.prompt.trim().length > 0 ? task.prompt : null }
+        : {}),
     };
   };
+
+  const get = (taskId: string): Promise<TaskResultEnvelope | null> =>
+    project(taskId, { includeGoalPrompt: true });
 
   return {
     get,
@@ -369,7 +386,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       });
       const tasks: TaskResultEnvelope[] = [];
       for (const item of page.tasks) {
-        const result = await get(item.id);
+        const result = await project(item.id, { includeGoalPrompt: false });
         if (result) tasks.push(result);
       }
       return {

@@ -195,6 +195,38 @@ describe('任务看板纯投影', () => {
     expect(taskBoardTitle('[note] 目标：补齐看板单测')).toBe('[note] 目标：补齐看板单测');
   });
 
+  test('信封带目标标题时用它当短标题；信封没有或只有空白才回退推导', () => {
+    const titled = envelope('titled', 'completed', { goalTitle: '派单时给的目标标题' });
+    const state = stateWith([titled], { titled: '需求全文的首句其实是别的内容。' });
+    const card = resolveTaskBoard([titled], state).columns.completed.cards[0]!;
+    expect(card.title).toBe('派单时给的目标标题');
+    // 需求全文本身一个字都不改。
+    expect(card.goal).toBe('需求全文的首句其实是别的内容。');
+
+    const blank = envelope('blank', 'completed', { goalTitle: '   ' });
+    const blankCard = resolveTaskBoard([blank], stateWith([blank], { blank: '## 目标：补齐看板单测' }))
+      .columns.completed.cards[0]!;
+    expect(blankCard.title).toBe('目标：补齐看板单测');
+
+    const nulled = envelope('nulled', 'completed', { goalTitle: null });
+    const nulledCard = resolveTaskBoard([nulled], stateWith([nulled], { nulled: '## 目标：补齐看板单测' }))
+      .columns.completed.cards[0]!;
+    expect(nulledCard.title).toBe('目标：补齐看板单测');
+  });
+
+  test('卡片时间优先取信封的起止时间；快照里没有这条任务也不丢时间', () => {
+    const at = new Date(2026, 11, 6, 23, 5).getTime();
+    const stamped = envelope('stamped', 'completed', { endedAt: at });
+    const stampedCard = resolveTaskBoard([stamped], stateWith([stamped], {}, ['stamped']))
+      .columns.completed.cards[0]!;
+    expect(stampedCard.timeLabel).toBe('2026-12-06 23:05');
+    // 信封与快照都没有时间才是「未记录」。
+    const bare = envelope('bare_time', 'completed');
+    const bareCard = resolveTaskBoard([bare], stateWith([bare], {}, ['bare_time']))
+      .columns.completed.cards[0]!;
+    expect(bareCard.timeLabel).toBe('未记录');
+  });
+
   test('时间标签取 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是未记录', () => {
     expect(taskBoardTimeLabel(null)).toBe('未记录');
     expect(taskBoardTimeLabel(new Date(2026, 11, 6, 23, 5).getTime())).toBe('2026-12-06 23:05');
@@ -495,6 +527,22 @@ describe('任务看板组件', () => {
     // 正面标题仍然是从需求全文机械推导的，不编造。
     expect(harness.panel.shadowRoot?.querySelector('[data-task-card="orphan"] [data-role="goal"]')?.textContent)
       .toBe('信封里的目标');
+  });
+
+  test('详情里的需求全文来自信封 goalPrompt；信封也没有才说未记录', async () => {
+    const withPrompt = envelope('orphan', 'completed', { goalPrompt: '信封里的需求全文。第二句也在里面。' });
+    harness = await mountHarness([withPrompt], {}, ['orphan']);
+    const detail = await expand(harness.panel, 'orphan');
+    expect(detail.querySelector('[data-role="prompt-text"]')?.textContent).toBe('信封里的需求全文。第二句也在里面。');
+    expect(detail.querySelector('[data-role="prompt-missing"]')).toBeNull();
+    harness.unmount();
+    harness = null;
+
+    const bare = envelope('bare', 'completed');
+    harness = await mountHarness([bare], {}, ['bare']);
+    const bareDetail = await expand(harness.panel, 'bare');
+    expect(bareDetail.querySelector('[data-role="prompt-text"]')).toBeNull();
+    expect(bareDetail.querySelector('[data-role="prompt-missing"]')?.textContent).toBe('需求原文不在当前快照，未记录');
   });
 
   test('完成视图游标翻页后，第 21 条起进历史而不是被批量上限截掉', async () => {

@@ -129,7 +129,17 @@ test('真实任务渲染四列，卡片字段与 GET /result 一致，展开可�
   try {
     const fetched = await client.list('done');
     const done = await results.get('task_done');
-    expect(fetched.tasks).toEqual([done]);
+    // task_267：批量视图与单条信封逐项一致 —— 唯一差别是需求全文只在单条读口带。
+    expect(fetched.tasks).toHaveLength(1);
+    const listed = fetched.tasks[0]!;
+    expect('goalPrompt' in listed).toBe(false);
+    const { goalPrompt: _listedGoalPrompt, ...listedRest } = listed;
+    const { goalPrompt: _doneGoalPrompt, ...doneRest } = done!;
+    expect(listedRest).toEqual(doneRest);
+    // 单条信封带得出需求全文与目标标题（WorldState 快照之外也读得到）。
+    expect(done!.goalPrompt).toBe(records[3]!.prompt);
+    expect(typeof done!.goalTitle).toBe('string');
+    expect(done!.goalTitle!.length).toBeGreaterThan(0);
 
     const host = dom.window.document.querySelector<HTMLElement>('#host')!;
     unmount = mountTaskBoard({
