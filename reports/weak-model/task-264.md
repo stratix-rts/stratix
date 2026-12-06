@@ -118,3 +118,21 @@
 3. **熔断「结算 / 快速失败」两行在真实 429 场景下的日志**：本轮是**注入事件**（可控时钟、单测夹具）验的
    格式与取值；真机 429 触发的现场行由父会话复核。
 4. **一次通过率**：待父会话复核（本 worker 不预写结论）。
+
+## 父会话复核（寻迹，2026-12-07）
+
+- 结论：**一次通过 = 是**；返修轮数 0；越界 0；人工介入 0。
+- 逐文件看 diff：4 个源码文件（`task-service.ts`、`stratix-service.ts`、`routes/rate-limit.ts`、`gateway/index.ts`）+ 2 个新测试文件 + `default-sandbox-boot.test.ts`（只增 1 条用例）+ 本报告，共 8 个文件，全部在授权写范围内；`task-execution.ts` / `boot.ts` 合同授权但未改，报告如实说明了原因（断点只在组合根 `createStratixService`）。
+- 合同逐条核对：
+  - 日志接通：`logger: options.taskExecution.logger ?? options.logger` 交给执行环；渲染进程侧（不接 logger）缺省静默不变（单测「没接 logger ⇒ 一行不打」锁住）。
+  - 两条结构化日志：冷却毫秒用熔断器**自己的时钟**（`breakerOptions.now ?? Date.now`，与 `createRateLimitBreaker` 内部同源）换算，取不到写 `unknown`，不编 0。
+  - `list()` 懒建语义：只遍历已建通道表，不为列清单把没碰过的 kind 建出来；分组通道带整组 `kinds`；按键排序。
+  - 读口只读：`/api/rate-limit` 下只有 `GET /channels`；未附着 ⇒ 503 `unavailable`；`remainingMs = max(0, cooldownUntil - now)`。
+  - 闸改为每次派发现包：熔断状态在 breaker 上（按通道共享），被缓存的仍是真实 transport ⇒ 熔断语义不变。
+- 父会话实跑（集成分支 `autopilot/task-264-breaker-observability-final` = `origin/master 19caefab` + `f301112a`，ff 无冲突，干净检出、无素材符号链接）：
+  - 定向 6 个测试文件 `--runInBand`：**6 suites / 192 tests passed**；
+  - `npx jest src/stratix-gateway --runInBand`：**50 suites / 546 tests passed**；
+  - `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：三条 rc=0；eslint（4 个源码文件）rc=0；`git diff --check` rc=0；
+  - 全量 Jest（并行）：**484 suites passed / 1 skipped（485），7486 tests passed / 19 skipped / 0 failed**，86.6s。
+- 观察项（不阻塞，不在本单范围）：并发的两条任务同通道先后 429 时，迟到的那个 `settle` 会被换代保护丢弃，但结算日志仍会写出通道此刻的剩余冷却 —— 数值是真的，只是「这行日志对应的那次结算没有生效」读不出来；`settle` 目前返回 void，若要区分需要让它回报 applied / dropped。
+- 真机证据（合并后重启专用实例的 journal 分组日志行、读口响应、真实 429 的结算行）：回填在 PR 描述。
