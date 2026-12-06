@@ -122,3 +122,14 @@
   `reports/weak-model/task_275.md` —— **越界文件数 = 0**（本报告本身在写范围内）。
 - 未改 `docs/rubric/SOLO_OBE_*.md` / `docs/rubric/eval_*.md`；未改 `CLAUDE.md`。
 - 探针脚本写在 `/tmp/probe-evidence.ts`（仓库外），未污染仓库。
+
+## 父会话复核（寻迹，2026-12-07 06:54）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`，未从上游响应体回读）。派单 06:49:27 → 终态 06:54:12，约 5 分钟。
+- Stratix 门禁实测（G2，专用实例）：受影响三套 + 架构铁律全绿；三段 typecheck 退出码 0；eslint 0 problems；`git diff --check` rc=0。
+- 父会话实跑（集成分支 `autopilot/task-275-evidence-redaction-final` = `origin/master b3f32bb3` + 单提交 `7e75e595`）：三段 typecheck 0；eslint 0 problems；受影响 + 架构铁律 6 套 **155/155**；**全量 jest：486 套通过（1 套既有 skip）、7596 条通过、0 失败**（`full-jest-275-7e75e595.log`）。
+- 合同核对：
+  - **A 键名规则** ✓：固定词表换成「归一化（小写、`-`→`_`、驼峰边界拆 `_`）后按整词后缀判」，后缀词表 15 个；整词边界保证 `max_tokens` / `input_tokens` / `token_count` / `key_id` 不被误伤。文本一路、递归深度、数组长度、500 字符封顶未动。
+  - **B 测试** ✓：新建 `cli-transport-evidence-redaction.test.ts`（必须命中 / 必须不命中逐键、既有口径不回退、真实形状回归、经 adapter 的端到端各一条）。
+- **合同之外的两处，复核后接受**（worker 在报告里单列「超出派单字面」）：① 驼峰边界拆分（否则 `sessionKey` 归一化成 `sessionkey` 会漏抹 —— 这是达成合同「必须命中 sessionKey」的必要实现，不是扩权）；② **循环引用检测**：此前带环的载荷经深度截断会产出一段误导性的半截 JSON，现在循环引用 ⇒ 空串（与「不可序列化 ⇒ 没有证据、不编造」同一纪律）。②是行为收紧，如实记为行为变化。
+- **未验证项（如实）**：真实上游载荷形状仍无样本（两条上游：Anthropic 错误信封、mcode stderr，都不带凭据）；非整词后缀的怪拼法（`xtoken` / `my_token_v2`）不在规则内 —— 前者不命中、后者命中，属口径的自然结果。
