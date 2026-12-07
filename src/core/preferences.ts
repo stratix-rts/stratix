@@ -31,7 +31,7 @@ export interface ContextPreferenceSnapshot {
 
 /**
  * 轻引导（三步）偏好快照。
- * historyTasks：service 任务库里已到终态的任务数；读不到（未注入计数口）写 null —— 不编 0。
+ * historyTasks：任务库（持久层）里已到终态的任务数；读不到（未注入计数口）写 null —— 不编 0。
  */
 export interface OnboardingPreferenceSnapshot {
   readonly tourDone: boolean;

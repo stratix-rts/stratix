@@ -383,6 +383,31 @@ test('wait 在 core 真实终态到来时立即返回；预算耗尽只报 timed
   db.close();
 });
 
+test('countTerminal：数的是任务库里的终态条数；读抛错 ⇒ 回 null（不编 0）', async () => {
+  const dataDir = await temp('stratix-result-count-');
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_c1', status: 'completed', output: 'ok', endedAt: 2 }));
+  upsertTask(db, task({ id: 'task_c2', status: 'failed', output: 'boom', endedAt: 3 }));
+  upsertTask(db, task({ id: 'task_c3', status: 'cancelled', output: 'stopped', endedAt: 4 }));
+  upsertTask(db, task({ id: 'task_c4', status: 'running' }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  // 终态三条（completed/failed/cancelled），running 不算。
+  expect(await service.countTerminal?.()).toBe(3);
+  db.close();
+
+  // 库读不出来 ⇒ null（不编 0，也不把错误往上抛）。
+  const broken = {
+    prepare: () => { throw new Error('库读不出来'); },
+    exec: () => { throw new Error('库读不出来'); },
+  } as unknown as SqliteDatabaseLike;
+  const brokenService = createNodeTaskResultService({
+    db: broken, dataDir, store: createStore(),
+  });
+  expect(await brokenService.countTerminal?.()).toBeNull();
+});
+
 test('idempotency_key 有 SQLite 唯一约束且可反查首次 task id', async () => {
   const dataDir = await temp('stratix-result-key-');
   const db = new Database(path.join(dataDir, 'tasks.sqlite'));
