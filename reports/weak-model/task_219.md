@@ -300,3 +300,29 @@ Authorization 匹配」，本单严格按这几条断言，**没有**加「恰�
 ---
 
 交表时间（UTC）：`2026-12-07T05:24:32Z`（`date -u +"%Y-%m-%dT%H:%M:%SZ"` 实测）
+
+---
+
+## 父会话复核记录（寻迹，2026-12-07 13:30–13:42）
+
+### 裁决
+
+- **R1 任务终态是 `failed / write_scope_violation`（task_1796620437936_4，13:12→13:24）**：唯一越界是 `src/app/__tests__/cli-transport-manifest.test.ts` 里 1 行既有断言（dsh `capabilities.model.status` 由 `unknown` 改 `verified`）。**裁定接受**，原因在父会话的合同、不在 worker：合同 F.3 要求把该状态升为 `verified`，同时又说「既有测试一条断言都不许改」—— 而那条既有断言钉的正是这个状态，两条要求互斥；且该测试文件在 G2 验收命令名单里却没进写范围（同一类失误今天第四次）。worker 按合同「写范围外若必须改既有断言 ⇒ 写明原因与最小改法」如实上报，处理正确。证据：`adapters/__fixtures__/task-219/` 两份夹具（真机 NDJSON 与桩上游请求摘要）。
+- 偏差 2–7 全部接受（零行为影响；`adapters/index.ts` 未改是对的）。
+- **R1b 一次通过**（task_1796621068180_6，13:24→13:33，G2 四条命令全绿、写范围 0 越界）。
+
+### 父会话亲跑（集成分支 `autopilot/task-219-dsh-model-endpoint-final` = master `aea2050b` + R1 `8bc93fe1` + R1b `d8166582`）
+
+- 受影响 jest + 架构铁律：11 套 214 条全过（R1）、7 套 67 条全过（R1b）。
+- `npm run typecheck` / `typecheck:app` / `typecheck:tests`：3 个 0。
+- eslint `--max-warnings 0`（9 个源码文件）：0。
+- `npx tsx scripts/dsh-endpoint-smoke.ts`：**7/7 全过**（真机 dsh 0.2.2-rc.5 + 本机桩上游，8 秒；取消后 1 秒带覆盖层路径的进程数 = 0；会话恢复 `turn_start.turn = 2`）。
+- 全量 jest：**495 套 7889 条 0 失败**（第一遍 496 套里 1 条失败：`tests/stratix-agent/runtime/SessionRuntime.test.ts › duration is calculated correctly`，计时型断言 `>= 10ms` 在同机并行跑 chromium / mcode 的负载下收到 9ms；重跑全绿。与本单改动无关，记为既有 flaky）。
+
+### 对 worker 报告「与父会话所给事实不一致」第 1 条的补充
+
+每个 turn 桩上游收到两次 `POST /v1/chat/completions`：第二次请求体只有 2 条消息、不带 tools（父会话 13:04 的桩日志 `messageCount: 2, toolCount: undefined`），对应 headless profile 里的 `session-title-llm`（`@deepseek-ai/dsh-session-title-first-prompt-llm`）给会话起标题的那次调用；不是模型重试。
+
+### 发版验证
+
+合并与重启后的真机证据回填在 PR 评论。
