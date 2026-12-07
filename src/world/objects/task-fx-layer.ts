@@ -37,6 +37,7 @@
 
 import Phaser from 'phaser';
 
+import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
 import type { Point } from '../../core/types';
 import type { SpriteFxKind, SpriteFxSource } from '../appearance/fx-atlas';
 import { INTERACTION_FX_METRICS } from '../theme';
@@ -45,6 +46,7 @@ import { SpriteFxLayer } from './sprite-fx-layer';
 import {
   INTERACTION_FX_STYLE,
   MOVE_RIPPLE_STYLE,
+  QUEUED_BADGE_STYLE,
   TASK_FX_STYLE,
   cardFlipScaleX,
   cardFlipShowsFront,
@@ -55,6 +57,8 @@ import {
   footPulseAlpha,
   footPulseRadius,
   mixColorT,
+  queuedBadgeLabel,
+  shouldShowQueuedBadge,
   type InteractionFxStyle,
   type MoveRippleStyle,
   type TaskFxBoard,
@@ -99,6 +103,24 @@ interface FlagNode {
   readonly phase: number;
 }
 
+/**
+ * 一条徽号的输入（task_223 / S5）：unitId = 单位对象 id（与 UnitView.id 同一空间）。
+ * status / queuedCount 取自 ProjectOverviewItem.units（AtlasUnitSummary 的 status / queuedTaskCount）
+ * —— 只有**当前副本**有真实值；非当前副本的 units 是 null ⇒ 调用方递空数组进来，一个都不画。
+ */
+export interface QueuedBadgeEntry {
+  readonly unitId: string;
+  readonly status: AtlasUnitStatus;
+  readonly queuedCount: number | null;
+}
+
+/** 一枚待办徽标的显示节点（task_223 / S5）：底衬圆 + 居中数字，同装一个容器跟位。无动画。 */
+interface QueuedBadgeNode {
+  readonly container: Phaser.GameObjects.Container;
+  readonly graphic: Phaser.GameObjects.Graphics;
+  readonly text: Phaser.GameObjects.Text;
+}
+
 /** 指令流线的可调口（task_077）：终点色默认取样式表的目标色。 */
 export interface CommandFlowOptions {
   /** 终点色（渐变的另一端；缺省 = 样式的目标色）。 */
@@ -125,6 +147,13 @@ export class TaskFxLayer {
    *   而且回收能搭本层已有的**全场一个 tick**（不给每条特效各开定时器，perf 硬约束）。
    */
   private readonly spriteFx: SpriteFxLayer;
+  /**
+   * 单位身旁的待办徽标（@since task_223 / S5）：unitId → 显示节点。
+   * why 单独记账、不混进 nodes：nodes 是「头顶相位浮标」，两套生命周期不同 ——
+   *   单位闲着（头顶什么都不画）也可能压着排队的活，反之忙着干活的单位队列可能是 0。
+   * 节点数 ≤ 场上单位数（每次对账全量收放，不随时间膨胀）。
+   */
+  private readonly queuedBadges = new Map<string, QueuedBadgeNode>();
   private timer: Phaser.Time.TimerEvent | null = null;
   private destroyed = false;
 
@@ -166,6 +195,7 @@ export class TaskFxLayer {
     for (const id of Array.from(this.nodes.keys())) {
       if (!live.has(id)) this.removeNode(id);
     }
+    this.repositionQueuedBadges();
   }
 
   destroy(): void {
@@ -178,6 +208,8 @@ export class TaskFxLayer {
       node.container.destroy();
     }
     this.nodes.clear();
+    // 待办徽标（task_223 / S5）：与头顶浮标分账 ⇒ 单独回收（资源必须可清理）。
+    this.clearQueuedBadges();
     // 旗子（task_077）：驻留型显示对象，场景 shutdown 时一并回收（资源必须可清理）。
     for (const flag of this.flags.values()) {
       flag.container.destroy();
@@ -185,6 +217,116 @@ export class TaskFxLayer {
     this.flags.clear();
     // 精灵特效（task_161）：显示对象与实例账本一并回收（资源必须可清理）。
     this.spriteFx.destroy();
+  }
+
+  // ==========================================================================
+  // 待办徽标（@since task_223 / S5）
+  // ==========================================================================
+
+  /**
+   * 对账单位身旁的待办徽标（task_223 / S5）。规则全在 shouldShowQueuedBadge / queuedBadgeLabel；
+   * 本方法只负责建 / 换文案 / 跟位 / 回收。无动画。
+   *
+   * 对账后场上**恰好**是「entries 里该画、且单位还在场上」的那些徽标：
+   *   - 不该画的（总览态 / 离线 / 条数未知或 0）、没出现在 entries 里的、单位已离场的 ⇒ 回收；
+   *   - 已有节点只换文案与位置，不销毁重建（perf：文字重渲是纹理级开销，文案变了才写）；
+   *   - 总览态 ⇒ 全部回收并直接返回（总览态不建任何徽标）。
+   *
+   * @param entries 各单位的徽标输入（unitId 与 registry 的单位 id 同一空间）。
+   * @param options overview = 是否在总览态（true ⇒ 一个都不画）。
+   */
+  syncQueuedBadges(entries: readonly QueuedBadgeEntry[], options: { readonly overview: boolean }): void {
+    if (this.destroyed) return;
+    if (options.overview) {
+      this.clearQueuedBadges();
+      return;
+    }
+
+    const wanted = new Set<string>();
+    for (const entry of entries) {
+      const label = queuedBadgeLabel(entry.queuedCount);
+      // 不该画的（总览态 / 离线 / 条数未知或 0）⇒ 跳过；回收统一交给末尾那一步。
+      if (label === null || !shouldShowQueuedBadge(entry, options)) continue;
+      // 单位不在场上 ⇒ 不建节点（表现不许悬在已经不存在的单位身旁）；已建的同样交给末尾回收。
+      const object = this.registry.get(entry.unitId);
+      if (!object) continue;
+      wanted.add(entry.unitId);
+
+      let node = this.queuedBadges.get(entry.unitId);
+      if (!node) {
+        node = this.createQueuedBadgeNode(label);
+        this.queuedBadges.set(entry.unitId, node);
+      } else if (node.text.text !== label) {
+        node.text.setText(label);
+      }
+      this.placeQueuedBadge(node, object.position);
+    }
+
+    // 该收的统一在这里收（唯一一条回收路径）：不该画的、没出现在 entries 里的、单位已离场的。
+    // （entries 是全量快照，缺席即「不再有徽标」。）
+    for (const id of Array.from(this.queuedBadges.keys())) {
+      if (!wanted.has(id)) this.removeQueuedBadge(id);
+    }
+  }
+
+  /** 建一枚徽标节点：底衬圆 + 居中数字；深度与头顶任务浮标同一档（照 createNode：depth 5）。 */
+  private createQueuedBadgeNode(label: string): QueuedBadgeNode {
+    const style = QUEUED_BADGE_STYLE;
+    const graphic = this.scene.add.graphics();
+    // 底衬圆：压住任意底色，数字在草地 / 暗板上都可读（同 ✓/! 浮标的底衬口径）。
+    graphic.fillStyle(style.backdropColor, style.backdropAlpha);
+    graphic.fillCircle(0, 0, style.radius);
+    const text = this.scene.add
+      .text(0, 0, label, {
+        fontFamily: style.fontFamily,
+        fontSize: `${style.fontSize}px`,
+        color: style.textColor,
+      })
+      .setOrigin(0.5, 0.5);
+    const container = this.scene.add.container(0, 0, [graphic, text]);
+    // 名字与头顶浮标（'task-fx'）区分开：按名查找时不会把它当成相位浮标。
+    container.setName('task-queued-badge');
+    container.setDepth(5);
+    return { container, graphic, text };
+  }
+
+  /** 徽标落点 = 单位锚点 + 样式偏移（右下方；避开头顶浮标与名签）。 */
+  private placeQueuedBadge(node: QueuedBadgeNode, position: Point): void {
+    const style = QUEUED_BADGE_STYLE;
+    node.container.setPosition(position.x + style.offsetX, position.y + style.offsetY);
+  }
+
+  private removeQueuedBadge(unitId: string): void {
+    const node = this.queuedBadges.get(unitId);
+    if (!node) return;
+    node.container.destroy();
+    this.queuedBadges.delete(unitId);
+  }
+
+  /** 回收全部徽标节点（总览态 / destroy）。 */
+  private clearQueuedBadges(): void {
+    for (const node of this.queuedBadges.values()) {
+      node.container.destroy();
+    }
+    this.queuedBadges.clear();
+  }
+
+  /**
+   * 徽标跟位（task_223 / S5）：挂在 sync() 末尾 —— 单位位置一变（右击移动终值 / 落位），
+   * 头顶浮标在这里跟人走，徽标跟着一起走，不另开一条跟位通路。
+   * 单位已不在场上 ⇒ 回收（表现不许悬空，同头顶浮标「单位离场即收」的口径）。
+   */
+  private repositionQueuedBadges(): void {
+    if (this.queuedBadges.size === 0) return;
+    for (const unitId of Array.from(this.queuedBadges.keys())) {
+      const object = this.registry.get(unitId);
+      if (!object) {
+        this.removeQueuedBadge(unitId);
+        continue;
+      }
+      const node = this.queuedBadges.get(unitId);
+      if (node) this.placeQueuedBadge(node, object.position);
+    }
   }
 
   // ==========================================================================

@@ -16,6 +16,13 @@ import { DEFAULT_WORLD_BOUNDS } from '../camera';
 import type { MapBuilding } from '../objects/task-building';
 import { BattlefieldScene } from '../scenes/BattlefieldScene';
 import { CAMERA_METRICS } from '../theme';
+// task_223 / S5 追加的导入（上方既有 import 行一字未动）。
+import type Phaser from 'phaser';
+import type { AtlasUnitSummary } from '../../core/project/atlas-projection';
+import type { ProjectOverviewItem } from '../bridge/bus-adapter';
+import { TaskFxBoard } from '../objects/task-fx';
+import { TaskFxLayer } from '../objects/task-fx-layer';
+import type { UnitRegistry } from '../objects/unit-registry';
 
 // Phaser 在 node 下起不来：桩只够 new BattlefieldScene()（同 keyboard-priority.test.ts 的口径），
 // 镜头相关的成员在夹具里逐个打桩，被测的是场景里真实的 onEscape / syncCameraExitOverview。
@@ -453,5 +460,318 @@ describe('task_224 / S2a：BattlefieldScene 视图态接线', () => {
       expect(viewModeEvents(seen)).toEqual([]);
       unsubscribe();
     });
+  });
+});
+
+
+// ============================================================================
+// task_223 / S5：单位身旁待办徽标的场景接线
+// （清单同步 syncProjectOverview + 项目标记显隐唯一写口 setProjectOverviewVisible → syncQueuedBadges）
+// ============================================================================
+
+describe('task_223 / S5：BattlefieldScene 待办徽标接线（源码钉桩）', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'scenes', 'BattlefieldScene.ts'), 'utf8');
+  const syncMethod = extractMethod(
+    source,
+    'syncProjectOverview(items: readonly ProjectOverviewItem[]): void {',
+  );
+  const writePortMethod = extractMethod(
+    source,
+    'private setProjectOverviewVisible(visible: boolean): void {',
+  );
+  const badgeMethod = extractMethod(source, 'private syncQueuedBadges(): void {');
+
+  test('清单同步与显隐写口都对账一次徽标；对账读的是本次的清单', () => {
+    expect(syncMethod).toContain('this.syncQueuedBadges();');
+    expect(syncMethod).toContain('this.lastProjectOverviewItems = items;');
+    expect(syncMethod.indexOf('this.lastProjectOverviewItems = items;')).toBeLessThan(
+      syncMethod.indexOf('this.syncQueuedBadges();'),
+    );
+    expect(syncMethod.indexOf('this.projectOverviewLayer.sync(items)')).toBeLessThan(
+      syncMethod.indexOf('this.syncQueuedBadges();'),
+    );
+    expect(writePortMethod).toContain('this.syncQueuedBadges();');
+    // 写口原有的两步原位不动：先改可见性，再对账视图态
+    expect(writePortMethod).toContain('this.projectOverviewLayer.setVisible(visible)');
+    expect(writePortMethod).toContain('this.emitCameraViewMode()');
+  });
+
+  test('徽标输入只认当前副本的 units，并把总览态一并递给任务表现层', () => {
+    expect(badgeMethod).toContain('this.taskFxLayer?.syncQueuedBadges?.(');
+    expect(badgeMethod).toContain('.units');
+    expect(badgeMethod).toContain('item.current');
+    expect(badgeMethod).toContain("this.projectOverviewLayer?.visible === true");
+    // 只做字段翻译：不另数一份任务（条数来自 S3 的 queuedTaskCount）
+    expect(badgeMethod).toContain('queuedCount: unit.queuedTaskCount');
+    expect(badgeMethod).not.toMatch(/state\.tasks|countQueued|\.tasks\b/);
+  });
+});
+
+/** 端到端用例里的假 Phaser 场景（只实现 TaskFxLayer 建徽标用得到的那几个面）。 */
+class BadgeFakeGraphics {
+  destroyed = false;
+  fillStyle(): this { return this; }
+  fillCircle(): this { return this; }
+  clear(): this { return this; }
+  destroy(): void { this.destroyed = true; }
+}
+
+class BadgeFakeText {
+  destroyed = false;
+  constructor(public text: string) {}
+  setOrigin(): this { return this; }
+  setText(text: string): this { this.text = text; return this; }
+  destroy(): void { this.destroyed = true; }
+}
+
+class BadgeFakeContainer {
+  name = '';
+  destroyed = false;
+  constructor(public x: number, public y: number, readonly children: Array<BadgeFakeGraphics | BadgeFakeText>) {}
+  setName(name: string): this { this.name = name; return this; }
+  setDepth(): this { return this; }
+  setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+  destroy(): void {
+    this.destroyed = true;
+    for (const child of this.children) child.destroy();
+  }
+}
+
+function makeBadgeFakeScene(): {
+  scene: Phaser.Scene;
+  containers: BadgeFakeContainer[];
+  texts: BadgeFakeText[];
+} {
+  const containers: BadgeFakeContainer[] = [];
+  const texts: BadgeFakeText[] = [];
+  const scene = {
+    add: {
+      graphics: () => new BadgeFakeGraphics(),
+      text: (_x: number, _y: number, text: string) => {
+        const object = new BadgeFakeText(text);
+        texts.push(object);
+        return object;
+      },
+      container: (x: number, y: number, children: Array<BadgeFakeGraphics | BadgeFakeText>) => {
+        const object = new BadgeFakeContainer(x, y, children);
+        containers.push(object);
+        return object;
+      },
+    },
+    time: { addEvent: () => ({ remove: jest.fn() }) },
+  };
+  return { scene: scene as unknown as Phaser.Scene, containers, texts };
+}
+
+describe('task_223 / S5：真实场景方法 —— 徽标输入的翻译与总览态（Phaser 桩）', () => {
+  /** 夹具里的项目标记层：只要 visible / setVisible / sync 三个面。 */
+  interface BadgeOverviewLayer {
+    visible: boolean;
+    setVisible(visible: boolean): void;
+    sync(items: unknown): void;
+  }
+
+  /** 场景内部形状（只取本单要碰的那些成员；镜头相关成员的桩法同上方 S2a 夹具）。 */
+  interface BadgeSceneInternals {
+    registry: { get(key: string): unknown };
+    nameplate: unknown;
+    bridge: ReturnType<typeof createWorldBridge>;
+    projectOverviewLayer: BadgeOverviewLayer | null;
+    taskFxLayer: { syncQueuedBadges: jest.Mock };
+    view: { clearOvershoot: jest.Mock; current: { center: Point; zoom: number } };
+    viewport: () => { width: number; height: number };
+    releaseFollow: jest.Mock;
+    releaseDirector: jest.Mock;
+    tweenCameraTo: jest.Mock;
+    scheduleCameraFlush: jest.Mock;
+    syncCameraOverview(): void;
+    syncCameraExitOverview(): void;
+    syncProjectOverview(items: readonly ProjectOverviewItem[]): void;
+  }
+
+  function unit(id: string, status: AtlasUnitSummary['status'], queuedTaskCount: number): AtlasUnitSummary {
+    return { id, name: id, status, statusColor: 'gray', queuedTaskCount };
+  }
+
+  function item(patch: Partial<ProjectOverviewItem> = {}): ProjectOverviewItem {
+    // 缺省 = 非当前副本（读缓存摘要那条路）：units 恒 null（S4a 的口径）
+    return {
+      instanceId: 'wsp_alpha',
+      projectName: 'Alpha',
+      current: false,
+      archived: false,
+      active: null,
+      activeTaskCount: null,
+      queuedTaskCount: null,
+      unitStatusCounts: null,
+      units: null,
+      anomalyLabels: null,
+      hasAnomaly: null,
+      directoryMissing: false,
+      ...patch,
+    };
+  }
+
+  /** 当前副本的三个单位：闲着有 2 条 / 在跑 0 条 / 离线 3 条。 */
+  const CURRENT_UNITS: readonly AtlasUnitSummary[] = [
+    unit('u-a', 'idle', 2),
+    unit('u-b', 'executing', 0),
+    unit('u-c', 'offline', 3),
+  ];
+
+  function currentItem(): ProjectOverviewItem {
+    return item({ current: true, units: CURRENT_UNITS });
+  }
+
+  /** 场景期望递给表现层的徽标输入：三条原样翻译，场景不筛不判。 */
+  const TRANSLATED = [
+    { unitId: 'u-a', status: 'idle', queuedCount: 2 },
+    { unitId: 'u-b', status: 'executing', queuedCount: 0 },
+    { unitId: 'u-c', status: 'offline', queuedCount: 3 },
+  ];
+
+  /** 真实 new 出来的场景；任务表现层换成一个记录器（只看场景递了什么）。 */
+  function makeBadgeScene(layerVisible: boolean): {
+    internals: BadgeSceneInternals;
+    layer: BadgeOverviewLayer;
+    syncQueuedBadges: jest.Mock;
+  } {
+    const scene = new BattlefieldScene();
+    const internals = scene as unknown as BadgeSceneInternals;
+    const layer: BadgeOverviewLayer = {
+      visible: layerVisible,
+      setVisible: (visible: boolean) => {
+        layer.visible = visible;
+      },
+      sync: () => undefined,
+    };
+    const syncQueuedBadges = jest.fn();
+    internals.registry = { get: () => undefined };
+    internals.nameplate = null;
+    internals.projectOverviewLayer = layer;
+    internals.taskFxLayer = { syncQueuedBadges };
+    internals.bridge = createWorldBridge(scene);
+    internals.view = { clearOvershoot: jest.fn(), current: { center: { x: 0, y: 0 }, zoom: 1 } };
+    internals.viewport = () => ({ width: 1280, height: 720 });
+    internals.releaseFollow = jest.fn();
+    internals.releaseDirector = jest.fn();
+    internals.tweenCameraTo = jest.fn();
+    internals.scheduleCameraFlush = jest.fn();
+    return { internals, layer, syncQueuedBadges };
+  }
+
+  test('清单同步：只认当前副本那一条的单位摘要（哪怕它排在后面），原样翻译成徽标输入', () => {
+    const { internals, syncQueuedBadges } = makeBadgeScene(false);
+
+    // 非当前副本排在前面：它的 units 是 null，不许被当成「没有单位」，也不许抢在当前副本前面
+    internals.syncProjectOverview([
+      item({ instanceId: 'wsp_beta', projectName: 'Beta' }),
+      currentItem(),
+      item({ instanceId: 'wsp_gamma', projectName: 'Gamma' }),
+    ]);
+
+    expect(syncQueuedBadges).toHaveBeenCalledTimes(1);
+    // 0 条与离线也原样递：画不画由表现层的 shouldShowQueuedBadge 裁决，场景不另判一份
+    expect(syncQueuedBadges.mock.calls[0]).toEqual([TRANSLATED, { overview: false }]);
+    internals.bridge.destroy();
+  });
+
+  test('没有当前副本的 units（非当前副本恒 null）/ 还没收到过清单 ⇒ 递空数组，不编造', () => {
+    const { internals, syncQueuedBadges } = makeBadgeScene(false);
+
+    internals.syncProjectOverview([]);
+    internals.syncProjectOverview([item({ instanceId: 'wsp_beta', projectName: 'Beta' })]);
+
+    expect(syncQueuedBadges).toHaveBeenCalledTimes(2);
+    expect(syncQueuedBadges.mock.calls[0]).toEqual([[], { overview: false }]);
+    expect(syncQueuedBadges.mock.calls[1]).toEqual([[], { overview: false }]);
+    internals.bridge.destroy();
+  });
+
+  test('进总览 ⇒ 带着总览态对账（徽标全收）；回战场 ⇒ 用最近一份清单重新对账', () => {
+    const { internals, layer, syncQueuedBadges } = makeBadgeScene(false);
+
+    internals.syncProjectOverview([currentItem()]);
+    expect(layer.visible).toBe(false);
+    expect(syncQueuedBadges.mock.calls[0]).toEqual([TRANSLATED, { overview: false }]);
+
+    // 回全景（ESC / 顶栏「返回全局」）：标记可见 = 总览态
+    internals.syncCameraOverview();
+    expect(layer.visible).toBe(true);
+    expect(syncQueuedBadges.mock.calls[1]).toEqual([TRANSLATED, { overview: true }]);
+
+    // 回战场（总览态下 ESC / 顶栏「返回战场」）：标记隐藏，按最近一份清单重新对账
+    internals.syncCameraExitOverview();
+    expect(layer.visible).toBe(false);
+    expect(syncQueuedBadges.mock.calls[2]).toEqual([TRANSLATED, { overview: false }]);
+    expect(syncQueuedBadges).toHaveBeenCalledTimes(3);
+    internals.bridge.destroy();
+  });
+
+  test('标记层本就可见时，清单同步带着总览态对账', () => {
+    const { internals, syncQueuedBadges } = makeBadgeScene(true);
+
+    internals.syncProjectOverview([currentItem()]);
+
+    expect(syncQueuedBadges.mock.calls[0]).toEqual([TRANSLATED, { overview: true }]);
+    internals.bridge.destroy();
+  });
+
+  test('端到端：真实场景方法 × 真实 TaskFxLayer ⇒ 徽标真的建在单位右下方，进总览收起、回战场重现', () => {
+    const fake = makeBadgeFakeScene();
+    const scene = new BattlefieldScene();
+    const internals = scene as unknown as BadgeSceneInternals & { units: UnitRegistry };
+    const layer: BadgeOverviewLayer = {
+      visible: false,
+      setVisible: (visible: boolean) => {
+        layer.visible = visible;
+      },
+      sync: () => undefined,
+    };
+    internals.registry = { get: () => undefined };
+    internals.nameplate = null;
+    internals.projectOverviewLayer = layer;
+    internals.bridge = createWorldBridge(scene);
+    internals.view = { clearOvershoot: jest.fn(), current: { center: { x: 0, y: 0 }, zoom: 1 } };
+    internals.viewport = () => ({ width: 1280, height: 720 });
+    internals.releaseFollow = jest.fn();
+    internals.releaseDirector = jest.fn();
+    internals.tweenCameraTo = jest.fn();
+    internals.scheduleCameraFlush = jest.fn();
+    // 单位先在场：场景自己的注册表（位置真相在这里），表现层与它共用同一份
+    internals.units.sync([
+      { id: 'u-a', name: '甲', status: 'busy', missionId: null, power: 1 },
+      { id: 'u-b', name: '乙', status: 'idle', missionId: null, power: 1 },
+    ]);
+    const anchorA = internals.units.get('u-a')?.position;
+    expect(anchorA).toBeDefined();
+    const taskFx = new TaskFxLayer(fake.scene, internals.units, new TaskFxBoard({ now: () => 0 }));
+    internals.taskFxLayer = taskFx as unknown as BadgeSceneInternals['taskFxLayer'];
+
+    // state 通道把项目清单推到场景
+    internals.syncProjectOverview([currentItem()]);
+
+    const built = fake.containers.filter((container) => container.name === 'task-queued-badge');
+    // 只有「闲着但排着 2 条」的甲有徽标；在跑 0 条的乙没有
+    expect(built).toHaveLength(1);
+    expect([built[0].x, built[0].y]).toEqual([anchorA!.x + 14, anchorA!.y + 18]);
+    expect(fake.texts.map((text) => text.text)).toEqual(['2']);
+
+    // 进总览：徽标收起
+    internals.syncCameraOverview();
+    expect(layer.visible).toBe(true);
+    expect(built[0].destroyed).toBe(true);
+    expect(fake.containers.filter((container) => !container.destroyed)).toHaveLength(0);
+
+    // 回战场：按最近一份清单重新建出来
+    internals.syncCameraExitOverview();
+    const revived = fake.containers.filter((container) => !container.destroyed);
+    expect(revived).toHaveLength(1);
+    expect([revived[0].x, revived[0].y]).toEqual([anchorA!.x + 14, anchorA!.y + 18]);
+    expect(fake.texts.map((text) => text.text)).toEqual(['2', '2']);
+
+    taskFx.destroy();
+    expect(revived[0].destroyed).toBe(true);
+    internals.bridge.destroy();
   });
 });
