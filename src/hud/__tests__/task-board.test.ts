@@ -772,7 +772,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
   let harness: Harness | null = null;
   afterEach(() => { harness?.unmount(); harness = null; });
 
-  test('结构契约：待办区是 open 的 details、排在四列之前且不在列里，计数等于待办总数', async () => {
+  test('结构契约：待办区是默认折叠的 details、排在四列之前且不在列里，计数等于待办总数', async () => {
     harness = await mountHarness([]);
     const root = shadow(harness.panel);
     const backlog = root.querySelector<HTMLDetailsElement>('[data-role="backlog"]');
@@ -780,7 +780,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(backlog).not.toBeNull();
     expect(columns).not.toBeNull();
     expect(backlog!.tagName).toBe('DETAILS');
-    expect(backlog!.open).toBe(true);
+    expect(backlog!.open).toBe(false);
     expect(backlog!.compareDocumentPosition(columns!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(columns!.compareDocumentPosition(backlog!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     expect(backlog!.closest('[data-role="columns"]')).toBeNull();
@@ -788,6 +788,17 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(backlog!.textContent).toContain('待办（编组任务）');
     expect(backlog!.querySelector('[data-role="backlog-note"]')).not.toBeNull();
     expect(backlog!.querySelector('[data-role="backlog-rows"]')).not.toBeNull();
+    // K4：默认折叠；箭头与说明行都住在 summary 里；四列上方有「角色任务」标题，夹在待办区与四列之间。
+    const summary = backlog!.querySelector('summary');
+    expect(summary!.classList.contains('backlog-summary')).toBe(true);
+    expect(summary!.querySelector('[data-role="backlog-caret"]')).not.toBeNull();
+    expect(summary!.querySelector('[data-role="backlog-note"]')).not.toBeNull();
+    const caption = root.querySelector('[data-role="columns-caption"]');
+    expect(caption).not.toBeNull();
+    expect(caption!.textContent).toBe('角色任务');
+    expect(backlog!.contains(caption!)).toBe(false);
+    expect(backlog!.compareDocumentPosition(caption!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(caption!.compareDocumentPosition(columns!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 待办区自己的 summary 不被看板的卡片 / 列开合托管接管（不 preventDefault ⇒ 浏览器照常开合）。
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     backlog!.querySelector('summary')!.dispatchEvent(click);
@@ -800,6 +811,21 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       expect(row.querySelector('summary')).toBeNull();
       expect(row.getAttribute('draggable')).toBe('false');
     }
+  });
+
+  test('K4 默认折叠：details 不带 open，说明行住在 summary 里并照常更新', async () => {
+    harness = await mountHarness([]);
+    const root = shadow(harness.panel);
+    const backlog = root.querySelector<HTMLDetailsElement>('[data-role="backlog"]');
+    expect(backlog!.open).toBe(false);
+    const ready = mission('mission_k4_ready');
+    push(harness, [running('mission_k4_run_1'), running('mission_k4_run_2'), ready]);
+    expect(backlog!.open).toBe(false);
+    const note = backlog!.querySelector('[data-role="backlog-note"]');
+    expect(note).not.toBeNull();
+    expect(note!.closest('summary')).not.toBeNull();
+    expect(note!.textContent).toBe('在制已满 2/2：就绪的单子排在上限之外，等在制的收尾');
+    expect(countOf(harness.panel)).toBe('1');
   });
 
   test('空态：没有 pending / draft 时计数 0、写「没有待办的编组任务」、没有行 / 展开按钮 / 说明', async () => {
@@ -1105,7 +1131,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       .split('}')
       .filter((chunk) => chunk.includes('backlog'))
       .map((chunk) => chunk.slice(chunk.lastIndexOf('{') + 1));
-    expect(backlogRules).toHaveLength(19);
+    expect(backlogRules).toHaveLength(25);
     // K3：待办行限高内滚 —— 盒最高 240px，超出在盒内滚（同 .detail pre, .files 的口径）。
     const rowsAt = appended.indexOf('.backlog-rows {');
     expect(rowsAt).toBeGreaterThan(-1);
@@ -1114,7 +1140,15 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(rowsBody).toContain('overflow: auto;');
     // K3：「展开全部」移到滚动盒下方的 .backlog-foot；说明行 / foot 为空时整体不占位。
     expect(appended).toContain('.backlog-foot:empty { display: none; }');
-    expect(appended).toContain('.backlog-foot { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }');
+    expect(appended).toContain('.backlog-foot { padding: var(--srf-spacing-xs); border-top: var(--srf-border-width) solid var(--srf-border); }');
+    // K4：默认折叠 + 与四列分层 + 被阻断行的行级标识 + 四列标题。
+    expect(appended).toContain('.backlog { border: var(--srf-border-width) solid var(--srf-border-strong); border-left: 2px solid var(--srf-accent); border-radius: var(--srf-radius); overflow: hidden; margin-bottom: var(--srf-spacing-sm); }');
+    expect(appended).toContain('.backlog-summary { list-style: none;');
+    expect(appended).toContain('.backlog-caret::before { content: "▶"; }');
+    expect(appended).toContain('.backlog[open] .backlog-caret::before { content: "▼"; }');
+    expect(appended).toContain(".backlog-row[data-blocked='true'] { box-shadow: inset 2px 0 0 var(--srf-warn); }");
+    expect(appended).toContain(".backlog-row[data-blocked='true'] .backlog-title { color: var(--srf-warn); }");
+    expect(appended).toContain('.columns-caption { padding: 0 var(--srf-spacing-xxs); }');
     expect(appended).toContain('.backlog-note:empty { display: none; }');
     expect(appended).not.toContain('.backlog-expand {');
     for (const body of backlogRules) {

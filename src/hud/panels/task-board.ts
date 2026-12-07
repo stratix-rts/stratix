@@ -598,12 +598,17 @@ export function defineTaskBoard(): typeof HTMLElement {
           .history > summary { cursor: pointer; color: var(--srf-text-muted); padding: var(--srf-spacing-xs); }
           .empty { color: var(--srf-text-muted); text-align: center; padding: var(--srf-spacing-lg); border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
           /* —— 待办（编组任务）区（mission_1796649463041_3 K2）：只追加，不动上面的既有规则 —— */
-          .backlog { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); overflow: hidden; }
-          .backlog > summary { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
+          .backlog { border: var(--srf-border-width) solid var(--srf-border-strong); border-left: 2px solid var(--srf-accent); border-radius: var(--srf-radius); overflow: hidden; margin-bottom: var(--srf-spacing-sm); }
+          /* K4：默认折叠；折叠箭头与标题同一行；说明行住进 summary（折叠时也看得见）。 */
+          .backlog-summary { list-style: none; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "caret title" "note note"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
           .backlog > summary::-webkit-details-marker { display: none; }
+          .backlog-caret { grid-area: caret; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .backlog-caret::before { content: "▶"; }
+          .backlog[open] .backlog-caret::before { content: "▼"; }
+          .backlog-summary .column-summary { grid-area: title; }
           /* 待办行限高内滚（K3）：盒最高 240px（约 4 条两行式行），超出在盒内滚 —— 不然 10 行 + 展开按钮把四列整段推出槽位（同 .detail pre, .files 的口径）。 */
           .backlog-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); max-height: 240px; overflow: auto; }
-          .backlog-note { padding: var(--srf-spacing-xxs) var(--srf-spacing-sm) 0; }
+          .backlog-note { grid-area: note; min-width: 0; }
           .backlog-note:empty { display: none; }
           .backlog-empty { color: var(--srf-text-muted); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
           /* 待办行两行式：第 1 行 优先级 + 标题 + 时间，第 2 行 状态说明 + 动作 —— 320px 面板里单行放不下（同 .card--row 的取舍）。 */
@@ -612,14 +617,19 @@ export function defineTaskBoard(): typeof HTMLElement {
           .backlog-row .priority[data-priority='P0'] { color: var(--srf-danger); border-color: var(--srf-danger); }
           .backlog-row .priority[data-priority='P1'] { color: var(--srf-warn); border-color: var(--srf-warn); }
           .backlog-row .backlog-title { grid-area: title; }
+          /* K4：被阻断的行不只靠状态行说话（状态行会被折叠线裁掉）：左侧警示色条 + 标题警示色。 */
+          .backlog-row[data-blocked='true'] { box-shadow: inset 2px 0 0 var(--srf-warn); }
+          .backlog-row[data-blocked='true'] .backlog-title { color: var(--srf-warn); }
           .backlog-row .backlog-status { grid-area: status; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           .backlog-row[data-blocked='true'] .backlog-status { color: var(--srf-warn); }
           .backlog-row .backlog-time { grid-area: time; justify-self: end; }
           .backlog-row .backlog-actions { grid-area: actions; display: flex; gap: var(--srf-spacing-xxs); justify-self: end; }
           .action[data-action="backlog-cancel"] { color: var(--srf-warn); }
-          /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。 */
-          .backlog-foot { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }
+          /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。K4：foot 自成一条底栏（上边线 + 四周内边距），不贴着被裁的半行。 */
+          .backlog-foot { padding: var(--srf-spacing-xs); border-top: var(--srf-border-width) solid var(--srf-border); }
           .backlog-foot:empty { display: none; }
+          /* 四列的标题：与上面的待办区分开（这一块是角色任务）。 */
+          .columns-caption { padding: 0 var(--srf-spacing-xxs); }
         </style>
         <section class="panel" part="panel" aria-label="任务看板">
           <header class="head">
@@ -628,12 +638,12 @@ export function defineTaskBoard(): typeof HTMLElement {
           </header>
           <div class="small muted" data-role="summary"></div>
           <div data-role="feedback"></div>
-          <details class="backlog" data-role="backlog" open>
-            <summary><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span></summary>
-            <div class="backlog-note small muted" data-role="backlog-note"></div>
+          <details class="backlog" data-role="backlog">
+            <summary class="backlog-summary"><span class="backlog-caret" data-role="backlog-caret" aria-hidden="true"></span><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span><span class="backlog-note small muted" data-role="backlog-note"></span></summary>
             <div class="backlog-rows" data-role="backlog-rows"></div>
             <div class="backlog-foot" data-role="backlog-foot"></div>
           </details>
+          <div class="small muted columns-caption" data-role="columns-caption">角色任务</div>
           <div class="columns" data-role="columns"></div>
         </section>`;
       // 重连会重建 chrome：待办区的节点全部换新，按当前快照与展开态原地重画一遍。
