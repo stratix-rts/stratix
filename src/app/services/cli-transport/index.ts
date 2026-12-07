@@ -36,10 +36,22 @@ export {
   createDshAdapter,
   parseDshLine,
   DSH_HEADLESS_PROFILE,
+  DSH_LOCAL_BINARY,
   DSH_PACKAGE_NAME,
   DSH_RUNNER_BINARY,
   type DshAdapterOptions,
 } from './adapters/dsh';
+export {
+  parseDshModelEndpoint,
+  parseDshRunner,
+  renderDshModelEndpointPatch,
+  DSH_ENDPOINT_PATCH_FILE,
+  DSH_MODEL_ENDPOINT_ENV_VAR,
+  DSH_RUNNER_ENV_VAR,
+  type DshModelEndpoint,
+  type DshRunner,
+  type DshWireApi,
+} from './dsh-endpoint';
 export {
   createKimiAdapter,
   parseKimiOutput,

@@ -83,6 +83,7 @@ import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
+import { importSystemdCredentials } from './service/credential-import';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -152,6 +153,10 @@ export async function startGatewayService(
 ): Promise<GatewayServiceInstance> {
   // 加载环境变量
   loadDotenvConfig({ path: path.resolve(__dirname, '.env') });
+  // task_219 R1b：systemd 凭据目录（LoadCredential= 挂进来的只读目录）导入进程环境。
+  // why 紧跟 dotenv 之后：dotenv 先落（显式环境 / .env 优先），再在 service boot 之前
+  //   把凭据备好（agent 探测、任务执行环启动时环境已齐）。位置不许再往后挪。
+  importSystemdCredentials();
   const runtimeIdentity = captureRuntimeIdentity();
   // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
   // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，

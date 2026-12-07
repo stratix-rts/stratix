@@ -30,6 +30,17 @@
  *   - 会话恢复：`--session-id <id>` 认领已持久化的 Session（会话 id 原样透传，不解释不改写）；
  *   - 退出码：成功 0；失败（如缺 API key）1，且 stderr 有一行 `dsh: <CODE>: <原因>`。
  *
+ * ============ 模型端点覆盖层与凭据（@since task_219，dsh 0.2.2-rc.5 实测）============
+ *   - `--patch <path>`（可重复）：在 profile 层之后**叠加一层 YAML** ⇒ 可声明一条 pi-ai 不认识的
+ *     「自声明路由」（`providers.<路由名>` 给 apiKeyEnv / api / baseURL / models），
+ *     再用 `agent-default-model` 的 `provider` 把**默认模型**切到那条路由
+ *     （用法：`dsh --profile headless --patch ./x.yml --json "<task>"` —— 启动器旗标在前，任务文本最后）；
+ *   - **凭据只写环境变量名**：`apiKeyEnv` 的值是**变量名**，dsh 运行时从进程环境解析它的值
+ *     （headless profile 里 credentials 插件是 disabled 的 ⇒ 环境变量就是全部凭据面）；
+ *     变量没设 ⇒ `turn_end reason.kind=error` + stderr 一行 `dsh: MISSING_CREDENTIAL: …`，exit 1；
+ *   - 本 adapter 的 `--patch` 覆盖层由 dsh-endpoint.ts 渲染、dsh-endpoint-patch-node.ts 落盘
+ *     （**本文件只做纯拼参** —— 文件 IO 在 prepare 钩子里走那个单独的 IO 模块）。
+ *
  * ============ 降级语义（task_088 需求④）============
  *   - 本机没有 npx → 子进程拉不起来 → runtime 出 error{code:'spawn_failed'}（runtime 兜底，不假成功）；
  *   - npx 在但拉不到 @deepseek-ai/dsh（断网 / 源不可达）→ npx 非 0 退出 → runtime 出
@@ -38,6 +49,15 @@
  * @since v3.33（task_088）
  */
 
+import os from 'os';
+import path from 'path';
+
+import {
+  DSH_ENDPOINT_PATCH_FILE,
+  type DshModelEndpoint,
+  type DshRunner,
+} from '../dsh-endpoint';
+import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
 import {
   asRecord,
   asString,
@@ -59,6 +79,16 @@ export const DSH_HEADLESS_PROFILE = 'headless';
  */
 export const DSH_RUNNER_BINARY = 'npx';
 
+/**
+ * 本地 dsh 的二进制名（@since task_219）—— 运行器切到 `local` 时用它。
+ * why 要这条快路径：本机实测 `npx -y @deepseek-ai/dsh --version` 冷启动 **81 秒**，
+ *   而 PATH 上已装 dsh（mise 装的 0.2.2-rc.5）时直接跑它是秒级。
+ */
+export const DSH_LOCAL_BINARY = 'dsh';
+
+/** 覆盖层的缺省落点目录（@since task_219）：`<tmp>/stratix-dsh`。 */
+export const DSH_DEFAULT_PATCH_DIR = 'stratix-dsh';
+
 export interface DshAdapterOptions {
   /** npm 包名；缺省 `@deepseek-ai/dsh`。 */
   readonly packageName?: string;
@@ -66,7 +96,25 @@ export interface DshAdapterOptions {
   readonly profile?: string;
   /** 追加的环境变量（如代理：https_proxy / http_proxy）。 */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * 运行器（@since task_219）：`'npx'`（缺省，argv 与今天逐字节相同）| `'local'`（直接跑 PATH 上的 dsh）。
+   */
+  readonly dshRunner?: DshRunner;
+  /**
+   * 模型端点（@since task_219，**进程级**配置）：配了就经 `--patch` 覆盖层切默认模型；
+   * 缺省 = dsh 出厂路由（`deepseek-official:deepseek-flash`，没有 DeepSeek 凭据就 MISSING_CREDENTIAL）。
+   *
+   * why 是进程级而不是任务级：dsh headless **没有 `--model` 旗标** ——
+   *   模型由**进程级端点配置**决定，角色级模型绑定对 dsh 不生效（照旧走「模型绑定未生效」埋点）。
+   */
+  readonly dshModelEndpoint?: DshModelEndpoint;
+  /**
+   * 覆盖层文件的落点目录：缺省 `path.join(os.tmpdir(), 'stratix-dsh')`。
+   * why 可配：service 侧把它落在 `<dataDir>/dsh`（跟着数据目录走，便于运维查看与清理）。
+   */
+  readonly dshPatchDir?: string;
 }
+
 
 /**
  * 解析一行 dsh 运行事件（NDJSON）。
@@ -179,21 +227,35 @@ function parseStatus(event: Record<string, unknown>): readonly TransportEvent[] 
 
 /**
  * 造 dsh adapter。
- * @param options 包名 / profile / 追加环境变量
+ * @param options 包名 / profile / 追加环境变量 / 运行器 / 模型端点 / 覆盖层落点
  */
 export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
   const packageName = options.packageName ?? DSH_PACKAGE_NAME;
   const profile = options.profile ?? DSH_HEADLESS_PROFILE;
+  const runner: DshRunner = options.dshRunner ?? 'npx';
+  const patchDir = options.dshPatchDir ?? path.join(os.tmpdir(), DSH_DEFAULT_PATCH_DIR);
 
   return {
     kind: 'dsh',
-    binary: DSH_RUNNER_BINARY,
+    binary: runner === 'local' ? DSH_LOCAL_BINARY : DSH_RUNNER_BINARY,
     outputMode: 'jsonl',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
       //   dsh 的 headless 命令面没有「指定模型」这个旗标。
       //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
-      const args: string[] = ['-y', packageName, '--profile', profile, '--json'];
+      //   （@since task_219：模型由**进程级端点配置**决定，见下面的 `--patch` 覆盖层。）
+      const args: string[] =
+        runner === 'local'
+          ? // 本地运行器：直接跑 PATH 上的 dsh ⇒ 去掉 npx 的 `-y <包名>` 两段。
+            ['--profile', profile]
+          : ['-y', packageName, '--profile', profile];
+      // 模型端点覆盖层（@since task_219）：紧跟在 `--profile <profile>` 后面 ——
+      //   dsh 的启动器旗标在前、app 旗标在后、任务文本是最后一个位置参数。
+      //   路径是**静态算出来的**（与 prepare 里落盘的是同一个路径）⇒ 不必回传路径。
+      if (options.dshModelEndpoint) {
+        args.push('--patch', path.join(patchDir, DSH_ENDPOINT_PATCH_FILE));
+      }
+      args.push('--json');
       // 会话 id 原样透传：dsh 的语义是「认领这个持久化 Session」（未知 id 是 dsh 自己的错）。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--session-id', sessionId);
@@ -203,6 +265,12 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     },
     parseLine: parseDshLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
+      // 模型端点覆盖层（@since task_219）：本单**唯一**的 IO 点 ——
+      //   落盘在专门的 IO 模块里（纯解析留在 dsh-endpoint.ts，adapter 保持纯函数）。
+      //   写失败 ⇒ 抛出去 ⇒ runtime 报 error{code:'spawn_failed'}（准备阶段失败），绝不假成功。
+      if (options.dshModelEndpoint) {
+        await ensureDshEndpointPatch({ patchDir, endpoint: options.dshModelEndpoint });
+      }
       if (!options.env) return spawnOptions;
       return { ...spawnOptions, env: { ...options.env, ...(spawnOptions.env ?? {}) } };
     },

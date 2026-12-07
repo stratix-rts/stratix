@@ -39,8 +39,19 @@
  * @since v3.41（task_078 / service-split A2）。
  */
 
-import { createNodeProcessFactory, createTransportFor } from '../../app/services/cli-transport';
-import type { CliAdapterOptions } from '../../app/services/cli-transport';
+import path from 'path';
+
+import {
+  createNodeProcessFactory,
+  createTransportFor,
+  parseDshModelEndpoint,
+  parseDshRunner,
+  DSH_MODEL_ENDPOINT_ENV_VAR,
+  DSH_RUNNER_ENV_VAR,
+  type CliAdapterOptions,
+  type DshModelEndpoint,
+  type DshRunner,
+} from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -144,6 +155,75 @@ export function createNodeCliTransportFactory(
 }
 
 // ============================================================================
+// service 侧 adapter 配置的来源（@since task_219）
+// ============================================================================
+
+/** service 侧 adapter 配置的来源（都可注入，便于单测）。 */
+export interface ServiceAdapterOptionsSources {
+  /** 缺省 process.env。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Stratix 数据目录；给了就把 dsh 覆盖层放在 `<dataDir>/dsh`。 */
+  readonly dataDir?: string;
+  readonly logger?: (line: string) => void;
+}
+
+/**
+ * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219，目前只有 dsh 一家）。
+ *
+ * 两个环境变量（都可选）：
+ *   - `STRATIX_DSH_MODEL_ENDPOINT` = 端点配置的 **JSON 串**（模型路由 / baseURL / api / apiKeyEnv …）；
+ *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）。
+ *
+ * 口径：
+ *   - 一个都没配 ⇒ 返回 `{}`（调用方拿到的参数与 task_219 之前**逐字相同**）；
+ *   - 端点配置**非法** ⇒ 告警 + **不配端点**（让 dsh 用出厂路由 ⇒ 没有 DeepSeek 凭据就如实
+ *     `MISSING_CREDENTIAL`，不吞错也不假装配好了）；
+ *   - 告警文案里**不许出现原始 JSON**（配置串里可能混着密钥 —— 解析器本身也不回显值）。
+ */
+export function resolveServiceAdapterOptions(
+  sources: ServiceAdapterOptionsSources = {}
+): CliAdapterOptions {
+  const env = sources.env ?? process.env;
+  const logger = sources.logger ?? (() => { /* 缺省静默 */ });
+  const result: {
+    dshRunner?: DshRunner;
+    dshModelEndpoint?: DshModelEndpoint;
+    dshPatchDir?: string;
+  } = {};
+
+  // —— 运行器（npx / local）——
+  const rawRunner = env[DSH_RUNNER_ENV_VAR];
+  if (rawRunner !== undefined && rawRunner.trim().length > 0) {
+    const parsed = parseDshRunner(rawRunner);
+    if (parsed.ok) {
+      result.dshRunner = parsed.runner;
+    } else {
+      logger(
+        `[task-execution] ${DSH_RUNNER_ENV_VAR} 配置无效，dsh 按缺省运行器（npx）运行：${parsed.error}`
+      );
+    }
+  }
+
+  // —— 模型端点（进程级；配了就经 --patch 覆盖层切默认模型）——
+  const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
+  if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
+    const parsed = parseDshModelEndpoint(rawEndpoint);
+    if (parsed.ok) {
+      result.dshModelEndpoint = parsed.endpoint;
+    } else {
+      logger(
+        `[task-execution] ${DSH_MODEL_ENDPOINT_ENV_VAR} 配置无效，dsh 按出厂路由运行：${parsed.error}`
+      );
+    }
+  }
+
+  // —— 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）——
+  if (sources.dataDir) result.dshPatchDir = path.join(sources.dataDir, 'dsh');
+
+  return result;
+}
+
+// ============================================================================
 // 执行环
 // ============================================================================
 
@@ -182,7 +262,14 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     getState: () => deps.store.getState(),
     resolveCharacter: deps.resolveCharacter,
     taskManager: deps.taskManager,
-    createTransport: deps.createTransport ?? createNodeCliTransportFactory({ logger: deps.logger }),
+    createTransport:
+      deps.createTransport ??
+      createNodeCliTransportFactory({
+        logger: deps.logger,
+        // service 进程环境里的进程级 adapter 配置（@since task_219：dsh 的模型端点 / 运行器）。
+        // 一个都没配 ⇒ 这里是 `{}` ⇒ adapter 参数与 task_219 之前逐字相同。
+        adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
+      }),
     persistTask: deps.persistTask,
     // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话（LITE 两事件）。
     sessions: deps.sessions,

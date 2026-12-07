@@ -27,7 +27,8 @@
     "scripts/lib/png-encode.ts",
     "scripts/generate-metadata.ts",
     "scripts/generate-lpc-attribution.ts",
-    "scripts/probe-lpc-composition.ts"
+    "scripts/probe-lpc-composition.ts",
+    "scripts/dsh-endpoint-smoke.ts"
   ],
   "exclude": [
     "node_modules",

@@ -116,6 +116,8 @@ export interface AdapterManifest {
 // ============================================================================
 
 const FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-217-01/';
+/** task_219 的 dsh 端点夹具目录（自声明路由 + 桩上游实测；@since task_219）。 */
+const DSH_ENDPOINT_FIXTURE_DIR = 'src/app/services/cli-transport/adapters/__fixtures__/task-219/';
 const PROBE_REPORT = 'reports/agent-compat/task-217-01/probe.json';
 const AGENT_MATRIX = 'docs/AGENT-MATRIX.md';
 const ADAPTERS_TEST = 'src/app/__tests__/cli-transport-adapters.test.ts';
@@ -125,6 +127,8 @@ const DSH_TEST = 'src/app/__tests__/cli-transport-dsh.test.ts';
 const probe = (fragment: string): string => `${PROBE_REPORT}#${fragment}`;
 /** 固定真实 fixture 引用。 */
 const fixture = (name: string): string => `${FIXTURE_DIR}${name}`;
+/** task_219 的 dsh 端点 fixture 引用（@since task_219）。 */
+const dshEndpointFixture = (name: string): string => `${DSH_ENDPOINT_FIXTURE_DIR}${name}`;
 
 // ============================================================================
 // 静态证据表（每家一份；本机事实字段缺省 unknown，由探测读回填充）
@@ -342,7 +346,7 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
     auth: {
       status: 'unknown',
       value: null,
-      note: `${AUTH_UNPROBED_NOTE}。task_088 实测缺 key 时 turn_end reason=error（MISSING_CREDENTIAL）——负向证据；正常认证链路未探测。`,
+      note: `${AUTH_UNPROBED_NOTE}。task_088 实测缺 key 时 turn_end reason=error（MISSING_CREDENTIAL）——负向证据；正常认证链路未探测。task_219：自声明路由下凭据按 apiKeyEnv 环境变量名解析，桩上游实测 Bearer 与变量值一致。`,
       evidence: [DSH_TEST],
     },
     installSource: {
@@ -373,7 +377,14 @@ export const ADAPTER_MANIFEST_EVIDENCE: Readonly<Record<BuiltinAgentKind, Adapte
         evidence: [DSH_TEST, AGENT_MATRIX],
       },
       vision: { status: 'unknown', note: '未探测，无文档线索。' },
-      model: { status: 'unknown', note: '无模型归属证据（测试样例只见 provider 路由缺 key 报错，不含模型字段）。' },
+      model: {
+        status: 'verified',
+        note: '自声明路由下模型归属由配置确立：桩上游收到的请求体 model 与配置一致（task_219 夹具）。',
+        evidence: [
+          dshEndpointFixture('dsh-0.2.2-rc.5-openai-gateway.jsonl'),
+          dshEndpointFixture('dsh-0.2.2-rc.5-openai-gateway-requests.json'),
+        ],
+      },
     },
   },
   minimax: {
