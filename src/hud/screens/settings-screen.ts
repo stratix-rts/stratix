@@ -22,6 +22,8 @@
  *     旧 STRATIX_CONTEXT_TOGGLE_KEY 只供组合根首次启动迁移，本屏不读、不写它。
  *   - 模型与副驾：非敏感配置同样落后端；Key 只经端口进入系统凭据服务，密码框不回显。
  *   - 危险区：破坏性动作，一律两步确认（先点按钮 → 弹确认框 → 再点确认）才发命令。
+ *   - 轻引导（三步）标记：@since task_212_02 唯一真相在 service 的 dataDir（后端偏好）。
+ *     本屏**不读不写**它，只在偏好组末尾留一个「重看」入口（经回调叫组合根重走三步）。
  *
  * 历史说明：task_116 曾把四个偏好统一写 localStorage；task_180 只拆出跨进程上下文开关，
  * 其余三行保持原路径，避免把纯展示偏好无差别搬进后端。
@@ -111,6 +113,11 @@ export type SettingsScreenDeps = Pick<HudBusAdapter, 'dispatch' | 'subscribe'> &
     readonly copilotAgents?: import('./copilot-agent-port').CopilotAgentPort | null;
     /** 上下文与模型的后端唯一真相源。 */
     readonly backendPreferences?: BackendPreferencesPort | null;
+    /**
+     * 「重看轻引导」的落地面（@since task_212_02）：组合根经 main-screen → mountSettingsScreen 透传，
+     * 实际做的是 `tour.start({ force: true })`。缺席 = 该行的「重看」不给可点按钮（假按钮禁令）。
+     */
+    readonly onReplayOnboardingTour?: () => void;
   };
 
 // ============================================================================
@@ -404,7 +411,9 @@ export function defineSettingsScreen(): typeof HTMLElement {
     refresh(): void {
       const detected = (this._state?.detectedAgents ?? [])
         .map((agent) => `${agent.kind}:${agent.installed}:${agent.status}`).join('|');
-      const key = `${settingsSignature(this._contextEnabled)}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${this._contextLoaded}:${this._contextSaving}:${this._contextNotice ?? ''}|${this._model.status}:${this._modelNotice ?? ''}|${detected}`;
+      // 「重看轻引导」行按回调在不在渲染（task_212_02）：adapter 换了（有 → 没有 / 没有 → 有）也要跟着重画。
+      const replayTour = this._adapter?.onReplayOnboardingTour ? 1 : 0;
+      const key = `${settingsSignature(this._contextEnabled)}|${this.currentThemeId}|${this._copilotCurrent}:${this._copilotLoaded}:${this._copilotSaving}:${this._copilotNotice ?? ''}|${this._contextLoaded}:${this._contextSaving}:${this._contextNotice ?? ''}|${this._model.status}:${this._modelNotice ?? ''}|${detected}|${replayTour}`;
       if (key === this._lastRenderKey) return;
       this._lastRenderKey = key;
       this.renderBody();
@@ -842,6 +851,14 @@ export function defineSettingsScreen(): typeof HTMLElement {
         return;
       }
 
+      // 重看轻引导（@since task_212_02）：回调缺席时按钮本就是禁用的（见 renderOnboardingTourRow）；
+      //   这里只认「有回调且没禁用」—— 否则什么都不做（不发命令、不假装）。
+      const replayTour = target.closest<HTMLButtonElement>('button[data-role="replay-onboarding-tour"]');
+      if (replayTour) {
+        if (!replayTour.disabled) this._adapter?.onReplayOnboardingTour?.();
+        return;
+      }
+
       // 自定义 agent 注册移除（@since v3.32，task_056）：一行一按钮，直接移（向导/设置两个入口同语义）。
       const customRemove = target.closest<HTMLElement>('button[data-custom-remove]');
       if (customRemove) {
@@ -1226,8 +1243,32 @@ export function defineSettingsScreen(): typeof HTMLElement {
         <div class="group" data-group="preferences">
           <div class="group-name">偏好</div>
           ${rows}
+          ${this.renderOnboardingTourRow()}
         </div>
       `;
+    }
+
+    /**
+     * 「轻引导」行（@since task_212_02）：偏好组四行之后追加的一行 —— 右侧「重看」把三步指路重走一遍。
+     *   标记的真相源在后端偏好，本屏不读不写它，只经回调叫组合根 `tour.start({ force: true })`。
+     *   回调缺席（宿主没接）⇒ **行还在、按钮禁用并在 title 里说明原因** —— 二选一里取这一条，
+     *   沿用危险区的假按钮禁令口径（一个点了没反应的按钮比没有按钮更糟；行留着让「有这个功能」可见）。
+     *   不进 PREFERENCE_ROWS：那一表是「带存储键的开关」，本行没有可存的值。
+     */
+    private renderOnboardingTourRow(): string {
+      const ctl = this._adapter?.onReplayOnboardingTour
+        ? `<button type="button" class="ctl" data-role="replay-onboarding-tour">重看</button>`
+        : `<button type="button" class="ctl" data-role="replay-onboarding-tour" disabled
+             title="此处未接入轻引导，暂不能重看">重看</button>`;
+      return `
+          <div class="row" data-role="onboarding-tour-row">
+            <div class="row-text">
+              <span class="row-label">轻引导</span>
+              <span class="row-hint">三步指路：命令行 → 新建角色 → 看战场态势</span>
+            </div>
+            <div class="row-ctl">${ctl}</div>
+          </div>
+        `;
     }
 
     /**
@@ -1285,9 +1326,33 @@ function isDangerActionId(value: string | null): value is DangerActionId {
 }
 
 /**
+ * 把组合根经 options 传进来的「重看轻引导」回调并进 deps（@since task_212_02）。
+ * why 不用对象展开（`{ ...deps, onReplayOnboardingTour }`）：deps.themeId 是**活的 getter**
+ *   （皮肤切换后高亮要跟着变），展开会把当前值拍成快照 —— 高亮停在挂载那一刻的皮肤上。
+ *   按属性描述符原样搬（getter 仍是 getter），只多加一个自有属性；deps 本身一个字不改。
+ *   前提（已核）：deps 的能力都是**自有属性** —— 生产是 createHudBusAdapter 返回的对象字面量
+ *   （themeId 是自有 getter），测试夹具是对象字面量；原型上没有需要搬的东西。
+ */
+function withOnboardingReplay(
+  deps: SettingsScreenDeps,
+  onReplayOnboardingTour: (() => void) | undefined
+): SettingsScreenDeps {
+  if (!onReplayOnboardingTour) return deps;
+  const merged = Object.create(Object.getPrototypeOf(deps)) as SettingsScreenDeps;
+  Object.defineProperties(merged, {
+    ...Object.getOwnPropertyDescriptors(deps),
+    onReplayOnboardingTour: {
+      value: onReplayOnboardingTour, enumerable: true, writable: true, configurable: true,
+    },
+  });
+  return merged;
+}
+
+/**
  * 挂载工厂：本仓库屏 / 面板的统一装配口径（与 mountMissionConfirm 一致）——
  *   建元素、注入 adapter、挂进容器，返回 unmount 闭包。
  *   options.occlusion：危险区确认框登记进遮挡栈用（ESC 只关栈顶 —— 不连带关设置屏）。
+ *   options.onReplayOnboardingTour（@since task_212_02）：「重看轻引导」的落地面，并进给组件的 deps。
  */
 export function mountSettingsScreen(
   deps: SettingsScreenDeps,
@@ -1295,11 +1360,12 @@ export function mountSettingsScreen(
   options: {
     readonly customAgents?: CustomAgentsPort | null;
     readonly occlusion?: OcclusionController | null;
+    readonly onReplayOnboardingTour?: () => void;
   } = {}
 ): () => void {
   defineSettingsScreen();
   const element = document.createElement(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement;
-  element.adapter = deps;
+  element.adapter = withOnboardingReplay(deps, options.onReplayOnboardingTour);
   element.occlusion = options.occlusion ?? null;
   if (options.customAgents) element.customAgents = options.customAgents;
   host.appendChild(element);

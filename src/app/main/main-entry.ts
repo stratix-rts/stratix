@@ -148,7 +148,13 @@ import {
 } from '../../hud/components/new-task-dialog/new-task-dialog';
 // 轻引导三步（@since v3.8，task_139）：首开时指一下「从哪开始」（命令行 → 建角色 → 看态势）。
 // 与首启向导分工：向导管建档流程，本组件管三句话指路（两层叠着会互相挡 —— 下面等向导走完）。
-import { mountOnboardingTour } from '../../hud/components/onboarding-tour/onboarding-tour';
+// @since task_212_02：组件增后端窄口（backend / start({ force }) / setDone）与旧 localStorage 键导出。
+import {
+  mountOnboardingTour,
+  ONBOARDING_TOUR_DONE_KEY,
+  type OnboardingTourBackend,
+  type StratOnboardingTourElement,
+} from '../../hud/components/onboarding-tour/onboarding-tour';
 import { ONBOARDING_TOUR_STEPS } from '../../hud/components/onboarding-tour/onboarding-tour-catalog';
 // 当日回放（@since v3.3，task_082）：底栏时间轴 scrubber + 左上角时间戳角标 + 战场重演。
 //   数据流：读取口（app/services/day-replay.ts 读 service 的只读 REST）→ 回放控制器
@@ -184,6 +190,9 @@ import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
 import { mountAtlasScreen, ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/screens/atlas-screen';
+// 轻引导的启动判定按端口类型取读口 / 写口（@since task_212_02）：端口上两个方法是**可选**的，
+//   非 service 拓扑缺席 ⇒ 直接按「后端读不到」走（生产客户端必实现，见 backend-preferences-client.ts）。
+import type { BackendPreferencesPort } from '../../hud/screens/backend-preferences-port';
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
 import { createMainScreen } from '../../hud/screens/main-screen';
@@ -369,6 +378,8 @@ import {
 // 输入焦点探针（@since v3.3，task_217 / IX-04）：DOM 侧的事实（world 零 DOM，判在 app 层）。
 import { hasInputFocus } from './input-focus';
 import { createOnboardingHost } from './onboarding-host';
+// 轻引导启动判定与编排（@since task_212_02）：后端说没说到 / 老用户 / 旧标记迁移 → start 还是 setDone。
+import { launchOnboardingTour, type TourLaunchOutcome } from './onboarding-tour-launch';
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -965,6 +976,9 @@ async function boot(): Promise<void> {
     getInstanceId: () => scopeOf(worldStore.getState().activeInstanceId),
   });
 
+  // 轻引导「重看」入口（@since task_212_02）：设置屏的回调要经 main-screen 透传，而轻引导在
+  //   **下方**（「轻引导三步」段）才挂载 —— 这里先前置声明，挂载后赋值；回调点击时才求值。
+  let tour: StratOnboardingTourElement | null = null;
   const screen = createMainScreen(adapter, {
     // task_185/186：四列看板与演示回放共用同一台 service；不接 core 任务写 API，
     // 自循环 halt 由 client 的专用 evaluation/halt 端口承担。
@@ -1005,6 +1019,8 @@ async function boot(): Promise<void> {
     // task_154：顶栏「+ 角色」一级入口 → 既有建档向导（与战场空态 CTA / ⌘K 同一条路）。
     //   openCharacterWizard 是前向闭包（向导在下面才创建），这里只捕获引用 —— 点击时才求值。
     onCreateCharacter: () => openCharacterWizard(),
+    // task_212_02：设置屏偏好组末行「重看」→ 轻引导从第一步重走（force 跳过「已走过」判断）。
+    onReplayOnboardingTour: () => tour?.start({ force: true }),
   });
   const unmountScreen = screen.mount(hudRoot);
   const unmountAdapter = adapter.mount();
@@ -1673,7 +1689,48 @@ async function boot(): Promise<void> {
   // 首开指路：命令行 → 建角色 → 看态势。走完 / 跳过都写一次性标记（组件自己管）。
   // why 要等首启向导（重流程那套）走完再上：两层都是全屏覆盖，叠着会互相挡 ——
   //   向导在时轮询等它消失，最多等 15 秒（超时也上，别让引导永远等不到）。
-  const tour = mountOnboardingTour(hudRoot, { steps: ONBOARDING_TOUR_STEPS });
+  //
+  // ★ 一次性标记的真相源 = 后端偏好（@since task_212_02；service 的 dataDir，走 task_212_01 的端口）：
+  //   换端口 / 换浏览器 / 清缓存不再重弹；老用户（有历史任务）不自动弹；设置屏可「重看」。
+  //   · 后端读得到 ⇒ 按后端说的办（判定是纯函数 onboarding-tour-launch.ts，这里只接线）：
+  //       已走过 → setDone；老用户 → 落 true + setDone；旧 localStorage 标记 → 一次性搬上后端；
+  //       真·新用户 → start。
+  //   · 后端读不到（离线 / 非 service 拓扑 / 请求失败 / 超时）⇒ **整条链**退回旧的 localStorage
+  //     口径：弹不弹按组件自己的 isDone()，收场也写 localStorage —— 与 task_139 的行为逐字一致，
+  //     且绝不因为等后端而让引导不出现（等后端有 3 秒上限）。
+  //   分支怎么走全在 onboarding-tour-launch.ts（launchOnboardingTour，可脱离 DOM 测试）；这里只接端口。
+  const TOUR_BACKEND_TIMEOUT_MS = 3000;
+  const tourPort: BackendPreferencesPort = backendPreferences;
+  const loadTourState = tourPort.getOnboarding?.bind(tourPort);
+  const saveTourState = tourPort.setOnboardingDone?.bind(tourPort);
+  // 端口在 ⇒ 两件事：① 给编排的读口 / 写口；② 给组件的后端窄口（load / save 包一层 async ——
+  //   端口同步抛错也变成 rejection，不把异常**同步**抛进组件）。端口缺席 ⇒ 两处都不给（非 service 拓扑）。
+  const tourLoad = loadTourState ? async () => loadTourState() : undefined;
+  const tourSave = saveTourState ? async (done: boolean) => saveTourState(done) : undefined;
+  const tourBackend: OnboardingTourBackend | undefined =
+    tourLoad && tourSave ? { load: tourLoad, save: tourSave } : undefined;
+  const tourElement = mountOnboardingTour(hudRoot, {
+    steps: ONBOARDING_TOUR_STEPS,
+    backend: tourBackend,
+  });
+  tour = tourElement;
+  // 旧 localStorage 标记是否为 '1'（读不到按 false —— 与组件的 isDone() 同一判据）。
+  const legacyTourDone = (): boolean => {
+    try { return globalThis.localStorage?.getItem(ONBOARDING_TOUR_DONE_KEY) === '1'; } catch { return false; }
+  };
+  // 已卸载：启动判定是异步的（等后端 ≤3 秒），卸载后迟到的判定不再碰组件。
+  let tourDisposed = false;
+  /** 轮询到点后的启动：把端口 / 旧键读写 / 组件本体交给编排（分支在 launchOnboardingTour）。 */
+  const launchTour = (): Promise<TourLaunchOutcome> => launchOnboardingTour({
+    ...(tourLoad && tourSave ? { load: tourLoad, save: tourSave } : {}),
+    legacyDone: legacyTourDone,
+    // 搬成功了才清旧键；清不掉不影响后端真相（下次仍按后端说的办）。
+    clearLegacy: () => {
+      try { globalThis.localStorage?.removeItem(ONBOARDING_TOUR_DONE_KEY); } catch { /* 见上。 */ }
+    },
+    tour: tourElement,
+    isDisposed: () => tourDisposed,
+  }, TOUR_BACKEND_TIMEOUT_MS);
   let tourWaitTicks = 0;
   let tourTimer: number | null = window.setTimeout(function waitForWizard(): void {
     tourTimer = null;
@@ -1682,7 +1739,7 @@ async function boot(): Promise<void> {
       tourTimer = window.setTimeout(waitForWizard, 500);
       return;
     }
-    tour.start();
+    void launchTour();
   }, 800);
 
   // ===== 启动恢复（@since v3.12，task_033）=====
@@ -2168,11 +2225,13 @@ async function boot(): Promise<void> {
       // 战场空态覆盖层（task_136）：退总线订阅 + 卸覆盖层（与上面同一卸载纪律）。
       unmountBattlefieldEmpty();
       // 轻引导三步（task_139）：停等向导的定时器 + 卸覆盖层（不留悬垂定时器）。
+      // @since task_212_02：启动判定是异步的（等后端 ≤3 秒）—— 先标记已卸，迟到的判定不再碰组件。
+      tourDisposed = true;
       if (tourTimer !== null) {
         window.clearTimeout(tourTimer);
         tourTimer = null;
       }
-      tour.unmount();
+      tourElement.unmount();
       // 快捷键（task_058）：退 window keydown 监听 + 关浮层 + 卸宿主（同卸载纪律）。
       unmountShortcuts();
       // ⌘K 命令面板（task_150）：退 window keydown 监听 + 卸宿主 + 注销宿主动作。

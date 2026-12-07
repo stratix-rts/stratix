@@ -226,6 +226,11 @@ export interface MainScreenOptions {
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
    */
   readonly onCreateCharacter?: (() => void) | null;
+  /**
+   * 设置屏「重看轻引导」的落地面（@since task_212_02）—— 原样透传给设置屏偏好组末行。
+   *   缺省 = 没注入 → 该行的「重看」不给可点按钮（设置屏自己的假按钮禁令），不留死按钮。
+   */
+  readonly onReplayOnboardingTour?: () => void;
   /** RTS 顶栏统一搜索；组合根注入 world 的项目总览只读投影与统一焦点协调器。 */
   readonly focusSearch?: MainScreenFocusSearchOptions;
 }
@@ -246,6 +251,16 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
     let unsubscribeTheme: (() => void) | null = null;
     /** core 订阅闭包（订阅 WorldState.currentScreen 变化）；只在 mount 期间存在。 */
     let unsubscribeState: (() => void) | null = null;
+    /**
+     * 「重看轻引导」的中转标志（@since task_212_02 R3）。
+     *   why 需要中转：设置屏一进来就把主屏布局拆了（`rootEl.innerHTML = ''`），
+     *   三步的目标（命令行面板 / 顶栏「更多」/ 新建角色按钮）那时不在 DOM 里 ——
+     *   真机表现是聚光框 0×0、气泡退回居中。**小地图**挂在宿主上（组合根管的），
+     *   所以第三步还能指到 —— 于是出现「前两步空框、第三步正常」的半吊子现象。
+     *   做法：设置屏点「重看」⇒ 置位 + 发「回主屏」那条命令 ⇒ 等主屏布局回来
+     *   （renderMain 走完）再真正开走三步。本屏卸载时清掉（不留悬垂的重看）。
+     */
+    let replayTourWhenMain = false;
 
     /**
      * 本屏**自有子树**（样式表 + .hud-root 根节点）—— 挂在宿主下，但**不接管宿主本身**。
@@ -387,6 +402,14 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         panelMounts.unmount();
         // 这里不置空 rootEl —— renderMain 自身会立刻重写（rootEl 是本屏自有的那块）。
       };
+
+      // 「重看轻引导」的消费点（@since task_212_02 R3）：主屏布局与各挂载都回来了 ——
+      //   三步的目标此刻都在 DOM 里 → 这时候开走才是真的「圈得到」。
+      //   先清标志再回调（回调里可能再次触发本屏渲染 —— 不能重入）。
+      if (replayTourWhenMain) {
+        replayTourWhenMain = false;
+        options.onReplayOnboardingTour?.();
+      }
     };
 
     const renderSettings = (): void => {
@@ -418,6 +441,17 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         //   全屏弹窗模式（遮罩 + 居中面板 + ESC/点遮罩双关闭），需登记进遮挡栈 ——
         //   否则 ESC 会把设置页一起关掉（栈顶即当前模态）。
         occlusion: options.occlusion ?? null,
+        // 重看轻引导（@since task_212_02 R3）：不再是「原样透传、点了就开」——
+        //   设置屏开着时主屏布局已被拆掉，三步目标不在 DOM 里（聚光框 0×0）。
+        //   改为「先回主屏」：置标志 + 发**同一条**「回主屏」命令（与返回/ESC/点遮罩一致），
+        //   等主屏布局回来后由 renderMain 消费标志、再真正开走三步。
+        //   回调缺席 ⇒ 传 undefined —— 设置屏那一行照旧是禁用态（不造死按钮）。
+        onReplayOnboardingTour: options.onReplayOnboardingTour
+          ? (): void => {
+            replayTourWhenMain = true;
+            adapter.dispatch({ type: 'ui.navigate', screen: 'main' });
+          }
+          : undefined,
       });
       unmountSubScreen = () => {
         unmountSettings();
@@ -485,6 +519,8 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       unmountMain = null;
       unmountSubScreen?.();
       unmountSubScreen = null;
+      // 标志随本屏一起清掉：屏没了就没有「回头开引导」这回事（不留悬垂的重看）。
+      replayTourWhenMain = false;
       dropSubHost();
       // ★ 只卸本屏自己的两个节点 —— **不清 host.innerHTML**：
       //   宿主里还有组合根挂的覆盖层（小地图 / 事件轨 / toast / 聊天抽屉 / 快捷键帮助），
