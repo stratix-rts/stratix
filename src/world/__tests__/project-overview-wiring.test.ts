@@ -29,12 +29,13 @@ test('标记层在状态重放前装配，并在 shutdown 回收', () => {
 });
 
 test('顶栏与 ESC 的公共全景路径显示标记；细节镜头路径隐藏', () => {
-  expect(method('private cameraHome(durationMs: number): void {')).toContain('this.projectOverviewLayer.setVisible(true)');
-  expect(method('private cameraHomeNow(): void {')).toContain('this.projectOverviewLayer.setVisible(true)');
-  expect(method('private tweenCameraTo(')).toContain('this.projectOverviewLayer.setVisible(false)');
-  expect(method('syncCameraCenter(x: number, y: number): void {')).toContain('this.projectOverviewLayer.setVisible(false)');
-  expect(method('private applyPanDelta(dx: number, dy: number): void {')).toContain('this.projectOverviewLayer.setVisible(false)');
-  expect(method('private frameFirstTaskRegion(')).toContain('this.projectOverviewLayer.setVisible(false)');
+  expect(method('private cameraHome(durationMs: number): void {')).toContain('this.setProjectOverviewVisible(true)');
+  expect(method('private cameraHomeNow(): void {')).toContain('this.setProjectOverviewVisible(true)');
+  expect(method('private tweenCameraTo(')).toContain('this.setProjectOverviewVisible(false)');
+  expect(method('syncCameraCenter(x: number, y: number): void {')).toContain('this.setProjectOverviewVisible(false)');
+  expect(method('private applyPanDelta(dx: number, dy: number): void {')).toContain('this.setProjectOverviewVisible(false)');
+  expect(method('private frameFirstTaskRegion(')).toContain('this.setProjectOverviewVisible(false)');
+  expect(method('private setProjectOverviewVisible(visible: boolean): void {')).toContain('this.projectOverviewLayer.setVisible(visible)');
 });
 
 test('状态同步只更新标记，不读或写相机', () => {

@@ -1,10 +1,12 @@
 import {
   ATLAS_ACTIVITY_WINDOW_MS,
+  atlasAnomalyLabels,
   buildAtlasProjection,
   countAtlasUnitStatuses,
   projectAtlasInstance,
   summarizeAtlasUnits,
   type AtlasInstanceProjectionInput,
+  type AtlasInstanceSummary,
 } from '../project/atlas-projection';
 import { countActiveTasks, countQueuedTasks } from '../project/instance-display';
 import type {
@@ -339,5 +341,83 @@ describe('Atlas 投影扩字段：排队数与单位五型计数（task_223 / S3
     expect(weighted).toEqual({ idle: 2, executing: 1, failed: 0, completed: 0, offline: 0 });
     expect(Object.isFrozen(weighted)).toBe(true);
     expect(countAtlasUnitStatuses([])).toEqual({ idle: 0, executing: 0, failed: 0, completed: 0, offline: 0 });
+  });
+});
+
+describe('异常分项文案 atlasAnomalyLabels（task_223 / S4a）', () => {
+  /** 手写一份**可变**的异常位（故意不冻结：要证明函数不改入参）。 */
+  function flags(patch: Partial<AtlasInstanceSummary['anomalies']> = {}): AtlasInstanceSummary['anomalies'] {
+    return { directoryMissing: false, serviceError: false, pendingApproval: false, ...patch };
+  }
+  /** 只带 Pick 的两个字段就能用（不需要完整摘要）。 */
+  const labelsOf = (
+    anomalies: AtlasInstanceSummary['anomalies'],
+    directoryMissing = anomalies.directoryMissing,
+  ): readonly string[] => atlasAnomalyLabels({ anomalies, directoryMissing });
+
+  it('三项同真 ⇒ 三条按序：目录丢失 → 服务异常 → 待审批（摘要来自真实的 projectAtlasInstance）；结果冻结', () => {
+    const summary = projectAtlasInstance(input({
+      directoryMissing: true,
+      serviceError: true,
+      entities: {
+        units: [],
+        tasks: [task({ id: 'a_1', status: 'awaiting_approval', endedAt: null })],
+        sessions: [],
+      },
+    }));
+    expect(summary.anomalies).toEqual({ directoryMissing: true, serviceError: true, pendingApproval: true });
+    expect(summary.hasAnomaly).toBe(true);
+
+    const labels = atlasAnomalyLabels(summary);
+    expect(labels).toEqual(['目录丢失', '服务异常', '待审批']);
+    expect(Object.isFrozen(labels)).toBe(true);
+  });
+
+  it('全假 ⇒ [] 且冻结', () => {
+    const summary = projectAtlasInstance(input());
+    expect(summary.hasAnomaly).toBe(false);
+
+    const labels = atlasAnomalyLabels(summary);
+    expect(labels).toEqual([]);
+    expect(Object.isFrozen(labels)).toBe(true);
+  });
+
+  it('只缺目录 ⇒ 只有「目录丢失」（服务异常 / 待审批不占位）；显式探测与注册表 missing 快照都落成这一条', () => {
+    // 实时路径探测结果
+    expect(atlasAnomalyLabels(projectAtlasInstance(input({ directoryMissing: true })))).toEqual(['目录丢失']);
+    // 注册表里的 missing 快照（没传显式探测时的回落）
+    expect(atlasAnomalyLabels(projectAtlasInstance(input({ instance: instance({ missing: true }) })))).toEqual(['目录丢失']);
+    expect(labelsOf(flags({ directoryMissing: true }), true)).toEqual(['目录丢失']);
+  });
+
+  it('单项 / 双项也按固定顺序，不随哪几位为真而变', () => {
+    expect(labelsOf(flags({ serviceError: true }))).toEqual(['服务异常']);
+    expect(labelsOf(flags({ pendingApproval: true }))).toEqual(['待审批']);
+    expect(labelsOf(flags({ pendingApproval: true, serviceError: true }))).toEqual(['服务异常', '待审批']);
+    expect(labelsOf(flags({ directoryMissing: true, pendingApproval: true }), true)).toEqual(['目录丢失', '待审批']);
+  });
+
+  it('只认严格的 === true：缺省 / 真值但不是布尔 true 的脏位都不算异常（不拿真值判断把脏数据写成「异常」）', () => {
+    // 真值、但不是布尔 true —— 真值判断会把它们写成异常
+    expect(labelsOf(flags({ serviceError: 1 as unknown as boolean }))).toEqual([]);
+    expect(labelsOf(flags({ pendingApproval: 'true' as unknown as boolean }))).toEqual([]);
+    expect(labelsOf(flags(), 1 as unknown as boolean)).toEqual([]);
+    // 缺省位
+    expect(labelsOf(flags({ serviceError: undefined as unknown as boolean }))).toEqual([]);
+  });
+
+  it('纯函数：入参没有被改（深比较调用前后相等）', () => {
+    const summary = { anomalies: flags({ serviceError: true }), directoryMissing: true };
+    const before = JSON.parse(JSON.stringify(summary));
+    // 夹具是可变对象 —— 入参本身没被冻结，「函数没去改它」才证明得了
+    expect(Object.isFrozen(summary)).toBe(false);
+    expect(Object.isFrozen(summary.anomalies)).toBe(false);
+
+    const labels = atlasAnomalyLabels(summary);
+
+    expect(labels).toEqual(['目录丢失', '服务异常']);
+    expect(summary).toEqual(before);
+    expect(Object.isFrozen(summary)).toBe(false);
+    expect(Object.isFrozen(summary.anomalies)).toBe(false);
   });
 });

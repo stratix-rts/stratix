@@ -11,6 +11,8 @@
  *     —— 小地图点击/拖拽的跳转指令，场景把相机对中到目标世界点；
  *   - core/bus 的 world 通道上的 camera.overview（task_239_01，转发到 syncCameraOverview，
  *     顶栏「返回全局」= 当前画布缩小到全景，不退出副本）；
+ *   - core/bus 的 world 通道上的 camera.exit-overview（task_224 / S2a，转发到 syncCameraExitOverview，
+ *     总览态「返回战场」= 离开全局总览回战场，不退出副本、不改任何状态）；
  *   - core/bus 的 world 通道上的 camera.shake（@since v3.3，task_080，转发到 syncCameraShake，
  *     里程碑大字落下时的一记小震）
  *   - core/bus 的 world 通道上的 unit.speaking（@since v3.37，task_062，转发到 syncUnitSpeaking，
@@ -37,10 +39,11 @@
  *   - 浏览器指针输入（按下 / 移动 / 松开 / 滚轮）+ 键盘 ESC（@since v3.3，task_079：回全景；
  *     @since v3.3 task_217 / IX-04：ESC 的归属链 = 仪式 > 输入焦点 > 画布 ——
  *     聊天框里打字时画布让路，见 keyboard-priority.ts）。
- * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / camera.moved），
- *   经桥接层发回 core。
+ * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / camera.moved /
+ *   camera.viewmode），经桥接层发回 core。
  * 镜头编排（@since v3.3，task_079）：拖拽平移带**橡皮筋回弹**（拉出边界 → 松手弹回）；
- *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 回全景
+ *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 两态切换
+ *   （@since task_224 / S2a：总览态回战场、战场态回全景；此前恒为回全景）
  *   （@since v3.3，task_217 / IX-04：ESC 先过归属链 —— 仪式在演就归仪式、输入框持焦就归输入框）；
  *   氛围彩蛋：每 30-60s 飘过一朵小云 + 真实时间 19-24 点背景格网微微变暖（都不发总线事件）。
  * RTS 操作语义（@since v3.21，task_045。血缘：交互口径移植 v2 StratixRTSGameScene 的
@@ -88,6 +91,7 @@ import {
 import type { PersonalityProfile } from '../../core/theme/personality';
 import type {
   Bounds,
+  CameraViewMode,
   CharacterTask,
   ClickMods,
   MissionView,
@@ -364,6 +368,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    */
   private taskPhaseSeen: Set<string> = new Set();
   private projectOverviewLayer: ProjectOverviewLayer | null = null;
+  /**
+   * 最近一次已广播的视图态（@since task_224 / S2a）—— 与项目标记层的实际可见性对账用：
+   * 只有真的翻转才发 camera.viewmode（没翻转什么都不发）。初值 = 战场态。
+   */
+  private lastViewMode: CameraViewMode = 'battlefield';
 
   private dragMode: DragMode = 'none';
   private dragStartScreen: Point = { x: 0, y: 0 };
@@ -715,7 +724,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 视口还没布局好 ⇒ 位姿算不出来 ⇒ 不消耗这次机会，等下一批数据再取景。
     if (!pose) return;
     this.taskRegionFraming.commit();
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+    this.setProjectOverviewVisible(false);
     this.view.apply(pose);
     // 位姿上报：小地图的视口框得跟上这次取景。
     // why 要显式补发：onChange 的 camera.moved 可能落在桥接层的合并窗口（120ms）里被吞掉
@@ -734,8 +743,33 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.refreshNameplate();
   }
 
+  /**
+   * 项目标记可见性的**唯一写口**（@since task_224 / S2a）：改完立刻对账视图态 ——
+   * 场景里任何一处要显示 / 隐藏项目标记都只能走这里，不许绕过去直接调标记层的 setVisible
+   * （绕过去 HUD 就会停在错的态上）。本方法不决定显不显示，只负责「改 + 对账」。
+   */
+  private setProjectOverviewVisible(visible: boolean): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(visible);
+    this.emitCameraViewMode();
+  }
+
+  /**
+   * 总览 / 战场翻转时经桥接层广播 camera.viewmode（@since task_224 / S2a）；没翻转什么都不发。
+   * 态的定义 = 项目标记层此刻可不可见（可见 = 总览态，不可见 = 战场态）；
+   * 真相在世界层，core 状态机不消费这条事件（不写 WorldState）。
+   */
+  private emitCameraViewMode(): void {
+    const mode: CameraViewMode = this.projectOverviewLayer?.visible === true ? 'overview' : 'battlefield';
+    if (mode === this.lastViewMode) return;
+    this.lastViewMode = mode;
+    this.bridge.cameraViewMode(mode);
+  }
+
   syncProjectOverview(items: readonly ProjectOverviewItem[]): void {
     if (this.projectOverviewLayer) this.projectOverviewLayer.sync(items);
+    // 视图态对账（task_224 / S2a）：标记清单本身不改变态，但这是标记层被驱动的时点之一 ——
+    // 末尾统一补一次，保证 HUD 听到的态与标记层的实际可见性一致（没翻转什么都不发）。
+    this.emitCameraViewMode();
   }
 
   /**
@@ -829,7 +863,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * 小地图视口框才不会停在倒数第二帧。
    */
   syncCameraCenter(x: number, y: number): void {
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+    this.setProjectOverviewVisible(false);
     this.view.apply({ center: { x, y }, zoom: this.view.current.zoom });
     this.scheduleCameraFlush();
   }
@@ -840,6 +874,31 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.view.clearOvershoot();
     this.rubberOffset = { x: 0, y: 0 };
     this.cameraHome(CAMERA_METRICS.moveDurationMs);
+  }
+
+  /**
+   * 离开总览回战场（@since task_224 / S2a；由桥接层转发 world 通道的 camera.exit-overview）。
+   * 总览态下顶栏品牌位的「返回战场」与总览态下的 ESC 都走这里：收尾与 syncCameraOverview 同一组
+   * （解除跟随 / 导演让位 / 清橡皮筋），隐藏项目标记，再把镜头补间到战场。
+   * 落点**不伪造坐标**，照 syncDemoFocus 的回退链：任务建筑区的第一栋 → 第一个单位 → 世界中心；
+   * 不高亮建筑（那是演示聚焦的 affordance，syncDemoFocus 一字不动）。
+   * 只动镜头与项目标记的可见性，不退出项目、不改任何任务状态。
+   */
+  syncCameraExitOverview(): void {
+    this.releaseFollow();
+    this.releaseDirector();
+    this.view.clearOvershoot();
+    this.rubberOffset = { x: 0, y: 0 };
+    this.setProjectOverviewVisible(false);
+    const target: Point =
+      this.mapBuildings[0]
+      ?? this.units.list()[0]?.position
+      ?? {
+        x: DEFAULT_WORLD_BOUNDS.x + DEFAULT_WORLD_BOUNDS.width / 2,
+        y: DEFAULT_WORLD_BOUNDS.y + DEFAULT_WORLD_BOUNDS.height / 2,
+      };
+    this.tweenCameraTo({ center: target, zoom: CAMERA_METRICS.demoFocusZoom });
+    this.scheduleCameraFlush();
   }
 
   /**
@@ -1553,7 +1612,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.releaseFollow();
     // 手动优先（task_081）：导演让位，本次切换退出。
     this.releaseDirector();
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+    this.setProjectOverviewVisible(false);
     this.view.apply({ center: this.view.current.center, zoom });
     this.scheduleCameraFlush();
   }
@@ -1609,7 +1668,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   而相机位姿必须始终在边界内（上报 / 小地图视野框都按它算）。
    */
   private applyPanDelta(dx: number, dy: number): void {
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+    this.setProjectOverviewVisible(false);
     const desired = this.panDesired ?? { ...this.view.current.center };
     this.panDesired = { x: desired.x + dx, y: desired.y + dy };
     const zoom = this.view.current.zoom;
@@ -1691,7 +1750,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       now: () => this.time.now,
       tweenTo: (pose, durationMs) => this.tweenCameraTo(pose, durationMs),
       place: (pose) => {
-        if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+        this.setProjectOverviewVisible(false);
         this.view.apply(pose);
       },
       schedule: (ms, fn) => {
@@ -1712,7 +1771,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   中间帧也得落在边界内 —— 补间相机 scroll 会绕过钳制。
    */
   private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): Phaser.Tweens.Tween {
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(false);
+    this.setProjectOverviewVisible(false);
     this.cameraTween?.remove();
     const from = this.view.current;
     const lerp = (a: number, b: number, k: number): number => a + (b - a) * k;
@@ -1760,6 +1819,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     }
     // 输入焦点在输入框里 ⇒ 这次 ESC 归输入框：画布不动。
     if (owner === 'input') return;
+    // 总览态 ⇒ 回战场；战场态 ⇒ 回全景（task_224 / S2a：ESC 在两态之间切换）。
+    if (this.projectOverviewLayer?.visible === true) {
+      this.syncCameraExitOverview();
+      return;
+    }
     this.syncCameraOverview();
   }
 
@@ -1809,7 +1873,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   /** 相机归位（进副本仪式的正常收尾）：补间回 `overviewPose()`。 */
   private cameraHome(durationMs: number): void {
     this.tweenCameraTo(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS), durationMs);
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(true);
+    this.setProjectOverviewVisible(true);
   }
 
   /** 相机归位（进副本仪式被跳过）：**瞬跳**回 `overviewPose()`（跳到末态，不补间）。 */
@@ -1817,7 +1881,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.cameraTween?.remove();
     this.cameraTween = null;
     this.view.apply(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS));
-    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(true);
+    this.setProjectOverviewVisible(true);
   }
 
   /**

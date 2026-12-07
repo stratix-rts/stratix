@@ -133,6 +133,12 @@ function describe(event: WorldEvent): string {
       return `${event.type.padEnd(15)} ${Math.round(event.x)},${Math.round(event.y)}`;
     case 'camera.overview':
       return event.type;
+    // 离开总览（@since task_224 / S2a）：总览态「返回战场」的转发指令，与全景指令同一展示口径。
+    case 'camera.exit-overview':
+      return event.type;
+    // 视图态广播（@since task_224 / S2a）：场景在总览 / 战场翻转时发一次，看一眼此刻在哪一态。
+    case 'camera.viewmode':
+      return `${event.type.padEnd(18)} ${event.mode}`;
     // 镜头震动（@since v3.3，task_080）：里程碑大字的那记小震，看一眼时长与强度。
     case 'camera.shake':
       return `${event.type.padEnd(15)} ${event.durationMs}ms ×${event.intensity}`;

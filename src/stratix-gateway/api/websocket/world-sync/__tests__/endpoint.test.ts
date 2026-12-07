@@ -480,6 +480,21 @@ describe('world-sync 端点（task_082）', () => {
     ]);
   });
 
+  it('⑧ camera.exit-overview 下行到已注册客户端，载荷只有 type（@since task_224 / S2a）', async () => {
+    const { endpoint } = makeEndpoint();
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    emitWorldEvent({ type: 'camera.exit-overview' });
+    await flush();
+
+    const pushes = client.messagesOfType<EventPushMessage>('event.push');
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].event).toEqual({ type: 'camera.exit-overview' });
+    expect(Object.keys(pushes[0].event)).toEqual(['type']);
+  });
+
   it('⑦‴ 客户端发 event.push → 拒（方向反了：它是 service → 客户端方向）', () => {
     const { endpoint } = makeEndpoint();
     const { client, server } = createDuplexPair();

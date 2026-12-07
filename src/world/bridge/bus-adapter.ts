@@ -51,8 +51,8 @@
  */
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
-import { projectAtlasInstance } from '../../core/project/atlas-projection';
-import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
+import { atlasAnomalyLabels, projectAtlasInstance } from '../../core/project/atlas-projection';
+import type { AtlasUnitSummary, AtlasUnitStatus } from '../../core/project/atlas-projection';
 import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
 import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
@@ -60,6 +60,7 @@ import type { PersonalityProfile } from '../../core/theme/personality';
 import {
   DEFAULT_INSTANCE_ID,
   type Bounds,
+  type CameraViewMode,
   type CharacterTask,
   type ClickMods,
   type MissionView,
@@ -134,6 +135,17 @@ export interface ProjectOverviewItem {
    * completed / offline）。同上：当前副本现算，非当前副本 ⇒ null（未知）。
    */
   readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>> | null;
+  /**
+   * 该副本的单位摘要（五色口径 = summarizeAtlasUnits；@since task_223 / S4a）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.units`）；非当前副本的缓存摘要没有单位 ⇒ **null（未知）**，
+   * 不回落成空数组（空数组 = 「确实没有单位」，是另一种事实）。
+   */
+  readonly units: readonly AtlasUnitSummary[] | null;
+  /**
+   * 异常分项文案（atlasAnomalyLabels 的结果；@since task_223 / S4a）。当前副本现算；非当前副本的缓存摘要
+   * 只有汇总位 hasAnomaly、没有分项 ⇒ **null（未知）**，不回落成空数组、也不拿汇总位编造分项。
+   */
+  readonly anomalyLabels: readonly string[] | null;
   readonly hasAnomaly: boolean | null;
   readonly directoryMissing: boolean;
 }
@@ -165,6 +177,8 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
         activeTaskCount: summary.activeTaskCount,
         queuedTaskCount: summary.queuedTaskCount,
         unitStatusCounts: summary.unitStatusCounts,
+        units: summary.units,
+        anomalyLabels: atlasAnomalyLabels(summary),
         hasAnomaly: summary.hasAnomaly,
         directoryMissing: summary.directoryMissing,
       });
@@ -183,6 +197,9 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
       // 缓存摘要没有排队数 / 单位五型计数这两项 ⇒ 未知（null）；不拿 0 冒充「已知为零」。
       queuedTaskCount: null,
       unitStatusCounts: null,
+      // 缓存摘要同样没有单位明细、没有异常分项 ⇒ 未知（null）；不编造（空数组会被读成「确实没有」）。
+      units: null,
+      anomalyLabels: null,
       hasAnomaly: summary?.hasAnomaly ?? (directoryMissing ? true : null),
       directoryMissing,
     });
@@ -216,6 +233,12 @@ export interface WorldScenePort {
   syncCameraCenter?(x: number, y: number): void;
   /** 回到当前战场的全景；只动镜头，不改变项目或任务状态。 */
   syncCameraOverview?(): void;
+  /**
+   * 离开总览回战场（@since task_224 / S2a；world 通道上的 camera.exit-overview 转发进场景）
+   *   —— 总览态下顶栏品牌位的「返回战场」。可选成员：不实现不破编译（同 syncCameraOverview 惯例）。
+   *   只动镜头与项目标记的可见性，不改变项目或任务状态。
+   */
+  syncCameraExitOverview?(): void;
   /**
    * 镜头震动钩子（@since v3.3，task_080）：world 通道上的 camera.shake（HudCommand 同名命令
    *   经 core 钳制后的转发形态）转发进场景 —— 里程碑大字落下时的一记小震（Phaser 相机 shake）。
@@ -356,6 +379,13 @@ export interface WorldEventSink {
    */
   selectionBox(bounds: Bounds, hitUnitIds?: readonly string[], additive?: boolean): void;
   cameraMoved(center: Point, zoom: number): void;
+  /**
+   * 相机视图态上报（@since task_224 / S2a）：场景在「总览 / 战场」翻转时调本方法，
+   * 桥接层**直接**发 camera.viewmode —— 不走 cameraMoved 的合并窗口：翻转是低频离散事件，
+   * 吞掉一次 HUD 就会停在错的态上。消费者是 HUD（品牌位双态与读屏播报）；
+   * core 状态机不消费（相机与图层可见性的真相在世界层，不写 WorldState）。
+   */
+  cameraViewMode(mode: CameraViewMode): void;
   /** 补发被合并窗口吞掉的最后一次相机位姿（拖拽结束 / 滚轮停止时调用）。 */
   flushCamera(): void;
   /**
@@ -569,6 +599,10 @@ export function createWorldBridge(
       case 'camera.overview':
         port.syncCameraOverview?.();
         break;
+      // 离开总览（@since task_224 / S2a）：总览态品牌位「返回战场」→ 场景隐藏项目标记并回战场。
+      case 'camera.exit-overview':
+        port.syncCameraExitOverview?.();
+        break;
       // 镜头震动（task_080）：里程碑大字的那记小震 → 场景相机 shake（不改 scroll）。
       case 'camera.shake':
         port.syncCameraShake?.(event.durationMs, event.intensity);
@@ -678,6 +712,11 @@ export function createWorldBridge(
         return;
       }
       emitCamera(center, zoom);
+    },
+
+    cameraViewMode(mode: CameraViewMode): void {
+      if (destroyed) return;
+      emitWorldEvent({ type: 'camera.viewmode', mode });
     },
 
     flushCamera(): void {
