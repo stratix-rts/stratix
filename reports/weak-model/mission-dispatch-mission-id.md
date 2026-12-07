@@ -161,3 +161,14 @@ C-3 的 129-emoji 用例证明按**码点数**而非 UTF-16 单元计数；127/1
 - **id 存在性不在脚本职责内**：脚本按合同只做本地格式校验并原样透传；
   「这个 id 存不存在」由 MCP 侧裁决，脚本侧无对应断言（也**不该**有）。
 - 本单**没有新增依赖、没有改 lockfile**。
+
+---
+
+## 父会话复核（寻迹，2026-12-07 12:41–12:46）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`，3 个改动文件全在写范围内）、人工介入 0 次。通道 Claude Code（worker 自报模型标识见上）。派单 12:35:53 → 终态约 12:40，约 5 分钟。
+- Stratix 门禁实测（G2，专用实例 a1a2cab0）：三条验收命令退出码全 0（`test_stratix_dispatch.py` 34 条、`test_stratix_dispatch_wrapper.py` 11 条、`git diff --check`）。
+- 父会话实跑（集成分支 `autopilot/mission-dispatch-mission-id-final` = `origin/master a1a2cab0` + 单提交 `da625d01`）：两套 unittest 各 OK（34 + 11）；`assign --help` 能看到 `--mission-id`；`status --mission-id mission_x` ⇒ `--mission-id 只适用于 assign`、退出码 2；129 码点的 id ⇒ `不能超过 128 码点`、退出码 2（派单前拒收）；`git diff --check` 0；**全量 jest：492 套通过（1 套既有 skip）、7821 条通过、19 条既有 skip、0 失败**（本单只动 Python 脚本与其单测，TS 零改动，按门禁留证）。
+- 合同核对：A（`MAX_MISSION_ID_CODE_POINTS = 128`、`mission_id_text` 与 `title_text` 逐条同口径、argparse 可选参数、非 assign 拒收）✓；B（只在显式提供时放进请求体，其它参数与等待逻辑未动）✓；C（透传且其它字段不变 / 缺省不带键 / 非法值零副作用 / 非 assign 拒收 / help 文案）✓。
+- **真机验收（编组任务自动收尾）**：本单的任务 `task_1796618154059_10` 挂着 `mission_id = mission_1796617930506_135` 派出；任务 completed 的同一拍 `stratix_mission_status` 读回 `phase = done`、`task_totals = {total: 1, completed: 1}` —— 「挂 mission 的任务 completed 后该编组任务相位变为 done」在专用实例上成立。此时用的是 workspace 里的临时副本透传 `--mission-id`；本 PR 合并后真源自带该参数，副本即可删除。
+- **如实说明一个语义缺口**：编组任务在 worker 任务 completed 时就变 `done`，而父会话的复核与合并发生在其后 —— 也就是说「编组任务 done」不等于「已合并进 master」。本轮复核通过所以无碍；若复核不通过，按现行口径要另建「（R2 返修）」编组任务。队列里已有 mission_1796617843257_126（任务失败不应直接取消编组任务）在处理这一族语义。
