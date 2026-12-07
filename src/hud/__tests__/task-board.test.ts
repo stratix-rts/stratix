@@ -828,7 +828,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(countOf(harness.panel)).toBe('1');
   });
 
-  test('空态：没有 pending / draft 时计数 0、写「没有待办的编组任务」、没有行 / 展开按钮 / 说明', async () => {
+  test('空态：没有 pending / draft 时计数 0、写「没有待办的编组任务」、说明行写『没有待办的编组任务』、没有行 / 展开按钮', async () => {
     harness = await mountHarness([]);
     const panel = harness.panel;
     const expectEmpty = (): void => {
@@ -836,7 +836,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       expect(shadow(panel).querySelector('[data-role="backlog-empty"]')?.textContent).toBe('没有待办的编组任务');
       expect(rows(panel)).toHaveLength(0);
       expect(expandButton(panel)).toBeNull();
-      expect(noteOf(panel)).toBe('');
+      expect(noteOf(panel)).toBe('没有待办的编组任务');
       expect(footOf(panel).innerHTML).toBe('');
     };
     expectEmpty();
@@ -888,7 +888,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(expandButton(panel)).toBeNull();
   });
 
-  test('被阻断：行标 data-blocked、状态写「被阻断：缺 <前置短码>」，「确认」「撤掉」照渲染（能不能确认由 core 裁决）', async () => {
+  test('被阻断：行标 data-blocked、状态写「被阻断：缺 <前置短码>」，「确认」禁用、「撤掉」照渲染（能不能确认由 core 裁决）', async () => {
     harness = await mountHarness([]);
     const panel = harness.panel;
     const gateB = mission('mission_k2_dep_b');
@@ -904,15 +904,16 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(row.querySelector('[data-role="backlog-status"]')?.getAttribute('title')).toBe(statusOf(row));
     expect(actionButton(row, 'backlog-confirm')).not.toBeNull();
     expect(actionButton(row, 'backlog-cancel')).not.toBeNull();
+    expect(actionButton(row, 'backlog-confirm')!.disabled).toBe(true);
     expect(rowOf(panel, gateB.id).getAttribute('data-blocked')).toBe('false');
     expect(statusOf(rowOf(panel, gateB.id))).toBe('可开工');
     // 多个未满足的前置用「、」连接。
     expect(statusOf(rowOf(panel, waitsBoth.id)))
       .toBe(`被阻断：缺 ${shortMissionId(gateB.id)}、${shortMissionId(gateC.id)}`);
     expect(noteOf(panel)).toBe('');
-    // 面板不判：被阻断的行点「确认」照样派 mission.confirm，成不成本地不猜。
+    // K6：被阻断行的「确认」是禁用态 —— 点了不派命令（能不能确认仍由 core 裁决，面板只如实画出 core 判的「前置未满足」）。
     actionButton(row, 'backlog-confirm')!.click();
-    expect(harness.commands).toEqual([{ type: 'mission.confirm', missionId: waitsB.id, decision: 'accept' }]);
+    expect(harness.commands).toEqual([]);
   });
 
   test('在制已满：说明行写「在制已满 2/2」，就绪的 pending 行状态同文且仍有「确认」', async () => {
@@ -959,7 +960,12 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(actionButton(blockedRow, 'backlog-confirm')).toBeNull();
     // pending 被阻断优先于「在制已满」；没被阻断的 pending 才写「在制已满」。
     expect(statusOf(rowOf(panel, wait.id))).toBe(`被阻断：缺 ${shortMissionId(gate.id)}`);
-    expect(actionButton(rowOf(panel, wait.id), 'backlog-confirm')).not.toBeNull();
+    // K6：被阻断的 pending 行照常渲染「确认」但禁用（能不能确认由 core 裁决；禁用态如实画出「前置未满足」）。
+    const blockedConfirm = actionButton(rowOf(panel, wait.id), 'backlog-confirm');
+    expect(blockedConfirm).not.toBeNull();
+    expect(blockedConfirm!.disabled).toBe(true);
+    // 没被阻断的 pending 行（在制已满）仍是可点的。
+    expect(actionButton(rowOf(panel, gate.id), 'backlog-confirm')!.disabled).toBe(false);
     expect(statusOf(rowOf(panel, gate.id))).toBe('在制已满 2/2');
   });
 
@@ -1131,7 +1137,8 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       .split('}')
       .filter((chunk) => chunk.includes('backlog'))
       .map((chunk) => chunk.slice(chunk.lastIndexOf('{') + 1));
-    expect(backlogRules).toHaveLength(25);
+    expect(backlogRules).toHaveLength(26);
+    expect(appended).toContain('.action[data-action="backlog-confirm"]:disabled { color: var(--srf-text-disabled); border-color: var(--srf-border); cursor: not-allowed; }');
     // K3：待办行限高内滚 —— 盒最高 240px，超出在盒内滚（同 .detail pre, .files 的口径）。
     const rowsAt = appended.indexOf('.backlog-rows {');
     expect(rowsAt).toBeGreaterThan(-1);

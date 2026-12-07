@@ -186,9 +186,14 @@ function renderBacklogRow(row: MissionBacklogRow, model: MissionBacklogModel): s
   const priority = escapeHtml(row.priority);
   const title = escapeHtml(row.title);
   const status = escapeHtml(backlogStatusText(row, model));
-  const confirm = row.phase === 'pending'
-    ? `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}">确认</button>`
-    : '';
+  // 被阻断的 pending 行：「确认」照常渲染但禁用（K6）。能不能确认仍是 core 的裁决；这里只是把 core 判出来的
+  // 「前置未满足」如实画成禁用态 —— 与可开工行像素级一样的可点按钮，等于在行级说「不行」、在按钮级说「可以」。
+  // 在制已满的行不禁用：那是暂态，等在制的收尾就能确认。
+  const confirm = row.phase !== 'pending'
+    ? ''
+    : row.blocked
+      ? `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}" disabled title="前置未满足，确认会被拒绝：${status}">确认</button>`
+      : `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}">确认</button>`;
   return `<div class="card backlog-row" data-role="backlog-row" data-mission-id="${missionId}" data-priority="${priority}" data-blocked="${row.blocked}" draggable="false">
     <span class="priority" data-priority="${priority}" data-role="backlog-priority">${priority}</span>
     <span class="goal backlog-title" data-role="backlog-title" title="${title}">${title}</span>
@@ -480,7 +485,7 @@ export function defineTaskBoard(): typeof HTMLElement {
       if (model.total === 0) {
         rows.innerHTML = '<div class="backlog-empty" data-role="backlog-empty">没有待办的编组任务</div>';
         foot.innerHTML = '';
-        note.textContent = '';
+        note.textContent = '没有待办的编组任务';
         return;
       }
       const collapsed = model.collapsed && !this._backlogExpanded;
@@ -629,6 +634,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           .backlog-row .backlog-time { grid-area: time; justify-self: end; }
           .backlog-row .backlog-actions { grid-area: actions; display: flex; gap: var(--srf-spacing-xxs); justify-self: end; }
           .action[data-action="backlog-cancel"] { color: var(--srf-warn); }
+          .action[data-action="backlog-confirm"]:disabled { color: var(--srf-text-disabled); border-color: var(--srf-border); cursor: not-allowed; }
           /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。K4：foot 自成一条底栏（上边线 + 四周内边距），不贴着被裁的半行。 */
           .backlog-foot { padding: var(--srf-spacing-xs); border-top: var(--srf-border-width) solid var(--srf-border); }
           .backlog-foot:empty { display: none; }
