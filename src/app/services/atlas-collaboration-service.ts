@@ -58,6 +58,23 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * 码点长度（不是 UTF-16 code unit）—— 与 core 的 assignTask、MCP 工具的 countCodePoints
+ * 同一把尺子（MAX_TASK_PROMPT_LEN 的单位就是码点，@since task_272）。
+ * why 自己写一份而不从 core import：core 的 codePointLength 没有导出，app → core 的分层
+ *   允许 import，但为一个 3 行纯函数开 core 的导出面不值（core/task/manager.ts 同理）。
+ */
+function codePointLength(text: string): number {
+  return Array.from(text).length;
+}
+
+/**
+ * 长度守门的失败信封 —— 文案写「码点」：上限的单位就是码点（此前这里写「字」，与实际口径不符）。
+ */
+function tooLong(): AtlasCollaborationFailure {
+  return failure('invalid-input', `信封与工作指令超过任务 ${MAX_TASK_PROMPT_LEN} 码点上限`);
+}
+
 export function createAtlasCollaborationService(
   options: AtlasCollaborationServiceOptions,
 ): AtlasCollaborationService {
@@ -83,12 +100,39 @@ export function createAtlasCollaborationService(
       .find((character) => character.id === targetCharacterId) ?? null;
   };
 
-  const assign = (targetCharacterId: string, prompt: string, driver = DEFAULT_TASK_DRIVER) => {
-    if (prompt.length > MAX_TASK_PROMPT_LEN) {
-      return failure('invalid-input', `信封与工作指令超过任务 ${MAX_TASK_PROMPT_LEN} 字上限`);
+  /**
+   * 派单闸门。
+   * @param prompt 工作指令（副驾/用户给的内容）—— 长度上限按**它**判。
+   * @param taskPrompt 实际投给 core 的任务提示（信封 + 指令）—— 由 core 再守一道。
+   */
+  const assign = (
+    targetCharacterId: string,
+    prompt: string,
+    taskPrompt: string,
+    driver = DEFAULT_TASK_DRIVER,
+  ) => {
+    // 长度上限按**码点**判（@since task_276）—— 与 core 的 assignTask、MCP 工具的
+    //   countCodePoints 同一把尺子（MAX_TASK_PROMPT_LEN 的单位就是码点）。
+    // why 改口径：此前这里按 UTF-16 code unit 判（prompt.length）—— 一个星平面字符
+    //   （emoji 等）占 2 个单元，于是「19999 个 emoji」的指令在 core / MCP（按码点）放行、
+    //   在这里（按单元）被拒，同一批输入两个入口结论相反（task_272 §4 遗留）。
+    // why 量的是**工作指令**而不是「信封 + 指令」：core 的 assignTask 在直派路径上量的
+    //   就是指令本身（且量的是 trim 后的那一份，这里同样量 trim 后的指令）⇒ 同一条指令
+    //   在两个入口的结论一致。信封是本服务加的固定开销，「信封 + 指令」的合计上限由
+    //   core 兜底（见下面 assignTask 失败分支）。
+    if (codePointLength(prompt) > MAX_TASK_PROMPT_LEN) {
+      return tooLong();
     }
-    const task = options.tasks.assignTask({ characterId: targetCharacterId, prompt, driver });
-    return task ?? failure('assignment-failed', '目标任务创建失败，消息/契约未投递');
+    const task = options.tasks.assignTask({ characterId: targetCharacterId, prompt: taskPrompt, driver });
+    if (!task) {
+      // core 拒收时先分清「太长」与「其它原因」：合计超上限时如实报长度（口径同为码点），
+      //   别把「超上限」误报成「创建失败」（此前这一区间报的就是长度错误，别退回去）。
+      if (codePointLength(taskPrompt) > MAX_TASK_PROMPT_LEN) {
+        return tooLong();
+      }
+      return failure('assignment-failed', '目标任务创建失败，消息/契约未投递');
+    }
+    return task;
   };
 
   return {
@@ -111,6 +155,7 @@ export function createAtlasCollaborationService(
       }
       const assigned = assign(
         input.targetCharacterId,
+        input.prompt.trim(),
         renderAtlasContractInjection(contract, input.prompt),
         input.driver,
       );
@@ -162,6 +207,7 @@ export function createAtlasCollaborationService(
       }
       const assigned = assign(
         input.targetCharacterId,
+        (input.prompt ?? '').trim(),
         renderAtlasMessageDelivery(message, input.prompt),
         input.driver,
       );
