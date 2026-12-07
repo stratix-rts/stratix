@@ -550,8 +550,12 @@ export function defineTaskBoard(): typeof HTMLElement {
           }
           .columns { display: grid; gap: var(--srf-spacing-sm); }
           .column { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); overflow: hidden; }
-          .column > summary { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
-          .column-summary { justify-content: space-between; font-weight: var(--srf-font-weight-semibold); }
+          /* 四列分组标题（K5）：浏览器自带的折叠标记会独占一行（summary 是 list-item，块级子元素另起一行 ⇒ 箭头一行 + 标题一行，每个 42px）；改成单行 + 自绘箭头，与待办区标题行同一种写法。 */
+          .column > summary { list-style: none; display: flex; align-items: center; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
+          .column-caret { flex: none; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .column-caret::before { content: "▶"; }
+          .column[open] .column-caret::before { content: "▼"; }
+          .column-summary { flex: 1 1 auto; min-width: 0; justify-content: space-between; font-weight: var(--srf-font-weight-semibold); }
           .count { color: var(--srf-text-muted); font-variant-numeric: tabular-nums; }
           .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
           .card { min-width: 0; max-width: 100%; border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
@@ -716,7 +720,7 @@ export function defineTaskBoard(): typeof HTMLElement {
         : '';
       const empty = column.count === 0 ? '<div class="empty small">这一列暂无任务</div>' : '';
       return `<details class="column" data-column="${id}" data-role="column" ${this._openColumns.has(id) ? 'open' : ''}>
-        <summary><span class="column-summary"><span>${column.title}</span><span class="count" data-role="count">${column.count}</span></span></summary>
+        <summary><span class="column-caret" aria-hidden="true"></span><span class="column-summary"><span>${column.title}</span><span class="count" data-role="count">${column.count}</span></span></summary>
         <div class="cards">${cards}</div>${history}${empty}
       </details>`;
     }

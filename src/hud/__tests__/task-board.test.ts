@@ -1199,4 +1199,23 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(writes()).toBe(1);
     expect(rowIds(panel)).toEqual([eleven[0]!.id]);
   });
+
+  test('K5 四列分组标题：自绘箭头（aria-hidden）与标题同一行，不再用浏览器自带的折叠标记', async () => {
+    harness = await mountHarness([]);
+    const root = shadow(harness.panel);
+    const columns = Array.from(root.querySelectorAll('[data-role="column"]'));
+    expect(columns).toHaveLength(4);
+    for (const column of columns) {
+      const caret = column.querySelector('summary > .column-caret');
+      expect(caret).not.toBeNull();
+      expect(caret!.getAttribute('aria-hidden')).toBe('true');
+      expect(caret!.nextElementSibling?.classList.contains('column-summary')).toBe(true);
+      expect(caret!.textContent).toBe('');
+    }
+    const css = root.querySelector('style')?.textContent ?? '';
+    expect(css).toContain('.column > summary { list-style: none; display: flex; align-items: center; gap: var(--srf-spacing-xs);');
+    expect(css).toContain('.column-caret::before { content: "▶"; }');
+    expect(css).toContain('.column[open] .column-caret::before { content: "▼"; }');
+    expect(css).toContain('.column-summary { flex: 1 1 auto; min-width: 0; justify-content: space-between;');
+  });
 });
