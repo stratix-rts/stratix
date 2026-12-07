@@ -74,6 +74,9 @@ function item(patch: Partial<ProjectOverviewItem> = {}): ProjectOverviewItem {
     archived: false,
     active: true,
     activeTaskCount: 2,
+    // 非当前副本（current: false）走的是缓存摘要那条路：缓存里没有这两项 ⇒ 未知（null），不填 0
+    queuedTaskCount: null,
+    unitStatusCounts: null,
     hasAnomaly: false,
     directoryMissing: false,
     ...patch,
