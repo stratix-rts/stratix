@@ -100,6 +100,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '等在办编组任务收尾后重试',
   },
+  context_capacity_exceeded: {
+    message: '项目上下文文件已到上限，先压缩再追加',
+    retryable: false,
+    hint: '用 stratix_context_get 读全文，压成更短的版本后用 stratix_context_compact 替换，再追加',
+  },
   mission_terminal: {
     message: '编组任务已收尾，不再接受该操作',
     retryable: false,

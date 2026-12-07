@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.16）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.17）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -228,6 +228,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | `SessionRejectionCode.not-found`（会话写面：`src/core/session/manager.ts`） | `session_not_found` |
 | `SessionRejectionCode.illegal-transition`（core/session/machine.ts 的 interrupt 分支） | `illegal_transition` |
 | 会话 kind 不在工具面允许的集合内（本工具面的 kind 边界，见 §2.12 / §2.13） | `unsupported_kind` |
+| `ContextFileError.capacity_exceeded`（追加后会超过 2000 码点，`src/app/services/context-file.ts`） | `context_capacity_exceeded` |
 
 **origin 审计字段**：所有写类工具接受可选 `origin`，取值 `ui` | `mcp` | `script` | `agent`。
 
@@ -1281,6 +1282,165 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 **常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）仍只在界面侧，MCP 面的缺口见 `docs/COMMAND-PARITY.md` 的 GAP 登记。
 
+### 2.23 `stratix_context_get`（v1.17 新增）
+
+> **排序位**：第 28 位（排序位 28.1，排在工具清单**末尾** —— `context` 域本次新开；条目号 §2.23 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文读面** —— agent 每轮醒来先读它（≤ 2000 码点），不必重读大量历史才能恢复上下文。
+
+**description**
+
+> 读取一个项目实例的项目级上下文文件（context.md）全文与长度。
+> 何时用：每轮工作开头 —— 先读它再决定做什么；它是跨会话累积的「下一轮要知道」的短结论。
+> 何时不用：查任务级进度用 stratix_mission_status（编组任务检查点是任务级、随任务走）；查项目进度用 stratix_copilot_status。
+> 边界：只读、按 instance_id 隔离；全文上限 2000 码点；文件还没有时 content 为空串、exists=false（这是事实，不是读失败 —— 读失败会报 internal_error）。
+> 写：追加一条用 stratix_context_append；满了先压短再用 stratix_context_compact 替换（旧文归档进 context-history.md，不丢）。
+> 错误：invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" }
+  },
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "history_file": "context-history.md" } }
+```
+
+**映射与落点**：落点 = 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入（`src/stratix-gateway/index.ts` 的 `createCoreMcpHost({ contextFile })`）。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程（它管 `dataDir`）独占写；端口缺省 = 本进程没有上下文存储，工具如实报 `internal_error`，绝不回一个空文件假装「没有上下文」。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `instance_id` 给了但不是字符串 |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或读文件失败（`ContextFileError.code='io'`） |
+
+**与编组任务检查点的分工（任务级 vs 项目级）**：
+
+| 面 | 载体 | 生命周期 | 工具 |
+|----|------|----------|------|
+| 编组任务检查点 | 一条 mission 的记账行（`HudCommand.mission.checkpoint`） | 随那条任务走，任务撤掉时账也一起消失 | `stratix_mission_checkpoint`（§2.9） |
+| 项目级上下文 | `<dataDir>/<instanceId>/context.md` | 跨任务、跨会话，只增不删 | `stratix_context_get` / `_append` / `_compact`（§2.23 / §2.24 / §2.25） |
+
+why 分开：任务级记账回答「这条任务走到哪了」，项目级上下文回答「这个项目下一轮该知道什么」—— 后者要跨任务存活；把两件事塞进同一个面，会让任务收尾时误删项目级的结论。
+
+---
+
+### 2.24 `stratix_context_append`（v1.17 新增）
+
+> **排序位**：第 29 位（排序位 28.2，紧跟 `stratix_context_get`；条目号 §2.24 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文写面（追加）** —— 一轮结束时只写「下一轮要知道」的结论。
+
+**description**
+
+> 给一个项目实例的项目级上下文文件（context.md）追加**一行**结论（带 UTC 时间与来源）。
+> 何时用：一轮工作结束时，只写「下一轮要知道」的结论（在途任务 id、卡点、已拍板的决定、踩过的坑）。
+> 何时不用：任务级的过程记录用 stratix_mission_checkpoint（随编组任务走）；过程性的长文不要写进来 —— 上限只有 2000 码点。
+> 边界：只追加、不改写、不删行；一行一条，单条 ≤ 400 码点；追加后超过 2000 码点即拒绝（context_capacity_exceeded），文件不变。
+> 何时压缩：回执里 remaining 不足 200 码点，或追加被 context_capacity_exceeded 拒绝 —— 先 stratix_context_get 读全文，压成更短的版本，用 stratix_context_compact 替换，再追加。
+> 错误：invalid_arguments（空行 / 多行 / 单条超长 / 来源标记非法）/ context_capacity_exceeded（会超上限）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 400, "description": "一条结论：单行、非空白、不超过 400 码点。" },
+    "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "来源标记：谁写的（如 autopilot / copilot / 角色名）；1–32 位小写字母、数字、_ . : -。" }
+  },
+  "required": ["text", "source"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "appended": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接",
+  "warning": null } }
+```
+
+**映射与落点**：同 §2.23 —— 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写。追加是**只增不改**：每次写一行 `- <UTC 分钟> [<source>] <text>`，写文件用「临时文件 + rename」原子替换。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `text` 缺失 / 非字符串 / 为空或纯空白（`blank`）/ 含换行（`multiline`）/ 超 400 码点（`entry_too_long`）；`source` 缺失或不在 `1–32 位小写字母 / 数字 / _ . : -` 词表内（`invalid_source`）；`instance_id` 非法形状（`invalid_instance`） |
+| `context_capacity_exceeded` | 追加后全文会超过 2000 码点上限 —— **文件一个字都不改**（why 单列一码：模型据此去「先压缩再追加」，而不是把自己的文本改短一点再撞一次同样的墙） |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或写文件失败（`ContextFileError.code='io'`） |
+
+**为什么上限到了要先压缩**：全文上限 2000 码点、单条上限 400 码点。写满了以后**必须先压短才能继续追加**。**压缩由调用方（agent）自己读完再压** —— 本工具不调模型、不做自动摘要：自动摘要会把「哪些结论可丢、谁写的」这两件事交给一个看不见上下文的过程；调用方先用 `stratix_context_get` 读全文，自己判断哪些结论还值得留，压短后交给 `stratix_context_compact`。旧文**原样追加**到同目录的 `context-history.md`（只增不删）—— 压短不是删历史。
+
+---
+
+### 2.25 `stratix_context_compact`（v1.17 新增）
+
+> **排序位**：第 30 位（排序位 28.3，紧跟 `stratix_context_append`；条目号 §2.25 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文写面（压缩替换）** —— 用更短的正文整体替换，旧文归档不丢。
+
+**description**
+
+> 把一个项目实例的项目级上下文文件（context.md）整体替换成调用方压好的更短正文，旧文归档。
+> 何时用：stratix_context_append 被 context_capacity_exceeded 拒绝，或 stratix_context_get 回执里 remaining 不足 200 码点。
+> 何时不用：只想追加一条结论用 stratix_context_append；压缩要自己读完再压（本工具不调模型、不做自动摘要）。
+> 边界：新正文必须比现在的短且不超过 2000 码点；旧全文原样追加到同目录的 context-history.md（只增不删）；文件为空时拒绝（没有可压的内容）。
+> 错误：invalid_arguments（正文为空 / 超上限 / 不比现在短 / 文件为空）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" },
+    "content": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "压缩后的新正文（可多行），必须比现在的全文短。" },
+    "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "来源标记：谁写的（如 autopilot / copilot / 角色名）；1–32 位小写字母、数字、_ . : -。" }
+  },
+  "required": ["content", "source"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "previous_length": 214,
+  "history_file": "context-history.md" } }
+```
+
+**映射与落点**：同 §2.23 —— 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写。压缩的顺序是：**先校验、再归档、最后替换** —— 任一校验不过（正文为空 / 超上限 / 不比现在短 / 文件为空），`context.md` 与 `context-history.md` **都不动**。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 正文为空或只有空行（`invalid_content`）/ 超 2000 码点（`invalid_content`）/ 不比现在的全文短（`not_smaller`）/ 文件是空的没东西可压（`nothing_to_compact`）；`source` 非法（`invalid_source`）；`instance_id` 非法形状（`invalid_instance`） |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或写文件 / 写归档失败（`ContextFileError.code='io'`） |
+
+**旧文归档到哪**：压缩时把**旧全文原样**追加到同一实例目录下的 `context-history.md`（只增不删），每次压缩前加一个标题行 `## 压缩于 <UTC 分钟>（来源 <source>）`。压缩不丢历史 —— 只是把「上下文正文」这个短文件换成了更短的版本。
+
+---
+
 ---
 
 ## 3. 一致性铁律
@@ -1337,8 +1497,10 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get`）：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+
+> `stratix_context_append` / `stratix_context_compact` 是**唯一两件不走状态机**的写工具 —— 它们写的是项目级上下文文件（§2.24 / §2.25），不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；它们的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），拒绝时文件一个字都不改。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -1390,7 +1552,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1417,6 +1579,10 @@ src/stratix-gateway/mcp/
 `delete`（`stratix_character_delete`，§2.17）—— 把一个角色档案从名册里删掉。登记理由：它与 `cancel`（撤掉一条还没开跑的活）**不是同一件事** —— `cancel` 撤的是"任务"，`delete` 删的是"角色"；一个角色可能手上一条活都没有（试错留下的废角色），那就没有可 `cancel` 的东西，只能删。用 `cancel` 硬套会把"撤活"与"删人"混成一个动词，模型分不清该撤任务还是该清名册。
 
 `complete`（`stratix_mission_complete`，§2.22）—— 把一条**在跑**的编组任务人工关单（`running → done`），落一个终态。登记理由：它与 `cancel`（撤掉一条还没开工的任务，任务从世界态消失）和 `status`（只读查相位）**都不是同一件事** —— `complete` 是「活儿做完了，盖章收尾」，留下 `done` 的终态历史；也不该用 `update` 硬套 —— `update` 的语义是"改字段"，而这里是走状态机的相位迁移，守门（只认 `running` + 父任务聚合验收）在 core。
+
+`append`（`stratix_context_append`，§2.24 —— 追加一条 append-only 记账行，与 `checkpoint` 同类，但载体是项目级文件而不是某条任务）。登记理由：它与 `checkpoint` 是**同一个动作形状**（只追加一行、不改写既有内容），但**不是同一件事** —— `checkpoint` 记的是「一条编组任务走到哪了」，载体是那条任务；`append` 记的是「这个项目下一轮要知道什么」，载体是跨任务跨会话的 `context.md`。不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
+
+`compact`（`stratix_context_compact`，§2.25 —— 用更短的正文整体替换并把旧文归档）。登记理由：它与 `update` **不是同一件事** —— `update` 改字段，这里是「压短全文且不丢历史」：一次动作里替换的是**整份正文**，同时把旧全文原样归档进 `context-history.md`；用 `update` 硬套会把"改一条记录"与"压短整份上下文"混成一个动词，模型分不清该在什么时候用哪个。
 
 **`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
@@ -1530,6 +1696,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.17 | 2026-12-08 | **新增工具** `stratix_context_get` / `stratix_context_append` / `stratix_context_compact`（§2.23–§2.25，**项目级上下文面**：每个项目实例一个 ≤2000 码点的 context.md，读全文 / 追加一行 / 压缩替换；新开域 `context` 与动词 `append` / `compact`；新增错误码 `context_capacity_exceeded`） | ✅ 纯增量：既有二十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（二十八件 → 三十一件），排在清单末尾（既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型持久化面（`<dataDir>/<instanceId>/context.md` 与归档 `context-history.md`，service 进程独占写，不进 WorldState / SQLite）；不新增状态机 |
 | v1.16 | 2026-12-08 | **新增工具** `stratix_mission_complete`（§2.22，**人工关单面**：把 running 的编组任务关成 done —— 落点 = task 已有的 core `completeMission`；配套新增 `HudCommand.mission.complete`，登记进对等账本 docs/COMMAND-PARITY.md） | ✅ 纯增量：既有二十七件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增一件（二十七件 → 二十八件），排序位 9.1 插在 `mission_cancel` 之后（既有工具之间的相对次序不变）；**不新增任何错误码**（复用 `mission_not_found` / `illegal_transition` / `mission_terminal` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（`running → done` 早已存在；core 契约只**增**一条 `HudCommand.mission.complete`） |
 | v1.15 | 2026-12-05 | **运行期 schema 门**（§4.1 新增小节；`inputSchema` 从"只广播不执行"变为**注册时统一执行**）—— 注册表在注册时用统一校验门包装 handler（`registry.ts` → 新增 `validation.ts`，有界 JSON Schema 子集纯函数校验：`properties` / `required` / `additionalProperties`（含嵌套递归与 `additionalProperties:true` 自由对象）、`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `["string","null"]`）、`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength`（码点口径） / `maxItems`；`default` 仅元数据不注入、不改 arguments；固定递归深度、只报首个错误）；未知字段在 `required` / 类型检查**之前**拒收，码 `invalid_arguments`（业务信封 + `isError`）、错误含嵌套路径、业务 handler 零执行零副作用；HTTP / stdio / Atlas Copilot 经同一注册表共享同一道门；非 object `arguments` 先归一 `{}` 再过门；**历史局部词表收敛**：`task_assign` 的 `ASSIGN_TOP_FIELDS`（task_201_05）与 `mission_decompose` 的顶层 / children 条目 / brief 三层手写词表（task_201_03）退役，handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机原样） | ✅ 工具面**零变更**：35 件工具（默认 27 + Atlas 8）的名字、参数名、语义、返回形状、`tools/list` 顺序全部未动；schema 对象逐字未动（tools/list 广播的与运行期执行的是**同一对象**）；**不新增任何错误码**（复用 `invalid_arguments`）；合法调用逐字未变（含 `idempotencyKey` / `idempotency_key` 双别名、显式 `mission_id: null`）；⚠️ 行为**收紧**两点（都是把 schema 写明的合同真实执行，不是改合同）：① 显式 `null` 落在未声明 `'null'` 的字段上（此前部分 handler 当缺省）与 ② 越界 / 超长 / 词表外取值，现在统一在 handler 之前 `invalid_arguments` 拒收 |
 | v1.14 | 2026-12-05 | **新增工具** `stratix_mission_decompose`（§2.21，**动态拆解面**：把一条既有编组任务一次拆成 2–6 个带完整四段 brief 与依赖 DAG 的子任务 —— 落点 = task_201_02 已接线的 `HudCommand.mission.decompose`，core 契约零增补；合同 / DAG 预校验调包的**同一份** `validateMissionDecomposition` 纯函数，实际落库只走命令，未知字段 / 非法形状在派发前 `invalid_arguments` 零副作用）；**mission_status 审计读回扩充**（§2.6）：单条模式新增 `parent_id` / `instance_id` / `decomposition` / `children`（缺失 child 以 `missing:true` 标出）/ `aggregation`（与 core completeMission 守门**同一个** `evaluateParentMissionCompletion`），列表模式每条可附 `parent_id` / `child_count`；§2.0 错误码映射、§3.1 投影表、§3.2 聚合门约束、§3.4 写面清单同步；`tools/list` 新增一件（二十六件 → 二十七件），排序位 5.5 插在 `mission_create` 与 `mission_status` 之间（既有工具之间的相对次序不变） | ✅ 纯增量：既有二十六件工具的名字、参数、语义与缺省行为**均未变**；`mission_status` 的既有字段逐字未动（v1.14 只**加字段**：单条 `parent_id` / `instance_id` / `decomposition` / `children` / `aggregation`，列表 `parent_id` / `child_count`）；**不新增任何错误码**（复用 `mission_not_found` / `mission_terminal` / `illegal_transition` / `mission_capacity_exceeded` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走 task_201_02 已交付的 `mission.decompose` 命令与 core manager） |
@@ -2013,6 +2180,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `driver_not_active` | 当前 driver 不是项目活跃编排者 | ❌ | 外部/内置 driver 未显式接管就派单 |
 | `mission_not_found` | 编组任务 id 不存在 | ❌ | `MissionRejectionCode.not-found` |
 | `mission_capacity_exceeded` | 编组任务数已满（100） | ✅ | `MissionRejectionCode.limit-exceeded` |
+| `context_capacity_exceeded` | 项目上下文文件（context.md）追加后会超过 2000 码点上限 | ❌ | `ContextFileError` 的 `capacity_exceeded`（`stratix_context_append`，§2.24） |
 | `mission_terminal` | 编组任务已收尾（done / cancelled），不再接受该操作 | ❌ | 终态拒绝（`appendMissionCheckpoint` 的终态分支；`stratix_mission_confirm` / `stratix_mission_cancel` 对终态任务同样拒绝，§2.14 / §2.15） |
 | `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15） |
 | `session_not_found` | 会话 id 不存在 | ❌ | `SessionReadPort.readSession` 回 null（`src/app/services/persistence/session-reader.ts:44`）/ `SessionRejectionCode.not-found` |

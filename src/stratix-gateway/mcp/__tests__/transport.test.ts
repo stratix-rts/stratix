@@ -108,6 +108,9 @@ describe('MCP 传输层', () => {
       'stratix_character_create',
       'stratix_character_delete',
       'stratix_character_edit',
+      'stratix_context_get',
+      'stratix_context_append',
+      'stratix_context_compact',
     ]);
   });
 
