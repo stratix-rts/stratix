@@ -405,3 +405,133 @@ git add <六个路径> && git diff --cached --check                     → 退�
 git commit                                                           → 一个 commit，message 含 task_223 与 S4b
 git status --short                                                   → 空
 ```
+
+---
+
+## 九、R3：按裁决更新一条既有断言
+
+**任务**：S4b R3（Stratix 任务 `task_1796665996771_18`，编组 mission_1796617749306_10，原 LRA task_223）—— 按父会话裁决（= 第三节的方案 1）更新那一条既有用例的期望文案。分支 `autopilot/mission-223-s4b-marker-render-r3`，基线 `4c8bee87`（= R2 分支顶提交；开工时 `git log --oneline -1` 核对过，工作区干净）。**执行者**：砌墨（OpenClaw 通道）· 模型标识 `newapi/glm-5.4`。
+
+**结论一句话**：只动了那一个 `toEqual` + 一行注释（一个测试文件，`+4 / −2`），源码零改动；四条验收在改完的树上全绿 —— Jest **13 套 / 244 条全过**（R2 最终树是 1 红 243 绿），三连 typecheck、eslint、`git diff --check` 退出码都是 0。没有删用例、没有 skip、没有放宽任何断言。
+
+先把状态画清楚 —— 旧的两行摘要让位，是因为卡片上那两颗胶囊和底部行已经把同一件事说清楚了。
+
+### 1. 改了哪几行
+
+只动 `src/world/objects/__tests__/project-overview-layer.test.ts`。`git diff` 原样（只去掉了空上下文行里 diff 自带的那个前导空格 —— 否则 `git diff --check` 会把本报告判成行尾空白）：
+
+```diff
+diff --git i/src/world/objects/__tests__/project-overview-layer.test.ts w/src/world/objects/__tests__/project-overview-layer.test.ts
+index 6071fbfe..a5915822 100644
+--- i/src/world/objects/__tests__/project-overview-layer.test.ts
++++ w/src/world/objects/__tests__/project-overview-layer.test.ts
+@@ -180,6 +180,7 @@ function item(patch: Partial<ProjectOverviewItem> = {}): ProjectOverviewItem {
+ const BOUNDS = { x: 0, y: 0, width: 3200, height: 2400 };
+
+ test('当前项目使用既有主色粗描边，摘要展示真实值', () => {
++  // task_223 / S4b：旧两行摘要由项目标记 2.0 的槽位替代（合同 B），期望文案按父会话裁决更新。
+   const { scene, containers, texts } = fakeScene();
+   const layer = new ProjectOverviewLayer(scene, BOUNDS);
+   layer.sync([item({ current: true })]);
+@@ -188,8 +189,9 @@ test('当前项目使用既有主色粗描边，摘要展示真实值', () => {
+   expect(graphics.borders).toEqual([{ width: 6, color: WORLD_PALETTE.unit }]);
+   expect(texts.map((text) => text.text)).toEqual([
+     'Alpha',
+-    '当前 · 活跃 是 · 在办 2 · 异常 无',
+-    '目录 正常 · 点击进入',
++    '在办 2',
++    '待办 —',
++    '目录 正常 · 点击进入 · 待办 未记录',
+   ]);
+   layer.destroy();
+ });
+```
+
+| 位置 | 改动 |
+|---|---|
+| 183 行（新增） | 注释一行，文字照抄合同。放在 `test(…)` 行的**下一行**（函数体首行）：`test(` 那一行逐字节不动，「用例名不动」在 diff 里一眼可见；文件里没有一处行尾注释（`test(…)` 行尾挂注释检索为 0，语句后面挂 `//` 的也是 0 行），行级注释都独立成行（如 171 行） |
+| 192–194 行（原 191–192 行） | `toEqual` 数组的后两项换成 2.0 的三项 |
+| 不动的 | 用例名（182 行）、6px 主色描边断言（189 行）逐字节不变；原 919 行里只有那 2 行被替换，其余 917 行逐字节不变（`git diff --numstat`：新增 4、删除 2） |
+
+`src/**` 其余文件一行未动（`git status --short` 只列出这一个测试文件，见第 5 小节）。
+
+### 2. 以真实输出为准
+
+- **改之前先跑基线**（`npx jest src/world/objects/__tests__/project-overview-layer.test.ts --runInBand`，`2026-12-07T17:53:40Z`）：`Test Suites: 1 failed, 1 total` / `Tests: 1 failed, 23 passed, 24 total`，唯一红的正是这条用例。Jest 打出来的 Received 就是 `'在办 2'` / `'待办 —'` / `'目录 正常 · 点击进入 · 待办 未记录'`。
+- 合同提醒过空格可能有出入，终端里又看不出空格的种类，所以用只读脚本把码点打出来核对：源码 `src/world/camera/project-overview-marker.ts` 里 `SEPARATOR = ' · '` 是 `U+0020 U+00B7 U+0020`，`UNKNOWN_PLACEHOLDER = '—'` 是 `U+2014`；写进用例的三行与之逐码点一致（`'待办 —'` = `U+5F85 U+529E U+0020 U+2014`，底部行里两处分隔都是 `U+0020 U+00B7 U+0020`）。
+- **结论：真实输出与合同给的三行没有出入，逐字照写。** 没有为了对上文案去改源码。
+- 顺带一个事实：同一条断言，基线树上红、改期望后绿 —— 说明它是活的（旧期望必红、新期望才绿）。本轮不另做变异。
+
+### 3. 四条验收命令的真实输出摘要
+
+按合同顺序，每条单独取真实退出码；时间都来自 `date -u +"%Y-%m-%dT%H:%M:%SZ"`。第一遍取自「测试文件改完、本节还没写」的树。
+
+**1) Jest（合同原样的路径列表，`--runInBand`）—— 退出码 0**，`2026-12-07T17:56:00Z` – `2026-12-07T17:56:08Z`，末四行：
+
+```
+Test Suites: 13 passed, 13 total
+Tests:       244 passed, 244 total
+Snapshots:   0 total
+Time:        7.508 s
+```
+
+13 套全 `PASS`：`world/project-overview-layer`、`world/camera/project-overview-marker`、`world/camera/project-overview-layout`、`world/project-overview-wiring`、`world/bus-adapter`、`world/battlefield-initial-camera`、`world/battlefield-scene-reset`、`world/keyboard-priority`、`world/interaction-matrix`、`world/instance-ceremony`、`architecture/architecture-laws`、`architecture/lint-waivers`、`architecture/task-engine-boundary`。架构铁律无违规。
+
+对账：与第六节是同一条命令、同一批 13 套 —— R2 最终树 `1 failed / 243 passed` → 本单 `244 passed`；**总数仍是 244**，没有新增、删除或 skip 的用例。
+
+**2) 三段 typecheck —— 退出码 0**，`2026-12-07T17:56:24Z` – `2026-12-07T17:56:54Z`：
+
+```
+npm run typecheck && npm run typecheck:app && npm run typecheck:tests
+```
+
+`&&` 链整体退出码 0（任何一段非 0 都会传出来）；输出里没有任何 `error TS` 行；task-engine 清单 fingerprint 三次都是 `96c09f5c… files=9`（与第六节一致 ⇒ 没碰 `packages/task-engine/**`）。
+
+**3) ESLint（只列三个源码文件）—— 退出码 0，输出 0 行**，`2026-12-07T17:57:56Z` – `2026-12-07T17:58:02Z`：
+
+```
+npx eslint --max-warnings 0 src/world/objects/project-overview-layer.ts src/world/camera/project-overview-layout.ts src/world/scenes/BattlefieldScene.ts
+```
+
+**4) 空白 / 冲突检查 —— 退出码 0，输出 0 行**，`2026-12-07T17:58:34Z`：
+
+```
+git diff --check
+```
+
+### 4. 过程（如实）
+
+- 这回开工第一件事是核对基线、跑基线（第六节记过上一轮没先跑）。
+- 有两条**只读**诊断脚本我自己写错过一次（一条是单引号把 shell 字符串截断，一条是切片多包了一行），都没碰任何文件，改正后重跑，结果见第 2 小节。四条验收命令本身一次通过，没有重跑过。
+- typecheck 三连超过了 exec 默认的让出时间，被挂成了会话；我在回合内等它跑完才继续，没有在命令还跑着的时候结束回合。
+- 第一遍四条跑完之后，我对工作区只做两件事：往本报告追加本节；追加完把四条**原样重跑一遍**（第二遍，结果见第 6 小节）。Jest roots 只有 `tests/` 与 `src/`、tsconfig 与 eslint 只吃 TS 文件 ⇒ 本节文字改变不了前三条的结果；会读到本节的只有 `git diff --check`。
+
+### 5. 写范围核对
+
+`git status --short`（写本节之前）：
+
+```
+ M src/world/objects/__tests__/project-overview-layer.test.ts
+```
+
+| 文件 | 处置 |
+|---|---|
+| `src/world/objects/__tests__/project-overview-layer.test.ts` | 只动合同 A 的那一个断言 + 一行注释（`+4 / −2`） |
+| `reports/weak-model/task_223_s4b.md` | 只在末尾追加第九节 |
+| `src/**` 其余（含 `project-overview-layer.ts`、`project-overview-layout.ts`、`BattlefieldScene.ts`） | **未动** |
+| 依赖 / lockfile / 主检出 / `.long-run-agent` | **未动**；没有 push、PR、merge、rebase、amend |
+
+**越界改动：0 个。** 本单不需要、也没有改任何源码文件。
+
+### 6. 第二遍：含本节的树上原样重跑
+
+第九节第 1–5 小节写完之后，四条验收按同样顺序再跑一遍；此时的树 = 测试文件的改动 + 本报告的追加（`git diff --numstat`：报告 `+117 / −0`、测试 `+4 / −2`）。**四条全绿，与第一遍逐项相同：**
+
+| # | 命令 | 时间（UTC） | 退出码 | 结果 |
+|---|---|---|---|---|
+| 1 | Jest（同一路径列表） | `2026-12-07T18:02:30Z` – `2026-12-07T18:02:39Z` | 0 | `Test Suites: 13 passed, 13 total` / `Tests: 244 passed, 244 total` / `Time: 7.722 s, estimated 8 s` |
+| 2 | 三段 typecheck | `2026-12-07T18:02:39Z` – `2026-12-07T18:03:22Z` | 0 | `error TS` 0 行；fingerprint 三次都是 `96c09f5c… files=9` |
+| 3 | ESLint（三个源码文件） | `2026-12-07T18:03:22Z` – `2026-12-07T18:03:27Z` | 0 | 输出 0 行 |
+| 4 | `git diff --check` | `2026-12-07T18:03:27Z` | 0 | 输出 0 行 |
+
+第二遍之后对工作区的唯一改动就是本小节这几行字（纯 Markdown）。提交前的收尾顺序：`git diff --check` → `git add` 两个文件 → `git diff --cached --check` → 一个 commit → `git status --short` 为空。这几步发生在本报告定稿之后，结果写不进本报告，写在交付消息里。

@@ -180,6 +180,7 @@ function item(patch: Partial<ProjectOverviewItem> = {}): ProjectOverviewItem {
 const BOUNDS = { x: 0, y: 0, width: 3200, height: 2400 };
 
 test('当前项目使用既有主色粗描边，摘要展示真实值', () => {
+  // task_223 / S4b：旧两行摘要由项目标记 2.0 的槽位替代（合同 B），期望文案按父会话裁决更新。
   const { scene, containers, texts } = fakeScene();
   const layer = new ProjectOverviewLayer(scene, BOUNDS);
   layer.sync([item({ current: true })]);
@@ -188,8 +189,9 @@ test('当前项目使用既有主色粗描边，摘要展示真实值', () => {
   expect(graphics.borders).toEqual([{ width: 6, color: WORLD_PALETTE.unit }]);
   expect(texts.map((text) => text.text)).toEqual([
     'Alpha',
-    '当前 · 活跃 是 · 在办 2 · 异常 无',
-    '目录 正常 · 点击进入',
+    '在办 2',
+    '待办 —',
+    '目录 正常 · 点击进入 · 待办 未记录',
   ]);
   layer.destroy();
 });
