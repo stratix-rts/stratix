@@ -41,6 +41,18 @@
  *   - 本 adapter 的 `--patch` 覆盖层由 dsh-endpoint.ts 渲染、dsh-endpoint-patch-node.ts 落盘
  *     （**本文件只做纯拼参** —— 文件 IO 在 prepare 钩子里走那个单独的 IO 模块）。
  *
+ * ============ 上游限流（@since mission_1796622577507_9，2026-12-07 13:46 真机事故）============
+ *   - 事故：端点 = OpenAI 兼容网关 → MiniMax Token Plan，额度耗尽时 dsh 0.2.2-rc.5 报
+ *       `turn_end reason.kind=error`，`reason.error.message` =
+ *       `429: {"message":"已达到 Token Plan 用量上限：… (2056)","type":"rate_limit_error","param":"","code":null}`
+ *       （`reason.error.code` 是 dsh 自己的 `RATE_LIMIT`），stderr 一行 `dsh: RATE_LIMIT: 429: {…}`，exit 1；
+ *   - 以前这句只落 `error{code:'cli_error'}` ⇒ **不进熔断** ⇒ 额度没了还「换个任务再撞一轮」；
+ *   - 现在 `parseTopLevelError` / `parseStatus(kind=error)` / stderr 钩子三处都经 `dshErrorEvent` 归一：
+ *       限流语境 ⇒ `error{code:'rate_limited', rateLimitKind, evidence}`；
+ *       分类**只用** rate-limit-breaker.ts 的 `classifyRateLimitKind`（唯一分类器，不另写正则）——
+ *       配额耗尽（2056 / 配额文案）走长窗口熔断，裸 429 只是 transient；
+ *   - adapter 只管归一：stdout 里出现 `error{rate_limited}` 之后的**杀树与熔断归 runtime**（本文件不做）。
+ *
  * ============ 降级语义（task_088 需求④）============
  *   - 本机没有 npx → 子进程拉不起来 → runtime 出 error{code:'spawn_failed'}（runtime 兜底，不假成功）；
  *   - npx 在但拉不到 @deepseek-ai/dsh（断网 / 源不可达）→ npx 非 0 退出 → runtime 出
@@ -59,8 +71,14 @@ import {
 } from '../dsh-endpoint';
 import { ensureDshEndpointPatch } from '../dsh-endpoint-patch-node';
 import {
+  classifyRateLimitKind,
+  extractParenthesizedCodes,
+  type RateLimitEvidence,
+} from '../rate-limit-breaker';
+import {
   asRecord,
   asString,
+  buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
   type SpawnOptions,
@@ -194,13 +212,131 @@ function parseToolResult(event: Record<string, unknown>): readonly TransportEven
   ];
 }
 
+// ============================================================================
+// 上游限流归一（@since mission_1796622577507_9）—— 纯函数，分类只交给 rate-limit-breaker.ts
+// ============================================================================
+
+/** 内嵌 JSON 信封最多试前几个 `{`（有界：文案是上游给的，不许它决定这里的开销）。 */
+const EMBEDDED_JSON_MAX_ATTEMPTS = 8;
+
+/** dsh 诊断行的前缀（dsh-headless 的 `dsh: <CODE>: <原因>`）。 */
+const DSH_STDERR_PREFIX = 'dsh:';
+
+/**
+ * dsh 错误文案是不是「上游限流」语境：以 HTTP 状态 429 开头，或含 rate_limit / rate limit /
+ * too many requests 字样。
+ *
+ * 口径（宁窄勿宽）：
+ *   - 「开头」= 去掉首尾空白后以 `429` 起头且后面不再是数字（`429: {…}` / `429 Too Many Requests`）；
+ *   - 字样不分大小写（`RATE_LIMIT` / `rate_limit_error` / `Too many requests` 都算）；
+ *   - 其它一切（`MISSING_CREDENTIAL: …` / `unknown session` / 普通句子）⇒ **不是**限流语境。
+ *
+ * why 这么窄：它只决定「要不要交给限流分类器」—— 认错了会把普通失败记成限流，
+ *   让熔断器凭空封通道；认漏了只是维持今天的 cli_error（不会更坏）。
+ */
+export function isDshRateLimitMessage(message: string): boolean {
+  return /^\s*429\b/.test(message) || /rate[_\s]limit|too\s+many\s+requests/i.test(message);
+}
+
+/**
+ * 从文案里刨出内嵌 JSON 对象的 `type` / `code` 字符串值（结构化类型码的载体）。
+ *
+ * 口径：只认「从某个 `{` 到**最后一个** `}`」能整体解析成对象的那一段（dsh 的文案形状是
+ *   `429: {…}`，信封在句尾）；只取顶层的 `type` / `code`，且只收字符串值（数字 / null 不算类型码）；
+ *   解析不了 ⇒ 空数组（**不编造**）。
+ */
+function extractEmbeddedTypeCodes(message: string): readonly string[] {
+  const end = message.lastIndexOf('}');
+  if (end === -1) return [];
+
+  let start = message.indexOf('{');
+  for (let attempts = 0; attempts < EMBEDDED_JSON_MAX_ATTEMPTS; attempts += 1) {
+    if (start === -1 || start >= end) break;
+
+    const doc = tryParseJson(message.slice(start, end + 1));
+    if (doc) {
+      const codes: string[] = [];
+      for (const key of ['type', 'code'] as const) {
+        const value = asString(doc[key]);
+        if (value !== null && !codes.includes(value)) codes.push(value);
+      }
+      return codes;
+    }
+    start = message.indexOf('{', start + 1);
+  }
+  return [];
+}
+
+/**
+ * 把一条 dsh 错误文案翻成事件：
+ *   - 限流语境（{@link isDshRateLimitMessage}）⇒ `error{code:'rate_limited', rateLimitKind, evidence}`；
+ *   - 否则 ⇒ `error{code:'cli_error'}`（与归一化之前逐字相同）。
+ *
+ * 证据（与 minimax 的 parseMinimaxStderrLine 同口径）：
+ *   - `numericCodes`：文案里括号内的数字码（`(2056)` / `(429)`）—— `extractParenthesizedCodes`；
+ *   - `typeCodes`：文案内嵌 JSON 对象（`429: {"type":"rate_limit_error",…}`）的 `type` / `code` 字符串值
+ *     —— 解析不了就是空数组；
+ *   - `texts`：整条文案。
+ *   分类**只**交给 `classifyRateLimitKind`（唯一分类器）：裸 429 没有配额文案 ⇒ transient，
+ *   由分类器裁决，这里不自己判。
+ *
+ * @param message dsh 的错误文案（`reason.error.message` / 顶层 error 的 message / stderr 诊断行）。
+ * @param fallback 文案为**空串**时的兜底文案（与 `asString` 的空判定同口径：两处接线点已经用
+ *   `asString(…) ?? fallback` 把缺失折成兜底；纯空白文案照旧原样透出，与改动前逐字相同）。
+ */
+export function dshErrorEvent(message: string, fallback: string): TransportEvent {
+  const text = message.length > 0 ? message : fallback;
+  if (!isDshRateLimitMessage(text)) {
+    return { type: 'error', message: text, code: 'cli_error' };
+  }
+
+  const evidence: RateLimitEvidence = {
+    numericCodes: extractParenthesizedCodes(text),
+    typeCodes: extractEmbeddedTypeCodes(text),
+    texts: [text],
+  };
+  // 上游原始证据（@since task_268 的口径）：厂商码 / 配额文案就在原文里 ——
+  //   归一化文案分不出「配额耗尽」与「普通限流」，原文能分。
+  const evidenceText = buildRateLimitEvidence(text);
+
+  return {
+    type: 'error',
+    message: text,
+    code: 'rate_limited',
+    rateLimitKind: classifyRateLimitKind(evidence),
+    ...(evidenceText !== '' ? { evidence: evidenceText } : {}),
+  };
+}
+
+/**
+ * dsh 的 stderr 行 → 事件（可选钩子；@since mission_1796622577507_9）。
+ *
+ * 口径（宁窄勿宽）：
+ *   - 只认 `dsh:` 起头的**诊断行**，且文案是上游限流语境（{@link isDshRateLimitMessage}）
+ *     ⇒ 经 {@link dshErrorEvent} 归一成 `error{rate_limited}`（整行原文进 message / evidence）；
+ *   - 其它行一律 `[]` —— stderr 不是对话内容，**不许**产出 message；普通错误照旧只进 stderr 尾巴
+ *     （由 runtime 报 nonzero_exit，错误码与今天逐字相同）。
+ *   运行时只在**进程非 0 退出的失败语境**采纳这里的限流事件（见 transport.ts 的 parseStderrLine 契约）；
+ *   stdout 里已经出了结构化限流时不会被重复采纳。
+ *
+ * 真机形状（dsh 0.2.2-rc.5，桩上游回 429）：
+ *   `dsh: RATE_LIMIT: 429: {"message":"已达到 Token Plan 用量上限：… (2056)","type":"rate_limit_error",…}`
+ */
+export function parseDshStderrLine(line: string): readonly TransportEvent[] {
+  const text = line.trim();
+  if (!text.startsWith(DSH_STDERR_PREFIX)) return [];
+  if (!isDshRateLimitMessage(text)) return [];
+  return [dshErrorEvent(text, 'dsh 执行失败')];
+}
+
 /**
  * 顶层 error 事件（dsh-headless 的 fail() 写的 {"type":"error","message":"..."}）。
  * why 单独认：它是**致命错误**的直述（未知 session id / 任务非法等），比 stderr 尾巴更早更准。
+ * 上游限流（@since mission_1796622577507_9）：文案是限流语境时经 `dshErrorEvent` 归一成
+ *   `error{rate_limited}`，其余仍是 `cli_error`（与归一化之前逐字相同）。
  */
 function parseTopLevelError(event: Record<string, unknown>): readonly TransportEvent[] {
-  const message = asString(event.message) ?? 'dsh 执行失败';
-  return [{ type: 'error', message, code: 'cli_error' }];
+  return [dshErrorEvent(asString(event.message) ?? 'dsh 执行失败', 'dsh 执行失败')];
 }
 
 /**
@@ -209,6 +345,9 @@ function parseTopLevelError(event: Record<string, unknown>): readonly TransportE
  *   error / max-tokens / interrupted / forked。其中只有 error 与 blocked 是「这一轮没成」。
  * aborted 交给 runtime 判（我们自己取消时 runtime 会自己出 error{aborted}，不重复报）；
  * max-tokens / interrupted 是「有插件兜住了」，不当失败。
+ * 上游限流（@since mission_1796622577507_9）：`kind=error` 的文案是限流语境时经 `dshErrorEvent` 归一成
+ *   `error{rate_limited}`（真机事故就是这条路：`reason.error.message` = `429: {… (2056)}`），
+ *   其余仍是 `cli_error`；`kind=blocked` 不动。
  */
 function parseStatus(event: Record<string, unknown>): readonly TransportEvent[] {
   if (asString(event.phase) !== 'turn_end') return [];
@@ -216,8 +355,7 @@ function parseStatus(event: Record<string, unknown>): readonly TransportEvent[] 
   const kind = asString(reason?.kind);
   if (kind === 'error') {
     const failure = asRecord(reason?.error);
-    const message = asString(failure?.message) ?? 'dsh 执行失败';
-    return [{ type: 'error', message, code: 'cli_error' }];
+    return [dshErrorEvent(asString(failure?.message) ?? 'dsh 执行失败', 'dsh 执行失败')];
   }
   if (kind === 'blocked') {
     return [{ type: 'error', message: 'dsh 任务被阻塞（turn_end reason=blocked）', code: 'cli_error' }];
@@ -264,6 +402,7 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
       return args;
     },
     parseLine: parseDshLine,
+    parseStderrLine: parseDshStderrLine,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       // 模型端点覆盖层（@since task_219）：本单**唯一**的 IO 点 ——
       //   落盘在专门的 IO 模块里（纯解析留在 dsh-endpoint.ts，adapter 保持纯函数）。

@@ -1,0 +1,6 @@
+{"type":"session","sessionId":"session-efe46d4e-4903-47cf-b211-7482c4eb4e8c","cwd":"/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-dsh-smoke-PXqgux/workspace"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error","error":{"message":"429: {\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":\"rate_limit_error\",\"param\":\"\",\"code\":null}","code":"RATE_LIMIT"}}}
+{"type":"final","sessionId":"session-efe46d4e-4903-47cf-b211-7482c4eb4e8c","reason":{"kind":"error","error":{"message":"429: {\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\",\"type\":\"rate_limit_error\",\"param\":\"\",\"code\":null}","code":"RATE_LIMIT"}},"text":""}
