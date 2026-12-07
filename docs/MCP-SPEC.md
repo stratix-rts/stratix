@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.15）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.16）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -1232,6 +1232,57 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ---
 
+### 2.22 `stratix_mission_complete`（v1.16 新增）
+
+> **排序位**：第 9.1 位（紧跟 `stratix_mission_cancel`；条目号 §2.22 按「只加不删」追加在末尾）。
+> **v1.16 新增**：`mission` 域的**人工关单面**（此前没有挂角色任务的编组任务 —— 纯文档单、人工推进的单 —— 在界面与 MCP 都**关不掉**）。
+
+**description**
+
+> 把一条**进行中**（running）的编组任务（mission）人工关单 —— 相位变成 done。
+> **何时用**：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。
+> **何时不用**：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
+> **边界**：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
+> 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。
+> **错误**：mission_not_found（任务不存在）/ illegal_transition（没开工，或聚合验收未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": { "type": "string", "minLength": 1, "description": "编组任务 id（见 stratix_mission_status）。" }
+  },
+  "required": ["mission_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1796..._3", "title": "人工推进的单", "previous_phase": "running", "phase": "done",
+  "closed": true,
+  "note": "这条编组任务已关单（running → done）。",
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._3" } } } }
+```
+
+**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `running → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未 done 的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
+
+| 错误码 | 触发 |
+|--------|------|
+| `mission_not_found` | `mission_id` 不在世界态里（查出来的，不是判出来的） |
+| `mission_terminal` | 任务已是终态（`done` / `cancelled`）—— 历史不改写 |
+| `illegal_transition` | 任务没开工（`draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话 |
+| `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
+| `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
+
+**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）仍只在界面侧，MCP 面的缺口见 `docs/COMMAND-PARITY.md` 的 GAP 登记。
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -1287,7 +1338,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 ### 3.4 只读面与写面的分界
 
 - **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -1339,7 +1390,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1364,6 +1415,8 @@ src/stratix-gateway/mcp/
 `confirm`（`stratix_mission_confirm`，§2.14）—— 把一条**待确认**的编组任务放行开工（`pending → running`）。登记理由：它与 `assign`（派活给具体执行者）**不是同一件事** —— `assign` 派的是"谁去干什么"，`confirm` 放行的是"这条编组本身准不准开工"（core 侧合并了 `decide` + `start`）；也不该用 `start` 硬套 —— `start` 意味着"从头开一件事"，而 `confirm` 是对**已经建好、已经编组、已经挂起等裁决**的那条任务盖章放行，它的前提条件（`pending` 相位）是 core 守门的，模型不必自己判断。
 
 `delete`（`stratix_character_delete`，§2.17）—— 把一个角色档案从名册里删掉。登记理由：它与 `cancel`（撤掉一条还没开跑的活）**不是同一件事** —— `cancel` 撤的是"任务"，`delete` 删的是"角色"；一个角色可能手上一条活都没有（试错留下的废角色），那就没有可 `cancel` 的东西，只能删。用 `cancel` 硬套会把"撤活"与"删人"混成一个动词，模型分不清该撤任务还是该清名册。
+
+`complete`（`stratix_mission_complete`，§2.22）—— 把一条**在跑**的编组任务人工关单（`running → done`），落一个终态。登记理由：它与 `cancel`（撤掉一条还没开工的任务，任务从世界态消失）和 `status`（只读查相位）**都不是同一件事** —— `complete` 是「活儿做完了，盖章收尾」，留下 `done` 的终态历史；也不该用 `update` 硬套 —— `update` 的语义是"改字段"，而这里是走状态机的相位迁移，守门（只认 `running` + 父任务聚合验收）在 core。
 
 **`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
@@ -1477,6 +1530,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.16 | 2026-12-08 | **新增工具** `stratix_mission_complete`（§2.22，**人工关单面**：把 running 的编组任务关成 done —— 落点 = task 已有的 core `completeMission`；配套新增 `HudCommand.mission.complete`，登记进对等账本 docs/COMMAND-PARITY.md） | ✅ 纯增量：既有二十七件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增一件（二十七件 → 二十八件），排序位 9.1 插在 `mission_cancel` 之后（既有工具之间的相对次序不变）；**不新增任何错误码**（复用 `mission_not_found` / `illegal_transition` / `mission_terminal` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（`running → done` 早已存在；core 契约只**增**一条 `HudCommand.mission.complete`） |
 | v1.15 | 2026-12-05 | **运行期 schema 门**（§4.1 新增小节；`inputSchema` 从"只广播不执行"变为**注册时统一执行**）—— 注册表在注册时用统一校验门包装 handler（`registry.ts` → 新增 `validation.ts`，有界 JSON Schema 子集纯函数校验：`properties` / `required` / `additionalProperties`（含嵌套递归与 `additionalProperties:true` 自由对象）、`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `["string","null"]`）、`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength`（码点口径） / `maxItems`；`default` 仅元数据不注入、不改 arguments；固定递归深度、只报首个错误）；未知字段在 `required` / 类型检查**之前**拒收，码 `invalid_arguments`（业务信封 + `isError`）、错误含嵌套路径、业务 handler 零执行零副作用；HTTP / stdio / Atlas Copilot 经同一注册表共享同一道门；非 object `arguments` 先归一 `{}` 再过门；**历史局部词表收敛**：`task_assign` 的 `ASSIGN_TOP_FIELDS`（task_201_05）与 `mission_decompose` 的顶层 / children 条目 / brief 三层手写词表（task_201_03）退役，handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机原样） | ✅ 工具面**零变更**：35 件工具（默认 27 + Atlas 8）的名字、参数名、语义、返回形状、`tools/list` 顺序全部未动；schema 对象逐字未动（tools/list 广播的与运行期执行的是**同一对象**）；**不新增任何错误码**（复用 `invalid_arguments`）；合法调用逐字未变（含 `idempotencyKey` / `idempotency_key` 双别名、显式 `mission_id: null`）；⚠️ 行为**收紧**两点（都是把 schema 写明的合同真实执行，不是改合同）：① 显式 `null` 落在未声明 `'null'` 的字段上（此前部分 handler 当缺省）与 ② 越界 / 超长 / 词表外取值，现在统一在 handler 之前 `invalid_arguments` 拒收 |
 | v1.14 | 2026-12-05 | **新增工具** `stratix_mission_decompose`（§2.21，**动态拆解面**：把一条既有编组任务一次拆成 2–6 个带完整四段 brief 与依赖 DAG 的子任务 —— 落点 = task_201_02 已接线的 `HudCommand.mission.decompose`，core 契约零增补；合同 / DAG 预校验调包的**同一份** `validateMissionDecomposition` 纯函数，实际落库只走命令，未知字段 / 非法形状在派发前 `invalid_arguments` 零副作用）；**mission_status 审计读回扩充**（§2.6）：单条模式新增 `parent_id` / `instance_id` / `decomposition` / `children`（缺失 child 以 `missing:true` 标出）/ `aggregation`（与 core completeMission 守门**同一个** `evaluateParentMissionCompletion`），列表模式每条可附 `parent_id` / `child_count`；§2.0 错误码映射、§3.1 投影表、§3.2 聚合门约束、§3.4 写面清单同步；`tools/list` 新增一件（二十六件 → 二十七件），排序位 5.5 插在 `mission_create` 与 `mission_status` 之间（既有工具之间的相对次序不变） | ✅ 纯增量：既有二十六件工具的名字、参数、语义与缺省行为**均未变**；`mission_status` 的既有字段逐字未动（v1.14 只**加字段**：单条 `parent_id` / `instance_id` / `decomposition` / `children` / `aggregation`，列表 `parent_id` / `child_count`）；**不新增任何错误码**（复用 `mission_not_found` / `mission_terminal` / `illegal_transition` / `mission_capacity_exceeded` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走 task_201_02 已交付的 `mission.decompose` 命令与 core manager） |
 | v1.13 | 2026-11-04 | **传输层错误文案与事实对齐**（§4.4「传输层错误信封」表扩充 + 新增文案纪律）—— `Content-Type` 不是 `application/json` 的请求不再被说成「请求帧不是合法的 JSON-RPC 2.0 请求」（帧其实合法），改说 Content-Type 并给出 `expected_content_type` / `received_content_type`；空 body 报 `received:"empty"`、JSON 数组报 `received:"array"`、裸标量（**是**合法 JSON、只是顶层不是对象/数组）单列一条文案；帧不合法时点名是 `jsonrpc` / `method` / `id` 哪个字段不对；未知方法 / 未知工具 / 缺工具名 / GET 405 / body 超限 / 未捕获异常补 `data.hint`（面向模型的下一步）；`Accept` 显式点名非 `application/json` 时按 `-32600` 拒（缺 `Accept` 不拦 —— 简单客户端常省这个头） | ✅ 协议层**文案**修正，**错误码分型一字未动**（`-32700` / `-32600` / `-32601` / `-32602` / `-32603` 的触发点与 task_118 逐条一致）；工具面**零变更**（十九件工具的名字 / 参数 / 语义 / 返回形状 / `tools/list` 顺序全部未动）；成功路径逐字未变；HTTP 状态码恒 200、通知类 202 的纪律未变 |

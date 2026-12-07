@@ -72,6 +72,7 @@ describe('MCP 工具注册表', () => {
       'stratix_mission_checkpoint', // §2.9（位次插在 mission 域内）
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
       'stratix_mission_cancel', //   §2.15（mission 域写面：撤掉没开工的编组任务）
+      'stratix_mission_complete',
       'stratix_chat_send', //      §2.7
       'stratix_mission_ready',
       'stratix_copilot_status',

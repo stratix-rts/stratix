@@ -1223,6 +1223,112 @@ export const missionCancelTool: ToolSpec = {
 };
 
 /**
+ * `stratix_mission_complete` —— 把一条 **running** 的编组任务人工关单（running → done）。
+ *
+ * why（mission_1796653799586_19 K2）：编组任务此前只能靠「挂了 mission_id 的角色任务 completed」自动收尾；
+ * 没有挂角色任务的编组任务（纯文档单、人工推进的单）在 MCP 面没有出口。本工具只发命令、回读状态 ——
+ * 相位守门（只认 running）与父任务聚合验收门（有未 done 的子任务拒绝）都在 core 的 completeMission 里，工具不另写一套。
+ */
+export const missionCompleteTool: ToolSpec = {
+  name: 'stratix_mission_complete',
+  domain: 'mission',
+  verb: 'complete',
+  order: 9.1,
+  description: [
+    '把一条**进行中**（running）的编组任务（mission）人工关单 —— 相位变成 done。',
+    '何时用：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。',
+    '何时不用：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。',
+    '边界：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。',
+    '常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（没开工，或聚合验收未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description: '编组任务 id（见 stratix_mission_status）。',
+      },
+    },
+    required: ['mission_id'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'illegal_transition',
+    'mission_terminal',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+
+    // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
+    const state = host.getWorldState();
+    const before = (state.missions ?? []).find((item) => item.id === missionId);
+    if (!before) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        hint: '用 stratix_mission_status 列出编组任务，确认 id',
+      });
+    }
+    // 终态拒绝：历史不改写（core 的终态铁律）。
+    if (isTerminalPhase(before.phase)) {
+      throw new McpToolError(
+        'mission_terminal',
+        `编组任务「${before.title}」已收尾（${before.phase} 相位），不能再关`,
+        { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+
+    // 派发前记下既有通知的 id：core 的拒绝走 Notice（同步落库），回执据此分辨
+    // 「core 拒绝」与「命令没人接管」，绝不把「命令后状态没变」当成功。
+    const noticeIdsBefore = new Set((state.notices ?? []).map((notice) => notice.id));
+    host.dispatchCommand({ type: 'mission.complete', missionId });
+
+    const afterState = host.getWorldState();
+    const after = (afterState.missions ?? []).find((item) => item.id === missionId);
+    if (!after) {
+      throw new McpToolError('internal_error', '编组任务在关单过程中消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (after.phase === 'done') {
+      return toToolResult({
+        ok: true,
+        data: {
+          mission_id: after.id,
+          title: after.title,
+          previous_phase: before.phase,
+          phase: after.phase,
+          closed: true,
+          note: '这条编组任务已关单（running → done）。',
+          poll: {
+            tool: 'stratix_mission_status',
+            args: { mission_id: after.id },
+          },
+        },
+      });
+    }
+
+    // 没走到 done：把 core 的拒绝原话带出去（没开工 / 聚合验收未过）。
+    const rejection = (afterState.notices ?? []).find(
+      (notice) => !noticeIdsBefore.has(notice.id) && notice.level === 'warn'
+    );
+    throw new McpToolError(
+      'illegal_transition',
+      `编组任务「${after.title}」没能关单（仍是 ${after.phase} 相位）${rejection ? `：${rejection.text}` : '：只有 running 的编组任务能关单'}`,
+      {
+        hint: after.phase === 'running'
+          ? '父任务还有未 done 的子任务时聚合验收不过；先让子任务收尾再关单'
+          : '只有 running 的编组任务能关单；待确认的先用 stratix_mission_confirm 放行',
+      }
+    );
+  },
+};
+
+/**
  * 确认被拒时的下一步建议（按当前相位说人话）。
  * why 分相位说：draft 是"没编组可确认"、running 是"已经确认过" —— 一句"相位不对"等于没说。
  */

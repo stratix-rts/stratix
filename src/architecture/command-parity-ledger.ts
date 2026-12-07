@@ -32,6 +32,7 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'mission.remove', status: 'COVERED', tool: 'stratix_mission_cancel' },
   { command: 'mission.checkpoint', status: 'COVERED', tool: 'stratix_mission_checkpoint' },
   { command: 'mission.decompose', status: 'COVERED', tool: 'stratix_mission_decompose' },
+  { command: 'mission.complete', status: 'COVERED', tool: 'stratix_mission_complete' },
   { command: 'character.create', status: 'COVERED', tool: 'stratix_character_create' },
   { command: 'character.delete', status: 'COVERED', tool: 'stratix_character_delete' },
   { command: 'character.name.update', status: 'COVERED', tool: 'stratix_character_edit' },

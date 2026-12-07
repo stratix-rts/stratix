@@ -95,6 +95,7 @@ describe('MCP 传输层', () => {
       'stratix_mission_checkpoint',
       'stratix_mission_confirm',
       'stratix_mission_cancel',
+      'stratix_mission_complete',
       'stratix_chat_send',
       'stratix_mission_ready',
       'stratix_copilot_status',

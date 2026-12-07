@@ -18,7 +18,7 @@ import { characterCreateTool, characterDeleteTool, characterEditTool } from './t
 import { chatSendTool } from './tools/chat';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { copilotStatusTool, missionReadyTool } from './tools/governance';
-import { missionCreateTool, missionCancelTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
+import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskWaitTool } from './tools/task';
@@ -87,6 +87,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   missionCheckpointTool, // §2.9（位次插在 mission 域内）
   missionConfirmTool, //   §2.14（mission 域写面：放行一条待确认的编组任务）
   missionCancelTool, //    §2.15（mission 域写面：撤掉一条没开工的编组任务）
+  missionCompleteTool, //  §2.22（mission 域写面：人工关单 running → done）
   chatSendTool, //         §2.7
   missionReadyTool,
   copilotStatusTool,

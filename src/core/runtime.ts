@@ -758,6 +758,11 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'mission.cancel':
         mission.cancelMission(command.missionId);
         return;
+      // @since mission_1796653799586_19 K2：人工关单 —— 与角色任务 completed 的自动关单走同一个
+      //   manager.completeMission（相位守门与聚合验收都在 core/mission 里，runtime 只转译）。
+      case 'mission.complete':
+        mission.completeMission(command.missionId);
+        return;
       // @since v3.6(task_120):撤掉一条从未开工的编组任务(draft / pending)—— 不是相位迁移,
       // 是从世界态里移除(不留终态墓碑)。判据在 core/mission/machine.ts 的 canRemoveMission。
       case 'mission.remove':

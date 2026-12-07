@@ -521,6 +521,25 @@ describe('闭环：mission.* 命令 → 状态机 → WorldState 广播', () => 
     expect(store.getState().units[0].missionId).toBeNull();
   });
 
+  test('mission.complete 把在办编组任务关成 done；没开工的关不掉（mission_1796653799586_19 K2）', () => {
+    const { store, stop } = loop();
+    cleanups.push(stop);
+
+    // running → done
+    emitCommand({ type: 'mission.create', title: '修完城墙', unitIds: ['u1'] });
+    const missionId = store.getState().missions[0].id;
+    emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
+    expect(store.getState().missions[0].phase).toBe('running');
+    emitCommand({ type: 'mission.complete', missionId });
+    expect(store.getState().missions[0].phase).toBe('done');
+
+    // 没开工（pending）的关不掉：相位不变
+    emitCommand({ type: 'mission.create', title: '侦察北门', unitIds: ['u2'] });
+    const pendingId = store.getState().missions[1].id;
+    emitCommand({ type: 'mission.complete', missionId: pendingId });
+    expect(store.getState().missions[1].phase).toBe('pending');
+  });
+
   test('mission.* 不再走 onUnhandled（已经落地的命令不许被当成"没接上"）', () => {
     resetBus();
     const store = createStore({ units: UNITS });
