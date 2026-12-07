@@ -85,6 +85,9 @@ describe('MCP 工具注册表', () => {
       'stratix_character_create', // §2.16（character 域新开：名册供给）
       'stratix_character_delete', // §2.17（character 域写面：名册清理）
       'stratix_character_edit', //   §2.18（character 域写面：名册维护 —— 改档）
+      'stratix_context_get', //       §2.23（context 域新开：项目级上下文 —— 读全文）
+      'stratix_context_append', //    §2.24（context 域写面：追加一行结论）
+      'stratix_context_compact', //   §2.25（context 域写面：压缩替换，旧文归档）
     ]);
   });
 

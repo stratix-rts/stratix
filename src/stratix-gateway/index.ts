@@ -27,6 +27,7 @@ import {
   createNodeAtlasWorkspaceStore,
   inspectAtlasDirectory,
 } from '../app/services/persistence/atlas-workspace-node';
+import { createNodeContextFileStore } from '../app/services/persistence/context-file-node';
 import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
 import {
   nodeProcessCwd,
@@ -360,10 +361,14 @@ export async function startGatewayService(
   const stopTask = service.taskService
     ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
     : undefined;
+  // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
+  // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
+  const contextFile = createNodeContextFileStore({ dataDir });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     drivers: booted.drivers,
+    contextFile,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),

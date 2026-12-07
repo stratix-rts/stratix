@@ -10,6 +10,7 @@
  *   4. 依赖具体传输 —— 本文件与 stdio / HTTP 无关（两种模式共享同一份 handler）。
  */
 
+import type { ContextFileStore } from '../../app/services/context-file';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
@@ -57,6 +58,8 @@ export interface CoreMcpHostOptions {
    * 会话读口（会话摘要列表 / 单条 / 事件流）；缺省 = 同进程直读 SQLite（见 readSessionsFromDatabase）。
    */
   readonly readSessions?: SessionReadPort;
+  /** 项目级上下文存储；只有接了 dataDir 的 gateway 装配。 */
+  readonly contextFile?: ContextFileStore;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
 }
@@ -152,6 +155,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const sendChatRound = options.sendChatRound;
   const readSessions = options.readSessions ?? readSessionsFromDatabase();
   const atlas = options.atlas;
+  const contextFile = options.contextFile;
   const taskResults = options.taskResults;
 
   const host: McpHost = {
@@ -173,6 +177,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),
+    ...(contextFile ? { contextFile } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

@@ -23,6 +23,7 @@ import type {
   AtlasJointDebugState,
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
+import type { ContextFileStore } from '../../app/services/context-file';
 import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
@@ -167,6 +168,12 @@ export type McpErrorCode =
   | 'mission_not_found'
   | 'mission_capacity_exceeded'
   /**
+   * 项目上下文文件（context.md）追加后会超过 2000 码点上限（stratix_context_append，§2.24）。
+   * why 单列一码而不并进 invalid_arguments：模型据此去「先压缩再追加」，
+   *   而不是把自己的文本改短一点再撞一次同样的墙。
+   */
+  | 'context_capacity_exceeded'
+  /**
    * 编组任务已进终态（done / cancelled），该操作被拒。
    * why 单列一码而不并进 illegal_transition：两类拒绝要给人不同的说法 ——
    * 非法迁移是"这一步本来就不该做"，终态是"这件事已经收尾了"（core 的终态铁律：
@@ -287,6 +294,14 @@ export interface McpHost {
    * 绝不自己造一条回复。
    */
   readonly sendChatRound?: (characterId: string, text: string) => Promise<ChatRoundOutcome>;
+  /**
+   * 项目级上下文文件（context.md）的存储端口（mission_1796653799590_25）。
+   *
+   * why 是端口而不是工具直接开文件：落盘只在 service 进程（dataDir 归它管），stdio 等宿主没有 dataDir。
+   * 缺省 = 本进程没有上下文存储，工具如实报 internal_error，绝不回一个空文件假装「没有上下文」。
+   * 与编组任务检查点的分工：检查点是任务级（挂在一条 mission 上），这里是项目级（跨任务跨会话）。
+   */
+  readonly contextFile?: ContextFileStore;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
 }
