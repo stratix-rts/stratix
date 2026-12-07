@@ -73,6 +73,52 @@ const RESULT_API_ERROR = JSON.stringify({
   result: 'API Error: Request rejected (429)',
 });
 
+/**
+ * 重试通知夹具里的会话 id（@since task_278）—— init 行、重试通知、result 行用的是同一段会话。
+ * 值是**显式占位**：真机是 uuid，派单原文里省略成 "…"，这里不编一个像真的。
+ */
+const API_RETRY_SESSION_ID = 'sess-api-retry-placeholder';
+
+/**
+ * 形状④（@since task_278）：**重试通知** `system/api_retry` —— 2026-12-07 07:50–07:55 真机原文。
+ *
+ * why 单独一个夹具：它长得像限流（`error_status:429` + `error:"rate_limit"`），其实是 CLI 的
+ *   **重试通知** —— 约 0.6 秒后它自己重试、最多 10 次，多数时候下一次就成功。
+ *   旧 adapter 把它判成 `rate_limited` ⇒ runtime 当场杀树（本可自愈的任务被判死 + 熔断误开闸）。
+ * 字段名与顺序**逐字**照抄真机原文；只有 `session_id` 的值换成上面的占位。
+ */
+const CLAUDE_API_RETRY_429 =
+  '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":620,"error_status":429,"error":"rate_limit","session_id":"sess-api-retry-placeholder"}';
+
+/** 重试成功前的会话建立行（真机顺序：init 在最前，重试通知在它之后）。 */
+const SYSTEM_INIT_FOR_RETRY = JSON.stringify({
+  type: 'system',
+  subtype: 'init',
+  session_id: API_RETRY_SESSION_ID,
+});
+
+/** 重试成功后的正常收尾①：一条正文。 */
+const ASSISTANT_AFTER_RETRY = JSON.stringify({
+  type: 'assistant',
+  message: { content: [{ type: 'text', text: '重试后成功' }] },
+});
+
+/** 重试成功后的正常收尾②：成功 result（它的文本不重复上送，见 claude.ts 的 parseResult）。 */
+const RESULT_AFTER_RETRY = JSON.stringify({
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  result: '重试后成功',
+  session_id: API_RETRY_SESSION_ID,
+});
+
+/**
+ * 重试通知的**终局对照**（@since task_278）：普通限流（transient）的终局 `system/api_error`。
+ * 与重试通知同为 429，区别只在「这一条是 CLI 放弃后的终局」—— 它才该开闸。
+ */
+const SYSTEM_API_ERROR_TRANSIENT =
+  '{"type":"system","subtype":"api_error","error":{"status":429,"message":"Too Many Requests"}}';
+
 /** 结构化限流事件（公共词汇表）。 */
 const RATE_LIMIT_EVENT: TransportEvent = {
   type: 'error',
@@ -1486,6 +1532,257 @@ describe('task-service 留证：上游原始限流证据（task_268）', () => {
     const output = harness.statusOf(task.id)?.output ?? '';
     expect(output.startsWith('CLI 触发上游限流：')).toBe(true);
     expect(output).not.toContain('上游原文：');
+  });
+});
+
+// ============================================================================
+// 10. task_278：system/api_retry 是重试通知，不是终局 429
+// ============================================================================
+//
+// 真机事故（2026-12-07 07:50–07:55，专用实例）：Claude Code 通道连续四条任务在第一轮调用就被判失败，
+// 失败原因里的上游原文都是 CLAUDE_API_RETRY_429 —— 那是 CLI 的**重试通知**（约 0.6 秒后自动重试、最多 10 次，
+// 多数时候下一次就成功）。旧 adapter 把它判成 rate_limited ⇒ runtime「首个结构化 429 即杀树」当场杀掉进程：
+// 本可自愈的任务被判死，熔断通道同时误开闸（退避越滚越长），同组的 minimax 也跟着停派。
+//
+// 三层各钉一遍：adapter（不产 error）→ runtime（不杀树、以 done 收尾）→ 熔断闸（零「限流结算」、通道 closed）。
+
+/**
+ * 从真机原文派生重试通知的变体（@since task_278）：字段名一律跟真机一致，只改 `patch`、删 `removed`。
+ * why 从原文派生而不是手写：`max_retries` 这类字段名手写容易走样，走样了就是另一个事件。
+ */
+function apiRetryNotice(patch: Record<string, unknown> = {}, ...removed: string[]): string {
+  const raw = JSON.parse(CLAUDE_API_RETRY_429) as Record<string, unknown>;
+  for (const key of removed) delete raw[key];
+  return JSON.stringify({ ...raw, ...patch });
+}
+
+describe('claude adapter：system/api_retry 是重试通知，不是终局 429（task_278）', () => {
+  const parse = (line: string): readonly TransportEvent[] =>
+    createClaudeAdapter().parseLine(line);
+  const errorsOf = (line: string): readonly TransportEvent[] =>
+    parse(line).filter((event) => event.type === 'error');
+
+  test('B1 真机原文（attempt 1 / 10）⇒ parseLine 返回 []：不产 error，也不拿它当「会话建立」上送', () => {
+    // 旧 adapter 在这一行返回 [session, error{rate_limited}] ⇒ runtime 当场杀树。
+    expect(parse(CLAUDE_API_RETRY_429)).toEqual([]);
+  });
+
+  test('B2 重试耗尽（attempt=10 / max_retries=10）⇒ 恰好一条 error{rate_limited}（分类走既有逻辑）', () => {
+    const events = parse(apiRetryNotice({ attempt: 10 }, 'session_id'));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'rate_limited', rateLimitKind: 'transient' });
+    // 上游原文照留（task_268 的留证口径不变）：事后看得出这是一条耗尽的重试通知。
+    const evidence = events[0].type === 'error' ? events[0].evidence : undefined;
+    expect(evidence).toContain('"subtype":"api_retry"');
+    expect(evidence).toContain('"error_status":429');
+
+    // 带 session_id 的同类事件：会话照旧上送（会话确实建立过），error 仍然只有一条。
+    expect(parse(apiRetryNotice({ attempt: 10 }))).toEqual([
+      { type: 'session', sessionId: API_RETRY_SESSION_ID },
+      expect.objectContaining({ type: 'error', code: 'rate_limited' }),
+    ]);
+  });
+
+  test('B2 补：attempt 超过 max_retries 同样算耗尽；差一次（9 / 10）还不算', () => {
+    expect(errorsOf(apiRetryNotice({ attempt: 11 }))).toHaveLength(1);
+    expect(parse(apiRetryNotice({ attempt: 9 }))).toEqual([]);
+  });
+
+  test('B3 attempt 或 max_retries 缺失 ⇒ []（任一缺失按「没耗尽」处理）', () => {
+    expect(parse(apiRetryNotice({}, 'attempt'))).toEqual([]);
+    expect(parse(apiRetryNotice({}, 'max_retries'))).toEqual([]);
+    expect(parse(apiRetryNotice({}, 'attempt', 'max_retries'))).toEqual([]);
+  });
+
+  test('B3 补：不是「两个有限正数」就不比较 —— 0 / 负数 / 字符串 / null 一律按没耗尽', () => {
+    const notComparable: readonly Record<string, unknown>[] = [
+      { attempt: 0 },
+      { max_retries: 0 },
+      { attempt: -1 },
+      { max_retries: -5 },
+      { attempt: '10' },
+      { max_retries: '10' },
+      { attempt: null },
+      { max_retries: null },
+    ];
+    for (const patch of notComparable) {
+      expect(parse(apiRetryNotice(patch))).toEqual([]);
+    }
+  });
+
+  test('B4 既有三条终局形状一字不改：仍各判 rate_limited（回归守护，既有断言未动）', () => {
+    for (const line of [SYSTEM_API_ERROR, ASSISTANT_RATE_LIMIT, RESULT_API_ERROR]) {
+      const errors = parse(line).filter((event) => event.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ type: 'error', code: 'rate_limited' });
+    }
+  });
+
+  test('补：耗尽的通知若不是限流形状（529 overloaded）⇒ 不产 error（既有判据不因本单变宽）', () => {
+    expect(
+      errorsOf(apiRetryNotice({ attempt: 10, error_status: 529, error: 'overloaded_error' }))
+    ).toEqual([]);
+  });
+});
+
+describe('runtime：重试通知不杀树 —— CLI 自己重试后以 done 收尾（task_278）', () => {
+  /**
+   * 假 CLI 走一遍「init → 重试通知… → 正文 → result」，正常退出（exit 0）。
+   * 每推一条重试通知都停一拍：那一行若被翻译成 error{rate_limited}，killTree 在这一拍里就已经发生。
+   */
+  async function runAfterRetries(
+    notices: readonly string[]
+  ): Promise<{ readonly events: readonly TransportEvent[]; readonly kills: readonly (NodeJS.Signals | undefined)[] }> {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const pumping = collect(transport.spawn('你好'));
+    await waitFor(() => fake.calls.length === 1);
+    fake.pushStdout(SYSTEM_INIT_FOR_RETRY);
+    for (const notice of notices) {
+      fake.pushStdout(notice);
+      await tick();
+      expect(fake.kills).toEqual([]);
+    }
+    fake.pushStdout(ASSISTANT_AFTER_RETRY);
+    fake.pushStdout(RESULT_AFTER_RETRY);
+    fake.close(0);
+
+    return { events: await pumping, kills: fake.kills };
+  }
+
+  /** 重试成功后的正常收尾序列。 */
+  const COMPLETED_EVENTS: readonly TransportEvent[] = [
+    { type: 'session', sessionId: API_RETRY_SESSION_ID },
+    { type: 'message', text: '重试后成功' },
+    { type: 'done', exitCode: 0, text: '重试后成功', sessionId: API_RETRY_SESSION_ID },
+  ];
+
+  // 对照：终局 429（system/api_error）仍立刻杀树 —— 见上面「runtime：结构化 429 → 立刻杀树（task_246）」两条既有用例。
+  test('B5 先吐一条 api_retry（attempt 1 / 10）再正常收尾 ⇒ 不被杀、无 error、以 done 收尾', async () => {
+    const { events, kills } = await runAfterRetries([CLAUDE_API_RETRY_429]);
+
+    expect(kills).toEqual([]);
+    expect(events).toEqual(COMPLETED_EVENTS);
+  });
+
+  test('B5 补：连续多条重试通知（attempt 1 → 2 → 3）全部放过，最后仍以 done 收尾', async () => {
+    const { events, kills } = await runAfterRetries([
+      apiRetryNotice({ attempt: 1 }),
+      apiRetryNotice({ attempt: 2 }),
+      apiRetryNotice({ attempt: 3 }),
+    ]);
+
+    expect(kills).toEqual([]);
+    expect(events).toEqual(COMPLETED_EVENTS);
+  });
+});
+
+describe('熔断器不被重试通知触发：api_retry → done 路径零「限流结算」、通道保持 closed（task_278）', () => {
+  /**
+   * 最小 harness（@since task_278）：**真实 transport**（runtime + claude adapter）吃假进程的 stdout 原始行，
+   * 外面照常套 `wrapWithRateLimitBreaker` —— 验的是「原始行 → adapter → runtime → 熔断闸」整条链。
+   * why 不复用上面的 makeHarness：它喂的是**已翻译好**的 TransportEvent 脚本，绕过了 adapter，
+   *   证不了「重试通知那一行」没被翻译成限流。
+   */
+  function makeRawLineHarness(stdout: readonly string[]): {
+    readonly logs: string[];
+    readonly events: TransportEvent[];
+    readonly service: ReturnType<typeof createTaskService>;
+    assign(prompt: string): CharacterTask;
+    statusOf(taskId: string): { status: string; output: string } | null;
+  } {
+    resetBus();
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [character],
+      detectedAgents: [detectedClaude],
+      units: [],
+    }));
+    let idSeq = 0;
+    const manager = createTaskManager({
+      store,
+      now: () => 1234,
+      createId: (prefix) => `${prefix}_${++idSeq}`,
+    });
+    const fake = createFakeProcessFactory({ stdout, exitCode: 0 });
+    const events: TransportEvent[] = [];
+    const logs: string[] = [];
+    const service = createTaskService({
+      getState: () => store.getState(),
+      createTransport: () => {
+        const real = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+        return {
+          spawn: (prompt: string, options?: SpawnOptions) =>
+            captureEvents(real.spawn(prompt, options), events),
+        };
+      },
+      taskManager: manager,
+      persistTask: () => { /* 落库不观测 */ },
+      sessions: createSessionManager({
+        store,
+        persist: { persistSession: () => undefined, persistEvent: () => undefined },
+      }),
+      logger: (line) => logs.push(line),
+      rateLimitBreaker: { now: () => 5_000_000, baseCooldownMs: 1_000, maxCooldownMs: 8_000 },
+    });
+    service.start();
+
+    return {
+      logs,
+      events,
+      service,
+      assign: (prompt) => {
+        const task = manager.assignTask({ characterId: character.id, prompt });
+        expect(task).not.toBeNull();
+        return task as CharacterTask;
+      },
+      statusOf: (taskId) => {
+        const found = store.getState().tasks?.find((task) => task.id === taskId);
+        return found ? { status: found.status, output: found.output } : null;
+      },
+    };
+  }
+
+  test('B6 api_retry（attempt 1 / 10）→ done：任务 completed、零「限流结算」、通道 closed', async () => {
+    const harness = makeRawLineHarness([
+      SYSTEM_INIT_FOR_RETRY,
+      CLAUDE_API_RETRY_429,
+      ASSISTANT_AFTER_RETRY,
+      RESULT_AFTER_RETRY,
+    ]);
+    const task = harness.assign('跑一个');
+    await waitFor(() => harness.statusOf(task.id)?.status === 'completed');
+    expect(harness.statusOf(task.id)?.output).toBe('重试后成功');
+
+    // ① 事件层：没有任何 error（重试通知那一行被 adapter 吞成 []），以 done 收尾。
+    expect(harness.events.filter((event) => event.type === 'error')).toEqual([]);
+    expect(harness.events[harness.events.length - 1]).toMatchObject({ type: 'done', exitCode: 0 });
+
+    // ② 观测日志：一条「限流结算」都没有（也没有「熔断快速失败」）。
+    expect(harness.logs.filter((line) => line.includes('限流结算'))).toEqual([]);
+    expect(harness.logs.filter((line) => line.includes('熔断快速失败'))).toEqual([]);
+
+    // ③ 熔断器：通道建出来了（任务真的过了闸），但一直是 closed —— 两类失败计数都是 0。
+    const snapshot = harness.service.rateLimitSnapshot();
+    expect(snapshot.channels).toHaveLength(1);
+    expect(snapshot.channels[0].key).toBe('claude-code');
+    expect(snapshot.channels[0].view.status).toBe('closed');
+    expect(snapshot.channels[0].view.failures).toBe(0);
+    expect(snapshot.channels[0].view.quotaFailures).toBe(0);
+  });
+
+  test('对照：同为 429 的终局 api_error 走同一条链 ⇒ 有「限流结算」、通道 open（观测口是灵的）', async () => {
+    const harness = makeRawLineHarness([SYSTEM_API_ERROR_TRANSIENT]);
+    const task = harness.assign('撞 429');
+    await waitFor(() => harness.statusOf(task.id)?.status === 'failed');
+
+    expect(harness.logs.some((line) => line.includes('限流结算'))).toBe(true);
+    const view = harness.service.rateLimitSnapshot().channels[0]?.view;
+    expect(view?.status).toBe('open');
+    expect(view?.failures).toBe(1);
+    expect(view?.lastKind).toBe('transient');
   });
 });
 

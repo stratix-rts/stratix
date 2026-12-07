@@ -12,6 +12,8 @@
  *
  * stream-json 事件形状（claude --print --output-format stream-json）：
  *   {"type":"system","subtype":"init","session_id":"<uuid>",...}
+ *   {"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":429,"error":"rate_limit",...}
+ *     ↑ **重试通知，不是终局失败**（@since task_278）：不上送任何事件，CLI 自己重试（见 isApiRetryPending）
  *   {"type":"assistant","message":{"content":[{"type":"text","text":"..."},{"type":"tool_use","id":"t1","name":"Bash","input":{...}}]}}
  *   {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}
  *   {"type":"result","subtype":"success","is_error":false,"result":"...","session_id":"<uuid>"}
@@ -137,6 +139,33 @@ function rateLimitType(value: unknown): string | null {
   return asString(record.type) ?? asString(record.code) ?? asString(record.subtype);
 }
 
+/**
+ * `system/api_retry` 是不是一条「重试还没耗尽」的重试通知（@since task_278）。
+ *
+ * why 单独判：Claude Code CLI 在自动重试前会发这样一条通知（2026-12-07 07:50–07:55 真机原文）——
+ *   `{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":620,
+ *     "error_status":429,"error":"rate_limit","session_id":"…"}`
+ *   约 0.6 秒后它自己重试、最多 10 次，多数时候下一次就成功 —— **重试通知 ≠ 终局失败**。
+ *   但形状里带着 `error:"rate_limit"`，既有的结构化判据会命中 ⇒ 产 error{rate_limited}
+ *   ⇒ runtime「首个结构化 429 即杀树」当场杀掉进程：本可自愈的任务被判死，
+ *   熔断通道同时误开闸（退避越滚越长，同组的通道跟着停派）。
+ *
+ * 口径：
+ *   - 只认 `type=system` + `subtype=api_retry`；其它形状（api_error / 终局 assistant / result）不走这里；
+ *   - `attempt` 与 `max_retries` **都是有限正数**才比较：`attempt >= max_retries` = 重试已耗尽
+ *     ⇒ 返回 false（交给既有判据判 rate_limited，分类也走既有逻辑）；
+ *   - 任一缺失 / 非正 / 不是 JSON 数字 ⇒ 按「没耗尽」处理（返回 true）。宁可放过：真到终局时 CLI 收尾
+ *     仍会吐终局形状（api_error / result），既有判据接得住；误杀却没有第二次机会。
+ */
+function isApiRetryPending(event: Record<string, unknown>): boolean {
+  if (asString(event.type) !== 'system' || asString(event.subtype) !== 'api_retry') return false;
+  const attempt = asNumber(event.attempt);
+  const maxRetries = asNumber(event.max_retries);
+  if (attempt === undefined || maxRetries === undefined) return true;
+  if (attempt <= 0 || maxRetries <= 0) return true;
+  return attempt < maxRetries;
+}
+
 /** 收集结构化数值码（错误信封 + 事件根 + base_resp 内嵌）。 */
 function collectNumericCodes(
   event: Record<string, unknown>,
@@ -217,10 +246,15 @@ function extractResetAt(record: Record<string, unknown> | null): number | undefi
  *   - `error` / `message.error` 的 type/code/subtype 是 rate_limit（终局 assistant 的真机形状）
  *   - **配额硬信号**（2056 / quota_exhausted 一类类型码）—— 上游明说配额没了，
  *     那就是配额耗尽（哪怕状态码不是 429）。
+ *   - ⚠️ **重试通知不算**（@since task_278）：还没耗尽的 `system/api_retry` 直接返回 null ——
+ *     它长得像限流（`error:"rate_limit"`），但只是 CLI「我准备重试」的通知，不是终局失败（见 isApiRetryPending）。
  *
  * 分类（transient vs quota_exhausted）见 cli-transport/rate-limit-breaker.ts 的纯策略。
  */
 function detectRateLimit(event: Record<string, unknown>): RateLimitSignal | null {
+  // 重试通知 ≠ 终局失败（@since task_278）：还没耗尽的 api_retry 不是限流事件 —— 交还给 CLI 自己重试。
+  if (isApiRetryPending(event)) return null;
+
   const errorValue = event.error;
   const errorRecord = asRecord(errorValue);
   const messageRecord = asRecord(event.message);
@@ -383,8 +417,14 @@ export function parseClaudeLine(line: string): readonly TransportEvent[] {
  * task_246：system 也可能是 **api_error 信封**（真机形状
  *   `{"type":"system","subtype":"api_error","error":{"status":429,...}}`）——
  *   命中限流就产 error{rate_limited}（session 照旧上送：会话确实建立过）。
+ *
+ * task_278：还没耗尽的 **api_retry 重试通知** ⇒ 整行不上送（`[]`）——
+ *   既不产 error{rate_limited}（否则 runtime 会立刻杀树），也不拿它捎带的 session_id 当「会话建立」上送
+ *   （会话 id 由 init 那一行报，这里只会是重复）。重试已耗尽的通知不走这条早退，照上面的既有口径处理。
  */
 function parseSystem(event: Record<string, unknown>): readonly TransportEvent[] {
+  if (isApiRetryPending(event)) return [];
+
   const events: TransportEvent[] = [];
   const sessionId = asString(event.session_id);
   if (sessionId) events.push({ type: 'session', sessionId });
