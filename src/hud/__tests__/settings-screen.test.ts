@@ -1217,7 +1217,7 @@ describe('task_212_02 设置屏：重看轻引导', () => {
     expect(h.commands).toHaveLength(0);
   });
 
-  test('主屏把 onReplayOnboardingTour 透传到设置屏（进设置 → 点「重看」→ 回调一次）', () => {
+  test('主屏把 onReplayOnboardingTour 透传到设置屏（点「重看」⇒ 先回主屏，回主屏后才回调一次）', () => {
     const commands: HudCommand[] = [];
     const store = createStore();
     const themeController = createThemeController({
@@ -1252,6 +1252,14 @@ describe('task_212_02 设置屏：重看轻引导', () => {
 
     button?.click();
 
+    // task_212_02 R3：点「重看」不再就地开引导 —— 设置屏开着时主屏布局已被拆掉，
+    //   三步目标不在 DOM 里（聚光框 0×0）。改为「先回主屏」：派发与返回/ESC/遮罩同一条命令，
+    //   主屏布局回来（renderMain 走完）才开走三步 ⇒ 此刻回调还没被调。
+    expect(commands).toEqual([{ type: 'ui.navigate', screen: 'main' }]);
+    expect(replay).not.toHaveBeenCalled();
+
+    // core 回报「回到主屏」⇒ 主屏布局重建 ⇒ 这时才回调一次。
+    store.setCurrentScreen(null);
     expect(replay).toHaveBeenCalledTimes(1);
   });
 });

@@ -32,7 +32,7 @@ import {
   type WorldSyncStatusPort,
 } from '../screens/main-screen';
 import { demoMode } from '../theme/demo-mode';
-import { SETTINGS_SCREEN_TAG } from '../screens/settings-screen';
+import { SETTINGS_SCREEN_TAG, type StratSettingsScreenElement } from '../screens/settings-screen';
 import { STATUS_SCREEN_TAG, type StratStatusScreenElement } from '../screens/status-screen';
 import { MAIN_SCREEN_STYLE } from '../screens/main-screen-style';
 
@@ -1043,6 +1043,107 @@ describe('主屏渐进式披露', () => {
     //   桌面规则生效 ⇒ 计算样式可断言；窄屏的顶位由浏览器端截图/DOM 断言验收）。
     makeStylesComputableInJsdom(h.host);
     expect(getComputedStyle(strip as HTMLElement).position).toBe('absolute');
+
+    h.unmount();
+  });
+});
+
+// ============================================================================
+// 轻引导「重看」：设置屏点「重看」⇒ 先回主屏，主屏布局回来后再重走三步
+//   （@since task_212_02 R3；修 R2c 的真机缺陷）
+//
+//   真机缺陷（2026-12-07 10:05）：设置屏点「重看」⇒ 轻引导 53ms 就出来了，
+//   但**设置屏还开着** —— 设置屏一进来就把主屏布局拆了（rootEl.innerHTML = ''），
+//   于是三步里「命令行面板」「顶栏『更多』」两个目标不在 DOM 里 ⇒ 聚光框 0×0、
+//   气泡退回居中；只有第三步（小地图挂在宿主上，没被拆）还正常。
+//   R3 的做法：点「重看」先发**与返回/ESC/点遮罩同一条**的「回主屏」命令，
+//   主屏布局重建完（renderMain 走完）才开走三步。
+// ============================================================================
+
+describe('轻引导「重看」：先回主屏再重走三步（task_212_02 R3）', () => {
+  /** 设置屏元素（设置屏内容在 shadow 树里 ⇒ 按钮得进 shadow 找）。 */
+  const settingsEl = (h: Harness): StratSettingsScreenElement | null =>
+    h.host.querySelector(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement | null;
+
+  const replayButton = (h: Harness): HTMLButtonElement | null =>
+    settingsEl(h)?.shadowRoot?.querySelector<HTMLButtonElement>('button[data-role="replay-onboarding-tour"]')
+    ?? null;
+
+  /** 本屏派发出去的导航命令（屏位仍由 core 回报决定 —— 本屏不私自换屏）。 */
+  const navigates = (h: Harness): HudCommand[] => h.commands.filter((c) => c.type === 'ui.navigate');
+
+  test('设置屏点「重看」⇒ 恰好派发一次 ui.navigate(main)；回调此刻没被调（设置屏还开着）', () => {
+    const onReplay = jest.fn();
+    const h = mountHarness(makeState({}, 'settings'), { onReplayOnboardingTour: onReplay });
+
+    const button = replayButton(h);
+    expect(button).not.toBeNull();
+    expect(button?.disabled).toBe(false);
+
+    button?.click();
+
+    // 派发的是**与「返回 / ESC / 点遮罩」同一条**命令：回主屏（屏位归 core 写）。
+    expect(navigates(h)).toEqual([{ type: 'ui.navigate', screen: 'main' }]);
+    // 此刻还没回主屏 ⇒ 引导不能开（否则三步目标不在 DOM 里 ⇒ 聚光框 0×0）。
+    expect(onReplay).not.toHaveBeenCalled();
+    expect(h.host.querySelector(SETTINGS_SCREEN_TAG)).not.toBeNull();
+
+    h.unmount();
+  });
+
+  test('状态回到主屏（renderMain 走完）⇒ 回调恰好一次，且调用时主屏已在 DOM 里', () => {
+    let h: Harness | undefined;
+    const seen: Array<{ overflow: boolean; commandPanel: boolean }> = [];
+    const onReplay = jest.fn(() => {
+      seen.push({
+        overflow: !!h?.host.querySelector('[data-role="overflow"]'),
+        commandPanel: !!h?.host.querySelector('[data-role="command-panel"]'),
+      });
+    });
+    h = mountHarness(makeState({}, 'settings'), { onReplayOnboardingTour: onReplay });
+
+    replayButton(h)?.click();
+    expect(onReplay).not.toHaveBeenCalled();
+
+    // core 回报「回到主屏」⇒ 主屏布局重建 ⇒ 这时才开走三步。
+    h.store.setCurrentScreen(null);
+    h.emit(makeState());
+
+    expect(onReplay).toHaveBeenCalledTimes(1);
+    // 调用时主屏已经在 DOM 里 —— 三步目标在（顶栏「更多」/ 命令行面板），聚光框才有尺寸。
+    expect(seen).toEqual([{ overflow: true, commandPanel: true }]);
+    // 设置屏下线（引导不再叠在设置屏上）。
+    expect(h.host.querySelector(SETTINGS_SCREEN_TAG)).toBeNull();
+
+    h.unmount();
+  });
+
+  test('不点「重看」、只是进出设置屏 ⇒ 回调 0 次，也不派发多余导航', () => {
+    const onReplay = jest.fn();
+    const h = mountHarness(makeState(), { onReplayOnboardingTour: onReplay });
+
+    h.emit(makeState({}, 'settings'));
+    expect(h.host.querySelector(SETTINGS_SCREEN_TAG)).not.toBeNull();
+    h.store.setCurrentScreen(null);
+    h.emit(makeState());
+    expect(h.host.querySelector(SETTINGS_SCREEN_TAG)).toBeNull();
+
+    expect(onReplay).not.toHaveBeenCalled();
+    expect(navigates(h)).toEqual([]);
+
+    h.unmount();
+  });
+
+  test('回调缺席 ⇒ 设置屏「重看」按钮禁用，点了也不派发导航', () => {
+    const h = mountHarness(makeState({}, 'settings'));
+
+    const button = replayButton(h);
+    expect(button).not.toBeNull();
+    expect(button?.disabled).toBe(true);
+
+    button?.click();
+
+    expect(navigates(h)).toEqual([]);
 
     h.unmount();
   });
