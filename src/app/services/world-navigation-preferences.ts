@@ -1,4 +1,10 @@
-import type { HudCommand, ProjectInstanceId, WorldState } from '../../core/types';
+import {
+  DEFAULT_INSTANCE_ID,
+  type HudCommand,
+  type ProjectInstanceId,
+  type ProjectInstanceView,
+  type WorldState,
+} from '../../core/types';
 
 export const LAST_PROJECT_STORAGE_KEY = 'stratix.world-navigation.last-project';
 
@@ -49,6 +55,48 @@ export interface ProjectFocusMemory {
   projectChanged(instanceId: ProjectInstanceId | null): void;
 }
 
+/**
+ * 该实例此刻能不能被**自动进入** —— 启动回落链两步共用的同一把尺（@since task_224 S1）。
+ *
+ * 两个否决条件，各自「布尔快取 + 枚举真值」任一命中即否决：
+ *   - 归档：`archived === true` 或 `status === 'archived'`；
+ *   - 目录丢失：`missing === true` 或 `status === 'missing'`。
+ *
+ * why 抽成函数：上次项目与默认沙盒两步若各抄一份条件，日后改一处漏一处，
+ *   就会出现「上次项目能进、沙盒进不去」的幽灵差异 —— 所以只留这一份。
+ * why 与 `record` 的口径**刻意不合并**：`record` 记的是「已经身处其中」这个事实（只排除归档）；
+ *   本函数判的是「要不要派命令进去」（还得目录在）。不是同一条规则。
+ */
+function isEnterable(instance: ProjectInstanceView | undefined): boolean {
+  if (!instance) return false;
+  if (instance.archived || instance.status === 'archived') return false;
+  if (instance.missing === true || instance.status === 'missing') return false;
+  return true;
+}
+
+/**
+ * 启动落点裁决（纯函数，@since task_224 S1）—— 按顺序只取第一个可进入的：
+ *   1. 上次项目（localStorage 的「上次项目」，还在且可进入）；
+ *   2. 默认沙盒（`DEFAULT_INSTANCE_ID` 在清单里且可进入）—— 首次使用 / 清过存储时的回落；
+ *   3. 都不行 ⇒ null（什么都不派；空态由后续切片的「项目抽屉」承接）。
+ *
+ * why 默认沙盒排在**上次项目之后**：老用户的习惯优先，只有它不可用时才退到沙盒
+ *   —— 否则每次启动都会被拽回沙盒。
+ */
+function resolveStartupTarget(
+  instances: readonly ProjectInstanceView[],
+  storage: WorldNavigationStorage | null,
+): ProjectInstanceId | null {
+  const lastProjectId = readLastProjectId(storage);
+  if (lastProjectId && isEnterable(instances.find((item) => item.instanceId === lastProjectId))) {
+    return lastProjectId;
+  }
+  if (isEnterable(instances.find((item) => item.instanceId === DEFAULT_INSTANCE_ID))) {
+    return DEFAULT_INSTANCE_ID;
+  }
+  return null;
+}
+
 export function createProjectFocusMemory(options: ProjectFocusMemoryOptions): ProjectFocusMemory {
   const storage = options.storage === undefined ? defaultWorldNavigationStorage() : options.storage;
   let startupResolved = false;
@@ -70,12 +118,10 @@ export function createProjectFocusMemory(options: ProjectFocusMemoryOptions): Pr
       if (startupResolved || instances === undefined) return;
       startupResolved = true;
       if (activeId != null) return;
-      const projectId = readLastProjectId(storage);
-      if (!projectId) return;
-      const instance = instances.find((item) => item.instanceId === projectId);
-      if (!instance || instance.archived || instance.status === 'archived') return;
-      if (instance.missing === true || instance.status === 'missing') return;
-      options.dispatch({ type: 'project.enter', instanceId: projectId });
+      // task_224 S1：上次项目 → 默认沙盒 的回落链（见 resolveStartupTarget）。
+      //   进入之后**不在这里**写「上次项目」—— 后续广播里 activeId 等于它时，由上面的 record 路径照常记。
+      const target = resolveStartupTarget(instances, storage);
+      if (target !== null) options.dispatch({ type: 'project.enter', instanceId: target });
     },
 
     projectChanged(instanceId: ProjectInstanceId | null): void {
