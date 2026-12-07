@@ -373,6 +373,37 @@ export interface SpawnOptions {
 }
 
 // ============================================================================
+// 失败后诊断（@since task_253）
+// ============================================================================
+
+/**
+ * 失败后诊断的**上下文**（@since task_253）—— 传给 adapter 的可选诊断钩子。
+ *
+ * why 需要它（真机事实，task_253 事故 2026-12-06 21:02）：
+ *   有些 CLI 的失败原因**只**写进自己的会话日志里 —— stdout / stderr 一个字都不露。
+ *   kimi 配额耗尽时：stdout 只有一行 `{"role":"meta","type":"system.version",…}`，
+ *   stderr 只有两行 `error: failed to run prompt: …` / `See log: …`，
+ *   **429 与配额字样一个字都没有** ⇒ 只靠 `parseLine` / `parseStderrLine` 这两个纯解析钩子
+ *   永远看不到证据（失败只落 `nonzero_exit` ⇒ 不进熔断 ⇒ 额度没了还继续撞）。
+ *
+ * 口径：这是**诊断**上下文，不是「又一份 spawn 入参」——
+ *   `cwd` 是子进程**实际**拿到的工作目录（已解析成绝对路径形态），
+ *   `spawnOptions` 是 prepare **之后**那份生效的入参（诊断方据此知道「这次跑的是哪条命令」）。
+ */
+export interface CliFailureContext {
+  /** 进程退出码（走到诊断时一定是非 0）。 */
+  readonly exitCode: number;
+  /** stderr 尾巴（已按 MAX_STDERR_TAIL 截断、压成一行）。 */
+  readonly stderrTail: string;
+  /** 子进程实际拿到的工作目录（undefined = 继承了本进程 cwd）。 */
+  readonly cwd: string | undefined;
+  /** 生效后的 spawn 参数（prepare 之后）。 */
+  readonly spawnOptions: SpawnOptions;
+  /** 拉起子进程前一刻的时间戳（ms，Date.now()）。 */
+  readonly startedAt: number;
+}
+
+// ============================================================================
 // 子进程端口（注入点）
 // ============================================================================
 
@@ -476,6 +507,34 @@ export interface CliAdapter {
    *   （成功就是成功，不许翻成限流）。其余 error 事件照旧只在 stderr 尾巴里作说明。
    */
   parseStderrLine?(line: string): readonly TransportEvent[];
+  /**
+   * **失败后诊断**钩子（@since task_253）—— 失败语境下的**可选**补充取证。
+   *
+   * ============ 什么时候被调用 ============
+   *   只在「进程非 0 退出、且**没有**被结构化限流 / 终止原因 / stderr 限流抢先判定」的
+   *   失败语境被调用（runtime 在收尾处调用，见 runtime.ts「失败后诊断」）。
+   *   - 退出码为 0 ⇒ **永远不会被调用**（成功就是成功，不许翻成失败）；
+   *   - stdout 里已有结构化限流 ⇒ 不会被调用（那条已是终局）；
+   *   - 取消 / 超时 / idle / 输出预算终止 ⇒ 不会被调用（终止原因已是终局）；
+   *   - stderr 里已有 `error{rate_limited}` ⇒ 不会被调用（那条已被采纳）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   运行时**只**采纳 `type:'error'` 且 `code:'rate_limited'` 的返回值 ——
+   *   采纳后它就是**终局**（取代 `nonzero_exit`，不再补 `nonzero_exit`、不再补 `done`）。
+   *   返回 `null` / 其它事件 / 抛错 / 超时 ⇒ **一律回落到**既有的 `nonzero_exit`。
+   *
+   * ============ IO 边界（为什么单独开这个口子）============
+   *   本文件头写明「Adapter 契约（纯函数，无 IO）」—— **纯解析**仍留在 adapter 的纯函数里
+   *   （`parseLine` / `parseStderrLine` / `buildArgs` 一律不许碰文件系统）。
+   *   但**文件 IO 只允许出现在这个钩子背后**：诊断方去读 CLI 自己的日志 / 状态文件
+   *   （例：kimi 的会话日志读口见 cli-transport/kimi-session-log.ts），
+   *   读到的内容在这里被翻译成**公共事件词汇表**里的事件。
+   *
+   * why 值得单开一个口子：把「读日志」塞进 `parseStderrLine` 会让 adapter 不再是纯函数
+   *   （单测得先造文件；且每读一行 stdout/stderr 都可能触发一次 IO）——
+   *   而失败诊断是**一次性**、**失败时才发生**的事 ⇒ 单独一个钩子最省。
+   */
+  diagnoseFailure?(context: CliFailureContext): Promise<TransportEvent | null>;
   /**
    * spawn 前的一次性准备（如 opencode 探测 serve 端口，决定要不要 --attach；
    * openclaw 首发生成 uuid 会话 id —— task_055）。

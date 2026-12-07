@@ -23,6 +23,12 @@
  *   失败语境**被采纳 —— 采纳后这条 error 即终局（取代 nonzero_exit），让配额耗尽能进既有熔断；
  *   退出码为 0 时绝不采纳（成功就是成功，不许翻成限流）。
  *
+ * 失败后诊断（@since task_253）：adapter 可选地提供 `diagnoseFailure(context)` —— 在
+ *   「进程非 0 退出、且没有被上面任何一条更具体的判定抢先命中」的失败语境里，
+ *   给它一次**有界**（默认 2s）机会去读 CLI 自己的日志取证（stdout/stderr 里可能一个字都没有）。
+ *   运行时**只**采纳它返回的 `error{code:'rate_limited'}`；返回 null / 其它事件 / 抛错 / 超时
+ *   ⇒ 一律回落到既有的 `nonzero_exit`（**不编造**结论）。
+ *
  * env 组装（@since v3.44，task_090）：spawn options 的 env 字段在这里**统一拼一次**
  *   （spawn-env.ts）—— STRATIX_CLI_ENV > 主进程代理类变量透传 > 调用方逐次 env。
  *   why 在这层：这是唯一「所有 CLI 都会经过」的 spawn 口，各 adapter 零改动。
@@ -40,6 +46,7 @@ import {
   defaultCwdProvider,
   stderrTail,
   type CliAdapter,
+  type CliFailureContext,
   type CliTransport,
   type CwdProvider,
   type ProcessFactory,
@@ -61,6 +68,18 @@ import {
 export const KILL_ESCALATION_DELAY_MS = 2000;
 
 /**
+ * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
+ *
+ * why 需要上界：诊断钩子背后是**真实的文件 IO**（读 CLI 自己的会话日志）——
+ *   文件系统卡住（NFS 挂死 / 巨量目录）时，本轮收尾不能被它拖死。
+ *   到点按「没诊断出来」处理 ⇒ 回落到既有的 `nonzero_exit`（**不编造**结论）。
+ *
+ * why 默认 2s：够读完一个会话目录的 `state.json` 与日志尾巴；
+ *   又不至于让一次失败多等好几秒（失败路径本来就常被运维盯着）。
+ */
+export const FAILURE_DIAGNOSIS_TIMEOUT_MS = 2000;
+
+/**
  * stderr 里收下的**限流** error 事件（@since task_260）—— `error` 且 `code === 'rate_limited'`。
  *
  * why 单独一个类型：它与 stdout 的限流事件**处置不同** ——
@@ -80,6 +99,11 @@ export interface CliTransportDeps {
   readonly cwdProvider?: CwdProvider;
   /** 日志回调；缺省不打日志（单测里静默，真机调试时接 console）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
+   * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
+   */
+  readonly failureDiagnosisTimeoutMs?: number;
 }
 
 /**
@@ -90,6 +114,8 @@ export interface CliTransportDeps {
 export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps): CliTransport {
   const logger = deps.logger ?? ((): void => { /* 默认静默 */ });
   const cwdProvider = deps.cwdProvider ?? defaultCwdProvider;
+  /** 失败后诊断的有界等待（ms）—— 单测可注入小值。 */
+  const diagnosisTimeoutMs = deps.failureDiagnosisTimeoutMs ?? FAILURE_DIAGNOSIS_TIMEOUT_MS;
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -135,9 +161,15 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const env = executionEnvironment
       ? resolveTaskExecutionEnv(envAssembly.env, executionEnvironment)
       : envAssembly.env;
+    // —— 拉起前一刻（@since task_253）——
+    //   `resolveCwd(effective)` **只算一次**：既传给工厂，也留给失败诊断钩子
+    //   （诊断方要按「子进程实际在哪儿跑」去找 CLI 自己的会话日志）。
+    //   `startedAt` 是拉起前的时间戳 —— 诊断方用它判断「日志里哪一行属于这一轮」。
+    const spawnCwd = resolveCwd(effective);
+    const startedAt = Date.now();
     try {
       handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, effective), {
-        cwd: resolveCwd(effective),
+        cwd: spawnCwd,
         env,
         ...(executionEnvironment ? { executionEnvironment } : {}),
       });
@@ -413,6 +445,35 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 
       if (exitCode !== 0) {
         const tail = stderrTail(stderrChunks.join('\n'));
+
+        // —— 失败后诊断（@since task_253）——
+        //   位置：**stderr 限流采纳之后、nonzero_exit 之前** ⇒
+        //     - 结构化限流已命中（rateLimited）→ 早就 return 了，轮不到这里；
+        //     - 终止原因已设（取消 / 超时 / idle / 输出预算）→ 早就 return 了，轮不到这里；
+        //     - stderr 里的限流已采纳 → 上一段就 return 了，轮不到这里；
+        //     - 退出码为 0 → 根本进不来这个分支。
+        //   ⇒ 走到这里只可能是「进程非 0 退出、且没有任何更具体的失败判定」——正是诊断的语境。
+        if (adapter.diagnoseFailure) {
+          const diagnosed = await diagnoseFailure(
+            adapter,
+            {
+              exitCode,
+              stderrTail: tail,
+              cwd: spawnCwd,
+              spawnOptions: effective,
+              startedAt,
+            },
+            diagnosisTimeoutMs,
+            logger
+          );
+          // 只采纳 `error{rate_limited}`：采纳后它就是终局（取代 nonzero_exit，不补 done）。
+          if (diagnosed && diagnosed.type === 'error' && diagnosed.code === 'rate_limited') {
+            failed = true;
+            yield diagnosed;
+            return;
+          }
+        }
+
         yield {
           type: 'error',
           message: tail.length > 0 ? tail : `${adapter.binary} 退出码 ${exitCode}`,
@@ -439,6 +500,46 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     buildArgs: (prompt, options) => adapter.buildArgs(prompt, options),
     spawn: (prompt, options) => run(prompt, options ?? {}),
   };
+}
+
+/**
+ * 调 adapter 的**失败后诊断**钩子（@since task_253）—— 有界等待 + 绝不抛出。
+ *
+ * 口径：
+ *   - 钩子**抛错** / **超时** / 返回 null / 返回非限流事件 ⇒ 一律返回 null
+ *     （调用方据此回落到既有的 `nonzero_exit`——**不编造**结论）；
+ *   - 钩子返回 `error{rate_limited}` ⇒ 原样交回调用方采纳（它就是终局）。
+ *
+ * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
+ *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
+ *   到点后那个 Promise 仍在后台跑，但它已经不影响本轮收尾了。
+ */
+async function diagnoseFailure(
+  adapter: CliAdapter,
+  context: CliFailureContext,
+  timeoutMs: number,
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pending = adapter.diagnoseFailure?.(context);
+    if (!pending) return null;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+    });
+    // race 的两个分支都已挂了处理器 ⇒ 迟到的 reject 不会变成 unhandledRejection。
+    const result = await Promise.race([pending, timeout]);
+    if (result === null) {
+      logger(`[cli-transport] ${adapter.kind} 失败诊断超时（${timeoutMs}ms），按未诊断出处理`);
+      return null;
+    }
+    return result;
+  } catch (error) {
+    logger(`[cli-transport] ${adapter.kind} 失败诊断失败：${describe(error)}`);
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
