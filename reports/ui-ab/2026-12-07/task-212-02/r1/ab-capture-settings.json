@@ -1,0 +1,680 @@
+{
+  "capturedAt": "2026-12-07T02:07:34.651Z",
+  "sides": {
+    "a-master": {
+      "startup": {
+        "backend-done": {
+          "legacyFlagBefore": null,
+          "backend": {
+            "mode": "ok",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 0
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 920,
+          "tourAttachedAfterMs": 34,
+          "finalPresent": true,
+          "legacyFlagAfter": null,
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 0,
+          "putBodies": [],
+          "errors": []
+        },
+        "backend-unreachable": {
+          "legacyFlagBefore": null,
+          "backend": {
+            "mode": "unreachable",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 0
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 854,
+          "tourAttachedAfterMs": 66,
+          "finalPresent": true,
+          "legacyFlagAfter": null,
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 0,
+          "putBodies": [],
+          "errors": []
+        },
+        "legacy-migrate": {
+          "legacyFlagBefore": true,
+          "backend": {
+            "mode": "ok",
+            "tourDone": false,
+            "historyTasks": 0,
+            "delayMs": 0
+          },
+          "tourEverVisible": false,
+          "tourVisibleAfterMs": null,
+          "tourAttachedAfterMs": 72,
+          "finalPresent": false,
+          "legacyFlagAfter": "1",
+          "title": null,
+          "count": null,
+          "gets": 0,
+          "putBodies": [],
+          "errors": []
+        },
+        "fresh-user": {
+          "legacyFlagBefore": false,
+          "backend": {
+            "mode": "ok",
+            "tourDone": false,
+            "historyTasks": 0,
+            "delayMs": 0
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 850,
+          "tourAttachedAfterMs": 35,
+          "finalPresent": true,
+          "legacyFlagAfter": "0",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 0,
+          "putBodies": [],
+          "errors": []
+        },
+        "backend-slow-8s": {
+          "legacyFlagBefore": false,
+          "backend": {
+            "mode": "ok",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 8000
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 840,
+          "tourAttachedAfterMs": 66,
+          "finalPresent": true,
+          "legacyFlagAfter": "0",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 0,
+          "putBodies": [],
+          "errors": []
+        }
+      },
+      "settings": {
+        "tourBeforeSettings": false,
+        "atTop": {
+          "present": true,
+          "rowCount": 12,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": null,
+          "body": {
+            "rect": {
+              "x": 340,
+              "y": 107,
+              "width": 760,
+              "height": 730,
+              "top": 107,
+              "right": 1100,
+              "bottom": 837,
+              "left": 340
+            },
+            "scrollW": 760,
+            "clientW": 760,
+            "scrollH": 1239,
+            "clientH": 730,
+            "contentLeft": 356,
+            "contentRight": 1084
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "scrolled": {
+          "scrollTop": 509
+        },
+        "wide": {
+          "present": true,
+          "rowCount": 12,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": null,
+          "body": {
+            "rect": {
+              "x": 340,
+              "y": 107,
+              "width": 760,
+              "height": 730,
+              "top": 107,
+              "right": 1100,
+              "bottom": 837,
+              "left": 340
+            },
+            "scrollW": 760,
+            "clientW": 760,
+            "scrollH": 1239,
+            "clientH": 730,
+            "contentLeft": 356,
+            "contentRight": 1084
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "narrow": {
+          "present": true,
+          "rowCount": 12,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": null,
+          "body": {
+            "rect": {
+              "x": 25.59375,
+              "y": 107,
+              "width": 588.796875,
+              "height": 730,
+              "top": 107,
+              "right": 614.390625,
+              "bottom": 837,
+              "left": 25.59375
+            },
+            "scrollW": 589,
+            "clientW": 589,
+            "scrollH": 1293,
+            "clientH": 730,
+            "contentLeft": 42,
+            "contentRight": 598
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "clipWide": {
+          "x": 340,
+          "y": 107,
+          "width": 760,
+          "height": 730
+        },
+        "clipNarrow": {
+          "x": 26,
+          "y": 107,
+          "width": 589,
+          "height": 730
+        },
+        "rowZoom": null,
+        "errors": []
+      },
+      "replay": {
+        "replayButton": null,
+        "note": "本版设置屏没有「轻引导」行"
+      },
+      "shots": [
+        "a-master-settings-full-1440x900@2x.png",
+        "a-master-settings-body-1440x900@2x.png",
+        "a-master-settings-full-640x900@2x.png",
+        "a-master-settings-body-640x900@2x.png"
+      ]
+    },
+    "b-candidate": {
+      "startup": {
+        "backend-done": {
+          "legacyFlagBefore": null,
+          "backend": {
+            "mode": "ok",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 0
+          },
+          "tourEverVisible": false,
+          "tourVisibleAfterMs": null,
+          "tourAttachedAfterMs": 72,
+          "finalPresent": false,
+          "legacyFlagAfter": null,
+          "title": null,
+          "count": null,
+          "gets": 1,
+          "putBodies": [],
+          "errors": []
+        },
+        "backend-unreachable": {
+          "legacyFlagBefore": null,
+          "backend": {
+            "mode": "unreachable",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 0
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 1133,
+          "tourAttachedAfterMs": 60,
+          "finalPresent": true,
+          "legacyFlagAfter": null,
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 1,
+          "putBodies": [],
+          "errors": []
+        },
+        "legacy-migrate": {
+          "legacyFlagBefore": true,
+          "backend": {
+            "mode": "ok",
+            "tourDone": false,
+            "historyTasks": 0,
+            "delayMs": 0
+          },
+          "tourEverVisible": false,
+          "tourVisibleAfterMs": null,
+          "tourAttachedAfterMs": 59,
+          "finalPresent": false,
+          "legacyFlagAfter": null,
+          "title": null,
+          "count": null,
+          "gets": 1,
+          "putBodies": [
+            "{\"tourDone\":true}"
+          ],
+          "errors": []
+        },
+        "fresh-user": {
+          "legacyFlagBefore": false,
+          "backend": {
+            "mode": "ok",
+            "tourDone": false,
+            "historyTasks": 0,
+            "delayMs": 0
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 1147,
+          "tourAttachedAfterMs": 57,
+          "finalPresent": true,
+          "legacyFlagAfter": "0",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 1,
+          "putBodies": [],
+          "errors": []
+        },
+        "backend-slow-8s": {
+          "legacyFlagBefore": false,
+          "backend": {
+            "mode": "ok",
+            "tourDone": true,
+            "historyTasks": 5,
+            "delayMs": 8000
+          },
+          "tourEverVisible": true,
+          "tourVisibleAfterMs": 4164,
+          "tourAttachedAfterMs": 53,
+          "finalPresent": true,
+          "legacyFlagAfter": "0",
+          "title": "先试试命令行",
+          "count": "1/3",
+          "gets": 1,
+          "putBodies": [],
+          "errors": []
+        }
+      },
+      "settings": {
+        "tourBeforeSettings": false,
+        "atTop": {
+          "present": true,
+          "rowCount": 13,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "轻引导",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": {
+            "label": "轻引导",
+            "hint": "三步指路：命令行 → 新建角色 → 看战场态势",
+            "rect": {
+              "left": 373,
+              "right": 1067,
+              "top": 1099,
+              "bottom": 1168,
+              "width": 694,
+              "height": 69
+            },
+            "buttons": [
+              {
+                "text": "重看",
+                "disabled": false,
+                "ariaLabel": null,
+                "rect": {
+                  "left": 1000,
+                  "right": 1054,
+                  "top": 1119,
+                  "bottom": 1149,
+                  "width": 54,
+                  "height": 30
+                }
+              }
+            ],
+            "text": "轻引导 三步指路：命令行 → 新建角色 → 看战场态势 重看"
+          },
+          "body": {
+            "rect": {
+              "x": 340,
+              "y": 107,
+              "width": 760,
+              "height": 730,
+              "top": 107,
+              "right": 1100,
+              "bottom": 837,
+              "left": 340
+            },
+            "scrollW": 760,
+            "clientW": 760,
+            "scrollH": 1316,
+            "clientH": 730,
+            "contentLeft": 356,
+            "contentRight": 1084
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "scrolled": {
+          "scrollTop": 586
+        },
+        "wide": {
+          "present": true,
+          "rowCount": 13,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "轻引导",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": {
+            "label": "轻引导",
+            "hint": "三步指路：命令行 → 新建角色 → 看战场态势",
+            "rect": {
+              "left": 373,
+              "right": 1067,
+              "top": 513,
+              "bottom": 582,
+              "width": 694,
+              "height": 69
+            },
+            "buttons": [
+              {
+                "text": "重看",
+                "disabled": false,
+                "ariaLabel": null,
+                "rect": {
+                  "left": 1000,
+                  "right": 1054,
+                  "top": 533,
+                  "bottom": 563,
+                  "width": 54,
+                  "height": 30
+                }
+              }
+            ],
+            "text": "轻引导 三步指路：命令行 → 新建角色 → 看战场态势 重看"
+          },
+          "body": {
+            "rect": {
+              "x": 340,
+              "y": 107,
+              "width": 760,
+              "height": 730,
+              "top": 107,
+              "right": 1100,
+              "bottom": 837,
+              "left": 340
+            },
+            "scrollW": 760,
+            "clientW": 760,
+            "scrollH": 1316,
+            "clientH": 730,
+            "contentLeft": 356,
+            "contentRight": 1084
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "narrow": {
+          "present": true,
+          "rowCount": 13,
+          "labels": [
+            "皮肤",
+            "语言",
+            "模型来源",
+            "默认副驾",
+            "本机 CLI",
+            null,
+            "通知提示",
+            "音效",
+            "上下文注入",
+            "单位名字",
+            "轻引导",
+            "重置编组",
+            "清理缓存"
+          ],
+          "tourRow": {
+            "label": "轻引导",
+            "hint": "三步指路：命令行 → 新建角色 → 看战场态势",
+            "rect": {
+              "left": 59,
+              "right": 581,
+              "top": 495,
+              "bottom": 564,
+              "width": 523,
+              "height": 69
+            },
+            "buttons": [
+              {
+                "text": "重看",
+                "disabled": false,
+                "ariaLabel": null,
+                "rect": {
+                  "left": 514,
+                  "right": 568,
+                  "top": 515,
+                  "bottom": 545,
+                  "width": 54,
+                  "height": 30
+                }
+              }
+            ],
+            "text": "轻引导 三步指路：命令行 → 新建角色 → 看战场态势 重看"
+          },
+          "body": {
+            "rect": {
+              "x": 25.59375,
+              "y": 107,
+              "width": 588.796875,
+              "height": 730,
+              "top": 107,
+              "right": 614.390625,
+              "bottom": 837,
+              "left": 25.59375
+            },
+            "scrollW": 589,
+            "clientW": 589,
+            "scrollH": 1370,
+            "clientH": 730,
+            "contentLeft": 42,
+            "contentRight": 598
+          },
+          "overflow": [],
+          "bodyScrollOverflow": false
+        },
+        "clipWide": {
+          "x": 340,
+          "y": 107,
+          "width": 760,
+          "height": 730
+        },
+        "clipNarrow": {
+          "x": 26,
+          "y": 107,
+          "width": 589,
+          "height": 730
+        },
+        "rowZoom": {
+          "x": 341,
+          "y": 449,
+          "width": 758,
+          "height": 197
+        },
+        "errors": []
+      },
+      "replay": {
+        "shownAfterMs": 53,
+        "settingsStillOpenWhileTourShown": true,
+        "steps": [
+          {
+            "count": "1/3",
+            "title": "先试试命令行",
+            "text": "底部的输入框敲一句，回车就能执行 —— 这是最快看到战场变化的方式。",
+            "bubbleVisible": true,
+            "bubbleRect": {
+              "x": 560,
+              "y": 381.609375,
+              "width": 320,
+              "height": 136.78125,
+              "top": 381.609375,
+              "right": 880,
+              "bottom": 518.390625,
+              "left": 560
+            },
+            "ringRect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            },
+            "bubbleInViewport": true
+          },
+          {
+            "count": "2/3",
+            "title": "建一个角色",
+            "text": "角色是战场上干活的单位。顶栏「更多」里选「看角色」，就能建一个。",
+            "bubbleVisible": true,
+            "bubbleRect": {
+              "x": 560,
+              "y": 381.609375,
+              "width": 320,
+              "height": 136.78125,
+              "top": 381.609375,
+              "right": 880,
+              "bottom": 518.390625,
+              "left": 560
+            },
+            "ringRect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            },
+            "bubbleInViewport": true
+          },
+          {
+            "count": "3/3",
+            "title": "看战场态势",
+            "text": "右下角的小地图是战场全貌：单位在哪、镜头在哪，一眼看到。",
+            "bubbleVisible": true,
+            "bubbleRect": {
+              "x": 1108,
+              "y": 593,
+              "width": 320,
+              "height": 136.78125,
+              "top": 593,
+              "right": 1428,
+              "bottom": 729.78125,
+              "left": 1108
+            },
+            "ringRect": {
+              "x": 1218,
+              "y": 738,
+              "width": 210,
+              "height": 150,
+              "top": 738,
+              "right": 1428,
+              "bottom": 888,
+              "left": 1218
+            },
+            "bubbleInViewport": true
+          }
+        ],
+        "afterNext": false,
+        "afterSkip": false,
+        "putBodiesAfterClick": [
+          "{\"tourDone\":true}"
+        ],
+        "getAfterClick": 0
+      },
+      "shots": [
+        "b-candidate-settings-full-1440x900@2x.png",
+        "b-candidate-settings-body-1440x900@2x.png",
+        "b-candidate-tour-row-zoom@2x.png",
+        "b-candidate-settings-full-640x900@2x.png",
+        "b-candidate-settings-body-640x900@2x.png",
+        "b-candidate-replay-step1-1440x900@2x.png",
+        "b-candidate-replay-step2-1440x900@2x.png"
+      ]
+    }
+  }
+}
