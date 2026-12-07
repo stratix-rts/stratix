@@ -1,7 +1,7 @@
 /**
  * 主屏顶栏的纯展示口径；不依赖 DOM，便于独立测试。
  */
-import type { CharacterTask } from '../../core/types';
+import type { CameraViewMode, CharacterTask } from '../../core/types';
 import { ONGOING_TASK_STATUSES } from '../panels/task-board-catalog';
 
 /**
@@ -70,6 +70,82 @@ export interface WorldSyncStatusPort {
   readonly status: WorldSyncStatus;
   /** 订阅存活性变化（注册后立刻推一次当前值）；返回退订闭包。 */
   subscribe(handler: (status: WorldSyncStatus) => void): () => void;
+}
+
+/**
+ * 播报要用的 facts（@since task_224 / S2b）—— 组合根从 WorldState 现算；HUD 不自己数。
+ *
+ * why 由端口随事件带过来、而不是 HUD 自己读 WorldState：品牌位与播报区在 HUD，
+ *   「哪个副本算活跃 / 哪个是当前副本」的口径在世界层（projectOverviewItems）——
+ *   HUD 不 import world（铁律 1），口径在 app 层算好一次、随事件喂进来，不另写一份。
+ */
+export interface CameraViewFacts {
+  /** 注册表里的副本总数。 */
+  readonly projectCount: number;
+  /** 其中 `ProjectOverviewItem.active === true` 的个数。 */
+  readonly activeCount: number;
+  /** 当前副本显示名；没有当前副本 ⇒ null。 */
+  readonly currentProjectName: string | null;
+}
+
+/** 一次视图态推送：此刻在哪一态 + 那一刻现算的 facts。 */
+export interface CameraViewEvent {
+  readonly mode: CameraViewMode;
+  readonly facts: CameraViewFacts;
+}
+
+/**
+ * 相机视图态端口（@since task_224 / S2b）—— **契约在 HUD 一处，app 层实现**，
+ * 与 WorldSyncStatusPort 同一纪律。
+ *
+ * why 需要它：相机处在「总览 / 战场」哪一态，真相在世界层（项目标记可见性），
+ *   世界层经 world 通道的 `camera.viewmode` 广播 —— 而 HUD 不直接依赖 core/bus
+ *   （事件由组合根 main-entry.ts 订阅后经本端口喂进来）。
+ * why 注册后立刻推一次当前值：主屏布局每次重建（进出子屏）都会重新订阅 ——
+ *   新建的品牌位必须一上来就拿到**当前**态，而不是等下一次翻转才对上。
+ */
+export interface CameraViewPort {
+  /** 同步读首帧用。 */
+  readonly mode: CameraViewMode;
+  /** 订阅视图态翻转（注册后立刻推一次当前值）；返回退订闭包。 */
+  subscribe(handler: (event: CameraViewEvent) => void): () => void;
+}
+
+/** 品牌位在给定视图态下的文案与可访问名（纯函数的返回形状）。 */
+export interface ReturnAtlasCopy {
+  /** 标签文字（不含前导「 / 」）。 */
+  readonly label: string;
+  /** title 与 aria-label。 */
+  readonly accessibleName: string;
+  /** aria-pressed：总览态为 'true'。 */
+  readonly pressed: 'true' | 'false';
+}
+
+/** 品牌位双态词表（唯一事实源）。 */
+const RETURN_ATLAS_COPY: Readonly<Record<CameraViewMode, ReturnAtlasCopy>> = {
+  battlefield: { label: '返回全局', accessibleName: '返回全局总览', pressed: 'false' },
+  overview: { label: '返回战场', accessibleName: '返回战场', pressed: 'true' },
+};
+
+/**
+ * 品牌位在给定视图态下的文案与可访问名（纯函数）。
+ * 未知态按战场态说 —— 与控制器的点击分支同口径（非 overview 一律派 camera.overview），
+ * 文案与点击不会互相打架（不会出现「文案说回战场、点了却去总览」）。
+ */
+export function returnAtlasCopy(mode: CameraViewMode): ReturnAtlasCopy {
+  return RETURN_ATLAS_COPY[mode] ?? RETURN_ATLAS_COPY.battlefield;
+}
+
+/**
+ * 读屏播报文案（纯函数）：进总览报「有多少项目、几个活跃」，回战场报「回到了哪个副本」。
+ * 没有当前副本（或名字为空）就只说「已返回战场」—— 不编名字。
+ */
+export function cameraViewAnnouncement(mode: CameraViewMode, facts: CameraViewFacts): string {
+  if (mode === 'overview') {
+    return `已进入全局总览，共 ${facts.projectCount} 个项目，${facts.activeCount} 个活跃`;
+  }
+  const name = facts.currentProjectName;
+  return name ? `已返回 ${name} 战场` : '已返回战场';
 }
 
 /**

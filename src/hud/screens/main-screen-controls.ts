@@ -3,7 +3,7 @@
  *
  * 模块不拥有屏位路由，也不直接挂面板；所有业务命令仍只经注入的 adapter。
  */
-import type { WorldState } from '../../core/types';
+import type { CameraViewMode, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
 // 网关横幅的标签名（@since task_237 R2）—— 只用来**量**它占的那条带（不碰它的 DOM）。
@@ -24,10 +24,14 @@ import { demoMode } from '../theme/demo-mode';
 
 import { GATEWAY_BANNER_HEIGHT_FALLBACK_PX } from './main-screen-style';
 import {
+  cameraViewAnnouncement,
   currentTaskLine,
   nextVolumePreset,
+  returnAtlasCopy,
   volumeLabel,
   worldSyncStatusText,
+  type CameraViewEvent,
+  type CameraViewPort,
   type WorldSyncStatus,
   type WorldSyncStatusPort,
 } from './main-screen-view';
@@ -48,6 +52,11 @@ export interface MainScreenControlsOptions {
    * 缺省 = 本地直连模式（没有 world-sync 连接）⇒ 状态条不出现。
    */
   readonly worldSync?: WorldSyncStatusPort | null;
+  /**
+   * 相机视图态端口（@since task_224 / S2b）—— 顶栏品牌位双态与读屏播报的真相源。
+   * 缺省 / null = 没有端口 ⇒ 一切与现状一致（战场态文案，点击只派 camera.overview）。
+   */
+  readonly cameraView?: CameraViewPort | null;
   readonly onCreateCharacter?: (() => void) | null;
   readonly focusSearch?: MainScreenFocusSearchOptions;
   readonly onSessionsClick: () => void;
@@ -228,16 +237,69 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
       // 品牌位在项目内变为「返回全局」：缩小到当前 RTS 世界全景，不退出副本。
       const returnAtlasButton = rootEl.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
       const returnAtlasLabel = rootEl.querySelector<HTMLElement>('[data-role="return-atlas-label"]');
+      /**
+       * 品牌位双态（@since task_224 / S2b）：文案 / aria / 点击跟着**相机视图态**走 ——
+       *   战场态 ⇒「/ 返回全局」，点下去派 camera.overview（现状不变）；
+       *   总览态 ⇒「/ 返回战场」，点下去派 camera.exit-overview。
+       * 真相源是注入的相机视图态端口（组合根订阅 world 通道的 camera.viewmode 后喂进来 ——
+       * HUD 不直接依赖 core/bus，同上面 worldSync 端口的先例）；没有端口 ⇒ 一切与现状一致。
+       * disabled / 标签 hidden 仍**只**由 activeInstanceId 决定；点击只派相机命令，绝不派 project.exit。
+       */
+      let viewMode: CameraViewMode = 'battlefield';
+      const inProject = (state: WorldState | null): boolean => state?.activeInstanceId != null;
+      /** data-return-state 的口径：在项目内才如实反映视图态；没有活动副本一律 battlefield（不亮总览强调色）。 */
+      const returnStateOf = (state: WorldState | null): CameraViewMode => (inProject(state) ? viewMode : 'battlefield');
       const syncReturnAtlas = (state: WorldState | null): void => {
-        const inProject = state?.activeInstanceId != null;
-        if (returnAtlasButton) returnAtlasButton.disabled = !inProject;
-        if (returnAtlasLabel) returnAtlasLabel.hidden = !inProject;
+        const active = inProject(state);
+        if (returnAtlasButton) {
+          returnAtlasButton.disabled = !active;
+          returnAtlasButton.dataset.returnState = returnStateOf(state);
+        }
+        if (returnAtlasLabel) returnAtlasLabel.hidden = !active;
       };
       syncReturnAtlas(adapter.latest);
+      /** 把某一视图态写到品牌位：标签文字 / 可访问名 / aria-pressed（data-return-state 由 syncReturnAtlas 对账）。 */
+      const applyViewMode = (mode: CameraViewMode): void => {
+        viewMode = mode;
+        const copy = returnAtlasCopy(mode);
+        if (returnAtlasLabel) returnAtlasLabel.textContent = ` / ${copy.label}`;
+        if (returnAtlasButton) {
+          returnAtlasButton.setAttribute('aria-pressed', copy.pressed);
+          returnAtlasButton.title = copy.accessibleName;
+          returnAtlasButton.setAttribute('aria-label', copy.accessibleName);
+        }
+        syncReturnAtlas(adapter.latest);
+      };
       const onReturnAtlasClick = (): void => {
-        if (adapter.latest?.activeInstanceId != null) adapter.dispatch({ type: 'camera.overview' });
+        if (!inProject(adapter.latest)) return;
+        // 只派相机命令：两态都**不退出副本**（project.exit 不在这条路上）。
+        adapter.dispatch(viewMode === 'overview' ? { type: 'camera.exit-overview' } : { type: 'camera.overview' });
       };
       returnAtlasButton?.addEventListener('click', onReturnAtlasClick);
+
+      /**
+       * 读屏播报（@since task_224 / S2b）：顶栏里视觉隐藏的 role="status" live region ——
+       * 看不见画布的人靠它知道自己进了总览还是回了战场（设计稿 §3.2「总览态播报」）。
+       * 端口注册时同步推来的那一次是「当前值」不是「翻转」：只对账、不播报
+       * （首屏就是 battlefield ⇒ 开屏 / 布局重建都不播报）；此外**文案没变就不写**
+       * （live region 重写同文 = 重复播报）。
+       */
+      const viewAnnounce = rootEl.querySelector<HTMLElement>('[data-role="view-announce"]');
+      const announceView = (event: CameraViewEvent): void => {
+        if (!viewAnnounce) return;
+        const text = cameraViewAnnouncement(event.mode, event.facts);
+        if (viewAnnounce.textContent === text) return;
+        viewAnnounce.textContent = text;
+      };
+      let registering = true;
+      const unsubscribeCameraView = options.cameraView
+        ? options.cameraView.subscribe((event) => {
+            const registrationPush = registering;
+            applyViewMode(event.mode);
+            if (!registrationPush) announceView(event);
+          })
+        : null;
+      registering = false;
 
       const focusSearchHost = rootEl.querySelector<HTMLElement>('[data-role="focus-search"]');
       const focusSearch = options.focusSearch && focusSearchHost
@@ -536,6 +598,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
           unsubscribeState = null;
           unsubscribeGateway?.();
           unsubscribeWorldSync?.();
+          unsubscribeCameraView?.();
           worldSyncStrip.remove();
           // 让位量随状态条一起撤（.hud-root 会被重写重建，别把上一轮的让位量带过去）。
           rootEl.style.removeProperty('--hud-banner-h');

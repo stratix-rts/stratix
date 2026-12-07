@@ -36,6 +36,12 @@ import { SETTINGS_SCREEN_TAG, type StratSettingsScreenElement } from '../screens
 import { STATUS_SCREEN_TAG, type StratStatusScreenElement } from '../screens/status-screen';
 import { MAIN_SCREEN_STYLE } from '../screens/main-screen-style';
 
+// task_224 / S2b 追加的 import（只追加；上面既有 import 一字未动）。
+//   CameraView* 三个类型从 main-screen 进（顺带钉住「照 WorldSyncStatusPort 的写法再导出」）。
+import type { CameraViewMode } from '../../core/types';
+import type { CameraViewEvent, CameraViewFacts, CameraViewPort } from '../screens/main-screen';
+import { cameraViewAnnouncement, returnAtlasCopy } from '../screens/main-screen-view';
+
 /** 主题控制器桩：不实际落皮肤（adapter 的 theme.set 才会调；路由测试用不到） */
 function stubThemeController(): ThemeController {
   return {
@@ -1146,5 +1152,299 @@ describe('轻引导「重看」：先回主屏再重走三步（task_212_02 R3�
     expect(navigates(h)).toEqual([]);
 
     h.unmount();
+  });
+});
+
+// ============================================================================
+// 顶栏品牌位双态（task_224 / S2b）
+//   战场态 ⇒「/ 返回全局」（点 = camera.overview，现状不变）；总览态 ⇒「/ 返回战场」
+//   （点 = camera.exit-overview）。真相源是注入的相机视图态端口（组合根订阅 world 通道的
+//   camera.viewmode 后喂进来）；没有端口 ⇒ 一切与现状一致。另有一条视觉隐藏的 role="status"
+//   live region 播报进出总览（设计稿 §3.2「总览态播报」）。
+//   只追加：上面既有用例一字未动（「RTS 画布返回全局接线」钉的是**没有端口**时的战场态行为）。
+// ============================================================================
+
+describe('顶栏品牌位双态（task_224 / S2b）', () => {
+  interface FakeCameraView {
+    readonly port: CameraViewPort;
+    /** 模拟世界层翻转：更新端口当前值并推给所有在册订阅者。 */
+    push(mode: CameraViewMode, facts?: Partial<CameraViewFacts>): void;
+    /** 还在册的订阅者数（验退订是否真的生效）。 */
+    listeners(): number;
+  }
+
+  /**
+   * 端口替身：mode + subscribe 把 handler 存起来，测试里手动推事件。
+   * pushOnSubscribe = 照真实端口的口径「订阅时同步推一次当前值」——
+   * 默认关：让测试里的第一次手动推就是第一次事件（合同用例的口径）；
+   * 需要演「开屏 / 布局重建」的用例把它打开。
+   */
+  function fakeCameraView(
+    initial: CameraViewMode = 'battlefield',
+    options: { readonly pushOnSubscribe?: boolean } = {},
+  ): FakeCameraView {
+    let mode = initial;
+    const handlers = new Set<(event: CameraViewEvent) => void>();
+    const eventOf = (next: CameraViewMode, facts: Partial<CameraViewFacts>): CameraViewEvent => ({
+      mode: next,
+      facts: { projectCount: 3, activeCount: 1, currentProjectName: '默认沙盒', ...facts },
+    });
+    return {
+      port: {
+        get mode(): CameraViewMode { return mode; },
+        subscribe(handler) {
+          handlers.add(handler);
+          if (options.pushOnSubscribe) handler(eventOf(mode, {}));
+          return () => { handlers.delete(handler); };
+        },
+      },
+      push(next, facts = {}) {
+        mode = next;
+        const event = eventOf(next, facts);
+        handlers.forEach((handler) => handler(event));
+      },
+      listeners: () => handlers.size,
+    };
+  }
+
+  // 三个节点每次现查：主屏布局重建后节点身份会变。
+  const brandOf = (h: Harness) => h.host.querySelector<HTMLButtonElement>('[data-role="return-atlas"]');
+  const labelOf = (h: Harness) => h.host.querySelector<HTMLElement>('[data-role="return-atlas-label"]');
+  const announceOf = (h: Harness) => h.host.querySelector<HTMLElement>('[data-role="view-announce"]');
+
+  test('没有端口（现状回归）：项目内是战场态文案，点一下只派 camera.overview', () => {
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }));
+    const brand = brandOf(h);
+    expect(brand?.disabled).toBe(false);
+    expect(brand?.dataset.returnState).toBe('battlefield');
+    expect(brand?.getAttribute('aria-pressed')).toBe('false');
+    expect(brand?.getAttribute('aria-label')).toBe('返回全局总览');
+    expect(brand?.title).toBe('返回全局总览');
+    expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+    expect(labelOf(h)?.hidden).toBe(false);
+
+    brand?.click();
+    expect(h.commands).toEqual([{ type: 'camera.overview' }]);
+    // 没有端口 ⇒ 播报区始终空（不凭空播报）。
+    expect(announceOf(h)?.textContent).toBe('');
+    h.unmount();
+  });
+
+  test('推 overview ⇒ 品牌位变「返回战场」，点一下只派 camera.exit-overview、不退出项目；再推 battlefield ⇒ 回到战场态', () => {
+    const view = fakeCameraView();
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+    expect(view.listeners()).toBe(1);
+
+    view.push('overview');
+    const brand = brandOf(h);
+    expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+    expect(brand?.dataset.returnState).toBe('overview');
+    expect(brand?.getAttribute('aria-pressed')).toBe('true');
+    expect(brand?.title).toBe('返回战场');
+    expect(brand?.getAttribute('aria-label')).toBe('返回战场');
+    expect(brand?.disabled).toBe(false);
+
+    brand?.click();
+    expect(h.commands).toEqual([{ type: 'camera.exit-overview' }]);
+    expect(h.commands.some((command) => command.type === 'project.exit')).toBe(false);
+    expect(h.store.getState().activeInstanceId).toBe('wsp_alpha');
+
+    view.push('battlefield');
+    expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+    expect(brand?.dataset.returnState).toBe('battlefield');
+    expect(brand?.getAttribute('aria-pressed')).toBe('false');
+    expect(brand?.title).toBe('返回全局总览');
+    expect(brand?.getAttribute('aria-label')).toBe('返回全局总览');
+    brand?.click();
+    expect(h.commands).toEqual([{ type: 'camera.exit-overview' }, { type: 'camera.overview' }]);
+    h.unmount();
+  });
+
+  test('播报区：role="status"；进总览 / 回战场的文案；同一文案连推两次不重复写', () => {
+    const view = fakeCameraView();
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+    const announce = announceOf(h);
+    expect(announce).not.toBeNull();
+    expect(announce?.getAttribute('role')).toBe('status');
+    expect(announce?.getAttribute('aria-live')).toBe('polite');
+    // 还没翻转：不播报。
+    expect(announce?.textContent).toBe('');
+
+    view.push('overview');
+    expect(announce?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+
+    view.push('battlefield');
+    expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+
+    view.push('overview', { projectCount: 12, activeCount: 4, currentProjectName: null });
+    expect(announce?.textContent).toBe('已进入全局总览，共 12 个项目，4 个活跃');
+    view.push('battlefield', { currentProjectName: null });
+    expect(announce?.textContent).toBe('已返回战场');
+
+    // 同一文案连推两次不重复写：在播报区节点上给 textContent 的 setter 打桩计数。
+    const node = announce as HTMLElement;
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+    expect(descriptor?.get).toBeDefined();
+    expect(descriptor?.set).toBeDefined();
+    const read = (): string => descriptor!.get!.call(node) as string;
+    const write = (value: string): void => { descriptor!.set!.call(node, value); };
+    let writes = 0;
+    Object.defineProperty(node, 'textContent', {
+      configurable: true,
+      get: read,
+      set: (value: string) => { writes += 1; write(value); },
+    });
+    view.push('overview');           // 文案变了 ⇒ 写 1 次
+    expect(writes).toBe(1);
+    expect(node.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+    view.push('overview');           // 同一条文案再来 ⇒ 不写
+    expect(writes).toBe(1);
+    view.push('overview');           // 再来 ⇒ 仍不写
+    expect(writes).toBe(1);
+    view.push('battlefield');        // 翻回去 ⇒ 写 1 次
+    expect(writes).toBe(2);
+    expect(node.textContent).toBe('已返回 默认沙盒 战场');
+    h.unmount();
+  });
+
+  test('没有活动副本时即便端口说 overview：品牌位仍 disabled、标签仍 hidden、data-return-state 仍是 battlefield', () => {
+    const view = fakeCameraView();
+    const h = mountHarness(makeState({ activeInstanceId: null }), { cameraView: view.port });
+    view.push('overview');
+    const brand = brandOf(h);
+    expect(brand?.disabled).toBe(true);
+    expect(labelOf(h)?.hidden).toBe(true);
+    // 不亮总览强调色：强调色的选择器认的是 data-return-state='overview'。
+    expect(brand?.dataset.returnState).toBe('battlefield');
+    // 可访问名与 aria-pressed 仍如实说「此刻在总览」（合同 D.2：applyViewMode 的五处照写，
+    // 只收回强调色）—— 按钮不可点，但不骗读屏说「未按下」。
+    expect(brand?.getAttribute('aria-pressed')).toBe('true');
+    expect(brand?.title).toBe('返回战场');
+    expect(brand?.getAttribute('aria-label')).toBe('返回战场');
+    expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+    brand?.click();
+    expect(h.commands).toEqual([]);
+
+    // 之后进入副本：入口出现，并且如实显示端口说的总览态（不是回头猜 battlefield）。
+    h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
+    expect(brand?.disabled).toBe(false);
+    expect(labelOf(h)?.hidden).toBe(false);
+    expect(brand?.dataset.returnState).toBe('overview');
+    expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+    brand?.click();
+    expect(h.commands).toEqual([{ type: 'camera.exit-overview' }]);
+    h.unmount();
+  });
+
+  test('unmount 后再推端口事件不抛错（退订生效：端口那边不再有本屏的订阅者）', () => {
+    const view = fakeCameraView();
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+    expect(view.listeners()).toBe(1);
+    h.unmount();
+    expect(view.listeners()).toBe(0);
+    expect(() => view.push('overview')).not.toThrow();
+    expect(() => view.push('battlefield', { currentProjectName: null })).not.toThrow();
+  });
+
+  test('端口注册时立刻推 battlefield（真实端口的口径）：文案不变、不播报', () => {
+    const view = fakeCameraView('battlefield', { pushOnSubscribe: true });
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+    expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+    expect(brandOf(h)?.dataset.returnState).toBe('battlefield');
+    expect(brandOf(h)?.getAttribute('aria-pressed')).toBe('false');
+    // 开屏那一推是「当前值」不是「翻转」：读屏不播报。
+    expect(announceOf(h)?.textContent).toBe('');
+    // 之后真的翻了才播报。
+    view.push('overview');
+    expect(announceOf(h)?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+    h.unmount();
+  });
+
+  test('进出子屏（主屏布局重建）后，品牌位仍如实反映端口当前态', () => {
+    // 开屏时已在总览态（真实端口一直跟着总线走）：重建出来的品牌位一上来就得是「返回战场」。
+    const view = fakeCameraView('overview', { pushOnSubscribe: true });
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+    expect(brandOf(h)?.dataset.returnState).toBe('overview');
+    expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+    // 注册推不是翻转：不播报。
+    expect(announceOf(h)?.textContent).toBe('');
+
+    // 去设置屏：主屏布局拆掉、端口订阅退掉。
+    h.emit(makeState({ activeInstanceId: 'wsp_alpha' }, 'settings'));
+    expect(brandOf(h)).toBeNull();
+    expect(view.listeners()).toBe(0);
+
+    // 不在场期间画布翻了（真实端口照样记下）……
+    view.push('battlefield');
+    // ……回到主屏：新品牌位如实显示战场态，而不是停在离开前的「返回战场」。
+    h.store.setCurrentScreen(null);
+    h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
+    expect(view.listeners()).toBe(1);
+    expect(brandOf(h)?.dataset.returnState).toBe('battlefield');
+    expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+    expect(brandOf(h)?.getAttribute('aria-pressed')).toBe('false');
+    expect(announceOf(h)?.textContent).toBe('');
+
+    // 回来之后的真翻转照常播报（写进的是新建的播报区）。
+    view.push('overview');
+    expect(announceOf(h)?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+    h.unmount();
+  });
+
+  test('播报区不是顶栏元素位：不占版面位、不进 TOPBAR_ITEM_ROLES 的清点', () => {
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }));
+    const announce = announceOf(h);
+    expect(announce?.hasAttribute('data-topbar-item')).toBe(false);
+    // 它是顶栏的最后一个子元素（合同 C 的挂载位）。
+    const topbar = h.host.querySelector<HTMLElement>('[data-role="topbar"]');
+    expect(topbar?.lastElementChild).toBe(announce);
+    // 顶栏元素位清单不受影响（既有「≤5 位」那条用例单独钉着，这里只做一致性对照）。
+    const items = Array.from(topbar?.querySelectorAll<HTMLElement>('[data-topbar-item]') ?? []);
+    expect(items.map((el) => el.getAttribute('data-topbar-item'))).toEqual([...TOPBAR_ITEM_ROLES]);
+    h.unmount();
+  });
+
+  test('样式契约：总览态品牌位用 --srf-accent；播报区是标准视觉隐藏', () => {
+    expect(MAIN_SCREEN_STYLE)
+      .toContain(".hud-brand[data-return-state='overview'] { color: var(--srf-accent); }");
+    expect(MAIN_SCREEN_STYLE)
+      .toContain(".hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }");
+
+    const start = MAIN_SCREEN_STYLE.indexOf('.hud-sr-only {');
+    expect(start).toBeGreaterThan(-1);
+    const body = MAIN_SCREEN_STYLE.slice(start + '.hud-sr-only {'.length, MAIN_SCREEN_STYLE.indexOf('}', start));
+    for (const declaration of [
+      'position: absolute;',
+      'width: 1px;',
+      'height: 1px;',
+      'padding: 0;',
+      'margin: -1px;',
+      'overflow: hidden;',
+      'clip: rect(0 0 0 0);',
+      'white-space: nowrap;',
+      'border: 0;',
+    ]) {
+      expect(body).toContain(declaration);
+    }
+    // 绝对定位 ⇒ 不参与顶栏的 flex 排版（加进顶栏不挤动任何元素位）。
+    const h = mountHarness(makeState());
+    makeStylesComputableInJsdom(h.host);
+    expect(getComputedStyle(announceOf(h) as HTMLElement).position).toBe('absolute');
+    h.unmount();
+  });
+
+  test('纯函数：returnAtlasCopy 两态文案；cameraViewAnnouncement 两态文案', () => {
+    expect(returnAtlasCopy('battlefield')).toEqual({
+      label: '返回全局',
+      accessibleName: '返回全局总览',
+      pressed: 'false',
+    });
+    expect(returnAtlasCopy('overview')).toEqual({ label: '返回战场', accessibleName: '返回战场', pressed: 'true' });
+    const facts: CameraViewFacts = { projectCount: 3, activeCount: 1, currentProjectName: '默认沙盒' };
+    expect(cameraViewAnnouncement('overview', facts)).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+    expect(cameraViewAnnouncement('battlefield', facts)).toBe('已返回 默认沙盒 战场');
+    expect(cameraViewAnnouncement('battlefield', { ...facts, currentProjectName: null })).toBe('已返回战场');
+    // 空串名字不编「已返回  战场」这种带空格的怪句子。
+    expect(cameraViewAnnouncement('battlefield', { ...facts, currentProjectName: '' })).toBe('已返回战场');
   });
 });

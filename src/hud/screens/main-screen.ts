@@ -79,11 +79,17 @@ import { mountMainScreenControls, type MainScreenFocusSearchOptions } from './ma
 import { renderMainScreenLayout } from './main-screen-layout';
 import { mountMainScreenPanels } from './main-screen-panels';
 import { MAIN_SCREEN_STYLE } from './main-screen-style';
-import { currentTaskLine, volumeLabel, type WorldSyncStatusPort } from './main-screen-view';
+import { currentTaskLine, volumeLabel, type CameraViewPort, type WorldSyncStatusPort } from './main-screen-view';
 import { mountSettingsScreen } from './settings-screen';
 
 export { currentTaskLine, nextVolumePreset, volumeLabel, VOLUME_PRESETS } from './main-screen-view';
-export type { WorldSyncStatus, WorldSyncStatusPort } from './main-screen-view';
+export type {
+  CameraViewEvent,
+  CameraViewFacts,
+  CameraViewPort,
+  WorldSyncStatus,
+  WorldSyncStatusPort,
+} from './main-screen-view';
 
 /** currentScreen 缺省回落（与读取 WorldState.currentScreen 的各处共用）。 */
 const DEFAULT_SCREEN: WorldState['currentScreen'] = 'main';
@@ -222,6 +228,13 @@ export interface MainScreenOptions {
    */
   readonly worldSync?: WorldSyncStatusPort | null;
   /**
+   * 相机视图态端口（@since task_224 / S2b）—— 顶栏品牌位双态（「返回全局」⇄「返回战场」）与
+   *   读屏播报的真相源：相机在「总览 / 战场」哪一态只有世界层知道，经 world 通道的
+   *   `camera.viewmode` 广播，由组合根订阅后经本端口喂进来（HUD 不直接依赖 core/bus）。
+   *   缺省 / null = 没有端口 ⇒ 品牌位一切与现状一致（战场态文案，点击只派 camera.overview）。
+   */
+  readonly cameraView?: CameraViewPort | null;
+  /**
    * 「新建角色」一级入口（@since v3.10，task_154）：顶栏「+ 角色」按钮的落地面 ——
    *   直达**既有建档向导**（与战场空态 CTA / ⌘K「新建角色」同一条路，一处口径）。
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
@@ -336,6 +349,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         rootEl,
         gateway: options.gateway,
         worldSync: options.worldSync ?? null,
+        cameraView: options.cameraView ?? null,
         onCreateCharacter: options.onCreateCharacter,
         focusSearch: options.focusSearch,
         onSessionsClick: () => sessionPanelEl?.toggleCollapsed(),

@@ -366,6 +366,9 @@ import { createUnitSpriteSource } from '../services/unit-sprite-source';
 import { createWorldFocusNavigation } from '../services/world-focus-navigation';
 import { createProjectFocusMemory } from '../services/world-navigation-preferences';
 
+// 相机视图态端口（@since task_224 / S2b）：顶栏品牌位双态与读屏播报的真相源 ——
+//   契约在 HUD（CameraViewPort），实现在本层；只认 world 通道上的 camera.viewmode。
+import { createCameraViewPort } from './camera-view-port';
 // 自定义 agent 注册端口（@since v3.32，task_056）：向导扫描步的「+ 添加自定义 agent」表单 /
 // 设置屏的注册管理经它进主进程（IPC 面 = preload 的 customAgents）。非 Electron → null，降级。
 import { customAgentsIpcPort } from './custom-agents-bridge';
@@ -729,6 +732,14 @@ async function boot(): Promise<void> {
     if (command) adapter.dispatch(command);
   });
 
+  // 相机视图态端口（@since task_224 / S2b）：顶栏品牌位双态与读屏播报的真相源。
+  //   只认 world 通道上的 camera.viewmode；facts 在事件到达那一刻从 WorldState 现算。
+  const cameraView = createCameraViewPort({
+    onWorldEvent,
+    getState: () => worldStore.getState(),
+    overviewItems: (state) => projectOverviewItems(state),
+  });
+
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
   // why 需要：浏览器里没有 Electron 的 agent 探测 → 首启向导起不来 → 自动化没法自己建角色，
   //   而"建一个角色 → 战场空态消失"这条联动必须用**真命令**验（造假数据等于没验）。
@@ -1014,6 +1025,7 @@ async function boot(): Promise<void> {
     // world-sync 视图存活性（@since task_237）：顶栏下方的状态条 ——
     //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
     worldSync: worldSyncStatus,
+    cameraView,
     // 副驾工具栏（@since task_222）：主画布底栏成为副驾入口；端口在上面用 atlasPort / gatewayLink / copilotAgents 拼好。
     copilot: copilotToolbar,
     focusSearch: {
