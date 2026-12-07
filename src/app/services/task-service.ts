@@ -2083,6 +2083,41 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 验尸门禁（@since task_279）：失败收尾时，对**现场保存提交**再跑一遍与 G2 同一份门禁。
+   *
+   * why 只认 nonzero_exit / cli_error：这两种失败最可能是"代码写完了但收尾炸了"——
+   *   现场保存提交里可能就有可交付的实现，值得再验一次；其它失败码（取消 / 超时 / 限流）
+   *   的现场多半是半成品，跑了也只是噪声。
+   * why 要求现场保存提交非空（settlement.headCommit !== lease.baseCommit）：没有提交可验 ⇒ 不跑。
+   * why 是旁路：验尸抛错**不许改写原失败原因** —— 只记一行日志，output 原样返回。
+   */
+  const appendPostMortemNotice = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    settlement: TaskWorkspaceSettlement | null,
+    transportCode: TransportErrorCode | undefined,
+    output: string,
+  ): Promise<string> => {
+    if (transportCode !== 'nonzero_exit' && transportCode !== 'cli_error') return output;
+    if (!settlement || settlement.error) return output;
+    if (settlement.headCommit === lease.baseCommit) return output;
+    if (!lease.postMortem) return output;
+    try {
+      const review = await lease.postMortem();
+      const audit = review?.audit;
+      if (!audit) return output;
+      const suffix = audit.failureCode ? `（${audit.failureCode}）` : '';
+      return appendTaskArtifactNotice(
+        output,
+        `验尸门禁（对现场保存提交 ${audit.headCommit.slice(0, 8)}）：${audit.status}${suffix}；见 ${audit.auditPath}`,
+      );
+    } catch (error) {
+      logger(`[task-service] 验尸门禁抛错（${task.id}）：${describe(error)}`);
+      return output;
+    }
+  };
+
+  /**
    * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
    *
    * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
@@ -2092,6 +2127,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * @since task_268：限流失败额外留一份**结构化**证据（分类 / 等待 / 上游原文）到会话 ——
    *   failed 事件的 reason 里已有「上游原文：」一行（人话），
    *   结构化的一份留给机器读（事后分普通限流 vs 配额耗尽）。
+   *
+   * @since task_279：transportCode 传入时，收尾后**可选**对现场保存提交再跑一遍验尸门禁
+   *   （旁路：只多一行说明，不改写原失败原因，也不改任务终态）。
    */
   const failTaskWithRescue = async (
     task: CharacterTask,
@@ -2099,12 +2137,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     cwd: string | undefined,
     workspaceLease: TaskWorkspaceLease | null = null,
     rateLimit?: RateLimitFailureEvidence,
+    transportCode?: TransportErrorCode,
   ): Promise<void> => {
     // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
     if (rateLimit) recorder.step(task.id, '上游限流', JSON.stringify(rateLimit));
     let output = reason;
     if (workspaceLease) {
-      output = (await settleTaskWorkspace(task, workspaceLease, 'failed', reason)).output;
+      const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
+      output = settled.output;
+      output = await appendPostMortemNotice(task, workspaceLease, settled.settlement, transportCode, output);
     } else if (deps.rescueTaskArtifacts && cwd) {
       try {
         recordTaskSession({
@@ -2712,6 +2753,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             cwd,
             workspaceLease,
             rateLimitFailureOf(event),
+            event.code,
           );
           return 'settled';
         }
@@ -2723,7 +2765,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     } catch (error) {
       // runtime 不该抛（内部全转 error 事件）；真抛了也要给任务一个 failed 收尾，别把它吊死在 running。
       recorder.outputTail(task.id, output);
-      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, workspaceLease);
+      await failTaskWithRescue(
+        task,
+        taskErrorText('cli_error', describe(error)),
+        cwd,
+        workspaceLease,
+        undefined,
+        'cli_error',
+      );
     }
     return 'settled';
   };
@@ -2820,6 +2869,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             cwd,
             lease,
             rateLimitFailureOf(event),
+            event.code,
           );
           return;
         }
@@ -2829,7 +2879,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, lease);
     } catch (error) {
       recorder.outputTail(task.id, output);
-      await failTaskWithRescue(task, taskErrorText('cli_error', describe(error)), cwd, lease);
+      await failTaskWithRescue(
+        task,
+        taskErrorText('cli_error', describe(error)),
+        cwd,
+        lease,
+        undefined,
+        'cli_error',
+      );
     } finally {
       releaseBusy(task.characterId);
       pump(task.characterId);

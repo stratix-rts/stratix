@@ -23,5 +23,6 @@
 - verification：Atlas 联调记录提供命令与退出码；测试计数仅从既有输出中的明确 passed/failed/skipped 计数解析。没有证据的命令、退出码与计数均为 `null`。
 - artifacts：仅返回实际存在的报告、rescue、diff 与 session log 路径。
 - dependsOn / segments：既有 Atlas 有序派单或三段式联调状态；`blockedBy` 只在依赖任务真实 failed/cancelled 时出现。
+- postMortem（@since task_279）：失败任务的**验尸门禁**；来源是既有审计文件 `task-artifacts/<taskId>/post-mortem.json`（对现场保存提交跑的同一份 verificationCommands + 写范围审计）；没跑 / 没有审计文件 ⇒ `null`。它与 `g2` 同形但**不是 G2**：不改任务终态，也不冒充 G2（`g2` 仍是 G2 自己的位置）。
 
 结果读口不新建或保存展示状态，也不推进编排、派新单。

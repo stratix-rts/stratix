@@ -38,6 +38,13 @@ export interface TaskWorkspaceLease {
   /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
   reviewDelivery(): Promise<TaskDeliveryReview | null>;
   settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
+  /**
+   * 失败后的验尸门禁（@since task_279，可选）：对**已现场保存的提交**跑一遍与 G2 同一份
+   * verificationCommands + 写范围审计，结果写到 task-artifacts/<taskId>/post-mortem.json。
+   * 只许在 settle() 之后调用（现场保存提交先落地）；没登记交付合同 / 工作区已不在 ⇒ null。
+   * 它不是 G2：不改写登记项里的 deliveryAudit，也不改任务终态。
+   */
+  readonly postMortem?: () => Promise<TaskDeliveryReview | null>;
 }
 
 /**
