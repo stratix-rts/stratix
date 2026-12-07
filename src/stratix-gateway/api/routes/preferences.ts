@@ -17,10 +17,11 @@ export interface PreferencesRouteOptions {
   readonly preferences: BackendPreferencesStore;
   readonly model: CopilotModelService;
   /**
-   * 可选的计数口：service 任务库里已到终态的任务数。
+   * 可选的计数口：**任务库（持久层）**里已到终态的任务数。
    * 不注入 ⇒ GET /onboarding 的 historyTasks 回 null（读不到不编 0）。
+   * 可同步可异步（生产读口是异步的 —— 一条 SQL COUNT）。
    */
-  readonly countTerminalTasks?: () => number;
+  readonly countTerminalTasks?: () => number | null | Promise<number | null>;
 }
 
 function sendError(res: Response, error: unknown): void {
@@ -38,12 +39,13 @@ export function createPreferencesRoutes(options: PreferencesRouteOptions): Route
   /**
    * 终态任务计数：没注入计数口 ⇒ null；注入但读出的数不是非负有限整数 ⇒ null。
    * 计数口抛错也不许把整个轻引导读取拖挂 —— 计数是附加信息，读不到就写 null。
+   * 计数口可同步可异步（生产读口异步：一条 SQL COUNT 打在持久层任务库上）。
    */
-  const historyTasks = (): number | null => {
+  const historyTasks = async (): Promise<number | null> => {
     if (!options.countTerminalTasks) return null;
     try {
-      const value = options.countTerminalTasks();
-      return Number.isInteger(value) && value >= 0 ? value : null;
+      const value = await options.countTerminalTasks();
+      return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
     } catch {
       return null;
     }
@@ -77,18 +79,18 @@ export function createPreferencesRoutes(options: PreferencesRouteOptions): Route
     }
   });
 
-  router.get('/onboarding', (_req: Request, res: Response): void => {
+  router.get('/onboarding', async (_req: Request, res: Response): Promise<void> => {
     try {
       res.json({
         success: true,
-        data: onboardingSnapshot(options.preferences.load(), historyTasks()),
+        data: onboardingSnapshot(options.preferences.load(), await historyTasks()),
       });
     } catch (error) {
       sendError(res, error);
     }
   });
 
-  router.put('/onboarding', (req: Request, res: Response): void => {
+  router.put('/onboarding', async (req: Request, res: Response): Promise<void> => {
     const body = req.body as { tourDone?: unknown } | undefined;
     if (typeof body?.tourDone !== 'boolean') {
       res.status(400).json({ success: false, error: 'tourDone 必须是 boolean', code: 'bad-request' });
@@ -98,7 +100,7 @@ export function createPreferencesRoutes(options: PreferencesRouteOptions): Route
       options.preferences.saveOnboardingTourDone(body.tourDone);
       res.json({
         success: true,
-        data: onboardingSnapshot(options.preferences.load(), historyTasks()),
+        data: onboardingSnapshot(options.preferences.load(), await historyTasks()),
       });
     } catch (error) {
       sendError(res, error);

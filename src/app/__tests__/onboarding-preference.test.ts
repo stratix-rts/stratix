@@ -11,15 +11,23 @@ import path from 'path';
 import express from 'express';
 import request from 'supertest';
 
+import { Database } from '@/stratix-database/sqlite-adapter';
 import {
   DEFAULT_BACKEND_PREFERENCES,
   onboardingSnapshot,
   type BackendPreferencesStore,
 } from '../../core/preferences';
+import { createStore } from '../../core/store';
 import { createPreferencesRoutes } from '../../stratix-gateway/api/routes/preferences';
 import { createBackendPreferencesClient } from '../services/backend-preferences-client';
 import { createCopilotModelService } from '../services/copilot-model-service';
 import { createNodeBackendPreferencesStore } from '../services/persistence/backend-preferences-node';
+import {
+  ensureCharacterTasksTable,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '../services/persistence/task-record-dao';
+import { createNodeTaskResultService } from '../services/task-result-node';
 
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-onboarding-'));
@@ -251,5 +259,101 @@ describe('轻引导偏好与模型服务并存', () => {
     const res = await request(app).get('/api/preferences/onboarding');
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ tourDone: false, historyTasks: null });
+  });
+});
+
+/**
+ * 轻引导的「老用户」判定（task_281）。
+ *
+ * 真机事故（2026-12-07）：`GET /api/preferences/onboarding` 的 historyTasks 数的是
+ *   **世界态内存集合** ⇒ 重启后清零（重启前 100 → 重启后 0）⇒ 老用户被数成新用户，
+ *   轻引导对「换浏览器 / 清过 localStorage、还没落下 tourDone」的老用户多弹一次。
+ *
+ * 本组钉住两条：
+ *   ① 数的是**任务库（持久层）**，不是世界态内存集合；
+ *   ② 读不到 / 读抛错 / 读出的数不是非负整数 ⇒ null（不编 0），且 GET 仍 200。
+ */
+describe('轻引导历史任务计数：读任务库而不是世界态内存集合（task_281）', () => {
+  /** 一条任务行（character_tasks 表）。 */
+  function libraryTask(patch: Partial<PersistedTaskRecord> & { id: string }): PersistedTaskRecord {
+    return {
+      characterId: 'ch-old', prompt: '把基地东侧的补给线修好', status: 'completed', output: '好了',
+      createdAt: 1_700_000_000_000, startedAt: 1_700_000_001_000, endedAt: 1_700_000_002_000,
+      instanceId: 'wsp_old',
+      ...patch,
+    };
+  }
+
+  it('世界态 0 条任务、任务库里有终态任务 ⇒ historyTasks 是任务库的条数', async () => {
+    const dir = tempDir();
+    try {
+      const db = new Database(path.join(dir, 'onboarding-tasks.sqlite'));
+      await db.initialize();
+      ensureCharacterTasksTable(db);
+      upsertTask(db, libraryTask({ id: 'task-old-done' }));
+      upsertTask(db, libraryTask({ id: 'task-old-failed', status: 'failed', output: '炸了' }));
+      upsertTask(db, libraryTask({ id: 'task-old-cancelled', status: 'cancelled', output: '不干了' }));
+
+      // 世界态内存集合：0 条（重启后的进程就是这样 —— 这正是真机事故的现场）。
+      const store = createStore();
+      expect(store.getState().tasks ?? []).toEqual([]);
+
+      const results = createNodeTaskResultService({ db, dataDir: dir, store });
+      const app = express();
+      app.use(express.json());
+      app.use('/api/preferences', createPreferencesRoutes({
+        preferences: memoryPreferences(),
+        model: modelStub,
+        countTerminalTasks: () => results.countTerminal?.() ?? null,
+      }));
+
+      const res = await request(app).get('/api/preferences/onboarding');
+      expect(res.status).toBe(200);
+      // 3 条终态在**任务库**里 ⇒ 老用户仍被认成老用户（不是重启后的 0）。
+      expect(res.body.data).toEqual({ tourDone: false, historyTasks: 3 });
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('计数口回 null / 抛错 / 回负数或小数 ⇒ historyTasks 为 null 且 GET 仍 200', async () => {
+    const counters: Array<() => number | null | Promise<number | null>> = [
+      () => null,
+      () => { throw new Error('任务库读不出来'); },
+      () => -1,
+      () => 1.5,
+    ];
+    for (const counter of counters) {
+      const app = express();
+      app.use(express.json());
+      app.use('/api/preferences', createPreferencesRoutes({
+        preferences: memoryPreferences(), model: modelStub, countTerminalTasks: counter,
+      }));
+      const res = await request(app).get('/api/preferences/onboarding');
+      expect(res.status).toBe(200);
+      expect(res.body.data.historyTasks).toBeNull();
+    }
+  });
+
+  it('计数口是异步的也接得住（生产读口就是异步的）', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/preferences', createPreferencesRoutes({
+      preferences: memoryPreferences(),
+      model: modelStub,
+      countTerminalTasks: async () => {
+        await Promise.resolve();
+        return 4;
+      },
+    }));
+    const res = await request(app).get('/api/preferences/onboarding');
+    expect(res.status).toBe(200);
+    expect(res.body.data.historyTasks).toBe(4);
+
+    // PUT 走的是同一个计数口 ⇒ 一致。
+    const put = await request(app).put('/api/preferences/onboarding').send({ tourDone: true });
+    expect(put.status).toBe(200);
+    expect(put.body.data).toEqual({ tourDone: true, historyTasks: 4 });
   });
 });

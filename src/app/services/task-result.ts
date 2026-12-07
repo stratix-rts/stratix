@@ -51,4 +51,11 @@ export interface TaskResultService {
   get(taskId: string): Promise<TaskResultEnvelope | null>;
   list(filter: TaskResultListFilter): Promise<TaskResultListPage>;
   wait(taskId: string, timeoutMs: number): Promise<TaskWaitResult | null>;
+  /**
+   * 任务库（持久层）里已到终态的任务数；读不到（未实现 / 读抛错）⇒ null（不编 0）。
+   *
+   * why 是**可选**成员：别处的测试夹具 / 桩对象不必为它补实现（缺它 = 读不到 = null），
+   *   这条计数是附加信息，不是任务信封的必需能力。
+   */
+  readonly countTerminal?: () => Promise<number | null>;
 }

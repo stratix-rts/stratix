@@ -557,6 +557,31 @@ export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): Ta
 }
 
 /**
+ * 任务库里的终态任务计数（task_281）：**一条 SQL 数出来** —— 不把整库任务读进内存再 filter。
+ *
+ * 终态口径与 core/task 的任务状态机一致：completed / failed / cancelled 三态合计
+ *   （与 task_212_01 原来的注入处同口径 —— 变的只是「数哪一份」，不是「算什么」）。
+ * 副本范围沿用 instanceScopeCondition：缺省 = 不过滤（与 listTaskPage 的默认口径相同）；
+ *   给了副本 ⇒ 按步 N2 的 COALESCE 命中口径数那一副本的行。
+ */
+export function countTerminalTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {},
+): number {
+  const scope = instanceScopeCondition(options.instanceId);
+  const conditions = ["status IN ('completed', 'failed', 'cancelled')"];
+  const params: unknown[] = [];
+  if (scope.sql) {
+    conditions.push(scope.sql);
+    params.push(...scope.params);
+  }
+  const row = db.prepare(
+    `SELECT COUNT(*) AS total FROM ${CHARACTER_TASKS_TABLE} WHERE ${conditions.join(' AND ')}`
+  ).get(...params) as { readonly total?: number } | undefined;
+  return Number(row?.total ?? 0);
+}
+
+/**
  * 读某角色最近 limit 条任务（按 created_at 倒序取窗口后反转为时间正序 —— 与
  * loadChatMessages 同一口径：窗口是「尾部 N 条」，顺序是「从旧到新」）。
  * limit 缺省 20（038 的队列可见性量级；聊天窗口是 50，任务没有回填流只看列表，20 够）。

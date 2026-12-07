@@ -16,6 +16,7 @@ import type { EvalOptimizeLoopReader } from './eval-optimize-loop';
 import { projectTaskResultEvaluation } from './eval-optimize-loop';
 import type { SqliteDatabaseLike } from './persistence/game-save-dao';
 import {
+  countTerminalTasks,
   listTaskPage,
   loadTaskById,
   type PersistedTaskRecord,
@@ -373,6 +374,19 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
 
   return {
     get,
+
+    /**
+     * 任务库里的终态任务数（task_281）：数**持久层任务库**，不是世界态内存集合 ——
+     *   后者在重启后清零 ⇒ 老用户会被数成新用户（真机事故）。
+     * 读抛错 ⇒ null（不编 0）：计数是附加信息，读不到不该把整个读取拖挂。
+     */
+    async countTerminal(): Promise<number | null> {
+      try {
+        return countTerminalTasks(options.db);
+      } catch {
+        return null;
+      }
+    },
 
     async list(filter): Promise<TaskResultListPage> {
       const limit = Math.max(1, Math.min(filter.limit ?? 20, 100));

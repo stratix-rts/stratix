@@ -28,6 +28,7 @@ import {
   reconcileOrphanQueuedTasks,
 } from '../../services/persistence/instance-loader-node';
 import {
+  countTerminalTasks,
   ensureCharacterTasksTable,
   listTaskPage,
   loadTaskById,
@@ -253,5 +254,61 @@ describe('character_tasks 孤儿 queued 启动对账（task_255）', () => {
     expect(failedById.get('task-198-live-b')?.output).toContain('所属副本已不存在');
     expect(failedById.get('task-198-live-a')?.endedAt).toBe(NOW);
     expect(failedById.get('task-198-live-b')?.endedAt).toBe(NOW);
+  });
+});
+
+// ============================================================================
+// 任务库的终态计数读口（task_281）
+// ============================================================================
+
+/**
+ * 真机事故（2026-12-07）：轻引导的「老用户」判定数的是**世界态内存集合** ⇒ 重启后清零
+ *   ⇒ 老用户被数成新用户（重启前 historyTasks=100，重启后 0）。
+ * 本组把计数口钉在**持久层任务库**上：一条 SQL COUNT，终态口径 completed/failed/cancelled
+ *   （与原来数的那份同口径 —— 变的只是「数哪一份」）。
+ */
+describe('character_tasks 终态计数读口（task_281）', () => {
+  let root: string;
+  let db: Database;
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-task-count-'));
+    db = new Database(path.join(root, 'count.sqlite'));
+    await db.initialize();
+    ensureCharacterTasksTable(db);
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('不给副本 ⇒ 数全库终态；给副本 ⇒ 只数那一副本的（running 不算）', () => {
+    // 本副本：3 条终态 + 1 条 running。
+    upsertTask(db, task({
+      id: 'task-count-done', status: 'completed', output: '好了', endedAt: NOW, instanceId: 'wsp_live_a',
+    }));
+    upsertTask(db, task({
+      id: 'task-count-failed', status: 'failed', output: '炸了', endedAt: NOW, instanceId: 'wsp_live_a',
+    }));
+    upsertTask(db, task({
+      id: 'task-count-cancelled', status: 'cancelled', output: '不干了', endedAt: NOW, instanceId: 'wsp_live_a',
+    }));
+    upsertTask(db, task({
+      id: 'task-count-running', status: 'running', output: '', startedAt: NOW, endedAt: null, instanceId: 'wsp_live_a',
+    }));
+    // 另一个副本：2 条终态。
+    upsertTask(db, task({
+      id: 'task-count-other-1', status: 'completed', output: '好了', endedAt: NOW, instanceId: 'wsp_other',
+    }));
+    upsertTask(db, task({
+      id: 'task-count-other-2', status: 'failed', output: '炸了', endedAt: NOW, instanceId: 'wsp_other',
+    }));
+
+    // 不给副本 = 与 listTaskPage 的默认口径相同（不过滤）⇒ 全库 5 条终态。
+    expect(countTerminalTasks(db)).toBe(5);
+    // 给了副本 ⇒ 只数那一副本的（COALESCE 命中口径）。
+    expect(countTerminalTasks(db, { instanceId: 'wsp_live_a' })).toBe(3);
+    expect(countTerminalTasks(db, { instanceId: 'wsp_other' })).toBe(2);
   });
 });
