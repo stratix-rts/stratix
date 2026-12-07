@@ -7,6 +7,10 @@
  *   自循环 halt 走 evaluation/halt 专用端口，不冒充 core 取消；
  * - diff 的逐文件增删来自信封，原始 diff/报告/现场以 file 链接打开信封给出的路径；
  * - 断开组件即退订；过期的异步刷新不会覆盖较新的结果。
+ * - 待办（编组任务）区（mission_1796649463041_3 K2）：把 WorldState.missions 里 pending / draft 的编组任务
+ *   画在四列之前。视图模型与重渲染签名只读复用 task-board-catalog 的 resolveMissionBacklog /
+ *   missionBacklogSignature，不另算第二份状态；「确认」「撤掉」转成既有 HudCommand
+ *   mission.confirm / mission.remove，能不能做由 core 裁决，面板不判。
  */
 
 import type { TaskResultEnvelope, TaskResultFile } from '../../app/services/task-result';
@@ -16,9 +20,15 @@ import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
 import {
   localFileHref,
+  MISSION_BACKLOG_COLLAPSE_AT,
+  missionBacklogSignature,
+  resolveMissionBacklog,
   resolveTaskBoard,
   taskBoardColumn,
   taskBoardMetadataSignature,
+  taskBoardTimeLabel,
+  type MissionBacklogModel,
+  type MissionBacklogRow,
   type TaskBoardCardModel,
   type TaskBoardColumnId,
   type TaskBoardModel,
@@ -156,6 +166,38 @@ function renderEvaluation(result: TaskResultEnvelope): string {
   </section>`;
 }
 
+/**
+ * 待办行的状态说明（mission_1796649463041_3 K2）：按顺序取第一条成立的 ——
+ * 草稿 → 被阻断 → 在制已满 → 可开工。
+ *
+ * 只改「状态说明」的文字，不改按钮有没有：可确认与否是 core 的裁决（同 mission-confirm 的禁止事项 4），
+ * 被阻断、在制已满都照渲染「确认」，面板不在本地判。
+ */
+function backlogStatusText(row: MissionBacklogRow, model: MissionBacklogModel): string {
+  if (row.draft) return '草稿 · 未指派';
+  if (row.blocked) return `被阻断：缺 ${row.blockedBy.map((dependency) => dependency.shortId).join('、')}`;
+  if (model.atWipLimit) return `在制已满 ${model.inProgress}/${model.limit}`;
+  return '可开工';
+}
+
+/** 待办区的一行（两行式）：「确认」只对 pending 行渲染，「撤掉」pending 与 draft 都有。 */
+function renderBacklogRow(row: MissionBacklogRow, model: MissionBacklogModel): string {
+  const missionId = escapeHtml(row.missionId);
+  const priority = escapeHtml(row.priority);
+  const title = escapeHtml(row.title);
+  const status = escapeHtml(backlogStatusText(row, model));
+  const confirm = row.phase === 'pending'
+    ? `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}">确认</button>`
+    : '';
+  return `<div class="card backlog-row" data-role="backlog-row" data-mission-id="${missionId}" data-priority="${priority}" data-blocked="${row.blocked}" draggable="false">
+    <span class="priority" data-priority="${priority}" data-role="backlog-priority">${priority}</span>
+    <span class="goal backlog-title" data-role="backlog-title" title="${title}">${title}</span>
+    <span class="backlog-status" data-role="backlog-status" title="${status}">${status}</span>
+    <span class="time backlog-time" data-role="backlog-time">${escapeHtml(taskBoardTimeLabel(row.createdAt))}</span>
+    <span class="backlog-actions">${confirm}<button type="button" class="action" data-action="backlog-cancel" data-mission-id="${missionId}" data-role="backlog-cancel" aria-label="撤掉 ${title}">撤掉</button></span>
+  </div>`;
+}
+
 export interface StratTaskBoardElement extends HTMLElement {
   readonly model: TaskBoardModel;
   readonly results: readonly TaskResultEnvelope[];
@@ -176,6 +218,10 @@ export function defineTaskBoard(): typeof HTMLElement {
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
     private _metadataSignature: string | null = null;
+    /** 待办区重渲染签名（missionBacklogSignature）：没变就不重画。 */
+    private _backlogSignature: string | null = null;
+    /** 待办超过折叠阈值后用户点过「展开全部」；待办集合变了会复位（重新折叠）。 */
+    private _backlogExpanded = false;
     private _expandedTasks = new Set<string>();
     private _openColumns = new Set<TaskBoardColumnId>(['running']);
     private _details = new Map<string, DetailState>();
@@ -389,6 +435,63 @@ export function defineTaskBoard(): typeof HTMLElement {
       }
     }
 
+    /**
+     * 待办区的动作（mission_1796649463041_3 K2）：在 runAction 之前分流 —— 编组任务的 id 不是角色任务，
+     * 进 runAction 会被开头的 card(taskId) 丢掉。
+     *
+     * 只派既有 HudCommand，不发明新命令：「确认」= mission.confirm（accept）；「撤掉」= mission.remove
+     * （只认从未开工的 draft / pending，不留墓碑），不是 mission.cancel（叫停，留一条 cancelled 终态历史）。
+     */
+    private runBacklogAction(action: string, button: HTMLElement): void {
+      if (action === 'backlog-expand') {
+        this._backlogExpanded = true;
+        this.paintBacklog();
+        return;
+      }
+      const missionId = button.getAttribute('data-mission-id') ?? '';
+      if (!missionId) return;
+      if (action === 'backlog-confirm') {
+        this.dispatch({ type: 'mission.confirm', missionId, decision: 'accept' });
+      } else if (action === 'backlog-cancel') {
+        this.dispatch({ type: 'mission.remove', missionId });
+      }
+    }
+
+    /** 待办区重渲染闸门：签名没变就不重画；待办集合变了就复位展开态（重新折叠）。 */
+    private renderBacklog(): void {
+      const signature = missionBacklogSignature(this._state);
+      if (signature === this._backlogSignature) return;
+      this._backlogSignature = signature;
+      this._backlogExpanded = false;
+      this.paintBacklog();
+    }
+
+    /** 真正画待办区：只读 K1 的视图模型 resolveMissionBacklog（K1 的东西只读复用，不另算状态）。 */
+    private paintBacklog(): void {
+      const root = this.shadowRoot;
+      if (!root) return;
+      const count = root.querySelector<HTMLElement>('[data-role="backlog-count"]');
+      const note = root.querySelector<HTMLElement>('[data-role="backlog-note"]');
+      const rows = root.querySelector<HTMLElement>('[data-role="backlog-rows"]');
+      if (!count || !note || !rows) return;
+      const model = resolveMissionBacklog(this._state);
+      count.textContent = String(model.total);
+      if (model.total === 0) {
+        rows.innerHTML = '<div class="backlog-empty" data-role="backlog-empty">没有待办的编组任务</div>';
+        note.textContent = '';
+        return;
+      }
+      const collapsed = model.collapsed && !this._backlogExpanded;
+      const visible = collapsed ? model.rows.slice(0, MISSION_BACKLOG_COLLAPSE_AT) : model.rows;
+      const expand = collapsed
+        ? `<button type="button" class="action backlog-expand" data-action="backlog-expand" data-role="backlog-expand">展开全部（${model.total}）</button>`
+        : '';
+      rows.innerHTML = visible.map((row) => renderBacklogRow(row, model)).join('') + expand;
+      note.textContent = model.atWipLimit
+        ? `在制已满 ${model.inProgress}/${model.limit}：就绪的单子排在上限之外，等在制的收尾`
+        : '';
+    }
+
     /** 复制 Task ID：成功就写「已复制」，失败如实写「复制失败：<原因>」，绝不谎称成功。 */
     private async copyTaskId(taskId: string, button?: HTMLElement): Promise<void> {
       const target = this.copyResultTarget(button);
@@ -489,6 +592,25 @@ export function defineTaskBoard(): typeof HTMLElement {
           .history { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }
           .history > summary { cursor: pointer; color: var(--srf-text-muted); padding: var(--srf-spacing-xs); }
           .empty { color: var(--srf-text-muted); text-align: center; padding: var(--srf-spacing-lg); border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
+          /* —— 待办（编组任务）区（mission_1796649463041_3 K2）：只追加，不动上面的既有规则 —— */
+          .backlog { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); overflow: hidden; }
+          .backlog > summary { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
+          .backlog > summary::-webkit-details-marker { display: none; }
+          .backlog-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
+          .backlog-note { padding: var(--srf-spacing-xxs) var(--srf-spacing-sm) 0; }
+          .backlog-empty { color: var(--srf-text-muted); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          /* 待办行两行式：第 1 行 优先级 + 标题 + 时间，第 2 行 状态说明 + 动作 —— 320px 面板里单行放不下（同 .card--row 的取舍）。 */
+          .backlog-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "priority title time" "status status actions"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          .backlog-row .priority { grid-area: priority; flex: none; white-space: nowrap; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
+          .backlog-row .priority[data-priority='P0'] { color: var(--srf-danger); border-color: var(--srf-danger); }
+          .backlog-row .priority[data-priority='P1'] { color: var(--srf-warn); border-color: var(--srf-warn); }
+          .backlog-row .backlog-title { grid-area: title; }
+          .backlog-row .backlog-status { grid-area: status; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .backlog-row[data-blocked='true'] .backlog-status { color: var(--srf-warn); }
+          .backlog-row .backlog-time { grid-area: time; justify-self: end; }
+          .backlog-row .backlog-actions { grid-area: actions; display: flex; gap: var(--srf-spacing-xxs); justify-self: end; }
+          .action[data-action="backlog-cancel"] { color: var(--srf-warn); }
+          .backlog-expand { justify-self: start; }
         </style>
         <section class="panel" part="panel" aria-label="任务看板">
           <header class="head">
@@ -497,8 +619,16 @@ export function defineTaskBoard(): typeof HTMLElement {
           </header>
           <div class="small muted" data-role="summary"></div>
           <div data-role="feedback"></div>
+          <details class="backlog" data-role="backlog" open>
+            <summary><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span></summary>
+            <div class="backlog-note small muted" data-role="backlog-note"></div>
+            <div class="backlog-rows" data-role="backlog-rows"></div>
+          </details>
           <div class="columns" data-role="columns"></div>
         </section>`;
+      // 重连会重建 chrome：待办区的节点全部换新，按当前快照与展开态原地重画一遍。
+      // why 不交给 renderBacklog：签名没变，闸门会直接返回，把空白的新节点当成「没变」。
+      if (this._backlogSignature !== null) this.paintBacklog();
 
       if (this._listenersBound) return;
       this._listenersBound = true;
@@ -508,6 +638,10 @@ export function defineTaskBoard(): typeof HTMLElement {
         if (button) {
           const action = button.getAttribute('data-action') ?? '';
           event.preventDefault();
+          if (action.startsWith('backlog-')) {
+            this.runBacklogAction(action, button);
+            return;
+          }
           if (action === 'refresh') void this.refresh();
           else this.runAction(action, button.getAttribute('data-task') ?? '', button);
           return;
@@ -542,6 +676,7 @@ export function defineTaskBoard(): typeof HTMLElement {
           ? '<div class="muted" data-role="loading">正在读取任务结果信封…</div>'
           : this._error ? `<div class="error" data-role="error">${escapeHtml(this._error)}</div>` : '';
       }
+      this.renderBacklog();
       const columns = root.querySelector('[data-role="columns"]');
       if (!columns) return;
       columns.innerHTML = (['queued', 'running', 'completed', 'failed'] as const)

@@ -23,6 +23,7 @@ import {
   type TaskBoardDeps,
 } from '../panels/task-board';
 import type { TaskBoardReadPort } from '../panels/task-board-catalog';
+import { applyMissionAction, createMission, shortMissionId, type MissionAction, type MissionView } from '@stratix/task-engine';
 
 function envelope(
   taskId: string,
@@ -645,5 +646,460 @@ describe('任务看板组件', () => {
     expect(panel.shadowRoot?.querySelector('[data-role="error"]')?.textContent).toContain('未附着');
     unmount();
     host.remove();
+  });
+});
+
+describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
+  const CONFIRM: MissionAction = { type: 'decide', decision: 'accept' };
+  const REJECT: MissionAction = { type: 'decide', decision: 'reject' };
+  const START: MissionAction = { type: 'start' };
+  const COMPLETE: MissionAction = { type: 'complete' };
+
+  /** 沿状态机走零步或多步；任何一步没生效（非法迁移）当场红（同 K1 测试的 act）。 */
+  function act(source: MissionView, ...actions: readonly MissionAction[]): MissionView {
+    return actions.reduce((current, action) => {
+      const transition = applyMissionAction(current, action);
+      expect(transition.changed).toBe(true);
+      return transition.next;
+    }, source);
+  }
+
+  /** 造一条编组任务：默认已指派一个单位 ⇒ pending；传 unitIds: [] 即 draft（还没指派单位）。 */
+  function mission(id: string, patch: Partial<Parameters<typeof createMission>[0]> = {}): MissionView {
+    return createMission({ id, title: `任务 ${id}`, unitIds: ['u-neo'], createdAt: 1, ...patch });
+  }
+
+  /** 用状态机把一条 pending 推到 running（占一个在制名额；在制上限是 2）。 */
+  function running(id: string): MissionView {
+    return act(mission(id), CONFIRM, START);
+  }
+
+  /** 推一份快照给看板：harness.subscribers 里每个 handler 各推一份 WorldState。 */
+  function push(target: Harness, missions: readonly MissionView[], patch: Partial<WorldState> = {}): void {
+    const state = { ...stateWith([]), missions: [...missions], ...patch };
+    for (const subscriber of target.subscribers) subscriber(state);
+  }
+
+  function shadow(panel: StratTaskBoardElement): ShadowRoot {
+    const root = panel.shadowRoot;
+    if (!root) throw new Error('看板没有 shadowRoot');
+    return root;
+  }
+
+  const rows = (panel: StratTaskBoardElement): HTMLElement[] =>
+    Array.from(shadow(panel).querySelectorAll<HTMLElement>('[data-role="backlog-row"]'));
+
+  const rowIds = (panel: StratTaskBoardElement): (string | null)[] =>
+    rows(panel).map((row) => row.getAttribute('data-mission-id'));
+
+  function rowOf(panel: StratTaskBoardElement, missionId: string): HTMLElement {
+    const row = rows(panel).find((item) => item.getAttribute('data-mission-id') === missionId);
+    if (!row) throw new Error(`待办区没有 ${missionId}`);
+    return row;
+  }
+
+  const countOf = (panel: StratTaskBoardElement): string | null | undefined =>
+    shadow(panel).querySelector('[data-role="backlog-count"]')?.textContent;
+
+  const noteOf = (panel: StratTaskBoardElement): string | null | undefined =>
+    shadow(panel).querySelector('[data-role="backlog-note"]')?.textContent;
+
+  const statusOf = (row: HTMLElement): string | null | undefined =>
+    row.querySelector('[data-role="backlog-status"]')?.textContent;
+
+  const expandButton = (panel: StratTaskBoardElement): HTMLButtonElement | null =>
+    shadow(panel).querySelector<HTMLButtonElement>('[data-action="backlog-expand"]');
+
+  const actionButton = (row: HTMLElement, action: string): HTMLButtonElement | null =>
+    row.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+
+  /**
+   * 给这个元素实例的 innerHTML setter 打桩并计数（setter 里仍调原型链上的原 setter）。
+   * 返回读取累计写入次数的函数。
+   */
+  function countInnerHtmlWrites(element: HTMLElement): () => number {
+    let proto: object | null = element;
+    let descriptor: PropertyDescriptor | undefined;
+    while (proto && !descriptor) {
+      proto = Object.getPrototypeOf(proto) as object | null;
+      descriptor = proto ? Object.getOwnPropertyDescriptor(proto, 'innerHTML') : undefined;
+    }
+    if (!descriptor?.get || !descriptor?.set) throw new Error('当前环境没有 innerHTML 访问器');
+    const read = descriptor.get;
+    const write = descriptor.set;
+    let writes = 0;
+    Object.defineProperty(element, 'innerHTML', {
+      configurable: true,
+      get() { return read.call(element); },
+      set(value: string) { writes += 1; write.call(element, value); },
+    });
+    return () => writes;
+  }
+
+  /** 与 mountHarness 同构，只是订阅时不替面板推快照 —— 重连用例要自己控制「重连后看到哪份状态」。 */
+  async function mountQuiet(): Promise<Harness> {
+    const commands: HudCommand[] = [];
+    const subscribers = new Set<(state: WorldState) => void>();
+    const port = fakePort([]);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const unmount = mountTaskBoard({
+      port,
+      dispatch: (command) => { commands.push(command); },
+      subscribe: (handler) => {
+        subscribers.add(handler);
+        return () => { subscribers.delete(handler); };
+      },
+    }, host);
+    const panel = host.querySelector(TASK_BOARD_TAG) as StratTaskBoardElement;
+    await panel.refresh();
+    return { panel, commands, port, subscribers, unmount: () => { unmount(); host.remove(); } };
+  }
+
+  let harness: Harness | null = null;
+  afterEach(() => { harness?.unmount(); harness = null; });
+
+  test('结构契约：待办区是 open 的 details、排在四列之前且不在列里，计数等于待办总数', async () => {
+    harness = await mountHarness([]);
+    const root = shadow(harness.panel);
+    const backlog = root.querySelector<HTMLDetailsElement>('[data-role="backlog"]');
+    const columns = root.querySelector('[data-role="columns"]');
+    expect(backlog).not.toBeNull();
+    expect(columns).not.toBeNull();
+    expect(backlog!.tagName).toBe('DETAILS');
+    expect(backlog!.open).toBe(true);
+    expect(backlog!.compareDocumentPosition(columns!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(columns!.compareDocumentPosition(backlog!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(backlog!.closest('[data-role="columns"]')).toBeNull();
+    expect(root.querySelectorAll('[data-role="column"]')).toHaveLength(4);
+    expect(backlog!.textContent).toContain('待办（编组任务）');
+    expect(backlog!.querySelector('[data-role="backlog-note"]')).not.toBeNull();
+    expect(backlog!.querySelector('[data-role="backlog-rows"]')).not.toBeNull();
+    // 待办区自己的 summary 不被看板的卡片 / 列开合托管接管（不 preventDefault ⇒ 浏览器照常开合）。
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    backlog!.querySelector('summary')!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    push(harness, [mission('mission_k2_shape_a'), mission('mission_k2_shape_b', { unitIds: [] })]);
+    expect(countOf(harness.panel)).toBe('2');
+    // 待办行不带 card--row：那条规则的 grid-area 是钉给 <summary class="row"> 结构的。
+    for (const row of rows(harness.panel)) {
+      expect(row.classList.contains('card--row')).toBe(false);
+      expect(row.querySelector('summary')).toBeNull();
+      expect(row.getAttribute('draggable')).toBe('false');
+    }
+  });
+
+  test('空态：没有 pending / draft 时计数 0、写「没有待办的编组任务」、没有行 / 展开按钮 / 说明', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const expectEmpty = (): void => {
+      expect(countOf(panel)).toBe('0');
+      expect(shadow(panel).querySelector('[data-role="backlog-empty"]')?.textContent).toBe('没有待办的编组任务');
+      expect(rows(panel)).toHaveLength(0);
+      expect(expandButton(panel)).toBeNull();
+      expect(noteOf(panel)).toBe('');
+    };
+    expectEmpty();
+    // 在制与终态的编组任务不是待办：照样是空态。
+    push(harness, [running('mission_k2_running'), act(running('mission_k2_done'), COMPLETE), act(mission('mission_k2_rejected'), REJECT)]);
+    expectEmpty();
+    // 有过行之后再清空：行要收干净，不留上一份快照的行。
+    push(harness, [mission('mission_k2_once')]);
+    expect(rows(panel)).toHaveLength(1);
+    push(harness, []);
+    expectEmpty();
+  });
+
+  test('排序与内容：P0 / P1 / P2 依序，每行带优先级、标题、时间与「确认」「撤掉」，就绪时状态是「可开工」', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const p0 = mission('mission_k2_p0_late', { priority: 'P0', createdAt: 300, title: '修 P0' });
+    const p1 = mission('mission_k2_p1_mid', { priority: 'P1', createdAt: 200, title: '补 P1' });
+    const p2 = mission('mission_k2_p2_early', { priority: 'P2', createdAt: 100, title: '做 P2' });
+    push(harness, [p2, p1, p0]);
+    const ordered = rows(panel);
+    expect(rowIds(panel)).toEqual(['mission_k2_p0_late', 'mission_k2_p1_mid', 'mission_k2_p2_early']);
+    expect(ordered.map((row) => row.getAttribute('data-priority'))).toEqual(['P0', 'P1', 'P2']);
+    expect(ordered.map((row) => row.querySelector('[data-role="backlog-priority"]')?.getAttribute('data-priority')))
+      .toEqual(['P0', 'P1', 'P2']);
+    expect(ordered.map((row) => row.querySelector('[data-role="backlog-priority"]')?.textContent)).toEqual(['P0', 'P1', 'P2']);
+    expect(ordered.map((row) => row.querySelector('[data-role="backlog-title"]')?.textContent)).toEqual(['修 P0', '补 P1', '做 P2']);
+    expect(ordered.map((row) => row.querySelector('[data-role="backlog-title"]')?.getAttribute('title')))
+      .toEqual(['修 P0', '补 P1', '做 P2']);
+    for (const row of ordered) {
+      expect(row.getAttribute('data-blocked')).toBe('false');
+      expect(statusOf(row)).toBe('可开工');
+      expect(row.querySelector('[data-role="backlog-status"]')?.getAttribute('title')).toBe('可开工');
+      expect(row.querySelectorAll('[data-action="backlog-confirm"]')).toHaveLength(1);
+      expect(row.querySelectorAll('[data-action="backlog-cancel"]')).toHaveLength(1);
+      expect(actionButton(row, 'backlog-confirm')?.getAttribute('data-mission-id')).toBe(row.getAttribute('data-mission-id'));
+      expect(actionButton(row, 'backlog-cancel')?.getAttribute('data-mission-id')).toBe(row.getAttribute('data-mission-id'));
+      expect(row.querySelectorAll('button')).toHaveLength(2);
+    }
+    expect(ordered.map((row) => row.querySelector('[data-role="backlog-time"]')?.textContent))
+      .toEqual([taskBoardTimeLabel(300), taskBoardTimeLabel(200), taskBoardTimeLabel(100)]);
+    expect(countOf(panel)).toBe('3');
+    expect(noteOf(panel)).toBe('');
+    expect(expandButton(panel)).toBeNull();
+  });
+
+  test('被阻断：行标 data-blocked、状态写「被阻断：缺 <前置短码>」，「确认」「撤掉」照渲染（能不能确认由 core 裁决）', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const gateB = mission('mission_k2_dep_b');
+    const gateC = mission('mission_k2_dep_c');
+    const waitsB = mission('mission_k2_wait_a', { dependsOn: [gateB.id] });
+    const waitsBoth = mission('mission_k2_wait_ab', { dependsOn: [gateB.id, gateC.id] });
+    push(harness, [waitsB, gateB, waitsBoth, gateC]);
+    const row = rowOf(panel, waitsB.id);
+    expect(row.getAttribute('data-blocked')).toBe('true');
+    expect(statusOf(row)).toBe(`被阻断：缺 ${shortMissionId(gateB.id)}`);
+    expect(statusOf(row)).toContain('被阻断');
+    expect(statusOf(row)).toContain(shortMissionId(gateB.id));
+    expect(row.querySelector('[data-role="backlog-status"]')?.getAttribute('title')).toBe(statusOf(row));
+    expect(actionButton(row, 'backlog-confirm')).not.toBeNull();
+    expect(actionButton(row, 'backlog-cancel')).not.toBeNull();
+    expect(rowOf(panel, gateB.id).getAttribute('data-blocked')).toBe('false');
+    expect(statusOf(rowOf(panel, gateB.id))).toBe('可开工');
+    // 多个未满足的前置用「、」连接。
+    expect(statusOf(rowOf(panel, waitsBoth.id)))
+      .toBe(`被阻断：缺 ${shortMissionId(gateB.id)}、${shortMissionId(gateC.id)}`);
+    expect(noteOf(panel)).toBe('');
+    // 面板不判：被阻断的行点「确认」照样派 mission.confirm，成不成本地不猜。
+    actionButton(row, 'backlog-confirm')!.click();
+    expect(harness.commands).toEqual([{ type: 'mission.confirm', missionId: waitsB.id, decision: 'accept' }]);
+  });
+
+  test('在制已满：说明行写「在制已满 2/2」，就绪的 pending 行状态同文且仍有「确认」', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const ready = mission('mission_k2_ready');
+    push(harness, [running('mission_k2_run_1'), running('mission_k2_run_2'), ready]);
+    expect(noteOf(panel)).toContain('在制已满 2/2');
+    expect(noteOf(panel)).toBe('在制已满 2/2：就绪的单子排在上限之外，等在制的收尾');
+    const row = rowOf(panel, ready.id);
+    expect(statusOf(row)).toBe('在制已满 2/2');
+    expect(row.getAttribute('data-blocked')).toBe('false');
+    expect(actionButton(row, 'backlog-confirm')).not.toBeNull();
+    expect(actionButton(row, 'backlog-cancel')).not.toBeNull();
+    // 在制的两条不进待办区：计数只数 pending + draft。
+    expect(rowIds(panel)).toEqual([ready.id]);
+    expect(countOf(panel)).toBe('1');
+    // 在制降回上限之内：说明行清空，状态回到「可开工」。
+    push(harness, [running('mission_k2_run_1'), ready]);
+    expect(noteOf(panel)).toBe('');
+    expect(statusOf(rowOf(panel, ready.id))).toBe('可开工');
+  });
+
+  test('草稿：状态写「草稿 · 未指派」，没有「确认」但有「撤掉」；状态说明按 草稿 → 被阻断 → 在制已满 取第一条', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const plain = mission('mission_k2_draft', { unitIds: [] });
+    const gate = mission('mission_k2_draft_gate');
+    const blockedDraft = mission('mission_k2_draft_blocked', { unitIds: [], dependsOn: [gate.id] });
+    const wait = mission('mission_k2_draft_wait', { dependsOn: [gate.id] });
+    push(harness, [plain, blockedDraft, gate, wait, running('mission_k2_run_1'), running('mission_k2_run_2')]);
+    expect(noteOf(panel)).toContain('在制已满 2/2');
+    expect(countOf(panel)).toBe('4');
+    const row = rowOf(panel, plain.id);
+    expect(statusOf(row)).toContain('草稿');
+    expect(statusOf(row)).toBe('草稿 · 未指派');
+    expect(actionButton(row, 'backlog-confirm')).toBeNull();
+    expect(actionButton(row, 'backlog-cancel')).not.toBeNull();
+    expect(row.querySelectorAll('button')).toHaveLength(1);
+    // 草稿优先于「被阻断」（行仍标 data-blocked，颜色照警示色）。
+    const blockedRow = rowOf(panel, blockedDraft.id);
+    expect(blockedRow.getAttribute('data-blocked')).toBe('true');
+    expect(statusOf(blockedRow)).toBe('草稿 · 未指派');
+    expect(actionButton(blockedRow, 'backlog-confirm')).toBeNull();
+    // pending 被阻断优先于「在制已满」；没被阻断的 pending 才写「在制已满」。
+    expect(statusOf(rowOf(panel, wait.id))).toBe(`被阻断：缺 ${shortMissionId(gate.id)}`);
+    expect(actionButton(rowOf(panel, wait.id), 'backlog-confirm')).not.toBeNull();
+    expect(statusOf(rowOf(panel, gate.id))).toBe('在制已满 2/2');
+  });
+
+  test('命令：点「确认」只派 mission.confirm，点「撤掉」只派 mission.remove，全程没有别的命令', async () => {
+    harness = await mountHarness([]);
+    const ready = mission('mission_k2_cmd');
+    const draft = mission('mission_k2_cmd_draft', { unitIds: [] });
+    push(harness, [ready, draft]);
+    const list = harness.port.list as jest.Mock;
+    const listCalls = list.mock.calls.length;
+    actionButton(rowOf(harness.panel, ready.id), 'backlog-confirm')!.click();
+    expect(harness.commands).toEqual([{ type: 'mission.confirm', missionId: ready.id, decision: 'accept' }]);
+    actionButton(rowOf(harness.panel, ready.id), 'backlog-cancel')!.click();
+    actionButton(rowOf(harness.panel, draft.id), 'backlog-cancel')!.click();
+    expect(harness.commands).toEqual([
+      { type: 'mission.confirm', missionId: ready.id, decision: 'accept' },
+      { type: 'mission.remove', missionId: ready.id },
+      { type: 'mission.remove', missionId: draft.id },
+    ]);
+    // 没有叫停（mission.cancel）、进现场（project.exit）、重派之类的别的命令。
+    expect(harness.commands.map((command) => command.type)).toEqual(['mission.confirm', 'mission.remove', 'mission.remove']);
+    // 面板不改本地相位：两行都还在（撤没撤掉由 core 说了算，下一份快照才变）。
+    expect(rowIds(harness.panel)).toEqual([ready.id, draft.id]);
+    // 待办按钮不触发信封重取（没有掉进 refresh / runAction）。
+    expect(list.mock.calls.length).toBe(listCalls);
+    // data-mission-id 缺失 / 空串：不派命令，也不抛。
+    const confirm = actionButton(rowOf(harness.panel, ready.id), 'backlog-confirm')!;
+    confirm.removeAttribute('data-mission-id');
+    confirm.click();
+    const cancel = actionButton(rowOf(harness.panel, draft.id), 'backlog-cancel')!;
+    cancel.setAttribute('data-mission-id', '');
+    cancel.click();
+    // 未知的 backlog-* 动作什么都不派。
+    const stray = document.createElement('button');
+    stray.setAttribute('data-action', 'backlog-nope');
+    stray.setAttribute('data-mission-id', ready.id);
+    shadow(harness.panel).querySelector('[data-role="backlog-rows"]')!.appendChild(stray);
+    stray.click();
+    expect(harness.commands).toHaveLength(3);
+  });
+
+  test('折叠：11 条只画 10 行 + 「展开全部（11）」；点开后保持展开，待办集合变了重新折叠', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    // 两位补零：同优先级、同创建时间时按 id 字典序排，前 10 条才是 00–09。
+    const ten = Array.from({ length: 10 }, (_, index) => mission(`mission_k2_fold_${String(index).padStart(2, '0')}`));
+    push(harness, ten);
+    expect(countOf(panel)).toBe('10');
+    expect(rowIds(panel)).toEqual(ten.map((item) => item.id));
+    expect(expandButton(panel)).toBeNull();
+
+    const eleven = [...ten, mission('mission_k2_fold_10')];
+    push(harness, eleven);
+    expect(countOf(panel)).toBe('11');
+    expect(rowIds(panel)).toEqual(ten.map((item) => item.id));
+    const expand = expandButton(panel);
+    expect(expand).not.toBeNull();
+    expect(expand!.textContent).toContain('展开全部（11）');
+    expand!.click();
+    expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
+    expect(expandButton(panel)).toBeNull();
+
+    // 再推同一份状态：仍是 11 行（展开态保持，不因重渲染而丢）。
+    push(harness, eleven);
+    expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
+    expect(countOf(panel)).toBe('11');
+
+    // 改一条的优先级 = 待办集合变了：重新折叠成 10 行。
+    const promoted = { ...eleven[10]!, priority: 'P0' as const };
+    push(harness, [...ten, promoted]);
+    expect(rows(panel)).toHaveLength(10);
+    expect(expandButton(panel)?.textContent).toContain('展开全部（11）');
+    expect(countOf(panel)).toBe('11');
+    // 提到 P0 的那条排到最前，折叠时也露出来。
+    expect(rowIds(panel)[0]).toBe('mission_k2_fold_10');
+  });
+
+  test('闸门：签名没变的快照不重写 backlog-rows（0 次），待办变了才重写（1 次）', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const pending = mission('mission_k2_signature');
+    const notices = [{ id: 'notice_k2', level: 'info' as const, text: '无关通知', createdAt: 1, expiresAt: 2 }];
+    push(harness, [pending]);
+    expect(rowIds(panel)).toEqual([pending.id]);
+    const target = shadow(panel).querySelector<HTMLElement>('[data-role="backlog-rows"]')!;
+    const writes = countInnerHtmlWrites(target);
+
+    push(harness, [pending], { notices });
+    // 快照确实送达了（不是没推），只是待办区的签名没变。
+    expect(panel.lastState?.notices).toHaveLength(1);
+    expect(writes()).toBe(0);
+    expect(shadow(panel).querySelector('[data-role="backlog-rows"]')).toBe(target);
+    expect(rowIds(panel)).toEqual([pending.id]);
+
+    push(harness, [{ ...pending, priority: 'P1' as const }], { notices });
+    expect(writes()).toBe(1);
+    expect(rowOf(panel, pending.id).getAttribute('data-priority')).toBe('P1');
+  });
+
+  test('转义：标题里的 <script> 不会变成元素，title 属性与 aria-label 是原文', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const hostile = `<script>alert(1)</script> "双引号" & '单引号' <img src=x onerror=alert(2)>`;
+    push(harness, [mission('mission_k2_escape', { title: hostile })]);
+    const row = rowOf(panel, 'mission_k2_escape');
+    expect(shadow(panel).querySelectorAll('script')).toHaveLength(0);
+    expect(shadow(panel).querySelectorAll('img')).toHaveLength(0);
+    const title = row.querySelector('[data-role="backlog-title"]')!;
+    expect(title.textContent).toBe(hostile);
+    expect(title.getAttribute('title')).toBe(hostile);
+    expect(actionButton(row, 'backlog-confirm')?.getAttribute('aria-label')).toBe(`确认 ${hostile}`);
+    expect(actionButton(row, 'backlog-cancel')?.getAttribute('aria-label')).toBe(`撤掉 ${hostile}`);
+    expect(actionButton(row, 'backlog-confirm')?.getAttribute('data-mission-id')).toBe('mission_k2_escape');
+    // 被阻断说明里的短码来自任务 id，同样只当文本（不会变成 <b> 元素）。
+    const gate = mission('miss<b>ion_k2_gate');
+    push(harness, [gate, mission('mission_k2_escape_wait', { dependsOn: [gate.id] })]);
+    const status = rowOf(panel, 'mission_k2_escape_wait').querySelector('[data-role="backlog-status"]')!;
+    expect(status.textContent).toBe(`被阻断：缺 ${shortMissionId(gate.id)}`);
+    expect(status.textContent).toContain('<b>');
+    expect(status.querySelectorAll('b')).toHaveLength(0);
+    expect(shadow(panel).querySelectorAll('b')).toHaveLength(0);
+    expect(status.getAttribute('title')).toBe(status.textContent);
+  });
+
+  test('样式约束：.backlog 相关规则没有裸十六进制颜色与 z-index，用到的 --srf-* 都在默认皮肤里有定义', async () => {
+    harness = await mountHarness([]);
+    const css = shadow(harness.panel).querySelector('style')?.textContent ?? '';
+    const emptyAt = css.indexOf('.empty {');
+    const appendedAt = css.indexOf('.backlog {');
+    // 新规则追加在既有最后一条规则 .empty 之后（只追加）。
+    expect(emptyAt).toBeGreaterThan(-1);
+    expect(appendedAt).toBeGreaterThan(emptyAt);
+    const appended = css.slice(appendedAt);
+    // 粗切规则（本文件的 <style> 没有嵌套块）：每条 = 选择器 + 花括号体。
+    const backlogRules = css
+      .split('}')
+      .filter((chunk) => chunk.includes('backlog'))
+      .map((chunk) => chunk.slice(chunk.lastIndexOf('{') + 1));
+    expect(backlogRules).toHaveLength(17);
+    for (const body of backlogRules) {
+      expect(body).not.toMatch(/#(?:[0-9a-fA-F]{3,8})\b/);
+      expect(body).not.toContain('z-index');
+    }
+    expect(appended).not.toMatch(/#(?:[0-9a-fA-F]{3,8})\b/);
+    expect(appended).not.toContain('z-index');
+    // 优先级 chip 只用本文件已在用的 token（--srf-warn 才是真名，--srf-warning 不是）。
+    expect(appended).not.toContain('--srf-warning');
+    expect(appended).toContain(".backlog-row .priority[data-priority='P0'] { color: var(--srf-danger); border-color: var(--srf-danger); }");
+    expect(appended).toContain(".backlog-row .priority[data-priority='P1'] { color: var(--srf-warn); border-color: var(--srf-warn); }");
+    expect(appended).toContain('grid-template-areas: "priority title time" "status status actions";');
+    expect(appended).toContain(".backlog-row[data-blocked='true'] .backlog-status { color: var(--srf-warn); }");
+    expect(appended).toContain('.action[data-action="backlog-cancel"] { color: var(--srf-warn); }');
+    // 用到的每个 token 都在默认皮肤里有定义（拼错名字 = 画出来没有颜色 / 间距）。
+    const used = Array.from(new Set(Array.from(appended.matchAll(/var\((--srf-[a-z0-9-]+)/g), (match) => match[1])));
+    expect(used.length).toBeGreaterThan(10);
+    // 合同限定本文件顶部只追加一条 import：node:fs 在用例内取，只读主题 token 文件。
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const tokens = readFileSync(`${__dirname}/../theme/tokens-default.css`, 'utf8');
+    for (const token of used) expect(tokens).toContain(`${token}:`);
+  });
+
+  test('重连：chrome 重建后待办区按当前快照重画（不留空），展开态保留', async () => {
+    harness = await mountQuiet();
+    const { panel } = harness;
+    const eleven = Array.from({ length: 11 }, (_, index) => mission(`mission_k2_reconnect_${String(index).padStart(2, '0')}`));
+    push(harness, eleven);
+    expect(rows(panel)).toHaveLength(10);
+    expandButton(panel)!.click();
+    expect(rows(panel)).toHaveLength(11);
+    // 摘下再挂回同一个宿主：connectedCallback 会 renderChrome() 重建整棵 chrome。
+    const host = panel.parentElement!;
+    panel.remove();
+    expect(harness.subscribers.size).toBe(0);
+    host.appendChild(panel);
+    expect(harness.subscribers.size).toBe(1);
+    expect(countOf(panel)).toBe('11');
+    expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
+    expect(expandButton(panel)).toBeNull();
+    // 重连后的闸门照常：同一份快照再推不重画，变了才重画。
+    const target = shadow(panel).querySelector<HTMLElement>('[data-role="backlog-rows"]')!;
+    const writes = countInnerHtmlWrites(target);
+    push(harness, eleven);
+    expect(writes()).toBe(0);
+    push(harness, eleven.slice(0, 1));
+    expect(writes()).toBe(1);
+    expect(rowIds(panel)).toEqual([eleven[0]!.id]);
   });
 });
