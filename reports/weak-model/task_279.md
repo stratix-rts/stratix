@@ -457,3 +457,13 @@ src/app/services/task-result-node.ts       | 18 ++++----
 4. **性能**：批量视图新增的 IO **只在失败任务上**发生；一页最多 100 条、其中失败条数通常远小于 100，
    且每次只是一次 `readFile` + 一次 JSON.parse（`readTaskDeliveryAudit` 对解析失败的返回是 `null`，不抛）。
    没有新增无界循环或常驻资源。
+
+---
+
+## 父会话复核（寻迹，2026-12-07 12:16–12:27）
+
+- 结论：**R1 门禁全绿，但父会话集成后跑全量 jest 被一条既有契约测试打回 ⇒ 不算一次通过；R2 返修 1 轮后通过。返修原因在父会话写的 R1 合同，不在 worker**：合同写「批量视图 `list()` 不加 `postMortem`（与 `goalPrompt` 同理）」，而 `src/hud/__tests__/task-board-real-data.test.ts` 钉着 task_267 的契约 ——「批量视图与单条信封逐项一致，唯一差别是需求全文只在单条读口带」⇒ 单条多了 `postMortem` 而列表没有，`listedRest` 与 `doneRest` 不再深相等。worker 的验收命令清单（也是父会话给的）里没有这条 HUD 测试，所以 G2 没抓到。越界 0 次（两轮写范围审计均 `passed`、`violations: []`）；人工介入 0 次（代码层面）。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`）。
+- Stratix 门禁实测（G2，专用实例 db7b0e85）：R1 派单 11:50:49 → 终态约 12:16（约 26 分钟），四条验收命令退出码全 0，jest 29 套 494 条；R2 派单 12:19:14 → 终态约 12:23（约 4 分钟），四条验收命令退出码全 0，jest 30 套 496 条（含那条 HUD 契约测试）。
+- 父会话实跑（集成分支 `autopilot/task-279-post-mortem-gate-final` = `origin/master b29a9d3f` + R1 `419e33ba` + R2 `df0b1c32`）：三段 typecheck 0；eslint 六个源码文件 0 problems；受影响 + 架构铁律 30 套 **496/496**；`git diff --check` 0；**全量 jest：492 套通过（1 套既有 skip）、7821 条通过、19 条既有 skip、0 失败**。
+- 合同核对：A（`TaskWorkspaceLease.postMortem?` 可选成员，既有假租约零改动）✓；B（`reviewDelivery` 可注入、缺省不变；验尸与 G2 调同一个执行器，只换 `auditPath` 为 `post-mortem.json`；不写登记项的 `deliveryAudit`；工作区已回收 ⇒ null；memo 幂等）✓；C（`failTaskWithRescue` 的 `transportCode` 只在 `nonzero_exit` / `cli_error` 触发；现场保存提交为空 / 结算带 error / 没有验尸口 ⇒ 不跑；抛错只记日志不改原失败原因；信封类型是 app 层扩展、包级类型未动）✓；D（task-service 触发面 7 条、真实生命周期 3 条、信封 2 条）✓。
+- **未验证项（如实）**：worker 没碰运行实例。父会话在专用实例重启到含本提交的 master 后做真机复现（一条「写完文件后 CLI 非 0 退出」的真实任务 ⇒ 任务仍 failed、信封 `postMortem` 带每条验收命令的真实退出码），信封原文回填 PR 评论。
