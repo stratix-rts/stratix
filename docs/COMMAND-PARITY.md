@@ -21,7 +21,7 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 17 / UI_ONLY 16 / GAP 13（共 46 条 HudCommand，2026-12-08 master `c3924126` 实测）
+COVERED 18 / UI_ONLY 16 / GAP 13（共 47 条 HudCommand，2026-12-08 master `c3924126` 实测）
 
 - 13 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`，补齐之前界面能做、agent 做不了的就是这 13 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
@@ -42,6 +42,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `mission.remove` | COVERED | `stratix_mission_cancel` | — | — |
 | `mission.checkpoint` | COVERED | `stratix_mission_checkpoint` | — | — |
 | `mission.decompose` | COVERED | `stratix_mission_decompose` | — | — |
+| `mission.complete` | COVERED | `stratix_mission_complete` | — | — |
 | `character.create` | COVERED | `stratix_character_create` | — | — |
 | `character.delete` | COVERED | `stratix_character_delete` | — | — |
 | `character.name.update` | COVERED | `stratix_character_edit` | — | — |
@@ -98,9 +99,8 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 
 ## 双向都没有的命令
 
-- `mission.complete`（关单）：界面与 MCP 都没有，不在上面 46 条里。
-  编组任务现在靠「挂了 `mission_id` 的角色任务 completed」自动收尾。
-  要补它先加 `HudCommand`，再走上面的登记流程。
+- 目前没有。K1 时唯一一条双向都缺的 `mission.complete`（关单）已由 K2 补上：`HudCommand.mission.complete` + MCP 工具 `stratix_mission_complete`（`docs/MCP-SPEC.md` §2.22），登记在上面的矩阵里（COVERED，计入共 47 条）。
+- 关单的常规路径仍是「挂了 `mission_id` 的角色任务 completed 自动收尾」；`mission.complete` 只是给没有挂角色任务的编组任务（纯文档单、人工推进的单）补的出口，两条路走 core 的同一个 `completeMission`（聚合验收门不因人工关单放宽）。
 
 ## 维护规则
 

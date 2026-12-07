@@ -21,6 +21,7 @@ import { createDefaultMcpServer } from '../server';
 import {
   missionCancelTool,
   missionCheckpointTool,
+  missionCompleteTool,
   missionConfirmTool,
   missionCreateTool,
   missionDecomposeTool,
@@ -1104,6 +1105,103 @@ describe('stratix_mission_confirm / stratix_mission_cancel', () => {
       { mission_id: created.mission_id },
       'mission_terminal'
     );
+  });
+});
+
+describe('stratix_mission_complete（mission_1796653799586_19 K2：人工关单）', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  async function callTool(
+    tool: ToolSpec,
+    host: McpHost,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const result = await tool.handler(args, host);
+    const envelope = result.structuredContent as { ok: boolean; data: Record<string, unknown> };
+    expect(envelope.ok).toBe(true);
+    return envelope.data;
+  }
+
+  async function expectToolError(
+    tool: ToolSpec,
+    host: McpHost,
+    args: Record<string, unknown>,
+    code: string
+  ): Promise<McpToolError> {
+    try {
+      await tool.handler(args, host);
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect((error as McpToolError).code).toBe(code);
+      return error as McpToolError;
+    }
+  }
+
+  it('complete：running → done（走 core 的 completeMission，任务真的关单了）', async () => {
+    const host = makeHost();
+    const created = await callCreate(host, { title: '在办的编组', units: ['unit_kimi'] });
+    const data = await callTool(missionCompleteTool, host, { mission_id: created.mission_id });
+
+    expect(data.previous_phase).toBe('running');
+    expect(data.phase).toBe('done');
+    expect(data.closed).toBe(true);
+    expect(data.poll).toEqual({
+      tool: 'stratix_mission_status',
+      args: { mission_id: created.mission_id },
+    });
+
+    // 状态里的相位真的变成 done（不是回执自说自话）。
+    const mission = store.getState().missions.find((item) => item.id === created.mission_id);
+    expect(mission?.phase).toBe('done');
+  });
+
+  it('complete：pending 拒绝（还没开工，没得关）并说明，状态不变', async () => {
+    const host = makeHost();
+    const created = await callCreate(host, { title: '待确认的编组', units: ['unit_kimi'], auto_confirm: false });
+    const error = await expectToolError(
+      missionCompleteTool,
+      host,
+      { mission_id: created.mission_id },
+      'illegal_transition'
+    );
+    expect(error.message).toContain('pending');
+
+    const mission = store.getState().missions.find((item) => item.id === created.mission_id);
+    expect(mission?.phase).toBe('pending');
+  });
+
+  it('complete：任务不存在 → mission_not_found；已关单 → mission_terminal；mission_id 为空 → invalid_arguments', async () => {
+    const host = makeHost();
+    await expectToolError(
+      missionCompleteTool,
+      host,
+      { mission_id: 'mission_nope' },
+      'mission_not_found'
+    );
+
+    const created = await callCreate(host, { title: '在办的编组', units: ['unit_kimi'] });
+    await callTool(missionCompleteTool, host, { mission_id: created.mission_id });
+    await expectToolError(
+      missionCompleteTool,
+      host,
+      { mission_id: created.mission_id },
+      'mission_terminal'
+    );
+    await expectToolError(missionCompleteTool, host, { mission_id: '' }, 'invalid_arguments');
   });
 });
 

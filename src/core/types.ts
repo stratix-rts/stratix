@@ -1731,6 +1731,13 @@ export type HudCommand =
    */
   | { type: 'mission.cancel'; missionId: string }
   /**
+   * @since mission_1796653799586_19 K2 人工关单：把一条 **running** 的编组任务关成 done。
+   *   与「挂了 mission_id 的角色任务 completed 自动关单」走同一个 manager.completeMission
+   *   （终态机只认 running → done；父任务聚合验收门在 manager 里：有未 done 的子任务会拒绝并回 Notice）。
+   *   why 要有这条：没有挂角色任务的编组任务（纯文档单、人工推进的单）此前永远关不掉，界面与 MCP 都没有出口。
+   */
+  | { type: 'mission.complete'; missionId: string }
+  /**
    * @since v3.6（task_120）**撤掉**一条从未开工的编组任务 —— 从世界态里移除，不留终态墓碑。
    *
    * 与 mission.cancel 的分工（两个动作不是一回事，别混用）：

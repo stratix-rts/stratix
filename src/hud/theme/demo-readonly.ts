@@ -13,6 +13,7 @@ const WRITE_COMMANDS: ReadonlySet<HudCommand['type']> = new Set([
   'mission.assign',
   'mission.confirm',
   'mission.cancel',
+  'mission.complete',
   'mission.remove',
   'mission.checkpoint',
   'character.persona.update',
