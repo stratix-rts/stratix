@@ -105,6 +105,24 @@ export const MAIN_SCREEN_STYLE = `
     cursor: pointer;
   }
   .hud-brand:disabled { cursor: default; }
+  /* 总览态的品牌位（@since task_224 / S2b）：此刻它是「返回战场」的主出口 —— 不能再是辅助级的弱化色
+     （强视觉模型看图点名：偏灰的品牌位不像可点入口）。战场态保持弱化色；没有活动副本时控制器把
+     data-return-state 置回 battlefield ⇒ 禁用态不亮强调色。 */
+  .hud-brand[data-return-state='overview'] { color: var(--srf-accent); }
+  .hud-brand[data-return-state='overview'] .hud-return-label { color: inherit; }
+  /* 视觉隐藏（@since task_224 / S2b）：读屏播报区专用 —— 读屏读得到、眼睛看不到、不占版面
+     （绝对定位 ⇒ 不参与顶栏的 flex 排版，加进顶栏不挤动任何元素位）。 */
+  .hud-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
   /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。
      why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /
      有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */

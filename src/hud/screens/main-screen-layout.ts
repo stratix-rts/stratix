@@ -32,7 +32,8 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
   } = model;
   return `
         <header class="hud-topbar" data-role="topbar">
-          <button class="hud-brand" type="button" data-topbar-item="brand" data-role="return-atlas" title="返回全局地图" disabled>
+          <button class="hud-brand" type="button" data-topbar-item="brand" data-role="return-atlas"
+                  data-return-state="battlefield" aria-pressed="false" aria-label="返回全局总览" title="返回全局总览" disabled>
             Stratix<span class="hud-return-label" data-role="return-atlas-label" hidden> / 返回全局</span>
           </button>
           <div class="hud-task" data-topbar-item="task" data-role="current-task">
@@ -82,6 +83,7 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
               <${STRAT_BUTTON_TAG} icon="palette" label="像素风 · ${themeLabel}" variant="default" stretch title="切换像素风" aria-label="切换像素风" aria-pressed="${themeId === 'pixel' ? 'true' : 'false'}" data-role="theme" data-menu-item="theme"></${STRAT_BUTTON_TAG}>
             </div>
           </div>
+          <div class="hud-sr-only" data-role="view-announce" role="status" aria-live="polite"></div>
         </header>
         <div class="hud-rail-left">
           <div class="hud-rail-left-agent hud-surface" data-role="agent-panel"></div>

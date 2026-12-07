@@ -1,0 +1,702 @@
+{
+ "capturedAt": "2026-12-07T16:59:10.529Z",
+ "fixture": "http://127.0.0.1:7751",
+ "sides": {
+  "a-master": {
+   "overview-few-1440x900": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    }
+   },
+   "overview-many-1440x900": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    }
+   },
+   "overview-few-640x1200": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    },
+    "after": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    }
+   },
+   "battlefield-1440x900@2x": {
+    "overview": false,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": null,
+      "pressed": null,
+      "ariaLabel": null,
+      "title": "返回全局地图",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": null,
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": []
+   }
+  },
+  "b-candidate": {
+   "overview-few-1440x900": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回战场",
+      "disabled": false,
+      "returnState": "overview",
+      "pressed": "true",
+      "ariaLabel": "返回战场",
+      "title": "返回战场",
+      "color": "rgb(110, 168, 255)",
+      "labelColor": "rgb(110, 168, 255)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已进入全局总览，共 3 个项目，2 个活跃",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    }
+   },
+   "overview-many-1440x900": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回战场",
+      "disabled": false,
+      "returnState": "overview",
+      "pressed": "true",
+      "ariaLabel": "返回战场",
+      "title": "返回战场",
+      "color": "rgb(110, 168, 255)",
+      "labelColor": "rgb(110, 168, 255)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已进入全局总览，共 7 个项目，5 个活跃",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    }
+   },
+   "overview-few-640x1200": {
+    "overview": true,
+    "before": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       58,
+       16,
+       59
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    },
+    "after": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回战场",
+      "disabled": false,
+      "returnState": "overview",
+      "pressed": "true",
+      "ariaLabel": "返回战场",
+      "title": "返回战场",
+      "color": "rgb(110, 168, 255)",
+      "labelColor": "rgb(110, 168, 255)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已进入全局总览，共 3 个项目，2 个活跃",
+      "box": [
+       15,
+       58,
+       16,
+       59
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    },
+    "pageErrors": [],
+    "afterSecondClick": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "brand": {
+      "box": [
+       16,
+       7,
+       125,
+       24
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       58,
+       16,
+       59
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 640
+    }
+   },
+   "battlefield-1440x900@2x": {
+    "overview": false,
+    "before": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "after": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "brand": {
+      "box": [
+       16,
+       11,
+       125,
+       28
+      ],
+      "text": "Stratix / 返回全局",
+      "disabled": false,
+      "returnState": "battlefield",
+      "pressed": "false",
+      "ariaLabel": "返回全局总览",
+      "title": "返回全局总览",
+      "color": "rgb(154, 163, 178)",
+      "labelColor": "rgb(154, 163, 178)"
+     },
+     "announce": {
+      "role": "status",
+      "live": "polite",
+      "text": "已返回 默认沙盒 战场",
+      "box": [
+       15,
+       19,
+       16,
+       20
+      ]
+     },
+     "atlasVisible": false,
+     "docScrollWidth": 1440
+    },
+    "pageErrors": []
+   }
+  }
+ }
+}

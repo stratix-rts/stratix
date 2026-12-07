@@ -751,6 +751,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private setProjectOverviewVisible(visible: boolean): void {
     if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(visible);
     this.emitCameraViewMode();
+    // 待办徽标对账（task_223 / S5）：进总览 ⇒ 全部收起；回战场 ⇒ 按最近一份清单重新对账。
+    this.syncQueuedBadges();
   }
 
   /**
@@ -766,10 +768,48 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   syncProjectOverview(items: readonly ProjectOverviewItem[]): void {
+    // 待办徽标的数据源（task_223 / S5）：只存引用，解析在 syncQueuedBadges。
+    this.lastProjectOverviewItems = items;
     if (this.projectOverviewLayer) this.projectOverviewLayer.sync(items);
+    // 待办徽标对账（task_223 / S5）：清单变了，单位身旁的排队数跟着对一次账。
+    this.syncQueuedBadges();
     // 视图态对账（task_224 / S2a）：标记清单本身不改变态，但这是标记层被驱动的时点之一 ——
     // 末尾统一补一次，保证 HUD 听到的态与标记层的实际可见性一致（没翻转什么都不发）。
     this.emitCameraViewMode();
+  }
+
+  /**
+   * 最近一次 syncProjectOverview 收到的总览项（@since task_223 / S5）—— 待办徽标的数据源。
+   * why 只存引用不解释：哪个单位排着几条是 core 的事实（AtlasUnitSummary.queuedTaskCount），
+   *   场景不另算一份；视图态翻转（进总览 / 回战场）时要拿它重新对账，所以得留住最近这份。
+   * 初值 = 空数组 = 还没收到过清单（一个徽标都不画，不猜）。
+   */
+  private lastProjectOverviewItems: readonly ProjectOverviewItem[] = [];
+
+  /**
+   * 把当前副本各单位的排队数喂给待办徽标（task_223 / S5）。数据只认 ProjectOverviewItem.units
+   * （非当前副本为 null ⇒ 不画）。
+   *
+   * 画不画、写什么字的裁决全在 objects/task-fx 的 shouldShowQueuedBadge / queuedBadgeLabel；
+   * 本方法只做两件事：把当前副本的单位摘要翻译成徽标输入（形状 = QueuedBadgeEntry），
+   * 以及把「此刻在不在总览态」一并递给表现层（总览态一个都不画）。
+   * 两个调用时点：清单同步（syncProjectOverview）与项目标记显隐的唯一写口
+   * （setProjectOverviewVisible —— 它覆盖两种翻转：进总览 ⇒ 全部收起，回战场 ⇒ 重新对账）。
+   */
+  private syncQueuedBadges(): void {
+    const units = this.lastProjectOverviewItems.find((item) => item.current)?.units ?? [];
+    const entries = units.map((unit) => ({
+      unitId: unit.id,
+      status: unit.status,
+      queuedCount: unit.queuedTaskCount,
+    }));
+    // why 可选链而不是硬调用：这两条驱动路径（清单同步 / 显隐写口）也是既有镜头夹具的必经之路 ——
+    //   那些夹具拿的是没走 create() 的裸场景（任务表现层不存在），或只桩了各自用得到的方法；
+    //   拿不到对账口就没有徽标可画，静默跳过。生产路径上该层在 create() 里先于第一次对账建成，
+    //   对账照常执行。
+    this.taskFxLayer?.syncQueuedBadges?.(entries, {
+      overview: this.projectOverviewLayer?.visible === true,
+    });
   }
 
   /**

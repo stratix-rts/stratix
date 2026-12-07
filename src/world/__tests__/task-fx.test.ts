@@ -18,11 +18,18 @@ import { createInitialState } from '../../core/store';
 import { createWorldBridge, type WorldScenePort } from '../bridge/bus-adapter';
 import { UnitRegistry } from '../objects/unit-registry';
 import {
+  QUEUED_BADGE_STYLE,
   TASK_FX_STYLE,
   TaskFxBoard,
   applyTaskFxEvent,
+  queuedBadgeLabel,
+  shouldShowQueuedBadge,
   type TaskFxUnitRef,
 } from '../objects/task-fx';
+// task_223 / S5 追加的导入（上方既有 import 行一字未动）。
+import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
+import { NAMETAG_STYLE } from '../objects/unit-presence';
+import { WORLD_PALETTE } from '../theme';
 
 function makeTask(characterId: string, status: CharacterTask['status'] = 'running'): CharacterTask {
   return {
@@ -287,5 +294,129 @@ describe('审批门浮标：setAwaiting 与相位落地（task_049）', () => {
     applyTaskFxEvent(board, units, makeTask('ch-a'), 'awaiting_approval');
     applyTaskFxEvent(board, units, makeTask('ch-a'), 'failed');
     expect(board.markerFor('u-a')?.kind).toBe('failed');
+  });
+});
+
+
+// ============================================================================
+// 单位身旁的待办徽标（task_223 / S5）：文案 / 画不画 / 样式 —— 纯裁决，零 Phaser
+// （绘制与对账在 __tests__/task-queued-badge.test.ts）
+// ============================================================================
+
+describe('待办徽标：queuedBadgeLabel（task_223 / S5）', () => {
+  test('未知（null）/ 0 条 ⇒ 不画（null）—— 不编造', () => {
+    expect(queuedBadgeLabel(null)).toBeNull();
+    expect(queuedBadgeLabel(0)).toBeNull();
+  });
+
+  test('1–9 ⇒ 原样数字', () => {
+    expect(queuedBadgeLabel(1)).toBe('1');
+    expect(queuedBadgeLabel(9)).toBe('9');
+    for (let count = 1; count <= 9; count += 1) {
+      expect(queuedBadgeLabel(count)).toBe(String(count));
+    }
+  });
+
+  test('超过 9 ⇒ 「9+」（10 是第一个溢出位）', () => {
+    expect(queuedBadgeLabel(10)).toBe('9+');
+    expect(queuedBadgeLabel(99)).toBe('9+');
+  });
+
+  test('负数 / NaN / ±Infinity 不是「排着几条」⇒ 不画（不拿「9+」冒充数不出来的队列）', () => {
+    expect(queuedBadgeLabel(-1)).toBeNull();
+    expect(queuedBadgeLabel(Number.NaN)).toBeNull();
+    expect(queuedBadgeLabel(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(queuedBadgeLabel(Number.NEGATIVE_INFINITY)).toBeNull();
+  });
+});
+
+describe('待办徽标：shouldShowQueuedBadge（task_223 / S5）', () => {
+  /** 五型全集（AtlasUnitStatus）；离线单列，其余四型共用一条规则。 */
+  const ALL_STATUSES: readonly AtlasUnitStatus[] = ['idle', 'executing', 'failed', 'completed', 'offline'];
+  const FOUR_ONLINE_STATUSES: readonly AtlasUnitStatus[] = ['idle', 'executing', 'failed', 'completed'];
+
+  test('总览态恒不画（五型 × 有条数，一个都不画）', () => {
+    for (const status of ALL_STATUSES) {
+      expect(shouldShowQueuedBadge({ status, queuedCount: 3 }, { overview: true })).toBe(false);
+    }
+  });
+
+  test('idle / executing / failed / completed 且有排队 ⇒ 画（徽标不因相位让位）', () => {
+    for (const status of FOUR_ONLINE_STATUSES) {
+      expect(shouldShowQueuedBadge({ status, queuedCount: 1 }, { overview: false })).toBe(true);
+    }
+    // 闲置是主要场景：单位闲着、头顶什么都不画，但排着活 —— 徽标替它说话。
+    expect(shouldShowQueuedBadge({ status: 'idle', queuedCount: 5 }, { overview: false })).toBe(true);
+  });
+
+  test('离线单位即使有 3 条排队也不画（离线的队列是假信息）', () => {
+    expect(shouldShowQueuedBadge({ status: 'offline', queuedCount: 3 }, { overview: false })).toBe(false);
+    expect(shouldShowQueuedBadge({ status: 'offline', queuedCount: 12 }, { overview: false })).toBe(false);
+  });
+
+  test('条数未知（null）⇒ 不画，四型皆然', () => {
+    for (const status of FOUR_ONLINE_STATUSES) {
+      expect(shouldShowQueuedBadge({ status, queuedCount: null }, { overview: false })).toBe(false);
+    }
+  });
+
+  test('条数为 0 ⇒ 不画，四型皆然', () => {
+    for (const status of FOUR_ONLINE_STATUSES) {
+      expect(shouldShowQueuedBadge({ status, queuedCount: 0 }, { overview: false })).toBe(false);
+    }
+  });
+
+  test('裁决不改入参、不持有状态（同一输入反复问，答案一致）', () => {
+    const unit = Object.freeze({ status: 'idle' as const, queuedCount: 2 });
+    const options = Object.freeze({ overview: false });
+    expect(shouldShowQueuedBadge(unit, options)).toBe(true);
+    expect(shouldShowQueuedBadge(unit, options)).toBe(true);
+    expect(unit).toEqual({ status: 'idle', queuedCount: 2 });
+  });
+});
+
+describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
+  test('样式冻结，且落在单位右下方（offsetX > 0 && offsetY > 0）', () => {
+    expect(Object.isFrozen(QUEUED_BADGE_STYLE)).toBe(true);
+    expect(QUEUED_BADGE_STYLE.offsetX).toBeGreaterThan(0);
+    expect(QUEUED_BADGE_STYLE.offsetY).toBeGreaterThan(0);
+    // 设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px、底衬 α0.6。
+    expect(QUEUED_BADGE_STYLE).toEqual({
+      offsetX: 14,
+      offsetY: 18,
+      radius: 7,
+      fontSize: 10,
+      fontFamily: 'monospace',
+      textColor: '#e6e9ef',
+      backdropColor: WORLD_PALETTE.background,
+      backdropAlpha: 0.6,
+    });
+  });
+
+  test('字体与数字色和名签同源（NAMETAG_STYLE），底衬色 = 调色板背景（同 ✓/! 浮标的底衬）', () => {
+    expect(QUEUED_BADGE_STYLE.fontFamily).toBe(NAMETAG_STYLE.fontFamily);
+    expect(QUEUED_BADGE_STYLE.textColor).toBe(NAMETAG_STYLE.nameColor);
+    expect(QUEUED_BADGE_STYLE.backdropColor).toBe(WORLD_PALETTE.background);
+    expect(QUEUED_BADGE_STYLE.backdropColor).toBe(TASK_FX_STYLE.marker.backdropColor);
+    expect(QUEUED_BADGE_STYLE.backdropAlpha).toBe(TASK_FX_STYLE.marker.backdropAlpha);
+  });
+
+  test('三块分区在竖直方向互不重叠：名签在最上、头顶浮标居中、徽标在单位下方', () => {
+    // 名签锚点在头顶（origin (0.5,1)，文字向上长）⇒ 名签整体在锚点之上。
+    const nametagBottom = NAMETAG_STYLE.yAboveUnit; // -66
+    // 头顶浮标：圆心在 -yAboveUnit，半径 marker.radius。
+    const markerTop = -TASK_FX_STYLE.marker.yAboveUnit - TASK_FX_STYLE.marker.radius; // -55
+    const markerBottom = -TASK_FX_STYLE.marker.yAboveUnit + TASK_FX_STYLE.marker.radius; // -33
+    // 徽标：圆心在单位锚点下方 offsetY，半径 radius。
+    const badgeTop = QUEUED_BADGE_STYLE.offsetY - QUEUED_BADGE_STYLE.radius; // 11
+    const badgeBottom = QUEUED_BADGE_STYLE.offsetY + QUEUED_BADGE_STYLE.radius; // 25
+
+    expect(nametagBottom).toBeLessThan(markerTop);
+    expect(markerBottom).toBeLessThan(0); // 浮标整体在锚点之上
+    expect(badgeTop).toBeGreaterThan(0); // 徽标整体在锚点之下
+    expect(badgeTop).toBeGreaterThan(markerBottom);
+    // 徽标整体在锚点右侧（offsetX - radius > 0），不压单位正中。
+    expect(QUEUED_BADGE_STYLE.offsetX - QUEUED_BADGE_STYLE.radius).toBeGreaterThan(0);
+    expect(badgeBottom).toBeGreaterThan(badgeTop);
   });
 });
