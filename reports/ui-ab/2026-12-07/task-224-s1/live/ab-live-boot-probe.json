@@ -1,0 +1,28 @@
+{
+ "capturedAt": "2026-12-07T13:40:21.193Z",
+ "url": "http://127.0.0.1:7723/",
+ "commit": "b7f8527501fea280a3c5551e8c289dc3bc0777b0",
+ "taskEngine": "fresh",
+ "mainLayoutAtMs": 604,
+ "brandDisabled": false,
+ "brandText": "Stratix / 返回全局",
+ "labelHidden": false,
+ "atlasScreenPresent": false,
+ "atlasScreenVisible": false,
+ "onboardingTourPresent": false,
+ "onboardingTourVisible": false,
+ "dialogs": 2,
+ "lastProject": "\"wsp_sandbox\"",
+ "snapshot": {
+  "seq": 20,
+  "activeInstanceId": "wsp_sandbox",
+  "instances": [
+   {
+    "instanceId": "wsp_sandbox",
+    "status": "idle",
+    "archived": false
+   }
+  ]
+ },
+ "pageErrors": []
+}
