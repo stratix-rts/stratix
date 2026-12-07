@@ -1447,4 +1447,164 @@ describe('顶栏品牌位双态（task_224 / S2b）', () => {
     // 空串名字不编「已返回  战场」这种带空格的怪句子。
     expect(cameraViewAnnouncement('battlefield', { ...facts, currentProjectName: '' })).toBe('已返回战场');
   });
+
+  // ============================================================================
+  // task_224 / S2c 追加（只追加）：读屏播报配对。上面 S2b 的用例一条未动 —— 它们都是
+  // 「项目内、先推 overview 再推 battlefield」的顺序，配对规则不改变它们的期望值。
+  // why：冷启动时世界层在启动 / 进副本仪式期间会自动先广播 overview、再广播 battlefield
+  // （真实浏览器时间线：+661ms overview，此刻还没有活动副本；+950ms battlefield），
+  // 不是用户做的切换 —— 读屏用户不该一开屏听到「已进入全局总览，共 0 个项目，0 个活跃」
+  // 与「已返回 … 战场」这两句没发生的事。
+  // ============================================================================
+
+  describe('读屏播报配对（task_224 / S2c）', () => {
+    /**
+     * 给节点的 textContent setter 打桩计数（照上面「播报区」用例的手法）：
+     * 返回的函数读「被写了几次」—— 「没播」必须表现为次数不涨，而不只是文案碰巧没变。
+     */
+    function countTextContentWrites(node: HTMLElement): () => number {
+      const read = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')?.get;
+      const write = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')?.set;
+      if (!read || !write) throw new Error('Node.prototype.textContent 没有 getter / setter');
+      let writes = 0;
+      Object.defineProperty(node, 'textContent', {
+        configurable: true,
+        get: () => read.call(node) as string,
+        set: (value: string) => { writes += 1; write.call(node, value); },
+      });
+      return () => writes;
+    }
+
+    test('冷启动：没有活动副本时的 overview、随后进副本的 battlefield —— 两次自动翻转都不播', () => {
+      const view = fakeCameraView();
+      const h = mountHarness(makeState({ activeInstanceId: null }), { cameraView: view.port });
+      const announce = announceOf(h);
+      expect(announce).not.toBeNull();
+      const writes = countTextContentWrites(announce as HTMLElement);
+
+      // +661ms：overview 到达，此刻还没有活动副本（品牌位 disabled）。
+      view.push('overview');
+      expect(announce?.textContent).toBe('');
+      expect(brandOf(h)?.disabled).toBe(true);
+
+      // 进副本仪式完成、有了活动副本；+950ms：battlefield 到达。
+      h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
+      view.push('battlefield');
+      expect(announce?.textContent).toBe('');
+      expect(writes()).toBe(0);
+      // 顺带钉住品牌位双态没被影响：此刻在项目内、战场态 ⇒ 「/ 返回全局」、可点。
+      expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+      expect(brandOf(h)?.dataset.returnState).toBe('battlefield');
+      expect(brandOf(h)?.disabled).toBe(false);
+      h.unmount();
+    });
+
+    test('正常一对：项目内进总览播报、回战场播报；连推两次回战场不重复写', () => {
+      const view = fakeCameraView();
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      const announce = announceOf(h);
+      expect(announce).not.toBeNull();
+      const writes = countTextContentWrites(announce as HTMLElement);
+      expect(writes()).toBe(0);
+
+      view.push('overview');
+      expect(announce?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+      expect(writes()).toBe(1);
+
+      view.push('battlefield');
+      expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+      expect(writes()).toBe(2);
+
+      // 再推一次 battlefield：文案不变 ⇒ 不重复写（live region 重写同文 = 重复播报）。
+      view.push('battlefield');
+      expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+      expect(writes()).toBe(2);
+      h.unmount();
+    });
+
+    test('没播过就回：项目内、没推过 overview 直接推 battlefield ⇒ 不播（「已返回」无从谈起）', () => {
+      const view = fakeCameraView();
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      view.push('battlefield');
+      expect(announceOf(h)?.textContent).toBe('');
+      // 没播不影响品牌位：战场态文案照常。
+      expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+      h.unmount();
+    });
+
+    test('重装对账：注册推是 overview ⇒ 不播报，但把「返回战场」armed；随后推 battlefield ⇒ 播「已返回」', () => {
+      const view = fakeCameraView('overview', { pushOnSubscribe: true });
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      // 注册推不是翻转：不播报。
+      expect(announceOf(h)?.textContent).toBe('');
+      expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+      view.push('battlefield');
+      expect(announceOf(h)?.textContent).toBe('已返回 默认沙盒 战场');
+      h.unmount();
+    });
+
+    test('配对会复位：回了战场之后没再进总览 ⇒ 再推 battlefield 不播；再进总览 ⇒ 重新 armed', () => {
+      const view = fakeCameraView();
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      const announce = announceOf(h);
+      expect(announce).not.toBeNull();
+
+      view.push('overview');
+      expect(announce?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+      view.push('battlefield');
+      expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+
+      // 没再进总览就又来一次「回战场」：不播。故意换一个项目名 —— 文案本会变，
+      // 这样「没播」只能是因为配对标志已经复位，而不是被「文案没变就不写」顺手挡下的。
+      view.push('battlefield', { currentProjectName: '另一个项目' });
+      expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+
+      // 重新进总览 ⇒ 重新 armed ⇒ 之后的「回战场」照常播。
+      view.push('overview', { projectCount: 7, activeCount: 2 });
+      expect(announce?.textContent).toBe('已进入全局总览，共 7 个项目，2 个活跃');
+      view.push('battlefield');
+      expect(announce?.textContent).toBe('已返回 默认沙盒 战场');
+      h.unmount();
+    });
+
+    test('对账不虚 arm：注册推是 battlefield ⇒ 之后直接推 battlefield 仍不播', () => {
+      const view = fakeCameraView('battlefield', { pushOnSubscribe: true });
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      expect(announceOf(h)?.textContent).toBe('');
+      view.push('battlefield');
+      expect(announceOf(h)?.textContent).toBe('');
+      // 真的进了总览再回，才播。
+      view.push('overview');
+      expect(announceOf(h)?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+      view.push('battlefield');
+      expect(announceOf(h)?.textContent).toBe('已返回 默认沙盒 战场');
+      h.unmount();
+    });
+
+    test('走子屏往返（主屏拆掉重装）：重装那一刻在总览态 ⇒ 之后的「返回战场」能播', () => {
+      const view = fakeCameraView('battlefield', { pushOnSubscribe: true });
+      const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { cameraView: view.port });
+      // 在主屏进总览：已向读屏用户播报。
+      view.push('overview');
+      expect(announceOf(h)?.textContent).toBe('已进入全局总览，共 3 个项目，1 个活跃');
+
+      // 去设置屏：主屏布局拆掉、端口退订（播报区连同配对标志一起没了）。
+      h.emit(makeState({ activeInstanceId: 'wsp_alpha' }, 'settings'));
+      expect(announceOf(h)).toBeNull();
+      expect(view.listeners()).toBe(0);
+
+      // 回主屏：重装那一刻端口仍是 overview ⇒ 注册推不播报（播报区是新的、空）……
+      h.store.setCurrentScreen(null);
+      h.emit(makeState({ activeInstanceId: 'wsp_alpha' }));
+      expect(view.listeners()).toBe(1);
+      expect(announceOf(h)?.textContent).toBe('');
+      expect(labelOf(h)?.textContent).toBe(' / 返回战场');
+
+      // ……但「返回战场」被对账重新 armed ⇒ 这次翻转要播（写进新建的播报区）。
+      view.push('battlefield');
+      expect(announceOf(h)?.textContent).toBe('已返回 默认沙盒 战场');
+      expect(labelOf(h)?.textContent).toBe(' / 返回全局');
+      h.unmount();
+    });
+  });
 });

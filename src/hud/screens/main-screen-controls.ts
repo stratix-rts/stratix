@@ -283,19 +283,49 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
        * 端口注册时同步推来的那一次是「当前值」不是「翻转」：只对账、不播报
        * （首屏就是 battlefield ⇒ 开屏 / 布局重建都不播报）；此外**文案没变就不写**
        * （live region 重写同文 = 重复播报）。
+       *
+       * 播报配对（@since task_224 / S2c）：「进总览」与「回战场」成对播，各认一个前提 ——
+       *   overview ⇒ 只有此刻在项目内才播（不在项目内 = 启动 / 仪式期间的自动翻转，不是从某个项目缩小出来的）；
+       *   battlefield ⇒ 只有本屏向读屏用户播过「进总览」（overviewAnnounced）才播 ——
+       *     没播过，「已返回」无从谈起。
+       * why：世界层在启动 / 进副本仪式期间会**自动**先广播一次 overview、再一次 battlefield
+       * （项目标记层初值可见、随后被取景闸门收起），不是用户做的切换。真实浏览器时间线探针
+       * （ab-probe-brand-timeline.mjs）抓到的冷启动：
+       *   +661ms  overview    此刻还没有活动副本（品牌位 disabled）
+       *           ⇒ S2b 在这里播了「已进入全局总览，共 0 个项目，0 个活跃」
+       *   +950ms  battlefield ⇒ 紧接着播了「已返回 默认沙盒 战场」
+       * 读屏用户一开屏听到两句没发生的事。两次自动翻转分别被两条前提挡下：前者不在项目内；
+       * 后者之前没有播过「进总览」。
        */
       const viewAnnounce = rootEl.querySelector<HTMLElement>('[data-role="view-announce"]');
+      /** 本屏有没有向读屏用户播过「现在在总览」（= 「已返回 … 战场」这句是否 armed）。 */
+      let overviewAnnounced = false;
       const announceView = (event: CameraViewEvent): void => {
         if (!viewAnnounce) return;
         const text = cameraViewAnnouncement(event.mode, event.facts);
         if (viewAnnounce.textContent === text) return;
+        if (event.mode === 'overview') {
+          // 不在项目内 ⇒ 不写、不改标志（启动 / 仪式期间的自动翻转，不是用户从某个项目缩小出来的）。
+          if (!inProject(adapter.latest)) return;
+          viewAnnounce.textContent = text;
+          overviewAnnounced = true;
+          return;
+        }
+        // 非 overview 一律按战场态说（与 cameraViewAnnouncement / 点击分支同口径）。
+        // 没播过「进总览」⇒ 不写：这次「回战场」要么是启动 / 仪式期间的自动翻转，
+        // 要么用户并没有被告知进过总览。
+        if (!overviewAnnounced) return;
         viewAnnounce.textContent = text;
+        overviewAnnounced = false;
       };
       let registering = true;
       const unsubscribeCameraView = options.cameraView
         ? options.cameraView.subscribe((event) => {
             const registrationPush = registering;
             applyViewMode(event.mode);
+            // 注册推不播报，但要当成对账：主屏在子屏期间被拆掉重装时，重装那一刻就在总览态
+            // ⇒ 之后的「返回战场」必须能播。
+            if (registrationPush) overviewAnnounced = event.mode === 'overview';
             if (!registrationPush) announceView(event);
           })
         : null;
