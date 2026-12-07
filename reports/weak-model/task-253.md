@@ -330,3 +330,16 @@ Tests:       27 passed, 27 total
 2. **全量 Jest 仍未跑**（合同要求父会话负责）。本轮只跑了合同点名的 14 个套件（375 条，全绿）。
 3. **R1 的未验证项全部照旧有效**（真实 kimi 配额耗尽端到端、会话布局字段名、并发同 cwd 多会话等）——
    本轮**没有**触碰那部分代码路径以外的东西，R1 的结论与未验证项**一字不改**。
+
+---
+
+## 父会话复核（寻迹，2026-12-07 11:51–12:05）
+
+- 结论：**R1 门禁全绿，但父会话读 diff 发现 1 处缺陷 ⇒ 不算一次通过；R2 返修 1 轮后通过**。缺陷：`runtime.ts` 的 `diagnoseFailure` 把「钩子正常返回 null（没证据，常态路径）」与「真超时」都打成「失败诊断超时」—— 常态路径上每次非 0 退出都谎报一次超时。越界 0 次（两轮 Stratix 写范围审计均 `passed`、`violations: []`）；人工介入 0 次（代码层面）。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`）。
+- 派单侧一次调度失误（如实）：R2 先派给了正被 task_279 占用的同一角色观澜 ⇒ 在队列里等了约 4 分钟才被发现，取消后改派衡宇。不是 worker 的问题，暴露的读口缺口已记 task_284（排队中的任务不说明排队原因）。
+- Stratix 门禁实测（G2，专用实例 db7b0e85）：R1 派单 11:40:26 → 终态 11:50:16（约 10 分钟），四条验收命令退出码全 0，jest 14 套 372 条；R2 派单 11:57:14 → 终态 12:01:47（约 4.5 分钟），四条验收命令退出码全 0，jest 14 套 375 条（+3）。
+- 父会话实跑（集成分支 `autopilot/task-253-kimi-quota-breaker-final` = `origin/master e77ecc95` + R1 `7e624147` + R2 `b75373f2`）：三段 typecheck 0；eslint 四个源码文件 0 problems；受影响 + 架构铁律 14 套 **375/375**；`git diff --check` 0；**全量 jest：491 套通过（1 套既有 skip）、7808 条通过、19 条既有 skip、0 失败**。
+- 合同核对：A（`CliFailureContext` + 可选钩子 `diagnoseFailure`，JSDoc 写明调用语境与 IO 边界）✓；B（`resolveCwd` 只算一次、`startedAt` 拉起前记、诊断插在 stderr 限流采纳之后 / `nonzero_exit` 之前、有界等待 + 绝不抛出）✓；C（读口按 cwd + 会话 id / 创建时刻选会话，state.json ≤ 16 KiB、日志尾 ≤ 64 KiB、扫描封顶 2000，任何失败回 null）✓；D（纯翻译 + 复用 `classifyRateLimitKind`、不编造 `resetAt` / `retryAfterMs`、既有 `buildArgs` / `parseLine` / `parseStderrLine` 一行未改）✓；E（纯翻译 / 宁窄勿宽 / 普通限流 / 读口 / runtime 采纳 / task-service 接线六组）✓；R2 A/B ✓（哨兵区分超时与 null；三条新用例，回归有效性 worker 自证「把 bug 放回去第 1 条确实红」）。
+- **与 LRA 需求原文的偏离（设计修正，已核实）**：需求原文假设证据在「CLI stderr 文本与终局 JSON 里」。真机探针（2026-12-07 01:37，kimi 2.8.1，配额耗尽状态下实跑）证明 CLI 的 stdout 只有一行 `system.version`、stderr 只有两行 `failed`、退出码 1 —— **429 / 配额字样一个都没有**，证据只在 `~/.kimi-code/sessions/wd_*/session_*/logs/kimi-code.log`。所以实现走「运行时失败后诊断钩子 + 会话日志读口」，而不是给纯解析钩子按猜测扩形状。stderr 指向的全局日志 `~/.kimi-code/logs/kimi-code.log` 不持久且被并发进程共用，刻意不读。
+- 夹具的 git 细节已核实：仓根 `.gitignore:42` 的全局 `*.log` 会忽略日志夹具，worker 用 `git add -f` 纳入；cherry-pick 后 `git show --stat` 与集成 worktree 的全量 jest 都证明夹具在提交里。根因修复（`.gitignore` 加例外）不在本单写范围，已另记 LRA 任务。
+- **未验证项（如实）**：worker 没有真实运行 kimi CLI。父会话在专用实例重启到含本提交的 master 后做真机验证：派一条真实 kimi 任务，预期 `failureCode=rate_limited`、分类 `quota_exhausted`、带上游原文证据；再派第二条，预期熔断冷却期内零 spawn 直接失败。结果回填 PR 评论。
