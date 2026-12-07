@@ -535,3 +535,209 @@ git diff --check
 | 4 | `git diff --check` | `2026-12-07T18:03:27Z` | 0 | 输出 0 行 |
 
 第二遍之后对工作区的唯一改动就是本小节这几行字（纯 Markdown）。提交前的收尾顺序：`git diff --check` → `git add` 两个文件 → `git diff --cached --check` → 一个 commit → `git status --short` 为空。这几步发生在本报告定稿之后，结果写不进本报告，写在交付消息里。
+
+---
+
+## 十、S4c：排版边界改用相机视野
+
+**任务**：S4c（Stratix 编组任务 `mission_1796617749306_10`，原 LRA task_223；小修，范围 = 一个源码文件 + 它的测试）—— 项目标记的排版边界由「世界边界 × zoom」换成「世界边界 ∩ 相机实际看到的范围 × zoom」，窄屏判定同用这一份宽度；`setCameraZoom` 的语义扩成「相机位姿变了」（平移也重画）。分支 `autopilot/mission-223-s4c-visible-bounds`，基线 `f24a5db9`（= S4b R3 分支顶提交，message 含 `S4b` 与 `R3`，`git log --oneline -1` 核对过；工作区干净）。**执行者**：砌墨（OpenClaw 通道）· 模型标识 `newapi/glm-5.4`（OpenClaw 运行时上下文自报）。
+
+**结论一句话**：合同 A / B / C 落地，四条验收在最终树上全绿 —— Jest **13 套 / 253 条全过**（基线 244 + 追加 9），三连 typecheck、eslint、`git diff --check` 退出码都是 0；既有用例一条没动，公开接口一个没变，场景 / 模型 / 排版文件一行没碰。**请父会话裁决或知情的有五件事**（细节在第 7、8 小节）：
+
+1. **合同 B.1 的期望值与它自己的输入对不上**：那组输入下新代码的卡宽是 260.625，不在 [287, 289]。两列放不下两张 288，是排版规则（`project-overview-layout.ts`，不在本单写范围）决定的；用例里钉的是手算 + 实跑确认的精确值。
+2. **修完之后 640×1200 / 7 个项目的卡片是 241.25×64，不是合同估的 288×64**（同一个原因）。标题 12.06px、胶囊里的字 11px 保底。
+3. **多了一条合同没写的退路**：`worldView` 宽高非正 ⇒ 当作拿不到相机。Phaser 在首帧 `preRender` 之前给的是 0×0 占位，而场景在 `create()` 里就会同步一次清单；不加这条，冷启动首帧一张卡都没有。
+4. **Phaser 的 `worldView` 在 `onChange` 触发那一刻落后一帧**（它只在渲染期更新）。单元测试量不到；受影响的路径与建议的探针动作在第 8 小节。
+5. 合并核对：`origin/master` 比基线多 11 个提交、没碰写范围；只读试合并无冲突，合并树副本上四条验收全绿。
+
+先把状态画清楚 —— 「屏幕」不是世界投影多大，是相机真正看得到的那一块。
+
+### 1. 执行事实
+
+| 项 | 值 |
+|---|---|
+| 执行者 | 砌墨（OpenClaw 通道 worker） |
+| 模型名 | OpenClaw 运行时上下文自报的当前模型标识：`newapi/glm-5.4` |
+| worktree 绝对路径 | `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796667491860_24/worktree` |
+| 分支 / 基线 HEAD | `autopilot/mission-223-s4c-visible-bounds` / `f24a5db9 test(task_223): S4b R3 按父会话裁决更新一条既有断言…`（与 `autopilot/mission-223-s4b-marker-render-r3` 指向同一个提交） |
+| 开工时间（UTC） | `2026-12-07T18:18:18Z`（`date -u +"%Y-%m-%dT%H:%M:%SZ"`，定位 worktree 的同一条命令） |
+| 动手前基线（UTC） | `2026-12-07T18:33:05Z`–`18:33:51Z`，未改动的 `f24a5db9`：Jest `13 passed / 244 passed`、三段 typecheck 0、eslint 0 行、`git diff --check` 0 |
+| 运行时 | `node v23.11.1` / `npm 10.9.2`（`.mise.toml`、`.nvmrc`、`engines` 都钉 23.11；每条命令前置 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`，开跑前打印 `node -v` 作证） |
+| 四条验收第一遍（UTC） | 代码定稿、本节还没写：`2026-12-07T18:59:01Z`–`18:59:43Z`（逐条见第 5 小节） |
+| 变异抽检（UTC） | 最终代码与用例上重跑的那一遍：`2026-12-07T19:01:34Z`–`19:02:36Z`（第 6 小节） |
+| master 漂移 | `origin/master = 91d6e94d`，比基线多 11 个提交；`git diff <merge-base>..origin/master` 对写范围三个文件为空；`git merge-tree --write-tree --name-only origin/master HEAD` 退出码 0、无冲突（合并树 `514e1b2a`） |
+| 质量返修轮数 | 父会话返修 0 轮；自检补测 1 轮（变异抽检咬出「视野下缘没被夹住」没有用例管 ⇒ 追加 1 条，见第 6 小节 M17） |
+| 一次通过率 | 待父会话复核 |
+| 既有用例改动 | **0 条**（测试文件 `git diff -U0` 只有 3 个 hunk：`fakeScene` 签名、挂相机的 3 行、文件末尾追加） |
+| 越界（写范围外）改动 | **0 个** |
+| 未碰的禁区 | `packages/task-engine/**`（三段 typecheck 的 fingerprint 都是 `96c09f5c…`、`files=9`）、`src/hud/**`、`src/core/**`、`src/world/bridge/**`、`src/world/camera/**`（含模型 `project-overview-marker.ts` 与排版 `project-overview-layout.ts`）、`src/world/scenes/BattlefieldScene.ts`、依赖与 lockfile、主检出、`.long-run-agent` |
+
+改动统计（`git diff --numstat`，写本节之前）：
+
+```
+88	16	src/world/objects/project-overview-layer.ts                      （571 → 643 行）
+380	1	src/world/objects/__tests__/project-overview-layer.test.ts     （921 → 1300 行；被替换的 1 行是 fakeScene 的签名）
+```
+
+### 2. 改了什么（`src/world/objects/project-overview-layer.ts`）
+
+公开接口一个没变：`setCameraZoom(zoom)` 的签名照旧，场景 `BattlefieldScene.ts` 570–574 行的 `onChange` 调用与 582–583 行的初始补喂原样可用（合同：沿用这条调用，不加新调用）。
+
+| 合同条款 | 行号 | 做了什么 |
+|---|---|---|
+| A.1 `screenBounds()` | 297–310 | 世界边界 ∩ `cameraView()`，再 × zoom。拿不到相机 ⇒ 与现状逐位相同的四条表达式（`x * zoom` …）；交集宽或高 ≤ 0 ⇒ `{0, 0, 0, 0}`。`toWorldLayout`（345 行起）没动 |
+| A.2 窄屏判定 / `viewportWidth` | 202–203、214 | `const screenBounds = this.screenBounds()` 只算一次；`viewportWidth = screenBounds.width`；排版传同一个对象。`projectMarkerModel` 与 `PROJECT_MARKER_NARROW_VIEWPORT` 未动 |
+| A.3 `cameraView()` | 318–325 | 读 `this.scene.cameras?.main?.worldView`，四个值拷成普通对象返回；非有限数 ⇒ `null`；宽高非正 ⇒ `null`（裁决点 3） |
+| A.4 `setCameraZoom(zoom)` | 239–259 | 非有限数或 ≤ 0 忽略；与当前值相差 > 0.002 才更新当前值（现状：被忽略的小变化不改当前值）；否则调 `viewChangedSinceLastLayout()` 对账。视图变了：不可见 ⇒ 只记 `viewChangedWhileHidden`；可见 ⇒ `redraw()`（清单为 null 时 `redraw` 自己返回）。视图没变 ⇒ 什么都不做 |
+| A.4 `lastView` | 168–172、219 | `{ view, zoom }`：`sync` 排完版记下当时的 `cameraView()` 拷贝与 zoom，初值 `null` |
+| A.4 `viewChangedSinceLastLayout()` | 332–342 | 没排过版 ⇒ 算变了；zoom 与上次排版相差 > 0.002 ⇒ 变了；视野四个值任一相差超过 `VIEW_SHIFT_EPSILON`（0.5，48–52 行）⇒ 变了；「有相机 ↔ 没相机」互换 ⇒ 变了（裁决点 4） |
+| A.4 `setVisible(true)` | 261–267 | 只把标记换成 `viewChangedWhileHidden`，口径不变 |
+| A.5 其余 | — | 槽位 / 文字 / `hitTest` / `destroy` / 空清单「暂无项目」一行未动；「暂无项目」仍按世界边界中心 |
+| 文件头注释 | 5、10、15 | 「世界边界 × zoom」改成「世界边界 ∩ 相机实际看到的范围」，渲染缓存清单补「上一次排版用的位姿」。纯注释 |
+
+### 3. 新用例（`src/world/objects/__tests__/project-overview-layer.test.ts`，只追加）
+
+`fakeScene(camera?)`（134–168 行）：`FakeCamera = { width, height, worldView }`，给了就在假场景上挂 `cameras: { main: camera }`；不给 ⇒ 假场景没有 `cameras`。既有 24 条用例一条没改，全部走「拿不到相机」的退路，期望值不变。
+
+追加 `describe('排版边界 = 世界边界 ∩ 相机视野（task_223 / S4c）')`（935–1300 行），**9 条**：
+
+| 行 | 用例 | 合同 | 钉住什么 |
+|---|---|---|---|
+| 998 | 窄屏多项目（父会话实测的位姿：世界 3200×2400、`worldView = [320, -1200, 2560, 4800]`） | B.1 | 7 张卡 241.25×64；画布矩形全在 640×1200 内、互不重叠；左右各留 64、列间 29.5、顶 427.75；命中区跟着卡片走。**对照**：同一份输入不给相机（= S4b）左右各伸出 14.75px |
+| 1041 | 合同 B.1 的字面输入（世界 3200×1600） | B.1 | 新排版全在视口里，卡宽 260.625 / 高 60.9375；**对照**：不给相机左右各伸出 9.375px |
+| 1079 | 宽屏：`worldView = bounds`，以及四面都盖住世界 | B.2 | 仍是 320×120；落点 / 缩放 / 卡片尺寸 / 文字视图 / 图形记录与不给相机 `toEqual`；命中区四条边逐值相等 |
+| 1111 | 相机与世界不相交（右 / 左 / 下） | B.3 | `markerCount === 0`、`hitTest` 返回 null、不抛、`empty === false`、0 容器 0 文字 |
+| 1128 | 视野整块在世界之内 | 补 | 交集 = 视野本身；卡片落在画布 (176, 148) |
+| 1145 | 平移也重画 | B.4 | x 挪 40 ⇒ `add.container` 多 7 次（全量），旧的 7 个 `destroyed`，画布位置不变、世界落点 +40；没挪再喂不增加；y / 宽 / 高任一挪 40 各多 7 次；挪 0.5 不算、0.51 才算 |
+| 1187 | 不可见时平移 | B.5 | 不重画；`setVisible(true)` 之后恰好一次、按最新视野；再隐藏再显示不重复；隐藏期间 `sync` 过不重复 |
+| 1225 | 窄屏形态可触发 | 标题目标 2 | 640 ≤ 720 ⇒ 完整形态 288×104、槽位乘 0.9；不给相机（800 > 720）⇒ 320×120；有相机时 zoom 变了照样重画 |
+| 1264 | `worldView` 还不是有效视野（0×0 占位 / NaN / Infinity） | 裁决点 3 | 与不给相机逐值相等（首帧照样有卡可点）；视野一有效、zoom 没变也重排成 288×104 |
+
+「画布矩形」= 视口像素：世界落点减视野左上角再 × zoom。合同 B.1 写的「落在 [0, 640] 之内」按这个口径断言（层里的屏幕坐标是相对世界原点的投影，这组位姿下视口是 [80, 720]）。
+
+### 4. 过程里查到的 Phaser 事实（决定第 7 小节的两处自裁）
+
+- `node_modules/phaser/src/cameras/2d/BaseCamera.js:181`：`this.worldView = new Rectangle();` —— 初值是 0×0。
+- `…/cameras/2d/Camera.js:489–604`：只有 `preRender()` 里的 587 行 `this.worldView.setTo(vwx, vwy, displayWidth, displayHeight)` 给它赋值；四个值都过 `Math.floor(x + 0.5)` 取整（所以 `VIEW_SHIFT_EPSILON` 取 0.5：真挪动至少差 1）。视野本身不裁到世界边界（只有 `useBounds` 时钳 scroll）。
+- `…/core/Game.js:498 / 508 / 514`：一帧的顺序是 `scene.update` → `renderer.preRender` → `scene.render`。
+- `src/world/camera/camera-controller.ts:159–164`：`commit()` 先 `writeToCamera(next)` 再 `onChange(next)` —— 写进相机的是 `scrollX / scrollY / zoom`，`worldView` 要等下一次渲染才跟上。
+- `src/world/scenes/BattlefieldScene.ts:603`：`create()` 里同步调 `this.bridge.refresh?.()` ⇒ 首次 `sync(items)` 发生在首帧渲染之前。
+
+### 5. 四条验收命令的真实输出摘要
+
+第一遍（代码定稿、本节还没写；合同顺序，每条单独取真实退出码）：
+
+| # | 命令 | 时间（UTC） | 退出码 | 结果 |
+|---|---|---|---|---|
+| 1 | Jest（合同原样的路径列表，`--runInBand`） | `18:59:01Z` – `18:59:07Z` | 0 | `Test Suites: 13 passed, 13 total` / `Tests: 253 passed, 253 total` / `Time: 5.67 s` |
+| 2 | `npm run typecheck && npm run typecheck:app && npm run typecheck:tests` | `18:59:07Z` – `18:59:38Z` | 0 | 三段各自跑到 OK；`error TS` 0 行；fingerprint 三次都是 `96c09f5c… files=9` |
+| 3 | `npx eslint --max-warnings 0 src/world/objects/project-overview-layer.ts` | `18:59:38Z` – `18:59:43Z` | 0 | 输出 0 行 |
+| 4 | `git diff --check` | `18:59:43Z` | 0 | 输出 0 行 |
+
+13 套全 `PASS`：`world/project-overview-layer`、`world/camera/project-overview-marker`、`world/camera/project-overview-layout`、`world/project-overview-wiring`、`world/bus-adapter`、`world/battlefield-initial-camera`、`world/battlefield-scene-reset`、`world/keyboard-priority`、`world/interaction-matrix`、`world/instance-ceremony`、`architecture/architecture-laws`、`architecture/lint-waivers`、`architecture/task-engine-boundary`。架构铁律无违规。对账：基线 244 条 → 253 条，多的 9 条全是本节追加的 describe。
+
+**合并树副本**（`origin/master` 与 HEAD 的合并树 `514e1b2a` 用 `git archive` 导出到 `/tmp`（排除 reports / docs / public / .long-run-agent）、叠上本单两个文件、`node_modules` 软链主检出）：`2026-12-07T19:00:41Z`–`19:01:23Z`，Jest `13 passed / 253 passed`（`Time: 6.48 s`）、三段 typecheck 0 / 0 / 0（`error TS` 0 行）、eslint 0 行。合并后的场景（master 上 S2a / S5 改过 `BattlefieldScene.ts`）仍是 `onChange` 里那一句 `this.projectOverviewLayer?.setCameraZoom(pose.zoom)`，与本单的接口对得上。
+
+### 6. 变异自检（合同之外；证明用例咬人，不替代验收）
+
+做法：`cp` 源码到 `/tmp` → `perl -0pi` 改坏一处 → 跑层测试 → `cp` 还原 → `cmp` 确认。stderr 与 stdout 合并后读 Jest 自己的 `Tests:` 汇总行（先用「整份源码退回 HEAD」校准：确认能读出失败数）。时间 `2026-12-07T19:01:34Z`–`19:02:36Z`，跑在最终的代码与用例上（33 条）。
+
+| 变异 | 结果 |
+|---|---|
+| M0 整份源码退回 `f24a5db9`（没有 S4c） | 8 红 —— 9 条新用例里只有「宽屏行为不变」那条绿（校准） |
+| M1 `viewportWidth` 改回世界宽 × zoom | 4 红 |
+| M2 `screenBounds()` 无视相机 | 套件编译失败（改法不合法）—— 换成类型合法的 M2b |
+| M2b `cameraView()` 恒返回 null | 8 红 |
+| M3 zoom 没变就不看视野 | 3 红 |
+| M4 不可见时不记标记 | 2 红（含 S4b 既有用例「层不可见时 setCameraZoom 只记下不重画」） |
+| M5 去掉「宽高非正 ⇒ null」 | 1 红 |
+| M6 `cameraView()` 不拷贝、直接返回引用 | 2 红 |
+| M7a 阈值 `>` 改 `>=`；M7b 阈值 0.5 改 1.5 | 各 1 红 |
+| M9 交集判空 `||` 改 `&&` | **存活**（等价，见下） |
+| M12 去掉 `viewChangedSinceLastLayout()` 里的 zoom 比对（334 行） | **存活**（等价，见下） |
+| M13 「有相机 ↔ 没相机」互换不算变 | 1 红 |
+| M14 / M16 / M18 / M17 去掉左 / 右 / 上 / 下任一头的夹取 | 8 / 8 / 2 / 1 红 |
+| M15 `sync` 不记 `lastView` | 2 红（含 S4b 既有用例「与当前值相差 ≤ 0.002 不重画」） |
+
+共 18 处：15 处被断言咬死、1 处编译失败、2 处存活。M17 是第一轮抽检咬出来的真缺口（当时没有任何用例的视野下缘落在世界之内），补了 1128 行那条之后变红。
+
+**两处存活的等价性**用穷举探针证明（临时测试文件，跑完即删，未提交）：14 种公开操作（`setCameraZoom` 1 / 0.25 / 0.2515、`sync` null / 清单 / 空数组、`setVisible` 真 / 假、`worldView` 挪 40 / 挪 0.3 / 宽 +40 / 挪到世界外 / 挪到世界下方 / 换成 0×0）穷举到 5 步 = 537,824 条序列、2,689,120 个状态；每个状态的 `visible` / `markerCount` / `empty` / 每个容器的 destroyed·visible·落点·缩放 / 四个点的 `hitTest` 喂进 SHA-1。
+
+- 原实现、M12、M9 三遍摘要相同（`572b1313…`）；校准用的 M3（`aa62dac3…`）与「阈值 0.2」（`e482c131…`）摘要不同 ⇒ 探针分得出行为差异。
+- M12：原实现上 `this.zoom` 与 `lastView.zoom` 相差超过 0.002 的状态有 70,755 个，其中「可见且清单非空」的是 **0** 个 —— 层可见且有清单时，zoom 一变必然重画并重记 `lastView`，两个 zoom 只会在「不可见」或「清单为 null」时漂开，而那两种状态都不重画。
+- M9：只有一轴为空时返回负宽 / 高，`layoutProjectOverview` 自己对非正边界返回空数组，B.3 的三种情形在变异下仍是 0 张卡。
+
+按纪律没有为了凑红去改实现或用例。
+
+### 7. 偏差与自裁（请父会话逐条裁决）
+
+**裁决点 1：合同 B.1 的期望值与它的输入对不上，用例钉的是实跑的精确值。**
+
+- 原条款：`bounds = {0, 0, 3200, 1600}`、`worldView = {320, 0, 2560, 1600}`、`setCameraZoom(0.25)`、7 个活跃项目 ⇒ 每张卡屏幕宽 ∈ [287, 289]。
+- 事实（按 `project-overview-layout.ts` 的规则手算，实跑一致）：交集 = 整个视野 ⇒ 排版边界 640×**400**（世界只有 1600 高）。边距 min(64, 640/8, 400/8) = 50 ⇒ 可用 540×300；两列四行，列间 min(64, 67.5, 300/16) = 18.75 ⇒ 卡宽 (540 − 18.75) / 2 = **260.625**、卡高 (300 − 56.25) / 4 = 60.9375。两列放不下两张 288（576 + 列间 > 540）；一列七行的卡高只有 33.67，压缩比 0.526 < 两列的 0.904 ⇒ 算法选两列。
+- 做法：字面输入立一条用例（1041 行）把 260.625 / 60.9375 钉住，用例名写明「不是 288」；合同的两条原断言「全在 [0, 640] 之内、互不重叠」原样保留；另按父会话实测的位姿立一条（998 行）作窄屏回归。这组字面输入下不给相机（S4b）是 320 宽、左右各伸出 9.375px，所以它也是一条活的回归用例。
+- 没有放宽：[287, 289] 换成按排版规则手算、再由真实运行确认的精确值。若 288 是硬要求，要改的是排版的边距 / 列数规则（`project-overview-layout.ts`，不在本单写范围）。
+
+**裁决点 2：实测位姿下的真实结果（请父会话看图）。** 640×1200 / 7 个项目 ⇒ 每张 **241.25×64**（两列四行，左右各留 64、列间 29.5、顶 427.75）。原因同上：排版边界 640×600，边距 64 ⇒ 可用 512 ⇒ (512 − 29.5) / 2。`unit = 0.9 × 0.8377 = 0.754` ⇒ 标题 12.06px，胶囊里的字 11px（保底）。两列的压缩比（0.8377）只比一列（288×52.98，0.8278）高 0.01：可见宽度掉到约 634px 以下（视野离世界左缘或右缘不到约 23 个世界像素）就会翻成一列。
+
+**裁决点 3：`cameraView()` 对「宽高非正」返回 null（合同 A.3 只把非有限数当拿不到）。**
+
+- 原条款：读 `worldView`，四个值都是有限数才返回；否则 null。
+- 事实：第 4 小节前两条 + 末条 —— 首次 `sync` 读到的是 0×0 占位。按合同字面：交集宽 ≤ 0 ⇒ 零边界 ⇒ 冷启动首帧一张卡都不画、`markerCount === 0`、`hitTest` 返回 null，直到下一次 `sync` 或位姿变化 —— 比 S4b（首帧有卡）倒退。
+- 做法：宽或高 ≤ 0 ⇒ 按拿不到相机处理（退回世界边界 × zoom，即 S4b 的首帧）。真实相机渲染过的 `worldView` 宽高恒为正（`cam.width / zoom`），不会误伤。用例 1264 行。
+- 代价：冷启动首帧在 640 宽的窗口上仍是 S4b 的排版（溢出 14.75px），要到首帧之后的第一次 `sync` 或位姿变化才换成交集排版（第 8 小节 ③）。
+
+**裁决点 4：「有相机 ↔ 没相机」互换算视图变了。** 合同只说比较四个值。不加这条，占位 → 有效的那一次（zoom 没变）对不上账、不重排。用例 1264 行后半。
+
+**裁决点 5：`lastView.zoom` 的比对是冗余的，按合同字面保留。** 合同让 `lastView` 记下 view 与 zoom，并写「或 zoom 变了 ⇒ 算视图变了」。实现里 `viewChangedSinceLastLayout()`（334 行）拿当前 zoom 与 `lastView.zoom` 比；第 6 小节的穷举探针显示这条比对在能影响重画的状态里从不单独起作用。留着是为了与合同字面一致；嫌冗余可删 334 行的 `|| Math.abs(this.zoom - last.zoom) > ZOOM_REDRAW_EPSILON` 与 `lastView` 的 `zoom` 字段，公开行为不变。
+
+**自裁 6：比合同多追加了 4 处断言。** (a) 1225 行「窄屏形态可触发」—— 标题目标 2（640 窗口应拿到 288×104）在合同列的 5 条里没有直接断言；(b) 1128 行「视野整块在世界之内」—— 变异 M17 咬出来的缺口；(c) 1264 行「`worldView` 无效」—— 钉裁决点 3 / 4；(d) 1145 行里的阈值（0.5 / 0.51）与「四个值任一」—— 钉合同的 0.5 口径。都在同一个 describe 里，既有用例未动。
+
+### 8. 留给真实浏览器复核的清单（单元测试量不到）
+
+① **`worldView` 落后一帧**：`onChange` 在 `commit()` 里紧跟 `writeToCamera`，那一刻 `worldView` 还是上一帧 `preRender` 的值。受影响的三条路径与建议的探针动作：
+
+- (a) `cameraHomeNow()`（`BattlefieldScene.ts` 1818–1823 行，仪式被跳过时的瞬跳）：层此刻可见，读到的是跳之前的视野 ⇒ 按旧视野 × 新 zoom 排版，停在那儿直到下一次 `sync` 或位姿变化。探针：进副本仪式一开始就点一下跳过，再读 `layouts`。
+- (b) 窗口 resize（`onResize` 1563–1565 行只调 `view.syncViewport()`）：位姿没变 ⇒ 没有 `onChange` ⇒ 层完全不知道视口变了，旧排版留到下一次 `sync`；位姿变了 ⇒ 读到的是旧尺寸的 `worldView`。探针：先在宽窗口进总览，再把窗口拉到 640×1200，读 `layouts`。
+- (c) 冷启动首帧：`create()` 里的首次 `sync` 读到占位 ⇒ 走退路（裁决点 3）。探针：640×1200 冷启动后等一次 state 广播、或按一次 ESC 让相机补间，再读 `layouts`。
+- 相机补间（`tweenCameraTo` 1716–1746 行，每帧 `view.apply`）基本不受影响：每帧读到的是上一帧的视野，与当帧 zoom 只差一帧的位移；`Cubic.easeInOut` 收尾阶段位移很小（按 60fps / 600ms 估算，640 宽、zoom 0.25 的窗口里收尾时一帧的视野尺寸变化不到 1 个世界像素），末次重画用的视野 / zoom 与最终值相差不超过「阈值 + 一帧位移」。这一条是按源码推的，没有实测。
+- 最小改法（都在写范围外，给父会话备选）：`BattlefieldScene.onResize` 末尾补一句 `this.projectOverviewLayer?.setCameraZoom(this.view.current.zoom)`，`create()` 里首帧渲染之后（如 Game 级的 `this.game.events.once(Phaser.Core.Events.POST_RENDER, …)`，`Game.step` 末尾发出）补同样一句；或者改合同，让层从相机的 `scrollX / scrollY / zoom / 视口尺寸` 现算视野，不再依赖渲染期的 `worldView`。
+
+② **相机补间期间每帧重画**：层可见 + 相机动 ⇒ 每帧一次全量 `sync`（S4b 在 zoom 变化时已经如此；本单新增「zoom 不变、只有平移」的补间也重画）。7 张轻量卡 = 7 个容器 + 每张 5～6 个子对象，约等于每帧销毁重建 40 多个 GameObject，帧时间请在真实浏览器里看。
+
+③ **241.25×64 的观感**（裁决点 2）：标题 12.06px、胶囊 11px，两列四行。
+
+④ **窄屏形态**：640 宽的窗口、活跃项目 ≤ 4 个时应看到 288×104，不是 320×120。
+
+⑤ **隐藏期间的相机动作**：拖拽（1613–1615 行）、滚轮（1558 行）、小地图取景（834 行）都先把层设为不可见 ⇒ 不重画，只记标记；回全景（ESC / 仪式收尾，1814 / 1822 行）才重新显示并按当时的视野重排。
+
+写范围外沿用旧口径的用例 / 文档：`grep` 了 `世界边界 × zoom`、`zoomChangedWhileHidden`、`bounds.width * this.zoom`，`src`、`tests`、`docs` 里除本单两个文件外 0 命中（本报告前文那一处是历史记录，没有改）。
+
+### 9. 过程（如实）
+
+- 开工先看现场：定位 worktree、核对基线提交、在未改动的树上跑四条验收留基线、对 master 漂移做只读试合并。
+- 合同 B.1 的期望值先用手算发现对不上。中途我自己算错过一次 —— 把窄屏尺寸表套到了旧代码上、得出「旧代码也是 288」；复算更正为 320 宽、左右各伸出 9.375px。用例里的对照数字以实跑为准，报告按更正后的写。
+- 读 Phaser 源码发现 `worldView` 的两个事实（首帧前是 0×0 占位、只在渲染期更新）⇒ 裁决点 3 / 4 与第 8 小节。
+- 变异第一轮 M17 存活（真缺口）⇒ 补 1128 行那条用例后变红；M2 的改法不合法（套件编译失败，不算数）⇒ 换成类型合法的 M2b。
+- 有一条 exec（探针校准）我漏传了 `awaitResults`，被转成后台会话；当时工作区带着变异中的源码。我在回合内用 `process poll` 等到 `Process exited`、看到 `RESTORED_OK` 才继续，没有在命令跑着的时候碰文件，也没有结束回合。
+- 临时探针测试文件 `src/world/objects/__tests__/zz-s4c-probe.test.ts` 跑完即删（`ls` 确认不在）。脚本与日志都在 `/tmp/task_223_s4c_*`，合并树副本在 `/tmp/task_223_s4c_merge.3d4YbZ`；仓库里没有留任何临时文件。
+- 四条验收命令在最终代码上跑过两遍：`18:56:10Z` 那一遍之后给 1041 行的用例补了对照断言，以 `18:59:01Z` 那一遍为准。全程没有红过。
+
+### 10. 写范围核对
+
+`git status --short`（写本节之前，`2026-12-07T19:07:12Z`）：
+
+```
+ M reports/weak-model/task_223_s4b.md
+ M src/world/objects/__tests__/project-overview-layer.test.ts
+ M src/world/objects/project-overview-layer.ts
+```
+
+| 文件 | 处置 |
+|---|---|
+| `src/world/objects/project-overview-layer.ts` | 合同 A 的全部改动（`+88 / −16`） |
+| `src/world/objects/__tests__/project-overview-layer.test.ts` | 只给 `fakeScene` 加可选相机 + 追加一个 describe（`+380 / −1`） |
+| `reports/weak-model/task_223_s4b.md` | 只在末尾追加第十节 |
+| 其余（含 `BattlefieldScene.ts`、`project-overview-marker.ts`、`project-overview-layout.ts`、`packages/task-engine/**`、依赖与 lockfile） | **未动**；没有 push、PR、merge、rebase、amend；没有写主检出与 `.long-run-agent` |
+
+**越界改动：0 个。**

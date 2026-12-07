@@ -2,15 +2,17 @@
  * 文件职责：RTS 画布总览态的**项目标记 2.0**（@since task_223 / S4b）—— 照 S4a 的数据模型
  *   `projectMarkerModel` 把每个项目画成一张卡片：活跃竖条 / 在办与待办胶囊 / 异常胶囊 /
  *   Agent 点阵 / 底部行；活跃项目超过 4 个时降级成轻量形态（只画 底板 / 竖条 / 标题 / 在办 / 异常红点）。
- *   卡片**屏幕尺寸恒定**：排版在屏幕空间做（世界边界 × zoom），容器落回世界坐标并按 1 / zoom 缩放 ——
+ *   卡片**屏幕尺寸恒定**：排版在屏幕空间做（世界边界 ∩ 相机实际看到的范围，再 × zoom；交集 @since task_223 / S4c），
+ *   容器落回世界坐标并按 1 / zoom 缩放 ——
  *   镜头缩到 0.3 倍，卡片在屏幕上还是 320×120、文字还是 18px。旧卡片是世界空间的 640×200，
  *   总览态文字只剩 7–8px，不可读（设计稿 task_223 图 B/C）。
- * 输入：`sync(items)` 的总览项清单；场景在相机位姿变化时喂的镜头缩放（`setCameraZoom`）。
+ * 输入：`sync(items)` 的总览项清单；场景在相机位姿变化时喂的镜头缩放（`setCameraZoom`），
+ *   以及相机自己的视野 `cameras.main.worldView`（层只读：排版边界与窄屏判定都以它为准）。
  * 输出：世界坐标里的容器（`hitTest` 继续吃世界坐标，语义不变）。
  * 禁止事项：
  *   1. 不自己拼文案、不自己判「未知」—— 槽位里画什么一律取模型，这里只管落笔；
  *   2. 不新造颜色（只用 WORLD_PALETTE / VISUAL_PALETTE / NAMETAG_STYLE）、不做动画、不读写任何 store；
- *   3. 不新增第二份任务状态 —— 层里只有「最近一次清单」与「当前 zoom」两份渲染缓存。
+ *   3. 不新增第二份任务状态 —— 层里的渲染缓存只有「最近一次清单」「当前 zoom」「上一次排版用的位姿」。
  *   先把状态画清楚。
  */
 
@@ -43,6 +45,11 @@ const PROJECT_OVERVIEW_DEPTH = 500;
 
 /** 镜头缩放变化超过它才值得重排重画。 */
 const ZOOM_REDRAW_EPSILON = 0.002;
+/**
+ * 相机视野挪动超过它（世界像素）才值得重排重画（@since task_223 / S4c）。
+ * why 0.5：Phaser 3.90 的 `worldView` 四个值都取整，真挪动至少差 1，亚像素抖动过不了它。
+ */
+const VIEW_SHIFT_EPSILON = 0.5;
 /** 窄屏系数 k：视口宽 ≤ PROJECT_MARKER_NARROW_VIEWPORT 时，槽位表的 x / y / 宽高 / 字号都乘它。 */
 const NARROW_SCALE = 0.9;
 const DESKTOP_SCALE = 1;
@@ -158,8 +165,13 @@ export class ProjectOverviewLayer {
   private zoom = 1;
   /** 最近一次 `sync` 收到的清单；null = 没收到过 / 已清空。 */
   private items: readonly ProjectOverviewItem[] | null = null;
-  /** 隐藏期间镜头变过（等 `setVisible(true)` 时再按最新 zoom 重画，不可见时不白画）。 */
-  private zoomChangedWhileHidden = false;
+  /**
+   * 上一次排版用的位姿（@since task_223 / S4c）：`sync` 排完版记下当时的相机视野拷贝
+   * （null = 没有相机）与 zoom。之后喂进来的位姿只跟它对账 —— 对不上才重画。null = 还没排过版。
+   */
+  private lastView: { readonly view: Bounds | null; readonly zoom: number } | null = null;
+  /** 隐藏期间视图变过（等 `setVisible(true)` 时再按最新位姿重画，不可见时不白画）。 */
+  private viewChangedWhileHidden = false;
 
   constructor(scene: Phaser.Scene, bounds: Bounds) {
     this.scene = scene;
@@ -181,12 +193,14 @@ export class ProjectOverviewLayer {
   sync(items: readonly ProjectOverviewItem[] | null): void {
     if (this.destroyed) return;
     this.items = items;
-    this.zoomChangedWhileHidden = false;
+    this.viewChangedWhileHidden = false;
     this.clearObjects();
     if (items === null) return;
 
     // —— 排版在屏幕空间做：边界与卡片上限都是屏幕像素，结果再换算回世界坐标 ——
-    const viewportWidth = this.bounds.width * this.zoom;
+    // 排版边界只算一次（task_223 / S4c）：窄屏判定与排版共用这一份宽度，别一个用世界宽一个用交集宽。
+    const screenBounds = this.screenBounds();
+    const viewportWidth = screenBounds.width;
     const markerContext: ProjectMarkerContext = {
       activeProjectCount: items.filter((item) => item.active === true).length,
       viewportWidth,
@@ -197,11 +211,12 @@ export class ProjectOverviewLayer {
       ? projectMarkerModel(items[0], markerContext).form
       : 'full';
     const size = PROJECT_MARKER_SIZE[form][narrow ? 'narrow' : 'desktop'];
-    const screenLayouts = layoutProjectOverview(items, this.screenBounds(), {
+    const screenLayouts = layoutProjectOverview(items, screenBounds, {
       maxCardWidth: size.width,
       maxCardHeight: size.height,
     });
     this.layouts = screenLayouts.map((layout) => this.toWorldLayout(layout));
+    this.lastView = { view: this.cameraView(), zoom: this.zoom };
     if (items.length === 0) {
       // 「暂无项目」是世界空间的文字，字号不变；纹理仍按 1 / zoom 渲染，缩到总览态不糊。
       this.emptyText = this.scene.add.text(
@@ -221,14 +236,23 @@ export class ProjectOverviewLayer {
     this.applyVisibility();
   }
 
-  /** 喂当前镜头缩放（场景在相机位姿变化时调用）。变化超过 0.002 才重排重画；非有限数或 ≤ 0 一律忽略。 */
+  /**
+   * 喂当前相机位姿（场景在相机 onChange 每帧调它：缩放与平移都会来，入参是 zoom）。
+   * zoom 非有限数或 ≤ 0 一律忽略；与当前值相差 ≤ 0.002 不算 zoom 变化。
+   * 之后不管 zoom 变没变，都拿当前位姿跟上一次排版时用的对一次账（task_223 / S4c）：
+   *   相机视野挪动同样算「视图变了」—— 窄屏下排版边界是「世界边界 ∩ 视野」，视野挪了卡片就得重排。
+   * 视图没变 ⇒ 什么都不做（现状「与当前值相差 ≤ 0.002 时不重画」照旧，平移没发生时也不重画）。
+   */
   setCameraZoom(zoom: number): void {
     if (this.destroyed) return;
     if (!Number.isFinite(zoom) || zoom <= 0) return;
-    if (Math.abs(zoom - this.zoom) <= ZOOM_REDRAW_EPSILON) return;
-    this.zoom = zoom;
+    if (Math.abs(zoom - this.zoom) > ZOOM_REDRAW_EPSILON) {
+      this.zoom = zoom;
+    } else if (!this.viewChangedSinceLastLayout()) {
+      return;
+    }
     if (!this.shown) {
-      this.zoomChangedWhileHidden = true;
+      this.viewChangedWhileHidden = true;
       return;
     }
     this.redraw();
@@ -237,8 +261,8 @@ export class ProjectOverviewLayer {
   setVisible(visible: boolean): void {
     if (this.destroyed || this.shown === visible) return;
     this.shown = visible;
-    // 隐藏期间镜头变过 ⇒ 现在可见了，按最新 zoom 重排一次（redraw 里的 sync 会同步可见性）。
-    if (visible && this.zoomChangedWhileHidden) this.redraw();
+    // 隐藏期间视图变过 ⇒ 现在可见了，按最新位姿重排一次（redraw 里的 sync 会同步可见性）。
+    if (visible && this.viewChangedWhileHidden) this.redraw();
     this.applyVisibility();
   }
 
@@ -263,10 +287,58 @@ export class ProjectOverviewLayer {
     this.sync(this.items);
   }
 
-  /** 世界边界投影到屏幕上的矩形（像素）。 */
+  /**
+   * 排版用的屏幕边界（像素）= 世界边界 ∩ 相机实际看到的范围，再 × zoom（task_223 / S4c）。
+   * why：世界边界投影可能比视口大（窄屏）也可能小（宽屏）—— 只有相机真正看得到的那一块才是「屏幕」；
+   *   按世界边界排版会让窄屏多项目时网格伸出视口两侧。拿不到相机（裸场景夹具）⇒ 退回世界边界 × zoom（现状）。
+   * 交集为空 ⇒ 零边界：`layoutProjectOverview` 对非正边界返回空数组，一张卡都不画。
+   * toWorldLayout（÷ zoom）不用改：屏幕坐标仍是「相对世界原点的投影」，交集左上角乘过 zoom，除回去就是世界坐标。
+   */
   private screenBounds(): Bounds {
+    const zoom = this.zoom;
     const { x, y, width, height } = this.bounds;
-    return { x: x * this.zoom, y: y * this.zoom, width: width * this.zoom, height: height * this.zoom };
+    const view = this.cameraView();
+    if (view === null) {
+      return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom };
+    }
+    const x0 = Math.max(x, view.x);
+    const y0 = Math.max(y, view.y);
+    const x1 = Math.min(x + width, view.x + view.width);
+    const y1 = Math.min(y + height, view.y + view.height);
+    if (x1 - x0 <= 0 || y1 - y0 <= 0) return { x: 0, y: 0, width: 0, height: 0 };
+    return { x: x0 * zoom, y: y0 * zoom, width: (x1 - x0) * zoom, height: (y1 - y0) * zoom };
+  }
+
+  /**
+   * 相机实际看到的世界矩形（`cameras.main.worldView` 的拷贝，世界坐标）；场景没有相机（裸场景夹具）⇒ null。
+   * 宽高非正同样按 null：Phaser 的 worldView 在首帧 preRender 之前是 0×0 的占位矩形
+   * （BaseCamera 构造时 `new Rectangle()`，只在 Camera.preRender 里赋值），而场景在 create() 里就会
+   * 同步一次清单 —— 那一刻它还不是「看到的范围」，照它算交集会一张卡都不画。
+   */
+  private cameraView(): Bounds | null {
+    const view = this.scene.cameras?.main?.worldView;
+    if (!view) return null;
+    const { x, y, width, height } = view;
+    if (![x, y, width, height].every(Number.isFinite)) return null;
+    if (width <= 0 || height <= 0) return null;
+    return { x, y, width, height };
+  }
+
+  /**
+   * 当前位姿（zoom + 相机视野）与上一次排版时用的还一不一样（task_223 / S4c）。
+   * 视野四个值任一相差超过 VIEW_SHIFT_EPSILON（世界像素）⇒ 变了；「有相机」与「没相机」互换也算变。
+   * 没排过版（`lastView` 为 null）按变了算。
+   */
+  private viewChangedSinceLastLayout(): boolean {
+    const last = this.lastView;
+    if (last === null || Math.abs(this.zoom - last.zoom) > ZOOM_REDRAW_EPSILON) return true;
+    const view = this.cameraView();
+    const lastView = last.view;
+    if (view === null || lastView === null) return view !== lastView;
+    return Math.abs(view.x - lastView.x) > VIEW_SHIFT_EPSILON
+      || Math.abs(view.y - lastView.y) > VIEW_SHIFT_EPSILON
+      || Math.abs(view.width - lastView.width) > VIEW_SHIFT_EPSILON
+      || Math.abs(view.height - lastView.height) > VIEW_SHIFT_EPSILON;
   }
 
   /** 屏幕像素的排版结果 → 世界坐标（÷ zoom）。 */

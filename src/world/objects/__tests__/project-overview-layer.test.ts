@@ -131,7 +131,14 @@ class FakeContainer {
   }
 }
 
-function fakeScene() {
+/** 假相机（@since task_223 / S4c）：`worldView` = 相机实际看到的世界矩形（世界坐标）；平移用例直接改它。 */
+interface FakeCamera {
+  width: number;
+  height: number;
+  worldView: { x: number; y: number; width: number; height: number };
+}
+
+function fakeScene(camera?: FakeCamera) {
   const containers: FakeContainer[] = [];
   const texts: FakeText[] = [];
   const graphics: FakeGraphics[] = [];
@@ -153,6 +160,9 @@ function fakeScene() {
         return object;
       },
     },
+    // 给了相机就挂上（S4c：层读 `cameras.main.worldView` 当排版边界）；
+    // 不给 ⇒ 假场景没有 cameras，走「拿不到相机 ⇒ 世界边界 × zoom」的退路（既有用例全部走这条）
+    ...(camera === undefined ? {} : { cameras: { main: camera } }),
   };
   return { scene: scene as unknown as Phaser.Scene, containers, texts, graphics };
 }
@@ -918,4 +928,373 @@ test('S4b：点阵五色齐 —— offline 暗色、idle 灰；单位再多也�
   expect(dots.every((circle) => circle.color === WORLD_PALETTE.success)).toBe(true);
   expect(textsOf(containers[1]).map((text) => text.text)).toContain('+1');
   layer.destroy();
+});
+
+// ═══════════════════ 以下为 task_223 / S4c（排版边界 = 世界边界 ∩ 相机视野）追加 ═══════════════════
+
+describe('排版边界 = 世界边界 ∩ 相机视野（task_223 / S4c）', () => {
+  const ZOOM = 0.25;
+  const WORLD = { x: 0, y: 0, width: 3200, height: 2400 };
+
+  /**
+   * 640×1200 窗口的总览态（父会话在真实浏览器里量到的位姿）：世界 3200 宽，视口只装得下中间 2560；
+   * 视野上下都伸出世界（Phaser 只钳 scroll，worldView 本身不裁到世界边界）。
+   */
+  const measuredCamera = (): FakeCamera => ({
+    width: 640,
+    height: 1200,
+    worldView: { x: 320, y: -1200, width: 2560, height: 4800 },
+  });
+
+  /** 7 个活跃项目 ⇒ 轻量形态（活跃数 > 4）。 */
+  const sevenActive = (): ProjectOverviewItem[] => Array.from({ length: 7 }, (_, index) => item({
+    instanceId: `wsp_${index}`,
+    projectName: `项目${index}`,
+  }));
+
+  /** 卡片落在画布（视口）上的像素矩形：世界坐标的落点 − 视野左上角，再 × zoom；宽高本来就是屏幕像素。 */
+  const canvasRectOf = (card: FakeContainer, camera: FakeCamera) => {
+    const { width, height } = cardSizeOf(card);
+    return {
+      left: (card.x - camera.worldView.x) * ZOOM,
+      top: (card.y - camera.worldView.y) * ZOOM,
+      width,
+      height,
+    };
+  };
+  type CanvasRect = ReturnType<typeof canvasRectOf>;
+
+  /** 两张卡在画布上完全分开（互不重叠）。 */
+  const separated = (a: CanvasRect, b: CanvasRect): boolean =>
+    a.left + a.width <= b.left || b.left + b.width <= a.left
+    || a.top + a.height <= b.top || b.top + b.height <= a.top;
+
+  /** 一批卡片全在画布里（640×1200）且互不重叠。 */
+  const expectInsideViewport = (rects: CanvasRect[]): void => {
+    for (const rect of rects) {
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.left + rect.width).toBeLessThanOrEqual(640);
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.top + rect.height).toBeLessThanOrEqual(1200);
+    }
+    expect(rects.every((a, index) => rects.slice(index + 1).every((b) => separated(a, b)))).toBe(true);
+  };
+
+  /** 一次排版的全部可观测值：每个容器的落点 / 缩放 / 卡片尺寸 / 子对象（文字视图 + 图形记录）。 */
+  const snapshotOf = (fake: { containers: FakeContainer[] }) => fake.containers.map((card) => ({
+    position: [card.x, card.y],
+    scale: [card.scaleX, card.scaleY],
+    card: cardSizeOf(card),
+    texts: textsOf(card).map(viewOf),
+    graphics: graphicsOf(card).map((graphics) => ({
+      roundedRects: graphics.roundedRects,
+      rects: graphics.rects,
+      borders: graphics.borders,
+      fills: graphics.fills,
+      circles: graphics.circles,
+    })),
+  }));
+
+  test('S4c：窄屏多项目 —— 7 张卡排进相机实际看到的 640px 里，左右不伸出视口、互不重叠（按世界边界排会各伸出 14.75px）', () => {
+    const camera = measuredCamera();
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync(sevenActive());
+
+    // 交集 {320, 0, 2560, 2400} × 0.25 ⇒ 画布上 640×600 的排版边界：边距 64、列间 29.5 ⇒ 两列四行，每张 241.25×64
+    //   （两列放不下两张 288：可用 512 ⇒ (512 − 29.5) / 2；四行高度够，卡高不缩）
+    expect(containers).toHaveLength(7);
+    for (const card of containers) {
+      expect(cardSizeOf(card).width).toBeCloseTo(241.25, 10);
+      expect(cardSizeOf(card).height).toBeCloseTo(64, 10);
+      // 轻量形态：底板 / 竖条 / 在办胶囊 三笔图形、标题 / 在办 两行字；字号保底 11
+      expect(graphicsOf(card)).toHaveLength(3);
+      expect(textsOf(card).map((text) => text.text)[1]).toBe('在办 2');
+      expect(textsOf(card).every((text) => text.fontSize >= 11)).toBe(true);
+    }
+    expect(textsOf(containers[6])[0].text).toBe('项目6');
+    const rects = containers.map((card) => canvasRectOf(card, camera));
+    expectInsideViewport(rects);
+    // 网格落在画布正中：左右各留 64、列间 29.5；4 行共 344.5 高 ⇒ 顶 427.75（= (1200 − 344.5) / 2）
+    expectCloseTo(rects.map((rect) => rect.left), [64, 334.75, 64, 334.75, 64, 334.75, 64]);
+    expectCloseTo(rects.map((rect) => rect.top), [427.75, 427.75, 521.25, 521.25, 614.75, 614.75, 708.25]);
+    // 命中区跟着卡片走（世界坐标）：卡内命中；视野左侧旧排版第一张卡伸出去的那 14.75px 里命中不到任何卡
+    expect(layer.hitTest(576, 511)?.instanceId).toBe('wsp_0');
+    expect(layer.hitTest(576 + 965, 1633 + 256)?.instanceId).toBe('wsp_6');
+    expect(layer.hitTest(261, 511)).toBeNull();
+    layer.destroy();
+
+    // 对照：同一份输入不给相机（= S4b 的世界边界排版：屏幕边界 800×600 > 720 ⇒ 桌面尺寸 320×64、网格 669.5 宽）
+    //   ⇒ 画布左右各伸出 (669.5 − 640) / 2 = 14.75px —— 这就是本单要修的溢出
+    const legacy = fakeScene();
+    const legacyLayer = new ProjectOverviewLayer(legacy.scene, WORLD);
+    legacyLayer.setCameraZoom(ZOOM);
+    legacyLayer.sync(sevenActive());
+    const legacyRects = legacy.containers.map((card) => canvasRectOf(card, camera));
+    expect(cardSizeOf(legacy.containers[0])).toEqual(PROJECT_MARKER_SIZE.light.desktop);
+    expect(legacyRects[0].left).toBeCloseTo(-14.75, 10);
+    expect(legacyRects[1].left + legacyRects[1].width).toBeCloseTo(654.75, 10);
+    legacyLayer.destroy();
+  });
+
+  test('S4c：合同 B.1 的字面输入（世界只有 1600 高）—— 旧排版左右各伸出 9.375px，新排版全在视口里；卡宽被排版规则挤到 260.6（不是 288）', () => {
+    const camera: FakeCamera = { width: 640, height: 1200, worldView: { x: 320, y: 0, width: 2560, height: 1600 } };
+    const bounds = { x: 0, y: 0, width: 3200, height: 1600 };
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, bounds);
+    layer.setCameraZoom(ZOOM);
+    layer.sync(sevenActive());
+
+    // 交集 = 整个视野 {320, 0, 2560, 1600} × 0.25 ⇒ 画布上 640×400：边距 = 400 / 8 = 50 ⇒ 可用 540×300
+    //   ⇒ 两列四行：列间 300 / 16 = 18.75，卡宽 (540 − 18.75) / 2 = 260.625（两列放不下两张 288）、
+    //   卡高 (300 − 3 × 18.75) / 4 = 60.9375。排版的边距 / 列数规则在 project-overview-layout，本单不改它。
+    expect(containers).toHaveLength(7);
+    for (const card of containers) {
+      expect(cardSizeOf(card).width).toBeCloseTo(260.625, 10);
+      expect(cardSizeOf(card).height).toBeCloseTo(60.9375, 10);
+    }
+    const rects = containers.map((card) => canvasRectOf(card, camera));
+    expectInsideViewport(rects);
+    expectCloseTo(rects.map((rect) => rect.left), [50, 329.375, 50, 329.375, 50, 329.375, 50]);
+    expectCloseTo(rects.map((rect) => rect.top), [50, 50, 129.6875, 129.6875, 209.375, 209.375, 289.0625]);
+    layer.destroy();
+
+    // 对照：同一份输入不给相机（= S4b 的世界边界排版 800×400 > 720 ⇒ 桌面尺寸 320 宽、列间 18.75、网格 658.75 宽）
+    //   ⇒ 画布左右各伸出 (658.75 − 640) / 2 = 9.375px
+    const legacy = fakeScene();
+    const legacyLayer = new ProjectOverviewLayer(legacy.scene, bounds);
+    legacyLayer.setCameraZoom(ZOOM);
+    legacyLayer.sync(sevenActive());
+    const legacyRects = legacy.containers.map((card) => canvasRectOf(card, camera));
+    expectCloseTo(
+      [cardSizeOf(legacy.containers[0]).width, cardSizeOf(legacy.containers[0]).height],
+      [320, 60.9375],
+    );
+    expect(legacyRects[0].left).toBeCloseTo(-9.375, 10);
+    expect(legacyRects[1].left + legacyRects[1].width).toBeCloseTo(649.375, 10);
+    legacyLayer.destroy();
+  });
+
+  test('S4c：宽屏（相机看到的盖住整个世界边界）⇒ 仍是桌面尺寸 320×120，与不给相机的同一份输入排版结果逐值相等', () => {
+    const items = [
+      item({ instanceId: 'wsp_a', projectName: 'Alpha' }),
+      item({ instanceId: 'wsp_b', projectName: 'Beta', active: false, directoryMissing: true }),
+    ];
+    const reference = fakeScene();
+    const referenceLayer = new ProjectOverviewLayer(reference.scene, WORLD);
+    referenceLayer.setCameraZoom(ZOOM);
+    referenceLayer.sync(items);
+    expect(cardSizeOf(reference.containers[0])).toEqual(PROJECT_MARKER_SIZE.full.desktop);
+
+    for (const worldView of [
+      WORLD,                                               // 恰好 = 世界边界
+      { x: -320, y: -600, width: 3840, height: 3600 },      // 四面都伸出世界（1440 宽的窗口）
+    ]) {
+      const { scene, containers } = fakeScene({ width: 1440, height: 900, worldView });
+      const layer = new ProjectOverviewLayer(scene, WORLD);
+      layer.setCameraZoom(ZOOM);
+      layer.sync(items);
+
+      expect(cardSizeOf(containers[0])).toEqual(PROJECT_MARKER_SIZE.full.desktop);
+      expect(snapshotOf({ containers })).toEqual(snapshotOf(reference));
+      // 命中区同样逐值相等：两张 320×120 上下叠放，第一张屏幕 (240, 150.5) ⇒ 世界 (960, 602) 起、宽 1280 高 480
+      expect(layer.hitTest(960, 602)?.instanceId).toBe('wsp_a');
+      expect(layer.hitTest(2240, 1082)?.instanceId).toBe('wsp_a');
+      expect(layer.hitTest(959.999, 960)).toBeNull();
+      expect(layer.hitTest(960, 601.999)).toBeNull();
+      layer.destroy();
+    }
+    referenceLayer.destroy();
+  });
+
+  test('S4c：相机与世界边界不相交（worldView 整个在边界外）⇒ markerCount === 0、hitTest 返回 null、不抛、不谎报「暂无项目」', () => {
+    for (const worldView of [
+      { x: 4000, y: -1200, width: 2560, height: 4800 },   // 整个在世界右侧
+      { x: -3000, y: -1200, width: 2560, height: 4800 },  // 整个在世界左侧
+      { x: 320, y: 3000, width: 2560, height: 4800 },     // 整个在世界下方
+    ]) {
+      const { scene, containers, texts } = fakeScene({ width: 640, height: 1200, worldView });
+      const layer = new ProjectOverviewLayer(scene, WORLD);
+      layer.setCameraZoom(ZOOM);
+      expect(() => layer.sync([item()])).not.toThrow();
+      expect([layer.markerCount, layer.empty, containers.length, texts.length]).toEqual([0, false, 0, 0]);
+      // 平时这里正好是那张卡的正中
+      expect(layer.hitTest(1600, 1200)).toBeNull();
+      layer.destroy();
+    }
+  });
+
+  test('S4c：相机看到的整块都在世界之内 ⇒ 交集就是视野本身（上下左右都夹在视野上），卡片在视口里居中', () => {
+    // 视野 {320, 400, 2560, 1600} 整个落在世界 3200×2400 里 ⇒ 画布 640×400 全是排版边界
+    //   （少夹任何一条边，排版边界都会变大，卡片就不再落在画布的 (176, 148)）
+    const camera: FakeCamera = { width: 640, height: 400, worldView: { x: 320, y: 400, width: 2560, height: 1600 } };
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync([item()]);
+
+    const card = containers[0];
+    expect(cardSizeOf(card)).toEqual(PROJECT_MARKER_SIZE.full.narrow);
+    const rect = canvasRectOf(card, camera);
+    expectCloseTo([rect.left, rect.top], [(640 - 288) / 2, (400 - 104) / 2]);
+    expectCloseTo([card.x, card.y], [1024, 992]);
+    layer.destroy();
+  });
+
+  test('S4c：平移也重画 —— 可见且有清单：zoom 不变、worldView.x 挪 40 ⇒ 全量重画一次（add.container 多出卡片数）；没挪再喂不增加', () => {
+    const camera = measuredCamera();
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync(sevenActive());
+    expect(containers).toHaveLength(7);
+    const first = [...containers];
+    const firstRect = canvasRectOf(first[3], camera);
+
+    camera.worldView.x += 40;
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(14);
+    expect(first.every((card) => card.destroyed)).toBe(true);
+    // 重画是按挪过的视野排的：卡片在画布上的位置不变，世界落点整体 +40（屏幕坐标是「相对世界原点的投影」）
+    expectCloseTo(containers.slice(7).map((card) => card.x), first.map((card) => card.x + 40));
+    expectCloseTo(containers.slice(7).map((card) => card.y), first.map((card) => card.y));
+    expect(canvasRectOf(containers[10], camera)).toEqual(firstRect);
+
+    // 视野没再动 ⇒ 再喂一次同样的 zoom 不重画
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(14);
+
+    // y / 宽 / 高 任一挪 40 同样算视图变了
+    let created = 14;
+    for (const key of ['y', 'width', 'height'] as const) {
+      camera.worldView[key] += 40;
+      layer.setCameraZoom(ZOOM);
+      created += 7;
+      expect(containers).toHaveLength(created);
+    }
+
+    // 阈值：挪 0.5（不超过 0.5 世界像素）不算变，再挪 0.01 才算
+    camera.worldView.x = 360.5;
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(created);
+    camera.worldView.x = 360.51;
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(created + 7);
+    layer.destroy();
+  });
+
+  test('S4c：不可见时平移 ⇒ 不重画；setVisible(true) 之后恰好重画一次', () => {
+    const camera = measuredCamera();
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync([item()]);
+    layer.setVisible(false);
+    expect(containers).toHaveLength(1);
+
+    camera.worldView.x += 40;
+    layer.setCameraZoom(ZOOM);
+    camera.worldView.x += 40;
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(1);
+
+    layer.setVisible(true);
+    expect(containers).toHaveLength(2);
+    // 按最新一次的视野（x = 400）重画：世界落点 +80，不是中间那次 (+40)；重画出来的卡片是可见的
+    expect(containers[1].x).toBeCloseTo(containers[0].x + 80, 10);
+    expect(containers[0].destroyed).toBe(true);
+    expect(containers[1].visible).toBe(true);
+
+    // 视图没再变 ⇒ 再隐藏再显示不重复重画
+    layer.setVisible(false);
+    layer.setVisible(true);
+    expect(containers).toHaveLength(2);
+
+    // 隐藏期间平移过、但隐藏期间又 sync 过 ⇒ 那次 sync 已按新视野画好，显示时不重复重画
+    layer.setVisible(false);
+    camera.worldView.x += 40;
+    layer.setCameraZoom(ZOOM);
+    layer.sync([item({ projectName: 'Beta' })]);
+    layer.setVisible(true);
+    expect(containers).toHaveLength(3);
+    expect(containers[2].x).toBeCloseTo(containers[0].x + 120, 10);
+    layer.destroy();
+  });
+
+  test('S4c：窄屏形态可触发 —— 视野宽 × zoom = 640 ≤ 720 ⇒ 完整形态 288×104、槽位乘 k = 0.9；按世界边界（800 > 720）判会是 320×120', () => {
+    const camera = measuredCamera();
+    const narrow = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(narrow.scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync([item()]);
+
+    const card = narrow.containers[0];
+    expect(cardSizeOf(card)).toEqual(PROJECT_MARKER_SIZE.full.narrow);
+    // 画布正中：屏幕 (176, 548) = ((640 − 288) / 2, (1200 − 104) / 2) ⇒ 世界 (1024, 992)
+    expectCloseTo([card.x, card.y], [1024, 992]);
+    const [plate, strip] = graphicsOf(card);
+    expectCloseTo([plate.roundedRects[0].radius, plate.borders[0].width], [10.8, 1.8]);
+    expectCloseTo(
+      [strip.rects[0].x, strip.rects[0].y, strip.rects[0].width, strip.rects[0].height],
+      [10.8, 10.8, 5.4, 82.4],
+    );
+    const title = textsOf(card)[0];
+    expectCloseTo([title.x, title.y, title.fontSize], [21.6, 10.8, 16.2]);
+    // 命中区（世界坐标）= 288 / 0.25 宽 × 104 / 0.25 高
+    expect(layer.hitTest(1024, 992)?.instanceId).toBe('wsp_alpha');
+    expect(layer.hitTest(1024 + 1152, 992 + 416)?.instanceId).toBe('wsp_alpha');
+    expect(layer.hitTest(1024 + 1152 + 0.001, 1200)).toBeNull();
+
+    // 有相机时 zoom 变了照样重画：0.5 ⇒ 交集 2560 × 0.5 = 1280px 宽 > 720 ⇒ 桌面尺寸
+    layer.setCameraZoom(0.5);
+    expect(narrow.containers).toHaveLength(2);
+    expect(cardSizeOf(narrow.containers[1])).toEqual(PROJECT_MARKER_SIZE.full.desktop);
+    layer.destroy();
+
+    // 对照：同一份输入不给相机 ⇒ 排版边界 800px 宽 > 720 ⇒ 桌面尺寸（S4b 的老行为：窄屏形态永远不触发）
+    const desktop = fakeScene();
+    const desktopLayer = new ProjectOverviewLayer(desktop.scene, WORLD);
+    desktopLayer.setCameraZoom(ZOOM);
+    desktopLayer.sync([item()]);
+    expect(cardSizeOf(desktop.containers[0])).toEqual(PROJECT_MARKER_SIZE.full.desktop);
+    desktopLayer.destroy();
+  });
+
+  test('S4c：worldView 还不是有效视野（Phaser 首帧 preRender 之前的 0×0 占位 / 非有限数）⇒ 当作拿不到相机，退回世界边界 × zoom；视野一有效就对得上账并重排', () => {
+    const reference = fakeScene();
+    const referenceLayer = new ProjectOverviewLayer(reference.scene, WORLD);
+    referenceLayer.setCameraZoom(ZOOM);
+    referenceLayer.sync([item()]);
+
+    for (const worldView of [
+      { x: 0, y: 0, width: 0, height: 0 },                                    // BaseCamera 构造时的占位矩形
+      { x: Number.NaN, y: 0, width: 2560, height: 4800 },
+      { x: 320, y: -1200, width: Number.POSITIVE_INFINITY, height: 4800 },
+    ]) {
+      const { scene, containers } = fakeScene({ width: 640, height: 1200, worldView });
+      const layer = new ProjectOverviewLayer(scene, WORLD);
+      layer.setCameraZoom(ZOOM);
+      layer.sync([item()]);
+      // 与不给相机逐值相等（世界边界 800×600 的正中 ⇒ 世界 (960, 960)、桌面 320×120）—— 首帧照样有卡可点
+      expect(snapshotOf({ containers })).toEqual(snapshotOf(reference));
+      expect(layer.hitTest(1600, 1200)?.instanceId).toBe('wsp_alpha');
+      layer.destroy();
+    }
+
+    // 首帧渲染过之后 worldView 才是真实视野：zoom 没变也对得上账（「没相机 → 有相机」算变）⇒ 重排一次
+    const camera: FakeCamera = { width: 640, height: 1200, worldView: { x: 0, y: 0, width: 0, height: 0 } };
+    const { scene, containers } = fakeScene(camera);
+    const layer = new ProjectOverviewLayer(scene, WORLD);
+    layer.setCameraZoom(ZOOM);
+    layer.sync([item()]);
+    expect([containers[0].x, containers[0].y]).toEqual([960, 960]);
+    camera.worldView = measuredCamera().worldView;
+    layer.setCameraZoom(ZOOM);
+    expect(containers).toHaveLength(2);
+    expectCloseTo([containers[1].x, containers[1].y], [1024, 992]);
+    expect(cardSizeOf(containers[1])).toEqual(PROJECT_MARKER_SIZE.full.narrow);
+    layer.destroy();
+    referenceLayer.destroy();
+  });
 });
