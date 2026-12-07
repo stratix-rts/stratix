@@ -51,8 +51,8 @@
  */
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
-import { projectAtlasInstance } from '../../core/project/atlas-projection';
-import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
+import { atlasAnomalyLabels, projectAtlasInstance } from '../../core/project/atlas-projection';
+import type { AtlasUnitSummary, AtlasUnitStatus } from '../../core/project/atlas-projection';
 import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
 import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
@@ -134,6 +134,17 @@ export interface ProjectOverviewItem {
    * completed / offline）。同上：当前副本现算，非当前副本 ⇒ null（未知）。
    */
   readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>> | null;
+  /**
+   * 该副本的单位摘要（五色口径 = summarizeAtlasUnits；@since task_223 / S4a）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.units`）；非当前副本的缓存摘要没有单位 ⇒ **null（未知）**，
+   * 不回落成空数组（空数组 = 「确实没有单位」，是另一种事实）。
+   */
+  readonly units: readonly AtlasUnitSummary[] | null;
+  /**
+   * 异常分项文案（atlasAnomalyLabels 的结果；@since task_223 / S4a）。当前副本现算；非当前副本的缓存摘要
+   * 只有汇总位 hasAnomaly、没有分项 ⇒ **null（未知）**，不回落成空数组、也不拿汇总位编造分项。
+   */
+  readonly anomalyLabels: readonly string[] | null;
   readonly hasAnomaly: boolean | null;
   readonly directoryMissing: boolean;
 }
@@ -165,6 +176,8 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
         activeTaskCount: summary.activeTaskCount,
         queuedTaskCount: summary.queuedTaskCount,
         unitStatusCounts: summary.unitStatusCounts,
+        units: summary.units,
+        anomalyLabels: atlasAnomalyLabels(summary),
         hasAnomaly: summary.hasAnomaly,
         directoryMissing: summary.directoryMissing,
       });
@@ -183,6 +196,9 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
       // 缓存摘要没有排队数 / 单位五型计数这两项 ⇒ 未知（null）；不拿 0 冒充「已知为零」。
       queuedTaskCount: null,
       unitStatusCounts: null,
+      // 缓存摘要同样没有单位明细、没有异常分项 ⇒ 未知（null）；不编造（空数组会被读成「确实没有」）。
+      units: null,
+      anomalyLabels: null,
       hasAnomaly: summary?.hasAnomaly ?? (directoryMissing ? true : null),
       directoryMissing,
     });

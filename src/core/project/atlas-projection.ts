@@ -280,3 +280,26 @@ export function buildAtlasProjection(
     instances,
   });
 }
+
+/**
+ * 异常分项文案的唯一出处（@since task_223 / S4a）：顺序固定 目录丢失 → 服务异常 → 待审批；
+ * 没有异常 ⇒ 空数组。
+ *
+ * why 放在 core：项目标记的异常胶囊、抽屉行、文字兜底都要列同一段文案，各抄一遍字面量必然漂移。
+ * why 只读不判：「哪些算异常」只在 {@link projectAtlasInstance} 判一次 —— 这里只认摘要上**已经判好**
+ *   的三个位（严格的 `=== true`），不在这里再推导一遍异常。目录丢失读的是摘要顶层的
+ *   `directoryMissing`（与 `anomalies.directoryMissing` 是同一个值）。
+ * 结果是**冻结**的数组（空数组也冻结）；纯函数，不改入参。
+ *
+ * @param summary 只取 `anomalies` 与 `directoryMissing` 两项（完整摘要，或任何带这两项的对象）。
+ * @returns 按固定顺序收集的文案；三项都为假 ⇒ 冻结的 `[]`。
+ */
+export function atlasAnomalyLabels(
+  summary: Pick<AtlasInstanceSummary, 'anomalies' | 'directoryMissing'>,
+): readonly string[] {
+  const labels: string[] = [];
+  if (summary.directoryMissing === true) labels.push('目录丢失');
+  if (summary.anomalies.serviceError === true) labels.push('服务异常');
+  if (summary.anomalies.pendingApproval === true) labels.push('待审批');
+  return Object.freeze(labels);
+}

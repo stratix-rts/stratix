@@ -1157,6 +1157,83 @@ describe('全项目总览 state → DTO（task_239_02_01）', () => {
     });
   });
 
+  test('单位摘要与异常分项文案：当前副本现算；非当前副本（有缓存摘要 / 连缓存都没有）两项都是 null，不编造（task_223 / S4a）', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    }, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const task = (id: string, characterId: string, status: CharacterTask['status']): CharacterTask => ({
+      id,
+      characterId,
+      prompt: id,
+      status,
+      createdAt: 9_999,
+      startedAt: status === 'queued' ? null : 9_999,
+      endedAt: null,
+      output: '',
+      instanceId: 'wsp_a',
+    });
+    const unit = (patch: Partial<UnitView>): UnitView => ({
+      id: 'unit',
+      name: 'unit',
+      status: 'idle',
+      missionId: null,
+      power: 1,
+      instanceId: 'wsp_a',
+      ...patch,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: true, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      units: [
+        unit({ id: 'unit_a_busy', name: 'unit_a_busy', characterId: 'ch_a', status: 'busy' }),
+        unit({ id: 'unit_a_idle', name: 'unit_a_idle', characterId: 'ch_b' }),
+        unit({ id: 'unit_a_offline', name: 'unit_a_offline', characterId: 'ch_c', status: 'busy', online: false }),
+      ],
+      tasks: [
+        task('a_q_1', 'ch_b', 'queued'),
+        task('a_q_2', 'ch_b', 'queued'),
+        task('a_r_1', 'ch_a', 'running'),
+        task('a_ap_1', 'ch_a', 'awaiting_approval'),
+      ],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    const [current, cached, unknown] = syncs[0];
+    // 当前副本：单位摘要现算（五色口径），每项带已判好的 status 与它自己的 queuedTaskCount
+    expect(Array.isArray(current.units)).toBe(true);
+    expect(current.units?.length).toBeGreaterThan(0);
+    current.units?.forEach((summary) => {
+      expect(summary).toHaveProperty('status');
+      expect(summary).toHaveProperty('queuedTaskCount');
+    });
+    expect(current.units).toEqual([
+      { id: 'unit_a_busy', name: 'unit_a_busy', status: 'executing', statusColor: 'green', queuedTaskCount: 0 },
+      { id: 'unit_a_idle', name: 'unit_a_idle', status: 'idle', statusColor: 'gray', queuedTaskCount: 2 },
+      { id: 'unit_a_offline', name: 'unit_a_offline', status: 'offline', statusColor: 'dark', queuedTaskCount: 0 },
+    ]);
+    expect(Object.isFrozen(current.units)).toBe(true);
+    // 当前副本：异常分项现算 —— 有一条待审批任务 ⇒ 只有「待审批」（目录在、服务没报错）
+    expect(Array.isArray(current.anomalyLabels)).toBe(true);
+    expect(current.anomalyLabels).toEqual(['待审批']);
+    expect(current).toMatchObject({ instanceId: 'wsp_a', hasAnomaly: true, activeTaskCount: 4, queuedTaskCount: 2 });
+    // 非当前副本、缓存摘要只有汇总位 hasAnomaly ⇒ 两项都是 null（未知）：不是空数组，也不拿汇总位编分项
+    expect(cached).toMatchObject({ instanceId: 'wsp_b', hasAnomaly: true, units: null, anomalyLabels: null });
+    // 连缓存摘要都没有的副本 ⇒ 同样 null
+    expect(unknown).toMatchObject({ instanceId: 'wsp_c', hasAnomaly: null, units: null, anomalyLabels: null });
+  });
+
   test('已收到的空项目清单原样派生为空数组', () => {
     const syncs: number[] = [];
     const bridge = createWorldBridge({
