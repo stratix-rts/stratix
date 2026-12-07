@@ -29,6 +29,16 @@
  *   运行时**只**采纳它返回的 `error{code:'rate_limited'}`；返回 null / 其它事件 / 抛错 / 超时
  *   ⇒ 一律回落到既有的 `nonzero_exit`（**不编造**结论）。
  *
+ * 重试通知诊断（@since mission_1796622577507_9）：adapter 可选地提供 `isRetryNotice(line)` + `diagnoseRetry(line, context)`
+ *   —— **jsonl 模式**下，每个非空 stdout 行进 `parseLine` **之前**先问 `isRetryNotice`：判真的行给 `diagnoseRetry`
+ *   一次**有界**机会（同一个 `FAILURE_DIAGNOSIS_TIMEOUT_MS`）去 CLI 自己的会话文件里取证
+ *   （真机事实：Claude Code 的 `api_retry` 通知只带 `error:"rate_limit"`，配额文案只在它的会话转写里）。
+ *   运行时**只**采纳 `error{code:'rate_limited', rateLimitKind:'quota_exhausted'}`：采纳后它即终局
+ *   （立刻杀树 —— 额度耗尽时不许无意义重试烧额度，**通常在头一两条重试通知内收尾**；
+ *   转写的写入可能略晚于 stdout 通知，首条取不到就等下一条）。
+ *   返回 null / 其它 / transient / 抛错 / 超时 ⇒ **什么都不做**，该行照旧交给 `parseLine`
+ *   （瞬态照旧让 CLI 自己重试 —— task_278 的口径不变）。非 jsonl 模式没有逐行通知 ⇒ 不调用。
+ *
  * env 组装（@since v3.44，task_090）：spawn options 的 env 字段在这里**统一拼一次**
  *   （spawn-env.ts）—— STRATIX_CLI_ENV > 主进程代理类变量透传 > 调用方逐次 env。
  *   why 在这层：这是唯一「所有 CLI 都会经过」的 spawn 口，各 adapter 零改动。
@@ -47,6 +57,7 @@ import {
   stderrTail,
   type CliAdapter,
   type CliFailureContext,
+  type CliRetryContext,
   type CliTransport,
   type CwdProvider,
   type ProcessFactory,
@@ -76,6 +87,9 @@ export const KILL_ESCALATION_DELAY_MS = 2000;
  *
  * why 默认 2s：够读完一个会话目录的 `state.json` 与日志尾巴；
  *   又不至于让一次失败多等好几秒（失败路径本来就常被运维盯着）。
+ *
+ * @since mission_1796622577507_9：**重试通知诊断**（`diagnoseRetry`）**共用**这一个上界 ——
+ *   它发生在 stdout 泵里（任务还在跑），更没有理由等更久。
  */
 export const FAILURE_DIAGNOSIS_TIMEOUT_MS = 2000;
 
@@ -102,6 +116,7 @@ export interface CliTransportDeps {
   /**
    * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
    * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
+   * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
    */
   readonly failureDiagnosisTimeoutMs?: number;
 }
@@ -358,6 +373,23 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         for await (const line of handle.stdout) {
           if (line.trim().length === 0) continue;
           noteOutputActivity();
+          // —— 重试通知诊断（@since mission_1796622577507_9）——
+          //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
+          //   采纳的只可能是 error{rate_limited, quota_exhausted} ⇒ 与结构化限流同一条终局路径
+          //   （pumpEvents：杀树 + 这条 error 即终态）；没采纳 ⇒ 这一行的行为与改动前逐字相同。
+          if (isRetryNotice(adapter, line, logger)) {
+            const diagnosed = await diagnoseRetry(
+              adapter,
+              line,
+              { cwd: spawnCwd, spawnOptions: effective, startedAt },
+              diagnosisTimeoutMs,
+              logger
+            );
+            if (diagnosed) {
+              for (const event of pumpEvents([diagnosed])) yield event;
+              if (rateLimited) break; // 已杀树：不再往下读剩余输出
+            }
+          }
           const events = safeParse(adapter, line, logger);
           for (const event of pumpEvents(events)) yield event;
           if (rateLimited) break; // 已杀树：不再往下读剩余输出
@@ -528,6 +560,9 @@ const DIAGNOSIS_TIMED_OUT = Symbol('diagnosis-timed-out');
  * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
  *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
  *   到点后那个 Promise 仍在后台跑，但它已经不影响本轮收尾了。
+ *
+ * @since mission_1796622577507_9：有界等待的那段抽成 {@link settleDiagnosis}，与重试诊断共用 ——
+ *   本函数的对外行为与日志措辞**逐字不变**。
  */
 async function diagnoseFailure(
   adapter: CliAdapter,
@@ -535,9 +570,38 @@ async function diagnoseFailure(
   timeoutMs: number,
   logger: (line: string) => void
 ): Promise<TransportEvent | null> {
+  return settleDiagnosis(() => adapter.diagnoseFailure?.(context), timeoutMs, adapter.kind, '失败诊断', logger);
+}
+
+/**
+ * 诊断钩子的**有界等待**（@since task_253；@since mission_1796622577507_9 自 `diagnoseFailure` 抽出，
+ *   失败诊断与重试诊断**共用这一份**）—— 绝不抛出。
+ *
+ * 口径：
+ *   - 钩子没提供（`start()` 返回 undefined）⇒ null；
+ *   - 钩子**正常返回** ⇒ 原样交回（事件 / null 都是；采不采纳由调用方定）；
+ *   - 钩子**抛错**（同步抛 / reject）⇒ 一行「<label>失败：…」+ null；
+ *   - **真等到点** ⇒ 一行「<label>超时（Nms），按未诊断出处理」+ null。
+ *   日志措辞：失败诊断是「失败诊断超时 / 失败诊断失败」，重试诊断是「重试诊断超时 / 重试诊断失败」。
+ *
+ * 日志口径（R2 修）：**只有真等到点**才打「超时」；
+ *   钩子正常返回 null（= 没找到证据）**不打任何日志** ——
+ *   日志是在陈述事实，不能把「没证据」说成「超时」（否则运维会以为文件系统卡住了）。
+ *
+ * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
+ *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
+ *   到点后那个 Promise 仍在后台跑，但它已经不影响本轮收尾了。
+ */
+async function settleDiagnosis(
+  start: () => Promise<TransportEvent | null> | undefined,
+  timeoutMs: number,
+  kind: CliAdapter['kind'],
+  label: '失败诊断' | '重试诊断',
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const pending = adapter.diagnoseFailure?.(context);
+    const pending = start();
     if (!pending) return null;
     const timeout = new Promise<typeof DIAGNOSIS_TIMED_OUT>((resolve) => {
       timer = setTimeout(() => resolve(DIAGNOSIS_TIMED_OUT), timeoutMs);
@@ -545,18 +609,60 @@ async function diagnoseFailure(
     // race 的两个分支都已挂了处理器 ⇒ 迟到的 reject 不会变成 unhandledRejection。
     const result = await Promise.race([pending, timeout]);
     if (result === DIAGNOSIS_TIMED_OUT) {
-      logger(`[cli-transport] ${adapter.kind} 失败诊断超时（${timeoutMs}ms），按未诊断出处理`);
+      logger(`[cli-transport] ${kind} ${label}超时（${timeoutMs}ms），按未诊断出处理`);
       return null;
     }
     // 钩子正常返回 null = 没找到证据（常态）⇒ 静默返回，不谎报「超时」。
     if (result === null) return null;
     return result;
   } catch (error) {
-    logger(`[cli-transport] ${adapter.kind} 失败诊断失败：${describe(error)}`);
+    logger(`[cli-transport] ${kind} ${label}失败：${describe(error)}`);
     return null;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/**
+ * 这一行 stdout 是不是「上游重试通知」（@since mission_1796622577507_9）。
+ * 口径：adapter 没提供 `diagnoseRetry` ⇒ 恒 false（没有诊断钩子就不必识别）；
+ *   `isRetryNotice` **抛错 ⇒ 当 false** 并记一行日志（识别失败不许让整轮对话失败）。
+ */
+function isRetryNotice(adapter: CliAdapter, line: string, logger: (line: string) => void): boolean {
+  if (adapter.diagnoseRetry === undefined || adapter.isRetryNotice === undefined) return false;
+  try {
+    return adapter.isRetryNotice(line) === true;
+  } catch (error) {
+    logger(`[cli-transport] ${adapter.kind} 重试通知识别失败：${describe(error)}`);
+    return false;
+  }
+}
+
+/**
+ * 调 adapter 的**重试通知诊断**钩子（@since mission_1796622577507_9）——
+ * 有界等待（共用 {@link settleDiagnosis}）+ 绝不抛出 + **只采纳配额耗尽**。
+ *
+ * 口径：
+ *   - 返回值是 `error` 且 `code === 'rate_limited'` 且 `rateLimitKind === 'quota_exhausted'` ⇒ 交回（它就是终局）；
+ *   - 其它一切（含 `transient` / 别的事件 / null / 抛错 / 超时）⇒ null ⇒ 调用方什么都不做，
+ *     该行照旧交给 `parseLine`（瞬态照旧让 CLI 自己重试 —— task_278 的口径不变，**不编造**结论）。
+ */
+async function diagnoseRetry(
+  adapter: CliAdapter,
+  line: string,
+  context: CliRetryContext,
+  timeoutMs: number,
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
+  const settled = await settleDiagnosis(
+    () => adapter.diagnoseRetry?.(line, context),
+    timeoutMs,
+    adapter.kind,
+    '重试诊断',
+    logger
+  );
+  if (settled === null || settled.type !== 'error' || settled.code !== 'rate_limited') return null;
+  return settled.rateLimitKind === 'quota_exhausted' ? settled : null;
 }
 
 /**

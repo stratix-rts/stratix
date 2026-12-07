@@ -8,12 +8,17 @@
  * 禁止事项：
  *   1. 在这里 spawn 进程 —— 本文件是**纯函数**（拼参数 + 解析一行），进程生命周期归 runtime.ts；
  *   2. 把 claude 私有字段名漏进公共事件类型 —— 只上送 message / tool_use / tool_result / session / error；
- *   3. 在 adapter 里记状态 —— 解析是纯函数，状态在 runtime。
+ *   3. 在 adapter 里记状态 —— 解析是纯函数，状态在 runtime；
+ *   4. 自己做文件 IO —— 取证读的是 Claude Code 的会话转写，IO 只在 cli-transport/claude-transcript.ts 这一个读口里，
+ *      本文件只经 diagnoseRetry 钩子在它背后调用（@since mission_1796622577507_9；口径同 kimi 的 kimi-session-log.ts）。
  *
  * stream-json 事件形状（claude --print --output-format stream-json）：
  *   {"type":"system","subtype":"init","session_id":"<uuid>",...}
  *   {"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":429,"error":"rate_limit",...}
- *     ↑ **重试通知，不是终局失败**（@since task_278）：不上送任何事件，CLI 自己重试（见 isApiRetryPending）
+ *     ↑ **重试通知，不是终局失败**（@since task_278）：不上送任何事件，CLI 自己重试（见 isApiRetryPending）；
+ *       **但会触发一次补充取证**（@since mission_1796622577507_9）：运行时先问 isRetryNotice、再调 diagnoseRetry，
+ *       去 Claude Code 的会话转写里取最近一条 system/api_error（配额文案只在那里）——
+ *       配额耗尽 ⇒ 头一两条重试通知内即终局 error{rate_limited, quota_exhausted}；瞬态 / 取不到 ⇒ 照旧让 CLI 重试。
  *   {"type":"assistant","message":{"content":[{"type":"text","text":"..."},{"type":"tool_use","id":"t1","name":"Bash","input":{...}}]}}
  *   {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}
  *   {"type":"result","subtype":"success","is_error":false,"result":"...","session_id":"<uuid>"}
@@ -21,6 +26,11 @@
  * @since v3.8（task_023）
  */
 
+import {
+  readLatestClaudeApiError,
+  resolveClaudeConfigDir,
+  type ClaudeApiErrorRecord,
+} from '../claude-transcript';
 import {
   classifyRateLimitKind,
   hasQuotaStructuredEvidence,
@@ -32,6 +42,7 @@ import {
   buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
+  type CliRetryContext,
   type RateLimitKind,
   type SpawnOptions,
   type TransportEvent,
@@ -380,6 +391,78 @@ function rateLimitEvent(signal: RateLimitSignal): TransportEvent {
   };
 }
 
+// ============================================================================
+// 重试通知的补充取证（@since mission_1796622577507_9）
+// ============================================================================
+
+/**
+ * stdout 行是不是 Claude Code 的上游重试通知（`system/api_retry`）—— **纯函数、同步、零 IO**。
+ *
+ * 口径：快路径 `line.includes('"api_retry"')`，再 JSON 解析判 `type === 'system' && subtype === 'api_retry'`；
+ *   解析不了 / 形状不符 ⇒ false。
+ * **不看重试是否耗尽**：每条重试通知都取一次证 —— 耗尽的那条按既有口径只判得出 transient，
+ *   转写里的原文若说是配额耗尽，以原文为准（更准）。
+ */
+export function isClaudeRetryNotice(line: string): boolean {
+  if (!line.includes('"api_retry"')) return false;
+  const event = tryParseJson(line);
+  if (!event) return false;
+  return asString(event.type) === 'system' && asString(event.subtype) === 'api_retry';
+}
+
+/**
+ * 把「重试通知 + 转写里最近一条 api_error」翻译成事件（@since mission_1796622577507_9）—— **纯函数**。
+ *
+ * ============ 判据（宁窄勿宽）============
+ *   - 两条必须说的是**同一个会话**（通知的 `session_id` === api_error 行的 `sessionId`），否则 null；
+ *   - api_error 行交给**唯一入口** {@link detectRateLimit}：不是限流（null）⇒ null；
+ *   - 分类 ≠ `quota_exhausted`（瞬态）⇒ null —— 瞬态照旧让 CLI 自己重试（task_278），不拦。
+ *   只有配额耗尽才产 {@link rateLimitEvent} —— 与终局 api_error 同一个事件形状（message / evidence / rateLimitKind），
+ *   分类仍只走 `classifyRateLimitKind`（不另写一套正则）。
+ */
+export function claudeRetryNoticeToRateLimitEvent(
+  notice: Record<string, unknown>,
+  apiError: ClaudeApiErrorRecord
+): TransportEvent | null {
+  const noticeSessionId = asString(notice.session_id);
+  if (noticeSessionId === null || noticeSessionId !== apiError.record.sessionId) return null;
+  const signal = detectRateLimit(apiError.record);
+  if (signal === null || signal.kind !== 'quota_exhausted') return null;
+  return rateLimitEvent(signal);
+}
+
+/**
+ * **重试通知诊断**（@since mission_1796622577507_9）：读 Claude Code 自己的会话转写 → 配额耗尽事件。
+ *
+ * 口径：
+ *   1. 从通知行取 `session_id`（缺失 / 不是 JSON ⇒ null —— 没有会话 id 就定位不到转写）；
+ *   2. 去 `claude-transcript.ts` 的读口取**本会话、本轮内**最近一条 `system/api_error`（取不到 ⇒ null）；
+ *      配置根 = 显式入参（单测）> 子进程环境 `CLAUDE_CONFIG_DIR` > 主进程环境 > `~/.claude`；
+ *   3. 交给 {@link claudeRetryNoticeToRateLimitEvent}：只有 `quota_exhausted` 才成事件；
+ *   4. 整个函数**不抛**（try/catch ⇒ null）—— 取证失败 ⇒ 照旧让 CLI 自己重试，不许把整轮任务带崩。
+ */
+export async function diagnoseClaudeRetry(
+  line: string,
+  context: CliRetryContext,
+  claudeConfigDir?: string
+): Promise<TransportEvent | null> {
+  try {
+    const notice = tryParseJson(line);
+    const sessionId = notice === null ? null : asString(notice.session_id);
+    if (notice === null || sessionId === null) return null;
+    const apiError = readLatestClaudeApiError({
+      configDir: resolveClaudeConfigDir({ explicit: claudeConfigDir, env: context.spawnOptions.env }),
+      cwd: context.cwd,
+      sessionId,
+      sinceMs: context.startedAt,
+    });
+    if (apiError === null) return null;
+    return claudeRetryNoticeToRateLimitEvent(notice, apiError);
+  } catch {
+    return null; // 取证是锦上添花：读不到 / 解析不了 ⇒ 照旧让 CLI 自己重试。
+  }
+}
+
 export interface ClaudeAdapterOptions {
   /** 权限模式；缺省 bypassPermissions（见上）。 */
   readonly permissionMode?: ClaudePermissionMode;
@@ -389,6 +472,13 @@ export interface ClaudeAdapterOptions {
    * （AGENT-MATRIX T1 备注：规避代理模型下的窗口长度告警）。
    */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * Claude Code 配置根目录（@since mission_1796622577507_9）—— 重试通知诊断时去
+   * `<配置根>/projects/<项目目录>/<session_id>.jsonl` 取证。
+   * **只给单测注入临时目录用**；缺省走 `resolveClaudeConfigDir`
+   * （子进程环境 `CLAUDE_CONFIG_DIR` > 主进程环境 > `~/.claude`）。
+   */
+  readonly claudeConfigDir?: string;
 }
 
 /** 解析一行 stream-json。 */
@@ -529,7 +619,7 @@ function stringifyContent(content: unknown): string | undefined {
 
 /**
  * 造 Claude adapter。
- * @param options 权限模式 / 追加环境变量
+ * @param options 权限模式 / 追加环境变量 / 配置根目录（仅单测注入）
  */
 export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdapter {
   const permissionMode = options.permissionMode ?? 'bypassPermissions';
@@ -566,6 +656,12 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
       return args;
     },
     parseLine: parseClaudeLine,
+    /**
+     * 重试通知诊断（@since mission_1796622577507_9）：`api_retry` 通知的配额文案只在 Claude Code 的会话转写里
+     * ⇒ 这里去读转写取证。运行时只采纳 `error{rate_limited, quota_exhausted}`；瞬态 / 取不到 ⇒ null（CLI 照旧重试）。
+     */
+    isRetryNotice: isClaudeRetryNotice,
+    diagnoseRetry: (line, context) => diagnoseClaudeRetry(line, context, options.claudeConfigDir),
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       return { ...spawnOptions, env: { ...extraEnv, ...(spawnOptions.env ?? {}) } };
     },

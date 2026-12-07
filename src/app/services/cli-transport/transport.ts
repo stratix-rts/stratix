@@ -404,6 +404,30 @@ export interface CliFailureContext {
 }
 
 // ============================================================================
+// 重试通知诊断（@since mission_1796622577507_9）
+// ============================================================================
+
+/**
+ * 重试通知诊断的**上下文**（@since mission_1796622577507_9）—— 传给 adapter 可选钩子 `diagnoseRetry`。
+ *
+ * why 需要它（真机事实，2026-12-07 13:39–13:42 事故 task_1796621977875_10）：
+ *   Claude Code 的 stdout `system/api_retry` 重试通知只带 `error_status:429` + `error:"rate_limit"`，
+ *   **配额文案只在它自己的会话转写里** ⇒ 诊断方要知道「子进程实际在哪儿跑」（定位项目目录）、
+ *   「这次跑的是哪条命令 / 什么环境」（`CLAUDE_CONFIG_DIR`）与「这一轮何时开始」（不冒领上一轮的旧失败）。
+ *
+ * 口径：与 {@link CliFailureContext} 同一形态的**诊断**上下文，不是「又一份 spawn 入参」——
+ *   `cwd` 是子进程**实际**拿到的工作目录，`spawnOptions` 是 prepare **之后**那份生效的入参。
+ */
+export interface CliRetryContext {
+  /** 子进程实际工作目录（undefined = 继承了本进程 cwd）。 */
+  readonly cwd: string | undefined;
+  /** prepare 之后生效的入参。 */
+  readonly spawnOptions: SpawnOptions;
+  /** 拉起子进程前一刻的时间戳（ms，Date.now()）。 */
+  readonly startedAt: number;
+}
+
+// ============================================================================
 // 子进程端口（注入点）
 // ============================================================================
 
@@ -535,6 +559,44 @@ export interface CliAdapter {
    *   而失败诊断是**一次性**、**失败时才发生**的事 ⇒ 单独一个钩子最省。
    */
   diagnoseFailure?(context: CliFailureContext): Promise<TransportEvent | null>;
+  /**
+   * 这一行 stdout 是不是「上游重试通知」（@since mission_1796622577507_9）—— **纯函数、同步、零 IO**。
+   *
+   * ============ 何时被调用 ============
+   *   只在 **jsonl 模式**、每个**非空** stdout 行进入 `parseLine` **之前**被调用，且**仅当** adapter 同时提供了
+   *   {@link CliAdapter.diagnoseRetry}（没有诊断钩子就不必识别）；**每行至多调用一次**。
+   *   非 jsonl 模式（text / json 整段收，没有逐行通知）⇒ **不调用**。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   `true` ⇒ runtime 就这一行调用一次 {@link CliAdapter.diagnoseRetry}；
+   *   `false` ⇒ 这一行照旧**只**走 `parseLine`。
+   *   **抛错按 false 处理**（runtime 包住并记一行日志）—— 识别失败不许让整轮对话失败。
+   *
+   * ============ IO 边界 ============
+   *   零 IO：只许看这一行文本本身（快路径 + JSON 解析）；读文件只许出现在 `diagnoseRetry` 背后。
+   */
+  isRetryNotice?(line: string): boolean;
+  /**
+   * **重试通知的补充取证**（@since mission_1796622577507_9）—— 与 `diagnoseFailure` 并列的**文件 IO 口**。
+   *
+   * ============ 何时被调用 ============
+   *   只对 {@link CliAdapter.isRetryNotice} 判真的 stdout 行、**每行至多调用一次**，
+   *   在该行进入 `parseLine` **之前**；等待**有界**（与 `diagnoseFailure` 同一个上界，默认 2s）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   运行时**只**采纳 `type:'error'` 且 `code:'rate_limited'` 且 `rateLimitKind:'quota_exhausted'` 的返回值 ——
+   *   采纳后它就是**终局**（runtime 立刻杀树，**取代** `parseLine` 对这一行的结果；不再补 done / 不再补 error）。
+   *   返回 `null` / 其它事件 / `transient` / 抛错 / 超时 ⇒ **什么都不做**：该行照旧交给 `parseLine`
+   *   （行为逐字不变 —— 本可自愈的重试不许被误杀，见 task_278）。
+   *
+   * ============ IO 边界（为什么单独开这个口子）============
+   *   与 `diagnoseFailure` 同一口径：纯解析留在 `parseLine` / `isRetryNotice`；
+   *   **文件 IO 只允许出现在这个钩子背后**（例：Claude Code 会话转写的读口见
+   *   cli-transport/claude-transcript.ts），读到的内容在这里被翻译成**公共事件词汇表**里的事件。
+   *   why 值得单开一个口子：配额文案不在 stdout 上（只有 `error:"rate_limit"`），
+   *   不去转写里取证就只能判成 transient（熔断只冷却 60 秒 ⇒ 额度没了还继续撞）。
+   */
+  diagnoseRetry?(line: string, context: CliRetryContext): Promise<TransportEvent | null>;
   /**
    * spawn 前的一次性准备（如 opencode 探测 serve 端口，决定要不要 --attach；
    * openclaw 首发生成 uuid 会话 id —— task_055）。
