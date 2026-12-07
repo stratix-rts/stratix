@@ -58,6 +58,7 @@ import { mountModalShell, type OcclusionController } from '../layers/occlusion';
 //   （示例会话 / 日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
 //   走这张动作表登记；注销随本屏卸载（全局单例 —— 留着会变成「永远可用但点了没反应」的幽灵）。
 import { registerAppAction } from '../lib/app-actions';
+import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
 import type { StratSessionPanelElement } from '../panels/session-panel';
@@ -233,6 +234,11 @@ export interface MainScreenOptions {
   readonly onReplayOnboardingTour?: () => void;
   /** RTS 顶栏统一搜索；组合根注入 world 的项目总览只读投影与统一焦点协调器。 */
   readonly focusSearch?: MainScreenFocusSearchOptions;
+  /**
+   * 副驾工具栏端口（@since task_222）：主画布底栏成为副驾入口（收件人徽标 + driver 徽标 + 回执浮层）。
+   * 缺省 / null = 底栏**不是**副驾入口 —— DOM / 占位文案 / 提交语义 / 样式与 task_222 之前逐字相同。
+   */
+  readonly copilot?: CopilotToolbarPort | null;
 }
 
 /** 工厂：构造 main-screen 句柄；接受一个已建好的 bus-adapter（依赖注入）。 */
@@ -343,6 +349,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         sessionHistory: options.sessionHistory,
         replayController: options.replay?.controller ?? null,
         gateway: options.gateway,
+        copilot: options.copilot ?? null,
       });
       sessionPanelEl = panelMounts.sessionPanelEl;
 

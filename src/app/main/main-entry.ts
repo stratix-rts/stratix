@@ -109,6 +109,7 @@ import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
+import { DEFAULT_TASK_DRIVER } from '../../core/task/driver';
 import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type ProjectInstanceId, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
@@ -187,6 +188,8 @@ import { createOcclusionController } from '../../hud/layers/occlusion';
 //   （建档向导 / 回放控制器 / 快捷键帮助浮层）—— 它们不落总线契约，走这张动作表登记。
 import { registerAppAction } from '../../hud/lib/app-actions';
 import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
+// 副驾工具栏端口契约（@since task_222）：底栏成为副驾入口；实现由本组合根用 atlasPort / gatewayLink / copilotAgents 拼。
+import type { CopilotToolbarPort } from '../../hud/panels/copilot-toolbar-model';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
 import { mountAtlasScreen, ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/screens/atlas-screen';
@@ -819,6 +822,27 @@ async function boot(): Promise<void> {
     baseUrl: serviceBaseUrl,
     ...(atlasPicker ? { selectDirectory: atlasPicker } : {}),
   });
+  // 副驾工具栏端口（@since task_222）：主画布底栏成为副驾入口（收件人徽标 + driver 徽标 + 回执浮层）。
+  //   submit / drivers / reclaim 转调 AtlasScreenPort 上的**可选**方法 —— 缺哪个就让对应方法 reject / 返回空，
+  //   不在构造期抛（端口形状不全 ≠ 应用起不来；底栏按读数如实降级，不假装能派）。
+  //   agentKind 转调设置里的副驾选择；gatewayState 与顶栏横幅读同一份三级态。
+  const copilotToolbar: CopilotToolbarPort = {
+    submit: (prompt, confirmationId) => {
+      const submitCopilot = atlasPort.submitCopilot;
+      if (!submitCopilot) return Promise.reject(new Error('副驾服务未连接：这台 service 没有副驾提交口'));
+      return submitCopilot(prompt, confirmationId);
+    },
+    drivers: () => (atlasPort.readDrivers ? atlasPort.readDrivers() : Promise.resolve([])),
+    reclaim: (instanceId) => {
+      const claimDriver = atlasPort.claimDriver;
+      if (!claimDriver) return Promise.reject(new Error('驱动者服务未连接：这台 service 没有收回口'));
+      return claimDriver(instanceId, DEFAULT_TASK_DRIVER).then((result) => {
+        if (!result.ok) throw new Error(result.error ?? '收回副驾控制权失败');
+      });
+    },
+    agentKind: async () => (await copilotAgents.get()).agentKind,
+    gatewayState: () => gatewayLink.state,
+  };
   const unbindAtlasAgentMove = bindAtlasAgentMoveCommands(
     atlasPort,
     (message) => window.confirm(message),
@@ -990,6 +1014,8 @@ async function boot(): Promise<void> {
     // world-sync 视图存活性（@since task_237）：顶栏下方的状态条 ——
     //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
     worldSync: worldSyncStatus,
+    // 副驾工具栏（@since task_222）：主画布底栏成为副驾入口；端口在上面用 atlasPort / gatewayLink / copilotAgents 拼好。
+    copilot: copilotToolbar,
     focusSearch: {
       projectOverview: (state) => projectOverviewItems(state),
       onNavigate: (target) => worldFocusNavigation.focus(target),
