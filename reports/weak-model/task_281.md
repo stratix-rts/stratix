@@ -176,3 +176,14 @@ git status --porcelain
 - 未 push、未开 PR、未 merge / rebase / amend；只在 `autopilot/task-281-history-tasks-count` 分支上提交**一个** commit（message 含 `task_281`）。
 - 未改依赖 / lockfile；未写主检出与 `.long-run-agent`；未碰 `packages/task-engine/**`；未碰渲染进程侧判定 `src/app/main/onboarding-tour-launch.ts`。
 - 性能口径：计数口是**一条 SQL COUNT**（持久层读口），不随世界态内存集合增长，也不把整库读进内存；读口在 `GET/PUT /onboarding` 触发，单次调用一次 COUNT。
+
+---
+
+## 父会话复核（寻迹，2026-12-07 11:36–11:42）
+
+- 结论：**R1 一次通过**。质量返修 0 轮、越界 0 次（Stratix 写范围审计 `passed`、`violations: []`，10 个改动文件全在 12 条写范围路径内）、人工介入 0 次。通道 Claude Code（worker 自报 `MiniMax-M3.1-Flash`）。派单 11:20:58 → 终态 11:34:59，约 14 分钟。
+- Stratix 门禁实测（G2，专用实例 db7b0e85）：四条验收命令退出码全 0；写范围审计通过。
+- 父会话实跑（集成分支 `autopilot/task-281-history-tasks-count-final` = `origin/master db7b0e85` + 单提交 `fd274cc0`）：三段 typecheck 0；eslint 五个源码文件 0 problems；受影响 + 架构铁律 8 套 **63/63**；`git diff --check` 0；**全量 jest：490 套通过（1 套既有 skip）、7781 条通过、19 条既有 skip、0 失败**（比上一版多 5 条，全部是本单新增）。
+- 合同核对：A（`countTerminalTasks(db, scope)` 一条 `SELECT COUNT(*)`，副本范围沿用 `instanceScopeCondition`）✓；B（`countTerminal(): Promise<number | null>`，读抛错回 null；接口成员可选，没有为此改任何夹具）✓；C（注入处不再数 `service.store.getState().tasks`；路由计数口放宽为可同步可异步并 `await`；`core/preferences.ts` 只改一句注释；渲染进程侧判定一行未动）✓；D（路由 / DAO / 结果服务三层共 5 条新用例，既有断言 0 改动）✓。
+- 一处比合同更简的地方已核实：合同写「`taskResults` 不存在时保持不注入 ⇒ null」，实际 `index.ts:329` 的 `taskResults` 是无条件构造的常量，注入点（约 416 行）拿得到 ⇒ worker 去掉旧的条件展开是对的，不是漏做。
+- **未验证项（如实）**：worker 没碰运行实例。父会话在专用实例重启到含本提交的 master 后做真机对照（重启前 / 重启后各读一次 `GET /api/preferences/onboarding` 原文，回填 PR 评论）。
