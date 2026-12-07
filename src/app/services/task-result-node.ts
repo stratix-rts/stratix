@@ -23,6 +23,7 @@ import {
   type TaskPageCursor,
 } from './persistence/task-record-dao';
 import { parseTaskArtifacts, parseTaskArtifactsJson } from './task-artifacts';
+import type { TaskDeliveryAudit } from './task-delivery';
 import { readTaskDeliveryAudit } from './task-delivery-node';
 import {
   EMPTY_TASK_RESULT_CHANGES,
@@ -31,6 +32,7 @@ import {
   type TaskResultChanges,
   type TaskResultEnvelope,
   type TaskResultFile,
+  type TaskResultG2,
   type TaskResultRelation,
   type TaskResultListPage,
   type TaskResultSegment,
@@ -236,6 +238,24 @@ function decodeCursor(raw: string, view: string, instanceId: string | undefined,
   return { activityAt: cursor.a, id: cursor.t };
 }
 
+/**
+ * 交付审计 → 信封里的 g2 段（@since task_279：g2 与 postMortem 共用这一份投影）。
+ *
+ * why 抽出来：验尸门禁的审计与 G2 的审计**同形**（同一份执行器写出来的），
+ *   两处各抄一遍字段映射 ⇒ 以后加字段必漏一处 ⇒ 信封两段悄悄漂移。
+ */
+function projectDeliveryAudit(audit: TaskDeliveryAudit): TaskResultG2 {
+  return {
+    status: audit.status,
+    failureCode: audit.failureCode,
+    baseCommit: audit.baseCommit,
+    headCommit: audit.headCommit,
+    changes: audit.changes,
+    verification: audit.verification,
+    auditPath: audit.auditPath,
+  };
+}
+
 export function createNodeTaskResultService(options: NodeTaskResultServiceOptions): TaskResultService {
   const record = (taskId: string): PersistedTaskRecord | null => {
     const persisted = loadTaskById(options.db, taskId);
@@ -276,6 +296,16 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
     const registryDelivery = entry?.deliveryAudit ?? null;
     const deliveryAudit = registryDelivery
       ? await readTaskDeliveryAudit(registryDelivery.auditPath) ?? registryDelivery
+      : null;
+    // 验尸门禁（@since task_279）：失败任务对**现场保存提交**跑的同一份门禁，读它的审计文件。
+    //   与 g2 分开读：G2 没跑 ⇒ g2 仍是 null（验尸不许冒充 G2）。
+    //   批量视图与单条读口**同形**（task_267 契约：除 goalPrompt 外逐字段一致）⇒ 不再分叉投影。
+    //   IO 有界：post-mortem.json 只可能出现在**失败**任务上 ⇒ 只在 failed 上读这个文件；
+    //   其它状态直接 null（一页最多 100 条，不对每条都白读一次）。
+    const postMortemAudit = task.status === 'failed'
+      ? await readTaskDeliveryAudit(
+        path.join(options.dataDir, 'task-artifacts', task.id, 'post-mortem.json'),
+      )
       : null;
     const workspace = await workspaceChanges(entry, task);
     const rescueDir = await existingPath(entry?.artifactDirectory ?? null);
@@ -343,15 +373,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
         violations: deliveryAudit.writeScope.violations,
         auditPath: deliveryAudit.auditPath,
       } : null,
-      g2: deliveryAudit ? {
-        status: deliveryAudit.status,
-        failureCode: deliveryAudit.failureCode,
-        baseCommit: deliveryAudit.baseCommit,
-        headCommit: deliveryAudit.headCommit,
-        changes: deliveryAudit.changes,
-        verification: deliveryAudit.verification,
-        auditPath: deliveryAudit.auditPath,
-      } : null,
+      g2: deliveryAudit ? projectDeliveryAudit(deliveryAudit) : null,
+      // 验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。
+      //   **恒有**这个键（批量视图也带）：task_267 契约要求列表与单条除 goalPrompt 外逐字段一致。
+      postMortem: postMortemAudit ? projectDeliveryAudit(postMortemAudit) : null,
       artifacts: { reportPath, rescueDir, diffPath, sessionLogPath },
       dependsOn: related.relation.dependsOn,
       blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,

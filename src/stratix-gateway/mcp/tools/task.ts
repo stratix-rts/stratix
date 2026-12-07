@@ -594,7 +594,7 @@ function taskResults(host: McpHost) {
 
 export const taskResultTool: ToolSpec = {
   name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
-  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。',
+  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
   inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'], additionalProperties: false },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   handler: async (args, host) => {

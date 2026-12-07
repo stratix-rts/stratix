@@ -13,7 +13,7 @@ import type { TaskDeliveryContract } from '../../core/types';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
-import { createNodeTaskDeliveryReviewer } from './task-delivery-node';
+import { createNodeTaskDeliveryReviewer, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
   TaskWorkspaceLease,
@@ -30,7 +30,19 @@ export interface NodeTaskWorkspaceLifecycleOptions {
   readonly logger?: (line: string) => void;
   readonly gitTimeoutMs?: number;
   readonly maxBuffer?: number;
+  /**
+   * 交付复核执行器（@since task_279，可选）：缺省走 `createNodeTaskDeliveryReviewer(...)`。
+   *
+   * why 可注入：G2 与验尸门禁**共用同一个执行器**（不复制第二份命令执行器）——
+   *   注入一个 spy 就能证明两条门禁调的是同一个函数（只换 auditPath）。
+   */
+  readonly reviewDelivery?: NodeTaskDeliveryReviewer;
 }
+
+/** G2 / 验尸门禁共用的交付复核执行器（= `createNodeTaskDeliveryReviewer()` 的返回值形状）。 */
+export type NodeTaskDeliveryReviewer = (
+  input: NodeTaskDeliveryReviewInput
+) => Promise<TaskDeliveryReview>;
 
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
@@ -174,7 +186,7 @@ export function createNodeTaskWorkspaceLifecycle(
     timeoutMs: options.gitTimeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
     maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
   };
-  const reviewDelivery = createNodeTaskDeliveryReviewer({
+  const reviewDelivery = options.reviewDelivery ?? createNodeTaskDeliveryReviewer({
     ...(options.maxBuffer !== undefined ? { maxBuffer: options.maxBuffer } : {}),
   });
   // 同一执行环内的 registry read-modify-write 串行；agent 执行本身仍跨角色并行。
@@ -262,6 +274,7 @@ export function createNodeTaskWorkspaceLifecycle(
     let current = entry;
     let review: Promise<TaskDeliveryReview | null> | null = null;
     let settlement: Promise<TaskWorkspaceSettlement> | null = null;
+    let postMortemReview: Promise<TaskDeliveryReview | null> | null = null;
     const lease: TaskWorkspaceLease = {
       cwd: current.directory,
       branch: current.branch,
@@ -287,6 +300,29 @@ export function createNodeTaskWorkspaceLifecycle(
       settle: (settleInput: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement> => {
         settlement ??= mutate(() => settle(current, lease, settleInput));
         return settlement;
+      },
+      /**
+       * 验尸门禁（@since task_279）：对**已现场保存的提交**跑一遍与 G2 同一份门禁。
+       *
+       * why 与 G2 共用 `reviewDelivery`（不复制第二份执行器）：两条门禁只差 auditPath 与
+       *   审计文件落点，命令怎么跑、写范围怎么审必须只有一份实现 —— 否则两边会漂移。
+       * why 不写登记项的 deliveryAudit：那是 G2 的位置；验尸是旁路，不能冒充 G2。
+       */
+      postMortem: (): Promise<TaskDeliveryReview | null> => {
+        if (!current.delivery) return Promise.resolve(null);
+        postMortemReview ??= mutate(async () => {
+          // 工作区已回收（retain=false）⇒ 没有现场保存提交可审。
+          if (!(await pathExists(current.directory))) return null;
+          return reviewDelivery({
+            taskId: current.taskId,
+            cwd: current.directory,
+            baseCommit: current.baseCommit,
+            contract: current.delivery!,
+            auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'post-mortem.json'),
+            executionEnvironment,
+          });
+        });
+        return postMortemReview;
       },
     };
     return lease;

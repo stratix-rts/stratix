@@ -1,5 +1,6 @@
 import type {
   TaskResultEnvelope as EngineTaskResultEnvelope,
+  TaskResultG2,
   TaskResultSegment,
 } from '@stratix/task-engine';
 
@@ -22,7 +23,10 @@ export type {
   TaskResultWriteScope,
 } from '@stratix/task-engine';
 
-export type TaskResultEnvelope = EngineTaskResultEnvelope<TaskResultEvaluation>;
+export type TaskResultEnvelope = EngineTaskResultEnvelope<TaskResultEvaluation> & {
+  /** 失败后的验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。 */
+  readonly postMortem?: TaskResultG2 | null;
+};
 
 export interface TaskResultRelation {
   readonly dependsOn: readonly string[];
