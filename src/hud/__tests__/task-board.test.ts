@@ -710,6 +710,19 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
   const expandButton = (panel: StratTaskBoardElement): HTMLButtonElement | null =>
     shadow(panel).querySelector<HTMLButtonElement>('[data-action="backlog-expand"]');
 
+  /** K3：滚动盒 backlog-rows 与它下面的 backlog-foot（「展开全部」按钮的新住处）。 */
+  const boxOf = (panel: StratTaskBoardElement): HTMLElement => {
+    const box = shadow(panel).querySelector<HTMLElement>('[data-role="backlog-rows"]');
+    if (!box) throw new Error('待办区没有 backlog-rows');
+    return box;
+  };
+
+  const footOf = (panel: StratTaskBoardElement): HTMLElement => {
+    const foot = shadow(panel).querySelector<HTMLElement>('[data-role="backlog-foot"]');
+    if (!foot) throw new Error('待办区没有 backlog-foot');
+    return foot;
+  };
+
   const actionButton = (row: HTMLElement, action: string): HTMLButtonElement | null =>
     row.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
 
@@ -798,6 +811,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       expect(rows(panel)).toHaveLength(0);
       expect(expandButton(panel)).toBeNull();
       expect(noteOf(panel)).toBe('');
+      expect(footOf(panel).innerHTML).toBe('');
     };
     expectEmpty();
     // 在制与终态的编组任务不是待办：照样是空态。
@@ -806,6 +820,11 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     // 有过行之后再清空：行要收干净，不留上一份快照的行。
     push(harness, [mission('mission_k2_once')]);
     expect(rows(panel)).toHaveLength(1);
+    push(harness, []);
+    expectEmpty();
+    // K3：有过「展开全部」按钮之后再清空：foot 也要收干净，不在空态下面留一个展开按钮。
+    push(harness, Array.from({ length: 11 }, (_, index) => mission(`mission_k2_empty_fold_${String(index).padStart(2, '0')}`)));
+    expect(expandButton(panel)).not.toBeNull();
     push(harness, []);
     expectEmpty();
   });
@@ -972,10 +991,15 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(rowIds(panel)).toEqual(ten.map((item) => item.id));
     const expand = expandButton(panel);
     expect(expand).not.toBeNull();
+    // K3：按钮住在滚动盒外面的 backlog-foot 里；滚动盒里只有行（10 个子元素，没有别的节点）。
+    expect(expand!.closest('[data-role="backlog-rows"]')).toBeNull();
+    expect(expand!.parentElement?.getAttribute('data-role')).toBe('backlog-foot');
+    expect(boxOf(panel).children).toHaveLength(10);
     expect(expand!.textContent).toContain('展开全部（11）');
     expand!.click();
     expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
     expect(expandButton(panel)).toBeNull();
+    expect(footOf(panel).innerHTML).toBe('');
 
     // 再推同一份状态：仍是 11 行（展开态保持，不因重渲染而丢）。
     push(harness, eleven);
@@ -990,6 +1014,34 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     expect(countOf(panel)).toBe('11');
     // 提到 P0 的那条排到最前，折叠时也露出来。
     expect(rowIds(panel)[0]).toBe('mission_k2_fold_10');
+  });
+
+  test('展开全部按钮不在滚动盒里：盒里只有行、按钮在盒下的 backlog-foot；点开后 foot 清空，展开态保持', async () => {
+    harness = await mountHarness([]);
+    const panel = harness.panel;
+    const eleven = Array.from({ length: 11 }, (_, index) => mission(`mission_k3_fold_${String(index).padStart(2, '0')}`));
+    push(harness, eleven);
+    // 模板：backlog-foot 在同一个 <details class="backlog"> 里、排在 backlog-rows 之后（盒的下方）。
+    const box = boxOf(panel);
+    const foot = footOf(panel);
+    expect(foot.closest('details.backlog[data-role="backlog"]')).not.toBeNull();
+    expect(box.compareDocumentPosition(foot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 滚动盒里恰好 10 行，没有第 11 个节点（按钮不在盒里）。
+    expect(box.querySelectorAll('[data-role="backlog-row"]')).toHaveLength(10);
+    expect(box.children).toHaveLength(10);
+    expect(box.querySelector('button[data-action="backlog-expand"]')).toBeNull();
+    // 盒下恰好一个「展开全部（11）」。
+    expect(foot.querySelectorAll('button[data-action="backlog-expand"]')).toHaveLength(1);
+    expect(foot.children).toHaveLength(1);
+    expect(expandButton(panel)?.textContent).toContain('展开全部（11）');
+    expandButton(panel)!.click();
+    expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
+    expect(footOf(panel).innerHTML).toBe('');
+    expect(expandButton(panel)).toBeNull();
+    // 再推同一份状态：仍是 11 行（展开态保持）。
+    push(harness, eleven);
+    expect(rowIds(panel)).toEqual(eleven.map((item) => item.id));
+    expect(footOf(panel).innerHTML).toBe('');
   });
 
   test('闸门：签名没变的快照不重写 backlog-rows（0 次），待办变了才重写（1 次）', async () => {
@@ -1053,7 +1105,18 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
       .split('}')
       .filter((chunk) => chunk.includes('backlog'))
       .map((chunk) => chunk.slice(chunk.lastIndexOf('{') + 1));
-    expect(backlogRules).toHaveLength(17);
+    expect(backlogRules).toHaveLength(19);
+    // K3：待办行限高内滚 —— 盒最高 240px，超出在盒内滚（同 .detail pre, .files 的口径）。
+    const rowsAt = appended.indexOf('.backlog-rows {');
+    expect(rowsAt).toBeGreaterThan(-1);
+    const rowsBody = appended.slice(rowsAt, appended.indexOf('}', rowsAt));
+    expect(rowsBody).toContain('max-height: 240px;');
+    expect(rowsBody).toContain('overflow: auto;');
+    // K3：「展开全部」移到滚动盒下方的 .backlog-foot；说明行 / foot 为空时整体不占位。
+    expect(appended).toContain('.backlog-foot:empty { display: none; }');
+    expect(appended).toContain('.backlog-foot { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }');
+    expect(appended).toContain('.backlog-note:empty { display: none; }');
+    expect(appended).not.toContain('.backlog-expand {');
     for (const body of backlogRules) {
       expect(body).not.toMatch(/#(?:[0-9a-fA-F]{3,8})\b/);
       expect(body).not.toContain('z-index');

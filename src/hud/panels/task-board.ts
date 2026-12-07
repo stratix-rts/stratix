@@ -473,11 +473,13 @@ export function defineTaskBoard(): typeof HTMLElement {
       const count = root.querySelector<HTMLElement>('[data-role="backlog-count"]');
       const note = root.querySelector<HTMLElement>('[data-role="backlog-note"]');
       const rows = root.querySelector<HTMLElement>('[data-role="backlog-rows"]');
-      if (!count || !note || !rows) return;
+      const foot = root.querySelector<HTMLElement>('[data-role="backlog-foot"]');
+      if (!count || !note || !rows || !foot) return;
       const model = resolveMissionBacklog(this._state);
       count.textContent = String(model.total);
       if (model.total === 0) {
         rows.innerHTML = '<div class="backlog-empty" data-role="backlog-empty">没有待办的编组任务</div>';
+        foot.innerHTML = '';
         note.textContent = '';
         return;
       }
@@ -486,7 +488,10 @@ export function defineTaskBoard(): typeof HTMLElement {
       const expand = collapsed
         ? `<button type="button" class="action backlog-expand" data-action="backlog-expand" data-role="backlog-expand">展开全部（${model.total}）</button>`
         : '';
-      rows.innerHTML = visible.map((row) => renderBacklogRow(row, model)).join('') + expand;
+      // K3：滚动盒（backlog-rows，限高 240px）里只放行；「展开全部」写进盒下方的 backlog-foot，
+      // 不然它排在第 10 行后面，要先在盒内滚到底才找得到。
+      rows.innerHTML = visible.map((row) => renderBacklogRow(row, model)).join('');
+      foot.innerHTML = expand;
       note.textContent = model.atWipLimit
         ? `在制已满 ${model.inProgress}/${model.limit}：就绪的单子排在上限之外，等在制的收尾`
         : '';
@@ -596,8 +601,10 @@ export function defineTaskBoard(): typeof HTMLElement {
           .backlog { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); overflow: hidden; }
           .backlog > summary { padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
           .backlog > summary::-webkit-details-marker { display: none; }
-          .backlog-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
+          /* 待办行限高内滚（K3）：盒最高 240px（约 4 条两行式行），超出在盒内滚 —— 不然 10 行 + 展开按钮把四列整段推出槽位（同 .detail pre, .files 的口径）。 */
+          .backlog-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); max-height: 240px; overflow: auto; }
           .backlog-note { padding: var(--srf-spacing-xxs) var(--srf-spacing-sm) 0; }
+          .backlog-note:empty { display: none; }
           .backlog-empty { color: var(--srf-text-muted); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
           /* 待办行两行式：第 1 行 优先级 + 标题 + 时间，第 2 行 状态说明 + 动作 —— 320px 面板里单行放不下（同 .card--row 的取舍）。 */
           .backlog-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "priority title time" "status status actions"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
@@ -610,7 +617,9 @@ export function defineTaskBoard(): typeof HTMLElement {
           .backlog-row .backlog-time { grid-area: time; justify-self: end; }
           .backlog-row .backlog-actions { grid-area: actions; display: flex; gap: var(--srf-spacing-xxs); justify-self: end; }
           .action[data-action="backlog-cancel"] { color: var(--srf-warn); }
-          .backlog-expand { justify-self: start; }
+          /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。 */
+          .backlog-foot { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }
+          .backlog-foot:empty { display: none; }
         </style>
         <section class="panel" part="panel" aria-label="任务看板">
           <header class="head">
@@ -623,6 +632,7 @@ export function defineTaskBoard(): typeof HTMLElement {
             <summary><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span></summary>
             <div class="backlog-note small muted" data-role="backlog-note"></div>
             <div class="backlog-rows" data-role="backlog-rows"></div>
+            <div class="backlog-foot" data-role="backlog-foot"></div>
           </details>
           <div class="columns" data-role="columns"></div>
         </section>`;
