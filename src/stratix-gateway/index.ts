@@ -22,6 +22,7 @@ import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
+import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import {
   createAtlasInstanceId,
   createNodeAtlasWorkspaceStore,
@@ -274,6 +275,11 @@ export async function startGatewayService(
   //   纯文本、可人工检查；坏档降级成空世界（不崩），进程照常服务。
   const snapshotPath = path.join(dataDir, 'world-snapshot.json');
   console.log('[service] boot start...');
+  // 缺口账本（mission_1796653799589_22）：<dataDir>/gap-ledger.jsonl，只追加。
+  // 必须先于 service 启动建好：core 的界面命令拒绝口在启动时就要拿到它；
+  // MCP 拒绝口与副驾摘要（stratix_copilot_status）经 host.gapLedger 用的是同一个实例。
+  const gapLedger = createNodeGapLedger({ dataDir });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
@@ -282,6 +288,10 @@ export async function startGatewayService(
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
+        // 界面命令拒绝口（mission_1796653799589_22 K3）：core 只上报结构化事实，映射成账本码在组合根。
+        onCommandRejected: (rejection) => {
+          gapLedger.record(gapRejectionOfCore(rejection));
+        },
         ...(options.serviceTransport ? { createTransport: options.serviceTransport } : {}),
         ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
         copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
@@ -365,9 +375,6 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
-  // 缺口账本（mission_1796653799589_22）：<dataDir>/gap-ledger.jsonl，只追加。
-  // MCP 拒绝口经 host.gapLedger 记；副驾摘要（stratix_copilot_status）经同一个实例读。
-  const gapLedger = createNodeGapLedger({ dataDir });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,

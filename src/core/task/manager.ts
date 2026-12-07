@@ -44,6 +44,7 @@
  */
 
 import { emitWorldEvent } from '../bus';
+import type { CommandRejectionPort } from '../command-rejection';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
 import {
@@ -99,6 +100,11 @@ export interface TaskManagerOptions {
   readonly createId?: (prefix: string) => string;
   /** 任务条数上限；默认契约常量 MAX_TASKS。 */
   readonly maxTasks?: number;
+  /**
+   * 拒绝上报端口（mission_1796653799589_22 K3）：命令被 core 拒绝时发一条结构化事实（零 IO，落盘由组合根决定）。
+   * 缺省 = 不上报。
+   */
+  readonly onRejection?: CommandRejectionPort;
   /**
    * Atlas 全局派单的名册只读口（task_174）。仅当角色不在当前 WorldState 时调用；
    * 由 service 组合根注入持久化名册，core 本身仍零 IO。缺省保持原有“只在当前状态找”行为。
@@ -199,6 +205,7 @@ class Manager implements TaskManager {
   private readonly maxTasks: number;
   private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   private readonly authorizeDriver?: TaskDriverAuthorizer;
+  private readonly onRejection?: CommandRejectionPort;
   private seq = 0;
 
   constructor(options: TaskManagerOptions = {}) {
@@ -206,6 +213,7 @@ class Manager implements TaskManager {
     this.now = options.now ?? ((): number => Date.now());
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
+    this.onRejection = options.onRejection;
     this.resolveCharacter = options.resolveCharacter;
     this.authorizeDriver = options.authorizeDriver;
   }
@@ -230,6 +238,7 @@ class Manager implements TaskManager {
     const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
     const state = this.store.getState();
     if (!driver) {
+      this.reportRejection('task.assign', 'invalid-driver', null);
       this.notify('warn', 'driver 标识不能为空、不能含空白或控制字符，且最长 100 字');
       return null;
     }
@@ -241,6 +250,7 @@ class Manager implements TaskManager {
     }
     const character = this.character(input.characterId, state);
     if (!character) {
+      this.reportRejection('task.assign', 'not-found', input.characterId);
       this.notify('warn', '未找到该角色的档案，任务未派发');
       return null;
     }
@@ -249,15 +259,18 @@ class Manager implements TaskManager {
     const targetId = input.targetCharacterId ?? input.characterId;
     const target = targetId === input.characterId ? character : this.character(targetId, state);
     if (!target) {
+      this.reportRejection('task.assign', 'not-found', targetId);
       this.notify('error', `指定的承接人「${targetId}」不在档案里，任务未派发`);
       return null;
     }
     const driverRejection = this.authorizeDriver?.(target.instanceId ?? scopeOf(state.activeInstanceId), driver);
     if (driverRejection) {
+      this.reportRejection('task.assign', 'driver-rejected', input.characterId);
       this.notify('warn', driverRejection);
       return null;
     }
     if (prompt.length === 0) {
+      this.reportRejection('task.assign', 'empty-prompt', input.characterId);
       this.notify('warn', '任务指令不能为空');
       return null;
     }
@@ -268,6 +281,7 @@ class Manager implements TaskManager {
     //   （按单元）拒收，同一批输入两侧结论相反，且工具把 core 的拒收误报成
     //   「本进程没有 core 运行时接管这条命令」（排查方向被带偏，task_267_02 R2 观察）。
     if (codePointLength(prompt) > MAX_TASK_PROMPT_LEN) {
+      this.reportRejection('task.assign', 'prompt-too-long', input.characterId);
       this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`);
       return null;
     }
@@ -305,6 +319,7 @@ class Manager implements TaskManager {
 
     const task = outcome.task;
     if (!task) {
+      this.reportRejection('task.assign', 'limit-exceeded', input.characterId);
       this.notify('warn', `任务数已达上限（${this.maxTasks}），请先收尾再派新任务`);
       return null;
     }
@@ -372,6 +387,7 @@ class Manager implements TaskManager {
     });
 
     const result = outcome.result!; // setState 同步执行，updater 必然写入
+    if (!result.ok) this.reportRejection('task.cancel', result.code, taskId);
     if (result.ok) {
       emitWorldEvent({ type: 'task.cancelled', task: result.task });
       this.notify('info', '已取消排队任务');
@@ -406,10 +422,12 @@ class Manager implements TaskManager {
    * 续段执行的收尾另有事件面。
    */
   approveTask(taskId: string): CharacterTask | null {
-    return this.transition(taskId, { type: 'approve', at: this.now() }, {
+    const task = this.transition(taskId, { type: 'approve', at: this.now() }, {
       event: 'task.approved',
       syncWorking: true,
     });
+    if (!task) this.reportRejection('task.approve', this.taskTransitionRejectionCode(taskId), taskId);
+    return task;
   }
 
   /**
@@ -417,12 +435,14 @@ class Manager implements TaskManager {
    * 状态机）。事件面与其它失败完全一致（task.failed）：落库 / 回流 / exp 都走既有管道。
    */
   rejectTask(taskId: string): CharacterTask | null {
-    return this.transition(taskId, { type: 'reject', at: this.now() }, {
+    const task = this.transition(taskId, { type: 'reject', at: this.now() }, {
       event: 'task.failed',
       syncWorking: false,
       notice: (task, character) =>
         this.notify('warn', `「${character?.name ?? task.characterId}」的计划被驳回，任务未执行`),
     });
+    if (!task) this.reportRejection('task.reject', this.taskTransitionRejectionCode(taskId), taskId);
+    return task;
   }
 
   /**
@@ -479,6 +499,25 @@ class Manager implements TaskManager {
     emitWorldEvent({ type: plan.event, task });
     plan.notice?.(task, outcome.character);
     return task;
+  }
+
+  /**
+   * 拒绝上报（mission_1796653799589_22 K3）：只发结构化事实（命令 / 码 / 目标 id / 活跃实例），不发正文；
+   * 没注端口 = 不上报。对人的 Notice 照旧走 notify。
+   */
+  private reportRejection(command: string, code: string, targetId: string | null): void {
+    this.onRejection?.({
+      command,
+      code,
+      targetId,
+      instanceId: this.store.getState().activeInstanceId ?? null,
+    });
+  }
+
+  /** 任务不在状态里 ⇒ not-found；在但不允许这一步 ⇒ illegal-transition。 */
+  private taskTransitionRejectionCode(taskId: string): 'not-found' | 'illegal-transition' {
+    const exists = (this.store.getState().tasks ?? []).some((task) => task.id === taskId);
+    return exists ? 'illegal-transition' : 'not-found';
   }
 
   private notify(level: NoticeLevel, text: string): void {

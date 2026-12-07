@@ -40,6 +40,7 @@
  *   （含 cancelled / 审计记录声明但缺失的 child）拒绝 done，新增 children-incomplete 拒绝码。
  */
 
+import type { CommandRejectionPort } from '../command-rejection';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
 import {
@@ -126,6 +127,11 @@ export interface MissionManagerOptions {
   readonly createId?: (prefix: string) => string;
   /** 任务条数上限；默认契约常量 MAX_MISSIONS。 */
   readonly maxMissions?: number;
+  /**
+   * 拒绝上报端口（mission_1796653799589_22 K3）：命令被 core 拒绝时发一条结构化事实（零 IO，落盘由组合根决定）。
+   * 缺省 = 不上报。
+   */
+  readonly onRejection?: CommandRejectionPort;
 }
 
 export interface MissionManager {
@@ -261,6 +267,7 @@ class Manager implements MissionManager {
   private readonly now: () => number;
   private readonly createId: (prefix: string) => string;
   private readonly maxMissions: number;
+  private readonly onRejection?: CommandRejectionPort;
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -268,6 +275,7 @@ class Manager implements MissionManager {
     this.now = options.now ?? ((): number => Date.now());
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxMissions = options.maxMissions ?? MAX_MISSIONS;
+    this.onRejection = options.onRejection;
   }
 
   createMission(input: {
@@ -279,6 +287,7 @@ class Manager implements MissionManager {
   }): MissionView | null {
     const title = input.title.trim();
     if (title.length === 0) {
+      this.reportRejection('mission.create', 'empty-title', null);
       this.notify('warn', rejectionText('empty-title', this.maxMissions));
       return null;
     }
@@ -319,6 +328,7 @@ class Manager implements MissionManager {
 
     const mission = outcome.mission;
     if (!mission) {
+      this.reportRejection('mission.create', outcome.code ?? 'limit-exceeded', null);
       this.notify('warn', rejectionText(outcome.code ?? 'limit-exceeded', this.maxMissions));
       return null;
     }
@@ -333,7 +343,12 @@ class Manager implements MissionManager {
   }
 
   assignMission(missionId: string, unitIds: readonly string[]): MissionView | null {
-    return this.finish(this.commit(missionId, [{ type: 'assign', unitIds }]));
+    return this.finish(
+      this.commit(missionId, [{ type: 'assign', unitIds }]),
+      undefined,
+      'mission.assign',
+      missionId
+    );
   }
 
   decideMission(missionId: string, decision: ConfirmDecision): MissionView | null {
@@ -343,11 +358,16 @@ class Manager implements MissionManager {
       decision === 'accept'
         ? [{ type: 'decide', decision }, { type: 'start' }]
         : [{ type: 'decide', decision }];
-    return this.finish(this.commit(missionId, actions), decision);
+    return this.finish(this.commit(missionId, actions), decision, 'mission.confirm', missionId);
   }
 
   cancelMission(missionId: string): MissionView | null {
-    return this.finish(this.commit(missionId, [{ type: 'cancel' }]));
+    return this.finish(
+      this.commit(missionId, [{ type: 'cancel' }]),
+      undefined,
+      'mission.cancel',
+      missionId
+    );
   }
 
   /**
@@ -381,6 +401,7 @@ class Manager implements MissionManager {
     if (!mission) {
       // 没撤掉：不存在的任务不打扰（调用方自己查），已开工 / 终态的说清楚为什么。
       const current = this.store.getState().missions.find((item) => item.id === missionId);
+      this.reportRejection('mission.remove', current ? 'illegal-transition' : 'not-found', missionId);
       if (current) {
         this.notify('warn', `任务「${current.title}」已开工或已收尾，不能撤掉`);
       }
@@ -391,7 +412,12 @@ class Manager implements MissionManager {
   }
 
   completeMission(missionId: string): MissionView | null {
-    return this.finish(this.commit(missionId, [{ type: 'complete' }]));
+    return this.finish(
+      this.commit(missionId, [{ type: 'complete' }]),
+      undefined,
+      'mission.complete',
+      missionId
+    );
   }
 
   /**
@@ -506,6 +532,7 @@ class Manager implements MissionManager {
     const parent = outcome.parent;
     const children = outcome.children;
     if (!parent || !children) {
+      this.reportRejection('mission.decompose', outcome.code ?? 'decompose-rejected', parentId);
       if (outcome.code === 'decompose-rejected') {
         this.notify('warn', `拆解被拒：${describeDecompositionIssues(outcome.issues ?? [])}`);
       } else {
@@ -533,7 +560,10 @@ class Manager implements MissionManager {
    */
   checkpointMission(missionId: string, note: string): MissionView | null {
     const trimmed = note.trim();
-    if (trimmed.length === 0) return null; // 空 note 不记账（静默丢弃）
+    if (trimmed.length === 0) {
+      this.reportRejection('mission.checkpoint', 'empty-note', missionId);
+      return null; // 空 note 不记账（静默丢弃）
+    }
 
     const outcome: { mission?: MissionView } = {};
     this.store.setState((state) => {
@@ -546,6 +576,11 @@ class Manager implements MissionManager {
       outcome.mission = step.next;
       return { ...state, missions };
     });
+    if (!outcome.mission) {
+      // 没记上：任务不在，或已终态（对人静默 —— 但缺口账本要知道）。
+      const existing = this.store.getState().missions.find((mission) => mission.id === missionId);
+      this.reportRejection('mission.checkpoint', existing ? 'illegal-transition' : 'not-found', missionId);
+    }
     return outcome.mission ?? null;
   }
 
@@ -682,8 +717,14 @@ class Manager implements MissionManager {
    * 统一出口：把 commit 的结果变成"返回值 + Notice"。
    * 用户点了没反应是最伤的一种体验 —— 每种被拒都给出人话原因，绝不静默丢弃。
    */
-  private finish(result: CommitResult, decision?: ConfirmDecision): MissionView | null {
+  private finish(
+    result: CommitResult,
+    decision?: ConfirmDecision,
+    command = 'mission.unknown',
+    missionId: string | null = null
+  ): MissionView | null {
     if (!result.ok) {
+      this.reportRejection(command, result.code, missionId);
       if (result.code === 'dependencies-unmet') {
         this.notify('warn', `依赖未满足：还差 ${this.describeMissing(result.missing ?? [])}`);
         return null;
@@ -751,6 +792,19 @@ class Manager implements MissionManager {
 
   private reportDroppedUnits(dropped: number): void {
     if (dropped > 0) this.notify('warn', `已忽略 ${dropped} 个不存在的单位（可能刚刚离线）`);
+  }
+
+  /**
+   * 拒绝上报（mission_1796653799589_22 K3）：只发结构化事实（命令 / 码 / 目标 id / 活跃实例），不发正文；
+   * 没注端口 = 不上报。对人的 Notice 照旧走 notify。
+   */
+  private reportRejection(command: string, code: string, targetId: string | null): void {
+    this.onRejection?.({
+      command,
+      code,
+      targetId,
+      instanceId: this.store.getState().activeInstanceId ?? null,
+    });
   }
 
   private notify(level: NoticeLevel, text: string): void {
