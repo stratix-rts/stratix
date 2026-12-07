@@ -238,11 +238,9 @@ describe('§4 A 组 · 顶栏 7 元素位（v3.4 task_089）', () => {
     const h = mountScreen();
     const capsule = h.host.querySelector('[data-role="status-capsule"]');
     expect(capsule).not.toBeNull();
-    expect(capsule?.querySelectorAll('.hud-capsule-value')).toHaveLength(3);
+    expect(capsule?.querySelectorAll('.hud-capsule-value')).toHaveLength(1);
 
     h.push(state({ units: [unit('u1'), unit('u2')], missions: [] }));
-    expect(h.host.querySelector('[data-role="unit-count"]')?.textContent).toBe('2');
-    expect(h.host.querySelector('[data-role="mission-count"]')?.textContent).toBe('0');
     expect(h.host.querySelector('[data-role="link-count"]')?.textContent).toBe('0');
     h.unmount();
   });

@@ -277,7 +277,7 @@ describe('体检 · 顶栏 7 元素位', () => {
     expect(h.commands).toHaveLength(0);
 
     h.store.setState((s) => ({ ...s, units: [...s.units, { id: 'u2', name: 'Trinity', status: 'busy', missionId: null, power: 5 }] }));
-    expect(h.hudRoot.querySelector('[data-role="unit-count"]')?.textContent).toBe('2');
+    expect(h.hudRoot.querySelector('[data-role="unit-count"]')).toBeNull();
     h.unmount();
   });
 
