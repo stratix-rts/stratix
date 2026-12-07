@@ -245,3 +245,46 @@ describe('行边界判定', () => {
     expect(caretAtLineEdges('a\nb\nc', 2)).toEqual({ first: false, last: false });
   });
 });
+
+// —— 以下为 task_222 追加（只增不改）：提交闸 ——
+
+describe('提交闸（task_222：副驾忙碌时输入面不重复提交）', () => {
+  test('isEnabled 返回 false 时 Enter / ⌘Enter / submit() 都不触发 onSubmit；恢复 true 后照常提交', () => {
+    let enabled = false;
+    const el = document.createElement('textarea');
+    el.rows = 1;
+    document.body.appendChild(el);
+    seq += 1;
+    const submitted: string[] = [];
+    const composer = new PromptComposer(el, {
+      onSubmit: (raw) => { submitted.push(raw); },
+      storageKey: `stratix.test.composer.gate.${seq}`,
+      isEnabled: () => enabled,
+    });
+    try {
+      el.value = '帮我拆个任务';
+      press(el, { key: 'Enter' });
+      press(el, { key: 'Enter', metaKey: true });
+      composer.submit();
+      expect(submitted).toEqual([]);
+
+      enabled = true;
+      press(el, { key: 'Enter' });
+      expect(submitted).toEqual(['帮我拆个任务']);
+    } finally {
+      composer.destroy();
+      el.remove();
+    }
+  });
+
+  test('不传 isEnabled = 既有行为：submit() 与回车同一条路，记历史后交出去', () => {
+    const h = mountComposer();
+    mounted.push(h);
+    h.el.value = '用发送按钮发一句';
+    h.composer.submit();
+    expect(h.submitted).toEqual(['用发送按钮发一句']);
+    // 记进了历史：↑ 翻得出这句
+    press(h.el, { key: 'ArrowUp' });
+    expect(h.el.value).toBe('用发送按钮发一句');
+  });
+});

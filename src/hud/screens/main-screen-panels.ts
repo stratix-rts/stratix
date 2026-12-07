@@ -9,6 +9,7 @@ import { mountDayReplay } from '../components/replay/day-replay';
 import type { ReplayController } from '../components/replay/replay-controller';
 import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
 import { mountCommandPanel } from '../panels/command-panel';
+import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
 import { mountLogDrawer, LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
@@ -31,6 +32,8 @@ export interface MainScreenPanelOptions {
   readonly replayController: ReplayController | null;
   readonly gateway?: GatewayLinkPort | null;
   readonly taskBoard?: TaskBoardReadPort | null;
+  /** 副驾工具栏端口（@since task_222）：有值 ⇒ 底栏成为副驾入口；缺省 / null ⇒ 不是副驾入口。 */
+  readonly copilot?: CopilotToolbarPort | null;
 }
 
 export interface MainScreenPanelMounts {
@@ -52,11 +55,13 @@ export function mountMainScreenPanels(
       //   两个 scope 分组的按钮摊平成一条横向滚动行（其余命令滚动可达，一条不减）。
       // replay（@since v3.6，task_113）：当日回放控制器 —— 命令行 `replay` 的落地面；
       //   与回放条（mountDayReplay）共用**同一个**控制器实例（两处读数必须是同一份）。
+      // copilot（@since task_222）：副驾工具栏端口 —— 有值时底栏成为副驾入口；不传 = 逐字不变。
       const panelHost = rootEl.querySelector<HTMLElement>('[data-role="command-panel"]');
       const unmountPanel = panelHost
         ? mountCommandPanel(adapter, panelHost, {
             variant: 'strip',
             replay: options.replayController,
+            ...(options.copilot ? { copilot: options.copilot } : {}),
           })
         : null;
 

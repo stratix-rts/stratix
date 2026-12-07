@@ -96,11 +96,26 @@
  *   why 任务条还在但不再有标题 chip：发起后它变成**只读的在办任务条**
  *     （显示当前任务单的标题：先是占位「生成中…」，Agent 首轮回报后变成生成值）——
  *     标题是**看得见**的，但不再需要用户动手写。
+ *
+ * 副驾工具栏（@since task_222）：底栏并入副驾入口 —— 主画布底部工具栏成为**唯一常驻副驾入口**。
+ *   用户原话的痛点：副驾（Atlas 那块大面板）住在别处，底栏这个天天用的入口却只会「直接派活」。
+ *   改法（**只在注入了副驾端口时生效**，`data-copilot="on"`）：
+ *     · 行 1：composer 外壳里长出「收件人徽标」（副驾 / 外部 / 直派 / 离线，`/` 开头临时变「命令」）
+ *       与「发送」按钮；主屏仍**只有一个输入框**，不新增第二个 textarea。
+ *     · 行 2：原「在办任务」任务条让位给「driver 徽标 + 摘要 + 动作 chip」—— 优先级抢占：
+ *       忙碌 > 「待确认 n」chip > 最近一条回执摘要 > 任务条（兜底，行为不变）。
+ *     · 回执浮层：浮在面板上方（当日回放时间轴上沿之上），任何时刻最多一个；不进战场中央。
+ *   why 文案与判定全在 copilot-toolbar-model.ts（纯函数）：口径只写一份，能在 node 里直接单测。
+ *   why 端口是窄契约（CopilotToolbarPort）：HUD 不认识 HTTP，组合根用 atlasPort / gatewayLink /
+ *     copilotAgents 拼出来；**不注入 ⇒ 一切逐字不变**（DOM / 占位文案 / 提交语义 / 样式）。
+ *   ★ 交互序号防串台（照 atlas-screen 的 _copilotInteraction）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
  */
 
 // 相位判定（@since v3.11，task_155）：在办任务条要认出「非终态」的任务单 ——
 //   判据只认 core/mission 这一份（hud 不自建相位词表）。
 import { isTerminalPhase } from '../../core/mission';
+import type { AtlasCopilotSubmitResult } from '../../core/project/atlas-copilot';
+import type { ProjectDriverState } from '../../core/task/driver';
 import type { HudCommand, MissionView, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import {
@@ -148,6 +163,29 @@ import {
   cliUsageList,
   parseCliInput,
 } from './command-registry';
+// 副驾工具栏模型（@since task_222）：driver 四态 / 四态文案 / 回执投影 / 行 2 摘要 —— 纯函数，口径只此一份。
+import {
+  COPILOT_ERROR_MAX_LENGTH,
+  RECEIPT_AUTO_COLLAPSE_MS,
+  clampCopilotText,
+  copilotBadgeText,
+  copilotBadgeTitle,
+  copilotMissionSummaryText,
+  copilotPlaceholder,
+  copilotRecipientLabel,
+  copilotSummaryText,
+  degradedReasonFromResult,
+  receiptFromError,
+  receiptFromResult,
+  resolveCopilotDriverState,
+  routesToCopilot,
+} from './copilot-toolbar-model';
+import type {
+  CopilotDriverInput,
+  CopilotDriverState,
+  CopilotReceipt,
+  CopilotToolbarPort,
+} from './copilot-toolbar-model';
 // 相位中文标签（@since v3.11，task_155）：在办任务条上的相位徽标 —— 与任务面板同一份词表。
 import { PHASE_LABELS } from './mission-confirm';
 // 提示词 composer（@since v3.9，task_144）：输入面的键位 / IME / 历史 / 自动长高全在那边，
@@ -168,6 +206,13 @@ export interface StratCommandPanelElement extends HTMLElement {
    * 缺省 = null → 该命令如实说"没接线"，不假装能放。
    */
   replay: ReplayController | null;
+  /**
+   * 副驾工具栏端口（@since task_222）—— 有值 = 底栏是副驾入口（元素带 `data-copilot="on"`）。
+   * 缺省 = null ⇒ 非副驾模式：DOM / 占位文案 / 提交语义 / 样式与 task_222 之前逐字相同。
+   * 与 replay 同样的注入方式：入 DOM 之前赋值（mountCommandPanel 的 options.copilot）；
+   * 入 DOM 之后才切换模式时外壳会按新模式重建（非常规路径，输入内容回填）。
+   */
+  copilot: CopilotToolbarPort | null;
   /** 搜索词（面板瞬时态）。 */
   query: string;
   /** 「发起任务」的标题草稿（面板瞬时态，不是业务状态）。 */
@@ -192,6 +237,42 @@ const SECTION_LABELS: Record<'selection' | 'global', string> = {
  * why 要截：标题栏只有一行，30 字以上必然被裁；与其让 UI 裁，不如口径先裁（两边一致）。
  */
 const TASK_TITLE_MAX_LENGTH = 30;
+
+// —— 副驾工具栏（@since task_222）的模块级常量 ——
+/** driver 徽标的 id（textarea 的 aria-describedby 指向它；shadow DOM 内 id 作用域 = 本面板）。 */
+const COPILOT_BADGE_ID = 'copilot-driver-badge';
+/** 确认浮层里问题文本的 id（候选按钮组 role="group" 的 aria-labelledby 指向它）。 */
+const COPILOT_QUESTION_ID = 'copilot-confirmation-question';
+/** 忙碌满这么久后发送按钮变「取消」并恢复可点。 */
+const COPILOT_CANCEL_OFFER_MS = 3_000;
+/** 忙碌秒数的刷新间隔。 */
+const COPILOT_BUSY_TICK_MS = 1_000;
+/** 派单回执里直接列出的段数（第 4 段起折叠成「还有 n 段」）。 */
+const COPILOT_VISIBLE_SEGMENTS = 3;
+
+/** 建一个带类名（可带文本）的元素 —— 回执浮层全用 DOM API 拼，外部文本一律 textContent（不走 innerHTML）。 */
+function makeEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** 读口容错：reject（含同步抛）⇒ null —— 读不到就按「不知道」走，不拆输入面。 */
+function settleOrNull<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return read().then(
+      (value) => value,
+      () => null
+    );
+  } catch {
+    return Promise.resolve(null);
+  }
+}
 
 /**
  * 从输入里取**标题**（@since v3.11，task_155 沿用 task_154 的口径）：**首行**，截断到 ≤30 字。
@@ -279,6 +360,36 @@ export function defineCommandPanel(): typeof HTMLElement {
     /** 宿主动作注销闭包（@since v3.9，task_150：⌘K 的「清空任务草稿」）。 */
     private _unregisterDraftAction: (() => void) | null = null;
 
+    // —— 副驾工具栏瞬时态（@since task_222；端口为 null 时这些字段永远停在初值）——
+    private _copilot: CopilotToolbarPort | null = null;
+    /** driver 四态；初值 = 「在线、种类未知」，挂载后异步读数刷新（不闪一下「离线」）。 */
+    private _driverState: CopilotDriverState = { kind: 'ready', agent: null };
+    /** 最近一次读到的 driver 清单 / 副驾 CLI 种类（null = 读不到）。 */
+    private _knownDrivers: readonly ProjectDriverState[] | null = null;
+    private _knownAgentKind: string | null = null;
+    /** 最近一次结果里的降级原因（下一次 mode==='session' 的结果清掉）。 */
+    private _degradedReason: string | null = null;
+    /** 读 driver 的在途标志 + 「读完后还要再读一次」标志（广播连发时合并成最多一对在途请求）。 */
+    private _driverFetchInFlight = false;
+    private _driverFetchDirty = false;
+    /** 读取轮次号：断开 / 重新挂载 / 更新一轮读取 ⇒ 旧一轮的回读对不上号 ⇒ 丢弃。 */
+    private _driverFetchSeq = 0;
+    /** 交互序号：每次提交 / 取消 +1；回执到达时对不上号 ⇒ 丢弃（防串台）。 */
+    private _copilotInteraction = 0;
+    private _copilotBusy = false;
+    private _copilotBusySince: number | null = null;
+    /** 忙碌满 3 秒后发送按钮变「取消」。 */
+    private _copilotCancelOffered = false;
+    private _busyTickTimer: ReturnType<typeof setInterval> | null = null;
+    private _cancelOfferTimer: ReturnType<typeof setTimeout> | null = null;
+    /** 最近一条回执（收起后摘要仍留在行 2）+ 它的浮层是否展开 + 自动收起定时器。 */
+    private _receipt: CopilotReceipt | null = null;
+    private _receiptOpen = false;
+    private _receiptTimer: ReturnType<typeof setTimeout> | null = null;
+    /** 待确认队列：点「都不是」/ Esc 只是折叠成 chip，确认请求本身保留到被处理。 */
+    private _pendingConfirmations: Array<{ readonly prompt: string; readonly receipt: Extract<CopilotReceipt, { kind: 'confirmation' }> }> = [];
+    private _reclaimInFlight = false;
+
     // —— 属性面 ——
     get adapter(): CommandPanelDeps | null { return this._adapter; }
     set adapter(value: CommandPanelDeps | null) {
@@ -289,6 +400,23 @@ export function defineCommandPanel(): typeof HTMLElement {
 
     get replay(): ReplayController | null { return this._replay; }
     set replay(value: ReplayController | null) { this._replay = value; }
+
+    get copilot(): CopilotToolbarPort | null { return this._copilot; }
+    set copilot(value: CopilotToolbarPort | null) {
+      const modeChanged = (value !== null) !== (this._copilot !== null);
+      this._copilot = value;
+      // 属性是样式开关：全部新样式都挂在 :host([data-copilot="on"]) 之下。
+      if (value) this.setAttribute('data-copilot', 'on');
+      else this.removeAttribute('data-copilot');
+      if (!this.isConnected || !modeChanged) return;
+      // 入 DOM 之后才切模式（非常规路径）：外壳按新模式重建，输入内容回填，再刷一遍副驾态。
+      this.renderChrome();
+      this._composer?.setValue(this._query);
+      this._lastSignature = null;
+      this.refresh();
+      if (value) this.refreshCopilotState();
+      else this.releaseCopilot();
+    }
 
     get output(): string { return this._output; }
 
@@ -334,6 +462,8 @@ export function defineCommandPanel(): typeof HTMLElement {
       });
       this.bindAdapter();
       this.refresh();
+      // 副驾工具栏（@since task_222）：挂载后先按同步读数（网关态）刷一遍，再异步取 driver / CLI 种类。
+      if (this._copilot) this.refreshCopilotState();
     }
 
     disconnectedCallback(): void {
@@ -346,6 +476,8 @@ export function defineCommandPanel(): typeof HTMLElement {
       // composer 的监听同样必须摘（perf 硬约束：反复挂卸不累积监听器）。
       this._composer?.destroy();
       this._composer = null;
+      // 副驾瞬时态一并清（在途请求的回执靠交互序号作废；定时器一个不留）。
+      if (this._copilot) this.releaseCopilot();
       this._lastSignature = null;
     }
 
@@ -358,6 +490,8 @@ export function defineCommandPanel(): typeof HTMLElement {
       // 任务条（@since v3.10，task_154）：可见性跟 composer 的内容走 —— 签名里带着 query，
       //   所以「输入变了 → 任务条该出现/该收起」这件事必然被这一行看到。
       this.renderTaskBar();
+      // 行 2 的副驾状态行（@since task_222）：非副驾模式下是空操作（DOM 里没有那一行）。
+      this.renderCopilotRow();
     }
 
     // —— 订阅生命周期 ——
@@ -366,6 +500,9 @@ export function defineCommandPanel(): typeof HTMLElement {
       this._unsubscribe = this._adapter.subscribe((state) => {
         this._state = state;
         this.refresh();
+        // 副驾态随 WorldState 现算（@since task_222）：副本 / 探测结果不在渲染签名里，
+        //   所以不走 refresh，单独刷 —— 非副驾模式下是空操作。
+        if (this._copilot) this.refreshCopilotState();
       });
     }
 
@@ -698,6 +835,27 @@ export function defineCommandPanel(): typeof HTMLElement {
       const root = this.shadowRoot;
       if (!root) return;
 
+      // 副驾工具栏（@since task_222）：**只在注入了端口时**才往外壳里加节点 / 属性。
+      // 非副驾模式下这五个插值全是空串 ⇒ 模板产出与 task_222 之前逐字节相同（不变量：DOM 不变）。
+      const copilot = this._copilot !== null;
+      const copilotRecipient = copilot
+        ? '<span class="copilot-recipient" data-role="copilot-recipient"></span>'
+        : '';
+      const copilotAttrs = copilot
+        ? ` aria-label="对副驾说话" aria-describedby="${COPILOT_BADGE_ID}"`
+        : '';
+      const copilotSend = copilot
+        ? '<button type="button" data-role="copilot-send" data-mode="send" aria-label="发送">发送</button>'
+        : '';
+      const copilotStatus = copilot
+        ? `<div class="copilot-status" data-role="copilot-status" hidden>
+            <span class="copilot-badge" data-role="driver-badge" data-state="ready" id="${COPILOT_BADGE_ID}"><span class="copilot-badge-text" data-role="driver-badge-text"></span></span>
+            <span class="copilot-summary" data-role="copilot-summary"></span>
+            <button type="button" class="copilot-chip" data-role="copilot-action" data-action="pending" hidden>待确认</button>
+            <button type="button" class="copilot-chip" data-role="copilot-action" data-action="reclaim" hidden>收回</button>
+          </div>`
+        : '';
+
       root.innerHTML = `
         <style>
           ${MOTION_COMPONENT_CSS}
@@ -1020,6 +1178,373 @@ export function defineCommandPanel(): typeof HTMLElement {
             z-index: ${zVar('localMid')};
           }
           :host([variant="strip"]) .empty-hint { white-space: nowrap; }
+          /* —— 副驾工具栏（@since task_222）：底栏并入副驾入口 ——
+             全部挂在 :host([data-copilot="on"]) 之下：没注入副驾端口 ⇒ 这些规则一条都匹配不到，
+             非副驾模式的 DOM / 文案 / 样式与 task_222 之前逐字相同（不变量）。
+             高度纪律：行 1 仍是 31（外壳 = 原 textarea 一行的高度，用令牌算）、行 2 仍是 22、行距仍是 6。
+             颜色只用现有语义令牌（accent / success / danger / text / muted / border / panel），不新造。 */
+          /* 行 1 外壳：边框 / 背景 / 圆角从 textarea 挪到 label 上（令牌原样搬过来）。 */
+          :host([data-copilot="on"]) label.field-composer {
+            display: flex;
+            align-items: center;
+            gap: var(--srf-spacing-xs);
+            box-sizing: border-box;
+            /* 高度**不在这儿写**（@since task_222 R2）：外壳就是 label.field-composer，
+               行高由既有规则 :host([variant="strip"]) label.field-composer { min-height: 32px } 决定。
+               why 曾经在这儿写过一个更小的最小高度（31px）：它把命令面板压矮 1px（86.4 vs 87.4），
+               当日回放时间轴随之整体下移 1px —— 副驾模式不该让底栏动。 */
+            padding: 0 0 0 var(--srf-spacing-sm);
+            background: var(--srf-bg);
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius);
+            transition: border-color var(--srf-motion-hover), box-shadow var(--srf-motion-hover);
+          }
+          :host([data-copilot="on"]) label.field-composer:hover { border-color: var(--srf-border-strong); }
+          /* 聚焦态描边 + 微光晕也搬到外壳上（textarea 自己的描边已透明）。 */
+          :host([data-copilot="on"]) label.field-composer:focus-within {
+            border-color: var(--srf-accent);
+            box-shadow:
+              0 0 0 2px color-mix(in srgb, var(--srf-accent) 45%, transparent),
+              0 0 16px color-mix(in srgb, var(--srf-accent) 30%, transparent);
+          }
+          @media (prefers-reduced-motion: reduce) {
+            :host([data-copilot="on"]) label.field-composer { transition: none; }
+          }
+          /* 原来的「命令 / 提示词」字段名让位给收件人徽标（读屏靠 textarea 的 aria-label）。 */
+          :host([data-copilot="on"]) label.field-composer .field-name { display: none; }
+          /* 编辑区：自身去边框去背景（外壳画框），flex 铺满收件人与发送按钮之间。
+             纵向内边距让出边框的宽度（边框透明但仍占位）⇒ 一行的高度仍是 21+8+2 = 31 不变。 */
+          :host([data-copilot="on"]) textarea.composer {
+            flex: 1 1 auto;
+            min-width: 0;
+            padding: calc(var(--srf-spacing-xs) - var(--srf-border-width)) var(--srf-spacing-xxs);
+            border-color: transparent;
+            background: transparent;
+            box-shadow: none;
+          }
+          /* 浮起的编辑区（多行展开态）自己带框：横向内边距还原成非副驾模式的值。 */
+          :host([data-copilot="on"])[variant="strip"] textarea.composer[data-expanded="true"] {
+            padding-left: var(--srf-spacing-sm);
+            padding-right: var(--srf-spacing-sm);
+          }
+          /* 收件人徽标：高 20、min-width 40、不可点、只有 title。 */
+          :host([data-copilot="on"]) [data-role="copilot-recipient"] {
+            flex: 0 0 auto;
+            box-sizing: border-box;
+            min-width: 40px;
+            height: 20px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 var(--srf-spacing-xs);
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius);
+            background: var(--srf-panel-elevated);
+            color: var(--srf-text-muted);
+            font-size: var(--srf-font-size-xs);
+            white-space: nowrap;
+            user-select: none;
+          }
+          /* 发送 / 发送中 / 取消：宽 56，与外壳共用上下两条边（负外边距 = 外壳边框宽度）⇒ 满行高、贴右壁。 */
+          :host([data-copilot="on"]) [data-role="copilot-send"] {
+            flex: 0 0 56px;
+            align-self: stretch;
+            box-sizing: border-box;
+            width: 56px;
+            margin: calc(-1 * var(--srf-border-width)) 0;
+            padding: 0;
+            border: var(--srf-border-width) solid var(--srf-accent);
+            border-radius: 0 var(--srf-radius) var(--srf-radius) 0;
+            background: transparent;
+            color: var(--srf-accent);
+            font-family: var(--srf-font-ui);
+            font-size: var(--srf-font-size-sm);
+            cursor: pointer;
+            white-space: nowrap;
+            transition: background var(--srf-motion-hover), border-color var(--srf-motion-hover), color var(--srf-motion-hover);
+          }
+          :host([data-copilot="on"]) [data-role="copilot-send"]:hover:not(:disabled) { background: var(--srf-panel-elevated); }
+          :host([data-copilot="on"]) [data-role="copilot-send"]:focus-visible {
+            outline: var(--srf-border-width) solid var(--srf-accent);
+            outline-offset: calc(-2 * var(--srf-border-width));
+          }
+          /* 忙碌（禁用）= 灰；3 秒后变「取消」= 可点，描边加强。 */
+          :host([data-copilot="on"]) [data-role="copilot-send"][data-mode="busy"],
+          :host([data-copilot="on"]) [data-role="copilot-send"]:disabled {
+            border-color: var(--srf-border);
+            color: var(--srf-text-muted);
+            cursor: not-allowed;
+          }
+          :host([data-copilot="on"]) [data-role="copilot-send"][data-mode="cancel"] {
+            border-color: var(--srf-border-strong);
+            color: var(--srf-text);
+          }
+          /* —— 行 2：副驾状态行（常驻；与任务条同一行位，二者不同时出现）——
+             @since task_222 R2：状态行**恒显示**（driver 徽标是输入框的署名，四态常驻），
+             「在办任务」的内容进摘要位 ⇒ 任务条在副驾模式下恒隐藏。 */
+          :host([data-copilot="on"]) .copilot-status {
+            flex: 0 0 100%;
+            order: 0;
+            display: flex;
+            align-items: center;
+            gap: var(--srf-spacing-xs);
+            min-width: 0;
+            box-sizing: border-box;
+            /* 行高 = 任务条那一行的行高（@since task_222 R2）。
+               why：副驾模式下行 2 的**内容**换了（任务条 → 状态行），但这一行的**高度**不能变 ——
+               变一点点，整个命令面板就差那一点点，当日回放时间轴也跟着上下挪（底栏不能动）。
+               算式与 .task-bar 同一套：文字行高(11×1.4=15.4) + 上下内边距(4+4) + 描边(1+1) = 25.4
+               （1440 实测：任务条 25.4、命令面板 87.4 = 32 + 4 + 25.4 + 4 + 22）。 */
+            height: calc(
+              var(--srf-font-size-xs) * var(--srf-line-height, 1.4)
+              + 2 * var(--srf-spacing-xs)
+              + 2 * var(--srf-border-width)
+            );
+            /* why（@since task_222 R5）：R2 换掉任务条时漏了它的不透明底 —— M4 评审看到 RTS 画布的文字从第二行透出来贴住 chip，
+               下面四条照 .task-bar 逐字抄回（底 / 描边 / 内边距同一套；徽标 / 摘要 22px 居中落在上下 4px 内边距之内，不压描边）。 */
+            padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
+            background: var(--srf-panel-elevated);
+            border: var(--srf-border-width) solid var(--srf-border-strong);
+            border-radius: var(--srf-radius);
+          }
+          :host([data-copilot="on"]) .copilot-status[hidden] { display: none; }
+          /* driver 徽标：高 22、max-width 136、药丸圆角、单行省略、不可点（只有 title）、左侧 6px 状态点。 */
+          :host([data-copilot="on"]) .copilot-badge {
+            flex: 0 0 auto;
+            box-sizing: border-box;
+            display: inline-flex;
+            align-items: center;
+            gap: var(--srf-spacing-xs);
+            max-width: 136px;
+            height: 22px;
+            padding: 0 var(--srf-spacing-sm);
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius-pill);
+            color: var(--srf-text);
+            font-size: var(--srf-font-size-xs);
+            white-space: nowrap;
+          }
+          :host([data-copilot="on"]) .copilot-badge::before {
+            content: '';
+            flex: 0 0 6px;
+            width: 6px;
+            height: 6px;
+            box-sizing: border-box;
+            border-radius: var(--srf-radius-pill);
+            background: var(--srf-success);
+          }
+          :host([data-copilot="on"]) .copilot-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          /* 外部驱动 = 实心点 accent + 同色描边。 */
+          :host([data-copilot="on"]) .copilot-badge[data-state="external"] { border-color: var(--srf-accent); }
+          :host([data-copilot="on"]) .copilot-badge[data-state="external"]::before { background: var(--srf-accent); }
+          /* 降级 = 空心点 + 虚线描边（muted）。 */
+          :host([data-copilot="on"]) .copilot-badge[data-state="degraded"] {
+            border-style: dashed;
+            border-color: var(--srf-text-muted);
+            color: var(--srf-text-muted);
+          }
+          :host([data-copilot="on"]) .copilot-badge[data-state="degraded"]::before {
+            background: transparent;
+            border: var(--srf-border-width) solid var(--srf-text-muted);
+          }
+          /* 离线 = 实心点 danger + 同色描边同色文字。 */
+          :host([data-copilot="on"]) .copilot-badge[data-state="disconnected"] { border-color: var(--srf-danger); color: var(--srf-danger); }
+          :host([data-copilot="on"]) .copilot-badge[data-state="disconnected"]::before { background: var(--srf-danger); }
+          /* 摘要位：吃掉剩余宽度，单行省略（@since task_222 R2：固定单行高 22 —— 文本垂直居中，
+             省略号由 CSS 出，不再被硬切；完整文本在 title 属性里）。 */
+          :host([data-copilot="on"]) .copilot-summary {
+            flex: 1 1 auto;
+            min-width: 0;
+            height: 22px;
+            line-height: 22px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            color: var(--srf-text-muted);
+            font-size: var(--srf-font-size-xs);
+          }
+          /* 动作 chip（收回 / 待确认 n）：高 22、max-width 64，仅在需要时出现。 */
+          :host([data-copilot="on"]) .copilot-chip {
+            flex: 0 0 auto;
+            box-sizing: border-box;
+            max-width: 64px;
+            height: 22px;
+            padding: 0 var(--srf-spacing-sm);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            border: var(--srf-border-width) solid var(--srf-border-strong);
+            border-radius: var(--srf-radius-pill);
+            background: transparent;
+            color: var(--srf-text);
+            font-family: var(--srf-font-ui);
+            font-size: var(--srf-font-size-xs);
+            cursor: pointer;
+          }
+          :host([data-copilot="on"]) .copilot-chip[data-action="reclaim"] { border-color: var(--srf-accent); color: var(--srf-accent); }
+          :host([data-copilot="on"]) .copilot-chip:hover:not(:disabled) { background: var(--srf-panel-elevated); }
+          :host([data-copilot="on"]) .copilot-chip:focus-visible {
+            outline: var(--srf-border-width) solid var(--srf-accent);
+            outline-offset: var(--srf-spacing-xxs);
+          }
+          :host([data-copilot="on"]) .copilot-chip:disabled { color: var(--srf-text-muted); cursor: not-allowed; }
+          /* —— 回执浮层：背景 panel-elevated、1px border、圆角 radius、max-height 124 + 内部滚动 —— */
+          :host([data-copilot="on"]) [data-role="copilot-receipt"] {
+            box-sizing: border-box;
+            max-height: 124px;
+            padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);
+            overflow-x: hidden;
+            overflow-y: auto;
+            background: var(--srf-panel-elevated);
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius);
+            color: var(--srf-text);
+            font-size: var(--srf-font-size-sm);
+            line-height: var(--srf-line-height);
+          }
+          /* 定位照 .output[data-multiline="true"]（浮在面板上方），只把 bottom 改成 +35px：
+             底边落在当日回放时间轴的上沿之上（设计稿 C1 的 y=773）；left/right 6px ⇒ 宽 = 面板宽 − 12。 */
+          :host([data-copilot="on"])[variant="strip"] [data-role="copilot-receipt"] {
+            position: absolute;
+            left: 6px;
+            right: 6px;
+            bottom: calc(100% + 35px);
+            z-index: ${zVar('localMid')};
+          }
+          @media (max-width: 720px) {
+            :host([data-copilot="on"]) [data-role="copilot-receipt"] { max-height: 96px; }
+            /* 窄屏让位（设计稿 E / G7 / G9）：发送按钮 56 → 48，徽标 max-width 136 → 116；输入框永不让位。 */
+            :host([data-copilot="on"]) [data-role="copilot-send"] { flex-basis: 48px; width: 48px; }
+            :host([data-copilot="on"]) .copilot-badge { max-width: 116px; }
+            /* —— 窄屏把「发送」挪到输入框左边（@since task_222 R2）——
+               why：640 宽时右下角小地图（x=422 起）盖住底栏右段，发送按钮放右端会被**完全遮住**
+               （副驾的主操作在窄屏丢失）。挪到收件人徽标右边 ⇒ 落点 x≈65..113，稳稳在小地图左边。
+               顺序用 order 排（DOM 顺序不动，只改排版顺序）：收件人(1) → 发送(2) → 输入框(3)。
+               why 发送按钮改矮：它不再是贴着外壳右壁的「满行高」按钮，按钮改成 22px 的小药丸，
+               贴着外壳上下居中（align-self: center）。 */
+            :host([data-copilot="on"]) [data-role="copilot-recipient"] { order: 1; }
+            :host([data-copilot="on"]) [data-role="copilot-send"] {
+              order: 2;
+              align-self: center;
+              height: 22px;
+              margin: 0;
+              border-radius: var(--srf-radius);
+            }
+            :host([data-copilot="on"]) textarea.composer { order: 3; }
+            /* —— 窄屏把状态行的两个动作 chip 挪到 driver 徽标右边（@since task_222 R4）——
+               why：640 宽时右下角小地图（x=422 起）盖住底栏右段，chip 排在行尾（摘要位之后）
+               会被**完全遮住**（外部驱动时「待确认 n」「收回」在窄屏点不到）。挪到徽标右边
+               ⇒ chip 落点 x≈121 起，在小地图左边；摘要位吃剩余宽度，仍在自己的盒子里单行省略。
+               顺序用 order 排（DOM 顺序不动，只改排版顺序）：徽标(1) → chip(2) → 摘要位(3)，
+               两个 chip 同 order 按 DOM 顺序排（pending 在前、reclaim 在后）；1440 下无此规则，顺序不变。 */
+            :host([data-copilot="on"]) [data-role="driver-badge"] { order: 1; }
+            /* chip 不能放在会被小地图盖住的行尾位置：挪到徽标右边（小地图盖住底栏右段，动作必须落在可见段）。 */
+            :host([data-copilot="on"]) [data-role="copilot-action"] { order: 2; }
+            /* 摘要位垫底吃剩余宽度：chip 占徽标右边的可见段，摘要文本可省略（信息可截断，动作不可被遮）。 */
+            :host([data-copilot="on"]) [data-role="copilot-summary"] { order: 3; }
+          }
+          /* 拒绝 = danger 描边。 */
+          :host([data-copilot="on"]) [data-role="copilot-receipt"][data-kind="rejected"] { border-color: var(--srf-danger); }
+          :host([data-copilot="on"]) .copilot-receipt-head { display: flex; align-items: center; justify-content: space-between; gap: var(--srf-spacing-sm); }
+          :host([data-copilot="on"]) .copilot-receipt-title {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: var(--srf-font-weight-semibold);
+          }
+          :host([data-copilot="on"]) .copilot-receipt-close {
+            flex: 0 0 auto;
+            box-sizing: border-box;
+            width: 22px;
+            height: 22px;
+            padding: 0;
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius);
+            background: transparent;
+            color: var(--srf-text-muted);
+            font-family: var(--srf-font-ui);
+            font-size: var(--srf-font-size-sm);
+            line-height: 1;
+            cursor: pointer;
+          }
+          :host([data-copilot="on"]) .copilot-receipt-close:hover { border-color: var(--srf-border-strong); color: var(--srf-text); }
+          /* 直答正文：纯文本，最多 4 行；展开态解除行数限制（改由浮层的 max-height 滚动兜底）。 */
+          :host([data-copilot="on"]) .copilot-receipt-body {
+            margin-top: var(--srf-spacing-xxs);
+            white-space: pre-wrap;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 4;
+            overflow: hidden;
+          }
+          :host([data-copilot="on"]) .copilot-receipt-body[data-expanded="true"] {
+            display: block;
+            -webkit-line-clamp: none;
+            overflow: visible;
+          }
+          :host([data-copilot="on"]) .copilot-receipt-toggle {
+            margin-top: var(--srf-spacing-xxs);
+            padding: 0;
+            border: none;
+            background: transparent;
+            color: var(--srf-accent);
+            font-family: var(--srf-font-ui);
+            font-size: var(--srf-font-size-sm);
+            cursor: pointer;
+          }
+          /* 已派单：每段一行 = 段标题（省略）+ 状态 chip。 */
+          :host([data-copilot="on"]) .copilot-segments { display: grid; gap: var(--srf-spacing-xxs); margin-top: var(--srf-spacing-xxs); }
+          :host([data-copilot="on"]) .copilot-segment { display: flex; align-items: center; gap: var(--srf-spacing-sm); height: 22px; }
+          :host([data-copilot="on"]) .copilot-segment-title {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            color: var(--srf-text-muted);
+          }
+          :host([data-copilot="on"]) .copilot-segment-status {
+            flex: 0 0 auto;
+            padding: 0 var(--srf-spacing-xs);
+            border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius-pill);
+            color: var(--srf-text);
+            font-size: var(--srf-font-size-xs);
+            line-height: var(--srf-line-height);
+          }
+          :host([data-copilot="on"]) .copilot-segment-more { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          /* 需要你确认：问题文本 + 候选按钮（≥44×28）+ 末尾次要按钮「都不是」。 */
+          :host([data-copilot="on"]) .copilot-receipt-question {
+            margin-top: var(--srf-spacing-xxs);
+            white-space: pre-wrap;
+            word-break: break-word;
+          }
+          :host([data-copilot="on"]) .copilot-candidates { display: flex; flex-wrap: wrap; gap: var(--srf-spacing-xs); margin-top: var(--srf-spacing-xs); }
+          :host([data-copilot="on"]) [data-role="copilot-candidate"],
+          :host([data-copilot="on"]) [data-role="copilot-dismiss"] {
+            box-sizing: border-box;
+            min-width: 44px;
+            height: 28px;
+            padding: 0 var(--srf-spacing-sm);
+            border: var(--srf-border-width) solid var(--srf-border-strong);
+            border-radius: var(--srf-radius);
+            background: var(--srf-panel);
+            color: var(--srf-text);
+            font-family: var(--srf-font-ui);
+            font-size: var(--srf-font-size-sm);
+            cursor: pointer;
+          }
+          :host([data-copilot="on"]) [data-role="copilot-candidate"] { border-color: var(--srf-accent); color: var(--srf-accent); }
+          :host([data-copilot="on"]) [data-role="copilot-candidate"]:hover:not(:disabled),
+          :host([data-copilot="on"]) [data-role="copilot-dismiss"]:hover:not(:disabled) { background: var(--srf-panel-elevated); }
+          :host([data-copilot="on"]) [data-role="copilot-candidate"]:disabled,
+          :host([data-copilot="on"]) [data-role="copilot-dismiss"]:disabled { color: var(--srf-text-muted); cursor: not-allowed; }
+          /* 单行回执（拒绝 / 一句话回执）：单行省略，全文在 title。 */
+          :host([data-copilot="on"]) .copilot-receipt-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           ${MARKDOWN_CSS}
         </style>
         <div class="panel ${MOTION_CLASS.enter}" part="panel">
@@ -1029,21 +1554,21 @@ export function defineCommandPanel(): typeof HTMLElement {
           </div>
           <div class="notices" data-role="notices"></div>
           <label class="field field-composer">
-            <span class="field-name">命令 / 提示词</span>
+            <span class="field-name">命令 / 提示词</span>${copilotRecipient}
             <textarea
               class="composer"
               data-role="query"
               rows="1"
               spellcheck="false"
               title="Enter 提交 · Shift+Enter 换行 · ⌘Enter 总是提交 · ↑↓ 翻历史"
-              placeholder="写点什么，回车直接派活（/ 开头走命令）…"
-            ></textarea>
+              placeholder="${copilot ? escapeHtml(copilotPlaceholder(this._driverState)) : '写点什么，回车直接派活（/ 开头走命令）…'}"${copilotAttrs}
+            ></textarea>${copilotSend}
           </label>
           <div class="task-bar" data-role="task-bar" hidden>
             <span class="task-bar-label">在办任务</span>
             <span class="task-bar-title" data-role="task-bar-title"></span>
             <span class="task-bar-phase" data-role="task-bar-phase"></span>
-          </div>
+          </div>${copilotStatus}
           <div class="sections" data-role="sections"></div>
           <div class="output ${MARKDOWN_CLASS}" data-role="output" hidden></div>
         </div>
@@ -1065,6 +1590,8 @@ export function defineCommandPanel(): typeof HTMLElement {
           //   塞进命令的副标题（hint），子序列匹配就永远自匹配 —— 命令清单会「怎么筛都剩一条」。
           this._draftTitle = isCommandInput(target.value) ? '' : deriveTaskTitle(target.value);
           publishDraftTitle(this._draftTitle);
+          // 收件人徽标跟着输入翻（@since task_222）：`/` 开头临时变「命令」；非副驾模式下是空操作。
+          this.renderCopilotRecipient();
           this.refresh();
         });
 
@@ -1077,6 +1604,14 @@ export function defineCommandPanel(): typeof HTMLElement {
           if (!id || !scope) return;
           this.runCommand(id as PanelCommandId, scope as CommandScope);
         });
+
+        // 副驾工具栏的点击面（@since task_222）：发送 / 候选 / 都不是 / 收回 / 待确认 / 关闭 / 展开。
+        // 监听器只绑一次（挂在 shadowRoot 上，外壳重建不用重绑）；非副驾模式下回调开头就返回。
+        root.addEventListener('click', this.onCopilotClick);
+        // Esc 先收浮层：**捕获阶段**在 shadowRoot 上拦下 ⇒ composer（目标阶段）的「Esc 清空」这一下不触发。
+        root.addEventListener('keydown', this.onCopilotKeydown, true);
+        // Esc 清空 / ↑↓ 翻历史改了编辑区的值却不发 input 事件：keyup 后把收件人徽标翻回来。
+        root.addEventListener('keyup', this.onCopilotKeyup);
       }
 
       // 提示词 composer（@since v3.9，task_144）：键位（Enter / Shift+Enter / ⌘Enter / Esc）、
@@ -1089,10 +1624,14 @@ export function defineCommandPanel(): typeof HTMLElement {
       if (composerEl) {
         this._composer = new PromptComposer(composerEl, {
           onSubmit: (raw) => { this.onComposerSubmit(raw); },
+          // 提交闸只在副驾模式下注入（忙碌时不重复提交）；非副驾模式连选项都不传 = 既有行为逐字不变。
+          ...(copilot ? { isEnabled: () => !this._copilotBusy } : {}),
         });
       }
 
       this.renderNotices();
+      // 外壳重建后把副驾态（占位文案 / 徽标 / 收件人 / 按钮态）贴回去；非副驾模式下是空操作。
+      this.renderCopilotChrome();
     }
 
     /**
@@ -1119,6 +1658,12 @@ export function defineCommandPanel(): typeof HTMLElement {
         void this.runCli(trimmed.slice(1));
         return;
       }
+      // 副驾路由（@since task_222）：注入了端口且当前状态交给副驾 ⇒ 走副驾；
+      // 否则（非副驾模式 / 离线）照旧 launchTask —— 既有直派行为一字不变。
+      if (this._copilot && routesToCopilot(this._driverState)) {
+        this.submitToCopilot(trimmed, { clearInput: true });
+        return;
+      }
       this.launchTask(trimmed);
     }
 
@@ -1141,6 +1686,573 @@ export function defineCommandPanel(): typeof HTMLElement {
       );
     }
 
+    // —— 副驾工具栏（@since task_222）：以下全部只在注入了端口时才有事可做 ——
+
+
+    /** 挂载后与每次 WorldState 广播后：按同步读数先刷一遍，再异步取 driver / CLI 种类。 */
+    private refreshCopilotState(): void {
+      this.applyDriverState();
+      this.scheduleDriverRefresh();
+    }
+
+    /** 断开 / 切出副驾模式：在途请求作废、定时器清空、瞬时态复位（不许在断开后还改 DOM）。 */
+    private releaseCopilot(): void {
+      this._copilotInteraction += 1;
+      this._driverFetchSeq += 1;
+      this._copilotBusy = false;
+      this._copilotBusySince = null;
+      this._copilotCancelOffered = false;
+      this._reclaimInFlight = false;
+      this._driverFetchInFlight = false;
+      this._driverFetchDirty = false;
+      this._receiptOpen = false;
+      this.stopBusyTimers();
+      this.clearReceiptTimer();
+    }
+
+    /**
+     * 拼 resolveCopilotDriverState 的输入：端口同步读网关态；instanceId / 探测行来自 WorldState。
+     * why CLI「未安装」只认确认：探测行 status=not-installed ⇒ false；installed=true ⇒ true；
+     *   超时 / 失败 / 找不到 ⇒ null（core 的口径：未知 ≠ 没装，不谎报）。
+     */
+    private resolveDriverInput(): CopilotDriverInput {
+      const agentKind = this._knownAgentKind;
+      const detected = agentKind === null
+        ? undefined
+        : this._state?.detectedAgents?.find((agent) => agent.kind === agentKind);
+      let gateway: CopilotDriverInput['gateway'] = null;
+      try {
+        gateway = this._copilot?.gatewayState() ?? null;
+      } catch {
+        // 端口同步读抛了（组合根的实现坏了）：当「没接探测」走，不把异常带进广播链路拆掉别的面板
+        gateway = null;
+      }
+      return {
+        gateway,
+        drivers: this._knownDrivers,
+        instanceId: this._state?.activeInstanceId ?? null,
+        copilotAgentKind: agentKind,
+        copilotAgentInstalled: detected === undefined
+          ? null
+          : detected.status === 'not-installed' ? false : detected.installed ? true : null,
+        degradedReason: this._degradedReason,
+      };
+    }
+
+    /**
+     * 重算 driver 四态并贴回 DOM：输入行（占位文案 / 徽标 / 收件人 / 输入框可用性 / 发送按钮）
+     * 与行 2（「收回」chip 跟着 driver 态出现 / 消失）都要刷。
+     */
+    private applyDriverState(): void {
+      if (!this._copilot) return;
+      this._driverState = resolveCopilotDriverState(this.resolveDriverInput());
+      this.renderCopilotChrome();
+      this.renderCopilotRow();
+    }
+
+    /**
+     * 安排一次 driver / CLI 种类读取。广播连发时合并：在途 ⇒ 只记一笔「读完再读一次」，
+     * 任一时刻最多一对在途请求（core 每次状态变更都全量广播，不合并就是每次广播两个 HTTP）。
+     */
+    private scheduleDriverRefresh(): void {
+      if (!this._copilot) return;
+      // 网关离线时读口必然失败（状态已是 disconnected）⇒ 不白发请求；恢复在线后的下一次广播会补读。
+      let offline = false;
+      try {
+        offline = this._copilot.gatewayState() === 'offline';
+      } catch {
+        offline = false;
+      }
+      if (offline) return;
+      if (this._driverFetchInFlight) {
+        this._driverFetchDirty = true;
+        return;
+      }
+      void this.fetchDriverState();
+    }
+
+    /** 读 driver 清单与 CLI 种类（任一 reject ⇒ 当 null）；读回来时已断开 / 已被新一轮取代 ⇒ 丢弃。 */
+    private async fetchDriverState(): Promise<void> {
+      const port = this._copilot;
+      if (!port) return;
+      const seq = ++this._driverFetchSeq;
+      this._driverFetchInFlight = true;
+      this._driverFetchDirty = false;
+      const [drivers, agentKind] = await Promise.all([
+        settleOrNull(() => port.drivers()),
+        settleOrNull(() => port.agentKind()),
+      ]);
+      if (seq !== this._driverFetchSeq) return;
+      this._driverFetchInFlight = false;
+      if (!this.isConnected || this._copilot !== port) return;
+      this._knownDrivers = drivers;
+      this._knownAgentKind = agentKind;
+      this.applyDriverState();
+      if (this._driverFetchDirty) {
+        this._driverFetchDirty = false;
+        void this.fetchDriverState();
+      }
+    }
+
+    /** 把 driver 态贴到输入行：占位文案 / 输入框可用性（仅离线禁用）/ 收件人 / 徽标 / 发送按钮。 */
+    private renderCopilotChrome(): void {
+      const root = this.shadowRoot;
+      if (!root || !this._copilot) return;
+      const state = this._driverState;
+      const input = root.querySelector<HTMLTextAreaElement>('[data-role="query"]');
+      if (input) {
+        input.placeholder = copilotPlaceholder(state);
+        input.disabled = state.kind === 'disconnected';
+        // 忙碌：readOnly 而不是 disabled（保留选中 / 复制 / 焦点，读屏不困惑）
+        input.readOnly = this._copilotBusy;
+        input.setAttribute('aria-busy', this._copilotBusy ? 'true' : 'false');
+      }
+      this.renderCopilotRecipient();
+      const badge = root.querySelector<HTMLElement>('[data-role="driver-badge"]');
+      if (badge) {
+        badge.dataset.state = state.kind;
+        badge.title = copilotBadgeTitle(state);
+      }
+      const badgeText = root.querySelector<HTMLElement>('[data-role="driver-badge-text"]');
+      if (badgeText) badgeText.textContent = copilotBadgeText(state);
+      this.renderCopilotSend();
+    }
+
+    /** 收件人徽标：`/` 开头临时变「命令」，否则按 driver 态。 */
+    private renderCopilotRecipient(): void {
+      const root = this.shadowRoot;
+      if (!root || !this._copilot) return;
+      const recipient = root.querySelector<HTMLElement>('[data-role="copilot-recipient"]');
+      if (!recipient) return;
+      // 读编辑区**当下**的值（不只是 _query 镜像）：命令跑完清空 / Esc 清空 / ↑↓ 翻历史都不经 input 事件，
+      // 只看镜像的话徽标会停在「命令」不翻回来。
+      const live = root.querySelector<HTMLTextAreaElement>('[data-role="query"]')?.value ?? this._query;
+      recipient.textContent = isCommandInput(live) ? '命令' : copilotRecipientLabel(this._driverState);
+    }
+
+    /** 发送按钮三态：发送（离线时禁用）/ 发送中…（禁用）/ 取消（3 秒后可点）。 */
+    private renderCopilotSend(): void {
+      if (!this._copilot) return;
+      const button = this.shadowRoot?.querySelector<HTMLButtonElement>('[data-role="copilot-send"]');
+      if (!button) return;
+      const mode = !this._copilotBusy ? 'send' : this._copilotCancelOffered ? 'cancel' : 'busy';
+      const label = mode === 'send' ? '发送' : mode === 'busy' ? '发送中…' : '取消';
+      button.dataset.mode = mode;
+      button.textContent = label;
+      button.setAttribute('aria-label', label);
+      button.disabled = mode === 'busy' || (mode === 'send' && this._driverState.kind === 'disconnected');
+    }
+
+    /**
+     * 行 2 的内容（@since task_222 R2：**状态行常驻**）。
+     *
+     * R1 是「任务条与状态行互斥」：有在办任务时状态行整行隐藏 ⇒ driver 徽标（输入框的署名，
+     * 设计稿 D 表要求四态常驻）跟着消失 —— 有在办任务时用户看不到副驾是谁。
+     * R2 把两者的内容并进**摘要位**（同一份数据源 currentMission()）：状态行恒显示，
+     * 任务条在副驾模式下恒隐藏（它的内容已经在摘要位，不必再占一行）。
+     * 优先级（设计稿「谁让位」）：忙碌 > 待确认 > 最近一条回执摘要 > 在办任务摘要 > 空。
+     */
+    private renderCopilotRow(): void {
+      const root = this.shadowRoot;
+      if (!root || !this._copilot) return;
+      const row = root.querySelector<HTMLElement>('[data-role="copilot-status"]');
+      if (!row) return;
+      // 任务条先重算（副驾模式下它恒隐藏）。
+      this.renderTaskBar();
+      row.hidden = false;
+      this.renderCopilotRecipient();
+      this.renderCopilotSummary();
+      const pendingChip = root.querySelector<HTMLButtonElement>(
+        '[data-role="copilot-action"][data-action="pending"]'
+      );
+      if (pendingChip) {
+        const label = `待确认 ${this._pendingConfirmations.length}`;
+        pendingChip.hidden = this._pendingConfirmations.length === 0;
+        pendingChip.textContent = label;
+        pendingChip.setAttribute('aria-label', `${label}：重新展开副驾的确认请求`);
+      }
+      const reclaimChip = root.querySelector<HTMLButtonElement>(
+        '[data-role="copilot-action"][data-action="reclaim"]'
+      );
+      if (reclaimChip) {
+        reclaimChip.hidden = this._driverState.kind !== 'external';
+        reclaimChip.disabled = this._reclaimInFlight;
+      }
+      // 忙碌时候选按钮不可点（点了也会被「忙碌不重复提交」挡掉，不如直接灰掉）。
+      root
+        .querySelectorAll<HTMLButtonElement>('[data-role="copilot-candidate"], [data-role="copilot-dismiss"]')
+        .forEach((button) => { button.disabled = this._copilotBusy; });
+    }
+
+    /**
+     * 摘要位文字（忙碌时带秒数，每秒由 ticker 单独刷这一格）。
+     * @since task_222 R2：兜底链补上「待确认」与「在办任务摘要」——状态行常驻之后，
+     *   摘要位是行 2 唯一会说话的地方（在办任务的内容从这里出）。
+     */
+    private renderCopilotSummary(): void {
+      const summary = this.shadowRoot?.querySelector<HTMLElement>('[data-role="copilot-summary"]');
+      if (!summary) return;
+      const busySeconds = this._copilotBusy && this._copilotBusySince !== null
+        ? Math.max(0, Math.floor((Date.now() - this._copilotBusySince) / COPILOT_BUSY_TICK_MS))
+        : null;
+      const mission = this.currentMission();
+      const missionText = mission
+        ? copilotMissionSummaryText({
+          title: mission.title,
+          phaseLabel: PHASE_LABELS[mission.phase] ?? mission.phase,
+        })
+        : null;
+      const text = copilotSummaryText(this._receipt, busySeconds, {
+        pendingCount: this._pendingConfirmations.length,
+        mission: missionText,
+      });
+      summary.textContent = text;
+      summary.title = text;
+    }
+
+    // —— 提交 / 忙碌 / 取消 ——
+
+    /**
+     * 走副驾：清空输入（新发一句话时）⇒ 忙碌态 ⇒ port.submit ⇒ 回执浮层 ⇒ 忙碌结束。
+     * 交互序号防串台（照 atlas-screen 的 _copilotInteraction）：取消 / 断开 / 新一轮都会让旧序号作废，
+     * 旧请求的回执到达时对不上号 ⇒ 丢弃（请求本身不中止 —— 端口没有中止口）。
+     */
+    private submitToCopilot(
+      text: string,
+      options: { readonly confirmationId?: string; readonly clearInput: boolean }
+    ): void {
+      const port = this._copilot;
+      if (!port || this._copilotBusy) return;
+      const interaction = ++this._copilotInteraction;
+      this._copilotBusy = true;
+      this._copilotBusySince = Date.now();
+      this._copilotCancelOffered = false;
+      // 新一轮提交：旧浮层立即收掉（摘要位先让给忙碌态；「最近一条回执」留着，取消时它还在行 2）。
+      this.dismissReceiptOverlay();
+      if (options.clearInput) this.clearQuery();
+      this.startBusyTimers(interaction);
+      this.renderCopilotChrome();
+      this.renderCopilotRow();
+      void this.awaitCopilotSubmit(port, text, options.confirmationId, interaction);
+    }
+
+    private async awaitCopilotSubmit(
+      port: CopilotToolbarPort,
+      text: string,
+      confirmationId: string | undefined,
+      interaction: number
+    ): Promise<void> {
+      let outcome: AtlasCopilotSubmitResult;
+      try {
+        outcome = await port.submit(text, confirmationId);
+      } catch (error) {
+        if (!this.isConnected || interaction !== this._copilotInteraction) return;
+        this.showReceipt(receiptFromError(error), text);
+        this.endBusy(interaction);
+        return;
+      }
+      if (!this.isConnected || interaction !== this._copilotInteraction) return;
+      this.applyResultMetadata(outcome);
+      this.showReceipt(receiptFromResult(outcome), text);
+      this.endBusy(interaction);
+    }
+
+    /** 结果元数据 → 降级态：degraded=true 记下原因；下一次 mode==='session' 的结果清掉。 */
+    private applyResultMetadata(result: AtlasCopilotSubmitResult): void {
+      if (result.mode === 'session') this._degradedReason = null;
+      else if (result.degraded === true) this._degradedReason = degradedReasonFromResult(result);
+      this.applyDriverState();
+    }
+
+    private endBusy(interaction: number): void {
+      if (interaction !== this._copilotInteraction) return;
+      this._copilotBusy = false;
+      this._copilotBusySince = null;
+      this._copilotCancelOffered = false;
+      this.stopBusyTimers();
+      this.renderCopilotChrome();
+      this.renderCopilotRow();
+    }
+
+    /** 取消：交互序号 +1 ⇒ 原请求的回执到达时对不上号 ⇒ 不覆盖浮层；浮层换成 notice「已取消」。 */
+    private cancelCopilot(): void {
+      if (!this._copilotBusy || !this._copilotCancelOffered) return;
+      this._copilotInteraction += 1;
+      this._copilotBusy = false;
+      this._copilotBusySince = null;
+      this._copilotCancelOffered = false;
+      this.stopBusyTimers();
+      this.showReceipt({ kind: 'notice', text: '已取消' });
+      this.renderCopilotChrome();
+    }
+
+    private startBusyTimers(interaction: number): void {
+      this.stopBusyTimers();
+      this._busyTickTimer = setInterval(() => {
+        if (!this._copilotBusy || interaction !== this._copilotInteraction) return;
+        this.renderCopilotSummary();
+      }, COPILOT_BUSY_TICK_MS);
+      this._cancelOfferTimer = setTimeout(() => {
+        this._cancelOfferTimer = null;
+        if (!this.isConnected || !this._copilotBusy || interaction !== this._copilotInteraction) return;
+        this._copilotCancelOffered = true;
+        this.renderCopilotSend();
+      }, COPILOT_CANCEL_OFFER_MS);
+    }
+
+    private stopBusyTimers(): void {
+      if (this._busyTickTimer !== null) clearInterval(this._busyTickTimer);
+      if (this._cancelOfferTimer !== null) clearTimeout(this._cancelOfferTimer);
+      this._busyTickTimer = null;
+      this._cancelOfferTimer = null;
+    }
+
+    /** 「发送」按钮：空闲 = 与回车同一条路（经 composer.submit：历史 / 闸门不另抄一份）；忙碌满 3 秒 = 取消。 */
+    private onCopilotSendClick(): void {
+      if (this._copilotBusy) {
+        this.cancelCopilot();
+        return;
+      }
+      if (this._driverState.kind === 'disconnected') return;
+      this._composer?.submit();
+    }
+
+    // —— 回执浮层（任何时刻最多一个）——
+
+    private showReceipt(receipt: CopilotReceipt, prompt = ''): void {
+      this.clearReceiptTimer();
+      this._receipt = receipt;
+      if (receipt.kind === 'confirmation') this._pendingConfirmations.push({ prompt, receipt });
+      this._receiptOpen = true;
+      this.renderReceipt();
+      if (receipt.kind === 'responded') this.syncReceiptToggle();
+      this.renderCopilotRow();
+      const ttl = RECEIPT_AUTO_COLLAPSE_MS[receipt.kind];
+      if (ttl === null) return; // 待确认：不自动消失
+      this._receiptTimer = setTimeout(() => {
+        this._receiptTimer = null;
+        this.collapseReceipt();
+      }, ttl);
+    }
+
+    /** 收起 = 浮层移除、摘要进行 2（待确认的 chip 留在行 2，Esc 不能取消待确认）。 */
+    private collapseReceipt(): void {
+      if (!this._copilot) return;
+      this.dismissReceiptOverlay();
+      this.renderCopilotRow();
+    }
+
+    private dismissReceiptOverlay(): void {
+      this.clearReceiptTimer();
+      this._receiptOpen = false;
+      this.renderReceipt();
+    }
+
+    private clearReceiptTimer(): void {
+      if (this._receiptTimer !== null) clearTimeout(this._receiptTimer);
+      this._receiptTimer = null;
+    }
+
+    /** 「待确认 n」chip：重新展开最近一条被折叠的确认浮层。 */
+    private openPendingConfirmation(): void {
+      const latest = this._pendingConfirmations[this._pendingConfirmations.length - 1];
+      if (!latest) return;
+      this.clearReceiptTimer();
+      this._receipt = latest.receipt;
+      this._receiptOpen = true;
+      this.renderReceipt();
+      this.renderCopilotRow();
+    }
+
+    /** 点候选：把刚才那句原文带上 requestId 再提交一次 ⇒ 新结果替换浮层（新一轮忙碌）。不清输入框。 */
+    private onCopilotCandidateClick(receipt: Extract<CopilotReceipt, { kind: 'confirmation' }>): void {
+      // 忙碌中不接新提交 —— 先判再出队，免得确认请求被白白丢掉（按钮此时也是灰的，这里再兜一道）
+      if (this._copilotBusy) return;
+      const index = this._pendingConfirmations.findIndex(
+        (pending) => pending.receipt.requestId === receipt.requestId
+      );
+      if (index === -1) return;
+      const [pending] = this._pendingConfirmations.splice(index, 1);
+      if (!pending) return;
+      this.submitToCopilot(pending.prompt, { confirmationId: receipt.requestId, clearInput: false });
+    }
+
+    /** 浮层：展开 = 建一个新节点挂在 .panel 末尾；收起 = 移除（live region 随节点一起走）。 */
+    private renderReceipt(): void {
+      const root = this.shadowRoot;
+      if (!root || !this._copilot) return;
+      root.querySelector('[data-role="copilot-receipt"]')?.remove();
+      const receipt = this._receipt;
+      const panel = root.querySelector<HTMLElement>('[part="panel"]');
+      if (!receipt || !this._receiptOpen || !panel) return;
+      panel.appendChild(this.buildReceipt(receipt));
+    }
+
+    private buildReceipt(receipt: CopilotReceipt): HTMLElement {
+      const box = document.createElement('div');
+      box.dataset.role = 'copilot-receipt';
+      box.dataset.kind = receipt.kind;
+      const alert = receipt.kind === 'rejected';
+      box.setAttribute('role', alert ? 'alert' : 'status');
+      box.setAttribute('aria-live', alert ? 'assertive' : 'polite');
+      // 只播报新增内容，不整块重读（设计稿 F4）
+      box.setAttribute('aria-atomic', 'false');
+      switch (receipt.kind) {
+        case 'responded': {
+          box.appendChild(this.buildReceiptHead('副驾 · 直答', true));
+          const body = makeEl('div', 'copilot-receipt-body');
+          body.dataset.role = 'copilot-receipt-text';
+          body.textContent = receipt.text;
+          box.appendChild(body);
+          const toggle = makeEl('button', 'copilot-receipt-toggle', '展开');
+          toggle.type = 'button';
+          toggle.dataset.role = 'copilot-receipt-toggle';
+          toggle.setAttribute('aria-expanded', 'false');
+          toggle.hidden = true;
+          box.appendChild(toggle);
+          return box;
+        }
+        case 'dispatched': {
+          box.appendChild(this.buildReceiptHead(`副驾 · 已派单 ${receipt.count} 段`, true));
+          const list = makeEl('div', 'copilot-segments');
+          for (const segment of receipt.segments.slice(0, COPILOT_VISIBLE_SEGMENTS)) {
+            const title = makeEl('span', 'copilot-segment-title', segment.title);
+            title.title = segment.title;
+            const row = makeEl('div', 'copilot-segment');
+            row.append(title, makeEl('span', 'copilot-segment-status', segment.status));
+            list.appendChild(row);
+          }
+          if (receipt.count > COPILOT_VISIBLE_SEGMENTS) {
+            list.appendChild(
+              makeEl('div', 'copilot-segment-more', `还有 ${receipt.count - COPILOT_VISIBLE_SEGMENTS} 段`)
+            );
+          }
+          box.appendChild(list);
+          return box;
+        }
+        case 'confirmation': {
+          box.appendChild(this.buildReceiptHead('副驾 · 需要你确认', false));
+          const question = makeEl('div', 'copilot-receipt-question', receipt.question);
+          question.id = COPILOT_QUESTION_ID;
+          const group = makeEl('div', 'copilot-candidates');
+          group.setAttribute('role', 'group');
+          group.setAttribute('aria-labelledby', COPILOT_QUESTION_ID);
+          for (const candidate of receipt.candidates) {
+            const button = makeEl('button', '', candidate.label);
+            button.type = 'button';
+            button.dataset.role = 'copilot-candidate';
+            button.dataset.index = String(candidate.index);
+            group.appendChild(button);
+          }
+          const dismiss = makeEl('button', '', '都不是');
+          dismiss.type = 'button';
+          dismiss.dataset.role = 'copilot-dismiss';
+          group.appendChild(dismiss);
+          box.append(question, group);
+          return box;
+        }
+        case 'rejected': {
+          const text = `✕ 副驾拒绝：${receipt.reason}`;
+          const line = makeEl('span', 'copilot-receipt-line', text);
+          line.title = text;
+          box.appendChild(line);
+          return box;
+        }
+        case 'notice':
+          box.appendChild(makeEl('span', 'copilot-receipt-line', receipt.text));
+          return box;
+      }
+    }
+
+    private buildReceiptHead(title: string, closable: boolean): HTMLElement {
+      const head = makeEl('div', 'copilot-receipt-head');
+      head.appendChild(makeEl('span', 'copilot-receipt-title', title));
+      if (closable) {
+        const close = makeEl('button', 'copilot-receipt-close', '×');
+        close.type = 'button';
+        close.dataset.role = 'copilot-receipt-close';
+        close.setAttribute('aria-label', '收起回执');
+        head.appendChild(close);
+      }
+      return head;
+    }
+
+    /** 「展开 / 收起」只在 4 行 clamp 之后确实还有溢出时出现（入 DOM 后才量；jsdom 量不出布局 ⇒ 保持隐藏）。 */
+    private syncReceiptToggle(): void {
+      const root = this.shadowRoot;
+      const body = root?.querySelector<HTMLElement>('[data-role="copilot-receipt-text"]');
+      const toggle = root?.querySelector<HTMLButtonElement>('[data-role="copilot-receipt-toggle"]');
+      if (!body || !toggle) return;
+      const expanded = body.dataset.expanded === 'true';
+      const overflow = body.scrollHeight > body.clientHeight + 1;
+      toggle.hidden = !overflow && !expanded;
+      toggle.textContent = expanded ? '收起' : '展开';
+      toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+
+    private toggleReceiptExpand(): void {
+      const body = this.shadowRoot?.querySelector<HTMLElement>('[data-role="copilot-receipt-text"]');
+      if (!body) return;
+      body.dataset.expanded = body.dataset.expanded === 'true' ? 'false' : 'true';
+      this.syncReceiptToggle();
+    }
+
+    // —— 收回外部驱动 ——
+
+    /** 「收回」：port.reclaim(instanceId) ⇒ 成功后立刻重读 driver（徽标翻回就绪靠真实读数）+ notice 回执。 */
+    private async reclaimDriver(): Promise<void> {
+      const port = this._copilot;
+      const instanceId = this._state?.activeInstanceId;
+      if (!port || instanceId === null || instanceId === undefined || this._reclaimInFlight) return;
+      this._reclaimInFlight = true;
+      this.renderCopilotRow();
+      try {
+        await port.reclaim(instanceId);
+      } catch (error) {
+        if (!this.isConnected || this._copilot !== port) return;
+        const message = error instanceof Error ? error.message : String(error);
+        this.showReceipt({ kind: 'notice', text: `收回失败：${clampCopilotText(message, COPILOT_ERROR_MAX_LENGTH)}` });
+        return;
+      } finally {
+        this._reclaimInFlight = false;
+        if (this.isConnected && this._copilot === port) this.renderCopilotRow();
+      }
+      if (!this.isConnected || this._copilot !== port) return;
+      this.scheduleDriverRefresh();
+      this.showReceipt({ kind: 'notice', text: '已收回副驾控制权' });
+    }
+
+    // —— 事件面（监听器挂在 shadowRoot 上，只绑一次；非副驾模式下一进来就返回）——
+
+    private readonly onCopilotClick = (ev: Event): void => {
+      if (this._copilot === null) return;
+      const hit = (ev.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-role]') ?? null;
+      const role = hit?.dataset.role;
+      if (role === 'copilot-send') this.onCopilotSendClick();
+      else if (role === 'copilot-receipt-close') this.collapseReceipt();
+      else if (role === 'copilot-receipt-toggle') this.toggleReceiptExpand();
+      else if (role === 'copilot-dismiss') this.collapseReceipt();
+      else if (role === 'copilot-candidate' && this._receipt?.kind === 'confirmation') {
+        this.onCopilotCandidateClick(this._receipt);
+      } else if (role === 'copilot-action' && hit !== null) {
+        if (hit.dataset.action === 'reclaim') void this.reclaimDriver();
+        else if (hit.dataset.action === 'pending') this.openPendingConfirmation();
+      }
+    };
+
+    /** Esc 先收浮层：捕获阶段在 shadowRoot 上拦下 ⇒ composer（目标阶段）的「Esc 清空」这一下不触发。 */
+    private readonly onCopilotKeydown = (ev: Event): void => {
+      if (this._copilot === null || !this._receiptOpen) return;
+      if ((ev as KeyboardEvent).key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.collapseReceipt();
+    };
+
+    private readonly onCopilotKeyup = (): void => {
+      if (this._copilot !== null) this.renderCopilotRecipient();
+    };
+
     /**
      * 在办任务条渲染（@since v3.11，task_155）：**只读**的回显条。
      *
@@ -1149,6 +2261,11 @@ export function defineCommandPanel(): typeof HTMLElement {
      *
      * why 从 WorldState 现算而不是本地存：任务单真相在 core（铁律④：判断权在 core）。
      * 没有在办任务 → 整条收起（不留一条空条占位）。
+     *
+     * @since task_222：副驾模式下它是行 2 的**兜底** —— 忙碌 / 待确认 / 最近一条回执任一存在时
+     *   让位给副驾状态行（优先级抢占）；非副驾模式下行为不变。
+     * @since task_222 R2：副驾模式下**恒隐藏** —— 状态行常驻了，「在办任务」的内容进了摘要位，
+     *   两处同时显示是同一句话说两遍；非副驾模式一行都不改（任务条照旧显示 / 无任务时收起）。
      */
     private renderTaskBar(): void {
       const root = this.shadowRoot;
@@ -1156,7 +2273,7 @@ export function defineCommandPanel(): typeof HTMLElement {
       const bar = root.querySelector<HTMLElement>('[data-role="task-bar"]');
       if (!bar) return;
       const mission = this.currentMission();
-      bar.hidden = mission === null;
+      bar.hidden = this._copilot !== null || mission === null;
       if (!mission) return;
       const title = root.querySelector<HTMLElement>('[data-role="task-bar-title"]');
       if (title) {
@@ -1227,12 +2344,18 @@ export function defineCommandPanel(): typeof HTMLElement {
       // why 引导语常驻（不再是「搜不到时的空态」）：输入框现在是发消息的框 ——
       //   「回车会发生什么」这句话必须一直看得见（提示词模式：回车直接派活；
       //   命令模式：回车执行哪条命令 / 缺什么参数）。
+      // @since task_222：副驾模式下自由文本**不附**那句「回车直接发起任务 · 标题由 Agent 首轮回报生成」——
+      //   它承诺的是直派，与副驾语义冲突（设计稿 B4.3），还占着按钮行尾部把命令按钮挤出首屏（G4）；
+      //   这句话的信息量已由收件人徽标 + 占位文案承担。命令模式的引导照旧；非副驾模式两句都照旧。
+      const copilotFreeText = this._copilot !== null && !isCommandInput(this._query.trim());
+      const hintMarkup = copilotFreeText
+        ? ''
+        : `<div class="empty-hint" data-role="composer-hint">${escapeHtml(this.composerHintText())}</div>`;
       box.innerHTML =
         groups
           .filter((g) => g.items.length > 0)
           .map((g) => this.renderGroup(g.scope, g.items))
-          .join('') +
-        `<div class="empty-hint" data-role="composer-hint">${escapeHtml(this.composerHintText())}</div>`;
+          .join('') + hintMarkup;
     }
 
     private renderGroup(scope: CommandScope, items: ResolvedCommand[]): string {
@@ -1279,6 +2402,8 @@ export function defineCommandPanel(): typeof HTMLElement {
  * @since v3.4（task_090）新增 options.variant：'strip' = 控制岛内的 1 行命令条（见文件头）。
  * @since v3.6（task_113）新增 options.replay：当日回放控制器 —— 命令行 `replay` 的落地面。
  *   缺省 = null → 该命令如实说"没接线"（不假装能放）。
+ * @since task_222 新增 options.copilot：副驾工具栏端口 —— 有值时底栏成为副驾入口
+ *   （入 DOM 前赋给元素并落 data-copilot="on"）；缺省 = null ⇒ 非副驾模式，行为逐字不变。
  */
 export function mountCommandPanel(
   deps: CommandPanelDeps,
@@ -1286,6 +2411,7 @@ export function mountCommandPanel(
   options: {
     readonly variant?: 'default' | 'strip';
     readonly replay?: ReplayController | null;
+    readonly copilot?: CopilotToolbarPort | null;
   } = {}
 ): () => void {
   defineCommandPanel();
@@ -1293,6 +2419,8 @@ export function mountCommandPanel(
   // 形态属性必须在入 DOM 前落定 —— connectedCallback 里的首绘要按形态建外壳。
   element.setAttribute('variant', options.variant ?? 'default');
   element.replay = options.replay ?? null;
+  // 副驾端口同样在入 DOM 前注入：setter 落 data-copilot 属性，首绘就按副驾外壳建。
+  element.copilot = options.copilot ?? null;
   element.adapter = deps;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订，订阅随之释放。

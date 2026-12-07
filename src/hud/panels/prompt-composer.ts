@@ -39,6 +39,12 @@ export interface PromptComposerOptions {
   readonly maxRows?: number;
   /** 历史条数上限（默认 COMPOSER_MAX_HISTORY）。 */
   readonly maxHistory?: number;
+  /**
+   * 提交闸（@since task_222）：返回 false 时 Enter / ⌘Enter / submit() 都**不提交**。
+   * 缺省恒 true = 既有行为不变。why 需要它：副驾忙碌时编辑区是 readOnly 而**不是** disabled
+   * （保留选中 / 复制 / 焦点），而 readOnly 的 textarea 照样派发 keydown —— 光靠 readOnly 挡不住回车。
+   */
+  readonly isEnabled?: () => boolean;
 }
 
 /**
@@ -113,6 +119,8 @@ export class PromptComposer {
       storageKey: options.storageKey ?? COMPOSER_HISTORY_KEY,
       maxRows: options.maxRows ?? COMPOSER_MAX_ROWS,
       maxHistory: options.maxHistory ?? COMPOSER_MAX_HISTORY,
+      // 提交闸缺省恒 true：没注入 = 既有行为逐字不变。
+      isEnabled: options.isEnabled ?? (() => true),
     };
     this.history = loadComposerHistory(this.opts.storageKey);
 
@@ -175,8 +183,12 @@ export class PromptComposer {
     el.dataset.rows = String(Math.max(1, Math.ceil((content - padding - border) / lineHeight)));
   }
 
-  /** 提交（Enter / ⌘Enter 走这里）：记历史 → 交出去。 */
-  private submit(): void {
+  /**
+   * 提交（Enter / ⌘Enter / 发送按钮等外部触发都走这里）：先过提交闸 → 记历史 → 交出去。
+   * @since task_222 改为公开：面板的「发送」按钮经它走，与回车同一条路（历史 / 闸门不另抄一份）。
+   */
+  submit(): void {
+    if (!this.opts.isEnabled()) return;
     const raw = this.el.value;
     this.pushHistory(raw);
     this.opts.onSubmit(raw);

@@ -1,0 +1,203 @@
+{
+ "viewport": [
+  640,
+  1200
+ ],
+ "roles": {
+  "@header": [
+   {
+    "tag": "header",
+    "box": [
+     0,
+     0,
+     640,
+     117.1
+    ]
+   }
+  ],
+  "@div": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     1042,
+     640,
+     141.4
+    ]
+   }
+  ],
+  "agent-panel": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     117.1,
+     640,
+     149.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "mission-confirm": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     266.5,
+     640,
+     360.8
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "session-panel": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     666,
+     640,
+     312
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "log-drawer": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     990,
+     640,
+     52
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "replay": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1055,
+     614,
+     28
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "command-panel": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1083,
+     614,
+     87.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "task-bar": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1119,
+     708.1,
+     25.4
+    ],
+    "hidden": false,
+    "text": "在办任务 限流分类两处缺口：dsh 的上游 429 记成 cli_error 不进熔断；CC 通道的 Token Plan 用量上限记成 transient（60 秒后又撞） 进行中",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "@strat-minimap": [
+   {
+    "tag": "strat-minimap",
+    "box": [
+     422,
+     1042,
+     202,
+     142
+    ]
+   }
+  ]
+ },
+ "command": {
+  "tag": "strat-command-panel",
+  "box": [
+   13,
+   1083,
+   614,
+   87.4
+  ]
+ },
+ "counts": {
+  "inputs": 4,
+  "inputsInViewport": 2,
+  "lastPlaceholder": "输入命令…（↑↓ 选择 · Enter 执行 · Esc 关闭）",
+  "lastInputDisabled": false,
+  "lastInputReadOnly": false
+ },
+ "commandButtons": [
+  {
+   "label": "先在下方写一句任务指令",
+   "box": [
+    13,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开聊天抽屉",
+   "box": [
+    79,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开角色档案",
+   "box": [
+    145,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开设置",
+   "box": [
+    211,
+    1148.4,
+    62,
+    22
+   ]
+  }
+ ],
+ "commandText": "/* —— 动效关键帧（名字来自 core/theme/motion-spec.ts 的 MOTION_KEYFRAMES）—— */ @keyframes srf-motion-enter-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } } @keyframes srf-motion-confirm-pop { 0% { transform: scale(1); filter: brightness(1); } 35% { transform: scale(1.08); filter: brightness(1.45); } 70% { transform: scale(0.985); filter: brightness(1.12); ",
+ "docScrollWidth": 640,
+ "pageErrors": []
+}
