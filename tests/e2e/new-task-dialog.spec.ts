@@ -27,10 +27,17 @@ async function boot(page: Page): Promise<void> {
   }
 }
 
-/** 顶栏胶囊里的任务计数（活跃任务数）。 */
+/**
+ * 任务数（`snapshot().missions.length`，与原顶栏胶囊「N 任务」同一个量）。
+ * 读口：dev-only 调试句柄 `window.__srfApp.snapshot()`（src/app/main/main-entry.ts）——
+ *   task_223 S8a 起顶栏胶囊撤掉了「N 任务 / N 单位」，DOM 里不再有 `[data-role="mission-count"]`。
+ */
 async function missionCount(page: Page): Promise<number> {
-  const text = await page.locator('[data-role="mission-count"]').first().innerText();
-  return Number(text.trim());
+  return page.evaluate(() => {
+    const handle = (window as unknown as { __srfApp?: { snapshot: () => { missions: unknown[] } } }).__srfApp;
+    if (!handle) throw new Error('window.__srfApp 不在：主屏还没 boot 完');
+    return handle.snapshot().missions.length;
+  });
 }
 
 /** toast 宿主里的文案列表。 */
@@ -86,7 +93,8 @@ test.describe('新建任务对话框', () => {
     await openDialog(page, '走查验收任务');
     await page.locator(`${DIALOG} button[data-action="single"]`).click();
 
-    await expect(page.locator('[data-role="mission-count"]').first()).toHaveText(String(before + 1));
+    // 快照读口不是 DOM：store 一广播就是新值，用 poll 等它到位（原先是等顶栏文案变成新数字）。
+    await expect.poll(() => missionCount(page)).toBe(before + 1);
     await expect(page.locator(`${DIALOG}`)).toBeHidden();
 
     // toast 反馈（core 的 Notice 进 toast 宿主）。

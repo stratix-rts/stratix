@@ -512,6 +512,7 @@ class BadgeFakeGraphics {
   destroyed = false;
   fillStyle(): this { return this; }
   fillCircle(): this { return this; }
+  fillRoundedRect(): this { return this; }
   clear(): this { return this; }
   destroy(): void { this.destroyed = true; }
 }

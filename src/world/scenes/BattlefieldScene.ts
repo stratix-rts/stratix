@@ -579,6 +579,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       onChange: (pose) => {
         this.bridge.cameraMoved(pose.center, pose.zoom);
         this.unitLayer.setCameraZoom(pose.zoom);
+        this.projectOverviewLayer?.setCameraZoom(pose.zoom);
       },
     });
     // 初始位姿补报（task_057）：相机控制器构造时不回调 onChange，不补这一声的话，
@@ -588,6 +589,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 可见性要等第一次拖拽/滚轮才被纠正。
     this.unitLayer.setCameraZoom(this.view.current.zoom);
     this.projectOverviewLayer = new ProjectOverviewLayer(this, DEFAULT_WORLD_BOUNDS);
+    this.projectOverviewLayer.setCameraZoom(this.view.current.zoom);
 
     // 进副本仪式（@since v3.3，task_187 / M1-13；design §2.2 两拍表）：
     //   本次是「进副本」（scene data 带了 instanceId）才演 —— 开机直接进战场不演（老行为不变）。

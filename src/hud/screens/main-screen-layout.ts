@@ -41,9 +41,7 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
             <span class="hud-task-title truncate" data-role="current-task-title" title="${escapeHtml(initialTask)}">${escapeHtml(initialTask)}</span>
           </div>
           ${focusSearch ? renderRtsFocusSearch() : ''}
-          <div class="hud-capsule" data-topbar-item="capsule" data-role="status-capsule" title="单位 / 任务 / 会话">
-            <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="mission-count">0</b> 任务</span>
-            <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="unit-count">0</b> 单位</span>
+          <div class="hud-capsule" data-topbar-item="capsule" data-role="status-capsule" title="会话">
             <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="link-count">0</b> 会话</span>
             <span class="hud-notice-badge" data-role="notice-badge" hidden title="待处理通知">0</span>
           </div>

@@ -92,8 +92,8 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
   const { adapter, host, rootEl } = options;
   let unsubscribeState: (() => void) | null = null;
       // 计数元素缓存一次：core 每次状态变更都全量广播，逐帧 querySelector 是纯浪费。
-      const unitCounter = rootEl.querySelector('[data-role="unit-count"]');
-      const missionCounter = rootEl.querySelector('[data-role="mission-count"]');
+      // task_223 / S8a：胶囊只留「会话」+ 通知徽标 —— 单位 / 任务计数撤出顶栏（owner 2026-12-07 拍板，
+      //   改在 RTS 画布的项目标记与单位徽标上看）。units / missions 仍在广播里，只是不再往顶栏写。
       const linkCounter = rootEl.querySelector('[data-role="link-count"]');
       const noticeBadge = rootEl.querySelector<HTMLElement>('[data-role="notice-badge"]');
       // 顶栏主角位：当前任务一句话（@since v3.8，task_137）—— 文本 + title 双写，
@@ -579,8 +579,6 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
 
       const subscribeState = (): void => {
         unsubscribeState = adapter.subscribe((state) => {
-        if (unitCounter) unitCounter.textContent = String(state.units.length);
-        if (missionCounter) missionCounter.textContent = String(state.missions.length);
         if (linkCounter) linkCounter.textContent = String(state.links.length);
         if (noticeBadge) {
           const pending = state.notices.length;

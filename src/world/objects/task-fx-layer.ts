@@ -57,10 +57,13 @@ import {
   footPulseAlpha,
   footPulseRadius,
   mixColorT,
+  queuedBadgeBackdrop,
   queuedBadgeLabel,
+  queuedBadgeOffset,
   shouldShowQueuedBadge,
   type InteractionFxStyle,
   type MoveRippleStyle,
+  type QueuedBadgeBackdrop,
   type TaskFxBoard,
   type TaskFxStyle,
   type TaskMarkerKind,
@@ -114,11 +117,16 @@ export interface QueuedBadgeEntry {
   readonly queuedCount: number | null;
 }
 
-/** 一枚待办徽标的显示节点（task_223 / S5）：底衬圆 + 居中数字，同装一个容器跟位。无动画。 */
+/** 一枚待办徽标的显示节点（task_223 / S5）：底衬（圆 / 胶囊）+ 居中数字，同装一个容器跟位。无动画。 */
 interface QueuedBadgeNode {
   readonly container: Phaser.GameObjects.Container;
   readonly graphic: Phaser.GameObjects.Graphics;
   readonly text: Phaser.GameObjects.Text;
+  /**
+   * 此刻画在 graphic 上的底衬形状（task_223 / S5 R3）。可写：文案在「单数字 ↔ 9+」之间跨过形状时
+   * 原地重画底衬并改记这里 —— 容器 / graphic / text 三个显示对象始终是同一批，不新建。
+   */
+  backdrop: QueuedBadgeBackdrop;
 }
 
 /** 指令流线的可调口（task_077）：终点色默认取样式表的目标色。 */
@@ -229,7 +237,8 @@ export class TaskFxLayer {
    *
    * 对账后场上**恰好**是「entries 里该画、且单位还在场上」的那些徽标：
    *   - 不该画的（总览态 / 离线 / 条数未知或 0）、没出现在 entries 里的、单位已离场的 ⇒ 回收；
-   *   - 已有节点只换文案与位置，不销毁重建（perf：文字重渲是纹理级开销，文案变了才写）；
+   *   - 已有节点只换文案与位置，不销毁重建（perf：文字重渲是纹理级开销，文案变了才写；
+   *     底衬形状变了也只在原 graphic 上重画，task_223 / S5 R3）；
    *   - 总览态 ⇒ 全部回收并直接返回（总览态不建任何徽标）。
    *
    * @param entries 各单位的徽标输入（unitId 与 registry 的单位 id 同一空间）。
@@ -257,6 +266,15 @@ export class TaskFxLayer {
         node = this.createQueuedBadgeNode(label);
         this.queuedBadges.set(entry.unitId, node);
       } else if (node.text.text !== label) {
+        // 底衬形状跟着文案的字符数走（task_223 / S5 R3）：
+        //   - 形状没变（单数字 ↔ 单数字、9+ ↔ 9+）⇒ 只换文字；
+        //   - 形状变了（圆 ↔ 胶囊）⇒ 同一个 graphic 上 clear() 后重画 —— 不新建 container / graphic / text。
+        const backdrop = queuedBadgeBackdrop(label);
+        if (backdrop.kind !== node.backdrop.kind) {
+          node.graphic.clear();
+          this.drawQueuedBadgeBackdrop(node.graphic, backdrop);
+          node.backdrop = backdrop;
+        }
         node.text.setText(label);
       }
       this.placeQueuedBadge(node, object.position);
@@ -269,13 +287,14 @@ export class TaskFxLayer {
     }
   }
 
-  /** 建一枚徽标节点：底衬圆 + 居中数字；深度与头顶任务浮标同一档（照 createNode：depth 5）。 */
+  /**
+   * 建一枚徽标节点：底衬（单数字 = 圆，「9+」= 胶囊）+ 居中数字；深度与头顶任务浮标同一档（照 createNode：depth 5）。
+   */
   private createQueuedBadgeNode(label: string): QueuedBadgeNode {
     const style = QUEUED_BADGE_STYLE;
+    const backdrop = queuedBadgeBackdrop(label);
     const graphic = this.scene.add.graphics();
-    // 底衬圆：压住任意底色，数字在草地 / 暗板上都可读（同 ✓/! 浮标的底衬口径）。
-    graphic.fillStyle(style.backdropColor, style.backdropAlpha);
-    graphic.fillCircle(0, 0, style.radius);
+    this.drawQueuedBadgeBackdrop(graphic, backdrop);
     const text = this.scene.add
       .text(0, 0, label, {
         fontFamily: style.fontFamily,
@@ -287,13 +306,37 @@ export class TaskFxLayer {
     // 名字与头顶浮标（'task-fx'）区分开：按名查找时不会把它当成相位浮标。
     container.setName('task-queued-badge');
     container.setDepth(5);
-    return { container, graphic, text };
+    return { container, graphic, text, backdrop };
   }
 
-  /** 徽标落点 = 单位锚点 + 样式偏移（右下方；避开头顶浮标与名签）。 */
-  private placeQueuedBadge(node: QueuedBadgeNode, position: Point): void {
+  /**
+   * 画徽标底衬（task_223 / S5 R3）：圆（单数字）或胶囊（「9+」），图形中心 = 容器原点。
+   * 只往 graphic 上画、不清不建 —— 建节点与原地重画共用这一处，两种形状的取色不会分叉。
+   */
+  private drawQueuedBadgeBackdrop(graphic: Phaser.GameObjects.Graphics, backdrop: QueuedBadgeBackdrop): void {
     const style = QUEUED_BADGE_STYLE;
-    node.container.setPosition(position.x + style.offsetX, position.y + style.offsetY);
+    // 底衬：压住任意底色，数字在草地 / 暗板上都可读（同 ✓/! 浮标的底衬口径）。
+    graphic.fillStyle(style.backdropColor, style.backdropAlpha);
+    if (backdrop.kind === 'circle') {
+      graphic.fillCircle(0, 0, backdrop.radius);
+      return;
+    }
+    graphic.fillRoundedRect(
+      -backdrop.width / 2,
+      -backdrop.height / 2,
+      backdrop.width,
+      backdrop.height,
+      backdrop.radius,
+    );
+  }
+
+  /**
+   * 徽标落点 = 单位锚点 + 样式偏移（右下方；避开头顶浮标与名签）。
+   * 胶囊比圆宽，中心按 queuedBadgeOffset 右移 —— 左缘不动，宽出来的部分不往单位身上长。
+   */
+  private placeQueuedBadge(node: QueuedBadgeNode, position: Point): void {
+    const offset = queuedBadgeOffset(node.backdrop);
+    node.container.setPosition(position.x + offset.x, position.y + offset.y);
   }
 
   private removeQueuedBadge(unitId: string): void {

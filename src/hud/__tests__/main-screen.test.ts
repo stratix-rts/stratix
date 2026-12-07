@@ -426,8 +426,8 @@ describe('RTS 悬浮布局：HUD 环绕战场而不是分栏', () => {
       }],
     }));
 
-    expect(h.host.querySelector('[data-role="unit-count"]')?.textContent).toBe('2');
-    expect(h.host.querySelector('[data-role="mission-count"]')?.textContent).toBe('1');
+    expect(h.host.querySelector('[data-role="unit-count"]')).toBeNull();
+    expect(h.host.querySelector('[data-role="mission-count"]')).toBeNull();
     expect(h.host.querySelector('[data-role="link-count"]')?.textContent).toBe('1');
     expect(badge?.hidden).toBe(false);
     expect(badge?.textContent).toBe('1');
@@ -1606,5 +1606,109 @@ describe('顶栏品牌位双态（task_224 / S2b）', () => {
       expect(labelOf(h)?.textContent).toBe(' / 返回全局');
       h.unmount();
     });
+  });
+});
+
+// task_223 / S8a 追加（只追加；上面既有用例除合同点名的两条断言外一字未动）。
+//   背景：owner 2026-12-07 拍板 —— 顶栏胶囊撤掉「N 任务 / N 单位」，只留「N 会话」+ 通知徽标；
+//   任务数与单位数改在 RTS 画布的项目标记与单位徽标上看。这里钉的是「撤干净了，且没误伤」。
+describe('顶栏胶囊（task_223 / S8a）', () => {
+  const capsuleOf = (h: { host: HTMLElement }): HTMLElement | null =>
+    h.host.querySelector<HTMLElement>('[data-role="status-capsule"]');
+
+  /** 一份「2 单位 · 1 任务 · 0 会话」的状态：胶囊不许因为单位 / 任务有值就长回计数。 */
+  const unitsAndMissions = (): Partial<WorldState> => ({
+    units: [
+      { id: 'u1', name: 'Neo', status: 'idle', missionId: null, power: 3 },
+      { id: 'u2', name: 'Trinity', status: 'busy', missionId: null, power: 5 },
+    ],
+    missions: [{
+      id: 'm1',
+      title: '侦察',
+      phase: 'running',
+      unitIds: ['u1'],
+      createdAt: 0,
+    }],
+    links: [],
+  });
+
+  const notice = (id: string) => ({
+    id, level: 'info' as const, text: `事件 ${id}`, createdAt: 0, expiresAt: 10_000,
+  });
+
+  /** 一条已连接的会话（形状同上方「态势摘要横条」用例里的夹具）。 */
+  const link = (id: string) => ({
+    id, kind: 'openclaw' as const, displayName: `agent-${id}`, phase: 'connected' as const, phaseReason: null,
+    agentId: null, sessionId: null, endpoint: 'ws://127.0.0.1:18080/ws', connectedAt: 1000, lastError: null,
+  });
+
+  test('① 胶囊里只剩「会话」一项：item / value 各恰好 1 个，value 是 link-count', () => {
+    const h = mountHarness();
+    // 既有标记不变：data-topbar-item="capsule" 与 data-role="status-capsule" 指的是同一个元素。
+    const capsule = capsuleOf(h);
+    expect(capsule).not.toBeNull();
+    expect(h.host.querySelector('[data-topbar-item="capsule"]')).toBe(capsule);
+
+    // 恰好 1 个：多一个是「删漏了」，少一个是「会话也没了」。
+    expect(capsule?.querySelectorAll('.hud-capsule-item')).toHaveLength(1);
+    expect(capsule?.querySelectorAll('.hud-capsule-value')).toHaveLength(1);
+    expect(capsule?.querySelector('.hud-capsule-value')?.getAttribute('data-role')).toBe('link-count');
+    expect(capsule?.querySelector('.hud-capsule-item')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0 会话');
+    expect(capsule?.querySelector('[data-role="unit-count"]')).toBeNull();
+    expect(capsule?.querySelector('[data-role="mission-count"]')).toBeNull();
+
+    // 广播一份「2 单位 · 1 任务 · 0 会话」的状态：胶囊里仍然只有会话一项，值是会话数 0 ——
+    // 不是单位数 2，也不是任务数 1。
+    h.emit(makeState(unitsAndMissions()));
+    const after = capsuleOf(h);
+    expect(after).toBe(capsule);
+    expect(after?.querySelectorAll('.hud-capsule-item')).toHaveLength(1);
+    expect(after?.querySelectorAll('.hud-capsule-value')).toHaveLength(1);
+    expect(after?.querySelector('[data-role="link-count"]')?.textContent).toBe('0');
+    expect(after?.querySelector('[data-role="unit-count"]')).toBeNull();
+    expect(after?.querySelector('[data-role="mission-count"]')).toBeNull();
+
+    // 再来 3 条会话：值跟着会话数走（3），仍然不是单位数（2）或任务数（1），项数也不变。
+    h.emit(makeState({ ...unitsAndMissions(), links: [link('l1'), link('l2'), link('l3')] }));
+    expect(after?.querySelectorAll('.hud-capsule-item')).toHaveLength(1);
+    expect(after?.querySelector('[data-role="link-count"]')?.textContent).toBe('3');
+    h.unmount();
+  });
+
+  test('② 胶囊 title 是「会话」，广播后不回退成「单位 / 任务 / 会话」', () => {
+    const h = mountHarness();
+    expect(capsuleOf(h)?.getAttribute('title')).toBe('会话');
+    h.emit(makeState(unitsAndMissions()));
+    expect(capsuleOf(h)?.getAttribute('title')).toBe('会话');
+    h.unmount();
+  });
+
+  test('③ 通知徽标仍在胶囊里：随 state.notices 显隐并显示条数（既有行为不变）', () => {
+    const h = mountHarness();
+    const badge = capsuleOf(h)?.querySelector<HTMLElement>('[data-role="notice-badge"]') ?? null;
+    // 徽标在胶囊里，而且是宿主里那一个（控制器写的就是它，不是别的同名节点）。
+    expect(badge).not.toBeNull();
+    expect(h.host.querySelector('[data-role="notice-badge"]')).toBe(badge);
+    expect(badge?.getAttribute('title')).toBe('待处理通知');
+    // 没有通知：隐藏。
+    expect(badge?.hidden).toBe(true);
+
+    h.emit(makeState({ notices: [notice('n1')] }));
+    expect(badge?.hidden).toBe(false);
+    expect(badge?.textContent).toBe('1');
+
+    h.emit(makeState({ notices: [notice('n1'), notice('n2')] }));
+    expect(badge?.hidden).toBe(false);
+    expect(badge?.textContent).toBe('2');
+
+    // 通知清空：重新隐藏。
+    h.emit(makeState());
+    expect(badge?.hidden).toBe(true);
+
+    // 单位 / 任务有值不影响徽标：徽标数只看 notices。
+    h.emit(makeState({ ...unitsAndMissions(), notices: [notice('n1')] }));
+    expect(badge?.hidden).toBe(false);
+    expect(badge?.textContent).toBe('1');
+    h.unmount();
   });
 });
