@@ -5,6 +5,7 @@
   stratix-dispatch.py status
   stratix-dispatch.py assign --instance wsp_xxx --character kimi --prompt-file spec.md \
       [--base-ref origin/master] [--branch BRANCH] [--no-retain] [--title TITLE] \
+      [--mission-id ID] \
       --allowed-path PATH [--allowed-path PATH ...] \
       [--forbidden-path PATH ...] --verification-command CMD [--verification-command CMD ...] \
       [--timeout-ms MS] [--wait] [--idle-timeout-ms MS] [--max-output-events N]
@@ -30,6 +31,15 @@
                    本地校验与原样透传，不替 MCP 做业务裁决，也不自行拼接需求全文）。
                    缺省不发送 → 请求体里**不出现** title 键，标题由需求全文首句推导。
                    空标题、含换行、超 80 码点在派单前直接拒绝（零副作用：不 discover、
+                   不 driver_claim、不建单不派活）。
+
+编组任务（仅 assign 生效；缺省不发送，保持公开默认）：
+  --mission-id    把任务挂在这条编组任务上：trim 后 1..128 码点（Unicode code point，
+                   不是 UTF-16 单元）、单行（不含回车 / 换行）。
+                   给了就把 trim 后的 id 原样透传给 MCP 的 mission_id（脚本只做读取、
+                   本地校验与原样透传，不替 MCP 判断这个 id 存不存在）。
+                   缺省不发送 → 请求体里**不出现** mission_id 键。
+                   空 id、含换行、超 128 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
 
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
@@ -62,6 +72,8 @@ MAX_IDLE_TIMEOUT_MS = 3_600_000
 MAX_OUTPUT_EVENTS = 1_000_000
 # 目标标题的码点上限（与 MCP 侧 task.ts 的 MAX_TASK_TITLE_LEN 对齐）。
 MAX_TITLE_CODE_POINTS = 80
+# 编组任务 id 的码点上限（脚本侧本地门禁；MCP 侧另有 mission_not_found 存在性校验）。
+MAX_MISSION_ID_CODE_POINTS = 128
 _id = [100]
 
 
@@ -108,6 +120,34 @@ def title_text(value: str) -> str:
     if len(trimmed) > MAX_TITLE_CODE_POINTS:
         raise argparse.ArgumentTypeError(
             f"不能超过 {MAX_TITLE_CODE_POINTS} 码点（收到 {len(trimmed)} 码点）")
+    return trimmed
+
+
+def mission_id_text(value: str) -> str:
+    """把 --mission-id 校验成一条可透传的编组任务 id：trim 后非空、单行、不超 128 码点。
+
+    与 title_text 同一口径 —— **派单前直接拒收**（argparse 退出码 2，零副作用：
+    不 discover、不 driver_claim、不建单不派活）。
+
+    口径逐条对应 title_text：
+      - 空值判 **trim 后**（空 id 与没给 id 是两回事，后者合法）；
+      - 换行判 **原值**（尾随换行 trim 后看不见，但仍说明调用方没把 id 当一行写）；
+      - 长度判 **trim 后**的 Unicode 码点数（Python 的 str.len 就是码点数，
+        不是 UTF-16 单元 —— 128 个 emoji 是 128 个码点）。
+    返回 trim 后的 id，调用方原样透传，脚本不替 MCP 判断这个 id 存不存在
+    （存在性由 MCP 侧的 mission_not_found 门禁裁决）。
+    """
+    raw = str(value)
+    trimmed = raw.strip()
+    if not trimmed:
+        raise argparse.ArgumentTypeError(
+            "不能为空（--mission-id 要么不给，要么给一条非空编组任务 id）")
+    if "\r" in raw or "\n" in raw:
+        raise argparse.ArgumentTypeError(
+            "不能含换行（--mission-id 是一行 id；展开的内容请写进 prompt 正文）")
+    if len(trimmed) > MAX_MISSION_ID_CODE_POINTS:
+        raise argparse.ArgumentTypeError(
+            f"不能超过 {MAX_MISSION_ID_CODE_POINTS} 码点（收到 {len(trimmed)} 码点）")
     return trimmed
 
 
@@ -330,6 +370,13 @@ def parser() -> argparse.ArgumentParser:
                          "给了就 trim 后原样透传给 MCP 的 title；"
                          "缺省不发送（请求体不出现 title 键，标题由需求全文首句推导）；"
                          "空标题、含换行、超 80 码点在派单前直接拒绝（零副作用）")
+    ap.add_argument("--mission-id", type=mission_id_text, metavar="ID",
+                    help="128 码点上限的编组任务 id（trim 后 1..128 码点、单行、不含换行）；"
+                         "把任务挂在这条编组任务上（id 须来自 stratix_mission_create 回执）；"
+                         "给了就 trim 后原样透传给 MCP 的 mission_id，"
+                         "任务 completed 时该编组任务自动收尾；"
+                         "缺省不发送（请求体不出现 mission_id 键）；"
+                         "空 id、含换行、超 128 码点在派单前直接拒绝（零副作用）")
     ap.add_argument("--origin", choices=["mcp", "agent", "script"], default="agent")
     ap.add_argument("--driver", default="external:xunji")
     ap.add_argument("--task-id")
@@ -361,7 +408,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd != "assign":
         for flag, value in (("--idle-timeout-ms", a.idle_timeout_ms),
                             ("--max-output-events", a.max_output_events),
-                            ("--title", a.title)):
+                            ("--title", a.title),
+                            ("--mission-id", a.mission_id)):
             if value is not None:
                 ap.error(f"{flag} 只适用于 assign")
     else:
@@ -428,6 +476,10 @@ def main(argv: list[str] | None = None) -> int:
     # 请求体里不出现 title 键，标题由需求全文首句推导。
     if a.title is not None:
         args["title"] = a.title
+    # 编组任务 id：只在调用方显式提供时透传（trim 后的原值），缺省不发送 ——
+    # 请求体里不出现 mission_id 键（脚本不替 MCP 判断这个 id 存不存在）。
+    if a.mission_id is not None:
+        args["mission_id"] = a.mission_id
     out = call(base, "stratix_task_assign", args)
     print_json(out)
     task_id = task_id_of(out)

@@ -575,6 +575,115 @@ class DispatchTest(unittest.TestCase):
                 self.assertIn("--title", help_text)
                 self.assertIn("80 码点", help_text)
 
+    # ── mission_1796617930506_135：assign 透传 mission_id（编组任务）──
+
+    def test_assign_passes_trimmed_mission_id_verbatim(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(
+            "--mission-id", "  mission_1796617930506_135  ",
+        ), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertEqual(args["mission_id"], "mission_1796617930506_135")
+
+    def test_assign_mission_id_changes_nothing_else_in_the_request_body(self):
+        with_mission = self.server()
+        with_mission.respond("stratix_driver_claim", {"changed": True})
+        with_mission.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(
+            "--mission-id", "mission_1796617930506_135"), with_mission)
+        self.assertEqual(code, 0)
+
+        without_mission = self.server()
+        without_mission.respond("stratix_driver_claim", {"changed": True})
+        without_mission.respond("stratix_task_assign", {"task_id": "task_1"})
+        code, _, _ = self.run_main(self.assign_argv(), without_mission)
+        self.assertEqual(code, 0)
+
+        mission_args = dict(with_mission.calls[1][1])
+        plain_args = dict(without_mission.calls[1][1])
+        self.assertEqual(mission_args.pop("mission_id"), "mission_1796617930506_135")
+        # 其余键逐字一致（不多不少）。
+        self.assertEqual(mission_args, plain_args)
+
+    def test_assign_omits_mission_id_key_by_default(self):
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        # 缺省不发送 → 请求体里不出现 mission_id 键。
+        self.assertNotIn("mission_id", args)
+
+    def test_mission_id_accepts_128_code_points_of_emoji(self):
+        # 128 个 emoji = 128 个 Unicode 码点（不是 256 个 UTF-16 单元）→ 合法。
+        server = self.server()
+        server.respond("stratix_driver_claim", {"changed": True})
+        server.respond("stratix_task_assign", {"task_id": "task_1"})
+
+        code, _, _ = self.run_main(self.assign_argv(
+            "--mission-id", "😀" * 128), server)
+
+        self.assertEqual(code, 0)
+        name, args = server.calls[1]
+        self.assertEqual(name, "stratix_task_assign")
+        self.assertEqual(args["mission_id"], "😀" * 128)
+
+    def test_invalid_mission_ids_exit_before_any_mcp_call(self):
+        cases = [
+            ("空串", ""),
+            ("纯空白", "   "),
+            ("含换行", "mission_x\nmission_y"),
+            ("129 个 ASCII 字符", "m" * 129),
+            ("129 个 emoji", "😀" * 129),
+        ]
+        for label, value in cases:
+            with self.subTest(case=label):
+                server = self.server()
+                discover = mock.Mock(return_value=server.url)
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", discover):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main(self.assign_argv("--mission-id", value))
+                self.assertEqual(raised.exception.code, 2)
+                # 零副作用：既没 discover，也没 driver_claim / assign。
+                discover.assert_not_called()
+                self.assertEqual(server.calls, [])
+                self.assertEqual(stdout.getvalue(), "")
+
+    def test_mission_id_is_rejected_for_non_assign_commands(self):
+        for cmd_args in (["status"], ["result", "--task-id", "task_1"]):
+            with self.subTest(cmd=cmd_args[0]):
+                server = self.server()
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                with mock.patch.object(dispatch, "discover", mock.Mock(return_value=server.url)):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            dispatch.main([*cmd_args, "--mission-id", "mission_1796617930506_135"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertEqual(server.calls, [])
+
+    def test_mission_id_help_documents_semantics_and_code_point_cap(self):
+        # 多种终端宽度下都要能看到 --mission-id 与「128 码点」的说明（help 文本会按宽度折行）。
+        for columns in ("40", "60", "80", "120"):
+            with self.subTest(columns=columns):
+                with mock.patch.dict(os.environ, {"COLUMNS": columns}):
+                    help_text = dispatch.parser().format_help()
+                self.assertIn("--mission-id", help_text)
+                self.assertIn("128 码点", help_text)
+
 
 if __name__ == "__main__":
     unittest.main()
