@@ -409,3 +409,155 @@ git status --porcelain
 4. **本轮的浏览器夹具是「面板单独挂着」的最小复现**，不是整屏（没有小地图、没有回放条、没有顶栏）；小地图左边界 422 用的是父会话 A-probe-640x1200.json 的实测值（`strat-minimap` box = [422, 1042, 202, 142]）。整屏叠放后按钮与时间轴的真实 y 仍请父会话在真机上量一次。
 5. **像素皮肤（border-width 2px / line-height 1.5）没有真机量**（规则全走令牌，像素皮肤下算式自动跟到 28.5）；**其它皮肤**同理。
 6. **全量 Jest 未跑**（合同规定父会话负责）。
+
+---
+
+## R3：Atlas 下掉全局副驾大面板
+
+| 项 | 值 |
+|---|---|
+| 执行者 | 验潮（OpenClaw 通道 worker；Stratix 编组任务 `mission_1796617749304_7` 的 R3） |
+| 模型名 | OpenClaw 运行时上下文自报的当前模型标识：`newapi/glm-5.4`（不是从环境变量 / 目录名反推） |
+| worktree / 分支 | `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796643223993_12/worktree` · `autopilot/task-222-r3-atlas-no-copilot`（基线 `8dd4a0b8`，含 R1 + R2） |
+| 时间（真实 `date -u`） | 开始 `2026-12-07T11:33:49Z` · 首轮验收跑完、开始写本节 `2026-12-07T11:43:48Z` · 提交前终态复跑见文末 |
+
+### 一、删了什么（`src/hud/screens/atlas-screen.ts`：1052 行 → 856 行；`git diff --numstat` +7 / −203）
+
+行号一律按基线分支（删前）。
+
+| 删前行号 | 内容 | 处理 |
+|---|---|---|
+| 21 | `import { PromptComposer }` | 删（另两个类型 import 保留：`AtlasCopilotStatusResult` / `AtlasCopilotSubmitResult` 仍被端口签名使用） |
+| 77 | `StratAtlasScreenElement.copilotOutput` | 删 |
+| 97 | `button, input, textarea { font: inherit; }` | 改成 `button, input { font: inherit; }`（自裁，见第五节 3） |
+| 121–132（12 行） | `.copilot` `.copilot-head` `.copilot-title` `.copilot-hint` `.copilot-row` `.copilot-input`（含 `:focus`）`.copilot-send` `.copilot-output`（含 `[data-tone]`、`:empty`）`.driver-status` | 删 |
+| 373–379（7 行） | `_copilotPollTimer` `_composer` `_copilotBusy` `_copilotOutput` `_pendingConfirmationId` `_activeCopilotRequestId` `_copilotInteraction` | 删 |
+| 412–413 | `get copilotOutput()` | 删 |
+| 433–445（13 行） | `<section class="copilot" aria-label="Atlas 全局副驾">` 整段标记（标题 / 提示语 / 「配置模型与副驾」/ driver 状态行 / textarea + 发送 / 输出区） | 删 |
+| 466–472、474 | `connectedCallback` 里挂 `PromptComposer` 的整块、`this.renderCopilot()` | 删 |
+| 483–488 | `disconnectedCallback` 里的 `stopCopilotPolling()` `_copilotInteraction += 1` `_activeCopilotRequestId = null` `_copilotBusy = false` `_composer?.destroy()` `_composer = null` | 删 |
+| 597 | `render()` 末尾的 `this.renderCopilot()` | 删 |
+| 600–740（141 行） | `renderCopilot` / `renderDriverStatus` / `setCopilotOutput` / `copilotResultText` / `stopCopilotPolling` / `scheduleCopilotPoll` / `pollCopilot` / `submitCopilot` 八个方法 | 删 |
+| 967 | `onClick` 的 `copilot-settings` 分支 | 原位改成 `settings` 分支（同一条 `ui.navigate` 命令） |
+| 971–974 | `onClick` 的 `copilot-submit` 分支 | 删 |
+| 982–986 | `onClick` 的 `claim-copilot` 分支 | 删 |
+
+**保留**（合同 C）：项目卡上的 `external-driver-badge`（新 `:309–312`）、`_drivers` 字段（新 `:354`）、`refresh()` 里 `readDrivers` 的读取（新 `:470–476`）、`DEFAULT_TASK_DRIVER`、卡片取 driver（新 `:577`）。
+
+### 二、「设置」按钮加在哪
+
+`.toolbar` 内「刷新」之后、`显示已归档` 之前（新 `src/hud/screens/atlas-screen.ts:411`）：
+
+```
+<button class="btn" type="button" data-action="settings" data-role="settings" title="模型与副驾在设置屏配置">设置</button>
+```
+
+点击分支在新 `:780–783`，派 `{ type: 'ui.navigate', screen: 'settings' }`。工具条顺序「添加项目 · 刷新 · 设置 · 显示已归档」，复用既有 `.btn` 样式，没有新增视觉语言。
+
+### 三、端口接口（合同 D）
+
+`AtlasScreenPort` 的 `submitCopilot` / `readCopilot` / `readDrivers` / `claimDriver` 四个可选方法**全部保留**（新 `:62–68`）；给 `submitCopilot` / `readCopilot` / `claimDriver` 各补一行 JSDoc（新 `:62`、`:64`、`:67`），`readDrivers` 的注释没动。`src/app/main/main-entry.ts`、`src/app/services/atlas-gateway-port.ts` 一行没改。文件头注释补了 `@since task_222 R3` 一句（新 `:5`）。
+
+### 四、用例清单（`src/hud/__tests__/atlas-screen.test.ts`：774 行 → 723 行；`git diff --numstat` +94 / −145）
+
+改写 2 条、删除 4 条、新增 4 条、未动 14 条。实跑 20 条全过（基线也是 20 条 = 2 + 18；现在是 2 + 14 + 4）。
+
+| 处理 | 用例与断言 |
+|---|---|
+| 改写（新 329） | 「Atlas 态进设置屏的入口在头部工具条」：`data-role="settings"` 存在、文字恰为「设置」、`data-action="settings"`；shadow root 里没有 `copilot-settings`；`.toolbar` 直接子节点文字顺序恰为 `['添加项目', '刷新', '设置', '显示已归档']`；点击 ⇒ `commands` 含 `{ type: 'ui.navigate', screen: 'settings' }` |
+| 改写（新 345） | 「外部 driver 在项目卡上以紧凑徽标提示；交还入口在 RTS 画布副驾工具栏」：原 351 行断言原样保留（`external-driver-badge` 文字含 `xunji:main`）；另加：徽标落在 `alpha` 卡上且全屏只有 1 个；没有 `driver-status`、没有 `[data-action="claim-copilot"]`；页面文字不含「当前由外部 agent 驱动」「交还内置副驾」；`claimDriver` 没被调用 |
+| 删除（旧 360–410） | 「全局文本框先确认模糊路由，确认后在原处展示全局结果摘要」 |
+| 删除（旧 412–447） | 「在办任务不长期占用提交请求；轮询到终态后原处更新全局回复」 |
+| 删除（旧 449–460） | 「Atlas 的 / 输入不被副驾吞掉，原命令直发语义保持分离」 |
+| 删除（旧 462–488） | 「常驻会话回复回到结果区；规则降级时界面显示原因」 |
+| 新增（新 650 describe，657 / 678 / 694 / 708） | `describe('Atlas 下掉全局副驾大面板（task_222 R3）')` 四条：① shadow root 里没有 `.copilot`、`copilot-input`、`copilot-submit`、`copilot-output`、`driver-status`、`copilot-settings`（class 与 `data-role` 两种写法都查），也没有三个旧 `data-action`，没有 `textarea`；样式表文本不含 `.copilot` / `.driver-status` / `textarea`；元素上没有 `copilotOutput`（`in` 与取值都查）。② `shadowRoot.textContent` 不含「全局副驾」「告诉全局副驾要完成的工作」，textarea 的 `placeholder` 逐个查（现为 0 个）；外部 driver 时文字含「外部驱动 xunji:main」。③ 端口带 `submitCopilot` / `readCopilot`，挂载并 `refresh` 一轮、假定时器再推进 35s（越过原 500ms 轮询节拍与 30s 静态重读节拍）后，`submitted` / `readCopilot` / `claimDriver` 都没被调用。④ 挂载 → `refresh` → `unmount` → 再挂 → `refresh` → `unmount` 全程不抛错；两次卸载后订阅数都是 0 |
+| 未动（14 条） | `Atlas 纯视图模型` 2 条 + `Atlas 组件` 12 条。逐字节核对：旧 294–320 = 新 294–320、旧 490–773 = 新 364–647、夹具区旧 1–293 = 新 1–293，三段 `diff` 均无差异 |
+
+夹具：`submitted` / `readCopilot` / `claimDriver` 三个 mock 与两个 `AtlasCopilot*Result` 类型 import 仍被改写用例与新增用例使用，夹具区一行没改，没有未使用项（取证见第六节 3）。
+
+### 五、偏差与自裁
+
+1. **能力迁移（合同 C，请父会话转告 owner）**：Atlas 屏上那条「当前由外部 agent 驱动：…内置副驾在这些项目仅只读观察与解释，不会派单。」与「交还内置副驾」按钮随面板一起删除，**没有做替代**。交还驱动权的入口现在只在本基线已有的 RTS 画布副驾工具栏「收回」chip 上（`src/hud/panels/command-panel.ts:855` 标记、`:2183–2205` 处理）。实际差别：在大厅态看到项目卡上的「外部驱动」徽标后，要收回必须先进项目；卡片徽标本身不说明「内置副驾在这些项目只读」。
+2. **localStorage 旧键** `stratix.atlas.copilot.history.v1` 不再被读写（全仓 `src` grep 无读写点）。浏览器里残留的旧值无害：没有任何代码再读它。
+3. **字体复位行**：`button, input, textarea { font: inherit; }` 改成 `button, input { font: inherit; }`。这个 `textarea` 是随副驾面板进来的（`git log -S` 指到 `7a79dc68 feat(atlas): add global copilot routing and summaries`），面板摘掉后 Atlas 的 shadow DOM 里已经没有 textarea。合同 A 没单列这一处，按「不留死代码」处理；若父会话认为该留着，改回是一个词的事。
+4. `copilot-settings` 分支没有「删后另起」，而是原位改成 `settings` 分支（同一条 dispatch 命令、同一个分支位置）。
+5. 三行 JSDoc 写成单行 `/** @since task_222 R3：… */`。文件头的 `@since` 句全是中文，不含拉丁词 `copilot`，所以它不会出现在 `grep -i copilot` 的命中里（合同说「三类命中」，实际命中只有 import 与端口方法两类共 5 行）。
+6. 新增用例比合同最低要求多钉了几条（工具条顺序、徽标落在哪张卡、样式表文本、旧驱动状态文案不再出现）。都是加严，没有放宽任何断言。
+7. 新增用例 ④ 用的是夹具的 `mountHarness`（内部就是 `mountAtlasScreen` + `unmount`）挂两次，没有直接裸调 `mountAtlasScreen`。
+8. **合同计数口径**：合同写「其余 15 条用例一字不动」，实数是 **14 条**（`Atlas 纯视图模型` 2 条 + `Atlas 组件` 12 条）。14 条全部逐字节未动。
+9. **术语表与本单的关系（请父会话知悉）**：`/home/hotjp/Work/stratix-docs/docs/UBIQUITOUS-LANGUAGE.md` 写着 Atlas「2026-12-05 owner 决定整个下掉，见 task_226」「后续派单不得再引用它」。但本基线上 `atlas-screen.ts` 仍由组合根挂载（`src/app/main/main-entry.ts:855–856`，`inLobby` 时挂）。本单按合同只摘面板、不碰挂载；若 task_226 之后把整个 Atlas 屏下掉，本单对 `atlas-screen.ts` 的改动会被整体覆盖，先后顺序由父会话定。
+10. **验收命令 3（ESLint）不绿，没有绕过** —— 原因与取证见第六节 3。一句话：仓里的 ESLint 配置本来就 ignore 所有测试文件，合同这条命令把测试文件也列进去并带 `--max-warnings 0`，对任何人都跑不绿；源码文件单独跑是 0 错 0 警。
+
+### 六、验证命令的真实输出摘要（按合同顺序）
+
+1) 受影响 + 架构铁律 Jest（最终代码树，命令照合同原文）：
+
+```
+Test Suites: 13 passed, 13 total
+Tests:       264 passed, 264 total
+Snapshots:   0 total
+退出码 0
+```
+
+逐套：atlas-screen 20 · command-panel-copilot 39 · command-panel 27 · copilot-toolbar-model 44 · prompt-composer 17 · main-screen 56 · main-screen-world-sync-status 14 · lobby-panel 16 · atlas-gateway-port 5 · character-creation-entry 5 · architecture-laws 14 · task-engine-boundary 3 · lint-waivers 4 = 264。
+输出里有一条 jsdom 的 `css parsing` 控制台报错，来自 `character-creation-entry.test.ts` 挂主屏样式（`main-screen.ts:286`），与 Atlas 无关、不是失败。
+
+2) `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`：
+
+```
+TYPECHECK_EXIT=0
+TYPECHECK_APP_EXIT=0
+TYPECHECK_TESTS_EXIT=0
+```
+
+（三段都先跑 `build:task-engine`，退出码都是 0；`git status` 没有多出文件。）
+
+3) `npx eslint --max-warnings 0 src/hud/screens/atlas-screen.ts src/hud/__tests__/atlas-screen.test.ts` —— **退出码 1，不绿**：
+
+```
+…/src/hud/__tests__/atlas-screen.test.ts
+  0:0  warning  File ignored because of a matching ignore pattern. Use "--no-ignore" to override
+
+✖ 1 problem (0 errors, 1 warning)
+
+ESLint found too many warnings (maximum: 0).
+ESLINT_EXIT=1
+```
+
+卡在哪：`.eslintrc.cjs` 的 `ignorePatterns` 含 `'**/*.test.ts'` 与 `'**/__tests__/**'`，ESLint 对测试文件只会发这条「被 ignore」的 warning；合同又带 `--max-warnings 0`，于是必然退出码 1。**与本次改动无关的对照**：同一条命令只跑我没碰过的 `src/hud/__tests__/lobby-panel.test.ts`，输出一模一样、退出码也是 1。
+
+补充取证（合同清单之外，不计门禁）：
+- 只跑源码文件：`npx eslint --max-warnings 0 src/hud/screens/atlas-screen.ts` ⇒ 退出码 0、输出 0 行。
+- 加 `--no-ignore` 硬跑测试文件 ⇒ 退出码 1，是解析错误：`parserOptions.project` 指的两个 tsconfig（`tsconfig.eslint.json` 继承了 `*.test.ts` 的 exclude）都不包含测试文件。也就是说这个仓里测试文件**本来就没法被 ESLint 实际检查**，要修得动 `.eslintrc.cjs` / `tsconfig.eslint.json`，不在本单写范围。
+- 「不许留未使用项」改用 tsc 佐证：`npx tsc -p tsconfig.test.json --noEmit --noUnusedLocals --noUnusedParameters 2>&1 | grep "atlas-screen.test.ts"` ⇒ 无输出。
+- 需要父会话裁决：把合同这条命令的测试文件去掉（只留源码文件）即绿；或者另开一单让测试文件进 ESLint 覆盖。
+
+4) `git diff --check` ⇒ 退出码 0（无输出）。
+
+5) `grep -n -i "copilot" src/hud/screens/atlas-screen.ts`（原样）：
+
+```
+9:  AtlasCopilotStatusResult,
+10:  AtlasCopilotSubmitResult,
+11:} from '../../core/project/atlas-copilot';
+63:  submitCopilot?(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
+65:  readCopilot?(requestId: string): Promise<AtlasCopilotStatusResult>;
+```
+
+写范围核对：`git status --short` 只有 `src/hud/__tests__/atlas-screen.test.ts`、`src/hud/screens/atlas-screen.ts`（加本报告）。`src/hud/panels/**`、`main-entry.ts`、`atlas-gateway-port.ts`、`packages/**`、lockfile 一个字没动。
+
+未做 / 未验证：全量 Jest 没跑（合同规定父会话负责）；没有真机浏览器截图（本单验收命令都是单测与静态检查，「设置」按钮在真机上的样子没量）。
+
+### 终态复跑（本节之前的内容写定后、提交前，最终树；真实 `date -u` 开跑 `2026-12-07T11:44:15Z`）
+
+合同五条在最终树上按顺序又跑了一遍：
+
+| 命令 | 结果 |
+|---|---|
+| 1) 受影响 + 架构铁律 Jest | 退出码 0 · `Test Suites: 13 passed, 13 total` · `Tests: 264 passed, 264 total` |
+| 2) `typecheck` / `typecheck:app` / `typecheck:tests` | 退出码 0 / 0 / 0 |
+| 3) ESLint（合同原文命令） | **退出码 1**，仍是那一条「测试文件被 ignore」的 warning（0 errors）；只跑源码文件退出码 0、输出 0 行 —— **不绿，未绕过**，待父会话裁决 |
+| 4) `git diff --check` | 退出码 0（无输出） |
+| 5) `grep -n -i "copilot" src/hud/screens/atlas-screen.ts` | 5 行，与上面第 5 条逐字相同 |
+
+终态复跑收尾时间：2026-12-07T11:45:18Z。本单只提交 1 个 commit（message 含 `task_222` 与 `R3`）；报告写在提交之前，写不进自己的 hash，提交清单以 `git log --oneline -3` 为准（基线顶上是 `8dd4a0b8`）。

@@ -326,164 +326,38 @@ describe('Atlas 组件', () => {
     while (restoreGlobals.length > 0) restoreGlobals.pop()?.();
   });
 
-  it('未配置模型时也有可见引导入口，点击进入既有设置屏', async () => {
+  it('Atlas 态进设置屏的入口在头部工具条', async () => {
     const h = mountHarness(projectionWith(input('alpha', [], [])));
     await h.screen.refresh();
-    const guide = q<HTMLButtonElement>(h.screen, 'copilot-settings');
-    expect(guide?.textContent).toContain('配置模型与副驾');
-    guide?.click();
+    const settings = q<HTMLButtonElement>(h.screen, 'settings');
+    expect(settings?.textContent).toBe('设置');
+    expect(settings?.dataset.action).toBe('settings');
+    expect(q(h.screen, 'copilot-settings')).toBeNull();
+    // 工具条顺序：添加项目 · 刷新 · 设置 · 显示已归档
+    expect(qa<HTMLElement>(h.screen, '.toolbar > *').map((node) => node.textContent?.trim())).toEqual([
+      '添加项目', '刷新', '设置', '显示已归档',
+    ]);
+    settings?.click();
     expect(h.commands).toContainEqual({ type: 'ui.navigate', screen: 'settings' });
     h.unmount();
   });
 
-  it('外部 driver 活跃时明确显示内置副驾只读，并可显式交还驱动权', async () => {
+  it('外部 driver 在项目卡上以紧凑徽标提示；交还入口在 RTS 画布副驾工具栏', async () => {
     const h = mountHarness(
       projectionWith(input('alpha', [], []), input('beta', [], [])),
       makeState(),
       [{ instanceId: 'alpha', driver: 'xunji:main', updatedAt: 42 }],
     );
     await h.screen.refresh();
-    const notice = q(h.screen, 'driver-status');
-    expect(notice?.hidden).toBe(false);
-    expect(notice?.textContent).toContain('当前由外部 agent 驱动');
-    expect(notice?.textContent).toContain('ALPHA（xunji:main）');
-    expect(notice?.textContent).toContain('只读观察与解释');
     expect(q(h.screen, 'external-driver-badge')?.textContent).toContain('xunji:main');
-
-    const reclaim = h.screen.shadowRoot?.querySelector<HTMLButtonElement>('[data-action="claim-copilot"]');
-    reclaim?.click();
-    await flush();
-    expect(h.claimDriver).toHaveBeenCalledWith('alpha', 'ui-copilot');
-    h.unmount();
-  });
-
-  it('全局文本框先确认模糊路由，确认后在原处展示全局结果摘要', async () => {
-    const h = mountHarness(projectionWith(input('alpha', [], [])));
-    await h.screen.refresh();
-    h.submitted.mockResolvedValueOnce({
-      kind: 'confirmation-required',
-      requestId: 'req_confirm',
-      question: '我理解为 Alpha 项目的「修一下接口」，对吗？',
-      candidates: [{ instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' }],
-      proposedSegments: [{
-        prompt: '修一下接口',
-        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
-        routeReason: 'description',
-        dependsOn: null,
-      }],
-    });
-    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
-    inputEl.value = '修一下接口';
-    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await flush();
-    expect(h.submitted).toHaveBeenNthCalledWith(1, '修一下接口', undefined);
-    expect(h.screen.copilotOutput).toContain('确认前不会派单');
-    expect(h.commands).toEqual([]);
-
-    h.submitted.mockResolvedValueOnce({
-      kind: 'dispatched',
-      requestId: 'req_confirm',
-      done: true,
-      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口已修复',
-      segments: [{
-        segmentId: 'req_confirm_segment_1',
-        prompt: '修一下接口',
-        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
-        routeReason: 'description',
-        dependsOn: null,
-        dependsOnTaskId: null,
-        taskId: 'task_alpha',
-        characterId: 'agent-alpha',
-        characterName: 'Agent Alpha',
-        status: 'completed',
-        summary: '接口已修复',
-      }],
-    });
-    inputEl.value = '对';
-    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await flush();
-    expect(h.submitted).toHaveBeenNthCalledWith(2, '对', 'req_confirm');
-    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口已修复');
-    expect(h.readCopilot).not.toHaveBeenCalled();
-    expect(h.commands).toEqual([]);
-    h.unmount();
-  });
-
-  it('在办任务不长期占用提交请求；轮询到终态后原处更新全局回复', async () => {
-    jest.useFakeTimers();
-    const h = mountHarness(projectionWith(input('alpha', [], [])));
-    await h.screen.refresh();
-    const queued: AtlasCopilotStatusResult = {
-      kind: 'dispatched',
-      requestId: 'req_poll',
-      done: false,
-      reply: 'Atlas 全局回复（执行中）\n- Alpha（排队中）：排队中',
-      segments: [{
-        segmentId: 'req_poll_segment_1', prompt: 'Alpha 修接口',
-        target: { instanceId: 'alpha', projectId: 'spx_alpha', projectName: 'Alpha' },
-        routeReason: 'explicit', dependsOn: null, dependsOnTaskId: null,
-        taskId: 'task_poll', characterId: 'agent-alpha', characterName: 'Agent Alpha',
-        status: 'queued', summary: '',
-      }],
-    };
-    h.submitted.mockResolvedValueOnce(queued);
-    h.readCopilot.mockResolvedValueOnce({
-      ...queued,
-      done: true,
-      reply: 'Atlas 全局回复（已汇总）\n- Alpha（已完成）：接口与测试均完成',
-      segments: [{ ...queued.segments[0]!, status: 'completed', summary: '接口与测试均完成' }],
-    });
-    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
-    inputEl.value = 'Alpha 修接口';
-    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
-    await flush();
-    expect(h.screen.copilotOutput).toContain('执行中');
-    expect(h.readCopilot).not.toHaveBeenCalled();
-    await jest.advanceTimersByTimeAsync(500);
-    await flush();
-    expect(h.readCopilot).toHaveBeenCalledWith('req_poll');
-    expect(h.screen.copilotOutput).toContain('Alpha（已完成）：接口与测试均完成');
-    h.unmount();
-  });
-
-  it('Atlas 的 / 输入不被副驾吞掉，原命令直发语义保持分离', async () => {
-    const h = mountHarness(projectionWith(input('alpha', [], [])));
-    await h.screen.refresh();
-    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
-    inputEl.value = '/help';
-    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    await flush();
-    expect(h.submitted).not.toHaveBeenCalled();
-    expect(h.screen.copilotOutput).toContain('项目内命令面板');
-    expect(h.commands).toEqual([]);
-    h.unmount();
-  });
-
-  it('常驻会话回复回到结果区；规则降级时界面显示原因', async () => {
-    const h = mountHarness(projectionWith(input('alpha', [], [])));
-    await h.screen.refresh();
-    const inputEl = q<HTMLTextAreaElement>(h.screen, 'copilot-input')!;
-    h.submitted.mockResolvedValueOnce({
-      kind: 'responded', requestId: 'req_session', done: true,
-      reply: 'Alpha 有 1 个可承接 Agent，已创建任务 task_alpha',
-      mode: 'session', sessionId: 'session_alpha',
-    });
-    inputEl.value = '查询 Alpha 并派单';
-    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
-    await flush();
-    expect(h.screen.copilotOutput).toContain('常驻会话 · 全局 MCP');
-    expect(h.screen.copilotOutput).toContain('已创建任务 task_alpha');
-    expect(h.readCopilot).not.toHaveBeenCalled();
-
-    h.submitted.mockResolvedValueOnce({
-      kind: 'rejected', requestId: 'req_fallback', error: '当前没有可接收任务的项目',
-      mode: 'rules', degraded: true, degradationReason: '未检测到可用的本机 Kimi CLI',
-    });
-    inputEl.value = '继续处理';
-    q<HTMLButtonElement>(h.screen, 'copilot-submit')!.click();
-    await flush();
-    expect(h.screen.copilotOutput).toContain('已降级为规则路由');
-    expect(h.screen.copilotOutput).toContain('未检测到可用的本机 Kimi CLI');
+    expect(q(h.screen, '[data-instance-id="alpha"] [data-role="external-driver-badge"]')?.textContent)
+      .toContain('外部驱动 xunji:main');
+    expect(qa(h.screen, '[data-role="external-driver-badge"]')).toHaveLength(1);
+    expect(q(h.screen, 'driver-status')).toBeNull();
+    expect(h.screen.shadowRoot?.querySelector('[data-action="claim-copilot"]')).toBeNull();
+    expect(h.screen.shadowRoot?.textContent).not.toContain('当前由外部 agent 驱动');
+    expect(h.screen.shadowRoot?.textContent).not.toContain('交还内置副驾');
+    expect(h.claimDriver).not.toHaveBeenCalled();
     h.unmount();
   });
 
@@ -770,5 +644,80 @@ describe('Atlas 组件', () => {
     expect(h.screen.renderStats.liveCards).toBe(0);
     expect(raf.cancel).toHaveBeenCalled();
     h.unmount();
+  });
+});
+
+describe('Atlas 下掉全局副驾大面板（task_222 R3）', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    jest.useRealTimers();
+    while (restoreGlobals.length > 0) restoreGlobals.pop()?.();
+  });
+
+  it('shadow root 与样式表里不再有副驾面板的任何部件，元素上也没有 copilotOutput', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    const root = h.screen.shadowRoot!;
+    expect(root.querySelector('.copilot')).toBeNull();
+    for (const part of ['copilot-input', 'copilot-submit', 'copilot-output', 'driver-status', 'copilot-settings']) {
+      expect(root.querySelector(`.${part}`)).toBeNull();
+      expect(root.querySelector(`[data-role="${part}"]`)).toBeNull();
+    }
+    expect(root.querySelector('[data-action="copilot-settings"]')).toBeNull();
+    expect(root.querySelector('[data-action="copilot-submit"]')).toBeNull();
+    expect(root.querySelector('[data-action="claim-copilot"]')).toBeNull();
+    expect(root.querySelector('textarea')).toBeNull();
+    const style = root.querySelector('style')?.textContent ?? '';
+    expect(style).not.toMatch(/\.copilot|\.driver-status/);
+    expect(style).not.toContain('textarea');
+    expect('copilotOutput' in h.screen).toBe(false);
+    expect((h.screen as unknown as Record<string, unknown>).copilotOutput).toBeUndefined();
+    h.unmount();
+  });
+
+  it('页面文字里不再出现「全局副驾」与输入框提示语；外部 driver 只剩项目卡徽标', async () => {
+    const h = mountHarness(projectionWith(input('alpha', [], [])), makeState(), [
+      { instanceId: 'alpha', driver: 'xunji:main', updatedAt: 42 },
+    ]);
+    await h.screen.refresh();
+    const text = h.screen.shadowRoot?.textContent ?? '';
+    expect(text).not.toContain('全局副驾');
+    expect(text).not.toContain('告诉全局副驾要完成的工作');
+    expect(text).not.toContain('配置模型与副驾');
+    for (const textarea of qa<HTMLTextAreaElement>(h.screen, 'textarea')) {
+      expect(textarea.placeholder).not.toContain('告诉全局副驾要完成的工作');
+    }
+    expect(text).toContain('外部驱动 xunji:main');
+    h.unmount();
+  });
+
+  it('端口即使带 submitCopilot / readCopilot，挂载并刷新一轮后 Atlas 屏也不提交、不轮询', async () => {
+    jest.useFakeTimers();
+    const h = mountHarness(projectionWith(input('alpha', [], [])));
+    await h.screen.refresh();
+    await flush();
+    // 越过原 500ms 轮询节拍与 30s 静态重读节拍：两个副驾口与收回口都不应被碰。
+    await jest.advanceTimersByTimeAsync(ATLAS_STATIC_REFRESH_MS + 5_000);
+    await flush();
+    expect(h.submitted).not.toHaveBeenCalled();
+    expect(h.readCopilot).not.toHaveBeenCalled();
+    expect(h.claimDriver).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it('mountAtlasScreen → unmount 后再挂一次不抛错，生命周期仍完整', async () => {
+    const first = mountHarness(projectionWith(input('alpha', [], [])));
+    await first.screen.refresh();
+    expect(qa(first.screen, '[data-role="project-card"]')).toHaveLength(1);
+    expect(() => first.unmount()).not.toThrow();
+    expect(first.screen.isConnected).toBe(false);
+    expect(first.subscriberCount()).toBe(0);
+
+    const second = mountHarness(projectionWith(input('alpha', [], [])));
+    await expect(second.screen.refresh()).resolves.toBeUndefined();
+    expect(qa(second.screen, '[data-role="project-card"]')).toHaveLength(1);
+    expect(second.subscriberCount()).toBe(1);
+    expect(() => second.unmount()).not.toThrow();
+    expect(second.subscriberCount()).toBe(0);
   });
 });
