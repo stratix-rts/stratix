@@ -1,0 +1,207 @@
+{
+ "viewport": [
+  1440,
+  900
+ ],
+ "atlas": [
+  0,
+  0,
+  1440,
+  900
+ ],
+ "roles": {
+  "atlas": [
+   {
+    "tag": "main",
+    "box": [
+     0,
+     0,
+     1440,
+     900
+    ],
+    "hidden": false,
+    "text": "全局地图 Atlas 1 个项目同屏 · 0 个活跃 · 0 个已归档 添加项目 刷新 设置 显示已归档 默认沙盒 分支未知 /home/hotjp/Work/stratix-autopilot Agent 15 活跃任务 0 未读 0 默"
+   }
+  ],
+  "summary": [
+   {
+    "tag": "p",
+    "box": [
+     24,
+     50.5,
+     1082,
+     17
+    ],
+    "hidden": false,
+    "text": "1 个项目同屏 · 0 个活跃 · 0 个已归档"
+   }
+  ],
+  "add": [
+   {
+    "tag": "button",
+    "box": [
+     1118,
+     24,
+     82,
+     32
+    ],
+    "hidden": false,
+    "text": "添加项目"
+   }
+  ],
+  "refresh": [
+   {
+    "tag": "button",
+    "box": [
+     1208,
+     24,
+     54,
+     32
+    ],
+    "hidden": false,
+    "text": "刷新"
+   }
+  ],
+  "settings": [
+   {
+    "tag": "button",
+    "box": [
+     1270,
+     24,
+     54,
+     32
+    ],
+    "hidden": false,
+    "text": "设置"
+   }
+  ],
+  "show-archived": [
+   {
+    "tag": "input",
+    "box": [
+     1336,
+     33.5,
+     13,
+     13
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "status": [
+   {
+    "tag": "p",
+    "box": [
+     24,
+     83.5,
+     1392,
+     18
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "empty": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "还没有项目。点击「添加项目」选择一个本机目录。"
+   }
+  ],
+  "grid": [
+   {
+    "tag": "section",
+    "box": [
+     24,
+     113.5,
+     1392,
+     344
+    ],
+    "hidden": false,
+    "text": "默认沙盒 分支未知 /home/hotjp/Work/stratix-autopilot Agent 15 活跃任务 0 未读 0 默认沙盒 外部驱动 external:xunji 拾 拾薪 执 执矩 观 观澜 衡 衡宇 砚 砚青 织 织云"
+   }
+  ]
+ },
+ "actions": {
+  "add": [
+   {
+    "tag": "button",
+    "box": [
+     1118,
+     24,
+     82,
+     32
+    ],
+    "text": "添加项目"
+   }
+  ],
+  "refresh": [
+   {
+    "tag": "button",
+    "box": [
+     1208,
+     24,
+     54,
+     32
+    ],
+    "text": "刷新"
+   }
+  ],
+  "settings": [
+   {
+    "tag": "button",
+    "box": [
+     1270,
+     24,
+     54,
+     32
+    ],
+    "text": "设置"
+   }
+  ],
+  "enter": [
+   {
+    "tag": "button",
+    "box": [
+     265,
+     412.5,
+     82,
+     32
+    ],
+    "text": "进入项目"
+   }
+  ]
+ },
+ "classes": {
+  "copilot": 0,
+  "copilot-input": 0,
+  "copilot-send": 0,
+  "copilot-output": 0,
+  "driver-status": 0,
+  "toolbar": 1,
+  "head": 1,
+  "grid": 2
+ },
+ "text": ":host { all: initial; position: absolute; inset: 0; z-index: var(--srf-z-overlay, 45); display: block; box-sizing: border-box; overflow: auto; pointer-events: auto; color: var(--srf-text); background: var(--srf-bg); font-family: var(--srf-font-ui); font-size: var(--srf-font-size-md); } *, *::before, *::after { box-sizing: border-box; } button, input { font: inherit; } .page { width: min(1440px, 100%); min-height: 100%; margin: 0 auto; padding: var(--srf-spacing-xl); } .head { display: flex; alig",
+ "docScrollHeight": 900,
+ "externalDriverBadges": [
+  {
+   "box": [
+    37,
+    218.5,
+    129.9,
+    20
+   ],
+   "text": "外部驱动 external:xunji"
+  }
+ ],
+ "projectCards": 1,
+ "textareas": 0,
+ "pageErrors": []
+}
