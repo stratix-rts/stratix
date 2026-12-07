@@ -25,10 +25,12 @@ import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeToo
 import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskWaitTool } from './tools/task';
 import { worldSnapshotTool } from './tools/world';
 import type {
+  GapRejectionInput,
   JsonRpcId,
   JsonRpcRequest,
   JsonRpcResponse,
   McpHost,
+  ToolCallResult,
   ToolSpec,
 } from './types';
 
@@ -108,6 +110,31 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: '2.0', id, result };
+}
+
+/** 入参归一：对象就用它，其它形状当「没给」（脱敏在账本侧）。 */
+function asArgsRecord(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+/** 工具自己返回的失败信封里的错误码（取不到就 unknown）。 */
+function failureCodeOf(result: ToolCallResult): string {
+  const envelope = result.structuredContent as { error?: { code?: unknown } } | undefined;
+  return typeof envelope?.error?.code === 'string' ? envelope.error.code : 'unknown';
+}
+
+/**
+ * 缺口账本记一笔（mission_1796653799589_22 K2）—— 只记元数据（脱敏在账本侧）。
+ * why 包一层 try：记账永远不能改变被拒调用的回执；账本端口缺省（stdio 等宿主）= 不记。
+ */
+function recordGap(host: McpHost, rejection: GapRejectionInput): void {
+  try {
+    host.gapLedger?.record(rejection);
+  } catch {
+    // 账本的契约是 record 不抛；这里兜底，保证回执永远照常返回。
+  }
 }
 
 /**
@@ -294,6 +321,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       case 'tools/call': {
         const params = (request.params ?? {}) as { name?: unknown; arguments?: unknown };
         if (typeof params.name !== 'string' || params.name.length === 0) {
+          recordGap(options.host, { surface: 'mcp', tool: '<missing>', code: 'missing_tool_name' });
           return isNotification
             ? null
             : jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, 'tools/call 缺少工具名', {
@@ -302,6 +330,12 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         }
         const tool = registry.getTool(params.name);
         if (!tool) {
+          recordGap(options.host, {
+            surface: 'mcp',
+            tool: params.name,
+            code: 'unknown_tool',
+            args: asArgsRecord(params.arguments),
+          });
           // 工具名不存在 = 参数级错误 → JSON-RPC error（不进 isError 信封）。
           return isNotification
             ? null
@@ -317,9 +351,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             : {};
         try {
           const result = await tool.handler(toolArgs, options.host);
+          if (result.isError === true) {
+            // 工具自己返回的失败信封（没抛错的那种）同样入账。
+            recordGap(options.host, { surface: 'mcp', tool: params.name, code: failureCodeOf(result), args: toolArgs });
+          }
           return respond(result);
         } catch (error) {
           if (error instanceof McpToolError) {
+            recordGap(options.host, { surface: 'mcp', tool: params.name, code: error.code, args: toolArgs });
             // 工具层失败 = 业务失败：走信封 + isError（不进 JSON-RPC error 层）。
             return respond(toToolResult(error.toEnvelope()));
           }

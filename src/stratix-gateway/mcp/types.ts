@@ -24,6 +24,7 @@ import type {
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
@@ -35,6 +36,9 @@ import type { TaskStopOutcome } from '../../app/services/task-service';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { HudCommand, WorldState } from '../../core/types';
+
+/** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
+export type { GapRejectionInput };
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -302,6 +306,14 @@ export interface McpHost {
    * 与编组任务检查点的分工：检查点是任务级（挂在一条 mission 上），这里是项目级（跨任务跨会话）。
    */
   readonly contextFile?: ContextFileStore;
+  /**
+   * 缺口账本（mission_1796653799589_22 K2）：MCP 拒绝口与副驾摘要共用的读写端口。
+   *
+   * why 是端口：账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有账本（stdio 等宿主）：被拒时**不记**，副驾摘要如实报 not_available。
+   * 契约：`record` 不抛错（写失败由账本自己留痕），被拒调用的回执永远照常返回。
+   */
+  readonly gapLedger?: GapLedger;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
 }

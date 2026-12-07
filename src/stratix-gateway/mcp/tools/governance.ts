@@ -1,3 +1,4 @@
+import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
 import {
   buildMissionQueue,
@@ -127,6 +128,29 @@ function timeoutRisks(tasks: readonly CharacterTask[], now: number) {
   });
 }
 
+type GapLedgerSection =
+  | { readonly status: 'not_available'; readonly reason: string }
+  | { readonly status: 'unavailable'; readonly reason: string }
+  | { readonly status: 'available' } & GapLedgerAggregate;
+
+/**
+ * 缺口账本段（mission_1796653799589_22 K2）：available / unavailable（读失败不吞）/ not_available（本进程没有账本）。
+ * why 读失败不吞：坏账本如果报成「Top N 为空」，副驾就会说「没有缺口」—— 那是最贵的一种谎。
+ */
+function gapLedgerSection(host: McpHost, instanceId: string, now: number): GapLedgerSection {
+  if (!host.gapLedger) {
+    return { status: 'not_available', reason: '本进程没有缺口账本存储（未接 dataDir 的宿主）' };
+  }
+  try {
+    return {
+      status: 'available',
+      ...host.gapLedger.summary({ limit: GAP_LEDGER_DEFAULT_LIMIT, instanceId, now }),
+    };
+  } catch (error) {
+    return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export const copilotStatusTool: ToolSpec = {
   name: 'stratix_copilot_status',
   domain: 'copilot',
@@ -136,6 +160,7 @@ export const copilotStatusTool: ToolSpec = {
     '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
+    '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
     '对应风险集合恒为空，并在 risk_capabilities 中明确标为 not_available，不表示已经检测通过。',
     '错误：invalid_arguments / internal_error。',
@@ -199,6 +224,7 @@ export const copilotStatusTool: ToolSpec = {
           out_of_bounds: { status: 'not_available', reason: '写范围结构化事实由 M2 提供' },
           budget_near_limit: { status: 'not_available', reason: '当前没有结构化预算用量数据' },
         },
+        gap_ledger: gapLedgerSection(host, instanceId, Date.now()),
       },
     });
   },

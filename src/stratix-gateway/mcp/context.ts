@@ -11,6 +11,7 @@
  */
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { GapLedger } from '../../app/services/gap-ledger';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
@@ -60,6 +61,8 @@ export interface CoreMcpHostOptions {
   readonly readSessions?: SessionReadPort;
   /** 项目级上下文存储；只有接了 dataDir 的 gateway 装配。 */
   readonly contextFile?: ContextFileStore;
+  /** 缺口账本；只有接了 dataDir 的 gateway 装配。 */
+  readonly gapLedger?: GapLedger;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
 }
@@ -156,6 +159,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const readSessions = options.readSessions ?? readSessionsFromDatabase();
   const atlas = options.atlas;
   const contextFile = options.contextFile;
+  const gapLedger = options.gapLedger;
   const taskResults = options.taskResults;
 
   const host: McpHost = {
@@ -178,6 +182,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     readSessions,
     ...(atlas ? { atlas } : {}),
     ...(contextFile ? { contextFile } : {}),
+    ...(gapLedger ? { gapLedger } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。
