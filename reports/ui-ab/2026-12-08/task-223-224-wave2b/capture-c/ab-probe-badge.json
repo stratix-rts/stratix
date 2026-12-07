@@ -1,0 +1,543 @@
+{
+ "capturedAt": "2026-12-07T19:16:13.457Z",
+ "fixture": "http://127.0.0.1:7751",
+ "sides": {
+  "a-master": {
+   "battlefield": {
+    "zoom": 1,
+    "scroll": [
+     422.86,
+     270
+    ],
+    "overviewVisible": false,
+    "unitCount": 15,
+    "units": [
+     {
+      "id": "unit_character_1796478825287_2",
+      "name": "拾薪",
+      "x": 1600,
+      "y": 1200,
+      "badge": null,
+      "unitNode": {
+       "x": -1600,
+       "y": -1200,
+       "w": 1629.05,
+       "h": 1216,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796478825289_3",
+      "name": "执矩",
+      "x": 1504,
+      "y": 1200,
+      "badge": null,
+      "unitNode": {
+       "x": -1504,
+       "y": -1200,
+       "w": 1532,
+       "h": 1216,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736671_1",
+      "name": "观澜",
+      "x": 1696,
+      "y": 1296,
+      "badge": null,
+      "unitNode": {
+       "x": -1696,
+       "y": -1296,
+       "w": 1725.05,
+       "h": 1312,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736672_2",
+      "name": "衡宇",
+      "x": 1408,
+      "y": 1296,
+      "badge": null,
+      "unitNode": {
+       "x": -1408,
+       "y": -1296,
+       "w": 1436,
+       "h": 1310.78,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736673_3",
+      "name": "砚青",
+      "x": 1792,
+      "y": 1392,
+      "badge": null,
+      "unitNode": {
+       "x": -1792,
+       "y": -1392,
+       "w": 1820,
+       "h": 1407.17,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736674_4",
+      "name": "织云",
+      "x": 1312,
+      "y": 1392,
+      "badge": null,
+      "unitNode": {
+       "x": -1312,
+       "y": -1392,
+       "w": 1341.05,
+       "h": 1408,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796507649023_1",
+      "name": "衡镜",
+      "x": 1888,
+      "y": 1488,
+      "badge": null,
+      "unitNode": {
+       "x": -1888,
+       "y": -1488,
+       "w": 1917.05,
+       "h": 1504,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796529290183_1",
+      "name": "绘岚",
+      "x": 1216,
+      "y": 1488,
+      "badge": null,
+      "unitNode": {
+       "x": -1216,
+       "y": -1488,
+       "w": 1245.05,
+       "h": 1504,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796529290187_2",
+      "name": "织素",
+      "x": 1984,
+      "y": 1584,
+      "badge": null,
+      "unitNode": {
+       "x": -1984,
+       "y": -1584,
+       "w": 2013.05,
+       "h": 1600,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796562157452_1",
+      "name": "垒青",
+      "x": 1120,
+      "y": 1584,
+      "badge": null,
+      "unitNode": {
+       "x": -1120,
+       "y": -1584,
+       "w": 1149.05,
+       "h": 1600,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796562375340_2",
+      "name": "砌墨",
+      "x": 2080,
+      "y": 1680,
+      "badge": null,
+      "unitNode": {
+       "x": -2080,
+       "y": -1680,
+       "w": 2109.05,
+       "h": 1696,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796571327440_3",
+      "name": "试墨",
+      "x": 1024,
+      "y": 1680,
+      "badge": null,
+      "unitNode": {
+       "x": -1024,
+       "y": -1680,
+       "w": 1053.05,
+       "h": 1696,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796572467106_1",
+      "name": "验潮",
+      "x": 2176,
+      "y": 1776,
+      "badge": null,
+      "unitNode": {
+       "x": -2176,
+       "y": -1776,
+       "w": 2205.05,
+       "h": 1792,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796573681816_2",
+      "name": "验枢",
+      "x": 928,
+      "y": 1776,
+      "badge": null,
+      "unitNode": {
+       "x": -928,
+       "y": -1776,
+       "w": 957.05,
+       "h": 1792,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796624114448_2",
+      "name": "试锋",
+      "x": 2272,
+      "y": 1872,
+      "badge": null,
+      "unitNode": {
+       "x": -2272,
+       "y": -1872,
+       "w": 2301.05,
+       "h": 1888,
+       "kind": "unit"
+      },
+      "fxNode": null
+     }
+    ],
+    "badgeCount": null,
+    "hasBadgeApi": false
+   },
+   "overview": {
+    "badgeCount": null,
+    "overviewVisible": true,
+    "zoom": 0.38
+   },
+   "shots": [
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/a-master-badge-0-none-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/a-master-badge-1-none-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/a-master-badge-2-none-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/a-master-badge-group-zoom3.png"
+   ],
+   "pageErrors": []
+  },
+  "b-candidate": {
+   "battlefield": {
+    "zoom": 1,
+    "scroll": [
+     422.86,
+     270
+    ],
+    "overviewVisible": false,
+    "unitCount": 15,
+    "units": [
+     {
+      "id": "unit_character_1796478825287_2",
+      "name": "拾薪",
+      "x": 1600,
+      "y": 1200,
+      "badge": {
+       "text": "2",
+       "dx": 14,
+       "dy": 18,
+       "depth": 5,
+       "visible": true,
+       "radius": 7,
+       "x": 11,
+       "y": 12,
+       "w": 6,
+       "h": 12
+      },
+      "unitNode": {
+       "x": -1600,
+       "y": -1200,
+       "w": 1629.18,
+       "h": 1216,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796478825289_3",
+      "name": "执矩",
+      "x": 1504,
+      "y": 1200,
+      "badge": {
+       "text": "9+",
+       "dx": 18,
+       "dy": 18,
+       "depth": 5,
+       "visible": true,
+       "radius": 7,
+       "x": 12,
+       "y": 12,
+       "w": 12,
+       "h": 12
+      },
+      "unitNode": {
+       "x": -1504,
+       "y": -1200,
+       "w": 1532,
+       "h": 1216,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736671_1",
+      "name": "观澜",
+      "x": 1696,
+      "y": 1296,
+      "badge": {
+       "text": "1",
+       "dx": 14,
+       "dy": 18,
+       "depth": 5,
+       "visible": true,
+       "radius": 7,
+       "x": 11,
+       "y": 12,
+       "w": 6,
+       "h": 12
+      },
+      "unitNode": {
+       "x": -1696,
+       "y": -1296,
+       "w": 1725.18,
+       "h": 1312,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736672_2",
+      "name": "衡宇",
+      "x": 1408,
+      "y": 1296,
+      "badge": null,
+      "unitNode": {
+       "x": -1408,
+       "y": -1296,
+       "w": 1436,
+       "h": 1309.27,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736673_3",
+      "name": "砚青",
+      "x": 1792,
+      "y": 1392,
+      "badge": null,
+      "unitNode": {
+       "x": -1792,
+       "y": -1392,
+       "w": 1820,
+       "h": 1405.58,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796484736674_4",
+      "name": "织云",
+      "x": 1312,
+      "y": 1392,
+      "badge": null,
+      "unitNode": {
+       "x": -1312,
+       "y": -1392,
+       "w": 1341.18,
+       "h": 1408,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796507649023_1",
+      "name": "衡镜",
+      "x": 1888,
+      "y": 1488,
+      "badge": null,
+      "unitNode": {
+       "x": -1888,
+       "y": -1488,
+       "w": 1917.18,
+       "h": 1504,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796529290183_1",
+      "name": "绘岚",
+      "x": 1216,
+      "y": 1488,
+      "badge": null,
+      "unitNode": {
+       "x": -1216,
+       "y": -1488,
+       "w": 1245.18,
+       "h": 1504,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796529290187_2",
+      "name": "织素",
+      "x": 1984,
+      "y": 1584,
+      "badge": null,
+      "unitNode": {
+       "x": -1984,
+       "y": -1584,
+       "w": 2013.18,
+       "h": 1600,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796562157452_1",
+      "name": "垒青",
+      "x": 1120,
+      "y": 1584,
+      "badge": null,
+      "unitNode": {
+       "x": -1120,
+       "y": -1584,
+       "w": 1149.18,
+       "h": 1600,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796562375340_2",
+      "name": "砌墨",
+      "x": 2080,
+      "y": 1680,
+      "badge": null,
+      "unitNode": {
+       "x": -2080,
+       "y": -1680,
+       "w": 2109.18,
+       "h": 1696,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796571327440_3",
+      "name": "试墨",
+      "x": 1024,
+      "y": 1680,
+      "badge": null,
+      "unitNode": {
+       "x": -1024,
+       "y": -1680,
+       "w": 1053.18,
+       "h": 1696,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796572467106_1",
+      "name": "验潮",
+      "x": 2176,
+      "y": 1776,
+      "badge": null,
+      "unitNode": {
+       "x": -2176,
+       "y": -1776,
+       "w": 2205.18,
+       "h": 1792,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796573681816_2",
+      "name": "验枢",
+      "x": 928,
+      "y": 1776,
+      "badge": null,
+      "unitNode": {
+       "x": -928,
+       "y": -1776,
+       "w": 957.18,
+       "h": 1792,
+       "kind": "unit"
+      },
+      "fxNode": null
+     },
+     {
+      "id": "unit_character_1796624114448_2",
+      "name": "试锋",
+      "x": 2272,
+      "y": 1872,
+      "badge": null,
+      "unitNode": {
+       "x": -2272,
+       "y": -1872,
+       "w": 2301.18,
+       "h": 1888,
+       "kind": "unit"
+      },
+      "fxNode": null
+     }
+    ],
+    "badgeCount": 3,
+    "hasBadgeApi": true
+   },
+   "overview": {
+    "badgeCount": 0,
+    "overviewVisible": true,
+    "zoom": 0.38
+   },
+   "shots": [
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/b-candidate-badge-0-2-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/b-candidate-badge-1-9plus-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/b-candidate-badge-2-1-zoom3.png",
+    "/home/hotjp/Work/stratix-integration-m4-wave2b/reports/ui-ab/2026-12-08/task-223-224-wave2b/capture-c/b-candidate-badge-group-zoom3.png"
+   ],
+   "pageErrors": []
+  }
+ }
+}
