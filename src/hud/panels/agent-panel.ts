@@ -506,6 +506,11 @@ export function defineAgentPanel(): typeof HTMLElement {
             <div class="queue-hint" data-role="queue-hint" hidden></div>
             <div class="pipeline-presets" data-role="pipeline-presets" hidden></div>
             <div class="pipeline-custom" data-role="pipeline-custom" hidden></div>
+            <!-- maxlength 按 HTML 规范计 **UTF-16 code unit**，而上限的单位是**码点**
+                 （MAX_TASK_PROMPT_LEN，见 core/types.ts）—— 一个星平面字符（emoji 等）占 2 个
+                 单元 ⇒ 这个属性比 core 的守门偏严（约 10000 个 emoji 就到顶）。
+                 why 不改：方向是**偏严不是偏松** —— 只会更早拦住输入，不会出现「core 拒了、
+                 表单却放行」的两侧结论相反（task_272 §4 遗留，task_276 只补注释不改行为）。 -->
             <textarea
               class="task-input"
               data-role="task-input"
