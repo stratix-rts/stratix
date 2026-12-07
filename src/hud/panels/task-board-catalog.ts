@@ -7,7 +7,19 @@
  * 批量视图已由服务端按最近活动排序，这里分栏时稳定保序，不拿不完整的时间字段重排。
  */
 
-import { deriveGoalTitle, GOAL_TITLE_MAX } from '@stratix/task-engine';
+import {
+  compareMissionReadiness,
+  DEFAULT_MISSION_WIP_LIMIT,
+  deriveGoalTitle,
+  GOAL_TITLE_MAX,
+  missionPriorityOf,
+  resolveMissionDependencies,
+  scopeOf,
+  shortMissionId,
+  type MissionDependencyStatus,
+  type MissionPriority,
+  type MissionView,
+} from '@stratix/task-engine';
 
 import type { TaskResultEnvelope } from '../../app/services/task-result';
 import type { CharacterTask, TaskStatus, WorldState } from '../../core/types';
@@ -305,4 +317,157 @@ export function taskBoardMetadataSignature(state: WorldState | null): string {
   const projects = (state.projects ?? []).map((project) => `${project.id}:${project.name}`);
   const units = state.units.map((unit) => `${unit.id}:${unit.characterId ?? ''}`);
   return [...tasks, ...characters, ...instances, ...projects, ...units].join('|');
+}
+
+/** 待办区折叠阈值：待办超过这个数时默认只显示前 N 条（K2 负责「展开全部」）。 */
+export const MISSION_BACKLOG_COLLAPSE_AT = 10;
+
+export type MissionBacklogPhase = 'pending' | 'draft';
+
+export interface MissionBacklogRow {
+  readonly missionId: string;
+  /** shortMissionId(missionId) */
+  readonly shortId: string;
+  readonly title: string;
+  /** missionPriorityOf（缺省 P2） */
+  readonly priority: MissionPriority;
+  readonly phase: MissionBacklogPhase;
+  readonly createdAt: number;
+  /** 未满足的前置依赖（只留 satisfied === false 的）；空数组 = 没有被阻断。 */
+  readonly blockedBy: readonly MissionDependencyStatus[];
+  /** blockedBy.length > 0 */
+  readonly blocked: boolean;
+  /** 草稿（draft）= 还没指派单位，确认前要先指派；界面据此给不同动作。 */
+  readonly draft: boolean;
+  /** mission.unitIds.length */
+  readonly unitCount: number;
+}
+
+export interface MissionBacklogModel {
+  /** 全部待办（pending + draft），已按 compareMissionReadiness 排好（P0→P3，再按创建时间、id）。 */
+  readonly rows: readonly MissionBacklogRow[];
+  /** rows.length */
+  readonly total: number;
+  /** phase === 'pending' 的个数 */
+  readonly pendingCount: number;
+  /** phase === 'draft' 的个数 */
+  readonly draftCount: number;
+  /** blocked 的个数 */
+  readonly blockedCount: number;
+  /** 当前副本在制（confirmed + running）的编组任务数与上限。 */
+  readonly inProgress: number;
+  readonly limit: number;
+  /** 在制已满：就绪的单子也开不了工，界面要如实说明「在制已满 N/上限」。 */
+  readonly atWipLimit: boolean;
+  /** total > MISSION_BACKLOG_COLLAPSE_AT */
+  readonly collapsed: boolean;
+}
+
+/** 进待办区的编组任务：pending（已指派、待确认）或 draft（还没指派单位）。 */
+type BacklogMission = MissionView & { readonly phase: MissionBacklogPhase };
+
+function isBacklogMission(mission: MissionView): mission is BacklogMission {
+  return mission.phase === 'pending' || mission.phase === 'draft';
+}
+
+/** 在制相位：confirmed + running（口径同 buildMissionQueue 的 inProgress）。 */
+function isInProgressMission(mission: MissionView): boolean {
+  return mission.phase === 'confirmed' || mission.phase === 'running';
+}
+
+/** 与待办区相关的相位：待办两态 + 在制两态；done / cancelled 只通过「依赖是否满足」间接起作用。 */
+function isBacklogRelevantMission(mission: MissionView): boolean {
+  return isBacklogMission(mission) || isInProgressMission(mission);
+}
+
+/**
+ * 当前副本内的编组任务（只读筛出副本，返回新数组，不动 WorldState）。
+ *
+ * why 作用域照 buildMissionQueue 的 scopeOf：mission.instanceId 与 activeInstanceId 缺省都算默认副本，
+ *   不自己发明「全部副本」；没有活动副本时也按默认副本算。
+ * why 降级数据不抛：missions 不是数组按空处理（口径同 world-snapshot 的
+ *   `Array.isArray(obj.missions) ? obj.missions : []`），数组里混进的空项跳过。
+ */
+function missionBacklogScope(state: WorldState | null): readonly MissionView[] {
+  if (!state || !Array.isArray(state.missions)) return [];
+  const scope = scopeOf(state.activeInstanceId);
+  return state.missions.filter((mission) => !!mission && scopeOf(mission.instanceId) === scope);
+}
+
+/** 任务看板「待办（编组任务）」区的视图模型：只认 WorldState（world-sync 快照），不另算状态。 */
+export function resolveMissionBacklog(
+  state: WorldState | null,
+  limit: number = DEFAULT_MISSION_WIP_LIMIT,
+): MissionBacklogModel {
+  const scoped = missionBacklogScope(state);
+  // 先 filter 出新数组再 sort：WorldState.missions 是共享快照，原顺序一个字都不动。
+  const backlog = scoped.filter(isBacklogMission).sort(compareMissionReadiness);
+  const rows = backlog.map((mission): MissionBacklogRow => {
+    // draft 的单子也照算（界面照实显示它被谁挡着）。
+    const blockedBy = resolveMissionDependencies(mission, scoped)
+      .filter((dependency) => !dependency.satisfied);
+    return {
+      missionId: mission.id,
+      shortId: shortMissionId(mission.id),
+      title: mission.title,
+      priority: missionPriorityOf(mission),
+      phase: mission.phase,
+      createdAt: mission.createdAt,
+      blockedBy,
+      blocked: blockedBy.length > 0,
+      draft: mission.phase === 'draft',
+      unitCount: mission.unitIds.length,
+    };
+  });
+  const inProgress = scoped.filter(isInProgressMission).length;
+  const pendingCount = rows.filter((row) => row.phase === 'pending').length;
+  return {
+    rows,
+    total: rows.length,
+    pendingCount,
+    draftCount: rows.length - pendingCount,
+    blockedCount: rows.filter((row) => row.blocked).length,
+    inProgress,
+    limit,
+    // 在制已满时 rows 照给全：就绪队列这时返回空，看板恰恰要把积压亮出来。
+    atWipLimit: inProgress >= limit,
+    collapsed: rows.length > MISSION_BACKLOG_COLLAPSE_AT,
+  };
+}
+
+/**
+ * 待办区重渲染签名：与待办区相关的状态没变就不该重画（照 taskBoardMetadataSignature 的手法）。
+ *
+ * why 只取当前副本里 pending / draft / confirmed / running 的编组任务：done / cancelled 不进待办区，
+ *   它们只通过「依赖是否满足」间接起作用；brief 全文不进签名。
+ * why 依赖只列未满足的 id（= 行上 blockedBy 画的那几条）：已满足的依赖换一条，行没变，不该重画。
+ * why 条目先排好序再串：行的顺序由 compareMissionReadiness 决定，与快照里数组的先后无关 ——
+ *   同一批编组任务换个先后，不该让待办区重画。
+ */
+export function missionBacklogSignature(
+  state: WorldState | null,
+  limit: number = DEFAULT_MISSION_WIP_LIMIT,
+): string {
+  if (!state) return '';
+  const scoped = missionBacklogScope(state);
+  const relevant = scoped
+    .filter(isBacklogRelevantMission)
+    .map((mission) => [
+      mission.id,
+      mission.phase,
+      missionPriorityOf(mission),
+      resolveMissionDependencies(mission, scoped)
+        .filter((dependency) => !dependency.satisfied)
+        .map((dependency) => dependency.id)
+        .join(','),
+      String(mission.unitIds.length),
+      mission.title,
+      mission.createdAt,
+    ].join(':'))
+    .sort();
+  return [
+    `activeInstanceId:${state.activeInstanceId ?? ''}`,
+    `limit:${limit}`,
+    ...relevant,
+  ].join('|');
 }
