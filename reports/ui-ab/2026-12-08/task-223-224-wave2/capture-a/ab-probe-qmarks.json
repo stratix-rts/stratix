@@ -1,0 +1,51 @@
+{
+ "capturedAt": "2026-12-07T17:21:11.558Z",
+ "sides": {
+  "a-master": {
+   "first": {
+    "now": 13775.8,
+    "zoom": 0.375,
+    "scroll": [
+     880,
+     750
+    ],
+    "count": 0,
+    "marks": []
+   },
+   "second": {
+    "now": 14509.2,
+    "zoom": 0.375,
+    "scroll": [
+     880,
+     750
+    ],
+    "count": 0,
+    "marks": []
+   },
+   "movedBetweenSamples": 0
+  },
+  "b-candidate": {
+   "first": {
+    "now": 13608.7,
+    "zoom": 0.375,
+    "scroll": [
+     880,
+     750
+    ],
+    "count": 0,
+    "marks": []
+   },
+   "second": {
+    "now": 14342,
+    "zoom": 0.375,
+    "scroll": [
+     880,
+     750
+    ],
+    "count": 0,
+    "marks": []
+   },
+   "movedBetweenSamples": 0
+  }
+ }
+}
