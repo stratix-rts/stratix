@@ -34,6 +34,13 @@
  *   故：stderr 收尾提示行的解析**保留**（text 兼容面与旧版本仍靠它），
  *   stdout 侧另认 2.9.0 的 resume_hint 事件。
  *
+ * ============ 失败后诊断（@since task_253）============
+ *   kimi 配额耗尽时，CLI 的 stdout / stderr **一个字都没提 429 / 配额** ——
+ *   真原因（`errorName=quota_exhausted` / `statusCode=429`）只写在**它自己的会话日志**里。
+ *   ⇒ 纯解析钩子看不到 ⇒ 这里额外提供 `diagnoseFailure`（**唯一的文件 IO 口**，
+ *   读口见 cli-transport/kimi-session-log.ts），把会话日志翻译成 `error{rate_limited}`，
+ *   让配额耗尽能进既有熔断。
+ *
  * ============ 普通 worker 的默认档位（task_217_02_02）============
  *   普通 `createKimiAdapter()` **默认**走真实 2.9.0 的 `--output-format stream-json`
  *   （此前是整段纯文本）：文本模式只能拿最终一段文字，机器事件/会话 id 都在 stream-json 里。
@@ -44,12 +51,20 @@
  * task_217_02_02 普通 worker 默认升级为 stream-json。
  */
 
+import { defaultKimiSessionsDir, findKimiSessionLog } from '../kimi-session-log';
+import {
+  QUOTA_EXHAUSTED_TYPE_CODES,
+  classifyRateLimitKind,
+  normalizeTypeCode,
+} from '../rate-limit-breaker';
 import {
   asArray,
   asRecord,
   asString,
+  buildRateLimitEvidence,
   tryParseJson,
   type CliAdapter,
+  type CliFailureContext,
   type SpawnOptions,
   type TransportEvent,
 } from '../transport';
@@ -191,6 +206,191 @@ function parseKimiToolEvent(item: Record<string, unknown>, fallbackType: string)
   return events;
 }
 
+// ============================================================================
+// 失败后诊断（@since task_253）：会话日志 → 限流事件
+// ============================================================================
+//
+// 事故（2026-12-06 21:02，task_1796562178525_4）：kimi 配额耗尽时 CLI 的
+// stdout / stderr **一个字都没提 429 / 配额** —— 真原因只写在 kimi 自己的会话日志里：
+//
+//   2026-12-06T13:03:00.461Z WARN  llm request failed  turnStep=0.1 model=kimi-code/k3.1-pro
+//     errorName=quota_exhausted
+//     errorMessage="You've reached your weekly (7-day) usage limit. …"
+//     statusCode=429
+//
+// ⇒ 纯解析钩子（parseLine / parseStderrLine）永远看不到它 —— 必须**失败后**去读会话日志。
+
+/**
+ * 从一行 kimi 会话日志里解析出的**失败信号**（@since task_253）。
+ *
+ * why 单独成型：日志行是「日志格式」，公共事件词汇表是「事件格式」——
+ *   两者的桥就是这两个纯函数（判定口径全在这一处，便于单测钉住）。
+ */
+export interface KimiFailureLogEntry {
+  /** 行首 ISO 时间戳 → ms（行首没有合法时间戳 ⇒ null）。 */
+  readonly atMs: number | null;
+  /** `errorName=<token>`（必抽 —— 抽不出就不是这类行）。 */
+  readonly errorName: string;
+  /** `statusCode=<整数>`（没有 ⇒ null）。 */
+  readonly statusCode: number | null;
+  /** `errorMessage="…"`（双引号串；没有 ⇒ null）。 */
+  readonly errorMessage: string | null;
+}
+
+/** 会话日志里「请求失败」那一行的固定标记。 */
+const KIMI_FAILURE_MARKER = 'llm request failed';
+
+/** 行首 ISO 时间戳（`2026-12-06T13:03:00.461Z`）。 */
+const KIMI_LOG_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)/;
+
+/** `errorName=<token>`（token = 一串非空白字符）。 */
+const KIMI_ERROR_NAME_RE = /\berrorName=(\S+)/;
+
+/** `statusCode=<整数>`。 */
+const KIMI_STATUS_CODE_RE = /\bstatusCode=(\d+)/;
+
+/** `errorMessage="…"`（双引号串；引号内不再转义 —— 上游原话里没有双引号）。 */
+const KIMI_ERROR_MESSAGE_RE = /\berrorMessage="([^"]*)"/;
+
+/**
+ * 解析一行 kimi 会话日志里的**失败信号**（@since task_253）—— **纯函数**。
+ *
+ * 口径：
+ *   - 只认**含 `llm request failed`** 的行（那才是上游拒绝的那一行；
+ *     同一份日志里还有 `llm config` / `llm request` 等普通行 —— 一律不认）；
+ *   - 抽四样东西：行首 ISO 时间戳（→ ms）、`errorName` / `statusCode` / `errorMessage`；
+ *   - **抽不出 `errorName` ⇒ null**（不是这类行就别硬编一个）。
+ */
+export function parseKimiFailureLogLine(line: string): KimiFailureLogEntry | null {
+  if (!line.includes(KIMI_FAILURE_MARKER)) return null;
+  const errorNameMatch = KIMI_ERROR_NAME_RE.exec(line);
+  if (!errorNameMatch) return null;
+
+  const timestampMatch = KIMI_LOG_TIMESTAMP_RE.exec(line.trim());
+  const atMs = timestampMatch ? Date.parse(timestampMatch[1]) : Number.NaN;
+  const statusCodeMatch = KIMI_STATUS_CODE_RE.exec(line);
+  const messageMatch = KIMI_ERROR_MESSAGE_RE.exec(line);
+
+  return {
+    atMs: Number.isFinite(atMs) ? atMs : null,
+    errorName: errorNameMatch[1],
+    statusCode: statusCodeMatch ? Number(statusCodeMatch[1]) : null,
+    errorMessage: messageMatch ? messageMatch[1] : null,
+  };
+}
+
+/**
+ * kimi 自己的「普通限流」类型码（@since task_253）—— 归一化后比较。
+ *
+ * why 与配额族**分开列**：配额族（{@link QUOTA_EXHAUSTED_TYPE_CODES}）走**长窗口**冷却，
+ *   普通限流走**短退避** —— 混在一起会把通道封过头（宁窄勿宽）。
+ */
+const KIMI_RATE_LIMIT_TYPE_CODES: readonly string[] = [
+  'rate_limit',
+  'rate_limited',
+  'rate_limit_error',
+  'rate_limit_exceeded',
+  'too_many_requests',
+];
+
+/**
+ * 把一条失败信号翻译成**限流事件**（@since task_253）—— **纯函数**。
+ *
+ * ============ 判据（宁窄勿宽）============
+ *   满足其一才算限流家族：
+ *     - `statusCode === 429`；
+ *     - `errorName` 归一化后落在配额族 ∪ 普通限流族。
+ *   不满足 ⇒ `null`（`network_error` / `500` / `502` / `401` 这类**仍是 `nonzero_exit`**）。
+ *
+ * ============ 时效 ============
+ *   该行时间戳 `< sinceMs - 5000` ⇒ `null`（续接会话里**上一轮**的旧失败不许冒领）。
+ *
+ * ============ 分类 ============
+ *   复用既有分类器 {@link classifyRateLimitKind}（**不另写一套正则**）——
+ *   证据 = 数值码（statusCode）+ 类型码（errorName）+ 错误语境文本（errorMessage）。
+ *
+ * ============ 恢复时间：不编造 ============
+ *   **不带 `resetAt`、不带 `retryAfterMs`** —— kimi 只说「7 天窗口结束时重置」，没给确切时刻
+ *   （宁可让上层走可审计的保守默认窗口，也不编一个精确的 resetAt）。
+ *
+ * @param sinceMs 本轮的起始时刻（= `CliFailureContext.startedAt`）。
+ */
+export function kimiFailureToRateLimitEvent(
+  failure: KimiFailureLogEntry,
+  sinceMs: number
+): TransportEvent | null {
+  const normalized = normalizeTypeCode(failure.errorName);
+  const isRateLimitFamily =
+    failure.statusCode === 429 ||
+    QUOTA_EXHAUSTED_TYPE_CODES.includes(normalized) ||
+    KIMI_RATE_LIMIT_TYPE_CODES.includes(normalized);
+  if (!isRateLimitFamily) return null;
+
+  // 时效：上一轮的旧失败不许冒领（没有时间戳 ⇒ 无法判定旧 ⇒ 不据此拒绝）。
+  if (failure.atMs !== null && failure.atMs < sinceMs - 5000) return null;
+
+  const kind = classifyRateLimitKind({
+    numericCodes: failure.statusCode === null ? [] : [failure.statusCode],
+    typeCodes: [failure.errorName],
+    texts: failure.errorMessage === null ? [] : [failure.errorMessage],
+  });
+
+  const detail = [failure.errorName, failure.statusCode === null ? null : String(failure.statusCode)]
+    .filter((part): part is string => part !== null)
+    .join(' / ');
+  const upstream = failure.errorMessage ?? '';
+  const evidence = buildRateLimitEvidence({
+    source: 'kimi-code session log',
+    errorName: failure.errorName,
+    statusCode: failure.statusCode,
+    errorMessage: failure.errorMessage,
+  });
+
+  return {
+    type: 'error',
+    message: `Kimi 上游限流（${detail}）：${upstream}`,
+    code: 'rate_limited',
+    rateLimitKind: kind,
+    ...(evidence !== '' ? { evidence } : {}),
+  };
+}
+
+/**
+ * **失败后诊断**（@since task_253）：读 kimi 自己的会话日志 → 限流事件。
+ *
+ * 口径：
+ *   1. 按「子进程实际工作目录 + 本轮起始时刻（或 --session <id>）」找到这次会话；
+ *   2. 取日志里**最后一条**能被 {@link parseKimiFailureLogLine} 认出的行；
+ *   3. 交给 {@link kimiFailureToRateLimitEvent} 翻译；
+ *   4. 找不到 / 抛错 ⇒ `null`（**自己不抛** —— 诊断失败不该让整轮任务失败）。
+ */
+export async function diagnoseKimiFailure(
+  context: CliFailureContext,
+  sessionsDir: string
+): Promise<TransportEvent | null> {
+  try {
+    const sessionId = context.spawnOptions.sessionId;
+    const hit = findKimiSessionLog(sessionsDir, {
+      // cwd 为 undefined = 子进程继承了本进程 cwd ⇒ 用本进程 cwd 去认会话。
+      cwd: context.cwd ?? process.cwd(),
+      sinceMs: context.startedAt,
+      ...(typeof sessionId === 'string' && sessionId.length > 0 ? { sessionId } : {}),
+    });
+    if (!hit) return null;
+
+    let last: KimiFailureLogEntry | null = null;
+    for (const line of hit.logText.split('\n')) {
+      const parsed = parseKimiFailureLogLine(line);
+      if (parsed) last = parsed;
+    }
+    if (!last) return null;
+
+    return kimiFailureToRateLimitEvent(last, context.startedAt);
+  } catch {
+    return null;
+  }
+}
+
 export interface KimiAdapterOptions {
   /** 旧配置兼容：2.x prompt 模式不可与 --yolo 同用，adapter 忽略此值。 */
   readonly yolo?: boolean;
@@ -206,6 +406,11 @@ export interface KimiAdapterOptions {
    *   - 显式 false   → 旧 text 兼容面（整段纯文本，jsonl 解析不适用）。
    */
   readonly streamJson?: boolean;
+  /**
+   * Kimi 会话根目录（@since task_253）—— 失败后诊断时读它的会话日志。
+   * 缺省 {@link defaultKimiSessionsDir}（`~/.kimi-code/sessions`）；单测注入临时目录。
+   */
+  readonly sessionsDir?: string;
 }
 
 /** 造 Kimi adapter。 */
@@ -233,6 +438,13 @@ export function createKimiAdapter(options: KimiAdapterOptions = {}): CliAdapter 
     },
     parseLine: useStreamJson ? parseKimiStreamJsonLine : parseKimiOutput,
     parseStderrLine: parseKimiStderrLine,
+    /**
+     * 失败后诊断（@since task_253）：kimi 的失败原因**只在它自己的会话日志里**
+     * （stdout / stderr 一个字都不提 429 / 配额）⇒ 这里去读会话日志取证。
+     * 运行时只采纳它返回的 `error{code:'rate_limited'}`；找不到 / 读不动 ⇒ null（回落 nonzero_exit）。
+     */
+    diagnoseFailure: (context: CliFailureContext): Promise<TransportEvent | null> =>
+      diagnoseKimiFailure(context, options.sessionsDir ?? defaultKimiSessionsDir()),
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
       if (!options.env) return spawnOptions;
       return { ...spawnOptions, env: { ...options.env, ...(spawnOptions.env ?? {}) } };
