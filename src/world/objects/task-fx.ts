@@ -518,7 +518,10 @@ export function flowFadeAlpha(progress: number, fadeRatio: number): number {
 
 /** 单位身旁待办徽标的样式（@since task_223 / S5）。无动画。 */
 export interface QueuedBadgeStyle {
-  /** 徽标圆心相对单位锚点的偏移（世界像素）：右下方，避开头顶浮标与名签。 */
+  /**
+   * 徽标圆心相对单位锚点的偏移（世界像素）：右下方，避开头顶浮标与名签。
+   * 胶囊（「9+」）的中心在此基础上右移（见 queuedBadgeOffset）：左缘不动，不靠近单位身体。
+   */
   readonly offsetX: number;
   readonly offsetY: number;
   readonly radius: number;
@@ -529,12 +532,25 @@ export interface QueuedBadgeStyle {
   readonly textColor: string;
   /** 底衬圆色（WORLD_PALETTE.background）。 */
   readonly backdropColor: number;
+  /**
+   * 底衬不透明度：0.85，不再与 ✓/! 浮标的底衬同取 α0.6（task_223 / S5 R3）。
+   * why：强视觉模型看图指出 α0.6 时地形网格线会从徽标里透出来 —— 徽标正好压在网格线上时略有伪装效果。
+   */
   readonly backdropAlpha: number;
+  /**
+   * 两位文案（「9+」）用的胶囊：宽 / 高 / 圆角（取值 22 / 14 / 7）。单数字仍用半径 radius 的圆。
+   * why 胶囊：强视觉模型看图指出「9+」两个字挤在直径 14 的圆里 —— 左右各只剩约 1 个游戏像素。
+   * 高 = 圆直径 ⇒ 数字不用挪，竖直方向的占位（y ∈ [11, 25]）也不变。
+   */
+  readonly pillWidth: number;
+  readonly pillHeight: number;
+  readonly pillRadius: number;
 }
 
 /**
  * 待办徽标默认样式（设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px）。
  * 徽标不随单位状态改色（failed 的红留给头顶的 ! —— 徽标只报「排着几条」，不抢读）。
+ * R3（task_223）：底衬 α0.6 → 0.85（网格线透出）；「9+」改用胶囊 22 × 14、圆角 7（挤在圆里）。
  */
 export const QUEUED_BADGE_STYLE: QueuedBadgeStyle = Object.freeze({
   offsetX: 14,
@@ -544,7 +560,10 @@ export const QUEUED_BADGE_STYLE: QueuedBadgeStyle = Object.freeze({
   fontFamily: NAMETAG_STYLE.fontFamily,
   textColor: NAMETAG_STYLE.nameColor,
   backdropColor: WORLD_PALETTE.background,
-  backdropAlpha: 0.6,
+  backdropAlpha: 0.85,
+  pillWidth: 22,
+  pillHeight: 14,
+  pillRadius: 7,
 });
 
 /**
@@ -571,4 +590,28 @@ export function shouldShowQueuedBadge(
   if (options.overview) return false;
   if (unit.status === 'offline') return false;
   return queuedBadgeLabel(unit.queuedCount) !== null;
+}
+
+/** 徽标底衬的形状（task_223 / S5 R3）：单字符 = 圆；两个及以上字符（「9+」）= 胶囊。 */
+export type QueuedBadgeBackdrop =
+  | { readonly kind: 'circle'; readonly radius: number }
+  | { readonly kind: 'pill'; readonly width: number; readonly height: number; readonly radius: number };
+
+/** 按文案定底衬形状（纯函数）。 */
+export function queuedBadgeBackdrop(label: string): QueuedBadgeBackdrop {
+  const style = QUEUED_BADGE_STYLE;
+  // 按码点数（[...label]），不按 UTF-16 码元：文案来自 queuedBadgeLabel，只有 ASCII 数字与「+」，两种数法一致。
+  if ([...label].length <= 1) return { kind: 'circle', radius: style.radius };
+  return { kind: 'pill', width: style.pillWidth, height: style.pillHeight, radius: style.pillRadius };
+}
+
+/**
+ * 徽标中心相对单位锚点的偏移（task_223 / S5 R3）：胶囊比圆宽出的部分全部长在右侧 ——
+ * 左缘位置不变（不靠近单位身体）。
+ */
+export function queuedBadgeOffset(backdrop: QueuedBadgeBackdrop): { readonly x: number; readonly y: number } {
+  const style = QUEUED_BADGE_STYLE;
+  if (backdrop.kind === 'circle') return { x: style.offsetX, y: style.offsetY };
+  // 左缘 = offsetX − radius（圆的左缘）；胶囊中心 = 左缘 + 胶囊宽 / 2 = offsetX + (胶囊宽 − 圆直径) / 2。
+  return { x: style.offsetX + (backdrop.width - 2 * style.radius) / 2, y: style.offsetY };
 }
