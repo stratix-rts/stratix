@@ -129,6 +129,13 @@ describe('task_056 custom adapter：渲染与注入安全', () => {
       expect(() => createCustomAdapter({ id: 'x', runCmdTemplate: 'no-placeholder', outputParser: 'plain' })).toThrow();
       expect(() => createCustomAdapter({ id: 'x', runCmdTemplate: 'bad; cmd {prompt}', outputParser: 'plain' })).toThrow();
     });
+
+    it('角色级模型绑定（task_254_02）：custom **不映射** model（argv 逐字不变）', () => {
+      // 自定义 agent 的命令行由注册方自己的模板决定，本仓不替它猜「模型旗标叫什么」⇒ 绑了也不加旗标。
+      // 不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
+      const adapter = createCustomAdapter({ id: 'myagent', runCmdTemplate: 'myagent ask {prompt}', outputParser: 'plain' });
+      expect(adapter.buildArgs('hi', { model: 'glm-5.4' })).toEqual(adapter.buildArgs('hi'));
+    });
   });
 
   describe('真 runtime 回路（plain / json 两种解析器）', () => {

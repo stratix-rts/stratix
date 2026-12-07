@@ -218,6 +218,11 @@ export function createKimiAdapter(options: KimiAdapterOptions = {}): CliAdapter 
     outputMode: useStreamJson ? 'jsonl' : 'text',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       const args: string[] = [];
+      // 角色级模型绑定（@since task_254_02）：kimi 的模型旗标是 `--model <model>`（短旗标 `-m`）。
+      // 位置：**旗标先于位置参数**（prompt / session 参数之前）—— 与各家既有参数顺序一致。
+      // 没有绑定（null / 缺省）⇒ **一个旗标都不加**，argv 与绑定功能落地前逐字相同。
+      const model = spawnOptions.model;
+      if (model) args.push('--model', model);
       // 会话 id 原样透传：kimi 的语义是「resume 那个 session」。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--session', sessionId);

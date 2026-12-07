@@ -567,3 +567,112 @@ describe('minimax（mcode）：双 bin + node 门槛 + 受控旗标', () => {
     ]);
   });
 });
+
+// ============================================================================
+// 7. 角色级模型绑定（task_254_02）：spawn 入参的 model → 各家 CLI 的模型旗标
+// ============================================================================
+
+describe('adapter.buildArgs：角色级模型绑定 → CLI 模型旗标（task_254_02）', () => {
+  test('claude：绑了模型 ⇒ --model <model>，旗标在 prompt / session 参数之前', () => {
+    const args = createClaudeAdapter().buildArgs('回复 pong', { model: 'glm-5.4' });
+    expect(args).toContain('--model');
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    // 旗标先于位置参数（prompt），也先于 session 参数（--resume）。
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('-p'));
+    const resumed = createClaudeAdapter().buildArgs('继续', { model: 'glm-5.4', sessionId: 's-1' });
+    expect(resumed[resumed.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(resumed.indexOf('--model')).toBeLessThan(resumed.indexOf('--resume'));
+  });
+
+  test('kimi：绑了模型 ⇒ --model <model>，旗标在 prompt / session 参数之前', () => {
+    const args = createKimiAdapter().buildArgs('回复 pong', { model: 'glm-5.4' });
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('--prompt'));
+    const resumed = createKimiAdapter().buildArgs('继续', { model: 'glm-5.4', sessionId: 'session_k-1' });
+    expect(resumed[resumed.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(resumed.indexOf('--model')).toBeLessThan(resumed.indexOf('--session'));
+  });
+
+  test('codex：绑了模型 ⇒ --model <model>，旗标在 prompt / session 参数之前', () => {
+    const args = createCodexAdapter().buildArgs('回复 pong', { model: 'glm-5.4' });
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('回复 pong'));
+    const resumed = createCodexAdapter().buildArgs('继续', { model: 'glm-5.4', sessionId: 'th-1' });
+    expect(resumed[resumed.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(resumed.indexOf('--model')).toBeLessThan(resumed.indexOf('resume'));
+  });
+
+  test('没绑模型 ⇒ argv 与绑定功能落地前**逐字相同**（零变化钉子）', () => {
+    // null 与 undefined 两种「没绑」都钉住：adapter 一个旗标都不加。
+    expect(createClaudeAdapter().buildArgs('回复 pong')).toEqual([
+      '-p',
+      '回复 pong',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--permission-mode',
+      'bypassPermissions',
+    ]);
+    expect(createClaudeAdapter().buildArgs('回复 pong', { model: null })).toEqual(
+      createClaudeAdapter().buildArgs('回复 pong')
+    );
+    expect(createKimiAdapter().buildArgs('回复 pong')).toEqual([
+      '--output-format',
+      'stream-json',
+      '--prompt',
+      '回复 pong',
+    ]);
+    expect(createKimiAdapter().buildArgs('回复 pong', { model: null })).toEqual(
+      createKimiAdapter().buildArgs('回复 pong')
+    );
+    expect(createCodexAdapter().buildArgs('回复 pong')).toEqual(['exec', '--json', '回复 pong']);
+    expect(createCodexAdapter().buildArgs('回复 pong', { model: null })).toEqual(
+      createCodexAdapter().buildArgs('回复 pong')
+    );
+  });
+
+  test('minimax：spawn 入参的 model **优先于**工厂配置；只给工厂配置时与从前逐字相同', () => {
+    const withFactory = createMinimaxAdapter({ model: 'minimax/MiniMax-M4' });
+    // 入参优先：角色级绑定压过工厂配置那份。
+    const args = withFactory.buildArgs('x', { model: 'glm-5.4' });
+    expect(args.filter((item) => item === '--model')).toHaveLength(1); // 不重复加旗标
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    // 只给工厂配置 ⇒ 与绑定功能落地前逐字相同（既有行为不变）。
+    const fallback = withFactory.buildArgs('x');
+    expect(fallback[fallback.indexOf('--model') + 1]).toBe('minimax/MiniMax-M4');
+    expect(fallback.filter((item) => item === '--model')).toHaveLength(1);
+    // 两份都没有 ⇒ 不带模型旗标。
+    const none = createMinimaxAdapter().buildArgs('x');
+    expect(none).not.toContain('--model');
+    expect(none.filter((item) => item === '--model')).toHaveLength(0);
+  });
+
+  test('opencode：spawn 入参的 model **优先于**工厂配置；只给工厂配置时与从前逐字相同', () => {
+    const withFactory = createOpencodeAdapter({
+      probeServe: async () => ({ ok: false, url: null }),
+      model: 'anthropic/claude',
+    });
+    const args = withFactory.buildArgs('x', { model: 'glm-5.4' });
+    expect(args.filter((item) => item === '--model')).toHaveLength(1);
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    // 只给工厂配置 ⇒ 与绑定功能落地前逐字相同。
+    expect(withFactory.buildArgs('x')).toEqual([
+      'run',
+      '--format',
+      'json',
+      '--model',
+      'anthropic/claude',
+      'x',
+    ]);
+    const none = createOpencodeAdapter({ probeServe: async () => ({ ok: false, url: null }) });
+    expect(none.buildArgs('x')).toEqual(['run', '--format', 'json', 'x']);
+  });
+
+  test('openclaw / dsh / custom：**不映射** model（argv 里一个模型旗标都不带）', () => {
+    // 绑了模型也不静默吞掉 —— 派单侧（task-service）记一条「模型绑定未生效」埋点说出来。
+    const openclaw = createOpenclawAdapter().buildArgs('回复 pong', { model: 'glm-5.4' });
+    expect(openclaw).not.toContain('--model');
+    expect(openclaw).not.toContain('-m');
+    expect(openclaw).toEqual(['agent', '--message', '回复 pong', '--json']);
+  });
+});

@@ -209,6 +209,7 @@ import type {
   TransportErrorCode,
   TransportEvent,
 } from './cli-transport/transport';
+import { MODEL_FLAG_KINDS } from './cli-transport/transport';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -2615,6 +2616,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动（transport 已就位）。
       recorder.step(task.id, '执行开始', `agent=${kind}`);
+      // 角色级模型绑定（@since task_254_02）：承接角色绑了模型、但这家 CLI **不支持指定模型**
+      //   ⇒ 任务**照常执行**（不因此失败、不改入参），但把「绑定没生效」这件事**说出来**
+      //   （一条 step 埋点，与「执行开始」同一种事件）。
+      //   只在**首次执行**这一处发 ⇒ 每条任务自然最多一条（续段执行那一处不发）。
+      if (character.model && !MODEL_FLAG_KINDS.includes(kind)) {
+        recorder.step(
+          task.id,
+          '模型绑定未生效',
+          `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
+        );
+      }
       // sessionId 恒 null：常规任务会话一次性，不复用聊天会话也不跨任务续接（见文件头「会话隔离」）。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
@@ -2623,6 +2635,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...executionOptionsFor(task),
         cwd,
         executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+        // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
+        //   映射成各家 CLI 旗标（传输层不解释、不校验）。
+        //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
+        //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
+        model: character.model ?? null,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -2770,6 +2787,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
+        // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
+        //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
+        //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
+        model: character.model ?? null,
       })) {
         if (event.type === 'message') {
           output += event.text;

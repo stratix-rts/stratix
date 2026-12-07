@@ -297,6 +297,31 @@ export type TransportEvent =
 // 调用参数
 // ============================================================================
 
+/**
+ * **会把 `model` 映射成 CLI 旗标**的 agent 种类**白名单**（@since task_254_02）。
+ *
+ * 口径（与 task_254_01 交付的 `CharacterView.model` 配套）：
+ *   - 表内的种类：adapter 的 `buildArgs` 会消费 {@link SpawnOptions.model}，映射成各自的旗标
+ *     （claude/kimi/codex = `--model <model>`；minimax/opencode = `--model provider/model`）；
+ *   - 表外的种类：**一律按「不支持指定模型」处理** —— 任务照常执行（不失败、不改入参），
+ *     但派单侧会记一条「模型绑定未生效」会话埋点把这件事**说出来**（见 task-service.ts）。
+ *
+ * why 是**白名单**而不是黑名单：以后新增 adapter 若忘了登记，
+ *   默认行为是「**说出来**」而不是「**静默吞掉绑定**」——
+ *   静默吞掉会让「绑了模型却用默认模型跑」这件事看起来像一切正常（那是**撒谎**）。
+ *   登记进来 = 明确承诺该 adapter 的 `buildArgs` 会消费这个字段。
+ *
+ * ⚠️ 这张表**不在** `manifest.ts` 里：manifest 是「各家 CLI 能力清单」（键形有逐键断言），
+ *   本表是「派单侧的绑定落地口径」—— 两件事，不混在一处。
+ */
+export const MODEL_FLAG_KINDS: readonly AgentKind[] = [
+  'claude-code',
+  'kimi',
+  'codex',
+  'minimax',
+  'opencode',
+];
+
 export interface SpawnOptions {
   /**
    * 外部会话 id（上一轮拿到的 session 事件里的值）。
@@ -332,6 +357,19 @@ export interface SpawnOptions {
   readonly executionEnvironment?: TaskExecutionEnvironment;
   /** opencode 专用：探测到本地 serve 端口时带上 --attach（否则走 run 降级）。 */
   readonly attachUrl?: string | null;
+  /**
+   * 角色级模型绑定（@since task_254_02）—— 来自角色档案的 `model`（**trim 后的模型标识**）。
+   *
+   * 口径：
+   *   - `null` / 缺省 = **不指定**：CLI 用自己的默认模型（一个旗标都不加）；
+   *   - 传输层**不解释、不校验**（core 入档时已裁过形状：`resolveCharacterModelBinding`
+   *     保证它要么是 null、要么是 trim 后的非空字符串）—— **原样**交给 adapter 映射成各自的旗标；
+   *   - 哪些 agent 种类支持指定模型见 {@link MODEL_FLAG_KINDS}（白名单；不在表里 = 不支持）。
+   *
+   * why 放传输层而不是 adapter 工厂配置：绑定是**每次派单**的（角色档案随时可改），
+   *   工厂配置是**进程级**的 —— 前者随任务走，后者随通道走，两者不许混。
+   */
+  readonly model?: string | null;
 }
 
 // ============================================================================
