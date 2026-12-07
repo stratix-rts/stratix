@@ -694,6 +694,12 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'camera.overview':
         emitWorldEvent({ type: 'camera.overview' });
         return;
+      // @since task_224 / S2a 顶栏品牌位在总览态的「返回战场」:只转发同名事件到 world 通道
+      //   (消费者是场景,bridge 转发 syncCameraExitOverview)。不退出项目、不改任何状态 --
+      //   落点由世界层决定,core 不持有坐标,同 camera.overview 惯例。
+      case 'camera.exit-overview':
+        emitWorldEvent({ type: 'camera.exit-overview' });
+        return;
       // @since v3.3 镜头震动(task_080):里程碑大字的那记小震。钳制(core/camera.ts 的 clampShake:
       //   时长 ≤ 500ms、强度 ≤ 2% 视口)后以同名 WorldEvent 转发到 world 通道 ——
       //   消费者是场景相机(bridge 转发 syncCameraShake)。core 不持有相机状态,只做钳制与转交
@@ -1053,6 +1059,14 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 unit.position 惯例,不进 onUnhandled)。
         if (event.type === 'camera.center') return;
         if (event.type === 'camera.overview') return;
+        // camera.exit-overview(@since task_224 / S2a):同名 WorldEvent 是 handleCommand 转发出去的
+        //   「返回战场」指令,消费者在世界场景(bridge 转发 syncCameraExitOverview) -- core 发出后
+        //   又在 world 通道上回到本订阅一次,这里显式接地(同 camera.overview 惯例,不进 onUnhandled)。
+        if (event.type === 'camera.exit-overview') return;
+        // camera.viewmode(@since task_224 / S2a):世界场景在「总览 / 战场」翻转时广播的本机视图态,
+        //   消费者是 HUD(品牌位双态与读屏播报) -- core 状态机不消费(相机与图层可见性的真相在
+        //   世界层,不写 WorldState),同 camera.moved 惯例显式接地,不进 onUnhandled。
+        if (event.type === 'camera.viewmode') return;
         // camera.shake(@since v3.3,task_080):同名 WorldEvent 是 handleCommand 转发出去的
         //   里程碑震动指令,消费者在世界场景(bridge 转发 syncCameraShake) -- core 发出后
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 camera.center 惯例,不进 onUnhandled)。

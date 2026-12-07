@@ -255,13 +255,19 @@ export interface EventForwardMessage {
  *
  * `unit.position` 是**共享真相**（所有客户端看到同一份站位），但它不进 WorldState 快照
  *   （core 契约里 UnitView 无坐标字段 —— 位置真相在世界层）⇒ 只能经事件流下发。
- * `camera.overview` 是客户端全景指令经 service core 转发后的本机视图事件；两者都不含第二份业务状态。
+ * `camera.overview` 是客户端全景指令经 service core 转发后的本机视图事件；
+ * `camera.exit-overview`（@since task_224 / S2a）是它的对偶「返回战场」，同等待遇；
+ * 三者都不含第二份业务状态。
+ * `camera.viewmode`（world → hud 的本机视图态）与 `camera.moved` 同类，**不进**本白名单。
  *
  * why 与上行白名单**互斥**（硬要求，防回环）：同一事件类型若同时在两个白名单里 ⇒
  *   service 推给客户端 → 客户端喂回本地总线 → 本地转发器又上行 → service 再推…… **无限回环**。
  *   编译期断言见 `UpstreamDownstreamEventOverlap`。
  */
-export type PushableWorldEvent = Extract<WorldEvent, { type: 'unit.position' | 'camera.overview' }>;
+export type PushableWorldEvent = Extract<
+  WorldEvent,
+  { type: 'unit.position' | 'camera.overview' | 'camera.exit-overview' }
+>;
 
 /**
  * 下行白名单的类型名 → 在册。
@@ -271,12 +277,14 @@ export type PushableWorldEvent = Extract<WorldEvent, { type: 'unit.position' | '
 const PUSHABLE_WORLD_EVENT_FLAGS: Readonly<Record<PushableWorldEvent['type'], true>> = {
   'unit.position': true,
   'camera.overview': true,
+  'camera.exit-overview': true,
 };
 
 /** 下行白名单的类型名清单（常量，供 service 端点 / 客户端 / 文档 / 单测对齐）。 */
 export const PUSHABLE_WORLD_EVENT_TYPES: readonly PushableWorldEvent['type'][] = [
   'unit.position',
   'camera.overview',
+  'camera.exit-overview',
 ] as const;
 
 /** 类型层面的 never 断言（T 非 never 时编译报错）。 */
@@ -304,7 +312,8 @@ export type UpstreamDownstreamEventOverlap = AssertNever<
  *   world 桥接层照旧驱动 tween（unit-layer 的 applyUnitPosition）、小地图累积表照旧更新、
  *   落库订阅者照旧落 unit_positions —— **三处自动恢复，无需各自新增代码**。
  *
- * 载荷 = 白名单化的视图事件（`unit.position` / `camera.overview`）—— 与上行白名单**互斥**。
+ * 载荷 = 白名单化的视图事件（`unit.position` / `camera.overview` / `camera.exit-overview`）
+ *   —— 与上行白名单**互斥**。
  */
 export interface EventPushMessage {
   readonly type: 'event.push';
@@ -418,6 +427,9 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   'focus.unit': true,
   'camera.center': true,
   'camera.overview': true,
+  // @since task_224 / S2a 总览态「返回战场」：camera.overview 的对偶，同等待遇入册
+  //   （远程模式下渲染进程不起 core runtime，命令得经 service 侧的 core 转发，缺键发不出去）。
+  'camera.exit-overview': true,
   'camera.shake': true,
   'camera.director': true,
   'unit.move': true,
@@ -656,6 +668,8 @@ export function isPushableWorldEvent(value: unknown): value is PushableWorldEven
         isFiniteNumber(value.y)
       );
     case 'camera.overview':
+      return true;
+    case 'camera.exit-overview':
       return true;
     default:
       return false;

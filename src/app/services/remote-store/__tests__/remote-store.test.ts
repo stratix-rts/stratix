@@ -361,6 +361,30 @@ describe('createRemoteStore（前后端分离 B3：Electron 远程 store）', ()
     store.dispose();
   });
 
+  it('⑧ camera.exit-overview 下行后进入本地总线且不作为世界事件回传；camera.viewmode 不上行（@since task_224 / S2a）', () => {
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+    const forwards = (): number =>
+      socket.sentMessages().filter((message) => message.type === 'event.forward').length;
+
+    socket.deliver({ type: 'event.push', event: { type: 'camera.exit-overview' } });
+
+    // 下行：原样喂回本地 core 总线（场景经桥接层收到「返回战场」）。
+    expect(seen).toEqual([{ type: 'camera.exit-overview' }]);
+    // 不回传：下行白名单与上行白名单互斥 ⇒ 不会 service→client→service 绕圈。
+    expect(store.emitWorldEvent({ type: 'camera.exit-overview' })).toBe(false);
+    expect(forwards()).toBe(0);
+    // 本机视图态（world → hud 方向，与 camera.moved 同类）：不上行。
+    expect(store.emitWorldEvent({ type: 'camera.viewmode', mode: 'battlefield' })).toBe(false);
+    expect(forwards()).toBe(0);
+
+    unsubscribe();
+    store.dispose();
+  });
+
   it('⑦′ 缺省落地口是**本地 core 总线**（不注入时也喂回总线）', () => {
     const seen: WorldEvent[] = [];
     const unsubscribe = onWorldEvent((event) => seen.push(event));

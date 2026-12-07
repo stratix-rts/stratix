@@ -215,6 +215,8 @@ describe('isCommandForwardMessage', () => {
   it('isHudCommand：只认在册的命令类型名', () => {
     expect(isHudCommand({ type: 'ui.navigate', screen: 'settings' })).toBe(true);
     expect(isHudCommand({ type: 'camera.overview' })).toBe(true);
+    // @since task_224 / S2a：总览态「返回战场」入册（与 camera.overview 同等待遇）。
+    expect(isHudCommand({ type: 'camera.exit-overview' })).toBe(true);
     // @since v3.7(task_130)：'settings.set' 已随契约里的死偏好字段一并移除 —— 偏好走本机持久层。
     expect(isHudCommand({ type: 'settings.set', key: 'soundEnabled', value: true })).toBe(false);
     expect(isHudCommand({ type: 'nope' })).toBe(false);
@@ -336,6 +338,26 @@ describe('event.push（下行事件面）', () => {
     expect(isPushableWorldEvent(event)).toBe(true);
     expect(isEventPushMessage({ type: 'event.push', event })).toBe(true);
     expect(createEventPushMessage(event)).toEqual({ type: 'event.push', event });
+    // @since task_224 / S2a：对偶的「返回战场」同等待遇下行（载荷同样只有 type）；
+    //   camera.viewmode 是本机视图态（与 camera.moved 同类），不进下行白名单。
+    const exit: WorldEvent = { type: 'camera.exit-overview' };
+    expect(isPushableWorldEvent(exit)).toBe(true);
+    expect(isEventPushMessage({ type: 'event.push', event: exit })).toBe(true);
+    expect(createEventPushMessage(exit)).toEqual({ type: 'event.push', event: exit });
+    expect(isPushableWorldEvent({ type: 'camera.viewmode', mode: 'overview' })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'camera.viewmode', mode: 'battlefield' })).toBe(false);
+  });
+
+  it('@since task_224 / S2a camera.viewmode 是本机视图态：既不下行也不上行（与 camera.moved 同类）', () => {
+    expect(isPushableWorldEvent({ type: 'camera.viewmode', mode: 'overview' })).toBe(false);
+    expect(isEventPushMessage({ type: 'event.push', event: { type: 'camera.viewmode', mode: 'overview' } })).toBe(false);
+    expect(createEventPushMessage({ type: 'camera.viewmode', mode: 'overview' })).toBeNull();
+    expect(isForwardableWorldEvent({ type: 'camera.viewmode', mode: 'battlefield' })).toBe(false);
+    expect(createEventForwardMessage({ type: 'camera.viewmode', mode: 'battlefield' })).toBeNull();
+    // camera.exit-overview 作为世界事件是 core → world 方向：下行、不上行。
+    expect(isForwardableWorldEvent({ type: 'camera.exit-overview' })).toBe(false);
+    expect(FORWARDABLE_WORLD_EVENT_TYPES).not.toContain('camera.exit-overview');
+    expect(FORWARDABLE_WORLD_EVENT_TYPES).not.toContain('camera.viewmode');
   });
 
   it('非法样例 1：形状不对（缺 unitId / 坐标非数 / id 非串）', () => {
@@ -362,7 +384,7 @@ describe('event.push（下行事件面）', () => {
   });
 
   it('白名单词表：位置共享与顶栏全景视图指令', () => {
-    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual(['unit.position', 'camera.overview']);
+    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual(['unit.position', 'camera.overview', 'camera.exit-overview']);
   });
 
   it('★ 防回环不变式：上行白名单与下行白名单**互斥**', () => {

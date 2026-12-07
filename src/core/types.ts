@@ -1655,6 +1655,13 @@ export type HudCommand =
   /** @since task_239_01 顶栏「返回全局」：只在当前 RTS 画布回到全景，不退出项目。 */
   | { type: 'camera.overview' }
   /**
+   * @since task_224 / S2a 顶栏品牌位在**总览态**点下去的「返回战场」：离开全局总览回战场，
+   *   不退出项目、不改任何状态。与 camera.overview 同一先例：core 只把同名 WorldEvent 转发到
+   *   world 通道，消费者是场景（bridge 转发 syncCameraExitOverview）—— 落点由世界层决定
+   *   （任务建筑 / 第一个单位 / 世界中心的回退链），HUD 不持有坐标。
+   */
+  | { type: 'camera.exit-overview' }
+  /**
    * @since v3.3 镜头震动（task_080）：里程碑大字落下时的一记小震。
    *   发出方是 HUD 的里程碑 overlay（它判定「每 10 个任务完成」那一刻），core 只做钳制
    *   （core/camera.ts 的 clampShake：时长 ≤ 500ms、强度 ≤ 2% 视口）与转发：以同名
@@ -2131,6 +2138,15 @@ export interface ReplayBeat {
   readonly control?: ReplayControlKind;
 }
 
+/**
+ * 相机视图态（@since task_224 / S2a）：RTS 画布此刻处在哪一态。
+ *   - `'overview'`    = **总览态**（项目标记可见的全景）；
+ *   - `'battlefield'` = **战场态**（当前项目的战场，项目标记不可见）。
+ * 真相在世界层（场景里的项目标记可见性），core 状态机不持有、不写 WorldState；
+ * HUD 只能靠 `camera.viewmode` 事件如实得知自己所在的态。
+ */
+export type CameraViewMode = 'overview' | 'battlefield';
+
 export type WorldEvent =
   | { type: 'unit.click'; unitId: string; mods: ClickMods }
   /**
@@ -2171,6 +2187,19 @@ export type WorldEvent =
   | { type: 'camera.center'; x: number; y: number }
   /** @since task_239_01 camera.overview 的 core → world 转发形态；不含坐标或业务载荷。 */
   | { type: 'camera.overview' }
+  /**
+   * @since task_224 / S2a camera.exit-overview 的 core → world 转发形态；
+   *   不含坐标或业务载荷（与 camera.overview 同一先例）。
+   */
+  | { type: 'camera.exit-overview' }
+  /**
+   * @since task_224 / S2a **world → hud 方向**的本机视图态：场景在「总览 / 战场」翻转时发一次
+   *   （消费者是 HUD 的品牌位双态与读屏播报，见 CameraViewMode）。
+   *   core 状态机不消费、不写 WorldState —— 相机与图层可见性的真相在世界层；
+   *   与 camera.moved 同类，是本机视图事实：既不上行也不下行
+   *   （world-sync 协议的上行 / 下行两个白名单都不进）。
+   */
+  | { type: 'camera.viewmode'; mode: CameraViewMode }
   /**
    * @since v3.3 镜头震动（task_080）：HudCommand camera.shake 经 core 钳制后的**转发形态**
    *   （同名不同向，与 camera.center 同一先例 —— 命令是 hud → core 的意向，这条是 core → world
