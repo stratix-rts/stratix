@@ -226,6 +226,11 @@ export interface MainScreenOptions {
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
    */
   readonly onCreateCharacter?: (() => void) | null;
+  /**
+   * 设置屏「重看轻引导」的落地面（@since task_212_02）—— 原样透传给设置屏偏好组末行。
+   *   缺省 = 没注入 → 该行的「重看」不给可点按钮（设置屏自己的假按钮禁令），不留死按钮。
+   */
+  readonly onReplayOnboardingTour?: () => void;
   /** RTS 顶栏统一搜索；组合根注入 world 的项目总览只读投影与统一焦点协调器。 */
   readonly focusSearch?: MainScreenFocusSearchOptions;
 }
@@ -418,6 +423,8 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         //   全屏弹窗模式（遮罩 + 居中面板 + ESC/点遮罩双关闭），需登记进遮挡栈 ——
         //   否则 ESC 会把设置页一起关掉（栈顶即当前模态）。
         occlusion: options.occlusion ?? null,
+        // 重看轻引导（@since task_212_02）：组合根经本屏原样透传给设置屏。
+        onReplayOnboardingTour: options.onReplayOnboardingTour,
       });
       unmountSubScreen = () => {
         unmountSettings();

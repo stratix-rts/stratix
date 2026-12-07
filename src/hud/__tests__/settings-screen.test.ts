@@ -28,6 +28,8 @@ import type { CustomAgentsPort } from '../screens/custom-agents-port';
 import type { CopilotAgentPort } from '../screens/copilot-agent-port';
 import type { BackendPreferencesPort } from '../screens/backend-preferences-port';
 import type { CopilotModelSnapshot } from '../../core/preferences';
+// task_212_02：设置屏「重看轻引导」的回调由组合根经主屏透传 —— 透传链在下方专项用例里走真实主屏。
+import { createMainScreen } from '../screens/main-screen';
 
 import {
   DANGER_ACTIONS,
@@ -1091,5 +1093,165 @@ describe('task_056 设置屏：自定义 agent 注册组', () => {
     unmountScreen();
     unmountAdapter();
     host.remove();
+  });
+});
+
+// ============================================================================
+// task_212_02：重看轻引导（偏好组四行之后追加的一行）
+//   轻引导标记的真相源在后端偏好（task_212_01）—— 本屏**不读不写**它，只经回调叫组合根
+//   `tour.start({ force: true })`。回调缺席 ⇒ 不给可点按钮（假按钮禁令，与危险区同一口径）。
+// ============================================================================
+
+describe('task_212_02 设置屏：重看轻引导', () => {
+  let cleanup: (() => void) | undefined;
+  afterEach(() => {
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  interface ReplayHarness {
+    readonly screen: StratSettingsScreenElement;
+    readonly commands: HudCommand[];
+    readonly replay: jest.Mock<void, []>;
+  }
+
+  /** 真 store + 真 adapter（与文件头夹具同口径）；重看回调经 deps 或经 mountSettingsScreen 的 options 给。 */
+  function mountWithReplay(via: 'deps' | 'options' | 'none'): ReplayHarness {
+    const commands: HudCommand[] = [];
+    const store = createStore();
+    const themeController = createThemeController({
+      sources: { default: readCss('tokens-default.css'), pixel: readCss('tokens-pixel.css') },
+      initial: 'default',
+    });
+    const adapter = createHudBusAdapter({
+      themeController,
+      onState: (handler) => store.subscribe(handler),
+      emitCommand: (command) => { commands.push(command); },
+    });
+    const replay = jest.fn<void, []>();
+    const deps: SettingsScreenDeps = {
+      dispatch: (command) => adapter.dispatch(command),
+      subscribe: (handler) => adapter.subscribe(handler),
+      get themeId() { return adapter.themeId; },
+      subscribeTheme: (listener) => adapter.subscribeTheme(listener),
+      ...(via === 'deps' ? { onReplayOnboardingTour: replay } : {}),
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const unmountScreen = mountSettingsScreen(
+      deps,
+      host,
+      via === 'options' ? { onReplayOnboardingTour: replay } : {}
+    );
+    const unmountAdapter = adapter.mount();
+    store.patch(makeState());
+    const screen = host.querySelector(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement;
+    cleanup = () => {
+      unmountScreen();
+      unmountAdapter();
+      host.remove();
+      document.head.querySelectorAll(`style[id^="${STYLE_ID_PREFIX}"]`).forEach((n) => n.remove());
+    };
+    return { screen, commands, replay };
+  }
+
+  const tourRow = (screen: StratSettingsScreenElement): Element | null | undefined =>
+    screen.shadowRoot?.querySelector('[data-role="onboarding-tour-row"]');
+  const replayButton = (screen: StratSettingsScreenElement): HTMLButtonElement | null | undefined =>
+    screen.shadowRoot?.querySelector<HTMLButtonElement>('button[data-role="replay-onboarding-tour"]');
+
+  test('有回调 ⇒ 偏好组四行之后渲染「轻引导」行 + 可点的「重看」；点击调用回调恰好一次、不发命令', () => {
+    const h = mountWithReplay('deps');
+    const row = tourRow(h.screen);
+    const group = h.screen.shadowRoot?.querySelector('[data-group="preferences"]');
+
+    // 行在偏好组里，排在四个偏好开关行之后（位置契约：「在偏好行之后新增一行」）。
+    expect(group?.contains(row ?? null)).toBe(true);
+    expect(group?.querySelectorAll('[data-pref-row]').length).toBe(4);
+    expect(row?.previousElementSibling?.getAttribute('data-pref-row')).toBe('nametags');
+    expect(group?.lastElementChild).toBe(row);
+
+    // 文案契约。
+    expect(row?.querySelector('.row-label')?.textContent).toBe('轻引导');
+    expect(row?.querySelector('.row-hint')?.textContent).toBe('三步指路：命令行 → 新建角色 → 看战场态势');
+    expect(replayButton(h.screen)?.textContent).toBe('重看');
+    expect(replayButton(h.screen)?.disabled).toBe(false);
+
+    clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]');
+
+    expect(h.replay).toHaveBeenCalledTimes(1);
+    // 重看是组合根的事（tour.start）：本屏不派 HudCommand、不写任何 localStorage 键。
+    expect(h.commands).toHaveLength(0);
+    expect(localStorage.getItem('stratix.onboarding.tour.done')).toBeNull();
+  });
+
+  test('回调经 mountSettingsScreen 的 options 传入 ⇒ 并进 deps；皮肤 getter 仍是活的（高亮跟着切）', () => {
+    const h = mountWithReplay('options');
+    expect(replayButton(h.screen)?.disabled).toBe(false);
+
+    // 并进 deps 的那一下不许把 themeId 拍成快照：切皮肤后高亮要跟上。
+    clickInScreen(h.screen, 'button[data-skin="pixel"]');
+    expect(h.screen.currentThemeId).toBe('pixel');
+    expect(h.screen.shadowRoot?.querySelector('button[data-skin="pixel"]')?.getAttribute('data-active'))
+      .toBe('true');
+    expect(h.screen.shadowRoot?.querySelector('button[data-skin="default"]')?.getAttribute('data-active'))
+      .toBe('false');
+
+    clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]');
+    expect(h.replay).toHaveBeenCalledTimes(1);
+    expect(h.commands).toEqual([{ type: 'theme.set', themeId: 'pixel' }]); // 只有切皮肤那一条
+  });
+
+  test('无回调 ⇒ 没有可点的「重看」按钮：行还在、按钮禁用并说明原因；点了也不发命令', () => {
+    const h = mountWithReplay('none');
+
+    expect(h.screen.shadowRoot?.querySelector('button[data-role="replay-onboarding-tour"]:not([disabled])'))
+      .toBeNull();
+    const button = replayButton(h.screen);
+    expect(button?.disabled).toBe(true);
+    expect(button?.getAttribute('title') ?? '').not.toBe('');
+    // 行还在（二选一里取「行还在、说明为什么不能点」—— 与危险区未落地命令同一口径）。
+    expect(tourRow(h.screen)).not.toBeNull();
+
+    expect(() => clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]')).not.toThrow();
+    expect(h.commands).toHaveLength(0);
+  });
+
+  test('主屏把 onReplayOnboardingTour 透传到设置屏（进设置 → 点「重看」→ 回调一次）', () => {
+    const commands: HudCommand[] = [];
+    const store = createStore();
+    const themeController = createThemeController({
+      sources: { default: readCss('tokens-default.css'), pixel: readCss('tokens-pixel.css') },
+      initial: 'default',
+    });
+    const adapter = createHudBusAdapter({
+      themeController,
+      onState: (handler) => store.subscribe(handler),
+      emitCommand: (command) => { commands.push(command); },
+    });
+    const replay = jest.fn<void, []>();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const screen = createMainScreen(adapter, { onReplayOnboardingTour: replay });
+    const unmountMain = screen.mount(host);
+    const unmountAdapter = adapter.mount();
+    cleanup = () => {
+      unmountMain();
+      unmountAdapter();
+      host.remove();
+      document.head.querySelectorAll(`style[id^="${STYLE_ID_PREFIX}"]`).forEach((n) => n.remove());
+    };
+    store.patch(makeState());
+    expect(host.querySelector(SETTINGS_SCREEN_TAG)).toBeNull(); // 起始在主屏
+
+    // core 广播切到设置屏（顶栏 ⋯ → 去设置 的落点）。
+    store.patch({ ...makeState(), currentScreen: 'settings' });
+    const settings = host.querySelector(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement;
+    const button = replayButton(settings);
+    expect(button?.disabled).toBe(false);
+
+    button?.click();
+
+    expect(replay).toHaveBeenCalledTimes(1);
   });
 });
