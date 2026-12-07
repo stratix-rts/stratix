@@ -503,12 +503,27 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 }
 
 /**
+ * 「失败诊断有界等待**到点**」的唯一哨兵（@since task_253 R2）。
+ *
+ * why 需要它：`Promise.race` 的两条路都会产出 `null` ——
+ *   ① 钩子**正常返回 null**（没找到证据 —— 这是常态路径）；
+ *   ② 真的**等到点**了。
+ *   两者用 `null` 区分不了 ⇒ 常态路径上每次都误报一次「失败诊断超时」。
+ * 用一个模块私有的 `unique symbol` 把「到点」单独标出来，两条路就分得开了。
+ */
+const DIAGNOSIS_TIMED_OUT = Symbol('diagnosis-timed-out');
+
+/**
  * 调 adapter 的**失败后诊断**钩子（@since task_253）—— 有界等待 + 绝不抛出。
  *
  * 口径：
  *   - 钩子**抛错** / **超时** / 返回 null / 返回非限流事件 ⇒ 一律返回 null
  *     （调用方据此回落到既有的 `nonzero_exit`——**不编造**结论）；
  *   - 钩子返回 `error{rate_limited}` ⇒ 原样交回调用方采纳（它就是终局）。
+ *
+ * 日志口径（R2 修）：**只有真等到点**才打「失败诊断超时」；
+ *   钩子正常返回 null（= 没找到证据）**不打任何日志** ——
+ *   日志是在陈述事实，不能把「没证据」说成「超时」（否则运维会以为文件系统卡住了）。
  *
  * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
  *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
@@ -524,15 +539,17 @@ async function diagnoseFailure(
   try {
     const pending = adapter.diagnoseFailure?.(context);
     if (!pending) return null;
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), timeoutMs);
+    const timeout = new Promise<typeof DIAGNOSIS_TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => resolve(DIAGNOSIS_TIMED_OUT), timeoutMs);
     });
     // race 的两个分支都已挂了处理器 ⇒ 迟到的 reject 不会变成 unhandledRejection。
     const result = await Promise.race([pending, timeout]);
-    if (result === null) {
+    if (result === DIAGNOSIS_TIMED_OUT) {
       logger(`[cli-transport] ${adapter.kind} 失败诊断超时（${timeoutMs}ms），按未诊断出处理`);
       return null;
     }
+    // 钩子正常返回 null = 没找到证据（常态）⇒ 静默返回，不谎报「超时」。
+    if (result === null) return null;
     return result;
   } catch (error) {
     logger(`[cli-transport] ${adapter.kind} 失败诊断失败：${describe(error)}`);

@@ -497,6 +497,110 @@ describe('runtime：失败后诊断钩子的采纳口径（task_253）', () => {
       fs.rmSync(sessionsDir, { recursive: true, force: true });
     }
   });
+
+  // --------------------------------------------------------------------------
+  // R2（父会话复核意见）：诊断日志的**口径** ——
+  //   「钩子正常返回 null（= 没找到证据）」**不等于**「超时」。
+  //   之前两条路都产 `null` ⇒ 常态路径上每次都谎报一次「失败诊断超时」。
+  // --------------------------------------------------------------------------
+
+  test('诊断钩子正常返回 null（没找到证据）⇒ 不打「超时」日志：常态路径不许把「没证据」说成「超时」', async () => {
+    const sessionsDir = makeSessionsDir();
+    try {
+      const base = createKimiAdapter({ sessionsDir });
+      const nullReturning = {
+        ...base,
+        diagnoseFailure: async (): Promise<TransportEvent | null> => null,
+      };
+      const lines: string[] = [];
+      const logger = jest.fn((line: string): void => {
+        lines.push(line);
+      });
+      const fake = createFakeProcessFactory({ autoClose: false });
+      const transport = createCliTransport(nullReturning, { factory: fake.factory, logger });
+
+      const pumping = collect(transport.spawn('你好', { cwd: SESSION_CWD }));
+      await waitFor(() => fake.calls.length === 1);
+      for (const line of KIMI_STDERR_LINES) fake.pushStderr(line);
+      fake.close(1);
+
+      const events = await pumping;
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: 'error', code: 'nonzero_exit' });
+      // 关键断言：一条「超时」都不许有（钩子明明正常返回了）。
+      expect(lines.filter((line) => line.includes('超时'))).toEqual([]);
+    } finally {
+      fs.rmSync(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  test('诊断钩子永不 resolve ⇒ 恰好一行「失败诊断超时」（只有真等到点才准说超时）', async () => {
+    const sessionsDir = makeSessionsDir();
+    try {
+      const base = createKimiAdapter({ sessionsDir });
+      const hanging = {
+        ...base,
+        diagnoseFailure: (): Promise<TransportEvent | null> => new Promise<TransportEvent | null>(() => { /* 永不落地 */ }),
+      };
+      const lines: string[] = [];
+      const logger = jest.fn((line: string): void => {
+        lines.push(line);
+      });
+      const fake = createFakeProcessFactory({ autoClose: false });
+      const transport = createCliTransport(hanging, {
+        factory: fake.factory,
+        logger,
+        failureDiagnosisTimeoutMs: 20,
+      });
+
+      const pumping = collect(transport.spawn('你好', { cwd: SESSION_CWD }));
+      await waitFor(() => fake.calls.length === 1);
+      for (const line of KIMI_STDERR_LINES) fake.pushStderr(line);
+      fake.close(1);
+
+      const events = await pumping;
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: 'error', code: 'nonzero_exit' });
+      expect(lines.filter((line) => line.includes('失败诊断超时'))).toHaveLength(1);
+    } finally {
+      fs.rmSync(sessionsDir, { recursive: true, force: true });
+    }
+  });
+
+  test('诊断钩子抛错 ⇒ 一行「失败诊断失败」、且没有任何「超时」', async () => {
+    const sessionsDir = makeSessionsDir();
+    try {
+      const base = createKimiAdapter({ sessionsDir });
+      const throwing = {
+        ...base,
+        diagnoseFailure: async (): Promise<TransportEvent | null> => {
+          throw new Error('boom');
+        },
+      };
+      const lines: string[] = [];
+      const logger = jest.fn((line: string): void => {
+        lines.push(line);
+      });
+      const fake = createFakeProcessFactory({ autoClose: false });
+      const transport = createCliTransport(throwing, { factory: fake.factory, logger });
+
+      const pumping = collect(transport.spawn('你好', { cwd: SESSION_CWD }));
+      await waitFor(() => fake.calls.length === 1);
+      for (const line of KIMI_STDERR_LINES) fake.pushStderr(line);
+      fake.close(1);
+
+      const events = await pumping;
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: 'error', code: 'nonzero_exit' });
+      expect(lines.filter((line) => line.includes('失败诊断失败'))).toHaveLength(1);
+      expect(lines.filter((line) => line.includes('超时'))).toEqual([]);
+    } finally {
+      fs.rmSync(sessionsDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // ============================================================================

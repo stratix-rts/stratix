@@ -201,3 +201,132 @@ merge / rebase / amend；**没有**写主检出与 `.long-run-agent`；**没有*
 ## 父会话复核
 
 （留空，由父会话填写）
+
+---
+
+# task_253（R2）—— 返修：诊断日志不许把「钩子返回 null」说成「超时」
+
+> 时间：2026-12-07T03:59:53Z（真实 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）
+> 基线：R1 提交 `54f6558e`（本轮**在 R1 之上继续**，R1 内容一字未改写）
+
+## 返修原因（父会话复核意见，唯一一条）
+
+父会话复核发现 `src/app/services/cli-transport/runtime.ts` 底部模块级函数
+`diagnoseFailure(adapter, context, timeoutMs, logger)` 里的日志**在撒谎**：
+
+```ts
+const result = await Promise.race([pending, timeout]);
+if (result === null) {
+  logger(`[cli-transport] ${adapter.kind} 失败诊断超时（${timeoutMs}ms），按未诊断出处理`);
+  return null;
+}
+```
+
+`Promise.race` 的**两条路都会产出 `null`**：
+① 钩子**正常返回 null**（没找到证据 —— 这是 kimi 每一次不带限流证据的非 0 退出都会走的**常态**）；
+② 真的**等到点**了。
+R1 把两条路合并成一句「失败诊断超时」⇒ **常态路径上每次都谎报一次「超时」**，
+运维会以为文件系统卡住了。日志是在**陈述事实**，不许把「没证据」说成「超时」。
+
+## 改了什么
+
+### 1. `src/app/services/cli-transport/runtime.ts`（唯一改动的源码文件）
+
+| 位置 | 改动 |
+|---|---|
+| L514 | 新增**模块私有**的唯一哨兵：`const DIAGNOSIS_TIMED_OUT = Symbol('diagnosis-timed-out');`（`unique symbol`，模块内独有，不导出、不与任何其它值混淆） |
+| L505–513 | 新增哨兵的 JSDoc：写明**为什么**需要它（race 两条路都产 `null`，分不开） |
+| L524–528 | `diagnoseFailure` 的 JSDoc 补「日志口径（R2 修）」：只有真等到点才打「超时」，钩子正常返回 null **不打任何日志** |
+| L542–544 | `timeout` Promise 的类型由 `Promise<null>` 改为 `Promise<typeof DIAGNOSIS_TIMED_OUT>`，到点 **resolve 哨兵**（不再 resolve `null`） |
+| L547–550 | race 结果**是哨兵** ⇒ 打原来那行「失败诊断超时（Nms），按未诊断出处理」，返回 `null`（**日志文本逐字不变**） |
+| L552 | race 结果**是钩子返回的 `null`** ⇒ **静默**返回 `null`（**一行日志都不打**） |
+| L553 | 其它结果 ⇒ **原样返回**（调用方只采纳 `error{rate_limited}`，这部分**未动**） |
+| L554–556 | 钩子抛错 ⇒ 仍打「失败诊断失败：…」那行，返回 `null`（**未动**） |
+
+**未动**：`CliTransportDeps`、任何常量、任何调用点、其它文件。
+**保持不变**：`finally` 里清定时器（`clearTimeout`）、`Promise.race` 两个分支都挂了处理器 ⇒
+迟到的 reject 不会变成 `unhandledRejection`。
+
+### 2. `src/app/__tests__/cli-transport-kimi-quota.test.ts`（**只增不改**）
+
+在既有 describe `runtime：失败后诊断钩子的采纳口径（task_253）` 末尾**追加** 3 条用例；
+**既有用例一条断言都没动**（该 describe 的 5 条既有用例原文保留）。
+三条都用 `createCliTransport(<带 diagnoseFailure 的假 adapter>, { factory, logger, failureDiagnosisTimeoutMs })`，
+`logger` 用 `jest.fn` spy 收集日志行：
+
+| # | 用例名（文件行号） | 构造 | 断言 |
+|---|---|---|---|
+| 1 | `诊断钩子正常返回 null（没找到证据）⇒ 不打「超时」日志：常态路径不许把「没证据」说成「超时」`（L507） | 钩子 `resolve(null)` + 进程 `close(1)` | 收尾事件仍是 `nonzero_exit`；**spy 收到的行里没有任何一行含「超时」**（← 这条就是把父会话那条意见**钉死**的回归用例） |
+| 2 | `诊断钩子永不 resolve ⇒ 恰好一行「失败诊断超时」（只有真等到点才准说超时）`（L538） | 钩子永不 resolve + `failureDiagnosisTimeoutMs: 20` + `close(1)` | 收尾仍是 `nonzero_exit`；spy **恰好有一行**含「失败诊断超时」 |
+| 3 | `诊断钩子抛错 ⇒ 一行「失败诊断失败」、且没有任何「超时」`（L572） | 钩子 `reject(new Error('boom'))` + `close(1)` | 收尾仍是 `nonzero_exit`；spy 有一行含「失败诊断失败」、且**没有任何一行**含「超时」 |
+
+### 回归有效性自证（把 bug 放回去，用例 1 确实会红）
+
+为确认用例 1 不是「空断言的假绿」，本轮**临时**把 `runtime.ts` 改回 R1 口径
+（`if (result === null || result === DIAGNOSIS_TIMED_OUT)`）跑了一次：
+
+```
+✕ 诊断钩子正常返回 null（没找到证据）⇒ 不打「超时」日志：常态路径不许把「没证据」说成「超时」 (15 ms)
+  ● runtime：失败后诊断钩子的采纳口径（task_253） › 诊断钩子正常返回 null …
+    - Expected  - 1
+    + Received  + 3
+Tests:       1 failed, 26 skipped, 27 total
+```
+
+⇒ **有 bug 时红、修好后绿**。随后已把 `runtime.ts` 恢复为修复版（`git diff` 可核）。
+
+## 验证命令的真实输出摘要（按合同顺序，全部真实运行）
+
+### ① jest（合同点名的 12 个套件 + `src/architecture`，`--runInBand`）
+
+```
+Test Suites: 14 passed, 14 total
+Tests:       375 passed, 375 total
+Snapshots:   0 total
+Time:        8.53 s
+```
+
+（R1 当时是 14 套 / 372 条 ⇒ 本轮 **+3 条**（正是新加的 3 条），既有 372 条**一条没少、没改**。）
+
+单跑 kimi 套件可见三条新用例全绿：
+
+```
+✓ 诊断钩子正常返回 null（没找到证据）⇒ 不打「超时」日志：常态路径不许把「没证据」说成「超时」 (11 ms)
+✓ 诊断钩子永不 resolve ⇒ 恰好一行「失败诊断超时」（只有真等到点才准说超时） (32 ms)
+✓ 诊断钩子抛错 ⇒ 一行「失败诊断失败」、且没有任何「超时」 (11 ms)
+Tests:       27 passed, 27 total
+```
+
+### ② `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`
+
+三段**依次 exit 0**，**0 条 TS 报错**（每段前 `build:task-engine` 正常产出 task-engine 构建产物；
+`packages/task-engine/dist/` 在 gitignore 内，不入库）。
+
+### ③ `npx eslint --max-warnings 0 src/app/services/cli-transport/runtime.ts`
+
+**exit 0，无任何输出**（无 error、无 warning）。
+
+### ④ `git diff --check`
+
+**exit 0，无输出**（无空白错误 / 无冲突标记）。
+
+## 写范围与纪律
+
+- 改动文件**只有 3 个**，全在合同写范围内：
+  `src/app/services/cli-transport/runtime.ts`、
+  `src/app/__tests__/cli-transport-kimi-quota.test.ts`、
+  `reports/weak-model/task-253.md`（本节）。
+- **越界文件数 = 0**；**没有**改任何既有断言、**没有**改其它测试文件、**没有**改依赖 / lockfile。
+- **没有** push / 开 PR / merge / rebase / amend；**没有**写主检出与 `.long-run-agent`。
+- **没有真实运行 `kimi` CLI**（合同明令）。
+- 全量 Jest **没有**跑（合同要求父会话负责）。
+
+## R2 未验证项（如实写明）
+
+1. **真机端到端仍未验**：本轮改的是**日志口径**（诊断超时 vs 没证据），
+   **没有**真实运行 `kimi` CLI**，故「真机上常态路径不再刷「失败诊断超时」」这一点
+   **只在单测层验证过**（假进程夹具）。父会话若要真机复核，可在专用实例上跑一条
+   **不带限流证据**的 kimi 失败任务，确认日志里**不再**出现「失败诊断超时」。
+2. **全量 Jest 仍未跑**（合同要求父会话负责）。本轮只跑了合同点名的 14 个套件（375 条，全绿）。
+3. **R1 的未验证项全部照旧有效**（真实 kimi 配额耗尽端到端、会话布局字段名、并发同 cwd 多会话等）——
+   本轮**没有**触碰那部分代码路径以外的东西，R1 的结论与未验证项**一字不改**。
