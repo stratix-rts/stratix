@@ -1257,3 +1257,55 @@ describe('E12 装配进 main-screen', () => {
     without.remove();
   });
 });
+
+describe('R5：状态行带不透明底（task_222 R5）', () => {
+  // 与 .task-bar 逐字相同的四条声明（合同 A）。
+  // 样式断言打在样式表规则文本上（取块写法照 R2「摘要位是固定单行」那条）：
+  // jsdom 不把 shadow root 的 <style> 算进 getComputedStyle，规则文本才是浏览器真正会算的值。
+  const OPAQUE_BASE = [
+    'padding: var(--srf-spacing-xs) var(--srf-spacing-sm);',
+    'background: var(--srf-panel-elevated);',
+    'border: var(--srf-border-width) solid var(--srf-border-strong);',
+    'border-radius: var(--srf-radius);',
+  ] as const;
+
+  function styleText(): string {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    return must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+  }
+
+  function declarationLine(rule: string, property: string): string {
+    // 取该属性在块里的整行声明；属性名后紧跟冒号 ⇒ padding 不会吃到 padding-top、border 不会吃到 border-radius
+    return rule.match(new RegExp(`^[ \\t]*${property}\\s*:[^;\\n]*;$`, 'm'))?.[0].trim() ?? '';
+  }
+
+  test('.copilot-status 规则块带任务条那套不透明底：padding / background / border / border-radius 四条齐，height: calc( 行高不动', () => {
+    const style = styleText();
+    const statusRule = style.match(/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*\}/s)?.[0] ?? '';
+    expect(statusRule).not.toBe('');
+    for (const declaration of OPAQUE_BASE) {
+      expect(statusRule).toContain(declaration);
+    }
+    // R2 的行高与 box-sizing 原样在（面板 87.4 与回放时间轴位置不能变）
+    expect(statusRule).toContain('height: calc(');
+    expect(statusRule).toContain('box-sizing: border-box');
+  });
+
+  test('四条声明与 .task-bar 规则块里的写法逐字相同（同一套底，不是另写一份）', () => {
+    const style = styleText();
+    // 行首锚定的 .task-bar { ⇒ 不会误取 :host([variant="strip"]) .task-bar { 那条只管排版的规则
+    const taskBarRule = style.match(/^[ \t]*\.task-bar \{[^}]*\}/m)?.[0] ?? '';
+    const statusRule = style.match(/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*\}/s)?.[0] ?? '';
+    expect(taskBarRule).not.toBe('');
+    expect(statusRule).not.toBe('');
+    for (const declaration of OPAQUE_BASE) {
+      const property = declaration.slice(0, declaration.indexOf(':'));
+      const inTaskBar = declarationLine(taskBarRule, property);
+      const inStatus = declarationLine(statusRule, property);
+      expect(inTaskBar).not.toBe('');
+      expect(inTaskBar).toBe(declaration);
+      expect(inStatus).toBe(inTaskBar);
+    }
+  });
+});

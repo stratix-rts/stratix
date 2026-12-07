@@ -1300,6 +1300,12 @@ export function defineCommandPanel(): typeof HTMLElement {
               + 2 * var(--srf-spacing-xs)
               + 2 * var(--srf-border-width)
             );
+            /* why（@since task_222 R5）：R2 换掉任务条时漏了它的不透明底 —— M4 评审看到 RTS 画布的文字从第二行透出来贴住 chip，
+               下面四条照 .task-bar 逐字抄回（底 / 描边 / 内边距同一套；徽标 / 摘要 22px 居中落在上下 4px 内边距之内，不压描边）。 */
+            padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
+            background: var(--srf-panel-elevated);
+            border: var(--srf-border-width) solid var(--srf-border-strong);
+            border-radius: var(--srf-radius);
           }
           :host([data-copilot="on"]) .copilot-status[hidden] { display: none; }
           /* driver 徽标：高 22、max-width 136、药丸圆角、单行省略、不可点（只有 title）、左侧 6px 状态点。 */

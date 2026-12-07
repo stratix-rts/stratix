@@ -628,3 +628,64 @@ ESLINT_EXIT=1
 - **未能直接落分支**：共享 git 目录 `/home/hotjp/Work/stratix/.git` 在本 agent 沙箱内是只读挂载（`/home` 整体 ro），`git commit` 在 `.git/worktrees/worktree280/index.lock` 处被只读文件系统拒绝；一次性越权重试的授权通道不可用。故用工作区内临时 GIT_DIR + 共享对象库 alternates `commit-tree` 造出提交并打成 **`task_222_r4.bundle`**（`git bundle verify` 通过，仅依赖父会话已有的 8dd4a0b8）。
 - 父会话落分支一条命令：`git fetch task_222_r4.bundle refs/heads/autopilot/task-222-r4-chips-narrow:refs/heads/autopilot/task-222-r4-chips-narrow`
 - 细节见 worktree 根下 `task_222_r4_HANDOFF.md`；交接产物 `task_222_r4.bundle` / `task_222_r4_HANDOFF.md` 为非合同文件，父会话落完分支后可删。
+
+## R5：状态行补回不透明底（task_222 R5 · OpenClaw 通道 · 验潮）
+
+执行角色：验潮（openclaw）· 模型标识 `newapi/glm-5.4`（取自本回合运行时上下文）· 开工时间 `2026-12-07T12:23:39Z`（真实 `date -u`）· 本节写定于 `2026-12-07T12:29:21Z`。
+worktree：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796646212215_7/worktree`，分支 `autopilot/task-222-r5-status-bg`（基线 14858801，已含 R1–R4）。
+
+### 一、改了什么（行号为终树行号）
+
+1. `src/hud/panels/command-panel.ts`：`:host([data-copilot="on"]) .copilot-status` 规则块（终树 1285–1309，原 1285–1303）块尾、`height: calc(…)` 之后**纯追加 6 行**（`git diff --numstat` +6 −0）：
+   - 1303–1304：两行 why 注释（`@since task_222 R5`：R2 换掉任务条时漏了它的不透明底，M4 评审看到 RTS 画布的文字从第二行透出来贴住 chip）。
+   - 1305：`padding: var(--srf-spacing-xs) var(--srf-spacing-sm);`
+   - 1306：`background: var(--srf-panel-elevated);`
+   - 1307：`border: var(--srf-border-width) solid var(--srf-border-strong);`
+   - 1308：`border-radius: var(--srf-radius);`
+   - 四条与 `.task-bar`（930 / 934 / 935 / 936 行）逐字相同。`box-sizing: border-box`、`height: calc(…)`、R4 媒体查询、徽标 / 摘要 / chip 的规则一字未动；其后规则行号整体后移 6 行（如 `.copilot-status[hidden]` 1304 → 1310）。
+   - why 注释位置的如实说明：合同写的「行高 = 任务条那一行的行高」那段注释实际在规则块**内**、`height: calc(` 上方；两行 why 放在 `height` 声明**之后**、四条新声明的正上方（紧贴它解释的那四条），原注释一行未改。
+2. `src/hud/__tests__/command-panel-copilot.test.ts`：文件末尾（E12 describe 之后）**纯追加** `describe('R5：状态行带不透明底（task_222 R5）')`，终树 1261–1311（`git diff --numstat` +52 −0，既有断言零改动）。两条新用例：
+   - L1283 `.copilot-status 规则块带任务条那套不透明底：padding / background / border / border-radius 四条齐，height: calc( 行高不动`
+   - L1295 `四条声明与 .task-bar 规则块里的写法逐字相同（同一套底，不是另写一份）`
+   - 取块写法照 R2「摘要位是固定单行」那条：`/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*\}/s`；`.task-bar` 用行首锚定 `/^[ \t]*\.task-bar \{[^}]*\}/m`（避开 `:host([variant="strip"]) .task-bar {` 那条只管排版的规则）；逐字比对按属性行（`^\s*属性\s*:…;$` ⇒ padding 不会吃到 padding-top、border 不会吃到 border-radius），先剥首尾空白再 `toBe`。
+3. 本报告（只在文末追加本节）。
+
+### 二、反证（合同清单之外，不计入门禁；证明两条用例不是空转）
+
+- 有修复：`npx jest src/hud/__tests__/command-panel-copilot.test.ts -t 'R5' --runInBand` → `Tests: 41 skipped, 2 passed`，exit 0（12:26:40Z）。
+- 用 `git apply -R` 临时撤掉源码那 6 行（不碰索引）后同一条命令 → 两条全红，`Tests: 2 failed, 41 skipped`，exit 1（缺的第一条即 `padding: var(--srf-spacing-xs) var(--srf-spacing-sm);`）；`git apply` 打回后 numstat 回到 +52 / +6。
+
+### 三、验收命令与真实输出（按合同顺序；第一遍 = 代码终态、本节追加前）
+
+1. `npx jest src/hud/__tests__/command-panel.test.ts src/hud/__tests__/command-panel-copilot.test.ts src/hud/__tests__/copilot-toolbar-model.test.ts src/hud/__tests__/prompt-composer.test.ts src/architecture --runInBand`
+   → exit 0 · Test Suites: 7 passed, 7 total · Tests: **152 passed**, 152 total · Snapshots: 0 · Time: 7.379 s（12:27:14Z–12:27:22Z）。R4 基线 150 条 → 152 条，+2 即本单两条。
+2. `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`
+   → 三段各自 exit 0，链式整体 exit 0（12:27:34Z–12:28:03Z）。每段内部先跑 `build:task-engine` 正常产出（fingerprint 96c09f5c…，files=9）；`packages/task-engine/**` 源码零改动，`git status` 无该目录条目。
+3. `npx eslint --max-warnings 0 src/hud/panels/command-panel.ts`
+   → exit 0，无输出（12:28:11Z）。按合同**只列源码文件**（R4 报告已记录：本仓 ESLint ignore 了全部测试文件，列进去必红）。
+4. `git diff --check` → exit 0，无输出（12:28:11Z–12:28:14Z）。
+
+### 四、写范围核对（`git status --short`，第一遍验收时）
+
+```
+ M src/hud/__tests__/command-panel-copilot.test.ts
+ M src/hud/panels/command-panel.ts
+```
+加上本报告，越界文件数 **0**。未改依赖 / lockfile；未 push / 开 PR / merge / rebase / amend；未写主检出与 `.long-run-agent`；未跑全量 Jest（合同规定父会话负责）。
+
+### 五、自裁 / 未验证项（如实列出）
+
+1. **「画布文字不再透出」是视觉结论，本单没有在真机上看到它。** jsdom 不渲染、也不把 shadow root 的 `<style>` 算进 `getComputedStyle`，本单能证明的只是：规则文本里第二行带 `--srf-panel-elevated` 不透明底 + 描边，且与 `.task-bar` 逐字同一套。1440 底栏 2 倍放大图复核归父会话 / 真机验收。
+2. **几何是按算式推的，不是量的。** 行高 calc 不动 ⇒ 第二行外框尺寸不变（面板 87.4、回放时间轴位置按算式不受影响）；徽标 / 摘要 / chip 22px 在 25.4 的行里居中，上下各溢出内容区 3.3px，落在 4px 内边距之内、不压描边（合同给定算式，本单未复量）。
+3. **第二行内容区横向变窄 18px**（`--srf-spacing-sm` 四套主题都是 8px：`2 × (8 + 1) = 18`）。外框不变，只是摘要位更早出省略号；窄屏下 chip 在徽标右侧，右移不超过 9px，R4 记录的「chip 右边界 161 < 小地图 422」余量 261px，按算式不会翻，但未在真机复量。
+4. why 注释位置见第一节第 1 条末尾的说明；若父会话要求两行紧贴原行高注释（`height: calc(` 之前），最小改法是只挪那两行注释，不涉及任何声明。
+
+### 终态复跑（本节之前的内容写定后、提交前，最终树含本报告；真实 `date -u`）
+
+1. jest（同合同第 1 条命令）→ exit 0 · Test Suites: 7 passed, 7 total · Tests: 152 passed, 152 total · Snapshots: 0 · Time: 6.353 s（12:29:55Z–12:30:02Z）。
+2. 三段 typecheck → typecheck=0 / typecheck:app=0 / typecheck:tests=0（12:30:02Z–12:30:31Z；三段各跑一次 build:task-engine，dist 正常产出）。
+3. `npx eslint --max-warnings 0 src/hud/panels/command-panel.ts` → exit 0，无输出（12:30:31Z）。
+4. `git diff --check` → exit 0，无输出。
+5. `git status --short` → 三个合同文件（`reports/weak-model/task_222.md` / `command-panel-copilot.test.ts` / `command-panel.ts`），越界 0。本小节本身是终态复跑之后唯一的追加（+10 行，纯文本），追加后 `git diff --check` 再跑一次的结果记在提交说明外的交付消息里。
+
+（终态复跑小节写定于 2026-12-07T12:30:52Z）
