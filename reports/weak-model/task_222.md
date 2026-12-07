@@ -267,3 +267,145 @@ git status --porcelain
 - **真实浏览器几何**（`reports/ui-ab/2026-12-07/task-222/verdict.md`，同一启动器、同一台实例、同一时刻数据）：B 的收件人徽标 40×20 @ x=332.8、发送按钮 56×31 @ x=1059.2、窄屏发送 48×31 —— 与设计稿一致；命令面板比 A 矮 1px（86.4 vs 87.4）；**有在办任务时状态行整行隐藏、driver 徽标不可见** —— 与设计稿「徽标常驻」不符。两条都进 R2。
 - **裁决**：自行裁决 1–20 全部接受（3「外部驱动 · xunji」取标识原文正确 —— 没有显示名数据源；8「非 `/` 回车派的是 `task.assign`」是合同与代码现状不符，按现状；17 待真机看 network 后定；18 / 19 待设计裁决）。
 - **合并状态：未合并。** 视觉评审必须由有视觉能力的强模型真看拼图；MiniMax-M4 所在的 Token Plan 13:42 起到上限、Kimi 配额耗尽、父会话模型无图像输入 ⇒ 拼图已备好（`AB-1/2/3`），评审与 R2 一起做。
+
+---
+
+## R2 返修（父会话复核意见）
+
+- **执行者**：观澜（worker，独立 worktree `autopilot/task-222-copilot-toolbar-r2`，基于 R1 的 `e28f1ba3` 继续，**没有重做 R1**）。
+- **模型**：`MiniMax-M3.1-Flash`（环境变量 `ANTHROPIC_MODEL` 的值；没有别的名字可报）。
+- **时间（真实 `date -u +"%Y-%m-%dT%H:%M:%SZ"`）**：开工 `2026-12-07T07:08:48Z` → 本节写定 `2026-12-07T07:20:06Z`（中途的验证与浏览器实测都发生在这段区间内）。
+- **分支**：`autopilot/task-222-copilot-toolbar-r2`（worktree `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796627324888_7/worktree`）。未 push / 未开 PR / 未 merge / rebase / amend；未改依赖与 lockfile；未动 `packages/task-engine/**`；未写主检出与 `.long-run-agent`；未跑全量 Jest。
+
+### 一、三条返修各改了什么
+
+#### A. 行 1 与既有 label 等高（面板回到 87.4）
+
+- `src/hud/panels/command-panel.ts` **1187–1201**（`:host([data-copilot="on"]) label.field-composer`）：**删掉** R1 自己写的 `min-height: calc(--srf-font-size-md * 1.5 + 2 * --srf-spacing-xs + 2 * --srf-border-width)`（= 31px）。
+  外壳就是 `label.field-composer` 这一个元素 ⇒ 高度交回既有规则 `:host([variant="strip"]) label.field-composer { min-height: 32px }`（`command-panel.ts` **1093–1103**，未改）。
+  why：R1 那条 min-height 与既有规则**同特异性、写在后面**（`[data-copilot]` 压过 `[variant="strip"]`）⇒ 面板被压矮 1px（86.4 vs 87.4），当日回放时间轴随之下移 1px。
+- 发送按钮：R1 的 `align-self: stretch` 保留 ⇒ 按钮高度随外壳走（32，R1 是 31）。合同写「高 31 **可以**保留」—— 保留 stretch 更贴合「按钮贴满外壳右壁」的原设计，且不影响面板总高（行 1 高度由 min-height 定）。
+
+#### B. 状态行常驻（driver 徽标四态常驻 + 在办任务进摘要位）
+
+- `src/hud/panels/command-panel.ts` **1838–1850**（`renderCopilotRow`）：状态行 `row.hidden = false`（**恒显示**），不再与任务条互斥；删掉 R1 的 `copilotTakesRowTwo()`（整个方法删除；原 1643–1646）。
+- `src/hud/panels/command-panel.ts` **2253–2262**（`renderTaskBar`）：`bar.hidden = this._copilot !== null || mission === null` ⇒ **副驾模式下任务条恒 hidden**；**非副驾模式一行未变**（无任务时收起、有任务时显示）。
+- `src/hud/panels/command-panel.ts` **1875–1899**（`renderCopilotSummary`）：摘要位按新优先级取文 —— 忙碌 > 待确认 > 最近一条回执摘要 > 在办任务摘要 > 空；在办任务摘要与任务条**同一份数据源** `currentMission()`，相位文案走同一份词表 `PHASE_LABELS`。
+- `src/hud/panels/copilot-toolbar-model.ts` **221–243**（新增 `CopilotMissionSummary` / `copilotMissionSummaryText` / `CopilotSummaryFallback`）与 **328–352**（`copilotSummaryText` 加**可选**第三参 `fallback`）：老调用 `copilotSummaryText(receipt, busySeconds)` 逐字不变（模型层既有断言全绿）。
+- `src/hud/panels/command-panel.ts` **1285–1305**（`.copilot-status`）：行高从写死的 `22px` 改成**与任务条同一行位**的 `calc(--srf-font-size-xs * --srf-line-height + 2 * --srf-spacing-xs + 2 * --srf-border-width)`（默认皮肤 = 11×1.4 + 8 + 2 = **25.4**，像素皮肤自动跟 1.5 / 2px 描边走）。
+  **why 必须 25.4 而不是 22**（这条是我自己的裁决，父会话验收口径「命令面板高 87.4±0.5 / 回放时间轴 y 与 master 相同」直接决定它）：
+  既有几何是 `32(行1) + 4(行距) + 25.4(行2 任务条) + 4(行距) + 22(行3 命令条) = 87.4`（`reports/ui-ab/2026-12-07/task-222/A-probe-1440.json`：任务条 25.4、命令面板 87.4）。
+  副驾模式下行 2 的**内容**换成人（状态行）了，但**行高不能变** —— 变一点点，面板就差一点点，当日回放时间轴（`replay` 的 y = 面板底 − 面板高 − 3 − 28）整体上下挪。
+  若行 2 写 22 ⇒ 面板 84.0，与 master 差 3.4 ⇒ 时间轴 y 差 3.4 ⇒ **过不了父会话的验收口径**。
+  设计稿 D 表写的「行 2 = 22」是按「行 1 = 31、行距 = 6」的假设推的（31+6+22+6+22=87），与真机几何（31.4/25.4/24.4、行距 4）不符；我按真机几何与父会话的验收口径走，行 2 的**内容高度**（徽标 / 摘要各 22）仍守 22。
+- `src/hud/panels/command-panel.ts` **1349–1362**（`.copilot-summary`）：固定单行 —— `height: 22px; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0`（R1 已有后四项，本轮补 `height/line-height`）。
+  顺带修掉 640 下「在办任务」文字被硬切且无省略号的问题（任务条恒隐藏 ⇒ 内容进摘要位 ⇒ 单行省略）。
+- driver 徽标：「待确认 n」「收回」两个 chip 逻辑未动；徽标在四态、任何时刻都可见（状态行恒显示 ⇒ 徽标盒子恒非零）。
+
+#### C. 窄屏（`@media (max-width: 720px)`）发送按钮移到输入框左边
+
+- `src/hud/panels/command-panel.ts` **1408–1429**（窄屏媒体查询，**追加在既有三条之后**，媒体查询的第一条仍是 `[data-role="copilot-receipt"] { max-height: 96px; }`）：
+  - `[data-role="copilot-recipient"] { order: 1 }`
+  - `[data-role="copilot-send"] { order: 2; align-self: center; height: 22px; margin: 0; border-radius: var(--srf-radius); }`（宽仍是既有那条的 `flex-basis: 48px; width: 48px`）
+  - `textarea.composer { order: 3 }`
+  顺序 = 收件人徽标 → 发送按钮 → 输入框（DOM 顺序不动，只改排版顺序）；1440 下顺序不变（徽标 → 输入框 → 发送）。
+  why 按钮改矮 / 去掉负外边距：它不再贴着外壳右壁（负外边距 + stretch 是为了「满行高贴右壁」），挪到左边后按 22px 小药丸、垂直居中。
+- **未改小地图**（task_259 范畴）。
+
+### 二、真机浏览器实测（自证：几何口径成立）
+
+jsdom 量不出布局（父会话原话），我用**系统 chromium + 临时 vite 夹具**（在 `/tmp/stratix-geom/`，**不在仓库里**，未提交）把 `command-panel` 单独挂起来量：
+
+```
+1440×900（注入副驾端口，一条 running 任务）    640×1200
+  命令面板      1440 × 87.4                   640 × 87.4
+  行 1 外壳     1440 × 32   （y=0）           640 × 32
+  行 2 状态行   1440 × 25.4 （y=36）          640 × 25.4（y=36）
+  行 3 命令条   1440 × 22   （y=65.4）        640 × 22 （y=65.4）
+  driver 徽标   79.3 × 22                    79.3 × 22
+  摘要位        1356.7 × 22                   556.7 × 22
+  收件人徽标    x=9  40 × 20                   x=9  40 × 20
+  发送按钮      x=1383 56 × 32（贴右壁）      x=53  48 × 22  ← 窄屏挪到输入框左边
+  编辑区        x=53 起                       x=105 起（发送按钮之后）
+  任务条        hidden ✓                      hidden ✓
+  摘要位样式    whiteSpace=nowrap / textOverflow=ellipsis / overflow=hidden / height=22px ✓
+```
+
+同一夹具**不注入副驾端口**（= master 形态）量得：`面板 87.4 / 行1 32 / 任务条 25.4 @y=36 / 命令条 22 @y=65.4` ——
+**与副驾模式逐项相同** ⇒ 面板高 87.4（父会话口径 87.4±0.5 ✓）、回放时间轴的 y 与 master 相同 ✓。
+
+窄屏发送按钮右边界 **101**（640 下小地图左边界 **422**）⇒ **101 < 422** ✓（按钮完整可见，不再被小地图盖住）。
+（复现方式：`npx vite --config /tmp/stratix-geom/vite.config.mjs` + `node /tmp/stratix-geom/probe.mjs`，用 `/usr/bin/chromium`；playwright 自带浏览器没装，用的是系统 chromium。夹具与探针都在 /tmp，仓库里一行没留。）
+
+### 三、新用例（只增；两处既有断言的改动见下）
+
+`src/hud/__tests__/command-panel-copilot.test.ts` 新增 describe「R2 返修（task_222 R2）」：
+
+1. `有在办任务、无忙碌 / 待确认 / 回执 ⇒ 状态行可见、driver 徽标可见、摘要位含标题与相位、任务条隐藏`
+2. `外部驱动态下徽标同样可见（在办任务时也不许消失）`
+3. `无在办任务、无回执 ⇒ 状态行仍可见、徽标可见、摘要位为空`
+4. `摘要位是固定单行：nowrap + ellipsis + hidden（长标题不硬切）`
+5. `窄屏（≤720px）：发送按钮排到输入框左边（order 2 < 输入框 order 3）`
+6. `行 1 与既有 label 等高：副驾外壳不再自己写更小的 min-height（既有 strip 规则 32px 生效）`
+
+`src/hud/__tests__/copilot-toolbar-model.test.ts` 新增 describe「R2：摘要位的兜底链」：
+
+7. `在办任务摘要 =「在办任务 · <标题> · <相位>」`
+8. `没有回执、没有待确认 ⇒ 摘要位出在办任务摘要；没有在办任务 ⇒ 空串`
+9. `待确认压过回执摘要；但回执本身就是那条确认回执时仍用回执自己的文案`
+10. `忙碌仍然压过一切（含待确认与在办任务摘要）`
+
+### 四、**必须改的两处既有断言**（合同要求「只增不改」，但 R2 合同与它们直接冲突 —— 如实列出）
+
+| 位置 | 原断言 | 为什么必须改 | 最小改法 |
+|---|---|---|---|
+| `command-panel-copilot.test.ts` E2 用例末段 | `expect(taskBar.hidden).toBe(false)` / `expect(status.hidden).toBe(true)` | R2 合同 B 明写「副驾模式下任务条恒 hidden」「状态行恒显示」；这两条断言是 R1「任务条 / 状态行互斥」的实现，与 R2 互斥 | 改成 `taskBar.hidden === true` / `status.hidden === false`，并补断言摘要位含「在办的任务」与「进行中」；用例标题同步改成「…⇒ 任务条隐藏、内容进摘要位」 |
+| `command-panel-copilot.test.ts` 样式用例 | `expect(style).toMatch(/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*height: 22px/s)` | 行 2 高度从 22 改成与任务条同高的 calc（见上文「why 必须 25.4」） | 改成断言 `height: calc(` 与那条 calc 表达式全文；**徽标**的 `max-width: 136px` + `height: 22px` 断言原样保留 |
+
+其余既有断言（含合同 D.5 点名的「非副驾模式逐字不变」用例）**一字未动**。
+`command-panel.test.ts` 与 `prompt-composer.test.ts` **没有改动**（合同写「后两个只许追加」—— 本轮不需要追加，也没碰）。
+
+### 五、验收命令的真实输出
+
+```
+1) npx jest src/hud/__tests__/command-panel.test.ts src/hud/__tests__/command-panel-copilot.test.ts \
+     src/hud/__tests__/copilot-toolbar-model.test.ts src/hud/__tests__/prompt-composer.test.ts \
+     src/hud/__tests__/main-screen.test.ts src/hud/__tests__/main-screen-world-sync-status.test.ts \
+     src/app/__tests__/character-creation-entry.test.ts src/architecture --runInBand
+   → 退出码 0 · Test Suites: 10 passed, 10 total · Tests: 223 passed, 223 total · Time: 9.504 s（终态复跑）
+
+2) npm run typecheck && npm run typecheck:app && npm run typecheck:tests
+   → 退出码 0（三段全过；typecheck 前的 build:task-engine 正常产出 dist 清单，packages/task-engine/** 未改）
+
+3) npx eslint --max-warnings 0 src/hud/panels/command-panel.ts src/hud/panels/copilot-toolbar-model.ts \
+     src/hud/panels/prompt-composer.ts src/hud/screens/main-screen-panels.ts \
+     src/hud/screens/main-screen.ts src/app/main/main-entry.ts
+   → 退出码 0 · 输出 0 行
+
+4) git diff --check
+   → 退出码 0（无输出）
+```
+
+**终态复跑**（报告写定后、提交前，最终树；真实 `date -u` = `2026-12-07T07:21:52Z`）：上面四条**又在最终树上跑了一遍**，全部退出码 0（jest 223/223、typecheck 三段、eslint 0 行、diff --check 无输出）。
+
+写范围核对：
+
+```
+git status --porcelain
+ M src/hud/__tests__/command-panel-copilot.test.ts
+ M src/hud/__tests__/copilot-toolbar-model.test.ts
+ M src/hud/panels/command-panel.ts
+ M src/hud/panels/copilot-toolbar-model.ts
+（+ 本报告 reports/weak-model/task_222.md）
+```
+
+⇒ 越界文件数 **0**（`main-screen.ts` / `main-screen-panels.ts` / `main-entry.ts` / `prompt-composer.ts` 本轮**不需要**改 —— R2 全在命令面板内部）。
+
+### 六、本轮自裁 / 未验证项（如实列出）
+
+1. **行 2 高度 25.4 是我自己的裁决**（依据：父会话验收口径 87.4±0.5 + 回放时间轴 y 与 master 相同 + 真机任务条 25.4）。已用真机浏览器自证（面板 87.4，与 master 形态逐项相同）。若父会话坚持设计稿的「行 2 = 22」，面板会变成 84.0、时间轴差 3.4 —— 请父会话按 87.4 口径裁决。
+2. **摘要位样式断言打在样式表规则文本上，不打 `getComputedStyle`** —— jsdom 不把 shadow root 里的 `<style>` 算进 `getComputedStyle`（实测 `whiteSpace` 返回空串），断言它等于 `nowrap` 只能靠假造。规则文本才是浏览器真正会算的值；真机实测 `whiteSpace=nowrap / textOverflow=ellipsis / overflow=hidden / height=22px`（见第二节）。
+3. **窄屏顺序断言同样打在样式表文本上**（合同 D.4 明写「jsdom 不做媒体查询，所以断言样式规则文本」）—— 真机实测发送按钮已在编辑区左边（x=53 vs 编辑区 x=105）。
+4. **本轮的浏览器夹具是「面板单独挂着」的最小复现**，不是整屏（没有小地图、没有回放条、没有顶栏）；小地图左边界 422 用的是父会话 A-probe-640x1200.json 的实测值（`strat-minimap` box = [422, 1042, 202, 142]）。整屏叠放后按钮与时间轴的真实 y 仍请父会话在真机上量一次。
+5. **像素皮肤（border-width 2px / line-height 1.5）没有真机量**（规则全走令牌，像素皮肤下算式自动跟到 28.5）；**其它皮肤**同理。
+6. **全量 Jest 未跑**（合同规定父会话负责）。

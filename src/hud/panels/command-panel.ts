@@ -170,6 +170,7 @@ import {
   clampCopilotText,
   copilotBadgeText,
   copilotBadgeTitle,
+  copilotMissionSummaryText,
   copilotPlaceholder,
   copilotRecipientLabel,
   copilotSummaryText,
@@ -1188,8 +1189,10 @@ export function defineCommandPanel(): typeof HTMLElement {
             align-items: center;
             gap: var(--srf-spacing-xs);
             box-sizing: border-box;
-            /* 外壳高度 = 行高(14×1.5=21) + 内边距(4+4) + 边框(1+1) —— 与 textarea.composer 一行同源，不写死像素。 */
-            min-height: calc(var(--srf-font-size-md) * 1.5 + 2 * var(--srf-spacing-xs) + 2 * var(--srf-border-width));
+            /* 高度**不在这儿写**（@since task_222 R2）：外壳就是 label.field-composer，
+               行高由既有规则 :host([variant="strip"]) label.field-composer { min-height: 32px } 决定。
+               why 曾经在这儿写过一个更小的最小高度（31px）：它把命令面板压矮 1px（86.4 vs 87.4），
+               当日回放时间轴随之整体下移 1px —— 副驾模式不该让底栏动。 */
             padding: 0 0 0 var(--srf-spacing-sm);
             background: var(--srf-bg);
             border: var(--srf-border-width) solid var(--srf-border);
@@ -1276,7 +1279,9 @@ export function defineCommandPanel(): typeof HTMLElement {
             border-color: var(--srf-border-strong);
             color: var(--srf-text);
           }
-          /* —— 行 2：副驾状态行（高 22；与任务条互斥，二者只占一行）—— */
+          /* —— 行 2：副驾状态行（常驻；与任务条同一行位，二者不同时出现）——
+             @since task_222 R2：状态行**恒显示**（driver 徽标是输入框的署名，四态常驻），
+             「在办任务」的内容进摘要位 ⇒ 任务条在副驾模式下恒隐藏。 */
           :host([data-copilot="on"]) .copilot-status {
             flex: 0 0 100%;
             order: 0;
@@ -1284,8 +1289,17 @@ export function defineCommandPanel(): typeof HTMLElement {
             align-items: center;
             gap: var(--srf-spacing-xs);
             min-width: 0;
-            height: 22px;
             box-sizing: border-box;
+            /* 行高 = 任务条那一行的行高（@since task_222 R2）。
+               why：副驾模式下行 2 的**内容**换了（任务条 → 状态行），但这一行的**高度**不能变 ——
+               变一点点，整个命令面板就差那一点点，当日回放时间轴也跟着上下挪（底栏不能动）。
+               算式与 .task-bar 同一套：文字行高(11×1.4=15.4) + 上下内边距(4+4) + 描边(1+1) = 25.4
+               （1440 实测：任务条 25.4、命令面板 87.4 = 32 + 4 + 25.4 + 4 + 22）。 */
+            height: calc(
+              var(--srf-font-size-xs) * var(--srf-line-height, 1.4)
+              + 2 * var(--srf-spacing-xs)
+              + 2 * var(--srf-border-width)
+            );
           }
           :host([data-copilot="on"]) .copilot-status[hidden] { display: none; }
           /* driver 徽标：高 22、max-width 136、药丸圆角、单行省略、不可点（只有 title）、左侧 6px 状态点。 */
@@ -1330,10 +1344,13 @@ export function defineCommandPanel(): typeof HTMLElement {
           /* 离线 = 实心点 danger + 同色描边同色文字。 */
           :host([data-copilot="on"]) .copilot-badge[data-state="disconnected"] { border-color: var(--srf-danger); color: var(--srf-danger); }
           :host([data-copilot="on"]) .copilot-badge[data-state="disconnected"]::before { background: var(--srf-danger); }
-          /* 摘要位：吃掉剩余宽度，单行省略。 */
+          /* 摘要位：吃掉剩余宽度，单行省略（@since task_222 R2：固定单行高 22 —— 文本垂直居中，
+             省略号由 CSS 出，不再被硬切；完整文本在 title 属性里）。 */
           :host([data-copilot="on"]) .copilot-summary {
             flex: 1 1 auto;
             min-width: 0;
+            height: 22px;
+            line-height: 22px;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -1393,6 +1410,21 @@ export function defineCommandPanel(): typeof HTMLElement {
             /* 窄屏让位（设计稿 E / G7 / G9）：发送按钮 56 → 48，徽标 max-width 136 → 116；输入框永不让位。 */
             :host([data-copilot="on"]) [data-role="copilot-send"] { flex-basis: 48px; width: 48px; }
             :host([data-copilot="on"]) .copilot-badge { max-width: 116px; }
+            /* —— 窄屏把「发送」挪到输入框左边（@since task_222 R2）——
+               why：640 宽时右下角小地图（x=422 起）盖住底栏右段，发送按钮放右端会被**完全遮住**
+               （副驾的主操作在窄屏丢失）。挪到收件人徽标右边 ⇒ 落点 x≈65..113，稳稳在小地图左边。
+               顺序用 order 排（DOM 顺序不动，只改排版顺序）：收件人(1) → 发送(2) → 输入框(3)。
+               why 发送按钮改矮：它不再是贴着外壳右壁的「满行高」按钮，按钮改成 22px 的小药丸，
+               贴着外壳上下居中（align-self: center）。 */
+            :host([data-copilot="on"]) [data-role="copilot-recipient"] { order: 1; }
+            :host([data-copilot="on"]) [data-role="copilot-send"] {
+              order: 2;
+              align-self: center;
+              height: 22px;
+              margin: 0;
+              border-radius: var(--srf-radius);
+            }
+            :host([data-copilot="on"]) textarea.composer { order: 3; }
           }
           /* 拒绝 = danger 描边。 */
           :host([data-copilot="on"]) [data-role="copilot-receipt"][data-kind="rejected"] { border-color: var(--srf-danger); }
@@ -1639,11 +1671,6 @@ export function defineCommandPanel(): typeof HTMLElement {
 
     // —— 副驾工具栏（@since task_222）：以下全部只在注入了端口时才有事可做 ——
 
-    /** 行 2 归谁：忙碌 / 待确认 / 最近一条回执任一存在 ⇒ 副驾状态行抢占，任务条让位。 */
-    private copilotTakesRowTwo(): boolean {
-      return this._copilot !== null
-        && (this._copilotBusy || this._pendingConfirmations.length > 0 || this._receipt !== null);
-    }
 
     /** 挂载后与每次 WorldState 广播后：按同步读数先刷一遍，再异步取 driver / CLI 种类。 */
     private refreshCopilotState(): void {
@@ -1800,19 +1827,22 @@ export function defineCommandPanel(): typeof HTMLElement {
     }
 
     /**
-     * 行 2 的归属与内容（优先级抢占：忙碌 > 「待确认 n」chip > 最近一条回执摘要 > 在办任务条兜底）。
-     * 有前三种内容 ⇒ 状态行；否则有在办任务 ⇒ 任务条照旧；否则（没任务也没回执）⇒ 状态行只放 driver 徽标
-     * （徽标是输入框的署名，设计稿 D：四态常驻）。任何情况下两行都不同时出现 ⇒ 总高不增。
+     * 行 2 的内容（@since task_222 R2：**状态行常驻**）。
+     *
+     * R1 是「任务条与状态行互斥」：有在办任务时状态行整行隐藏 ⇒ driver 徽标（输入框的署名，
+     * 设计稿 D 表要求四态常驻）跟着消失 —— 有在办任务时用户看不到副驾是谁。
+     * R2 把两者的内容并进**摘要位**（同一份数据源 currentMission()）：状态行恒显示，
+     * 任务条在副驾模式下恒隐藏（它的内容已经在摘要位，不必再占一行）。
+     * 优先级（设计稿「谁让位」）：忙碌 > 待确认 > 最近一条回执摘要 > 在办任务摘要 > 空。
      */
     private renderCopilotRow(): void {
       const root = this.shadowRoot;
       if (!root || !this._copilot) return;
       const row = root.querySelector<HTMLElement>('[data-role="copilot-status"]');
       if (!row) return;
-      const takes = this.copilotTakesRowTwo();
-      // 任务条先按新优先级重算（忙碌 / 待确认 / 回执任一存在 ⇒ 它让位）。
+      // 任务条先重算（副驾模式下它恒隐藏）。
       this.renderTaskBar();
-      row.hidden = !takes && this.currentMission() !== null;
+      row.hidden = false;
       this.renderCopilotRecipient();
       this.renderCopilotSummary();
       const pendingChip = root.querySelector<HTMLButtonElement>(
@@ -1837,14 +1867,28 @@ export function defineCommandPanel(): typeof HTMLElement {
         .forEach((button) => { button.disabled = this._copilotBusy; });
     }
 
-    /** 摘要位文字（忙碌时带秒数，每秒由 ticker 单独刷这一格）。 */
+    /**
+     * 摘要位文字（忙碌时带秒数，每秒由 ticker 单独刷这一格）。
+     * @since task_222 R2：兜底链补上「待确认」与「在办任务摘要」——状态行常驻之后，
+     *   摘要位是行 2 唯一会说话的地方（在办任务的内容从这里出）。
+     */
     private renderCopilotSummary(): void {
       const summary = this.shadowRoot?.querySelector<HTMLElement>('[data-role="copilot-summary"]');
       if (!summary) return;
       const busySeconds = this._copilotBusy && this._copilotBusySince !== null
         ? Math.max(0, Math.floor((Date.now() - this._copilotBusySince) / COPILOT_BUSY_TICK_MS))
         : null;
-      const text = copilotSummaryText(this._receipt, busySeconds);
+      const mission = this.currentMission();
+      const missionText = mission
+        ? copilotMissionSummaryText({
+          title: mission.title,
+          phaseLabel: PHASE_LABELS[mission.phase] ?? mission.phase,
+        })
+        : null;
+      const text = copilotSummaryText(this._receipt, busySeconds, {
+        pendingCount: this._pendingConfirmations.length,
+        mission: missionText,
+      });
       summary.textContent = text;
       summary.title = text;
     }
@@ -2202,7 +2246,9 @@ export function defineCommandPanel(): typeof HTMLElement {
      * 没有在办任务 → 整条收起（不留一条空条占位）。
      *
      * @since task_222：副驾模式下它是行 2 的**兜底** —— 忙碌 / 待确认 / 最近一条回执任一存在时
-     *   让位给副驾状态行（优先级抢占）；非副驾模式下 copilotTakesRowTwo() 恒 false，行为不变。
+     *   让位给副驾状态行（优先级抢占）；非副驾模式下行为不变。
+     * @since task_222 R2：副驾模式下**恒隐藏** —— 状态行常驻了，「在办任务」的内容进了摘要位，
+     *   两处同时显示是同一句话说两遍；非副驾模式一行都不改（任务条照旧显示 / 无任务时收起）。
      */
     private renderTaskBar(): void {
       const root = this.shadowRoot;
@@ -2210,7 +2256,7 @@ export function defineCommandPanel(): typeof HTMLElement {
       const bar = root.querySelector<HTMLElement>('[data-role="task-bar"]');
       if (!bar) return;
       const mission = this.currentMission();
-      bar.hidden = mission === null || this.copilotTakesRowTwo();
+      bar.hidden = this._copilot !== null || mission === null;
       if (!mission) return;
       const title = root.querySelector<HTMLElement>('[data-role="task-bar-title"]');
       if (title) {

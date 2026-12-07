@@ -336,7 +336,9 @@ describe('E1 非副驾模式：不注入端口 ⇒ 一切逐字不变', () => {
 });
 
 describe('E2 就绪态', () => {
-  test('收件人「副驾」、新占位、徽标「副驾 · kimi」、状态行可见；有在办任务且无回执 ⇒ 任务条照旧', async () => {
+  // @since task_222 R2：末段的断言改了 —— R1 是「任务条与状态行互斥」（有在办任务 ⇒ 状态行隐藏），
+  //   R2 是「状态行常驻 + 在办任务内容进摘要位」（R2 合同 B：driver 徽标四态常驻）。
+  test('收件人「副驾」、新占位、徽标「副驾 · kimi」、状态行可见；有在办任务且无回执 ⇒ 任务条隐藏、内容进摘要位', async () => {
     const harness = mountPanel({ copilot: makeFakePort() });
     mounted.push(harness.unmount);
     const { panel } = harness;
@@ -371,11 +373,12 @@ describe('E2 就绪态', () => {
     expect(panel.shadowRoot?.querySelectorAll('textarea').length).toBe(1);
     expect(panel.shadowRoot?.querySelectorAll('input').length).toBe(0);
 
-    // 有在办任务且没有回执 ⇒ 任务条照旧显示、状态行让位（兜底，行为不变）
+    // 有在办任务且没有回执 ⇒（R2）任务条隐藏、状态行常驻，「在办任务」的内容进摘要位
     await emitAndSettle(harness, copilotState({ missions: [mission('m-1', '在办的任务', 'running')] }));
-    expect(taskBar.hidden).toBe(false);
-    expect(q(panel, '[data-role="task-bar-title"]')?.textContent).toBe('在办的任务');
-    expect(status.hidden).toBe(true);
+    expect(taskBar.hidden).toBe(true);
+    expect(status.hidden).toBe(false);
+    expect(summaryText(panel)).toContain('在办的任务');
+    expect(summaryText(panel)).toContain('进行中');
   });
 
   test('`/` 开头的输入 ⇒ 收件人临时变「命令」，回到自由文本再变回「副驾」', async () => {
@@ -1022,6 +1025,8 @@ describe('断开与资源', () => {
   });
 
   test('副驾模式下的样式规则全挂在 :host([data-copilot="on"]) 之下；行高写的是 22 / 行距沿用 6', () => {
+    // @since task_222 R2：状态行的高度断言改了 —— R1 写死 22px，R2 改成与任务条同一行位
+    //   （calc：文字行高 + 上下内边距 + 描边 = 25.4）⇒ 副驾模式下面板总高与 master 一致（87.4）。
     const harness = mountPanel({ copilot: makeFakePort() });
     mounted.push(harness.unmount);
     const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
@@ -1044,8 +1049,9 @@ describe('断开与资源', () => {
         expect(selector).toContain('data-copilot');
       }
     }
-    // 行 2 高 22、徽标 max-width 136、发送按钮宽 56、浮层 max-height 124 / 窄屏 96
-    expect(style).toMatch(/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*height: 22px/s);
+    // 行 2 高 = 任务条那一行（R2：calc 表达式）、徽标 max-width 136 / 高 22、发送按钮宽 56、浮层 max-height 124 / 窄屏 96
+    expect(style).toMatch(/:host\(\[data-copilot="on"\]\) \.copilot-status \{[^}]*height: calc\(/s);
+    expect(style).toMatch(/height: calc\(\s*var\(--srf-font-size-xs\) \* var\(--srf-line-height, 1\.4\)\s*\+ 2 \* var\(--srf-spacing-xs\)\s*\+ 2 \* var\(--srf-border-width\)\s*\);/s);
     expect(style).toMatch(/\.copilot-badge \{[^}]*max-width: 136px[^}]*height: 22px/s);
     expect(style).toMatch(/\[data-role="copilot-send"\] \{[^}]*flex: 0 0 56px/s);
     expect(style).toMatch(/\[data-role="copilot-receipt"\] \{[^}]*max-height: 124px/s);
@@ -1064,6 +1070,120 @@ describe('断开与资源', () => {
       /--srf-(?!accent\b|success\b|danger\b|text\b|text-muted\b|border\b|border-strong\b|panel\b|panel-elevated\b|bg\b|radius\b|radius-pill\b|border-width\b|spacing-|font-|line-height\b|motion-|z-)/g
     );
     expect(bannedTokens).toBeNull();
+  });
+});
+
+describe('R2 返修（task_222 R2）：状态行常驻 + 行 1 等高 + 窄屏发送按钮靠左', () => {
+  test('有在办任务、无忙碌 / 待确认 / 回执 ⇒ 状态行可见、driver 徽标可见、摘要位含标题与相位、任务条隐藏', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const { panel } = harness;
+    await emitAndSettle(harness, copilotState({ missions: [mission('m-1', '限流分类两处缺口', 'running')] }));
+
+    // 状态行恒显示（徽标是输入框的署名，四态常驻）
+    const status = must(panel, '[data-role="copilot-status"]');
+    expect(status.hidden).toBe(false);
+    const badge = must(panel, '[data-role="driver-badge"]');
+    expect(badge.hidden).toBe(false);
+    expect(badge.textContent).toBe('副驾 · kimi');
+    expect(badge.getAttribute('data-state')).toBe('ready');
+
+    // 「在办任务」的内容进摘要位（同一份数据源：currentMission()）
+    const summary = q(panel, '[data-role="copilot-summary"]');
+    expect(summary?.textContent).toContain('限流分类两处缺口');
+    expect(summary?.textContent).toContain('进行中');
+    expect(summary?.getAttribute('title')).toBe(summary?.textContent);
+
+    // 任务条在副驾模式下恒隐藏（内容已在摘要位）
+    expect(must(panel, '[data-role="task-bar"]').hidden).toBe(true);
+  });
+
+  test('外部驱动态下徽标同样可见（在办任务时也不许消失）', async () => {
+    const fake = makeFakePort();
+    fake.driversImpl = () => Promise.resolve(EXTERNAL_DRIVER);
+    const harness = mountPanel({ copilot: fake });
+    mounted.push(harness.unmount);
+    await emitAndSettle(harness, copilotState({ missions: [mission('m-1', '在办的任务', 'running')] }));
+
+    const badge = must(harness.panel, '[data-role="driver-badge"]');
+    expect(badge.hidden).toBe(false);
+    expect(badge.textContent).toBe('外部驱动 · xunji');
+    expect(must(harness.panel, '[data-role="copilot-status"]').hidden).toBe(false);
+    expect(must(harness.panel, '[data-role="task-bar"]').hidden).toBe(true);
+  });
+
+  test('无在办任务、无回执 ⇒ 状态行仍可见、徽标可见、摘要位为空', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const { panel } = harness;
+    await emitAndSettle(harness, copilotState());
+
+    expect(must(panel, '[data-role="copilot-status"]').hidden).toBe(false);
+    const badge = must(panel, '[data-role="driver-badge"]');
+    expect(badge.hidden).toBe(false);
+    expect(badge.textContent).toBe('副驾 · kimi');
+    expect(summaryText(panel)).toBe('');
+    expect(must(panel, '[data-role="task-bar"]').hidden).toBe(true);
+  });
+
+  test('摘要位是固定单行：nowrap + ellipsis + hidden（长标题不硬切）', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    await emitAndSettle(harness, copilotState({
+      missions: [mission('m-1', '限流分类两处缺口：dsh 的上游 429 记成 cli_error 不进熔断', 'running')],
+    }));
+
+    const summary = must(harness.panel, '[data-role="copilot-summary"]');
+    // 内容在位（长标题不被截断，全文进 title）
+    expect(summary.textContent).toContain('限流分类两处缺口');
+    expect(summary.getAttribute('title')).toBe(summary.textContent);
+
+    // 样式断言打在**样式表规则**上，不打 getComputedStyle：
+    // why jsdom 不把 shadow root 里的 <style> 算进 getComputedStyle（实测 whiteSpace 返回空串），
+    //   断言它等于 'nowrap' 只能靠假造 —— 规则文本才是浏览器真正会算的值。
+    const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+    const rule = style.match(/:host\(\[data-copilot="on"\]\) \.copilot-summary \{[^}]*\}/s)?.[0] ?? '';
+    expect(rule).not.toBe('');
+    expect(rule).toMatch(/white-space: nowrap/);
+    expect(rule).toMatch(/text-overflow: ellipsis/);
+    expect(rule).toMatch(/overflow: hidden/);
+    expect(rule).toMatch(/height: 22px/);
+    expect(rule).toMatch(/min-width: 0/);
+  });
+
+  test('窄屏（≤720px）：发送按钮排到输入框左边（order 2 < 输入框 order 3）', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+    const media = style.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n {10}\}/);
+    expect(media).not.toBeNull();
+    const block = media?.[1] ?? '';
+
+    const sendOrder = block.match(/\[data-role="copilot-send"\][^}]*order: (\d+)/s)?.[1];
+    const composerOrder = block.match(/textarea\.composer[^}]*order: (\d+)/s)?.[1];
+    const recipientOrder = block.match(/\[data-role="copilot-recipient"\][^}]*order: (\d+)/s)?.[1];
+    expect(sendOrder).toBeDefined();
+    expect(composerOrder).toBeDefined();
+    expect(recipientOrder).toBeDefined();
+    // 收件人徽标 → 发送按钮 → 输入框
+    expect(Number(recipientOrder)).toBeLessThan(Number(sendOrder));
+    expect(Number(sendOrder)).toBeLessThan(Number(composerOrder));
+    // 窄屏发送按钮仍 48 宽
+    expect(block).toMatch(/\[data-role="copilot-send"\] \{ flex-basis: 48px; width: 48px; \}/);
+  });
+
+  test('行 1 与既有 label 等高：副驾外壳不再自己写更小的 min-height（既有 strip 规则 32px 生效）', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+
+    // 既有规则还在：紧凑形态的 label.field-composer 高 32px
+    expect(style).toMatch(/:host\(\[variant="strip"\]\) label\.field-composer \{[^}]*min-height: 32px/s);
+    // 副驾外壳那条规则里**没有**更小的最小高度（不许再压矮 1px）—— 先剥注释再匹配
+    const bare = style.replace(/\/\*[\s\S]*?\*\//g, '');
+    const copilotShell = bare.match(/:host\(\[data-copilot="on"\]\) label\.field-composer \{[^}]*\}/s)?.[0] ?? '';
+    expect(copilotShell).not.toBe('');
+    expect(copilotShell).not.toContain('min-height');
   });
 });
 

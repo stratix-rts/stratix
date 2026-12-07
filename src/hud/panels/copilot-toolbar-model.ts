@@ -212,6 +212,33 @@ export const COPILOT_SEGMENT_TITLE_MAX_LENGTH = 30;
 const SUMMARY_LINE_MAX_LENGTH = 40;
 /** 行 2 摘要里拒绝原因的上限。 */
 const SUMMARY_REASON_MAX_LENGTH = 24;
+
+/**
+ * 在办任务摘要（@since task_222 R2）：行 2 常驻之后，「在办任务」的内容进摘要位。
+ * why 单独一份类型：摘要位是**单行**（CSS 省略号），标题不截断 —— 完整文本进 title 属性，
+ *   显示层自己省略；截断在这里做会把 title 也截短（悬停看不到全名）。
+ */
+export interface CopilotMissionSummary {
+  /** 任务标题（原文）。 */
+  readonly title: string;
+  /** 相位文案（PHASE_LABELS 的中文词，调用方给 —— 词表只有这一份）。 */
+  readonly phaseLabel: string;
+}
+
+/** 在办任务摘要文案：`在办任务 · <标题> · <相位>`（与任务条同一份数据源、同一套措辞）。 */
+export function copilotMissionSummaryText(mission: CopilotMissionSummary): string {
+  return `在办任务 · ${mission.title} · ${mission.phaseLabel}`;
+}
+
+/**
+ * 摘要位的兜底来源（@since task_222 R2）。
+ * · pendingCount —— 还有几条待确认（>0 ⇒ 摘要位报「待确认」，压过回执摘要）。
+ * · mission —— 在办任务摘要（最后兜底；没有在办任务时为 null）。
+ */
+export interface CopilotSummaryFallback {
+  readonly pendingCount: number;
+  readonly mission: string | null;
+}
 /** 端口 reject 时错误消息的上限。 */
 export const COPILOT_ERROR_MAX_LENGTH = 60;
 
@@ -289,10 +316,26 @@ export const RECEIPT_AUTO_COLLAPSE_MS: Readonly<Record<CopilotReceipt['kind'], n
   notice: 8_000,
 };
 
-/** 行 2 摘要位的文字（busySeconds 非 null = 忙碌中，压过一切回执）。空串 = 没有内容。 */
-export function copilotSummaryText(receipt: CopilotReceipt | null, busySeconds: number | null): string {
+/**
+ * 行 2 摘要位的文字（busySeconds 非 null = 忙碌中，压过一切回执）。空串 = 没有内容。
+ *
+ * 优先级（@since task_222 R2，设计稿「谁让位」一节）：
+ *   忙碌 > 待确认 > 最近一条回执摘要 > 在办任务摘要 > 空。
+ * why 待确认压过回执摘要：待确认是要用户动手的活儿，回执摘要只是事后的一句话。
+ *   但当回执本身就是那条确认回执时，摘要位仍用回执自己的文案（「副驾需要你确认」）——
+ *   两处口径同一个词，用户看到的是一句话而不是两套说法。
+ */
+export function copilotSummaryText(
+  receipt: CopilotReceipt | null,
+  busySeconds: number | null,
+  fallback?: CopilotSummaryFallback
+): string {
   if (busySeconds !== null) return `副驾正在处理… ${busySeconds}s`;
-  if (receipt === null) return '';
+  const pending = fallback?.pendingCount ?? 0;
+  if (pending > 0 && (receipt === null || receipt.kind !== 'confirmation')) {
+    return `副驾需要你确认（${pending} 项）`;
+  }
+  if (receipt === null) return fallback?.mission ?? '';
   switch (receipt.kind) {
     case 'responded':
       return `副驾：${clampCopilotText(firstLine(receipt.text), SUMMARY_LINE_MAX_LENGTH)}`;

@@ -19,6 +19,7 @@ import {
   clampCopilotText,
   copilotBadgeText,
   copilotBadgeTitle,
+  copilotMissionSummaryText,
   copilotPlaceholder,
   copilotRecipientLabel,
   copilotSegmentStatusLabel,
@@ -357,6 +358,39 @@ describe('copilotSummaryText：全表', () => {
     expect(Array.from(longReason).length).toBeLessThanOrEqual('副驾拒绝：'.length + 24);
     expect(copilotSummaryText({ kind: 'notice', text: '已取消' }, null)).toBe('已取消');
     expect(copilotSummaryText({ kind: 'notice', text: '已收回副驾控制权' }, null)).toBe('已收回副驾控制权');
+  });
+});
+
+describe('R2：摘要位的兜底链（task_222 R2 —— 忙碌 > 待确认 > 回执摘要 > 在办任务摘要 > 空）', () => {
+  const responded = receiptFromResult({ kind: 'responded', requestId: 'r1', done: true, reply: '首行回答' });
+  const confirmation = receiptFromResult({
+    kind: 'confirmation-required', requestId: 'r2', question: '?', candidates: [target('a', '甲')], proposedSegments: [],
+  });
+  const mission = copilotMissionSummaryText({ title: '限流分类两处缺口', phaseLabel: '进行中' });
+
+  test('在办任务摘要 =「在办任务 · <标题> · <相位>」', () => {
+    expect(mission).toBe('在办任务 · 限流分类两处缺口 · 进行中');
+    // 标题不截断：显示层用单行省略，完整文本进 title
+    const long = copilotMissionSummaryText({ title: '长'.repeat(80), phaseLabel: '进行中' });
+    expect(Array.from(long)).toHaveLength('在办任务 · '.length + 80 + ' · 进行中'.length);
+  });
+
+  test('没有回执、没有待确认 ⇒ 摘要位出在办任务摘要；没有在办任务 ⇒ 空串', () => {
+    expect(copilotSummaryText(null, null, { pendingCount: 0, mission })).toBe(mission);
+    expect(copilotSummaryText(null, null, { pendingCount: 0, mission: null })).toBe('');
+    // 老调用（不传兜底）逐字不变
+    expect(copilotSummaryText(null, null)).toBe('');
+  });
+
+  test('待确认压过回执摘要；但回执本身就是那条确认回执时仍用回执自己的文案', () => {
+    expect(copilotSummaryText(responded, null, { pendingCount: 1, mission })).toBe('副驾需要你确认（1 项）');
+    expect(copilotSummaryText(confirmation, null, { pendingCount: 1, mission })).toBe('副驾需要你确认');
+    expect(copilotSummaryText(null, null, { pendingCount: 2, mission })).toBe('副驾需要你确认（2 项）');
+  });
+
+  test('忙碌仍然压过一切（含待确认与在办任务摘要）', () => {
+    expect(copilotSummaryText(responded, 3, { pendingCount: 1, mission })).toBe('副驾正在处理… 3s');
+    expect(copilotSummaryText(null, 0, { pendingCount: 1, mission })).toBe('副驾正在处理… 0s');
   });
 });
 
