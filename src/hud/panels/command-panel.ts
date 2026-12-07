@@ -1425,6 +1425,17 @@ export function defineCommandPanel(): typeof HTMLElement {
               border-radius: var(--srf-radius);
             }
             :host([data-copilot="on"]) textarea.composer { order: 3; }
+            /* —— 窄屏把状态行的两个动作 chip 挪到 driver 徽标右边（@since task_222 R4）——
+               why：640 宽时右下角小地图（x=422 起）盖住底栏右段，chip 排在行尾（摘要位之后）
+               会被**完全遮住**（外部驱动时「待确认 n」「收回」在窄屏点不到）。挪到徽标右边
+               ⇒ chip 落点 x≈121 起，在小地图左边；摘要位吃剩余宽度，仍在自己的盒子里单行省略。
+               顺序用 order 排（DOM 顺序不动，只改排版顺序）：徽标(1) → chip(2) → 摘要位(3)，
+               两个 chip 同 order 按 DOM 顺序排（pending 在前、reclaim 在后）；1440 下无此规则，顺序不变。 */
+            :host([data-copilot="on"]) [data-role="driver-badge"] { order: 1; }
+            /* chip 不能放在会被小地图盖住的行尾位置：挪到徽标右边（小地图盖住底栏右段，动作必须落在可见段）。 */
+            :host([data-copilot="on"]) [data-role="copilot-action"] { order: 2; }
+            /* 摘要位垫底吃剩余宽度：chip 占徽标右边的可见段，摘要文本可省略（信息可截断，动作不可被遮）。 */
+            :host([data-copilot="on"]) [data-role="copilot-summary"] { order: 3; }
           }
           /* 拒绝 = danger 描边。 */
           :host([data-copilot="on"]) [data-role="copilot-receipt"][data-kind="rejected"] { border-color: var(--srf-danger); }

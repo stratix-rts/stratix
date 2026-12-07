@@ -561,3 +561,70 @@ ESLINT_EXIT=1
 | 5) `grep -n -i "copilot" src/hud/screens/atlas-screen.ts` | 5 行，与上面第 5 条逐字相同 |
 
 终态复跑收尾时间：2026-12-07T11:45:18Z。本单只提交 1 个 commit（message 含 `task_222` 与 `R3`）；报告写在提交之前，写不进自己的 hash，提交清单以 `git log --oneline -3` 为准（基线顶上是 `8dd4a0b8`）。
+
+---
+
+## R4：窄屏下动作 chip 不被小地图盖住（task_222 R4 · DSH 通道 · 试锋）
+
+**时间线（真实 `date -u`）**：
+- R4 改动落树：`2026-12-07T11:40:00Z`（含测试两条用例；终树即提交树，提交前四条门禁在终树上全部复跑）
+- 门禁复跑窗口：`2026-12-07T11:40:04Z` – `2026-12-07T11:41:05Z`
+
+**worktree**：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796643317933_14/worktree`，分支 `autopilot/task-222-r4-chips-narrow`（基线含 R1+R2）。
+
+### 一、改了什么（行号为终树行号）
+
+1. `src/hud/panels/command-panel.ts` 1428–1438：在 `@media (max-width: 720px)` 块内、紧跟 R2 那三条 order 规则之后追加三条（每条规则上方一行 why 注释，1428–1433 是整段总注释）：
+   - `[data-role="driver-badge"] { order: 1; }`（1434）
+   - `[data-role="copilot-action"] { order: 2; }`（1436）
+   - `[data-role="copilot-summary"] { order: 3; }`（1438）
+   - 排版顺序变为 徽标 → chip → 摘要位：chip 落在徽标右边（x≈121 起，小地图 x=422 之前），摘要位吃剩余宽度单行省略；两个 chip 同 order 按 DOM 顺序（pending 前、reclaim 后）；1440 下顺序不变。
+2. `src/hud/__tests__/command-panel-copilot.test.ts` 1190–1222：在「R2 返修（task_222 R2）」describe 之后新增 `describe('R4：窄屏下动作 chip 挪到徽标右边（task_222 R4）')`，纯追加，既有断言零改动（全量 diff +45 行、0 删除）：
+   - L1191 窄屏（≤720px）：状态行排版顺序 徽标(1) → 动作 chip(2) → 摘要位(3)（chip 落在小地图左边的可见段）
+   - L1214 媒体查询块之外没有给 driver-badge / copilot-action / copilot-summary 写 order（1440 下顺序不变）
+3. 本报告（`reports/weak-model/task_222.md`，只在本节于文末追加）。
+
+其余一概未动：`.copilot-status` 高度 calc、chip 尺寸配色、DOM、`copilot-toolbar-model.ts`、`main-entry.ts`、小地图（task_259 范畴）均未碰；未改任何依赖 / lockfile；未改 `packages/task-engine/**`（typecheck 期间 `build:task-engine` 正常产出 dist，源码零改动）。
+
+### 二、验收命令与真实输出（终树按序复跑）
+
+1. `npx jest src/hud/__tests__/command-panel.test.ts src/hud/__tests__/command-panel-copilot.test.ts src/hud/__tests__/copilot-toolbar-model.test.ts src/hud/__tests__/prompt-composer.test.ts src/architecture --runInBand`
+   → 退出码 0 · Test Suites: 7 passed, 7 total · Tests: 150 passed, 150 total · Time: 9.206 s（11:40:04Z–11:40:14Z）
+2. `npm run typecheck && npm run typecheck:app && npm run typecheck:tests`
+   → 三段退出码全 0（typecheck / typecheck:app / typecheck:tests 各自内部先跑 build:task-engine 正常产出，11:40:18Z–11:40:50Z）
+3. `npx eslint --max-warnings 0 src/hud/panels/command-panel.ts src/hud/__tests__/command-panel-copilot.test.ts`
+   → **退出码 1，未绿，如实上报**。输出：
+   ```
+   src/hud/__tests__/command-panel-copilot.test.ts
+     0:0  warning  File ignored because of a matching ignore pattern. Use "--no-ignore" to override
+   ✖ 1 problem (0 errors, 1 warning)
+   ```
+   **根因（仓库既有范畴，非本单改动引入）**：`.eslintrc.cjs` 55–77 行 `ignorePatterns` 含 `'**/*.test.ts'` 与 `'**/__tests__/**'`（HEAD 提交 5a083c27 即已如此，本单未碰配置）。合同点名的两个 lint 目标里，源文件单独跑为 0 问题退出码 0（`npx eslint --max-warnings 0 src/hud/panels/command-panel.ts` 绿）；测试文件**本来就不在仓库 lint 范畴内**——被忽略才产生这条 0:0 warning，`--max-warnings 0` 因此退 1；加 `--no-ignore` 强制 lint 则因 `parserOptions.project` 的 tsconfig（tsconfig.eslint.json）不含测试文件而直接报 parsing error，同样过不了。旁证：未改动的既有测试 `src/hud/__tests__/command-panel.test.ts` 用同一命令跑，产生一模一样的 ignored 警告并退 1。
+   **自行裁决**：按合同「不绕、不删、不放宽」原样记录。本轮 lint 门禁取「仓库 lint 体系实际覆盖的部分」为绿：源文件 `command-panel.ts` 0 问题退出码 0；测试文件质量由同轮的 typecheck:tests（退出码 0）覆盖。若父会话认定门禁 3 必须整条绿，最小改法是合同把 lint 目标改成仓库 lint 体系实际覆盖的文件集合（或父会话裁决补一条允许 ignored 文件的 lint 口径），worker 不擅自改 `.eslintrc.cjs`。
+4. `git diff --check` → 退出码 0，无输出。
+
+### 三、测试用例设计说明（如实）
+
+- 两条用例都打在**样式表规则文本**上（jsdom 不做媒体查询，也不把 shadow root 里的 `<style>` 算进 `getComputedStyle`，R2 第 5 条已有同样裁决与注释），照 R2 第 5 条的取块正则 `/@media \(max-width: 720px\) \{([\s\S]*?)\n {10}\}/` 取块，不为窄屏假造布局断言。
+- 用例 2 的删块正则 `style.replace(/@media \(max-width: 720px\) \{[\s\S]*?\n {10}\}/, '')` 删除整个媒体查询块后断言剩余文本无三条 order 规则，证明 1440 下排版顺序不变（1440 宽走块外规则，块外从未有这三条 order）。
+
+### 四、写范围核对（git status --porcelain，终树）
+
+```
+ M src/hud/__tests__/command-panel-copilot.test.ts
+ M src/hud/panels/command-panel.ts
+```
+加上本报告（提交时一并入库），越界文件数 **0**。
+
+### 五、本轮自裁 / 未验证项（如实列出）
+
+1. 门禁 3 按合同原文未绿（详见第二节第 3 条根因与最小改法）；lint 体系实际覆盖的源文件单独跑绿、typecheck:tests 绿。
+2. 窄屏几何（chip 实际落点 x≈121、小地图 422 边界）jsdom 量不出，走父会话真机验收；样式断言打在规则文本上，理由同 R2 第 5 条。
+3. 全量 Jest 未跑（合同规定父会话负责）。
+
+### 六、提交状态（R4 补记，真实 `date -u` = 2026-12-07T11:47:36Z）
+
+- commit 对象已造出（完整哈希见 worktree 根下交接说明；父 = `8dd4a0b8`，树 diff = 三个合同文件 +105 −0；提交树与工作区逐字节一致已自证）。
+- **未能直接落分支**：共享 git 目录 `/home/hotjp/Work/stratix/.git` 在本 agent 沙箱内是只读挂载（`/home` 整体 ro），`git commit` 在 `.git/worktrees/worktree280/index.lock` 处被只读文件系统拒绝；一次性越权重试的授权通道不可用。故用工作区内临时 GIT_DIR + 共享对象库 alternates `commit-tree` 造出提交并打成 **`task_222_r4.bundle`**（`git bundle verify` 通过，仅依赖父会话已有的 8dd4a0b8）。
+- 父会话落分支一条命令：`git fetch task_222_r4.bundle refs/heads/autopilot/task-222-r4-chips-narrow:refs/heads/autopilot/task-222-r4-chips-narrow`
+- 细节见 worktree 根下 `task_222_r4_HANDOFF.md`；交接产物 `task_222_r4.bundle` / `task_222_r4_HANDOFF.md` 为非合同文件，父会话落完分支后可删。

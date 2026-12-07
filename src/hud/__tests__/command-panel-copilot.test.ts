@@ -1187,6 +1187,40 @@ describe('R2 返修（task_222 R2）：状态行常驻 + 行 1 等高 + 窄屏�
   });
 });
 
+describe('R4：窄屏下动作 chip 挪到徽标右边（task_222 R4）', () => {
+  test('窄屏（≤720px）：状态行排版顺序 徽标(1) → 动作 chip(2) → 摘要位(3)（chip 落在小地图左边的可见段）', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+    const media = style.match(/@media \(max-width: 720px\) \{([\s\S]*?)\n {10}\}/);
+    expect(media).not.toBeNull();
+    const block = media?.[1] ?? '';
+
+    // 样式断言打在样式表规则文本上（jsdom 不做媒体查询，也不把 shadow root 的 <style> 算进 getComputedStyle），
+    // 不为它假造布局断言；取块与正则写法照 R2 第 5 条。
+    const badgeOrder = block.match(/\[data-role="driver-badge"\][^}]*order: (\d+)/s)?.[1];
+    const actionOrder = block.match(/\[data-role="copilot-action"\][^}]*order: (\d+)/s)?.[1];
+    const summaryOrder = block.match(/\[data-role="copilot-summary"\][^}]*order: (\d+)/s)?.[1];
+    expect(badgeOrder).toBeDefined();
+    expect(actionOrder).toBeDefined();
+    expect(summaryOrder).toBeDefined();
+    // 徽标 → 动作 chip → 摘要位（两个 chip 同 order，按 DOM 顺序 pending 在前、reclaim 在后）
+    expect(Number(badgeOrder)).toBeLessThan(Number(actionOrder));
+    expect(Number(actionOrder)).toBeLessThan(Number(summaryOrder));
+    // 每条规则上方都有 why 注释（小地图盖住底栏右段）
+    expect(block).toMatch(/\/\* [^*]*小地图[^*]*\*\/\s*\n\s*:host\(\[data-copilot="on"\]\) \[data-role="copilot-action"\] \{ order: 2; \}/);
+  });
+
+  test('媒体查询块之外没有给 driver-badge / copilot-action / copilot-summary 写 order（1440 下顺序不变）', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+    const style = must<HTMLStyleElement>(harness.panel, 'style').textContent ?? '';
+    // 删掉整个 @media (max-width: 720px) { … } 块（取块写法照 R2 第 5 条）
+    const outside = style.replace(/@media \(max-width: 720px\) \{[\s\S]*?\n {10}\}/, '');
+    expect(outside).not.toMatch(/\[data-role="(driver-badge|copilot-action|copilot-summary)"\]\s*\{[^}]*order\s*:/);
+  });
+});
+
 describe('E12 装配进 main-screen', () => {
   function makeAdapter(commands: HudCommand[], subs: Set<(state: WorldState) => void>) {
     return {
