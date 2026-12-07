@@ -260,3 +260,200 @@ git status --porcelain
   （message 含 `task_279`）。
 - 语义边界一句话：**验尸是旁路**。它不改任务终态（仍 `failed`）、不改写原失败原因、不写 G2 的登记位置；
   它只把「那条现场保存提交到底过不过门」的证据补上，让"代码写完了但任务显示失败"这件事**在信封里看得见**。
+
+---
+
+# R2 返修（父会话复核意见）
+
+**返修轮**：R2（返修轮数：1）
+**开工基线 HEAD**：`f4f69c7d`（R1 提交 `fix(task_279): 失败任务对现场保存提交跑验尸门禁——postMortem 进结果信封`）
+**分支**：`autopilot/task-279-post-mortem-gate-r2`
+**worktree 绝对路径**：`/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796617257254_22/worktree`
+**本节记录时间（UTC）**：`2026-12-07T04:22:53Z`（`date -u +"%Y-%m-%dT%H:%M:%SZ"` 实测）
+
+## 六、返修原因
+
+R1 的合同写的是「**批量视图 `list()` 不加 `postMortem`**（与 `goalPrompt` 同理）」。
+父会话集成后跑全量 Jest，被一条**既有契约测试**打回：
+
+```
+FAIL src/hud/__tests__/task-board-real-data.test.ts
+  ✕ 真实任务渲染四列，卡片字段与 GET /result 一致，展开可读原始输出
+    - Expected  - 1
+    + Received  + 0
+        "instanceId": "wsp_alpha",
+    -   "postMortem": null,
+        "segments": Array [],
+```
+
+这条测试钉的是 **task_267** 立下的契约（测试原文注释，约 132–138 行）：
+
+> task_267：批量视图与单条信封逐项一致 —— 唯一差别是需求全文只在单条读口带。
+
+实现是 `const { goalPrompt: _listedGoalPrompt, ...listedRest } = listed;`
+与 `const { goalPrompt: _doneGoalPrompt, ...doneRest } = done!;` 之后 `expect(listedRest).toEqual(doneRest)`。
+R1 让**单条**读口多了 `postMortem`、**批量**视图没有 ⇒ 两侧不再逐字段一致 ⇒ 契约破。
+
+**要改的是实现，不是那条契约** —— 该既有测试**一条断言未动**（本轮只增不改，见下）。
+R1 自己的新增测试文件 `src/app/__tests__/task-post-mortem.test.ts` 里也没有「批量视图不含该字段」的断言，
+所以 R1 的实现**没有**被自己的用例挡住 —— 这条契约只由 HUD 侧那条既有测试守着。
+
+## 七、改了什么
+
+### A. `src/app/services/task-result-node.ts`（唯一改动的源码文件，+9 / −9）
+
+| 位置 | 改动 |
+|---|---|
+| **285 行** | `project()` 的投影参数去掉 `includePostMortem`：`projection: { readonly includeGoalPrompt: boolean }` —— `get()` 与 `list()` 现在走**同一条**投影，不再分叉。 |
+| **300–310 行** | 验尸审计文件的读取条件由「投影开关」改为「**任务状态**」：`const postMortemAudit = task.status === 'failed' ? await readTaskDeliveryAudit(path.join(options.dataDir, 'task-artifacts', task.id, 'post-mortem.json')) : null;` |
+| **375–379 行** | 返回体里 `postMortem` **恒有**（不再用条件展开）：`postMortem: postMortemAudit ? projectDeliveryAudit(postMortemAudit) : null,` —— 有审计文件 ⇒ 投影，没有 ⇒ `null`（**不是「键缺失」**）。 |
+| **397–398 行** | `get()` ⇒ `project(taskId, { includeGoalPrompt: true })`。 |
+| **428 行** | `list()` ⇒ `project(item.id, { includeGoalPrompt: false })`。 |
+
+**IO 有界（合同 A 第二条）**：`post-mortem.json` 只可能出现在**失败**任务上（验尸门禁只在失败收尾路径触发，
+且只对 `nonzero_exit` / `cli_error` 触发），所以**只在 `task.status === 'failed'` 时**去读那个文件；
+其它状态（`completed` / `cancelled` / `queued` / `running` / `awaiting_approval`）直接 `postMortem: null`，
+**一次文件 IO 都不做** —— 一页最多 100 条，不对每条都白读一次。
+（`failed` 视图的口径是 `('failed', 'cancelled')`，`cancelled` 落在这一档但**不读文件** —— 它的 `postMortem` 恒为 `null`。）
+
+**一个字未动的**：`projectDeliveryAudit`、`g2` / `writeScope` 的投影、其它所有字段、`includeGoalPrompt` 语义、
+`packages/task-engine/**`、依赖与 lockfile。
+
+### B. `src/app/__tests__/task-post-mortem.test.ts`（只增，+66 / −0）
+
+在既有 `describe('D3｜结果信封里的 postMortem 段')`（**442 行**）里**追加一条**用例（**491–559 行**）：
+
+> **`批量视图也带 postMortem：与单条逐字段一致（除 goalPrompt）；无审计文件的失败任务与已完成任务都是 null`**
+
+夹具照 R1 的 D3 用例搭：**真实临时 git 仓库**（`makeRepo()`）+ `createNodeTaskWorkspaceLifecycle`
++ `createNodeTaskArtifactRescue`，写**三条**任务行到 `character_tasks`：
+
+1. `task_pm_list` —— **失败**且真跑了验尸（有 `post-mortem.json`）；
+2. `task_pm_list_no_audit` —— 同一页里的另一条**失败**任务，**没有**审计文件；
+3. `task_pm_list_completed` —— 一条**已完成**任务。
+
+断言：
+
+- `expect('postMortem' in listed).toBe(true)` —— 批量视图**恒带这个键**（是 `null`，不是缺失）；
+- `expect(listed.postMortem).not.toBeNull()`、`auditPath` 与审计文件一致；
+- `expect(listed.postMortem).toEqual(single.postMortem)` —— 与单条读口**深相等**；
+- `expect('goalPrompt' in listed).toBe(false)` —— 需求全文仍只在单条读口；
+- 去掉 `goalPrompt` 后 `expect(listedRest).toEqual(singleRest)` —— **除 goalPrompt 外逐字段一致**（task_267 契约原样复刻）；
+- 另一条失败任务 `expect(listedWithoutAudit.postMortem).toBeNull()` —— **不编**假的门禁结果；
+- 已完成任务 `expect(listedCompleted.postMortem).toBeNull()`，且 `post-mortem.json` 文件**确实不存在**。
+
+### C. 越界情况
+
+**无**。只改了合同写范围内的 3 个文件（源码 1 + 测试 1 + 报告 1）。
+**既有断言改动 = 0 条** —— `src/hud/__tests__/task-board-real-data.test.ts` 与其它既有测试文件**一字未动**；
+`src/app/__tests__/task-post-mortem.test.ts` 是 **R1 本单新增的文件**，本轮只在其 D3 段**追加**用例，R1 的用例未改。
+
+## 八、R2 的验证命令与真实输出摘要
+
+按合同顺序**真实执行**（CPU 密集命令**串行**跑，未并行）。
+
+### 1) 受影响 + 架构铁律 Jest
+
+```
+npx jest src/app/__tests__/task-post-mortem.test.ts src/hud/__tests__/task-board-real-data.test.ts \
+  src/app/__tests__/task-result-envelope.test.ts src/app/__tests__/task-workspace-lifecycle.test.ts \
+  src/app/__tests__/task-service.test.ts src/app/__tests__/task-delivery.test.ts \
+  src/app/__tests__/team-plan-execution.test.ts src/app/__tests__/task-stop-real-process.test.ts \
+  src/stratix-gateway/mcp src/architecture --runInBand
+```
+
+输出摘要（末四行）：
+
+```
+Test Suites: 30 passed, 30 total
+Tests:       496 passed, 496 total
+Snapshots:   0 total
+Time:        17.656 s
+```
+
+（R1 时是 29 套 / 494 条 —— 本轮 +1 套 `task-board-real-data.test.ts`（父会话要求的既有契约测试，
+R1 的验收命令里没有它）+1 条新用例 ⇒ 30 套 / 496 条。）
+
+**被打回的那条既有契约测试现在绿了**：
+
+```
+PASS src/hud/__tests__/task-board-real-data.test.ts
+  ✓ 真实任务渲染四列，卡片字段与 GET /result 一致，展开可读原始输出 (740 ms)
+```
+
+**本轮新增用例绿**：
+
+```
+PASS src/app/__tests__/task-post-mortem.test.ts
+  D3｜结果信封里的 postMortem 段
+    ✓ postMortem 与审计文件一致；g2 仍是 null（验尸不许冒充 G2）；删掉审计文件后为 null (400 ms)
+    ✓ 批量视图也带 postMortem：与单条逐字段一致（除 goalPrompt）；无审计文件的失败任务与已完成任务都是 null (422 ms)
+```
+
+（先单独跑过一次 `npx jest src/app/__tests__/task-post-mortem.test.ts src/hud/__tests__/task-board-real-data.test.ts --runInBand`
+确认改动方向：2 套 / 14 条全绿，`Time: 5.967 s`。）
+
+### 2) 三段 typecheck
+
+```
+npm run typecheck && npm run typecheck:app && npm run typecheck:tests
+```
+
+输出摘要：**三条全部退出码 0，tsc 无任何诊断输出**。
+每条都以 `> stratix@0.1.0 build:task-engine` 与 task-engine 的 `dist/build-manifest.json` 写入行结束：
+
+```
+[task-engine dist] 清单已写入 .../packages/task-engine/dist/build-manifest.json fingerprint=96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966 files=9
+```
+
+（fingerprint 与 R1 记录**一致** ⇒ `packages/task-engine/**` 的源码确实一个字未动。）
+
+### 3) ESLint（只 lint 改动的那一个源码文件，**不列测试文件**）
+
+```
+npx eslint --max-warnings 0 src/app/services/task-result-node.ts
+```
+
+输出摘要：**无任何输出**，退出码 **0**。
+（按仓内既有教训：验收命令**不列** `__tests__/` 下的文件 —— ESLint 的 `ignorePatterns` 会把它们判死；
+实测 `npx eslint src/app/__tests__/task-post-mortem.test.ts` 回 `0:0 warning File ignored because of a matching ignore pattern`。）
+
+### 4) 空白/冲突检查
+
+```
+git diff --check  → 退出码 0（无输出）
+```
+
+### 5) 写范围核对
+
+```
+git status --porcelain
+ M src/app/__tests__/task-post-mortem.test.ts
+ M src/app/services/task-result-node.ts
+```
+
+（加上本报告文件 `reports/weak-model/task_279.md`。）⇒ **越界文件数 0**。
+未 push / 未开 PR / 未 merge / rebase / amend；未改依赖或 lockfile；未写主检出与 `.long-run-agent`；
+`packages/task-engine/**` 一个字未动；**未跑全量 Jest**（父会话负责）。
+
+### 6) 改动统计
+
+```
+src/app/__tests__/task-post-mortem.test.ts | 66 ++++++++++++++++++++++++++++++
+src/app/services/task-result-node.ts       | 18 ++++----
+2 files changed, 75 insertions(+), 9 deletions(-)
+```
+
+## 九、R2 未验证项（如实列出）
+
+1. **全量 Jest 未跑**（合同规定父会话负责）。本轮只跑了合同指定的 30 套 / 496 条。
+2. **HTTP / MCP 端到端的批量视图**：本轮只覆盖 node 层（`service.list(...)`）。
+   `GET /api/tasks` 与 `stratix_task_result` 走同一个 `createNodeTaskResultService(...)`，
+   批量路由也调同一个 `list()` ⇒ 形状必然同源，但本轮**没有**新增 HTTP 级断言（既有
+   `task-result-envelope.test.ts` 的 HTTP 批量用例未改 —— 合同要求既有断言零改动）。
+3. **真机「失败 + 现场保存提交 + 批量视图」三合一**：新用例是「真 git 仓库 + 真 worktree 生命周期 + 真 SQLite」，
+   但触发门禁的那一环走的是 `lease.postMortem!()`，不是真 transport 失败事件（真机复现由父会话做，
+   与 R1 的同一条未验证项）。
+4. **性能**：批量视图新增的 IO **只在失败任务上**发生；一页最多 100 条、其中失败条数通常远小于 100，
+   且每次只是一次 `readFile` + 一次 JSON.parse（`readTaskDeliveryAudit` 对解析失败的返回是 `null`，不抛）。
+   没有新增无界循环或常驻资源。

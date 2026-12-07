@@ -480,4 +480,70 @@ describe('D3｜结果信封里的 postMortem 段', () => {
     expect(afterRest).toEqual(before);
     db.close();
   });
+
+  /**
+   * task_279 R2（返修）：批量视图**也**要带 postMortem。
+   *
+   * why：R1 让「批量视图不带 postMortem、单条带」⇒ 两侧不再逐字段一致，
+   *   打回了 task_267 立的既有契约（批量视图与单条信封逐项一致 —— 唯一差别是需求全文只在单条读口带）。
+   *   要改的是实现，不是那条契约。
+   */
+  test('批量视图也带 postMortem：与单条逐字段一致（除 goalPrompt）；无审计文件的失败任务与已完成任务都是 null', async () => {
+    const repo = await makeRepo();
+    const dataDir = await tempDir('stratix-post-mortem-list-');
+    const lifecycle = createNodeTaskWorkspaceLifecycle({
+      dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+    });
+
+    // ① 一条**失败**任务，且真的跑了验尸 ⇒ 落盘 post-mortem.json。
+    const taskId = 'task_pm_list';
+    const lease = await lifecycle.prepare({
+      taskId, sourceCwd: repo, workspace: { branch: 'stratix/post-mortem-list', retain: true, delivery: DELIVERY },
+    });
+    await writeFile(path.join(lease.cwd, 'tracked.txt'), 'implemented\n', 'utf8');
+    await lease.settle({ outcome: 'failed', sessionLog: '{"type":"failed"}\n' });
+    const review = await lease.postMortem!();
+    expect(review).not.toBeNull();
+
+    // ② 同一页里另一条**失败**任务（没有验尸审计文件）；③ 一条**已完成**任务。
+    const failedWithoutAudit = 'task_pm_list_no_audit';
+    const completedTaskId = 'task_pm_list_completed';
+    const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+    await db.initialize();
+    ensureCharacterTasksTable(db);
+    upsertTask(db, persistedTask({ id: taskId }));
+    upsertTask(db, persistedTask({ id: failedWithoutAudit }));
+    upsertTask(db, persistedTask({ id: completedTaskId, status: 'completed' }));
+
+    const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+    const failedPage = await service.list({ view: 'failed' });
+    const listed = failedPage.tasks.find((item) => item.taskId === taskId);
+    const listedWithoutAudit = failedPage.tasks.find((item) => item.taskId === failedWithoutAudit);
+    expect(listed).toBeDefined();
+    expect(listedWithoutAudit).toBeDefined();
+
+    // 批量视图恒带 postMortem 键（不是「缺失」而是 null）。
+    expect('postMortem' in listed!).toBe(true);
+    expect(listed!.postMortem).not.toBeNull();
+    expect(listed!.postMortem?.auditPath).toBe(review!.auditPath);
+
+    // 与单条读口**深相等**；且除 goalPrompt 外两侧逐字段一致（task_267 契约）。
+    const single = await service.get(taskId);
+    expect(listed!.postMortem).toEqual(single!.postMortem);
+    expect('goalPrompt' in listed!).toBe(false);
+    const { goalPrompt: _listedGoalPrompt, ...listedRest } = listed!;
+    const { goalPrompt: _singleGoalPrompt, ...singleRest } = single!;
+    expect(listedRest).toEqual(singleRest);
+
+    // 没有审计文件的失败任务 ⇒ null（不是编一个假的门禁结果）。
+    expect(listedWithoutAudit!.postMortem).toBeNull();
+    // 已完成任务 ⇒ null（post-mortem.json 只可能出现在失败任务上）。
+    const donePage = await service.list({ view: 'done' });
+    const listedCompleted = donePage.tasks.find((item) => item.taskId === completedTaskId);
+    expect(listedCompleted).toBeDefined();
+    expect(listedCompleted!.postMortem).toBeNull();
+    expect(existsSync(path.join(dataDir, 'task-artifacts', completedTaskId, 'post-mortem.json'))).toBe(false);
+
+    db.close();
+  });
 });

@@ -282,7 +282,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
 
   const project = async (
     taskId: string,
-    projection: { readonly includeGoalPrompt: boolean; readonly includePostMortem: boolean },
+    projection: { readonly includeGoalPrompt: boolean },
   ): Promise<TaskResultEnvelope | null> => {
     const task = record(taskId);
     if (!task) return null;
@@ -299,8 +299,10 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       : null;
     // 验尸门禁（@since task_279）：失败任务对**现场保存提交**跑的同一份门禁，读它的审计文件。
     //   与 g2 分开读：G2 没跑 ⇒ g2 仍是 null（验尸不许冒充 G2）。
-    //   只走单条读口（同 goalPrompt）：批量视图不读这个文件，列表体积与 IO 都不膨胀。
-    const postMortemAudit = projection.includePostMortem
+    //   批量视图与单条读口**同形**（task_267 契约：除 goalPrompt 外逐字段一致）⇒ 不再分叉投影。
+    //   IO 有界：post-mortem.json 只可能出现在**失败**任务上 ⇒ 只在 failed 上读这个文件；
+    //   其它状态直接 null（一页最多 100 条，不对每条都白读一次）。
+    const postMortemAudit = task.status === 'failed'
       ? await readTaskDeliveryAudit(
         path.join(options.dataDir, 'task-artifacts', task.id, 'post-mortem.json'),
       )
@@ -373,10 +375,8 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       } : null,
       g2: deliveryAudit ? projectDeliveryAudit(deliveryAudit) : null,
       // 验尸门禁（@since task_279）：与 g2 同形；没跑 / 没有审计文件 ⇒ null。
-      //   只走单条读口（同 goalPrompt）：批量视图不带这个字段，列表体积不膨胀。
-      ...(projection.includePostMortem
-        ? { postMortem: postMortemAudit ? projectDeliveryAudit(postMortemAudit) : null }
-        : {}),
+      //   **恒有**这个键（批量视图也带）：task_267 契约要求列表与单条除 goalPrompt 外逐字段一致。
+      postMortem: postMortemAudit ? projectDeliveryAudit(postMortemAudit) : null,
       artifacts: { reportPath, rescueDir, diffPath, sessionLogPath },
       dependsOn: related.relation.dependsOn,
       blockedBy: blocker ? { taskId: blocker.id, status: blocker.status, summary: blocker.output } : null,
@@ -395,7 +395,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
   };
 
   const get = (taskId: string): Promise<TaskResultEnvelope | null> =>
-    project(taskId, { includeGoalPrompt: true, includePostMortem: true });
+    project(taskId, { includeGoalPrompt: true });
 
   return {
     get,
@@ -425,7 +425,7 @@ export function createNodeTaskResultService(options: NodeTaskResultServiceOption
       });
       const tasks: TaskResultEnvelope[] = [];
       for (const item of page.tasks) {
-        const result = await project(item.id, { includeGoalPrompt: false, includePostMortem: false });
+        const result = await project(item.id, { includeGoalPrompt: false });
         if (result) tasks.push(result);
       }
       return {
