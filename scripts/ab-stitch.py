@@ -22,7 +22,9 @@ def main() -> int:
     # 等宽缩放 → 左右拼接 → 加顶部标注条与中间分隔线
     run("convert", left, "-resize", f"{width}x", f"/tmp/_ab_left_{width}.png")
     run("convert", right, "-resize", f"{width}x", f"/tmp/_ab_right_{width}.png")
-    run("convert", f"/tmp/_ab_left_{width}.png", f"/tmp/_ab_right_{width}.png", "+append",
+    # +append 之后虚画布（page）还是单侧宽度：不 +repage 的话 NorthEast 重力按单侧宽度算，
+    # 右侧标注会被画回左上角、压在左侧标注上（2026-12-08 MiniMax-M4 看 wave 2b 拼图时点名）。
+    run("convert", f"/tmp/_ab_left_{width}.png", f"/tmp/_ab_right_{width}.png", "+append", "+repage",
         "-background", "#121418", "-splice", "0x40",
         "-fill", "#5a6068", "-draw", f"rectangle {width},0 {width + 3},{height + 40}",
         "-fill", "#e6eaf0", "-pointsize", "18", "-gravity", "NorthWest", "-annotate", "+12+10", left_label,
