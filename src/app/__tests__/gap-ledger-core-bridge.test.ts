@@ -32,10 +32,15 @@ describe('缺口账本 · core 命令拒绝 → 账本事件（mission_179665379
   });
 
   it('进真实账本后与 MCP 那一分得开（surface 不同 ⇒ 聚合键不同）', () => {
+    // at 必须写死：两条计数相同时聚合按 last_seen_at 降序排，而 sanitizeGapRejection 对缺省的 at
+    // 回落 Date.now() —— 两次调用跨毫秒就会翻序（R2 报告 D2 的间歇性红）。
     const events = [
-      gapRejectionOfCore({ command: 'mission.confirm', code: 'dependencies-unmet', targetId: 'mission_1', instanceId: null }),
-      { surface: 'mcp' as const, tool: 'mission.confirm', code: 'illegal_transition' },
-    ].map((input) => sanitizeGapRejection(input));
+      sanitizeGapRejection({
+        ...gapRejectionOfCore({ command: 'mission.confirm', code: 'dependencies-unmet', targetId: 'mission_1', instanceId: null }),
+        at: 2000,
+      }),
+      sanitizeGapRejection({ surface: 'mcp', tool: 'mission.confirm', code: 'illegal_transition', at: 1000 }),
+    ];
     const entries = aggregateGapEvents(events).entries;
     expect(entries.map((entry) => entry.key)).toEqual([
       'hud|mission.confirm|dependencies-unmet|mission_id',
