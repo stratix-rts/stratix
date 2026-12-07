@@ -1,0 +1,415 @@
+{
+ "capturedAt": "2026-12-07T13:22:48.598Z",
+ "fixture": "http://127.0.0.1:7751",
+ "sides": {
+  "a-master": {
+   "fresh-1440x900": {
+    "lens": "冷启动 · 没有上次项目",
+    "viewport": [
+     1440,
+     900
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 13,
+      "right": 60,
+      "bottom": 27,
+      "width": 44,
+      "height": 14
+     },
+     "text": "Stratix",
+     "labelText": "/ 返回全局",
+     "disabled": true,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 1440,
+     "bottom": 900,
+     "width": 1440,
+     "height": 900,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-atlas-screen": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 1440,
+    "pageErrors": [],
+    "since": 1796649768700
+   },
+   "stale-1440x900": {
+    "lens": "冷启动 · 上次项目已归档",
+    "viewport": [
+     1440,
+     900
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 13,
+      "right": 60,
+      "bottom": 27,
+      "width": 44,
+      "height": 14
+     },
+     "text": "Stratix",
+     "labelText": "/ 返回全局",
+     "disabled": true,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 1440,
+     "bottom": 900,
+     "width": 1440,
+     "height": 900,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-atlas-screen": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 1440,
+    "pageErrors": [],
+    "since": 1796649776811
+   },
+   "fresh-640x1200": {
+    "lens": "冷启动 · 没有上次项目",
+    "viewport": [
+     640,
+     1200
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 8,
+      "right": 60,
+      "bottom": 22,
+      "width": 44,
+      "height": 14
+     },
+     "text": "Stratix",
+     "labelText": "/ 返回全局",
+     "disabled": true,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 640,
+     "bottom": 1200,
+     "width": 640,
+     "height": 1200,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-atlas-screen": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 640,
+    "pageErrors": [],
+    "since": 1796649785001
+   }
+  },
+  "b-candidate": {
+   "fresh-1440x900": {
+    "lens": "冷启动 · 没有上次项目",
+    "viewport": [
+     1440,
+     900
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 11,
+      "right": 125,
+      "bottom": 28,
+      "width": 109,
+      "height": 17
+     },
+     "text": "Stratix / 返回全局",
+     "labelText": "/ 返回全局",
+     "disabled": false,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 1440,
+     "bottom": 900,
+     "width": 1440,
+     "height": 900,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 1440,
+    "pageErrors": [],
+    "since": 1796649792991
+   },
+   "stale-1440x900": {
+    "lens": "冷启动 · 上次项目已归档",
+    "viewport": [
+     1440,
+     900
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 11,
+      "right": 125,
+      "bottom": 28,
+      "width": 109,
+      "height": 17
+     },
+     "text": "Stratix / 返回全局",
+     "labelText": "/ 返回全局",
+     "disabled": false,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 1440,
+     "bottom": 900,
+     "width": 1440,
+     "height": 900,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 1440,
+    "pageErrors": [],
+    "since": 1796649801248
+   },
+   "fresh-640x1200": {
+    "lens": "冷启动 · 没有上次项目",
+    "viewport": [
+     640,
+     1200
+    ],
+    "brand": {
+     "box": {
+      "left": 16,
+      "top": 7,
+      "right": 125,
+      "bottom": 24,
+      "width": 109,
+      "height": 17
+     },
+     "text": "Stratix / 返回全局",
+     "labelText": "/ 返回全局",
+     "disabled": false,
+     "ariaLabel": null,
+     "returnState": null
+    },
+    "canvas": {
+     "left": 0,
+     "top": 0,
+     "right": 640,
+     "bottom": 1200,
+     "width": 640,
+     "height": 1200,
+     "count": 1
+    },
+    "overflow": true,
+    "commandPanel": true,
+    "visibleCustomTags": {
+     "strat-button": 3,
+     "strat-agent-panel": 1,
+     "strat-empty-state": 2,
+     "strat-task-board": 1,
+     "strat-session-panel": 1,
+     "strat-log-drawer": 1,
+     "strat-day-replay": 1,
+     "strat-command-panel": 1,
+     "strat-character-chat-drawer": 1,
+     "strat-toast-host": 1,
+     "strat-milestone": 1,
+     "strat-minimap": 1,
+     "strat-scan-band": 1,
+     "strat-error-glow": 1,
+     "strat-command-palette": 1
+    },
+    "battlefieldEmpty": {
+     "box": {
+      "left": 0,
+      "top": 0,
+      "right": 0,
+      "bottom": 0,
+      "width": 0,
+      "height": 0
+     },
+     "text": "",
+     "action": "新建角色"
+    },
+    "onboardingTour": false,
+    "dialogs": 2,
+    "docScrollWidth": 640,
+    "pageErrors": [],
+    "since": 1796649809489
+   }
+  }
+ }
+}

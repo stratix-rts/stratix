@@ -1,0 +1,269 @@
+{
+ "capturedAt": "2026-12-07T13:31:54.025Z",
+ "sides": {
+  "a-master": {
+   "1440x900": {
+    "viewport": [
+     1440,
+     900
+    ],
+    "boxes": {
+     "brand": [
+      16,
+      11,
+      125,
+      28
+     ],
+     "commandPanel": [
+      324,
+      808,
+      1116,
+      895
+     ],
+     "minimap": [
+      1222,
+      742,
+      1424,
+      884
+     ],
+     "sessionPanel": [
+      1068,
+      91,
+      1428,
+      403
+     ],
+     "taskBoard": [
+      12,
+      201,
+      332,
+      545
+     ],
+     "agentPanel": [
+      12,
+      52,
+      332,
+      201
+     ],
+     "replay": [
+      324,
+      777,
+      1116,
+      805
+     ],
+     "atlas": null
+    },
+    "overlaps": {
+     "minimap_commandPanel": 0,
+     "replay_commandPanel": 0,
+     "minimap_sessionPanel": 0,
+     "minimap_replay": 0
+    },
+    "areas": {
+     "minimap": 28684,
+     "commandPanel": 68904
+    },
+    "atlasVisible": null,
+    "brandDisabled": false,
+    "clickedEnter": true,
+    "pageErrors": []
+   },
+   "640x1200": {
+    "viewport": [
+     640,
+     1200
+    ],
+    "boxes": {
+     "brand": [
+      16,
+      7,
+      125,
+      24
+     ],
+     "commandPanel": [
+      13,
+      1066,
+      627,
+      1154
+     ],
+     "minimap": [
+      422,
+      1042,
+      624,
+      1184
+     ],
+     "sessionPanel": [
+      0,
+      649,
+      640,
+      961
+     ],
+     "taskBoard": [
+      0,
+      266,
+      640,
+      610
+     ],
+     "agentPanel": [
+      0,
+      117,
+      640,
+      266
+     ],
+     "replay": [
+      13,
+      1038,
+      627,
+      1066
+     ],
+     "atlas": null
+    },
+    "overlaps": {
+     "minimap_commandPanel": 17776,
+     "replay_commandPanel": 0,
+     "minimap_sessionPanel": 0,
+     "minimap_replay": 4848
+    },
+    "areas": {
+     "minimap": 28684,
+     "commandPanel": 54032
+    },
+    "atlasVisible": null,
+    "brandDisabled": false,
+    "clickedEnter": true,
+    "pageErrors": []
+   }
+  },
+  "b-candidate": {
+   "1440x900": {
+    "viewport": [
+     1440,
+     900
+    ],
+    "boxes": {
+     "brand": [
+      16,
+      11,
+      125,
+      28
+     ],
+     "commandPanel": [
+      324,
+      808,
+      1116,
+      895
+     ],
+     "minimap": [
+      1222,
+      742,
+      1424,
+      884
+     ],
+     "sessionPanel": [
+      1068,
+      91,
+      1428,
+      403
+     ],
+     "taskBoard": [
+      12,
+      201,
+      332,
+      545
+     ],
+     "agentPanel": [
+      12,
+      52,
+      332,
+      201
+     ],
+     "replay": [
+      324,
+      777,
+      1116,
+      805
+     ],
+     "atlas": null
+    },
+    "overlaps": {
+     "minimap_commandPanel": 0,
+     "replay_commandPanel": 0,
+     "minimap_sessionPanel": 0,
+     "minimap_replay": 0
+    },
+    "areas": {
+     "minimap": 28684,
+     "commandPanel": 68904
+    },
+    "atlasVisible": null,
+    "brandDisabled": false,
+    "clickedEnter": false,
+    "pageErrors": []
+   },
+   "640x1200": {
+    "viewport": [
+     640,
+     1200
+    ],
+    "boxes": {
+     "brand": [
+      16,
+      7,
+      125,
+      24
+     ],
+     "commandPanel": [
+      13,
+      1066,
+      627,
+      1154
+     ],
+     "minimap": [
+      422,
+      1042,
+      624,
+      1184
+     ],
+     "sessionPanel": [
+      0,
+      649,
+      640,
+      961
+     ],
+     "taskBoard": [
+      0,
+      266,
+      640,
+      610
+     ],
+     "agentPanel": [
+      0,
+      117,
+      640,
+      266
+     ],
+     "replay": [
+      13,
+      1038,
+      627,
+      1066
+     ],
+     "atlas": null
+    },
+    "overlaps": {
+     "minimap_commandPanel": 17776,
+     "replay_commandPanel": 0,
+     "minimap_sessionPanel": 0,
+     "minimap_replay": 4848
+    },
+    "areas": {
+     "minimap": 28684,
+     "commandPanel": 54032
+    },
+    "atlasVisible": null,
+    "brandDisabled": false,
+    "clickedEnter": false,
+    "pageErrors": []
+   }
+  }
+ }
+}
