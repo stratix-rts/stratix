@@ -1,0 +1,7 @@
+{"type":"session","sessionId":"session-f326da24-500d-4e11-a802-f5e645f2ff8c","cwd":"/tmp/stratix-dsh-smoke-V3640t/workspace"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"text","text":"STUB_TEXT_OK"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-f326da24-500d-4e11-a802-f5e645f2ff8c","reason":{"kind":"completed"},"text":"STUB_TEXT_OK"}

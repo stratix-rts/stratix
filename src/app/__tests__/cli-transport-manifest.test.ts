@@ -491,7 +491,9 @@ describe('其余四家 Manifest：documented / unknown 不冒充 verified', () =
     expect(dsh.capabilities.finalStructuredOutput.status).toBe('verified');
     expect(dsh.capabilities.session.status).toBe('verified');
     expect(dsh.capabilities.vision.status).toBe('unknown');
-    expect(dsh.capabilities.model.status).toBe('unknown');
+    // @since task_219：dsh 的模型归属证据补齐了（自声明路由 + 桩上游实测 ⇒ 请求体 model 与配置一致）
+    //   ⇒ 由 unknown 升 verified（**唯一一处**因本单而改的既有断言；证据 = task-219 夹具）。
+    expect(dsh.capabilities.model.status).toBe('verified');
     expect(dsh.auth.status).toBe('unknown');
   });
 
