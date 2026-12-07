@@ -18,7 +18,7 @@
  *     ↑ **重试通知，不是终局失败**（@since task_278）：不上送任何事件，CLI 自己重试（见 isApiRetryPending）；
  *       **但会触发一次补充取证**（@since mission_1796622577507_9）：运行时先问 isRetryNotice、再调 diagnoseRetry，
  *       去 Claude Code 的会话转写里取最近一条 system/api_error（配额文案只在那里）——
- *       配额耗尽 ⇒ **第一个重试通知即终局** error{rate_limited, quota_exhausted}；瞬态 / 取不到 ⇒ 照旧让 CLI 重试。
+ *       配额耗尽 ⇒ 头一两条重试通知内即终局 error{rate_limited, quota_exhausted}；瞬态 / 取不到 ⇒ 照旧让 CLI 重试。
  *   {"type":"assistant","message":{"content":[{"type":"text","text":"..."},{"type":"tool_use","id":"t1","name":"Bash","input":{...}}]}}
  *   {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}
  *   {"type":"result","subtype":"success","is_error":false,"result":"...","session_id":"<uuid>"}

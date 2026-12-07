@@ -196,6 +196,7 @@ adapter 只管归一 —— stdout 里出现 `error{rate_limited}` 之后的杀�
 
 **CC 通道那半（B 半，同单）**：Claude Code 的 stdout `api_retry` 重试通知只带 `error:"rate_limit"`、没有配额文案 —— 配额原文只在它自己的
 会话转写里。现在 stdout 一出现重试通知，adapter 的 `isRetryNotice` / `diagnoseRetry` 两个可选钩子就去转写里取最近一条
-`system/api_error`，交给既有唯一入口 `detectRateLimit` 分类：**配额耗尽在第一个重试通知即终局**
-（`error{rate_limited, quota_exhausted}`，立刻杀树、进长窗口熔断，不再空等 10 次重试）；瞬态 / 取不到 ⇒ 照旧让 CLI 自己重试
+`system/api_error`，交给既有唯一入口 `detectRateLimit` 分类：**配额耗尽在头一两条重试通知内即终局**
+（`error{rate_limited, quota_exhausted}`，立刻杀树、进长窗口熔断，不再空等 10 次重试；转写的写入可能略晚于 stdout 通知，
+所以读口取「本会话、本轮内最近一条」而不与通知的 attempt 对齐）；瞬态 / 取不到 ⇒ 照旧让 CLI 自己重试
 （task_278 的口径不变）。读口 `cli-transport/claude-transcript.ts`（本单唯一做文件 IO 的地方）；单测 `cli-transport-claude-retry-diagnosis.test.ts`。

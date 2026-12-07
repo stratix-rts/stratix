@@ -9,8 +9,10 @@
  *   它只有 `error_status:429` + `error:"rate_limit"`，**没有配额文案** ⇒ 既有的唯一分类器拿不到 2056 /
  *   「Token Plan 用量上限」⇒ 判成 transient ⇒ 熔断只冷却 60 秒 ⇒ 额度没了还会「换个任务再撞一轮」。
  *   配额原文（`已达到 Token Plan 用量上限 … (2056)`）**只写进了 Claude Code 自己的会话转写**：
- *   每次上游 429 都**先**往转写追加一行 `system/api_error`，**再**往 stdout 吐 `api_retry` 通知
- *   ⇒ 第一下 429 时证据就已经在转写里了（事故会话连续 9 行，retryAttempt 1→9）。
+ *   每次上游 429 都会往转写追加一行 `system/api_error`（事故会话连续 9 行，retryAttempt 1→9），
+ *   stdout 则吐 `api_retry` 通知。⚠️ 两者的先后**不保证**：事故的第 10 次只有 stdout 通知、转写里没有第 10 行
+ *   （转写的写入可能略晚于通知）⇒ 本读口取「本会话、本轮内最近一条」，不要求与当前通知的 attempt 对齐；
+ *   首条通知取不到就等下一条（每条通知各诊断一次）。
  *   ⇒ 只靠 `parseLine` 这个纯解析钩子永远看不到证据 ⇒ 本读口负责把「本会话、本轮内最近一条 api_error」
  *     找出来，交给 adapters/claude.ts 的纯翻译函数（唯一入口 detectRateLimit → classifyRateLimitKind）。
  *

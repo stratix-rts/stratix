@@ -34,7 +34,8 @@
  *   一次**有界**机会（同一个 `FAILURE_DIAGNOSIS_TIMEOUT_MS`）去 CLI 自己的会话文件里取证
  *   （真机事实：Claude Code 的 `api_retry` 通知只带 `error:"rate_limit"`，配额文案只在它的会话转写里）。
  *   运行时**只**采纳 `error{code:'rate_limited', rateLimitKind:'quota_exhausted'}`：采纳后它即终局
- *   （立刻杀树 —— 额度耗尽时不许无意义重试烧额度，**第一个重试通知就收尾**）。
+ *   （立刻杀树 —— 额度耗尽时不许无意义重试烧额度，**通常在头一两条重试通知内收尾**；
+ *   转写的写入可能略晚于 stdout 通知，首条取不到就等下一条）。
  *   返回 null / 其它 / transient / 抛错 / 超时 ⇒ **什么都不做**，该行照旧交给 `parseLine`
  *   （瞬态照旧让 CLI 自己重试 —— task_278 的口径不变）。非 jsonl 模式没有逐行通知 ⇒ 不调用。
  *
