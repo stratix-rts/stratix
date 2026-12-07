@@ -148,6 +148,9 @@ export function createCustomAdapter(spec: CustomAgentAdapterSpec): CliAdapter {
     binary: probeRender.binary,
     outputMode: 'text', // 两种解析器都走「整段收下」路径（见文件头输出解析说明）
     buildArgs(prompt: string): readonly string[] {
+      // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
+      //   自定义 agent 的命令行由注册方自己的模板决定，本仓不替它猜「模型旗标叫什么」。
+      //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
       // 渲染时重跑（而不是复用工厂期 argv）：prompt 才是本轮的真输入；sessionId 忽略（无 session 语义）。
       return renderCustomRunArgv(spec.runCmdTemplate, prompt).args;
     },

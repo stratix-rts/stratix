@@ -190,6 +190,9 @@ export function createDshAdapter(options: DshAdapterOptions = {}): CliAdapter {
     binary: DSH_RUNNER_BINARY,
     outputMode: 'jsonl',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
+      // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
+      //   dsh 的 headless 命令面没有「指定模型」这个旗标。
+      //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
       const args: string[] = ['-y', packageName, '--profile', profile, '--json'];
       // 会话 id 原样透传：dsh 的语义是「认领这个持久化 Session」（未知 id 是 dsh 自己的错）。
       const sessionId = spawnOptions.sessionId;

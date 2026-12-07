@@ -543,7 +543,14 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
     binary: 'claude',
     outputMode: 'jsonl',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
-      const args: string[] = [
+      const args: string[] = [];
+      // 角色级模型绑定（@since task_254_02）：claude 的模型旗标是 `--model <model>`。
+      // 位置：**旗标先于位置参数**（prompt / session 参数之前）—— 与各家既有参数顺序一致
+      //   （旗标在前、位置参数在后，人读命令时一眼能看见模型选择）。
+      // 没有绑定（null / 缺省）⇒ **一个旗标都不加**，argv 与绑定功能落地前逐字相同。
+      const model = spawnOptions.model;
+      if (model) args.push('--model', model);
+      args.push(
         '-p',
         prompt,
         '--output-format',
@@ -551,8 +558,8 @@ export function createClaudeAdapter(options: ClaudeAdapterOptions = {}): CliAdap
         // stream-json 在 print 模式下需要 --verbose 才会吐事件流。
         '--verbose',
         '--permission-mode',
-        permissionMode,
-      ];
+        permissionMode
+      );
       // 会话 id **原样透传**：claude 的语义是 uuid，传什么就是什么。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--resume', sessionId);

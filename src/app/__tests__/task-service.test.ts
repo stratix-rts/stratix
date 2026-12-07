@@ -14,6 +14,8 @@
 
 import { emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
+import { createSessionManager } from '../../core/session';
+import type { SessionEvent } from '../../core/session/types';
 import { createQueuedTask, createTaskManager } from '../../core/task';
 import type { CoreStore } from '../../core/store';
 import { createStore } from '../../core/store';
@@ -196,6 +198,11 @@ interface HarnessOptions {
   readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
   /** 派发 cwd 供给口（声明了 workspace 的任务必须有项目根）。 */
   readonly cwdProvider?: (characterId?: string) => string | undefined;
+  /**
+   * 会话域注入（@since task_254_02）：钉「模型绑定未生效」那条 step 埋点用。
+   * 缺省 = 不注入（不记会话）—— 既有用例的会话面零变化。
+   */
+  readonly withSessions?: boolean;
 }
 
 interface Harness {
@@ -209,6 +216,11 @@ interface Harness {
   readonly settled: TaskPersistRecord[];
   /** onTaskChunk 端口收到的 (characterId, chunk) 依次记录（task_046）。 */
   readonly chunks: Array<{ characterId: string; chunk: string }>;
+  /**
+   * 会话事件（@since task_254_02：读「模型绑定未生效」那条 step 埋点）。
+   * 没注入会话域时恒空数组（既有夹具行为不变）。
+   */
+  readonly sessionEvents: () => SessionEvent[];
   setState(patch: Partial<Pick<WorldState, 'characters' | 'detectedAgents' | 'units' | 'missions'>>): void;
 }
 
@@ -238,6 +250,20 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const persisted: TaskPersistRecord[] = [];
   const settled: TaskPersistRecord[] = [];
   const chunks: Array<{ characterId: string; chunk: string }> = [];
+  // 会话域（@since task_254_02）：真 store + 真 manager + 事件收集器 —— 埋点断言读它。
+  //   缺省不注入 ⇒ 既有夹具的会话面零变化（不记会话）。
+  const sessionEvents: SessionEvent[] = [];
+  const sessionManager = options.withSessions
+    ? createSessionManager({
+        store,
+        persist: {
+          persistSession: () => undefined,
+          persistEvent: (event) => {
+            sessionEvents.push(event);
+          },
+        },
+      })
+    : null;
   const service = createTaskService({
     getState: () => store.getState(),
     createTransport: factory,
@@ -263,6 +289,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     continuationStore: options.continuationStore,
     workspaceLifecycle: options.workspaceLifecycle,
     cwdProvider: options.cwdProvider,
+    ...(sessionManager ? { sessions: sessionManager } : {}),
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -275,6 +302,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     persisted,
     settled,
     chunks,
+    sessionEvents: (): SessionEvent[] => [...sessionEvents],
     setState: (patch) => store.setState((state) => ({ ...state, ...patch })),
   };
 }
@@ -2644,5 +2672,137 @@ describe('TeamPlan evaluation lane 生命周期', () => {
     expect(h.settled).toEqual([expect.objectContaining({ id: task.id, status: 'failed' })]);
     expect(h.persisted.filter((record) => record.id === task.id && record.status === 'failed')).toHaveLength(1);
     expect(h.calls).toHaveLength(0);
+  });
+});
+
+// ============================================================================
+// 角色级模型绑定（task_254_02）：承接角色的 model → transport 的 spawn 入参
+// ============================================================================
+
+/** 绑了角色级模型的角色（@since task_254_02）。 */
+const modelBoundCharacter: CharacterView = { ...character, model: 'glm-5.4' };
+
+/** openclaw 角色：不在 MODEL_FLAG_KINDS 白名单里 ⇒ 这家 CLI 不支持指定模型。 */
+const openclawModelCharacter: CharacterView = {
+  ...character,
+  id: 'ch-oc',
+  name: '章鱼',
+  agentKind: 'openclaw',
+  model: 'glm-5.4',
+};
+
+const detectedOpenclaw: DetectedAgent = {
+  kind: 'openclaw',
+  tier: 'T1',
+  installed: true,
+  status: 'installed',
+  version: '2026.4.2',
+  path: '/usr/local/bin/openclaw',
+};
+
+/** 会话里那条「模型绑定未生效」step 埋点（一条也没有 ⇒ 空数组）。 */
+function modelBindingSteps(events: readonly SessionEvent[]): Array<{ readonly label: string; readonly detail?: string }> {
+  return events
+    .filter((event) => event.type === 'step')
+    .map((event) => event.payload)
+    .filter((payload) => payload.label === '模型绑定未生效');
+}
+
+describe('角色级模型绑定（task_254_02）：承接角色的 model 透传给 transport', () => {
+  test('绑了模型 ⇒ spawn 入参带 model（白名单内的 claude-code）', async () => {
+    const h = makeHarness({
+      characters: [modelBoundCharacter],
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门');
+    await flush();
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].options?.model).toBe('glm-5.4');
+  });
+
+  test('没绑模型 ⇒ spawn 入参带 model: null（缺省 = 不指定，CLI 用自己的默认模型）', async () => {
+    const h = makeHarness({
+      characters: [character], // 老档案形状：字段缺省 = 未绑定
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门');
+    await flush();
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].options?.model).toBeNull();
+  });
+
+  test('续段执行（批准后）同样带同一个 model（同一条任务从头到尾一个模型）', async () => {
+    const h = makeHarness({
+      characters: [{ ...planFirstCharacter, model: 'glm-5.4' }],
+      scripts: [
+        planRoundScript(),
+        scripted(
+          { type: 'session', sessionId: 'plan-sess-7' },
+          { type: 'message', text: '按计划做完了。' },
+          { type: 'done', exitCode: 0, text: '按计划做完了。', sessionId: 'plan-sess-7' }
+        ),
+      ],
+    });
+    const task = assign(h, '重构登录模块', 'ch-3');
+    await flush();
+    expect(h.calls[0].options?.model).toBe('glm-5.4');
+
+    h.manager.approveTask(task.id);
+    await flush();
+
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].options?.model).toBe('glm-5.4');
+  });
+
+  test('不支持指定模型的种类（openclaw）：绑了模型 ⇒ 任务照常跑 + 恰好一条「模型绑定未生效」埋点', async () => {
+    const h = makeHarness({
+      characters: [openclawModelCharacter],
+      detected: [detectedOpenclaw],
+      withSessions: true,
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门', 'ch-oc');
+    await flush();
+
+    // 照常执行（不因「绑定没生效」而失败）。
+    expect(h.calls).toHaveLength(1);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    // 入参照带（传输层不解释、不校验；映射成旗标是 adapter 的事）。
+    expect(h.calls[0].options?.model).toBe('glm-5.4');
+
+    const steps = modelBindingSteps(h.sessionEvents());
+    expect(steps).toHaveLength(1);
+    expect(steps[0].detail).toBe(
+      '已绑定模型 glm-5.4，但 openclaw 的 CLI 不支持指定模型，按默认模型执行'
+    );
+  });
+
+  test('不支持指定模型的种类：没绑模型 ⇒ 没有「模型绑定未生效」埋点', async () => {
+    const h = makeHarness({
+      characters: [{ ...openclawModelCharacter, model: null }],
+      detected: [detectedOpenclaw],
+      withSessions: true,
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门', 'ch-oc');
+    await flush();
+
+    expect(h.calls[0].options?.model).toBeNull();
+    expect(modelBindingSteps(h.sessionEvents())).toHaveLength(0);
+  });
+
+  test('白名单内的种类（claude-code）绑了模型 ⇒ 没有「模型绑定未生效」埋点', async () => {
+    const h = makeHarness({
+      characters: [modelBoundCharacter],
+      withSessions: true,
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门');
+    await flush();
+
+    expect(h.calls[0].options?.model).toBe('glm-5.4');
+    expect(modelBindingSteps(h.sessionEvents())).toHaveLength(0);
   });
 });

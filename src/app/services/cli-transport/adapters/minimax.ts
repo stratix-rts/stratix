@@ -368,7 +368,11 @@ export function createMinimaxAdapter(options: MinimaxAdapterOptions = {}): CliAd
       // 会话 id 原样透传：mcode 的语义是「在这个既有 Session 里跑」。
       const sessionId = spawnOptions.sessionId;
       if (sessionId) args.push('--session', sessionId);
-      if (options.model) args.push('--model', options.model);
+      // 模型（@since task_254_02）：**每次 spawn 的入参优先，adapter 工厂配置兜底**。
+      //   角色级绑定是随任务走的（角色档案随时可改），工厂配置是进程级的 —— 入参优先，
+      //   没传才回落到工厂配置（**既有行为不变**：没传 spawn 入参时仍用工厂配置那份）。
+      const model = spawnOptions.model ?? options.model;
+      if (model) args.push('--model', model);
       args.push('--permission', permission);
       if (options.outputSchema) args.push('--output-schema', options.outputSchema);
       if (isPositiveFinite(options.timeoutMs)) {

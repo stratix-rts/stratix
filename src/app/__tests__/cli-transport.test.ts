@@ -61,7 +61,49 @@ describe('CliTransport 抽象', () => {
 });
 
 // ============================================================================
-// 2. 运行时：样例 stdout 流 → 事件序列
+// 2. 运行时：角色级模型绑定 → 真 argv（task_254_02）
+// ============================================================================
+
+describe('runtime：角色级模型绑定 → 真 argv（task_254_02）', () => {
+  test('claude：spawn 的 model 入参落到真 argv 的 --model（prepare 不丢字段）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ type: 'result', is_error: false })] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong', { model: 'glm-5.4' }));
+
+    expect(fake.calls).toHaveLength(1);
+    const args = fake.calls[0].args;
+    expect(args).toContain('--model');
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+  });
+
+  test('没绑模型 ⇒ 真 argv 与绑定功能落地前逐字相同（零变化钉子）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ type: 'result', is_error: false })] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong'));
+
+    expect(fake.calls[0].args).toEqual([
+      '-p',
+      '回复 pong',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--permission-mode',
+      'bypassPermissions',
+    ]);
+  });
+
+  test('openclaw：该 adapter 不映射 model ⇒ 绑了模型真 argv 里也没有模型旗标', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ status: 'ok', result: { payloads: [] } })] });
+    const transport = createCliTransport(createOpenclawAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong', { model: 'glm-5.4' }));
+
+    expect(fake.calls[0].args).not.toContain('--model');
+    expect(fake.calls[0].args).not.toContain('-m');
+  });
+});
+
+// ============================================================================
+// 3. 运行时：样例 stdout 流 → 事件序列
 // ============================================================================
 
 describe('runtime：样例 stdout 流 → 事件序列', () => {
@@ -278,7 +320,7 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
 });
 
 // ============================================================================
-// 3. 取消与超时
+// 4. 取消与超时
 // ============================================================================
 
 describe('runtime：AbortSignal → 终止进程树', () => {
@@ -405,7 +447,7 @@ describe('runtime：AbortSignal → 终止进程树', () => {
 });
 
 // ============================================================================
-// 4. 真机杀树（真实 child_process）
+// 5. 真机杀树（真实 child_process）
 // ============================================================================
 
 describe('真机：杀进程树（孙进程必须一起死）', () => {
