@@ -76,7 +76,7 @@ test('顶栏减密度 + 三级字阶 + 骨架对照（task_137）', async ({ pag
   const scales: Record<string, Record<string, string>> = {
     main: {
       title: await fontSizeOf(page, '.hud-topbar [data-role="current-task-title"]'),
-      body: await fontSizeOf(page, '.hud-topbar [data-role="unit-count"]'),
+      body: await fontSizeOf(page, '.hud-topbar [data-role="link-count"]'),
       caption: await fontSizeOf(page, '.hud-topbar [data-role="status-capsule"]'),
     },
     status: {

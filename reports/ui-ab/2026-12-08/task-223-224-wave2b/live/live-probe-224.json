@@ -1,0 +1,72 @@
+{
+ "capturedAt": "2026-12-07T19:18:12.869Z",
+ "live": "http://127.0.0.1:7723",
+ "health": {
+  "commit": "91d6e94d40d3c5bdfddaf208aadf970394b3eea8",
+  "taskEngine": "fresh"
+ },
+ "timeline": [
+  {
+   "at": 0,
+   "text": null,
+   "disabled": null,
+   "announce": null
+  },
+  {
+   "at": 1296,
+   "text": "Stratix",
+   "disabled": true,
+   "announce": ""
+  },
+  {
+   "at": 2502,
+   "text": "Stratix / 返回全局",
+   "disabled": false,
+   "announce": ""
+  }
+ ],
+ "boot": {
+  "text": "Stratix / 返回全局",
+  "disabled": false,
+  "state": "battlefield",
+  "pressed": "false",
+  "color": "rgb(154, 163, 178)",
+  "announce": "",
+  "announceRole": "status",
+  "atlasPage": false,
+  "canvas": true
+ },
+ "overview": {
+  "text": "Stratix / 返回战场",
+  "disabled": false,
+  "state": "overview",
+  "pressed": "true",
+  "color": "rgb(110, 168, 255)",
+  "announce": "已进入全局总览，共 1 个项目，1 个活跃",
+  "announceRole": "status",
+  "atlasPage": false,
+  "canvas": true
+ },
+ "battlefield": {
+  "text": "Stratix / 返回全局",
+  "disabled": false,
+  "state": "battlefield",
+  "pressed": "false",
+  "color": "rgb(154, 163, 178)",
+  "announce": "已返回 默认沙盒 战场",
+  "announceRole": "status",
+  "atlasPage": false,
+  "canvas": true
+ },
+ "checks": {
+  "healthCommitMatches": true,
+  "bootIsBattlefield": true,
+  "bootAnnounceSilent": true,
+  "overviewAfterClick": true,
+  "overviewAnnounced": true,
+  "backAfterSecondClick": true,
+  "backAnnounced": true,
+  "noPageErrors": true
+ },
+ "pageErrors": []
+}

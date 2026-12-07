@@ -105,8 +105,11 @@ async function main(): Promise<void> {
 
     // —— 回主屏：看战场（角色单位已带皮肤色出现在战场上）——
     await page.locator('strat-character-screen [data-role="back"]').click();
-    await page.locator('[data-role="unit-count"]').waitFor({ timeout: 15_000 });
-    const unitCount = (await page.locator('[data-role="unit-count"]').textContent())?.trim() ?? '';
+    // 单位计数读口：dev-only 调试句柄 `window.__srfApp.snapshot()`（task_223 S8a 起顶栏胶囊撤掉了「N 任务 / N 单位」，
+    //   DOM 里不再有 `[data-role="unit-count"]`）。原先等 unit-count 出现还兼作「主屏已渲染」的同步点 ——
+    //   这一半保留（改等胶囊本体，它仍在顶栏里），读值换成快照里的单位数。
+    await page.locator('[data-role="status-capsule"]').waitFor({ timeout: 15_000 });
+    const unitCount = String(await page.evaluate(() => (window as any).__srfApp.snapshot().units.length));
     console.log(`[smoke] 战场单位计数：${unitCount}`);
     if (unitCount !== String(identityCount)) {
       throw new Error(`单位计数与建档数不一致：期望 ${identityCount}，实际 ${unitCount}`);

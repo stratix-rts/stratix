@@ -321,3 +321,180 @@ npx jest src/world --runInBand
 | `reports/weak-model/task_223_s5.md` | 新 | 本报告 |
 
 **提交步骤（写完本报告之后执行，按合同顺序）**：`git add` 以上七个路径 → `git diff --cached --check` → `git commit`（一个 commit，message 含 `task_223` 与 `S5`）→ `git status --short` 为空。本报告是提交内容的一部分，所以这几步的真实结果不在报告里 —— 以分支上的提交与干净的 `git status` 为准。
+
+---
+
+## R3 打磨（「9+」胶囊 + 底衬 α0.85）
+
+**任务**：task_223 · S5 R3（打磨，范围很小）。只修 S5 新引入的两处扣分：① 「9+」两个字挤在半径 7 的圆里；② 底衬 α0.6 时地形网格线透出。分支 `autopilot/mission-223-s5-queued-badge-r3`，基线 = S5 的 `92b6f922`。
+
+**结论一句话**：合同 A–D 落地，四条验收命令在最终代码树上按顺序真实跑完全绿（Jest 16 套 253 条 0 失败 · 三段 typecheck 零诊断 · ESLint 零输出 · `git diff --check` 零输出），写范围内 5 个代码 / 测试文件 +374 / −22，越界 0。**与合同字面不一致、需要父会话裁决的有 3 处**（都在「偏差与自裁」里，最要紧的一条：既有断言改了 4 处，其中 2 处合同没点名，但不改必红）。像素效果无头环境验不了 —— 复看清单在最后一节。
+
+先转一圈。验收通过。
+
+### R3.0 执行事实
+
+| 项 | 值 |
+|---|---|
+| 执行者 | 验潮（OpenClaw 通道 worker） |
+| 模型名 | 环境变量 `ANTHROPIC_MODEL` 等：**没有**（未设置）。OpenClaw 运行时上下文自报的当前模型标识：`newapi/glm-5.4`（不是从环境变量 / 目录名反推的） |
+| worktree 绝对路径 | `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796665095749_14/worktree` |
+| 分支 | `autopilot/mission-223-s5-queued-badge-r3` |
+| 基线 HEAD（开工时） | `92b6f922`（`git log --oneline -1` 实测）；写本节之前 `git log` 仍是它 —— 施工期间没有出现 `chore(stratix): WIP` 提交 |
+| 开工时间（UTC） | `2026-12-07T17:44:31Z`（`date -u +"%Y-%m-%dT%H:%M:%SZ"` 实测；定位 worktree 的同一条命令） |
+| 改动前基线（UTC） | `17:45:08Z`–`17:45:20Z`：动代码之前跑合同 Jest 集 ⇒ 16 套 245 条全绿 |
+| 第一遍 Jest（UTC） | `17:50:01Z`–`17:50:05Z`：只跑 3 个受影响的测试文件 ⇒ **红**（见 R3.4「过程」） |
+| 第二遍 Jest（UTC） | `17:50:36Z`–`17:50:39Z`：同样 3 个文件 ⇒ 3 套 79 条全绿 |
+| 变异自检（UTC） | `17:51:26Z`–`17:52:25Z`：18 条，全部被断言杀 |
+| 四条验收（UTC） | Jest `17:53:44Z`–`17:53:51Z` → 三段 typecheck `17:53:54Z`–`17:54:24Z` → ESLint `17:54:28Z`–`17:54:32Z` → `git diff --check` `17:54:32Z`（**最终代码树**上按合同顺序 1→4） |
+| 补充检查（UTC） | `17:54:48Z`–`17:54:59Z`（整个 `src/world`，不是全量 Jest；不计入交付门禁） |
+| 交表时间（UTC） | `2026-12-07T17:56:26Z`（四条验收在最终代码树上跑完之后、写本节与 `git add` / `git commit` 之前；此后源码与测试再无改动） |
+| 本轮内返修 | 父会话返修 **0** 轮；自检返修 3 处，全在我自己新写的用例里（R3.4「过程」）；生产代码没有为此改动 |
+| 越界（写范围外）改动文件数 | **0** |
+| 合同禁改的目录 / 文件 | `packages/task-engine/**`、`src/hud/**`、`src/core/**`、`src/world/bridge/**`、`src/world/camera/**`、`project-overview-layer.ts`、`unit-presence.ts`、`BattlefieldScene.ts`、依赖与 lockfile：一个字未动（`git status --short -- <这些路径>` 无输出） |
+
+改动统计（写本节之前，`git diff --numstat`）：
+
+```
+  1   0  src/world/__tests__/camera-overview.test.ts   （只加一个空桩方法）
+ 63   3  src/world/__tests__/task-fx.test.ts
+212   7  src/world/__tests__/task-queued-badge.test.ts
+ 53  10  src/world/objects/task-fx-layer.ts              （只动待办徽标那几个方法 + import + 节点类型）
+ 45   2  src/world/objects/task-fx.ts                    （只动待办徽标那一段）
+```
+
+### R3.1 合同 A–C 逐条「做了什么」
+
+#### A. `src/world/objects/task-fx.ts` ✅（只动待办徽标那一段）
+
+| 合同条 | 落点（行号 = 本提交后的文件） | 做了什么 |
+|---|---|---|
+| A.1 三个新字段 | 540–547 行 | `QueuedBadgeStyle` 追加 `pillWidth` / `pillHeight` / `pillRadius`（接口末尾，只追加） |
+| A.1 取值 | 564–566 行 | `QUEUED_BADGE_STYLE` 补 `pillWidth: 22` / `pillHeight: 14` / `pillRadius: 7` |
+| A.1 α | 563 行（取值）+ 535–538 行（字段注释） | `backdropAlpha` `0.6` → `0.85`；字段注释写明 why（强视觉模型看图指出 α0.6 时地形网格线透出） |
+| A.1 不变的四个数 | 556–559 行 | `offsetX: 14` / `offsetY: 18` / `radius: 7` / `fontSize: 10` 原样 |
+| A.2 类型与纯函数 | 595–598 行、600–606 行 | `QueuedBadgeBackdrop`（circle｜pill 判别联合）、`queuedBadgeBackdrop(label)`：`[...label].length <= 1` ⇒ 圆，否则 ⇒ 胶囊 |
+| A.3 纯函数 | 608–617 行 | `queuedBadgeOffset(backdrop)`：圆 `(offsetX, offsetY)`；胶囊 `(offsetX + (width − 2·radius) / 2, offsetY)` = `(18, 18)` |
+
+另有两处纯注释改动（数值一个没动）：`offsetX` 的字段注释加了一句「胶囊的中心在此基础上右移，左缘不动」（注释块 520–524 行，新增的是 523 行）；`QUEUED_BADGE_STYLE` 的文档注释加一行 R3 说明（553 行）。
+
+#### B. `src/world/objects/task-fx-layer.ts` ✅（只动待办徽标那几个方法）
+
+| 合同条 | 落点 | 做了什么 |
+|---|---|---|
+| import | 60 / 62 / 66 行 | 加 `queuedBadgeBackdrop`、`queuedBadgeOffset`、`type QueuedBadgeBackdrop`（按字母序插在既有成员之间） |
+| B.3 节点记住形状 | 129 行 | `QueuedBadgeNode` 追加可写字段 `backdrop: QueuedBadgeBackdrop`（其余三个字段仍 readonly） |
+| B.2 换文案 | 268–279 行 | 文案变了时先算新形状：`kind` 没变 ⇒ 只 `setText`（现状）；`kind` 变了 ⇒ **同一个 graphic** `clear()` → `drawQueuedBadgeBackdrop` → 回写 `node.backdrop`，再 `setText`。不新建 container / graphic / text |
+| B.1 建节点 | 290–310 行 | `createQueuedBadgeNode(label)`：底衬按 `queuedBadgeBackdrop(label)` 画；节点结构不变（一个 container 里一个 graphic + 一个 text）；返回值多带一个 `backdrop` |
+| B.1 私有画法 | 312–331 行 | 新增 `drawQueuedBadgeBackdrop(graphic, backdrop)`：`fillStyle` + 圆 `fillCircle(0, 0, radius)` / 胶囊 `fillRoundedRect(−w/2, −h/2, w, h, r)` |
+| B.3 落点 | 333–340 行 | `placeQueuedBadge` 改用 `queuedBadgeOffset(node.backdrop)` |
+| B.4 不动的 | `removeQueuedBadge` / `clearQueuedBadges` / `repositionQueuedBadges` / `destroy` | **一个字符都没动**（`git diff` 里没有它们的 hunk） |
+
+`syncQueuedBadges` 的文档注释加了一行半句（240–241 行：形状变了只在原 graphic 上重画），对账规则本身没动。
+
+#### C. 测试 ✅（只增 + 合同点名的两处改写）
+
+**`src/world/__tests__/task-fx.test.ts`（31 → 34 条）**
+
+- 合同 C.1：387–399 行的 `toEqual`（旁注在 385–386 行）里 `backdropAlpha` `0.6` → `0.85`，并补上三个新键（`toEqual` 是全等比较，不加必红）；409 行 `toBe` → `toBeGreaterThan(TASK_FX_STYLE.marker.backdropAlpha)`，旁注 why。`radius: 7` 等其余数值断言不变。
+- 新增 `describe('待办徽标：底衬形状与落点（task_223 / S5 R3）')`（432–482 行），3 条：
+  - 440 行：`'2'` / `'9'` ⇒ 圆（半径 7）；`'9+'` ⇒ 胶囊（22 × 14、圆角 7）；1–9 条全圆、10 / 999 条全胶囊。
+  - 452 行：`queuedBadgeOffset` 圆 `(14, 18)`、胶囊 `(18, 18)`；胶囊左缘 `18 − 11 = 7` = 圆左缘 `14 − 7`；右缘 21 → 29；胶囊高 = 圆直径；圆角 = 半个高。
+  - 476 行：两个纯函数幂等、不改入参。
+
+**`src/world/__tests__/task-queued-badge.test.ts`（18 → 23 条）**
+
+- 合同 C.2.1：`FakeGraphics` 补 `fillRoundedRect(x, y, w, h, r)`（记进 `roundedRects`，49 行）与带计数、会清空的 `clear()`（60 行）；新增 `clearCalls`（38 行）。
+- 合同 C.2.2：既有「底衬圆」断言（单数字 ⇒ 一个 `fillCircle`、半径 7、α = 样式表）原样保留（224–228 行，只把注释里的「α0.6」改成「样式表的 α」）。
+- 新增 `describe('syncQueuedBadges：底衬形状随文案（task_223 / S5 R3）')`（354–527 行），5 条：
+  - ① 355 行：首次就是「9+」⇒ 一个 `fillRoundedRect`（宽 22 高 14，中心 = 容器原点）、没有圆；容器 = 锚点 + `(18, 18)`；左缘 7、右缘 29；数字仍居中；`sync()` 跟位后仍是 `+18`。
+  - ② 402 行：「2」→「9+」⇒ `add.container` / `add.graphics` / `add.text` 的创建数不变、还是原来那三个对象；原 graphic `clear()` 一次并重画成胶囊；`clear()` 之后填充样式重发；文字只写一次；位置 `114 → 118`。
+  - ③ 434 行：「9+」→「8」⇒ 同一个 graphic 重画回圆，位置回到 `114`。
+  - ④ 460 行：「5」→「6」⇒ 不 clear、不重画、`fillStyle` 不重发，只换文字；「9+」→「9+」（10 → 15 条）连文字都不写。
+  - ⑤ 498 行（合同之外）：`9 → 10 → 12 → 99 → 8 → 5 → 9 → 10` 一条链，每跨一次形状 clear 一次（累计 0/1/1/1/2/2/2/3），中心随之在 114 / 118 之间落。
+
+**`src/world/__tests__/camera-overview.test.ts`（18 条，一条没动）**：515 行的 `BadgeFakeGraphics` 加 `fillRoundedRect(): this { return this; }` 一个空方法（见「偏差」第 1 条）。
+
+### R3.2 既有断言改了哪几处（请父会话逐条过目）
+
+一共 4 处取值改动，没有删用例、没有放宽：
+
+| # | 文件:行 | 原来 | 现在 | 为什么 |
+|---|---|---|---|---|
+| 1 | `task-fx.test.ts:395` 及同一段（387–399） | `backdropAlpha: 0.6`，无 pill 三键 | `0.85` + 三个新键 | 合同 C.1 点名 |
+| 2 | `task-fx.test.ts:409` | `toBe(marker.backdropAlpha)` | `toBeGreaterThan(…)` | 合同 C.1 点名。改对了地方：变异自检 M05（α 退回 0.6）在这两个徽标测试文件里只有这两条能杀 —— 旧的 `toBe` 在 α0.6 时是**绿**的 |
+| 3 | `task-queued-badge.test.ts:259` | 「A 涨到 12 条」位置 `[114, 218]` | `[118, 218]` | **合同没点名，但不改必红**：B.3 规定落点走 `queuedBadgeOffset(backdrop)`，2 → 12 跨了形状（圆 → 胶囊），中心右移 4。用例标题同步改成「…文案换成「9+」（R3：底衬随之换成胶囊，中心右移到 +18）」，「不新建节点」的断言一条没动 |
+| 4 | `task-queued-badge.test.ts:774` | 接缝用例里乙（10 条）的位置 `[314, 418]` | `[318, 418]` | 同上：乙的「9+」是胶囊。同用例里甲（2 条）的 `[114, 218]` 不变 |
+
+另有 2 处纯注释 / 标题同步（`task-queued-badge.test.ts` 224 行注释里的「α0.6」改成「样式表的 α（R3 起 0.85）」；文件头「覆盖」清单加一行）。
+
+### R3.3 验证命令的真实输出摘要
+
+**1) 合同指定的 Jest 集**（`17:53:44Z`–`17:53:51Z`，退出码 0）
+
+```
+npx jest src/world/__tests__/task-fx.test.ts src/world/__tests__/task-queued-badge.test.ts
+  src/world/__tests__/camera-overview.test.ts src/world/__tests__/project-overview-wiring.test.ts
+  src/world/__tests__/keyboard-priority.test.ts src/world/__tests__/interaction-matrix.test.ts
+  src/world/objects src/architecture --runInBand
+→ Test Suites: 16 passed, 16 total · Tests: 253 passed, 253 total · Snapshots: 0 total · Time: 6.35 s
+```
+
+与开工前的基线（16 套 245 条）相比多出 8 条，正好是本轮新增的（`task-fx.test.ts` 31 → 34、`task-queued-badge.test.ts` 18 → 23；`camera-overview.test.ts` 18 → 18）。`src/architecture` 三套（架构铁律 / lint waivers / task-engine 边界）全绿。
+
+**2) 三段 typecheck**（`17:53:54Z`–`17:54:24Z`，`npm run typecheck && npm run typecheck:app && npm run typecheck:tests`，退出码 0）
+
+```
+→ 三段各跑一次 build:task-engine + tsc --noEmit，tsc 零诊断
+→ fingerprint=96c09f5c6ef5b57480110947e031a49f42b5e5e87acc6ec9cf6e7b0f3c357966 files=9（三段相同，与上面 R2 报告里的 96c09f5c… 一致）
+```
+
+**3) ESLint**（`17:54:28Z`–`17:54:32Z`，退出码 0，零输出）
+
+```
+npx eslint --max-warnings 0 src/world/objects/task-fx.ts src/world/objects/task-fx-layer.ts
+→ （无输出）
+```
+
+只列了两个源码文件（本仓 ESLint ignore 了测试文件）。
+
+**4) `git diff --check`**（`17:54:32Z`，退出码 0，零输出）。本节写完之后会再跑一次（覆盖本文件），仍须零输出才提交。
+
+**补充检查（合同清单之外，不计入门禁）**：`npx jest src/world --runInBand`（`17:54:48Z`–`17:54:59Z`，退出码 0）⇒ `Test Suites: 1 skipped, 73 passed, 73 of 74 total · Tests: 6 skipped, 1104 passed, 1110 total`。与 R2 报告里同一条命令（1096 passed / 1102 total）相比正好 +8；跳过的仍是既有的 `lpc-real-assets.test.ts` 6 条。**全量 Jest 没跑**（按合同留给父会话）。
+
+### R3.4 过程（如实）
+
+**第一遍是红的**（`17:50:01Z`–`17:50:05Z`，只跑 3 个受影响的测试文件）：`Test Suites: 2 failed, 1 passed`、`Tests: 1 failed, 44 passed`。三处全是我自己新写的用例的错：
+
+1. ① 里拿「甲的胶囊左缘」去跟「乙的圆徽标左缘」比 —— 两个单位锚点差 200，断言本身比错了对象（收到 107 = 118 − 11，生产值是对的）。改成在同一个锚点上比。
+2. `queuedBadgeBackdrop(queuedBadgeLabel(count))` 过不了类型：`queuedBadgeLabel` 返回 `string | null`，而合同的签名是 `label: string`（TS2345 ×3）。**没有为测试去放宽生产签名**，改成测试里一个 `backdropFor(count)` 帮手，拿到 null 当场抛。
+3. `Object.freeze({…}) as const` 不合法（TS1355），写成 `Object.freeze({…} as const)`。
+
+改完第二遍（`17:50:36Z`–`17:50:39Z`）3 套 79 条全绿。另外第一次写 `createQueuedBadgeNode` 时把 `const style = QUEUED_BADGE_STYLE` 一并删了（文字还在用它），当场看出来补回。
+
+**变异自检**（合同之外；证明用例咬人，不替代验收。脚本在 `/tmp/r3-mut/mutate.py`，不进 worktree；原文件内容读进内存当备份）：逐条把源码故意改坏一处 → 只跑两个徽标测试文件 → 还原 → sha256 核对。`17:51:26Z`–`17:52:25Z`，共 18 条：**断言杀 18、仅编译失败 0、存活 0**。跑完两个源码文件的 sha256 与变异前一致。
+
+| 文件 | 条数 | 改坏了什么（全部被杀） |
+|---|---|---|
+| `task-fx.ts` | 8 | 形状恒圆 / 恒胶囊；胶囊不右移 / 右移整段差值；α 退回 0.6；`pillWidth` / `pillHeight` / `pillRadius` 各改一个数 |
+| `task-fx-layer.ts` | 10 | 跨形状不重画；同形状也 clear + 重画；重画前不 clear；重画后不回写 `node.backdrop`；先画后 clear；落点不看节点形状；胶囊 x / 圆角写错；底衬 α 写死 1；新建一律画胶囊 |
+
+只有少数用例能杀的三条，记在这里备查：
+
+- **M05 α 退回 0.6**：只有 `task-fx.test.ts` 的两条能杀（样式全等 + `toBeGreaterThan`）。显示层用例对 α 是符号引用（`QUEUED_BADGE_STYLE.backdropAlpha`），天然杀不了它。
+- **M10 同形状也 clear + 重画**：只有新增的 ④ ⑤ 两条能杀 —— 也就是「5 → 6 不重画」这条约束，在本单之前没有用例守着（旧的 `clear()` 是空桩，不计数）。
+- **M12 重画后不回写 `node.backdrop`**、**M14 落点不看节点形状**：靠 ② ③ ④ ⑤ 与两条既有位置断言（R3.2 的第 3 / 4 条）一起杀 —— 如果 R3.2 那两处照旧写 `[114, 218]` / `[314, 418]`，反而会把正确的实现判红。
+
+### R3.5 偏差与自裁（请父会话逐条裁决）
+
+1. **`camera-overview.test.ts` 只加了一个空方法，不是合同说的两个。** 合同写「补 `fillRoundedRect` 与 `clear()` 两个空方法」；基线的 `BadgeFakeGraphics`（511–517 行）里 **`clear()` 已经在了**，缺的只有 `fillRoundedRect`。没有重复添加。该文件 18 条用例一条没动；它的端到端用例只画「2」（圆），实际走不到胶囊分支，加桩是照合同做的前置保险。
+2. **既有断言改了 4 处，其中 2 处合同没点名**（R3.2 的第 3 / 4 条）。它们钉的是「换文案后位置不动」，与合同 B.3「落点走 `queuedBadgeOffset(backdrop)`」直接冲突，二者只能留一个。我按合同 B.3 改了断言取值（`+14 → +18`），没有删用例、没有改成「位置随便」之类的宽松写法。若父会话认为胶囊应当以圆心为中心（左右各伸 4，左缘 3）而不是「左缘不动」，需要同时改 `queuedBadgeOffset` 的公式、`task-fx.test.ts` 452 行的落点用例，以及新增用例里的 `18` / `118` / 左缘 `7`。
+3. **`FakeGraphics.clear()` 连 `fills` 一起清**（合同只写了清 `circles` / `roundedRects` 并计数）。依据：本仓 Phaser 是 3.90.0，`Graphics.clear()` 清的是命令缓冲（源码 `this.commandBuffer.length = 0`），清过之后不重发 `fillStyle` 就画不出底衬色。把 `fills` 的语义定为「此刻画在这个 graphic 上的」之后，② ③ 里「重画后 `fills` 恰好一条、且等于样式表」就同时钉住了「`clear()` 之后填充样式重发过」（真 Phaser 里不重发就画不出底衬色）。副作用：`fills` 不再是调用流水；既有用例只在新建节点上断言 `fills`（一条），不受影响，已跑绿。
+4. **`queuedBadgeOffset` 公式里的 `radius` 取 `style.radius`（圆的半径），不是 `pillRadius`。** 两者都是 7，数值无差；取圆的半径是因为「左缘不动」参照的是圆的左缘 —— 日后有人只改 `pillRadius` 时，胶囊左缘仍不会往单位身上挪。
+5. **多做的（都是只增，不影响合同判定）**：⑤ 用例；① 里的 `sync()` 跟位断言（胶囊徽标跟位时不回落到 `+14`）；纯函数幂等用例；变异自检；`src/world` 补充集。
+6. **没验的：像素效果。** 无头环境画不出真图，下面四条只能留给父会话重新截图交强视觉模型复看：
+   - 「9+」胶囊 22 × 14、两端半圆，数字居中。按合同给的「两个字占圆直径 86%」推算，左右留白各约 5 个游戏像素（原来约 1），「9」的墨迹随中心右移 4 —— **这几项是算出来的，不是量出来的**。
+   - **胶囊右缘从锚点 +21 挪到 +29**：会不会碰到右侧相邻元素（邻座单位、它的名签或徽标），真图上看。
+   - α0.85 压在网格线上的样子：网格线应基本不可见；与头顶 ✓/! 浮标（仍是 α0.6）同屏时底衬深浅不一，是否可接受。
+   - 条数跨过 9 时徽标在原位换形（圆 → 胶囊向右伸出），肉眼是否觉得跳。
+7. **提交步骤（写完本节之后执行）**：`git diff --check` 复跑 → `git add` 上表 5 个文件 + 本文件 → `git diff --cached --check` → `git commit`（一个 commit，message 含 `task_223` / `S5` / `R3`）→ `git status --short` 为空。这几步的真实结果不在本文件里 —— 以分支上的提交与干净的 `git status` 为准。不 push、不开 PR、不 merge。

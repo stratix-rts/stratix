@@ -22,7 +22,9 @@ import {
   TASK_FX_STYLE,
   TaskFxBoard,
   applyTaskFxEvent,
+  queuedBadgeBackdrop,
   queuedBadgeLabel,
+  queuedBadgeOffset,
   shouldShowQueuedBadge,
   type TaskFxUnitRef,
 } from '../objects/task-fx';
@@ -380,7 +382,8 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
     expect(Object.isFrozen(QUEUED_BADGE_STYLE)).toBe(true);
     expect(QUEUED_BADGE_STYLE.offsetX).toBeGreaterThan(0);
     expect(QUEUED_BADGE_STYLE.offsetY).toBeGreaterThan(0);
-    // 设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px、底衬 α0.6。
+    // 设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px。
+    // R3（task_223）：底衬 α0.85（原 α0.6 —— 网格线透出）；「9+」的胶囊 22 × 14、圆角 7（挤在圆里）。
     expect(QUEUED_BADGE_STYLE).toEqual({
       offsetX: 14,
       offsetY: 18,
@@ -389,7 +392,10 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
       fontFamily: 'monospace',
       textColor: '#e6e9ef',
       backdropColor: WORLD_PALETTE.background,
-      backdropAlpha: 0.6,
+      backdropAlpha: 0.85,
+      pillWidth: 22,
+      pillHeight: 14,
+      pillRadius: 7,
     });
   });
 
@@ -398,7 +404,9 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
     expect(QUEUED_BADGE_STYLE.textColor).toBe(NAMETAG_STYLE.nameColor);
     expect(QUEUED_BADGE_STYLE.backdropColor).toBe(WORLD_PALETTE.background);
     expect(QUEUED_BADGE_STYLE.backdropColor).toBe(TASK_FX_STYLE.marker.backdropColor);
-    expect(QUEUED_BADGE_STYLE.backdropAlpha).toBe(TASK_FX_STYLE.marker.backdropAlpha);
+    // R3（task_223）：徽标底衬比 ✓/! 浮标的底衬更实 —— 强视觉模型（MiniMax-M4）看图指出
+    // α0.6 时地形网格线会从徽标里透出来（徽标正好压在网格线上时略有伪装效果）。
+    expect(QUEUED_BADGE_STYLE.backdropAlpha).toBeGreaterThan(TASK_FX_STYLE.marker.backdropAlpha);
   });
 
   test('三块分区在竖直方向互不重叠：名签在最上、头顶浮标居中、徽标在单位下方', () => {
@@ -418,5 +426,57 @@ describe('待办徽标：QUEUED_BADGE_STYLE（task_223 / S5）', () => {
     // 徽标整体在锚点右侧（offsetX - radius > 0），不压单位正中。
     expect(QUEUED_BADGE_STYLE.offsetX - QUEUED_BADGE_STYLE.radius).toBeGreaterThan(0);
     expect(badgeBottom).toBeGreaterThan(badgeTop);
+  });
+});
+
+describe('待办徽标：底衬形状与落点（task_223 / S5 R3 —— 「9+」胶囊 + 底衬加实）', () => {
+  /** 条数 → 底衬形状。queuedBadgeLabel 给 null 的条数（0 / 未知）根本不该走到问形状这一步，走到就当场抛。 */
+  function backdropFor(count: number) {
+    const label = queuedBadgeLabel(count);
+    if (label === null) throw new Error(`queuedBadgeLabel(${count}) 是 null，不该问形状`);
+    return queuedBadgeBackdrop(label);
+  }
+
+  test('单字符 ⇒ 圆（半径 = QUEUED_BADGE_STYLE.radius）；「9+」⇒ 胶囊（22 × 14、圆角 7）', () => {
+    expect(queuedBadgeBackdrop('2')).toEqual({ kind: 'circle', radius: 7 });
+    expect(queuedBadgeBackdrop('9')).toEqual({ kind: 'circle', radius: QUEUED_BADGE_STYLE.radius });
+    expect(queuedBadgeBackdrop('9+')).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
+    // 形状只看文案的字符数，与条数本身无关：1–9 全是圆，10 以上（文案恒「9+」）全是胶囊
+    for (let count = 1; count <= 9; count += 1) {
+      expect(backdropFor(count)).toEqual({ kind: 'circle', radius: 7 });
+    }
+    expect(backdropFor(10)).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
+    expect(backdropFor(999)).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
+  });
+
+  test('落点：圆 = (14, 18)；胶囊中心右移到 (18, 18) —— 左缘与圆齐平（7），宽出的部分全在右侧', () => {
+    const circleOffset = queuedBadgeOffset(queuedBadgeBackdrop('2'));
+    const pillOffset = queuedBadgeOffset(queuedBadgeBackdrop('9+'));
+    expect(circleOffset).toEqual({ x: 14, y: 18 });
+    expect(pillOffset).toEqual({ x: 18, y: 18 });
+
+    // 左缘：圆 = 14 − 7；胶囊 = 18 − 22 / 2 = 18 − 11 —— 都是 7，胶囊没有往单位身上长
+    expect(circleOffset.x - QUEUED_BADGE_STYLE.radius).toBe(7);
+    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(7);
+    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(
+      circleOffset.x - QUEUED_BADGE_STYLE.radius,
+    );
+    // 右缘：胶囊 = 18 + 11 = 29（圆是 21）⇒ 比圆宽出的 8 个像素全在右侧
+    expect(circleOffset.x + QUEUED_BADGE_STYLE.radius).toBe(21);
+    expect(pillOffset.x + QUEUED_BADGE_STYLE.pillWidth / 2).toBe(29);
+    // 竖直方向不动：胶囊高 = 圆直径 ⇒ 上下缘与圆一致（占 y ∈ [11, 25]），数字不用挪
+    expect(pillOffset.y).toBe(circleOffset.y);
+    expect(QUEUED_BADGE_STYLE.pillHeight).toBe(2 * QUEUED_BADGE_STYLE.radius);
+    // 胶囊圆角 = 半个高度 ⇒ 两端是半圆（真胶囊）
+    expect(QUEUED_BADGE_STYLE.pillRadius).toBe(QUEUED_BADGE_STYLE.pillHeight / 2);
+    // 胶囊左缘仍在单位锚点右侧：不压单位正中
+    expect(pillOffset.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBeGreaterThan(0);
+  });
+
+  test('两个纯函数不改入参、不持有状态（同一输入反复问，答案一致）', () => {
+    const backdrop = Object.freeze({ kind: 'pill', width: 22, height: 14, radius: 7 } as const);
+    expect(queuedBadgeOffset(backdrop)).toEqual(queuedBadgeOffset(backdrop));
+    expect(queuedBadgeBackdrop('9+')).toEqual(queuedBadgeBackdrop('9+'));
+    expect(backdrop).toEqual({ kind: 'pill', width: 22, height: 14, radius: 7 });
   });
 });
