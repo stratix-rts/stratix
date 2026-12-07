@@ -4,6 +4,8 @@
  * 输入：一组「证据」（结构化数值码 / 结构化类型码 / 错误语境文本）与一组恢复时间候选。
  * 输出：`RateLimitKind`（transient / quota_exhausted）与 `QuotaRecovery`（冷却时长 + 来源）。
  *   另含**配额分组配置**的纯解析（`parseRateLimitQuotaGroups`）—— 纯函数，不读 env。
+ *   另含**数值码采集**（`extractParenthesizedCodes`，@since mission_1796622577507_9 自 adapters/minimax.ts
+ *   挪到分类器旁边）—— 纯函数；证据采集器只有这一份，各家 adapter 一处 import。
  * 禁止事项：
  *   1. 在这里 spawn 进程 / 读时钟 —— 本文件是**纯函数**（时钟由调用方注入）；
  *   2. 在这里记状态 —— 状态机在 task-service.ts 的熔断器里（复用 task_246/247 的那一个）；
@@ -139,6 +141,25 @@ export function classifyRateLimitKind(evidence: RateLimitEvidence): RateLimitKin
   if (hasQuotaStructuredEvidence(evidence)) return 'quota_exhausted';
   if (hasQuotaTextEvidence(evidence)) return 'quota_exhausted';
   return 'transient';
+}
+
+/**
+ * 抽出行文本里括号内的数字码（形如 `(2056)`）—— 厂商码的载体。
+ *
+ * why 只认 3–5 位：厂商码（2056）与 HTTP 状态码（429）都在这个量级；
+ *   更长的数字（时间戳、请求 id）不是配额信号。
+ *
+ * @since mission_1796622577507_9：自 adapters/minimax.ts **原样挪来**（实现与正则逐字不变）。
+ *   why 挪：dsh 的错误文案用同一种载体（`429: {… (2056)}`），采证与分类必须贴在一起 ——
+ *   分类器只有 `classifyRateLimitKind` 一个，证据采集器也只留这一个，不许各家再抄。
+ */
+export function extractParenthesizedCodes(text: string): number[] {
+  const codes: number[] = [];
+  for (const match of text.matchAll(/\((\d{3,5})\)/g)) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) codes.push(value);
+  }
+  return codes;
 }
 
 // ============================================================================

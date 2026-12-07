@@ -16,6 +16,13 @@
  *   - 任一项失败 ⇒ 进程退出码非 0；`dsh` 不在 PATH 上 ⇒ 退出码 3
  *     （前置条件不满足，**不是**通过）。
  *
+ * ============ 上游限流（@since mission_1796622577507_9）============
+ *   第 8 项检查把桩切到 **429 模式**（`STUB_STATUS=429`；也可在启动时用同名环境变量直接指定）：
+ *   `POST /v1/chat/completions` 一律回 HTTP 429 + 「Token Plan 用量上限 (2056)」错误信封
+ *   ⇒ 真实 dsh + 真实 adapter / runtime 必须把它归一成 `error{rate_limited, quota_exhausted}`
+ *   （没有 done、进程退出）。这一轮的 dsh stdout 原始行与 stderr 尾巴会原样打印出来供誊夹具
+ *   （桩是假的、凭据是假值 ⇒ 打印物里不含任何密钥）。
+ *
  * ============ 用的是本单的真实代码 ============
  *   parseDshModelEndpoint → createDshAdapter → createCliTransport → createNodeProcessFactory，
  *   真实 dsh 二进制（PATH 上的 `dsh`，本机 0.2.2-rc.5），隔离的 DSH_HOME 与临时工作目录。
@@ -58,6 +65,26 @@ const STUB_TOOL_DONE_TEXT = 'STUB_WRITE_DONE';
 const STUB_FILE_NAME = 'stub-proof.txt';
 const STUB_FILE_CONTENT = 'stub-proof-content-from-tool-call';
 
+/**
+ * 桩的应答状态（@since mission_1796622577507_9）：`200` = 正常 SSE；`429` = 上游限流
+ * （`POST /v1/chat/completions` 一律回 HTTP 429 + 配额耗尽信封，其余路径照旧）。
+ * 初值取自环境变量 `STUB_STATUS`（缺省 200）；第 8 项检查跑到自己时把桩切到 429。
+ */
+type StubStatus = 200 | 429;
+
+/**
+ * 桩在 429 模式下回的错误信封 —— OpenAI 兼容网关 → MiniMax Token Plan 的真实事故文案
+ * （2026-12-07 13:46，任务 task_1796622352956_1 的失败原因原文；厂商码 2056 在括号里）。
+ */
+const STUB_429_BODY = {
+  error: {
+    message: '已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)',
+    type: 'rate_limit_error',
+    param: '',
+    code: null,
+  },
+};
+
 // ============================================================================
 // 本机 OpenAI 兼容桩
 // ============================================================================
@@ -70,6 +97,8 @@ interface StubRequestRecord {
   readonly stream: boolean;
   readonly authPresent: boolean;
   readonly authMatches: boolean;
+  /** 桩给这次请求回的 HTTP 状态（200 = 正常 SSE；429 = 上游限流，@since mission_1796622577507_9）。 */
+  readonly status: number;
 }
 
 /** 从请求体里刨出「用户任务文本」（桩据此决定回什么）。 */
@@ -106,11 +135,26 @@ function sseChunk(model: string, delta: unknown, finishReason: string | null): s
 interface StubServer {
   readonly port: number;
   readonly requests: StubRequestRecord[];
+  /** 切换应答状态（@since mission_1796622577507_9；第 8 项检查用）。 */
+  setStatus(status: StubStatus): void;
   close(): Promise<void>;
+}
+
+/**
+ * 解析桩的初始应答状态：未设置 / `200` ⇒ 200；`429` ⇒ 429；其它值 ⇒ 抛错（**不静默降级**）。
+ * why 抛而不忽略：`STUB_STATUS` 写错时若默默当成 200，第 8 项之前的那几项会在 200 下照常通过，
+ *   让人误以为跑过 429 模式 —— 前置条件不满足就当场说出来。
+ */
+function parseStubStatus(raw: string | undefined): StubStatus {
+  const text = (raw ?? '').trim();
+  if (text.length === 0 || text === '200') return 200;
+  if (text === '429') return 429;
+  throw new Error('STUB_STATUS 只支持 429 / 200（缺省 200）');
 }
 
 async function startStub(): Promise<StubServer> {
   const requests: StubRequestRecord[] = [];
+  let status: StubStatus = parseStubStatus(process.env.STUB_STATUS);
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk: Buffer) => {
@@ -128,6 +172,10 @@ async function startStub(): Promise<StubServer> {
         : '';
       const authorization = req.headers['authorization'];
       const authValue = typeof authorization === 'string' ? authorization : '';
+      // 桩只对 chat/completions 这一个端点回 429（其余路径照旧 —— 探针只打这一个端点，口径写死便于核对）。
+      const isChatCompletions =
+        req.method === 'POST' && (req.url ?? '').split('?')[0] === '/v1/chat/completions';
+
       requests.push({
         method: req.method ?? '',
         path: req.url ?? '',
@@ -135,7 +183,15 @@ async function startStub(): Promise<StubServer> {
         stream: (body as { stream?: unknown })?.stream === true,
         authPresent: authValue.length > 0,
         authMatches: authValue === `Bearer ${CRED_VALUE}`,
+        status: status === 429 && isChatCompletions ? 429 : 200,
       });
+
+      // —— 429 模式（@since mission_1796622577507_9）：chat/completions 一律回上游限流 ——
+      if (status === 429 && isChatCompletions) {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(STUB_429_BODY));
+        return;
+      }
 
       const taskText = extractTaskText(body);
       const messages = (body as { messages?: unknown })?.messages;
@@ -198,11 +254,28 @@ async function startStub(): Promise<StubServer> {
   return {
     port,
     requests,
+    setStatus: (next: StubStatus): void => {
+      status = next;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
       }),
   };
+}
+
+/**
+ * `ps -eo args` 里含指定片段的进程行（「杀树干净 / 进程已退出」的证据）。
+ * ps 自身失败 ⇒ 没有残留行（与第 5 项的既有口径一致：这里只数得出残留，数不出「ps 坏了」）。
+ */
+function processesMatching(fragment: string): string[] {
+  let psOutput = '';
+  try {
+    psOutput = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' });
+  } catch (error) {
+    psOutput = `（ps 失败：${error instanceof Error ? error.message : String(error)}）`;
+  }
+  return psOutput.split('\n').filter((line) => line.includes(fragment));
 }
 
 // ============================================================================
@@ -315,21 +388,28 @@ async function main(): Promise<number> {
   });
   /**
    * 真实工厂（pidNamespace: true）。
-   * 外层套一个 tee：**只为把原始 NDJSON 行留下来誊夹具**（传输层只给公共事件，不给原始行）；
-   * 底层仍是真实的 `createNodeProcessFactory({ pidNamespace: true })` —— 进程生命周期零变化。
+   * 外层套一个 tee：**只为把原始行留下来誊夹具**（传输层只给公共事件，不给原始行）；
+   * stdout 的 NDJSON 行是 task_219 的夹具来源，stderr 行是第 8 项（上游 429，
+   * @since mission_1796622577507_9）的夹具来源。底层仍是真实的
+   * `createNodeProcessFactory({ pidNamespace: true })` —— 进程生命周期零变化。
    */
   const baseFactory = createNodeProcessFactory({ pidNamespace: true });
   const capturedRawLines: string[] = [];
+  const capturedStderrLines: string[] = [];
   const factory: ProcessFactory = (command, args, options) => {
     const handle = baseFactory(command, args, options);
-    return {
-      ...handle,
-      stdout: (async function* (): AsyncGenerator<string> {
-        for await (const line of handle.stdout) {
-          capturedRawLines.push(line);
+    /** 同一个 tee：留一行、传一行（读的节奏仍由传输层决定）。 */
+    const tee = (lines: AsyncIterable<string>, sink: string[]): AsyncGenerator<string> =>
+      (async function* (): AsyncGenerator<string> {
+        for await (const line of lines) {
+          sink.push(line);
           yield line;
         }
-      })(),
+      })();
+    return {
+      ...handle,
+      stdout: tee(handle.stdout, capturedRawLines),
+      stderr: tee(handle.stderr, capturedStderrLines),
     };
   };
   const transport = createCliTransport(adapter, { factory });
@@ -444,15 +524,7 @@ async function main(): Promise<number> {
       (event) => event.type === 'error' && event.code === 'aborted'
     );
     await delay(1000);
-    let psOutput = '';
-    try {
-      psOutput = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' });
-    } catch (error) {
-      psOutput = `（ps 失败：${error instanceof Error ? error.message : String(error)}）`;
-    }
-    const leftover = psOutput
-      .split('\n')
-      .filter((line) => line.includes(patchDir));
+    const leftover = processesMatching(patchDir);
     record(
       '5. 取消（aborted + 杀树干净）',
       abortedOk && leftover.length === 0,
@@ -502,8 +574,55 @@ async function main(): Promise<number> {
     }
     record('7. 会话恢复（turn: 2）', turnOk, turnEvidence);
 
+    // ======================================================================
+    // 8. 上游 429 ⇒ 归一成限流（@since mission_1796622577507_9）
+    // ======================================================================
+    // 桩切到 429 模式：chat/completions 一律回「Token Plan 用量上限 (2056)」。
+    // 事故（2026-12-07 13:46）：同一句话以前被 dsh adapter 归成 cli_error ⇒ 不进熔断。
+    stub.setStatus(429);
+    const rateRequestsBefore = stub.requests.length;
+    const rateRawBefore = capturedRawLines.length;
+    const rateStderrBefore = capturedStderrLines.length;
+    const rateStartedAt = Date.now();
+    const rateEvents = await collectEvents(transport, 'SMOKE_TEXT', spawnOptions);
+    const rateElapsedMs = Date.now() - rateStartedAt;
+    const rateRequests = stub.requests.slice(rateRequestsBefore);
+    const rateRaw = capturedRawLines.slice(rateRawBefore);
+    const rateStderr = capturedStderrLines.slice(rateStderrBefore);
+    stub.setStatus(200);
+    const rateLimitError = rateEvents.find(
+      (event): event is Extract<TransportEvent, { readonly type: 'error' }> =>
+        event.type === 'error' && event.code === 'rate_limited'
+    );
+    const rateHasDone = rateEvents.some((event) => event.type === 'done');
+    const rateEvidence = rateLimitError?.evidence ?? '';
+    const rateKind = rateLimitError?.rateLimitKind;
+    await delay(1000);
+    const rateLeftover = processesMatching(patchDir);
+    const rateRequests429 = rateRequests.filter((request) => request.status === 429).length;
+    const rateOk =
+      rateRequests429 > 0 &&
+      rateRequests429 === rateRequests.length &&
+      rateLimitError !== undefined &&
+      rateKind === 'quota_exhausted' &&
+      rateEvidence.includes('2056') &&
+      !rateHasDone &&
+      rateLeftover.length === 0;
+    record(
+      '8. 上游 429 归一成限流',
+      rateOk,
+      `桩收到 ${rateRequests.length} 个请求、其中回 429 的=${rateRequests429}；事件序列=${typeSequence(rateEvents)}；有 rate_limited=${rateLimitError !== undefined}；rateLimitKind=${rateKind ?? '无'}；evidence 含 2056=${rateEvidence.includes('2056')}；有 done=${rateHasDone}；1 秒后仍带覆盖层路径的进程数=${rateLeftover.length}；耗时=${rateElapsedMs}ms`
+    );
+
+    // —— 第 8 项那轮的 dsh 原始输出（供誊夹具；桩是假的、凭据是假值 ⇒ 不含任何密钥）——
+    console.log('--- 第 8 步那轮的 dsh stdout 原始行（NDJSON 原文，供夹具誊写）---');
+    for (const line of rateRaw) console.log(line);
+    console.log('--- 第 8 步那轮的 dsh stderr 尾巴（原文，供夹具誊写）---');
+    for (const line of rateStderr) console.log(line);
+    console.log(`--- 第 8 步那轮：stdout ${rateRaw.length} 行、stderr ${rateStderr.length} 行 ---`);
+
     // —— 桩的请求摘要 + 原始 NDJSON（供夹具誊写；**不含** Authorization 的值）——
-    console.log('--- 第 3 步那轮的桩请求摘要（method / path / model / stream / authPresent / authMatches）---');
+    console.log('--- 第 3 步那轮的桩请求摘要（method / path / model / stream / authPresent / authMatches / status）---');
     console.log(JSON.stringify(roundRequests, null, 2));
     console.log('--- 第 3 步那轮的原始 NDJSON（stdout 原文，供夹具誊写）---');
     for (const line of rawRound) console.log(line);

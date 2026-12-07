@@ -171,3 +171,27 @@ why 要这条快路径：本机实测 `npx -y @deepseek-ai/dsh --version` 冷启
 | **worktree 提交写不进主检出** | git worktree 的 `.git` 指向主检出 ⇒ 提交要写主检出的 `.git/worktrees/<name>`；dsh 的沙箱只把 cwd 设成可写根 | dsh 在 worktree 里改完文件**提交不了**（除非 `--add-dir` 指到那个路径）。**本单未做** `--add-dir` 接线 —— 需要一条「把任务 worktree 的 `.git` 目录加成可写根」的口子 |
 | **检测口径仍探 npx** | `agent-detector.ts` 未改（AGENT_DETECTION_TARGETS 仍探 `npx` / `npx --version`） | 设了 `STRATIX_DSH_RUNNER=local` 而本机没装 dsh 时，**探测说「装了」但实际拉不起来** ⇒ 以 `spawn_failed` 如实失败（不假成功）。要修得改检测口径（不在本单写范围） |
 | **角色级模型绑定对 dsh 不生效** | dsh headless **没有 `--model` 旗标**；模型由**进程级端点配置**决定 ⇒ `MODEL_FLAG_KINDS` 里**没有** dsh | 角色档案里的 model 绑到 dsh 角色上**不生效**；照旧由派单侧记一条「模型绑定未生效」埋点（不静默吞掉）。想按角色切模型 ⇒ 得给 dsh 造「每次派单一份覆盖层」的路径（超出本单范围） |
+
+### 6.6 上游限流（mission_1796622577507_9）
+
+**事故（2026-12-07 13:46，master `1d5b5390`）**：dsh 角色（端点 = OpenAI 兼容网关 → MiniMax Token Plan）额度耗尽，
+结果信封 `status=failed / failureCode=cli_error / g2=null` —— dsh 0.2.2-rc.5 把上游 429 报成
+`turn_end reason.kind=error`，`reason.error.message` =
+`429: {"message":"已达到 Token Plan 用量上限：… (2056)","type":"rate_limit_error","param":"","code":null}`
+（`reason.error.code` 是 dsh 自己的 `RATE_LIMIT`；stderr 一行 `dsh: RATE_LIMIT: 429: {…}`；exit 1），
+dsh adapter 当时把它归成 `error{code:'cli_error'}` ⇒ **不进熔断** ⇒ 额度没了还会「换个任务再撞一轮」。
+
+**现在**：dsh 的 429 经 `dshErrorEvent`（`adapters/dsh.ts`）归一 —— 顶层 `error` 事件、`turn_end reason=error`、
+stderr 诊断行（`dsh:` 起头且是限流语境）三条入口同一口径：限流语境 ⇒
+`error{code:'rate_limited', rateLimitKind, evidence}`，其余仍是 `cli_error`（逐字不变）。
+分类**只用** `rate-limit-breaker.ts` 的 `classifyRateLimitKind`（唯一分类器，不另写正则）：
+证据 = 括号内数字码（`(2056)`；采集器 `extractParenthesizedCodes` 已自 `adapters/minimax.ts` 挪到分类器旁边）
++ 文案内嵌 JSON 的 `type` / `code` 字符串值 + 整条文案。**配额耗尽**（2056 / 配额文案 / 结构化配额码）
+进长窗口熔断（见 `rate-limit-breaker.ts`：MiniMax Token Plan 是 5 小时滚动窗口）；裸 429 只是 `transient`（短退避）。
+adapter 只管归一 —— stdout 里出现 `error{rate_limited}` 之后的杀树与熔断归 runtime（既有契约，未改）。
+
+探针 `scripts/dsh-endpoint-smoke.ts` 第 8 项把它钉在真机上（桩 `STUB_STATUS=429` ⇒ 真实 dsh 必须吐
+`rate_limited / quota_exhausted`、没有 `done`、进程退出）；夹具在
+`adapters/__fixtures__/mission-1796622577507-9/`，单测 `cli-transport-dsh-rate-limit.test.ts`。
+
+**未做**：CC 通道那半（`api_retry` 事件里只有 `error:"rate_limit"`、没有配额文案）不在本单，另派。

@@ -44,7 +44,7 @@
  * @since task_217_02_02
  */
 
-import { classifyRateLimitKind } from '../rate-limit-breaker';
+import { classifyRateLimitKind, extractParenthesizedCodes } from '../rate-limit-breaker';
 import {
   asArray,
   asRecord,
@@ -274,6 +274,9 @@ function parseMinimaxResult(doc: Record<string, unknown>): readonly TransportEve
  *
  * 判定顺序：`mcode login`（认证阻塞）在**最前** —— 它也带 `mcode exec failed:` 前缀，
  *   但那是「没登录」而不是「额度没了」，两者处置完全不同。
+ *
+ * 采证：括号内数字码用分类器旁边的 `extractParenthesizedCodes`
+ *   （@since mission_1796622577507_9 自本文件挪到 rate-limit-breaker.ts；本函数行为逐字不变）。
  */
 export function parseMinimaxStderrLine(line: string): readonly TransportEvent[] {
   const text = line.trim();
@@ -302,21 +305,6 @@ export function parseMinimaxStderrLine(line: string): readonly TransportEvent[] 
       ...(evidence !== '' ? { evidence } : {}),
     },
   ];
-}
-
-/**
- * 抽出行文本里括号内的数字码（形如 `(2056)`）—— 厂商码的载体。
- *
- * why 只认 3–5 位：厂商码（2056）与 HTTP 状态码（429）都在这个量级；
- *   更长的数字（时间戳、请求 id）不是配额信号。
- */
-function extractParenthesizedCodes(text: string): number[] {
-  const codes: number[] = [];
-  for (const match of text.matchAll(/\((\d{3,5})\)/g)) {
-    const value = Number(match[1]);
-    if (Number.isFinite(value)) codes.push(value);
-  }
-  return codes;
 }
 
 // ============================================================================
