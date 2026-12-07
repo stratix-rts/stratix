@@ -1073,6 +1073,90 @@ describe('全项目总览 state → DTO（task_239_02_01）', () => {
     ]);
   });
 
+  test('排队数与单位五型计数：当前副本带真实值；非当前副本的缓存摘要没有这两项 ⇒ null，不回落成 0（task_223 / S3）', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    }, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const task = (
+      id: string,
+      instanceId: string,
+      characterId: string,
+      status: CharacterTask['status'],
+    ): CharacterTask => ({
+      id,
+      characterId,
+      prompt: id,
+      status,
+      createdAt: 9_999,
+      startedAt: status === 'queued' ? null : 9_999,
+      endedAt: null,
+      output: '',
+      instanceId,
+    });
+    const unit = (
+      id: string,
+      instanceId: string,
+      characterId: string,
+      status: UnitView['status'],
+    ): UnitView => ({
+      id,
+      name: id,
+      status,
+      missionId: null,
+      power: 1,
+      characterId,
+      instanceId,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: false, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      // wsp_b 的单位与任务混在同一份 state 里：不许被算进当前副本 wsp_a
+      units: [
+        unit('unit_a_busy', 'wsp_a', 'ch_a', 'busy'),
+        unit('unit_a_idle', 'wsp_a', 'ch_b', 'idle'),
+        unit('unit_b_busy', 'wsp_b', 'ch_c', 'busy'),
+      ],
+      tasks: [
+        task('a_q_1', 'wsp_a', 'ch_b', 'queued'),
+        task('a_q_2', 'wsp_a', 'ch_b', 'queued'),
+        task('a_r_1', 'wsp_a', 'ch_a', 'running'),
+        task('b_q_1', 'wsp_b', 'ch_c', 'queued'),
+      ],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    const [current, cached, unknown] = syncs[0];
+    // 当前副本：现算 ⇒ 真实排队数（在办 3 条里 queued 的 2 条）与单位五型计数
+    expect(current).toMatchObject({
+      instanceId: 'wsp_a',
+      current: true,
+      activeTaskCount: 3,
+      queuedTaskCount: 2,
+      unitStatusCounts: { idle: 1, executing: 1, failed: 0, completed: 0, offline: 0 },
+    });
+    expect(Object.isFrozen(current.unitStatusCounts)).toBe(true);
+    // 非当前副本且缓存摘要只有旧的四个字段 ⇒ 两项都是 null（未知），不是 0
+    expect(cached).toMatchObject({
+      instanceId: 'wsp_b', current: false, activeTaskCount: 7, queuedTaskCount: null, unitStatusCounts: null,
+    });
+    // 连缓存摘要都没有的副本 ⇒ 同样 null
+    expect(unknown).toMatchObject({
+      instanceId: 'wsp_c', current: false, activeTaskCount: null, queuedTaskCount: null, unitStatusCounts: null,
+    });
+  });
+
   test('已收到的空项目清单原样派生为空数组', () => {
     const syncs: number[] = [];
     const bridge = createWorldBridge({

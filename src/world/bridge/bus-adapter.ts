@@ -52,6 +52,7 @@
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
 import { projectAtlasInstance } from '../../core/project/atlas-projection';
+import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
 import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
 import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
@@ -122,6 +123,17 @@ export interface ProjectOverviewItem {
   readonly archived: boolean;
   readonly active: boolean | null;
   readonly activeTaskCount: number | null;
+  /**
+   * 该副本的「待办 / 排队」任务数（@since task_223 / S3）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.queuedTaskCount`）；非当前副本读的是缓存摘要
+   * `ProjectInstanceOverviewSummary`，它没有这一项 ⇒ **null（未知），不回落成 0**。
+   */
+  readonly queuedTaskCount: number | null;
+  /**
+   * 该副本单位五型各多少个（@since task_223 / S3；键 = idle / executing / failed /
+   * completed / offline）。同上：当前副本现算，非当前副本 ⇒ null（未知）。
+   */
+  readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>> | null;
   readonly hasAnomaly: boolean | null;
   readonly directoryMissing: boolean;
 }
@@ -151,6 +163,8 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
         archived,
         active: summary.active,
         activeTaskCount: summary.activeTaskCount,
+        queuedTaskCount: summary.queuedTaskCount,
+        unitStatusCounts: summary.unitStatusCounts,
         hasAnomaly: summary.hasAnomaly,
         directoryMissing: summary.directoryMissing,
       });
@@ -166,6 +180,9 @@ export function projectOverviewItems(state: WorldState, now = Date.now()): reado
       archived,
       active: summary?.active ?? null,
       activeTaskCount: summary?.activeTaskCount ?? null,
+      // 缓存摘要没有排队数 / 单位五型计数这两项 ⇒ 未知（null）；不拿 0 冒充「已知为零」。
+      queuedTaskCount: null,
+      unitStatusCounts: null,
       hasAnomaly: summary?.hasAnomaly ?? (directoryMissing ? true : null),
       directoryMissing,
     });

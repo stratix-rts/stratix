@@ -14,7 +14,7 @@ import type {
   UnitView,
 } from '../types';
 
-import { countActiveTasks, instanceDisplayName } from './instance-display';
+import { countActiveTasks, countQueuedTasks, instanceDisplayName } from './instance-display';
 
 /** 「最近活动」窗口：有未终结任务，或窗口内有任务/会话活动，即为活跃。 */
 export const ATLAS_ACTIVITY_WINDOW_MS = 10 * 60 * 1000;
@@ -27,6 +27,14 @@ export interface AtlasUnitSummary {
   readonly name: string;
   readonly status: AtlasUnitStatus;
   readonly statusColor: AtlasUnitStatusColor;
+  /**
+   * 该单位**自己**的排队（待办）任务数（@since task_223 / S3）。
+   * 来源：{@link summarizeAtlasUnits} 入参 `tasks`（CharacterTask 表）里
+   *   `task.characterId === unit.characterId` 且 `status === 'queued'` 的条数；
+   *   别的角色的任务一条也不算到它头上。单位没有 characterId（未归属）⇒ **0** ——
+   *   未归属单位不认领任何任务，这是「确实为零」，不是未知。
+   */
+  readonly queuedTaskCount: number;
 }
 
 export interface AtlasAnomalyFlags {
@@ -45,6 +53,24 @@ export interface AtlasInstanceSummary {
   readonly archived: boolean;
   readonly units: readonly AtlasUnitSummary[];
   readonly activeTaskCount: number;
+  /**
+   * 该副本的「待办 / 排队」任务数（@since task_223 / S3）。
+   * 来源：`AtlasInstanceEntities.tasks`（调用方已按副本 scope 过滤后喂进来的 CharacterTask 表）
+   *   里 `status === 'queued'` 的条数，口径 = {@link countQueuedTasks}（只数相态，不判归属）。
+   *   与 activeTaskCount 同源切分：activeTaskCount = queued + running + awaiting_approval，
+   *   本字段只是其中 queued 那一相。
+   * 缺省不编造：实体没读到（数据源失败 ⇒ 调用方给空表）时就是 0，不猜一个非零数；
+   *   那种情况看 `anomalies.serviceError`。
+   */
+  readonly queuedTaskCount: number;
+  /**
+   * 该副本单位五型各多少个（@since task_223 / S3）。键恰为 {@link AtlasUnitStatus} 的五型
+   *   （idle / executing / failed / completed / offline），五个值之和恒等于 `units.length`。
+   * 来源：对 `units`（{@link summarizeAtlasUnits} 的结果）逐条按已判好的 `status` 数出来
+   *   （{@link countAtlasUnitStatuses}）—— **不另写一套状态判定**。
+   * 缺省不编造：没有单位 / 实体没读到 ⇒ 五个 0。
+   */
+  readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>>;
   /** 当前最新在办任务；Atlas 双击后用它高亮真实任务地块。无在办任务为 null。 */
   readonly currentTaskId: string | null;
   readonly unreadNotificationCount: number;
@@ -151,6 +177,12 @@ function normalizeUnreadCount(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+/** 该单位自己的排队任务数（task_223 / S3）：未归属单位（没有 characterId）不认领任何任务 ⇒ 0。 */
+function countUnitQueuedTasks(unit: UnitView, tasks: readonly CharacterTask[]): number {
+  if (!unit.characterId) return 0;
+  return countQueuedTasks(tasks.filter((task) => task.characterId === unit.characterId));
+}
+
 /**
  * 单位摘要的唯一派生口。项目格与 Atlas 的「待分配」区共用这一份五色口径，
  * 避免 HUD 为未归属单位另抄一套状态规则。
@@ -167,15 +199,40 @@ export function summarizeAtlasUnits(
         name: unit.name,
         status,
         statusColor: UNIT_COLORS[status],
+        queuedTaskCount: countUnitQueuedTasks(unit, tasks),
       });
     })
   );
+}
+
+/**
+ * 把单位摘要按五型数一遍（task_223 / S3）—— `AtlasInstanceSummary.unitStatusCounts` 的唯一出处。
+ *
+ * 只认每条摘要上**已经判好**的 `status`（判定在 summarizeAtlasUnits / resolveAtlasUnitStatus）：
+ * 这里不做任何状态判定，五型口径不会出现第二份。
+ * 结果是冻结的普通对象，键恰为五型；五个值之和恒等于入参条数。
+ */
+export function countAtlasUnitStatuses(
+  units: readonly AtlasUnitSummary[]
+): Readonly<Record<AtlasUnitStatus, number>> {
+  const counts: Record<AtlasUnitStatus, number> = {
+    idle: 0,
+    executing: 0,
+    failed: 0,
+    completed: 0,
+    offline: 0,
+  };
+  for (const unit of units) {
+    counts[unit.status] += 1;
+  }
+  return Object.freeze(counts);
 }
 
 /** 生成一个 Instance 的冻结摘要；不修改输入，也不读写任何 store。 */
 export function projectAtlasInstance(input: AtlasInstanceProjectionInput): AtlasInstanceSummary {
   const { instance, entities } = input;
   const activeTaskCount = countActiveTasks(entities.tasks);
+  const queuedTaskCount = countQueuedTasks(entities.tasks);
   const lastActivityAt = latestActivityAt(entities);
   const active =
     activeTaskCount > 0 ||
@@ -199,6 +256,8 @@ export function projectAtlasInstance(input: AtlasInstanceProjectionInput): Atlas
     archived: instance.archived,
     units,
     activeTaskCount,
+    queuedTaskCount,
+    unitStatusCounts: countAtlasUnitStatuses(units),
     currentTaskId: currentTask(entities)?.id ?? null,
     unreadNotificationCount: normalizeUnreadCount(input.unreadNotificationCount),
     active,

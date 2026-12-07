@@ -1,9 +1,12 @@
 import {
   ATLAS_ACTIVITY_WINDOW_MS,
   buildAtlasProjection,
+  countAtlasUnitStatuses,
   projectAtlasInstance,
+  summarizeAtlasUnits,
   type AtlasInstanceProjectionInput,
 } from '../project/atlas-projection';
+import { countActiveTasks, countQueuedTasks } from '../project/instance-display';
 import type {
   CharacterTask,
   ProjectInstanceView,
@@ -219,5 +222,122 @@ describe('Atlas 实例只读投影（task_170）', () => {
       ['completed', 'blue'],
       ['offline', 'dark'],
     ]);
+  });
+});
+
+describe('Atlas 投影扩字段：排队数与单位五型计数（task_223 / S3）', () => {
+  const queued = (id: string, characterId: string): CharacterTask =>
+    task({ id, characterId, status: 'queued', startedAt: null, endedAt: null });
+
+  /** 同一份任务集：queued ×2 + running ×1 + awaiting_approval ×1 + completed ×1。 */
+  function mixedTasks(): CharacterTask[] {
+    return [
+      queued('q_1', 'ch_a'),
+      queued('q_2', 'ch_b'),
+      task({ id: 'r_1', status: 'running', endedAt: null }),
+      task({ id: 'a_1', status: 'awaiting_approval', endedAt: null }),
+      task({ id: 'c_1', status: 'completed' }),
+    ];
+  }
+
+  it('countQueuedTasks 只数 queued：queued ×2 + running + awaiting_approval + completed ⇒ 2；空数组 ⇒ 0', () => {
+    expect(countQueuedTasks(mixedTasks())).toBe(2);
+    expect(countQueuedTasks([])).toBe(0);
+    // 终态的 failed / cancelled 同样不算待办
+    expect(
+      countQueuedTasks([task({ id: 'f_1', status: 'failed' }), task({ id: 'x_1', status: 'cancelled' })])
+    ).toBe(0);
+  });
+
+  it('projectAtlasInstance：同一份任务集 ⇒ activeTaskCount 4（三相之和）、queuedTaskCount 2（其中 queued 那一相）', () => {
+    const summary = projectAtlasInstance(
+      input({ entities: { units: [], tasks: mixedTasks(), sessions: [] } })
+    );
+
+    expect(summary.activeTaskCount).toBe(4);
+    expect(summary.queuedTaskCount).toBe(2);
+  });
+
+  it('单位摘要只数自己的 queued：甲 1 条 queued + 1 条 running ⇒ 1 且 executing；乙没任务 ⇒ 0；未归属单位 ⇒ 0', () => {
+    const summary = projectAtlasInstance(
+      input({
+        entities: {
+          units: [
+            unit({ id: 'unit_ch_a', characterId: 'ch_a', name: '甲' }),
+            unit({ id: 'unit_ch_b', characterId: 'ch_b', name: '乙' }),
+            unit({ id: 'unit_unassigned', characterId: null, name: '待分配' }),
+          ],
+          tasks: [
+            queued('a_queued', 'ch_a'),
+            task({ id: 'a_running', characterId: 'ch_a', status: 'running', endedAt: null }),
+            // 没有单位的角色也排着一条：它不许被认领到任何单位头上
+            queued('nobody_queued', 'ch_nobody'),
+          ],
+          sessions: [],
+        },
+      })
+    );
+
+    expect(summary.units.map(({ id, status, queuedTaskCount }) => [id, status, queuedTaskCount])).toEqual([
+      ['unit_ch_a', 'executing', 1],
+      ['unit_ch_b', 'idle', 0],
+      ['unit_unassigned', 'idle', 0],
+    ]);
+    // 副本级只数相态：甲的 1 条 + 无单位角色的 1 条
+    expect(summary.queuedTaskCount).toBe(2);
+    expect(Object.isFrozen(summary.units[0])).toBe(true);
+  });
+
+  it('summarizeAtlasUnits：characterId 为 null / 缺省的未归属单位都不认领排队任务', () => {
+    const [nullId, absentId] = summarizeAtlasUnits(
+      [unit({ id: 'null_id', characterId: null }), unit({ id: 'absent_id', characterId: undefined })],
+      [queued('q_1', 'ch_a')]
+    );
+
+    expect(nullId).toMatchObject({ status: 'idle', statusColor: 'gray', queuedTaskCount: 0 });
+    expect(absentId).toMatchObject({ status: 'idle', statusColor: 'gray', queuedTaskCount: 0 });
+  });
+
+  it('unitStatusCounts：五个单位覆盖五型 ⇒ 各 1、和 = 5；空单位 ⇒ 五个 0；结果冻结', () => {
+    const five = projectAtlasInstance(
+      input({
+        entities: {
+          units: [
+            unit({ id: 'idle', characterId: 'idle' }),
+            unit({ id: 'running', characterId: 'running', status: 'busy' }),
+            unit({ id: 'failed', characterId: 'failed', status: 'error' }),
+            unit({ id: 'completed', characterId: 'completed' }),
+            unit({ id: 'offline', characterId: 'offline', status: 'busy', online: false }),
+          ],
+          tasks: [
+            task({ id: 'failed-task', characterId: 'failed', status: 'failed' }),
+            task({ id: 'completed-task', characterId: 'completed', status: 'completed' }),
+          ],
+          sessions: [],
+        },
+      })
+    );
+
+    expect(five.unitStatusCounts).toEqual({ idle: 1, executing: 1, failed: 1, completed: 1, offline: 1 });
+    // 键恰为五型，不多不少
+    expect(Object.keys(five.unitStatusCounts).sort()).toEqual([
+      'completed', 'executing', 'failed', 'idle', 'offline',
+    ]);
+    expect(Object.values(five.unitStatusCounts).reduce((sum, value) => sum + value, 0)).toBe(five.units.length);
+    expect(Object.isFrozen(five.unitStatusCounts)).toBe(true);
+
+    const empty = projectAtlasInstance(input());
+    expect(empty.unitStatusCounts).toEqual({ idle: 0, executing: 0, failed: 0, completed: 0, offline: 0 });
+    expect(Object.values(empty.unitStatusCounts).reduce((sum, value) => sum + value, 0)).toBe(0);
+
+    // 同型多个要累加（不是只记「有没有」）；只认摘要上已判好的 status
+    const weighted = countAtlasUnitStatuses([
+      { id: 'i1', name: 'i1', status: 'idle', statusColor: 'gray', queuedTaskCount: 0 },
+      { id: 'i2', name: 'i2', status: 'idle', statusColor: 'gray', queuedTaskCount: 2 },
+      { id: 'e1', name: 'e1', status: 'executing', statusColor: 'green', queuedTaskCount: 0 },
+    ]);
+    expect(weighted).toEqual({ idle: 2, executing: 1, failed: 0, completed: 0, offline: 0 });
+    expect(Object.isFrozen(weighted)).toBe(true);
+    expect(countAtlasUnitStatuses([])).toEqual({ idle: 0, executing: 0, failed: 0, completed: 0, offline: 0 });
   });
 });
