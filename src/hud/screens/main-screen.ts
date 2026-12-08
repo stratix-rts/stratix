@@ -55,7 +55,7 @@ import type { ReplayController } from '../components/replay/replay-controller';
 //   + 遮挡控制器（弹窗开着 → 四角常驻件降对比禁点）。
 import { mountModalShell, type OcclusionController } from '../layers/occlusion';
 // 宿主动作登记口（@since v3.9，task_150）：⌘K 面板要能叫到本屏的私有能力
-//   （示例会话 / 日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
+//   （日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
 //   走这张动作表登记；注销随本屏卸载（全局单例 —— 留着会变成「永远可用但点了没反应」的幽灵）。
 import { registerAppAction } from '../lib/app-actions';
 import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
@@ -379,17 +379,11 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       });
       sessionPanelEl = panelMounts.sessionPanelEl;
 
-      // 宿主动作登记（@since v3.9，task_150）：⌘K 面板的三条本屏私有能力。
-      //   · 示例会话 → 会话面板的公开方法；
+      // 宿主动作登记（@since v3.9，task_150）：⌘K 面板的两条本屏私有能力。
       //   · 日志抽屉 → 抽屉的公开方法（折叠中才展开 —— 命令说的是「打开」）；
       //   · 态势屏   → 展开右栏区块并滚到它（默认收起后，只 scroll 会打开一个不可见目标）。
       // why 演示模式不登记日志抽屉：演示时它压根没挂 —— 没挂的动作就是死按钮（灰态 + 原因）。
       const unregisterAppActions: Array<() => void> = [];
-      if (sessionPanelEl) {
-        unregisterAppActions.push(registerAppAction('toggle-demo-session', () => {
-          sessionPanelEl?.toggleDemo();
-        }));
-      }
       if (panelMounts.drawerEl) {
         const drawerEl = panelMounts.drawerEl;
         unregisterAppActions.push(registerAppAction('toggle-log-drawer', () => {

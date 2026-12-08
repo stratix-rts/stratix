@@ -6,7 +6,7 @@
  * ============ 为什么要有这一份（此前是三份真相）============
  *   改造前：① 底栏命令行的五条 CLI 词表在 panels/command-registry.ts；
  *           ② 命令面板的九条按钮目录在 panels/command-catalog.ts；
- *           ③ 各面板把动作藏在按钮里（顶栏 ⋯ 菜单 / 会话面板示例会话 / 日志抽屉…）。
+ *           ③ 各面板把动作藏在按钮里（顶栏 ⋯ 菜单 / 日志抽屉 / 态势屏…）。
  *   三份真相的后果是「同一个动作两处入口、别名对不上、可用性判据各写一份」。
  *   ⌘K 面板要求**一个动作一处定义**：面板与 composer 都从这里读。
  *
@@ -302,14 +302,6 @@ export const APP_COMMANDS: readonly AppCommandSpec[] = Object.freeze([
     aliases: ['聊天', 'chat'],
     group: 'character',
     action: { kind: 'dispatch', command: { type: 'ui.navigate', screen: 'chat' } },
-  },
-  {
-    id: 'session.demo',
-    title: '示例会话',
-    aliases: ['示例', '演示会话', 'demo'],
-    group: 'character',
-    unavailable: () => appActionUnavailable('toggle-demo-session'),
-    action: { kind: 'app-action', id: 'toggle-demo-session' },
   },
 
   // —— 视图组 ——

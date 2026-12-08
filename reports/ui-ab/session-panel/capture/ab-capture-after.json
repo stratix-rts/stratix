@@ -1,0 +1,1142 @@
+{
+  "capturedAt": "2026-12-08T12:26:14.460Z",
+  "label": "after",
+  "base": "http://127.0.0.1:7813",
+  "scriptVersion": "r2 (long = 历史抽屉，按 data-session 定位；demo = 对照镜头)",
+  "longSession": "session_peer_long",
+  "lenses": {
+    "wide": {
+      "width": 1440,
+      "height": 900,
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 1440,
+            "clientWidth": 1440
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 1440,
+            "clientWidth": 1440
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": {
+            "scrollWidth": 332,
+            "clientWidth": 332,
+            "session": "session_peer_long",
+            "title": null
+          },
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            },
+            {
+              "path": " span.drawer-title",
+              "scrollWidth": 402,
+              "clientWidth": 270,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：互聊：阿尔法 × 布拉沃 —— 门禁契约与失败重跑策略的…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接",
+            "关闭",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉"
+          ],
+          "expandedRowSessions": [
+            "session_peer_long"
+          ],
+          "rowCount": 6,
+          "entryCount": 40,
+          "demoMessageCount": 0,
+          "mode": "drawer",
+          "entriesReady": true
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 1440,
+            "clientWidth": 1440
+          },
+          "rows": null,
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "展开"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 0,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "demo": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 1440,
+            "clientWidth": 1440
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0,
+          "mode": "none",
+          "demoReady": false
+        }
+      },
+      "errors": []
+    },
+    "mid": {
+      "width": 1000,
+      "height": 900,
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "body": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "document": {
+            "scrollWidth": 1000,
+            "clientWidth": 1000
+          },
+          "rows": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 188,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "body": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "document": {
+            "scrollWidth": 1000,
+            "clientWidth": 1000
+          },
+          "rows": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "drawer": {
+            "scrollWidth": 272,
+            "clientWidth": 272,
+            "session": "session_peer_long",
+            "title": null
+          },
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 188,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            },
+            {
+              "path": " span.drawer-title",
+              "scrollWidth": 402,
+              "clientWidth": 210,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：互聊：阿尔法 × 布拉沃 —— 门禁契约与失败重跑策略的…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接",
+            "关闭",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉"
+          ],
+          "expandedRowSessions": [
+            "session_peer_long"
+          ],
+          "rowCount": 6,
+          "entryCount": 40,
+          "demoMessageCount": 0,
+          "mode": "drawer",
+          "entriesReady": true
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "document": {
+            "scrollWidth": 1000,
+            "clientWidth": 1000
+          },
+          "rows": null,
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "展开"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 0,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "demo": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "body": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "document": {
+            "scrollWidth": 1000,
+            "clientWidth": 1000
+          },
+          "rows": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 188,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0,
+          "mode": "none",
+          "demoReady": false
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "width": 640,
+      "height": 1200,
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "document": {
+            "scrollWidth": 640,
+            "clientWidth": 640
+          },
+          "rows": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "document": {
+            "scrollWidth": 640,
+            "clientWidth": 640
+          },
+          "rows": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "drawer": {
+            "scrollWidth": 612,
+            "clientWidth": 612,
+            "session": "session_peer_long",
+            "title": null
+          },
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接",
+            "关闭",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉"
+          ],
+          "expandedRowSessions": [
+            "session_peer_long"
+          ],
+          "rowCount": 6,
+          "entryCount": 40,
+          "demoMessageCount": 0,
+          "mode": "drawer",
+          "entriesReady": true
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "document": {
+            "scrollWidth": 640,
+            "clientWidth": 640
+          },
+          "rows": null,
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "展开"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 0,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "demo": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "document": {
+            "scrollWidth": 640,
+            "clientWidth": 640
+          },
+          "rows": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0,
+          "mode": "none",
+          "demoReady": false
+        }
+      },
+      "errors": []
+    },
+    "tight": {
+      "width": 360,
+      "height": 900,
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 360,
+            "clientWidth": 360
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 360,
+            "clientWidth": 360
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": {
+            "scrollWidth": 332,
+            "clientWidth": 332,
+            "session": "session_peer_long",
+            "title": null
+          },
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            },
+            {
+              "path": " span.drawer-title",
+              "scrollWidth": 402,
+              "clientWidth": 270,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：互聊：阿尔法 × 布拉沃 —— 门禁契约与失败重跑策略的…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接",
+            "关闭",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉",
+            "从这里分叉"
+          ],
+          "expandedRowSessions": [
+            "session_peer_long"
+          ],
+          "rowCount": 6,
+          "entryCount": 40,
+          "demoMessageCount": 0,
+          "mode": "drawer",
+          "entriesReady": true
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 360,
+            "clientWidth": 360
+          },
+          "rows": null,
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "展开"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 0,
+          "entryCount": 0,
+          "demoMessageCount": 0
+        },
+        "demo": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "document": {
+            "scrollWidth": 360,
+            "clientWidth": 360
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "drawer": null,
+          "demoBlock": null,
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "kind": "clipped",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "realOverflowMax": 0,
+          "hasDemoChip": false,
+          "chipLabels": [
+            "收起",
+            "全部",
+            "聊天",
+            "互聊",
+            "任务",
+            "编队",
+            "连接"
+          ],
+          "expandedRowSessions": [],
+          "rowCount": 6,
+          "entryCount": 0,
+          "demoMessageCount": 0,
+          "mode": "none",
+          "demoReady": false
+        }
+      },
+      "errors": []
+    }
+  }
+}
