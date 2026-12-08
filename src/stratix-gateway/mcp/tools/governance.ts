@@ -45,14 +45,25 @@ function missionItem(mission: MissionView) {
   };
 }
 
+/**
+ * 就绪队列里可确认的条目：**已拆解的父任务（带 decomposition 审计记录）不列**（task_1796772010500_5）——
+ * 它的活已经分给子任务，自己只做聚合验收；要推进的是它的 pending 子任务。
+ * why 只过滤清单、不动计数：in_progress 数的是 confirmed / running，与 pending 清单无关；
+ * wip 已满时队列本来就为空，过滤不改变「在制已满」的如实读数。
+ */
+function confirmableReady(queue: MissionQueue): readonly MissionView[] {
+  return queue.ready.filter((mission) => !mission.decomposition);
+}
+
 function readyData(queue: MissionQueue) {
+  const items = confirmableReady(queue);
   return {
     instance_id: queue.instanceId,
     in_progress: queue.inProgress,
     wip_limit: queue.limit,
     capacity_available: Math.max(0, queue.limit - queue.inProgress),
-    returned: queue.ready.length,
-    items: queue.ready.map(missionItem),
+    returned: items.length,
+    items: items.map(missionItem),
   };
 }
 
@@ -66,6 +77,7 @@ export const missionReadyTool: ToolSpec = {
     '何时用：选择下一条应确认的 pending mission，或确认当前在制是否已满。',
     '何时不用：查单条任务详情用 stratix_mission_status；查项目完整进度用 stratix_copilot_status。',
     '边界：只读且按 instance_id 隔离；只返回依赖已满足的 pending，按 P0→P3、createdAt、id 稳定排序。',
+    '已拆解的父任务（带 decomposition 记录）不在队列里 —— 它的活已分给子任务，自己只做聚合验收；要确认开工的是它的 pending 子任务（用 stratix_mission_status 读 children）。',
     'wip_limit 缺省 2，可为 0..100；在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
     '错误：invalid_arguments / internal_error。',
   ].join('\n'),
@@ -226,6 +238,7 @@ export const copilotStatusTool: ToolSpec = {
     '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
+    'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '需求门：requirement_gates 段列出还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门不列出，数量记在 omitted_terminal；本进程没有账本时如实报 not_available，不表示没有门。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
@@ -259,7 +272,7 @@ export const copilotStatusTool: ToolSpec = {
       ok: true,
       data: {
         instance_id: instanceId,
-        ready: { count: queue.ready.length, items: queue.ready.map(missionItem) },
+        ready: { count: confirmableReady(queue).length, items: confirmableReady(queue).map(missionItem) },
         running: { count: running.length, items: running.map(missionItem) },
         blocked: {
           count: queue.blocked.length,

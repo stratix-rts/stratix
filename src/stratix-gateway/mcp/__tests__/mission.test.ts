@@ -1579,6 +1579,96 @@ describe('stratix_mission_decompose', () => {
     expect(missions.find((mission) => mission.id === childB.mission_id)?.phase).toBe('cancelled');
     expect(missions.find((mission) => mission.id === childA.mission_id)?.phase).toBe('running');
   });
+
+  it('children 不带 units ⇒ 继承父任务 units 并落 pending；载荷里没有 unitIds 键；没带依赖的子任务 confirm 可开工', async () => {
+    const host = makeHost();
+    const parent = await callCreate(host, {
+      title: '带单位的父任务',
+      units: ['unit_kimi'],
+      auto_confirm: false,
+    });
+    expect(parent.phase).toBe('pending');
+
+    const dispatched: HudCommand[] = [];
+    const countingHost = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+
+    const data = await callDecompose(countingHost, {
+      mission_id: parent.mission_id,
+      children: [
+        okChild('a', { depends_on_keys: ['b'] }),
+        okChild('b'),
+        okChild('c', { units: [] }),
+      ],
+    });
+
+    // 载荷：没传 units 的条目**没有 unitIds 键**（core 据「键不在」继承父任务 units）；显式 [] 原样是空数组。
+    expect(dispatched[0]).toMatchObject({ type: 'mission.decompose' });
+    const specs = (dispatched[0] as Extract<HudCommand, { type: 'mission.decompose' }>).specs;
+    expect('unitIds' in specs[0]).toBe(false);
+    expect('unitIds' in specs[1]).toBe(false);
+    expect(specs[2].unitIds).toEqual([]);
+
+    // 回执：每个子任务的 phase 与 units 如实带出
+    expect(data.dropped_units).toBe(0);
+    expect(data.children.map((child) => [child.key, child.phase, child.unit_ids])).toEqual([
+      ['a', 'pending', ['unit_kimi']],
+      ['b', 'pending', ['unit_kimi']],
+      ['c', 'draft', []],
+    ]);
+    // 单位占用不被子任务抢走：仍挂父任务
+    expect(store.getState().units.find((unit) => unit.id === 'unit_kimi')?.missionId).toBe(
+      parent.mission_id
+    );
+
+    // 没带依赖的子任务 b：confirm 直接开工（此前经 MCP 拆出来的是 draft，confirm 被拒、又无处指派）
+    const confirmB = await missionConfirmTool.handler(
+      { mission_id: data.children[1].mission_id },
+      host
+    );
+    expect(
+      (confirmB.structuredContent as { data: { phase: string; confirmed: boolean } }).data
+    ).toMatchObject({ phase: 'running', confirmed: true });
+    // 带依赖的 a：前置 b 还在跑（未终态）⇒ 仍停在 pending（依赖守门照旧）
+    const blockedA = await missionConfirmTool.handler(
+      { mission_id: data.children[0].mission_id },
+      host
+    );
+    expect(
+      (blockedA.structuredContent as { data: { phase: string; confirmed: boolean } }).data
+    ).toMatchObject({ phase: 'pending', confirmed: false });
+  });
+
+  it('父任务的单位在拆解前离线 ⇒ 没传 units 的子任务继承时被剔掉，dropped_units 按继承名单报数', async () => {
+    const host = makeHost();
+    const parent = await callCreate(host, {
+      title: '名单会过期的父任务',
+      units: ['unit_kimi', 'unit_codex'],
+      auto_confirm: false,
+    });
+    // unit_codex 在拆解前离线（父任务名单里还留着它）
+    store.setState((state) => ({
+      ...state,
+      units: state.units.filter((unit) => unit.id !== 'unit_codex'),
+    }));
+
+    const data = await callDecompose(host, {
+      mission_id: parent.mission_id,
+      children: [okChild('a'), okChild('b')],
+    });
+
+    expect(data.children.map((child) => [child.phase, child.unit_ids])).toEqual([
+      ['pending', ['unit_kimi']],
+      ['pending', ['unit_kimi']],
+    ]);
+    // 两条子任务各继承到 1 个已不存在的单位 ⇒ 与 core 播报的 dropped 同数
+    expect(data.dropped_units).toBe(2);
+  });
 });
 
 /**
