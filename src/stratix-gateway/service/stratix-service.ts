@@ -74,7 +74,8 @@
  * @since v3.40（task_077 / service-split A1）；v3.41（task_078 / service-split A2）追加执行环接线；
  *        v3.42（task_079 / service-split A3）追加存储端口接线；
  *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线；
- *        mission_1796617749310_16 R2 追加需求门接线（任务收尾解析裁定 + 关单守门端口）。
+ *        mission_1796617749310_16 R2 追加需求门接线（任务收尾解析裁定 + 关单守门端口）；
+ *        mission_1796737326195_6 S2 追加改绑 / 解绑（updateModel）写穿（角色级模型绑定改完即落库）。
  */
 
 import { characterViewToRecord } from '../../app/services/persistence/character-record';
@@ -341,6 +342,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   //   （instance-loader 整份替换）/ 重启（快照防抖窗口）就把建档 / 改名 / 人设 / 外观 / 开关丢了。
   // 本层给五条写命令各接一次**同步**写穿：调 base → core 裁决通过（result.ok）→ 把那**一个**
   //   角色翻译成记录 → storage.upsertCharacters([record])。命令返回时库已落，不依赖防抖窗口。
+  // 第六条：`updateModel`（改绑 / 解绑，@since schema v18 / mission_1796737326195_6 S2）——
+  //   专用服务拓扑里 characters 表没有别的写入点，不写穿 ⇒ 改完一重启就回到旧绑定。
   //
   // ★ 多副本不串写的关键：**每次只 upsert 那一个角色 id**，绝不做全量回写
   //   （别的副本的行碰不到；库侧 `instance_id` 冲突走 COALESCE 不清原值）。
@@ -408,6 +411,14 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         },
         updateContextEnabled: (characterId, enabled) => {
           const result = characterBase.updateContextEnabled(characterId, enabled);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        // 改绑 / 解绑（@since schema v18 / mission_1796737326195_6 S2）：与上面五条同一口径 ——
+        //   core 裁决通过（result.ok）才落库；被拒（角色不在档 / 标识形状非法）时 result.ok 为 false，
+        //   writeThroughCharacter 一行都不落。解绑：视图 model 为显式 null ⇒ 记录不带 model 键 ⇒ 行落 NULL。
+        updateModel: (characterId, model) => {
+          const result = characterBase.updateModel(characterId, model);
           writeThroughCharacter(result, characterId);
           return result;
         },

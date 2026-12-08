@@ -4,7 +4,9 @@
  *     ① boot 后组合根已接通（runtime 在跑、store 就是给的那一份）；
  *     ② 世界态恢复把库里的角色档案变成 store 里的**角色 + 战场单位**（units 不再恒为 0）；
  *     ③ MCP 数据面与 service 同 store（同一个世界态，不另起一份）；
- *     ④ stop 之后命令不再落地（订阅退干净）+ 恢复幂等（重复恢复不产生重复单位）。
+ *     ④ stop 之后命令不再落地（订阅退干净）+ 恢复幂等（重复恢复不产生重复单位）；
+ *   ⑤ 重启往返（schema v18 / mission_1796737326195_6 S2）：角色带 model ⇒ stop 落盘 ⇒ 新 store 重启后
+ *     绑定还在，且开机回写没有把库里的 model 清成 NULL。
  * 输入：无（自足单测；真 SQLite 文件库建在临时目录里，跑完删掉）。
  * 输出：断言失败即红。
  * 禁止事项：
@@ -20,6 +22,7 @@ import { execFileSync } from 'child_process';
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import {
   ensureGameSaveTables,
+  loadCharacters,
   upsertCharacters,
   type PersistedCharacterRecord,
   type SqliteDatabaseLike,
@@ -31,9 +34,13 @@ import { destroyDatabase, initializeDatabase } from '../../../stratix-database';
 import { createNodeEvalOptimizeLoopStore } from '../../../app/services/persistence/eval-optimize-loop-store-node';
 
 import { bootStratixService } from '../boot';
+import { readWorldSnapshotFile } from '../world-persist';
 
-/** 一条角色档案（字段与 PersistedCharacterRecord 一一对应）。 */
-function characterRecord(id: string, name: string): PersistedCharacterRecord {
+/**
+ * 一条角色档案（字段与 PersistedCharacterRecord 一一对应）。
+ * model 可选（schema v18）：给了才带键，缺省 = 未绑定（行落 NULL）。
+ */
+function characterRecord(id: string, name: string, model?: string): PersistedCharacterRecord {
   return {
     id,
     name,
@@ -47,6 +54,7 @@ function characterRecord(id: string, name: string): PersistedCharacterRecord {
     externalSessionId: null,
     contextEnabled: true,
     createdAt: 1,
+    ...(model ? { model } : {}),
   };
 }
 
@@ -95,6 +103,46 @@ describe('service 进程启动接线（bootStratixService）', () => {
     expect(state.units.some((unit) => unit.characterId === 'char-boot-1')).toBe(true);
 
     booted.stop();
+  });
+
+  it('重启往返（schema v18 / S2）：角色带 model ⇒ stop 落盘 ⇒ 新 store 重启后绑定还在，开机回写没清库', () => {
+    const snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-service-boot-model-'));
+    const snapshotPath = path.join(snapshotDir, 'world-snapshot.json');
+    const characterId = 'char-boot-model';
+    const model = 'newapi/qwen4-35b-a3b';
+    try {
+      // 快照文件尚不存在：第一次开机只能从库里恢复（库行带 model）。
+      expect(fs.existsSync(snapshotPath)).toBe(false);
+      upsertCharacters(db, [characterRecord(characterId, '重启绑定角色', model)]);
+      expect(loadCharacters(db).find((row) => row.id === characterId)?.model).toBe(model);
+
+      // ---- 第一次开机：角色从库恢复进 store；stop 时 persister 落最后一次盘 ----
+      const firstStore = createStore();
+      const first = bootStratixService({ store: firstStore, db, snapshotPath, detectAgents: false });
+      expect(first.snapshot.characters).toBe(0);
+      expect(first.restore.characters).toBeGreaterThanOrEqual(1);
+      expect(firstStore.getState().characters.find((character) => character.id === characterId)?.model).toBe(model);
+      expect(first.persister).not.toBeNull();
+      first.stop();
+
+      // 快照文件里的角色记录带 model。
+      expect(fs.existsSync(snapshotPath)).toBe(true);
+      const onDisk = readWorldSnapshotFile(snapshotPath);
+      expect(onDisk).not.toBeNull();
+      expect(onDisk!.characters.find((record) => record.id === characterId)).toHaveProperty('model', model);
+
+      // ---- 第二次开机（重启）：新的空 store、同一个 db 与 snapshotPath ----
+      const secondStore = createStore();
+      const second = bootStratixService({ store: secondStore, db, snapshotPath, detectAgents: false });
+      // 快照优先恢复：运行态的绑定还在。
+      expect(second.snapshot.characters).toBeGreaterThanOrEqual(1);
+      expect(secondStore.getState().characters.find((character) => character.id === characterId)?.model).toBe(model);
+      // 开机回写（writeBackRestoredCharacters ⇒ upsertCharacters）没有把库里的 model 清成 NULL。
+      expect(loadCharacters(db).find((row) => row.id === characterId)?.model).toBe(model);
+      second.stop();
+    } finally {
+      fs.rmSync(snapshotDir, { recursive: true, force: true });
+    }
   });
 
   it('恢复幂等：重复恢复不产生重复单位（同一 id 只投影一次）', () => {
