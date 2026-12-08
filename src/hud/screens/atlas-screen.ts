@@ -1,4 +1,10 @@
 /**
+ * @deprecated 已废弃（2026-12-08 起，下线中；owner 2026-12-07 21:53 拍板；Stratix 编组任务 mission_1796687228840_16 / 原 LRA task_226）。
+ *   Atlas 页整个下掉、不留入口：多项目总览由 RTS 画布的总览态（camera overview）承接，
+ *   添加项目 / 归档 / 待分配等管理动作由项目抽屉（src/hud/panels/project-drawer.ts）承接。
+ *   不要往本文件加功能、加字段、改样式；要做改造或负责删除本页的人先读 docs/DEPRECATION-atlas.md
+ *   （为什么废弃 / 下线过程逐条清单与状态 / 给谁看）。本声明保留到本文件被删除为止。
+ *
  * Atlas 展示与交互（task_171 / task_172）。HUD 只消费 core 的只读摘要、经
  * adapter 派 project.enter；目录注册和归档通过注入端口完成。渲染预算只决定
  * 摘要、静态缩略图和实时卡片怎么展示，不改投影，也不参与任务执行。

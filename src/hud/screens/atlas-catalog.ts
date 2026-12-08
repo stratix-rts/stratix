@@ -1,4 +1,8 @@
 /**
+ * @deprecated 所属页面已废弃（2026-12-08 起，下线中）：Atlas 页（src/hud/screens/atlas-screen.ts）整个下掉，
+ *   见 docs/DEPRECATION-atlas.md。本文件是纯视图模型，项目抽屉（src/hud/panels/project-drawer.ts）
+ *   复用 resolveAtlasViewModel —— 在它迁走之前，不要为 Atlas 页新增排序规则或展示字段。
+ *
  * Atlas 全局地图的纯视图模型（task_171 / V0）。
  *
  * 输入是 core 按 Instance 分区的只读摘要，不是合并后的 WorldState。这里只负责
