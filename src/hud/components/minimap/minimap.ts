@@ -1,16 +1,17 @@
 /**
- * 文件职责：**小地图** Web Component（`<strat-minimap>`，task_057；v3.3 视觉升级 task_079）——
+ * 文件职责：**小地图** Web Component（`<strat-minimap>`，task_057；v3.3 视觉升级 task_079；
+ *   2026-12-08「小地图忠实投影当前画布状态与视口」）——
  *   战场缩略图（右下角 200×120）：
- *   岛屿轮廓（纯代码绘制的多边形，「项目 = 岛屿」隐喻）+ 单位状态光点（按状态着色）
- *   + 当前视野白框 + 外框描边 + 「MAP」角标；
+ *   岛屿轮廓（纯代码绘制的多边形，「项目 = 岛屿」隐喻）+ 任务地块 + 任务建筑
+ *   + 单位状态光点（按状态着色，外圈给选中环与任务相位环）+ 当前视野白框 + 外框描边 + 「MAP」角标；
  *   视口矩形（相机事件驱动刷新）；点击单位点 = 选中该单位（unit.select），
  *   点击 / 拖拽任意处 = 相机对中该世界点（camera.center 命令，core 钳制后转发 world 落位）。
  *   **固定展开**（@since v3.5，task_098）：200×120 常驻展开 —— 不折叠、不自动收起。
  *   折叠按钮与折叠记忆（localStorage `stratix.minimap.collapsed`）已整体解除：
  *   任何场景（hover / L3 演出 / 全屏弹窗 / 窄屏）下都保持展开态。
  * 输入：注入的 ports.dispatch（命令出口 —— 组合根喂 adapter.dispatch，组件零 import core/bus）；
- *   setUnits(snapshot) / setViewport(rect)（数据入口 —— 组合根从 WorldState + unit.position /
- *   camera.moved 事件喂；**hud 不 import world**，坐标语义见各口注记）。
+ *   setScene(snapshot)（数据入口 —— 组合根一次喂一帧完整快照：单位 / 任务建筑 / 任务地块 / 视口；
+ *   **hud 不 import world**，坐标语义见各口注记）。
  * 输出：Shadow DOM 画布（fixed 右下角）；点击 → unit.select / camera.center 命令。
  * 禁止事项：
  *   1. import world/、app/、phaser、任何 UI 库 —— 铁律（kind→色用 core/theme 的皮肤登记表，
@@ -27,23 +28,51 @@
  * 点击坐标由 clientX/Y − 画布 rect 换算（jsdom 不实现 offsetX，这条路两边都能跑）。
  *
  * ============ 数据流（组件只认注入口）============
- * 单位：组合根喂 {id, x, y, skinId, online, status} 快照 —— 位置真相在世界（core 契约无坐标），
- *   组合根从 unit.position 事件 + 恢复站位累积，见 main-entry 的接线注；
- * 视口：组合根从 camera.moved（center + zoom）+ 战场容器尺寸换算出世界坐标矩形喂入。
+ * ★ 2026-12-08 起的口径：**一帧一份快照**（setScene）—— 单位、任务建筑、任务地块、视口
+ *   全部来自同一份快照，画出来的永远是同一帧的世界状态（分次喂会画出「半帧」画面）。
+ *   快照的形状与投影纯函数在 minimap-projection.ts（本文件只负责画）。
+ * 单位：组合根喂 {id, x, y, skinId, online, status, selected, phase} ——
+ *   位置真相在世界（core 契约无坐标），组合根从 unit.position 事件累积；
+ *   selected / phase 是主画布已有的状态（选择集 / 任务相位），小地图同口径投影；
+ * 任务地块与建筑：组合根从 world 对账板（MapBoard）取区域 / 建筑几何喂入 ——
+ *   主画布的建筑层吃的是同一块板、同一份输入，小地图投影的是同一份真相；
+ * 视口：组合根从 camera.moved（center + zoom）+ 战场视口尺寸换算出世界坐标矩形喂入
+ *   （视口尺寸变了要按同一份位姿重算 —— 位姿没变时 world 不会重报 camera.moved）。
  *
  * @since v3.33（task_057）；@since v3.3（task_079：尺寸 200×120 / 岛屿轮廓 / 状态光点 /
  *   视野白框 / 外框描边 / MAP 角标）；@since v3.4（task_093：hover 提升亮度 + 过渡，
  *   贴边留边提为常量 MINIMAP_METRICS.cornerMarginPx —— 与事件轨同一口径，
  *   Z3 与 Z4 的「≥40px 间距」才推得出来）；@since v3.5（task_098：**固定展开** ——
- *   折叠按钮 / 折叠记忆 / 折叠态 DOM 全解除，只剩「常驻展开」一条路）。
+ *   折叠按钮 / 折叠记忆 / 折叠态 DOM 全解除，只剩「常驻展开」一条路）；
+ *   @since 2026-12-08（忠实投影：一帧一份快照 + 任务地块 / 任务建筑 / 选中环 / 相位环）。
  */
 
 import { resolveAccent } from '../../../core/theme/skin-registry';
 import { MINIMAP_METRICS, VISUAL_PALETTE } from '../../../core/theme/visual-spec';
 import { WORLD_BOUNDS } from '../../../core/types';
-import type { Bounds, HudCommand, Point, UnitStatus } from '../../../core/types';
+import type { Bounds, HudCommand, Point } from '../../../core/types';
 import { zVar } from '../../theme/layer-tokens';
 import { MOTION_REDUCED_CSS } from '../../theme/motion-tokens';
+
+import {
+  EMPTY_MINIMAP_SCENE,
+  sameMinimapScene,
+  type MinimapBuilding,
+  type MinimapScene,
+  type MinimapTaskPhase,
+  type MinimapUnit,
+} from './minimap-projection';
+
+// 快照的形状与投影纯函数住在 minimap-projection.ts（数据面与渲染面分开）；
+// 这里转出去一份，调用方（组合根 / 单测）仍从本模块取类型。
+export type {
+  MinimapBuilding,
+  MinimapBuildingState,
+  MinimapRegion,
+  MinimapScene,
+  MinimapTaskPhase,
+  MinimapUnit,
+} from './minimap-projection';
 
 export const MINIMAP_TAG = 'strat-minimap';
 
@@ -101,19 +130,12 @@ export interface MinimapPorts {
 }
 
 /**
- * 单位点快照（组合根喂入）。位置是世界坐标（真相经组合根从 unit.position 事件累积）；
- * skinId / online / status 的语义与 UnitView 契约一致（缺省 online = 在线）。
- * status 用于**按状态着色**的光点（v3.3 / task_079）；缺省时退回皮肤徽标色。
+ * 单位点快照（组合根喂入）的形状已移到 minimap-projection.ts（数据面与渲染面分开），
+ * 本模块转出去一份（见文件头的 re-export）—— 调用方仍从 minimimap.ts 取类型即可。
+ *
+ * why 拆开：投影（世界状态 → 快照）是纯函数、可单测；本模块只负责把快照画出来。
+ * 两者混在一个文件里时，「哪些字段是业务语义、哪些是画法」就分不清了。
  */
-export interface MinimapUnit {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly skinId?: string | null;
-  readonly online?: boolean;
-  /** 单位忙闲（idle / busy / offline / error）—— 缺省 = 未知，按皮肤色画。 */
-  readonly status?: UnitStatus;
-}
 
 /** 画布尺寸（纯函数入参，测试可注入任意值）。 */
 export interface MinimapSize {
@@ -200,13 +222,23 @@ function hexToRgba(hex: string, alpha: number): string {
 export interface StratMinimapElement extends HTMLElement {
   /** 命令出口（组合根注入；未注入时交互命令被丢弃 —— 组件仍可被动渲染）。 */
   ports: MinimapPorts | null;
-  /** 单位快照喂入口（组合根从 WorldState + 位置累积喂）。 */
+  /**
+   * **快照喂入口**（组合根一次喂一帧完整快照：单位 / 任务建筑 / 任务地块 / 视口）。
+   * why 只有一个口：分多次喂（先单位后视口）会画出「半帧」画面 —— 白框与光点不在同一帧，
+   *   忠实投影谈不上；一次喂一帧 ⇒ 画出来的永远是同一份世界状态。
+   */
+  setScene(scene: MinimapScene): void;
+  /** 单位快照喂入口（单项便利口：只换单位，其余保持）。 */
   setUnits(units: readonly MinimapUnit[]): void;
-  /** 视口矩形喂入口（世界坐标；null = 未知视口，不画框）。 */
+  /** 视口矩形喂入口（单项便利口：只换视口，其余保持；null = 未知视口，不画框）。 */
   setViewport(rect: Bounds | null): void;
   // —— 观察口（测试 / 调试断言用，不外泄渲染内部态）——
   readonly unitCount: number;
+  readonly buildingCount: number;
+  readonly regionCount: number;
   readonly viewport: Bounds | null;
+  /** 当前快照（只读）。 */
+  readonly scene: MinimapScene;
   /** 重绘计数（测试断言「喂入必重绘」；不跨挂卸清零）。 */
   readonly drawCount: number;
 }
@@ -222,8 +254,8 @@ export function defineStratMinimap(): typeof HTMLElement {
 
   class StratMinimap extends HTMLElement implements StratMinimapElement {
     private _ports: MinimapPorts | null = null;
-    private _units: readonly MinimapUnit[] = [];
-    private _viewport: Bounds | null = null;
+    /** 当前快照（组件唯一的内部状态 —— 它是**渲染缓存**，不是第二份业务真相）。 */
+    private _scene: MinimapScene = EMPTY_MINIMAP_SCENE;
     private _drawCount = 0;
     private _dragging = false;
     private _domBuilt = false;
@@ -232,8 +264,11 @@ export function defineStratMinimap(): typeof HTMLElement {
     get ports(): MinimapPorts | null { return this._ports; }
     set ports(value: MinimapPorts | null) { this._ports = value; }
 
-    get unitCount(): number { return this._units.length; }
-    get viewport(): Bounds | null { return this._viewport; }
+    get unitCount(): number { return this._scene.units.length; }
+    get buildingCount(): number { return this._scene.buildings.length; }
+    get regionCount(): number { return this._scene.regions.length; }
+    get viewport(): Bounds | null { return this._scene.viewport; }
+    get scene(): MinimapScene { return this._scene; }
     get drawCount(): number { return this._drawCount; }
 
     connectedCallback(): void {
@@ -251,14 +286,23 @@ export function defineStratMinimap(): typeof HTMLElement {
       this._dragging = false;
     }
 
-    setUnits(units: readonly MinimapUnit[]): void {
-      this._units = [...units];
+    /**
+     * 喂一帧完整快照。
+     * why 有「没变就不重绘」的闸门：state 通道每次广播都推一份新引用，
+     *   逐次重画 200×120 的画布是白烧 CPU（perf：没变不重绘）。
+     */
+    setScene(scene: MinimapScene): void {
+      if (sameMinimapScene(this._scene, scene)) return;
+      this._scene = scene;
       this.draw();
     }
 
+    setUnits(units: readonly MinimapUnit[]): void {
+      this.setScene({ ...this._scene, units });
+    }
+
     setViewport(rect: Bounds | null): void {
-      this._viewport = rect;
-      this.draw();
+      this.setScene({ ...this._scene, viewport: rect });
     }
 
     // ==========================================================================
@@ -338,7 +382,7 @@ export function defineStratMinimap(): typeof HTMLElement {
       const size = this.canvasSize();
       const at = clampToCanvas(this.eventToCanvasPoint(event), size);
       // 命中单位点 = 选中（规格③：点选）；同一按下也发跳转 —— 点了单位就跳过去看它，RTS 惯例。
-      const hit = hitTestUnit(at, this._units, size);
+      const hit = hitTestUnit(at, this._scene.units, size);
       if (hit !== null) {
         this._ports?.dispatch({ type: 'unit.select', unitIds: [hit], mode: 'set' });
       }
@@ -387,8 +431,12 @@ export function defineStratMinimap(): typeof HTMLElement {
 
       const size = this.canvasSize();
       ctx.clearRect(0, 0, size.width, size.height);
-      // 层次：岛屿（底）→ 视野白框（中）→ 单位光点（顶）→ 外框与角标（最上层装饰）。
+      // 层次：岛屿（底）→ 任务地块 → 任务建筑 → 视野白框（中）→ 单位光点（顶）
+      //   → 外框与角标（最上层装饰）。
+      // why 地块 / 建筑压在视野框之下：白框是「当前视野」的参照物，必须压在内容之上才读得清。
       this.drawIsland(ctx, size);
+      this.drawRegions(ctx, size);
+      this.drawBuildings(ctx, size);
       this.drawViewport(ctx, size);
       this.drawUnits(ctx, size);
       this.drawFrame(ctx, size);
@@ -431,9 +479,60 @@ export function defineStratMinimap(): typeof HTMLElement {
       ctx.stroke();
     }
 
+    /**
+     * 任务地块（= 编组任务 / 区域）：一块描边矩形。
+     * why 要投影：主画布上「活儿摊在哪几片地上」是看得见的（区域底板 + 区域名），
+     *   小地图不给 ⇒ 小地图就答不出「这摊活儿在哪儿」这个最基本的问题。
+     * why 亮了的地块换色：主画布里收工的区域会点亮，小地图同口径（成功色）。
+     */
+    private drawRegions(ctx: CanvasRenderingContext2D, size: MinimapSize): void {
+      const { scale } = fitParams(size);
+      for (const region of this._scene.regions) {
+        const at = worldToMinimap({ x: region.x, y: region.y }, size);
+        const base = region.cleared
+          ? this.token('--srf-visual-success', VISUAL_PALETTE.success)
+          : this.token('--srf-visual-accent', VISUAL_PALETTE.accent);
+        ctx.strokeStyle = hexToRgba(base, MINIMAP_METRICS.regionStrokeAlpha);
+        ctx.lineWidth = MINIMAP_METRICS.regionStrokeWidthPx;
+        ctx.strokeRect(at.x, at.y, region.width * scale, region.height * scale);
+      }
+    }
+
+    /**
+     * 任务建筑（= 角色任务）：一个小方块，按建筑态着色。
+     *   地基（排队中）= 暗灰 / 施工 = 琥珀 / 完工 = 翠绿 / 失败 = 绯红。
+     * why 失败单独给红块：主画布里失败工地给的是红圈提示，小地图缩到 2px 画不出圈，
+     *   只能靠颜色区分（红块 = 这摊活儿砸了）。
+     */
+    private drawBuildings(ctx: CanvasRenderingContext2D, size: MinimapSize): void {
+      const { scale } = fitParams(size);
+      for (const building of this._scene.buildings) {
+        const at = worldToMinimap({ x: building.x, y: building.y }, size);
+        const side = Math.max(
+          MINIMAP_METRICS.buildingMinSizePx,
+          building.size * scale - MINIMAP_METRICS.buildingGapPx
+        );
+        ctx.fillStyle = hexToRgba(this.buildingColor(building), MINIMAP_METRICS.buildingFillAlpha);
+        ctx.fillRect(at.x - side / 2, at.y - side / 2, side, side);
+      }
+    }
+
+    /** 建筑态 → 色（与主画布的建筑三态同语义；失败态压过建筑态）。 */
+    private buildingColor(building: MinimapBuilding): string {
+      if (building.failed) return this.token('--srf-visual-danger', VISUAL_PALETTE.danger);
+      switch (building.state) {
+        case 'building':
+          return this.token('--srf-visual-progress', VISUAL_PALETTE.progress);
+        case 'done':
+          return this.token('--srf-visual-success', VISUAL_PALETTE.success);
+        default:
+          return this.token('--srf-text-disabled', FALLBACK_DISABLED);
+      }
+    }
+
     /** 视口矩形（世界坐标）：半透明填充 + **白框** —— 相机在哪、看多大，一眼可读。 */
     private drawViewport(ctx: CanvasRenderingContext2D, size: MinimapSize): void {
-      const rect = this._viewport;
+      const rect = this._scene.viewport;
       if (!rect) return;
       const { scale } = fitParams(size);
       const at = worldToMinimap({ x: rect.x, y: rect.y }, size);
@@ -447,14 +546,50 @@ export function defineStratMinimap(): typeof HTMLElement {
     /**
      * 单位光点：**按状态着色**（v3.3 / task_079）—— 忙 / 错 / 离线一眼可辨；
      * 离线灰显（054 同语义）；状态未知时退回皮肤徽标色（core/theme 登记表）。
+     * 外围两圈（2026-12-08「忠实投影」补）：选中环 + 任务相位环 ——
+     *   主画布上被选中的单位有选中环、干活中的单位头顶有相位徽标；
+     *   小地图不给这两样 ⇒ 用户在小地图上点选时看不到自己选中了谁、也看不出谁在忙哪一单。
+     * why 环用描边、光点用填充：填充的顺序断言（光点色）不能被环打乱。
      */
     private drawUnits(ctx: CanvasRenderingContext2D, size: MinimapSize): void {
-      for (const unit of this._units) {
+      for (const unit of this._scene.units) {
         const at = worldToMinimap(unit, size);
+        if (unit.selected) {
+          ctx.beginPath();
+          ctx.arc(at.x, at.y, MINIMAP_METRICS.selectionRingRadiusPx, 0, Math.PI * 2);
+          ctx.strokeStyle = this.token('--srf-visual-accent', VISUAL_PALETTE.accent);
+          ctx.lineWidth = MINIMAP_METRICS.ringStrokeWidthPx;
+          ctx.stroke();
+        }
+        const phaseColor = this.phaseColor(unit.phase);
+        if (phaseColor) {
+          ctx.beginPath();
+          ctx.arc(at.x, at.y, MINIMAP_METRICS.phaseRingRadiusPx, 0, Math.PI * 2);
+          ctx.strokeStyle = phaseColor;
+          ctx.lineWidth = MINIMAP_METRICS.ringStrokeWidthPx;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(at.x, at.y, DOT_RADIUS_PX, 0, Math.PI * 2);
         ctx.fillStyle = this.dotColor(unit);
         ctx.fill();
+      }
+    }
+
+    /**
+     * 任务相位环的颜色（与主画布相位板同一套语义色）。
+     * why 没有 'none' 的圈：没有相位就不画圈（空圈会让人以为有活儿）。
+     */
+    private phaseColor(phase: MinimapTaskPhase | undefined): string | null {
+      switch (phase) {
+        case 'running':
+          return this.token('--srf-visual-progress', VISUAL_PALETTE.progress);
+        case 'completed':
+          return this.token('--srf-visual-success', VISUAL_PALETTE.success);
+        case 'failed':
+          return this.token('--srf-visual-danger', VISUAL_PALETTE.danger);
+        default:
+          return null;
       }
     }
 

@@ -1,0 +1,137 @@
+{
+  "capturedAt": "2026-12-08T11:22:07.884Z",
+  "sides": {
+    "a": {
+      "wide-1440x900": {
+        "facts": {
+          "minimap": {
+            "host": [
+              1222,
+              742,
+              202,
+              142
+            ],
+            "canvas": [
+              1223,
+              763,
+              200,
+              120
+            ]
+          },
+          "unitCount": 4,
+          "buildingCount": null,
+          "regionCount": null,
+          "viewport": {
+            "x": 880,
+            "y": 750,
+            "width": 1440,
+            "height": 900
+          },
+          "battlefieldCanvas": [
+            1440,
+            900
+          ]
+        },
+        "pageErrors": []
+      },
+      "narrow-640x1200": {
+        "facts": {
+          "minimap": {
+            "host": [
+              422,
+              1042,
+              202,
+              142
+            ],
+            "canvas": [
+              423,
+              1063,
+              200,
+              120
+            ]
+          },
+          "unitCount": 4,
+          "buildingCount": null,
+          "regionCount": null,
+          "viewport": {
+            "x": 1280,
+            "y": 600,
+            "width": 640,
+            "height": 1200
+          },
+          "battlefieldCanvas": [
+            640,
+            1200
+          ]
+        },
+        "pageErrors": []
+      }
+    },
+    "b": {
+      "wide-1440x900": {
+        "facts": {
+          "minimap": {
+            "host": [
+              1222,
+              742,
+              202,
+              142
+            ],
+            "canvas": [
+              1223,
+              763,
+              200,
+              120
+            ]
+          },
+          "unitCount": 4,
+          "buildingCount": 4,
+          "regionCount": 2,
+          "viewport": {
+            "x": 880,
+            "y": 750,
+            "width": 1440,
+            "height": 900
+          },
+          "battlefieldCanvas": [
+            1440,
+            900
+          ]
+        },
+        "pageErrors": []
+      },
+      "narrow-640x1200": {
+        "facts": {
+          "minimap": {
+            "host": [
+              422,
+              1042,
+              202,
+              142
+            ],
+            "canvas": [
+              423,
+              1063,
+              200,
+              120
+            ]
+          },
+          "unitCount": 4,
+          "buildingCount": 4,
+          "regionCount": 2,
+          "viewport": {
+            "x": 1280,
+            "y": 600,
+            "width": 640,
+            "height": 1200
+          },
+          "battlefieldCanvas": [
+            640,
+            1200
+          ]
+        },
+        "pageErrors": []
+      }
+    }
+  }
+}
