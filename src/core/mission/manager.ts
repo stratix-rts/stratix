@@ -38,6 +38,10 @@
  *   同一次 setState 落库，合同/DAG/物化规则全在 @stratix/task-engine，本文件只做接线）；
  *   completeMission 前置父聚合验收门（evaluateParentMissionCompletion）—— 有未 done 子任务
  *   （含 cancelled / 审计记录声明但缺失的 child）拒绝 done，新增 children-incomplete 拒绝码。
+ * @since mission_1796617749310_16 R1 **关单守门端口**：completeMission 在相位守门之前先问
+ *   options.completionGuard（由组合根注入；缺省 = 不设守门，行为与此前完全一致）——
+ *   挂着需求门而门还没有通过的裁定的任务不许关单（requirement-gate-not-passed）。
+ *   守门判定不在这里做：core 不读账本，本文件只认端口给的结论。
  */
 
 import type { CommandRejectionPort } from '../command-rejection';
@@ -93,6 +97,11 @@ export type MissionRejectionCode =
    */
   | 'children-incomplete'
   /**
+   * @since mission_1796617749310_16 R1 关单守门未过：这条任务挂着需求门，而门还没有通过的裁定
+   * （需求澄清仍有待答问题 / 需求对照被打回 / 交付无法解析）。守门判定由组合根注入，core 不读账本。
+   */
+  | 'requirement-gate-not-passed'
+  /**
    * @since task_201_02 拆解被拒：父终态 / 重复拆解 / 非法合同 / DAG / id 冲突 ——
    * 结构化 issue 列表随 Notice 一起给到人。
    */
@@ -132,7 +141,21 @@ export interface MissionManagerOptions {
    * 缺省 = 不上报。
    */
   readonly onRejection?: CommandRejectionPort;
+  /**
+   * 关单守门端口（mission_1796617749310_16 R1）：completeMission 在相位守门之前先问它。
+   * 返回 ok=false 时关单被拒（结构化上报 requirement-gate-not-passed），任务原样不动。
+   * 缺省 = 不设守门，行为与此前完全一致。
+   */
+  readonly completionGuard?: MissionCompletionGuard;
 }
+
+/** 关单守门的结论：ok=true 放行；ok=false 连同给人看的 detail 一起拒绝（码目前只有需求门一种）。 */
+export type MissionCompletionGuardResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: 'requirement-gate-not-passed'; readonly detail: string };
+
+/** 关单守门端口：由组合根注入（生产 = 查需求门账本）；core 只认结论，不读账本。 */
+export type MissionCompletionGuard = (mission: MissionView) => MissionCompletionGuardResult;
 
 export interface MissionManager {
   readonly store: CoreStore;
@@ -268,6 +291,7 @@ class Manager implements MissionManager {
   private readonly createId: (prefix: string) => string;
   private readonly maxMissions: number;
   private readonly onRejection?: CommandRejectionPort;
+  private readonly completionGuard?: MissionCompletionGuard;
   private seq = 0;
 
   constructor(options: MissionManagerOptions = {}) {
@@ -276,6 +300,7 @@ class Manager implements MissionManager {
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxMissions = options.maxMissions ?? MAX_MISSIONS;
     this.onRejection = options.onRejection;
+    this.completionGuard = options.completionGuard;
   }
 
   createMission(input: {
@@ -412,6 +437,30 @@ class Manager implements MissionManager {
   }
 
   completeMission(missionId: string): MissionView | null {
+    // 关单守门端口（mission_1796617749310_16 R1）：在相位守门之前先问，且只问 running 的任务 ——
+    // 其余相位照旧走原来的非法迁移路径（说「这一步不可执行」比说「门没过」贴切）。
+    // 守门自己抛异常按「没放行」处理（fail closed）：本文件的铁律是命令里不抛异常，
+    // 而判定出错的门不能被当成通过。
+    if (this.completionGuard) {
+      const target = this.store.getState().missions.find((item) => item.id === missionId);
+      if (target && target.phase === 'running') {
+        let guard: MissionCompletionGuardResult;
+        try {
+          guard = this.completionGuard(target);
+        } catch (error) {
+          guard = {
+            ok: false,
+            code: 'requirement-gate-not-passed',
+            detail: `守门判定出错：${error instanceof Error ? error.message : String(error)}`,
+          };
+        }
+        if (!guard.ok) {
+          this.notify('warn', `任务「${target.title}」不能关单：${guard.detail}`);
+          this.reportRejection('mission.complete', 'requirement-gate-not-passed', missionId);
+          return null;
+        }
+      }
+    }
     return this.finish(
       this.commit(missionId, [{ type: 'complete' }]),
       undefined,
@@ -893,6 +942,8 @@ function rejectionText(code: MissionRejectionCode, maxMissions: number): string 
     case 'decompose-rejected':
       // 结构化 issue 列表由调用处拼好播报，这里只兜底。
       return '拆解被拒：计划不合法或父任务当前状态不允许';
+    case 'requirement-gate-not-passed':
+      return '需求门未通过：需求澄清或需求对照还没有通过的裁定，不能关单';
   }
 }
 

@@ -30,6 +30,7 @@ import type {
   IntegrationPipelineReport,
 } from '../../app/services/integration-pipeline';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
@@ -314,6 +315,16 @@ export interface McpHost {
    * 契约：`record` 不抛错（写失败由账本自己留痕），被拒调用的回执永远照常返回。
    */
   readonly gapLedger?: GapLedger;
+  /**
+   * 需求门账本（mission_1796617749310_16 R2）：拆解登记（children[i].gate）、人工关单拦截
+   * （stratix_mission_complete）与副驾摘要（requirement_gates 段）共用的读写端口。
+   *
+   * why 是端口：与缺口账本同款 —— 账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有账本（stdio 等宿主）：带 gate 的拆解在派发前被拒（零副作用），副驾摘要如实报
+   * not_available。裁定（recordVerdict）不在这里记 —— 那是 service 任务收尾的活。
+   * 契约：`register` 冲突返回 null（不抛）。
+   */
+  readonly requirementGates?: RequirementGateLedger;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
 }

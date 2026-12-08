@@ -142,6 +142,7 @@ import {
 } from '../../app/services/persistence/task-record-dao';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
@@ -150,6 +151,7 @@ import type { TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
+import type { MissionCompletionGuard } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
 import { DEFAULT_TASK_DRIVER } from '../../core/task';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type ProjectInstanceId } from '../../core/types';
@@ -211,6 +213,10 @@ export interface ServiceBootOptions {
   readonly logger?: (line: string) => void;
   /** 界面命令被 core 拒绝时的上报口（mission_1796653799589_22 K3）；缺省 = 不上报。 */
   readonly onCommandRejected?: CommandRejectionPort;
+  /** 需求门账本（mission_1796617749310_16 R2）：任务收尾解析裁定用；缺省 = 不接（completed 照旧直接关单）。 */
+  readonly requirementGates?: RequirementGateLedger;
+  /** 关单守门端口（mission_1796617749310_16 R2）：注进 mission 管理器；缺省 = 不设守门。 */
+  readonly missionCompletionGuard?: MissionCompletionGuard;
   /**
    * 实例注册表（@since v3.3，task_205 / M2-08）。
    *
@@ -435,6 +441,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     store,
     drivers,
     ...(options.onCommandRejected ? { onCommandRejected: options.onCommandRejected } : {}),
+    ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
+    ...(options.missionCompletionGuard ? { missionCompletionGuard: options.missionCompletionGuard } : {}),
     ...(options.storage ? { storage: options.storage } : {}),
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；

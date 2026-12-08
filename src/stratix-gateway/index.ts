@@ -40,6 +40,7 @@ import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../app/services/persistence/project-archive-node';
+import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
@@ -90,6 +91,7 @@ import { importSystemdCredentials } from './service/credential-import';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
+import { createRequirementGateCompletionGuard } from './service/stratix-service';
 import {
   captureTaskEngineBuildEvidence,
   withTaskEngineBuildEvidence,
@@ -279,6 +281,10 @@ export async function startGatewayService(
   // 必须先于 service 启动建好：core 的界面命令拒绝口在启动时就要拿到它；
   // MCP 拒绝口与副驾摘要（stratix_copilot_status）经 host.gapLedger 用的是同一个实例。
   const gapLedger = createNodeGapLedger({ dataDir });
+  // 需求门账本（mission_1796617749310_16 R2）：<dataDir>/requirement-gates.jsonl，只追加。
+  // 与缺口账本同一个 dataDir：service 的任务收尾（解析裁定）、MCP 的拆解登记 / 人工关单拦截 /
+  // 副驾摘要（host.requirementGates）与关单守门端口用的都是这一个实例。
+  const requirementGates = createNodeRequirementGateLedger({ dataDir });
 
   const booted = ((): BootedStratixService => {
     try {
@@ -292,6 +298,12 @@ export async function startGatewayService(
         onCommandRejected: (rejection) => {
           gapLedger.record(gapRejectionOfCore(rejection));
         },
+        requirementGates,
+        // 关单守门（mission_1796617749310_16 R2）：core 的 completeMission 在相位守门之前先问它 ——
+        //   挂了需求门且最近一次裁定不是 passed 的编组任务不能关单（任务完成 ≠ 门通过）。
+        //   没登记门的编组任务放行，行为与此前完全一致。判定逻辑在同目录 stratix-service.ts 的
+        //   createRequirementGateCompletionGuard（可脱离 gateway 启动单测），这里只把账本拼进来。
+        missionCompletionGuard: createRequirementGateCompletionGuard(requirementGates),
         ...(options.serviceTransport ? { createTransport: options.serviceTransport } : {}),
         ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
         copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
@@ -381,6 +393,7 @@ export async function startGatewayService(
     drivers: booted.drivers,
     contextFile,
     gapLedger,
+    requirementGates,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
@@ -390,6 +403,7 @@ export async function startGatewayService(
     taskResults,
     drivers: booted.drivers,
     gapLedger,
+    requirementGates,
     defaultDriver: DEFAULT_TASK_DRIVER,
     ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
