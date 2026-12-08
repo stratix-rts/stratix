@@ -317,7 +317,7 @@ describe('stratix_chat_send：在档但被换出活跃副本 ⇒ character_not_i
         + '—— 世界态跟着界面进入的副本走，有客户端切走了副本'
       );
       expect(gate.retryable).toBe(false);
-      expect(gate.hint).toBe('让界面切回该角色所在的副本，或重启服务（开机自动进入默认沙盒）；不要换 id 重试');
+      expect(gate.hint).toBe('让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试');
       expect(gate.details).toEqual({
         character_id: 'ch_kimi',
         character_instance: null,

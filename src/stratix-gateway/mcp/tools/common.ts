@@ -11,7 +11,7 @@
  */
 
 import type { CharacterView, WorldState } from '../../../core/types';
-import { McpToolError, type McpErrorPayload, type McpFailureEnvelope } from '../envelope';
+import { McpToolError } from '../envelope';
 import type { McpErrorCode } from '../types';
 
 /** 守门通过后的角色摘要（只带工具回执要用的字段，不带人设全文）。 */
@@ -37,58 +37,41 @@ const INTENT_HINTS: Readonly<Record<GuardIntent, { readonly offline: string; rea
     },
   };
 
-/** 「在档但被换出活跃副本」拒绝信封的结构化细节（仅此一码带 details）。 */
-export interface CharacterNotInActiveInstanceDetails {
-  readonly character_id: string;
-  /** 角色归属的副本；档案没标注 = null。 */
-  readonly character_instance: string | null;
-  /** 当前活跃副本；大厅态 = null。 */
-  readonly active_instance: string | null;
-}
-
-/** 该码的失败信封：附录 A 的四元组之外多一个 `details`。 */
-export interface CharacterNotInActiveInstanceEnvelope extends McpFailureEnvelope {
-  readonly error: McpErrorPayload & { readonly details: CharacterNotInActiveInstanceDetails };
-}
+/**
+ * 错误码 `character_not_in_active_instance`（@since mission_1796650494948_11 R2；R3 task_1796762516479_22 登记进错误码目录）：
+ * 角色**在档**，但不在当前活跃副本的世界态里 —— 有界面客户端切走了副本（或退到大厅），整份替换把它换出了 store。
+ * 已登记附录 A 的代码侧镜像 `MCP_ERROR_CATALOG`（`McpErrorCode` 联合同步加了一支）⇒ 不带文案的 `fail(code)`
+ * 也取得到默认值，不会崩成 -32603。
+ */
+export const CHARACTER_NOT_IN_ACTIVE_INSTANCE: McpErrorCode = 'character_not_in_active_instance';
 
 /**
- * 错误码 `character_not_in_active_instance`（@since mission_1796650494948_11 R2）：角色**在档**，
- * 但不在当前活跃副本的世界态里 —— 有界面客户端切走了副本（或退到大厅），整份替换把它换出了 store。
- *
- * ⚠️ 过渡口径 —— 这一枚码**还没进错误码目录**。附录 A 的代码侧镜像 `MCP_ERROR_CATALOG` 是
- * `Record<McpErrorCode, …>`（穷举，src/stratix-gateway/mcp/envelope.ts）：联合 `McpErrorCode` 加一个成员
- * 就必须同步给目录补一项，而目录不在本单写范围。故这里**不扩联合**，只在本处断言一次类型。
- * 代价：目录里查不到它（不带文案的 `fail(code)` 取缺省会崩成 -32603）—— 所以抛它的入口只有
- * 下面的 CharacterNotInActiveInstanceError 一处，message / hint / retryable 三样**永远显式给全**。
- * 目录补上之后：去掉本行的 `as`、`McpErrorCode` 联合加这一支；registry.test.ts 的「现状钉子」会变红提醒。
+ * 守门拒绝：在档但不在活跃副本（守门照旧拒绝，只是把理由说对）—— 一个普通的 McpToolError，不带子类。
+ * 失败信封 = 四元组 + `details`（信封的一等字段，v1.22 起；目前仅此一码带）：
+ *   `character_id` 被拒的角色 id；`character_instance` 角色归属的副本（档案没标注 = null）；
+ *   `active_instance` 当前活跃副本（大厅态 = null）。
+ * hint 里「重启服务」的事实依据：`service/boot.ts` 的「⓪-ter 开机即大厅态」—— 开机**显式**落大厅态
+ * （`activeInstanceId = null`），随后从快照与库**整份恢复**名册与编组任务；不是「自动进入默认沙盒」。
  */
-export const CHARACTER_NOT_IN_ACTIVE_INSTANCE = 'character_not_in_active_instance' as McpErrorCode;
-
-/** 守门拒绝：在档但不在活跃副本（守门照旧拒绝，只是把理由说对）。 */
-export class CharacterNotInActiveInstanceError extends McpToolError {
-  readonly details: CharacterNotInActiveInstanceDetails;
-
-  constructor(characterId: string, owner: string | null, active: string | null) {
-    super(
-      CHARACTER_NOT_IN_ACTIVE_INSTANCE,
-      `角色「${characterId}」在档，但不在当前活跃副本的世界态里（活跃副本：${active ?? '大厅'}；角色归属：${owner ?? '未标注'}）—— 世界态跟着界面进入的副本走，有客户端切走了副本`,
-      {
-        retryable: false,
-        hint: '让界面切回该角色所在的副本，或重启服务（开机自动进入默认沙盒）；不要换 id 重试',
-      }
-    );
-    this.details = { character_id: characterId, character_instance: owner, active_instance: active };
-  }
-
-  /** 失败信封多带 details（其余三项与目录口径一致：不可重试 + 下一步）。 */
-  override toEnvelope(): CharacterNotInActiveInstanceEnvelope {
-    const base = super.toEnvelope();
-    const error: McpErrorPayload & { readonly details: CharacterNotInActiveInstanceDetails } = {
-      ...base.error,
-      details: this.details,
-    };
-    return { ok: false, error };
-  }
+export function characterNotInActiveInstanceError(
+  characterId: string,
+  owner: string | null,
+  active: string | null
+): McpToolError {
+  const details: Readonly<Record<string, unknown>> = {
+    character_id: characterId,
+    character_instance: owner,
+    active_instance: active,
+  };
+  return new McpToolError(
+    CHARACTER_NOT_IN_ACTIVE_INSTANCE,
+    `角色「${characterId}」在档，但不在当前活跃副本的世界态里（活跃副本：${active ?? '大厅'}；角色归属：${owner ?? '未标注'}）—— 世界态跟着界面进入的副本走，有客户端切走了副本`,
+    {
+      retryable: false,
+      hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
+      details,
+    }
+  );
 }
 
 /**
@@ -114,7 +97,7 @@ export function guardCharacter(
     const record = findRecord?.(characterId);
     if (record) {
       // 在档，但这一轮整份替换没把它带进当前活跃副本的世界态 ⇒ 拒绝，并说清是哪两处对不上。
-      throw new CharacterNotInActiveInstanceError(
+      throw characterNotInActiveInstanceError(
         characterId,
         record.instanceId ?? null,
         state.activeInstanceId ?? null

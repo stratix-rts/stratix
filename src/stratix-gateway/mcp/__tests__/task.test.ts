@@ -2037,7 +2037,7 @@ describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not
         '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：wsp_uc_active；角色归属：wsp_uc_swapped）'
         + '—— 世界态跟着界面进入的副本走，有客户端切走了副本',
       retryable: false,
-      hint: '让界面切回该角色所在的副本，或重启服务（开机自动进入默认沙盒）；不要换 id 重试',
+      hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
       details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: 'wsp_uc_active' },
     });
     // 守门照旧拒绝：一条命令都没发出去（零副作用）。

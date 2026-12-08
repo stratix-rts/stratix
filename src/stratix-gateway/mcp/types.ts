@@ -162,6 +162,13 @@ export interface ToolSpec {
 export type McpErrorCode =
   | 'invalid_arguments'
   | 'unknown_character'
+  /**
+   * 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22）。
+   * why 与 unknown_character 分开：一个是「这个 id 没有」，一个是「它在，只是当前副本的世界态里
+   *   没有它」—— 模型据此让界面切回它所在的副本，而不是换 id 重试或以为角色没了。
+   *   失败信封带结构化 details（character_id / character_instance / active_instance）。
+   */
+  | 'character_not_in_active_instance'
   | 'character_unbound'
   | 'agent_not_installed'
   | 'character_offline'

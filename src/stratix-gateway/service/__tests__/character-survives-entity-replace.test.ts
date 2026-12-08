@@ -33,10 +33,8 @@ import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { DEFAULT_INSTANCE_ID, type CharacterView, type WorldState } from '../../../core/types';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
-import {
-  CharacterNotInActiveInstanceError,
-  guardCharacter,
-} from '../../mcp/tools/common';
+import { McpToolError } from '../../mcp/envelope';
+import { guardCharacter } from '../../mcp/tools/common';
 
 import { bootStratixService } from '../boot';
 import { createServiceStorage, type ServiceStorage } from '../storage';
@@ -73,11 +71,11 @@ function gateError(
   state: WorldState,
   characterId: string,
   findRecord?: (characterId: string) => CharacterView | undefined
-): CharacterNotInActiveInstanceError {
+): McpToolError {
   try {
     guardCharacter(state, characterId, 'assign', findRecord);
   } catch (error) {
-    return error as CharacterNotInActiveInstanceError;
+    return error as McpToolError;
   }
   throw new Error(`角色「${characterId}」通过了角色守门，本用例要的是被拒`);
 }
@@ -257,7 +255,7 @@ describe('整份替换之后角色守门读 characters 不丢角色（mission_17
       );
       expect(error.retryable).toBe(false);
       expect(error.hint).toBe(
-        '让界面切回该角色所在的副本，或重启服务（开机自动进入默认沙盒）；不要换 id 重试'
+        '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试'
       );
 
       // 切回本副本 ⇒ 又能过（「间歇性」的另一半：不是角色没了，是这一轮替换没带上它）。

@@ -8,11 +8,11 @@
 import { createStore } from '../../../core/store';
 import { createCoreMcpHost } from '../context';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
-import { MCP_ERROR_CATALOG, McpToolError } from '../envelope';
+import { fail, MCP_ERROR_CATALOG, McpToolError } from '../envelope';
 import { buildToolRegistry, createToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
 import { chatSendTool } from '../tools/chat';
-import { CharacterNotInActiveInstanceError } from '../tools/common';
+import { characterNotInActiveInstanceError } from '../tools/common';
 import { taskAssignTool } from '../tools/task';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -218,17 +218,43 @@ describe('createCoreMcpHost：resolveCharacter → findCharacterRecord（mission
 });
 
 /**
- * 过渡码 `character_not_in_active_instance` 的现状钉子（mission_1796650494948_11 R2）。
- * 附录 A 的代码侧镜像 MCP_ERROR_CATALOG 在 src/stratix-gateway/mcp/envelope.ts（穷举目录），
- * 不在本单写范围 ⇒ 这一枚码靠 tools/common.ts 的单点断言类型抛出，信封由错误类自己补 details。
- * 目录补上之后下面第一条变红，提醒：去掉 common.ts 里的 `as`、McpErrorCode 联合加这一支。
+ * 专用码 `character_not_in_active_instance` 已登记错误码目录（mission_1796650494948_11 · R2 抛出、R3 task_1796762516479_22 登记）。
+ * 附录 A 的代码侧镜像 MCP_ERROR_CATALOG 在 src/stratix-gateway/mcp/envelope.ts（穷举目录）：
+ * `McpErrorCode` 联合与目录同 PR 加上这一支 ⇒ 不带文案的 fail(code) 也取得到默认值，不会崩成 -32603。
  */
-describe('过渡码 character_not_in_active_instance · 现状钉子（mission_1796650494948_11 R2）', () => {
-  it('专用码还没进错误码目录：抛出仍是业务失败信封（四元组 + details），不崩成 -32603', () => {
-    expect(Object.keys(MCP_ERROR_CATALOG)).not.toContain('character_not_in_active_instance');
+describe('错误码 character_not_in_active_instance · 目录登记（mission_1796650494948_11 R3）', () => {
+  const HINT = '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试';
 
-    const error = new CharacterNotInActiveInstanceError('ch_swp', 'wsp_uc_swapped', null);
+  it('目录里有这一枚码，紧跟 unknown_character；目录项的 retryable / hint 与附录 A 逐字一致', () => {
+    const codes = Object.keys(MCP_ERROR_CATALOG);
+    expect(codes).toContain('character_not_in_active_instance');
+    expect(codes.indexOf('character_not_in_active_instance')).toBe(codes.indexOf('unknown_character') + 1);
+    expect(MCP_ERROR_CATALOG.character_not_in_active_instance).toEqual({
+      message: '该角色在档，但不在当前活跃副本的世界态里',
+      retryable: false,
+      hint: HINT,
+    });
+  });
+
+  it('不带文案的 fail(code) 得到完整四元组（取目录默认值，不崩成 -32603）', () => {
+    const envelope = fail('character_not_in_active_instance');
+    expect(envelope).toEqual({
+      ok: false,
+      error: {
+        code: 'character_not_in_active_instance',
+        message: '该角色在档，但不在当前活跃副本的世界态里',
+        retryable: false,
+        hint: HINT,
+      },
+    });
+    // 目录默认值不带 details ⇒ 恰好四个键（没有 details 这个键）。
+    expect(Object.keys(envelope.error).sort()).toEqual(['code', 'hint', 'message', 'retryable']);
+  });
+
+  it('守门抛出的是 McpToolError 本体（不再是子类）：信封 = 四元组 + details，两件工具都如实声明了这一枚码', () => {
+    const error = characterNotInActiveInstanceError('ch_swp', 'wsp_uc_swapped', null);
     expect(error).toBeInstanceOf(McpToolError);
+    expect(Object.getPrototypeOf(error)).toBe(McpToolError.prototype);
     expect(error.retryable).toBe(false);
     expect(error.toEnvelope()).toEqual({
       ok: false,
@@ -238,7 +264,7 @@ describe('过渡码 character_not_in_active_instance · 现状钉子（mission_1
           '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：大厅；角色归属：wsp_uc_swapped）'
           + '—— 世界态跟着界面进入的副本走，有客户端切走了副本',
         retryable: false,
-        hint: '让界面切回该角色所在的副本，或重启服务（开机自动进入默认沙盒）；不要换 id 重试',
+        hint: HINT,
         details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: null },
       },
     });
