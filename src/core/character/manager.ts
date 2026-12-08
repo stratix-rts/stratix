@@ -431,6 +431,13 @@ export function createCharacterManager(options: CharacterManagerOptions = {}): C
         ...(profile.appearance ? { appearance: profile.appearance } : {}),
         // 同理（@since task_254_01）：没绑模型就不带这个键（未绑定 = 字段缺省，不编默认模型）。
         ...(profile.model ? { model: profile.model } : {}),
+        // 副本归属盖章（@since mission_228 S2）：新建角色归**当前活跃副本**。
+        //   why 在 core 盖章而不是落库时补：读侧 `createStoreCharactersProvider` 按
+        //   `character.instanceId ?? DEFAULT_INSTANCE_ID` 过滤 —— 视图不带归属，角色在**本副本**
+        //   里就查不到（跑进默认沙盒）⇒ 副本里建的角色切回本副本读不回来。
+        //   缺省（大厅态 / 字段缺席）⇒ 不带这个键：行落 NULL，读侧 COALESCE 归默认沙盒
+        //   （与老存档 / 手建散兵同一口径，不编造归属）。
+        ...(current.activeInstanceId ? { instanceId: current.activeInstanceId } : {}),
       };
       result = { ok: true, character, profile };
       // @since v3.9（task_026）：角色建档 = 战场上多一个 agent 单位（投影见 unit-projection.ts）。

@@ -46,7 +46,10 @@
 // 容量守门 + 从属行随行清理（@since v3.3，task_205 / M2-08）：
 //   ① 事件追加后按副本口径判容量，超限滚动归档最老（落盘口由组合根注入）；
 //   ② 删角色 ⇒ 连同 exp_events / unit_positions 一起删（这两张表无独立池）。
-import { deleteCharacterCascade } from '../../app/services/persistence/capacity-limits';
+import {
+  deleteCharacterCascade,
+  filterCharactersWithinCapacity,
+} from '../../app/services/persistence/capacity-limits';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import {
   ensureCharacterChatMessagesTable,
@@ -65,7 +68,12 @@ import {
   type PersistedActivityRow,
   type PersistedExpEvent,
 } from '../../app/services/persistence/exp-event-dao';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  ensureGameSaveTables,
+  upsertCharacters as upsertCharacterRecords,
+  type PersistedCharacterRecord,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import type { InstanceReadOptions } from '../../app/services/persistence/instance-scope';
 import {
   ensureSessionsTable,
@@ -197,6 +205,24 @@ export interface ServiceStorage {
    * why 是**可选**方法：存储件没接这个能力时，删角色只动内存态（缺省即缺省范式）。
    */
   readonly deleteCharacter?: (characterId: string) => void;
+  /**
+   * 角色档案写穿口（@since mission_228 S1）：按 id upsert 一批 `characters` 行。
+   *
+   * why 需要它：characters 表原先在 service 拓扑里**没有运行期写入点**（只有启动回写
+   *   `writeBackRestoredCharacters`）⇒ 运行期建档 / 改名 / 改人设只进 store，切副本或重启就丢。
+   *   本口就是那个缺失的写入点。
+   *
+   * 口径（与 `world-restore.ts` 的 `writeBackRestoredCharacters` 同一份）：
+   *   - 先 `ensureGameSaveTables`（幂等兜底，老库缺表也能写）；
+   *   - 再 `filterCharactersWithinCapacity`：**新行**超容量拒入，**老行**（改档）照写；
+   *   - 坏形状 / 超容量**拒入且不抛**（照本文件既有守卫用例口径：拒绝 = 不写 + 记一行警告）；
+   *   - 失败只警告 —— 业务回路（命令返回）不因落库失败而中断。
+   *
+   * why 是**可选**方法：Electron 拓扑 / 老存储件没接这个能力时，角色只动内存态（缺省即缺省范式）。
+   *
+   * @returns 实际写入（含更新）的条数；全被拒 / 失败返回 0。
+   */
+  readonly upsertCharacters?: (records: readonly PersistedCharacterRecord[]) => number;
 }
 
 /** 存储件的创建参数。 */
@@ -343,6 +369,53 @@ export function guardChatMessage(message: ChatPersistInput): GuardResult {
     (typeof message.sessionRef !== 'string' || message.sessionRef.length > MAX_EXTERNAL_SESSION_ID_LEN)
   ) {
     return 'bad sessionRef';
+  }
+  return null;
+}
+
+/**
+ * 角色档案守卫（@since mission_228 S1）：坏形状一律拒（不写库 + 记一行警告）。
+ *
+ * why 只判**形状**不判业务：名字长度 / 等级曲线 / 建档合法性那些真相在 core
+ *   （profile.ts），存储件不该重判一遍（否则两处口径必然漂移 —— 见本文件禁止事项第 1 条）。
+ *   这里只挡「会让 CHECK 约束炸库 / 会让读侧解不出视图」的脏行：
+ *   - id / name 为空 ⇒ 读侧 `recordToCharacterView` 判脏数据返回 null（写了也读不回来）；
+ *   - level / exp / createdAt 非有限数 ⇒ 落库后是脏数值；
+ *   - instanceId 空串 ⇒ 读口 `COALESCE(instance_id, 'wsp_sandbox')` 只替 NULL 不替 ''，
+ *     那行对**任何**副本都不可见（比 NULL 更糟），与任务行的 `bad instanceId` 同一口径。
+ */
+export function guardCharacterRecord(record: PersistedCharacterRecord): GuardResult {
+  const characterId = guardCharacterId(record?.id);
+  if (characterId) return characterId;
+  if (typeof record.name !== 'string' || record.name.length === 0) return 'bad name';
+  if (typeof record.persona !== 'string' || record.persona.length > MAX_CONTENT_LEN) {
+    return 'bad persona';
+  }
+  if (typeof record.level !== 'number' || !Number.isFinite(record.level)) return 'bad level';
+  if (typeof record.exp !== 'number' || !Number.isFinite(record.exp)) return 'bad exp';
+  if (typeof record.contextEnabled !== 'boolean') return 'bad contextEnabled';
+  const createdAt = guardTimestamp(record.createdAt);
+  if (createdAt) return createdAt;
+  if (
+    record.appearanceJson != null &&
+    (typeof record.appearanceJson !== 'string' || record.appearanceJson.length > MAX_ARTIFACTS_LEN)
+  ) {
+    return 'bad appearanceJson';
+  }
+  if (record.agentKind != null && typeof record.agentKind !== 'string') return 'bad agentKind';
+  if (record.bodyType != null && typeof record.bodyType !== 'string') return 'bad bodyType';
+  if (record.skinId != null && typeof record.skinId !== 'string') return 'bad skinId';
+  if (record.externalSessionId != null && typeof record.externalSessionId !== 'string') {
+    return 'bad externalSessionId';
+  }
+  if (record.instanceId != null) {
+    if (
+      typeof record.instanceId !== 'string' ||
+      record.instanceId.length === 0 ||
+      record.instanceId.length > MAX_INSTANCE_ID_LEN
+    ) {
+      return 'bad instanceId';
+    }
   }
   return null;
 }
@@ -668,6 +741,45 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
+  // 角色档案写穿口（@since mission_228 S1）：坏形状 / 超容量拒入且不抛。
+  //   why 在存储件里做守门而不是让调用方自己判：调用方（组合根写穿包装）只管「把裁决好的
+  //   视图交给存储」，坏形状与容量是**存储语义**，与本文件其余写口同一口径。
+  const upsertCharacters = (records: readonly PersistedCharacterRecord[]): number => {
+    if (records.length === 0) return 0;
+    try {
+      // 建表兜底（幂等）：老库缺表 / 缺列也能写 —— 与启动回写同一口径。
+      ensureGameSaveTables(db);
+      // 坏形状先筛（不写库 + 逐条记一行警告）；形状没问题的才进容量守门。
+      const wellFormed: PersistedCharacterRecord[] = [];
+      for (const record of records) {
+        const problem = guardCharacterRecord(record);
+        if (problem) {
+          logger(`[ServiceStorage] 角色落库被拒（${record?.id ?? 'unknown'}）：${problem}`);
+          continue;
+        }
+        wellFormed.push(record);
+      }
+      if (wellFormed.length === 0) return 0;
+
+      const { accepted, rejected } = filterCharactersWithinCapacity(db, wellFormed);
+      if (rejected.length > 0) {
+        logger(
+          `[ServiceStorage] 角色落库被拒（超容量上限，新行不入库）：${rejected.join(', ')}`
+        );
+      }
+      if (accepted.length === 0) return 0;
+      upsertCharacterRecords(db, accepted);
+      return accepted.length;
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 角色落库失败（不影响业务回路）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return 0;
+    }
+  };
+
   return {
     persistTask,
     persistChatMessage,
@@ -685,5 +797,6 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     persistSession,
     persistSessionEvent,
     deleteCharacter,
+    upsertCharacters,
   };
 }
