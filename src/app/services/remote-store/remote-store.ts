@@ -29,8 +29,9 @@
  *   故本实现处理 `event.push`：把 service 推来的**裁决产物**喂回**本地 core 总线** ——
  *   world 桥接层的 tween（unit-layer 的 applyUnitPosition）、小地图累积表、落库订阅者
  *   **三处自动恢复**，各自零改动。
- *   ★ 防回环：下行白名单（`PUSHABLE_WORLD_EVENT_TYPES`：unit.position / camera.overview / camera.exit-overview）与上行白名单
- *   **互斥**（协议层有编译期断言）⇒ 喂回本地总线的事件**不会**再被上行转发器发回 service。
+ *   ★ 防回环：下行白名单（`PUSHABLE_WORLD_EVENT_TYPES`：unit.position / camera.overview / camera.exit-overview
+ *   + @since task_1796739545866_18 / mission_34 S3 core 转发的 unit.focus / focus.unit / camera.center / camera.shake）
+ *   与上行白名单**互斥**（协议层有编译期断言）⇒ 喂回本地总线的事件**不会**再被上行转发器发回 service。
  *
  * ============ 唯一的例外：屏位（currentScreen）是**客户端自己的**视图状态 ============
  *   快照里的 `currentScreen` 落在 service 的**共享** store 上 —— 谁跳屏，所有客户端都被拽过去
@@ -370,10 +371,13 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
         return;
       case 'event.push':
         // 下行事件面（@since v3.3，task_216 / IX-02）：service 推来的**裁决产物**
-        //   （unit.position / camera.overview / camera.exit-overview）→ 喂回本地 core 总线 ⇒ world 桥接层的 tween、
+        //   （unit.position / camera.overview / camera.exit-overview，@since task_1796739545866_18 / mission_34 S3
+        //   再加 core 转发的 unit.focus / focus.unit / camera.center / camera.shake）→ 喂回本地 core 总线 ⇒ world 桥接层的 tween、
         //   小地图累积表、落库订阅者三处自动恢复（各自零改动）。
         // 防回环：unit.position **不在**上行白名单内 ⇒ 本地转发器再走 emitWorldEvent 时
         //   会被 createEventForwardMessage 挡掉（返回 false、不上行）——不会绕回 service。
+        // 兼容：事件型不在本客户端的下行白名单里 ⇒ decodeMessage 判 malformed_message，上面那个
+        //   `!decoded.ok` 分支记一行日志就返回 —— 不断连、不标 stale（旧客户端只是用不上新能力）。
         emitPushedEvent(message.event);
         return;
       case 'error':
