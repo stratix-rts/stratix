@@ -1,0 +1,429 @@
+{
+  "capturedAt": "2026-12-08T12:22:45.143Z",
+  "label": "after",
+  "base": "http://127.0.0.1:7843",
+  "lenses": {
+    "wide": {
+      "states": {
+        "group": {
+          "summary": "已选中 3 个单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 204.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 204.4
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 148
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [],
+          "detailTextHasZhanli": false,
+          "capabilities": null,
+          "capabilityBarCount": 0,
+          "removeLabels": [
+            "取消选择",
+            "取消选择",
+            "取消选择"
+          ],
+          "removeTitles": [
+            null,
+            null,
+            null
+          ],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [
+            {
+              "unit": "unit_alpha",
+              "text": "忙碌 阿尔法 契约测试与门禁 聚焦 取消选择",
+              "meta": "契约测试与门禁",
+              "rect": {
+                "x": 25,
+                "y": 95.4,
+                "width": 294,
+                "height": 52
+              }
+            },
+            {
+              "unit": "unit_bravo",
+              "text": "空闲 布拉沃 聚焦 取消选择",
+              "meta": null,
+              "rect": {
+                "x": 25,
+                "y": 155.4,
+                "width": 294,
+                "height": 40
+              }
+            },
+            {
+              "unit": "unit_gamma",
+              "text": "离线 伽马 聚焦 取消选择",
+              "meta": null,
+              "rect": {
+                "x": 25,
+                "y": 203.4,
+                "width": 294,
+                "height": 40
+              }
+            }
+          ],
+          "overflowing": [],
+          "inspectClicked": true
+        },
+        "detail": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 307.8
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [
+            "任务",
+            "成长",
+            "队列"
+          ],
+          "detailTextHasZhanli": false,
+          "capabilities": {
+            "text": "未评估 —— 运行时还没有能力评估结果：能力评估器尚未落地，单位档案里没有能力数据",
+            "state": "unevaluated",
+            "rect": {
+              "x": 25,
+              "y": 300.5,
+              "width": 294,
+              "height": 67.6
+            },
+            "lineHeight": "16.8px",
+            "fontSize": "12px",
+            "textAlign": "left",
+            "contentLines": 2
+          },
+          "capabilityBarCount": 0,
+          "removeLabels": [
+            "取消选择"
+          ],
+          "removeTitles": [
+            null
+          ],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [],
+          "overflowing": [],
+          "removeClicked": true
+        },
+        "cancelled": {
+          "summary": "未选中单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 149.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 149.4
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 93
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [],
+          "detailTextHasZhanli": false,
+          "capabilities": null,
+          "capabilityBarCount": 0,
+          "removeLabels": [],
+          "removeTitles": [],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [],
+          "overflowing": []
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "states": {
+        "group": {
+          "summary": "已选中 3 个单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 192.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 192.4
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 136
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [],
+          "detailTextHasZhanli": false,
+          "capabilities": null,
+          "capabilityBarCount": 0,
+          "removeLabels": [
+            "取消选择",
+            "取消选择",
+            "取消选择"
+          ],
+          "removeTitles": [
+            null,
+            null,
+            null
+          ],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [
+            {
+              "unit": "unit_alpha",
+              "text": "忙碌 阿尔法 契约测试与门禁 聚焦 取消选择",
+              "meta": "契约测试与门禁",
+              "rect": {
+                "x": 13,
+                "y": 160.5,
+                "width": 614,
+                "height": 40
+              }
+            },
+            {
+              "unit": "unit_bravo",
+              "text": "空闲 布拉沃 聚焦 取消选择",
+              "meta": null,
+              "rect": {
+                "x": 13,
+                "y": 208.5,
+                "width": 614,
+                "height": 40
+              }
+            },
+            {
+              "unit": "unit_gamma",
+              "text": "离线 伽马 聚焦 取消选择",
+              "meta": null,
+              "rect": {
+                "x": 13,
+                "y": 256.5,
+                "width": 614,
+                "height": 40
+              }
+            }
+          ],
+          "overflowing": [],
+          "inspectClicked": true
+        },
+        "detail": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 291
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [
+            "任务",
+            "成长",
+            "队列"
+          ],
+          "detailTextHasZhanli": false,
+          "capabilities": {
+            "text": "未评估 —— 运行时还没有能力评估结果：能力评估器尚未落地，单位档案里没有能力数据",
+            "state": "unevaluated",
+            "rect": {
+              "x": 13,
+              "y": 365.6,
+              "width": 614,
+              "height": 50.8
+            },
+            "lineHeight": "16.8px",
+            "fontSize": "12px",
+            "textAlign": "left",
+            "contentLines": 1
+          },
+          "capabilityBarCount": 0,
+          "removeLabels": [
+            "取消选择"
+          ],
+          "removeTitles": [
+            null
+          ],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [],
+          "overflowing": [],
+          "removeClicked": true
+        },
+        "cancelled": {
+          "summary": "未选中单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 149.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 149.4
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 93
+            }
+          },
+          "powerExists": false,
+          "powerText": null,
+          "factLabels": [],
+          "detailTextHasZhanli": false,
+          "capabilities": null,
+          "capabilityBarCount": 0,
+          "removeLabels": [],
+          "removeTitles": [],
+          "legacyLabelsInDom": {
+            "移出选择": false,
+            "移出编组": false
+          },
+          "rows": [],
+          "overflowing": []
+        }
+      },
+      "errors": []
+    }
+  }
+}
