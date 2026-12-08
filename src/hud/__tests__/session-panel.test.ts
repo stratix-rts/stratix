@@ -736,6 +736,208 @@ describe('历史抽屉：kind 路由（四路）', () => {
   });
 });
 
+describe('历史抽屉：展开后送进可视区（mission_1796734849055_11）', () => {
+  /**
+   * scrollIntoView 替身：jsdom 没实现它 —— 这里只记「谁被送、带什么入参」，不滚屏。
+   * 装在 Element.prototype 上：Shadow DOM 里的元素同属一个 realm，查原型链就命中。
+   */
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  const sent: Element[] = [];
+  const sentArgs: Array<boolean | ScrollIntoViewOptions | undefined> = [];
+  const drawerOf = (panel: StratSessionPanelElement): Element | null | undefined =>
+    panel.shadowRoot?.querySelector('[data-role="drawer"]');
+
+  beforeEach(() => {
+    sent.length = 0;
+    sentArgs.length = 0;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions): void {
+      sent.push(this);
+      sentArgs.push(arg);
+    };
+  });
+
+  afterEach(() => {
+    if (originalScrollIntoView) Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  test('点行展开 → 抽屉被送进可视区：读取中一帧、读取完成后抽屉长高再送一帧（入参只有 block: nearest）', async () => {
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => [entry({ id: 'e-1', seq: 1, text: '在的' })],
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({ sessions: [session({ id: 's-peer', kind: 'peer_chat' })] }));
+    expect(sent).toHaveLength(0);
+
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+
+    // 第一帧（读取中）：抽屉刚画出来就被送进可视区 —— 读取态本身也是要让人看见的状态。
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toBe(drawerOf(harness.panel));
+    // toEqual（不是 toMatchObject）：入参里**没有** behavior —— 任何动效档下都不平滑滚动。
+    expect(sentArgs[0]).toEqual({ block: 'nearest' });
+    expect(textOf(harness.panel, 'drawer-note')).toBe('读取中…');
+
+    await flush();
+
+    // 第二帧（读取完成）：整块 body-main 重画，抽屉是新节点、也更高 —— 再送一次才算完整进了可视区。
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(drawerOf(harness.panel));
+    expect(sent[1]).not.toBe(sent[0]);
+    expect(sentArgs[1]).toEqual({ block: 'nearest' });
+    expect(entries(harness.panel)).toHaveLength(1);
+
+    // 再点一次 = 收起：收起不是展开，不许滚。
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    expect(harness.panel.expandedSessionId).toBeNull();
+    expect(drawerOf(harness.panel)).toBeNull();
+    expect(sent).toHaveLength(2);
+  });
+
+  test('收场的三种形态（未附着 / 读取失败 / 读到空）→ 收场那一帧同样送一次（读取中 + 收场 = 两次）', async () => {
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly history: SessionHistoryPort | undefined;
+      readonly note: string;
+    }> = [
+      { label: '未附着', history: undefined, note: '未接入' },
+      {
+        label: '读取失败',
+        history: { loadSessionEvents: async () => { throw new Error('service 没起'); } },
+        note: '读取失败',
+      },
+      { label: '读到空', history: { loadSessionEvents: async () => [] }, note: '没有可读的历史记录' },
+    ];
+    for (const scenario of scenarios) {
+      sent.length = 0;
+      sentArgs.length = 0;
+      const harness = mountPanel(scenario.history);
+      mounted.push(harness.unmount);
+      expand(harness.panel);
+      harness.emit(makeState({ sessions: [session({ id: 's-peer', kind: 'peer_chat' })] }));
+
+      click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+      expect(sent).toHaveLength(1);
+      await flush();
+
+      expect(`${scenario.label}: ${textOf(harness.panel, 'drawer-note')}`).toContain(scenario.note);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toBe(drawerOf(harness.panel));
+      expect(sentArgs[1]).toEqual({ block: 'nearest' });
+      harness.unmount();
+    }
+  });
+
+  test('因状态广播触发的 refresh() 不滚：抽屉重画成新节点，但 scrollIntoView 不被调用', async () => {
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => [entry({ id: 'e-1', seq: 1 })],
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({ sessions: [session({ id: 's-peer', kind: 'peer_chat' })] }));
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    await flush();
+    expect(sent).toHaveLength(2);
+    const before = drawerOf(harness.panel);
+
+    // 广播一份签名变了的世界状态（事件数 3 → 4 ⇒ 渲染签名变 ⇒ body-main 重画）。
+    harness.emit(makeState({
+      sessions: [session({ id: 's-peer', kind: 'peer_chat', eventCount: 4 })],
+    }));
+
+    expect(drawerOf(harness.panel)).not.toBe(before); // 确实重画了（不是没刷新造成的假绿）
+    expect(harness.panel.expandedSessionId).toBe('s-peer');
+    expect(sent).toHaveLength(2);
+  });
+
+  test('切筛选不滚：筛掉的会话还可见 → 抽屉留着不滚；被筛掉 → 抽屉收起也不滚', async () => {
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => [entry({ id: 'e-1', seq: 1 })],
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({
+      sessions: [
+        session({ id: 's-peer', kind: 'peer_chat' }),
+        session({ id: 's-chat', kind: 'character_chat', participants: ['char-9'] }),
+      ],
+    }));
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    await flush();
+    expect(sent).toHaveLength(2);
+
+    click(harness.panel, 'button[data-action="filter"][data-kind="peer_chat"]');
+    expect(harness.panel.expandedSessionId).toBe('s-peer');
+    expect(drawerOf(harness.panel)).not.toBeNull();
+    expect(sent).toHaveLength(2);
+
+    click(harness.panel, 'button[data-action="filter"][data-kind="character_chat"]');
+    expect(harness.panel.expandedSessionId).toBeNull();
+    expect(drawerOf(harness.panel)).toBeNull();
+    expect(sent).toHaveLength(2);
+  });
+
+  test('抽屉里的「重试」「加载更早」不是展开动作 → 不滚', async () => {
+    let reads = 0;
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => {
+        reads += 1;
+        if (reads === 1) throw new Error('service 没起');
+        // 满页（= SESSION_HISTORY_PAGE_SIZE）⇒ hasEarlier 为真，抽屉给「加载更早」。
+        return Array.from({ length: 50 }, (_, i) => entry({ id: `e-${reads}-${i}`, cursor: `c-${reads}-${i}` }));
+      },
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({ sessions: [session({ id: 's-peer', kind: 'peer_chat' })] }));
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    await flush();
+    expect(sent).toHaveLength(2); // 读取中 + 读取失败
+
+    click(harness.panel, '[data-action="retry"]');
+    await flush();
+    expect(entries(harness.panel)).toHaveLength(50);
+    expect(sent).toHaveLength(2);
+
+    click(harness.panel, '[data-action="load-earlier"]');
+    await flush();
+    expect(entries(harness.panel)).toHaveLength(100);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('读取还在路上时收起 → 迟到的读取结果不会把页面拽回抽屉', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const history: SessionHistoryPort = {
+      loadSessionEvents: async () => {
+        await gate;
+        return [entry({ id: 'e-1', seq: 1 })];
+      },
+    };
+    const harness = mountPanel(history);
+    mounted.push(harness.unmount);
+    expand(harness.panel);
+    harness.emit(makeState({ sessions: [session({ id: 's-peer', kind: 'peer_chat' })] }));
+
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    expect(sent).toHaveLength(1); // 读取中那一帧
+    click(harness.panel, '[data-action="expand"][data-session="s-peer"]');
+    expect(drawerOf(harness.panel)).toBeNull();
+
+    release();
+    await flush();
+
+    expect(harness.panel.expandedSessionId).toBeNull();
+    expect(drawerOf(harness.panel)).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+});
+
 describe('资源清理', () => {
   test('卸载后订阅被释放（不泄漏监听器）', () => {
     const harness = mountPanel();
