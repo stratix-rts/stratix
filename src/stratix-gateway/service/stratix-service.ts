@@ -73,13 +73,15 @@
  *
  * @since v3.40（task_077 / service-split A1）；v3.41（task_078 / service-split A2）追加执行环接线；
  *        v3.42（task_079 / service-split A3）追加存储端口接线；
- *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线。
+ *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线；
+ *        mission_1796617749310_16 R2 追加需求门接线（任务收尾解析裁定 + 关单守门端口）。
  */
 
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
 import { createProgressionService } from '../../app/services/progression-service';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
@@ -87,7 +89,11 @@ import type { TaskService, TaskTransportFactory } from '../../app/services/task-
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
 import type { CommandRejectionPort } from '../../core/command-rejection';
-import { createMissionManager, type MissionManager } from '../../core/mission';
+import {
+  createMissionManager,
+  type MissionCompletionGuard,
+  type MissionManager,
+} from '../../core/mission';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
 import { worldStore, type CoreStore } from '../../core/store';
@@ -197,6 +203,17 @@ export interface StratixServiceOptions {
    */
   readonly onCommandRejected?: CommandRejectionPort;
   /**
+   * 需求门账本（可选，mission_1796617749310_16 R2）—— 任务收尾时解析需求守门角色裁定的记账口。
+   * 缺省 = 不接：任务 completed 照旧直接关单（与此前完全一致）。
+   */
+  readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 关单守门端口（可选，mission_1796617749310_16 R2）—— 注进 mission 管理器
+   * （`completeMission` 在相位守门之前先问它，生产实现查需求门账本）。
+   * 缺省 = 不设守门，关单行为与此前完全一致。
+   */
+  readonly missionCompletionGuard?: MissionCompletionGuard;
+  /**
    * 会话持久化口（可选，@since v3.43，task_093 / v3.2a S3）—— 形状 = core/session 的
    * SessionPersistPort（app 层 session-persister 的 SessionPersister 与之**结构同形**，
    * 可直接注入，无需适配器）。
@@ -231,6 +248,30 @@ export interface StratixServiceOptions {
    * 缺省 = 不接：`project.exit` 按「未落地」处理（core 的退出裁决要求两个端口都在）。
    */
   readonly projectArchive?: ProjectArchivePort;
+}
+
+/**
+ * 关单守门端口的生产实现（mission_1796617749310_16 R2）：查需求门账本 ——
+ * 没登记门、或最近一次裁定是 passed ⇒ 放行；否则连同给人看的 detail 一起拒绝（任务完成 ≠ 门通过）。
+ * why 独立成函数而不是写在组合根 index.ts 的字面量闭包里：守门的每条分支都要能脱离 gateway 启动来测
+ *   （组合根那一层只有真机才跑得到）；组合根只负责把账本拼进来。
+ */
+export function createRequirementGateCompletionGuard(
+  requirementGates: RequirementGateLedger
+): MissionCompletionGuard {
+  return (mission) => {
+    const gate = requirementGates.get(mission.id);
+    if (!gate || gate.status === 'passed') return { ok: true };
+    return {
+      ok: false,
+      code: 'requirement-gate-not-passed',
+      detail: gate.status === 'awaiting_answers'
+        ? `需求澄清还有 ${gate.questions.length} 个问题待答`
+        : gate.status === 'rejected'
+          ? `需求对照被打回：${gate.gaps[0] ?? '未写明差距'}`
+          : '需求门还没有通过的裁定',
+    };
+  };
 }
 
 /** 组合根产物：service 进程持有的 core 装配。 */
@@ -305,7 +346,11 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       }
     : characterBase;
   const mission = createMissionManager(
-    options.onCommandRejected ? { store, onRejection: options.onCommandRejected } : { store }
+    {
+      store,
+      ...(options.onCommandRejected ? { onRejection: options.onCommandRejected } : {}),
+      ...(options.missionCompletionGuard ? { completionGuard: options.missionCompletionGuard } : {}),
+    }
   );
   const task = createTaskManager({
     store,
@@ -453,8 +498,20 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
           //   回报无处可落 —— 由 settleMissionFromTaskReport 留痕（warn 日志 + Notice），
           //   不再"静默蒸发"（评估报告 r4 P1：任务跑完了，编组那边一声不响）。
           settleMissionFromTaskReport(
-            { store, mission, logger: warn },
-            { taskId: record.id, status: record.status, missionId: record.missionId ?? null }
+            {
+              store,
+              mission,
+              logger: warn,
+              // 需求门账本（mission_1796617749310_16 R2）：没给就不带这个键（任务收尾照旧不解析裁定）。
+              ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
+            },
+            {
+              taskId: record.id,
+              status: record.status,
+              missionId: record.missionId ?? null,
+              // 输出全文：需求门裁定（围栏代码块）写在交付里，任务收尾据此解析。
+              output: record.output,
+            }
           );
         }),
       // 编组任务存在性读口（@since v3.8 / task_143）：任务收尾时给 mission_run 会话
