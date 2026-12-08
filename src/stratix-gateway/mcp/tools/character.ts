@@ -20,8 +20,9 @@
  *   - 形状裁决**不在这里另写一套**：一律交给 core 的 resolveCharacterModelBinding（建档与改档共用的那一份），
  *     工具只负责把「哪一条不合法」说给调用方听；
  *   - **不做静默兼容**：`modelId` / `model_id` 之类拼写变体照旧被统一 schema 门拒收。
- *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 在那之前 model 只是档案里的一条事实，
- *      **不影响任何派单**（派单行为与本单之前逐字节一致）。
+ *   运行期把 model 透传给 CLI 已落地（task_254_02）：哪些 agent 种类支持指定模型以 cli-transport 的
+ *   MODEL_FLAG_KINDS 白名单为准（claude-code / kimi / codex / minimax / opencode / openclaw）；
+ *   白名单外的种类照常执行，但会话里记一条「模型绑定未生效」埋点。
  */
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
@@ -113,7 +114,7 @@ export const characterCreateTool: ToolSpec = {
     'archetype 缺省 claude-code（= 绑定的 CLI agent 种类，也就是名册里的 agent_kind）；skin_id 缺省 default；',
     'persona 缺省套 core 的默认人设模板（≤ 2000 码点，MCP 侧自设）。初始等级恒为 1、经验恒为 0（core 建档口径）。',
     'model 选填（角色级模型绑定，≤ 120 码点、单行、trim 后非空；缺省 = 不绑定，用该 CLI 的默认模型）。',
-    '模型标识会**原样**交给角色绑定的 CLI（运行期透传是第二步；在那之前 model 只是档案里的一条事实，不影响派单）；',
+    '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
     'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '建档即上场：角色落库的同时在战场上多一个单位（unit_id 一并回给你），可直接拿去指派。',
     '错误：invalid_arguments（名字缺失 / 超长 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长）/ internal_error。',
@@ -150,7 +151,7 @@ export const characterCreateTool: ToolSpec = {
       model: {
         type: 'string',
         maxLength: MAX_CHARACTER_MODEL_LEN,
-        description: `角色级模型绑定（选填）。≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；缺省 = 不绑定（用该 CLI 的默认模型）。模型标识原样交给绑定的 CLI（运行期透传是第二步，当前只入档、不改派单）；core 不校验模型是否存在。`,
+        description: `角色级模型绑定（选填）。≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；缺省 = 不绑定（用该 CLI 的默认模型）。模型标识原样交给绑定的 CLI：是否支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw），其余种类照常执行但会话里记一条「模型绑定未生效」；core 不校验模型是否存在。`,
       },
     },
     required: ['name'],
@@ -455,7 +456,7 @@ export const characterEditTool: ToolSpec = {
     'persona：整份替换（不是追加）；trim 后非空、≤ 2000 码点（MCP 侧上限，与建档同一口径）；与现有人设相同 → 幂等成功。',
     'context_enabled：true = 对话 / 任务首发附带战场现状块，false = 不带；与当前值相同 → 幂等成功。',
     'model：角色级模型绑定（≤ 120 码点、单行、trim 后非空）；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项；与现值相同 → 幂等成功。',
-    '模型标识会**原样**交给角色绑定的 CLI（运行期透传是第二步；在那之前 model 只是档案里的一条事实，不影响派单）；',
+    '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
     'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '任务中 / 在线的角色同样可改（与界面口径一致）：改名立刻生效，人设与上下文开关下一轮对话生效，不打断在跑的那一轮。',
     '受保护字段（skin_id / archetype / agent_kind / level / experience / appearance）一律拒绝并说明原因：皮肤与绑定 CLI 建档后不可改，等级 / 经验由成长曲线裁决，形象按等级解锁（走界面改）。',
@@ -491,7 +492,7 @@ export const characterEditTool: ToolSpec = {
       model: {
         type: ['string', 'null'],
         maxLength: MAX_CHARACTER_MODEL_LEN,
-        description: `角色级模型绑定（选填）：≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项。与现值相同 → 幂等成功。模型标识原样交给绑定的 CLI（运行期透传是第二步，当前只入档、不改派单）；core 不校验模型是否存在。`,
+        description: `角色级模型绑定（选填）：≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项。与现值相同 → 幂等成功。模型标识原样交给绑定的 CLI：是否支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw），其余种类照常执行但会话里记一条「模型绑定未生效」；core 不校验模型是否存在。`,
       },
     },
     required: ['character_id'],

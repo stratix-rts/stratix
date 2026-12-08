@@ -675,4 +675,31 @@ describe('adapter.buildArgs：角色级模型绑定 → CLI 模型旗标（task_
     expect(openclaw).not.toContain('-m');
     expect(openclaw).toEqual(['agent', '--message', '回复 pong', '--json']);
   });
+
+  test('openclaw：带 model 时在 --message 前追加 --model；不带 model 不加旗标', () => {
+    // 模型 id 原样透传（provider/model 形态照抄，不解释、不校验）。
+    const bound = createOpenclawAdapter().buildArgs('回复 pong', { model: 'newapi/qwen4-35b-a3b' });
+    expect(bound.filter((item) => item === '--model')).toHaveLength(1); // 不重复加旗标
+    expect(bound[bound.indexOf('--model') + 1]).toBe('newapi/qwen4-35b-a3b');
+    expect(bound.indexOf('--model')).toBeLessThan(bound.indexOf('--message'));
+    // 带会话 id 时：旗标同样在 --message 之前，会话 id 旗标照旧原样透传。
+    const resumed = createOpenclawAdapter().buildArgs('继续', {
+      model: 'newapi/qwen4-35b-a3b',
+      sessionId: 'oc-m',
+    });
+    expect(resumed.filter((item) => item === '--model')).toHaveLength(1);
+    expect(resumed[resumed.indexOf('--model') + 1]).toBe('newapi/qwen4-35b-a3b');
+    expect(resumed.indexOf('--model')).toBeLessThan(resumed.indexOf('--message'));
+    expect(resumed[resumed.indexOf('--session-id') + 1]).toBe('oc-m');
+    // 不带 model（缺省 / null）⇒ 一个旗标都不加，argv 与绑定落地前逐字相同。
+    expect(createOpenclawAdapter().buildArgs('回复 pong')).toEqual([
+      'agent',
+      '--message',
+      '回复 pong',
+      '--json',
+    ]);
+    expect(createOpenclawAdapter().buildArgs('回复 pong', { model: null })).toEqual(
+      createOpenclawAdapter().buildArgs('回复 pong')
+    );
+  });
 });

@@ -302,7 +302,8 @@ export type TransportEvent =
  *
  * 口径（与 task_254_01 交付的 `CharacterView.model` 配套）：
  *   - 表内的种类：adapter 的 `buildArgs` 会消费 {@link SpawnOptions.model}，映射成各自的旗标
- *     （claude/kimi/codex = `--model <model>`；minimax/opencode = `--model provider/model`）；
+ *     （claude/kimi/codex = `--model <model>`；minimax/opencode = `--model provider/model`；
+ *     openclaw = `--model <model>`）；
  *   - 表外的种类：**一律按「不支持指定模型」处理** —— 任务照常执行（不失败、不改入参），
  *     但派单侧会记一条「模型绑定未生效」会话埋点把这件事**说出来**（见 task-service.ts）。
  *
@@ -320,6 +321,7 @@ export const MODEL_FLAG_KINDS: readonly AgentKind[] = [
   'codex',
   'minimax',
   'opencode',
+  'openclaw',
 ];
 
 export interface SpawnOptions {
