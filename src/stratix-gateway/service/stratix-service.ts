@@ -77,6 +77,7 @@
  *        mission_1796617749310_16 R2 追加需求门接线（任务收尾解析裁定 + 关单守门端口）。
  */
 
+import { characterViewToRecord } from '../../app/services/persistence/character-record';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
@@ -334,9 +335,82 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   //   ⇒ 角色删了，成长史与站位跟着删（否则这两张表照样无界增长）。
   // why 在组合根包一层（不改 core）：core 是纯逻辑层，不该认存储；
   //   而「删成功 ⇒ 通知落库侧」是**接线**问题，正是组合根的活。
-  const character: CharacterManager = storage?.deleteCharacter
+  //
+  // ===== 角色写穿（@since mission_228 S2）=====
+  // 运行期角色写命令原先只进 store（manager 八个写方法全是 setState，无 IO）⇒ 切副本
+  //   （instance-loader 整份替换）/ 重启（快照防抖窗口）就把建档 / 改名 / 人设 / 外观 / 开关丢了。
+  // 本层给五条写命令各接一次**同步**写穿：调 base → core 裁决通过（result.ok）→ 把那**一个**
+  //   角色翻译成记录 → storage.upsertCharacters([record])。命令返回时库已落，不依赖防抖窗口。
+  //
+  // ★ 多副本不串写的关键：**每次只 upsert 那一个角色 id**，绝不做全量回写
+  //   （别的副本的行碰不到；库侧 `instance_id` 冲突走 COALESCE 不清原值）。
+  // ★ 只有 core **裁决通过**的写入才落库 —— 被拒的写命令一行都不许落（被拒 = 状态没变；
+  //   把「没变的状态」写进库 = 假装成功）。
+  // ★ 失败只警告、不抛进 core（照 `writeBackRestoredCharacters` 的口径）：命令回路的可用性
+  //   优先于历史完整性。
+  // ★ storage 缺席（Electron 拓扑 / 老存储件）⇒ 整层退回 `characterBase`，行为与今天逐字相同。
+  /** 包装层自己的「首见时刻」（CharacterView 没有 createdAt；DAO 冲突又不改 created_at）。 */
+  const characterFirstSeenAt = new Map<string, number>();
+  const writeThroughCharacter = (
+    result: { readonly ok: boolean; readonly character?: CharacterView },
+    characterId?: string
+  ): void => {
+    if (!storage?.upsertCharacters) return;
+    // ★ 裁决通过才落库（唯一的门 —— 被拒的写命令在这里就返回）。
+    if (!result.ok) return;
+    // 结果面带档案就用它（与 store 里那一份同引用）；`updateContextEnabled` 的结果面只有
+    // `enabled` ⇒ 退到 store 按 id 取。
+    const id = result.character?.id ?? characterId;
+    const view =
+      result.character ??
+      (id ? store.getState().characters.find((character) => character.id === id) : undefined);
+    if (!view) {
+      warn(`[service] 角色写穿跳过（${id ?? 'unknown'}）：结果面与 store 里都取不到它的档案`);
+      return;
+    }
+    try {
+      const createdAt = characterFirstSeenAt.get(view.id) ?? Date.now();
+      characterFirstSeenAt.set(view.id, createdAt);
+      const written = storage.upsertCharacters([characterViewToRecord(view, createdAt)]);
+      if (written === 0) {
+        warn(`[service] 角色 ${view.id} 写穿未落库（被存储件拒入：坏形状或超容量）`);
+      }
+    } catch (error: unknown) {
+      warn(
+        `[service] 角色 ${view.id} 写穿失败（不影响命令回路）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  };
+  const character: CharacterManager = storage?.deleteCharacter || storage?.upsertCharacters
     ? {
         ...characterBase,
+        createCharacter: (input) => {
+          const result = characterBase.createCharacter(input);
+          writeThroughCharacter(result);
+          return result;
+        },
+        updateName: (characterId, name) => {
+          const result = characterBase.updateName(characterId, name);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updatePersona: (characterId, prompt) => {
+          const result = characterBase.updatePersona(characterId, prompt);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updateAppearance: (characterId, appearance) => {
+          const result = characterBase.updateAppearance(characterId, appearance);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updateContextEnabled: (characterId, enabled) => {
+          const result = characterBase.updateContextEnabled(characterId, enabled);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
         deleteCharacter: (characterId: string) => {
           const result = characterBase.deleteCharacter(characterId);
           // 只有**真删掉了**才清落库（被占用拒绝时角色还在，清了就是误伤）。
