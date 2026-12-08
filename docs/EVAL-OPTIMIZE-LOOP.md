@@ -50,6 +50,28 @@
 
 每次请求与决策都落在 `driverAction` / `confirmations` 和 `driver_confirmation_requested` / `driver_decided` 审计事件中。审计文件：`<dataDir>/eval-optimize-loops/<loopId>.json`。结果信封的 `evaluation` 字段投影同一状态；看板展示“待副驾确认”、确认者 id、决策、每轮验证、差异与共享预算。仅人工升级路径显示“待人工”。
 
+## 审批绑定 commit（审查改造① 第 1 片）
+
+`approve_merge` 批的不是「当前现场」，而是**副驾被请求确认那一刻的被复核 commit**：被复核那一轮 attempt 的 `diff.headCommit`。它在三处可见：
+
+- 确认请求：`driverAction.headCommit`；
+- 确认记录：`confirmations[].headCommit`（老 version=1 审计没有该字段，读作 null；**null 不等于已绑定**）；
+- 副驾证据：确认 prompt 的 `latest_attempt.head_commit`（与 `diff` 补丁并列）。
+
+**什么时候失效**：决策时刻的现场 HEAD 与被复核 commit 不同（或副驾在请求体里声明的 `headCommit` 与被复核 commit 不同）⇒ 这次 `approve_merge` 被拒。
+
+**失效后的行为**：
+
+- 拒绝用结构化字段给：`code: 'approval_stale'`，带 `expectedCommit`（被复核 commit）与 `actualCommit`（决策时刻的实际 HEAD / 副驾声明的 commit）；HTTP 确认口返回 409 并带同样三个字段。
+- **不落** `driver_decided` 审计、**不写** `confirmations`、**不置** `completed`；循环仍停在 `needs_driver`、确认点保留，之后可以再次请求确认。
+- 其余决策种类与既有校验一个字不变；`driverConfirmer` 的确认点序列仍是 `['max_attempts:…', 'merge_confirmation:…']`，没有新增确认点类型。
+
+**从严口径**：取不到当前 HEAD ⇒ 无法证明批准仍绑定被复核 commit ⇒ 拒绝，`code: 'approval_head_unavailable'`（`actualCommit: null`）；没有带 diff 的 attempt（绑定对象不可确定）⇒ `code: 'approval_review_commit_missing'`。绝不因为「读不到」而假装通过。
+
+**当前 HEAD 的事实源**：复用既有 `diffReader` 端口（Node 侧实时 `git rev-parse HEAD`，与每轮 `attempt.diff.headCommit` 同一个口），不新建第二套真相、不落新状态、不 charge 预算。
+
+确认请求体新增**可选** `headCommit`（副驾声明「我批的是哪个 commit」）：给了就必须是字符串，且必须等于被复核 commit；缺省不声明时绑定对象仍由服务端判定。既有校验与既有请求体形状不受影响。
+
 ## HTTP
 
 启动（taskId 必须已有结果记录，worktree 必须已经由调用方明确准备）。服务端从任务结果读取 `instanceId` 并定位项目活跃 driver，调用方不能伪造：
