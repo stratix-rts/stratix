@@ -383,6 +383,13 @@ describe('角色任务队列读数：WorldState.tasks → 当前摘要 + 排队�
     expect(truncateTaskSummary(long).length).toBe(41);
     expect(truncateTaskSummary('整'.repeat(40))).toBe('整'.repeat(40));
   });
+
+  test('首行 ATX 标题记号先剥再截断（与 deriveGoalTitle 同口径）', () => {
+    expect(truncateTaskSummary('# 发版验收补：修 Pages 悬空 gitlink')).toBe('发版验收补：修 Pages 悬空 gitlink');
+    expect(truncateTaskSummary('## 标题\n正文第一段')).toBe('标题\n正文第一段');
+    expect(truncateTaskSummary('#tag 不是标题')).toBe('#tag 不是标题');
+    expect(truncateTaskSummary(`# ${'长'.repeat(50)}`)).toBe(`${'长'.repeat(40)}…`);
+  });
 });
 
 describe('派发命令构造：buildTaskAssignCommand', () => {
