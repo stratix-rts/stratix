@@ -31,8 +31,9 @@
 | S5 | 单位身旁待办徽标 | ✅ 已合并（PR #133、#134） | `src/world/objects/task-fx.ts` |
 | S8a | 顶栏胶囊只留「N 会话」 | ✅ 已合并（PR #134） | `src/hud/screens/main-screen-layout.ts` |
 | **第 0 步** | **标记废弃 + 本文档** | ✅ 已合并（2026-12-08，第 0 步 PR） | `src/hud/screens/atlas-screen.ts`、`atlas-catalog.ts` 头部注释 |
-| S6-1 | 项目抽屉组件 `<strat-project-drawer>`（模型 + 组件 + 单测，先不挂载） | 🔄 在制 | `src/hud/panels/project-drawer.ts`、`project-drawer-catalog.ts` |
-| S6-2 | 顶栏「项目」按钮 + 挂载 + 空态自动展开 + 抽屉位置随顶栏实测高度 | ⬜ 未开始 | `main-screen-layout.ts`、`main-screen-controls.ts`、`src/app/main/main-entry.ts` |
+| S6-1 | 项目抽屉组件 `<strat-project-drawer>`（模型 + 组件 + 单测） | ✅ 已合并（2026-12-08） | `src/hud/panels/project-drawer.ts`、`project-drawer-catalog.ts` |
+| S6-2a | 顶栏「项目」按钮 + 开关端口 `ProjectDrawerTogglePort`（顶栏可见元素位 5 → 6） | ✅ 已合并（2026-12-08） | `main-screen-layout.ts`、`main-screen-controls.ts`、`main-screen-view.ts`、`src/hud/widgets/strat-button.ts` |
+| S6-2b | 抽屉挂载 + 位置随顶栏实测高度 + 空态自动展开 + 外部点击豁免 | 🔄 在制 | `src/app/main/main-entry.ts`、`src/hud/panels/project-drawer.ts`、`src/hud/theme/layer-tokens.ts` |
 | S7 | 删除 Atlas 页与死引用（`atlas-screen.ts` 及其测试、`main-entry.ts` 的挂载、`scripts/demo-mode-m0-acceptance.ts` 的进项目探针）；端口类型与 `atlas-catalog.ts` 迁到新家 | ⬜ 未开始 | 同左 |
 | S9 | 窄屏与可达性收口（焦点顺序、行内读屏文案、不被小地图遮挡） | ⬜ 未开始 | 抽屉与顶栏样式 |
 | S10 | A/B 截图与裁决（镜头清单见设计规格 §4.2） | ⬜ 未开始 | `reports/ui-ab/<日期>/task-226/` |
