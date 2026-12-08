@@ -91,7 +91,7 @@ import {
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
-import { guardCharacter } from './common';
+import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
 const MAX_TASK_TIMEOUT_MS = 3_600_000;
@@ -229,7 +229,9 @@ export const taskAssignTool: ToolSpec = {
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
-    '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
+    '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
+    '让界面切回该角色所在的副本，不要换 id 重试。',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
@@ -323,6 +325,7 @@ export const taskAssignTool: ToolSpec = {
   errors: [
     'invalid_arguments',
     'unknown_character',
+    CHARACTER_NOT_IN_ACTIVE_INSTANCE,
     'character_unbound',
     'agent_not_installed',
     'character_offline',
@@ -498,7 +501,9 @@ export const taskAssignTool: ToolSpec = {
     }
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
-    guardCharacter(state, characterId, 'assign');
+    //   findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
+    //   「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
+    guardCharacter(state, characterId, 'assign', host.findCharacterRecord);
     const character = state.characters.find((item) => item.id === characterId);
     const instanceId = character?.instanceId ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
     const driverRejection = host.drivers?.authorize(instanceId, driver);

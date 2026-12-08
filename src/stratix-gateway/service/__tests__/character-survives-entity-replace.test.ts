@@ -15,9 +15,12 @@
  *   ① **开机后新建的角色，切走再切回（两轮整份替换）仍在名册里** —— 靠组合根的角色写穿
  *      （mission_228 S2：五条写命令同步落 characters 表）。事故版本 `3a8f4bb3` 没有写穿 ⇒
  *      新角色只活在 store 与防抖快照里，替换之后读不回来 ⇒ 这条在 `3a8f4bb3` 上红。
- *   ② **现状断言（未修的缺口，不是期望行为）**：停在别的副本期间，本副本角色对角色守门就是
- *      unknown_character。写下来是为了让修掉它的那一次改动红掉这条、提醒改断言；
- *      在那之前它如实记录「MCP 的名册跟着 HUD 的活跃副本走」。
+ *   ② **在档但被换出活跃副本 ⇒ 自解释错误码**（R2，task_1796761030598_19 改钉；上一轮是「现状断言
+ *      （未修的缺口）」）：停在别的副本期间，本副本角色对角色守门是 character_not_in_active_instance
+ *      （不再是 unknown_character）—— 守门照旧拒绝，但拒绝的理由说对了：角色在档，只是世界态跟着
+ *      HUD 的活跃副本走、被整份替换换出。⚠️ 名册跟着活跃副本走这件事本身**没有修**（改不改由 owner
+ *      另行拍板）；「切回本副本后恢复」的断言留着。
+ *   ③ **副本切换日志**（R2）：activeInstanceId 每变一次，logger 收到一行（替换前后的角色数 / 在办任务数）。
  */
 
 import * as fs from 'fs';
@@ -28,8 +31,9 @@ import { ensureGameSaveTables } from '../../../app/services/persistence/game-sav
 import { createInMemoryInstanceRegistry } from '../../../app/services/persistence/instance-loader';
 import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
-import { DEFAULT_INSTANCE_ID, type WorldState } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterView, type WorldState } from '../../../core/types';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
+import { McpToolError } from '../../mcp/envelope';
 import { guardCharacter } from '../../mcp/tools/common';
 
 import { bootStratixService } from '../boot';
@@ -49,13 +53,31 @@ const noopLogger = (): void => undefined;
  * `detectAgents: false` ⇒ 没有 CLI 被检出 ⇒ 过了角色这一关的角色停在 `agent_not_installed`
  * ——与父会话真机探活「不带 driver 停在 driver_not_active」同一个用法：只看它有没有被判不存在。
  */
-function gateCode(state: WorldState, characterId: string): string {
+function gateCode(
+  state: WorldState,
+  characterId: string,
+  findRecord?: (characterId: string) => CharacterView | undefined
+): string {
   try {
-    guardCharacter(state, characterId, 'assign');
+    guardCharacter(state, characterId, 'assign', findRecord);
     return 'ok';
   } catch (error) {
     return String((error as { code?: unknown }).code ?? 'no-code');
   }
+}
+
+/** 守门抛出的那个错本体（断言 message / details 用）。 */
+function gateError(
+  state: WorldState,
+  characterId: string,
+  findRecord?: (characterId: string) => CharacterView | undefined
+): McpToolError {
+  try {
+    guardCharacter(state, characterId, 'assign', findRecord);
+  } catch (error) {
+    return error as McpToolError;
+  }
+  throw new Error(`角色「${characterId}」通过了角色守门，本用例要的是被拒`);
 }
 
 /** 轮询等 core 裁决落地（进 / 出副本是异步链：inspect → load → 写状态）。 */
@@ -73,8 +95,8 @@ describe('整份替换之后角色守门读 characters 不丢角色（mission_17
   let storage: ServiceStorage;
   let snapshotPath: string;
 
-  /** 开一次机（大厅态；快照角色 + characters 表行都恢复进同一份 store）。 */
-  const boot = (store: CoreStore) =>
+  /** 开一次机（大厅态；快照角色 + characters 表行都恢复进同一份 store）。logger 缺省不记。 */
+  const boot = (store: CoreStore, logger: (line: string) => void = noopLogger) =>
     bootStratixService({
       store,
       db: getDatabase().getDatabase(),
@@ -82,7 +104,7 @@ describe('整份替换之后角色守门读 characters 不丢角色（mission_17
       snapshotPath,
       dataDir: dir,
       detectAgents: false,
-      logger: noopLogger,
+      logger,
       instanceRegistry: createInMemoryInstanceRegistry([
         {
           instanceId: DEFAULT_INSTANCE_ID,
@@ -198,24 +220,86 @@ describe('整份替换之后角色守门读 characters 不丢角色（mission_17
     }
   });
 
-  test('现状断言（未修的缺口）：停在别的副本期间，本副本角色对角色守门是 unknown_character', async () => {
+  test('在档但被换出活跃副本 ⇒ 自解释错误码：停在别的副本期间，本副本角色对角色守门是 character_not_in_active_instance', async () => {
     const store = createStore();
     const booted = boot(store);
+    // 与 src/stratix-gateway/index.ts 同一条接线：守门的回查口 = booted.resolveCharacter
+    // （组合根那把「按 id 回库」的尺子，原样导出）。
+    const gate = (characterId: string) => gateCode(store.getState(), characterId, booted.resolveCharacter);
     try {
       await enter(store, DEFAULT_INSTANCE_ID);
-      expect(gateCode(store.getState(), 'ch-snap')).toBe('agent_not_installed');
+      expect(gate('ch-snap')).toBe('agent_not_installed');
 
-      // HUD / 任何客户端进了别的副本 ⇒ 整份替换把沙盒角色换出 store ⇒ MCP 守门判它不存在。
-      // 这正是 2026-12-07 那一幕的形状；修掉它（守门不再只认当前副本的 store）时这条会红 —— 那是该改断言的时候。
+      // HUD / 任何客户端进了别的副本 ⇒ 整份替换把沙盒角色换出 store。
       await enter(store, OTHER_INSTANCE);
+      expect(store.getState().characters.some((c) => c.id === 'ch-snap')).toBe(false);
+      // ★ 不再是 unknown_character：守门照旧拒绝，但理由说对 —— 角色在档，只是不在活跃副本的世界态里。
+      expect(gate('ch-snap')).toBe('character_not_in_active_instance');
+      // 尺子确实是 booted.resolveCharacter：store 里没有它，回库查得到。
+      expect(booted.resolveCharacter('ch-snap')?.id).toBe('ch-snap');
+      // 对照：不给回查口（宿主没挂 findCharacterRecord）⇒ 旧行为逐字不变。
       expect(gateCode(store.getState(), 'ch-snap')).toBe('unknown_character');
+      // 对照：store 与 characters 表两处都没有 ⇒ 仍是不存在。
+      expect(gate('ch-ghost')).toBe('unknown_character');
+      // 信封说清是哪两处对不上（details 里 null 保持 null，文案里才写「未标注」）。
+      const error = gateError(store.getState(), 'ch-snap', booted.resolveCharacter);
+      const owner = booted.resolveCharacter('ch-snap')?.instanceId ?? null;
+      expect(error.details).toEqual({
+        character_id: 'ch-snap',
+        character_instance: owner,
+        active_instance: OTHER_INSTANCE,
+      });
+      expect(error.message).toBe(
+        `角色「ch-snap」在档，但不在当前活跃副本的世界态里（活跃副本：${OTHER_INSTANCE}；角色归属：`
+          + `${owner ?? '未标注'}）—— 世界态跟着界面进入的副本走，有客户端切走了副本`
+      );
+      expect(error.retryable).toBe(false);
+      expect(error.hint).toBe(
+        '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试'
+      );
 
       // 切回本副本 ⇒ 又能过（「间歇性」的另一半：不是角色没了，是这一轮替换没带上它）。
       await enter(store, DEFAULT_INSTANCE_ID);
-      expect(gateCode(store.getState(), 'ch-snap')).toBe('agent_not_installed');
+      expect(gate('ch-snap')).toBe('agent_not_installed');
     } finally {
       await booted.orphanReconcile;
       booted.stop();
     }
+  });
+
+  test('副本切换日志：经 core 命令切副本，每次切换 logger 收到一行（不漏不重）；stop 之后不再记', async () => {
+    const store = createStore();
+    const lines: string[] = [];
+    const booted = boot(store, (line) => lines.push(line));
+    const switchLines = () => lines.filter((line) => line.includes('副本切换：'));
+    try {
+      // 开机是大厅态：还没切换过 ⇒ 没有日志行。
+      expect(switchLines()).toEqual([]);
+      // 「替换前」的角色数 = 开机恢复后的名册人数（本文件各用例共用一个库：上一条用例建的角色也在档）。
+      const roster = store.getState().characters.length;
+      expect(roster).toBeGreaterThanOrEqual(1);
+      expect(store.getState().characters.map((c) => c.id)).toContain('ch-snap');
+
+      await enter(store, DEFAULT_INSTANCE_ID);
+      await enter(store, OTHER_INSTANCE);
+      await enter(store, DEFAULT_INSTANCE_ID);
+
+      // 一次切换一行：from / to 两个副本 id + 替换前后的角色数 / 在办任务数。
+      expect(switchLines()).toEqual([
+        `[service] 副本切换：大厅 → ${DEFAULT_INSTANCE_ID}；角色 ${roster} → ${roster}，在办任务 0 → 0`,
+        `[service] 副本切换：${DEFAULT_INSTANCE_ID} → ${OTHER_INSTANCE}；角色 ${roster} → 0，在办任务 0 → 0`,
+        `[service] 副本切换：${OTHER_INSTANCE} → ${DEFAULT_INSTANCE_ID}；角色 0 → ${roster}，在办任务 0 → 0`,
+      ]);
+      // 日志里不出现角色名与任何正文。
+      expect(lines.some((line) => line.includes('快照里的人'))).toBe(false);
+    } finally {
+      await booted.orphanReconcile;
+      booted.stop();
+    }
+
+    // stop() 解除订阅：之后 activeInstanceId 再变也不记。
+    const logged = switchLines().length;
+    store.setState((state) => ({ ...state, activeInstanceId: 'wsp_uc_after_stop' }));
+    expect(switchLines()).toHaveLength(logged);
   });
 });
