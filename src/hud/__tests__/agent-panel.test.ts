@@ -9,12 +9,16 @@
  */
 
 import type { CharacterTask, HudCommand, UnitView, WorldState } from '../../core/types';
+// core 真实的选择状态机（纯函数，零 IO）：取消选择的闭环用例用它把派发出的 unit.select 命令
+// 落成下一份广播状态 —— 等价于 src/core/runtime.ts handleCommand('unit.select') 的裁决路径。
+import { applySelectionAction } from '../../core/unit/selection';
 import {
   AGENT_PANEL_TAG,
   mountAgentPanel,
   type AgentPanelDeps,
   type StratAgentPanelElement,
 } from '../panels/agent-panel';
+import { CAPABILITIES_UNEVALUATED_TEXT } from '../panels/agent-catalog';
 import { createMainScreen } from '../screens/main-screen';
 
 const UNITS: UnitView[] = [
@@ -128,6 +132,22 @@ function typeIssue(panel: StratAgentPanelElement, value: string): void {
 const text = (panel: StratAgentPanelElement, role: string): string | null | undefined =>
   panel.shadowRoot?.querySelector(`[data-role="${role}"]`)?.textContent;
 
+/** 全部 remove 按钮（详情按钮 + 编组行按钮）的文案，按文档序。 */
+const removeLabels = (panel: StratAgentPanelElement): string[] =>
+  Array.from(panel.shadowRoot?.querySelectorAll<HTMLButtonElement>('button[data-action="remove"]') ?? []).map(
+    (button) => button.textContent ?? ''
+  );
+
+/**
+ * 用 core 真实的选择状态机把一条 unit.select 命令落成下一份状态（选择集外的字段原样）。
+ * 只接受 unit.select：取消选择的闭环用例只发这一种命令，别的命令进来说明用例写歪了。
+ */
+function applySelectCommand(state: WorldState, command: HudCommand): WorldState {
+  if (command.type !== 'unit.select') throw new Error(`applySelectCommand 只模拟 unit.select，收到 ${command.type}`);
+  const change = applySelectionAction(state.selection, { type: command.mode, unitIds: command.unitIds });
+  return { ...state, selection: change.next };
+}
+
 let mounted: Array<() => void> = [];
 
 afterEach(() => {
@@ -145,7 +165,7 @@ describe('渲染：三种形态随选择集切换', () => {
     expect(text(panel, 'summary')).toBe('等待世界状态…');
   });
 
-  test('未选中 → 空态引导；单选 → 详情（名称/状态/战力/任务/成长/能力）', () => {
+  test('未选中 → 空态引导；单选 → 详情（名称/状态/任务/成长/能力）', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
@@ -159,7 +179,9 @@ describe('渲染：三种形态随选择集切换', () => {
     expect(text(panel, 'unit-name')).toBe('Neo');
     expect(panel.shadowRoot?.querySelector('[data-role="status"]')?.getAttribute('data-status')).toBe('busy');
     expect(text(panel, 'status')).toBe('忙碌');
-    expect(text(panel, 'power')).toBe('72');
+    // mission_34 R2：战力读数下掉（UnitView.power 运行时恒为 0，没有真实来源）—— 详情区不再有这一格
+    expect(panel.shadowRoot?.querySelector('[data-role="power"]')).toBeNull();
+    expect(panel.shadowRoot?.querySelector('[data-role="detail"]')?.textContent).not.toContain('战力');
     expect(text(panel, 'mission')).toBe('联调 hello loop · 进行中');
     expect(text(panel, 'growth')).toBe('Neo 档案 · Lv.3 · EXP 120');
     expect(text(panel, 'cap-level')).toBe('优秀 72');
@@ -171,7 +193,7 @@ describe('渲染：三种形态随选择集切换', () => {
     ]);
   });
 
-  test('多选 → 编组列表：每行带状态徽标、战力、在办任务', () => {
+  test('多选 → 编组列表：每行带状态徽标、在办任务（无任务不渲染读数段）', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
@@ -184,7 +206,13 @@ describe('渲染：三种形态随选择集切换', () => {
     const row = panel.shadowRoot?.querySelector('.row[data-unit="u-neo"]');
     expect(row?.textContent).toContain('Neo');
     expect(row?.textContent).toContain('忙碌');
-    expect(row?.textContent).toContain('战力 72');
+    // mission_34 R2：行内不再出现「战力 N」；读数段只留在办任务标题
+    expect(row?.textContent).not.toContain('战力');
+    expect(row?.querySelector('.row-meta')?.textContent).toBe('联调 hello loop');
+    // 没有任务的单位：不渲染空的读数段（不补占位文案）
+    const idleRow = panel.shadowRoot?.querySelector('.row[data-unit="u-trinity"]');
+    expect(idleRow?.textContent).toContain('Trinity');
+    expect(idleRow?.querySelector('.row-meta')).toBeNull();
     expect(row?.textContent).toContain('联调 hello loop');
   });
 
@@ -206,12 +234,22 @@ describe('渲染：三种形态随选择集切换', () => {
     expect(panel.mode).toBe('empty');
   });
 
-  test('能力数据缺失时显示「未评估」，不拿战力冒充六维', () => {
+  test('能力数据缺失时显示「未评估 + 原因」，不拿战力冒充六维', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
     harness.emit(selected('u-trinity')); // 无 capabilities、无 characterId
-    expect(text(panel, 'capabilities')).toBe('未评估');
+    // mission_34 R2：「未评估」是状态，后面必须跟一个说得清的原因分句（不是「暂无」这类零信息文案）
+    const capabilitiesText = text(panel, 'capabilities') ?? '';
+    expect(capabilitiesText).toContain('未评估');
+    expect(capabilitiesText).toMatch(/^未评估 —— 运行时还没有能力评估结果：.+$/);
+    expect(capabilitiesText).toBe(CAPABILITIES_UNEVALUATED_TEXT);
+    expect(
+      panel.shadowRoot?.querySelector('[data-role="capabilities"]')?.getAttribute('data-state')
+    ).toBe('unevaluated');
+    // 仍不出六维条，也不拿战力 / 等级 / 经验顶替
+    expect(panel.shadowRoot?.querySelectorAll('[data-cap]')).toHaveLength(0);
+    expect(panel.shadowRoot?.querySelector('[data-role="cap-level"]')).toBeNull();
     expect(text(panel, 'growth')).toBe('未关联角色');
     expect(text(panel, 'mission')).toBe('无在办任务');
   });
@@ -246,16 +284,90 @@ describe('交互：一切经注入的 adapter 变成 HudCommand', () => {
     ]);
   });
 
-  test('「移出编组」→ unit.select(toggle)，只带被点的那个 id', () => {
+  test('「取消选择」→ unit.select(toggle)，只带被点的那个 id（编组行按钮）', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
-    harness.emit(selected('u-neo', 'u-trinity', 'u-morpheus'));
+    const before = selected('u-neo', 'u-trinity', 'u-morpheus');
+    harness.emit(before);
     clickAction(panel, 'remove', 'u-morpheus');
 
     expect(harness.commands).toEqual([
       { type: 'unit.select', unitIds: ['u-morpheus'], mode: 'toggle' },
     ]);
+
+    // core 状态机裁决后的广播：被点的单位移出，其余两个仍在编组里
+    const after = applySelectCommand(before, harness.commands[0]);
+    expect(after.selection.unitIds).toEqual(['u-neo', 'u-trinity']);
+    harness.emit(after);
+    expect(panel.mode).toBe('group');
+    expect(panel.visibleUnitIds).toEqual(['u-neo', 'u-trinity']);
+    expect(panel.shadowRoot?.querySelector('.row[data-unit="u-morpheus"]')).toBeNull();
+  });
+
+  test('single 模式点「取消选择」→ 派发 toggle → core 状态机清空选择 → 面板回到无选中态', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    const before = selected('u-neo');
+    harness.emit(before);
+    expect(panel.mode).toBe('single');
+    expect(removeLabels(panel)).toEqual(['取消选择']);
+
+    const button = panel.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[data-action="remove"][data-unit="u-neo"]'
+    );
+    expect(button?.textContent).toBe('取消选择');
+    button?.click();
+
+    // 1. 派发的命令：把唯一选中的单位 toggle 掉（不是 selection.reset、不是 set 空集）
+    expect(harness.commands).toEqual([
+      { type: 'unit.select', unitIds: ['u-neo'], mode: 'toggle' },
+    ]);
+
+    // 2. core 真实状态机对这条命令的裁决：选择集变空、revision +1
+    const after = applySelectCommand(before, harness.commands[0]);
+    expect(after.selection.unitIds).toEqual([]);
+    expect(after.selection.revision).toBe(before.selection.revision + 1);
+
+    // 3. 广播回来：面板回到无选中态（空态引导，没有详情、没有可点的 remove 按钮）
+    harness.emit(after);
+    expect(panel.mode).toBe('empty');
+    expect(panel.visibleUnitIds).toEqual([]);
+    expect(text(panel, 'summary')).toBe('未选中单位');
+    expect(text(panel, 'empty')).toContain('在战场上点选单位');
+    expect(panel.shadowRoot?.querySelector('[data-role="detail"]')).toBeNull();
+    expect(removeLabels(panel)).toEqual([]);
+  });
+
+  test('编组只剩 2 个时取消其中一个 → 选择降为 1 个，面板切到 single 详情', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    const before = selected('u-neo', 'u-trinity');
+    harness.emit(before);
+    clickAction(panel, 'remove', 'u-trinity');
+
+    const after = applySelectCommand(before, harness.commands[0]);
+    expect(after.selection.unitIds).toEqual(['u-neo']);
+    harness.emit(after);
+    expect(panel.mode).toBe('single');
+    expect(text(panel, 'unit-name')).toBe('Neo');
+    expect(removeLabels(panel)).toEqual(['取消选择']);
+  });
+
+  test('详情按钮与编组行按钮的 remove 文案统一为「取消选择」，旧文案不再出现', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(selected('u-neo'));
+    expect(removeLabels(panel)).toEqual(['取消选择']);
+    expect(panel.shadowRoot?.innerHTML).not.toContain('移出选择');
+
+    harness.emit(selected('u-neo', 'u-trinity', 'u-morpheus'));
+    expect(removeLabels(panel)).toEqual(['取消选择', '取消选择', '取消选择']);
+    expect(panel.shadowRoot?.innerHTML).not.toContain('移出编组');
+    expect(panel.shadowRoot?.innerHTML).not.toContain('移出选择');
   });
 
   test('空态下点不到任何命令（没有按钮可点，也就没有命令）', () => {

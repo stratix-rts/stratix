@@ -58,6 +58,7 @@ import {
   buildTaskAssignCommand,
   buildTaskCancelCommand,
   buildTaskRejectCommand,
+  CAPABILITIES_UNEVALUATED_TEXT,
   resolveAgentPanel,
 } from './agent-catalog';
 // 流水线模式（task_051）：目录纯函数 + 实时 feed 注入口。hud 不 import world/app ——
@@ -295,6 +296,8 @@ export function defineAgentPanel(): typeof HTMLElement {
           .title, .unit-name { font-size: var(--srf-font-size-lg); font-weight: var(--srf-font-weight-semibold); }
           .summary, .empty { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
           .empty { padding: var(--srf-spacing-lg); text-align: center; border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
+          /* 「状态 + 原因」的多行说明（如能力未评估态）：整句左对齐，居中的多行长句两头都是毛边。 */
+          .empty-note { text-align: left; }
           .detail, .group { display: grid; gap: var(--srf-spacing-sm); }
           .badge, .task-badge, .assignee-kind, .assignee-reco {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs);
@@ -1067,7 +1070,6 @@ export function defineAgentPanel(): typeof HTMLElement {
             ${detail.online ? '' : '<span class="badge badge-offline" data-role="offline-badge">离线</span>'}
           </div>
           <dl class="facts">
-            <div class="fact"><dt>战力</dt><dd data-role="power">${detail.power}</dd></div>
             <div class="fact"><dt>任务</dt><dd data-role="mission">${mission}</dd></div>
             <div class="fact"><dt>成长</dt><dd data-role="growth">${growth}</dd></div>
             ${detail.characterId ? `<div class="fact"><dt>队列</dt><dd data-role="task-queue">${queue}</dd></div>` : ''}
@@ -1079,13 +1081,12 @@ export function defineAgentPanel(): typeof HTMLElement {
             <button type="button" class="action" data-action="focus" data-unit="${escapeHtml(detail.id)}">聚焦</button>
             ${assignButton}
             ${contextToggle}
-            <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(detail.id)}">移出选择</button>
+            <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(detail.id)}">取消选择</button>
           </div>
         </div>
       `;
     }
 
-    /** 能力区：core 未给 capabilities 时显示「未评估」，绝不用 power 冒充六维。 */
     /**
      * 审批卡（task_049）：计划全文（pre-wrap 不截断 —— 逐条核对才是审批）+ 批准 / 驳回。
      * 模型只在 awaiting 相位产生（resolveTaskApproval），所以这里不需要条件按钮 ——
@@ -1125,13 +1126,17 @@ export function defineAgentPanel(): typeof HTMLElement {
       `;
     }
 
-    /** 能力区：core 未给 capabilities 时显示「未评估」，绝不用 power 冒充六维。 */
+    /**
+     * 能力区：core 未给 capabilities 时显示「未评估 + 原因」（CAPABILITIES_UNEVALUATED_TEXT，
+     * agent-catalog.ts）—— 运行时没有能力数据来源是常态，只写「未评估」等于零信息；
+     * 绝不用 power / 等级 / 经验冒充六维。有 capabilities 时渲染不变。
+     */
     private renderCapabilities(detail: UnitDetailModel): string {
       if (!detail.capabilities) {
         return `
           <div class="detail">
             <div class="section-name">能力</div>
-            <div class="empty" data-role="capabilities">未评估</div>
+            <div class="empty empty-note" data-role="capabilities" data-state="unevaluated">${CAPABILITIES_UNEVALUATED_TEXT}</div>
           </div>
         `;
       }
@@ -1163,17 +1168,18 @@ export function defineAgentPanel(): typeof HTMLElement {
     }
 
     private renderRow(row: UnitRowModel): string {
-      const mission = row.missionTitle ? ` · ${escapeHtml(row.missionTitle)}` : '';
+      // 行内读数只留在办任务标题；没有任务就不渲染这一段（不补占位文案）。
+      const mission = row.missionTitle ? `<span class="row-meta">${escapeHtml(row.missionTitle)}</span>` : '';
       return `
         <div class="row" data-unit="${escapeHtml(row.id)}" data-online="${row.online ? 'true' : 'false'}">
           <button type="button" class="row-main" data-action="inspect" data-unit="${escapeHtml(row.id)}" title="查看详情">
             <span class="badge" data-status="${escapeHtml(row.statusTone)}">${escapeHtml(row.statusLabel)}</span>
             ${row.online ? '' : '<span class="badge badge-offline">离线</span>'}
             <span class="row-name">${escapeHtml(row.name)}</span>
-            <span class="row-meta">战力 ${row.power}${mission}</span>
+            ${mission}
           </button>
           <button type="button" class="action" data-action="focus" data-unit="${escapeHtml(row.id)}">聚焦</button>
-          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}">移出编组</button>
+          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}">取消选择</button>
         </div>
       `;
     }

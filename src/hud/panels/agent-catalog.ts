@@ -1,7 +1,10 @@
 /**
  * 文件职责：Agent 侧栏的**视图模型派生与命令构造**（纯逻辑，零 DOM、零依赖）——
- *   把旧 AgentPanel（英雄列表：状态分组 / 单选详情）+ AgentPowerPanel（能力评估：战力分档 + 六维）
+ *   把旧 AgentPanel（英雄列表：状态分组 / 单选详情）+ AgentPowerPanel（能力评估：分档 + 六维）
  *   合并成一份 WorldState → AgentPanelModel 的派生，UI 呈现全部在 agent-panel.ts。
+ *   综合战力读数**不派生**（mission_34 R2，task_1796731727998_3）：UnitView.power 在真实运行时
+ *   恒为 0（src/core/character/unit-projection.ts 的 toCharacterUnit），只有 dev 入口填假数字 ——
+ *   侧栏不把它当读数展示，也不让它进渲染签名。
  *   来源：docs/REFACTOR_PLAN_V3.md §2 panels/ 层级；语义提取自 src/components/AgentPanel.vue
  *   与 src/components/AgentPowerPanel.vue（只提取语义，未复制任何实现）。
  * 输入：WorldState（units / selection / characters / missions）。
@@ -106,6 +109,22 @@ const CAPABILITY_LABELS: Record<CapabilityDimension, string> = {
   utility: '辅助',
 };
 
+/**
+ * 能力区「未评估」态的文案：状态 + 原因（mission_34 R2，task_1796731727998_3）。
+ * why 写原因：运行时没有任何路径给 UnitView.capabilities 写值 —— 角色建档投影
+ *   （src/core/character/unit-projection.ts 的 toCharacterUnit）只写 power: 0、不写 capabilities
+ *   （该文件头注明「能力评估器尚未落地」），所以「未评估」是常态而不是瞬态，只写两个字等于零信息。
+ *   别与 agent 适配器的能力探测（task_217：Adapter Manifest / Harness 探测）混为一谈 ——
+ *   那是 CLI 适配器的能力合同（src/app/services/cli-transport/manifest.ts），不是单位的六维能力，
+ *   也不是本读数的数据源。
+ * 措辞约束：保留「未评估」四字（与 src/core/types.ts 的 UnitView.capabilities 注释同口径）
+ *   + 一个原因分句；不写「暂无」这类零信息文案，不拿 power / 等级 / 经验冒充六维。
+ *   能力评估器落地、开始写 capabilities 时同步改这句。
+ */
+export const CAPABILITIES_UNEVALUATED_TEXT =
+  '未评估 —— 运行时还没有能力评估结果：能力评估器尚未落地，单位档案里没有能力数据';
+
+
 // ============================================================================
 // 视图模型
 // ============================================================================
@@ -195,7 +214,6 @@ export interface UnitDetailModel {
   readonly name: string;
   readonly statusLabel: string;
   readonly statusTone: 'idle' | 'busy' | 'offline' | 'error';
-  readonly power: number;
   readonly mission: MissionRef | null;
   readonly capabilities: CapabilityModel | null;
   readonly growth: GrowthModel | null;
@@ -238,7 +256,6 @@ export interface UnitRowModel {
   readonly name: string;
   readonly statusLabel: string;
   readonly statusTone: 'idle' | 'busy' | 'offline' | 'error';
-  readonly power: number;
   readonly missionTitle: string | null;
   /** 在线位（@since v3.30，task_054）：false = 离线灰显 + 「离线」徽标；缺省 true（同 UnitDetailModel.online）。 */
   readonly online: boolean;
@@ -315,7 +332,6 @@ function toDetail(state: WorldState, unit: UnitView): UnitDetailModel {
     name: unit.name || unit.id,
     statusLabel: STATUS_LABELS[unit.status],
     statusTone: STATUS_TONES[unit.status],
-    power: unit.power,
     mission: mission
       ? {
           id: mission.id,
@@ -339,7 +355,6 @@ function toRow(state: WorldState, unit: UnitView): UnitRowModel {
     name: unit.name || unit.id,
     statusLabel: STATUS_LABELS[unit.status],
     statusTone: STATUS_TONES[unit.status],
-    power: unit.power,
     missionTitle: findMission(state, unit.missionId)?.title ?? null,
     online: unit.online !== false,
   };
@@ -436,7 +451,7 @@ const EMPTY_TASK_QUEUE: CharacterTaskQueueModel = { summary: null, waiting: 0, i
  *
  * 形态判定只看 selection.unitIds.length：
  *   0 → empty（引导用户在战场上点选）；1 → single（详情 + 能力 + 成长）；
- *   ≥2 → group（编组列表，行内出 聚焦 / 移出编组）。
+ *   ≥2 → group（编组列表，行内出 聚焦 / 取消选择）。
  * 面板不持有任何选择态 —— 一切以 core 广播为准（与 command-panel 的纪律一致）。
  */
 export function resolveAgentPanel(state: WorldState | null): AgentPanelModel {
@@ -469,7 +484,10 @@ export function resolveAgentPanel(state: WorldState | null): AgentPanelModel {
   };
 }
 
-/** 选择集里有、units 里已经没有的悬空 id（core 尚未对账时的瞬态）。 */
+/**
+ * 选择集里有、units 里已经没有的悬空 id（core 尚未对账时的瞬态）。
+ * power: 0 只是 UnitView 的必填字段（core 契约，见 src/core/types.ts 的 UnitView）—— 侧栏不读它。
+ */
 function missingUnit(id: string): UnitView {
   return { id, name: '', status: 'offline', missionId: null, power: 0 };
 }
@@ -486,7 +504,10 @@ function missingUnit(id: string): UnitView {
  *    那会让侧栏拥有一份与 core 不同步的选择真相（双真相必然漂移）。
  *  - focus（聚焦）→ `unit.focus`：相机动作，与选择无关（聚焦一个单位不该顺手改编组），
  *    契约里没有相机命令，@since v3.2 单开一条，core 转发给 world 层。
- *  - remove（移出编组）→ `unit.select` mode='toggle'：命中则移出，与 core 选择状态机同名同义。
+ *  - remove（取消选择）→ `unit.select` mode='toggle'：把该单位从当前选择里切换掉（命中则移出；
+ *    single 形态下唯一选中的单位被移出 = 选择清空），与 core 选择状态机同名同义。
+ *    详情按钮与编组行按钮发的是同一条命令、同一语义，文案统一「取消选择」——
+ *    与命令面板的 selection.clear、Esc 取消选择（shortcut-manager 的 deselect）同一用词。
  *
  * 返回 null 只在 unitId 为空时发生（渲染层不该产生空 id，兜底不发比发一条空命令安全）。
  */
@@ -594,7 +615,7 @@ export function buildTaskRejectCommand(taskId: string | null | undefined): HudCo
 /**
  * 由 WorldState 算出渲染签名；签名不变即跳过重渲染。
  * why：core 每次状态变更都全量广播（框选拖拽时的高频 preview 也在其中），侧栏不能跟着无脑重建 DOM。
- *   侧栏的全部输入就是**选中那几个单位**的可见读数（名字/状态/战力/任务/能力/成长）+ 选择集 revision，
+ *   侧栏的全部输入就是**选中那几个单位**的可见读数（名字/状态/任务/能力/成长/队列/在线位）+ 选择集 revision，
  *   没被选中的单位怎么变都与侧栏无关，故不进签名 —— 这让签名代价 O(min(选中数, 256)) 而不是 O(units)。
  */
 export function agentPanelSignature(state: WorldState | null): string {
@@ -625,7 +646,6 @@ export function agentPanelSignature(state: WorldState | null): string {
         id,
         unit.name,
         unit.status,
-        unit.power,
         mission ? `${mission.id}:${mission.phase}:${mission.title}` : '-',
         capSig,
         growth ? `${growth.characterId}:${growth.name}:${growth.level}:${growth.experience}:${growth.contextEnabled}` : '-',

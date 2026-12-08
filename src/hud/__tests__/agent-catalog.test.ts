@@ -104,7 +104,7 @@ describe('形态判定：只认 WorldState.selection，面板本地不留副本'
 });
 
 describe('单选详情：业务态读数全部来自 WorldState', () => {
-  test('状态 / 战力 / 任务 / 成长 / 能力都映射到可渲染读数', () => {
+  test('状态 / 任务 / 成长 / 能力都映射到可渲染读数', () => {
     const model = resolveAgentPanel(
       makeState({
         units: [
@@ -129,10 +129,12 @@ describe('单选详情：业务态读数全部来自 WorldState', () => {
       name: 'Neo',
       statusLabel: '忙碌',
       statusTone: 'busy',
-      power: 5,
       mission: { id: 'm-1', title: '联调 hello loop', phaseLabel: '进行中' },
       growth: { characterId: 'c-neo', name: 'Neo 档案', level: 3, experience: 120 },
     });
+    // mission_34 R2：战力不再是侧栏读数 —— 视图模型里不许出现 power 字段
+    //（UnitView.power 运行时恒为 0，夹具里的 5 只是契约必填字段，不是读数）
+    expect(model.detail).not.toHaveProperty('power');
     // 能力维度按契约词表顺序展开，且标签来自 hud 侧词表、数值来自 core
     expect(model.detail?.capabilities?.bars).toEqual([
       { key: 'offense', label: '攻击', value: 80 },
@@ -190,7 +192,7 @@ describe('单选详情：业务态读数全部来自 WorldState', () => {
 });
 
 describe('编组列表：行字段与渲染上限', () => {
-  test('行只带能一眼扫完的读数：状态 / 战力 / 任务标题', () => {
+  test('行只带能一眼扫完的读数：状态 / 任务标题', () => {
     const model = resolveAgentPanel(
       makeState({
         units: [unit({ id: 'u-neo', name: 'Neo', status: 'busy', power: 5, missionId: 'm-1' })],
@@ -203,10 +205,10 @@ describe('编组列表：行字段与渲染上限', () => {
       name: 'Neo',
       statusLabel: '忙碌',
       statusTone: 'busy',
-      power: 5,
       missionTitle: '联调 hello loop',
       online: true, // task_054：行模型新增在线位（缺省即在线）
     });
+    // mission_34 R2：行模型不带 power（上面的 toEqual 是全量比对，多出 power 字段即红）
     // 悬空 id 仍出行，保证选中数与行数语义一致
     expect(model.rows[1]).toMatchObject({ id: 'u-morpheus', statusLabel: '离线' });
   });
@@ -239,7 +241,7 @@ describe('命令构造：三条动作各自落到契约变体', () => {
     expect(buildAgentCommand('focus', 'u-neo')).toEqual({ type: 'unit.focus', unitId: 'u-neo' });
   });
 
-  test('移出编组 → unit.select(toggle)：与 core 选择状态机同名同义', () => {
+  test('取消选择 → unit.select(toggle)：与 core 选择状态机同名同义', () => {
     expect(buildAgentCommand('remove', 'u-neo')).toEqual({
       type: 'unit.select',
       unitIds: ['u-neo'],
@@ -265,11 +267,25 @@ describe('渲染签名：只对"选中单位的可见读数"敏感', () => {
     const before = agentPanelSignature(base());
     const after = agentPanelSignature(
       makeState({
-        units: [unit({ id: 'u-neo', name: 'Neo', power: 6 }), unit({ id: 'u-other', name: 'Morpheus', power: 9 })],
+        // 读数取状态（mission_34 R2：战力不再是侧栏读数，改用状态做「读数变了」的样本）
+        units: [unit({ id: 'u-neo', name: 'Neo', power: 5, status: 'busy' }), unit({ id: 'u-other', name: 'Morpheus', power: 9 })],
         selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 },
       })
     );
     expect(after).not.toBe(before);
+  });
+
+  test('战力变了 → 签名不变（战力不是侧栏读数，不进签名）', () => {
+    // mission_34 R2：UnitView.power 运行时恒为 0、侧栏不再展示 —— 它变化不该触发侧栏重画。
+    // 旧行为对照：power 进签名时这条为红（签名会变）。
+    const before = agentPanelSignature(base());
+    const after = agentPanelSignature(
+      makeState({
+        units: [unit({ id: 'u-neo', name: 'Neo', power: 6 }), unit({ id: 'u-other', name: 'Morpheus', power: 9 })],
+        selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 },
+      })
+    );
+    expect(after).toBe(before);
   });
 
   test('没被选中的单位变了 → 签名不变（高频广播不必重绘侧栏）', () => {
