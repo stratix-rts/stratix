@@ -99,6 +99,47 @@ describe('game-save-dao（真实 sql.js 适配器）', () => {
     });
   });
 
+  describe('characters.model 列（schema v18，mission_1796737326195_6）', () => {
+    const modelOf = (characterId: string): string | null =>
+      (db.prepare('SELECT model FROM characters WHERE id = ?').get(characterId) as { model: string | null }).model;
+
+    it('带 model 的角色 upsert → 读回一致（库值与记录都是原串）', () => {
+      upsertCharacters(db, [record({ id: 'c_bound', model: 'newapi/qwen4-35b-a3b' })]);
+
+      expect(modelOf('c_bound')).toBe('newapi/qwen4-35b-a3b');
+      expect(loadCharacters(db)).toEqual([record({ id: 'c_bound', model: 'newapi/qwen4-35b-a3b' })]);
+    });
+
+    it('不带 model → 库里是 NULL（= 未绑定）；记录上不带 model 键（缺省 ≡ null ≡ 未绑定）', () => {
+      upsertCharacters(db, [record({ id: 'c_unbound' })]);
+      upsertCharacters(db, [record({ id: 'c_explicit_null', model: null })]);
+
+      expect(modelOf('c_unbound')).toBeNull();
+      expect(modelOf('c_explicit_null')).toBeNull();
+      for (const row of loadCharacters(db)) {
+        expect(row.model ?? null).toBeNull();
+      }
+      expect(loadCharacters(db)[0]).not.toHaveProperty('model');
+    });
+
+    it('改绑：同 id 再 upsert 新 model → 读回跟着变', () => {
+      upsertCharacters(db, [record({ id: 'c_rebind', model: 'newapi/qwen4-35b-a3b' })]);
+      upsertCharacters(db, [record({ id: 'c_rebind', model: 'newapi/glm-5.3-flash' })]);
+
+      expect(modelOf('c_rebind')).toBe('newapi/glm-5.3-flash');
+      expect(loadCharacters(db)[0]?.model).toBe('newapi/glm-5.3-flash');
+    });
+
+    it('解绑：同 id 再 upsert model: null → 库里回到 NULL、读回不带 model 键', () => {
+      upsertCharacters(db, [record({ id: 'c_unbind', model: 'newapi/qwen4-35b-a3b' })]);
+      expect(modelOf('c_unbind')).toBe('newapi/qwen4-35b-a3b');
+
+      upsertCharacters(db, [record({ id: 'c_unbind', model: null })]);
+      expect(modelOf('c_unbind')).toBeNull();
+      expect(loadCharacters(db)[0]).not.toHaveProperty('model');
+    });
+  });
+
   describe('unit_positions 表', () => {
     it('upsert → load 往返一致', () => {
       upsertUnitPositions(db, [

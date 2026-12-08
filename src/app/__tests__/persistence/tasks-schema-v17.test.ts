@@ -82,7 +82,7 @@ describe('StratixDatabase schema v17（tasks.project_id 退役，task_206 / M2-0
     try {
       const db = await initializeDatabase({ dataDir: dir, filename: 'game' });
 
-      expect(versionOf(db)).toBe(17);
+      expect(versionOf(db)).toBe(18);
       expect(projectIdNotNull(db)).toBe(0);
 
       // 新代码（编排层建任务）—— INSERT 不含 project_id，且落库为 NULL。
@@ -113,7 +113,7 @@ describe('StratixDatabase schema v17（tasks.project_id 退役，task_206 / M2-0
     try {
       const db = await initializeDatabase({ dataDir: dir, filename: 'game' });
 
-      expect(versionOf(db)).toBe(17);
+      expect(versionOf(db)).toBe(18);
       expect(projectIdNotNull(db)).toBe(0);
 
       // 老行零丢失，老值保留（物理删列留 M3 —— 本单只标退役，不动存量数据）。
@@ -145,7 +145,7 @@ describe('StratixDatabase schema v17（tasks.project_id 退役，task_206 / M2-0
       const db = await initializeDatabase({ dataDir: dir, filename: 'game' });
       db.initialize();
 
-      expect(versionOf(db)).toBe(17);
+      expect(versionOf(db)).toBe(18);
       expect(projectIdNotNull(db)).toBe(0);
     } finally {
       destroyDatabase();

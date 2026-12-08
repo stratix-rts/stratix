@@ -119,11 +119,22 @@ const DEFAULT_FILENAME = 'stratix.db';
  *   **不是同一张表**（`tasks` = agent 平台队列 / zone 形状；`character_tasks` = 游戏存档域）。
  */
 /**
+ * v18（@since schema v18，mission_1796737326195_6）：characters 增 `model` 列（角色级模型绑定，
+ * TEXT NULL；NULL = 未绑定）。
+ * why：角色级模型绑定（task_254_01 的契约与读写面、PR #158 的 CLI 透传）此前**只活在内存里** ——
+ *   characters 表没有 model 列，DAO 也不认识它 ⇒ 建档 / 改绑的回执显示绑定成功，服务一重启就丢
+ *   （静默丢失）。本版把绑定落库。
+ * 纯加列 → ALTER ADD 兜底（与 v9 context_enabled 同方案，见 migrateGameSaveTables）。
+ * why 可空且**无 DEFAULT**：存量行落 NULL =「未绑定」—— 与 core 的 CharacterView.model
+ *   「字段缺省 ≡ null ≡ 未绑定」同口径，迁移不替旧档案编一个默认模型。
+ * DDL 与 src/app/services/persistence/game-save-dao.ts 的 ensureGameSaveTables 同构（铁律同上）。
+ */
+/**
  * @since v3.50（task-timeout）：character_tasks 增可空 `timeout_ms` 列（单任务首轮 / 续段超时）。
  * 不增 schema_version（与 mission_id 的纯加列先例一致）：旧行保持 NULL，DAO 读口按 600000 归一。
  * 加列在 initialize 中无条件兜底，故已经处于最新版本的老库也会升级；CHECK 重建随 INSERT SELECT 搬值。
  */
-const TARGET_SCHEMA_VERSION = 17;
+const TARGET_SCHEMA_VERSION = 18;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -779,7 +790,9 @@ export class StratixDatabase {
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL,
           instance_id TEXT,
-          role_id TEXT
+          role_id TEXT,
+          -- @since schema v18（mission_1796737326195_6）model = 角色级模型绑定；NULL = 未绑定
+          model TEXT NULL
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_characters_kind ON characters(kind)');
@@ -793,6 +806,14 @@ export class StratixDatabase {
     if (!characterColumns.has('context_enabled')) {
       this.db.exec('ALTER TABLE characters ADD COLUMN context_enabled INTEGER NOT NULL DEFAULT 1');
       log('info', 'Added context_enabled column to characters table');
+    }
+
+    // v18（mission_1796737326195_6）：老 characters 表（v17 及以前）补 model —— 角色级模型绑定。
+    // 可空、无 DEFAULT：存量行落 NULL =「未绑定」（不编默认模型；与 CharacterView.model 的
+    // 「字段缺省 ≡ null ≡ 未绑定」同口径）。
+    if (!characterColumns.has('model')) {
+      this.db.exec('ALTER TABLE characters ADD COLUMN model TEXT NULL');
+      log('info', 'Added model column to characters table');
     }
 
     if (!tables.has('unit_positions')) {
@@ -1535,6 +1556,7 @@ export class StratixDatabase {
       -- @since v3.29 context_enabled = 角色级上下文注入开关（task_053，缺省开）
       -- @since v3.3 instance_id = 副本归属（task_198，步 N1：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒）
       -- @since v3.3 role_id = roster 角色 id（task_199，步 N4a：可空、无 DEFAULT ⇒ 旧行 = NULL = 未回填）
+      -- @since schema v18 model = 角色级模型绑定（mission_1796737326195_6：可空、无 DEFAULT ⇒ 旧行 = NULL = 未绑定）
       CREATE TABLE IF NOT EXISTS characters (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1554,7 +1576,8 @@ export class StratixDatabase {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         instance_id TEXT,
-        role_id TEXT
+        role_id TEXT,
+        model TEXT NULL
       );
 
       -- character id 重写映射表（@since v3.3，task_199，步 N4c）——
