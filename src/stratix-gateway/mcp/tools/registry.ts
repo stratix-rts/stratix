@@ -31,6 +31,8 @@ export const registryTool: ToolSpec = {
     '何时不用：查任务进展 —— 用 stratix_task_status / stratix_mission_status；查总体忙闲分布 —— 用 stratix_world_snapshot。',
     '边界：只读。返回三段：agents（本地 CLI agent 探测结果）、characters（角色名册：id、名字、绑定的 agent 种类、等级、在线位）、',
     'units（战场单位：id、名字、关联角色、忙闲）。**不含**角色人设全文与外部会话凭据。列表按 id 字典序稳定排序。',
+    'active_instance_id 是当前活跃副本（大厅态为 null）：名册只列活跃副本世界态里的角色 —— 名册里没有、但角色确实在档的，是它所在的副本被切走了',
+    '（派单 / 对话会得到 character_not_in_active_instance，让界面切回该角色所在的副本）。',
     '错误：internal_error。',
   ].join('\n'),
   inputSchema: {
@@ -79,6 +81,8 @@ export const registryTool: ToolSpec = {
           characters: characters.length,
           units: units.length,
         },
+        // 活跃副本（mission_1796650494948_11 R2）：名册跟着它走 —— 说清名册是哪个副本的名册；大厅态 = null。
+        active_instance_id: state.activeInstanceId ?? null,
       },
     });
   },

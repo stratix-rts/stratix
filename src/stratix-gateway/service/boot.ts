@@ -154,7 +154,12 @@ import type { CommandRejectionPort } from '../../core/command-rejection';
 import type { MissionCompletionGuard } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
 import { DEFAULT_TASK_DRIVER } from '../../core/task';
-import { DEFAULT_INSTANCE_ID, type CharacterView, type ProjectInstanceId } from '../../core/types';
+import {
+  DEFAULT_INSTANCE_ID,
+  type CharacterView,
+  type ProjectInstanceId,
+  type WorldState,
+} from '../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
@@ -262,6 +267,12 @@ export interface BootedStratixService {
   readonly copilotAgents: AtlasCopilotAgentStore | null;
   /** task_186：评估-优化自循环；复用同一 CLI transport 与角色名册，审计落 dataDir。 */
   readonly evalLoops: EvalOptimizeLoopService;
+  /**
+   * 按 id 查**在档**角色（@since mission_1796650494948_11 R2）：store 里没有就查 characters 表，
+   * 两处都没有返回 undefined。派单 cwd 与 MCP 角色守门（`host.findCharacterRecord`）共用这一把尺子 ——
+   * 守门据此把「在档但被换出活跃副本」与「不存在」分开报。只读，不改任何写路径。
+   */
+  readonly resolveCharacter: (characterId: string) => CharacterView | undefined;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -297,6 +308,81 @@ export interface BootedStratixService {
   readonly evalLoopReconcile: readonly EvalOptimizeReconcileEntry[];
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
+}
+
+/** 在办任务的状态词（副本切换日志的计数口径：排队 / 执行中 / 等批准）。 */
+const IN_FLIGHT_TASK_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'awaiting_approval']);
+
+/** 一份世界态里要进日志的两个计数（只记条数，不记角色名与任何正文）。 */
+interface InstanceSwitchCounts {
+  readonly characters: number;
+  readonly inFlightTasks: number;
+}
+
+/** 副本 id 的日志写法：null = 大厅。 */
+function instanceLabel(instanceId: string | null): string {
+  return instanceId ?? '大厅';
+}
+
+function instanceSwitchCounts(state: WorldState): InstanceSwitchCounts {
+  return {
+    characters: state.characters.length,
+    inFlightTasks: (state.tasks ?? []).filter((task) => IN_FLIGHT_TASK_STATUSES.has(task.status)).length,
+  };
+}
+
+/**
+ * 整份替换的那一帧（`store.replaceEntities`：五类实体同时换成新数组）—— 认得出它，
+ * 才知道哪一帧不是「替换前」。
+ */
+function replacedAllEntities(before: WorldState, after: WorldState): boolean {
+  return (
+    before.missions !== after.missions &&
+    before.characters !== after.characters &&
+    before.units !== after.units &&
+    before.tasks !== after.tasks
+  );
+}
+
+/** 副本切换日志那一行（@since mission_1796650494948_11 R2）：只含副本 id 与条数，不含正文。 */
+export function formatInstanceSwitchLine(
+  from: string | null,
+  to: string | null,
+  before: InstanceSwitchCounts,
+  after: InstanceSwitchCounts
+): string {
+  return (
+    `[service] 副本切换：${instanceLabel(from)} → ${instanceLabel(to)}；` +
+    `角色 ${before.characters} → ${after.characters}，在办任务 ${before.inFlightTasks} → ${after.inFlightTasks}`
+  );
+}
+
+/**
+ * 副本切换日志（@since mission_1796650494948_11 R2）：`activeInstanceId` 每变一次经 logger 打一行，
+ * 事后不必再靠 HTTP 读请求的形状去猜「有人进了副本」。返回退订函数（随 stop() 解除）。
+ *
+ * why 订阅句柄要交出去：监听器挂在 store 上，不退订就是泄漏（与 world-persist 同一纪律）。
+ * why 「替换前」的计数不取上一帧：进出副本是**两帧**—— 先整份替换实体（副本 id 还是旧的），
+ *   再写 activeInstanceId；上一帧已经是替换之后的样子。故基线在整份替换那一帧不动，
+ *   停在替换之前；没有替换、只改副本 id 的切换，基线就是上一帧。
+ */
+export function startInstanceSwitchLog(
+  store: CoreStore,
+  logger: (line: string) => void
+): () => void {
+  let last = store.getState().activeInstanceId ?? null;
+  // 「替换前」的基线：最近一份**不是整份替换**的世界态。
+  let baseline = store.getState();
+  return store.subscribe((state) => {
+    const next = state.activeInstanceId ?? null;
+    if (next === last) {
+      if (!replacedAllEntities(baseline, state)) baseline = state;
+      return;
+    }
+    logger(formatInstanceSwitchLine(last, next, instanceSwitchCounts(baseline), instanceSwitchCounts(state)));
+    last = next;
+    baseline = state;
+  });
 }
 
 /**
@@ -809,6 +895,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     : null;
   persister?.start();
 
+  // ===== ③-b 副本切换日志（mission_1796650494948_11 R2）：activeInstanceId 每变一次留一行 =====
+  // why 排在落盘件之后、与世界态恢复之后才订阅：开机恢复那一串写入不是「切换」，不进日志。
+  const stopInstanceSwitchLog = startInstanceSwitchLog(service.store, logger);
+
   // ===== ④ agent 探测（A4，后台跑；不挡 boot）=====
   const detection =
     options.detectAgents === false ? null : startAgentDetection(service.store, { logger });
@@ -817,6 +907,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    stopInstanceSwitchLog();
     detection?.stop();
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
     persister?.stop();
@@ -830,6 +921,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
+    resolveCharacter,
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
   };
 }

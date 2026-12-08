@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.21）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.22）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -223,6 +223,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | `TaskRejectionCode.not-found` | `task_not_found` |
 | `TaskRejectionCode.illegal-transition` / `TaskCancelOutcome.code='not-queued'` | `task_not_cancellable` |
 | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE`（`src/app/services/task-service.ts`） | `unknown_character` |
+| MCP 角色守门（`guardCharacter`，`src/stratix-gateway/mcp/tools/common.ts`；v1.22）：`state.characters` 里没有、但 characters 表里有（宿主接了 `findCharacterRecord`）—— 角色在档，只是被整份替换换出了活跃副本的世界态 | `character_not_in_active_instance` |
+| MCP 角色守门：`state.characters` 与 characters 表**两处都没有**（或宿主没接 `findCharacterRecord`） | `unknown_character` |
 | `guardTaskCharacter` → `TASK_MSG_UNBOUND` / `TASK_MSG_NOT_INSTALLED` / `taskOfflineReason(...)` | `character_unbound` / `agent_not_installed` / `character_offline` |
 | 会话读口查到 id 不存在（`SessionReadPort.readSession` 回 null，`src/app/services/persistence/session-reader.ts:44`） | `session_not_found` |
 | `SessionRejectionCode.not-found`（会话写面：`src/core/session/manager.ts`） | `session_not_found` |
@@ -295,7 +297,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 > **何时用**：需要某个角色干一件具体的事（写代码、查资料、审阅）。
 > **何时不用**：只问一句话或要一次讨论 —— 用 `stratix_chat_send`；要编组多人协同 —— 用 `stratix_mission_create`。
 > **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。`timeout_ms` 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），超时判失败。`idle_timeout_ms` 是连续无输出判死阈值（缺省不启用；传 0 用推荐默认 180000，正整数为自定义阈值，上限 3600000）。`max_output_events` 是输出事件数预算（缺省不限；传 0 用默认 10000，正整数为自定义上限，上限 1000000）。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）；`mission_id` 不存在一律拒收（`mission_not_found`，零副作用）。`driver` 标识派单来源；同一项目只有当前活跃 driver 可派单，外部 agent 先调 `stratix_driver_claim` 显式接管。`workspace` 必填并声明隔离工作区（`base_ref` 缺省 HEAD、`branch` 缺省 `stratix/<task_id>`、`retain` 缺省 true）；`allowedPaths`（非空）与 `verificationCommands`（非空）必填、`forbiddenPaths` 可缺省 `[]`，它们是持久化交付合同（worker done 后在 worktree 内逐条真实执行）。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `mission_not_found` / `invalid_arguments`（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。
+> **错误**：`unknown_character` / `character_not_in_active_instance` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `mission_not_found` / `invalid_arguments`（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。
+> **角色「不存在」分两档**（v1.22）：`unknown_character` = `state.characters` 与 characters 表两处都查不到；`character_not_in_active_instance` = 角色**在档**、但不在当前活跃副本的世界态里（有界面客户端切走了副本 / 退到大厅，整份替换把它换出了 store）。两档**都是拒绝**（守门不放宽）；后者 `retryable:false`，失败信封的 `error` 在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`，后两者可为 `null`），hint 指向「让界面切回该角色所在的副本」—— 不要换 id 重试。
 
 **inputSchema**
 
@@ -585,7 +588,8 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **边界**：本工具**同步等一轮**（受服务端单轮超时约束），返回该轮回复文本（超过 2000 码点截断并标 `reply_truncated`）。同一角色同时只允许一轮在跑；已有轮次在跑时返回 `chat_busy`，**不静默丢弃**。对话历史不随本工具返回（历史在 UI 抽屉与落库表里）；MCP 侧目前没有读对话历史的工具，别去找不存在的名字。
 >
 > **注（v1.8 修正）**：本描述原先指向"扩展位 `stratix_chat_history`" —— 该工具只在 §4.2 的**预留命名位**表里登记，**尚未实现**，tools/list 里没有它（悬空引用：agent 会按图索骥扑空）。也不能改指 `stratix_session_get`：角色对话的消息本体在 `chat_messages` 表里，不在会话事件流里（会话侧只有一条空的 `round` 记账事件），`session_get` 读不到对话正文。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `chat_busy`（可重试）/ `invalid_arguments`。
+> **错误**：`unknown_character` / `character_not_in_active_instance` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `chat_busy`（可重试）/ `invalid_arguments`。
+> **角色「不存在」分两档**（v1.22，与 §2.2 同一份守门）：在档但不在当前活跃副本的世界态里 ⇒ `character_not_in_active_instance`（`retryable:false`，信封带 `details`）；两处都查不到 ⇒ `unknown_character`。
 
 **inputSchema**
 
@@ -622,6 +626,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **何时用**：第一次派单前查"有哪些角色、分别绑的是哪个 CLI、谁在线"；拿到 `unknown_character` 错误后查该用哪个 id。
 > **何时不用**：查任务进展 —— 用 `stratix_task_status` / `stratix_mission_status`；查总体忙闲分布 —— 用 `stratix_world_snapshot`。
 > **边界**：只读。返回三段：`agents`（本地 CLI agent 探测结果）、`characters`（角色名册：id、名字、绑定的 agent 种类、等级、在线位）、`units`（战场单位：id、名字、关联角色、忙闲）。**不含**角色人设全文与外部会话凭据。列表按 id 字典序稳定排序。
+> **活跃副本**（v1.22）：`active_instance_id` = 当前活跃副本的 id（大厅态为 `null`）。名册只列**活跃副本世界态里**的角色 —— 角色在档、但它所在的副本被切走了时，它不在这份名册里（派单 / 对话会得到 `character_not_in_active_instance`，见 §2.2）。
 > **错误**：`internal_error`。
 
 **inputSchema**
@@ -641,10 +646,11 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
   "characters": [
     { "id": "ch_kimi", "name": "Kimi", "agent_kind": "kimi", "level": 7, "online": true, "unit_id": "unit_kimi" } ],
   "units": [ { "id": "unit_kimi", "name": "Kimi", "character_id": "ch_kimi", "status": "busy", "online": true } ],
-  "totals": { "agents": 2, "characters": 1, "units": 1 } } }
+  "totals": { "agents": 2, "characters": 1, "units": 1 },
+  "active_instance_id": "wsp_sandbox" } }
 ```
 
-**映射**：只读 `WorldState.detectedAgents` / `WorldState.characters` / `WorldState.units`（`src/core/types.ts`）。
+**映射**：只读 `WorldState.detectedAgents` / `WorldState.characters` / `WorldState.units`（`src/core/types.ts`）；`active_instance_id` 读 `WorldState.activeInstanceId`（v1.22）。
 
 ### 2.9 `stratix_mission_checkpoint`
 
@@ -1717,6 +1723,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.22 | 2026-12-09 | **在档但被换出活跃副本 ⇒ 自解释错误码 + 名册带活跃副本 + 副本切换日志**（mission_1796650494948_11 R2；根因见 reports/weak-model/mission_unknown_character_root_cause.md）：世界态跟着界面进入的副本走 —— 有客户端进了别的副本 / 退到大厅后，`state.characters` 被整份替换，本副本的角色对只认 store 的角色守门就是 `unknown_character`（2026-12-07 事故）。本轮**不修**这件事、**不放宽守门**，只做三件事：① **新增错误码 `character_not_in_active_instance`**（附录 A）：`stratix_task_assign` / `stratix_chat_send` 的角色守门经宿主新端口 `findCharacterRecord`（store 里没有 ⇒ characters 表）把「在档但被换出」与「不存在」分开报 —— 两处都没有仍回 `unknown_character`（文案逐字不变）；新码 `retryable:false`，失败信封的 `error` 在四元组之外**首次带结构化 `details`**（`character_id` / `character_instance` / `active_instance`；仅此一码）；宿主没接该端口（stdio 等）时行为逐字不变；② **`stratix_registry` 的 data 新增 `active_instance_id`**（当前活跃副本；大厅态 `null`）—— 名册只列活跃副本世界态里的角色，说清它是哪个副本的名册；③ service 进程在 `activeInstanceId` 每变一次时经 logger 打一行 `[service] 副本切换：<from> → <to>；角色 a → b，在办任务 c → d`（事后不必再靠 HTTP 读请求的形状去猜）。⚠️ **错误码目录未同步**：附录 A 的代码侧镜像 `MCP_ERROR_CATALOG`（`src/stratix-gateway/mcp/envelope.ts`，穷举）不在本单写范围 ⇒ 新码尚未登记目录，由 `mcp/tools/common.ts` 单点抛出；登记目录时另行记版本 | ✅ 既有工具的名字与次序**均未变**；输入 schema 零变更；`stratix_registry` 只**加**一个字段（既有字段与次序不变）；不新增状态机 / 持久化面；core / app 写路径零改动；⚠️ `stratix_task_assign` / `stratix_chat_send` 对「在档但被换出活跃副本」的角色从回 `unknown_character` 改回 `character_not_in_active_instance`（**仍是拒绝**，只是码与文案变了 —— 只认 `unknown_character` 的调用方需要补认这一码）；宿主没接 `findCharacterRecord` 时逐字不变 |
 | v1.21 | 2026-12-08 | **需求门放弃出口 + 副驾摘要过滤终态门**（mission_1796698998842_32 R1；门的协议见 docs/REQUIREMENT-GATE.md）：**`stratix_mission_cancel` 新增放弃出口**（§2.15）—— 任务相位是 `running` 且挂着未通过的需求门（`open` / `awaiting_answers` / `rejected` / `malformed`）时改派 core 既有的 `HudCommand.mission.cancel`（`running` → `cancelled`，留墓碑），回执带 `abandoned: true` / `previous_phase: "running"` / `gate { kind, status }`，门仍在账本里；没挂门 / 门已 `passed` 的任务行为逐字不变（仍派 `mission.remove`，`running` 照旧 `illegal_transition`）。**`stratix_copilot_status` 的 `requirement_gates` 段**（status = available 时）新增 `omitted_terminal`：已收尾（`done` / `cancelled`）或已从战场移除的任务上的门不再列进 `open[]`，数量记在这个字段（0 也如实给），`count` 仍等于列出的条数。缺口账本：core 的拒绝码 `requirement-gate-not-passed` 改按逐字码入账（`src/app/services/gap-ledger-core-bridge.ts` 的 `VERBATIM_CODES`；此前落进兜底被记成 `illegal_transition`） | ✅ 既有三十一件工具的名字与次序**均未变**；输入 schema 零变更；**不新增错误码**（放弃没被 core 落地时落回既有的 `illegal_transition`）；core 状态机零增补（`mission.cancel` 是既有命令，此前只有界面派发）；对等矩阵里 `mission.cancel` 由 GAP 改判 COVERED —— 只覆盖「需求门卡住」这一种情形，通用叫停仍只在界面（见 docs/COMMAND-PARITY.md） |
 | v1.20 | 2026-12-08 | **需求门接进 MCP**（mission_1796617749310_16 R2；门的协议与机制见 docs/REQUIREMENT-GATE.md）：**新增可选参数** `stratix_mission_decompose` 的 `children[i].gate`（枚举 `requirement-clarify` 需求澄清 / `requirement-match` 需求对照，§2.21）—— 把子任务登记成需求门：拆解落地后按子任务的**真实 id** 登记（parent = 被拆的父任务），回执新增 `gates`（`[{ key, mission_id, kind }]`，没有门时为空数组），带门的 children 条目多一个 `gate` 字段；`gate` 不进 `mission.decompose` 的 specs（core 合同零增补）。**人工关单拦截**（§2.22）：`stratix_mission_complete` 对挂了门且门未过的编组任务在派发前拒绝。**副驾摘要增段**：`stratix_copilot_status` 的 data 在 `gap_ledger` 之后新增 `requirement_gates`（status = available / not_available；available 时带 `count` 与未通过门的清单 `open[]`：mission_id / kind / status / questions / gaps / title / phase）。⚠️ **错误码为过渡口径**：需求门的两种拒绝暂借既有码报出 —— 没有需求门账本的宿主带 `gate` ⇒ `internal_error`（与「数据面端口未接」同一口径，零副作用）；门未过的人工关单 ⇒ `illegal_transition`（hint 按门的状态给下一步，门的类型 / 状态在 message、待答问题 / 差距在 hint）。专用码 `requirement_gate_unavailable` / `requirement_gate_not_passed` 与结构化 `details` **尚未启用**（错误码目录与失败信封的四元组形状在 `src/stratix-gateway/mcp/envelope.ts`，不在本单写范围），启用时另行记版本 | ✅ 既有三十一件工具的名字与次序**均未变**；不带 `gate` 的拆解、没登记门的关单，参数 / 语义 / 返回形状逐字未动（`tools/list` 里只有 decompose 的 inputSchema 多一个可选属性 `children.items.properties.gate`）；**不新增错误码**（暂借既有码，见变更列）；不新增状态机；⚠️ 新增一个文件型持久化面的**生产调用方**（`<dataDir>/requirement-gates.jsonl`，service 进程独占写、只追加；落盘实现由 R1 交付，此前没有调用方） |
 | v1.19 | 2026-12-08 | **缺口账本补齐界面命令拒绝口**：core 的 mission / task 管理器在每条拒绝路径上报结构化事实（`src/core/command-rejection.ts` 的 `CommandRejectionPort`，core 零 IO），组合根把它映射成账本码记 `surface = hud`（`src/app/services/gap-ledger-core-bridge.ts`）；设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 工具面**零变更**（三十一件工具的名字 / 参数 / 语义 / 返回形状与 `tools/list` 顺序全部未动）；不新增错误码；不新增状态机与相位规则（只加一条上报回调，Notice 与状态迁移逐字未动）；不新增持久化面（复用 `gap-ledger.jsonl`） |
@@ -2195,6 +2202,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 |------|------|--------|---------|
 | `invalid_arguments` | 入参不满足 schema 或工具层校验 | ❌ | title 空白 / prompt 超 20000 码点 / origin 非法 / 过滤器取值非法 |
 | `unknown_character` | 角色 id 不在名册中 | ❌ | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE` |
+| `character_not_in_active_instance` | 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22） | ❌ | 有界面客户端进了别的副本 / 退到大厅之后，经 MCP 给本副本的角色派单 / 对话（守门只认活跃副本的 `state.characters`）；`state.characters` 与 characters 表两处都没有仍是 `unknown_character`。仅此一码的失败信封在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`） |
 | `character_unbound` | 角色未绑定 CLI agent | ❌ | `TASK_MSG_UNBOUND` |
 | `agent_not_installed` | 绑定的 CLI 未被检出 | ❌ | `TASK_MSG_NOT_INSTALLED` |
 | `character_offline` | 绑定的 CLI 健康监测判离线 | ✅ | `taskOfflineReason(...)` |
