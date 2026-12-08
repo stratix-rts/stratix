@@ -56,6 +56,8 @@
  *   v3.3（task_198）增可空 instance_id 列（副本维度；design §1.3.2 步 N1）+ 读口按副本过滤
  *   （步 N2 的 COALESCE 命中口径）。⚠️ 该列与 artifacts / plan 的处置**不同**：
  *   它**带数据**（行归属哪个副本）⇒ 重建迁移必须把它**搬过去**（见下方 rebuild 的 DDL 注释）。
+ *   task_1796769725970_1 增 loadInFlightTasks / loadRecentTerminalTasks（副本装载「在办优先 + 历史公平」
+ *   的两个纯读口；loadRecentTasks 原样不动 —— 其它调用方还在用）。
  */
 
 import { DEFAULT_TASK_TIMEOUT_MS, type ProjectInstanceId } from '../../../core/types';
@@ -695,6 +697,130 @@ export function loadQueuedTasks(
     )
     .all(...scope.params) as Array<Record<string, unknown>>;
   return rows.map(toPersistedTaskRecord);
+}
+
+/** 装载读口的条数上限缺省（与 loadRecentTasks 的缺省窗口同量级；DAO 不反向 import task-record.ts）。 */
+const TASK_READ_LIMIT = 20;
+
+/** 条数上限归一：缺省 / 非有限值 ⇒ 缺省；否则取不小于 0 的整数（0 = 不读）。 */
+function normalizeTaskReadLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return TASK_READ_LIMIT;
+  return Math.max(0, Math.trunc(limit));
+}
+
+/**
+ * 名册过滤片段：` AND character_id IN (?, …)`（占位符个数 = 名册长度，值一律绑定，不拼值）。
+ * 名册缺省 ⇒ 空串（不过滤）；空名册 ⇒ null（调用方直接回空：`IN ()` 是语法错，且空名册本就不该读到东西）。
+ * 绑参顺序约定（两个读口的 .all(...) 同序）：范围参数 → 名册参数 → LIMIT。
+ */
+function rosterFilterOf(characterIds: readonly string[] | undefined): string | null {
+  if (characterIds === undefined) return '';
+  if (characterIds.length === 0) return null;
+  return ` AND character_id IN (${characterIds.map(() => '?').join(', ')})`;
+}
+
+/**
+ * 副本装载读口的公共选项（@since task_1796769725970_1）：副本范围（步 N2 的 COALESCE 口径 ——
+ * 与 loadRecentTasks / loadRunningTasks / loadQueuedTasks 同一个 instanceScopeWhere）+ 条数上限。
+ */
+export interface TaskWindowReadOptions extends InstanceReadOptions {
+  /**
+   * 最多回多少条；缺省 20（与 loadRecentTasks 的缺省窗口同量级），0 = 不读。
+   * 非有限值（NaN / Infinity）按缺省处理 —— 不把脏数值绑进 LIMIT。
+   */
+  readonly limit?: number;
+  /**
+   * 只读这些角色的任务（装载传名册）；缺省 = 范围内全部角色，空数组 = 不读。
+   * why 装载必须带名册：世界里没有的角色，它的任务不该出现在世界态里（characterId 悬空）——
+   *   旧口径逐角色读天然如此；整批读不带名册，名册为空时会灌进一批悬空任务。
+   */
+  readonly characterIds?: readonly string[];
+}
+
+export interface RecentTerminalTaskReadOptions extends TaskWindowReadOptions {
+  /**
+   * 剔除这些任务 id（装载时「已装的不再装」）。
+   * 剔除后**条数仍然确定**：SQL 多取 excludeIds 的条数再在 JS 里过滤 ⇒ 范围内够数时恒回 limit 条
+   * （前 limit + excludeIds 条里至多 excludeIds 条被剔 ⇒ 剩下的不少于 limit 条），不够时有多少回多少。
+   */
+  readonly excludeIds?: readonly string[];
+}
+
+/**
+ * 读某副本内的**在办**任务（可限定到名册内角色；@since task_1796769725970_1：副本装载「在办优先」
+ * 的数据源）。
+ *
+ * 在办 = queued / running / awaiting_approval 三态（与 listTaskPage 的 active 视图同一词表）。
+ * why 单独一个读口而不是按角色走 loadRecentTasks：在办任务必须**先于**历史整批拿到 ——
+ *   按角色取「最近 N 条」时，在办会被同角色的历史挤出窗口（真机事故：名册靠后角色的 queued
+ *   任务装不进世界态，requeueOnBoot 扫不到 ⇒ 永远没人执行）。
+ *
+ * 与 loadRunningTasks / loadQueuedTasks 同构：同一列清单、同一副本口径、同一行映射；
+ *   ORDER BY created_at, id（升序，同刻按 id 升序）⇒ 先排队的先回来。
+ * 纯读：零写入。
+ */
+export function loadInFlightTasks(
+  db: SqliteDatabaseLike,
+  options: TaskWindowReadOptions = {}
+): PersistedTaskRecord[] {
+  const limit = normalizeTaskReadLimit(options.limit);
+  if (limit === 0) return [];
+  const rosterFilter = rosterFilterOf(options.characterIds);
+  if (rosterFilter === null) return [];
+  const rosterParams = options.characterIds ?? [];
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status IN ('queued', 'running', 'awaiting_approval')${scope.sql}${rosterFilter}
+       ORDER BY created_at, id
+       LIMIT ?`
+    )
+    .all(...scope.params, ...rosterParams, limit) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/**
+ * 读某副本内最近的 **limit 条终态任务**（可限定到名册内角色；@since task_1796769725970_1：
+ * 副本装载「历史公平」的每角色窗口（名册 = 单个角色）+ 「余量补齐」的名册内全局最近，两处共用）。
+ *
+ * 终态 = completed / failed / cancelled 三态（与 core/task 的任务状态机、countTerminalTasks 同口径）。
+ * why 只认终态：在办任务已由 loadInFlightTasks 整批先装 —— 历史窗口里再混进在办，
+ *   就等于让在办吃掉该角色的历史份额（份额按「剩余名额 ÷ 角色数」算，口径必须单一）。
+ *
+ * 顺序：created_at 降序、同刻 id 降序 —— 与 loadRecentTasks 的「尾部 N 条」窗口同一取法
+ * （窗口成员逐条相同，只是这里不反转成升序）。excludeIds 的条数确定性见选项注释。
+ * 纯读：零写入。
+ */
+export function loadRecentTerminalTasks(
+  db: SqliteDatabaseLike,
+  options: RecentTerminalTaskReadOptions = {}
+): PersistedTaskRecord[] {
+  const limit = normalizeTaskReadLimit(options.limit);
+  if (limit === 0) return [];
+  const rosterFilter = rosterFilterOf(options.characterIds);
+  if (rosterFilter === null) return [];
+  const rosterParams = options.characterIds ?? [];
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const excluded = new Set(options.excludeIds ?? []);
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status IN ('completed', 'failed', 'cancelled')${scope.sql}${rosterFilter}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`
+    )
+    // 多取被剔除条的条数：前 limit + excludeIds 条里至多 excludeIds 条会被过滤掉 ⇒ 够数时恒回 limit 条。
+    .all(...scope.params, ...rosterParams, limit + excluded.size) as Array<Record<string, unknown>>;
+  const picked: PersistedTaskRecord[] = [];
+  for (const row of rows) {
+    if (excluded.has(String(row.id))) continue;
+    picked.push(toPersistedTaskRecord(row));
+    if (picked.length >= limit) break;
+  }
+  return picked;
 }
 
 /**
