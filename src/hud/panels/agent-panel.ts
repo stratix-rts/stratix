@@ -127,6 +127,19 @@ function escapeHtml(s: string): string {
   })[c] as string);
 }
 
+/** 祖先链跨过 shadow 边界：shadow 根的顶层接着从宿主往上（面板挂在别的组件的 shadow 里时不断链）。 */
+function ancestorOf(node: Element): Element | null {
+  if (node.parentElement) return node.parentElement;
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+
+/** 这一层是不是用户滚得动的滚动容器（overflow 为 auto / scroll；hidden / clip / visible 只能被脚本滚）。 */
+function isScrollContainer(style: CSSStyleDeclaration): boolean {
+  const scrollable = (value: string): boolean => value === 'auto' || value === 'scroll';
+  return scrollable(style.overflowY) || scrollable(style.overflowX);
+}
+
 /**
  * 工厂：注册 `<strat-agent-panel>`。
  * 幂等（与 defineStratButton / defineCommandPanel 同约定）：重复 register 返回已注册构造器，不抛错。
@@ -380,6 +393,13 @@ export function defineAgentPanel(): typeof HTMLElement {
           .actions { display: flex; gap: var(--srf-spacing-sm); }
           .queue-badge { color: var(--srf-warn); font-size: var(--srf-font-size-xs); margin-left: var(--srf-spacing-xs); }
           .task-list, .assignee-list, .pipeline-presets { display: grid; gap: var(--srf-spacing-xs); }
+          /* 候选人列表限高内滚：在档角色一多，「交给谁」的卡片就把整张表单撑得比左栏还高，「派发 / 取消」被挤出视口
+             （实测 17 个在档角色 ⇒ 18 张卡、表单 1388.5px，1440×900 下左栏可视高只有 657px）。卡在列表里滚，表单不长。
+             328px = 5 张整卡（各 56px）+ 5 道间距（各 4px）+ 半张露头：整卡看得全，露出的半张说明下面还有。
+             预算 = 左栏可视高 657px − 表单其余部分 328.5px（含按钮条上下内边距 16px）= 328.5px，刚好够；
+             表单仍然比左栏高时（自定义流水线）由下面的按钮条吸底兜住。测量依据见
+             reports/weak-model/mission_agent_task_form_reveal.md。候选人 ≤ 5 个时列表自然高不到上限，布局照旧。 */
+          .assignee-list { max-height: 328px; overflow-y: auto; }
           .task-list { margin-top: var(--srf-spacing-xs); }
           .task-item {
             display: grid;
@@ -430,6 +450,18 @@ export function defineAgentPanel(): typeof HTMLElement {
           .approval-plan::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .approval-plan::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
           .approval-actions, .task-form-actions { display: flex; gap: var(--srf-spacing-sm); justify-content: flex-end; }
+          /* 按钮条吸底：表单比左栏还高时（自定义流水线实测 776.8px），「派发 / 取消」贴在左栏可视区底边，
+             不用滚到表单末尾才点得到。只有下内边距 —— 吸底时按钮离左栏底边留一口气；不加上的：它会把没吸底时
+             （表单整块在栏内）的按钮整体往下挪 8px，640×1200 下预设流水线的按钮中心就进了 strat-minimap 盖住的
+             那一条（实测 1025–1052 命中 → 1033–1060 落空）。背景必须不透明（内容从条底下滚过要遮得住），
+             只许引用既有 --srf-* token。条在表单里面：表单 hidden 时整块 display: none（上面的 .task-form[hidden]），
+             不会单独露出来。 */
+          .task-form-actions {
+            position: sticky;
+            bottom: 0;
+            padding-bottom: var(--srf-spacing-sm);
+            background: var(--srf-panel);
+          }
           .task-form {
             display: grid;
             gap: var(--srf-spacing-sm);
@@ -604,9 +636,13 @@ export function defineAgentPanel(): typeof HTMLElement {
               return;
             case 'form-mode-single':
               this.setFormMode('single');
+              this.revealTaskForm();
               return;
             case 'form-mode-pipeline':
               this.setFormMode('pipeline');
+              // 模式切换会改表单高度（实测 1440×900：单任务 488.5px → 流水线 566.8px），
+              // 长出来的那截把「派发 / 取消」推出左栏下沿 —— 切完再送一次。
+              this.revealTaskForm();
               return;
             case 'pipeline-preset': {
               // 预设选择（task_051）：选中态切换；'custom' = 自定义两站（另一套控件显形）。
@@ -728,6 +764,50 @@ export function defineAgentPanel(): typeof HTMLElement {
       this.refreshTaskStats();
       // 焦点落在合同第一栏「目标」：开表单即单任务模式，必填项就是它（task-input 此时隐藏）。
       goal.focus();
+      this.revealTaskForm();
+    }
+
+    /**
+     * 把派任务表单送进可视区（mission_1796740696927_17）。
+     * why 只由用户动作的处理路径调：打开表单（openTaskForm 末尾）、表单开着时切模式
+     *   （form-mode-single / form-mode-pipeline）—— 这两处都会改表单高度。
+     *   表单在文档流里排在详情区**后面**、左栏自己会滚 —— 打开时不送的话 1440×900 下
+     *   「派发 / 取消」落在首屏下沿之外（焦点滚动只保证第一栏「目标」可见），用户得自己在栏里
+     *   再滚一下才看得到按钮。
+     * why block: 'nearest'：只滚非滚不可的那一段（表单已经在可视区就一步不动）；栏 / 槽位各层
+     *   滚动容器由浏览器一并处理，不在面板里另记一份滚动账。
+     * 不传 behavior：保持缺省瞬时滚动 —— 任何动效档下都不平滑滚动，reduced-motion 口径自然成立。
+     * typeof 守卫：jsdom 没实现 scrollIntoView（单测环境不滚屏，滚不了也不该炸）。
+     * 通用 refresh()（状态广播）与候选人卡片重画永远不调它 —— 用户正在写目标时被拽走是事故。
+     *   统计回来那次重画也不送：实测卡片文案在同一行内变长、表单高度不变（488.5px），按钮仍在视口内。
+     *   选预设（pipeline-preset）也不送：实测「自定义两站」显形后表单（776.8px）比左栏可视高度（657px）
+     *   还高，nearest 只能对齐顶边，按钮照样被栏裁掉；窄屏版式下左栏不限高，这一次滚动会冒到外层
+     *   把整块 HUD 顶走 —— 送了没用还带副作用（取舍见 reports/weak-model/mission_agent_task_form_reveal.md）。
+     * 只许离面板最近的滚动容器动：scrollIntoView 会沿祖先链一路往外滚，≤700px 版式下左栏不限高
+     *   （main-screen-style.ts 的容器查询把它改成 `position: static; height: auto`），滚动量落到整块 HUD 的根
+     *   （`.hud-root`，pointer-events: none —— 用户滚不回来）上，表单收起后也不会复位。实测在档角色 17 个时
+     *   它被顶走 498px 并一直留着；所以更外层的容器送完一律夹回原位。
+     */
+    private revealTaskForm(): void {
+      const form = this.shadowRoot?.querySelector<HTMLElement>('[data-role="task-form"]');
+      if (!form || typeof form.scrollIntoView !== 'function') return;
+      const outer: Array<{ node: HTMLElement; top: number; left: number }> = [];
+      let ownerFound = false;
+      for (let node: Element | null = this; node; node = ancestorOf(node)) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (!ownerFound) {
+          if (isScrollContainer(getComputedStyle(node))) {
+            ownerFound = true;
+            continue;
+          }
+        }
+        outer.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+      form.scrollIntoView({ block: 'nearest' });
+      for (const { node, top, left } of outer) {
+        if (node.scrollTop !== top) node.scrollTop = top;
+        if (node.scrollLeft !== left) node.scrollLeft = left;
+      }
     }
 
     /** 合同三栏的 textarea（agent-panel.ts 外壳里 `[data-role="contract-fields"]` 下的全部 textarea）。 */
