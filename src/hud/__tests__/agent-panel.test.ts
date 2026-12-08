@@ -1497,12 +1497,21 @@ describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_17
    * （reports/ui-ab/agent-panel-task-form/），这条只防样式接线被顺手删掉。选择器前面必须是行首：
    * `.task-list, .assignee-list { … }` 那种并列写法不算。
    */
-  const ruleBody = (panel: StratAgentPanelElement, selector: string): string => {
-    const css = Array.from(panel.shadowRoot?.querySelectorAll('style') ?? [])
+  /** 整份 <style> 文本（媒体查询块横跨多层花括号，ruleBody 那种单条规则的取法切不出来）。 */
+  const cssText = (panel: StratAgentPanelElement): string =>
+    Array.from(panel.shadowRoot?.querySelectorAll('style') ?? [])
       .map((style) => style.textContent ?? '')
       .join('\n');
+  const ruleBody = (panel: StratAgentPanelElement, selector: string): string => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(cssText(panel));
+    return match?.[1] ?? '';
+  };
+  /** 取一条媒体查询块的内部（块里的完整内层规则，不带最外层花括号）；没有这条查询 = 空串。
+   * why 不对全文 toContain：`.assignee-list { max-height: 210px }` 挪到媒体查询外面（宽屏也被压矮）时全文照样含这几个字。 */
+  const mediaBody = (panel: StratAgentPanelElement, query: string): string => {
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`@media\\s*${escaped}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)\\s*\\}`).exec(cssText(panel));
     return match?.[1] ?? '';
   };
 
@@ -1529,5 +1538,11 @@ describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_17
     expect(actions).toMatch(/background:\s*var\(--srf-/);
     // 吸底条在表单里面：表单收起时必须整块不渲染，条才不会单独露出来。
     expect(ruleBody(panel, '.task-form[hidden]')).toMatch(/display:\s*none/);
+
+    // R3：窄屏（≤700px）的覆盖规则必须挂在媒体查询**里面** —— 挪到外面会把宽屏的 328px 一起改掉。
+    // 210px 是真浏览器量的（640×1200 × 17 个在档角色：按钮中心 y = 781.3 + 上限，≤ 1010 才给 strat-minimap 留够余量），
+    // 读数见 reports/weak-model/mission_agent_task_form_reveal.md 的 R3 一节。
+    const narrow = mediaBody(panel, '(max-width: 700px)');
+    expect(narrow).toMatch(/\.assignee-list\s*\{[^}]*max-height:\s*210px/);
   });
 });

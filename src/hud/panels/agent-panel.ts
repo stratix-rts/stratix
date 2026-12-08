@@ -400,6 +400,12 @@ export function defineAgentPanel(): typeof HTMLElement {
              表单仍然比左栏高时（自定义流水线）由下面的按钮条吸底兜住。测量依据见
              reports/weak-model/mission_agent_task_form_reveal.md。候选人 ≤ 5 个时列表自然高不到上限，布局照旧。 */
           .assignee-list { max-height: 328px; overflow-y: auto; }
+          /* 窄屏（≤700px）把上限再压一档到 210px。why：640×1200 下 17 个在档角色时，328px 把「派发 / 取消」推到
+             1095.8–1122.8，这一条正好被右下角的 strat-minimap 盖住（真鼠标点「取消」落在小地图上，表单关不上）。
+             实测按钮中心 y = 781.3 + 上限：260 → 1041.3 仍被盖住；230 → 1011.3 已命中，但没给小地图上沿留够 28px；
+             210 → 991.3，达标里最大的一个（210px = 3 张整卡 + 第 4 张露头）。宽屏不走这条，仍是上面的 328px。
+             读数见 reports/weak-model/mission_agent_task_form_reveal.md 的 R3 一节。 */
+          @media (max-width: 700px) { .assignee-list { max-height: 210px; } }
           .task-list { margin-top: var(--srf-spacing-xs); }
           .task-item {
             display: grid;

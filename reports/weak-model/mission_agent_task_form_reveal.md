@@ -167,3 +167,167 @@ autopilot/mission-agent-task-form-reveal-r2
 - 滚动条：无头 Chromium 用的是悬浮滚动条（列表 `offsetWidth` = `clientWidth` = 268）。真实桌面若是经典滚动条会占掉一截宽度，卡片文案可能折行变高 —— 列表封顶，表单高度不变，但露头那张卡露出多少会变；没量。
 - 328px 是按当前主题 token（字号、行高、间距）量的；换主题或调 token 之后要重量。
 - 一次通过率：待父会话复核。
+
+---
+
+## R3. 窄屏下候选人列表上限再压一档（mission_1796740696927_17 · R3 · task_1796756445301_18）
+
+开工时在任务 worktree 里执行 `pwd` 与 `git rev-parse --abbrev-ref HEAD` 的输出：
+
+```
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796756445301_18/worktree
+autopilot/mission-agent-task-form-reveal-r3
+```
+
+- 自报模型标识：`newapi/glm-5.4`（读自运行时上下文的 Current model identity）。
+- 运行时：`node -v` = v23.11.1，`npm -v` = 10.9.2（每条命令前置 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`，没用 `mise exec --`）。
+- `git log --oneline -3`（开工时）：
+
+  ```
+  a53feded docs(report): 派任务表单候选人列表限高 + 按钮条吸底的施工报告（mission_1796740696927_17 · R2）
+  3a8e0720 fix(hud): 派任务表单候选人列表限高内滚 + 按钮条吸底（mission_1796740696927_17 · R2）
+  bbd4be39 docs(report): 派任务表单送进可视区的施工报告（mission_1796740696927_17）
+  ```
+
+- 任务号：派单与 worktree 目录名都是 `task_1796756445301_18`；数据目录的 `world-snapshot.json` 里有 `mission_1796740696927_17`（`phase: running`），但查不到这个任务号（`grep -c -F 'task_1796756445301'` = 0）—— 任务号**未在真源里核实**，照派单原样用。
+- master 漂移：开工时 `origin/master` = `c5190d11`，提交前再读是 `d91a397c`（多 3 个提交，限流熔断持久化；`src/hud` 与 `reports/ui-ab` 下无文件变动）。基线 `a53feded` 还没进 master（`git merge-base --is-ancestor a53feded origin/master` 退出码 1），merge-base = `635f325c`；`git diff --name-only 635f325c origin/master -- <写范围四项>` 两次读都是空（master 没碰写范围内的文件）。`git merge-tree --write-tree --name-only origin/master HEAD`（HEAD = `a53feded`）对 `c5190d11`、`d91a397c` 都是退出码 0、无冲突。未 rebase、未改基线、未 push。
+- 耗时以 Stratix 时间戳为准。旁证只留我自己的 `date` 读数：首个读数 `2026-12-09 03:06:23 CST`（基线验收开跑），最终验收收尾 `03:19:16`，之后写报告、提交。**比派单的 20 分钟目标长**，多在哪见 R3.7 第 4 条。
+
+### R3.0 先看这三条
+
+1. **目标达成：640×1200 × 17 个在档角色，单任务模式「派发 / 取消」中心点 y = 991.3（目标 ≤ 1010），`hit: true`。** 列表上限在 ≤700px 下从 328px 压到 **210px**（`src/hud/panels/agent-panel.ts:408`）。真鼠标点「取消」点得下去、表单关得上（读数里不再有 `swallowed`）。1440×900 两套夹具、640×1200 × 3 候选人的读数与 R2 逐项相同。第 0 节第 2 条、第 8 节最后一条（被小地图盖住）到此解决。
+2. **变差了一处，请父会话裁决：同一夹具（640×1200 × 17 角色）的预设流水线模式，按钮从 1174–1201（中心 1187.5，命中）挪到 1056–1083（中心 1069.5），落进 `strat-minimap` 盖住的那一条（小地图矩形 y 1042–1184），`hit: false`。** R2 时它是因为位置更低（中心 1187.5 > 1184）才刚好躲开小地图下沿。合同只点了单任务模式、只给了四个候选 N，我照合同取 N，没为这一条另开规则。选项见 R3.6 第 1 条。
+3. **拼图没做视觉判断。** `read` 拼图时通道返回「当前模型不支持看图」。几何全是真浏览器量的，图本身请父会话真看。
+
+### R3.1 改了什么
+
+| 文件 | 改了什么 |
+|---|---|
+| `src/hud/panels/agent-panel.ts` | `:408` 新增 `@media (max-width: 700px) { .assignee-list { max-height: 210px; } }`，紧跟 `:402` 的 `.assignee-list { max-height: 328px; overflow-y: auto; }`；`:403`–`:407` 是注释（为什么窄屏要更矮）。宽屏规则没动。 |
+| `src/hud/__tests__/agent-panel.test.ts` | 既有 56 条一条没动，也没新增用例。R2 那条样式接线用例（`:1518`）末尾追加断言（`:1542`–`:1546`）：媒体查询块内部必须有 `.assignee-list` 的 `max-height: 210px`。为了切出媒体查询块，把取 `<style>` 文本的几行提成 `cssText`（`:1501`），新增 `mediaBody`（`:1512`）。 |
+| `reports/ui-ab/agent-panel-task-form/ab-montage.sh` | 新增 17 角色窄屏拼图（`:41` 起，裁到图底）；`:21` 加 `mkdir -p "$OUT"`；窄屏裁剪坐标的注释改成量到的数（`:4`–`:8`）。裁剪框没变。 |
+| `reports/ui-ab/agent-panel-task-form/ab-narrow-form.png` | 重出（2560×1260，293,607 B）：A 左 = R2 `a53feded`，B 右 = 本轮，3 候选人。两侧原图逐像素相同（`magick compare -metric AE` = 0）。 |
+| `reports/ui-ab/agent-panel-task-form/ab-narrow-form-17chars.png` | 新增（2560×1352，341,117 B）：同条件，裁到视口底，小地图与按钮同框。 |
+| `capture/ab-capture-after.json`、`capture/prodlike-17chars-ab-capture-after.json` | 整份重取（B 侧，两视口）。抓取时刻 2026-12-08T19:17:59Z（= 12-09 03:17:59 CST）。 |
+| `capture/*-narrow-rail-form.png` | 3 候选人 before / after 两张重出；17 角色 before / after 两张新增（都是 1280×2172）。宽屏四张没动。 |
+
+- 目录合计 3.0MB（3,040,056 字节，≤ 5MB）。宽屏两张拼图（`ab-wide-form.png`、`ab-wide-form-17chars.png`）没重出，仍是 R2 的。
+- 没动的：`.hud-rail-left`、小地图与任务板的样式、`revealTaskForm()` 及调用点、`ab-capture.mjs` / `ab-fixture.mjs` / `ab-run.sh`；没引入新依赖。
+
+### R3.2 N 的测量表
+
+量法：四个 N 各起一份 `git archive HEAD` 的 `/tmp` 副本（只往副本里插那一条规则），各配一个 17 个在档角色的夹具（`EXTRA_CHARACTERS=15`）和一个 dev server，用现成的 `ab-capture.mjs` 各跑一遍。夹具、镜头、交互路径一字没改。副本与日志只在 `/tmp/tf3-sweep`，没进 git。
+
+镜头 640×1200 × 17 个在档角色，单任务模式，打开后未滚动（`formOpen`；等满 2 秒的 `formOpen2s` 读数与之相同）：
+
+| N | 表单 rect（高） | 派发 / 取消 rect | 按钮中心 y | 中心命中 | 目标（y ≤ 1010） |
+|---|---|---|---|---|---|
+| 328（现状） | 498.2–1143.8（645.5） | 1095.8–1122.8 | 1109.3 | 落空（`strat-minimap`） | 否 |
+| 260 | 498.2–1075.8（577.5） | 1027.8–1054.8 | 1041.3 | 落空（`strat-minimap`） | 否 |
+| 230 | 498.2–1045.8（547.5） | 997.8–1024.8 | 1011.3 | 命中 | 否（超 1.3px） |
+| **210（最终）** | 498.2–1025.8（527.5） | 977.8–1004.8 | **991.3** | 命中 | **是** |
+
+- N = 328 的读数与 R2 仓内读数相同（498.2–1143.8、1095.8–1122.8）—— 扫描本身没跑偏。
+- 四个点落在一条线上：中心 y = 781.3 + N（表单其余部分不动，列表封顶后表单高 = 317.5 + N）。
+- 满足「≤ 1010」的最大 N 是 **210**。230 已经命中，但只比小地图上沿（1042）高 30.7px、比最近的遮挡层上沿（`strat-task-board`，y = 1037.7）高 26.4px，不够合同要的 28px 余量。
+- 210px 远没到「一张整卡都露不出」：列表 computed `max-height` = 210px、实高 210px（`scrollHeight` 1079px）；卡高 55–60px、间距 4px（R2 量的）⇒ 3 张整卡 + 第 4 张露出 22–37px。
+- 同一轮扫描的 1440×900：四个 N 的 `formOpen` 都是表单 63.3–708.9（645.5）、派发 660.9–687.9、命中 —— 媒体查询在宽屏不生效。
+- 扫描里作废的读数：N = 210 那一轮窄屏的流水线三态（`pipeline / preset / custom`）点击没切过去（`presetClick`、`customClick` 记 `missing`，表单高与单任务相同）—— 四个取证与基线验收同跑时的时序抖动，原因没深查。这三态以 R3.3 的最终取证为准（那一轮四次点击全部生效）。
+
+### R3.3 重取后的读数（全部照读数 JSON）
+
+取证命令（`SIDE` 缺省，两侧各跑一遍）：
+
+```
+FIX_PORT=7951 BASE_PORT=7952 CAND_PORT=7953 bash reports/ui-ab/agent-panel-task-form/ab-run.sh /tmp/tf3-base "$PWD" /tmp/tf3-cap3
+FIX_PORT=7961 BASE_PORT=7962 CAND_PORT=7963 EXTRA_CHARACTERS=15 bash reports/ui-ab/agent-panel-task-form/ab-run.sh /tmp/tf3-base "$PWD" /tmp/tf3-cap17
+```
+
+A 侧 = `git archive a53feded`（R2 结果），B 侧 = 本 worktree。两套两侧四个退出码都是 0；B 侧两套两视口页面错误 0，`pipeline / preset / custom / single` 四次点击全部生效。A 侧读数与原图只在 `/tmp/tf3-cap3`、`/tmp/tf3-cap17`，没进 git。
+
+**怎么重取的：整份重取**（`ab-capture.mjs` 一次跑两视口），再逐叶子比 `lenses` 确认宽屏读数与 R2 逐项相同（脚本只在 `/tmp/tf3-sweep/compare2.cjs`）：
+
+| 读数文件 | 1440×900 | 640×1200 |
+|---|---|---|
+| `ab-capture-after.json`（3 候选人） | 不同 = 0 | 不同 = 0 |
+| `prodlike-17chars-ab-capture-after.json`（17 角色） | 不同 = 0 | 不同 = 153 处，只落在 `formOpen`(25)、`formOpen2s`(25)、`pipeline`(29)、`preset`(29)、`custom`(15)、`singleAgain`(25) 六个状态与三次点击的 y 上 |
+
+#### 640×1200 · B 候选 · 17 个在档角色
+
+| 场景 | form rect（高） | 派发 / 取消 rect | 派发在视口内 | 中心命中（派发 / 取消） | 目标 / 位置 / 交付在视口内 | 左栏 scrollTop（scrollHeight / clientHeight） |
+|---|---|---|---|---|---|---|
+| 单任务 · 打开后未滚动 | **498.2–1025.8（527.5）** | **977.8–1004.8** | 是 | **命中 / 命中**（中心 y = 991.3） | 是 · 是 · 是 | 0（1299 / 1299） |
+| 单任务 · 2 秒后 | 同上 | 同上 | 是 | 命中 / 命中 | 是 · 是 · 是 | 0（1299 / 1299） |
+| 切回单任务 | 同上 | 同上 | 是 | 命中 / 命中 | 是 · 是 · 是 | 0（1299 / 1299） |
+| 预设流水线 | 498.2–1104（605.8） | 1056–1083 | 是 | **落空 / 落空**（`strat-minimap`） | —（流水线模式不显示三栏） | 0（1377 / 1377） |
+| 自定义流水线 | 498.2–1314（815.8） | 1266–1293 | 否（出视口） | 落空 / 落空 | — | 0（1587 / 1587） |
+| 取消后 | 真鼠标点「取消」→ 表单收起、详情在 | — | — | — | — | 0（763 / 763） |
+| 广播后 | 同上 | — | — | — | — | 0 → 0（seq 12，重画检出） |
+
+对 R2：单任务三行 645.5 → 527.5、1095.8–1122.8 → 977.8–1004.8、落空 → 命中，`cancelClick` 的 `swallowed` / `programmaticFallback` 两个兜底标记消失；预设流水线 命中 → 落空（R3.0 第 2 条）；自定义流水线仍出视口（按钮抬了 118px，上沿离视口底还差 66px，没有变差也没有变好）。
+
+#### 640×1200 · B 候选 · 3 候选人
+
+各状态读数与 R2 逐项相同（不同 = 0）：单任务表单 498.2–994.8（496.5）、派发 / 取消 946.8–973.8 命中；预设流水线 498.2–1073、1025–1052 命中；自定义流水线 1235–1262 出视口（与 R2 相同）。列表自然高 179px，不到 210px 的上限，这条规则对它不生效。
+
+#### 小地图与遮挡层（直接量的）
+
+R2 是用两轮读数夹出来的（1038.5–1046.5）。这轮用一次性探针（`/tmp/tf3-sweep/minimap.mjs`，不进 git）在真实 worktree 上直接量，打开表单并等满统计重画之后读：
+
+| 量到的数 | 640×1200 | 1440×900 |
+|---|---|---|
+| `matchMedia('(max-width: 700px)').matches` | true | false |
+| 列表 computed `max-height` | 210px | 328px |
+| `strat-minimap` 矩形 | x 422–624，**y 1042–1184** | x 1222–1424，y 742–884 |
+| `.hud-rail-left` 矩形 | x 0，y 117.1，高 1298.2（底边 1415.3，超出视口 1200） | 这轮没量 |
+| 沿「取消」中心这一列往下扫，第一个面板外的元素 | `strat-task-board`，y = 1037.7 | 这轮没量 |
+
+N = 210 时按钮底边 1004.8：离最近的遮挡层上沿（1037.7）还有 32.9px，离小地图上沿（1042）37.2px。
+
+### R3.4 验收（最后一次代码改动之后按派单顺序各跑一遍）
+
+| 命令 | 退出码 | 关键行 |
+|---|---|---|
+| `npm run typecheck` | 0 | 无报错 |
+| `npm run typecheck:app` | 0 | 无报错 |
+| `npm run typecheck:tests` | 0 | 无报错 |
+| `npx jest src/hud/__tests__/agent-panel.test.ts --runInBand` | 0 | `Tests: 56 passed, 56 total`（基线 56，没新增用例） |
+| `npx jest src/architecture --runInBand` | 0 | `Test Suites: 5 passed, 5 total`，`Tests: 31 passed, 31 total` |
+| `npx jest --maxWorkers=4` | 0 | 跑前 load average 0.70；`Test Suites: 1 skipped, 529 passed, 529 of 530 total`，`Tests: 19 skipped, 8618 passed, 8637 total`，`Time: 36.308 s` |
+| `git diff --check` | 0 | 写报告后、暂存前跑：无输出；暂存后在提交链里再跑 `git diff --cached --check`，非 0 则链停在提交之前 |
+
+- 动手前在没改动的 worktree 上先跑过一遍留基线：三条 typecheck 0，面板 56、架构 31、全量 8618 passed，与上面逐项相同。
+- 施工中红过的：没有验收命令报红。红过的都是取证脚本（R3.7 第 4、5 条）。
+
+### R3.5 用例与变异抽检
+
+R2 那条样式接线用例（`src/hud/__tests__/agent-panel.test.ts:1518`）末尾追加断言（`:1542`–`:1546`）：`mediaBody(panel, '(max-width: 700px)')` 取出媒体查询块**内部**，再要求里面有 `.assignee-list { … max-height: 210px }`。不用全文 `toContain`：规则挪到媒体查询外面（宽屏也被压矮）时全文照样含这几个字。原有断言（独立规则仍是 `328px`）没动，继续钉着宽屏。
+
+变异抽检（`cp` 备份 → 改坏 → 跑该文件 → 还原 → `cmp` 一致）：
+
+| 变异 | 改坏的行 | 结果 |
+|---|---|---|
+| m1 删掉整条规则 | `408d407` | 1 failed, 55 passed（`Received string: ""`） |
+| m2 断点改成 `600px` | `408c408` | 1 failed, 55 passed（`Received string: ""`） |
+| m3 规则挪到媒体查询外面（块里换成别的规则） | `408c408,409` | 1 failed, 55 passed（`Received string: " .task-list { margin-top: 0; }"`） |
+
+杀死 3 / 3，存活 0；还原后 `cmp` 一致，全文件 56 passed。
+
+### R3.6 未达标项 / 变差项 / 未验证项
+
+- **变差：640×1200 × 17 个在档角色 × 预设流水线**，派发 / 取消 命中 → 落空（R3.0 第 2 条）。按两端实测的线性关系外推（**中间没量**）：单任务中心 = 781.3 + N、预设流水线中心 = 859.5 + N。要让预设流水线也抬到最近的遮挡层上沿（1037.7）之上，N 得压到 178 以下；要同样留 28px 余量得到 150 左右（列表只剩 2 张整卡）。反方向（两者都落到小地图下沿 1184 之下）走不通：N = 328 时预设流水线的按钮底边已经出视口 1px。小地图、任务板与 `.hud-rail-left` 的样式都不在写范围，我没动。要不要为流水线模式另给一个上限、或者把 210 再压，请父会话定。
+- **没量：701–720px 这一段宽度。** 合同指定断点 700px；`src/hud` 里现有的窄屏媒体查询用的是 720px（8 处）和 760px（1 处）。701–720px 宽的视口走窄屏版式，但不走这条规则，列表仍是 328px —— 那个宽度下按钮盖没盖住没量。
+- **拼图没做视觉判断**（R3.0 第 3 条）。像素对比只说明「3 候选人窄屏、两套宽屏的 A / B 原图差异像素 = 0，17 角色窄屏两侧不同」，不等于看过图。
+- 640×1200 × 17 角色 × 自定义流水线仍出视口（1266–1293）：左栏高度不受视口约束（第 8 节第一条），不在本单范围。
+- 只量了 640×1200 与 1440×900 两档；更窄 / 更矮的视口没量。1440×900 的小地图位置探针量了，遮挡层上沿没量（宽屏按钮本来就命中）。
+- R2 第 8 节的其余几条（排队提示、经典滚动条、主题 token）这轮没重量，仍然成立；210px 同样是按当前主题 token 量的。
+- 一次通过率：待父会话复核。
+
+### R3.7 偏差（原条款 → 做法 → 理由，请父会话裁决）
+
+1. 原条款：「拼图……左 A 基线 / 右 B 候选」。做法：**A 侧 = R2 结果 `a53feded`**（`git archive a53feded`），不是 `origin/master`。理由：本单第 0 节把 `a53feded` 叫「基线」，判定也是「与 R2 逐项比较」；`origin/master`（`c5190d11`）里没有 R2 的代码。代价：仓内宽屏拼图与宽屏侧栏裁图仍是 R2 的（A = `origin/master 1363a9c3`），窄屏的是本轮的（A = `a53feded`）—— 同一个目录里两侧的 A 不同，从文件名上看不出来，记在这里。
+2. 原条款：「`ab-narrow-form.png` 换成新的」。做法：换了；裁剪框与 R2 相同（原图 y 860–2080），只换图与标注。理由：同一个文件前后两版要能直接对。另外把脚本注释里的坐标改对：R2 写「= CSS 430–1040」，没扣左栏上沿的偏移（原图行 0 = CSS ≈ 113），实际是 ≈ CSS 543–1153。
+3. 原条款：「不要重构夹具」。夹具与 `ab-capture.mjs`、`ab-run.sh` 一字没动。`ab-montage.sh` 加了一个函数（17 角色窄屏拼图，裁到图底）、一行 `mkdir -p "$OUT"`（脚本原本不建输出目录，我头一跑因此退出 1）和几行注释。
+4. 原条款：「整个任务请控制在 20 分钟内」。**超了**（见开头的 `date` 旁证）。多出来的时间：小地图探针写错两次（ESM 脚本用了 `.cjs` 后缀；选了单位没还原选择集，第二档等不到 `.row` 超时 120 秒）、拼图输出目录没建、N = 210 那一轮扫描的点击抖动要排查。
+5. 施工中红过的命令：探针 2 次（退出码 1）、拼图脚本 1 次（退出码 1），修法见上；都不是验收命令，重跑后都是 0。
+6. 原条款：「`@media (max-width: 700px)`」。照做了。与 `src/hud` 现有的 720px 断点不一致，见 R3.6 第 2 条。
