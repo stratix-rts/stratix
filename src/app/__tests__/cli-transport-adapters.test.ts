@@ -343,6 +343,102 @@ describe('adapter.parse：各家格式 → 公共事件词汇表', () => {
     const events = parseOpenclawOutput(JSON.stringify({ payloads: [], meta: { aborted: true } }));
     expect(events).toEqual([{ type: 'error', message: 'openclaw 运行被中止', code: 'cli_error' }]);
   });
+
+  // —— 上游限流归一（task_1796765158931_4）：三条真机原文 + 两条对照（分类判据的用例在
+  //    cli-transport-openclaw-rate-limit.test.ts）——
+  /** 终局错误信封外壳（真机形状）。 */
+  const errorEnvelope = (message: string): string =>
+    JSON.stringify({ ok: false, error: { type: 'cli_error', message } });
+
+  /** 真机原文 1（归档 task_1796601285010_7；归档 reason 截到 200 字符，后半句按派单信封抄录的原文补全）。 */
+  const ALL_MODELS_FAILED =
+    'All models failed (4): newapi/glm-5.4: 429: {"error":{"message":"[Malformed diagnostic JSON redacted]","type":"1310"},"type":"error"} (rate_limit) | kimi/k3.1-pro: 429: {"error":{"message":"You\'ve reached your weekly (7-day) usage limit. Your quota will reset when the current 7-day window ends."}}';
+
+  test('openclaw：真机原文 1（All models failed，kimi 周额度）⇒ rate_limited + quota_exhausted，evidence 含原文摘录', () => {
+    const events = parseOpenclawOutput(errorEnvelope(ALL_MODELS_FAILED));
+    expect(events).toHaveLength(1);
+    const event = events[0];
+    if (event?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(event.code).toBe('rate_limited');
+    expect(event.message).toBe(ALL_MODELS_FAILED);
+    expect(event.rateLimitKind).toBe('quota_exhausted'); // 类型码 1310 不认，靠文案判
+    expect(event.evidence).toContain('All models failed');
+    expect(event.evidence).toContain("You've reached your weekly (7-day) usage limit");
+  });
+
+  test('openclaw：真机原文 2（API Error · 已达到 Token Plan 用量上限 · 2056）⇒ rate_limited + quota_exhausted', () => {
+    const message =
+      'API Error: Request rejected (429) · 已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)';
+    const events = parseOpenclawOutput(errorEnvelope(message));
+    expect(events).toHaveLength(1);
+    const event = events[0];
+    if (event?.type !== 'error') throw new Error('应当是 error 事件');
+    expect(event.code).toBe('rate_limited');
+    expect(event.rateLimitKind).toBe('quota_exhausted');
+    expect(event.evidence).toContain('Token Plan 用量上限');
+    expect(event.evidence).toContain('2056');
+  });
+
+  test('openclaw：真机原文 3（new-api 5 小时额度「已达到 5 小时的使用上限」，type 1308 / 1310）⇒ rate_limited + quota_exhausted', () => {
+    // 文案与类型取自归档 task_1796724887966_1，外壳按 All models failed 的真机形状拼。
+    for (const type of ['1308', '1310']) {
+      const message = `All models failed (1): newapi/glm-5.3-flash: 429: {"error":{"message":"[1308][已达到 5 小时的使用上限。您的限额将在 2026-12-08 19:29:16 重置。]","type":"${type}"},"type":"error"} (rate_limit)`;
+      const events = parseOpenclawOutput(errorEnvelope(message));
+      expect(events).toHaveLength(1);
+      const event = events[0];
+      if (event?.type !== 'error') throw new Error('应当是 error 事件');
+      expect(event.code).toBe('rate_limited');
+      expect(event.rateLimitKind).toBe('quota_exhausted');
+      expect(event.evidence).toContain('已达到 5 小时的使用上限');
+    }
+  });
+
+  test('openclaw：限流信封在 result.error / error.data.message 两处同样归一', () => {
+    const viaResult = parseOpenclawOutput(
+      JSON.stringify({ status: 'failed', result: { error: { message: 'API Error: Request rejected (429)' } } })
+    );
+    expect(viaResult).toEqual([
+      {
+        type: 'error',
+        message: 'API Error: Request rejected (429)',
+        code: 'rate_limited',
+        rateLimitKind: 'transient',
+        evidence: 'API Error: Request rejected (429)',
+      },
+    ]);
+    const viaData = parseOpenclawOutput(
+      JSON.stringify({ error: { type: 'cli_error', message: 'x', data: { message: '429: rate_limit' } } })
+    );
+    expect(viaData[0]).toMatchObject({
+      type: 'error',
+      message: '429: rate_limit',
+      code: 'rate_limited',
+      rateLimitKind: 'transient',
+    });
+  });
+
+  test('openclaw 对照：不带 429 的错误信封 ⇒ 仍是 cli_error 且文案逐字相同', () => {
+    for (const message of [
+      'unknown character: ops',
+      'All models failed (2): newapi/glm-5.4: 500: upstream error',
+      '已达到 Token Plan 用量上限', // 没有任何 429 载体就不算限流语境（配额文案只在限流语境里才看）
+    ]) {
+      expect(parseOpenclawOutput(errorEnvelope(message))).toEqual([
+        { type: 'error', message, code: 'cli_error' },
+      ]);
+    }
+  });
+
+  test('openclaw 对照：裸 429（没有任何配额文案）⇒ rate_limited 但 transient', () => {
+    for (const message of ['429 Too Many Requests', '429: {"message":"slow down"}', 'rate_limit exceeded']) {
+      const events = parseOpenclawOutput(errorEnvelope(message));
+      expect(events).toHaveLength(1);
+      const event = events[0];
+      if (event?.type !== 'error') throw new Error('应当是 error 事件');
+      expect(event.code).toBe('rate_limited');
+      expect(event.rateLimitKind).toBe('transient');
+    }
+  });
 });
 
 // ============================================================================

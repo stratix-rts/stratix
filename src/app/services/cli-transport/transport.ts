@@ -493,6 +493,53 @@ export const defaultCwdProvider: CwdProvider = (): string | undefined => undefin
 // Adapter 契约（纯函数，无 IO）
 // ============================================================================
 
+// ============================================================================
+// 终止后收掉远端执行体（注入点 —— @since task_1796765158931_4）
+// ============================================================================
+
+/**
+ * 终止后「收掉**远端执行体**」的证据（@since task_1796765158931_4）。
+ *
+ * why 需要：有的 CLI 本地进程只是**网关的客户端**（openclaw：`openclaw agent` 把活交给 gateway 侧的
+ *   agent run）—— 取消 / 超时时传输层 `killTree` 杀掉的只是这个客户端，网关侧的 run 会继续跑、
+ *   继续往任务 worktree 写文件、提交。所以终止之后必须**显式**去中止它，并且把结果**如实**说出来。
+ *
+ * 口径（宁窄勿宽）：`confirmed` 只有在执行体自己回了「已中止」才是 true —— 拉不起命令 / 超时 /
+ *   回执看不懂 / 回执说没命中，一律是 false（**不编造**「已停下」）。
+ */
+export interface RemoteStopEvidence {
+  /** 远端执行体是否被**明确确认**已中止（只有回执明说才算 true）。 */
+  readonly confirmed: boolean;
+  /** 人话说明：已确认 = 中止了什么；未确认 = 为什么没能确认。 */
+  readonly detail: string;
+}
+
+/**
+ * adapter **成对提供**的中止钩子（见 {@link CliAdapter.buildStopArgs} / {@link CliAdapter.parseStopOutput}）。
+ * 单独成类型：运行时与单测都用它，不必各自再写一遍「两个都在才算」的判断。
+ */
+export interface RemoteStopHooks {
+  /** 拼一条「中止远端执行体」的命令行。 */
+  readonly buildStopArgs: (sessionId: string) => readonly string[];
+  /** 把中止命令的输出翻成证据。 */
+  readonly parseStopOutput: (
+    stdout: string,
+    stderr: string,
+    exitCode: number | null
+  ) => RemoteStopEvidence;
+}
+
+/**
+ * 取 adapter 的中止钩子（@since task_1796765158931_4）—— **两个钩子都在**才算提供，否则 null。
+ *
+ * why 要求成对：只给了一半（能拼命令却看不懂回执，或反之）时没法得出可信的证据，
+ *   按没提供处理 —— 行为与改动之前逐字一致，而不是跑一条谁也解释不了的命令。
+ */
+export function getRemoteStopHooks(adapter: CliAdapter): RemoteStopHooks | null {
+  if (adapter.buildStopArgs === undefined || adapter.parseStopOutput === undefined) return null;
+  return { buildStopArgs: adapter.buildStopArgs, parseStopOutput: adapter.parseStopOutput };
+}
+
 /** adapter 产出的 stdout 形态。 */
 export type CliOutputMode =
   /** 逐行 JSON（JSONL）—— claude / codex / opencode。 */
@@ -605,6 +652,40 @@ export interface CliAdapter {
    * 缺省 = 不做准备工作。
    */
   prepare?(options: SpawnOptions): Promise<SpawnOptions>;
+  /**
+   * 终止后**收掉远端执行体**的两个可选钩子之一（@since task_1796765158931_4）—— **纯函数、零 IO**，
+   * 与 {@link CliAdapter.parseStopOutput} **成对提供**才生效（只给一半 = 没提供，见 {@link getRemoteStopHooks}）。
+   *
+   * ============ 为什么需要 ============
+   * 有的 CLI 本地进程只是**网关的客户端**（openclaw：`openclaw agent` 把活交给 gateway 侧的 agent run）。
+   * 取消 / 超时时传输层 `killTree` 杀掉的只是这个客户端，远端的 run 会继续跑、继续往任务 worktree
+   * 写文件、提交。所以终止之后要**显式**再发一条「中止远端执行体」的命令 —— 这条命令怎么拼归 adapter。
+   *
+   * ============ 何时被调用 ============
+   * 只在**终止路径**上（取消 / 超时 / idle / 输出预算）、进程已退出、stderr 已排干之后，
+   * 且**本任务有独占的会话 id**（{@link SpawnOptions.sessionId}，prepare 之后生效的那份）时调用；
+   * 没有会话 id ⇒ 不调用、也不执行任何命令（没有独占会话就没法安全中止 —— 绝不去中止别人的会话）。
+   * 结构化限流那条路径**不调用**（run 已随错误信封结束）。
+   *
+   * ============ IO 边界 ============
+   * 这里只拼 argv；**进程只在 runtime 里起**（经同一个注入的 {@link ProcessFactory}、同一个 binary）。
+   *
+   * @param sessionId 本任务独占的远端会话 id（`--session-id` 那个值，原样）。
+   */
+  buildStopArgs?(sessionId: string): readonly string[];
+  /**
+   * 把「中止远端执行体」命令的输出翻成证据（@since task_1796765158931_4）—— **纯函数、零 IO**，
+   * 与 {@link CliAdapter.buildStopArgs} 成对提供才生效。
+   *
+   * 口径（宁窄勿宽）：`confirmed: true` 只许在执行体自己**明确回了「已中止」**时给出；
+   * 看不懂 / 没命中 / 命令没正常结束 ⇒ `confirmed: false`，`detail` 说清为什么（运行时会把它拼进
+   * 终局 error 的文案：`⚠ 执行体可能仍在运行：<detail>`）。
+   *
+   * @param stdout 中止命令的 stdout（运行时已按行拼回一段文本，封顶 16 KiB）。
+   * @param stderr 中止命令的 stderr（同样封顶 16 KiB）。
+   * @param exitCode 中止命令的退出码；`null` = 没有退出码可报。
+   */
+  parseStopOutput?(stdout: string, stderr: string, exitCode: number | null): RemoteStopEvidence;
 }
 
 // ============================================================================

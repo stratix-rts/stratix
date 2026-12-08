@@ -16,6 +16,15 @@
  *   TERM 之后还有**有界 KILL 兜底**（@since task_241）：CLI 忽略 SIGTERM 时，
  *   边界必须仍能被强杀收掉 —— 否则本任务拉起的 detached 后代会一直活（占端口）。
  *
+ * 终止后收掉远端执行体（@since task_1796765158931_4）：有的 CLI 本地进程只是**网关的客户端**
+ *   （openclaw：`openclaw agent` 把活交给 gateway 侧的 agent run）—— killTree 杀掉的只是这个客户端。
+ *   故 adapter **成对提供** buildStopArgs / parseStopOutput 时，终止路径在本地进程退出、stderr 排干之后、
+ *   终局 error 之前，经**同一个** ProcessFactory 再拉一条「中止远端执行体」的命令（**有界等待**
+ *   REMOTE_STOP_TIMEOUT_MS；cwd 不给、不带 executionEnvironment —— 它走的是网关，不是任务工作区），
+ *   把回执翻成证据拼进终局 error 的文案（已确认 / ⚠ 可能仍在运行）。
+ *   没有独占会话 id（按 agent 路由的那种形态）⇒ **不执行任何命令**；没有钩子的 adapter ⇒ 行为逐字不变。
+ *   结构化限流那条路径不执行（run 已随错误信封结束）。
+ *
  * stderr 收割（@since v3.31，task_055）：adapter 可选地解析 stderr 行（parseStderrLine），
  *   session 事件在进程退出、stderr 排干之后统一上送（见下「stderr 收割」注）。
  *
@@ -54,13 +63,17 @@ import { resolveTaskExecutionEnv } from '../task-execution-environment';
 import { resolveSpawnEnv } from './spawn-env';
 import {
   defaultCwdProvider,
+  getRemoteStopHooks,
   stderrTail,
   type CliAdapter,
   type CliFailureContext,
+  type CliProcessHandle,
   type CliRetryContext,
   type CliTransport,
   type CwdProvider,
   type ProcessFactory,
+  type RemoteStopEvidence,
+  type RemoteStopHooks,
   type SpawnOptions,
   type TransportEvent,
 } from './transport';
@@ -92,6 +105,31 @@ export const KILL_ESCALATION_DELAY_MS = 2000;
  *   它发生在 stdout 泵里（任务还在跑），更没有理由等更久。
  */
 export const FAILURE_DIAGNOSIS_TIMEOUT_MS = 2000;
+
+/**
+ * 终止后「中止远端执行体」命令的**有界等待**（ms）—— @since task_1796765158931_4。
+ *
+ * why 需要上界：这条命令打的是网关（另一条连接），网关卡住 / 不回时本轮收尾不能被它拖死 ——
+ *   任务已经判死，运维在等那条「已确认 / 可能仍在运行」的结论。到点 ⇒ killTree、按「未确认」收尾
+ *   （**不编造**「已停下」）。
+ * why 是 8000：adapter 侧给网关调用的 `--timeout`（openclaw：6000）必须**短于**这个值，
+ *   正常情况下命令自己先超时退出、把失败原因带回 stdout / stderr；这里的上界只兜「连超时都不退」的形态。
+ */
+export const REMOTE_STOP_TIMEOUT_MS = 8000;
+
+/**
+ * 中止命令 stdout / stderr 各自的封顶（字符）—— 与主路径的 stderr 上限同一个量级（perf：数据不许无界）。
+ * why 两路都要收：中止命令的结果可能打在 stdout（JSON 回执）也可能打在 stderr（报错尾巴），
+ *   而 child_process 的管道两头都要有人读 —— 不读的一头写满 64 KiB 就会把命令自己堵死。
+ */
+export const REMOTE_STOP_OUTPUT_MAX_CHARS = 16 * 1024;
+
+/**
+ * 没有独占会话 id 时终局 error 里固定附的那句（@since task_1796765158931_4）——
+ * 不执行任何命令，但必须把「执行体可能还活着」说出来。
+ */
+export const REMOTE_STOP_NO_SESSION_NOTE =
+  '⚠ 执行体可能仍在运行：本任务没有独占的网关会话，没法安全中止';
 
 /**
  * stderr 里收下的**限流** error 事件（@since task_260）—— `error` 且 `code === 'rate_limited'`。
@@ -202,6 +240,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     let terminateReason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded' | null = null;
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
+    /**
+     * 本任务**独占的远端会话 id**（@since task_1796765158931_4）—— 终止后中止远端执行体时用的就是它。
+     *
+     * why 另记一份而不复用下面的 `sessionId`：`sessionId` 会被输出里的 session 事件改写（applySession），
+     *   那是 CLI **回报**的会话标识，各家命名空间不同（uuid / sessionKey 都有可能）——
+     *   中止命令必须瞄准**这条命令是用哪个 id 起的**（`--session-id` 那个值），不能拿回报值去拼。
+     * why 空串按「没有」处理：没有独占会话就没法安全中止 —— 绝不去中止别人的会话。
+     */
+    const launchSessionId =
+      typeof effective.sessionId === 'string' && effective.sessionId.length > 0
+        ? effective.sessionId
+        : null;
     /** 已经报错过就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
     let failed = false;
     /**
@@ -455,9 +505,33 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
               : terminateReason === 'output_budget_exceeded'
                 ? `输出事件数超过预算 ${effective.maxOutputEvents}，已终止进程`
                 : '调用被取消，已终止进程';
+        // —— 收掉远端执行体（@since task_1796765158931_4）——
+        //   只对**成对提供**中止钩子的 adapter 生效；没有钩子的 adapter 这条 error **逐字不变**。
+        const stopHooks = getRemoteStopHooks(adapter);
+        if (!stopHooks) {
+          yield { type: 'error', message, code: terminateReason };
+          return;
+        }
+        let note: string;
+        if (launchSessionId === null) {
+          // 没有独占的远端会话（按 agent 路由的那种形态）⇒ 不执行任何命令 —— 绝不去中止别人的会话。
+          note = REMOTE_STOP_NO_SESSION_NOTE;
+        } else {
+          // env 与主命令同一套组装；**不带** executionEnvironment（这条命令走的是网关，不是任务工作区）。
+          const evidence = await stopRemoteRun(
+            adapter,
+            stopHooks,
+            launchSessionId,
+            envAssembly.env,
+            deps.factory,
+            logger
+          );
+          note = evidence.confirmed ? evidence.detail : `⚠ 执行体可能仍在运行：${evidence.detail}`;
+        }
         yield {
           type: 'error',
-          message,
+          // 「已终止进程」说的是本地 CLI 进程（只是网关的客户端）—— 文案必须说准是谁被终止了。
+          message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
           code: terminateReason,
         };
         return;
@@ -532,6 +606,127 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     buildArgs: (prompt, options) => adapter.buildArgs(prompt, options),
     spawn: (prompt, options) => run(prompt, options ?? {}),
   };
+}
+
+/**
+ * 终止后**收掉远端执行体**（@since task_1796765158931_4）—— 经**同一个** ProcessFactory 拉起 adapter 拼好的
+ * 中止命令，有界等待，把回执翻成证据；**绝不抛出**（任何一步出问题都按「未确认」交回，不炸整条流）。
+ *
+ * 口径：
+ *   - 命令拉不起来（工厂**同步**抛错）⇒ 未确认「中止命令拉起失败：…」
+ *     （真实工厂的 ENOENT 是**异步**的：错误行进 stderr、退出码 1 ⇒ 走下面「回执」那一档，同样未确认）；
+ *   - {@link REMOTE_STOP_TIMEOUT_MS} 内没有结束 ⇒ killTree（TERM + 有界 KILL 兜底）、未确认「…ms 内未结束」；
+ *   - 正常结束 ⇒ adapter.parseStopOutput(stdout, stderr, exitCode)；它抛错 / 交回的证据形状不对 ⇒ 未确认。
+ *
+ * why 自己收尾而不是复用 run 里的 killTree：run 里那份的 KILL 兜底定时器随本轮流结束就撤掉了
+ *   （主进程那时早已退出）；中止命令超时时**还活着**，必须等它真的退出（或被强杀）才算收干净。
+ */
+async function stopRemoteRun(
+  adapter: CliAdapter,
+  hooks: RemoteStopHooks,
+  sessionId: string,
+  env: Readonly<Record<string, string>>,
+  factory: ProcessFactory,
+  logger: (line: string) => void
+): Promise<RemoteStopEvidence> {
+  const log = (line: string): void => logger(`[cli-transport] ${adapter.kind} 远端中止${line}`);
+
+  let handle: CliProcessHandle;
+  try {
+    handle = factory(adapter.binary, hooks.buildStopArgs(sessionId), { env });
+  } catch (error) {
+    log(`命令拉起失败：${describe(error)}`);
+    return { confirmed: false, detail: `中止命令拉起失败：${describe(error)}` };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // 两路输出**都要有人读**（否则写满管道就把命令自己堵死），各封顶 16 KiB；读失败不影响结论。
+    const stdoutText = readStopOutput(handle.stdout);
+    const stderrText = readStopOutput(handle.stderr);
+    const settled: Promise<'settled'> = Promise.all([handle.exit, stdoutText, stderrText]).then(
+      () => 'settled' as const,
+      () => 'settled' as const
+    );
+    const timedOut = new Promise<'timed-out'>((resolve) => {
+      timer = setTimeout(() => resolve('timed-out' as const), REMOTE_STOP_TIMEOUT_MS);
+    });
+    if ((await Promise.race([settled, timedOut])) === 'timed-out') {
+      log(`命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令`);
+      await killStopCommand(handle, log);
+      return {
+        confirmed: false,
+        detail: `中止命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令，没法确认`,
+      };
+    }
+
+    const [exitCode, stdout, stderr] = await Promise.all([
+      handle.exit.catch(() => null),
+      stdoutText.catch(() => ''),
+      stderrText.catch(() => ''),
+    ]);
+    try {
+      const parsed = hooks.parseStopOutput(stdout, stderr, exitCode);
+      if (
+        parsed === null ||
+        typeof parsed !== 'object' ||
+        typeof parsed.confirmed !== 'boolean' ||
+        typeof parsed.detail !== 'string' ||
+        parsed.detail.length === 0
+      ) {
+        throw new Error('中止钩子交回的证据形状不对（要非空的 { confirmed, detail }）');
+      }
+      // 「已确认」只认严格的 true（钩子回了 1 / 'true' 这类真值一律按未确认）。
+      const evidence: RemoteStopEvidence = { confirmed: parsed.confirmed === true, detail: parsed.detail };
+      log(evidence.confirmed ? `已确认：${evidence.detail}` : `未确认：${evidence.detail}`);
+      return evidence;
+    } catch (error) {
+      log(`结果解析失败：${describe(error)}`);
+      return { confirmed: false, detail: `中止结果解析失败：${describe(error)}` };
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** 读光一路输出并拼回一段文本（封顶 {@link REMOTE_STOP_OUTPUT_MAX_CHARS}；超限之后照读不存 —— 管道必须排干）。 */
+async function readStopOutput(lines: AsyncIterable<string>): Promise<string> {
+  const chunks: string[] = [];
+  let size = 0;
+  for await (const line of lines) {
+    if (size >= REMOTE_STOP_OUTPUT_MAX_CHARS) continue;
+    chunks.push(line);
+    size += line.length + 1;
+  }
+  return chunks.join('\n');
+}
+
+/** 终止中止命令自己的进程树：TERM → 有界等退出 → 仍不退 ⇒ KILL → 再有界等退出。 */
+async function killStopCommand(handle: CliProcessHandle, log: (line: string) => void): Promise<void> {
+  const signal = (name: NodeJS.Signals): void => {
+    try {
+      handle.killTree(name);
+    } catch (error) {
+      log(`命令终止失败（${name}）：${describe(error)}`);
+    }
+  };
+  signal('SIGTERM');
+  if (await exitsWithin(handle.exit, KILL_ESCALATION_DELAY_MS)) return;
+  // 忽略 TERM ⇒ 强杀（只针对这条命令自己的进程树）。
+  signal('SIGKILL');
+  await exitsWithin(handle.exit, KILL_ESCALATION_DELAY_MS);
+}
+
+/** 退出码在 timeoutMs 内落地 ⇒ true；到点 / 退出码的 promise 拒绝 ⇒ 都不再等。 */
+function exitsWithin(exit: Promise<number>, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const done = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    exit.then(done, done);
+  });
 }
 
 /**
