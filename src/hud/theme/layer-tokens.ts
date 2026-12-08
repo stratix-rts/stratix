@@ -259,6 +259,14 @@ export const OVERLAY_REGISTRY: readonly OverlayRegistration[] = Object.freeze([
     note: '角色聊天抽屉：右侧滑出（半模态，只压暗对侧）。',
   },
   {
+    id: 'project-drawer',
+    layer: 'overlay',
+    zone: 'left-column',
+    host: '#hud-side',
+    note: '项目抽屉（task_226 / S6）：顶栏下方左对齐浮层 —— Atlas 页下线后添加项目 / 归档 / 待分配 Agent 的管理入口，'
+      + '压在左栏之上、顶栏之下；宿主只占抽屉自己的盒子，盒子之外穿透。',
+  },
+  {
     id: 'reading-column-jump',
     layer: 'localTop',
     zone: 'right-column',
