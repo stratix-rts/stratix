@@ -60,7 +60,7 @@ diffcheck_exit=0       （git diff --check 无输出）
 3. **可选 `headCommit` 的语义**：合同只要求「加可选字段不破坏既有校验」；我给了它实际语义 —— 声明了却与被复核 commit 不一致同样按 `approval_stale` 拒绝（`actualCommit` = 声明值），而不是收了不用。
 4. **HTTP 状态码**：结构化审批拒绝用 409（合同未指定状态码）；其余拒绝仍是既有 400。
 5. **`applyDriverDecision` 由同步改为 async**（两处调用点 `requestDriver` / `decide` 加 `await`）；对外服务签名不变。
-6. **Stratix 自动 WIP 提交**：施工中途 Stratix 往工作区打了 `7cd3b371 chore(stratix): WIP task_1796721363596_10`（含本片源码与测试改动），未 rebase / amend；本报告与文档改动在其之上单独提交。
+6. **Stratix 自动提交（两笔，均非我提交，未 rebase / amend）**：① `7cd3b371 chore(stratix): WIP task_1796721363596_10` 收了本片源码与测试改动；② `d1e8bfee chore(autopilot): 保留 R1 空闲超时被打断时的未提交改动`（作者 hotjp，17:33:52 +0800）把我写完的 `docs/EVAL-OPTIMIZE-LOOP.md` 新章节收走。终轮四条验收跑在 09:33:39Z，此时两处改动都已在工作区；`d1e8bfee` 只搬文件内容、未改一个字节，故终轮数字仍然成立。我自己的提交是 `e565c512`（本报告）与随后这次报告补充。
 7. 与调研报告 file:line 抽查一致（`EvalOptimizeDiff.headCommit`、`diffReader` 实时 `rev-parse HEAD`、确认点序列、既有断言形状），**无「与调研不符」项**。
 
 ---
