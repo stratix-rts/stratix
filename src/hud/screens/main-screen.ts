@@ -79,7 +79,7 @@ import { mountMainScreenControls, type MainScreenFocusSearchOptions } from './ma
 import { renderMainScreenLayout } from './main-screen-layout';
 import { mountMainScreenPanels } from './main-screen-panels';
 import { MAIN_SCREEN_STYLE } from './main-screen-style';
-import { currentTaskLine, volumeLabel, type CameraViewPort, type WorldSyncStatusPort } from './main-screen-view';
+import { currentTaskLine, volumeLabel, type CameraViewPort, type ProjectDrawerTogglePort, type WorldSyncStatusPort } from './main-screen-view';
 import { mountSettingsScreen } from './settings-screen';
 
 export { currentTaskLine, nextVolumePreset, volumeLabel, VOLUME_PRESETS } from './main-screen-view';
@@ -87,6 +87,7 @@ export type {
   CameraViewEvent,
   CameraViewFacts,
   CameraViewPort,
+  ProjectDrawerTogglePort,
   WorldSyncStatus,
   WorldSyncStatusPort,
 } from './main-screen-view';
@@ -127,11 +128,16 @@ export const MAIN_SCREEN_TAG = 'strat-main-screen';
  *     建角色的入口原先只在 ⌘K 与战场空态里，等于**藏起来**。
  *     新建角色是产品的主动作之一（agent 是被指挥的对象），它值得一个常驻位；
  *     低频开关（声音 / 导演 / 演示）仍然收在 ⋯ 菜单里 —— 密度没失控，只是把主角放对位置。
+ *
+ * 6 位（@since task_226 / S6-2a，mission_1796687228840_16 —— Atlas 页下线）：
+ *   projects  项目抽屉的触发按钮（纯图标钮）—— 添加项目 / 归档 / 待分配 Agent 收进项目抽屉后，
+ *     这是它们在界面上唯一的入口，必须常驻；主屏只经 ProjectDrawerTogglePort 转两件事（点击 / 开合对账）。
  */
 export const TOPBAR_ITEM_ROLES = Object.freeze([
   'brand',
   'task',
   'capsule',
+  'projects',
   'create-character',
   'overflow',
 ] as const);
@@ -240,6 +246,11 @@ export interface MainScreenOptions {
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
    */
   readonly onCreateCharacter?: (() => void) | null;
+  /**
+   * 项目抽屉开关端口（@since task_226 / S6-2a）：顶栏「项目」按钮的落地面 —— 点击 ⇒ onToggle，
+   *   抽屉开合 ⇒ 对账按钮的 aria-expanded。缺省 = 没注入 → 按钮点了不派任何东西。
+   */
+  readonly projectDrawer?: ProjectDrawerTogglePort | null;
   /**
    * 设置屏「重看轻引导」的落地面（@since task_212_02）—— 原样透传给设置屏偏好组末行。
    *   缺省 = 没注入 → 该行的「重看」不给可点按钮（设置屏自己的假按钮禁令），不留死按钮。
@@ -351,6 +362,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         worldSync: options.worldSync ?? null,
         cameraView: options.cameraView ?? null,
         onCreateCharacter: options.onCreateCharacter,
+        projectDrawer: options.projectDrawer ?? null,
         focusSearch: options.focusSearch,
         onSessionsClick: () => sessionPanelEl?.toggleCollapsed(),
         onSettingsClick: () => adapter.dispatch({ type: 'ui.navigate', screen: 'settings' }),

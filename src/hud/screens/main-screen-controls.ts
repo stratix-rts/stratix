@@ -32,6 +32,7 @@ import {
   worldSyncStatusText,
   type CameraViewEvent,
   type CameraViewPort,
+  type ProjectDrawerTogglePort,
   type WorldSyncStatus,
   type WorldSyncStatusPort,
 } from './main-screen-view';
@@ -58,6 +59,8 @@ export interface MainScreenControlsOptions {
    */
   readonly cameraView?: CameraViewPort | null;
   readonly onCreateCharacter?: (() => void) | null;
+  /** 项目抽屉开关端口（@since task_226 / S6-2a）：顶栏「项目」按钮点击 ⇒ onToggle；抽屉开合 ⇒ aria-expanded。缺省 = 不派。 */
+  readonly projectDrawer?: ProjectDrawerTogglePort | null;
   readonly focusSearch?: MainScreenFocusSearchOptions;
   readonly onSessionsClick: () => void;
   readonly onSettingsClick: () => void;
@@ -574,8 +577,20 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
         //   用户原话「不知道如何添加 agent」：新建角色原先只藏在 ⌘K 与战场空态里。
         //   这里给它一个常驻按钮，点击直达既有建档向导（与空态 CTA / ⌘K 同一条路）。
         else if (target?.closest('[data-role="create-character"]')) onCreateCharacterClick();
+        // 顶栏「项目」（@since task_226 / S6-2a）：项目抽屉的触发位 —— 主屏只转「被点了」这一件事。
+        else if (target?.closest('[data-role="project-drawer-toggle"]')) options.projectDrawer?.onToggle();
       };
       host.addEventListener('strat-button-click', themeHandler);
+
+      // 顶栏「项目」按钮的开合对账（@since task_226 / S6-2a）：抽屉开合 ⇒ aria-expanded。
+      //   抽屉本体挂在 #hud-side（main-entry 组合根），主屏不认识它，只经端口对账；
+      //   注册推让重建后的按钮一上来就对上当前开合态。
+      const syncProjectDrawerExpanded = (open: boolean): void => {
+        rootEl.querySelector('[data-role="project-drawer-toggle"]')?.setAttribute('aria-expanded', String(open));
+      };
+      const unsubscribeProjectDrawer = options.projectDrawer
+        ? options.projectDrawer.subscribe(syncProjectDrawerExpanded)
+        : null;
 
       const subscribeState = (): void => {
         unsubscribeState = adapter.subscribe((state) => {
@@ -627,6 +642,7 @@ export function mountMainScreenControls(options: MainScreenControlsOptions): Mai
           unsubscribeGateway?.();
           unsubscribeWorldSync?.();
           unsubscribeCameraView?.();
+          unsubscribeProjectDrawer?.();
           worldSyncStrip.remove();
           // 让位量随状态条一起撤（.hud-root 会被重写重建，别把上一轮的让位量带过去）。
           rootEl.style.removeProperty('--hud-banner-h');

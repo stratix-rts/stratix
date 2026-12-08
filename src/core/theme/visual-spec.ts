@@ -176,8 +176,11 @@ export const TOPBAR_METRICS = Object.freeze({
    * why 加回一个（task_154）：用户反馈「不知道如何添加 agent」—— 新建角色原先只藏在
    *   ⌘K 与战场空态里，等于藏起来。它是产品的主动作，值得一个常驻位；
    *   低频开关仍在 ⋯ 菜单里（密度没失控，只是把主角放对位置）。
+   * why 再加回一个（task_226 / S6-2a，mission_1796687228840_16）：Atlas 页下线后，添加项目 /
+   *   归档 / 待分配 Agent 只有「项目抽屉」这一个入口 —— 抽屉的触发按钮（data-topbar-item="projects"）
+   *   必须常驻，否则这些能力在界面上无处可去。5 → 6。
    */
-  maxVisibleItems: 5,
+  maxVisibleItems: 6,
   /**
    * ⋯ 溢出菜单收纳项数（个）—— @since v3.8（task_137）由 5 增到 8。
    * why 增：多出来的 3 项正是从顶栏收进来的低频开关（声音 / 导演 / 演示）——
