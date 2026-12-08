@@ -38,6 +38,7 @@ import { createNodeTaskContinuationStore } from '../services/persistence/task-co
 import {
   buildResumedTaskPrompt,
   buildTaskPrompt,
+  buildTaskWorkspaceBlock,
   createTaskService,
   DEFAULT_TASK_TIMEOUT_MS,
   extractGeneratedTaskTitle,
@@ -521,11 +522,16 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
         ),
       ],
     });
-    assign(h, '侦察北门');
+    const task = assign(h, '侦察北门');
     await flush();
 
     expect(h.calls).toHaveLength(1);
-    expect(h.calls[0].prompt).toBe(buildTaskPrompt(character, '侦察北门')); // persona 内嵌
+    // persona 内嵌；整条信封 = 拼装函数同源（任务没声明 workspace ⇒ 工作区段写「无独立工作区」）
+    expect(h.calls[0].prompt).toBe(
+      buildTaskPrompt(character, '侦察北门', undefined, undefined, {
+        workspaceBlock: buildTaskWorkspaceBlock({ taskId: task.id, cwd: null, branch: null }),
+      })
+    );
     expect(h.calls[0].options?.sessionId ?? null).toBeNull(); // 会话隔离：不复用聊天 sessionRef
     expect(h.calls[0].options?.timeoutMs).toBe(DEFAULT_TASK_TIMEOUT_MS); // 10min 档
     expect(h.calls[0].options?.executionEnvironment).toEqual({});
@@ -1521,7 +1527,11 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(h.calls[1].options?.sessionId ?? null).toBeNull(); // 无会话可复用
     const stored = h.store.getState().tasks![0];
     // 退回首发语义：persona 内嵌 + 计划全文重述（与 035 会话延续的 fallback 同口径）
-    expect(h.calls[1].prompt).toBe(buildResumedTaskPrompt(planFirstCharacter, stored, '计划A'));
+    expect(h.calls[1].prompt).toBe(
+      buildResumedTaskPrompt(planFirstCharacter, stored, '计划A', undefined, undefined, {
+        workspaceBlock: buildTaskWorkspaceBlock({ taskId: task.id, cwd: null, branch: null }),
+      })
+    );
     expect(h.calls[1].prompt).toContain('参谋长');
     expect(h.calls[1].prompt).toContain('计划A');
     expect(h.store.getState().tasks![0].status).toBe('completed');
@@ -2258,6 +2268,342 @@ describe('项目契约块开关（task_171 / M0-07）：关掉 ⇒ 无项目块�
 
     expect(h.calls[0]?.prompt).toContain('<stratix-project>');
     expect(h.calls[0]?.prompt).toContain('示例项目');
+  });
+});
+
+// ============================================================================
+// 任务工作区块（task_1796751133278_9）：派单信封带任务号 + 绝对路径 + 分支名（各通道同一份）
+// ============================================================================
+
+describe('任务工作区块（task_1796751133278_9）：派单信封带任务号 + 绝对路径 + 分支名', () => {
+  const fake = { cwd: '/tmp/fake-worktree', branch: 'stratix/fake-task' };
+  /** 整条块 = 标题行 + 逐行正文（拼装函数的输出形态）。 */
+  const block = (...body: string[]): string => ['【任务工作区】', ...body].join('\n');
+  /** 只认「以 prefix 开头的整行」（不拿子串凑：正文别的行里也可能提到「分支」两个字）。 */
+  const hasLine = (text: string, prefix: string): boolean =>
+    text.split('\n').some((line) => line.startsWith(prefix));
+
+  describe('buildTaskWorkspaceBlock：纯函数', () => {
+    test('有工作区 → 标题 + 任务号 + 绝对路径 + 分支 +「先 cd」+ git rev-parse --abbrev-ref HEAD', () => {
+      const text = buildTaskWorkspaceBlock({ taskId: 'task_ws_1', cwd: fake.cwd, branch: fake.branch });
+      expect(text).toBe(
+        block(
+          '任务号：task_ws_1',
+          '工作区绝对路径：/tmp/fake-worktree',
+          '分支：stratix/fake-task',
+          '本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。',
+          '报告开头贴出你开工时在这个目录里执行 pwd 与 git rev-parse --abbrev-ref HEAD 的输出（实际工作目录与分支）。'
+        )
+      );
+      expect(text).toContain('【任务工作区】');
+      expect(text).toContain('task_ws_1');
+      expect(text).toContain('/tmp/fake-worktree');
+      expect(text).toContain('stratix/fake-task');
+      expect(text).toContain('先 cd');
+      expect(text).toContain('git rev-parse --abbrev-ref HEAD');
+      expect(text).not.toContain('无独立工作区');
+    });
+
+    test('没有独立工作区（cwd: null）→ 写明「无独立工作区」、只要 pwd；不出路径行 / 分支行 / git 指令', () => {
+      const text = buildTaskWorkspaceBlock({ taskId: 'task_ws_2', cwd: null, branch: null });
+      expect(text).toBe(
+        block(
+          '任务号：task_ws_2',
+          '无独立工作区（本次任务不建独立 worktree）。',
+          '报告开头贴出你开工时执行 pwd 的输出（实际工作目录）。'
+        )
+      );
+      expect(text).toContain('无独立工作区');
+      expect(text).toContain('task_ws_2');
+      expect(text).not.toContain('工作区绝对路径');
+      expect(text).not.toContain('分支：');
+      expect(text).not.toContain('git rev-parse');
+      // 有路径才算有工作区：cwd 为 null 时即便给了分支名也不写分支行
+      const strayBranch = buildTaskWorkspaceBlock({ taskId: 'task_ws_2', cwd: null, branch: fake.branch });
+      expect(strayBranch).toBe(text);
+    });
+
+    test('cwd 非空而 branch 为 null → 分支行省略，其余照旧（不抛错）', () => {
+      const text = buildTaskWorkspaceBlock({ taskId: 'task_ws_3', cwd: fake.cwd, branch: null });
+      expect(hasLine(text, '分支：')).toBe(false);
+      expect(text).toContain('任务号：task_ws_3');
+      expect(text).toContain('工作区绝对路径：/tmp/fake-worktree');
+      expect(text).toContain('先 cd');
+      expect(text).toContain('git rev-parse --abbrev-ref HEAD');
+      expect(text).not.toContain('无独立工作区');
+    });
+
+    test('「非空」才算有：空串 / undefined 的 cwd 按无独立工作区，空串的分支按无分支', () => {
+      for (const cwd of ['', undefined as unknown as null]) {
+        const text = buildTaskWorkspaceBlock({ taskId: 'task_ws_4', cwd, branch: fake.branch });
+        expect(text).toContain('无独立工作区');
+        expect(text).not.toContain('工作区绝对路径');
+        expect(hasLine(text, '分支：')).toBe(false);
+      }
+      const emptyBranch = buildTaskWorkspaceBlock({ taskId: 'task_ws_5', cwd: fake.cwd, branch: '' });
+      expect(hasLine(emptyBranch, '分支：')).toBe(false);
+      expect(emptyBranch).toContain('工作区绝对路径：/tmp/fake-worktree');
+      const undefinedBranch = buildTaskWorkspaceBlock({
+        taskId: 'task_ws_5',
+        cwd: fake.cwd,
+        branch: undefined as unknown as null,
+      });
+      expect(undefinedBranch).toBe(emptyBranch);
+    });
+  });
+
+  describe('buildTaskPrompt：workspaceBlock 的位置与缺省不变', () => {
+    const workspaceBlock = buildTaskWorkspaceBlock({ taskId: 'task_ws_10', cwd: fake.cwd, branch: fake.branch });
+
+    test('块在【角色设定】之后、【任务指令】之前；具体在项目契约块之后、引用会话之前', () => {
+      const prompt = buildTaskPrompt(
+        character,
+        '干活',
+        '<stratix-context>块</stratix-context>',
+        '<引用会话>块</引用会话>',
+        { projectBlock: '<stratix-project>契约</stratix-project>', workspaceBlock }
+      );
+      const order = ['【角色设定】', '<stratix-project>', '【任务工作区】', '<引用会话>', '<stratix-context>', '【任务指令】'].map(
+        (marker) => prompt.indexOf(marker)
+      );
+      order.forEach((index) => expect(index).toBeGreaterThan(-1));
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+    });
+
+    test('plan-first 人设：【工作方式】仍在最后', () => {
+      const prompt = buildTaskPrompt(planFirstCharacter, '重构登录模块', undefined, undefined, { workspaceBlock });
+      expect(prompt.indexOf('【角色设定】')).toBeLessThan(prompt.indexOf('【任务工作区】'));
+      expect(prompt.indexOf('【任务工作区】')).toBeLessThan(prompt.indexOf('【任务指令】'));
+      expect(prompt.indexOf('【任务指令】')).toBeLessThan(prompt.indexOf('【工作方式】'));
+      expect(prompt.endsWith(TASK_PLAN_INSTRUCTION)).toBe(true);
+    });
+
+    test('不传 workspaceBlock → 与既有输出逐字相同（同一个 character / prompt 对比）', () => {
+      // 逐字钉住改动前的首发拼装：引导语 + 角色设定 + 任务指令
+      const legacy =
+        '你将扮演「阿尔法」这个角色执行任务，请全程保持角色设定一致。\n\n【角色设定】\n冷静的战术分析师。\n\n【任务指令】\n侦察北门';
+      expect(buildTaskPrompt(character, '侦察北门')).toBe(legacy);
+      expect(buildTaskPrompt(character, '侦察北门', undefined, undefined, {})).toBe(legacy);
+      expect(buildTaskPrompt(character, '侦察北门', undefined, undefined, { workspaceBlock: undefined })).toBe(legacy);
+      expect(buildTaskPrompt(character, '侦察北门', undefined, undefined, { workspaceBlock: '' })).toBe(legacy);
+      // 带项目契约块时同理：多一个空的 workspaceBlock 不改变输出
+      const projectBlock = '<stratix-project>契约</stratix-project>';
+      expect(
+        buildTaskPrompt(character, '侦察北门', undefined, undefined, { projectBlock, workspaceBlock: undefined })
+      ).toBe(buildTaskPrompt(character, '侦察北门', undefined, undefined, { projectBlock }));
+    });
+
+    test('早返回只多一项条件：全空且无标题要求、无工作区块 → 原样返回；只有工作区块 → 保留拼装结构', () => {
+      const bare = { ...character, persona: '   ' };
+      expect(buildTaskPrompt(bare, '干活')).toBe('干活');
+      expect(buildTaskPrompt(bare, '干活', undefined, undefined, {})).toBe('干活');
+      const prompt = buildTaskPrompt(bare, '干活', undefined, undefined, { workspaceBlock });
+      expect(prompt).toContain('你将扮演');
+      expect(prompt.indexOf('【任务工作区】')).toBeLessThan(prompt.indexOf('【任务指令】'));
+      expect(prompt.endsWith('【任务指令】\n干活')).toBe(true);
+    });
+  });
+
+  describe('执行路径：工作区段来自租约（不是项目根、不是任务单上声明的分支名）', () => {
+    const done = scripted(
+      { type: 'message', text: '干完了。' },
+      { type: 'done', exitCode: 0, text: '干完了。', sessionId: null }
+    );
+    const declareWorkspace = (h: Harness, prompt: string, branch = fake.branch): CharacterTask => {
+      const task = h.manager.assignTask({ characterId: 'ch-1', prompt, workspace: { branch, retain: true } });
+      expect(task).not.toBeNull();
+      return task as CharacterTask;
+    };
+
+    test('任务声明了 workspace → 首发信封带租约的绝对路径、分支与任务号（= 同一份拼装）', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      const task = declareWorkspace(h, '侦察北门');
+      await flush();
+
+      expect(h.calls).toHaveLength(1);
+      const prompt = h.calls[0]?.prompt ?? '';
+      expect(prompt).toContain('/tmp/fake-worktree');
+      expect(prompt).toContain('stratix/fake-task');
+      expect(prompt).toContain(`任务号：${task.id}`);
+      expect(prompt).not.toContain('无独立工作区');
+      // 上下文 / 项目块缺省不注入 ⇒ 两个位置参数是 undefined；整条信封 = 拼装函数同源
+      expect(h.calls[0]?.prompt).toBe(
+        buildTaskPrompt(character, '侦察北门', undefined, undefined, {
+          workspaceBlock: buildTaskWorkspaceBlock({ taskId: task.id, cwd: fake.cwd, branch: fake.branch }),
+        })
+      );
+      // 信封里的路径 = 这次 spawn 实际使用的 cwd（声明与事实一致）
+      expect(h.calls[0]?.options?.cwd).toBe(fake.cwd);
+      expect(lifecycle.prepared.map((input) => input.taskId)).toEqual([task.id]);
+      expect(h.store.getState().tasks?.[0]).toMatchObject({ status: 'completed' });
+    });
+
+    test('租约给的路径 / 分支与任务单声明的不同 → 信封写租约那份（worker 要去的是实际 worktree）', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const prepareLease = lifecycle.prepare.bind(lifecycle);
+      lifecycle.prepare = async (input) => ({
+        ...(await prepareLease(input)),
+        cwd: '/tmp/lease-specific-worktree',
+        branch: 'stratix/lease-specific-branch',
+      });
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      declareWorkspace(h, '干活', 'stratix/declared-on-task');
+      await flush();
+
+      const prompt = h.calls[0]?.prompt ?? '';
+      expect(prompt).toContain('工作区绝对路径：/tmp/lease-specific-worktree');
+      expect(prompt).toContain('分支：stratix/lease-specific-branch');
+      expect(prompt).not.toContain('stratix/declared-on-task');
+      expect(prompt).not.toContain('/tmp/project-root');
+      expect(prompt).not.toContain(fake.cwd);
+    });
+
+    test('任务没有 workspace → 信封写明「无独立工作区」与任务号', async () => {
+      const h = makeHarness({ scripts: [done] });
+      const task = assign(h, '干活');
+      await flush();
+
+      const prompt = h.calls[0]?.prompt ?? '';
+      expect(prompt).toContain('【任务工作区】');
+      expect(prompt).toContain('无独立工作区（本次任务不建独立 worktree）。');
+      expect(prompt).toContain(`任务号：${task.id}`);
+      expect(prompt).not.toContain('工作区绝对路径');
+      expect(prompt).not.toContain('git rev-parse');
+    });
+
+    test('有项目根但任务没声明 workspace → 仍是「无独立工作区」（不拿项目根冒充工作区）', async () => {
+      const h = makeHarness({ scripts: [done], cwdProvider: () => '/tmp/project-root' });
+      assign(h, '干活');
+      await flush();
+
+      const prompt = h.calls[0]?.prompt ?? '';
+      expect(prompt).toContain('无独立工作区');
+      expect(prompt).not.toContain('/tmp/project-root');
+      // 派发 cwd 口径不变：没有租约就是项目根
+      expect(h.calls[0]?.options?.cwd).toBe('/tmp/project-root');
+    });
+
+    test('声明了 workspace：战场现状 / 项目契约快照各只取一次（拼装挪到租约之后，不取两遍）', async () => {
+      let contextCalls = 0;
+      let projectCalls = 0;
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: makeFakeWorkspaceLifecycle(),
+        cwdProvider: () => '/tmp/project-root',
+        provideContext: (): null => {
+          contextCalls += 1;
+          return null;
+        },
+        provideProjectContext: (): null => {
+          projectCalls += 1;
+          return null;
+        },
+      });
+      declareWorkspace(h, '干活');
+      await flush();
+
+      expect(h.store.getState().tasks?.[0]).toMatchObject({ status: 'completed' });
+      expect(contextCalls).toBe(1);
+      expect(projectCalls).toBe(1);
+    });
+
+    test('租约准备失败 → 照旧 failTask、不进 transport、不拼信封（快照也不取）', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      lifecycle.prepare = async () => {
+        throw new Error('worktree 建不出来');
+      };
+      let contextCalls = 0;
+      const h = makeHarness({
+        scripts: [done],
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+        provideContext: (): null => {
+          contextCalls += 1;
+          return null;
+        },
+      });
+      declareWorkspace(h, '干活');
+      await flush();
+
+      expect(h.calls).toHaveLength(0);
+      expect(h.store.getState().tasks?.[0]).toMatchObject({ status: 'failed' });
+      expect(contextCalls).toBe(0);
+    });
+  });
+
+  describe('续段路径：session 丢失重讲', () => {
+    /** 计划轮不回 session id ⇒ 批准后无从续接 ⇒ 走首发语义重讲（与既有「session 丢失」用例同一脚本）。 */
+    const lostSessionScripts = (): Script[] => [
+      scripted(
+        { type: 'message', text: '计划A\nPLAN_WAIT\n' },
+        { type: 'done', exitCode: 0, text: '计划A\nPLAN_WAIT\n', sessionId: null }
+      ),
+      scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null }),
+    ];
+
+    test('无租约的重讲 → 续段信封带【任务工作区】（无独立工作区 + 任务号），排在计划全文之前', async () => {
+      const h = makeHarness({ characters: [planFirstCharacter], scripts: lostSessionScripts() });
+      const task = assign(h, '干活', 'ch-3');
+      await flush();
+      expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+      h.manager.approveTask(task.id);
+      await flush();
+
+      expect(h.calls).toHaveLength(2);
+      const resumed = h.calls[1]?.prompt ?? '';
+      expect(resumed).toContain('【任务工作区】');
+      expect(resumed).toContain(`任务号：${task.id}`);
+      expect(resumed).toContain('无独立工作区');
+      expect(resumed.indexOf('【角色设定】')).toBeLessThan(resumed.indexOf('【任务工作区】'));
+      expect(resumed.indexOf('【任务工作区】')).toBeLessThan(resumed.indexOf('【计划审批】'));
+      // 首发与重讲写的是同一份块
+      expect(hasLine(h.calls[0]?.prompt ?? '', '【任务工作区】')).toBe(true);
+    });
+
+    test('有租约的重讲 → 写的是续段实际要用的那份租约的路径与分支（= 同一份拼装）', async () => {
+      const lifecycle = makeFakeWorkspaceLifecycle();
+      const h = makeHarness({
+        characters: [planFirstCharacter],
+        scripts: lostSessionScripts(),
+        workspaceLifecycle: lifecycle,
+        cwdProvider: () => '/tmp/project-root',
+      });
+      const task = h.manager.assignTask({
+        characterId: 'ch-3',
+        prompt: '重构登录模块',
+        workspace: { branch: fake.branch, retain: true },
+      });
+      expect(task).not.toBeNull();
+      await flush();
+      expect(h.store.getState().tasks![0].status).toBe('awaiting_approval');
+
+      h.manager.approveTask(task!.id);
+      await flush();
+
+      expect(h.calls).toHaveLength(2);
+      const stored = h.store.getState().tasks![0];
+      expect(h.calls[1]?.prompt).toBe(
+        buildResumedTaskPrompt(planFirstCharacter, stored, '计划A', undefined, undefined, {
+          workspaceBlock: buildTaskWorkspaceBlock({ taskId: task!.id, cwd: fake.cwd, branch: fake.branch }),
+        })
+      );
+      expect(h.calls[1]?.prompt).toContain('工作区绝对路径：/tmp/fake-worktree');
+      expect(h.calls[1]?.prompt).toContain('分支：stratix/fake-task');
+      expect(h.calls[1]?.prompt).not.toContain('无独立工作区');
+      // 信封里的路径 = 续段 spawn 实际使用的 cwd
+      expect(h.calls[1]?.options?.cwd).toBe(fake.cwd);
+      expect(h.store.getState().tasks![0].status).toBe('completed');
+    });
   });
 });
 
