@@ -87,11 +87,18 @@ export const QUOTA_EXHAUSTED_TEXT_PATTERNS: readonly RegExp[] = [
   /token\s*plan[^\n]{0,40}(?:用量上限|上限|限额|超限|quota|limit)/i,
   // 中文配额语义 + 耗尽语义。
   /(?:用量|额度|配额)[^\n]{0,16}(?:已达上限|已达到上限|已超上限|用尽|耗尽|超限|超出上限|已超出|已用完|不够)/,
+  // 「使用上限」+ 耗尽动作（@since task_1796765158931_4，2026-12-09 真机原文：new-api 的 5 小时额度
+  // 「已达到 5 小时的使用上限」）。只认文案、不认厂商数字类型码（1308 / 1310 的语义没有文档可查）。
+  // 光有「使用上限」字样、没有耗尽动作（例：本套餐的使用上限为每小时 1000 次）不构成配额信号。
+  /(?:已达|已达到|超过|超出)[^\n]{0,16}使用上限/,
   // 英文：quota + 耗尽动作。
   /quota[^\n]{0,24}(?:exhausted|exceeded|used\s*up|reached|depleted|run\s*out)/i,
   /(?:exceeded|exhausted|out\s+of)[^\n]{0,20}quota/i,
   /insufficient[_\s-]*quota/i,
   /usage[_\s-]*limit[^\n]{0,24}(?:reached|exceeded|exhausted)/i,
+  // 英文：耗尽动作 + usage limit（@since task_1796765158931_4，2026-12-09 真机原文：kimi 的周额度
+  // 「You've reached your weekly (7-day) usage limit」—— 上面那条的语序反过来就漏了）。
+  /(?:reached|hit|exceeded)[^\n]{0,40}usage[_\s-]*limit/i,
   /(?:超出|超过)[^\n]{0,12}(?:配额|额度|用量)/,
 ];
 
