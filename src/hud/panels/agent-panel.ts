@@ -127,6 +127,19 @@ function escapeHtml(s: string): string {
   })[c] as string);
 }
 
+/** 祖先链跨过 shadow 边界：shadow 根的顶层接着从宿主往上（面板挂在别的组件的 shadow 里时不断链）。 */
+function ancestorOf(node: Element): Element | null {
+  if (node.parentElement) return node.parentElement;
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+
+/** 这一层是不是用户滚得动的滚动容器（overflow 为 auto / scroll；hidden / clip / visible 只能被脚本滚）。 */
+function isScrollContainer(style: CSSStyleDeclaration): boolean {
+  const scrollable = (value: string): boolean => value === 'auto' || value === 'scroll';
+  return scrollable(style.overflowY) || scrollable(style.overflowX);
+}
+
 /**
  * 工厂：注册 `<strat-agent-panel>`。
  * 幂等（与 defineStratButton / defineCommandPanel 同约定）：重复 register 返回已注册构造器，不抛错。
@@ -604,9 +617,13 @@ export function defineAgentPanel(): typeof HTMLElement {
               return;
             case 'form-mode-single':
               this.setFormMode('single');
+              this.revealTaskForm();
               return;
             case 'form-mode-pipeline':
               this.setFormMode('pipeline');
+              // 模式切换会改表单高度（实测 1440×900：单任务 488.5px → 流水线 566.8px），
+              // 长出来的那截把「派发 / 取消」推出左栏下沿 —— 切完再送一次。
+              this.revealTaskForm();
               return;
             case 'pipeline-preset': {
               // 预设选择（task_051）：选中态切换；'custom' = 自定义两站（另一套控件显形）。
@@ -728,6 +745,50 @@ export function defineAgentPanel(): typeof HTMLElement {
       this.refreshTaskStats();
       // 焦点落在合同第一栏「目标」：开表单即单任务模式，必填项就是它（task-input 此时隐藏）。
       goal.focus();
+      this.revealTaskForm();
+    }
+
+    /**
+     * 把派任务表单送进可视区（mission_1796740696927_17）。
+     * why 只由用户动作的处理路径调：打开表单（openTaskForm 末尾）、表单开着时切模式
+     *   （form-mode-single / form-mode-pipeline）—— 这两处都会改表单高度。
+     *   表单在文档流里排在详情区**后面**、左栏自己会滚 —— 打开时不送的话 1440×900 下
+     *   「派发 / 取消」落在首屏下沿之外（焦点滚动只保证第一栏「目标」可见），用户得自己在栏里
+     *   再滚一下才看得到按钮。
+     * why block: 'nearest'：只滚非滚不可的那一段（表单已经在可视区就一步不动）；栏 / 槽位各层
+     *   滚动容器由浏览器一并处理，不在面板里另记一份滚动账。
+     * 不传 behavior：保持缺省瞬时滚动 —— 任何动效档下都不平滑滚动，reduced-motion 口径自然成立。
+     * typeof 守卫：jsdom 没实现 scrollIntoView（单测环境不滚屏，滚不了也不该炸）。
+     * 通用 refresh()（状态广播）与候选人卡片重画永远不调它 —— 用户正在写目标时被拽走是事故。
+     *   统计回来那次重画也不送：实测卡片文案在同一行内变长、表单高度不变（488.5px），按钮仍在视口内。
+     *   选预设（pipeline-preset）也不送：实测「自定义两站」显形后表单（776.8px）比左栏可视高度（657px）
+     *   还高，nearest 只能对齐顶边，按钮照样被栏裁掉；窄屏版式下左栏不限高，这一次滚动会冒到外层
+     *   把整块 HUD 顶走 —— 送了没用还带副作用（取舍见 reports/weak-model/mission_agent_task_form_reveal.md）。
+     * 只许离面板最近的滚动容器动：scrollIntoView 会沿祖先链一路往外滚，≤700px 版式下左栏不限高
+     *   （main-screen-style.ts 的容器查询把它改成 `position: static; height: auto`），滚动量落到整块 HUD 的根
+     *   （`.hud-root`，pointer-events: none —— 用户滚不回来）上，表单收起后也不会复位。实测在档角色 17 个时
+     *   它被顶走 498px 并一直留着；所以更外层的容器送完一律夹回原位。
+     */
+    private revealTaskForm(): void {
+      const form = this.shadowRoot?.querySelector<HTMLElement>('[data-role="task-form"]');
+      if (!form || typeof form.scrollIntoView !== 'function') return;
+      const outer: Array<{ node: HTMLElement; top: number; left: number }> = [];
+      let ownerFound = false;
+      for (let node: Element | null = this; node; node = ancestorOf(node)) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (!ownerFound) {
+          if (isScrollContainer(getComputedStyle(node))) {
+            ownerFound = true;
+            continue;
+          }
+        }
+        outer.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+      form.scrollIntoView({ block: 'nearest' });
+      for (const { node, top, left } of outer) {
+        if (node.scrollTop !== top) node.scrollTop = top;
+        if (node.scrollLeft !== left) node.scrollLeft = left;
+      }
     }
 
     /** 合同三栏的 textarea（agent-panel.ts 外壳里 `[data-role="contract-fields"]` 下的全部 textarea）。 */

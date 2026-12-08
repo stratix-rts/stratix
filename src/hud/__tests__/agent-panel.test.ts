@@ -1290,3 +1290,202 @@ describe('上下文注入开关（task_053）', () => {
     });
   });
 });
+
+describe('派任务表单：打开后送进可视区（mission_1796740696927_17）', () => {
+  /**
+   * scrollIntoView 替身：jsdom 没实现它 —— 这里只记「谁被送、带什么入参」，不滚屏。
+   * 装在 Element.prototype 上：Shadow DOM 里的元素同属一个 realm，查原型链就命中。
+   */
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  const sent: Element[] = [];
+  const sentArgs: Array<boolean | ScrollIntoViewOptions | undefined> = [];
+  const formOf = (panel: StratAgentPanelElement): HTMLElement | null | undefined =>
+    panel.shadowRoot?.querySelector<HTMLElement>('[data-role="task-form"]');
+
+  /** 进 shadow DOM 点任意选择器命中的第一个按钮（预设卡带 data-preset，clickFormAction 选不到）。 */
+  const clickSelector = (panel: StratAgentPanelElement, selector: string): void => {
+    const button = panel.shadowRoot?.querySelector<HTMLButtonElement>(selector);
+    if (!button) throw new Error(`表单按钮未渲染: ${selector}`);
+    button.click();
+  };
+
+  /** 有 agentKind 的角色档案：候选人卡片（「交给谁」）要它才渲染。 */
+  const boundState = (unitStatus: UnitView['status'] = 'busy'): WorldState => {
+    const state = makeState({
+      characters: [{ id: 'c-neo', name: 'Neo', persona: '', level: 3, experience: 120, agentKind: 'kimi' }],
+    });
+    return {
+      ...state,
+      units: [{ ...UNITS[0]!, status: unitStatus }, ...UNITS.slice(1)],
+      selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 },
+    };
+  };
+
+  beforeEach(() => {
+    sent.length = 0;
+    sentArgs.length = 0;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions): void {
+      sent.push(this);
+      sentArgs.push(arg);
+    };
+  });
+
+  afterEach(() => {
+    if (originalScrollIntoView) Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  test('点「派任务」打开 → 表单被送进可视区一次（入参只有 block: nearest）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    expect(sent).toHaveLength(0);
+
+    clickAction(panel, 'task-open', 'u-neo');
+
+    expect(formOf(panel)?.hidden).toBe(false);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toBe(formOf(panel));
+    // toEqual（不是 toMatchObject）：入参里**没有** behavior —— 任何动效档下都不平滑滚动。
+    expect(sentArgs[0]).toEqual({ block: 'nearest' });
+  });
+
+  test('表单开着切模式 → 每次各送一次（切流水线实测 +78.3px，不送按钮被栏裁掉）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    expect(sent).toHaveLength(1);
+
+    // 切流水线：表单变高 → 再送一次
+    clickFormAction(panel, 'form-mode-pipeline');
+    expect(sent).toHaveLength(2);
+
+    // 切回单任务：同理（内容变矮后浏览器自己夹回，已在可视区 = no-op，但口径一致）
+    clickFormAction(panel, 'form-mode-single');
+    expect(sent).toHaveLength(3);
+
+    for (const [index, target] of sent.entries()) {
+      expect(target).toBe(formOf(panel));
+      expect(sentArgs[index]).toEqual({ block: 'nearest' });
+    }
+  });
+
+  test('选预设 → 不送（实测「自定义两站」显形后表单比左栏还高，送了按钮照样被裁，窄屏下还会顶走整块 HUD）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    clickFormAction(panel, 'form-mode-pipeline');
+    expect(sent).toHaveLength(2);
+
+    // 选普通预设（高度不变）与「自定义两站」（两套站位控件显形）：两次都不许再滚
+    clickFormAction(panel, 'pipeline-preset');
+    clickSelector(panel, 'button[data-action="pipeline-preset"][data-preset="custom"]');
+    expect(panel.shadowRoot?.querySelector<HTMLElement>('[data-role="pipeline-custom"]')?.hidden).toBe(false);
+    expect(sent).toHaveLength(2);
+  });
+
+  test('统计回来重画候选人卡片 → 不送（实测表单高度不变，按钮仍在视口内）', async () => {
+    const deferred: { resolve: ((rows: readonly { characterId: string; completed: number; failed: number; avgDurationMs: number | null }[]) => void) | null } = { resolve: null };
+    const pending = new Promise<readonly { characterId: string; completed: number; failed: number; avgDurationMs: number | null }[] | null>(
+      (resolve) => {
+        deferred.resolve = resolve;
+      }
+    );
+    const { panel, harness } = mountPanel({ taskStats: () => pending });
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    expect(sent).toHaveLength(1);
+
+    deferred.resolve?.([{ characterId: 'c-neo', completed: 12, failed: 5, avgDurationMs: 1_260_000 }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    // 重画真的发生了（成功率读数上卡），但滚动次数不变
+    expect(panel.shadowRoot?.querySelector('.assignee-reason')?.textContent).toContain('成功率 71%');
+    expect(sent).toHaveLength(1);
+  });
+
+  test('点候选人卡 → 不送（用户正在写目标，不许被拽走）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    expect(sent).toHaveLength(1);
+
+    clickSelector(panel, 'button[data-action="task-target"]');
+    expect(sent).toHaveLength(1);
+    clickSelector(panel, 'button[data-action="task-target-auto"]');
+    expect(sent).toHaveLength(1);
+  });
+
+  test('取消 → 表单收起；之后的状态广播（通用 refresh 重画）不调用它', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    clickFormAction(panel, 'task-cancel');
+    expect(formOf(panel)?.hidden).toBe(true);
+    expect(sent).toHaveLength(1);
+
+    // 给详情节点打标记：广播后面板签名变 → body 重建 → 标记消失 = 通用 refresh 真的重画过
+    panel.shadowRoot?.querySelector('[data-role="detail"]')?.setAttribute('data-ab-mark', '1');
+    harness.emit(boundState('idle'));
+    expect(panel.shadowRoot?.querySelector('[data-role="detail"]')?.hasAttribute('data-ab-mark')).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
+
+  test('环境没有 scrollIntoView（jsdom 缺省）→ 打开 / 切模式 / 选预设都不炸', () => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+    clickFormAction(panel, 'form-mode-pipeline');
+    clickSelector(panel, 'button[data-action="pipeline-preset"][data-preset="custom"]');
+    expect(formOf(panel)?.hidden).toBe(false);
+  });
+
+  test('滚动只落在最近的滚动容器上：更外层的容器被顺带滚走的，送完夹回原位（≤700px 版式下整块 HUD 的根）', () => {
+    const { panel, harness, host } = mountPanel();
+    mounted.push(harness.unmount);
+
+    // 层次照窄屏版式：HUD 根（overflow: auto，但用户滚不回来）> 左栏（overflow: auto）> 面板。
+    // jsdom 没有布局、scrollTop 不记忆：用自有访问器属性顶掉原型上的那一对，模拟「被滚了多少」。
+    const scrollPosition = (node: HTMLElement): { read: () => number } => {
+      let value = 0;
+      Object.defineProperty(node, 'scrollTop', { configurable: true, get: () => value, set: (next: number) => { value = Number(next); } });
+      return { read: () => value };
+    };
+    const hudRoot = document.createElement('div');
+    hudRoot.style.overflowY = 'auto';
+    hudRoot.style.overflowX = 'auto';
+    const rail = document.createElement('div');
+    rail.style.overflowY = 'auto';
+    rail.style.overflowX = 'auto';
+    hudRoot.appendChild(rail);
+    rail.appendChild(host);
+    document.body.appendChild(hudRoot);
+    const hudScroll = scrollPosition(hudRoot);
+    const railScroll = scrollPosition(rail);
+    // 替身模拟浏览器的行为：左栏和 HUD 根都被滚了。
+    Element.prototype.scrollIntoView = function (): void {
+      rail.scrollTop = 245;
+      hudRoot.scrollTop = 498;
+    };
+
+    harness.emit(boundState());
+    clickAction(panel, 'task-open', 'u-neo');
+
+    expect(railScroll.read()).toBe(245); // 最近的滚动容器：保留
+    expect(hudScroll.read()).toBe(0); // 更外层：夹回原位
+  });
+});
