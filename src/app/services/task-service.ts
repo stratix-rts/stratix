@@ -45,6 +45,15 @@
  * M0 阶段供给口缺省恒 undefined ⇒ cwd 仍为 undefined ⇒ 子进程继承宿主进程 cwd，
  *   **行为与今天逐字节一致**（S6b 接入活跃实例后才给值）。
  *
+ * ============ 任务工作区块（@since task_1796751133278_9）============
+ * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；各通道同一份）——
+ *   why：各通道 exec 的初始目录不统一（Claude Code 通道 = 任务 worktree；OpenClaw 通道 =
+ *   OpenClaw 自己的工作区），信封不带路径时 worker 只能猜，猜错就把交付写进别的任务的工作区。
+ *   块文本由 buildTaskWorkspaceBlock 渲染（纯函数）；runTask 在**租约准备好之后**才拼 prompt
+ *   （路径与分支取自租约，不另存一份任务状态）；session 丢失的重讲（buildResumedTaskPrompt）
+ *   同样带。没有独立工作区也出一段（写明「无独立工作区」并要 worker 回报 pwd）——
+ *   worker 分不清「信封没写」和「不建 worktree」；同 session 的短续段不动。
+ *
  * ============ 项目契约块注入（@since v3.3，task_170 / §8 M0-06）============
  * 派单 prompt 里的 `<stratix-project>` 块（`.stratix` 项目契约快照）**与 `<stratix-context>`
  *   战场现状块同一注入点**（都是 runTask 里拼装首发 prompt 时取一次快照），
@@ -950,6 +959,53 @@ export function guardTaskCharacter(
 }
 
 /**
+ * 【任务工作区】块的输入（@since task_1796751133278_9）。
+ */
+export interface TaskWorkspaceBlockInput {
+  readonly taskId: string;
+  /** 隔离工作区绝对路径；没有独立工作区 = null（空串同样按「没有」处理 —— 空串不是一条路径）。 */
+  readonly cwd: string | null;
+  /** 隔离工作区分支名；没有独立工作区 = null（有路径而分支为空 ⇒ 分支行省略，不抛错）。 */
+  readonly branch: string | null;
+}
+
+/**
+ * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，各通道同一份。
+ *
+ * why 要写进派单信封：各通道 worker 的 exec 初始目录不统一 —— Claude Code 通道由 adapter 把
+ *   进程 cwd 设成任务 worktree，OpenClaw 通道的 exec 初始目录是 OpenClaw 自己的工作区；
+ *   信封里不带路径时 worker 只能自己猜（按分支名翻 worktree 列表），猜错就把全部交付写进
+ *   别的任务的工作区、自己的工作区零改动而门禁照常通过。路径由服务侧从**已准备好的租约**里
+ *   取了写进来，worker 不必再找。
+ * why 没有独立工作区也出一段（而不是省掉）：worker 分不清「信封没写」和「本任务不建
+ *   worktree」；如实写出「无独立工作区」并要它把实际工作目录贴在报告开头，错位才看得见。
+ * why 要 worker 回报 pwd：声明归声明，报告开头的实测输出才是「真落在了哪个目录」的证据。
+ * 纯函数、零 IO：不读进程 cwd、不读 git —— 这里只负责把给定的租约事实写成 worker 读得懂的段。
+ */
+export function buildTaskWorkspaceBlock(input: TaskWorkspaceBlockInput): string {
+  const lines: string[] = ['【任务工作区】', `任务号：${input.taskId}`];
+  // 「非空」才算有工作区：null / undefined / 空串都不是一条路径，按「无独立工作区」如实写
+  // （写出「工作区绝对路径：」后跟空的残行，比不写更误导）。
+  const cwd = input.cwd?.trim() ?? '';
+  if (cwd.length === 0) {
+    lines.push('无独立工作区（本次任务不建独立 worktree）。');
+    lines.push('报告开头贴出你开工时执行 pwd 的输出（实际工作目录）。');
+    return lines.join('\n');
+  }
+  lines.push(`工作区绝对路径：${cwd}`);
+  // 有路径而分支为空 ⇒ 分支行省略（不抛错）：路径已经是可执行的事实，分支只是补充。
+  const branch = input.branch?.trim() ?? '';
+  if (branch.length > 0) lines.push(`分支：${branch}`);
+  lines.push(
+    '本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。'
+  );
+  lines.push(
+    '报告开头贴出你开工时在这个目录里执行 pwd 与 git rev-parse --abbrev-ref HEAD 的输出（实际工作目录与分支）。'
+  );
+  return lines.join('\n');
+}
+
+/**
  * 任务指令拼装的选项（@since v3.3，task_170 把项目契约块并入 options）。
  */
 export interface TaskPromptOptions {
@@ -965,6 +1021,12 @@ export interface TaskPromptOptions {
    * 缺省 = 不注入（行为与 M0 之前一致）。
    */
   readonly projectBlock?: string;
+  /**
+   * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，
+   * 文本由 buildTaskWorkspaceBlock 渲染。位置：**项目契约块之后、引用会话之前**
+   * （上下文头部，紧跟角色设定）。缺省 = 不注入（输出与之前逐字相同）。
+   */
+  readonly workspaceBlock?: string;
 }
 
 /**
@@ -984,6 +1046,9 @@ export interface TaskPromptOptions {
  * @since v3.3（task_170 / §8 M0-06）options.projectBlock：`<stratix-project>` 项目契约块。
  *   插在 **角色设定之后、引用会话之前**（独立标签，**不**嵌进 `<stratix-context>` 内部）。
  *   续发路径（buildResumedTaskPrompt）**不传**这个块 ⇒ 续段 prompt 不重注项目契约。
+ * @since task_1796751133278_9 可选 options.workspaceBlock：【任务工作区】块（任务号 + 工作区
+ *   绝对路径 + 分支名）。插在 **项目契约块之后、引用会话之前**；只有它非空时也走拼装
+ *   （persona 空不再直接早返回）。不传 ⇒ 输出与之前逐字相同。
  */
 export function buildTaskPrompt(
   character: CharacterView,
@@ -997,11 +1062,14 @@ export function buildTaskPrompt(
   const hasReference = referenceBlock !== undefined && referenceBlock.length > 0;
   const projectBlock = options?.projectBlock;
   const hasProject = projectBlock !== undefined && projectBlock.length > 0;
+  const workspaceBlock = options?.workspaceBlock;
+  const hasWorkspace = workspaceBlock !== undefined && workspaceBlock.length > 0;
   if (
     persona.length === 0 &&
     !hasContext &&
     !hasReference &&
     !hasProject &&
+    !hasWorkspace &&
     !options?.askTitle
   ) {
     return taskPrompt;
@@ -1012,6 +1080,8 @@ export function buildTaskPrompt(
   if (persona.length > 0) parts.push(`【角色设定】\n${persona}`);
   // 项目契约块（task_170）：角色设定之后、引用会话之前（首发注入一次）。
   if (hasProject) parts.push(projectBlock as string);
+  // 【任务工作区】块（task_1796751133278_9）：项目契约块之后、引用会话之前（上下文头部）。
+  if (hasWorkspace) parts.push(workspaceBlock as string);
   if (hasReference) parts.push(referenceBlock as string);
   if (hasContext) parts.push(contextBlock as string);
   parts.push(`【任务指令】\n${taskPrompt}`);
@@ -1111,16 +1181,21 @@ export function extractPlanDraft(output: string): string | null {
  * @since v3.3（task_170 / §8 M0-06）：**不传项目契约块** —— 续发不重注
  *（dsh 的 session 是 append-only 事件 log，resume 重放历史 ⇒ 首发那一条里的
  *   `<stratix-project>` 仍在上下文里；再注一遍就是重复注入）。
+ * @since task_1796751133278_9 可选第六参 options.workspaceBlock：【任务工作区】块**要带** ——
+ *   重讲 = 新开一条没有历史的会话，首发信封里的工作区段不在上下文里，不重写 worker 又得猜。
  */
 export function buildResumedTaskPrompt(
   character: CharacterView,
   task: CharacterTask,
   plan: string,
   contextBlock?: string,
-  referenceBlock?: string
+  referenceBlock?: string,
+  options?: { readonly workspaceBlock?: string }
 ): string {
   return [
-    buildTaskPrompt(character, task.prompt, contextBlock, referenceBlock),
+    buildTaskPrompt(character, task.prompt, contextBlock, referenceBlock, {
+      workspaceBlock: options?.workspaceBlock,
+    }),
     '【计划审批】\n以下是此前输出的执行计划，已获批准：',
     plan,
     '请按上述计划继续执行并给出结果。',
@@ -2613,22 +2688,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       titleApplied = true;
       writeGeneratedTitle(missionId, title);
     };
-    // persona 每次内嵌（常规任务会话隔离 → 无续发，每条任务都是首发）；plan-first 追加计划指令
-    //（见文件头）。task_053：首发语义 → 同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
-    // task_107：@会话引用块插在 persona 之后、战场现状块之前（上下文头部）。
-    // task_170（M0-06）：项目契约块与战场现状块**同一注入点**（这里取一次快照）——
-    //   独立标签（不嵌进战场现状块内）、位置在角色设定之后、引用会话之前；**只在首发注入**
-    //   （续发路径 buildResumedTaskPrompt 不传 ⇒ 续段 prompt 不含项目块）。
-    const prompt = buildTaskPrompt(
-      character,
-      task.prompt,
-      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
-      references.block.length > 0 ? references.block : undefined,
-      {
-        askTitle: titlePending,
-        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
-      }
-    );
     let output = '';
     // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
     let sessionId: string | null = null;
@@ -2652,6 +2711,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     const cwd = workspaceLease?.cwd ?? sourceCwd;
+    // persona 每次内嵌（常规任务会话隔离 → 无续发，每条任务都是首发）；plan-first 追加计划指令
+    //（见文件头）。task_053：首发语义 → 同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
+    // task_107：@会话引用块插在 persona 之后、战场现状块之前（上下文头部）。
+    // task_170（M0-06）：项目契约块与战场现状块**同一注入点**（这里取一次快照）——
+    //   独立标签（不嵌进战场现状块内）、位置在角色设定之后、引用会话之前；**只在首发注入**
+    //   （续发路径 buildResumedTaskPrompt 不传 ⇒ 续段 prompt 不含项目块）。
+    // task_1796751133278_9：拼装放在租约准备**之后** —— 【任务工作区】块要写租约里的绝对路径
+    //   与分支，租约没准备好之前拼不出来；上面两个租约失败分支 failTask 后直接 return，不拼 prompt。
+    const prompt = buildTaskPrompt(
+      character,
+      task.prompt,
+      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      references.block.length > 0 ? references.block : undefined,
+      {
+        askTitle: titlePending,
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
+        workspaceBlock: buildTaskWorkspaceBlock({
+          taskId: task.id,
+          cwd: workspaceLease?.cwd ?? null,
+          branch: workspaceLease?.branch ?? null,
+        }),
+      }
+    );
 
     try {
       const transport = transportFor(kind, task.id);
@@ -2818,10 +2900,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             // 丢 session 的重讲 = 首发语义重建（task_053）：同样附战场现状块。
             resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
             // 同样附 @会话引用块（task_107）：重讲也得是用户交代的那件事。
-            entry.referenceBlock.length > 0 ? entry.referenceBlock : undefined
+            entry.referenceBlock.length > 0 ? entry.referenceBlock : undefined,
             // ⚠️ 不传项目契约块（task_170 / §8 M0-06）：续发**不重注**
             //   （dsh 的 session 是 append-only 事件 log，resume 重放历史 ⇒ 首发那条里的
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
+            // 【任务工作区】块（task_1796751133278_9）要带：重讲 = 新开一条没有历史的会话，
+            //   首发信封里的工作区段不在上下文里；路径与分支取续段**实际要用**的那份租约。
+            {
+              workspaceBlock: buildTaskWorkspaceBlock({
+                taskId: task.id,
+                cwd: lease?.cwd ?? null,
+                branch: lease?.branch ?? null,
+              }),
+            }
           );
     let output = '';
     const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
