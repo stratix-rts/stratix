@@ -23,6 +23,11 @@
  * @since task_210_06 角色归属随档：character 的 instanceId 一并序列化与恢复（可选键，
  *   老档零变化）—— 专用服务拓扑里这份文件是角色跨重启的唯一事实源，丢了归属
  *   重启后别副本的角色会被缺省口径归进沙盒（跨副本串入）。
+ * @since schema v18（mission_1796737326195_6 S2）模型绑定随档：character 的 model 一并序列化与恢复
+ *   （可选键，老档缺键 = 未绑定，零变化；纯加键，不升 WORLD_SNAPSHOT_VERSION）。
+ *   why 带上：角色级模型绑定要跨重启还在，而 boot 按快照优先恢复、再把快照角色回写 SQLite ——
+ *   快照不带 model ⇒ 重启后运行态是「未绑定」，回写还会把库里的 model 清成 NULL。与 instanceId
+ *   同一句：专用服务拓扑里这份文件是角色跨重启的事实源。
  */
 
 import {
@@ -129,6 +134,11 @@ export function buildWorldSnapshot(input: BuildWorldSnapshotInput): WorldSnapsho
       //   按「缺省 = 默认沙盒」口径归进沙盒（跨副本串入）。missions 早在 task_201_02
       //   就带 instanceId 入档，characters 补齐同一口径。缺省（未归属）不写键，老档零变化。
       ...(character.instanceId ? { instanceId: character.instanceId } : {}),
+      // 模型绑定随档（@since schema v18 / mission_1796737326195_6 S2）：绑定要跨重启还在，而这份文件
+      //   是专用服务拓扑里角色跨重启的事实源（boot 按它优先恢复，再拿它回写 SQLite）—— 不带 model
+      //   ⇒ 重启后是「未绑定」，库里的绑定也被回写清成 NULL。缺省（未绑定 / 显式 null）不写键，
+      //   老档零变化。
+      ...(character.model ? { model: character.model } : {}),
     })),
   };
 }
@@ -315,6 +325,9 @@ function parseCharacterRecord(raw: unknown): PersistedCharacterRecord | null {
     ...(typeof obj.instanceId === 'string' && obj.instanceId.length > 0
       ? { instanceId: obj.instanceId }
       : {}),
+    // 模型绑定随档（@since schema v18 / mission_1796737326195_6 S2）：缺省（老档无此键）/ null /
+    //   空串 / 非字符串 → 不带 model 键 = 未绑定（不编默认模型），与 instanceId 同一守卫口径。
+    ...(typeof obj.model === 'string' && obj.model.length > 0 ? { model: obj.model } : {}),
   };
 }
 

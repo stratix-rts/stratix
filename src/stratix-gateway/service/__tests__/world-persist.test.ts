@@ -4,7 +4,10 @@
  *     ① **往返**：missions（含正文与检查点）+ 角色名册落盘后能被读回并恢复进另一个 store；
  *     ② **防抖**：写侧不每事件同步写盘 —— 一串快速变化合并成一次落盘；
  *     ③ **相位一致**：done / cancelled 的任务重启后仍是终态（不是回到 pending）；
- *     ④ **坏档降级**：快照文件是坏 JSON 时读档降级成空态 + 一行警告，**不抛**（服务照常起）。
+ *     ④ **坏档降级**：快照文件是坏 JSON 时读档降级成空态 + 一行警告，**不抛**（服务照常起）；
+ *   ⑤ **模型绑定随档**（schema v18 / mission_1796737326195_6 S2）：带 model ⇄ 不带 model 的角色真实写盘后
+ *     原样读回（没绑定 / 解绑过的不带 `model` 键）；老档（角色记录里没有 model 键）读回后视图不带
+ *     model、不抛。
  * 输入：无（自足单测；真文件落在临时目录里，跑完删掉）。
  * 输出：断言失败即红。
  * 禁止事项：
@@ -209,6 +212,113 @@ describe('世界态快照落盘（missions + characters）', () => {
     expect(snapshot).not.toBeNull();
     expect(snapshot!.missions.map((m) => m.id)).toEqual(['m1']);
     expect(missionPriorityOf(snapshot!.missions[0])).toBe('P2');
+  });
+
+  it('往返（schema v18 / S2）：带 model ⇄ 不带 model 的角色，真实写盘后原样读回', () => {
+    // ---- 第一次进程：一个绑定模型、一个从没绑定、一个绑定后又解绑，然后真实落盘 ----
+    const store = createStore();
+    const characters = createCharacterManager({ store });
+    const bound = characters.createCharacter({
+      name: '绑模型的',
+      agentKind: 'claude-code',
+      skinId: 'default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    expect(bound.ok).toBe(true);
+    expect(
+      characters.createCharacter({ name: '没绑的', agentKind: 'claude-code', skinId: 'default' }).ok
+    ).toBe(true);
+    const unbound = characters.createCharacter({
+      name: '解绑过的',
+      agentKind: 'claude-code',
+      skinId: 'default',
+      model: 'newapi/glm-5.3-flash',
+    });
+    expect(unbound.ok).toBe(true);
+    expect(characters.updateModel(unbound.ok ? unbound.character.id : '', null).ok).toBe(true);
+
+    const persister = createWorldPersister({ store, filePath, debounceMs: 0 });
+    persister.start();
+    persister.flush();
+    persister.stop();
+    expect(fs.existsSync(filePath)).toBe(true);
+
+    // ---- 第二个进程：读回快照 → 恢复进一个空 store ----
+    const snapshot = readWorldSnapshotFile(filePath);
+    expect(snapshot).not.toBeNull();
+    const recordsByName = new Map(snapshot!.characters.map((record) => [record.name, record]));
+    // 绑定的读回带 model；没绑定的读回**不带** model 键（不拿 null / 空串冒充绑定）。
+    expect(recordsByName.get('绑模型的')).toHaveProperty('model', 'newapi/qwen4-35b-a3b');
+    expect(recordsByName.get('没绑的')).toBeDefined();
+    expect('model' in recordsByName.get('没绑的')!).toBe(false);
+    // 解绑过（视图上是显式 null）⇒ 与从没绑定同款：不带 model 键。
+    expect(recordsByName.get('解绑过的')).toBeDefined();
+    expect('model' in recordsByName.get('解绑过的')!).toBe(false);
+
+    const restoredStore = createStore();
+    expect(restoreWorldFromSnapshot(restoredStore, snapshot!).characters).toBe(3);
+    const viewsByName = new Map(
+      restoredStore.getState().characters.map((character) => [character.name, character])
+    );
+    expect(viewsByName.get('绑模型的')?.model).toBe('newapi/qwen4-35b-a3b');
+    expect('model' in viewsByName.get('没绑的')!).toBe(false);
+    expect('model' in viewsByName.get('解绑过的')!).toBe(false);
+  });
+
+  it('老档（角色记录里没有 model 键）读回后视图不带 model、不抛', () => {
+    // S2 之前落的档：角色记录没有 model 键；外加几种脏值（null / 空串 / 非字符串）——
+    //   一律当未绑定，不把脏值修补成一个「看起来像绑定」的值。
+    const ids = ['legacy-missing', 'legacy-null', 'legacy-empty', 'legacy-number'];
+    const legacyCharacter = (id: string, name: string, extra: Record<string, unknown>) => ({
+      id,
+      name,
+      agentKind: 'claude-code',
+      persona: '',
+      level: 1,
+      exp: 0,
+      skinId: 'default',
+      contextEnabled: true,
+      createdAt: 1,
+      ...extra,
+    });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        version: 1,
+        savedAt: 1,
+        missions: [],
+        characters: [
+          legacyCharacter(ids[0], '老档缺键', {}),
+          legacyCharacter(ids[1], '老档null', { model: null }),
+          legacyCharacter(ids[2], '老档空串', { model: '' }),
+          legacyCharacter(ids[3], '老档数字', { model: 123 }),
+        ],
+      }),
+      'utf8'
+    );
+
+    // 读档不抛；整档可用，四条角色记录都在。
+    expect(() => readWorldSnapshotFile(filePath)).not.toThrow();
+    const snapshot = readWorldSnapshotFile(filePath);
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.characters.map((record) => record.id)).toEqual(ids);
+    // 解析层：四种形态都不带 model 键。
+    for (const record of snapshot!.characters) {
+      expect('model' in record).toBe(false);
+    }
+
+    // 恢复不抛；恢复出来的视图不带 model 键（= 未绑定，与老档「字段缺省」同义）。
+    const restoredStore = createStore();
+    let restoreResult: ReturnType<typeof restoreWorldFromSnapshot> | undefined;
+    expect(() => {
+      restoreResult = restoreWorldFromSnapshot(restoredStore, snapshot!);
+    }).not.toThrow();
+    expect(restoreResult?.characters).toBe(4);
+    const restored = restoredStore.getState().characters;
+    expect(restored.map((character) => character.id)).toEqual(ids);
+    for (const character of restored) {
+      expect('model' in character).toBe(false);
+    }
   });
 });
 

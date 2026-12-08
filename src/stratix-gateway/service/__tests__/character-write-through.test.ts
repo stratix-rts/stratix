@@ -2,6 +2,9 @@
  * 文件职责：**组合根角色写穿**（mission_228 S2）的单测 —— 验「运行期角色写命令不再只进 store」：
  *   ① 五条写命令（建档 / 改名 / 改人设 / 改形象 / 上下文开关）各一条：命令返回后**立即**查库，
  *      库行与 store 视图一致、`instance_id` 正确（同步写穿，不依赖 500ms 防抖窗口）；
+ *   ①-b 改绑 / 解绑（character.model.update，schema v18 / mission_1796737326195_6 S2）：同一严格口径 ——
+ *      命令返回后库行 model 立即与新绑定一致；被拒 ⇒ 不落库；
+ *   ①-c 世界态快照的角色记录带 model（重启按快照优先恢复）：序列化 → 反序列化后恢复出来的视图仍带绑定；
  *   ② 写命令被 core 拒 ⇒ **不落库**（被拒 = 状态没变，一行都不许落）；
  *   ③ storage 缺席（Electron 拓扑）⇒ 五条命令照常工作、不报错、不落库；
  *   ④ 多副本不串写：在副本 B 建角色 ⇒ 库里 `instance_id` = B，切到 A 读不到 B 的行。
@@ -18,7 +21,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { characterViewToRecord } from '../../../app/services/persistence/character-record';
+import {
+  characterViewToRecord,
+  recordToCharacterView,
+} from '../../../app/services/persistence/character-record';
 import {
   loadCharacters,
   type SqliteDatabaseLike,
@@ -28,6 +34,11 @@ import { createStore, type CoreStore } from '../../../core/store';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
 import { createStratixService } from '../stratix-service';
 import { createServiceStorage, type ServiceStorage } from '../storage';
+import {
+  buildSnapshotInjection,
+  buildWorldSnapshot,
+  parseWorldSnapshot,
+} from '../world-snapshot';
 
 const INSTANCE_A = 'wsp_wt_a';
 const INSTANCE_B = 'wsp_wt_b';
@@ -65,6 +76,8 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
       external_session_id: expected.externalSessionId,
       context_enabled: expected.contextEnabled ? 1 : 0,
       instance_id: expected.instanceId ?? null,
+      // schema v18（mission_1796737326195_6）：角色级模型绑定落库；未绑定 = NULL（不编默认模型）。
+      model: expected.model ?? null,
     });
   };
 
@@ -136,6 +149,22 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
     expect(loadCharacters(db(), { instanceId: INSTANCE_A }).map((row) => row.id)).toEqual([
       characterId,
     ]);
+
+    // ⑥（追加，schema v18 / mission_1796737326195_6）建档带 model —— 命令返回即查库：
+    //    model 列已是新值（同步写穿，不是最终一致）。
+    //    改绑 / 解绑的同类严格断言见文末「改绑 / 解绑」用例（S2 接线后由写穿包装层保证）。
+    emitCommand({
+      type: 'character.create',
+      name: '写穿丙',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const boundId =
+      store.getState().characters.find((character) => character.name === '写穿丙')?.id ?? '';
+    expect(boundId).not.toBe('');
+    expect(rowOf(boundId)?.model).toBe('newapi/qwen4-35b-a3b');
+    expectRowMatchesView(store, boundId);
 
     service.stop();
   });
@@ -245,6 +274,111 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
     expect(rowOf(characterId)?.name).toBe('副本B改名');
     expect(rowOf(characterId)?.instance_id).toBe(INSTANCE_B);
     expect(loadCharacters(db(), { instanceId: INSTANCE_A })).toEqual(rowsInA);
+
+    service.stop();
+  });
+
+  // ============================================================================
+  // 改绑 / 解绑写穿 + 快照带 model（schema v18，mission_1796737326195_6；S2 接线 task_1796750621014_6）：
+  // S1 只做了落库层，这两处接线当时不在写范围内、由两条【现状缺口】用例钉着 bug 现状；
+  // 接线补齐后翻成严格口径 —— 改完库行立即是新值、按快照恢复回来的视图仍带绑定。
+  // ============================================================================
+
+  it('改绑 / 解绑（character.model.update）接同步写穿：命令返回后库行 model 立即与新绑定一致', () => {
+    const store = createStore({ activeInstanceId: INSTANCE_A });
+    const service = createStratixService({ store, storage, logger: (line) => logs.push(line) });
+
+    // 建档带 model：五条写命令之一，写穿已接 ⇒ 库行立即是新值。
+    emitCommand({
+      type: 'character.create',
+      name: '写穿改绑',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const characterId = store.getState().characters[0]?.id ?? '';
+    expect(rowOf(characterId)?.model).toBe('newapi/qwen4-35b-a3b');
+    expectRowMatchesView(store, characterId);
+
+    // 改绑：命令返回即查库 —— 库行已是新模型（同步写穿，不等防抖窗口）。
+    emitCommand({ type: 'character.model.update', characterId, model: 'newapi/glm-5.3-flash' });
+    expect(store.getState().characters[0]?.model).toBe('newapi/glm-5.3-flash');
+    expect(rowOf(characterId)?.model).toBe('newapi/glm-5.3-flash');
+    expectRowMatchesView(store, characterId);
+
+    // 解绑：视图 model 为显式 null ⇒ 库行 NULL（解绑必须能落库，不能被当成「没带」而留着旧模型）。
+    emitCommand({ type: 'character.model.update', characterId, model: null });
+    expect(store.getState().characters[0]?.model).toBeNull();
+    expect(rowOf(characterId)?.model).toBeNull();
+    expectRowMatchesView(store, characterId);
+    // 读口同源：读回的记录不带 model 键（NULL = 未绑定，不编默认模型）。
+    expect(
+      loadCharacters(db(), { instanceId: INSTANCE_A }).find((row) => row.id === characterId)
+    ).not.toHaveProperty('model');
+
+    service.stop();
+  });
+
+  it('改绑 / 解绑被 core 拒 ⇒ 不落库（角色不在档 / 标识形状非法）', () => {
+    const store = createStore({ activeInstanceId: INSTANCE_A });
+    const service = createStratixService({ store, storage, logger: (line) => logs.push(line) });
+
+    emitCommand({
+      type: 'character.create',
+      name: '被拒改绑',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const characterId = store.getState().characters[0]?.id ?? '';
+
+    // 标识形状非法（空白串）：core 拒 ⇒ 状态不变 ⇒ 库行还是旧模型（被拒 = 一行都不许落）。
+    emitCommand({ type: 'character.model.update', characterId, model: '   ' });
+    expect(store.getState().characters[0]?.model).toBe('newapi/qwen4-35b-a3b');
+    expect(rowOf(characterId)?.model).toBe('newapi/qwen4-35b-a3b');
+
+    // 角色不在档：库里更不该凭空多一行。
+    emitCommand({
+      type: 'character.model.update',
+      characterId: 'c-ghost-model',
+      model: 'newapi/glm-5.3-flash',
+    });
+    expect(rowOf('c-ghost-model')).toBeUndefined();
+
+    service.stop();
+  });
+
+  it('world-snapshot 的角色记录带 model：序列化 → 反序列化后，恢复出来的视图仍带绑定', () => {
+    const store = createStore({ activeInstanceId: INSTANCE_A });
+    const service = createStratixService({ store, storage, logger: (line) => logs.push(line) });
+    emitCommand({
+      type: 'character.create',
+      name: '写穿快照',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const characterId = store.getState().characters[0]?.id ?? '';
+    expect(store.getState().characters[0]?.model).toBe('newapi/qwen4-35b-a3b');
+
+    // 世界态快照（重启时优先于库恢复，boot.ts ②）：运行态带着绑定，快照里也带。
+    const snapshot = buildWorldSnapshot({
+      state: store.getState(),
+      now: 1,
+      characterCreatedAt: () => 1,
+    });
+    expect(snapshot.characters.map((row) => row.id)).toEqual([characterId]);
+    expect(snapshot.characters[0]).toHaveProperty('model', 'newapi/qwen4-35b-a3b');
+
+    // 写文件再读回的同一份翻译：JSON 往返（序列化 → parseWorldSnapshot / parseCharacterRecord）
+    //   之后 model 仍在。
+    const reparsed = parseWorldSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    expect(reparsed).not.toBeNull();
+    expect(reparsed?.characters[0]).toHaveProperty('model', 'newapi/qwen4-35b-a3b');
+
+    // 恢复出来的视图带 model（buildSnapshotInjection 与 recordToCharacterView 是同一份翻译）。
+    expect(buildSnapshotInjection(reparsed!).characters[0]?.model).toBe('newapi/qwen4-35b-a3b');
+    expect(recordToCharacterView(reparsed!.characters[0])?.model).toBe('newapi/qwen4-35b-a3b');
 
     service.stop();
   });
