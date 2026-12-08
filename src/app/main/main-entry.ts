@@ -110,6 +110,7 @@ import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import { DEFAULT_TASK_DRIVER } from '../../core/task/driver';
+import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type ProjectInstanceId, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
@@ -187,18 +188,21 @@ import { createOcclusionController } from '../../hud/layers/occlusion';
 // 宿主动作登记口（@since v3.9，task_150）：⌘K 面板要能叫到组合根这一层的能力
 //   （建档向导 / 回放控制器 / 快捷键帮助浮层）—— 它们不落总线契约，走这张动作表登记。
 import { registerAppAction } from '../../hud/lib/app-actions';
+// 镜头推进事件（原 Atlas 卡片双击的那一条）：现在由项目抽屉在「进入」时发出（task_226 / S7）。
+import { ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/lib/atlas-focus-event';
 import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
 // 副驾工具栏端口契约（@since task_222）：底栏成为副驾入口；实现由本组合根用 atlasPort / gatewayLink / copilotAgents 拼。
 import type { CopilotToolbarPort } from '../../hud/panels/copilot-toolbar-model';
+// 项目抽屉（task_226 / S6-2b）：Atlas 页下线后添加项目 / 归档 / 待分配 Agent 的管理入口（组件在 S6-1 交付）。
+import { mountProjectDrawer, PROJECT_DRAWER_OPEN_EVENT, type ProjectDrawerOpenDetail } from '../../hud/panels/project-drawer';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
-import { mountAtlasScreen, ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/screens/atlas-screen';
 // 轻引导的启动判定按端口类型取读口 / 写口（@since task_212_02）：端口上两个方法是**可选**的，
 //   非 service 拓扑缺席 ⇒ 直接按「后端读不到」走（生产客户端必实现，见 backend-preferences-client.ts）。
 import type { BackendPreferencesPort } from '../../hud/screens/backend-preferences-port';
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
-import { createMainScreen } from '../../hud/screens/main-screen';
+import { createMainScreen, type ProjectDrawerTogglePort } from '../../hud/screens/main-screen';
 // world-sync 视图存活性契约（@since task_237）：契约与文案在 HUD 一处，app 只实现。
 import type { WorldSyncStatus, WorldSyncStatusPort } from '../../hud/screens/main-screen-view';
 // 恢复 toast 的 kind 显示名（词表单一真相源在 onboarding-catalog，与 agent-panel 同源）。
@@ -825,16 +829,17 @@ async function boot(): Promise<void> {
   const { unmount: unmountGatewayBanner } = mountGatewayBanner(hudSide, { link: gatewayLink });
   const stopGatewayLink = gatewayLink.start();
 
-  // ===== Atlas 全局地图（task_171 / V0）=====
-  // activeInstanceId === null 仍是唯一的大厅/全局事实；world 继续切 LobbyScene，
-  // HUD 这里只把旧副本清单升级成多 Instance 只读投影，不新增第二份执行世界态。
+  // ===== 项目 / 驱动端口（原 Atlas 全局地图，task_171 / V0；页面已于 task_226 下线）=====
+  // atlasPort 是组合根里唯一的项目 / 驱动端口：项目抽屉（添加项目 / 归档 / 待分配）、底栏副驾工具栏
+  // （submit / drivers / reclaim）、/move Agent 移动都复用它。Atlas 页面本身已删除
+  // （docs/DEPRECATION-atlas.md）：多项目总览由 RTS 画布的总览态承接，没有活动项目时抽屉自动展开。
   const atlasPicker = atlasDirectoryPicker();
   const atlasPort = createAtlasGatewayPort({
     baseUrl: serviceBaseUrl,
     ...(atlasPicker ? { selectDirectory: atlasPicker } : {}),
   });
   // 副驾工具栏端口（@since task_222）：主画布底栏成为副驾入口（收件人徽标 + driver 徽标 + 回执浮层）。
-  //   submit / drivers / reclaim 转调 AtlasScreenPort 上的**可选**方法 —— 缺哪个就让对应方法 reject / 返回空，
+  //   submit / drivers / reclaim 转调项目 / 驱动端口（AtlasGatewayPort）上的**可选**方法 —— 缺哪个就让对应方法 reject / 返回空，
   //   不在构造期抛（端口形状不全 ≠ 应用起不来；底栏按读数如实降级，不假装能派）。
   //   agentKind 转调设置里的副驾选择；gatewayState 与顶栏横幅读同一份三级态。
   const copilotToolbar: CopilotToolbarPort = {
@@ -858,19 +863,59 @@ async function boot(): Promise<void> {
     atlasPort,
     (message) => window.confirm(message),
   );
-  const atlasHost = document.createElement('div');
-  hudSide.appendChild(atlasHost);
-  let unmountAtlasScreen: (() => void) | null = null;
-  const syncAtlasLayer = (state: WorldState): void => {
-    const inLobby = state.activeInstanceId === null && state.currentScreen !== 'settings';
-    if (inLobby && !unmountAtlasScreen) {
-      unmountAtlasScreen = mountAtlasScreen({ ...adapter, port: atlasPort }, atlasHost).unmount;
-    } else if (!inLobby && unmountAtlasScreen) {
-      unmountAtlasScreen();
-      unmountAtlasScreen = null;
-    }
+  // ===== 项目抽屉（task_226 / S6-2b）=====
+  // Atlas 页下线后，添加项目 / 归档 / 待分配 Agent 只有这一个入口：抽屉挂在 #hud-side（主屏每次重绘都重写
+  // #hud-root，挂里面会被抹掉），端口复用 atlasPort（结构兼容 ProjectDrawerPort），开关经主屏的
+  // ProjectDrawerTogglePort 与顶栏「项目」按钮对接。
+  const projectDrawer = mountProjectDrawer({ ...adapter, port: atlasPort }, hudSide);
+  // Esc 关闭后把焦点还给顶栏「项目」按钮：主屏每次重绘都会换掉按钮元素 ⇒ 给取元素的函数，Esc 那一刻才取；
+  // 可聚焦的是 strat-button 内层的 <button>（宿主本身没有 tabindex），取不到内层才退回宿主。
+  projectDrawer.element.returnFocusTo = () => {
+    const toggle = document.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+    return toggle?.shadowRoot?.querySelector<HTMLElement>('button') ?? toggle;
   };
-  const stopAtlasLayer = adapter.subscribe(syncAtlasLayer);
+  // 顶栏「项目」按钮不在「点外部关闭」之列：它的 click 自己切换开合。
+  projectDrawer.element.dismissExemptSelector = '[data-role="project-drawer-toggle"]';
+  // 抽屉上沿 = 顶栏实测高 + 8px：窄屏顶栏会换行，规格里的 40px 只是下限；模式状态条的高度由 --srf-mode-strip-h 让位。
+  const syncProjectDrawerTop = (): void => {
+    const topbarHeight = document.querySelector('.hud-topbar')?.getBoundingClientRect().height;
+    const top = (topbarHeight && topbarHeight > 0 ? topbarHeight : TOPBAR_METRICS.heightPx) + 8;
+    projectDrawer.element.style.setProperty('--project-drawer-top', `${Math.round(top)}px`);
+  };
+  syncProjectDrawerTop();
+  // 主屏重绘会换掉顶栏元素 ⇒ 盯住它的宿主 #hud-root 的子树变更（重绘后重量），另挂窗口 resize 兜底。
+  const projectDrawerTopObserver = typeof MutationObserver === 'undefined'
+    ? null
+    : new MutationObserver(() => syncProjectDrawerTop());
+  projectDrawerTopObserver?.observe(hudRoot, { childList: true, subtree: true });
+  window.addEventListener('resize', syncProjectDrawerTop);
+  // 空态自动展开：没有活动项目（注册表里没有可进入的项目）时抽屉自动展开 —— 这是「添加项目」唯一的入口；
+  //   进了项目就收起。用户自己点开的抽屉不在这里收（只收自动展开过的那一次）。
+  let projectDrawerAutoOpened = false;
+  const stopProjectDrawerSync = adapter.subscribe((state) => {
+    if (state.activeInstanceId === null) {
+      if (!projectDrawer.element.open) {
+        projectDrawerAutoOpened = true;
+        projectDrawer.element.setOpen(true);
+      }
+      return;
+    }
+    if (projectDrawerAutoOpened && projectDrawer.element.open) {
+      projectDrawerAutoOpened = false;
+      projectDrawer.element.setOpen(false);
+    }
+  });
+  const projectDrawerToggle: ProjectDrawerTogglePort = {
+    onToggle: () => projectDrawer.element.toggle(),
+    subscribe: (handler) => {
+      const listener = (event: Event): void => {
+        handler((event as CustomEvent<ProjectDrawerOpenDetail>).detail?.open === true);
+      };
+      projectDrawer.element.addEventListener(PROJECT_DRAWER_OPEN_EVENT, listener);
+      handler(projectDrawer.element.open);
+      return () => projectDrawer.element.removeEventListener(PROJECT_DRAWER_OPEN_EVENT, listener);
+    },
+  };
 
   // ===== M0 演示镜头与单任务剧本（task_184）=====
   // demo.focus 与 replay.beat 都是本机纯表现事件：不上行、不改 WorldState、不碰 task.* 真链路。
@@ -882,6 +927,7 @@ async function boot(): Promise<void> {
     dispatch: (command) => adapter.dispatch(command),
     emitWorldEvent,
   });
+  /** 项目抽屉「进入」后的镜头推进（原 Atlas 卡片双击）：推到该项目的当前任务；抽屉只在有当前任务时才发。 */
   const onAtlasFocus = (event: Event): void => {
     const detail = (event as CustomEvent<AtlasFocusDetail>).detail;
     if (!detail) return;
@@ -890,10 +936,10 @@ async function boot(): Promise<void> {
       instanceId: detail.instanceId,
       taskId: detail.taskId ?? undefined,
     }).catch((error: unknown) => {
-      console.warn('[demo] Atlas 镜头推进失败', error);
+      console.warn('[demo] 镜头推进失败', error);
     });
   };
-  atlasHost.addEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
+  projectDrawer.element.addEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
   const demoPlayback = mountDemoPlayback(hudSide, {
     demo: demoMode,
     port: createDemoTaskPort({ baseUrl: serviceBaseUrl }),
@@ -1026,6 +1072,8 @@ async function boot(): Promise<void> {
     //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
     worldSync: worldSyncStatus,
     cameraView,
+    // 项目抽屉开关（task_226 / S6-2b）：顶栏「项目」按钮 ⇄ 抽屉（上面挂好）。
+    projectDrawer: projectDrawerToggle,
     // 副驾工具栏（@since task_222）：主画布底栏成为副驾入口；端口在上面用 atlasPort / gatewayLink / copilotAgents 拼好。
     copilot: copilotToolbar,
     focusSearch: {
@@ -2295,12 +2343,13 @@ async function boot(): Promise<void> {
       stopGatewayLink();
       stopBackendPreferences();
       unmountGatewayBanner();
-      // Atlas（task_171）：退状态订阅 + 卸面板（元素内部退订并废弃在途读取）。
-      stopAtlasLayer();
-      atlasHost.removeEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
-      unmountAtlasScreen?.();
-      unmountAtlasScreen = null;
       unbindAtlasAgentMove();
+      // 项目抽屉（task_226 / S6-2b / S7）：退镜头推进监听 + 退状态订阅 + 摘量测 + 卸抽屉（元素内部退订并清定时器）。
+      projectDrawer.element.removeEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
+      stopProjectDrawerSync();
+      projectDrawerTopObserver?.disconnect();
+      window.removeEventListener('resize', syncProjectDrawerTop);
+      projectDrawer.unmount();
       // M0 单任务回放：停唯一播放计时器、发 reset 清表现层并退演示订阅。
       demoPlayback.unmount();
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。

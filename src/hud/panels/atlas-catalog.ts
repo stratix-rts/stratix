@@ -1,9 +1,8 @@
 /**
- * @deprecated 所属页面已废弃（2026-12-08 起，下线中）：Atlas 页（src/hud/screens/atlas-screen.ts）整个下掉，
- *   见 docs/DEPRECATION-atlas.md。本文件是纯视图模型，项目抽屉（src/hud/panels/project-drawer.ts）
- *   复用 resolveAtlasViewModel —— 在它迁走之前，不要为 Atlas 页新增排序规则或展示字段。
+ * 项目视图模型（原 Atlas 全局地图的纯视图模型，task_171 / V0；Atlas 页已于 task_226 下线，
+ *   见 docs/DEPRECATION-atlas.md）。现在的唯一消费者是项目抽屉：src/hud/panels/project-drawer-catalog.ts
+ *   复用 resolveAtlasViewModel / compareAtlasCards / abbreviateAtlasPath —— 这里只负责排序、路径缩写与展示文案。
  *
- * Atlas 全局地图的纯视图模型（task_171 / V0）。
  *
  * 输入是 core 按 Instance 分区的只读摘要，不是合并后的 WorldState。这里只负责
  * 排序、路径缩写与展示文案；进入项目仍由组件派 project.enter，归档等写操作走

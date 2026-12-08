@@ -46,6 +46,7 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
             <span class="hud-notice-badge" data-role="notice-badge" hidden title="待处理通知">0</span>
           </div>
           <div class="hud-actions">
+            <${STRAT_BUTTON_TAG} icon="layers" variant="default" title="项目管理" aria-label="项目管理" data-topbar-item="projects" data-role="project-drawer-toggle" aria-expanded="false"></${STRAT_BUTTON_TAG}>
             <${STRAT_BUTTON_TAG} icon="plus" label="角色" variant="default" title="新建角色" aria-label="新建角色" data-topbar-item="create-character" data-role="create-character"></${STRAT_BUTTON_TAG}>
             <${STRAT_BUTTON_TAG} icon="more" variant="default" title="更多" aria-label="更多" data-topbar-item="overflow" data-role="overflow"></${STRAT_BUTTON_TAG}>
             <div class="hud-popover hud-menu" data-role="overflow-menu" hidden>

@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+// task_226：补「态势」开关展开态裁切图（上一张裁切范围不含它）。只读。
+import { createRequire } from 'node:module';
+const require = createRequire('/home/hotjp/Work/stratix-autopilot/package.json');
+const { chromium } = require('playwright');
+const base = process.argv[2] || 'http://127.0.0.1:7735';
+const OUT = process.argv[3];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
+const page = await context.newPage();
+await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+await page.waitForFunction(() => document.querySelector('[data-role="return-atlas"]')?.disabled === false, null, { timeout: 90000 });
+await sleep(6000);
+const boxes = await page.evaluate(() => Object.fromEntries(['status-toggle', 'project-drawer-toggle'].map((r) => { const el = document.querySelector(`[data-role="${r}"]`); const b = el.getBoundingClientRect(); return [r, { left: b.left, right: b.right, top: b.top, bottom: b.bottom, variant: el.getAttribute('variant'), pressed: el.getAttribute('aria-pressed'), expanded: el.getAttribute('aria-expanded') }]; })));
+console.log(JSON.stringify(boxes));
+const left = Math.max(0, Math.floor(Math.min(boxes['status-toggle'].left, boxes['project-drawer-toggle'].left) - 24));
+const right = 1440;
+await page.mouse.move(720, 540);
+await page.screenshot({ path: `${OUT}-both-closed.png`, clip: { x: left, y: 0, width: right - left, height: 84 } });
+await page.locator('[data-role="status-toggle"]').first().click({ timeout: 8000 });
+await page.mouse.move(720, 540);
+await sleep(900);
+const after = await page.evaluate(() => { const el = document.querySelector('[data-role="status-toggle"]'); const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, variant: el.getAttribute('variant'), pressed: el.getAttribute('aria-pressed'), expanded: el.getAttribute('aria-expanded') }; });
+console.log('status open:', JSON.stringify(after));
+await page.screenshot({ path: `${OUT}-status-open.png`, clip: { x: left, y: 0, width: right - left, height: 84 } });
+await page.locator('[data-role="status-toggle"]').first().click({ timeout: 8000 });
+await page.mouse.move(720, 540);
+await sleep(600);
+await page.locator('[data-role="project-drawer-toggle"]').first().click({ timeout: 8000 });
+await page.mouse.move(720, 540);
+await sleep(900);
+await page.screenshot({ path: `${OUT}-project-open.png`, clip: { x: left, y: 0, width: right - left, height: 84 } });
+await browser.close();

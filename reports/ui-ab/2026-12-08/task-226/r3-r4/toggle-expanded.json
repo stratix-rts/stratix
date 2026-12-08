@@ -1,0 +1,100 @@
+{
+  "capturedAt": "2026-12-08T07:48:09.038Z",
+  "base": "http://127.0.0.1:7735",
+  "lenses": {
+    "1440x900": {
+      "errors": [],
+      "closed": {
+        "projects": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        },
+        "status": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "open": {
+        "projects": {
+          "expanded": "true",
+          "borderColor": "rgb(110, 168, 255)",
+          "backgroundColor": "rgb(32, 38, 47)",
+          "color": "rgb(110, 168, 255)"
+        },
+        "status": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "afterEsc": {
+        "projects": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "statusOpen": {
+        "status": {
+          "expanded": "true",
+          "borderColor": "rgb(110, 168, 255)",
+          "backgroundColor": "rgb(110, 168, 255)",
+          "color": "rgb(15, 17, 22)"
+        }
+      }
+    },
+    "640x1200": {
+      "errors": [],
+      "closed": {
+        "projects": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        },
+        "status": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "open": {
+        "projects": {
+          "expanded": "true",
+          "borderColor": "rgb(110, 168, 255)",
+          "backgroundColor": "rgb(32, 38, 47)",
+          "color": "rgb(110, 168, 255)"
+        },
+        "status": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "afterEsc": {
+        "projects": {
+          "expanded": "false",
+          "borderColor": "rgb(42, 49, 61)",
+          "backgroundColor": "rgb(24, 28, 37)",
+          "color": "rgb(230, 233, 239)"
+        }
+      },
+      "statusOpen": {
+        "status": {
+          "expanded": "true",
+          "borderColor": "rgb(110, 168, 255)",
+          "backgroundColor": "rgb(110, 168, 255)",
+          "color": "rgb(15, 17, 22)"
+        }
+      }
+    }
+  }
+}
