@@ -20,6 +20,7 @@ import { runAppAction } from '../lib/app-actions';
 import type { ThemeController, ThemeId } from '../theme/theme-controller';
 
 import { makeStylesComputableInJsdom } from './helpers/jsdom-styles';
+import { clickWidget, innerButtonOf } from './helpers/shadow-widget';
 
 import { LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
 import { CHARACTER_SCREEN_TAG } from '../screens/character-screen';
@@ -28,6 +29,7 @@ import {
   TOPBAR_ITEM_ROLES,
   TOPBAR_OVERFLOW_ROLES,
   type MainScreenOptions,
+  type ProjectDrawerTogglePort,
   type WorldSyncStatus,
   type WorldSyncStatusPort,
 } from '../screens/main-screen';
@@ -697,7 +699,7 @@ describe('Z1 顶栏瘦身：19 元素降 7', () => {
     demoMode.set(false);
   });
 
-  test('顶栏可见元素 ≤5（task_154 加回「+ 角色」一级入口），且与 TOPBAR_ITEM_ROLES 逐位对上', () => {
+  test('顶栏可见元素 ≤6（task_154 加回「+ 角色」，task_226 S6-2a 加回「项目」），且与 TOPBAR_ITEM_ROLES 逐位对上', () => {
     const h = mountHarness(makeState());
     const topbar = h.host.querySelector<HTMLElement>('.hud-topbar');
     expect(topbar).not.toBeNull();
@@ -1398,7 +1400,7 @@ describe('顶栏品牌位双态（task_224 / S2b）', () => {
     // 它是顶栏的最后一个子元素（合同 C 的挂载位）。
     const topbar = h.host.querySelector<HTMLElement>('[data-role="topbar"]');
     expect(topbar?.lastElementChild).toBe(announce);
-    // 顶栏元素位清单不受影响（既有「≤5 位」那条用例单独钉着，这里只做一致性对照）。
+    // 顶栏元素位清单不受影响（既有「≤6 位」那条用例单独钉着，这里只做一致性对照）。
     const items = Array.from(topbar?.querySelectorAll<HTMLElement>('[data-topbar-item]') ?? []);
     expect(items.map((el) => el.getAttribute('data-topbar-item'))).toEqual([...TOPBAR_ITEM_ROLES]);
     h.unmount();
@@ -1710,5 +1712,86 @@ describe('顶栏胶囊（task_223 / S8a）', () => {
     expect(badge?.hidden).toBe(false);
     expect(badge?.textContent).toBe('1');
     h.unmount();
+  });
+});
+
+describe('顶栏「项目」按钮与项目抽屉开关端口（task_226 / S6-2a）', () => {
+  /** 端口替身：记点击与订阅者；注册时推一次当前开合态（与相机视图态端口的替身同一口径）。 */
+  function fakeProjectDrawer(initial = false): {
+    readonly port: ProjectDrawerTogglePort;
+    readonly state: { open: boolean; toggles: number; unsubscribed: number };
+    setOpen(open: boolean): void;
+  } {
+    const handlers = new Set<(open: boolean) => void>();
+    const state = { open: initial, toggles: 0, unsubscribed: 0 };
+    return {
+      state,
+      port: {
+        onToggle: () => { state.toggles += 1; },
+        subscribe(handler) {
+          handlers.add(handler);
+          handler(state.open);
+          return () => { handlers.delete(handler); state.unsubscribed += 1; };
+        },
+      },
+      setOpen: (open) => {
+        state.open = open;
+        handlers.forEach((handler) => handler(open));
+      },
+    };
+  }
+
+  test('按钮占一个顶栏元素位（capsule 之后、create-character 之前）；可访问名「项目管理」，aria-expanded 初值 false', () => {
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }), { projectDrawer: fakeProjectDrawer().port });
+    const items = Array.from(h.host.querySelectorAll<HTMLElement>('[data-topbar-item]'));
+    expect(items.map((el) => el.getAttribute('data-topbar-item'))).toEqual([...TOPBAR_ITEM_ROLES]);
+    expect([...TOPBAR_ITEM_ROLES]).toEqual(['brand', 'task', 'capsule', 'projects', 'create-character', 'overflow']);
+    const toggle = h.host.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+    expect(toggle).toBe(items[3]);
+    expect(toggle?.getAttribute('aria-label')).toBe('项目管理');
+    expect(toggle?.getAttribute('title')).toBe('项目管理');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(innerButtonOf(toggle!)?.getAttribute('aria-expanded')).toBe('false');
+    h.unmount();
+  });
+
+  test('点按钮 ⇒ 端口 onToggle（不派 HudCommand）；抽屉开合 ⇒ 按钮 aria-expanded 跟着对账', () => {
+    const fake = fakeProjectDrawer(false);
+    const h = mountHarness(undefined, { projectDrawer: fake.port });
+    const toggle = (): HTMLElement => h.host.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]')!;
+
+    expect(clickWidget(toggle())).toBe('clicked');
+    expect(fake.state.toggles).toBe(1);
+    expect(h.commands).toHaveLength(0);
+
+    fake.setOpen(true);
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(innerButtonOf(toggle())?.getAttribute('aria-expanded')).toBe('true');
+    fake.setOpen(false);
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    h.unmount();
+  });
+
+  test('注册推：抽屉已经开着时，重建的主屏一上来就是 aria-expanded=true', () => {
+    const fake = fakeProjectDrawer(true);
+    const h = mountHarness(undefined, { projectDrawer: fake.port });
+    expect(h.host.querySelector('[data-role="project-drawer-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
+    h.unmount();
+  });
+
+  test('没有端口：按钮照常渲染，点击不抛、不派命令', () => {
+    const h = mountHarness(makeState({ activeInstanceId: 'wsp_alpha' }));
+    const toggle = h.host.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(() => clickWidget(toggle)).not.toThrow();
+    expect(h.commands).toHaveLength(0);
+    h.unmount();
+  });
+
+  test('卸载时退订端口', () => {
+    const fake = fakeProjectDrawer();
+    const h = mountHarness(undefined, { projectDrawer: fake.port });
+    h.unmount();
+    expect(fake.state.unsubscribed).toBe(1);
   });
 });

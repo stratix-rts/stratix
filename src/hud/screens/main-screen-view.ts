@@ -111,6 +111,21 @@ export interface CameraViewPort {
   subscribe(handler: (event: CameraViewEvent) => void): () => void;
 }
 
+/**
+ * 项目抽屉开关端口（@since task_226 / S6-2a，mission_1796687228840_16）—— 顶栏「项目」按钮与抽屉之间只走这两件事。
+ * 主屏**不认识**抽屉组件（它挂在 #hud-side，见 src/hud/panels/project-drawer.ts）：
+ *   按钮被点 ⇒ onToggle（组合根接抽屉的 toggle）；抽屉开合 ⇒ subscribe 推一次（按钮对账 aria-expanded）。
+ * why 注册后立刻推一次当前值：主屏布局每次重建（进出子屏）都会重新订阅 ——
+ *   新建按钮的 aria-expanded 必须一上来就对上当前开合态。
+ * 缺省 / null = 没有端口 ⇒ 按钮不派任何东西（组合根负责不留死按钮）。
+ */
+export interface ProjectDrawerTogglePort {
+  /** 顶栏「项目」按钮被点。 */
+  readonly onToggle: () => void;
+  /** 订阅抽屉开合态（注册后立刻推一次当前值）；返回退订闭包。 */
+  subscribe(handler: (open: boolean) => void): () => void;
+}
+
 /** 品牌位在给定视图态下的文案与可访问名（纯函数的返回形状）。 */
 export interface ReturnAtlasCopy {
   /** 标签文字（不含前导「 / 」）。 */
