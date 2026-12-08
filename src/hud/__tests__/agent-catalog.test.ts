@@ -14,11 +14,14 @@ import type { CharacterTask, CharacterView, MissionView, UnitCapabilitiesView, U
 import {
   agentPanelSignature,
   buildAgentCommand,
+  buildContractTaskPrompt,
   buildTaskApproveCommand,
   buildTaskAssignCommand,
   buildTaskCancelCommand,
   buildLaunchTaskCommand,
   buildTaskRejectCommand,
+  CONTEXT_NOTE_OFF,
+  CONTEXT_NOTE_ON,
   MAX_VISIBLE_GROUP_ROWS,
   resolveAgentPanel,
   resolveCharacterTaskQueue,
@@ -698,5 +701,66 @@ describe('提示词直发命令构造：buildLaunchTaskCommand（@since v3.11，
     expect(buildLaunchTaskCommand('   ', agentState)).toBeNull();
     expect(buildLaunchTaskCommand('重构总线', makeState())).toBeNull();
     expect(buildLaunchTaskCommand('重构总线', null)).toBeNull();
+  });
+});
+
+// ============================================================================
+// 合同式派单（task_1796739400801_15）：派任务表单单任务模式的三栏 → 固定三段 prompt
+// ============================================================================
+
+describe('合同式派单：buildContractTaskPrompt（task_1796739400801_15）', () => {
+  /** 位置未填时的默认句（合同原文，钉字面）。 */
+  const LOCATION_DEFAULT =
+    '派单方未指定位置 —— 动手前先自行定位相关代码，并在报告里写清改了哪些文件及理由。';
+  /** 交付未填时的默认句。 */
+  const DELIVERY_DEFAULT =
+    '派单方未指定交付条件 —— 完成改动并跑得通的验证，跑不了的验证如实写明卡在哪。';
+
+  test('三栏全填：固定三段（# 目标 / ## 位置 / ## 交付）', () => {
+    expect(
+      buildContractTaskPrompt({
+        goal: '补一条回归用例',
+        location: 'src/hud/__tests__/agent-panel.test.ts',
+        delivery: '三个测试文件全绿',
+      })
+    ).toBe('# 补一条回归用例\n\n## 位置\nsrc/hud/__tests__/agent-panel.test.ts\n\n## 交付\n三个测试文件全绿');
+  });
+
+  test('只填目标：位置 / 交付用默认句（原样，不改写措辞）；只缺一栏时另一栏用用户写的', () => {
+    const prompt = buildContractTaskPrompt({ goal: '补一条回归用例', location: '', delivery: '' });
+    expect(prompt).toBe(`# 补一条回归用例\n\n## 位置\n${LOCATION_DEFAULT}\n\n## 交付\n${DELIVERY_DEFAULT}`);
+    expect(buildContractTaskPrompt({ goal: '补一条回归用例', location: 'src/hud', delivery: '   ' })).toBe(
+      `# 补一条回归用例\n\n## 位置\nsrc/hud\n\n## 交付\n${DELIVERY_DEFAULT}`
+    );
+    expect(buildContractTaskPrompt({ goal: '补一条回归用例', location: '', delivery: '全绿' })).toBe(
+      `# 补一条回归用例\n\n## 位置\n${LOCATION_DEFAULT}\n\n## 交付\n全绿`
+    );
+  });
+
+  test('空目标 → 空串（调用方据此不派发），哪怕位置 / 交付有字', () => {
+    expect(buildContractTaskPrompt({ goal: '', location: 'src/hud', delivery: '全绿' })).toBe('');
+    expect(buildContractTaskPrompt({ goal: '   \n\t ', location: 'src/hud', delivery: '全绿' })).toBe('');
+  });
+
+  test('三栏都裁掉首尾空白（中间的空白与换行保留）', () => {
+    expect(
+      buildContractTaskPrompt({ goal: '  补一条\n回归用例  ', location: '\n src/hud \n', delivery: '\t全绿\t' })
+    ).toBe('# 补一条\n回归用例\n\n## 位置\nsrc/hud\n\n## 交付\n全绿');
+  });
+});
+
+// ============================================================================
+// 「上下文：开 / 关」说明行文案（task_1796739400801_15）
+// ============================================================================
+
+describe('上下文开关说明行文案：CONTEXT_NOTE_ON / CONTEXT_NOTE_OFF（task_1796739400801_15）', () => {
+  test('两句是非空常量且互不相同；开的那句写明时机、四节内容、4000 字上限与全局开关', () => {
+    expect(CONTEXT_NOTE_ON.length).toBeGreaterThan(0);
+    expect(CONTEXT_NOTE_OFF.length).toBeGreaterThan(0);
+    expect(CONTEXT_NOTE_ON).not.toBe(CONTEXT_NOTE_OFF);
+    for (const word of ['对话开头', '每次派任务', '一次', '档案', '同场角色', '近期任务', '最近话题', '4000', '全局开关']) {
+      expect(CONTEXT_NOTE_ON).toContain(word);
+    }
+    expect(CONTEXT_NOTE_OFF).toBe('只发你写的内容，不附战场现状（省额度）。');
   });
 });
