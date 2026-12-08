@@ -38,4 +38,20 @@ describe('strat-button：aria-expanded 透传（task_226 / S6-2a）', () => {
     expect(host.shadowRoot?.querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
     host.remove();
   });
+
+  it('展开态有可见样式：aria-expanded="true" ⇒ 强调色描边 + 抬升面板底 + 图标变色（task_226 / S10 强模型看图应修 3）', () => {
+    const host = mount({ 'aria-label': '项目管理', 'aria-expanded': 'true' });
+    const css = host.shadowRoot?.querySelector('style')?.textContent ?? '';
+    const selector = ':host([aria-expanded="true"]) button {';
+    const start = css.indexOf(selector);
+    expect(start).toBeGreaterThan(0);
+    const rule = css.slice(start, css.indexOf('}', start));
+    expect(rule).toContain('border-color: var(--srf-accent);');
+    expect(rule).toContain('background: var(--srf-panel-elevated);');
+    expect(rule).toContain('color: var(--srf-accent);');
+    // 展开态排在 hover / active 之后：展开期间不被 hover 的描边色盖回去。
+    expect(css.indexOf(selector)).toBeGreaterThan(css.indexOf('button:hover:not(:disabled) {'));
+    expect(css.indexOf(selector)).toBeGreaterThan(css.indexOf('button:active:not(:disabled) {'));
+    host.remove();
+  });
 });

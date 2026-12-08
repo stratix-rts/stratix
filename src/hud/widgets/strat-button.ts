@@ -190,6 +190,14 @@ export function defineStratButton(): typeof HTMLElement {
             transform: translate(var(--srf-press-offset, 0px), var(--srf-press-offset, 0px));
             background: var(--srf-panel);
           }
+          /* 展开态（@since task_226 / S10）：按钮控制着一个浮层、浮层正开着 ⇒ 强调色描边 + 抬升面板底 + 图标变色。
+             why：aria-expanded 只是读屏口径；真机看图指出纯图标按钮展开前后外观一模一样（示能与意符）。
+             只在宿主带 aria-expanded="true" 时生效，普通按钮不受影响；排在 hover / active 之后 ⇒ 展开期间样式稳定。 */
+          :host([aria-expanded="true"]) button {
+            border-color: var(--srf-accent);
+            background: var(--srf-panel-elevated);
+            color: var(--srf-accent);
+          }
           button:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent);
             outline-offset: var(--srf-spacing-xxs);

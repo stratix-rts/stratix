@@ -140,6 +140,10 @@ const PROJECT_DRAWER_STYLE = `
   .btn:hover:not(:disabled), .btn:focus-visible { border-color: var(--srf-accent); color: var(--srf-accent); }
   .btn.primary { color: var(--srf-bg); background: var(--srf-accent); border-color: var(--srf-accent); }
   .btn:disabled { opacity: .5; cursor: not-allowed; }
+  /* 禁用态的主按钮不留实心强调色（task_226 / S10 强模型看图应修 1）：半透明蓝底 + 深色字读起来像「低对比的可点主按钮」，
+     禁用语义反过来（旁边描边的「刷新」更像能点）。禁用 ⇒ 退回面板底 + 弱描边 + 禁用字色，靠字色说明不可点；
+     可点时才是实心强调色，两者填充强度一眼可辨。 */
+  .btn.primary:disabled { opacity: 1; color: var(--srf-text-disabled); background: var(--srf-panel); border-color: var(--srf-border-strong); }
   .btn.compact { min-height: 0; padding: 0 var(--srf-spacing-sm); font-size: var(--srf-font-size-xs); }
   .archive-toggle { display: inline-flex; align-items: center; gap: var(--srf-spacing-xs); color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); cursor: pointer; }
   .archive-toggle input { accent-color: var(--srf-accent); }

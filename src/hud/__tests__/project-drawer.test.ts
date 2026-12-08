@@ -1149,3 +1149,28 @@ describe('项目抽屉组件 · 挂载配套（task_226 / S6-2b）', () => {
     expect(css).not.toContain('--hud-topbar-h');
   });
 });
+
+describe('项目抽屉组件 · 禁用态主按钮（task_226 / S10 强模型看图应修 1）', () => {
+  afterEach(() => {
+    while (mounted.length) mounted.pop()?.unmount();
+  });
+
+  it('21 .btn.primary:disabled 排在 .btn.primary 与 .btn:disabled 之后：不半透、面板底 + 弱描边 + 禁用字色，不留实心强调色', () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])), canAddProject: false });
+    const css = h.drawer.shadowRoot?.querySelector('style')?.textContent ?? '';
+    const ruleOf = (selector: string): string => {
+      const start = css.indexOf(selector);
+      return start >= 0 ? css.slice(start, css.indexOf('}', start)) : '';
+    };
+    const disabledPrimary = '.btn.primary:disabled {';
+    expect(css.indexOf(disabledPrimary)).toBeGreaterThan(css.indexOf('.btn.primary {'));
+    expect(css.indexOf(disabledPrimary)).toBeGreaterThan(css.indexOf('.btn:disabled {'));
+    const rule = ruleOf(disabledPrimary);
+    expect(rule).toMatch(/opacity:\s*1/);
+    expect(rule).toContain('color: var(--srf-text-disabled);');
+    expect(rule).toContain('background: var(--srf-panel);');
+    expect(rule).toContain('border-color: var(--srf-border-strong);');
+    expect(rule).not.toContain('--srf-accent');
+    expect(ruleOf('.btn:disabled {')).toMatch(/cursor:\s*not-allowed/);
+  });
+});
