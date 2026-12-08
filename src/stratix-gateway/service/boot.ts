@@ -820,6 +820,9 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   同步块里完成 ⇒ boot 返回时库里已经是终态（不需要 await 句柄）。
   // 口径：落既有 failed 终态（output 写明角色没了 / 副本没了），不重跑、不新增状态词。
   //   失败只记日志不挡 boot（与 running 对账同口径 —— 读档恢复不因对账卡死）。
+  // 分工（@since task_1796767995938_7）：这里对账**只管作废**（角色 / 副本已不存在的排队任务）；
+  //   角色与副本都在的 queued 任务是合法排队，由 `StratixService` 里的 `taskService.requeueOnBoot()`
+  //   交还任务泵（开机一次 + 进副本装载后一次）—— 不该在这里落 failed，也不该永久停在 queued。
   const orphanQueuedReconcile: OrphanQueuedReconcileResult = (() => {
     try {
       if (!options.db) return { reconciled: 0, taskIds: [], reasons: [] };

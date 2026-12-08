@@ -1,0 +1,409 @@
+/**
+ * 文件职责：开机把合法 queued 任务重新交给任务泵（task_1796767995938_7）的 **service 接线**单测 ——
+ *   验两层接线（app 侧方法本身见 src/app/__tests__/task-service-boot-requeue.test.ts）：
+ *     ① 组合根接线：`StratixService` 在 `taskService.start()` 之后紧接着 `requeueOnBoot()` ——
+ *        传入的 store 已含 queued 任务时，组合根一建好就交还任务泵（只执行一次）；
+ *     ② 真实重启路径：service 拓扑开机是**大厅态**，任务不进内存态（进副本才读库）⇒
+ *        开机这一拍交还 0 条；`project.enter` 把库里的 queued 行装载进 store（世界态恢复，
+ *        不发 task.queued）之后再交还一次 ⇒ 角色在档的那条被执行一次、库行 queued → completed，
+ *        角色不在档的那条已被 task_255 开机对账落 failed、不会被执行；
+ *     ③ 切走再切回不重复执行（已收尾的行读回来是 completed，不再是 queued）；
+ *        退出副本（project.changed(null)）不是「世界态恢复」，不触发交还。
+ * 夹具：真 SQLite + 真 world-snapshot.json + 真 bootStratixService + 真 storage（任务相位真落库，
+ *   与生产入口 gateway/index.ts 同一口径）+ 可控的假 transport 工厂。
+ *   抄的是：default-sandbox-boot.test.ts 的「孤儿排队任务对账（task_255）」组（快照 / 注册表 / boot）、
+ *   character-survives-entity-replace.test.ts（createServiceStorage + getDatabase 单例库 + storage 进 boot）、
+ *   boot.test.ts 的 createTransport 用例（假 transport 注入口）。
+ * 禁止事项：
+ *   1. mock 掉数据库 / boot / storage —— 这里验的就是「真库真开机真装载真落库」这条链；
+ *   2. 调真 CLI —— 用只记 prompt 的假 transport（不花 token）。
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+
+import type { TransportEvent } from '../../../app/services/cli-transport/transport';
+import {
+  ensureGameSaveTables,
+  type SqliteDatabaseLike,
+} from '../../../app/services/persistence/game-save-dao';
+import { createInMemoryInstanceRegistry } from '../../../app/services/persistence/instance-loader';
+import {
+  loadTaskById,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '../../../app/services/persistence/task-record-dao';
+import type { TaskTransportFactory } from '../../../app/services/task-service';
+import { emitCommand, resetBus } from '../../../core/bus';
+import { createStore, type CoreStore } from '../../../core/store';
+import { createTaskManager } from '../../../core/task';
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+
+import { destroyDatabase, getDatabase } from '../../../stratix-database';
+
+import { bootStratixService } from '../boot';
+import { createStratixService } from '../stratix-service';
+import { createServiceStorage, type ServiceStorage } from '../storage';
+
+// ============================================================================
+// 夹具
+// ============================================================================
+
+const T0 = 1_700_000_000_000;
+
+/**
+ * 临时根落在真正的系统 `/tmp`，不用 `os.tmpdir()`（理由见 default-sandbox-boot.test.ts 的
+ * task_243 R5 注：OpenClaw 把 TMPDIR 指进另一个 git 工作区内部）。
+ */
+const SYSTEM_TMP_ROOT = '/tmp';
+
+const noopLogger = (): void => { /* 测试里不往控制台喷 */ };
+
+/** 一条任务行（character_tasks 表 —— service 专用拓扑里真实有写入的那张表）。 */
+function taskRow(patch: Partial<PersistedTaskRecord> & { id: string }): PersistedTaskRecord {
+  return {
+    characterId: 'ch-a',
+    prompt: '把基地东侧的补给线修好',
+    status: 'completed',
+    output: '补给线已修复。',
+    createdAt: T0 + 1_000,
+    startedAt: T0 + 2_000,
+    endedAt: T0 + 60_000,
+    ...patch,
+  };
+}
+
+/** 轮询等异步链路落地（执行环 fire-and-forget；`project.enter` 是异步链）。 */
+async function waitFor(check: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`等待条件超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** 假 transport 工厂：只记每次 spawn 的 prompt，立刻正常收尾（不调真 CLI）。 */
+function makeRecordingTransport(): { createTransport: TaskTransportFactory; prompts: string[] } {
+  const prompts: string[] = [];
+  const createTransport: TaskTransportFactory = () => ({
+    spawn: (prompt: string): AsyncIterable<TransportEvent> => {
+      prompts.push(prompt);
+      return {
+        [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
+          yield { type: 'message', text: 'ok' };
+          yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+        },
+      };
+    },
+  });
+  return { createTransport, prompts };
+}
+
+/** 「claude-code 已装」的检出记录（生产由开机探测写入；这里显式写，走真实写入口）。 */
+const CLAUDE_DETECTED = {
+  kind: 'claude-code' as const,
+  tier: 'T1' as const,
+  installed: true,
+  status: 'installed' as const,
+  version: null,
+  path: null,
+};
+
+// ============================================================================
+// 真实重启路径：开机（大厅态）→ 进副本装载 → 交还任务泵
+// ============================================================================
+
+describe('service 开机恢复：合法 queued 任务重新交给任务泵（task_1796767995938_7）', () => {
+  let root: string;
+  let storage: ServiceStorage;
+  let snapshotPath: string;
+
+  beforeAll(async () => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-boot-requeue-'));
+    // 真存储件（开库 + 任务相位落库）—— 与生产入口 gateway/index.ts 同一口径：任务收尾真的写库。
+    storage = await createServiceStorage({ dataDir: root, logger: noopLogger });
+    ensureGameSaveTables(getDatabase().getDatabase());
+    // 快照档：一个角色（角色跨重启只认这份档）⇒ 「在档」的那条 queued 行归它。
+    snapshotPath = path.join(root, 'world-snapshot.json');
+    fs.writeFileSync(
+      snapshotPath,
+      JSON.stringify({
+        version: 1,
+        savedAt: T0,
+        missions: [],
+        characters: [
+          {
+            id: 'ch-a',
+            name: '拾薪',
+            agentKind: 'claude-code',
+            persona: '干活的',
+            level: 2,
+            exp: 30,
+            appearanceJson: null,
+            bodyType: null,
+            skinId: 'skin-default',
+            externalSessionId: null,
+            contextEnabled: true,
+            createdAt: T0,
+          },
+        ],
+      }),
+      'utf8'
+    );
+  });
+
+  afterAll(() => {
+    destroyDatabase();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  afterEach(() => {
+    resetBus();
+  });
+
+  const dbHandle = (): SqliteDatabaseLike =>
+    getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+
+  function boot(
+    store: CoreStore,
+    createTransport: TaskTransportFactory,
+    logger: (line: string) => void = noopLogger,
+  ): ReturnType<typeof bootStratixService> {
+    return bootStratixService({
+      store,
+      db: getDatabase().getDatabase(),
+      storage,
+      snapshotPath,
+      dataDir: root,
+      detectAgents: false,
+      logger,
+      instanceRegistry: createInMemoryInstanceRegistry([
+        {
+          instanceId: DEFAULT_INSTANCE_ID,
+          projectId: 'spx_sandbox',
+          path: root,
+          title: '默认沙盒',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+          sandbox: true,
+        },
+        {
+          instanceId: 'wsp_other',
+          projectId: 'spx_other',
+          path: path.join(root, 'other'),
+          title: '副本 B',
+          lastOpenedAt: T0,
+          pinned: false,
+          archived: false,
+          status: 'idle',
+        },
+      ]),
+      createTransport,
+    });
+  }
+
+  test('角色在档的 queued 行在进副本装载后被执行一次（库行 queued → completed）；角色不在档的被 task_255 落 failed 且没被执行', async () => {
+    const db = dbHandle();
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-requeue-live',
+        prompt: '重启前就排在队列里的活',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+      }),
+    );
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-requeue-gone',
+        characterId: 'ch-gone',
+        prompt: '角色都没了的幽灵排队任务',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+        instanceId: 'wsp_gone',
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const lines: string[] = [];
+    const booted = boot(store, transport.createTransport, (line) => lines.push(line));
+    const statusOf = (taskId: string): string | undefined =>
+      store.getState().tasks?.find((task) => task.id === taskId)?.status;
+
+    try {
+      // ===== task_255：角色不在档的那条开机即作废（同步对账 ⇒ boot 返回时结果已在手）=====
+      expect(booted.orphanQueuedReconcile.reconciled).toBe(1);
+      expect(booted.orphanQueuedReconcile.taskIds).toEqual(['task-requeue-gone']);
+      expect(loadTaskById(db, 'task-requeue-gone')?.status).toBe('failed');
+
+      // ===== 开机这一拍：大厅态，任务不进内存态 ⇒ 交还 0 条（如实，不假装已交还）=====
+      expect(store.getState().activeInstanceId).toBeNull();
+      expect(statusOf('task-requeue-live')).toBeUndefined();
+      expect(transport.prompts).toHaveLength(0);
+      expect(lines.some((line) => line.includes('开机重新入队'))).toBe(false);
+
+      // ===== 进副本（重启后客户端重连的必经一步）：库里的 queued 行装载进 store =====
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID, '进入默认沙盒');
+
+      // ===== 世界态恢复之后：合法 queued 任务被交还任务泵 ⇒ 执行一次、正常收尾、相位落库 =====
+      await waitFor(() => statusOf('task-requeue-live') === 'completed', '重新入队的任务收尾');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(transport.prompts).toHaveLength(1);
+      expect(transport.prompts[0]).toContain('重启前就排在队列里的活');
+      expect(loadTaskById(db, 'task-requeue-live')?.status).toBe('completed');
+
+      // 幽灵那条：库已是 failed，没进 transport。
+      expect(transport.prompts.some((prompt) => prompt.includes('角色都没了的幽灵排队任务'))).toBe(false);
+      expect(loadTaskById(db, 'task-requeue-gone')?.status).toBe('failed');
+
+      // 审计：经 service 的 logger 出来的恰好一行，只出现任务 id。
+      expect(lines.filter((line) => line.includes('开机重新入队'))).toEqual([
+        '[task-service] 开机重新入队 1 条排队任务：task-requeue-live',
+      ]);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('切走再切回不会重复执行：已收尾的行读回来是 completed，第二次装载不交还', async () => {
+    const db = dbHandle();
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-requeue-once',
+        prompt: '只该跑一次的活',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const booted = boot(store, transport.createTransport);
+    const statusOf = (taskId: string): string | undefined =>
+      store.getState().tasks?.find((task) => task.id === taskId)?.status;
+
+    try {
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => statusOf('task-requeue-once') === 'completed', '首次装载后执行并收尾');
+      expect(transport.prompts).toHaveLength(1);
+      expect(loadTaskById(db, 'task-requeue-once')?.status).toBe('completed');
+
+      emitCommand({ type: 'project.exit' });
+      await waitFor(() => store.getState().activeInstanceId === null, '退出副本');
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID, '再次进入默认沙盒');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(statusOf('task-requeue-once')).toBe('completed');
+      expect(transport.prompts).toHaveLength(1);
+    } finally {
+      booted.stop();
+    }
+  });
+
+  test('退出副本（project.changed(null)）不是世界态恢复，不触发交还', async () => {
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const booted = boot(store, transport.createTransport);
+    const taskService = booted.service.taskService;
+    if (!taskService) throw new Error('执行环没接上');
+
+    // spy 装在进副本**之前**：先钉「进入会触发」（否则下面的「退出不触发」是空绿），再钉退出。
+    const requeue = jest.spyOn(taskService, 'requeueOnBoot');
+    const callsAfterBoot = requeue.mock.calls.length;
+    try {
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID, '进入默认沙盒');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(requeue.mock.calls.length).toBe(callsAfterBoot + 1);
+
+      emitCommand({ type: 'project.exit' });
+      await waitFor(() => store.getState().activeInstanceId === null, '退出副本');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // 退出那一下的 project.changed(null) 没有多调一次。
+      expect(requeue.mock.calls.length).toBe(callsAfterBoot + 1);
+      expect(transport.prompts).toHaveLength(0);
+    } finally {
+      requeue.mockRestore();
+      booted.stop();
+    }
+  });
+});
+
+// ============================================================================
+// 组合根接线：taskService.start() 之后紧接着交还
+// ============================================================================
+
+describe('service 组合根接线：执行环订阅之后立刻交还已有的 queued 任务（task_1796767995938_7）', () => {
+  const temps: string[] = [];
+
+  afterEach(() => {
+    resetBus();
+    for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('传入的 store 已含 queued 任务（世界态已恢复、执行环还没起）⇒ 组合根一建好就交还，只执行一次', async () => {
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [
+        {
+          id: 'ch-wired',
+          name: '接线角色',
+          persona: '冷静的战术分析师。',
+          level: 1,
+          experience: 0,
+          agentKind: 'claude-code',
+          skinId: null,
+          externalSessionId: null,
+        },
+      ],
+      detectedAgents: [CLAUDE_DETECTED],
+      units: [],
+    }));
+    // 「世界态已恢复、执行环还没起」：真 task manager 派一条 ⇒ 它停在 store 的 queued
+    //   （总线上没人接 task.queued）。这条任务此后不会再有 task.queued 事件。
+    const seeded = createTaskManager({
+      store,
+      now: () => T0,
+      createId: (prefix) => `${prefix}_left-in-queue`,
+    }).assignTask({ characterId: 'ch-wired', prompt: '开机前就排在队列里的活' });
+    if (!seeded) throw new Error('派发失败');
+    expect(seeded.status).toBe('queued');
+
+    const dataDir = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-requeue-wired-'));
+    temps.push(dataDir);
+    const transport = makeRecordingTransport();
+    const service = createStratixService({
+      store,
+      taskExecution: { createTransport: transport.createTransport, dataDir },
+    });
+    try {
+      await waitFor(
+        () => store.getState().tasks?.find((task) => task.id === seeded.id)?.status === 'completed',
+        '开机重新入队的任务执行并收尾',
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(transport.prompts).toHaveLength(1);
+      expect(transport.prompts[0]).toContain('开机前就排在队列里的活');
+    } finally {
+      service.stop();
+    }
+  });
+});

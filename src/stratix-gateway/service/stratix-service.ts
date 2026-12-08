@@ -632,7 +632,30 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       // （LITE 两事件，见 app/services/task-service.ts 文件头）。
       sessions: session,
     });
-    stopTaskExecution = taskService.start();
+    const stopExecutionLoop = taskService.start();
+    // 回调里的控制流收窄会失效（taskService 是外层可空变量）⇒ 钉一个非空别名给订阅回调用。
+    const executionLoop = taskService;
+    /**
+     * 世界态恢复之后再交还一次（@since task_1796767995938_7）。
+     *
+     * why 光有下面「开机交还」那一行不够：service 开机是**大厅态**，任务不进内存态（boot.ts 只恢复
+     *   角色 / 单位，快照也不带任务）；库里的 queued 行要到 `project.enter` 装载（整份替换 store）
+     *   才进 WorldState，而装载**不发 task.queued** ⇒ 没有执行环认领 ⇒ 永久停在 queued。
+     *   `project.changed` 是 core 在「装载完成 + 写完 activeInstanceId」之后广播的权威信号
+     *   （见 core/runtime.ts 的 project.enter 四拍）⇒ 此刻 WorldState 里的 queued 任务就是待交还的全部。
+     * why 可以反复调：`requeueOnBoot` 幂等（已在内存队列里的不重复入，非 queued 的不碰）
+     *   ⇒ 切走再切回不会重复执行；退出副本（instanceId = null）不是世界态恢复，不触发。
+     */
+    const stopRequeueOnRestore = onWorldEvent((event) => {
+      if (event.type !== 'project.changed' || event.instanceId === null) return;
+      executionLoop.requeueOnBoot();
+    });
+    stopTaskExecution = (): void => {
+      stopExecutionLoop();
+      stopRequeueOnRestore();
+    };
+    // 开机交还（@since task_1796767995938_7）：执行环已订阅总线、挂单已水合之后再交还队列。
+    taskService.requeueOnBoot();
   } else {
     stopTaskExecution = onWorldEvent((event) => {
       if (event.type !== 'task.queued') return;
