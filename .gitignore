@@ -40,6 +40,8 @@ Thumbs.db
 # Logs
 logs/
 *.log
+# why 例外：CLI 日志 / stderr 样本是单测夹具，__fixtures__/ 下的 .log 不需要 git add -f（仓规测试：src/architecture/__tests__/repo-ignore-rules.test.ts）；logs/、npm-debug.log* 与不在夹具目录里的 *.log 仍被忽略
+!**/__fixtures__/**/*.log
 npm-debug.log*
 
 # Runtime data

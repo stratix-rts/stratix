@@ -67,6 +67,10 @@ npm run electron:build   # 本机平台安装包，输出 release/，不发布
 
 macOS 使用 `~/Library/Application Support`、`~/Library/Caches`；Windows 使用 `%APPDATA%`、`%LOCALAPPDATA%`。为兼容升级，若源码目录已有 `stratix-data/` 或 Electron 已有 `userData/data/`，会继续使用旧数据，不会静默新建空库。新启动日志不再写 `/tmp` 或源码根目录。
 
+仓库对 `.log` 的忽略规则有一条例外（`.gitignore` 的 `!**/__fixtures__/**/*.log`）：`__fixtures__/` 目录下的 `.log` 是单测夹具（CLI 日志 / stderr 样本），新增时直接 `git add`，**不需要 `-f`**；`.jsonl` 夹具本来就不被忽略。
+运行期日志仍被忽略，不要提交：`logs/`、`npm-debug.log*`，以及不在夹具目录里的 `*.log`。
+这条规则由仓规测试 `src/architecture/__tests__/repo-ignore-rules.test.ts` 守着（随 `npm run test:arch` 运行），改动 `.gitignore` 的日志规则时它会失败。
+
 ## 5. Docker
 
 ```bash
