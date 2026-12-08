@@ -86,6 +86,7 @@ import { createTaskReportHandler } from '../../app/services/task-report';
 import type { TaskService, TaskTransportFactory } from '../../app/services/task-service';
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
+import type { CommandRejectionPort } from '../../core/command-rejection';
 import { createMissionManager, type MissionManager } from '../../core/mission';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
@@ -190,6 +191,11 @@ export interface StratixServiceOptions {
    * 未落地的命令 / 事件出口（可选）。缺省 = 记一行警告（不打断服务）。
    */
   readonly onUnhandled?: (channel: UnhandledChannel, payload: HudCommand | WorldEvent) => void;
+  /**
+   * 界面命令被 core 拒绝时的上报口（mission_1796653799589_22 K3）—— 注进 mission / task 两个管理器。
+   * 缺省 = 不上报。
+   */
+  readonly onCommandRejected?: CommandRejectionPort;
   /**
    * 会话持久化口（可选，@since v3.43，task_093 / v3.2a S3）—— 形状 = core/session 的
    * SessionPersistPort（app 层 session-persister 的 SessionPersister 与之**结构同形**，
@@ -298,9 +304,12 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         },
       }
     : characterBase;
-  const mission = createMissionManager({ store });
+  const mission = createMissionManager(
+    options.onCommandRejected ? { store, onRejection: options.onCommandRejected } : { store }
+  );
   const task = createTaskManager({
     store,
+    ...(options.onCommandRejected ? { onRejection: options.onCommandRejected } : {}),
     ...(options.resolveCharacter ? { resolveCharacter: options.resolveCharacter } : {}),
     ...(options.drivers ? { authorizeDriver: options.drivers.authorize } : {}),
   });
