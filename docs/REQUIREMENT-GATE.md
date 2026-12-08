@@ -1,7 +1,8 @@
 # REQUIREMENT-GATE —— 需求门：问初把关，机制记账
 
-> 状态：**R1 已落地（纯逻辑）**（2026-12-08，`mission_1796617749310_16`）：需求门账本（登记 + 裁定事件、裁定协议的解析与裁决）
-> 与 core `MissionManager` 的关单守门端口。**账本尚未接到任务收尾与 MCP**（见「已知边界」，R2 的活）。
+> 状态：**R1 + R2 已落地**（2026-12-08，`mission_1796617749310_16`）：需求门账本（登记 + 裁定事件、裁定协议的解析与裁决）、
+> core `MissionManager` 的关单守门端口，以及账本在任务收尾 / MCP 拆解登记 / 人工关单拦截 / 副驾摘要 / gateway 装配五处的接线。
+> ⚠️ MCP 面的两枚拒绝暂借既有错误码报出（见「已知边界」）。
 > 依据：门禁里补两道需求门，由角色「问初」（需求守门）把关 —— 问初的判断由 agent 做，
 > 但「门过没过」必须由**机制**记账与把关，不能靠 agent 自觉。
 
@@ -150,22 +151,35 @@
 - **进缺口账本**：上面的结构化事实走 core 既有的 `CommandRejectionPort`。
   ⚠️ 现状：`src/app/services/gap-ledger-core-bridge.ts` 的逐字码清单（`VERBATIM_CODES`）还没有
   `requirement-gate-not-passed`，`mission.*` 的未知码会被记成 `illegal_transition`。
-  R2 接线时要把它加进逐字码清单（`src/app/__tests__/requirement-gate.test.ts` 里有一条断言现状的用例，
-  接上后会变红提醒改断言）。
+  加进逐字码清单这件事 **R2 没带上**（`src/app/services/gap-ledger-core-bridge.ts` 不在 R2 的写范围）——
+  `src/app/__tests__/requirement-gate.test.ts` 里那条断言现状的用例目前仍是绿的，后续单接上后会变红提醒改断言。
 
-## 本单（R1）落地范围
+## 落地范围（R1 + R2）
 
 | 件 | 位置 |
 |---|---|
 | 纯逻辑：解析、裁决、账本折叠 | `src/app/services/requirement-gate.ts` |
 | Node 落盘 | `src/app/services/persistence/requirement-gate-node.ts` |
 | 关单守门端口 | `src/core/mission/manager.ts`（`MissionManagerOptions.completionGuard`、`MissionCompletionGuard`、拒绝码 `requirement-gate-not-passed`） |
-| 测试 | `src/app/__tests__/requirement-gate.test.ts`、`src/app/__tests__/persistence/requirement-gate-node.test.ts`、`src/core/__tests__/mission-completion-guard.test.ts` |
+| 测试（R1） | `src/app/__tests__/requirement-gate.test.ts`、`src/app/__tests__/persistence/requirement-gate-node.test.ts`、`src/core/__tests__/mission-completion-guard.test.ts` |
+| 任务收尾（R2） | `src/stratix-gateway/service/mission-report.ts`（`settleMissionFromTaskReport`：completed 回报先解析裁定，门没过 ⇒ `gate_held` + 检查点，不关单）|
+| service 装配 + boot 透传（R2） | `src/stratix-gateway/service/stratix-service.ts`（`requirementGates` / `missionCompletionGuard` 两个可选端口；`createRequirementGateCompletionGuard`）、`src/stratix-gateway/service/boot.ts` |
+| gateway 组合根（R2） | `src/stratix-gateway/index.ts`（`createNodeRequirementGateLedger({ dataDir })` → service 与两个 MCP 宿主共用同一个实例；关单守门端口注入）|
+| MCP 端口（R2） | `src/stratix-gateway/mcp/types.ts`、`src/stratix-gateway/mcp/context.ts`（`host.requirementGates`）|
+| 拆解登记 + 人工关单拦截（R2） | `src/stratix-gateway/mcp/tools/mission.ts`（`stratix_mission_decompose` 的 `children[i].gate`、`stratix_mission_complete` 的门预检）|
+| 副驾摘要（R2） | `src/stratix-gateway/mcp/tools/governance.ts`（`stratix_copilot_status` 的 `requirement_gates` 段）|
+| 测试（R2） | `src/stratix-gateway/service/__tests__/mission-report.test.ts`、`src/stratix-gateway/service/__tests__/requirement-gate-wiring.test.ts`、`src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts` |
 
 ## 已知边界
 
-- **账本尚未接到任务收尾与 MCP**：`createNodeRequirementGateLedger` 还没有生产调用方，问初的交付文本也不会自动进
-  `recordVerdict`；`completionGuard` 缺省不设 —— 也就是说 R1 落地后线上行为与此前完全一致，这是 R2 的活。
+- **MCP 面的错误码是过渡口径**：需求门的两种拒绝暂借既有码 —— 没有账本的宿主带 `gate` 拆解 ⇒ `internal_error`；门未过的人工关单 ⇒ `illegal_transition`
+  （门 / 状态 / 待答问题 / 差距写在 message / hint 里）。专用码 `requirement_gate_unavailable` / `requirement_gate_not_passed` 与结构化 `details`
+  要先改错误码目录与失败信封形状（`src/stratix-gateway/mcp/envelope.ts`，不在 R2 写范围），后续单启用；
+  `src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts` 里有一条断言现状的用例，目录补上后会变红提醒改码。
+- **stdio 宿主没有需求门账本**：`src/stratix-gateway/mcp/bin/stratix-mcp.ts` 不接 `requirementGates`（没有 dataDir）—— 带 `gate` 的拆解在那里会被拒，
+  副驾摘要的 `requirement_gates` 段如实报 `not_available`。
+- **账本文件整体读不了时 gateway 启动失败**：`createNodeRequirementGateLedger` 在启动时读回全量事件，读不了按 R1 的设计抛
+  `RequirementGateReadError`（不吞成「没有需求门」）；组合根没有包 try/catch，这是有意的 fail-closed，坏行仍会被跳过。
 - **缺口账本的码映射**：见上，「进缺口账本」的 ⚠️。
 - **一句话建队尚未带需求门**：建队时不会自动登记两道门（后续单）。
 - **界面尚无需求门展示**：HUD / 世界态里看不到门的状态，只有关单被拒时的 Notice（后续单）。

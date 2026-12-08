@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.17）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.20）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -1165,6 +1165,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 > **何时用**：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。
 > **何时不用**：任务还没建 —— 用 `stratix_mission_create`；只想看已有子任务与聚合进度 —— 用 `stratix_mission_status`（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 `stratix_mission_create` 即可，不必拆。
 > **边界**：`mission_id` 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；`children` 2–6 条，每条 `key`（≤64 码点、本次拆解内唯一）/ `title`（≤200 码点）/ `brief` 四段（`requirements / acceptance / deliverables / constraints`，每段必填、≤500 码点）必填，`units` / `priority`（P0–P3，缺省继承父任务）/ `instance_id`（缺省继承父任务）/ `depends_on_keys`（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。
+> **需求门**：`children[i].gate` 把子任务登记成需求门（`requirement-clarify` 需求澄清 / `requirement-match` 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动关单，也不能用 `stratix_mission_complete` 人工关单。本进程没有需求门账本（stdio 等宿主）时带 `gate` 的拆解在派发前被拒。
 > 合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 `invalid_arguments`，零副作用）；实际落库只经 `mission.decompose` 命令由 core 原子裁决 —— 子任务落在 `draft`（无 units）或 `pending`（带 units），**不擅自 confirm**，分别用 `stratix_mission_confirm` 放行、`stratix_mission_cancel` 撤掉。拆解后父任务带上拆解审计记录（`decomposition`），它的收尾要等全部子任务 done（父聚合验收门，见 §2.6 的 aggregation 读回）。回执的 `dependency_edges` 方向：`from` = 依赖方子任务（被阻塞的一方），`to` = 它的前置子任务（要先完成的一方）。
 > **错误**：`mission_not_found`（父任务不存在）/ `mission_terminal`（父任务已收尾）/ `illegal_transition`（父任务已拆解过，或 core 拒绝了这次拆解）/ `mission_capacity_exceeded`（子任务归属副本的编组任务数已满，可重试）/ `invalid_arguments`（children 数量、key / title / brief / depends_on_keys 的形状长度非法，或依赖 DAG 不合法）/ `internal_error`（命令没人接管，未落地）。
 
@@ -1196,7 +1197,8 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
             "required": ["requirements", "acceptance", "deliverables", "constraints"],
             "additionalProperties": false
           },
-          "depends_on_keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "maxItems": 5, "description": "前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。" }
+          "depends_on_keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "maxItems": 5, "description": "前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。" },
+          "gate": { "type": "string", "enum": ["requirement-clarify", "requirement-match"], "description": "把这条子任务登记成需求门（可选）：requirement-clarify 需求澄清（开工前）/ requirement-match 需求对照（交付后），由需求守门角色把关。门没过时这条编组任务不会被角色任务 completed 自动关单。" }
         },
         "required": ["key", "title", "brief"],
         "additionalProperties": false
@@ -1224,12 +1226,17 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
                   { "key": "research", "mission_id": "mission_1754..._3" } ] },
   "dependency_edges": [ { "from": "mission_1754..._2", "to": "mission_1754..._3" } ],
   "dropped_units": 0,
+  "gates": [ ],
   "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1753..._1" } } } }
 ```
 
 **映射**：只发**一条** `HudCommand.mission.decompose`（`missionId` + `specs`，specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`）；合同校验 / DAG 判定 / 物化 / 每副本容量 / 原子写入全在 core（`src/core/mission/manager.ts` 的 `decomposeMission` → 包里的 `validateMissionDecomposition` / `materializeMissionDecomposition` 纯函数）。MCP 在派发前调**同一份** `validateMissionDecomposition` 做领域预校验（规则只有一份，只为把非法合同挡在零副作用处），不复制、不改写任何 DAG / 物化 / 聚合规则；`children` 的 `depends_on` / `dependency_edges` / `decomposition` 一律由 core 实际落库的状态投影，不从入参反推。
 
 **失败口径**：core 的拒绝走 Notice（同步落库），工具在派发前记录既有通知 id、派发后比对 —— "命令后状态没变"绝不当成功：有拒绝 Notice 时把真实文案报出去（容量 → `mission_capacity_exceeded`，其余 → `illegal_transition`），一条新 Notice 都没有 = 命令没人接管 → `internal_error`（与 §2.5 create 的诚实口径一致）。core 的拆解是**原子**的（任一步失败整条作废），不存在半棵树。
+
+**需求门（v1.20，mission_1796617749310_16 R2）**：`children[i].gate` 可选；给了就把这条子任务登记成需求门。① `gate` **不进** `mission.decompose` 的 specs（core 的 `MissionDecompositionSpec` 没有这个字段），工具在条目上单独带着；取值非法 ⇒ `invalid_arguments`（报错带路径 `children[i].gate`）。② 派发前先看本进程有没有需求门账本（`host.requirementGates`）：有子任务要挂门而没有账本 ⇒ **派发前拒绝**（`internal_error`，与「数据面端口未接」同一口径；零副作用）—— 拆完才发现没地方登记，留下的就是一棵挂不上门的树。③ 拆解落地后按**审计记录顺序**把带 `gate` 的条目对回真实子任务 id，登记 `{ missionId: 子任务 id, kind: gate, parentMissionId: 父任务 id, instanceId: core 实际落库的副本 }`；登记冲突（账本拒绝）⇒ `internal_error`，并说清「拆解已落地、门没挂上」（登记是拆解之后的另一步，**不回滚拆解**）。④ 回执：`gates = [{ key, mission_id, kind }]`（没有门时为空数组）；带门的 children 条目多一个 `gate` 字段（没挂门的条目不出现这个键）。
+
+**门没过会怎样**：挂了门的编组任务，角色任务 completed 时 service 先解析需求守门角色写在交付里的裁定并记进账本 —— 门没过就写检查点、**不自动关单**；`stratix_mission_complete` 同样在派发前拒绝（§2.22）。协议（澄清单 / 对照单的围栏代码块）见 `docs/REQUIREMENT-GATE.md`。
 
 ---
 
@@ -1244,8 +1251,9 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 > **何时用**：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。
 > **何时不用**：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
 > **边界**：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
+> **需求门**：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。
 > 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。
-> **错误**：mission_not_found（任务不存在）/ illegal_transition（没开工，或聚合验收未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。
+> **错误**：mission_not_found（任务不存在）/ illegal_transition（没开工，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。
 
 **inputSchema**
 
@@ -1276,11 +1284,13 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 |--------|------|
 | `mission_not_found` | `mission_id` 不在世界态里（查出来的，不是判出来的） |
 | `mission_terminal` | 任务已是终态（`done` / `cancelled`）—— 历史不改写 |
-| `illegal_transition` | 任务没开工（`draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话 |
+| `illegal_transition` | 任务没开工（`draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
 | `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
 | `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
 
 **常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）仍只在界面侧，MCP 面的缺口见 `docs/COMMAND-PARITY.md` 的 GAP 登记。
+
+**需求门拦截（v1.20，mission_1796617749310_16 R2）**：存在性与终态预检之后、派发之前，工具按需求门账本（`host.requirementGates`）查这条编组任务的门 —— 登记了门且最近一次裁定不是 `passed` ⇒ 拒绝关单（一条命令都不发，相位不变）。`awaiting_answers`（回答待答问题后让需求守门重新裁定）/ `rejected`（按差距返修后重新对照）/ `malformed`（交付里要有可解析的裁定代码块）/ `open`（还没有裁定）四种未通过状态各有一句下一步，写在 `hint` 里；待答问题与差距也写在 `hint` 里。⚠️ 过渡口径：错误码暂借 `illegal_transition`（与本工具对 core 聚合验收门拒绝的报法同一口径）—— 专用码 `requirement_gate_not_passed` 与结构化 `details` 尚未启用，见 §5.5 的 v1.20 行。core 的关单守门端口（`MissionManagerOptions.completionGuard`）是同一道门的兜底：gateway 装配时注入，没注入的宿主靠工具这一层拦。
 
 ### 2.23 `stratix_context_get`（v1.17 新增）
 
@@ -1696,6 +1706,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.20 | 2026-12-08 | **需求门接进 MCP**（mission_1796617749310_16 R2；门的协议与机制见 docs/REQUIREMENT-GATE.md）：**新增可选参数** `stratix_mission_decompose` 的 `children[i].gate`（枚举 `requirement-clarify` 需求澄清 / `requirement-match` 需求对照，§2.21）—— 把子任务登记成需求门：拆解落地后按子任务的**真实 id** 登记（parent = 被拆的父任务），回执新增 `gates`（`[{ key, mission_id, kind }]`，没有门时为空数组），带门的 children 条目多一个 `gate` 字段；`gate` 不进 `mission.decompose` 的 specs（core 合同零增补）。**人工关单拦截**（§2.22）：`stratix_mission_complete` 对挂了门且门未过的编组任务在派发前拒绝。**副驾摘要增段**：`stratix_copilot_status` 的 data 在 `gap_ledger` 之后新增 `requirement_gates`（status = available / not_available；available 时带 `count` 与未通过门的清单 `open[]`：mission_id / kind / status / questions / gaps / title / phase）。⚠️ **错误码为过渡口径**：需求门的两种拒绝暂借既有码报出 —— 没有需求门账本的宿主带 `gate` ⇒ `internal_error`（与「数据面端口未接」同一口径，零副作用）；门未过的人工关单 ⇒ `illegal_transition`（hint 按门的状态给下一步，门的类型 / 状态在 message、待答问题 / 差距在 hint）。专用码 `requirement_gate_unavailable` / `requirement_gate_not_passed` 与结构化 `details` **尚未启用**（错误码目录与失败信封的四元组形状在 `src/stratix-gateway/mcp/envelope.ts`，不在本单写范围），启用时另行记版本 | ✅ 既有三十一件工具的名字与次序**均未变**；不带 `gate` 的拆解、没登记门的关单，参数 / 语义 / 返回形状逐字未动（`tools/list` 里只有 decompose 的 inputSchema 多一个可选属性 `children.items.properties.gate`）；**不新增错误码**（暂借既有码，见变更列）；不新增状态机；⚠️ 新增一个文件型持久化面的**生产调用方**（`<dataDir>/requirement-gates.jsonl`，service 进程独占写、只追加；落盘实现由 R1 交付，此前没有调用方） |
 | v1.19 | 2026-12-08 | **缺口账本补齐界面命令拒绝口**：core 的 mission / task 管理器在每条拒绝路径上报结构化事实（`src/core/command-rejection.ts` 的 `CommandRejectionPort`，core 零 IO），组合根把它映射成账本码记 `surface = hud`（`src/app/services/gap-ledger-core-bridge.ts`）；设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 工具面**零变更**（三十一件工具的名字 / 参数 / 语义 / 返回形状与 `tools/list` 顺序全部未动）；不新增错误码；不新增状态机与相位规则（只加一条上报回调，Notice 与状态迁移逐字未动）；不新增持久化面（复用 `gap-ledger.jsonl`） |
 | v1.18 | 2026-12-08 | **副驾摘要增段**：`stratix_copilot_status` 的 data 新增 `gap_ledger`（status = available / unavailable / not_available；available 时带 Top 10 条目与最近样例）；**缺口账本上线**：MCP 拒绝口（业务失败信封 / 未知工具 / 缺工具名 / 工具自己返回的失败信封）自动记一条脱敏事件到 `<dataDir>/gap-ledger.jsonl`（只追加；只记元数据，不记 prompt 正文与密钥），设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 未变；**不新增错误码**；不新增状态机；⚠️ 新增一个文件型持久化面（`gap-ledger.jsonl`，service 进程独占写）；崩溃（`-32603`）与协议层帧错误不入账 |
 | v1.17 | 2026-12-08 | **新增工具** `stratix_context_get` / `stratix_context_append` / `stratix_context_compact`（§2.23–§2.25，**项目级上下文面**：每个项目实例一个 ≤2000 码点的 context.md，读全文 / 追加一行 / 压缩替换；新开域 `context` 与动词 `append` / `compact`；新增错误码 `context_capacity_exceeded`） | ✅ 纯增量：既有二十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（二十八件 → 三十一件），排在清单末尾（既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型持久化面（`<dataDir>/<instanceId>/context.md` 与归档 `context-history.md`，service 进程独占写，不进 WorldState / SQLite）；不新增状态机 |
@@ -2184,10 +2195,10 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `mission_capacity_exceeded` | 编组任务数已满（100） | ✅ | `MissionRejectionCode.limit-exceeded` |
 | `context_capacity_exceeded` | 项目上下文文件（context.md）追加后会超过 2000 码点上限 | ❌ | `ContextFileError` 的 `capacity_exceeded`（`stratix_context_append`，§2.24） |
 | `mission_terminal` | 编组任务已收尾（done / cancelled），不再接受该操作 | ❌ | 终态拒绝（`appendMissionCheckpoint` 的终态分支；`stratix_mission_confirm` / `stratix_mission_cancel` 对终态任务同样拒绝，§2.14 / §2.15） |
-| `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15） |
+| `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15）/ 需求门未过的人工关单（§2.22，v1.20 过渡口径） |
 | `session_not_found` | 会话 id 不存在 | ❌ | `SessionReadPort.readSession` 回 null（`src/app/services/persistence/session-reader.ts:44`）/ `SessionRejectionCode.not-found` |
 | `unsupported_kind` | 该类会话不支持此操作 | ❌ | 会话 kind 不在工具面允许的集合内（`stratix_session_interrupt` / `stratix_session_resume` 只认 `peer_chat`，见 §2.12 / §2.13） |
-| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions`）、命令没人接管、状态在操作中消失 |
+| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates`）、命令没人接管、状态在操作中消失 |
 
 **协议层错误（JSON-RPC error，不套失败信封）**：失败发生在"帧进不来 / 方法不在 / 崩了"这一层，不套上面的信封，直接回 JSON-RPC error 帧（错误码与触发点见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)）：
 

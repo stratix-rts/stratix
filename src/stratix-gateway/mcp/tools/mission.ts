@@ -30,8 +30,19 @@
  *   已建好的 draft 却留在名册里（孤儿），而错误回执不带 mission_id —— 调用方既不知道自己留下了什么，
  *   更谈不上清理（评估报告 N2）。现在改成**先验后建**：这类失败在建档**之前**就判掉，
  *   零副作用（名册里一条都不多）；万一还有建档后才暴露的失败，一律**回滚撤下**并把 mission_id 报出来。
+ * @since mission_1796617749310_16 R2 需求门接进 MCP：`stratix_mission_decompose` 的 children 条目可带
+ *   `gate`（需求澄清 / 需求对照），拆解落地后把子任务登记成需求门（经 host.requirementGates）；
+ *   `stratix_mission_complete` 对门没过的编组任务直接拒绝（任务完成 ≠ 门通过）。
  */
 
+// 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
+//   不在 MCP 复制第二份词表（两处词表一漂移，工具收下的 gate 就会被账本拒）。
+import {
+  REQUIREMENT_GATE_KINDS,
+  isRequirementGateKind,
+  type RequirementGateKind,
+  type RequirementGateStatus,
+} from '../../../app/services/requirement-gate';
 // ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
@@ -422,10 +433,11 @@ export const missionDecomposeTool: ToolSpec = {
     '何时用：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。',
     '何时不用：任务还没建 —— 用 stratix_mission_create；只想看已有子任务与聚合进度 —— 用 stratix_mission_status（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 stratix_mission_create 即可，不必拆。',
     '边界：mission_id 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；children 2–6 条，每条 key（≤64 码点、本次拆解内唯一）/ title（≤200 码点）/ brief 四段（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）必填，units / priority（P0–P3，缺省继承父任务）/ instance_id（缺省继承父任务）/ depends_on_keys（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。',
+    '需求门：children[i].gate 把子任务登记成需求门（requirement-clarify 需求澄清 / requirement-match 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动关单，也不能用 stratix_mission_complete 人工关单。本进程没有需求门账本（stdio 等宿主）时带 gate 的拆解在派发前被拒。',
     '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务落在 draft（无 units）或 pending（带 units），**不擅自 confirm**，分别用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
     '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
     '错误：mission_not_found（父任务不存在）/ mission_terminal（父任务已收尾）/ illegal_transition（父任务已拆解过，或 core 拒绝了这次拆解）/',
-    'mission_capacity_exceeded（子任务归属副本的编组任务数已满，可重试）/ invalid_arguments（children 数量、key / title / brief / depends_on_keys 的形状长度非法，或依赖 DAG 不合法）/ internal_error（命令没人接管，未落地）。',
+    'mission_capacity_exceeded（子任务归属副本的编组任务数已满，可重试）/ invalid_arguments（children 数量、key / title / brief / depends_on_keys / gate 的形状长度或取值非法，或依赖 DAG 不合法）/ internal_error（命令没人接管，未落地；或有子任务要挂需求门而本进程没有需求门账本）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -510,6 +522,12 @@ export const missionDecomposeTool: ToolSpec = {
               description:
                 '前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。',
             },
+            gate: {
+              type: 'string',
+              enum: [...REQUIREMENT_GATE_KINDS],
+              description:
+                '把这条子任务登记成需求门（可选）：requirement-clarify 需求澄清（开工前）/ requirement-match 需求对照（交付后），由需求守门角色把关。门没过时这条编组任务不会被角色任务 completed 自动关单。',
+            },
           },
           required: ['key', 'title', 'brief'],
           additionalProperties: false,
@@ -584,6 +602,27 @@ export const missionDecomposeTool: ToolSpec = {
       );
     }
 
+    // ③½ 需求门可用性（mission_1796617749310_16 R2）：有子任务要挂门而本进程没有需求门账本 ⇒ 派发前拒绝。
+    //    why 必须在派发之前：拆解由 core 原子落库、登记门是另一步 —— 等拆完才发现没地方登记，
+    //    留下的就是一棵挂不上门的树（门没登记 = 这条子任务完成后会照常自动关单，守门形同虚设）。
+    const gateByKey = new Map<string, RequirementGateKind>(
+      children.flatMap((child) => (child.gate ? [[child.spec.key, child.gate] as const] : []))
+    );
+    const requirementGates = host.requirementGates;
+    if (gateByKey.size > 0 && !requirementGates) {
+      // 错误码的自裁（R2）：合同点名的专用码 requirement_gate_unavailable 还没进错误码目录
+      //   （src/stratix-gateway/mcp/envelope.ts 的 MCP_ERROR_CATALOG，不在本单写范围；目录缺项时
+      //   McpToolError 构造会直接崩成 -32603）。先按「数据面端口未接」的既有口径报 internal_error，
+      //   与 contextFile / sendChatRound / readSessions 未接同一报法；详见 reports/weak-model/mission_wenchu_r2.md。
+      throw new McpToolError(
+        'internal_error',
+        '本进程没有需求门账本（未接 dataDir 的宿主），登记不了 children[i].gate；拆解未执行',
+        {
+          hint: '去掉 children 条目里的 gate，或改走与 service 同进程的 HTTP /mcp 端点（那里有需求门账本）',
+        }
+      );
+    }
+
     // ④ 拆解 —— 只发一条 mission.decompose 命令，落库、容量与原子性由 core 裁决。
     //    派发前记下既有通知的 id：core 的拒绝走 Notice（同步落库），回执据此分辨
     //    "命令没人接管"与"core 拒绝"，绝不把"命令后状态没变"当成功。
@@ -641,6 +680,31 @@ export const missionDecomposeTool: ToolSpec = {
       return { childRecord, child };
     });
 
+    // ⑤½ 需求门登记（mission_1796617749310_16 R2）：拆解已落地，带 gate 的子任务按**真实 id** 登记进账本
+    //    （parent = 父任务，副本 = core 实际落库的归属）。登记是拆解之后的另一步、不回滚拆解：
+    //    冲突 ⇒ internal_error，如实说清「树已落地、门没挂上」。
+    const gates = resolved.flatMap(({ childRecord, child }) => {
+      const kind = gateByKey.get(childRecord.key);
+      if (!kind) return [];
+      const registered = requirementGates?.register({
+        missionId: child.id,
+        kind,
+        parentMissionId: after.id,
+        instanceId: child.instanceId ?? null,
+      });
+      if (!registered) {
+        throw new McpToolError(
+          'internal_error',
+          `需求门登记冲突：子任务「${child.title}」（${child.id}）没能登记成 ${kind} 的需求门 —— 拆解已落地，门没挂上`,
+          {
+            hint:
+              '用 stratix_copilot_status 的 requirement_gates 段核对这条编组任务现有的门；门没挂上的子任务完成后会照常自动关单',
+          }
+        );
+      }
+      return [{ key: childRecord.key, mission_id: child.id, kind }];
+    });
+
     const childrenOut = resolved.map(({ childRecord, child }) => ({
       key: childRecord.key,
       mission_id: child.id,
@@ -649,6 +713,8 @@ export const missionDecomposeTool: ToolSpec = {
       depends_on: [...(child.dependsOn ?? [])],
       unit_ids: [...child.unitIds],
       instance_id: child.instanceId ?? null,
+      // 带门的条目多一个 gate 字段（没挂门的条目不出现这个键）。
+      ...requirementGateField(gateByKey.get(childRecord.key)),
     }));
     // 依赖边：from = 依赖方（被阻塞的子任务），to = 它的前置（要先完成的子任务）。
     const dependencyEdges = childrenOut.flatMap((child) =>
@@ -675,6 +741,8 @@ export const missionDecomposeTool: ToolSpec = {
         },
         dependency_edges: dependencyEdges,
         dropped_units: droppedUnits,
+        // 需求门（R2）：本次登记成需求门的子任务（没有门时为空数组）。
+        gates,
         poll: {
           tool: 'stratix_mission_status',
           args: { mission_id: after.id },
@@ -1239,8 +1307,9 @@ export const missionCompleteTool: ToolSpec = {
     '何时用：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。',
     '何时不用：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。',
     '边界：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。',
+    '需求门：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。',
     '常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。',
-    '错误：mission_not_found（任务不存在）/ illegal_transition（没开工，或聚合验收未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（没开工，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1279,6 +1348,22 @@ export const missionCompleteTool: ToolSpec = {
         'mission_terminal',
         `编组任务「${before.title}」已收尾（${before.phase} 相位），不能再关`,
         { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+
+    // 需求门（mission_1796617749310_16 R2）：挂了门且门没过的编组任务不能人工关单 —— 任务完成 ≠ 门通过。
+    //    在派发前拦（零副作用）：core 的关单守门端口是同一道门的兜底，但守门由组合根注入、不保证在位
+    //    （没注入时命令会被 core 放行），所以工具自己先按账本判一次。
+    //    错误码的自裁（R2）：合同点名的专用码 requirement_gate_not_passed 还没进错误码目录
+    //    （src/stratix-gateway/mcp/envelope.ts 的 MCP_ERROR_CATALOG，不在本单写范围；目录缺项时 McpToolError
+    //    构造会直接崩成 -32603）。先按「关单被守门拒绝」的既有口径报 illegal_transition，与本工具对 core
+    //    聚合验收门拒绝的报法同一口径；详见 reports/weak-model/mission_wenchu_r2.md。
+    const gate = host.requirementGates?.get(missionId) ?? null;
+    if (gate && gate.status !== 'passed') {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${before.title}」不能关单：需求门（${gate.kind}）未通过，当前状态 ${gate.status}`,
+        { hint: requirementGateHoldHint(gate.status, gate.questions, gate.gaps) }
       );
     }
 
@@ -1327,6 +1412,35 @@ export const missionCompleteTool: ToolSpec = {
     );
   },
 };
+
+/**
+ * 确认被拒时的下一步建议（按当前相位说人话）。
+/** 门没过的四种状态（passed 之外）。 */
+type RequirementGateHoldStatus = Exclude<RequirementGateStatus, 'passed'>;
+
+/**
+ * 需求门未过时给模型的下一步（按门的状态说人话），连同门的事实（待答问题 / 差距）。
+ * why 按状态分说：待答要的是「回答」，被打回要的是「返修」，解析不了要的是「按协议重交」——
+ *   一句"门没过"等于没说。
+ * why 事实写在 hint 里而不是结构化字段：失败信封只有 code / message / retryable / hint 四元组
+ *   （src/stratix-gateway/mcp/envelope.ts，不在本单写范围）—— 门 / 状态进 message，问题 / 差距进 hint。
+ */
+function requirementGateHoldHint(
+  status: RequirementGateHoldStatus,
+  questions: readonly string[],
+  gaps: readonly string[]
+): string {
+  switch (status) {
+    case 'awaiting_answers':
+      return `需求澄清还有 ${questions.length} 个问题待答：${questions.join('；')}。回答后让需求守门角色重新交澄清单（交付里带 requirement-clarify 代码块），门过了再关单`;
+    case 'rejected':
+      return `需求对照被打回，差距：${gaps.join('；')}。按差距返修后让需求守门角色重新交对照单（requirement-match 代码块），门过了再关单`;
+    case 'malformed':
+      return '交付里没有可解析的裁定代码块：让需求守门角色在交付里带上 requirement-clarify / requirement-match 围栏代码块重新裁定，门过了再关单';
+    case 'open':
+      return '需求门还没有裁定：让需求守门角色交一份澄清单 / 对照单，门过了再关单';
+  }
+}
 
 /**
  * 确认被拒时的下一步建议（按当前相位说人话）。
@@ -1406,10 +1520,20 @@ function readDependsOn(args: Readonly<Record<string, unknown>>): string[] | unde
   return dependsOn;
 }
 
-/** 一条拆解子任务的解析产物：core 命令载荷（spec）+ 请求原始名单（算 dropped_units 用）。 */
+/**
+ * 一条拆解子任务的解析产物：core 命令载荷（spec）+ 请求原始名单（算 dropped_units 用）
+ * + 可选的需求门登记（gate —— **不进 spec**：core 的 MissionDecompositionSpec 没有这个字段）。
+ */
 interface DecomposeChildInput {
   readonly spec: MissionDecompositionSpec;
   readonly requestedUnits: readonly string[];
+  /** 把这条子任务登记成需求门（mission_1796617749310_16 R2）；缺省 = 不挂门。 */
+  readonly gate?: RequirementGateKind;
+}
+
+/** 带门的拆解子任务条目在回执里多一个 gate 字段（没挂门的条目不出现这个键）。 */
+function requirementGateField(kind: RequirementGateKind | undefined): { readonly gate?: RequirementGateKind } {
+  return kind ? { gate: kind } : {};
 }
 
 /**
@@ -1551,9 +1675,11 @@ function readDecomposeChildren(args: Readonly<Record<string, unknown>>): Decompo
     }
     const brief = readRequiredBrief(entry, field('brief'));
     const dependsOnKeys = readDependsOnKeys(entry, 'depends_on_keys', field('depends_on_keys'));
+    const gate = readGate(entry, field('gate'));
 
     return {
       requestedUnits: units,
+      ...(gate ? { gate } : {}),
       spec: {
         key,
         title,
@@ -1565,6 +1691,24 @@ function readDecomposeChildren(args: Readonly<Record<string, unknown>>): Decompo
       },
     };
   });
+}
+
+/**
+ * 读拆解子任务的需求门标记（mission_1796617749310_16 R2）—— 可选枚举，合法性用账本模块的**同一份**词表判
+ * （统一 schema 门的 enum 在 handler 之前拒一道；这里是 handler 内的同口径读取器，直接调 handler 时也拦得住）。
+ * why 报错带路径（children[0].gate）：一次拆解最多 6 条，只说"gate 非法"等于让调用方盲猜是哪一条。
+ */
+function readGate(entry: Readonly<Record<string, unknown>>, path: string): RequirementGateKind | undefined {
+  const value = entry['gate'];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !isRequirementGateKind(value)) {
+    throw new McpToolError(
+      'invalid_arguments',
+      `参数 ${path} 只能是：${REQUIREMENT_GATE_KINDS.join(' / ')}（不写 = 不挂需求门）`,
+      { hint: 'gate 把这条子任务登记成需求门：requirement-clarify 需求澄清 / requirement-match 需求对照' }
+    );
+  }
+  return value;
 }
 
 /**
