@@ -36,6 +36,11 @@
  * 本模块接**真实 Node store**（<dataDir>/task-continuations/*.json，原子写 + 版本化），
  *   显式注入优先（单测可换内存实现）。渲染侧没接 ⇒ 仍是旧降级（内存态，重启即丢）。
  *
+ * ============ 限流熔断状态的跨重启持久化（@since task_1796755150215_15）============
+ * 熔断器的通道态只在内存里 ⇒ 发版重启后冷却保护消失，再派给该通道的任务照常 spawn ⇒
+ *   立刻 429。本模块缺省接**真实 Node 实现**（<dataDir>/rate-limit-breaker.json，原子写）：
+ *   启动时恢复未过期的冷却；显式注入优先（单测 / 嵌入方可换内存实现）。
+ *
  * @since v3.41（task_078 / service-split A2）。
  */
 
@@ -54,6 +59,7 @@ import {
 } from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
+import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskService } from '../../app/services/task-service';
@@ -303,6 +309,14 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
       rescueTaskArtifacts,
     // 审批续段持久记录（@since task_249）：生产接 Node 落盘实现 ⇒ 跨重启可续办。
     continuationStore,
+    // 限流熔断状态持久化（@since task_1796755150215_15）：生产接 Node 落盘实现 ⇒ 发版重启后
+    //   恢复未过期的冷却（已过期的丢弃）；显式注入优先（单测 / 嵌入方可换内存实现）。
+    rateLimitBreakerPersistence:
+      deps.rateLimitBreakerPersistence ??
+      createNodeRateLimitBreakerPersistence({
+        dataDir,
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      }),
     workspaceLifecycle: deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
       dataDir,
       rescueTaskArtifacts,

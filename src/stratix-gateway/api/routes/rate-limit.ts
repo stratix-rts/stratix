@@ -43,6 +43,8 @@ interface RateLimitChannelPayload {
   readonly quotaFailures: number;
   readonly lastKind: string | null;
   readonly generation: number;
+  /** 这条通道的熔断态是不是重启后从快照恢复来的（false = 本进程新建的 / 从没熔断过）。 */
+  readonly restored: boolean;
 }
 
 /**
@@ -77,6 +79,8 @@ export function createRateLimitRoutes(options: RateLimitRoutesOptions): Router {
       // 上游从没限流过 = 没有分类 ⇒ null（不是 ''、不是 'transient'）。
       lastKind: channel.view.lastKind ?? null,
       generation: channel.view.generation,
+      // 恢复来的（true）还是本进程新建的（false）—— 读口要能看出状态是哪一种。
+      restored: channel.view.restored,
     }));
     res.json({
       success: true,
