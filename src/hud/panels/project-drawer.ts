@@ -3,7 +3,7 @@
  *   （添加项目 / 刷新 / 设置 / 显示已归档 / 归档与取消归档 / 进入项目 / 待分配 Agent / 外部驱动徽标）。
  *   订阅 WorldState、经注入端口读 AtlasProjection，把 project-drawer-catalog 派生的行模型画成 Shadow DOM。
  *   依据：design-m4-atlas-to-canvas.md §1.1 / §1.3 / §1.4 / §1.5 / §1.6（mission_1796686831242_3 S6-1）。
- *   本切片只交付组件本身、不挂进主屏；顶栏「项目」按钮与挂载是下一单（S6-2）。
+ *   顶栏「项目」按钮在主屏（S6-2a）；挂载、位置量测与空态自动展开在组合根 main-entry（S6-2b）。
  * 输入：注入的 HudBusAdapter（dispatch + subscribe）与 ProjectDrawerPort（read / addProject /
  *   setArchived / moveAgent / readDrivers）；Agent 移动经 requestAtlasAgentMove 走组合根常驻绑定。
  * 输出：Shadow DOM 抽屉；HudCommand 只有两条（project.enter / ui.navigate settings）；
@@ -21,6 +21,7 @@
 
 import type { AtlasProjection, AtlasUnitSummary } from '../../core/project/atlas-projection';
 import type { ProjectDriverState } from '../../core/task';
+import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { requestAtlasAgentMove, type AtlasMovePort } from '../lib/atlas-move-command';
@@ -70,8 +71,16 @@ export interface StratProjectDrawerElement extends HTMLElement {
   deps: ProjectDrawerDeps | null;
   readonly open: boolean;
   readonly showArchived: boolean;
-  /** Esc 关闭后把焦点还给它（顶栏「项目」按钮）；null = 不还。 */
-  returnFocusTo: HTMLElement | null;
+  /**
+   * Esc 关闭后把焦点还给它（顶栏「项目」按钮）；null = 不还。
+   * 可以给元素，也可以给「返回元素或 null 的函数」—— 主屏每次重绘都会换掉按钮元素，函数在 Esc 那一刻才取。
+   */
+  returnFocusTo: HTMLElement | (() => HTMLElement | null) | null;
+  /**
+   * 「点外部关闭」的豁免选择器：pointerdown 落在匹配 `closest(选择器)` 的元素上时不关（如顶栏「项目」按钮 ——
+   * 它的 click 会自己切换开合，若先被外部点击关掉就会被再次打开）；null = 不豁免。
+   */
+  dismissExemptSelector: string | null;
   setOpen(open: boolean): void;
   toggle(): void;
   refresh(): Promise<void>;
@@ -80,9 +89,13 @@ export interface StratProjectDrawerElement extends HTMLElement {
 const PROJECT_DRAWER_STYLE = `
   :host {
     all: initial;
+    /* 宿主只占抽屉自己的盒子（上沿由组合根按顶栏实测高写 --project-drawer-top；兜底 = 顶栏规格高 + 8px，
+       模式状态条的高度由 --srf-mode-strip-h 让位）；盒子之外一律穿透，不挡顶栏与画布。 */
     position: absolute;
+    top: calc(var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) + var(--srf-mode-strip-h, 0px));
     z-index: ${zVar('overlay')};
     display: block;
+    pointer-events: none;
     box-sizing: border-box;
     color: var(--srf-text);
     font-family: var(--srf-font-ui);
@@ -95,9 +108,9 @@ const PROJECT_DRAWER_STYLE = `
   .drawer {
     position: relative;
     width: min(360px, calc(100vw - 32px));
-    max-height: calc(100vh - var(--hud-topbar-h, 40px) - 16px);
-    margin-top: calc(var(--hud-topbar-h, 40px) + 8px);
+    max-height: calc(100vh - var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) - var(--srf-mode-strip-h, 0px) - 16px);
     margin-left: 16px;
+    pointer-events: auto;
     overflow: auto;
     padding: var(--srf-spacing-md);
     border: var(--srf-border-width) solid var(--srf-border);
@@ -364,7 +377,8 @@ export function defineProjectDrawer(): typeof HTMLElement {
     private _statusError = false;
     /** 读取类状态（读取中 / 读取失败 / 端口未连接）：下一次成功读取即清；动作反馈不清。 */
     private _statusClearsOnRead = false;
-    returnFocusTo: HTMLElement | null = null;
+    returnFocusTo: HTMLElement | (() => HTMLElement | null) | null = null;
+    dismissExemptSelector: string | null = null;
 
     get deps(): ProjectDrawerDeps | null { return this._deps; }
     set deps(value: ProjectDrawerDeps | null) {
@@ -633,13 +647,17 @@ export function defineProjectDrawer(): typeof HTMLElement {
       if (!this._open) return;
       // 合成事件跨出 Shadow DOM 后 target 被重定向为宿主 ⇒ this.contains(this) 为真 ⇒ 抽屉内不关。
       if (event.target instanceof Node && this.contains(event.target)) return;
+      // 豁免元素（顶栏「项目」按钮）：它的 click 自己切换开合，这里不抢着关。
+      const exempt = this.dismissExemptSelector;
+      if (exempt && event.target instanceof Element && event.target.closest(exempt)) return;
       this.setOpen(false);
     };
 
     private onKeydown = (event: Event): void => {
       if ((event as KeyboardEvent).key !== 'Escape' || !this._open) return;
       this.setOpen(false);
-      this.returnFocusTo?.focus();
+      const target = typeof this.returnFocusTo === 'function' ? this.returnFocusTo() : this.returnFocusTo;
+      target?.focus();
     };
 
     private onClick = (event: Event): void => {

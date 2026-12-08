@@ -160,4 +160,10 @@ describe('浮层堆叠登记制度 · 收编纪律（零硬编码）', () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test('项目抽屉登记在表里（task_226 / S6-2b）：overlay 档、挂 #hud-side', () => {
+    const entry = OVERLAY_REGISTRY.find((item) => item.id === 'project-drawer');
+    expect(entry?.layer).toBe('overlay');
+    expect(entry?.host).toBe('#hud-side');
+  });
 });

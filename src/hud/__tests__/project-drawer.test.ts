@@ -13,6 +13,7 @@ import {
 } from '../../core/project/atlas-projection';
 import fs from 'fs';
 import type { ProjectDriverState } from '../../core/task';
+import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import {
   DEFAULT_INSTANCE_ID,
   type CharacterTask,
@@ -967,5 +968,82 @@ describe('项目抽屉组件 · 开合、卸载与低频刷新', () => {
     await jest.advanceTimersByTimeAsync(PROJECT_DRAWER_REFRESH_MS * 2);
     expect(active.read).not.toHaveBeenCalled();
     expect(setIntervalSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('项目抽屉组件 · 挂载配套（task_226 / S6-2b）', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    while (mounted.length > 0) mounted.pop()?.unmount();
+    document.body.innerHTML = '';
+    jest.useRealTimers();
+  });
+
+  it('15 豁免选择器：外部 pointerdown 落在豁免元素（顶栏「项目」按钮）上不关；落在别处照关；不给选择器时照关', async () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])) });
+    const toggle = document.createElement('strat-button');
+    toggle.dataset.role = 'project-drawer-toggle';
+    const inner = document.createElement('button');
+    toggle.appendChild(inner);
+    document.body.appendChild(toggle);
+    h.drawer.dismissExemptSelector = '[data-role="project-drawer-toggle"]';
+
+    h.drawer.setOpen(true);
+    await flush();
+    firePointerDown(inner);
+    expect(h.drawer.open).toBe(true);
+    firePointerDown(document.body);
+    expect(h.drawer.open).toBe(false);
+
+    h.drawer.dismissExemptSelector = null;
+    h.drawer.setOpen(true);
+    await flush();
+    firePointerDown(toggle);
+    expect(h.drawer.open).toBe(false);
+  });
+
+  it('16 returnFocusTo 给函数：Esc 那一刻才取元素（主屏重绘换掉的按钮也能对上）；取不到不抛', async () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])) });
+    const first = document.createElement('button');
+    const second = document.createElement('button');
+    document.body.append(first, second);
+    let current: HTMLElement | null = first;
+    h.drawer.returnFocusTo = () => current;
+    const focusFirst = jest.spyOn(first, 'focus');
+    const focusSecond = jest.spyOn(second, 'focus');
+    const esc = (): void => {
+      q(h.drawer, 'project-add')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+    };
+
+    h.drawer.setOpen(true);
+    await flush();
+    current = second;
+    esc();
+    expect(focusFirst).not.toHaveBeenCalled();
+    expect(focusSecond).toHaveBeenCalledTimes(1);
+
+    current = null;
+    h.drawer.setOpen(true);
+    await flush();
+    expect(() => esc()).not.toThrow();
+    expect(h.drawer.open).toBe(false);
+  });
+
+  it('17 样式事实：宿主穿透、抽屉可点；上沿与最大高用 --project-drawer-top（兜底 = 顶栏规格高 + 8px）并给模式状态条让位，不再用 --hud-topbar-h', () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])) });
+    const css = h.drawer.shadowRoot?.querySelector('style')?.textContent ?? '';
+    const ruleOf = (selector: string): string => {
+      const start = css.indexOf(selector);
+      return start >= 0 ? css.slice(start, css.indexOf('}', start)) : '';
+    };
+    const fallback = `${TOPBAR_METRICS.heightPx + 8}px`;
+    const hostRule = ruleOf(':host {');
+    expect(hostRule).toMatch(/pointer-events:\s*none/);
+    expect(hostRule).toContain(`top: calc(var(--project-drawer-top, ${fallback}) + var(--srf-mode-strip-h, 0px));`);
+    const drawerRule = ruleOf('.drawer {');
+    expect(drawerRule).toMatch(/pointer-events:\s*auto/);
+    expect(drawerRule).toContain(`max-height: calc(100vh - var(--project-drawer-top, ${fallback}) - var(--srf-mode-strip-h, 0px) - 16px);`);
+    expect(drawerRule).not.toContain('margin-top');
+    expect(css).not.toContain('--hud-topbar-h');
   });
 });
