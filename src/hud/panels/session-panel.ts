@@ -8,6 +8,8 @@
  *   ④ 点击会话行展开**历史抽屉**：按 kind 路由到对应读取器
  *      （character_chat → 角色对话历史 / peer_chat·task_run → 会话事件流 /
  *        mission_run → 任务单详情引用 / shell_link → 命令行消息投影），滚动到顶加载更早一页；
+ *      展开后把抽屉送进可视区（只挂在展开动作的处理路径上，收起 / 切筛选 / 广播刷新不滚，
+ *      mission_1796734849055_11）；
  *      抽屉里每条**会话事件**旁有「从这里分叉」钮（@since v3.48，task_102）→
  *      发 `session.fork` 命令（atSeq = 该事件的 seq，裁决在 core/session 的 manager.fork）。
  *   数据源：WorldState.sessions 订阅（core 广播即刷新，**零轮询**）。
@@ -226,7 +228,9 @@ export function defineSessionPanel(): typeof HTMLElement {
         this.refresh();
         return;
       }
-      void this.loadHistoryPage(next, undefined, 'first');
+      // reveal：展开动作 ⇒ 这次读取的每次重画之后都把抽屉送进可视区（抽屉排在行列表后面，
+      //   右栏槽位自己会滚 —— 不送的话点完行只露出几像素）。
+      void this.loadHistoryPage(next, undefined, 'first', true);
     }
 
     refresh(): void {
@@ -300,15 +304,26 @@ export function defineSessionPanel(): typeof HTMLElement {
       }
     }
 
-    /** 读一页历史并落到抽屉状态（'first' = 换页重读；'earlier' = 往前翻一页并前插）。 */
+    /**
+     * 读一页历史并落到抽屉状态（'first' = 换页重读；'earlier' = 往前翻一页并前插）。
+     * reveal = 展开动作传入 true：**这一次读取的每次重画之后**都把抽屉送进可视区 ——
+     *   读取中一帧、读取结束一帧（抽屉在第二帧才长到完整高度，只送第一帧的话装满内容的抽屉仍会被裁）。
+     *   翻页（loadEarlier）/ 重试（retry）走缺省 false：那是抽屉里的操作，不许拽用户的滚动位置；
+     *   收起 / 切筛选 / 状态广播根本不经过这里 —— 通用 refresh() 永远不滚屏。
+     */
     private async loadHistoryPage(
       sessionId: string,
       before: string | undefined,
-      mode: 'first' | 'earlier'
+      mode: 'first' | 'earlier',
+      reveal = false,
     ): Promise<void> {
       const session = this.sessionById(sessionId);
       if (!session) return;
       const token = ++this._historyToken;
+      const repaint = (): void => {
+        this.refresh();
+        if (reveal) this.revealDrawer();
+      };
       const previous = this._history;
       this._history = {
         sessionId,
@@ -318,7 +333,7 @@ export function defineSessionPanel(): typeof HTMLElement {
         status: 'loading',
         error: null,
       };
-      this.refresh();
+      repaint();
 
       const result = await this.readHistory(session, before);
       if (token !== this._historyToken) return; // 竞态：已切到别的会话，丢弃本次结果
@@ -332,7 +347,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           status: 'unattached',
           error: result.reason,
         };
-        this.refresh();
+        repaint();
         return;
       }
       if (result.kind === 'error') {
@@ -344,7 +359,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           status: 'error',
           error: result.reason,
         };
-        this.refresh();
+        repaint();
         return;
       }
 
@@ -360,7 +375,22 @@ export function defineSessionPanel(): typeof HTMLElement {
         status: 'loaded',
         error: null,
       };
-      this.refresh();
+      repaint();
+    }
+
+    /**
+     * 把历史抽屉送进可视区（mission_1796734849055_11）。
+     * why 只由展开动作的处理路径调（expandSession → loadHistoryPage(reveal)）：抽屉在文档流里排在
+     *   行列表**后面**、右栏槽位自己会滚 —— 不送的话点完行只露出几像素，用户得自己在右栏里再滚一下。
+     * why block: 'nearest'：只滚非滚不可的那一段（抽屉已经在可视区就一步不动）；槽位 / 右栏各层
+     *   滚动容器由浏览器一并处理，不在面板里另记一份滚动账。
+     * 不传 behavior：保持缺省瞬时滚动 —— 任何动效档下都不平滑滚动，reduced-motion 口径自然成立。
+     * typeof 守卫：jsdom 没实现 scrollIntoView（单测环境不滚屏，滚不了也不该炸）。
+     * 抽屉不在（面板收起 / 读取在路上时已被收起）就什么都不做 —— 迟到的读取结果不会把页面拽回去。
+     */
+    private revealDrawer(): void {
+      const drawer = this.shadowRoot?.querySelector<HTMLElement>('[data-role="drawer"]');
+      if (drawer && typeof drawer.scrollIntoView === 'function') drawer.scrollIntoView({ block: 'nearest' });
     }
 
     /** 往前翻一页（滚动到顶 / 点「加载更早」）。 */
