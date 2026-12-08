@@ -12,7 +12,8 @@
  *   3. 打开后等满 2 秒 → **表单 · 统计已回**（夹具的统计读口延迟 600ms）：再读一次按钮位置；
  *   4. 真鼠标点「流水线」→ **流水线模式**；点第一个预设 → **预设**；点「自定义两站」→ **自定义**；
  *      点「单任务」→ **单任务（切回）**：各读一次（表单高度变了之后按钮在不在视口内）；
- *   5. 真鼠标点「取消」→ **表单收起**（按钮出视口时改程序化点击并记录）；
+ *   5. 真鼠标点「取消」→ **表单收起**（按钮出视口时改程序化点击收场；真鼠标点了却没关上 —— 中心点被别的层盖住 ——
+ *      则记 `swallowed: true` 并同样程序化点击收场）；
  *   6. `POST /__ab/broadcast` 一次 → 等面板重画 → 比滚动位（广播不许拽滚动）；
  *   7. 另一条连接发 `unit.select` 还原首帧选择集。
  *
@@ -330,14 +331,28 @@ for (const lens of LENSES) {
   lensReport.states.singleAgain = await measure('single-again');
 
   // —— 态 5：点「取消」→ 表单收起、详情恢复（按钮出视口时改程序化点击并记录）——
-  lensReport.cancelClick = await mouseClick('button[data-action="task-cancel"]');
-  if (!lensReport.cancelClick.clicked) {
-    lensReport.cancelClick.programmaticFallback = await page.evaluate(() => {
+  /** 程序化点击「取消」收场（真鼠标点不到 / 点了没关上时用），如实落进 JSON。 */
+  const programmaticCancel = () =>
+    page.evaluate(() => {
       const node = document.querySelector('strat-agent-panel')?.shadowRoot?.querySelector('button[data-action="task-cancel"]');
       if (!node) return false;
       node.click();
       return true;
     });
+  lensReport.cancelClick = await mouseClick('button[data-action="task-cancel"]');
+  if (!lensReport.cancelClick.clicked) {
+    lensReport.cancelClick.programmaticFallback = await programmaticCancel();
+  } else {
+    // 真鼠标点了却没关上（R2 实测：640×1200 × 17 个在档角色时按钮进了视口，中心点却被 strat-minimap 盖住，
+    // 点击落在小地图上）：如实记下没关上，再程序化点击收场 —— 后面的「取消后 / 广播后」读数才量得到。
+    await sleep(350);
+    const closed = await page.evaluate(
+      () => document.querySelector('strat-agent-panel')?.shadowRoot?.querySelector('[data-role="task-form"]')?.hidden === true,
+    );
+    if (!closed) {
+      lensReport.cancelClick.swallowed = true;
+      lensReport.cancelClick.programmaticFallback = await programmaticCancel();
+    }
   }
   await sleep(350);
   lensReport.states.afterCancel = await measure('after-cancel');

@@ -1489,3 +1489,45 @@ describe('派任务表单：打开后送进可视区（mission_1796740696927_17�
     expect(hudScroll.read()).toBe(0); // 更外层：夹回原位
   });
 });
+
+describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_1796740696927_17 · R2）', () => {
+  /**
+   * 从 shadowRoot 的 <style> 文本里取一条**独立**规则的主体（`选择器 { … }` 的字面形态）。
+   * why 不走 CSSOM：jsdom 没有布局，量不了「限高之后表单多高、吸底之后按钮在哪」—— 几何由真浏览器取证
+   * （reports/ui-ab/agent-panel-task-form/），这条只防样式接线被顺手删掉。选择器前面必须是行首：
+   * `.task-list, .assignee-list { … }` 那种并列写法不算。
+   */
+  const ruleBody = (panel: StratAgentPanelElement, selector: string): string => {
+    const css = Array.from(panel.shadowRoot?.querySelectorAll('style') ?? [])
+      .map((style) => style.textContent ?? '')
+      .join('\n');
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    return match?.[1] ?? '';
+  };
+
+  test('样式接线：.assignee-list 限高内滚、.task-form-actions 吸底（jsdom 量不了布局，只防接线被顺手删掉）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(
+      makeState({
+        characters: [{ id: 'c-neo', name: 'Neo', persona: '', level: 3, experience: 120, agentKind: 'kimi' }],
+        selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 },
+      })
+    );
+    clickAction(panel, 'task-open', 'u-neo');
+
+    const list = ruleBody(panel, '.assignee-list');
+    expect(list).toMatch(/max-height:\s*328px/);
+    expect(list).toMatch(/overflow-y:\s*auto/);
+
+    const actions = ruleBody(panel, '.task-form-actions');
+    expect(actions).toMatch(/position:\s*sticky/);
+    expect(actions).toMatch(/bottom:\s*0/);
+    // 背景只许引用既有 --srf-* token（不许硬编码颜色）。
+    expect(actions).toMatch(/background:\s*var\(--srf-/);
+    // 吸底条在表单里面：表单收起时必须整块不渲染，条才不会单独露出来。
+    expect(ruleBody(panel, '.task-form[hidden]')).toMatch(/display:\s*none/);
+  });
+});

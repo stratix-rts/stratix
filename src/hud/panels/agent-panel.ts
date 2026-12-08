@@ -393,6 +393,13 @@ export function defineAgentPanel(): typeof HTMLElement {
           .actions { display: flex; gap: var(--srf-spacing-sm); }
           .queue-badge { color: var(--srf-warn); font-size: var(--srf-font-size-xs); margin-left: var(--srf-spacing-xs); }
           .task-list, .assignee-list, .pipeline-presets { display: grid; gap: var(--srf-spacing-xs); }
+          /* 候选人列表限高内滚：在档角色一多，「交给谁」的卡片就把整张表单撑得比左栏还高，「派发 / 取消」被挤出视口
+             （实测 17 个在档角色 ⇒ 18 张卡、表单 1388.5px，1440×900 下左栏可视高只有 657px）。卡在列表里滚，表单不长。
+             328px = 5 张整卡（各 56px）+ 5 道间距（各 4px）+ 半张露头：整卡看得全，露出的半张说明下面还有。
+             预算 = 左栏可视高 657px − 表单其余部分 328.5px（含按钮条上下内边距 16px）= 328.5px，刚好够；
+             表单仍然比左栏高时（自定义流水线）由下面的按钮条吸底兜住。测量依据见
+             reports/weak-model/mission_agent_task_form_reveal.md。候选人 ≤ 5 个时列表自然高不到上限，布局照旧。 */
+          .assignee-list { max-height: 328px; overflow-y: auto; }
           .task-list { margin-top: var(--srf-spacing-xs); }
           .task-item {
             display: grid;
@@ -443,6 +450,18 @@ export function defineAgentPanel(): typeof HTMLElement {
           .approval-plan::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .approval-plan::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
           .approval-actions, .task-form-actions { display: flex; gap: var(--srf-spacing-sm); justify-content: flex-end; }
+          /* 按钮条吸底：表单比左栏还高时（自定义流水线实测 776.8px），「派发 / 取消」贴在左栏可视区底边，
+             不用滚到表单末尾才点得到。只有下内边距 —— 吸底时按钮离左栏底边留一口气；不加上的：它会把没吸底时
+             （表单整块在栏内）的按钮整体往下挪 8px，640×1200 下预设流水线的按钮中心就进了 strat-minimap 盖住的
+             那一条（实测 1025–1052 命中 → 1033–1060 落空）。背景必须不透明（内容从条底下滚过要遮得住），
+             只许引用既有 --srf-* token。条在表单里面：表单 hidden 时整块 display: none（上面的 .task-form[hidden]），
+             不会单独露出来。 */
+          .task-form-actions {
+            position: sticky;
+            bottom: 0;
+            padding-bottom: var(--srf-spacing-sm);
+            background: var(--srf-panel);
+          }
           .task-form {
             display: grid;
             gap: var(--srf-spacing-sm);
