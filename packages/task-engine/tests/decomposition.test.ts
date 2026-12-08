@@ -253,6 +253,16 @@ describe('decomposition materialization', () => {
     expect(result.children.every((child) => child.phase === 'draft')).toBe(true);
   });
 
+  it('treats a missing unitIds as an empty list (draft); inheriting the parent units is the caller job (core)', () => {
+    // task_1796772010500_5：spec.unitIds 可缺省，但包自己**不**继承父任务单位（父任务带着 unit_1）——
+    // 继承要对着战场上的单位对账，那是 core 的 decomposeMission 的事；这里只保证缺省归一成空列表。
+    const bare: MissionDecompositionSpec = { key: 'a', title: 'child a', brief: childSpec('a').brief };
+    const plan = expectPlan(validateMissionDecomposition([bare, childSpec('b')]));
+    expect(plan.children[0].unitIds).toEqual([]);
+    const result = materialize(parentAt(), plan);
+    expect(result.children[0]).toMatchObject({ phase: 'draft', unitIds: [] });
+  });
+
   it('lets child specs override priority and instance, otherwise inherits the parent', () => {
     const plan = expectPlan(validateMissionDecomposition([
       childSpec('a', { priority: 'P0', instanceId: 'wsp_b' }),

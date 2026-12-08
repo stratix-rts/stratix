@@ -204,6 +204,11 @@ export interface MissionManager {
    *
    * specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`；成功返回更新后的
    * parent（带 decomposition 审计记录）+ 全量 children，失败返回 null。
+   *
+   * @since task_1796772010500_5 子任务**没传** `units`（spec.unitIds 为 undefined）⇒ 继承父任务的单位
+   * 再对账，因此落 `pending`（与 priority / instanceId 的「缺省取父任务」同一口径）；显式 `[]`
+   * 仍是待指派草稿（`draft`）。父任务没有可继承的单位时子任务仍是 `draft`，并播报一条 info 通知。
+   * 拆解后父任务名单上的单位仍挂在父任务名下（`unit.missionId` 指向父任务，不被子任务抢走）。
    */
   decomposeMission(
     parentId: string,
@@ -491,6 +496,8 @@ class Manager implements MissionManager {
       code?: MissionRejectionCode;
       issues?: readonly MissionDecompositionIssue[];
       droppedUnits?: number;
+      /** 没传 units 且没继承到任何单位的子任务数（它们停在 draft）。 */
+      uninheritedChildren?: number;
     } = {};
 
     this.store.setState((state) => {
@@ -503,11 +510,20 @@ class Manager implements MissionManager {
       const at = this.now();
 
       // ① 未知单位对账（与 createMission 同一口径）：悬空 id 不进子任务，差额播报。
+      //    没传 units（spec.unitIds === undefined）⇒ 取父任务的单位再对账（@since task_1796772010500_5）：
+      //    名单非空 ⇒ 子任务落 pending，依赖满足后即可 confirm 开工 —— 此前「没传」被折成空名单，
+      //    经 MCP 拆出来的任务一律是 draft，MCP 面没有任何工具能给 draft 指派单位，等于拆完开不了工。
+      //    显式 [] 照旧是待指派草稿（draft）：「没传」与「传了空」在这里必须分得开，
+      //    所以归一后的 spec 一律带上确定的 unitIds（继承值也在这一步对账、计入 dropped）。
       const knownUnitIds = state.units.map((unit) => unit.id);
       let droppedUnits = 0;
+      let uninheritedChildren = 0;
       const reconciledSpecs = (specs ?? []).map((spec) => {
-        const unitIds = reconcileAssignedUnits(spec?.unitIds ?? [], knownUnitIds);
-        droppedUnits += countUnique(spec?.unitIds ?? []) - unitIds.length;
+        const inherits = spec?.unitIds === undefined;
+        const requested = inherits ? parent.unitIds : spec.unitIds;
+        const unitIds = reconcileAssignedUnits(requested, knownUnitIds);
+        droppedUnits += countUnique(requested) - unitIds.length;
+        if (inherits && unitIds.length === 0) uninheritedChildren += 1;
         return { ...spec, unitIds };
       });
 
@@ -568,13 +584,21 @@ class Manager implements MissionManager {
       missions = missions.map((mission) => (mission.id === parent.id ? materialized.parent : mission));
       missions = [...missions, ...materialized.children];
 
-      // ⑥ 单位占用投影：新子任务占住指派名单里的单位（与指派同一口径 syncUnitMissions）。
+      // ⑥ 单位占用投影：子任务先各占住指派名单里的单位（与指派同一口径 syncUnitMissions），
+      //    随后**再用父任务同步一遍**（@since task_1796772010500_5）：父任务名单上的单位仍挂在父任务
+      //    名下（unit.missionId 指向父任务）—— 已拆解的父任务只做聚合验收，但角色删除守卫与 HUD
+      //    编组行说的是「还挂在这个总任务上」，不能被最后一个子任务抢走（UnitView.missionId 是单值）。
+      //    子任务的 unitIds 照常带着这些单位（confirm / 指派读的是它）。
       //    任一步都没失败才走到这里 —— state 一次性换新，零半成品。
-      const units = materialized.children.reduce(syncUnitMissions, state.units);
+      const units = syncUnitMissions(
+        materialized.children.reduce(syncUnitMissions, state.units),
+        materialized.parent
+      );
 
       outcome.parent = materialized.parent;
       outcome.children = materialized.children;
       outcome.droppedUnits = droppedUnits;
+      outcome.uninheritedChildren = uninheritedChildren;
       return { ...state, missions, units };
     });
 
@@ -594,6 +618,15 @@ class Manager implements MissionManager {
       `任务「${parent.title}」已拆解为 ${children.length} 个子任务，父任务收尾需全部子任务完成`
     );
     this.reportDroppedUnits(outcome.droppedUnits ?? 0);
+    // 没传 units 却没继承到任何单位的子任务停在 draft（父任务自己没有可指派的单位，或它的单位都已不在
+    // 战场上）—— 与 dropped_units 同一处播报。info 级：拆解本身成功了，warn 会被命令面当成拒绝证据。
+    const uninherited = outcome.uninheritedChildren ?? 0;
+    if (uninherited > 0) {
+      this.notify(
+        'info',
+        `${uninherited} 个子任务没继承到单位（父任务没有可指派的单位），停在 draft 待指派`
+      );
+    }
     return { parent, children };
   }
 

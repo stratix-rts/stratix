@@ -951,3 +951,122 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
     expect(store.getState().missions[0].phase).toBe('cancelled');
   });
 });
+
+// ============================================================================
+// 子任务没传 units ⇒ 继承父任务并落 pending（task_1796772010500_5）
+// ============================================================================
+
+/**
+ * 没传 units 的子任务 spec：unitIds 键**不出现**（= 继承父任务 units）。
+ * 与 spec(key)（显式 unitIds: [] = 待指派草稿）是两种意图，不能互相替代。
+ */
+function specInherit(key: string): MissionDecompositionSpec {
+  return { key, title: `子任务 ${key}`, brief: CHILD_BRIEF };
+}
+
+describe('manager.decomposeMission：没传 units 的子任务继承父任务并落 pending', () => {
+  test('父任务带 1 个单位、6 个子任务都没传 units ⇒ 全部 pending，unitIds 等于父任务的', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    expect(parent.phase).toBe('pending');
+
+    const result = manager.decomposeMission(
+      parent.id,
+      ['a', 'b', 'c', 'd', 'e', 'f'].map((key) => specInherit(key))
+    );
+
+    expect(result).not.toBeNull();
+    for (const child of result!.children) {
+      expect({ phase: child.phase, unitIds: child.unitIds }).toEqual({ phase: 'pending', unitIds: ['u1'] });
+      expect(child.parentId).toBe(parent.id);
+    }
+    // 落库的与回执逐条一致（真机故障是名册与回执里都是 draft / 空名单）
+    expect(
+      store
+        .getState()
+        .missions.filter((mission) => mission.parentId === parent.id)
+        .map((mission) => [mission.phase, mission.unitIds])
+    ).toEqual(Array.from({ length: 6 }, () => ['pending', ['u1']]));
+    // 继承到了单位：既没有 dropped，也没有「没继承到单位」的播报
+    expect(store.getState().notices.some((n) => n.text.includes('不存在的单位'))).toBe(false);
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('其中一条显式 units: [] ⇒ 那一条是 draft（待指派草稿），其余继承并落 pending', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), spec('b'), specInherit('c')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['pending', ['u1']],
+      ['draft', []],
+      ['pending', ['u1']],
+    ]);
+    // 显式 [] 是调用方自己要的草稿，不算「没继承到」—— 不播报
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('父任务也是 draft（没单位）⇒ 没传 units 的子任务仍是 draft，并播报一条 info 通知', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    expect(parent.phase).toBe('draft');
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['draft', []],
+      ['draft', []],
+    ]);
+    const notice = store.getState().notices.find((n) => n.text.includes('没继承到单位'));
+    // info 级：拆解本身成功了，warn 会被命令面（world-sync）当成 core 拒绝的证据
+    expect(notice).toMatchObject({ level: 'info' });
+    expect(notice!.text).toContain('2 个子任务');
+  });
+
+  test('拆解后单位占用不被子任务抢走：unit.missionId 仍是父任务 id', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    expect(store.getState().units[0].missionId).toBe(parent.id);
+
+    const result = manager.decomposeMission(parent.id, [
+      spec('a', { unitIds: ['u1', 'u3'] }),
+      specInherit('b'),
+    ]);
+
+    // u1 在父任务名单上 ⇒ 仍挂父任务（最后同步的是父任务，不是子任务 b）；
+    // u3 不在父任务名单里 ⇒ 归显式指派它的子任务 a（既有口径不变）；u2 没人指派。
+    expect(store.getState().units.map((u) => u.missionId)).toEqual([parent.id, null, result!.children[0].id]);
+    // 子任务的 unitIds 照常带着父任务的单位（confirm / 指派读的是它）
+    expect(result!.children.map((child) => child.unitIds)).toEqual([['u1', 'u3'], ['u1']]);
+  });
+
+  test('父任务 units 里有已不存在的单位 ⇒ 继承时被剔掉、dropped_units 报数，其余单位照常继承', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1', 'u2'] })!;
+    // u2 在拆解前离线：从战场上拿掉（父任务名单里还留着它）
+    store.setState((state) => ({ ...state, units: state.units.filter((unit) => unit.id !== 'u2') }));
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['pending', ['u1']],
+      ['pending', ['u1']],
+    ]);
+    // 两条子任务各继承到 1 个已不存在的单位 ⇒ dropped = 2，与 create 同一处播报
+    expect(store.getState().notices.some((n) => n.text.includes('2 个不存在的单位'))).toBe(true);
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('父任务的单位全部已不存在 ⇒ 继承名单被剔空：子任务 draft，dropped 与「没继承到」都播报', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    store.setState((state) => ({ ...state, units: state.units.filter((unit) => unit.id !== 'u1') }));
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([['draft', []], ['draft', []]]);
+    expect(store.getState().notices.some((n) => n.text.includes('2 个不存在的单位'))).toBe(true);
+    expect(store.getState().notices.some((n) => n.text.includes('2 个子任务没继承到单位'))).toBe(true);
+  });
+});

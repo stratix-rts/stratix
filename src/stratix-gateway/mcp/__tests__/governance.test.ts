@@ -272,3 +272,50 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     });
   });
 });
+
+describe('已拆解的父任务不进就绪队列（task_1796772010500_5）', () => {
+  const decomposed = {
+    at: 1,
+    children: [
+      { key: 'a', missionId: 'child-a' },
+      { key: 'b', missionId: 'child-b' },
+    ],
+  };
+
+  it('stratix_mission_ready 不列带 decomposition 记录的父任务；它的 pending 子任务在（依赖满足时）', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('parent', 'pending', { decomposition: decomposed }),
+        mission('child-a', 'pending', { parentId: 'parent' }),
+        mission('child-b', 'pending', { parentId: 'parent', dependsOn: ['child-a'] }),
+        mission('plain', 'pending', { priority: 'P0' }),
+      ],
+    });
+    const { host, dispatched } = harness(store);
+    const before = store.getState();
+
+    const data = await call<ReadyData>(missionReadyTool, host, {});
+
+    // parent（已拆解）不列；child-b 的前置 child-a 未完成 ⇒ 仍被依赖挡着；plain 照常在
+    expect(data).toMatchObject({ in_progress: 0, returned: 2 });
+    expect(data.items.map((item) => item.id)).toEqual(['plain', 'child-a']);
+    expect(dispatched).toEqual([]);
+    expect(store.getState()).toBe(before);
+  });
+
+  it('副驾摘要的 ready 段与 stratix_mission_ready 同一口径（读的是同一份就绪队列）', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('parent', 'pending', { decomposition: decomposed }),
+        mission('child-a', 'pending', { parentId: 'parent' }),
+      ],
+    });
+    const { host } = harness(store);
+
+    const data = await call<StatusData>(copilotStatusTool, host, {});
+
+    expect(data.ready).toMatchObject({ count: 1, items: [{ id: 'child-a' }] });
+  });
+});
