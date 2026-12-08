@@ -1,0 +1,6 @@
+# 发版验证（mission_1796698998842_32 · 需求门放弃出口 R1 · master 80890f6b）
+- 专用实例 /health 的 commit 已由父会话核对为 80890f6b（task-engine fresh）。PR #147 合并内容：stratix_mission_cancel 对「running 且挂着未通过需求门」的编组任务改派 core 既有的 mission.cancel（留墓碑），没挂门 / 门已 passed 的行为不变；stratix_copilot_status 的 requirement_gates 不再列终态 / 已删除任务上的门并给 omitted_terminal；缺口账本桥接逐字码补 requirement-gate-not-passed；对等账本 mission.cancel 改 COVERED（带边界说明），COMMAND-PARITY / MCP-SPEC / REQUIREMENT-GATE 同步。
+- 真机证据（父会话在重启后的专用实例 7724 上实测，目标 = 被需求门打回后卡住的探针编组任务 mission_1796697730846_28，探针 stratix-autopilot-data/release-verification/post-release-gate-abandon/live-gate-abandon.mjs，证据同目录 live.json）：界面命令 mission.complete 经 world-sync 仍被门拦下（相位仍 running），缺口账本逐字记下 hud / mission.complete / requirement-gate-not-passed；放弃前副驾摘要列 1 道门、omitted_terminal = 2；stratix_mission_cancel 返回 abandoned = true、gate = requirement-match / rejected，相位转 cancelled；放弃后摘要列 0 道门、omitted_terminal = 3；对墓碑再撤返回 mission_terminal。就绪队列在制由 2/2 降到 1/2。
+- 代码质量：集成树全量 jest 523 套（522 过 / 1 跳过）8518 条（8518 过 / 19 跳过）0 失败；typecheck 三过；eslint 0；CI verify 通过。
+- 已知边界：「放弃 / 取消后下游依赖不放行」不在本 PR —— core 的 isDependencyStatusSatisfied 仍把 cancelled 依赖算已满足，归 P1 编组任务 mission_1796697730788_21；通用叫停（没挂门的任意非终态）仍只在界面，归 mission_1796679285548_11。
+- 实现与评审：reports/weak-model/mission_gate_abandon_r1.md；设计 docs/REQUIREMENT-GATE.md「已知边界」。
