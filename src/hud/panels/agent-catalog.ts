@@ -544,6 +544,69 @@ export function buildTaskAssignCommand(
   return { type: 'task.assign', characterId, prompt: trimmed, targetCharacterId: target };
 }
 
+// ============================================================================
+// 合同式派单（@since task_1796739400801_15）：目标 / 位置 / 交付三栏 → 任务 prompt
+// ============================================================================
+
+/** 位置未填时的默认句（buildContractTaskPrompt 原样使用，不改写措辞）。 */
+const CONTRACT_LOCATION_UNSPECIFIED =
+  '派单方未指定位置 —— 动手前先自行定位相关代码，并在报告里写清改了哪些文件及理由。';
+
+/** 交付未填时的默认句（同上）。 */
+const CONTRACT_DELIVERY_UNSPECIFIED =
+  '派单方未指定交付条件 —— 完成改动并跑得通的验证，跑不了的验证如实写明卡在哪。';
+
+/**
+ * 合同式派单的输入（@since task_1796739400801_15）：派任务表单**单任务模式**的三栏
+ * （agent-panel.ts 的 `[data-role="contract-fields"]`）。goal 必填；location / delivery 选填 ——
+ * 未填时 buildContractTaskPrompt 用默认句如实告诉承接角色「派单方没指定」，不替派单方编一个
+ * 位置或交付条件。
+ */
+export interface ContractTaskInput {
+  /** 目标：要它做成什么（必填；trim 后为空 ⇒ buildContractTaskPrompt 返回空串）。 */
+  readonly goal: string;
+  /** 位置：在哪里做（仓库 / 目录 / 文件）。 */
+  readonly location: string;
+  /** 交付：怎么算做完、要交出什么。 */
+  readonly delivery: string;
+}
+
+/**
+ * 合同三栏 → 任务 prompt（纯函数，零 DOM）。输出固定三段：`# <goal>` / `## 位置` / `## 交付`
+ * —— 段名就是「位置」「交付」，承接角色的 worker 与副驾一眼读到合同。
+ * 三栏都先 trim；goal trim 后为空 ⇒ 返回空串（调用方据此不派发：空目标派不出去）。
+ * 长度上限仍由 core 守门（MAX_TASK_PROMPT_LEN）：三栏 maxlength 之和 10000 + 段名开销
+ * 远小于 20000，不重复判（与 buildTaskAssignCommand 同一取舍）。
+ */
+export function buildContractTaskPrompt(input: ContractTaskInput): string {
+  const goal = input.goal.trim();
+  if (goal.length === 0) return '';
+  const location = input.location.trim() || CONTRACT_LOCATION_UNSPECIFIED;
+  const delivery = input.delivery.trim() || CONTRACT_DELIVERY_UNSPECIFIED;
+  return `# ${goal}\n\n## 位置\n${location}\n\n## 交付\n${delivery}`;
+}
+
+/**
+ * 「上下文：开 / 关」按钮下方说明行的文案（@since task_1796739400801_15）。
+ * 写的是角色级上下文注入开关**真实的作用**（来源：src/app/services/stratix-context.ts 文件头
+ * 与三个调用方），不是泛泛的提示：
+ *   - 注入时机：对话**只在首发**附一次（src/app/services/chat-service.ts 与
+ *     agent-chat-service.ts 的 buildFirstPrompt 分支：续发只发原文），任务每次执行附一次
+ *     （src/app/services/task-service.ts）—— 不是每条消息都附；
+ *   - 内容与上限：角色档案 / 同场角色 / 近期任务 / 最近对话四节，总体积上限
+ *     STRATIX_CONTEXT_MAX_CHARS = 4000（含包裹标签）；
+ *   - 两级开关是「与」关系：全局开关（hud 设置屏 src/hud/screens/settings-screen.ts 写入）
+ *     或本角色开关任一关掉都不注入。
+ * why 4000 写字面量：常量在 app 层，hud 不许 import app（分层铁律）—— 两处各持一份并同步，
+ *   改 STRATIX_CONTEXT_MAX_CHARS 时同步改这句（与上方 TASK_STATUS_LABELS 同一取舍）。
+ * 措辞面向不懂内部术语的使用者（不出现「注入 / 快照 / provider」）。
+ */
+export const CONTEXT_NOTE_ON =
+  '对话开头或每次派任务时，自动附一次战场现状（它的档案、同场角色、近期任务、最近话题，合计最多 4000 字）。设置里的全局开关关掉时不附。';
+
+/** 关：本角色不附战场现状，只发用户写的内容。 */
+export const CONTEXT_NOTE_OFF = '只发你写的内容，不附战场现状（省额度）。';
+
 /**
  * 提示词直发 → task.assign 命令（@since v3.11，task_155）—— **一条提示词 = 一条任务**。
  *

@@ -34,6 +34,11 @@
  *   承接人卡片的重画走自己的判重签名（覆盖全体角色的忙闲，比面板签名宽 —— 面板签名只看
  *   选中单位，别的角色排队变化也该实时反映在卡片上）。提交时手动选择 > 自动推荐解析 >
  *   表单角色（038 行为兜底），指定承接人经 targetCharacterId 落 core 校验直达目标队列。
+ * @since task_1796739400801_15（mission_34 S2）：单任务模式改**合同式派单**（目标 / 位置 / 交付
+ *   三栏，`[data-role="contract-fields"]`；prompt 由 agent-catalog.ts 的 buildContractTaskPrompt 拼成
+ *   固定三段）；`data-role="task-input"` 只留给流水线模式当议题源文本，两套输入的显隐收口在
+ *   syncFormInputVisibility。详情区「上下文：开 / 关」按钮下方加一行人话说明
+ *   （CONTEXT_NOTE_ON / CONTEXT_NOTE_OFF，agent-catalog.ts）；编组行「取消选择」加悬停说明。
  */
 
 import { MAX_TASK_PROMPT_LEN, type AgentKind, type CharacterView, type HudCommand, type WorldState } from '../../core/types';
@@ -54,11 +59,14 @@ import type {
 import {
   agentPanelSignature,
   buildAgentCommand,
+  buildContractTaskPrompt,
   buildTaskApproveCommand,
   buildTaskAssignCommand,
   buildTaskCancelCommand,
   buildTaskRejectCommand,
   CAPABILITIES_UNEVALUATED_TEXT,
+  CONTEXT_NOTE_OFF,
+  CONTEXT_NOTE_ON,
   resolveAgentPanel,
 } from './agent-catalog';
 // 流水线模式（task_051）：目录纯函数 + 实时 feed 注入口。hud 不 import world/app ——
@@ -353,7 +361,7 @@ export function defineAgentPanel(): typeof HTMLElement {
           }
           .row-main:hover { color: var(--srf-accent-hover); background: var(--srf-panel); }
           .row-main:active { color: var(--srf-accent); }
-          .row-main:focus-visible, button.action:focus-visible, .assignee:focus-visible, .mode-toggle:focus-visible, .preset:focus-visible, .task-input:focus-visible, .station-input:focus-visible, .station-select:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          .row-main:focus-visible, button.action:focus-visible, .assignee:focus-visible, .mode-toggle:focus-visible, .preset:focus-visible, .contract-input:focus-visible, .task-input:focus-visible, .station-input:focus-visible, .station-select:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
           .row-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           button.action, .mode-toggle, .preset, .assignee {
             background: var(--srf-panel);
@@ -444,7 +452,7 @@ export function defineAgentPanel(): typeof HTMLElement {
           .assignee-reason, .preset-desc { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           .queue-hint { color: var(--srf-warn); font-size: var(--srf-font-size-sm); }
           .queue-hint[hidden] { display: none; }
-          .task-input, .station-input, .station-select {
+          .task-input, .contract-input, .station-input, .station-select {
             box-sizing: border-box;
             padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
             background: var(--srf-panel);
@@ -458,8 +466,16 @@ export function defineAgentPanel(): typeof HTMLElement {
           }
           .task-input, .station-input { width: 100%; resize: vertical; }
           .task-input { min-height: 3em; }
-          .task-input:hover, .station-input:hover, .station-select:hover { border-color: var(--srf-border-strong); }
-          .task-input:disabled, .station-input:disabled, .station-select:disabled { color: var(--srf-text-disabled); cursor: not-allowed; opacity: 0.6; }
+          /* 合同三栏（单任务模式）：皮肤复用 .task-input 同一组 --srf-* 变量；min-width: 0 防窄栏横向溢出。 */
+          .contract-fields { display: grid; gap: var(--srf-spacing-sm); min-width: 0; }
+          .contract-fields[hidden] { display: none; }
+          .contract-field { display: grid; gap: var(--srf-spacing-xxs); min-width: 0; }
+          .contract-label { min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); }
+          .contract-tag { margin-left: var(--srf-spacing-xs); color: var(--srf-text-muted); font-weight: 400; }
+          .contract-input { display: block; width: 100%; min-width: 0; resize: vertical; }
+          .context-note { margin: 0; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: var(--srf-line-height); overflow-wrap: anywhere; }
+          .task-input:hover, .contract-input:hover, .station-input:hover, .station-select:hover { border-color: var(--srf-border-strong); }
+          .task-input:disabled, .contract-input:disabled, .station-input:disabled, .station-select:disabled { color: var(--srf-text-disabled); cursor: not-allowed; opacity: 0.6; }
           .form-modes { display: flex; gap: var(--srf-spacing-xs); }
           .mode-toggle { flex: 1; color: var(--srf-text-muted); padding: var(--srf-spacing-xs) 0; }
           .mode-toggle[data-active="true"] { border-color: var(--srf-accent); color: var(--srf-text); }
@@ -505,6 +521,23 @@ export function defineAgentPanel(): typeof HTMLElement {
               <button type="button" class="mode-toggle" data-action="form-mode-single">单任务</button>
               <button type="button" class="mode-toggle" data-action="form-mode-pipeline">流水线</button>
             </div>
+            <!-- 合同式派单（单任务模式）：目标 / 位置 / 交付三栏，挂在外壳里所以草稿不丢；
+                 prompt 由 agent-catalog.ts 的 buildContractTaskPrompt 拼成固定三段。
+                 与下方 task-input（流水线模式的议题源文本）显隐互斥，收口在 syncFormInputVisibility。 -->
+            <div class="contract-fields" data-role="contract-fields">
+              <label class="contract-field">
+                <span class="contract-label">目标<span class="contract-tag">必填</span></span>
+                <textarea class="contract-input" data-role="task-goal" rows="2" maxlength="4000" placeholder="要它做成什么？一句话写清结果"></textarea>
+              </label>
+              <label class="contract-field">
+                <span class="contract-label">位置<span class="contract-tag">选填</span></span>
+                <textarea class="contract-input" data-role="task-location" rows="1" maxlength="2000" placeholder="在哪里做：仓库 / 目录 / 文件"></textarea>
+              </label>
+              <label class="contract-field">
+                <span class="contract-label">交付<span class="contract-tag">选填</span></span>
+                <textarea class="contract-input" data-role="task-delivery" rows="2" maxlength="4000" placeholder="怎么算做完：要交出什么"></textarea>
+              </label>
+            </div>
             <div class="assignee-list" data-role="assignee-list"></div>
             <div class="queue-hint" data-role="queue-hint" hidden></div>
             <div class="pipeline-presets" data-role="pipeline-presets" hidden></div>
@@ -520,6 +553,7 @@ export function defineAgentPanel(): typeof HTMLElement {
               rows="3"
               maxlength="${MAX_TASK_PROMPT_LEN}"
               placeholder="要它做什么？一段话描述（Ctrl+Enter 派发）"
+              hidden
             ></textarea>
             <div class="task-form-actions">
               <button type="button" class="action" data-action="task-submit">派发</button>
@@ -635,14 +669,18 @@ export function defineAgentPanel(): typeof HTMLElement {
         });
 
         // Ctrl/Cmd + Enter 在 textarea 里直接派发（表单快捷提交，不占用全局键盘）。Shift+Enter 留给换行。
-        const input = root.querySelector('[data-role="task-input"]');
-        input?.addEventListener('keydown', (ev: Event) => {
+        const submitOnModifierEnter = (ev: Event): void => {
           const key = (ev as KeyboardEvent).key;
           const withModifier = (ev as KeyboardEvent).ctrlKey || (ev as KeyboardEvent).metaKey;
           if (withModifier && key === 'Enter') {
             ev.preventDefault();
             this.submitTaskForm();
           }
+        };
+        root.querySelector('[data-role="task-input"]')?.addEventListener('keydown', submitOnModifierEnter);
+        // 合同三栏（单任务模式）的三个 textarea：同一快捷键、同一条提交路径。
+        root.querySelectorAll('[data-role="contract-fields"] textarea').forEach((field) => {
+          field.addEventListener('keydown', submitOnModifierEnter);
         });
 
         // 表单内容一变，「派发」能不能点就得跟着变（@since v3.9，task_148）。
@@ -668,9 +706,11 @@ export function defineAgentPanel(): typeof HTMLElement {
       const form = root?.querySelector('[data-role="task-form"]') as HTMLElement | null;
       const name = root?.querySelector('[data-role="task-form-name"]') as HTMLElement | null;
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      if (!form || !input) return;
+      const goal = root?.querySelector('[data-role="task-goal"]') as HTMLTextAreaElement | null;
+      if (!form || !input || !goal) return;
       if (name) name.textContent = detail.name;
       input.value = '';
+      this.clearContractFields();
       form.hidden = false;
       // 模式回缺省（task_051）：上次表单的模式/预设选择不跨表单存活（每次派发都是新决策）。
       this.setFormMode('single');
@@ -686,7 +726,18 @@ export function defineAgentPanel(): typeof HTMLElement {
       // 打开时刷新即可，不做实时订阅 —— 回来后清签名重画一次，成功率/预计随之更新）。
       this.renderAssignees();
       this.refreshTaskStats();
-      input.focus();
+      // 焦点落在合同第一栏「目标」：开表单即单任务模式，必填项就是它（task-input 此时隐藏）。
+      goal.focus();
+    }
+
+    /** 合同三栏的 textarea（agent-panel.ts 外壳里 `[data-role="contract-fields"]` 下的全部 textarea）。 */
+    private contractFields(): HTMLTextAreaElement[] {
+      return Array.from(this.shadowRoot?.querySelectorAll<HTMLTextAreaElement>('[data-role="contract-fields"] textarea') ?? []);
+    }
+
+    /** 清空合同三栏的草稿（与 task-input 的清理同口径：草稿只是本地瞬时态，不是任务真相）。 */
+    private clearContractFields(): void {
+      for (const field of this.contractFields()) field.value = '';
     }
 
     /**
@@ -718,12 +769,14 @@ export function defineAgentPanel(): typeof HTMLElement {
     private resolveSubmitState(): { readonly enabled: boolean; readonly reason: string } {
       const root = this.shadowRoot;
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      const issue = (input?.value ?? '').trim();
       if (this._formMode !== 'pipeline') {
-        return issue.length === 0
-          ? { enabled: false, reason: '先写一句要它做什么（空指令派不出去）' }
+        // 单任务 = 合同式派单：只看「目标」是否为空（位置 / 交付选填，未填由 buildContractTaskPrompt 补默认句）。
+        const goal = (root?.querySelector<HTMLTextAreaElement>('[data-role="task-goal"]')?.value ?? '').trim();
+        return goal.length === 0
+          ? { enabled: false, reason: '先写目标：要它做成什么（空目标派不出去）' }
           : { enabled: true, reason: '' };
       }
+      const issue = (input?.value ?? '').trim();
       if (issue.length === 0) return { enabled: false, reason: '先写清楚这次要解决的议题（流水线议题不能为空）' };
       if (this._formPresetId !== 'custom') return { enabled: true, reason: '' };
       const stations = Array.from(root?.querySelectorAll('[data-role="pipeline-station-character"]') ?? []);
@@ -743,13 +796,25 @@ export function defineAgentPanel(): typeof HTMLElement {
     private submitTaskForm(): void {
       const characterId = this._formCharacterId;
       if (!characterId || !this._adapter) return;
-      const input = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const issueInput = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const valueOf = (role: string): string =>
+        (this.shadowRoot?.querySelector<HTMLTextAreaElement>(`[data-role="${role}"]`)?.value ?? '');
+      // prompt 按模式取源：单任务 = 合同三栏拼成的固定三段（buildContractTaskPrompt，空目标返回空串
+      // ⇒ 下面的空指令分支不发）；流水线 = task-input 的值 —— task-input 上的 Ctrl+Enter 在两种模式下
+      // 都走本方法（038 起的行为，流水线模式不变）。
+      const prompt = this._formMode === 'pipeline'
+        ? (issueInput?.value ?? '')
+        : buildContractTaskPrompt({
+            goal: valueOf('task-goal'),
+            location: valueOf('task-location'),
+            delivery: valueOf('task-delivery'),
+          });
       // 承接人解析（task_050）：手动选择优先；自动 = 推荐排序第一位；两者都拿不到（无状态/
       // 无候选）退回表单角色（038 行为）。提交时重算而非复用上一次渲染的列表 ——
       // 签名闸可能刚拦掉一次广播，用旧排序会派给「上一帧的推荐人」。
       const assignees = recommendAssignees(this._state, this._taskStats);
       const target = this._formTarget ?? resolveAutoTarget(assignees, null) ?? characterId;
-      const command = buildTaskAssignCommand(characterId, input?.value ?? '', target);
+      const command = buildTaskAssignCommand(characterId, prompt, target);
       if (!command) return; // 空指令不发（表单保持开着，用户接着写）
       this._adapter.dispatch(command);
       this.closeTaskForm();
@@ -767,22 +832,44 @@ export function defineAgentPanel(): typeof HTMLElement {
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
       if (form) form.hidden = true;
       if (input) input.value = '';
+      // 合同三栏一并清掉：派发 / 取消后草稿即清空（不造第二份任务状态，重派走队列列表的 prompt 全文）。
+      this.clearContractFields();
     }
 
     // —— 流水线模式（task_051）：模式切换 / 控件显隐 / 提交 ——
+
+    /**
+     * 两套输入的显隐互斥，只由 _formMode 决定（单任务 = 合同三栏；流水线 = task-input，它是议题、
+     * `{{task}}` 的源文本）。独立成一个方法是因为 setFormMode 的早退分支也要收口：
+     * closeTaskForm 把模式直接复位成 single 而不经过 setFormMode，再次开表单时走的就是早退分支。
+     */
+    private syncFormInputVisibility(): void {
+      const root = this.shadowRoot;
+      const pipelineMode = this._formMode === 'pipeline';
+      const issue = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const contract = root?.querySelector('[data-role="contract-fields"]') as HTMLElement | null;
+      if (issue) {
+        // 模式切换时议题语义不变（{{task}} 的源文本），textarea 草稿保留。
+        issue.placeholder = pipelineMode ? '流水线议题：一段话描述要解决的问题（{{task}} 的源文本）' : '要它做什么？一段话描述（Ctrl+Enter 派发）';
+        issue.hidden = !pipelineMode;
+      }
+      if (contract) contract.hidden = pipelineMode;
+    }
 
     /**
      * 模式切换：单任务（038 的承接人列表）↔ 流水线（预设 + 自定义两站）。控件显隐互斥
      * 收口在这里，两套控件都常驻外壳（不随 body 重建 —— 草稿与选择不被广播冲掉）。
      */
     private setFormMode(mode: 'single' | 'pipeline'): void {
-      if (this._formMode === mode && mode === 'single') return;
+      // 早退分支（上一轮已是单任务）也要收口显隐：closeTaskForm 把模式直接复位成 single 而不经过这里。
+      if (this._formMode === mode && mode === 'single') {
+        this.syncFormInputVisibility();
+        return;
+      }
       this._formMode = mode;
       if (mode === 'single') this._formPresetId = null;
       if (mode === 'pipeline' && !this._formPresetId) this._formPresetId = PIPELINE_PRESETS[0]?.id ?? null;
-      // 模式切换时议题语义不变（{{task}} 的源文本），textarea 草稿保留。
-      const input = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      if (input) input.placeholder = mode === 'pipeline' ? '流水线议题：一段话描述要解决的问题（{{task}} 的源文本）' : '要它做什么？一段话描述（Ctrl+Enter 派发）';
+      this.syncFormInputVisibility();
       this.renderPipelineFormSections();
       this.syncSubmitState();
     }
@@ -1061,6 +1148,10 @@ export function defineAgentPanel(): typeof HTMLElement {
       const contextToggle = detail.growth
         ? `<button type="button" class="action" data-action="context-toggle" data-character="${escapeHtml(detail.growth.characterId)}" data-enabled="${detail.growth.contextEnabled ? '1' : '0'}">上下文：${detail.growth.contextEnabled ? '开' : '关'}</button>`
         : '';
+      // 说明行（task_1796739400801_15）：与开关钮同一条件渲染，文字随当前开关态（文案是常量，不含用户输入）。
+      const contextNote = detail.growth
+        ? `<p class="context-note" data-role="context-note">${detail.growth.contextEnabled ? CONTEXT_NOTE_ON : CONTEXT_NOTE_OFF}</p>`
+        : '';
 
       return `
         <div class="detail" data-role="detail" data-unit="${escapeHtml(detail.id)}" data-online="${detail.online ? 'true' : 'false'}">
@@ -1083,6 +1174,7 @@ export function defineAgentPanel(): typeof HTMLElement {
             ${contextToggle}
             <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(detail.id)}">取消选择</button>
           </div>
+          ${contextNote}
         </div>
       `;
     }
@@ -1179,7 +1271,7 @@ export function defineAgentPanel(): typeof HTMLElement {
             ${mission}
           </button>
           <button type="button" class="action" data-action="focus" data-unit="${escapeHtml(row.id)}">聚焦</button>
-          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}">取消选择</button>
+          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}" title="从当前选择里去掉这个单位">取消选择</button>
         </div>
       `;
     }

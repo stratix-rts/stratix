@@ -18,7 +18,7 @@ import {
   type AgentPanelDeps,
   type StratAgentPanelElement,
 } from '../panels/agent-panel';
-import { CAPABILITIES_UNEVALUATED_TEXT } from '../panels/agent-catalog';
+import { CAPABILITIES_UNEVALUATED_TEXT, buildContractTaskPrompt, CONTEXT_NOTE_OFF, CONTEXT_NOTE_ON } from '../panels/agent-catalog';
 import { createMainScreen } from '../screens/main-screen';
 
 const UNITS: UnitView[] = [
@@ -96,6 +96,10 @@ function mountPanel(
   };
 }
 
+/** 合同式派单（task_1796739400801_15）：只填目标时的 prompt（位置 / 交付走默认句）。 */
+const contractPrompt = (goal: string): string =>
+  buildContractTaskPrompt({ goal, location: '', delivery: '' });
+
 /** 进 shadow DOM 点真实按钮：走组件自己的事件链，不直接调方法。 */
 function clickAction(panel: StratAgentPanelElement, action: string, unitId: string): void {
   const btn = panel.shadowRoot?.querySelector<HTMLButtonElement>(
@@ -123,8 +127,8 @@ function clickFormAction(panel: StratAgentPanelElement, action: string): void {
  *   命令端口收不到命令。口径与 chat-drawer 测试的 typeDraft 一致。
  */
 function typeIssue(panel: StratAgentPanelElement, value: string): void {
-  const input = panel.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-role="task-input"]');
-  if (!input) throw new Error('议题输入框未渲染');
+  const input = panel.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-role="task-goal"]');
+  if (!input) throw new Error('目标输入框未渲染');
   input.value = value;
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -370,6 +374,25 @@ describe('交互：一切经注入的 adapter 变成 HudCommand', () => {
     expect(panel.shadowRoot?.innerHTML).not.toContain('移出选择');
   });
 
+  test('编组行的「取消选择」带悬停说明；详情区的「取消选择」不带（single 模式下它就是清空选择）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(selected('u-neo', 'u-trinity'));
+    const rowRemove = panel.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[data-action="remove"][data-unit="u-neo"]'
+    );
+    expect(rowRemove?.textContent).toBe('取消选择');
+    expect(rowRemove?.getAttribute('title')).toBe('从当前选择里去掉这个单位');
+
+    harness.emit(selected('u-neo'));
+    const detailRemove = panel.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[data-action="remove"][data-unit="u-neo"]'
+    );
+    expect(detailRemove?.textContent).toBe('取消选择');
+    expect(detailRemove?.getAttribute('title')).toBeNull();
+  });
+
   test('空态下点不到任何命令（没有按钮可点，也就没有命令）', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
@@ -508,8 +531,23 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
   const formOf = (panel: StratAgentPanelElement): HTMLElement | null =>
     panel.shadowRoot?.querySelector('[data-role="task-form"]') ?? null;
 
-  const inputOf = (panel: StratAgentPanelElement): HTMLTextAreaElement | null =>
-    panel.shadowRoot?.querySelector('[data-role="task-input"]') ?? null;
+  /** 合同第一栏「目标」（单任务模式的必填输入；038 的文本框 task-input 现在只留给流水线模式）。 */
+  const goalOf = (panel: StratAgentPanelElement): HTMLTextAreaElement | null =>
+    panel.shadowRoot?.querySelector('[data-role="task-goal"]') ?? null;
+
+  /** 往合同某一栏（data-role）写内容：赋值并派发 input 事件（同 typeIssue 的口径）。 */
+  const typeContract = (panel: StratAgentPanelElement, role: string, value: string): void => {
+    const field = panel.shadowRoot?.querySelector<HTMLTextAreaElement>(`[data-role="${role}"]`);
+    if (!field) throw new Error(`合同输入框未渲染: ${role}`);
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  /** 合同三栏的当前值，按 目标 / 位置 / 交付 的顺序。 */
+  const contractValues = (panel: StratAgentPanelElement): (string | undefined)[] =>
+    ['task-goal', 'task-location', 'task-delivery'].map(
+      (role) => panel.shadowRoot?.querySelector<HTMLTextAreaElement>(`[data-role="${role}"]`)?.value
+    );
 
   test('有角色的单位渲染「派任务」按钮；没角色的单位不渲染（也没有队列行）', () => {
     const { panel, harness } = mountPanel();
@@ -531,7 +569,7 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
     clickAction(panel, 'task-open', 'u-neo');
 
     const form = formOf(panel);
-    const input = inputOf(panel);
+    const input = goalOf(panel);
     expect(form?.hidden).toBe(false);
     expect(input).not.toBeNull();
     // shadow DOM 焦点重定向：文档层 activeElement 是宿主，真正持焦的是 shadowRoot 里的 textarea
@@ -540,13 +578,29 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     input!.value = '  写一份周报并同步到知识库  ';
     input!.dispatchEvent(new Event('input', { bubbles: true }));
+    typeContract(panel, 'task-location', '  知识库仓库 / docs/weekly  ');
+    typeContract(panel, 'task-delivery', '周报落库并回链接');
     clickFormAction(panel, 'task-submit');
 
+    // 合同式派单（task_1796739400801_15）：prompt = buildContractTaskPrompt 的固定三段，三栏都裁掉首尾空白
     expect(harness.commands).toEqual([
-      { type: 'task.assign', characterId: 'c-neo', prompt: '写一份周报并同步到知识库' },
+      {
+        type: 'task.assign',
+        characterId: 'c-neo',
+        prompt: buildContractTaskPrompt({
+          goal: '写一份周报并同步到知识库',
+          location: '知识库仓库 / docs/weekly',
+          delivery: '周报落库并回链接',
+        }),
+      },
     ]);
+    // 三段的字面形状另钉一条（不拿被测函数自证）：首段「# 目标」，其后「## 位置」「## 交付」
+    expect((harness.commands[0] as { prompt: string }).prompt).toBe(
+      '# 写一份周报并同步到知识库\n\n## 位置\n知识库仓库 / docs/weekly\n\n## 交付\n周报落库并回链接'
+    );
     expect(formOf(panel)?.hidden).toBe(true);
-    expect(inputOf(panel)?.value).toBe('');
+    expect(goalOf(panel)?.value).toBe('');
+    expect(contractValues(panel)).toEqual(['', '', '']);
   });
 
   test('取消 → 不发命令，表单关闭且草稿清空', () => {
@@ -555,12 +609,16 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     harness.emit(selected('u-neo'));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOf(panel)!.value = '写到一半的草稿';
+    goalOf(panel)!.value = '写到一半的草稿';
+    typeContract(panel, 'task-location', 'src/hud');
+    typeContract(panel, 'task-delivery', '写到一半的交付');
     clickFormAction(panel, 'task-cancel');
 
     expect(harness.commands).toEqual([]);
     expect(formOf(panel)?.hidden).toBe(true);
-    expect(inputOf(panel)?.value).toBe('');
+    expect(goalOf(panel)?.value).toBe('');
+    // 合同三栏一并清空（草稿只是表单瞬时态，不造第二份任务状态）
+    expect(contractValues(panel)).toEqual(['', '', '']);
   });
 
   test('空指令提交 → 不发命令，表单保持开着（用户接着写）', () => {
@@ -569,8 +627,8 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     harness.emit(selected('u-neo'));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOf(panel)!.value = '   ';
-    inputOf(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
+    goalOf(panel)!.value = '   ';
+    goalOf(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
     clickFormAction(panel, 'task-submit');
 
     expect(harness.commands).toEqual([]);
@@ -583,7 +641,7 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     harness.emit(selected('u-neo'));
     clickAction(panel, 'task-open', 'u-neo');
-    const input = inputOf(panel)!;
+    const input = goalOf(panel)!;
     input.value = '快捷键派发';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(
@@ -591,9 +649,68 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
     );
 
     expect(harness.commands).toEqual([
-      { type: 'task.assign', characterId: 'c-neo', prompt: '快捷键派发' },
+      { type: 'task.assign', characterId: 'c-neo', prompt: contractPrompt('快捷键派发') },
     ]);
     expect(formOf(panel)?.hidden).toBe(true);
+  });
+
+  test('三个合同输入框里 Ctrl+Enter 都直接派发（在位置 / 交付栏里按也走单任务提交）', () => {
+    const roles = ['task-goal', 'task-location', 'task-delivery'];
+    for (const role of roles) {
+      const { panel, harness } = mountPanel();
+      mounted.push(harness.unmount);
+
+      harness.emit(selected('u-neo'));
+      clickAction(panel, 'task-open', 'u-neo');
+      typeContract(panel, 'task-goal', '补回归用例');
+      typeContract(panel, 'task-location', 'src/hud');
+      const field = panel.shadowRoot?.querySelector<HTMLTextAreaElement>(`[data-role="${role}"]`);
+      if (!field) throw new Error(`合同输入框未渲染: ${role}`);
+      // 目标栏按 Cmd+Enter（metaKey），另外两栏按 Ctrl+Enter：两种修饰键都认
+      field.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: role !== 'task-goal',
+          metaKey: role === 'task-goal',
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+
+      expect(harness.commands).toEqual([
+        {
+          type: 'task.assign',
+          characterId: 'c-neo',
+          prompt: buildContractTaskPrompt({ goal: '补回归用例', location: 'src/hud', delivery: '' }),
+        },
+      ]);
+      expect(formOf(panel)?.hidden).toBe(true);
+    }
+  });
+
+  test('单任务模式的派发可用态只看「目标」：空目标禁用并写明缺什么，只写位置 / 交付仍派不出去', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(selected('u-neo'));
+    clickAction(panel, 'task-open', 'u-neo');
+    const submit = panel.shadowRoot?.querySelector<HTMLButtonElement>('button[data-action="task-submit"]');
+    expect(submit?.disabled).toBe(true);
+    expect(submit?.getAttribute('title')).toContain('先写目标：要它做成什么');
+
+    typeContract(panel, 'task-location', 'src/hud');
+    typeContract(panel, 'task-delivery', '测试全绿');
+    expect(submit?.disabled).toBe(true);
+
+    typeContract(panel, 'task-goal', '   ');
+    expect(submit?.disabled).toBe(true);
+    clickFormAction(panel, 'task-submit');
+    expect(harness.commands).toEqual([]);
+    expect(formOf(panel)?.hidden).toBe(false);
+
+    typeContract(panel, 'task-goal', '补一条回归用例');
+    expect(submit?.disabled).toBe(false);
+    expect(submit?.getAttribute('title')).toBeNull();
   });
 
   test('切换单位/清空选择 → 表单自动收起（表单不跨单位存活）', () => {
@@ -602,11 +719,11 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     harness.emit(selected('u-neo'));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOf(panel)!.value = '半截草稿';
+    goalOf(panel)!.value = '半截草稿';
 
     harness.emit(selected('u-neo', 'u-trinity')); // 切到编组 → 目标单位不再是单选详情
     expect(formOf(panel)?.hidden).toBe(true);
-    expect(inputOf(panel)?.value).toBe('');
+    expect(goalOf(panel)?.value).toBe('');
     expect(harness.commands).toEqual([]);
   });
 
@@ -616,16 +733,16 @@ describe('派任务表单：提交 → 命令端口，取消 → 清理', () => 
 
     harness.emit(selectedWithTasks([taskOf('t1', 'running', '正在跑')]));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOf(panel)!.value = '打了一半';
+    goalOf(panel)!.value = '打了一半';
 
     // 一次真实的状态广播（未选中单位有变化 → 签名不变；即便签名变了，表单也不重建）
     harness.emit(selectedWithTasks([taskOf('t1', 'running', '正在跑')]));
-    expect(inputOf(panel)?.value).toBe('打了一半');
+    expect(goalOf(panel)?.value).toBe('打了一半');
     expect(formOf(panel)?.hidden).toBe(false);
 
     // 队列读数变了 → body 重画，但 textarea 是外壳节点，草稿仍在
     harness.emit(selectedWithTasks([taskOf('t1', 'running', '正在跑'), taskOf('t2', 'queued', '新排的')]));
-    expect(inputOf(panel)?.value).toBe('打了一半');
+    expect(goalOf(panel)?.value).toBe('打了一半');
     expect(text(panel, 'task-queue')).toContain('+1');
   });
 });
@@ -970,12 +1087,12 @@ describe('派发智能推荐：「交给谁」选择器（task_050）', () => {
 
     harness.emit(boundState([runningOn('c-neo')]));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOfPanel(panel)!.value = '侦察北门';
-    inputOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
+    goalOfPanel(panel)!.value = '侦察北门';
+    goalOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
 
     clickFormAction(panel, 'task-submit');
     expect(harness.commands).toEqual([
-      { type: 'task.assign', characterId: 'c-neo', prompt: '侦察北门', targetCharacterId: 'c-trin' },
+      { type: 'task.assign', characterId: 'c-neo', prompt: contractPrompt('侦察北门'), targetCharacterId: 'c-trin' },
     ]);
   });
 
@@ -992,11 +1109,11 @@ describe('派发智能推荐：「交给谁」选择器（task_050）', () => {
     expect(cards[0]?.classList.contains('selected')).toBe(false);
     expect(cards[2]?.classList.contains('selected')).toBe(true);
 
-    inputOfPanel(panel)!.value = '手动派给 Neo';
-    inputOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
+    goalOfPanel(panel)!.value = '手动派给 Neo';
+    goalOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
     clickFormAction(panel, 'task-submit');
     // 指定 = 表单角色 → 载荷最小化（不带 targetCharacterId，缺省即本人）
-    expect(harness.commands).toEqual([{ type: 'task.assign', characterId: 'c-neo', prompt: '手动派给 Neo' }]);
+    expect(harness.commands).toEqual([{ type: 'task.assign', characterId: 'c-neo', prompt: contractPrompt('手动派给 Neo') }]);
 
     // 再开一次：手动选择不跨表单存活（自动回缺省）
     clickAction(panel, 'task-open', 'u-neo');
@@ -1055,7 +1172,7 @@ describe('派发智能推荐：「交给谁」选择器（task_050）', () => {
 
     harness.emit(boundState([]));
     clickAction(panel, 'task-open', 'u-neo');
-    inputOfPanel(panel)!.value = '打了一半';
+    goalOfPanel(panel)!.value = '打了一半';
 
     // 统计未到达：无成功率段（中性降级不编数）
     expect(assigneeCards(panel)![1]?.querySelector('.assignee-reason')?.textContent).not.toContain('成功率');
@@ -1065,7 +1182,7 @@ describe('派发智能推荐：「交给谁」选择器（task_050）', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(assigneeCards(panel)![1]?.querySelector('.assignee-reason')?.textContent).toContain('成功率 86%');
-    expect(inputOfPanel(panel)?.value).toBe('打了一半');
+    expect(goalOfPanel(panel)?.value).toBe('打了一半');
   });
 
   test('忙闲实时：表单开着，别的角色任务变化 → 卡片读数跟上（不依赖选中单位的签名）', () => {
@@ -1096,16 +1213,16 @@ describe('派发智能推荐：「交给谁」选择器（task_050）', () => {
     clickAction(panel, 'task-open', 'u-neo');
     expect(panel.shadowRoot?.querySelector('[data-role="assignee-list"]')?.textContent).toContain('暂无已绑定');
 
-    inputOfPanel(panel)!.value = '老路径';
-    inputOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
+    goalOfPanel(panel)!.value = '老路径';
+    goalOfPanel(panel)!.dispatchEvent(new Event('input', { bubbles: true }));
     clickFormAction(panel, 'task-submit');
-    expect(harness.commands).toEqual([{ type: 'task.assign', characterId: 'c-neo', prompt: '老路径' }]);
+    expect(harness.commands).toEqual([{ type: 'task.assign', characterId: 'c-neo', prompt: contractPrompt('老路径') }]);
   });
 });
 
-/** 测试内小工具：textarea（与本文件上方 describe 的 inputOf 同款，命名避开冲突）。 */
-function inputOfPanel(panel: StratAgentPanelElement): HTMLTextAreaElement | null {
-  return panel.shadowRoot?.querySelector('[data-role="task-input"]') ?? null;
+/** 测试内小工具：合同第一栏「目标」textarea（与本文件上方 describe 的 goalOf 同款，命名避开冲突）。 */
+function goalOfPanel(panel: StratAgentPanelElement): HTMLTextAreaElement | null {
+  return panel.shadowRoot?.querySelector('[data-role="task-goal"]') ?? null;
 }
 
 // ============================================================================
@@ -1125,22 +1242,29 @@ describe('上下文注入开关（task_053）', () => {
   const contextToggleOf = (panel: StratAgentPanelElement): HTMLButtonElement | null =>
     panel.shadowRoot?.querySelector<HTMLButtonElement>('button[data-action="context-toggle"]') ?? null;
 
-  test('关联角色的单位渲染开关钮（读数随广播：开 → 关）；无角色单位不渲染', () => {
+  /** 开关钮下方的说明行（task_1796739400801_15）。 */
+  const contextNoteOf = (panel: StratAgentPanelElement): HTMLElement | null =>
+    panel.shadowRoot?.querySelector<HTMLElement>('[data-role="context-note"]') ?? null;
+
+  test('关联角色的单位渲染开关钮（读数随广播：开 → 关）与说明行；无角色单位两者都不渲染', () => {
     const { panel, harness } = mountPanel();
     mounted.push(harness.unmount);
 
     harness.emit(selected('u-neo'));
     expect(contextToggleOf(panel)).not.toBeNull();
     expect(contextToggleOf(panel)?.textContent).toContain('上下文：开');
+    expect(contextNoteOf(panel)?.textContent).toBe(CONTEXT_NOTE_ON);
 
-    // 广播关掉的真相 → 签名含 contextEnabled → 按钮读数跟着走（本地不存第二份）
+    // 广播关掉的真相 → 签名含 contextEnabled → 按钮读数与说明行跟着走（本地不存第二份）
     const offState = selected('u-neo');
     offState.characters = [{ ...(offState.characters[0] as NonNullable<WorldState['characters'][number]>), contextEnabled: false }];
     harness.emit(offState);
     expect(contextToggleOf(panel)?.textContent).toContain('上下文：关');
+    expect(contextNoteOf(panel)?.textContent).toBe(CONTEXT_NOTE_OFF);
 
     harness.emit(selected('u-trinity')); // 无 characterId → 无开关位
     expect(contextToggleOf(panel)).toBeNull();
+    expect(contextNoteOf(panel)).toBeNull();
   });
 
   test('点击 → character.contextEnabled.update 取反派发（enabled = 目标值）', () => {
@@ -1157,6 +1281,7 @@ describe('上下文注入开关（task_053）', () => {
     const offState = selected('u-neo');
     offState.characters = [{ ...(offState.characters[0] as NonNullable<WorldState['characters'][number]>), contextEnabled: false }];
     harness.emit(offState);
+    expect(contextNoteOf(panel)?.textContent).toBe(CONTEXT_NOTE_OFF);
     clickContextToggle(panel, 'c-neo');
     expect(harness.commands[1]).toEqual({
       type: 'character.contextEnabled.update',
