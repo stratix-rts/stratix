@@ -14,7 +14,13 @@ import { emitCommand } from '../../../core/bus';
 import { createMissionManager } from '../../../core/mission';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
-import { MAX_MISSIONS, type HudCommand, type WorldState } from '../../../core/types';
+import {
+  DEFAULT_INSTANCE_ID,
+  MAX_MISSIONS,
+  type HudCommand,
+  type MissionView,
+  type WorldState,
+} from '../../../core/types';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { McpToolError, type McpFailureEnvelope } from '../envelope';
 import { createDefaultMcpServer } from '../server';
@@ -492,6 +498,169 @@ describe('stratix_mission_create / stratix_mission_status', () => {
     expect(limited.missions?.total).toBe(2);
     expect(limited.missions?.truncated).toBe(true);
     expect(limited.missions?.items).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// 容量守门与 core 同一把尺子（照 task_277 在任务侧的修法）
+//
+// 真机事故（2026-12-08 20:59）：自动驾驶专用实例的世界态里有 100 条编组任务
+//   （done 22 / cancelled 10 / pending 66 / draft 1 / running 1），stratix_mission_create
+//   回 mission_capacity_exceeded「编组任务数已满（上限 100）」—— 但其中 32 条是**终态历史**，
+//   core 的 createMission 本来就会先腾位子（只丢终态历史）再建单（同一条 mission.create
+//   经 world-sync 命令面发给 core 就能建成）。
+//   ⇒ 是 MCP 工具的**前置守门**把终态历史也算进了容量，命令根本没发到 core。
+//
+// 本块断言的是**同一把尺子**：容量 = 在办编组任务数（终态历史不算数），
+//   且上限是**每副本**的（别的副本的编组任务不占本副本的位子）。
+//   「100 条全是在办任务 ⇒ 拒」的既有用例在上面那组
+//   （编组任务数已满 → mission_capacity_exceeded（可重试）），这里不重复。
+// ============================================================================
+
+describe('stratix_mission_create：容量守门与 core 同一把尺子（终态历史不算满）', () => {
+  let store: CoreStore;
+  let stopRuntime: (() => void) | undefined;
+  let dispatched: HudCommand[];
+
+  /** 另一个物理副本的 id（与本副本的 activeInstanceId 不同）。 */
+  const OTHER_INSTANCE = 'wsp_other';
+
+  /**
+   * 造一批**终态历史**编组任务（done / cancelled 交替 —— 真机事故里终态就是这两种）。
+   * 终态历史**不占位子**：它们只是世界态里的旧记录。
+   */
+  const settledMissions = (count: number, tag: string, instanceId?: string): MissionView[] =>
+    Array.from({ length: count }, (_, index): MissionView => ({
+      id: `mission_settled_${tag}_${index}`,
+      title: `已收尾 ${tag} ${index}`,
+      phase: index % 2 === 0 ? 'done' : 'cancelled',
+      unitIds: [],
+      createdAt: 1000 + index,
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /** 造一批**在办**编组任务（全是 running —— 真正占位子的那种，一条都腾不出来）。 */
+  const activeMissions = (count: number, tag: string, instanceId?: string): MissionView[] =>
+    Array.from({ length: count }, (_, index): MissionView => ({
+      id: `mission_active_${tag}_${index}`,
+      title: `在办 ${tag} ${index}`,
+      phase: 'running',
+      unitIds: [],
+      createdAt: 1000 + index,
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /**
+   * 起一份隔离的世界态：真 core 运行时 + 真总线（建单真的过一遍 core 状态机，不是打桩）。
+   * dispatch 侧包一层记录器，用来直接观测「守门放行之后到底派出了什么命令」。
+   *
+   * why 先停掉上一个运行时：core runtime 订阅的是**进程内全局总线** ——
+   *   两个 runtime 同时在跑时，一条命令会被两个 store 都接走（串台）。
+   *   本块自己管运行时，不借用上面那组的 beforeEach。
+   */
+  const bootWorld = (missions: MissionView[], activeInstanceId?: string): McpHost => {
+    stopRuntime?.();
+    store = makeStore({
+      missions,
+      ...(activeInstanceId ? { activeInstanceId } : {}),
+    });
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+    dispatched = [];
+    return createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+  };
+
+  const createCommands = (): HudCommand[] =>
+    dispatched.filter((command) => command.type === 'mission.create');
+
+  beforeEach(() => {
+    dispatched = [];
+  });
+
+  afterEach(() => {
+    stopRuntime?.();
+    stopRuntime = undefined;
+  });
+
+  it('事故复现：99 条终态历史（done / cancelled）+ 1 条 running ⇒ 不被前置守门拒，照常派发 mission.create', async () => {
+    // 与真机事故同形：世界态正好到上限，但绝大多数是终态历史。
+    const host = bootWorld(
+      [...settledMissions(MAX_MISSIONS - 1, 'old'), ...activeMissions(1, 'old')],
+      DEFAULT_INSTANCE_ID
+    );
+    expect(store.getState().missions).toHaveLength(MAX_MISSIONS);
+
+    // 旧守门在这里抛 mission_capacity_exceeded（全量 100 >= 100）；新口径下 core 会丢终态腾位 ⇒ 建成。
+    const data = await callCreate(host, { title: '终态历史不算满', units: ['unit_kimi'] });
+
+    expect(createCommands()).toHaveLength(1);
+    expect(createCommands()[0]).toMatchObject({ type: 'mission.create', title: '终态历史不算满' });
+    // core 真的先丢终态腾位：新任务建成并开工，在办的那条一条没丢，被丢掉的是终态历史。
+    expect(data.phase).toBe('running');
+    const after = store.getState().missions;
+    expect(after).toHaveLength(MAX_MISSIONS);
+    expect(after.find((mission) => mission.id === data.mission_id)).toMatchObject({
+      phase: 'running',
+      title: '终态历史不算满',
+    });
+    expect(after.some((mission) => mission.id === 'mission_active_old_0')).toBe(true);
+    expect(
+      after.filter((mission) => mission.phase === 'done' || mission.phase === 'cancelled')
+    ).toHaveLength(MAX_MISSIONS - 2);
+  });
+
+  it('真的满了仍拒：100 条全是在办任务 ⇒ mission_capacity_exceeded（可重试），文案说清「全是在办任务，腾不出位置」', async () => {
+    const host = bootWorld(activeMissions(MAX_MISSIONS, 'local'), DEFAULT_INSTANCE_ID);
+
+    const failure = await callCreate(host, { title: '真的满了', units: ['unit_kimi'] }).then(
+      () => {
+        throw new Error('应当抛错');
+      },
+      (error: unknown) => error as McpToolError
+    );
+
+    expect(failure.code).toBe('mission_capacity_exceeded');
+    expect(failure.retryable).toBe(true);
+    expect(failure.message).toBe(`编组任务数已满（上限 ${MAX_MISSIONS}），全是在办任务，腾不出位置`);
+    expect(failure.hint).toBe('等在办编组任务收尾后重试');
+    // 零副作用：命令一条都没派出去，名册原封不动。
+    expect(createCommands()).toHaveLength(0);
+    expect(store.getState().missions).toHaveLength(MAX_MISSIONS);
+  });
+
+  it('副本口径：别的副本的 100 条在办任务不占本副本的位子 ⇒ 照常派发 mission.create', async () => {
+    // 本副本是空的；100 条在办任务全在别的副本上 ⇒ 本副本的位子一个没被占。
+    // 取在办（而不是终态）那一组：只有「按副本过滤」这一步才能让这组放行。
+    const host = bootWorld(activeMissions(MAX_MISSIONS, 'other', OTHER_INSTANCE), DEFAULT_INSTANCE_ID);
+
+    const data = await callCreate(host, { title: '别的副本满不算我满', units: ['unit_kimi'] });
+
+    expect(createCommands()).toHaveLength(1);
+    const after = store.getState().missions;
+    expect(after.find((mission) => mission.id === data.mission_id)).toMatchObject({
+      phase: 'running',
+      instanceId: DEFAULT_INSTANCE_ID,
+    });
+    // 别的副本的任务既不占位，也不被本副本建单顺手丢掉。
+    expect(after.filter((mission) => mission.instanceId === OTHER_INSTANCE)).toHaveLength(MAX_MISSIONS);
+    expect(after).toHaveLength(MAX_MISSIONS + 1);
+  });
+
+  it('边界：99 条在办 + 0 条终态 ⇒ 放行（腾位子后 99 < 100，不差一格就误拒）', async () => {
+    const host = bootWorld(activeMissions(MAX_MISSIONS - 1, 'local'), DEFAULT_INSTANCE_ID);
+
+    const data = await callCreate(host, { title: '还差一格才满', units: ['unit_kimi'] });
+
+    expect(createCommands()).toHaveLength(1);
+    const after = store.getState().missions;
+    expect(after).toHaveLength(MAX_MISSIONS);
+    expect(after.find((mission) => mission.id === data.mission_id)).toMatchObject({ phase: 'running' });
   });
 });
 
