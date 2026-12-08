@@ -25,11 +25,12 @@ export interface ParityEntry {
 const GAP_FOLLOW_UP = 'mission_1796679285548_11';
 
 export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
-  // —— COVERED（17）：MCP 工具面有对应派发 ——
+  // —— COVERED（19）：MCP 工具面有对应派发 ——
   { command: 'mission.create', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.assign', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.confirm', status: 'COVERED', tool: 'stratix_mission_confirm' },
   { command: 'mission.remove', status: 'COVERED', tool: 'stratix_mission_cancel' },
+  { command: 'mission.cancel', status: 'COVERED', tool: 'stratix_mission_cancel', reason: '只对「running 且挂着未通过需求门」的编组任务开放放弃出口（mission_1796698998842_32 R1）；通用的叫停（任意非终态 → cancelled，留墓碑）仍只在界面，后续见 mission_1796679285548_11。' },
   { command: 'mission.checkpoint', status: 'COVERED', tool: 'stratix_mission_checkpoint' },
   { command: 'mission.decompose', status: 'COVERED', tool: 'stratix_mission_decompose' },
   { command: 'mission.complete', status: 'COVERED', tool: 'stratix_mission_complete' },
@@ -61,8 +62,7 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'project.enter', status: 'UI_ONLY', reason: 'MCP 不持有「当前项目」视图态，各工具显式传 instance。' },
   { command: 'project.exit', status: 'UI_ONLY', reason: 'MCP 不持有「当前项目」视图态，各工具显式传 instance。' },
   { command: 'chat.send', status: 'UI_ONLY', reason: '发往外部会话（link）的消息由人在界面发起；agent 对外发送需 owner 明确授权，未开放。' },
-  // —— GAP（13）：界面能做、agent 经 MCP 做不了 ——
-  { command: 'mission.cancel', status: 'GAP', reason: '叫停进行中的编组任务（任意非终态 → cancelled，留墓碑）；stratix_mission_cancel 只撤未开工的（走 mission.remove）。', followUp: GAP_FOLLOW_UP },
+  // —— GAP（12）：界面能做、agent 经 MCP 做不了 ——
   { command: 'task.approve', status: 'GAP', reason: '审批待批准的角色任务，目前只有界面能点。', followUp: GAP_FOLLOW_UP },
   { command: 'task.reject', status: 'GAP', reason: '驳回待批准的角色任务，目前只有界面能点。', followUp: GAP_FOLLOW_UP },
   { command: 'unit.move', status: 'GAP', reason: '移动单位的世界位置，MCP 无工具。', followUp: GAP_FOLLOW_UP },

@@ -9,6 +9,7 @@ describe('缺口账本 · core 命令拒绝 → 账本事件（mission_179665379
     expect(gapCodeOfCoreRejection('mission.confirm', 'dependencies-unmet')).toBe('dependencies-unmet');
     expect(gapCodeOfCoreRejection('mission.complete', 'children-incomplete')).toBe('children-incomplete');
     expect(gapCodeOfCoreRejection('mission.decompose', 'decompose-rejected')).toBe('decompose-rejected');
+    expect(gapCodeOfCoreRejection('mission.complete', 'requirement-gate-not-passed')).toBe('requirement-gate-not-passed');
     expect(gapCodeOfCoreRejection('mission.remove', 'illegal-transition')).toBe('illegal-transition');
     expect(gapCodeOfCoreRejection('mission.cancel', 'something-new')).toBe('illegal_transition');
     expect(gapCodeOfCoreRejection('task.assign', 'not-found')).toBe('unknown_character');

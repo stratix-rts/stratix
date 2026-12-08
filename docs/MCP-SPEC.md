@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.20）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.21）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -949,11 +949,12 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 
 **description**
 
-> 撤掉一条**还没开工**的编组任务（mission，`draft` / `pending` 相位）—— 它从战场移除，`world_snapshot` 里不再出现。
+> 撤掉一条**还没开工**的编组任务（mission，`draft` / `pending` 相位）—— 它从战场移除，`world_snapshot` 里不再出现；挂着需求门、门卡住了的 `running` 任务走这条工具的**放弃出口**（任务转 `cancelled`，留墓碑）。
 > **何时用**：自己建的任务不要了 —— 建错了、只是探针、前置依赖永远等不到的悬空任务；清理掉，别让它挂在战场上。
-> **何时不用**：任务已经开工（`confirmed` / `running`）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；任务已收尾（`done` / `cancelled`）—— 终态不改写历史（回 `mission_terminal`）；想放行一条待确认的任务 —— 用 `stratix_mission_confirm`；只想查 —— 用 `stratix_mission_status`。
-> **边界**：只认**从未开工**的相位（`draft` / `pending`，core 的 `canRemoveMission` 守门，工具不另写一套）；撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失（需要留痕就派一条带 `mission_id` 的角色任务，别指望编组任务的记账行当历史）。
-> **错误**：`mission_not_found`（任务不存在）/ `illegal_transition`（已开工，撤不掉）/ `mission_terminal`（任务已收尾）/ `invalid_arguments`（`mission_id` 为空）。
+> **何时用（放弃出口）**：`running` 的编组任务挂着需求门且门没过 —— 待答问题没人能回答、对照被打回又没法返修；放弃后任务转 `cancelled` 留墓碑，门仍在账本里。
+> **何时不用**：任务已经开工（`confirmed` / `running`）且不在放弃出口内（没挂需求门，或门已 `passed`）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；任务已收尾（`done` / `cancelled`）—— 终态不改写历史（回 `mission_terminal`）；想放行一条待确认的任务 —— 用 `stratix_mission_confirm`；只想查 —— 用 `stratix_mission_status`。
+> **边界**：撤掉只认**从未开工**的相位（`draft` / `pending`，core 的 `canRemoveMission` 守门，工具不另写一套）；放弃出口只认 `running` + 挂着未通过的需求门（按需求门账本查），派的是 core 既有的 `mission.cancel`；撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失（需要留痕就派一条带 `mission_id` 的角色任务，别指望编组任务的记账行当历史）。
+> **错误**：`mission_not_found`（任务不存在）/ `illegal_transition`（已开工且不在放弃出口内，撤不掉；或叫停没被 core 落地）/ `mission_terminal`（任务已收尾）/ `invalid_arguments`（`mission_id` 为空）。
 
 **inputSchema**
 
@@ -978,16 +979,26 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
   "poll": { "tool": "stratix_world_snapshot", "args": { "filters": { "domains": ["missions"] } } } } }
 ```
 
-**映射**：`HudCommand.mission.remove`（v3.6 新增）→ core 的 `mission.removeMission`（守门 `canRemoveMission`：只认 `draft` / `pending`）。**回执自己核实**：工具在命令之后**回读状态** —— 这条编组任务不见了才算撤成功；还在 = core 拒绝了，按当前相位如实回报 `illegal_transition`，绝不假装撤掉。
+**返回（放弃出口成功，v1.21）** —— 任务相位是 `running` 且挂着未通过的需求门（`open` / `awaiting_answers` / `rejected` / `malformed`）时：
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1796..._7", "title": "挂门的在办编组", "previous_phase": "running",
+  "abandoned": true, "gate": { "kind": "requirement-match", "status": "rejected" },
+  "note": "这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。",
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._7" } } } }
+```
+
+**映射**：`HudCommand.mission.remove`（v3.6 新增）→ core 的 `mission.removeMission`（守门 `canRemoveMission`：只认 `draft` / `pending`）。**回执自己核实**：工具在命令之后**回读状态** —— 这条编组任务不见了才算撤成功；还在 = core 拒绝了，按当前相位如实回报 `illegal_transition`，绝不假装撤掉。**放弃出口（v1.21）**派的是 `HudCommand.mission.cancel` → core 既有的 `cancelMission`（`running` → `cancelled`，留墓碑）；回读相位不是 `cancelled` 就落到同一条 `illegal_transition` 报错路径，不新造错误码，也绝不假装放弃。
 
 **与 core 的 `mission.cancel` 的分工（两个动作不是一回事，别混用）**：
 
 | 动作 | 语义 | 相位 | 留下什么 |
 |------|------|------|---------|
 | `mission.remove`（本工具） | **撤掉** —— 这条任务从没开工，什么都没发生，世界态里不必留墓碑 | 只认 `draft` / `pending` | **不留痕**（任务从世界态消失，占用的单位释放） |
-| `mission.cancel`（core 内部，UI 的「停止任务」走这条） | **叫停** —— 任务已经开跑过，得有个"被叫停了"的交代 | 任意非终态 → `cancelled` | 留一条终态墓碑（历史不改写） |
+| `mission.cancel`（core 既有；UI 的「停止任务」走这条；v1.21 起 MCP 只经本工具的**放弃出口**走它） | **叫停** —— 任务已经开跑过，得有个"被叫停了"的交代 | 任意非终态 → `cancelled`（MCP 面只对「running + 未通过的需求门」派发） | 留一条终态墓碑（历史不改写） |
 
-why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任务背后有角色任务在跑，`remove` 一律拒绝（`illegal_transition`）；而终态是历史，改写不得。MCP 只暴露"撤掉从未开工的任务"这一件 —— 外部 agent 的清理需求（清理自己造的悬空 / 探针任务）到此为止，"叫停在跑的编组"是 UI 面板的活儿（§3.3：渲染层操作不通过 MCP 暴露）。
+why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任务背后有角色任务在跑，`remove` 一律拒绝（`illegal_transition`）；而终态是历史，改写不得。MCP 只暴露"撤掉从未开工的任务"这一件 —— 外部 agent 的清理需求（清理自己造的悬空 / 探针任务）到此为止，"叫停在跑的编组"是 UI 面板的活儿（§3.3：渲染层操作不通过 MCP 暴露）。**唯一的例外是放弃出口（v1.21，mission_1796698998842_32 R1）**：需求门把一条 `running` 的任务拦下、又没人能回答问题时，撤掉（`mission.remove` 只认未开工）与关单（§2.22 被同一道门拦）都走不通，任务会一直占着在制名额 —— 这时本工具派 `mission.cancel` 让它落到 `cancelled`。通用的叫停（没挂门 / 门已 `passed` 的在跑任务）仍是 UI 面板的活儿，见 `docs/COMMAND-PARITY.md`。
 
 ---
 
@@ -1288,7 +1299,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 | `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
 | `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
 
-**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）仍只在界面侧，MCP 面的缺口见 `docs/COMMAND-PARITY.md` 的 GAP 登记。
+**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）在 MCP 面只开了一个口 —— 需求门卡住的 `running` 任务经 §2.15 的放弃出口（v1.21）；通用叫停仍只在界面侧，见 `docs/COMMAND-PARITY.md`。
 
 **需求门拦截（v1.20，mission_1796617749310_16 R2）**：存在性与终态预检之后、派发之前，工具按需求门账本（`host.requirementGates`）查这条编组任务的门 —— 登记了门且最近一次裁定不是 `passed` ⇒ 拒绝关单（一条命令都不发，相位不变）。`awaiting_answers`（回答待答问题后让需求守门重新裁定）/ `rejected`（按差距返修后重新对照）/ `malformed`（交付里要有可解析的裁定代码块）/ `open`（还没有裁定）四种未通过状态各有一句下一步，写在 `hint` 里；待答问题与差距也写在 `hint` 里。⚠️ 过渡口径：错误码暂借 `illegal_transition`（与本工具对 core 聚合验收门拒绝的报法同一口径）—— 专用码 `requirement_gate_not_passed` 与结构化 `details` 尚未启用，见 §5.5 的 v1.20 行。core 的关单守门端口（`MissionManagerOptions.completionGuard`）是同一道门的兜底：gateway 装配时注入，没注入的宿主靠工具这一层拦。
 
@@ -1466,7 +1477,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 | `stratix_mission_create` | `HudCommand.mission.create` + `.assign` + `.confirm` | 内部串起，见 §1.2 |
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
-| `stratix_mission_cancel` | `HudCommand.mission.remove` | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失 |
+| `stratix_mission_cancel` | `HudCommand.mission.remove`；放弃出口走 `HudCommand.mission.cancel`（v1.21） | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失；`running` 且挂着未通过需求门的任务经 `mission.cancel` 转 `cancelled`（留墓碑），见 §2.15 |
 | `stratix_mission_decompose` | `HudCommand.mission.decompose` | core 一次原子拆解（合同 / DAG / 物化 / 容量 / 写入全在 core，MCP 只发一条命令并投影落库结果，见 §2.21） |
 | `stratix_chat_send` | app 层 `chat-service.send` | 角色会话（非 link 会话） |
 | `stratix_session_interrupt` | `HudCommand.session.interrupt` | core 状态机裁决相位（只认 active / idle） |
@@ -1485,7 +1496,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 |------|---------|-----------|
 | 任务取消只认 `queued`，且不杀在跑的任务 | `core/task/machine.ts` 的 `cancel` 分支 | `task_not_cancellable` + 回当前相位 |
 | 编组任务确认只认 `pending` | `core/mission/machine.ts` 的 `decide` 分支 | `illegal_transition`（`stratix_mission_confirm` 对 `draft`（没编组可确认）与已确认过 / 在跑的任务一律拒绝） |
-| 编组任务的「撤掉」只认**从未开工**（`draft` / `pending`） | `core/mission/machine.ts` 的 `canRemoveMission` + `core/mission/manager.ts` 的 `removeMission` | `stratix_mission_cancel` 对已确认 / 在跑的任务拒绝（`illegal_transition`），对终态拒绝（`mission_terminal`）—— 撤任务不等于撤活儿 |
+| 编组任务的「撤掉」只认**从未开工**（`draft` / `pending`） | `core/mission/machine.ts` 的 `canRemoveMission` + `core/mission/manager.ts` 的 `removeMission` | `stratix_mission_cancel` 对已确认 / 在跑的任务拒绝（`illegal_transition`；例外：`running` 且挂着未通过需求门的走 `mission.cancel` 放弃出口，转 `cancelled`，§2.15），对终态拒绝（`mission_terminal`）—— 撤任务不等于撤活儿 |
 | 带依赖的编组任务在**依赖满足前不被允许确认** | `core/mission/machine.ts` 的 `findMissingDependencies` + `core/mission/manager.ts` 的 confirm 守门 | `stratix_mission_create` / `stratix_mission_confirm` 的 `confirm` 被拒 → 任务停在 `pending`，回执 `blocked_by_dependencies` 报出还差哪几个（**不是失败**：任务已建成） |
 | **编组任务只有 `running` 才能被回报完成** | `core/mission/machine.ts` 的 `complete` 分支（仅认 `running`） | 不存在"直接置完成"的 MCP 工具；完成只能由 `running → done` 到达 |
 | **拆解过的父任务收尾需全部子任务 done（父聚合验收门）** | `core/mission/manager.ts` 的 `completeMission` 前置 `evaluateParentMissionCompletion`（记录权威：含 cancelled / 记录声明但缺失 / 跨副本子任务） | 不存在绕过聚合门的完成通道；`stratix_mission_decompose`（§2.21）只拆不完成，`stratix_mission_status`（§2.6）的 `aggregation` 读回与这道守门是**同一个函数** |
@@ -1706,6 +1717,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.21 | 2026-12-08 | **需求门放弃出口 + 副驾摘要过滤终态门**（mission_1796698998842_32 R1；门的协议见 docs/REQUIREMENT-GATE.md）：**`stratix_mission_cancel` 新增放弃出口**（§2.15）—— 任务相位是 `running` 且挂着未通过的需求门（`open` / `awaiting_answers` / `rejected` / `malformed`）时改派 core 既有的 `HudCommand.mission.cancel`（`running` → `cancelled`，留墓碑），回执带 `abandoned: true` / `previous_phase: "running"` / `gate { kind, status }`，门仍在账本里；没挂门 / 门已 `passed` 的任务行为逐字不变（仍派 `mission.remove`，`running` 照旧 `illegal_transition`）。**`stratix_copilot_status` 的 `requirement_gates` 段**（status = available 时）新增 `omitted_terminal`：已收尾（`done` / `cancelled`）或已从战场移除的任务上的门不再列进 `open[]`，数量记在这个字段（0 也如实给），`count` 仍等于列出的条数。缺口账本：core 的拒绝码 `requirement-gate-not-passed` 改按逐字码入账（`src/app/services/gap-ledger-core-bridge.ts` 的 `VERBATIM_CODES`；此前落进兜底被记成 `illegal_transition`） | ✅ 既有三十一件工具的名字与次序**均未变**；输入 schema 零变更；**不新增错误码**（放弃没被 core 落地时落回既有的 `illegal_transition`）；core 状态机零增补（`mission.cancel` 是既有命令，此前只有界面派发）；对等矩阵里 `mission.cancel` 由 GAP 改判 COVERED —— 只覆盖「需求门卡住」这一种情形，通用叫停仍只在界面（见 docs/COMMAND-PARITY.md） |
 | v1.20 | 2026-12-08 | **需求门接进 MCP**（mission_1796617749310_16 R2；门的协议与机制见 docs/REQUIREMENT-GATE.md）：**新增可选参数** `stratix_mission_decompose` 的 `children[i].gate`（枚举 `requirement-clarify` 需求澄清 / `requirement-match` 需求对照，§2.21）—— 把子任务登记成需求门：拆解落地后按子任务的**真实 id** 登记（parent = 被拆的父任务），回执新增 `gates`（`[{ key, mission_id, kind }]`，没有门时为空数组），带门的 children 条目多一个 `gate` 字段；`gate` 不进 `mission.decompose` 的 specs（core 合同零增补）。**人工关单拦截**（§2.22）：`stratix_mission_complete` 对挂了门且门未过的编组任务在派发前拒绝。**副驾摘要增段**：`stratix_copilot_status` 的 data 在 `gap_ledger` 之后新增 `requirement_gates`（status = available / not_available；available 时带 `count` 与未通过门的清单 `open[]`：mission_id / kind / status / questions / gaps / title / phase）。⚠️ **错误码为过渡口径**：需求门的两种拒绝暂借既有码报出 —— 没有需求门账本的宿主带 `gate` ⇒ `internal_error`（与「数据面端口未接」同一口径，零副作用）；门未过的人工关单 ⇒ `illegal_transition`（hint 按门的状态给下一步，门的类型 / 状态在 message、待答问题 / 差距在 hint）。专用码 `requirement_gate_unavailable` / `requirement_gate_not_passed` 与结构化 `details` **尚未启用**（错误码目录与失败信封的四元组形状在 `src/stratix-gateway/mcp/envelope.ts`，不在本单写范围），启用时另行记版本 | ✅ 既有三十一件工具的名字与次序**均未变**；不带 `gate` 的拆解、没登记门的关单，参数 / 语义 / 返回形状逐字未动（`tools/list` 里只有 decompose 的 inputSchema 多一个可选属性 `children.items.properties.gate`）；**不新增错误码**（暂借既有码，见变更列）；不新增状态机；⚠️ 新增一个文件型持久化面的**生产调用方**（`<dataDir>/requirement-gates.jsonl`，service 进程独占写、只追加；落盘实现由 R1 交付，此前没有调用方） |
 | v1.19 | 2026-12-08 | **缺口账本补齐界面命令拒绝口**：core 的 mission / task 管理器在每条拒绝路径上报结构化事实（`src/core/command-rejection.ts` 的 `CommandRejectionPort`，core 零 IO），组合根把它映射成账本码记 `surface = hud`（`src/app/services/gap-ledger-core-bridge.ts`）；设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 工具面**零变更**（三十一件工具的名字 / 参数 / 语义 / 返回形状与 `tools/list` 顺序全部未动）；不新增错误码；不新增状态机与相位规则（只加一条上报回调，Notice 与状态迁移逐字未动）；不新增持久化面（复用 `gap-ledger.jsonl`） |
 | v1.18 | 2026-12-08 | **副驾摘要增段**：`stratix_copilot_status` 的 data 新增 `gap_ledger`（status = available / unavailable / not_available；available 时带 Top 10 条目与最近样例）；**缺口账本上线**：MCP 拒绝口（业务失败信封 / 未知工具 / 缺工具名 / 工具自己返回的失败信封）自动记一条脱敏事件到 `<dataDir>/gap-ledger.jsonl`（只追加；只记元数据，不记 prompt 正文与密钥），设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 未变；**不新增错误码**；不新增状态机；⚠️ 新增一个文件型持久化面（`gap-ledger.jsonl`，service 进程独占写）；崩溃（`-32603`）与协议层帧错误不入账 |

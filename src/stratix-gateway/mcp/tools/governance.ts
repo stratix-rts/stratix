@@ -6,6 +6,7 @@ import type {
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
 import {
   buildMissionQueue,
+  isTerminalPhase,
   missionPriorityOf,
   type MissionQueue,
 } from '../../../core/mission';
@@ -156,7 +157,9 @@ function gapLedgerSection(host: McpHost, instanceId: string, now: number): GapLe
   }
 }
 
-/** 一道还没通过的需求门（requirement_gates 段的条目）：账本事实 + 世界态里的标题 / 相位（查不到给 null）。 */
+/** 一道还没通过的需求门（requirement_gates 段的条目）：账本事实 + 世界态里的标题 / 相位。
+ *  终态 / 已删除任务上的门在成段前就被过滤掉（见 requirementGatesSection），所以这里的 title / phase 实际不会是 null；
+ *  类型保留 null 是为了不改动读这一段的调用方。 */
 interface RequirementGateItem {
   readonly mission_id: string;
   readonly kind: RequirementGateKind;
@@ -169,7 +172,13 @@ interface RequirementGateItem {
 
 type RequirementGatesSection =
   | { readonly status: 'not_available'; readonly reason: string }
-  | { readonly status: 'available'; readonly count: number; readonly open: readonly RequirementGateItem[] };
+  | {
+      readonly status: 'available';
+      readonly count: number;
+      /** 被终态 / 已删除过滤掉的门数（mission_1796698998842_32 R1）；没有也是如实的 0。 */
+      readonly omitted_terminal: number;
+      readonly open: readonly RequirementGateItem[];
+    };
 
 /**
  * 需求门段（mission_1796617749310_16 R2）：available（列出**未通过**的门 —— 哪道门在等回答、哪道门打回了什么）/
@@ -177,6 +186,10 @@ type RequirementGatesSection =
  * why 没有读失败分支：账本只在启动时读一次文件（读不了在启动时就抛），之后 `listOpen` 是纯内存投影。
  * why 不按实例过滤：门登记时记了副本，但账本的 `listOpen` 口径是全局未通过清单，本段不另加一层过滤；
  *   条目带 mission_id，副驾要按实例看时自己对照上面各段的任务 id。
+ * 终态过滤（mission_1796698998842_32 R1）：`listOpen` 是账本的纯内存投影，任务收尾 / 被移除不会回头改账本
+ *   （账本只追加），所以已 done / cancelled、或已从战场移除的任务上的门仍会在 `listOpen` 里 ——
+ *   副驾摘要要是照列，就会一直报一条早已不在办的「待办门」。这里按世界态过滤：查不到这条任务、或相位是终态
+ *   ⇒ 不列出，数量记在 `omitted_terminal`（0 也如实给）；`count` 仍等于列出的条数。
  */
 function requirementGatesSection(host: McpHost): RequirementGatesSection {
   if (!host.requirementGates) {
@@ -184,10 +197,15 @@ function requirementGatesSection(host: McpHost): RequirementGatesSection {
   }
   const open = host.requirementGates.listOpen();
   const missions = new Map((host.getWorldState().missions ?? []).map((mission) => [mission.id, mission]));
+  const listed = open.filter((gate) => {
+    const mission = missions.get(gate.missionId);
+    return mission !== undefined && !isTerminalPhase(mission.phase);
+  });
   return {
     status: 'available',
-    count: open.length,
-    open: open.map((gate) => ({
+    count: listed.length,
+    omitted_terminal: open.length - listed.length,
+    open: listed.map((gate) => ({
       mission_id: gate.missionId,
       kind: gate.kind,
       status: gate.status,
@@ -209,7 +227,7 @@ export const copilotStatusTool: ToolSpec = {
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
-    '需求门：requirement_gates 段列出还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；本进程没有账本时如实报 not_available，不表示没有门。',
+    '需求门：requirement_gates 段列出还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门不列出，数量记在 omitted_terminal；本进程没有账本时如实报 not_available，不表示没有门。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
     '对应风险集合恒为空，并在 risk_capabilities 中明确标为 not_available，不表示已经检测通过。',
     '错误：invalid_arguments / internal_error。',

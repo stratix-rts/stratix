@@ -21,9 +21,9 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 18 / UI_ONLY 16 / GAP 13（共 47 条 HudCommand，2026-12-08 master `c3924126` 实测）
+COVERED 19 / UI_ONLY 16 / GAP 12（共 47 条 HudCommand，2026-12-08 实测：基线 master `ab1baca0` + mission_1796698998842_32 R1）
 
-- 13 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`，补齐之前界面能做、agent 做不了的就是这 13 件。
+- 12 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`，补齐之前界面能做、agent 做不了的就是这 12 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
 
 ## 矩阵
@@ -40,6 +40,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `mission.assign` | COVERED | `stratix_mission_create` | — | — |
 | `mission.confirm` | COVERED | `stratix_mission_confirm` | — | — |
 | `mission.remove` | COVERED | `stratix_mission_cancel` | — | — |
+| `mission.cancel` | COVERED | `stratix_mission_cancel` | — | 只对「running 且挂着未通过需求门」的编组任务开放放弃出口（mission_1796698998842_32 R1）；通用的叫停（任意非终态 → cancelled，留墓碑）仍只在界面，后续见 mission_1796679285548_11。 |
 | `mission.checkpoint` | COVERED | `stratix_mission_checkpoint` | — | — |
 | `mission.decompose` | COVERED | `stratix_mission_decompose` | — | — |
 | `mission.complete` | COVERED | `stratix_mission_complete` | — | — |
@@ -70,7 +71,6 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `project.enter` | UI_ONLY | — | — | MCP 不持有「当前项目」视图态，各工具显式传 instance。 |
 | `project.exit` | UI_ONLY | — | — | MCP 不持有「当前项目」视图态，各工具显式传 instance。 |
 | `chat.send` | UI_ONLY | — | — | 发往外部会话（link）的消息由人在界面发起；agent 对外发送需 owner 明确授权，未开放。 |
-| `mission.cancel` | GAP | — | mission_1796679285548_11 | 叫停进行中的编组任务（任意非终态 → cancelled，留墓碑）；stratix_mission_cancel 只撤未开工的（走 mission.remove）。 |
 | `task.approve` | GAP | — | mission_1796679285548_11 | 审批待批准的角色任务，目前只有界面能点。 |
 | `task.reject` | GAP | — | mission_1796679285548_11 | 驳回待批准的角色任务，目前只有界面能点。 |
 | `unit.move` | GAP | — | mission_1796679285548_11 | 移动单位的世界位置，MCP 无工具。 |
@@ -107,3 +107,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 - GAP 补齐当天就把账本改成 `COVERED`（测试会红着提醒）。
 - `UI_ONLY` 改判要有 owner 或父会话的书面理由。
 - 不在测试里放无条件豁免。
+
+## 后续
+
+- `mission.cancel`（mission_1796698998842_32 R1）这次只补了「需求门卡住」这一种情形：running 的编组任务挂着未通过的需求门时，`stratix_mission_cancel` 可以放弃它（转 `cancelled`、留墓碑）。通用的叫停 —— 没挂门、或门已通过的任意非终态任务 —— 仍只在界面，继续挂在 `mission_1796679285548_11`。

@@ -4,6 +4,8 @@
  *      gate 不进发给 core 的 spec；没有账本的宿主零副作用拒绝；
  *   ② stratix_mission_complete：门没过不放行（按门的状态说清下一步）；
  *   ③ stratix_copilot_status 的 requirement_gates 段。
+ *   另有 mission_1796698998842_32 R1 的两件：④ `stratix_mission_cancel` 的需求门放弃出口（门卡住的 running 可叫停）；
+ *   ⑤ requirement_gates 段不列终态 / 已删除任务上的门。
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）+ 纯逻辑需求门账本。
  * 输出：jest 断言。
  * 禁止事项：
@@ -21,7 +23,7 @@ import { MCP_ERROR_CATALOG, McpToolError, type McpFailureEnvelope } from '../env
 import { buildToolRegistry } from '../registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS } from '../server';
 import { copilotStatusTool } from '../tools/governance';
-import { missionCompleteTool, missionCreateTool, missionDecomposeTool } from '../tools/mission';
+import { missionCancelTool, missionCompleteTool, missionCreateTool, missionDecomposeTool } from '../tools/mission';
 import type { JsonRpcSuccessResponse, McpHost, ToolCallResult, ToolSpec } from '../types';
 
 function makeStore(): CoreStore {
@@ -470,7 +472,7 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
     expect(section.open).toBeUndefined();
   });
 
-  it('有账本 ⇒ status=available，列出未通过的门（含 title / phase，查不到给 null），排在 gap_ledger 之后', async () => {
+  it('有账本 ⇒ status=available，列出未通过的门（含 title / phase）；已删除任务上的门不列出、计入 omitted_terminal，排在 gap_ledger 之后', async () => {
     const gates = makeGates();
     const host = makeHost({ requirementGates: gates });
     const waiting = await createMission(host, { title: '等回答的编组', units: ['unit_kimi'] });
@@ -482,7 +484,7 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
     });
     const passed = await createMission(host, { title: '已经过关的编组', units: ['unit_codex'] });
     gates.register({ missionId: passed, kind: 'requirement-match' });
-    // 登记了门但任务已不在名册里（被撤掉 / 删除）：标题与相位如实给 null。
+    // 登记了门但任务已不在名册里（被撤掉 / 删除）：账本只追加，这道门还在 listOpen 里，但副驾摘要不再列出。
     const orphan = 'mission_removed_1';
     gates.register({ missionId: orphan, kind: 'requirement-match' });
     gates.recordVerdict({ missionId: orphan, taskId: 'task_wenchu', resultText: rejectedMatchDelivery() });
@@ -492,6 +494,8 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
       resultText: passedMatchDelivery(),
     });
     expect(gates.get(passed)?.status).toBe('passed');
+    // 账本口径：未通过的门两条（waiting + orphan），其中 orphan 的任务查不到。
+    expect(gates.listOpen().map((gate) => gate.missionId)).toEqual([waiting, orphan]);
 
     const result = await copilotStatusTool.handler({}, host);
     const data = (result.structuredContent as { data: Record<string, unknown> }).data;
@@ -499,7 +503,8 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
     expect(Object.keys(data).indexOf('requirement_gates')).toBe(Object.keys(data).indexOf('gap_ledger') + 1);
     expect(data['requirement_gates']).toEqual({
       status: 'available',
-      count: 2,
+      count: 1,
+      omitted_terminal: 1,
       open: [
         {
           mission_id: waiting,
@@ -510,17 +515,215 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
           title: '等回答的编组',
           phase: 'running',
         },
+      ],
+    });
+  });
+
+  it('终态任务上的门不列出：cancelled / done 各计入 omitted_terminal；没有被过滤的门时 omitted_terminal 如实为 0', async () => {
+    const gates = makeGates();
+    const host = makeHost({ requirementGates: gates });
+    const live = await createMission(host, { title: '在办的挂门编组', units: ['unit_kimi'] });
+    gates.register({ missionId: live, kind: 'requirement-clarify' });
+    const cancelled = await createMission(host, { title: '被叫停的挂门编组', units: ['unit_codex'] });
+    gates.register({ missionId: cancelled, kind: 'requirement-clarify' });
+    // 过滤前：两条在办任务的门都列出，omitted_terminal 如实为 0。
+    expect(await copilotSection(host)).toMatchObject({ status: 'available', count: 2, omitted_terminal: 0 });
+
+    // 一条经 core 的 mission.cancel 叫停（留墓碑）；一条先人工关单成 done，之后才被挂上打回的门。
+    emitCommand({ type: 'mission.cancel', missionId: cancelled });
+    expect(store.getState().missions.find((mission) => mission.id === cancelled)?.phase).toBe('cancelled');
+    const closed = await createMission(host, { title: '先关单后挂门的编组', units: ['unit_codex'] });
+    await missionCompleteTool.handler({ mission_id: closed }, host);
+    expect(store.getState().missions.find((mission) => mission.id === closed)?.phase).toBe('done');
+    gates.register({ missionId: closed, kind: 'requirement-match' });
+    gates.recordVerdict({ missionId: closed, taskId: 'task_wenchu', resultText: rejectedMatchDelivery() });
+    expect(gates.listOpen().map((gate) => gate.missionId)).toEqual([live, cancelled, closed]);
+
+    const section = await copilotSection(host);
+    expect(section).toEqual({
+      status: 'available',
+      count: 1,
+      omitted_terminal: 2,
+      open: [
         {
-          mission_id: orphan,
-          kind: 'requirement-match',
-          status: 'rejected',
+          mission_id: live,
+          kind: 'requirement-clarify',
+          status: 'open',
           questions: [],
-          gaps: ['[i1] 期望「关单被拦」实际「关单放行了」（证据：验收红了）', '关单拦截这条没做'],
-          title: null,
-          phase: null,
+          gaps: [],
+          title: '在办的挂门编组',
+          phase: 'running',
         },
       ],
     });
+  });
+});
+
+describe('stratix_mission_cancel · 需求门卡住时的放弃出口（mission_1796698998842_32 R1）', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    stopRuntime = createCoreRuntime({ store }).start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  /** 一道门：类型 + 问初的裁定（null = 还没交）。 */
+  interface StuckGate {
+    readonly kind: 'requirement-clarify' | 'requirement-match';
+    readonly delivery: string | null;
+  }
+
+  /** 建一条 running 的编组任务并按需挂门；返回的 host 记下之后派发的每一条命令（建任务的不算）。 */
+  async function runningMission(
+    gates: RequirementGateLedger,
+    gate: StuckGate | null,
+    title = '挂门的在办编组',
+    unit = 'unit_kimi'
+  ): Promise<{ host: McpHost; missionId: string; dispatched: HudCommand[] }> {
+    const dispatched: HudCommand[] = [];
+    const host = createCoreMcpHost({
+      store,
+      requirementGates: gates,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+    const missionId = await createMission(host, { title, units: [unit] });
+    if (gate) {
+      gates.register({ missionId, kind: gate.kind });
+      if (gate.delivery !== null) gates.recordVerdict({ missionId, taskId: 'task_qimo', resultText: gate.delivery });
+    }
+    dispatched.length = 0;
+    return { host, missionId, dispatched };
+  }
+
+  const stuckGates = [
+    { label: 'rejected', kind: 'requirement-match', delivery: rejectedMatchDelivery(), status: 'rejected' },
+    { label: 'awaiting_answers', kind: 'requirement-clarify', delivery: clarifyDelivery([{ id: 'a1', ask: '要不要落库？' }]),
+      status: 'awaiting_answers' },
+    { label: 'malformed', kind: 'requirement-clarify', delivery: '做完了，但没有裁定块。', status: 'malformed' },
+    { label: 'open', kind: 'requirement-match', delivery: null, status: 'open' },
+  ] as const;
+
+  for (const scenario of stuckGates) {
+    it(`running + 门 ${scenario.status} ⇒ 派发的是 mission.cancel（不是 mission.remove），回执 abandoned=true、gate 如实，任务转 cancelled 留墓碑`, async () => {
+      const gates = makeGates();
+      const { host, missionId, dispatched } = await runningMission(gates, scenario);
+
+      const result = await missionCancelTool.handler({ mission_id: missionId }, host);
+      const data = (result.structuredContent as { ok: boolean; data: Record<string, unknown> }).data;
+
+      expect(dispatched).toEqual([{ type: 'mission.cancel', missionId }]);
+      expect(data).toEqual({
+        mission_id: missionId,
+        title: '挂门的在办编组',
+        previous_phase: 'running',
+        abandoned: true,
+        gate: { kind: scenario.kind, status: scenario.status },
+        note: expect.stringContaining('放弃出口'),
+        poll: { tool: 'stratix_mission_status', args: { mission_id: missionId } },
+      });
+      // note 不对「下游依赖放不放行」下结论。
+      expect(String(data['note'])).not.toMatch(/依赖|解锁/);
+      // 任务真的转 cancelled 并留在名册里（墓碑）；门原样留在账本里。
+      expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe('cancelled');
+      expect(gates.get(missionId)).toMatchObject({ kind: scenario.kind, status: scenario.status });
+    });
+  }
+
+  it('running + 没登记门 ⇒ 仍派 mission.remove 并被拒 illegal_transition（行为不变；有账本 / 没账本的宿主都一样）', async () => {
+    const gates = makeGates();
+    const first = await runningMission(gates, null, '没挂门的在办编组');
+
+    const error = await toolError(missionCancelTool, first.host, { mission_id: first.missionId });
+
+    expect(first.dispatched).toEqual([{ type: 'mission.remove', missionId: first.missionId }]);
+    expect(error.code).toBe('illegal_transition');
+    expect(error.message).toContain('只有还没开工的任务（draft / pending）能撤掉');
+    expect(error.hint).toContain('撤任务不等于撤活儿');
+    expect(error.hint).toContain('挂着需求门且门没过的可以放弃');
+    expect(store.getState().missions.find((mission) => mission.id === first.missionId)?.phase).toBe('running');
+
+    // 没接需求门账本端口的宿主：同一条路径、同一个报法。
+    const dispatched: HudCommand[] = [];
+    const bare = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+    const second = await createMission(bare, { title: '没账本宿主的在办编组', units: ['unit_codex'] });
+    dispatched.length = 0;
+
+    const bareError = await toolError(missionCancelTool, bare, { mission_id: second });
+
+    expect(dispatched).toEqual([{ type: 'mission.remove', missionId: second }]);
+    expect(bareError.code).toBe('illegal_transition');
+    expect(store.getState().missions.find((mission) => mission.id === second)?.phase).toBe('running');
+  });
+
+  it('running + 门已 passed ⇒ 同上：仍派 mission.remove 并被拒 illegal_transition，任务与门都不动', async () => {
+    const gates = makeGates();
+    const { host, missionId, dispatched } = await runningMission(gates, {
+      kind: 'requirement-clarify',
+      delivery: clarifyDelivery([]),
+    });
+    expect(gates.get(missionId)?.status).toBe('passed');
+
+    // 不经 toolError：先钉「派的是 mission.remove」再钉抛错 —— 放弃条件一旦被放宽，先红在派发这条断言上。
+    //    handler 是同步抛的，所以包一层 async 函数再 try/catch（直接 .then 的拒绝分支接不住同步抛）。
+    const outcome: unknown = await (async (): Promise<unknown> => {
+      try {
+        return await missionCancelTool.handler({ mission_id: missionId }, host);
+      } catch (error) {
+        return error;
+      }
+    })();
+
+    expect(dispatched).toEqual([{ type: 'mission.remove', missionId }]);
+    expect(outcome).toBeInstanceOf(McpToolError);
+    const error = outcome as McpToolError;
+    expect(error.code).toBe('illegal_transition');
+    expect(error.message).toContain('只有还没开工的任务（draft / pending）能撤掉');
+    expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe('running');
+    expect(gates.get(missionId)?.status).toBe('passed');
+  });
+
+  it('放弃后留下的墓碑再撤一次 ⇒ mission_terminal、零派发（放弃出口不绕过存在性 / 终态预检）', async () => {
+    const gates = makeGates();
+    const { host, missionId, dispatched } = await runningMission(gates, stuckGates[0]);
+    await missionCancelTool.handler({ mission_id: missionId }, host);
+    dispatched.length = 0;
+
+    expect((await toolError(missionCancelTool, host, { mission_id: missionId })).code).toBe('mission_terminal');
+    expect((await toolError(missionCancelTool, host, { mission_id: 'mission_nope' })).code).toBe('mission_not_found');
+    expect(dispatched).toHaveLength(0);
+  });
+
+  it('core 没把任务转成 cancelled ⇒ 落到既有的 illegal_transition 报错路径（不新造错误码）', async () => {
+    const gates = makeGates();
+    const { missionId } = await runningMission(gates, stuckGates[0]);
+    // 派了命令但没人接管（命令落空）：任务仍在 running。
+    const noopHost = createCoreMcpHost({
+      store,
+      requirementGates: gates,
+      dispatch: () => undefined,
+    });
+
+    const error = await toolError(missionCancelTool, noopHost, { mission_id: missionId });
+
+    expect(error.code).toBe('illegal_transition');
+    expect(error.message).toContain('没能放弃');
+    expect(error.message).toContain('running');
+    expect(error.retryable).toBe(false);
+    expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe('running');
   });
 });
 

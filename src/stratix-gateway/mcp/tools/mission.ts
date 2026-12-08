@@ -1,7 +1,8 @@
 /**
  * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_decompose`（一次拆解成子任务树）、
  *   `stratix_mission_status`（查编组任务）、`stratix_mission_checkpoint`（记检查点）、
- *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_cancel`（撤掉没开工的编组任务）
+ *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_cancel`（撤掉没开工的编组任务；
+ *   需求门卡住的 running 任务经它放弃）
  *   —— 战场编组域的六个工具。
  * 输入：create = title / units / auto_confirm / brief / depends_on；
  *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；
@@ -33,6 +34,9 @@
  * @since mission_1796617749310_16 R2 需求门接进 MCP：`stratix_mission_decompose` 的 children 条目可带
  *   `gate`（需求澄清 / 需求对照），拆解落地后把子任务登记成需求门（经 host.requirementGates）；
  *   `stratix_mission_complete` 对门没过的编组任务直接拒绝（任务完成 ≠ 门通过）。
+ * @since mission_1796698998842_32 R1 需求门放弃出口：`stratix_mission_cancel` 对 **running 且挂着未通过的需求门** 的编组任务
+ *   改派 core 既有的 `mission.cancel`（叫停：running → cancelled，留墓碑）。没挂门 / 门已 passed 的任务行为逐字不变
+ *   （仍派 `mission.remove`，running 照旧被拒 `illegal_transition`）；通用的叫停仍只在界面（docs/COMMAND-PARITY.md）。
  */
 
 // 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
@@ -1192,7 +1196,8 @@ export const missionConfirmTool: ToolSpec = {
 };
 
 /**
- * `stratix_mission_cancel` —— 撤掉一条**还没开工**的编组任务（draft / pending）。
+ * `stratix_mission_cancel` —— 撤掉一条**还没开工**的编组任务（draft / pending）；
+ * 另外是**需求门卡住时的放弃出口**（mission_1796698998842_32 R1）。
  *
  * why 与 core 的 mission.cancel 分开（@since v3.6，task_120）：cancel 是「叫停」（任意非终态 →
  * cancelled，留终态墓碑，UI 的「停止任务」走这条）；本工具是「**撤掉**」—— 一条还没确认、还没开工的
@@ -1201,6 +1206,12 @@ export const missionConfirmTool: ToolSpec = {
  *
  * 守卫在 core（machine.ts 的 canRemoveMission）：已确认 / 在跑 / 终态一律拒绝 —— 撤任务不等于撤活儿
  * （角色任务还在跑），终态则是历史不改写。工具侧只把"为什么没撤成"说出来，不另写一套相位规则。
+ *
+ * 放弃出口（R1）为什么可以开：门把一条 running 的任务拦下之后，MCP 面此前没有出口 —— mission.remove 只认
+ * draft / pending，stratix_mission_complete 又被同一道门拦；没人回答问题时这道门永远关不掉，任务一直占着在制名额。
+ * core 早就有 mission.cancel（叫停：任意非终态 → cancelled，留墓碑），界面一直有 —— 本单只是让 MCP 对
+ * 「需求门卡住」这一类任务也能走它。**不放宽**「撤掉只限未开工」：没挂门、或门已 passed 的 running 任务
+ * 进不了放弃分支，mission.remove 路径一个字不变（照旧 illegal_transition）。
  */
 export const missionCancelTool: ToolSpec = {
   name: 'stratix_mission_cancel',
@@ -1208,15 +1219,18 @@ export const missionCancelTool: ToolSpec = {
   verb: 'cancel',
   order: 9,
   description: [
-    '撤掉一条**还没开工**的编组任务（mission，draft / pending 相位）—— 它从战场移除，world_snapshot 里不再出现。',
+    '撤掉一条**还没开工**的编组任务（mission，draft / pending 相位）—— 它从战场移除，world_snapshot 里不再出现；',
+    '挂着需求门、门卡住了的 running 任务走这条工具的**放弃出口**（任务转 cancelled，留墓碑）。',
     '何时用：自己建的任务不要了 —— 建错了、只是探针、前置依赖永远等不到的悬空任务；清理掉，别让它挂在战场上。',
-    '何时不用：任务已经开工（confirmed / running）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；',
+    '何时用（放弃出口）：running 的编组任务挂着需求门且门没过 —— 待答问题没人能回答、对照被打回又没法返修；放弃后任务转 cancelled 留墓碑，门仍在账本里。',
+    '何时不用：任务已经开工（confirmed / running）且不在放弃出口内（没挂需求门，或门已 passed）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；',
     '任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）；',
     '想放行一条待确认的任务 —— 用 stratix_mission_confirm；只想查 —— 用 stratix_mission_status。',
-    '边界：只认**从未开工**的相位（draft / pending，core 的 canRemoveMission 守门，工具不另写一套）；',
+    '边界：撤掉只认**从未开工**的相位（draft / pending，core 的 canRemoveMission 守门，工具不另写一套）；',
+    '放弃出口只认 running + 挂着未通过的需求门（按需求门账本查），派的是 core 既有的 mission.cancel；',
     '撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失',
     '（需要留痕就派一条带 mission_id 的角色任务，别指望编组任务的记账行当历史）。',
-    '错误：mission_not_found（任务不存在）/ illegal_transition（已开工，撤不掉）/ mission_terminal（任务已收尾）/',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（已开工且不在放弃出口内，撤不掉；或叫停没被 core 落地）/ mission_terminal（任务已收尾）/',
     'invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
@@ -1258,11 +1272,23 @@ export const missionCancelTool: ToolSpec = {
       );
     }
 
-    // 撤掉 —— 只发命令，能不能撤由 core 裁决（canRemoveMission）。
-    host.dispatchCommand({ type: 'mission.remove', missionId });
+    // 需求门放弃出口（mission_1796698998842_32 R1）：running + 挂着未通过的门 ⇒ 改派 core 既有的 mission.cancel。
+    // 为什么可以开这个口子：门把 running 的任务拦下后，MCP 面此前没有出口 —— mission.remove 只认 draft / pending
+    //   （core 的 canRemoveMission），stratix_mission_complete 又被同一道门拦；没人回答问题时这道门永远关不掉，
+    //   任务一直占着在制名额。core 早就有 mission.cancel（叫停：任意非终态 → cancelled，留墓碑），界面一直有；
+    //   本单只是让 MCP 对「需求门卡住」这一类任务也能走它。
+    // 不放宽「撤掉只限未开工」：只在 running 相位查账本，没挂门 / 门已 passed 的进不了放弃分支，
+    //   下面的 mission.remove 路径一个字不变。
+    const gate = before.phase === 'running' ? host.requirementGates?.get(missionId) ?? null : null;
+    const abandoning = gate !== null && gate.status !== 'passed';
+
+    // 只发命令，能不能成由 core 裁决（撤掉 = canRemoveMission；放弃 = mission.cancel 的相位迁移）。
+    host.dispatchCommand(
+      abandoning ? { type: 'mission.cancel', missionId } : { type: 'mission.remove', missionId }
+    );
 
     const after = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
-    if (!after) {
+    if (!abandoning && !after) {
       // 撤掉了：任务已从世界态移除（world_snapshot 里不再出现），占用的单位一并释放。
       return toToolResult({
         ok: true,
@@ -1281,11 +1307,34 @@ export const missionCancelTool: ToolSpec = {
       });
     }
 
-    // 没撤成：core 拒绝了（已确认 / 在跑）。如实回当前相位并说清为什么。
+    if (abandoning && after?.phase === 'cancelled') {
+      // 放弃成功：任务转 cancelled 留墓碑（还在名册里），门仍在账本里 —— 账本只追加，本工具不动它。
+      return toToolResult({
+        ok: true,
+        data: {
+          mission_id: after.id,
+          title: after.title,
+          previous_phase: 'running',
+          abandoned: true,
+          gate: { kind: gate.kind, status: gate.status },
+          note: '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
+          poll: {
+            tool: 'stratix_mission_status',
+            args: { mission_id: after.id },
+          },
+        },
+      });
+    }
+
+    // 没成：core 拒绝了撤掉（已确认 / 在跑），或叫停没落地。如实回当前相位并说清为什么。
+    const title = after?.title ?? before.title;
+    const phase = after?.phase ?? before.phase;
     throw new McpToolError(
       'illegal_transition',
-      `编组任务「${after.title}」当前是 ${after.phase} 相位，只有还没开工的任务（draft / pending）能撤掉`,
-      { hint: cancelRejectionHint(after.phase) }
+      abandoning
+        ? `编组任务「${title}」没能放弃：core 没有把它转成 cancelled（当前 ${after?.phase ?? '已不在名册'}）`
+        : `编组任务「${title}」当前是 ${phase} 相位，只有还没开工的任务（draft / pending）能撤掉`,
+      { hint: cancelRejectionHint(phase) }
     );
   },
 };
@@ -1464,8 +1513,9 @@ function confirmRejectionHint(phase: MissionPhase): string {
 function cancelRejectionHint(phase: MissionPhase): string {
   switch (phase) {
     case 'confirmed':
-    case 'running':
       return '已开工的任务撤不掉（撤任务不等于撤活儿）—— 等它跑完，或先把它自己收尾';
+    case 'running':
+      return '已开工的任务撤不掉（撤任务不等于撤活儿）—— 等它跑完，或先把它自己收尾；挂着需求门且门没过的可以放弃（仍用本工具，任务转 cancelled 留墓碑）';
     default:
       return '用 stratix_mission_status 看当前相位';
   }
