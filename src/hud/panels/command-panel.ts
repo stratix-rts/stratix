@@ -108,7 +108,7 @@
  *   why 文案与判定全在 copilot-toolbar-model.ts（纯函数）：口径只写一份，能在 node 里直接单测。
  *   why 端口是窄契约（CopilotToolbarPort）：HUD 不认识 HTTP，组合根用 atlasPort / gatewayLink /
  *     copilotAgents 拼出来；**不注入 ⇒ 一切逐字不变**（DOM / 占位文案 / 提交语义 / 样式）。
- *   ★ 交互序号防串台（照 atlas-screen 的 _copilotInteraction）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
+ *   ★ 交互序号防串台（照原 Atlas 页 _copilotInteraction 的做法）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
  */
 
 // 相位判定（@since v3.11，task_155）：在办任务条要认出「非终态」的任务单 ——
@@ -1914,7 +1914,7 @@ export function defineCommandPanel(): typeof HTMLElement {
 
     /**
      * 走副驾：清空输入（新发一句话时）⇒ 忙碌态 ⇒ port.submit ⇒ 回执浮层 ⇒ 忙碌结束。
-     * 交互序号防串台（照 atlas-screen 的 _copilotInteraction）：取消 / 断开 / 新一轮都会让旧序号作废，
+     * 交互序号防串台（照原 Atlas 页 _copilotInteraction 的做法）：取消 / 断开 / 新一轮都会让旧序号作废，
      * 旧请求的回执到达时对不上号 ⇒ 丢弃（请求本身不中止 —— 端口没有中止口）。
      */
     private submitToCopilot(

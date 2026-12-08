@@ -308,16 +308,21 @@ async function main(): Promise<void> {
     await page.goto(`http://127.0.0.1:${VITE_PORT}/`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean((window as unknown as { __srfApp?: unknown }).__srfApp));
     await page.locator('#battlefield canvas').waitFor({ timeout: 30_000 });
-    // 首屏 Atlas 就有 running 项目格：双击推进并保留现场，再进入后续回放。
-    const atlasCard = page.locator('strat-atlas-screen [data-role="project-card"]').first();
-    await atlasCard.waitFor({ state: 'visible', timeout: 15_000 });
-    assert.equal(await atlasCard.getAttribute('data-task-id'), runningId);
-    await atlasCard.dblclick({ noWaitAfter: true });
-    await page.locator('strat-atlas-screen').waitFor({ state: 'detached', timeout: 15_000 });
+    // 首屏即 RTS 画布（task_224 / task_226：Atlas 页已下线，见 docs/DEPRECATION-atlas.md）：
+    // 打开顶栏「项目」抽屉确认管理入口在、保留现场，再进入后续回放。
+    const drawerToggle = page.locator('[data-role="project-drawer-toggle"]').first();
+    await drawerToggle.waitFor({ state: 'visible', timeout: 15_000 });
+    await drawerToggle.click();
+    const drawer = page.locator('strat-project-drawer').first();
+    await drawer.locator('[data-role="project-list"] [data-role="project-row"]').first()
+      .waitFor({ state: 'visible', timeout: 15_000 });
+    assert.equal(await drawerToggle.getAttribute('aria-expanded'), 'true');
     await page.waitForTimeout(1000);
-    const atlasScreenshot = path.join(OUTPUT, 'atlas-focused-running-task.png');
+    const projectDrawerScreenshot = path.join(OUTPUT, 'project-drawer-running-task.png');
     await dismissOnboarding(page);
-    await page.screenshot({ path: atlasScreenshot, fullPage: true });
+    await page.screenshot({ path: projectDrawerScreenshot, fullPage: true });
+    await page.keyboard.press('Escape');
+    await drawer.waitFor({ state: 'hidden', timeout: 15_000 });
     assert.equal((await result(runningId)).status, 'running');
     await enableDemo(page);
     const completedEvidence = await replayAndExport(page, completed, 'completed');
@@ -343,7 +348,7 @@ async function main(): Promise<void> {
     assert.equal(afterWrite.totals.tasks, beforeWrite.totals.tasks);
     assert.ok(readRequests.every((line) => line.startsWith('GET ')), readRequests.join('\n'));
 
-    // Esc 退出演示；最终再读一次 running，覆盖回放 + Atlas + 只读拦截全过程。
+    // Esc 退出演示；最终再读一次 running，覆盖回放 + 项目抽屉 + 只读拦截全过程。
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('strat-demo-playback').evaluate((element) => element.hidden), true);
     const runningFinal = await result(runningId);
@@ -362,7 +367,7 @@ async function main(): Promise<void> {
         tasksAfter: afterWrite.totals.tasks,
         requests: readRequests,
       },
-      atlas: { taskId: runningId, screenshot: atlasScreenshot },
+      projectDrawer: { taskId: runningId, screenshot: projectDrawerScreenshot },
     };
     await fs.writeFile(path.join(OUTPUT, 'acceptance.json'), JSON.stringify(evidence, null, 2));
     acceptanceSucceeded = true;
@@ -372,7 +377,7 @@ async function main(): Promise<void> {
       failed: { taskId: failedId, status: failed.status, failureCode: failed.failureCode, stages: failedEvidence.stages, png: failedEvidence.png },
       running: { taskId: runningId, before: runningBefore.status, final: runningFinal.status },
       readonly: { tasksBefore: beforeWrite.totals.tasks, tasksAfter: afterWrite.totals.tasks, getRequests: readRequests.length },
-      atlas: { taskId: runningId, screenshot: atlasScreenshot },
+      projectDrawer: { taskId: runningId, screenshot: projectDrawerScreenshot },
       report: path.join(OUTPUT, 'acceptance.json'),
     }, null, 2));
   } finally {

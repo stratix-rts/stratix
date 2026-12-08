@@ -67,4 +67,17 @@ describe('task_226 / S6-2b：组合根挂载项目抽屉', () => {
     expect(source).toContain('projectDrawerTopObserver?.disconnect();');
     expect(source).toContain("window.removeEventListener('resize', syncProjectDrawerTop);");
   });
+
+  test('镜头推进监听挂在抽屉元素上（原 Atlas 卡片双击事件，task_226 / S7）；收尾时摘掉', () => {
+    expect(source).toContain("import { ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/lib/atlas-focus-event';");
+    expect(source).toContain('projectDrawer.element.addEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);');
+    expect(source).toContain('projectDrawer.element.removeEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);');
+    expect(source).toMatch(/kind: 'task',\s*\n\s*instanceId: detail\.instanceId,\s*\n\s*taskId: detail\.taskId \?\? undefined,/);
+  });
+
+  test('Atlas 页的挂载代码已删（task_226 / S7）', () => {
+    for (const gone of ['mountAtlasScreen', 'syncAtlasLayer', 'stopAtlasLayer', 'atlasHost', 'unmountAtlasScreen', "screens/atlas-screen'"]) {
+      expect(source).not.toContain(gone);
+    }
+  });
 });

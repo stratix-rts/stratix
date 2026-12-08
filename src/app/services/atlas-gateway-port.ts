@@ -1,6 +1,8 @@
 /**
- * Atlas HUD 端口的生产实现：只读投影与注册表写操作都走同一台 gateway。
+ * 项目 / 驱动端口（AtlasGatewayPort）的生产实现：只读投影、注册表写操作、副驾与驱动收回都走同一台 gateway。
  * 本机目录选择由组合根注入（Electron IPC），本模块不 import Electron。
+ * 端口类型原来定义在 Atlas 页；页面于 task_226 下线删除后，类型跟着唯一的生产实现搬到本文件
+ * （见 docs/DEPRECATION-atlas.md）。
  */
 
 import type {
@@ -9,8 +11,7 @@ import type {
 } from '../../core/project/atlas-copilot';
 import type { AtlasProjection } from '../../core/project/atlas-projection';
 import type { ProjectDriverState } from '../../core/task';
-import type { AtlasMoveActionResult } from '../../hud/lib/atlas-move-command';
-import type { AtlasActionResult, AtlasScreenPort } from '../../hud/screens/atlas-screen';
+import type { AtlasMoveActionResult, AtlasMovePort } from '../../hud/lib/atlas-move-command';
 
 import { DEFAULT_SESSION_HISTORY_BASE_URL } from './session-history/session-history';
 
@@ -65,7 +66,28 @@ function isDriverState(value: unknown): value is ProjectDriverState {
     && (state.updatedAt === null || typeof state.updatedAt === 'number');
 }
 
-export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): AtlasScreenPort {
+/** 项目 / 注册表动作的结果：用户取消返回 canceled，不算错误。 */
+export type AtlasActionResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly canceled?: boolean; readonly error?: string };
+
+/** 组合根实现的窄端口；HUD 不认识 HTTP、Electron 或文件系统。项目抽屉只要其中的项目部分（ProjectDrawerPort）。 */
+export interface AtlasGatewayPort extends AtlasMovePort {
+  readonly canAddProject: boolean;
+  read(): Promise<AtlasProjection>;
+  /** 选择本机目录并注册；用户取消返回 canceled，不算错误。 */
+  addProject(): Promise<AtlasActionResult>;
+  setArchived(instanceId: string, archived: boolean): Promise<AtlasActionResult>;
+  /** @since task_222 R3：RTS 画布副驾工具栏（main-entry 组合根）经本端口复用 */
+  submitCopilot?(prompt: string, confirmationId?: string): Promise<AtlasCopilotSubmitResult>;
+  /** @since task_222 R3：RTS 画布副驾工具栏（main-entry 组合根）经本端口复用 */
+  readCopilot?(requestId: string): Promise<AtlasCopilotStatusResult>;
+  readDrivers?(): Promise<readonly ProjectDriverState[]>;
+  /** @since task_222 R3：RTS 画布副驾工具栏（main-entry 组合根）经本端口复用 */
+  claimDriver?(instanceId: string, driver: string): Promise<AtlasActionResult>;
+}
+
+export function createAtlasGatewayPort(options: AtlasGatewayPortOptions = {}): AtlasGatewayPort {
   const baseUrl = (options.baseUrl ?? DEFAULT_SESSION_HISTORY_BASE_URL).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl ?? ((input: string, init?: RequestInit) => fetch(input, init));
 

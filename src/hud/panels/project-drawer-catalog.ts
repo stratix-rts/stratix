@@ -20,11 +20,12 @@
 import type { AtlasProjection } from '../../core/project/atlas-projection';
 import { DEFAULT_TASK_DRIVER, type ProjectDriverState } from '../../core/task';
 import type { WorldState } from '../../core/types';
+
 import {
   resolveAtlasViewModel,
   type AtlasCardModel,
   type AtlasViewModel,
-} from '../screens/atlas-catalog';
+} from './atlas-catalog';
 
 /** 低频重读节拍：口径沿用 Atlas 页的 ATLAS_STATIC_REFRESH_MS（只对非活跃项目生效）。 */
 export const PROJECT_DRAWER_REFRESH_MS = 30_000;

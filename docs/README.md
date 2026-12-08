@@ -43,7 +43,7 @@
 | [CODE-REVIEW-TRIAGE-QA03.md](./CODE-REVIEW-TRIAGE-QA03.md) | 记账 | QA-03 lint 分诊与死代码整治的账 |
 | [../e2e-tests/README.md](../e2e-tests/README.md) | 用法 | 走查探针 / 验收剧本的清单与端口纪律 |
 | [../reports/README.md](../reports/README.md) | 规范 | 截图留痕的**命名规范** |
-| [DEPRECATION-atlas.md](./DEPRECATION-atlas.md) | 废弃 | **Atlas 全局地图页下线中**：为什么废弃、下线过程逐条清单与状态、给谁看（Atlas 页代码删除前持续回填） |
+| [DEPRECATION-atlas.md](./DEPRECATION-atlas.md) | 废弃 | **Atlas 全局地图页已下线**：为什么废弃、下线过程逐条清单与状态、Atlas 能力 → 新落点（迁移说明） |
 
 ### 如何判断一份文档是否过时？
 

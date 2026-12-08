@@ -6,12 +6,13 @@
  *   顶栏「项目」按钮在主屏（S6-2a）；挂载、位置量测与空态自动展开在组合根 main-entry（S6-2b）。
  * 输入：注入的 HudBusAdapter（dispatch + subscribe）与 ProjectDrawerPort（read / addProject /
  *   setArchived / moveAgent / readDrivers）；Agent 移动经 requestAtlasAgentMove 走组合根常驻绑定。
- * 输出：Shadow DOM 抽屉；HudCommand 只有两条（project.enter / ui.navigate settings）；
+ * 输出：Shadow DOM 抽屉；HudCommand 只有两条（project.enter / ui.navigate settings）；进入项目后另发
+ *   ATLAS_FOCUS_EVENT（镜头推进到该项目的当前任务，组合根接）；
  *   开合经 PROJECT_DRAWER_OPEN_EVENT 广播给顶栏按钮同步 aria-expanded。
  * 禁止事项：
  *   1. import world/、phaser、vue、@/stratix-rts、任何 UI 库 —— 铁律；
- *   2. 直接 import core/bus、atlas-screen —— HUD 一律经注入的 adapter 收发；Atlas 页本身在下线切片里，
- *      抽屉只复用 atlas-catalog 的视图模型，不复用页面的实现；
+ *   2. 直接 import core/bus —— HUD 一律经注入的 adapter 收发；项目视图模型在同目录 atlas-catalog.ts
+ *      （原 Atlas 页的页面实现已于 task_226 删除，见 docs/DEPRECATION-atlas.md）；
  *   3. 读写 activeInstanceId —— 组件只派 project.enter，当前项目由 core 回报后才改变；
  *   4. 硬编码颜色 / 字体 / 边框 / 圆角 / z-index —— 视觉一律引用 --srf-* token 与 zVar()；
  *   5. 广播触发 read() —— 状态广播只重画本地派生，端口读取只在打开 / 手动刷新 / 30s 低频刷新；
@@ -24,6 +25,7 @@ import type { ProjectDriverState } from '../../core/task';
 import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
+import { ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../lib/atlas-focus-event';
 import { requestAtlasAgentMove, type AtlasMovePort } from '../lib/atlas-move-command';
 import { zVar } from '../theme/layer-tokens';
 
@@ -202,7 +204,7 @@ const PROJECT_DRAWER_TEMPLATE = `
     <div class="foot"><button class="btn" type="button" data-role="project-settings" data-action="settings" title="模型与副驾在设置屏配置">设置</button></div>
   </div>`;
 
-/** 与 atlas-screen.ts 的 UNIT_STATUS_LABEL 同一映射（那边是文件内常量、未导出）。 */
+/** 单位状态的人话标签（沿用原 Atlas 页的映射；页面已删除，映射搬到这里）。 */
 const UNIT_STATUS_LABEL: Readonly<Record<AtlasUnitSummary['status'], string>> = {
   idle: '空闲',
   executing: '执行中',
@@ -580,10 +582,19 @@ export function defineProjectDrawer(): typeof HTMLElement {
         .find((item) => item.instanceId === instanceId);
       if (!card?.enterable) return;
       this._deps?.dispatch({ type: 'project.enter', instanceId });
+      // 镜头推进（原 Atlas 卡片双击的那条事件）：项目有当前任务才推，组合根等实例到位后落镜头。
+      if (card.currentTaskId) {
+        const detail: AtlasFocusDetail = { instanceId, taskId: card.currentTaskId };
+        this.dispatchEvent(new CustomEvent<AtlasFocusDetail>(ATLAS_FOCUS_EVENT, {
+          bubbles: true,
+          composed: true,
+          detail,
+        }));
+      }
       this.setOpen(false);
     }
 
-    /** 与 atlas-screen 的 mutate 同口径：busy 互斥、进行中有提示、成功后重读；onSuccess 在重读之后跑。 */
+    /** busy 互斥、进行中有提示、成功后重读；onSuccess 在重读之后跑。 */
     private async mutate(
       action: () => Promise<ProjectDrawerActionResult>,
       onSuccess?: () => void,
@@ -712,7 +723,7 @@ export function defineProjectDrawer(): typeof HTMLElement {
   return ProjectDrawer as unknown as typeof HTMLElement;
 }
 
-/** 挂载工厂：建元素、注入 deps、挂进容器，返回 unmount 闭包（照 mountAtlasScreen 的口径）。 */
+/** 挂载工厂：建元素、注入 deps、挂进容器，返回 unmount 闭包（与其它 HUD 组件的挂载工厂同一口径）。 */
 export function mountProjectDrawer(
   deps: ProjectDrawerDeps,
   host: HTMLElement,

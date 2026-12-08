@@ -25,7 +25,8 @@ import {
 import path from 'path';
 
 import { bindAtlasAgentMoveCommands, type AtlasMoveActionResult } from '../lib/atlas-move-command';
-import { abbreviateAtlasPath } from '../screens/atlas-catalog';
+import { abbreviateAtlasPath } from '../panels/atlas-catalog';
+import { ATLAS_FOCUS_EVENT } from '../lib/atlas-focus-event';
 
 import { buildProjectDrawerModel, PROJECT_DRAWER_REFRESH_MS } from '../panels/project-drawer-catalog';
 import {
@@ -968,6 +969,55 @@ describe('项目抽屉组件 · 开合、卸载与低频刷新', () => {
     await jest.advanceTimersByTimeAsync(PROJECT_DRAWER_REFRESH_MS * 2);
     expect(active.read).not.toHaveBeenCalled();
     expect(setIntervalSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('项目抽屉组件 · 进入后的镜头推进（task_226 / S7）', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    while (mounted.length > 0) mounted.pop()?.unmount();
+    document.body.innerHTML = '';
+    jest.useRealTimers();
+  });
+
+  it('18 进入 ⇒ 另发 ATLAS_FOCUS_EVENT（instanceId + 该项目的当前任务 id）；没有当前任务的项目不发；当前项目行不发', async () => {
+    const h = mountHarness({
+      projection: projectionWith(
+        input('alpha', [unit('a1', 'alpha')], [task('t1', 'a1', 'alpha')]),
+        input('beta', [], []),
+      ),
+      state: makeState({ activeInstanceId: 'beta', units: [unit('a1', 'alpha')] }),
+    });
+    await h.drawer.refresh();
+    h.drawer.setOpen(true);
+    await flush();
+    const seen: { instanceId: string; taskId: string | null }[] = [];
+    const onFocus = (event: Event): void => {
+      seen.push((event as CustomEvent<{ instanceId: string; taskId: string | null }>).detail);
+    };
+    h.drawer.addEventListener(ATLAS_FOCUS_EVENT, onFocus);
+
+    const enterOf = (id: string): HTMLButtonElement =>
+      q<HTMLButtonElement>(h.drawer, `[data-role="project-row"][data-instance-id="${id}"] [data-role="project-enter"]`)!;
+    enterOf('alpha').click();
+    expect(h.commands).toEqual([{ type: 'project.enter', instanceId: 'alpha' }]);
+    expect(seen).toEqual([{ instanceId: 'alpha', taskId: 't1' }]);
+
+    seen.length = 0;
+    h.commands.length = 0;
+    h.drawer.setOpen(true);
+    await flush();
+    fireClick(enterOf('beta'));
+    expect(h.commands).toEqual([]);
+    expect(seen).toEqual([]);
+
+    h.drawer.setOpen(true);
+    await flush();
+    // 当前项目换成 alpha 后，beta 有当前任务才发：把状态切到 alpha，再进 beta（beta 无任务 ⇒ 不发）。
+    h.emit(makeState({ activeInstanceId: 'alpha', units: [unit('a1', 'alpha')] }));
+    fireClick(enterOf('beta'));
+    expect(h.commands).toEqual([{ type: 'project.enter', instanceId: 'beta' }]);
+    expect(seen).toEqual([]);
   });
 });
 
