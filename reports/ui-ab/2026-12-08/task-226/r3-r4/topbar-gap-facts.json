@@ -1,0 +1,597 @@
+{
+  "capturedAt": "2026-12-08T07:27:04.521Z",
+  "base": "http://127.0.0.1:7735",
+  "lenses": {
+    "1440x900": {
+      "errors": [],
+      "facts": {
+        "viewport": [
+          1440,
+          900
+        ],
+        "topbarH": 40,
+        "actions": {
+          "box": {
+            "left": 1260.59,
+            "top": 6.09,
+            "right": 1424,
+            "bottom": 32.89,
+            "w": 163.41,
+            "h": 26.8
+          },
+          "gap": "8px",
+          "justify": "normal"
+        },
+        "hosts": [
+          {
+            "item": "brand",
+            "tag": "button",
+            "host": {
+              "left": 16,
+              "top": 11,
+              "right": 124.81,
+              "bottom": 28,
+              "w": 108.81,
+              "h": 17
+            },
+            "inner": {
+              "left": 16,
+              "top": 11,
+              "right": 124.81,
+              "bottom": 28,
+              "w": 108.81,
+              "h": 17
+            },
+            "innerDisplay": "block",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "0px",
+              "padding-right": "0px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "task",
+            "tag": "div",
+            "host": {
+              "left": 140.81,
+              "top": 8.25,
+              "right": 816.64,
+              "bottom": 30.75,
+              "w": 675.83,
+              "h": 22.5
+            },
+            "inner": {
+              "left": 140.81,
+              "top": 8.25,
+              "right": 816.64,
+              "bottom": 30.75,
+              "w": 675.83,
+              "h": 22.5
+            },
+            "innerDisplay": "flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "0px",
+              "padding-right": "0px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "capsule",
+            "tag": "div",
+            "host": {
+              "left": 1128.64,
+              "top": 7.5,
+              "right": 1202.45,
+              "bottom": 31.5,
+              "w": 73.81,
+              "h": 24
+            },
+            "inner": {
+              "left": 1128.64,
+              "top": 7.5,
+              "right": 1202.45,
+              "bottom": 31.5,
+              "w": 73.81,
+              "h": 24
+            },
+            "innerDisplay": "flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "8px",
+              "padding-right": "8px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "projects",
+            "tag": "strat-button",
+            "host": {
+              "left": 1260.59,
+              "top": 7.59,
+              "right": 1300.39,
+              "bottom": 31.39,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "inner": {
+              "left": 1260.59,
+              "top": 6.59,
+              "right": 1300.39,
+              "bottom": 30.39,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "create-character",
+            "tag": "strat-button",
+            "host": {
+              "left": 1308.39,
+              "top": 6.09,
+              "right": 1376.2,
+              "bottom": 32.89,
+              "w": 67.81,
+              "h": 26.8
+            },
+            "inner": {
+              "left": 1308.39,
+              "top": 6.09,
+              "right": 1376.2,
+              "bottom": 32.89,
+              "w": 67.81,
+              "h": 26.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "overflow",
+            "tag": "strat-button",
+            "host": {
+              "left": 1384.2,
+              "top": 7.59,
+              "right": 1424,
+              "bottom": 31.39,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "inner": {
+              "left": 1384.2,
+              "top": 7.59,
+              "right": 1424,
+              "bottom": 31.39,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          }
+        ],
+        "gaps": [
+          {
+            "pair": "brand->task",
+            "wrapped": true,
+            "rowTopA": 11,
+            "rowTopB": 8.25
+          },
+          {
+            "pair": "task->capsule",
+            "hostGap": 312,
+            "innerGap": 312
+          },
+          {
+            "pair": "capsule->projects",
+            "hostGap": 58.14,
+            "innerGap": 58.14
+          },
+          {
+            "pair": "projects->create-character",
+            "hostGap": 8,
+            "innerGap": 8
+          },
+          {
+            "pair": "create-character->overflow",
+            "hostGap": 8,
+            "innerGap": 8
+          }
+        ],
+        "add": {
+          "disabled": true,
+          "title": "当前环境没有本机目录选择器",
+          "cls": "btn primary",
+          "style": {
+            "background-color": "rgb(110, 168, 255)",
+            "color": "rgb(15, 17, 22)",
+            "border-color": "rgb(110, 168, 255)",
+            "opacity": "0.5",
+            "cursor": "not-allowed"
+          },
+          "box": {
+            "left": 219,
+            "top": 61,
+            "right": 301,
+            "bottom": 93,
+            "w": 82,
+            "h": 32
+          }
+        },
+        "refresh": {
+          "disabled": false,
+          "cls": "btn",
+          "style": {
+            "background-color": "rgb(24, 28, 37)",
+            "color": "rgb(230, 233, 239)",
+            "border-color": "rgb(58, 66, 82)",
+            "opacity": "1",
+            "cursor": "pointer"
+          },
+          "box": {
+            "left": 309,
+            "top": 61,
+            "right": 363,
+            "bottom": 93,
+            "w": 54,
+            "h": 32
+          }
+        },
+        "tokens": {
+          "--srf-spacing-sm": "8px",
+          "--srf-spacing-xs": "4px",
+          "--srf-spacing-xxs": "2px",
+          "--srf-text-disabled": "#5a6373",
+          "--srf-panel": "#181c25",
+          "--srf-border-strong": "#3a4252",
+          "--srf-accent": "#6ea8ff",
+          "--srf-bg": "#0f1116",
+          "--srf-text-muted": "#9aa3b2",
+          "--srf-text": "#e6e9ef"
+        }
+      }
+    },
+    "640x1200": {
+      "errors": [],
+      "facts": {
+        "viewport": [
+          640,
+          1200
+        ],
+        "topbarH": 117,
+        "actions": {
+          "box": {
+            "left": 460.59,
+            "top": 85.3,
+            "right": 624,
+            "bottom": 112.09,
+            "w": 163.41,
+            "h": 26.8
+          },
+          "gap": "8px",
+          "justify": "normal"
+        },
+        "hosts": [
+          {
+            "item": "brand",
+            "tag": "button",
+            "host": {
+              "left": 16,
+              "top": 6.75,
+              "right": 124.81,
+              "bottom": 23.75,
+              "w": 108.81,
+              "h": 17
+            },
+            "inner": {
+              "left": 16,
+              "top": 6.75,
+              "right": 124.81,
+              "bottom": 23.75,
+              "w": 108.81,
+              "h": 17
+            },
+            "innerDisplay": "block",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "0px",
+              "padding-right": "0px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "task",
+            "tag": "div",
+            "host": {
+              "left": 140.81,
+              "top": 4,
+              "right": 432.64,
+              "bottom": 26.5,
+              "w": 291.83,
+              "h": 22.5
+            },
+            "inner": {
+              "left": 140.81,
+              "top": 4,
+              "right": 432.64,
+              "bottom": 26.5,
+              "w": 291.83,
+              "h": 22.5
+            },
+            "innerDisplay": "flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "0px",
+              "padding-right": "0px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "capsule",
+            "tag": "div",
+            "host": {
+              "left": 16,
+              "top": 86.69,
+              "right": 89.81,
+              "bottom": 110.69,
+              "w": 73.81,
+              "h": 24
+            },
+            "inner": {
+              "left": 16,
+              "top": 86.69,
+              "right": 89.81,
+              "bottom": 110.69,
+              "w": 73.81,
+              "h": 24
+            },
+            "innerDisplay": "flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "8px",
+              "padding-right": "8px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "projects",
+            "tag": "strat-button",
+            "host": {
+              "left": 460.59,
+              "top": 86.8,
+              "right": 500.39,
+              "bottom": 110.59,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "inner": {
+              "left": 460.59,
+              "top": 85.8,
+              "right": 500.39,
+              "bottom": 109.59,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "create-character",
+            "tag": "strat-button",
+            "host": {
+              "left": 508.39,
+              "top": 85.3,
+              "right": 576.2,
+              "bottom": 112.09,
+              "w": 67.81,
+              "h": 26.8
+            },
+            "inner": {
+              "left": 508.39,
+              "top": 85.3,
+              "right": 576.2,
+              "bottom": 112.09,
+              "w": 67.81,
+              "h": 26.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          },
+          {
+            "item": "overflow",
+            "tag": "strat-button",
+            "host": {
+              "left": 584.2,
+              "top": 86.8,
+              "right": 624,
+              "bottom": 110.59,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "inner": {
+              "left": 584.2,
+              "top": 86.8,
+              "right": 624,
+              "bottom": 110.59,
+              "w": 39.8,
+              "h": 23.8
+            },
+            "innerDisplay": "inline-flex",
+            "hostMargin": {
+              "margin-left": "0px",
+              "margin-right": "0px"
+            },
+            "innerPadding": {
+              "padding-left": "12px",
+              "padding-right": "12px"
+            },
+            "opacity": {
+              "opacity": "1"
+            }
+          }
+        ],
+        "gaps": [
+          {
+            "pair": "brand->task",
+            "wrapped": true,
+            "rowTopA": 6.75,
+            "rowTopB": 4
+          },
+          {
+            "pair": "task->capsule",
+            "wrapped": true,
+            "rowTopA": 4,
+            "rowTopB": 86.69
+          },
+          {
+            "pair": "capsule->projects",
+            "hostGap": 370.78,
+            "innerGap": 370.78
+          },
+          {
+            "pair": "projects->create-character",
+            "hostGap": 8,
+            "innerGap": 8
+          },
+          {
+            "pair": "create-character->overflow",
+            "hostGap": 8,
+            "innerGap": 8
+          }
+        ],
+        "add": {
+          "disabled": true,
+          "title": "当前环境没有本机目录选择器",
+          "cls": "btn primary",
+          "style": {
+            "background-color": "rgb(110, 168, 255)",
+            "color": "rgb(15, 17, 22)",
+            "border-color": "rgb(110, 168, 255)",
+            "opacity": "0.5",
+            "cursor": "not-allowed"
+          },
+          "box": {
+            "left": 219,
+            "top": 138,
+            "right": 301,
+            "bottom": 170,
+            "w": 82,
+            "h": 32
+          }
+        },
+        "refresh": {
+          "disabled": false,
+          "cls": "btn",
+          "style": {
+            "background-color": "rgb(24, 28, 37)",
+            "color": "rgb(230, 233, 239)",
+            "border-color": "rgb(58, 66, 82)",
+            "opacity": "1",
+            "cursor": "pointer"
+          },
+          "box": {
+            "left": 309,
+            "top": 138,
+            "right": 363,
+            "bottom": 170,
+            "w": 54,
+            "h": 32
+          }
+        },
+        "tokens": {
+          "--srf-spacing-sm": "8px",
+          "--srf-spacing-xs": "4px",
+          "--srf-spacing-xxs": "2px",
+          "--srf-text-disabled": "#5a6373",
+          "--srf-panel": "#181c25",
+          "--srf-border-strong": "#3a4252",
+          "--srf-accent": "#6ea8ff",
+          "--srf-bg": "#0f1116",
+          "--srf-text-muted": "#9aa3b2",
+          "--srf-text": "#e6e9ef"
+        }
+      }
+    }
+  }
+}
