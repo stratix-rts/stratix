@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-08T19:17:59.027Z",
+  "capturedAt": "2026-12-08T19:35:40.810Z",
   "label": "after",
   "base": "http://127.0.0.1:7953",
   "lenses": {
@@ -688,16 +688,16 @@
             "hidden": false,
             "rect": {
               "x": 25,
-              "y": 134.3,
+              "y": 308.3,
               "width": 294,
-              "height": 574.8,
-              "bottom": 709.1,
+              "height": 387.8,
+              "bottom": 696.1,
               "right": 319
             },
             "inViewport": true,
             "center": {
               "cx": 172,
-              "cy": 421.7,
+              "cy": 502.2,
               "lightTop": "strat-agent-panel",
               "shadowTop": "span",
               "lightOnHost": true,
@@ -778,16 +778,16 @@
             "hidden": false,
             "rect": {
               "x": 214,
-              "y": 661.1,
+              "y": 648.1,
               "width": 42,
               "height": 27,
-              "bottom": 688.1,
+              "bottom": 675.1,
               "right": 256
             },
             "inViewport": true,
             "center": {
               "cx": 235,
-              "cy": 674.6,
+              "cy": 661.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -800,16 +800,16 @@
             "hidden": false,
             "rect": {
               "x": 264,
-              "y": 661.1,
+              "y": 648.1,
               "width": 42,
               "height": 27,
-              "bottom": 688.1,
+              "bottom": 675.1,
               "right": 306
             },
             "inViewport": true,
             "center": {
               "cx": 285,
-              "cy": 674.6,
+              "cy": 661.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -822,16 +822,16 @@
             "hidden": false,
             "rect": {
               "x": 75,
-              "y": 45.1,
+              "y": 219.1,
               "width": 54,
               "height": 27,
-              "bottom": 72.1,
+              "bottom": 246.1,
               "right": 129
             },
             "inViewport": true,
             "center": {
               "cx": 102,
-              "cy": 58.6,
+              "cy": 232.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -848,9 +848,9 @@
           "scrolledAncestors": [
             {
               "node": "div.hud-rail-left",
-              "scrollTop": 331,
+              "scrollTop": 157,
               "scrollLeft": 0,
-              "scrollHeight": 1001,
+              "scrollHeight": 814,
               "clientHeight": 657,
               "overflowY": "auto"
             }
@@ -863,8 +863,8 @@
               "overflowY": "hidden"
             },
             "rail": {
-              "scrollTop": 331,
-              "scrollHeight": 1001,
+              "scrollTop": 157,
+              "scrollHeight": 814,
               "clientHeight": 657,
               "overflowY": "auto"
             },
@@ -882,8 +882,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 999,
-              "clientHeight": 999,
+              "scrollHeight": 812,
+              "clientHeight": 812,
               "overflowY": "visible"
             },
             "body": {
@@ -894,8 +894,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 573,
-              "clientHeight": 573,
+              "scrollHeight": 386,
+              "clientHeight": 386,
               "overflowY": "visible"
             }
           }
@@ -915,16 +915,16 @@
             "hidden": false,
             "rect": {
               "x": 25,
-              "y": 134.3,
+              "y": 308.3,
               "width": 294,
-              "height": 574.8,
-              "bottom": 709.1,
+              "height": 387.8,
+              "bottom": 696.1,
               "right": 319
             },
             "inViewport": true,
             "center": {
               "cx": 172,
-              "cy": 421.7,
+              "cy": 502.2,
               "lightTop": "strat-agent-panel",
               "shadowTop": "span",
               "lightOnHost": true,
@@ -1005,16 +1005,16 @@
             "hidden": false,
             "rect": {
               "x": 214,
-              "y": 661.1,
+              "y": 648.1,
               "width": 42,
               "height": 27,
-              "bottom": 688.1,
+              "bottom": 675.1,
               "right": 256
             },
             "inViewport": true,
             "center": {
               "cx": 235,
-              "cy": 674.6,
+              "cy": 661.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1027,16 +1027,16 @@
             "hidden": false,
             "rect": {
               "x": 264,
-              "y": 661.1,
+              "y": 648.1,
               "width": 42,
               "height": 27,
-              "bottom": 688.1,
+              "bottom": 675.1,
               "right": 306
             },
             "inViewport": true,
             "center": {
               "cx": 285,
-              "cy": 674.6,
+              "cy": 661.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1049,16 +1049,16 @@
             "hidden": false,
             "rect": {
               "x": 75,
-              "y": 45.1,
+              "y": 219.1,
               "width": 54,
               "height": 27,
-              "bottom": 72.1,
+              "bottom": 246.1,
               "right": 129
             },
             "inViewport": true,
             "center": {
               "cx": 102,
-              "cy": 58.6,
+              "cy": 232.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1075,9 +1075,9 @@
           "scrolledAncestors": [
             {
               "node": "div.hud-rail-left",
-              "scrollTop": 331,
+              "scrollTop": 157,
               "scrollLeft": 0,
-              "scrollHeight": 1001,
+              "scrollHeight": 814,
               "clientHeight": 657,
               "overflowY": "auto"
             }
@@ -1090,8 +1090,8 @@
               "overflowY": "hidden"
             },
             "rail": {
-              "scrollTop": 331,
-              "scrollHeight": 1001,
+              "scrollTop": 157,
+              "scrollHeight": 814,
               "clientHeight": 657,
               "overflowY": "auto"
             },
@@ -1109,8 +1109,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 999,
-              "clientHeight": 999,
+              "scrollHeight": 812,
+              "clientHeight": 812,
               "overflowY": "visible"
             },
             "body": {
@@ -1121,8 +1121,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 573,
-              "clientHeight": 573,
+              "scrollHeight": 386,
+              "clientHeight": 386,
               "overflowY": "visible"
             }
           }
@@ -1142,18 +1142,18 @@
             "hidden": false,
             "rect": {
               "x": 25,
-              "y": 134.3,
+              "y": 308.3,
               "width": 294,
-              "height": 784.8,
-              "bottom": 919.1,
+              "height": 597.8,
+              "bottom": 906.1,
               "right": 319
             },
             "inViewport": false,
             "center": {
               "cx": 172,
-              "cy": 526.7,
+              "cy": 607.2,
               "lightTop": "strat-agent-panel",
-              "shadowTop": "span",
+              "shadowTop": "select",
               "lightOnHost": true,
               "shadowInside": true,
               "hit": true
@@ -1276,16 +1276,16 @@
             "hidden": false,
             "rect": {
               "x": 75,
-              "y": 45.1,
+              "y": 219.1,
               "width": 54,
               "height": 27,
-              "bottom": 72.1,
+              "bottom": 246.1,
               "right": 129
             },
             "inViewport": true,
             "center": {
               "cx": 102,
-              "cy": 58.6,
+              "cy": 232.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1302,9 +1302,9 @@
           "scrolledAncestors": [
             {
               "node": "div.hud-rail-left",
-              "scrollTop": 331,
+              "scrollTop": 157,
               "scrollLeft": 0,
-              "scrollHeight": 1211,
+              "scrollHeight": 1024,
               "clientHeight": 657,
               "overflowY": "auto"
             }
@@ -1317,8 +1317,8 @@
               "overflowY": "hidden"
             },
             "rail": {
-              "scrollTop": 331,
-              "scrollHeight": 1211,
+              "scrollTop": 157,
+              "scrollHeight": 1024,
               "clientHeight": 657,
               "overflowY": "auto"
             },
@@ -1336,8 +1336,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 1209,
-              "clientHeight": 1209,
+              "scrollHeight": 1022,
+              "clientHeight": 1022,
               "overflowY": "visible"
             },
             "body": {
@@ -1348,8 +1348,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 783,
-              "clientHeight": 783,
+              "scrollHeight": 596,
+              "clientHeight": 596,
               "overflowY": "visible"
             }
           }
@@ -1369,16 +1369,16 @@
             "hidden": false,
             "rect": {
               "x": 25,
-              "y": 199.3,
+              "y": 212.3,
               "width": 294,
               "height": 496.5,
-              "bottom": 695.9,
+              "bottom": 708.9,
               "right": 319
             },
             "inViewport": true,
             "center": {
               "cx": 172,
-              "cy": 447.6,
+              "cy": 460.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "textarea",
               "lightOnHost": true,
@@ -1392,16 +1392,16 @@
               "hidden": false,
               "rect": {
                 "x": 38,
-                "y": 288.1,
+                "y": 301.1,
                 "width": 268,
                 "height": 43.6,
-                "bottom": 331.7,
+                "bottom": 344.7,
                 "right": 306
               },
               "inViewport": true,
               "center": {
                 "cx": 172,
-                "cy": 309.9,
+                "cy": 322.9,
                 "lightTop": "strat-agent-panel",
                 "shadowTop": "textarea",
                 "lightOnHost": true,
@@ -1414,16 +1414,16 @@
               "hidden": false,
               "rect": {
                 "x": 38,
-                "y": 357.1,
+                "y": 370.1,
                 "width": 268,
                 "height": 26.8,
-                "bottom": 383.9,
+                "bottom": 396.9,
                 "right": 306
               },
               "inViewport": true,
               "center": {
                 "cx": 172,
-                "cy": 370.5,
+                "cy": 383.5,
                 "lightTop": "strat-agent-panel",
                 "shadowTop": "textarea",
                 "lightOnHost": true,
@@ -1436,16 +1436,16 @@
               "hidden": false,
               "rect": {
                 "x": 38,
-                "y": 409.3,
+                "y": 422.3,
                 "width": 268,
                 "height": 43.6,
-                "bottom": 452.9,
+                "bottom": 465.9,
                 "right": 306
               },
               "inViewport": true,
               "center": {
                 "cx": 172,
-                "cy": 431.1,
+                "cy": 444.1,
                 "lightTop": "strat-agent-panel",
                 "shadowTop": "textarea",
                 "lightOnHost": true,
@@ -1459,16 +1459,16 @@
             "hidden": false,
             "rect": {
               "x": 214,
-              "y": 647.9,
+              "y": 660.9,
               "width": 42,
               "height": 27,
-              "bottom": 674.9,
+              "bottom": 687.9,
               "right": 256
             },
             "inViewport": true,
             "center": {
               "cx": 235,
-              "cy": 661.4,
+              "cy": 674.4,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1481,16 +1481,16 @@
             "hidden": false,
             "rect": {
               "x": 264,
-              "y": 647.9,
+              "y": 660.9,
               "width": 42,
               "height": 27,
-              "bottom": 674.9,
+              "bottom": 687.9,
               "right": 306
             },
             "inViewport": true,
             "center": {
               "cx": 285,
-              "cy": 661.4,
+              "cy": 674.4,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1503,16 +1503,16 @@
             "hidden": false,
             "rect": {
               "x": 75,
-              "y": 110.1,
+              "y": 123.1,
               "width": 54,
               "height": 27,
-              "bottom": 137.1,
+              "bottom": 150.1,
               "right": 129
             },
             "inViewport": true,
             "center": {
               "cx": 102,
-              "cy": 123.6,
+              "cy": 136.6,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -1529,7 +1529,7 @@
           "scrolledAncestors": [
             {
               "node": "div.hud-rail-left",
-              "scrollTop": 266,
+              "scrollTop": 253,
               "scrollLeft": 0,
               "scrollHeight": 923,
               "clientHeight": 657,
@@ -1544,7 +1544,7 @@
               "overflowY": "hidden"
             },
             "rail": {
-              "scrollTop": 266,
+              "scrollTop": 253,
               "scrollHeight": 923,
               "clientHeight": 657,
               "overflowY": "auto"
@@ -2272,7 +2272,7 @@
         "mode": "mouse",
         "center": {
           "x": 172,
-          "y": 415.203125,
+          "y": 402.203125,
           "width": 268,
           "height": 45
         }
@@ -2283,7 +2283,7 @@
         "mode": "mouse",
         "center": {
           "x": 172,
-          "y": 562.203125,
+          "y": 549.203125,
           "width": 268,
           "height": 45
         }
@@ -2294,7 +2294,7 @@
         "mode": "mouse",
         "center": {
           "x": 104,
-          "y": 184.203125,
+          "y": 358.203125,
           "width": 132,
           "height": 27
         }
@@ -2305,7 +2305,7 @@
         "mode": "mouse",
         "center": {
           "x": 284.9921875,
-          "y": 661.359375,
+          "y": 674.359375,
           "width": 42.015625,
           "height": 27
         }
@@ -2986,14 +2986,14 @@
               "x": 13,
               "y": 498.2,
               "width": 614,
-              "height": 574.8,
-              "bottom": 1073,
+              "height": 387.8,
+              "bottom": 886,
               "right": 627
             },
             "inViewport": true,
             "center": {
               "cx": 320,
-              "cy": 785.6,
+              "cy": 692.1,
               "lightTop": "strat-agent-panel",
               "shadowTop": "span",
               "lightOnHost": true,
@@ -3074,16 +3074,16 @@
             "hidden": false,
             "rect": {
               "x": 522,
-              "y": 1025,
+              "y": 838,
               "width": 42,
               "height": 27,
-              "bottom": 1052,
+              "bottom": 865,
               "right": 564
             },
             "inViewport": true,
             "center": {
               "cx": 543,
-              "cy": 1038.5,
+              "cy": 851.5,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -3096,16 +3096,16 @@
             "hidden": false,
             "rect": {
               "x": 572,
-              "y": 1025,
+              "y": 838,
               "width": 42,
               "height": 27,
-              "bottom": 1052,
+              "bottom": 865,
               "right": 614
             },
             "inViewport": true,
             "center": {
               "cx": 593,
-              "cy": 1038.5,
+              "cy": 851.5,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -3151,8 +3151,8 @@
             },
             "rail": {
               "scrollTop": 0,
-              "scrollHeight": 1346,
-              "clientHeight": 1346,
+              "scrollHeight": 1159,
+              "clientHeight": 1159,
               "overflowY": "auto"
             },
             "missionSlot": {
@@ -3169,8 +3169,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 967,
-              "clientHeight": 967,
+              "scrollHeight": 780,
+              "clientHeight": 780,
               "overflowY": "visible"
             },
             "body": {
@@ -3181,8 +3181,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 573,
-              "clientHeight": 573,
+              "scrollHeight": 386,
+              "clientHeight": 386,
               "overflowY": "visible"
             }
           }
@@ -3204,14 +3204,14 @@
               "x": 13,
               "y": 498.2,
               "width": 614,
-              "height": 574.8,
-              "bottom": 1073,
+              "height": 387.8,
+              "bottom": 886,
               "right": 627
             },
             "inViewport": true,
             "center": {
               "cx": 320,
-              "cy": 785.6,
+              "cy": 692.1,
               "lightTop": "strat-agent-panel",
               "shadowTop": "span",
               "lightOnHost": true,
@@ -3292,16 +3292,16 @@
             "hidden": false,
             "rect": {
               "x": 522,
-              "y": 1025,
+              "y": 838,
               "width": 42,
               "height": 27,
-              "bottom": 1052,
+              "bottom": 865,
               "right": 564
             },
             "inViewport": true,
             "center": {
               "cx": 543,
-              "cy": 1038.5,
+              "cy": 851.5,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -3314,16 +3314,16 @@
             "hidden": false,
             "rect": {
               "x": 572,
-              "y": 1025,
+              "y": 838,
               "width": 42,
               "height": 27,
-              "bottom": 1052,
+              "bottom": 865,
               "right": 614
             },
             "inViewport": true,
             "center": {
               "cx": 593,
-              "cy": 1038.5,
+              "cy": 851.5,
               "lightTop": "strat-agent-panel",
               "shadowTop": "button",
               "lightOnHost": true,
@@ -3369,8 +3369,8 @@
             },
             "rail": {
               "scrollTop": 0,
-              "scrollHeight": 1346,
-              "clientHeight": 1346,
+              "scrollHeight": 1159,
+              "clientHeight": 1159,
               "overflowY": "auto"
             },
             "missionSlot": {
@@ -3387,8 +3387,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 967,
-              "clientHeight": 967,
+              "scrollHeight": 780,
+              "clientHeight": 780,
               "overflowY": "visible"
             },
             "body": {
@@ -3399,8 +3399,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 573,
-              "clientHeight": 573,
+              "scrollHeight": 386,
+              "clientHeight": 386,
               "overflowY": "visible"
             }
           }
@@ -3422,16 +3422,16 @@
               "x": 13,
               "y": 498.2,
               "width": 614,
-              "height": 784.8,
-              "bottom": 1283,
+              "height": 597.8,
+              "bottom": 1096,
               "right": 627
             },
-            "inViewport": false,
+            "inViewport": true,
             "center": {
               "cx": 320,
-              "cy": 890.6,
+              "cy": 797.1,
               "lightTop": "strat-agent-panel",
-              "shadowTop": "span",
+              "shadowTop": "select",
               "lightOnHost": true,
               "shadowInside": true,
               "hit": true
@@ -3510,18 +3510,18 @@
             "hidden": false,
             "rect": {
               "x": 522,
-              "y": 1235,
+              "y": 1048,
               "width": 42,
               "height": 27,
-              "bottom": 1262,
+              "bottom": 1075,
               "right": 564
             },
-            "inViewport": false,
+            "inViewport": true,
             "center": {
               "cx": 543,
-              "cy": 1248.5,
-              "lightTop": null,
-              "shadowTop": null,
+              "cy": 1061.5,
+              "lightTop": "strat-minimap",
+              "shadowTop": "strat-minimap",
               "lightOnHost": false,
               "shadowInside": false,
               "hit": false
@@ -3532,18 +3532,18 @@
             "hidden": false,
             "rect": {
               "x": 572,
-              "y": 1235,
+              "y": 1048,
               "width": 42,
               "height": 27,
-              "bottom": 1262,
+              "bottom": 1075,
               "right": 614
             },
-            "inViewport": false,
+            "inViewport": true,
             "center": {
               "cx": 593,
-              "cy": 1248.5,
-              "lightTop": null,
-              "shadowTop": null,
+              "cy": 1061.5,
+              "lightTop": "strat-minimap",
+              "shadowTop": "strat-minimap",
               "lightOnHost": false,
               "shadowInside": false,
               "hit": false
@@ -3587,8 +3587,8 @@
             },
             "rail": {
               "scrollTop": 0,
-              "scrollHeight": 1556,
-              "clientHeight": 1556,
+              "scrollHeight": 1369,
+              "clientHeight": 1369,
               "overflowY": "auto"
             },
             "missionSlot": {
@@ -3605,8 +3605,8 @@
             },
             "panel": {
               "scrollTop": 0,
-              "scrollHeight": 1177,
-              "clientHeight": 1177,
+              "scrollHeight": 990,
+              "clientHeight": 990,
               "overflowY": "visible"
             },
             "body": {
@@ -3617,8 +3617,8 @@
             },
             "form": {
               "scrollTop": 0,
-              "scrollHeight": 783,
-              "clientHeight": 783,
+              "scrollHeight": 596,
+              "clientHeight": 596,
               "overflowY": "visible"
             }
           }
@@ -4532,7 +4532,7 @@
         "mode": "mouse",
         "center": {
           "x": 320,
-          "y": 779.109375,
+          "y": 592.109375,
           "width": 588,
           "height": 45
         }
@@ -4543,7 +4543,7 @@
         "mode": "mouse",
         "center": {
           "x": 320,
-          "y": 926.109375,
+          "y": 739.109375,
           "width": 588,
           "height": 45
         }

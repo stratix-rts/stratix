@@ -518,6 +518,12 @@ export function defineAgentPanel(): typeof HTMLElement {
           .mode-toggle { flex: 1; color: var(--srf-text-muted); padding: var(--srf-spacing-xs) 0; }
           .mode-toggle[data-active="true"] { border-color: var(--srf-accent); color: var(--srf-text); }
           .pipeline-presets[hidden], .pipeline-custom[hidden] { display: none; }
+          /* 候选人列表在流水线模式下要真收起：hidden 属性只带浏览器缺省样式的 display: none，会被上面的类选择器
+             「.task-list, .assignee-list, .pipeline-presets」那条 display: grid 压过去 —— 不补这条，列表在流水线模式下
+             照常占高（640×1200 × 17 个在档角色：预设流水线的「派发 / 取消」被顶到 1056–1083，落进 strat-minimap
+             盖住的那一条）。流水线的承接人由各站的 kind / 自定义站决定，不读这张列表。读数见
+             reports/weak-model/mission_agent_task_form_reveal.md 的 R4 一节。 */
+          .assignee-list[hidden] { display: none; }
           .preset { display: grid; gap: var(--srf-spacing-xxs); text-align: left; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
           .station { display: grid; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) 0; }
           .station-head { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
