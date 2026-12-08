@@ -364,13 +364,23 @@ function toRow(state: WorldState, unit: UnitView): UnitRowModel {
 // 角色任务队列（@since v3.17，task_038）
 // ============================================================================
 
+// 与 deriveGoalTitle 同一口径：prompt 首行的 ATX 标题记号（1–6 个 # 且后跟空白）不是内容，摘要前先剥掉。
+const SUMMARY_HEADING_MARKER = /^#{1,6}\s+/;
+
 /**
- * 指令摘要的展示截断：trim 后 ≤ maxLen 原样返回，超长载 maxLen 字 + 省略号。
+ * 指令摘要的展示截断：先剥首行 ATX 标题记号（最多剥 6 次，如「## # x」），再 trim；
+ * 之后 ≤ maxLen 原样返回，超长截 maxLen 字 + 省略号。
  * 导出供单测与渲染层共用（别在两侧各写一份截断）。
  */
 export function truncateTaskSummary(prompt: string, maxLen: number = TASK_SUMMARY_DISPLAY_LEN): string {
-  const trimmed = prompt.trim();
-  return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, maxLen)}…`;
+  let text = prompt.trim();
+  for (let i = 0; i < 6; i += 1) {
+    const stripped = text.replace(SUMMARY_HEADING_MARKER, '');
+    if (stripped === text) break;
+    text = stripped;
+  }
+  text = text.trim();
+  return text.length <= maxLen ? text : `${text.slice(0, maxLen)}…`;
 }
 
 /**
