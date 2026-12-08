@@ -1,6 +1,6 @@
 # 交付报告 · unknown_character R3：错误码登记目录 + 结构化 details 转正 + 修正 hint 事实
 
-- 编组任务：`mission_1796650494948_11`（P1）· 任务：`task_1796762516479_22` · 本轮 R3，无返修；接 R2 分支的提交 `3bf039f8`（尚未进 master）。
+- 编组任务：`mission_1796650494948_11`（P1）· 任务：`task_1796762516479_22`（原轮）、`task_1796763451054_25`（本轮 = R3 返修轮，见 §7）；接 R2 分支的提交 `3bf039f8`（尚未进 master）。
 - 角色：筑衡（openclaw 通道）· 模型标识：`newapi/glm-5.4`（取自运行时上下文）。
 - 运行时：每条命令前置 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`；经同一条 `env` 打印 `node -v` = v23.11.1、`npm -v` = 10.9.2（未另做子进程版本探针）。
 - 任务号来源：派单文本 + worktree 目录名（两者一致）。主会话当天日记 `memory/2026-12-09.md` 里 `grep -c -F` 命中 0；派单不许调运行中专用实例的 MCP，所以**没有第二来源核实**。
@@ -103,3 +103,16 @@ hint 的事实核对（先量再改）：`src/stratix-gateway/service/boot.ts:77
 - 没在真机上重放（不碰运行中的专用实例）：`details` 出到线上的证据只到真 express + fetch 的单测这一层，运行中的专用实例要等发版后才带 `details`。
 - 对调用方可见的变化：这一枚码的 `hint` 文案变了（「开机自动进入默认沙盒」→「开机会从快照与库整份恢复名册」）；只认旧 hint 原文的调用方需要同步。
 - `fail(code, undefined, { details: undefined })` 按「没给」处理（不出键），用例 ② 钉住了这一口径。
+
+## 7. 返修说明
+
+- 本轮任务号：`task_1796763451054_25`（R3 返修第 1 轮）。来源：派单信封的「任务号」字段 + worktree 目录名，两者一致；数据目录 `world-snapshot.json` 里 `grep -c -F` 命中 0，没有第二来源核实。
+- 上一条任务号：`task_1796762516479_22`（§0–§6 记的是那一轮），终态 `failed`，失败码 `write_scope_violation`，越界文件只有 `src/stratix-gateway/service/__tests__/character-survives-entity-replace.test.ts`。
+- 原委（原轮交付没有问题，是派单合同自相矛盾）：原轮合同把上面这个文件列进了 `allowedPaths`（合同明许改它的 hint 原文与类型引用），同时把前缀 `src/stratix-gateway/service` 列进了 `forbiddenPaths`（本意是禁 service 源码）。门禁口径是 forbidden 优先于 allowed ⇒ 这个文件怎么改都越界。
+- 佐证（本轮只读）：`world-snapshot.json` 对 `task_1796762516479_22` 命中 1 处，记录的是同一段原委（五条验收全 0、全量 8692 过 / 0 失败，终态却是 failed / write_scope_violation）；门禁落码位置 `src/app/services/task-delivery-node.ts:175`（写范围检查 failed ⇒ `failureCode = 'write_scope_violation'`）。
+- 本轮做法：内容原样续做。`git cherry-pick 3955cc72281ac6eea5b61f1282747e4078109859` 无冲突，落成本分支提交 `5886669f`（在本节提交之前）；`5886669f` 的树对象与 `3955cc72` 相同（`f4b652d378c242dba27b1796bcb584c7c1920049`），`git diff 3955cc72 5886669f --stat` 为空。不 amend、不改写原提交，原分支 `autopilot/mission-unknown-character-r3` 未改动。
+- 与 `3955cc72` 的差异：只有本节，加上开头「任务：」那一行改成同时列出两个任务号。源码、测试、`docs/MCP-SPEC.md` 与 `3955cc72` 逐字节一致，本轮一个字没动。
+- 本轮开工现场：HEAD `3bf039f8`、`origin/master` = `f0012029`（与原轮一致；`f0012029..origin/master` 0 个提交，无漂移）、`git status --short` 为空。
+- 运行时与身份：Node v23.11.1 / npm 10.9.2（每条命令前置 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`）；模型标识 `newapi/glm-5.4`（取自运行时上下文的 Current model identity）；返修轮数 1；一次通过率：待父会话复核。
+- 验收：本节提交之后按派单顺序跑五条验收命令，实测输出见交付回报（提交后不回写本文件）。派单给的预期值：第 2 条 `580 passed`，全量 `8692 passed / 19 skipped / 0 failed`。
+- 写于 2026-12-08T21:04:42Z（`date -u`）。
