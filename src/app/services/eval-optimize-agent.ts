@@ -131,6 +131,8 @@ export function buildEvalOptimizeDriverConfirmationPrompt(
       failure_reason: attempt.failureReason,
       implementation: attempt.implementation?.summary ?? null,
       verification: attempt.verification,
+      // 审查改造①：证据里带出「批的是哪个 commit」（被复核那一轮的 diff.headCommit）。
+      head_commit: attempt.diff?.headCommit ?? null,
       diff: attempt.diff?.patch ?? null,
       review: attempt.review ? {
         reviewer_id: attempt.review.reviewerId,
