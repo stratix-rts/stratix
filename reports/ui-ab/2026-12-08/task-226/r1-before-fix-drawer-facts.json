@@ -1,0 +1,483 @@
+{
+  "capturedAt": "2026-12-08T00:37:06.605Z",
+  "sides": {
+    "a-master": {
+      "1440x900": {
+        "errors": [],
+        "boot": {
+          "viewport": [
+            1440,
+            900
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 1440,
+            "bottom": 40,
+            "w": 1440,
+            "h": 40
+          },
+          "toggle": null,
+          "atlasPage": false,
+          "drawerHost": null,
+          "drawer": null,
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 1440
+        }
+      },
+      "640x1200": {
+        "errors": [],
+        "boot": {
+          "viewport": [
+            640,
+            1200
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 640,
+            "bottom": 117,
+            "w": 640,
+            "h": 117
+          },
+          "toggle": null,
+          "atlasPage": false,
+          "drawerHost": null,
+          "drawer": null,
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 640
+        }
+      }
+    },
+    "b-candidate": {
+      "1440x900": {
+        "errors": [],
+        "boot": {
+          "viewport": [
+            1440,
+            900
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 1440,
+            "bottom": 40,
+            "w": 1440,
+            "h": 40
+          },
+          "toggle": {
+            "box": {
+              "left": 1261,
+              "top": 8,
+              "right": 1300,
+              "bottom": 31,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "false"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": true,
+            "box": {
+              "left": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "w": 0,
+              "h": 0
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "w": 0,
+              "h": 0
+            },
+            "pointerEvents": "auto",
+            "top": "48px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 1440
+        },
+        "open": {
+          "viewport": [
+            1440,
+            900
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 1440,
+            "bottom": 40,
+            "w": 1440,
+            "h": 40
+          },
+          "toggle": {
+            "box": {
+              "left": 1261,
+              "top": 8,
+              "right": 1300,
+              "bottom": 31,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "true"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": false,
+            "box": {
+              "left": 0,
+              "top": 48,
+              "right": 376,
+              "bottom": 374,
+              "w": 376,
+              "h": 326
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 16,
+              "top": 48,
+              "right": 376,
+              "bottom": 374,
+              "w": 360,
+              "h": 326
+            },
+            "pointerEvents": "auto",
+            "top": "48px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 1440
+        },
+        "afterEsc": {
+          "viewport": [
+            1440,
+            900
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 1440,
+            "bottom": 40,
+            "w": 1440,
+            "h": 40
+          },
+          "toggle": {
+            "box": {
+              "left": 1261,
+              "top": 8,
+              "right": 1300,
+              "bottom": 31,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "true"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": false,
+            "box": {
+              "left": 0,
+              "top": 48,
+              "right": 376,
+              "bottom": 374,
+              "w": 376,
+              "h": 326
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 16,
+              "top": 48,
+              "right": 376,
+              "bottom": 374,
+              "w": 360,
+              "h": 326
+            },
+            "pointerEvents": "auto",
+            "top": "48px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 1440
+        },
+        "failure": "TimeoutError: locator.waitFor: Timeout 8000ms exceeded.\nCall log:\n  - waiting for locator('strat-project-drawer:not([hidden])')\n"
+      },
+      "640x1200": {
+        "errors": [],
+        "boot": {
+          "viewport": [
+            640,
+            1200
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 640,
+            "bottom": 117,
+            "w": 640,
+            "h": 117
+          },
+          "toggle": {
+            "box": {
+              "left": 461,
+              "top": 87,
+              "right": 500,
+              "bottom": 111,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "false"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": true,
+            "box": {
+              "left": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "w": 0,
+              "h": 0
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 0,
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "w": 0,
+              "h": 0
+            },
+            "pointerEvents": "auto",
+            "top": "125px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 640
+        },
+        "open": {
+          "viewport": [
+            640,
+            1200
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 640,
+            "bottom": 117,
+            "w": 640,
+            "h": 117
+          },
+          "toggle": {
+            "box": {
+              "left": 461,
+              "top": 87,
+              "right": 500,
+              "bottom": 111,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "true"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": false,
+            "box": {
+              "left": 0,
+              "top": 125,
+              "right": 376,
+              "bottom": 451,
+              "w": 376,
+              "h": 326
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 16,
+              "top": 125,
+              "right": 376,
+              "bottom": 451,
+              "w": 360,
+              "h": 326
+            },
+            "pointerEvents": "auto",
+            "top": "125px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 640
+        },
+        "afterEsc": {
+          "viewport": [
+            640,
+            1200
+          ],
+          "topbarItems": [
+            "brand",
+            "task",
+            "capsule",
+            "projects",
+            "create-character",
+            "overflow"
+          ],
+          "topbar": {
+            "left": 0,
+            "top": 0,
+            "right": 640,
+            "bottom": 117,
+            "w": 640,
+            "h": 117
+          },
+          "toggle": {
+            "box": {
+              "left": 461,
+              "top": 87,
+              "right": 500,
+              "bottom": 111,
+              "w": 40,
+              "h": 24
+            },
+            "label": "项目管理",
+            "expanded": "true"
+          },
+          "atlasPage": false,
+          "drawerHost": {
+            "hidden": false,
+            "box": {
+              "left": 0,
+              "top": 125,
+              "right": 376,
+              "bottom": 451,
+              "w": 376,
+              "h": 326
+            },
+            "pointerEvents": "none"
+          },
+          "drawer": {
+            "box": {
+              "left": 16,
+              "top": 125,
+              "right": 376,
+              "bottom": 451,
+              "w": 360,
+              "h": 326
+            },
+            "pointerEvents": "auto",
+            "top": "125px",
+            "rows": 1,
+            "firstName": "默认沙盒",
+            "status": "",
+            "addDisabled": true
+          },
+          "brandHit": "brand",
+          "activeIsToggle": false,
+          "canvas": true,
+          "docScrollWidth": 640
+        },
+        "failure": "TimeoutError: locator.waitFor: Timeout 8000ms exceeded.\nCall log:\n  - waiting for locator('strat-project-drawer:not([hidden])')\n"
+      }
+    }
+  }
+}
