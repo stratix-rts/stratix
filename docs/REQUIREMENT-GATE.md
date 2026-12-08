@@ -149,10 +149,9 @@
   `{ command: 'mission.complete', code: 'requirement-gate-not-passed', targetId }`。
   只有 `running` 的任务才问守门，非法迁移照旧；守门先于父任务聚合验收门；不设守门时行为与此前完全一致。
 - **进缺口账本**：上面的结构化事实走 core 既有的 `CommandRejectionPort`。
-  ⚠️ 现状：`src/app/services/gap-ledger-core-bridge.ts` 的逐字码清单（`VERBATIM_CODES`）还没有
-  `requirement-gate-not-passed`，`mission.*` 的未知码会被记成 `illegal_transition`。
-  加进逐字码清单这件事 **R2 没带上**（`src/app/services/gap-ledger-core-bridge.ts` 不在 R2 的写范围）——
-  `src/app/__tests__/requirement-gate.test.ts` 里那条断言现状的用例目前仍是绿的，后续单接上后会变红提醒改断言。
+  现状（mission_1796698998842_32 R1 起逐字入账）：`src/app/services/gap-ledger-core-bridge.ts` 的逐字码清单（`VERBATIM_CODES`）
+  已含 `requirement-gate-not-passed`，账本里记的就是这个码本身（R2 时落进兜底、被记成 `illegal_transition`）；
+  用例在 `src/app/__tests__/requirement-gate.test.ts` 与 `src/app/__tests__/gap-ledger-core-bridge.test.ts`。
 
 ## 落地范围（R1 + R2）
 
@@ -169,6 +168,7 @@
 | 拆解登记 + 人工关单拦截（R2） | `src/stratix-gateway/mcp/tools/mission.ts`（`stratix_mission_decompose` 的 `children[i].gate`、`stratix_mission_complete` 的门预检）|
 | 副驾摘要（R2） | `src/stratix-gateway/mcp/tools/governance.ts`（`stratix_copilot_status` 的 `requirement_gates` 段）|
 | 测试（R2） | `src/stratix-gateway/service/__tests__/mission-report.test.ts`、`src/stratix-gateway/service/__tests__/requirement-gate-wiring.test.ts`、`src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts` |
+| 放弃出口 + 摘要过滤终态门 + 逐字码（mission_1796698998842_32 R1） | `src/stratix-gateway/mcp/tools/mission.ts`（`stratix_mission_cancel` 的放弃出口）、`src/stratix-gateway/mcp/tools/governance.ts`（`requirement_gates` 段的 `omitted_terminal`）、`src/app/services/gap-ledger-core-bridge.ts`（`VERBATIM_CODES`）；对等账本 `src/architecture/command-parity-ledger.ts` |
 
 ## 已知边界
 
@@ -180,7 +180,8 @@
   副驾摘要的 `requirement_gates` 段如实报 `not_available`。
 - **账本文件整体读不了时 gateway 启动失败**：`createNodeRequirementGateLedger` 在启动时读回全量事件，读不了按 R1 的设计抛
   `RequirementGateReadError`（不吞成「没有需求门」）；组合根没有包 try/catch，这是有意的 fail-closed，坏行仍会被跳过。
-- **缺口账本的码映射**：见上，「进缺口账本」的 ⚠️。
+- **需求门卡住的 running 任务可以放弃**（mission_1796698998842_32 R1）：`stratix_mission_cancel` 对 `running` 且挂着未通过需求门的编组任务改派 core 既有的 `mission.cancel`（→ `cancelled`，留墓碑），回执 `abandoned: true`。这是给「门拦下之后 MCP 面没有出口」补的口（撤掉只认未开工、关单又被同一道门拦，没人回答时任务永远占着在制名额），**不是放宽撤掉** —— 没挂门 / 门已 `passed` 的 `running` 任务照旧 `illegal_transition`，通用的叫停仍只在界面（`docs/COMMAND-PARITY.md`）。放弃**不动账本**：门仍在账本里，副驾摘要的 `requirement_gates` 段按任务相位把它过滤掉（计入 `omitted_terminal`）。
+- **缺口账本的码映射**：`requirement-gate-not-passed` 已按逐字码入账（见上「进缺口账本」）。
 - **一句话建队尚未带需求门**：建队时不会自动登记两道门（后续单）。
 - **界面尚无需求门展示**：HUD / 世界态里看不到门的状态，只有关单被拒时的 Notice（后续单）。
 - 账本只追加、不轮转、不清理；`passed` 的门永久留在文件里。

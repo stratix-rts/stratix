@@ -892,8 +892,8 @@ describe('需求门账本 createRequirementGateLedger', () => {
     expect(ledger.get('m2')?.gaps).toEqual(['[i2] 期望「有」实际「没有」', '结论写 pass，但有条目判 fail，按打回处理']);
   });
 
-  it('现状：缺口账本桥接还不认识 requirement-gate-not-passed（mission.* 的未知码记成 illegal_transition）—— R2 接上后本条会红，届时改断言', () => {
-    expect(gapCodeOfCoreRejection('mission.complete', 'requirement-gate-not-passed')).toBe('illegal_transition');
+  it('缺口账本桥接按逐字码认识 requirement-gate-not-passed（mission_1796698998842_32 R1 加进 VERBATIM_CODES，不再记成 illegal_transition）', () => {
+    expect(gapCodeOfCoreRejection('mission.complete', 'requirement-gate-not-passed')).toBe('requirement-gate-not-passed');
   });
 
   it('initialEvents 折叠成现状；同 id 的第二条登记事件不重置现状', () => {

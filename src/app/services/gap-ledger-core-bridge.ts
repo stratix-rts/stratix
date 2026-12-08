@@ -18,6 +18,9 @@ const VERBATIM_CODES: ReadonlySet<string> = new Set([
   'dependencies-unmet',
   'children-incomplete',
   'decompose-rejected',
+  // 关单被需求门拦下（core/mission/manager.ts 的 completionGuard 拒绝码，mission_1796617749310_16 R2 落的）；
+  // 逐字进账本（mission_1796698998842_32 R1）—— 此前落在下面的兜底上，被记成 illegal_transition。
+  'requirement-gate-not-passed',
 ]);
 
 /** core 拒绝码 → 账本错误码。 */
