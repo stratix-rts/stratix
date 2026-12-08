@@ -30,7 +30,8 @@ describe('task_226 / S6-2b：组合根挂载项目抽屉', () => {
   });
 
   test('焦点归还与外部点击豁免都指向顶栏「项目」按钮；焦点在 Esc 那一刻才取（给的是函数）', () => {
-    expect(block).toContain("projectDrawer.element.returnFocusTo = () => document.querySelector<HTMLElement>('[data-role=\"project-drawer-toggle\"]');");
+    // 可聚焦的是 strat-button 内层的 <button>（真浏览器实测：宿主没有 tabindex，focus() 落不到它上）。
+    expect(block).toContain("return toggle?.shadowRoot?.querySelector<HTMLElement>('button') ?? toggle;");
     expect(block).toContain("projectDrawer.element.dismissExemptSelector = '[data-role=\"project-drawer-toggle\"]';");
   });
 

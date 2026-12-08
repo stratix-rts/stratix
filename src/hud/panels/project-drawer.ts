@@ -113,6 +113,8 @@ const PROJECT_DRAWER_STYLE = `
     max-height: calc(100vh - var(--project-drawer-top, ${TOPBAR_METRICS.heightPx + 8}px) - var(--srf-mode-strip-h, 0px) - 16px);
     margin-left: 16px;
     pointer-events: auto;
+    /* 打开时程序化把焦点移进抽屉（对话框惯例）：容器自己不画焦点环，环留给里面的控件。 */
+    outline: none;
     overflow: auto;
     padding: var(--srf-spacing-md);
     border: var(--srf-border-width) solid var(--srf-border);
@@ -183,7 +185,7 @@ const PROJECT_DRAWER_STYLE = `
 `;
 
 const PROJECT_DRAWER_TEMPLATE = `
-  <div class="drawer" role="dialog" aria-modal="false" aria-label="项目管理">
+  <div class="drawer" role="dialog" aria-modal="false" aria-label="项目管理" tabindex="-1">
     <div class="head">
       <h2 class="title">项目</h2>
       <button class="btn primary" type="button" data-role="project-add" data-action="add">添加项目</button>
@@ -457,8 +459,12 @@ export function defineProjectDrawer(): typeof HTMLElement {
         composed: true,
         detail,
       }));
-      if (open) void this.refresh();
-      else this.stopRefreshTimer();
+      if (open) {
+        this.focusPanel();
+        void this.refresh();
+      } else {
+        this.stopRefreshTimer();
+      }
     }
 
     toggle(): void {
@@ -570,8 +576,25 @@ export function defineProjectDrawer(): typeof HTMLElement {
       const shouldListen = this._open && this._connected;
       if (shouldListen === this._docListening) return;
       this._docListening = shouldListen;
-      if (shouldListen) document.addEventListener('pointerdown', this.onDocPointerDown, true);
-      else document.removeEventListener('pointerdown', this.onDocPointerDown, true);
+      if (shouldListen) {
+        document.addEventListener('pointerdown', this.onDocPointerDown, true);
+        document.addEventListener('keydown', this.onKeydown);
+      } else {
+        document.removeEventListener('pointerdown', this.onDocPointerDown, true);
+        document.removeEventListener('keydown', this.onKeydown);
+      }
+    }
+
+    /**
+     * 打开时把焦点移进抽屉（对话框惯例，设计规格 §3.2）：Esc 与 Tab 都从抽屉里开始；
+     * 延一个微任务等 hidden 撤掉后再聚焦，期间被关掉或断开就不聚。
+     */
+    private focusPanel(): void {
+      const panel = this.shadowRoot?.querySelector<HTMLElement>('.drawer');
+      if (!panel) return;
+      queueMicrotask(() => {
+        if (this._open && this._connected) panel.focus({ preventScroll: true });
+      });
     }
 
     private enter(instanceId: string): void {
@@ -664,8 +687,15 @@ export function defineProjectDrawer(): typeof HTMLElement {
       this.setOpen(false);
     };
 
+    /**
+     * Esc 关闭并归还焦点。挂两处：Shadow DOM 内（焦点在抽屉里）与 document（焦点在抽屉外，例如刚点完顶栏按钮
+     * 还停在那儿）。真浏览器实测：只挂 Shadow DOM 时，点按钮打开后按 Esc 没反应。
+     * 已经被别的处理器处理过的 Esc（defaultPrevented）不再抢。
+     */
     private onKeydown = (event: Event): void => {
-      if ((event as KeyboardEvent).key !== 'Escape' || !this._open) return;
+      if ((event as KeyboardEvent).key !== 'Escape' || !this._open || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
       this.setOpen(false);
       const target = typeof this.returnFocusTo === 'function' ? this.returnFocusTo() : this.returnFocusTo;
       target?.focus();

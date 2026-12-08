@@ -1021,6 +1021,58 @@ describe('项目抽屉组件 · 进入后的镜头推进（task_226 / S7）', ()
   });
 });
 
+describe('项目抽屉组件 · 键盘与焦点（task_226 / S9，真浏览器抓到的缺陷）', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    while (mounted.length > 0) mounted.pop()?.unmount();
+    document.body.innerHTML = '';
+    jest.useRealTimers();
+  });
+
+  it('19 打开后焦点移进抽屉；焦点在抽屉外（刚点完顶栏按钮）时按 Esc 也能关，并把焦点还给调用方给的元素', async () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])) });
+    const toggleInner = document.createElement('button');
+    document.body.appendChild(toggleInner);
+    toggleInner.focus();
+    h.drawer.returnFocusTo = toggleInner;
+
+    h.drawer.setOpen(true);
+    await flush();
+    const panel = h.drawer.shadowRoot?.querySelector<HTMLElement>('.drawer');
+    expect(panel?.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(h.drawer);
+    expect(h.drawer.shadowRoot?.activeElement).toBe(panel);
+
+    // 焦点主动挪回抽屉外（模拟用户没动焦点，仍停在顶栏按钮上），再按 Esc。
+    toggleInner.focus();
+    expect(h.drawer.open).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(h.drawer.open).toBe(false);
+    expect(document.activeElement).toBe(toggleInner);
+  });
+
+  it('20 Esc 只在打开时生效，且不抢已经被处理过的 Esc；卸载后 document 上没有 Esc 监听', async () => {
+    const h = mountHarness({ projection: projectionWith(input('alpha', [], [])) });
+    const spy = jest.spyOn(h.drawer, 'setOpen');
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(spy).not.toHaveBeenCalled();
+
+    h.drawer.setOpen(true);
+    await flush();
+    spy.mockClear();
+    const handled = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    handled.preventDefault();
+    document.body.dispatchEvent(handled);
+    expect(spy).not.toHaveBeenCalled();
+    expect(h.drawer.open).toBe(true);
+
+    h.unmount();
+    spy.mockClear();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
 describe('项目抽屉组件 · 挂载配套（task_226 / S6-2b）', () => {
   afterEach(() => {
     jest.restoreAllMocks();

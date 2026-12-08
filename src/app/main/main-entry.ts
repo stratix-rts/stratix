@@ -868,8 +868,12 @@ async function boot(): Promise<void> {
   // #hud-root，挂里面会被抹掉），端口复用 atlasPort（结构兼容 ProjectDrawerPort），开关经主屏的
   // ProjectDrawerTogglePort 与顶栏「项目」按钮对接。
   const projectDrawer = mountProjectDrawer({ ...adapter, port: atlasPort }, hudSide);
-  // Esc 关闭后把焦点还给顶栏「项目」按钮：主屏每次重绘都会换掉按钮元素 ⇒ 给取元素的函数，Esc 那一刻才取。
-  projectDrawer.element.returnFocusTo = () => document.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+  // Esc 关闭后把焦点还给顶栏「项目」按钮：主屏每次重绘都会换掉按钮元素 ⇒ 给取元素的函数，Esc 那一刻才取；
+  // 可聚焦的是 strat-button 内层的 <button>（宿主本身没有 tabindex），取不到内层才退回宿主。
+  projectDrawer.element.returnFocusTo = () => {
+    const toggle = document.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+    return toggle?.shadowRoot?.querySelector<HTMLElement>('button') ?? toggle;
+  };
   // 顶栏「项目」按钮不在「点外部关闭」之列：它的 click 自己切换开合。
   projectDrawer.element.dismissExemptSelector = '[data-role="project-drawer-toggle"]';
   // 抽屉上沿 = 顶栏实测高 + 8px：窄屏顶栏会换行，规格里的 40px 只是下限；模式状态条的高度由 --srf-mode-strip-h 让位。
