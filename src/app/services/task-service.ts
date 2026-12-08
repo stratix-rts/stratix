@@ -194,6 +194,7 @@ import type {
 import {
   AGENT_KINDS,
   DEFAULT_TASK_TIMEOUT_MS,
+  isBindableAgentKind,
   MISSION_TITLE_PENDING,
   NOTICE_TTL_MS,
   TASK_PLAN_WAIT_MARKER,
@@ -229,6 +230,11 @@ import {
   resolveProjectContextBlock,
   type ProjectContextSource,
 } from './project-context';
+import type {
+  RateLimitBreakerPersistence,
+  RateLimitBreakerSnapshot,
+  RateLimitBreakerSnapshotChannel,
+} from './rate-limit-breaker-store';
 import {
   resolveSessionReferences,
   type SessionReferenceService,
@@ -404,6 +410,19 @@ export interface RateLimitBreakerOptions {
    *   同一个 kind 出现在两个分组 / 某组去重后成员少于 2 个 / 成员不是合法内置 kind。
    */
   readonly quotaGroups?: readonly (readonly AgentKind[])[];
+  /**
+   * 熔断状态的持久化端口（@since task_1796755150215_15）。
+   *
+   * 口径：文件是熔断器的**快照**，不是第二个真相源 —— 裁决（admit / settle）只在这里；
+   *   构造期 `load()` 一次（只恢复**未过期**的冷却），之后通道态确实变了才 `save`。
+   *   缺省 / 不给 ⇒ 不落盘、不恢复（渲染侧 / 既有单测行为**逐字不变**）。
+   */
+  readonly persistence?: RateLimitBreakerPersistence;
+  /**
+   * 熔断器自己的日志口（@since task_1796755150215_15；缺省静默）：
+   *   恢复 / 丢弃 / 落盘失败各记一行（「恢复还是新建」要能从日志看出来）。
+   */
+  readonly logger?: (line: string) => void;
 }
 
 /** 首次 429 的默认冷却时长（1 分钟）。 */
@@ -434,6 +453,13 @@ export interface RateLimitChannelView {
   readonly lastKind?: RateLimitKind;
   /** 状态世代：每次开闸 +1 —— 用来识别「更早那批任务」的迟到终态。 */
   readonly generation: number;
+  /**
+   * 这条通道的熔断态是不是**重启后从快照恢复来的**（@since task_1796755150215_15）。
+   *
+   *   - true = 冷却是上个进程定的（重启不算「再试一次」）；
+   *   - 通道转到 closed 时清回 false（之后的熔断都是本进程新建的）。
+   */
+  readonly restored: boolean;
 }
 
 /**
@@ -565,6 +591,8 @@ interface RateLimitChannel {
   /** 最近一次限流结算的分类。 */
   lastKind?: RateLimitKind;
   generation: number;
+  /** 熔断态是否重启后从快照恢复来的（转到 closed 时清回 false）。 */
+  restored: boolean;
 }
 
 /**
@@ -704,6 +732,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       failures: 0,
       quotaFailures: 0,
       generation: 0,
+      restored: false,
     };
     channels.set(key, created);
     return created;
@@ -722,7 +751,145 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
   const backoffFor = (failures: number): number =>
     Math.min(baseCooldownMs * maxMultiplier ** (failures - 1), maxCooldownMs);
 
-  const admit = (kind: AgentKind): RateLimitAdmission => {
+  // ---- 跨重启持久化（@since task_1796755150215_15）----
+
+  /** 持久化端口；缺省 = 不落盘、不恢复。 */
+  const persistence = options.persistence;
+
+  /**
+   * 熔断器自己的日志口 —— 没给就静默。
+   * why 包一层 try：日志口是外部注入的，它抛了不许绑架构造 / 准入 / 结算。
+   */
+  const logBreaker = (line: string): void => {
+    if (!options.logger) return;
+    try {
+      options.logger(line);
+    } catch {
+      // 日志口抛错不绑架熔断裁决。
+    }
+  };
+  const describeBreakerError = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  /**
+   * 启动恢复（@since task_1796755150215_15）—— 构造期读一次快照，逐条通道处理。
+   *
+   * 口径（owner：已过期的冷却不恢复；额度耗尽类冷却重启不算「再试一次」）：
+   *   - `open` 且 `cooldownUntil > now` ⇒ **原样恢复**（冷却点 / 计数 / 分类 / 世代全用快照值）
+   *     ⇒ 冷却保护跨重启连续，重启不会提前放行去再撞一次额度；
+   *   - `open` 但已过期 ⇒ 不恢复（通道回到未建）；
+   *   - `half_open` ⇒ 恢复成 `open` + **一段短冷却**（baseCooldownMs），计数保留。
+   *     why 不恢复成 half_open：half-open 是「严格单路」—— 那一路试通任务是旧进程派的，
+     *     随旧进程消失了，**永远不会有 settle**；照原样恢复成 half_open 会让通道永久卡死
+   *     （admit 一律拒）。短冷却之后照常放一路试通（那时冷却早已过期，没有提前试探的问题）；
+   *   - 快照里的 key 不是合法 kind ⇒ 跳过并记日志；
+   *   - 快照**不存 kinds**：落位与标签一律按**当前配置**的分组重新算（不信任旧分组）。
+   */
+  const restore = (): void => {
+    if (!persistence) return;
+    let snapshot: RateLimitBreakerSnapshot | null;
+    try {
+      snapshot = persistence.load();
+    } catch (error) {
+      logBreaker(
+        `[task-service] 限流熔断恢复：快照读取失败，按无快照启动（${describeBreakerError(error)}）`
+      );
+      return;
+    }
+    if (!snapshot) return;
+    const at = now();
+    /** 目标通道键 → 已恢复进去的那条快照的 key（多条快照并到同一条通道时日志要说得清）。 */
+    const restoredKeys = new Map<AgentKind, string>();
+    for (const channel of snapshot.channels) {
+      // 端口是注入的：key 在运行时可能是任何值 ⇒ 先按字符串过合法性，再当 AgentKind 用。
+      const key: unknown = channel.key;
+      if (typeof key !== 'string' || !isBindableAgentKind(key)) {
+        logBreaker(`[task-service] 限流熔断恢复跳过：「${String(key)}」不是合法的 agent kind`);
+        continue;
+      }
+      const targetKey = groupChannel.get(key) ?? key;
+      const label = labelFor(key);
+      if (channel.status === 'open' && !(channel.cooldownUntil > at)) {
+        logBreaker(`[task-service] 限流熔断恢复：${key}（${label}）冷却已过期，不恢复`);
+        continue;
+      }
+      const cooldownUntil =
+        channel.status === 'half_open' ? at + baseCooldownMs : channel.cooldownUntil;
+      const keptKey = restoredKeys.get(targetKey);
+      const previous = channels.get(targetKey);
+      // 多条快照通道落到当前配置的**同一条**通道（旧配置未分组、新配置并成一组）⇒
+      //   保守：留冷却**更晚结束**的那条（并组后额度是同一份，短的那一方不代表整组已恢复）。
+      if (previous && keptKey !== undefined && previous.cooldownUntil > cooldownUntil) {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${keptKey}，跳过 ${key}`
+        );
+        continue;
+      }
+      channels.set(targetKey, {
+        status: 'open',
+        cooldownUntil,
+        failures: channel.failures,
+        quotaFailures: channel.quotaFailures,
+        ...(channel.lastKind !== null ? { lastKind: channel.lastKind } : {}),
+        generation: channel.generation,
+        restored: true,
+      });
+      restoredKeys.set(targetKey, key);
+      if (keptKey !== undefined) {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${key}，覆盖 ${keptKey}`
+        );
+      }
+      if (channel.status === 'half_open') {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）上次停在试通中（half-open），试通任务随旧进程消失，短冷却后再放一路试通（冷却约 ${Math.ceil(baseCooldownMs / 1000)} 秒）`
+        );
+      } else {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）冷却剩余约 ${Math.ceil((cooldownUntil - at) / 1000)} 秒`
+        );
+      }
+    }
+  };
+  restore();
+
+  /** 通道态指纹（判「这次结算到底改没改状态」用；只在接了持久化时算）。 */
+  const fingerprintOf = (state: RateLimitChannel): string =>
+    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}`;
+
+  /**
+   * 落盘（@since task_1796755150215_15）—— 把**当前**的 open / half_open 通道写成一份快照。
+   *
+   * why 每次都写整份：文件是熔断器的快照 ⇒ 通道关掉（closed）之后也要写（全关 = 空清单），
+   *   否则下一次重启会把早已恢复的通道再封一遍。
+   * 失败不抛、不影响结算：落盘只关系「重启后能不能恢复」，不关系本进程的裁决。
+   */
+  const persist = (): void => {
+    if (!persistence) return;
+    const saved: RateLimitBreakerSnapshotChannel[] = [];
+    for (const [key, state] of channels) {
+      if (state.status === 'closed') continue;
+      saved.push({
+        key,
+        status: state.status,
+        cooldownUntil: state.cooldownUntil,
+        failures: state.failures,
+        quotaFailures: state.quotaFailures,
+        lastKind: state.lastKind ?? null,
+        generation: state.generation,
+      });
+    }
+    saved.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    try {
+      persistence.save({ version: 1, savedAt: now(), channels: saved });
+    } catch (error) {
+      logBreaker(
+        `[task-service] 限流熔断落盘失败（不影响本轮结算）：${describeBreakerError(error)}`
+      );
+    }
+  };
+
+  const admitInner = (kind: AgentKind): RateLimitAdmission => {
     const state = stateFor(kind);
     const at = now();
 
@@ -761,7 +928,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     return { allowed: true, generation: state.generation };
   };
 
-  const settle = (
+  const settleInner = (
     kind: AgentKind,
     generation: number,
     outcome: RateLimitOutcome,
@@ -839,6 +1006,8 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
       //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
       //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
       state.lastKind = undefined;
+      // 通道通了 ⇒ 「恢复来的」标记清掉（@since task_1796755150215_15：之后的熔断都是本进程新建的）。
+      state.restored = false;
       return { applied: true };
     }
 
@@ -853,6 +1022,41 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     return { applied: true };
   };
 
+  /**
+   * 准入（@since task_1796755150215_15 在既有裁决外面包一层落盘）—— **裁决一字不改**（在 admitInner 里）。
+   *   open → half_open 那一下落盘：重启后才知道这条通道「冷却已过、放了一路试通」⇒
+   *   恢复成「短冷却后再放一路试通」，而不是照着早已过期的旧冷却点判「已过期，不恢复」
+   *   （那会让重启后的并发任务全部放行）。没接持久化 ⇒ 直通，行为逐字不变。
+   */
+  const admit = (kind: AgentKind): RateLimitAdmission => {
+    if (!persistence) return admitInner(kind);
+    const state = stateFor(kind);
+    const wasOpen = state.status === 'open';
+    const admission = admitInner(kind);
+    if (wasOpen && state.status === 'half_open') persist();
+    return admission;
+  };
+
+  /**
+   * 终局回报（@since task_1796755150215_15 在既有结算外面包一层落盘）—— **裁决一字不改**（在 settleInner 里）。
+   *   `applied: true` 且通道态**确实变了**才落盘（换代保护丢弃的 / 通道本来就通的都不写）。
+   *   没接持久化 ⇒ 直通，行为逐字不变。
+   */
+  const settle = (
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
+  ): RateLimitSettleResult => {
+    if (!persistence) return settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    const state = stateFor(kind);
+    const before = fingerprintOf(state);
+    const result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    if (result.applied && fingerprintOf(state) !== before) persist();
+    return result;
+  };
+
   /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
   const viewOf = (state: RateLimitChannel): RateLimitChannelView => ({
     status: state.status,
@@ -861,6 +1065,7 @@ export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): R
     quotaFailures: state.quotaFailures,
     ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
     generation: state.generation,
+    restored: state.restored,
   });
 
   const stateOf = (kind: AgentKind): RateLimitChannelView => {
@@ -1369,6 +1574,14 @@ export interface TaskServiceDeps {
    */
   readonly rateLimitBreaker?: RateLimitBreakerOptions;
   /**
+   * 限流熔断状态的持久化端口（@since task_1796755150215_15；缺省 = 不落盘、不恢复，行为逐字不变）。
+   *
+   * 口径：给了就并进熔断器参数（`rateLimitBreaker` / env 解析出的分组照旧），并把本服务的
+   *   logger 一并交给熔断器（恢复 / 丢弃 / 落盘失败各记一行）。生产由 service 组合根接 Node 实现
+   *   （<dataDir>/rate-limit-breaker.json）；渲染侧 / 单测不接 ⇒ 内存态，重启即丢（不假装已持久化）。
+   */
+  readonly rateLimitBreakerPersistence?: RateLimitBreakerPersistence;
+  /**
    * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
    * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
    */
@@ -1574,11 +1787,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 配额分组（@since task_260）：**显式注入优先**（deps.rateLimitBreaker 给了就不看 env ——
    *   保证单测确定）；没给才读环境变量 STRATIX_RATE_LIMIT_QUOTA_GROUPS。
    */
-  const breakerOptions =
+  const baseBreakerOptions =
     deps.rateLimitBreaker ??
     rateLimitBreakerOptionsFromEnv(
       typeof process !== 'undefined' && process.env ? process.env : undefined
     );
+  /**
+   * 熔断器实际拿到的参数（@since task_1796755150215_15）：注入了持久化端口才并进去 ——
+   *   没注入时**就是上面那份**（渲染侧 / 既有单测的参数对象原样透传，行为逐字不变）。
+   */
+  const breakerOptions: RateLimitBreakerOptions = deps.rateLimitBreakerPersistence
+    ? {
+        ...baseBreakerOptions,
+        persistence: deps.rateLimitBreakerPersistence,
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      }
+    : baseBreakerOptions;
   const quotaGroups = breakerOptions.quotaGroups ?? [];
   if (quotaGroups.length > 0) {
     logger(

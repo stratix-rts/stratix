@@ -50,6 +50,7 @@ describe('限流熔断读口：/api/rate-limit/channels（task_264）', () => {
             quotaFailures: 2,
             lastKind: 'quota_exhausted',
             generation: 3,
+            restored: false,
           },
         },
       ],
@@ -115,6 +116,7 @@ describe('限流熔断读口：/api/rate-limit/channels（task_264）', () => {
                     failures: 0,
                     quotaFailures: 0,
                     generation: 0,
+                    restored: false,
                   },
                 },
               ],
@@ -127,5 +129,53 @@ describe('限流熔断读口：/api/rate-limit/channels（task_264）', () => {
     expect(response.body.data.channels[0].lastKind).toBeNull();
     // 冷却点为 0 ⇒ 剩余 0（不是负数）。
     expect(response.body.data.channels[0].remainingMs).toBe(0);
+  });
+
+  test('每条通道带 restored：重启后从快照恢复的 = true，本进程新建的 = false', async () => {
+    const snapshot = snapshotOf({
+      now: 5_000_000,
+      channels: [
+        {
+          key: 'claude-code',
+          kinds: ['claude-code', 'minimax'],
+          view: {
+            status: 'open',
+            cooldownUntil: 5_000_000 + 60_000,
+            failures: 0,
+            quotaFailures: 1,
+            lastKind: 'quota_exhausted',
+            generation: 1,
+            restored: true,
+          },
+        },
+        {
+          key: 'kimi',
+          kinds: ['kimi'],
+          view: {
+            status: 'open',
+            cooldownUntil: 5_000_000 + 1_000,
+            failures: 1,
+            quotaFailures: 0,
+            lastKind: 'transient',
+            generation: 1,
+            restored: false,
+          },
+        },
+      ],
+    });
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/rate-limit',
+      createRateLimitRoutes({ taskService: { rateLimitSnapshot: () => snapshot } })
+    );
+
+    const response = await request(app).get('/api/rate-limit/channels').expect(200);
+    const [restored, fresh] = response.body.data.channels;
+    expect(restored.restored).toBe(true);
+    expect(fresh.restored).toBe(false);
+    // restored 是布尔，不是字符串 / 0、1。
+    expect(typeof restored.restored).toBe('boolean');
+    expect(typeof fresh.restored).toBe('boolean');
   });
 });

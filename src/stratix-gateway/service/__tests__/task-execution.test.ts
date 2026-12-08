@@ -27,6 +27,7 @@ import type { CharacterTask, CharacterView, ExpSource, WorldEvent } from '../../
 import { createCliTransport } from '../../../app/services/cli-transport/runtime';
 import { createNodeProcessFactory } from '../../../app/services/cli-transport/node-process';
 import type { CliAdapter, SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
+import { createNodeRateLimitBreakerPersistence } from '../../../app/services/rate-limit-breaker-store-node';
 import type { TaskPersistRecord, TaskTransportFactory } from '../../../app/services/task-service';
 import { existsSync } from 'fs';
 import { execFile } from 'child_process';
@@ -569,6 +570,132 @@ describe('service 执行环的审批续段持久化接线（task_249）', () => 
       );
       // 记录被消费（批准即用掉凭据 ⇒ 中途崩溃不二次续发）
       expect(existsSync(recordPath)).toBe(false);
+    } finally {
+      stopSecond();
+    }
+  });
+});
+
+// ============================================================================
+// 限流熔断状态的跨重启持久化接线（task_1796755150215_15）
+// ============================================================================
+
+/**
+ * 生产接线的验收：**不是"定义未接线"**（与上面审批续段那条同一纪律）。
+ *
+ * 事故背景：发版重启后 `/api/rate-limit/channels` 回 `channels: []` —— 熔断器只有内存态，
+ *   冷却保护随重启消失，再派给该通道的任务照常 spawn ⇒ 立刻 429 ⇒ failed。
+ * 这里直接验**落盘产物**（<dataDir>/rate-limit-breaker.json）与**跨实例拦截**
+ *   （重建执行环后同通道的任务零 spawn 快速失败）。
+ */
+describe('service 执行环的限流熔断持久化接线（task_1796755150215_15）', () => {
+  const temps: string[] = [];
+
+  const rateLimitCharacter: CharacterView = {
+    id: 'ch-rate-limit',
+    name: '限流角色',
+    persona: '冷静的战术分析师。',
+    level: 1,
+    experience: 0,
+    agentKind: 'claude-code',
+    skinId: null,
+    externalSessionId: null,
+  };
+
+  beforeEach(() => {
+    resetBus();
+  });
+
+  afterEach(async () => {
+    resetBus();
+    await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it('组合根缺省接真实 Node 持久化：额度耗尽落盘，重建执行环（模拟重启）后同通道零 spawn 快速失败', async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'stratix-service-rate-limit-'));
+    temps.push(dataDir);
+    const store = createStore();
+    store.setState((state) => ({
+      ...state,
+      characters: [rateLimitCharacter],
+      detectedAgents: [
+        { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+      ],
+      units: [],
+    }));
+    let seq = 0;
+    const manager = createTaskManager({
+      store,
+      now: () => 1_700_000_000_000,
+      createId: (prefix) => `${prefix}_rl_${++seq}`,
+    });
+
+    const prompts: string[] = [];
+    let quotaExhausted = true;
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (prompt: string): AsyncIterable<TransportEvent> => {
+        prompts.push(prompt);
+        return {
+          [Symbol.asyncIterator]: () =>
+            (async function* run(): AsyncGenerator<TransportEvent> {
+              // 真被 spawn 就会成功 —— 重启后的「被拒」才解释得通零 spawn。
+              if (quotaExhausted) {
+                yield {
+                  type: 'error',
+                  message: '上游配额耗尽（Token Plan 用量上限）',
+                  code: 'rate_limited',
+                  rateLimitKind: 'quota_exhausted',
+                };
+              } else {
+                yield { type: 'done', exitCode: 0, text: 'ok', sessionId: null };
+              }
+            })(),
+        };
+      },
+    });
+
+    // 执行环 A：撞额度耗尽 ⇒ 熔断开启 + 落盘（真实 Node 实现，不是只定义未接线）。
+    const first = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport });
+    const stopFirst = first.start();
+    const firstTask = manager.assignTask({ characterId: 'ch-rate-limit', prompt: '跑一个' });
+    if (!firstTask) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === firstTask.id)?.status === 'failed',
+      '额度耗尽失败'
+    );
+    expect(prompts).toHaveLength(1);
+    expect(existsSync(path.join(dataDir, 'rate-limit-breaker.json'))).toBe(true);
+    const persisted = createNodeRateLimitBreakerPersistence({ dataDir }).load();
+    expect(persisted?.channels).toHaveLength(1);
+    expect(persisted?.channels[0]).toMatchObject({
+      key: 'claude-code',
+      status: 'open',
+      quotaFailures: 1,
+      lastKind: 'quota_exhausted',
+    });
+    stopFirst();
+
+    // 执行环 B（模拟发版重启）：同一 dataDir ⇒ 熔断态从快照恢复，冷却保护还在。
+    quotaExhausted = false;
+    const second = createServiceTaskExecution({ store, taskManager: manager, dataDir, createTransport });
+    const stopSecond = second.start();
+    try {
+      const restored = second.rateLimitSnapshot().channels[0];
+      expect(restored?.key).toBe('claude-code');
+      expect(restored?.view).toMatchObject({
+        status: 'open',
+        lastKind: 'quota_exhausted',
+        restored: true,
+      });
+
+      const secondTask = manager.assignTask({ characterId: 'ch-rate-limit', prompt: '重启后再跑一个' });
+      if (!secondTask) throw new Error('派发失败');
+      await waitFor(
+        () => store.getState().tasks?.find((item) => item.id === secondTask.id)?.status === 'failed',
+        '恢复的冷却拦住新任务'
+      );
+      // 恢复来的冷却把新任务拦在 spawn 之前（transport 一次都没被调）。
+      expect(prompts).toHaveLength(1);
     } finally {
       stopSecond();
     }
