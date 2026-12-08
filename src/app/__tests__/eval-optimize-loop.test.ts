@@ -1411,3 +1411,125 @@ test('task_251：修复进行中 halt 立即生效 —— 不再发起下一次�
   expect(reviewCalls).toBe(2);
   expect(fs.readFileSync(path.join(site.cwd, 'result.txt'), 'utf8')).toBe('fixed\n');
 });
+
+describe('审批绑定 commit（审查改造① 第 1 片）', () => {
+  /** 真实验证 + 真实 git worktree + 外部活跃 driver（走 decide 的显式确认路径）。 */
+  function approvalSite() {
+    const site = workspace();
+    const service = createEvalOptimizeLoopService({
+      ...evidence(),
+      reviewer: reviewing(),
+      getActiveDriver: () => 'external:openclaw',
+      implementer: {
+        run: async () => {
+          fs.writeFileSync(path.join(site.cwd, 'result.txt'), 'fixed\n');
+          return { summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } };
+        },
+      },
+    });
+    return { site, service };
+  }
+
+  test('① 批准时当前 HEAD 与被复核 commit 相同 ⇒ 行为与今天逐字相同（completed + driver_decided 落 1 条）', async () => {
+    const { site, service } = approvalSite();
+    const pending = await service.start(input(site, { instanceId: 'wsp_eval' }));
+    expect(pending.status).toBe('needs_driver');
+    const reviewed = pending.driverAction?.headCommit ?? null;
+    expect(reviewed).toBe(pending.attempts[pending.attempts.length - 1]?.diff?.headCommit);
+    expect(reviewed).toBeTruthy();
+
+    const completed = await service.decide(pending.loopId, {
+      driverId: 'external:openclaw', decision: 'approve_merge', summary: '证据充分，授权合并',
+    });
+    expect(completed.status).toBe('completed');
+    expect(completed.audit.filter((item) => item.type === 'driver_decided')).toHaveLength(1);
+    expect(completed.confirmations).toEqual([
+      expect.objectContaining({
+        driverId: 'external:openclaw', decision: 'approve_merge', reason: 'merge_confirmation',
+        headCommit: reviewed,
+      }),
+    ]);
+  });
+
+  test('② 批准前工作区多了新提交 ⇒ approval_stale 拒绝、不落 driver_decided、不进终态、仍可再次确认', async () => {
+    const { site, service } = approvalSite();
+    const pending = await service.start(input(site, { instanceId: 'wsp_eval' }));
+    expect(pending.status).toBe('needs_driver');
+    const reviewed = pending.driverAction?.headCommit ?? null;
+    expect(reviewed).toBeTruthy();
+
+    // 批准之前工作区多了一个新提交：现场 HEAD 前进，旧复核看到的 commit 已不是当前 HEAD。
+    fs.writeFileSync(path.join(site.cwd, 'extra.txt'), 'extra\n');
+    git(site.cwd, 'add', '-A');
+    git(site.cwd, 'commit', '-m', 'approve 之前新增的提交');
+    const movedHead = git(site.cwd, 'rev-parse', 'HEAD').trim();
+    expect(movedHead).not.toBe(reviewed);
+
+    await expect(service.decide(pending.loopId, {
+      driverId: 'external:openclaw', decision: 'approve_merge', summary: '按旧证据批准',
+    })).rejects.toMatchObject({
+      code: 'approval_stale', expectedCommit: reviewed, actualCommit: movedHead,
+    });
+
+    const after = service.get(pending.loopId)!;
+    expect(after.status).toBe('needs_driver');
+    expect(after.endedAt).toBeNull();
+    expect(after.driverAction).toMatchObject({ driverId: 'external:openclaw', reason: 'merge_confirmation' });
+    expect(after.audit.filter((item) => item.type === 'driver_decided')).toHaveLength(0);
+    expect(after.confirmations).toEqual([]);
+
+    // 确认点仍在：副驾可以再次决策（这里用 rework 证明链路没被这次拒绝卡死）。
+    const reworked = await service.decide(pending.loopId, {
+      driverId: 'external:openclaw', decision: 'rework', summary: '现场已变，按新 HEAD 重新走一轮',
+      additionalAttempts: 1,
+    });
+    expect(reworked.status).toBe('needs_driver');
+    expect(reworked.driverAction?.reason).toBe('merge_confirmation');
+    expect(reworked.driverAction?.headCommit).toBe(movedHead);
+  });
+
+  test('③ 取不到当前 HEAD ⇒ 从严拒绝且码如实（approval_head_unavailable）', async () => {
+    const site = workspace();
+    let captures = 0;
+    const service = createEvalOptimizeLoopService({
+      verifier: {
+        run: async (verifyInput: EvalOptimizeVerifyInput) => verifyInput.commands.map((command) => ({
+          command, status: 'passed' as const, exitCode: 0, timedOut: false, durationMs: 1, stdout: 'ok', stderr: '',
+        })),
+      },
+      diffReader: {
+        async capture(diffInput: EvalOptimizeDiffInput) {
+          captures += 1;
+          // 决策时刻那次读取失败：读不到当前 HEAD ⇒ 无法证明批准仍绑定被复核 commit。
+          if (captures > 1) throw new Error('git rev-parse HEAD 失败');
+          return {
+            baseCommit: diffInput.baseCommit, headCommit: 'a'.repeat(40), patch: 'diff', truncated: false,
+            changes: { files: [], untracked: [] },
+          };
+        },
+      },
+      reviewer: {
+        review: async (reviewInput) => ({
+          reviewerId: reviewInput.reviewerId, decision: 'pass' as const, summary: '通过',
+          differences: [], usage: { outputEvents: 1 },
+        }),
+      },
+      implementer: { run: async () => ({ summary: '完成', claimedCompleted: true, usage: { outputEvents: 1 } }) },
+      getActiveDriver: () => 'external:openclaw',
+    });
+    const pending = await service.start(input(site, { instanceId: 'wsp_eval' }));
+    expect(pending.status).toBe('needs_driver');
+    expect(pending.driverAction?.headCommit).toBe('a'.repeat(40));
+
+    await expect(service.decide(pending.loopId, {
+      driverId: 'external:openclaw', decision: 'approve_merge', summary: '批准',
+    })).rejects.toMatchObject({
+      code: 'approval_head_unavailable', expectedCommit: 'a'.repeat(40), actualCommit: null,
+    });
+
+    const after = service.get(pending.loopId)!;
+    expect(after.status).toBe('needs_driver');
+    expect(after.audit.filter((item) => item.type === 'driver_decided')).toHaveLength(0);
+    expect(after.confirmations).toEqual([]);
+  });
+});

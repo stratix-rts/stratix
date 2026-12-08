@@ -2,10 +2,11 @@
 
 import { Router, type Request, type Response } from 'express';
 
-import type {
-  EvalOptimizeDriverDecision,
-  EvalOptimizeLoopService,
-  EvalOptimizeStartInput,
+import {
+  evalOptimizeApprovalRejectionOf,
+  type EvalOptimizeDriverDecision,
+  type EvalOptimizeLoopService,
+  type EvalOptimizeStartInput,
 } from '../../../app/services/eval-optimize-loop';
 import type { TaskResultListFilter, TaskResultService } from '../../../app/services/task-result';
 import type { EvalOptimizeWorkerContext } from '../../../app/services/worker-context';
@@ -114,9 +115,11 @@ export function createTaskResultRoutes(
     const taskId = String(req.params.id ?? '');
     const body = req.body as Partial<EvalOptimizeDriverDecision> | null;
     const numericKeys = ['additionalAttempts', 'additionalOutputEvents', 'additionalCostUnits'] as const;
+    // 审查改造①：可选 headCommit —— 副驾声明「我批的是哪个 commit」；给了就必须是字符串。
     if (!/^[A-Za-z0-9_-]+$/.test(taskId) || taskId.length > 64 || !body
       || typeof body.driverId !== 'string' || typeof body.summary !== 'string'
       || !['continue', 'rework', 'abort', 'approve_merge'].includes(String(body.decision))
+      || (body.headCommit !== undefined && body.headCommit !== null && typeof body.headCommit !== 'string')
       || numericKeys.some((key) => body[key] !== undefined && typeof body[key] !== 'number')) {
       bad(res, 'bad evaluation driver decision');
       return;
@@ -129,6 +132,7 @@ export function createTaskResultRoutes(
         ...(body.additionalAttempts !== undefined ? { additionalAttempts: body.additionalAttempts } : {}),
         ...(body.additionalOutputEvents !== undefined ? { additionalOutputEvents: body.additionalOutputEvents } : {}),
         ...(body.additionalCostUnits !== undefined ? { additionalCostUnits: body.additionalCostUnits } : {}),
+        ...(typeof body.headCommit === 'string' ? { headCommit: body.headCommit } : {}),
       };
       const state = await evaluationLoops.decideForTask(taskId, decision);
       if (!state) {
@@ -137,6 +141,18 @@ export function createTaskResultRoutes(
       }
       res.json({ success: true, data: state });
     } catch (error) {
+      // 审查改造①：审批绑定拒绝用结构化字段给（code / expectedCommit / actualCommit），不靠截断字符串。
+      const rejection = evalOptimizeApprovalRejectionOf(error);
+      if (rejection) {
+        res.status(409).json({
+          success: false,
+          error: error instanceof Error ? error.message : String(error),
+          code: rejection.code,
+          expectedCommit: rejection.expectedCommit,
+          actualCommit: rejection.actualCommit,
+        });
+        return;
+      }
       bad(res, error instanceof Error ? error.message : String(error));
     }
   });

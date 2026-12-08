@@ -176,6 +176,13 @@ export interface EvalOptimizeDriverDecision {
   readonly additionalAttempts?: number;
   readonly additionalOutputEvents?: number;
   readonly additionalCostUnits?: number;
+  /**
+   * 审查改造①：副驾声明「我批的是哪个 commit」。
+   *
+   * 可选 —— 缺省不声明时，绑定对象仍由服务端按被复核 attempt 的 diff.headCommit 判定；
+   * 声明了就必须与被复核 commit 一致，否则这次 approve_merge 按 approval_stale 拒绝。
+   */
+  readonly headCommit?: string | null;
 }
 
 export interface EvalOptimizeDriverAction {
@@ -187,11 +194,21 @@ export interface EvalOptimizeDriverAction {
   readonly automatic: boolean;
   /** task_250：这个确认点是不是「重启中断后交回来的」；有则带在途阶段与可读原因。 */
   readonly interruption?: EvalOptimizeInterruption | null;
+  /**
+   * 审查改造①：这次确认请求绑定的被复核 commit（该轮 attempt 的 diff.headCommit）。
+   * 老状态没有该字段，读作 null。
+   */
+  readonly headCommit?: string | null;
 }
 
 export interface EvalOptimizeConfirmation extends EvalOptimizeDriverDecision {
   readonly reason: EvalOptimizeConfirmationReason;
   readonly decidedAt: number;
+  /**
+   * 审查改造①：这条确认记录绑定的被复核 commit（该轮 attempt 的 diff.headCommit）。
+   * 老 version=1 审计没有该字段，读作 null；null 不等于「已绑定」。
+   */
+  readonly headCommit?: string | null;
 }
 
 export interface EvalOptimizeAuditEvent {
@@ -737,7 +754,61 @@ export function projectTaskResultEvaluation(state: EvalOptimizeLoopState): TaskR
 class HaltError extends Error {}
 class DeadlineError extends Error {}
 class BudgetError extends Error {}
-class DriverDecisionError extends Error {}
+
+/**
+ * 审查改造①：审批绑定 commit 的结构化拒绝码（不靠截断字符串传递）。
+ *
+ * - approval_stale：决策时刻的现场 HEAD（或副驾声明的 commit）已不是被复核 commit ⇒ 旧复核失效。
+ * - approval_head_unavailable：读不到当前 HEAD ⇒ 无法证明批准仍绑定被复核 commit，从严拒绝。
+ * - approval_review_commit_missing：没有带 diff 的 attempt ⇒ 绑定对象不可确定，从严拒绝。
+ */
+export type EvalOptimizeApprovalRejectCode =
+  | 'approval_stale'
+  | 'approval_head_unavailable'
+  | 'approval_review_commit_missing';
+
+export interface EvalOptimizeApprovalRejection {
+  readonly code: EvalOptimizeApprovalRejectCode;
+  /** 被复核（绑定）的 commit；取不到时为 null。 */
+  readonly expectedCommit: string | null;
+  /** 决策时刻的实际 HEAD（或副驾声明的 commit）；取不到时为 null。 */
+  readonly actualCommit: string | null;
+}
+
+const APPROVAL_REJECT_CODES: readonly string[] = [
+  'approval_stale',
+  'approval_head_unavailable',
+  'approval_review_commit_missing',
+];
+
+/** 副驾决策被拒；带审批绑定拒绝时同时带结构化字段（code / expectedCommit / actualCommit）。 */
+class DriverDecisionError extends Error {
+  readonly code: EvalOptimizeApprovalRejectCode | null;
+  readonly expectedCommit: string | null;
+  readonly actualCommit: string | null;
+  constructor(message: string, approval: EvalOptimizeApprovalRejection | null = null) {
+    super(message);
+    this.code = approval?.code ?? null;
+    this.expectedCommit = approval?.expectedCommit ?? null;
+    this.actualCommit = approval?.actualCommit ?? null;
+  }
+}
+
+/** 跨模块/跨进程识别结构化审批拒绝（不依赖 instanceof）。 */
+export function evalOptimizeApprovalRejectionOf(error: unknown): EvalOptimizeApprovalRejection | null {
+  const candidate = error as {
+    readonly code?: unknown;
+    readonly expectedCommit?: unknown;
+    readonly actualCommit?: unknown;
+  } | null;
+  const code = candidate?.code;
+  if (typeof code !== 'string' || !APPROVAL_REJECT_CODES.includes(code)) return null;
+  return {
+    code: code as EvalOptimizeApprovalRejectCode,
+    expectedCommit: typeof candidate?.expectedCommit === 'string' ? candidate.expectedCommit : null,
+    actualCommit: typeof candidate?.actualCommit === 'string' ? candidate.actualCommit : null,
+  };
+}
 class PhaseError extends Error {
   constructor(readonly reason: EvalOptimizeHumanReason, message: string) {
     super(message);
@@ -965,10 +1036,46 @@ export function createEvalOptimizeLoopService(
     return attempt.implementation !== null;
   };
 
-  const applyDriverDecision = (
+  /**
+   * 审查改造①：这次确认绑定的被复核 commit —— 被复核那一轮 attempt 的 diff.headCommit。
+   * 优先取当前轮，取不到再取最后一个带 diff 的轮次；都没有 ⇒ null（绑定对象不可确定）。
+   */
+  const reviewedHeadCommitOf = (state: EvalOptimizeLoopState): string | null => {
+    const current = state.attempts.find((item) => item.attempt === state.currentAttempt && item.diff);
+    const attempt = current ?? [...state.attempts].reverse().find((item) => item.diff) ?? null;
+    const head = attempt?.diff?.headCommit;
+    return typeof head === 'string' && head.trim() ? head.trim() : null;
+  };
+
+  /**
+   * 审查改造①：决策时刻的当前 HEAD。
+   *
+   * 复用既有事实源：与每轮 attempt.diff.headCommit 同一个 diffReader 端口
+   * （Node 侧实时 `git rev-parse HEAD`），不新建第二套真相、不落新状态、不 charge 预算。
+   * 读不到（抛错 / 空值 / 被 halt）⇒ null，调用方从严拒绝，绝不假装通过。
+   */
+  const readCurrentHeadCommit = async (state: EvalOptimizeLoopState): Promise<string | null> => {
+    try {
+      const diff = await options.diffReader.capture({
+        signal: controls.get(state.loopId)?.signal ?? new AbortController().signal,
+        cwd: state.workspace.cwd,
+        baseCommit: state.workspace.baseCommit,
+        // 这次读取不属于任何在途阶段：不记账、不改预算；上限用本循环自己声明的共享硬超时。
+        remainingMs: state.budget.timeoutMs,
+        remainingOutputEvents: null,
+        remainingCostUnits: null,
+      });
+      const head = typeof diff?.headCommit === 'string' ? diff.headCommit.trim() : '';
+      return head || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const applyDriverDecision = async (
     pending: EvalOptimizeLoopState,
     decision: EvalOptimizeDriverDecision,
-  ): EvalOptimizeLoopState => {
+  ): Promise<EvalOptimizeLoopState> => {
     const action = pending.driverAction;
     if (pending.status !== 'needs_driver' || !action) {
       throw new DriverDecisionError('自循环当前没有待副驾确认请求');
@@ -1000,6 +1107,39 @@ export function createEvalOptimizeLoopService(
       throw new DriverDecisionError(
         '实施在途且最后已持久边界不可证明（重启中断）：禁止盲目重放；请先核对现场 diff，或改用 rework/abort',
       );
+    }
+
+    // 审查改造①：审批绑定 commit —— approve_merge 批的是「被复核那一轮」的 commit。
+    // 决策时刻现场 HEAD 与之不同 ⇒ 旧复核已失效：拒绝、不落 driver_decided、不进终态，
+    // 循环仍停在 needs_driver，之后可以再次请求确认。取不到 HEAD 一律从严拒绝。
+    const reviewedCommit = reviewedHeadCommitOf(pending);
+    if (decision.decision === 'approve_merge') {
+      if (!reviewedCommit) {
+        throw new DriverDecisionError(
+          '找不到被复核 commit（没有带 diff 的 attempt）：无法确定批准绑定对象，拒绝 approve_merge',
+          { code: 'approval_review_commit_missing', expectedCommit: null, actualCommit: null },
+        );
+      }
+      const declared = typeof decision.headCommit === 'string' ? decision.headCommit.trim() : '';
+      if (declared && declared !== reviewedCommit) {
+        throw new DriverDecisionError(
+          `副驾声明批准的 commit ${declared} 不是被复核的 ${reviewedCommit}：旧复核已失效，需重新确认`,
+          { code: 'approval_stale', expectedCommit: reviewedCommit, actualCommit: declared },
+        );
+      }
+      const currentHead = await readCurrentHeadCommit(pending);
+      if (!currentHead) {
+        throw new DriverDecisionError(
+          `无法确认当前 HEAD（读不到现场 commit）：无法证明批准仍绑定 ${reviewedCommit}，从严拒绝`,
+          { code: 'approval_head_unavailable', expectedCommit: reviewedCommit, actualCommit: null },
+        );
+      }
+      if (currentHead !== reviewedCommit) {
+        throw new DriverDecisionError(
+          `当前 HEAD ${currentHead} 已不是被复核的 ${reviewedCommit}：旧复核已失效，需重新确认`,
+          { code: 'approval_stale', expectedCommit: reviewedCommit, actualCommit: currentHead },
+        );
+      }
     }
 
     const additionalAttempts = decision.additionalAttempts === undefined
@@ -1035,6 +1175,8 @@ export function createEvalOptimizeLoopService(
       summary: bounded(summary),
       reason: action.reason,
       decidedAt: now(),
+      // 审查改造①：确认记录绑定被复核 commit（老记录读作 null）。
+      headCommit: reviewedCommit,
       ...(additionalAttempts !== undefined ? { additionalAttempts } : {}),
       ...(additionalOutputEvents !== undefined ? { additionalOutputEvents } : {}),
       ...(additionalCostUnits !== undefined ? { additionalCostUnits } : {}),
@@ -1182,6 +1324,8 @@ export function createEvalOptimizeLoopService(
         summary: bounded(summary),
         requestedAt: now(),
         automatic: Boolean(options.driverConfirmer),
+        // 审查改造①：确认请求就带上被复核 commit ——「批的是哪个 commit」在请求里可见。
+        headCommit: reviewedHeadCommitOf(state),
       },
     }, event('driver_confirmation_requested', state.currentAttempt || null,
       `待副驾 ${driverId} 确认：${summary}`));
@@ -1245,7 +1389,7 @@ export function createEvalOptimizeLoopService(
     }
     let next: EvalOptimizeLoopState;
     try {
-      next = applyDriverDecision(pending, decision);
+      next = await applyDriverDecision(pending, decision);
     } catch (error) {
       if (!(error instanceof DriverDecisionError)) throw error;
       return persist({
@@ -1715,7 +1859,7 @@ export function createEvalOptimizeLoopService(
       if (controls.has(loopId)) throw new Error('自循环正在按上一项副驾决策续作，暂不接受并发确认');
       controls.set(loopId, new AbortController());
       try {
-        const next = applyDriverDecision(pending, decision);
+        const next = await applyDriverDecision(pending, decision);
         return next.status === 'running' ? await run(next) : next;
       } finally {
         controls.delete(loopId);
