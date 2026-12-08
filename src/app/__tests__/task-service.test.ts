@@ -2682,7 +2682,7 @@ describe('TeamPlan evaluation lane 生命周期', () => {
 /** 绑了角色级模型的角色（@since task_254_02）。 */
 const modelBoundCharacter: CharacterView = { ...character, model: 'glm-5.4' };
 
-/** openclaw 角色：不在 MODEL_FLAG_KINDS 白名单里 ⇒ 这家 CLI 不支持指定模型。 */
+/** openclaw 角色：在 MODEL_FLAG_KINDS 白名单里 ⇒ 这家 CLI 支持指定模型（adapter 映射成 --model <model>）。 */
 const openclawModelCharacter: CharacterView = {
   ...character,
   id: 'ch-oc',
@@ -2698,6 +2698,24 @@ const detectedOpenclaw: DetectedAgent = {
   status: 'installed',
   version: '2026.4.2',
   path: '/usr/local/bin/openclaw',
+};
+
+/** dsh 角色：不在 MODEL_FLAG_KINDS 白名单里 ⇒ 这家 CLI 不支持指定模型（白名单外种类的样本）。 */
+const dshModelCharacter: CharacterView = {
+  ...character,
+  id: 'ch-dsh',
+  name: '蜗牛',
+  agentKind: 'dsh',
+  model: 'glm-5.4',
+};
+
+const detectedDsh: DetectedAgent = {
+  kind: 'dsh',
+  tier: 'T2',
+  installed: true,
+  status: 'installed',
+  version: '0.1.0',
+  path: '/usr/local/bin/dsh',
 };
 
 /** 会话里那条「模型绑定未生效」step 埋点（一条也没有 ⇒ 空数组）。 */
@@ -2756,7 +2774,7 @@ describe('角色级模型绑定（task_254_02）：承接角色的 model 透传�
     expect(h.calls[1].options?.model).toBe('glm-5.4');
   });
 
-  test('不支持指定模型的种类（openclaw）：绑了模型 ⇒ 任务照常跑 + 恰好一条「模型绑定未生效」埋点', async () => {
+  test('白名单内的种类（openclaw）：绑了模型 ⇒ spawn 入参带 model + 没有「模型绑定未生效」埋点', async () => {
     const h = makeHarness({
       characters: [openclawModelCharacter],
       detected: [detectedOpenclaw],
@@ -2766,16 +2784,34 @@ describe('角色级模型绑定（task_254_02）：承接角色的 model 透传�
     assign(h, '侦察北门', 'ch-oc');
     await flush();
 
+    expect(h.calls).toHaveLength(1);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    // 入参带 model（传输层不解释、不校验；映射成 --model 旗标是 adapter 的事，见 cli-transport-adapters 用例）。
+    expect(h.calls[0].options?.model).toBe('glm-5.4');
+    // openclaw 在 MODEL_FLAG_KINDS 白名单里 ⇒ 绑定生效，不记「模型绑定未生效」。
+    expect(modelBindingSteps(h.sessionEvents())).toHaveLength(0);
+  });
+
+  test('白名单外的种类（dsh）：绑了模型 ⇒ 任务照常跑 + 恰好一条「模型绑定未生效」埋点', async () => {
+    const h = makeHarness({
+      characters: [dshModelCharacter],
+      detected: [detectedDsh],
+      withSessions: true,
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '干完了。', sessionId: null })],
+    });
+    assign(h, '侦察北门', 'ch-dsh');
+    await flush();
+
     // 照常执行（不因「绑定没生效」而失败）。
     expect(h.calls).toHaveLength(1);
     expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
-    // 入参照带（传输层不解释、不校验；映射成旗标是 adapter 的事）。
+    // 入参照带（传输层不解释、不校验）。
     expect(h.calls[0].options?.model).toBe('glm-5.4');
 
     const steps = modelBindingSteps(h.sessionEvents());
     expect(steps).toHaveLength(1);
     expect(steps[0].detail).toBe(
-      '已绑定模型 glm-5.4，但 openclaw 的 CLI 不支持指定模型，按默认模型执行'
+      '已绑定模型 glm-5.4，但 dsh 的 CLI 不支持指定模型，按默认模型执行'
     );
   });
 

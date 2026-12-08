@@ -25,6 +25,9 @@
  *   主会话」的副作用。故 prepare 在「无 sessionId 且无 agentId」时生成 uuid。
  *
  * @since v3.8（task_023）；v3.31（task_055）result 信封解析 + uuid 会话种子。
+ * @since mission_openclaw_model_passthrough 角色级模型绑定：本通道**支持指定模型**（在 MODEL_FLAG_KINDS
+ *   白名单里）—— buildArgs 把 spawnOptions.model 原样映射成 `--model <model>`，
+ *   模型 id 形如 `newapi/qwen4-35b-a3b`（provider/model）。
  */
 
 import { randomUUID } from 'crypto';
@@ -136,11 +139,14 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
     binary: 'openclaw',
     outputMode: 'json',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
-      // 该 adapter **不映射 model**（见 MODEL_FLAG_KINDS）——
-      //   openclaw 的 headless 命令面没有「指定模型」这个旗标。
-      //   绑了模型也不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
       const args: string[] = ['agent'];
       if (options.local) args.push('--local');
+      // 角色级模型绑定（见文件头 @since）：openclaw 的模型旗标是 `--model <id>`
+      //（CLI 自述：Model override for this run (provider/model or model id)）。
+      // **原样透传、不解释、不校验** —— 与 claude adapter 的写法一致；位置在 --message 之前。
+      // 没有绑定（null / 缺省）⇒ **一个旗标都不加**，argv 与绑定落地前逐字相同。
+      const model = spawnOptions.model;
+      if (model) args.push('--model', model);
       // 会话 id 原样透传：openclaw 的语义就是「用这个 session id 接着聊」
       //（首发时 prepare 已种入 uuid，见文件头「会话策略」）。
       const sessionId = spawnOptions.sessionId;
