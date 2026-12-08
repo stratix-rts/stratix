@@ -1,0 +1,7 @@
+# 发版验证（mission_1796687228840_16 · Atlas 下线 · master 98d87737）
+- 专用实例 /health 的 commit 已由父会话核对为 98d87737（task-engine fresh）。PR #144 合并内容：S6-1 项目抽屉组件（src/hud/panels/project-drawer.ts）、S6-2a 顶栏「项目」按钮与开关端口、S6-2b 抽屉挂载（位置随顶栏实测高）、S7 删除 Atlas 页（atlas-screen.ts 及其测试；src/app/__tests__/atlas-screen-removed.test.ts 守着不留死引用）、S9-1 键盘与焦点、S10 返修（禁用态主按钮退回面板底 + 弱描边 + 禁用字色；strat-button 宿主 aria-expanded="true" 时展开态可见）。第 0 步（标记废弃 + docs/DEPRECATION-atlas.md）此前已随 PR #142 合并。
+- 真机证据（父会话在重启后的专用实例 7724 / 7723 上用真实浏览器实测，两个窗口 1440×900 与 640×1200，探针 reports/ui-ab/2026-12-08/task-226/ab-probe-drawer.mjs 与 topbar-gap-probe.mjs，证据 stratix-autopilot-data/release-verification/post-release-98d87737-atlas/）：Atlas 页在启动 / 展开 / Esc 后 / 再开 / 点外部五个状态下都不存在；抽屉盒子 360×326、上沿 = 顶栏实测高 + 8（48 / 125）；Esc 关闭并把焦点还给「项目」按钮、再点按钮关闭、点外部关闭、可重开；宿主不挡顶栏（品牌位中心点命中 brand）；页面错误 0、无横向溢出；禁用态「添加项目」计算样式 = 底 rgb(24,28,37) / 字 rgb(90,99,115) / 不透明度 1；顶栏按钮间距 8px / 8px。
+- 代码质量：集成树全量 jest 523 套（522 过 / 1 跳过）8509 条（8509 过 / 19 跳过）0 失败；typecheck 三过；eslint 0；CI verify 通过。
+- 强模型看图：MiniMax-M4 四次共 13 张 A/B 拼图，第一次「修后通过」并点出两条应修（禁用态像可点主按钮、展开态不可辨），返修后复看通过；看图说法与 DOM 几何 / 计算样式逐条对账（间距「两种」是 1 倍图误读，DOM 为 8 / 8，不改代码）。裁决记录 reports/ui-ab/2026-12-08/task-226/verdict.md。本轮只有 M4 一家（kimi 周上限未恢复），多家同题没有做到。
+- 后续：「项目抽屉打磨」mission_1796716644171_35（P2）承接 ——「项目」按钮位置与焦点顺序对齐设计规格 §1.4 / §3.2、打开时轻遮罩、浮层投影、行 aria-label 补「待办 N」、展开态描边加粗等可选项。
+- 实现与评审：reports/weak-model/mission_atlas_s6_1.md、mission_atlas_s6_2a.md、mission_atlas_s6_2b.md、mission_atlas_s7.md、mission_atlas_s9_1.md、mission_atlas_s10_polish.md；下线清单 docs/DEPRECATION-atlas.md。
