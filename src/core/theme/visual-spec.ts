@@ -674,6 +674,35 @@ export const MINIMAP_METRICS = Object.freeze({
   frameBorderPx: 1,
   /** hover 提升亮度的倍数（>1 = 变亮）—— Z3 规格「hover 提升亮度」（@since v3.4，task_093）。 */
   hoverBrightness: 1.12,
+  /**
+   * 任务地块（编组任务 / 区域）边框的描边粗细（画布 px）——
+   * @since 2026-12-08（小地图忠实投影：主画布有区域，小地图同步投影）。
+   */
+  regionStrokeWidthPx: 1,
+  /**
+   * 任务地块边框的描边透明度 —— 区域可能有好几片，压低一档免得糊成一片网格。
+   */
+  regionStrokeAlpha: 0.45,
+  /**
+   * 任务建筑方块之间的留边（画布 px）—— 挤成一块就看不出是一栋栋（缩略图上「一栋」= 一个方块）。
+   */
+  buildingGapPx: 0.6,
+  /**
+   * 任务建筑方块的最小边长（画布 px）—— 世界尺寸缩过来太小时兜个底，别缩成看不见。
+   */
+  buildingMinSizePx: 2,
+  /** 任务建筑方块的填充透明度。 */
+  buildingFillAlpha: 0.9,
+  /**
+   * 单位任务相位环的半径（画布 px）—— 光点外面套一圈：这单干到哪一步了。
+   */
+  phaseRingRadiusPx: 4.5,
+  /**
+   * 单位选中环的半径（画布 px）—— 相位环外面再套一圈：这个单位被选中了。
+   */
+  selectionRingRadiusPx: 6,
+  /** 单位相位环 / 选中环的描边粗细（画布 px）。 */
+  ringStrokeWidthPx: 1.2,
   // 注（@since v3.9，task_147）：hover 提亮的**过渡时长**已收编进动效 token
   //   （--srf-motion-hover = fast 档）—— 时长只有一个事实源（core/theme/motion-spec.ts），
   //   本块不再自带第二份时长常量。

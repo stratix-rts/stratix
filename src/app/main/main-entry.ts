@@ -56,6 +56,12 @@
  *   单位 / 视口数据在本文件累积喸入（位置从恢复站位 + unit.position 事件，视口从 camera.moved
  *   + 容器尺寸换算），组件侧零订阅 —— 仍是只接线，见「小地图」接线段的注释。
  *
+ * @since 2026-12-08（小地图忠实投影当前画布状态与视口）：小地图的快照**一帧一份** ——
+ *   单位（与主画布同一份清单 + 同一套副本过滤口径 + 选中态 + 任务相位）、任务地块与建筑
+ *   （world 对账板 MapBoard 的同一份输入）、视口（相机位姿 × 当前视口尺寸，尺寸变了按同一位姿
+ *   重算）。仍然只接线：判定口径全在 core / world（相位 = taskPhaseView，布局 = MapBoard，
+ *   换算 = core/camera 的逆映射），本文件只负责取数、喂快照、盯住视口尺寸变化。
+ *
  * @since v3.36（task_060）音效反馈：createSfxService 接进总线（task.completed / failed /
  *   level.up / awaiting_approval / agent.offline → WebAudio 合成短音，映射表在 sfx-service）。
  *   仍然只接线：开关与音量走 localStorage（设置屏直写），服务每次播放现读。
@@ -111,7 +117,7 @@ import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import { DEFAULT_TASK_DRIVER } from '../../core/task/driver';
 import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
-import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type ProjectInstanceId, type WorldEvent, type WorldState } from '../../core/types';
+import { DEFAULT_INSTANCE_ID, type Bounds, type CameraState, type CharacterAppearance, type CharacterTask, type DetectedAgent, type HudCommand, type MissionView, type Point, type ProjectInstanceId, type UnitView, type ViewportSize, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
@@ -139,7 +145,13 @@ import {
 } from '../../hud/components/marquee/marquee-catalog';
 import { mountMilestone } from '../../hud/components/marquee/milestone';
 // 小地图宿主（@since v3.33，task_057）：右下角战场缩略图（单位点 / 视口框 / 点击跳转）。
+// 投影纯函数（@since 2026-12-08「忠实投影」）：世界状态 → 小地图快照（单位 / 建筑 / 地块 / 视口）。
 import { mountMinimap } from '../../hud/components/minimap/minimap';
+import {
+  projectMinimapUnits,
+  viewportRect,
+  type MinimapTaskPhase,
+} from '../../hud/components/minimap/minimap-projection';
 // 模式状态条（@since v3.6，task_117）：演示模式 / 导演镜头的全局指示（开着的是什么 + 怎么关）。
 import { mountModeStrip, type ModeStripDirectorPort } from '../../hud/components/mode-strip/mode-strip';
 // 新建任务对话框（@since v3.6，task_112）：底栏「新建任务」的落地面板（单任务 / 流水线 / 派发 / 取消）。
@@ -242,6 +254,9 @@ import { CODE_FX_SOURCES_KEY } from '../../world/appearance/code-fx-sources';
 import { FX_ASSET_BASE_URL_KEY, fxBaseUrl } from '../../world/appearance/fx-asset-path';
 import { FX_PALETTE_KEY } from '../../world/appearance/fx-palette';
 import { PartRegistry } from '../../world/appearance/part-registry';
+// 任务相位板口径（@since 2026-12-08「忠实投影」）：小地图的单位相位环要跟主画布头顶的
+//   相位徽标同源 —— 判定规则只在 world 这一处，组合根注入给小地图（hud 不 import world）。
+import { taskPhaseView } from '../../world/appearance/task-animation';
 // 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
 //   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
 import { projectOverviewItems, WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
@@ -251,6 +266,9 @@ import { overviewPose } from '../../world/camera/camera-nav';
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
 import { REDUCED_MOTION_KEY } from '../../world/motion';
+// 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
+//   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
+import { BUILDING_SIZE, MapBoard } from '../../world/objects/task-building';
 // 站位种子键（@since v3.3，task_185 / M1-11）：**按副本分区** —— 旧全局键只用于一次性迁移，迁完即删。
 import {
   LEGACY_UNIT_POSITION_SEED_KEY,
@@ -1857,13 +1875,16 @@ async function boot(): Promise<void> {
     });
   }
 
-  // ===== 小地图（@since v3.33，task_057）=====
-  // 数据流（组件只认注入口，hud 零 import world）：
-  //   单位：位置真相在世界层（core 契约无坐标）—— 从恢复站位起步，吃 unit.position 事件累积；
-  //     皮肤/在线位从 WorldState 现读（onState 触发刷新）。新单位落位时场景会补发 unit.position，
-  //     那一路的刷新把新人补进快照；
-  //   视口：camera.moved（场景相机回调，合并窗口后的上报）+ 战场容器尺寸 → 世界坐标矩形喸入；
-  //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口。
+  // ===== 小地图（@since v3.33，task_057；@since 2026-12-08「忠实投影当前画布状态与视口」）=====
+  // 数据流（组件只认注入口，hud 零 import world / app）：
+  //   单位：core 的 WorldState.units（**与主画布同一份清单 + 同一套副本过滤口径**）
+  //     + 位置真相（世界层 unit.position 事件累积表 minimapPositions —— 小地图与快捷键居中共用同一份）
+  //     + 选择集（WorldState.selection）+ 任务相位（world 的 taskPhaseView，与主画布相位板同口径）；
+  //   任务地块与建筑：world 对账板（MapBoard）—— 主画布的建筑层吃的是同一块板、同一份输入，
+  //     这里用同一份输入喂另一块板取几何（invariant 见下）；
+  //   视口：camera.moved（相机位姿）+ 战场视口尺寸 → 世界坐标矩形；
+  //     视口尺寸变了（窗口 resize / 面板开合）按同一份位姿重算 —— 位姿没变时 world 不重报 camera.moved；
+  //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口（语义不变）。
   const { element: minimap, unmount: unmountMinimap } = mountMinimap(hudRoot, {
     dispatch: (command) => adapter.dispatch(command),
   });
@@ -1875,50 +1896,183 @@ async function boot(): Promise<void> {
   });
   // 站位种子灌进位置累积表（表本身在上方建 —— 小地图 / 快捷键居中都用它）。
   for (const [unitId, point] of injection.positionsByUnitId) minimapPositions.set(unitId, point);
-  const syncMinimapUnits = (): void => {
-    minimap.setUnits(
-      worldStore
-        .getState()
-        .units.filter((unit) => minimapPositions.has(unit.id))
-        .map((unit) => {
-          const at = minimapPositions.get(unit.id);
-          // filter 保证命中；非空断言只在同一次调用内成立，不会悬挂。
-          // status 一并喂入：v3.3（task_079）的小地图光点**按状态着色**（忙/错/离线一眼可辨）。
-          return {
-            id: unit.id,
-            x: at!.x,
-            y: at!.y,
-            skinId: unit.skinId,
-            online: unit.online,
-            status: unit.status,
-          };
-        })
-    );
+
+  // 相机位姿（最近一次 camera.moved）：视口矩形 = 位姿 × 当前视口尺寸。
+  //   why 记**位姿**而不是记矩形：窗口 resize / 面板开合时相机的位姿（中心 + 缩放）**不变**，
+  //   但视口尺寸变了 —— 按旧尺寸算出来的框就偏了；位姿没变时 world 不会重报 camera.moved
+  //   （camera-controller.syncViewport 只在位姿真变了才回调）⇒ 这里必须自己按新尺寸重算。
+  let minimapCamera: CameraState | null = null;
+
+  // 任务对账板（world 那块板的**镜像**）：主画布的建筑层吃的是 world/objects/task-building 的
+  //   MapBoard；这里用**同一份**输入（当前副本的 missions + tasks，同序）喂另一块板，
+  //   拿到同样的区域 / 建筑几何喂给小地图。
+  // ★ invariant（两条，破了就会与主画布错位）：
+  //   ① 输入同源同序：桥接层转发给场景的是「当前副本的 missions / tasks」，这里用同一条
+  //      scope 口径（scopeOf）过滤后同序喂入 ⇒ 两块板分配到的「区域占格」完全一致
+  //      （占格只取决于 mission 的出现顺序，不取决于别的）。
+  //   ② 同生命周期复位：场景换副本 / 回大厅时场景会 mapBoard.reset()（BattlefieldScene 的
+  //      场景复位），这里在 project.changed 上同步 reset —— 两块板同生共死。
+  const minimapMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /** 上次对账的输入（引用比较 —— 没变就不重算，perf：状态广播很频繁）。 */
+  let minimapBoardScope: ProjectInstanceId | null = null;
+  let minimapBoardMissions: readonly MissionView[] | null = null;
+  let minimapBoardTasks: readonly CharacterTask[] | undefined = undefined;
+  let minimapRegions: readonly { id: string; x: number; y: number; width: number; height: number; cleared: boolean }[] = [];
+  let minimapBuildings: readonly { id: string; x: number; y: number; state: 'foundation' | 'building' | 'done'; failed: boolean }[] = [];
+
+  /** 当前副本（scope 口径与桥接层同一条：scopeOf 归一后比）。 */
+  const minimapScope = (state: WorldState): ProjectInstanceId => scopeOf(state.activeInstanceId);
+  /** 当前副本的单位清单 —— 与主画布看到的是同一份（桥接层转发给场景的就是它）。 */
+  const minimapUnitsInScope = (state: WorldState): UnitView[] => {
+    const scope = minimapScope(state);
+    return state.units.filter((unit) => scopeOf(unit.instanceId) === scope);
   };
+  /** 当前副本的角色任务（编组任务同口径）。 */
+  const minimapTasksInScope = (state: WorldState): CharacterTask[] => {
+    const scope = minimapScope(state);
+    return (state.tasks ?? []).filter((task) => scopeOf(task.instanceId) === scope);
+  };
+  /** 当前副本的编组任务（= 区域）。 */
+  const minimapMissionsInScope = (state: WorldState): MissionView[] => {
+    const scope = minimapScope(state);
+    return (state.missions ?? []).filter((mission) => scopeOf(mission.instanceId) === scope);
+  };
+
+  /** 战场视口尺寸（= 相机视口的屏幕尺寸）：优先读 Phaser 画布（scale.width/height 就是它），
+   *  读不到就退回战场容器的 client 尺寸 —— 两处口径都是「相机看的那块屏幕有多大」。 */
+  const battlefieldViewportSize = (): ViewportSize => {
+    const canvas = battlefieldHost.querySelector('canvas');
+    const width = canvas?.clientWidth || battlefieldHost.clientWidth;
+    const height = canvas?.clientHeight || battlefieldHost.clientHeight;
+    return { width, height };
+  };
+
+  /** 当前视口矩形（世界坐标）：位姿 × 视口尺寸。尺寸拿不到（隐藏 / 未布局）⇒ null
+   *  （不猜默认值；尺寸回来后由 resize 观察器补上）。 */
+  const minimapViewportRect = (): Bounds | null => {
+    if (!minimapCamera) return null;
+    const size = battlefieldViewportSize();
+    if (!(size.width > 0) || !(size.height > 0)) return null;
+    return viewportRect(minimapCamera, size);
+  };
+
+  /** 单位的任务相位（与主画布相位板同一口径 —— world 的 taskPhaseView，组合根注入）。 */
+  const minimapPhaseOf = (
+    unit: UnitView,
+    tasks: readonly CharacterTask[]
+  ): MinimapTaskPhase => {
+    if (!unit.characterId) return 'none';
+    return taskPhaseView(tasks, unit.characterId).phase;
+  };
+
+  /**
+   * 重建小地图快照（**一帧一份**：单位 / 任务建筑 / 任务地块 / 视口全部来自同一次读取）。
+   * why 合成一份：分次喂会画出「半帧」画面（框与点不在同一帧），谈不上忠实投影。
+   */
+  const syncMinimapScene = (): void => {
+    const state = worldStore.getState();
+    const scope = minimapScope(state);
+    const units = minimapUnitsInScope(state);
+    const tasks = minimapTasksInScope(state);
+
+    // 位置表裁剪：只留**当前副本还在场**的单位。
+    //   why 裁：这张表是事件累积的，离场的单位不收 ⇒ 只增不减（perf：数据不许无限增长）；
+    //   why 安全：主画布的单位清单就是这一份（桥接层按同一条 scope 口径转发）——
+    //   单位不在场 ⇒ 主画布上也没有它 ⇒ 小地图不留它的位置。
+    const liveUnitIds = new Set(units.map((unit) => unit.id));
+    for (const unitId of Array.from(minimapPositions.keys())) {
+      if (!liveUnitIds.has(unitId)) minimapPositions.delete(unitId);
+    }
+
+    // 任务地块 / 建筑：同一份输入喂对账板（没变就不重算 —— 状态广播很频繁）。
+    if (
+      scope !== minimapBoardScope ||
+      state.missions !== minimapBoardMissions ||
+      state.tasks !== minimapBoardTasks
+    ) {
+      minimapBoardScope = scope;
+      minimapBoardMissions = state.missions;
+      minimapBoardTasks = state.tasks;
+      const board = minimapMapBoard.sync(minimapMissionsInScope(state), tasks);
+      minimapRegions = board.regions;
+      minimapBuildings = board.buildings;
+    }
+
+    minimap.setScene({
+      units: projectMinimapUnits({
+        units,
+        positions: minimapPositions,
+        selection: state.selection,
+        phaseOf: (unit) => minimapPhaseOf(unit, tasks),
+      }),
+      regions: minimapRegions,
+      buildings: minimapBuildings.map((building) => ({
+        id: building.id,
+        x: building.x,
+        y: building.y,
+        size: BUILDING_SIZE,
+        state: building.state,
+        failed: building.failed,
+      })),
+      viewport: minimapViewportRect(),
+    });
+  };
+
   const stopMinimapWorldFeed = onWorldEvent((event) => {
     if (event.type === 'unit.position') {
+      // 位置真相在世界层（core 契约里没有坐标）—— 这是坐标出世界层的唯一通道。
       minimapPositions.set(event.unitId, { x: event.x, y: event.y });
-      syncMinimapUnits();
+      syncMinimapScene();
       return;
     }
-    // 视口矩形：center ± 半视口（屏幕尺寸 / zoom = 世界尺寸）。容器尺寸拿不到
-    //（隐藏 / 未布局）→ 本次不喸，等下一次上报 —— 不猜默认值。
     if (event.type === 'camera.moved') {
-      const width = battlefieldHost.clientWidth;
-      const height = battlefieldHost.clientHeight;
-      if (!(width > 0) || !(height > 0)) return;
-      minimap.setViewport({
-        x: event.center.x - width / (2 * event.zoom),
-        y: event.center.y - height / (2 * event.zoom),
-        width: width / event.zoom,
-        height: height / event.zoom,
-      });
+      minimapCamera = { center: event.center, zoom: event.zoom };
+      syncMinimapScene();
+      return;
+    }
+    if (event.type === 'project.changed') {
+      // 换副本 / 回大厅：场景会复位它的对账板（BattlefieldScene 的场景复位），
+      //   这里同步复位 —— 两块板同生命周期，否则区域占格会与主画布错位。
+      minimapMapBoard.reset();
+      minimapBoardScope = null;
+      minimapBoardMissions = null;
+      minimapBoardTasks = undefined;
+      syncMinimapScene();
     }
   });
-  // 皮肤 / 在线位 / 单位增删都在 WorldState 里：广播触发一次快照重建（位置仍从累积表取）。
+  // 皮肤 / 在线位 / 单位增删 / 选择集 / 任务态都在 WorldState 里：广播触发一次快照重建。
   const stopMinimapStateFeed = onState(() => {
-    syncMinimapUnits();
+    syncMinimapScene();
   });
+
+  // 视口尺寸变化 → 按同一份位姿重算视野框。
+  //   why 需要：resize / 面板开合时相机**位姿不变**，world 不会重报 camera.moved
+  //   ⇒ 只靠 camera.moved 喂视口的话，框会一直按旧尺寸画（偏大 / 偏小）。
+  //   why rAF 节流：resize 会连着来几十次，逐次重算 + 重绘是白烧 CPU（perf）。
+  let minimapViewportFrame = 0;
+  const scheduleMinimapViewportSync = (): void => {
+    if (minimapViewportFrame !== 0) return;
+    minimapViewportFrame = requestAnimationFrame(() => {
+      minimapViewportFrame = 0;
+      syncMinimapScene();
+    });
+  };
+  window.addEventListener('resize', scheduleMinimapViewportSync);
+  // 战场容器自身尺寸变了（面板开合 / 窄屏布局重排）：ResizeObserver 兜住。
+  //   环境不支持时静默跳过（window resize 仍在；不因能力缺失而炸启动）。
+  const minimapResizeObserver =
+    typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleMinimapViewportSync) : null;
+  minimapResizeObserver?.observe(battlefieldHost);
+  const stopMinimapViewportWatch = (): void => {
+    window.removeEventListener('resize', scheduleMinimapViewportSync);
+    minimapResizeObserver?.disconnect();
+    if (minimapViewportFrame !== 0) {
+      cancelAnimationFrame(minimapViewportFrame);
+      minimapViewportFrame = 0;
+    }
+  };
+  // 首帧：把当前世界状态推一份给小地图（不等下一次广播）。
+  syncMinimapScene();
 
   // ===== 快捷键系统（@since v3.34，task_058）=====
   // 键位表与解析在 hud/components/shortcuts（集中常量，帮助浮层同源渲染）；这里只接三个口：
@@ -2307,6 +2461,9 @@ async function boot(): Promise<void> {
       // 小地图（task_057）：退总线订阅再卸宿主（与 toast 同一卸载纪律）。
       stopMinimapStateFeed();
       stopMinimapWorldFeed();
+      // 小地图视口观察器（2026-12-08「忠实投影」）：退 window resize 监听 + 断 ResizeObserver
+      //   + 撤掉未触发的 rAF（不留悬空帧回调，perf 资源纪律）。
+      stopMinimapViewportWatch();
       unmountMinimap();
       // 战场空态覆盖层（task_136）：退总线订阅 + 卸覆盖层（与上面同一卸载纪律）。
       unmountBattlefieldEmpty();
