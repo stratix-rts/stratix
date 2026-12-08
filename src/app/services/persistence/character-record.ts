@@ -95,6 +95,10 @@ export function recordToCharacterView(record: PersistedCharacterRecord): Charact
     //   历史 id 里也可能有下划线 ⇒ 解析 id 字符串判身份是错的 —— design §1.3.2 N4b 规则①）。
     //   缺省 / null = 未绑定到契约角色（老行、手建散兵）⇒ 字段缺省，不编造。
     ...(record.roleId ? { roleId: record.roleId } : {}),
+    // 模型绑定镜像（@since schema v18，mission_1796737326195_6）：行上的 model ⇒ 视图上的 model。
+    // why 带上：角色级模型绑定要跨重启还在，恢复时就得把库里的绑定还回档案（派单按它透传 --model）。
+    //   缺省 / null = 未绑定 ⇒ 字段缺省，不编造（与 core 的建档口径同一句：档案里没有 model 键）。
+    ...(record.model ? { model: record.model } : {}),
   };
 }
 
@@ -117,6 +121,11 @@ export function characterViewToRecord(character: CharacterView, createdAt: numbe
     // 归属（@since v3.3，task_205 / M2-08）：视图带归属 ⇒ 行带 instance_id
     //   （副本维度的容量计账靠它；缺省 = 未归属 ⇒ 不带这个键，行落 NULL）。
     ...(character.instanceId ? { instanceId: character.instanceId } : {}),
+    // 模型绑定（@since schema v18，mission_1796737326195_6）：视图带绑定 ⇒ 行带 model
+    //   （重启恢复按它还回档案）；缺省 / null = 未绑定 ⇒ 不带这个键，行落 NULL。
+    //   ⚠️ 视图上是**显式 null**（用户解绑过）时同样落 NULL —— 解绑必须能落库，
+    //   所以这里不能照 roleId 那样「不写」。
+    ...(character.model ? { model: character.model } : {}),
     // ⚠️ **不带 roleId**（@since v3.3，task_225 / QA-05）：`role_id` 是**只读镜像**，
     //   唯一写者是 roster 物化（roster-materializer.ts）⇒ 档案回写不碰它，
     //   免得老渲染层的来件把归属抹成 NULL。

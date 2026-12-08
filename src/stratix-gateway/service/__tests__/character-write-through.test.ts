@@ -28,6 +28,7 @@ import { createStore, type CoreStore } from '../../../core/store';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
 import { createStratixService } from '../stratix-service';
 import { createServiceStorage, type ServiceStorage } from '../storage';
+import { buildWorldSnapshot, parseWorldSnapshot } from '../world-snapshot';
 
 const INSTANCE_A = 'wsp_wt_a';
 const INSTANCE_B = 'wsp_wt_b';
@@ -65,6 +66,8 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
       external_session_id: expected.externalSessionId,
       context_enabled: expected.contextEnabled ? 1 : 0,
       instance_id: expected.instanceId ?? null,
+      // schema v18（mission_1796737326195_6）：角色级模型绑定落库；未绑定 = NULL（不编默认模型）。
+      model: expected.model ?? null,
     });
   };
 
@@ -136,6 +139,23 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
     expect(loadCharacters(db(), { instanceId: INSTANCE_A }).map((row) => row.id)).toEqual([
       characterId,
     ]);
+
+    // ⑥（追加，schema v18 / mission_1796737326195_6）建档带 model —— 命令返回即查库：
+    //    model 列已是新值（同步写穿，不是最终一致）。
+    //    ⚠️ 改绑 / 解绑两条写命令的同类严格断言本单给不了：它们没接同步写穿（写范围外），
+    //    现状由下面那条【现状缺口】用例钉着。
+    emitCommand({
+      type: 'character.create',
+      name: '写穿丙',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const boundId =
+      store.getState().characters.find((character) => character.name === '写穿丙')?.id ?? '';
+    expect(boundId).not.toBe('');
+    expect(rowOf(boundId)?.model).toBe('newapi/qwen4-35b-a3b');
+    expectRowMatchesView(store, boundId);
 
     service.stop();
   });
@@ -245,6 +265,70 @@ describe('组合根 · 角色写穿（mission_228 S2）', () => {
     expect(rowOf(characterId)?.name).toBe('副本B改名');
     expect(rowOf(characterId)?.instance_id).toBe(INSTANCE_B);
     expect(loadCharacters(db(), { instanceId: INSTANCE_A })).toEqual(rowsInA);
+
+    service.stop();
+  });
+
+  // ============================================================================
+  // 【现状缺口】（schema v18，mission_1796737326195_6）：下面两条**断言的是 bug 现状**，不是期望行为。
+  // 本单的写范围只到 SQLite 落库层；让「重启后绑定还在」真正成立还差两处写范围外的接线。
+  // 接线落地后这两条会变红 —— 那时把断言翻成严格口径（删掉「现状」二字）。
+  // ============================================================================
+
+  it('【现状缺口】改绑 / 解绑（character.model.update）没接同步写穿：命令返回后库行 model 仍是旧值', () => {
+    const store = createStore({ activeInstanceId: INSTANCE_A });
+    const service = createStratixService({ store, storage, logger: (line) => logs.push(line) });
+
+    // 建档带 model：五条写命令之一，写穿已接 ⇒ 库行立即是新值。
+    emitCommand({
+      type: 'character.create',
+      name: '缺口改绑',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const characterId = store.getState().characters[0]?.id ?? '';
+    expect(rowOf(characterId)?.model).toBe('newapi/qwen4-35b-a3b');
+
+    // 改绑：store 视图已变……
+    emitCommand({ type: 'character.model.update', characterId, model: 'newapi/glm-5.3-flash' });
+    expect(store.getState().characters[0]?.model).toBe('newapi/glm-5.3-flash');
+    // ……但库行没跟上（stratix-service.ts 的写穿包装层只包了五条写命令，没包 updateModel）。
+    expect(rowOf(characterId)?.model).toBe('newapi/qwen4-35b-a3b');
+
+    // 解绑同理：视图已解绑，库行还是旧模型。
+    emitCommand({ type: 'character.model.update', characterId, model: null });
+    expect(store.getState().characters[0]?.model).toBeNull();
+    expect(rowOf(characterId)?.model).toBe('newapi/qwen4-35b-a3b');
+
+    service.stop();
+  });
+
+  it('【现状缺口】world-snapshot 的角色记录不带 model：按快照恢复回来的是「未绑定」', () => {
+    const store = createStore({ activeInstanceId: INSTANCE_A });
+    const service = createStratixService({ store, storage, logger: (line) => logs.push(line) });
+    emitCommand({
+      type: 'character.create',
+      name: '缺口快照',
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      model: 'newapi/qwen4-35b-a3b',
+    });
+    const characterId = store.getState().characters[0]?.id ?? '';
+    expect(store.getState().characters[0]?.model).toBe('newapi/qwen4-35b-a3b');
+
+    // 世界态快照（重启时优先于库恢复，boot.ts ②）：运行态带着绑定，快照里没有。
+    const snapshot = buildWorldSnapshot({
+      state: store.getState(),
+      now: 1,
+      characterCreatedAt: () => 1,
+    });
+    expect(snapshot.characters.map((row) => row.id)).toEqual([characterId]);
+    expect(snapshot.characters[0]).not.toHaveProperty('model');
+
+    // 写文件再读回（world-snapshot.ts 的 buildWorldSnapshot / parseCharacterRecord 都不认 model）。
+    const reparsed = parseWorldSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    expect(reparsed?.characters[0]).not.toHaveProperty('model');
 
     service.stop();
   });
