@@ -92,13 +92,15 @@ describe('runtime：角色级模型绑定 → 真 argv（task_254_02）', () => 
     ]);
   });
 
-  test('openclaw：该 adapter 不映射 model ⇒ 绑了模型真 argv 里也没有模型旗标', async () => {
+  test('openclaw：该 adapter 映射 model ⇒ 绑了模型真 argv 里带 --model <model>（--message 之前）', async () => {
     const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ status: 'ok', result: { payloads: [] } })] });
     const transport = createCliTransport(createOpenclawAdapter(), { factory: fake.factory });
     await collect(transport.spawn('回复 pong', { model: 'glm-5.4' }));
 
-    expect(fake.calls[0].args).not.toContain('--model');
-    expect(fake.calls[0].args).not.toContain('-m');
+    const args = fake.calls[0].args;
+    expect(args.filter((item) => item === '--model')).toHaveLength(1);
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('--message'));
   });
 });
 

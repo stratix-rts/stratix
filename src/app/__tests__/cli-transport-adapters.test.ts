@@ -668,13 +668,8 @@ describe('adapter.buildArgs：角色级模型绑定 → CLI 模型旗标（task_
     expect(none.buildArgs('x')).toEqual(['run', '--format', 'json', 'x']);
   });
 
-  test('openclaw / dsh / custom：**不映射** model（argv 里一个模型旗标都不带）', () => {
-    // 绑了模型也不静默吞掉 —— 派单侧（task-service）记一条「模型绑定未生效」埋点说出来。
-    const openclaw = createOpenclawAdapter().buildArgs('回复 pong', { model: 'glm-5.4' });
-    expect(openclaw).not.toContain('--model');
-    expect(openclaw).not.toContain('-m');
-    expect(openclaw).toEqual(['agent', '--message', '回复 pong', '--json']);
-  });
+  // 原「openclaw / dsh / custom：不映射 model（argv 里一个模型旗标都不带）」用例已废止：openclaw 已改为映射 --model，
+  // 见下方 openclaw 映射用例；dsh / custom 的「不映射」覆盖在 cli-transport-dsh.test.ts 与 cli-transport-custom.test.ts，不受影响。
 
   test('openclaw：带 model 时在 --message 前追加 --model；不带 model 不加旗标', () => {
     // 模型 id 原样透传（provider/model 形态照抄，不解释、不校验）。
