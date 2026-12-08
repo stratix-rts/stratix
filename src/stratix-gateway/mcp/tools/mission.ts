@@ -37,6 +37,10 @@
  * @since mission_1796698998842_32 R1 需求门放弃出口：`stratix_mission_cancel` 对 **running 且挂着未通过的需求门** 的编组任务
  *   改派 core 既有的 `mission.cancel`（叫停：running → cancelled，留墓碑）。没挂门 / 门已 passed 的任务行为逐字不变
  *   （仍派 `mission.remove`，running 照旧被拒 `illegal_transition`）；通用的叫停仍只在界面（docs/COMMAND-PARITY.md）。
+ * @since mission_1796734901982_9 容量守门与 core 同口径（照 task_277 在任务侧的修法）：
+ *   `stratix_mission_create` 的前置守门原先数 `state.missions` 的**全量长度**（终态历史也算），到上限就直接拒
+ *   —— 命令根本发不到 core；而 core 的 createMission 是先丢终态历史腾位、全是非终态才拒。
+ *   现在判定积木与 core 逐条同源：按当前副本过滤 → dropSettledMissions → kept.length >= MAX_MISSIONS 才算真满。`stratix_mission_decompose` 不受影响（它没有前置容量守门，容量一直由 core 裁决）。
  */
 
 // 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
@@ -50,7 +54,11 @@ import {
 // ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
 //   reconcileAssignedUnits 是 core 建档时的**名单对账口径**（去重、剔未知单位、截断）——
 //   先验后建要用**同一份**口径判"有效名单是不是空的"，另写一份必然漂移。
+// ★ dropSettledMissions 同样从这个出口取（与 task.ts 取 dropSettledTasks 同一个源头）：编组域「什么算终态」
+//   只有 @stratix/task-engine 那一份定义，core/mission 的 machine.ts 原样转出 —— 容量守门与 core 的
+//   createMission 用**同一个函数**腾位子，不在这里另写一份终态判定（抄一份必然漂移：core 丢终态、工具不丢）。
 import {
+  dropSettledMissions,
   evaluateParentMissionCompletion,
   findMissingDependencies,
   isTerminalPhase,
@@ -59,6 +67,8 @@ import {
   validateMissionDecomposition,
   type MissionDecompositionIssue,
 } from '../../../core/mission';
+// 实体副本归属的唯一出处（core 建单与裁剪用的是同一份）：容量上限是每副本的，先按当前副本过滤。
+import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   MAX_DECOMPOSITION_CHILDREN,
   MAX_MISSIONS,
@@ -264,10 +274,26 @@ export const missionCreateTool: ToolSpec = {
     const dependsOn = readDependsOn(args);
 
     const state = host.getWorldState();
-    if ((state.missions ?? []).length >= MAX_MISSIONS) {
-      throw new McpToolError('mission_capacity_exceeded', `编组任务数已满（上限 ${MAX_MISSIONS}）`, {
-        hint: '等在办编组任务收尾后重试',
-      });
+    // ── 容量守门：与 core 的 createMission **同一把尺子**（照 task.ts 的 task_277 修法）──
+    // why 口径必须与 core 一致（事故：2026-12-08 20:59，自动驾驶专用实例立不了单）：
+    //   容量是「**在办编组任务**」的上限，不是「历史条数」的上限。终态历史由 core 在建单时
+    //   腾位子（dropSettledMissions 只丢终态 done / cancelled，在办任务一条不丢）；
+    //   前置守门若把终态历史也算进去，mission.create 命令根本发不到 core —— 而同一条命令
+    //   经 world-sync 命令面发给 core 却能建成（core 丢掉最旧的终态历史腾位）
+    //   ⇒ 自动驾驶发现缺口立不了单、板空也补不了单。
+    //   判定积木与 core 逐条同源（scopeOf(state.activeInstanceId) → filterInstanceScope →
+    //   dropSettledMissions(scoped, MAX_MISSIONS - 1) → kept.length >= MAX_MISSIONS 才算真满了），
+    //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine，经 core/mission 出口转出）。
+    //   副本口径：上限是**每副本**的 —— 别的副本的编组任务不占本副本的位子（design §1.4 B4a）。
+    const capacityScope = scopeOf(state.activeInstanceId);
+    const scopedMissions = filterInstanceScope(state.missions ?? [], capacityScope);
+    const keptMissions = dropSettledMissions(scopedMissions, MAX_MISSIONS - 1);
+    if (keptMissions.length >= MAX_MISSIONS) {
+      throw new McpToolError(
+        'mission_capacity_exceeded',
+        `编组任务数已满（上限 ${MAX_MISSIONS}），全是在办任务，腾不出位置`,
+        { hint: '等在办编组任务收尾后重试' }
+      );
     }
 
     // ⓪ 先验后建（@since v3.7，task_126）：能判失败的判定全部前置到**建档之前** ——
