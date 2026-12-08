@@ -383,8 +383,98 @@ describe('event.push（下行事件面）', () => {
     expect(isEventPushMessage({ type: 'event.forward', event: position })).toBe(false);
   });
 
-  it('白名单词表：位置共享与顶栏全景视图指令', () => {
-    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual(['unit.position', 'camera.overview', 'camera.exit-overview']);
+  it('白名单词表：位置共享与顶栏全景视图指令 + core 转发的四条视图指令（@since task_1796739545866_18 / mission_34 S3）', () => {
+    expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual([
+      'unit.position',
+      'camera.overview',
+      'camera.exit-overview',
+      'unit.focus',
+      'focus.unit',
+      'camera.center',
+      'camera.shake',
+    ]);
+  });
+
+  it('★ @since task_1796739545866_18 / mission_34 S3：四条 core 转发的视图指令在下行白名单内 —— 造得出 push 消息且编解码往返载荷原样', () => {
+    const focus: WorldEvent = { type: 'unit.focus', unitId: 'unit_c1' };
+    const outline: WorldEvent = { type: 'focus.unit', unitId: 'unit_c1' };
+    const center: WorldEvent = { type: 'camera.center', x: 300, y: 400 };
+    const shake: WorldEvent = { type: 'camera.shake', durationMs: 120, intensity: 0.004 };
+    for (const event of [focus, outline, center, shake]) {
+      expect(isPushableWorldEvent(event)).toBe(true);
+      expect(isEventPushMessage({ type: 'event.push', event })).toBe(true);
+      expect(isWorldSyncMessage({ type: 'event.push', event })).toBe(true);
+      const message = createEventPushMessage(event);
+      expect(message).toEqual({ type: 'event.push', event });
+      // 编解码往返：载荷原样（场景按它直接执行，一个字节都不能改）。
+      const raw = encodeMessage(message!);
+      expect(raw).not.toBeNull();
+      const decoded = decodeMessage(raw!);
+      expect(decoded.ok).toBe(true);
+      if (decoded.ok) expect(decoded.message).toEqual(message);
+    }
+    // 合法边界：camera.center 坐标为 0（不是缺失）判真；
+    //   camera.shake 的 0 是合法值（core 的 clampShake 把非有限 / 负值归 0 = 不震）。
+    expect(isPushableWorldEvent({ type: 'camera.center', x: 0, y: 0 })).toBe(true);
+    expect(isPushableWorldEvent({ type: 'camera.shake', durationMs: 0, intensity: 0 })).toBe(true);
+  });
+
+  it('★ @since task_1796739545866_18 / mission_34 S3：四条的形状不对判 false（unitId 空 / 缺 / 坐标 NaN / durationMs 非法）', () => {
+    // unit.focus / focus.unit：unitId 必须是非空串
+    expect(isPushableWorldEvent({ type: 'unit.focus' })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'unit.focus', unitId: '' })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'unit.focus', unitId: 1 })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'focus.unit' })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'focus.unit', unitId: '' })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'focus.unit', unitId: null })).toBe(false);
+    // camera.center：x / y 必须是有限数
+    expect(isPushableWorldEvent({ type: 'camera.center', x: NaN, y: 0 })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'camera.center', x: 0, y: Infinity })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'camera.center', x: '300', y: 400 })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'camera.center', y: 400 })).toBe(false);
+    // camera.shake：durationMs / intensity 契约字段类型都是 number ⇒ 必须是有限数
+    expect(isPushableWorldEvent({ type: 'camera.shake', durationMs: '120', intensity: 0.004 })).toBe(
+      false,
+    );
+    expect(isPushableWorldEvent({ type: 'camera.shake', durationMs: NaN, intensity: 0.004 })).toBe(
+      false,
+    );
+    expect(isPushableWorldEvent({ type: 'camera.shake', durationMs: 120, intensity: Infinity })).toBe(
+      false,
+    );
+    expect(isPushableWorldEvent({ type: 'camera.shake', durationMs: 120 })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'camera.shake' })).toBe(false);
+    // 信封级与构造助手同口径：坏形状造不出下行信封
+    expect(
+      isEventPushMessage({ type: 'event.push', event: { type: 'unit.focus', unitId: '' } }),
+    ).toBe(false);
+    expect(createEventPushMessage({ type: 'camera.center', x: NaN, y: 0 })).toBeNull();
+    expect(
+      createEventPushMessage({
+        type: 'camera.shake',
+        durationMs: '120',
+        intensity: 0.004,
+      } as unknown as WorldEvent),
+    ).toBeNull();
+  });
+
+  it('★ @since task_1796739545866_18 / mission_34 S3：四条只下行、不上行（防回环 —— 与既有 camera.exit-overview 断言同口径）', () => {
+    const downstreamOnly: WorldEvent[] = [
+      { type: 'unit.focus', unitId: 'u1' },
+      { type: 'focus.unit', unitId: 'u1' },
+      { type: 'camera.center', x: 1, y: 2 },
+      { type: 'camera.shake', durationMs: 120, intensity: 0.004 },
+      // 既有三条同样只下行（防回环的另一头：谁都不许把它们加进上行白名单）。
+      { type: 'unit.position', unitId: 'u1', x: 1, y: 2 },
+      { type: 'camera.overview' },
+      { type: 'camera.exit-overview' },
+    ];
+    for (const event of downstreamOnly) {
+      expect(isForwardableWorldEvent(event)).toBe(false);
+      expect(createEventForwardMessage(event)).toBeNull();
+      expect(isEventForwardMessage({ type: 'event.forward', event })).toBe(false);
+      expect(FORWARDABLE_WORLD_EVENT_TYPES).not.toContain(event.type);
+    }
   });
 
   it('★ 防回环不变式：上行白名单与下行白名单**互斥**', () => {

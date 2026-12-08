@@ -260,13 +260,35 @@ export interface EventForwardMessage {
  * 三者都不含第二份业务状态。
  * `camera.viewmode`（world → hud 的本机视图态）与 `camera.moved` 同类，**不进**本白名单。
  *
+ * @since task_1796739545866_18 / mission_34 S3（Agent 面板 ④ 聚焦）：补入 core 转发的四条视图指令
+ *   `unit.focus` / `focus.unit` / `camera.center` / `camera.shake`。它们与 `camera.overview` 是
+ *   **同一条链路、同一口径**：HUD 命令（上行 `command.forward`）→ service 侧 core 转发**同名**
+ *   WorldEvent → 场景执行。core 只做钳制与转发、不写 WorldState（瞬态表现）⇒ 它们是「视图事实
+ *   下行」，不是第二份业务状态。此前不在这份白名单里 ⇒ 远程模式下这四条在 service 侧发出后
+ *   无人可收，客户端 world 桥接层的 syncUnitFocus / syncFocusUnit / syncCameraCenter /
+ *   syncCameraShake 永远收不到（本地模式正常、远程模式全哑）—— Agent 面板「聚焦」点了没反应的根因。
+ *
+ * **多客户端口径**（本期接受，与 `camera.overview` 同等待遇）：端点把下行事件**广播给全体已注册
+ *   客户端**，不分发起方 —— 任一客户端点「聚焦」/ 小地图跳转，其它客户端的镜头一样动。
+ *   收成点对点要先让端点认得出「发起方的连接」，不在本白名单里偷做。
+ *
  * why 与上行白名单**互斥**（硬要求，防回环）：同一事件类型若同时在两个白名单里 ⇒
  *   service 推给客户端 → 客户端喂回本地总线 → 本地转发器又上行 → service 再推…… **无限回环**。
  *   编译期断言见 `UpstreamDownstreamEventOverlap`。
  */
 export type PushableWorldEvent = Extract<
   WorldEvent,
-  { type: 'unit.position' | 'camera.overview' | 'camera.exit-overview' }
+  {
+    type:
+      | 'unit.position'
+      | 'camera.overview'
+      | 'camera.exit-overview'
+      // @since task_1796739545866_18 / mission_34 S3：core 转发的四条视图指令（见上）。
+      | 'unit.focus'
+      | 'focus.unit'
+      | 'camera.center'
+      | 'camera.shake';
+  }
 >;
 
 /**
@@ -278,6 +300,11 @@ const PUSHABLE_WORLD_EVENT_FLAGS: Readonly<Record<PushableWorldEvent['type'], tr
   'unit.position': true,
   'camera.overview': true,
   'camera.exit-overview': true,
+  // @since task_1796739545866_18 / mission_34 S3：core 转发的四条视图指令（见上）。
+  'unit.focus': true,
+  'focus.unit': true,
+  'camera.center': true,
+  'camera.shake': true,
 };
 
 /** 下行白名单的类型名清单（常量，供 service 端点 / 客户端 / 文档 / 单测对齐）。 */
@@ -285,6 +312,10 @@ export const PUSHABLE_WORLD_EVENT_TYPES: readonly PushableWorldEvent['type'][] =
   'unit.position',
   'camera.overview',
   'camera.exit-overview',
+  'unit.focus',
+  'focus.unit',
+  'camera.center',
+  'camera.shake',
 ] as const;
 
 /** 类型层面的 never 断言（T 非 never 时编译报错）。 */
@@ -312,8 +343,10 @@ export type UpstreamDownstreamEventOverlap = AssertNever<
  *   world 桥接层照旧驱动 tween（unit-layer 的 applyUnitPosition）、小地图累积表照旧更新、
  *   落库订阅者照旧落 unit_positions —— **三处自动恢复，无需各自新增代码**。
  *
- * 载荷 = 白名单化的视图事件（`unit.position` / `camera.overview` / `camera.exit-overview`）
- *   —— 与上行白名单**互斥**。
+ * 载荷 = 白名单化的视图事件（`PUSHABLE_WORLD_EVENT_TYPES` 七条：`unit.position` / `camera.overview` /
+ *   `camera.exit-overview` + @since task_1796739545866_18 core 转发的 `unit.focus` / `focus.unit` /
+ *   `camera.center` / `camera.shake`）—— 与上行白名单**互斥**。
+ * 多客户端：广播给全体已注册客户端（同 `camera.overview`，不分发起方 —— 本期接受）。
  */
 export interface EventPushMessage {
   readonly type: 'event.push';
@@ -672,6 +705,20 @@ export function isPushableWorldEvent(value: unknown): value is PushableWorldEven
       return true;
     case 'camera.exit-overview':
       return true;
+    // @since task_1796739545866_18 / mission_34 S3：core 转发的四条视图指令。
+    //   两条单位事件只要 unitId 非空串（目标单位存不存在归场景判，协议层不查世界）；
+    //   camera.center 的落点由 core 钳过（clampWorldPoint），这里只挡非有限数；
+    //   camera.shake 的两个字段契约（core/types.ts）都是 number，core 侧 clampShake 已把
+    //   非有限 / 负值归 0 —— 0 是合法值（等于不震），所以这里只要求**有限数**，不加上下界
+    //   （区间是业务合法性，归 core 裁决；但 NaN 进了场景相机会把时长算成 NaN，必须在这挡）。
+    case 'unit.focus':
+      return isNonEmptyString(value.unitId);
+    case 'focus.unit':
+      return isNonEmptyString(value.unitId);
+    case 'camera.center':
+      return isFiniteNumber(value.x) && isFiniteNumber(value.y);
+    case 'camera.shake':
+      return isFiniteNumber(value.durationMs) && isFiniteNumber(value.intensity);
     default:
       return false;
   }

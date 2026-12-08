@@ -200,7 +200,7 @@ if (snapshot.seq > lastSeq) localStore.merge(snapshot.state);
 | 字段 | 类型 | 必填 | 语义 |
 |------|------|------|------|
 | `type` | `"event.push"` | 是 | 消息型 |
-| `event` | `PushableWorldEvent` | 是 | service 侧 core 的裁决产物。**白名单只有一条**（`unit.position`）—— 位置真相（坐标）**不在** `WorldState` 里（UnitView 不含坐标），只能走事件面回来 |
+| `event` | `PushableWorldEvent` | 是 | service 侧 core 的裁决产物 / 转发的视图指令。**白名单七条**（见下方「下行白名单」）—— `unit.position` 是位置真相（坐标）**不在** `WorldState` 里（UnitView 不含坐标），只能走事件面回来；其余六条是 core 转发的视图指令 |
 
 > **由来（@since v3.3，task_216 / IX-02）**：上行面（`event.forward`）全通，但 service 侧 core 的**裁决产物**
 > （右击移动 → 编队落位 → `unit.position`）**无回程通道** ⇒ 远程模式下右击移动「动了但什么都不发生」
@@ -216,6 +216,33 @@ if (snapshot.seq > lastSeq) localStore.merge(snapshot.state);
 > **广播而非点对点**：位置是共享真相，多客户端各自渲染同一份真相 ⇒ 推给所有已注册的连接。
 > **无回执**：fire-and-forget（同 `event.forward`）—— 客户端不必回什么，下一轮 `snapshot` 仍是权威。
 > **形状校验在协议层**：载荷要**原样**喂进 core 总线，坐标非有限数 / 单位 id 为空一律拒发。
+>
+> **下行白名单**（`PUSHABLE_WORLD_EVENT_TYPES`，共七条；@since task_1796739545866_18 / mission_34 S3 补入后四条）：
+>
+> | 事件 | service 侧由来 | 用户入口 | 客户端场景端口（world 桥接层） |
+> |------|--------------|----------|------------------------------------|
+> | `unit.position` | core 裁决右击移动后的编队终值 | 战场右击移动 | `syncUnitPosition`（tween） |
+> | `camera.overview` | core 转发同名命令 | 顶栏「返回全局」 | `syncCameraOverview` |
+> | `camera.exit-overview` | core 转发同名命令（@since task_224 / S2a） | 总览态品牌位「返回战场」 | `syncCameraExitOverview` |
+> | `unit.focus` | core 转发同名命令 | Agent 面板「聚焦」（详情按钮与编组列表行按钮） | `syncUnitFocus`（镜头对到该单位） |
+> | `focus.unit` | core 转发同名命令 | HUD 事件轨条目点击 | `syncFocusUnit`（单位描边 + 引导弧线，不动镜头） |
+> | `camera.center` | core 用 `clampWorldPoint` 钳进世界边界后的落点 | 小地图点击跳转 | `syncCameraCenter` |
+> | `camera.shake` | core 用 `clampShake` 钳制后的参数（时长 / 强度） | 里程碑镜头震动 | `syncCameraShake` |
+>
+> **为什么后四条属于「视图事实下行」**（与 `camera.overview` 同口径）：它们都是「HUD 命令（上行 `command.forward`）→
+> service 侧 core 转发**同名** WorldEvent → 客户端场景执行」的两段式，core 只钳制、只转发、不写 `WorldState`，
+> 不含第二份业务状态。远程模式下渲染进程不起本地 core runtime，这四条此前不在白名单 ⇒ service 侧发出后
+> 无人可收，客户端场景永远收不到（本地模式正常）—— Agent 面板「聚焦」点了没反应的根因。
+> 形状校验：两条单位事件要求 `unitId` 为非空串；`camera.center` 要求 `x` / `y` 为有限数；`camera.shake` 的
+> `durationMs` / `intensity` 要求为有限数（0 合法 —— 等于不震；区间是业务合法性，归 core 的 `clampShake`）。
+>
+> **多客户端口径**：与 `camera.overview` 一样**广播给全体已注册客户端**，不分发起方 —— 任一客户端点「聚焦」/
+> 小地图跳转 / 触发震动，其它客户端的镜头一样动（本期接受）。
+>
+> **兼容性**：没有新增**消息型**（仍是 `event.push`），协议版本号不动（§7.4：新增消息型才是破坏性变更）。
+> 旧客户端收到不认识的事件型只是解码失败后忽略 —— `isEventPushMessage` 判 false ⇒ `decodeMessage` 回
+> `malformed_message`，`remote-store` 的 `handleMessage` 记一行日志就返回，**不断连、不标 stale**，后续帧照常处理
+> （旧客户端只是用不上这四条能力）。
 
 #### `command.ack`（service → 客户端）
 
