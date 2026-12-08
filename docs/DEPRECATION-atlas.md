@@ -30,7 +30,7 @@
 | S4 | 项目标记 2.0（指标语法 + 屏幕空间排版） | ✅ 已合并（PR #132、#134） | `src/world/objects/project-overview-layer.ts` |
 | S5 | 单位身旁待办徽标 | ✅ 已合并（PR #133、#134） | `src/world/objects/task-fx.ts` |
 | S8a | 顶栏胶囊只留「N 会话」 | ✅ 已合并（PR #134） | `src/hud/screens/main-screen-layout.ts` |
-| **第 0 步** | **标记废弃 + 本文档** | ✅ 本次合并 | `src/hud/screens/atlas-screen.ts`、`atlas-catalog.ts` 头部注释 |
+| **第 0 步** | **标记废弃 + 本文档** | ✅ 已合并（2026-12-08，第 0 步 PR） | `src/hud/screens/atlas-screen.ts`、`atlas-catalog.ts` 头部注释 |
 | S6-1 | 项目抽屉组件 `<strat-project-drawer>`（模型 + 组件 + 单测，先不挂载） | 🔄 在制 | `src/hud/panels/project-drawer.ts`、`project-drawer-catalog.ts` |
 | S6-2 | 顶栏「项目」按钮 + 挂载 + 空态自动展开 + 抽屉位置随顶栏实测高度 | ⬜ 未开始 | `main-screen-layout.ts`、`main-screen-controls.ts`、`src/app/main/main-entry.ts` |
 | S7 | 删除 Atlas 页与死引用（`atlas-screen.ts` 及其测试、`main-entry.ts` 的挂载、`scripts/demo-mode-m0-acceptance.ts` 的进项目探针）；端口类型与 `atlas-catalog.ts` 迁到新家 | ⬜ 未开始 | 同左 |
