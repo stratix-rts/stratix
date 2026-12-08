@@ -1497,14 +1497,26 @@ describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_17
    * （reports/ui-ab/agent-panel-task-form/），这条只防样式接线被顺手删掉。选择器前面必须是行首：
    * `.task-list, .assignee-list { … }` 那种并列写法不算。
    */
-  const ruleBody = (panel: StratAgentPanelElement, selector: string): string => {
-    const css = Array.from(panel.shadowRoot?.querySelectorAll('style') ?? [])
+  /** 整份 <style> 文本（媒体查询块横跨多层花括号，ruleBody 那种单条规则的取法切不出来）。 */
+  const cssText = (panel: StratAgentPanelElement): string =>
+    Array.from(panel.shadowRoot?.querySelectorAll('style') ?? [])
       .map((style) => style.textContent ?? '')
       .join('\n');
+  const ruleBody = (panel: StratAgentPanelElement, selector: string): string => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+    const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(cssText(panel));
     return match?.[1] ?? '';
   };
+  /** 取一条媒体查询块的内部（块里的完整内层规则，不带最外层花括号）；没有这条查询 = 空串。
+   * why 不对全文 toContain：`.assignee-list { max-height: 210px }` 挪到媒体查询外面（宽屏也被压矮）时全文照样含这几个字。 */
+  const mediaBody = (panel: StratAgentPanelElement, query: string): string => {
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`@media\\s*${escaped}\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)\\s*\\}`).exec(cssText(panel));
+    return match?.[1] ?? '';
+  };
+  /** 顶层样式文本（掐掉 @media 块；只处理一层嵌套 —— 这份样式里媒体查询内没有再嵌套的）：收起规则不许只在窄屏生效。 */
+  const topLevelCss = (panel: StratAgentPanelElement): string =>
+    cssText(panel).replace(/@media[^{\n]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
 
   test('样式接线：.assignee-list 限高内滚、.task-form-actions 吸底（jsdom 量不了布局，只防接线被顺手删掉）', () => {
     const { panel, harness } = mountPanel();
@@ -1529,5 +1541,40 @@ describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_17
     expect(actions).toMatch(/background:\s*var\(--srf-/);
     // 吸底条在表单里面：表单收起时必须整块不渲染，条才不会单独露出来。
     expect(ruleBody(panel, '.task-form[hidden]')).toMatch(/display:\s*none/);
+
+    // R3：窄屏（≤700px）的覆盖规则必须挂在媒体查询**里面** —— 挪到外面会把宽屏的 328px 一起改掉。
+    // 210px 是真浏览器量的（640×1200 × 17 个在档角色：按钮中心 y = 781.3 + 上限，≤ 1010 才给 strat-minimap 留够余量），
+    // 读数见 reports/weak-model/mission_agent_task_form_reveal.md 的 R3 一节。
+    const narrow = mediaBody(panel, '(max-width: 700px)');
+    expect(narrow).toMatch(/\.assignee-list\s*\{[^}]*max-height:\s*210px/);
+
+    // R4：流水线模式下候选人列表靠 hidden 属性收起，但上面的 `.task-list, .assignee-list, .pipeline-presets { display: grid }`
+    // 是类选择器，压得过 [hidden] 的 UA 样式 —— 必须显式补 display: none，否则列表照常占高（640×1200 × 17 个在档角色：
+    // 预设流水线的「派发 / 取消」被它顶到 1056–1083，落进 strat-minimap 盖住的那一条）。单独一条、并入并列选择器都算；
+    // 必须在顶层（掐掉 @media 之后才找得到）—— 只挂在窄屏媒体查询里的话宽屏照样漏。
+    // 读数见 reports/weak-model/mission_agent_task_form_reveal.md 的 R4 一节。
+    const hideRules = Array.from(topLevelCss(panel).matchAll(/(?:^|\n)\s*([^{}\n]+)\{([^{}]*)\}/g)).filter((match) => /display:\s*none/.test(match[2] ?? ''));
+    expect(hideRules.some((match) => (match[1] ?? '').split(',').some((selector) => selector.trim() === '.assignee-list[hidden]'))).toBe(true);
+  });
+
+  test('R4：流水线模式收起候选人列表、切回单任务恢复（只钉 hidden 属性；jsdom 量不了布局，display: none 由上面那条样式钉子保证）', () => {
+    const { panel, harness } = mountPanel();
+    mounted.push(harness.unmount);
+
+    harness.emit(
+      makeState({
+        characters: [{ id: 'c-neo', name: 'Neo', persona: '', level: 3, experience: 120, agentKind: 'kimi' }],
+        selection: { unitIds: ['u-neo'], previewUnitIds: [], revision: 1 },
+      })
+    );
+    const assigneeList = () => panel.shadowRoot?.querySelector<HTMLElement>('[data-role="assignee-list"]') ?? null;
+    clickAction(panel, 'task-open', 'u-neo');
+    expect(assigneeList()?.hidden).toBe(false); // 单任务模式：照常显示
+
+    clickFormAction(panel, 'form-mode-pipeline');
+    expect(assigneeList()?.hidden).toBe(true); // 流水线模式：收起
+
+    clickFormAction(panel, 'form-mode-single');
+    expect(assigneeList()?.hidden).toBe(false); // 切回单任务：恢复
   });
 });
