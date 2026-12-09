@@ -113,8 +113,13 @@ afterEach(() => {
 });
 
 describe('MCP 工具面 · 调度策略', () => {
-  it('两件工具排在默认工具面末尾：先读后写，一读一写', () => {
-    const [read, write] = DEFAULT_MCP_TOOLS.slice(-2);
+  it('两件工具紧跟 context 域之后相邻注册：先读后写，一读一写', () => {
+    // SAC 批次集成（wave-a）：本切片之后还合入了别的切片追加在清单末尾的工具，「默认工具面末尾」不再成立；
+    // 改为按名字定位 —— 仍然钉住「紧跟 context 域、两件相邻、先读后写」，位次本身由 registry.test.ts 钉。
+    const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
+    const readIndex = names.indexOf(GET);
+    expect(names.slice(readIndex - 1, readIndex + 2)).toEqual(['stratix_context_compact', GET, SET]);
+    const [read, write] = DEFAULT_MCP_TOOLS.slice(readIndex, readIndex + 2);
     expect(read).toMatchObject({
       name: GET, domain: 'dispatch_policy', verb: 'get', order: 29.1, readOnly: true,
     });

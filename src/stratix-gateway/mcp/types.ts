@@ -31,12 +31,15 @@ import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
 } from '../../app/services/integration-pipeline';
+import type { CapabilityStore } from '../../app/services/persistence/capability-store';
+import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
+import type { LabelReferenceCount } from '../../core/labels';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, WorldState } from '../../core/types';
@@ -215,15 +218,27 @@ export type McpErrorCode =
    * why 单列一码而不并进 invalid_arguments：invalid_arguments 是「参数形状不对」（过不了入参 schema），
    *   这一码是「形状对、内容不合规」—— 模型据此按字段改策略，而不是原样重发一次。
    * 不带 details：问题清单已经拼进文案（路径 + 说明），附录 A「带 details 的码」不用为此改口。
-   * （声明的先后与 envelope.ts 的 MCP_ERROR_CATALOG 同序：其它切片新加的码排在 internal_error 之前，
-   *   task_scope_violation 紧跟其后、排在末尾。）
    */
   | 'dispatch_policy_invalid'
+  /**
+   * 标签不在受控词表里（调度代码化 A0）：任务或画像带了词表里没有的标签。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_label_define 先把标签加进词表
+   *   （或改成已有的标签），而不是把自己的文本改短一点再撞一次同样的墙。失败信封带 details.unknown。
+   */
+  | 'unknown_label'
+  /**
+   * 能力登记表里没有这个 key（调度代码化 A0）：`<通道>+<模型>` 写错了，或这个 worker 还没登记。
+   * why 单列一码：模型据此去重列登记表确认 key、或用 stratix_worker_profile_set 登记，而不是重试同一个 key。
+   */
+  | 'capability_not_found'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
    * 工具不在白名单 / task_id 与令牌不符 / 令牌过期或已吊销。文案说清是哪一条不满足。
    * 只在 server.ts 的 tools/call 入口由 guard 抛出，不是任何工具自己声明的码。
+   *
+   * 声明的先后与 envelope.ts 的 MCP_ERROR_CATALOG 同序（SAC 批次集成 wave-a）：其它切片新加的码
+   * 一律排在 internal_error 之前，task_scope_violation 紧跟其后、排在末尾（registry.test.ts 钉住了这两点）。
    */
   | 'task_scope_violation';
 
@@ -395,6 +410,27 @@ export interface McpHost {
    * 绝不回一份默认策略假装「策略是空的」。
    */
   readonly dispatchPolicy?: DispatchPolicyService;
+  /**
+   * 标签词表存储（调度代码化 A0）：stratix_label_define 经它读写受控词表。
+   *
+   * why 是端口：词表落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件；
+   * 词表是调度配置，不进 WorldState、不进 SQLite。
+   * 缺省 = 本进程没有词表存储（stdio 等宿主）⇒ 工具如实报 internal_error，绝不回一份起始词表假装读到了。
+   */
+  readonly labelStore?: LabelStore;
+  /**
+   * 能力登记表存储（调度代码化 A0）：stratix_capability_get / stratix_worker_profile_set 经它读写。
+   * 口径同 labelStore：缺省 = 本进程没有登记表 ⇒ 工具如实报 internal_error，不回空列表冒充「没有 worker」。
+   */
+  readonly capabilityStore?: CapabilityStore;
+  /**
+   * 标签引用计数（调度代码化 A0）：移除标签前查「还有多少任务、多少画像在用它」。
+   *
+   * why 是端口：任务记录与画像的引用要跨存储数（任务在 SQLite 投影、画像在能力登记表），
+   * 工具层不自己去扫。缺省 = 不挂这个键 ⇒ 工具用 core/labels 恒回 0 的缺省实现（noLabelReferences）——
+   * 任务字段（A1）接上之前没有真实计数可查，后续切片在组合根注入真实实现即可生效，工具层不用改。
+   */
+  readonly countLabelReferences?: (label: string) => LabelReferenceCount;
 }
 
 /**

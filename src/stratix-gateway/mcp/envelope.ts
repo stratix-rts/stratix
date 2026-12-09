@@ -145,6 +145,16 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '按文案里列出的字段逐条改好，先不带 confirm 预览，再带 confirm 落盘',
   },
+  unknown_label: {
+    message: '标签不在受控词表里',
+    retryable: false,
+    hint: '先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签',
+  },
+  capability_not_found: {
+    message: '能力登记表里没有这条记录',
+    retryable: false,
+    hint: '用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,

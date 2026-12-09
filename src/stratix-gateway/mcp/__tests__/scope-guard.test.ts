@@ -64,7 +64,11 @@ const SPEC_WHITELIST: readonly string[] = [
   'stratix_capability_get',
 ];
 
-/** 本基线里还没实现、但已在白名单里的工具名（按名字判定）。 */
+/**
+ * 还没实现、但已在白名单里的工具名（按名字判定）。
+ * SAC 批次集成（wave-a）：`stratix_capability_get` 在 A3 的基线里还没实现，A0 合入后是真工具（已在
+ * `DEFAULT_MCP_TOOLS` 里）—— 再给它挂桩会与真工具重名，故从这里移出，改在「走的是真实工具」那条用例里验。
+ */
 const NOT_YET_IMPLEMENTED: readonly string[] = [
   'stratix_task_claim',
   'stratix_task_heartbeat',
@@ -72,7 +76,6 @@ const NOT_YET_IMPLEMENTED: readonly string[] = [
   'stratix_task_fail',
   'stratix_task_question',
   'stratix_review_submit',
-  'stratix_capability_get',
 ];
 
 function makeTemp(prefix: string): string {
@@ -547,6 +550,11 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     // 没有任何一条被拒 ⇒ 不入账、不发命令。
     expect(r.gaps).toEqual([]);
     expect(r.dispatched).toEqual([]);
+
+    // SAC 批次集成（wave-a）：`stratix_capability_get` 自 A0 起是真工具 —— 带作用域令牌照样放行到真实 handler。
+    // 本夹具没接能力登记表 ⇒ 工具如实回 internal_error（不是 task_scope_violation，说明守门放行了）。
+    const capability = await call(r.server, 'stratix_capability_get', {}, bearer(r.token));
+    expect(capability.envelope).toMatchObject({ ok: false, error: { code: 'internal_error' } });
   });
 
   it('允许：白名单里尚未实现的工具按名字放行（桩被真正执行）', async () => {

@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.27）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.28）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -232,6 +232,9 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | 会话 kind 不在工具面允许的集合内（本工具面的 kind 边界，见 §2.12 / §2.13） | `unsupported_kind` |
 | `ContextFileError.capacity_exceeded`（追加后会超过 2000 码点，`src/app/services/context-file.ts`） | `context_capacity_exceeded` |
 | `DispatchPolicyError.invalid_policy`（策略内容不合规，逐字段的问题清单按「；」拼在 `message` 里、不带 `details`；`src/app/services/dispatch-policy-service.ts`，v1.27） | `dispatch_policy_invalid` |
+| `core/labels` 的 `validateLabels` / `removeLabel` 报 `unknown_label`（标签不在词表里，`src/core/labels/vocabulary.ts`）；`core/capability` 的 `applyCapabilityPatch` 报 `unknown_label`（`patch.labels` 不在词表里，`src/core/capability/patch.ts`）（v1.28） | `unknown_label` |
+| `core/capability` 的 `findCapability` 查不到 key（`stratix_capability_get`，§2.29）（v1.28） | `capability_not_found` |
+| `core/labels` 的 `invalid_label` / `duplicate_label` / `label_capacity_exceeded` / `label_in_use`；`core/capability` 的 `invalid_key` / `invalid_patch` / `registry_full`（core 侧拒绝码，只在工具层翻译、不对调用方露出；`label_in_use` 的失败信封带 `details { label, tasks, profiles }`，§2.28）（v1.28） | `invalid_arguments` |
 
 **origin 审计字段**：所有写类工具接受可选 `origin`，取值 `ui` | `mcp` | `script` | `agent`。
 
@@ -1626,6 +1629,271 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 ---
 
+### 2.28 `stratix_label_define`（v1.28 新增）
+
+> **排序位**：第 34 位（排序位 29.3，排在工具清单**末尾** —— `label` 域本次新开；条目号 §2.28 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**受控标签词表的维护面**（调度代码化 A0）—— 任务要什么、worker 擅长什么，都只能取自这份词表；词表外的标签后续一律拒收（`unknown_label`）。**不走状态机**（§3.4）。
+
+**description**
+
+> 维护受控标签词表：加标签、移除标签、列出词表。标签形式是 <命名空间>:<名字>，命名空间四种：kind（活的样子）/ lang（语言）/ domain（模块）/ skill（技能）。
+> 何时用：入队任务或改 worker 画像前先看有哪些标签可用（action=list）；要用的标签不在词表里（拿到 unknown_label）就先加进去（action=add）；一个标签确实没人用了再移除（action=remove）。
+> 何时不用：查某个 worker 擅长什么 —— 用 stratix_capability_get；词表只回答「有哪些标签」，不回答「谁有这个标签」。
+> 边界：action=list 不接受 labels；add / remove 必须带 labels（一次最多 64 个），整批要么全成要么全不成（有任何一个被拒，文件一个字不改）；
+> 已在词表里的标签不能再加（invalid_arguments）；移除前查引用，仍有任务或画像在用的标签不能移除；单个命名空间最多 128 个标签。
+> 词表是调度配置（label-vocabulary.json），不进世界态，改了立即生效、不用重启。
+> 错误：invalid_arguments（标签形式不对 / 已在词表里 / action 与 labels 不匹配 / 仍有引用）/ unknown_label（要移除的标签不在词表里）/ internal_error（本进程没有词表存储，或写文件失败）。
+
+> ⚠️ **`action` 是切片合同点名的参数形状**（`add` / `remove` / `list`），与[附录 C](#附录-c新工具评审清单)「无 `action` / `op` / `mode` 这类万能枚举参数」不一致。取舍：三个取值围绕同一份词表、共用同一套参数（只有 `labels`），不是「一个取值一套参数」的万能枚举；切片合同逐字给了工具名与参数，拆成三件不在本切片写范围 —— 记在这里供评审裁决。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "action": { "type": "string", "enum": ["add", "remove", "list"], "description": "add = 把标签加进词表；remove = 从词表移除（先查引用）；list = 列出全部标签。" },
+    "labels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100, "description": "一个标签：<命名空间>:<名字>。" }, "maxItems": 64,
+                "description": "add / remove 必填：要加或要移除的标签（一次最多 64 个）；list 不接受。" }
+  },
+  "required": ["action"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```jsonc
+// action=list（从没写过盘：回内置的起始词表，不落盘）
+{ "ok": true, "data": {
+  "action": "list",
+  "vocabulary": { "kind": ["bugfix", "docs", "evidence", "feature", "integration", "release-verify", "review", "tests", "ui-tweak"],
+                  "lang": ["css", "python", "ts"],
+                  "domain": ["docs", "engine", "gateway", "hud", "mcp"],
+                  "skill": ["integration", "release", "review", "vision"] },
+  "total": 21, "file": "label-vocabulary.json" } }
+```
+
+```jsonc
+// action=add（action=remove 把 added 换成 removed，其余同形）
+{ "ok": true, "data": {
+  "action": "add", "added": ["domain:scheduler"],
+  "vocabulary": { /* 改后的整份词表（四类齐全、各按码位序），形状同上 */ },
+  "total": 22, "file": "label-vocabulary.json",
+  "poll": { "tool": "stratix_label_define", "args": { "action": "list" } } } }
+```
+
+**映射与落点**：落点 = 新的 `LabelStore`（纯逻辑在 `src/core/labels/vocabulary.ts`：解析 / 校验 / 增删全是纯函数；落盘 `src/app/services/persistence/label-store.ts`），经 `McpHost.labelStore` 端口注入（`src/stratix-gateway/index.ts` 的 `createCoreMcpHost({ labelStore })`）。**这是一条新的文件型持久化面** —— `<dataDir>/label-vocabulary.json`（`{ version, savedAt, labels: { kind, lang, domain, skill } }`；文件里的键叫 `labels`，线上回执里叫 `vocabulary`），不进 `WorldState`、不进 SQLite，由 service 进程（它管 `dataDir`）独占写，写文件用「同目录临时文件 + rename」原子替换。**不发 `HudCommand`、不走状态机**（§3.4）：工具只做「读盘 → 逐个算 → 落盘」，读-算-写之间没有 `await` —— 一批标签里任何一个被拒就不写盘，**文件一个字都不改**。
+
+**「空」是什么**：词表不是从零长出来的 —— 文件不存在（从没写过：**不落盘、不记日志**）与文件损坏都回到**起始词表**（内置基线 21 个：kind 9 / lang 3 / domain 5 / skill 4，`INITIAL_LABEL_VOCABULARY`），不是四个空清单。坏文件（读不出来 / JSON 坏 / 版本或字段不合法）降级时**打一行带文件路径的日志**，文件原样不动，下一次成功写盘把它盖掉 —— 丢的只是「后加的标签」，内置的那批还在。
+
+**引用计数**：移除前经端口 `McpHost.countLabelReferences(label) → { tasks, profiles }` 查还有多少任务、多少画像在用它；`tasks` 或 `profiles` 大于 0 ⇒ 拒。⚠️ v1.28 里组合根还**没有挂**这个端口（任务记录带标签是后续切片的事），工具用 `core/labels` 恒回 0 的缺省实现 —— **当前任何词表内标签都能移除**；后续切片在组合根注入真实实现后这道守门自动生效，工具层不用改。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `action` 缺失或不在 `add` / `remove` / `list` 内；`list` 带了 `labels`；`add` / `remove` 没带 `labels` 或是空数组；`labels` 超过 64 个或有非字符串 / 空串项；标签**形式不合法**（命名空间不在四种内 / 名字不是 `[a-z0-9-]+` / 大小写不对 / 带空白 —— **原样读入、不 trim**：`kind:tests ` 带尾空格是「不合法」，不会被洗成 `kind:tests` 加进去）；要加的标签已在词表里；命名空间到了 128 个的上限；要移除的标签仍有引用（失败信封带 `details { label, tasks, profiles }`）—— 以上**文件一个字都不改** |
+| `unknown_label` | 要移除的标签不在词表里（失败信封带 `details.unknown`；**文件不变**） |
+| `internal_error` | 本进程没有接 `labelStore` 端口（stdio 等宿主）；或写文件失败（**本次修改没有落盘**，词表还是改动前的样子） |
+
+---
+
+### 2.29 `stratix_capability_get`（v1.28 新增）
+
+> **排序位**：第 35 位（排序位 29.4，紧跟 `stratix_label_define`；条目号 §2.29 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**能力登记表读面**（调度代码化 A0）—— 一个「通道 + 模型」能做什么：能力档 / 模态 / 标签 / 池 / 并发 / 提示词模板。
+
+**description**
+
+> 读能力登记表：不带 key 列出全部 worker 画像的摘要；带 key 读一条的全文（模态声明、证据、提示词模板）。
+> 何时用：派活前看哪个 worker 擅长什么（能力档、模态、标签、池、并发）；拿到 capability_not_found 后确认 key 的写法；改画像前先读回现状。
+> 何时不用：改画像用 stratix_worker_profile_set；查有哪些标签可用用 stratix_label_define（action=list）。
+> 边界：只读。记录按 key 码位序稳定排序；key 的形式是 <通道>+<模型>（如 openclaw+newapi/qwen4-35b-a3b）。列表只回摘要，章程与剧本正文要带 key 才读。
+> 能力档按任务族分开记（code / docs / ui / analysis），unknown 表示没评测过（只能领简单任务且必须过评审）。
+> 错误：invalid_arguments / capability_not_found（登记表里没有这个 key）/ internal_error（本进程没有能力登记表存储）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>；缺省列出全部记录的摘要。" }
+  },
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+不带 `key` —— 列全部记录的摘要（登记表最多 64 条，整份回，`truncated` 恒 `false`）：
+
+```json
+{ "ok": true, "data": {
+  "records": [
+    { "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+      "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+      "modalities_supported": ["vision"], "labels": ["kind:tests", "lang:ts"],
+      "pool": "local", "concurrency": 2,
+      "evidence": { "evaluated_at": null, "stale": false },
+      "templates": { "charter": true, "playbook_count": 1 } } ],
+  "returned": 1, "total": 1, "truncated": false, "file": "capability-registry.json" } }
+```
+
+带 `key` —— 一条记录的全文（摘要之外多出模态声明、证据明细、章程与剧本正文；缺席的可选项回 `null`，不出 `undefined`）：
+
+```json
+{ "ok": true, "data": { "record": {
+  "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+  "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+  "evidence": { "evaluated_at": null, "stale": false, "prior": {}, "record": {} },
+  "modalities": { "vision": { "native": false, "via_tool": "image_reader", "granted": true, "probe": "probe-48 @ 2026-12-09 通过" } },
+  "modalities_supported": ["vision"],
+  "labels": ["kind:tests", "lang:ts"],
+  "pool": "local", "concurrency": 2,
+  "templates": { "charter": "交付前自测；报告写明没做的事", "playbooks": { "kind:tests": "先跑定向测试再交" } } } } }
+```
+
+| 字段 | 说明 |
+|------|------|
+| `competence` | 四个任务族（`code` / `docs` / `ui` / `analysis`）的能力档，恒四键齐全：`simple` / `medium` / `hard` / `unknown` |
+| `modalities` | 六项模态（`vision` / `image_gen` / `video_gen` / `audio_gen` / `browser` / `computer_use`）里**声明了的**那几项；每项 `{ native, via_tool, granted, probe }`。没声明 = 不支持 |
+| `modalities_supported` | **具备**的模态：`native: true`，或 `via_tool` 非空且 `granted: true`（经工具授权支持）。只声明了工具但没授权的不在列（声明了 ≠ 具备） |
+| `labels` | 擅长哪类活，取自受控词表（§2.28）；码位序、已去重 |
+| `evidence`（全文） | `evaluated_at`（没有回 `null`）、`stale`（没有回 `false`），外加两份明细：`prior[族] = { first_pass: { simple, medium, hard }, out_of_scope, bench, at }`（先验评测）、`record[族] = { outcomes: [{ difficulty, passed, at }] }`（后验档案）。**只由评测写入**（`stratix_capability_eval` 留给后续切片）—— v1.28 里没有工具写它，经 `stratix_worker_profile_set` 新建的记录证据恒为空（`prior` / `record` 回 `{}`、`evaluated_at` 回 `null`） |
+| `evidence`（摘要） | 只有 `evaluated_at` 与 `stale` 两个读数 |
+| `templates` | 全文回 `{ charter, playbooks }` 正文；摘要只回 `{ charter: 是否有, playbook_count: 份数 }` |
+
+**映射与落点**：落点 = 新的 `CapabilityStore`（纯逻辑在 `src/core/capability/`；落盘 `src/app/services/persistence/capability-store.ts`），经 `McpHost.capabilityStore` 端口注入。**这是一条新的文件型持久化面** —— `<dataDir>/capability-registry.json`（`{ version, savedAt, records: [...] }`，最多 64 条、按 key 码位序），不进 `WorldState`、不进 SQLite，由 service 进程独占写。文件不存在 ⇒ 空表（**不记日志**：从没登记过是事实，不是故障）；读不出来 / JSON 坏 / 版本或字段不合法 / **任意一条记录校验不过 / 同一个键出现两次** ⇒ **整份判损坏、降级为空表并打日志**（不半恢复：半张表会让调度以为「没有别的 worker」），不报错。端口缺省 = 本进程没有登记表存储，如实报 `internal_error`，不回一个空列表冒充读到了。
+
+**线上格式与落盘格式**：线上按 MCP 惯例 snake_case（`via_tool` / `first_pass` / `out_of_scope` / `evaluated_at` / `modalities_supported` / `playbook_count`），落盘文件按领域格式 camelCase（`viaTool` / `firstPass` / `outOfScope` / `evaluatedAt`）。翻译只在工具层，core 与落盘不认识线上键名。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `key` 给了但不是字符串 / 超 200 码点（schema 门）。只有空白的 `key` **不报错** —— 读参时先 trim（`src/stratix-gateway/mcp/args.ts` 的 `optionalString`，与既有工具同一口径），trim 完是空串就按「没给」处理 ⇒ 列全部；查找用的也是 trim 后的 `key` |
+| `capability_not_found` | 带 `key` 读而登记表里没有这条记录 —— `key` 形状不对（如少了 `+`）也是这一码：读面不猜、不回一个空记录。失败信封带 `details.key` |
+| `internal_error` | 本进程没有接 `capabilityStore` 端口（stdio 等宿主） |
+
+---
+
+### 2.30 `stratix_worker_profile_set`（v1.28 新增）
+
+> **排序位**：第 36 位（排序位 29.5，紧跟 `stratix_capability_get`；条目号 §2.30 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**worker 画像的声明部分写面**（调度代码化 A0）—— 按 `key` 写入：在就改、不在就新建。证据不在这里改（只由评测写入）。**不走状态机**（§3.4）。
+
+**description**
+
+> 改一个 worker 画像的声明部分：能力档、模态、标签、池、并发、提示词模板。key 在登记表里就改，不在就新建（新建的记录四个任务族都是 unknown）。
+> 何时用：新通道 / 新模型接进来时登记它能做什么；评测评出结果后把某个任务族的档位写上；授予或撤掉一项模态（如看图）；调整它所在的池与并发；挂上章程与剧本。
+> 何时不用：只看画像用 stratix_capability_get；加标签用 stratix_label_define（这里的 labels 必须已在词表里）。证据（先验评测 / 后验档案）不在这里改，它只由评测写入。
+> 边界：key 的形式是 <通道>+<模型>。patch 里给了的字段才动：competence / modalities 逐键合并，某个键给 null 即清除（族回到 unknown、模态撤掉声明）；
+> labels 整体替换；pool / concurrency / templates.charter 给 null 即清掉；templates.playbooks 逐标签合并，给 null 删那一份。空 patch 被拒。
+> labels 最多 64 个且必须在词表内；章程不超过 6000 码点，单份剧本不超过 3000 码点，一条记录最多 16 份剧本。
+> 回执的 changed 列出真正改变了取值的字段（值没变的不列）；重复发同一个 patch 不会产生第二条记录。
+> 错误：invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ internal_error（本进程没有存储，或写文件失败）。
+
+**inputSchema**（等价缩写：四个任务族、六项模态各只把形状写一遍，逐字的 schema 以 `tools/list` 为准）
+
+```jsonc
+{
+  "type": "object",
+  "properties": {
+    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>（如 openclaw+newapi/qwen4-35b-a3b）；不在登记表里就新建。" },
+    "patch": {
+      "type": "object",
+      "properties": {
+        "competence": {
+          "type": "object",
+          "properties": {
+            // code / docs / ui / analysis 各一项，形状相同（description 只在末尾注明是哪个族）
+            "code":     { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown"], "description": "能力档：simple / medium / hard / unknown；unknown = 没评测过（只能领简单任务且必须过评审）；null = 这个族回到 unknown。（code 族）" },
+            "docs":     { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown"], "description": "……（docs 族）" },
+            "ui":       { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown"], "description": "……（ui 族）" },
+            "analysis": { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown"], "description": "……（analysis 族）" }
+          },
+          "additionalProperties": false,
+          "description": "按任务族写能力档；没给的族不动。"
+        },
+        "modalities": {
+          "type": "object",
+          "properties": {
+            // vision / image_gen / video_gen / audio_gen / browser / computer_use 各一项，形状相同
+            "vision":       { "type": ["object", "null"], "required": ["native"], "additionalProperties": false,
+                              "description": "模态声明：native 原生支持；或 { native: false, via_tool: 工具名, granted: true } 经工具授权支持；null = 撤掉这项声明。",
+                              "properties": {
+                                "native":   { "type": "boolean", "description": "是否原生支持。" },
+                                "via_tool": { "type": ["string", "null"], "maxLength": 128, "description": "经哪个工具支持（工具名）；原生支持时省略或给 null。" },
+                                "granted":  { "type": "boolean", "description": "这个工具当前是否已授权；经工具支持必须为 true 才算具备。" },
+                                "probe":    { "type": ["string", "null"], "maxLength": 500, "description": "探针证据（如「probe-48 @ 2026-12-09 通过」）；声明要有证据。" } } },
+            "image_gen":     { /* 同 vision */ },
+            "video_gen":     { /* 同 vision */ },
+            "audio_gen":     { /* 同 vision */ },
+            "browser":       { /* 同 vision */ },
+            "computer_use":  { /* 同 vision */ }
+          },
+          "additionalProperties": false,
+          "description": "模态声明，逐项合并；某一项给 null 即撤掉这项声明。"
+        },
+        "labels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100, "description": "一个词表内的标签：<命名空间>:<名字>。" }, "maxItems": 64,
+                    "description": "这个 worker 擅长哪类活（整体替换）；必须都在词表内。" },
+        "pool": { "type": ["string", "null"], "minLength": 1, "maxLength": 64, "description": "所在的池（小写字母、数字、._-）；null = 清掉。" },
+        "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64, "description": "最多同时接几条任务（1..64）；null = 清掉。" },
+        "templates": {
+          "type": "object",
+          "properties": {
+            "charter":   { "type": ["string", "null"], "maxLength": 6000, "description": "章程正文（边界、交付协议、报告格式；不超过 6000 码点）；null = 清掉。" },
+            "playbooks": { "type": "object", "additionalProperties": true, "description": "剧本：{ \"<任务标签>\": 正文 }，逐标签合并；某个标签给 null 即删掉这份剧本。" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["key", "patch"],
+  "additionalProperties": false
+}
+```
+
+**patch 语义**（一句话：**给了的字段才动，映射逐键合并，null 清除**）
+
+| 字段 | 语义 | 给 `null` |
+|------|------|----------|
+| `competence` | 按任务族逐键合并；族、档不在词表内或是个空对象 ⇒ 拒 | 这个族回到 `unknown` |
+| `modalities` | 逐项合并；六项之外的名字 ⇒ 拒；声明形状 `{ native（必填）, via_tool?, granted?, probe? }`，空对象 ⇒ 拒 | 撤掉这项声明（= 不支持） |
+| `labels` | **整体替换**（去重、码位序；空数组 = 清空这条记录的标签）；必须都在词表内（§2.28），有词表外的 ⇒ `unknown_label` | 不接受（schema 门拒） |
+| `pool` / `concurrency` | 整体替换；池名小写字母、数字、`._-`（以字母或数字开头，≤ 64 位）/ 并发是 1..64 的整数 | 清掉 |
+| `templates.charter` | 整体替换；非空白正文 ≤ 6000 码点（按码点算，不 trim） | 清掉章程 |
+| `templates.playbooks` | 逐标签合并；键必须是合法标签、值是非空白正文 ≤ 3000 码点；一条记录最多 16 份（合并后超了 ⇒ 拒） | 删掉这份剧本（删光后 `playbooks` 键整个消失；章程还在时 `templates` 留下章程） |
+
+**返回（成功）**（受理回执：`record` 是改后记录的摘要，形状同 §2.29 列表里的 `records[]` 每一条）
+
+```json
+{ "ok": true, "data": {
+  "key": "openclaw+newapi/qwen4-35b-a3b", "created": true,
+  "changed": ["competence", "modalities", "labels", "pool", "concurrency", "templates"],
+  "record": { "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+              "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+              "modalities_supported": ["vision"], "labels": ["kind:tests", "lang:ts"],
+              "pool": "local", "concurrency": 2,
+              "evidence": { "evaluated_at": null, "stale": false },
+              "templates": { "charter": true, "playbook_count": 1 } },
+  "poll": { "tool": "stratix_capability_get", "args": { "key": "openclaw+newapi/qwen4-35b-a3b" } } } }
+```
+
+**映射与落点**：同 §2.29 的 `CapabilityStore`，另经 `McpHost.labelStore` 读词表（`patch.labels` 必须都在词表里）。合并的裁决全在 core 的 `applyCapabilityPatch`（`src/core/capability/patch.ts`，纯函数、不改入参）：工具只做「读盘 → 算 → 落盘」。顺序是 **先校验（`key` → patch 形状 → 词表 → 容量）、再合并、最后落盘** —— 任一步被拒，`capability-registry.json` **一个字都不改**；读-算-写之间没有 `await`，单进程里并发的两次调用不会互相盖掉对方的修改。
+
+**`key` 的形式**：`<通道>+<模型>`，在第一个 `+` 处切（模型名里可以再有 `+`）；通道是小写字母、数字、`._:-`（以字母或数字开头，≤ 64 位），模型非空、不含空白、≤ 128 位，整个 `key` ≤ 200 位。读参时先 trim（同 §2.29，`requireString`）：回执里的 `key` 是 trim 后的；trim 完是空串（如只给空白）⇒ `invalid_arguments`。形状不对 ⇒ `invalid_arguments`（不拼一个解析不回来的键）。
+
+**幂等**：重复发同一个 patch ⇒ 第二次回 `created: false, changed: []`（值没变的不列），**不产生第二条记录**（§3.4）。
+
+**证据只由评测写入**：`evidence`（先验评测 / 后验档案 / 评测时刻 / `stale`）在 patch 里**没有入口**（带了 ⇒ 不认识的字段，拒）。`stratix_capability_eval` 留给后续切片 —— v1.28 里登记表上的证据恒为空，能力档靠人 / 副驾经本工具声明。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `key` / `patch` 缺失；`key` 形状不对；patch 是空对象或带不认识的字段（含 `evidence`）；上表任一形状 / 上限不满足（不认识的族 / 档 / 模态、空对象、标签形式不合法或超过 64 个、池名 / 并发越界、剧本超过 16 份、正文空白或超长、`via_tool` / `probe` 超长）；登记表已有 64 条记录且 `key` 是新的（登记表没有删除工具：确认真的用满了，手动整理 `dataDir` 下的 `capability-registry.json`）—— 以上**文件一个字都不改** |
+| `unknown_label` | `patch.labels` 里有不在词表里的标签（失败信封带 `details.unknown`：保持 patch 里的顺序、已去重；**文件不变**） |
+| `internal_error` | 本进程没有接 `capabilityStore` 或 `labelStore` 端口（stdio 等宿主）；或写文件失败（**本次修改没有落盘**，画像还是改动前的样子） |
+
 ---
 
 ## 3. 一致性铁律
@@ -1685,10 +1953,12 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get`）：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
-> `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
+> `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
+>
+> v1.28 起另有 `stratix_label_define` / `stratix_worker_profile_set`（§2.28 / §2.30）**同样不走状态机** —— 它们写的是调度配置文件（`label-vocabulary.json` / `capability-registry.json`），不进 `WorldState`、不进 SQLite，没有「相位迁移」可言；守门同样是**内容守门**（标签形式 / 词表内 / 引用计数 / patch 形状与上限），拒绝时文件一个字都不改。这两件没有状态机可拒，下一段的幂等要求靠「先查后写」保证：往词表里加一个已在词表里的标签 ⇒ 拒（`invalid_arguments`）；同一个 patch 重复发 ⇒ 第二次回 `created: false, changed: []`（值没变），**不产生第二个实体**。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -1740,7 +2010,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1773,6 +2043,10 @@ src/stratix-gateway/mcp/
 `compact`（`stratix_context_compact`，§2.25 —— 用更短的正文整体替换并把旧文归档）。登记理由：它与 `update` **不是同一件事** —— `update` 改字段，这里是「压短全文且不丢历史」：一次动作里替换的是**整份正文**，同时把旧全文原样归档进 `context-history.md`；用 `update` 硬套会把"改一条记录"与"压短整份上下文"混成一个动词，模型分不清该在什么时候用哪个。
 
 `set`（`stratix_dispatch_policy_set`，§2.27 —— 整份替换调度策略；不带 `confirm` 只预览差异，带 `confirm` 才落盘并记审计）。登记理由：它与 `update` **不是同一件事** —— `update` 的语义是"改字段"（改一条任务的状态、改一条会话的标题），暗示「只传要改的那几个」；而这里的 `policy` 是**完整的一份设定、不是补丁**，这个动作是"把整份配置设定成这样"，与 `update` 的暗示正好相反 —— 用 `update` 硬套会把模型往「只传要改的字段」上带，而那会被内容守门以「缺必填字段」拒收。
+
+`define`（`stratix_label_define`，§2.28 —— 往受控词表里加一个标签 / 移除一个 / 列出全部）。登记理由：它与 `create` **不是同一件事** —— `create` 是「立一个实体」（任务 / 角色 / 编组，有生命周期、有状态迁移），`define` 是「给词表定一个取值」：标签不是一个对象，是别的对象（任务 / 画像）引用的一个**受控取值** —— 加进去只是让它「可以被引用」，移除之前还要先查有没有人引用（否则留下悬空引用）。用 `create` 硬套会让模型以为可以像删任务那样随手删标签。
+
+`set`（`stratix_worker_profile_set`，§2.30 —— 按 key 写一个 worker 画像的声明部分，key 在就合并、不在就新建）。登记理由：它与 `update` / `edit` **不是同一件事** —— `update` 是「改字段」、`edit` 是「改档」且对象**必须已存在**；这里是「按 key 写入一份声明」：不存在的 key 就新建，并且**不碰证据**（证据只由评测写入，这里没有入口）。用 `update` / `edit` 硬套会让模型以为得先有一个「建画像」的工具，而登记一个新 worker 恰恰就是这一步。⚠️ 语序是 `<域>_<资源>_<动词>`（`worker` / `profile` / `set`，与 `stratix_atlas_dispatch_status` 同一语序），与附录 C 模板 `<域>_<动词>_<资源>` 相反 —— 名字由切片合同逐字给定；域登记为 `worker`、动词登记为 `set`。
 
 **`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
@@ -1921,6 +2195,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.28 | 2026-12-10 | **新增工具** `stratix_label_define` / `stratix_capability_get` / `stratix_worker_profile_set`（§2.28–§2.30，调度代码化 A0 —— **标签词表 + 能力登记表**：`stratix_label_define` 维护受控标签词表 `<dataDir>/label-vocabulary.json`（加 / 移除 / 列；起始词表 21 个，四类命名空间 `kind` / `lang` / `domain` / `skill`）；`stratix_capability_get` 读能力登记表 `<dataDir>/capability-registry.json`（一个「通道 + 模型」能做什么：能力档 / 模态 / 标签 / 池 / 并发 / 提示词模板；不带 key 列摘要、带 key 读全文）；`stratix_worker_profile_set` 按 key 写画像的**声明部分**（key 在就合并、不在就新建；`labels` 必须在词表内；证据只由评测写入、patch 里没有入口）。新开域 `label` / `capability` / `worker` 与动词 `define` / `set`；新增错误码 `unknown_label` / `capability_not_found`） | ✅ 纯增量：既有三十三件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（三十三件 → 三十六件），排在清单末尾（排序位 29.3 / 29.4 / 29.5；既有工具之间的相对次序不变）；⚠️ 新增**两个**文件型持久化面（`label-vocabulary.json` / `capability-registry.json`，service 进程独占写，同目录临时文件 + rename 原子替换，不进 WorldState / SQLite）；不新增状态机、不新增任务相位（两件写工具与 §2.24 / §2.25 同类：不走状态机，守门是内容守门，§3.4）；⚠️ 失败信封带 `details` 的地方从一处变四处（附录 A：`unknown_label` / `capability_not_found` / 移除被引用标签时的 `invalid_arguments`）；⚠️ `stratix_label_define` 带 `action` 枚举（切片合同点名的形状，与附录 C「无万能枚举参数」不一致，见 §2.28）；⚠️ 标签引用计数端口本版未接（恒回 0 ⇒ 词表内标签均可移除，见 §2.28）。报告见 `reports/sac/A0-labels-capability.md` |
 | v1.27 | 2026-12-10 | **新增工具** `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set`（§2.26 / §2.27，**调度策略面**：读当前生效的策略 / 整份替换 —— 不带 `confirm` 只校验并回 diff（回执标 `policy_preview`，零写入），带 `confirm` 才落盘并往只追加的审计账本追加一行 `{ at, actor, reason, diff }`（回执标 `policy_applied`）；新开域 `dispatch_policy` 与动词 `set` 登记；新增错误码 `dispatch_policy_invalid`（策略内容不合规，文案逐字段，`retryable:false`、不带 `details`）；落点是新的 app 层 `DispatchPolicyService`（`<dataDir>/dispatch-policy.json`），校验是 core 的纯模块 `src/core/dispatch-policy`（`validatePolicy` / `diffPolicy` / `defaultPolicy`）；坏文件降级为缺省策略并告警，回执带 `source` / `problem` 说明来路） | ✅ 纯增量：既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增两件（三十一件 → 三十三件），排在清单末尾（排序位 29.1 / 29.2；既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型配置面（`<dataDir>/dispatch-policy.json` 与只追加的审计账本 `<dataDir>/dispatch-policy-audit.jsonl`，service 进程独占写，不进 WorldState / SQLite；整个部署共用，不按项目实例隔离）；不新增状态机 / 相位；**不接调度泵** —— 策略由后续切片消费，本版落盘的策略不改变任何派活行为、不动任务记录；鉴权同配置类工具的现行做法（不另设鉴权，§2.27）。报告见 `reports/sac/A2-dispatch-policy.md` |
 | v1.26 | 2026-12-09 | **作用域令牌 + 中央 scope guard**（SAC A3 · DESIGN §10；§4.5 新增小节；附录 A 新增错误码 `task_scope_violation`）：worker 会话只能操作它认领的那一个任务 —— ① 新增凭据 `src/app/services/task-claim-credential.ts`（`issueTaskClaimCredential` / `verifyTaskClaimCredential` / `revokeTaskClaimCredential`；令牌 `st_<id>.<secret>` 明文只返回一次，落盘 `<dataDir>/task-claim-credentials.json` 只存 sha256(token)，过期与吊销都判无效，坏文件降级为空）；② MCP 的 `tools/call` 入口（`server.ts`，HTTP 与 stdio 共用的唯一分发点）加**中央 scope guard**（`src/stratix-gateway/mcp/scope-guard.ts`）：`Authorization: Bearer st_…` 校验通过时只许白名单十件工具、`task_id` / `taskId` 必须等于令牌绑定的任务，其余一律 `task_scope_violation`（`retryable:false`，文案说清哪一条不满足）；令牌无效（过期 / 吊销 / 没签发过 / 校验不了）同样拒、**不退回 legacy**；③ HTTP 传输把 `Authorization` 头原文经 `McpCallContext` 交给协议层（`McpServer.handlePayload` / `handleLine` 新增可选第二参数）；④ `McpHost` 新增可选端口 `taskClaimCredentials`（`createCoreMcpHost` 透传）；⑤ 组合根 `src/stratix-gateway/index.ts` 给公共端点与副驾端点各挂同一个凭据实例（`createNodeTaskClaimCredentialService({ dataDir })`）。认领处签发（`stratix_task_claim` 回执的 `scope_token`）由后续切片接 | ✅ 既有三十一件工具的名字 / 次序 / inputSchema **均未变**；**不带 `st_` 凭据的调用（legacy principal）行为逐字不变** —— stdio 恒为 legacy，`initialize` / `ping` / `tools/list` 不受影响。⚠️ 新错误码只在带 `st_` 作用域令牌的调用上出现（此前没有任何调用带这种凭据）；⚠️ `st_` 前缀自此保留给作用域令牌；⚠️ 作用域令牌不是网络边界（不带令牌的调用仍是 legacy 全权，见 §4.5 末段）；不新增状态机 / 相位；新增一个文件型持久化面（`task-claim-credentials.json`，service 进程独占写、只存哈希）；组合根已接（公共端点与副驾端点同一个凭据实例），没接凭据口的宿主（stdio bin）上带 `st_` 令牌的调用一律按「校验不了」拒。报告见 `reports/sac/A3-scope-token.md` |
 | v1.25 | 2026-12-09 | **「需要你」收件箱窗口按类别保底**（mission_1796779051391_1 S2.5 / task_1796780416387_8；纯读投影 —— 只改 `core/needs-you` 的 `buildNeedsYouSummary` 里 `items` 的窗口取舍，`NeedsYouSummary` 的字段形状不变）：**真机起因** —— S2 上线后的真机读数（专用实例 `6bf50086`）里 `needs_you.counts.mission_confirm = 74`，而 `items` 的 20 条**全是** `mission_confirm`（最久约 44.5 小时）：`items` 此前按「等待时长降序、不知道等了多久的排最后」排完直接截前 20 条，新进的 `task_approval` / `requirement_gate` 等得短、排在第 75 位之后，永远进不了 `items`。**新规则**：全局顺序不变（按已等待时长降序、不知道等了多久的排最后，组内按 id 字典序）；在排好序的清单上逐条取 —— 已取总数不到总上限且该类已取条数不到该类上限才取；**每类上限** `mission_confirm` 8 / `atlas_block` 4 / 其余三类（`task_approval` / `requirement_gate` / `eval_loop`）不设；**总上限 20**；**不回填**（某类没用完的名额不给别的类 —— 某类只有它自己时，列最久的 8 条 + `counts` 已够）；`counts` 与 `oldestWaitingMs` 仍按全量（去重后、取舍前）算。常量 `NEEDS_YOU_MAX_ITEMS` / `NEEDS_YOU_WINDOW_BY_KIND` 自 `src/core/needs-you` 出口导出；`stratix_copilot_status` 的 description 同步改口 | ✅ `needs_you` 的**字段形状不变**（`items[]` 每条的字段、`counts`、`oldestWaitingMs`、`generatedAt`、`sources` 均未动）；**不新增错误码**、不新增状态机 / 持久化面；既有三十一件工具的名字 / 次序 / inputSchema **均未变**（只有 `stratix_copilot_status` 的 description 变长）。⚠️ **行为变更**：同一条数据下 `needs_you.items` 的条数与内容会变 —— 原先 20 条全是 `mission_confirm`，现在 `mission_confirm` 最多 8 条、`atlas_block` 最多 4 条，腾出的名额给等得短的 `task_approval` / `requirement_gate` 等；`counts` 与 `oldestWaitingMs` 不变。报告见 `reports/weak-model/needs_you_inbox_s2p5_window_fair_share.md` |
@@ -2399,7 +2674,9 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
     "hint": "等 CLI 恢复在线后重新派单，或换一位在线角色" } }
 ```
 
-带 `details` 的失败信封（目前仅 `character_not_in_active_instance` 一码）：`error` 在四元组**之后**多一个 `details` 对象（该码为 `character_id` / `character_instance` / `active_instance`）；没带它的码**没有这个键**（不是 `null`、不是 `undefined` 占位），信封形状与此前逐字节相同。
+带 `details` 的失败信封（v1.22–v1.25 仅 `character_not_in_active_instance` 一码）：`error` 在四元组**之后**多一个 `details` 对象（该码为 `character_id` / `character_instance` / `active_instance`）；没带它的码**没有这个键**（不是 `null`、不是 `undefined` 占位），信封形状与此前逐字节相同。
+
+v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`unknown` —— 不在词表里的标签清单）、`capability_not_found`（`key`）、`stratix_label_define` 移除仍有引用的标签时的 `invalid_arguments`（`label` / `tasks` / `profiles`）；其余的码与其余触发仍**没有这个键**（§2.28–§2.30）。
 
 **错误码总表**（MCP 工具只能使用本表中的码；新增须先改本表）：
 
@@ -2407,7 +2684,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 |------|------|--------|---------|
 | `invalid_arguments` | 入参不满足 schema 或工具层校验 | ❌ | title 空白 / prompt 超 20000 码点 / origin 非法 / 过滤器取值非法 |
 | `unknown_character` | 角色 id 不在名册中 | ❌ | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE` |
-| `character_not_in_active_instance` | 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22） | ❌ | 有界面客户端进了别的副本 / 退到大厅之后，经 MCP 给本副本的角色派单 / 对话（守门只认活跃副本的 `state.characters`）；`state.characters` 与 characters 表两处都没有仍是 `unknown_character`。仅此一码的失败信封在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`）；hint =「让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试」 |
+| `character_not_in_active_instance` | 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22） | ❌ | 有界面客户端进了别的副本 / 退到大厅之后，经 MCP 给本副本的角色派单 / 对话（守门只认活跃副本的 `state.characters`）；`state.characters` 与 characters 表两处都没有仍是 `unknown_character`。v1.22–v1.25 仅此一码的失败信封在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`）；hint =「让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试」 |
 | `character_unbound` | 角色未绑定 CLI agent | ❌ | `TASK_MSG_UNBOUND` |
 | `agent_not_installed` | 绑定的 CLI 未被检出 | ❌ | `TASK_MSG_NOT_INSTALLED` |
 | `character_offline` | 绑定的 CLI 健康监测判离线 | ✅ | `taskOfflineReason(...)` |
@@ -2426,6 +2703,8 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
 | `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
 | `dispatch_policy_invalid` | 调度策略内容不合规（逐字段的问题清单按「；」拼在 `message` 里，不带 `details`；v1.27） | ❌ | core 的 `validatePolicy` 判不合法（`DispatchPolicyError` 的 `invalid_policy`，`stratix_dispatch_policy_set`，§2.27）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等；策略文件与审计账本都不动 |
+| `unknown_label` | 标签不在受控词表里（v1.28） | ❌ | `stratix_label_define` 移除词表里没有的标签；`stratix_worker_profile_set` 的 `patch.labels` 里有词表外的标签（§2.28 / §2.30）。失败信封带 `details.unknown`（不在词表里的标签清单）；hint =「先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签」。why 单列一码而不并进 `invalid_arguments`：模型据此去把标签加进词表（或换成已有的），而不是把自己的标签改一改再撞一次同样的墙 |
+| `capability_not_found` | 能力登记表里没有这个 key（v1.28） | ❌ | `stratix_capability_get` 带 `key` 读而登记表里没有这条记录（§2.29）。失败信封带 `details.key`；hint =「用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记」 |
 
 **协议层错误（JSON-RPC error，不套失败信封）**：失败发生在"帧进不来 / 方法不在 / 崩了"这一层，不套上面的信封，直接回 JSON-RPC error 帧（错误码与触发点见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)）：
 
