@@ -1,24 +1,30 @@
 /**
  * 单测：**service 侧 adapter 的进程级配置解析**（@since task_219）。
  *
- * 覆盖四块：
+ * 覆盖五块：
  *   1. 两个环境变量都没设 ⇒ 返回 `{}`（调用方拿到的参数与 task_219 之前逐字相同）；
  *   2. 合法端点 JSON + dataDir ⇒ 端点逐项正确、覆盖层落在 `<dataDir>/dsh`；
  *   3. 非法端点 JSON / 非法运行器 ⇒ **不配端点**（dsh 走出厂路由，如实 MISSING_CREDENTIAL），
  *      告警文案含**变量名与规则**、**不含原始 JSON**（哨兵串断言）；
  *   4. `createNodeCliTransportFactory({ adapterOptions })('dsh')` 造出的 transport，
- *      其 argv 预演口含 `--patch`（接线真的落到拼参上）。
+ *      其 argv 预演口含 `--patch`（接线真的落到拼参上）；
+ *   5. openclaw 嵌入式 exec 开关 `STRATIX_OPENCLAW_EXEC`（@since SAC B06a）—— 只认 `1`、缺省关、
+ *      非法取值告警 + 按关处理；开了之后 argv 真的换成 exec 形态、`TMPDIR` 落 `<dataDir>/tmp`。
  *
  * 禁止事项：
- *   1. 真拉 dsh —— 真机往返在 scripts/dsh-endpoint-smoke.ts（探针）；
+ *   1. 真拉 dsh / openclaw —— 真机往返在 scripts/dsh-endpoint-smoke.ts（探针）与
+ *      scripts/sac-openclaw-exec-gate.sh（门禁）；这里只走 argv 预演口，不起任何进程；
  *   2. 读宿主 process.env —— 本文件一律显式注入 env（否则机器上的环境变量会污染断言）。
  */
 
 import path from 'path';
 
+import { openclawExecConfigOverride } from '../../../app/services/cli-transport/adapters/openclaw';
 import type { CliTransport } from '../../../app/services/cli-transport/transport';
 import {
+  OPENCLAW_EXEC_ENV_VAR,
   createNodeCliTransportFactory,
+  parseOpenclawExecSwitch,
   resolveServiceAdapterOptions,
 } from '../task-execution';
 
@@ -209,6 +215,174 @@ describe('service 侧接线：adapterOptions 真的落到 dsh 的 argv 上', () 
   test('什么都没配 ⇒ argv 与 task_219 之前逐字相同（缺省 npx 运行器）', () => {
     const adapterOptions = resolveServiceAdapterOptions({ env: {} });
     const transport = createNodeCliTransportFactory({ adapterOptions })('dsh') as CliTransport;
+    expect(transport.buildArgs('列目录')).toEqual([
+      '-y',
+      '@deepseek-ai/dsh',
+      '--profile',
+      'headless',
+      '--json',
+      '列目录',
+    ]);
+  });
+});
+
+// ============================================================================
+// 5. openclaw 嵌入式 exec 开关 STRATIX_OPENCLAW_EXEC（@since SAC B06a；缺省关）
+// ============================================================================
+
+/** 开关关着时的返回值（给了数据目录 ⇒ 只有 dsh 覆盖层落点这一项 —— 与改动前逐字相同）。 */
+const SWITCH_OFF = (dataDir: string): Record<string, unknown> => ({ dshPatchDir: path.join(dataDir, 'dsh') });
+
+describe('parseOpenclawExecSwitch：只认 1（纯函数，不读环境）', () => {
+  test('undefined / 空白 ⇒ 关', () => {
+    expect(parseOpenclawExecSwitch(undefined)).toEqual({ ok: true, enabled: false });
+    expect(parseOpenclawExecSwitch('')).toEqual({ ok: true, enabled: false });
+    expect(parseOpenclawExecSwitch('  \n ')).toEqual({ ok: true, enabled: false });
+  });
+
+  test('1（首尾空白不计）⇒ 开', () => {
+    expect(parseOpenclawExecSwitch('1')).toEqual({ ok: true, enabled: true });
+    expect(parseOpenclawExecSwitch(' 1 ')).toEqual({ ok: true, enabled: true });
+  });
+
+  test('其它取值 ⇒ 失败；错误文案只说规则、不回显取值', () => {
+    for (const raw of ['0', '2', 'true', 'false', 'yes', 'no', 'on', 'off', '01', `x-${SENTINEL}`]) {
+      const parsed = parseOpenclawExecSwitch(raw);
+      expect(parsed.ok).toBe(false);
+      if (parsed.ok) throw new Error('不应当成功');
+      expect(parsed.error).toContain('1');
+      expect(parsed.error).not.toContain(SENTINEL);
+      expect(parsed.error).not.toContain(raw);
+    }
+  });
+});
+
+describe('resolveServiceAdapterOptions：STRATIX_OPENCLAW_EXEC（缺省关，行为不变）', () => {
+  const DATA_DIR = '/tmp/stratix-data-sac-b6';
+
+  test('没设 / 空白 ⇒ 关：没有 exec / tmpDir 键（与改动前逐字相同），也不打日志', () => {
+    for (const raw of [undefined, '', '   '] as const) {
+      const lines: string[] = [];
+      const result = resolveServiceAdapterOptions({
+        env: { [OPENCLAW_EXEC_ENV_VAR]: raw },
+        dataDir: DATA_DIR,
+        logger: (line) => lines.push(line),
+      });
+      expect(result).toEqual(SWITCH_OFF(DATA_DIR));
+      expect(lines).toEqual([]);
+    }
+    // 变量名就是合同里那一个。
+    expect(OPENCLAW_EXEC_ENV_VAR).toBe('STRATIX_OPENCLAW_EXEC');
+  });
+
+  test('值为 1 ⇒ 开：exec=true、tmpDir 落在 <dataDir>/tmp；不打日志', () => {
+    const lines: string[] = [];
+    const result = resolveServiceAdapterOptions({
+      env: { [OPENCLAW_EXEC_ENV_VAR]: ' 1 ' },
+      dataDir: DATA_DIR,
+      logger: (line) => lines.push(line),
+    });
+    expect(result).toEqual({
+      dshPatchDir: path.join(DATA_DIR, 'dsh'),
+      exec: true,
+      tmpDir: path.join(DATA_DIR, 'tmp'),
+    });
+    expect(lines).toEqual([]);
+  });
+
+  test('开了开关但没给 dataDir ⇒ exec=true、不钉 tmpDir（adapter 就不碰 TMPDIR）', () => {
+    expect(resolveServiceAdapterOptions({ env: { [OPENCLAW_EXEC_ENV_VAR]: '1' } })).toEqual({ exec: true });
+  });
+
+  test('其它取值 ⇒ 按关处理 + 一条告警（含变量名与规则、不含取值），不配 exec / tmpDir', () => {
+    for (const raw of ['0', 'true', 'yes', 'on', `1;${SENTINEL}`]) {
+      const lines: string[] = [];
+      const result = resolveServiceAdapterOptions({
+        env: { [OPENCLAW_EXEC_ENV_VAR]: raw },
+        dataDir: DATA_DIR,
+        logger: (line) => lines.push(line),
+      });
+      expect(result).toEqual(SWITCH_OFF(DATA_DIR));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('STRATIX_OPENCLAW_EXEC');
+      expect(lines[0]).toContain('网关');
+      expect(lines[0]).toContain('只许 1');
+      expect(lines[0]).not.toContain(SENTINEL);
+    }
+  });
+
+  test('开关的告警与 dsh 的告警各走各的：两个都非法 ⇒ 两条，各自的配置互不影响', () => {
+    const lines: string[] = [];
+    const result = resolveServiceAdapterOptions({
+      env: {
+        STRATIX_DSH_RUNNER: `bogus-${SENTINEL}`,
+        [OPENCLAW_EXEC_ENV_VAR]: `bogus-${SENTINEL}`,
+      },
+      logger: (line) => lines.push(line),
+    });
+    expect(result).toEqual({});
+    expect(lines).toHaveLength(2);
+    expect(lines.some((line) => line.includes('STRATIX_DSH_RUNNER'))).toBe(true);
+    expect(lines.some((line) => line.includes('STRATIX_OPENCLAW_EXEC'))).toBe(true);
+    expect(lines.join('\n')).not.toContain(SENTINEL);
+  });
+
+  test('没给 logger ⇒ 取值非法也不炸（缺省静默）', () => {
+    expect(() => resolveServiceAdapterOptions({ env: { [OPENCLAW_EXEC_ENV_VAR]: 'yes' } })).not.toThrow();
+  });
+});
+
+describe('service 侧接线：开关真的落到 openclaw transport 的 argv 上', () => {
+  const WORKTREE = '/repo/.stratix/task-workspaces/task-1';
+  const MODEL = 'provider/role-model-1';
+  /** 开关开（带数据目录）时造出的 openclaw transport。 */
+  const openclawTransport = (raw: string | undefined, dataDir?: string): CliTransport =>
+    createNodeCliTransportFactory({
+      adapterOptions: resolveServiceAdapterOptions({ env: { [OPENCLAW_EXEC_ENV_VAR]: raw }, dataDir }),
+    })('openclaw') as CliTransport;
+
+  test('开关开 ⇒ argv 是 exec 形态：--cwd 取派单 cwd、--model 原样、override 是合同内容、prompt 走 -- 之后', () => {
+    const args = openclawTransport('1', '/tmp/stratix-data-sac-b6-wire').buildArgs('列目录', {
+      cwd: WORKTREE,
+      model: MODEL,
+    });
+    expect(args).toEqual([
+      'agent',
+      'exec',
+      '--cwd',
+      WORKTREE,
+      '--model',
+      MODEL,
+      '--config-override',
+      JSON.stringify(openclawExecConfigOverride()),
+      '--json',
+      '--',
+      '列目录',
+    ]);
+  });
+
+  test('开关开 ⇒ adapter 拿到的 tmpDir 是 <dataDir>/tmp（cli-transport 的单测钉了它会钉成子进程的 TMPDIR）', () => {
+    const dataDir = '/tmp/stratix-data-sac-b6-wire';
+    expect(resolveServiceAdapterOptions({ env: { [OPENCLAW_EXEC_ENV_VAR]: '1' }, dataDir })).toEqual({
+      dshPatchDir: path.join(dataDir, 'dsh'),
+      exec: true,
+      tmpDir: path.join(dataDir, 'tmp'),
+    });
+  });
+
+  test('开关关 / 没设 / 取值非法 ⇒ argv 仍是网关路径（与改动前逐字相同）；binary 不变', () => {
+    const gateway = ['agent', '--message', '列目录', '--json'];
+    for (const raw of [undefined, '', '0', 'true'] as const) {
+      const transport = openclawTransport(raw, '/tmp/stratix-data-sac-b6-wire');
+      expect(transport.buildArgs('列目录', { cwd: WORKTREE })).toEqual(gateway);
+      expect(transport.binary).toBe('openclaw');
+    }
+  });
+
+  test('开关只作用于 openclaw：dsh 的 argv 一个字不变', () => {
+    const transport = createNodeCliTransportFactory({
+      adapterOptions: resolveServiceAdapterOptions({ env: { [OPENCLAW_EXEC_ENV_VAR]: '1' } }),
+    })('dsh') as CliTransport;
     expect(transport.buildArgs('列目录')).toEqual([
       '-y',
       '@deepseek-ai/dsh',

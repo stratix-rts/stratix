@@ -54,9 +54,25 @@
  *     `--agent <id>` 模式落的是那个 agent 的**主会话**、不是本任务独占的 ⇒ **不能去中止它**
  *     （runtime 在没有独占会话 id 时不执行任何命令，只在结果里如实标注）；
  *   - 两个钩子都是纯函数（拼 argv / 翻回执），进程只在 runtime.ts 里起。
+ *
+ * ============ 嵌入式 exec 形态（@since B06a · SAC，缺省关）============
+ *   开关 `STRATIX_OPENCLAW_EXEC=1`（解析在 stratix-gateway/service/task-execution.ts）⇒ 本 adapter 改走
+ *   `openclaw agent exec --cwd <任务 worktree> --model <角色模型> --config-override '<json>' --json -- <prompt>`：
+ *   - agent 循环跑在**这个 CLI 进程里**（不是网关侧的 run）⇒ 它和它起的 shell 都是引擎（service 进程）
+ *     的后代、都落在 Stratix 给这次 spawn 建的 bwrap PID namespace 里 —— killTree 之后不需要再去中止谁；
+ *   - **一轮一会话**：exec 没有 `--session-id`，临时状态目录跑完即删 ⇒ 不种 uuid、不上送 session 事件
+ *     （上层拿不到会话 id 就不会试着续接 —— 续接必然落空）、**不挂中止钩子**（复用「不挂 stop 钩子」那条分支）；
+ *   - 工具面按次收窄：`--config-override` 的内容是导出的常量函数 {@link openclawExecConfigOverride}；
+ *   - prompt 是 exec 的**位置参数**（上游没有 `--message` 旗标，`--message-file -` 又要 stdin，
+ *     而 node-process.ts 的 stdin 是 ignore）⇒ 仍走 argv；`--` 把 prompt 与旗标隔开，
+ *     以 `-` 开头的合同不会被当成未知旗标。大合同的 argv 长度风险见 reports/sac/B06a-openclaw-exec.md；
+ *   - 信封是扁平形状：文本在顶层 `final`，用量在顶层 `usage` / `costUsd`（进 TransportEvent 的可选字段），
+ *     失败在 `error: {message, kind}`；退出码 2 = 超时（{@link openclawExecExitEvent}）。
+ *   **未经真机实测**（合同约定：真机门禁由 scripts/sac-openclaw-exec-gate.sh 交父会话跑）。
  */
 
 import { randomUUID } from 'crypto';
+import { mkdir } from 'fs/promises';
 
 import {
   classifyRateLimitKind,
@@ -73,6 +89,7 @@ import {
   type RemoteStopEvidence,
   type SpawnOptions,
   type TransportEvent,
+  type TransportUsageFields,
 } from '../transport';
 
 // ============================================================================
@@ -235,6 +252,232 @@ export function parseOpenclawOutput(text: string): readonly TransportEvent[] {
 }
 
 // ============================================================================
+// 嵌入式 exec 形态（@since B06a）—— 一轮一会话；全是纯函数，进程只在 runtime.ts 里起
+// ============================================================================
+
+/**
+ * exec 形态每次都禁掉的工具（`tools.deny`）。顺序即合同顺序（单测逐项对照，别顺手重排）。
+ * `group:` 前缀是上游的工具组；三段分组只是便于阅读的注释，数组本身与合同逐项一致。
+ */
+export const OPENCLAW_EXEC_DENIED_TOOLS: readonly string[] = Object.freeze([
+  // 对外发消息 / 跨会话与子代理（worker 不许自己拉帮结派、不许给自己续命）
+  'message',
+  'group:messaging',
+  'sessions_send',
+  'conversations_send',
+  'sessions_spawn',
+  'sessions_yield',
+  'subagents',
+  'sessions_list',
+  'sessions_history',
+  'sessions_search',
+  // 管理面 / 插件 / 定时与后台任务 / 设备编排
+  'gateway',
+  'openclaw',
+  'plugins',
+  'cron',
+  'automations',
+  'nodes',
+  'computer',
+  'group:ui',
+  // 常驻进程会话（worker 一次性跑完即走，不留可交互的终端）
+  'process',
+]);
+
+/**
+ * `openclaw agent exec --config-override '<json>'` 的内容（**导出的常量函数**，SAC B06a）——
+ * 工具面**按次**收窄：只作用于这一次 exec（上游在内存里合并，不写盘）。
+ *
+ *   - `tools.profile = "coding"`：编码工具集（文件 / shell / web / memory …）；
+ *   - `tools.deny`：在 profile 之上再禁一批（策略是层层收窄：deny 在这里、上游用户配置、
+ *     每 agent 配置**任一处**出现都生效，后面的层放不回来）；
+ *   - `tools.elevated.enabled = false`：不申请提权执行；
+ *   - `agents.defaults.skills = []`：不带技能包（空数组 = 不装任何 skill）。
+ *
+ * why 是函数而不是共享常量对象：每次调用给一份新对象（调用方改了不会串到下一次拼参）。
+ * 注意（不归本函数管，报告里记了）：profile / skills 是**缺省值**，上游用户配置里若给某个 agent
+ * 单独设了 `agents.entries.<id>.tools.profile` / `.skills`，那一层优先；deny 没有这个问题。
+ */
+export function openclawExecConfigOverride(): {
+  readonly tools: {
+    readonly profile: 'coding';
+    readonly deny: readonly string[];
+    readonly elevated: { readonly enabled: false };
+  };
+  readonly agents: { readonly defaults: { readonly skills: readonly [] } };
+} {
+  return {
+    tools: {
+      profile: 'coding',
+      deny: [...OPENCLAW_EXEC_DENIED_TOOLS],
+      elevated: { enabled: false },
+    },
+    agents: { defaults: { skills: [] } },
+  };
+}
+
+/**
+ * `openclaw agent exec` 的 argv（**纯函数**；exec 形态的**唯一**拼法，门禁脚本拿它对照真机进程的 cmdline）。
+ *
+ * 顺序即合同：`--cwd`（与派单 cwd 同源）→ `--model`（角色绑定了才带）→ `--config-override` → `--json`
+ * → `--` → prompt（位置参数）。
+ * 不带 `--local` / `--agent` / `--session-id`：exec 本来就是本地内嵌、一轮一会话。
+ */
+export function buildOpenclawExecArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
+  const args: string[] = ['agent', 'exec'];
+  // --cwd 与派单 cwd 同源：runtime 把「子进程实际拿到的工作目录」回填进 spawnOptions.cwd
+  // （node-process.ts 给 bwrap 的是同一个值）⇒ agent 的工作区就是任务 worktree，不会一处一个样。
+  if (spawnOptions.cwd) args.push('--cwd', spawnOptions.cwd);
+  // 角色级模型绑定：原样透传、不解释、不校验（与下面网关路径同一口径）。
+  const model = spawnOptions.model;
+  if (model) args.push('--model', model);
+  args.push('--config-override', JSON.stringify(openclawExecConfigOverride()), '--json');
+  // `--` 之后全是位置参数（上游 commander 的字面量分隔符）：以 `-` 开头的合同不会被当成未知旗标。
+  args.push('--', prompt);
+  return args;
+}
+
+/** 用量 / 费用只收**非负的有限数**：负数 / NaN / Infinity / 字符串数字一律当「没给」（不猜、不换算）。 */
+function asNonNegativeNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * 从 exec 信封里取用量字段（见文件头「嵌入式 exec 形态」）。
+ *   - `usage` 的三个计数**齐全**才带 `usage`（缺一个就整个不带 —— 不拿两个数冒充一份用量）；
+ *   - `costUsd` 独立判断（0 是合法值：本地模型 / 免费额度）。
+ * 两者都没有 ⇒ `{}`（展开进事件后，事件形状与不带用量时逐字相同）。
+ */
+export function parseOpenclawExecUsage(doc: Record<string, unknown>): TransportUsageFields {
+  const raw = asRecord(doc.usage);
+  const input = asNonNegativeNumber(raw?.input);
+  const output = asNonNegativeNumber(raw?.output);
+  const total = asNonNegativeNumber(raw?.total);
+  const costUsd = asNonNegativeNumber(doc.costUsd);
+  return {
+    ...(input !== null && output !== null && total !== null ? { usage: { input, output, total } } : {}),
+    ...(costUsd !== null ? { costUsd } : {}),
+  };
+}
+
+/** 信封里 `final` 缺席时的兜底：照上游的拼法把 payload 里的可见文本拼起来（推理 / 旁白 / 出错的 payload 不算）。 */
+function execVisibleText(doc: Record<string, unknown>): string | null {
+  const parts: string[] = [];
+  for (const raw of asArray(doc.payloads)) {
+    const payload = asRecord(raw);
+    if (!payload || payload.isError === true || payload.isReasoning === true) continue;
+    if (payload.isCommentary === true) continue;
+    const value = asString(payload.text);
+    if (value) parts.push(value);
+  }
+  return parts.length > 0 ? parts.join('\n') : null;
+}
+
+/**
+ * 解析 `openclaw agent exec --json` 的输出信封（扁平形状，见文件头「嵌入式 exec 形态」）。
+ *
+ * | 信封字段 | 事件 |
+ * |---|---|
+ * | `final`（可见回复）| `message` |
+ * | `usage` / `costUsd` | 挂在上面那条 message（失败时挂 error）上的可选字段 |
+ * | `error: {message, kind}` | `error`（经 {@link openclawErrorEvent}：限流语境照旧 `rate_limited`） |
+ * | `kind === 'timeout'` / `status === 'timeout'` | 那条 error 的码改成 `timeout`（上层按超时归类） |
+ *
+ * **不上送 session 事件**：exec 一轮一会话，信封里的 `sessionId` 活不过这一轮 —— 报出去只会诱导上层续接。
+ */
+export function parseOpenclawExecOutput(text: string): readonly TransportEvent[] {
+  const doc = tryParseJson(text);
+  if (!doc) return [];
+
+  const events: TransportEvent[] = [];
+  const usageFields = parseOpenclawExecUsage(doc);
+
+  const final = asString(doc.final) ?? execVisibleText(doc);
+  if (final) events.push({ type: 'message', text: final, ...usageFields });
+
+  const error = asRecord(doc.error);
+  if (error) {
+    const message = asString(error.message) ?? 'openclaw 报错';
+    // openclawErrorEvent 只会交回 error 事件（类型上沿用的是事件全集 ⇒ 这里收窄一下）。
+    const event = openclawErrorEvent(message);
+    if (event.type === 'error') {
+      // 超时归类只改「普通 CLI 报错」那一档：限流（rate_limited）比超时更具体，不动。
+      const timedOut = error.kind === 'timeout' || doc.status === 'timeout';
+      events.push({
+        ...(timedOut && event.code === 'cli_error' ? { ...event, code: 'timeout' as const } : event),
+        ...usageFields,
+      });
+    }
+  }
+
+  return events;
+}
+
+/** `openclaw agent exec` 的退出码约定：0 = 成功；2 = 超时；其余非 0 = 一般失败。 */
+export const OPENCLAW_EXEC_EXIT_TIMEOUT = 2;
+
+/** 退出码 2 而 stderr 一个字都没有时的文案（**不编造**超时时长）。 */
+export const OPENCLAW_EXEC_TIMEOUT_MESSAGE = 'openclaw agent exec 运行超时（退出码 2）';
+
+/** 取一段文本里最后一行非空内容（没有 ⇒ null）。 */
+function lastNonEmptyLine(text: string): string | null {
+  const lines = text.split('\n').filter((line) => line.trim().length > 0);
+  return lines.length > 0 ? lines[lines.length - 1].trim() : null;
+}
+
+/**
+ * `openclaw agent exec` 的**退出码 → 事件**（**纯函数**；写法照 agent-detector.ts 的 `customOutcomeStatus`：
+ * 逐个退出码一行判断，认不出的交回 null，让调用方走既有口径）。
+ * 只在 runtime 的「进程非 0 退出、且没有更具体的判定」语境被调用（{@link CliAdapter.parseExitCode}）。
+ *
+ * @param exitCode 进程退出码。
+ * @param stderrTailText stderr 尾巴（runtime 已截断；可能为空）—— 上游把失败信封的文案同时写到 stderr。
+ */
+export function openclawExecExitEvent(exitCode: number, stderrTailText: string): TransportEvent | null {
+  // 其余退出码（0 / 1 / 信号）不是这里要翻译的：一般失败交给既有的 nonzero_exit。
+  if (exitCode !== OPENCLAW_EXEC_EXIT_TIMEOUT) return null;
+  // 2 = 超时（上游约定：信封 status === 'timeout' ⇒ 退出码 2）。文案优先用 stderr 的最后一行。
+  return {
+    type: 'error',
+    message: lastNonEmptyLine(stderrTailText) ?? OPENCLAW_EXEC_TIMEOUT_MESSAGE,
+    code: 'timeout',
+  };
+}
+
+/**
+ * exec 形态的 spawn 前准备（见文件头「嵌入式 exec 形态」）—— 本文件里唯一的一处文件系统动作：
+ * 一次 `mkdir -p`（**不是 spawn**）。上游启动时会在 `TMPDIR` 下 `mkdtemp` 临时状态目录，目录不存在
+ * 就直接抛 ⇒ 这里先把钉过去的目录建出来。建不出来 ⇒ 抛出去（runtime 报 `spawn_failed`，不假装能跑）。
+ *
+ * env 口径：`TMPDIR` **钉死**为配置给的那一个（赢过逐次 env / STRATIX_CLI_ENV / 宿主的 TMPDIR）——
+ * 「worker 的临时文件落在哪」是通道级配置，不许被单次派单悄悄改掉。没配 `tmpDir` ⇒ 不碰 TMPDIR。
+ */
+async function prepareOpenclawExec(
+  spawnOptions: SpawnOptions,
+  options: OpenclawAdapterOptions
+): Promise<SpawnOptions> {
+  const sessionId = spawnOptions.sessionId;
+  if (typeof sessionId === 'string' && sessionId.length > 0) {
+    // 续接不了却照跑 = 拿一句「继续」当完整合同跑（上文全丢）⇒ 如实失败，不静默换成一轮新会话。
+    throw new Error(
+      'openclaw exec 形态一轮一会话，续接不了已有会话（上游没有 --session-id）；请去掉 sessionId，或关闭 STRATIX_OPENCLAW_EXEC'
+    );
+  }
+  if (options.tmpDir !== undefined) await mkdir(options.tmpDir, { recursive: true });
+  return {
+    ...spawnOptions,
+    // 会话 id 归一成 null（调用方给的是 undefined / null / 空串都一样）：runtime 的 `done.sessionId`
+    // 取的就是 prepare 之后的这个值 ⇒ 收尾事件**恒**不带会话 id（空串会被上层当成「有会话」记下来）。
+    sessionId: null,
+    env: {
+      ...options.env,
+      ...(spawnOptions.env ?? {}),
+      ...(options.tmpDir !== undefined ? { TMPDIR: options.tmpDir } : {}),
+    },
+  };
+}
+
+// ============================================================================
 // 终止后中止网关侧 run（@since task_1796765158931_4）—— 纯函数，进程只在 runtime.ts 里起
 // ============================================================================
 
@@ -347,6 +590,18 @@ export interface OpenclawAdapterOptions {
   readonly stopAgentId?: string;
   /** 追加的环境变量。 */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * 走**嵌入式 exec 形态**（`openclaw agent exec`，@since B06a）；缺省 false（走网关路径，行为不变）。
+   * 来源是 service 进程环境里的开关 `STRATIX_OPENCLAW_EXEC=1`（解析见 task-execution.ts）。
+   * 打开后 `agentId` / `stopAgentId` / `local` 都不起作用（exec 没有 `--agent`，也没有网关侧 run 可中止）。
+   */
+  readonly exec?: boolean;
+  /**
+   * exec 形态下钉给子进程的 `TMPDIR`（@since B06a）—— 应为 `<Stratix 数据目录>/tmp`。
+   * why 显式钉：worker 的临时状态目录（上游每次 `mkdtemp`）落在数据目录下，运维看得到、清得掉，
+   *   不混进宿主的 `/tmp`。prepare 会先把目录建出来（上游要求它存在）；没给 ⇒ 不碰 TMPDIR。
+   */
+  readonly tmpDir?: string;
 }
 
 /** 造 OpenClaw adapter。 */
@@ -356,6 +611,8 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
     binary: 'openclaw',
     outputMode: 'json',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
+      // 嵌入式 exec 形态：另一套 argv（见文件头「嵌入式 exec 形态」）；开关关着时下面一行都不走。
+      if (options.exec) return buildOpenclawExecArgs(prompt, spawnOptions);
       const args: string[] = ['agent'];
       if (options.local) args.push('--local');
       // 角色级模型绑定（见文件头 @since）：openclaw 的模型旗标是 `--model <id>`
@@ -376,8 +633,10 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
       args.push('--message', prompt, '--json');
       return args;
     },
-    parseLine: parseOpenclawOutput,
+    parseLine: options.exec ? parseOpenclawExecOutput : parseOpenclawOutput,
     async prepare(spawnOptions: SpawnOptions): Promise<SpawnOptions> {
+      // 嵌入式 exec 形态：不种会话 id、钉 TMPDIR（见 prepareOpenclawExec）。
+      if (options.exec) return prepareOpenclawExec(spawnOptions, options);
       // task_055：无 sessionId 且无 agentId 时生成 uuid 作为会话 id ——
       // ①避免裸 agent 命令落到 gateway 主会话（副作用隔离）；②下一轮同 id 续接。
       // 放 prepare 而不是 buildArgs：runtime 会用 prepare 后的 options 种入内存 sessionId，
@@ -393,7 +652,9 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
     // —— 终止后收掉网关侧 run（@since task_1796765158931_4，见文件头）——
     // `--local` 模式跑的是 CLI 内嵌 agent、没有网关侧 run ⇒ 不提供钩子（终止文案保持原样，
     // 也不去打一条注定没命中的中止命令）。两个钩子都是纯函数：这里只拼 argv、只翻回执，进程在 runtime 起。
-    ...(options.local
+    // exec 形态（@since B06a）同理：agent 循环就在被 killTree 的那棵树里 ⇒ 复用这条「不挂」分支，
+    // 终止时**不调用** `chat.abort`。
+    ...(options.local || options.exec
       ? {}
       : {
           buildStopArgs(sessionId: string): readonly string[] {
@@ -411,5 +672,7 @@ export function createOpenclawAdapter(options: OpenclawAdapterOptions = {}): Cli
           },
           parseStopOutput: parseOpenclawStopOutput,
         }),
+    // —— 退出码翻译（@since B06a）—— 只在 exec 形态挂（2 = 超时）；网关路径不翻译退出码，行为不变。
+    ...(options.exec ? { parseExitCode: openclawExecExitEvent } : {}),
   };
 }

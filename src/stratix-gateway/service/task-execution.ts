@@ -147,6 +147,15 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
  *   四条终态路径（正常 / 非零 / 取消 / 超时）都不会留下监听端口或孤儿进程。
  *   边界只作用于**本任务自己的 ns** ⇒ owner dev 与并行角色任务不受影响。
  *   真机证据见 `reports/weak-model/task-241.md` 与 `src/app/__tests__/task-process-cleanup.test.ts`。
+ *
+ * ============ openclaw 的两种执行形态（@since SAC B06a）============
+ *   - **缺省（网关路径）**：`openclaw agent --message … --json` 的本地进程只是网关的客户端，
+ *     真正干活的 agent run 在网关那边 ⇒ 落不进上面这个 ns，终止后还要显式 `chat.abort`
+ *     （cli-transport/adapters/openclaw.ts 的中止钩子）；
+ *   - **嵌入式 exec 形态**（service 进程环境 `STRATIX_OPENCLAW_EXEC=1`，见 resolveServiceAdapterOptions）：
+ *     `openclaw agent exec` —— agent 循环就是这个 CLI 进程，它起的 shell 是它的子进程 ⇒ **整个 worker
+ *     都在这次 spawn 的 ns 里**，终止 = killTree，不需要也不会去打网关。
+ *   两种形态由 `options.adapterOptions.exec` 选择；本函数本身对两家一视同仁（同一个工厂、同一个 ns 包裹）。
  */
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
@@ -168,23 +177,63 @@ export function createNodeCliTransportFactory(
 export interface ServiceAdapterOptionsSources {
   /** 缺省 process.env。 */
   readonly env?: Readonly<Record<string, string | undefined>>;
-  /** Stratix 数据目录；给了就把 dsh 覆盖层放在 `<dataDir>/dsh`。 */
+  /**
+   * Stratix 数据目录；给了就把 dsh 覆盖层放在 `<dataDir>/dsh`、
+   * openclaw exec 形态的 `TMPDIR` 钉在 `<dataDir>/tmp`（@since SAC B06a）。
+   */
   readonly dataDir?: string;
   readonly logger?: (line: string) => void;
 }
 
+// ============================================================================
+// openclaw 嵌入式 exec 形态的开关（@since SAC B06a）
+// ============================================================================
+
 /**
- * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219，目前只有 dsh 一家）。
+ * 开关环境变量名（SAC B06a）：openclaw 通道改走**嵌入式** `openclaw agent exec`。
+ * 值为 `1` 才开；不设 / 留空 / 其它取值都走缺省的网关路径（行为不变）。
+ */
+export const OPENCLAW_EXEC_ENV_VAR = 'STRATIX_OPENCLAW_EXEC';
+
+/** {@link parseOpenclawExecSwitch} 的结果（形状照 cli-transport 的 `parseDshRunner`）。 */
+export type OpenclawExecSwitchParseResult =
+  | { readonly ok: true; readonly enabled: boolean }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * 解析 `STRATIX_OPENCLAW_EXEC`（**纯函数**，不读环境 —— 取值由调用方传进来）：
+ * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它 ⇒ 失败（错误文案只说规则，**不回显取值**）。
  *
- * 两个环境变量（都可选）：
+ * why 只认 `1`：这是「worker 跑在哪」的形态开关（网关侧 run ⇄ 引擎子进程），`true` / `yes` / `on`
+ *   这类写法各人理解不一；认错了就是把任务悄悄送进了另一种执行形态。拿不准的取值一律当「没开」并告警。
+ */
+export function parseOpenclawExecSwitch(value: string | undefined): OpenclawExecSwitchParseResult {
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: false };
+  if (value.trim() === '1') return { ok: true, enabled: true };
+  return { ok: false, error: '开关取值非法 —— 只许 1（开）；不设或留空 = 关（走网关路径）' };
+}
+
+/**
+ * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219；dsh 两项 + openclaw 的 exec 开关）。
+ *
+ * 三个环境变量（都可选）：
  *   - `STRATIX_DSH_MODEL_ENDPOINT` = 端点配置的 **JSON 串**（模型路由 / baseURL / api / apiKeyEnv …）；
- *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）。
+ *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）；
+ *   - `STRATIX_OPENCLAW_EXEC` = `1` ⇒ openclaw 走嵌入式 `openclaw agent exec`（SAC B06a，见下）。
  *
  * 口径：
  *   - 一个都没配 ⇒ 返回 `{}`（调用方拿到的参数与 task_219 之前**逐字相同**）；
  *   - 端点配置**非法** ⇒ 告警 + **不配端点**（让 dsh 用出厂路由 ⇒ 没有 DeepSeek 凭据就如实
  *     `MISSING_CREDENTIAL`，不吞错也不假装配好了）；
  *   - 告警文案里**不许出现原始 JSON**（配置串里可能混着密钥 —— 解析器本身也不回显值）。
+ *
+ * ============ openclaw 嵌入式 exec 形态（@since SAC B06a）============
+ * 开关打开 ⇒ 给 adapter 两个键（只对 openclaw 生效 —— 别的 adapter 不读它们）：
+ *   - `exec: true`：argv 改走 `openclaw agent exec`，agent 循环成了引擎的子进程（落在这次 spawn 的
+ *     bwrap PID namespace 里），工具面按次收窄 —— 拼法与解析都在 cli-transport/adapters/openclaw.ts；
+ *   - `tmpDir: <dataDir>/tmp`：钉给子进程的 `TMPDIR`（上游每次在它下面 `mkdtemp` 临时状态目录；
+ *     adapter 的 prepare 负责把目录建出来）。没给数据目录 ⇒ 不钉。
+ * 开关**取值非法** ⇒ 告警 + **按关处理**（走缺省网关路径）—— 不猜用户想不想开。
  */
 export function resolveServiceAdapterOptions(
   sources: ServiceAdapterOptionsSources = {}
@@ -195,6 +244,8 @@ export function resolveServiceAdapterOptions(
     dshRunner?: DshRunner;
     dshModelEndpoint?: DshModelEndpoint;
     dshPatchDir?: string;
+    exec?: boolean;
+    tmpDir?: string;
   } = {};
 
   // —— 运行器（npx / local）——
@@ -225,6 +276,19 @@ export function resolveServiceAdapterOptions(
 
   // —— 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）——
   if (sources.dataDir) result.dshPatchDir = path.join(sources.dataDir, 'dsh');
+
+  // —— openclaw 嵌入式 exec 形态（@since SAC B06a）——
+  //   取值非法 ⇒ 告警 + 按关处理（不配 exec / tmpDir）；合法且为 1 ⇒ 打开，并把 TMPDIR 钉到数据目录下
+  //  （上游每次在 TMPDIR 下 mkdtemp 临时状态目录：落在数据目录里，运维看得到、清得掉，不混进宿主 /tmp）。
+  const parsedExec = parseOpenclawExecSwitch(env[OPENCLAW_EXEC_ENV_VAR]);
+  if (!parsedExec.ok) {
+    logger(
+      `[task-execution] ${OPENCLAW_EXEC_ENV_VAR} 配置无效，openclaw 按缺省网关路径运行：${parsedExec.error}`
+    );
+  } else if (parsedExec.enabled) {
+    result.exec = true;
+    if (sources.dataDir) result.tmpDir = path.join(sources.dataDir, 'tmp');
+  }
 
   return result;
 }
@@ -272,7 +336,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
       deps.createTransport ??
       createNodeCliTransportFactory({
         logger: deps.logger,
-        // service 进程环境里的进程级 adapter 配置（@since task_219：dsh 的模型端点 / 运行器）。
+        // service 进程环境里的进程级 adapter 配置（@since task_219：dsh 的模型端点 / 运行器；
+        // @since SAC B06a：openclaw 的嵌入式 exec 开关）。
         // 一个都没配 ⇒ 这里是 `{}` ⇒ adapter 参数与 task_219 之前逐字相同。
         adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
       }),

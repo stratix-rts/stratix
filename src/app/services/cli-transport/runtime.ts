@@ -55,6 +55,14 @@
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
  *   `CwdProvider` 端口供给（缺省实现返回 undefined ⇒ 与今天逐字节一致）—— 见「resolveCwd」。
  *
+ * 用量与退出码（@since B06a · SAC）：adapter 可在 message / error 事件上带可选的 `usage` / `costUsd`
+ *   （TransportEvent 词汇表字段，CLI 自报才有）—— 运行时把**最后见到**的那份带到收尾 `done` 上，并在收尾时
+ *   打一行日志（`[cli-transport] <kind> 用量 input=… output=… total=…`）：上层今天还不落用量，
+ *   服务日志是它唯一出得来的地方（真机门禁据此判「usage 非空」）。
+ *   adapter 还可选地提供 `parseExitCode(exitCode, stderrTail)`：进程非 0 退出、且没有被更具体的判定命中时，
+ *   运行时**只**采纳它返回的 `error` 事件（取代 `nonzero_exit`）；没提供 / 返回 null / 抛错 ⇒ 行为逐字不变。
+ *   两者都不认识任何一家 CLI 的字段（openclaw 的翻译在 adapters/openclaw.ts）。
+ *
  * @since v3.8（task_023）
  */
 
@@ -76,6 +84,8 @@ import {
   type RemoteStopHooks,
   type SpawnOptions,
   type TransportEvent,
+  type TransportUsage,
+  type TransportUsageFields,
 } from './transport';
 
 /**
@@ -219,9 +229,14 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   （诊断方要按「子进程实际在哪儿跑」去找 CLI 自己的会话日志）。
     //   `startedAt` 是拉起前的时间戳 —— 诊断方用它判断「日志里哪一行属于这一轮」。
     const spawnCwd = resolveCwd(effective);
+    // —— 给 adapter 拼参用的那份（@since B06a）——
+    //   子进程**实际**拿到的工作目录（spawnCwd，上面只算一次的那个值）回填进 `cwd`：有的 CLI 除了进程
+    //   cwd，还要把工作区作为旗标传进去（`openclaw agent exec --cwd`），两者必须同源 —— 所以拼参时给的
+    //   不是调用方原样那份，而是解析后的这份。既有 adapter 都不读 `cwd` ⇒ 它们的 argv 逐字不变。
+    const buildOptions: SpawnOptions = spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd };
     const startedAt = Date.now();
     try {
-      handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, effective), {
+      handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, buildOptions), {
         cwd: spawnCwd,
         env,
         ...(executionEnvironment ? { executionEnvironment } : {}),
@@ -273,6 +288,24 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       sessionId = id;
       return true;
     };
+
+    /**
+     * 本轮**最后见到**的用量（@since B06a）：adapter 在 message / error 事件上带了 `usage` / `costUsd` 才有值。
+     * 收尾时带进 `done`、打一行日志（见文件头「用量与退出码」）。两个值各自记最后一次 ——
+     * 上游在最后一条事件上给的数最准（中途的读数是累计中的）。
+     */
+    let seenUsage: TransportUsage | undefined;
+    let seenCostUsd: number | undefined;
+    const noteUsage = (event: TransportEvent): void => {
+      if (event.type !== 'message' && event.type !== 'error') return;
+      if (event.usage !== undefined) seenUsage = event.usage;
+      if (event.costUsd !== undefined) seenCostUsd = event.costUsd;
+    };
+    /** 带进收尾 done 的用量字段（一个都没见到 ⇒ `{}`，done 形状与改动前逐字相同）。 */
+    const usageFields = (): TransportUsageFields => ({
+      ...(seenUsage !== undefined ? { usage: seenUsage } : {}),
+      ...(seenCostUsd !== undefined ? { costUsd: seenCostUsd } : {}),
+    });
 
     /**
      * TERM 之后**有界**的 KILL 兜底定时器（@since task_241）。
@@ -401,6 +434,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      */
     const pumpEvents = function* (events: readonly TransportEvent[]): Generator<TransportEvent> {
       for (const event of events) {
+        // 用量先记账再谈上送：限流那条路会立刻 return，但这一条事件上的读数仍然算数。
+        noteUsage(event);
         if (event.type === 'message') lastText = event.text;
         if (event.type === 'session') {
           if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
@@ -580,6 +615,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           }
         }
 
+        // —— 退出码翻译（@since B06a）——
+        //   位置：失败诊断**之后**、nonzero_exit **之前** ⇒ 诊断采纳的限流（更具体）不会被盖掉。
+        //   adapter 没提供钩子 / 交回 null / 交回的不是 error / 抛错 ⇒ 一律回落到既有的 nonzero_exit。
+        const mapped = parseExitCode(adapter, exitCode, tail, logger);
+        if (mapped) {
+          failed = true;
+          yield mapped;
+          return;
+        }
+
         yield {
           type: 'error',
           message: tail.length > 0 ? tail : `${adapter.binary} 退出码 ${exitCode}`,
@@ -589,13 +634,20 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
 
       if (failed) return; // 已经报过错（CLI 自报）—— 不再补 done
-      yield { type: 'done', exitCode, text: lastText, sessionId };
+      yield { type: 'done', exitCode, text: lastText, sessionId, ...usageFields() };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       // KILL 兜底定时器随本轮结束一起撤掉：进程已经退出（或已被强杀），不必再补一刀。
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
+      // 用量日志（@since B06a）：本轮见到过用量才打、只打一行 —— 成功 / 自报失败 / 非零退出同一口径。
+      if (seenUsage !== undefined) {
+        logger(
+          `[cli-transport] ${adapter.kind} 用量 input=${seenUsage.input} output=${seenUsage.output} total=${seenUsage.total}` +
+            (seenCostUsd !== undefined ? ` costUsd=${seenCostUsd}` : '')
+        );
+      }
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
     }
   }
@@ -858,6 +910,31 @@ async function diagnoseRetry(
   );
   if (settled === null || settled.type !== 'error' || settled.code !== 'rate_limited') return null;
   return settled.rateLimitKind === 'quota_exhausted' ? settled : null;
+}
+
+/**
+ * 调 adapter 的**退出码翻译**钩子（@since B06a）—— 同步、零 IO、**绝不抛出**、**只采纳 error 事件**。
+ *
+ * 口径：
+ *   - 钩子没提供 ⇒ null（既有 adapter 都没提供 ⇒ 行为逐字不变）；
+ *   - 钩子**交回 error** ⇒ 原样交回（调用方用它取代 `nonzero_exit`，它就是终局）；
+ *   - 钩子交回 `null` / 其它种类的事件 ⇒ null（调用方回落到既有的 `nonzero_exit` —— **不编造**结论）；
+ *   - 钩子**抛错** ⇒ 一行「退出码翻译失败：…」+ null。
+ */
+function parseExitCode(
+  adapter: CliAdapter,
+  exitCode: number,
+  stderrTailText: string,
+  logger: (line: string) => void
+): Extract<TransportEvent, { readonly type: 'error' }> | null {
+  if (adapter.parseExitCode === undefined) return null;
+  try {
+    const event = adapter.parseExitCode(exitCode, stderrTailText);
+    return event !== null && event.type === 'error' ? event : null;
+  } catch (error) {
+    logger(`[cli-transport] ${adapter.kind} 退出码翻译失败：${describe(error)}`);
+    return null;
+  }
 }
 
 /**

@@ -247,10 +247,39 @@ export type TransportErrorCode =
    */
   | 'rate_limited';
 
+/**
+ * 一轮对话的 token 用量（@since B06a，mission_sac）。
+ * 三个计数都来自 CLI 自报（`openclaw agent exec --json` 信封顶层的 `usage`）——
+ * 传输层**只搬运不估算**：CLI 没给、或给得不完整，事件上就没有这个字段。
+ */
+export interface TransportUsage {
+  /** 输入 token 数。 */
+  readonly input: number;
+  /** 输出 token 数。 */
+  readonly output: number;
+  /** 合计 token 数。 */
+  readonly total: number;
+}
+
+/**
+ * 可选的**用量字段**（@since B06a）—— 挂在 message / error / done 三种事件上，CLI 给了才带。
+ *
+ * why 是可选字段而不是新事件种类：用量是「这一轮的附属读数」，跟着它所属的那条事件走最自然；
+ *   上层不认识这两个键时原样忽略，行为逐字不变（旧适配器 / 旧 fixture 都不带 ⇒ 事件形状零变化）。
+ * why done 也带：runtime 把本轮**最后见到**的用量带到收尾事件上 —— 只看 done 的调用方
+ *   （统计 / 落库）不必再逐条翻 message / error。
+ */
+export interface TransportUsageFields {
+  /** token 用量；CLI 没给（或三个计数不全）⇒ 没有这个字段。 */
+  readonly usage?: TransportUsage;
+  /** 折算费用（美元，CLI 自报）；CLI 没给 ⇒ 没有这个字段。 */
+  readonly costUsd?: number;
+}
+
 /** 传输层事件：公共词汇表。 */
 export type TransportEvent =
   /** agent 说的一段话。 */
-  | { readonly type: 'message'; readonly text: string }
+  | ({ readonly type: 'message'; readonly text: string } & TransportUsageFields)
   /** agent 调工具。 */
   | { readonly type: 'tool_use'; readonly tool: string; readonly input?: unknown; readonly id?: string }
   /** 工具返回。 */
@@ -258,12 +287,12 @@ export type TransportEvent =
   /** 外部会话 id（**原样透传**，不解释、不改写）。 */
   | { readonly type: 'session'; readonly sessionId: string }
   /** 本轮结束：退出码 + 本轮最终文本（最后一条 message）+ 会话 id（若有）。 */
-  | {
+  | ({
       readonly type: 'done';
       readonly exitCode: number;
       readonly text: string | null;
       readonly sessionId: string | null;
-    }
+    } & TransportUsageFields)
   /**
    * 失败。
    *
@@ -283,7 +312,7 @@ export type TransportEvent =
    *   - 只在 `code === 'rate_limited'` 时有意义；
    *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}，且**不含凭据**（见 buildRateLimitEvidence）。
    */
-  | {
+  | ({
       readonly type: 'error';
       readonly message: string;
       readonly code: TransportErrorCode;
@@ -291,7 +320,7 @@ export type TransportEvent =
       readonly rateLimitKind?: RateLimitKind;
       readonly resetAt?: number;
       readonly evidence?: string;
-    };
+    } & TransportUsageFields);
 
 // ============================================================================
 // 调用参数
@@ -608,6 +637,26 @@ export interface CliAdapter {
    *   而失败诊断是**一次性**、**失败时才发生**的事 ⇒ 单独一个钩子最省。
    */
   diagnoseFailure?(context: CliFailureContext): Promise<TransportEvent | null>;
+  /**
+   * **退出码翻译**钩子（@since B06a）—— 把「进程非 0 退出」翻译成比 `nonzero_exit` 更准确的事件。**纯函数、同步、零 IO**。
+   *
+   * ============ 为什么需要 ============
+   * 有的 CLI 用退出码表达终局原因（`openclaw agent exec`：2 = 超时）。stdout 信封里通常也有同一件事，
+   * 但信封可能拿不到（输出坏了 / 被截断）⇒ 退出码是**独立**的第二条证据。
+   *
+   * ============ 什么时候被调用 ============
+   * 只在「进程非 0 退出、且**没有**被结构化限流 / 终止原因 / stderr 限流 / `diagnoseFailure` 抢先判定」的
+   * 失败语境被调用（位置见 runtime.ts「失败后诊断」段：诊断之后、`nonzero_exit` 之前）。
+   * 退出码为 0 ⇒ **永远不会被调用**（成功就是成功）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   * 运行时**只**采纳 `type:'error'` 的返回值 —— 采纳后它就是终局（**取代** `nonzero_exit`，不补 done）。
+   * 返回 `null` / 其它事件 / 抛错 ⇒ **一律回落到**既有的 `nonzero_exit`（**不编造**结论）。
+   *
+   * @param exitCode 进程退出码（走到这里一定是非 0）。
+   * @param stderrTail stderr 尾巴（已按 MAX_STDERR_TAIL 截断、压成一行；可能为空）。
+   */
+  parseExitCode?(exitCode: number, stderrTail: string): TransportEvent | null;
   /**
    * 这一行 stdout 是不是「上游重试通知」（@since mission_1796622577507_9）—— **纯函数、同步、零 IO**。
    *
