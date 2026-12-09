@@ -143,6 +143,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '稍后重试；若持续失败请查服务端日志',
   },
+  task_scope_violation: {
+    message: '作用域令牌只允许操作它绑定的那一个任务，本次调用越出了作用域',
+    retryable: false,
+    hint: '只用作用域白名单里的工具，task_id 只用令牌绑定的那一个；不要改参数试探别的任务或工具',
+  },
 };
 
 /** 成功信封。 */

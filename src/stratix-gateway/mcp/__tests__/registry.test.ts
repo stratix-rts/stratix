@@ -11,6 +11,7 @@ import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../co
 import { fail, MCP_ERROR_CATALOG, McpToolError } from '../envelope';
 import { buildToolRegistry, createToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
+import { TASK_SCOPE_VIOLATION_CODE, taskScopeRejection } from '../scope-guard';
 import { chatSendTool } from '../tools/chat';
 import { characterNotInActiveInstanceError } from '../tools/common';
 import { taskAssignTool } from '../tools/task';
@@ -272,5 +273,45 @@ describe('错误码 character_not_in_active_instance · 目录登记（mission_1
     // 两件走角色守门的工具都如实声明了这一枚码。
     expect(taskAssignTool.errors).toContain('character_not_in_active_instance');
     expect(chatSendTool.errors).toContain('character_not_in_active_instance');
+  });
+});
+
+/**
+ * 新错误码 `task_scope_violation`（SAC A3 · 中央 scope guard）已登记错误码目录。
+ * 附录 A 的代码侧镜像 MCP_ERROR_CATALOG 在 src/stratix-gateway/mcp/envelope.ts（穷举目录）：
+ * `McpErrorCode` 联合与目录同 PR 加上这一支 ⇒ 不带文案的 fail(code) 也取得到默认值，不会崩成 -32603。
+ */
+describe('错误码 task_scope_violation · 目录登记（SAC A3）', () => {
+  it('目录里有这一枚码，追加在末尾（internal_error 之后）；retryable=false（越界不是等一等就能过的）', () => {
+    const codes = Object.keys(MCP_ERROR_CATALOG);
+    expect(codes).toContain('task_scope_violation');
+    expect(codes.indexOf('task_scope_violation')).toBe(codes.indexOf('internal_error') + 1);
+    expect(codes.indexOf('task_scope_violation')).toBe(codes.length - 1);
+    expect(MCP_ERROR_CATALOG.task_scope_violation.retryable).toBe(false);
+  });
+
+  it('不带文案的 fail(code) 得到完整四元组（取目录默认值，不崩成 -32603；没有 details 这个键）', () => {
+    const envelope = fail('task_scope_violation');
+    expect(envelope.ok).toBe(false);
+    if (envelope.ok) throw new Error('不该走到这里');
+    expect(envelope.error.code).toBe('task_scope_violation');
+    expect(envelope.error.message.length).toBeGreaterThan(0);
+    expect(envelope.error.hint.length).toBeGreaterThan(0);
+    // 目录默认值不带 details ⇒ 恰好四个键（没有 details 这个键）。
+    expect(Object.keys(envelope.error).sort()).toEqual(['code', 'hint', 'message', 'retryable']);
+  });
+
+  it('guard 抛出的就是这一枚码（McpToolError 本体，retryable=false）；它不是任何工具自己声明的错误码', () => {
+    const error = taskScopeRejection(
+      { kind: 'task', taskId: 'task_1', workerId: 'w', epoch: 1 },
+      'stratix_task_assign',
+      {},
+    );
+    expect(error).toBeInstanceOf(McpToolError);
+    expect(error?.code).toBe(TASK_SCOPE_VIOLATION_CODE);
+    expect(error?.retryable).toBe(false);
+    expect(error?.toEnvelope().error.code).toBe('task_scope_violation');
+    // 守门只在 server.ts 的 tools/call 入口做一次，工具内部不再各写一份。
+    expect(DEFAULT_MCP_TOOLS.filter((tool) => tool.errors.includes(TASK_SCOPE_VIOLATION_CODE))).toEqual([]);
   });
 });

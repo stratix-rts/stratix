@@ -44,6 +44,7 @@ import { createNodeRequirementGateLedger } from '../app/services/persistence/req
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
+import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import type { TaskTransportFactory } from '../app/services/task-service';
 import { createTeamPlanService } from '../app/services/team-plan';
@@ -388,6 +389,15 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
+  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
+  // 落盘归 service 进程（它管 dataDir）；公共端点与副驾端点拿的是**同一个实例** ——
+  // 服务每次操作都读盘，两个宿主看到的永远是同一份登记表（认领处签发、guard 校验、收尾处吊销）。
+  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
+  // （与缺口账本同一口径）。
+  const taskClaimCredentials = createNodeTaskClaimCredentialService({
+    dataDir,
+    logger: (line) => console.warn(line),
+  });
   // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
   const mcpHost = createCoreMcpHost({
     store: service.store,
@@ -397,6 +407,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 作用域凭据端口（SAC A3）：中央 scope guard（mcp/scope-guard.ts）经它校验 Authorization 头里的 `st_…`。
+    taskClaimCredentials,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
@@ -410,6 +422,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 作用域凭据端口（SAC A3）：副驾端点与公共端点同一份登记表、同一把尺子。
+    taskClaimCredentials,
     defaultDriver: DEFAULT_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,

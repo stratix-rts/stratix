@@ -14,6 +14,7 @@
 
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
+import { resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
@@ -29,6 +30,7 @@ import type {
   JsonRpcId,
   JsonRpcRequest,
   JsonRpcResponse,
+  McpCallContext,
   McpHost,
   ToolCallResult,
   ToolSpec,
@@ -58,10 +60,14 @@ export interface McpServerOptions {
 }
 
 export interface McpServer {
-  /** 处理一帧（已解析的 JSON）。返回 null = 通知类请求，按协议不回包。 */
-  handlePayload(payload: unknown): Promise<JsonRpcResponse | null>;
+  /**
+   * 处理一帧（已解析的 JSON）。返回 null = 通知类请求，按协议不回包。
+   * `context` = 传输层上下文（SAC A3）：HTTP 交出 Authorization 头原文，stdio 等不传。
+   * 只供 tools/call 入口的中央 scope guard 解析 principal，其它方法不看它。
+   */
+  handlePayload(payload: unknown, context?: McpCallContext): Promise<JsonRpcResponse | null>;
   /** 供传输层复用的便捷入口：吃原始文本，吐原始文本（null = 不回包）。 */
-  handleLine(line: string): Promise<string | null>;
+  handleLine(line: string, context?: McpCallContext): Promise<string | null>;
 }
 
 /**
@@ -297,7 +303,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     })),
   });
 
-  const handleRequest = async (request: JsonRpcRequest): Promise<JsonRpcResponse | null> => {
+  const handleRequest = async (
+    request: JsonRpcRequest,
+    context: McpCallContext | undefined,
+  ): Promise<JsonRpcResponse | null> => {
     const id: JsonRpcId = request.id ?? null;
     // 通知（无 id）按协议不回包 —— 但动作照做（tools/call 的通知仍会真的派单）。
     const isNotification = request.id === undefined;
@@ -328,6 +337,32 @@ export function createMcpServer(options: McpServerOptions): McpServer {
                 hint: 'params.name 传工具名字符串；用 tools/list 查当前可用的工具名',
               });
         }
+        const toolArgs =
+          typeof params.arguments === 'object' &&
+          params.arguments !== null &&
+          !Array.isArray(params.arguments)
+            ? (params.arguments as Readonly<Record<string, unknown>>)
+            : {};
+        // ── 中央 scope guard（SAC A3 · DESIGN §10）：tools/call 的**唯一**守门入口 ──
+        // principal 来自 Authorization 头里的 `st_…` 作用域令牌（经 host.taskClaimCredentials 校验）：
+        //   legacy（没带令牌）⇒ 原路径，行为逐字不变；task ⇒ 只许白名单 + task_id 必须是它绑定的那一个；
+        //   令牌无效（过期 / 吊销 / 没签发过 / 校验不了）⇒ 拒，**不退回 legacy**。
+        // 排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，
+        //   免得拿作用域令牌探出工具面（在白名单但尚未实现的，照常回 -32602 未知工具）。
+        const scopeRejection = taskScopeRejection(
+          resolveMcpPrincipal(context?.authorization, options.host.taskClaimCredentials),
+          params.name,
+          toolArgs,
+        );
+        if (scopeRejection) {
+          recordGap(options.host, {
+            surface: 'mcp',
+            tool: params.name,
+            code: scopeRejection.code,
+            args: toolArgs,
+          });
+          return respond(toToolResult(scopeRejection.toEnvelope()));
+        }
         const tool = registry.getTool(params.name);
         if (!tool) {
           recordGap(options.host, {
@@ -343,12 +378,6 @@ export function createMcpServer(options: McpServerOptions): McpServer {
                 hint: `用 tools/list 查当前可用的工具名（注册表 ${registry.size} 件）`,
               });
         }
-        const toolArgs =
-          typeof params.arguments === 'object' &&
-          params.arguments !== null &&
-          !Array.isArray(params.arguments)
-            ? (params.arguments as Readonly<Record<string, unknown>>)
-            : {};
         try {
           const result = await tool.handler(toolArgs, options.host);
           if (result.isError === true) {
@@ -383,17 +412,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
   };
 
-  const handlePayload = async (payload: unknown): Promise<JsonRpcResponse | null> => {
+  const handlePayload = async (
+    payload: unknown,
+    context?: McpCallContext,
+  ): Promise<JsonRpcResponse | null> => {
     const invalid = describeInvalidRequest(payload);
     if (invalid) {
       return jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, invalid.message, invalid.data);
     }
-    return handleRequest(payload as JsonRpcRequest);
+    return handleRequest(payload as JsonRpcRequest, context);
   };
 
   return {
     handlePayload,
-    handleLine: async (line: string): Promise<string | null> => {
+    handleLine: async (line: string, context?: McpCallContext): Promise<string | null> => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
@@ -405,7 +437,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           )
         );
       }
-      const response = await handlePayload(parsed);
+      const response = await handlePayload(parsed, context);
       return response === null ? null : JSON.stringify(response);
     },
   };
