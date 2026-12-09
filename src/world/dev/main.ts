@@ -105,6 +105,7 @@ function describe(event: WorldEvent): string {
     // 任务生命周期（@since v3.16，task_037）：core/task 发出的域事件，面板里看一眼相位与角色。
     // task.cancelled（@since v3.23，task_047）：排队取消事件，同面展示。
     // task.awaiting_approval / task.approved（@since v3.25，task_049）：审批门生命周期，同面。
+    // task.enqueued / task.claimed（@since SAC A1）：拉取式任务的入队与认领，同面展示。
     case 'task.queued':
     case 'task.started':
     case 'task.completed':
@@ -112,6 +113,8 @@ function describe(event: WorldEvent): string {
     case 'task.cancelled':
     case 'task.awaiting_approval':
     case 'task.approved':
+    case 'task.enqueued':
+    case 'task.claimed':
       return `${event.type.padEnd(15)} ${event.task.characterId} :: ${event.task.prompt.slice(0, 20)}`;
     // 经验事件（@since v3.18，task_039）：app 层发射，这里看一眼来源与数额（养成侧观察）。
     case 'exp.gained':

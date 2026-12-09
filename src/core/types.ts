@@ -26,6 +26,14 @@ import type {
   MissionView,
   ProjectInstanceId,
   TaskWorkspaceSpec,
+  // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix/task-engine 持有）。
+  TaskDifficulty,
+  TaskFamily,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
 } from '@stratix/task-engine';
 
 // ============================================================================
@@ -1991,6 +1999,27 @@ export type HudCommand =
         /** 任务单正文（结构化 brief）。 */
         readonly brief?: MissionBrief;
       };
+      /**
+       * @since SAC A1 拉取式入队（副驾只入队，承接人到 worker 认领时才定）：`source: 'pull'` 走
+       * task.assign 的入队分支 —— 没有承接角色可查（characterId 落占位值），发 task.enqueued。
+       * 缺省 = 派单式（旧调用方逐字不变）。下列字段只对 source = 'pull' 有意义。
+       */
+      source?: TaskSource;
+      /** SPEC 全文与版本（pull 任务的合同本体）。 */
+      spec?: TaskSpec;
+      /** 任务标签：kind 必有，requires / excludes 可选。 */
+      labels?: TaskLabels;
+      family?: TaskFamily;
+      difficulty?: TaskDifficulty;
+      /** 需要的模态能力（如 vision）。 */
+      needs?: readonly string[];
+      risk?: TaskRisk;
+      /** 优先级（第一排序键）；缺省按 DEFAULT_MISSION_PRIORITY。 */
+      priority?: MissionPriority;
+      /** 池提示（副驾与人商量后的建议）。 */
+      poolHint?: readonly string[];
+      /** 流水线细分阶段；缺省 = { stage: 'queued', attempts: 0 }。 */
+      pipeline?: TaskPipeline;
     }
   /**
    * @since v3.23 排队任务取消（task_047）：把一条 **queued** 任务收尾成 cancelled。
@@ -2296,6 +2325,16 @@ export type WorldEvent =
    * 世界桥把它按 started 相位转发（单位重新画工作环）。
    */
   | { type: 'task.approved'; task: CharacterTask }
+  /**
+   * @since SAC A1 拉取式任务的两条生命周期事件（照 task.queued 的先例登记：发出方是 core/task，
+   * 携带迁移后的任务快照）。runtime 的 handleWorldEvent 对一切 task.* 显式接地（不进 onUnhandled）。
+   *   - task.enqueued：副驾入队（task.assign + source: 'pull'）。**故意不发 task.queued** ——
+   *     角色队列的泵只认 task.queued，pull 任务不能被它领走；消费者：任务落库（queued 快照）。
+   *   - task.claimed：worker 原子认领成功（queued → running，同一次迁移写入认领记录与 epoch）。
+   *     事件在**同步落库之后**才发：订阅者读到状态时，这条认领已经落盘。消费者：任务落库。
+   */
+  | { type: 'task.enqueued'; task: CharacterTask }
+  | { type: 'task.claimed'; task: CharacterTask }
   /**
    * @since v3.18 经验获得事件（task_039，规格指定走 WorldEvent 通道 —— 与 task.* 同一先例：
    *   发出方是 app 层服务（task-service / chat-service），消费者是养成模块）。
