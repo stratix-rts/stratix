@@ -1507,6 +1507,8 @@ export interface TaskServiceDeps {
    * 且 record.missionId 非空时调用；组合根分别接 completeMission / cancelMission。
    */
   readonly onMissionSettled?: (record: TaskPersistRecord) => void;
+  /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
+  readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
    * 编组任务存在性读口（@since v3.8 / task_143；缺省 = 一律认为存在）。
    *
@@ -1661,6 +1663,69 @@ export const TASK_STOPPED_REASON = '任务已被受控停止';
 /** 停止原因的长度上限（码点）—— 原因要进任务输出（落库 + 状态摘要），必须有界。 */
 export const MAX_TASK_STOP_REASON_LEN = 200;
 
+// ---- steer（mission_1796770596115_10 S2）：运行中追加指令 ----
+
+/** 追加指令的受理结果（与 TaskStopOutcome 同一设计口径：失败面装进 code，不抛）。 */
+export type TaskSteerOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 受理追加指令那一刻的相位（仍是 running：当前轮正在退，续轮尚未开始）。 */
+      readonly status: TaskStatus;
+      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
+      readonly mode: 'resume' | 'restart';
+    }
+  | {
+      readonly ok: false;
+      /** not-found / not-running / no-active-run 同 TaskStopOutcome；already-steering：上一条追加指令还没被续轮接手；stopping：已受理停止；evaluation-active：自循环任务；invalid-instruction：指令为空或超长。 */
+      readonly code:
+        | 'not-found' | 'not-running' | 'no-active-run' | 'already-steering'
+        | 'stopping' | 'evaluation-active' | 'invalid-instruction';
+      readonly status: TaskStatus | null;
+      readonly message: string;
+    };
+
+/** 审计：每受理一条追加指令记一条（组合根落 task-artifacts/<taskId>/steer.jsonl）。 */
+export interface TaskSteerAuditEntry {
+  readonly taskId: string;
+  readonly characterId: string;
+  readonly who: string;
+  readonly instruction: string;
+  readonly at: number;
+  readonly mode: 'resume' | 'restart';
+}
+
+/** abort 的原因（只进日志 / signal.reason；不进任务失败原因 —— 续轮不算失败）。 */
+export const TASK_STEER_ABORT_REASON = '追加指令：中止当前轮后续一轮';
+/** 追加指令长度上限（码点）；超长拒收，不静默截断。 */
+export const MAX_TASK_STEER_INSTRUCTION_LEN = 8000;
+/** restart 模式带回的半成品输出尾部上限（字符）。 */
+export const TASK_STEER_PARTIAL_TAIL_LEN = 2000;
+
+/** resume 模式的续轮 prompt：同会话上下文里已有原合同，只发追加指令（不重注）。 */
+export function buildSteerResumePrompt(by: string, instruction: string): string {
+  return [
+    `【追加指令】（来自 ${by}）`,
+    instruction,
+    '',
+    '上一轮执行已被中断，工作区里可能留着做到一半的改动。请在上述追加指令的基础上继续执行并给出结果；交付要求以最初的任务说明为准。',
+  ].join('\n');
+}
+
+/** restart 模式追加在首发合同之后的块（新会话没有历史 ⇒ 原合同要重发，这里只补追加指令与半成品尾部）。 */
+export function buildSteerRestartBlock(by: string, instruction: string, partialOutput: string): string {
+  const tail = partialOutput.length > TASK_STEER_PARTIAL_TAIL_LEN
+    ? partialOutput.slice(-TASK_STEER_PARTIAL_TAIL_LEN)
+    : partialOutput;
+  return [
+    `【追加指令】（来自 ${by}）`,
+    instruction,
+    '',
+    '说明：上一轮执行被中断后重新开始。上一轮已产出的输出尾部如下，仅供参考（未完成的部分不要当成已完成）：',
+    tail.length > 0 ? tail : '（上一轮没有产出文本）',
+  ].join('\n');
+}
+
 /**
  * 受控停止的结构化结果（@since task_252）。
  *
@@ -1782,6 +1847,11 @@ export interface TaskService {
    * @param reason 停止原因（人话；写进失败原因 ⇒ 审计可见；超长按上限截断）。
    */
   stopTask(taskId: string, reason: string): Promise<TaskStopOutcome>;
+  /**
+   * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
+   * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
+   */
+  steerTask(taskId: string, instruction: string, by: string): Promise<TaskSteerOutcome>;
   /**
    * **限流熔断的只读快照**（@since task_264）—— 读口（HTTP / 调试）唯一的数据面。
    *
@@ -2104,6 +2174,35 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    *   不带这一列（core 零 IO，会话 id 是 app 层与 adapter 之间的事）。任务到终态后清掉，不积历史。
    */
   const taskSessionIds = new Map<string, string>();
+
+  /**
+   * steer 受理表（steer S2）：taskId → 已受理、尚未被续轮接手的追加指令。
+   * 只在「受理 → 当前轮收到 error{aborted}」这个窗口里有内容 ⇒ 续轮接手时取走（同一时刻至多一条在途）。
+   */
+  interface SteerRequest {
+    readonly instruction: string;
+    readonly by: string;
+    readonly at: number;
+    readonly mode: 'resume' | 'restart';
+  }
+  const steerRequests = new Map<string, SteerRequest>();
+
+  /**
+   * 这条 error{aborted} 是不是「追加指令」造成的：是就取走受理记录，不是返回 null。
+   * 已受理停止 / 归属移动占位时停止优先 —— 追加指令作废，走既有失败收尾。
+   */
+  const takeSteerRequest = (
+    taskId: string,
+    event: { readonly code: TransportErrorCode },
+    characterId: string,
+  ): SteerRequest | null => {
+    if (event.code !== 'aborted') return null;
+    const request = steerRequests.get(taskId);
+    if (!request) return null;
+    steerRequests.delete(taskId);
+    if (stopRequestOf(taskId) || assignmentHolds.has(characterId)) return null;
+    return request;
+  };
 
   /** 快照带上台账里的会话 id（没记过 ⇒ 不带这个键；DAO 侧 COALESCE 保留库里已有的值）。 */
   const withTaskSessionId = (record: TaskPersistRecord): TaskPersistRecord =>
@@ -2628,6 +2727,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const settle = (record: TaskPersistRecord, source: ExpSource): void => {
     // steer S1：终态快照已带着会话 id 落库 ⇒ 台账清掉，不积历史。
     taskSessionIds.delete(record.id);
+    // steer S2：任务已终态 ⇒ 没被接手的追加指令作废（否则这条任务永远回 already-steering）。
+    steerRequests.delete(record.id);
     // 会话域记账（@since v3.43，task_093）：任务到终态 → task_run 会话；有带单则连带 mission_run。
     recordTaskSession(record);
     if (record.missionId) recordMissionSession(record);
@@ -2737,6 +2838,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 剔除：取消事件是同步广播，下次 pump 之前队里就没有它了（取消与出队同帧的竞态面）。
         persist(taskEventToRecord(event.task));
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
+        steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
         dequeue(event.task);
         return;
       case 'task.completed':
@@ -3070,6 +3172,87 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     );
 
+    /**
+     * steer 续轮（steer S2）：当前轮被「追加指令」中止后，在**同一作用域**续一轮 ——
+     * 租约 / cwd / 首发拼装都在手；托管工作区只在续轮收尾时 settle 一次（中止的那一轮不算失败）。
+     */
+    const runSteerRound = async (steer: SteerRequest, partialOutput: string): Promise<'settled'> => {
+      const roundPrompt = steer.mode === 'resume'
+        ? buildSteerResumePrompt(steer.by, steer.instruction)
+        : `${prompt}\n\n${buildSteerRestartBlock(steer.by, steer.instruction, partialOutput)}`;
+      // 续轮要有自己的执行现场（首轮的 AbortSignal 已经 abort 了）。
+      const round = trackActiveRun(task);
+      let roundOutput = '';
+      try {
+        const transport = transportFor(kind, task.id);
+        recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
+        for await (const event of transport.spawn(roundPrompt, {
+          sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+          signal: round.controller.signal,
+          ...executionOptionsFor(task),
+          cwd,
+          executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+          model: character.model ?? null,
+        })) {
+          if (event.type === 'message') {
+            roundOutput += event.text;
+            emitChunk(task.characterId, event.text);
+            applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
+            continue;
+          }
+          if (event.type === 'session') {
+            rememberTaskSessionId(task.id, kind, event.sessionId);
+            continue;
+          }
+          if (event.type === 'done') {
+            if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
+            applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
+            let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
+            recorder.outputTail(task.id, roundOutput);
+            if (workspaceLease) {
+              const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
+              if (settledOutput === null) return 'settled';
+              fullText = settledOutput;
+            }
+            completeTaskAndSettle(task, fullText, roundOutput);
+            return 'settled';
+          }
+          if (event.type === 'error') {
+            // 续轮里又被追加指令 ⇒ 再续一轮（同一时刻仍只有一条在途）。
+            const next = takeSteerRequest(task.id, event, task.characterId);
+            if (next) return runSteerRound(next, roundOutput);
+            reportTransportError(kind, event.code);
+            recorder.outputTail(task.id, roundOutput);
+            await failTaskWithRescue(
+              task,
+              transportFailureText(task.id, event),
+              cwd,
+              workspaceLease,
+              rateLimitFailureOf(event),
+              event.code,
+            );
+            return 'settled';
+          }
+        }
+        recorder.outputTail(task.id, roundOutput);
+        await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, workspaceLease);
+      } catch (error) {
+        recorder.outputTail(task.id, roundOutput);
+        await failTaskWithRescue(
+          task,
+          taskErrorText('cli_error', describe(error)),
+          cwd,
+          workspaceLease,
+          undefined,
+          'cli_error',
+        );
+      } finally {
+        activeRuns.delete(task.characterId);
+        round.finish();
+      }
+      return 'settled';
+    };
+
     try {
       const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动（transport 已就位）。
@@ -3164,6 +3347,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           return 'settled';
         }
         if (event.type === 'error') {
+          // steer（S2）：这轮是被「追加指令」中止的 ⇒ 不走失败收尾，在同一作用域续一轮。
+          const steer = takeSteerRequest(task.id, event, task.characterId);
+          if (steer) return runSteerRound(steer, output);
           // 失败不自动重试（规格⑤）：failed 即终态；事件回环落 failed 快照（output=原因）。
           // task_054：exit 异常（非用户中断）旁路上报健康监测（审计 unhealthy）。
           reportTransportError(kind, event.code);
@@ -3542,6 +3728,72 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
+  /**
+   * 运行中追加一条指令（steer，mission_1796770596115_10 S2）。
+   * 口径与 stopTask 对称：先查受理表（already-steering / stopping），再查相位，再要本进程的执行现场；
+   * 受理 = 写审计 + 记受理表 + abort 当前轮；续轮由当前轮的 error{aborted} 分支接手（runSteerRound）。
+   */
+  const steerTask = async (taskId: string, rawInstruction: string, rawBy: string): Promise<TaskSteerOutcome> => {
+    const instruction = rawInstruction.trim();
+    const by = rawBy.trim() || 'unknown';
+    if (instruction.length === 0 || instruction.length > MAX_TASK_STEER_INSTRUCTION_LEN) {
+      return {
+        ok: false,
+        code: 'invalid-instruction',
+        status: null,
+        message: `追加指令不能为空，且不能超过 ${MAX_TASK_STEER_INSTRUCTION_LEN} 个字符`,
+      };
+    }
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+    }
+    if (task.status !== 'running') {
+      return {
+        ok: false,
+        code: 'not-running',
+        status: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能追加指令`,
+      };
+    }
+    if (steerRequests.has(taskId)) {
+      return {
+        ok: false,
+        code: 'already-steering',
+        status: task.status,
+        message: `任务「${taskId}」上一条追加指令还没被接手`,
+      };
+    }
+    if (stopRequestOf(taskId)) {
+      return { ok: false, code: 'stopping', status: task.status, message: `任务「${taskId}」已受理停止` };
+    }
+    if (task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+      return { ok: false, code: 'evaluation-active', status: task.status, message: `任务「${taskId}」是自循环任务，不追加指令` };
+    }
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) {
+      return {
+        ok: false,
+        code: 'no-active-run',
+        status: task.status,
+        message: `任务「${taskId}」在本进程没有执行现场，无法追加指令`,
+      };
+    }
+    const mode = taskSessionIds.has(taskId) ? 'resume' : 'restart';
+    const request: SteerRequest = { instruction, by, at: Date.now(), mode };
+    steerRequests.set(taskId, request);
+    if (deps.onTaskSteer) {
+      try {
+        deps.onTaskSteer({ taskId, characterId: task.characterId, who: by, instruction, at: request.at, mode });
+      } catch (error) {
+        logger(`[task-service] 追加指令审计回调抛错（${taskId}）：${describe(error)}`);
+      }
+    }
+    recorder.step(task.id, '已追加指令', `mode=${mode}`);
+    active.controller.abort(TASK_STEER_ABORT_REASON);
+    return { ok: true, taskId, status: task.status, mode };
+  };
+
   const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
   const evaluationWorkspaces = new Map<string, TaskWorkspaceLease>();
   const evaluationSettlements = new Map<string, Promise<CharacterTask | null>>();
@@ -3659,6 +3911,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
     stopTask,
+    steerTask,
 
     // 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）：幂等、纯内存、零 IO。
     requeueOnBoot,
