@@ -36,7 +36,7 @@ import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
-import type { HudCommand, WorldState } from '../../core/types';
+import type { CharacterView, HudCommand, WorldState } from '../../core/types';
 
 /** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
 export type { GapRejectionInput };
@@ -162,6 +162,13 @@ export interface ToolSpec {
 export type McpErrorCode =
   | 'invalid_arguments'
   | 'unknown_character'
+  /**
+   * 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22）。
+   * why 与 unknown_character 分开：一个是「这个 id 没有」，一个是「它在，只是当前副本的世界态里
+   *   没有它」—— 模型据此让界面切回它所在的副本，而不是换 id 重试或以为角色没了。
+   *   失败信封带结构化 details（character_id / character_instance / active_instance）。
+   */
+  | 'character_not_in_active_instance'
   | 'character_unbound'
   | 'agent_not_installed'
   | 'character_offline'
@@ -257,6 +264,18 @@ export interface McpHost {
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
   /** 幂等派单键的跨重启反查；仅在请求携带 key 时调用。 */
   readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null>;
+  /**
+   * 只读：按 id 查**在档**角色（@since mission_1796650494948_11 R2）—— store 里没有就回库查
+   * （characters 表）；两处都没有返回 undefined（不编造）。
+   *
+   * why 是端口：世界态跟着界面进入的副本走 —— 有客户端进了别的副本 / 退到大厅之后，
+   *   `state.characters` 被整份替换，本副本的角色对只认 store 的角色守门就成了 unknown_character
+   *   （2026-12-07 真机事故）。守门据此把「在档但被换出活跃副本」与「不存在」分开报；
+   *   **不放宽守门**（该拒照拒），只是拒绝的理由要说对。
+   * 缺省 = 宿主没有回库的通路（stdio 等）⇒ 不挂这个键 ⇒ 守门行为逐字不变。
+   * 组合根的权威实现 = service/boot.ts 的 `resolveCharacter`（与派单 cwd 同一把尺子）。
+   */
+  readonly findCharacterRecord?: (characterId: string) => CharacterView | undefined;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
   /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */

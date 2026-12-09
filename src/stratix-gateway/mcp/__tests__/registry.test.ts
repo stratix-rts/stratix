@@ -5,9 +5,15 @@
  * 禁止事项：不引入真实 core 依赖 —— 本用例只关心注册表这一层。
  */
 
+import { createStore } from '../../../core/store';
+import { createCoreMcpHost } from '../context';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
+import { fail, MCP_ERROR_CATALOG, McpToolError } from '../envelope';
 import { buildToolRegistry, createToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
+import { chatSendTool } from '../tools/chat';
+import { characterNotInActiveInstanceError } from '../tools/common';
+import { taskAssignTool } from '../tools/task';
 import type { McpHost, ToolSpec } from '../types';
 
 function stubTool(name: string): ToolSpec {
@@ -182,5 +188,89 @@ describe('MCP 工具注册表', () => {
     const registry = buildToolRegistry([stubTool('stratix_task_status')]);
     expect(registry.getTool('stratix_task_status')?.name).toBe('stratix_task_status');
     expect(registry.getTool('stratix_task_assign')).toBeUndefined();
+  });
+});
+
+/**
+ * 宿主端口 findCharacterRecord（mission_1796650494948_11 R2）：按 id 查在档角色
+ * （store 里没有 ⇒ characters 表）。角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
+ */
+describe('createCoreMcpHost：resolveCharacter → findCharacterRecord（mission_1796650494948_11 R2）', () => {
+  const record = createStore({
+    characters: [{ id: 'ch_swp', name: '被换出的人', persona: '', level: 1, experience: 0, agentKind: 'kimi' }],
+  }).getState().characters[0];
+
+  it('给了 resolveCharacter ⇒ host.findCharacterRecord 存在且按 id 返回在档角色', () => {
+    const host = createCoreMcpHost({
+      dispatch: () => undefined,
+      resolveCharacter: (characterId) => (characterId === 'ch_swp' ? record : undefined),
+    });
+    expect(host.findCharacterRecord).toBeDefined();
+    expect(host.findCharacterRecord?.('ch_swp')).toBe(record);
+    expect(host.findCharacterRecord?.('ch_ghost')).toBeUndefined();
+  });
+
+  it('没给 ⇒ 这个键不存在（守门行为逐字不变的依据）', () => {
+    const host = createCoreMcpHost({ dispatch: () => undefined });
+    expect('findCharacterRecord' in host).toBe(false);
+    expect(host.findCharacterRecord).toBeUndefined();
+  });
+});
+
+/**
+ * 专用码 `character_not_in_active_instance` 已登记错误码目录（mission_1796650494948_11 · R2 抛出、R3 task_1796762516479_22 登记）。
+ * 附录 A 的代码侧镜像 MCP_ERROR_CATALOG 在 src/stratix-gateway/mcp/envelope.ts（穷举目录）：
+ * `McpErrorCode` 联合与目录同 PR 加上这一支 ⇒ 不带文案的 fail(code) 也取得到默认值，不会崩成 -32603。
+ */
+describe('错误码 character_not_in_active_instance · 目录登记（mission_1796650494948_11 R3）', () => {
+  const HINT = '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试';
+
+  it('目录里有这一枚码，紧跟 unknown_character；目录项的 retryable / hint 与附录 A 逐字一致', () => {
+    const codes = Object.keys(MCP_ERROR_CATALOG);
+    expect(codes).toContain('character_not_in_active_instance');
+    expect(codes.indexOf('character_not_in_active_instance')).toBe(codes.indexOf('unknown_character') + 1);
+    expect(MCP_ERROR_CATALOG.character_not_in_active_instance).toEqual({
+      message: '该角色在档，但不在当前活跃副本的世界态里',
+      retryable: false,
+      hint: HINT,
+    });
+  });
+
+  it('不带文案的 fail(code) 得到完整四元组（取目录默认值，不崩成 -32603）', () => {
+    const envelope = fail('character_not_in_active_instance');
+    expect(envelope).toEqual({
+      ok: false,
+      error: {
+        code: 'character_not_in_active_instance',
+        message: '该角色在档，但不在当前活跃副本的世界态里',
+        retryable: false,
+        hint: HINT,
+      },
+    });
+    // 目录默认值不带 details ⇒ 恰好四个键（没有 details 这个键）。
+    expect(Object.keys(envelope.error).sort()).toEqual(['code', 'hint', 'message', 'retryable']);
+  });
+
+  it('守门抛出的是 McpToolError 本体（不再是子类）：信封 = 四元组 + details，两件工具都如实声明了这一枚码', () => {
+    const error = characterNotInActiveInstanceError('ch_swp', 'wsp_uc_swapped', null);
+    expect(error).toBeInstanceOf(McpToolError);
+    expect(Object.getPrototypeOf(error)).toBe(McpToolError.prototype);
+    expect(error.retryable).toBe(false);
+    expect(error.toEnvelope()).toEqual({
+      ok: false,
+      error: {
+        code: 'character_not_in_active_instance',
+        message:
+          '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：大厅；角色归属：wsp_uc_swapped）'
+          + '—— 世界态跟着界面进入的副本走，有客户端切走了副本',
+        retryable: false,
+        hint: HINT,
+        details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: null },
+      },
+    });
+
+    // 两件走角色守门的工具都如实声明了这一枚码。
+    expect(taskAssignTool.errors).toContain('character_not_in_active_instance');
+    expect(chatSendTool.errors).toContain('character_not_in_active_instance');
   });
 });

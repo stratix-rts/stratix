@@ -1,7 +1,7 @@
 /**
  * 文件职责：返回信封与错误码 —— docs/MCP-SPEC.md 附录 A 的**唯一实现处**。
  * 输入：工具 handler 的返回值（数据载荷）或一次失败（错误码 + 可选覆盖文案）。
- * 输出：统一信封（成功 ok=true / 失败 ok=false + error 四元组）与 MCP 工具结果（isError 标注）。
+ * 输出：统一信封（成功 ok=true / 失败 ok=false + error 四元组 + 可选 details）与 MCP 工具结果（isError 标注）。
  * 禁止事项：
  *   1. 新增附录 A 总表以外的错误码 —— 新码须先改规范（§5.4 维护责任：实现与规范同 PR）；
  *   2. 在这里塞业务判断 —— 本文件只管信封形状与错误码元数据（message / retryable / hint）；
@@ -11,7 +11,10 @@
 
 import type { McpErrorCode, ToolCallResult } from './types';
 
-/** 失败信封里的错误四元组（附录 A）。 */
+/**
+ * 失败信封里的错误：四元组（附录 A）+ 可选 `details`。
+ * 没给 details 时信封里**没有这个键**（不多出 `details: undefined`）—— 没带它的码，信封逐字节不变。
+ */
 export interface McpErrorPayload {
   /** 机器可读错误码（附录 A 总表）。 */
   readonly code: McpErrorCode;
@@ -21,6 +24,11 @@ export interface McpErrorPayload {
   readonly retryable: boolean;
   /** 面向模型的下一步（该调什么 / 改什么 / 等什么）。 */
   readonly hint: string;
+  /**
+   * 结构化补充（信封的一等字段，v1.22 起）：仅有需要的服务码才带（首个：character_not_in_active_instance）。
+   * 放机器要读的事实（哪个角色、哪两个副本对不上）；message 仍是面向人的一句话。
+   */
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 export interface McpSuccessEnvelope<T = unknown> {
@@ -49,6 +57,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '未找到该角色的档案',
     retryable: false,
     hint: '用 stratix_registry 查可用的角色 id',
+  },
+  character_not_in_active_instance: {
+    message: '该角色在档，但不在当前活跃副本的世界态里',
+    retryable: false,
+    hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
   },
   character_unbound: {
     message: '该角色未绑定 CLI agent',
@@ -139,13 +152,19 @@ export function ok<T>(data: T): McpSuccessEnvelope<T> {
 
 /**
  * 失败信封。message / hint / retryable 可覆盖默认值（覆盖时必须仍取自附录 A 的语义）。
+ * `details`（可选）：结构化补充，原样放进 error —— 不给（或给了 undefined）⇒ 信封里没有这个键。
  */
 export function fail(
   code: McpErrorCode,
   message?: string,
-  overrides?: { readonly retryable?: boolean; readonly hint?: string }
+  overrides?: {
+    readonly retryable?: boolean;
+    readonly hint?: string;
+    readonly details?: Readonly<Record<string, unknown>>;
+  }
 ): McpFailureEnvelope {
   const base = MCP_ERROR_CATALOG[code];
+  const details = overrides?.details;
   return {
     ok: false,
     error: {
@@ -153,6 +172,7 @@ export function fail(
       message: message ?? base.message,
       retryable: overrides?.retryable ?? base.retryable,
       hint: overrides?.hint ?? base.hint,
+      ...(details === undefined ? {} : { details }),
     },
   };
 }
@@ -165,11 +185,17 @@ export class McpToolError extends Error {
   readonly code: McpErrorCode;
   readonly retryable: boolean;
   readonly hint: string;
+  /** 结构化补充（可选）：没给 = undefined，转信封时不出这个键。 */
+  readonly details: Readonly<Record<string, unknown>> | undefined;
 
   constructor(
     code: McpErrorCode,
     message?: string,
-    overrides?: { readonly retryable?: boolean; readonly hint?: string }
+    overrides?: {
+      readonly retryable?: boolean;
+      readonly hint?: string;
+      readonly details?: Readonly<Record<string, unknown>>;
+    }
   ) {
     const base = MCP_ERROR_CATALOG[code];
     super(message ?? base.message);
@@ -177,11 +203,16 @@ export class McpToolError extends Error {
     this.code = code;
     this.retryable = overrides?.retryable ?? base.retryable;
     this.hint = overrides?.hint ?? base.hint;
+    this.details = overrides?.details;
   }
 
-  /** 转成失败信封。 */
+  /** 转成失败信封（带 details —— 信封的一等字段）。 */
   toEnvelope(): McpFailureEnvelope {
-    return fail(this.code, this.message, { retryable: this.retryable, hint: this.hint });
+    return fail(this.code, this.message, {
+      retryable: this.retryable,
+      hint: this.hint,
+      details: this.details,
+    });
   }
 }
 

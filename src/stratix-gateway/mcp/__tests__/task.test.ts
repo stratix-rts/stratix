@@ -1978,3 +1978,119 @@ describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () =
     stopRuntime();
   });
 });
+
+/**
+ * 「在档但被换出活跃副本」⇒ character_not_in_active_instance（mission_1796650494948_11 R2）。
+ *
+ * 背景：进出副本走 store.replaceEntities **整份替换** —— 有界面客户端进了别的副本之后，
+ * 本副本的角色对只认 state.characters 的守门就是 unknown_character（2026-12-07 事故：
+ * 21:25–21:31 派单连续「未找到角色」，21:38 重启后恢复）。宿主挂了 findCharacterRecord
+ * （store 里没有 ⇒ characters 表）之后，这一档与「不存在」分开报；守门照旧拒绝，不放宽。
+ */
+describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not_in_active_instance（mission_1796650494948_11 R2）', () => {
+  const ACTIVE = 'wsp_uc_active';
+  const OWNER = 'wsp_uc_swapped';
+
+  /** 在档、但被换出当前活跃副本世界态的角色（只在 characters 表那一侧）。 */
+  const swappedRecord = makeStore().getState().characters[0];
+  const swapped = { ...swappedRecord, id: 'ch_swp', name: '被换出的人', instanceId: OWNER };
+
+  function makeGateHost(
+    overrides: Partial<CoreMcpHostOptions>,
+    stateOverrides: Partial<WorldState> = {}
+  ): { host: McpHost; dispatched: unknown[] } {
+    const dispatched: unknown[] = [];
+    // 世界态 = 活跃副本的那一份：名册里一个角色都没有（都被换出了）。
+    const gateStore = makeStore({ characters: [], units: [], ...stateOverrides });
+    const host = createCoreMcpHost({ store: gateStore, dispatch: (command) => dispatched.push(command), ...overrides });
+    return { host, dispatched };
+  }
+
+  /** 走完整分发路径（协议层 → 注册表 → handler），取失败信封本体。 */
+  async function assignFailure(host: McpHost, character: string): Promise<Record<string, unknown>> {
+    const server = createDefaultMcpServer(host);
+    const response = (await server.handlePayload({
+      jsonrpc: '2.0',
+      id: 'uc-r2',
+      method: 'tools/call',
+      params: {
+        name: 'stratix_task_assign',
+        arguments: { character, prompt: '干活', workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'] },
+      },
+    })) as JsonRpcSuccessResponse;
+    const result = response.result as ToolCallResult;
+    expect(result.isError).toBe(true);
+    return (JSON.parse(result.content[0]?.text ?? '{}') as { error: Record<string, unknown> }).error;
+  }
+
+  it('① 宿主挂了 findCharacterRecord、角色在档但不在 state.characters ⇒ character_not_in_active_instance（details 三字段 + message 逐字）', async () => {
+    const { host, dispatched } = makeGateHost(
+      { resolveCharacter: (characterId) => (characterId === 'ch_swp' ? swapped : undefined) },
+      { activeInstanceId: ACTIVE }
+    );
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error).toEqual({
+      code: 'character_not_in_active_instance',
+      message:
+        '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：wsp_uc_active；角色归属：wsp_uc_swapped）'
+        + '—— 世界态跟着界面进入的副本走，有客户端切走了副本',
+      retryable: false,
+      hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
+      details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: 'wsp_uc_active' },
+    });
+    // 守门照旧拒绝：一条命令都没发出去（零副作用）。
+    expect(dispatched).toEqual([]);
+  });
+
+  it('大厅态（活跃副本为 null）：message 写「大厅」，details.active_instance 保持 null', async () => {
+    const { host, dispatched } = makeGateHost(
+      { resolveCharacter: (characterId) => (characterId === 'ch_swp' ? swapped : undefined) },
+      { activeInstanceId: null }
+    );
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error.code).toBe('character_not_in_active_instance');
+    expect(error.message).toBe(
+      '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：大厅；角色归属：wsp_uc_swapped）'
+      + '—— 世界态跟着界面进入的副本走，有客户端切走了副本'
+    );
+    expect(error.details).toEqual({
+      character_id: 'ch_swp',
+      character_instance: 'wsp_uc_swapped',
+      active_instance: null,
+    });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('② 两处都没有（store 与 characters 表都查不到）⇒ 仍是 unknown_character，文案与今天逐字相同（对照）', async () => {
+    const { host, dispatched } = makeGateHost({ resolveCharacter: () => undefined }, { activeInstanceId: ACTIVE });
+
+    const error = await assignFailure(host, 'ch_ghost');
+
+    expect(error).toEqual({
+      code: 'unknown_character',
+      message: '未找到角色「ch_ghost」的档案',
+      retryable: false,
+      hint: '用 stratix_registry 查可用的角色 id',
+    });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('③ 宿主没挂 findCharacterRecord ⇒ 被换出的角色仍回 unknown_character（旧行为逐字不变）', async () => {
+    const { host, dispatched } = makeGateHost({}, { activeInstanceId: ACTIVE });
+    expect('findCharacterRecord' in host).toBe(false);
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error).toEqual({
+      code: 'unknown_character',
+      message: '未找到角色「ch_swp」的档案',
+      retryable: false,
+      hint: '用 stratix_registry 查可用的角色 id',
+    });
+    expect(dispatched).toEqual([]);
+  });
+});

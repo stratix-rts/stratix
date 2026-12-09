@@ -32,6 +32,11 @@
  *   幂等：重复进入 ⇒ 零重复行（复合唯一索引 `(role_id, instance_id)` 兜底）。
  *   默认沙盒**不物化**（历史数据的 catch-all；把沙盒存量归入项目是步 N7 的显式迁移动作）。
  *
+ * ============ 任务装载：在办优先 + 历史公平（@since task_1796769725970_1）============
+ *   旧口径「按名册顺序逐角色取最近窗口、总量截到 MAX_TASKS」⇒ 前几个角色的历史占满名额，
+ *   名册靠后的角色一条任务都装不进世界态（queued 没人执行、历史查不到）。
+ *   现口径：该副本的在办任务全装 → 剩余名额按角色数均分 → 余量按副本内全局最近补，选段见 loadInstanceTasks。
+ *
  * @since v3.3（task_179 / M1-05）。
  */
 
@@ -69,8 +74,9 @@ import { listSessionRecords, type PersistedSessionRecord } from './session-dao';
 import { TASK_HISTORY_LOAD_LIMIT } from './task-record';
 import {
   ensureCharacterTasksTable,
+  loadInFlightTasks,
   loadQueuedTasks,
-  loadRecentTasks,
+  loadRecentTerminalTasks,
   loadRunningTasks,
   upsertTask,
   type PersistedTaskRecord,
@@ -411,7 +417,13 @@ export interface SqliteInstanceDataSourceOptions {
    * 缺省 = 只读库（嵌入式旧口径，行为不变）。
    */
   readonly characters?: InstanceCharactersProvider;
-  /** 每个角色最多读回多少条任务（缺省 = TASK_HISTORY_LOAD_LIMIT = 20，与历史面板同窗口）。 */
+  /**
+   * 历史公平轮里每个角色最多读回多少条终态任务（缺省 = TASK_HISTORY_LOAD_LIMIT = 20，与历史面板同窗口）。
+   *
+   * @since task_1796769725970_1 起它是**公平轮的每角色上限**，不再是每角色的硬上限：
+   *   在办任务先装（不占这个窗口）、余量补齐按副本内全局最近补终态任务
+   *   ⇒ 单个角色最终可能多于这个数（总量仍 ≤ MAX_TASKS）。
+   */
   readonly taskWindow?: number;
   /**
    * 副本项目根解析口（**步 N6 物化要用**：roster 在副本根的 `.stratix/roster`）。
@@ -435,6 +447,100 @@ export interface SqliteInstanceDataSourceOptions {
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
   readonly logger?: (line: string) => void;
+}
+
+/**
+ * 副本任务装载的选段（@since task_1796769725970_1）：**在办优先 + 历史公平 + 余量补齐**。
+ *
+ * why 改（真机事故 2026-12-09，专用实例 master d19c3a44）：旧口径「按名册顺序逐角色取最近
+ *   taskWindow 条、总量一到 MAX_TASKS 就停」⇒ 名册前几个角色的历史把名额占满，第 8 位起全是
+ *   0 条 ⇒ 靠后角色的 queued 任务装不进世界态（requeueOnBoot 扫不到、永远没人执行），
+ *   历史任务对 stratix_task_status / HUD 不可见。
+ *
+ * 顺序：
+ *   ① **在办优先**：该副本**名册内角色**的全部在办任务（queued / running / awaiting_approval）
+ *      先装 —— 任何一个角色、不管名册排第几、也不管它在该角色的历史里排第几；上限 MAX_TASKS；
+ *   ② **历史公平**：剩余名额 = MAX_TASKS − 在办数；每角色窗口 =
+ *      min(taskWindow, max(1, floor(剩余名额 ÷ 角色数)))，按名册顺序各取这么多条最近的终态任务；
+ *   ③ **余量补齐**：还有空位 ⇒ 按名册内「全局最近」补终态任务，直到 MAX_TASKS 或没有更多；
+ *   ④ 最终按 created_at 升序（同刻按 id 字典序），总量不超过 MAX_TASKS。
+ * 在办任务永远不被历史挤掉；终态与在办两轮的状态词表互斥 ⇒ 不会重复装同一条。
+ * **只装名册内角色的任务**（①②③ 都带名册）：世界里没有的角色，它的任务不进世界态 ——
+ *   与旧口径「逐角色读 ⇒ 没有角色档案时任务不进内存」是同一条不变量（task_243 的用例钉着它）。
+ *
+ * 纯读：只经 DAO 的读口取行，不写库、不造数据（读不到就是读不到）。
+ * why 单独成函数：四步的分支（在办为空 / 窗口取下限 1 / 有无余量）要能脱离进程单独测。
+ */
+function loadInstanceTasks(
+  db: SqliteDatabaseLike,
+  params: {
+    readonly instanceId: ProjectInstanceId;
+    /** 名册顺序（store 运行真相先占位 + 库行补缺）。 */
+    readonly characters: readonly CharacterView[];
+    /** 公平轮的每角色上限（缺省 TASK_HISTORY_LOAD_LIMIT）。 */
+    readonly taskWindow: number;
+  }
+): PersistedTaskRecord[] {
+  // 只装名册内角色的任务；名册为空 ⇒ 世界里没有角色 ⇒ 一条不装（整批读必须显式短路，
+  //   否则会灌进一批 characterId 悬空的任务 —— 旧口径逐角色读天然不会）。
+  const characterIds = params.characters.map((character) => character.id);
+  if (characterIds.length === 0) return [];
+
+  const loaded: PersistedTaskRecord[] = [];
+  const loadedIds = new Set<string>();
+  /** 装到 MAX_TASKS 为止；已装的（按 id）跳过。 */
+  const take = (records: readonly PersistedTaskRecord[]): void => {
+    for (const record of records) {
+      if (loaded.length >= MAX_TASKS) return;
+      if (loadedIds.has(record.id)) continue;
+      loadedIds.add(record.id);
+      loaded.push(record);
+    }
+  };
+
+  // ① 在办优先：名册内任何一个角色、不管名册排第几。
+  take(
+    loadInFlightTasks(db, {
+      instanceId: params.instanceId,
+      limit: MAX_TASKS,
+      characterIds,
+    })
+  );
+
+  // ② 历史公平：剩余名额按角色数均分（下限 1 —— 名额再紧也不让任何角色空手）；
+  //    某角色用不满的份额不转给后面的角色，留给 ③ 按全局最近补（先到先占会回到旧事故）。
+  const fairWindow = Math.min(
+    params.taskWindow,
+    Math.max(1, Math.floor((MAX_TASKS - loaded.length) / characterIds.length))
+  );
+  for (const character of params.characters) {
+    if (loaded.length >= MAX_TASKS) break;
+    take(
+      loadRecentTerminalTasks(db, {
+        instanceId: params.instanceId,
+        characterIds: [character.id],
+        limit: fairWindow,
+        excludeIds: [...loadedIds],
+      })
+    );
+  }
+
+  // ③ 余量补齐：名册内全局最近的终态任务（剔除已装的）；读口够数时恒回满额 ⇒ 一次调用到位。
+  if (loaded.length < MAX_TASKS) {
+    take(
+      loadRecentTerminalTasks(db, {
+        instanceId: params.instanceId,
+        limit: MAX_TASKS - loaded.length,
+        excludeIds: [...loadedIds],
+        characterIds,
+      })
+    );
+  }
+
+  // ④ 最终顺序：created_at 升序，同刻按 id 字典序。
+  return loaded.sort((left, right) =>
+    left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+  );
 }
 
 /**
@@ -517,16 +623,9 @@ export function createSqliteInstanceDataSource(
       instanceId,
     }).map(toSessionRecord);
 
-    // 任务按角色读（character_tasks 表以 character_id 分片）—— 逐角色取最近窗口，
-    // 再按总量截到 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
-    const tasks: CharacterTask[] = [];
-    for (const character of characters) {
-      for (const record of loadRecentTasks(db, character.id, taskWindow, { instanceId })) {
-        if (tasks.length >= MAX_TASKS) break;
-        tasks.push(toCharacterTask(record));
-      }
-      if (tasks.length >= MAX_TASKS) break;
-    }
+    // 任务装载：**在办优先 + 历史公平**（task_1796769725970_1，选段逻辑见 loadInstanceTasks）。
+    //   总量不超过 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
+    const tasks = loadInstanceTasks(db, { instanceId, characters, taskWindow }).map(toCharacterTask);
 
     const missions: readonly MissionView[] = options.missions?.(instanceId) ?? [];
 

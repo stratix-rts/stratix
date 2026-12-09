@@ -28,7 +28,7 @@ import { countCodePoints, requireString, truncateText } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
 
-import { guardCharacter } from './common';
+import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
 
 /** 发言内容的码点上限（schema 同值）。 */
 const MAX_MESSAGE_LEN = 8000;
@@ -60,7 +60,9 @@ export const chatSendTool: ToolSpec = {
     '边界：本工具**同步等一轮**（受服务端单轮超时约束），返回该轮回复文本（超过 2000 码点截断并标 reply_truncated）。',
     '同一角色同时只允许一轮在跑；已有轮次在跑时返回 chat_busy，**不静默丢弃**。',
     '对话历史不随本工具返回（历史在 UI 抽屉与落库表里）；MCP 侧目前没有读对话历史的工具，别去找不存在的名字。',
-    '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
+    '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
+    '让界面切回该角色所在的副本，不要换 id 重试。',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试）/',
     'chat_busy（可重试）/ invalid_arguments / internal_error（不可用时 retryable:false）。',
   ].join('\n'),
   inputSchema: {
@@ -79,6 +81,7 @@ export const chatSendTool: ToolSpec = {
   },
   errors: [
     'unknown_character',
+    CHARACTER_NOT_IN_ACTIVE_INSTANCE,
     'character_unbound',
     'agent_not_installed',
     'character_offline',
@@ -119,7 +122,9 @@ export const chatSendTool: ToolSpec = {
     }
 
     // ── 角色守门（与派单同一份口径：在档 / 绑了 agent / CLI 已检出 / 不离线）──
-    const character = guardCharacter(host.getWorldState(), characterId, 'chat');
+    //    findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
+    //    「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
+    const character = guardCharacter(host.getWorldState(), characterId, 'chat', host.findCharacterRecord);
 
     // ── 委托给持有 chat-service 的那一侧跑这一轮 ──
     const outcome = await sendChatRound(character.id, messageRaw);

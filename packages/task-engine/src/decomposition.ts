@@ -67,8 +67,13 @@ export interface MissionDecompositionSpec {
   readonly key: string;
   /** trim 后非空。 */
   readonly title: string;
-  /** 合法空列表仍表示待指派草稿。 */
-  readonly unitIds: readonly string[];
+  /**
+   * 子任务的单位名单。**键不出现（undefined）= 继承父任务的单位**，显式空列表仍表示待指派草稿
+   * （@since task_1796772010500_5）。继承与对账发生在调用方（core 的 decomposeMission 认得战场上的单位，
+   * 包不认识）：它在对账后把确定的名单填进来；本包的归一（validateMissionDecomposition）把缺省
+   * 当空列表处理，相位判据仍是 createMission 那一条（名单非空 = pending，空 = draft）。
+   */
+  readonly unitIds?: readonly string[];
   /** 完整合同：四段 trim 后都非空。 */
   readonly brief: MissionBrief;
   /** 只能引用本次拆解内的其他 key；无环、无自依赖、无重复。 */
@@ -118,7 +123,8 @@ export interface ParentMissionCompletionDecision {
  *
  * 规则：
  * - 子任务数量必须在 `[MIN_DECOMPOSITION_CHILDREN, MAX_DECOMPOSITION_CHILDREN]`（2..6）。
- * - 每个子任务需要稳定唯一 key、非空 title、完整四段 brief；`unitIds` 允许为空（待指派草稿）。
+ * - 每个子任务需要稳定唯一 key、非空 title、完整四段 brief；`unitIds` 允许为空（待指派草稿），
+ *   缺省（undefined）按空列表归一 —— 「缺省 = 继承父任务单位」由调用方在对账后填入（core 侧）。
  * - `dependsOnKeys` 只能引用本次拆解内的其他 key，禁止自依赖、重复依赖、未知依赖与环。
  * - 所有非法输入一次性聚合成结构化 issues 返回，不悄悄丢弃。
  * - 归一化保留输入顺序；key/title/brief 段落 trim，unitIds 去重去空并截断到既有上限。

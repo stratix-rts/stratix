@@ -395,6 +395,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+    // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
+    resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
@@ -405,6 +407,8 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     defaultDriver: DEFAULT_TASK_DRIVER,
+    // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
+    resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });

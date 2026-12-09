@@ -22,7 +22,7 @@ import type { TaskStopOutcome } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
-import type { HudCommand } from '../../core/types';
+import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
@@ -36,6 +36,11 @@ export interface CoreMcpHostOptions {
   /** 任务全文输出读取口；缺省 = SQLite 的 character_tasks 表。 */
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
   readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null> | PersistedTaskRecord | null;
+  /**
+   * 按 id 查在档角色（store 里没有 ⇒ characters 表），接到 `host.findCharacterRecord`
+   * （@since mission_1796650494948_11 R2）。缺省 = 不挂这个键（角色守门的行为逐字不变）。
+   */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
   readonly drivers?: TaskDriverService;
@@ -180,6 +185,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(taskResults ? { taskResults } : {}),
     ...(options.drivers ? { drivers: options.drivers } : {}),
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
+    // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。
+    ...(options.resolveCharacter ? { findCharacterRecord: options.resolveCharacter } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。

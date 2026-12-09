@@ -1690,6 +1690,12 @@ export type TaskStopOutcome =
 /** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
 export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
 
+/**
+ * 开机重新入队（`requeueOnBoot`，@since task_1796767995938_7）的日志行最多列多少个任务 id
+ * （其余只报总数 —— 日志行要有界，任务可以上百条）。
+ */
+const REQUEUE_ON_BOOT_LOG_MAX_IDS = 20;
+
 export interface TaskService {
   /** 为 TeamPlan 的真实 CharacterTask 准备并保留同一隔离租约；不迁移相位、不启动普通 implementer。 */
   prepareEvaluationWorkspace(taskId: string): Promise<TaskWorkspaceLease>;
@@ -1707,6 +1713,37 @@ export interface TaskService {
    * 返回 stop；重复 start 是 no-op。
    */
   start(): () => void;
+  /**
+   * **开机把合法 queued 任务重新交给任务泵**（@since task_1796767995938_7）—— 等价于重放 task.queued。
+   *
+   * why 需要：`start()` 只做订阅与挂单水合，**不扫 store 里已有的 queued 任务**；内存队列是闭包里的
+   *   `queues`，随进程消失。服务重启后库里 / 世界态里仍是 queued 的任务再也没有 task.queued 事件
+   *   ⇒ 没有任何执行环认领 ⇒ 永久停在 queued（与 task_243 修掉的「running 行永远 running」
+   *   同族，只是相位不同）。
+   *
+   * 口径（先看，再问：只交还，不放宽状态机）：
+   *   - 只取 `status === 'queued'`；跳过幂等键以 TEAM_PLAN_EVALUATION_TASK_PREFIX 起头的评估任务
+   *     （与总线 `case 'task.queued'` 同一例外 —— 评估是另一条车道）；
+   *   - 按 createdAt 升序、同刻按 id 字典序；逐条走**既有** enqueue（不另写一套入队）；
+   *   - **幂等**：该角色内存队列里已有同一 id 的不再入 ⇒ 重复调用返回空数组、不重复执行；
+   *   - `tasks` 缺省（老快照 / 裁剪态）⇒ 空数组；
+   *   - 纯内存、零 IO：只读 WorldState、只动内存队列；不改相位（queued → running 走既有 startTask）、
+   *     不落库；出队守门照旧由 pump 裁决 ⇒ 角色不在档 / agent 未检出的任务直达 failed（带原因，
+   *     不假装成功）；
+   *   - 必须在 `start()` **之后**调（先订阅总线，相位事件才有落库 / 回流）；
+   *   - 日志经 deps.logger 打**一行**（0 条不打；id 超过 20 个只列前 20 个再加「等 N 条」），
+   *     只出现任务 id，不出现提示词。
+   *
+   * 宿主接线（@since 同上）：
+   *   - service 拓扑（`StratixService`）：`taskService.start()` 之后紧接着调一次；进副本装载
+   *     （世界态恢复）后由 `project.changed` 再调一次（方法幂等）—— service 开机是**大厅态**，
+   *     任务不进内存态，库里的 queued 行要到 `project.enter` 才被装载进 store；
+   *   - Electron 拓扑（`src/app/main/main-entry.ts`）**本单未接**：渲染侧留在 store 里的 queued 任务
+   *     仍停在 queued（已知限制，不在本单写范围内）。
+   *
+   * @returns 本次调用重新入队的任务 id（按入队次序）。
+   */
+  requeueOnBoot(): { readonly requeuedTaskIds: readonly string[] };
   /**
    * 某角色是否有一轮任务在跑（观察口：测试 / 调试）。
    *
@@ -2842,6 +2879,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       });
   };
 
+  /**
+   * 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）。
+   * 口径与宿主接线见接口 JSDoc：只交还、不改相位、幂等、纯内存零 IO。
+   */
+  const requeueOnBoot = (): { readonly requeuedTaskIds: readonly string[] } => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return { requeuedTaskIds: [] };
+    const queued = tasks
+      .filter((task) => task.status === 'queued')
+      .filter((task) => !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX))
+      .sort((left, right) =>
+        left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+      );
+    const requeuedTaskIds: string[] = [];
+    for (const task of queued) {
+      // 幂等：已在本进程内存队列里（排队中）的不再入 —— 重复调用不重复执行。
+      if (queues.get(task.characterId)?.some((item) => item.id === task.id)) continue;
+      requeuedTaskIds.push(task.id);
+      enqueue(task);
+    }
+    if (requeuedTaskIds.length > 0) {
+      const listed = requeuedTaskIds.slice(0, REQUEUE_ON_BOOT_LOG_MAX_IDS).join(', ');
+      logger(
+        `[task-service] 开机重新入队 ${requeuedTaskIds.length} 条排队任务：${listed}` +
+          (requeuedTaskIds.length > REQUEUE_ON_BOOT_LOG_MAX_IDS
+            ? ` 等 ${requeuedTaskIds.length} 条`
+            : '')
+      );
+    }
+    return { requeuedTaskIds };
+  };
+
   const trackActiveRun = (task: CharacterTask): ActiveTaskRun => {
     let finish = (): void => { /* 构造时替换 */ };
     const done = new Promise<void>((resolve) => { finish = resolve; });
@@ -3535,6 +3604,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
     stopTask,
+
+    // 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）：幂等、纯内存、零 IO。
+    requeueOnBoot,
 
     // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
     rateLimitSnapshot,

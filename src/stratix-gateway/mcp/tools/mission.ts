@@ -462,10 +462,10 @@ export const missionDecomposeTool: ToolSpec = {
     '把一条既有编组任务（mission）一次拆解成 2–6 个带完整 brief 与依赖关系（DAG）的子任务 —— 父子树一次原子落库，不产生半棵树。',
     '何时用：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。',
     '何时不用：任务还没建 —— 用 stratix_mission_create；只想看已有子任务与聚合进度 —— 用 stratix_mission_status（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 stratix_mission_create 即可，不必拆。',
-    '边界：mission_id 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；children 2–6 条，每条 key（≤64 码点、本次拆解内唯一）/ title（≤200 码点）/ brief 四段（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）必填，units / priority（P0–P3，缺省继承父任务）/ instance_id（缺省继承父任务）/ depends_on_keys（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。',
+    '边界：mission_id 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；children 2–6 条，每条 key（≤64 码点、本次拆解内唯一）/ title（≤200 码点）/ brief 四段（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）必填，units（不传 = 继承父任务的单位；传 [] = 待指派草稿）/ priority（P0–P3，缺省继承父任务）/ instance_id（缺省继承父任务）/ depends_on_keys（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。',
     '需求门：children[i].gate 把子任务登记成需求门（requirement-clarify 需求澄清 / requirement-match 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动关单，也不能用 stratix_mission_complete 人工关单。本进程没有需求门账本（stdio 等宿主）时带 gate 的拆解在派发前被拒。',
-    '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务落在 draft（无 units）或 pending（带 units），**不擅自 confirm**，分别用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
-    '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
+    '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务**没传 units ⇒ 继承父任务的 units 并落 pending**（与 priority / instance_id 的缺省继承同一口径；父任务自己没有单位时仍是 draft），显式 units: [] ⇒ 待指派草稿（draft），留给确实想先拆后点的调用方；**不擅自 confirm**，用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
+    '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）；已拆解的父任务不再出现在 stratix_mission_ready 的就绪队列里（活已分给子任务，它只做聚合验收）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
     '错误：mission_not_found（父任务不存在）/ mission_terminal（父任务已收尾）/ illegal_transition（父任务已拆解过，或 core 拒绝了这次拆解）/',
     'mission_capacity_exceeded（子任务归属副本的编组任务数已满，可重试）/ invalid_arguments（children 数量、key / title / brief / depends_on_keys / gate 的形状长度或取值非法，或依赖 DAG 不合法）/ internal_error（命令没人接管，未落地；或有子任务要挂需求门而本进程没有需求门账本）。',
   ].join('\n'),
@@ -500,7 +500,7 @@ export const missionDecomposeTool: ToolSpec = {
               items: { type: 'string' },
               maxItems: MAX_SELECTION_SIZE,
               description:
-                '指派的战场单位 id 列表（可选，上限 256）。缺省 = 待指派草稿；非空名单的子任务落在 pending 待确认。不存在的单位 id 由 core 按既有口径静默剔除。',
+                '指派的战场单位 id 列表（可选，上限 256）。不传 = 继承父任务的 units，子任务落在 pending 待确认；传 [] = 待指派草稿（draft）。不存在的单位 id 由 core 按既有口径静默剔除并在 dropped_units 里报数。',
             },
             priority: {
               type: 'string',
@@ -751,10 +751,11 @@ export const missionDecomposeTool: ToolSpec = {
       child.depends_on.map((to) => ({ from: child.mission_id, to }))
     );
     // 请求名单 − core 实际采纳名单（core 对账剔除了不存在的单位 id），与 create 的 dropped 同口径。
-    const droppedUnits = children.reduce(
-      (sum, child, index) => sum + Math.max(0, countUnique(child.requestedUnits) - resolved[index].child.unitIds.length),
-      0
-    );
+    // 没传 units 的子任务按继承来源（拆解前父任务的名单）对账 —— core 的 dropped 也是按这份名单算的。
+    const droppedUnits = children.reduce((sum, child, index) => {
+      const requested = child.requestedUnits ?? parent.unitIds;
+      return sum + Math.max(0, countUnique(requested) - resolved[index].child.unitIds.length);
+    }, 0);
 
     return toToolResult({
       ok: true,
@@ -1602,7 +1603,10 @@ function readDependsOn(args: Readonly<Record<string, unknown>>): string[] | unde
  */
 interface DecomposeChildInput {
   readonly spec: MissionDecompositionSpec;
-  readonly requestedUnits: readonly string[];
+  /**
+   * 调用方请求的原始单位名单（算 dropped_units 用）；**没传 units 时为 undefined**（= 继承父任务 units）。
+   */
+  readonly requestedUnits: readonly string[] | undefined;
   /** 把这条子任务登记成需求门（mission_1796617749310_16 R2）；缺省 = 不挂门。 */
   readonly gate?: RequirementGateKind;
 }
@@ -1719,8 +1723,9 @@ function readDecomposeChildren(args: Readonly<Record<string, unknown>>): Decompo
         { hint: '把标题写短一点（只写这件事是什么）' }
       );
     }
-    const units = optionalStringArrayAt(entry, 'units', field('units')) ?? [];
-    if (units.length > MAX_SELECTION_SIZE) {
+    // 没传 = undefined（要原样保留到 spec：core 据「unitIds 键不在」继承父任务的单位）；显式 [] 是空数组。
+    const units = optionalStringArrayAt(entry, 'units', field('units'));
+    if (units && units.length > MAX_SELECTION_SIZE) {
       throw new McpToolError(
         'invalid_arguments',
         `${field('units')} 超过 ${MAX_SELECTION_SIZE} 条上限`,
@@ -1759,7 +1764,10 @@ function readDecomposeChildren(args: Readonly<Record<string, unknown>>): Decompo
       spec: {
         key,
         title,
-        unitIds: units,
+        // 没传 units 就不放 unitIds 键 —— core 据「键不在」继承父任务的单位并让子任务落 pending；
+        // 显式 [] 照旧放空数组（待指派草稿 draft）。此前 ?? [] 把「没传」折成空数组，两种意图被搅成同一种
+        //（拆出来的全是 draft，MCP 面又没有给 draft 指派单位的工具 ⇒ 经 MCP 拆完开不了工）。
+        ...(units ? { unitIds: units } : {}),
         brief,
         ...(dependsOnKeys ? { dependsOnKeys } : {}),
         ...(priority ? { priority } : {}),
