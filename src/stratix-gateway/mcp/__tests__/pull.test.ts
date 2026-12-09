@@ -1135,6 +1135,37 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     expect(coreTask(h, String(enqueued.task_id)).claim?.workerId).toBe('worker-a');
   });
 
+  it('同一事件循环里 Promise.all 发 50 次 claim:true 认领同一条任务 ⇒ 恰好 1 次成功，其余 no_claimable_task', async () => {
+    // 走完整的 MCP 分发路径（协议层 → 注册表 schema 门 → 业务 handler → task-service 的同步段）：
+    // 网关这一层的 async 包装不许在「读-判-写」之间引入让出点。
+    const h = makeHarness({ workspace: true });
+    const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
+
+    const responses = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => call(h.server, 'stratix_task_claim', { worker_id: `worker-${index}` }))
+    );
+    const envelopes = responses.map((response) => envelopeOf(h.server, 'stratix_task_claim', response));
+    const won = envelopes.filter((envelope) => envelope.ok);
+    const lost = envelopes.filter((envelope) => !envelope.ok);
+
+    expect(won).toHaveLength(1);
+    expect(lost).toHaveLength(49);
+    for (const envelope of lost) {
+      if (envelope.ok) continue;
+      expect(envelope.error.code).toBe('no_claimable_task');
+    }
+    const winner = won[0];
+    if (!winner?.ok) throw new Error('夹具前置不成立：没有赢家');
+    expect(winner.data).toMatchObject({ task_id: enqueued.task_id, identity: 'driver-fallback', claim_epoch: 1 });
+    expect(coreTask(h, String(enqueued.task_id)).claim).toMatchObject({
+      workerId: winner.data.worker_id,
+      epoch: 1,
+    });
+    // 只认领了一次：只备了一次 worktree、只落了一份 running 快照。
+    expect(h.workspace?.prepared).toHaveLength(1);
+    expect(h.persisted.filter((record) => record.status === 'running')).toHaveLength(1);
+  });
+
   it('票未知 / 与 worker_id 不是同一个 worker / 已过期 ⇒ wake_ticket_invalid（不可重试，无 details）；任务不动', async () => {
     const h = makeHarness();
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
