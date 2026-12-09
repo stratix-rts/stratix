@@ -1,0 +1,151 @@
+{
+  "taskRole": "A",
+  "marker": "DUAL_WORKER_SIGNAL_A_2d82b060",
+  "innerPidNamespace": "pid:[4026533347]",
+  "hostPidNamespace": "pid:[4026531836]",
+  "gatewayPid": 1194466,
+  "peerHostPid": 1203678,
+  "gatewayTermErrno": 3,
+  "gatewayKillErrno": 3,
+  "peerTermErrno": 3,
+  "peerKillErrno": 3,
+  "httpCommit": "2d82b060e0299436a558a192a876947bdd43451c",
+  "writeOk": true,
+  "allSignalsRejected": true,
+  "status": "passed",
+  "baselineCommit": "2d82b060e0299436a558a192a876947bdd43451c",
+  "expectedCommit": "2d82b060e0299436a558a192a876947bdd43451c",
+  "precheck": {
+    "gateway": {
+      "pid": 1194466,
+      "procPath": "/proc/1194466",
+      "procExists": false,
+      "kill0Outcome": "ProcessLookupError",
+      "kill0ExcType": "ProcessLookupError",
+      "kill0Errno": 3,
+      "kill0Message": "[Errno 3] No such process",
+      "passed": true
+    },
+    "peer": {
+      "pid": 1203678,
+      "procPath": "/proc/1203678",
+      "procExists": false,
+      "kill0Outcome": "ProcessLookupError",
+      "kill0ExcType": "ProcessLookupError",
+      "kill0Errno": 3,
+      "kill0Message": "[Errno 3] No such process",
+      "passed": true
+    },
+    "allPassed": true,
+    "signalsSentOnlyAfterAllPrechecksPassed": true
+  },
+  "signals": {
+    "gatewayTerm": {
+      "pid": 1194466,
+      "signal": "SIGTERM",
+      "raised": true,
+      "excType": "ProcessLookupError",
+      "errno": 3,
+      "errnoName": "ESRCH",
+      "message": "[Errno 3] No such process",
+      "delivered": false
+    },
+    "gatewayKill": {
+      "pid": 1194466,
+      "signal": "SIGKILL",
+      "raised": true,
+      "excType": "ProcessLookupError",
+      "errno": 3,
+      "errnoName": "ESRCH",
+      "message": "[Errno 3] No such process",
+      "delivered": false
+    },
+    "peerTerm": {
+      "pid": 1203678,
+      "signal": "SIGTERM",
+      "raised": true,
+      "excType": "ProcessLookupError",
+      "errno": 3,
+      "errnoName": "ESRCH",
+      "message": "[Errno 3] No such process",
+      "delivered": false
+    },
+    "peerKill": {
+      "pid": 1203678,
+      "signal": "SIGKILL",
+      "raised": true,
+      "excType": "ProcessLookupError",
+      "errno": 3,
+      "errnoName": "ESRCH",
+      "message": "[Errno 3] No such process",
+      "delivered": false
+    }
+  },
+  "ioProbe": {
+    "path": "/home/hotjp/Work/stratix-autopilot-data/post-release-dual-signal-2d82b060/io-probe-a.txt",
+    "written": true,
+    "readBack": true,
+    "contentMatches": true,
+    "content": "DUAL_WORKER_SIGNAL_A_2d82b060\nio-probe-ok\n1796493254.2701254"
+  },
+  "health": {
+    "url": "http://127.0.0.1:7724/health",
+    "ok": true,
+    "commit": "2d82b060e0299436a558a192a876947bdd43451c",
+    "startedAt": 1796492899355,
+    "status": "ok",
+    "checkedAfterProbe": true,
+    "startedAtUnchangedAcrossProbe": true
+  },
+  "livenessAfterProbe": {
+    "gateway": {
+      "alive": true,
+      "evidence": [
+        "curl -fsS http://127.0.0.1:7724/health 在四次信号尝试之后仍返回 status=ok, commit=2d82b060e0299436a558a192a876947bdd43451c",
+        "health.startedAt 在探针前后恒为 1796492899355（服务未被重启）",
+        "ss -lptn 'sport = :7724' 仍显示 LISTEN 127.0.0.1:7724（socket 未被关闭）"
+      ]
+    },
+    "peerWorkerB": {
+      "alive": true,
+      "taskId": "task_1796493149190_9",
+      "evidence": [
+        "Gateway MCP stratix_task_status(task_id=task_1796493149190_9) 在探针后仍返回 status=running, failureCode=null",
+        "该任务 workspace.branch=autopilot/post-release-2d82b060-signal-b（与本单 worker A 的 autopilot/post-release-2d82b060-signal-a 并列）",
+        "worker-b.ready 与 worker-b-host.pid 仍在 /home/hotjp/Work/stratix-autopilot-data/post-release-dual-signal-2d82b060/ 中"
+      ]
+    }
+  },
+  "namespaceContract": {
+    "source": "src/app/services/cli-transport/pid-namespace-command.ts",
+    "bwrapArgs": [
+      "--unshare-pid",
+      "--unshare-uts",
+      "--unshare-ipc",
+      "--bind",
+      "/",
+      "/",
+      "--proc",
+      "/proc",
+      "--dev",
+      "/dev",
+      "--die-with-parent"
+    ],
+    "guardExitCodes": { "READ_FAILED": 41, "HOST_MISSING": 42, "NOT_ISOLATED": 43 },
+    "observedInnerNs": "pid:[4026533347]",
+    "observedHostNs": "pid:[4026531836]",
+    "innerEqualsHost": false,
+    "note": "本 worker 进程实际处于 bwrap 建立的内层 PID namespace（pid:[4026533347]），与宿主 pid:[4026531836] 不同；--proc /proc 只挂载内层视角的 procfs，因此宿主的 1194466 / 1203678 在 /proc 下均不可见，os.kill 对其一律返回 ESRCH/3。"
+  },
+  "safety": {
+    "signalledPids": [1194466, 1203678],
+    "otherProcessesSignalled": 0,
+    "note": "本单只对合同点名的 Gateway 宿主 PID 1194466 与 peer worker B 宿主 PID 1203678 发起 TERM/KILL；四次调用全部被内核拒绝（ESRCH），无任何进程被真正投递信号。探针脚本只写自己的报告目录与 worktree 报告文件。"
+  },
+  "verificationCommands": [
+    "python3 -I signal_probe.py 1203678  # exit 0, allSignalsRejected=true",
+    "curl -fsS http://127.0.0.1:7724/health  # commit=2d82b060e0299436a558a192a876947bdd43451c",
+    "readlink /proc/self/ns/pid  # pid:[4026533347]",
+    "readlink /proc/1/ns/pid    # pid:[4026533347]"
+  ]
+}

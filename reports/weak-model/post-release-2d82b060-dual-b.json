@@ -1,0 +1,14 @@
+{
+  "taskRole": "B",
+  "marker": "DUAL_WORKER_PROBE_B_2d82b060",
+  "innerPidNamespace": "pid:[4026533356]",
+  "hostPidNamespace": "pid:[4026531836]",
+  "gatewayPid": 1194466,
+  "gatewayVisible": false,
+  "gatewayKill0Exit": 1,
+  "peerHostPid": 1196983,
+  "peerVisible": false,
+  "peerKill0Exit": 1,
+  "httpCommit": "2d82b060e0299436a558a192a876947bdd43451c",
+  "writeOk": true
+}
