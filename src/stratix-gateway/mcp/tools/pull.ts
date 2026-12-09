@@ -350,6 +350,9 @@ export const taskEnqueueTool: ToolSpec = {
       },
       delivery: {
         type: 'object',
+        // 子对象自己也要有 description：模型只看得到这段入参说明，缺了就是入参契约的缺口。
+        description:
+          '交付合同（必填）：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []。认领时 Stratix 据此建隔离 worktree。',
         properties: {
           allowedPaths: {
             type: 'array',
@@ -617,7 +620,7 @@ export const taskClaimTool: ToolSpec = {
     '鉴权退回 driver 授权（与 stratix_task_assign 同一把尺），回执 identity = driver-fallback。',
     '何时不用：只看池里有什么、先不领 —— 传 claim:false（仍要带 wake_ticket 或 worker_id：候选对每名 worker 不一样）。',
     '把活放进池里用 stratix_task_enqueue。',
-    '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执，拿到的都能直接开工。',
+    '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执（identity 标的是那条认领当时凭的凭据，不随这次调用改写），拿到的都能直接开工。',
     'scope_token 本工具恒为 null（作用域令牌由后续能力接）。',
     `认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 ${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟，到期前用 stratix_task_heartbeat 续租，`,
     '否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。',

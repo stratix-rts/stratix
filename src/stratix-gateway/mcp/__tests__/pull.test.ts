@@ -85,9 +85,14 @@ import type {
 // ============================================================================
 
 const DRIVER = DEFAULT_EXTERNAL_TASK_DRIVER;
-/** 夹具时钟起点（真实量级的时间戳）。 */
-const BASE = 1_700_000_000_000;
-/** 失败信封不带 details 时的键（没有 details 这个键）。 */
+/**
+ * 夹具时间基准（真实量级的时间戳）：**每个用例开工时取真实当前时间**（beforeEach 刷新）。
+ * why 不用固定的假时间：core 的 Notice 落库时由 store 按**真实** `Date.now()` 修剪过期项
+ *   （core/store.ts 的 pushNotice，TTL 6 秒）；夹具时钟若停在某个假时间，core 刚发的
+ *   Notice 立刻被判过期删掉 —— 入队回执与「core 拒收的原因」都读 Notice，会全部失真。
+ */
+let BASE = 0;
+/** 失败信封不带 details 时的键（没有 details 这个键；信封的键序不是契约，按字典序比）。 */
 const FOUR_KEYS = ['code', 'hint', 'message', 'retryable'];
 
 interface Clock {
@@ -257,6 +262,7 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
 }
 
 beforeEach(() => {
+  BASE = Date.now();
   secretSeq = 0;
   seedSeq = 0;
 });
@@ -315,6 +321,8 @@ function seedQueued(h: PullHarness, patch: Partial<PullAssignInput> = {}): Chara
     prompt: `# 待领任务 ${++seedSeq}\n\n正文`,
     source: 'pull',
     labels: { kind: 'code' },
+    // core 入队分支过驱动者守门（与 MCP 工具同一道门）：夹具里活跃的 driver 是 DRIVER。
+    driver: DRIVER,
     ...patch,
   });
   if (!task) throw new Error('夹具前置不成立：入队被拒');
@@ -531,13 +539,15 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       risk: 'high',
       priority: 'P1',
       poolHint: ['plan-b'],
-      missionId: null,
       driver: DRIVER,
       pipeline: { stage: 'queued', attempts: 0 },
       workspace: { baseRef: 'origin/dev', delivery },
       timeoutMs: 1_800_000,
       idleTimeoutMs: 180_000,
     });
+    // mission_id: null（与没给同一个意思）⇒ 不落键：与派单式同一口径（runtime 的 launchMissionId
+    // 把 null 归一成 undefined，建单时不写 missionId）；回执的线上形态才是 null。
+    expect(task).not.toHaveProperty('missionId');
     expect(task).not.toHaveProperty('claim');
     // 入队快照照常落库（审计可见）；入队即返回，泵不出队。
     expect(h.persisted.map((record) => [record.id, record.status, record.source])).toEqual([
@@ -667,7 +677,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       expect(error.code).toBe('invalid_arguments');
       expect(error.retryable).toBe(false);
       expect(error.hint).toBeTruthy();
-      expect(Object.keys(error)).toEqual(FOUR_KEYS);
+      expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
   });
@@ -806,7 +816,10 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
     const after = h.store.getState().tasks ?? [];
     expect(after).toHaveLength(MAX_TASKS);
-    expect(after.filter((task) => task.status === 'queued')).toHaveLength(MAX_TASKS - 40);
+    // 在办的一条不少：原有 60 条 queued 全在，外加这次新入队的 1 条 ⇒ 61 条 queued。
+    expect(after.filter((task) => task.status === 'queued' && task.id !== data.task_id)).toHaveLength(MAX_TASKS - 40);
+    expect(after.filter((task) => task.status === 'queued')).toHaveLength(MAX_TASKS - 39);
+    // 终态历史只丢 1 条腾位子（40 → 39），丢的是终态、不是在办。
     expect(after.filter((task) => task.status === 'completed')).toHaveLength(39);
     expect(after.some((task) => task.id === data.task_id)).toBe(true);
   });
@@ -843,17 +856,27 @@ describe('stratix_task_enqueue：命令没人接管 / core 拒收时不谎报成
   });
 
   it('检查与投递之间 driver 被换掉 ⇒ driver_not_active（工具层复查拦下）', async () => {
-    let switched = false;
+    // 工具层先查（放行）→ 命令投出去；core 守门被问到的那一拍 = 「检查与投递之间」：
+    // 此刻别的 driver 把副本接管走。夹具：core 侧守门先把**共享的驱动者表**换成别人，
+    // 再照生产口径问同一张表 ⇒ core 拒收；工具层复查问的也是这张表 ⇒ 拦下，不谎报成「没人接管」。
+    const TAKEOVER = 'someone:else';
+    let drivers: TaskDriverService | undefined;
     const h = makeHarness({
-      coreAuthorize: (instanceId, driver) => (switched ? h0Drivers.authorize(instanceId, driver) : null),
+      coreAuthorize: (instanceId, driver) => {
+        drivers?.claim(instanceId, TAKEOVER);
+        return drivers?.authorize(instanceId, driver) ?? null;
+      },
     });
-    const h0Drivers = h.host.drivers as TaskDriverService;
-    // 工具层先查（放行）→ 投命令前 driver 被换 → core 拒收 → 工具层复查再查一次。
-    switched = true;
+    drivers = h.host.drivers as TaskDriverService;
 
     const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs());
     expect(error.code).toBe('driver_not_active');
+    expect(error.retryable).toBe(false);
+    // 零副作用：core 拒收在前，任务没建；拒收的 warn Notice 留在状态里（审计可见）。
     expect(h.store.getState().tasks ?? []).toEqual([]);
+    expect(h.store.getState().notices?.map((notice) => notice.text)).toContain(
+      `项目「${DEFAULT_INSTANCE_ID}」当前由 driver「${TAKEOVER}」编排；driver「${DRIVER}」不是活跃驱动者，请先显式接管后再派单`
+    );
   });
 });
 
@@ -874,6 +897,9 @@ describe('enqueue 往返落盘（真实 sql.js 库）', () => {
       await db.initialize();
       ensureCharacterTasksTable(db);
       const h = makeHarness({ persistTask: (record) => { upsertTask(db, record); } });
+      // timeout_ms 显式给：不带的行落 NULL，读口会按既有口径归一成缺省值（task-record-dao.ts
+      // 的「读取时 NULL 归一为 DEFAULT_TASK_TIMEOUT_MS」，派单式同一行为）—— 那不是拉取式字段的事，
+      // 这条断言要的是「拉取式字段逐键往返」，所以把这一维钉成确定值。
       const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({
         requires: ['lang:ts'],
         family: 'code',
@@ -881,6 +907,7 @@ describe('enqueue 往返落盘（真实 sql.js 库）', () => {
         risk: 'medium',
         priority: 'P1',
         base_ref: 'origin/dev',
+        timeout_ms: 900_000,
       }));
       const coreSnapshot = coreTask(h, String(data.task_id));
       await db.save();
@@ -1013,9 +1040,41 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     expect(h.persisted.map((record) => record.status)).toEqual(['queued', 'running']);
   });
 
+  it('任务没声明工作区合同（不经 MCP 入队的待领任务）⇒ 没有执行环也能认领：回执 workspace / delivery 为 null，不备 worktree', async () => {
+    // MCP 入队的任务必带 delivery，这条路径只有直接入队（core 任务域）的待领任务走得到。
+    const h = makeHarness();
+    const seeded = seedQueued(h);
+
+    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+
+    expect(data).toEqual({
+      task_id: seeded.id,
+      identity: 'driver-fallback',
+      worker_id: 'worker-a',
+      workspace: null,
+      spec: { text: seeded.prompt, version: 1 },
+      delivery: null,
+      verification_commands: [],
+      scope_token: null,
+      claim_epoch: 1,
+      lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+      poll: { tool: 'stratix_task_status', args: { task_id: seeded.id } },
+      heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: seeded.id } },
+    });
+    expect(coreTask(h, seeded.id)).toMatchObject({
+      status: 'running',
+      claim: { workerId: 'worker-a', epoch: 1, claimedAt: h.time.at(), leaseUntil: h.time.at() + DEFAULT_CLAIM_LEASE_MS },
+    });
+    expect(h.workspace).toBeNull();
+    expect(h.spawns).toEqual([]);
+    // 直接入队同样落 queued 快照（task.enqueued），认领再落一份 running。
+    expect(h.persisted.map((record) => [record.id, record.status])).toEqual([[seeded.id, 'queued'], [seeded.id, 'running']]);
+  });
+
   it('带唤醒票：身份来自票（identity = wake_ticket），不问 driver；票的 secret 不进回执', async () => {
     // 该副本的活跃 driver 是别人 —— 票就是凭据，带票的认领不走 driver 授权。
-    const h = makeHarness({ activeDriver: 'someone:else' });
+    // （挂 worktree 托管器：MCP 入队的任务都声明了交付合同，认领要有执行环才提交。）
+    const h = makeHarness({ activeDriver: 'someone:else', workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ driver: 'someone:else' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(enqueued.task_id)] });
 
@@ -1039,7 +1098,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
   });
 
   it('幂等：同一张票重复认领回的是同一份回执（逐字相同）；同一 worker 已有在办任务时回的也是那一条', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const first = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '第一条' }));
     await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '第二条' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(first.task_id)] });
@@ -1051,9 +1110,10 @@ describe('stratix_task_claim：认领（claim:true）', () => {
     // 票与 worker_id 一起给、是同一个 worker ⇒ 也回同一份。
     expect(await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret, worker_id: 'worker-a' })).toEqual(claimed);
     // 没有票、自报同一个 worker ⇒ 回它在办的那一条，不去领第二条。
+    // 回的是**同一份回执**（与 task-service 的同一 worker 幂等同一语义）：identity 标的是这条认领
+    // 当时凭的凭据（票），不随这次调用的凭据改写 —— 「直接回那条」。
     const sameWorker = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
-    expect(sameWorker.task_id).toBe(first.task_id);
-    expect(sameWorker.identity).toBe('driver-fallback');
+    expect(sameWorker).toEqual(claimed);
 
     // 只认领了一次：epoch 仍是 1，第二条还在池里排队。
     expect(coreTask(h, String(first.task_id)).claim).toMatchObject({ workerId: 'worker-a', epoch: 1 });
@@ -1062,7 +1122,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
   });
 
   it('重复调用被状态机拒绝：同一条任务别的 worker 再来 ⇒ no_claimable_task，持有者不变', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
     await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
 
@@ -1089,7 +1149,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       expect(error.code).toBe('wake_ticket_invalid');
       expect(error.retryable).toBe(false);
       expect(error.hint).toBe(MCP_ERROR_CATALOG.wake_ticket_invalid.hint);
-      expect(Object.keys(error)).toEqual(FOUR_KEYS);
+      expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
     }
 
     h.time.tick(DEFAULT_WAKE_TICKET_TTL_MS + 1);
@@ -1101,9 +1161,14 @@ describe('stratix_task_claim：认领（claim:true）', () => {
   });
 
   it('票面的任务被别的 worker 领走 ⇒ claim_conflict + 票面任务去向 + 下一条候选；worker 显式再认领取到下一条', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const stolen = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '被抢走的那条' }));
-    const next = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ title: '下一条' }));
+    // 「下一条」的写范围与被抢走那条**不相交**：被抢走的那条已在办，写范围撞车的任务按互斥规则
+    // 本来就该被排除 —— 那种情况没有下一条候选（next_candidate: null）是对的，但不是这条用例测的。
+    const next = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({
+      title: '下一条',
+      delivery: { allowedPaths: ['docs/'], forbiddenPaths: [], verificationCommands: ['npm test'] },
+    }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(stolen.task_id)] });
     // 软预留到点，别的 worker 把票面首选领走。
     h.time.tick(WAKE_TICKET_HOLD_MS);
@@ -1129,7 +1194,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
 
   it('票面的任务都领不了且不是被人拿走（依赖未满足）⇒ task_not_claimable + 逐条去向；任务仍在池里', async () => {
     const h = makeHarness();
-    const locked = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'mission-locked' }));
+    // 前置先行：enqueue 的 mission_id 存在性先验要求编组任务已在名册里（不在 ⇒ mission_not_found，不建单）。
     h.store.setState((state) => ({
       ...state,
       missions: [
@@ -1137,6 +1202,7 @@ describe('stratix_task_claim：认领（claim:true）', () => {
         { id: 'mission-locked', title: '等前置', phase: 'running', unitIds: [], createdAt: BASE + 1, dependsOn: ['mission-gate'] },
       ],
     }));
+    const locked = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'mission-locked' }));
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(locked.task_id)] });
 
     const error = await failureOf(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
@@ -1227,7 +1293,7 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
   });
 
   it('有排队任务但全被排除（被别的 worker 软预留）⇒ no_claimable_task（details.reason = all_excluded + 逐条原因）', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
     h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [String(enqueued.task_id)] });
 
@@ -1289,7 +1355,7 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
   });
 
   it('没有票、driver 不是活跃驱动者 ⇒ driver_not_active（先于任何认领）；显式带活跃 driver 放行', async () => {
-    const h = makeHarness({ activeDriver: 'someone:else' });
+    const h = makeHarness({ activeDriver: 'someone:else', workspace: true });
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ driver: 'someone:else' }));
 
     const error = await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
@@ -1323,7 +1389,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
     expect(error.message).toBe('任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器');
     expect(error.hint).toContain('任务仍在队列里');
     expect(error.hint).not.toContain('已按失败收尾');
-    expect(Object.keys(error)).toEqual(FOUR_KEYS);
+    expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
     expect(coreTask(h, String(enqueued.task_id)).status).toBe('queued');
   });
 
@@ -1388,7 +1454,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
       expect(error.message).toBe(outcome.message);
       if (expectedCode === 'internal_error') {
         expect(error.hint).not.toBe(MCP_ERROR_CATALOG.internal_error.hint); // 说的是这一码的下一步，不是套话
-        expect(Object.keys(error)).toEqual(FOUR_KEYS);
+        expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
       } else {
         expect(error.hint).toBe(MCP_ERROR_CATALOG[expectedCode as keyof typeof MCP_ERROR_CATALOG].hint);
       }
@@ -1425,7 +1491,7 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
 // ============================================================================
 
 describe('stratix_task_heartbeat：续租', () => {
-  /** 入队 + 认领，返回任务 id。 */
+  /** 入队 + 认领，返回任务 id（夹具挂 worktree 托管器：认领要有执行环才提交）。 */
   async function claimedTaskId(h: PullHarness): Promise<string> {
     const enqueued = await successData(h.server, 'stratix_task_enqueue', enqueueArgs());
     const claimed = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
@@ -1434,7 +1500,7 @@ describe('stratix_task_heartbeat：续租', () => {
   }
 
   it('续租把租约再延一个缺省周期；相位与 claim_epoch 不变', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const taskId = await claimedTaskId(h);
     h.time.tick(10 * 60_000);
 
@@ -1458,7 +1524,7 @@ describe('stratix_task_heartbeat：续租', () => {
   });
 
   it('到期前持续续租 ⇒ 任务一直是认领持有中；到期没续 ⇒ 再续被状态机拒绝（task_not_claimable，租约已过期、epoch 已递增）', async () => {
-    const h = makeHarness();
+    const h = makeHarness({ workspace: true });
     const taskId = await claimedTaskId(h);
 
     // 连续两次都在到期之前：每次都从「现在」起重新计一个周期。
@@ -1475,7 +1541,7 @@ describe('stratix_task_heartbeat：续租', () => {
     expect(error.code).toBe('task_not_claimable');
     expect(error.retryable).toBe(false);
     expect(error.message).toContain('租约已过期');
-    expect(Object.keys(error)).toEqual(FOUR_KEYS);
+    expect(Object.keys(error).sort()).toEqual(FOUR_KEYS);
     // 相位不变，但旧 epoch 的后续调用一律作废。
     expect(coreTask(h, taskId)).toMatchObject({ status: 'running', claim: { epoch: 2 } });
     expect(coreTask(h, taskId).claim?.expiredAt).toBe(h.time.at());
