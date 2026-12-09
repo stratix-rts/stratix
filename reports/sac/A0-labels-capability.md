@@ -11,7 +11,7 @@
 2. **五条门禁在代码定稿提交 `4f3684b4` 上全过**：typecheck 三条 0 错；eslint 19 个改动的源码文件 0 问题；定向 jest 35 套 623 例 + 架构 5 套 31 例；全量 556 套 9249 例 0 失败（19 skipped，与基线一致）；`diff --check` 无输出。输出见 §6。
 3. **留给集成与后续切片的三件事**：引用计数端口 `countLabelReferences` 没接真实实现（现在词表里任何标签都能移除）；三件工具不在副驾白名单、也只挂在公共 `/mcp` 的 host 上；MCP-SPEC 的版本号 / 节号 / 排序位与工具件数断言会与 A1 / A2 / A3 撞车。见 §8。
 
-没有 push、没有开 PR、没有 merge、没有 amend、没有切分支；没有碰 `/home/hotjp/Work/stratix` 与 `/home/hotjp/Work/stratix-autopilot` 两个检出。
+没有 push、没有开 PR、没有 merge、没有 amend、没有切分支；没有在 `/home/hotjp/Work/stratix` 与 `/home/hotjp/Work/stratix-autopilot` 两个检出里改任何东西。一处不合规矩的地方要说明：收尾时为了核对这句话，对这两个检出各跑了一次 `git rev-parse` 与 `git status --short`。它们是只读查询，不改工作树、分支与引用，但 `git status` 可能刷新了各自的 index 缓存，而且这违反了「git 一律 `git -C` 本 worktree」的字面要求；本接手其余的 git 命令都只对本 worktree 执行。
 
 ## 1. 现场与接手情况
 
@@ -23,7 +23,8 @@
 | `30f34705` ① | 接手收尾 ①：定向测试转绿；`labels` 改为原样读入；补齐落盘 / patch / 词表工具的测试；工具件数断言 31 → 34 | 11 文件 +1067 / −25 |
 | `a0683b05` ② | 接手收尾 ②：两件能力登记表工具的单测（71 例）；`via_tool` 键名提示 | 2 文件 +921 / −1 |
 | `4f3684b4` ③ | MCP-SPEC 追加 §2.26–§2.28 与配套登记（v1.26） | 1 文件 +287 / −8 |
-| 本提交 | 交付报告 | 1 文件 |
+| `6fbf917a` ④ | 交付报告：改动清单、偏差与取舍、五条门禁输出、给集成者的提示 | 1 文件 +339 |
+| 本提交 | 报告更正：§0 末句写准对两个禁碰检出的处理 | 1 文件 |
 
 到 `4f3684b4` 合计 33 文件 +5761 / −13（新建 24、修改 9）。
 
@@ -182,7 +183,7 @@ SPEC 没点名、为工具与落盘所需而加的：`core/capability/registry.t
 
 ## 6. 五条门禁（真实输出）
 
-五条都跑在 `4f3684b4` 上（最后一次改到源码 / 测试 / `docs/MCP-SPEC.md` 的提交），经 `cpu-lock.sh` 串行，Node `v23.11.1`。之后的提交只新增本报告一个 Markdown 文件：已核对没有任何 jest 测试读取仓根 `reports/` 目录（`src/**`、`tests/**`、`packages/**`、`scripts/**` 的测试文件里出现的 `reports/` 全是字符串字面量或 Playwright 截图的输出路径，Playwright 不在 jest 的 `testMatch` 里；也没有测试全仓扫 md 文件），所以 ①–④ 的结果不受它影响；⑤ 在最终提交上复跑，仍为空输出。
+五条都跑在 `4f3684b4` 上（最后一次改到源码 / 测试 / `docs/MCP-SPEC.md` 的提交），经 `cpu-lock.sh` 串行，Node `v23.11.1`。之后的提交只动本报告这一个 Markdown 文件：已核对没有任何 jest 测试读取仓根 `reports/` 目录（`src/**`、`tests/**`、`packages/**`、`scripts/**` 的测试文件里出现的 `reports/` 全是字符串字面量或 Playwright 截图的输出路径，Playwright 不在 jest 的 `testMatch` 里；也没有测试全仓扫 md 文件），所以 ①–④ 的结果不受它影响。报告提交 `6fbf917a` 上复跑了 ⑤（仍为空输出，退出码 0）与 ③ 的原命令（仍是 35 套 623 例、架构 5 套 31 例）；之后的更正提交也只动本报告。
 
 ### ① typecheck
 
