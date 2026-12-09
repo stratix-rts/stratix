@@ -15,6 +15,7 @@ import type { NeedsYouItem, NeedsYouKind } from '../../../core/needs-you';
 import { createStore, type CoreStore } from '../../../core/store';
 import {
   DEFAULT_INSTANCE_ID,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
   type CharacterTask,
   type MissionPhase,
   type MissionView,
@@ -466,6 +467,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       requirement_gate: 0,
       eval_loop: 0,
       atlas_block: 0,
+      task_question: 0,
     });
     expect(needsYou.oldestWaitingMs).toBe(needsYou.generatedAt - 100);
     // 没接端口的宿主：三路如实报 not_available（world_state 恒 available）。
@@ -498,6 +500,55 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
 
     expect(needsYou.items.map((item) => item.id)).toEqual(['mission_confirm:mine', 'task_approval:task-mine']);
     expect(needsYou.counts).toMatchObject({ mission_confirm: 1, task_approval: 1 });
+  });
+
+  it('拉取式任务的阻塞提问（SAC B04）：stage = needs_copilot 的在办任务进 needs_you 第六路 task_question；非阻塞提问不入列', async () => {
+    const askedAt = 2_000;
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      tasks: [
+        task('task-blocked', {
+          characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+          source: 'pull',
+          prompt: '实现登录页',
+          pipeline: { stage: 'needs_copilot', attempts: 1, question: { text: '用哪个分支？', assumption: '先feat-login', askedAt } },
+        }),
+        // 非阻塞提问：worker 继续干（阶段还是 implementing）⇒ 只记事件，不进「需要你」。
+        task('task-nonblocking', {
+          characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+          source: 'pull',
+          pipeline: { stage: 'implementing', attempts: 1, question: { text: '日志放哪？', askedAt } },
+        }),
+      ],
+    });
+    const { host } = harness(store);
+
+    const needsYou = await needsYouOf(host, { instance_id: 'project-a' });
+
+    expect(needsYou.items).toHaveLength(1);
+    expect(needsYou.items[0]).toEqual({
+      id: 'task_question:task-blocked',
+      kind: 'task_question',
+      blockedKind: 'question',
+      taskId: 'task-blocked',
+      title: '实现登录页（task-blocked）',
+      since: askedAt,
+      waitingMs: needsYou.generatedAt - askedAt,
+      ageUnknown: false,
+      action: { tool: 'stratix_task_status', args: { task_id: 'task-blocked' } },
+      detail: 'worker 阻塞在提问上，等回答：用哪个分支？；worker 的假设：先feat-login',
+    });
+    expect(needsYou.counts).toEqual({
+      task_approval: 0,
+      mission_confirm: 0,
+      requirement_gate: 0,
+      eval_loop: 0,
+      atlas_block: 0,
+      task_question: 1,
+    });
+    // 指向的工具真实存在（悬空指路 = agent 扑空）。
+    const names = new Set(buildToolRegistry(DEFAULT_MCP_TOOLS).listTools().map((tool) => tool.name));
+    expect(names.has('stratix_task_status')).toBe(true);
   });
 
   it('接了需求门与自循环端口：按 since 排（门 → 副驾 → 人工），action 指向真实工具；别的副本的自循环、running 的不入列', async () => {
@@ -578,6 +629,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       requirement_gate: 1,
       eval_loop: 2,
       atlas_block: 0,
+      task_question: 0,
     });
     expect(needsYou.sources).toEqual({
       world_state: { status: 'available' },
@@ -703,6 +755,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
       requirement_gate: 0,
       eval_loop: 0,
       atlas_block: 0,
+      task_question: 0,
     });
   });
 

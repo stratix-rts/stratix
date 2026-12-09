@@ -3,6 +3,7 @@
  *   把五路「在等人」的事项投影成同一份 NeedsYouSummary：是什么（kind）、哪类阻塞（blockedKind）、
  *   等了多久（since / waitingMs / ageUnknown）、该用哪条工具处理（action）。
  *   五路：任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人 / Atlas 段被挡。
+ *   SAC B04 追加第六路：拉取式任务的阻塞提问（task_question —— pipeline.stage = needs_copilot 的在办任务）。
  * 输入：NeedsYouInput —— 调用方给的结构化最小形状（五个只读列表 + 可选时钟 now）。
  * 输出：NeedsYouSummary —— items（按等待时长降序、最多 20 条）、counts（全量）、oldestWaitingMs（全量）、generatedAt。
  * 禁止事项：
@@ -34,8 +35,14 @@
  * 出参形状
  * ------------------------------------------------------------------ */
 
-/** 五类「在等人」的事项。 */
-export type NeedsYouKind = 'task_approval' | 'mission_confirm' | 'requirement_gate' | 'eval_loop' | 'atlas_block';
+/** 六类「在等人」的事项（task_question：SAC B04 追加 —— 拉取式任务的阻塞提问）。 */
+export type NeedsYouKind =
+  | 'task_approval'
+  | 'mission_confirm'
+  | 'requirement_gate'
+  | 'eval_loop'
+  | 'atlas_block'
+  | 'task_question';
 
 /** 阻塞类型只有三种：等批准（approval）/ 等回答（question）/ 等裁决（decision）。 */
 export type NeedsYouBlockedKind = 'approval' | 'question' | 'decision';
@@ -77,7 +84,7 @@ export interface NeedsYouSummary {
    * 把等得短的批准 / 提问挤出 items —— 收件箱最该让人看见的东西反而看不见。
    */
   readonly items: readonly NeedsYouItem[];
-  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。五个键恒在。 */
+  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。六个键恒在。 */
   readonly counts: Readonly<Record<NeedsYouKind, number>>;
   /** 全量里最大的 waitingMs；没有一条知道等了多久 = null。 */
   readonly oldestWaitingMs: number | null;
@@ -89,7 +96,10 @@ export interface NeedsYouSummary {
  * 入参形状（结构化的最小形状；真实实体可以原样传）
  * ------------------------------------------------------------------ */
 
-/** 任务入参。本模块只取 `status === 'awaiting_approval'` 的。 */
+/**
+ * 任务入参。本模块只取 `status === 'awaiting_approval'` 的（待批准），
+ * 以及 `status === 'running'` 且 `pipeline.stage === 'needs_copilot'` 的（阻塞提问，SAC B04）。
+ */
 export interface NeedsYouTaskInput {
   readonly id: string;
   readonly status: string;
@@ -98,6 +108,11 @@ export interface NeedsYouTaskInput {
   readonly missionId?: string | null;
   /** 实体上已有的时间戳；没有就不传（⇒ ageUnknown）。 */
   readonly since?: number | null;
+  /** 流水线细分阶段（SAC B04）：只有 needs_copilot + 挂起的提问会被读，其余不看。 */
+  readonly pipeline?: {
+    readonly stage?: string;
+    readonly question?: { readonly text: string; readonly assumption?: string; readonly askedAt?: number } | null;
+  } | null;
 }
 
 /** 编组入参。本模块只取 `phase === 'pending'` 且没有拆解记录的（与就绪队列同口径）。 */
@@ -187,6 +202,8 @@ export const NEEDS_YOU_WINDOW_BY_KIND: Readonly<Record<NeedsYouKind, number>> = 
   eval_loop: NEEDS_YOU_MAX_ITEMS,
   mission_confirm: 8,
   atlas_block: 4,
+  // SAC B04：阻塞提问与待批准 / 需求门同属「等人拍板 / 等人回答」，不另设小上限。
+  task_question: NEEDS_YOU_MAX_ITEMS,
 });
 
 /** detail 里最多内联几条明细原文（问题 / 差距）；条数照实给，超出只列前几条。 */
@@ -195,6 +212,9 @@ const MAX_DETAIL_EXAMPLES = 3;
 const TASK_APPROVAL_DETAIL = '计划待批准：批准走 task.approve，驳回走 task.reject';
 
 const MISSION_CONFIRM_DETAIL = '待确认开工：确认或拒绝走 stratix_mission_confirm';
+
+/** 阻塞提问进「需要你」的阶段词（DESIGN §8.3：blocked ↔ pipeline.stage = needs_copilot）。 */
+const TASK_QUESTION_STAGE = 'needs_copilot';
 
 /** 需求门的人读名。 */
 const GATE_LABELS: Readonly<Record<string, string>> = {
@@ -282,6 +302,37 @@ function taskDrafts(tasks: readonly NeedsYouTaskInput[] | null | undefined): Nee
       since: finiteOrNull(task.since),
       action: { tool: 'task.approve', args: { task_id: id } },
       detail: TASK_APPROVAL_DETAIL,
+    });
+  }
+  return out;
+}
+
+/**
+ * 拉取式任务的阻塞提问（SAC B04）：worker 调 stratix_task_question 问了阻塞问题，在等人回答 ——
+ * 相位还是 running，阶段停在 needs_copilot。since 取提问时刻（实体上已有，不编造）。
+ * 回答（steer）不在 B04 范围：action 只指向看详情的既有工具。
+ */
+function questionDrafts(tasks: readonly NeedsYouTaskInput[] | null | undefined): NeedsYouDraft[] {
+  const out: NeedsYouDraft[] = [];
+  for (const task of asList(tasks)) {
+    const question = task.pipeline?.question;
+    if (task.status !== 'running' || task.pipeline?.stage !== TASK_QUESTION_STAGE) continue;
+    // 没有提问原文（或缺省 / 纯空白）⇒ 不编造一条空提问。
+    const text = textOf(question?.text);
+    const id = textOf(task.id);
+    if (text === undefined || id === undefined) continue;
+    const missionId = textOf(task.missionId);
+    const assumption = textOf(question?.assumption);
+    out.push({
+      id: `task_question:${id}`,
+      kind: 'task_question',
+      blockedKind: 'question',
+      title: textOf(task.title) ?? `任务 ${id}`,
+      ...(missionId === undefined ? {} : { missionId }),
+      taskId: id,
+      since: finiteOrNull(question?.askedAt),
+      action: { tool: 'stratix_task_status', args: { task_id: id } },
+      detail: `worker 阻塞在提问上，等回答：${text}${assumption === undefined ? '' : `；worker 的假设：${assumption}`}`,
     });
   }
   return out;
@@ -428,6 +479,7 @@ function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
     requirement_gate: 0,
     eval_loop: 0,
     atlas_block: 0,
+    task_question: 0,
   };
   const window: NeedsYouItem[] = [];
   for (const item of sorted) {
@@ -483,6 +535,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
     draftsById.set(draft.id, { ...existing, since: earlierSince(existing.since, draft.since) });
   };
   for (const draft of taskDrafts(source.tasks)) add(draft);
+  for (const draft of questionDrafts(source.tasks)) add(draft);
   for (const draft of missionDrafts(source.missions)) add(draft);
   for (const draft of gateDrafts(source.requirementGates)) add(draft);
   for (const draft of evalLoopDrafts(source.evalLoops)) add(draft);
@@ -496,6 +549,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
     requirement_gate: 0,
     eval_loop: 0,
     atlas_block: 0,
+    task_question: 0,
   };
   let oldestWaitingMs: number | null = null;
   for (const item of items) {

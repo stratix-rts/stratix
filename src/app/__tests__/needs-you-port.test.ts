@@ -28,7 +28,7 @@ const INBOX: NeedsYouInboxData = {
   generatedAt: 1_700_000_000_000,
   oldestWaitingMs: null,
   items: [],
-  counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0 },
+  counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0 },
   sources: {
     world_state: { status: 'available' },
     requirement_gates: { status: 'available' },

@@ -82,7 +82,7 @@ function inboxData(mark = '甲'): NeedsYouInboxData {
     generatedAt,
     oldestWaitingMs: 45_000,
     items: [timedItem, unknownItem],
-    counts: { task_approval: 1, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 1 },
+    counts: { task_approval: 1, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 1, task_question: 0 },
     sources: ALL_AVAILABLE,
   };
 }
@@ -91,7 +91,7 @@ function emptyInboxData(): NeedsYouInboxData {
   return {
     generatedAt: Date.now(),
     items: [],
-    counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0 },
+    counts: { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0 },
     oldestWaitingMs: null,
     sources: ALL_AVAILABLE,
   };
@@ -497,7 +497,7 @@ describe('副本切换', () => {
     });
     const base = inboxData('旧副本');
     // 让旧数据一眼能认出来：共 7 项
-    const old: NeedsYouInboxData = { ...base, counts: { ...base.counts, atlas_block: 6 } };
+    const old: NeedsYouInboxData = { ...base, counts: { ...base.counts, atlas_block: 6, task_question: 0 } };
     const m = mountInbox({ read }); // 挂载那次读悬着
 
     m.emit(makeState({ activeInstanceId: 'inst-b' }));
