@@ -22,6 +22,8 @@
  *   原因 worker_exited_without_result，attempts + 1。
  *   例外（阻塞提问挂起，pipeline.stage = needs_copilot）：worker 问了阻塞问题后在等回答，回合结束是
  *   正常的 —— 这时判失败等于「一提问就自杀」，与「需要你」的用途矛盾，所以不动。
+ *   fencing（调用方给了这一轮的认领 epoch 时，DESIGN §9.6）：任务已经被重新认领 ⇒ 这一轮是旧回合，不动它 ——
+ *   否则旧 worker 的进程晚一步退出，会把新 worker 手里的在办任务按失败收。
  *   push 任务（source 不是 pull）本模块一律判「不归我管」，行为不变。
  *
  * @since SAC B04（worker 协议：显式 complete / fail / question）。
@@ -227,6 +229,11 @@ export function workerRoundEndOutput(outputTail: string, budget: number = WORKER
  * 回合结束的裁决
  * ------------------------------------------------------------------ */
 
+/** 回合结束裁决要读的任务字段（认领记录：做 fencing 时看，任务快照上可能没有）。 */
+export type PullRoundTask = Pick<CharacterTask, 'id' | 'status' | 'source' | 'pipeline'> & {
+  readonly claim?: TaskClaim;
+};
+
 export type WorkerRoundEndVerdict =
   | {
       readonly action: 'fail';
@@ -235,23 +242,51 @@ export type WorkerRoundEndVerdict =
     }
   | {
       readonly action: 'none';
-      readonly reason: 'task_not_found' | 'not_pull' | 'already_settled' | 'question_pending';
+      readonly reason: 'task_not_found' | 'not_pull' | 'already_settled' | 'stale_round' | 'question_pending';
       /** 任务此刻的相位（task_not_found / not_pull 时为 null）。 */
       readonly status: TaskStatus | null;
     };
 
 /**
+ * 这一轮是哪个认领发起的：起跑时手里的认领 epoch（认领回执的 claim_epoch）。
+ * 给了就做 fencing（DESIGN §9.6）；不给 = 不做（字面规则：在办就按失败收），由调用方决定。
+ */
+export interface PullRoundIdentity {
+  readonly claimEpoch: number;
+}
+
+/**
+ * 这一轮的认领还是不是任务当前的那条认领链（epoch 每次认领、每次过期都递增）：
+ *   - 相等 ⇒ 是（这一轮的租约还在）；
+ *   - 恰好大 1 且已标过期 ⇒ 也是（这一轮的租约到了、还没人重新认领 —— 没交出结果就该由这一轮收尾，
+ *     不留一条永远 running 的死任务）；
+ *   - 其它 ⇒ 不是：已被重新认领（过期后回队列再领 ⇒ epoch ≥ 这一轮 + 2；没过期就回队列再领 ⇒ 大 1 但没标过期）。
+ */
+export function isPullRoundCurrent(
+  claim: Pick<TaskClaim, 'epoch' | 'expiredAt'> | undefined,
+  round: PullRoundIdentity,
+): boolean {
+  if (claim === undefined) return false;
+  if (claim.epoch === round.claimEpoch) return true;
+  return claim.epoch === round.claimEpoch + 1 && claim.expiredAt !== undefined;
+}
+
+/**
  * worker 的回合结束了：这条任务怎么收。
- *   - 不是 pull 任务 / 已不在 running（显式 complete / fail 已收尾）/ 有挂起的阻塞提问 ⇒ 不动；
+ *   - 不是 pull 任务 / 已不在 running（显式 complete / fail 已收尾）/ 这一轮已被重新认领顶掉 / 有挂起的阻塞提问 ⇒ 不动；
  *   - 否则 ⇒ 按失败收（worker_exited_without_result），output 带输出尾部。
  */
 export function adjudicateWorkerRoundEnd(
-  task: Pick<CharacterTask, 'id' | 'status' | 'source' | 'pipeline'> | null,
+  task: PullRoundTask | null,
   outputTail: string,
+  round?: PullRoundIdentity,
 ): WorkerRoundEndVerdict {
   if (!task) return { action: 'none', reason: 'task_not_found', status: null };
   if (!isPullTask(task)) return { action: 'none', reason: 'not_pull', status: task.status };
   if (task.status !== 'running') return { action: 'none', reason: 'already_settled', status: task.status };
+  if (round !== undefined && !isPullRoundCurrent(task.claim, round)) {
+    return { action: 'none', reason: 'stale_round', status: task.status };
+  }
   if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) {
     return { action: 'none', reason: 'question_pending', status: task.status };
   }

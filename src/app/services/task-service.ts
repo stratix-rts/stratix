@@ -208,7 +208,6 @@ import {
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
-  pipelineAfterRoundEnd,
   pullCandidateContextOf,
   pullCandidateExclusion,
   pullTaskTitle,
@@ -2106,6 +2105,12 @@ export interface PullRoundEndRequest {
   readonly taskId: string;
   /** 这一轮的输出（只取尾部进 output）。 */
   readonly outputTail: string;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch；可选）。给了就做 fencing（DESIGN §9.6）：
+   * 任务已被重新认领 ⇒ 这一轮是旧回合，不动它（kept / stale_round）。
+   * 不给 = 不做 fencing：只看任务此刻在不在办（SPEC 的字面规则）。
+   */
+  readonly claimEpoch?: number;
 }
 
 export type PullRoundEndOutcome =
@@ -2121,6 +2126,7 @@ export type PullRoundEndOutcome =
         | 'task_not_found'
         | 'not_pull'
         | 'already_settled'
+        | 'stale_round'
         | 'question_pending';
       /** action = failed 时带：收尾后的 attempts。 */
       readonly attempts?: number;
@@ -3235,7 +3241,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const endPullTaskRound = (request: PullRoundEndRequest): PullRoundEndOutcome => {
     const { taskId } = request;
     const task = coreTaskById(taskId);
-    const verdict = adjudicateWorkerRoundEnd(task, request.outputTail);
+    const verdict = adjudicateWorkerRoundEnd(
+      task,
+      request.outputTail,
+      request.claimEpoch === undefined ? undefined : { claimEpoch: request.claimEpoch },
+    );
     if (verdict.action === 'none') {
       return { ok: true, task_id: taskId, status: verdict.status, action: 'kept', reason: verdict.reason };
     }

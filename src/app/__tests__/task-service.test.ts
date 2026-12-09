@@ -4678,6 +4678,55 @@ describe('回合结束不算交付（SAC B04）', () => {
     });
   });
 
+  test('带了这一轮的认领 epoch、租约到点了但还没人重新认领 ⇒ 同样按失败收（fencing 不拦这一轮自己的收尾）', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h, { leaseMs: 60_000 });
+    h.time.tick(60_000);
+    h.service.heartbeatPullTask(task.id); // 顺带扫租约：标过期、epoch 1 → 2
+
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '', claimEpoch: 1 })).toMatchObject({
+      ok: true,
+      action: 'failed',
+      attempts: 2,
+    });
+  });
+
+  test('任务已被重新认领：旧回合（claimEpoch = 旧认领的 epoch）结束 ⇒ kept / stale_round，新 worker 的在办任务不动', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h);
+    // 「回队列后再被别人认领」现在还没有入口（返修轮由后续切片接）：直接把认领记录换成新 worker 的那一条（epoch 已递增）。
+    h.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks!.map((entry) =>
+        entry.id === task.id
+          ? {
+              ...entry,
+              claim: { workerId: 'worker-b', epoch: 3, claimedAt: h.time.at(), leaseUntil: h.time.at() + 60_000 },
+            }
+          : entry,
+      ),
+    }));
+
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '旧 worker 的尾巴', claimEpoch: 1 })).toEqual({
+      ok: true,
+      task_id: task.id,
+      status: 'running',
+      action: 'kept',
+      reason: 'stale_round',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      status: 'running',
+      claim: { workerId: 'worker-b', epoch: 3 },
+      pipeline: { stage: 'implementing', attempts: 1 },
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']); // 旧回合的结束不产生任何收尾事件
+    // 对照：不带 epoch ⇒ 不做 fencing（SPEC 的字面规则：在办就按失败收）—— 起跑时握着认领回执的调用方应当带上它
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '旧 worker 的尾巴' })).toMatchObject({
+      ok: true,
+      action: 'failed',
+    });
+  });
+
   test('任务不存在 ⇒ kept / task_not_found（status = null），不抛', () => {
     const h = makePullHarness();
     expect(h.service.endPullTaskRound({ taskId: 'task_missing', outputTail: '' })).toEqual({

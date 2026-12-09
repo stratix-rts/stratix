@@ -1,13 +1,15 @@
 /**
  * 单测：拉取式任务的结局裁决（core/task/worker-result.ts，SAC B04）—— 纯函数，不起 store、不碰总线。
  * 覆盖（SPEC 验收点名）：持有校验的四种拒绝 / 显式 complete / fail / question 落 pipeline /
- *   回合结束无结果 ⇒ worker_exited_without_result（push 任务不受影响、阻塞提问挂起时不判失败）。
+ *   回合结束无结果 ⇒ worker_exited_without_result（push 任务不受影响、阻塞提问挂起时不判失败）/
+ *   回合结束的 fencing（带了这一轮的认领 epoch 时：已被重新认领 ⇒ 不动）。
  */
 
 import {
   adjudicatePullTaskHolder,
   adjudicateWorkerRoundEnd,
   failReasonText,
+  isPullRoundCurrent,
   isPullTaskFailReasonCode,
   PULL_TASK_FAIL_REASON_CODES,
   pipelineAfterDelivery,
@@ -238,6 +240,63 @@ describe('worker-result：回合结束不算交付', () => {
       stage: 'implementing',
       attempts: 5,
       lastError: WORKER_EXITED_WITHOUT_RESULT,
+    });
+  });
+});
+
+describe('worker-result：回合结束的 fencing（这一轮已被重新认领顶掉 ⇒ 不动，DESIGN §9.6）', () => {
+  const round = { claimEpoch: 1 };
+
+  it('isPullRoundCurrent：epoch 相等 ⇒ 是；大 1 且已标过期 ⇒ 也是；其它 ⇒ 不是', () => {
+    expect(isPullRoundCurrent(claim({ epoch: 1 }), round)).toBe(true);
+    expect(isPullRoundCurrent(claim({ epoch: 2, expiredAt: NOW }), round)).toBe(true);
+    // 已被重新认领的三种形态
+    expect(isPullRoundCurrent(claim({ epoch: 3 }), round)).toBe(false); // 过期 → 回队列 → 再领
+    expect(isPullRoundCurrent(claim({ epoch: 2 }), round)).toBe(false); // 没过期 → 回队列 → 再领
+    expect(isPullRoundCurrent(claim({ epoch: 0 }), round)).toBe(false); // 不可能出现的倒退，同样不算
+    expect(isPullRoundCurrent(undefined, round)).toBe(false); // 没有认领记录
+  });
+
+  it('带这一轮的 epoch、任务仍在这个认领下 ⇒ 照常按失败收', () => {
+    const verdict = adjudicateWorkerRoundEnd(heldTask({ status: 'running', claim: claim() }), '尾巴', round);
+    expect(verdict.action).toBe('fail');
+  });
+
+  it('带这一轮的 epoch、租约到点了但还没人重新认领（epoch 大 1、已标过期）⇒ 照常按失败收（不留死任务）', () => {
+    const task = heldTask({ status: 'running', claim: claim({ epoch: 2, expiredAt: NOW }) });
+    const verdict = adjudicateWorkerRoundEnd(task, '尾巴', round);
+    expect(verdict.action).toBe('fail');
+    if (verdict.action !== 'fail') throw new Error('上面已断言');
+    expect(verdict.pipeline).toMatchObject({ attempts: 2, lastError: WORKER_EXITED_WITHOUT_RESULT });
+  });
+
+  it('任务已被重新认领（新认领的 epoch 不是这一轮的）⇒ 不动：stale_round，新 worker 的在办任务不被旧回合收走', () => {
+    for (const nextClaim of [claim({ workerId: 'worker-b', epoch: 3 }), claim({ workerId: 'worker-b', epoch: 2 })]) {
+      expect(adjudicateWorkerRoundEnd(heldTask({ status: 'running', claim: nextClaim }), '旧 worker 的尾巴', round)).toEqual({
+        action: 'none',
+        reason: 'stale_round',
+        status: 'running',
+      });
+    }
+  });
+
+  it('带 epoch 而任务没有认领记录 ⇒ 不动（stale_round）', () => {
+    const task = heldTask({ status: 'running' });
+    delete (task as { claim?: unknown }).claim;
+    expect(adjudicateWorkerRoundEnd(task, '尾巴', round)).toEqual({ action: 'none', reason: 'stale_round', status: 'running' });
+  });
+
+  it('没给这一轮的 epoch ⇒ 不做 fencing：在办就按失败收（SPEC 的字面规则，由调用方决定要不要带）', () => {
+    expect(adjudicateWorkerRoundEnd(heldTask({ status: 'running', claim: claim({ workerId: 'worker-b', epoch: 3 }) }), '尾巴').action).toBe(
+      'fail',
+    );
+  });
+
+  it('已不在 running 的判断先于 fencing：显式交付后才结束的回合，带不带 epoch 都是 already_settled', () => {
+    expect(adjudicateWorkerRoundEnd(heldTask({ status: 'completed', claim: claim() }), '尾巴', round)).toEqual({
+      action: 'none',
+      reason: 'already_settled',
+      status: 'completed',
     });
   });
 });
