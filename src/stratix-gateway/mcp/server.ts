@@ -24,7 +24,14 @@ import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { copilotStatusTool, missionReadyTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
-import { taskClaimTool, taskEnqueueTool, taskHeartbeatTool } from './tools/pull';
+import {
+  taskClaimTool,
+  taskCompleteTool,
+  taskEnqueueTool,
+  taskFailTool,
+  taskHeartbeatTool,
+  taskQuestionTool,
+} from './tools/pull';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
 import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskWaitTool } from './tools/task';
@@ -57,7 +64,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套三十九件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套四十二件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -75,7 +82,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（三十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（四十二件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -124,6 +131,9 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskEnqueueTool, //       §2.31（SAC A1 拉取式入队：副驾把 SPEC 放进待领池，承接人到 worker 认领时才定）
   taskClaimTool, //         §2.32（SAC A1 拉取式认领：原子认领 + 隔离工作区；claim:false 只看候选）
   taskHeartbeatTool, //     §2.33（SAC A1 拉取式续租：认领持有中的任务延长租约）
+  taskCompleteTool, //     §2.34（SAC B04 worker 协议：显式交付 —— 回合结束不算交付）
+  taskFailTool, //         §2.35（SAC B04 worker 协议：显式失败，带原因码）
+  taskQuestionTool, //     §2.36（SAC B04 worker 协议：提问 —— 阻塞的进「需要你」，非阻塞只记事件）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
@@ -456,7 +466,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 }
 
 /**
- * 装配默认 server（三十九件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（四十二件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

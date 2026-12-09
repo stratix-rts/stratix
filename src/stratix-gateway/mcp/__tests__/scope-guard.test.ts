@@ -763,7 +763,16 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     // 白名单里但注册表没有的：guard 放行，照常回 -32602 未知工具（不是越界）。
     // SAC 批次集成（wave-a）：例子从 stratix_task_heartbeat 换成 stratix_task_complete —— 前者自 A1 起
     // 已在 DEFAULT_MCP_TOOLS 里（去掉桩也注册着），后者仍是「白名单里有、注册表里没有」的那一类。
-    const notRegistered = await rig({ withStubs: false });
+    // SAC B04：stratix_task_complete 也成了真工具 —— 这一类改用一份**去掉它**的注册表来验
+    //   （守门只按名字判定，不看谁注册；断言本身一字不动）。
+    const wholeList = rig({ withStubs: false });
+    const notRegistered: Rig = {
+      ...wholeList,
+      server: createMcpServer({
+        host: wholeList.host,
+        registry: buildToolRegistry(DEFAULT_MCP_TOOLS.filter((tool) => tool.name !== 'stratix_task_complete')),
+      }),
+    };
     const unimplemented = await call(notRegistered.server, 'stratix_task_complete', { task_id: TASK }, bearer(notRegistered.token));
     expect(unimplemented.envelope).toEqual({});
     expect(unimplemented.frame && 'error' in unimplemented.frame ? unimplemented.frame.error.code : null).toBe(-32602);

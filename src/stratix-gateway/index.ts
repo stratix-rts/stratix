@@ -402,6 +402,13 @@ export async function startGatewayService(
         claimPullTask: (request: Parameters<typeof taskService.claimPullTask>[0]) =>
           taskService.claimPullTask(request),
         heartbeatPullTask: (taskId: string) => taskService.heartbeatPullTask(taskId),
+        // worker 协议（SAC B04）：显式 complete / fail / question —— 持有校验在 task-service 里。
+        completePullTask: (request: Parameters<typeof taskService.completePullTask>[0]) =>
+          taskService.completePullTask(request),
+        failPullTask: (request: Parameters<typeof taskService.failPullTask>[0]) =>
+          taskService.failPullTask(request),
+        askPullTaskQuestion: (request: Parameters<typeof taskService.askPullTaskQuestion>[0]) =>
+          taskService.askPullTaskQuestion(request),
       }
     : undefined;
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。

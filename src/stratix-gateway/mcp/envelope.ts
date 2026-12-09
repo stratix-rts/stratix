@@ -175,6 +175,16 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '按 details.tasks 的逐条原因处理（依赖未满足 / 写范围互斥 / 已不在排队）后再重新认领',
   },
+  task_not_held: {
+    message: '任务不在调用方持有的在办拉取式任务里',
+    retryable: false,
+    hint: '只对自己认领持有中的拉取式任务生效：details.reason 是 not_pull（不是拉取式任务）/ not_running（已不在办，终态不改写）/ no_claim（没有认领记录）/ other_worker（在别的 worker 名下）；要接别的任务用 stratix_task_claim 重新认领',
+  },
+  claim_epoch_mismatch: {
+    message: '认领 epoch 对不上：租约已过期，旧 epoch 的调用一律作废',
+    retryable: false,
+    hint: '租约过期后 claim_epoch 已递增：重新用 stratix_task_claim 认领这条任务后再报结局；之后在到期前用 stratix_task_heartbeat 续租',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,
