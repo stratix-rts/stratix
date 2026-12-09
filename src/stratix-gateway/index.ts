@@ -385,6 +385,21 @@ export async function startGatewayService(
   const stopTask = service.taskService
     ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
     : undefined;
+  /**
+   * 拉取式认领 / 续租口（SAC A1）—— 与 stopTask 同款：接的是**执行环**（app 层 task-service）。
+   *   认领的读-判-写与同步落库、认领后准备隔离工作区、租约续期，都只有它做得成。
+   *   没接执行环的宿主 ⇒ 不挂这两个键 ⇒ stratix_task_claim / stratix_task_heartbeat 如实报
+   *   internal_error，绝不假装领到 / 续上。副驾端点一并挂上：副驾白名单不开这两件工具，
+   *   挂上只是让两个端点的数据面保持同一份（将来开白名单不必再补接线）。
+   */
+  const taskService = service.taskService;
+  const pullClaims = taskService
+    ? {
+        claimPullTask: (request: Parameters<typeof taskService.claimPullTask>[0]) =>
+          taskService.claimPullTask(request),
+        heartbeatPullTask: (taskId: string) => taskService.heartbeatPullTask(taskId),
+      }
+    : undefined;
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
@@ -401,6 +416,7 @@ export async function startGatewayService(
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
+    ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
   const copilotMcpHost = createCoreMcpHost({
@@ -414,6 +430,7 @@ export async function startGatewayService(
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
+    ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {

@@ -60,7 +60,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（二十七件，顺序固定）', () => {
+  it('工具面按清单位次返回（三十件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -94,6 +94,9 @@ describe('MCP 工具注册表', () => {
       'stratix_context_get', //       §2.23（context 域新开：项目级上下文 —— 读全文）
       'stratix_context_append', //    §2.24（context 域写面：追加一行结论）
       'stratix_context_compact', //   §2.25（context 域写面：压缩替换，旧文归档）
+      'stratix_task_enqueue', //      §2.26（SAC A1 拉取式入队：放进待领池）
+      'stratix_task_claim', //        §2.27（SAC A1 拉取式认领：原子认领）
+      'stratix_task_heartbeat', //    §2.28（SAC A1 拉取式续租）
     ]);
   });
 

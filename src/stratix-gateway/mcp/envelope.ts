@@ -138,6 +138,26 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '换一条支持该操作的会话（如对话类会话）再试',
   },
+  no_claimable_task: {
+    message: '没有可认领的任务',
+    retryable: true,
+    hint: 'details.reason 是 no_candidates（待领池是空的）就等有任务入队再来；是 all_excluded 就按 details.excluded 的逐条原因处理后再认领',
+  },
+  claim_conflict: {
+    message: '票面上的任务已被别的 worker 领走或占住',
+    retryable: true,
+    hint: '按 details.next_candidate（如有）带 worker_id 或新的唤醒票重新认领；没有下一条就等泵发下一张票',
+  },
+  wake_ticket_invalid: {
+    message: '唤醒票无效',
+    retryable: false,
+    hint: '票不存在、已过期、已回收，或与 worker_id 不是同一个 worker；没有票时改带 worker_id 认领',
+  },
+  task_not_claimable: {
+    message: '任务当前不可认领',
+    retryable: false,
+    hint: '按 details.tasks 的逐条原因处理（依赖未满足 / 写范围互斥 / 已不在排队）后再重新认领',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,

@@ -1941,6 +1941,11 @@ export interface PullClaimSuccess {
   readonly receipt: PullClaimReceipt | null;
   /** `claim:false` 的候选（最多 limit 条）；认领成功时为空数组。 */
   readonly candidates: readonly PullClaimCandidateView[];
+  /**
+   * `claim:false` 时截断**之前**可领候选的总数（只看候选时带）：MCP 回执的 `total` / `truncated`
+   * 由它来 —— 候选对每名 worker 不一样（软预留 / 互斥），工具层没法自己数，只能由裁决处给。
+   */
+  readonly candidateTotal?: number;
   /** 被排除的排队任务及原因（候选视图的旁注）。 */
   readonly excluded: readonly PullCandidateExcluded[];
 }
@@ -1960,6 +1965,11 @@ export type PullClaimOutcome =
       readonly tasks?: readonly { readonly task_id: string; readonly reason: PullHintDisposition }[];
       /** 「输了不白跑」：此刻对这名 worker 最合适的下一条候选（没有 = null）。 */
       readonly next_candidate?: PullClaimCandidateView | null;
+      /**
+       * `workspace_unavailable` 专用：这次认领**已提交**（工作区在提交后备不出来 ⇒ 任务已按失败收尾）。
+       * 缺省 = 认领没提交，任务仍在队列里。两种去的下一步相反，入口层据此给准确的话。
+       */
+      readonly claimed?: boolean;
     };
 
 export interface PullClaimRequest {
@@ -2671,7 +2681,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       } catch (error) {
         const reason = `隔离工作区创建失败：${describe(error)}`;
         manager.failTask(claimed.id, reason);
-        return { ok: false, code: 'workspace_unavailable', message: reason };
+        return { ok: false, code: 'workspace_unavailable', message: reason, claimed: true };
       }
       pullWorkspaces.set(claimed.id, lease);
     }
@@ -2754,6 +2764,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ok: true,
         receipt: null,
         candidates: selection.candidates.slice(0, limit).map((task) => pullCandidateView(task, now)),
+        candidateTotal: selection.candidates.length,
         excluded: selection.excluded,
       });
     }
@@ -2848,6 +2859,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ok: false,
         code: 'workspace_unavailable',
         message: `认领后准备隔离工作区时抛错：${describe(error)}`,
+        // 走到这儿时认领早已提交（finishPullClaim 只在提交之后被调）—— 与上面 catch 分支同一种去向。
+        claimed: true,
       });
     });
     return outcome;

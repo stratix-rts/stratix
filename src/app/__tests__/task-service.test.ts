@@ -3668,6 +3668,8 @@ describe('拉取式认领：claim:false 只看候选', () => {
       { task_id: mid.id, title: '拉取式任务 2', kind: 'code', priority: 'P2', waitingMs: 1000 },
     ]);
     expect(peek.excluded).toEqual([]);
+    // 截断之前的候选总数照实给（MCP 候选清单的 total / truncated 由它来）：4 条都可领，只回了 2 条。
+    expect(peek.candidateTotal).toBe(4);
     expect(h.store.getState().tasks!.map((task) => task.status)).toEqual(['queued', 'queued', 'queued', 'queued']);
     expect(another.status).toBe('queued');
     expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(0);
@@ -3903,6 +3905,7 @@ describe('拉取式认领：候选过滤（依赖 / 写范围互斥 / 软预留�
       ok: true,
       receipt: null,
       candidates: [],
+      candidateTotal: 0,
       excluded: [{ taskId: locked.id, reason: 'dependency_unmet' }],
     });
     expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({
@@ -3956,6 +3959,7 @@ describe('拉取式认领：候选过滤（依赖 / 写范围互斥 / 软预留�
       ok: true,
       receipt: null,
       candidates: [expect.objectContaining({ task_id: disjoint.id })],
+      candidateTotal: 1,
       excluded: [{ taskId: overlap.id, reason: 'scope_conflict' }],
     });
     // 互斥的那条硬拦：直接认领也是 no_claimable_task（全被互斥）
@@ -3977,6 +3981,7 @@ describe('拉取式认领：候选过滤（依赖 / 写范围互斥 / 软预留�
       ok: true,
       receipt: null,
       candidates: [],
+      candidateTotal: 0,
       excluded: [{ taskId: held.id, reason: 'held_for_other' }],
     });
     expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({
@@ -4136,6 +4141,8 @@ describe('拉取式认领：工作区', () => {
       ok: false,
       code: 'workspace_unavailable',
       message: '隔离工作区创建失败：git worktree add 失败',
+      // 与「执行环缺件」那种区分开：这次认领已提交（入口层据此不给「任务仍在队列里」的下一步）。
+      claimed: true,
     });
     expect(h.store.getState().tasks![0]).toMatchObject({
       id: task.id,

@@ -49,6 +49,8 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_atlas_joint_debug_status',
   'stratix_atlas_joint_debug_advance',
   'stratix_integration_run',
+  // SAC A1：副驾只入队（把活放进待领池）；认领与续租是 worker 的事，不进副驾白名单。
+  'stratix_task_enqueue',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

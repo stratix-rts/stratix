@@ -78,7 +78,7 @@ describe('MCP 传输层', () => {
     });
 
     const body = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    // 二十七件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关）。
+    // 三十件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关）。
     expect(body.result.tools.map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot',
       'stratix_driver_status',
@@ -111,6 +111,9 @@ describe('MCP 传输层', () => {
       'stratix_context_get',
       'stratix_context_append',
       'stratix_context_compact',
+      'stratix_task_enqueue',
+      'stratix_task_claim',
+      'stratix_task_heartbeat',
     ]);
   });
 

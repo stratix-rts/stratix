@@ -1,0 +1,773 @@
+/**
+ * 文件职责：拉取式任务的三件工具（SAC A1）——
+ *   `stratix_task_enqueue`（副驾入队：只把 SPEC 放进待领池，不派给任何角色）/
+ *   `stratix_task_claim`（worker 原子认领：一步到位拿到 SPEC + 交付合同 + 隔离工作区）/
+ *   `stratix_task_heartbeat`（给认领持有中的任务续租）。
+ * 输入：enqueue = title / prompt（SPEC 全文）/ kind / 标签与档位 / 交付合同；
+ *      claim = 唤醒票（wake_ticket）或自报的 worker_id；heartbeat = task_id。
+ * 输出：入队回执（标识 + 状态 + 查法 + 认领入口）/ 认领回执或候选清单 / 续租后的租约。
+ * 禁止事项：
+ *   1. 绕过 core 总线直接写状态 —— 入队只发 HudCommand.task.assign（source = 'pull'），建单与相位由 core 裁决；
+ *   2. 在工具侧另写一套认领裁决 —— 读-判-写在 app 层 task-service 的 claimPullTask（一次同步段）里，
+ *      工具只做入参校验、鉴权回落与结果映射；
+ *   3. 把唤醒票的 secret 回显进回执 / Notice —— 票是凭据，只进不出；
+ *   4. 在这里查标签词表 —— 词表由另一切片提供；缺省只查形状，词表校验经可注入的 host.labelValidator；
+ *   5. 把 claim / heartbeat 开给副驾 —— 副驾只入队（白名单见 copilot.ts；公共端点 /mcp 三件都有）。
+ *
+ * @since SAC A1（任务字段 + stratix_task_enqueue + 原子认领）。
+ */
+
+// 任务域的终态口径与标题上限只有包里那一份（与 tools/task.ts 同源）—— 这里不另抄。
+import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
+
+import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
+import type { PullClaimFailureCode, PullClaimOutcome } from '../../../app/services/task-service';
+import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
+import {
+  DEFAULT_EXTERNAL_TASK_DRIVER,
+  hasTaskDriverControlCharacter,
+  isPullTask,
+  normalizeTaskDriver,
+} from '../../../core/task';
+import {
+  DEFAULT_CLAIM_LEASE_MS,
+  DEFAULT_INSTANCE_ID,
+  DEFAULT_MISSION_PRIORITY,
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_TIMEOUT_MS,
+  MAX_TASKS,
+  MAX_TASK_PROMPT_LEN,
+  MISSION_PRIORITIES,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  TASK_DIFFICULTIES,
+  TASK_FAMILIES,
+  TASK_RISKS,
+  type CharacterTask,
+  type TaskDeliveryContract,
+} from '../../../core/types';
+import {
+  countCodePoints,
+  optionalBoolean,
+  optionalEnum,
+  optionalInteger,
+  optionalObject,
+  optionalString,
+  optionalStringArray,
+  optionalStringOrNull,
+  requireString,
+} from '../args';
+import { McpToolError, toToolResult } from '../envelope';
+import type { McpHost, ToolSpec } from '../types';
+
+/** 入队基点 ref 的缺省值（SPEC：base_ref 缺省 origin/master）。 */
+const DEFAULT_PULL_BASE_REF = 'origin/master';
+/** 单任务超时的合法上限（60 分钟）；下限保持 1000ms —— 与 task_assign 同一把尺。 */
+const MAX_TASK_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
+/** `claim:false` 最多回几条候选（SPEC：1–3）。 */
+const MAX_CLAIM_CANDIDATES = 3;
+/** 唤醒票 secret 的码点上限（现役票是 64 位十六进制；留余量，不卡死将来的格式）。 */
+const MAX_WAKE_TICKET_LENGTH = 512;
+/** 一个标签 / 名字的码点上限（与 driver 标识同尺）。 */
+const MAX_LABEL_LENGTH = 100;
+/** 一条任务每类标签数组的条数上限（标签随 WorldState 全量广播 ⇒ 必须有界）。 */
+const MAX_LABELS_PER_FIELD = 32;
+/** base_ref 的码点上限（git 的 ref 名上限）。 */
+const MAX_BASE_REF_LENGTH = 255;
+
+/** 标签形状：<命名空间>:<名字>（两段都非空、不含空白、恰好一个冒号）。 */
+const LABEL_SHAPE = /^[^\s:]+:[^\s:]+$/u;
+/** 单个名字（kind / 模态 / 池提示）：非空、不含空白与冒号。 */
+const BARE_NAME_SHAPE = /^[^\s:]+$/u;
+
+/** core 入队分支拒收时发的 warn Notice 的开头（回读不到任务时据此分辨原因）。 */
+const CORE_REJECTION_CAPACITY_PREFIX = '任务数已达上限';
+const CORE_REJECTION_PROMPT_PREFIXES = ['任务指令过长', '任务指令不能为空'] as const;
+
+type Args = Readonly<Record<string, unknown>>;
+
+/**
+ * 标签校验：形状 + 词表。
+ * why 词表经端口：词表由另一切片提供，本切片只保证「形状不对一律拒」；宿主挂了校验口才查词表，
+ *   没挂 = 只查形状（入队不被一个还不存在的词表卡死）。
+ */
+function checkLabel(label: string, key: string, host: McpHost): void {
+  if (!LABEL_SHAPE.test(label) || countCodePoints(label) > MAX_LABEL_LENGTH) {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 的「${label}」不是 <命名空间>:<名字> 形状的标签`, {
+      hint: '标签写成 <命名空间>:<名字>，例如 lang:ts / domain:gateway / skill:review',
+    });
+  }
+  if (host.labelValidator && !host.labelValidator(label)) {
+    throw new McpToolError('invalid_arguments', `标签「${label}」不在受控词表里`, {
+      hint: '只使用受控词表里的标签；要加新标签先在词表配置里登记',
+    });
+  }
+}
+
+/** 数组的公共一段：条数上限 + 逐项校验；空数组按没给处理（可选字段不落空壳）。 */
+function checkedList(
+  items: readonly string[] | undefined,
+  key: string,
+  check: (item: string) => void
+): readonly string[] | undefined {
+  if (!items) return undefined;
+  if (items.length > MAX_LABELS_PER_FIELD) {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 最多 ${MAX_LABELS_PER_FIELD} 项`);
+  }
+  for (const item of items) check(item);
+  return items.length === 0 ? undefined : items;
+}
+
+/** 读取标签数组（requires / excludes）：形状 + 词表。 */
+function optionalLabels(args: Args, key: string, host: McpHost): readonly string[] | undefined {
+  return checkedList(optionalStringArray(args, key), key, (label) => checkLabel(label, key, host));
+}
+
+/** 读取名字数组（needs / pool_hint）：只查形状 —— 它们不是受控词表里的标签。 */
+function optionalNames(args: Args, key: string): readonly string[] | undefined {
+  return checkedList(optionalStringArray(args, key), key, (name) => {
+    if (!BARE_NAME_SHAPE.test(name) || countCodePoints(name) > MAX_LABEL_LENGTH) {
+      throw new McpToolError('invalid_arguments', `参数 ${key} 的「${name}」必须是单个名字（不含空白与冒号）`, {
+        hint: `每项写一个名字，例如 ${key}:["vision"]`,
+      });
+    }
+  });
+}
+
+/**
+ * 交付合同（delivery 子对象）—— 必填规则与 task_assign 逐条同款（allowedPaths / verificationCommands 非空，
+ * 路径过包里同一个归一）。
+ * why 本地一份而不从 tools/task.ts 导出：那边是模块私有函数，为新工具去改它的导出面 = 动既有工具的文件；
+ *   两处同取 @stratix/task-engine 的 normalizeTaskDeliveryContract，判定不会分叉。
+ */
+function requiredDelivery(value: Args): TaskDeliveryContract {
+  const allowedPaths = optionalStringArray(value, 'allowedPaths');
+  const forbiddenPaths = optionalStringArray(value, 'forbiddenPaths') ?? [];
+  const verificationCommands = optionalStringArray(value, 'verificationCommands');
+  if (!allowedPaths || allowedPaths.length === 0) {
+    throw new McpToolError('invalid_arguments', 'delivery.allowedPaths 必须是非空 repo-relative 路径数组', {
+      hint: '声明允许写入的精确文件或目录前缀，例如 delivery.allowedPaths:["src/app", "scripts/tool.py"]',
+    });
+  }
+  if (!verificationCommands || verificationCommands.length === 0) {
+    throw new McpToolError('invalid_arguments', 'delivery.verificationCommands 必须是非空命令数组', {
+      hint: '给出会在任务 worktree 内真实执行的验收命令，例如 delivery.verificationCommands:["npm test -- --runInBand"]',
+    });
+  }
+  try {
+    return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+  } catch (error) {
+    throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
+      hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+    });
+  }
+}
+
+/** driver / worker 标识的形状（同一把尺：trim 后 1..100 码点，不含空白与控制字符）。 */
+function normalizeIdentity(value: string, key: string): string {
+  const normalized = normalizeTaskDriver(value);
+  if (!normalized) {
+    throw new McpToolError('invalid_arguments', `${key} 不能含空白或控制字符，且最长 100 字`);
+  }
+  return normalized;
+}
+
+/** 缺省 driver = 当前 MCP 端点的身份（公共端点 external:mcp，副驾端点 ui-copilot）。 */
+function resolveDriver(args: Args, host: McpHost): string {
+  return normalizeIdentity(
+    optionalString(args, 'driver') ?? host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER,
+    'driver'
+  );
+}
+
+/** 鉴权回落（与 task_assign 同一把尺）：driver 不是该项目活跃驱动者 ⇒ driver_not_active。 */
+function authorizeDriver(host: McpHost, driver: string): void {
+  const instanceId = host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID;
+  const rejection = host.drivers?.authorize(instanceId, driver);
+  if (rejection) {
+    throw new McpToolError('driver_not_active', rejection, {
+      retryable: false,
+      hint: `先用 stratix_driver_claim 为项目 ${instanceId} 显式接管 driver=${driver}，或改用当前活跃 driver`,
+    });
+  }
+}
+
+/** 入队回执（受理回执：标识 + 状态 + 查法 poll + 认领入口）。 */
+function enqueueReceipt(task: CharacterTask, title: string) {
+  const workspace = task.workspace;
+  return {
+    task_id: task.id,
+    title,
+    status: task.status,
+    source: task.source ?? null,
+    /** 任务落进的副本（认领与候选都按副本过滤；大厅态入队落默认沙盒口径）。 */
+    instance_id: task.instanceId ?? DEFAULT_INSTANCE_ID,
+    kind: task.labels?.kind ?? null,
+    requires: task.labels?.requires ?? [],
+    excludes: task.labels?.excludes ?? [],
+    needs: task.needs ?? [],
+    pool_hint: task.poolHint ?? [],
+    family: task.family ?? null,
+    difficulty: task.difficulty ?? null,
+    risk: task.risk ?? null,
+    /** 没给优先级的任务按缺省档参与候选排序 —— 回执回的是**生效**的那一档。 */
+    priority: task.priority ?? DEFAULT_MISSION_PRIORITY,
+    mission_id: task.missionId ?? null,
+    driver: task.driver ?? null,
+    pipeline: task.pipeline ?? null,
+    workspace: workspace
+      ? {
+          base_ref: workspace.baseRef ?? DEFAULT_PULL_BASE_REF,
+          allowed_paths: workspace.delivery?.allowedPaths ?? null,
+          forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
+          verification_commands: workspace.delivery?.verificationCommands ?? null,
+        }
+      : null,
+    timeout_ms: task.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    idle_timeout_ms: task.idleTimeoutMs ?? null,
+    queued_at: task.createdAt,
+    poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
+    // 认领入口只指工具、不给 args：认领的入参是 worker 自己的凭据（唤醒票或 worker_id），入队方没有也不该有。
+    claim: { tool: 'stratix_task_claim' },
+  };
+}
+
+export const taskEnqueueTool: ToolSpec = {
+  name: 'stratix_task_enqueue',
+  domain: 'task',
+  verb: 'enqueue',
+  order: 28.4,
+  description: [
+    '把一件活放进待领池（拉取式任务）：只入队、不派给任何角色，等 worker 用 stratix_task_claim 认领时才定承接人。',
+    '何时用：副驾和人商量出一件可独立交付的活（有明确的 SPEC、写范围与验收命令），交给池里的 worker 去干。',
+    '何时不用：要指定某个角色立刻去干 —— 用 stratix_task_assign。',
+    `边界：入队即返回，不等开工。title 必填（trim 后 1..${GOAL_TITLE_MAX} 码点、单行）；prompt 是 SPEC 全文（不含标题行）；`,
+    `落库的需求全文 = "# <title>" + 空行 + prompt，拼接后整体上限 ${MAX_TASK_PROMPT_LEN} 码点。`,
+    'kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。',
+    '标签只查形状；受控词表的校验口没接入时不查词表。',
+    'delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。',
+    'priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。',
+    `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}。`,
+    '任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。',
+    'driver 是入队方的项目活跃驱动者标识（缺省 = 当前 MCP 端点身份）；外部 agent 先用 stratix_driver_claim 显式接管再携同一 driver 入队。',
+    'mission_id 给了就把任务挂在那条编组任务上；编组任务不存在时拒收（mission_not_found），零副作用：不建单。',
+    '错误：invalid_arguments（title / prompt / kind / 标签 / 交付合同 / 超时越界、顶层或 delivery 内的未知字段）/',
+    'driver_not_active（不可重试）/ mission_not_found（不可重试）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      title: {
+        type: 'string',
+        minLength: 1,
+        description: `任务标题（必填）：trim 后 1..${GOAL_TITLE_MAX} 码点、单行。落库的需求全文 = "# <title>" + 空行 + prompt；候选清单与任务看板用这个标题。`,
+      },
+      prompt: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_PROMPT_LEN,
+        description: `SPEC 全文（任务指令原文，不含标题行）；拼接标题后整体上限 ${MAX_TASK_PROMPT_LEN} 码点。`,
+      },
+      kind: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_LABEL_LENGTH,
+        description: '任务类型（必填），传裸名字，如 tests / feature / review；不带 kind: 前缀。',
+      },
+      family: {
+        type: 'string',
+        enum: [...TASK_FAMILIES],
+        description: '任务族（决定比哪一维的能力档）：code / docs / ui / analysis；缺省不标。',
+      },
+      difficulty: {
+        type: 'string',
+        enum: [...TASK_DIFFICULTIES],
+        description: '难度档：simple / medium / hard；缺省不标。',
+      },
+      risk: {
+        type: 'string',
+        enum: [...TASK_RISKS],
+        description: '风险类：low / medium / high / critical；缺省不标。',
+      },
+      priority: {
+        type: 'string',
+        enum: [...MISSION_PRIORITIES],
+        description: '优先级 P0–P3，候选排序的第一键；缺省按 P2。',
+      },
+      needs: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        maxItems: MAX_LABELS_PER_FIELD,
+        description: '需要的模态能力（如 vision）；每项一个名字。',
+      },
+      requires: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        maxItems: MAX_LABELS_PER_FIELD,
+        description: 'worker 必须有的标签，<命名空间>:<名字>，如 ["lang:ts"]。',
+      },
+      excludes: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        maxItems: MAX_LABELS_PER_FIELD,
+        description: 'worker 不能有的标签，<命名空间>:<名字>。',
+      },
+      pool_hint: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        maxItems: MAX_LABELS_PER_FIELD,
+        description: '池提示（副驾与人商量后的建议，如 ["local"]）；每项一个名字。',
+      },
+      base_ref: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_BASE_REF_LENGTH,
+        description: '隔离工作区的基点 ref（分支 / 标签 / 提交号）；缺省 origin/master。',
+      },
+      timeout_ms: {
+        type: 'integer',
+        minimum: 1000,
+        maximum: MAX_TASK_TIMEOUT_MS,
+        default: DEFAULT_TASK_TIMEOUT_MS,
+        description: `这条任务每轮 CLI 执行的超时（毫秒）；缺省 ${DEFAULT_TASK_TIMEOUT_MS}，上限 ${MAX_TASK_TIMEOUT_MS}。`,
+      },
+      idle_timeout_ms: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_IDLE_TIMEOUT_MS,
+        description: `连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}；正整数为自定义阈值。`,
+      },
+      mission_id: {
+        type: ['string', 'null'],
+        description:
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 不挂编组任务。id 不存在 → mission_not_found（拒收，不建单）。',
+      },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_LABEL_LENGTH,
+        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
+      delivery: {
+        type: 'object',
+        properties: {
+          allowedPaths: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            description: '允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。',
+          },
+          forbiddenPaths: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            default: [],
+            description: '禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。',
+          },
+          verificationCommands: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。',
+          },
+        },
+        required: ['allowedPaths', 'verificationCommands'],
+        additionalProperties: false,
+      },
+    },
+    required: ['title', 'prompt', 'kind', 'delivery'],
+    additionalProperties: false,
+  },
+  errors: [
+    'invalid_arguments',
+    'task_capacity_exceeded',
+    'driver_not_active',
+    'mission_not_found',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: (args, host) => {
+    // ── 读取与校验：全部先于一切副作用（不建单、不发命令）──
+    const title = requireString(args, 'title');
+    // 换行按**原值**判：尾随换行 trim 后看不见，但它仍说明调用方没把标题当一行写。
+    if (typeof args.title === 'string' && /[\r\n]/.test(args.title)) {
+      throw new McpToolError('invalid_arguments', 'title 不能含换行', {
+        hint: 'title 是一行短标题；展开的内容请写进 prompt',
+      });
+    }
+    if (countCodePoints(title) > GOAL_TITLE_MAX) {
+      throw new McpToolError('invalid_arguments', `title 超过 ${GOAL_TITLE_MAX} 码点上限`, {
+        hint: `把标题压到 ${GOAL_TITLE_MAX} 码点以内；细节写进 prompt`,
+      });
+    }
+    // 需求全文 = 标题首行 + SPEC 正文（与 task_assign 同一份拼法；pull 任务的 spec.text 就是它）。
+    const prompt = `# ${title}\n\n${requireString(args, 'prompt')}`;
+    // 长度判拼接后的全文：标题也占额度。
+    if (countCodePoints(prompt) > MAX_TASK_PROMPT_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+        { hint: '缩短 title 或 prompt 后重试' }
+      );
+    }
+
+    // kind 是单值：受控词表里它归 kind:* 一类 ⇒ 词表校验按完整标签 kind:<名字> 问。
+    const kind = requireString(args, 'kind');
+    if (!BARE_NAME_SHAPE.test(kind) || countCodePoints(kind) > MAX_LABEL_LENGTH) {
+      throw new McpToolError('invalid_arguments', `kind「${kind}」必须是单个名字（不含空白与冒号，不带 kind: 前缀）`, {
+        hint: 'kind 传裸名字，例如 tests / feature / review',
+      });
+    }
+    checkLabel(`kind:${kind}`, 'kind', host);
+    const requires = optionalLabels(args, 'requires', host);
+    const excludes = optionalLabels(args, 'excludes', host);
+    const labels = { kind, ...(requires ? { requires } : {}), ...(excludes ? { excludes } : {}) };
+    const family = optionalEnum(args, 'family', TASK_FAMILIES);
+    const difficulty = optionalEnum(args, 'difficulty', TASK_DIFFICULTIES);
+    const risk = optionalEnum(args, 'risk', TASK_RISKS);
+    const priority = optionalEnum(args, 'priority', MISSION_PRIORITIES);
+    const needs = optionalNames(args, 'needs');
+    const poolHint = optionalNames(args, 'pool_hint');
+
+    const deliveryValue = optionalObject(args, 'delivery');
+    if (!deliveryValue) {
+      throw new McpToolError('invalid_arguments', '入队必须声明交付合同 delivery', {
+        hint: '传入 delivery: { allowedPaths: [...], verificationCommands: [...] }（forbiddenPaths 可缺省）',
+      });
+    }
+    const delivery = requiredDelivery(deliveryValue);
+    const baseRef = optionalString(args, 'base_ref') ?? DEFAULT_PULL_BASE_REF;
+    // ref 会原样交给 git：挡掉选项形态（- 开头）与空白 / 控制字符，免得被当成 git 的参数。
+    if (
+      baseRef.startsWith('-') ||
+      /\s/u.test(baseRef) ||
+      hasTaskDriverControlCharacter(baseRef) ||
+      countCodePoints(baseRef) > MAX_BASE_REF_LENGTH
+    ) {
+      throw new McpToolError('invalid_arguments', `base_ref「${baseRef}」不是合法的 ref`, {
+        hint: 'base_ref 写 git 能解析的 ref（分支 / 标签 / 提交号），如 origin/master；缺省即 origin/master',
+      });
+    }
+
+    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
+    const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
+      min: 0,
+      max: MAX_TASK_IDLE_TIMEOUT_MS,
+    });
+    const idleTimeoutMs =
+      requestedIdleTimeout === undefined
+        ? undefined
+        : requestedIdleTimeout === 0
+          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          : requestedIdleTimeout;
+    const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
+    const driver = resolveDriver(args, host);
+    const state = host.getWorldState();
+
+    // ── mission_id 存在性先验（零副作用）：不在名册里 = 不存在 ──
+    if (missionId !== null && !(state.missions ?? []).some((mission) => mission.id === missionId)) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        retryable: false,
+        hint:
+          'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）：先用 mission_create 建一条，或用 snapshot 查真实 id 后重试',
+      });
+    }
+
+    // ── 鉴权与容量：与 task_assign 同一把尺（core 入队分支还会再守一次，这里是零副作用的先拒）──
+    authorizeDriver(host, driver);
+    const capacityScope = scopeOf(state.activeInstanceId);
+    const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
+    const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
+    if (keptTasks.length >= MAX_TASKS) {
+      throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
+        hint: '等在办任务收尾后重试',
+      });
+    }
+
+    // ── 入队：只发 core 命令，建单与相位由 core 状态机裁决 ──
+    const before = new Set((state.tasks ?? []).map((task) => task.id));
+    // 入队**前**的 Notice 快照：core 的拒收走 Notice（同步落库，回执据此分辨「没人接管」与「core 拒收」）。
+    const noticeIdsBefore = new Set((state.notices ?? []).map((notice) => notice.id));
+    host.dispatchCommand({
+      type: 'task.assign',
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt,
+      missionId,
+      timeoutMs: requestedTimeout,
+      idleTimeoutMs,
+      driver,
+      source: 'pull',
+      labels,
+      ...(family !== undefined ? { family } : {}),
+      ...(difficulty !== undefined ? { difficulty } : {}),
+      ...(needs !== undefined ? { needs } : {}),
+      ...(risk !== undefined ? { risk } : {}),
+      ...(priority !== undefined ? { priority } : {}),
+      ...(poolHint !== undefined ? { poolHint } : {}),
+      // spec / pipeline 不传：core 入队分支的缺省就是 { text: 需求全文, version: 1 } 与 { stage: 'queued', attempts: 0 }。
+      workspace: { baseRef, delivery },
+    });
+
+    // 回读核对：命令通道是 fire-and-forget，只能靠状态差分确认落地。
+    const afterState = host.getWorldState();
+    const created = (afterState.tasks ?? [])
+      .filter((task) => !before.has(task.id) && isPullTask(task) && task.prompt === prompt)
+      .pop();
+    if (!created) {
+      // 没落地：先看是不是 driver 在这一拍被换掉，再看 core 的拒收 Notice 说了什么。
+      authorizeDriver(host, driver);
+      const coreRejection = (afterState.notices ?? []).find(
+        (notice) => !noticeIdsBefore.has(notice.id) && notice.level === 'warn'
+      );
+      if (coreRejection) {
+        if (coreRejection.text.startsWith(CORE_REJECTION_CAPACITY_PREFIX)) {
+          throw new McpToolError('task_capacity_exceeded', coreRejection.text, {
+            hint: '等在办任务收尾后重试',
+          });
+        }
+        if (CORE_REJECTION_PROMPT_PREFIXES.some((prefix) => coreRejection.text.startsWith(prefix))) {
+          throw new McpToolError('invalid_arguments', coreRejection.text, {
+            hint: '缩短 prompt（或 title）后重试：需求全文不合规，core 不建单',
+          });
+        }
+        // 别的拒收（本切片 core 只会因驱动者守门拒 —— 工具层的复查没拦住说明两处口径不一致）：
+        // 如实带 core 的原话，不谎报成「没人接管」。
+        throw new McpToolError('internal_error', `入队被 core 拒收：${coreRejection.text}`, {
+          hint: '入队口与 core 的驱动者口径对不上（或 core 新增了拒收条件）：请查服务端日志，别改参数重试',
+        });
+      }
+      throw new McpToolError('internal_error', '入队未落地：本进程没有 core 运行时接管这条命令', {
+        hint: '确认 Stratix 运行时在本进程已启动后再入队',
+      });
+    }
+
+    return toToolResult({ ok: true, data: enqueueReceipt(created, title) });
+  },
+};
+
+/** 候选被排除的条目（线上名字是 snake_case：task_id / reason）。 */
+function excludedView(entry: { readonly taskId: string; readonly reason: string }) {
+  return { task_id: entry.taskId, reason: entry.reason };
+}
+
+/** 认领失败的结构化补充：服务给了哪些就带哪些（没有就不出 details 键）。 */
+function claimFailureDetails(
+  outcome: Extract<PullClaimOutcome, { readonly ok: false }>
+): Readonly<Record<string, unknown>> | undefined {
+  const details: Record<string, unknown> = {};
+  if (outcome.reason !== undefined) details.reason = outcome.reason;
+  if (outcome.excluded !== undefined) details.excluded = outcome.excluded.map(excludedView);
+  if (outcome.tasks !== undefined) details.tasks = outcome.tasks;
+  if (outcome.next_candidate !== undefined) details.next_candidate = outcome.next_candidate;
+  return Object.keys(details).length === 0 ? undefined : details;
+}
+
+/** 认领没提交、任务原样留在池里的两个服务失败码的下一步（workspace_unavailable 另算，见 claimInternalHint）。 */
+const CLAIM_INTERNAL_HINTS: Record<
+  Extract<PullClaimFailureCode, 'persist_failed' | 'invalid_request'>,
+  string
+> = {
+  persist_failed: '同步落库失败，认领没提交，任务仍在队列里：稍后用同样的参数重试；持续失败请查服务端日志',
+  invalid_request: '认领需要唤醒票（wake_ticket）或 worker_id',
+};
+
+/**
+ * 服务里并进 internal_error 的那三个码各自的下一步。
+ * why `workspace_unavailable` 分两种、下一步相反：提交**前**发现执行环缺件 ⇒ 认领没提交、任务还在队列里；
+ *   提交**后**工作区备不出来 ⇒ 任务已按失败收尾。服务用 `claimed` 把两者分开，文案不许含糊
+ *   （错误文案必须与真实触发条件一一对应）。
+ */
+function claimInternalHint(outcome: Extract<PullClaimOutcome, { readonly ok: false }>): string {
+  if (outcome.code === 'workspace_unavailable') {
+    return outcome.claimed
+      ? '隔离工作区没备出来：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用后让入队方重新入队'
+      : '任务声明了隔离工作区，但执行环没有项目根或 worktree 托管器：让界面进入该项目副本后再认领；认领没提交，任务仍在队列里';
+  }
+  return CLAIM_INTERNAL_HINTS[outcome.code];
+}
+
+/**
+ * 服务的失败码 → MCP 错误码。
+ * why 四个认领专用码原样透出：它们是 SPEC 点名的码，模型据此分流（重试 / 换候选 / 放弃）。
+ * why 其余三个并进 internal_error：附录 A 里没有它们的码，不凭空造码。
+ */
+function throwClaimFailure(outcome: Extract<PullClaimOutcome, { readonly ok: false }>): never {
+  switch (outcome.code) {
+    case 'wake_ticket_invalid':
+    case 'claim_conflict':
+    case 'task_not_claimable':
+    case 'no_claimable_task':
+      throw new McpToolError(outcome.code, outcome.message, { details: claimFailureDetails(outcome) });
+    default:
+      throw new McpToolError('internal_error', outcome.message, {
+        hint: claimInternalHint(outcome),
+      });
+  }
+}
+
+export const taskClaimTool: ToolSpec = {
+  name: 'stratix_task_claim',
+  domain: 'task',
+  verb: 'claim',
+  order: 28.5,
+  description: [
+    '从待领池认领一件拉取式任务：一步到位拿到 SPEC 全文、交付合同与隔离工作区（worktree 路径 / 分支 / 基点提交）；认领是原子的。',
+    '何时用：worker（池里的执行者）有空位、要领活干。带泵签发的唤醒票（wake_ticket）；没有票时自报 worker_id，',
+    '鉴权退回 driver 授权（与 stratix_task_assign 同一把尺），回执 identity = driver-fallback。',
+    '何时不用：只看池里有什么、先不领 —— 传 claim:false（仍要带 wake_ticket 或 worker_id：候选对每名 worker 不一样）。',
+    '把活放进池里用 stratix_task_enqueue。',
+    '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执，拿到的都能直接开工。',
+    'scope_token 本工具恒为 null（作用域令牌由后续能力接）。',
+    `认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 ${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟，到期前用 stratix_task_heartbeat 续租，`,
+    '否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。',
+    'limit（1–3，缺省 1）只在 claim:false 时生效：最多回几条候选；返回带 returned / total / truncated。',
+    '错误：wake_ticket_invalid（票未知 / 过期 / 已回收，或与 worker_id 不是同一个 worker；不可重试）/',
+    'claim_conflict（可重试：票面的任务已被别人领走或占住；details.next_candidate 是此刻最合适的下一条，带 worker_id 或新票重新认领）/',
+    'task_not_claimable（不可重试：票面的任务都领不了 —— 依赖未满足 / 写范围互斥 / 已不在排队，见 details.tasks）/',
+    'no_claimable_task（可重试：没有可领的 —— 无候选或全被排除，details.reason 说明是哪种）/',
+    'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error（工作区托管器缺失或同步落库失败：任务原样留在池里）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      wake_ticket: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_WAKE_TICKET_LENGTH,
+        description: '泵签发的唤醒票（签发时只回给 worker 的那一份）。带了票 ⇒ worker 身份来自票。',
+      },
+      worker_id: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_LABEL_LENGTH,
+        description: '没有票时的身份（自报）：鉴权退回 driver 授权，回执 identity = driver-fallback。带了票时必须与票是同一个 worker。',
+      },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_LABEL_LENGTH,
+        description: '项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。',
+      },
+      claim: {
+        type: 'boolean',
+        default: true,
+        description: 'false = 只看候选，不认领。',
+      },
+      limit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_CLAIM_CANDIDATES,
+        default: 1,
+        description: `claim:false 时最多回几条候选（1–${MAX_CLAIM_CANDIDATES}）；认领时不起作用。`,
+      },
+    },
+    additionalProperties: false,
+  },
+  errors: [
+    'invalid_arguments',
+    'driver_not_active',
+    'wake_ticket_invalid',
+    'claim_conflict',
+    'task_not_claimable',
+    'no_claimable_task',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const wakeTicket = optionalString(args, 'wake_ticket');
+    const workerIdRaw = optionalString(args, 'worker_id');
+    const claim = optionalBoolean(args, 'claim', true);
+    const limit = optionalInteger(args, 'limit', { min: 1, max: MAX_CLAIM_CANDIDATES }) ?? 1;
+    // 只看候选也要身份：候选对每名 worker 不一样（软预留 / 在办互斥都按 worker 算）。
+    if (wakeTicket === undefined && workerIdRaw === undefined) {
+      throw new McpToolError('invalid_arguments', '认领需要唤醒票（wake_ticket）或 worker_id', {
+        hint: '泵签发的票放在 wake_ticket；没有票的 worker 自报 worker_id（鉴权退回 driver 授权）',
+      });
+    }
+    const workerId = workerIdRaw === undefined ? undefined : normalizeIdentity(workerIdRaw, 'worker_id');
+    if (!host.claimPullTask) {
+      throw new McpToolError('internal_error', '认领口未接入本进程', {
+        hint: '需要与 service 同进程的 gateway MCP 端点；没有执行环的宿主不提供认领',
+      });
+    }
+    // 票是凭据：带票不问 driver。没有票 ⇒ 身份是自报的，鉴权退回 driver 授权。
+    if (wakeTicket === undefined) authorizeDriver(host, resolveDriver(args, host));
+    const outcome = await host.claimPullTask({ wakeTicket, workerId, claim, limit });
+    if (!outcome.ok) throwClaimFailure(outcome);
+
+    if (outcome.receipt) {
+      const { task_id: taskId } = outcome.receipt;
+      return toToolResult({
+        ok: true,
+        data: {
+          ...outcome.receipt,
+          poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
+          heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: taskId } },
+        },
+      });
+    }
+    const total = outcome.candidateTotal ?? outcome.candidates.length;
+    return toToolResult({
+      ok: true,
+      data: {
+        claim: false,
+        candidates: outcome.candidates,
+        excluded: outcome.excluded.map(excludedView),
+        returned: outcome.candidates.length,
+        total,
+        truncated: total > outcome.candidates.length,
+      },
+    });
+  },
+};
+
+export const taskHeartbeatTool: ToolSpec = {
+  name: 'stratix_task_heartbeat',
+  domain: 'task',
+  verb: 'heartbeat',
+  order: 28.6,
+  description: [
+    `给一条自己认领中的拉取式任务续租（stratix_task_claim 拿到的 task_id）：把租约再延一个缺省周期（${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟）。`,
+    '何时用：活还在干、离 lease_until 快到了 —— 在到期前调一次。',
+    '何时不用：还没认领（先用 stratix_task_claim）；任务不是拉取式、或不在认领持有中。',
+    '边界：续租不改变相位与 claim_epoch。租约到期后没续 ⇒ 任务被标过期并递增 claim_epoch，之后续租被拒（task_not_claimable）。',
+    '本工具不校验调用方身份（没有 worker_id / epoch 入参）—— 持有校验由后续能力接。',
+    '错误：task_not_found（任务不存在，不可重试）/ task_not_claimable（不是认领持有中的拉取式任务，或租约已过期；不可重试）/',
+    'invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要续租的任务 id（stratix_task_claim 回执里的 task_id）。',
+      },
+    },
+    required: ['task_id'],
+    additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'task_not_found', 'task_not_claimable', 'internal_error'],
+  readOnly: false,
+  handler: (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    if (!host.heartbeatPullTask) {
+      throw new McpToolError('internal_error', '续租口未接入本进程', {
+        hint: '需要与 service 同进程的 gateway MCP 端点；没有执行环的宿主不提供续租',
+      });
+    }
+    const outcome = host.heartbeatPullTask(taskId);
+    if (!outcome.ok) {
+      if (outcome.code === 'not-found') throw new McpToolError('task_not_found', outcome.message);
+      throw new McpToolError('task_not_claimable', outcome.message, { retryable: false });
+    }
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.task_id,
+        status: 'running',
+        claim_epoch: outcome.claim_epoch,
+        lease_until: outcome.lease_until,
+        lease_ms: DEFAULT_CLAIM_LEASE_MS,
+        heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: outcome.task_id } },
+      },
+    });
+  },
+};
