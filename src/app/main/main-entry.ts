@@ -405,6 +405,9 @@ import {
 } from './dev-flags';
 // 输入焦点探针（@since v3.3，task_217 / IX-04）：DOM 侧的事实（world 零 DOM，判在 app 层）。
 import { hasInputFocus } from './input-focus';
+// 「需要你」收件箱读口（S3b-2，task_1796782912289_3）：主屏右栏披露条入口 + 槽位的数据源。
+//   契约在 HUD（NeedsYouReadPort），实现在本层；只读 GET，与看板读同一台 service。
+import { createNeedsYouPort } from './needs-you-port';
 import { createOnboardingHost } from './onboarding-host';
 // 轻引导启动判定与编排（@since task_212_02）：后端说没说到 / 老用户 / 旧标记迁移 → start 还是 setDone。
 import { launchOnboardingTour, type TourLaunchOutcome } from './onboarding-tour-launch';
@@ -650,6 +653,9 @@ async function boot(): Promise<void> {
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
   const taskBoard = createTaskBoardClient({ baseUrl: serviceBaseUrl });
+  // 「需要你」收件箱读口（S3b-2）：与看板读**同一台** service 的只读读口（GET /api/needs-you）——
+  //   与副驾 stratix_copilot_status 的 needs_you 段同一份收件箱，不另算。
+  const needsYou = createNeedsYouPort({ baseUrl: serviceBaseUrl });
   const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
   // Agent 能力清单读取口（@since task_217_03_02）：角色屏「能力」tab 的数据源。
   //   真相在**同一台 service** 的只读投影（GET /api/agents/manifests）——
@@ -1082,6 +1088,7 @@ async function boot(): Promise<void> {
     // task_185/186：四列看板与演示回放共用同一台 service；不接 core 任务写 API，
     // 自循环 halt 由 client 的专用 evaluation/halt 端口承担。
     taskBoard,
+    needsYou,
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。

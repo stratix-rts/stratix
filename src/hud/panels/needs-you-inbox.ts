@@ -22,7 +22,8 @@
  *   - 副本 id 变了：不受最小间隔约束，立刻读；在飞的那次若是旧副本的，结果作废。
  *   - 读失败：视图切到 error（保留上一次成功的数据），芯片显示 `?`，不抛。
  *
- * 本单不挂进主屏：模板槽位、挂载、端口接线、真浏览器 A/B 是下一单。
+ * 本单（S3b-1）只交组件本体、不挂进主屏；挂载与读口接线在 S3b-2（screens/main-screen-panels.ts +
+ *   app/main/needs-you-port.ts），真浏览器 A/B 由父会话在合并前做。
  */
 
 import { DEFAULT_INSTANCE_ID } from '../../core/types';
@@ -631,6 +632,9 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
   chip.setAttribute('controls', panelId);
   // 默认收起：入 DOM 之前就 hidden，不存在先展开再收起的闪帧。
   panel.setOpen(false);
+  // 宿主槽位跟着收起（S3b-2）：槽位在主屏右栏的流里占位 —— 面板收起时它整块不占位，
+  //   否则一块空槽会把下面的会话面板 / 日志抽屉白白挤短。
+  hosts.panel.hidden = true;
   hosts.chip.appendChild(chip);
   hosts.panel.appendChild(panel);
 
@@ -798,6 +802,8 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
     open = next;
     chip.setOpen(open);
     panel.setOpen(open);
+    // 宿主槽位与面板同步开合（S3b-2）：面板收起 ⇒ 槽位不占位。
+    hosts.panel.hidden = !open;
     // 每次打开都读一次：不拿上一次的旧数据糊弄。
     if (open) readNow();
   };

@@ -858,3 +858,87 @@ describe('卸载与 refresh', () => {
     expect(NEEDS_YOU_READ_MIN_INTERVAL_MS).toBe(3000);
   });
 });
+
+// ============================================================================
+// S3b-2（task_1796782912289_3）追加：宿主槽位同步。
+//   组件挂进主屏后面板住在右栏流里的一块槽位内 —— 面板收起时槽位必须也不占位。
+//   只在文件末尾追加这一个 describe；上面既有用例一条未改。
+// ============================================================================
+
+describe('宿主槽位同步（S3b-2：面板收起 ⇒ 宿主槽位 hidden、不占位）', () => {
+  test('挂载后槽位 hidden === true；点芯片 ⇒ false；收起 ⇒ true；再开 / 按 ESC 收也跟着变', async () => {
+    const m = mountInbox();
+    const chipHost = m.chip.parentElement;
+    const panelHost = m.panel.parentElement;
+    if (!chipHost || !panelHost) throw new Error('宿主没挂上');
+    await m.flush();
+
+    // 挂载即收：槽位带 hidden 属性，不占位。
+    expect(panelHost.hidden).toBe(true);
+    expect(panelHost.hasAttribute('hidden')).toBe(true);
+    expect(isClosed(m)).toBe(true);
+
+    chipButton(m.chip).click();
+    expect(panelHost.hidden).toBe(false);
+    expect(panelHost.hasAttribute('hidden')).toBe(false);
+    expect(isOpen(m)).toBe(true);
+
+    closeButton(m.panel).click();
+    expect(panelHost.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+
+    // 每一次开合都同步，不是只在第一次。
+    chipButton(m.chip).click();
+    expect(panelHost.hidden).toBe(false);
+    m.panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(panelHost.hidden).toBe(true);
+  });
+
+  test('卸载后两个宿主里都没有元素', async () => {
+    const m = mountInbox();
+    const chipHost = m.chip.parentElement;
+    const panelHost = m.panel.parentElement;
+    if (!chipHost || !panelHost) throw new Error('宿主没挂上');
+    chipButton(m.chip).click();
+    await m.flush();
+
+    m.handle.unmount();
+
+    expect(chipHost.children).toHaveLength(0);
+    expect(panelHost.children).toHaveLength(0);
+    expect(m.chip.isConnected).toBe(false);
+    expect(m.panel.isConnected).toBe(false);
+  });
+
+  test('收着的时候，广播触发的重读落地也不会碰宿主槽位（还是 hidden）', async () => {
+    const read = jest
+      .fn<Promise<NeedsYouInboxData>, [string]>()
+      .mockResolvedValue(inboxData());
+    const m = mountInbox({ read });
+    const panelHost = m.panel.parentElement;
+    await m.flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(panelHost?.hidden).toBe(true);
+
+    // 第一份广播只记基线；隔满间隔后 missions 引用变了 ⇒ 立刻重读一次。
+    m.emit(makeState());
+    jest.advanceTimersByTime(NEEDS_YOU_READ_MIN_INTERVAL_MS);
+    m.emit(makeState({ missions: [mission({ id: 'm1' })] }));
+    await m.flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(badge(m.chip)).toBe('2');
+
+    // 画面换了数据，槽位照旧不占位。
+    expect(panelHost?.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+  });
+
+  test('没接读口也一样：挂载即把宿主槽位收起（hidden === true），点芯片也不打开', () => {
+    const m = mountInbox({ read: null });
+    const panelHost = m.panel.parentElement;
+    expect(panelHost?.hidden).toBe(true);
+    chipButton(m.chip).click();
+    expect(panelHost?.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+  });
+});

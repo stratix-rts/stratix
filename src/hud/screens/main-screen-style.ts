@@ -446,6 +446,23 @@ export const MAIN_SCREEN_STYLE = `
   .hud-disclosure-bar { display: flex; justify-content: flex-end; pointer-events: auto; }
   .hud-status-entry { position: relative; display: inline-flex; }
   .hud-status-entry .hud-notice-badge { position: absolute; top: -8px; right: -8px; pointer-events: none; }
+  /* 「需要你」收件箱（S3b-2，task_1796782912289_3）：披露条里「态势」左边的第二个入口 + 它正下方的一块槽位。
+     why 槽位在流里（flex 列里占位、排在态势槽位之上）而不是浮层：跟态势总览同一口径 —— 打开时把下面的
+       会话面板 / 日志抽屉往下挤，不盖住它们；收起时 [hidden] 整块不占位。
+     why max-height 封顶：右栏是 flex 列，槽位 flex: 1 1 auto 会吃掉剩余高度 —— 封顶后长列表在槽位内滚动，
+       会话面板仍保有它那一段（45% 封顶，规则未动）。 */
+  .hud-needs-you-entry { position: relative; display: inline-flex; margin-right: var(--srf-spacing-xs); }
+  .hud-needs-you-slot {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: min(420px, 60vh);
+    overflow: auto;
+    padding: var(--srf-spacing-xs);
+    border: var(--srf-border-width) solid var(--srf-border);
+    border-radius: var(--srf-radius);
+    background: var(--srf-panel-elevated);
+  }
+  .hud-needs-you-slot[hidden] { display: none; }
   .hud-drawer-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
   .hud-session-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
   /* 控制岛（Z4；@since v3.4）：贴底居中一块，内容自适应、高度封顶。
