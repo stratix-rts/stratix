@@ -494,3 +494,15 @@ A 侧 = `git archive 5b02963d`（R3 结果）。A 侧读数与仓内 R3 的两�
 | `npm run typecheck && npm run typecheck:app && npm run typecheck:tests` | 0（三段各自 0） |
 | `npx jest src/hud/__tests__/agent-panel.test.ts src/architecture --runInBand` → `npx jest --maxWorkers=4` | 0 / 0（`Tests: 88 passed, 88 total` / `19 skipped, 8685 passed, 8704 total`） |
 | `git diff --check`（提交后另跑范围版 `autopilot/mission-agent-task-form-reveal-final..HEAD`，结果见回执） | 0 |
+## R6. 派任务表单吸底条叠两层同色背景，运行时真遮得住（mission_1796740696927_17 · R6 · task_1796778961208_1）
+- 开工现场：`pwd` = `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796778961208_1/worktree`，`git rev-parse --abbrev-ref HEAD` = `autopilot/mission-agent-task-form-reveal-r6`，起点 `5e929c0d`（= `autopilot/mission-agent-task-form-reveal-r5`）。自报模型 `newapi/glm-5.4`（openclaw），`node -v` = v23.11.1，`npm -v` = 10.9.2。任务号取自派单信封（= worktree 目录名；`world-snapshot.json` 里查无此号，未在快照核实）。漂移：`origin/master` 已到 `6bf50086`（分叉点 `093fe39b` 之后 34 个提交），没有一个落在写范围；`git merge-tree` 试合并无冲突，没在合并树上另跑验收。改前基线四条都是 0（88 / 8685 passed）。
+- 改法：`.task-form-actions` 的 `background: var(--srf-panel)` 换成两段 `linear-gradient(var(--srf-panel), var(--srf-panel))` 叠放（`src/hud/panels/agent-panel.ts:481`–`482`）；同一段注释（`:471`–`474`）里「背景必须不透明」改成事实：主屏里 `--srf-panel` 是带透明度的 overlay 版（`main-screen-style.ts:70`），所以叠两层，等效不透明度 = 1 − (1 − a)²，a = 0.88 ⇒ 98.56%。`position` / `bottom` / `padding-bottom` 一字未动，没加别的属性。用例只改背景那一条断言（`src/hud/__tests__/agent-panel.test.ts:1543`–`1544`：`background:` 起头 `linear-gradient(`，规则体里恰好两段），其余断言未动，用例总数不变（88）。
+- 变异抽检：删掉第二段渐变 ⇒ 这条用例红（`Expected length: 2` / `Received length: 1`，`Tests: 1 failed, 56 skipped, 57 total`）；还原后 `cmp` 逐字节一致。杀死 1，存活 0。
+- 未验证：真浏览器没重量，98.56% 是按父会话实测的 0.88 算的（主题里 `--srf-panel-overlay` = 0.88，pixel 皮肤 0.95）；条带底下的字是否已经看不出，请父会话看图。合同「条带必须跟着面板随信息层降对比，所以只能引用面板作用域的 token」这条理由我没核实（`src/hud/layers/occlusion.ts:86` 的 L1 通道是给四角件整体写 `opacity`），注释里只写了核实过的事实。一次通过率：待父会话复核。
+
+| 命令（最后一次代码改动之后按派单顺序） | 退出码 |
+|---|---|
+| `npx eslint src/hud/panels/agent-panel.ts --max-warnings 0` | 0（无输出） |
+| `npm run typecheck && npm run typecheck:app && npm run typecheck:tests` | 0（三段各自 0） |
+| `npx jest src/hud/__tests__/agent-panel.test.ts src/architecture --runInBand` → `npx jest --maxWorkers=4` | 0 / 0（`Tests: 88 passed, 88 total` / `19 skipped, 8685 passed, 8704 total`） |
+| `git diff --check`（提交后另跑范围版 `autopilot/mission-agent-task-form-reveal-r5..HEAD`，结果见回执） | 0 |

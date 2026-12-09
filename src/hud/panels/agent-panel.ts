@@ -468,14 +468,18 @@ export function defineAgentPanel(): typeof HTMLElement {
           /* 按钮条吸底：表单比左栏还高时（自定义流水线实测 776.8px），「派发 / 取消」贴在左栏可视区底边，
              不用滚到表单末尾才点得到。只有下内边距 —— 吸底时按钮离左栏底边留一口气；不加上的：它会把没吸底时
              （表单整块在栏内）的按钮整体往下挪 8px，640×1200 下预设流水线的按钮中心就进了 strat-minimap 盖住的
-             那一条（实测 1025–1052 命中 → 1033–1060 落空）。背景必须不透明（内容从条底下滚过要遮得住），
-             只许引用既有 --srf-* token。条在表单里面：表单 hidden 时整块 display: none（上面的 .task-form[hidden]），
+             那一条（实测 1025–1052 命中 → 1033–1060 落空）。背景要遮得住从条底下滚过的内容，而主屏里的 --srf-panel
+             不是不透明的：main-screen-style.ts 把它换成了带透明度的 overlay 版（真浏览器实测 rgba(24, 28, 37, 0.88)），
+             所以叠两层同色 —— 等效不透明度 = 1 − (1 − a)²，a = 0.88 ⇒ 98.56%。只引用面板作用域里的既有 --srf-* token
+             （不硬编码色值）。条在表单里面：表单 hidden 时整块 display: none（上面的 .task-form[hidden]），
              不会单独露出来。 */
           .task-form-actions {
             position: sticky;
             bottom: 0;
             padding-bottom: var(--srf-spacing-sm);
-            background: var(--srf-panel);
+            background:
+              linear-gradient(var(--srf-panel), var(--srf-panel)),
+              linear-gradient(var(--srf-panel), var(--srf-panel));
           }
           .task-form {
             display: grid;
