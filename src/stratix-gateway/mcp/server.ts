@@ -17,6 +17,7 @@ import { buildToolRegistry, type ToolRegistry } from './registry';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
+import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { copilotStatusTool, missionReadyTool } from './tools/governance';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
@@ -106,6 +107,8 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   contextGetTool, //       §2.23（context 域新开：项目级上下文 —— 读全文）
   contextAppendTool, //    §2.24（context 域写面：追加一行结论）
   contextCompactTool, //   §2.25（context 域写面：压缩替换，旧文归档）
+  dispatchPolicyGetTool, // §2.26（dispatch_policy 域新开：调度策略 —— 读当前生效的策略与来路）
+  dispatchPolicySetTool, // §2.27（dispatch_policy 域写面：预览 diff / 确认后落盘并记审计）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

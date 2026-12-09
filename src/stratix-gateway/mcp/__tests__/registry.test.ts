@@ -94,6 +94,8 @@ describe('MCP 工具注册表', () => {
       'stratix_context_get', //       §2.23（context 域新开：项目级上下文 —— 读全文）
       'stratix_context_append', //    §2.24（context 域写面：追加一行结论）
       'stratix_context_compact', //   §2.25（context 域写面：压缩替换，旧文归档）
+      'stratix_dispatch_policy_get', // §2.26（dispatch_policy 域新开：调度策略 —— 读当前生效的策略）
+      'stratix_dispatch_policy_set', // §2.27（dispatch_policy 域写面：预览 diff / 确认后落盘并记审计）
     ]);
   });
 

@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.25）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.26）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -231,6 +231,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | `SessionRejectionCode.illegal-transition`（core/session/machine.ts 的 interrupt 分支） | `illegal_transition` |
 | 会话 kind 不在工具面允许的集合内（本工具面的 kind 边界，见 §2.12 / §2.13） | `unsupported_kind` |
 | `ContextFileError.capacity_exceeded`（追加后会超过 2000 码点，`src/app/services/context-file.ts`） | `context_capacity_exceeded` |
+| `DispatchPolicyError.invalid_policy`（策略内容不合规，逐字段的问题清单按「；」拼在 `message` 里、不带 `details`；`src/app/services/dispatch-policy-service.ts`，v1.26） | `dispatch_policy_invalid` |
 
 **origin 审计字段**：所有写类工具接受可选 `origin`，取值 `ui` | `mcp` | `script` | `agent`。
 
@@ -1468,6 +1469,163 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 ---
 
+### 2.26 `stratix_dispatch_policy_get`（v1.26 新增）
+
+> **排序位**：第 32 位（排序位 29.1，紧跟 `stratix_context_compact` 的 28.3；条目号 §2.26 按「只加不删」追加在末尾）。
+> **v1.26 新增**：**调度策略读面** —— 读当前生效的调度策略（哪个池先领 / 强池留给谁 / 各池怎么分摊 / 预算多少），并说清它是从哪来的（落盘的那份 / 缺省 / 文件坏了之后的降级）。调度代码化：引擎不内置任何池顺序，策略是一份配置，副驾与人商量后经工具改它。
+
+**description**
+
+> 读取当前生效的调度策略：哪个池先领（priority）、强池留给谁（reserve）、各池怎么分摊（balance / weights）、预算多少（budgets）。
+> 何时用：和人商量池的用法之前先看现状；用 stratix_dispatch_policy_set 改完之后核对落盘的结果。
+> 何时不用：查某个 worker 的能力、并发、归属池不在这里。
+> 边界：只读。回执带 source —— file（落盘的那份）/ default（还没有策略文件，用的是不含任何池的缺省策略）/ degraded（策略文件坏了，降级用的缺省策略，problem 写明哪里不对：这时读到的不是你落盘的那份）。已经认领的任务不受策略变更影响。
+> 错误：invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{ "type": "object", "properties": {}, "additionalProperties": false }
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "policy": {
+    "version": 1,
+    "pools": { "glm": { "modelFamilies": ["glm"], "concurrency": 1 },
+               "local": { "modelFamilies": ["qwen"], "concurrency": 2 } },
+    "priority": { "default": ["local", "glm"], "byKind": { "review": ["glm", "local"] } },
+    "reserve": {},
+    "claimGraceMs": 60000,
+    "balance": "weighted",
+    "weights": { "glm": 1, "local": 3 },
+    "budgets": {},
+    "unmatchedTimeoutMs": 600000,
+    "respectPoolHint": false,
+    "tierFloor": { "simple": ["simple", "medium", "hard", "unknown"], "medium": ["medium", "hard"], "hard": ["hard"] } },
+  "source": "file",
+  "problem": null,
+  "audit_file": "dispatch-policy-audit.jsonl" } }
+```
+
+- `policy`：现在生效的策略，是规范化后的样子（只含已知字段、固定结构的键按声明顺序、池名等表的键按码位序）。`source` 为 `default` / `degraded` 时它是**缺省策略** —— 不含任何池：`pools` / `priority.byKind` / `reserve` / `weights` / `budgets` 全空，`balance` 为 `cheapest-first`，`claimGraceMs` 60000，`unmatchedTimeoutMs` 600000，`respectPoolHint` false。
+- `source`：`file`（落盘的那份）/ `default`（还没有策略文件）/ `degraded`（策略文件坏了，降级用的缺省策略）。
+- `problem`：降级的原因 —— `source` 为 `degraded` 时有内容（不是合法 JSON，或不是合法策略 + 至多 5 条逐字段的问题），其余为 `null`。
+- `audit_file`：审计账本的文件名（相对 dataDir），只是指路；本工具不读账本。
+
+**映射与落点**：新的 `DispatchPolicyService`（`src/app/services/dispatch-policy-service.ts`）—— 读 `<dataDir>/dispatch-policy.json`，`JSON.parse` 后过 core 的 `validatePolicy`（`src/core/dispatch-policy`，零 IO 纯模块：types / defaults / validate / diff）；经 `McpHost.dispatchPolicy` 端口注入，组合根（`src/stratix-gateway/index.ts`）在接了 `dataDir` 的同进程宿主上接它。**这是一条新的文件型配置面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写；与 `context.md`（每个项目实例一份）不同，调度策略是**整个部署共用**的一份配置，不按项目实例隔离。每次调用都重新读盘（不缓存）。
+
+**坏文件怎么处理**：文件存在但不合法（不是合法 JSON / 校验不过）⇒ 回缺省策略 + `source: "degraded"` + `problem` 写明哪里不对，同时打一行告警（`[dispatch-policy] …已降级为默认策略`；同一个坏文件只告警一次，内容换了再报）—— 一份坏配置不该让读口跟着失败，但回执必须让人看得出「现在生效的不是你落盘的那份」。文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）同样按 `degraded` 回，`problem` 写明原因。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 入参带了任何字段（本工具不收参数；未知字段由 §4.1 的统一 schema 门在 handler 之前拒收） |
+| `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）—— 如实报错，**不回一份缺省策略充数**（「读不到」与「策略是空的」是两件事） |
+
+---
+
+### 2.27 `stratix_dispatch_policy_set`（v1.26 新增）
+
+> **排序位**：第 33 位（排序位 29.2，紧跟 `stratix_dispatch_policy_get`；条目号 §2.27 按「只加不删」追加在末尾）。
+> **v1.26 新增**：**调度策略写面（整份替换 + 两段式确认）** —— 不带 `confirm` 只校验、只回 diff；带 `confirm` 才落盘，并往审计账本追加一行（谁、为什么、改了什么）。
+
+**description**
+
+> 改调度策略（整份替换）。不带 confirm 只预览，带 confirm 才落盘；落盘的那一次追加一行审计（谁、为什么、改了什么）。
+> 何时用：人和你商量好了池的用法（如「MiniMax 额度恢复了，多用它」）—— 改 weights 或 priority.default；策略是一份配置，调度泵按它派活，改策略不用改代码、不用重启。
+> 何时不用：只想看现在的策略用 stratix_dispatch_policy_get；改某个 worker 的并发或归属池不在这里。
+> 怎么用：先不带 confirm 发一次 —— 只校验并回 diff，回执标 policy_preview，什么都不写；diff 与预期一致后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘（回执标 policy_applied）。
+> 边界：policy 是完整的新策略，不是补丁 —— 十一个必填字段都得给，不认识的字段拒绝；引用不存在的池、数字不是正数、priority.default 为空等一律不落盘，文案逐字段说明。previous_source 为 degraded 时 diff 是相对缺省策略算的（策略文件坏了），这次落盘会顺手把它修好。本工具只落盘与记审计，不派活：策略什么时候起作用取决于调度泵，已经认领的任务不受影响。
+> 错误：invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "policy": { "type": "object", "additionalProperties": true, "description": "完整的新策略（整份替换，不是补丁）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "为什么改：一句话，不超过 500 码点，原样进审计账本。" },
+    "confirm": { "type": "boolean", "description": "缺省 false：只校验并回 diff，不落盘。看过预览的 diff 没问题后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘。" }
+  },
+  "required": ["policy", "reason"],
+  "additionalProperties": false
+}
+```
+
+`policy` 在 schema 门这一层是自由对象（`additionalProperties: true`）—— 它的形状由 core 的 `validatePolicy` 逐字段把关，不合规报专用码 `dispatch_policy_invalid`（文案逐字段），而不是 `invalid_arguments`（那一码留给「参数形状不对」）。
+
+**返回（成功）**
+
+```jsonc
+// 不带 confirm（缺省）：只校验、只回 diff，什么都没写
+{ "ok": true, "data": {
+  "status": "policy_preview",
+  "diff": [
+    { "path": "pools.glm", "kind": "added", "after": { "modelFamilies": ["glm"], "concurrency": 1 } },
+    { "path": "pools.local", "kind": "added", "after": { "modelFamilies": ["qwen"], "concurrency": 2 } },
+    { "path": "priority.default", "kind": "changed", "before": [], "after": ["local", "glm"] },
+    { "path": "priority.byKind.review", "kind": "added", "after": ["glm", "local"] },
+    { "path": "balance", "kind": "changed", "before": "cheapest-first", "after": "weighted" },
+    { "path": "weights.glm", "kind": "added", "after": 1 },
+    { "path": "weights.local", "kind": "added", "after": 3 } ],
+  "previous_source": "default",
+  "problem": null } }
+
+// confirm=true：已落盘并追加一行审计
+{ "ok": true, "data": {
+  "status": "policy_applied",
+  "diff": [ /* 与预览回给的是同一份 */ ],
+  "previous_source": "default",
+  "problem": null,
+  "actor": "external:mcp",
+  "audit_file": "dispatch-policy-audit.jsonl" } }
+```
+
+- `status`：`policy_preview`（只校验、只回 diff，**什么都没写**）/ `policy_applied`（已落盘并记审计）。预览回执**没有** `actor` / `audit_file` 这两个键。
+- `diff`：逐字段的变更清单，相对**改之前生效的策略**算。每条 `{ path, kind, before?, after? }` —— `path` 是相对策略根的字段路径（`weights.glm` / `pools.local.concurrency` / `priority.default[1]`），`kind` 为 `added`（没有 `before`）/ `removed`（没有 `after`）/ `changed`；表（`pools` / `priority.byKind` / `reserve` / `weights` / `budgets`）整条新增或删除算一条；数组与标量整体比较（池顺序调换算 `priority.default` 一条 `changed`）；只是键的书写顺序变了不算变更。两份策略相同 ⇒ `[]`。顺序固定：同样的输入必得同样的清单。
+- `previous_source` / `problem`：改之前生效的策略从哪来、（降级时）为什么 —— 取值同 §2.26 的 `source` / `problem`。
+- `actor`：审计行里记的「谁改的」。MCP 面没有「谁在调」的身份，取宿主给端点标的缺省来源（`McpHost.defaultDriver`），没标就是公共端点的 `external:mcp` —— **它是端点的标签，不是经验证的身份**。
+
+**映射与落点**：同 §2.26 的 `DispatchPolicyService`（`preview()` / `set()`，同一个 `McpHost.dispatchPolicy` 端口）。**两段式走的是同一条代码路径** —— `preview()` 就是 `set()` 去掉写盘那两步，所以预览时校验通不通过、diff 是什么，落盘时就还是什么。`confirm=true` 的顺序是：**先校验、再读现状算 diff、写盘、最后记审计**：
+
+1. **校验**：`validatePolicy`（core）不合法 ⇒ `dispatch_policy_invalid`，策略文件与审计账本**都不动**（连 diff 都不算）；
+2. **读现状**：现有文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）⇒ `internal_error`，不拿新策略盖掉读不到的东西；
+3. **写盘**：`JSON.stringify(policy, null, 2)` 先写临时文件再 `rename` —— 磁盘上任何时刻要么是旧文件、要么是新文件，没有写了一半的中间态；
+4. **记审计**：往 `<dataDir>/dispatch-policy-audit.jsonl` **追加**一行 `{ at, actor, reason, diff }`（`at` 为写入时刻的 epoch 毫秒，`diff` 与回执里的同一份）。审计行写不进去 ⇒ 把策略文件退回改之前的样子（字节原样；原来没有文件就删掉），报 `internal_error`，文案里写明「这次改动不算数」—— 没有审计行的改动不算数。账本只追加，没有轮转，也没有读它的工具（要看历史直接读这个文件）。
+
+全程同步、没有 `await`，两次 `confirm` 天然一前一后，不会交错写坏文件。
+
+**内容守门（core 的 `validatePolicy`，全有或全无）**：不静默兜底 —— 缺字段不补缺省、未知字段不丢弃、非法数字不取整，一律报出来由调用方改。
+
+- 十一个必填字段一个不能少：`version`（现只认 `1`）/ `pools` / `priority` / `reserve` / `claimGraceMs` / `balance` / `weights` / `budgets` / `unmatchedTimeoutMs` / `respectPoolHint` / `tierFloor`（`simple` / `medium` / `hard` 三个难度各一份非空的档位名单）；每一层不认识的字段都拒绝（文案点名这一层认哪些字段）。
+- 名字：池名 / 任务类别名只允许字母 / 数字 / `_` / `-`，1–64 位，以字母或数字开头；池名、名单里的项不许重复。
+- 引用：`priority.default` / `priority.byKind.*` 的项与 `reserve` / `weights` / `budgets` 的键必须是 `pools` 里已有的池；有池时 `priority.default` 至少要有一个池。
+- 数字：`claimGraceMs` / `unmatchedTimeoutMs` / `weights.*` / `budgets.*.perHour` 必须是正的有限数；`concurrency` 必须是正整数；`balance` 只能是 `cheapest-first` / `weighted` / `manual`。
+- 上限：池 / 类别 / 各类名单的条数各不超过 64；模型族是不带空白的非空字符串（不超过 64 码点）。
+- 问题清单逐字段写进 `message`（每条以字段路径开头，用「；」隔开，至多 50 条，超出的只报条数）。`pools` 自己不合规时跳过「引用了不存在的池」那一类检查 —— 否则每个引用都会跟着报一条，把真正的问题淹掉。
+
+**边界**：
+
+- `policy` 是**完整的新策略，不是补丁**：不存在「没写的字段沿用它原来的值」，所以先用 `stratix_dispatch_policy_get` 读现状、在它基础上改，再整份发回来。
+- 现有文件坏了（不是合法 JSON / 校验不过）：`previous_source` 为 `degraded`、`problem` 写明哪里不对，diff 相对**缺省策略**算；预览不修文件，`confirm` 落盘的那一次顺手把它修好。
+- 与现值完全相同的策略带 `confirm`：照常写盘并记一行审计（`diff` 为 `[]`）—— `confirm` 是一次明确的「就这么定」，不是「有变化才写」。
+- `reason` 去掉首尾空白后不能为空、不超过 500 码点，原样进审计行；它是调用方自述的说明，**不作为信任凭据**（同 §2.24 的 `source`）。
+- 本工具只落盘与记审计，**不派活、不动任务**：策略什么时候起作用取决于调度泵；已经认领的任务不受策略变更影响。
+- 服务自身的文件读写上限是 4 MiB（合法策略各项顶格实测约 205 万字节，一定写得进去也读得回来）；经 HTTP `/mcp` 发送时还受 MCP 侧 1mb 的帧上限约束（§4.4）。
+
+**鉴权**：同配置类工具的现行做法（`stratix_context_append` / `stratix_context_compact`，§2.24 / §2.25）—— 不另设鉴权、不设 driver 守门；能调到本工具就意味着已经能访问 `/mcp` 端点（stdio 子进程，或只绑 `127.0.0.1` 的 HTTP 端点，见 §4.4 安全边界）。约束靠三件事：必填的 `reason`、两段式 `confirm`、只追加的审计账本。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `policy` 不是对象或缺失；`reason` 缺失、全是空白或超过 500 码点；`confirm` 不是布尔；未知字段；宿主标的来源（审计行的 `actor`）为空或超过 100 码点（`DispatchPolicyError.code='invalid_meta'`） |
+| `dispatch_policy_invalid` | `policy` 内容不合规（`DispatchPolicyError.code='invalid_policy'`）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等，`message` 逐字段列出（每条以字段路径开头）；**不带 `confirm` 与带 `confirm` 都一样报**，策略文件与审计账本都不动 |
+| `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）；或现有策略文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）；或写文件 / 写审计失败（`DispatchPolicyError.code='io'`；审计写不进去时策略文件已退回原样，文案里说明） |
+
+---
+
 ---
 
 ## 3. 一致性铁律
@@ -1490,6 +1648,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 | `stratix_session_resume` | `HudCommand.session.resume` | core 会话域裁决准入（只认 peer_chat + interrupted）+ 回灌上下文快照 |
 | `stratix_character_create` | `HudCommand.character.create` | core 的 character manager 裁决（同名 / 上限 / 合法性）+ 建档即上场（投影战场单位） |
 | `stratix_character_delete` | `HudCommand.character.delete` | core 的 character manager 裁决（占用：在任务中 / 在线）+ 同一次 `setState` 里撤下角色与它的战场单位 |
+| `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set` | app 层 `dispatch-policy-service`（`get` / `preview` / `set`，`src/app/services/dispatch-policy-service.ts`） | 文件型配置面（§2.26 / §2.27，v1.26）：读 / 预览 / 落盘 `<dataDir>/dispatch-policy.json` 并往审计账本追加一行；守门是 core 的 `validatePolicy`（`src/core/dispatch-policy`），不发 `HudCommand`、不进 `WorldState` |
 | 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
@@ -1526,10 +1685,10 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get`）：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
-> `stratix_context_append` / `stratix_context_compact` 是**唯一两件不走状态机**的写工具 —— 它们写的是项目级上下文文件（§2.24 / §2.25），不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；它们的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），拒绝时文件一个字都不改。
+> `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
 
@@ -1581,7 +1740,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1612,6 +1771,8 @@ src/stratix-gateway/mcp/
 `append`（`stratix_context_append`，§2.24 —— 追加一条 append-only 记账行，与 `checkpoint` 同类，但载体是项目级文件而不是某条任务）。登记理由：它与 `checkpoint` 是**同一个动作形状**（只追加一行、不改写既有内容），但**不是同一件事** —— `checkpoint` 记的是「一条编组任务走到哪了」，载体是那条任务；`append` 记的是「这个项目下一轮要知道什么」，载体是跨任务跨会话的 `context.md`。不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
 
 `compact`（`stratix_context_compact`，§2.25 —— 用更短的正文整体替换并把旧文归档）。登记理由：它与 `update` **不是同一件事** —— `update` 改字段，这里是「压短全文且不丢历史」：一次动作里替换的是**整份正文**，同时把旧全文原样归档进 `context-history.md`；用 `update` 硬套会把"改一条记录"与"压短整份上下文"混成一个动词，模型分不清该在什么时候用哪个。
+
+`set`（`stratix_dispatch_policy_set`，§2.27 —— 整份替换调度策略；不带 `confirm` 只预览差异，带 `confirm` 才落盘并记审计）。登记理由：它与 `update` **不是同一件事** —— `update` 的语义是"改字段"（改一条任务的状态、改一条会话的标题），暗示「只传要改的那几个」；而这里的 `policy` 是**完整的一份设定、不是补丁**，这个动作是"把整份配置设定成这样"，与 `update` 的暗示正好相反 —— 用 `update` 硬套会把模型往「只传要改的字段」上带，而那会被内容守门以「缺必填字段」拒收。
 
 **`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
@@ -1725,6 +1886,7 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.26 | 2026-12-10 | **新增工具** `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set`（§2.26 / §2.27，**调度策略面**：读当前生效的策略 / 整份替换 —— 不带 `confirm` 只校验并回 diff（回执标 `policy_preview`，零写入），带 `confirm` 才落盘并往只追加的审计账本追加一行 `{ at, actor, reason, diff }`（回执标 `policy_applied`）；新开域 `dispatch_policy` 与动词 `set` 登记；新增错误码 `dispatch_policy_invalid`（策略内容不合规，文案逐字段，`retryable:false`、不带 `details`）；落点是新的 app 层 `DispatchPolicyService`（`<dataDir>/dispatch-policy.json`），校验是 core 的纯模块 `src/core/dispatch-policy`（`validatePolicy` / `diffPolicy` / `defaultPolicy`）；坏文件降级为缺省策略并告警，回执带 `source` / `problem` 说明来路） | ✅ 纯增量：既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增两件（三十一件 → 三十三件），排在清单末尾（排序位 29.1 / 29.2；既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型配置面（`<dataDir>/dispatch-policy.json` 与只追加的审计账本 `<dataDir>/dispatch-policy-audit.jsonl`，service 进程独占写，不进 WorldState / SQLite；整个部署共用，不按项目实例隔离）；不新增状态机 / 相位；**不接调度泵** —— 策略由后续切片消费，本版落盘的策略不改变任何派活行为、不动任务记录；鉴权同配置类工具的现行做法（不另设鉴权，§2.27）。报告见 `reports/sac/A2-dispatch-policy.md` |
 | v1.25 | 2026-12-09 | **「需要你」收件箱窗口按类别保底**（mission_1796779051391_1 S2.5 / task_1796780416387_8；纯读投影 —— 只改 `core/needs-you` 的 `buildNeedsYouSummary` 里 `items` 的窗口取舍，`NeedsYouSummary` 的字段形状不变）：**真机起因** —— S2 上线后的真机读数（专用实例 `6bf50086`）里 `needs_you.counts.mission_confirm = 74`，而 `items` 的 20 条**全是** `mission_confirm`（最久约 44.5 小时）：`items` 此前按「等待时长降序、不知道等了多久的排最后」排完直接截前 20 条，新进的 `task_approval` / `requirement_gate` 等得短、排在第 75 位之后，永远进不了 `items`。**新规则**：全局顺序不变（按已等待时长降序、不知道等了多久的排最后，组内按 id 字典序）；在排好序的清单上逐条取 —— 已取总数不到总上限且该类已取条数不到该类上限才取；**每类上限** `mission_confirm` 8 / `atlas_block` 4 / 其余三类（`task_approval` / `requirement_gate` / `eval_loop`）不设；**总上限 20**；**不回填**（某类没用完的名额不给别的类 —— 某类只有它自己时，列最久的 8 条 + `counts` 已够）；`counts` 与 `oldestWaitingMs` 仍按全量（去重后、取舍前）算。常量 `NEEDS_YOU_MAX_ITEMS` / `NEEDS_YOU_WINDOW_BY_KIND` 自 `src/core/needs-you` 出口导出；`stratix_copilot_status` 的 description 同步改口 | ✅ `needs_you` 的**字段形状不变**（`items[]` 每条的字段、`counts`、`oldestWaitingMs`、`generatedAt`、`sources` 均未动）；**不新增错误码**、不新增状态机 / 持久化面；既有三十一件工具的名字 / 次序 / inputSchema **均未变**（只有 `stratix_copilot_status` 的 description 变长）。⚠️ **行为变更**：同一条数据下 `needs_you.items` 的条数与内容会变 —— 原先 20 条全是 `mission_confirm`，现在 `mission_confirm` 最多 8 条、`atlas_block` 最多 4 条，腾出的名额给等得短的 `task_approval` / `requirement_gate` 等；`counts` 与 `oldestWaitingMs` 不变。报告见 `reports/weak-model/needs_you_inbox_s2p5_window_fair_share.md` |
 | v1.24 | 2026-12-09 | **「需要你」收件箱接进副驾摘要 + 需求门按实例过滤**（mission_1796770596007_7 S2；纯读投影 —— 不改相位、不发命令，核心形状与排序在 `src/core/needs-you/`）：**`stratix_copilot_status` 的 data 末尾新增 `needs_you`** —— 在等人的事项清单，五路（`task_approval` 任务待批准 / `mission_confirm` 编组待确认 / `requirement_gate` 需求门没过 / `eval_loop` 自循环等副驾或等人 / `atlas_block` Atlas 段被挡）合成一份：`items[]`（每条 `id = <kind>:<实体 id>` / `kind` / `blockedKind`（`approval` / `question` / `decision`）/ `title` / `since` / `waitingMs` / `ageUnknown` / `action { tool, args }` / `detail`；按已等待时长降序、不知道等了多久的排最后，最多 20 条）、`counts`（按 kind 计**全量**，五个键恒在）、`oldestWaitingMs`、`generatedAt`、`sources`（四路数据源逐路如实报：`world_state` 恒 `available`；`requirement_gates` 为 `available` / `not_available`；`eval_loops` 为 `available` / `not_available`（本进程没有自循环读口）/ `unavailable`（读抛错不吞）；`atlas_segments` 恒 `not_available` —— Atlas 段没有列出端口（`AtlasMcpHost` 只有按 requestId 的 `dispatchStatus`），本路恒为空，不表示没有被挡的段）。**时间口径**：`since` 只取实体上已有的时间戳，没有就 `ageUnknown: true`，不编造 —— 任务没有「进入待批准」的时间戳，`task_approval` 一律 `ageUnknown`；`mission_confirm` 取 `createdAt`；`requirement_gate` 取 `updatedAt ?? registeredAt`；`eval_loop` 的 `needs_driver` 取 `driverAction.requestedAt`（最近一次发出副驾确认请求的时刻），其余取 `updatedAt`。**`requirement_gates` 段改为按实例过滤**：归属 = 门登记时记的副本，没记取所属任务的副本，都没有按默认沙盒口径；先副本、后终态 / 已删除；available 时新增 `omitted_other_instance`（属于别的副本的门数，0 也如实给），`omitted_terminal` 只数终态 / 已删除，`count + omitted_terminal + omitted_other_instance = listOpen().length`；`needs_you` 的需求门一路与它共用同一个过滤。`needs_driver` 的确认本身走 service 的 HTTP 口 `POST /api/tasks/<taskId>/evaluation/confirmation`（MCP 面没有对应工具，`action` 只指向 `stratix_driver_claim` 先认领）。告警类（命令被拒、`driver_not_active`、熔断 open）不是待办、不进 `needs_you` | ✅ 既有三十一件工具的名字 / 次序 / inputSchema **均未变**（只有 `stratix_copilot_status` 的 description 变长）；data **只增不改**（末尾新增 `needs_you`；`requirement_gates` 在 available 时新增 `omitted_other_instance`）。⚠️ **行为变更**：`requirement_gates.open[]` 此前是全局未通过清单，现在只列本实例的（别的副本的门记入 `omitted_other_instance`）。⚠️ `needs_you.sources` 里 `not_available` / `unavailable` 的那一路不计入 `items`，它在 `counts` 里是 0 不表示没有。**不新增错误码**；不新增状态机 / 持久化面（`evalLoops` 是 `McpHost` 上的进程内可选只读端口，不落盘）；`action` 只是处理它的工具名与参数，由调用方另行发起、仍受同一套状态机守门（`task.approve` / `task.reject` 在 MCP 侧没有对应工具，是既有缺口）。报告见 `reports/weak-model/needs_you_inbox_s2_copilot_status.md` |
 | v1.23 | 2026-12-09 | **拆解子任务缺省继承父任务 units + 已拆解的父任务不进就绪队列**（mission_1796651361123_12 / task_1796772010500_5）：`stratix_mission_decompose`（§2.21）的 `children[i].units` **不传**时不再落 `draft`，而是继承父任务的 units 并落 `pending`（与 `priority` / `instance_id` 的缺省继承同一口径；父任务没有可指派的单位时仍是 `draft` 并播报 info 通知）；显式 `units: []` 仍是待指派草稿（`draft`）。继承来的名单同样按既有口径对账（不存在的单位 id 剔除、`dropped_units` 报数）；回执里每个子任务的 `unit_ids` / `phase` 如实带出（字段名与形状未变）。拆解后父任务名单上的单位仍挂在父任务名下（`unit.missionId` 指向父任务，不被子任务抢走）。`stratix_mission_ready` 不再列出带 `decomposition` 记录的父任务，`stratix_copilot_status` 的 ready 段同口径（§3.2）。报告见 `reports/weak-model/mission_decompose_inherit_units.md` | ⚠️ **缺省行为变更（inputSchema 零变更）**：此前不带 `units` 的拆解落 `draft`（而 MCP 面没有给 `draft` 指派单位的工具，拆完开不了工），现在落 `pending` —— 想要先拆后点的调用方显式传 `units: []`。既有三十一件工具的名字、次序、inputSchema 形状**均未变**（只有 decompose 的 `units` 与 `stratix_mission_ready` 的 description 文案更新）；**不新增错误码**；不新增状态机 / 持久化面（相位词与状态机迁移规则未动：子任务相位仍由 `createMission` 的「名单非空 = pending」判据决定）；`stratix_mission_status` 对已拆解父任务的读数不变。⚠️ 已拆解的父任务**不会**在最后一个子任务 done 时自动关单，仍须人工收尾（§3.2） |
@@ -2225,7 +2387,8 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15）/ 需求门未过的人工关单（§2.22，v1.20 过渡口径） |
 | `session_not_found` | 会话 id 不存在 | ❌ | `SessionReadPort.readSession` 回 null（`src/app/services/persistence/session-reader.ts:44`）/ `SessionRejectionCode.not-found` |
 | `unsupported_kind` | 该类会话不支持此操作 | ❌ | 会话 kind 不在工具面允许的集合内（`stratix_session_interrupt` / `stratix_session_resume` 只认 `peer_chat`，见 §2.12 / §2.13） |
-| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates`）、命令没人接管、状态在操作中消失 |
+| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
+| `dispatch_policy_invalid` | 调度策略内容不合规（逐字段的问题清单按「；」拼在 `message` 里，不带 `details`；v1.26） | ❌ | core 的 `validatePolicy` 判不合法（`DispatchPolicyError` 的 `invalid_policy`，`stratix_dispatch_policy_set`，§2.27）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等；策略文件与审计账本都不动 |
 
 **协议层错误（JSON-RPC error，不套失败信封）**：失败发生在"帧进不来 / 方法不在 / 崩了"这一层，不套上面的信封，直接回 JSON-RPC error 帧（错误码与触发点见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)）：
 

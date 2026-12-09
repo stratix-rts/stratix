@@ -24,6 +24,7 @@ import type {
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type {
@@ -207,7 +208,15 @@ export type McpErrorCode =
    * 模型据此去换一条可操作的会话（挑一条对话类会话），而不是以为会话没了再重列一遍。
    */
   | 'unsupported_kind'
-  | 'internal_error';
+  | 'internal_error'
+  /**
+   * 调度策略的**内容**不合规（stratix_dispatch_policy_set，§2.27）：引用了不存在的池、数字不是正数、
+   * 多了未知字段……文案逐字段列出问题。
+   * why 单列一码而不并进 invalid_arguments：invalid_arguments 是「参数形状不对」（过不了入参 schema），
+   *   这一码是「形状对、内容不合规」—— 模型据此按字段改策略，而不是原样重发一次。
+   * 不带 details：问题清单已经拼进文案（路径 + 说明），附录 A「带 details 的码」不用为此改口。
+   */
+  | 'dispatch_policy_invalid';
 
 /**
  * 一轮角色对话的结果（app 层 chat-service 的对外投影 —— MCP 只读这个形状，不认识抽屉）。
@@ -357,4 +366,13 @@ export interface McpHost {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
+  /**
+   * 调度策略服务（调度代码化设计 DESIGN §6：哪个池先领 / 强池留给谁 / 各池怎么分摊）——
+   * stratix_dispatch_policy_get / _set 的端口。
+   *
+   * why 是端口：策略文件与审计账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有调度策略（stdio 等宿主）⇒ 工具如实报 internal_error，
+   * 绝不回一份默认策略假装「策略是空的」。
+   */
+  readonly dispatchPolicy?: DispatchPolicyService;
 }

@@ -111,6 +111,8 @@ describe('MCP 传输层', () => {
       'stratix_context_get',
       'stratix_context_append',
       'stratix_context_compact',
+      'stratix_dispatch_policy_get',
+      'stratix_dispatch_policy_set',
     ]);
   });
 

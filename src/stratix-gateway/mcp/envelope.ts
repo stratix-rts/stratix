@@ -143,6 +143,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '稍后重试；若持续失败请查服务端日志',
   },
+  dispatch_policy_invalid: {
+    message: '调度策略不合法',
+    retryable: false,
+    hint: '按文案里列出的字段逐条改好，先不带 confirm 预览，再带 confirm 落盘',
+  },
 };
 
 /** 成功信封。 */

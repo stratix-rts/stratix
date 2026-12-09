@@ -11,6 +11,7 @@
  */
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -79,6 +80,8 @@ export interface CoreMcpHostOptions {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
+  /** 调度策略服务；只有接了 dataDir 的 gateway 装配。 */
+  readonly dispatchPolicy?: DispatchPolicyService;
 }
 
 /**
@@ -177,6 +180,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const requirementGates = options.requirementGates;
   const evalLoops = options.evalLoops;
   const taskResults = options.taskResults;
+  const dispatchPolicy = options.dispatchPolicy;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -204,6 +208,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
+    // 调度策略端口：没给就不挂这个键 —— 工具据此如实报 internal_error。
+    ...(dispatchPolicy ? { dispatchPolicy } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。
