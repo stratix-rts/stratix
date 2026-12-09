@@ -14,7 +14,7 @@
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
 - [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
-- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
+- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
 - [6. v2 设计章](#6-v2-设计章四条工程模式草案--未实现)（**未实现**）：[6.0 四模式总览](#60-四模式总览)｜[6.1 waterfall 工具管线](#61-waterfall-工具管线)｜[6.2 capability seam 三件套](#62-capability-seam-三件套)｜[6.3 事件日志 + 投影](#63-事件日志--投影)｜[6.4 可逆注册](#64-可逆注册)｜[6.5 交叉约束与落地顺序](#65-四模式的交叉约束与落地顺序)
 - [附录](#附录-a返回信封与错误码总表)：[A 信封与错误码](#附录-a返回信封与错误码总表)｜[B description 模板](#附录-bdescription-写作模板)｜[C 评审清单](#附录-c新工具评审清单)
@@ -1685,6 +1685,41 @@ src/stratix-gateway/mcp/
 2. **未捕获异常 ≠ 业务失败** —— 只有工具主动抛的 `McpToolError` 才走失败信封；崩溃一律 `-32603`。把崩溃报成 `internal_error` 会让 agent 以为"业务上拒绝"，从而去改参数重试，而不是查服务端日志。
 3. **挂载位次是硬约束** —— `/mcp` 必须挂在宿主的全局 body 解析器**之前**：否则畸形 JSON 在到达 MCP 路由之前就被全局解析器抛掉，错误绕过 MCP 路由、落到宿主 app 级错误处理器（裸 500）。MCP 路由自带解析器（1mb 上限）并自己把解析错误读成 `-32700`。
 
+### 4.5 作用域令牌与中央 scope guard（SAC A3 新增）
+
+worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与凭据」）。本节是**凭据与守门**两件事的规范；认领处签发令牌（`stratix_task_claim` 回执的 `scope_token`）由后续切片接。
+
+**凭据（`src/app/services/task-claim-credential.ts`）**：
+
+- `issueTaskClaimCredential({ taskId, workerId, characterId?, epoch, ttlMs })` → `st_<id>.<secret>`。**明文只在这一次返回**；落盘 `<dataDir>/task-claim-credentials.json` **只存 sha256(token)**，带 `epoch` / `issuedAt` / `expiresAt` / `revokedAt`。
+- `verifyTaskClaimCredential(token)`：过期（`now >= expiresAt`）与吊销都判无效；不通过的原因分五档 `malformed` / `unknown` / `expired` / `revoked` / `unverifiable`。
+- `revokeTaskClaimCredential(taskId)`：吊销该任务全部在期令牌（幂等，回本次吊销条数）。给同一任务签发**新 epoch** 的令牌时，旧 epoch 的在期令牌自动一并吊销（DESIGN §9.6）。
+- 登记表坏了（不是 JSON / 形状不对 / 记录不合法 / id 重复）⇒ 整份降级为空，所有令牌判无效；读不出来（IO 错）⇒ 校验回 `unverifiable`、签发 / 吊销抛错不覆盖写。登记表有界（在期 512 条上限；失效记录按 24h 保留期与 256 条裁剪）。
+
+**principal**（`src/stratix-gateway/mcp/scope-guard.ts`）：
+
+| principal | 来源 | 待遇 |
+|---|---|---|
+| `task` | `Authorization: Bearer st_…` 校验通过 | 只许白名单，且 `task_id` 必须是令牌绑定的那一个 |
+| `legacy` | 没带 `Authorization`，或凭据不以 `st_` 开头 | 原路径，全权，行为不变 |
+| `invalid_scope_token` | 带了 `st_` 凭据但校验不过（格式不对 / 没签发过 / 过期 / 已吊销 / 本进程没有凭据校验口） | 一律拒 —— **不退回 legacy**（否则令牌一过期，权限反而变大） |
+
+`st_` 前缀自此**保留给作用域令牌**：凭据以 `st_` 开头（不论 scheme 写成 `Bearer` / `bearer` / 别的）就按作用域令牌处理，写歪的判格式不合法而拒掉，不会变回 legacy。
+
+**守门只在 `tools/call` 一处**（`server.ts` —— HTTP 与 stdio 共用的唯一分发点；stdio 没有 `Authorization` 头，恒为 legacy）。principal 为 `task` 时三条都满足才放行：
+
+| 条件 | 说明 |
+|---|---|
+| ① 工具在白名单内 | `stratix_task_claim`（仅显式 `claim:false`）、`stratix_task_status`、`stratix_task_result`、`stratix_task_heartbeat`、`stratix_task_complete`、`stratix_task_fail`、`stratix_task_question`、`stratix_review_submit`、`stratix_registry`（只读）、`stratix_capability_get`。**按名字判定**，与注册表无关：名单里尚未实现的工具不影响判定（在白名单但没注册的，照常回 `-32602` 未知工具） |
+| ② `task_id` 一致 | 入参里出现的 `task_id` / `taskId` 都必须等于令牌绑定的 taskId（严格相等；别的类型、`null`、空串都算不符） |
+| ③ 按任务寻址的工具必须显式带 `task_id` | 状态 / 结果 / 心跳 / 交付 / 提问 / 评审裁决这几件：handler 的入参里没有 principal，不带 `task_id` 无从证明说的是哪个任务 |
+
+其余一律拒：**`task_scope_violation`**（附录 A），`retryable:false`，`message` 说清是哪几条不满足（一次报全），`hint` 给下一步。守门排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，拿作用域令牌探不出工具面。越界调用入缺口账本（码 = `task_scope_violation`，与其它 MCP 拒绝口同一口径），handler 零执行、一条命令都不发。
+
+**不受 guard 影响的**：`initialize` / `ping` / `tools/list`（`tools/list` 目前**不按 principal 过滤** —— 带作用域令牌的调用方仍看得到全部工具清单，只是调不动）；legacy principal 的一切调用。
+
+**安全边界不变（§4.4）**：legacy 是**缺省** —— 不带 `st_` 凭据的调用就是全权。作用域令牌约束的是「带着令牌进来的 MCP 调用」，**不是网络边界**：worker 进程若绕开 MCP client、不带令牌直接打 `POST /mcp`，仍是 legacy 全权。把这条路堵上靠后续切片的沙箱（按通道收窄工具面与网络），不在本节范围。
+
 
 ---
 
@@ -1750,6 +1785,7 @@ src/stratix-gateway/mcp/
 | v1.3 | 2026-11-02 | **新增章节** §6「v2 设计章：四条工程模式（草案 · 未实现）」—— 借 DeepSeek Harness 的四条工程模式（工具管线 waterfall / capability seam 三件套 / 事件日志 + 投影 / 可逆注册），逐条给出「现状对照 → 目标语义 → 迁移草案」；含 9 件工具的 waterfall 映射表 | ✅ 纯文档：**运行时代码零改动** —— 工具名 / 参数 / 返回 / 错误码 / `tools/list` 顺序全部未动；§6 全部内容是**未实现的设计**，与 §1–§5 冲突时以 §1–§5 为准 |
 | v1.2 | 2026-11-02 | **新增章节** §0.5「拓扑定位（新旧拓扑对比）」—— 写清 MCP 在前后端分离后的位置：gateway 进程即 service 进程，先 boot service 再挂 `/mcp`，故工具见真状态（附新旧拓扑 ASCII 对比图与逐维度对照表）；§0.2 权威依据增列 SERVICE-SPLIT-PLAN；§4.4 增注指回 §0.5 | ✅ 纯文档：工具面**零变更** —— 工具名 / 参数 / 返回 / 错误码 / `tools/list` 顺序全部未动 |
 | v1.1 | 2026-11-01 | **新增工具** `stratix_mission_checkpoint`（§2.9，记一条 append-only 检查点）；**新增可选参数** `stratix_mission_create` 的 `brief`（四段结构化正文）与 `depends_on`（前置任务链，§2.5）；**新增错误码** `mission_terminal`（附录 A）；**新增术语** 依赖解锁 / brief / 检查点（§0.4）；`tools/list` 顺序改为按**排序位**（§2.0），新工具插在 `mission_status` 之后、`registry` 之前（既有工具之间的相对次序不变） | ✅ 纯增量：既有 8 件工具的名字、参数、语义与缺省行为**均未变**（`brief` / `depends_on` 缺省即"裸任务"，与 v1.0 逐字节一致）；`auto_confirm_applied` 的口径在**新增的依赖未满足分支**上才出现差异（`false` = auto_confirm 没能生效），v1.0 的三条既有路径取值不变 |
+| v1.26 | 2026-12-09 | **作用域令牌 + 中央 scope guard**（SAC A3 · DESIGN §10；§4.5 新增小节；附录 A 新增错误码 `task_scope_violation`）：worker 会话只能操作它认领的那一个任务 —— ① 新增凭据 `src/app/services/task-claim-credential.ts`（`issueTaskClaimCredential` / `verifyTaskClaimCredential` / `revokeTaskClaimCredential`；令牌 `st_<id>.<secret>` 明文只返回一次，落盘 `<dataDir>/task-claim-credentials.json` 只存 sha256(token)，过期与吊销都判无效，坏文件降级为空）；② MCP 的 `tools/call` 入口（`server.ts`，HTTP 与 stdio 共用的唯一分发点）加**中央 scope guard**（`src/stratix-gateway/mcp/scope-guard.ts`）：`Authorization: Bearer st_…` 校验通过时只许白名单十件工具、`task_id` / `taskId` 必须等于令牌绑定的任务，其余一律 `task_scope_violation`（`retryable:false`，文案说清哪一条不满足）；令牌无效（过期 / 吊销 / 没签发过 / 校验不了）同样拒、**不退回 legacy**；③ HTTP 传输把 `Authorization` 头原文经 `McpCallContext` 交给协议层（`McpServer.handlePayload` / `handleLine` 新增可选第二参数）；④ `McpHost` 新增可选端口 `taskClaimCredentials`（`createCoreMcpHost` 透传）。认领处签发（`stratix_task_claim` 回执的 `scope_token`）与组合根接线由后续切片接 | ✅ 既有三十一件工具的名字 / 次序 / inputSchema **均未变**；**不带 `st_` 凭据的调用（legacy principal）行为逐字不变** —— stdio 恒为 legacy，`initialize` / `ping` / `tools/list` 不受影响。⚠️ 新错误码只在带 `st_` 作用域令牌的调用上出现（此前没有任何调用带这种凭据）；⚠️ `st_` 前缀自此保留给作用域令牌；⚠️ 作用域令牌不是网络边界（不带令牌的调用仍是 legacy 全权，见 §4.5 末段）；不新增状态机 / 相位；新增一个文件型持久化面（`task-claim-credentials.json`，service 进程独占写、只存哈希）；本切片**未接组合根**（`src/stratix-gateway/index.ts` 还没挂 `taskClaimCredentials`）—— 接入前带 `st_` 令牌的调用一律按「校验不了」拒。报告见 `reports/sac/A3-scope-token.md` |
 
 
 ---
@@ -2226,6 +2262,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `session_not_found` | 会话 id 不存在 | ❌ | `SessionReadPort.readSession` 回 null（`src/app/services/persistence/session-reader.ts:44`）/ `SessionRejectionCode.not-found` |
 | `unsupported_kind` | 该类会话不支持此操作 | ❌ | 会话 kind 不在工具面允许的集合内（`stratix_session_interrupt` / `stratix_session_resume` 只认 `peer_chat`，见 §2.12 / §2.13） |
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates`）、命令没人接管、状态在操作中消失 |
+| `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
 
 **协议层错误（JSON-RPC error，不套失败信封）**：失败发生在"帧进不来 / 方法不在 / 崩了"这一层，不套上面的信封，直接回 JSON-RPC error 帧（错误码与触发点见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)）：
 
