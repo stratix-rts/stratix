@@ -6,6 +6,7 @@
  *   ③ stratix_copilot_status 的 requirement_gates 段。
  *   另有 mission_1796698998842_32 R1 的两件：④ `stratix_mission_cancel` 的需求门放弃出口（门卡住的 running 可叫停）；
  *   ⑤ requirement_gates 段不列终态 / 已删除任务上的门。
+ *   另有 mission_1796770596007_7 S2 的一件：⑥ `requirement_gates` 段按实例过滤（别的副本的门计入 omitted_other_instance）。
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）+ 纯逻辑需求门账本。
  * 输出：jest 断言。
  * 禁止事项：
@@ -505,6 +506,7 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
       status: 'available',
       count: 1,
       omitted_terminal: 1,
+      omitted_other_instance: 0,
       open: [
         {
           mission_id: waiting,
@@ -544,6 +546,7 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
       status: 'available',
       count: 1,
       omitted_terminal: 2,
+      omitted_other_instance: 0,
       open: [
         {
           mission_id: live,
@@ -555,6 +558,137 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
           phase: 'running',
         },
       ],
+    });
+  });
+});
+
+describe('stratix_copilot_status · requirement_gates 段按实例过滤（mission_1796770596007_7 S2）', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+
+  beforeEach(() => {
+    store = makeStore();
+    stopRuntime = createCoreRuntime({ store }).start();
+  });
+
+  afterEach(() => {
+    stopRuntime();
+  });
+
+  const makeHost = (overrides: Partial<CoreMcpHostOptions> = {}): McpHost =>
+    createCoreMcpHost({ store, dispatch: emitCommand, ...overrides });
+
+  /** 带副本参数读 requirement_gates 段。 */
+  async function sectionOf(host: McpHost, instanceId: string): Promise<Record<string, unknown>> {
+    const result = await copilotStatusTool.handler({ instance_id: instanceId }, host);
+    const data = (result.structuredContent as { data: Record<string, unknown> }).data;
+    return data['requirement_gates'] as Record<string, unknown>;
+  }
+
+  /**
+   * 把一条编组任务挪到指定副本。`missionCreateTool` 没有 `instance_id` 入参（`mission.create` 命令不带副本，
+   * 归属取建单时的活跃副本），所以别的副本的任务在这里直接改世界态里的归属 —— 与上面「先人工改相位」同一写法。
+   */
+  function moveToInstance(missionId: string, instanceId: string): void {
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) => (mission.id === missionId ? { ...mission, instanceId } : mission)),
+    }));
+  }
+
+  it('门登记了别的副本 ⇒ 不列出、计入 omitted_other_instance（门记的副本优先于任务的）；count + 两类省略数 = listOpen().length', async () => {
+    const gates = makeGates();
+    const host = makeHost({ requirementGates: gates });
+    const mine = await createMission(host, { title: '本副本的挂门编组', units: ['unit_kimi'] });
+    const foreign = await createMission(host, { title: '别的副本的挂门编组', units: ['unit_codex'] });
+    gates.register({ missionId: mine, kind: 'requirement-clarify', instanceId: 'project-a' });
+    gates.register({ missionId: foreign, kind: 'requirement-clarify', instanceId: 'project-b' });
+    expect(gates.listOpen().map((gate) => gate.instanceId)).toEqual(['project-a', 'project-b']);
+
+    // 本副本的门照列；别的副本的不列出、如实计数。
+    expect(await sectionOf(host, 'project-a')).toEqual({
+      status: 'available',
+      count: 1,
+      omitted_terminal: 0,
+      omitted_other_instance: 1,
+      open: [
+        {
+          mission_id: mine,
+          kind: 'requirement-clarify',
+          status: 'open',
+          questions: [],
+          gaps: [],
+          title: '本副本的挂门编组',
+          phase: 'running',
+        },
+      ],
+    });
+    // 反过来请求 project-b：列出的是另一条（两条任务本身都还在默认沙盒里 —— 归属以门记的为准）。
+    expect(await sectionOf(host, 'project-b')).toMatchObject({
+      status: 'available',
+      count: 1,
+      omitted_terminal: 0,
+      omitted_other_instance: 1,
+      open: [{ mission_id: foreign }],
+    });
+    // 谁都不认的门：请求默认沙盒时两条全计入 omitted_other_instance，open 为空。
+    expect(await sectionOf(host, 'wsp_sandbox')).toMatchObject({
+      status: 'available',
+      count: 0,
+      omitted_terminal: 0,
+      omitted_other_instance: 2,
+      open: [],
+    });
+  });
+
+  it('门没记副本（老账本）⇒ 取所属任务的副本；先副本、后终态：别的副本里已收尾的门计入 omitted_other_instance 而不是 omitted_terminal', async () => {
+    const gates = makeGates();
+    const host = makeHost({ requirementGates: gates });
+    const mine = await createMission(host, { title: '本副本的挂门编组', units: ['unit_kimi'] });
+    const foreign = await createMission(host, { title: '别的副本的挂门编组', units: ['unit_codex'] });
+    // 一条别的副本里已经收尾（done）的挂门任务：既属于别的副本、又是终态 —— 只该记进「别的副本」那一类。
+    const settled = await createMission(host, { title: '别的副本里已收尾的挂门编组', auto_confirm: false });
+    moveToInstance(mine, 'project-a');
+    moveToInstance(foreign, 'project-b');
+    moveToInstance(settled, 'project-b');
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) => (mission.id === settled ? { ...mission, phase: 'done' } : mission)),
+    }));
+    gates.register({ missionId: mine, kind: 'requirement-clarify' });
+    gates.register({ missionId: foreign, kind: 'requirement-clarify' });
+    gates.register({ missionId: settled, kind: 'requirement-clarify' });
+    expect(gates.listOpen().map((gate) => gate.instanceId)).toEqual([null, null, null]);
+
+    const section = await sectionOf(host, 'project-a');
+    expect(section).toEqual({
+      status: 'available',
+      count: 1,
+      omitted_terminal: 0,
+      omitted_other_instance: 2,
+      open: [
+        {
+          mission_id: mine,
+          kind: 'requirement-clarify',
+          status: 'open',
+          questions: [],
+          gaps: [],
+          title: '本副本的挂门编组',
+          phase: 'running',
+        },
+      ],
+    });
+    // 不变量：列出条数 + 两类省略数 = 账本里未通过的门数。
+    expect(
+      Number(section['count']) + Number(section['omitted_terminal']) + Number(section['omitted_other_instance'])
+    ).toBe(gates.listOpen().length);
+
+    // 对照：请求 project-b 时，那条已收尾的门才是终态过滤（计入 omitted_terminal）。
+    expect(await sectionOf(host, 'project-b')).toMatchObject({
+      count: 1,
+      omitted_terminal: 1,
+      omitted_other_instance: 1,
+      open: [{ mission_id: foreign }],
     });
   });
 });

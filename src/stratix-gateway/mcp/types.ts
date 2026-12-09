@@ -24,6 +24,7 @@ import type {
 } from '../../app/services/atlas-joint-debug-service';
 import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
 import type {
   IntegrationPipelineInput,
@@ -344,6 +345,16 @@ export interface McpHost {
    * 契约：`register` 冲突返回 null（不抛）。
    */
   readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 自循环（评估-优化循环）的只读读口（mission_1796770596007_7 S2）：副驾摘要 `needs_you` 段的自循环一路只读它。
+   *
+   * why 是端口：自循环状态住在本进程的 store（service 进程的内存 + 审计文件），**不在 WorldState 里** ——
+   * 只认 McpHost 的工具层只能经 service 端口读，不直接 import 那个 store。
+   * 缺省 = 宿主没有自循环读口（stdio 等未接 service 的宿主）⇒ `needs_you.sources.eval_loops` 如实报
+   * not_available，那一路不进 items（它在 counts 里是 0 不表示没有在等的自循环）。
+   * 只取 `list`：这一段只读 —— 不确认、不停自循环。
+   */
+  readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
 }
