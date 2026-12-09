@@ -451,7 +451,7 @@ export const copilotStatusTool: ToolSpec = {
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
     '需求门：requirement_gates 段按实例过滤，只列本实例里还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门计入 omitted_terminal，别的副本的门计入 omitted_other_instance；本进程没有账本时如实报 not_available，不表示没有门。',
-    '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人；按已等待时长降序、不知道等了多久的排最后，最多 20 条（counts 按全量）；每条带 blockedKind 与 action（处理它的工具名与参数）。',
+    '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人；按已等待时长降序、不知道等了多久的排最后；窗口最多 20 条，其中编组待确认最多 8 条、地图段最多 4 条（积压的编组不把批准 / 提问挤出窗口），counts 按全量；每条带 blockedKind 与 action（处理它的工具名与参数）。',
     'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
     'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
     '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',

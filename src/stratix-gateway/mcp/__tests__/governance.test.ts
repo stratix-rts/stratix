@@ -659,7 +659,7 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
     });
   });
 
-  it('25 条 pending 编组 ⇒ items 截到 20 条，counts 按全量', async () => {
+  it('25 条 pending 编组 ⇒ items 只取 8 条（编组待确认的类上限），counts 按全量', async () => {
     const store = createStore({
       activeInstanceId: 'project-a',
       missions: Array.from({ length: 25 }, (_, index) =>
@@ -670,9 +670,40 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
 
     const needsYou = await needsYouOf(host, { instance_id: 'project-a' });
 
-    expect(needsYou.items).toHaveLength(20);
+    expect(needsYou.items).toHaveLength(8);
     expect(needsYou.counts.mission_confirm).toBe(25);
     expect(needsYou.oldestWaitingMs).toBe(needsYou.generatedAt - 100);
+  });
+
+  it('积压下批准仍可见：25 条 pending 编组 + 1 条待批准任务 ⇒ items 含那条 task_approval、mission_confirm 恰 8 条（task_1796780416387_8）', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: Array.from({ length: 25 }, (_, index) =>
+        mission(`m${String(index).padStart(2, '0')}`, 'pending'),
+      ),
+      tasks: [task('task-approval', { status: 'awaiting_approval', prompt: '实现需求门' })],
+    });
+    const { host } = harness(store);
+
+    const needsYou = await needsYouOf(host, { instance_id: 'project-a' });
+
+    const ids = needsYou.items.map((item) => item.id);
+    // 旧规则下这条任务排在 25 条编组之后、被前 20 条截掉；现在编组只占 8 个名额。
+    expect(ids.filter((id) => id.startsWith('mission_confirm:'))).toHaveLength(8);
+    expect(ids).toContain('task_approval:task-approval');
+    expect(ids).toHaveLength(9);
+    expect(needsYou.items[needsYou.items.length - 1]).toMatchObject({
+      kind: 'task_approval',
+      taskId: 'task-approval',
+      ageUnknown: true,
+    });
+    expect(needsYou.counts).toEqual({
+      task_approval: 1,
+      mission_confirm: 25,
+      requirement_gate: 0,
+      eval_loop: 0,
+      atlas_block: 0,
+    });
   });
 
   it('createCoreMcpHost：给了 evalLoops 才挂这个键（与 requirementGates 同款）；没给不挂 ⇒ needs_you 如实报 not_available', async () => {
