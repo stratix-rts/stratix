@@ -30,11 +30,14 @@ import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
 } from '../../app/services/integration-pipeline';
+import type { CapabilityStore } from '../../app/services/persistence/capability-store';
+import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
+import type { LabelReferenceCount } from '../../core/labels';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, WorldState } from '../../core/types';
@@ -207,7 +210,18 @@ export type McpErrorCode =
    * 模型据此去换一条可操作的会话（挑一条对话类会话），而不是以为会话没了再重列一遍。
    */
   | 'unsupported_kind'
-  | 'internal_error';
+  | 'internal_error'
+  /**
+   * 标签不在受控词表里（调度代码化 A0）：任务或画像带了词表里没有的标签。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_label_define 先把标签加进词表
+   *   （或改成已有的标签），而不是把自己的文本改短一点再撞一次同样的墙。失败信封带 details.unknown。
+   */
+  | 'unknown_label'
+  /**
+   * 能力登记表里没有这个 key（调度代码化 A0）：`<通道>+<模型>` 写错了，或这个 worker 还没登记。
+   * why 单列一码：模型据此去重列登记表确认 key、或用 stratix_worker_profile_set 登记，而不是重试同一个 key。
+   */
+  | 'capability_not_found';
 
 /**
  * 一轮角色对话的结果（app 层 chat-service 的对外投影 —— MCP 只读这个形状，不认识抽屉）。
@@ -357,4 +371,25 @@ export interface McpHost {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
+  /**
+   * 标签词表存储（调度代码化 A0）：stratix_label_define 经它读写受控词表。
+   *
+   * why 是端口：词表落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件；
+   * 词表是调度配置，不进 WorldState、不进 SQLite。
+   * 缺省 = 本进程没有词表存储（stdio 等宿主）⇒ 工具如实报 internal_error，绝不回一份起始词表假装读到了。
+   */
+  readonly labelStore?: LabelStore;
+  /**
+   * 能力登记表存储（调度代码化 A0）：stratix_capability_get / stratix_worker_profile_set 经它读写。
+   * 口径同 labelStore：缺省 = 本进程没有登记表 ⇒ 工具如实报 internal_error，不回空列表冒充「没有 worker」。
+   */
+  readonly capabilityStore?: CapabilityStore;
+  /**
+   * 标签引用计数（调度代码化 A0）：移除标签前查「还有多少任务、多少画像在用它」。
+   *
+   * why 是端口：任务记录与画像的引用要跨存储数（任务在 SQLite 投影、画像在能力登记表），
+   * 工具层不自己去扫。缺省 = 不挂这个键 ⇒ 工具用 core/labels 恒回 0 的缺省实现（noLabelReferences）——
+   * 任务字段（A1）接上之前没有真实计数可查，后续切片在组合根注入真实实现即可生效，工具层不用改。
+   */
+  readonly countLabelReferences?: (label: string) => LabelReferenceCount;
 }

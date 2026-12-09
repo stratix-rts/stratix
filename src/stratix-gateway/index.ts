@@ -28,6 +28,7 @@ import {
   createNodeAtlasWorkspaceStore,
   inspectAtlasDirectory,
 } from '../app/services/persistence/atlas-workspace-node';
+import { createNodeCapabilityStore } from '../app/services/persistence/capability-store';
 import { createNodeContextFileStore } from '../app/services/persistence/context-file-node';
 import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
 import {
@@ -36,6 +37,7 @@ import {
 } from '../app/services/persistence/default-sandbox-node';
 import type { SqliteDatabaseLike } from '../app/services/persistence/game-save-dao';
 import { createNodeGapLedger } from '../app/services/persistence/gap-ledger-node';
+import { createNodeLabelStore } from '../app/services/persistence/label-store';
 import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
@@ -388,12 +390,22 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
+  // 调度配置的落盘件（调度代码化 A0）：<dataDir>/label-vocabulary.json 与 <dataDir>/capability-registry.json。
+  // 与 contextFile 同款分工：落盘归 service 进程（它管 dataDir），stratix_label_define /
+  // stratix_capability_get / stratix_worker_profile_set 经 host 端口读写，不直接开文件。
+  // 只挂在公共 /mcp 的 host 上：这三件工具不在副驾白名单（mcp/copilot.ts）里。
+  // 标签引用计数端口（host.countLabelReferences）这里先不挂：任务字段（A1）接上之前没有真实计数可查，
+  // 工具用 core/labels 恒回 0 的缺省实现 —— 后续切片在这里注入真实实现即可生效，工具层不用改。
+  const labelStore = createNodeLabelStore({ dataDir });
+  const capabilityStore = createNodeCapabilityStore({ dataDir });
   // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     drivers: booted.drivers,
     contextFile,
+    labelStore,
+    capabilityStore,
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,

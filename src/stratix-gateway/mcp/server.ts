@@ -14,11 +14,13 @@
 
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
+import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
 import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
 import { driverClaimTool, driverStatusTool } from './tools/driver';
 import { copilotStatusTool, missionReadyTool } from './tools/governance';
+import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
@@ -106,6 +108,9 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   contextGetTool, //       §2.23（context 域新开：项目级上下文 —— 读全文）
   contextAppendTool, //    §2.24（context 域写面：追加一行结论）
   contextCompactTool, //   §2.25（context 域写面：压缩替换，旧文归档）
+  labelDefineTool, //       §2.26（SAC A0：label 域新开 —— 受控标签词表：加 / 移除 / 列）
+  capabilityGetTool, //     §2.27（SAC A0：capability 域新开 —— 能力登记表读面）
+  workerProfileSetTool, //   §2.28（SAC A0：worker 域新开 —— 画像声明部分写面）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

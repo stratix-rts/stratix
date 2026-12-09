@@ -13,7 +13,9 @@
 import type { ContextFileStore } from '../../app/services/context-file';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger } from '../../app/services/gap-ledger';
+import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
@@ -21,6 +23,7 @@ import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
+import type { LabelReferenceCount } from '../../core/labels';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import type { CharacterView, HudCommand } from '../../core/types';
@@ -79,6 +82,12 @@ export interface CoreMcpHostOptions {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
+  /** 标签词表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
+  readonly labelStore?: LabelStore;
+  /** 能力登记表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
+  readonly capabilityStore?: CapabilityStore;
+  /** 标签引用计数（调度代码化 A0）；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
+  readonly countLabelReferences?: (label: string) => LabelReferenceCount;
 }
 
 /**
@@ -177,6 +186,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const requirementGates = options.requirementGates;
   const evalLoops = options.evalLoops;
   const taskResults = options.taskResults;
+  const labelStore = options.labelStore;
+  const capabilityStore = options.capabilityStore;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -204,6 +215,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
+    // 调度配置存储（调度代码化 A0）：没给就不挂这两个键 —— 三件工具据此如实报 internal_error。
+    ...(labelStore ? { labelStore } : {}),
+    ...(capabilityStore ? { capabilityStore } : {}),
+    ...(options.countLabelReferences ? { countLabelReferences: options.countLabelReferences } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

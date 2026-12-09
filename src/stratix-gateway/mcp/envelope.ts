@@ -143,6 +143,16 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '稍后重试；若持续失败请查服务端日志',
   },
+  unknown_label: {
+    message: '标签不在受控词表里',
+    retryable: false,
+    hint: '先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签',
+  },
+  capability_not_found: {
+    message: '能力登记表里没有这条记录',
+    retryable: false,
+    hint: '用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记',
+  },
 };
 
 /** 成功信封。 */
