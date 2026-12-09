@@ -645,27 +645,33 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
 
   it('legacy 不受影响：同一份调用，不带 Authorization 与带非 st_ 凭据，结果逐字相同', async () => {
     const r = rig();
-    const cases: Array<{ readonly name: string; readonly args: Readonly<Record<string, unknown>> }> = [
-      { name: 'stratix_task_status', args: { task_id: OTHER_TASK } },
-      { name: 'stratix_world_snapshot', args: {} },
-      { name: 'stratix_registry', args: {} },
-      { name: 'stratix_task_status', args: {} },
-      { name: 'stratix_not_registered', args: {} },
-      { name: 'stratix_task_claim', args: { claim: true } },
-    ];
-    for (const item of cases) {
-      const bare = await call(r.server, item.name, item.args);
-      const withKey = await call(r.server, item.name, item.args, `Bearer ${LEGACY_BEARER}`);
-      const basic = await call(r.server, item.name, item.args, 'Basic dXNlcjpwYXNz');
-      expect(withKey.envelope).toEqual(bare.envelope);
-      expect(basic.envelope).toEqual(bare.envelope);
-      // 帧只差 id；分型（成功帧 / JSON-RPC error）与信封都一样。
-      expect(withKey.frame === null).toBe(bare.frame === null);
-      expect((withKey.frame && 'error' in withKey.frame) ?? false).toBe((bare.frame && 'error' in bare.frame) ?? false);
+    // 等值用例必须钉时钟：world_snapshot 的 taken_at 取 Date.now()，三次调用跨毫秒就会差 1。
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1796829625000);
+    try {
+      const cases: Array<{ readonly name: string; readonly args: Readonly<Record<string, unknown>> }> = [
+        { name: 'stratix_task_status', args: { task_id: OTHER_TASK } },
+        { name: 'stratix_world_snapshot', args: {} },
+        { name: 'stratix_registry', args: {} },
+        { name: 'stratix_task_status', args: {} },
+        { name: 'stratix_not_registered', args: {} },
+        { name: 'stratix_task_claim', args: { claim: true } },
+      ];
+      for (const item of cases) {
+        const bare = await call(r.server, item.name, item.args);
+        const withKey = await call(r.server, item.name, item.args, `Bearer ${LEGACY_BEARER}`);
+        const basic = await call(r.server, item.name, item.args, 'Basic dXNlcjpwYXNz');
+        expect(withKey.envelope).toEqual(bare.envelope);
+        expect(basic.envelope).toEqual(bare.envelope);
+        // 帧只差 id；分型（成功帧 / JSON-RPC error）与信封都一样。
+        expect(withKey.frame === null).toBe(bare.frame === null);
+        expect((withKey.frame && 'error' in withKey.frame) ?? false).toBe((bare.frame && 'error' in bare.frame) ?? false);
+      }
+      // legacy 调 claim:true 的 stratix_task_claim 放行（三次都真正执行了桩）——
+      // 「只许 claim:false」只约束带作用域令牌的调用。
+      expect(r.stubs.get('stratix_task_claim')?.calls).toHaveLength(3);
+    } finally {
+      nowSpy.mockRestore();
     }
-    // legacy 调 claim:true 的 stratix_task_claim 放行（三次都真正执行了桩）——
-    // 「只许 claim:false」只约束带作用域令牌的调用。
-    expect(r.stubs.get('stratix_task_claim')?.calls).toHaveLength(3);
     // 这些调用里没有一条是因为作用域被拒的（它们各自照旧报参数错误 / 未知工具）。
     expect(r.gaps.map((gap) => gap.code)).not.toContain(TASK_SCOPE_VIOLATION_CODE);
     expect(r.dispatched).toEqual([]);
