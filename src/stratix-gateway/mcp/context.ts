@@ -11,6 +11,7 @@
  */
 
 import type { ContextFileStore } from '../../app/services/context-file';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger } from '../../app/services/gap-ledger';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
@@ -87,6 +88,8 @@ export interface CoreMcpHostOptions {
    * 不带令牌的调用照常）。
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /** 调度策略服务；只有接了 dataDir 的 gateway 装配。 */
+  readonly dispatchPolicy?: DispatchPolicyService;
 }
 
 /**
@@ -185,6 +188,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const requirementGates = options.requirementGates;
   const evalLoops = options.evalLoops;
   const taskResults = options.taskResults;
+  const dispatchPolicy = options.dispatchPolicy;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -214,6 +218,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(evalLoops ? { evalLoops } : {}),
     // 作用域凭据端口（SAC A3）：没给就不挂这个键 —— 中央 scope guard 据此把 `st_` 令牌判为校验不了而拒。
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+    // 调度策略端口：没给就不挂这个键 —— 工具据此如实报 internal_error。
+    ...(dispatchPolicy ? { dispatchPolicy } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

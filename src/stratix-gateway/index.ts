@@ -22,6 +22,7 @@ import { ensureDirSync } from 'fs-extra';
 
 import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
 import type { ChatTransportPort } from '../app/services/chat-service';
+import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
 import {
   createAtlasInstanceId,
@@ -398,12 +399,16 @@ export async function startGatewayService(
     dataDir,
     logger: (line) => console.warn(line),
   });
+  // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
+  // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
+  const dispatchPolicy = createDispatchPolicyService({ dataDir });
   // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
     drivers: booted.drivers,
     contextFile,
+    dispatchPolicy,
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,

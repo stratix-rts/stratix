@@ -138,6 +138,13 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '换一条支持该操作的会话（如对话类会话）再试',
   },
+  // SAC 批次集成（wave-a）：其它切片新加的码一律排在 internal_error **之前** ——
+  // task_scope_violation（SAC A3）必须紧跟 internal_error 且是目录最后一枚（registry.test.ts 钉住了这两点）。
+  dispatch_policy_invalid: {
+    message: '调度策略不合法',
+    retryable: false,
+    hint: '按文案里列出的字段逐条改好，先不带 confirm 预览，再带 confirm 落盘',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,
