@@ -17,6 +17,7 @@ import type { SqliteDatabaseLike } from '../../app/services/persistence/game-sav
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
@@ -79,6 +80,13 @@ export interface CoreMcpHostOptions {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
+  /**
+   * 任务作用域凭据端口（SAC A3）—— 透传到 `host.taskClaimCredentials`。
+   * 生产实现 = `createNodeTaskClaimCredentialService({ dataDir })`（src/app/services/task-claim-credential.ts，
+   * 落盘 `<dataDir>/task-claim-credentials.json`，只存哈希）；缺省 = 不挂这个键（`st_` 令牌一律拒，
+   * 不带令牌的调用照常）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
 }
 
 /**
@@ -204,6 +212,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
+    // 作用域凭据端口（SAC A3）：没给就不挂这个键 —— 中央 scope guard 据此把 `st_` 令牌判为校验不了而拒。
+    ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

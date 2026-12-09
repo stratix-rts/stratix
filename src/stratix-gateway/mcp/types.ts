@@ -32,6 +32,7 @@ import type {
 } from '../../app/services/integration-pipeline';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
 import type { TaskStopOutcome } from '../../app/services/task-service';
@@ -207,7 +208,13 @@ export type McpErrorCode =
    * 模型据此去换一条可操作的会话（挑一条对话类会话），而不是以为会话没了再重列一遍。
    */
   | 'unsupported_kind'
-  | 'internal_error';
+  | 'internal_error'
+  /**
+   * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
+   * 工具不在白名单 / task_id 与令牌不符 / 令牌过期或已吊销。文案说清是哪一条不满足。
+   * 只在 server.ts 的 tools/call 入口由 guard 抛出，不是任何工具自己声明的码。
+   */
+  | 'task_scope_violation';
 
 /**
  * 一轮角色对话的结果（app 层 chat-service 的对外投影 —— MCP 只读这个形状，不认识抽屉）。
@@ -357,4 +364,24 @@ export interface McpHost {
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
   /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
   readonly atlas?: AtlasMcpHost;
+  /**
+   * 任务作用域凭据端口（SAC A3）：签发 / 校验 / 吊销 `st_…` 作用域令牌。
+   *
+   * why 是端口：登记表落盘在 service 进程（`<dataDir>/task-claim-credentials.json`，只存哈希），
+   * 协议层与工具层不认识文件。中央 scope guard（scope-guard.ts）经它校验
+   * `Authorization: Bearer st_…`；认领处经 `issueTaskClaimCredential` 签发；收尾处经
+   * `revokeTaskClaimCredential` 吊销。
+   * 缺省 = 本进程没有凭据口（stdio 等宿主）：不带 `st_` 令牌的调用照常（legacy），
+   * 带了 `st_` 令牌的一律拒（校验不了就不放行，绝不退回 legacy）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
+}
+
+/**
+ * 一次 MCP 调用的**传输层上下文**（SAC A3）—— 协议层不认识 HTTP / express，传输层只把它需要的
+ * 请求级事实按这里的形状交过来。stdio 等没有头的传输不传。
+ * 当前只有一个字段：`Authorization` 头原文（中央 scope guard 据此解析 principal；传输层只转交、不解析）。
+ */
+export interface McpCallContext {
+  readonly authorization?: string;
 }

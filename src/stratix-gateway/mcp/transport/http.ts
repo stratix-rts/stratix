@@ -213,7 +213,12 @@ export function createMcpHttpRouter(server: McpServer): Router {
       }
 
       // ⑥ 交给协议层（帧合不合法、方法在不在、工具在不在 —— 都是 server.ts 的事）。
-      const response = await server.handlePayload(parsed);
+      //    Authorization 头原文一并转交（SAC A3）：中央 scope guard 据此解析 principal ——
+      //    传输层只转交、不解析、不鉴权（stdio 没有这个头，不传 = legacy）。
+      const authorization = req.headers.authorization;
+      const response = await server.handlePayload(parsed, {
+        authorization: typeof authorization === 'string' ? authorization : undefined,
+      });
       if (response === null) {
         // 通知类请求：按协议无响应体，回 202 表示已受理。
         res.status(202).end();
