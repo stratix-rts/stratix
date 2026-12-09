@@ -107,13 +107,17 @@ const CHIP_STYLE = `
     display: inline-flex;
     align-items: center;
     gap: var(--srf-spacing-xs);
-    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
-    background: var(--srf-panel-elevated);
+    /* S3b-4（task_1796789930666_13）：底色 / 边框 / 圆角 / 内边距 / 字重照 strat-button 的基础规则逐字抄 ——
+       芯片与「态势」按钮同高同排却像另一个组件家族（全胶囊 + 近黑边框 + 常规字重 vs 圆角矩形 + 蓝边框 + 半粗）。
+       同族才能读成同一排按钮；其余声明（display / gap / color / 字体 / 行高 / cursor / transition）不动。 */
+    padding: var(--srf-spacing-xs) var(--srf-spacing-md);
+    background: var(--srf-panel);
     color: var(--srf-text);
-    border: var(--srf-border-width) solid var(--srf-border-strong);
-    border-radius: var(--srf-radius-pill);
+    border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);
+    border-radius: var(--srf-radius);
     font-family: var(--srf-font-ui);
     font-size: var(--srf-font-size-sm);
+    font-weight: var(--srf-font-weight-semibold);
     line-height: var(--srf-line-height);
     cursor: pointer;
     transition: color var(--srf-motion-hover), border-color var(--srf-motion-hover), background var(--srf-motion-hover);
@@ -148,7 +152,10 @@ const CHIP_STYLE = `
 `;
 
 const INBOX_STYLE = `
-  :host { all: initial; display: block; }
+  /* S3b-4（task_1796789930666_13）：:host 是下面 @container 的查询对象 —— 面板自身内宽说了算。
+     why 容器查询而不是媒体查询：面板宽度由右栏槽位给（同一屏里可能宽也可能窄），
+     屏宽不代表面板宽。 */
+  :host { all: initial; display: block; container-type: inline-size; }
   /* :host 的 display 会盖掉 UA 的 [hidden]，必须自己写回来，否则 hidden 属性收不起面板。 */
   :host([hidden]) { display: none; }
   .inbox {
@@ -213,17 +220,18 @@ const INBOX_STYLE = `
     gap: var(--srf-spacing-xxs) var(--srf-spacing-xs);
     padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
   }
+  /* 类型靠文字区分，三个标签同一种形状（胶囊）—— 不再用形状做第二重编码：
+     等批准 = 胶囊 / 等回答 = 虚线圆角 / 等裁决 = 方角 + 左侧粗条 三种形状并排，看图模型判为
+     「像漏写了 border-radius，不像有意为之」（S3b-4，task_1796789930666_13）。
+     元素上的 data-blocked 属性照旧输出 —— 它标的是类型，不是形状。 */
   .blocked {
     flex: none;
     padding: 0 var(--srf-spacing-xs);
     color: var(--srf-text-muted);
     font-size: var(--srf-font-size-xs);
     border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius-pill);
   }
-  /* 形状编码（颜色之外的第二重）：等批准 = 胶囊；等回答 = 虚线圆角；等裁决 = 方角 + 左侧粗条。 */
-  .blocked[data-blocked="approval"] { border-radius: var(--srf-radius-pill); }
-  .blocked[data-blocked="question"] { border-radius: var(--srf-radius); border-style: dashed; }
-  .blocked[data-blocked="decision"] { border-left-width: calc(var(--srf-border-width) * 3); }
   .title {
     flex: 1 1 12ch;
     min-width: min(12ch, 100%);
@@ -274,6 +282,35 @@ const INBOX_STYLE = `
   .notes[hidden] { display: none; }
   .inbox[data-stale] .notes { color: var(--srf-warn); }
   ${MOTION_REDUCED_CSS}
+  /* S3b-4（task_1796789930666_13）：窄面板（内宽 ≤ 440px）里行改两行排。
+     why：350px 宽的面板里单行排不下 —— 标题被挤到只剩约 110px，三行标题全被省略号截断，
+       「详情」按钮时而换行时而不换、右缘不齐（详见父会话看图记录）。
+     第一行 = 类型标签 + 标题（最多折两行）+ 等待时长；第二行 = 类别名 + 「详情」（靠右）。
+     宽面板（> 440px）走上面 .item-row 的单行排法 —— 两套互不覆盖，容器查询之外的规则原样保留。 */
+  @container (max-width: 440px) {
+    .item-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "blocked title waiting"
+        ". kind detail";
+      align-items: center;
+      column-gap: var(--srf-spacing-xs);
+      row-gap: var(--srf-spacing-xxs);
+    }
+    .blocked { grid-area: blocked; }
+    .title {
+      grid-area: title;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .kind { grid-area: kind; }
+    .waiting { grid-area: waiting; justify-self: end; }
+    .detail-btn { grid-area: detail; justify-self: end; margin-left: 0; }
+  }
 `;
 
 // ============================================================================

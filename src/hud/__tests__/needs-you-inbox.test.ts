@@ -1029,3 +1029,85 @@ describe('S3b-3：面板按小地图上沿封顶（needsYouMaxHeightBelow + 挂�
     removeSpy.mockRestore();
   });
 });
+
+// ============================================================================
+// S3b-4 视觉收口（task_1796789930666_13）：标签同形 + 芯片同族 + 窄面板两行排
+// ============================================================================
+
+describe('S3b-4：收件箱视觉收口（样式钉子：标签同形 / 芯片同族 / 窄面板两行排）', () => {
+  /** 影子树里那块 <style> 的文本（组件把自己的样式内联在影子树里）。 */
+  const shadowStyleText = (element: HTMLElement): string =>
+    shadow(element).querySelector('style')?.textContent ?? '';
+
+  /** 取一条规则的规则体：从选择器起，到配平的 '}' 为止（吃进嵌套块）。 */
+  const cssRuleBody = (text: string, selector: string): string => {
+    const start = text.indexOf(selector);
+    if (start < 0) throw new Error(`样式里找不到 ${selector}`);
+    const open = text.indexOf('{', start);
+    let depth = 0;
+    for (let i = open; i < text.length; i += 1) {
+      if (text[i] === '{') depth += 1;
+      else if (text[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return text.slice(open + 1, i);
+      }
+    }
+    throw new Error(`${selector} 的规则体没闭合`);
+  };
+
+  test('类型标签只有一种形状：三条 data-blocked 变体规则没了，.blocked 统一胶囊；data-blocked 属性照旧在', async () => {
+    const m = mountInbox();
+    await m.flush();
+    chipButton(m.chip).click();
+    const styleText = shadowStyleText(m.panel);
+
+    // 形状不再按类型分叉 —— 三条变体规则都不在了。
+    expect(styleText).not.toContain('[data-blocked="approval"]');
+    expect(styleText).not.toContain('[data-blocked="question"]');
+    expect(styleText).not.toContain('[data-blocked="decision"]');
+
+    // .blocked 本体统一胶囊（类型靠文字区分，不靠形状）。
+    expect(cssRuleBody(styleText, '.blocked {')).toContain('border-radius: var(--srf-radius-pill)');
+
+    // 属性照旧输出 —— 它标的是类型，不是形状：一条 decision 的待办。
+    const decision = rows(m.panel).find((row) => row.getAttribute('data-blocked') === 'decision');
+    expect(decision).toBeDefined();
+    expect(decision?.querySelector('.blocked')?.getAttribute('data-blocked')).toBe('decision');
+  });
+
+  test('芯片与 strat-button 同一家：底色 / 边框 / 圆角 / 内边距 / 字重照基础规则', () => {
+    const m = mountInbox();
+    const chipRule = cssRuleBody(shadowStyleText(m.chip), '.chip {');
+    expect(chipRule).toContain('background: var(--srf-panel);');
+    expect(chipRule).toContain(
+      'border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);',
+    );
+    expect(chipRule).toContain('border-radius: var(--srf-radius);');
+    expect(chipRule).toContain('padding: var(--srf-spacing-xs) var(--srf-spacing-md);');
+    expect(chipRule).toContain('font-weight: var(--srf-font-weight-semibold);');
+  });
+
+  test('窄面板两行排：容器查询块在、:host 是查询对象、默认单行排法没被删', () => {
+    const m = mountInbox();
+    const styleText = shadowStyleText(m.panel);
+
+    // :host 是查询对象（面板自身内宽说了算，不是屏宽）。
+    expect(cssRuleBody(styleText, ':host {')).toContain('container-type: inline-size');
+
+    // 容器查询块：两行排的网格骨架。
+    const marker = '@container (max-width: 440px)';
+    const containerStart = styleText.indexOf(marker);
+    expect(containerStart).toBeGreaterThanOrEqual(0);
+    const containerBlock = cssRuleBody(styleText.slice(containerStart), marker);
+    const flat = containerBlock.replace(/\s+/g, ' ');
+    expect(flat).toContain('.item-row {');
+    expect(flat).toContain('grid-template-columns: auto minmax(0, 1fr) auto;');
+    expect(flat).toContain('grid-template-areas: "blocked title waiting" ". kind detail";');
+    expect(flat).toContain('grid-area: detail;');
+
+    // 默认（容器查询之外）仍是单行排法 —— 宽面板不能跟着改。
+    const defaultRow = cssRuleBody(styleText.slice(0, containerStart), '.item-row {');
+    expect(defaultRow).toContain('display: flex');
+    expect(defaultRow).toContain('flex-wrap: wrap');
+  });
+});

@@ -453,7 +453,11 @@ export const MAIN_SCREEN_STYLE = `
        会话面板仍保有它那一段。S3b-3 把封顶从 60vh 收成 45%（与会话 / 日志槽位同口径）：真浏览器里
        「态势 + 收件箱」同时展开时右栏放不下（收件箱只剩 151px），45% 给三块各留一段。
      收件箱打开时态势总览让位见下面 :has() 那条；flex / min-height / overflow 未动 —— 放不下时它能缩，
-       不把会话 / 日志槽位顶出右栏。≤700px 的容器查询块不动（窄屏也在流里，同样适用）。 */
+       不把会话 / 日志槽位顶出右栏。≤700px 的容器查询块不动（窄屏也在流里，同样适用）。
+     S3b-4（task_1796789930666_13）：槽位加 box-sizing: border-box —— 封顶的 max-height 是运行时内联进来的
+       （把小地图让位算出来的那一档），content-box 下它只管内容盒，槽位实高比封顶值多出上下内边距与边框
+       共 10px（640×1200 真浏览器实测：槽位高 318 vs 封顶 308，底边 1043.4 比小地图上沿 1042 还低 1.4px）。
+       border-box 让封顶值把内边距与边框一起算进去 —— 内联 max-height 是给小地图让位的，不能溢出到它头上。 */
   .hud-needs-you-entry { position: relative; display: inline-flex; margin-right: var(--srf-spacing-xs); }
   .hud-needs-you-slot {
     flex: 1 1 auto;
@@ -464,6 +468,8 @@ export const MAIN_SCREEN_STYLE = `
     border: var(--srf-border-width) solid var(--srf-border);
     border-radius: var(--srf-radius);
     background: var(--srf-panel-elevated);
+    /* S3b-4：内联 max-height 是给小地图让位的 —— 连内边距与边框一起算，别溢出到小地图上沿。 */
+    box-sizing: border-box;
   }
   .hud-needs-you-slot[hidden] { display: none; }
   /* S3b-3（task_1796786282032_10）：右栏放不下「态势 + 收件箱」同时展开 —— 收件箱打开时态势总览让位

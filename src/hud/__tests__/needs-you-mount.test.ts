@@ -402,3 +402,25 @@ describe('S3b-3：右栏槽位规则（样式钉子 + DOM 现状）', () => {
     h.unmount();
   });
 });
+
+// ============================================================================
+// S3b-4 视觉收口（task_1796789930666_13）：槽位 box-sizing = border-box
+// ============================================================================
+
+describe('S3b-4：收件箱槽位按 border-box 量高度（内联 max-height 含内边距与边框）', () => {
+  test('主屏样式：.hud-needs-you-slot 规则体里有 box-sizing: border-box', () => {
+    const { port } = fakePort();
+    const h = mountHarness({ needsYou: port });
+    // 取挂上的主屏里那块 <style> 的文本（main-screen 把 MAIN_SCREEN_STYLE 注入宿主）。
+    const styleEl = must(h.host.querySelector('style'), '主屏 <style>');
+    const styleText = styleEl.textContent ?? '';
+
+    // 封顶的 max-height 是运行时内联进来的（给小地图让位算的那一档）——
+    // content-box 下它只管内容盒，槽位实高多出上下内边距与边框共 10px，底边压到小地图上沿之下 1.4px。
+    const slotStart = styleText.indexOf('.hud-needs-you-slot {');
+    expect(slotStart).toBeGreaterThanOrEqual(0);
+    const slotBlock = styleText.slice(slotStart, styleText.indexOf('}', slotStart));
+    expect(slotBlock).toContain('box-sizing: border-box');
+    h.unmount();
+  });
+});
