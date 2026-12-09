@@ -88,6 +88,19 @@ describe('工具面契约自洽', () => {
     expect(brief.additionalProperties).toBe(false);
   });
 
+  it('copilot_status 的描述写明 needs_you；needs_you 的 action 词表里的四个工具名都真实存在（mission_1796770596007_7 S2）', () => {
+    const copilotStatus = registry.getTool('stratix_copilot_status');
+    expect(copilotStatus?.description).toContain('needs_you');
+    // 词表是收件箱 action.tool 会指向的 stratix_* 名字（core/needs-you 的 action 映射）；逐个对注册表核。
+    const missing = [
+      'stratix_mission_confirm',
+      'stratix_mission_status',
+      'stratix_driver_claim',
+      'stratix_copilot_status',
+    ].filter((name) => !TOOL_NAMES.has(name));
+    expect(missing).toEqual([]);
+  });
+
   it('mission_decompose：默认 27 件工具面的一员，readOnly=false（写面）', () => {
     const decompose = registry.getTool('stratix_mission_decompose');
     expect(decompose?.domain).toBe('mission');

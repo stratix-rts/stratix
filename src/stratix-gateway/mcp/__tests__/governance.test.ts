@@ -1,11 +1,28 @@
+import type {
+  EvalOptimizeLoopReader,
+  EvalOptimizeLoopState,
+} from '../../../app/services/eval-optimize-loop';
+import type {
+  RequirementGateLedger,
+  RequirementGateState,
+} from '../../../app/services/requirement-gate';
 import type { TaskResultListFilter, TaskResultService, TaskResultEnvelope } from '../../../app/services/task-result';
 import {
   createMemoryTaskDriverStateStore,
   createTaskDriverService,
 } from '../../../app/services/task-driver';
+import type { NeedsYouItem, NeedsYouKind } from '../../../core/needs-you';
 import { createStore, type CoreStore } from '../../../core/store';
-import type { CharacterTask, MissionPhase, MissionView } from '../../../core/types';
+import {
+  DEFAULT_INSTANCE_ID,
+  type CharacterTask,
+  type MissionPhase,
+  type MissionView,
+} from '../../../core/types';
+import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
+import { buildToolRegistry } from '../registry';
+import { DEFAULT_MCP_TOOLS } from '../server';
 import { copilotStatusTool, missionReadyTool } from '../tools/governance';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -317,5 +334,372 @@ describe('已拆解的父任务不进就绪队列（task_1796772010500_5）', ()
     const data = await call<StatusData>(copilotStatusTool, host, {});
 
     expect(data.ready).toMatchObject({ count: 1, items: [{ id: 'child-a' }] });
+  });
+});
+
+describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2）', () => {
+  type SourceStatus = { readonly status: string; readonly reason?: string };
+
+  interface NeedsYouData {
+    readonly items: readonly NeedsYouItem[];
+    readonly counts: Readonly<Record<NeedsYouKind, number>>;
+    readonly oldestWaitingMs: number | null;
+    readonly generatedAt: number;
+    readonly sources: Readonly<
+      Record<'world_state' | 'requirement_gates' | 'eval_loops' | 'atlas_segments', SourceStatus>
+    >;
+  }
+
+  /** 自循环状态的最小字面量：只填 needs_you 拼装会读的字段（完整形状见 app/services/eval-optimize-loop.ts）。 */
+  function loop(patch: Record<string, unknown> = {}): EvalOptimizeLoopState {
+    return {
+      loopId: 'loop-x',
+      taskId: 'task-x',
+      instanceId: 'project-a',
+      status: 'needs_driver',
+      updatedAt: 0,
+      humanAction: null,
+      driverAction: null,
+      ...patch,
+    } as unknown as EvalOptimizeLoopState;
+  }
+
+  const evalLoopsOf =
+    (...loops: readonly EvalOptimizeLoopState[]): Pick<EvalOptimizeLoopReader, 'list'> =>
+    ({ list: () => loops });
+
+  /** 一道门（默认挂在本副本的 gated 任务上、裁定过一次：registeredAt 100 → updatedAt 500）。 */
+  function gate(patch: Partial<RequirementGateState> = {}): RequirementGateState {
+    return {
+      missionId: 'gated',
+      kind: 'requirement-clarify',
+      parentMissionId: null,
+      instanceId: 'project-a',
+      status: 'awaiting_answers',
+      questions: ['要不要落库？'],
+      gaps: [],
+      verdictCount: 1,
+      lastTaskId: 'task_wenchu',
+      registeredAt: 100,
+      updatedAt: 500,
+      ...patch,
+    };
+  }
+
+  /** 只读的需求门账本替身：listOpen 给固定清单，其余口不被 needs_you 调用。 */
+  const gatesOf =
+    (...gates: readonly RequirementGateState[]): RequirementGateLedger =>
+    ({
+      register: () => null,
+      recordVerdict: () => null,
+      get: () => null,
+      listOpen: () => gates,
+      lastWriteError: () => null,
+    });
+
+  async function needsYouOf(host: McpHost, args: Record<string, unknown>): Promise<NeedsYouData> {
+    const data = await call<{ needs_you: NeedsYouData }>(copilotStatusTool, host, args);
+    return data.needs_you;
+  }
+
+  it('WorldState 两路：pending 编组按等待时长、再按 id 排（被依赖挡住的带说明）；待批准任务不知道等了多久 ⇒ 殿后；needs_you 是 data 的最后一个键', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('dep', 'running', { title: '前置任务' }),
+        mission('plain', 'pending'),
+        mission('parent', 'pending', {
+          decomposition: { at: 1, children: [{ key: 'a', missionId: 'child-blocked' }] },
+        }),
+        mission('child-blocked', 'pending', { parentId: 'parent', dependsOn: ['dep'] }),
+      ],
+      tasks: [
+        task('task-approval', { status: 'awaiting_approval', prompt: '实现需求门' }),
+        task('task-running'),
+      ],
+    });
+    const { host, dispatched } = harness(store);
+    const before = store.getState();
+
+    const data = await call<Record<string, unknown>>(copilotStatusTool, host, { instance_id: 'project-a' });
+
+    // 位置：data 的最后一个键，紧跟 requirement_gates。
+    const keys = Object.keys(data);
+    expect(keys[keys.length - 1]).toBe('needs_you');
+    expect(keys[keys.length - 2]).toBe('requirement_gates');
+    const needsYou = data['needs_you'] as NeedsYouData;
+
+    // 已拆解的父任务不入列；两条 pending 编组等待时长相同 ⇒ 按 id 字典序；待批准的 ageUnknown ⇒ 排最后。
+    expect(needsYou.items.map((item) => item.id)).toEqual([
+      'mission_confirm:child-blocked',
+      'mission_confirm:plain',
+      'task_approval:task-approval',
+    ]);
+    expect(needsYou.items[0]).toMatchObject({
+      kind: 'mission_confirm',
+      blockedKind: 'decision',
+      missionId: 'child-blocked',
+      since: 100,
+      ageUnknown: false,
+      action: { tool: 'stratix_mission_confirm', args: { mission_id: 'child-blocked' } },
+    });
+    expect(needsYou.items[0].detail).toContain('被依赖挡住：前置任务');
+    expect(needsYou.items[1]).toMatchObject({
+      since: 100,
+      action: { tool: 'stratix_mission_confirm', args: { mission_id: 'plain' } },
+    });
+    expect(needsYou.items[1].detail).not.toContain('被依赖挡住');
+    expect(needsYou.items[2]).toMatchObject({
+      kind: 'task_approval',
+      blockedKind: 'approval',
+      taskId: 'task-approval',
+      since: null,
+      waitingMs: null,
+      ageUnknown: true,
+      action: { tool: 'task.approve', args: { task_id: 'task-approval' } },
+    });
+    // 标题 = 目标标题（从 prompt 推导）+ 任务号。
+    expect(needsYou.items[2].title).toBe('实现需求门（task-approval）');
+    expect(needsYou.counts).toEqual({
+      task_approval: 1,
+      mission_confirm: 2,
+      requirement_gate: 0,
+      eval_loop: 0,
+      atlas_block: 0,
+    });
+    expect(needsYou.oldestWaitingMs).toBe(needsYou.generatedAt - 100);
+    // 没接端口的宿主：三路如实报 not_available（world_state 恒 available）。
+    expect(needsYou.sources).toEqual({
+      world_state: { status: 'available' },
+      requirement_gates: { status: 'not_available', reason: expect.stringContaining('没有需求门账本') },
+      eval_loops: { status: 'not_available', reason: expect.stringContaining('没有自循环读口') },
+      atlas_segments: { status: 'not_available', reason: expect.stringContaining('Atlas 段没有列出端口') },
+    });
+    // 纯读投影：没发命令、世界态没动。
+    expect(dispatched).toEqual([]);
+    expect(store.getState()).toBe(before);
+  });
+
+  it('按实例隔离：别的副本的 pending 编组与待批准任务都不入列', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('mine', 'pending'),
+        mission('theirs', 'pending', { instanceId: 'project-b' }),
+      ],
+      tasks: [
+        task('task-mine', { status: 'awaiting_approval' }),
+        task('task-theirs', { status: 'awaiting_approval', instanceId: 'project-b' }),
+      ],
+    });
+    const { host } = harness(store);
+
+    const needsYou = await needsYouOf(host, { instance_id: 'project-a' });
+
+    expect(needsYou.items.map((item) => item.id)).toEqual(['mission_confirm:mine', 'task_approval:task-mine']);
+    expect(needsYou.counts).toMatchObject({ mission_confirm: 1, task_approval: 1 });
+  });
+
+  it('接了需求门与自循环端口：按 since 排（门 → 副驾 → 人工），action 指向真实工具；别的副本的自循环、running 的不入列', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('gated', 'running', { title: '挂门的编组' }),
+        mission('theirs', 'running', { instanceId: 'project-b', title: '别的副本的编组' }),
+      ],
+    });
+    const { host } = harness(store);
+    // 别的那道门没记副本（老账本）⇒ 取所属任务的副本（project-b）⇒ 不入列。
+    const wired: McpHost = {
+      ...host,
+      requirementGates: gatesOf(gate(), gate({ missionId: 'theirs', instanceId: null })),
+      evalLoops: evalLoopsOf(
+        loop({
+          loopId: 'loop-driver',
+          taskId: 'task-driver',
+          status: 'needs_driver',
+          // updatedAt 故意晚于人工那条：since 必须取 driverAction.requestedAt（最近一次发出确认请求的时刻）。
+          updatedAt: 990,
+          driverAction: { requestedAt: 800, summary: '等副驾确认合并' },
+        }),
+        loop({
+          loopId: 'loop-human',
+          taskId: 'task-human',
+          status: 'needs_human',
+          updatedAt: 950,
+          humanAction: { kind: 'intervention', reason: 'merge_confirmation', summary: '需要人工确认合并' },
+        }),
+        loop({ loopId: 'loop-theirs', instanceId: 'project-b', driverAction: { requestedAt: 10, summary: '别的副本的' } }),
+        loop({ loopId: 'loop-running', status: 'running' }),
+      ),
+    };
+
+    const data = await call<{ needs_you: NeedsYouData; requirement_gates: Record<string, unknown> }>(
+      copilotStatusTool,
+      wired,
+      { instance_id: 'project-a' },
+    );
+    const needsYou = data.needs_you;
+
+    // since 越小 = 等得越久 = 越靠前：门 500 → 副驾 800 → 人工 950。
+    expect(needsYou.items.map((item) => item.id)).toEqual([
+      'requirement_gate:gated:requirement-clarify',
+      'eval_loop:loop-driver',
+      'eval_loop:loop-human',
+    ]);
+    expect(needsYou.items.map((item) => item.since)).toEqual([500, 800, 950]);
+    expect(needsYou.items[0]).toMatchObject({
+      kind: 'requirement_gate',
+      blockedKind: 'question',
+      missionId: 'gated',
+      title: '挂门的编组',
+      action: { tool: 'stratix_mission_status', args: { mission_id: 'gated' } },
+    });
+    expect(needsYou.items[0].detail).toContain('要不要落库？');
+    expect(needsYou.items[1]).toMatchObject({
+      kind: 'eval_loop',
+      blockedKind: 'decision',
+      title: '评估-优化自循环（任务 task-driver）',
+      ageUnknown: false,
+      // 认领目标 = 请求的副本 id。
+      action: { tool: 'stratix_driver_claim', args: { instance_id: 'project-a' } },
+      detail: '自循环等活跃副驾确认（needs_driver）：等副驾确认合并',
+    });
+    expect(needsYou.items[2]).toMatchObject({
+      kind: 'eval_loop',
+      blockedKind: 'question',
+      title: '评估-优化自循环（任务 task-human）',
+      action: { tool: 'stratix_copilot_status', args: {} },
+      detail: '自循环等人工处理（needs_human，merge_confirmation）：需要人工确认合并',
+    });
+    expect(needsYou.counts).toEqual({
+      task_approval: 0,
+      mission_confirm: 0,
+      requirement_gate: 1,
+      eval_loop: 2,
+      atlas_block: 0,
+    });
+    expect(needsYou.sources).toEqual({
+      world_state: { status: 'available' },
+      requirement_gates: { status: 'available' },
+      eval_loops: { status: 'available' },
+      atlas_segments: { status: 'not_available', reason: expect.any(String) },
+    });
+    // 同一次调用里 requirement_gates 段与 needs_you 的需求门一路是同一个过滤结果。
+    expect(data.requirement_gates).toMatchObject({
+      status: 'available',
+      count: 1,
+      omitted_terminal: 0,
+      omitted_other_instance: 1,
+      open: [{ mission_id: 'gated' }],
+    });
+
+    // needs_you 里出现的 stratix_* 工具名都必须在注册表里（悬空指路 = agent 扑空）。
+    const names = new Set(buildToolRegistry(DEFAULT_MCP_TOOLS).listTools().map((tool) => tool.name));
+    const referenced = new Set(
+      needsYou.items.flatMap((item) => item.action.tool.match(/stratix_[a-z_]+/g) ?? []),
+    );
+    expect([...referenced].sort()).toEqual([
+      'stratix_copilot_status',
+      'stratix_driver_claim',
+      'stratix_mission_status',
+    ]);
+    for (const name of referenced) expect(names.has(name)).toBe(true);
+  });
+
+  it('evalLoops.list() 抛错 ⇒ 这一路如实报 unavailable 并带原因（不吞成「没有在等的自循环」），工具调用照常成功', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [mission('mine', 'pending')],
+    });
+    const { host } = harness(store);
+    const wired: McpHost = {
+      ...host,
+      evalLoops: {
+        list: () => {
+          throw new Error('自循环审计第 3 行不是合法 JSON');
+        },
+      },
+    };
+
+    // needsYouOf 里的 call 已断言 ok: true。
+    const needsYou = await needsYouOf(wired, { instance_id: 'project-a' });
+
+    expect(needsYou.sources.eval_loops).toEqual({
+      status: 'unavailable',
+      reason: '自循环审计第 3 行不是合法 JSON',
+    });
+    expect(needsYou.sources.requirement_gates).toMatchObject({ status: 'not_available' });
+    // 这一路不进 items；世界态那一路照常。
+    expect(needsYou.items.map((item) => item.id)).toEqual(['mission_confirm:mine']);
+    expect(needsYou.counts.eval_loop).toBe(0);
+  });
+
+  it('老审计没记副本的 needs_driver 自循环（默认沙盒口径）⇒ 认领目标是请求的副本，不是 loop.instanceId', async () => {
+    const store = createStore();
+    const { host } = harness(store);
+    const wired: McpHost = {
+      ...host,
+      evalLoops: evalLoopsOf(
+        loop({
+          loopId: 'loop-legacy',
+          instanceId: null,
+          driverAction: { requestedAt: 800, summary: '重启对账后等副驾确认' },
+        }),
+      ),
+    };
+
+    const needsYou = await needsYouOf(wired, { instance_id: DEFAULT_INSTANCE_ID });
+
+    expect(needsYou.items).toHaveLength(1);
+    expect(needsYou.items[0]).toMatchObject({
+      id: 'eval_loop:loop-legacy',
+      since: 800,
+      action: { tool: 'stratix_driver_claim', args: { instance_id: DEFAULT_INSTANCE_ID } },
+    });
+  });
+
+  it('25 条 pending 编组 ⇒ items 截到 20 条，counts 按全量', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: Array.from({ length: 25 }, (_, index) =>
+        mission(`m${String(index).padStart(2, '0')}`, 'pending'),
+      ),
+    });
+    const { host } = harness(store);
+
+    const needsYou = await needsYouOf(host, { instance_id: 'project-a' });
+
+    expect(needsYou.items).toHaveLength(20);
+    expect(needsYou.counts.mission_confirm).toBe(25);
+    expect(needsYou.oldestWaitingMs).toBe(needsYou.generatedAt - 100);
+  });
+
+  it('createCoreMcpHost：给了 evalLoops 才挂这个键（与 requirementGates 同款）；没给不挂 ⇒ needs_you 如实报 not_available', async () => {
+    const store = createStore({ activeInstanceId: 'project-a' });
+    const evalLoops = evalLoopsOf(loop());
+    const bare = createCoreMcpHost({ store, dispatch: () => undefined });
+    expect('evalLoops' in bare).toBe(false);
+    expect('requirementGates' in bare).toBe(false);
+    expect(await needsYouOf(bare, {})).toMatchObject({
+      sources: {
+        requirement_gates: { status: 'not_available' },
+        eval_loops: { status: 'not_available' },
+      },
+    });
+
+    const wired = createCoreMcpHost({
+      store,
+      dispatch: () => undefined,
+      evalLoops,
+      requirementGates: gatesOf(),
+    });
+    expect(wired.evalLoops).toBe(evalLoops);
+    expect(await needsYouOf(wired, {})).toMatchObject({
+      sources: {
+        requirement_gates: { status: 'available' },
+        eval_loops: { status: 'available' },
+      },
+    });
   });
 });
