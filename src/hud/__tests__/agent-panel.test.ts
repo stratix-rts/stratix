@@ -1537,8 +1537,11 @@ describe('派任务表单：候选人列表限高 + 按钮条吸底（mission_17
     const actions = ruleBody(panel, '.task-form-actions');
     expect(actions).toMatch(/position:\s*sticky/);
     expect(actions).toMatch(/bottom:\s*0/);
-    // 背景只许引用既有 --srf-* token（不许硬编码颜色）。
-    expect(actions).toMatch(/background:\s*var\(--srf-/);
+    // R6：背景是两层同色叠放 —— 主屏里的 --srf-panel 是带透明度的 overlay 版（真浏览器实测 0.88），单层会透出
+    // 从条底下滚过的文字。两段都只许引用既有 --srf-* token（不许硬编码颜色），且必须恰好两段。
+    // 读数与等效不透明度算式见 reports/weak-model/mission_agent_task_form_reveal.md 的 R6 一节。
+    expect(actions).toMatch(/background:\s*linear-gradient\(/);
+    expect(actions.match(/linear-gradient\(\s*var\(--srf-panel\)\s*,\s*var\(--srf-panel\)\s*\)/g) ?? []).toHaveLength(2);
     // 吸底条在表单里面：表单收起时必须整块不渲染，条才不会单独露出来。
     expect(ruleBody(panel, '.task-form[hidden]')).toMatch(/display:\s*none/);
 
