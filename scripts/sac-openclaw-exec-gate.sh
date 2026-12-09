@@ -920,8 +920,17 @@ class Gate:
             problems.append("标记 shell 不在 sleep 的祖先链上")
         else:
             labels[shell_index] = LABEL_SHELL
-        # Stratix 的 bwrap 监视者 = 祖先链上第一个 argv 里带 stratix-pid-guard 的进程；它的直接子进程就是这次 spawn 的 ns init。
-        monitor_index = next((index for index, member in enumerate(chain) if "stratix-pid-guard" in member.argv), None)
+        # Stratix 的 bwrap 包裹在链上是**相邻的一串** argv 带 stratix-pid-guard 的进程（bwrap 不改写自己的 cmdline）：
+        #   最靠上的那个是宿主 ns 里的监视者（被 spawn 的进程 = 进程组组长）；它的直接子进程是这次 spawn 的 ns init
+        #   （bwrap 自己当 PID 1）；init 的直接子进程才是载荷（守卫 shell 是 exec 进去的）。
+        # why 取「最靠上」而不是「离 sleep 最近」：后者是 ns init，不是监视者（bwrap 0.13.1 演练实测，
+        #   取错的连带后果是 init / 宿主 ns / 进程组 / 启动器四条判断全错，而祖先链本身是对的）。
+        first_guard = next((index for index, member in enumerate(chain) if "stratix-pid-guard" in member.argv), None)
+        monitor_index = first_guard
+        # 只沿**相邻**的一串往上走：监视者再往上（service / 启动器 / 拉起门禁的 shell）即使 argv 里碰巧带这几个字也不算。
+        while monitor_index is not None and monitor_index + 1 < len(chain) \
+                and "stratix-pid-guard" in chain[monitor_index + 1].argv:
+            monitor_index += 1
         if monitor_index is None or monitor_index < 2:
             problems.append("祖先链上没有 Stratix 的 bwrap 包裹（找不到 argv 带 stratix-pid-guard 的监视者）—— "
                             "worker 不在这次 spawn 的 PID namespace 里")
