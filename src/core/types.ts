@@ -502,6 +502,28 @@ export type {
   TaskWorkspaceSpec,
 } from '@stratix/task-engine';
 
+/**
+ * @since SAC A1 拉取式任务字段 —— 形状与常量由 @stratix/task-engine 持有，此处原样再导出
+ * （app / gateway / hud 各层只认本契约文件，不跨层直引包）。
+ */
+export {
+  DEFAULT_CLAIM_LEASE_MS,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  TASK_DIFFICULTIES,
+  TASK_FAMILIES,
+  TASK_RISKS,
+} from '@stratix/task-engine';
+export type {
+  TaskClaim,
+  TaskDifficulty,
+  TaskFamily,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
+} from '@stratix/task-engine';
+
 // ============================================================================
 // 选择 / 编组
 // ============================================================================

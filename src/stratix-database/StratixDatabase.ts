@@ -134,7 +134,20 @@ const DEFAULT_FILENAME = 'stratix.db';
  * 不增 schema_version（与 mission_id 的纯加列先例一致）：旧行保持 NULL，DAO 读口按 600000 归一。
  * 加列在 initialize 中无条件兜底，故已经处于最新版本的老库也会升级；CHECK 重建随 INSERT SELECT 搬值。
  */
-const TARGET_SCHEMA_VERSION = 18;
+/**
+ * v19（SAC A1）：character_tasks 增三列 `source` / `priority` / `task_meta`（拉取式任务字段）。
+ *   - `source TEXT`：pull = 入队等认领；NULL = 旧的派单式（缺省即 push，读方按缺省归一）。
+ *   - `priority TEXT`：P0–P3，第一排序键；NULL = 未指定（读方按 DEFAULT_MISSION_PRIORITY）。
+ *   - `task_meta TEXT`：一段可空 JSON —— spec / labels / family / difficulty / needs / risk /
+ *     poolHint / claim / pipeline（+ pull 任务的 workspace 交付合同）。加列不占新列位。
+ * why 升版本号（与 v18 的 model 列同一先例）：这次是**一族**字段落地，不是一个可空列 ——
+ *   版本号是「这张表认不认拉取式任务」的唯一机器可读标记（排查 / 回滚都靠它）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * 加列在 migrateTaskExecutionColumns 里无条件兜底（最新版本老库也会补齐），且排在两次 CHECK
+ *   重建**之后** —— 重建只搬临时表 DDL 里的列，这三列老库本就没有数据。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensurePullTaskColumns 同构（铁律同上）。
+ */
+const TARGET_SCHEMA_VERSION = 19;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -348,6 +361,19 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN session_id TEXT');
       changed = true;
     }
+    // 拉取式任务三列（SAC A1，schema v19）：可空、无 DEFAULT；纯加列不重建。
+    if (!columns.has('source')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN source TEXT');
+      changed = true;
+    }
+    if (!columns.has('priority')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN priority TEXT');
+      changed = true;
+    }
+    if (!columns.has('task_meta')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN task_meta TEXT');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -396,7 +422,11 @@ export class StratixDatabase {
           idempotency_key TEXT,
           driver TEXT,
           -- worker 会话 id（steer S1，mission_1796770596115_10）：可空、无 DEFAULT ⇒ 老行 = NULL
-          session_id TEXT
+          session_id TEXT,
+          -- 拉取式任务（SAC A1，schema v19）：可空、无 DEFAULT ⇒ 老行 = NULL（缺省即 push 式）
+          source TEXT,
+          priority TEXT,
+          task_meta TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');

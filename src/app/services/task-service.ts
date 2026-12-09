@@ -186,9 +186,19 @@ import type {
   CharacterTask,
   CharacterView,
   ExpSource,
+  MissionPriority,
   Notice,
   ProjectInstanceId,
+  TaskClaim,
+  TaskDifficulty,
+  TaskFamily,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
   TaskStatus,
+  TaskWorkspaceSpec,
   WorldEvent,
   WorldState,
 } from '../../core/types';
@@ -323,6 +333,25 @@ export interface TaskPersistRecord {
    * 缺省 / null = 没有会话（custom agent 无 session 语义 / 没进 transport）。
    */
   readonly sessionId?: string | null;
+  /**
+   * 拉取式任务字段（SAC A1）：与 core 的 CharacterTask 同名字段一一对应，随快照落库
+   * （source / priority 进独立列，其余进 `task_meta` JSON）。
+   * 缺省 = 旧的派单式快照（不带键，落库后与字段落地前的行逐列相同）。
+   * workspace 只对拉取式任务携带 —— 交付合同要跨重启保真（认领重算互斥、回执要原样给）；
+   *   旧的派单式快照照旧不带它（落盘口径不变）。
+   */
+  readonly source?: TaskSource;
+  readonly priority?: MissionPriority;
+  readonly workspace?: TaskWorkspaceSpec;
+  readonly spec?: TaskSpec;
+  readonly labels?: TaskLabels;
+  readonly family?: TaskFamily;
+  readonly difficulty?: TaskDifficulty;
+  readonly needs?: readonly string[];
+  readonly risk?: TaskRisk;
+  readonly poolHint?: readonly string[];
+  readonly claim?: TaskClaim;
+  readonly pipeline?: TaskPipeline;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -1441,6 +1470,45 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
     ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
+    // 拉取式任务字段（SAC A1）：只对 pull 任务搬运 —— 旧的派单式快照不带这些键，落库口径不变。
+    ...pullTaskPersistFields(task),
+  };
+}
+
+/**
+ * 拉取式任务快照的附加字段（SAC A1）：来源 / 优先级 / 标签 / 认领记录 / 流水线阶段，
+ * 外加交付合同（workspace —— 认领要重算互斥，重启后回执要原样给）。
+ * 非 pull 任务回空对象：旧的派单式任务的落库记录**逐键不变**（source 列保持 NULL）。
+ */
+export function pullTaskPersistFields(task: CharacterTask): Pick<
+  TaskPersistRecord,
+  | 'source'
+  | 'priority'
+  | 'workspace'
+  | 'spec'
+  | 'labels'
+  | 'family'
+  | 'difficulty'
+  | 'needs'
+  | 'risk'
+  | 'poolHint'
+  | 'claim'
+  | 'pipeline'
+> {
+  if (task.source !== 'pull') return {};
+  return {
+    source: 'pull',
+    ...(task.priority !== undefined ? { priority: task.priority } : {}),
+    ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
+    ...(task.spec !== undefined ? { spec: task.spec } : {}),
+    ...(task.labels !== undefined ? { labels: task.labels } : {}),
+    ...(task.family !== undefined ? { family: task.family } : {}),
+    ...(task.difficulty !== undefined ? { difficulty: task.difficulty } : {}),
+    ...(task.needs !== undefined ? { needs: [...task.needs] } : {}),
+    ...(task.risk !== undefined ? { risk: task.risk } : {}),
+    ...(task.poolHint !== undefined ? { poolHint: [...task.poolHint] } : {}),
+    ...(task.claim !== undefined ? { claim: task.claim } : {}),
+    ...(task.pipeline !== undefined ? { pipeline: task.pipeline } : {}),
   };
 }
 
