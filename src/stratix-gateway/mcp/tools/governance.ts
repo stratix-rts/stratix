@@ -33,6 +33,17 @@ import { optionalInteger, optionalString } from '../args';
 import { toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+/**
+ * 「需要你」收件箱的**最小只读端口**（task_1796779191256_3）—— 拼装 `needs_you` 段只读这三个口：
+ *   世界态（待批准任务 / pending 编组）、需求门账本、自循环读口（后两个缺省 = 宿主没接，如实报 not_available）。
+ *
+ * why 单独导出：界面**不能调 MCP**（那是给 agent 用的协议面），但必须读到与副驾**同一份**收件箱 ——
+ *   HTTP 读口只拿这三个只读口就能走同一个拼装函数（readNeedsYou → needsYouSection），
+ *   不必、也不该持有整个 McpHost（那上面挂着投递命令等写口，只读读口不该看得见）。
+ * McpHost 在结构上就是它（多出的成员不碍事）：组合根把 mcpHost 直接传进来即可。
+ */
+export type NeedsYouReadHost = Pick<McpHost, 'getWorldState' | 'requirementGates' | 'evalLoops'>;
+
 const MAX_WIP_LIMIT = 100;
 
 function readInstanceId(args: Readonly<Record<string, unknown>>, state: WorldState): string {
@@ -259,7 +270,7 @@ function filterRequirementGates(
 
 /** 账本里未通过的门按实例过滤；宿主没有账本 ⇒ null（两处据此如实报 not_available）。 */
 function scopedRequirementGates(
-  host: McpHost,
+  host: NeedsYouReadHost,
   missions: ReadonlyMap<string, MissionView>,
   instanceId: string,
 ): ScopedRequirementGates | null {
@@ -299,7 +310,8 @@ type NeedsYouSourceStatus =
   | { readonly status: 'unavailable'; readonly reason: string };
 
 /** needs_you 段：`buildNeedsYouSummary` 的返回原样铺开，外加四路数据源逐路的在不在。 */
-type NeedsYouSection = NeedsYouSummary & {
+/** needs_you 段的形状；随 readNeedsYou 一并导出（HTTP 读口原样回它，不另立一份）。 */
+export type NeedsYouSection = NeedsYouSummary & {
   readonly sources: {
     readonly world_state: { readonly status: 'available' };
     readonly requirement_gates: NeedsYouSourceStatus;
@@ -321,7 +333,7 @@ type EvalLoopSource =
  * 归属用 `inInstanceScope({ instanceId: loop.instanceId }, instanceId)`：老审计没记副本 ⇒ 默认沙盒口径。
  * `list()` 抛错不吞（与 gap_ledger 段同款纪律）：这一路如实报 unavailable，不冒充「没有在等的自循环」。
  */
-function evalLoopSource(host: McpHost, instanceId: string): EvalLoopSource {
+function evalLoopSource(host: NeedsYouReadHost, instanceId: string): EvalLoopSource {
   if (!host.evalLoops) {
     return { status: 'not_available', reason: EVAL_LOOPS_NOT_AVAILABLE_REASON };
   }
@@ -372,7 +384,7 @@ function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYo
  * world_state 恒 available（世界态就是本次调用的那份快照）；Atlas 段没有列出端口 ⇒ 恒 not_available、恒为空。
  */
 function needsYouSection(context: {
-  readonly host: McpHost;
+  readonly host: NeedsYouReadHost;
   readonly state: WorldState;
   readonly instanceId: string;
   readonly blocked: MissionQueue['blocked'];
@@ -529,3 +541,27 @@ export const copilotStatusTool: ToolSpec = {
     });
   },
 };
+
+/**
+ * 「需要你」收件箱的对外读口（task_1796779191256_3）—— **纯读**：不发命令、不改相位、不缓存。
+ * 与 `stratix_copilot_status` 的 `needs_you` 段是**同一个拼装函数**（needsYouSection）：
+ * 取世界态 → 就绪队列里被依赖挡住的 blocked 清单 → 需求门按副本过滤 → 成段。
+ *
+ * why 单独导出：界面不能调 MCP，但收件箱只能有一份真相 —— 界面读到的与副驾看到的若是两份拼装，
+ *   迟早对不上（副驾说「有一条在等你」，界面上却是空的）。所以 HTTP 读口走这里；
+ *   MCP 工具的 handler 走它自己那一段（它要为摘要的其余各段复用同一份 queue / scopedGates / now，
+ *   不能改成调这个函数），两边汇到同一个 needsYouSection、同一套口径。
+ *
+ * @param host       最小只读端口（见 NeedsYouReadHost）。
+ * @param instanceId 副本 id —— **不在这里缺省**：活跃副本的回落（`activeInstanceId ?? DEFAULT_INSTANCE_ID`，
+ *   与 MCP 工具的 readInstanceId 同一句）由调用方做。
+ * @param now        「现在」；缺省取调用那一刻的 Date.now()（每次调用各取一次，不缓存）。
+ */
+export function readNeedsYou(host: NeedsYouReadHost, instanceId: string, now: number = Date.now()): NeedsYouSection {
+  const state = host.getWorldState();
+  // 在制上限用缺省值：它只影响就绪队列的 ready 段，这里只取 blocked 清单（与上限无关）。
+  const queue = buildMissionQueue(state.missions, instanceId, DEFAULT_MISSION_WIP_LIMIT);
+  const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
+  const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
+  return needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now });
+}
