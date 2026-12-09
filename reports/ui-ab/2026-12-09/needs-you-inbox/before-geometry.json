@@ -1,0 +1,247 @@
+{
+ "capturedAt": "2026-12-09T05:07:51.776Z",
+ "label": "before",
+ "base": "http://127.0.0.1:7982",
+ "lenses": {
+  "wide": {
+   "states": {
+    "closed": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": false,
+     "chipText": null,
+     "chipRect": null,
+     "chipExpanded": null,
+     "chipCenterTop": null,
+     "panelHostRect": null,
+     "panelHostHidden": null,
+     "panelPresent": false,
+     "panelRect": null,
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 1068,
+       "y": 90.8,
+       "w": 360,
+       "h": 340.2,
+       "right": 1428,
+       "bottom": 431
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    }
+   },
+   "errors": []
+  },
+  "narrow": {
+   "states": {
+    "closed": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": false,
+     "chipText": null,
+     "chipRect": null,
+     "chipExpanded": null,
+     "chipCenterTop": null,
+     "panelHostRect": null,
+     "panelHostHidden": null,
+     "panelPresent": false,
+     "panelRect": null,
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 725.6,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 725.4,
+       "w": 640,
+       "h": 408.8,
+       "right": 640,
+       "bottom": 1134.2
+      },
+      "session": {
+       "x": 0,
+       "y": 1146.2,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1348.2
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1360.2,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1412.2,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1553.6
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    }
+   },
+   "errors": []
+  }
+ }
+}

@@ -90,11 +90,13 @@ export function renderMainScreenLayout(model: MainScreenLayoutModel): string {
         </div>
         <div class="hud-rail-right">
           <div class="hud-disclosure-bar">
+            <div class="hud-needs-you-entry" data-role="needs-you-chip"></div>
             <div class="hud-status-entry">
               <${STRAT_BUTTON_TAG} icon="info" label="态势" variant="default" title="展开态势总览" aria-label="展开态势总览" aria-expanded="false" data-role="status-toggle"></${STRAT_BUTTON_TAG}>
               <span class="hud-notice-badge" data-role="status-badge" hidden>0</span>
             </div>
           </div>
+          <div class="hud-needs-you-slot hud-surface" data-role="needs-you-inbox" hidden></div>
           <div class="hud-status-slot hud-surface" data-role="status-screen" hidden></div>
           <div class="hud-session-slot hud-surface" data-role="session-panel"></div>
           <div class="hud-drawer-slot hud-surface" data-role="log-drawer" data-engineering="true"></div>

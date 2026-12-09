@@ -22,7 +22,8 @@
  *   - 副本 id 变了：不受最小间隔约束，立刻读；在飞的那次若是旧副本的，结果作废。
  *   - 读失败：视图切到 error（保留上一次成功的数据），芯片显示 `?`，不抛。
  *
- * 本单不挂进主屏：模板槽位、挂载、端口接线、真浏览器 A/B 是下一单。
+ * 本单（S3b-1）只交组件本体、不挂进主屏；挂载与读口接线在 S3b-2（screens/main-screen-panels.ts +
+ *   app/main/needs-you-port.ts），真浏览器 A/B 由父会话在合并前做。
  */
 
 import { DEFAULT_INSTANCE_ID } from '../../core/types';
@@ -52,6 +53,11 @@ export const NEEDS_YOU_CLOSE_EVENT = 'needs-you-close';
 
 /** 广播触发重读的最小间隔（ms）。 */
 export const NEEDS_YOU_READ_MIN_INTERVAL_MS = 3000;
+
+/** S3b-3：面板封顶与小地图上沿之间留的缝（px）—— 面板不贴着小地图画。 */
+export const NEEDS_YOU_MINIMAP_GAP_PX = 8;
+/** S3b-3：留不出这么多可用高度（px）就不封顶 —— 宁可走 CSS 上限，不把面板挤成没法用。 */
+export const NEEDS_YOU_MIN_USABLE_PX = 160;
 
 /** 没接读口时芯片上的那句。 */
 export const NEEDS_YOU_UNWIRED_LABEL = '未接读口';
@@ -101,13 +107,17 @@ const CHIP_STYLE = `
     display: inline-flex;
     align-items: center;
     gap: var(--srf-spacing-xs);
-    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
-    background: var(--srf-panel-elevated);
+    /* S3b-4（task_1796789930666_13）：底色 / 边框 / 圆角 / 内边距 / 字重照 strat-button 的基础规则逐字抄 ——
+       芯片与「态势」按钮同高同排却像另一个组件家族（全胶囊 + 近黑边框 + 常规字重 vs 圆角矩形 + 蓝边框 + 半粗）。
+       同族才能读成同一排按钮；其余声明（display / gap / color / 字体 / 行高 / cursor / transition）不动。 */
+    padding: var(--srf-spacing-xs) var(--srf-spacing-md);
+    background: var(--srf-panel);
     color: var(--srf-text);
-    border: var(--srf-border-width) solid var(--srf-border-strong);
-    border-radius: var(--srf-radius-pill);
+    border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);
+    border-radius: var(--srf-radius);
     font-family: var(--srf-font-ui);
     font-size: var(--srf-font-size-sm);
+    font-weight: var(--srf-font-weight-semibold);
     line-height: var(--srf-line-height);
     cursor: pointer;
     transition: color var(--srf-motion-hover), border-color var(--srf-motion-hover), background var(--srf-motion-hover);
@@ -129,7 +139,11 @@ const CHIP_STYLE = `
     font-size: var(--srf-font-size-xs);
     font-weight: var(--srf-font-weight-semibold);
     font-variant-numeric: tabular-nums;
-    line-height: 1.5;
+    /* S3b-3：徽标不撑高行盒 —— border-box 下整体高度 = 字号 × 行高比（边框含在内），
+       恒不超过同一行文字的行盒（文字字号更大）。行高跟 token，不硬编码比例。 */
+    line-height: var(--srf-line-height);
+    box-sizing: border-box;
+    height: calc(var(--srf-line-height) * 1em);
   }
   .ny-count[data-tone="alert"] { color: var(--srf-accent); }
   .ny-count[data-tone="zero"] { color: var(--srf-text-muted); }
@@ -138,7 +152,10 @@ const CHIP_STYLE = `
 `;
 
 const INBOX_STYLE = `
-  :host { all: initial; display: block; }
+  /* S3b-4（task_1796789930666_13）：:host 是下面 @container 的查询对象 —— 面板自身内宽说了算。
+     why 容器查询而不是媒体查询：面板宽度由右栏槽位给（同一屏里可能宽也可能窄），
+     屏宽不代表面板宽。 */
+  :host { all: initial; display: block; container-type: inline-size; }
   /* :host 的 display 会盖掉 UA 的 [hidden]，必须自己写回来，否则 hidden 属性收不起面板。 */
   :host([hidden]) { display: none; }
   .inbox {
@@ -203,17 +220,18 @@ const INBOX_STYLE = `
     gap: var(--srf-spacing-xxs) var(--srf-spacing-xs);
     padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
   }
+  /* 类型靠文字区分，三个标签同一种形状（胶囊）—— 不再用形状做第二重编码：
+     等批准 = 胶囊 / 等回答 = 虚线圆角 / 等裁决 = 方角 + 左侧粗条 三种形状并排，看图模型判为
+     「像漏写了 border-radius，不像有意为之」（S3b-4，task_1796789930666_13）。
+     元素上的 data-blocked 属性照旧输出 —— 它标的是类型，不是形状。 */
   .blocked {
     flex: none;
     padding: 0 var(--srf-spacing-xs);
     color: var(--srf-text-muted);
     font-size: var(--srf-font-size-xs);
     border: var(--srf-border-width) solid var(--srf-border-strong);
+    border-radius: var(--srf-radius-pill);
   }
-  /* 形状编码（颜色之外的第二重）：等批准 = 胶囊；等回答 = 虚线圆角；等裁决 = 方角 + 左侧粗条。 */
-  .blocked[data-blocked="approval"] { border-radius: var(--srf-radius-pill); }
-  .blocked[data-blocked="question"] { border-radius: var(--srf-radius); border-style: dashed; }
-  .blocked[data-blocked="decision"] { border-left-width: calc(var(--srf-border-width) * 3); }
   .title {
     flex: 1 1 12ch;
     min-width: min(12ch, 100%);
@@ -264,6 +282,35 @@ const INBOX_STYLE = `
   .notes[hidden] { display: none; }
   .inbox[data-stale] .notes { color: var(--srf-warn); }
   ${MOTION_REDUCED_CSS}
+  /* S3b-4（task_1796789930666_13）：窄面板（内宽 ≤ 440px）里行改两行排。
+     why：350px 宽的面板里单行排不下 —— 标题被挤到只剩约 110px，三行标题全被省略号截断，
+       「详情」按钮时而换行时而不换、右缘不齐（详见父会话看图记录）。
+     第一行 = 类型标签 + 标题（最多折两行）+ 等待时长；第二行 = 类别名 + 「详情」（靠右）。
+     宽面板（> 440px）走上面 .item-row 的单行排法 —— 两套互不覆盖，容器查询之外的规则原样保留。 */
+  @container (max-width: 440px) {
+    .item-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "blocked title waiting"
+        ". kind detail";
+      align-items: center;
+      column-gap: var(--srf-spacing-xs);
+      row-gap: var(--srf-spacing-xxs);
+    }
+    .blocked { grid-area: blocked; }
+    .title {
+      grid-area: title;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .kind { grid-area: kind; }
+    .waiting { grid-area: waiting; justify-self: end; }
+    .detail-btn { grid-area: detail; justify-self: end; margin-left: 0; }
+  }
 `;
 
 // ============================================================================
@@ -510,9 +557,8 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
     headline.textContent = model.headline;
     body.innerHTML = this._bodyHtml(model);
 
-    const lines = [...model.sourceNotes, model.truncatedLine ?? null, model.freshness.label].filter(
-      (line): line is string => line !== null,
-    );
+    // S3b-5（task_1796792231988_16）：truncatedLine 挪到列表上方（window-note），脚注里不再重复。
+    const lines: string[] = [...model.sourceNotes, model.freshness.label];
     notes.innerHTML = lines.map((line) => `<div class="note" data-role="note">${escapeHtml(line)}</div>`).join('');
     notes.hidden = lines.length === 0;
 
@@ -532,6 +578,13 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
       model.kindCountsLine === null
         ? ''
         : `<div class="kinds" data-role="kinds">${escapeHtml(model.kindCountsLine)}</div>`;
+    // S3b-5（task_1796792231988_16）：窗口按类别保底后 items 可能远少于 counts 之和，
+    //   「显示几条 / 共几条」这句话必须一打开就在眼前 —— 排在类别计数行之后、列表之前（折叠线之上），
+    //   只藏在脚注里等于没写（右缘没有任何还能往下滚的提示）。沿用 .kinds 的样式，不新增 CSS 规则。
+    const windowNote =
+      model.truncatedLine === null
+        ? ''
+        : `<div class="kinds" data-role="window-note">${escapeHtml(model.truncatedLine)}</div>`;
     const divider =
       model.timed.length > 0 && model.unknownAge.length > 0
         ? `<li class="group-note" data-role="group-note">${NEEDS_YOU_UNKNOWN_GROUP_LABEL}</li>`
@@ -540,7 +593,7 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
     const unknownHtml = model.unknownAge
       .map((entry, index) => this._rowHtml(entry, model.timed.length + index))
       .join('');
-    return `${kinds}<ul class="list" data-role="list">${timedHtml}${divider}${unknownHtml}</ul>`;
+    return `${kinds}${windowNote}<ul class="list" data-role="list">${timedHtml}${divider}${unknownHtml}</ul>`;
   }
 
   private _rowHtml(view: NeedsYouItemView, index: number): string {
@@ -577,6 +630,37 @@ export function defineNeedsYouInbox(): void {
 }
 
 // ============================================================================
+// 几何封顶（S3b-3）：面板不被小地图盖住
+// ============================================================================
+
+/** 页面上的一块矩形（视口坐标），从 DOMRect 取数。 */
+export interface NeedsYouBox {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+/** 槽位要想不压到小地图，最多能有多高；不需要封顶就回 null。 */
+export function needsYouMaxHeightBelow(
+  slot: NeedsYouBox,
+  minimap: NeedsYouBox | null,
+  options?: { readonly gap?: number; readonly minUsable?: number },
+): number | null {
+  if (minimap === null) return null;
+  const gap = options?.gap ?? NEEDS_YOU_MINIMAP_GAP_PX;
+  const minUsable = options?.minUsable ?? NEEDS_YOU_MIN_USABLE_PX;
+  // 水平不重叠 ⇒ 面板再高也盖不到小地图，不用封。
+  if (minimap.left >= slot.right || minimap.right <= slot.left) return null;
+  // 小地图上沿不高于槽位上沿 ⇒ 竖直方向也叠不上（小地图在上方或齐平），不用封。
+  if (minimap.top <= slot.top) return null;
+  const cap = minimap.top - slot.top - gap;
+  // 留不出 minUsable 的可用高度就不封：宁可走 CSS 上限，不把面板挤成没法用。
+  if (cap < minUsable) return null;
+  return Math.floor(cap);
+}
+
+// ============================================================================
 // 挂载
 // ============================================================================
 
@@ -592,6 +676,8 @@ export interface NeedsYouInboxDeps {
   readonly now?: () => number;
   /** 从世界态取当前副本 id，缺省 `state.activeInstanceId ?? DEFAULT_INSTANCE_ID`。 */
   readonly instanceId?: (state: WorldState) => string;
+  /** 几何测量（S3b-3）：槽位宿主与小地图的包围盒；缺省从 DOM 读（宿主 getBoundingClientRect + `strat-minimap`）。 */
+  readonly measure?: (host: HTMLElement) => { readonly slot: NeedsYouBox; readonly minimap: NeedsYouBox | null };
 }
 
 /** 两个宿主槽位：芯片与面板分别 append 进去。 */
@@ -617,6 +703,19 @@ const SETTLED: Promise<void> = Promise.resolve();
 
 const defaultInstanceId = (state: WorldState): string => state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
 
+function boxOf(rect: DOMRect): NeedsYouBox {
+  return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+}
+
+/** 缺省测量：槽位宿主的包围盒 + `strat-minimap` 的包围盒；量不到小地图回 null（不封顶）。 */
+const defaultMeasure = (host: HTMLElement): { readonly slot: NeedsYouBox; readonly minimap: NeedsYouBox | null } => {
+  const minimapRect = document.querySelector('strat-minimap')?.getBoundingClientRect() ?? null;
+  return {
+    slot: boxOf(host.getBoundingClientRect()),
+    minimap: minimapRect === null ? null : boxOf(minimapRect),
+  };
+};
+
 let inboxSeq = 0;
 
 export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInboxHosts): NeedsYouInboxHandle {
@@ -631,6 +730,9 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
   chip.setAttribute('controls', panelId);
   // 默认收起：入 DOM 之前就 hidden，不存在先展开再收起的闪帧。
   panel.setOpen(false);
+  // 宿主槽位跟着收起（S3b-2）：槽位在主屏右栏的流里占位 —— 面板收起时它整块不占位，
+  //   否则一块空槽会把下面的会话面板 / 日志抽屉白白挤短。
+  hosts.panel.hidden = true;
   hosts.chip.appendChild(chip);
   hosts.panel.appendChild(panel);
 
@@ -648,6 +750,7 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
 
   const now = deps.now ?? ((): number => Date.now());
   const instanceIdOf = deps.instanceId ?? defaultInstanceId;
+  const measure = deps.measure ?? defaultMeasure;
 
   let unmounted = false;
   let open = false;
@@ -792,14 +895,32 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
     readNow();
   };
 
+  /** S3b-3：量槽位与小地图，把封顶写进宿主槽位的内联样式（只在打开时有意义）。 */
+  const applyMinimapCap = (): void => {
+    const measured = measure(hosts.panel);
+    const cap = needsYouMaxHeightBelow(measured.slot, measured.minimap);
+    hosts.panel.style.maxHeight = cap === null ? '' : `${cap}px`;
+  };
+
   /** 唯一会把面板打开的入口是人点芯片 —— 别处不许调 setOpen(true)。 */
   const setOpen = (next: boolean): void => {
     if (unmounted || open === next) return;
     open = next;
     chip.setOpen(open);
     panel.setOpen(open);
-    // 每次打开都读一次：不拿上一次的旧数据糊弄。
-    if (open) readNow();
+    // 宿主槽位与面板同步开合（S3b-2）：面板收起 ⇒ 槽位不占位。
+    hosts.panel.hidden = !open;
+    if (open) {
+      // 每次打开都读一次：不拿上一次的旧数据糊弄。
+      readNow();
+      // S3b-3：打开时才按小地图上沿封顶高度，并监听 resize（窗口变了重量重算）。
+      applyMinimapCap();
+      window.addEventListener('resize', applyMinimapCap);
+    } else {
+      // 收起：清空内联封顶并退订 resize —— 只在打开时监听，收起后不留监听。
+      hosts.panel.style.maxHeight = '';
+      window.removeEventListener('resize', applyMinimapCap);
+    }
   };
 
   const onToggle = (): void => {
@@ -824,6 +945,9 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
       unsubscribe = null;
       clearTimer();
       pending = false;
+      // S3b-3：打开态的封顶与 resize 监听不留残留（收起时已退订的话，这里再退一次是无害的幂等）。
+      hosts.panel.style.maxHeight = '';
+      window.removeEventListener('resize', applyMinimapCap);
       chip.removeEventListener(NEEDS_YOU_TOGGLE_EVENT, onToggle);
       panel.removeEventListener(NEEDS_YOU_CLOSE_EVENT, onClose);
       removeElements();

@@ -11,6 +11,8 @@ import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
 import { mountCommandPanel } from '../panels/command-panel';
 import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
 import { mountLogDrawer, LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
+import type { NeedsYouReadPort } from '../panels/needs-you-catalog';
+import { mountNeedsYouInbox } from '../panels/needs-you-inbox';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
 import {
@@ -34,6 +36,8 @@ export interface MainScreenPanelOptions {
   readonly taskBoard?: TaskBoardReadPort | null;
   /** 副驾工具栏端口（@since task_222）：有值 ⇒ 底栏成为副驾入口；缺省 / null ⇒ 不是副驾入口。 */
   readonly copilot?: CopilotToolbarPort | null;
+  /** 「需要你」收件箱读口（S3b-2，task_1796782912289_3）：有值 ⇒ 右栏披露条挂入口 + 槽位；缺省 / null ⇒ 不挂。 */
+  readonly needsYou?: NeedsYouReadPort | null;
 }
 
 export interface MainScreenPanelMounts {
@@ -126,6 +130,23 @@ export function mountMainScreenPanels(
         ? mountStatusScreen(adapter, statusHost, options.gateway ?? null)
         : null;
 
+      // 「需要你」收件箱（S3b-2，task_1796782912289_3）：右栏披露条里「态势」左边的第二个入口 +
+      //   态势槽位之上的一块槽位（在流里占位，不是浮层）。只读 —— 不发任何命令，只借同一个 adapter
+      //   的订阅判断该不该重读。两个宿主都找得到**且**接了读口才挂；没接读口 ⇒ 不挂（入口空、
+      //   槽位保持 hidden，不占位）—— 不编一个「没有事等你」的假收件箱出来。
+      const needsYouChipHost = rootEl.querySelector<HTMLElement>('[data-role="needs-you-chip"]');
+      const needsYouPanelHost = rootEl.querySelector<HTMLElement>('[data-role="needs-you-inbox"]');
+      const unmountNeedsYou =
+        needsYouChipHost && needsYouPanelHost && options.needsYou
+          ? mountNeedsYouInbox(
+              {
+                read: options.needsYou,
+                subscribe: (handler) => adapter.subscribe(handler),
+              },
+              { chip: needsYouChipHost, panel: needsYouPanelHost },
+            )
+          : null;
+
 
       return {
         sessionPanelEl,
@@ -136,6 +157,8 @@ export function mountMainScreenPanels(
           unmountSession?.();
           unmountDrawer?.();
           unmountStatus?.();
+          // 组件回的是句柄（unmount + refresh），与回放条同一口径。
+          unmountNeedsYou?.unmount();
           unmountAgentPanel?.();
           unmountTaskBoard?.();
           unmountPanel?.();

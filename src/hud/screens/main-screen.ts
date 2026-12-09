@@ -59,6 +59,7 @@ import { mountModalShell, type OcclusionController } from '../layers/occlusion';
 //   走这张动作表登记；注销随本屏卸载（全局单例 —— 留着会变成「永远可用但点了没反应」的幽灵）。
 import { registerAppAction } from '../lib/app-actions';
 import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
+import type { NeedsYouReadPort } from '../panels/needs-you-catalog';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
 import type { StratSessionPanelElement } from '../panels/session-panel';
@@ -185,6 +186,8 @@ export interface MainScreenHandle {
 export interface MainScreenOptions {
   /** task_185：任务结果信封只读取口；缺省时看板明确显示未附着，不编造任务。 */
   readonly taskBoard?: TaskBoardReadPort | null;
+  /** 「需要你」收件箱读口（S3b-2）：右栏披露条里「态势」左边的入口 + 它下面的面板槽位；缺省 / null ⇒ 不挂（不占位）。 */
+  readonly needsYou?: NeedsYouReadPort | null;
   readonly appearance?: AppearancePreviewPort;
   readonly taskStats?: TaskStatsProvider;
   readonly pipelines?: PipelineFeedInput;
@@ -370,6 +373,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
 
       const panelMounts = mountMainScreenPanels(adapter, rootEl, {
         taskBoard: options.taskBoard,
+        needsYou: options.needsYou,
         taskStats: options.taskStats,
         pipelines: options.pipelines,
         sessionHistory: options.sessionHistory,

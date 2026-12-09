@@ -11,6 +11,7 @@
 import type { MissionView, WorldState } from '../../core/types';
 import { DEFAULT_INSTANCE_ID } from '../../core/types';
 import type { NeedsYouInboxData, NeedsYouReadPort } from '../panels/needs-you-catalog';
+import { buildNeedsYouViewModel } from '../panels/needs-you-catalog';
 import {
   NEEDS_YOU_CHIP_TAG,
   NEEDS_YOU_CLOSE_EVENT,
@@ -18,6 +19,8 @@ import {
   NEEDS_YOU_READ_MIN_INTERVAL_MS,
   NEEDS_YOU_TOGGLE_EVENT,
   mountNeedsYouInbox,
+  needsYouMaxHeightBelow,
+  type NeedsYouBox,
   type NeedsYouInboxDeps,
   type NeedsYouInboxHandle,
   type StratNeedsYouChipElement,
@@ -856,5 +859,348 @@ describe('卸载与 refresh', () => {
 
   test('常量 NEEDS_YOU_READ_MIN_INTERVAL_MS = 3000', () => {
     expect(NEEDS_YOU_READ_MIN_INTERVAL_MS).toBe(3000);
+  });
+});
+
+// ============================================================================
+// S3b-2（task_1796782912289_3）追加：宿主槽位同步。
+//   组件挂进主屏后面板住在右栏流里的一块槽位内 —— 面板收起时槽位必须也不占位。
+//   只在文件末尾追加这一个 describe；上面既有用例一条未改。
+// ============================================================================
+
+describe('宿主槽位同步（S3b-2：面板收起 ⇒ 宿主槽位 hidden、不占位）', () => {
+  test('挂载后槽位 hidden === true；点芯片 ⇒ false；收起 ⇒ true；再开 / 按 ESC 收也跟着变', async () => {
+    const m = mountInbox();
+    const chipHost = m.chip.parentElement;
+    const panelHost = m.panel.parentElement;
+    if (!chipHost || !panelHost) throw new Error('宿主没挂上');
+    await m.flush();
+
+    // 挂载即收：槽位带 hidden 属性，不占位。
+    expect(panelHost.hidden).toBe(true);
+    expect(panelHost.hasAttribute('hidden')).toBe(true);
+    expect(isClosed(m)).toBe(true);
+
+    chipButton(m.chip).click();
+    expect(panelHost.hidden).toBe(false);
+    expect(panelHost.hasAttribute('hidden')).toBe(false);
+    expect(isOpen(m)).toBe(true);
+
+    closeButton(m.panel).click();
+    expect(panelHost.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+
+    // 每一次开合都同步，不是只在第一次。
+    chipButton(m.chip).click();
+    expect(panelHost.hidden).toBe(false);
+    m.panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(panelHost.hidden).toBe(true);
+  });
+
+  test('卸载后两个宿主里都没有元素', async () => {
+    const m = mountInbox();
+    const chipHost = m.chip.parentElement;
+    const panelHost = m.panel.parentElement;
+    if (!chipHost || !panelHost) throw new Error('宿主没挂上');
+    chipButton(m.chip).click();
+    await m.flush();
+
+    m.handle.unmount();
+
+    expect(chipHost.children).toHaveLength(0);
+    expect(panelHost.children).toHaveLength(0);
+    expect(m.chip.isConnected).toBe(false);
+    expect(m.panel.isConnected).toBe(false);
+  });
+
+  test('收着的时候，广播触发的重读落地也不会碰宿主槽位（还是 hidden）', async () => {
+    const read = jest
+      .fn<Promise<NeedsYouInboxData>, [string]>()
+      .mockResolvedValue(inboxData());
+    const m = mountInbox({ read });
+    const panelHost = m.panel.parentElement;
+    await m.flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(panelHost?.hidden).toBe(true);
+
+    // 第一份广播只记基线；隔满间隔后 missions 引用变了 ⇒ 立刻重读一次。
+    m.emit(makeState());
+    jest.advanceTimersByTime(NEEDS_YOU_READ_MIN_INTERVAL_MS);
+    m.emit(makeState({ missions: [mission({ id: 'm1' })] }));
+    await m.flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(badge(m.chip)).toBe('2');
+
+    // 画面换了数据，槽位照旧不占位。
+    expect(panelHost?.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+  });
+
+  test('没接读口也一样：挂载即把宿主槽位收起（hidden === true），点芯片也不打开', () => {
+    const m = mountInbox({ read: null });
+    const panelHost = m.panel.parentElement;
+    expect(panelHost?.hidden).toBe(true);
+    chipButton(m.chip).click();
+    expect(panelHost?.hidden).toBe(true);
+    expect(isClosed(m)).toBe(true);
+  });
+});
+
+// ============================================================================
+// S3b-3 几何返修（task_1796786282032_10）：面板不被小地图盖住 —— 封顶规则 + 挂载接线
+// ============================================================================
+
+describe('S3b-3：面板按小地图上沿封顶（needsYouMaxHeightBelow + 挂载接线）', () => {
+  /** 真浏览器读数（640×1200）：槽位 y 727.1–1101.2；小地图 x 422–624、y 1018–1146。 */
+  const SLOT: NeedsYouBox = { top: 727.1, bottom: 1101.2, left: 432, right: 624 };
+  const MINIMAP_OVERLAP: NeedsYouBox = { top: 1018, bottom: 1146, left: 422, right: 624 };
+
+  type CapCase = readonly [
+    string,
+    NeedsYouBox,
+    NeedsYouBox | null,
+    { readonly gap?: number; readonly minUsable?: number } | undefined,
+    number | null,
+  ];
+
+  const capCases: readonly CapCase[] = [
+    ['小地图 null ⇒ null', SLOT, null, undefined, null],
+    ['水平不重叠（小地图在槽位右侧之外）⇒ null', SLOT, { top: 700, bottom: 900, left: 700, right: 800 }, undefined, null],
+    ['小地图上沿不高于槽位上沿 ⇒ null', SLOT, { top: 700, bottom: 900, left: 500, right: 600 }, undefined, null],
+    ['正常重叠 ⇒ floor(1018 − 727.1 − 8) = 282', SLOT, MINIMAP_OVERLAP, undefined, 282],
+    ['留不出 160px 可用高度 ⇒ null', SLOT, { top: 800, bottom: 900, left: 500, right: 600 }, undefined, null],
+    ['自定义 gap 生效 ⇒ floor(1018 − 727.1 − 20) = 270', SLOT, MINIMAP_OVERLAP, { gap: 20 }, 270],
+  ];
+
+  test.each(capCases)('needsYouMaxHeightBelow %s', (_name, slot, minimap, options, expected) => {
+    expect(needsYouMaxHeightBelow(slot, minimap, options)).toBe(expected);
+  });
+
+  test('打开 ⇒ 注入的 measure 量到重叠：宿主槽位内联 maxHeight = 282px；收起后清空', async () => {
+    const measure = jest.fn(() => ({ slot: SLOT, minimap: MINIMAP_OVERLAP }));
+    const m = mountInbox({ deps: { measure } });
+    const panelHost = m.panel.parentElement;
+    if (!panelHost) throw new Error('宿主没挂上');
+
+    chipButton(m.chip).click();
+    await m.flush();
+    expect(measure).toHaveBeenCalled();
+    expect(panelHost.style.maxHeight).toBe('282px');
+
+    closeButton(m.panel).click();
+    expect(panelHost.style.maxHeight).toBe('');
+  });
+
+  test('打开 ⇒ 注入的 measure 量到不重叠：内联 maxHeight 保持为空', async () => {
+    const measure = jest.fn(() => ({ slot: SLOT, minimap: { top: 700, bottom: 900, left: 700, right: 800 } }));
+    const m = mountInbox({ deps: { measure } });
+    const panelHost = m.panel.parentElement;
+    if (!panelHost) throw new Error('宿主没挂上');
+
+    chipButton(m.chip).click();
+    await m.flush();
+    expect(measure).toHaveBeenCalled();
+    expect(panelHost.style.maxHeight).toBe('');
+  });
+
+  test('resize 监听只在打开时存在：打开加 1 次、收起移除 1 次，卸载后没有残留', () => {
+    const addSpy = jest.spyOn(window, 'addEventListener');
+    const removeSpy = jest.spyOn(window, 'removeEventListener');
+    const resizeAdds = (): number => addSpy.mock.calls.filter((call) => call[0] === 'resize').length;
+    const resizeRemoves = (): number => removeSpy.mock.calls.filter((call) => call[0] === 'resize').length;
+
+    const m = mountInbox();
+    // 挂载（收起态）：不监听。
+    expect(resizeAdds()).toBe(0);
+
+    chipButton(m.chip).click();
+    // 打开：加 1 次。
+    expect(resizeAdds()).toBe(1);
+
+    closeButton(m.panel).click();
+    // 收起：移除 1 次。
+    expect(resizeRemoves()).toBe(1);
+
+    m.handle.unmount();
+    // 卸载：不再加；remove 至少与 add 一样多（卸载后没有残留）。
+    expect(resizeAdds()).toBe(1);
+    expect(resizeRemoves()).toBeGreaterThanOrEqual(resizeAdds());
+
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  });
+});
+
+// ============================================================================
+// S3b-4 视觉收口（task_1796789930666_13）：标签同形 + 芯片同族 + 窄面板两行排
+// ============================================================================
+
+describe('S3b-4：收件箱视觉收口（样式钉子：标签同形 / 芯片同族 / 窄面板两行排）', () => {
+  /** 影子树里那块 <style> 的文本（组件把自己的样式内联在影子树里）。 */
+  const shadowStyleText = (element: HTMLElement): string =>
+    shadow(element).querySelector('style')?.textContent ?? '';
+
+  /** 取一条规则的规则体：从选择器起，到配平的 '}' 为止（吃进嵌套块）。 */
+  const cssRuleBody = (text: string, selector: string): string => {
+    const start = text.indexOf(selector);
+    if (start < 0) throw new Error(`样式里找不到 ${selector}`);
+    const open = text.indexOf('{', start);
+    let depth = 0;
+    for (let i = open; i < text.length; i += 1) {
+      if (text[i] === '{') depth += 1;
+      else if (text[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return text.slice(open + 1, i);
+      }
+    }
+    throw new Error(`${selector} 的规则体没闭合`);
+  };
+
+  test('类型标签只有一种形状：三条 data-blocked 变体规则没了，.blocked 统一胶囊；data-blocked 属性照旧在', async () => {
+    const m = mountInbox();
+    await m.flush();
+    chipButton(m.chip).click();
+    const styleText = shadowStyleText(m.panel);
+
+    // 形状不再按类型分叉 —— 三条变体规则都不在了。
+    expect(styleText).not.toContain('[data-blocked="approval"]');
+    expect(styleText).not.toContain('[data-blocked="question"]');
+    expect(styleText).not.toContain('[data-blocked="decision"]');
+
+    // .blocked 本体统一胶囊（类型靠文字区分，不靠形状）。
+    expect(cssRuleBody(styleText, '.blocked {')).toContain('border-radius: var(--srf-radius-pill)');
+
+    // 属性照旧输出 —— 它标的是类型，不是形状：一条 decision 的待办。
+    const decision = rows(m.panel).find((row) => row.getAttribute('data-blocked') === 'decision');
+    expect(decision).toBeDefined();
+    expect(decision?.querySelector('.blocked')?.getAttribute('data-blocked')).toBe('decision');
+  });
+
+  test('芯片与 strat-button 同一家：底色 / 边框 / 圆角 / 内边距 / 字重照基础规则', () => {
+    const m = mountInbox();
+    const chipRule = cssRuleBody(shadowStyleText(m.chip), '.chip {');
+    expect(chipRule).toContain('background: var(--srf-panel);');
+    expect(chipRule).toContain(
+      'border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);',
+    );
+    expect(chipRule).toContain('border-radius: var(--srf-radius);');
+    expect(chipRule).toContain('padding: var(--srf-spacing-xs) var(--srf-spacing-md);');
+    expect(chipRule).toContain('font-weight: var(--srf-font-weight-semibold);');
+  });
+
+  test('窄面板两行排：容器查询块在、:host 是查询对象、默认单行排法没被删', () => {
+    const m = mountInbox();
+    const styleText = shadowStyleText(m.panel);
+
+    // :host 是查询对象（面板自身内宽说了算，不是屏宽）。
+    expect(cssRuleBody(styleText, ':host {')).toContain('container-type: inline-size');
+
+    // 容器查询块：两行排的网格骨架。
+    const marker = '@container (max-width: 440px)';
+    const containerStart = styleText.indexOf(marker);
+    expect(containerStart).toBeGreaterThanOrEqual(0);
+    const containerBlock = cssRuleBody(styleText.slice(containerStart), marker);
+    const flat = containerBlock.replace(/\s+/g, ' ');
+    expect(flat).toContain('.item-row {');
+    expect(flat).toContain('grid-template-columns: auto minmax(0, 1fr) auto;');
+    expect(flat).toContain('grid-template-areas: "blocked title waiting" ". kind detail";');
+    expect(flat).toContain('grid-area: detail;');
+
+    // 默认（容器查询之外）仍是单行排法 —— 宽面板不能跟着改。
+    const defaultRow = cssRuleBody(styleText.slice(0, containerStart), '.item-row {');
+    expect(defaultRow).toContain('display: flex');
+    expect(defaultRow).toContain('flex-wrap: wrap');
+  });
+});
+
+// ============================================================================
+// S3b-5（task_1796792231988_16）：窗口截断提示上移到列表上方
+//   —— 「显示几条 / 共几条」必须在折叠线之上，不滚动也看得到。
+//   只在文件末尾追加这一个 describe；上面既有用例一条未改。
+// ============================================================================
+
+describe('S3b-5：窗口截断提示在列表上方（不滚动也看得到「显示几条 / 共几条」）', () => {
+  /**
+   * 一份「窗口按类别保底」的数据：counts 之和（82）远大于 items.length（3）——
+   * 面板只画出 3 行，但标题写着 82 项，这正是诚实镜头要人一眼看见的那句话。
+   * 另有一路数据源读不到（脚注里照旧要有那一行）。
+   */
+  function windowInboxData(): NeedsYouInboxData {
+    const generatedAt = Date.now();
+    const base = inboxData('窗口');
+    const third: Item = {
+      id: 'mission_confirm:m-1',
+      kind: 'mission_confirm',
+      blockedKind: 'approval',
+      title: '编组待确认（窗口）',
+      since: generatedAt - 120_000,
+      waitingMs: 120_000,
+      ageUnknown: false,
+      action: { tool: 'mission.confirm', args: { mission_id: 'm-1' } },
+      detail: '编组任务待确认：确认走 mission.confirm',
+    };
+    return {
+      ...base,
+      items: [...base.items, third],
+      counts: { ...base.counts, mission_confirm: 80 },
+      oldestWaitingMs: 120_000,
+      sources: { ...ALL_AVAILABLE, atlas_segments: { status: 'not_available', reason: '没有列出端口' } },
+    };
+  }
+
+  test('合同第 1 条：有隐藏项 ⇒ 列表上方恰有 1 个 window-note，文本 = 视图模型给的 truncatedLine 原文', async () => {
+    const data = windowInboxData();
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.truncatedLine).not.toBeNull();
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    const notes = shadow(m.panel).querySelectorAll('[data-role="window-note"]');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.textContent).toBe(vm.truncatedLine);
+
+    // 文档顺序：类别计数行之后、列表之前（在折叠线之上）。
+    const order = Array.from(
+      shadow(m.panel).querySelectorAll('[data-role="kinds"], [data-role="window-note"], [data-role="list"]'),
+    ).map((node) => node.getAttribute('data-role'));
+    expect(order).toEqual(['kinds', 'window-note', 'list']);
+  });
+
+  test('合同第 2 条：脚注里不再重复 truncatedLine；sourceNotes 与新鲜度那几行照旧在脚注里', async () => {
+    const data = windowInboxData();
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.sourceNotes.length).toBeGreaterThan(0);
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    const notesRoot = shadow(m.panel).querySelector('[data-role="notes"]');
+    expect(notesRoot).not.toBeNull();
+    const lines = Array.from(notesRoot?.querySelectorAll('[data-role="note"]') ?? []).map(
+      (node) => node.textContent ?? '',
+    );
+    // 脚注里不再重复那句窗口提示。
+    expect(lines).not.toContain(vm.truncatedLine);
+    // 数据源说明与新鲜度照旧在脚注里。
+    for (const note of vm.sourceNotes) expect(lines).toContain(note);
+    expect(lines).toContain(vm.freshness.label);
+  });
+
+  test('合同第 3 条：没有隐藏项（counts 之和 === items.length）⇒ 没有 window-note', async () => {
+    const data = inboxData('无隐藏');
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.truncatedLine).toBeNull();
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    expect(shadow(m.panel).querySelector('[data-role="window-note"]')).toBeNull();
   });
 });
