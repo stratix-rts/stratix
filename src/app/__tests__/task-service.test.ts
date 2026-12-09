@@ -17,7 +17,12 @@ import { emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
 import { createSessionManager } from '../../core/session';
 import type { SessionEvent } from '../../core/session/types';
-import { createQueuedTask, createTaskManager } from '../../core/task';
+import {
+  createQueuedTask,
+  createTaskManager,
+  DEFAULT_WAKE_TICKET_TTL_MS,
+  WAKE_TICKET_HOLD_MS,
+} from '../../core/task';
 import type { CoreStore } from '../../core/store';
 import { createStore } from '../../core/store';
 import type {
@@ -26,10 +31,15 @@ import type {
   CharacterView,
   DetectedAgent,
   ExpSource,
+  TaskDeliveryContract,
   WorldEvent,
   WorldState,
 } from '../../core/types';
-import { MISSION_TITLE_PENDING } from '../../core/types';
+import {
+  DEFAULT_CLAIM_LEASE_MS,
+  MISSION_TITLE_PENDING,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+} from '../../core/types';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -46,6 +56,7 @@ import {
   extractPlanDraft,
   MAX_GENERATED_TASK_TITLE,
   guardTaskCharacter,
+  PULL_LEASE_SWEEP_INTERVAL_MS,
   TASK_APPROVAL_RESUME_PROMPT,
   TASK_MSG_NOT_INSTALLED,
   TASK_MSG_NO_PROFILE,
@@ -55,6 +66,8 @@ import {
   TEAM_PLAN_EVALUATION_TASK_PREFIX,
   taskErrorText,
   taskOfflineReason,
+  type PullClaimOutcome,
+  type PullClaimSuccess,
   type TaskPersistRecord,
   type TaskService,
   type TaskTransportFactory,
@@ -208,6 +221,15 @@ interface HarnessOptions {
   readonly withSessions?: boolean;
   /** 追加指令审计口（steer S2）；缺省不注入。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
+  /**
+   * 可拨时钟（SAC A1 拉取式夹具）：任务域、编组任务域与服务的拉取式簿记共用一个 now。
+   * 缺省恒 1234（既有用例的行为不变）。
+   */
+  readonly now?: () => number;
+  /** 严格落库口（SAC A1 认领用）；缺省不注入 ⇒ 认领退回尽力落一次。 */
+  readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
+  /** 唤醒票 secret 随机源（SAC A1；缺省用 Web Crypto，测试里换成确定性的）。 */
+  readonly wakeTicketSecret?: () => string;
 }
 
 interface Harness {
@@ -240,15 +262,16 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     detectedAgents: detected ? [...detected] : undefined,
     units: [...(options.units ?? [])],
   }));
+  const clock = options.now ?? ((): number => 1234);
   const manager = createTaskManager({
     store,
-    now: () => 1234,
+    now: clock,
     createId: (prefix) => `${prefix}_${++idSeq}`,
     maxTasks: options.maxTasks,
   });
   const missionManager = createMissionManager({
     store,
-    now: () => 1234,
+    now: clock,
     createId: (prefix) => `${prefix}_${++idSeq}`,
   });
   const { factory, calls } = makeFactory(options.scripts ?? [scripted()]);
@@ -296,6 +319,9 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     cwdProvider: options.cwdProvider,
     ...(sessionManager ? { sessions: sessionManager } : {}),
     ...(options.onTaskSteer ? { onTaskSteer: options.onTaskSteer } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.persistTaskStrict ? { persistTaskStrict: options.persistTaskStrict } : {}),
+    ...(options.wakeTicketSecret ? { wakeTicketSecret: options.wakeTicketSecret } : {}),
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -3488,5 +3514,736 @@ describe('steer（S2）：运行中追加指令，中止当前轮后续一轮', 
 
     expect(h.calls[1].prompt).toContain('b'.repeat(2000));
     expect(h.calls[1].prompt).not.toContain('a'.repeat(500));
+  });
+});
+
+// ============================================================================
+// 拉取式任务（SAC A1）：泵跳过 / 原子认领 / 软预留 / 租约
+//   设计：docs/STRATIX_WORKBENCH_DESIGN.md 同源的 SAC DESIGN §9（认领 / 唤醒票 / 互斥 / 租约）。
+//   夹具与上面的派单式夹具共用（makeHarness），只多三样：可拨时钟、待领池占位角色、确定性的票 secret。
+// ============================================================================
+
+/** 可拨时钟：任务域与服务的拉取式簿记共用（租约到期、票的有效期、软预留都读它）。起点取真实量级。 */
+function pullClock(start = 1_700_000_000_000): { now: () => number; at: () => number; tick: (ms: number) => void } {
+  let at = start;
+  return {
+    now: () => at,
+    at: () => at,
+    tick: (ms) => {
+      at += ms;
+    },
+  };
+}
+
+/**
+ * 待领池占位角色：id 就是占位值 —— 角色在档、agent 已检出，**守门拦不住它**。
+ * 夹具里故意放这个角色：泵要是想跑 pull 任务，这里不会因「角色不存在」而侥幸失败（钉的是泵跳过本身）。
+ */
+const poolCharacter: CharacterView = {
+  ...character,
+  id: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  name: '待领池',
+};
+
+interface PullHarness extends Harness {
+  readonly time: ReturnType<typeof pullClock>;
+  /** 服务的 stop（makeHarness 已把它登记进 harnessStops；这里再留一份给「stop 清定时器」的断言用）。 */
+  readonly stopService: () => void;
+  /** 服务订阅之后挂上的 task.* 事件流水（按发生次序）。 */
+  readonly taskEvents: string[];
+}
+
+function makePullHarness(options: HarnessOptions = {}): PullHarness {
+  const time = pullClock();
+  let secretSeq = 0;
+  const h = makeHarness({
+    characters: [poolCharacter, character, otherCharacter],
+    scripts: [scripted()],
+    now: time.now,
+    wakeTicketSecret: () => `secret-${++secretSeq}`,
+    ...options,
+  });
+  const stopService = harnessStops[harnessStops.length - 1];
+  const taskEvents: string[] = [];
+  harnessStops.push(
+    onWorldEvent((event) => {
+      if (event.type.startsWith('task.')) taskEvents.push(event.type);
+    })
+  );
+  return { ...h, time, stopService, taskEvents };
+}
+
+type PullAssignInput = Parameters<Harness['manager']['assignTask']>[0];
+let pullSeq = 0;
+
+/** 入队一条拉取式任务（夹具前置：入队必须成功）。 */
+function enqueuePull(h: PullHarness, patch: Partial<PullAssignInput> = {}): CharacterTask {
+  const task = h.manager.assignTask({
+    characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+    prompt: `# 拉取式任务 ${++pullSeq}\n\n正文`,
+    source: 'pull',
+    labels: { kind: 'code' },
+    ...patch,
+  });
+  if (!task) throw new Error('夹具前置不成立：入队被拒');
+  return task;
+}
+
+/** 一份写范围合同（验证命令固定一条）。 */
+function scope(allowedPaths: readonly string[]): TaskDeliveryContract {
+  return { allowedPaths, forbiddenPaths: [], verificationCommands: ['npm test'] };
+}
+
+function successOf(outcome: PullClaimOutcome): PullClaimSuccess {
+  if (!outcome.ok) throw new Error(`夹具前置不成立：认领失败 ${outcome.code} —— ${outcome.message}`);
+  return outcome;
+}
+
+beforeEach(() => {
+  pullSeq = 0;
+});
+
+describe('拉取式任务：泵不碰它（SAC A1）', () => {
+  test('入队发 task.enqueued（不是 task.queued）：落进待领池，占位角色守门能过也绝不 spawn、不进 FIFO', async () => {
+    const h = makePullHarness();
+
+    const task = enqueuePull(h);
+    await flush();
+
+    expect(task).toMatchObject({ status: 'queued', source: 'pull', characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID });
+    expect(h.taskEvents).toEqual(['task.enqueued']);
+    expect(h.calls).toHaveLength(0);
+    expect(h.service.queueLength(PULL_TASK_UNASSIGNED_CHARACTER_ID)).toBe(0);
+    expect(h.service.isBusy(PULL_TASK_UNASSIGNED_CHARACTER_ID)).toBe(false);
+    // 入队快照照常落库（审计可见）
+    expect(h.persisted.map((record) => [record.id, record.status, record.source])).toEqual([[task.id, 'queued', 'pull']]);
+  });
+
+  test('防御：pull 任务即便走 task.queued 事件进来，也只落快照、不进角色 FIFO', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h);
+
+    emitWorldEvent({ type: 'task.queued', task });
+    await flush();
+
+    expect(h.calls).toHaveLength(0);
+    expect(h.service.queueLength(PULL_TASK_UNASSIGNED_CHARACTER_ID)).toBe(0);
+    expect(h.persisted.map((record) => record.status)).toEqual(['queued', 'queued']);
+  });
+
+  test('requeueOnBoot 不把 pull 任务交给旧泵：只交还派单式的；pull 任务原样留在待领池', async () => {
+    const h = makePullHarness();
+    const pull = enqueuePull(h);
+    const pushed = h.manager.assignTask({ characterId: 'ch-2', prompt: '派单式' });
+    await flush();
+    h.calls.length = 0;
+    // 模拟开机时的库内状态：派单式那条也是 queued
+    h.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks!.map((task) => (task.id === pushed?.id ? { ...task, status: 'queued' } : task)),
+    }));
+
+    expect(h.service.requeueOnBoot()).toEqual({ requeuedTaskIds: [pushed?.id] });
+    await flush();
+
+    expect(h.calls).toHaveLength(1); // 只有派单式那条被泵走
+    expect(h.store.getState().tasks!.find((task) => task.id === pull.id)?.status).toBe('queued');
+  });
+});
+
+describe('拉取式认领：claim:false 只看候选', () => {
+  test('按（priority P0→P3，没给按 P2；createdAt）排；limit 截断；不认领', async () => {
+    const h = makePullHarness();
+    enqueuePull(h, { priority: 'P3' });
+    const mid = enqueuePull(h);
+    h.time.tick(1000);
+    const urgent = enqueuePull(h, { priority: 'P0' });
+    const another = enqueuePull(h);
+
+    const peek = successOf(await h.service.claimPullTask({ workerId: 'worker-a', claim: false, limit: 2 }));
+
+    expect(peek.receipt).toBeNull();
+    expect(peek.candidates).toEqual([
+      { task_id: urgent.id, title: '拉取式任务 3', kind: 'code', priority: 'P0', waitingMs: 0 },
+      { task_id: mid.id, title: '拉取式任务 2', kind: 'code', priority: 'P2', waitingMs: 1000 },
+    ]);
+    expect(peek.excluded).toEqual([]);
+    expect(h.store.getState().tasks!.map((task) => task.status)).toEqual(['queued', 'queued', 'queued', 'queued']);
+    expect(another.status).toBe('queued');
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(0);
+  });
+
+  test('带票：票面的任务排最前（次序照票面），其余按排名接在后面', async () => {
+    const h = makePullHarness();
+    const first = enqueuePull(h, { priority: 'P0' });
+    const second = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [second.id] });
+
+    const peek = successOf(await h.service.claimPullTask({ wakeTicket: ticket.secret, claim: false, limit: 3 }));
+
+    expect(peek.candidates.map((candidate) => candidate.task_id)).toEqual([second.id, first.id]);
+  });
+});
+
+describe('拉取式认领：claim:true 一步完成', () => {
+  test('不带票：queued → running，写认领记录；发一条 task.claimed；回执带 SPEC / epoch / 租约；认领不 spawn', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h, { priority: 'P1', spec: { text: '合同正文', version: 2 } });
+
+    const outcome = await h.service.claimPullTask({ workerId: 'worker-a' });
+
+    expect(outcome).toEqual({
+      ok: true,
+      receipt: {
+        task_id: task.id,
+        identity: 'driver-fallback',
+        worker_id: 'worker-a',
+        workspace: null,
+        spec: { text: '合同正文', version: 2 },
+        delivery: null,
+        verification_commands: [],
+        scope_token: null,
+        claim_epoch: 1,
+        lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+      },
+      candidates: [],
+      excluded: [],
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      id: task.id,
+      status: 'running',
+      pipeline: { stage: 'implementing', attempts: 1 },
+      claim: { workerId: 'worker-a', epoch: 1, claimedAt: h.time.at(), leaseUntil: h.time.at() + DEFAULT_CLAIM_LEASE_MS },
+    });
+    expect(h.store.getState().tasks![0]?.claim?.wakeTicketId).toBeUndefined();
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+    expect(h.calls).toHaveLength(0);
+    // 认领快照落库（没有严格口 ⇒ 尽力落一次）
+    expect(h.persisted.map((record) => [record.status, record.claim?.epoch])).toEqual([['queued', undefined], ['running', 1]]);
+  });
+
+  test('同一事件循环里 Promise.all 发 50 次 claim:true 认领同一任务 ⇒ 恰好 1 次成功，其余 no_claimable_task', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h);
+
+    const outcomes = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => h.service.claimPullTask({ workerId: `worker-${index}` }))
+    );
+
+    const winners = outcomes.filter((outcome): outcome is PullClaimOutcome & { ok: true } => outcome.ok);
+    expect(winners).toHaveLength(1);
+    const loserCount = outcomes.length - winners.length;
+    expect(outcomes.filter((outcome) => !outcome.ok)).toEqual(
+      Array.from({ length: loserCount }, () =>
+        expect.objectContaining({ ok: false, code: 'no_claimable_task', reason: 'no_candidates', next_candidate: null })
+      )
+    );
+    expect(loserCount).toBe(49);
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+    expect(h.store.getState().tasks).toHaveLength(1);
+    const winner = successOf(winners[0]).receipt;
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      id: task.id,
+      status: 'running',
+      claim: { workerId: winner?.worker_id, epoch: 1 },
+    });
+  });
+
+  test('同一张票并发认领 50 次 ⇒ 同一份结果、task.claimed 只发一条；之后拿这张票再来仍回同一结果', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+
+    const outcomes = await Promise.all(
+      Array.from({ length: 50 }, () => h.service.claimPullTask({ wakeTicket: ticket.secret }))
+    );
+
+    expect(new Set(outcomes).size).toBe(1);
+    expect(outcomes[0]).toMatchObject({
+      ok: true,
+      receipt: { task_id: task.id, identity: 'wake_ticket', worker_id: 'worker-a', claim_epoch: 1 },
+      candidates: [],
+      excluded: [],
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+    expect(h.store.getState().tasks![0].claim).toMatchObject({ workerId: 'worker-a', wakeTicketId: ticket.id, epoch: 1 });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toBe(outcomes[0]);
+  });
+
+  test('同一 worker 已有在办的拉取式任务 ⇒ 直接回那条（带不带票都一样）；别的任务不动、票不消费', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    const other = enqueuePull(h);
+    const first = await h.service.claimPullTask({ workerId: 'worker-a' });
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [other.id] });
+
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toBe(first);
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toBe(first);
+    expect(h.store.getState().tasks!.find((task) => task.id === other.id)?.status).toBe('queued');
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(1);
+
+    // 在办那条收尾后，这张票还能领票面上的任务 ⇒ 刚才没被消费
+    h.manager.failTask(held.id, 'worker 自己收尾');
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: other.id, identity: 'wake_ticket' },
+    });
+  });
+
+  test('票面首选 → 备选：首选领不了就领备选（同一张票）', async () => {
+    const h = makePullHarness();
+    // 首选挂一个依赖未满足的编组任务
+    h.setState({
+      missions: [
+        { id: 'mission-gate', title: '前置', phase: 'running', unitIds: [], createdAt: 1 },
+        {
+          id: 'mission-missing-dep',
+          title: '等前置',
+          phase: 'running',
+          unitIds: [],
+          createdAt: 2,
+          dependsOn: ['mission-gate'],
+        },
+      ],
+    });
+    const first = enqueuePull(h, { missionId: 'mission-missing-dep' });
+    const backup = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [first.id, backup.id] });
+
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: backup.id, identity: 'wake_ticket', worker_id: 'worker-a' },
+    });
+    expect(h.store.getState().tasks!.find((task) => task.id === first.id)?.status).toBe('queued');
+  });
+
+  test('票无效：不存在 / 已过期 / 与自报的 worker_id 不是同一个 worker ⇒ wake_ticket_invalid；既没票也没 worker_id ⇒ invalid_request', async () => {
+    const h = makePullHarness();
+    enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [], ttlMs: 5_000 });
+
+    expect(await h.service.claimPullTask({ wakeTicket: 'nonsense' })).toEqual({
+      ok: false,
+      code: 'wake_ticket_invalid',
+      message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+    });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret, workerId: 'worker-b' })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    h.time.tick(5_000);
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    expect(await h.service.claimPullTask({})).toMatchObject({ ok: false, code: 'invalid_request' });
+    expect(h.taskEvents).toEqual(['task.enqueued']); // 任务没被动
+  });
+
+  test('唤醒票：{ id, secret, expiresAt }，缺省 10 分钟，可覆写', () => {
+    const h = makePullHarness();
+
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: ['a', ' b'] });
+    const short = h.service.issueWakeTicket({ workerId: 'worker-b', taskHints: [], ttlMs: 1_000 });
+
+    expect(ticket).toEqual({ id: `wt_${h.time.at()}_1`, secret: 'secret-1', expiresAt: h.time.at() + DEFAULT_WAKE_TICKET_TTL_MS });
+    expect(short.expiresAt).toBe(h.time.at() + 1_000);
+  });
+});
+
+describe('拉取式认领：同步落库失败 ⇒ 回执失败、任务仍是 queued', () => {
+  test('严格口抛错 ⇒ persist_failed：没有认领记录、不发 task.claimed；票不消费，修好后同一张票能领', async () => {
+    let broken = true;
+    const strict: TaskPersistRecord[] = [];
+    const h = makePullHarness({
+      persistTaskStrict: (record) => {
+        strict.push(record);
+        if (broken) throw new Error('database is locked');
+      },
+    });
+    const task = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+
+    const failed = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(failed).toEqual({
+      ok: false,
+      code: 'persist_failed',
+      message: '认领落库失败，任务仍在队列里：database is locked',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'queued' });
+    expect(h.store.getState().tasks![0]?.claim).toBeUndefined();
+    expect(h.taskEvents).toEqual(['task.enqueued']);
+    // 严格口被叫了一次，看到的是认领后的快照；尽力口没被叫
+    expect(strict.map((record) => [record.status, record.claim?.epoch])).toEqual([['running', 1]]);
+    expect(h.persisted.map((record) => record.status)).toEqual(['queued']);
+
+    broken = false;
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: task.id, identity: 'wake_ticket', claim_epoch: 1 }, // 没落上的那次不计数
+    });
+    expect(strict).toHaveLength(2);
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+  });
+});
+
+describe('拉取式认领：候选过滤（依赖 / 写范围互斥 / 软预留）', () => {
+  test('依赖未满足：挂的编组任务有未完成的前置 ⇒ 不进候选（dependency_unmet）；前置完成后可领', async () => {
+    const h = makePullHarness();
+    const locked = enqueuePull(h, { missionId: 'mission-locked' });
+    h.setState({
+      missions: [
+        { id: 'mission-gate', title: '前置', phase: 'running', unitIds: [], createdAt: 1 },
+        { id: 'mission-locked', title: '等前置', phase: 'running', unitIds: [], createdAt: 2, dependsOn: ['mission-gate'] },
+      ],
+    });
+
+    expect(await h.service.claimPullTask({ workerId: 'worker-a', claim: false })).toEqual({
+      ok: true,
+      receipt: null,
+      candidates: [],
+      excluded: [{ taskId: locked.id, reason: 'dependency_unmet' }],
+    });
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({
+      ok: false,
+      code: 'no_claimable_task',
+      reason: 'all_excluded',
+      excluded: [{ taskId: locked.id, reason: 'dependency_unmet' }],
+      next_candidate: null,
+    });
+    // 票面的任务正是它 ⇒ task_not_claimable（没被人拿走），没有别的候选
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [locked.id] });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toEqual({
+      ok: false,
+      code: 'task_not_claimable',
+      message: '票面上的任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 已不在排队）',
+      tasks: [{ task_id: locked.id, reason: 'dependency_unmet' }],
+      next_candidate: null,
+    });
+
+    h.setState({
+      missions: [
+        { id: 'mission-gate', title: '前置', phase: 'done', unitIds: [], createdAt: 1 },
+        { id: 'mission-locked', title: '等前置', phase: 'running', unitIds: [], createdAt: 2, dependsOn: ['mission-gate'] },
+      ],
+    });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: locked.id, identity: 'wake_ticket' },
+    });
+  });
+
+  test('写范围前缀重叠：与任何在办任务的 allowedPaths 重叠 ⇒ 不进候选（scope_conflict）；不重叠的照常可领', async () => {
+    const h = makePullHarness({
+      workspaceLifecycle: makeFakeWorkspaceLifecycle(),
+      cwdProvider: () => '/repo',
+    });
+    const first = enqueuePull(h, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app/services']) } });
+    const overlap = enqueuePull(h, {
+      workspace: { baseRef: 'origin/master', delivery: scope(['src/app/services/task-service.ts']) },
+    });
+    const disjoint = enqueuePull(h, { workspace: { baseRef: 'origin/master', delivery: scope(['docs/']) } });
+
+    expect(await h.service.claimPullTask({ workerId: 'worker-b', claim: false, limit: 3 })).toMatchObject({
+      ok: true,
+      candidates: [{ task_id: first.id }, { task_id: overlap.id }, { task_id: disjoint.id }],
+      excluded: [],
+    });
+    await h.service.claimPullTask({ workerId: 'worker-a' });
+
+    expect(await h.service.claimPullTask({ workerId: 'worker-b', claim: false })).toEqual({
+      ok: true,
+      receipt: null,
+      candidates: [expect.objectContaining({ task_id: disjoint.id })],
+      excluded: [{ taskId: overlap.id, reason: 'scope_conflict' }],
+    });
+    // 互斥的那条硬拦：直接认领也是 no_claimable_task（全被互斥）
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-b', taskHints: [overlap.id] });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'task_not_claimable',
+      tasks: [{ task_id: overlap.id, reason: 'scope_conflict' }],
+      next_candidate: expect.objectContaining({ task_id: disjoint.id }),
+    });
+  });
+
+  test('软预留：票面首选 90 秒内别的 worker 领不了（held_for_other），持票人不受限；到点失效', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [held.id] });
+
+    expect(await h.service.claimPullTask({ workerId: 'worker-b', claim: false })).toEqual({
+      ok: true,
+      receipt: null,
+      candidates: [],
+      excluded: [{ taskId: held.id, reason: 'held_for_other' }],
+    });
+    expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({
+      ok: false,
+      code: 'no_claimable_task',
+      reason: 'all_excluded',
+    });
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret, claim: false })).toMatchObject({
+      ok: true,
+      candidates: [{ task_id: held.id }],
+      excluded: [],
+    });
+
+    h.time.tick(WAKE_TICKET_HOLD_MS - 1);
+    expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({ ok: false, code: 'no_claimable_task' });
+    h.time.tick(1);
+    expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({
+      ok: true,
+      receipt: { task_id: held.id, worker_id: 'worker-b', identity: 'driver-fallback' },
+    });
+  });
+});
+
+describe('拉取式认领：被抢走与下一条候选（DESIGN §9.5）', () => {
+  test('票面的任务已被别的 worker 领走 ⇒ claim_conflict + 票面任务去向 + 下一条候选；票不消费', async () => {
+    const h = makePullHarness();
+    const stolen = enqueuePull(h);
+    const next = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [stolen.id] });
+    // 软预留到点，别的 worker 把首选领走
+    h.time.tick(WAKE_TICKET_HOLD_MS);
+    await h.service.claimPullTask({ workerId: 'worker-b' });
+
+    const conflict = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(conflict).toEqual({
+      ok: false,
+      code: 'claim_conflict',
+      message: '票面上的任务已被别的 worker 领走或占住',
+      tasks: [{ task_id: stolen.id, reason: 'claimed_by_other' }],
+      next_candidate: { task_id: next.id, title: '拉取式任务 2', kind: 'code', priority: 'P2', waitingMs: WAKE_TICKET_HOLD_MS },
+    });
+    // 「下一条候选」要 worker 显式再认领（不带票、自报 worker_id）
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({
+      ok: true,
+      receipt: { task_id: next.id, identity: 'driver-fallback', worker_id: 'worker-a' },
+    });
+    expect(h.store.getState().tasks!.find((task) => task.id === stolen.id)?.claim?.workerId).toBe('worker-b');
+  });
+
+  test('票面的任务被别人的票占住（软预留）⇒ 同样是 claim_conflict（占住）', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [held.id] });
+    const rival = h.service.issueWakeTicket({ workerId: 'worker-b', taskHints: [held.id] });
+
+    expect(await h.service.claimPullTask({ wakeTicket: rival.secret })).toEqual({
+      ok: false,
+      code: 'claim_conflict',
+      message: '票面上的任务已被别的 worker 领走或占住',
+      tasks: [{ task_id: held.id, reason: 'held_for_other' }],
+      next_candidate: null,
+    });
+    // 先签发的那张票说了算
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: held.id, worker_id: 'worker-a' },
+    });
+  });
+});
+
+describe('拉取式认领：工作区', () => {
+  test('落库与认领在先、备 worktree 在后（提交之后唯一的 await）；回执带工作区与验证命令', async () => {
+    const fake = makeFakeWorkspaceLifecycle();
+    const order: string[] = [];
+    const h = makePullHarness({
+      workspaceLifecycle: {
+        prepare: (input) => {
+          order.push('prepare');
+          return fake.prepare(input);
+        },
+      },
+      cwdProvider: () => '/repo',
+      persistTaskStrict: (record) => {
+        order.push(`persist:${record.status}`);
+      },
+    });
+    const delivery = {
+      allowedPaths: ['src/app'],
+      forbiddenPaths: ['src/app/secret'],
+      verificationCommands: ['npm run typecheck', 'npm test -- src/app'],
+    };
+    const task = enqueuePull(h, { workspace: { baseRef: 'origin/master', delivery } });
+
+    const pending = h.service.claimPullTask({ workerId: 'worker-a' });
+
+    // 同步段结束的这一刻：已落库、状态已是 running；worktree 刚开始备（还没备好）
+    expect(order).toEqual(['persist:running', 'prepare']);
+    expect(h.store.getState().tasks![0].status).toBe('running');
+
+    expect(await pending).toMatchObject({
+      ok: true,
+      receipt: {
+        task_id: task.id,
+        identity: 'driver-fallback',
+        workspace: { path: '/tmp/fake-worktree', branch: 'stratix/fake-task', baseCommit: 'base-commit-1' },
+        spec: { text: task.prompt, version: 1 },
+        delivery,
+        verification_commands: ['npm run typecheck', 'npm test -- src/app'],
+        scope_token: null,
+        claim_epoch: 1,
+      },
+    });
+    expect(fake.prepared).toEqual([{ taskId: task.id, sourceCwd: '/repo', workspace: { baseRef: 'origin/master', delivery } }]);
+  });
+
+  test('执行环缺件（没有 worktree 托管器 / 没有项目根）：声明了工作区的任务不认领，如实回 workspace_unavailable', async () => {
+    const noLifecycle = makePullHarness();
+    const task = enqueuePull(noLifecycle, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app']) } });
+
+    expect(await noLifecycle.service.claimPullTask({ workerId: 'worker-a' })).toEqual({
+      ok: false,
+      code: 'workspace_unavailable',
+      message: '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器',
+      next_candidate: null,
+    });
+    expect(noLifecycle.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'queued' });
+    expect(noLifecycle.taskEvents).toEqual(['task.enqueued']);
+
+    const noCwd = makePullHarness({ workspaceLifecycle: makeFakeWorkspaceLifecycle() });
+    enqueuePull(noCwd, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app']) } });
+    expect(await noCwd.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({ ok: false, code: 'workspace_unavailable' });
+    expect(noCwd.store.getState().tasks![0].status).toBe('queued');
+  });
+
+  test('worktree 备不出来：认领已落地 ⇒ 任务如实 failed、回执 workspace_unavailable；票不退（一票至多一次认领）', async () => {
+    const h = makePullHarness({
+      workspaceLifecycle: {
+        prepare: async () => {
+          throw new Error('git worktree add 失败');
+        },
+      },
+      cwdProvider: () => '/repo',
+    });
+    const task = enqueuePull(h, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app']) } });
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+    const exp: WorldEvent[] = [];
+    harnessStops.push(
+      onWorldEvent((event) => {
+        if (event.type === 'exp.gained') exp.push(event);
+      })
+    );
+
+    const outcome = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(outcome).toEqual({
+      ok: false,
+      code: 'workspace_unavailable',
+      message: '隔离工作区创建失败：git worktree add 失败',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      id: task.id,
+      status: 'failed',
+      output: '隔离工作区创建失败：git worktree add 失败',
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed', 'task.failed']);
+    expect(h.persisted.map((record) => record.status)).toEqual(['queued', 'running', 'failed']);
+    // 终态副作用本切片不接：不回流、不发 exp
+    expect(h.settled).toEqual([]);
+    expect(exp).toEqual([]);
+    // 同一张票再来 ⇒ 回的是那一次的结果（票已换成这条任务）
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toBe(outcome);
+  });
+});
+
+describe('拉取式租约：心跳与过期', () => {
+  test('心跳续租：leaseUntil = now + 缺省 15 分钟，epoch 不变；续租快照落库', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h);
+    await h.service.claimPullTask({ workerId: 'worker-a' });
+    h.time.tick(10 * 60_000);
+
+    expect(h.service.heartbeatPullTask(task.id)).toEqual({
+      ok: true,
+      task_id: task.id,
+      claim_epoch: 1,
+      lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+    });
+    expect(h.store.getState().tasks![0].claim).toMatchObject({
+      epoch: 1,
+      claimedAt: h.time.at() - 10 * 60_000,
+      leaseUntil: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+    });
+    expect(h.persisted.at(-1)).toMatchObject({
+      id: task.id,
+      status: 'running',
+      claim: { epoch: 1, leaseUntil: h.time.at() + DEFAULT_CLAIM_LEASE_MS },
+    });
+    // 没到点的租约，心跳前顺带扫一遍也不标过期
+    expect(h.store.getState().tasks![0].claim?.expiredAt).toBeUndefined();
+  });
+
+  test('租约到期只做「标过期并递增 epoch」：相位仍是 running、不重排；过期后心跳被拒；同一 worker 可以领别的', async () => {
+    const h = makePullHarness();
+    const expiring = enqueuePull(h);
+    const other = enqueuePull(h);
+    const claimedAt = h.time.at();
+    await h.service.claimPullTask({ workerId: 'worker-a', leaseMs: 60_000 });
+    h.time.tick(60_000);
+
+    expect(h.service.heartbeatPullTask(expiring.id)).toEqual({
+      ok: false,
+      code: 'not-claimable',
+      message: `任务 ${expiring.id} 不在认领持有中（当前相位 running，租约已过期），无法续租`,
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      id: expiring.id,
+      status: 'running',
+      endedAt: null,
+      claim: { workerId: 'worker-a', epoch: 2, claimedAt, expiredAt: h.time.at() },
+      pipeline: { stage: 'lease_expired', attempts: 1 },
+    });
+    expect(h.persisted.at(-1)).toMatchObject({
+      id: expiring.id,
+      status: 'running',
+      claim: { epoch: 2, expiredAt: h.time.at() },
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.enqueued', 'task.claimed']); // 过期没有新的生命周期事件
+
+    // 已过期的那条不再算这个 worker 的在办 ⇒ 能领别的；过期的那条不会被二次认领（A1：过期不回队列）
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({
+      ok: true,
+      receipt: { task_id: other.id, claim_epoch: 1 },
+    });
+    expect(h.store.getState().tasks!.find((task) => task.id === expiring.id)?.status).toBe('running');
+  });
+
+  test('心跳只认认领持有中的任务：不存在 / 排队中 / 派单式 ⇒ 拒', async () => {
+    const h = makePullHarness();
+    const queued = enqueuePull(h);
+    const pushed = h.manager.assignTask({ characterId: 'ch-2', prompt: '派单式' });
+    await flush();
+
+    expect(h.service.heartbeatPullTask('task_missing')).toEqual({ ok: false, code: 'not-found', message: '任务 task_missing 不存在' });
+    expect(h.service.heartbeatPullTask(queued.id)).toMatchObject({ ok: false, code: 'not-claimable', message: expect.stringContaining('当前相位 queued') });
+    if (pushed) expect(h.service.heartbeatPullTask(pushed.id)).toMatchObject({ ok: false, code: 'not-claimable' });
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(0);
+  });
+
+  test('巡检器：start() 起定时器（不吊住进程），每分钟扫一趟到期的租约；stop() 清掉', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const h = makePullHarness();
+      enqueuePull(h);
+      await h.service.claimPullTask({ workerId: 'worker-a', leaseMs: 60_000 });
+      expect(jest.getTimerCount()).toBe(1);
+
+      h.time.tick(60_000);
+      jest.advanceTimersByTime(PULL_LEASE_SWEEP_INTERVAL_MS - 1);
+      expect(h.store.getState().tasks![0].claim?.expiredAt).toBeUndefined();
+      jest.advanceTimersByTime(1);
+      expect(h.store.getState().tasks![0].claim).toMatchObject({ epoch: 2, expiredAt: h.time.at() });
+
+      h.stopService();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

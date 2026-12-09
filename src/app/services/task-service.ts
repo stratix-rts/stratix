@@ -164,6 +164,20 @@
  * （任务结果只收 message 文本，与 output 拼接同一口径）。转发在 startTask 之后开始 ——
  * 总线同步广播保证了订阅方先见到 running 再见到 chunk，面板的开工对账（清空重开）不会丢流。
  *
+ * ============ 拉取式任务：认领 / 软预留 / 租约（@since SAC A1）============
+ * 拉取式任务（source = pull）**不进角色 FIFO**：副驾只入队（task.enqueued），worker 一步认领
+ *   （claimPullTask）。裁决本身在两个纯模块里（core/task/claim.ts、wake-ticket.ts），本服务只做四件事：
+ *   ① 泵跳过：task.queued / enqueue / pump / requeueOnBoot 四处都不把 pull 任务交给旧泵；
+ *   ② 认领入口：校验票 → 重读任务 → 重算候选与互斥 → 写 claim → **同步落库** → 才回执。
+ *      读-判-写在**一个同步段**里完成（进门到 manager.claimTask 提交之间没有任何 await）；
+ *      唯一的 await（worktree 托管器 prepare）在提交之后、只有赢家走；
+ *   ③ 心跳与租约：heartbeatPullTask 续租；到期只做「标过期并递增 epoch」（扫租约器每分钟一趟，
+ *      每次认领 / 心跳也顺带扫一遍）；
+ *   ④ 唤醒票台：issueWakeTicket（泵在后续切片调用；本切片只提供函数与内存表，落盘后置 ——
+ *      进程重启票台清空，在途票作废）。
+ * pull 任务的终态副作用（回流 / exp / mission 回报 / 会话记账）本切片**不接** —— 显式
+ *   complete / fail 归后续切片；这里只落快照、清认领簿记。
+ *
  * @since v3.16（task_037）；v3.18（task_039）追加终态副作用；v3.22（task_046）追加流转发端口；
  *   v3.23（task_047）追加取消的队列纪律（事件剔除 + 出队防御）；v3.24（task_048）追加成果物解析落列；
  *   v3.25（task_049）追加任务审批门（plan-first 挂起 / 批准续发 / 驳回落位）；
@@ -174,12 +188,28 @@
  *   v3.43（task_093 / v3.2a S3）追加会话域接线（task_run / mission_run：LITE 建 + 收尾两事件）。
  *   v3.3（task_170 / §8 M0-06）追加项目契约块注入点（`<stratix-project>`，首发注 / 续发不注）。
  *   mission_1796770596115_10（steer S1）所有任务都记下 worker 会话 id 并随快照落库（session_id 列）。
+ *   SAC A1 追加拉取式任务：认领入口 claimPullTask / 心跳 heartbeatPullTask / 唤醒票 issueWakeTicket，
+ *   泵跳过 pull 任务（见上方「拉取式任务」一节）。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
+import { filterInstanceScope } from '../../core/project/entity-scope';
 import type { SessionManager, SessionTitleService } from '../../core/session';
-import type { TaskManager } from '../../core/task';
+import {
+  createWakeTicketTable,
+  isInFlightTask,
+  isPullTask,
+  pullCandidateContextOf,
+  pullCandidateExclusion,
+  pullTaskTitle,
+  selectPullCandidates,
+  type IssuedWakeTicket,
+  type PullCandidateExcluded,
+  type PullCandidateExclusion,
+  type TaskManager,
+  type WakeTicketRecord,
+} from '../../core/task';
 import type {
   AgentKind,
   BuiltinAgentKind,
@@ -190,6 +220,7 @@ import type {
   Notice,
   ProjectInstanceId,
   TaskClaim,
+  TaskDeliveryContract,
   TaskDifficulty,
   TaskFamily,
   TaskLabels,
@@ -204,6 +235,8 @@ import type {
 } from '../../core/types';
 import {
   AGENT_KINDS,
+  DEFAULT_CLAIM_LEASE_MS,
+  DEFAULT_MISSION_PRIORITY,
   DEFAULT_TASK_TIMEOUT_MS,
   isBindableAgentKind,
   isCustomAgentKind,
@@ -1546,9 +1579,11 @@ export interface TaskServiceDeps {
    * 世界快照读取口（组合根传 worldStore.getState；单测传夹具）。
    * @since v3.23（task_047）类型面增 tasks：出队防御要查任务当前相位（仅 queued 才执行）。
    * @since v3.30（task_054）类型面增 units：离线守门要查在线位（guardTaskCharacter）。
-   * 组合根与测试注入的都是完整 getState，零改动兼容。
+   * @since SAC A1 类型面增 missions / activeInstanceId（可选）：认领的候选与互斥按副本口径算，
+   *   依赖过滤要读编组任务名册。组合根与测试注入的都是完整 getState，零改动兼容。
    */
-  readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'>;
+  readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'> &
+    Partial<Pick<WorldState, 'missions' | 'activeInstanceId'>>;
   /** Atlas 全局派单的持久化名册只读口；缺省保持原守门行为。 */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** transport 工厂（生产：复用 chat-transport-bridge 的 IPC 工厂；单测：打桩）。 */
@@ -1718,6 +1753,17 @@ export interface TaskServiceDeps {
    * 生产（service 进程）由组合根接 Node 实现（见 task-execution.ts）。
    */
   readonly continuationStore?: TaskContinuationStore;
+  /**
+   * **同步落库口**（可选，SAC A1）：拉取式任务认领提交前调用，**失败必须抛错** —— 与 `persistTask`
+   * 的 fire-and-forget 语义相反（认领的回执以「磁盘上已是 running」为前提，DESIGN §9.2）。
+   * 给了 ⇒ 落库成功才提交认领、才回执；抛错 ⇒ 认领不提交（任务仍是 queued）。
+   * 没给 ⇒ 退回 `persistTask` 尽力落一次（可选端口范式：渲染侧 / 单测不接 ⇒ 只是少了这条保证）。
+   */
+  readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
+  /** 拉取式簿记的时钟（SAC A1；缺省 Date.now）：唤醒票有效期、软预留、候选等待时长都读它。单测注入可控时钟。 */
+  readonly now?: () => number;
+  /** 唤醒票 secret 的随机源（SAC A1；缺省 Web Crypto）。单测注入确定性来源。 */
+  readonly wakeTicketSecret?: () => string;
 }
 
 /**
@@ -1827,6 +1873,126 @@ export type TaskStopOutcome =
       readonly message: string;
     };
 
+// ---- 拉取式任务：认领 / 心跳 / 唤醒票（SAC A1）----
+
+/** 认领凭据的来源：票（泵签发，worker 身份来自票）或 driver 兜底（没有票时自报 worker_id）。 */
+export type PullClaimIdentity = 'wake_ticket' | 'driver-fallback';
+
+/**
+ * 认领回执（MCP `stratix_task_claim` 的 data 原样透出 —— 字段名即线上的名字，不转驼峰）。
+ * 同一张票重放 / 同一 worker 已有在办时回的是同一份。
+ */
+export interface PullClaimReceipt {
+  readonly task_id: string;
+  readonly identity: PullClaimIdentity;
+  readonly worker_id: string;
+  /** 隔离工作区（worktree 绝对路径 / 分支 / 基点提交）；任务没声明工作区合同时为 null。 */
+  readonly workspace: {
+    readonly path: string;
+    readonly branch: string;
+    readonly baseCommit: string;
+  } | null;
+  readonly spec: TaskSpec;
+  readonly delivery: TaskDeliveryContract | null;
+  readonly verification_commands: readonly string[];
+  /** 作用域令牌由另一切片（issueTaskClaimCredential）接；本切片恒为 null。 */
+  readonly scope_token: null;
+  readonly claim_epoch: number;
+  /** 租约到期时刻（ms 时间戳，core 任务域的时钟）；到期前要心跳续租，否则被标过期并递增 epoch。 */
+  readonly lease_until: number;
+}
+
+/** `claim:false` 回的候选（只读视图，不带 SPEC 全文）。 */
+export interface PullClaimCandidateView {
+  readonly task_id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly priority: MissionPriority;
+  /** 在队列里等了多久（ms）。 */
+  readonly waitingMs: number;
+}
+
+/** 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。 */
+export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable';
+
+export type PullClaimFailureCode =
+  /** 票未知 / 已过期 / 已回收，或与同时给出的 worker_id 不是同一个 worker。 */
+  | 'wake_ticket_invalid'
+  /** 票面的任务已被别的 worker 领走或占住（DESIGN §9.5「输了不白跑」）。 */
+  | 'claim_conflict'
+  /** 票面的任务都领不了，且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队）。 */
+  | 'task_not_claimable'
+  /** 没有可领的（不带票、或票面没有任务提示时的回答）：无候选 / 全被互斥。 */
+  | 'no_claimable_task'
+  /** 认领没提交：执行环没有项目根或 worktree 托管器（任务原样留在队列里）。 */
+  | 'workspace_unavailable'
+  /** 同步落库抛错 —— 认领没提交，任务仍是 queued。 */
+  | 'persist_failed'
+  /** 既没有票也没有 worker_id（入口层本该先拦；这里兜底）。 */
+  | 'invalid_request';
+
+/**
+ * `stratix_task_claim` 一次调用的成功面：认领成功 = 回执；`claim:false`（只看候选）= 回执为 null、带候选。
+ * 幂等：同一张票重复认领、或同一 worker 已有在办任务时，回的**就是那一次的结果**（内容逐字相同）——
+ *   调用方不必（也没法）区分「刚领到」与「重放」：拿到的回执都能直接开工。
+ */
+export interface PullClaimSuccess {
+  /** 认领成功 = 回执；`claim:false`（只看候选）= null。 */
+  readonly receipt: PullClaimReceipt | null;
+  /** `claim:false` 的候选（最多 limit 条）；认领成功时为空数组。 */
+  readonly candidates: readonly PullClaimCandidateView[];
+  /** 被排除的排队任务及原因（候选视图的旁注）。 */
+  readonly excluded: readonly PullCandidateExcluded[];
+}
+
+/** `stratix_task_claim` 一次调用的结果（失败面装进 code，不抛）。 */
+export type PullClaimOutcome =
+  | ({ readonly ok: true } & PullClaimSuccess)
+  | {
+      readonly ok: false;
+      readonly code: PullClaimFailureCode;
+      readonly message: string;
+      /** `no_claimable_task` 的原因：队列里没有排队的拉取式任务 / 有但全被排除（互斥 / 软预留 / 依赖）。 */
+      readonly reason?: 'no_candidates' | 'all_excluded';
+      /** 被排除的排队任务及原因。 */
+      readonly excluded?: readonly PullCandidateExcluded[];
+      /** 票面任务的逐条去向（`claim_conflict` / `task_not_claimable` 时带）。 */
+      readonly tasks?: readonly { readonly task_id: string; readonly reason: PullHintDisposition }[];
+      /** 「输了不白跑」：此刻对这名 worker 最合适的下一条候选（没有 = null）。 */
+      readonly next_candidate?: PullClaimCandidateView | null;
+    };
+
+export interface PullClaimRequest {
+  /** 唤醒票的 secret（泵签发时只回给 worker 的那一份）。 */
+  readonly wakeTicket?: string;
+  /** 没有票时的身份（入口层鉴权退回 driver 授权）；带了票时必须与票是同一个 worker。 */
+  readonly workerId?: string;
+  /** false = 只看候选，不认领（缺省 true）。 */
+  readonly claim?: boolean;
+  /** `claim:false` 最多回几条候选（1–3，缺省 1）。 */
+  readonly limit?: number;
+  /** 租约时长（缺省 DEFAULT_CLAIM_LEASE_MS = 15 分钟）。 */
+  readonly leaseMs?: number;
+}
+
+/** 心跳（续租）的结果。 */
+export type PullHeartbeatOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly claim_epoch: number;
+      readonly lease_until: number;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；not-claimable：不是认领持有中的拉取式任务（不是 pull / 不在 running / 没有认领记录 / 租约已过期）。 */
+      readonly code: 'not-found' | 'not-claimable';
+      readonly message: string;
+    };
+
+/** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
+export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
+
 /** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
 export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
 
@@ -1864,6 +2030,7 @@ export interface TaskService {
    * 口径（先看，再问：只交还，不放宽状态机）：
    *   - 只取 `status === 'queued'`；跳过幂等键以 TEAM_PLAN_EVALUATION_TASK_PREFIX 起头的评估任务
    *     （与总线 `case 'task.queued'` 同一例外 —— 评估是另一条车道）；
+   *     也跳过拉取式任务（SAC A1：`source = pull` 的「queued」是在池里等认领，不归旧泵）；
    *   - 按 createdAt 升序、同刻按 id 字典序；逐条走**既有** enqueue（不另写一套入队）；
    *   - **幂等**：该角色内存队列里已有同一 id 的不再入 ⇒ 重复调用返回空数组、不重复执行；
    *   - `tasks` 缺省（老快照 / 裁剪态）⇒ 空数组；
@@ -1929,6 +2096,38 @@ export interface TaskService {
    *   - **没有通道 = `[]`**：没建过的通道不编（宁可空着，也不假装有一条通的）。
    */
   rateLimitSnapshot(): TaskRateLimitSnapshot;
+
+  /**
+   * **拉取式任务的认领入口**（SAC A1，DESIGN §9.2）—— `stratix_task_claim` 的权威实现。
+   *
+   * `claim:true` 一步完成：校验票 → 重读任务 → 重算候选与互斥 → 写 claim → 同步落库 → 才回执。
+   * 进门到 `manager.claimTask` 提交之间**没有任何 await**（单写者，赢家由引擎裁定）；提交之后
+   * 只有赢家会 await worktree 托管器的 prepare。
+   *
+   * 身份：带票 ⇒ worker 身份来自票（回执 identity = wake_ticket）；没有票 ⇒ 用 `workerId`
+   * （回执 identity = driver-fallback；鉴权在入口层退回 driver 授权，本服务不重复判）。
+   *
+   * 幂等：同一张票重复认领回同一结果（回执按票缓存到票过期）；同一 worker 已有在办的拉取式任务
+   * 时直接回那条（票不消费）。认领失败（冲突 / 无可领 / 落库失败）不消费票。
+   *
+   * 失败面装进 `code`，不抛。
+   */
+  claimPullTask(request: PullClaimRequest): Promise<PullClaimOutcome>;
+  /**
+   * 心跳续租（SAC A1）—— `stratix_task_heartbeat` 的权威实现。只认「认领持有中」的拉取式任务
+   * （running 且认领记录未过期）；续租后的快照落库是 fire-and-forget（重启后 running 行本来就按
+   * 孤儿对账落 failed，租约不需要同步落盘）。
+   */
+  heartbeatPullTask(taskId: string, leaseMs?: number): PullHeartbeatOutcome;
+  /**
+   * 签发一张唤醒票（SAC A1；泵在后续切片调用）。纯内存票台：进程重启即清空，在途票作废。
+   * 票面第一条任务提示是首选 —— 签发起 90 秒内别的 worker 不能领它（软预留）。
+   */
+  issueWakeTicket(input: {
+    readonly workerId: string;
+    readonly taskHints: readonly string[];
+    readonly ttlMs?: number;
+  }): IssuedWakeTicket;
 }
 
 export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
@@ -2295,6 +2494,424 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const tasks = deps.getState().tasks;
     if (!tasks) return null;
     return tasks.find((task) => task.id === taskId) ?? null;
+  };
+
+  // ==========================================================================
+  // 拉取式任务：认领 / 软预留 / 租约（SAC A1）
+  // ==========================================================================
+
+  /** 拉取式簿记的时钟（票的有效期 / 软预留 / 候选等待时长读它）。租约的到期与否由任务域自己的时钟裁决，两套不换算。 */
+  const pullNow = deps.now ?? ((): number => Date.now());
+  /** 唤醒票台：每个服务实例一张，纯内存 —— 进程重启即清空（落盘后置，见文件头）。 */
+  const wakeTickets = createWakeTicketTable({
+    now: pullNow,
+    ...(deps.wakeTicketSecret ? { createSecret: deps.wakeTicketSecret } : {}),
+  });
+  /** taskId → 这条拉取式任务的 worktree 租约（后续切片的 complete / fail 收尾用；任务离开 running 即清）。 */
+  const pullWorkspaces = new Map<string, TaskWorkspaceLease>();
+  /** taskId → 认领的在途结果（同一 worker 再来时回同一份）；任务离开 running 即清。 */
+  const pullClaimOutcomes = new Map<string, Promise<PullClaimOutcome>>();
+  /** 票 id → 那一次认领的结果（幂等键 = 票 id）；票过期即清。 */
+  const pullTicketOutcomes = new Map<string, {
+    readonly expiresAt: number;
+    readonly outcome: Promise<PullClaimOutcome>;
+  }>();
+  let leaseSweeper: ReturnType<typeof setInterval> | null = null;
+
+  /** 清掉一条拉取式任务的认领簿记（任务离开 running：终态 / 租约过期）。按票缓存的结果不动 —— 重放仍回同一份。 */
+  const releasePullBookkeeping = (taskId: string): void => {
+    pullClaimOutcomes.delete(taskId);
+    pullWorkspaces.delete(taskId);
+  };
+
+  const prunePullTicketOutcomes = (): void => {
+    const at = pullNow();
+    for (const [ticketId, entry] of pullTicketOutcomes) {
+      if (entry.expiresAt <= at) pullTicketOutcomes.delete(ticketId);
+    }
+  };
+
+  /** 当前副本里的任务（候选 / 在办 / 互斥都是每副本的）。 */
+  const pullScopedTasks = (state: {
+    readonly tasks?: readonly CharacterTask[];
+    readonly activeInstanceId?: string | null;
+  }): readonly CharacterTask[] =>
+    filterInstanceScope(state.tasks ?? [], state.activeInstanceId);
+
+  /** 这个 worker 认领持有中的拉取式任务（规则上至多一条；真有多条时取最近认领的那条）。 */
+  const inFlightPullTaskOf = (workerId: string, state: Parameters<typeof pullScopedTasks>[0]): CharacterTask | null => {
+    let found: CharacterTask | null = null;
+    for (const task of pullScopedTasks(state)) {
+      const claim = task.claim;
+      if (!isPullTask(task) || !isInFlightTask(task) || !claim) continue;
+      if (claim.workerId !== workerId || claim.expiredAt !== undefined) continue;
+      if (!found || claim.claimedAt > (found.claim?.claimedAt ?? claim.claimedAt)) found = task;
+    }
+    return found;
+  };
+
+  const pullCandidateView = (task: CharacterTask, now: number): PullClaimCandidateView => ({
+    task_id: task.id,
+    title: pullTaskTitle(task),
+    kind: task.labels?.kind ?? '',
+    priority: task.priority ?? DEFAULT_MISSION_PRIORITY,
+    waitingMs: Math.max(0, now - task.createdAt),
+  });
+
+  /** 认领持有中的任务 → 回执。租约不在内存里（不是本进程认领的）⇒ 工作区信息如实给 null，不编。 */
+  const pullReceiptOf = (task: CharacterTask, lease: TaskWorkspaceLease | null): PullClaimReceipt => {
+    const claim = task.claim;
+    const delivery = task.workspace?.delivery ?? null;
+    return {
+      task_id: task.id,
+      identity: claim?.wakeTicketId !== undefined ? 'wake_ticket' : 'driver-fallback',
+      worker_id: claim?.workerId ?? '',
+      workspace: lease
+        ? { path: lease.cwd, branch: lease.branch, baseCommit: lease.baseCommit }
+        : null,
+      spec: task.spec ?? { text: task.prompt, version: 1 },
+      delivery,
+      verification_commands: delivery?.verificationCommands ?? [],
+      scope_token: null,
+      claim_epoch: claim?.epoch ?? 0,
+      lease_until: claim?.leaseUntil ?? 0,
+    };
+  };
+
+  /** 不带票（或票面没有任务提示）时「没有可领」的回答：无候选 / 全被排除，附逐条原因。 */
+  const pullNothingClaimable = (
+    selection: ReturnType<typeof selectPullCandidates>,
+  ): PullClaimOutcome => ({
+    ok: false,
+    code: 'no_claimable_task',
+    message: selection.excluded.length === 0
+      ? '当前没有排队的拉取式任务'
+      : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
+    reason: selection.excluded.length === 0 ? 'no_candidates' : 'all_excluded',
+    excluded: selection.excluded,
+    next_candidate: null,
+  });
+
+  /**
+   * 票面的任务一条都领不了时的回答（DESIGN §9.5「输了不白跑」）：
+   *   - 有任务被别的 worker **领走或占住** ⇒ `claim_conflict`；
+   *   - 否则（依赖未满足 / 写范围互斥 / 已不在排队）⇒ `task_not_claimable`；
+   *   两种都附票面任务的逐条去向，以及此刻对这名 worker 最合适的下一条候选（票面之外的）。
+   */
+  const pullHintsUnclaimable = (
+    hints: readonly string[],
+    selection: ReturnType<typeof selectPullCandidates>,
+    state: Parameters<typeof pullScopedTasks>[0],
+    now: number,
+  ): PullClaimOutcome => {
+    const excludedBy = new Map(selection.excluded.map((entry) => [entry.taskId, entry.reason]));
+    const tasks = hints.map((hint) => {
+      const task = pullScopedTasks(state).find((item) => item.id === hint);
+      let reason: PullHintDisposition;
+      if (!task || task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled') {
+        reason = 'unavailable';
+      } else if (task.status !== 'queued') {
+        // running / awaiting_approval：租约已过期的也算 —— 旧 worker 可能还在写，保守按「在别人手里」报。
+        reason = 'claimed_by_other';
+      } else {
+        reason = excludedBy.get(hint) ?? 'unavailable';
+      }
+      return { task_id: hint, reason };
+    });
+    const lost = tasks.some((entry) => entry.reason === 'claimed_by_other' || entry.reason === 'held_for_other');
+    // 票面的任务都领不了 ⇒ 候选里只剩票面之外的；头一条就是「下一条候选」。
+    const next = selection.candidates[0];
+    const next_candidate = next ? pullCandidateView(next, now) : null;
+    return lost
+      ? {
+          ok: false,
+          code: 'claim_conflict',
+          message: '票面上的任务已被别的 worker 领走或占住',
+          tasks,
+          next_candidate,
+        }
+      : {
+          ok: false,
+          code: 'task_not_claimable',
+          message: '票面上的任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 已不在排队）',
+          tasks,
+          next_candidate,
+        };
+  };
+
+  /** 认领快照的同步落库：strict 口优先（抛错 = 失败 ⇒ 认领不提交）；没接 strict 口的宿主退回尽力落一次。 */
+  const persistPullClaim = (claimed: CharacterTask): void => {
+    const record = withTaskSessionId(taskEventToRecord(claimed));
+    if (deps.persistTaskStrict) {
+      deps.persistTaskStrict(record);
+      return;
+    }
+    persist(claimed);
+  };
+
+  /**
+   * 提交之后的那一段（只有赢家走到这里）：准备隔离工作区 → 回执。
+   * 认领此刻已经落地（内存 + 库都是 running），回不去 queued（状态机没有「退认领」）——
+   * 工作区备不出来就走派单式同一处置：任务如实 failed；票不退（一票至多一次认领）。
+   */
+  const finishPullClaim = async (
+    claimed: CharacterTask,
+    identity: PullClaimIdentity,
+    sourceCwd: string | undefined,
+  ): Promise<PullClaimOutcome> => {
+    let lease: TaskWorkspaceLease | null = null;
+    if (claimed.workspace) {
+      try {
+        // 唯一的 await —— 在认领提交之后（见 claimPullTask 的同步段说明）。
+        lease = await deps.workspaceLifecycle!.prepare({
+          taskId: claimed.id,
+          sourceCwd: sourceCwd ?? '',
+          workspace: claimed.workspace,
+        });
+      } catch (error) {
+        const reason = `隔离工作区创建失败：${describe(error)}`;
+        manager.failTask(claimed.id, reason);
+        return { ok: false, code: 'workspace_unavailable', message: reason };
+      }
+      pullWorkspaces.set(claimed.id, lease);
+    }
+    return {
+      ok: true,
+      receipt: { ...pullReceiptOf(claimed, lease), identity },
+      candidates: [],
+      excluded: [],
+    };
+  };
+
+  /** 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。 */
+  const sweepPullLeases = (): number => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return 0;
+    let expired = 0;
+    for (const task of tasks) {
+      const claim = task.claim;
+      if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
+      const expiredTask = manager.expireTaskLease(task.id);
+      if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
+      expired += 1;
+      releasePullBookkeeping(task.id);
+      persist(taskEventToRecord(expiredTask));
+      logger(
+        `[task-service] 拉取任务租约过期：已标过期并递增 epoch（任务 ${task.id} / worker ${claim.workerId} / epoch ${expiredTask.claim?.epoch ?? '?'}），相位不变`
+      );
+    }
+    return expired;
+  };
+
+  const claimPullTask = (request: PullClaimRequest): Promise<PullClaimOutcome> => {
+    // 顺带扫一遍：到期的租约标过期、过期的票回收（幂等、便宜 —— 任务数与票数都有上限）。
+    sweepPullLeases();
+    wakeTickets.sweep();
+    prunePullTicketOutcomes();
+
+    // ① 校验票。带了票 ⇒ worker 身份来自票；同时自报的 worker_id 与票不是同一个 worker ⇒ 当票无效（不泄露票的归属）。
+    let ticket: WakeTicketRecord | null = null;
+    let ticketSecret: string | null = null;
+    let workerId: string;
+    let identity: PullClaimIdentity;
+    if (request.wakeTicket !== undefined) {
+      ticket = wakeTickets.peekWakeTicket(request.wakeTicket);
+      if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
+        return Promise.resolve({
+          ok: false,
+          code: 'wake_ticket_invalid',
+          message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+        });
+      }
+      // 幂等（键 = 票 id）：这张票已经换成过一条任务 ⇒ 回同一份结果。
+      const replay = pullTicketOutcomes.get(ticket.id);
+      if (replay) return replay.outcome;
+      workerId = ticket.workerId;
+      identity = 'wake_ticket';
+      ticketSecret = request.wakeTicket;
+    } else {
+      if (!request.workerId) {
+        return Promise.resolve({
+          ok: false,
+          code: 'invalid_request',
+          message: '认领需要唤醒票（wake_ticket）或 worker_id',
+        });
+      }
+      workerId = request.workerId;
+      identity = 'driver-fallback';
+    }
+
+    const limit = request.limit ?? 1;
+    const now = pullNow();
+    const state = deps.getState();
+    // ② 重读任务 + 重算候选与互斥（纯函数；软预留来自票台）。
+    const selection = selectPullCandidates(
+      pullCandidateContextOf(state, { now, workerId, holds: wakeTickets.listWakeTicketHolds() }),
+      ticket?.taskHints ?? [],
+    );
+    if (request.claim === false) {
+      return Promise.resolve({
+        ok: true,
+        receipt: null,
+        candidates: selection.candidates.slice(0, limit).map((task) => pullCandidateView(task, now)),
+        excluded: selection.excluded,
+      });
+    }
+
+    // 幂等：同一 worker 已有在办的拉取式任务 ⇒ 直接回那条（票不消费）。本进程认领的 ⇒ 回那一次的结果本身。
+    const inFlight = inFlightPullTaskOf(workerId, state);
+    if (inFlight) {
+      return (
+        pullClaimOutcomes.get(inFlight.id) ??
+        Promise.resolve({
+          ok: true as const,
+          receipt: pullReceiptOf(inFlight, pullWorkspaces.get(inFlight.id) ?? null),
+          candidates: [] as readonly PullClaimCandidateView[],
+          excluded: selection.excluded,
+        })
+      );
+    }
+
+    // 票面有任务提示 ⇒ 只领票面上的（首选 → 备选，是泵点给这个 worker 的）；没有提示 ⇒ 按排名领第一条。
+    const hints = ticket?.taskHints ?? [];
+    const target = hints.length > 0
+      ? selection.candidates.find((task) => hints.includes(task.id))
+      : selection.candidates[0];
+    if (!target) {
+      return Promise.resolve(
+        hints.length > 0 ? pullHintsUnclaimable(hints, selection, state, now) : pullNothingClaimable(selection),
+      );
+    }
+
+    // ③ 工作区前提（提交之前先看，同步）：声明了工作区合同的任务要有项目根与托管器才领 ——
+    //    缺件就不认领（任务原样留在池里，不因环境缺件被判失败），如实回错。
+    const sourceCwd = target.workspace
+      ? resolveDispatchCwd(cwdProvider, logger, target.characterId)
+      : undefined;
+    if (target.workspace && (!deps.workspaceLifecycle || !sourceCwd)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'workspace_unavailable',
+        message: '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器',
+        next_candidate: null,
+      });
+    }
+
+    // ④ 读-判-写：一个同步段（到这里为止、直到 claimTask 返回都没有 await）。
+    const claim = manager.claimTask({
+      taskId: target.id,
+      workerId,
+      leaseMs: request.leaseMs ?? DEFAULT_CLAIM_LEASE_MS,
+      ...(ticket ? { wakeTicketId: ticket.id } : {}),
+      // 提交前复核：拿 updater 里的同一份状态把依赖 / 互斥 / 软预留重算一遍。
+      revalidate: (task, current) =>
+        pullCandidateExclusion(
+          task,
+          pullCandidateContextOf(current, {
+            now: pullNow(),
+            workerId,
+            holds: wakeTickets.listWakeTicketHolds(),
+          }),
+        ),
+      beforeCommit: (claimed) => {
+        // 落库之前只查不消费：落库抛错 ⇒ 认领不提交，票原样留着（认领失败不消费票）。
+        if (ticketSecret !== null) {
+          const live = wakeTickets.peekWakeTicket(ticketSecret);
+          if (!live || live.consumedForTaskId !== undefined) {
+            throw new Error('唤醒票已被使用或已失效');
+          }
+        }
+        persistPullClaim(claimed);
+        // 同步落库成功 ⇒ 票换成这条任务（一次性）。上一行没抛 ⇒ 这一步不可能失败。
+        if (ticketSecret !== null) wakeTickets.consumeWakeTicket(ticketSecret, claimed.id);
+      },
+    });
+    if (!claim.ok) {
+      return Promise.resolve({
+        ok: false,
+        code: claim.code === 'persist-failed' ? 'persist_failed' : 'task_not_claimable',
+        message: claim.code === 'persist-failed'
+          ? `认领落库失败，任务仍在队列里：${claim.reason ?? '未知错误'}`
+          : '任务在提交前复核时已不可认领（已被领走或已不在排队），请重新认领',
+      });
+    }
+
+    // 在途结果先登记（同步）⇒ 同一拍里再来的同票 / 同 worker 调用拿到的是同一份。
+    let resolveClaim: (outcome: PullClaimOutcome) => void = (): void => { /* 构造时替换 */ };
+    const outcome = new Promise<PullClaimOutcome>((resolve) => {
+      resolveClaim = resolve;
+    });
+    pullClaimOutcomes.set(claim.task.id, outcome);
+    if (ticket) pullTicketOutcomes.set(ticket.id, { expiresAt: ticket.expiresAt, outcome });
+    void finishPullClaim(claim.task, identity, sourceCwd).then(resolveClaim, (error: unknown) => {
+      resolveClaim({
+        ok: false,
+        code: 'workspace_unavailable',
+        message: `认领后准备隔离工作区时抛错：${describe(error)}`,
+      });
+    });
+    return outcome;
+  };
+
+  const heartbeatPullTask = (
+    taskId: string,
+    leaseMs: number = DEFAULT_CLAIM_LEASE_MS,
+  ): PullHeartbeatOutcome => {
+    sweepPullLeases();
+    const task = coreTaskById(taskId);
+    if (!task) return { ok: false, code: 'not-found', message: `任务 ${taskId} 不存在` };
+    const claim = task.claim;
+    if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) {
+      return {
+        ok: false,
+        code: 'not-claimable',
+        message: `任务 ${taskId} 不在认领持有中（当前相位 ${task.status}${claim?.expiredAt !== undefined ? '，租约已过期' : ''}），无法续租`,
+      };
+    }
+    const renewed = manager.renewTaskLease(taskId, leaseMs);
+    if (!renewed || !renewed.claim) {
+      return { ok: false, code: 'not-claimable', message: `任务 ${taskId} 的续租被状态机拒绝` };
+    }
+    persist(taskEventToRecord(renewed));
+    return {
+      ok: true,
+      task_id: renewed.id,
+      claim_epoch: renewed.claim.epoch,
+      lease_until: renewed.claim.leaseUntil,
+    };
+  };
+
+  /**
+   * 拉取式任务离开 running（failed / cancelled，SAC A1）：落快照、清认领簿记、收工作区租约。
+   * 工作区沿用现有生命周期 —— 租约不收，登记处会永远停在 active（现场没保存、目录没回收）；
+   * settle 幂等（终态只提交、保存、回收一次），后续切片的显式 complete / fail 再收一次也无妨。
+   * 按失败收：现场保存 + 留证（diff / 日志），工作区去留照任务自己的 retain 声明。
+   */
+  const settlePullTaskTerminal = (task: CharacterTask): void => {
+    persist(taskEventToRecord(task));
+    const lease = pullWorkspaces.get(task.id) ?? null;
+    releasePullBookkeeping(task.id);
+    if (!lease) return;
+    void lease
+      .settle({ outcome: 'failed', sessionLog: recorder.sessionLog(task.id) })
+      .then(
+        (result) => logger(`[task-service] ${taskWorkspaceSettlementNotice(lease, result)}`),
+        (error: unknown) =>
+          logger(`[task-service] 拉取任务工作区收尾抛错（${task.id}）：${describe(error)}`)
+      );
+  };
+
+  /** 租约巡检器（SAC A1）：start() 时起、stop() 时清 —— 定时器不吊住进程（unref）。 */
+  const startPullLeaseSweeper = (): void => {
+    if (leaseSweeper) return;
+    leaseSweeper = setInterval(sweepPullLeases, PULL_LEASE_SWEEP_INTERVAL_MS);
+    // Node 侧有 unref；浏览器侧没有 → 跳过（与 remote-store 的 unrefTimer 同一手法）。
+    (leaseSweeper as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const stopPullLeaseSweeper = (): void => {
+    if (leaseSweeper) clearInterval(leaseSweeper);
+    leaseSweeper = null;
   };
 
   /** 只记台账（steer S1）：自定义 agent（kind = `custom:<id>`）没有 session 语义 ⇒ 不记（库里恒 NULL）。 */
@@ -2865,12 +3482,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     switch (event.type) {
       case 'task.queued':
         persist(taskEventToRecord(event.task));
+        // 拉取式任务不归角色 FIFO（SAC A1；防御 —— 入队分支发的是 task.enqueued，到不了这里）。
+        if (isPullTask(event.task)) return;
         if (!event.task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
           enqueue(event.task);
         }
         return;
+      // 拉取式任务入队（SAC A1）：只落快照 —— 它在池里等认领（claimPullTask），泵不出队。
+      case 'task.enqueued':
+        persist(taskEventToRecord(event.task));
+        return;
       case 'task.started':
         persist(taskEventToRecord(event.task));
+        return;
+      // 拉取式任务被认领（SAC A1）：快照在提交前已**同步**落库（claimPullTask），这里无事可做。
+      case 'task.claimed':
         return;
       case 'task.awaiting_approval':
         // task_049：挂起快照落库 —— output 用**计划全文**（事件里的 task.plan，已剥离标记行；
@@ -2894,6 +3520,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   服务内四条失败路径与外部直发的 task.failed 都恰好流经这里一次。
         // task_049：若被收尾的是挂起中的任务（驳回 / 挂起期外部 fail），释放它占住的 busy
         //   并继续泵队列 —— 收尾路径在服务外（命令驱动），不能靠 runTask 的 finally。
+        // 拉取式任务（SAC A1）：只落快照、清认领簿记、收工作区 —— 回流 / exp / 会话记账不接
+        //   （显式 complete / fail 归后续切片，见文件头）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         if (awaitingTasks.has(event.task.id)) {
           releaseAwaitingHold(event.task);
         }
@@ -2904,6 +3536,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // task_047：cancelled 快照照常落库（审计可见），但**不算「跑过」** —— 不发 exp、
         // 不触发 onTaskSettled 回流（见文件头「取消的队列纪律」）。同时把它从待执行队列
         // 剔除：取消事件是同步广播，下次 pump 之前队里就没有它了（取消与出队同帧的竞态面）。
+        // 拉取式任务（SAC A1）：同上 —— 只落快照与清簿记（它不在角色队列里，dequeue 是空操作）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         persist(taskEventToRecord(event.task));
         taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
         steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
@@ -3001,6 +3638,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   const enqueue = (task: CharacterTask): void => {
+    // 拉取式任务不进角色 FIFO（SAC A1）：它在池里等认领（claimPullTask），泵不碰它。
+    if (isPullTask(task)) return;
     // @since task_249：**出队前先水合** —— 恢复中的审批必须先占住角色，
     //   否则这条新任务会越过"还等着批准的挂单"先跑（审批门的意义就没了）。
     hydrateAwaitingEntries();
@@ -3045,6 +3684,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const task = queue.shift();
     if (!task) return;
 
+    if (isPullTask(task)) {
+      pump(characterId); // 拉取式任务不归泵（SAC A1，防御）：跳过，接着看下一条
+      return;
+    }
     if (!isStillQueued(task.id)) {
       pump(characterId); // 已被取消（或外部收尾）：跳过，接着看下一条
       return;
@@ -3099,6 +3742,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (!tasks) return { requeuedTaskIds: [] };
     const queued = tasks
       .filter((task) => task.status === 'queued')
+      // 拉取式任务的「queued」是在池里等认领，不归旧泵（SAC A1）。
+      .filter((task) => !isPullTask(task))
       .filter((task) => !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX))
       .sort((left, right) =>
         left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
@@ -3962,8 +4607,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
       //   后续入口（enqueue / approve / isBusy）会再水合。
       hydrateAwaitingEntries();
+      // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
+      startPullLeaseSweeper();
       stop = () => {
         off();
+        stopPullLeaseSweeper();
         stop = null;
       };
       return stop;
@@ -3986,6 +4634,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
     // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
     rateLimitSnapshot,
+
+    // 拉取式任务（SAC A1）：一步认领 / 心跳续租 / 唤醒票台（见文件头「拉取式任务」一节）。
+    claimPullTask,
+    heartbeatPullTask,
+    issueWakeTicket: (input: {
+      readonly workerId: string;
+      readonly taskHints: readonly string[];
+      readonly ttlMs?: number;
+    }): IssuedWakeTicket => wakeTickets.issueWakeTicket(input),
 
     stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
       assignmentHolds.add(characterId);

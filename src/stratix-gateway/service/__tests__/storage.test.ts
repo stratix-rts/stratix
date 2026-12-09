@@ -16,7 +16,9 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { loadCharacters, type PersistedCharacterRecord } from '../../../app/services/persistence/game-save-dao';
+import { loadTaskById } from '../../../app/services/persistence/task-record-dao';
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
+import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 import { emitWorldEvent, resetBus } from '../../../core/bus';
 import { createStore } from '../../../core/store';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
@@ -138,6 +140,43 @@ describe('service 侧存储归一（createServiceStorage）', () => {
 
     expect(countRows('character_tasks')).toBe(before);
     expect(logs.some((line) => line.includes('bad status'))).toBe(true);
+  });
+
+  it('严格落库口 persistTaskStrict（SAC A1）：认领快照写完立刻原子落盘（同一个同步段里盘上就有了）；坏形状抛错且不写', () => {
+    const strict = storage.persistTaskStrict;
+    if (!strict) throw new Error('严格落库口没接上');
+    const dbFile = path.join(dir, 'stratix.db.sqlite');
+    const claimed = {
+      id: 'task-strict-claim',
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt: '# 待领的活\n\n正文',
+      status: 'running' as const,
+      output: '',
+      createdAt: 10,
+      startedAt: 11,
+      endedAt: null,
+      source: 'pull' as const,
+      claim: { workerId: 'worker-strict', epoch: 1, claimedAt: 11, leaseUntil: 20 },
+      pipeline: { stage: 'implementing' as const, attempts: 1 },
+    };
+
+    // 调用一返回（没等 100ms 防抖保存）：库里有、盘上的库文件里也有这次写入的标记。
+    expect(fs.readFileSync(dbFile).includes(Buffer.from('worker-strict'))).toBe(false);
+    strict(claimed);
+    expect(fs.readFileSync(dbFile).includes(Buffer.from('worker-strict'))).toBe(true);
+    expect(loadTaskById(getDatabase().getDatabase() as never, 'task-strict-claim')).toMatchObject({
+      status: 'running',
+      source: 'pull',
+      claim: { workerId: 'worker-strict', epoch: 1 },
+      pipeline: { stage: 'implementing', attempts: 1 },
+    });
+
+    // 守卫口径与尽力口一致（坏形状不写库）；区别是这里**抛错**——调用方据此判「没落上」。
+    const before = countRows('character_tasks');
+    expect(() => strict({ ...claimed, id: 'task-strict-bad', status: 'not-a-status' as never })).toThrow(
+      /bad status/
+    );
+    expect(countRows('character_tasks')).toBe(before);
   });
 
   it('守卫：非 level_up 行带 level 被拒；消息角色词表外被拒', () => {

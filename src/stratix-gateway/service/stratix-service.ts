@@ -558,6 +558,10 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       // 任务全文的落库口（A3）：显式给了就用显式的；没给而存储件在 → 落 service 侧库
       // （铁律 6：SQLite 由 service 进程独占写）。
       persistTask: options.taskExecution.persistTask ?? options.storage?.persistTask,
+      // 严格落库口（@since SAC A1）：认领同步落盘用；与上一行同一来源（存储件有就接）。
+      ...(options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict
+        ? { persistTaskStrict: options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict }
+        : {}),
       // 编组任务收尾（task_076 语义，与渲染侧组合根 main-entry.ts 同一口径）：
       //   任务 completed → mission done；任务 failed → mission cancelled（中止语义）。
       // why 组合根兜底接线（而不是留给调用方）：service 进程持有 core runtime（真相唯一），
