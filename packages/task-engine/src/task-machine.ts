@@ -2,7 +2,15 @@ import {
   MAX_TASK_PLAN_LEN,
   MAX_TASK_SUMMARY_LEN,
   type CharacterTask,
+  type MissionPriority,
   type ProjectInstanceId,
+  type TaskDifficulty,
+  type TaskFamily,
+  type TaskLabels,
+  type TaskPipeline,
+  type TaskRisk,
+  type TaskSource,
+  type TaskSpec,
   type TaskStatus,
   type TaskWorkspaceSpec,
 } from './types';
@@ -22,7 +30,27 @@ export type TaskAction =
   | { type: 'cancel'; at: number }
   | { type: 'requestApproval'; at: number; plan: string }
   | { type: 'approve'; at: number }
-  | { type: 'reject'; at: number };
+  | { type: 'reject'; at: number }
+  /**
+   * 拉取式认领（SAC A1）：queued → running，并在**同一次迁移**里写入认领记录（claim）、
+   * 流水线阶段（pipeline）与承接角色（带了才改写 characterId）。
+   */
+  | {
+      type: 'claim';
+      at: number;
+      workerId: string;
+      characterId?: string;
+      /** 租约时长（毫秒）；到期时刻 = at + leaseMs。 */
+      leaseMs: number;
+      wakeTicketId?: string;
+    }
+  /** 续租（SAC A1）：只对「running 且持有效认领」的任务生效，到期时刻改写为 at + leaseMs。 */
+  | { type: 'renewLease'; at: number; leaseMs: number }
+  /**
+   * 租约过期（SAC A1）：**相位不变**（仍 running），只标过期（claim.expiredAt）并递增 epoch ——
+   * 旧 epoch 的后续调用据此被拒（fencing）。只对「running、持认领、未标过期、租约已到 at」生效。
+   */
+  | { type: 'expireLease'; at: number };
 
 const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled'];
 
@@ -59,6 +87,16 @@ export function createQueuedTask(input: {
   readonly idempotencyKey?: string;
   readonly driver?: string;
   readonly workspace?: TaskWorkspaceSpec;
+  readonly source?: TaskSource;
+  readonly spec?: TaskSpec;
+  readonly labels?: TaskLabels;
+  readonly family?: TaskFamily;
+  readonly difficulty?: TaskDifficulty;
+  readonly needs?: readonly string[];
+  readonly risk?: TaskRisk;
+  readonly priority?: MissionPriority;
+  readonly poolHint?: readonly string[];
+  readonly pipeline?: TaskPipeline;
 }): CharacterTask {
   return {
     id: input.id,
@@ -79,6 +117,16 @@ export function createQueuedTask(input: {
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
     ...(input.driver !== undefined ? { driver: input.driver } : {}),
     ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+    ...(input.spec !== undefined ? { spec: input.spec } : {}),
+    ...(input.labels !== undefined ? { labels: input.labels } : {}),
+    ...(input.family !== undefined ? { family: input.family } : {}),
+    ...(input.difficulty !== undefined ? { difficulty: input.difficulty } : {}),
+    ...(input.needs !== undefined ? { needs: input.needs } : {}),
+    ...(input.risk !== undefined ? { risk: input.risk } : {}),
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
+    ...(input.poolHint !== undefined ? { poolHint: input.poolHint } : {}),
+    ...(input.pipeline !== undefined ? { pipeline: input.pipeline } : {}),
   };
 }
 
@@ -120,6 +168,58 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
       return move(current, 'cancelled', {
         endedAt: action.at,
         output: '任务在排队时被取消',
+      });
+    }
+    case 'claim': {
+      // 终态在最上面已拒；这里再守一道「只有 queued 可认领」（running 的不是没人要的任务）。
+      if (current.status !== 'queued') return reject(current);
+      return move(current, 'running', {
+        startedAt: action.at,
+        ...(action.characterId !== undefined ? { characterId: action.characterId } : {}),
+        claim: {
+          workerId: action.workerId,
+          ...(action.characterId !== undefined ? { characterId: action.characterId } : {}),
+          // epoch 每次认领递增：首次 = 1，再次认领（过期后重排）接着上一轮的数往上加。
+          epoch: (current.claim?.epoch ?? 0) + 1,
+          claimedAt: action.at,
+          leaseUntil: action.at + action.leaseMs,
+          ...(action.wakeTicketId !== undefined ? { wakeTicketId: action.wakeTicketId } : {}),
+        },
+        pipeline: {
+          stage: 'implementing',
+          attempts: (current.pipeline?.attempts ?? 0) + 1,
+        },
+      });
+    }
+    case 'renewLease': {
+      if (current.status !== 'running' || !current.claim || current.claim.expiredAt !== undefined) {
+        return reject(current);
+      }
+      return move(current, 'running', {
+        claim: { ...current.claim, leaseUntil: action.at + action.leaseMs },
+      });
+    }
+    case 'expireLease': {
+      if (
+        current.status !== 'running' ||
+        !current.claim ||
+        current.claim.expiredAt !== undefined ||
+        current.claim.leaseUntil > action.at
+      ) {
+        return reject(current);
+      }
+      return move(current, 'running', {
+        claim: {
+          ...current.claim,
+          // epoch 每次过期递增：旧 worker 手里的 epoch 从此失效。
+          epoch: current.claim.epoch + 1,
+          expiredAt: action.at,
+        },
+        pipeline: {
+          stage: 'lease_expired',
+          attempts: current.pipeline?.attempts ?? 1,
+          lastError: `租约于 ${action.at} 到期，未收到心跳`,
+        },
       });
     }
   }
