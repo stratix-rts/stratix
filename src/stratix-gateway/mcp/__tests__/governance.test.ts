@@ -23,7 +23,7 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
-import { copilotStatusTool, missionReadyTool } from '../tools/governance';
+import { copilotStatusTool, missionReadyTool, readNeedsYou } from '../tools/governance';
 import type { McpHost, ToolSpec } from '../types';
 
 function mission(
@@ -732,5 +732,40 @@ describe('stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2�
         eval_loops: { status: 'available' },
       },
     });
+  });
+});
+
+describe('readNeedsYou：对外读口与 stratix_copilot_status 的 needs_you 段同一份拼装（task_1796779191256_3）', () => {
+  it('同一 store、同一 now ⇒ readNeedsYou(host, …) 与工具回执里的 needs_you 逐字段相等，且只含请求副本的那条', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('mine', 'pending'),
+        mission('theirs', 'pending', { instanceId: 'project-b' }),
+      ],
+    });
+    const { host } = harness(store);
+    const now = 1_700_000_000_000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const data = await call<{ needs_you: Record<string, unknown> & { generatedAt: number } }>(
+        copilotStatusTool,
+        host,
+        { instance_id: 'project-b' },
+      );
+      const section = readNeedsYou(host, 'project-b', now);
+
+      // 同一份拼装：逐字段相等（含 generatedAt —— 两边都是钉住的 now）。
+      expect(section).toEqual(data.needs_you);
+      expect(section.generatedAt).toBe(now);
+      expect(data.needs_you.generatedAt).toBe(now);
+      // now 缺省取 Date.now()：钉住时钟下与显式传 now 同一份。
+      expect(readNeedsYou(host, 'project-b')).toEqual(section);
+      // 按请求的副本过滤：只含 project-b 那条，活跃副本（project-a）的不入列。
+      expect(section.items.map((item) => item.id)).toEqual(['mission_confirm:theirs']);
+      expect(section.counts.mission_confirm).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
