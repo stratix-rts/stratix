@@ -173,6 +173,7 @@
  *   FIFO / 并发 1 / 守门 / 相位回报逻辑，两边只是 transport 工厂的来源不同；
  *   v3.43（task_093 / v3.2a S3）追加会话域接线（task_run / mission_run：LITE 建 + 收尾两事件）。
  *   v3.3（task_170 / §8 M0-06）追加项目契约块注入点（`<stratix-project>`，首发注 / 续发不注）。
+ *   mission_1796770596115_10（steer S1）所有任务都记下 worker 会话 id 并随快照落库（session_id 列）。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
@@ -195,6 +196,7 @@ import {
   AGENT_KINDS,
   DEFAULT_TASK_TIMEOUT_MS,
   isBindableAgentKind,
+  isCustomAgentKind,
   MISSION_TITLE_PENDING,
   NOTICE_TTL_MS,
   TASK_PLAN_WAIT_MARKER,
@@ -316,6 +318,11 @@ export interface TaskPersistRecord {
   readonly idempotencyKey?: string;
   /** 驱动者来源随每次快照保留；后续写方缺字段时 DAO 会保留首次值。 */
   readonly driver?: string;
+  /**
+   * worker 会话 id（steer S1，mission_1796770596115_10）：落库层落进 character_tasks.session_id 列。
+   * 缺省 / null = 没有会话（custom agent 无 session 语义 / 没进 transport）。
+   */
+  readonly sessionId?: string | null;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -2091,11 +2098,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     return wrapWithRateLimitBreaker(kind, real, taskId);
   };
 
+  /**
+   * worker 会话 id 的内存台账（steer S1，mission_1796770596115_10）：taskId → transport 回报的会话 id。
+   * why 台账 + 落库两份：执行中要读（S2 的 steer 续轮）、重启后要从库读回；core 的 CharacterTask
+   *   不带这一列（core 零 IO，会话 id 是 app 层与 adapter 之间的事）。任务到终态后清掉，不积历史。
+   */
+  const taskSessionIds = new Map<string, string>();
+
+  /** 快照带上台账里的会话 id（没记过 ⇒ 不带这个键；DAO 侧 COALESCE 保留库里已有的值）。 */
+  const withTaskSessionId = (record: TaskPersistRecord): TaskPersistRecord =>
+    taskSessionIds.has(record.id) ? { ...record, sessionId: taskSessionIds.get(record.id) } : record;
+
   /** 落库（fire-and-forget）：抛错只记日志 —— 历史完整性不绑架任务执行回路。 */
   const persist = (record: TaskPersistRecord): void => {
     if (!deps.persistTask) return;
     try {
-      deps.persistTask(record);
+      deps.persistTask(withTaskSessionId(record));
     } catch (error) {
       logger(`[task-service] 任务落库回调抛错（${record.id}/${record.status}）：${describe(error)}`);
     }
@@ -2110,6 +2128,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const tasks = deps.getState().tasks;
     if (!tasks) return null;
     return tasks.find((task) => task.id === taskId) ?? null;
+  };
+
+  /** 只记台账（steer S1）：自定义 agent（kind = `custom:<id>`）没有 session 语义 ⇒ 不记（库里恒 NULL）。 */
+  const noteTaskSessionId = (taskId: string, kind: AgentKind, sessionId: string): void => {
+    if (isCustomAgentKind(kind)) return;
+    taskSessionIds.set(taskId, sessionId);
+  };
+
+  /**
+   * 记下 worker 会话 id 并落一次快照（steer S1，mission_1796770596115_10）：**所有任务都记** ——
+   * 运行中追加指令（S2）要在中止当前轮后拿它续轮。why 记下的同一拍落库：进程中途被杀，
+   * 库里的行也带着会话 id（重启后读得回来）。多出来的那次快照是 running 态，与 task.started 那次同形。
+   */
+  const rememberTaskSessionId = (taskId: string, kind: AgentKind, sessionId: string): void => {
+    if (isCustomAgentKind(kind)) return;
+    // 同一个 id 不重复落快照（session 事件与 done 事件常带同一个 id）。
+    if (taskSessionIds.get(taskId) === sessionId) return;
+    noteTaskSessionId(taskId, kind, sessionId);
+    const current = coreTaskById(taskId);
+    if (current) persist(taskEventToRecord(current));
   };
 
   /** 角色视图（core 快照优先，resolveCharacter 兜底 —— 后者读库，能看到未进快照的档案）。 */
@@ -2588,6 +2626,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 只在状态机相位迁移成功时调（迁移没走动就不算终态，不发生副作用）。
    */
   const settle = (record: TaskPersistRecord, source: ExpSource): void => {
+    // steer S1：终态快照已带着会话 id 落库 ⇒ 台账清掉，不积历史。
+    taskSessionIds.delete(record.id);
     // 会话域记账（@since v3.43，task_093）：任务到终态 → task_run 会话；有带单则连带 mission_run。
     recordTaskSession(record);
     if (record.missionId) recordMissionSession(record);
@@ -2696,6 +2736,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // 不触发 onTaskSettled 回流（见文件头「取消的队列纪律」）。同时把它从待执行队列
         // 剔除：取消事件是同步广播，下次 pump 之前队里就没有它了（取消与出队同帧的竞态面）。
         persist(taskEventToRecord(event.task));
+        taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
         dequeue(event.task);
         return;
       case 'task.completed':
@@ -2982,7 +3023,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       writeGeneratedTitle(missionId, title);
     };
     let output = '';
-    // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
+    // task_049：计划轮要记 session id（批准后同 session 续发）。
+    // steer S1（mission_1796770596115_10）：常规任务也记 —— 所有任务的会话 id 都落库（rememberTaskSessionId）。
     let sessionId: string | null = null;
     const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
     let workspaceLease: TaskWorkspaceLease | null = null;
@@ -3064,12 +3106,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'session') {
-          // task_049：plan-first 记下会话 id（批准续发复用）；常规任务仍然忽略。
-          if (planFirst) sessionId = event.sessionId;
+          // steer S1：所有任务都记下 worker 会话 id 并落库（task_049 的 plan-first 续发仍从这里取）。
+          sessionId = event.sessionId;
+          rememberTaskSessionId(task.id, kind, event.sessionId);
           continue;
         }
         if (event.type === 'done') {
-          if (planFirst) sessionId = event.sessionId ?? sessionId;
+          // done 带了会话 id 就以它为准；没带 ⇒ 保留 session 事件记下的那个。
+          if (event.sessionId !== null) {
+            sessionId = event.sessionId;
+            rememberTaskSessionId(task.id, kind, event.sessionId);
+          }
           // 标题回写（@since v3.11，task_155）：收尾前把生成标题落上去 ——
           //   任务一收尾，任务单就进终态，终态不再改写（core/mission 的铁律）。
           applyGeneratedTitle(output, true);
@@ -3180,6 +3227,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return;
     }
     const lease = resolution.lease;
+    // steer S1：首轮记下的会话 id 先进台账（续段收尾的快照要带着它）；只记台账，不多落快照。
+    if (sessionId !== null) noteTaskSessionId(task.id, kind, sessionId);
     // 计划全文与原指令都取**持久记录**里的那份（重启后不靠 core 快照拼凑）。
     const plan = entry.plan;
     const resumeTask: CharacterTask = { ...task, prompt: entry.prompt };
@@ -3231,6 +3280,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'done') {
+          if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId); // steer S1
           let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
@@ -3257,7 +3307,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           );
           return;
         }
-        // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
+        if (event.type === 'session') {
+          // steer S1：续段回报的会话 id 同样记下并落库（续段可能换了会话）。
+          rememberTaskSessionId(task.id, kind, event.sessionId);
+          continue;
+        }
+        // tool_*：同 runTask 口径（任务结果只收 message 文本）。
       }
       recorder.outputTail(task.id, output);
       await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, lease);
