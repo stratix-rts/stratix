@@ -259,7 +259,11 @@ function patchError(result: Extract<CapabilityPatchResult, { ok: false }>): McpT
     });
   }
   return new McpToolError('invalid_arguments', result.message, {
-    hint: '对照 tools/list 广播的 key 与 patch 结构改参数后重试',
+    // core 按领域格式说话（viaTool）；线上的键名是 via_tool —— 一并给出调用方看得见的写法，
+    // 免得它照着话里的 viaTool 再发一次、被 schema 门当成未知字段拒掉。
+    hint: result.message.includes('viaTool')
+      ? '模态声明在线上写 { native, via_tool, granted, probe }（工具名的键是 via_tool，不是 viaTool）；对照 tools/list 广播的 patch 结构改参数后重试'
+      : '对照 tools/list 广播的 key 与 patch 结构改参数后重试',
   });
 }
 
