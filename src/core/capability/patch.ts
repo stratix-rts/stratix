@@ -21,6 +21,7 @@
  */
 
 import { isLabel } from '../labels';
+
 import { parseModalitySupport } from './modality';
 import {
   CAPABILITY_KEY_MAX_LENGTH,
@@ -31,11 +32,11 @@ import {
   MAX_PLAYBOOK_CODE_POINTS,
   MAX_PLAYBOOKS_PER_RECORD,
   MAX_POOL_LENGTH,
-  countCodePoints,
   findCapability,
   parseCapabilityKey,
   sortCapabilityRecords,
 } from './registry';
+import { isTemplateText } from './text';
 import {
   COMPETENCE_TIERS,
   MODALITIES,
@@ -124,12 +125,6 @@ const POOL_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isTemplateText(value: unknown, maxCodePoints: number): value is string {
-  return (
-    typeof value === 'string' && value.trim().length > 0 && countCodePoints(value) <= maxCodePoints
-  );
 }
 
 function compareStrings(a: string, b: string): number {

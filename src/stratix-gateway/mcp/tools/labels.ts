@@ -7,6 +7,7 @@
  *   2. 在这里写落盘逻辑 —— 一律走 host.labelStore（落盘在 app/services/persistence/label-store.ts）；
  *   3. 半批生效 —— 一批标签里任何一个被拒，整批不落盘（先全算完、再写一次盘；读-算-写之间没有 await）；
  *   4. 把端口未接说成「词表是空的」—— 没接存储如实报 internal_error，不回一个起始词表冒充读到了。
+ *   5. 把标签洗白 —— labels 原样读入、不 trim：带空白的标签是「形式不合法」，不是另一个标签。
  *
  * 鉴权：与 stratix_driver_status 这类配置工具同一口径 —— 不做 per-tool 的 driver 守门
  * （它们只认端口在不在）。边界在端点：/mcp 只绑 127.0.0.1、入参先过统一 schema 门。
@@ -24,7 +25,7 @@ import {
   type LabelReferenceCounter,
   type LabelVocabulary,
 } from '../../../core/labels';
-import { optionalEnum, optionalStringArray } from '../args';
+import { optionalEnum } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
@@ -58,6 +59,28 @@ function vocabularyData(vocabulary: LabelVocabulary): Readonly<Record<LabelNames
 
 function invalid(message: string, hint?: string): McpToolError {
   return new McpToolError('invalid_arguments', message, hint ? { hint } : undefined);
+}
+
+/**
+ * 读标签清单：每项必须是非空字符串，且**原样返回、不 trim**。
+ * why 不用 args.ts 的 optionalStringArray：它把每一项 trim 了 —— 标签形式不悄悄放宽
+ *   （core/labels：大小写、空白、多余冒号一律不合法，静默 trim 会把拼错的标签洗成另一个），
+ *   带首尾空白的标签要按「形式不合法」拒掉，而不是洗成一个合法标签再加进去（或被判成重复）。
+ *   与 stratix_worker_profile_set 的 labels（原样交给 core 校验）同一口径。
+ * schema 门是第一道（数组 / 字符串 / 非空 / 条数），这里是第二道：handler 被直接调用时也成立。
+ */
+function readLabels(args: Readonly<Record<string, unknown>>): string[] | undefined {
+  const value = args.labels;
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw invalid('参数 labels 必须是字符串数组');
+  }
+  return value.map((item: unknown, index: number) => {
+    if (typeof item !== 'string' || item.length === 0) {
+      throw invalid(`参数 labels[${index}] 必须是非空字符串`);
+    }
+    return item;
+  });
 }
 
 /** core 的拒绝 → MCP 错误码（`unknown_label` 同名直传；其余落 invalid_arguments 并带上事实）。 */
@@ -138,7 +161,7 @@ export const labelDefineTool: ToolSpec = {
     if (action === undefined) {
       throw invalid('参数 action 缺失', '补齐必填参数 action（add / remove / list）后重试');
     }
-    const labels = optionalStringArray(args, 'labels');
+    const labels = readLabels(args);
 
     if (action === 'list') {
       if (labels !== undefined) {

@@ -14,7 +14,9 @@
  */
 
 import { isLabel } from '../labels';
+
 import { parseModalitySupport } from './modality';
+import { isTemplateText } from './text';
 import {
   COMPETENCE_TIERS,
   MODALITIES,
@@ -74,18 +76,6 @@ function isRate(value: unknown): value is number {
 /** 一个合法的时刻：有限且不为负的 epoch 毫秒。 */
 function isTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-/** 码点数（长度上限一律按码点算）。 */
-export function countCodePoints(text: string): number {
-  return [...text].length;
-}
-
-/** 模板正文：非空白、不超码点上限的字符串（不 trim —— 提示词的缩进与换行是作者的事）。 */
-function isTemplateText(value: unknown, maxCodePoints: number): value is string {
-  return (
-    typeof value === 'string' && value.trim().length > 0 && countCodePoints(value) <= maxCodePoints
-  );
 }
 
 function compareStrings(a: string, b: string): number {
