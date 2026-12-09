@@ -559,11 +559,14 @@ function claimFailureDetails(
   return Object.keys(details).length === 0 ? undefined : details;
 }
 
+/** 服务里并进 internal_error 的三个失败码（其余四个是 SPEC 点名的认领专用码，原样透出）。 */
+type PullClaimInternalCode = Extract<
+  PullClaimFailureCode,
+  'workspace_unavailable' | 'persist_failed' | 'invalid_request'
+>;
+
 /** 认领没提交、任务原样留在池里的两个服务失败码的下一步（workspace_unavailable 另算，见 claimInternalHint）。 */
-const CLAIM_INTERNAL_HINTS: Record<
-  Extract<PullClaimFailureCode, 'persist_failed' | 'invalid_request'>,
-  string
-> = {
+const CLAIM_INTERNAL_HINTS: Record<Exclude<PullClaimInternalCode, 'workspace_unavailable'>, string> = {
   persist_failed: '同步落库失败，认领没提交，任务仍在队列里：稍后用同样的参数重试；持续失败请查服务端日志',
   invalid_request: '认领需要唤醒票（wake_ticket）或 worker_id',
 };
@@ -574,13 +577,13 @@ const CLAIM_INTERNAL_HINTS: Record<
  *   提交**后**工作区备不出来 ⇒ 任务已按失败收尾。服务用 `claimed` 把两者分开，文案不许含糊
  *   （错误文案必须与真实触发条件一一对应）。
  */
-function claimInternalHint(outcome: Extract<PullClaimOutcome, { readonly ok: false }>): string {
-  if (outcome.code === 'workspace_unavailable') {
-    return outcome.claimed
+function claimInternalHint(code: PullClaimInternalCode, claimed: boolean | undefined): string {
+  if (code === 'workspace_unavailable') {
+    return claimed
       ? '隔离工作区没备出来：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用后让入队方重新入队'
       : '任务声明了隔离工作区，但执行环没有项目根或 worktree 托管器：让界面进入该项目副本后再认领；认领没提交，任务仍在队列里';
   }
-  return CLAIM_INTERNAL_HINTS[outcome.code];
+  return CLAIM_INTERNAL_HINTS[code];
 }
 
 /**
@@ -589,15 +592,16 @@ function claimInternalHint(outcome: Extract<PullClaimOutcome, { readonly ok: fal
  * why 其余三个并进 internal_error：附录 A 里没有它们的码，不凭空造码。
  */
 function throwClaimFailure(outcome: Extract<PullClaimOutcome, { readonly ok: false }>): never {
-  switch (outcome.code) {
+  const code = outcome.code;
+  switch (code) {
     case 'wake_ticket_invalid':
     case 'claim_conflict':
     case 'task_not_claimable':
     case 'no_claimable_task':
-      throw new McpToolError(outcome.code, outcome.message, { details: claimFailureDetails(outcome) });
+      throw new McpToolError(code, outcome.message, { details: claimFailureDetails(outcome) });
     default:
       throw new McpToolError('internal_error', outcome.message, {
-        hint: claimInternalHint(outcome),
+        hint: claimInternalHint(code, outcome.claimed),
       });
   }
 }

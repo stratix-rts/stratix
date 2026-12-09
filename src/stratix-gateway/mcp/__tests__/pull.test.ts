@@ -38,7 +38,7 @@ import type {
   TaskWorkspaceLifecycle,
   TaskWorkspacePrepareInput,
 } from '../../../app/services/task-workspace-lifecycle';
-import { Database } from '../../../../stratix-database/sqlite-adapter';
+import { Database } from '../../../stratix-database/sqlite-adapter';
 import { emitCommand, resetBus } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
@@ -418,12 +418,11 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(properties.idle_timeout_ms).toMatchObject({ type: 'integer', minimum: 0, maximum: 3_600_000 });
     expect(properties.mission_id?.type).toEqual(['string', 'null']);
     // 每个入参都有 description（且带边界）—— 模型只看得到这段文字。
-    for (const [key, property] of Object.entries(properties)) {
-      expect(property.description, `${key} 缺 description`).toBeTruthy();
-    }
-    for (const [key, property] of Object.entries(delivery.properties ?? {})) {
-      expect(property.description, `delivery.${key} 缺 description`).toBeTruthy();
-    }
+    // 断言差异里直接出现缺 description 的键名。
+    expect(Object.entries(properties).filter(([, property]) => !property.description).map(([key]) => key)).toEqual([]);
+    expect(
+      Object.entries(delivery.properties ?? {}).filter(([, property]) => !property.description).map(([key]) => `delivery.${key}`)
+    ).toEqual([]);
   });
 
   it('claim：没有必填项（票与 worker_id 二选一由 handler 裁）；limit 1–3、claim 缺省 true', () => {
@@ -438,7 +437,7 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(properties.claim).toMatchObject({ type: 'boolean', default: true });
     expect(properties.limit).toMatchObject({ type: 'integer', minimum: 1, maximum: 3, default: 1 });
     for (const [key, property] of Object.entries(properties)) {
-      expect(property.description, `${key} 缺 description`).toBeTruthy();
+      expect(property.description).toBeTruthy();
     }
   });
 
@@ -588,9 +587,10 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     const task = coreTask(h, String(data.task_id));
     // 可选字段没给就不落键（不落 undefined / 空壳）；priority 不落键 = 参与排序时按缺省档。
     expect(task.labels).toEqual({ kind: 'feature' });
-    for (const key of ['family', 'difficulty', 'risk', 'priority', 'needs', 'poolHint', 'idleTimeoutMs']) {
-      expect(task, `不该有 ${key}`).not.toHaveProperty(key);
-    }
+    // 可选字段没给就不落键（不落 undefined 占位）；差异里直接出现多出来的键名。
+    expect(
+      ['family', 'difficulty', 'risk', 'priority', 'needs', 'poolHint', 'idleTimeoutMs'].filter((key) => key in task)
+    ).toEqual([]);
     expect(task.workspace).toEqual({
       baseRef: 'origin/master',
       delivery: { allowedPaths: ['src/app/services/persistence'], forbiddenPaths: [], verificationCommands: ['npx jest src/app/__tests__/persistence --runInBand'] },
@@ -664,10 +664,10 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
 
     for (const { name, args } of cases) {
       const error = await failureOf(h.server, 'stratix_task_enqueue', args);
-      expect(error.code, name).toBe('invalid_arguments');
-      expect(error.retryable, name).toBe(false);
-      expect(error.hint, name).toBeTruthy();
-      expect(Object.keys(error), name).toEqual(FOUR_KEYS);
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.retryable).toBe(false);
+      expect(error.hint).toBeTruthy();
+      expect(Object.keys(error)).toEqual(FOUR_KEYS);
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
   });
@@ -722,9 +722,9 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       ['kind 不在词表', { kind: 'review' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ ...patch }));
-      expect(error.code, name).toBe('invalid_arguments');
-      expect(error.message, name).toContain('不在受控词表里');
-      expect(error.retryable, name).toBe(false);
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.message).toContain('不在受控词表里');
+      expect(error.retryable).toBe(false);
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
 
@@ -1086,10 +1086,10 @@ describe('stratix_task_claim：认领（claim:true）', () => {
       ['票与 worker_id 不是同一个 worker', { wake_ticket: ticket.secret, worker_id: 'worker-b' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_claim', args);
-      expect(error.code, name).toBe('wake_ticket_invalid');
-      expect(error.retryable, name).toBe(false);
-      expect(error.hint, name).toBe(MCP_ERROR_CATALOG.wake_ticket_invalid.hint);
-      expect(Object.keys(error), name).toEqual(FOUR_KEYS);
+      expect(error.code).toBe('wake_ticket_invalid');
+      expect(error.retryable).toBe(false);
+      expect(error.hint).toBe(MCP_ERROR_CATALOG.wake_ticket_invalid.hint);
+      expect(Object.keys(error)).toEqual(FOUR_KEYS);
     }
 
     h.time.tick(DEFAULT_WAKE_TICKET_TTL_MS + 1);
@@ -1260,9 +1260,9 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
       ['worker_id 全空白', { worker_id: '   ' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_claim', args);
-      expect(error.code, name).toBe('invalid_arguments');
-      expect(error.message, name).toContain('认领需要唤醒票（wake_ticket）或 worker_id');
-      expect(error.hint, name).toContain('worker_id');
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.message).toContain('认领需要唤醒票（wake_ticket）或 worker_id');
+      expect(error.hint).toContain('worker_id');
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
   });
@@ -1282,8 +1282,8 @@ describe('stratix_task_claim：没有可领的 / 入参 / 鉴权', () => {
       ['worker_id 含控制字符', { worker_id: 'worker\u0007a' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_claim', args);
-      expect(error.code, name).toBe('invalid_arguments');
-      expect(error.retryable, name).toBe(false);
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.retryable).toBe(false);
     }
     expect(h.store.getState().tasks?.map((task) => task.status)).toEqual(['queued']);
   });
@@ -1359,8 +1359,9 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
   });
 
   it('服务失败码 → MCP 错误码的映射逐条成立（四个认领专用码原样透出并带 details；其余并进 internal_error）', async () => {
-    const candidate = { task_id: 'task_x', title: '标题', kind: 'feature', priority: 'P2', waitingMs: 0 };
-    const outcomes: ReadonlyArray<[PullClaimOutcome, string, boolean]> = [
+    const candidate = { task_id: 'task_x', title: '标题', kind: 'feature', priority: 'P2' as const, waitingMs: 0 };
+    type PullClaimFailure = Extract<PullClaimOutcome, { readonly ok: false }>;
+    const outcomes: ReadonlyArray<[PullClaimFailure, string, boolean]> = [
       [{ ok: false, code: 'wake_ticket_invalid', message: '唤醒票无效' }, 'wake_ticket_invalid', false],
       [{ ok: false, code: 'claim_conflict', message: '冲突', tasks: [{ task_id: 'task_x', reason: 'claimed_by_other' }], next_candidate: candidate }, 'claim_conflict', true],
       [{ ok: false, code: 'task_not_claimable', message: '领不了', tasks: [{ task_id: 'task_x', reason: 'scope_conflict' }], next_candidate: null }, 'task_not_claimable', false],
@@ -1385,7 +1386,6 @@ describe('stratix_task_claim：执行环缺件 / 落库失败 ⇒ internal_error
       expect(error.code).toBe(expectedCode);
       expect(error.retryable).toBe(retryable);
       expect(error.message).toBe(outcome.message);
-      if (outcome.ok) throw new Error('夹具前置不成立');
       if (expectedCode === 'internal_error') {
         expect(error.hint).not.toBe(MCP_ERROR_CATALOG.internal_error.hint); // 说的是这一码的下一步，不是套话
         expect(Object.keys(error)).toEqual(FOUR_KEYS);
@@ -1511,8 +1511,8 @@ describe('stratix_task_heartbeat：续租', () => {
       ['未知字段', { task_id: 'task_x', worker_id: 'worker-a' }],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_heartbeat', args);
-      expect(error.code, name).toBe('invalid_arguments');
-      expect(error.retryable, name).toBe(false);
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.retryable).toBe(false);
     }
   });
 
@@ -1531,7 +1531,7 @@ describe('stratix_task_heartbeat：续租', () => {
 // ============================================================================
 
 describe('副驾白名单：enqueue 给副驾，claim 与 heartbeat 不给', () => {
-  it('名单里只有 straitx_task_enqueue'.replace('straitx', 'stratix'), () => {
+  it('名单里只有 enqueue：claim 与 heartbeat 不在副驾白名单', () => {
     expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain('stratix_task_enqueue');
     expect(ATLAS_COPILOT_MCP_TOOL_NAMES).not.toContain('stratix_task_claim');
     expect(ATLAS_COPILOT_MCP_TOOL_NAMES).not.toContain('stratix_task_heartbeat');
@@ -1555,7 +1555,11 @@ describe('副驾白名单：enqueue 给副驾，claim 与 heartbeat 不给', () 
       const denied = await copilot.handlePayload({
         jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args },
       });
-      expect(denied && 'error' in denied ? denied.error.code : null, name).toBe(JSON_RPC_ERRORS.invalidParams);
+      // 断言里带上工具名：红的时候能看出是哪一件没被裁掉。
+      expect([name, denied && 'error' in denied ? denied.error.code : null]).toEqual([
+        name,
+        JSON_RPC_ERRORS.invalidParams,
+      ]);
     }
 
     const data = await successData(copilot, 'stratix_task_enqueue', enqueueArgs());
