@@ -482,3 +482,15 @@ A 侧 = `git archive 5b02963d`（R3 结果）。A 侧读数与仓内 R3 的两�
 4. 技能的开工检查顺序没照做：`stratix-worker-dispatch` 要求读技能的调用不与命令同批并行、第一条命令只跑 worktree 列表。我把 `pwd` / `git rev-parse` / `node -v` 与读技能放在同一批（命令已经 `cd` 进任务 worktree，没在默认目录跑 `git status`）；`git -C <主检出> worktree list | grep mission-agent-task-form-reveal` 在下一批补跑，`-r4` 那条的路径、提交（`5b02963d`）与派单一致。
 5. 原条款：「动手前把验收命令跑一遍留基线」。做法：只跑了面板这一份（见 R4.4 第二条），全量与架构借用 R3 在同一提交上的读数。理由：18 分钟预算，全量一遍约 66 秒。
 6. 原条款：「另加 1 条行为钉子……若已有用例覆盖这一条就不重复加」。查过没有（R4.1），加了 1 条。
+
+## R5. revealTaskForm 不再给 this 起别名（mission_1796740696927_17 · R5 · task_1796777253386_16）
+- 开工现场：`pwd` = `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796777253386_16/worktree`，`git rev-parse --abbrev-ref HEAD` = `autopilot/mission-agent-task-form-reveal-r5`，起点 `edd940d4`（= `autopilot/mission-agent-task-form-reveal-final`）。模型 `newapi/glm-5.4`（openclaw），`node -v` = v23.11.1，`npm -v` = 10.9.2。任务号取自派单信封（= worktree 目录名；`world-snapshot.json` 里查无此号，未在快照核实）。
+- 改法：`src/hud/panels/agent-panel.ts` 新增模块级 `ancestorsFrom(start)`（`:138`，从起点自身起、逐级走 `ancestorOf` 的祖先链数组），`revealTaskForm` 的循环头改成 `for (const node of ancestorsFrom(this))`（`:817`）；循环体与 JSDoc 一字未动，`ancestorOf` / `isScrollContainer` 未动，没有禁用注释、没动规则配置。
+- 用例：没追加。「外层容器被夹回原位」既有用例已覆盖（`agent-panel.test.ts:1457`），57 条原样。变异抽检 3 处：杀死 1（链只剩起点 → `:1457` 变红），存活 2（起点换成 `form`、丢掉起点 —— 既有用例只断言左栏 / HUD 根的滚动位，没钉起点；没在基线上另跑对照，没为凑红加用例）。改前基线：eslint 正是 `808:16 no-this-alias` 一条（exit 1），其余四条都是 0（88 / 8685 passed）。漂移：`origin/master` 已到 `9980cedb`（基线之后 55 个文件），没有一个落在写范围；`git merge-tree` 试合并无冲突，没在合并树上另跑验收。
+
+| 命令（最后一次代码改动之后按派单顺序） | 退出码 |
+|---|---|
+| `npx eslint src/hud/panels/agent-panel.ts --max-warnings 0` | 0（无输出；改前 1 error） |
+| `npm run typecheck && npm run typecheck:app && npm run typecheck:tests` | 0（三段各自 0） |
+| `npx jest src/hud/__tests__/agent-panel.test.ts src/architecture --runInBand` → `npx jest --maxWorkers=4` | 0 / 0（`Tests: 88 passed, 88 total` / `19 skipped, 8685 passed, 8704 total`） |
+| `git diff --check`（提交后另跑范围版 `autopilot/mission-agent-task-form-reveal-final..HEAD`，结果见回执） | 0 |

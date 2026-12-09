@@ -134,6 +134,15 @@ function ancestorOf(node: Element): Element | null {
   return root instanceof ShadowRoot ? root.host : null;
 }
 
+/** 从 start 自身起沿祖先链一路往上的全部节点（含起点；跨 shadow 边界的口径同 ancestorOf）。 */
+function ancestorsFrom(start: Element): Element[] {
+  const chain: Element[] = [];
+  for (let node: Element | null = start; node; node = ancestorOf(node)) {
+    chain.push(node);
+  }
+  return chain;
+}
+
 /** 这一层是不是用户滚得动的滚动容器（overflow 为 auto / scroll；hidden / clip / visible 只能被脚本滚）。 */
 function isScrollContainer(style: CSSStyleDeclaration): boolean {
   const scrollable = (value: string): boolean => value === 'auto' || value === 'scroll';
@@ -805,7 +814,7 @@ export function defineAgentPanel(): typeof HTMLElement {
       if (!form || typeof form.scrollIntoView !== 'function') return;
       const outer: Array<{ node: HTMLElement; top: number; left: number }> = [];
       let ownerFound = false;
-      for (let node: Element | null = this; node; node = ancestorOf(node)) {
+      for (const node of ancestorsFrom(this)) {
         if (!(node instanceof HTMLElement)) continue;
         if (!ownerFound) {
           if (isScrollContainer(getComputedStyle(node))) {
