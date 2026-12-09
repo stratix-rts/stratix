@@ -4,7 +4,8 @@
  * 覆盖任务规格的六个面：
  *   1. 出队守门：agent 未检出 / 未绑 kind / 角色不在档 → 任务直接 failed（不进 transport）；
  *   2. 每角色 FIFO + 并发 1：排队按序执行，同一时刻一个角色只有一轮在跑；
- *   3. 会话隔离：spawn 恒不带 sessionId（不复用聊天会话）、session 事件不回写不透传；
+ *   3. 会话隔离：spawn 恒不带 sessionId（不复用聊天会话）、session 事件不回写角色档案也不透传
+ *      （steer S1 起：worker 会话 id 记进任务行的 session_id 列，见文末「worker 会话 id 记账」）；
  *   4. persona 内嵌：每轮任务指令都拼角色设定（任务无续发，每轮都是首发）；
  *   5. 相位回报与落库：queued/running 快照随事件落，completed 落全文（状态里只有摘要）；
  *   6. 失败不自动重试：error 事件 / transport 抛异常 → failed 即终态，队列继续走下一条。
@@ -515,7 +516,7 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     const h = makeHarness({
       scripts: [
         scripted(
-          { type: 'session', sessionId: 'task-sess-9' }, // 任务的一次性会话 id：应被无视
+          { type: 'session', sessionId: 'task-sess-9' }, // worker 会话 id：steer S1 起所有任务都记下并落库
           { type: 'message', text: '北门无敌情。' },
           { type: 'message', text: '一切正常。' },
           { type: 'done', exitCode: 0, text: '北门无敌情。一切正常。', sessionId: 'task-sess-9' }
@@ -542,10 +543,13 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
     expect(stored).toMatchObject({ status: 'completed', startedAt: 1234, endedAt: 1234 });
     expect(stored.output).toBe('北门无敌情。一切正常。'); // 短输出摘要=全文
 
-    // 落库三段：queued 快照 → running 快照 → completed 全文
-    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'completed']);
+    // 落库四段：queued 快照 → running 快照 → running 快照（记下 worker 会话 id 的同一拍，steer S1）→ completed 全文
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'running', 'completed']);
     const final = h.persisted.at(-1)!;
     expect(final.output).toBe('北门无敌情。一切正常。'); // 全文（= 状态摘要，短文场景）
+    // steer S1（mission_1796770596115_10）：常规任务也记 worker 会话 id，终态快照带着它落库
+    expect(final.sessionId).toBe('task-sess-9');
+    expect(h.persisted[2]).toMatchObject({ status: 'running', sessionId: 'task-sess-9' });
     // 角色档案的聊天会话 id 没被动过（任务不写档案）
     expect(h.store.getState().characters[0].externalSessionId).toBe('chat-sess-1');
   });
@@ -1384,9 +1388,10 @@ describe('审批门全链（plan-first：挂起 → 批准 → 同 session 续�
     expect(events).not.toContain('task.completed');
     expect(events).not.toContain('task.failed');
 
-    // 落库：queued → running → awaiting（output=计划全文，plan 列同存）
-    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'awaiting_approval']);
+    // 落库：queued → running → running（记下会话 id 的同一拍，steer S1）→ awaiting（output=计划全文，plan 列同存）
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'running', 'awaiting_approval']);
     const awaitingRecord = h.persisted.at(-1)!;
+    expect(awaitingRecord.sessionId).toBe('plan-sess-7'); // steer S1：会话 id 随挂起快照落库
     expect(awaitingRecord.output).toBe('一、摸底。\n二、动手。');
     expect(awaitingRecord.plan).toBe('一、摸底。\n二、动手。');
 
@@ -3186,5 +3191,124 @@ describe('角色级模型绑定（task_254_02）：承接角色的 model 透传�
 
     expect(h.calls[0].options?.model).toBe('glm-5.4');
     expect(modelBindingSteps(h.sessionEvents())).toHaveLength(0);
+  });
+});
+
+// ============================================================================
+// worker 会话 id 记账（steer S1，mission_1796770596115_10）：所有任务都记下并随快照落库
+// ============================================================================
+
+describe('worker 会话 id 记账（steer S1）：所有任务都记下并随快照落库', () => {
+  test('session 事件没来过、done 带会话 id：以 done 为准，终态快照带着它', async () => {
+    const h = makeHarness({
+      scripts: [
+        scripted(
+          { type: 'message', text: '完成' },
+          { type: 'done', exitCode: 0, text: '完成', sessionId: 'done-sess-2' }
+        ),
+      ],
+    });
+    assign(h, '常规任务');
+    await flush();
+
+    // 落库四段：queued → running → running（done 记下会话 id 的同一拍）→ completed
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'running', 'completed']);
+    expect(h.persisted.at(-1)?.sessionId).toBe('done-sess-2');
+    // 首轮 spawn 仍不带会话 id（会话隔离不变）
+    expect(h.calls[0].options?.sessionId ?? null).toBeNull();
+  });
+
+  test('done 没带会话 id ⇒ 保留 session 事件记下的那个，不再多落快照', async () => {
+    const h = makeHarness({
+      scripts: [
+        scripted(
+          { type: 'session', sessionId: 'first-sess-1' },
+          { type: 'message', text: '完成' },
+          { type: 'done', exitCode: 0, text: '完成', sessionId: null }
+        ),
+      ],
+    });
+    assign(h, '常规任务');
+    await flush();
+
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'running', 'completed']);
+    expect(h.persisted[1]).not.toHaveProperty('sessionId'); // task.started 那次还没记下
+    expect(h.persisted[2]).toMatchObject({ status: 'running', sessionId: 'first-sess-1' });
+    expect(h.persisted.at(-1)?.sessionId).toBe('first-sess-1');
+  });
+
+  test('没回报会话 id 的任务：快照序列与内容都不变（不带 sessionId 键）', async () => {
+    const h = makeHarness({
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+    });
+    assign(h, '无会话任务');
+    await flush();
+
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'completed']);
+    for (const record of h.persisted) expect(record).not.toHaveProperty('sessionId');
+  });
+
+  test('自定义 agent（kind = custom:<id>）回报了会话 id 也不记：快照永远不带 sessionId', async () => {
+    const customCharacter: CharacterView = { ...character, id: 'ch-cx', agentKind: 'custom:mycli' };
+    const h = makeHarness({
+      characters: [customCharacter],
+      detected: [
+        {
+          kind: 'custom:mycli',
+          tier: 'T1',
+          installed: true,
+          status: 'installed',
+          version: '1.0.0',
+          path: '/usr/local/bin/mycli',
+        },
+      ],
+      scripts: [
+        scripted(
+          { type: 'session', sessionId: 'cx-sess-5' },
+          { type: 'done', exitCode: 0, text: '完成', sessionId: 'cx-sess-5' }
+        ),
+      ],
+    });
+    assign(h, '自定义活', 'ch-cx');
+    await flush();
+
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    expect(h.persisted.map((r) => r.status)).toEqual(['queued', 'running', 'completed']); // 不多落快照
+    for (const record of h.persisted) expect(record).not.toHaveProperty('sessionId');
+  });
+
+  test('审批续段：首轮记下的会话 id 进终态快照；续段换了会话 id 以续段为准', async () => {
+    const h = makeHarness({
+      characters: [planFirstCharacter],
+      scripts: [
+        scripted(
+          { type: 'session', sessionId: 'plan-sess-7' },
+          { type: 'message', text: 'PLAN_WAIT\n一、摸底。' },
+          { type: 'done', exitCode: 0, text: 'PLAN_WAIT\n一、摸底。', sessionId: 'plan-sess-7' }
+        ),
+        scripted(
+          { type: 'session', sessionId: 'cont-sess-8' },
+          { type: 'message', text: '干完了' },
+          { type: 'done', exitCode: 0, text: '干完了', sessionId: 'cont-sess-8' }
+        ),
+      ],
+    });
+    assign(h, '先出计划', 'ch-3');
+    await flush();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'awaiting_approval' });
+
+    h.manager.approveTask(h.store.getState().tasks![0].id);
+    await flush();
+
+    const final = h.persisted.at(-1)!;
+    expect(final).toMatchObject({ status: 'completed', sessionId: 'cont-sess-8' });
+    // running 快照依次：首轮开工（还没记下）→ 首轮记下会话 id → 批准落回 running（带首轮的 id）
+    //                  → 续段回报新会话 id（同一个 id 不重复落快照）
+    expect(h.persisted.filter((r) => r.status === 'running').map((r) => r.sessionId)).toEqual([
+      undefined,
+      'plan-sess-7',
+      'plan-sess-7',
+      'cont-sess-8',
+    ]);
   });
 });

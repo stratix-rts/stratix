@@ -343,6 +343,11 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN driver TEXT');
       changed = true;
     }
+    // worker 会话 id（steer S1，mission_1796770596115_10）：可空、无 DEFAULT，不增 schema_version。
+    if (!columns.has('session_id')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN session_id TEXT');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -389,7 +394,9 @@ export class StratixDatabase {
           idle_timeout_ms INTEGER,
           max_output_events INTEGER,
           idempotency_key TEXT,
-          driver TEXT
+          driver TEXT,
+          -- worker 会话 id（steer S1，mission_1796770596115_10）：可空、无 DEFAULT ⇒ 老行 = NULL
+          session_id TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
