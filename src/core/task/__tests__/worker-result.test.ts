@@ -1,0 +1,261 @@
+/**
+ * 单测：拉取式任务的结局裁决（core/task/worker-result.ts，SAC B04）—— 纯函数，不起 store、不碰总线。
+ * 覆盖（SPEC 验收点名）：持有校验的四种拒绝 / 显式 complete / fail / question 落 pipeline /
+ *   回合结束无结果 ⇒ worker_exited_without_result（push 任务不受影响、阻塞提问挂起时不判失败）。
+ */
+
+import {
+  adjudicatePullTaskHolder,
+  adjudicateWorkerRoundEnd,
+  failReasonText,
+  isPullTaskFailReasonCode,
+  PULL_TASK_FAIL_REASON_CODES,
+  pipelineAfterDelivery,
+  pipelineAfterFail,
+  pipelineAfterQuestion,
+  pipelineAfterRoundEnd,
+  WORKER_EXITED_WITHOUT_RESULT,
+  WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS,
+  workerRoundEndOutput,
+  type PullTaskFailReasonCode,
+} from '../worker-result';
+import { createQueuedTask } from '../machine';
+import {
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  type CharacterTask,
+  type TaskClaim,
+} from '../../types';
+
+const NOW = 5_000_000;
+
+function claim(patch: Partial<TaskClaim> = {}): TaskClaim {
+  return {
+    workerId: 'worker-a',
+    epoch: 1,
+    claimedAt: NOW - 1_000,
+    leaseUntil: NOW + 60_000,
+    ...patch,
+  };
+}
+
+/** 造一条认领持有中的 pull 任务（缺省 running、worker-a、epoch 1）。 */
+function heldTask(patch: Partial<CharacterTask> = {}): CharacterTask {
+  return {
+    ...createQueuedTask({
+      id: 'task-1',
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt: '# 标题\n\n正文',
+      createdAt: 1_000,
+      source: 'pull',
+      pipeline: { stage: 'implementing', attempts: 1 },
+    }),
+    status: 'running',
+    claim: claim(),
+    ...patch,
+  };
+}
+
+describe('worker-result：原因枚举', () => {
+  it('fail 的原因枚举正好是 SPEC 点名的五个，次序不变', () => {
+    expect(PULL_TASK_FAIL_REASON_CODES).toEqual([
+      'spec_unclear',
+      'cannot_reproduce',
+      'out_of_scope_blocked',
+      'environment',
+      'other',
+    ]);
+  });
+
+  it('isPullTaskFailReasonCode 只认枚举里的值', () => {
+    for (const code of PULL_TASK_FAIL_REASON_CODES) expect(isPullTaskFailReasonCode(code)).toBe(true);
+    expect(isPullTaskFailReasonCode('worker_exited_without_result')).toBe(false);
+    expect(isPullTaskFailReasonCode('')).toBe(false);
+    expect(isPullTaskFailReasonCode(undefined)).toBe(false);
+  });
+});
+
+describe('worker-result：持有校验（只对调用方持有的在办 pull 任务生效）', () => {
+  const holder = { taskId: 'task-1', workerId: 'worker-a' };
+
+  it('持有中的 pull 任务 ⇒ 通过，带回认领记录', () => {
+    const task = heldTask({ status: 'running', claim: claim() });
+    expect(adjudicatePullTaskHolder(task, holder)).toEqual({ ok: true, claim: task.claim });
+  });
+
+  it('给了 epoch 且等于认领的 epoch ⇒ 通过', () => {
+    const task = heldTask({ status: 'running', claim: claim({ epoch: 3 }) });
+    expect(adjudicatePullTaskHolder(task, { ...holder, claimEpoch: 3 })).toEqual({ ok: true, claim: task.claim });
+  });
+
+  it('任务不存在 ⇒ task_not_found（status = null）', () => {
+    expect(adjudicatePullTaskHolder(null, holder)).toEqual({
+      ok: false,
+      code: 'task_not_found',
+      message: '任务 task-1 不存在',
+      status: null,
+    });
+  });
+
+  it('非本人任务 ⇒ task_not_held / other_worker', () => {
+    const verdict = adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim() }), {
+      ...holder,
+      workerId: 'worker-b',
+    });
+    expect(verdict).toMatchObject({ ok: false, code: 'task_not_held', reason: 'other_worker', status: 'running' });
+    // 不泄露持有者是谁。
+    expect(JSON.stringify(verdict)).not.toContain('worker-a');
+  });
+
+  it.each<CharacterTask['status']>(['queued', 'awaiting_approval', 'completed', 'failed', 'cancelled'])(
+    '非在办（%s）⇒ task_not_held / not_running',
+    (status) => {
+      expect(adjudicatePullTaskHolder(heldTask({ status, claim: claim() }), holder)).toMatchObject({
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status,
+      });
+    },
+  );
+
+  it('非 pull 任务 ⇒ task_not_held / not_pull（push 任务的结局不归 worker 协议管）', () => {
+    expect(
+      adjudicatePullTaskHolder(heldTask({ source: 'push', status: 'running', claim: claim() }), holder),
+    ).toMatchObject({ ok: false, code: 'task_not_held', reason: 'not_pull' });
+  });
+
+  it('没有认领记录 ⇒ task_not_held / no_claim', () => {
+    const task = heldTask({ status: 'running' });
+    delete (task as { claim?: unknown }).claim;
+    expect(adjudicatePullTaskHolder(task, holder)).toMatchObject({
+      ok: false,
+      code: 'task_not_held',
+      reason: 'no_claim',
+    });
+  });
+
+  it('租约已过期 ⇒ claim_epoch_mismatch（epoch 已递增，旧 epoch 一律作废）', () => {
+    expect(
+      adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim({ epoch: 2, expiredAt: NOW }) }), holder),
+    ).toMatchObject({ ok: false, code: 'claim_epoch_mismatch', status: 'running' });
+  });
+
+  it('显式给的 epoch 与认领对不上 ⇒ claim_epoch_mismatch', () => {
+    expect(
+      adjudicatePullTaskHolder(heldTask({ status: 'running', claim: claim() }), { ...holder, claimEpoch: 2 }),
+    ).toMatchObject({ ok: false, code: 'claim_epoch_mismatch' });
+  });
+});
+
+describe('worker-result：三件工具落 pipeline', () => {
+  it('显式交付 ⇒ stage = delivered，提交号记进任务现场，上一次的 lastError 清掉', () => {
+    const pipeline = pipelineAfterDelivery(
+      { stage: 'implementing', attempts: 1, lastError: '旧的错' },
+      'abc1234',
+    );
+    expect(pipeline).toEqual({ stage: 'delivered', attempts: 1, commit: 'abc1234' });
+    // 没给提交号 ⇒ 不落 commit 键。
+    expect(pipelineAfterDelivery(undefined, undefined)).toEqual({ stage: 'delivered', attempts: 0 });
+  });
+
+  it('显式失败 ⇒ lastError 同步成「原因码：说明」，阶段与 attempts 不动', () => {
+    expect(pipelineAfterFail({ stage: 'implementing', attempts: 2 }, 'environment', 'node 起不来')).toEqual({
+      stage: 'implementing',
+      attempts: 2,
+      lastError: 'environment：node 起不来',
+    });
+    // 没写说明 ⇒ 只有原因码。
+    expect(pipelineAfterFail({ stage: 'implementing', attempts: 1 }, 'other', '  ')).toEqual({
+      stage: 'implementing',
+      attempts: 1,
+      lastError: 'other',
+    });
+  });
+
+  it('阻塞提问 ⇒ stage = needs_copilot + 挂起的提问；任务相位词表不新增', () => {
+    expect(
+      pipelineAfterQuestion({ stage: 'implementing', attempts: 1 }, { text: '用哪个分支？', askedAt: NOW }, true),
+    ).toEqual({ stage: 'needs_copilot', attempts: 1, question: { text: '用哪个分支？', askedAt: NOW } });
+  });
+
+  it('非阻塞提问 ⇒ 只追加提问记录，阶段不动（worker 继续干）', () => {
+    const question = { text: '日志放哪？', assumption: '先放 /tmp', askedAt: NOW };
+    expect(pipelineAfterQuestion({ stage: 'implementing', attempts: 1 }, question, false)).toEqual({
+      stage: 'implementing',
+      attempts: 1,
+      question,
+    });
+  });
+
+  it('failReasonText：原因码与说明拼一行', () => {
+    const code: PullTaskFailReasonCode = 'spec_unclear';
+    expect(failReasonText(code, ' 验收第 3 条自相矛盾 ')).toBe('spec_unclear：验收第 3 条自相矛盾');
+    expect(failReasonText('other', '')).toBe('other');
+  });
+});
+
+describe('worker-result：回合结束不算交付', () => {
+  it('在办的 pull 任务、没有显式结局 ⇒ 按失败收：原因 worker_exited_without_result，attempts + 1', () => {
+    const verdict = adjudicateWorkerRoundEnd(
+      heldTask({ status: 'running', claim: claim() }),
+      '做了一半的输出',
+    );
+    expect(verdict.action).toBe('fail');
+    if (verdict.action !== 'fail') throw new Error('上面已断言');
+    expect(verdict.output).toContain(WORKER_EXITED_WITHOUT_RESULT);
+    expect(verdict.output.endsWith('做了一半的输出')).toBe(true);
+    expect(verdict.pipeline).toEqual({ stage: 'implementing', attempts: 2, lastError: WORKER_EXITED_WITHOUT_RESULT });
+  });
+
+  it('显式 complete / fail 之后回合才结束（已不在 running）⇒ 不动，不改写终态', () => {
+    for (const status of ['completed', 'failed', 'cancelled'] as const) {
+      expect(adjudicateWorkerRoundEnd(heldTask({ status, claim: claim() }), '尾巴')).toEqual({
+        action: 'none',
+        reason: 'already_settled',
+        status,
+      });
+    }
+  });
+
+  it('阻塞提问挂起（stage = needs_copilot）⇒ 不判失败（worker 在等回答）', () => {
+    expect(
+      adjudicateWorkerRoundEnd(
+        heldTask({ status: 'running', claim: claim(), pipeline: { stage: 'needs_copilot', attempts: 1 } }),
+        '',
+      ),
+    ).toEqual({ action: 'none', reason: 'question_pending', status: 'running' });
+  });
+
+  it('push 任务不受影响：source 不是 pull ⇒ 不归本规则管', () => {
+    expect(
+      adjudicateWorkerRoundEnd(heldTask({ source: 'push', status: 'running' }), '尾巴'),
+    ).toEqual({ action: 'none', reason: 'not_pull', status: 'running' });
+    expect(adjudicateWorkerRoundEnd(null, '')).toEqual({ action: 'none', reason: 'task_not_found', status: null });
+  });
+
+  it('回合结束无结果后的 pipeline 与裁决里那份一致', () => {
+    expect(pipelineAfterRoundEnd({ stage: 'implementing', attempts: 4 })).toEqual({
+      stage: 'implementing',
+      attempts: 5,
+      lastError: WORKER_EXITED_WITHOUT_RESULT,
+    });
+  });
+});
+
+describe('worker-result：输出尾部', () => {
+  it('output = 说明行 + 输出尾部，整段不超过摘要预算（尾部不被 core 摘要截掉）', () => {
+    const output = workerRoundEndOutput('x'.repeat(5_000));
+    expect(Array.from(output).length).toBe(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS);
+    expect(output.endsWith('x'.repeat(100))).toBe(true);
+    // 没有输出 ⇒ 只有说明行（空串不编造尾部）。
+    expect(workerRoundEndOutput('')).not.toContain('xxxx');
+  });
+
+  it('短输出的尾部原样保留（按码点切，不切坏代理对）', () => {
+    const tail = `${'😀'.repeat(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS)}结束`;
+    const output = workerRoundEndOutput(tail);
+    expect(output.endsWith('结束')).toBe(true);
+    expect(output.includes('�')).toBe(false);
+    expect(Array.from(output).length).toBeLessThanOrEqual(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS);
+  });
+});
