@@ -54,6 +54,11 @@ export const NEEDS_YOU_CLOSE_EVENT = 'needs-you-close';
 /** 广播触发重读的最小间隔（ms）。 */
 export const NEEDS_YOU_READ_MIN_INTERVAL_MS = 3000;
 
+/** S3b-3：面板封顶与小地图上沿之间留的缝（px）—— 面板不贴着小地图画。 */
+export const NEEDS_YOU_MINIMAP_GAP_PX = 8;
+/** S3b-3：留不出这么多可用高度（px）就不封顶 —— 宁可走 CSS 上限，不把面板挤成没法用。 */
+export const NEEDS_YOU_MIN_USABLE_PX = 160;
+
 /** 没接读口时芯片上的那句。 */
 export const NEEDS_YOU_UNWIRED_LABEL = '未接读口';
 
@@ -130,7 +135,11 @@ const CHIP_STYLE = `
     font-size: var(--srf-font-size-xs);
     font-weight: var(--srf-font-weight-semibold);
     font-variant-numeric: tabular-nums;
-    line-height: 1.5;
+    /* S3b-3：徽标不撑高行盒 —— border-box 下整体高度 = 字号 × 行高比（边框含在内），
+       恒不超过同一行文字的行盒（文字字号更大）。行高跟 token，不硬编码比例。 */
+    line-height: var(--srf-line-height);
+    box-sizing: border-box;
+    height: calc(var(--srf-line-height) * 1em);
   }
   .ny-count[data-tone="alert"] { color: var(--srf-accent); }
   .ny-count[data-tone="zero"] { color: var(--srf-text-muted); }
@@ -578,6 +587,37 @@ export function defineNeedsYouInbox(): void {
 }
 
 // ============================================================================
+// 几何封顶（S3b-3）：面板不被小地图盖住
+// ============================================================================
+
+/** 页面上的一块矩形（视口坐标），从 DOMRect 取数。 */
+export interface NeedsYouBox {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+/** 槽位要想不压到小地图，最多能有多高；不需要封顶就回 null。 */
+export function needsYouMaxHeightBelow(
+  slot: NeedsYouBox,
+  minimap: NeedsYouBox | null,
+  options?: { readonly gap?: number; readonly minUsable?: number },
+): number | null {
+  if (minimap === null) return null;
+  const gap = options?.gap ?? NEEDS_YOU_MINIMAP_GAP_PX;
+  const minUsable = options?.minUsable ?? NEEDS_YOU_MIN_USABLE_PX;
+  // 水平不重叠 ⇒ 面板再高也盖不到小地图，不用封。
+  if (minimap.left >= slot.right || minimap.right <= slot.left) return null;
+  // 小地图上沿不高于槽位上沿 ⇒ 竖直方向也叠不上（小地图在上方或齐平），不用封。
+  if (minimap.top <= slot.top) return null;
+  const cap = minimap.top - slot.top - gap;
+  // 留不出 minUsable 的可用高度就不封：宁可走 CSS 上限，不把面板挤成没法用。
+  if (cap < minUsable) return null;
+  return Math.floor(cap);
+}
+
+// ============================================================================
 // 挂载
 // ============================================================================
 
@@ -593,6 +633,8 @@ export interface NeedsYouInboxDeps {
   readonly now?: () => number;
   /** 从世界态取当前副本 id，缺省 `state.activeInstanceId ?? DEFAULT_INSTANCE_ID`。 */
   readonly instanceId?: (state: WorldState) => string;
+  /** 几何测量（S3b-3）：槽位宿主与小地图的包围盒；缺省从 DOM 读（宿主 getBoundingClientRect + `strat-minimap`）。 */
+  readonly measure?: (host: HTMLElement) => { readonly slot: NeedsYouBox; readonly minimap: NeedsYouBox | null };
 }
 
 /** 两个宿主槽位：芯片与面板分别 append 进去。 */
@@ -617,6 +659,19 @@ interface InFlight {
 const SETTLED: Promise<void> = Promise.resolve();
 
 const defaultInstanceId = (state: WorldState): string => state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+
+function boxOf(rect: DOMRect): NeedsYouBox {
+  return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+}
+
+/** 缺省测量：槽位宿主的包围盒 + `strat-minimap` 的包围盒；量不到小地图回 null（不封顶）。 */
+const defaultMeasure = (host: HTMLElement): { readonly slot: NeedsYouBox; readonly minimap: NeedsYouBox | null } => {
+  const minimapRect = document.querySelector('strat-minimap')?.getBoundingClientRect() ?? null;
+  return {
+    slot: boxOf(host.getBoundingClientRect()),
+    minimap: minimapRect === null ? null : boxOf(minimapRect),
+  };
+};
 
 let inboxSeq = 0;
 
@@ -652,6 +707,7 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
 
   const now = deps.now ?? ((): number => Date.now());
   const instanceIdOf = deps.instanceId ?? defaultInstanceId;
+  const measure = deps.measure ?? defaultMeasure;
 
   let unmounted = false;
   let open = false;
@@ -796,6 +852,13 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
     readNow();
   };
 
+  /** S3b-3：量槽位与小地图，把封顶写进宿主槽位的内联样式（只在打开时有意义）。 */
+  const applyMinimapCap = (): void => {
+    const measured = measure(hosts.panel);
+    const cap = needsYouMaxHeightBelow(measured.slot, measured.minimap);
+    hosts.panel.style.maxHeight = cap === null ? '' : `${cap}px`;
+  };
+
   /** 唯一会把面板打开的入口是人点芯片 —— 别处不许调 setOpen(true)。 */
   const setOpen = (next: boolean): void => {
     if (unmounted || open === next) return;
@@ -804,8 +867,17 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
     panel.setOpen(open);
     // 宿主槽位与面板同步开合（S3b-2）：面板收起 ⇒ 槽位不占位。
     hosts.panel.hidden = !open;
-    // 每次打开都读一次：不拿上一次的旧数据糊弄。
-    if (open) readNow();
+    if (open) {
+      // 每次打开都读一次：不拿上一次的旧数据糊弄。
+      readNow();
+      // S3b-3：打开时才按小地图上沿封顶高度，并监听 resize（窗口变了重量重算）。
+      applyMinimapCap();
+      window.addEventListener('resize', applyMinimapCap);
+    } else {
+      // 收起：清空内联封顶并退订 resize —— 只在打开时监听，收起后不留监听。
+      hosts.panel.style.maxHeight = '';
+      window.removeEventListener('resize', applyMinimapCap);
+    }
   };
 
   const onToggle = (): void => {
@@ -830,6 +902,9 @@ export function mountNeedsYouInbox(deps: NeedsYouInboxDeps, hosts: NeedsYouInbox
       unsubscribe = null;
       clearTimer();
       pending = false;
+      // S3b-3：打开态的封顶与 resize 监听不留残留（收起时已退订的话，这里再退一次是无害的幂等）。
+      hosts.panel.style.maxHeight = '';
+      window.removeEventListener('resize', applyMinimapCap);
       chip.removeEventListener(NEEDS_YOU_TOGGLE_EVENT, onToggle);
       panel.removeEventListener(NEEDS_YOU_CLOSE_EVENT, onClose);
       removeElements();

@@ -18,6 +18,8 @@ import {
   NEEDS_YOU_READ_MIN_INTERVAL_MS,
   NEEDS_YOU_TOGGLE_EVENT,
   mountNeedsYouInbox,
+  needsYouMaxHeightBelow,
+  type NeedsYouBox,
   type NeedsYouInboxDeps,
   type NeedsYouInboxHandle,
   type StratNeedsYouChipElement,
@@ -940,5 +942,90 @@ describe('宿主槽位同步（S3b-2：面板收起 ⇒ 宿主槽位 hidden、�
     chipButton(m.chip).click();
     expect(panelHost?.hidden).toBe(true);
     expect(isClosed(m)).toBe(true);
+  });
+});
+
+// ============================================================================
+// S3b-3 几何返修（task_1796786282032_10）：面板不被小地图盖住 —— 封顶规则 + 挂载接线
+// ============================================================================
+
+describe('S3b-3：面板按小地图上沿封顶（needsYouMaxHeightBelow + 挂载接线）', () => {
+  /** 真浏览器读数（640×1200）：槽位 y 727.1–1101.2；小地图 x 422–624、y 1018–1146。 */
+  const SLOT: NeedsYouBox = { top: 727.1, bottom: 1101.2, left: 432, right: 624 };
+  const MINIMAP_OVERLAP: NeedsYouBox = { top: 1018, bottom: 1146, left: 422, right: 624 };
+
+  type CapCase = readonly [
+    string,
+    NeedsYouBox,
+    NeedsYouBox | null,
+    { readonly gap?: number; readonly minUsable?: number } | undefined,
+    number | null,
+  ];
+
+  const capCases: readonly CapCase[] = [
+    ['小地图 null ⇒ null', SLOT, null, undefined, null],
+    ['水平不重叠（小地图在槽位右侧之外）⇒ null', SLOT, { top: 700, bottom: 900, left: 700, right: 800 }, undefined, null],
+    ['小地图上沿不高于槽位上沿 ⇒ null', SLOT, { top: 700, bottom: 900, left: 500, right: 600 }, undefined, null],
+    ['正常重叠 ⇒ floor(1018 − 727.1 − 8) = 282', SLOT, MINIMAP_OVERLAP, undefined, 282],
+    ['留不出 160px 可用高度 ⇒ null', SLOT, { top: 800, bottom: 900, left: 500, right: 600 }, undefined, null],
+    ['自定义 gap 生效 ⇒ floor(1018 − 727.1 − 20) = 270', SLOT, MINIMAP_OVERLAP, { gap: 20 }, 270],
+  ];
+
+  test.each(capCases)('needsYouMaxHeightBelow %s', (_name, slot, minimap, options, expected) => {
+    expect(needsYouMaxHeightBelow(slot, minimap, options)).toBe(expected);
+  });
+
+  test('打开 ⇒ 注入的 measure 量到重叠：宿主槽位内联 maxHeight = 282px；收起后清空', async () => {
+    const measure = jest.fn(() => ({ slot: SLOT, minimap: MINIMAP_OVERLAP }));
+    const m = mountInbox({ deps: { measure } });
+    const panelHost = m.panel.parentElement;
+    if (!panelHost) throw new Error('宿主没挂上');
+
+    chipButton(m.chip).click();
+    await m.flush();
+    expect(measure).toHaveBeenCalled();
+    expect(panelHost.style.maxHeight).toBe('282px');
+
+    closeButton(m.panel).click();
+    expect(panelHost.style.maxHeight).toBe('');
+  });
+
+  test('打开 ⇒ 注入的 measure 量到不重叠：内联 maxHeight 保持为空', async () => {
+    const measure = jest.fn(() => ({ slot: SLOT, minimap: { top: 700, bottom: 900, left: 700, right: 800 } }));
+    const m = mountInbox({ deps: { measure } });
+    const panelHost = m.panel.parentElement;
+    if (!panelHost) throw new Error('宿主没挂上');
+
+    chipButton(m.chip).click();
+    await m.flush();
+    expect(measure).toHaveBeenCalled();
+    expect(panelHost.style.maxHeight).toBe('');
+  });
+
+  test('resize 监听只在打开时存在：打开加 1 次、收起移除 1 次，卸载后没有残留', () => {
+    const addSpy = jest.spyOn(window, 'addEventListener');
+    const removeSpy = jest.spyOn(window, 'removeEventListener');
+    const resizeAdds = (): number => addSpy.mock.calls.filter((call) => call[0] === 'resize').length;
+    const resizeRemoves = (): number => removeSpy.mock.calls.filter((call) => call[0] === 'resize').length;
+
+    const m = mountInbox();
+    // 挂载（收起态）：不监听。
+    expect(resizeAdds()).toBe(0);
+
+    chipButton(m.chip).click();
+    // 打开：加 1 次。
+    expect(resizeAdds()).toBe(1);
+
+    closeButton(m.panel).click();
+    // 收起：移除 1 次。
+    expect(resizeRemoves()).toBe(1);
+
+    m.handle.unmount();
+    // 卸载：不再加；remove 至少与 add 一样多（卸载后没有残留）。
+    expect(resizeAdds()).toBe(1);
+    expect(resizeRemoves()).toBeGreaterThanOrEqual(resizeAdds());
+
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
   });
 });

@@ -350,3 +350,55 @@ describe('挂载条件：两个宿主都找得到且接了读口才挂（直接�
     expect(panelHost.children).toHaveLength(0);
   });
 });
+
+// ============================================================================
+// S3b-3 几何返修（task_1796786282032_10）：样式钉子 + 槽位共存 / 态势槽位 hidden 不被组件动
+// ============================================================================
+
+describe('S3b-3：右栏槽位规则（样式钉子 + DOM 现状）', () => {
+  test('主屏样式：收件箱打开时态势槽位让位；收件箱槽位 max-height = min(420px, 45%)', () => {
+    const { port } = fakePort();
+    const h = mountHarness({ needsYou: port });
+    // 取挂上的主屏里那块 <style> 的文本（main-screen 把 MAIN_SCREEN_STYLE 注入宿主）。
+    const styleEl = must(h.host.querySelector('style'), '主屏 <style>');
+    const styleText = styleEl.textContent ?? '';
+
+    // 让位规则：只在收件箱槽位不 hidden 时成立（specificity 高于 .hud-status-slot[hidden]）。
+    expect(styleText).toContain(
+      '.hud-rail-right:has(.hud-needs-you-slot:not([hidden])) .hud-status-slot { display: none; }',
+    );
+    // 槽位封顶：与会话 / 日志槽位同口径的 45%。
+    const slotStart = styleText.indexOf('.hud-needs-you-slot {');
+    expect(slotStart).toBeGreaterThanOrEqual(0);
+    const slotBlock = styleText.slice(slotStart, styleText.indexOf('}', slotStart));
+    expect(slotBlock).toContain('max-height: min(420px, 45%)');
+    h.unmount();
+  });
+
+  test('主屏挂载后：收件箱槽位与态势槽位同时存在；态势槽位的 hidden 不被本组件动过（开合收件箱不变）', async () => {
+    const { port } = fakePort();
+    const h = mountHarness({ needsYou: port });
+    const slot = slotOf(h.host);
+    const statusScreen = must(h.host.querySelector<HTMLElement>('[data-role="status-screen"]'), '态势槽位');
+    // 两个槽位都在 DOM 里（让位靠 CSS 的 :has() 规则，DOM 不删节点）。
+    expect(slot.classList.contains('hud-needs-you-slot')).toBe(true);
+    expect(statusScreen.classList.contains('hud-status-slot')).toBe(true);
+
+    // 收起态：态势槽位的 hidden 是模板缺省（true）—— 收件箱组件没动过它。
+    const hiddenBefore = statusScreen.hasAttribute('hidden');
+    expect(hiddenBefore).toBe(true);
+
+    // 打开收件箱：态势槽位的 hidden 属性原样（让位纯靠 CSS，不写属性）。
+    clickChip(must(entryOf(h.host).querySelector<StratNeedsYouChipElement>(NEEDS_YOU_CHIP_TAG), '芯片元素'));
+    await flush();
+    expect(slot.hidden).toBe(false);
+    expect(statusScreen.hasAttribute('hidden')).toBe(hiddenBefore);
+
+    // 收起收件箱：仍然没动。
+    clickClose(must(slot.querySelector<StratNeedsYouInboxElement>(NEEDS_YOU_INBOX_TAG), '面板元素'));
+    expect(slot.hidden).toBe(true);
+    expect(statusScreen.hasAttribute('hidden')).toBe(hiddenBefore);
+    expect(statusScreen.hidden).toBe(true);
+    h.unmount();
+  });
+});

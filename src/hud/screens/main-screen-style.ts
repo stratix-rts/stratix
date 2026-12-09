@@ -450,12 +450,15 @@ export const MAIN_SCREEN_STYLE = `
      why 槽位在流里（flex 列里占位、排在态势槽位之上）而不是浮层：跟态势总览同一口径 —— 打开时把下面的
        会话面板 / 日志抽屉往下挤，不盖住它们；收起时 [hidden] 整块不占位。
      why max-height 封顶：右栏是 flex 列，槽位 flex: 1 1 auto 会吃掉剩余高度 —— 封顶后长列表在槽位内滚动，
-       会话面板仍保有它那一段（45% 封顶，规则未动）。 */
+       会话面板仍保有它那一段。S3b-3 把封顶从 60vh 收成 45%（与会话 / 日志槽位同口径）：真浏览器里
+       「态势 + 收件箱」同时展开时右栏放不下（收件箱只剩 151px），45% 给三块各留一段。
+     收件箱打开时态势总览让位见下面 :has() 那条；flex / min-height / overflow 未动 —— 放不下时它能缩，
+       不把会话 / 日志槽位顶出右栏。≤700px 的容器查询块不动（窄屏也在流里，同样适用）。 */
   .hud-needs-you-entry { position: relative; display: inline-flex; margin-right: var(--srf-spacing-xs); }
   .hud-needs-you-slot {
     flex: 1 1 auto;
     min-height: 0;
-    max-height: min(420px, 60vh);
+    max-height: min(420px, 45%);
     overflow: auto;
     padding: var(--srf-spacing-xs);
     border: var(--srf-border-width) solid var(--srf-border);
@@ -463,6 +466,12 @@ export const MAIN_SCREEN_STYLE = `
     background: var(--srf-panel-elevated);
   }
   .hud-needs-you-slot[hidden] { display: none; }
+  /* S3b-3（task_1796786282032_10）：右栏放不下「态势 + 收件箱」同时展开 —— 收件箱打开时态势总览让位
+     （display: none），关掉就回来。why 用 CSS 而不是改开关逻辑：态势自己的开关状态与 [hidden] 语义不动
+       （main-screen-controls 一行不用改）；:has() 的参数只在收件箱槽位不 hidden 时成立，收起即失效。
+     why specificity 压得住：:has() 取参数里最specific的一条 —— 本选择器 (0,4,0) 高于
+       .hud-status-slot[hidden] 的 (0,2,0) 与 .hud-status-slot 自己的 display。 */
+  .hud-rail-right:has(.hud-needs-you-slot:not([hidden])) .hud-status-slot { display: none; }
   .hud-drawer-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
   .hud-session-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
   /* 控制岛（Z4；@since v3.4）：贴底居中一块，内容自适应、高度封顶。
