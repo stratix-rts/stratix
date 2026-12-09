@@ -387,6 +387,7 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
+  // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -394,6 +395,7 @@ export async function startGatewayService(
     contextFile,
     gapLedger,
     requirementGates,
+    evalLoops: booted.evalLoops,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
@@ -406,6 +408,7 @@ export async function startGatewayService(
     drivers: booted.drivers,
     gapLedger,
     requirementGates,
+    evalLoops: booted.evalLoops,
     defaultDriver: DEFAULT_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,

@@ -1,6 +1,10 @@
+import { deriveGoalTitle } from '@stratix/task-engine';
+
+import type { EvalOptimizeLoopState } from '../../../app/services/eval-optimize-loop';
 import { GAP_LEDGER_DEFAULT_LIMIT, type GapLedgerAggregate } from '../../../app/services/gap-ledger';
 import type {
   RequirementGateKind,
+  RequirementGateState,
   RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
 import type { TaskResultEnvelope } from '../../../app/services/task-result';
@@ -10,7 +14,12 @@ import {
   missionPriorityOf,
   type MissionQueue,
 } from '../../../core/mission';
-import { filterInstanceScope } from '../../../core/project/entity-scope';
+import {
+  buildNeedsYouSummary,
+  type NeedsYouEvalLoopInput,
+  type NeedsYouSummary,
+} from '../../../core/needs-you';
+import { filterInstanceScope, inInstanceScope } from '../../../core/project/entity-scope';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_WIP_LIMIT,
@@ -170,7 +179,7 @@ function gapLedgerSection(host: McpHost, instanceId: string, now: number): GapLe
 }
 
 /** 一道还没通过的需求门（requirement_gates 段的条目）：账本事实 + 世界态里的标题 / 相位。
- *  终态 / 已删除任务上的门在成段前就被过滤掉（见 requirementGatesSection），所以这里的 title / phase 实际不会是 null；
+ *  终态 / 已删除任务上的门在成段前就被过滤掉（见 filterRequirementGates），所以这里的 title / phase 实际不会是 null；
  *  类型保留 null 是为了不改动读这一段的调用方。 */
 interface RequirementGateItem {
   readonly mission_id: string;
@@ -189,43 +198,244 @@ type RequirementGatesSection =
       readonly count: number;
       /** 被终态 / 已删除过滤掉的门数（mission_1796698998842_32 R1）；没有也是如实的 0。 */
       readonly omitted_terminal: number;
+      /** 属于别的副本、不列进 open 的门数（mission_1796770596007_7 S2）；没有也是如实的 0。 */
+      readonly omitted_other_instance: number;
       readonly open: readonly RequirementGateItem[];
     };
 
+/** requirement_gates 段与 needs_you 的需求门一路共用的同一句原因（宿主没有账本时）。 */
+const REQUIREMENT_GATES_NOT_AVAILABLE_REASON = '本进程没有需求门账本存储（未接 dataDir 的宿主）';
+
+/** 一道列得出的门：账本事实 + 世界态里那条**还在办**（非终态、没被删）的编组任务。 */
+interface ScopedRequirementGate {
+  readonly gate: RequirementGateState;
+  readonly mission: MissionView;
+}
+
+/** 需求门按实例过滤的结果（requirement_gates 段与 needs_you 的需求门一路共用）。 */
+interface ScopedRequirementGates {
+  readonly listed: readonly ScopedRequirementGate[];
+  readonly omittedTerminal: number;
+  readonly omittedOtherInstance: number;
+}
+
 /**
- * 需求门段（mission_1796617749310_16 R2）：available（列出**未通过**的门 —— 哪道门在等回答、哪道门打回了什么）/
- * not_available（本进程没有账本）。
- * why 没有读失败分支：账本只在启动时读一次文件（读不了在启动时就抛），之后 `listOpen` 是纯内存投影。
- * why 不按实例过滤：门登记时记了副本，但账本的 `listOpen` 口径是全局未通过清单，本段不另加一层过滤；
- *   条目带 mission_id，副驾要按实例看时自己对照上面各段的任务 id。
+ * 需求门按实例过滤（mission_1796770596007_7 S2）—— `requirement_gates` 段与 `needs_you` 的需求门一路
+ * **共用这一个函数**（两处各写一份必然漂移：副驾看到的门清单与收件箱里的门会对不上）。
+ * 归属判定：门登记时记的副本优先；没记（null / 老账本）取所属任务的副本；都没有按默认沙盒口径 ——
+ *   判定走 `inInstanceScope`（COALESCE：缺省 / null ⇒ 默认沙盒），与落库层、桥接层是同一条口径，这里不另写比较。
+ * why 按实例过滤：副驾摘要的其余各段都按 instance_id 隔离，门此前却是全局清单 —— 副驾会把别的副本的
+ *   「待答问题」当成自己这个副本的待办。别的副本的门不是「收尾了」，所以**先副本、后终态**：
+ *   它只进 `omittedOtherInstance`，不冒充 `omittedTerminal`。
+ * 不变量：listed.length + omittedTerminal + omittedOtherInstance === open.length（`count` 仍等于列出的条数）。
  * 终态过滤（mission_1796698998842_32 R1）：`listOpen` 是账本的纯内存投影，任务收尾 / 被移除不会回头改账本
  *   （账本只追加），所以已 done / cancelled、或已从战场移除的任务上的门仍会在 `listOpen` 里 ——
  *   副驾摘要要是照列，就会一直报一条早已不在办的「待办门」。这里按世界态过滤：查不到这条任务、或相位是终态
- *   ⇒ 不列出，数量记在 `omitted_terminal`（0 也如实给）；`count` 仍等于列出的条数。
+ *   ⇒ 不列出，数量记在 `omittedTerminal`（0 也如实给）。
+ * why 没有读失败分支：账本只在启动时读一次文件（读不了在启动时就抛），之后 `listOpen` 是纯内存投影。
  */
-function requirementGatesSection(host: McpHost): RequirementGatesSection {
-  if (!host.requirementGates) {
-    return { status: 'not_available', reason: '本进程没有需求门账本存储（未接 dataDir 的宿主）' };
-  }
-  const open = host.requirementGates.listOpen();
-  const missions = new Map((host.getWorldState().missions ?? []).map((mission) => [mission.id, mission]));
-  const listed = open.filter((gate) => {
+function filterRequirementGates(
+  open: readonly RequirementGateState[],
+  missions: ReadonlyMap<string, MissionView>,
+  instanceId: string,
+): ScopedRequirementGates {
+  let omittedTerminal = 0;
+  let omittedOtherInstance = 0;
+  const listed: ScopedRequirementGate[] = [];
+  for (const gate of open) {
     const mission = missions.get(gate.missionId);
-    return mission !== undefined && !isTerminalPhase(mission.phase);
-  });
+    if (!inInstanceScope({ instanceId: gate.instanceId ?? mission?.instanceId }, instanceId)) {
+      omittedOtherInstance += 1;
+      continue;
+    }
+    if (mission === undefined || isTerminalPhase(mission.phase)) {
+      omittedTerminal += 1;
+      continue;
+    }
+    listed.push({ gate, mission });
+  }
+  return { listed, omittedTerminal, omittedOtherInstance };
+}
+
+/** 账本里未通过的门按实例过滤；宿主没有账本 ⇒ null（两处据此如实报 not_available）。 */
+function scopedRequirementGates(
+  host: McpHost,
+  missions: ReadonlyMap<string, MissionView>,
+  instanceId: string,
+): ScopedRequirementGates | null {
+  if (!host.requirementGates) return null;
+  return filterRequirementGates(host.requirementGates.listOpen(), missions, instanceId);
+}
+
+/**
+ * 需求门段（mission_1796617749310_16 R2）：available（列出**未通过**的门 —— 哪道门在等回答、哪道门打回了什么）/
+ * not_available（本进程没有账本）。过滤口径见 filterRequirementGates。
+ */
+function requirementGatesSection(scoped: ScopedRequirementGates | null): RequirementGatesSection {
+  if (!scoped) {
+    return { status: 'not_available', reason: REQUIREMENT_GATES_NOT_AVAILABLE_REASON };
+  }
   return {
     status: 'available',
-    count: listed.length,
-    omitted_terminal: open.length - listed.length,
-    open: listed.map((gate) => ({
+    count: scoped.listed.length,
+    omitted_terminal: scoped.omittedTerminal,
+    omitted_other_instance: scoped.omittedOtherInstance,
+    open: scoped.listed.map(({ gate, mission }) => ({
       mission_id: gate.missionId,
       kind: gate.kind,
       status: gate.status,
       questions: [...gate.questions],
       gaps: [...gate.gaps],
-      title: missions.get(gate.missionId)?.title ?? null,
-      phase: missions.get(gate.missionId)?.phase ?? null,
+      title: mission.title,
+      phase: mission.phase,
     })),
+  };
+}
+
+/** needs_you 的需求门 / 自循环两路的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。 */
+type NeedsYouSourceStatus =
+  | { readonly status: 'available' }
+  | { readonly status: 'not_available'; readonly reason: string }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+/** needs_you 段：`buildNeedsYouSummary` 的返回原样铺开，外加四路数据源逐路的在不在。 */
+type NeedsYouSection = NeedsYouSummary & {
+  readonly sources: {
+    readonly world_state: { readonly status: 'available' };
+    readonly requirement_gates: NeedsYouSourceStatus;
+    readonly eval_loops: NeedsYouSourceStatus;
+    readonly atlas_segments: { readonly status: 'not_available'; readonly reason: string };
+  };
+};
+
+const EVAL_LOOPS_NOT_AVAILABLE_REASON = '本进程没有自循环读口（未接 service 的宿主）';
+const ATLAS_SEGMENTS_NOT_AVAILABLE_REASON =
+  'Atlas 段没有列出端口（AtlasMcpHost 只有按 requestId 的 dispatchStatus），本路恒为空，不表示没有被挡的段';
+
+type EvalLoopSource =
+  | { readonly status: 'available'; readonly loops: readonly NeedsYouEvalLoopInput[] }
+  | { readonly status: 'not_available' | 'unavailable'; readonly reason: string };
+
+/**
+ * 自循环一路（mission_1796770596007_7 S2）：只取 `needs_driver` / `needs_human` 且属于本副本的自循环。
+ * 归属用 `inInstanceScope({ instanceId: loop.instanceId }, instanceId)`：老审计没记副本 ⇒ 默认沙盒口径。
+ * `list()` 抛错不吞（与 gap_ledger 段同款纪律）：这一路如实报 unavailable，不冒充「没有在等的自循环」。
+ */
+function evalLoopSource(host: McpHost, instanceId: string): EvalLoopSource {
+  if (!host.evalLoops) {
+    return { status: 'not_available', reason: EVAL_LOOPS_NOT_AVAILABLE_REASON };
+  }
+  try {
+    const loops = host.evalLoops
+      .list()
+      .filter((loop) =>
+        (loop.status === 'needs_driver' || loop.status === 'needs_human')
+        && inInstanceScope({ instanceId: loop.instanceId }, instanceId));
+    return { status: 'available', loops: loops.map((loop) => evalLoopInput(loop, instanceId)) };
+  } catch (error) {
+    return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** 一条在等的自循环 ⇒ core/needs-you 的入参。 */
+function evalLoopInput(loop: EvalOptimizeLoopState, instanceId: string): NeedsYouEvalLoopInput {
+  const needsDriver = loop.status === 'needs_driver';
+  const driverAction = needsDriver ? loop.driverAction ?? null : null;
+  const humanAction = loop.status === 'needs_human' ? loop.humanAction : null;
+  let detail: string | undefined;
+  if (driverAction) {
+    detail = `自循环等活跃副驾确认（needs_driver）：${driverAction.summary}`;
+  } else if (humanAction) {
+    detail = `自循环等人工处理（needs_human，${humanAction.reason}）：${humanAction.summary}`;
+  }
+  return {
+    id: loop.loopId,
+    status: loop.status,
+    title: `评估-优化自循环（任务 ${loop.taskId}）`,
+    // needs_driver 且有 driverAction ⇒ 最近一次「发出副驾确认请求」的时刻（重启对账也会刷新它）；其余 ⇒ updatedAt。
+    since: driverAction ? driverAction.requestedAt : loop.updatedAt,
+    // 没有可读原因就不传：缺省句由 core/needs-you 给，这里不另写一份。
+    ...(detail === undefined ? {} : { detail }),
+    // 认领目标 = **请求的副本 id**（不是 loop.instanceId）：老账本没记副本时，认领的就是当前这个副本。
+    instanceId,
+  };
+}
+
+/**
+ * 「需要你」收件箱段（mission_1796770596007_7 S2）—— **纯读投影**：不改相位、不发命令；
+ * 形状、去重、排序、截断都在 core/needs-you（buildNeedsYouSummary），这里只把真实实体翻成它的入参，
+ * 并逐路如实报数据源在不在。
+ * 时间不编造：since 只取实体上已有的时间戳 ——
+ *   - 任务没有「进入 awaiting_approval 的时刻」⇒ 待批准任务一律不传 since（ageUnknown）；
+ *   - pending 编组取 createdAt；需求门取 updatedAt ?? registeredAt；
+ *   - 自循环 needs_driver 取 driverAction.requestedAt，其余取 updatedAt（见 evalLoopInput）。
+ * world_state 恒 available（世界态就是本次调用的那份快照）；Atlas 段没有列出端口 ⇒ 恒 not_available、恒为空。
+ */
+function needsYouSection(context: {
+  readonly host: McpHost;
+  readonly state: WorldState;
+  readonly instanceId: string;
+  readonly blocked: MissionQueue['blocked'];
+  readonly scopedGates: ScopedRequirementGates | null;
+  readonly now: number;
+}): NeedsYouSection {
+  const { host, state, instanceId, blocked, scopedGates, now } = context;
+  // 被依赖挡住的 pending 编组：未满足依赖的标题（已不在名册的依赖没有标题 ⇒ 用 id）。
+  const blockedBy = new Map(
+    blocked.map((blockage) => [
+      blockage.mission.id,
+      blockage.dependencies.map((dependency) => dependency.title ?? dependency.id),
+    ]),
+  );
+  const evalLoops = evalLoopSource(host, instanceId);
+  const summary = buildNeedsYouSummary({
+    tasks: filterInstanceScope(state.tasks ?? [], instanceId).map((task) => ({
+      id: task.id,
+      status: task.status,
+      characterId: task.characterId,
+      missionId: task.missionId ?? null,
+      title: `${deriveGoalTitle(task.prompt)}（${task.id}）`,
+    })),
+    missions: filterInstanceScope(state.missions, instanceId).map((mission) => ({
+      id: mission.id,
+      phase: mission.phase,
+      title: mission.title,
+      createdAt: mission.createdAt,
+      decomposition: mission.decomposition,
+      blockedBy: blockedBy.get(mission.id) ?? [],
+    })),
+    // 宿主没有需求门账本 ⇒ 这一路不传（sources 里如实报 not_available）。
+    ...(scopedGates
+      ? {
+          requirementGates: scopedGates.listed.map(({ gate, mission }) => ({
+            missionId: gate.missionId,
+            kind: gate.kind,
+            status: gate.status,
+            title: mission.title,
+            questions: gate.questions,
+            gaps: gate.gaps,
+            since: gate.updatedAt ?? gate.registeredAt,
+          })),
+        }
+      : {}),
+    // 宿主没有自循环读口、或读抛错 ⇒ 这一路不传（sources 里如实报 not_available / unavailable）。
+    ...(evalLoops.status === 'available' ? { evalLoops: evalLoops.loops } : {}),
+    // Atlas 段没有列出端口：恒不传。
+    atlasSegments: null,
+    now,
+  });
+  return {
+    ...summary,
+    sources: {
+      world_state: { status: 'available' },
+      requirement_gates: scopedGates
+        ? { status: 'available' }
+        : { status: 'not_available', reason: REQUIREMENT_GATES_NOT_AVAILABLE_REASON },
+      eval_loops: evalLoops.status === 'available'
+        ? { status: 'available' }
+        : { status: evalLoops.status, reason: evalLoops.reason },
+      atlas_segments: { status: 'not_available', reason: ATLAS_SEGMENTS_NOT_AVAILABLE_REASON },
+    },
   };
 }
 
@@ -240,7 +450,11 @@ export const copilotStatusTool: ToolSpec = {
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
     '缺口账本：gap_ledger 段给出本实例被拒最多的工具 / 错误码（Top 10）与最近样例；读不到时如实报 unavailable，不表示没有缺口。',
-    '需求门：requirement_gates 段列出还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门不列出，数量记在 omitted_terminal；本进程没有账本时如实报 not_available，不表示没有门。',
+    '需求门：requirement_gates 段按实例过滤，只列本实例里还没通过的需求门（哪道门在等回答、哪道门打回了什么，带任务的标题与相位）；已收尾（done / cancelled）或已从战场移除的任务上的门计入 omitted_terminal，别的副本的门计入 omitted_other_instance；本进程没有账本时如实报 not_available，不表示没有门。',
+    '需要你（needs_you 段，只读投影）：在等人的事项清单 —— 任务待批准 / 编组待确认 / 需求门没过 / 自循环等副驾或等人；按已等待时长降序、不知道等了多久的排最后，最多 20 条（counts 按全量）；每条带 blockedKind 与 action（处理它的工具名与参数）。',
+    'needs_you 的时间口径：since 只取实体上已有的时间戳，没有就 ageUnknown=true、不编造（待批准任务没有「进入待批准」的时间戳，一律 ageUnknown）。',
+    'needs_you.sources 逐路如实报数据源在不在：not_available / unavailable 的那一路不计入 items，它在 counts 里是 0 不表示没有；Atlas 段一路恒为 not_available。告警类（命令被拒、driver_not_active、熔断 open）不是待办、不进这一段。',
+    '自循环 needs_driver 的那条先用 stratix_driver_claim 认领当前副本；确认本身走 service 的 HTTP 口（MCP 面没有对应工具）。',
     '超时风险由 running task 的 startedAt 与 timeoutMs 现算。越界和预算将尽当前无结构化事实，',
     '对应风险集合恒为空，并在 risk_capabilities 中明确标为 not_available，不表示已经检测通过。',
     '错误：invalid_arguments / internal_error。',
@@ -267,7 +481,11 @@ export const copilotStatusTool: ToolSpec = {
     const done = missions.filter((mission) => mission.phase === 'done');
     const driver = host.drivers?.get(instanceId) ?? null;
     const delivery = await latestDelivery(host, state, instanceId);
-    const risks = timeoutRisks(filterInstanceScope(state.tasks ?? [], instanceId), Date.now());
+    // 「现在」只取一次：超时风险、缺口账本摘要与 needs_you 共用同一个值。
+    const now = Date.now();
+    const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
+    const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
+    const risks = timeoutRisks(filterInstanceScope(state.tasks ?? [], instanceId), now);
     return toToolResult({
       ok: true,
       data: {
@@ -304,8 +522,9 @@ export const copilotStatusTool: ToolSpec = {
           out_of_bounds: { status: 'not_available', reason: '写范围结构化事实由 M2 提供' },
           budget_near_limit: { status: 'not_available', reason: '当前没有结构化预算用量数据' },
         },
-        gap_ledger: gapLedgerSection(host, instanceId, Date.now()),
-        requirement_gates: requirementGatesSection(host),
+        gap_ledger: gapLedgerSection(host, instanceId, now),
+        requirement_gates: requirementGatesSection(scopedGates),
+        needs_you: needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now }),
       },
     });
   },

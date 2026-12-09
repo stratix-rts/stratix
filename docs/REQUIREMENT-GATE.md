@@ -169,6 +169,7 @@
 | 副驾摘要（R2） | `src/stratix-gateway/mcp/tools/governance.ts`（`stratix_copilot_status` 的 `requirement_gates` 段）|
 | 测试（R2） | `src/stratix-gateway/service/__tests__/mission-report.test.ts`、`src/stratix-gateway/service/__tests__/requirement-gate-wiring.test.ts`、`src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts` |
 | 放弃出口 + 摘要过滤终态门 + 逐字码（mission_1796698998842_32 R1） | `src/stratix-gateway/mcp/tools/mission.ts`（`stratix_mission_cancel` 的放弃出口）、`src/stratix-gateway/mcp/tools/governance.ts`（`requirement_gates` 段的 `omitted_terminal`）、`src/app/services/gap-ledger-core-bridge.ts`（`VERBATIM_CODES`）；对等账本 `src/architecture/command-parity-ledger.ts` |
+| 副驾摘要按实例过滤（mission_1796770596007_7 S2） | `src/stratix-gateway/mcp/tools/governance.ts`（`requirement_gates` 段的 `omitted_other_instance`、`needs_you` 段的需求门一路）|
 
 ## 已知边界
 
