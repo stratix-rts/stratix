@@ -10,6 +10,8 @@
 
 import {
   buildNeedsYouSummary,
+  NEEDS_YOU_MAX_ITEMS,
+  NEEDS_YOU_WINDOW_BY_KIND,
   type NeedsYouBlockedKind,
   type NeedsYouInput,
   type NeedsYouItem,
@@ -281,15 +283,18 @@ describe('4. 截断与计数', () => {
   const permutation = Array.from({ length: 25 }, (_, i) => (i * 7) % 25);
   const summary = buildNeedsYouSummary({
     missions: permutation.map((n) => pendingMission(`m-${String(n).padStart(2, '0')}`, (n + 1) * SECOND)),
-    // 3 条不知道等了多久的任务：排在已知组之后，被 20 条上限截掉，但计数不能丢。
+    // 3 条不知道等了多久的任务：排在已知组之后；编组一类最多取 8 条，它们进得了窗口。计数照旧按全量。
     tasks: [awaitingTask('t-1'), awaitingTask('t-2'), awaitingTask('t-3')],
     now: NOW,
   });
 
-  test('items 截到 20 条，且是等得最久的 20 条', () => {
-    expect(summary.items).toHaveLength(20);
+  test('items 是等得最久的 8 条编组 + 3 条任务，共 11 条（编组超出类上限的 17 条不占窗口）', () => {
+    expect(summary.items).toHaveLength(11);
+    // 等得最久的 8 条编组。
     expect(idsOf(summary)[0]).toBe('mission_confirm:m-24');
-    expect(idsOf(summary)[19]).toBe('mission_confirm:m-05');
+    expect(idsOf(summary)[7]).toBe('mission_confirm:m-17');
+    // 后三条：未知组殿后，组内按 id 字典序。
+    expect(idsOf(summary).slice(8)).toStrictEqual(['task_approval:t-1', 'task_approval:t-2', 'task_approval:t-3']);
   });
 
   test('counts 按全量算（25 条编组 + 3 条任务），不是截断后的 20 条', () => {
@@ -298,6 +303,117 @@ describe('4. 截断与计数', () => {
 
   test('oldestWaitingMs 是那 25 条里最大的', () => {
     expect(summary.oldestWaitingMs).toBe(25 * SECOND);
+  });
+});
+
+// ============================================================================
+// 4b. 窗口按类别保底（S2.5）
+// ============================================================================
+
+describe('4b. 窗口按类别保底：积压的待确认编组不把批准 / 提问挤出窗口（task_1796780416387_8）', () => {
+  const MINUTE = 60 * SECOND;
+  const pad = (n: number): string => String(n).padStart(2, '0');
+
+  test('两个常量从 ../needs-you 出口取得到，值与合同一致，表是冻结的', () => {
+    expect(NEEDS_YOU_MAX_ITEMS).toBe(20);
+    expect(NEEDS_YOU_WINDOW_BY_KIND).toStrictEqual({
+      task_approval: 20,
+      requirement_gate: 20,
+      eval_loop: 20,
+      mission_confirm: 8,
+      atlas_block: 4,
+    });
+    expect(Object.isFrozen(NEEDS_YOU_WINDOW_BY_KIND)).toBe(true);
+  });
+
+  test('74 条编组积压 + 1 条待批准任务 + 1 条需求门 ⇒ 窗口 10 条：最久的 8 条编组、需求门、待批准任务', () => {
+    // 复刻真机读数（专用实例 6bf50086）：74 条待确认编组，createdAt 递增 ⇒ m-01 等得最久（74 分钟）。
+    const missions = Array.from({ length: 74 }, (_, index) =>
+      pendingMission(`m-${pad(index + 1)}`, (74 - index) * MINUTE),
+    );
+    const summary = buildNeedsYouSummary({
+      missions,
+      // 新进的：等得比每条编组都短（旧规则下排在 74 条编组之后，被前 20 条截掉）；任务没有时间戳 ⇒ ageUnknown。
+      requirementGates: [
+        {
+          missionId: 'm-gated',
+          kind: 'requirement-clarify',
+          status: 'awaiting_answers',
+          questions: ['要不要落库？'],
+          since: NOW - 30 * SECOND,
+        },
+      ],
+      tasks: [awaitingTask('t-new')],
+      now: NOW,
+    });
+
+    // 前 8 条：createdAt 最小的 8 条编组；第 9 条需求门（已知组里等得最短，仍在未知组之前）；第 10 条任务。
+    expect(idsOf(summary)).toStrictEqual([
+      ...Array.from({ length: 8 }, (_, index) => `mission_confirm:m-${pad(index + 1)}`),
+      'requirement_gate:m-gated:requirement-clarify',
+      'task_approval:t-new',
+    ]);
+    expect(summary.items).toHaveLength(10);
+    expect(summary.counts).toStrictEqual({
+      ...EMPTY_COUNTS,
+      mission_confirm: 74,
+      requirement_gate: 1,
+      task_approval: 1,
+    });
+    expect(summary.oldestWaitingMs).toBe(74 * MINUTE);
+  });
+
+  test('10 条 Atlas 段 ⇒ 窗口里只有等得最久的 4 条（类上限 4）', () => {
+    const summary = buildNeedsYouSummary({
+      // seg-01 等得最久（10s）… seg-10 最短（1s）；输入顺序故意倒着给。
+      atlasSegments: Array.from({ length: 10 }, (_, index) => ({
+        id: `seg-${pad(10 - index)}`,
+        since: NOW - (index + 1) * SECOND,
+      })),
+      now: NOW,
+    });
+    expect(idsOf(summary)).toStrictEqual(['atlas_block:seg-01', 'atlas_block:seg-02', 'atlas_block:seg-03', 'atlas_block:seg-04']);
+    expect(summary.items.map((item) => item.waitingMs)).toStrictEqual([10 * SECOND, 9 * SECOND, 8 * SECOND, 7 * SECOND]);
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, atlas_block: 10 });
+    expect(summary.oldestWaitingMs).toBe(10 * SECOND);
+  });
+
+  test('不回填：30 条编组、别的类没有 ⇒ 窗口 8 条（不是 20）', () => {
+    const summary = buildNeedsYouSummary({
+      missions: Array.from({ length: 30 }, (_, index) =>
+        pendingMission(`m-${pad(index + 1)}`, (30 - index) * SECOND)),
+      now: NOW,
+    });
+    expect(summary.items).toHaveLength(8);
+    expect(idsOf(summary)[0]).toBe('mission_confirm:m-01');
+    expect(idsOf(summary)[7]).toBe('mission_confirm:m-08');
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, mission_confirm: 30 });
+    expect(summary.oldestWaitingMs).toBe(30 * SECOND);
+  });
+
+  test('总上限仍在：3 条编组 + 25 条自循环（都带 since）⇒ 窗口 20 条，不是 28', () => {
+    const summary = buildNeedsYouSummary({
+      missions: [pendingMission('m-a', 300 * SECOND), pendingMission('m-b', 200 * SECOND), pendingMission('m-c', 100 * SECOND)],
+      // loop-01 等得最久（25s）… loop-25 最短（1s）。
+      evalLoops: Array.from({ length: 25 }, (_, index) => ({
+        id: `loop-${pad(index + 1)}`,
+        status: 'needs_human',
+        since: NOW - (25 - index) * SECOND,
+      })),
+      now: NOW,
+    });
+    expect(summary.items).toHaveLength(20);
+    expect(idsOf(summary).slice(0, 3)).toStrictEqual([
+      'mission_confirm:m-a',
+      'mission_confirm:m-b',
+      'mission_confirm:m-c',
+    ]);
+    // 自循环不设类上限（只受总上限约束）：编组用掉 3 个名额后，窗口里是等得最久的 17 条自循环。
+    expect(idsOf(summary).slice(3)).toStrictEqual(
+      Array.from({ length: 17 }, (_, index) => `eval_loop:loop-${pad(index + 1)}`),
+    );
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, mission_confirm: 3, eval_loop: 25 });
+    expect(summary.oldestWaitingMs).toBe(300 * SECOND);
   });
 });
 

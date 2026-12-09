@@ -69,9 +69,15 @@ export interface NeedsYouItem {
 
 /** 一份收件箱快照。 */
 export interface NeedsYouSummary {
-  /** 按 waitingMs 降序、ageUnknown 排最后；最多 20 条。 */
+  /**
+   * 窗口：先按 waitingMs 降序、ageUnknown 排最后，再**按类别保底取舍**（每类上限见 NEEDS_YOU_WINDOW_BY_KIND），
+   * 总共最多 20 条（NEEDS_YOU_MAX_ITEMS），不回填。
+   *
+   * 为什么不是直接截前 20 条：待确认编组一积压就会占满整个窗口（真机读数 counts.mission_confirm = 74），
+   * 把等得短的批准 / 提问挤出 items —— 收件箱最该让人看见的东西反而看不见。
+   */
   readonly items: readonly NeedsYouItem[];
-  /** 按 kind 计数，统计的是**全量**（去重后、截断前），不是 items 里的 20 条。五个键恒在。 */
+  /** 按 kind 计数，统计的是**全量**（去重后、取舍前），不是 items 窗口里的那几条。五个键恒在。 */
   readonly counts: Readonly<Record<NeedsYouKind, number>>;
   /** 全量里最大的 waitingMs；没有一条知道等了多久 = null。 */
   readonly oldestWaitingMs: number | null;
@@ -162,8 +168,26 @@ export interface NeedsYouInput {
  * 常量：口径
  * ------------------------------------------------------------------ */
 
-/** items 的条数上限（counts 与 oldestWaitingMs 不受它影响）。 */
-const MAX_ITEMS = 20;
+/** items 的总条数上限（counts 与 oldestWaitingMs 不受它影响）。 */
+export const NEEDS_YOU_MAX_ITEMS = 20;
+
+/**
+ * 窗口里每个类别最多取几条（S2.5 窗口按类别保底，@since task_1796780416387_8）。
+ *
+ * 为什么按类别设上限：items 原先按「等待时长降序、未知殿后」排完直接截前 20 条。待确认编组一积压
+ * （真机读数：counts.mission_confirm = 74，最久约 44.5 小时）就把窗口占满，新进的待批准任务 / 需求门
+ * 等得短、排在后面，永远进不了 items。所以每类各设上限，积压的类别只占自己的名额。
+ *
+ * 8 / 4 是按那份 74 条积压的真机读数定的（待批准与需求门是等人拍板 / 等人回答，优先让人看见）；
+ * 其余三类不另设，只受总上限 NEEDS_YOU_MAX_ITEMS 约束。
+ */
+export const NEEDS_YOU_WINDOW_BY_KIND: Readonly<Record<NeedsYouKind, number>> = Object.freeze({
+  task_approval: NEEDS_YOU_MAX_ITEMS,
+  requirement_gate: NEEDS_YOU_MAX_ITEMS,
+  eval_loop: NEEDS_YOU_MAX_ITEMS,
+  mission_confirm: 8,
+  atlas_block: 4,
+});
 
 /** detail 里最多内联几条明细原文（问题 / 差距）；条数照实给，超出只列前几条。 */
 const MAX_DETAIL_EXAMPLES = 3;
@@ -388,6 +412,33 @@ function compareItems(a: NeedsYouItem, b: NeedsYouItem): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/**
+ * 窗口取舍：在排好序的 items 上**逐条**取 —— 已取总数 < NEEDS_YOU_MAX_ITEMS 且该类已取条数 < 该类上限
+ * 才取，否则跳过。
+ *
+ * 不回填：某类没用完的名额不给别的类。某类只有它自己时，列最久的 8 条 + counts（全量）已经够用，
+ * 没必要用同类条目把窗口塞满。
+ *
+ * 只管 items 的取舍；counts 与 oldestWaitingMs 由调用方按取舍前的全量算。
+ */
+function pickWindow(sorted: readonly NeedsYouItem[]): NeedsYouItem[] {
+  const taken: Record<NeedsYouKind, number> = {
+    task_approval: 0,
+    mission_confirm: 0,
+    requirement_gate: 0,
+    eval_loop: 0,
+    atlas_block: 0,
+  };
+  const window: NeedsYouItem[] = [];
+  for (const item of sorted) {
+    if (window.length >= NEEDS_YOU_MAX_ITEMS) break;
+    if (taken[item.kind] >= NEEDS_YOU_WINDOW_BY_KIND[item.kind]) continue;
+    taken[item.kind] += 1;
+    window.push(item);
+  }
+  return window;
+}
+
 function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
   const { characterId, missionId, taskId } = draft;
   return {
@@ -411,8 +462,9 @@ function toItem(draft: NeedsYouDraft, now: number): NeedsYouItem {
  *
  * 规则：
  *   - `id = <kind>:<实体 id>`；重复 id 只留一条（since 取更早的，detail 与其余字段取先到的）；
- *   - items 按 waitingMs 降序、ageUnknown 排最后（两组内部按 id 字典序），截到 20 条；
- *   - counts 与 oldestWaitingMs 按全量（去重后、截断前）算；
+ *   - items 按 waitingMs 降序、ageUnknown 排最后（两组内部按 id 字典序），再按类别保底取舍到最多 20 条
+ *     （每类上限见 NEEDS_YOU_WINDOW_BY_KIND；不回填 —— 某类只有它自己时，列最久的 8 条 + counts 已够）；
+ *   - counts 与 oldestWaitingMs 按全量（去重后、取舍前）算；
  *   - 入参缺省 / 空数组 / null 都按「没有」处理，不抛。
  *
  * 时间不编造：since 只能是调用方传进来的、实体上已有的时间戳，传不了就 ageUnknown=true（见文件头）。
@@ -454,7 +506,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
   }
 
   return {
-    items: items.slice(0, MAX_ITEMS),
+    items: pickWindow(items),
     counts,
     oldestWaitingMs,
     generatedAt: now,
