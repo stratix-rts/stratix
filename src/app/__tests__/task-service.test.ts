@@ -64,6 +64,7 @@ import type {
   TaskContinuationRecord,
   TaskContinuationStore,
 } from '../services/task-continuation-store';
+import type { TaskSteerAuditEntry } from '../services/task-service';
 import { parseTaskArtifactsJson } from '../services/task-artifacts';
 import { taskFailureCode } from '../services/task-result';
 import { createProjectContextProvider } from '../services/project-context';
@@ -205,6 +206,8 @@ interface HarnessOptions {
    * 缺省 = 不注入（不记会话）—— 既有用例的会话面零变化。
    */
   readonly withSessions?: boolean;
+  /** 追加指令审计口（steer S2）；缺省不注入。 */
+  readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
 }
 
 interface Harness {
@@ -292,6 +295,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     workspaceLifecycle: options.workspaceLifecycle,
     cwdProvider: options.cwdProvider,
     ...(sessionManager ? { sessions: sessionManager } : {}),
+    ...(options.onTaskSteer ? { onTaskSteer: options.onTaskSteer } : {}),
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -3310,5 +3314,179 @@ describe('worker 会话 id 记账（steer S1）：所有任务都记下并随快
       'plan-sess-7',
       'cont-sess-8',
     ]);
+  });
+});
+// ============================================================================
+// steer（mission_1796770596115_10 S2）：运行中追加指令
+// ============================================================================
+
+describe('steer（S2）：运行中追加指令，中止当前轮后续一轮', () => {
+  test('有会话 id ⇒ resume：同 session 续一轮、只发追加指令、全程不 failed', async () => {
+    const stuck = gated(
+      [{ type: 'session', sessionId: 'sess-a' }, { type: 'message', text: '第一轮做到一半' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const audits: TaskSteerAuditEntry[] = [];
+    const h = makeHarness({
+      scripts: [
+        stuck.script,
+        scripted(
+          { type: 'message', text: '按追加指令做完了' },
+          { type: 'done', exitCode: 0, text: '按追加指令做完了', sessionId: 'sess-a' }
+        ),
+      ],
+      onTaskSteer: (entry) => audits.push(entry),
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+
+    const outcome = await h.service.steerTask(task.id, '改成往东', 'xunji');
+    expect(outcome).toEqual({ ok: true, taskId: task.id, status: 'running', mode: 'resume' });
+    stuck.release();
+    await flush();
+
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].options?.sessionId).toBe('sess-a');
+    expect(h.calls[1].prompt).toContain('改成往东');
+    expect(h.calls[1].prompt).not.toContain('原始任务'); // resume 不重发原合同
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '按追加指令做完了' });
+    expect(h.persisted.map((r) => r.status)).not.toContain('failed');
+    expect(h.settled).toHaveLength(1);
+    expect(audits).toEqual([
+      expect.objectContaining({ taskId: task.id, characterId: 'ch-1', who: 'xunji', instruction: '改成往东', mode: 'resume' }),
+    ]);
+    // 任务收尾后执行位释放：下一条能接着跑
+    const next = assign(h, '下一条');
+    await flush();
+    expect(h.store.getState().tasks!.find((item) => item.id === next.id)).toMatchObject({ status: 'completed' });
+  });
+
+  test('没有会话 id ⇒ restart：重发原合同 + 追加指令 + 半成品尾部，新会话', async () => {
+    const stuck = gated(
+      [{ type: 'message', text: '半成品输出' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      scripts: [
+        stuck.script,
+        scripted({ type: 'message', text: '重做完了' }, { type: 'done', exitCode: 0, text: '重做完了', sessionId: null }),
+      ],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    const outcome = await h.service.steerTask(task.id, '改成往西', 'xunji');
+    expect(outcome).toMatchObject({ ok: true, mode: 'restart' });
+    stuck.release();
+    await flush();
+
+    expect(h.calls[1].options?.sessionId ?? null).toBeNull();
+    expect(h.calls[1].prompt).toContain('原始任务');
+    expect(h.calls[1].prompt).toContain('改成往西');
+    expect(h.calls[1].prompt).toContain('半成品输出');
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '重做完了' });
+  });
+
+  test('拒收面：终态 / 不存在 / 空指令；受理后未接手时再追加 ⇒ already-steering', async () => {
+    const stuck = gated([{ type: 'message', text: '做着' }], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const h = makeHarness({
+      scripts: [stuck.script, scripted({ type: 'done', exitCode: 0, text: '续轮完成', sessionId: null })],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    expect(await h.service.steerTask('task_nope', 'x', 'xunji')).toMatchObject({ ok: false, code: 'not-found' });
+    expect(await h.service.steerTask(task.id, '   ', 'xunji')).toMatchObject({ ok: false, code: 'invalid-instruction' });
+    expect(await h.service.steerTask(task.id, 'x'.repeat(8001), 'xunji')).toMatchObject({ ok: false, code: 'invalid-instruction' });
+
+    expect(await h.service.steerTask(task.id, '第一条', 'xunji')).toMatchObject({ ok: true });
+    expect(await h.service.steerTask(task.id, '第二条', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+    stuck.release();
+    await flush();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    expect(await h.service.steerTask(task.id, '再追加', 'xunji')).toMatchObject({ ok: false, code: 'not-running' });
+  });
+
+  test('停止优先：先受理追加指令再受理停止 ⇒ 按停止收尾、不续轮；反过来追加指令被拒', async () => {
+    const stuck = gated([{ type: 'message', text: '做着' }], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const h = makeHarness({
+      scripts: [stuck.script, scripted({ type: 'done', exitCode: 0, text: '不该跑到这里', sessionId: null })],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    expect(await h.service.steerTask(task.id, '第一条', 'xunji')).toMatchObject({ ok: true, mode: 'restart' });
+    expect(await h.service.stopTask(task.id, '人叫停')).toMatchObject({ ok: true, previousStatus: 'running' });
+    stuck.release();
+    await flush();
+
+    expect(h.calls).toHaveLength(1); // 没有续轮
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'failed' });
+    expect(h.store.getState().tasks![0]!.output).toContain('人叫停');
+
+    // 反过来：已受理停止的任务再追加指令 ⇒ stopping
+    const other = gated([{ type: 'message', text: '做着' }], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const h2 = makeHarness({ scripts: [other.script] });
+    const task2 = assign(h2, '另一条');
+    await flush();
+    expect(await h2.service.stopTask(task2.id, '人叫停')).toMatchObject({ ok: true });
+    expect(await h2.service.steerTask(task2.id, '第一条', 'xunji')).toMatchObject({ ok: false, code: 'stopping' });
+    other.release();
+    await flush();
+  });
+
+  test('续轮里再追加 ⇒ 再续一轮，每条都留审计，全程不 failed', async () => {
+    const first = gated([{ type: 'session', sessionId: 'sess-1' }], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const second = gated([], [{ type: 'error', code: 'aborted', message: 'aborted' }]);
+    const audits: TaskSteerAuditEntry[] = [];
+    const h = makeHarness({
+      scripts: [
+        first.script,
+        second.script,
+        scripted(
+          { type: 'message', text: '第三轮完成' },
+          { type: 'done', exitCode: 0, text: '第三轮完成', sessionId: 'sess-1' }
+        ),
+      ],
+      onTaskSteer: (entry) => audits.push(entry),
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    expect(await h.service.steerTask(task.id, '第一次', 'xunji')).toMatchObject({ ok: true, mode: 'resume' });
+    first.release();
+    await flush();
+    expect(h.calls).toHaveLength(2);
+
+    expect(await h.service.steerTask(task.id, '第二次', 'xunji')).toMatchObject({ ok: true, mode: 'resume' });
+    expect(await h.service.steerTask(task.id, '第三次', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+    second.release();
+    await flush();
+
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls[2].options?.sessionId).toBe('sess-1');
+    expect(h.calls[2].prompt).toContain('第二次');
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed', output: '第三轮完成' });
+    expect(h.persisted.map((r) => r.status)).not.toContain('failed');
+    expect(audits.map((entry) => entry.instruction)).toEqual(['第一次', '第二次']);
+  });
+
+  test('restart 模式的半成品尾部超过 2000 字 ⇒ 只带最后 2000 字', async () => {
+    const stuck = gated(
+      [{ type: 'message', text: `${'a'.repeat(500)}${'b'.repeat(2000)}` }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }]
+    );
+    const h = makeHarness({
+      scripts: [stuck.script, scripted({ type: 'message', text: '完成' }, { type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+    await h.service.steerTask(task.id, '继续', 'xunji');
+    stuck.release();
+    await flush();
+
+    expect(h.calls[1].prompt).toContain('b'.repeat(2000));
+    expect(h.calls[1].prompt).not.toContain('a'.repeat(500));
   });
 });
