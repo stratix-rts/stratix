@@ -1,0 +1,4851 @@
+{
+  "capturedAt": "2026-12-09T01:30:22.676Z",
+  "label": "after",
+  "base": "http://127.0.0.1:7963",
+  "lenses": {
+    "wide": {
+      "states": {
+        "detail": {
+          "phase": "detail",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 376.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 403.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 389.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 657,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 239,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 416,
+              "clientHeight": 416,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "formOpen": {
+          "phase": "form-open",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "task-goal",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 63.3,
+              "width": 294,
+              "height": 645.5,
+              "bottom": 708.9,
+              "right": 319
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172,
+              "cy": 386.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 152.1,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 195.7,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 173.9,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 221.1,
+                "width": 268,
+                "height": 26.8,
+                "bottom": 247.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 234.5,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 273.3,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 316.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 295.1,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": -25.9,
+              "width": 54,
+              "height": 27,
+              "bottom": 1.1,
+              "right": 129
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 102,
+              "cy": -12.4,
+              "lightTop": null,
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 402,
+              "scrollLeft": 0,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 402,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 1070,
+              "clientHeight": 1070,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 644,
+              "clientHeight": 644,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "formOpen2s": {
+          "phase": "form-open+2s",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "task-goal",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 63.3,
+              "width": 294,
+              "height": 645.5,
+              "bottom": 708.9,
+              "right": 319
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172,
+              "cy": 386.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 152.1,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 195.7,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 173.9,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 221.1,
+                "width": 268,
+                "height": 26.8,
+                "bottom": 247.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 234.5,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 273.3,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 316.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 295.1,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": -25.9,
+              "width": 54,
+              "height": 27,
+              "bottom": 1.1,
+              "right": 129
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 102,
+              "cy": -12.4,
+              "lightTop": null,
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 402,
+              "scrollLeft": 0,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 402,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 1070,
+              "clientHeight": 1070,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 644,
+              "clientHeight": 644,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "pipeline": {
+          "phase": "pipeline-mode",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "button",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 308.3,
+              "width": 294,
+              "height": 387.8,
+              "bottom": 696.1,
+              "right": 319
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172,
+              "cy": 502.2,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "span",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 648.1,
+              "width": 42,
+              "height": 27,
+              "bottom": 675.1,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 661.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 648.1,
+              "width": 42,
+              "height": 27,
+              "bottom": 675.1,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 661.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 219.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 246.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 232.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 157,
+              "scrollLeft": 0,
+              "scrollHeight": 814,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 157,
+              "scrollHeight": 814,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 812,
+              "clientHeight": 812,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 386,
+              "clientHeight": 386,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "preset": {
+          "phase": "pipeline-preset",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": null,
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 308.3,
+              "width": 294,
+              "height": 387.8,
+              "bottom": 696.1,
+              "right": 319
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172,
+              "cy": 502.2,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "span",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 648.1,
+              "width": 42,
+              "height": 27,
+              "bottom": 675.1,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 661.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 648.1,
+              "width": 42,
+              "height": 27,
+              "bottom": 675.1,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 661.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 219.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 246.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 232.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 157,
+              "scrollLeft": 0,
+              "scrollHeight": 814,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 157,
+              "scrollHeight": 814,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 812,
+              "clientHeight": 812,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 386,
+              "clientHeight": 386,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "custom": {
+          "phase": "pipeline-custom",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": null,
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 308.3,
+              "width": 294,
+              "height": 597.8,
+              "bottom": 906.1,
+              "right": 319
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 172,
+              "cy": 607.2,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "select",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "bottom": 701,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 687.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 674,
+              "width": 42,
+              "height": 27,
+              "bottom": 701,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 687.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 219.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 246.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 232.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 157,
+              "scrollLeft": 0,
+              "scrollHeight": 1024,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 157,
+              "scrollHeight": 1024,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 1022,
+              "clientHeight": 1022,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 596,
+              "clientHeight": 596,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "singleAgain": {
+          "phase": "single-again",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "button",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 25,
+              "y": 63.3,
+              "width": 294,
+              "height": 645.5,
+              "bottom": 708.9,
+              "right": 319
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 172,
+              "cy": 386.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 152.1,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 195.7,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 173.9,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 221.1,
+                "width": 268,
+                "height": 26.8,
+                "bottom": 247.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 234.5,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 38,
+                "y": 273.3,
+                "width": 268,
+                "height": 43.6,
+                "bottom": 316.9,
+                "right": 306
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 172,
+                "cy": 295.1,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 214,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 256
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 235,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 264,
+              "y": 660.9,
+              "width": 42,
+              "height": 27,
+              "bottom": 687.9,
+              "right": 306
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 285,
+              "cy": 674.4,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": -25.9,
+              "width": 54,
+              "height": 27,
+              "bottom": 1.1,
+              "right": 129
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 102,
+              "cy": -12.4,
+              "lightTop": null,
+              "shadowTop": null,
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [
+            {
+              "node": "div.hud-rail-left",
+              "scrollTop": 402,
+              "scrollLeft": 0,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            }
+          ],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 402,
+              "scrollHeight": 1072,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 0,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 1070,
+              "clientHeight": 1070,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 644,
+              "clientHeight": 644,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "afterCancel": {
+          "phase": "after-cancel",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 376.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 403.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 389.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 657,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 239,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 416,
+              "clientHeight": 416,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "afterBroadcast": {
+          "phase": "after-broadcast",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 376.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 403.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 389.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 657,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 239,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 416,
+              "clientHeight": 416,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "beforeBroadcast": {
+          "phase": "before-broadcast",
+          "viewport": {
+            "innerWidth": 1440,
+            "innerHeight": 900
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 75,
+              "y": 376.1,
+              "width": 54,
+              "height": 27,
+              "bottom": 403.1,
+              "right": 129
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 102,
+              "cy": 389.6,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 657,
+              "clientHeight": 657,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 239,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 416,
+              "clientHeight": 416,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 362,
+              "clientHeight": 362,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        }
+      },
+      "errors": [],
+      "shots": {
+        "detail": "after-wide-rail-detail.png",
+        "form": "after-wide-rail-form.png",
+        "form2s": "after-wide-rail-form-2s.png",
+        "custom": "after-wide-rail-custom.png"
+      },
+      "taskOpenAligned": null,
+      "taskOpenClick": {
+        "selector": "button[data-action=\"task-open\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 102.0234375,
+          "y": 389.640625,
+          "width": 54.015625,
+          "height": 27
+        }
+      },
+      "pipelineClick": {
+        "selector": "button[data-action=\"form-mode-pipeline\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 240,
+          "y": 113.203125,
+          "width": 132,
+          "height": 27
+        }
+      },
+      "presetClick": {
+        "selector": "button[data-action=\"pipeline-preset\"]:not([data-preset=\"custom\"])",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 172,
+          "y": 402.203125,
+          "width": 268,
+          "height": 45
+        }
+      },
+      "customClick": {
+        "selector": "button[data-action=\"pipeline-preset\"][data-preset=\"custom\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 172,
+          "y": 549.203125,
+          "width": 268,
+          "height": 45
+        }
+      },
+      "singleClick": {
+        "selector": "button[data-action=\"form-mode-single\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 104,
+          "y": 358.203125,
+          "width": 132,
+          "height": 27
+        }
+      },
+      "cancelClick": {
+        "selector": "button[data-action=\"task-cancel\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 284.9921875,
+          "y": 674.359375,
+          "width": 42.015625,
+          "height": 27
+        }
+      },
+      "broadcast": {
+        "ok": true,
+        "seq": 9,
+        "receivers": 2,
+        "repaintDetected": true
+      }
+    },
+    "narrow": {
+      "states": {
+        "detail": {
+          "phase": "detail",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 763,
+              "clientHeight": 763,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 384,
+              "clientHeight": 384,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "formOpen": {
+          "phase": "form-open",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "task-goal",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 527.5,
+              "bottom": 1025.8,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 762,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 587,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 630.6,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 608.8,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 656,
+                "width": 588,
+                "height": 26.8,
+                "bottom": 682.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 669.4,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 708.2,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 751.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 730,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1299,
+              "clientHeight": 1299,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 920,
+              "clientHeight": 920,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "formOpen2s": {
+          "phase": "form-open+2s",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "task-goal",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 527.5,
+              "bottom": 1025.8,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 762,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 587,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 630.6,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 608.8,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 656,
+                "width": 588,
+                "height": 26.8,
+                "bottom": 682.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 669.4,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 708.2,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 751.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 730,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1299,
+              "clientHeight": 1299,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 920,
+              "clientHeight": 920,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "pipeline": {
+          "phase": "pipeline-mode",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "button",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 387.8,
+              "bottom": 886,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 692.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "span",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 838,
+              "width": 42,
+              "height": 27,
+              "bottom": 865,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 851.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 838,
+              "width": 42,
+              "height": 27,
+              "bottom": 865,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 851.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1159,
+              "clientHeight": 1159,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 780,
+              "clientHeight": 780,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 386,
+              "clientHeight": 386,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "preset": {
+          "phase": "pipeline-preset",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": null,
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 387.8,
+              "bottom": 886,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 692.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "span",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 838,
+              "width": 42,
+              "height": 27,
+              "bottom": 865,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 851.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 838,
+              "width": 42,
+              "height": 27,
+              "bottom": 865,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 851.5,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1159,
+              "clientHeight": 1159,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 780,
+              "clientHeight": 780,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 386,
+              "clientHeight": 386,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "custom": {
+          "phase": "pipeline-custom",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": null,
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 597.8,
+              "bottom": 1096,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 797.1,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "select",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 1048,
+              "width": 42,
+              "height": 27,
+              "bottom": 1075,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 1061.5,
+              "lightTop": "strat-minimap",
+              "shadowTop": "strat-minimap",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 1048,
+              "width": 42,
+              "height": 27,
+              "bottom": 1075,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 1061.5,
+              "lightTop": "strat-minimap",
+              "shadowTop": "strat-minimap",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1369,
+              "clientHeight": 1369,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 990,
+              "clientHeight": 990,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 596,
+              "clientHeight": 596,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "singleAgain": {
+          "phase": "single-again",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": false,
+          "activeElement": "button",
+          "form": {
+            "display": "grid",
+            "hidden": false,
+            "rect": {
+              "x": 13,
+              "y": 498.2,
+              "width": 614,
+              "height": 527.5,
+              "bottom": 1025.8,
+              "right": 627
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 320,
+              "cy": 762,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 587,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 630.6,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 608.8,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 656,
+                "width": 588,
+                "height": 26.8,
+                "bottom": 682.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 669.4,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 26,
+                "y": 708.2,
+                "width": 588,
+                "height": 43.6,
+                "bottom": 751.8,
+                "right": 614
+              },
+              "inViewport": true,
+              "center": {
+                "cx": 320,
+                "cy": 730,
+                "lightTop": "strat-agent-panel",
+                "shadowTop": "textarea",
+                "lightOnHost": true,
+                "shadowInside": true,
+                "hit": true
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 522,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 564
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 543,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 572,
+              "y": 977.8,
+              "width": 42,
+              "height": 27,
+              "bottom": 1004.8,
+              "right": 614
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 593,
+              "cy": 991.3,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 1299,
+              "clientHeight": 1299,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 920,
+              "clientHeight": 920,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "afterCancel": {
+          "phase": "after-cancel",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 763,
+              "clientHeight": 763,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 384,
+              "clientHeight": 384,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "afterBroadcast": {
+          "phase": "after-broadcast",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 763,
+              "clientHeight": 763,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 384,
+              "clientHeight": 384,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        },
+        "beforeBroadcast": {
+          "phase": "before-broadcast",
+          "viewport": {
+            "innerWidth": 640,
+            "innerHeight": 1200
+          },
+          "summary": "阿尔法",
+          "detailPresent": true,
+          "formHidden": true,
+          "activeElement": null,
+          "form": {
+            "display": "none",
+            "hidden": true,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "inputs": {
+            "goal": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "location": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            },
+            "delivery": {
+              "display": "block",
+              "hidden": false,
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0,
+                "bottom": 0,
+                "right": 0
+              },
+              "inViewport": false,
+              "center": {
+                "cx": 0,
+                "cy": 0,
+                "lightTop": "header",
+                "shadowTop": "header",
+                "lightOnHost": false,
+                "shadowInside": false,
+                "hit": false
+              }
+            }
+          },
+          "submit": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "cancel": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0,
+              "bottom": 0,
+              "right": 0
+            },
+            "inViewport": false,
+            "center": {
+              "cx": 0,
+              "cy": 0,
+              "lightTop": "header",
+              "shadowTop": "header",
+              "lightOnHost": false,
+              "shadowInside": false,
+              "hit": false
+            }
+          },
+          "taskOpen": {
+            "display": "block",
+            "hidden": false,
+            "rect": {
+              "x": 63,
+              "y": 424.4,
+              "width": 54,
+              "height": 27,
+              "bottom": 451.4,
+              "right": 117
+            },
+            "inViewport": true,
+            "center": {
+              "cx": 90,
+              "cy": 437.9,
+              "lightTop": "strat-agent-panel",
+              "shadowTop": "button",
+              "lightOnHost": true,
+              "shadowInside": true,
+              "hit": true
+            }
+          },
+          "assigneeReasons": [
+            "→ 布拉沃：空闲 · 成功率 78%",
+            "空闲 · 成功率 78%",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "空闲",
+            "排队 2 · 成功率 71%"
+          ],
+          "queueHint": "",
+          "scrolledAncestors": [],
+          "scroll": {
+            "document": {
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden"
+            },
+            "rail": {
+              "scrollTop": 0,
+              "scrollHeight": 763,
+              "clientHeight": 763,
+              "overflowY": "auto"
+            },
+            "missionSlot": {
+              "scrollTop": 0,
+              "scrollHeight": 377,
+              "clientHeight": 377,
+              "overflowY": "auto"
+            },
+            "host": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            },
+            "panel": {
+              "scrollTop": 0,
+              "scrollHeight": 384,
+              "clientHeight": 384,
+              "overflowY": "visible"
+            },
+            "body": {
+              "scrollTop": 0,
+              "scrollHeight": 330,
+              "clientHeight": 330,
+              "overflowY": "visible"
+            },
+            "form": {
+              "scrollTop": 0,
+              "scrollHeight": 0,
+              "clientHeight": 0,
+              "overflowY": "visible"
+            }
+          }
+        }
+      },
+      "errors": [],
+      "shots": {
+        "detail": "after-narrow-rail-detail.png",
+        "form": "after-narrow-rail-form.png",
+        "form2s": "after-narrow-rail-form-2s.png",
+        "custom": "after-narrow-rail-custom.png"
+      },
+      "taskOpenAligned": null,
+      "taskOpenClick": {
+        "selector": "button[data-action=\"task-open\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 90.0234375,
+          "y": 437.9375,
+          "width": 54.015625,
+          "height": 27
+        }
+      },
+      "pipelineClick": {
+        "selector": "button[data-action=\"form-mode-pipeline\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 468,
+          "y": 548.109375,
+          "width": 292,
+          "height": 27
+        }
+      },
+      "presetClick": {
+        "selector": "button[data-action=\"pipeline-preset\"]:not([data-preset=\"custom\"])",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 320,
+          "y": 592.109375,
+          "width": 588,
+          "height": 45
+        }
+      },
+      "customClick": {
+        "selector": "button[data-action=\"pipeline-preset\"][data-preset=\"custom\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 320,
+          "y": 739.109375,
+          "width": 588,
+          "height": 45
+        }
+      },
+      "singleClick": {
+        "selector": "button[data-action=\"form-mode-single\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 172,
+          "y": 548.109375,
+          "width": 292,
+          "height": 27
+        }
+      },
+      "cancelClick": {
+        "selector": "button[data-action=\"task-cancel\"]",
+        "clicked": true,
+        "mode": "mouse",
+        "center": {
+          "x": 592.9921875,
+          "y": 991.265625,
+          "width": 42.015625,
+          "height": 27
+        }
+      },
+      "broadcast": {
+        "ok": true,
+        "seq": 12,
+        "receivers": 2,
+        "repaintDetected": true
+      }
+    }
+  }
+}
