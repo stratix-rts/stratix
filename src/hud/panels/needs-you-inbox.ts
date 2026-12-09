@@ -557,9 +557,8 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
     headline.textContent = model.headline;
     body.innerHTML = this._bodyHtml(model);
 
-    const lines = [...model.sourceNotes, model.truncatedLine ?? null, model.freshness.label].filter(
-      (line): line is string => line !== null,
-    );
+    // S3b-5（task_1796792231988_16）：truncatedLine 挪到列表上方（window-note），脚注里不再重复。
+    const lines: string[] = [...model.sourceNotes, model.freshness.label];
     notes.innerHTML = lines.map((line) => `<div class="note" data-role="note">${escapeHtml(line)}</div>`).join('');
     notes.hidden = lines.length === 0;
 
@@ -579,6 +578,13 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
       model.kindCountsLine === null
         ? ''
         : `<div class="kinds" data-role="kinds">${escapeHtml(model.kindCountsLine)}</div>`;
+    // S3b-5（task_1796792231988_16）：窗口按类别保底后 items 可能远少于 counts 之和，
+    //   「显示几条 / 共几条」这句话必须一打开就在眼前 —— 排在类别计数行之后、列表之前（折叠线之上），
+    //   只藏在脚注里等于没写（右缘没有任何还能往下滚的提示）。沿用 .kinds 的样式，不新增 CSS 规则。
+    const windowNote =
+      model.truncatedLine === null
+        ? ''
+        : `<div class="kinds" data-role="window-note">${escapeHtml(model.truncatedLine)}</div>`;
     const divider =
       model.timed.length > 0 && model.unknownAge.length > 0
         ? `<li class="group-note" data-role="group-note">${NEEDS_YOU_UNKNOWN_GROUP_LABEL}</li>`
@@ -587,7 +593,7 @@ export class NeedsYouInboxElement extends HTMLElement implements StratNeedsYouIn
     const unknownHtml = model.unknownAge
       .map((entry, index) => this._rowHtml(entry, model.timed.length + index))
       .join('');
-    return `${kinds}<ul class="list" data-role="list">${timedHtml}${divider}${unknownHtml}</ul>`;
+    return `${kinds}${windowNote}<ul class="list" data-role="list">${timedHtml}${divider}${unknownHtml}</ul>`;
   }
 
   private _rowHtml(view: NeedsYouItemView, index: number): string {

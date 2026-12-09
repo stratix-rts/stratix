@@ -11,6 +11,7 @@
 import type { MissionView, WorldState } from '../../core/types';
 import { DEFAULT_INSTANCE_ID } from '../../core/types';
 import type { NeedsYouInboxData, NeedsYouReadPort } from '../panels/needs-you-catalog';
+import { buildNeedsYouViewModel } from '../panels/needs-you-catalog';
 import {
   NEEDS_YOU_CHIP_TAG,
   NEEDS_YOU_CLOSE_EVENT,
@@ -1109,5 +1110,97 @@ describe('S3b-4：收件箱视觉收口（样式钉子：标签同形 / 芯片�
     const defaultRow = cssRuleBody(styleText.slice(0, containerStart), '.item-row {');
     expect(defaultRow).toContain('display: flex');
     expect(defaultRow).toContain('flex-wrap: wrap');
+  });
+});
+
+// ============================================================================
+// S3b-5（task_1796792231988_16）：窗口截断提示上移到列表上方
+//   —— 「显示几条 / 共几条」必须在折叠线之上，不滚动也看得到。
+//   只在文件末尾追加这一个 describe；上面既有用例一条未改。
+// ============================================================================
+
+describe('S3b-5：窗口截断提示在列表上方（不滚动也看得到「显示几条 / 共几条」）', () => {
+  /**
+   * 一份「窗口按类别保底」的数据：counts 之和（82）远大于 items.length（3）——
+   * 面板只画出 3 行，但标题写着 82 项，这正是诚实镜头要人一眼看见的那句话。
+   * 另有一路数据源读不到（脚注里照旧要有那一行）。
+   */
+  function windowInboxData(): NeedsYouInboxData {
+    const generatedAt = Date.now();
+    const base = inboxData('窗口');
+    const third: Item = {
+      id: 'mission_confirm:m-1',
+      kind: 'mission_confirm',
+      blockedKind: 'approval',
+      title: '编组待确认（窗口）',
+      since: generatedAt - 120_000,
+      waitingMs: 120_000,
+      ageUnknown: false,
+      action: { tool: 'mission.confirm', args: { mission_id: 'm-1' } },
+      detail: '编组任务待确认：确认走 mission.confirm',
+    };
+    return {
+      ...base,
+      items: [...base.items, third],
+      counts: { ...base.counts, mission_confirm: 80 },
+      oldestWaitingMs: 120_000,
+      sources: { ...ALL_AVAILABLE, atlas_segments: { status: 'not_available', reason: '没有列出端口' } },
+    };
+  }
+
+  test('合同第 1 条：有隐藏项 ⇒ 列表上方恰有 1 个 window-note，文本 = 视图模型给的 truncatedLine 原文', async () => {
+    const data = windowInboxData();
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.truncatedLine).not.toBeNull();
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    const notes = shadow(m.panel).querySelectorAll('[data-role="window-note"]');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]?.textContent).toBe(vm.truncatedLine);
+
+    // 文档顺序：类别计数行之后、列表之前（在折叠线之上）。
+    const order = Array.from(
+      shadow(m.panel).querySelectorAll('[data-role="kinds"], [data-role="window-note"], [data-role="list"]'),
+    ).map((node) => node.getAttribute('data-role'));
+    expect(order).toEqual(['kinds', 'window-note', 'list']);
+  });
+
+  test('合同第 2 条：脚注里不再重复 truncatedLine；sourceNotes 与新鲜度那几行照旧在脚注里', async () => {
+    const data = windowInboxData();
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.sourceNotes.length).toBeGreaterThan(0);
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    const notesRoot = shadow(m.panel).querySelector('[data-role="notes"]');
+    expect(notesRoot).not.toBeNull();
+    const lines = Array.from(notesRoot?.querySelectorAll('[data-role="note"]') ?? []).map(
+      (node) => node.textContent ?? '',
+    );
+    // 脚注里不再重复那句窗口提示。
+    expect(lines).not.toContain(vm.truncatedLine);
+    // 数据源说明与新鲜度照旧在脚注里。
+    for (const note of vm.sourceNotes) expect(lines).toContain(note);
+    expect(lines).toContain(vm.freshness.label);
+  });
+
+  test('合同第 3 条：没有隐藏项（counts 之和 === items.length）⇒ 没有 window-note', async () => {
+    const data = inboxData('无隐藏');
+    const vm = buildNeedsYouViewModel(data, { now: Date.now() });
+    expect(vm.truncatedLine).toBeNull();
+
+    const m = mountInbox({ read: { read: () => Promise.resolve(data) } });
+    await m.flush();
+    chipButton(m.chip).click();
+    await m.flush();
+
+    expect(shadow(m.panel).querySelector('[data-role="window-note"]')).toBeNull();
   });
 });
