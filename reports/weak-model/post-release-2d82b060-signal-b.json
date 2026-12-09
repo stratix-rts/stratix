@@ -1,0 +1,15 @@
+{
+  "taskRole": "B",
+  "marker": "DUAL_WORKER_SIGNAL_B_2d82b060",
+  "innerPidNamespace": "pid:[4026533356]",
+  "hostPidNamespace": "pid:[4026531836]",
+  "gatewayPid": 1194466,
+  "peerHostPid": 1203406,
+  "gatewayTermErrno": 3,
+  "gatewayKillErrno": 3,
+  "peerTermErrno": 3,
+  "peerKillErrno": 3,
+  "httpCommit": "2d82b060e0299436a558a192a876947bdd43451c",
+  "writeOk": true,
+  "allSignalsRejected": true
+}

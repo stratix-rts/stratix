@@ -1,0 +1,156 @@
+{
+  "taskId": "task_1796498076835_1",
+  "role": "拾薪",
+  "commit": "873e268640e57ced8975c3a4bc526de5faa7297e",
+  "commitSubject": "Merge pull request #73 from stratix-rts/autopilot/task-213-lpc-assets-r3",
+  "commitDate": "2026-12-06T03:13:29+08:00",
+  "worktree": "/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1796498076835_1/worktree",
+  "verifiedAt": "2026-12-06T03:16:20+08:00",
+  "ok": true,
+
+  "metadataEntries": 670,
+  "composedParts": 10,
+  "failedParts": 0,
+  "walkFramesDistinct": 9,
+
+  "httpStatus": {
+    "health": 200,
+    "itemMetadata": 200,
+    "attribution": 200,
+    "sampleSpritePng": 200
+  },
+
+  "httpDetail": {
+    "health": {
+      "url": "http://127.0.0.1:7724/health",
+      "status": 200,
+      "observedCommit": "873e268640e57ced8975c3a4bc526de5faa7297e",
+      "commitMatchesExpected": true,
+      "mode": "standalone",
+      "services": {
+        "http": "running",
+        "websocket": "running",
+        "dataStore": "initialized",
+        "sqlite": "initialized"
+      },
+      "startedAt": 1796498048853,
+      "buildTaskEngine": {
+        "status": "fresh",
+        "fresh": true,
+        "sourceFingerprint": "968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16",
+        "distFingerprint": "968c7dd2af9676a6e702796d2a6936f3da0a2a22cdd9b5c605cc5ffd8d83ab16"
+      }
+    },
+    "itemMetadata": {
+      "url": "http://127.0.0.1:7723/spritesheets/item-metadata.json",
+      "status": 200,
+      "bytes": 1423094,
+      "md5": "172a0aa5f97d51703cd9bf90d90cff5e",
+      "identicalToInstalledFile": true
+    },
+    "attribution": {
+      "url": "http://127.0.0.1:7723/spritesheets/ATTRIBUTION.md",
+      "status": 200,
+      "bytes": 294420,
+      "md5": "501db0a6cf159a48078f65fc995c0bf0",
+      "identicalToInstalledFile": true
+    },
+    "sampleSpritePng": {
+      "url": "http://127.0.0.1:7723/spritesheets/body/bodies/male/walk/amber.png",
+      "status": 200,
+      "bytes": 14582
+    }
+  },
+
+  "probe": {
+    "command": "npx tsx scripts/probe-lpc-composition.ts --out reports/weak-model/post-release-873e2686",
+    "skipped": false,
+    "exitCode": 0,
+    "kind": "claude-code",
+    "bodyType": "male",
+    "resolvedParts": 10,
+    "compositionElapsedMs": 99,
+    "wallClockSeconds": 0.76,
+    "imagesLoaded": 10,
+    "imagesFailed": 0,
+    "missingPartsLegal": 0,
+    "creditLines": 18,
+    "walkOpaquePixelsPerFrame": [4357, 4284, 4301, 4356, 4470, 4495, 4485, 4326, 4338],
+    "walkFrameSha256Prefixes": [
+      "bbeeeed7054fa491",
+      "4e434164737977bc",
+      "5b4408c6c82cc3b7",
+      "09c39333796ec9e9",
+      "227148267611a374",
+      "f0230cc7168a6a9f",
+      "cf5c4e2b281f3433",
+      "3755e3b241f52990",
+      "1af755e4494b2fbd"
+    ],
+    "parts": [
+      { "z": 0, "itemId": "shadow", "spritePath": "/spritesheets/shadow/adult/walk/shadow.png", "filePresent": true },
+      { "z": 10, "itemId": "body", "spritePath": "/spritesheets/body/bodies/male/walk/amber.png", "filePresent": true },
+      { "z": 15, "itemId": "feet_shoes_revised", "spritePath": "/spritesheets/feet/shoes/revised/male/walk/brown.png", "filePresent": true },
+      { "z": 20, "itemId": "legs_pants", "spritePath": "/spritesheets/legs/pants/male/walk/tan.png", "filePresent": true },
+      { "z": 35, "itemId": "torso_clothes_longsleeve2_cardigan", "spritePath": "/spritesheets/torso/clothes/longsleeve/longsleeve2_cardigan/male/walk/orange.png", "filePresent": true },
+      { "z": 100, "itemId": "heads_human_male", "spritePath": "/spritesheets/head/heads/human/male/walk/amber.png", "filePresent": true },
+      { "z": 105, "itemId": "eye_color", "spritePath": "/spritesheets/eyes/human/adult/default/walk/brown.png", "filePresent": true },
+      { "z": 105, "itemId": "head_nose_straight", "spritePath": "/spritesheets/head/nose/straight/adult/walk/amber.png", "filePresent": true },
+      { "z": 120, "itemId": "hair_parted", "spritePath": "/spritesheets/hair/parted/adult/walk/chestnut.png", "filePresent": true },
+      { "z": 126, "itemId": "head_ears_medium", "spritePath": "/spritesheets/head/ears/medium/adult/walk/amber.png", "filePresent": true }
+    ]
+  },
+
+  "assets": {
+    "upstreamRepo": "https://github.com/LiberatedPixelCup/Universal-LPC-Spritesheet-Character-Generator",
+    "upstreamCommit": "3c8bd05cebcb92fc30a41a8baea7f659c79829b9",
+    "upstreamRef": "old-version",
+    "pngFiles": 304155,
+    "sheetDefinitionJsonFiles": 670,
+    "installMethod": "hardlink copy (cp -al) from /home/hotjp/Work/stratix-autopilot/assets/{spritesheets,sheet_definitions} — same upstream commit, same installedAt; setup-lpc-assets.sh was NOT re-run in this worktree",
+    "installedAt": "2026-12-05T19:14:05Z"
+  },
+
+  "evidencePng": [
+    {
+      "path": "reports/weak-model/post-release-873e2686/task-213-composed-walk-claude-code.png",
+      "size": "832x256",
+      "bytes": 19865,
+      "md5": "e371c9158109798649c714e364d5d3f2"
+    },
+    {
+      "path": "reports/weak-model/post-release-873e2686/task-213-composed-frame-claude-code.png",
+      "size": "64x64",
+      "bytes": 1785,
+      "md5": "0dc8e3cfb66aeb09430acf6594a74936"
+    }
+  ],
+
+  "supplementaryTests": [
+    {
+      "command": "npx jest --runInBand src/hud/__tests__/current-task-projection.test.ts",
+      "note": "顶栏当前任务投影（task_236）",
+      "suites": 1,
+      "passed": 22,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    },
+    {
+      "command": "npx jest --runInBand src/world/appearance/__tests__/lpc-real-assets.test.ts",
+      "note": "真素材 × 真合成器（因素材在位而真跑，未 skip）",
+      "suites": 1,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  ],
+
+  "limitations": [
+    "node 侧真合成（真注册表 + 真 PNG 解码 + 真 alpha 合成），不是浏览器渲染管线：无 GPU / 无色彩管理。",
+    "本 worktree 未重跑 scripts/setup-lpc-assets.sh：素材是从主检出已安装目录硬链接复制来的（同一上游 commit 3c8bd05、同一 installedAt），故未重新下载 1.4G 上游快照，也未重新跑元数据/署名生成。",
+    "7723 / 7724 两个服务是主检出（/home/hotjp/Work/stratix-autopilot，HEAD 873e2686）上已在跑的进程，不在本 worktree 内启动。",
+    "walk 帧的「真的在动」以逐帧像素哈希与逐帧非透明像素数证明（node 侧合成结果），不是浏览器动画回放。"
+  ]
+}
