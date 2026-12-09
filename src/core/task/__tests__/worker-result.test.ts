@@ -317,4 +317,18 @@ describe('worker-result：输出尾部', () => {
     expect(output.includes('�')).toBe(false);
     expect(Array.from(output).length).toBeLessThanOrEqual(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS);
   });
+
+  it('调用方把整段输出交进来（百万字）：结果与只交尾部时逐字相同 —— 只按码点拆末尾一小截', () => {
+    const ending = `${'😀'.repeat(WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS)}最后的尾巴`;
+    const whole = `开头${'很长的输出'.repeat(200_000)}${ending}`;
+    expect(whole.length).toBeGreaterThan(1_000_000);
+    expect(workerRoundEndOutput(whole)).toBe(workerRoundEndOutput(ending));
+    expect(workerRoundEndOutput(whole).endsWith('最后的尾巴')).toBe(true);
+  });
+
+  it('budget 比说明行还短 ⇒ 只有说明行（尾部留空，不把整段输出塞进去）', () => {
+    const output = workerRoundEndOutput('尾巴', 10);
+    expect(output.startsWith(`${WORKER_EXITED_WITHOUT_RESULT}：`)).toBe(true);
+    expect(output).not.toContain('尾巴');
+  });
 });

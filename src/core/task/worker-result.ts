@@ -221,7 +221,11 @@ export function failReasonText(reasonCode: PullTaskFailReasonCode, detail: strin
 export function workerRoundEndOutput(outputTail: string, budget: number = WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS): string {
   const header = `${WORKER_EXITED_WITHOUT_RESULT}：worker 回合已结束，但没有显式交付（没调 stratix_task_complete / stratix_task_fail），不算交付。输出尾部：\n`;
   const room = Math.max(0, budget - header.length);
-  const tail = Array.from(outputTail).slice(-room).join('');
+  if (room === 0) return header;
+  // 每个码点至多 2 个 UTF-16 单元 ⇒ 要的那段尾部一定落在最后 room×2 个单元里：
+  // 调用方把整段输出（可能上百万字）交进来，也只按码点拆末尾这一小截，不整段展开。
+  const window = outputTail.length > room * 2 ? outputTail.slice(-(room * 2)) : outputTail;
+  const tail = Array.from(window).slice(-room).join('');
   return `${header}${tail}`;
 }
 
