@@ -37,7 +37,7 @@ import type { TaskTransportFactory } from '../../../app/services/task-service';
 import { emitCommand, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
-import { DEFAULT_INSTANCE_ID } from '../../../core/types';
+import { DEFAULT_INSTANCE_ID, PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
 
@@ -341,6 +341,109 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
       expect(transport.prompts).toHaveLength(0);
     } finally {
       requeue.mockRestore();
+      booted.stop();
+    }
+  });
+
+  test('拉取式任务的 queued 行（SAC A1）：装载后不交给旧泵（不开工、留在待领池），承接人不在档也不作废；认领一步到位且同步落盘', async () => {
+    const db = dbHandle();
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-pull-pool',
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        prompt: '# 待领的活\n\n给任务行加一列。',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+        source: 'pull',
+        spec: { text: '给任务行加一列。', version: 1 },
+        labels: { kind: 'code' },
+        priority: 'P1',
+        pipeline: { stage: 'queued', attempts: 0 },
+      }),
+    );
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-push-boot',
+        prompt: '重启前就排在队列里的派单活',
+        status: 'queued',
+        output: '',
+        startedAt: null,
+        endedAt: null,
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const lines: string[] = [];
+    const booted = boot(store, transport.createTransport, (line) => lines.push(line));
+    const taskService = booted.service.taskService;
+    if (!taskService) throw new Error('执行环没接上');
+    const statusOf = (taskId: string): string | undefined =>
+      store.getState().tasks?.find((task) => task.id === taskId)?.status;
+
+    try {
+      // ===== 开机对账：占位承接人不在档，但拉取式任务不算孤儿（它本来就没归谁）=====
+      expect(booted.orphanQueuedReconcile.reconciled).toBe(0);
+      expect(loadTaskById(db, 'task-pull-pool')?.status).toBe('queued');
+
+      // ===== 进副本：两条 queued 行都装载进 store；交还任务泵的只有派单那条 =====
+      emitCommand({ type: 'project.enter', instanceId: DEFAULT_INSTANCE_ID });
+      await waitFor(() => store.getState().activeInstanceId === DEFAULT_INSTANCE_ID, '进入默认沙盒');
+      await waitFor(() => statusOf('task-push-boot') === 'completed', '派单任务收尾');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(transport.prompts).toHaveLength(1);
+      expect(transport.prompts[0]).toContain('重启前就排在队列里的派单活');
+      expect(statusOf('task-pull-pool')).toBe('queued');
+      expect(store.getState().tasks?.find((task) => task.id === 'task-pull-pool')).toMatchObject({
+        status: 'queued',
+        source: 'pull',
+        pipeline: { stage: 'queued' },
+      });
+      expect(store.getState().tasks?.find((task) => task.id === 'task-pull-pool')?.claim).toBeUndefined();
+      expect(loadTaskById(db, 'task-pull-pool')?.status).toBe('queued');
+      expect(lines.filter((line) => line.includes('开机重新入队'))).toEqual([
+        '[task-service] 开机重新入队 1 条排队任务：task-push-boot',
+      ]);
+
+      // ===== 认领（worker 自报、无票）：一步到位 + 同步落盘 =====
+      // 此前的防抖保存先落定，免得把「防抖落盘」误当成「同步落盘」。
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const dbFile = path.join(root, 'stratix.db.sqlite');
+      const diskBefore = fs.readFileSync(dbFile);
+      expect(diskBefore.includes(Buffer.from('worker-boot'))).toBe(false);
+
+      const pending = taskService.claimPullTask({ workerId: 'worker-boot' });
+      // 同步段一返回（promise 还没 await）：盘上的库文件已经是认领后的。
+      const diskAfter = fs.readFileSync(dbFile);
+      expect(diskAfter.equals(diskBefore)).toBe(false);
+      expect(diskAfter.includes(Buffer.from('worker-boot'))).toBe(true);
+
+      expect(await pending).toMatchObject({
+        ok: true,
+        receipt: {
+          task_id: 'task-pull-pool',
+          identity: 'driver-fallback',
+          worker_id: 'worker-boot',
+          claim_epoch: 1,
+          scope_token: null,
+        },
+      });
+      expect(statusOf('task-pull-pool')).toBe('running');
+      expect(loadTaskById(db, 'task-pull-pool')).toMatchObject({
+        status: 'running',
+        source: 'pull',
+        claim: { workerId: 'worker-boot', epoch: 1 },
+        pipeline: { stage: 'implementing', attempts: 1 },
+      });
+      // 认领不开工：旧泵照旧没碰它。
+      expect(transport.prompts).toHaveLength(1);
+    } finally {
       booted.stop();
     }
   });

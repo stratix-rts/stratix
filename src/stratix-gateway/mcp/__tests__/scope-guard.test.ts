@@ -65,11 +65,17 @@ const SPEC_WHITELIST: readonly string[] = [
 ];
 
 /**
- * 还没实现、但已在白名单里的工具名（按名字判定）。
- * SAC 批次集成（wave-a）：`stratix_capability_get` 在 A3 的基线里还没实现，A0 合入后是真工具（已在
- * `DEFAULT_MCP_TOOLS` 里）—— 再给它挂桩会与真工具重名，故从这里移出，改在「走的是真实工具」那条用例里验。
+ * 白名单里用**桩**顶替的工具名（守门按名字与入参判定，不看 handler）。
+ * why 用桩：这些用例要断言「guard 拒了 ⇒ handler 零执行」「guard 放行了 ⇒ handler 真正执行」，
+ *   只有桩数得出调用次数。
+ * SAC 批次集成（wave-a）：
+ *   - `stratix_task_claim` / `stratix_task_heartbeat` 自 A1 起是真工具（已在 `DEFAULT_MCP_TOOLS` 里）。
+ *     夹具里仍用桩**顶替**同名真工具（注册表按名字去重，见 rig）—— A3 的断言逐字不动；
+ *     守门套在真工具上的组合行为另立一条用例验（「A3 的守门套在 A1 的真实工具上」）。
+ *   - `stratix_capability_get` 自 A0 起是真工具，A3 的用例里没有专问它的桩断言 —— 不顶替，走真工具
+ *     （见「走的是真实工具」那条）。
  */
-const NOT_YET_IMPLEMENTED: readonly string[] = [
+const STUBBED_WHITELIST_TOOLS: readonly string[] = [
   'stratix_task_claim',
   'stratix_task_heartbeat',
   'stratix_task_complete',
@@ -140,7 +146,7 @@ function stub(name: string, inputSchema: JsonSchemaObject): Stub {
     calls,
     spec: {
       name,
-      description: `桩工具 ${name}（白名单里尚未实现的工具，按名字判定）`,
+      description: `桩工具 ${name}（白名单里的工具，按名字判定；夹具用桩顶替真 handler）`,
       inputSchema,
       errors: [],
       readOnly: true,
@@ -194,7 +200,7 @@ function rig(options: { withStubs?: boolean; withCredentials?: boolean } = {}): 
     gapLedger: makeGapLedger(gaps),
     ...(options.withCredentials === false ? {} : { taskClaimCredentials: credentials }),
   };
-  const stubList = (options.withStubs === false ? [] : NOT_YET_IMPLEMENTED).map((name) =>
+  const stubList = (options.withStubs === false ? [] : STUBBED_WHITELIST_TOOLS).map((name) =>
     stub(
       name,
       name === 'stratix_task_claim'
@@ -206,9 +212,15 @@ function rig(options: { withStubs?: boolean; withCredentials?: boolean } = {}): 
         : TASK_ID_SCHEMA,
     ),
   );
+  // SAC 批次集成（wave-a）：桩**顶替**同名真工具（A1 的 stratix_task_claim / stratix_task_heartbeat 已在
+  // DEFAULT_MCP_TOOLS 里；注册表对重名抛错）。守门只按名字与入参判定，换成谁来当 handler 不影响被测的判定。
+  const stubbedNames = new Set(stubList.map((item) => item.spec.name));
   const server = createMcpServer({
     host,
-    registry: buildToolRegistry([...DEFAULT_MCP_TOOLS, ...stubList.map((item) => item.spec)]),
+    registry: buildToolRegistry([
+      ...DEFAULT_MCP_TOOLS.filter((tool) => !stubbedNames.has(tool.name)),
+      ...stubList.map((item) => item.spec),
+    ]),
   });
   return {
     server,
@@ -557,9 +569,9 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     expect(capability.envelope).toMatchObject({ ok: false, error: { code: 'internal_error' } });
   });
 
-  it('允许：白名单里尚未实现的工具按名字放行（桩被真正执行）', async () => {
+  it('允许：白名单里的工具按名字放行（桩被真正执行）', async () => {
     const r = rig();
-    for (const name of NOT_YET_IMPLEMENTED) {
+    for (const name of STUBBED_WHITELIST_TOOLS) {
       const outcome = await call(
         r.server,
         name,
@@ -609,6 +621,37 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
       expectScopeViolation(outcome, /claim:false/);
     }
     expect(r.stubs.get('stratix_task_claim')?.calls).toEqual([]);
+  });
+
+  it('SAC 批次集成（wave-a）：A3 的守门套在 A1 的真实工具上 —— claim:true 拒在入口，claim:false 放行到真实 handler', async () => {
+    // 去掉桩 ⇒ 注册表里是 A1 的真实工具（上面几条用桩顶替它们来数「handler 零执行」，这里验守门与真 handler 的衔接）。
+    const r = rig({ withStubs: false });
+    // claim:true / 不传 claim（缺省就是认领）：守门先拒 —— 真实 handler 没机会跑
+    // （它本会报 invalid_arguments「需要唤醒票」或 internal_error「认领口未接入」，都不是这个码）。
+    for (const args of [{ claim: true, worker_id: WORKER }, {}]) {
+      const outcome = await call(r.server, 'stratix_task_claim', args, bearer(r.token));
+      expectScopeViolation(outcome, /claim:false/);
+    }
+    // claim:false（只看候选）：守门放行 ⇒ 落到真实 handler —— 本夹具没接认领口 ⇒ 如实回 internal_error。
+    const candidates = await call(
+      r.server, 'stratix_task_claim', { claim: false, limit: 3, worker_id: WORKER }, bearer(r.token),
+    );
+    expect(candidates.envelope).toMatchObject({ ok: false, error: { code: 'internal_error', message: '认领口未接入本进程' } });
+    // 续租按 task_id 寻址：别人的任务拒在入口，自己的放行到真实 handler（续租口没接 ⇒ internal_error）。
+    expectScopeViolation(
+      await call(r.server, 'stratix_task_heartbeat', { task_id: OTHER_TASK }, bearer(r.token)), /task_id/,
+    );
+    const renewed = await call(r.server, 'stratix_task_heartbeat', { task_id: TASK }, bearer(r.token));
+    expect(renewed.envelope).toMatchObject({ ok: false, error: { code: 'internal_error', message: '续租口未接入本进程' } });
+    // A1 的入队工具不在 A3 的白名单里 ⇒ 带作用域令牌一律拒，且真实 handler 没跑（一条命令都没投）。
+    const enqueue = await call(r.server, 'stratix_task_enqueue', {}, bearer(r.token));
+    expectScopeViolation(enqueue, /「stratix_task_enqueue」/);
+    expect(r.dispatched).toEqual([]);
+    // 被拒的四次以 task_scope_violation 入账；放行的两次不算越界（工具自己的失败信封照旧按它自己的码入账，
+    // 那是 tools/call 既有口径，与守门无关）。
+    expect(r.gaps.filter((gap) => gap.code === TASK_SCOPE_VIOLATION_CODE).map((gap) => gap.tool)).toEqual([
+      'stratix_task_claim', 'stratix_task_claim', 'stratix_task_heartbeat', 'stratix_task_enqueue',
+    ]);
   });
 
   it('过期 ⇒ 拒（文案说「已过期」），令牌过期不会反而拿到 legacy 的全权', async () => {
@@ -718,8 +761,10 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     const registered = await call(r.server, 'stratix_mission_decompose', {}, bearer(r.token));
     expectScopeViolation(registered, /「stratix_mission_decompose」/);
     // 白名单里但注册表没有的：guard 放行，照常回 -32602 未知工具（不是越界）。
+    // SAC 批次集成（wave-a）：例子从 stratix_task_heartbeat 换成 stratix_task_complete —— 前者自 A1 起
+    // 已在 DEFAULT_MCP_TOOLS 里（去掉桩也注册着），后者仍是「白名单里有、注册表里没有」的那一类。
     const notRegistered = await rig({ withStubs: false });
-    const unimplemented = await call(notRegistered.server, 'stratix_task_heartbeat', { task_id: TASK }, bearer(notRegistered.token));
+    const unimplemented = await call(notRegistered.server, 'stratix_task_complete', { task_id: TASK }, bearer(notRegistered.token));
     expect(unimplemented.envelope).toEqual({});
     expect(unimplemented.frame && 'error' in unimplemented.frame ? unimplemented.frame.error.code : null).toBe(-32602);
     // 缺工具名照旧是 -32602（先于 guard，与此前一致）。
@@ -729,7 +774,7 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     );
     expect(missingName && 'error' in missingName ? missingName.error.code : null).toBe(-32602);
     // legacy 调没注册的白名单工具名：与此前一致，-32602。
-    const legacyProbe = await call(notRegistered.server, 'stratix_task_heartbeat', { task_id: TASK });
+    const legacyProbe = await call(notRegistered.server, 'stratix_task_complete', { task_id: TASK });
     expect(legacyProbe.frame && 'error' in legacyProbe.frame ? legacyProbe.frame.error.code : null).toBe(-32602);
   });
 

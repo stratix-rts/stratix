@@ -127,6 +127,21 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
     ...(record.maxOutputEvents !== undefined ? { maxOutputEvents: record.maxOutputEvents } : {}),
     ...(record.driver !== undefined ? { driver: record.driver } : {}),
+    // 任务来源（SAC A1）：**缺省即 push** —— 老行不带 source，读出来显式归一成 push，
+    //   读方不必处处写 `?? 'push'`；拉取式字段原样带回（认领要重算互斥、队列要跨重启还在）。
+    source: record.source === 'pull' ? 'pull' : 'push',
+    ...(record.priority !== undefined ? { priority: record.priority } : {}),
+    ...(record.spec !== undefined ? { spec: record.spec } : {}),
+    ...(record.labels !== undefined ? { labels: record.labels } : {}),
+    ...(record.family !== undefined ? { family: record.family } : {}),
+    ...(record.difficulty !== undefined ? { difficulty: record.difficulty } : {}),
+    ...(record.needs !== undefined ? { needs: record.needs } : {}),
+    ...(record.risk !== undefined ? { risk: record.risk } : {}),
+    ...(record.poolHint !== undefined ? { poolHint: record.poolHint } : {}),
+    ...(record.claim !== undefined ? { claim: record.claim } : {}),
+    ...(record.pipeline !== undefined ? { pipeline: record.pipeline } : {}),
+    // workspace 只对拉取式任务落盘（task_meta）⇒ 这里带回的也只会是它们的；旧的派单式行照旧不带。
+    ...(record.workspace !== undefined ? { workspace: record.workspace } : {}),
   };
 }
 
@@ -352,7 +367,9 @@ export function reconcileOrphanQueuedTasks(
   for (const task of tasks) {
     let output: string;
     let reason: 'character_missing' | 'instance_missing';
-    if (!options.characterExists(task.characterId)) {
+    // 拉取式任务（SAC A1）入队时**没有承接角色**（character_id 是占位值，认领时才确定）⇒
+    //   「角色没了」这一条对它不成立，只受下面的副本归属约束；否则每次开机整条拉取队列都会被判成孤儿。
+    if (task.source !== 'pull' && !options.characterExists(task.characterId)) {
       // 角色没了 ⇒ 派发环认领不了它 ⇒ 未派发即作废。
       reason = 'character_missing';
       output = `${ORPHAN_QUEUED_NO_CHARACTER_REASON}（角色 ${task.characterId}）`;
@@ -467,6 +484,8 @@ export interface SqliteInstanceDataSourceOptions {
  * 在办任务永远不被历史挤掉；终态与在办两轮的状态词表互斥 ⇒ 不会重复装同一条。
  * **只装名册内角色的任务**（①②③ 都带名册）：世界里没有的角色，它的任务不进世界态 ——
  *   与旧口径「逐角色读 ⇒ 没有角色档案时任务不进内存」是同一条不变量（task_243 的用例钉着它）。
+ *   唯一的例外是**拉取式任务**（SAC A1，只在 ①）：它们的 character_id 是入队占位值，按
+ *   `source = 'pull'` 放行 —— 旧的不变量针对的是「characterId 悬空的派单」，拉取式任务本来就没有承接人。
  *
  * 纯读：只经 DAO 的读口取行，不写库、不造数据（读不到就是读不到）。
  * why 单独成函数：四步的分支（在办为空 / 窗口取下限 1 / 有无余量）要能脱离进程单独测。
@@ -499,11 +518,14 @@ function loadInstanceTasks(
   };
 
   // ① 在办优先：名册内任何一个角色、不管名册排第几。
+  //    拉取式任务（SAC A1）一并装：它们的 character_id 是占位值，不在任何名册里 ——
+  //    不装进世界态就没人能认领（认领读的是世界态），重启后整条拉取队列会凭空消失。
   take(
     loadInFlightTasks(db, {
       instanceId: params.instanceId,
       limit: MAX_TASKS,
       characterIds,
+      includePull: true,
     })
   );
 

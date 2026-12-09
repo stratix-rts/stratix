@@ -116,3 +116,104 @@ describe('task machine', () => {
     expect(dropSettledTasks(tasks.slice(1, 2).concat(tasks[3]), 1)).toHaveLength(2);
   });
 });
+
+/**
+ * 拉取式认领（SAC A1）：claim / renewLease / expireLease 三个动作与 pull 任务字段。
+ * 口径：认领只认 queued；epoch 每次认领与每次过期都递增；过期只标过期、相位不变。
+ */
+describe('task machine · pull claim (SAC A1)', () => {
+  const queued = taskAt('queued', { source: 'pull' });
+
+  it('createQueuedTask carries the pull fields only when given (legacy shape stays byte-identical)', () => {
+    expect(createQueuedTask({ id: 't', characterId: 'c', prompt: 'p', createdAt: 1 })).not.toHaveProperty('source');
+    expect(createQueuedTask({
+      id: 't', characterId: 'c', prompt: 'p', createdAt: 1,
+      source: 'pull',
+      spec: { text: 'p', version: 1 },
+      labels: { kind: 'tests', requires: ['lang:ts'] },
+      family: 'code', difficulty: 'medium', needs: ['vision'], risk: 'low',
+      priority: 'P0', poolHint: ['local'],
+      pipeline: { stage: 'queued', attempts: 0 },
+    })).toMatchObject({
+      source: 'pull',
+      spec: { text: 'p', version: 1 },
+      labels: { kind: 'tests', requires: ['lang:ts'] },
+      family: 'code', difficulty: 'medium', needs: ['vision'], risk: 'low',
+      priority: 'P0', poolHint: ['local'],
+      pipeline: { stage: 'queued', attempts: 0 },
+    });
+  });
+
+  it('claim: queued → running, writes claim + pipeline + characterId in one transition', () => {
+    const step = applyTaskAction(queued, {
+      type: 'claim', at: 100, workerId: 'w1', characterId: 'ch-worker', leaseMs: 1000, wakeTicketId: 'wake_1',
+    });
+    expect(step.changed).toBe(true);
+    expect(step.next).toMatchObject({
+      status: 'running',
+      startedAt: 100,
+      characterId: 'ch-worker',
+      claim: {
+        workerId: 'w1', characterId: 'ch-worker', epoch: 1,
+        claimedAt: 100, leaseUntil: 1100, wakeTicketId: 'wake_1',
+      },
+      pipeline: { stage: 'implementing', attempts: 1 },
+    });
+  });
+
+  it('claim without characterId keeps the placeholder characterId and omits claim.characterId', () => {
+    const step = applyTaskAction(queued, { type: 'claim', at: 100, workerId: 'w1', leaseMs: 1000 });
+    expect(step.next.characterId).toBe('character_1');
+    expect(step.next.claim).toEqual({ workerId: 'w1', epoch: 1, claimedAt: 100, leaseUntil: 1100 });
+  });
+
+  it('claim is rejected unless queued (running / awaiting are someone else\'s)', () => {
+    for (const status of ['running', 'awaiting_approval'] as const) {
+      const current = taskAt(status);
+      const step = applyTaskAction(current, { type: 'claim', at: 1, workerId: 'w1', leaseMs: 10 });
+      expect(step.changed).toBe(false);
+      expect(step.error).toBe('illegal-transition');
+      expect(step.next).toBe(current);
+    }
+  });
+
+  it('renewLease extends leaseUntil and keeps everything else', () => {
+    const claimed = applyTaskAction(queued, { type: 'claim', at: 100, workerId: 'w1', leaseMs: 1000 }).next;
+    const renewed = applyTaskAction(claimed, { type: 'renewLease', at: 900, leaseMs: 1000 });
+    expect(renewed.changed).toBe(true);
+    expect(renewed.next.claim).toEqual({ workerId: 'w1', epoch: 1, claimedAt: 100, leaseUntil: 1900 });
+    expect(renewed.next.status).toBe('running');
+    expect(renewed.next.pipeline).toEqual({ stage: 'implementing', attempts: 1 });
+  });
+
+  it('renewLease is rejected without a claim and after expiry', () => {
+    const runningNoClaim = taskAt('running');
+    expect(applyTaskAction(runningNoClaim, { type: 'renewLease', at: 1, leaseMs: 10 }).changed).toBe(false);
+    const claimed = applyTaskAction(queued, { type: 'claim', at: 100, workerId: 'w1', leaseMs: 1000 }).next;
+    const expired = applyTaskAction(claimed, { type: 'expireLease', at: 1100 }).next;
+    expect(applyTaskAction(expired, { type: 'renewLease', at: 1200, leaseMs: 1000 }).changed).toBe(false);
+  });
+
+  it('expireLease: phase stays running, marks expiredAt and bumps epoch; not before the deadline', () => {
+    const claimed = applyTaskAction(queued, { type: 'claim', at: 100, workerId: 'w1', leaseMs: 1000 }).next;
+    expect(applyTaskAction(claimed, { type: 'expireLease', at: 1100 - 1 }).changed).toBe(false);
+    const step = applyTaskAction(claimed, { type: 'expireLease', at: 1100 });
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('running');
+    expect(step.next.claim).toEqual({
+      workerId: 'w1', epoch: 2, claimedAt: 100, leaseUntil: 1100, expiredAt: 1100,
+    });
+    expect(step.next.pipeline).toMatchObject({ stage: 'lease_expired', attempts: 1 });
+    // 幂等：已标过期的不再迁一次。
+    expect(applyTaskAction(step.next, { type: 'expireLease', at: 5000 }).changed).toBe(false);
+  });
+
+  it('re-claim after an expired round keeps counting epoch and attempts upward', () => {
+    const first = applyTaskAction(queued, { type: 'claim', at: 100, workerId: 'w1', leaseMs: 1000 }).next;
+    const expired = applyTaskAction(first, { type: 'expireLease', at: 1100 }).next;
+    const requeued = { ...expired, status: 'queued' as const, startedAt: null };
+    const second = applyTaskAction(requeued, { type: 'claim', at: 2000, workerId: 'w2', leaseMs: 1000 }).next;
+    expect(second.claim).toEqual({ workerId: 'w2', epoch: 3, claimedAt: 2000, leaseUntil: 3000 });
+    expect(second.pipeline).toEqual({ stage: 'implementing', attempts: 2 });
+  });
+});

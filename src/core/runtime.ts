@@ -852,6 +852,18 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           idempotencyKey: command.idempotencyKey,
           driver: command.driver,
           workspace: command.workspace,
+          // @since SAC A1:拉取式入队字段原样透传(source = 'pull' 时 manager 走入队分支,
+          //   发 task.enqueued;缺省 = 派单式,这些键全是 undefined,旧调用方逐字不变)。
+          source: command.source,
+          spec: command.spec,
+          labels: command.labels,
+          family: command.family,
+          difficulty: command.difficulty,
+          needs: command.needs,
+          risk: command.risk,
+          priority: command.priority,
+          poolHint: command.poolHint,
+          pipeline: command.pipeline,
         });
         return;
       // @since v3.23 排队任务取消(task_047):同口径直调 manager。相位裁决(仅 queued 可取消)

@@ -38,7 +38,12 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
-import type { TaskStopOutcome } from '../../app/services/task-service';
+import type {
+  PullClaimOutcome,
+  PullClaimRequest,
+  PullHeartbeatOutcome,
+  TaskStopOutcome,
+} from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
@@ -231,6 +236,17 @@ export type McpErrorCode =
    * why 单列一码：模型据此去重列登记表确认 key、或用 stratix_worker_profile_set 登记，而不是重试同一个 key。
    */
   | 'capability_not_found'
+  /**
+   * 拉取式认领的四个专用码（SAC A1，docs/MCP-SPEC.md §2.32 / 附录 A）。
+   * why 分四码而不并成「认领失败」一码：四者要给模型**不同的下一步** ——
+   *   no_claimable_task / claim_conflict 可重试（等一等、换下一条候选），
+   *   wake_ticket_invalid / task_not_claimable 不可重试（票作废了、任务领不了）。
+   *   失败信封带结构化 details（被排除的任务与原因 / 票面任务的逐条去向 / 下一条候选）。
+   */
+  | 'no_claimable_task'
+  | 'claim_conflict'
+  | 'wake_ticket_invalid'
+  | 'task_not_claimable'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -431,6 +447,30 @@ export interface McpHost {
    * 任务字段（A1）接上之前没有真实计数可查，后续切片在组合根注入真实实现即可生效，工具层不用改。
    */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
+  /**
+   * 拉取式认领口（SAC A1）—— `stratix_task_claim` 的唯一落点。
+   *
+   * why 是端口而不是 HudCommand：认领要在提交前**同步落库**、提交后**准备隔离工作区**（建 worktree），
+   *   那两件事只有握着执行环与存储件的 app 层 task-service 做得成（core 零 IO）；读-判-写在它那边
+   *   的一个同步段里完成（原子性由那里保证），工具不另写一套裁决。
+   * 权威实现 = app/services/task-service.ts 的 `claimPullTask`。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装领到。
+   */
+  readonly claimPullTask?: (request: PullClaimRequest) => Promise<PullClaimOutcome>;
+  /**
+   * 拉取式续租口（SAC A1）—— `stratix_task_heartbeat` 的唯一落点：给认领持有中的任务延长租约。
+   * 权威实现 = app/services/task-service.ts 的 `heartbeatPullTask`；缺省口径同 claimPullTask。
+   */
+  readonly heartbeatPullTask?: (taskId: string) => PullHeartbeatOutcome;
+  /**
+   * 标签词表校验口（SAC A1）—— `stratix_task_enqueue` 的 requires / excludes（完整标签
+   * `<命名空间>:<名字>`）与 kind（按 `kind:<名字>` 问）是否在受控词表里。
+   *
+   * why 是端口：词表由另一切片提供（落盘在 service 进程），协议层与工具层不认识词表。
+   * 缺省 = 不挂这个键 ⇒ 工具只查**形状**（`<命名空间>:<名字>`），入队不被一个还没接上的词表卡死。
+   * 契约：回 true = 在词表里；回 false = 不在（工具报 invalid_arguments）。校验口应当是纯查询，不抛错。
+   */
+  readonly labelValidator?: (label: string) => boolean;
 }
 
 /**

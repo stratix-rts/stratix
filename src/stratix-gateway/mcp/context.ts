@@ -23,7 +23,12 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
-import type { TaskStopOutcome } from '../../app/services/task-service';
+import type {
+  PullClaimOutcome,
+  PullClaimRequest,
+  PullHeartbeatOutcome,
+  TaskStopOutcome,
+} from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
 import type { LabelReferenceCount } from '../../core/labels';
 import type { SessionReadPort } from '../../core/session/types';
@@ -99,6 +104,15 @@ export interface CoreMcpHostOptions {
   readonly capabilityStore?: CapabilityStore;
   /** 标签引用计数（调度代码化 A0）；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
+  /**
+   * 拉取式认领 / 续租口（SAC A1），透传到 `host.claimPullTask` / `host.heartbeatPullTask`；
+   * 生产实现 = app 层 task-service 的同名方法（权威语义只有那一份）。
+   * 缺省 = 不挂这两个键（与 stopTask 同款）⇒ 工具如实报 internal_error，绝不假装领到 / 续上。
+   */
+  readonly claimPullTask?: (request: PullClaimRequest) => Promise<PullClaimOutcome>;
+  readonly heartbeatPullTask?: (taskId: string) => PullHeartbeatOutcome;
+  /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；词表由另一切片提供，没给 = 工具只查形状。 */
+  readonly labelValidator?: (label: string) => boolean;
 }
 
 /**
@@ -235,6 +249,11 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(labelStore ? { labelStore } : {}),
     ...(capabilityStore ? { capabilityStore } : {}),
     ...(options.countLabelReferences ? { countLabelReferences: options.countLabelReferences } : {}),
+    // 拉取式认领 / 续租口（SAC A1）：没给就不挂这两个键 —— 工具据此如实报"本进程没有执行环"。
+    ...(options.claimPullTask ? { claimPullTask: options.claimPullTask } : {}),
+    ...(options.heartbeatPullTask ? { heartbeatPullTask: options.heartbeatPullTask } : {}),
+    // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
+    ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

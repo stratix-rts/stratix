@@ -34,6 +34,9 @@
  *      assistant 收束 / system 失败事件、exp 逐条事件 —— 同表同列同时机，零数据迁移；
  *   ③ **校验口径不变**：原先那道「IPC 是可信度最低的入口，坏形状一律拒」的守卫随直写
  *      路径一起迁到本模块（拒绝 = 不写 + 记一行警告），不让脏行进 CHECK 约束炸库。
+ *   例外（@since SAC A1）`persistTaskStrict`：拉取式任务的认领要求「同步落库成功后才回执」
+ *      （DESIGN §9.2）⇒ 这一个口**失败就抛、写完同步落盘**（saveAtomically），供认领提交前调用；
+ *      它只给 task-service 的认领路径用，不替代上面三条口径。
  *
  * ============ 关于「谁持有 SQLite 连接」============
  *   连接归 stratix-database 的**进程内单例**（谁 initialize 谁持有）。本模块不自己 new
@@ -134,6 +137,13 @@ const MAX_INSTANCE_ID_LEN = 200;
 export interface ServiceStorage {
   /** 落一条任务快照（character_tasks 表；completed 带全文输出）。 */
   readonly persistTask: (record: PersistedTaskRecord) => void;
+  /**
+   * 任务快照的**严格**落库口（@since SAC A1）：与 persistTask 写同一张表，区别只有两条 ——
+   *   守卫拒绝 / 写入抛错一律**抛**（调用方据此放弃这次提交）；写完**同步落盘**
+   *   （saveAtomically：export → 临时文件 → rename），不等防抖保存。拉取式任务认领专用。
+   *   落盘是驱动的可选能力（口径同迁移脚本）：没有这项能力 = 只写进了内存库，由防抖保存兜底。
+   */
+  readonly persistTaskStrict?: (record: PersistedTaskRecord) => void;
   /** 落一条对话消息（character_chat_messages 表；role 词表与表 CHECK 一致）。 */
   readonly persistChatMessage: (message: ChatPersistInput) => void;
   /** 落一条经验事件（exp_events 表；append-only）。 */
@@ -504,6 +514,16 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
+  // 严格口（@since SAC A1）：认领的读-判-写在提交前调它 —— 抛错 = 没落上，认领作废。
+  //   先写行，再把整库**原子**落盘（export → 临时文件 → rename；崩溃也不留半截文件），不等防抖保存。
+  //   落盘能力按可选处理（与迁移脚本同一口径：原子优先；驱动没有这项能力 = 只写进了内存库）。
+  const persistTaskStrict = (record: PersistedTaskRecord): void => {
+    const problem = guardTaskRecord(record);
+    if (problem) throw new Error(`任务落库被拒：${problem}`);
+    upsertTask(db, record);
+    (db as { saveAtomically?: () => void }).saveAtomically?.();
+  };
+
   const persistChatMessage = (message: ChatPersistInput): void => {
     try {
       const problem = guardChatMessage(message);
@@ -782,6 +802,7 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
 
   return {
     persistTask,
+    persistTaskStrict,
     persistChatMessage,
     persistExpEvent,
     readTaskOutput,
