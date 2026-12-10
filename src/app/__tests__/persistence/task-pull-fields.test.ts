@@ -569,7 +569,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
     }
   });
 
-  it('StratixDatabase：v18 老库启动 ⇒ 版本升 19、三列补齐、老行 NULL；全新库建表即带三列', async () => {
+  it('StratixDatabase：v18 老库启动 ⇒ 版本升到目标 20、三列补齐、老行 NULL；全新库建表即带三列', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-task-pull-schema-'));
     const db = new StratixDatabase({ dataDir: dir, filename: 'game' });
     try {
@@ -586,7 +586,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       db.initialize();
 
       const version = raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number };
-      expect(version.v).toBe(19);
+      expect(version.v).toBe(20);
       expect(columnNames(raw, 'character_tasks')).toEqual(
         expect.arrayContaining(['session_id', 'source', 'priority', 'task_meta'])
       );
@@ -596,7 +596,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       expect(loadTaskById(raw, 'task_legacy')).not.toHaveProperty('source');
       // 幂等：再启动一次不炸、不再写版本行。
       db.initialize();
-      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(19);
+      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(20);
     } finally {
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -619,7 +619,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
         const viaDaoColumns = columnNames(viaDao, 'character_tasks');
         // 列名集合逐个相同（两条建表路径认同一张表）。
         expect([...viaDaoColumns].sort()).toEqual([...viaDatabase].sort());
-        expect(viaDaoColumns.slice(-4)).toEqual(['session_id', 'source', 'priority', 'task_meta']);
+        expect(viaDaoColumns.slice(-5)).toEqual(['session_id', 'source', 'priority', 'task_meta', 'goal']);
       } finally {
         viaDao.close();
         fs.rmSync(dir2, { recursive: true, force: true });

@@ -58,6 +58,11 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_label_define',
   'stratix_capability_get',
   'stratix_worker_profile_set',
+  // SAC E15：goal 爬山三件全开给副驾 —— get 只读、propose 只提案不采纳（采纳权在状态机）、
+  // advance 推进一轮。顺序 = 注册表里的排序位（29.94 / 29.95 / 29.96）。
+  'stratix_goal_get',
+  'stratix_goal_propose',
+  'stratix_goal_advance',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

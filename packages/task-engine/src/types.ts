@@ -123,6 +123,11 @@ export interface CharacterTask {
   readonly pipeline?: TaskPipeline;
   /** 评审任务的实现者线索（SAC FIX3 · F-11）：评审 worker 必须与实现者不同模型族。 */
   readonly reviewOf?: TaskReviewOf;
+  /**
+   * 任务目标（SAC E15）：爬山循环的状态（版本 / 相位 / 轮次 / 最优分）。
+   * goal.phase 是 goal 自己的相位（GOAL_PHASES），**不是**任务相位 —— 任务相位词表不动。
+   */
+  readonly goal?: TaskGoal;
 }
 
 /**
@@ -244,3 +249,53 @@ export interface TaskPipelineQuestion {
 
 /** 认领租约缺省时长（15 分钟，DESIGN §8.1 的孤儿回收口径）。 */
 export const DEFAULT_CLAIM_LEASE_MS = 15 * 60_000;
+
+// ============================================================================
+// 任务目标（SAC E15：goal 爬山循环）—— 字段形状与冻结常量
+// ============================================================================
+
+/**
+ * goal 自己的相位（SAC E15）。**不是任务相位**：任务相位仍只有 TaskStatus 的六个取值，
+ * goal.phase 挂在任务的 `goal` 字段上，是爬山循环自己的状态机 —— 两套词表零交集，
+ * 取值域测试（core/goal）钉住这一点，防止有人把它误挂到任务相位上。
+ */
+export const GOAL_PHASES = ['climbing', 'converged', 'stalled', 'aborted'] as const;
+export type GoalPhase = (typeof GOAL_PHASES)[number];
+
+export function isGoalPhase(value: unknown): value is GoalPhase {
+  return typeof value === 'string' && (GOAL_PHASES as readonly unknown[]).includes(value);
+}
+
+/** 触顶上限的缺省值（SPEC：maxRounds 缺省 5）。 */
+export const DEFAULT_GOAL_MAX_ROUNDS = 5;
+/** maxRounds 的合法上限（有界：goal 快照随任务进 WorldState / 落库，不收无界数字）。 */
+export const MAX_GOAL_ROUNDS = 50;
+/** goal 文本的码点上限（与任务指令 / SPEC 全文同一预算）。 */
+export const MAX_GOAL_TEXT_LEN = 20_000;
+/** goal 提案附注（rationale）的码点上限。 */
+export const MAX_GOAL_RATIONALE_LEN = 2_000;
+
+/**
+ * 任务的目标（SAC E15）：任务可以带一个 goal 而不是一次性 SPEC —— worker 干一轮 →
+ * 门禁/评审打分 → 按分数决定采纳或回滚 goal 的改写 → 继续爬，直到收敛或触顶。
+ * 可选字段：没有 goal 的任务不进爬山循环（读写口径与其余可空字段一致 —— 缺省 = 无键）。
+ */
+export interface TaskGoal {
+  /** 当前 goal 版本（迭代中被改写）。 */
+  readonly text: string;
+  /** 每次采纳 +1，回滚不变。挂载时从 1 起。 */
+  readonly version: number;
+  /** goal 自己的相位（非任务相位，见 GOAL_PHASES）。 */
+  readonly phase: GoalPhase;
+  /** 触顶上限（缺省 DEFAULT_GOAL_MAX_ROUNDS）。 */
+  readonly maxRounds: number;
+  /** 当前轮次：已完成的爬山轮数（挂载时 0，每推进一轮 +1）。 */
+  readonly round: number;
+  /** 历史最优分数（0–100；还没有任何一轮打分时为 null）。 */
+  readonly bestScore: number | null;
+  /**
+   * 爬山轨迹 jsonl 的路径（`<dataDir>/task-artifacts/<taskId>/goal-trail.jsonl`）。
+   * 缺省 = 没挂这个键，读写方按同一条缺省路径解析（路径规则只有一份，在消费方）。
+   */
+  readonly trailFile?: string;
+}

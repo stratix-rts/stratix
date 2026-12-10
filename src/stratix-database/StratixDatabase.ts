@@ -147,7 +147,18 @@ const DEFAULT_FILENAME = 'stratix.db';
  *   重建**之后** —— 重建只搬临时表 DDL 里的列，这三列老库本就没有数据。
  * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensurePullTaskColumns 同构（铁律同上）。
  */
-const TARGET_SCHEMA_VERSION = 19;
+/**
+ * v20（SAC E15）：character_tasks 增一列 `goal`（goal 爬山循环状态）。
+ *   - `goal TEXT`：一段可空 JSON —— TaskGoal（text / version / phase / maxRounds / round /
+ *     bestScore / 可选 trailFile）。NULL = 任务没有 goal（不进爬山循环，读写口径与其余
+ *     可空字段一致：缺省 = 无键，不替旧任务编一个默认 goal）。
+ * why 升版本号（与 v19 同一先例）：goal 是「这张表认不认爬山循环」的机器可读标记；
+ *   goal.phase 是 goal 自己的相位词表（GOAL_PHASES），**不是**任务相位 —— status 的 CHECK
+ *   词表一个字不动（纯加列，不重建）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensure* 同构同步改（铁律同上）。
+ */
+const TARGET_SCHEMA_VERSION = 20;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -374,6 +385,11 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN task_meta TEXT');
       changed = true;
     }
+    // goal 爬山循环（SAC E15，schema v20）：可空、无 DEFAULT；纯加列不重建、不动 status CHECK。
+    if (!columns.has('goal')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN goal TEXT');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -426,7 +442,9 @@ export class StratixDatabase {
           -- 拉取式任务（SAC A1，schema v19）：可空、无 DEFAULT ⇒ 老行 = NULL（缺省即 push 式）
           source TEXT,
           priority TEXT,
-          task_meta TEXT
+          task_meta TEXT,
+          -- goal 爬山循环（SAC E15，schema v20）：可空 JSON（TaskGoal）；NULL = 无 goal 不爬山
+          goal TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');

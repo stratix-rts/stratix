@@ -168,6 +168,58 @@ describe('taskQuestionReason：与 needs-you task_question detail 同一句（SA
   });
 });
 
+describe('goal 爬山的四个状态变化（SAC E15）', () => {
+  test('goal_converged：一轮事实（分数 / 轮次 / 版本）进 context 的 goal* 字段', () => {
+    const packet = buildEventPacket(
+      { kind: 'goal_converged', taskId: 'task-1', score: 100, round: 3, goalVersion: 2 },
+      NOW,
+    );
+    expect(packet.kind).toBe('goal_converged');
+    expect(packet.taskId).toBe('task-1');
+    expect(packet.context).toStrictEqual({ goalScore: 100, goalRound: 3, goalVersion: 2 });
+    expect(packet.reason).toBe('goal 达成（门禁全绿 + 评审通过），爬山收敛');
+  });
+
+  test('goal_accepted：spec 摘录与 gateSummary 可与事实字段共存（截到 1500 码点）', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'goal_accepted',
+        taskId: 'task-1',
+        spec: 'x'.repeat(SPEC_EXCERPT_MAX_CODE_POINTS + 7),
+        gateSummary: 'jest 5/5 绿',
+        score: 57,
+        round: 1,
+        goalVersion: 2,
+      },
+      NOW,
+    );
+    expect(packet.context).toStrictEqual({
+      specExcerpt: 'x'.repeat(SPEC_EXCERPT_MAX_CODE_POINTS),
+      gateSummary: 'jest 5/5 绿',
+      goalScore: 57,
+      goalRound: 1,
+      goalVersion: 2,
+    });
+    expect(packet.reason).toBe('goal 改写被采纳（严格更优），继续下一轮爬山');
+  });
+
+  test('aborted / 半轮 / 不可信分数 ⇒ 对应键不出现（缺省即「这个事实不存在」，不冒充 0）', () => {
+    const aborted = buildEventPacket({ kind: 'goal_aborted', taskId: 'task-1', round: null, score: null, goalVersion: 4 }, NOW);
+    expect(aborted.context).toStrictEqual({ goalVersion: 4 });
+    const halfRound = buildEventPacket({ kind: 'goal_stalled', score: Number.NaN, round: 2.5, goalVersion: -1 }, NOW);
+    expect(halfRound.context).toStrictEqual({});
+  });
+
+  test('jsonl 往返：goal kind 的包经 encode ⇄ parse 无损（词表已扩）', () => {
+    const packet = buildEventPacket(
+      { kind: 'goal_stalled', taskId: 'task-1', score: 60, round: 5, goalVersion: 1 },
+      NOW,
+    );
+    const parsed = parseCopilotEventPackets(encodeCopilotEventPacket(packet));
+    expect(parsed).toStrictEqual({ packets: [packet], skipped: 0 });
+  });
+});
+
 describe('jsonl 存档纯逻辑（SAC D11 ③）', () => {
   const packetAt = (n: number): CopilotEventPacket =>
     buildEventPacket({ kind: 'unmatched', taskId: `task-${n}`, unmatchedReason: 'no_worker' }, NOW + n);

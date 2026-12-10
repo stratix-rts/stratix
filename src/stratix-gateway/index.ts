@@ -24,6 +24,7 @@ import { createAtlasInstanceService } from '../app/services/atlas-instance-servi
 import type { ChatTransportPort } from '../app/services/chat-service';
 import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
 import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
+import { createGoalService } from '../app/services/goal-service';
 import {
   createAtlasInstanceId,
   createNodeAtlasWorkspaceStore,
@@ -31,6 +32,7 @@ import {
 } from '../app/services/persistence/atlas-workspace-node';
 import { createNodeCapabilityStore } from '../app/services/persistence/capability-store';
 import { createNodeContextFileStore } from '../app/services/persistence/context-file-node';
+import { createCopilotEventsArchive } from '../app/services/persistence/copilot-events-archive-node';
 import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
 import {
   nodeProcessCwd,
@@ -55,6 +57,7 @@ import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
+import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
 import { initializeDatabase } from '../stratix-database';
@@ -68,6 +71,7 @@ import agentOrchestrationRoutes from './api/routes/agentOrchestration';
 import agentTaskRoutes from './api/routes/agentTask';
 import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
+import { createCopilotEventsRoutes } from './api/routes/copilot-events';
 import { createDriverRoutes } from './api/routes/drivers';
 import lraRoutes from './api/routes/lra';
 import { createNeedsYouRoutes } from './api/routes/needs-you';
@@ -303,6 +307,28 @@ export async function startGatewayService(
     logger: (line) => console.warn(line),
   });
 
+  // ===== goal 爬山循环（SAC E15）=====
+  // 副驾事件档案（SAC D11 ③ / E15）：<dataDir>/copilot-events.jsonl（上限 500 滚动）。
+  // goal 四个 kind 的状态变化经 goalService.emitEvent 落这里；GET /api/copilot-events 读的是同一份。
+  // why boot 之前建：goalService 的泵钩子要随 bootStratixService 的 options 穿进执行环
+  //   （与 taskClaimCredentials 同一条穿线路径）。
+  const copilotEventsArchive = createCopilotEventsArchive(dataDir);
+  // goal 服务（SAC E15）：store 用 worldStore 单例 —— bootStratixService 的 store 也是它
+  //   （gateway 不传 options.store ⇒ boot.ts: `options.store ?? worldStore`），两处同一份世界态。
+  //   落库与 task-service / review-service 同一张表、同一个 serviceStorage.persistTask。
+  //   泵钩子经 boot options 进 task-service（门禁管线出结果 / 无裁决收场）与 review-service（裁决落定）。
+  const goalService = createGoalService({
+    manager: { store: worldStore },
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+    dataDir,
+    logger: (line) => console.log(line),
+    emitEvent: (packet) => {
+      void copilotEventsArchive.append(packet).catch((error: unknown) => {
+        console.warn(`[copilot-events] 追加失败（事件丢弃不阻塞主流程）：${error instanceof Error ? error.message : String(error)}`);
+      });
+    },
+  });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
@@ -310,6 +336,8 @@ export async function startGatewayService(
         dataDir,
         // 执行环经它在认领成功处签发作用域令牌；下面两个 MCP host 拿的是同一个实例。
         taskClaimCredentials,
+        // goal 爬山泵钩子（SAC E15）：门禁管线出结果 / 无裁决收场时推进一轮（裁决落定走 reviewService）。
+        goalRounds: goalService.pumpHooks,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
@@ -451,11 +479,14 @@ export async function startGatewayService(
   // store 与任务管理器同一份世界态（core/runtime 的 createTaskManager({ store }) 同源）；
   // 落库与 task-service 同一张表（快照 → 记录 → serviceStorage.persistTask）。
   // 只挂公共 /mcp：裁决是 worker 的出口，副驾白名单不开它（copilot host 不挂）。
+  // goal 泵钩子（SAC E15）：裁决应用（approve / request_changes）与无裁决收场都推进 goal 一轮 ——
+  //   与 task-service 的 goalRounds 同一个实例（推进不双记账：门禁绿只在裁决应用或无裁决收场之一推进）。
   const reviewService = createReviewService({
     manager: { store: service.store },
     persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
     dataDir,
     logger: (line) => console.log(line),
+    goalRounds: goalService.pumpHooks,
   });
   const mcpHost = createCoreMcpHost({
     store: service.store,
@@ -474,6 +505,8 @@ export async function startGatewayService(
     taskClaimCredentials,
     // 评审裁决口（SAC C08）：stratix_review_submit 的唯一落点（公共端点；副驾白名单不开它）。
     reviewService,
+    // goal 爬山口（SAC E15）：三件 goal 工具（get / propose / advance）的落点。
+    goalService,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
@@ -496,6 +529,9 @@ export async function startGatewayService(
     countLabelReferences,
     // 作用域凭据端口（SAC A3）：副驾端点与公共端点同一份登记表、同一把尺子。
     taskClaimCredentials,
+    // goal 爬山口（SAC E15）：三件 goal 工具全开在副驾白名单（propose 只提案不采纳 —— 采纳权在状态机），
+    //   副驾端点与公共端点用同一个服务实例。
+    goalService,
     defaultDriver: DEFAULT_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,
@@ -526,6 +562,9 @@ export async function startGatewayService(
   // 「需要你」收件箱的只读读口（task_1796779191256_3）：界面经 HTTP 读到与副驾 needs_you 段同一份拼装。
   //   mcpHost 在结构上就是 NeedsYouReadHost（getWorldState / requirementGates / evalLoops 三个只读口）。
   app.use('/api/needs-you', createNeedsYouRoutes({ host: mcpHost }));
+  // 副驾事件档案的只读读口（SAC D11 ③ / E15）：与 <dataDir>/copilot-events.jsonl 同一份事件流
+  //   （五路「叫副驾」的出口 + goal 爬山的四个状态变化）。
+  app.use('/api/copilot-events', createCopilotEventsRoutes({ archive: copilotEventsArchive }));
   // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
   //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
   //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。

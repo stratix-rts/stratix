@@ -133,9 +133,12 @@ const SUBMIT_ARGS = {
 // ============================================================================
 
 describe('stratix_review_submit：登记与 inputSchema（契约面）', () => {
-  it('在默认清单末尾（位次 29.93，排在 question 之后）；task 域写工具；声明的错误码都在目录里', () => {
+  it('在默认清单的 B04 段末尾（位次 29.93，排在 question 之后；其后只有 E15 的三件 goal 工具）；task 域写工具；声明的错误码都在目录里', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
-    expect(names.at(-1)).toBe('stratix_review_submit');
+    // SAC E15 在 B04 段之后追加了三件 goal 工具（29.94–29.96）⇒ review_submit 不再是清单末位，
+    //   但「B04 五件的段尾」这一位次合同不变（goal 三件是按排序位插的，不动既有位次）。
+    expect(names.indexOf('stratix_review_submit')).toBe(names.length - 4);
+    expect(names.slice(-3)).toEqual(['stratix_goal_get', 'stratix_goal_propose', 'stratix_goal_advance']);
     expect(reviewSubmitTool.order).toBe(29.93);
     expect(reviewSubmitTool.domain).toBe('task');
     expect(reviewSubmitTool.readOnly).toBe(false);

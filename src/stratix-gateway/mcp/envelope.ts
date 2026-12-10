@@ -194,6 +194,20 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '唤醒票绑定的任务与这次认领要对上的任务不一致：回执作废',
     retryable: false,
     hint: '错在票侧（票是编排方签的），不在你：停下当前任务，向编排方报告这张票的绑定不符，等它重新签票；不要拿同一张票反复重试，也不要改干别的任务',
+  goal_not_found: {
+    message: '任务不存在或没有挂 goal',
+    retryable: false,
+    hint: 'goal 是任务上的可选字段：确认 task_id 没写错；没挂 goal 的任务先用 stratix goal set 挂载（CLI），或换一条带 goal 的任务',
+  },
+  goal_not_climbing: {
+    message: 'goal 已不在爬山相位',
+    retryable: false,
+    hint: 'goal.phase 是 converged / stalled / aborted 之一（回执 details.phase 有具体值）：终态 goal 不再推进，读 goal_get 照实回报即可',
+  },
+  goal_evidence_unreadable: {
+    message: '证据文件读不了或形状不对',
+    retryable: true,
+    hint: 'details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema',
   },
   internal_error: {
     message: '内部异常',

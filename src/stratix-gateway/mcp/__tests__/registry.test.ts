@@ -61,7 +61,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（四十二件，顺序固定）', () => {
+  it('工具面按清单位次返回（四十六件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -107,6 +107,9 @@ describe('MCP 工具注册表', () => {
       'stratix_task_fail', //         §2.35（SAC B04 worker 协议：显式失败）
       'stratix_task_question', //     §2.36（SAC B04 worker 协议：提问）
       'stratix_review_submit', //     §2.37（SAC C08 评审裁决提交）
+      'stratix_goal_get', //          §2.38（SAC E15 goal 爬山：只读快照）
+      'stratix_goal_propose', //      §2.39（SAC E15 goal 爬山：只提案不采纳）
+      'stratix_goal_advance', //      §2.40（SAC E15 goal 爬山：推进一轮）
     ]);
   });
 

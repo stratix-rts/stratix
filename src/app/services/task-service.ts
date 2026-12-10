@@ -243,6 +243,7 @@ import type {
   TaskDeliveryContract,
   TaskDifficulty,
   TaskFamily,
+  TaskGoal,
   TaskLabels,
   TaskPipeline,
   TaskRisk,
@@ -292,6 +293,7 @@ import {
   type DispatchCwdProvider,
 } from './dispatch-cwd';
 import { defaultExpWeight } from './exp-config';
+import type { GoalPumpHooks } from './goal-service';
 import {
   resolveProjectContextBlock,
   type ProjectContextSource,
@@ -407,6 +409,12 @@ export interface TaskPersistRecord {
   readonly poolHint?: readonly string[];
   readonly claim?: TaskClaim;
   readonly pipeline?: TaskPipeline;
+  /**
+   * goal 爬山循环状态（SAC E15）：落库层落进 character_tasks.goal 列（一段 JSON）。
+   * 与 core 的 CharacterTask.goal 一一对应，随快照搬运；缺省 = 无 goal（不进爬山循环）。
+   * goal.phase 是 goal 自己的相位（GOAL_PHASES），**不是**任务相位。
+   */
+  readonly goal?: TaskGoal;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -1527,6 +1535,10 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.driver !== undefined ? { driver: task.driver } : {}),
     // 拉取式任务字段（SAC A1）：只对 pull 任务搬运 —— 旧的派单式快照不带这些键，落库口径不变。
     ...pullTaskPersistFields(task),
+    // goal 爬山循环（SAC E15）：任务快照带 goal 就随快照落库（push / pull 都可以带）——
+    //   状态机每次推进都经 store 快照走这里，与相位快照同一张车；旧写方无此键时 DAO 的
+    //   COALESCE 保护库里的值不被清掉。
+    ...(task.goal !== undefined ? { goal: task.goal } : {}),
   };
 }
 
@@ -1665,6 +1677,12 @@ export interface TaskServiceDeps {
   readonly onMissionTitle?: (missionId: string, title: string) => void;
   /** mission 回报 Notice 写入口（source / missionId 由本服务补齐）；缺省不发 Notice。 */
   readonly pushNotice?: (notice: Notice) => void;
+  /**
+   * goal 爬山钩子（SAC E15，缺省不接 = 任务泵不推进 goal）：交付门禁管线出了裁决时回调
+   * （门禁绿等评审、门禁红 / 没证据按 score 0 推进 —— 语义见 GoalPumpHooks）。
+   * 组合根把 goalService.pumpHooks 挂进来；fire-and-forget，抛错不绑架交付回执。
+   */
+  readonly goalRounds?: GoalPumpHooks;
   /**
    * 流式输出转发端口（@since v3.22，task_046；缺省不转发）。执行期每个 message 事件的
    * 文本 chunk 按到达顺序转发（characterId, chunk）。同步签名、fire-and-forget：抛错只记
@@ -3395,13 +3413,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     // 交付门禁（SAC C07）：在 settle 事件回路的落库之后 fire-and-forget；裁决与返修都在管线里，本函数只管显式交付回执。
+    // goal 爬山钩子（SAC E15）：管线裁决出来推进一轮（绿等评审 / 红按 0 推进）—— 同一条 then 链，零额外 IO。
     void runDeliveryGatePipeline({
       task: finished,
       manager,
       persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
       logger,
       now: pullNow,
-    }).catch((error: unknown) => logger(`[task-service] 交付门禁管线抛错（${task.id}）：${describe(error)}`));
+    })
+      .then((outcome) => {
+        deps.goalRounds?.onGateOutcome(finished, outcome);
+      })
+      .catch((error: unknown) => logger(`[task-service] 交付门禁管线抛错（${task.id}）：${describe(error)}`));
     return {
       ok: true,
       task_id: finished.id,

@@ -86,6 +86,7 @@ import {
   type EvalOptimizeLoopService,
   type EvalOptimizeReconcileEntry,
 } from '../../app/services/eval-optimize-loop';
+import type { GoalPumpHooks } from '../../app/services/goal-service';
 import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
 import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
 import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
@@ -215,6 +216,12 @@ export interface ServiceBootOptions {
    * 缺省 = 执行环不签发（回执的 `scope_token` 为 null；单测 / 嵌入式用法走这条）。
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * goal 爬山循环的泵钩子（SAC E15）：给出即交给执行环 —— 门禁管线出结果 / 裁决落定 /
+   * 无裁决收场时推进一轮。组合根给的是 goalService 的 `pumpHooks`（同一个实例）。
+   * 缺省 = 泵不推进（行为与 E15 之前逐字一致；单测 / 嵌入式用法走这条）。
+   */
+  readonly goalRounds?: GoalPumpHooks;
   /** 副驾 transport 注入口；生产缺省为带 agent-file + stream-json 的真实 Kimi。 */
   readonly copilotTransport?: ChatTransportPort;
   /** 专用、已按白名单裁剪的 MCP endpoint；缺省不装常驻会话（嵌入式旧行为）。 */
@@ -545,6 +552,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
       // 作用域凭据口（SAC A3 × A1 接线）：认领成功处签发作用域令牌；与 MCP 守门同一个实例。
       ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+      // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
+      ...(options.goalRounds ? { goalRounds: options.goalRounds } : {}),
       rescueTaskArtifacts,
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,

@@ -44,7 +44,8 @@ import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
-import type { AtlasMcpHost, ChatRoundOutcome, McpHost } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost } from './types';
+
 
 export interface CoreMcpHostOptions {
   /** 状态持有者；缺省 = core/store 的 worldStore 单例（与 hud / world 两侧同一份世界态）。 */
@@ -132,6 +133,13 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装收下裁决。
    */
   readonly reviewService?: ReviewService;
+  /**
+   * goal 爬山循环服务（SAC E15），透传到 `host.goalService`：`stratix_goal_get` /
+   * `stratix_goal_propose` / `stratix_goal_advance` 的唯一落点（证据装载、状态机裁决、
+   * 落库与轨迹都在 app 层 goal-service，这里只接线）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装推进了一轮。
+   */
+  readonly goalService?: GoalMcpPort;
   /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
 }
@@ -278,6 +286,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.failPullTask ? { failPullTask: options.failPullTask } : {}),
     ...(options.askPullTaskQuestion ? { askPullTaskQuestion: options.askPullTaskQuestion } : {}),
     ...(options.reviewService ? { reviewService: options.reviewService } : {}),
+    // goal 爬山循环服务（SAC E15）：没给就不挂这个键 —— 三件 goal 工具据此如实报 internal_error。
+    ...(options.goalService ? { goalService: options.goalService } : {}),
     // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };
