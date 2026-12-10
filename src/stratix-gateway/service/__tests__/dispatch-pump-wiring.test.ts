@@ -1,11 +1,14 @@
 /**
  * 文件职责：调度泵的组合根接线（StratixService · SAC B05）单测 —— 验四层接线：
- *   ① 没接 `dispatchPump` ⇒ `dispatchPump` 为 null（缺省即缺省）；
+ *   ① 没接任务执行环 ⇒ `dispatchPump` 为 null；接了执行环 + 数据目录而没提 `dispatchPump` ⇒ **缺省开**
+ *      （SAC FIX2 · F-06：此前要显式传才起，组合根从没传过 ⇒ 泵在产品里一次都没起过）；
  *   ② 接了 `dispatchPump` 但没接任务执行环 ⇒ 泵不起、如实告警（泵签的票要在执行环的票台里才认）；
  *   ③ 接了执行环 + 泵 ⇒ 泵在本进程跑、租约落在执行环的数据目录、stop 停泵并释放租约；
  *   ④ 端到端：泵按数据目录里的登记表（A0）与策略（A2）给排队中的拉取式任务签票，
  *      worker 拿这张票来认领 —— A1 的真认领入口（同一个 taskService 实例的票台）认。
- * 输入：真临时目录 + 真 boot（createStratixService）+ 只记录的假唤醒端口（不调真 CLI、不起真 worker）。
+ *   ⑤ F-06：开关 `STRATIX_DISPATCH_PUMP`（缺省开、明确写「关」才关）/ `dispatchPump: false` 显式关 /
+ *      boot 链路（index.ts → boot.ts → createStratixService）缺省就把泵挂上、stop 收干净 / wake 仍是日志实现。
+ * 输入：真临时目录 + 真 boot（createStratixService / bootStratixService）+ 只记录的假唤醒端口（不调真 CLI、不起真 worker）。
  * 输出：jest 断言。
  */
 
@@ -21,11 +24,17 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 
 import type { TaskTransportFactory } from '../../../app/services/task-service';
 import { createDispatchPolicyService } from '../../../app/services/dispatch-policy-service';
+import { DEFAULT_PUMP_INTERVAL_MS } from '../../../app/services/dispatch-pump-service';
 import { createNodeCapabilityStore } from '../../../app/services/persistence/capability-store';
 import type { IssuedWakeTicket } from '../../../core/task';
 import type { WakePlan } from '../../../core/dispatch';
 
-import { createStratixService } from '../stratix-service';
+import { bootStratixService } from '../boot';
+import {
+  createStratixService,
+  DISPATCH_PUMP_SWITCH_ENV,
+  dispatchPumpSwitchEnabled,
+} from '../stratix-service';
 
 /** 临时根落在真正的系统 `/tmp`，不用 `os.tmpdir()`（同 boot-requeue-on-boot.test.ts：TMPDIR 可能被指进别的 git 工作区）。 */
 const SYSTEM_TMP_ROOT = '/tmp';
@@ -51,7 +60,7 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test('没接 dispatchPump ⇒ dispatchPump 为 null（缺省即缺省）', () => {
+  test('没接任务执行环 ⇒ dispatchPump 为 null、不告警（泵签的票没有票台可落）', () => {
     const service = createStratixService({ store: createStore() });
     expect(service.dispatchPump).toBeNull();
     expect(service.taskService).toBeNull();
@@ -155,6 +164,196 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
     } finally {
       service.stop();
     }
+  });
+
+  // ---- SAC FIX2 · F-06：组合根接线 —— 缺省开、开关 STRATIX_DISPATCH_PUMP、起停干净 ----
+
+  /** 只留组合根自己的接线日志（执行环开机另有自己的日志，比如限流熔断快照恢复，不属于这里验的接线）。 */
+  function wiringLines(lines: readonly string[]): string[] {
+    return lines.filter((line) => line.startsWith('[Stratix][service]'));
+  }
+
+  /** 设 / 还原开关（环境变量是进程级的：用完必须还原，不能漏给后面的用例）。 */
+  function withPumpSwitch<T>(raw: string | undefined, run: () => T): T {
+    const previous = process.env[DISPATCH_PUMP_SWITCH_ENV];
+    if (raw === undefined) delete process.env[DISPATCH_PUMP_SWITCH_ENV];
+    else process.env[DISPATCH_PUMP_SWITCH_ENV] = raw;
+    try {
+      return run();
+    } finally {
+      if (previous === undefined) delete process.env[DISPATCH_PUMP_SWITCH_ENV];
+      else process.env[DISPATCH_PUMP_SWITCH_ENV] = previous;
+    }
+  }
+
+  /** 造一个「登记表里有一个池 + 池里排着一条拉取式任务」的数据目录（缺省 wake 那条用例的前置）。 */
+  function seedPoolWithQueuedTask(service: ReturnType<typeof createStratixService>): string {
+    createNodeCapabilityStore({ dataDir: root }).save({
+      records: [
+        parseCapabilityRecord({
+          key: 'openclaw+mini',
+          runtime: 'openclaw',
+          model: 'mini',
+          competence: { code: 'medium', docs: 'medium', ui: 'medium', analysis: 'medium' },
+          pool: 'mini',
+        }) ?? unreachable(),
+      ],
+    });
+    const policy: DispatchPolicy = {
+      ...defaultPolicy(),
+      pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } },
+      priority: { default: ['mini'], byKind: {} },
+    };
+    createDispatchPolicyService({ dataDir: root }).set(policy, { actor: 'test', reason: '接一个池' });
+    const queued = service.task.assignTask({
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt: '# 拉取式任务\n\n正文',
+      source: 'pull',
+      labels: { kind: 'code' },
+    });
+    if (queued === null) throw new Error('夹具前置不成立：入队被拒');
+    return queued.id;
+  }
+
+  test('F-06 缺省开：接了执行环 + 数据目录、没提 dispatchPump ⇒ 泵在本进程跑；stop 停泵、释放租约、不留定时器', async () => {
+    // 假定时器：数得清「起泵多了几个定时器、stop 之后是不是一个不剩」。
+    jest.useFakeTimers();
+    try {
+      const before = jest.getTimerCount();
+      const service = createStratixService({
+        store: createStore(),
+        taskExecution: { createTransport: idleTransport, dataDir: root },
+      });
+      const pump = service.dispatchPump;
+      if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+      expect(pump.snapshot()).toMatchObject({ running: true, intervalMs: DEFAULT_PUMP_INTERVAL_MS, ticks: 0 });
+      // 多出来的正好两个：泵的节拍 + 执行环自己的租约巡检（各一个，不多不少）。
+      expect(jest.getTimerCount()).toBe(before + 2);
+      expect(await pump.tick()).toMatchObject({ leader: true, lease: 'create' });
+      expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(true);
+
+      service.stop();
+      service.stop(); // 幂等：第二次 stop 什么都不做，也不抛。
+      expect(pump.snapshot().running).toBe(false);
+      expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+      expect(jest.getTimerCount()).toBe(before);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('F-06 wake 端口仍是日志实现：缺省接线下一拍签了票，唤醒只落一行日志（不调真 worker）', async () => {
+    const lines: string[] = [];
+    const service = createStratixService({
+      store: createStore(),
+      taskExecution: { createTransport: idleTransport, dataDir: root },
+      logger: (line) => lines.push(line),
+    });
+    try {
+      const pump = service.dispatchPump;
+      if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+      const taskId = seedPoolWithQueuedTask(service);
+      const report = await pump.tick();
+      expect(report?.plans.map((entry) => [entry.plan.taskId, entry.plan.worker.id])).toEqual([[taskId, 'openclaw+mini#0']]);
+      expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([
+        `[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=${taskId}（备选 无）`,
+      ]);
+    } finally {
+      service.stop();
+    }
+  });
+
+  test('F-06 开关 STRATIX_DISPATCH_PUMP：明确写「关」才关（压过显式设置）并如实告警；没设 / 写别的值照常起', () => {
+    const execution = (): Parameters<typeof createStratixService>[0] => ({
+      store: createStore(),
+      taskExecution: { createTransport: idleTransport, dataDir: root },
+      dispatchPump: { intervalMs: NEVER_MS },
+    });
+    for (const off of ['0', 'false', 'OFF', ' no ']) {
+      withPumpSwitch(off, () => {
+        const warns: string[] = [];
+        const service = createStratixService({ ...execution(), logger: (line) => warns.push(line) });
+        expect(service.dispatchPump).toBeNull();
+        expect(wiringLines(warns)).toEqual(['[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵']);
+        expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+        service.stop();
+      });
+    }
+    for (const on of [undefined, '', '1', 'true', 'on', '写歪了的值']) {
+      withPumpSwitch(on, () => {
+        const service = createStratixService(execution());
+        expect(service.dispatchPump).not.toBeNull();
+        service.stop();
+      });
+    }
+  });
+
+  test('F-06 dispatchPumpSwitchEnabled（纯函数）：只有 0 / false / off / no 是关', () => {
+    for (const off of ['0', 'false', 'False', 'off', 'NO', ' 0 ']) expect(dispatchPumpSwitchEnabled(off)).toBe(false);
+    for (const on of [undefined, '', '1', 'true', 'on', 'yes', 'open', '00']) expect(dispatchPumpSwitchEnabled(on)).toBe(true);
+    expect(DISPATCH_PUMP_SWITCH_ENV).toBe('STRATIX_DISPATCH_PUMP');
+  });
+
+  test('F-06 dispatchPump: false ⇒ 显式关：压过缺省开，不起泵、不告警（这是调用方的明确意图，不是缺件）', () => {
+    const warns: string[] = [];
+    const service = createStratixService({
+      store: createStore(),
+      taskExecution: { createTransport: idleTransport, dataDir: root },
+      dispatchPump: false,
+      logger: (line) => warns.push(line),
+    });
+    expect(service.dispatchPump).toBeNull();
+    expect(service.taskService).not.toBeNull();
+    expect(wiringLines(warns)).toEqual([]);
+    service.stop();
+  });
+
+  test('F-06 没有数据目录 ⇒ 缺省开也起不了：静默（没人数落一个没被要的泵）；显式接了才告警', () => {
+    const implicitWarns: string[] = [];
+    const implicit = createStratixService({
+      store: createStore(),
+      taskExecution: { createTransport: idleTransport },
+      logger: (line) => implicitWarns.push(line),
+    });
+    expect(implicit.dispatchPump).toBeNull();
+    expect(wiringLines(implicitWarns)).toEqual([]);
+    implicit.stop();
+
+    const explicitWarns: string[] = [];
+    const explicit = createStratixService({
+      store: createStore(),
+      taskExecution: { createTransport: idleTransport },
+      dispatchPump: { intervalMs: NEVER_MS },
+      logger: (line) => explicitWarns.push(line),
+    });
+    expect(explicit.dispatchPump).toBeNull();
+    expect(wiringLines(explicitWarns)).toEqual(['[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）']);
+    explicit.stop();
+  });
+
+  test('F-06 boot 链路（index.ts → boot.ts → createStratixService）：带数据目录开机，泵缺省就在跑；stop 收干净', async () => {
+    const booted = bootStratixService({
+      store: createStore(),
+      dataDir: root,
+      detectAgents: false,
+      createTransport: idleTransport,
+    });
+    const pump = booted.service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：boot 之后泵没起来');
+    expect(pump.snapshot()).toMatchObject({ running: true, intervalMs: DEFAULT_PUMP_INTERVAL_MS });
+    expect(await pump.tick()).toMatchObject({ leader: true });
+    expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(true);
+
+    booted.stop();
+    expect(pump.snapshot().running).toBe(false);
+    expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+
+    // 开关关着开机：同一条链路上泵不挂。
+    const switchedOff = withPumpSwitch('0', () =>
+      bootStratixService({ store: createStore(), dataDir: root, detectAgents: false, createTransport: idleTransport }),
+    );
+    expect(switchedOff.service.dispatchPump).toBeNull();
+    switchedOff.stop();
   });
 });
 

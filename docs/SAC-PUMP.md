@@ -6,7 +6,8 @@
 - 设计合同：`sac/specs/B05-dispatch-pump.md`（以代码为准；偏差见 `reports/sac/B05-dispatch-pump.md`）
 - 源码：`src/core/dispatch/match.ts`（匹配，纯函数）、`src/core/dispatch/pump.ts`（`decide`，纯函数）、
   `src/app/services/dispatch-pump-service.ts`（节拍 / 租约 / 签票 / 唤醒端口）
-- 组合根：`StratixServiceOptions.dispatchPump`（`src/stratix-gateway/service/stratix-service.ts`）
+- 组合根：`StratixServiceOptions.dispatchPump`（`src/stratix-gateway/service/stratix-service.ts`）—— **缺省开**，
+  开关 `STRATIX_DISPATCH_PUMP`（SAC FIX2 · F-06，见 §9）
 
 ## 1. 三层分工
 
@@ -36,6 +37,9 @@
 - `wake` 抛错：这一条记 `wakeFailed`、从票据日志撤掉这张票（下一拍重排）、告警，不影响其余计划，也不杀定时器。
 - 签票口 / 读口抛错：这一拍的报告带 `problem`、告警，下一拍照常。
 - 没接任务执行环时泵**不起**（它签的票要在执行环的票台里才认）—— 组合根如实告警。
+- **缺省开**（SAC FIX2 · F-06）：接了任务执行环、又有数据目录，泵就起，组合根不必显式传 `dispatchPump`
+  （此前要显式传才起，而启动入口从没传过 ⇒ 泵在产品里一次都没起过）。
+  关法见 §9：环境变量 `STRATIX_DISPATCH_PUMP`（总闸）或 `dispatchPump: false`。
 
 ## 3. 匹配（match.ts）
 
@@ -173,12 +177,13 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
 
 ## 9. 接线
 
-### 现在就有的（本切片）
+### 现在就有的
 
 ```ts
 const service = createStratixService({
   store,
   taskExecution: { createTransport, dataDir },          // 必须先接执行环
+  // dispatchPump 可以不写：缺省就开（节拍 10 秒、wake 走 §5 的日志实现）。
   dispatchPump: { intervalMs: 10_000 /* 缺省 */, wake /* 可选，见 §5 */ },
 });
 service.dispatchPump?.snapshot();   // 读口数据面
@@ -188,15 +193,27 @@ service.stop();                     // 最先停泵、释放租约
 
 `dispatchPump.dataDir` 缺省取 `taskExecution.dataDir`（租约文件、策略、登记表都从这里读）。
 
-### 留给集成者的三处（都不在本切片写范围）
+**起不起泵**（SAC FIX2 · F-06；产品入口 `index.ts` → `boot.ts` → `createStratixService` 不传任何东西，走的是第一行）：
 
-1. **启动入口** `src/stratix-gateway/service/boot.ts`（`createStratixService({ … taskExecution: {…} })` 那一处）：
+| 怎么传 | 结果 |
+|--------|------|
+| 没提 `dispatchPump` | 接了执行环 + 有数据目录 ⇒ **起**（全用缺省设置）；没有数据目录 ⇒ 不起、静默 |
+| `dispatchPump: { … }` | 按给的去起；没有数据目录 ⇒ 不起 + 告警一行 |
+| `dispatchPump: false` | 显式关：不起、不告警 |
+| 环境变量 `STRATIX_DISPATCH_PUMP` = `0` / `false` / `off` / `no`（大小写、首尾空白不敏感） | **总闸**：压过上面三种，不起 + 告警一行（`[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵`） |
 
-   ```ts
-   ...(options.dataDir ? { dispatchPump: { dataDir: options.dataDir } } : {}),
-   ```
+开关只在起泵那一刻读一次（改了要重启）；其它任何取值（没设、空串、写歪了）都算开。
+`stop()` 先停泵（清定时器、只有自己是持有者才删租约文件），重复调幂等。
 
-2. **HTTP 路由** `src/stratix-gateway/index.ts`（与 `app.use('/api/rate-limit', …)` 同一处）：
+**缺省开之后要知道的**：唤醒端口还是日志实现（§5，真唤醒归 B05b），但**票是真的** ——
+泵每拍给排队中的任务签票；票面首选的任务自签发起 **90 秒内只让被点名的那个 worker 领**（`WAKE_TICKET_HOLD_MS`），
+没消费的票在过期前（25 分钟）占着那个并发位（泵不再给这个并发位签新票）。
+真唤醒接上之前没人来消费这些票：自报 `worker_id` 的其它 worker 在这 90 秒里领不到被点名的任务（别的任务照常）。
+不想让泵签票的进程设 `STRATIX_DISPATCH_PUMP=0`。
+
+### 留给集成者的两处（都不在本切片写范围）
+
+1. **HTTP 路由** `src/stratix-gateway/index.ts`（与 `app.use('/api/rate-limit', …)` 同一处）：
 
    ```ts
    import { dispatchPumpUnavailableResponse } from '../app/services/dispatch-pump-service';
@@ -213,7 +230,7 @@ service.stop();                     // 最先停泵、释放租约
    });
    ```
 
-3. **总线事件**：`WorldEvent` 是封闭联合，本切片没加成员。需要外送时给 `onEvent`
+2. **总线事件**：`WorldEvent` 是封闭联合，本切片没加成员。需要外送时给 `onEvent`
    （事件形状见 `DispatchPumpEvent`）；「需要你」投影见 §7 的 TODO。
 
 ## 10. 可调项
