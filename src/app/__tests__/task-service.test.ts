@@ -26,6 +26,11 @@ import {
 } from '../../core/task';
 import type { CoreStore } from '../../core/store';
 import { createStore } from '../../core/store';
+import {
+  createMemoryTaskClaimCredentialStore,
+  createTaskClaimCredentialService,
+  type TaskClaimCredentialVerification,
+} from '../services/task-claim-credential';
 import type {
   AgentKind,
   CharacterTask,
@@ -68,6 +73,7 @@ import {
   taskErrorText,
   taskOfflineReason,
   type PullClaimOutcome,
+  type TaskServiceDeps,
   type PullClaimSuccess,
   type TaskPersistRecord,
   type TaskService,
@@ -231,6 +237,8 @@ interface HarnessOptions {
   readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
   /** 唤醒票 secret 随机源（SAC A1；缺省用 Web Crypto，测试里换成确定性的）。 */
   readonly wakeTicketSecret?: () => string;
+  /** 作用域凭据口（SAC A3 × A1 接线）；缺省不注入 ⇒ 回执的 scope_token 为 null（既有行为）。 */
+  readonly taskClaimCredentials?: TaskServiceDeps['taskClaimCredentials'];
 }
 
 interface Harness {
@@ -323,6 +331,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ...(options.now ? { now: options.now } : {}),
     ...(options.persistTaskStrict ? { persistTaskStrict: options.persistTaskStrict } : {}),
     ...(options.wakeTicketSecret ? { wakeTicketSecret: options.wakeTicketSecret } : {}),
+    ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   });
   const stop = service.start();
   harnessStops.push(stop);
@@ -4863,5 +4872,117 @@ describe('拉取式结局：终态收进程（SAC B04）', () => {
     // 显式结局才是 pull 任务的受控收尾：收尾后认领簿记清掉、再停 ⇒ not-running
     h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '不做了' });
     expect(await h.service.stopTask(task.id, '停')).toMatchObject({ ok: false, code: 'not-running', status: 'failed' });
+  });
+});
+
+// ============================================================================
+// 作用域令牌（SAC A3 × A1 接线 · wave-a 评审 A3-1）
+// ============================================================================
+
+describe('拉取式认领：作用域令牌（认领成功处签发）', () => {
+  /** 接了真凭据服务（内存登记表）的夹具；凭据服务的时钟与任务域是同一个。 */
+  function scoped(options: HarnessOptions = {}): PullHarness & {
+    /** 凭据登记表：断言「签了几条」直接数它。 */
+    readonly registry: ReturnType<typeof createMemoryTaskClaimCredentialStore>;
+    /** 凭据校验口：断言令牌绑定了什么。 */
+    readonly credentials: { verifyTaskClaimCredential(token: string): TaskClaimCredentialVerification };
+  } {
+    const registry = createMemoryTaskClaimCredentialStore();
+    let service: ReturnType<typeof makePullHarness>;
+    const credentials = createTaskClaimCredentialService({ store: registry, now: () => service.time.now() });
+    service = makePullHarness({ ...options, taskClaimCredentials: credentials });
+    return { ...service, registry, credentials };
+  }
+
+  test('接了凭据口：认领成功 ⇒ scope_token 是真令牌 —— 绑定任务 / worker / epoch，有效期 = 这份租约；登记表只有一条且只有哈希', async () => {
+    const h = scoped();
+    const task = enqueuePull(h);
+
+    const claimed = successOf(await h.service.claimPullTask({ workerId: 'worker-a', leaseMs: 7 * 60_000 }));
+    if (!claimed.receipt) throw new Error('期望认领成功带回执');
+    const receipt = claimed.receipt;
+
+    const token = receipt.scope_token;
+    expect(token).toMatch(/^st_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u);
+    expect(receipt).toMatchObject({ task_id: task.id, worker_id: 'worker-a', claim_epoch: 1 });
+    expect(h.credentials.verifyTaskClaimCredential(token as string)).toEqual({
+      ok: true,
+      scope: {
+        taskId: task.id,
+        workerId: 'worker-a',
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        epoch: 1,
+        credentialId: expect.any(String),
+        expiresAt: h.time.at() + 7 * 60_000,
+      },
+    });
+    const records = h.registry.load();
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).not.toContain(String(token).slice('st_'.length));
+  });
+
+  test('同一张票重放、同一 worker 再来 ⇒ 同一枚令牌（不另签）；登记表里自始至终只有一条', async () => {
+    const h = scoped();
+    const task = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+
+    const first = successOf(await h.service.claimPullTask({ wakeTicket: ticket.secret }));
+    expect(successOf(await h.service.claimPullTask({ wakeTicket: ticket.secret }))).toBe(first);
+    expect(successOf(await h.service.claimPullTask({ workerId: 'worker-a' }))).toBe(first);
+    expect(h.registry.load()).toHaveLength(1);
+  });
+
+  test('签发口抛错 ⇒ 认领按失败收尾：任务 failed、回 workspace_unavailable（claimed:true）、不出回执；票重放回同一份失败', async () => {
+    const h = makePullHarness({
+      taskClaimCredentials: {
+        issueTaskClaimCredential: (): never => {
+          throw new Error('登记表写不进去');
+        },
+      },
+    });
+    const task = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+
+    const outcome = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(outcome).toEqual({
+      ok: false,
+      code: 'workspace_unavailable',
+      message: '作用域令牌签发失败：登记表写不进去',
+      claimed: true,
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      id: task.id,
+      status: 'failed',
+      claim: expect.objectContaining({ workerId: 'worker-a', epoch: 1 }),
+    });
+    // 一票至多一次认领：同一张票再来回的是同一份失败，不会绕过去再认领一次。
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toBe(outcome);
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(1);
+  });
+
+  test('工作区备不出来（认领已提交）⇒ 不签发；票无效 / 没有可领的 ⇒ 不签发', async () => {
+    const broken = scoped({
+      workspaceLifecycle: { prepare: async () => {
+        throw new Error('git worktree add 失败');
+      } },
+      cwdProvider: () => '/repo',
+    });
+    const withWorkspace = enqueuePull(broken, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app']) } });
+    const ticket = broken.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [withWorkspace.id] });
+    expect(await broken.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'workspace_unavailable',
+      claimed: true,
+    });
+    expect(broken.registry.load()).toEqual([]);
+
+    const empty = scoped();
+    expect(await empty.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({ ok: false, code: 'no_claimable_task' });
+    expect(await empty.service.claimPullTask({ wakeTicket: 'no-such-ticket' })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    expect(empty.registry.load()).toEqual([]);
   });
 });

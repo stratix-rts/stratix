@@ -322,6 +322,23 @@ describe('scope guard · principal 解析（纯函数）', () => {
     expect(scopeTokenFromAuthorization('st_Bearer abc')).toBeNull();
   });
 
+  it('前缀大小写不敏感：ST_ / St_ / sT_ 开头的凭据同样当作用域令牌（原文返回，不改大小写）', () => {
+    const token = 'st_aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    for (const prefix of ['ST_', 'St_', 'sT_']) {
+      const variant = prefix + token.slice('st_'.length);
+      expect(scopeTokenFromAuthorization(`Bearer ${variant}`)).toBe(variant);
+      expect(scopeTokenFromAuthorization(`bearer   ${variant}`)).toBe(variant);
+      expect(scopeTokenFromAuthorization(`Basic ${variant}`)).toBe(variant);
+      expect(scopeTokenFromAuthorization(variant)).toBe(variant);
+    }
+    // 只认凭据的开头：前缀出现在中间 / scheme 里不算（大小写不敏感之后仍然如此）。
+    expect(scopeTokenFromAuthorization('Bearer XST_abc')).toBeNull();
+    expect(scopeTokenFromAuthorization('ST_Bearer abc')).toBeNull();
+    // 比前缀还短的凭据不会因为前缀比较被截断而误判。
+    expect(scopeTokenFromAuthorization('Bearer ST')).toBeNull();
+    expect(scopeTokenFromAuthorization('Bearer s')).toBeNull();
+  });
+
   it('没带 st_ 凭据 ⇒ legacy，与凭据口接没接无关', () => {
     const credentials = createTaskClaimCredentialService({
       store: createMemoryTaskClaimCredentialStore(),
@@ -392,6 +409,40 @@ describe('scope guard · principal 解析（纯函数）', () => {
       expect(principal.message).not.toContain(expiredToken);
       expect(principal.message).not.toContain(revokedToken);
     }
+  });
+
+  it('前缀被改成大写的作用域令牌 ⇒ invalid_scope_token（malformed），**不退回 legacy**', () => {
+    const clock = { now: T0 };
+    const credentials = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => clock.now,
+    });
+    const issued = credentials.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL }).token;
+    // 对照组：原样带过来是 task principal。
+    expect(resolveMcpPrincipal(bearer(issued), credentials)).toMatchObject({ kind: 'task', taskId: TASK });
+
+    for (const prefix of ['ST_', 'St_', 'sT_']) {
+      const variant = prefix + issued.slice('st_'.length);
+      // 在期：形状校验只认小写 st_ ⇒ malformed。
+      expect(resolveMcpPrincipal(bearer(variant), credentials)).toMatchObject({ kind: 'invalid_scope_token', reason: 'malformed' });
+      // 过期 / 已吊销之后改前缀：结论不变（还是拒），不会因为绕过前缀判定变回 legacy 全权。
+      clock.now = T0 + TTL;
+      expect(resolveMcpPrincipal(bearer(variant), credentials)).toMatchObject({ kind: 'invalid_scope_token', reason: 'malformed' });
+      clock.now = T0;
+    }
+    expect(credentials.revokeTaskClaimCredential(TASK)).toBe(1);
+    const revokedVariant = 'ST_' + issued.slice('st_'.length);
+    const principal = resolveMcpPrincipal(bearer(revokedVariant), credentials);
+    expect(principal).toMatchObject({ kind: 'invalid_scope_token', reason: 'malformed' });
+    if (principal.kind !== 'invalid_scope_token') throw new Error('不该走到这里');
+    // 文案不回显令牌。
+    expect(principal.message).not.toContain(revokedVariant);
+    expect(principal.message).not.toContain(issued);
+    // 凭据口没接也一样拒（校验不了就不认）。
+    expect(resolveMcpPrincipal(bearer(revokedVariant), undefined)).toMatchObject({
+      kind: 'invalid_scope_token',
+      reason: 'unverifiable',
+    });
   });
 
   it('凭据口抛错 ⇒ 收敛成 invalid_scope_token（unverifiable），resolveMcpPrincipal 自己不抛', () => {
@@ -685,6 +736,39 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
     expectScopeViolation(malformed, /格式不合法/);
   });
 
+  it('前缀改成大写绕不过（wave-a 评审 A3-2）：在期 / 过期 / 已吊销的令牌把 st_ 改成 ST_ 照样拒，拿不到 legacy 的全权', async () => {
+    const upper = (token: string): string => `ST_${token.slice('st_'.length)}`;
+    const inFlight = rig();
+    // 对照组：不带 Authorization 的同一份调用是放行的（白名单外的 stratix_world_snapshot 是全权才调得到的）。
+    const legacy = await call(inFlight.server, 'stratix_world_snapshot', {});
+    expect(legacy.envelope.ok).toBe(true);
+    // 在期：前缀改了大小写 ⇒ 形状校验判 malformed ⇒ 拒；白名单里、task_id 相符的工具也拒（桩零执行）。
+    expectScopeViolation(
+      await call(inFlight.server, 'stratix_task_heartbeat', { task_id: TASK }, bearer(upper(inFlight.token))),
+      /格式不合法/,
+    );
+    expect(inFlight.stubs.get('stratix_task_heartbeat')?.calls).toEqual([]);
+
+    // 过期：改前缀大小写也不会变回 legacy —— 白名单外的工具照拒，一条命令都不发。
+    const expired = rig();
+    expired.clock.now = T0 + TTL;
+    expectScopeViolation(
+      await call(expired.server, 'stratix_world_snapshot', {}, bearer(upper(expired.token))),
+      /格式不合法/,
+    );
+    expect(expired.dispatched).toEqual([]);
+
+    // 已吊销：同上。
+    const revoked = rig();
+    expect(revoked.credentials.revokeTaskClaimCredential(TASK)).toBe(1);
+    expectScopeViolation(
+      await call(revoked.server, 'stratix_task_list', {}, bearer(upper(revoked.token))),
+      /格式不合法/,
+    );
+    expect(revoked.gaps.map((gap) => gap.code)).toEqual([TASK_SCOPE_VIOLATION_CODE]);
+    expect(JSON.stringify(revoked.gaps)).not.toContain(revoked.token);
+  });
+
   it('宿主没接凭据口 ⇒ st_ 令牌一律拒（校验不了就不放行）；不带令牌的调用照常', async () => {
     const r = rig({ withCredentials: false });
     expect('taskClaimCredentials' in r.host).toBe(false);
@@ -960,6 +1044,20 @@ describe('scope guard · HTTP 传输层（Authorization: Bearer st_… 经 POST 
     expect(envelopeOf(basic)).toEqual(envelopeOf(bare));
     expect(bare.body?.result).toEqual(withKey.body?.result);
     expect(bare.body?.result).toEqual(basic.body?.result);
+  });
+
+  it('前缀改成大写（ST_）同样按作用域令牌处理：照拒，不会变回 legacy（wave-a 评审 A3-2）', async () => {
+    const variant = `ST_${token.slice('st_'.length)}`;
+    const outcome = await post(baseUrl, 'stratix_task_list', {}, `Bearer ${variant}`);
+    expect(outcome.status).toBe(200);
+    expect(outcome.body?.result?.isError).toBe(true);
+    const error = envelopeOf(outcome).error;
+    if (!error) throw new Error('期望失败信封带 error');
+    expect(error.code).toBe(TASK_SCOPE_VIOLATION_CODE);
+    expect(error.message).toMatch(/格式不合法/);
+    // 不带这枚改过前缀的凭据，同一份调用是放行的 —— 拒绝来自令牌被当成作用域令牌，而不是别的。
+    const legacy = await post(baseUrl, 'stratix_task_list', {});
+    expect(envelopeOf(legacy).ok).toBe(true);
   });
 
   it('越界的调用都进了缺口账本（码 = task_scope_violation），账本事实里没有令牌', () => {

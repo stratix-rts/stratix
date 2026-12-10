@@ -19,6 +19,7 @@ import {
   createNodeCapabilityStore,
   type CapabilityRegistryFile,
 } from '../../../app/services/persistence/capability-store';
+import type { DispatchPolicyService, DispatchPolicySnapshot } from '../../../app/services/dispatch-policy-service';
 import { createNodeLabelStore } from '../../../app/services/persistence/label-store';
 import {
   CAPABILITY_KEY_MAX_LENGTH,
@@ -33,6 +34,7 @@ import {
   parseCapabilityRecord,
   type CapabilityRecord,
 } from '../../../core/capability';
+import { defaultPolicy } from '../../../core/dispatch-policy';
 import { createStore } from '../../../core/store';
 import { buildToolRegistry } from '../registry';
 import { createMcpServer, DEFAULT_MCP_TOOLS } from '../server';
@@ -56,7 +58,7 @@ interface SchemaNode {
   readonly properties?: Record<string, SchemaNode>;
   readonly required?: readonly string[];
   readonly additionalProperties?: boolean;
-  readonly enum?: readonly string[];
+  readonly enum?: readonly (string | null)[];
   readonly minimum?: number;
   readonly maximum?: number;
   readonly maxLength?: number;
@@ -147,7 +149,35 @@ describe('MCP 工具面 · 能力登记表', () => {
   const makeRegistryStore = () =>
     createNodeCapabilityStore({ dataDir, logger: (line) => logs.push(line) });
 
-  const makeHost = (options: { readonly registry?: boolean; readonly vocabulary?: boolean } = {}): McpHost => {
+  /**
+   * 调度策略桩（wave-a 评审收修 A2-4）：画像的 pool 必须命中策略里已定义的池名。
+   * 桩里定义了本文件用到的三个池；`policy: false` = 宿主没挂调度策略端口（stdio 等）。
+   */
+  const makePolicy = (): DispatchPolicyService => {
+    const snapshot: DispatchPolicySnapshot = {
+      policy: {
+        ...defaultPolicy(),
+        pools: Object.fromEntries(
+          ['local', 'plan-b', 'glm'].map((name) => [name, { modelFamilies: ['family'], concurrency: 1 }])
+        ),
+      },
+      source: 'default',
+      problem: null,
+    };
+    return {
+      get: () => snapshot,
+      preview: () => {
+        throw new Error('夹具不该调 preview');
+      },
+      set: () => {
+        throw new Error('夹具不该调 set');
+      },
+    };
+  };
+
+  const makeHost = (
+    options: { readonly registry?: boolean; readonly vocabulary?: boolean; readonly policy?: boolean } = {}
+  ): McpHost => {
     const baseState = createStore().getState();
     return {
       getWorldState: () => baseState,
@@ -156,6 +186,7 @@ describe('MCP 工具面 · 能力登记表', () => {
       ...(options.vocabulary === false
         ? {}
         : { labelStore: createNodeLabelStore({ dataDir, logger: (line: string) => logs.push(line) }) }),
+      ...(options.policy === false ? {} : { dispatchPolicy: makePolicy() }),
     };
   };
 
@@ -424,7 +455,8 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(spec?.verb).toBe('set');
       expect(spec?.order).toBe(29.5);
       expect(spec?.readOnly).toBe(false);
-      expect(spec?.errors).toEqual(['invalid_arguments', 'unknown_label', 'internal_error']);
+      // unknown_pool（wave-a 评审收修 A2-4）：pool 不是调度策略里已定义的池名。
+      expect(spec?.errors).toEqual(['invalid_arguments', 'unknown_label', 'unknown_pool', 'internal_error']);
     });
 
     it('inputSchema：key 与 patch 必填；patch 恰好六个字段；各层都是封闭对象', async () => {
@@ -452,7 +484,13 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(Object.keys(competence.properties ?? {})).toEqual(['code', 'docs', 'ui', 'analysis']);
       expect(competence.additionalProperties).toBe(false);
       expect(competence.properties?.code.type).toEqual(['string', 'null']);
-      expect(competence.properties?.code.enum).toEqual([...COMPETENCE_TIERS]);
+      // enum 必须含 null：描述承诺「null = 这个族回到 unknown」，实现也收；不含就是自相矛盾的 schema
+      // （合规的客户端侧校验器会按 enum 拒掉这个 null —— wave-a 评审收修 A0-5）。
+      expect(competence.properties?.code.enum).toEqual([...COMPETENCE_TIERS, null]);
+      for (const family of ['docs', 'ui', 'analysis'] as const) {
+        expect(competence.properties?.[family].type).toEqual(['string', 'null']);
+        expect(competence.properties?.[family].enum).toEqual([...COMPETENCE_TIERS, null]);
+      }
 
       // 模态：起始六项，逐项声明；声明里的键是线上的 via_tool。
       const modalities = fields.modalities as SchemaNode;
@@ -737,6 +775,95 @@ describe('MCP 工具面 · 能力登记表', () => {
     });
   });
 
+  describe('stratix_worker_profile_set · 池必须在调度策略里（wave-a 评审收修 A2-4 / A2-3）', () => {
+    it('pool 不是策略里已定义的池名 ⇒ unknown_pool，details.pool 是那个池名；不新建、不落盘', async () => {
+      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'strong' } });
+      expect(result.isError).toBe(true);
+      const error = envelopeOf(result).error;
+      expect(error?.code).toBe('unknown_pool');
+      expect(error?.retryable).toBe(false);
+      expect(error?.details).toEqual({ pool: 'strong' });
+      expect(error?.hint).toContain('stratix_dispatch_policy_get');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('形状过得去、策略里却定义不出来的池名（下划线 / 点）同样是 unknown_pool（不是换个拼写就能过）', async () => {
+      // 策略桩里有 local；local_x / local.1 过得了画像的形状预检，但对不上策略里的池名
+      // （策略的池名规范只认 ^[a-z][a-z0-9-]{0,39}$）。
+      for (const pool of ['local_x', 'local.1']) {
+        const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool } });
+        expect(envelopeOf(result).error?.code).toBe('unknown_pool');
+        expect(envelopeOf(result).error?.details).toEqual({ pool });
+      }
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('大写开头的池名在形状预检就被挡下（invalid_arguments，画像这一侧的既有行为，没到核对策略那一步）', async () => {
+      const result = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'Local' } });
+      const error = envelopeOf(result).error;
+      expect(error?.code).toBe('invalid_arguments');
+      expect(error?.message).toContain('patch.pool');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('已有记录带对不上的池的 patch 被拒：记录原样；改成策略里有的池才落盘', async () => {
+      await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'local' } });
+      const before = snapshotFile();
+      const rejected = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'strong' } });
+      expect(envelopeOf(rejected).error?.code).toBe('unknown_pool');
+      expect(snapshotFile()).toBe(before);
+
+      const accepted = await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'plan-b' } });
+      expect(envelopeOf(accepted).data?.changed).toEqual(['pool']);
+      expect(readRegistryFile().records.map((record) => record.pool)).toEqual(['plan-b']);
+    });
+
+    it('pool: null（清掉）不用核对策略：没挂调度策略端口的宿主也照常；给了非 null 的 pool 才报 internal_error', async () => {
+      await call(makeHost(), 'stratix_worker_profile_set', { key: KEY, patch: { pool: 'local' } });
+      const before = snapshotFile();
+
+      // 没挂策略端口 + 非 null 的 pool：无从核对，如实报 internal_error（不是「策略里没有这个池」），不落盘。
+      const cannotVerify = await call(makeHost({ policy: false }), 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { pool: 'plan-b' },
+      });
+      const error = envelopeOf(cannotVerify).error;
+      expect(error?.code).toBe('internal_error');
+      expect(error?.message).toContain('调度策略');
+      expect(snapshotFile()).toBe(before);
+
+      // 池名形状不对的仍是 invalid_arguments（形式先于策略，轮不到问策略）。
+      await expectRejected({ key: KEY, patch: { pool: 'Local Pool' } });
+
+      // null = 清掉：不用核对。
+      const cleared = await call(makeHost({ policy: false }), 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { pool: null },
+      });
+      expect(envelopeOf(cleared).data?.changed).toEqual(['pool']);
+      expect(readRegistryFile().records.map((record) => record.pool ?? null)).toEqual([null]);
+    });
+
+    it('策略里一个池都没定义（缺省策略）⇒ 任何池名都对不上', async () => {
+      const empty: DispatchPolicyService = {
+        get: () => ({ policy: defaultPolicy(), source: 'default', problem: null }),
+        preview: () => {
+          throw new Error('夹具不该调 preview');
+        },
+        set: () => {
+          throw new Error('夹具不该调 set');
+        },
+      };
+      const result = await call(
+        { ...makeHost(), dispatchPolicy: empty },
+        'stratix_worker_profile_set',
+        { key: KEY, patch: { pool: 'local' } }
+      );
+      expect(envelopeOf(result).error?.code).toBe('unknown_pool');
+      expect(fs.existsSync(target)).toBe(false);
+    });
+  });
+
   describe('stratix_worker_profile_set · 拒绝与上限', () => {
     const BAD_KEYS: Array<[string, string]> = [
       ['没有 +', 'openclaw'],
@@ -911,6 +1038,35 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(error?.code).toBe('internal_error');
       expect(error?.hint).toContain('没有落盘');
       expect(fs.readdirSync(dataDir)).toEqual([CAPABILITY_REGISTRY_FILENAME]);
+    });
+  });
+
+  describe('stratix_worker_profile_set · inputSchema 与实现一致（wave-a 评审收修 A0-5）', () => {
+    it('competence.* 的 enum 含 null：四个族的 null 都真的过 schema 门，语义是「这个族回到 unknown」', async () => {
+      const host = makeHost();
+      await call(host, 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: 'hard', docs: 'medium', ui: 'hard', analysis: 'simple' } },
+      });
+      const result = await call(host, 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: null, docs: null, ui: null, analysis: null } },
+      });
+      expect(envelopeOf(result).data?.record).toMatchObject({
+        competence: { code: 'unknown', docs: 'unknown', ui: 'unknown', analysis: 'unknown' },
+      });
+      expect(envelopeOf(result).data?.changed).toEqual(['competence']);
+    });
+
+    it('词表外的档位照旧在门口拒，文案把 null 一并列为合法取值', async () => {
+      const result = await call(makeHost(), 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: 'high' } },
+      });
+      const error = envelopeOf(result).error;
+      expect(error?.code).toBe('invalid_arguments');
+      expect(error?.message).toContain('competence.code 只能是：simple / medium / hard / unknown / null');
+      expect(fs.existsSync(target)).toBe(false);
     });
   });
 });

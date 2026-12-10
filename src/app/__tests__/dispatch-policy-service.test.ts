@@ -18,6 +18,7 @@ import {
   DISPATCH_POLICY_MAX_KINDS,
   DISPATCH_POLICY_MAX_LIST_ITEMS,
   DISPATCH_POLICY_MAX_POOLS,
+  DISPATCH_POLICY_POOL_NAME_MAX_LENGTH,
   defaultPolicy,
 } from '../../core/dispatch-policy';
 import {
@@ -357,10 +358,13 @@ describe('调度策略服务 · 预览与落盘', () => {
   });
 
   it('最大合法策略也落得下、读得回：没有触到大小上限', () => {
-    // 各项都顶到上限：64 个 64 位的池名、每池 64 个 64 码点的模型族（取 4 字节的码点）、
-    // 64 个类别 / 保留 / 预算条目各引用 64 个 64 位的名字。
+    // 各项都顶到上限：64 个 40 位的池名（池名上限见 DISPATCH_POLICY_POOL_NAME_MAX_LENGTH；类别名仍是 64 位）、
+    // 每池 64 个 64 码点的模型族（取 4 字节的码点）、64 个类别 / 保留 / 预算条目各引用 64 个池名。
     const pad = (prefix: string, index: number): string => `${prefix}${String(index).padStart(2, '0')}`;
-    const names = Array.from({ length: DISPATCH_POLICY_MAX_POOLS }, (_, index) => pad('p', index) + 'x'.repeat(61));
+    const names = Array.from(
+      { length: DISPATCH_POLICY_MAX_POOLS },
+      (_, index) => pad('p', index) + 'x'.repeat(DISPATCH_POLICY_POOL_NAME_MAX_LENGTH - 3)
+    );
     const tokens = Array.from({ length: DISPATCH_POLICY_MAX_LIST_ITEMS }, (_, index) => pad('t', index) + 'x'.repeat(61));
     const family = '𠀀'.repeat(DISPATCH_POLICY_MAX_FAMILY_CODE_POINTS - 2);
     const families = Array.from({ length: DISPATCH_POLICY_MAX_LIST_ITEMS }, (_, index) => `${family}${pad('', index)}`);
@@ -383,10 +387,10 @@ describe('调度策略服务 · 预览与落盘', () => {
 
     const outcome = createService().set(largest, META);
     const size = fs.statSync(policyPath).size;
-    // 实测 2,046,348 字节（约 205 万）：与「上限是它的两倍」那句注释绑在一起 —— 顶格策略超过 210 万字节
-    // 说明上限常量该重新核对了。
-    expect(size).toBeGreaterThan(2_000_000);
-    expect(size).toBeLessThan(2_100_000);
+    // 实测 1,940,364 字节（约 194 万；池名上限从 64 位收到 40 位之前是 2,046,348）：与「上限是它的两倍」那句注释
+    // 绑在一起 —— 顶格策略超过 200 万字节说明上限常量该重新核对了。
+    expect(size).toBeGreaterThan(1_900_000);
+    expect(size).toBeLessThan(2_000_000);
     expect(size).toBeLessThanOrEqual(DISPATCH_POLICY_FILE_MAX_BYTES);
     expect(Object.keys(outcome.policy.pools)).toHaveLength(DISPATCH_POLICY_MAX_POOLS);
     expect(createService().get()).toEqual({ policy: outcome.policy, source: 'file', problem: null });

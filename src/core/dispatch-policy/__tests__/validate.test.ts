@@ -1,6 +1,7 @@
 /**
  * 文件职责：调度策略校验（core/dispatch-policy/validate.ts）的单测 —— 四类必报的错（缺池 / 重复池 /
- *   负数 / 未知字段）文案含字段名，缺省策略与设计 §6 的示例策略通过校验，规范化后的策略键序固定且冻结。
+ *   负数 / 未知字段）文案含字段名，缺省策略与设计 §6 的示例策略通过校验，规范化后的策略键序固定且冻结；
+ *   池名规范（wave-a 评审收修 A2-3：池名只有一种写法，画像的 pool 要逐字对上它）。
  * 输入：纯函数（零 IO / 零时钟）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -11,6 +12,8 @@
 import {
   DISPATCH_POLICY_MAX_ISSUES,
   DISPATCH_POLICY_MAX_POOLS,
+  DISPATCH_POLICY_POOL_NAME_MAX_LENGTH,
+  DISPATCH_POLICY_POOL_NAME_PATTERN,
   formatPolicyIssues,
   validatePolicy,
   type DispatchPolicyIssue,
@@ -466,5 +469,56 @@ describe('调度策略 · 校验', () => {
       { path: 'b', message: 'b 必须是正数（收到 -1）' },
     ])).toBe('a 缺失；b 必须是正数（收到 -1）');
     expect(formatPolicyIssues([])).toBe('');
+  });
+
+  it('池名规范（wave-a 评审收修 A2-3）：pools 的键只认「小写字母开头，其后小写字母 / 数字 / -，1–40 位」', () => {
+    const singlePool = (name: string): Policy => ({
+      ...samplePolicy(),
+      pools: { [name]: { modelFamilies: ['qwen'], concurrency: 1 } },
+      priority: { default: [name], byKind: {} },
+      reserve: {},
+      weights: {},
+      budgets: {},
+    });
+    expect(DISPATCH_POLICY_POOL_NAME_MAX_LENGTH).toBe(40);
+    const longest = `p${'x'.repeat(DISPATCH_POLICY_POOL_NAME_MAX_LENGTH - 1)}`;
+    expect(longest).toHaveLength(DISPATCH_POLICY_POOL_NAME_MAX_LENGTH);
+    // 合法：单个字母、带数字、带连字符、恰好 40 位。
+    for (const name of ['a', 'p0', 'plan-b', longest]) {
+      const validation = validatePolicy(singlePool(name));
+      expect(validation.ok).toBe(true);
+      if (!validation.ok) throw new Error(`池名「${name}」应判合法，却报：${formatPolicyIssues(validation.errors)}`);
+      expect(name).toMatch(DISPATCH_POLICY_POOL_NAME_PATTERN);
+    }
+    // 不合法：大写 / 数字开头 / 下划线 / 点 / 连字符开头 / 41 位。
+    for (const name of ['Mini', '1pool', 'my_pool', 'a.b', '-pool', `${longest}x`]) {
+      const { text } = expectInvalid(singlePool(name));
+      expect(text).toContain(`pools.${name}「${name}」不是合法的名字（池名`);
+      expect(name).not.toMatch(DISPATCH_POLICY_POOL_NAME_PATTERN);
+    }
+  });
+
+  it('池名规范只管 pools 的键：类别名 / 保留类别名仍是宽规范（64 位、可有大写与下划线）；引用处写错大小写 ⇒ 池不存在', () => {
+    const wideKinds = patched((policy) => {
+      section(policy, 'priority').byKind = { Kind_1: ['local'], '99': ['glm'] };
+      policy.reserve = { glm: { onlyFor: ['Kind_1', 'a_b', '99'] } };
+    });
+    // 41 位、64 位的类别名都合法（池名到不了这个长度）。
+    const kind41 = `k${'x'.repeat(40)}`;
+    const kind64 = `k${'x'.repeat(63)}`;
+    const byKind = section(wideKinds, 'priority').byKind as Policy;
+    byKind[kind41] = ['local'];
+    byKind[kind64] = ['local'];
+    const validation = validatePolicy(wideKinds);
+    expect(validation.ok).toBe(true);
+    if (!validation.ok) throw new Error(`宽规范的类别名应判合法，却报：${formatPolicyIssues(validation.errors)}`);
+
+    // 池名在策略里只能写成 local；引用处写成 Local / LOCAL ⇒ 那个池不存在。
+    for (const wrong of ['Local', 'LOCAL']) {
+      const { text } = expectInvalid(patched((policy) => {
+        section(policy, 'priority').default = ['plan-b', 'glm', wrong];
+      }));
+      expect(text).toContain(`priority.default[2] 引用了不存在的池「${wrong}」`);
+    }
   });
 });

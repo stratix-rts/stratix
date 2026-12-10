@@ -192,6 +192,9 @@ const MATRIX_TOOL: ToolSpec = {
       nullable_id: { type: ['string', 'null'] },
       strict_string: { type: 'string' },
       pick: { type: 'string', enum: ['a', 'b'] },
+      nullable_pick: { type: ['string', 'null'], enum: ['a', 'b', null] },
+      // 故意的自相矛盾：type 说可以 null、enum 却没列 —— 门按 enum 判，null 进不来（与客户端侧校验器同口径）。
+      nullable_strict: { type: ['string', 'null'], enum: ['x', 'y'] },
       free_form: { type: 'object', additionalProperties: true },
     },
     required: ['required_string', 'nested'],
@@ -292,6 +295,26 @@ describe('统一运行期 schema 门 · schema 子集矩阵', () => {
       expect(envelope.error.message).toContain(expectMessage);
     }
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('enum 含 null 才收 null：门对 null 与其它取值一视同仁（与客户端侧校验器同口径）', async () => {
+    // enum 写了 null ⇒ 显式 null 过门（与不传这个键是两回事：不传是缺席，传 null 是一个取值）。
+    const pass = await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: null });
+    expect(pass.isError).toBeUndefined();
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ nullable_pick: null }), expect.anything());
+
+    // enum 没写 null ⇒ 即使 type 允许 null 也拒；文案列的是 enum 里的取值（不含 null）。
+    const rejected = failureEnvelope(
+      await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_strict: null })
+    );
+    expect(rejected.error.code).toBe('invalid_arguments');
+    expect(rejected.error.message).toContain('nullable_strict 只能是：x / y');
+    // enum 里的 null 在文案里写成 null（不是空串）。
+    const outside = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: 'c' }));
+    expect(outside.error.message).toContain('只能是：a / b / null');
+    // 联合之外的类型照旧由 type 判拒。
+    const typed = failureEnvelope(await callTool(server, 'stratix_test_matrix', { ...validBase(), nullable_pick: 5 }));
+    expect(typed.error.message).toContain('必须是字符串');
   });
 
   it('嵌套封闭对象递归：children 式嵌套的未知字段 / required / 类型都在门内拒掉', async () => {

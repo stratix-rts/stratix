@@ -256,8 +256,20 @@ export function parseOpenclawOutput(text: string): readonly TransportEvent[] {
 // ============================================================================
 
 /**
- * exec 形态每次都禁掉的工具（`tools.deny`）。顺序即合同顺序（单测逐项对照，别顺手重排）。
- * `group:` 前缀是上游的工具组；三段分组只是便于阅读的注释，数组本身与合同逐项一致。
+ * exec 形态每次都禁掉的工具（`tools.deny`）。`group:` 前缀是上游的工具组；分组注释只是便于阅读。
+ * 两段来源，次序固定（单测逐项对照，别顺手重排）：
+ *
+ *   - 前 19 项：合同顺序 —— S00 证据 §6 实施清单第 2 条的 18 项，加第 3 条建议禁掉的 `process`；
+ *   - 其后 23 项：wave-a 评审收修 B06a-1。合同的 19 项禁完后，`coding` 档（上游 v2026.12.1 共 58 件）仍留给
+ *     worker 41 件，其中读密钥 / 对外发布 / 出网检索 / 读别的会话 / 读跨会话记忆 / 改 agent 级状态都还开着
+ *     （exec 的身份是环境 owner、凭据是 owner 的）。名字逐项对照上游工具表取的
+ *     （`dist/tool-catalog-*.mjs` 的 `resolveCoreToolProfilePolicy("coding")` 与组表），每一项都在 `coding` 档里，
+ *     没有写错的死条目。禁完之后 worker 还拿得到 14 件：文件 5（ls / read / write / edit / apply_patch）+ exec
+ *     + 模态生成 4（view_image / image_generate / music_generate / video_generate）+ 技能只读 3
+ *     （skills_read / skills_search / skill_library）+ decision_evaluate。单测把这 41 → 14 钉住了。
+ *
+ * **这份清单要整份给出**：落到 `--config-override` 的数组是替换语义（见 `openclawExecConfigOverride` 的注释），
+ * 部署侧在全局 `tools.deny` 里追加的条目在 exec 形态下不生效 —— 要多禁一件，加在这里。
  */
 export const OPENCLAW_EXEC_DENIED_TOOLS: readonly string[] = Object.freeze([
   // 对外发消息 / 跨会话与子代理（worker 不许自己拉帮结派、不许给自己续命）
@@ -282,6 +294,35 @@ export const OPENCLAW_EXEC_DENIED_TOOLS: readonly string[] = Object.freeze([
   'group:ui',
   // 常驻进程会话（worker 一次性跑完即走，不留可交互的终端）
   'process',
+  // —— 以下 23 项：wave-a 评审收修 B06a-1（合同 19 项之外仍开着的面）——
+  // 密钥 / 以 owner 身份对外行动 / 多出来的执行面与挂载面
+  'secrets',
+  'github_publish',
+  'github_identity_status',
+  'bundle-mcp',
+  'code_execution',
+  // 跨会话与 agent 间协作剩下的面（与上面「发消息 / 子会话」同一意图：不读别的会话、不给自己续命）
+  'sessions',
+  'sessions_create',
+  'session_project',
+  'session_status',
+  'conversations_list',
+  'conversations_turn',
+  'presence',
+  'agents_wait',
+  // 跨会话记忆与个人指令（一次性 run：不留、也不读跨任务记忆）= memory_search / memory_get / personal_instructions
+  'group:memory',
+  // 与人交互 / 改 agent 级状态（worker 一次性跑完即走，另一头没有人；任务由引擎给）
+  'ask_user',
+  'suggest_task',
+  'dismiss_task',
+  'create_goal',
+  'update_goal',
+  'get_goal',
+  'progress_card',
+  'skill_workshop',
+  // 出网检索 = web_search / web_fetch / x_search
+  'group:web',
 ]);
 
 /**
@@ -289,14 +330,20 @@ export const OPENCLAW_EXEC_DENIED_TOOLS: readonly string[] = Object.freeze([
  * 工具面**按次**收窄：只作用于这一次 exec（上游在内存里合并，不写盘）。
  *
  *   - `tools.profile = "coding"`：编码工具集（文件 / shell / web / memory …）；
- *   - `tools.deny`：在 profile 之上再禁一批（策略是层层收窄：deny 在这里、上游用户配置、
- *     每 agent 配置**任一处**出现都生效，后面的层放不回来）；
+ *   - `tools.deny`：在 profile 之上再禁一批（清单见 `OPENCLAW_EXEC_DENIED_TOOLS`）。
+ *     **数组是替换语义，不是并入**：上游把 `--config-override` 的每一层 `mergeDeep` 到生效配置上，
+ *     数组整体替换（`dist/agent-exec-*.mjs` 的 `applyExecConfigOverrides` → `dist/deep-merge-*.mjs`）⇒
+ *     这里的 `tools.deny` **顶掉**上游用户配置里全局的那一份 `tools.deny`（不在这份清单上的条目在 exec 形态下
+ *     不生效），所以清单必须整份给出 —— 要多禁一件就加进 `OPENCLAW_EXEC_DENIED_TOOLS`，别指望部署侧的
+ *     全局 deny 还在（wave-a 评审收修 B06a-7）。被禁掉的工具没有哪一层能放回来（deny 恒赢）；
+ *     每 agent 配置 `agents.entries.<id>.tools.deny` 是另一条路径，这份 override 不碰它；
  *   - `tools.elevated.enabled = false`：不申请提权执行；
  *   - `agents.defaults.skills = []`：不带技能包（空数组 = 不装任何 skill）。
  *
  * why 是函数而不是共享常量对象：每次调用给一份新对象（调用方改了不会串到下一次拼参）。
  * 注意（不归本函数管，报告里记了）：profile / skills 是**缺省值**，上游用户配置里若给某个 agent
- * 单独设了 `agents.entries.<id>.tools.profile` / `.skills`，那一层优先；deny 没有这个问题。
+ * 单独设了 `agents.entries.<id>.tools.profile` / `.skills`，那一层优先（档位可能比 coding 更宽，
+ * 这份 deny 仍然生效）。deny 这边要留意的是上面那条：数组替换，全局 deny 里不在清单上的会被顶掉。
  */
 export function openclawExecConfigOverride(): {
   readonly tools: {

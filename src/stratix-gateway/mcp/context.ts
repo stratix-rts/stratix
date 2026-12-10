@@ -108,7 +108,7 @@ export interface CoreMcpHostOptions {
   readonly labelStore?: LabelStore;
   /** 能力登记表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
   readonly capabilityStore?: CapabilityStore;
-  /** 标签引用计数（调度代码化 A0）；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
+  /** 标签引用计数（调度代码化 A0）；生产实现见 service/label-ports.ts；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
   /**
    * 拉取式认领 / 续租口（SAC A1），透传到 `host.claimPullTask` / `host.heartbeatPullTask`；
@@ -125,7 +125,7 @@ export interface CoreMcpHostOptions {
   readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
   readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
   readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
-  /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；词表由另一切片提供，没给 = 工具只查形状。 */
+  /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
 }
 

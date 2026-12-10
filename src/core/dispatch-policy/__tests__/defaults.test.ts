@@ -1,12 +1,15 @@
 /**
  * 文件职责：调度策略缺省值（core/dispatch-policy/defaults.ts）的单测 —— 空池的最小合法策略自己过得了
- *   校验、不含任何具体池名、各缺省值就是设计里写的那几个、返回的是冻结快照且每次各得一份。
+ *   校验、不含任何具体池名、各缺省值就是设计里写的那几个、返回的是冻结快照且每次各得一份；
+ *   档位下限缺省表由 A0 的 tierCovers 生成（wave-a 评审收修 A2-6：档位判定只有一份实现）。
  * 输入：纯函数（零 IO / 零时钟）。
  * 输出：jest 断言。
  * 禁止事项：不断言「不抛」就完事 —— 缺省策略必须逐字段等于写明的值（它是不配置时的生效行为）。
  */
 
+import { COMPETENCE_TIERS, tierCovers } from '../../capability';
 import { DEFAULT_TIER_FLOOR, defaultPolicy } from '../defaults';
+import { DISPATCH_POLICY_DIFFICULTIES } from '../types';
 import { validatePolicy } from '../validate';
 
 describe('调度策略 · 缺省值', () => {
@@ -66,5 +69,28 @@ describe('调度策略 · 缺省值', () => {
     expect(Object.isFrozen(first.priority.default)).toBe(true);
     expect(Object.isFrozen(first.tierFloor.simple)).toBe(true);
     expect(Object.isFrozen(first.pools)).toBe(true);
+  });
+
+  it('档位下限缺省表由 tierCovers 生成（wave-a 评审收修 A2-6）：逐难度逐档与 A0 同结论，且仍是设计里那张表', () => {
+    for (const difficulty of DISPATCH_POLICY_DIFFICULTIES) {
+      // 保持 COMPETENCE_TIERS 的次序：A0 有几档、这里就有几档，不多不少。
+      expect([...DEFAULT_TIER_FLOOR[difficulty]]).toEqual(
+        COMPETENCE_TIERS.filter((tier) => tierCovers(tier, difficulty))
+      );
+      // 逐档反查：表里收不收这一档，与 tierCovers 的结论一字不差。
+      for (const tier of COMPETENCE_TIERS) {
+        expect(DEFAULT_TIER_FLOOR[difficulty].includes(tier)).toBe(tierCovers(tier, difficulty));
+      }
+    }
+    // 钉住取值本身（它是不配置时的生效行为）：规则要改，这里要有意识地跟着改。
+    expect(DEFAULT_TIER_FLOOR).toEqual({
+      simple: ['simple', 'medium', 'hard', 'unknown'],
+      medium: ['medium', 'hard'],
+      hard: ['hard'],
+    });
+    expect(Object.isFrozen(DEFAULT_TIER_FLOOR)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_TIER_FLOOR.hard)).toBe(true);
+    // 缺省策略带的就是这张表（B05 的匹配在策略没写 tierFloor 时也回落到它）。
+    expect(defaultPolicy().tierFloor).toBe(DEFAULT_TIER_FLOOR);
   });
 });

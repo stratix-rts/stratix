@@ -93,6 +93,7 @@ import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
 import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
 import { importSystemdCredentials } from './service/credential-import';
+import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
 import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
@@ -290,12 +291,24 @@ export async function startGatewayService(
   // 与缺口账本同一个 dataDir：service 的任务收尾（解析裁定）、MCP 的拆解登记 / 人工关单拦截 /
   // 副驾摘要（host.requirementGates）与关单守门端口用的都是这一个实例。
   const requirementGates = createNodeRequirementGateLedger({ dataDir });
+  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
+  // 落盘归 service 进程（它管 dataDir）。全进程只有这一个实例，三处共用：执行环在拉取式认领成功处
+  // 签发（wave-a 评审 A3-1 的接线）、中央 scope guard 校验 `Authorization: Bearer st_…`（公共端点与
+  // 副驾端点同一个实例）、收尾处吊销。
+  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
+  // （与缺口账本同一口径）。
+  const taskClaimCredentials = createNodeTaskClaimCredentialService({
+    dataDir,
+    logger: (line) => console.warn(line),
+  });
 
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
         storage: serviceStorage,
         dataDir,
+        // 执行环经它在认领成功处签发作用域令牌；下面两个 MCP host 拿的是同一个实例。
+        taskClaimCredentials,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
@@ -414,26 +427,22 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
-  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
-  // 落盘归 service 进程（它管 dataDir）；公共端点与副驾端点拿的是**同一个实例** ——
-  // 服务每次操作都读盘，两个宿主看到的永远是同一份登记表（认领处签发、guard 校验、收尾处吊销）。
-  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
-  // （与缺口账本同一口径）。
-  const taskClaimCredentials = createNodeTaskClaimCredentialService({
-    dataDir,
-    logger: (line) => console.warn(line),
-  });
   // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
   // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
   const dispatchPolicy = createDispatchPolicyService({ dataDir });
   // 调度配置的落盘件（调度代码化 A0）：<dataDir>/label-vocabulary.json 与 <dataDir>/capability-registry.json。
   // 与 contextFile 同款分工：落盘归 service 进程（它管 dataDir），stratix_label_define /
   // stratix_capability_get / stratix_worker_profile_set 经 host 端口读写，不直接开文件。
-  // 只挂在公共 /mcp 的 host 上：这三件工具不在副驾白名单（mcp/copilot.ts）里。
-  // 标签引用计数端口（host.countLabelReferences）这里先不挂：任务字段（A1）接上之前没有真实计数可查，
-  // 工具用 core/labels 恒回 0 的缺省实现 —— 后续切片在这里注入真实实现即可生效，工具层不用改。
+  // 公共 /mcp 与副驾 /mcp/copilot 两个 host 都挂（wave-a 评审 A0-3：副驾要能读改调度策略 / 词表 / 画像，
+  // 这五件工具已进副驾白名单，见 mcp/copilot.ts）。
   const labelStore = createNodeLabelStore({ dataDir });
   const capabilityStore = createNodeCapabilityStore({ dataDir });
+  // 词表的两个端口（wave-a 评审 A0-1 / A0-2 / INT-1；实现见 service/label-ports.ts）：
+  //   labelValidator —— stratix_task_enqueue 的 kind / requires / excludes 不在受控词表 ⇒ unknown_label；
+  //   countLabelReferences —— stratix_label_define 移除前真查「还有多少任务 / 画像在用」。
+  // 两个 host 各挂一份闭包，读的是同一份词表文件 / 登记表 / 世界态（与 taskClaimCredentials 同一口径）。
+  const labelValidator = createLabelValidator(labelStore);
+  const countLabelReferences = createLabelReferenceCounter({ store: service.store, capabilityStore });
   // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
   const mcpHost = createCoreMcpHost({
     store: service.store,
@@ -443,6 +452,8 @@ export async function startGatewayService(
     dispatchPolicy,
     labelStore,
     capabilityStore,
+    labelValidator,
+    countLabelReferences,
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
@@ -462,6 +473,12 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 调度策略 / 词表 / 能力登记表（wave-a 评审 A0-3）：副驾端点与公共端点读的是同一批文件、同一把尺子。
+    dispatchPolicy,
+    labelStore,
+    capabilityStore,
+    labelValidator,
+    countLabelReferences,
     // 作用域凭据端口（SAC A3）：副驾端点与公共端点同一份登记表、同一把尺子。
     taskClaimCredentials,
     defaultDriver: DEFAULT_TASK_DRIVER,

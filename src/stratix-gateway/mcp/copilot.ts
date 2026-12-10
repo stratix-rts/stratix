@@ -51,6 +51,13 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_integration_run',
   // SAC A1：副驾只入队（把活放进待领池）；认领与续租是 worker 的事，不进副驾白名单。
   'stratix_task_enqueue',
+  // 调度代码化 A0 / A2（wave-a 评审 A0-3）：副驾要看改调度策略、看改词表、看画像、改 worker 画像。
+  // 顺序 = 注册表里的排序位（29.1 / 29.2 / 29.3 / 29.4 / 29.5）；评测（stratix_capability_eval）不进白名单。
+  'stratix_dispatch_policy_get',
+  'stratix_dispatch_policy_set',
+  'stratix_label_define',
+  'stratix_capability_get',
+  'stratix_worker_profile_set',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

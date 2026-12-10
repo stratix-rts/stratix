@@ -126,13 +126,14 @@ export function validateAgainstSchema(
   }
 
   // ── enum 词表（值在表外即拒；enum 的白话文案与 args.ts 同款）──
-  // why null 跳过：现役 schema 的 enum 只配在字符串上（type:'string' + enum），没有 enum+nullable
-  //   组合；null 是否合法由 type 决定（上面的类型判定已覆盖），enum 只裁非 null 的取值。
-  if (schema.enum !== undefined && !isAbsent(value) && value !== null) {
-    if (!schema.enum.includes(value as string)) {
+  // why null 也按 enum 判：广播出去的 schema 是按 JSON Schema 语义读的 —— enum 无条件约束取值，客户端侧的
+  //   校验器（ajv / zod / 各家 MCP client）不会对 null 网开一面。服务端要是比客户端宽，就成了「服务端收、
+  //   客户端拒」两套口径（wave-a 评审收修 A0-5）。允许 null 的可枚举字段把 null 写进 enum；没写就是不收。
+  if (schema.enum !== undefined && !isAbsent(value)) {
+    if (!schema.enum.includes(value as string | null)) {
       return {
         path,
-        message: `参数 ${path} 只能是：${schema.enum.join(' / ')}`,
+        message: `参数 ${path} 只能是：${schema.enum.map((item) => (item === null ? 'null' : item)).join(' / ')}`,
       };
     }
   }

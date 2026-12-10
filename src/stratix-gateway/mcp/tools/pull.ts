@@ -16,7 +16,8 @@
  *   2. 在工具侧另写一套认领裁决 —— 读-判-写在 app 层 task-service 的 claimPullTask（一次同步段）里，
  *      工具只做入参校验、鉴权回落与结果映射；
  *   3. 把唤醒票的 secret 回显进回执 / Notice —— 票是凭据，只进不出；
- *   4. 在这里查标签词表 —— 词表由另一切片提供；缺省只查形状，词表校验经可注入的 host.labelValidator；
+ *   4. 在这里查标签词表 —— 词表归调度代码化 A0，本工具只经可注入的 host.labelValidator 问一句在不在；
+ *      不在 ⇒ unknown_label（与 stratix_label_define / stratix_worker_profile_set 同一枚码）；没挂校验口 = 只查形状；
  *   5. 把 claim / heartbeat 开给副驾 —— 副驾只入队（白名单见 copilot.ts；公共端点 /mcp 三件都有）；
  *   6. SAC B04：结局三件是 **worker 用的**，同样不开给副驾；持有校验（只对调用方持有的在办 pull 任务生效）
  *      不在工具侧重写一遍 —— 读-判-写在 app 层 task-service，工具只做入参校验、鉴权回落与结果映射。
@@ -107,8 +108,10 @@ type Args = Readonly<Record<string, unknown>>;
 
 /**
  * 标签校验：形状 + 词表。
- * why 词表经端口：词表由另一切片提供，本切片只保证「形状不对一律拒」；宿主挂了校验口才查词表，
- *   没挂 = 只查形状（入队不被一个还不存在的词表卡死）。
+ * why 词表经端口：词表归调度代码化 A0（落盘在 service 进程），本工具只保证「形状不对一律拒」；
+ *   宿主挂了校验口才查词表，没挂 = 只查形状（stdio 等宿主与单测夹具不被词表卡死）。
+ * why 词表外是 unknown_label 而不是 invalid_arguments：与词表 / 画像两件工具同一枚码（core/labels 的
+ *   LabelValidation.code 同名），调用方拿到它就知道下一步是 stratix_label_define（action=list / add）。
  */
 function checkLabel(label: string, key: string, host: McpHost): void {
   if (!LABEL_SHAPE.test(label) || countCodePoints(label) > MAX_LABEL_LENGTH) {
@@ -117,8 +120,8 @@ function checkLabel(label: string, key: string, host: McpHost): void {
     });
   }
   if (host.labelValidator && !host.labelValidator(label)) {
-    throw new McpToolError('invalid_arguments', `标签「${label}」不在受控词表里`, {
-      hint: '只使用受控词表里的标签；要加新标签先在词表配置里登记',
+    throw new McpToolError('unknown_label', `标签「${label}」不在受控词表里`, {
+      details: { unknown: [label] },
     });
   }
 }
@@ -263,15 +266,15 @@ export const taskEnqueueTool: ToolSpec = {
     `边界：入队即返回，不等开工。title 必填（trim 后 1..${GOAL_TITLE_MAX} 码点、单行）；prompt 是 SPEC 全文（不含标题行）；`,
     `落库的需求全文 = "# <title>" + 空行 + prompt，拼接后整体上限 ${MAX_TASK_PROMPT_LEN} 码点。`,
     'kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。',
-    '标签只查形状；受控词表的校验口没接入时不查词表。',
+    'kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。',
     'delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。',
     'priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。',
     `timeout_ms 缺省 ${DEFAULT_TASK_TIMEOUT_MS}、上限 ${MAX_TASK_TIMEOUT_MS}；idle_timeout_ms 缺省不启用，传 0 用推荐默认 ${DEFAULT_TASK_IDLE_TIMEOUT_MS}。`,
     '任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。',
     'driver 是入队方的项目活跃驱动者标识（缺省 = 当前 MCP 端点身份）；外部 agent 先用 stratix_driver_claim 显式接管再携同一 driver 入队。',
     'mission_id 给了就把任务挂在那条编组任务上；编组任务不存在时拒收（mission_not_found），零副作用：不建单。',
-    '错误：invalid_arguments（title / prompt / kind / 标签 / 交付合同 / 超时越界、顶层或 delivery 内的未知字段）/',
-    'driver_not_active（不可重试）/ mission_not_found（不可重试）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。',
+    '错误：invalid_arguments（title / prompt / kind / 标签形状 / 交付合同 / 超时越界、顶层或 delivery 内的未知字段）/',
+    'unknown_label（kind / requires / excludes 不在受控词表，不可重试：先 stratix_label_define）/ driver_not_active（不可重试）/ mission_not_found（不可重试）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -399,6 +402,7 @@ export const taskEnqueueTool: ToolSpec = {
   },
   errors: [
     'invalid_arguments',
+    'unknown_label',
     'task_capacity_exceeded',
     'driver_not_active',
     'mission_not_found',
@@ -596,13 +600,13 @@ const CLAIM_INTERNAL_HINTS: Record<Exclude<PullClaimInternalCode, 'workspace_una
 /**
  * 服务里并进 internal_error 的那三个码各自的下一步。
  * why `workspace_unavailable` 分两种、下一步相反：提交**前**发现执行环缺件 ⇒ 认领没提交、任务还在队列里；
- *   提交**后**工作区备不出来 ⇒ 任务已按失败收尾。服务用 `claimed` 把两者分开，文案不许含糊
- *   （错误文案必须与真实触发条件一一对应）。
+ *   提交**后**执行环境备不出来（隔离工作区建不出来 / 作用域令牌签发失败）⇒ 任务已按失败收尾。
+ *   服务用 `claimed` 把两者分开，文案不许含糊（错误文案必须与真实触发条件一一对应）。
  */
 function claimInternalHint(code: PullClaimInternalCode, claimed: boolean | undefined): string {
   if (code === 'workspace_unavailable') {
     return claimed
-      ? '隔离工作区没备出来：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用后让入队方重新入队'
+      ? '认领后执行环境没备齐（隔离工作区没建出来，或作用域令牌签发失败）：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用、数据目录可写后让入队方重新入队'
       : '任务声明了隔离工作区，但执行环没有项目根或 worktree 托管器：让界面进入该项目副本后再认领；认领没提交，任务仍在队列里';
   }
   return CLAIM_INTERNAL_HINTS[code];
@@ -640,7 +644,9 @@ export const taskClaimTool: ToolSpec = {
     '何时不用：只看池里有什么、先不领 —— 传 claim:false（仍要带 wake_ticket 或 worker_id：候选对每名 worker 不一样）。',
     '把活放进池里用 stratix_task_enqueue。',
     '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执（identity 标的是那条认领当时凭的凭据，不随这次调用改写），拿到的都能直接开工。',
-    'scope_token 本工具恒为 null（作用域令牌由后续能力接）。',
+    'scope_token：作用域令牌（st_…，明文只随这份回执给一次；同一张票重放回的是同一枚），与这份租约同寿。',
+    '后续调用把它放进 Authorization: Bearer —— 带它的调用只能动这一条任务、只能调作用域白名单里的工具（查状态 / 结果、续租、交付 / 失败 / 提问）；过期或已吊销后带它的调用一律被拒。',
+    '本进程没接凭据口时 scope_token 为 null。',
     `认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 ${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟，到期前用 stratix_task_heartbeat 续租，`,
     '否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。',
     'limit（1–3，缺省 1）只在 claim:false 时生效：最多回几条候选；返回带 returned / total / truncated。',

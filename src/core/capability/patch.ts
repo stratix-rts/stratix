@@ -15,7 +15,8 @@
  *   `competence`   逐族合并；某个族给 null ⇒ 这个族回到 unknown（没评测过）。
  *   `modalities`   逐项合并；某一项给 null ⇒ 撤掉这项声明（= 不支持）。
  *   `labels`       整体替换（去重、码位序）。
- *   `pool` / `concurrency`  给 null ⇒ 清掉。
+ *   `pool` / `concurrency`  给 null ⇒ 清掉。`pool` 给了非 null 的值 ⇒ 它必须是调度策略里已有的池名
+ *                      （判据 `isKnownPool`，对不上报 `unknown_pool`；池的唯一权威是策略，这里只是标注）。
  *   `templates.charter`     给 null ⇒ 清掉章程。
  *   `templates.playbooks`   逐标签合并；某个标签给 null ⇒ 删掉这份剧本。
  */
@@ -78,6 +79,13 @@ export interface CapabilityPatchInput {
 export interface ApplyCapabilityPatchOptions {
   /** 这个标签在不在受控词表里（词表存储归调用方，本模块只认判据）。 */
   readonly isKnownLabel: (label: string) => boolean;
+  /**
+   * 这个池名在不在调度策略的 pools 里（策略归调用方，本模块只认判据；wave-a 评审收修 A2-4）。
+   * 画像上的 `pool` 只是「这个 worker 属于哪个池」的标注，池的**唯一权威**是调度策略（core/dispatch-policy）
+   * —— 对不上策略里的池名就是写错了，报 `unknown_pool`。
+   * 没给 = 不查（只有不认识策略的纯逻辑调用方会这样）；生产入口（MCP 工具层）必须给。
+   */
+  readonly isKnownPool?: (pool: string) => boolean;
 }
 
 export type CapabilityPatchResult =
@@ -103,6 +111,13 @@ export type CapabilityPatchResult =
       readonly message: string;
       /** 不在词表里的标签（保持 patch 里的顺序，已去重）。 */
       readonly unknown: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly code: 'unknown_pool';
+      readonly message: string;
+      /** 在调度策略里对不上的那个池名。 */
+      readonly pool: string;
     };
 
 /** 校验通过、形状归一后的 patch（`touched` = patch 里出现的顶层字段）。构建时可写，出口只读。 */
@@ -389,6 +404,19 @@ export function applyCapabilityPatch(
         code: 'unknown_label',
         message: `标签不在受控词表里：${unknown.join('、')}`,
         unknown,
+      };
+    }
+  }
+
+  // 池名必须命中调度策略（给了判据才查；null = 清掉，不用查）。
+  if (normalized.patch.pool !== undefined && normalized.patch.pool !== null && options.isKnownPool) {
+    const pool = normalized.patch.pool;
+    if (!options.isKnownPool(pool)) {
+      return {
+        ok: false,
+        code: 'unknown_pool',
+        message: `池「${pool}」不在调度策略里：画像的 pool 必须是策略里已定义的池名`,
+        pool,
       };
     }
   }

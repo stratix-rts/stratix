@@ -19,12 +19,18 @@ import { GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { toCharacterTask } from '../../../app/services/persistence/instance-loader-node';
+import { createNodeLabelStore } from '../../../app/services/persistence/label-store';
 import {
   ensureCharacterTasksTable,
   loadTaskById,
   upsertTask,
   type PersistedTaskRecord,
 } from '../../../app/services/persistence/task-record-dao';
+import {
+  createMemoryTaskClaimCredentialStore,
+  createTaskClaimCredentialService,
+  type TaskClaimCredentialService,
+} from '../../../app/services/task-claim-credential';
 import { createTaskDriverService, type TaskDriverService } from '../../../app/services/task-driver';
 import {
   createTaskService,
@@ -40,6 +46,7 @@ import type {
 } from '../../../app/services/task-workspace-lifecycle';
 import { Database } from '../../../stratix-database/sqlite-adapter';
 import { emitCommand, resetBus } from '../../../core/bus';
+import { createLabelValidator } from '../../service/label-ports';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import {
@@ -178,6 +185,7 @@ interface PullHarness {
   readonly spawns: string[];
   readonly time: Clock;
   readonly workspace: FakeWorkspace | null;
+  readonly credentials: TaskClaimCredentialService | null;
 }
 
 interface HarnessOptions {
@@ -192,6 +200,11 @@ interface HarnessOptions {
   readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
   /** 覆盖 core 任务域的驱动者守门（缺省与 MCP 层共用同一个 drivers 服务，同生产）。 */
   readonly coreAuthorize?: TaskDriverService['authorize'];
+  /**
+   * 作用域凭据口（SAC A3 × A1 接线）：给出即交给执行环（认领成功处签发）与 MCP host（中央 scope guard 校验）——
+   * 生产组合根给的是同一个实例。缺省 = 不接 ⇒ 回执的 scope_token 为 null（既有行为）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
 }
 
 const stops: Array<() => void> = [];
@@ -236,6 +249,7 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
     wakeTicketSecret: () => `secret-${++secretSeq}`,
     ...(options.persistTaskStrict ? { persistTaskStrict: options.persistTaskStrict } : {}),
     ...(workspace ? { workspaceLifecycle: workspace, cwdProvider: () => '/repo' } : {}),
+    ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   });
   stops.push(service.start());
 
@@ -247,6 +261,7 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
     claimPullTask: (request) => service.claimPullTask(request),
     heartbeatPullTask: (taskId) => service.heartbeatPullTask(taskId),
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
+    ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   });
   return {
     server: createDefaultMcpServer(host),
@@ -258,7 +273,32 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
     spawns,
     time,
     workspace,
+    credentials: options.taskClaimCredentials ?? null,
   };
+}
+
+/**
+ * 接了作用域凭据口的夹具（SAC A3 × A1 接线）：真凭据服务 + 内存登记表；生产组合根把**同一个实例**
+ * 同时交给执行环（认领成功处签发）与 MCP host（中央 scope guard 校验），这里同款。
+ * 凭据服务的时钟与任务域是同一个（夹具建好后由 h.time 拨）。
+ */
+async function makeScopedHarness(
+  options: HarnessOptions = {},
+): Promise<PullHarness & {
+  /** 凭据服务的时钟（与 h.time 同步；拨了 h.time 之后记得同步它）。 */
+  readonly credentialClock: { now: number };
+  /** 凭据登记表（内存）：断言「签了几条」直接数它。 */
+  readonly registry: ReturnType<typeof createMemoryTaskClaimCredentialStore>;
+}> {
+  const credentialClock = { now: 0 };
+  const registry = createMemoryTaskClaimCredentialStore();
+  const credentials = createTaskClaimCredentialService({
+    store: registry,
+    now: () => credentialClock.now,
+  });
+  const h = makeHarness({ ...options, taskClaimCredentials: credentials });
+  credentialClock.now = h.time.at();
+  return { ...h, credentialClock, registry };
 }
 
 beforeEach(() => {
@@ -275,8 +315,17 @@ type Data = Record<string, unknown>;
 type Failure = McpErrorPayload;
 
 /** 走完整分发路径（协议层 → 注册表（注册时包装的 schema 门）→ 业务 handler），与 HTTP / stdio 同一条路。 */
-async function call(server: McpServer, name: string, args: unknown): Promise<JsonRpcResponse | null> {
-  return server.handlePayload({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+async function call(
+  server: McpServer,
+  name: string,
+  args: unknown,
+  authorization?: string,
+): Promise<JsonRpcResponse | null> {
+  // authorization 传了 ⇒ 经 McpCallContext 交给协议层（HTTP 路由同款；中央 scope guard 据此解析 principal）。
+  return server.handlePayload(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    authorization === undefined ? undefined : { authorization },
+  );
 }
 
 function envelopeOf(server: McpServer, name: string, response: JsonRpcResponse | null): McpEnvelope<Data> {
@@ -374,6 +423,10 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(taskClaimTool.verb).toBe('claim');
     expect(taskHeartbeatTool.verb).toBe('heartbeat');
     // 四个认领专用码如实声明（模型据码分流：重试 / 换候选 / 放弃）。
+    // 词表外标签是 unknown_label（wave-a 评审收修 A0-1）：声明的错误码里必须有它。
+    expect(taskEnqueueTool.errors).toEqual(
+      expect.arrayContaining(['invalid_arguments', 'unknown_label', 'task_capacity_exceeded', 'driver_not_active', 'mission_not_found', 'internal_error'])
+    );
     expect(taskClaimTool.errors).toEqual(
       expect.arrayContaining(['wake_ticket_invalid', 'claim_conflict', 'task_not_claimable', 'no_claimable_task'])
     );
@@ -716,7 +769,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     expect(data).toMatchObject({ kind: 'review', requires: ['lang:cobol', 'domain:legacy'] });
   });
 
-  it('挂了词表校验口：不在词表里的标签 invalid_arguments；kind 按 kind:<名字> 问；在词表里的照常入队', async () => {
+  it('挂了词表校验口：不在词表里的标签 unknown_label（details.unknown 列出是哪些）；kind 按 kind:<名字> 问；在词表里的照常入队', async () => {
     const vocabulary = new Set(['kind:feature', 'kind:tests', 'lang:ts']);
     const asked: string[] = [];
     const h = makeHarness({
@@ -726,15 +779,18 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       },
     });
 
-    for (const [name, patch] of [
-      ['requires 不在词表', { requires: ['lang:cobol'] }],
-      ['excludes 不在词表', { excludes: ['skill:review'] }],
-      ['kind 不在词表', { kind: 'review' }],
+    for (const [name, patch, unknown] of [
+      ['requires 不在词表', { requires: ['lang:cobol'] }, 'lang:cobol'],
+      ['excludes 不在词表', { excludes: ['skill:review'] }, 'skill:review'],
+      // kind 是以完整标签 kind:<名字> 去问词表的，报出来的也是这个完整标签。
+      ['kind 不在词表', { kind: 'review' }, 'kind:review'],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ ...patch }));
-      expect(error.code).toBe('invalid_arguments');
+      // 词表外 = unknown_label（与 stratix_label_define / stratix_worker_profile_set 同一枚码），不是 invalid_arguments。
+      expect(error.code).toBe('unknown_label');
       expect(error.message).toContain('不在受控词表里');
       expect(error.retryable).toBe(false);
+      expect(error.details).toEqual({ unknown: [unknown] });
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
 
@@ -743,6 +799,24 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     // kind 是以完整标签 kind:<名字> 去问词表的（词表里它归 kind:* 一类）。
     expect(asked).toContain('kind:review');
     expect(asked.slice(-2)).toEqual(['kind:feature', 'lang:ts']);
+  });
+
+  it('跨切片（A0 词表 × A1 入队）：挂上真词表存储的生产校验口 —— 起始词表里的 kind 照常入队，词表外的 unknown_label', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-pull-label-validator-'));
+    try {
+      // 生产实现（service/label-ports.ts）读的是真落盘词表：文件不存在 ⇒ 起始词表（kind:feature / lang:ts 在里面）。
+      const h = makeHarness({ labelValidator: createLabelValidator(createNodeLabelStore({ dataDir })) });
+
+      const seeded = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ requires: ['lang:ts'] }));
+      expect(seeded).toMatchObject({ kind: 'feature', requires: ['lang:ts'] });
+
+      const unknown = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ kind: 'cobol' }));
+      expect(unknown.code).toBe('unknown_label');
+      expect(unknown.details).toEqual({ unknown: ['kind:cobol'] });
+      expect(h.store.getState().tasks ?? []).toHaveLength(1);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('鉴权同 task_assign：driver 不是该项目的活跃驱动者 ⇒ driver_not_active（零副作用）；显式带活跃 driver 放行', async () => {
@@ -1663,5 +1737,115 @@ describe('副驾白名单：enqueue 给副驾，claim 与 heartbeat 不给', () 
     expect(data).toMatchObject({ status: 'queued', source: 'pull', driver: 'ui-copilot' });
     // 即使客户端配置被改、白名单外的工具名被投过来，服务端也裁掉了（上面两条没有建单、没有认领）。
     expect(h.store.getState().tasks?.map((task) => [task.status, task.driver])).toEqual([['queued', 'ui-copilot']]);
+  });
+});
+
+// ============================================================================
+// 作用域令牌（SAC A3 × A1 接线 · wave-a 评审 A3-1）
+// ============================================================================
+
+describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () => {
+  it('认领成功 ⇒ 回执带非空 st_ 作用域令牌：绑定这条任务 / 这名 worker / 这个 epoch，有效期 = 这份租约；登记表只存一条', async () => {
+    const h = await makeScopedHarness();
+    const seeded = seedQueued(h);
+
+    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+
+    const token = data.scope_token;
+    expect(typeof token).toBe('string');
+    expect(token).toMatch(/^st_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u);
+    expect(data).toMatchObject({
+      task_id: seeded.id,
+      worker_id: 'worker-a',
+      claim_epoch: 1,
+      lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+    });
+    expect(h.credentials?.verifyTaskClaimCredential(String(token))).toEqual({
+      ok: true,
+      scope: {
+        taskId: seeded.id,
+        workerId: 'worker-a',
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        epoch: 1,
+        credentialId: expect.any(String),
+        expiresAt: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+      },
+    });
+    // 登记表里只有这一条，且只有哈希（明文不落盘）。
+    const records = h.registry.load();
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).not.toContain(String(token).slice('st_'.length));
+  });
+
+  it('同一张票重放 ⇒ 回执（含令牌）逐字相同；同一 worker 再来也是同一枚；登记表里自始至终只有一条', async () => {
+    const h = await makeScopedHarness();
+    const seeded = seedQueued(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [seeded.id] });
+
+    const first = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    expect(h.registry.load()).toHaveLength(1);
+    const replay = await successData(h.server, 'stratix_task_claim', { wake_ticket: ticket.secret });
+    expect(replay).toEqual(first);
+    // 不带票、自报同一个 worker：回的是那条在办任务，令牌还是同一枚（不另签）。
+    const sameWorker = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    expect(sameWorker).toMatchObject({ task_id: seeded.id, scope_token: first.scope_token });
+    expect(h.registry.load()).toHaveLength(1);
+  });
+
+  it('认领失败不签发：没有可领的 / 票无效 ⇒ 登记表为空；租约过期后旧令牌随租约失效，也不补签', async () => {
+    const h = await makeScopedHarness();
+
+    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
+    expect((await failureOf(h.server, 'stratix_task_claim', { wake_ticket: 'no-such-ticket' })).code).toBe('wake_ticket_invalid');
+    expect(h.registry.load()).toEqual([]);
+
+    const seeded = seedQueued(h);
+    const claimed = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    expect(claimed.task_id).toBe(seeded.id);
+    expect(h.registry.load()).toHaveLength(1);
+
+    // 租约到期：令牌与租约同寿 ⇒ 校验判 expired；已过期的认领不再回执（worker-a 这时没有可领的），也没有新签发。
+    h.time.tick(DEFAULT_CLAIM_LEASE_MS + 1);
+    h.credentialClock.now = h.time.at();
+    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: false, reason: 'expired' });
+    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
+    expect(h.registry.load()).toHaveLength(1);
+  });
+
+  it('拿回执里的令牌调工具：查自己这条任务放行；调别的工具 / 别的任务 / 改前缀大小写 一律被拒（中央 scope guard）', async () => {
+    const h = await makeScopedHarness();
+    const mine = seedQueued(h);
+    const other = seedQueued(h);
+    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    expect(data.task_id).toBe(mine.id);
+    const token = String(data.scope_token);
+    const auth = `Bearer ${token}`;
+
+    // 放行：白名单里的工具 + task_id 等于令牌绑定的任务。
+    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { task_id: mine.id }, auth));
+    expect(status).toMatchObject({ ok: true, data: { task_id: mine.id, status: 'running' } });
+
+    // 被拒：不在作用域白名单里的工具（legacy 才调得到）。
+    const outside = envelopeOf(h.server, 'stratix_world_snapshot', await call(h.server, 'stratix_world_snapshot', {}, auth));
+    expect(outside).toMatchObject({
+      ok: false,
+      error: { code: 'task_scope_violation', retryable: false, message: expect.stringContaining('stratix_world_snapshot') },
+    });
+    // 被拒：白名单里的工具，但说的是别的任务。
+    const foreign = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { task_id: other.id }, auth));
+    expect(foreign).toMatchObject({
+      ok: false,
+      error: { code: 'task_scope_violation', retryable: false, message: expect.stringContaining(other.id) },
+    });
+    // 被拒：把前缀改成大写（wave-a 评审 A3-2）也拿不到 legacy 的全权。
+    const upper = envelopeOf(
+      h.server, 'stratix_world_snapshot',
+      await call(h.server, 'stratix_world_snapshot', {}, `Bearer ST_${token.slice('st_'.length)}`),
+    );
+    expect(upper).toMatchObject({ ok: false, error: { code: 'task_scope_violation' } });
+
+    // 对照：不带令牌的同一份调用照常放行（不带 st_ 凭据的调用是 legacy，行为不变）。
+    const legacy = envelopeOf(h.server, 'stratix_world_snapshot', await call(h.server, 'stratix_world_snapshot', {}));
+    expect(legacy.ok).toBe(true);
   });
 });

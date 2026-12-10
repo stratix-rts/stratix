@@ -305,6 +305,7 @@ import {
   type TaskArtifactRescue,
 } from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
+import type { TaskClaimCredentialService } from './task-claim-credential';
 import {
   TASK_CONTINUATION_VERSION,
   type TaskContinuationEntry,
@@ -1778,6 +1779,14 @@ export interface TaskServiceDeps {
   readonly now?: () => number;
   /** 唤醒票 secret 的随机源（SAC A1；缺省 Web Crypto）。单测注入确定性来源。 */
   readonly wakeTicketSecret?: () => string;
+  /**
+   * **作用域凭据口**（可选，SAC A3 × A1 接线 · wave-a 评审 A3-1）：拉取式认领提交成功后经它签发 `st_…`
+   * 作用域令牌，明文随认领回执的 `scope_token` 给出（只此一次）；worker 后续调用把它放在
+   * `Authorization: Bearer` 里，中央 scope guard 据此把它限定在认领的这一个任务上。
+   * 只在认领的**成功路径**上签发，与这份租约同寿；签不出来 ⇒ 这次认领按失败收尾（没有令牌的认领不开工）。
+   * 没给 ⇒ 回执的 `scope_token` 恒为 null（可选端口范式：渲染侧 / 单测不接 ⇒ 行为与此前逐字一致）。
+   */
+  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>;
 }
 
 /**
@@ -1909,8 +1918,12 @@ export interface PullClaimReceipt {
   readonly spec: TaskSpec;
   readonly delivery: TaskDeliveryContract | null;
   readonly verification_commands: readonly string[];
-  /** 作用域令牌由另一切片（issueTaskClaimCredential）接；本切片恒为 null。 */
-  readonly scope_token: null;
+  /**
+   * 作用域令牌（SAC A3）：认领成功时签发的 `st_…`，明文只随这份回执给出一次；同一张票重放回的是同一枚。
+   * 为 null 的两种情形：本进程没接凭据口；这条在办任务不是本进程认领的（明文不在本进程，不另签一枚）。
+   * 与认领时的租约同寿 —— 过期后带它的调用一律按越界拒（不会退回全权）。
+   */
+  readonly scope_token: string | null;
   readonly claim_epoch: number;
   /** 租约到期时刻（ms 时间戳，core 任务域的时钟）；到期前要心跳续租，否则被标过期并递增 epoch。 */
   readonly lease_until: number;
@@ -2722,8 +2735,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     waitingMs: Math.max(0, now - task.createdAt),
   });
 
-  /** 认领持有中的任务 → 回执。租约不在内存里（不是本进程认领的）⇒ 工作区信息如实给 null，不编。 */
-  const pullReceiptOf = (task: CharacterTask, lease: TaskWorkspaceLease | null): PullClaimReceipt => {
+  /**
+   * 认领持有中的任务 → 回执。租约不在内存里（不是本进程认领的）⇒ 工作区信息如实给 null，不编；
+   * 作用域令牌同理（scopeToken 缺省 null）。
+   */
+  const pullReceiptOf = (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease | null,
+    scopeToken: string | null = null,
+  ): PullClaimReceipt => {
     const claim = task.claim;
     const delivery = task.workspace?.delivery ?? null;
     return {
@@ -2736,7 +2756,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       spec: task.spec ?? { text: task.prompt, version: 1 },
       delivery,
       verification_commands: delivery?.verificationCommands ?? [],
-      scope_token: null,
+      scope_token: scopeToken,
       claim_epoch: claim?.epoch ?? 0,
       lease_until: claim?.leaseUntil ?? 0,
     };
@@ -2814,7 +2834,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 提交之后的那一段（只有赢家走到这里）：准备隔离工作区 → 回执。
+   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，有效期 = 这份租约的时长。
+   * 没接凭据口 ⇒ null；认领不在持有中（已过期）⇒ null（过期不签发）。
+   * 签发口抛错原样抛给调用方（claimPullTask 的收尾处决定怎么处置）。
+   */
+  const issuePullClaimScopeToken = (claimed: CharacterTask): string | null => {
+    const credentials = deps.taskClaimCredentials;
+    if (!credentials) return null;
+    const claim = claimed.claim;
+    if (!claim || claim.expiredAt !== undefined) return null;
+    return credentials.issueTaskClaimCredential({
+      taskId: claimed.id,
+      workerId: claim.workerId,
+      characterId: claimed.characterId,
+      epoch: claim.epoch,
+      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt),
+    }).token;
+  };
+
+  /**
+   * 提交之后的那一段（只有赢家走到这里）：准备隔离工作区 → 签作用域令牌 → 回执。
    * 认领此刻已经落地（内存 + 库都是 running），回不去 queued（状态机没有「退认领」）——
    * 工作区备不出来就走派单式同一处置：任务如实 failed；票不退（一票至多一次认领）。
    */
@@ -2839,9 +2878,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
       pullWorkspaces.set(claimed.id, lease);
     }
+    // 作用域令牌（SAC A3 × A1）：认领已提交、工作区已备好 —— 只在这条成功路径上签发。
+    // 明文随回执进在途结果：同一张票重放 / 同一 worker 再认领拿到的是同一份（claimPullTask 登记的那一个 Promise）。
+    let scopeToken: string | null;
+    try {
+      scopeToken = issuePullClaimScopeToken(claimed);
+    } catch (error) {
+      // 签不出令牌就不开工：没接凭据口时上面回 null、走不到这里；接了却签失败（落盘失败 / 在期凭据满了）⇒
+      // 与工作区备不出来同一处置 —— 认领早已提交、回不去 queued，任务如实 failed，票不退。
+      const reason = `作用域令牌签发失败：${describe(error)}`;
+      manager.failTask(claimed.id, reason);
+      return { ok: false, code: 'workspace_unavailable', message: reason, claimed: true };
+    }
     return {
       ok: true,
-      receipt: { ...pullReceiptOf(claimed, lease), identity },
+      receipt: { ...pullReceiptOf(claimed, lease, scopeToken), identity },
       candidates: [],
       excluded: [],
     };

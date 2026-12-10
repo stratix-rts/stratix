@@ -3,7 +3,9 @@
  *   ① 工具描述里提到的每个 `stratix_*` 工具名都必须真实存在（悬空引用会让 agent 按图索骥扑空：
  *      描述叫它去用一个没有的工具，agent 会浪费轮次去找、猜、或者自己编一个）；
  *   ② inputSchema 里带 `default` 的属性，其 `default` 必须落在自己的 `enum` 内
- *      （default 不在 enum 里 = 契约自相矛盾，严格模式的 schema 校验器会直接拒收这张 schema）。
+ *      （default 不在 enum 里 = 契约自相矛盾，严格模式的 schema 校验器会直接拒收这张 schema）；
+ *   ③ enum 与 nullable 互不矛盾：type 含 null 的枚举属性，enum 必须也含 null（否则客户端侧校验器会拒掉
+ *      服务端其实收的 null —— wave-a 评审收修 A0-5）；反过来 enum 含 null 的属性 type 必须含 null。
  * 输入：默认工具清单（DEFAULT_MCP_TOOLS —— 与 tools/list 同一份来源，不是另抄一份）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -13,6 +15,7 @@
  */
 
 import { buildToolRegistry } from '../registry';
+import type { JsonSchemaProperty } from '../types';
 import { DEFAULT_MCP_TOOLS } from '../server';
 
 const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
@@ -62,6 +65,30 @@ describe('工具面契约自洽', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('enum 与 nullable 自洽：type 含 null ⇔ enum 含 null（逐层递归 properties / items）', () => {
+    const offenders: string[] = [];
+    const visit = (schema: JsonSchemaProperty | undefined, at: string): void => {
+      if (!schema) return;
+      const types = schema.type === undefined ? [] : Array.isArray(schema.type) ? schema.type : [schema.type];
+      if (schema.enum !== undefined) {
+        if (types.includes('null') && !schema.enum.includes(null)) {
+          offenders.push(`${at}: type 允许 null 但 enum 不含 null`);
+        }
+        if (!types.includes('null') && schema.enum.includes(null)) {
+          offenders.push(`${at}: enum 含 null 但 type 不允许 null`);
+        }
+      }
+      for (const [key, child] of Object.entries(schema.properties ?? {})) visit(child, `${at}.${key}`);
+      visit(schema.items, `${at}[]`);
+    };
+    for (const tool of registry.listTools()) visit(tool.inputSchema as JsonSchemaProperty, tool.name);
+    expect(offenders).toEqual([]);
+    // 工具面里确有「可空 + 可枚举」的字段（四个任务族的能力档），上面那条不是空转。
+    const competence = registry.getTool('stratix_worker_profile_set')?.inputSchema.properties?.patch
+      ?.properties?.competence;
+    expect(competence?.properties?.code.enum).toEqual(['simple', 'medium', 'hard', 'unknown', null]);
   });
 
   it('task_assign 的 origin：enum 含 mcp（与 default 同值），且不含 ui', () => {
