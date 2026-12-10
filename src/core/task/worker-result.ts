@@ -32,7 +32,7 @@
 
 import { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 
-import type { CharacterTask, TaskClaim, TaskPipeline, TaskStatus } from '../types';
+import type { CharacterTask, TaskClaim, TaskPipeline, TaskRisk, TaskStatus } from '../types';
 
 import { isPullTask } from './claim';
 
@@ -342,5 +342,81 @@ export function adjudicateWorkerRoundEnd(
     action: 'fail',
     output: workerRoundEndOutput(outputTail),
     pipeline: pipelineAfterRoundEnd(task.pipeline),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * 交付门禁的下一份 pipeline（SAC C07，DESIGN §8.2 G1：required 全过放行，
+ * 失败开返修轮最多 2 轮，超限转副驾）。裁决是纯函数；「写」只有 app 层 pipeline-service。
+ * ------------------------------------------------------------------ */
+
+/** 门禁全过的阶段词（G1 放行；DESIGN §8.3 的 pending_test ↔ completed 中间站）。 */
+export const PIPELINE_STAGE_GATES_PASSED = 'gates_passed';
+/** 门禁返修后回到排队。 */
+export const PIPELINE_STAGE_QUEUED = 'queued';
+
+/**
+ * 返修轮上限（SPEC：`pipeline.attempts + 1 ≤ 2` 才开返修；DESIGN §8.4「返修收紧到 2 轮」）。
+ * attempts 由状态机在**每次认领**时 +1，所以「轮」= 认领并交付的一轮：第一次交付（attempts=1）
+ * 失败 ⇒ 开第 2 轮；第 2 轮再失败 ⇒ attempts + 1 = 3 > 2 ⇒ 转副驾。想改成「两次返修」
+ * 只需把这个常量调到 3。
+ */
+export const MAX_GATE_ROUNDS = 2;
+
+/** 门禁裁决要带在 pipeline 上的增量（lastGateRun 必有；保护路径升档时带 risk / riskEscalated）。 */
+export interface GatePipelineExtras {
+  readonly lastGateRun: string;
+  readonly risk?: TaskRisk;
+  readonly riskEscalated?: boolean;
+}
+
+/** 门禁全过：阶段 gates_passed，带上证据路径与（命中保护路径时的）风险升档。 */
+export function pipelineAfterGatesPassed(
+  pipeline: TaskPipeline | undefined,
+  extras: GatePipelineExtras,
+): TaskPipeline {
+  return {
+    ...pipeline,
+    ...baseOf(pipeline),
+    stage: PIPELINE_STAGE_GATES_PASSED,
+    lastGateRun: extras.lastGateRun,
+    ...(extras.risk !== undefined ? { risk: extras.risk } : {}),
+    ...(extras.riskEscalated !== undefined ? { riskEscalated: extras.riskEscalated } : {}),
+  };
+}
+
+/** 返修的裁决（SPEC 公式字面落地）：这一轮失败后还开得起新一轮吗。 */
+export function gateReworkVerdict(pipeline: TaskPipeline | undefined): {
+  readonly action: 'rework' | 'needs_copilot';
+} {
+  const attempts = pipeline?.attempts ?? 1;
+  return { action: attempts + 1 <= MAX_GATE_ROUNDS ? 'rework' : 'needs_copilot' };
+}
+
+/** 返修：任务重置回排队（相位改写在 app 层），阶段 queued，lastError 带失败摘要。 */
+export function pipelineAfterGateRework(pipeline: TaskPipeline | undefined, failure: string): TaskPipeline {
+  return {
+    ...pipeline,
+    ...baseOf(pipeline),
+    stage: PIPELINE_STAGE_QUEUED,
+    lastError: failure,
+  };
+}
+
+/**
+ * 返修轮用尽：阶段 needs_copilot + 挂起条目（复用 B04 阻塞提问的落点 —— running + needs_copilot +
+ * question，进「需要你」的 task_question 类别；正文是门禁失败摘要，不是 worker 的提问）。
+ */
+export function pipelineAfterGatesExhausted(
+  pipeline: TaskPipeline | undefined,
+  failure: string,
+  question: { readonly text: string; readonly askedAt: number },
+): TaskPipeline {
+  return {
+    ...pipeline,
+    ...baseOf(pipeline),
+    stage: PIPELINE_STAGE_NEEDS_COPILOT,
+    lastError: failure,
+    question: { text: question.text, askedAt: question.askedAt },
   };
 }
