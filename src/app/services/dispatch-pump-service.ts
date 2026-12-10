@@ -160,11 +160,19 @@ export interface DispatchPumpPorts {
   }) => unknown;
   /**
    * 票据召回口（SAC FIX5 · R4-03）：按票 secret 找回已消费的唤醒票（含换过任务后留档的），
-   * 退出上报据此拿回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）。
+   * 退出上报据此拿回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）与
+   * **票实际换来的那条任务**（`consumedForTaskId`，SAC FIX6 · N1）—— 泵签的票默认带备选，
+   * 首选领不到时认领入口合法换成备选，退出上报必须绑定换来的那条（epoch 也是它的），
+   * 不能拿计划点名的首选张冠李戴（MCP 结果路径同一把尺，task-service.resolvePullResultHolder）。
    * 结构化类型：组合根递 `executionLoop.recallConsumedWakeTicket`。
    * 召不回（票没消费过 / 票台上没这张）⇒ null：没有起跑过的回合，退出上报不代收尾（记日志跳过）。
    */
-  readonly recallConsumedWakeTicket?: (secret: string) => { readonly consumedEpoch?: number } | null;
+  readonly recallConsumedWakeTicket?:
+    | ((secret: string) => {
+        readonly consumedEpoch?: number;
+        readonly consumedForTaskId?: string;
+      } | null)
+    | undefined;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -513,15 +521,23 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
               );
               return;
             }
+            // 退出上报绑定「票实际换来的那条任务」（SAC FIX6 · N1）：泵签的票默认带备选，
+            // 首选领不到时认领入口合法换成备选并消费票 —— epoch 与 consumedForTaskId 都是
+            // 票消费时记下的（同一条任务的），而 info.taskId 只是计划点名的**首选**。
+            // 拿首选上报会认错任务：首选若已被别人认领，别人在办的任务会被误判
+            // worker_exited_without_result；真正在办的备选反而永远没人收尾（租约过期挂在 running）。
+            // 与 MCP 结果路径同一把尺（resolvePullResultHolder：这张票换来了哪条，就只对哪条生效）。
+            const endedTaskId = recalled?.consumedForTaskId ?? info.taskId;
             const outcome = options.ports.endPullTaskRound?.({
-              taskId: info.taskId,
+              taskId: endedTaskId,
               outputTail: info.outputTail,
               claimEpoch,
             }) as { readonly action?: string } | undefined;
             logger(
-              `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+              `[dispatch-pump] worker 进程退出 任务=${endedTaskId} worker=${info.workerId} exit=${info.exitCode}` +
                 ` epoch=${claimEpoch}` +
-                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/过期轮)'}`
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/过期轮)'}` +
+                `${endedTaskId !== info.taskId ? `（票由首选 ${info.taskId} 合法换成备选，上报绑定实际认领的备选）` : ''}`
             );
           },
         }
