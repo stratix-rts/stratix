@@ -182,9 +182,9 @@ B05 没有往 A2 的策略里加字段（A2 的池结构是封闭的 `{ modelFam
 
 ## 6. 五条门禁
 
-命令都经 `bash /home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh` 串行跑，`npm` / `npx` 前加 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`。代码门禁（①–④）跑在 `25a54c31` 上；之后的提交只动了报告文件（`fbca69ae` 删一个空行、本报告），没有任何 jest 测试读 `reports/sac/*.md`，所以 ①–④ 的结果对最终 HEAD 同样成立；⑤ 在 `fbca69ae` 之后重跑过。（jest 不读 `reports/sac/*.md`：`src/` 与 `packages/` 下只有 `openclaw.ts:68` 的一行注释提到它；`scripts/sac-openclaw-exec-gate.sh` 也提到，那是真机门禁脚本，不在 jest 里。）
+命令都经 `bash /home/hotjp/.openclaw/workspace/tmp/sac/cpu-lock.sh` 串行跑，`npm` / `npx` 前加 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`。**五条门禁在 `f7e36f45` 上整套复跑过一遍（09:32–09:34），下面贴的是这次复跑的输出**；此后只有本报告的这一处文字改动。`f7e36f45` 与 `25a54c31` 之间只差两个报告文件（`fbca69ae`、`f7e36f45`），代码逐字节相同；上一轮（`25a54c31`，09:19–09:24）五条同样全绿。jest 不读 `reports/sac/*.md`：`src/` 与 `packages/` 下只有 `openclaw.ts:68` 的一行注释提到它；`scripts/sac-openclaw-exec-gate.sh` 也提到，那是真机门禁脚本，不在 jest 里。
 
-**① typecheck ×3**（09:24:15，exit 0；`grep -c 'error TS'` = 0。每个脚本之间还有 task-engine 的 build 输出，`[cpu-lock]` 行里的完整 PATH 省略）：
+**① typecheck ×3**（09:34，exit 0；`grep -c 'error TS'` = 0。每个脚本之间还有 task-engine 的 build 输出，`[cpu-lock]` 行里的完整 PATH 省略）：
 
 ```
 > stratix@0.1.0 typecheck
@@ -201,12 +201,12 @@ B05 没有往 A2 的策略里加字段（A2 的池结构是封闭的 `{ modelFam
 **② eslint**（只列 `f6b4b974..HEAD` 改动的 19 个源码文件，不含测试与报告；`--cache --format json --output-file`）：
 
 ```
-npx eslint <19 个文件> --cache --format json --output-file /tmp/sac-fix-r1/eslint-gate.json
+npx eslint <19 个文件> --cache --format json --output-file /tmp/sac-fix-r1/eslint-gate.final.json
 exit=0
 files 19 errors 0 warnings 0
 ```
 
-第一次跑（`d3911b35` 上）有 1 个 error：`src/stratix-gateway/service/boot.ts:150 import/order`（来自 `c169f6df`），`25a54c31` 修掉后复跑如上。
+文件清单由 `git diff --name-only --diff-filter=AM f6b4b974..HEAD -- 'src/**/*.ts'` 去掉测试得到，共 19 个。第一次跑（`d3911b35` 上）有 1 个 error：`src/stratix-gateway/service/boot.ts:150 import/order`（来自 `c169f6df`），`25a54c31` 修掉后复跑如上。
 
 **③ 定向 jest 与 architecture**（`src/architecture --runInBand`，exit 0）：
 
@@ -214,19 +214,21 @@ files 19 errors 0 warnings 0
 Test Suites: 5 passed, 5 total
 Tests:       31 passed, 31 total
 Snapshots:   0 total
-Time:        5.865 s, estimated 7 s
+Time:        5.802 s
 ```
 
 各条裁决的定向集与当时的 passed 数写在 §2 各条里；全量（④）覆盖了它们。
 
-**④ 全量 jest**（`npx jest --maxWorkers=4`，09:23，exit 0）：
+**④ 全量 jest**（`npx jest --maxWorkers=4`，09:33，exit 0）：
 
 ```
 Test Suites: 1 skipped, 577 passed, 577 of 578 total
 Tests:       19 skipped, 9873 passed, 9892 total
 Snapshots:   0 total
-Time:        69.742 s
+Time:        40.187 s, estimated 63 s
 ```
+
+上一轮（`25a54c31`）同样是 0 失败：9873 passed / 19 skipped，耗时 69.742 s。
 
 **⑤ `git -C /home/hotjp/Work/stratix-sac-fix diff --check origin/master..HEAD`**（`origin/master` = `a950f387`）：
 
@@ -235,6 +237,7 @@ Time:        69.742 s
 reports/sac/B06a-openclaw-exec.md:305: new blank line at EOF.
 exit=2
 fbca69ae 删掉那个空行之后：无输出，exit=0
+f7e36f45 上复跑：无输出，exit=0
 ```
 
 ## 7. 改了什么（文件清单）与动过的共享文件
@@ -249,6 +252,7 @@ fbca69ae 删掉那个空行之后：无输出，exit=0
 | `d3911b35` | B06a-1 / B06a-7 | `app/services/cli-transport/adapters/openclaw.ts`、`app/__tests__/cli-transport-openclaw-exec.test.ts`、`reports/sac/B06a-openclaw-exec.md` |
 | `25a54c31` | lint 订正 | `service/boot.ts`（挪一行 import） |
 | `fbca69ae` | 门禁⑤订正 | `reports/sac/B06a-openclaw-exec.md`（删文件末尾空行） |
+| `f7e36f45` | 本报告收尾 | `reports/sac/FIX-wave-a-r1.md` |
 
 （路径省略了 `src/` 前缀。）
 
