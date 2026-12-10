@@ -171,6 +171,43 @@ describe('service 侧读 API（/api/storage 的读半边 · task_159_01）', () 
     expect(row?.expEventCount).toBeGreaterThan(0);
   });
 
+  it('任务列表：instanceId 只读当前副本；缺省 / 空串及旧式直调读全部副本', async () => {
+    for (const task of [
+      { id: 'task-read-a', instanceId: 'wsp_read_a', createdAt: 1_700_000_001_000 },
+      { id: 'task-read-b', instanceId: 'wsp_read_b', createdAt: 1_700_000_002_000 },
+    ]) {
+      const write = await fetch(`${baseUrl}/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...task,
+          characterId: 'char-read',
+          prompt: `副本任务 ${task.id}`,
+          status: 'queued',
+          output: '',
+          startedAt: null,
+          endedAt: null,
+        }),
+      });
+      expect(write.status).toBe(200);
+      expect(await write.json()).toMatchObject({ success: true });
+    }
+
+    const readIds = async (query = ''): Promise<string[]> => {
+      const response = await fetch(`${baseUrl}/tasks/char-read${query}`);
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as { data: { tasks: Array<{ id: string }> } };
+      return payload.data.tasks.map((task) => task.id);
+    };
+
+    expect(await readIds('?instanceId=wsp_read_a')).toEqual(['task-read-a']);
+    expect(await readIds('?instanceId=wsp_read_b')).toEqual(['task-read-b']);
+    const allIds = await readIds();
+    expect(allIds).toEqual(['task-read', 'task-read-a', 'task-read-b']);
+    expect(await readIds('?instanceId=')).toEqual(allIds);
+    expect(storage.loadTasks('char-read').map((task) => task.id)).toEqual(allIds);
+  });
+
   it('坏入参一律 400（不是 200 + 空结果）：角色 id 空白 / 超长、sinceMs 非数、limit 非数', async () => {
     const blankCharacter = await fetch(`${baseUrl}/tasks/%20`);
     expect(blankCharacter.status).toBe(400);

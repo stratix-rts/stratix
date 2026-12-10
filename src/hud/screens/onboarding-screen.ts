@@ -1,5 +1,5 @@
 /**
- * 文件职责：首启向导屏 Web Component（`<strat-onboarding-screen>`）—— 四步引导：
+ * 文件职责：首启向导屏 Web Component（`<strat-onboarding-screen>`）—— 五步引导：
  *   ① 扫描报告（WorldState.detectedAgents：已装高亮 + tier 标签）+ **勾选导入**（@since v3.14，task_044：
  *      可导入行默认全选，只有勾选的 agent 进后续步骤与建档）
  *   ② 逐个已装 agent 起名 + 随机皮肤（可换）+ **每 agent 独立形象**（@since v3.12，task_032：
@@ -7,7 +7,8 @@
  *   ③ 人设生成（预设快速开始 + 4 题问答拼装结构化 persona，预览可直接改 + 脏保护）——
  *      **per-agent 独立**（@since v3.14，task_044：人设不再全员共用一份，每个 agent 独立
  *      问卷 / 预设 / 脏保护；预设按 kind 推荐排序，专属预设预填）
- *   ④ 确认 → 逐个 character.create（各带各的 appearance **与 persona**）→ 完成事件。
+ *   ④ 默认副驾（已装 Agent 单选，选择经 service 持久化，缺省优先 Kimi）；
+ *   ⑤ 确认 → 逐个 character.create（各带各的 appearance **与 persona**）→ 完成事件。
  *
  * ★ @since v3.3（task_227 · CC-02，设计文档 docs/DESIGN-character-creation.md §3.C）——
  *   向导状态机补全三处（同一轮里把"没有出口的空态"和"静默吞点击"一起收掉）：
@@ -38,7 +39,7 @@
  *   5. 泄漏监听器 —— disconnectedCallback 必须退订（perf 硬约束）；
  *   6. 自己改 mount 接线 —— 挂载接线由 app 侧首启逻辑负责（task_026）。
  *
- * ★ 四步的数据流（一眼看清谁在哪儿改的）：
+ * ★ 五步的数据流（一眼看清谁在哪儿改的）：
  *   - 扫描结果（core 广播）→ 扫描报告行；可导入行带勾选框（@since v3.14，task_044：
  *     新探到的默认勾上，用户明确取消过的保持取消）；
  *   - 可建档名单（已装 ∩ AGENT_KINDS ∩ 勾选）→ 第二步的起名条目（名字默认取 agent 显示名）；
@@ -80,6 +81,7 @@ import {
   appearancePartVariant,
   customAgentIdOf,
   type AgentKind,
+  type BuiltinAgentKind,
   type CharacterAppearance,
   type WorldState,
 } from '../../core/types';
@@ -91,6 +93,13 @@ import type {
   AppearanceCategoryInfo,
   AppearancePreviewPort,
 } from './appearance-preview-port';
+import {
+  DEFAULT_COPILOT_AGENT,
+  isBuiltinAgentKind,
+  resolveCopilotAgentOptions,
+  type CopilotAgentOption,
+  type CopilotAgentPort,
+} from './copilot-agent-port';
 import type { CustomAgentProbeResult, CustomAgentsPort } from './custom-agents-port';
 import {
   CLI_INSTALL_GUIDE_URL,
@@ -232,6 +241,8 @@ export interface StratOnboardingScreenElement extends HTMLElement {
    * 旧环境），扫描步不显示「+ 添加自定义 agent」入口。注入即生效（非 Electron 环境降级）。
    */
   customAgents: CustomAgentsPort | null;
+  /** 默认副驾持久化端口；真实写入发生在 service 的 dataDir。 */
+  copilotAgents: CopilotAgentPort | null;
   /** 强制重算重渲染。 */
   refresh(): void;
   /** 当前步骤。 */
@@ -256,6 +267,7 @@ export interface StratOnboardingScreenElement extends HTMLElement {
   appearanceOf(kind: string): CharacterAppearance | null;
   /** 当前在预览区展示 / 正在配置的是哪个 agent（null = 没有；@since v3.14，task_044 起即切换条的 active agent）。 */
   readonly previewKind: string | null;
+  readonly copilotAgentKind: BuiltinAgentKind | null;
   /** 给当前预览对象抽一套随机形象（规则随机 normal 档；端口没接 / 素材没就绪 → 不动）。 */
   randomizeAppearance(): void;
   /** 前进一步（校验不通过则原地报错，不前进）。 */
@@ -482,6 +494,11 @@ const ONBOARDING_STYLE = `
   }
   /* 扫描步勾选导入（@since v3.14） */
   .scan-select { display: inline-flex; align-items: center; gap: var(--srf-spacing-xs); cursor: pointer; }
+  .copilot-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .copilot-choice[data-selectable="false"] { color: var(--srf-text-muted); }
+  .copilot-choice input { margin-top: var(--srf-spacing-xs); accent-color: var(--srf-accent); }
+  .copilot-choice-text { display: grid; gap: var(--srf-spacing-xxs); }
+  .copilot-reason { color: var(--srf-warn); font-size: var(--srf-font-size-xs); }
   /* 确认页逐 agent 人设预览（@since v3.14）：默认折叠，摘要行 = 分节头列表。 */
   .persona-details {
     border: var(--srf-border-width) solid var(--srf-border);
@@ -584,6 +601,11 @@ export function defineOnboardingScreen(): typeof HTMLElement {
     // —— 自定义 agent 注册（@since v3.32，task_056）——
     /** 注册端口注入位；null = 无注册面（扫描步不显示入口）。 */
     private _customAgents: CustomAgentsPort | null = null;
+    private _copilotAgents: CopilotAgentPort | null = null;
+    private _copilotAgentKind: BuiltinAgentKind | null = DEFAULT_COPILOT_AGENT;
+    private _copilotLoaded = true;
+    private _copilotSaving = false;
+    private _copilotLoadGeneration = 0;
     /** 注册表单开合（默认收起，点「+ 添加」展开）。 */
     private _customFormOpen = false;
     /** 表单收集值（逐 key 存：广播重画扫描步时从它回填，输入不丢）。 */
@@ -635,6 +657,14 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       if (this.isConnected) this.renderStep();
     }
 
+    get copilotAgents(): CopilotAgentPort | null { return this._copilotAgents; }
+    set copilotAgents(value: CopilotAgentPort | null) {
+      if (this._copilotAgents === value) return;
+      this._copilotAgents = value;
+      this._copilotLoaded = !value;
+      if (value && this.isConnected) this.loadCopilotAgent();
+    }
+
     get step(): OnboardingStep { return this._step; }
     get identities(): readonly OnboardingIdentity[] { return this._identities; }
     get selectedKinds(): readonly string[] { return [...this._selectedKinds]; }
@@ -646,6 +676,7 @@ export function defineOnboardingScreen(): typeof HTMLElement {
     }
     get scanRows(): readonly OnboardingScanRow[] { return resolveScanRows(this._state); }
     get previewKind(): string | null { return this._activeAgentKey; }
+    get copilotAgentKind(): BuiltinAgentKind | null { return this._copilotAgentKind; }
 
     appearanceOf(kind: string): CharacterAppearance | null {
       return this._appearanceDrafts.get(kind) ?? null;
@@ -661,6 +692,7 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       // 清签名强制首绘：挂载前 adapter setter 那次 refresh 已记过键，而那时还没有内容可画
       this._lastScanSignature = null;
       this.bindAdapter();
+      this.loadCopilotAgent();
       this.awaitAppearanceReady();
       this.refresh();
     }
@@ -676,6 +708,11 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       // 但只做**轻量**刷新，不重画整屏（后面几步正在填表，重画会打断输入）。
       this.refreshOwnershipBar();
       // 只有扫描步会因为 core 广播而重画；后面几步正在填表，重画会打断输入（焦点丢失）。
+      // 副驾步没有文本输入，检测晚到时需要即时刷新可选状态与原因。
+      if (this._step === 'copilot') {
+        this.renderStep();
+        return;
+      }
       if (this._step !== 'scan') return;
       const signature = this.scanSignature();
       if (signature === this._lastScanSignature) return;
@@ -732,8 +769,11 @@ export function defineOnboardingScreen(): typeof HTMLElement {
           break;
         case 'persona':
           if (!this.validatePersonaStep()) return;
-          this._step = 'confirm';
+          this._step = 'copilot';
           break;
+        case 'copilot':
+          this.saveCopilotAndContinue();
+          return;
         case 'confirm':
           this.submit();
           return;
@@ -1185,6 +1225,76 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       return ok;
     }
 
+    // —— 默认副驾（持久化在 service dataDir，不进 localStorage）——
+    private copilotOptions(): readonly CopilotAgentOption[] {
+      return resolveCopilotAgentOptions(this._state);
+    }
+
+    private loadCopilotAgent(): void {
+      const port = this._copilotAgents;
+      if (!port || !this.isConnected) return;
+      const generation = ++this._copilotLoadGeneration;
+      this._copilotLoaded = false;
+      void port.get()
+        .then((saved) => {
+          if (generation !== this._copilotLoadGeneration) return;
+          this._copilotAgentKind = saved.agentKind;
+          this._copilotLoaded = true;
+          this.setError('copilot-load', null);
+        })
+        .catch((error: unknown) => {
+          if (generation !== this._copilotLoadGeneration) return;
+          this._copilotLoaded = true;
+          this.setError('copilot-load', `读取已保存副驾失败，暂按 Kimi 显示：${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          if (generation === this._copilotLoadGeneration && this.isConnected && this._step === 'copilot') {
+            this.renderStep();
+          }
+        });
+    }
+
+    private copilotKindToSave(): BuiltinAgentKind | null {
+      const options = this.copilotOptions();
+      const selected = options.find((option) => option.kind === this._copilotAgentKind);
+      if (selected?.selectable && isBuiltinAgentKind(selected.kind)) return selected.kind;
+      // 没有可用 CLI 时不堵死既有建档流程：保留缺省 Kimi，且不把禁用 radio 假装成已选。
+      if (!options.some((option) => option.selectable)) return DEFAULT_COPILOT_AGENT;
+      return null;
+    }
+
+    private saveCopilotAndContinue(): void {
+      if (this._copilotSaving || !this._copilotLoaded) return;
+      const kind = this.copilotKindToSave();
+      if (!kind) {
+        this.setError('copilot-selection', '请选择一个已安装且可用的默认副驾');
+        this.refreshFooter();
+        return;
+      }
+      const port = this._copilotAgents;
+      if (!port) {
+        this._copilotAgentKind = kind;
+        this._step = 'confirm';
+        this.renderStep();
+        return;
+      }
+      this._copilotSaving = true;
+      this.setError('copilot-selection', null);
+      this.refreshFooter();
+      void port.set(kind)
+        .then((saved) => {
+          this._copilotAgentKind = saved.agentKind;
+          this._step = 'confirm';
+        })
+        .catch((error: unknown) => {
+          this.setError('copilot-selection', `副驾选择保存失败：${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          this._copilotSaving = false;
+          if (this.isConnected) this.renderStep();
+        });
+    }
+
     // —— 错误提示 ——
     /**
      * 写一条错误提示并同步到 DOM。
@@ -1329,6 +1439,16 @@ export function defineOnboardingScreen(): typeof HTMLElement {
         this.refreshScanSummary();
         return;
       }
+      if (field === 'copilot-agent') {
+        const kind = target.value;
+        const option = this.copilotOptions().find((item) => item.kind === kind);
+        if (option?.selectable && isBuiltinAgentKind(kind)) {
+          this._copilotAgentKind = kind;
+          this.setError('copilot-selection', null);
+          this.refreshFooter();
+        }
+        return;
+      }
       // 形象选择器（@since v3.10）：体型 / 部位变体。
       if (field === 'body-type') {
         this.setBodyType(target.value);
@@ -1454,6 +1574,8 @@ export function defineOnboardingScreen(): typeof HTMLElement {
           return this.renderIdentity();
         case 'persona':
           return this.renderPersona();
+        case 'copilot':
+          return this.renderCopilot();
         case 'confirm':
           return this.renderConfirm();
         default:
@@ -2141,8 +2263,52 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       return PERSONA_PRESETS.find((candidate) => candidate.id === draft.presetId) ?? null;
     }
 
+    /** 默认副驾：Kimi 可用时优先默认；不可用项展示真实探测原因且禁止选择。 */
+    private renderCopilot(): string {
+      const options = this.copilotOptions();
+      const selected = options.find((option) => option.kind === this._copilotAgentKind);
+      if (!selected?.selectable) {
+        const fallback = options.find((option) => option.selectable);
+        if (fallback && isBuiltinAgentKind(fallback.kind)) this._copilotAgentKind = fallback.kind;
+      }
+      const rows = options.map((option) => {
+        const checked = option.selectable && option.kind === this._copilotAgentKind;
+        return `
+          <label class="row copilot-choice" data-role="copilot-option" data-kind="${escapeHtml(option.kind)}"
+                 data-selectable="${option.selectable}">
+            <input type="radio" name="copilot-agent" value="${escapeHtml(option.kind)}"
+                   data-field="copilot-agent" ${checked ? 'checked' : ''} ${option.selectable ? '' : 'disabled'}>
+            <span class="copilot-choice-text">
+              <span class="row-name">${escapeHtml(option.label)}</span>
+              <span class="meta">${option.selectable ? '已安装，可作为默认副驾' : escapeHtml(option.reason ?? '不可用')}</span>
+              ${option.reason ? `<span class="copilot-reason" data-role="copilot-unavailable-reason">${escapeHtml(option.reason)}</span>` : ''}
+            </span>
+          </label>
+        `;
+      }).join('');
+      const empty = options.length === 0
+        ? '<div class="empty" data-role="copilot-empty">尚未收到 Agent 探测结果；可先保留缺省 Kimi，之后到设置修改</div>'
+        : rows;
+      const noAvailable = options.length > 0 && !options.some((option) => option.selectable)
+        ? '<div class="hint" data-role="copilot-no-available">当前没有可用副驾；先保留缺省 Kimi，安装后可到设置修改</div>'
+        : '';
+      return `
+        <div class="group" data-group="copilot">
+          <div class="group-name">默认副驾</div>
+          <div class="summary">副驾是全局常驻助手：查看 Atlas 项目与任务现状，并通过授权的全局 MCP 工具协助派单和跟进。这里只选执行副驾的本机 CLI，不影响各角色自己的 Agent。</div>
+          <div class="summary">缺省优先选择 Kimi；以后可在「设置 → 副驾 Agent」修改，新选择从下一条副驾会话消息开始生效。</div>
+          ${this._copilotLoaded ? '' : '<div class="summary" data-role="copilot-loading">正在读取已保存的副驾…</div>'}
+          <div class="rows">${empty}</div>
+          ${noAvailable}
+          ${this._copilotAgents ? '' : '<div class="hint">当前未连接设置服务；此降级环境只演示选择，正式入口会写入 service 配置。</div>'}
+          <div class="error" data-error-key="copilot-load" ${this._errors.get('copilot-load') ? '' : 'hidden'}>${escapeHtml(this._errors.get('copilot-load') ?? '')}</div>
+          <div class="error" data-error-key="copilot-selection" ${this._errors.get('copilot-selection') ? '' : 'hidden'}>${escapeHtml(this._errors.get('copilot-selection') ?? '')}</div>
+        </div>
+      `;
+    }
+
     /**
-     * ④ 确认（@since v3.14，task_044：只列勾选导入的 agent；每个 agent 一段可折叠人设预览，
+     * ⑤ 确认（@since v3.14，task_044：只列勾选导入的 agent；每个 agent 一段可折叠人设预览，
      * 摘要行 = 分节头列表，展开看全文）。
      */
     private renderConfirm(): string {
@@ -2150,6 +2316,7 @@ export function defineOnboardingScreen(): typeof HTMLElement {
         return `
           <div class="group" data-group="confirm">
             <div class="group-name">确认建档</div>
+            <div class="summary" data-role="confirm-copilot">默认副驾：${escapeHtml(agentKindLabel(this._copilotAgentKind ?? DEFAULT_COPILOT_AGENT))}</div>
             <div class="empty" data-role="confirm-empty">没有勾选导入的角色：直接完成即可结束向导</div>
           </div>
         `;
@@ -2180,6 +2347,7 @@ export function defineOnboardingScreen(): typeof HTMLElement {
       return `
         <div class="group" data-group="confirm">
           <div class="group-name">确认建档</div>
+          <div class="summary" data-role="confirm-copilot">默认副驾：${escapeHtml(agentKindLabel(this._copilotAgentKind ?? DEFAULT_COPILOT_AGENT))}</div>
           <ul class="rows">${rows}</ul>
           ${personaBlocks}
         </div>
@@ -2243,6 +2411,11 @@ export function defineOnboardingScreen(): typeof HTMLElement {
      *   扫描步不挡（它自己呈现扫描中 / 0 结果空态）。
      */
     private stepBlockReason(): string | null {
+      if (this._step === 'copilot') {
+        if (!this._copilotLoaded) return '正在读取已保存的副驾';
+        if (this._copilotSaving) return '正在保存默认副驾…';
+        return this.copilotKindToSave() ? null : '请选择一个已安装且可用的默认副驾';
+      }
       if (this._step === 'persona') return this.personaBlockReason();
       if (this._step !== 'identity' && this._step !== 'confirm') return null;
       if (this._identities.length === 0) return null;
@@ -2339,6 +2512,7 @@ export interface OnboardingScreenOptions {
    * 缺省 = 扫描步不显示「+ 添加自定义 agent」入口（向导照常能走完）。
    */
   readonly customAgents?: CustomAgentsPort;
+  readonly copilotAgents?: CopilotAgentPort;
 }
 
 /**
@@ -2356,6 +2530,7 @@ export function mountOnboardingScreen(
   element.adapter = deps;
   if (options.appearance) element.appearancePort = options.appearance;
   if (options.customAgents) element.customAgents = options.customAgents;
+  if (options.copilotAgents) element.copilotAgents = options.copilotAgents;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订 + 销毁预览实例，订阅与 Phaser 随之释放。
   return () => { element.remove(); };

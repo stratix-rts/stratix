@@ -9,6 +9,9 @@
  *   ⑤ 两客户端并存各自收广播（且 ack 只回发起方）；
  *   ⑥ 世界事件转发：event.forward → core 裁决 → 落 store → 快照回推（task_156）；
  *   ⑦ 下行事件：core 裁决产物 → unit.position → 广播 event.push 给全体客户端（task_216）；
+ *   ⑧ camera.exit-overview 下行，载荷只有 type（task_224 / S2a）；
+ *   ⑨ 下行白名单补入 core 转发的四条视图指令（unit.focus / focus.unit / camera.center / camera.shake）：
+ *      各下行一次、载荷原样、广播给全体已注册客户端；形状不对的不推（task_1796739545866_18 / mission_34 S3）；
  *   ＋ 协议错误（坏帧 / 版本不兼容 / 未注册就发命令 / 方向反了）与心跳踢死链。
  *
  * 传输层用**注入式内存 duplex socket**（不起真端口、不连真 TCP）——
@@ -425,11 +428,13 @@ describe('world-sync 端点（task_082）', () => {
 
     const pushes = client.messagesOfType<EventPushMessage>('event.push');
     expect(pushes).toHaveLength(1);
-    expect(pushes[0].event.type).toBe('unit.position');
-    expect(pushes[0].event.unitId).toBe('u-alpha');
+    const event = pushes[0].event;
+    expect(event.type).toBe('unit.position');
+    if (event.type !== 'unit.position') throw new Error('预期 unit.position');
+    expect(event.unitId).toBe('u-alpha');
     // 落位是**编队终值**（core 算的），不是客户端随手写的坐标
-    expect(pushes[0].event.x).toBe(300);
-    expect(pushes[0].event.y).toBe(400);
+    expect(event.x).toBe(300);
+    expect(event.y).toBe(400);
   });
 
   it('⑦′ 下行白名单外的事件不推（纯视图事件 / 上行语义事件都不推）', async () => {
@@ -459,7 +464,80 @@ describe('world-sync 端点（task_082）', () => {
     await flush();
     const pushes = client.messagesOfType<EventPushMessage>('event.push');
     expect(pushes).toHaveLength(1);
-    expect(pushes[0].event.x).toBe(30);
+    const event = pushes[0].event;
+    if (event.type !== 'unit.position') throw new Error('预期 unit.position');
+    expect(event.x).toBe(30);
+  });
+
+  it('⑦ camera.overview 下行到已注册客户端', async () => {
+    const { endpoint } = makeEndpoint();
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    emitWorldEvent({ type: 'camera.overview' });
+    await flush();
+
+    expect(client.messagesOfType<EventPushMessage>('event.push')).toEqual([
+      { type: 'event.push', event: { type: 'camera.overview' } },
+    ]);
+  });
+
+  it('⑧ camera.exit-overview 下行到已注册客户端，载荷只有 type（@since task_224 / S2a）', async () => {
+    const { endpoint } = makeEndpoint();
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    emitWorldEvent({ type: 'camera.exit-overview' });
+    await flush();
+
+    const pushes = client.messagesOfType<EventPushMessage>('event.push');
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].event).toEqual({ type: 'camera.exit-overview' });
+    expect(Object.keys(pushes[0].event)).toEqual(['type']);
+  });
+
+  it('⑨ ★ @since task_1796739545866_18 / mission_34 S3：core 转发的四条视图指令各下行一次，载荷原样，且广播给全体已注册客户端', async () => {
+    const { endpoint } = makeEndpoint();
+    const pairA = createDuplexPair();
+    const pairB = createDuplexPair();
+    endpoint.accept(pairA.server);
+    endpoint.accept(pairB.server);
+    pairA.client.send(hello('electron-a'));
+    pairB.client.send(hello('electron-b'));
+
+    // service 侧 core 总线（runtime.handleCommand 转发出来的就是这四条同名 WorldEvent）。
+    emitWorldEvent({ type: 'unit.focus', unitId: 'unit_c1' });
+    emitWorldEvent({ type: 'focus.unit', unitId: 'unit_c1' });
+    emitWorldEvent({ type: 'camera.center', x: 300, y: 400 });
+    emitWorldEvent({ type: 'camera.shake', durationMs: 120, intensity: 0.004 });
+    await flush();
+
+    const expected: EventPushMessage[] = [
+      { type: 'event.push', event: { type: 'unit.focus', unitId: 'unit_c1' } },
+      { type: 'event.push', event: { type: 'focus.unit', unitId: 'unit_c1' } },
+      { type: 'event.push', event: { type: 'camera.center', x: 300, y: 400 } },
+      { type: 'event.push', event: { type: 'camera.shake', durationMs: 120, intensity: 0.004 } },
+    ];
+    expect(pairA.client.messagesOfType<EventPushMessage>('event.push')).toEqual(expected);
+    // 多客户端口径（本期接受，同 camera.overview）：不分发起方，全体已注册客户端都收。
+    expect(pairB.client.messagesOfType<EventPushMessage>('event.push')).toEqual(expected);
+  });
+
+  it('⑨′ 四条里形状不对的不推（协议层 createEventPushMessage 返回 null ⇒ 端点不广播）', async () => {
+    const { endpoint } = makeEndpoint();
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    emitWorldEvent({ type: 'unit.focus', unitId: '' });
+    emitWorldEvent({ type: 'focus.unit', unitId: '' });
+    emitWorldEvent({ type: 'camera.center', x: NaN, y: 0 });
+    emitWorldEvent({ type: 'camera.shake', durationMs: NaN, intensity: 0.004 });
+    await flush();
+
+    expect(client.messagesOfType<EventPushMessage>('event.push')).toHaveLength(0);
   });
 
   it('⑦‴ 客户端发 event.push → 拒（方向反了：它是 service → 客户端方向）', () => {

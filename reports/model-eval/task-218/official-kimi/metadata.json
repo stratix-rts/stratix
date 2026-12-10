@@ -1,0 +1,21 @@
+{
+  "group": "official-kimi",
+  "harness": "Kimi Code official CLI (kimi 2.9.0)",
+  "model_requested": "kimi-code/k3.1-pro",
+  "model_observed": "kimi-code/k3.1-pro",
+  "transport": "local CLI subprocess (kimi -m kimi-code/k3.1-pro --output-format stream-json -p <prompt>), stdout=raw-output.txt, stderr=stderr.txt; provider 'managed:kimi-code' source=oauth (existing CLI OAuth session, no credentials read)",
+  "status": "succeeded",
+  "started_at": "2026-12-05T23:33:34+08:00",
+  "completed_at": "2026-12-05T23:33:58+08:00",
+  "wallclock_ms": 24742,
+  "exit_code": 0,
+  "http_status": null,
+  "usage": {
+    "output_tokens": 1313,
+    "input_tokens": null,
+    "source": "kimi-code session log line 'llm response' (outputTokens=1313, ttftMs=2962, streamDurationMs=20504); input token count not exposed by the CLI stream-json output"
+  },
+  "cost": null,
+  "error": null,
+  "command_semantics": "Ran once, from scratch cwd /tmp/task218-official-kimi (so no stray files land in the repo): `kimi -m kimi-code/k3.1-pro --output-format stream-json -p \"<prompt>\"` where <prompt> is the byte-for-byte task question passed via a shell variable read from prompt.txt. The prompt file contains only the question text; no scoring hints, no extra framing, no follow-ups. stdout was redirected to raw-output.txt verbatim and stderr to stderr.txt verbatim (stderr was empty, 0 bytes). The stream-json stream contains 3 lines: (1) role=meta type=system.version version=2.9.0, (2) role=assistant with the full final answer in .content, (3) role=meta type=session.resume_hint. answer.md was produced by mechanically concatenating the .content field of every role=assistant record in raw-output.txt, with no edits, reordering, trimming or rewriting by the outer model. Timings were taken with shell `date` (start/end ISO-8601 and epoch-ms) around the single subprocess call; wallclock_ms is their difference. http_status is null because this group does not talk HTTP directly - the CLI owns the transport. cost is null because the CLI does not report a cost and nothing was estimated."
+}

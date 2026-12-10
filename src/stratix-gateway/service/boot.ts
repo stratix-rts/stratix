@@ -24,44 +24,169 @@
  * @since v3.43（task_080 / service-split A4）。
  */
 
+import path from 'path';
+
+import {
+  createAtlasAgentMoveService,
+  type AtlasAgentMoveService,
+} from '../../app/services/atlas-agent-move-service';
+import {
+  createAtlasCollaborationService,
+  type AtlasCollaborationService,
+} from '../../app/services/atlas-collaboration-service';
+import {
+  createMemoryAtlasCopilotAudit,
+  type AtlasCopilotAuditStore,
+} from '../../app/services/atlas-copilot-audit';
+import {
+  createAtlasCopilotService,
+  type AtlasCopilotService,
+} from '../../app/services/atlas-copilot-service';
+import {
+  createAtlasCopilotSessionService,
+  ATLAS_COPILOT_KIMI_ENV,
+  type AtlasCopilotSessionService,
+  type AtlasCopilotSessionTurn,
+} from '../../app/services/atlas-copilot-session';
+import {
+  createAtlasJointDebugService,
+  type AtlasJointDebugService,
+} from '../../app/services/atlas-joint-debug-service';
+import { createNodeAtlasJointDebugVerifier } from '../../app/services/atlas-joint-debug-verifier-node';
+import {
+  createAtlasProjectionService,
+  type AtlasProjectionService,
+} from '../../app/services/atlas-projection-service';
+import {
+  BACKEND_PREFERENCES_FILENAME,
+  type BackendPreferencesStore,
+} from '../../app/services/backend-preferences';
+import type { ChatTransportPort } from '../../app/services/chat-service';
+import { createTransportFor } from '../../app/services/cli-transport';
+import { createNodeCopilotCredentialStore } from '../../app/services/copilot-credential-store';
+import {
+  createCopilotModelService,
+  type CopilotModelService,
+} from '../../app/services/copilot-model-service';
+import {
+  buildEvalOptimizeDriverConfirmationPrompt,
+  buildEvalOptimizeDriverDecisionRepairPrompt,
+  createTaskEvalOptimizeAgent,
+  parseEvalOptimizeDriverDecisionOutput,
+} from '../../app/services/eval-optimize-agent';
+import {
+  createNodeEvalOptimizeDiffReader,
+  createNodeEvalOptimizeVerifier,
+} from '../../app/services/eval-optimize-evidence-node';
+import {
+  createEvalOptimizeLoopService,
+  createMemoryEvalOptimizeLoopStore,
+  EvalOptimizeRepairableOutputError,
+  type EvalOptimizeDriverConfirmInput,
+  type EvalOptimizeLoopService,
+  type EvalOptimizeReconcileEntry,
+} from '../../app/services/eval-optimize-loop';
+import type { GoalPumpHooks } from '../../app/services/goal-service';
+import type { IntegrationPipeline } from '../../app/services/integration-pipeline';
+import { createNodeIntegrationPipeline } from '../../app/services/integration-pipeline-node';
+import { createSqliteAgentAssignmentStore } from '../../app/services/persistence/agent-assignment-dao';
+import {
+  ATLAS_COPILOT_AGENT_FILENAME,
+  createNodeAtlasCopilotAgentStore,
+  type AtlasCopilotAgentStore,
+} from '../../app/services/persistence/atlas-copilot-agent-node';
+import { createNodeAtlasCopilotAudit } from '../../app/services/persistence/atlas-copilot-audit-node';
+import { prepareNodeAtlasCopilotWorkspace } from '../../app/services/persistence/atlas-copilot-session-node';
+import { createNodeAtlasJointDebugStore } from '../../app/services/persistence/atlas-joint-debug-store-node';
+import {
+  readNodeAtlasProjectContract,
+  verifyAtlasProjectContract,
+} from '../../app/services/persistence/atlas-project-contract-node';
+import { createSqliteAtlasProjectionSource } from '../../app/services/persistence/atlas-projection-source-node';
+import { readAtlasProjectDescription } from '../../app/services/persistence/atlas-workspace-node';
+import { createSqliteAtlasCrossProjectMessageStore } from '../../app/services/persistence/atlas-xproject-message-dao';
+import { createNodeBackendPreferencesStore } from '../../app/services/persistence/backend-preferences-node';
+import { recordToCharacterView } from '../../app/services/persistence/character-record';
 import {
   createInstanceRegistryWithDefaultSandbox,
   publishProjectInstances,
 } from '../../app/services/persistence/default-sandbox';
 import { nodeProcessCwd, nodeProcessGitBranch } from '../../app/services/persistence/default-sandbox-node';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import { createNodeEvalOptimizeLoopStore } from '../../app/services/persistence/eval-optimize-loop-store-node';
+import {
+  loadCharacters,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
 import {
   createInstanceLoader,
+  createStoreCharactersProvider,
   createStoreMissionsProvider,
   type InstanceRegistry,
 } from '../../app/services/persistence/instance-loader';
 import {
   createSqliteInstanceDataSource,
   nodePathExists,
+  reconcileOrphanedTasks,
+  reconcileOrphanQueuedTasks,
+  type OrphanQueuedReconcileResult,
+  type OrphanTaskReconcileResult,
 } from '../../app/services/persistence/instance-loader-node';
 import { createProjectArchive } from '../../app/services/persistence/project-archive';
 import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../../app/services/persistence/project-archive-node';
+import { createNodeTaskDriverStateStore } from '../../app/services/persistence/task-driver-node';
+import {
+  loadTaskById,
+  type PersistedTaskRecord,
+} from '../../app/services/persistence/task-record-dao';
+import { createProjectContextProvider } from '../../app/services/project-context';
+import { createProjectContextLoader } from '../../app/services/project-context-loader';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createStratixContextProvider } from '../../app/services/stratix-context';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
+import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskTransportFactory } from '../../app/services/task-service';
+import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
+import { onWorldEvent } from '../../core/bus';
+import type { CommandRejectionPort } from '../../core/command-rejection';
+import type { MissionCompletionGuard } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
+import { DEFAULT_TASK_DRIVER } from '../../core/task';
+import {
+  DEFAULT_INSTANCE_ID,
+  type CharacterView,
+  type ProjectInstanceId,
+  type WorldState,
+} from '../../core/types';
+import { ATLAS_COPILOT_MCP_TOOL_NAMES } from '../mcp/copilot';
 
 import { startAgentDetection, type ServiceAgentDetection } from './agent-detection';
 import type { ServiceStorage } from './storage';
 import { createStratixService, type StratixService } from './stratix-service';
+import { createNodeCliTransportFactory } from './task-execution';
 import {
   createWorldPersister,
   readWorldSnapshotFile,
   type WorldPersister,
 } from './world-persist';
-import { restoreWorldFromDatabase, type WorldRestoreResult } from './world-restore';
+import { restoreWorldFromDatabase, writeBackRestoredCharacters, type WorldRestoreResult } from './world-restore';
 import { restoreWorldFromSnapshot, type WorldSnapshotRestoreResult } from './world-snapshot';
+
+/** 把任意异常压成一行人读的话（启动路径的日志口径：不泄栈、不吞事实）。 */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** 启动接线的参数（全部可缺席；缺席即降级，不报错）。 */
 export interface ServiceBootOptions {
   /** 存储件（A3）—— 给出即：任务全文 / 经验事件由 service 侧独占写。 */
   readonly storage?: ServiceStorage;
+  /** 数据目录（与 SQLite / world snapshot 同源）；失败任务现场落在其 task-artifacts 下。 */
+  readonly dataDir?: string;
   /** 库句柄（恢复世界态用）。缺省 = 不恢复（空世界起步）。 */
   readonly db?: SqliteDatabaseLike;
   /**
@@ -85,8 +210,32 @@ export interface ServiceBootOptions {
    *   （生产路径与测试路径必须一眼分得开）；谁造 service 谁决定用哪个执行器。
    */
   readonly createTransport?: TaskTransportFactory;
+  /**
+   * 任务作用域凭据口（SAC A3 × A1 接线）：给出即交给执行环 —— 拉取式认领成功后经它签发作用域令牌
+   * （`stratix_task_claim` 回执的 `scope_token`）。组合根给的是 MCP 中央 scope guard 校验用的同一个实例。
+   * 缺省 = 执行环不签发（回执的 `scope_token` 为 null；单测 / 嵌入式用法走这条）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * goal 爬山循环的泵钩子（SAC E15）：给出即交给执行环 —— 门禁管线出结果 / 裁决落定 /
+   * 无裁决收场时推进一轮。组合根给的是 goalService 的 `pumpHooks`（同一个实例）。
+   * 缺省 = 泵不推进（行为与 E15 之前逐字一致；单测 / 嵌入式用法走这条）。
+   */
+  readonly goalRounds?: GoalPumpHooks;
+  /** 副驾 transport 注入口；生产缺省为带 agent-file + stream-json 的真实 Kimi。 */
+  readonly copilotTransport?: ChatTransportPort;
+  /** 专用、已按白名单裁剪的 MCP endpoint；缺省不装常驻会话（嵌入式旧行为）。 */
+  readonly copilotMcpEndpoint?: string;
+  /** 显式 false 可关掉主通路，规则路由仍可用。 */
+  readonly copilotEnabled?: boolean;
   /** 日志口（缺省 = console.log）。 */
   readonly logger?: (line: string) => void;
+  /** 界面命令被 core 拒绝时的上报口（mission_1796653799589_22 K3）；缺省 = 不上报。 */
+  readonly onCommandRejected?: CommandRejectionPort;
+  /** 需求门账本（mission_1796617749310_16 R2）：任务收尾解析裁定用；缺省 = 不接（completed 照旧直接关单）。 */
+  readonly requirementGates?: RequirementGateLedger;
+  /** 关单守门端口（mission_1796617749310_16 R2）：注进 mission 管理器；缺省 = 不设守门。 */
+  readonly missionCompletionGuard?: MissionCompletionGuard;
   /**
    * 实例注册表（@since v3.3，task_205 / M2-08）。
    *
@@ -110,8 +259,144 @@ export interface BootedStratixService {
   readonly persister: WorldPersister | null;
   /** agent 探测句柄（未起探测时为 null）。 */
   readonly detection: ServiceAgentDetection | null;
+  /** Atlas 只读聚合口；无数据库时为 null。调用它不会切换或重载活跃实例。 */
+  readonly atlas: AtlasProjectionService | null;
+  /** Agent 当前归属移动；无数据库时为 null。 */
+  readonly agentMoves: AtlasAgentMoveService | null;
+  /** Atlas 系统级副驾；无持久化名册时不接，避免产生无法执行的任务。 */
+  readonly copilot: AtlasCopilotService | null;
+  /** task_175：只读契约与 xproject 信箱；无数据库时不提供消息通道。 */
+  readonly collaboration: AtlasCollaborationService | null;
+  /** task_176：三段式联调；必须同时具备数据库名册与编排状态落盘目录。 */
+  readonly jointDebug: AtlasJointDebugService | null;
+  /** 与联调共用的受控集成管线；供全局 MCP 工具复用。 */
+  readonly integrationPipeline: IntegrationPipeline | null;
+  /** 常驻副驾会话观察口；无专用工作区时为 null。 */
+  readonly copilotSession: AtlasCopilotSessionService | null;
+  /** 跨进程运行偏好的 dataDir 真相源。 */
+  readonly backendPreferences: BackendPreferencesStore | null;
+  /** 自定义模型配置、自检与 transport；无 dataDir 时为 null。 */
+  readonly copilotModel: CopilotModelService | null;
+  /** 默认副驾的 dataDir 持久化口；HTTP 设置与 CLI 装配共读这一份。 */
+  readonly copilotAgents: AtlasCopilotAgentStore | null;
+  /** task_186：评估-优化自循环；复用同一 CLI transport 与角色名册，审计落 dataDir。 */
+  readonly evalLoops: EvalOptimizeLoopService;
+  /**
+   * 按 id 查**在档**角色（@since mission_1796650494948_11 R2）：store 里没有就查 characters 表，
+   * 两处都没有返回 undefined。派单 cwd 与 MCP 角色守门（`host.findCharacterRecord`）共用这一把尺子 ——
+   * 守门据此把「在档但被换出活跃副本」与「不存在」分开报。只读，不改任何写路径。
+   */
+  readonly resolveCharacter: (characterId: string) => CharacterView | undefined;
+  /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
+  readonly drivers: TaskDriverService;
+  /**
+   * 开机孤儿任务对账的**完成句柄**（@since task_243 R4）。
+   *
+   * why 要交出这个 Promise：开机对账是**异步**的（现场保存是 IO），收尾包含
+   *   「现场保存 → 最终 upsert → 日志」三段。此前 boot 里只有一句游离的 `void reconcileOrphanedTasks(...)`
+   *   ⇒ 调用方无从知道它什么时候收完 ⇒ 收尾可能落在「库已关 / 测试已结束」之后
+   *   （真实现象：Jest 摘要已打印，异步 rescue 还在 console.log ⇒ `Cannot log after tests are done` ⇒ exit 1）。
+   *   现在 boot 保存并返回**实际那个 Promise**（含 then/catch 的日志收尾）⇒ 收尾**可观察、可等待**。
+   *
+   * 语义：
+   *   - 无数据库（没给 db）⇒ **null**（压根没对账这一件事 —— 不用「0 对账」冒充做过）；
+   *   - 有数据库 ⇒ resolve 时**全部收尾已完成**（终态先落 + 现场保存 + 日志都结束）；
+   *   - 对账本身失败 ⇒ 记日志后 resolve 成「0 对账」（不挡 boot，与快照恢复降级同口径）。
+   */
+  readonly orphanReconcile: Promise<OrphanTaskReconcileResult> | null;
+  /**
+   * 开机孤儿**排队**任务对账的结果（task_255）。
+   *
+   * why 交出它：开机对账是**同步**的（未派发的任务没有现场要存），收尾即返回值本身；
+   *   交出它 ⇒ 调用方能证明「启动时真的对账了、作废了几条、哪几条」，
+   *   而不只是看到一个方法存在。
+   * 语义：无数据库 ⇒ 「0 对账」（没对账这件事，不冒充做过）；对账失败 ⇒ 记日志后 0 对账。
+   */
+  readonly orphanQueuedReconcile: OrphanQueuedReconcileResult;
+  /**
+   * 自循环启动对账的结果（task_250）。
+   *
+   * why 要交出这个列表：开机对账是**同步**的（只读盘 + 写一条审计），收尾即返回值本身；
+   *   交出它 ⇒ 调用方能证明「启动时真的对账了、对了哪几条」，而不是只看到一个方法存在。
+   */
+  readonly evalLoopReconcile: readonly EvalOptimizeReconcileEntry[];
   /** 收干净：停探测 → 退 service（执行环 / 养成回路 / runtime 依次退订）。幂等。 */
   stop(): void;
+}
+
+/** 在办任务的状态词（副本切换日志的计数口径：排队 / 执行中 / 等批准）。 */
+const IN_FLIGHT_TASK_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'awaiting_approval']);
+
+/** 一份世界态里要进日志的两个计数（只记条数，不记角色名与任何正文）。 */
+interface InstanceSwitchCounts {
+  readonly characters: number;
+  readonly inFlightTasks: number;
+}
+
+/** 副本 id 的日志写法：null = 大厅。 */
+function instanceLabel(instanceId: string | null): string {
+  return instanceId ?? '大厅';
+}
+
+function instanceSwitchCounts(state: WorldState): InstanceSwitchCounts {
+  return {
+    characters: state.characters.length,
+    inFlightTasks: (state.tasks ?? []).filter((task) => IN_FLIGHT_TASK_STATUSES.has(task.status)).length,
+  };
+}
+
+/**
+ * 整份替换的那一帧（`store.replaceEntities`：五类实体同时换成新数组）—— 认得出它，
+ * 才知道哪一帧不是「替换前」。
+ */
+function replacedAllEntities(before: WorldState, after: WorldState): boolean {
+  return (
+    before.missions !== after.missions &&
+    before.characters !== after.characters &&
+    before.units !== after.units &&
+    before.tasks !== after.tasks
+  );
+}
+
+/** 副本切换日志那一行（@since mission_1796650494948_11 R2）：只含副本 id 与条数，不含正文。 */
+export function formatInstanceSwitchLine(
+  from: string | null,
+  to: string | null,
+  before: InstanceSwitchCounts,
+  after: InstanceSwitchCounts
+): string {
+  return (
+    `[service] 副本切换：${instanceLabel(from)} → ${instanceLabel(to)}；` +
+    `角色 ${before.characters} → ${after.characters}，在办任务 ${before.inFlightTasks} → ${after.inFlightTasks}`
+  );
+}
+
+/**
+ * 副本切换日志（@since mission_1796650494948_11 R2）：`activeInstanceId` 每变一次经 logger 打一行，
+ * 事后不必再靠 HTTP 读请求的形状去猜「有人进了副本」。返回退订函数（随 stop() 解除）。
+ *
+ * why 订阅句柄要交出去：监听器挂在 store 上，不退订就是泄漏（与 world-persist 同一纪律）。
+ * why 「替换前」的计数不取上一帧：进出副本是**两帧**—— 先整份替换实体（副本 id 还是旧的），
+ *   再写 activeInstanceId；上一帧已经是替换之后的样子。故基线在整份替换那一帧不动，
+ *   停在替换之前；没有替换、只改副本 id 的切换，基线就是上一帧。
+ */
+export function startInstanceSwitchLog(
+  store: CoreStore,
+  logger: (line: string) => void
+): () => void {
+  let last = store.getState().activeInstanceId ?? null;
+  // 「替换前」的基线：最近一份**不是整份替换**的世界态。
+  let baseline = store.getState();
+  return store.subscribe((state) => {
+    const next = state.activeInstanceId ?? null;
+    if (next === last) {
+      if (!replacedAllEntities(baseline, state)) baseline = state;
+      return;
+    }
+    logger(formatInstanceSwitchLine(last, next, instanceSwitchCounts(baseline), instanceSwitchCounts(state)));
+    last = next;
+    baseline = state;
+  });
 }
 
 /**
@@ -143,6 +428,62 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   //   两个端口共用**同一份**解析口（物化要它找 `.stratix/roster`，归档要它找 `.stratix/history`）
   //   —— 一份解析口 ⇒ 两处不会各自解释出不同的根。
   const resolveInstanceRoot = createInstanceRootResolver(instanceRegistry);
+  // cwd 与 <stratix-project> 必须看同一个角色当前归属；Atlas 移动后不能再只读活跃实例。
+  const resolveCharacter = (characterId: string) => {
+    const inMemory = store.getState().characters.find((character) => character.id === characterId);
+    if (inMemory || !options.db) return inMemory;
+    const persisted = loadCharacters(options.db).find((character) => character.id === characterId);
+    return persisted ? recordToCharacterView(persisted) ?? undefined : undefined;
+  };
+  const resolveDispatchInstanceId = (characterId?: string) => {
+    const state = store.getState();
+    const character = characterId ? resolveCharacter(characterId) : undefined;
+    if (!character) return state.activeInstanceId;
+    // null 是显式「待分配」，不能用 ?? 回落到旧活跃项目；只有老档案的 undefined 才走旧口径。
+    return character.instanceId === undefined ? state.activeInstanceId : character.instanceId;
+  };
+  const resolveDispatchRoot = (characterId?: string): string => {
+    const instanceId = resolveDispatchInstanceId(characterId);
+    return (instanceId ? resolveInstanceRoot(instanceId) : undefined) ?? nodeProcessCwd();
+  };
+  const provideProjectContext = createProjectContextProvider({
+    load: createProjectContextLoader({
+      root: resolveDispatchRoot,
+      branch: (characterId) => {
+        const instanceId = resolveDispatchInstanceId(characterId);
+        return instanceId ? instanceRegistry.get(instanceId)?.vcs?.branch ?? null : null;
+      },
+      logger,
+    }),
+  });
+  // 活跃失败与启动孤儿对账共用同一套现场保存实现 / 数据目录；构造本身零 IO。
+  const rescueTaskArtifacts = createNodeTaskArtifactRescue({
+    dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
+    logger,
+  });
+  /**
+   * 孤儿任务的执行现场目录（cwd）—— **一个口径，两处用**（开机对账 / 进副本读口）。
+   *
+   * why 优先用工作区登记处（task_163 的 worktree 目录）：隔离工作区任务真跑过的地方是
+   *   它自己的 worktree，主检出里**看不到**那些未提交改动 ⇒ 拿项目根当 cwd 会把
+   *   「项目根的改动」当成本任务的现场（张冠李戴），真任务的现场反而丢了。
+   *   登记处没有这条任务（普通任务 / 读不到）⇒ 回落该副本的项目根（既有口径）。
+   *   读不到就 undefined（不猜目录）。
+   */
+  const resolveOrphanTaskCwd = async (
+    task: PersistedTaskRecord
+  ): Promise<string | undefined> => {
+    if (options.dataDir) {
+      try {
+        const entries = await readTaskWorkspaceRegistry(options.dataDir);
+        const entry = entries.find((item) => item.taskId === task.id);
+        if (entry && entry.state !== 'recycled') return entry.directory;
+      } catch (error) {
+        logger(`[service] 任务工作区登记处读取失败（${task.id}）：${describe(error)}`);
+      }
+    }
+    return resolveInstanceRoot(task.instanceId ?? DEFAULT_INSTANCE_ID);
+  };
   // 装载端口要有库才装得动（读库在 app 侧）；无库 = 不接（`project.enter` 走「未落地」，
   //   如实说清没接上，不假装能进）。
   const instanceLoader = options.db
@@ -151,13 +492,35 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         registry: instanceRegistry,
         source: createSqliteInstanceDataSource(options.db, {
           missions: createStoreMissionsProvider(store),
+          // 角色同源（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
+          //   角色跨重启的唯一事实源是 world-snapshot.json（上面 ② 已水合进这份 store）。
+          //   `project.enter` 的读侧必须把这份运行真相读进来 —— 否则整份替换会把
+          //   MCP 看得见的角色 / 单位 / 任务擦掉（真实事故：registry 3 角色，UI 同副本 0）。
+          //   合并口径见 InstanceCharactersProvider：store 先占位、库行按 id 补缺、双侧按副本过滤。
+          characters: createStoreCharactersProvider(store),
           // 步 N6（@since v3.3，task_202 / M2-05）：物化点要知道「这个副本的项目根在哪」
           //   —— roster 契约在副本根的 `.stratix/roster`。
           resolveInstanceRoot,
+          rescueTaskArtifacts,
+          // 孤儿对账的现场 cwd（task_243）：与开机对账同一个口径（worktree 优先）。
+          resolveTaskCwd: resolveOrphanTaskCwd,
+          // 账本投影直同步（SAC FIX6 · L1-M1）：enter 侧孤儿对账的旁路写也要带投影 ——
+          //   存储件没起投影（或没注入）时不接，行为与修前一致。
+          ...(options.storage?.syncTaskProjection
+            ? { syncLedger: options.storage.syncTaskProjection }
+            : {}),
         }),
         pathExists: nodePathExists,
       })
     : undefined;
+  const atlas = options.db
+    ? createAtlasProjectionService({
+        store,
+        registry: instanceRegistry,
+        source: createSqliteAtlasProjectionSource(options.db),
+        pathExists: nodePathExists,
+      })
+    : null;
   // 归档端口：退出副本时把未终结 mission 追加进 `.stratix/history/*.jsonl`（append-only）。
   const projectArchive = createProjectArchive({
     missions: createStoreMissionsProvider(store),
@@ -166,18 +529,269 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   });
 
   // ===== ① 组合根（A1）+ 执行环接线（A2）+ 存储接线（A3）=====
+  const backendPreferences = options.dataDir
+    ? createNodeBackendPreferencesStore(path.join(options.dataDir, BACKEND_PREFERENCES_FILENAME))
+    : null;
+  const copilotModel = options.dataDir && backendPreferences && options.copilotMcpEndpoint
+    ? createCopilotModelService({
+        preferences: backendPreferences,
+        credentials: createNodeCopilotCredentialStore({ dataDir: options.dataDir }),
+        mcpEndpoint: options.copilotMcpEndpoint,
+      })
+    : null;
+  const drivers = createTaskDriverService({
+    ...(options.dataDir ? { store: createNodeTaskDriverStateStore(options.dataDir) } : {}),
+  });
   const service = createStratixService({
     store,
+    drivers,
+    ...(options.onCommandRejected ? { onCommandRejected: options.onCommandRejected } : {}),
+    ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
+    ...(options.missionCompletionGuard ? { missionCompletionGuard: options.missionCompletionGuard } : {}),
     ...(options.storage ? { storage: options.storage } : {}),
     // 执行环：给出即在本进程跑（直接 spawn CLI，不经渲染进程 / IPC）。
     // transport 工厂缺省 = cli-transport 的 node-process 工厂（真实 CLI）；
     // 给了 createTransport 就用它（e2e 剧本注入 fake adapter，见 ServiceBootOptions）。
-    taskExecution: options.createTransport ? { createTransport: options.createTransport } : {},
+    taskExecution: {
+      ...(options.createTransport ? { createTransport: options.createTransport } : {}),
+      ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+      // 作用域凭据口（SAC A3 × A1 接线）：认领成功处签发作用域令牌；与 MCP 守门同一个实例。
+      ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+      // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
+      ...(options.goalRounds ? { goalRounds: options.goalRounds } : {}),
+      rescueTaskArtifacts,
+      // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
+      cwdProvider: resolveDispatchRoot,
+      provideProjectContext,
+      // 全局上下文开关与 HUD 共读 dataDir；角色级开关仍由 provider 读 characters。
+      provideContext: createStratixContextProvider({
+        getState: () => store.getState(),
+        isEnabled: () => backendPreferences?.load().contextEnabled ?? true,
+      }),
+    },
     // 副本装载 / 归档端口（M1-07）：`project.enter` / `project.exit` 的 IO 出口。
     ...(instanceLoader ? { instanceLoader } : {}),
     projectArchive,
+    resolveCharacter,
     logger,
   });
+  const listCharacters = (instanceId: string): readonly CharacterView[] => {
+    const byId = new Map<string, CharacterView>();
+    if (options.db) {
+      for (const record of loadCharacters(options.db, { instanceId })) {
+        const character = recordToCharacterView(record);
+        if (character) byId.set(character.id, character);
+      }
+    }
+    for (const character of store.getState().characters) {
+      if (character.instanceId === instanceId) byId.set(character.id, character);
+    }
+    return [...byId.values()];
+  };
+  const collaboration = options.db
+    ? createAtlasCollaborationService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        listCharacters,
+        readContract: (sourceInstanceId, contractPath) => {
+          const source = instanceRegistry.get(sourceInstanceId);
+          if (!source) throw new Error('来源项目不在 Atlas 注册表中');
+          return readNodeAtlasProjectContract(source, contractPath);
+        },
+        verifyContract: verifyAtlasProjectContract,
+        mailbox: createSqliteAtlasCrossProjectMessageStore(options.db),
+      })
+    : null;
+  const integrationPipeline = options.db && options.dataDir
+    ? createNodeIntegrationPipeline({ logger })
+    : null;
+  const jointDebug = options.db && options.dataDir && collaboration && integrationPipeline
+    ? createAtlasJointDebugService({
+        registry: instanceRegistry,
+        tasks: service.task,
+        getTask: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)
+          ?? loadTaskById(options.db!, taskId),
+        listCharacters,
+        collaboration,
+        verifier: createNodeAtlasJointDebugVerifier(),
+        integrationPipeline,
+        store: createNodeAtlasJointDebugStore(path.join(options.dataDir, 'atlas-joint-debug')),
+      })
+    : null;
+  const evalAgent = createTaskEvalOptimizeAgent({
+    createTransport: options.createTransport ?? createNodeCliTransportFactory({ logger }),
+    resolveCharacter,
+  });
+  const copilotAgents = options.dataDir
+    ? createNodeAtlasCopilotAgentStore(path.join(options.dataDir, ATLAS_COPILOT_AGENT_FILENAME))
+    : null;
+  let copilotSession: AtlasCopilotSessionService | null = null;
+  if (options.db && options.dataDir && options.copilotMcpEndpoint && options.copilotEnabled !== false) {
+    const workspace = prepareNodeAtlasCopilotWorkspace({
+      dataDir: options.dataDir,
+      mcpEndpoint: options.copilotMcpEndpoint,
+      allowedTools: ATLAS_COPILOT_MCP_TOOL_NAMES,
+    });
+    copilotSession = createAtlasCopilotSessionService({
+      store,
+      sessionStore: workspace.sessionStore,
+      workspaceDir: workspace.workspaceDir,
+      mcpAuditedAtServer: true,
+      agentKind: () => copilotAgents?.load() ?? 'kimi',
+      modelSource: () => backendPreferences?.load().model.source ?? 'cli',
+      ...(copilotModel ? { customTransport: copilotModel } : {}),
+      transport: options.copilotTransport ?? ((agentKind) => createTransportFor(agentKind, agentKind === 'kimi' ? {
+        agentFile: workspace.agentFile,
+        streamJson: true,
+        env: ATLAS_COPILOT_KIMI_ENV,
+      } : {}, { logger })),
+      logger,
+    });
+  }
+  /**
+   * task_251：副驾确认这一轮的真实调用 —— 共享硬超时到点即中止。
+   *
+   * why：修复轮不得把共享 deadline 拖长（只拿扣减后的剩余时间）；
+   * 到点中止 ⇒ 通道返回 unavailable ⇒ 确认点保留，绝不伪造决策。
+   */
+  const sendCopilotWithinDeadline = async (
+    input: EvalOptimizeDriverConfirmInput,
+    requestId: string,
+    prompt: string,
+  ): Promise<AtlasCopilotSessionTurn> => {
+    const session = copilotSession;
+    if (!session) throw new Error('常驻副驾会话未就绪');
+    const remaining = input.remainingMs;
+    const base = input.signal;
+    if (remaining === undefined || remaining === null) {
+      return session.send({ requestId, prompt, signal: base, record: () => undefined });
+    }
+    // 剩余时间只减不增：剩余为 0 时立即中止（共享 deadline 已过 ⇒ 不再发起新调用）。
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, remaining));
+    const onAbort = (): void => controller.abort();
+    base?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await session.send({ requestId, prompt, signal: controller.signal, record: () => undefined });
+    } finally {
+      clearTimeout(timer);
+      base?.removeEventListener('abort', onAbort);
+    }
+  };
+  const evalLoops = createEvalOptimizeLoopService({
+    implementer: evalAgent,
+    reviewer: evalAgent,
+    verifier: createNodeEvalOptimizeVerifier(),
+    diffReader: createNodeEvalOptimizeDiffReader(),
+    getActiveDriver: (instanceId) => drivers.get(instanceId).driver,
+    driverConfirmer: {
+      async confirm(input) {
+        // 外部 agent 通过 evaluation/confirmation 自己提交；绝不用内置模型冒名决策。
+        if (input.driverId !== DEFAULT_TASK_DRIVER || !copilotSession) return null;
+        // task_251：修复轮只换 prompt（格式修复），不换 driver、不换确认点、不换常驻 session。
+        const prompt = input.repair
+          ? buildEvalOptimizeDriverDecisionRepairPrompt(input)
+          : buildEvalOptimizeDriverConfirmationPrompt(input);
+        // requestId 每次唯一：同一确认点的修复轮带 repair 序号，
+        // 于是「这是第几次修复」在常驻副驾会话历史（每条消息都带 requestId）里可审计。
+        const requestId = `eval_confirm_${input.loopId}_${input.state.confirmations?.length ?? 0}`
+          + (input.repair ? `_repair${input.repair.number}` : '');
+        const turn = await sendCopilotWithinDeadline(input, requestId, prompt);
+        if (turn.status !== 'completed') return null;
+        try {
+          return parseEvalOptimizeDriverDecisionOutput(turn.result.reply, input.driverId);
+        } catch (error) {
+          // task_251：只有「已收到回执但 JSON / schema / 身份校验没过」才允许有限修复；
+          // 传输类失败（unavailable / busy）不抛错，照旧返回 null 保留确认点。
+          const message = error instanceof Error ? error.message : String(error);
+          throw new EvalOptimizeRepairableOutputError(message, {
+            kind: 'driver_decision',
+            error: message,
+            output: turn.result.reply,
+            sessionId: turn.result.sessionId ?? null,
+            // 该通道没有真实 usage 字段 ⇒ 不记账、不折算 token/费用（绝不编造）。
+          });
+        }
+      },
+    },
+    store: options.dataDir
+      ? createNodeEvalOptimizeLoopStore(path.join(options.dataDir, 'eval-optimize-loops'))
+      : createMemoryEvalOptimizeLoopStore(),
+  });
+  // ===== ②-c 自循环启动对账（task_250）=====
+  // why 必须在**开机这一刻**做：loop 的 JSON 是持久的，但 controls（AbortController / driver 交接）
+  //   只在内存里 ⇒ 上一个进程死在实施/验证/复核/自动确认途中时，盘上留着 status=running，
+  //   新进程却没有任何执行环在跑 —— 结果信封会一直显示「正常在跑」（假事实）。
+  //   与普通任务的孤儿对账同口径：对账是**启动恢复**的义务，不是「读某副本」的副作用。
+  // 口径：落明确的中断待确认态（needs_driver + restart_interrupted，或无活跃副驾时 needs_human），
+  //   **绝不自动重放**实施/验证/复核/副驾确认 —— 首版只诚实对账，交由当前活跃 driver 决策。
+  // 失败只记日志不挡 boot（读档恢复不因对账卡死 —— 与快照恢复降级同口径）。
+  const evalLoopReconcile: readonly EvalOptimizeReconcileEntry[] = (() => {
+    try {
+      const entries = evalLoops.reconcileInterrupted();
+      for (const entry of entries) {
+        logger(
+          `[service] 自循环启动对账：${entry.loopId} 由 ${entry.from} 转 ${entry.to ?? '未完成'}`
+          + `（中断阶段=${entry.phase ?? '未知'}）；${entry.summary}`,
+        );
+      }
+      return entries;
+    } catch (error) {
+      logger(`[service] 自循环启动对账失败（不影响服务启动）：${describe(error)}`);
+      return [];
+    }
+  })();
+  const copilotAudit: AtlasCopilotAuditStore = options.dataDir
+    ? createNodeAtlasCopilotAudit(path.join(options.dataDir, 'atlas-copilot-audit.jsonl'))
+    : createMemoryAtlasCopilotAudit();
+  const copilot = options.db && atlas
+    ? createAtlasCopilotService({
+        store,
+        registry: instanceRegistry,
+        projection: atlas,
+        tasks: service.task,
+        authorizeDriver: drivers.authorize,
+        listCharacters,
+        collaboration: collaboration ?? undefined,
+        jointDebug: jointDebug ?? undefined,
+        ...(copilotSession ? { session: copilotSession } : {}),
+        projectDescription: (instanceId) => {
+          const instance = instanceRegistry.get(instanceId);
+          return instance ? readAtlasProjectDescription(instance) : '';
+        },
+        audit: copilotAudit,
+        auditTasks: false,
+        logger,
+      })
+    : null;
+  // 所有派单都在 core 事实点留审计；生产 Atlas 服务关闭自己的 task_assigned 写面，避免双行。
+  // 这覆盖外部 agent 直接 stratix_task_assign、内置副驾、流水线与联调。
+  const stopDriverAudit = onWorldEvent((event) => {
+    if (event.type !== 'task.queued') return;
+    try {
+      copilotAudit.append({
+        id: `atlas_audit_${event.task.id}`,
+        requestId: `driver_${event.task.id}`,
+        at: event.task.createdAt,
+        action: 'task_assigned',
+        driver: event.task.driver ?? DEFAULT_TASK_DRIVER,
+        instanceId: event.task.instanceId ?? undefined,
+        taskId: event.task.id,
+        detail: 'channel=core/task.queued',
+      });
+    } catch (error) {
+      logger(`[driver-audit] 任务 ${event.task.id} 审计写入失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+  const agentMoves = options.db
+    ? createAtlasAgentMoveService({
+        store,
+        registry: instanceRegistry,
+        assignments: createSqliteAgentAssignmentStore(options.db),
+        pathExists: nodePathExists,
+        taskService: service.taskService,
+      })
+    : null;
   // 实例清单进世界态（大厅卡片的数据源）—— 一次写入 = 一次广播（state 通道）。
   publishProjectInstances(store, instanceRegistry);
 
@@ -207,15 +821,118 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const snapshot: WorldSnapshotRestoreResult = snapshotFile
     ? restoreWorldFromSnapshot(service.store, snapshotFile)
     : { characters: 0, units: 0, missions: 0, skipped: 0 };
+  // 恢复基线回写（@since task_210_06）：专用服务拓扑里 characters 表没有写入点，
+  //   快照角色是唯一跨重启事实源。把基线落回 characters 表，`project.enter` 的读侧
+  //   （loadCharacters 按 COALESCE 读库）才能在**任意进入 / 切回**时读回角色 ——
+  //   否则首次进入之后 store 被上一份副本整份替换、表里又没有行，实体就永久丢失
+  //   （真实事故：registry 3 角色，UI 同副本 0 单位 0 任务，基地地图投影消失）。
+  //   排在 restoreWorldFromDatabase **之前**：库恢复读的就是回写后的行（同一基线，零重复注入）。
+  //   失败只警告不挡 boot（与快照恢复降级同口径 —— 见 writeBackRestoredCharacters）。
+  if (snapshotFile && options.db) {
+    writeBackRestoredCharacters(options.db, snapshotFile.characters, logger);
+  }
+
+  // ===== ②-b-2 启动孤儿**排队**任务对账（task_255）=====
+  // why 必须在**开机这一刻**做：幽灵排队任务的角色 / 副本都已不存在 ⇒ 永远不会有执行环
+  //   来认领它 ⇒ 它永远停在 queued（真机现象：`stratix_task_list view=active` 长期返回
+  //   `task_198_live_a/b`，而 `stratix_task_status` 对同一 id 回 task_not_found ——
+  //   列表看得到、状态查不到 ⇒ 一条永远排不完的幽灵任务）。
+  // why 排在 `restoreWorldFromDatabase` **之前**：先对账再恢复 ⇒ store 里不会出现
+  //   「已被判作废却还是 queued」的任务（读口与库同源，库已是终态）。
+  // why 是**同步**的：本单没有现场保存（未派发的任务没有现场可存）⇒ 整个对账在同一个
+  //   同步块里完成 ⇒ boot 返回时库里已经是终态（不需要 await 句柄）。
+  // 口径：落既有 failed 终态（output 写明角色没了 / 副本没了），不重跑、不新增状态词。
+  //   失败只记日志不挡 boot（与 running 对账同口径 —— 读档恢复不因对账卡死）。
+  // 分工（@since task_1796767995938_7）：这里对账**只管作废**（角色 / 副本已不存在的排队任务）；
+  //   角色与副本都在的 queued 任务是合法排队，由 `StratixService` 里的 `taskService.requeueOnBoot()`
+  //   交还任务泵（开机一次 + 进副本装载后一次）—— 不该在这里落 failed，也不该永久停在 queued。
+  const orphanQueuedReconcile: OrphanQueuedReconcileResult = (() => {
+    try {
+      if (!options.db) return { reconciled: 0, taskIds: [], reasons: [] };
+      // 角色真相 = 库行（快照角色已在上一行回写进表）+ store 运行态（快照水合进来的）。
+      //   两侧取并集：任一侧还认得这个角色 ⇒ 任务不算孤儿（保守，不误杀活任务）。
+      const knownCharacterIds = new Set<string>();
+      for (const record of loadCharacters(options.db)) knownCharacterIds.add(record.id);
+      for (const character of service.store.getState().characters) {
+        knownCharacterIds.add(character.id);
+      }
+      const result = reconcileOrphanQueuedTasks(options.db, {
+        characterExists: (characterId) => knownCharacterIds.has(characterId),
+        // 副本真相 = 实例注册表（照 boot 里既有的 instanceRegistry.get 用法）。
+        instanceExists: (instanceId) =>
+          instanceRegistry.get(instanceId as ProjectInstanceId) != null,
+        // 账本投影直同步（SAC FIX6 · L1-M1）：作废 queued 行的旁路写也要带投影。
+        ...(options.storage?.syncTaskProjection
+          ? { syncLedger: options.storage.syncTaskProjection }
+          : {}),
+        logger,
+      });
+      if (result.reconciled > 0) {
+        logger(
+          `[service] 启动孤儿排队任务对账：${result.reconciled} 条 queued 任务已落 failed（${result.taskIds.join(', ')}）`
+        );
+      }
+      return result;
+    } catch (error) {
+      logger(`[service] 启动孤儿排队任务对账失败（不影响服务启动）：${describe(error)}`);
+      return { reconciled: 0, taskIds: [], reasons: [] };
+    }
+  })();
+
   const restore = options.db
     ? restoreWorldFromDatabase(service.store, options.db, logger)
     : { characters: 0, units: 0, records: 0 };
+
+  // ===== ②-b 启动孤儿任务对账（task_243）=====
+  // why 必须在**开机这一刻**做：service 进程重启 ⇒ 库里 running 行的执行进程已随旧进程消失 ⇒
+  //   新进程里没有那条任务的执行环，超时守门（timeout_ms）也无从收束 ⇒ 那一行会永远停在
+  //   running（真机事故：task_1796484860562_16 于 23:41:54 重启后，到 23:56 仍是
+  //   status=running / ended_at=NULL，MCP 结果信封也仍 running）。
+  // why 原来没生效：旧实现把对账挂在 `project.enter` 的读口上 ⇒ 开机是大厅态
+  //   （activeInstanceId = null），没人进副本 ⇒ 那次 read 永远不发生（真机证据）。
+  //   对账是**启动恢复**的义务，不是「读某副本」的副作用 ⇒ 落到开机这一层。
+  // 口径：落既有 failed 终态（output = 服务重启导致执行中断 + 现场位置），不重跑、不新增状态词。
+  //   失败只记日志不挡 boot（读档恢复不因对账卡死 —— 与快照恢复降级同口径）。
+  //
+  // R4：这条异步对账不再是**游离**的 `void` —— boot 保存并交出**实际那个 Promise**
+  //   （含 then/catch 的日志收尾）⇒ 调用方能等到「现场保存 + 最终 upsert + 日志」全部收完。
+  //   同步终态先落（① 段）与异步 rescue 旁路（② 段）的语义**不变**：调用点仍在同一个同步块里，
+  //   终态在 boot 返回前就已落库（① 段里没有 await）。
+  const orphanReconcile: Promise<OrphanTaskReconcileResult> | null = options.db
+    ? reconcileOrphanedTasks(options.db, {
+        resolveCwd: resolveOrphanTaskCwd,
+        rescueTaskArtifacts,
+        // 账本投影直同步（SAC FIX6 · L1-M1）：running 行落 failed 的旁路写也要带投影 ——
+        //   修前漏同步，账本 md 停在 running 旧相位（verify 假漂移 / 救场 CLI 读旧相位）。
+        ...(options.storage?.syncTaskProjection
+          ? { syncLedger: options.storage.syncTaskProjection }
+          : {}),
+        logger,
+      })
+        .then((result) => {
+          if (result.reconciled > 0) {
+            logger(
+              `[service] 启动孤儿任务对账：${result.reconciled} 条 running 任务已落 failed（${result.taskIds.join(', ')}）`
+            );
+          }
+          return result;
+        })
+        .catch((error) => {
+          logger(`[service] 启动孤儿任务对账失败（不影响服务启动）：${describe(error)}`);
+          // 失败也是一次「收完」的收尾：resolve 成 0 对账（await 它的人不会挂住）。
+          return { reconciled: 0, taskIds: [] };
+        })
+    : null;
 
   // ===== ③ 落盘件（task_133）：状态变化防抖落盘；stop 时落最后一次 =====
   const persister: WorldPersister | null = options.snapshotPath
     ? createWorldPersister({ store: service.store, filePath: options.snapshotPath, logger })
     : null;
   persister?.start();
+
+  // ===== ③-b 副本切换日志（mission_1796650494948_11 R2）：activeInstanceId 每变一次留一行 =====
+  // why 排在落盘件之后、与世界态恢复之后才订阅：开机恢复那一串写入不是「切换」，不进日志。
+  const stopInstanceSwitchLog = startInstanceSwitchLog(service.store, logger);
 
   // ===== ④ agent 探测（A4，后台跑；不挡 boot）=====
   const detection =
@@ -225,11 +942,21 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    stopInstanceSwitchLog();
     detection?.stop();
     // 先落盘再退 service：退订 runtime 之后 store 不再变化，此刻的快照就是最后的真相。
     persister?.stop();
+    stopDriverAudit();
+    for (const loop of evalLoops.list()) {
+      if (loop.status === 'running' || loop.status === 'needs_driver') evalLoops.halt(loop.loopId);
+    }
     service.stop();
   };
 
-  return { service, restore, snapshot, persister, detection, stop };
+  return {
+    service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
+    integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
+    resolveCharacter,
+    orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
+  };
 }

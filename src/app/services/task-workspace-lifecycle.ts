@@ -1,0 +1,90 @@
+/**
+ * 任务级 worktree 生命周期端口。app/task-service 只认识租约，不依赖 git/fs；
+ * Node 实现在 task-workspace-lifecycle-node.ts，由 service 组合根注入。
+ */
+
+import type { TaskWorkspaceSpec } from '../../core/types';
+
+import type { TaskDeliveryReview } from './task-delivery';
+import type { TaskExecutionEnvironment } from './task-execution-environment';
+
+export interface TaskWorkspacePrepareInput {
+  readonly taskId: string;
+  /** 活跃实例项目根，也是 git worktree 元数据操作的发生地。 */
+  readonly sourceCwd: string;
+  readonly workspace: TaskWorkspaceSpec;
+}
+
+export interface TaskWorkspaceSettleInput {
+  readonly outcome: 'completed' | 'failed';
+  readonly sessionLog: string;
+}
+
+export interface TaskWorkspaceSettlement {
+  readonly directory: string;
+  readonly branch: string;
+  readonly headCommit: string;
+  readonly retained: boolean;
+  readonly artifactDirectory: string | null;
+  readonly error?: string;
+}
+
+export interface TaskWorkspaceLease {
+  readonly cwd: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  /** 首轮、审批续段与 G2 共用的任务专属进程环境。 */
+  readonly executionEnvironment: TaskExecutionEnvironment;
+  /** 幂等：首轮/审批续段共享同一租约，终态只提交、保存、回收一次。 */
+  reviewDelivery(): Promise<TaskDeliveryReview | null>;
+  settle(input: TaskWorkspaceSettleInput): Promise<TaskWorkspaceSettlement>;
+  /**
+   * 失败后的验尸门禁（@since task_279，可选）：对**已现场保存的提交**跑一遍与 G2 同一份
+   * verificationCommands + 写范围审计，结果写到 task-artifacts/<taskId>/post-mortem.json。
+   * 只许在 settle() 之后调用（现场保存提交先落地）；没登记交付合同 / 工作区已不在 ⇒ null。
+   * 它不是 G2：不改写登记项里的 deliveryAudit，也不改任务终态。
+   */
+  readonly postMortem?: () => Promise<TaskDeliveryReview | null>;
+}
+
+/**
+ * 租约的**可序列化引用**（@since task_249）：续段记录要跨重启保存"首轮用的那个 worktree"，
+ *   但租约本体带函数（reviewDelivery / settle）—— **不能序列化**。
+ *
+ * why 只存引用：够恢复出"同一个目录 / 同一个分支 / 同一个基点 / 同一份进程环境"，
+ *   而 reviewDelivery / settle 由 Node 实现**从 task-workspaces 登记处找回同一 active 租约**
+ *   后复用（幂等语义不变：终态只提交、保存、回收一次）。
+ *   不新建第二套 worktree 管理 —— 登记处仍是唯一真相源。
+ */
+export interface TaskWorkspaceLeaseRef {
+  readonly taskId: string;
+  /** worktree 目录（派发 cwd）。 */
+  readonly directory: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  /** 任务专属进程环境（数据目录 / 日志目录）。 */
+  readonly executionEnvironment: TaskExecutionEnvironment;
+}
+
+export interface TaskWorkspaceLifecycle {
+  prepare(input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease>;
+  /**
+   * **恢复接缝**（@since task_249；可选方法）：从登记处找回**同一个 active 租约**。
+   *
+   * why 是可选方法：既有实现与单测里的 fake 不必被迫改（没有恢复能力 = 不支持恢复，
+   *   上层据此诚实失败，而不是假装租约还在）。
+   * 返回 null = 找不到可恢复的租约（登记处不一致 / 已回收）⇒ 上层不得自动续发。
+   */
+  restore?(ref: TaskWorkspaceLeaseRef): Promise<TaskWorkspaceLease | null>;
+}
+
+export function taskWorkspaceSettlementNotice(
+  lease: TaskWorkspaceLease,
+  result: TaskWorkspaceSettlement
+): string {
+  const artifacts = result.artifactDirectory
+    ? `commit ${result.headCommit}，diff/日志已保存到 ${result.artifactDirectory}`
+    : `现场保存失败：${result.error ?? '未知原因'}`;
+  const disposition = result.retained ? `工作区保留在 ${result.directory}` : '工作区已回收（分支与登记保留）';
+  return `任务工作区 ${lease.branch}：${artifacts}；${disposition}`;
+}

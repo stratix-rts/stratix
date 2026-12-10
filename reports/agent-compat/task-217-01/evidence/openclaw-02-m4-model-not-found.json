@@ -1,0 +1,13 @@
+{
+  "ok": false,
+  "status": "error",
+  "final": "",
+  "payloads": [],
+  "model": null,
+  "provider": null,
+  "sessionId": "178c73bc-36c3-4cfd-8e1b-f3b6a9ef5988",
+  "error": {
+    "message": "Unknown model: minimax-portal/MiniMax-M4. Run `openclaw models list --refresh --provider minimax-portal` to inspect this provider's model choices, then retry with a model supported by your account.",
+    "kind": "exception"
+  }
+}

@@ -2,8 +2,10 @@
  * 文件职责：切副本的 **node 侧 IO 适配**（task_179 / M1-05）—— 给 `InstanceLoaderPort`
  *   实现（instance-loader.ts）提供两件有 IO 的零件：
  *   ① 路径可达性判定（`nodePathExists`）；
- *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 从**真实的 SQLite 行**读出
- *      characters / units / sessions / tasks，配上**内存态**的 missions，整份交给 store。
+ *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 恢复前先把本副本的孤儿 running
+ *      任务对账为 failed（对账实现住在本文件的 `reconcileOrphanedTasks`，开机恢复也用它），
+ *      再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，
+ *      配上**内存态**的 missions，整份交给 store。
  * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ mission 来源口。
  * 输出：InstanceDataSource 实现 / 路径判定函数。
  * 禁止事项：
@@ -11,7 +13,8 @@
  *   2. 改表结构 / 加列 —— **M1 零 DDL**（design §7.1 M1-16 验收③）：
  *      库里没有 instance_id 列，行按「全局行」进出（默认沙盒 = 现有全部数据）；
  *   3. 造数据 —— 读不到就是读不到（空集合），不编造角色 / 任务 / 会话；
- *   4. 直接写 store —— 本模块只**读**，写由端口实现经 store.replaceEntities 落（一次写入一次广播）。
+ *   4. 直接写 store —— 内存态仍只由端口实现经 store.replaceEntities 落（一次写入一次广播）；
+ *      这里唯一的写是 SQLite 孤儿任务终态对账（对账件自己的写），不重跑任务、不发执行事件。
  *
  * why 行 → 视图的翻译住在这里而不是 DAO：DAO 只搬数据（行 ↔ 持久化记录），
  *   「持久化记录 ↔ core 视图」是**core 契约的形状**，归 app 层的翻译件（与 character-record.ts 同源纪律）。
@@ -29,6 +32,11 @@
  *   幂等：重复进入 ⇒ 零重复行（复合唯一索引 `(role_id, instance_id)` 兜底）。
  *   默认沙盒**不物化**（历史数据的 catch-all；把沙盒存量归入项目是步 N7 的显式迁移动作）。
  *
+ * ============ 任务装载：在办优先 + 历史公平（@since task_1796769725970_1）============
+ *   旧口径「按名册顺序逐角色取最近窗口、总量截到 MAX_TASKS」⇒ 前几个角色的历史占满名额，
+ *   名册靠后的角色一条任务都装不进世界态（queued 没人执行、历史查不到）。
+ *   现口径：该副本的在办任务全装 → 剩余名额按角色数均分 → 余量按副本内全局最近补，选段见 loadInstanceTasks。
+ *
  * @since v3.3（task_179 / M1-05）。
  */
 
@@ -38,6 +46,7 @@ import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { toCharacterUnit } from '../../../core/character';
 import type { EntitySnapshot } from '../../../core/store';
 import {
+  DEFAULT_INSTANCE_ID,
   MAX_SESSIONS,
   MAX_TASKS,
   type CharacterTask,
@@ -47,18 +56,40 @@ import {
   type SessionRecord,
   type UnitView,
 } from '../../../core/types';
+import {
+  appendTaskArtifactNotice,
+  taskArtifactRescueNotice,
+  type TaskArtifactRescue,
+} from '../task-artifact-rescue';
 
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
-import type { InstanceDataSource, InstanceMissionsProvider } from './instance-loader';
+import type {
+  InstanceCharactersProvider,
+  InstanceDataSource,
+  InstanceMissionsProvider,
+} from './instance-loader';
 import { materializeInstanceRoster } from './roster-materializer';
 import { listSessionRecords, type PersistedSessionRecord } from './session-dao';
 import { TASK_HISTORY_LOAD_LIMIT } from './task-record';
 import {
   ensureCharacterTasksTable,
-  loadRecentTasks,
+  loadInFlightTasks,
+  loadQueuedTasks,
+  loadRecentTerminalTasks,
+  loadRunningTasks,
+  upsertTask,
   type PersistedTaskRecord,
 } from './task-record-dao';
+
+/**
+ * service 消失后遗留 running 行的统一失败原因（沿用既有 failed 终态，不扩状态词表）。
+ */
+export const ORPHAN_TASK_INTERRUPT_REASON = '服务重启导致执行中断';
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * 路径可达性判定（node 侧）。
@@ -80,7 +111,7 @@ export function nodePathExists(path: string): boolean {
 // ============================================================================
 
 /** 持久化任务行 → core 任务视图（只带 core 契约上的字段；artifacts / pipelineId 是存储件的事）。 */
-function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
+export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
   return {
     id: record.id,
     characterId: record.characterId,
@@ -92,11 +123,32 @@ function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     endedAt: record.endedAt,
     ...(record.plan ? { plan: record.plan } : {}),
     ...(record.missionId ? { missionId: record.missionId } : {}),
+    ...(record.timeoutMs !== undefined ? { timeoutMs: record.timeoutMs } : {}),
+    ...(record.idleTimeoutMs !== undefined ? { idleTimeoutMs: record.idleTimeoutMs } : {}),
+    ...(record.maxOutputEvents !== undefined ? { maxOutputEvents: record.maxOutputEvents } : {}),
+    ...(record.driver !== undefined ? { driver: record.driver } : {}),
+    // 任务来源（SAC A1）：**缺省即 push** —— 老行不带 source，读出来显式归一成 push，
+    //   读方不必处处写 `?? 'push'`；拉取式字段原样带回（认领要重算互斥、队列要跨重启还在）。
+    source: record.source === 'pull' ? 'pull' : 'push',
+    ...(record.priority !== undefined ? { priority: record.priority } : {}),
+    ...(record.spec !== undefined ? { spec: record.spec } : {}),
+    ...(record.labels !== undefined ? { labels: record.labels } : {}),
+    ...(record.family !== undefined ? { family: record.family } : {}),
+    ...(record.difficulty !== undefined ? { difficulty: record.difficulty } : {}),
+    ...(record.needs !== undefined ? { needs: record.needs } : {}),
+    ...(record.risk !== undefined ? { risk: record.risk } : {}),
+    ...(record.poolHint !== undefined ? { poolHint: record.poolHint } : {}),
+    ...(record.claim !== undefined ? { claim: record.claim } : {}),
+    ...(record.pipeline !== undefined ? { pipeline: record.pipeline } : {}),
+    // goal 爬山循环（SAC E15）：NULL / 坏形状的行在 DAO 读口就已被丢弃 ⇒ 这里只管带回。
+    ...(record.goal !== undefined ? { goal: record.goal } : {}),
+    // workspace 只对拉取式任务落盘（task_meta）⇒ 这里带回的也只会是它们的；旧的派单式行照旧不带。
+    ...(record.workspace !== undefined ? { workspace: record.workspace } : {}),
   };
 }
 
 /** 持久化会话行 → core 会话摘要视图（refId 空 = 无关联，不带这个键）。 */
-function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
+export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
   return {
     id: record.id,
     kind: record.kind,
@@ -112,6 +164,296 @@ function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
 }
 
 // ============================================================================
+// 孤儿 running 任务对账（启动恢复）
+// ============================================================================
+
+/**
+ * **启动恢复时的孤儿 running 任务对账**（task_243）——
+ *   把「执行进程已随 service 消失」的 running 任务行落成**既有 failed 终态**。
+ *
+ * 为什么住在 node 侧这个既有文件里（而不是另起一件）：对账是**启动恢复**的义务，
+ *   不是「读某副本」的副作用 —— 开机是大厅态（activeInstanceId = null），
+ *   没人进副本 ⇒ 挂在读口上的对账永远不会发生（真机事故 task_1796484860562_16：
+ *   service 23:41:54 重启后该行到 23:56 仍是 running / ended_at=NULL）。
+ *   两个调用方（开机恢复 / 进副本读口）共用这一份实现 ⇒ 口径不会漂移。
+ *
+ * 禁止事项：
+ *   1. 重新入队 / 调用 transport —— 进程已消失，任务**绝不自动重跑**（task_164 合同）；
+ *   2. 发明新状态词 —— 复用既有 failed 终态（status='failed'），失败原因写进 output；
+ *   3. 碰 queued / completed / failed / cancelled —— 只有 running 是孤儿；
+ *   4. 把「保存现场」当前置 —— 现场保存是旁路：它坏了也必须把任务落成 failed；
+ *   5. 跨副本改写 —— 每条行只在自己的副本里收尾（instance_id 原样保留）。
+ *
+ * ============ 两段式：终态先落，现场后补 ============
+ *   ① **同步段**（无 await）：先把 running 行落成 failed（output=中断原因、endedAt=now）。
+ *      调用方在同一个同步块里就能看到终态 —— 开机那一刻库里不该再有「进程已死却仍 running」的行。
+ *   ② **异步段**（现场保存）：git 现场是 IO，不能挡住终态；保存完把现场位置**追加**进 output。
+ *      两段写的是同一行、同一 endedAt ⇒ 幂等（重复对账不会改写终态时间）。
+ */
+
+export interface OrphanTaskReconcileOptions {
+  /**
+   * 副本范围（缺省 = **全副本**）。
+   *
+   * why 缺省不过滤：SQLite 由 service 进程独占（铁律 6）⇒ service 进程是本仓唯一的
+   *   任务执行者 ⇒ 它重启 ⇒ 库里**每一条** running 行的执行进程都已消失 ⇒ 全表都是孤儿。
+   *   `project.enter` 的读口仍按副本范围调用（那一侧口径不变），开机对账走这一口径。
+   */
+  readonly instanceId?: ProjectInstanceId;
+  /**
+   * 任务的执行现场目录（cwd）解析口 —— 现场保存用它。
+   *
+   * 给不出（undefined）= 不保存现场（**不猜目录**：猜错就把别人的改动当成本任务的现场）。
+   * 可以是异步（读工作区登记处要 IO）。
+   */
+  readonly resolveCwd?: (
+    task: PersistedTaskRecord
+  ) => string | undefined | Promise<string | undefined>;
+  /** 现场保存件（缺省 = 不保存现场）。 */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：对账把 running 行落成 failed 的**每一次 upsert**
+   *   之后**同调用**一次 —— 让账本 md 跟上这次写。why 必须注入：本对账直接写 DAO（不经
+   *   storage.persistTask）⇒ 修前这条写路径漏同步，投影永远停在旧相位（L1-M1 反例）。
+   * fire-and-forget：投影失败绝不影响对账主路径（注入件自吞错误；组合根给的是
+   *   storage.syncTaskProjection，契约 no-throw）。缺省 = 不接（纯单测 / 无投影拓扑）。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
+  /** 终态时间戳来源（测试可注入固定值）。 */
+  readonly now?: () => number;
+  /** 日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+}
+
+export interface OrphanTaskReconcileResult {
+  /** 对账成 failed 的行数。 */
+  readonly reconciled: number;
+  /** 被对账的任务 id（审计 / 日志用）。 */
+  readonly taskIds: readonly string[];
+}
+
+/**
+ * 对账：把范围内仍处于 running 的任务行落成既有 failed 终态。
+ *
+ * 幂等：只认 running 行 ⇒ 已收尾的行（completed / failed / cancelled）与 queued 行一个不碰；
+ *   重复调用第二次是空转（没有 running 行可对账）。
+ */
+export async function reconcileOrphanedTasks(
+  db: SqliteDatabaseLike,
+  options: OrphanTaskReconcileOptions = {}
+): Promise<OrphanTaskReconcileResult> {
+  // 建表兜底（幂等）：开机这条路不经过读口的建表步骤，老库 / 空库也得能跑。
+  ensureCharacterTasksTable(db);
+  const tasks = loadRunningTasks(
+    db,
+    options.instanceId === undefined ? {} : { instanceId: options.instanceId }
+  );
+  if (tasks.length === 0) return { reconciled: 0, taskIds: [] };
+
+  const endedAt = (options.now ?? Date.now)();
+
+  // ===== ① 同步段：终态先落（这一段没有 await ⇒ 调用方在同一个同步块里就能看到终态）=====
+  for (const task of tasks) {
+    const finalized: PersistedTaskRecord = {
+      ...task,
+      status: 'failed',
+      output: ORPHAN_TASK_INTERRUPT_REASON,
+      endedAt,
+    };
+    upsertTask(db, finalized);
+    // 账本投影跟写（SAC FIX6 · L1-M1）：旁路写路径（不经 persistTask）也要带上投影，
+    //   否则账本 md 停在旧相位。注入件自吞错误（契约 no-throw），这里仍兜一层：
+    //   投影是派生物，坏投影绝不能打断对账或 project.enter 的读路。
+    try {
+      options.syncLedger?.(finalized);
+    } catch (error) {
+      options.logger?.(
+        `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  // ===== ② 异步段：现场保存（旁路）→ 把现场位置追加进 output =====
+  for (const task of tasks) {
+    try {
+      const cwd = await options.resolveCwd?.(task);
+      if (!options.rescueTaskArtifacts || !cwd) continue;
+      const rescued = await options.rescueTaskArtifacts({
+        taskId: task.id,
+        cwd,
+        // 原执行进程的内存 recorder 已消失；落盘事件不属于本对账口径，空日志不伪造现场。
+        sessionLog: '',
+      });
+      if (!rescued) continue;
+      const finalized: PersistedTaskRecord = {
+        ...task,
+        status: 'failed',
+        output: appendTaskArtifactNotice(
+          ORPHAN_TASK_INTERRUPT_REASON,
+          taskArtifactRescueNotice(cwd, rescued)
+        ),
+        endedAt,
+      };
+      upsertTask(db, finalized);
+      // 账本投影跟写（SAC FIX6 · L1-M1）：output 追加了现场位置，投影同拍更新（口径同上）。
+      try {
+        options.syncLedger?.(finalized);
+      } catch (error) {
+        options.logger?.(
+          `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    } catch (error) {
+      // 现场保存是旁路：即便注入件违约抛错，终态（①）已经落好，这里只记日志。
+      options.logger?.(
+        `[orphan-reconcile] 孤儿任务现场保存失败（${task.id}）：${describe(error)}`
+      );
+    }
+  }
+
+  return { reconciled: tasks.length, taskIds: tasks.map((task) => task.id) };
+}
+
+// ============================================================================
+// 孤儿 queued 任务对账（@since task_255）
+// ============================================================================
+
+/**
+ * 排队任务的孤儿判据：**角色已不存在**（任务永远不会被派发 ⇒ 永远排不完）。
+ */
+export const ORPHAN_QUEUED_NO_CHARACTER_REASON = '排队任务对账：角色已不存在，任务未派发即作废';
+
+/**
+ * 排队任务的孤儿判据：**所属副本已不存在**（副本没了 ⇒ 派发口不在了 ⇒ 永远排不完）。
+ */
+export const ORPHAN_QUEUED_NO_INSTANCE_REASON = '排队任务对账：所属副本已不存在，任务未派发即作废';
+
+export interface OrphanQueuedReconcileOptions {
+  /**
+   * 副本范围（缺省 = **全副本**；与 running 对账同口径）。
+   */
+  readonly instanceId?: ProjectInstanceId;
+  /** 角色是否还在（注入口 —— 「角色在不在」是运行真相，存储层答不了）。 */
+  readonly characterExists: (characterId: string) => boolean;
+  /**
+   * 副本是否还登记着（注入口；缺省 = 一律当存在，**保守**）。
+   *
+   * why 缺省保守：注册表读不到不等于副本没了（读口故障 / 换机器）⇒ 误作废一条
+   *   还能派的任务比漏作废一条幽灵任务更贵（活任务被无故判死）。
+   */
+  readonly instanceExists?: (instanceId: string) => boolean;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：queued 行落 failed 的 upsert 之后**同调用**一次
+   *   （口径与 running 对账的 syncLedger 相同 —— 旁路写路径也要带投影，否则账本停旧相位）。
+   * fire-and-forget：投影失败绝不影响对账（注入件契约 no-throw；这里仍兜一层）。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
+  /** 终态时间戳来源（测试注入）。 */
+  readonly now?: () => number;
+  /** 日志口（缺省静默）。 */
+  readonly logger?: (line: string) => void;
+}
+
+export interface OrphanQueuedReconcileResult {
+  /** 对账成 failed 的行数。 */
+  readonly reconciled: number;
+  /** 被对账的任务 id（审计 / 日志用）。 */
+  readonly taskIds: readonly string[];
+  /** 逐条给出作废原因（哪一条是角色没了、哪一条是副本没了）。 */
+  readonly reasons: readonly {
+    readonly taskId: string;
+    readonly reason: 'character_missing' | 'instance_missing';
+  }[];
+}
+
+/**
+ * 对账：把「角色已不存在」或「所属副本已不存在」的 **queued** 行落成既有 failed 终态。
+ *
+ * why 必须做（task_255）：启动对账只收 running 行 ⇒ 幽灵排队任务永远没人管 ——
+ *   角色的行已删、副本已删 ⇒ 永远不会有执行环来认领它 ⇒ 它永远停在 queued。
+ *
+ * 禁止事项（与 running 对账同款口径）：
+ *   1. 碰 running / awaiting_approval / completed / failed / cancelled —— **只认 queued**；
+ *   2. 新增状态词 —— 复用既有 failed 终态，原因写进 output；
+ *   3. 重新入队 / 自动重跑 —— 派发条件（角色/副本）已经不成立，重跑也是白跑；
+ *   4. 改写归属 —— `instance_id` **原样保留**（落库不改写归属，与 running 对账一致）。
+ *
+ * 幂等：第二次调用 reconciled = 0（已落 failed 的行不再是 queued）。
+ * 同步：本单没有现场保存 ⇒ 整个对账是同步的（调用方在同一个同步块里就能看到终态）。
+ */
+export function reconcileOrphanQueuedTasks(
+  db: SqliteDatabaseLike,
+  options: OrphanQueuedReconcileOptions
+): OrphanQueuedReconcileResult {
+  // 建表兜底（幂等）：开机这条路不经过读口的建表步骤，老库 / 空库也得能跑。
+  ensureCharacterTasksTable(db);
+  const tasks = loadQueuedTasks(
+    db,
+    options.instanceId === undefined ? {} : { instanceId: options.instanceId }
+  );
+  if (tasks.length === 0) return { reconciled: 0, taskIds: [], reasons: [] };
+
+  const endedAt = (options.now ?? Date.now)();
+  const taskIds: string[] = [];
+  const reasons: Array<{
+    taskId: string;
+    reason: 'character_missing' | 'instance_missing';
+  }> = [];
+
+  for (const task of tasks) {
+    let output: string;
+    let reason: 'character_missing' | 'instance_missing';
+    // 拉取式任务（SAC A1）入队时**没有承接角色**（character_id 是占位值，认领时才确定）⇒
+    //   「角色没了」这一条对它不成立，只受下面的副本归属约束；否则每次开机整条拉取队列都会被判成孤儿。
+    if (task.source !== 'pull' && !options.characterExists(task.characterId)) {
+      // 角色没了 ⇒ 派发环认领不了它 ⇒ 未派发即作废。
+      reason = 'character_missing';
+      output = `${ORPHAN_QUEUED_NO_CHARACTER_REASON}（角色 ${task.characterId}）`;
+    } else {
+      // 归属副本按步 N2 的 COALESCE 口径取：NULL = 默认沙盒。
+      //   默认沙盒**恒视为存在**（它就是历史数据的 catch-all）⇒ 旧行永远不被误判。
+      const owner = task.instanceId ?? DEFAULT_INSTANCE_ID;
+      const ownerExists =
+        owner === DEFAULT_INSTANCE_ID
+          ? true
+          : options.instanceExists
+            ? options.instanceExists(owner)
+            : true;
+      if (ownerExists) continue; // 角色与副本都在 ⇒ **一个不碰**。
+      reason = 'instance_missing';
+      output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}（副本 ${owner}）`;
+    }
+    const finalized: PersistedTaskRecord = {
+      ...task,
+      status: 'failed',
+      output,
+      endedAt,
+    };
+    upsertTask(db, finalized);
+    // 账本投影跟写（SAC FIX6 · L1-M1）：口径同 running 对账 —— 投影失败不碰对账结果。
+    try {
+      options.syncLedger?.(finalized);
+    } catch (error) {
+      options.logger?.(
+        `[orphan-queued-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    taskIds.push(task.id);
+    reasons.push({ taskId: task.id, reason });
+  }
+
+  if (taskIds.length > 0) {
+    options.logger?.(
+      `[orphan-queued-reconcile] ${taskIds.length} 条排队任务已落 failed（`
+        + reasons.map((entry) => `${entry.taskId}=${entry.reason}`).join(', ')
+        + '）'
+    );
+  }
+
+  return { reconciled: taskIds.length, taskIds, reasons };
+}
+
+// ============================================================================
 // 实例数据源（SQLite 行 → 整份快照）
 // ============================================================================
 
@@ -121,7 +463,29 @@ export interface SqliteInstanceDataSourceOptions {
    * 缺省 = 该副本没有编组任务（空集合）—— 读口不编造。
    */
   readonly missions?: InstanceMissionsProvider;
-  /** 每个角色最多读回多少条任务（缺省 = TASK_HISTORY_LOAD_LIMIT = 20，与历史面板同窗口）。 */
+  /**
+   * 角色档案的**运行态**来源（@since task_210_06 —— 见 InstanceCharactersProvider 的注释）。
+   *
+   * 专用服务拓扑里 characters 表没有写入点（角色跨重启的唯一事实源是 world-snapshot.json，
+   * 开机水合进 core store）⇒ 读口必须把这份运行真相读进来，否则 `project.enter`
+   * 的整份替换会把水合好的角色 / 单位 / 任务擦掉（task_210_06 真实事故）。
+   *
+   * 合并口径：**store 先占位，库行按 id 补缺**（与 boot 恢复「快照先到先占、库补缺」同款）：
+   *   - store 侧已按副本过滤（provider 口径），库行继续走 COALESCE 读侧 —— 双侧都不串副本；
+   *   - store 赢 id 冲突：store 是运行期裁决后的最新真相（改名 / 升级 / 会话绑定都在它身上），
+   *     库行是渲染侧旧档案，拿它覆盖运行态 = 状态回退；
+   *   - 每副本上限照旧（MAX_CHARACTERS_PER_INSTANCE），store 排前（运行真相优先可见）；
+   *   - 脏行（id / name 为空）照旧跳过 —— 不编造档案。
+   * 缺省 = 只读库（嵌入式旧口径，行为不变）。
+   */
+  readonly characters?: InstanceCharactersProvider;
+  /**
+   * 历史公平轮里每个角色最多读回多少条终态任务（缺省 = TASK_HISTORY_LOAD_LIMIT = 20，与历史面板同窗口）。
+   *
+   * @since task_1796769725970_1 起它是**公平轮的每角色上限**，不再是每角色的硬上限：
+   *   在办任务先装（不占这个窗口）、余量补齐按副本内全局最近补终态任务
+   *   ⇒ 单个角色最终可能多于这个数（总量仍 ≤ MAX_TASKS）。
+   */
   readonly taskWindow?: number;
   /**
    * 副本项目根解析口（**步 N6 物化要用**：roster 在副本根的 `.stratix/roster`）。
@@ -129,8 +493,127 @@ export interface SqliteInstanceDataSourceOptions {
    * 缺省 = 不物化（没有根 ⇒ 不知道该读哪份 roster ⇒ 什么都不做，不猜）。
    */
   readonly resolveInstanceRoot?: (instanceId: ProjectInstanceId) => string | undefined;
+  /** 孤儿 running 任务的工作区现场保存口；复用 task_163 的 Node 实现，由 service 组合根注入。 */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /**
+   * 孤儿任务的执行现场目录（cwd）解析口（@since task_243）。
+   *
+   * 缺省 = 该副本的项目根（`resolveInstanceRoot`）—— 既有口径。
+   * 组合根可给更准的口径（隔离工作区任务用它自己的 worktree 目录：主检出里看不到那些
+   *   未提交改动，拿项目根当 cwd 会把**别人的**改动当成本任务的现场）。
+   */
+  readonly resolveTaskCwd?: (
+    task: PersistedTaskRecord
+  ) => string | undefined | Promise<string | undefined>;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：透传给 `read()` 内部的孤儿 running 对账 ——
+   *   `project.enter` 每次装载都可能对账出 failed 行，投影必须同拍跟上（口径见
+   *   {@link OrphanTaskReconcileOptions.syncLedger}）。缺省 = 不接。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
+  /** 终态时间戳来源（测试可注入固定值）。 */
+  readonly now?: () => number;
   /** 日志口（缺省静默）。 */
   readonly logger?: (line: string) => void;
+}
+
+/**
+ * 副本任务装载的选段（@since task_1796769725970_1）：**在办优先 + 历史公平 + 余量补齐**。
+ *
+ * why 改（真机事故 2026-12-09，专用实例 master d19c3a44）：旧口径「按名册顺序逐角色取最近
+ *   taskWindow 条、总量一到 MAX_TASKS 就停」⇒ 名册前几个角色的历史把名额占满，第 8 位起全是
+ *   0 条 ⇒ 靠后角色的 queued 任务装不进世界态（requeueOnBoot 扫不到、永远没人执行），
+ *   历史任务对 stratix_task_status / HUD 不可见。
+ *
+ * 顺序：
+ *   ① **在办优先**：该副本**名册内角色**的全部在办任务（queued / running / awaiting_approval）
+ *      先装 —— 任何一个角色、不管名册排第几、也不管它在该角色的历史里排第几；上限 MAX_TASKS；
+ *   ② **历史公平**：剩余名额 = MAX_TASKS − 在办数；每角色窗口 =
+ *      min(taskWindow, max(1, floor(剩余名额 ÷ 角色数)))，按名册顺序各取这么多条最近的终态任务；
+ *   ③ **余量补齐**：还有空位 ⇒ 按名册内「全局最近」补终态任务，直到 MAX_TASKS 或没有更多；
+ *   ④ 最终按 created_at 升序（同刻按 id 字典序），总量不超过 MAX_TASKS。
+ * 在办任务永远不被历史挤掉；终态与在办两轮的状态词表互斥 ⇒ 不会重复装同一条。
+ * **只装名册内角色的任务**（①②③ 都带名册）：世界里没有的角色，它的任务不进世界态 ——
+ *   与旧口径「逐角色读 ⇒ 没有角色档案时任务不进内存」是同一条不变量（task_243 的用例钉着它）。
+ *   唯一的例外是**拉取式任务**（SAC A1，只在 ①）：它们的 character_id 是入队占位值，按
+ *   `source = 'pull'` 放行 —— 旧的不变量针对的是「characterId 悬空的派单」，拉取式任务本来就没有承接人。
+ *
+ * 纯读：只经 DAO 的读口取行，不写库、不造数据（读不到就是读不到）。
+ * why 单独成函数：四步的分支（在办为空 / 窗口取下限 1 / 有无余量）要能脱离进程单独测。
+ */
+function loadInstanceTasks(
+  db: SqliteDatabaseLike,
+  params: {
+    readonly instanceId: ProjectInstanceId;
+    /** 名册顺序（store 运行真相先占位 + 库行补缺）。 */
+    readonly characters: readonly CharacterView[];
+    /** 公平轮的每角色上限（缺省 TASK_HISTORY_LOAD_LIMIT）。 */
+    readonly taskWindow: number;
+  }
+): PersistedTaskRecord[] {
+  // 只装名册内角色的任务；名册为空 ⇒ 世界里没有角色 ⇒ 一条不装（整批读必须显式短路，
+  //   否则会灌进一批 characterId 悬空的任务 —— 旧口径逐角色读天然不会）。
+  const characterIds = params.characters.map((character) => character.id);
+  if (characterIds.length === 0) return [];
+
+  const loaded: PersistedTaskRecord[] = [];
+  const loadedIds = new Set<string>();
+  /** 装到 MAX_TASKS 为止；已装的（按 id）跳过。 */
+  const take = (records: readonly PersistedTaskRecord[]): void => {
+    for (const record of records) {
+      if (loaded.length >= MAX_TASKS) return;
+      if (loadedIds.has(record.id)) continue;
+      loadedIds.add(record.id);
+      loaded.push(record);
+    }
+  };
+
+  // ① 在办优先：名册内任何一个角色、不管名册排第几。
+  //    拉取式任务（SAC A1）一并装：它们的 character_id 是占位值，不在任何名册里 ——
+  //    不装进世界态就没人能认领（认领读的是世界态），重启后整条拉取队列会凭空消失。
+  take(
+    loadInFlightTasks(db, {
+      instanceId: params.instanceId,
+      limit: MAX_TASKS,
+      characterIds,
+      includePull: true,
+    })
+  );
+
+  // ② 历史公平：剩余名额按角色数均分（下限 1 —— 名额再紧也不让任何角色空手）；
+  //    某角色用不满的份额不转给后面的角色，留给 ③ 按全局最近补（先到先占会回到旧事故）。
+  const fairWindow = Math.min(
+    params.taskWindow,
+    Math.max(1, Math.floor((MAX_TASKS - loaded.length) / characterIds.length))
+  );
+  for (const character of params.characters) {
+    if (loaded.length >= MAX_TASKS) break;
+    take(
+      loadRecentTerminalTasks(db, {
+        instanceId: params.instanceId,
+        characterIds: [character.id],
+        limit: fairWindow,
+        excludeIds: [...loadedIds],
+      })
+    );
+  }
+
+  // ③ 余量补齐：名册内全局最近的终态任务（剔除已装的）；读口够数时恒回满额 ⇒ 一次调用到位。
+  if (loaded.length < MAX_TASKS) {
+    take(
+      loadRecentTerminalTasks(db, {
+        instanceId: params.instanceId,
+        limit: MAX_TASKS - loaded.length,
+        excludeIds: [...loadedIds],
+        characterIds,
+      })
+    );
+  }
+
+  // ④ 最终顺序：created_at 升序，同刻按 id 字典序。
+  return loaded.sort((left, right) =>
+    left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+  );
 }
 
 /**
@@ -167,13 +650,45 @@ export function createSqliteInstanceDataSource(
       });
     }
 
+    // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 failed。
+    //   进程消失时执行环随之消失，running 已不可能再收到终态 —— 只做「保存现场 → failed」，
+    //   绝不重新入队或调用 transport（task_164 合同）。任务派发 cwd 的唯一口径是活跃副本
+    //   项目根，因此在其所属副本恢复时，resolveInstanceRoot(instanceId) 就是这条中断任务
+    //   最后的执行 cwd（组合根给了更准的 resolveTaskCwd 时以它为准）。
+    await reconcileOrphanedTasks(db, {
+      instanceId,
+      resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
+      ...(options.rescueTaskArtifacts ? { rescueTaskArtifacts: options.rescueTaskArtifacts } : {}),
+      ...(options.syncLedger ? { syncLedger: options.syncLedger } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.logger ? { logger: options.logger } : {}),
+    });
+
+    // 角色档案 = **store 运行真相先占位 + 库行按 id 补缺**（task_210_06，口径见 options.characters）。
+    //   专用服务拓扑里 characters 表没有写入点：只读库会把开机水合好的角色读没
+    //   ⇒ units（同一投影）与 tasks（按角色循环读）一起归零，replaceEntities 再整份擦掉。
     const characters: CharacterView[] = [];
+    const knownCharacterIds = new Set<string>();
+    for (const view of options.characters?.(instanceId) ?? []) {
+      // 上限 = **每副本**口径（本 loader 只读该副本的行）。
+      if (characters.length >= MAX_CHARACTERS_PER_INSTANCE) break;
+      // 脏行（id / name 为空）跳过 —— 与 buildRestoreInjection 同一口径（不编造档案）。
+      if (!view.id || !view.name) continue;
+      if (knownCharacterIds.has(view.id)) continue;
+      knownCharacterIds.add(view.id);
+      characters.push(view);
+    }
     for (const record of loadCharacters(db, { instanceId })) {
       // 上限 = **每副本**口径（本 loader 只读该副本的行）。
       if (characters.length >= MAX_CHARACTERS_PER_INSTANCE) break;
+      // store 已占位的 id 由 store 赢（运行真相优先，见 options.characters 注释）。
+      if (knownCharacterIds.has(record.id)) continue;
       const view = recordToCharacterView(record);
       // 脏行（id / name 为空）跳过 —— 与 buildRestoreInjection 同一口径（不编造档案）。
-      if (view) characters.push(view);
+      if (view) {
+        knownCharacterIds.add(view.id);
+        characters.push(view);
+      }
     }
     const units: UnitView[] = characters.map(toCharacterUnit);
 
@@ -182,16 +697,9 @@ export function createSqliteInstanceDataSource(
       instanceId,
     }).map(toSessionRecord);
 
-    // 任务按角色读（character_tasks 表以 character_id 分片）—— 逐角色取最近窗口，
-    // 再按总量截到 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
-    const tasks: CharacterTask[] = [];
-    for (const character of characters) {
-      for (const record of loadRecentTasks(db, character.id, taskWindow, { instanceId })) {
-        if (tasks.length >= MAX_TASKS) break;
-        tasks.push(toCharacterTask(record));
-      }
-      if (tasks.length >= MAX_TASKS) break;
-    }
+    // 任务装载：**在办优先 + 历史公平**（task_1796769725970_1，选段逻辑见 loadInstanceTasks）。
+    //   总量不超过 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
+    const tasks = loadInstanceTasks(db, { instanceId, characters, taskWindow }).map(toCharacterTask);
 
     const missions: readonly MissionView[] = options.missions?.(instanceId) ?? [];
 

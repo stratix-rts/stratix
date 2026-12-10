@@ -124,18 +124,16 @@ function fakeGateway(initial: GatewayConnectionState): {
   port: GatewayLinkPort;
   set: (next: GatewayConnectionState) => void;
 } {
-  let handler: ((state: GatewayConnectionState) => void) | null = null;
+  const handlers = new Set<(state: GatewayConnectionState) => void>();
   let state = initial;
   const port: GatewayLinkPort = {
     get state() {
       return state;
     },
     subscribe(next) {
-      handler = next;
+      handlers.add(next);
       next(state);
-      return () => {
-        if (handler === next) handler = null;
-      };
+      return () => { handlers.delete(next); };
     },
     refresh: async () => state,
   };
@@ -143,7 +141,7 @@ function fakeGateway(initial: GatewayConnectionState): {
     port,
     set: (next: GatewayConnectionState) => {
       state = next;
-      handler?.(next);
+      handlers.forEach((handler) => handler(next));
     },
   };
 }
@@ -437,6 +435,7 @@ describe('状态屏：Shadow DOM 渲染', () => {
     expect(sysRow(h.screen, 'connection')?.getAttribute('data-tone')).toBe('ok');
     expect(sysRow(h.screen, 'connection')?.querySelector('[data-role="sys-detail"]')?.textContent)
       .toBe('数据和实时消息都正常');
+    expect(h.screen.shadowRoot?.querySelector<HTMLElement>('[data-role="system-section"]')?.hidden).toBe(true);
   });
 
   test('连通性变降级 → 只重画连接行（横幅与这一行同一真相源）', () => {
@@ -449,6 +448,8 @@ describe('状态屏：Shadow DOM 渲染', () => {
     expect(sysRow(h.screen, 'connection')?.getAttribute('data-tone')).toBe('warn');
     expect(sysRow(h.screen, 'connection')?.querySelector('[data-role="sys-detail"]')?.textContent)
       .toBe('数据能看，实时更新断了');
+    expect(h.screen.shadowRoot?.querySelector<HTMLElement>('[data-role="system-section"]')?.hidden).toBe(false);
+    expect(h.screen.hasAttribute('data-system-alert')).toBe(true);
   });
 
   test('没有会话但网关在线 → 不再显示「未连接」（task_127 的病根）', () => {
@@ -610,6 +611,7 @@ describe('装配进 main-screen', () => {
     expect(sysValue(screen, 'connection')).toBe('已连接');
     gateway.set('offline');
     expect(sysValue(screen, 'connection')).toBe('未连接');
+    expect(screen.shadowRoot?.querySelector<HTMLElement>('[data-role="system-section"]')?.hidden).toBe(false);
 
     unmount();
     host.remove();

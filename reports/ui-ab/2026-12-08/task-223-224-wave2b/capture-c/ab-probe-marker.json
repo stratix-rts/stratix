@@ -1,0 +1,2510 @@
+{
+ "capturedAt": "2026-12-07T19:12:14.414Z",
+ "fixture": "http://127.0.0.1:7751",
+ "sides": {
+  "a-master": {
+   "overview-few-1440x900": {
+    "scene": {
+     "zoom": 0.38,
+     "scroll": [
+      880,
+      750
+     ],
+     "worldView": [
+      -320,
+      0,
+      3840,
+      2400
+     ],
+     "viewport": [
+      1440,
+      900
+     ],
+     "visible": true,
+     "containersCreated": 0,
+     "cardCount": 3,
+     "containers": 3,
+     "minFont": 27,
+     "textResolution": 1,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 313.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 412.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 600,
+        "y": 511.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 320.25,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "活跃 是 · 在办 3 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 348,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 366,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 419.25,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 447,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "目录 正常 · 已归档 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 465,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 518.25,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "当前 · 活跃 是 · 在办 15 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 546,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 564,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "x": 12,
+      "y": 52,
+      "w": 320,
+      "h": 657
+     },
+     "railRight": {
+      "x": 1068,
+      "y": 52,
+      "w": 360,
+      "h": 678
+     },
+     "commandPanel": {
+      "x": 324,
+      "y": 808,
+      "w": 792,
+      "h": 87
+     },
+     "minimap": {
+      "x": 1222,
+      "y": 742,
+      "w": 202,
+      "h": 142
+     },
+     "replay": {
+      "x": 324,
+      "y": 777,
+      "w": 792,
+      "h": 28
+     }
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 600,
+       "y": 313.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 600,
+       "y": 412.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 600,
+       "y": 511.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-many-1440x900": {
+    "scene": {
+     "zoom": 0.38,
+     "scroll": [
+      880,
+      750
+     ],
+     "worldView": [
+      -320,
+      0,
+      3840,
+      2400
+     ],
+     "viewport": [
+      1440,
+      900
+     ],
+     "visible": true,
+     "containersCreated": 0,
+     "cardCount": 7,
+     "containers": 7,
+     "minFont": 27,
+     "textResolution": 1,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 115.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 214.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_beta",
+       "name": "wsp_beta",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 313.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_delta",
+       "name": "wsp_delta",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 412.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_epsilon",
+       "name": "wsp_epsilon",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 511.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_gamma",
+       "name": "wsp_gamma",
+       "current": false,
+       "screen": {
+        "x": 600,
+        "y": 610.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 600,
+        "y": 709.5,
+        "w": 240,
+        "h": 75
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 122.25,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "活跃 是 · 在办 3 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 150,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 168,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 221.25,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 249,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "目录 正常 · 已归档 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 267,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "wsp_beta",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 320.25,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "活跃 是 · 在办 1 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 348,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 366,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "wsp_delta",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 419.25,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "活跃 是 · 在办 2 · 异常 有",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 447,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 465,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "wsp_epsilon",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 518.25,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "活跃 是 · 在办 5 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 546,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 564,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "wsp_gamma",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 617.25,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 有",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 645,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "目录 丢失 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 663,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 716.25,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "当前 · 活跃 是 · 在办 15 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 744,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 609,
+       "sy": 762,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "x": 12,
+      "y": 52,
+      "w": 320,
+      "h": 657
+     },
+     "railRight": {
+      "x": 1068,
+      "y": 52,
+      "w": 360,
+      "h": 678
+     },
+     "commandPanel": {
+      "x": 324,
+      "y": 808,
+      "w": 792,
+      "h": 87
+     },
+     "minimap": {
+      "x": 1222,
+      "y": 742,
+      "w": 202,
+      "h": 142
+     },
+     "replay": {
+      "x": 324,
+      "y": 777,
+      "w": 792,
+      "h": 28
+     }
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 600,
+       "y": 115.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 600,
+       "y": 214.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_beta",
+      "screen": {
+       "x": 600,
+       "y": 313.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_delta",
+      "screen": {
+       "x": 600,
+       "y": 412.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_epsilon",
+      "screen": {
+       "x": 600,
+       "y": 511.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_gamma",
+      "screen": {
+       "x": 600,
+       "y": 610.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 600,
+       "y": 709.5,
+       "w": 240,
+       "h": 75
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-few-640x1200": {
+    "scene": {
+     "zoom": 0.25,
+     "scroll": [
+      1280,
+      600
+     ],
+     "worldView": [
+      320,
+      -1200,
+      2560,
+      4800
+     ],
+     "viewport": [
+      640,
+      1200
+     ],
+     "visible": true,
+     "containersCreated": 0,
+     "cardCount": 3,
+     "containers": 3,
+     "minFont": 27,
+     "textResolution": 1,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 509,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 575,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 240,
+        "y": 641,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 513.5,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "活跃 是 · 在办 3 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 532,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 544,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 579.5,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 598,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "目录 正常 · 已归档 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 610,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 645.5,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "当前 · 活跃 是 · 在办 15 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 664,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 676,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 640,
+      "h": 117
+     },
+     "railLeft": null,
+     "railRight": null,
+     "commandPanel": null,
+     "minimap": null,
+     "replay": null
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 240,
+       "y": 509,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 240,
+       "y": 575,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 240,
+       "y": 641,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-many-640x1200": {
+    "scene": {
+     "zoom": 0.25,
+     "scroll": [
+      1280,
+      600
+     ],
+     "worldView": [
+      320,
+      -1200,
+      2560,
+      4800
+     ],
+     "viewport": [
+      640,
+      1200
+     ],
+     "visible": true,
+     "containersCreated": 0,
+     "cardCount": 7,
+     "containers": 7,
+     "minFont": 27,
+     "textResolution": 1,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 377,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 443,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_beta",
+       "name": "wsp_beta",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 509,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_delta",
+       "name": "wsp_delta",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 575,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_epsilon",
+       "name": "wsp_epsilon",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 641,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_gamma",
+       "name": "wsp_gamma",
+       "current": false,
+       "screen": {
+        "x": 240,
+        "y": 707,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 240,
+        "y": 773,
+        "w": 160,
+        "h": 50
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 381.5,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "活跃 是 · 在办 3 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 400,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 412,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 447.5,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 466,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "目录 正常 · 已归档 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 478,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "wsp_beta",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 513.5,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "活跃 是 · 在办 1 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 532,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 544,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "wsp_delta",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 579.5,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "活跃 是 · 在办 2 · 异常 有",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 598,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 610,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "wsp_epsilon",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 645.5,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "活跃 是 · 在办 5 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 664,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 676,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "wsp_gamma",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 711.5,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "活跃 否 · 在办 0 · 异常 有",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 730,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "目录 丢失 · 不可进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 742,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "48px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 777.5,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "当前 · 活跃 是 · 在办 15 · 异常 无",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 796,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "27px",
+       "resolution": 1,
+       "sx": 246,
+       "sy": 808,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 640,
+      "h": 117
+     },
+     "railLeft": null,
+     "railRight": null,
+     "commandPanel": null,
+     "minimap": null,
+     "replay": null
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 240,
+       "y": 377,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 240,
+       "y": 443,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_beta",
+      "screen": {
+       "x": 240,
+       "y": 509,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_delta",
+      "screen": {
+       "x": 240,
+       "y": 575,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_epsilon",
+      "screen": {
+       "x": 240,
+       "y": 641,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_gamma",
+      "screen": {
+       "x": 240,
+       "y": 707,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 240,
+       "y": 773,
+       "w": 160,
+       "h": 50
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   }
+  },
+  "b-candidate": {
+   "overview-few-1440x900": {
+    "scene": {
+     "zoom": 0.38,
+     "scroll": [
+      880,
+      750
+     ],
+     "worldView": [
+      -320,
+      0,
+      3840,
+      2400
+     ],
+     "viewport": [
+      1440,
+      900
+     ],
+     "visible": true,
+     "containersCreated": 27,
+     "cardCount": 3,
+     "containers": 3,
+     "minFont": 12,
+     "textResolution": 2.656418139892391,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 560.61,
+        "y": 206.38,
+        "w": 318.77,
+        "h": 119.54
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 560.61,
+        "y": 389.67,
+        "w": 318.77,
+        "h": 119.54
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 560.61,
+        "y": 572.96,
+        "w": 318.77,
+        "h": 119.54
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "18px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 218.33,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "在办 3",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 616.4,
+       "sy": 272.12,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "待办 —",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 688.12,
+       "sy": 272.12,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入 · 待办 未记录",
+       "fontSize": "12px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 296.03,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "18px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 401.62,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 616.4,
+       "sy": 455.41,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "待办 —",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 688.12,
+       "sy": 455.41,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "已归档 · 不可进入 · 待办 未记录",
+       "fontSize": "12px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 479.32,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "18px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 584.91,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "在办 15",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 616.4,
+       "sy": 638.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "待办 15",
+       "fontSize": "13px",
+       "resolution": 2.656418139892391,
+       "sx": 688.12,
+       "sy": 638.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "+7",
+       "fontSize": "12px",
+       "resolution": 2.656418139892391,
+       "sx": 847.51,
+       "sy": 638.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "12px",
+       "resolution": 2.656418139892391,
+       "sx": 584.52,
+       "sy": 662.62,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "x": 12,
+      "y": 52,
+      "w": 320,
+      "h": 657
+     },
+     "railRight": {
+      "x": 1068,
+      "y": 52,
+      "w": 360,
+      "h": 678
+     },
+     "commandPanel": {
+      "x": 324,
+      "y": 808,
+      "w": 792,
+      "h": 87
+     },
+     "minimap": {
+      "x": 1222,
+      "y": 742,
+      "w": 202,
+      "h": 142
+     },
+     "replay": {
+      "x": 324,
+      "y": 777,
+      "w": 792,
+      "h": 28
+     }
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 560.61,
+       "y": 206.38,
+       "w": 318.77,
+       "h": 119.54
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 560.61,
+       "y": 389.67,
+       "w": 318.77,
+       "h": 119.54
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 560.61,
+       "y": 572.96,
+       "w": 318.77,
+       "h": 119.54
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-many-1440x900": {
+    "scene": {
+     "zoom": 0.38,
+     "scroll": [
+      880,
+      750
+     ],
+     "worldView": [
+      -320,
+      0,
+      3840,
+      2400
+     ],
+     "viewport": [
+      1440,
+      900
+     ],
+     "visible": true,
+     "containersCreated": 63,
+     "cardCount": 7,
+     "containers": 7,
+     "minFont": 12,
+     "textResolution": 2.6661022594013204,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 143.18,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 234.73,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_beta",
+       "name": "wsp_beta",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 326.27,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_delta",
+       "name": "wsp_delta",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 417.82,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_epsilon",
+       "name": "wsp_epsilon",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 509.36,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_gamma",
+       "name": "wsp_gamma",
+       "current": false,
+       "screen": {
+        "x": 560.03,
+        "y": 600.91,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 560.03,
+        "y": 692.46,
+        "w": 319.93,
+        "h": 63.99
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 153.18,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "在办 3",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 188.17,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 244.73,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 279.72,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "wsp_beta",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 336.27,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "在办 1",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 371.26,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "wsp_delta",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 427.82,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "在办 2",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 462.81,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "wsp_epsilon",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 519.36,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "在办 5",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 554.36,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "wsp_gamma · 目录丢失",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 610.91,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 645.9,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "16px",
+       "resolution": 2.6661022594013204,
+       "sx": 582.03,
+       "sy": 702.45,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "在办 15",
+       "fontSize": "12px",
+       "resolution": 2.6661022594013204,
+       "sx": 614.02,
+       "sy": 737.45,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      1440,
+      900
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 40
+     },
+     "railLeft": {
+      "x": 12,
+      "y": 52,
+      "w": 320,
+      "h": 657
+     },
+     "railRight": {
+      "x": 1068,
+      "y": 52,
+      "w": 360,
+      "h": 678
+     },
+     "commandPanel": {
+      "x": 324,
+      "y": 808,
+      "w": 792,
+      "h": 87
+     },
+     "minimap": {
+      "x": 1222,
+      "y": 742,
+      "w": 202,
+      "h": 142
+     },
+     "replay": {
+      "x": 324,
+      "y": 777,
+      "w": 792,
+      "h": 28
+     }
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 560.03,
+       "y": 143.18,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 560.03,
+       "y": 234.73,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_beta",
+      "screen": {
+       "x": 560.03,
+       "y": 326.27,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_delta",
+      "screen": {
+       "x": 560.03,
+       "y": 417.82,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_epsilon",
+      "screen": {
+       "x": 560.03,
+       "y": 509.36,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_gamma",
+      "screen": {
+       "x": 560.03,
+       "y": 600.91,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 560.03,
+       "y": 692.46,
+       "w": 319.93,
+       "h": 63.99
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-few-640x1200": {
+    "scene": {
+     "zoom": 0.25,
+     "scroll": [
+      1280,
+      600
+     ],
+     "worldView": [
+      320,
+      -1200,
+      2560,
+      4800
+     ],
+     "viewport": [
+      640,
+      1200
+     ],
+     "visible": true,
+     "containersCreated": 39,
+     "cardCount": 3,
+     "containers": 3,
+     "minFont": 11,
+     "textResolution": 3.9990899848567794,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 175.91,
+        "y": 404.7,
+        "w": 287.93,
+        "h": 103.98
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 175.91,
+        "y": 548.01,
+        "w": 287.93,
+        "h": 103.98
+       },
+       "layoutScale": 1
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 175.91,
+        "y": 691.32,
+        "w": 287.93,
+        "h": 103.98
+       },
+       "layoutScale": 1
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "16.2px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 415.5,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "在办 3",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 226.3,
+       "sy": 464.09,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "待办 —",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 291.08,
+       "sy": 464.09,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "目录 正常 · 点击进入 · 待办 未记录",
+       "fontSize": "11px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 485.68,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "16.2px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 558.81,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 226.3,
+       "sy": 607.4,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "待办 —",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 291.08,
+       "sy": 607.4,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "已归档 · 不可进入 · 待办 未记录",
+       "fontSize": "11px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 628.99,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "16.2px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 702.12,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "在办 15",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 226.3,
+       "sy": 750.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "待办 15",
+       "fontSize": "11.700000000000001px",
+       "resolution": 3.9990899848567794,
+       "sx": 291.08,
+       "sy": 750.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "+7",
+       "fontSize": "11px",
+       "resolution": 3.9990899848567794,
+       "sx": 435.05,
+       "sy": 750.71,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "目录 正常 · 点击进入",
+       "fontSize": "11px",
+       "resolution": 3.9990899848567794,
+       "sx": 197.5,
+       "sy": 772.31,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 640,
+      "h": 117
+     },
+     "railLeft": null,
+     "railRight": null,
+     "commandPanel": null,
+     "minimap": null,
+     "replay": null
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 175.91,
+       "y": 404.7,
+       "w": 287.93,
+       "h": 103.98
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 175.91,
+       "y": 548.01,
+       "w": 287.93,
+       "h": 103.98
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 175.91,
+       "y": 691.32,
+       "w": 287.93,
+       "h": 103.98
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   },
+   "overview-many-640x1200": {
+    "scene": {
+     "zoom": 0.25,
+     "scroll": [
+      1280,
+      600
+     ],
+     "worldView": [
+      320,
+      -1200,
+      2560,
+      4800
+     ],
+     "viewport": [
+      640,
+      1200
+     ],
+     "visible": true,
+     "containersCreated": 84,
+     "cardCount": 7,
+     "containers": 7,
+     "minFont": 11,
+     "textResolution": 3.9887753645255937,
+     "cards": [
+      {
+       "id": "wsp_alpha",
+       "name": "wsp_alpha",
+       "current": false,
+       "screen": {
+        "x": 64.57,
+        "y": 428.08,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_archived",
+       "name": "wsp_archived",
+       "current": false,
+       "screen": {
+        "x": 334.64,
+        "y": 428.08,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_beta",
+       "name": "wsp_beta",
+       "current": false,
+       "screen": {
+        "x": 64.57,
+        "y": 521.42,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_delta",
+       "name": "wsp_delta",
+       "current": false,
+       "screen": {
+        "x": 334.64,
+        "y": 521.42,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_epsilon",
+       "name": "wsp_epsilon",
+       "current": false,
+       "screen": {
+        "x": 64.57,
+        "y": 614.76,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_gamma",
+       "name": "wsp_gamma",
+       "current": false,
+       "screen": {
+        "x": 334.64,
+        "y": 614.76,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      },
+      {
+       "id": "wsp_sandbox",
+       "name": "默认沙盒",
+       "current": true,
+       "screen": {
+        "x": 64.57,
+        "y": 708.1,
+        "w": 240.54,
+        "h": 63.82
+       },
+       "layoutScale": 0.84
+      }
+     ],
+     "texts": [
+      {
+       "text": "wsp_alpha",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 81.11,
+       "sy": 435.59,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "在办 3",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 105.16,
+       "sy": 461.9,
+       "card": "wsp_alpha"
+      },
+      {
+       "text": "wsp_archived",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 351.17,
+       "sy": 435.59,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 375.23,
+       "sy": 461.9,
+       "card": "wsp_archived"
+      },
+      {
+       "text": "wsp_beta",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 81.11,
+       "sy": 528.94,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "在办 1",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 105.16,
+       "sy": 555.24,
+       "card": "wsp_beta"
+      },
+      {
+       "text": "wsp_delta",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 351.17,
+       "sy": 528.94,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "在办 2",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 375.23,
+       "sy": 555.24,
+       "card": "wsp_delta"
+      },
+      {
+       "text": "wsp_epsilon",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 81.11,
+       "sy": 622.28,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "在办 5",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 105.16,
+       "sy": 648.59,
+       "card": "wsp_epsilon"
+      },
+      {
+       "text": "wsp_gamma · 目录丢失",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 351.17,
+       "sy": 622.28,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "在办 0",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 375.23,
+       "sy": 648.59,
+       "card": "wsp_gamma"
+      },
+      {
+       "text": "默认沙盒",
+       "fontSize": "12.061013596875px",
+       "resolution": 3.9887753645255937,
+       "sx": 81.11,
+       "sy": 715.62,
+       "card": "wsp_sandbox"
+      },
+      {
+       "text": "在办 15",
+       "fontSize": "11px",
+       "resolution": 3.9887753645255937,
+       "sx": 105.16,
+       "sy": 741.93,
+       "card": "wsp_sandbox"
+      }
+     ],
+     "empty": false
+    },
+    "hud": {
+     "viewport": [
+      640,
+      1200
+     ],
+     "topbar": {
+      "x": 0,
+      "y": 0,
+      "w": 640,
+      "h": 117
+     },
+     "railLeft": null,
+     "railRight": null,
+     "commandPanel": null,
+     "minimap": null,
+     "replay": null
+    },
+    "overlaps": [
+     {
+      "id": "wsp_alpha",
+      "screen": {
+       "x": 64.57,
+       "y": 428.08,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_archived",
+      "screen": {
+       "x": 334.64,
+       "y": 428.08,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_beta",
+      "screen": {
+       "x": 64.57,
+       "y": 521.42,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_delta",
+      "screen": {
+       "x": 334.64,
+       "y": 521.42,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_epsilon",
+      "screen": {
+       "x": 64.57,
+       "y": 614.76,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_gamma",
+      "screen": {
+       "x": 334.64,
+       "y": 614.76,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     },
+     {
+      "id": "wsp_sandbox",
+      "screen": {
+       "x": 64.57,
+       "y": 708.1,
+       "w": 240.54,
+       "h": 63.82
+      },
+      "topbar": 0,
+      "railLeft": 0,
+      "railRight": 0,
+      "commandPanel": 0,
+      "minimap": 0,
+      "insideViewport": true
+     }
+    ],
+    "cardCardOverlap": 0,
+    "pageErrors": []
+   }
+  }
+ }
+}

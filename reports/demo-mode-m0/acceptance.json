@@ -1,0 +1,274 @@
+{
+  "ok": true,
+  "generatedAt": "2026-12-04T07:11:16.894Z",
+  "dataDir": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea",
+  "characterId": "character_1796368241778_1",
+  "completed": {
+    "envelope": {
+      "taskId": "task_1796368241782_1",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "completed",
+      "failureCode": null,
+      "workspace": {
+        "path": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-workspaces/task_1796368241782_1/worktree",
+        "branch": "stratix/task_1796368241782_1",
+        "baseCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "headCommit": "957fee464c06c4db7a726fed3fca05e57a29fd30",
+        "wipCommit": "957fee464c06c4db7a726fed3fca05e57a29fd30"
+      },
+      "changes": {
+        "files": [
+          {
+            "path": "m0-completed.txt",
+            "added": 1,
+            "removed": 0
+          }
+        ],
+        "untracked": []
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": 2,
+        "failed": 0,
+        "skipped": 1,
+        "logPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368241782_1/session.log"
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368241782_1",
+        "diffPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368241782_1/workspace.diff",
+        "sessionLogPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368241782_1/session.log"
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    },
+    "stages": [
+      "接单",
+      "施工",
+      "验证",
+      "完工 / 失败"
+    ],
+    "reportText": "\n              STRATIX // 战报卡COMPLETED\n              M0_ACCEPT_OK 战报卡真实改动与验证\n              \n                角色M0真实验收 Agent · character_1796368241778_1\n                改动1 文件 · +1 / -0 · 未跟踪 0\n                验证命令未记录 · exit — · 通过 2 · 失败 0 · 跳过 1\n                分支stratix/task_1796368241782_1\n                耗时466ms\n              \n              task_1796368241782_1导出 PNG\n            ",
+    "png": "/home/hotjp/Work/stratix-demo-mode/reports/demo-mode-m0/completed-battle-report.png",
+    "sha256": "7ae64a489842dd80f11dcefbcc9bfbe13ca362fbf607b5080a22240f9e965bdf",
+    "screenshot": "/home/hotjp/Work/stratix-demo-mode/reports/demo-mode-m0/completed-replay.png"
+  },
+  "failed": {
+    "envelope": {
+      "taskId": "task_1796368242546_4",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "failed",
+      "failureCode": "nonzero_exit",
+      "workspace": {
+        "path": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-workspaces/task_1796368242546_4/worktree",
+        "branch": "stratix/task_1796368242546_4",
+        "baseCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "headCommit": "511ccac4b6dec24739879a8cb9dd9146e1dfc722",
+        "wipCommit": "511ccac4b6dec24739879a8cb9dd9146e1dfc722"
+      },
+      "changes": {
+        "files": [
+          {
+            "path": "m0-failed.txt",
+            "added": 1,
+            "removed": 0
+          }
+        ],
+        "untracked": []
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": null,
+        "failed": null,
+        "skipped": null,
+        "logPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368242546_4/session.log"
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368242546_4",
+        "diffPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368242546_4/workspace.diff",
+        "sessionLogPath": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-artifacts/task_1796368242546_4/session.log"
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    },
+    "stages": [
+      "接单",
+      "施工",
+      "验证",
+      "完工 / 失败"
+    ],
+    "reportText": "\n              STRATIX // 战报卡FAILED\n              M0_ACCEPT_FAIL 真实非零退出失败\n              \n                角色M0真实验收 Agent · character_1796368241778_1\n                改动1 文件 · +1 / -0 · 未跟踪 0\n                验证命令未记录 · exit — · 通过 — · 失败 — · 跳过 —\n                分支stratix/task_1796368242546_4\n                耗时426ms\n              \n              task_1796368242546_4导出 PNG\n            ",
+    "png": "/home/hotjp/Work/stratix-demo-mode/reports/demo-mode-m0/failed-battle-report.png",
+    "sha256": "4b8a079bf0e39e155c25d2df291a3e3b5566d83157af947f7770d7e1af0fee63",
+    "screenshot": "/home/hotjp/Work/stratix-demo-mode/reports/demo-mode-m0/failed-replay.png"
+  },
+  "running": {
+    "before": {
+      "taskId": "task_1796368243229_7",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "running",
+      "failureCode": null,
+      "workspace": null,
+      "changes": {
+        "files": [],
+        "untracked": []
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": null,
+        "failed": null,
+        "skipped": null,
+        "logPath": null
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": null,
+        "diffPath": null,
+        "sessionLogPath": null
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    },
+    "afterCompleted": {
+      "taskId": "task_1796368243229_7",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "running",
+      "failureCode": null,
+      "workspace": {
+        "path": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-workspaces/task_1796368243229_7/worktree",
+        "branch": "stratix/task_1796368243229_7",
+        "baseCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "headCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "wipCommit": null
+      },
+      "changes": {
+        "files": [],
+        "untracked": [
+          "m0-running.txt"
+        ]
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": null,
+        "failed": null,
+        "skipped": null,
+        "logPath": null
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": null,
+        "diffPath": null,
+        "sessionLogPath": null
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    },
+    "afterFailed": {
+      "taskId": "task_1796368243229_7",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "running",
+      "failureCode": null,
+      "workspace": {
+        "path": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-workspaces/task_1796368243229_7/worktree",
+        "branch": "stratix/task_1796368243229_7",
+        "baseCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "headCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "wipCommit": null
+      },
+      "changes": {
+        "files": [],
+        "untracked": [
+          "m0-running.txt"
+        ]
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": null,
+        "failed": null,
+        "skipped": null,
+        "logPath": null
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": null,
+        "diffPath": null,
+        "sessionLogPath": null
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    },
+    "final": {
+      "taskId": "task_1796368243229_7",
+      "characterId": "character_1796368241778_1",
+      "instanceId": "wsp_sandbox",
+      "status": "running",
+      "failureCode": null,
+      "workspace": {
+        "path": "/home/hotjp/.openclaw/workspace/.openclaw/tmp/stratix-m0-acceptance-K9Pwea/task-workspaces/task_1796368243229_7/worktree",
+        "branch": "stratix/task_1796368243229_7",
+        "baseCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "headCommit": "8874fad5c2b6e83a1f25377aefb0146e5e3340e3",
+        "wipCommit": null
+      },
+      "changes": {
+        "files": [],
+        "untracked": [
+          "m0-running.txt"
+        ]
+      },
+      "verification": {
+        "command": null,
+        "exitCode": null,
+        "passed": null,
+        "failed": null,
+        "skipped": null,
+        "logPath": null
+      },
+      "artifacts": {
+        "reportPath": null,
+        "rescueDir": null,
+        "diffPath": null,
+        "sessionLogPath": null
+      },
+      "dependsOn": [],
+      "blockedBy": null,
+      "segments": []
+    }
+  },
+  "readonly": {
+    "tasksBefore": 3,
+    "tasksAfter": 3,
+    "requests": [
+      "GET http://127.0.0.1:7724/api/storage/sessions?kind=task_run&limit=200&offset=0",
+      "GET http://127.0.0.1:7724/api/storage/sessions/session_task_run_1796368243231_7/events?limit=200&includeRaw=1",
+      "GET http://127.0.0.1:7724/api/storage/sessions/session_task_run_1796368242547_4/events?limit=200&includeRaw=1",
+      "GET http://127.0.0.1:7724/api/storage/sessions/session_task_run_1796368241787_1/events?limit=200&includeRaw=1",
+      "GET http://127.0.0.1:7724/api/tasks/task_1796368241782_1/result",
+      "GET http://127.0.0.1:7724/api/storage/sessions?kind=task_run&limit=200&offset=0",
+      "GET http://127.0.0.1:7724/api/storage/sessions/session_task_run_1796368241787_1/events?limit=200&includeRaw=1",
+      "GET http://127.0.0.1:7724/api/tasks/task_1796368242546_4/result",
+      "GET http://127.0.0.1:7724/api/storage/sessions?kind=task_run&limit=200&offset=0",
+      "GET http://127.0.0.1:7724/api/storage/sessions/session_task_run_1796368242547_4/events?limit=200&includeRaw=1"
+    ]
+  },
+  "atlas": {
+    "taskId": "task_1796368243229_7",
+    "screenshot": "/home/hotjp/Work/stratix-demo-mode/reports/demo-mode-m0/atlas-focused-running-task.png"
+  }
+}

@@ -12,7 +12,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
-import WebSocket from 'ws';
+import { WebSocket } from 'ws';
 
 import { StratixOpenClawConfig } from '@/stratix-core/stratix-protocol';
 

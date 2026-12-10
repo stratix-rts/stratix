@@ -1,13 +1,14 @@
 /**
- * 文件职责：世界层(world) 与 HUD 层(hud) 之间全部通信类型的唯一事实源（总线契约）。
+ * 文件职责：世界层(world) 与 HUD 层(hud) 之间全部通信类型的兼容契约面。
  *   来源：docs/REFACTOR_PLAN_V3.md §5「总线契约草案」（V3.1 冻结版）。
- * 输入：无（纯类型 + 冻结常量，本文件无任何 import）。
+ *   task / mission 域类型与常量由 @stratix/task-engine 持有，此处原样再导出。
+ * 输入：无（纯类型 + 冻结常量）。
  * 输出：WorldState（core → 两层广播）、HudCommand（hud → core）、WorldEvent（world → core）。
  * 禁止事项：
- *   1. 引入任何 import —— 契约文件必须是依赖图的叶子，任何依赖都会让两层间接耦合；
+ *   1. 引入 IO 或运行时层依赖 —— 只允许再导出纯任务域包；
  *   2. 出现 any —— 契约类型必须可静态穷尽，any 会让调用方绕过总线铁律（编译期即失效）；
  *   3. 引用 Phaser / DOM / Vue 类型 —— 形状类型（Point/Bounds）在本文件自定义；
- *   4. 写业务逻辑或状态机 —— 状态机实现属于 core/unit、core/mission，本文件只描述"长什么样"。
+ *   4. 写业务逻辑或状态机 —— task/mission 状态机在 @stratix/task-engine，本文件只描述"长什么样"。
  *
  * 通信铁律（P3）：
  *   hud → core  只允许 HudCommand；world → core 只允许 WorldEvent；core → 两层 只广播 WorldState。
@@ -15,6 +16,25 @@
  *
  * 版本约定：新增字段走 `@since v3.x` 注释，不改已有字段语义，保证 world/hud 两层可并行开发。
  */
+
+import type {
+  CharacterTask,
+  ConfirmDecision,
+  MissionBrief,
+  MissionDecompositionSpec,
+  MissionPriority,
+  MissionView,
+  ProjectInstanceId,
+  TaskWorkspaceSpec,
+  // SAC A1：task.assign 的拉取式入队字段（形状与词表由 @stratix/task-engine 持有）。
+  TaskDifficulty,
+  TaskFamily,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
+} from '@stratix/task-engine';
 
 // ============================================================================
 // 冻结常量（契约级上限：两层共用同一份数值，避免各自硬编码出不同上限）
@@ -27,7 +47,7 @@ export const NOTICE_TTL_MS = 6000;
 export const MAX_NOTICES = 50;
 
 /** 选择集上限。全选/框选时按数组顺序保留前 N 个，避免超大编组拖垮状态广播与渲染。 */
-export const MAX_SELECTION_SIZE = 256;
+export { MAX_SELECTION_SIZE } from '@stratix/task-engine';
 
 /**
  * @since v3.34（task_058）编组槽位下限（含）。槽位即 Ctrl/⌘+数字 建组、数字键召回的那个 N。
@@ -68,7 +88,7 @@ export const MAX_MISSIONS = 100;
  * 不设上限，一条被反复记账的任务会把广播体积顶起来（perf 硬约束：广播体积必须有界）。
  * 超限时丢**最旧**的：最近发生的事才有排查价值。
  */
-export const MAX_MISSION_CHECKPOINTS = 64;
+export { MAX_MISSION_CHECKPOINTS } from '@stratix/task-engine';
 
 /**
  * @since v3.11（task_155）任务标题的**占位值** —— 任务发起时还没有标题（用户不提供标题了），
@@ -86,7 +106,13 @@ export const MISSION_TITLE_PENDING = '生成中…';
  * why 需要它：dependsOn 同样是随状态全量广播的数组，且依赖越多，isMissionUnlocked 的判定越贵
  * （逐条查表）。32 条对"一条任务等几件前置事"足够宽松。
  */
-export const MAX_MISSION_DEPENDENCIES = 32;
+export {
+  DEFAULT_MISSION_PRIORITY,
+  DEFAULT_MISSION_WIP_LIMIT,
+  MAX_MISSION_DEPENDENCIES,
+  MISSION_PRIORITIES,
+} from '@stratix/task-engine';
+export type { MissionPriority } from '@stratix/task-engine';
 
 /**
  * @since v3.16 角色任务（task.assign 派发）条数上限（core/task 强制）。
@@ -98,6 +124,12 @@ export const MAX_TASKS = 100;
 /**
  * @since v3.16 任务指令长度上限。prompt 会随 WorldState.tasks 全量广播，必须有界；
  * 20k 码点对一条自由文本任务指令绰绰有余（对齐 chat 侧 IPC 的 prompt 上限档）。
+ *
+ * **单位：码点（Unicode code point），不是 UTF-16 code unit**（@since task_272）。
+ * why 写死在这里：core 的 assignTask 守门、MCP 工具的入参校验（countCodePoints）、
+ *   schema 的 maxLength 三处判的是同一个上限 —— 三处必须用同一把尺子。
+ *   按 UTF-16 单元判时，一个星平面字符（emoji 等）占 2 个单元 ⇒ 19999 个 emoji 在工具侧
+ *   （按码点）放行、在 core（按单元）拒收，同一批输入两侧结论相反（task_267_02 R2 观察）。
  */
 export const MAX_TASK_PROMPT_LEN = 20_000;
 
@@ -105,7 +137,19 @@ export const MAX_TASK_PROMPT_LEN = 20_000;
  * @since v3.16 任务输出**摘要**长度上限。WorldState 里的 task.output 只存摘要
  * （全文落 SQLite 的 tasks 表，见 app/services/task-service）；广播体积必须有界。
  */
-export const MAX_TASK_SUMMARY_LEN = 2_000;
+export { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
+
+/**
+ * @since v3.50（task-timeout）角色任务单轮执行的缺省超时（10 分钟）。
+ * 任务自身未指定时由 app 层服务默认值接手，最终回落到这里；持久化老行的 NULL 也按此值读取。
+ */
+export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
+
+/** 启用 idle 看门狗但未给具体阈值时的推荐值：大于正常模型首 token 延迟。 */
+export const DEFAULT_TASK_IDLE_TIMEOUT_MS = 180_000;
+
+/** 启用输出事件预算但未给具体上限时的推荐值。 */
+export const DEFAULT_TASK_MAX_OUTPUT_EVENTS = 10_000;
 
 /**
  * @since v3.40（task_091）会话记录条数上限（core/session 强制）。
@@ -302,7 +346,7 @@ export interface UnitView {
  *   **拒绝 = 'cancelled'**：契约里没有 'rejected' —— ConfirmDecision='reject' 落到 cancelled，
  *   "被拒绝作废"与"被叫停"在业务上同源，分成两个相位只会让 HUD 多一套词表。
  */
-export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done' | 'cancelled';
+export type { MissionPhase } from '@stratix/task-engine';
 
 /**
  * @since v3.38（task_077）任务正文契约（结构化 brief）—— 四段自由文本。
@@ -316,61 +360,36 @@ export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done
  * 四段都是**可选**的：缺省段 = 该段无内容（不是空串）。全空时 brief 整体不落到状态里
  * （见 core/mission/machine.ts 的 normalizeBrief），免得给裸任务塞一个空壳对象。
  */
-export interface MissionBrief {
-  /** 需求：要做什么（做什么算满足需求）。 */
-  readonly requirements?: string;
-  /** 验收标准：怎样算做完（**机器可读的核心诉求**）。 */
-  readonly acceptance?: string;
-  /** 交付物：交什么出来（文件 / 报告 / 结论）。 */
-  readonly deliverables?: string;
-  /** 约束：不能碰什么 / 必须怎么做。 */
-  readonly constraints?: string;
-}
+export type { MissionBrief } from '@stratix/task-engine';
 
 /**
  * @since v3.38（task_077）任务检查点（checkpoint）—— 一条 append-only 的记账行。
  * at = 记账时刻（epoch ms，由写入方给，本层不读时钟）；note = 这一刻发生了什么。
  */
-export interface MissionCheckpoint {
-  readonly at: number;
-  readonly note: string;
-}
+export type { MissionCheckpoint } from '@stratix/task-engine';
 
-export interface MissionView {
-  readonly id: string;
-  readonly title: string;
-  readonly phase: MissionPhase;
-  /** 指派对象：多选集合（编组）展开的单位 id 列表。 */
-  readonly unitIds: readonly string[];
-  readonly createdAt: number;
-  /**
-   * @since v3.38（task_077）结构化正文。**可选**：缺省 = 裸任务（只有标题）。
-   * why 可选而不是必填：旧构造点（MCP / HUD / 单测里的字面量）一律零改动即可编译 ——
-   * 新字段必须是"加不加都行"，否则每处构造点都得改一遍，收益与风险不成比例。
-   */
-  readonly brief?: MissionBrief;
-  /**
-   * @since v3.38（task_077）检查点历史（append-only）。**可选**：缺省 = 还没记过账。
-   * 上限 MAX_MISSION_CHECKPOINTS（超限丢最旧）。
-   */
-  readonly checkpoints?: readonly MissionCheckpoint[];
-  /**
-   * @since v3.38（task_077）依赖的任务 id 列表（前置任务）。**可选**：缺省 = 无依赖。
-   * 判定函数 isMissionUnlocked 见 core/mission/machine.ts。
-   */
-  readonly dependsOn?: readonly string[];
-  /**
-   * @since v3.3（task_175 / M1-01）所属项目实例 id。
-   * ★ **null 语义写死**：缺省 / null = **未归属**（老数据语义：一个没有项目归属的全局战场）。
-   *   默认沙盒有真实 id（`DEFAULT_INSTANCE_ID = 'wsp_sandbox'`），不用 null 表示。
-   * 为什么要它：mission 是纯内存状态机（不落库），但「这张图上有哪些编组任务」必须是副本内的事
-   *   —— 否则切副本时 mission 池会串。
-   * 走可选增补：契约增补不许破既有 MissionView 构造点（MCP / HUD / 单测字面量）的编译。
-   */
-  readonly instanceId?: ProjectInstanceId | null;
-}
+export type { ConfirmDecision, MissionView } from '@stratix/task-engine';
 
-export type ConfirmDecision = 'accept' | 'reject';
+/**
+ * @since task_201_02 一次动态拆解的**子任务合同**（specs 元素形状）—— 由 `@stratix/task-engine`
+ *   持有（mission.decompose 命令载荷复用它，不另造一套子任务合同类型）。
+ * key / title / brief 四段 / dependsOnKeys（客户端键 DAG）等合法性全部由包里的
+ *   validateMissionDecomposition 裁决，本契约面只描述"长什么样"。
+ */
+export type { MissionDecompositionSpec } from '@stratix/task-engine';
+
+/**
+ * @since task_201_02 父任务上的**拆解审计记录**（物化产物：拆解时刻 + key → missionId 映射）。
+ * 快照持久化按它恢复父子关系；父任务聚合验收门（evaluateParentMissionCompletion）以它为权威。
+ */
+export type { MissionDecompositionRecord } from '@stratix/task-engine';
+
+/**
+ * @since task_201_02 一次拆解的**子任务数量**上限（含）。同一来源还有下限
+ *   MIN_DECOMPOSITION_CHILDREN —— 两者都冻结在包里，core 侧只在容量估算时消费上限
+ *   （world-snapshot 解析侧用它拒绝"不可能合法"的超员审计记录，不截断伪造）。
+ */
+export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
 
 // ============================================================================
 // 角色任务（@since v3.16 —— core/task 的状态投影，状态机实现在 core/task/）
@@ -390,20 +409,14 @@ export type ConfirmDecision = 'accept' | 'reject';
  *   被 cancel（驳回才是它的出口）。
  * **失败不自动重试**：重新派发是用户的显式动作（038 起的派发表单 / 047 的失败重派按钮）。
  */
-export type TaskStatus =
-  | 'queued'
-  | 'running'
-  | 'awaiting_approval'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
+export type { TaskStatus } from '@stratix/task-engine';
 
 /**
  * @since v3.25（task_049）计划草稿长度上限。task.plan 随 WorldState.tasks 全量广播
  * （审批卡要显示计划全文，不能只存摘要），必须有界；8k 码点对一份执行计划绰绰有余
  * （超限截断存档，全文仍在任务输出流缓冲与 SQLite 的 output 快照里）。
  */
-export const MAX_TASK_PLAN_LEN = 8_000;
+export { MAX_TASK_PLAN_LEN } from '@stratix/task-engine';
 
 /**
  * @since v3.25（task_049）计划挂起标记。plan-first 人设的任务 prompt 尾部指示 agent
@@ -491,43 +504,48 @@ export const MAX_PIPELINE_ISSUE_LEN = 2_000;
  * 单位忙闲由任务派生：有 running 任务 → 单位 status='busy'（awaiting 不算忙 ——
  * 它在等用户，不在干活，头顶?浮标是它的表现，见 world/objects/task-fx）。
  */
-export interface CharacterTask {
-  readonly id: string;
-  readonly characterId: string;
-  /** 任务指令原文（trim 后非空，长度 ≤ MAX_TASK_PROMPT_LEN）。 */
-  readonly prompt: string;
-  readonly status: TaskStatus;
-  readonly createdAt: number;
-  /** 开工时间（queued→running 时盖）；未开工为 null。 */
-  readonly startedAt: number | null;
-  /** 收尾时间（终态时盖）；未收尾为 null。 */
-  readonly endedAt: number | null;
-  /** 输出摘要 / 失败原因（见上文字段语义）；长度 ≤ MAX_TASK_SUMMARY_LEN。 */
-  readonly output: string;
-  /**
-   * @since v3.25（task_049）计划草稿：plan-first 任务在 awaiting_approval 时由状态机
-   * 写入（已剥离标记行、≤ MAX_TASK_PLAN_LEN）；approve 后继续随任务携带（存档语义，
-   * completed 任务里的 plan = 「这单是按这份计划做完的」溯源），reject 的 failed 任务里
-   * 它就是被驳回的计划存档。非 plan-first 任务恒缺省（不占字段）。
-   */
-  readonly plan?: string;
-  /**
-   * @since v3.36（task_076）关联的战场任务（mission）id：**这条角色任务是为哪条 mission 跑的**。
-   * 缺省 / null = 与 mission 无关的普通派发（老行为，零影响）。
-   * 它是回报链的钥匙：任务到终态时由 app 层 task-service 据此把终态回报给 mission
-   * （completed → mission 收尾；failed → mission 按中止收尾）。
-   * 走可选增补（与 Notice.missionId / Notice.source 同款惯例）：契约增补不许破既有构造点
-   * （core / hud 单测夹具、老快照都不带它）。
-   */
-  readonly missionId?: string | null;
-  /**
-   * @since v3.3（task_175 / M1-01）所属项目实例 id。
-   * ★ **null 语义写死**：缺省 / null = **未归属**（老数据语义：没有项目归属的散兵任务）。
-   *   默认沙盒有真实 id（`DEFAULT_INSTANCE_ID = 'wsp_sandbox'`），不用 null 表示。
-   * 走可选增补（与 missionId 同款惯例）：契约增补不许破既有 CharacterTask 构造点的编译。
-   */
-  readonly instanceId?: ProjectInstanceId | null;
-}
+export type {
+  CharacterTask,
+  TaskDeliveryContract,
+  TaskWorkspaceSpec,
+} from '@stratix/task-engine';
+
+/**
+ * @since SAC A1 拉取式任务字段 —— 形状与常量由 @stratix/task-engine 持有，此处原样再导出
+ * （app / gateway / hud 各层只认本契约文件，不跨层直引包）。
+ */
+export {
+  DEFAULT_CLAIM_LEASE_MS,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  TASK_DIFFICULTIES,
+  TASK_FAMILIES,
+  TASK_RISKS,
+} from '@stratix/task-engine';
+export type {
+  TaskClaim,
+  TaskDifficulty,
+  TaskFamily,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
+} from '@stratix/task-engine';
+
+/**
+ * @since SAC E15 任务目标（goal 爬山循环）—— 形状与常量由 @stratix/task-engine 持有，此处原样
+ * 再导出（app / gateway 各层只认本契约文件）。goal.phase 是 goal 自己的相位（GOAL_PHASES 四值），
+ * **不是**任务相位（TaskStatus 六值）—— 两套词表零交集，取值域测试在 core/goal 钉住。
+ */
+export {
+  DEFAULT_GOAL_MAX_ROUNDS,
+  GOAL_PHASES,
+  MAX_GOAL_RATIONALE_LEN,
+  MAX_GOAL_ROUNDS,
+  MAX_GOAL_TEXT_LEN,
+  isGoalPhase,
+} from '@stratix/task-engine';
+export type { GoalPhase, TaskGoal } from '@stratix/task-engine';
 
 // ============================================================================
 // 选择 / 编组
@@ -564,17 +582,14 @@ export interface SelectionState {
 //   偏好的唯一真相源现在在**本机持久层**（localStorage），键名冻结在各处的常量里：
 //     通知提示 / 上下文注入 / 单位名字 → 本文件下方的三个 KEY 常量；
 //     音效总开关 / 音量 → hud/sound-engine.ts（两个读侧都在 HUD 侧）。
-//   ★ 皮肤（theme.set）同样不在契约里：它是每客户端本地的展示偏好，由 hud bridge
-//     本地消费 token 完成切换，core 侧没有回读通道 —— 另立字段只会造出第二个真相源。
+//   ★ 皮肤（theme.set）同样不在契约里：它是每客户端本地的展示偏好，由 hud bridge 消费。
+// task_180 更新：纯展示偏好仍走 localStorage；上下文注入已迁到 service 的 dataDir。
+// 下面的 STRATIX_CONTEXT_TOGGLE_KEY 仅为旧版本一次性迁移保留，不再是运行时真相源。
 
 /**
- * 上下文注入全局开关的 localStorage 键（@since v3.29，task_053）。
- * 值 '0' = 关；无键 / 其它值 = 开。why 冻结在 core：写入方（hud/settings-screen 的
- * 「上下文注入」行）与读取方（app/services/stratix-context 的全局开关裁决）都在
- * core 之上，公共底座冻结一份键名，两侧不各抄字面量。why 走 localStorage 而不进契约的
- * 偏好视图（task_130 已把那个死字段删掉，见上方「用户偏好」段）：偏好要「刷新后仍保持」，
- * 而这个开关只在本机渲染进程内生效（不进 WorldState、不随广播），localStorage
- * 的轻量落地是刻意的取舍（task_053 规格③）。
+ * 旧版上下文注入开关的 localStorage 键（task_053）。
+ * @deprecated task_180 起真相在 backend-preferences.json；只供首次启动迁移读取一次。
+ * 值 '0' = 关，其余 / 无键 = 开。迁移成功后立即移除，设置屏与注入服务均不得再读它。
  */
 export const STRATIX_CONTEXT_TOGGLE_KEY = 'stratix.context.enabled';
 
@@ -624,6 +639,9 @@ export const STRATIX_NOTIFICATIONS_TOGGLE_KEY = 'stratix.notifications.enabled';
  *   （isCustomAgentKind / customAgentIdOf / buildCustomAgentKind，见 custom-agent.ts 的校验口径）。
  * @since v3.33（task_088）并入 dsh（DeepSeek Harness）：第四种 CLI worker 形态，
  *   与 claude/kimi 平级（agent 同为 CLI worker，只是执行器不同 —— dsh 走 `npx -y @deepseek-ai/dsh`）。
+ * @since task_217_02_02 并入 minimax（MiniMax 官方编码 agent mcode）：第七种 CLI worker 形态，
+ *   走 `mise exec node@<ver> -- npx -y -p @minimax-ai/code@<ver> mcode exec …`
+ *   （双 bin 必须 `-p <pkg> mcode`；node 门槛见 cli-transport/adapters/minimax.ts）。
  */
 export type BuiltinAgentKind =
   | 'claude-code'
@@ -631,7 +649,8 @@ export type BuiltinAgentKind =
   | 'opencode'
   | 'kimi'
   | 'openclaw'
-  | 'dsh';
+  | 'dsh'
+  | 'minimax';
 
 /** 自定义 agent 的 kind 前缀（`custom:<注册表id>`）。常量冻结在 core：两侧不许各抄字面量。 */
 export const CUSTOM_AGENT_KIND_PREFIX = 'custom:';
@@ -639,7 +658,7 @@ export const CUSTOM_AGENT_KIND_PREFIX = 'custom:';
 /** 自定义 agent 的 kind 形态（模板字面量：前缀 + 注册表 id）。id 的合法性口径见 core/custom-agent.ts。 */
 export type CustomAgentKind = `${typeof CUSTOM_AGENT_KIND_PREFIX}${string}`;
 
-/** @since v3.7 内置五家（@since v3.33 task_088 起为六家，含 dsh）；@since v3.32（task_056）并上自定义段（`custom:<id>`）。 */
+/** @since v3.7 内置五家（@since v3.33 task_088 起为六家，含 dsh；@since task_217_02_02 起为七家，含 minimax）；@since v3.32（task_056）并上自定义段（`custom:<id>`）。 */
 export type AgentKind = BuiltinAgentKind | CustomAgentKind;
 
 /**
@@ -647,6 +666,7 @@ export type AgentKind = BuiltinAgentKind | CustomAgentKind;
  * @since v3.32（task_056）语义收窄为**内置**的枚举 —— 自定义注册是动态集合（在 custom_agents 表里），
  *   静态词表枚举不了它；判"这个 kind 能不能绑角色"一律走 isBindableAgentKind（内置 ∪ 合法 custom 段）。
  * @since v3.33（task_088）并入 dsh。
+ * @since task_217_02_02 并入 minimax（MiniMax mcode）。
  */
 export const AGENT_KINDS: readonly BuiltinAgentKind[] = [
   'claude-code',
@@ -655,6 +675,7 @@ export const AGENT_KINDS: readonly BuiltinAgentKind[] = [
   'kimi',
   'openclaw',
   'dsh',
+  'minimax',
 ];
 
 /**
@@ -679,7 +700,7 @@ export function buildCustomAgentKind(id: string): CustomAgentKind {
 }
 
 /**
- * @since v3.32（task_056）kind 能否绑角色建档：内置六家（AGENT_KINDS）∪ 形状合法的自定义段。
+ * @since v3.32（task_056）kind 能否绑角色建档：内置七家（AGENT_KINDS）∪ 形状合法的自定义段。
  * 建档校验（character/profile.ts）、恢复翻译（game-save-coordinator）、向导可建档名单共用这一份裁决，
  * 不许三处各写一套（否则一处认自定义另一处不认，档案会被静默降级成"未绑定"）。
  */
@@ -693,6 +714,15 @@ export function isBindableAgentKind(kind: string): kind is AgentKind {
  *   why 要上限：名字随 WorldState 全量广播，且要画在像素头像旁边；无上限的名字既撑爆广播也画不下。
  */
 export const MAX_CHARACTER_NAME_LEN = 24;
+
+/**
+ * @since task_254_01 角色级模型标识（CharacterView.model）的长度上限（按 Unicode 码点计）。
+ *   why 要上限：model 随 WorldState.characters **全量广播**，无上限的标识会撑爆广播（perf 硬约束：数据不许无限增长）。
+ *   why 是 120：各家 CLI 的模型名长短不一（`minimax/MiniMax-M4`、带厂商前缀与日期后缀的 OpenAI 式长名），
+ *   120 码点对任何一家都绰绰有余，又足够短 —— 不必等广播出去才发现撑爆。
+ *   core **不校验模型是否真实存在**（各家词表不同，core 不认识）；只管「有界、单行、非空」。
+ */
+export const MAX_CHARACTER_MODEL_LEN = 120;
 
 /**
  * @since v3.7 皮肤 id 长度上限。skinId 是**资源键**（core 不解析、不校验资源是否存在），
@@ -867,6 +897,11 @@ export interface AgentProfile {
   /** 外部会话 id（各家 CLI 原样透传）；未建立会话时为 null。 */
   readonly externalSessionId?: string | null;
   /**
+   * @since task_254_01 角色级模型绑定（= CharacterView.model 的投影）。
+   * 可选：角色没绑模型 → 投影里就不带这个键（与 appearance 同一写法，不凭空多一个 undefined 字段）。
+   */
+  readonly model?: string | null;
+  /**
    * @since v3.10 角色外观（LPC 合成栈的数据面）。
    * 可选：老档案没有外观 → 字段缺省（core 不替它编一个默认长相）。
    * 渲染侧（world/appearance）据此合成精灵；core 不解析素材、不校验资源是否存在。
@@ -898,6 +933,22 @@ export interface CharacterView {
    * 可选：老档案无外观 → 缺省。core 不解析素材、不校验部位资源是否存在（那是渲染侧的事）。
    */
   readonly appearance?: CharacterAppearance | null;
+  /**
+   * @since task_254_01 角色级模型绑定（角色档案增 model 的第一半：**只做契约与读写面**）。
+   * 含义：这个角色的活交给它绑定的 CLI 时，**指定用哪个模型**（模型标识原样透传，core 不解析）。
+   * ★ 两种写法同义：**字段缺省 = null = 未绑定**（= 用该 CLI 的默认模型）—— 老档案没有这个键，
+   *   core 不替它编一个默认模型（「默认」是 CLI 的事，不是档案里的事实）。
+   * ★ **core 不校验模型是否真实存在**：各家 CLI 的模型名各不相同，core 不认识词表；
+   *   形状裁决（非空 / 单行 / ≤ MAX_CHARACTER_MODEL_LEN 码点）在 core/character/profile.ts 的
+   *   resolveCharacterModelBinding，建档与改档共用那一份。
+   * 读写面：建档 = `character.create` 带 model；改档 / 解绑 = `character.model.update`
+   *   （对应 core/character/manager.updateModel）。
+   * ⚠️ **运行期把 model 透传给 CLI 是第二半（task_254_02），本字段落地时派单行为不变** ——
+   *   在那之前它只是档案里的一条事实（能力屏可读），不影响任何派单。
+   * ⚠️ 战场单位**不投影** model（不画在战场上）：广播出口仍只有 WorldState.characters 这一处，不新增第二份真相。
+   * 走可选增补：契约增补不许破既有 CharacterView 构造点的编译。
+   */
+  readonly model?: string | null;
   /**
    * @since v3.29 上下文注入开关（task_053）：false = 该角色的对话 / 任务首发不附带
    * <stratix-context> 战场现状块。缺省 / null / true = 开（characters 表 context_enabled
@@ -942,13 +993,14 @@ export interface CharacterView {
 export type AgentDetectionTier = 'T1' | 'T2' | 'T3';
 
 /**
- * @since v3.8 **可检测**的本地 CLI agent 词表（T1-T3 全量 12 种）。
+ * @since v3.8 **可检测**的本地 CLI agent 词表（T1-T3 全量 13 种）。
  * why 与 AgentKind 分开成两份词表：AgentKind 是「角色**已绑定**的 agent 种类」
- *   （目前只有 T1 的 6 种，见 core/character/profile.ts 的建档校验），
+ *   （目前只有 T1 的 7 种，见 core/character/profile.ts 的建档校验），
  *   而检测词表覆盖 T1-T3 全量 —— 「探测到但还不能绑定」的 agent（T2/T3）得有地方安放，
  *   硬塞进 AgentKind 会让建档校验放行一批尚无适配实现的种类。
  * 两份词表是**包含关系**（AgentKind ⊂ DetectableAgentKind），不是同一份清单。
  * @since v3.33（task_088）并入 dsh（T1 —— 有 headless one-shot + NDJSON 事件流 + 会话 id）。
+ * @since task_217_02_02 并入 minimax（T1 —— mcode exec 有 headless one-shot + stream-json 合同）。
  */
 export const DETECTABLE_AGENT_KINDS = [
   // T1 —— 深度适配
@@ -958,6 +1010,7 @@ export const DETECTABLE_AGENT_KINDS = [
   'kimi',
   'openclaw',
   'dsh',
+  'minimax',
   // T2 —— 基础适配
   'gemini',
   'qwen',
@@ -1005,7 +1058,7 @@ export interface DetectedAgent {
   readonly path: string | null;
   /**
    * @since v3.32（task_056）显示名（仅自定义注册行携带：注册表里的用户命名）。
-   * why 加这个字段：内置六家有静态标签表（AGENT_KIND_LABELS），自定义注册的名字只存在
+   * why 加这个字段：内置七家有静态标签表（AGENT_KIND_LABELS），自定义注册的名字只存在
    * 注册表里 —— 检测行是它进入 WorldState 的唯一载体，不带名字 HUD 就只能显示 `custom:xxx`。
    * 内置行不带该键（undefined ≡ 无别名，渲染回落 agentKindLabel）。
    */
@@ -1189,7 +1242,7 @@ export type LayerTrigger = 'milestone' | 'replay' | 'director';
  * = 注册表里的稳定 id（DESIGN-workspace.md §2.4 的 `instanceId`），**路径移动后不变** ——
  * 它不是路径派生：路径会变，id 不该变。
  */
-export type ProjectInstanceId = string;
+export type { ProjectInstanceId } from '@stratix/task-engine';
 
 /**
  * @since v3.3（task_175 / M1-01）逻辑项目 id（= `.stratix/project.json` 的 id，随 git 传播，同源副本相同）。
@@ -1247,6 +1300,17 @@ export interface ProjectView {
  * why 与 ProjectView 分开：主仓与 worktree 的 id / 名字 / 契约完全相同，
  *   但路径、运行态、任务史各不相同 —— 合成一个类型就没有「同源不同物」的表达力。
  */
+export interface ProjectInstanceOverviewSummary {
+  /** Atlas 单实例口径的活动摘要；不代表 Agent 在线状态。 */
+  readonly active: boolean;
+  /** 该实例自己的未终结任务数。 */
+  readonly activeTaskCount: number;
+  /** 该实例自己的目录、服务或审批异常摘要。 */
+  readonly hasAnomaly: boolean;
+  /** 该实例自己的目录可达性摘要。 */
+  readonly directoryMissing: boolean;
+}
+
 export interface ProjectInstanceView {
   /** 实例稳定 id（注册表分配，路径移动后不变）。 */
   readonly instanceId: ProjectInstanceId;
@@ -1292,6 +1356,11 @@ export interface ProjectInstanceView {
     /** 当前分支名（短名，如 `demo/v3.3`）；null / 缺省 = 未知或不在分支上（detached HEAD）。 */
     readonly branch?: string | null;
   };
+  /**
+   * @since task_239_02_01 可选的实例级只读摘要，可由 Atlas 投影或 world-sync 快照透传。
+   * 缺省 = 当前快照没有该副本的实体/摘要，读取方必须显示未知，不得把缺省当成 0 或离线。
+   */
+  readonly overview?: ProjectInstanceOverviewSummary;
 }
 
 /**
@@ -1306,7 +1375,7 @@ export interface ProjectInstanceView {
  * 旧行的 `instance_id IS NULL` 在**查询时**按 `COALESCE(instance_id, 'wsp_sandbox')`
  * 命中默认沙盒（**落库不改写**）。
  */
-export const DEFAULT_INSTANCE_ID = 'wsp_sandbox';
+export { DEFAULT_INSTANCE_ID } from '@stratix/task-engine';
 
 // ============================================================================
 // ★ core 端口契约（@since v3.3 / task_176 / M1-02 —— 切副本的 IO 接缝）
@@ -1473,7 +1542,7 @@ export interface WorldState {
    * @since v3.8 本地 CLI agent 检测结果（app/services/agent-detector 写入）。
    * 刻意可选：与 settings / currentScreen 同理走可选增补 —— 契约增补不许打破既有
    * WorldState 构造点（core / hud 单测夹具）的编译；读取方缺省时按「尚未检测」处理。
-   * 体积天然有界：名单是固定 12 项（DETECTABLE_AGENT_KINDS），逐条到达也只是覆盖同名项，
+   * 体积天然有界：名单是固定 13 项（DETECTABLE_AGENT_KINDS），逐条到达也只是覆盖同名项，
    * 不存在无限增长（perf：全量广播的数据必须有界）。
    */
   detectedAgents?: DetectedAgent[];
@@ -1628,6 +1697,15 @@ export type HudCommand =
    *   zoom 不变 —— 只跳转不缩放，语义最小。
    */
   | { type: 'camera.center'; x: number; y: number }
+  /** @since task_239_01 顶栏「返回全局」：只在当前 RTS 画布回到全景，不退出项目。 */
+  | { type: 'camera.overview' }
+  /**
+   * @since task_224 / S2a 顶栏品牌位在**总览态**点下去的「返回战场」：离开全局总览回战场，
+   *   不退出项目、不改任何状态。与 camera.overview 同一先例：core 只把同名 WorldEvent 转发到
+   *   world 通道，消费者是场景（bridge 转发 syncCameraExitOverview）—— 落点由世界层决定
+   *   （任务建筑 / 第一个单位 / 世界中心的回退链），HUD 不持有坐标。
+   */
+  | { type: 'camera.exit-overview' }
   /**
    * @since v3.3 镜头震动（task_080）：里程碑大字落下时的一记小震。
    *   发出方是 HUD 的里程碑 overlay（它判定「每 10 个任务完成」那一刻），core 只做钳制
@@ -1682,6 +1760,7 @@ export type HudCommand =
    *   unitIds 为空表示"待指派"的草稿任务（先立任务、后选人），非空表示直接指派给这些单位。
    * @since v3.38（task_077）可选 brief（结构化正文）与 dependsOn（前置任务 id 列表）透传：
    *   两者都**可选**，缺省即"裸任务"——既有构造点零改动即可编译。
+   *   priority 同样可选；缺省按 P2 读取，不改变既有生命周期。
    */
   | {
       type: 'mission.create';
@@ -1689,12 +1768,20 @@ export type HudCommand =
       unitIds: string[];
       brief?: MissionBrief;
       dependsOn?: string[];
+      priority?: MissionPriority;
     }
   /**
    * @since v3.1 任务取消。契约里 MissionPhase 早已冻结了 'cancelled' 相位，
    *   却没有任何命令能到达它（旧 UI 的「停止」语义落在这条上），这里把缺口补齐。
    */
   | { type: 'mission.cancel'; missionId: string }
+  /**
+   * @since mission_1796653799586_19 K2 人工关单：把一条 **running** 的编组任务关成 done。
+   *   与「挂了 mission_id 的角色任务 completed 自动关单」走同一个 manager.completeMission
+   *   （终态机只认 running → done；父任务聚合验收门在 manager 里：有未 done 的子任务会拒绝并回 Notice）。
+   *   why 要有这条：没有挂角色任务的编组任务（纯文档单、人工推进的单）此前永远关不掉，界面与 MCP 都没有出口。
+   */
+  | { type: 'mission.complete'; missionId: string }
   /**
    * @since v3.6（task_120）**撤掉**一条从未开工的编组任务 —— 从世界态里移除，不留终态墓碑。
    *
@@ -1717,6 +1804,22 @@ export type HudCommand =
    *     代价是"记上了吗"没有即时回执 —— 读方看 mission.checkpoints 即可（状态里有）。
    */
   | { type: 'mission.checkpoint'; missionId: string; note: string }
+  /**
+   * @since task_201_02 **一次原子拆解**：把一条父任务拆成 2..6 个子任务（一次动态拆解）。
+   *
+   * 语义：
+   *   - specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`（客户端 key +
+   *     完整四段 brief + `dependsOnKeys` 客户端键 DAG），不另造一套子任务合同；
+   *   - **原子**：找父 → 校验物化 → 每副本容量 → 写 parent + 全量 children + 单位占用投影
+   *     全在 manager 的**同一次 setState** 里；任一失败（父不存在 / 终态 / 重复拆解 /
+   *     非法合同 / DAG / id 冲突 / 容量不足）状态原样返回、零半棵树，失败原因走 Notice；
+   *   - 子任务真实 id 由 core 的 createId 生成注入物化函数；未知 unitId 按既有 reconcile
+   *     口径丢弃并播报；每副本上限不因拆解被挤掉在办任务；
+   *   - 父任务带上拆解审计记录（decomposition）；此后父任务 complete 需全部子任务 done。
+   *
+   * 本单只接 core 命令通道（runtime 直调 manager），不接 MCP / HTTP / UI。
+   */
+  | { type: 'mission.decompose'; missionId: string; specs: MissionDecompositionSpec[] }
   /**
    * @since v3.6 已接线：core/runtime.ts 在收到本命令时调 core/character/manager.updatePersona，
    *   落库 + 失败转 Notice（source = 'core/character'）。合法性与 trim 由 persona.ts 校验。
@@ -1754,6 +1857,19 @@ export type HudCommand =
    */
   | { type: 'character.name.update'; characterId: string; name: string }
   /**
+   * @since task_254_01 角色级模型绑定 / 解绑（角色档案增 model 的改档面）。
+   * 载荷口径：characterId 命中 WorldState.characters；model 的形状裁决与建档同一份
+   *   （profile.ts 的 resolveCharacterModelBinding）：`null` = **解绑**（回到该 CLI 的默认模型）；
+   *   给了就必须是 trim 后非空、单行（不含 \r / \n）、≤ MAX_CHARACTER_MODEL_LEN（120 码点）的标识 ——
+   *   非法 → 拒发 + warn 级 Notice（状态不变）。
+   * ★ **不校验模型是否真实存在**（各家 CLI 的模型名各不相同，core 不认识词表）。
+   * 与自己当前绑定相同（含「未绑定 → 未绑定」）→ 幂等成功、不广播。
+   * 接线：core/runtime.ts → character/manager.updateModel（只写 characters —— 战场单位不投影 model，
+   *   故与改名 / 改形象不同，这里**没有**单位同步那一步）。
+   * ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02），本命令落地时派单行为不变。
+   */
+  | { type: 'character.model.update'; characterId: string; model: string | null }
+  /**
    * @since v3.7 新建角色档案（首启引导的落地动作：起名 → 选 agent → 选皮肤 → 写人设）。
    * 载荷口径：
    *   - name：trim 后非空、≤ MAX_CHARACTER_NAME_LEN（24 码点）；
@@ -1763,6 +1879,9 @@ export type HudCommand =
    * 重复同名 → 拒发 + 错误 Notice（状态不变）；core 侧落库后由 WorldState.characters 全量广播。
    * @since v3.10 追加 appearance：首启向导第②步选定的 LPC 形象（体型 + 部位变体）。
    *   缺省 = 不带外观（老档案照旧合法）；给了就按 profile.ts 的外观校验逐项判，非法 → 拒发。
+   * @since task_254_01 追加 model（可选）：角色级模型绑定。缺省 = 未绑定（落库的档案**没有** model 键，
+   *   不编默认值）；给了就按 profile.ts 的 resolveCharacterModelBinding 裁决（trim 后非空、单行、
+   *   ≤ MAX_CHARACTER_MODEL_LEN 码点），非法 → 拒发。core 不校验模型是否真实存在。
    */
   | {
       type: 'character.create';
@@ -1771,6 +1890,7 @@ export type HudCommand =
       skinId: string;
       persona?: string;
       appearance?: CharacterAppearance;
+      model?: string;
     }
   /**
    * @since v3.7（task_129）删除角色档案（名册清理 —— `character.create` 的逆向命令）。
@@ -1874,6 +1994,18 @@ export type HudCommand =
       prompt: string;
       targetCharacterId?: string;
       missionId?: string | null;
+      /** @since v3.50（task-timeout）可选单任务超时；缺省保持 app 层既有默认值。 */
+      timeoutMs?: number;
+      /** 可选 idle 超时；缺省不启用。 */
+      idleTimeoutMs?: number;
+      /** 可选输出事件预算；缺省不限。 */
+      maxOutputEvents?: number;
+      /** 可选幂等派单键；core 与 SQLite 唯一索引共同防止重复执行。 */
+      idempotencyKey?: string;
+      /** 派单来源；缺省为内置副驾 ui-copilot，外部 agent 必须显式携带自己的标识。 */
+      driver?: string;
+      /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
+      workspace?: TaskWorkspaceSpec;
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;
@@ -1882,6 +2014,27 @@ export type HudCommand =
         /** 任务单正文（结构化 brief）。 */
         readonly brief?: MissionBrief;
       };
+      /**
+       * @since SAC A1 拉取式入队（副驾只入队，承接人到 worker 认领时才定）：`source: 'pull'` 走
+       * task.assign 的入队分支 —— 没有承接角色可查（characterId 落占位值），发 task.enqueued。
+       * 缺省 = 派单式（旧调用方逐字不变）。下列字段只对 source = 'pull' 有意义。
+       */
+      source?: TaskSource;
+      /** SPEC 全文与版本（pull 任务的合同本体）。 */
+      spec?: TaskSpec;
+      /** 任务标签：kind 必有，requires / excludes 可选。 */
+      labels?: TaskLabels;
+      family?: TaskFamily;
+      difficulty?: TaskDifficulty;
+      /** 需要的模态能力（如 vision）。 */
+      needs?: readonly string[];
+      risk?: TaskRisk;
+      /** 优先级（第一排序键）；缺省按 DEFAULT_MISSION_PRIORITY。 */
+      priority?: MissionPriority;
+      /** 池提示（副驾与人商量后的建议）。 */
+      poolHint?: readonly string[];
+      /** 流水线细分阶段；缺省 = { stage: 'queued', attempts: 0 }。 */
+      pipeline?: TaskPipeline;
     }
   /**
    * @since v3.23 排队任务取消（task_047）：把一条 **queued** 任务收尾成 cancelled。
@@ -2013,6 +2166,26 @@ export type SoundCue = 'select' | 'command' | 'claim' | 'complete' | 'focus';
 export type ReplayBeatKind = 'reset' | 'spawn' | 'work' | 'done' | 'error';
 
 /**
+ * @since task_210_04（M1④）回放**控制拍**的种类 —— 只驱动表现层，不产生化身、不改任务。
+ *   pause  —— 冻结演示表现时钟（化身呼吸/旋转、进行中的镜头补间、帧末聚焦）；
+ *   resume —— 从同一表现现场继续（不重新 reset、不重放历史）；
+ *   exit   —— 退出演示（清化身/气泡/旗子/高亮，取消未执行的聚焦与镜头补间，回到全景）。
+ * why 走既有 `replay.beat` 通道而不是新开一条：通道即铁律（core/types 是通道词表的唯一真相），
+ *   而 `replay.beat` 已经被 runtime 显式接地（不进 WorldState、不触发任何业务）⇒
+ *   控制拍天然零副作用，绝不会误伤 task.* 那条真链路。
+ */
+export type ReplayControlKind = 'pause' | 'resume' | 'exit';
+
+/**
+ * 控制拍的**载体 kind**（@since task_210_04）。
+ * why 借用内容词表而不是另立一个：ReplayBeat.kind 是**相位词表**（相位 = 化身长什么样），
+ *   控制拍没有相位 —— 它复用 'work' 作载体，并且**一律不带 characterId** ⇒
+ *   回放态板 apply 认不出角色就直接忽略（绝不产生化身、绝不进回放目录）。
+ *   真正语义看 ReplayBeat.control（场景按 control 优先裁决，先于 kind）。
+ */
+export const REPLAY_CONTROL_BEAT_KIND: ReplayBeatKind = 'work';
+
+/**
  * @since v3.3（task_082）当日回放的一拍（契约层形状）。
  *   发出方是 HUD 侧的回放控制器（它读当天的 task_run 事件流，按时间轴重演）；
  *   消费者是世界场景（bridge 转发 syncReplayBeat → objects/replay-layer 画回放化身）。
@@ -2029,10 +2202,31 @@ export interface ReplayBeat {
   readonly taskId?: string;
   /** 短句（步骤标签 / 任务摘要截断）—— 供跑马灯与气泡取用。 */
   readonly label?: string;
+  /**
+   * 控制拍标记（@since task_210_04，M1④「统一暂停、Esc 退出与动画预算」）。
+   * 非空 ⇒ 这一拍是**控制拍**：只驱动表现层（冻结/恢复演示时钟、退场收干净）——
+   *   不产生化身、不进回放目录、不发任何任务事件（绝不走 task.* 那条真链路）。
+   * why 挂在拍上而不是另开通道：通道即铁律 —— 复用既有 `replay.beat` 通道，不另建总线。
+   */
+  readonly control?: ReplayControlKind;
 }
+
+/**
+ * 相机视图态（@since task_224 / S2a）：RTS 画布此刻处在哪一态。
+ *   - `'overview'`    = **总览态**（项目标记可见的全景）；
+ *   - `'battlefield'` = **战场态**（当前项目的战场，项目标记不可见）。
+ * 真相在世界层（场景里的项目标记可见性），core 状态机不持有、不写 WorldState；
+ * HUD 只能靠 `camera.viewmode` 事件如实得知自己所在的态。
+ */
+export type CameraViewMode = 'overview' | 'battlefield';
 
 export type WorldEvent =
   | { type: 'unit.click'; unitId: string; mods: ClickMods }
+  /**
+   * @since task_239_02_01 RTS 全项目总览里的有效项目标记点击。
+   * world 只上报表现层命中；组合根翻译成既有 project.enter，core 不在这里复制进入裁决。
+   */
+  | { type: 'project.click'; instanceId: ProjectInstanceId }
   /**
    * @since v3.3（task_214 / IX-03）画布双击 agent → 打开该 agent 的**单独聊天框**。
    *   发出方是 world（画布双击命中单位）；消费者是 HUD 聊天抽屉 —— 但**不直接**给 HUD：
@@ -2064,6 +2258,21 @@ export type WorldEvent =
    *   core 状态机不消费 —— 坐标真相在世界层，core 只做钳制与转交（runtime 接地）。
    */
   | { type: 'camera.center'; x: number; y: number }
+  /** @since task_239_01 camera.overview 的 core → world 转发形态；不含坐标或业务载荷。 */
+  | { type: 'camera.overview' }
+  /**
+   * @since task_224 / S2a camera.exit-overview 的 core → world 转发形态；
+   *   不含坐标或业务载荷（与 camera.overview 同一先例）。
+   */
+  | { type: 'camera.exit-overview' }
+  /**
+   * @since task_224 / S2a **world → hud 方向**的本机视图态：场景在「总览 / 战场」翻转时发一次
+   *   （消费者是 HUD 的品牌位双态与读屏播报，见 CameraViewMode）。
+   *   core 状态机不消费、不写 WorldState —— 相机与图层可见性的真相在世界层；
+   *   与 camera.moved 同类，是本机视图事实：既不上行也不下行
+   *   （world-sync 协议的上行 / 下行两个白名单都不进）。
+   */
+  | { type: 'camera.viewmode'; mode: CameraViewMode }
   /**
    * @since v3.3 镜头震动（task_080）：HudCommand camera.shake 经 core 钳制后的**转发形态**
    *   （同名不同向，与 camera.center 同一先例 —— 命令是 hud → core 的意向，这条是 core → world
@@ -2131,6 +2340,16 @@ export type WorldEvent =
    * 世界桥把它按 started 相位转发（单位重新画工作环）。
    */
   | { type: 'task.approved'; task: CharacterTask }
+  /**
+   * @since SAC A1 拉取式任务的两条生命周期事件（照 task.queued 的先例登记：发出方是 core/task，
+   * 携带迁移后的任务快照）。runtime 的 handleWorldEvent 对一切 task.* 显式接地（不进 onUnhandled）。
+   *   - task.enqueued：副驾入队（task.assign + source: 'pull'）。**故意不发 task.queued** ——
+   *     角色队列的泵只认 task.queued，pull 任务不能被它领走；消费者：任务落库（queued 快照）。
+   *   - task.claimed：worker 原子认领成功（queued → running，同一次迁移写入认领记录与 epoch）。
+   *     事件在**同步落库之后**才发：订阅者读到状态时，这条认领已经落盘。消费者：任务落库。
+   */
+  | { type: 'task.enqueued'; task: CharacterTask }
+  | { type: 'task.claimed'; task: CharacterTask }
   /**
    * @since v3.18 经验获得事件（task_039，规格指定走 WorldEvent 通道 —— 与 task.* 同一先例：
    *   发出方是 app 层服务（task-service / chat-service），消费者是养成模块）。
@@ -2255,6 +2474,12 @@ export type WorldEvent =
    *   与 unit.bubble（同样是纯表现事件）同一先例。
    */
   | { type: 'replay.beat'; beat: ReplayBeat }
+  /**
+   * M0 演示镜头推进（Atlas 双击 / 单任务剧本）。这是本机纯表现事件：
+   * taskId 命中当前项目的真实任务建筑时高亮并对焦，否则聚焦角色或基地中心；
+   * 不进入 WorldState，不上行 world-sync，也绝不改任务相位。
+   */
+  | { type: 'demo.focus'; taskId?: string; characterId?: string }
   /**
    * @since v3.3（task_177 / M1-03）激活副本变更（core → world）。
    * 载荷：instanceId（null = 回到大厅态；非 null = 进入/切到该物理副本）。

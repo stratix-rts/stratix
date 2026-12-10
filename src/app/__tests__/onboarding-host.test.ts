@@ -10,6 +10,12 @@
  */
 
 import type { DetectedAgent, HudCommand, WorldState } from '../../core/types';
+import {
+  TEAM_ONBOARDING_CLOSE_EVENT,
+  TEAM_ONBOARDING_CREATE_CHARACTER_EVENT,
+  TEAM_ONBOARDING_TAG,
+  type StratTeamOnboardingElement,
+} from '../../hud/components/team-onboarding/team-onboarding';
 import { ONBOARDING_COMPLETE_EVENT, ONBOARDING_SCREEN_TAG } from '../../hud/screens/onboarding-screen';
 
 import { createOnboardingHost } from '../main/onboarding-host';
@@ -293,5 +299,91 @@ describe('首启向导覆盖层', () => {
 
       expect(h.screen()).toBeNull();
     });
+  });
+});
+
+describe('首启 TeamPlan 预览接线（task_211_02_01）', () => {
+  function setupTeamHost() {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const commands: HudCommand[] = [];
+    const completed: unknown[] = [];
+    const create = jest.fn();
+    const execute = jest.fn();
+    const get = jest.fn();
+    const teamPlans = { create, execute };
+    const taskBoard = { get };
+    const controller = createOnboardingHost({
+      deps: {
+        dispatch: (command) => { commands.push(command); },
+        subscribe: () => () => undefined,
+      },
+      host,
+      teamPlans,
+      taskBoard,
+      onComplete: (detail) => { completed.push(detail); },
+    });
+    return { host, commands, completed, create, execute, get, teamPlans, taskBoard, controller };
+  }
+
+  function complete(host: HTMLElement): void {
+    const screen = host.querySelector(ONBOARDING_SCREEN_TAG);
+    if (!screen) throw new Error('建档屏未挂载');
+    screen.dispatchEvent(new CustomEvent(ONBOARDING_COMPLETE_EVENT, {
+      bubbles: true,
+      composed: true,
+      detail: { created: [], ownership: { projectMode: false, text: '', toastNote: null } },
+    }));
+  }
+
+  test('建档完成切到 TeamPlan 预览；关闭只收覆盖层，全程零 core dispatch / 零计划外请求', () => {
+    const h = setupTeamHost();
+    h.controller.evaluate(stateWith({ detectedAgents: [CLAUDE] }));
+    complete(h.host);
+
+    expect(h.host.querySelector(ONBOARDING_SCREEN_TAG)).toBeNull();
+    expect(h.host.querySelector(TEAM_ONBOARDING_TAG)).not.toBeNull();
+    expect(h.controller.mounted).toBe(true);
+    expect(h.controller.settled).toBe(true);
+    expect(h.completed).toHaveLength(1);
+    expect(h.create).not.toHaveBeenCalled();
+
+    const team = h.host.querySelector(TEAM_ONBOARDING_TAG) as HTMLElement;
+    team.dispatchEvent(new CustomEvent(TEAM_ONBOARDING_CLOSE_EVENT, { bubbles: true, composed: true }));
+    expect(h.host.querySelector(TEAM_ONBOARDING_TAG)).toBeNull();
+    expect(h.controller.mounted).toBe(false);
+    expect(h.commands).toEqual([]);
+    h.controller.dispose();
+  });
+
+  test('0 角色空态的「先去建档」返回既有五步屏，不伪造主控也不发命令', () => {
+    const h = setupTeamHost();
+    h.controller.evaluate(stateWith({ detectedAgents: [CLAUDE] }));
+    complete(h.host);
+
+    const team = h.host.querySelector(TEAM_ONBOARDING_TAG) as HTMLElement;
+    expect(team.shadowRoot?.querySelector('[data-role="team-empty"]')).not.toBeNull();
+    team.dispatchEvent(new CustomEvent(TEAM_ONBOARDING_CREATE_CHARACTER_EVENT, { bubbles: true, composed: true }));
+
+    expect(h.host.querySelector(TEAM_ONBOARDING_TAG)).toBeNull();
+    expect(h.host.querySelector(ONBOARDING_SCREEN_TAG)).not.toBeNull();
+    expect(h.controller.settled).toBe(false);
+    expect(h.commands).toEqual([]);
+    expect(h.create).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  test('TeamPlanClient 与既有 TaskBoardClient 只读口按同一实例注入，宿主不复制业务状态', () => {
+    const h = setupTeamHost();
+    h.controller.evaluate(stateWith({ detectedAgents: [CLAUDE] }));
+    complete(h.host);
+
+    const team = h.host.querySelector(TEAM_ONBOARDING_TAG) as StratTeamOnboardingElement;
+    expect(team.deps?.teamPlans).toBe(h.teamPlans);
+    expect(team.deps?.taskBoard).toBe(h.taskBoard);
+    expect(h.execute).not.toHaveBeenCalled();
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.commands).toEqual([]);
+    h.controller.dispose();
   });
 });

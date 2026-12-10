@@ -13,10 +13,13 @@ import * as path from 'path';
 
 import { Database } from '@/stratix-database/sqlite-adapter';
 
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import {
   aggregateTaskStatusCounts,
   ensureCharacterTasksTable,
+  loadInFlightTasks,
   loadRecentTasks,
+  loadRecentTerminalTasks,
   upsertTask,
   type PersistedTaskRecord,
 } from '../../services/persistence/task-record-dao';
@@ -53,7 +56,7 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
 
   describe('upsert + load 全字段往返', () => {
     it('queued → running → completed 三段相位推进：同 id 覆盖，终态行带全文与时间戳', () => {
-      upsertTask(db, record());
+      upsertTask(db, record({ driver: 'xunji:main' }));
       upsertTask(db, record({ status: 'running', startedAt: 1700000001000 }));
       upsertTask(
         db,
@@ -77,6 +80,8 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
           startedAt: 1700000001000,
           endedAt: 1700000010000,
           missionId: 'mission-1',
+          driver: 'xunji:main',
+          timeoutMs: 600_000,
         },
       ]);
     });
@@ -348,6 +353,200 @@ describe('task-record-dao（真实 sql.js 适配器）', () => {
 
     it('空表 → 空数组（调用方按「无历史」处理，不退全 0）', () => {
       expect(aggregateTaskStatusCounts(db)).toEqual([]);
+    });
+  });
+
+  // ============================================================================
+  // 副本装载读口：在办 / 终态（task_1796769725970_1 —— 装载「在办优先 + 历史公平」的数据源）
+  // ============================================================================
+
+  describe('loadInFlightTasks / loadRecentTerminalTasks（副本装载读口）', () => {
+    /** 六种状态各一行（created_at 依次 +1..+6）—— 两个读口各认各的状态词表。 */
+    function seedAllStatuses(): void {
+      const at = record().createdAt;
+      upsertTask(db, record({ id: 's-running', status: 'running', createdAt: at + 1, startedAt: at + 1 }));
+      upsertTask(db, record({ id: 's-completed', status: 'completed', createdAt: at + 2, endedAt: at + 9 }));
+      upsertTask(db, record({ id: 's-queued', status: 'queued', createdAt: at + 3 }));
+      upsertTask(db, record({ id: 's-failed', status: 'failed', createdAt: at + 4, endedAt: at + 9 }));
+      upsertTask(
+        db,
+        record({ id: 's-awaiting', status: 'awaiting_approval', createdAt: at + 5, plan: '计划全文' })
+      );
+      upsertTask(db, record({ id: 's-cancelled', status: 'cancelled', createdAt: at + 6, endedAt: at + 9 }));
+    }
+
+    it('loadInFlightTasks：只回 queued / running / awaiting_approval，created_at 升序（同刻按 id 升序），limit 封顶', () => {
+      seedAllStatuses();
+      const at = record().createdAt;
+      // 同刻两条（先插 b 再插 a）：证明顺序不是插入顺序。
+      upsertTask(db, record({ id: 'tie-b', status: 'queued', createdAt: at + 7 }));
+      upsertTask(db, record({ id: 'tie-a', status: 'queued', createdAt: at + 7 }));
+
+      expect(loadInFlightTasks(db).map((r) => r.id)).toEqual([
+        's-running',
+        's-queued',
+        's-awaiting',
+        'tie-a',
+        'tie-b',
+      ]);
+      expect(loadInFlightTasks(db, { limit: 2 }).map((r) => r.id)).toEqual(['s-running', 's-queued']);
+      expect(loadInFlightTasks(db, { limit: 0 })).toEqual([]);
+      // 名册过滤：空名册 / 名册外角色 ⇒ 不读；带上所在角色 ⇒ 读得到。
+      expect(loadInFlightTasks(db, { characterIds: [] })).toEqual([]);
+      expect(loadInFlightTasks(db, { characterIds: ['ch-gone'] })).toEqual([]);
+      expect(loadInFlightTasks(db, { characterIds: ['ch-1'] }).map((r) => r.id)).toEqual([
+        's-running',
+        's-queued',
+        's-awaiting',
+        'tie-a',
+        'tie-b',
+      ]);
+      // 行映射与其它读口同一份：running 带开工时间、awaiting_approval 带计划全文。
+      expect(loadInFlightTasks(db)[0]).toMatchObject({
+        id: 's-running',
+        startedAt: at + 1,
+        endedAt: null,
+      });
+      expect(loadInFlightTasks(db).find((r) => r.id === 's-awaiting')?.plan).toBe('计划全文');
+    });
+
+    it('loadRecentTerminalTasks：只回 completed / failed / cancelled，created_at 降序（同刻按 id 降序），limit 封顶', () => {
+      seedAllStatuses();
+      const at = record().createdAt;
+      // 同刻两条（先插 d 再插 c）：降序窗口里 id 大的在前 —— 与 loadRecentTasks 的尾部窗口取同一批成员。
+      upsertTask(db, record({ id: 'tie-d', status: 'failed', createdAt: at + 8, endedAt: at + 9 }));
+      upsertTask(db, record({ id: 'tie-c', status: 'completed', createdAt: at + 8, endedAt: at + 9 }));
+
+      expect(loadRecentTerminalTasks(db).map((r) => r.id)).toEqual([
+        'tie-d',
+        'tie-c',
+        's-cancelled',
+        's-failed',
+        's-completed',
+      ]);
+      expect(loadRecentTerminalTasks(db, { limit: 2 }).map((r) => r.id)).toEqual(['tie-d', 'tie-c']);
+      expect(loadRecentTerminalTasks(db, { limit: 0 })).toEqual([]);
+    });
+
+    it('副本过滤照 instanceScopeWhere：别的副本的行不串；默认沙盒按既有口径命中 instance_id IS NULL 的旧行', () => {
+      const at = record().createdAt;
+      // 另一副本：一条在办 + 一条终态。
+      upsertTask(db, record({ id: 'x-queued', status: 'queued', createdAt: at + 1, instanceId: 'wsp_other' }));
+      upsertTask(
+        db,
+        record({ id: 'x-done', status: 'completed', createdAt: at + 1, endedAt: at + 1, instanceId: 'wsp_other' })
+      );
+      // 旧行（instance_id IS NULL）：一条在办 + 一条终态。
+      upsertTask(db, record({ id: 'n-queued', status: 'queued', createdAt: at + 2 }));
+      upsertTask(db, record({ id: 'n-done', status: 'completed', createdAt: at + 2, endedAt: at + 2 }));
+      // 显式标了默认沙盒的行。
+      upsertTask(
+        db,
+        record({
+          id: 's-queued',
+          status: 'awaiting_approval',
+          createdAt: at + 3,
+          instanceId: DEFAULT_INSTANCE_ID,
+        })
+      );
+      upsertTask(
+        db,
+        record({
+          id: 's-done',
+          status: 'failed',
+          createdAt: at + 3,
+          endedAt: at + 3,
+          instanceId: DEFAULT_INSTANCE_ID,
+        })
+      );
+
+      // 在办读口：别的副本只读到自己的；默认沙盒 = 旧行 + 显式沙盒行。
+      expect(loadInFlightTasks(db, { instanceId: 'wsp_other' }).map((r) => r.id)).toEqual(['x-queued']);
+      expect(loadInFlightTasks(db, { instanceId: DEFAULT_INSTANCE_ID }).map((r) => r.id)).toEqual([
+        'n-queued',
+        's-queued',
+      ]);
+      // 不给副本 = 不过滤（InstanceReadOptions 的既有缺省口径）。
+      expect(loadInFlightTasks(db).map((r) => r.id)).toEqual(['x-queued', 'n-queued', 's-queued']);
+
+      // 终态读口：同一口径。
+      expect(loadRecentTerminalTasks(db, { instanceId: 'wsp_other' }).map((r) => r.id)).toEqual([
+        'x-done',
+      ]);
+      expect(loadRecentTerminalTasks(db, { instanceId: DEFAULT_INSTANCE_ID }).map((r) => r.id)).toEqual([
+        's-done',
+        'n-done',
+      ]);
+      expect(loadRecentTerminalTasks(db).map((r) => r.id)).toEqual(['s-done', 'n-done', 'x-done']);
+    });
+
+    it('loadRecentTerminalTasks：excludeIds 剔除后条数与顺序仍确定（被剔除的名额由更旧的行补上）；characterIds 只读名册内角色', () => {
+      const at = record().createdAt;
+      for (let k = 1; k <= 5; k += 1) {
+        upsertTask(
+          db,
+          record({
+            id: `h-${k}`,
+            characterId: k <= 3 ? 'ch-1' : 'ch-2',
+            status: 'completed',
+            createdAt: at + k,
+            endedAt: at + k,
+          })
+        );
+      }
+
+      // 剔除最新的 ⇒ 名额由第 4 新的补上，仍是 3 条。
+      expect(loadRecentTerminalTasks(db, { limit: 3, excludeIds: ['h-5'] }).map((r) => r.id)).toEqual([
+        'h-4',
+        'h-3',
+        'h-2',
+      ]);
+      // 被剔除的行本来就不在取数窗口内 ⇒ 结果不受影响，仍是 3 条。
+      expect(loadRecentTerminalTasks(db, { limit: 3, excludeIds: ['h-1'] }).map((r) => r.id)).toEqual([
+        'h-5',
+        'h-4',
+        'h-3',
+      ]);
+      // 重复 id 不影响结果。
+      expect(
+        loadRecentTerminalTasks(db, { limit: 3, excludeIds: ['h-5', 'h-5'] }).map((r) => r.id)
+      ).toEqual(['h-4', 'h-3', 'h-2']);
+      // 剔除后不够 ⇒ 有多少回多少；全剔除 ⇒ 空。
+      expect(
+        loadRecentTerminalTasks(db, { limit: 3, excludeIds: ['h-1', 'h-2', 'h-3', 'h-4'] }).map((r) => r.id)
+      ).toEqual(['h-5']);
+      expect(
+        loadRecentTerminalTasks(db, { limit: 3, excludeIds: ['h-1', 'h-2', 'h-3', 'h-4', 'h-5'] })
+      ).toEqual([]);
+      // characterIds：只读名册内角色的终态（缺省 = 不过滤；空名册 / 名册外 ⇒ 空）。
+      expect(loadRecentTerminalTasks(db, { characterIds: ['ch-1'] }).map((r) => r.id)).toEqual([
+        'h-3',
+        'h-2',
+        'h-1',
+      ]);
+      expect(loadRecentTerminalTasks(db, { characterIds: ['ch-2'], limit: 1 }).map((r) => r.id)).toEqual([
+        'h-5',
+      ]);
+      expect(loadRecentTerminalTasks(db, { characterIds: ['ch-1', 'ch-2'] }).map((r) => r.id)).toEqual([
+        'h-5',
+        'h-4',
+        'h-3',
+        'h-2',
+        'h-1',
+      ]);
+      expect(loadRecentTerminalTasks(db, { characterIds: ['ch-gone'] })).toEqual([]);
+      expect(loadRecentTerminalTasks(db, { characterIds: [] })).toEqual([]);
+    });
+
+    it('读口零写入：两个读口调用前后表里的行逐条不变', () => {
+      seedAllStatuses();
+      const dump = () => db.prepare('SELECT * FROM character_tasks ORDER BY id').all();
+      const before = dump();
+
+      loadInFlightTasks(db, { instanceId: DEFAULT_INSTANCE_ID, limit: 3 });
+      loadRecentTerminalTasks(db, { instanceId: DEFAULT_INSTANCE_ID, limit: 3, excludeIds: ['s-completed'] });
+
+      expect(dump()).toEqual(before);
     });
   });
 });

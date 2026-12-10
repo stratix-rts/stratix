@@ -189,7 +189,8 @@ describe('成长 tab：渲染 / 空态 / 数据注入', () => {
   test('第四 tab「成长」在列；激活后四区块各给引导语（空数据准则，不空白）', () => {
     const { screen, unmount } = mountScreen();
     const tabs = queryAll(screen, '[data-role="editor-tab"]');
-    expect(tabs.map((t) => t.getAttribute('data-tab'))).toEqual(['profile', 'persona', 'appearance', 'growth']);
+    // tab 列表：成长是第四项；第五项「能力」是 task_217_03_02 加的（不改本用例断言的成长位次）。
+    expect(tabs.map((t) => t.getAttribute('data-tab'))).toEqual(['profile', 'persona', 'appearance', 'growth', 'capabilities']);
     expect(tabs[3]!.textContent).toContain('成长');
 
     clickTab(screen, 'growth');
@@ -300,7 +301,7 @@ describe('全场总览排行', () => {
     unmount();
   });
 
-  test('卡面统计行：有行 → 计数 + 完成率 + 活跃文案（完成率 — 与未见活动可区分）', async () => {
+  test('选中摘要统计行：只展示当前角色的计数 + 完成率 + 活跃文案', async () => {
     const stub = growthStub();
     const { screen, unmount } = mountScreen(stub);
     stub.overview.resolve([
@@ -310,12 +311,21 @@ describe('全场总览排行', () => {
     await flush();
     await flush();
 
-    const stats = queryAll(screen, '[data-role="card-stats"]').map((el) => el.textContent ?? '');
-    expect(stats.find((s) => s.includes('对话 3'))).toContain('完成率 75%');
-    expect(stats.find((s) => s.includes('对话 3'))).toContain('5 分钟前');
+    let stats = queryAll(screen, '[data-role="card-stats"]').map((el) => el.textContent ?? '');
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toContain('对话 3');
+    expect(stats[0]).toContain('完成率 75%');
+    expect(stats[0]).toContain('5 分钟前');
+    expect(shadow(screen).querySelector('[data-group="cards"] [data-role="card-stats"]')).toBeNull();
+
+    shadow(screen)
+      .querySelector<HTMLElement>('[data-role="card"][data-character-id="c-morph"]')
+      ?.click();
+    stats = queryAll(screen, '[data-role="card-stats"]').map((el) => el.textContent ?? '');
+    expect(stats).toHaveLength(1);
     // 无终态 / 无活动：不给 0% ——「完成率 —」「未见活动」可区分。
-    expect(stats.find((s) => s.includes('c-morph') ? false : s.includes('完成率 —'))).toContain('完成率 —');
-    expect(stats.some((s) => s.includes('未见活动'))).toBe(true);
+    expect(stats[0]).toContain('完成率 —');
+    expect(stats[0]).toContain('未见活动');
     unmount();
   });
 });

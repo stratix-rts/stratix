@@ -41,28 +41,48 @@
  * @since v3.3（task_204 / M2-07）**按副本裁剪**：tasks 的上限是**每副本**的
  *   （design §1.4 B4a「副本配额不互相挤」）—— 裁剪只吃**当前副本**的任务；
  *   归属口径（缺省 ⇒ 默认沙盒）见 core/project/entity-scope.ts（唯一出处）。
+ * @since SAC A1（任务字段 + stratix_task_enqueue + 原子认领）拉取式任务三口：
+ *   assignTask 带 `source: 'pull'` = 入队分支（发 task.enqueued，不进角色队列的泵）；
+ *   claimTask = 原子认领（重读 + 重算 + 写认领记录 + 同步落库，全在一次 setState 里）；
+ *   renewTaskLease / expireTaskLease = 租约续租与过期（app 层 task-service 的心跳与巡检调）。
  */
 
 import { emitWorldEvent } from '../bus';
+import type { CommandRejectionPort } from '../command-rejection';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
 import {
   MAX_TASK_PROMPT_LEN,
   MAX_TASKS,
   NOTICE_TTL_MS,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
   type CharacterTask,
   type CharacterView,
+  type MissionPriority,
   type NoticeLevel,
+  type TaskDifficulty,
+  type TaskFamily,
+  type TaskLabels,
+  type TaskPipeline,
+  type TaskRisk,
+  type TaskSource,
+  type TaskSpec,
   type TaskStatus,
   type UnitView,
+  type WorldState,
 } from '../types';
 
+import { isPullTask, pullTaskTitle } from './claim';
+import { DEFAULT_TASK_DRIVER, normalizeTaskDriver } from './driver';
 import {
   applyTaskAction,
   createQueuedTask,
   dropSettledTasks,
   type TaskAction,
 } from './machine';
+
+/** 由 app 层注入的项目级驱动者裁决；返回字符串表示拒绝原因，null 表示允许。 */
+export type TaskDriverAuthorizer = (instanceId: string, driver: string) => string | null;
 
 /** 命令/调用被拒的机器可读原因。 */
 export type TaskRejectionCode =
@@ -87,6 +107,24 @@ export type TaskCancelOutcome =
       readonly status: TaskStatus | null;
     };
 
+/**
+ * 拉取式认领的结构化结果（@since SAC A1）—— 与取消同一理由：失败面要能区分
+ * 「任务不在了 / 已被别人领走 / 此刻不可领（互斥、软预留）/ 同步落库失败」。
+ */
+export type TaskClaimOutcome =
+  | { readonly ok: true; readonly task: CharacterTask }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；illegal-transition：这条任务不接受认领（相位不是 queued —— 已被领走 /
+       *  已终态，或不是拉取式任务）；not-claimable：提交前复核不通过（互斥 / 软预留 / 依赖）；
+       *  persist-failed：同步落库抛错。 */
+      readonly code: 'not-found' | 'illegal-transition' | 'not-claimable' | 'persist-failed';
+      /** 被拒时的任务当前相位（not-found 时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** not-claimable 的排除原因 / persist-failed 的落库错误（回执 details 用）。 */
+      readonly reason?: string;
+    };
+
 export interface TaskManagerOptions {
   /** 状态持有者；默认 worldStore 单例。单测用 createStore() 隔离。 */
   readonly store?: CoreStore;
@@ -94,6 +132,18 @@ export interface TaskManagerOptions {
   readonly createId?: (prefix: string) => string;
   /** 任务条数上限；默认契约常量 MAX_TASKS。 */
   readonly maxTasks?: number;
+  /**
+   * 拒绝上报端口（mission_1796653799589_22 K3）：命令被 core 拒绝时发一条结构化事实（零 IO，落盘由组合根决定）。
+   * 缺省 = 不上报。
+   */
+  readonly onRejection?: CommandRejectionPort;
+  /**
+   * Atlas 全局派单的名册只读口（task_174）。仅当角色不在当前 WorldState 时调用；
+   * 由 service 组合根注入持久化名册，core 本身仍零 IO。缺省保持原有“只在当前状态找”行为。
+   */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /** 单活跃驱动者守门；缺省用于无外部编排器的独立 core/单测，保持旧行为。 */
+  readonly authorizeDriver?: TaskDriverAuthorizer;
 }
 
 export interface TaskManager {
@@ -106,12 +156,35 @@ export interface TaskManager {
    *   error Notice 拒绝，不是静默回落：发命令的 UI 已列过名单，指定的人凭空消失是异常态），
    *   任务建在**目标角色**名下（直达其 FIFO 队列）；缺省 = characterId（037 现行为）。
    * @since v3.36（task_076）可选 missionId 随任务快照保留，供 app 层终态回报；core 不裁决关联关系。
+   * @since v3.50（task-timeout）可选 timeoutMs 随任务快照保留，供 app 层首轮与续段执行使用。
+   * @since SAC A1 `source: 'pull'` 走**入队分支**：不找承接人（characterId 只是占位），任务落进
+   *   当前副本的待领池，发 task.enqueued 而不是 task.queued —— 泵不出队，等 worker 来认领（claimTask）。
    */
   assignTask(input: {
     readonly characterId: string;
     readonly prompt: string;
     readonly targetCharacterId?: string;
     readonly missionId?: string | null;
+    readonly timeoutMs?: number;
+    readonly idleTimeoutMs?: number;
+    readonly maxOutputEvents?: number;
+    readonly idempotencyKey?: string;
+    readonly driver?: string;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
+    /**
+     * @since SAC A1 拉取式入队（stratix_task_enqueue）：`source: 'pull'` = 任务不派给角色，进待领池
+     * （承接人 = 占位 PULL_TASK_UNASSIGNED_CHARACTER_ID，认领时才定）；其余为任务字段，原样落快照。
+     */
+    readonly source?: TaskSource;
+    readonly spec?: TaskSpec;
+    readonly labels?: TaskLabels;
+    readonly family?: TaskFamily;
+    readonly difficulty?: TaskDifficulty;
+    readonly needs?: readonly string[];
+    readonly risk?: TaskRisk;
+    readonly priority?: MissionPriority;
+    readonly poolHint?: readonly string[];
+    readonly pipeline?: TaskPipeline;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
   startTask(taskId: string): CharacterTask | null;
@@ -143,6 +216,34 @@ export interface TaskManager {
    * 成功后发 task.failed（与其它失败同面：落库 + 回流 + exp）。返 null = 相位不允许 / 不存在。
    */
   rejectTask(taskId: string): CharacterTask | null;
+  /**
+   * 拉取式认领（@since SAC A1，DESIGN §9.2）：queued + source=pull → running，同一次迁移写入
+   * 认领记录 claim{ workerId, epoch, leaseUntil, wakeTicketId }。**读-判-写在一次 setState 里**：
+   *   1. 重读 —— updater 里拿到的才是此刻的状态（并发认领时后来者读到的相位已不是 queued）；
+   *   2. `revalidate(task, state)` 复核此刻仍可领（互斥 / 软预留 / 依赖），回非 null 字符串 = 拒；
+   *   3. `beforeCommit(claimed)` = 同步落库：抛错 = 没落上，整次写入作废（状态原引用返回）；
+   *   4. 写入成功之后才发 task.claimed（订阅者读到的状态一定已经落库）。
+   * 全程同步、无 await —— 同一事件循环里并发认领同一任务恰好一个成功。
+   * 不碰单位忙闲（占位角色没有单位）；不发 Notice、不上报拒绝（认领输给别的 worker 是常态，
+   * 回执就是反馈）；结构化结果见 TaskClaimOutcome。
+   */
+  claimTask(input: {
+    readonly taskId: string;
+    readonly workerId: string;
+    /** 承接角色（给了才把占位改写成它；A1 的认领入口不给）。 */
+    readonly characterId?: string;
+    readonly leaseMs: number;
+    readonly wakeTicketId?: string;
+    readonly revalidate?: (task: CharacterTask, state: WorldState) => string | null;
+    readonly beforeCommit?: (claimed: CharacterTask) => void;
+  }): TaskClaimOutcome;
+  /** 续租（@since SAC A1）：running 且持未过期的认领 ⇒ leaseUntil = now + leaseMs；其余拒（null）。 */
+  renewTaskLease(taskId: string, leaseMs: number): CharacterTask | null;
+  /**
+   * 租约过期（@since SAC A1）：running、持认领、未标过期、租约已到 ⇒ 标过期并递增 epoch（相位不变，
+   * 旧 worker 的 epoch 从此作废）；其余拒（null）。不发事件（没有新的生命周期相位，落库由调用方负责）。
+   */
+  expireTaskLease(taskId: string): CharacterTask | null;
 }
 
 /**
@@ -178,6 +279,9 @@ class Manager implements TaskManager {
   private readonly now: () => number;
   private readonly createId: (prefix: string) => string;
   private readonly maxTasks: number;
+  private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  private readonly authorizeDriver?: TaskDriverAuthorizer;
+  private readonly onRejection?: CommandRejectionPort;
   private seq = 0;
 
   constructor(options: TaskManagerOptions = {}) {
@@ -185,6 +289,13 @@ class Manager implements TaskManager {
     this.now = options.now ?? ((): number => Date.now());
     this.createId = options.createId ?? ((prefix: string): string => `${prefix}_${this.now()}_${++this.seq}`);
     this.maxTasks = options.maxTasks ?? MAX_TASKS;
+    this.onRejection = options.onRejection;
+    this.resolveCharacter = options.resolveCharacter;
+    this.authorizeDriver = options.authorizeDriver;
+  }
+
+  private character(characterId: string, state: WorldState): CharacterView | undefined {
+    return state.characters.find((item) => item.id === characterId) ?? this.resolveCharacter?.(characterId);
   }
 
   assignTask(input: {
@@ -192,28 +303,78 @@ class Manager implements TaskManager {
     readonly prompt: string;
     readonly targetCharacterId?: string;
     readonly missionId?: string | null;
+    readonly timeoutMs?: number;
+    readonly idleTimeoutMs?: number;
+    readonly maxOutputEvents?: number;
+    readonly idempotencyKey?: string;
+    readonly driver?: string;
+    readonly workspace?: import('../types').TaskWorkspaceSpec;
+    /**
+     * @since SAC A1 拉取式入队（stratix_task_enqueue）：`source: 'pull'` = 任务不派给角色，进待领池
+     * （承接人 = 占位 PULL_TASK_UNASSIGNED_CHARACTER_ID，认领时才定）；其余为任务字段，原样落快照。
+     */
+    readonly source?: TaskSource;
+    readonly spec?: TaskSpec;
+    readonly labels?: TaskLabels;
+    readonly family?: TaskFamily;
+    readonly difficulty?: TaskDifficulty;
+    readonly needs?: readonly string[];
+    readonly risk?: TaskRisk;
+    readonly priority?: MissionPriority;
+    readonly poolHint?: readonly string[];
+    readonly pipeline?: TaskPipeline;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
+    const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
     const state = this.store.getState();
-    const character = state.characters.find((c) => c.id === input.characterId);
+    if (!driver) {
+      this.reportRejection('task.assign', 'invalid-driver', null);
+      this.notify('warn', 'driver 标识不能为空、不能含空白或控制字符，且最长 100 字');
+      return null;
+    }
+    // 幂等先于其它守门：重复提交是在取首次回执，不是重新校验并执行一遍。
+    // 直接返回且不发 task.queued，执行环因此不会再次启动同一任务。
+    if (input.idempotencyKey !== undefined) {
+      const existing = (state.tasks ?? []).find((task) => task.idempotencyKey === input.idempotencyKey);
+      if (existing) return existing;
+    }
+    // @since SAC A1：拉取式入队在幂等守门之后分岔 —— 不找承接人、发 task.enqueued（泵不认领）。
+    if (input.source === 'pull') return this.enqueuePullTask(input, prompt, driver, state);
+    const character = this.character(input.characterId, state);
     if (!character) {
+      this.reportRejection('task.assign', 'not-found', input.characterId);
       this.notify('warn', '未找到该角色的档案，任务未派发');
       return null;
     }
     // @since v3.26（task_050）：指定承接人 —— 与表单角色分开校验。error 级（不是 warn）：
     // 指定目标不存在是「名单外的输入」，比「档案丢了」亚异常态更硬，拒绝要显眼。
     const targetId = input.targetCharacterId ?? input.characterId;
-    const target = targetId === input.characterId ? character : state.characters.find((c) => c.id === targetId);
+    const target = targetId === input.characterId ? character : this.character(targetId, state);
     if (!target) {
+      this.reportRejection('task.assign', 'not-found', targetId);
       this.notify('error', `指定的承接人「${targetId}」不在档案里，任务未派发`);
       return null;
     }
+    const driverRejection = this.authorizeDriver?.(target.instanceId ?? scopeOf(state.activeInstanceId), driver);
+    if (driverRejection) {
+      this.reportRejection('task.assign', 'driver-rejected', input.characterId);
+      this.notify('warn', driverRejection);
+      return null;
+    }
     if (prompt.length === 0) {
+      this.reportRejection('task.assign', 'empty-prompt', input.characterId);
       this.notify('warn', '任务指令不能为空');
       return null;
     }
-    if (prompt.length > MAX_TASK_PROMPT_LEN) {
-      this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 字）`);
+    // 长度上限按**码点**判（@since task_272），与 MCP 工具的 countCodePoints、schema 的
+    //   maxLength 同一把尺子（MAX_TASK_PROMPT_LEN 的单位就是码点）。
+    // why 改口径：此前这里按 UTF-16 code unit 判（prompt.length）—— 一个星平面字符
+    //   （emoji 等）占 2 个单元，于是「19999 个 emoji」在工具侧（按码点）放行、在 core
+    //   （按单元）拒收，同一批输入两侧结论相反，且工具把 core 的拒收误报成
+    //   「本进程没有 core 运行时接管这条命令」（排查方向被带偏，task_267_02 R2 观察）。
+    if (codePointLength(prompt) > MAX_TASK_PROMPT_LEN) {
+      this.reportRejection('task.assign', 'prompt-too-long', input.characterId);
+      this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`);
       return null;
     }
 
@@ -233,8 +394,15 @@ class Manager implements TaskManager {
         prompt,
         createdAt: this.now(),
         missionId: input.missionId,
-        // 盖上副本归属（@since v3.3，task_204）：与加载侧同口径（instance-loader 读出来时也盖）。
-        instanceId: scope,
+        timeoutMs: input.timeoutMs,
+        idleTimeoutMs: input.idleTimeoutMs,
+        maxOutputEvents: input.maxOutputEvents,
+        idempotencyKey: input.idempotencyKey,
+        driver,
+        workspace: input.workspace,
+        // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
+        // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。
+        instanceId: target.instanceId !== undefined ? target.instanceId : scope,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(state.tasks ?? [], scoped, kept), task];
@@ -243,6 +411,7 @@ class Manager implements TaskManager {
 
     const task = outcome.task;
     if (!task) {
+      this.reportRejection('task.assign', 'limit-exceeded', input.characterId);
       this.notify('warn', `任务数已达上限（${this.maxTasks}），请先收尾再派新任务`);
       return null;
     }
@@ -254,6 +423,86 @@ class Manager implements TaskManager {
         ? `已给「${target.name}」派发任务，排入队列`
         : `已把任务转派给「${target.name}」，排入其队列`
     );
+    return task;
+  }
+
+  /**
+   * 拉取式入队分支（@since SAC A1，stratix_task_enqueue 的落点）：守门次序与派单分支对齐
+   * （幂等 → 驱动者 → prompt → 容量），差别只有三处 —— 不找承接人（任务挂在待领池名下，
+   * 承接人 = 占位 PULL_TASK_UNASSIGNED_CHARACTER_ID，认领时才定）、任务落进**当前副本**
+   * （没有角色可跟随归属）、发 task.enqueued 而不是 task.queued（泵不认领）。
+   * pull 任务一定带 spec（调用方没给 = 拿 prompt 当合同全文，版本 1）与流水线（queued / 0 次）——
+   * 认领回执要原样回这两样，不留给下游补空值分支。
+   */
+  private enqueuePullTask(
+    input: Parameters<TaskManager['assignTask']>[0],
+    prompt: string,
+    driver: string,
+    state: WorldState
+  ): CharacterTask | null {
+    const scope = scopeOf(state.activeInstanceId);
+    const driverRejection = this.authorizeDriver?.(scope, driver);
+    if (driverRejection) {
+      this.reportRejection('task.assign', 'driver-rejected', null);
+      this.notify('warn', driverRejection);
+      return null;
+    }
+    if (prompt.length === 0) {
+      this.reportRejection('task.assign', 'empty-prompt', null);
+      this.notify('warn', '任务指令不能为空');
+      return null;
+    }
+    if (codePointLength(prompt) > MAX_TASK_PROMPT_LEN) {
+      this.reportRejection('task.assign', 'prompt-too-long', null);
+      this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`);
+      return null;
+    }
+
+    const outcome: { task?: CharacterTask } = {};
+    this.store.setState((current) => {
+      // 容量与派单同一口径：上限是每副本的，只丢终态历史腾位子，腾不出就拒（不静默挤掉谁）。
+      const activeScope = scopeOf(current.activeInstanceId);
+      const scoped = filterInstanceScope(current.tasks ?? [], activeScope);
+      const kept = dropSettledTasks(scoped, this.maxTasks - 1);
+      if (kept.length >= this.maxTasks) return current;
+      const task = createQueuedTask({
+        id: this.createId('task'),
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        prompt,
+        createdAt: this.now(),
+        missionId: input.missionId,
+        timeoutMs: input.timeoutMs,
+        idleTimeoutMs: input.idleTimeoutMs,
+        maxOutputEvents: input.maxOutputEvents,
+        idempotencyKey: input.idempotencyKey,
+        driver,
+        workspace: input.workspace,
+        instanceId: activeScope,
+        source: 'pull',
+        spec: input.spec ?? { text: prompt, version: 1 },
+        labels: input.labels,
+        family: input.family,
+        difficulty: input.difficulty,
+        needs: input.needs,
+        risk: input.risk,
+        priority: input.priority,
+        poolHint: input.poolHint,
+        pipeline: input.pipeline ?? { stage: 'queued', attempts: 0 },
+      });
+      outcome.task = task;
+      const tasks = [...mergeScopedTrim(current.tasks ?? [], scoped, kept), task];
+      return { ...current, tasks };
+    });
+
+    const task = outcome.task;
+    if (!task) {
+      this.reportRejection('task.assign', 'limit-exceeded', null);
+      this.notify('warn', `任务数已达上限（${this.maxTasks}），请先收尾再入队`);
+      return null;
+    }
+    // 事件在写入之后发：订阅者（task-service 落库）拿到事件去读状态时，状态必须已经是新的。
+    emitWorldEvent({ type: 'task.enqueued', task });
+    this.notify('info', `任务已入队，等待认领：${pullTaskTitle(task)}`);
     return task;
   }
 
@@ -310,6 +559,7 @@ class Manager implements TaskManager {
     });
 
     const result = outcome.result!; // setState 同步执行，updater 必然写入
+    if (!result.ok) this.reportRejection('task.cancel', result.code, taskId);
     if (result.ok) {
       emitWorldEvent({ type: 'task.cancelled', task: result.task });
       this.notify('info', '已取消排队任务');
@@ -321,6 +571,105 @@ class Manager implements TaskManager {
       this.notify('warn', '任务已收尾，无需取消');
     }
     return result;
+  }
+
+  /**
+   * 拉取式认领（@since SAC A1）：读-判-写全在**一次 setState** 里 —— updater 同步执行，
+   * 期间没有任何 await，所以并发认领同一任务时后来者重读到的相位已经不是 queued。
+   * 次序照 DESIGN §9.2：重读 → 状态机裁相位（queued 才行）→ revalidate 复核互斥 / 软预留 / 依赖 →
+   * beforeCommit 同步落库（抛错 = 没落上，状态原引用返回，等于这次认领没发生过）→ 写入。
+   * 不碰单位忙闲（占位角色没有单位）、不上报拒绝（认领输给别的 worker 是常态，不是异常）。
+   */
+  claimTask(input: {
+    readonly taskId: string;
+    readonly workerId: string;
+    readonly characterId?: string;
+    readonly leaseMs: number;
+    readonly wakeTicketId?: string;
+    readonly revalidate?: (task: CharacterTask, state: WorldState) => string | null;
+    readonly beforeCommit?: (claimed: CharacterTask) => void;
+  }): TaskClaimOutcome {
+    const outcome: { result?: TaskClaimOutcome } = {};
+    this.store.setState((state) => {
+      const tasks = state.tasks ?? [];
+      const index = tasks.findIndex((task) => task.id === input.taskId);
+      if (index < 0) {
+        outcome.result = { ok: false, code: 'not-found', status: null };
+        return state;
+      }
+      const current = tasks[index];
+      // 只有拉取式任务可认领：派单式任务的 queued 意思是「在角色的 FIFO 里等泵」，认领会绕开泵。
+      if (!isPullTask(current)) {
+        outcome.result = { ok: false, code: 'illegal-transition', status: current.status };
+        return state;
+      }
+      const step = applyTaskAction(current, {
+        type: 'claim',
+        at: this.now(),
+        workerId: input.workerId,
+        leaseMs: input.leaseMs,
+        ...(input.characterId !== undefined ? { characterId: input.characterId } : {}),
+        ...(input.wakeTicketId !== undefined ? { wakeTicketId: input.wakeTicketId } : {}),
+      });
+      if (step.error || !step.changed) {
+        outcome.result = { ok: false, code: 'illegal-transition', status: current.status };
+        return state;
+      }
+      const reason = input.revalidate?.(current, state);
+      if (reason) {
+        outcome.result = { ok: false, code: 'not-claimable', status: current.status, reason };
+        return state;
+      }
+      try {
+        input.beforeCommit?.(step.next);
+      } catch (error) {
+        outcome.result = {
+          ok: false,
+          code: 'persist-failed',
+          status: current.status,
+          reason: error instanceof Error ? error.message : String(error),
+        };
+        return state;
+      }
+      const nextTasks = tasks.slice();
+      nextTasks[index] = step.next;
+      outcome.result = { ok: true, task: step.next };
+      return { ...state, tasks: nextTasks };
+    });
+
+    const result = outcome.result!; // setState 同步执行，updater 必然写入
+    // 事件在落库与写入**之后**发：订阅者（task-service 备好隔离工作区）读到的一定是已落库的认领。
+    if (result.ok) emitWorldEvent({ type: 'task.claimed', task: result.task });
+    return result;
+  }
+
+  renewTaskLease(taskId: string, leaseMs: number): CharacterTask | null {
+    return this.claimTransition(taskId, { type: 'renewLease', at: this.now(), leaseMs });
+  }
+
+  expireTaskLease(taskId: string): CharacterTask | null {
+    return this.claimTransition(taskId, { type: 'expireLease', at: this.now() });
+  }
+
+  /**
+   * 租约两步（续租 / 过期）共用的迁移：一次 setState 只改这一条任务。不走通用 transition ——
+   * 那条管道会派生单位忙闲、失败时发「这一步不可执行」的 Notice；租约到期不是异常态
+   * （心跳迟到很常见），回执已经说明了原因，不该再弹提示。
+   */
+  private claimTransition(taskId: string, action: TaskAction): CharacterTask | null {
+    const outcome: { task?: CharacterTask } = {};
+    this.store.setState((state) => {
+      const tasks = state.tasks ?? [];
+      const index = tasks.findIndex((task) => task.id === taskId);
+      if (index < 0) return state;
+      const step = applyTaskAction(tasks[index], action);
+      if (step.error || !step.changed) return state;
+      const nextTasks = tasks.slice();
+      nextTasks[index] = step.next;
+      outcome.task = step.next;
+      return { ...state, tasks: nextTasks };
+    });
+    return outcome.task ?? null;
   }
 
   /**
@@ -344,10 +693,12 @@ class Manager implements TaskManager {
    * 续段执行的收尾另有事件面。
    */
   approveTask(taskId: string): CharacterTask | null {
-    return this.transition(taskId, { type: 'approve', at: this.now() }, {
+    const task = this.transition(taskId, { type: 'approve', at: this.now() }, {
       event: 'task.approved',
       syncWorking: true,
     });
+    if (!task) this.reportRejection('task.approve', this.taskTransitionRejectionCode(taskId), taskId);
+    return task;
   }
 
   /**
@@ -355,12 +706,14 @@ class Manager implements TaskManager {
    * 状态机）。事件面与其它失败完全一致（task.failed）：落库 / 回流 / exp 都走既有管道。
    */
   rejectTask(taskId: string): CharacterTask | null {
-    return this.transition(taskId, { type: 'reject', at: this.now() }, {
+    const task = this.transition(taskId, { type: 'reject', at: this.now() }, {
       event: 'task.failed',
       syncWorking: false,
       notice: (task, character) =>
         this.notify('warn', `「${character?.name ?? task.characterId}」的计划被驳回，任务未执行`),
     });
+    if (!task) this.reportRejection('task.reject', this.taskTransitionRejectionCode(taskId), taskId);
+    return task;
   }
 
   /**
@@ -419,6 +772,25 @@ class Manager implements TaskManager {
     return task;
   }
 
+  /**
+   * 拒绝上报（mission_1796653799589_22 K3）：只发结构化事实（命令 / 码 / 目标 id / 活跃实例），不发正文；
+   * 没注端口 = 不上报。对人的 Notice 照旧走 notify。
+   */
+  private reportRejection(command: string, code: string, targetId: string | null): void {
+    this.onRejection?.({
+      command,
+      code,
+      targetId,
+      instanceId: this.store.getState().activeInstanceId ?? null,
+    });
+  }
+
+  /** 任务不在状态里 ⇒ not-found；在但不允许这一步 ⇒ illegal-transition。 */
+  private taskTransitionRejectionCode(taskId: string): 'not-found' | 'illegal-transition' {
+    const exists = (this.store.getState().tasks ?? []).some((task) => task.id === taskId);
+    return exists ? 'illegal-transition' : 'not-found';
+  }
+
   private notify(level: NoticeLevel, text: string): void {
     const at = this.now();
     this.store.pushNotice({
@@ -430,6 +802,17 @@ class Manager implements TaskManager {
       source: 'core/task',
     });
   }
+}
+
+/**
+ * 码点长度（不是 UTF-16 code unit）—— 与 MCP 侧 args.ts 的 countCodePoints 同一把尺子。
+ * why 自己写一份而不跨层 import：core 不依赖 gateway（分层：gateway → core），
+ *   两处各留一个 3 行纯函数，比引入反向依赖便宜。
+ * why 必须按码点：星平面字符（emoji 等）一个占 2 个 UTF-16 单元 —— 按单元判长度时
+ *   同一批 prompt 在 core 与工具侧结论相反（task_267_02 R2 观察）。
+ */
+function codePointLength(text: string): number {
+  return Array.from(text).length;
 }
 
 /** 摘要的首行（Notice 里放整段摘要会刷屏；全文在状态与库里，不在通知里）。 */

@@ -1,0 +1,121 @@
+/**
+ * 文件职责：调度策略（DispatchPolicy）的**形状** —— 类型与受控词表。调度策略回答四件事：
+ *   哪个池先领（priority）、强池留给谁（reserve）、各池怎么分摊（balance / weights）、预算多少
+ *   （budgets），外加认领窗口、无人可领多久叫副驾、各难度够得着的档位。副驾与人商量后经 MCP 改它，
+ *   引擎只执行（调度代码化设计 DESIGN.md §6）。本文件只有类型与常量，零运行期逻辑。
+ * 输入：无。
+ * 输出：DispatchPolicy 及子结构；三张受控词表（分摊模式 / 难度 / 档位）；策略格式版本号。
+ * 禁止事项：
+ *   1. 内置任何具体池名 / 模型族 / 任务类别 —— 通用工具不内置池，池由使用者部署时写入（DESIGN §3）；
+ *   2. 放运行期逻辑 —— 校验在 validate.ts、缺省值在 defaults.ts、差异清单在 diff.ts；
+ *   3. 碰 IO / 时钟 / 随机 —— core 是零 IO 纯逻辑层（架构铁律 LAW-2）。
+ */
+
+/**
+ * 策略的格式版本。文件里的 version 与它对不上（读不了的旧档或未来格式）按坏文件处理，
+ * 不猜着往下读 —— 猜出来的策略会在泵里以没人预料的方式生效。
+ */
+export const DISPATCH_POLICY_VERSION = 1;
+
+/**
+ * 分摊模式：
+ * - cheapest-first：按 priority 顺序吃满 —— 前一个池的并发位与预算用完才轮到下一个；
+ * - weighted：按 weights 给各池分摊（解决「消耗不平均」）；
+ * - manual：不自动分摊；具体怎么派由消费策略的调度泵切片定义，本模块只保存与校验取值。
+ */
+export type DispatchPolicyBalance = 'cheapest-first' | 'weighted' | 'manual';
+
+export const DISPATCH_POLICY_BALANCE_MODES: readonly DispatchPolicyBalance[] = [
+  'cheapest-first',
+  'weighted',
+  'manual',
+];
+
+/** 任务难度（入队时由副驾定，DESIGN §5.2）。 */
+export type DispatchPolicyDifficulty = 'simple' | 'medium' | 'hard';
+
+export const DISPATCH_POLICY_DIFFICULTIES: readonly DispatchPolicyDifficulty[] = [
+  'simple',
+  'medium',
+  'hard',
+];
+
+/** worker 的能力档（DESIGN §4.1）：未知档没评测过，只能领简单任务。 */
+export type DispatchPolicyTier = 'simple' | 'medium' | 'hard' | 'unknown';
+
+export const DISPATCH_POLICY_TIERS: readonly DispatchPolicyTier[] = [
+  'simple',
+  'medium',
+  'hard',
+  'unknown',
+];
+
+/** 一个池：包含哪些模型族、同时能跑几个、可选的池级唤醒间隔。 */
+export interface DispatchPolicyPool {
+  /**
+   * 模型族（按提供方分族，如 qwen / minimax / glm）：这个池收哪些族的模型。
+   * 消费者是评审任务的实现者族排除（`core/dispatch/match.ts`，SAC FIX3 · F-11）——
+   * 池归属仍由 worker 画像上的 `pool` 标注逐字决定（A2-4 的口径），不看模型落在哪一族。
+   */
+  readonly modelFamilies: readonly string[];
+  /** 这个池同时最多在跑几个任务（正整数）。 */
+  readonly concurrency: number;
+  /**
+   * 这个池两次唤醒之间的最小间隔（毫秒，正数；SAC FIX3 · A2-5，B05 第 4 条「每个池的唤醒间隔
+   * 来自策略」）。不写 = 用泵的全局可调项（`tuning.poolWakeIntervalMs`，服务按节拍填）。
+   */
+  readonly wakeIntervalMs?: number;
+}
+
+/** 谁先领。 */
+export interface DispatchPolicyPriority {
+  /** 缺省的池顺序：排在前面的先领。 */
+  readonly default: readonly string[];
+  /** 按任务类别（kind）单独排的池顺序；没列的类别走 default。 */
+  readonly byKind: Readonly<Record<string, readonly string[]>>;
+}
+
+/** 强池只留给哪些活（主次）：列在 onlyFor 之外的活不给这个池。 */
+export interface DispatchPolicyReserve {
+  /** 活的类别（任务类别名或难度名，如 review / hard / integration）。 */
+  readonly onlyFor: readonly string[];
+}
+
+/** 一个池的预算。 */
+export interface DispatchPolicyBudget {
+  /** 每小时最多花多少 token（正数）；不写 = 不限。 */
+  readonly perHour?: number;
+  /** 这些活（类别名或难度名）留一份预算（什么时候只放它们由调度泵切片定）；不写 = 不保留。 */
+  readonly reserveFor?: readonly string[];
+}
+
+/** 难度 → 够得着的档位：这个难度的任务，哪些档位的 worker 可以领。 */
+export type DispatchPolicyTierFloor = Readonly<
+  Record<DispatchPolicyDifficulty, readonly DispatchPolicyTier[]>
+>;
+
+/** 调度策略全文（一份配置，整个部署共用；不按项目实例隔离）。 */
+export interface DispatchPolicy {
+  /** 格式版本，现只有 1。 */
+  readonly version: typeof DISPATCH_POLICY_VERSION;
+  /** 池名 → 池。池名是其余各字段引用的键。 */
+  readonly pools: Readonly<Record<string, DispatchPolicyPool>>;
+  /** 谁先领。 */
+  readonly priority: DispatchPolicyPriority;
+  /** 池名 → 这个池只留给哪些活。 */
+  readonly reserve: Readonly<Record<string, DispatchPolicyReserve>>;
+  /** 高优先池的优先认领窗口（毫秒，正数）：窗口内它的首选别的池不抢。 */
+  readonly claimGraceMs: number;
+  /** 分摊模式。 */
+  readonly balance: DispatchPolicyBalance;
+  /** 池名 → 分摊权重（正数）；balance 为 weighted 时用。 */
+  readonly weights: Readonly<Record<string, number>>;
+  /** 池名 → 预算。 */
+  readonly budgets: Readonly<Record<string, DispatchPolicyBudget>>;
+  /** 有任务这么久（毫秒，正数）没人能领 → 叫副驾。 */
+  readonly unmatchedTimeoutMs: number;
+  /** 任务自带的 poolHint 是硬约束（true）还是只是建议（false）。 */
+  readonly respectPoolHint: boolean;
+  /** 难度 → 够得着的档位。 */
+  readonly tierFloor: DispatchPolicyTierFloor;
+}

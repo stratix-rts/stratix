@@ -18,7 +18,7 @@
 
 import * as path from 'path';
 
-import fs from 'fs-extra';
+import { ensureDir, pathExists, readFile, renameSync, writeFileSync } from 'fs-extra';
 import initSqlJs from 'sql.js';
 import type { Database as SqlJsDatabase } from 'sql.js';
 
@@ -153,11 +153,11 @@ export class Database {
     await ensureSqlJs();
 
     const dir = path.dirname(this.dbPath);
-    await fs.ensureDir(dir);
+    await ensureDir(dir);
 
     let buffer: Buffer | undefined;
-    if (await fs.pathExists(this.dbPath)) {
-      buffer = await fs.readFile(this.dbPath);
+    if (await pathExists(this.dbPath)) {
+      buffer = await readFile(this.dbPath);
     }
 
     this.db = new SqlJsConstructor!(buffer);
@@ -180,13 +180,15 @@ export class Database {
   /**
    * Save the database to disk.
    * sql.js operates in-memory; call this to persist.
+   *
+   * SAC FIX6 · L1-M3：落盘**收敛为原子手势**（export → 临时文件 → rename，与 {@link saveAtomically}
+   *   同一实现）。修前这里是 writeFileSync 直写目标文件 —— 先截断再写，写一半的窗口里
+   *   并发读口（救场 CLI / 运维复制库文件）读到 0 字节或截断库，把「读不到」误当「权威真相」。
+   *   rename 在 POSIX 上是原子的：读口看到的要么是旧整库、要么是新整库，不存在半截。
+   *   （防抖保存 / 关机保存走的都是这里 —— 一个手势修掉所有自动落盘的撕裂窗口。）
    */
   save(): void {
-    if (!this.initialized) return;
-    const data = this.db.export();
-    const buffer = Buffer.from(data);
-    fs.writeFileSync(this.dbPath, buffer);
-    this.dirty = false;
+    this.saveAtomically();
   }
 
   /**
@@ -201,8 +203,8 @@ export class Database {
     const data = this.db.export();
     const buffer = Buffer.from(data);
     const tmpPath = `${this.dbPath}.tmp-${process.pid}`;
-    fs.writeFileSync(tmpPath, buffer);
-    fs.renameSync(tmpPath, this.dbPath);
+    writeFileSync(tmpPath, buffer);
+    renameSync(tmpPath, this.dbPath);
     this.dirty = false;
   }
 

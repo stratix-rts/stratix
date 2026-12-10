@@ -12,6 +12,12 @@
  * why 直接 import 应用模块（/src/hud/components/reading-column/reading-column.ts）：
  *   e2e 要验的是**真组件**；复制一份逻辑等于测了个影子。
  *
+ * @since mission_1796617749381_40（会话面板下掉示例会话）：
+ *   组件原先挂在会话面板的「示例会话」块里（真读口走的是演示数据）。
+ *   示例会话下掉后，面板不再挂阅读列 —— 本 spec 改为**独立挂载**阅读列来验它，
+ *   消息样本也从应用侧挪进本文件（应用侧的演示数据模块已随之删除）。
+ *   组件本身**保留**：它是消息读面的共用能力（目标消费者是会话面板的历史抽屉）。
+ *
  * 跑法：npx playwright test --config=tests/e2e/playwright.reading-column.config.ts
  */
 
@@ -31,6 +37,32 @@ async function boot(page: Page): Promise<void> {
   }
 }
 
+/**
+ * 消息样本（应用侧的演示数据模块已删除 —— 样本随 spec 自带）。
+ * why 自带：e2e 要验的是**真组件**；样本只需要覆盖三种身份 + 连续同 agent + 跨分钟。
+ */
+const SHOT_MESSAGES = [
+  { id: 's-1', role: 'system', author: '会话', text: '示例会话建立 —— 下面每条都带「演示数据」徽标。', at: -8 * 60_000 },
+  { id: 's-2', role: 'user', author: '你', text: '帮我看看这个构建为什么挂了，顺便把修复写成补丁。', at: -7 * 60_000 },
+  {
+    id: 's-3',
+    role: 'agent',
+    author: '审阅 agent',
+    text: '## 结论\n\n构建失败卡在**类型检查**这一步，单测其实是绿的。\n\n| 阶段 | 状态 | 说明 |\n| --- | --- | --- |\n| 类型检查 | 失败 | 一处签名不匹配 |\n| 单元测试 | 通过 | 相关用例全绿 |',
+    at: -7 * 60_000 + 20_000,
+  },
+  { id: 's-4', role: 'user', author: '你', text: '那把补丁贴给我。', at: -5 * 60_000 },
+  {
+    id: 's-5',
+    role: 'agent',
+    author: '审阅 agent',
+    text: '补丁如下：\n\n```ts\nexport function buildTaskCommand(prompt: string): TaskCommand | null {\n  return { type: "task.assign", prompt: prompt.trim() };\n}\n```\n\n- 签名与契约对齐\n- 回归测试保持绿',
+    at: -5 * 60_000 + 15_000,
+  },
+  { id: 's-6', role: 'agent', author: '审阅 agent', text: '补丁已提交，CI 在跑。', at: -5 * 60_000 + 40_000 },
+  { id: 's-7', role: 'system', author: 'CI', text: '流水线通过。', at: -2 * 60_000 },
+];
+
 /** 把阅读列模块装进 window.__rc（vite 首次见到新依赖会整页 reload —— 失败就重试）。 */
 async function loadReadingColumn(page: Page): Promise<void> {
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -38,9 +70,7 @@ async function loadReadingColumn(page: Page): Promise<void> {
       const ok = await page.evaluate(async () => {
         try {
           const mod = await import('/src/hud/components/reading-column/reading-column.ts');
-          const demo = await import('/src/hud/panels/demo-session.ts');
           (window as unknown as { __rc: typeof mod }).__rc = mod;
-          (window as unknown as { __demo: typeof demo }).__demo = demo;
           return true;
         } catch {
           return false;
@@ -57,35 +87,20 @@ async function loadReadingColumn(page: Page): Promise<void> {
   throw new Error('阅读列模块加载失败（vite 依赖预打包未收敛）');
 }
 
-/** 把示例会话的阅读列滚回顶部（截图要看身份 / 分组 / 分隔条 —— 别截在半截正文上）。 */
-async function scrollDemoToTop(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const panel = document.querySelector('strat-session-panel') as HTMLElement & { shadowRoot: ShadowRoot };
-    const list = panel.shadowRoot.querySelector('[data-role="rc-list"]') as HTMLElement;
+/** 把阅读列滚回顶部（截图要看身份 / 分组 / 分隔条 —— 别截在半截正文上）。 */
+async function scrollColumnToTop(page: Page, selector = '#rc-shot'): Promise<void> {
+  await page.evaluate((sel) => {
+    const list = document.querySelector(`${sel} [data-role="rc-list"]`) as HTMLElement;
     list.scrollTop = 0;
     list.dispatchEvent(new Event('scroll'));
-  });
+  }, selector);
   await page.waitForTimeout(150);
-}
-
-/** 展开会话面板并打开示例会话。 */
-async function openDemoSession(page: Page): Promise<void> {
-  // 顶栏的「会话面板」入口藏在溢出菜单里（点不开）—— 直接调面板的公开方法。
-  await page.evaluate(() => {
-    const panel = document.querySelector('strat-session-panel') as
-      | (HTMLElement & { collapsed?: boolean; toggleCollapsed?: () => void })
-      | null;
-    if (panel?.collapsed) panel.toggleCollapsed?.();
-  });
-  await page.waitForTimeout(200);
-  await page.locator('strat-session-panel button[data-action="demo-session"]').click();
-  await page.waitForSelector('strat-session-panel [data-role="demo-message"]');
 }
 
 
 /** 在页面上挂一个独立阅读列（截图用）—— 尺寸自己定，不受右栏窄槽限制。 */
 async function mountStandalone(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await page.evaluate(async (messages) => {
     const rc = (window as unknown as {
       __rc: {
         ReadingColumn: new (host: HTMLElement, options: Record<string, unknown>) => {
@@ -93,9 +108,6 @@ async function mountStandalone(page: Page): Promise<void> {
         };
       };
     }).__rc;
-    const demo = (window as unknown as {
-      __demo: { buildDemoReadingMessages(baseAt?: number): unknown[] };
-    }).__demo;
     document.getElementById('rc-shot')?.remove();
     const host = document.createElement('div');
     host.id = 'rc-shot';
@@ -108,23 +120,25 @@ async function mountStandalone(page: Page): Promise<void> {
       contextKey: 'shot',
       memoryScope: 'shot',
       markdown: true,
-      messageRole: 'demo-message',
-      badgeRole: 'demo-badge',
     });
-    column.setMessages(demo.buildDemoReadingMessages());
-  });
+    const baseAt = Date.now();
+    column.setMessages(
+      messages.map((m) => ({ ...m, at: baseAt + m.at, badge: '演示数据', markdown: true })),
+    );
+  }, SHOT_MESSAGES);
   await page.waitForTimeout(250);
 }
 
 test.describe('阅读列', () => {
   test('① 三种消息身份可辨（默认皮 + 像素皮截图）', async ({ page }) => {
     await boot(page);
-    await openDemoSession(page);
+    await loadReadingColumn(page);
+    await mountStandalone(page);
 
     const identity = await page.evaluate(() => {
-      const panel = document.querySelector('strat-session-panel') as HTMLElement & { shadowRoot: ShadowRoot };
+      const host = document.getElementById('rc-shot') as HTMLElement;
       const rows = Array.from(
-        panel.shadowRoot.querySelectorAll('[data-role="demo-message"]'),
+        host.querySelectorAll('[data-role="rc-message"]'),
       ) as HTMLElement[];
       const pick = (role: string): HTMLElement | undefined =>
         rows.find((el) => el.getAttribute('data-rc-role') === role);
@@ -136,7 +150,7 @@ test.describe('阅读列', () => {
       const ub = bubbleOf(user);
       const ab = bubbleOf(agent);
       const sb = bubbleOf(system);
-      const list = panel.shadowRoot.querySelector('[data-role="rc-list"]') as HTMLElement;
+      const list = host.querySelector('[data-role="rc-list"]') as HTMLElement;
       const listBox = list.getBoundingClientRect();
       const userBox = (user?.querySelector('.rc-main') as HTMLElement | null)?.getBoundingClientRect();
       const agentBox = (agent?.querySelector('.rc-main') as HTMLElement | null)?.getBoundingClientRect();
@@ -175,14 +189,7 @@ test.describe('阅读列', () => {
     expect(Math.abs(identity.userAvatarRight - identity.listRight)).toBeLessThan(14);
     expect(Math.abs(identity.agentAvatarLeft - identity.listLeft)).toBeLessThan(14);
 
-    await scrollDemoToTop(page);
-    await page.locator('strat-session-panel .demo-session').screenshot({
-      path: `${SHOTS}/reading-r9-panel-integration-read.png`,
-    });
-
-    // —— 独立阅读列截图（尺寸可控 —— 面板槽位太窄截不全三种身份）——
-    await loadReadingColumn(page);
-    await mountStandalone(page);
+    await scrollColumnToTop(page);
     await page.locator('#rc-shot').screenshot({
       path: `${SHOTS}/reading-r9-identity-default-read.png`,
     });
@@ -200,16 +207,17 @@ test.describe('阅读列', () => {
 
   test('② 连续同 agent 合组 + 跨分钟时间分隔条', async ({ page }) => {
     await boot(page);
-    await openDemoSession(page);
+    await loadReadingColumn(page);
+    await mountStandalone(page);
 
     const shape = await page.evaluate(() => {
-      const panel = document.querySelector('strat-session-panel') as HTMLElement & { shadowRoot: ShadowRoot };
+      const host = document.getElementById('rc-shot') as HTMLElement;
       const rows = Array.from(
-        panel.shadowRoot.querySelectorAll('[data-role="demo-message"]'),
+        host.querySelectorAll('[data-role="rc-message"]'),
       ) as HTMLElement[];
       const agents = rows.filter((el) => el.getAttribute('data-rc-role') === 'agent');
       const separators = Array.from(
-        panel.shadowRoot.querySelectorAll('[data-role="rc-separator"]'),
+        host.querySelectorAll('[data-role="rc-separator"]'),
       ) as HTMLElement[];
       return {
         agentOpens: agents.map((el) => el.getAttribute('data-opens-group')),
@@ -233,19 +241,13 @@ test.describe('阅读列', () => {
     }
     // 时间戳默认轻呈现（元素在，但默认透明 —— hover 才显形）。
     const opacity = await page.evaluate(() => {
-      const panel = document.querySelector('strat-session-panel') as HTMLElement & { shadowRoot: ShadowRoot };
-      const time = panel.shadowRoot.querySelector('[data-role="rc-time"]') as HTMLElement;
+      const host = document.getElementById('rc-shot') as HTMLElement;
+      const time = host.querySelector('[data-role="rc-time"]') as HTMLElement;
       return time ? getComputedStyle(time).opacity : '';
     });
     expect(Number(opacity)).toBeLessThan(1);
 
-    await scrollDemoToTop(page);
-    await page.locator('strat-session-panel .demo-session').screenshot({
-      path: `${SHOTS}/reading-r9-panel-integration-read.png`,
-    });
-
-    await loadReadingColumn(page);
-    await mountStandalone(page);
+    await scrollColumnToTop(page);
     await page.locator('#rc-shot').screenshot({
       path: `${SHOTS}/reading-r9-group-timeline-read.png`,
     });

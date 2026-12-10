@@ -1,0 +1,753 @@
+{
+  "baseline": "02f07b01524fbea8bc05375d7cce3239c86b9cdb",
+  "candidate": "autopilot/task-210-04-playback-controls-final",
+  "fixture": "真实 mountDemoPlayback + 同一 DemoTaskReplayData / 同一交互路径",
+  "viewports": {
+    "desktop": {
+      "width": 1440,
+      "height": 900
+    },
+    "narrow": {
+      "width": 640,
+      "height": 900
+    }
+  },
+  "scenarios": {
+    "empty-desktop": {
+      "A": {
+        "file": "A-empty-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 0,
+          "statusText": "",
+          "controlsState": null,
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-empty-desktop.png",
+        "snapshot": {
+          "status": "empty",
+          "steps": 0,
+          "statusText": "空态：还没有读到任务。输入真实 task id 后点「读取并回放」。",
+          "controlsState": "empty",
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "failure-desktop": {
+      "A": {
+        "file": "A-failure-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 0,
+          "statusText": "真实会话读取失败：结果信封存在，但 session.log 不可读；请检查 service 后重试",
+          "controlsState": null,
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [
+            "reset"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-failure-desktop.png",
+        "snapshot": {
+          "status": "error",
+          "steps": 0,
+          "statusText": "真实会话读取失败：结果信封存在，但 session.log 不可读；请检查 service 后重试",
+          "controlsState": "error",
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [
+            "reset"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "playing-desktop": {
+      "A": {
+        "file": "A-playing-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-playing-desktop.png",
+        "snapshot": {
+          "status": "playing",
+          "steps": 4,
+          "statusText": "播放中 · 第 1/4 拍",
+          "controlsState": "playing",
+          "controlsHidden": false,
+          "playLabel": "播放中",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "paused-desktop": {
+      "A": {
+        "file": "A-paused-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-paused-desktop.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "已暂停 · 第 1/4 拍 · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "long-desktop": {
+      "A": {
+        "file": "A-long-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "读取成功，但有一段真实长警告：验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-long-desktop.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "读取成功，但有一段真实长警告：验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "big-desktop": {
+      "A": {
+        "file": "A-big-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 27,
+          "statusText": "此拍按结果信封呈现；会话没有对应过程记录。",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-big-desktop.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 27,
+          "statusText": "已暂停 · 第 1/27 拍 · 此拍按结果信封呈现（会话没有对应过程记录） · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "finished-desktop": {
+      "A": {
+        "file": "A-finished-desktop.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "reset",
+            "spawn",
+            "work",
+            "work",
+            "done"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-finished-desktop.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "已暂停 · 第 4/4 拍 · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause",
+            "reset",
+            "spawn",
+            "work",
+            "work",
+            "done"
+          ],
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "empty-narrow": {
+      "A": {
+        "file": "A-empty-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 0,
+          "statusText": "",
+          "controlsState": null,
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-empty-narrow.png",
+        "snapshot": {
+          "status": "empty",
+          "steps": 0,
+          "statusText": "空态：还没有读到任务。输入真实 task id 后点「读取并回放」。",
+          "controlsState": "empty",
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "failure-narrow": {
+      "A": {
+        "file": "A-failure-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 0,
+          "statusText": "真实会话读取失败：结果信封存在，但 session.log 不可读；请检查 service 后重试",
+          "controlsState": null,
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [
+            "reset"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-failure-narrow.png",
+        "snapshot": {
+          "status": "error",
+          "steps": 0,
+          "statusText": "真实会话读取失败：结果信封存在，但 session.log 不可读；请检查 service 后重试",
+          "controlsState": "error",
+          "controlsHidden": true,
+          "playLabel": "播放",
+          "beats": [
+            "reset"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "playing-narrow": {
+      "A": {
+        "file": "A-playing-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-playing-narrow.png",
+        "snapshot": {
+          "status": "playing",
+          "steps": 4,
+          "statusText": "播放中 · 第 1/4 拍",
+          "controlsState": "playing",
+          "controlsHidden": false,
+          "playLabel": "播放中",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "paused-narrow": {
+      "A": {
+        "file": "A-paused-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-paused-narrow.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "已暂停 · 第 1/4 拍 · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "long-narrow": {
+      "A": {
+        "file": "A-long-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "读取成功，但有一段真实长警告：验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-long-narrow.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "读取成功，但有一段真实长警告：验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·验证输出包含超长路径与中文说明·",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "big-narrow": {
+      "A": {
+        "file": "A-big-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 27,
+          "statusText": "此拍按结果信封呈现；会话没有对应过程记录。",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-big-narrow.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 27,
+          "statusText": "已暂停 · 第 1/27 拍 · 此拍按结果信封呈现（会话没有对应过程记录） · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    },
+    "finished-narrow": {
+      "A": {
+        "file": "A-finished-narrow.png",
+        "snapshot": {
+          "status": null,
+          "steps": 4,
+          "statusText": "已载入 normal · 状态 completed",
+          "controlsState": null,
+          "controlsHidden": false,
+          "playLabel": "播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "reset",
+            "spawn",
+            "work",
+            "work",
+            "done"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      },
+      "B": {
+        "file": "B-finished-narrow.png",
+        "snapshot": {
+          "status": "paused",
+          "steps": 4,
+          "statusText": "已暂停 · 第 4/4 拍 · 按「继续播放」从下一拍继续",
+          "controlsState": "paused",
+          "controlsHidden": false,
+          "playLabel": "继续播放",
+          "beats": [
+            "reset",
+            "reset",
+            "spawn",
+            "pause",
+            "reset",
+            "spawn",
+            "work",
+            "work",
+            "done"
+          ],
+          "viewport": {
+            "width": 640,
+            "height": 900
+          },
+          "panel": {
+            "width": 390,
+            "scrollWidth": 388,
+            "clientWidth": 388
+          }
+        }
+      }
+    }
+  },
+  "errors": {
+    "A": [],
+    "B": []
+  }
+}

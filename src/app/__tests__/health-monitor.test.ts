@@ -54,6 +54,75 @@ function makeMonitor(overrides: Partial<Parameters<typeof createHealthMonitor>[0
 }
 
 // ============================================================================
+// 周期回路的确定性等待（替掉固定睡眠）
+// ============================================================================
+
+/** 等「探测轮跑到第 N 轮」的上限（ms）。远大于 intervalMs（5ms），只在真出问题时才触发。 */
+const PROBE_WAIT_TIMEOUT_MS = 5000;
+
+/** 一轮周期回路要观察到的轮数：两轮失败（判离线）+ 一轮恢复（判在线）+ 两轮余量。 */
+const PROBE_ROUNDS_TO_WAIT = 5;
+
+/**
+ * 探测轮闸门：把「probe 被调用到第 N 轮」这件事本身变成可等待的信号。
+ *
+ * why 不用固定睡眠（task_193）：固定睡眠只在「事件循环不被挤占」时成立。全量并行 Jest
+ * 把事件循环挤占后，`setTimeout(60)` 里可能一轮都没跑完 ⇒ events 为空 ⇒ 用例偶发失败。
+ * 闸门等的是**事实**（轮次跑到了第 N 轮），不是**时长**（跑了多久）。
+ */
+class ProbeRoundGate {
+  private count = 0;
+  private readonly target: number;
+  private resolveReached!: () => void;
+  private readonly reached: Promise<void>;
+
+  constructor(target: number) {
+    this.target = target;
+    this.reached = new Promise<void>((resolve) => {
+      this.resolveReached = resolve;
+    });
+  }
+
+  /** probe 每被调用一次敲一下闸；返回本次的轮次序号（从 1 起）。到第 target 轮放行。 */
+  tick(): number {
+    this.count += 1;
+    if (this.count >= this.target) this.resolveReached();
+    return this.count;
+  }
+
+  /** 已经跑过的探测轮数。 */
+  get rounds(): number {
+    return this.count;
+  }
+
+  /** 等到第 target 轮；超时抛一句人能看懂的失败（带实际跑到的轮数）。 */
+  async wait(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${PROBE_WAIT_TIMEOUT_MS / 1000} 秒内探测轮只跑到 ${this.count} 轮`)),
+        PROBE_WAIT_TIMEOUT_MS
+      );
+    });
+    try {
+      await Promise.race([this.reached, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * 让在途的微任务落定。
+ * why：tick 里 `deps.probe().then((agents) => ingestProbeRound(agents))` —— probe 的 promise
+ * resolve 之后，ingest 是在**微任务**里才发生的。只 await 一个宏任务（setTimeout 0）就能
+ * 保证在途探测轮的 ingest 已经落地（微任务队列在下一个宏任务前排空）。
+ */
+async function flushMicrotasks(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// ============================================================================
 // 常量面
 // ============================================================================
 
@@ -61,6 +130,8 @@ describe('常量（规格：常量集中）', () => {
   test('探测周期缺省 60s；防抖阈值 2；监测面 = T1 那几家', () => {
     expect(DEFAULT_HEALTH_PROBE_INTERVAL_MS).toBe(60_000);
     expect(HEALTH_OFFLINE_FAILURE_THRESHOLD).toBe(2);
+    // 监测面 = T1 名单派生（health-monitor 从 T1_AGENT_DETECTION_TARGETS 过孵而来，
+    // 顺序即主名单顺序）—— task_217_02_02 起 minimax 是第七家 T1。
     expect(HEALTH_MONITORED_KINDS).toEqual([
       'claude-code',
       'codex',
@@ -68,7 +139,16 @@ describe('常量（规格：常量集中）', () => {
       'kimi',
       'openclaw',
       'dsh',
+      'minimax',
     ]);
+    // 六家旧成员一个不丢（新增 T1 不得挤掉任何既有监测面）。
+    for (const legacy of ['claude-code', 'codex', 'opencode', 'kimi', 'openclaw', 'dsh']) {
+      expect(HEALTH_MONITORED_KINDS).toContain(legacy);
+    }
+    // minimax 排在 dsh 之后（新增项在主名单末尾，不插队）。
+    expect(HEALTH_MONITORED_KINDS.indexOf('minimax')).toBeGreaterThan(
+      HEALTH_MONITORED_KINDS.indexOf('dsh')
+    );
   });
 });
 
@@ -208,16 +288,21 @@ describe('recordTransportFailure：exit 异常审计', () => {
 
 describe('start：周期探测回路', () => {
   test('定时器按 intervalMs 喂轮次：两轮失败后判离线，恢复轮回在线；stop 停表', async () => {
-    let round = 0;
+    // 打桩 probe：前两轮失败（判离线），第三轮起恢复（判在线）。
+    const gate = new ProbeRoundGate(PROBE_ROUNDS_TO_WAIT);
     const h = makeMonitor({
       intervalMs: 5,
       probe: () => {
-        round += 1;
+        const round = gate.tick();
         return Promise.resolve(round < 3 ? [snapshot('claude-code', 'timeout')] : [snapshot('claude-code', 'installed')]);
       },
     });
     const stop = h.monitor.start();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // 等「探测轮真的跑到第 5 轮」而不是睡固定毫秒：全量并行 Jest 挤占事件循环时，
+    // 固定睡眠里可能一轮都没跑完（events 为空）⇒ 偶发失败。闸门等的是事实，不是时长。
+    await gate.wait();
+    // 让在途的微任务落定：probe 的 promise resolve 之后，ingest 是在微任务里才发生的。
+    await flushMicrotasks();
     stop();
 
     // 链路全串：probe → ingest → 防抖 → 事件。两轮失败先判离线（收到 agent.offline），
@@ -228,27 +313,45 @@ describe('start：周期探测回路', () => {
     ]);
     expect(h.monitor.isOnline('claude-code')).toBe(true);
 
-    const after = h.events.length;
+    // 停表：stop() 之后 probe 不该再被调用（轮数不变），也不该再有事件。
+    // 等待 25ms = 5 × interval（5ms）：若定时器没真停，这段时间里本该多跑约 5 轮，
+    // 所以「轮数不变 / 事件数不变」是有判别力的（允许的漂移 = 0 轮 / 0 事件）。
+    const roundsAtStop = gate.rounds;
+    const eventsAtStop = h.events.length;
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(h.events).toHaveLength(after); // 停表后不再有事件
+    expect(gate.rounds).toBe(roundsAtStop); // 停表后 probe 没有再被调用
+    expect(h.events).toHaveLength(eventsAtStop); // 停表后不再有事件
   });
 
   test('probe 抛错：本轮跳过，计数不动（IPC 断了不是 agent 的锅）', async () => {
+    const gate = new ProbeRoundGate(PROBE_ROUNDS_TO_WAIT);
     const h = makeMonitor({
       intervalMs: 5,
-      probe: () => Promise.reject(new Error('ipc gone')),
+      probe: () => {
+        gate.tick();
+        return Promise.reject(new Error('ipc gone'));
+      },
       logger: () => {},
     });
     const stop = h.monitor.start();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await gate.wait(); // 等探测轮真的跑过（而不是睡固定毫秒）
+    await flushMicrotasks(); // 让在途的 reject 落定（catch 分支走完，计数不动）
     stop();
     expect(h.events).toEqual([]); // 未知 ≠ 失败：绝不因此判离线
   });
 
   test('probe resolve null（无数据轮）不计；无 probe 口 start 返回空停函数（非 Electron 退化）', async () => {
-    const h = makeMonitor({ intervalMs: 5, probe: () => Promise.resolve(null) });
+    const gate = new ProbeRoundGate(PROBE_ROUNDS_TO_WAIT);
+    const h = makeMonitor({
+      intervalMs: 5,
+      probe: () => {
+        gate.tick();
+        return Promise.resolve(null);
+      },
+    });
     const stop = h.monitor.start();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await gate.wait(); // 等探测轮真的跑过（而不是睡固定毫秒）
+    await flushMicrotasks(); // 让在途的 resolve(null) 落定（本轮无数据，不计失败）
     stop();
     expect(h.events).toEqual([]);
 

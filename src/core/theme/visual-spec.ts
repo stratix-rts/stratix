@@ -176,8 +176,11 @@ export const TOPBAR_METRICS = Object.freeze({
    * why 加回一个（task_154）：用户反馈「不知道如何添加 agent」—— 新建角色原先只藏在
    *   ⌘K 与战场空态里，等于藏起来。它是产品的主动作，值得一个常驻位；
    *   低频开关仍在 ⋯ 菜单里（密度没失控，只是把主角放对位置）。
+   * why 再加回一个（task_226 / S6-2a，mission_1796687228840_16）：Atlas 页下线后，添加项目 /
+   *   归档 / 待分配 Agent 只有「项目抽屉」这一个入口 —— 抽屉的触发按钮（data-topbar-item="projects"）
+   *   必须常驻，否则这些能力在界面上无处可去。5 → 6。
    */
-  maxVisibleItems: 5,
+  maxVisibleItems: 6,
   /**
    * ⋯ 溢出菜单收纳项数（个）—— @since v3.8（task_137）由 5 增到 8。
    * why 增：多出来的 3 项正是从顶栏收进来的低频开关（声音 / 导演 / 演示）——
@@ -442,6 +445,19 @@ export const UNIT_ANIMATION_METRICS = Object.freeze({
 });
 
 /**
+ * 人设个性动作的度量（@since task_210_03_01，DEMO-MODE §2「角色个性」）。
+ * 与单位动画八态同一事实源：战场动画层与 dev 验收页都从这里取，避免各处抄数字。
+ */
+export const PERSONALITY_GESTURE_METRICS = Object.freeze({
+  /** 敬礼（接单开工）：前倾后回正，700ms。 */
+  salute: Object.freeze({ durationMs: 700, leanDeg: 14 }),
+  /** 转圈（完工）：绕纵轴一整圈，900ms。 */
+  twirl: Object.freeze({ durationMs: 900 }),
+  /** 挠头（失败）：每秒 5 次的衰减摆头，900ms。 */
+  scratch: Object.freeze({ durationMs: 900, tiltDeg: 7, hz: 5 }),
+});
+
+/**
  * 点击与指令特效的度量（DEMO-PLAN §4「点击与指令特效」）。
  *
  * why 也落在唯一事实源：框选 / 指令 / 翻卡 / 插旗 / 集火的**时长与尺寸**是规格数字
@@ -611,6 +627,8 @@ export const CAMERA_METRICS = Object.freeze({
   doubleClickSlopPx: 8,
   /** 全景 / 跟随镜头的移动时长（ms）= 通用摄像机移动口径（ease Cubic.easeInOut）。 */
   moveDurationMs: VISUAL_METRICS.camera.durationMs,
+  /** M0 Atlas 双击与任务剧本的推进倍率：能看清建筑，同时保留周边战场上下文。 */
+  demoFocusZoom: 1.35,
 });
 
 /**
@@ -656,6 +674,35 @@ export const MINIMAP_METRICS = Object.freeze({
   frameBorderPx: 1,
   /** hover 提升亮度的倍数（>1 = 变亮）—— Z3 规格「hover 提升亮度」（@since v3.4，task_093）。 */
   hoverBrightness: 1.12,
+  /**
+   * 任务地块（编组任务 / 区域）边框的描边粗细（画布 px）——
+   * @since 2026-12-08（小地图忠实投影：主画布有区域，小地图同步投影）。
+   */
+  regionStrokeWidthPx: 1,
+  /**
+   * 任务地块边框的描边透明度 —— 区域可能有好几片，压低一档免得糊成一片网格。
+   */
+  regionStrokeAlpha: 0.45,
+  /**
+   * 任务建筑方块之间的留边（画布 px）—— 挤成一块就看不出是一栋栋（缩略图上「一栋」= 一个方块）。
+   */
+  buildingGapPx: 0.6,
+  /**
+   * 任务建筑方块的最小边长（画布 px）—— 世界尺寸缩过来太小时兜个底，别缩成看不见。
+   */
+  buildingMinSizePx: 2,
+  /** 任务建筑方块的填充透明度。 */
+  buildingFillAlpha: 0.9,
+  /**
+   * 单位任务相位环的半径（画布 px）—— 光点外面套一圈：这单干到哪一步了。
+   */
+  phaseRingRadiusPx: 4.5,
+  /**
+   * 单位选中环的半径（画布 px）—— 相位环外面再套一圈：这个单位被选中了。
+   */
+  selectionRingRadiusPx: 6,
+  /** 单位相位环 / 选中环的描边粗细（画布 px）。 */
+  ringStrokeWidthPx: 1.2,
   // 注（@since v3.9，task_147）：hover 提亮的**过渡时长**已收编进动效 token
   //   （--srf-motion-hover = fast 档）—— 时长只有一个事实源（core/theme/motion-spec.ts），
   //   本块不再自带第二份时长常量。

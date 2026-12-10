@@ -63,6 +63,7 @@
 
 import Phaser from 'phaser';
 
+import type { PersonalityGestureKind } from '../../core/theme/personality';
 import type { Bounds, CharacterAppearance, UnitStatus } from '../../core/types';
 import { TaskPhaseBoard, type TaskPhaseTransition } from '../appearance/task-animation';
 import {
@@ -104,13 +105,19 @@ import {
 import type { UnitRegistry } from './unit-registry';
 import {
   MAX_UNIT_SHEET_TEXTURES,
+  UNIT_BAND_IDLE_ROWS,
+  UNIT_BAND_WALK_ROWS,
   UNIT_FRAME_SIZE,
-  UNIT_SHEET_ROWS,
+  UNIT_IDLE_CYCLE,
   UNIT_SPRITE_SCALE,
   UNIT_WALK_CYCLE,
   UNIT_WALK_DIRECTION,
   UNIT_WALK_FPS,
+  advanceIdleTick,
+  unitBandHasIdleRows,
+  unitBandRowCount,
   unitFrameName,
+  unitIdleFrameName,
   unitSheetTextureKey,
   resolveUnitSheetKey,
 } from './unit-sprite-sheet';
@@ -261,6 +268,17 @@ interface UnitNode {
   spriteCharacterId: string | null;
   /** 走路动画的帧下标（cycle 里的下标，不是精灵表列号）。 */
   frameIndex: number;
+  /**
+   * idle 拍子（0..UNIT_IDLE_ADVANCE_EVERY-1）：静止时每攒够一拍才换一次 idle 姿势。
+   * why 要拍子：idle 是 1fps，走路是 8fps —— 不设拍子的话 idle 会抖成 8fps。
+   */
+  idleTick: number;
+  /**
+   * idle 帧在 idle 帧序（UNIT_IDLE_CYCLE）里的下标。
+   * why 与 idleTick 分开两个计数器：拍子只答"该不该换姿势"（对 8 取模），
+   *   帧序下标答"换成哪个姿势"（LPC 的 idle 帧序是 [0, 0, 1]）—— 一个计数器存不下两件事。
+   */
+  idleFrameIndex: number;
   /** 当前朝向行号（task_045：随移动方向转面；血缘 = v2 getDirection 的 4 行简化版）。 */
   direction: number;
   /** 进行中的移动 tween（null = 静止）；新目标会顶掉旧的（重下令就改道）。 */
@@ -301,6 +319,8 @@ interface UnitNode {
 interface SheetEntry {
   readonly key: string;
   lastUsed: number;
+  /** 这张精灵带里有没有 idle 行（旧缓存只有走路 4 行 → 行为与今天逐字一致）。 */
+  readonly hasIdle: boolean;
 }
 
 /**
@@ -535,6 +555,21 @@ export class UnitLayer {
   }
 
   /**
+   * 人设个性动作起拍（@since task_210_03_02）：敬礼 / 转圈 / 挠头。
+   *
+   * why 只搬运「演哪个动作」：动作的曲线 / 时长 / 降级口径全在
+   *   appearance/unit-animation.ts（唯一事实源），本层只把起拍时刻交给它。
+   * why 与完成演出正交：转圈（完工）与完成跳跃（收起工）要能同时出现，
+   *   动画控制器里是两个独立的瞬态槽（triggerGesture 不碰 completedAtMs）。
+   */
+  triggerGesture(unitId: string, kind: PersonalityGestureKind): void {
+    if (this.destroyed) return;
+    const object = this.registry.get(unitId);
+    if (!object) return;
+    object.animation.triggerGesture(kind, this.scene.time.now);
+  }
+
+  /**
    * 任务相位落板（@since v3.8，task_141）：把「这条任务现在什么相位」记到单位身上，
    * 由 presence tick 喂给动画控制器的基态派生（appearance/unit-animation.ts 的 resolveBase）。
    *
@@ -690,6 +725,8 @@ export class UnitLayer {
       duration,
       ease: 'Sine.easeOut',
     });
+    // 移动 tween 起来了 → 该贴走路帧了（转面那一步是在 tween 之前调的，那时还判成"静止"）。
+    this.applyFrame(node);
   }
 
   /**
@@ -907,6 +944,8 @@ export class UnitLayer {
       sprite: null,
       spriteCharacterId: null,
       frameIndex: 0,
+      idleTick: 0,
+      idleFrameIndex: 0,
       direction: UNIT_WALK_DIRECTION,
       moveTween: null,
       entrance: 'waiting',
@@ -963,10 +1002,8 @@ export class UnitLayer {
     const direction = entranceDirection({ x: 0, y: 0 }, { x: dx, y: dy });
     if (direction === node.direction) return;
     node.direction = direction;
-    if (node.sprite) {
-      const column = UNIT_WALK_CYCLE[node.frameIndex] ?? 0;
-      node.sprite.setFrame(unitFrameName(direction, column));
-    }
+    // 转面后重贴该贴的那一帧（静止 → idle 行，移动中 → 走路帧），别停在旧方向的帧上。
+    this.applyFrame(node);
   }
 
   // ==========================================================================
@@ -1031,6 +1068,8 @@ export class UnitLayer {
         node.moveTween = null;
       },
     });
+    // 走位开始了 → 该贴走路帧了（转面那一步是在 tween 之前调的，那时还判成"静止"）。
+    this.applyFrame(node);
   }
 
   /**
@@ -1185,8 +1224,12 @@ export class UnitLayer {
     ctx.drawImage(band, 0, 0);
     texture.refresh();
 
-    // 帧：方向行 × 走路列（名字与 unit-sprite-sheet 的约定一致）。
-    for (let row = 0; row < UNIT_SHEET_ROWS; row += 1) {
+    // 帧：按画布**实际行数**注册（前 4 行走路，够 8 行时再注册 4 行 idle）。
+    // why 按实际行数：旧缓存整图裁出来的带只有 4 行 —— 那条带没有 idle 帧，
+    //   注册不存在的帧会让渲染层切到一张空图（单位看着像消失了）。
+    const rowCount = unitBandRowCount(band.height);
+    const walkRows = Math.min(UNIT_BAND_WALK_ROWS, rowCount);
+    for (let row = 0; row < walkRows; row += 1) {
       for (const column of UNIT_WALK_CYCLE) {
         texture.add(
           unitFrameName(row, column),
@@ -1199,7 +1242,49 @@ export class UnitLayer {
       }
     }
 
-    this.sheets.set(characterId, { key, lastUsed: Date.now() });
+    const hasIdle = unitBandHasIdleRows(band.height);
+    if (hasIdle) {
+      for (let row = 0; row < UNIT_BAND_IDLE_ROWS; row += 1) {
+        for (const column of new Set(UNIT_IDLE_CYCLE)) {
+          texture.add(
+            unitIdleFrameName(row, column),
+            0,
+            column * UNIT_FRAME_SIZE,
+            (UNIT_BAND_WALK_ROWS + row) * UNIT_FRAME_SIZE,
+            UNIT_FRAME_SIZE,
+            UNIT_FRAME_SIZE
+          );
+        }
+      }
+    }
+
+    this.sheets.set(characterId, { key, lastUsed: Date.now(), hasIdle });
+  }
+
+  /** 这个单位用的精灵带里有没有 idle 行（没有 = 旧缓存带，行为与今天逐字一致）。 */
+  private sheetHasIdle(node: UnitNode): boolean {
+    if (!node.spriteCharacterId) return false;
+    return this.sheets.get(node.spriteCharacterId)?.hasIdle === true;
+  }
+
+  /**
+   * 给单位贴上"该贴的那一帧"（按「有没有在移动」选行）。
+   *
+   * why 站着不动也要走这一步：单位静止时播 idle 行（LPC 的 idle 帧），
+   *   移动时才播走路帧 —— 站着干活的人不该迈步。
+   * 转面（faceDirection）与贴精灵（attachSprite）都走这里，
+   *   免得转面后停在错误的帧行上。
+   */
+  private applyFrame(node: UnitNode): void {
+    const sprite = node.sprite;
+    if (!sprite) return;
+    if (this.sheetHasIdle(node) && !this.isMoving(node)) {
+      const idleColumn = UNIT_IDLE_CYCLE[node.idleFrameIndex] ?? 0;
+      sprite.setFrame(unitIdleFrameName(node.direction, idleColumn));
+      return;
+    }
+    const column = UNIT_WALK_CYCLE[node.frameIndex] ?? 0;
+    sprite.setFrame(unitFrameName(node.direction, column));
   }
 
   /** 淘汰最久未用的一张精灵表（用它的那几个单位回落到占位圆）。 */
@@ -1245,6 +1330,8 @@ export class UnitLayer {
     node.sprite = sprite;
     node.spriteCharacterId = characterId;
     node.frameIndex = 0;
+    node.idleTick = 0;
+    node.idleFrameIndex = 0;
     // 新贴的精灵要继承当前离线位（task_054）：离线期间纹理才合成回来时，不能亮一帧原色。
     sprite.setTint(online ? ONLINE_SPRITE_TINT : OFFLINE_SPRITE_TINT);
     // 占位圆缩成脚下的小色点：业务态 / 皮肤色仍然看得见（形象本身不编码业务态）。
@@ -1252,6 +1339,8 @@ export class UnitLayer {
     // 有形象时收起代码绘制的脸（task_075）：LPC 精灵表是烘好的位图，
     // 没法只把眼睛压成横线 —— 硬画两只眼睛盖在像素角色脸上只会更怪。
     node.face.setVisible(false);
+    // 首帧由"该贴的那一帧"决定（静止 → idle 行；移动中 → 走路帧）。
+    this.applyFrame(node);
     this.touchSheet(characterId);
     this.ensureAnimTimer();
   }
@@ -1264,6 +1353,8 @@ export class UnitLayer {
     }
     node.spriteCharacterId = null;
     node.frameIndex = 0;
+    node.idleTick = 0;
+    node.idleFrameIndex = 0;
     node.body.setRadius(UNIT_RADIUS);
     // 回到占位体：脸部（眼睛 + 天线）重新可见。
     node.face.setVisible(true);
@@ -1292,9 +1383,29 @@ export class UnitLayer {
       // 离线静止（task_062）：掉线单位不再迈步（与呼吸同步停 —— 静止灰显更「死」，
       // 规格①；在线位是健康信号，不该被走路帧的「活着感」盖住）。
       if (this.registry.get(id)?.online === false) continue;
-      node.frameIndex = (node.frameIndex + 1) % UNIT_WALK_CYCLE.length;
-      const column = UNIT_WALK_CYCLE[node.frameIndex] ?? 0;
-      node.sprite.setFrame(unitFrameName(node.direction, column));
+
+      // 没有 idle 帧的旧精灵带：与今天逐字一致（推进走路帧）。
+      if (!this.sheetHasIdle(node)) {
+        node.frameIndex = (node.frameIndex + 1) % UNIT_WALK_CYCLE.length;
+        this.applyFrame(node);
+        continue;
+      }
+
+      if (this.isMoving(node)) {
+        // 移动 tween 进行中：推进走路帧（与今天一致），idle 拍子归零。
+        node.frameIndex = (node.frameIndex + 1) % UNIT_WALK_CYCLE.length;
+        node.idleTick = 0;
+        this.applyFrame(node);
+        continue;
+      }
+
+      // 静止：走路帧序不动（站着不迈步），idle 拍子走 —— 走满一圈才换一次 idle 姿势。
+      const nextTick = advanceIdleTick(node.idleTick);
+      node.idleTick = nextTick;
+      if (nextTick === 0) {
+        node.idleFrameIndex = (node.idleFrameIndex + 1) % UNIT_IDLE_CYCLE.length;
+        this.applyFrame(node);
+      }
     }
   }
 
@@ -1398,14 +1509,16 @@ export class UnitLayer {
       hovered: this.hovered.has(object.id),
       // 任务相位（task_141）：完成相位的 TTL 在这里惰性到期 → 演完回静息。
       taskPhase: this.taskPhases.phaseFor(object.id, now),
+      // 动效降级（@since task_210_03_02）：人设个性动作是**运动** ⇒ 降级时给静态峰值帧。
+      reducedMotion: this.reducedMotion,
     };
     const pose = object.animation.pose(ctx, now);
 
-    // —— rig 变换 ——
-    node.rig.rotation = Phaser.Math.DegToRad(pose.leanDeg);
+    // —— rig 变换（人设个性动作以**叠加姿态**的方式写进来；gesture 为 null 时逐字节同旧）——
+    node.rig.rotation = Phaser.Math.DegToRad(pose.leanDeg + (pose.gesture?.tiltDeg ?? 0));
     node.rig.x = pose.tremorOffsetX + pose.shakeOffsetX;
-    node.rig.y = pose.bobOffsetY + pose.jumpOffsetY;
-    node.rig.scaleX = pose.scaleX * pose.hoverScale;
+    node.rig.y = pose.bobOffsetY + pose.jumpOffsetY + (pose.gesture?.offsetY ?? 0);
+    node.rig.scaleX = pose.scaleX * pose.hoverScale * (pose.gesture?.flipX ?? 1);
     node.rig.scaleY = pose.scaleY * pose.hoverScale;
 
     // —— 脸部（眨眼 / 天线）——

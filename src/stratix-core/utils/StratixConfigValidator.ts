@@ -14,7 +14,7 @@ import {
   CharacterProfile,
 } from '../stratix-protocol';
 
-import StratixIdGenerator from './StratixIdGenerator';
+import { StratixIdGenerator } from './StratixIdGenerator';
 
 export interface ValidationResult {
   valid: boolean;

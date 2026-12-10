@@ -88,6 +88,8 @@ function describe(event: WorldEvent): string {
   switch (event.type) {
     case 'unit.click':
       return `unit.click      ${event.unitId} (shift=${event.mods.shift} ctrl=${event.mods.ctrl})`;
+    case 'project.click':
+      return `${event.type.padEnd(15)} ${event.instanceId}`;
     // 双击开聊天框（@since v3.3，task_214 / IX-03）：画布双击 agent → 打开该 agent 的单独聊天框。
     case 'unit.chat.open':
       return `${event.type.padEnd(15)} ${event.unitId}`;
@@ -103,6 +105,7 @@ function describe(event: WorldEvent): string {
     // 任务生命周期（@since v3.16，task_037）：core/task 发出的域事件，面板里看一眼相位与角色。
     // task.cancelled（@since v3.23，task_047）：排队取消事件，同面展示。
     // task.awaiting_approval / task.approved（@since v3.25，task_049）：审批门生命周期，同面。
+    // task.enqueued / task.claimed（@since SAC A1）：拉取式任务的入队与认领，同面展示。
     case 'task.queued':
     case 'task.started':
     case 'task.completed':
@@ -110,6 +113,8 @@ function describe(event: WorldEvent): string {
     case 'task.cancelled':
     case 'task.awaiting_approval':
     case 'task.approved':
+    case 'task.enqueued':
+    case 'task.claimed':
       return `${event.type.padEnd(15)} ${event.task.characterId} :: ${event.task.prompt.slice(0, 20)}`;
     // 经验事件（@since v3.18，task_039）：app 层发射，这里看一眼来源与数额（养成侧观察）。
     case 'exp.gained':
@@ -129,6 +134,14 @@ function describe(event: WorldEvent): string {
     // 小地图跳转（@since v3.33，task_057）：core 钳制后转发来的相机对中指令。
     case 'camera.center':
       return `${event.type.padEnd(15)} ${Math.round(event.x)},${Math.round(event.y)}`;
+    case 'camera.overview':
+      return event.type;
+    // 离开总览（@since task_224 / S2a）：总览态「返回战场」的转发指令，与全景指令同一展示口径。
+    case 'camera.exit-overview':
+      return event.type;
+    // 视图态广播（@since task_224 / S2a）：场景在总览 / 战场翻转时发一次，看一眼此刻在哪一态。
+    case 'camera.viewmode':
+      return `${event.type.padEnd(18)} ${event.mode}`;
     // 镜头震动（@since v3.3，task_080）：里程碑大字的那记小震，看一眼时长与强度。
     case 'camera.shake':
       return `${event.type.padEnd(15)} ${event.durationMs}ms ×${event.intensity}`;
@@ -153,6 +166,8 @@ function describe(event: WorldEvent): string {
     // 回放节拍（@since v3.3，task_082）：当日回放的重演指令，看一眼节拍类型与角色。
     case 'replay.beat':
       return `${event.type.padEnd(15)} ${event.beat.kind} ${event.beat.characterId ?? ''}`;
+    case 'demo.focus':
+      return `${event.type.padEnd(15)} ${event.taskId ?? event.characterId ?? '基地'}`;
     // 副本切换（@since v3.3，task_177 / M1-03）：core 广播的切换信号与拒绝信号，看一眼切到哪 / 为何被拒。
     case 'project.changed':
       return `${event.type.padEnd(15)} ${event.instanceId ?? '大厅'}`;

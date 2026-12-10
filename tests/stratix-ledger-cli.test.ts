@@ -1,0 +1,353 @@
+/**
+ * 端到端：任务账本的人工救场 CLI（scripts/stratix-ledger.mjs，SAC 域一 L1 交付三）。
+ *
+ * 跑的是**真实进程**：node 直跑 .mjs（node 23 类型剥离加载 core 纯模块），夹具库用
+ * 引擎同款 sql.js 适配器 + DAO 落盘。覆盖：
+ *   - rebuild → list（--phase 过滤）→ show 三条读路；
+ *   - verify 无漂移 exit 0；篡改正文 exit 1 + 漂移清单点名；
+ *   - note 追加（不回写库）+ rebuild 保留 notes + verify 对 notes 不误报；
+ *   - rebuild 幂等（两次逐字节同）；
+ *   - 孤儿投影清除；
+ *   - 库文件缺失 → 明确报错 exit 1；未知命令 → usage exit 2；
+ *   - 滞后快照防线（SAC FIX6 · L1-M3）：比快照新的投影不被旧快照回写、孤儿隔离进
+ *     ledger/orphaned/、verify 两种结论都明示比对基准（快照 mtime）。
+ */
+
+import { spawnSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { Database } from '@/stratix-database/sqlite-adapter';
+
+import {
+  composeLedgerFile,
+  ledgerTaskRowFromRecord,
+} from '@/core/ledger/ledger-projection';
+
+import {
+  ensureCharacterTasksTable,
+  upsertTask,
+  type PersistedTaskRecord,
+} from '@/app/services/persistence/task-record-dao';
+
+const CLI = path.join(__dirname, '..', 'scripts', 'stratix-ledger.mjs');
+
+/** 任务记录工厂（夹具与 L1-M3 用例共用：造「引擎内存已推进」的投影渲染也要用它）。 */
+function record(id: string, patch: Partial<PersistedTaskRecord> = {}): PersistedTaskRecord {
+  return {
+    id,
+    characterId: 'ch_demo',
+    prompt: `CLI 自测任务 ${id}`,
+    status: 'queued',
+    output: '',
+    createdAt: 1_700_000_000_000 + Number(id.slice(-2)),
+    startedAt: null,
+    endedAt: null,
+    ...patch,
+  };
+}
+
+interface Fixture {
+  readonly dataDir: string;
+  readonly ledgerDir: string;
+  readonly closeDb: () => void;
+}
+
+/** 造夹具：临时 dataDir + 三条任务（queued / running+pull / completed）。 */
+async function makeFixture(): Promise<Fixture> {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l1-cli-'));
+  const db = new Database(path.join(dataDir, 'stratix.db.sqlite'));
+  await db.initialize();
+  const like = db as never;
+  ensureCharacterTasksTable(like);
+  upsertTask(like, record('task_c01'));
+  upsertTask(
+    like,
+    record('task_c02', {
+      status: 'running',
+      startedAt: 1_700_000_100_000,
+      priority: 'P1',
+      poolHint: ['glm'],
+      claim: { workerId: 'wk_1', epoch: 1, claimedAt: 1, leaseUntil: 2 },
+      pipeline: { stage: 'implementing', attempts: 1 },
+    })
+  );
+  upsertTask(
+    like,
+    record('task_c03', {
+      status: 'completed',
+      startedAt: 1_700_000_200_000,
+      endedAt: 1_700_000_300_000,
+    })
+  );
+  db.save();
+  return {
+    dataDir,
+    ledgerDir: path.join(dataDir, 'ledger'),
+    closeDb: () => db.close(true),
+  };
+}
+
+function run(
+  args: string[],
+  dataDir: string
+): { readonly status: number; readonly stdout: string; readonly stderr: string } {
+  const result = spawnSync(process.execPath, [CLI, ...args, '--data-dir', dataDir], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  return {
+    status: result.status ?? -1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+  };
+}
+
+function ledgerFile(dataDir: string, taskId: string): string {
+  return path.join(dataDir, 'ledger', 'tasks', `${taskId}.md`);
+}
+
+// node 23 原生类型剥离首载 + sql.js wasm 初始化较慢，放宽到 45s/用例。
+jest.setTimeout(45_000);
+
+describe('stratix-ledger CLI（人工救场口）', () => {
+  let fx: Fixture;
+
+  beforeEach(async () => {
+    fx = await makeFixture();
+  });
+
+  afterEach(() => {
+    fx.closeDb();
+    fs.rmSync(fx.dataDir, { recursive: true, force: true });
+  });
+
+  it('rebuild → list → show：三条读路全通', () => {
+    const rebuilt = run(['rebuild'], fx.dataDir);
+    expect(rebuilt.status).toBe(0);
+    expect(rebuilt.stdout).toContain('rebuilt 3 task(s)');
+
+    const list = run(['list'], fx.dataDir);
+    expect(list.status).toBe(0);
+    const lines = list.stdout.trim().split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0].startsWith('task_c01\tqueued\t')).toBe(true);
+    expect(lines[1]).toContain('task_c02\trunning\t');
+    expect(lines[2]).toContain('task_c03\tcompleted\t');
+
+    const filtered = run(['list', '--phase', 'running'], fx.dataDir);
+    expect(filtered.status).toBe(0);
+    expect(filtered.stdout.trim().split('\n')).toHaveLength(1);
+    expect(filtered.stdout).toContain('task_c02');
+
+    const shown = run(['show', 'task_c02'], fx.dataDir);
+    expect(shown.status).toBe(0);
+    expect(shown.stdout).toContain('# task_c02 CLI 自测任务 task_c02');
+    expect(shown.stdout).toContain('- claim worker=wk_1 epoch=1');
+    expect(shown.stdout).toContain('- stage=implementing attempts=1');
+
+    // pull 任务的 trail 派生 + completed 的结局行都看得见。
+    const shown03 = run(['show', 'task_c03'], fx.dataDir);
+    expect(shown03.stdout).toContain('- outcome completed at=');
+  });
+
+  it('verify：一致 exit 0；篡改正文 exit 1 且点名漂移', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    const ok = run(['verify'], fx.dataDir);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain('无漂移');
+
+    // 篡改正文（插在 notes 段之前 —— 尾部 append 会被 notes 段吃掉，不算漂移）。
+    const tamperTarget = ledgerFile(fx.dataDir, 'task_c01');
+    fs.writeFileSync(tamperTarget, `人为漂移行\n${fs.readFileSync(tamperTarget, 'utf8')}`);
+    const drift = run(['verify'], fx.dataDir);
+    expect(drift.status).toBe(1);
+    expect(drift.stdout).toContain('DRIFT mismatch\ttask_c01');
+  });
+
+  it('note：追加 notes、verify 不误报、rebuild 保留', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    const noted = run(['note', 'task_c01', '人工救场：队列卡住，人工重派'], fx.dataDir);
+    expect(noted.status).toBe(0);
+    const content = fs.readFileSync(ledgerFile(fx.dataDir, 'task_c01'), 'utf8');
+    expect(content).toContain('## notes');
+    expect(content).toContain('人工救场：队列卡住，人工重派');
+
+    // notes 是投影层资产：verify 不当漂移、rebuild 不丢。
+    expect(run(['verify'], fx.dataDir).status).toBe(0);
+    run(['rebuild'], fx.dataDir);
+    expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_c01'), 'utf8')).toContain('人工救场：队列卡住，人工重派');
+    expect(run(['verify'], fx.dataDir).status).toBe(0);
+
+    // note 不回写库：库里没有 notes 的影子（库端全文里搜不到这段备注）。
+    const dbRaw = fs.readFileSync(path.join(fx.dataDir, 'stratix.db.sqlite'));
+    expect(dbRaw.includes(Buffer.from('人工救场'))).toBe(false);
+  });
+
+  it('rebuild 幂等：两次重建逐字节同；孤儿投影清除', () => {
+    run(['rebuild'], fx.dataDir);
+    const snapshot = (): string =>
+      fs
+        .readdirSync(path.join(fx.ledgerDir, 'tasks'))
+        .sort()
+        .map((name) => `${name}\n${fs.readFileSync(path.join(fx.ledgerDir, 'tasks', name), 'utf8')}`)
+        .join('\n---\n');
+    const first = snapshot();
+    run(['rebuild'], fx.dataDir);
+    expect(snapshot()).toBe(first);
+
+    // 孤儿：库里没有的投影被清除。
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_gone'), '# task_gone 幽灵\n');
+    const removed = run(['rebuild'], fx.dataDir);
+    expect(removed.status).toBe(0);
+    expect(removed.stdout).toContain('清除孤儿 1 个');
+    expect(fs.existsSync(ledgerFile(fx.dataDir, 'task_gone'))).toBe(false);
+  });
+
+  it('missing / orphan 都进 verify 漂移清单', () => {
+    run(['rebuild'], fx.dataDir);
+    fs.unlinkSync(ledgerFile(fx.dataDir, 'task_c02'));
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_ghost'), '# task_ghost 幽灵\n');
+    const drift = run(['verify'], fx.dataDir);
+    expect(drift.status).toBe(1);
+    expect(drift.stdout).toContain('DRIFT missing\ttask_c02');
+    expect(drift.stdout).toContain('DRIFT orphan\ttask_ghost');
+  });
+
+  it('错误面：库缺失 exit 1；未知命令 exit 2；show 不存在的投影 exit 1', async () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'l1-cli-empty-'));
+    try {
+      const noDb = run(['rebuild'], emptyDir);
+      expect(noDb.status).toBe(1);
+      expect(noDb.stderr).toContain('权威库不存在');
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+
+    const usage = run(['nonsense-command'], fx.dataDir);
+    expect(usage.status).toBe(2);
+    expect(usage.stderr).toContain('用法');
+
+    run(['rebuild'], fx.dataDir);
+    const missing = run(['show', 'task_nope'], fx.dataDir);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('投影不存在');
+
+    const noNote = run(['note', 'task_nope', '文本'], fx.dataDir);
+    expect(noNote.status).toBe(1);
+  });
+
+  it('零 token 红线的另一半：CLI 全程只读库（跑完 verify 后库文件 mtime/大小不变）', () => {
+    run(['rebuild'], fx.dataDir);
+    const dbPath = path.join(fx.dataDir, 'stratix.db.sqlite');
+    const before = fs.statSync(dbPath);
+    run(['list'], fx.dataDir);
+    run(['verify'], fx.dataDir);
+    run(['show', 'task_c01'], fx.dataDir);
+    const after = fs.statSync(dbPath);
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+  });
+
+  // ===== 哨兵自愈与落点（SAC FIX6 · L1-M2）=====
+
+  it('陈旧哨兵（持有进程已死）：入口顺手清掉 + 告警，verify 照常跑；活哨兵只报告不动', () => {
+    // 夹具每例重建：先 rebuild 出投影，verify 才有「ok」可言。
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    // 陈旧：pid 是一个已退出的进程 ⇒ 残留。
+    const dead = spawnSync('true');
+    const stalePid = dead.pid ?? 0;
+    fs.mkdirSync(path.join(fx.ledgerDir, 'tasks'), { recursive: true });
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${stalePid}\n`);
+    const healed = run(['verify'], fx.dataDir);
+    expect(healed.status).toBe(0);
+    expect(healed.stderr).toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // 活：pid = 本测试进程（CLI 子进程看它必然活着）⇒ 只报告「重建进行中」，不动哨兵。
+    fs.writeFileSync(sentinel, `2026-12-10T00:00:00.000Z pid=${process.pid}\n`);
+    const live = run(['verify'], fx.dataDir);
+    expect(live.status).toBe(0);
+    expect(live.stderr).toContain('重建进行中');
+    expect(live.stderr).not.toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(true);
+    fs.unlinkSync(sentinel);
+  });
+
+  it('rebuild 的哨兵在首条查询成功之后才落：坏库中断不残留（修前查询前落哨兵 ⇒ 残留）', () => {
+    // 0 字节库文件：sql.js 能开但没有任何表 ⇒ 首条 SELECT 抛 no such table。
+    // 查询期失败发生在哨兵落盘之前 ⇒ 进程以 1 退出且**不留哨兵**（哨兵自愈是兜底，这里是少留）。
+    const dbPath = path.join(fx.dataDir, 'stratix.db.sqlite');
+    fs.writeFileSync(dbPath, Buffer.alloc(0));
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    const broken = run(['rebuild'], fx.dataDir);
+    expect(broken.status).toBe(1);
+    expect(broken.stderr).toContain('no such table');
+    expect(fs.existsSync(sentinel)).toBe(false);
+  });
+
+  it('rebuild 里的哨兵带持有者 pid，成功收尾撤除', () => {
+    const rebuilt = run(['rebuild'], fx.dataDir);
+    expect(rebuilt.status).toBe(0);
+    expect(fs.existsSync(path.join(fx.ledgerDir, '.rebuilding'))).toBe(false);
+    // 哨兵内容无法在成功后观察 —— 用「入口读得出残留的 pid/age 并清掉」钉格式被识别：
+    //   pid 形状由引擎侧单测钉住，这里钉 CLI 入口对同款格式的处置。
+    const dead = spawnSync('true');
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    fs.writeFileSync(sentinel, `${new Date().toISOString()} pid=${dead.pid ?? 0}\n`);
+    const listed = run(['list'], fx.dataDir);
+    expect(listed.status).toBe(0);
+    expect(listed.stderr).toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(false);
+  });
+
+  // ===== 滞后快照防线（SAC FIX6 · L1-M3）：CLI 读的是磁盘快照，不是活真相 =====
+
+  it('比快照新的投影不被旧快照回写：引擎已推进 completed，滞后 rebuild 不得回退到 queued（修前被回退）', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    // 引擎内存已把 task_c01 推到 completed（引擎侧 syncTask 同步把投影写成 completed 渲染），
+    //   但磁盘快照还停在 queued（100ms 防抖未落 / 引擎运行中）——此刻 CLI 只能读到滞后快照。
+    const completed = ledgerTaskRowFromRecord(
+      record('task_c01', {
+        status: 'completed',
+        startedAt: 1_700_000_050_000,
+        endedAt: 1_700_000_060_000,
+      })
+    );
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_c01'), composeLedgerFile(completed, null));
+
+    const again = run(['rebuild'], fx.dataDir);
+    expect(again.status).toBe(0);
+    // 明示滞后：跳过计数 + 快照 mtime 打进 stdout，逐条原因打进 stderr。
+    expect(again.stdout).toContain('跳过比快照新的投影');
+    expect(again.stdout).toContain('快照 mtime=');
+    expect(again.stderr).toContain('比快照新');
+    expect(again.stderr).toContain('task_c01');
+    // 关键反例断言：completed 渲染没被滞后快照回退（修前 rebuild 直接覆盖回 '- phase: queued'）。
+    expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_c01'), 'utf8')).toContain('- phase: completed');
+
+    // verify 同口径明示比对基准：completed 投影 vs 滞后快照如实报漂移（不是虚假的「一切正常」），
+    //   并在 stderr 说明结论以快照为界（修前同样的比对却伪装成绝对真相，不提滞后）。
+    const drift = run(['verify'], fx.dataDir);
+    expect(drift.status).toBe(1);
+    expect(drift.stdout).toContain('DRIFT mismatch\ttask_c01');
+    expect(drift.stdout).toContain('快照 mtime=');
+    expect(drift.stderr).toContain('比对基准 = 磁盘快照');
+  });
+
+  it('孤儿投影隔离到 ledger/orphaned/：任务行不在快照里 ≠ 真孤儿（活引擎可能尚未落盘），修前直接 unlink 删错不可恢复', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_gone'), '# task_gone 幽灵\n');
+    const removed = run(['rebuild'], fx.dataDir);
+    expect(removed.status).toBe(0);
+    expect(removed.stdout).toContain('清除孤儿 1 个');
+    expect(fs.existsSync(ledgerFile(fx.dataDir, 'task_gone'))).toBe(false);
+    // 隔离而不是销毁：原文件进 orphaned/，可随时挪回来。
+    const quarantined = path.join(fx.ledgerDir, 'orphaned', 'task_gone.md');
+    expect(fs.readFileSync(quarantined, 'utf8')).toBe('# task_gone 幽灵\n');
+    expect(removed.stderr).toContain('隔离孤儿投影');
+    expect(removed.stderr).toContain('task_gone');
+  });
+});

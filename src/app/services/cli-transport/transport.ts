@@ -25,6 +25,7 @@
  */
 
 import type { AgentKind } from '../../../core/types';
+import type { TaskExecutionEnvironment } from '../task-execution-environment';
 
 /** 本目录支持的 CLI agent 种类（与 core 的 AgentKind 同词表 —— T1 五家）。 */
 export type CliTransportKind = AgentKind;
@@ -32,6 +33,194 @@ export type CliTransportKind = AgentKind;
 // ============================================================================
 // 事件
 // ============================================================================
+
+/**
+ * 限流分类（@since task_248）：同样是「上游不让用了」，但**处置完全不同**。
+ *
+ *   - `transient`      ：普通限流（429 / rate_limit）—— 短退避 + 采纳上游 Retry-After；
+ *   - `quota_exhausted`：配额耗尽（Token Plan 用量上限 / 厂商码 2056 / 明确 quota 耗尽语义）
+ *                        —— **长窗口**（MiniMax 是 5 小时滚动窗口），
+ *                        短退避只会每分钟再撞一次、把额度继续烧掉。
+ *
+ * why 是**可选字段**而不是新错误码：公共事件词汇表只许加「有限可选字段」，
+ *   旧 fixture（只带 code/message）**仍然合法** ⇒ 老适配器 / 老日志不受影响。
+ */
+export type RateLimitKind = 'transient' | 'quota_exhausted';
+
+/**
+ * 上游限流**原始证据**的最大长度（字符；@since task_268）。
+ *
+ * why 有界：证据是「上游原文摘录」，进的是任务失败原因与 session.log ——
+ *   不设上限的话，一条超长 stderr / 超大 JSON 就能把失败原因撑爆。
+ */
+export const RATE_LIMIT_EVIDENCE_MAX_CHARS = 500;
+
+/**
+ * 疑似**凭据**的键名后缀（@since task_275，取代 task_268 的固定词表）。
+ *
+ * why 改成「整词后缀」而不是固定词表：上游各家拼法太杂 ——
+ *   `access_token` / `auth_token` / `x-api-token` / `x-api-key` / `sessionKey` / 裸 `token`
+ *   都能被固定词表漏掉；中转层一旦把令牌回显进错误体，它就随失败原因落进
+ *   session.log 与任务看板 ⇒ 凭据进明文日志。
+ *
+ * why 必须是「整词」（后缀前只能是开头或 `_`）：
+ *   - 收编各种拼法：`api_token` / `x_api_token` / `x-api-key` / `session_key` 都以整词结尾；
+ *   - 不误伤**用量计数**：`max_tokens` / `input_tokens` / `output_tokens` / `token_count`
+ *     不是以整词 `token` 结尾（`tokens` / `_tokens` / `_count` 都不算），
+ *     `key_id` 也不是以整词 `key` 结尾 —— 这些是排查限流必需的证据，必须留着。
+ */
+const EVIDENCE_SECRET_KEY_SUFFIXES: readonly string[] = [
+  'api_key',
+  'apikey',
+  'key',
+  'secret',
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+  'bearer',
+  'token',
+  'private_key',
+  'session_key',
+  'signature',
+];
+
+/**
+ * 键名归一化（@since task_275）：转小写 + `-` 换成 `_` + **驼峰边界也拆成 `_`**。
+ *
+ * why：上游键名大小写与连字符各写各的（`X-Api-Key` / `x_api_key` / `apiKey` / `sessionKey`）
+ *   —— 归一化之后只剩「下划线整词后缀」一种判据。
+ * why 驼峰也要拆：`sessionKey` 若只转小写会变成 `sessionkey`，
+ *   既匹配不上整词后缀 `session_key`，也会被整词边界挡下 ⇒ 漏抹。
+ */
+function normalizeEvidenceKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/-/g, '_');
+}
+
+/**
+ * 该键名是否疑似凭据（@since task_275）—— 归一化后按**整词后缀**判。
+ *
+ * 整词的含义：后缀之前只能是「开头」或 `_`（下划线）——
+ *   `token` / `api_token` / `x_api_token` 命中；`tokens` / `max_tokens` / `token_count` 不命中。
+ */
+function isEvidenceSecretKey(key: string): boolean {
+  const normalized = normalizeEvidenceKey(key);
+  return EVIDENCE_SECRET_KEY_SUFFIXES.some((suffix) => {
+    if (!normalized.endsWith(suffix)) return false;
+    const prefix = normalized.slice(0, normalized.length - suffix.length);
+    return prefix === '' || prefix.endsWith('_');
+  });
+}
+
+/** 文本里的疑似凭据（形如 `sk-xxxx` / `Bearer xxxx`）—— @since task_268。 */
+const EVIDENCE_SECRET_TEXT_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b/gi;
+
+/** 证据摘录的最大嵌套深度（@since task_268）—— 防畸形载荷把递归带深。 */
+const EVIDENCE_MAX_DEPTH = 4;
+
+/** 证据里最多保留的数组元素数（@since task_268）—— 防超长数组撑爆摘录。 */
+const EVIDENCE_MAX_ARRAY_ITEMS = 20;
+
+/**
+ * 脱敏遍历的上下文（@since task_275）—— 记「当前祖先链」与「见没见过环」。
+ *
+ * why 需要：上游载荷是**任意外部输入**，可能自己引用自己。
+ *   没有环检测时，`JSON.stringify` 之前的那份拷贝虽然被深度截断切断了环，
+ *   产出却是一段**误导性的半截 JSON**（`{"name":"root","self":{"name":"root",…}}`）——
+ *   看着像真证据，其实是把畸形载荷当成了上游原话。
+ *   口径：**循环引用 ⇒ 没有证据**（空串），与下面 catch 分支同一条纪律（**不编造**）。
+ */
+interface EvidenceRedactionContext {
+  /** 当前递归路径上的对象/数组（进 ⇒ 加，出 ⇒ 删；不是全局 visited 集）。 */
+  readonly ancestors: Set<object>;
+  /** 见到环 ⇒ 置位（整份证据作废）。 */
+  circular: boolean;
+}
+
+/**
+ * 抹掉疑似凭据的值（@since task_268）—— 递归，只留标量与定长数组。
+ *
+ * why 递归而不是只抹顶层：上游信封常把凭据藏在二级字段里（`error.headers.authorization`）。
+ */
+function redactEvidenceValue(
+  value: unknown,
+  depth: number,
+  ctx: EvidenceRedactionContext,
+): unknown {
+  if (depth > EVIDENCE_MAX_DEPTH) return '[…]';
+  if (Array.isArray(value)) {
+    if (ctx.ancestors.has(value)) {
+      ctx.circular = true;
+      return '[…]';
+    }
+    ctx.ancestors.add(value);
+    try {
+      return value
+        .slice(0, EVIDENCE_MAX_ARRAY_ITEMS)
+        .map((item) => redactEvidenceValue(item, depth + 1, ctx));
+    } finally {
+      ctx.ancestors.delete(value);
+    }
+  }
+  if (value !== null && typeof value === 'object') {
+    if (ctx.ancestors.has(value)) {
+      ctx.circular = true;
+      return '[…]';
+    }
+    ctx.ancestors.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = isEvidenceSecretKey(key)
+          ? '[redacted]'
+          : redactEvidenceValue(raw, depth + 1, ctx);
+      }
+      return out;
+    } finally {
+      ctx.ancestors.delete(value);
+    }
+  }
+  return value;
+}
+
+/**
+ * 造**上游限流原始证据**（@since task_268）—— 触发本次限流判定的上游载荷摘录。
+ *
+ * why 需要：归一化后的 `上游限流（429）` 把「普通限流」与「配额耗尽」抹平了 ——
+ *   事后只剩一句话，分不出该等一分钟还是该等五小时。留一段**上游原文**才追得回。
+ *
+ * 口径：
+ *   - 字符串 ⇒ 原样（脱敏后）当证据；对象 ⇒ JSON 摘录；
+ *   - 疑似凭据一律抹掉（键名与文本两路）；
+ *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}（超出截断并标省略号）。
+ */
+export function buildRateLimitEvidence(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  let text: string;
+  if (typeof value === 'string') {
+    text = value;
+  } else {
+    const ctx: EvidenceRedactionContext = { ancestors: new Set<object>(), circular: false };
+    try {
+      const json = JSON.stringify(redactEvidenceValue(value, 0, ctx));
+      if (json === undefined) return '';
+      // 循环引用 ⇒ 没有证据（**不编造**：半截 JSON 会被误当成上游原话）。
+      if (ctx.circular) return '';
+      text = json;
+    } catch {
+      return ''; // 循环引用 / 不可序列化 ⇒ 没有证据（**不编造**）
+    }
+  }
+  text = text.replace(EVIDENCE_SECRET_TEXT_PATTERN, '[redacted]');
+  if (text.length <= RATE_LIMIT_EVIDENCE_MAX_CHARS) return text;
+  return `${text.slice(0, RATE_LIMIT_EVIDENCE_MAX_CHARS - 1)}…`;
+}
 
 /** 传输层错误码：区分「为什么失败」，便于上层分类展示与重试决策。 */
 export type TransportErrorCode =
@@ -41,15 +230,56 @@ export type TransportErrorCode =
   | 'aborted'
   /** 超过 timeoutMs。 */
   | 'timeout'
+  /** 连续 idleTimeoutMs 没有任何 stdout 活动。 */
+  | 'idle_timeout'
+  /** 输出事件数超过 maxOutputEvents。 */
+  | 'output_budget_exceeded'
   /** 进程非 0 退出（CLI 自己失败）。 */
   | 'nonzero_exit'
   /** CLI 在事件流里自报了错误（如模型不存在）。 */
-  | 'cli_error';
+  | 'cli_error'
+  /**
+   * 上游限流（429 / rate_limit）—— **可分类、可熔断**（@since task_246）。
+   *
+   * why 单独一个码：限流不是「CLI 坏了」，而是「这条通道暂时不能用了」。
+   *   上层据此做**共享熔断**（同 kind 的后续任务在冷却期内快速失败，不再创建 CLI 进程），
+   *   而不是像普通失败那样「换个任务再撞一轮」（2026-12-06 事故：两个任务各撞 10 次 429）。
+   */
+  | 'rate_limited';
+
+/**
+ * 一轮对话的 token 用量（@since B06a，mission_sac）。
+ * 三个计数都来自 CLI 自报（`openclaw agent exec --json` 信封顶层的 `usage`）——
+ * 传输层**只搬运不估算**：CLI 没给、或给得不完整，事件上就没有这个字段。
+ */
+export interface TransportUsage {
+  /** 输入 token 数。 */
+  readonly input: number;
+  /** 输出 token 数。 */
+  readonly output: number;
+  /** 合计 token 数。 */
+  readonly total: number;
+}
+
+/**
+ * 可选的**用量字段**（@since B06a）—— 挂在 message / error / done 三种事件上，CLI 给了才带。
+ *
+ * why 是可选字段而不是新事件种类：用量是「这一轮的附属读数」，跟着它所属的那条事件走最自然；
+ *   上层不认识这两个键时原样忽略，行为逐字不变（旧适配器 / 旧 fixture 都不带 ⇒ 事件形状零变化）。
+ * why done 也带：runtime 把本轮**最后见到**的用量带到收尾事件上 —— 只看 done 的调用方
+ *   （统计 / 落库）不必再逐条翻 message / error。
+ */
+export interface TransportUsageFields {
+  /** token 用量；CLI 没给（或三个计数不全）⇒ 没有这个字段。 */
+  readonly usage?: TransportUsage;
+  /** 折算费用（美元，CLI 自报）；CLI 没给 ⇒ 没有这个字段。 */
+  readonly costUsd?: number;
+}
 
 /** 传输层事件：公共词汇表。 */
 export type TransportEvent =
   /** agent 说的一段话。 */
-  | { readonly type: 'message'; readonly text: string }
+  | ({ readonly type: 'message'; readonly text: string } & TransportUsageFields)
   /** agent 调工具。 */
   | { readonly type: 'tool_use'; readonly tool: string; readonly input?: unknown; readonly id?: string }
   /** 工具返回。 */
@@ -57,18 +287,71 @@ export type TransportEvent =
   /** 外部会话 id（**原样透传**，不解释、不改写）。 */
   | { readonly type: 'session'; readonly sessionId: string }
   /** 本轮结束：退出码 + 本轮最终文本（最后一条 message）+ 会话 id（若有）。 */
-  | {
+  | ({
       readonly type: 'done';
       readonly exitCode: number;
       readonly text: string | null;
       readonly sessionId: string | null;
-    }
-  /** 失败。 */
-  | { readonly type: 'error'; readonly message: string; readonly code: TransportErrorCode };
+    } & TransportUsageFields)
+  /**
+   * 失败。
+   *
+   * retryAfterMs（@since task_246）：上游建议的**重试等待**（毫秒）。
+   *   只在 `code === 'rate_limited'` 时可能有值（CLI 自报的 Retry-After / retry_after）。
+   *   上层（熔断器）用它决定冷却时长 —— 缺省则用本地退避值。
+   *
+   * rateLimitKind / resetAt（@since task_248）：限流的**分类**与**恢复时刻**（都是可选）。
+   *   - `rateLimitKind`：普通限流（transient）还是配额耗尽（quota_exhausted）——
+   *     两者冷却策略完全不同（短退避 vs 长窗口），判定口径见 cli-transport/rate-limit-breaker.ts；
+   *   - `resetAt`：上游明确给出的**绝对恢复时刻**（ms 时间戳）—— 上游没给就**没有**这个字段，
+   *     上层改用可审计的保守默认窗口；**绝不编造精确 resetAt**。
+   *   两者都只在 `code === 'rate_limited'` 时可能有值。
+   *
+   * evidence（@since task_268）：**上游原始限流证据**（触发本次判定的上游载荷摘录）。
+   *   - 可选：上游没给可留的内容就没有这个字段（旧适配器 / 旧 fixture 逐字不变）；
+   *   - 只在 `code === 'rate_limited'` 时有意义；
+   *   - 长度封顶 {@link RATE_LIMIT_EVIDENCE_MAX_CHARS}，且**不含凭据**（见 buildRateLimitEvidence）。
+   */
+  | ({
+      readonly type: 'error';
+      readonly message: string;
+      readonly code: TransportErrorCode;
+      readonly retryAfterMs?: number;
+      readonly rateLimitKind?: RateLimitKind;
+      readonly resetAt?: number;
+      readonly evidence?: string;
+    } & TransportUsageFields);
 
 // ============================================================================
 // 调用参数
 // ============================================================================
+
+/**
+ * **会把 `model` 映射成 CLI 旗标**的 agent 种类**白名单**（@since task_254_02）。
+ *
+ * 口径（与 task_254_01 交付的 `CharacterView.model` 配套）：
+ *   - 表内的种类：adapter 的 `buildArgs` 会消费 {@link SpawnOptions.model}，映射成各自的旗标
+ *     （claude/kimi/codex = `--model <model>`；minimax/opencode = `--model provider/model`；
+ *     openclaw = `--model <model>`）；
+ *   - 表外的种类：**一律按「不支持指定模型」处理** —— 任务照常执行（不失败、不改入参），
+ *     但派单侧会记一条「模型绑定未生效」会话埋点把这件事**说出来**（见 task-service.ts）。
+ *
+ * why 是**白名单**而不是黑名单：以后新增 adapter 若忘了登记，
+ *   默认行为是「**说出来**」而不是「**静默吞掉绑定**」——
+ *   静默吞掉会让「绑了模型却用默认模型跑」这件事看起来像一切正常（那是**撒谎**）。
+ *   登记进来 = 明确承诺该 adapter 的 `buildArgs` 会消费这个字段。
+ *
+ * ⚠️ 这张表**不在** `manifest.ts` 里：manifest 是「各家 CLI 能力清单」（键形有逐键断言），
+ *   本表是「派单侧的绑定落地口径」—— 两件事，不混在一处。
+ */
+export const MODEL_FLAG_KINDS: readonly AgentKind[] = [
+  'claude-code',
+  'kimi',
+  'codex',
+  'minimax',
+  'opencode',
+  'openclaw',
+];
 
 export interface SpawnOptions {
   /**
@@ -82,6 +365,16 @@ export interface SpawnOptions {
   /** 超时（ms）：缺省不限。超时按 abort 路径处理，只是错误码不同。 */
   readonly timeoutMs?: number;
   /**
+   * 空闲超时（ms）：连续这么久没有非空 stdout 活动即终止；缺省 / 非正数 = 不启用。
+   * 与 timeoutMs 正交：前者看「是否还在产出」，后者看「总耗时」。
+   */
+  readonly idleTimeoutMs?: number;
+  /**
+   * 输出事件预算：最多上送多少条非终态 TransportEvent；缺省 / 非正数 = 不限。
+   * 采用事件数而不是 token 数，七家 CLI 无需各自估算 token，语义可测且一致。
+   */
+  readonly maxOutputEvents?: number;
+  /**
    * 工作目录（缺省 = 继承当前进程 cwd）。
    *
    * @since v3.44，task_165：工作目录的**供给方**已抽成端口 `CwdProvider` ——
@@ -91,8 +384,78 @@ export interface SpawnOptions {
   readonly cwd?: string;
   /** 追加的环境变量（不覆盖既有环境）。 */
   readonly env?: Readonly<Record<string, string>>;
+  /** 任务进程的最终环境边界；普通聊天缺省不启用。 */
+  readonly executionEnvironment?: TaskExecutionEnvironment;
   /** opencode 专用：探测到本地 serve 端口时带上 --attach（否则走 run 降级）。 */
   readonly attachUrl?: string | null;
+  /**
+   * 角色级模型绑定（@since task_254_02）—— 来自角色档案的 `model`（**trim 后的模型标识**）。
+   *
+   * 口径：
+   *   - `null` / 缺省 = **不指定**：CLI 用自己的默认模型（一个旗标都不加）；
+   *   - 传输层**不解释、不校验**（core 入档时已裁过形状：`resolveCharacterModelBinding`
+   *     保证它要么是 null、要么是 trim 后的非空字符串）—— **原样**交给 adapter 映射成各自的旗标；
+   *   - 哪些 agent 种类支持指定模型见 {@link MODEL_FLAG_KINDS}（白名单；不在表里 = 不支持）。
+   *
+   * why 放传输层而不是 adapter 工厂配置：绑定是**每次派单**的（角色档案随时可改），
+   *   工厂配置是**进程级**的 —— 前者随任务走，后者随通道走，两者不许混。
+   */
+  readonly model?: string | null;
+}
+
+// ============================================================================
+// 失败后诊断（@since task_253）
+// ============================================================================
+
+/**
+ * 失败后诊断的**上下文**（@since task_253）—— 传给 adapter 的可选诊断钩子。
+ *
+ * why 需要它（真机事实，task_253 事故 2026-12-06 21:02）：
+ *   有些 CLI 的失败原因**只**写进自己的会话日志里 —— stdout / stderr 一个字都不露。
+ *   kimi 配额耗尽时：stdout 只有一行 `{"role":"meta","type":"system.version",…}`，
+ *   stderr 只有两行 `error: failed to run prompt: …` / `See log: …`，
+ *   **429 与配额字样一个字都没有** ⇒ 只靠 `parseLine` / `parseStderrLine` 这两个纯解析钩子
+ *   永远看不到证据（失败只落 `nonzero_exit` ⇒ 不进熔断 ⇒ 额度没了还继续撞）。
+ *
+ * 口径：这是**诊断**上下文，不是「又一份 spawn 入参」——
+ *   `cwd` 是子进程**实际**拿到的工作目录（已解析成绝对路径形态），
+ *   `spawnOptions` 是 prepare **之后**那份生效的入参（诊断方据此知道「这次跑的是哪条命令」）。
+ */
+export interface CliFailureContext {
+  /** 进程退出码（走到诊断时一定是非 0）。 */
+  readonly exitCode: number;
+  /** stderr 尾巴（已按 MAX_STDERR_TAIL 截断、压成一行）。 */
+  readonly stderrTail: string;
+  /** 子进程实际拿到的工作目录（undefined = 继承了本进程 cwd）。 */
+  readonly cwd: string | undefined;
+  /** 生效后的 spawn 参数（prepare 之后）。 */
+  readonly spawnOptions: SpawnOptions;
+  /** 拉起子进程前一刻的时间戳（ms，Date.now()）。 */
+  readonly startedAt: number;
+}
+
+// ============================================================================
+// 重试通知诊断（@since mission_1796622577507_9）
+// ============================================================================
+
+/**
+ * 重试通知诊断的**上下文**（@since mission_1796622577507_9）—— 传给 adapter 可选钩子 `diagnoseRetry`。
+ *
+ * why 需要它（真机事实，2026-12-07 13:39–13:42 事故 task_1796621977875_10）：
+ *   Claude Code 的 stdout `system/api_retry` 重试通知只带 `error_status:429` + `error:"rate_limit"`，
+ *   **配额文案只在它自己的会话转写里** ⇒ 诊断方要知道「子进程实际在哪儿跑」（定位项目目录）、
+ *   「这次跑的是哪条命令 / 什么环境」（`CLAUDE_CONFIG_DIR`）与「这一轮何时开始」（不冒领上一轮的旧失败）。
+ *
+ * 口径：与 {@link CliFailureContext} 同一形态的**诊断**上下文，不是「又一份 spawn 入参」——
+ *   `cwd` 是子进程**实际**拿到的工作目录，`spawnOptions` 是 prepare **之后**那份生效的入参。
+ */
+export interface CliRetryContext {
+  /** 子进程实际工作目录（undefined = 继承了本进程 cwd）。 */
+  readonly cwd: string | undefined;
+  /** prepare 之后生效的入参。 */
+  readonly spawnOptions: SpawnOptions;
+  /** 拉起子进程前一刻的时间戳（ms，Date.now()）。 */
+  readonly startedAt: number;
 }
 
 // ============================================================================
@@ -123,7 +486,11 @@ export interface CliProcessHandle {
 export type ProcessFactory = (
   command: string,
   args: readonly string[],
-  options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> }
+  options: {
+    readonly cwd?: string;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly executionEnvironment?: TaskExecutionEnvironment;
+  }
 ) => CliProcessHandle;
 
 // ============================================================================
@@ -154,6 +521,53 @@ export const defaultCwdProvider: CwdProvider = (): string | undefined => undefin
 // ============================================================================
 // Adapter 契约（纯函数，无 IO）
 // ============================================================================
+
+// ============================================================================
+// 终止后收掉远端执行体（注入点 —— @since task_1796765158931_4）
+// ============================================================================
+
+/**
+ * 终止后「收掉**远端执行体**」的证据（@since task_1796765158931_4）。
+ *
+ * why 需要：有的 CLI 本地进程只是**网关的客户端**（openclaw：`openclaw agent` 把活交给 gateway 侧的
+ *   agent run）—— 取消 / 超时时传输层 `killTree` 杀掉的只是这个客户端，网关侧的 run 会继续跑、
+ *   继续往任务 worktree 写文件、提交。所以终止之后必须**显式**去中止它，并且把结果**如实**说出来。
+ *
+ * 口径（宁窄勿宽）：`confirmed` 只有在执行体自己回了「已中止」才是 true —— 拉不起命令 / 超时 /
+ *   回执看不懂 / 回执说没命中，一律是 false（**不编造**「已停下」）。
+ */
+export interface RemoteStopEvidence {
+  /** 远端执行体是否被**明确确认**已中止（只有回执明说才算 true）。 */
+  readonly confirmed: boolean;
+  /** 人话说明：已确认 = 中止了什么；未确认 = 为什么没能确认。 */
+  readonly detail: string;
+}
+
+/**
+ * adapter **成对提供**的中止钩子（见 {@link CliAdapter.buildStopArgs} / {@link CliAdapter.parseStopOutput}）。
+ * 单独成类型：运行时与单测都用它，不必各自再写一遍「两个都在才算」的判断。
+ */
+export interface RemoteStopHooks {
+  /** 拼一条「中止远端执行体」的命令行。 */
+  readonly buildStopArgs: (sessionId: string) => readonly string[];
+  /** 把中止命令的输出翻成证据。 */
+  readonly parseStopOutput: (
+    stdout: string,
+    stderr: string,
+    exitCode: number | null
+  ) => RemoteStopEvidence;
+}
+
+/**
+ * 取 adapter 的中止钩子（@since task_1796765158931_4）—— **两个钩子都在**才算提供，否则 null。
+ *
+ * why 要求成对：只给了一半（能拼命令却看不懂回执，或反之）时没法得出可信的证据，
+ *   按没提供处理 —— 行为与改动之前逐字一致，而不是跑一条谁也解释不了的命令。
+ */
+export function getRemoteStopHooks(adapter: CliAdapter): RemoteStopHooks | null {
+  if (adapter.buildStopArgs === undefined || adapter.parseStopOutput === undefined) return null;
+  return { buildStopArgs: adapter.buildStopArgs, parseStopOutput: adapter.parseStopOutput };
+}
 
 /** adapter 产出的 stdout 形态。 */
 export type CliOutputMode =
@@ -188,14 +602,139 @@ export interface CliAdapter {
    *   契约：这里只该产出 session / error 事件 —— stderr 不是对话内容，message 不许从这里出；
    *   事件在进程退出、stdout 排干之后统一上送（时序见 runtime「stderr 收割」），
    *   保证收尾 done 事件带的 sessionId 已经吸收了 stderr 里的id。
+   *
+   * @since task_260：stderr 里**限流**事件的采纳口径 ——
+   *   `error{code:'rate_limited'}` **只在进程非 0 退出的失败语境**被采纳
+   *   （取代 nonzero_exit，让配额耗尽能进熔断）；退出码为 0 时绝不采纳
+   *   （成功就是成功，不许翻成限流）。其余 error 事件照旧只在 stderr 尾巴里作说明。
    */
   parseStderrLine?(line: string): readonly TransportEvent[];
+  /**
+   * **失败后诊断**钩子（@since task_253）—— 失败语境下的**可选**补充取证。
+   *
+   * ============ 什么时候被调用 ============
+   *   只在「进程非 0 退出、且**没有**被结构化限流 / 终止原因 / stderr 限流抢先判定」的
+   *   失败语境被调用（runtime 在收尾处调用，见 runtime.ts「失败后诊断」）。
+   *   - 退出码为 0 ⇒ **永远不会被调用**（成功就是成功，不许翻成失败）；
+   *   - stdout 里已有结构化限流 ⇒ 不会被调用（那条已是终局）；
+   *   - 取消 / 超时 / idle / 输出预算终止 ⇒ 不会被调用（终止原因已是终局）；
+   *   - stderr 里已有 `error{rate_limited}` ⇒ 不会被调用（那条已被采纳）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   运行时**只**采纳 `type:'error'` 且 `code:'rate_limited'` 的返回值 ——
+   *   采纳后它就是**终局**（取代 `nonzero_exit`，不再补 `nonzero_exit`、不再补 `done`）。
+   *   返回 `null` / 其它事件 / 抛错 / 超时 ⇒ **一律回落到**既有的 `nonzero_exit`。
+   *
+   * ============ IO 边界（为什么单独开这个口子）============
+   *   本文件头写明「Adapter 契约（纯函数，无 IO）」—— **纯解析**仍留在 adapter 的纯函数里
+   *   （`parseLine` / `parseStderrLine` / `buildArgs` 一律不许碰文件系统）。
+   *   但**文件 IO 只允许出现在这个钩子背后**：诊断方去读 CLI 自己的日志 / 状态文件
+   *   （例：kimi 的会话日志读口见 cli-transport/kimi-session-log.ts），
+   *   读到的内容在这里被翻译成**公共事件词汇表**里的事件。
+   *
+   * why 值得单开一个口子：把「读日志」塞进 `parseStderrLine` 会让 adapter 不再是纯函数
+   *   （单测得先造文件；且每读一行 stdout/stderr 都可能触发一次 IO）——
+   *   而失败诊断是**一次性**、**失败时才发生**的事 ⇒ 单独一个钩子最省。
+   */
+  diagnoseFailure?(context: CliFailureContext): Promise<TransportEvent | null>;
+  /**
+   * **退出码翻译**钩子（@since B06a）—— 把「进程非 0 退出」翻译成比 `nonzero_exit` 更准确的事件。**纯函数、同步、零 IO**。
+   *
+   * ============ 为什么需要 ============
+   * 有的 CLI 用退出码表达终局原因（`openclaw agent exec`：2 = 超时）。stdout 信封里通常也有同一件事，
+   * 但信封可能拿不到（输出坏了 / 被截断）⇒ 退出码是**独立**的第二条证据。
+   *
+   * ============ 什么时候被调用 ============
+   * 只在「进程非 0 退出、且**没有**被结构化限流 / 终止原因 / stderr 限流 / `diagnoseFailure` 抢先判定」的
+   * 失败语境被调用（位置见 runtime.ts「失败后诊断」段：诊断之后、`nonzero_exit` 之前）。
+   * 退出码为 0 ⇒ **永远不会被调用**（成功就是成功）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   * 运行时**只**采纳 `type:'error'` 的返回值 —— 采纳后它就是终局（**取代** `nonzero_exit`，不补 done）。
+   * 返回 `null` / 其它事件 / 抛错 ⇒ **一律回落到**既有的 `nonzero_exit`（**不编造**结论）。
+   *
+   * @param exitCode 进程退出码（走到这里一定是非 0）。
+   * @param stderrTail stderr 尾巴（已按 MAX_STDERR_TAIL 截断、压成一行；可能为空）。
+   */
+  parseExitCode?(exitCode: number, stderrTail: string): TransportEvent | null;
+  /**
+   * 这一行 stdout 是不是「上游重试通知」（@since mission_1796622577507_9）—— **纯函数、同步、零 IO**。
+   *
+   * ============ 何时被调用 ============
+   *   只在 **jsonl 模式**、每个**非空** stdout 行进入 `parseLine` **之前**被调用，且**仅当** adapter 同时提供了
+   *   {@link CliAdapter.diagnoseRetry}（没有诊断钩子就不必识别）；**每行至多调用一次**。
+   *   非 jsonl 模式（text / json 整段收，没有逐行通知）⇒ **不调用**。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   `true` ⇒ runtime 就这一行调用一次 {@link CliAdapter.diagnoseRetry}；
+   *   `false` ⇒ 这一行照旧**只**走 `parseLine`。
+   *   **抛错按 false 处理**（runtime 包住并记一行日志）—— 识别失败不许让整轮对话失败。
+   *
+   * ============ IO 边界 ============
+   *   零 IO：只许看这一行文本本身（快路径 + JSON 解析）；读文件只许出现在 `diagnoseRetry` 背后。
+   */
+  isRetryNotice?(line: string): boolean;
+  /**
+   * **重试通知的补充取证**（@since mission_1796622577507_9）—— 与 `diagnoseFailure` 并列的**文件 IO 口**。
+   *
+   * ============ 何时被调用 ============
+   *   只对 {@link CliAdapter.isRetryNotice} 判真的 stdout 行、**每行至多调用一次**，
+   *   在该行进入 `parseLine` **之前**；等待**有界**（与 `diagnoseFailure` 同一个上界，默认 2s）。
+   *
+   * ============ 返回值怎么被采纳 ============
+   *   运行时**只**采纳 `type:'error'` 且 `code:'rate_limited'` 且 `rateLimitKind:'quota_exhausted'` 的返回值 ——
+   *   采纳后它就是**终局**（runtime 立刻杀树，**取代** `parseLine` 对这一行的结果；不再补 done / 不再补 error）。
+   *   返回 `null` / 其它事件 / `transient` / 抛错 / 超时 ⇒ **什么都不做**：该行照旧交给 `parseLine`
+   *   （行为逐字不变 —— 本可自愈的重试不许被误杀，见 task_278）。
+   *
+   * ============ IO 边界（为什么单独开这个口子）============
+   *   与 `diagnoseFailure` 同一口径：纯解析留在 `parseLine` / `isRetryNotice`；
+   *   **文件 IO 只允许出现在这个钩子背后**（例：Claude Code 会话转写的读口见
+   *   cli-transport/claude-transcript.ts），读到的内容在这里被翻译成**公共事件词汇表**里的事件。
+   *   why 值得单开一个口子：配额文案不在 stdout 上（只有 `error:"rate_limit"`），
+   *   不去转写里取证就只能判成 transient（熔断只冷却 60 秒 ⇒ 额度没了还继续撞）。
+   */
+  diagnoseRetry?(line: string, context: CliRetryContext): Promise<TransportEvent | null>;
   /**
    * spawn 前的一次性准备（如 opencode 探测 serve 端口，决定要不要 --attach；
    * openclaw 首发生成 uuid 会话 id —— task_055）。
    * 缺省 = 不做准备工作。
    */
   prepare?(options: SpawnOptions): Promise<SpawnOptions>;
+  /**
+   * 终止后**收掉远端执行体**的两个可选钩子之一（@since task_1796765158931_4）—— **纯函数、零 IO**，
+   * 与 {@link CliAdapter.parseStopOutput} **成对提供**才生效（只给一半 = 没提供，见 {@link getRemoteStopHooks}）。
+   *
+   * ============ 为什么需要 ============
+   * 有的 CLI 本地进程只是**网关的客户端**（openclaw：`openclaw agent` 把活交给 gateway 侧的 agent run）。
+   * 取消 / 超时时传输层 `killTree` 杀掉的只是这个客户端，远端的 run 会继续跑、继续往任务 worktree
+   * 写文件、提交。所以终止之后要**显式**再发一条「中止远端执行体」的命令 —— 这条命令怎么拼归 adapter。
+   *
+   * ============ 何时被调用 ============
+   * 只在**终止路径**上（取消 / 超时 / idle / 输出预算）、进程已退出、stderr 已排干之后，
+   * 且**本任务有独占的会话 id**（{@link SpawnOptions.sessionId}，prepare 之后生效的那份）时调用；
+   * 没有会话 id ⇒ 不调用、也不执行任何命令（没有独占会话就没法安全中止 —— 绝不去中止别人的会话）。
+   * 结构化限流那条路径**不调用**（run 已随错误信封结束）。
+   *
+   * ============ IO 边界 ============
+   * 这里只拼 argv；**进程只在 runtime 里起**（经同一个注入的 {@link ProcessFactory}、同一个 binary）。
+   *
+   * @param sessionId 本任务独占的远端会话 id（`--session-id` 那个值，原样）。
+   */
+  buildStopArgs?(sessionId: string): readonly string[];
+  /**
+   * 把「中止远端执行体」命令的输出翻成证据（@since task_1796765158931_4）—— **纯函数、零 IO**，
+   * 与 {@link CliAdapter.buildStopArgs} 成对提供才生效。
+   *
+   * 口径（宁窄勿宽）：`confirmed: true` 只许在执行体自己**明确回了「已中止」**时给出；
+   * 看不懂 / 没命中 / 命令没正常结束 ⇒ `confirmed: false`，`detail` 说清为什么（运行时会把它拼进
+   * 终局 error 的文案：`⚠ 执行体可能仍在运行：<detail>`）。
+   *
+   * @param stdout 中止命令的 stdout（运行时已按行拼回一段文本，封顶 16 KiB）。
+   * @param stderr 中止命令的 stderr（同样封顶 16 KiB）。
+   * @param exitCode 中止命令的退出码；`null` = 没有退出码可报。
+   */
+  parseStopOutput?(stdout: string, stderr: string, exitCode: number | null): RemoteStopEvidence;
 }
 
 // ============================================================================

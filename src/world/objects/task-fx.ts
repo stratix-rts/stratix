@@ -35,9 +35,12 @@
  * v3.3（task_077）追加「交互特效的纯裁决」段（框选波浪 / 指令流线 / 翻卡 / 插旗 / 集火）。
  */
 
+import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
 import type { CharacterTask, Point, UnitStatus } from '../../core/types';
 import type { SpriteFxKind } from '../appearance/fx-atlas';
 import { INTERACTION_FX_METRICS, WORLD_PALETTE } from '../theme';
+
+import { NAMETAG_STYLE } from './unit-presence';
 
 // ============================================================================
 // 样式常量（变体钩子：全部可调参数集中一处）
@@ -498,4 +501,117 @@ export function flowFadeAlpha(progress: number, fadeRatio: number): number {
   const start = 1 - Math.min(1, Math.max(0, fadeRatio));
   if (x <= start) return 1;
   return 1 - (x - start) / Math.max(1e-6, 1 - start);
+}
+
+// ============================================================================
+// 单位身旁的待办徽标（@since task_223 / S5）
+// ============================================================================
+// 分区（设计稿 §2.3；名签位置按 unit-presence.ts 实测）：头顶 = 相位浮标（本文件上方的 TaskFxBoard，
+//   零改动；圆心 -44、半径 11 ⇒ 占 y ∈ [-55, -33]）；头顶更上方 = 名签（NAMETAG_STYLE.yAboveUnit = -66，
+//   origin (0.5, 1) 文字向上长 —— 设计稿写的「脚下」与代码不符，以代码为准）；
+//   右下方 = 待办徽标（本段，圆心 +14 / +18、半径 7 ⇒ 占 y ∈ [11, 25]）。三块在竖直方向互不重叠。
+// why 纯裁决在这里、绘制在 task-fx-layer：与浮标同一分层纪律 —— 画不画、写什么字，
+//   node 单测直接穷举；绘制器只把结果画出来。
+// why 不进 TaskFxBoard：板子存的是「事件瞬间」的瞬态表现（✓ 的 1.5s 淡出），而徽标是
+//   **状态的投影**（这个单位此刻排着几条活）—— 真相在 core 的任务表，这里不落第二份，
+//   每次对账都由调用方把最新条数递进来（场景从 ProjectOverviewItem.units 现取）。
+
+/** 单位身旁待办徽标的样式（@since task_223 / S5）。无动画。 */
+export interface QueuedBadgeStyle {
+  /**
+   * 徽标圆心相对单位锚点的偏移（世界像素）：右下方，避开头顶浮标与名签。
+   * 胶囊（「9+」）的中心在此基础上右移（见 queuedBadgeOffset）：左缘不动，不靠近单位身体。
+   */
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly radius: number;
+  readonly fontSize: number;
+  /** 与名签同一字体（NAMETAG_STYLE.fontFamily）：同属单位身上的文字，不混第三种字。 */
+  readonly fontFamily: string;
+  /** 数字色（给 add.text 用的 hex 字符串；与名签主色同源 = NAMETAG_STYLE.nameColor）。 */
+  readonly textColor: string;
+  /** 底衬圆色（WORLD_PALETTE.background）。 */
+  readonly backdropColor: number;
+  /**
+   * 底衬不透明度：0.85，不再与 ✓/! 浮标的底衬同取 α0.6（task_223 / S5 R3）。
+   * why：强视觉模型看图指出 α0.6 时地形网格线会从徽标里透出来 —— 徽标正好压在网格线上时略有伪装效果。
+   */
+  readonly backdropAlpha: number;
+  /**
+   * 两位文案（「9+」）用的胶囊：宽 / 高 / 圆角（取值 22 / 14 / 7）。单数字仍用半径 radius 的圆。
+   * why 胶囊：强视觉模型看图指出「9+」两个字挤在直径 14 的圆里 —— 左右各只剩约 1 个游戏像素。
+   * 高 = 圆直径 ⇒ 数字不用挪，竖直方向的占位（y ∈ [11, 25]）也不变。
+   */
+  readonly pillWidth: number;
+  readonly pillHeight: number;
+  readonly pillRadius: number;
+}
+
+/**
+ * 待办徽标默认样式（设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px）。
+ * 徽标不随单位状态改色（failed 的红留给头顶的 ! —— 徽标只报「排着几条」，不抢读）。
+ * R3（task_223）：底衬 α0.6 → 0.85（网格线透出）；「9+」改用胶囊 22 × 14、圆角 7（挤在圆里）。
+ */
+export const QUEUED_BADGE_STYLE: QueuedBadgeStyle = Object.freeze({
+  offsetX: 14,
+  offsetY: 18,
+  radius: 7,
+  fontSize: 10,
+  fontFamily: NAMETAG_STYLE.fontFamily,
+  textColor: NAMETAG_STYLE.nameColor,
+  backdropColor: WORLD_PALETTE.background,
+  backdropAlpha: 0.85,
+  pillWidth: 22,
+  pillHeight: 14,
+  pillRadius: 7,
+});
+
+/**
+ * 徽标文案（task_223 / S5）：0 条 / 未知 ⇒ 不画（null）；1–9 ⇒ 数字；超过 9 ⇒ 「9+」。
+ * 条数不是有限数（NaN / ±Infinity）也按未知处理 —— 那是数据脏了，不是「很多」，
+ * 不拿「9+」去冒充一个数不出来的队列。
+ */
+export function queuedBadgeLabel(queuedCount: number | null): string | null {
+  if (queuedCount === null || !Number.isFinite(queuedCount) || queuedCount <= 0) return null;
+  return queuedCount > 9 ? '9+' : String(queuedCount);
+}
+
+/**
+ * 徽标画不画（task_223 / S5）—— 唯一裁决处，显示层与场景都不另判：
+ *   - 总览态一律不画（单位已缩得很小，徽标成了噪点；单位信息由项目标记的点阵表达）；
+ *   - 条数未知（null）或 ≤ 0 不画（不编造）；
+ *   - 离线单位不画（离线单位的队列是假信息 —— 它此刻接不了活）。
+ * idle / executing / failed / completed 四型同一条规则：徽标只报排队数，不改色、不因相位让位。
+ */
+export function shouldShowQueuedBadge(
+  unit: { readonly status: AtlasUnitStatus; readonly queuedCount: number | null },
+  options: { readonly overview: boolean },
+): boolean {
+  if (options.overview) return false;
+  if (unit.status === 'offline') return false;
+  return queuedBadgeLabel(unit.queuedCount) !== null;
+}
+
+/** 徽标底衬的形状（task_223 / S5 R3）：单字符 = 圆；两个及以上字符（「9+」）= 胶囊。 */
+export type QueuedBadgeBackdrop =
+  | { readonly kind: 'circle'; readonly radius: number }
+  | { readonly kind: 'pill'; readonly width: number; readonly height: number; readonly radius: number };
+
+/** 按文案定底衬形状（纯函数）。 */
+export function queuedBadgeBackdrop(label: string): QueuedBadgeBackdrop {
+  const style = QUEUED_BADGE_STYLE;
+  // 按码点数（[...label]），不按 UTF-16 码元：文案来自 queuedBadgeLabel，只有 ASCII 数字与「+」，两种数法一致。
+  if ([...label].length <= 1) return { kind: 'circle', radius: style.radius };
+  return { kind: 'pill', width: style.pillWidth, height: style.pillHeight, radius: style.pillRadius };
+}
+
+/**
+ * 徽标中心相对单位锚点的偏移（task_223 / S5 R3）：胶囊比圆宽出的部分全部长在右侧 ——
+ * 左缘位置不变（不靠近单位身体）。
+ */
+export function queuedBadgeOffset(backdrop: QueuedBadgeBackdrop): { readonly x: number; readonly y: number } {
+  const style = QUEUED_BADGE_STYLE;
+  if (backdrop.kind === 'circle') return { x: style.offsetX, y: style.offsetY };
+  // 左缘 = offsetX − radius（圆的左缘）；胶囊中心 = 左缘 + 胶囊宽 / 2 = offsetX + (胶囊宽 − 圆直径) / 2。
+  return { x: style.offsetX + (backdrop.width - 2 * style.radius) / 2, y: style.offsetY };
 }

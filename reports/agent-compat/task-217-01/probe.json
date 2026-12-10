@@ -1,0 +1,379 @@
+{
+  "task": "task_217_01",
+  "title": "三家官方 Harness 真实探测与版本样例",
+  "generated_at": "2026-12-05 18:38 (+08:00)；R2 修订 18:5x (+08:00)",
+  "method_note": "本机时区即 UTC+8；completed_at 取自输出文件 mtime（命令完成时刻）；wallclock_ms 为命令级 date +%s%3N 差值实测。所有调用未读取、未打印任何凭据值；探测在 /tmp scratch 目录进行，未派生 Stratix 任务。R2 新增的 OpenClaw 调用同样在 /tmp 临时 cwd 执行：未用 --isolated（按父要求保留 ambient provider）、未 --deliver、未改任何配置、未读取/复制主 agent auth store 内容。",
+  "revision_r2": "父复核返修（2026-12-05）：① MiniMax 事实范围收窄——R1『本机无任何 MiniMax 凭据』过宽，改为窄口径（官方 CLI 自身无登录态 ≠ 本机无凭据），并补 OpenClaw minimax-portal provider 存在性证据与 headless exec 真实调用实测（OC 系列，结果为 failed，如实入档，不冒充成功）；② EOF 空白行门禁修复——3 个文件尾部空行删除（根因：R1 只跑了未提交工作区 git diff --check，未审 committed range），R2 后显式复检 git diff --check 9d910545..HEAD exit 0。",
+  "evidence_root": "reports/agent-compat/task-217-01/evidence/",
+  "fixture_root": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/",
+  "vendors": {
+    "kimi": {
+      "status": "success",
+      "product": "Kimi Code CLI",
+      "command": "kimi",
+      "launch_path": "~/.local/share/mise/installs/npm-moonshot-ai-kimi-code/latest/node_modules/.bin/kimi",
+      "install_source": "npm @moonshot-ai/kimi-code@2.9.0（mise 管理）；官方仓库 github.com/MoonshotAI/kimi-code，MIT，docs: moonshotai.github.io/kimi-code",
+      "version": "2.9.0",
+      "auth_mode": "OAuth（`kimi provider list` 自报 managed:kimi-code / source=oauth；未读取任何凭据值）",
+      "model_selected": {
+        "task_requested": "kimi/k3.1-pro",
+        "actual": "kimi-code/k3.1-pro",
+        "adaptation_note": "任务书引用语法 kimi/k3.1-pro 本机不可用；`kimi provider list` 显示默认模型即 kimi-code/k3.1-pro（provider 语法为 <provider>/<model>）。全部调用显式 -m 传入。",
+        "proof_chain": "① 非法别名启动期即 exit 1（Model ... is not configured in config.toml）→ 别名强校验；② provider list 默认值佐证；③ 调用 exit 0。注意：stream-json 事件本身不含 model 字段，响应级模型归属无法从事件自证（适配器需知悉）。",
+        "evidence_level": "verified"
+      },
+      "calls": [
+        {
+          "id": "K1_text",
+          "cmd_semantics": "kimi -m kimi-code/k3.1-pro -p '<要求原样回复令牌 PONG-217-K3 的最小任务>'",
+          "exit": 0,
+          "wallclock_ms": 4593,
+          "completed_at": "2026-12-05 18:25:33 +08:00",
+          "result_summary": "stdout 『• PONG-217-K3』；stderr 含版本行、思考摘录回显、收尾行 To resume this session: kimi -r session_5b246a04-d459-4a66-b2d6-c412a060fe08",
+          "evidence": ["evidence/kimi-01-text.stdout.txt", "evidence/kimi-01-text.stderr.txt"]
+        },
+        {
+          "id": "K2_stream_json",
+          "cmd_semantics": "同 K1 提示词（令牌 PING-217-STREAM），--output-format stream-json",
+          "exit": 0,
+          "wallclock_ms": 3168,
+          "completed_at": "2026-12-05 18:25:46 +08:00",
+          "result_summary": "stdout 3 行 JSONL：{role:meta,type:system.version,version:2.9.0} → {role:assistant,content:PING-217-STREAM} → {role:meta,type:session.resume_hint,session_id,command:kimi -r session_93084590-…}；stderr 为空",
+          "evidence": ["evidence/kimi-02-stream-json.jsonl"]
+        },
+        {
+          "id": "K3_resume",
+          "cmd_semantics": "kimi -S session_5b246a04-… -m kimi-code/k3.1-pro -p '<询问本会话先前被要求的令牌>'",
+          "exit": 0,
+          "wallclock_ms": 3870,
+          "completed_at": "2026-12-05 18:25:50 +08:00",
+          "result_summary": "stdout 『• PONG-217-K3』→ 跨轮记忆命中，session 续接 verified；续接后 stderr 尾行 session id 不变",
+          "evidence": ["evidence/kimi-03-resume.stdout.txt", "evidence/kimi-03-resume.stderr.txt"]
+        },
+        {
+          "id": "K4_negative_invalid_alias",
+          "cmd_semantics": "kimi -m does-not-exist/fake-model -p hi（负向对照）",
+          "exit": 1,
+          "wallclock_ms": 1188,
+          "completed_at": "2026-12-05 18:26:10 +08:00",
+          "result_summary": "stderr: error: failed to run prompt: Model \"does-not-exist/fake-model\" is not configured in config.toml.",
+          "evidence": ["evidence/kimi-04-invalid-model.stderr.txt"]
+        },
+        {
+          "id": "K5_session_list",
+          "cmd_semantics": "kimi session list --json --limit 2 --cwd /tmp/probe-217/kimi",
+          "exit": 0,
+          "wallclock_ms": null,
+          "wallclock_note": "轻量本地命令未单独计时（未记录）",
+          "completed_at": "2026-12-05 18:37:05 +08:00",
+          "result_summary": "JSON 摘要含 id/workDir/createdAt/updatedAt(epoch ms)/lastTurnReason=completed；无 model 字段、无凭据",
+          "evidence": ["evidence/kimi-05-session-list.json"]
+        }
+      ],
+      "capabilities": {
+        "drivability": "verified",
+        "machine_events": "verified",
+        "final_structured_output": "verified",
+        "final_structured_output_note": "实测终局输出为纯文本 assistant 消息，无 result 信封（结构化仅到事件粒度）",
+        "session": "verified",
+        "vision": "unknown"
+      }
+    },
+    "glm_on_claude_code": {
+      "status": "success",
+      "product": "Claude Code (host) → glm-5.3-flash (model)",
+      "command": "claude",
+      "launch_path": "~/.local/share/mise/installs/claude/latest/claude（PATH 入口为 mise shim ~/.local/share/mise/command-wrappers/bin/claude）",
+      "install_source": "mise 管理的 Claude Code 安装",
+      "version": "2.1.337",
+      "auth_mode": "既有环境认证（init 事件 apiKeySource=ANTHROPIC_API_KEY 枚举名；全程未读取/打印 key 值）",
+      "model_selected": {
+        "actual": "glm-5.3-flash",
+        "proof": "模型身份由机器输出自证：result.modelUsage[\"glm-5.3-flash\"].canonicalModel=glm-5.3-flash（provider=firstParty, contextWindow=262144），assistant 事件 message.model=glm-5.3-flash",
+        "warning": "stderr 每次输出 [claude-code:unrecognized_model] {\"model\":\"glm-5.3-flash\",\"query_source\":\"sdk\"}（未知模型提示，不影响调用）",
+        "evidence_level": "verified"
+      },
+      "calls": [
+        {
+          "id": "G1_headless_json",
+          "cmd_semantics": "claude -p '<原样回复令牌 PONG-217-GLM>' --output-format json --model glm-5.3-flash",
+          "exit": 0,
+          "wallclock_ms": 1602,
+          "completed_at": "2026-12-05 18:26:29 +08:00",
+          "result_summary": "单条 result 信封：result=PONG-217-GLM、duration_api_ms=1221、session_id=647ce462-f7f4-4bf1-be85-7e8e26b88973、modelUsage.canonicalModel=glm-5.3-flash、is_error=false、subtype=success",
+          "evidence": ["evidence/claude-01-result-json.json", "evidence/claude-01.stderr.txt"]
+        },
+        {
+          "id": "G2a_stream_no_verbose",
+          "cmd_semantics": "claude -p … --output-format stream-json --model glm-5.3-flash（无 --verbose；首跑未重定向 stdin，重放加 </dev/null）",
+          "exit": 1,
+          "wallclock_ms": 3302,
+          "wallclock_ms_stdin_redirected_replay": 210,
+          "completed_at": "2026-12-05 18:38:17 +08:00",
+          "result_summary": "stderr: Error: When using --print, --output-format=stream-json requires --verbose（首跑另见 3s stdin 等待警告，重定向后 210ms 秒败）",
+          "evidence": ["evidence/claude-02-stream-json-noverbose.stderr.txt"]
+        },
+        {
+          "id": "G2b_stream_verbose",
+          "cmd_semantics": "同 G1 提示词（令牌 PING-217-GLMSTREAM）--output-format stream-json --verbose --model glm-5.3-flash < /dev/null",
+          "exit": 0,
+          "wallclock_ms": 2680,
+          "completed_at": "2026-12-05 18:26:54 +08:00",
+          "result_summary": "32 行 JSONL：system/init（含 capabilities/tools/version/session_id）→ 29 条 system/thinking_tokens 心跳 → assistant(message.model=glm-5.3-flash, thinking) → assistant(text=PING-217-GLMSTREAM) → result 信封（session_id=b5673f1e-23de-42da-9de4-c704e467ac96）",
+          "evidence": ["evidence/claude-03-stream-json.jsonl", "evidence/claude-03.stderr.txt"]
+        },
+        {
+          "id": "G3_resume",
+          "cmd_semantics": "claude --resume 647ce462-… -p '<询问先前被要求的令牌>' --output-format json --model glm-5.3-flash < /dev/null",
+          "exit": 0,
+          "wallclock_ms": 2037,
+          "completed_at": "2026-12-05 18:27:04 +08:00",
+          "result_summary": "result=PONG-217-GLM、session_id 与 G1 相同（647ce462-…）→ resume 命中 verified；canonicalModel=glm-5.3-flash",
+          "evidence": ["evidence/claude-04-resume.json"]
+        }
+      ],
+      "capabilities": {
+        "drivability": "verified",
+        "machine_events": "verified",
+        "final_structured_output": "verified",
+        "final_structured_output_note": "json/stream-json 均以 result 信封收尾；--json-schema（结构化校验）在 help 中可见，本轮未实测 → 该旗标本身为 documented",
+        "session": "verified",
+        "vision": "unknown"
+      }
+    },
+    "minimax": {
+      "status": "blocked",
+      "blocker_summary": "口径修正（R2，父复核返修）：R1『本机无任何 MiniMax 凭据』写得过宽。窄口径为——① 官方 mmx/mcode CLI 自身无登录态（R1 实测：mmx auth status exit 3 / mcode exec exit 3，维持不变）；② 本机 OpenClaw 2026.12.1 存在已配置的 minimax-portal provider（models list 3 模型 Auth=yes；凭据存于主 agent auth store，本轮未读取/未复制任何凭据值）；③ 经 OpenClaw headless exec 的真实模型调用 R2 实测失败（failed，如实标记）：任务指定的 MiniMax-M4 为 model_not_found（ambient exec 模型配置不含 M4，仅 M3/M3.1-Flash 带 configured 标签），已配置的 MiniMax-M3.1-Flash 为 ProviderAuthError（exec 临时 agentDir 不携带主 agent 存储凭据；官方提示的两条修复路径——环境变量注入密钥或复制主 agentDir 静态 auth profiles——均涉及密钥落盘/复制，超出本轮合同）。②的 provider 配置存在不能冒充 mcode 登录成功，①的缺登录也不否认 provider 配置存在；两者独立记录。status 维持 blocked。",
+      "official_cli_discovery": {
+        "conclusion": "存在官方 CLI，且有两个",
+        "mmx": {
+          "package": "mmx-cli@1.0.31",
+          "bin": "mmx",
+          "repo": "github.com/MiniMax-AI/cli（官方组织）",
+          "maintainers": "含 yuanhe@minimax.io 等官方域名邮箱（npm registry 元数据）",
+          "docs": "platform.minimax.io/docs/m-plan/minimax-cli",
+          "positioning": "MiniMax AI 平台 CLI：text/image/video/speech/vision/search 多模态单发命令",
+          "headless": "documented：运行时命令即单发（--message/--prompt/--text、text chat 支持 JSON 输出与流式）；`agent setup` 为第三方 agent 配置向导（非交互 --api-key/--region/--dry-run/--output json），只写配置不执行任务",
+          "session": "unsupported（官方能力清单与 --help 均无 session/resume）",
+          "vision": "documented（mmx vision describe，本地文件/URL/File ID）"
+        },
+        "mcode": {
+          "package": "@minimax-ai/code@0.8.3",
+          "bin": "mcode（另有 mcode-tools，双 bin 导致 npx 不带 -p 时 exit 1: could not determine executable）",
+          "repo": "无公开仓库（github.com/MiniMax-AI/code 404；npm 元数据 repository=None），仅 npm 分发",
+          "maintainers": "同 mmx-cli（@minimax.io 域名邮箱）",
+          "docs": "platform.minimax.io/docs/m-plan/intro 将 MiniMax Code 列为 Recommended 官方 agent；M Plan 登录即用、无需单独 API key",
+          "headless": "documented + help verified：`mcode exec` — --output-format text|json|stream-json、--output-schema(JSON Schema 终局校验)、--session/--continue、--model provider/model、--permission smart|full|off、--timeout、--max-steps、--file(附件)、--diagnostics-dir；另有 acp(ACP over stdio)",
+          "session": "documented（exec --session <id> / --continue；本轮无凭据未实测续接）",
+          "engines_note": "engines 要求 node >=22.19 <23 || >=24 <27；本机默认 node 23.11.1 被排除（EBADENGINE，进程 exit 1 无显式报错），经 mise exec node@26.14.0（本机已有）后完全可用 —— 适配器必须处理运行时选择"
+        }
+      },
+      "openclaw_provider_discovery": {
+        "conclusion": "OpenClaw 2026.12.1 存在已配置的 minimax-portal provider（R2 新增实测，修正 R1 过宽口径）",
+        "cmd": "openclaw models list --refresh --provider minimax-portal（只读元数据，未读取凭据值）",
+        "models": [
+          "minimax-portal/MiniMax-M3（configured,alias:minimax-m3）",
+          "minimax-portal/MiniMax-M3.1-Flash（configured,alias:minimax-flash）",
+          "minimax-portal/MiniMax-M4（Auth=yes 账号侧可见，但无 configured 标签 → ambient exec 模型配置不含该模型）"
+        ],
+        "auth_note": "provider 凭据存于主 agent auth store（sqlite）；本轮未读取、未打印、未复制任何凭据值，仅以 Auth=yes / configured 标签为存在性证据",
+        "evidence_level": "verified",
+        "evidence": ["evidence/openclaw-01-models-list.txt"]
+      },
+      "model_api_documented": {
+        "source": "platform.minimax.io/docs/api-reference/{api-overview,text-anthropic-api}（官方文档，2026-12-05 抓取）",
+        "flagship": "MiniMax-M4（1M context；另有 MiniMax-M3.1-Flash、MiniMax-M3）",
+        "anthropic_compatible": "ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic，端点 POST /anthropic/v1/messages（另有 /count_tokens），认证头 Authorization: Bearer（头名而已，无密钥值）",
+        "streaming": "supported（官方文档）",
+        "limitations": "temperature 固定 1、top_p 固定 0.95、tool_choice 仅 auto、M4/M3.1-Flash 思考不可关闭、思考 token 计入 max_tokens",
+        "evidence_level": "documented"
+      },
+      "calls": [
+        {
+          "id": "MMX1_version",
+          "cmd_semantics": "npx -y mmx-cli@latest --version",
+          "exit": 0,
+          "wallclock_ms": 10187,
+          "completed_at": "2026-12-05 18:29:51 +08:00",
+          "result_summary": "mmx 1.0.31（含 npx 冷缓存下载）",
+          "evidence": ["evidence/mmx-01-version.stdout.txt"]
+        },
+        {
+          "id": "MMX2_auth_status",
+          "cmd_semantics": "npx -y mmx-cli@latest auth status（只读）",
+          "exit": 3,
+          "wallclock_ms": 963,
+          "completed_at": "2026-12-05 18:29:52 +08:00",
+          "result_summary": "JSON 错误：code 3 \"No credentials found.\"，hint 列出查找路径 ~/.mmx/config.json 与登录指引",
+          "evidence": ["evidence/mmx-02-auth-status-nocredentials.json"]
+        },
+        {
+          "id": "MCODE0_npx_bin",
+          "cmd_semantics": "npx -y @minimax-ai/code@latest --version（不带 -p）",
+          "exit": 1,
+          "wallclock_ms": 1249,
+          "completed_at": "2026-12-05 18:37:04 +08:00",
+          "result_summary": "npm error could not determine executable to run（包内双 bin 所致；须 npx -p @minimax-ai/code mcode）",
+          "evidence": ["evidence/mcode-00-npx-bin-ambiguity.stderr.txt"]
+        },
+        {
+          "id": "MCODE1_node23_version",
+          "cmd_semantics": "npx -y -p @minimax-ai/code@latest mcode --version（node 23.11.1）",
+          "exit": 1,
+          "wallclock_ms": 106834,
+          "completed_at": "2026-12-05 18:31:05 +08:00",
+          "result_summary": "stdout 空、stderr 仅 EBADENGINE 警告（required >=22.19 <23 || >=24 <27 / current v23.11.1）+ prebuild-install deprecated；进程静默失败 —— 适配器需防这类无报错失败",
+          "evidence": ["evidence/mcode-01-node23-ebadengine.stderr.txt"]
+        },
+        {
+          "id": "MCODE1b_node23_help",
+          "cmd_semantics": "同上 --help（node 23.11.1）",
+          "exit": 1,
+          "wallclock_ms": 49150,
+          "completed_at": "2026-12-05 18:31:54 +08:00",
+          "result_summary": "与 MCODE1 同签名失败",
+          "evidence": []
+        },
+        {
+          "id": "MCODE2_node26_version",
+          "cmd_semantics": "mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@latest mcode --version",
+          "exit": 0,
+          "wallclock_ms": 6989,
+          "completed_at": "2026-12-05 18:34:21 +08:00",
+          "result_summary": "0.8.3",
+          "evidence": ["evidence/mcode-02-node26-version.stdout.txt"]
+        },
+        {
+          "id": "MCODE3_node26_help",
+          "cmd_semantics": "同上 --help（node 26.14.0）",
+          "exit": 0,
+          "wallclock_ms": 848,
+          "completed_at": "2026-12-05 18:34:22 +08:00",
+          "result_summary": "完整帮助：TUI 默认，exec/acp/login/provider/session(-S)/continue(-c)/-m provider/model 等",
+          "evidence": ["evidence/mcode-03-node26-help.txt"]
+        },
+        {
+          "id": "MCODE4_exec_help",
+          "cmd_semantics": "mise exec node@26.14.0 -- npx -y -p @minimax-ai/code@latest mcode exec --help",
+          "exit": 0,
+          "wallclock_ms": 1020,
+          "completed_at": "2026-12-05 18:35:17 +08:00",
+          "result_summary": "headless 面完整（见 official_cli_discovery.mcode.headless）",
+          "evidence": ["evidence/mcode-04-node26-exec-help.txt"]
+        },
+        {
+          "id": "MCODE5_exec_noauth",
+          "cmd_semantics": "同上 mcode exec 'Reply with pong'（无凭据真实调用尝试）",
+          "exit": 3,
+          "wallclock_ms": 2614,
+          "completed_at": "2026-12-05 18:35:19 +08:00",
+          "result_summary": "stderr: mcode exec failed: Sign in to MiniMax to use Agent features. Run `mcode login`, then retry. → 真实调用被凭据阻塞的直接证据",
+          "evidence": ["evidence/mcode-05-exec-nocredentials.stderr.txt"]
+        },
+        {
+          "id": "OC1_openclaw_models_list",
+          "cmd_semantics": "openclaw models list --refresh --provider minimax-portal（只读元数据）",
+          "exit": 0,
+          "wallclock_ms": null,
+          "wallclock_note": "轻量本地命令未单独计时（未记录）",
+          "completed_at": "2026-12-05 18:45:49 +08:00",
+          "result_summary": "3 模型 Auth=yes：M3（configured）、M3.1-Flash（configured）、M4（Auth=yes 但无 configured 标签）→ provider 配置存在性直接证据；R1『本机无任何凭据』口径过宽的修正依据",
+          "evidence": ["evidence/openclaw-01-models-list.txt"]
+        },
+        {
+          "id": "OC2_m4_model_not_found",
+          "cmd_semantics": "openclaw agent exec --model minimax-portal/MiniMax-M4 --json --timeout 90 --cwd /tmp/probe-217-r2/openclaw-cwd '<原样回复令牌 PONG-217-MINIMAX-M4 的最小任务>'（父指定命令原样执行；未用 --isolated/--deliver，未改配置，未派 Stratix 任务）",
+          "exit": 1,
+          "wallclock_ms": 11767,
+          "completed_at": "2026-12-05 18:43:55 +08:00",
+          "result_summary": "稳定 JSON 信封 ok=false status=error model=null error.kind=exception：Unknown model: minimax-portal/MiniMax-M4（model_not_found，附 models list --refresh 排查指引）",
+          "evidence": ["evidence/openclaw-02-m4-model-not-found.json", "evidence/openclaw-03-m4-model-not-found.stderr.txt"]
+        },
+        {
+          "id": "OC2b_m4_after_registry_refresh",
+          "cmd_semantics": "同 OC2，于 OC1 models list --refresh 之后复测（前置条件已变化——注册表刷新——非同操作重复）",
+          "exit": 1,
+          "wallclock_ms": 11294,
+          "completed_at": "2026-12-05 18:44:34 +08:00",
+          "result_summary": "与 OC2 同签名失败（model_not_found）→ 排除缓存过期因素；『M4 未配置于 ambient exec 模型配置』为稳定事实，非瞬时状态",
+          "evidence": ["evidence/openclaw-02-m4-model-not-found.json"]
+        },
+        {
+          "id": "OC3_m31flash_provider_auth",
+          "cmd_semantics": "同 OC2 但 --model minimax-portal/MiniMax-M3.1-Flash（同 provider 下实际带 configured 标签的模型；依 R1 kimi 别名适配先例换实际可用模型，换模型取证非同操作重复）",
+          "exit": 1,
+          "wallclock_ms": 11194,
+          "completed_at": "2026-12-05 18:45:08 +08:00",
+          "result_summary": "稳定 JSON 信封 ok=false errorName=ProviderAuthError reason=auth：exec 临时 agentDir（/tmp/openclaw-agent-exec-*，已脱敏）auth store 无 minimax-portal API key；官方提示修复路径①环境变量注入密钥（本机 env 无 MINIMAX_API_KEY，R1 已实测）②复制主 agentDir 静态 auth profiles（涉复制凭据，合同禁止）→ OpenClaw headless exec 路径在 auth 层阻塞，MiniMax 真实模型调用仍 failed",
+          "evidence": ["evidence/openclaw-04-flash-providerauth.json", "evidence/openclaw-05-flash-providerauth.stderr.txt"]
+        }
+      ],
+      "capabilities": {
+        "mmx": {
+          "drivability": "verified",
+          "drivability_note": "二进制真机可执行（--version exit 0）；真实模型调用缺凭据 blocked",
+          "machine_events": "documented",
+          "final_structured_output": "documented",
+          "session": "unsupported",
+          "vision": "documented"
+        },
+        "mcode": {
+          "drivability": "verified",
+          "drivability_note": "node26 下 version/help/exec-help 全部 exit 0；node23 下 failed；真实调用 blocked",
+          "machine_events": "documented",
+          "final_structured_output": "documented",
+          "session": "documented",
+          "vision": "documented"
+        },
+        "minimax_m4_real_call": "blocked（R2 实测 model_not_found：账号侧 models list 可见 M4 且 Auth=yes，但 ambient exec 模型配置不含该模型；非凭据缺失所致）",
+        "openclaw_provider_config": "verified（models list 三模型 Auth=yes、M3/M3.1-Flash 带 configured 标签；凭据值未读取）",
+        "openclaw_headless_exec_real_call": "failed（R2 实测 ProviderAuthError：exec 临时 agentDir 无 provider API key；修复路径均涉密钥落盘/复制，本轮合同禁止 → 维持 blocked 结论，不冒充成功）"
+      },
+      "missing_for_unblock": [
+        "官方 CLI 路径（R1 已实测阻塞）：M Plan 订阅并 `mcode login`（官方推荐，登录后免单独 API key），或 MINIMAX_API_KEY（M Plan key sk-cp-… 或按量 key sk-api-…，经 mmx auth login --api-key 传入）",
+        "OpenClaw headless exec 路径（R2 实测阻塞）：需让 agent exec 拿到 minimax-portal 凭据——官方提示两条路：环境变量注入 API key（本机 env 无 MINIMAX_API_KEY），或将主 agentDir 静态 auth profiles 复制进 exec state（涉复制凭据，超出本轮合同）；若目标为 M4，还需 ambient exec 模型配置加入该模型（当前仅 M3/M3.1-Flash 带 configured 标签）",
+        "以上均未在本机满足；获得后可按 documented 路径（mcode exec --output-format stream-json / api.minimax.io/anthropic / openclaw agent exec）复测升级为 verified；本轮不做任何伪造成功"
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-stream-json-2.9.0.jsonl",
+      "desc": "Kimi Code 2.9.0 -p --output-format stream-json 三事件样例（system.version/assistant/session.resume_hint）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-text-stdout-2.9.0.txt",
+      "desc": "Kimi text 模式 stdout（含 • 前缀装饰）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-text-stderr-2.9.0.txt",
+      "desc": "Kimi text 模式 stderr（版本行 + 思考摘录回显 + resume 提示行）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/kimi-error-invalid-model-2.9.0.txt",
+      "desc": "Kimi 非法模型别名错误样例（exit 1，含日志路径指引）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-stream-json-2.1.337-glm-5.3-flash.jsonl",
+      "desc": "Claude Code 2.1.337 stream-json（--verbose）全 32 事件：init/thinking_tokens/assistant(thinking+text)/result"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/claude-result-json-2.1.337-glm-5.3-flash.json",
+      "desc": "Claude Code headless result 信封（modelUsage.canonicalModel=glm-5.3-flash）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/mmx-nocredentials-1.0.31.json",
+      "desc": "mmx auth status 无凭据 JSON 错误样例（exit 3）"
+    },
+    {
+      "path": "src/app/services/cli-transport/adapters/__fixtures__/task-217-01/mcode-exec-nocredentials-0.8.3.txt",
+      "desc": "mcode exec 无凭据失败样例（exit 3）"
+    }
+  ],
+  "sanitization": "全部归档文件经 /home/hotjp → ~ 脱敏并复检（grep 零残留）；不含任何 key/token/cookie/认证头/完整环境；命令行不含秘密；会话 id 为随机 UUID 非秘密，保留以支撑 resume 语义。R2 新增：OpenClaw 证据中的临时 exec state 目录路径（/tmp/openclaw-agent-exec-*）统一替换为 <exec-ephemeral-state-dir>，脱敏后 JSON 复检 json.tool 合法、grep 零残留",
+  "agent_matrix_conflicts_found": [
+    "Kimi 行『结构化输出：文本输出（结构化弱）』与 2.9.0 实测冲突：现已支持 --output-format stream-json（机器事件 + session.resume_hint）",
+    "Kimi 行版本 2.3.2 → 实测 2.9.0",
+    "Claude Code 行 stream-json 缺 --verbose 必备条件（2.1.337 实测无 --verbose 直接 exit 1）"
+  ]
+}

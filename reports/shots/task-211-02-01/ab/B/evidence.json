@@ -1,0 +1,146 @@
+{
+  "version": "B",
+  "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+  "appUrl": "http://127.0.0.1:17682/",
+  "worldSyncUrl": "ws://127.0.0.1:17882/ws/world-sync",
+  "fakeCli": "the same e2e-tests/demo-flow/fake-claude.mjs copied as claude and codex; initial which discovery is gated until the empty capture completes",
+  "fakeCliDiscoveryGatedUntilAfterEmpty": true,
+  "roster": [
+    "衡镜",
+    "拾薪",
+    "角色03",
+    "角色04",
+    "角色05",
+    "角色06",
+    "角色07",
+    "角色08",
+    "角色09",
+    "角色10",
+    "角色11",
+    "角色12"
+  ],
+  "normalGoal": "把登录页报错补齐",
+  "longGoal": "完成首启建队预览与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证并保留完整目标并保留完整目标不截断内容。",
+  "largeGoal": "大名册下选择最后一位主控并生成真实 TeamPlan",
+  "scenarios": [
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "scenario": "empty",
+      "files": [
+        "empty-1440x900.png",
+        "empty-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": true,
+      "goal": "",
+      "leadCharacterId": "",
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": null
+    },
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "scenario": "preview",
+      "files": [
+        "preview-1440x900.png",
+        "preview-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": true,
+      "goal": "把登录页报错补齐",
+      "leadCharacterId": "character_1796519852120_1",
+      "planId": "team_plan_1796519852403_1",
+      "planLeadName": "衡镜",
+      "baselineNote": null
+    },
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "scenario": "long-goal",
+      "files": [
+        "long-goal-1440x900.png",
+        "long-goal-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": true,
+      "goal": "完成首启建队预览与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证与真实验证并保留完整目标并保留完整目标不截断内容。",
+      "leadCharacterId": "character_1796519852120_1",
+      "planId": "team_plan_1796519853387_2",
+      "planLeadName": "衡镜",
+      "baselineNote": null,
+      "longGoalCodePoints": 278
+    },
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "scenario": "service-failure",
+      "files": [
+        "service-failure-1440x900.png",
+        "service-failure-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": true,
+      "goal": "服务失败仍保留目标",
+      "leadCharacterId": "character_1796519852120_1",
+      "planId": null,
+      "planLeadName": null,
+      "baselineNote": null,
+      "injectedHttpStatus": 503
+    },
+    {
+      "version": "B",
+      "commit": "2e5c517a7460953f0b4466c233eb712f576291de",
+      "scenario": "large-roster",
+      "files": [
+        "large-roster-1440x900.png",
+        "large-roster-640x900.png"
+      ],
+      "coreDispatch": 0,
+      "missions": 0,
+      "characterTasks": 0,
+      "teamPlanPresent": true,
+      "goal": "大名册下选择最后一位主控并生成真实 TeamPlan",
+      "leadCharacterId": "character_1796519855394_12",
+      "planId": "team_plan_1796519855717_3",
+      "planLeadName": "角色12",
+      "baselineNote": null,
+      "roster": {
+        "activeInstanceId": "wsp_sandbox",
+        "currentCharacters": 12,
+        "usableCharacters": 12,
+        "currentUnits": 12,
+        "names": [
+          "衡镜",
+          "拾薪",
+          "角色03",
+          "角色04",
+          "角色05",
+          "角色06",
+          "角色07",
+          "角色08",
+          "角色09",
+          "角色10",
+          "角色11",
+          "角色12"
+        ]
+      },
+      "setupCharacterCreateCommands": 10,
+      "selection": {
+        "optionCount": 12,
+        "disabled": false,
+        "selectedCharacterId": "character_1796519855394_12",
+        "selectedLabel": "角色12 · character_1796519855394_12"
+      }
+    }
+  ]
+}

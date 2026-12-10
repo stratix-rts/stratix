@@ -56,6 +56,12 @@
  *   单位 / 视口数据在本文件累积喸入（位置从恢复站位 + unit.position 事件，视口从 camera.moved
  *   + 容器尺寸换算），组件侧零订阅 —— 仍是只接线，见「小地图」接线段的注释。
  *
+ * @since 2026-12-08（小地图忠实投影当前画布状态与视口）：小地图的快照**一帧一份** ——
+ *   单位（与主画布同一份清单 + 同一套副本过滤口径 + 选中态 + 任务相位）、任务地块与建筑
+ *   （world 对账板 MapBoard 的同一份输入）、视口（相机位姿 × 当前视口尺寸，尺寸变了按同一位姿
+ *   重算）。仍然只接线：判定口径全在 core / world（相位 = taskPhaseView，布局 = MapBoard，
+ *   换算 = core/camera 的逆映射），本文件只负责取数、喂快照、盯住视口尺寸变化。
+ *
  * @since v3.36（task_060）音效反馈：createSfxService 接进总线（task.completed / failed /
  *   level.up / awaiting_approval / agent.offline → WebAudio 合成短音，映射表在 sfx-service）。
  *   仍然只接线：开关与音量走 localStorage（设置屏直写），服务每次播放现读。
@@ -86,6 +92,12 @@
  *   里程碑组件与回放控制器各发一条 HudCommand `hud.layer.hold`（组合根只接线），
  *   导演开关那条由 core 的 setDirectorEnabled 自动同步占用（两条入口同一落点）。
  *
+ * @since v3.51（task_210_06 R3）远程场景态补发：project.changed 后新场景桥晚一拍订阅，
+ *   进副本的那份快照（按远程合同先于本事件到达）会被永久错过 —— 战场任务建筑间歇为 0
+ *   的根因。stopSceneSwitch 的远程分支改为延迟重放（scheduleRemoteSceneStateReplay，
+ *   重放前后核 activeInstanceId 防串副本）；本机同步补发行为不变；R2 的挂 window 临时
+ *   调试探针按交付禁令删除。
+ *
  * 加载路径：dev 走 vite dev server 的站点根 /（task_122 起入口 HTML 在站点根）；
  *   正式构建走 dist/frontend/index.html（由 vite.config.ts 的 input 产出）。
  *   本页是**唯一**入口：旧 Vue 入口链随 task_017 退役，STRATIX_LEGACY 开关已下线，
@@ -98,11 +110,14 @@ import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '.
 import { createCharacterManager } from '../../core/character';
 import { createMissionManager } from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
+import { scopeOf } from '../../core/project/entity-scope';
 import { createCoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
-import { DEFAULT_INSTANCE_ID, type CharacterAppearance, type DetectedAgent, type HudCommand, type Point, type WorldEvent, type WorldState } from '../../core/types';
+import { DEFAULT_TASK_DRIVER } from '../../core/task/driver';
+import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
+import { DEFAULT_INSTANCE_ID, type Bounds, type CameraState, type CharacterAppearance, type CharacterTask, type DetectedAgent, type HudCommand, type MissionView, type Point, type ProjectInstanceId, type UnitView, type ViewportSize, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 战场空态覆盖层（@since v3.8，task_136）：0 单位时的「待部署」层（雷达 + 人话 + 两个动作）。
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
@@ -112,6 +127,8 @@ import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacte
 // ⌘K 命令面板（@since v3.9，task_150）：全应用键盘可达 —— 命令定义在共享注册表
 //   （hud/lib/command-registry.ts），底栏 composer 与本面板共用一份事实源。
 import { mountCommandPalette } from '../../hud/components/command-palette/command-palette';
+// M0：真实终态任务剧本回放 + 战报卡 PNG（只读结果信封与 task_run）。
+import { mountDemoPlayback } from '../../hud/components/demo-mode/demo-playback';
 // 网关连通性横幅（@since v3.6，task_114）：断连时顶栏下方挂一条全局横幅（首屏第一眼可见）。
 import { mountGatewayBanner } from '../../hud/components/gateway-banner/gateway-banner';
 // 事件跑马灯 + 里程碑大字（@since v3.3，task_080）：左下角最近 5 条事件流 + 每 10 个完成任务
@@ -128,7 +145,13 @@ import {
 } from '../../hud/components/marquee/marquee-catalog';
 import { mountMilestone } from '../../hud/components/marquee/milestone';
 // 小地图宿主（@since v3.33，task_057）：右下角战场缩略图（单位点 / 视口框 / 点击跳转）。
+// 投影纯函数（@since 2026-12-08「忠实投影」）：世界状态 → 小地图快照（单位 / 建筑 / 地块 / 视口）。
 import { mountMinimap } from '../../hud/components/minimap/minimap';
+import {
+  projectMinimapUnits,
+  viewportRect,
+  type MinimapTaskPhase,
+} from '../../hud/components/minimap/minimap-projection';
 // 模式状态条（@since v3.6，task_117）：演示模式 / 导演镜头的全局指示（开着的是什么 + 怎么关）。
 import { mountModeStrip, type ModeStripDirectorPort } from '../../hud/components/mode-strip/mode-strip';
 // 新建任务对话框（@since v3.6，task_112）：底栏「新建任务」的落地面板（单任务 / 流水线 / 派发 / 取消）。
@@ -139,7 +162,13 @@ import {
 } from '../../hud/components/new-task-dialog/new-task-dialog';
 // 轻引导三步（@since v3.8，task_139）：首开时指一下「从哪开始」（命令行 → 建角色 → 看态势）。
 // 与首启向导分工：向导管建档流程，本组件管三句话指路（两层叠着会互相挡 —— 下面等向导走完）。
-import { mountOnboardingTour } from '../../hud/components/onboarding-tour/onboarding-tour';
+// @since task_212_02：组件增后端窄口（backend / start({ force }) / setDone）与旧 localStorage 键导出。
+import {
+  mountOnboardingTour,
+  ONBOARDING_TOUR_DONE_KEY,
+  type OnboardingTourBackend,
+  type StratOnboardingTourElement,
+} from '../../hud/components/onboarding-tour/onboarding-tour';
 import { ONBOARDING_TOUR_STEPS } from '../../hud/components/onboarding-tour/onboarding-tour-catalog';
 // 当日回放（@since v3.3，task_082）：底栏时间轴 scrubber + 左上角时间戳角标 + 战场重演。
 //   数据流：读取口（app/services/day-replay.ts 读 service 的只读 REST）→ 回放控制器
@@ -171,12 +200,23 @@ import { createOcclusionController } from '../../hud/layers/occlusion';
 // 宿主动作登记口（@since v3.9，task_150）：⌘K 面板要能叫到组合根这一层的能力
 //   （建档向导 / 回放控制器 / 快捷键帮助浮层）—— 它们不落总线契约，走这张动作表登记。
 import { registerAppAction } from '../../hud/lib/app-actions';
+// 镜头推进事件（原 Atlas 卡片双击的那一条）：现在由项目抽屉在「进入」时发出（task_226 / S7）。
+import { ATLAS_FOCUS_EVENT, type AtlasFocusDetail } from '../../hud/lib/atlas-focus-event';
+import { bindAtlasAgentMoveCommands } from '../../hud/lib/atlas-move-command';
+// 副驾工具栏端口契约（@since task_222）：底栏成为副驾入口；实现由本组合根用 atlasPort / gatewayLink / copilotAgents 拼。
+import type { CopilotToolbarPort } from '../../hud/panels/copilot-toolbar-model';
+// 项目抽屉（task_226 / S6-2b）：Atlas 页下线后添加项目 / 归档 / 待分配 Agent 的管理入口（组件在 S6-1 交付）。
+import { mountProjectDrawer, PROJECT_DRAWER_OPEN_EVENT, type ProjectDrawerOpenDetail } from '../../hud/panels/project-drawer';
 // 大厅面板（@since v3.3，task_188 / M1-14）：副本卡片网格 —— 大厅态的 HUD 面。
 import { levelUpToastText } from '../../hud/screens/appearance-unlock-catalog';
+// 轻引导的启动判定按端口类型取读口 / 写口（@since task_212_02）：端口上两个方法是**可选**的，
+//   非 service 拓扑缺席 ⇒ 直接按「后端读不到」走（生产客户端必实现，见 backend-preferences-client.ts）。
+import type { BackendPreferencesPort } from '../../hud/screens/backend-preferences-port';
 // 角色中心的「＋ 新建角色」事件名（@since v3.3，task_226）：HUD 派事件、组合根接线（与战场空态同口径）。
 import { CHARACTER_CREATE_EVENT } from '../../hud/screens/character-screen';
-import { mountLobbyPanel } from '../../hud/screens/lobby-panel';
-import { createMainScreen } from '../../hud/screens/main-screen';
+import { createMainScreen, type ProjectDrawerTogglePort } from '../../hud/screens/main-screen';
+// world-sync 视图存活性契约（@since task_237）：契约与文案在 HUD 一处，app 只实现。
+import type { WorldSyncStatus, WorldSyncStatusPort } from '../../hud/screens/main-screen-view';
 // 恢复 toast 的 kind 显示名（词表单一真相源在 onboarding-catalog，与 agent-panel 同源）。
 import { agentKindLabel } from '../../hud/screens/onboarding-catalog';
 // 向导扫描步「重新扫描」意图事件（@since v3.3，task_227 · CC-02）。
@@ -214,10 +254,21 @@ import { CODE_FX_SOURCES_KEY } from '../../world/appearance/code-fx-sources';
 import { FX_ASSET_BASE_URL_KEY, fxBaseUrl } from '../../world/appearance/fx-asset-path';
 import { FX_PALETTE_KEY } from '../../world/appearance/fx-palette';
 import { PartRegistry } from '../../world/appearance/part-registry';
+// 任务相位板口径（@since 2026-12-08「忠实投影」）：小地图的单位相位环要跟主画布头顶的
+//   相位徽标同源 —— 判定规则只在 world 这一处，组合根注入给小地图（hud 不 import world）。
+import { taskPhaseView } from '../../world/appearance/task-animation';
+// 世界状态读口键（@since v3.3，task_210_06 / R8）：组合根把**唯一**的 worldStore 读口
+//   交给战场（world 不 import store —— 铁律：只有组合根认识 store）。
+import { projectOverviewItems, WORLD_STATE_READ_KEY } from '../../world/bridge/bus-adapter';
+import { DEFAULT_WORLD_BOUNDS, type CameraPose, type Viewport } from '../../world/camera/camera-math';
+import { overviewPose } from '../../world/camera/camera-nav';
 // 输入焦点探针键（@since v3.3，task_217 / IX-04）：画布键盘让路的事实来源（world 零 DOM，判在 app 层）。
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
 import { REDUCED_MOTION_KEY } from '../../world/motion';
+// 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
+//   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
+import { BUILDING_SIZE, MapBoard } from '../../world/objects/task-building';
 // 站位种子键（@since v3.3，task_185 / M1-11）：**按副本分区** —— 旧全局键只用于一次性迁移，迁完即删。
 import {
   LEGACY_UNIT_POSITION_SEED_KEY,
@@ -231,15 +282,20 @@ import { LobbyScene } from '../../world/scenes/LobbyScene';
 import { FxAssetScene } from '../../world/scenes/fx-asset-scene';
 // 场景切换策略（@since v3.3，task_186 / M1-12）：大厅 ⇄ 战场互斥、FxAssetScene 常驻 —— 唯一切换入口。
 import { switchToBattlefield, switchToLobby } from '../../world/scenes/scene-switch';
+import { createDemoTaskPort } from '../demo/demo-task-port';
 // 入口 HTML 相对站点根的目录层数（音频基址等相对 URL 的事实源，见 app/entry-paths.ts）。
 import { ENTRY_PATH_DEPTH } from '../entry-paths';
 // 代码路由特效源（@since v3.3，task_194 / AP-04）：pixelfx 效果 → world 契约的装配。
 //   动态 import：加载失败不炸启动，只是没有代码源 ⇒ 战场静默回落 sheet 路由。
 import { loadProductionCodeFxSources } from '../fx/code-fx-sources';
 import { createAgentChatService, resolvePeerTurnTimeoutMs, type AgentChatService } from '../services/agent-chat-service';
+// Agent 能力清单读取口（@since task_217_03_02）：读 service 的只读投影（GET /api/agents/manifests）。
+import { createAgentManifestClient } from '../services/agent-manifest-client';
 import { createBrowserAppearanceEnvironment } from '../services/appearance-environment';
 import { createPhaserPreviewGame } from '../services/appearance-preview-game';
 import { createAppearancePreviewService } from '../services/appearance-preview-service';
+import { createAtlasGatewayPort } from '../services/atlas-gateway-port';
+import { createBackendPreferencesClient } from '../services/backend-preferences-client';
 import { createCharacterBakeService } from '../services/character-bake-service';
 import {
   characterBakeIpcApi,
@@ -248,6 +304,7 @@ import {
 import { createChatService } from '../services/chat-service';
 import { cliChatIpcApi, createIpcChatTransportFactory } from '../services/chat-transport-bridge';
 // 当日回放读取口（@since v3.3，task_082）：读 service 的只读 REST（当天 task_run 事件流）。
+import { createCopilotAgentClient } from '../services/copilot-agent-client';
 import { createDayReplayPort } from '../services/day-replay';
 // 网关连通性监测（@since v3.6，task_114）：探 /health 判定 service 生死 —— 全局断连横幅的唯一判定方。
 import { createGatewayLinkMonitor } from '../services/gateway-link';
@@ -321,13 +378,19 @@ import { createSessionTitleServiceFromEnv } from '../services/session-title';
 import {
   createStratixContextProvider,
   createTopicCachePersister,
-  isGlobalContextEnabled,
 } from '../services/stratix-context';
 import { formatTaskArtifactsBlock, parseTaskArtifactsJson } from '../services/task-artifacts';
+import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
 import { createTaskService } from '../services/task-service';
+import { createTeamPlanClient } from '../services/team-plan-client';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
+import { createWorldFocusNavigation } from '../services/world-focus-navigation';
+import { createProjectFocusMemory } from '../services/world-navigation-preferences';
 
+// 相机视图态端口（@since task_224 / S2b）：顶栏品牌位双态与读屏播报的真相源 ——
+//   契约在 HUD（CameraViewPort），实现在本层；只认 world 通道上的 camera.viewmode。
+import { createCameraViewPort } from './camera-view-port';
 // 自定义 agent 注册端口（@since v3.32，task_056）：向导扫描步的「+ 添加自定义 agent」表单 /
 // 设置屏的注册管理经它进主进程（IPC 面 = preload 的 customAgents）。非 Electron → null，降级。
 import { customAgentsIpcPort } from './custom-agents-bridge';
@@ -342,12 +405,67 @@ import {
 } from './dev-flags';
 // 输入焦点探针（@since v3.3，task_217 / IX-04）：DOM 侧的事实（world 零 DOM，判在 app 层）。
 import { hasInputFocus } from './input-focus';
+// 「需要你」收件箱读口（S3b-2，task_1796782912289_3）：主屏右栏披露条入口 + 槽位的数据源。
+//   契约在 HUD（NeedsYouReadPort），实现在本层；只读 GET，与看板读同一台 service。
+import { createNeedsYouPort } from './needs-you-port';
 import { createOnboardingHost } from './onboarding-host';
+// 轻引导启动判定与编排（@since task_212_02）：后端说没说到 / 老用户 / 旧标记迁移 → start 还是 setDone。
+import { launchOnboardingTour, type TourLaunchOutcome } from './onboarding-tour-launch';
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`main-entry: #${id} not found`);
   return el as T;
+}
+
+export function projectEnterCommandForWorldEvent(
+  event: WorldEvent,
+): Extract<HudCommand, { type: 'project.enter' }> | null {
+  return event.type === 'project.click'
+    ? { type: 'project.enter', instanceId: event.instanceId }
+    : null;
+}
+
+export const RTS_OVERVIEW_ATTRIBUTE = 'data-rts-overview';
+const RTS_OVERVIEW_EPSILON = 1e-6;
+
+/** 与场景回全景共用 overviewPose；浮点尾差不视为离开全景。 */
+export function isRtsOverviewPose(
+  pose: CameraPose,
+  viewport: Viewport,
+  bounds = DEFAULT_WORLD_BOUNDS,
+): boolean {
+  if (!(viewport.width > 0) || !(viewport.height > 0)) return false;
+  if (!Number.isFinite(viewport.width) || !Number.isFinite(viewport.height)) return false;
+  const expected = overviewPose(viewport, bounds);
+  return Math.abs(pose.center.x - expected.center.x) <= RTS_OVERVIEW_EPSILON
+    && Math.abs(pose.center.y - expected.center.y) <= RTS_OVERVIEW_EPSILON
+    && Math.abs(pose.zoom - expected.zoom) <= RTS_OVERVIEW_EPSILON;
+}
+
+export interface RtsOverviewChromePorts {
+  readonly root: HTMLElement;
+  readonly viewport: () => Viewport;
+  readonly onWorldEvent: (handler: (event: WorldEvent) => void) => () => void;
+}
+
+/** 只把真实相机全景映射成展示属性；返回闭包同时退订并清理属性。 */
+export function mountRtsOverviewChrome(ports: RtsOverviewChromePorts): () => void {
+  let current: boolean | null = null;
+  const write = (next: boolean): void => {
+    if (current === next) return;
+    current = next;
+    ports.root.setAttribute(RTS_OVERVIEW_ATTRIBUTE, String(next));
+  };
+  write(false);
+  const unsubscribe = ports.onWorldEvent((event) => {
+    if (event.type !== 'camera.moved') return;
+    write(isRtsOverviewPose(event, ports.viewport()));
+  });
+  return () => {
+    unsubscribe();
+    ports.root.removeAttribute(RTS_OVERVIEW_ATTRIBUTE);
+  };
 }
 
 /**
@@ -412,6 +530,83 @@ function reportBootFailure(error: unknown): void {
   }
 }
 
+/** Electron 才提供本机目录选择器；纯浏览器返回 undefined，Atlas 会禁用添加入口。 */
+function atlasDirectoryPicker(): (() => Promise<string | null>) | undefined {
+  const dialog = (window as unknown as {
+    electronAPI?: { dialog?: { openDirectory?: () => Promise<{ success: boolean; canceled?: boolean; path?: string }> } };
+  }).electronAPI?.dialog;
+  if (!dialog?.openDirectory) return undefined;
+  return async () => {
+    const result = await dialog.openDirectory!();
+    if (result.canceled) return null;
+    if (!result.success || !result.path) throw new Error('目录选择未完成');
+    return result.path;
+  };
+}
+
+// ============================================================================
+// 远程模式的场景态补发（@since v3.51，task_210_06 R3）
+// ============================================================================
+// 根因（R2 真机探针的裁决）：远程合同的时序是「state 快照先于 world project.changed」
+//   （core/types.ts 的 project.changed 注释 + world/bridge/bus-adapter.ts 的 currentScope 注释）。
+//   进副本的那份快照到达时，旧场景的桥还没退订（或场景已 shutdown 无人接收）；
+//   project.changed 才触发 scene.start —— init() 清空 mapBuildings、create() 里新桥
+//   只订阅**未来**的 onState ⇒ 那份快照对战场永远缺席，建筑出不出来取决于之后
+//   是否恰好还有别的快照（真机上 mapBuildings 间歇 7 / 0 的现象）。
+// 本机模式的场景切换同步补发（stopSceneSwitch 的 `if (!remote)` 那行）不动；
+//   远程模式此前「完全不回发」（担心快照未到时把空世界说成现状）—— 但这个担心
+//   现在可以精确回答：worldStore.activeInstanceId 已等于事件的 instanceId 才补发。
+// 重放不新建数据、不等新任务事件：唯一内容 = 触发那一刻 worldStore 里的当前快照
+//   （唯一投影缓存，读的是既有状态）。
+
+/** 远程场景态补发的延迟（ms）：scene.start 后新桥晚一拍订阅 —— 与统一焦点协调器的 50ms 场景等待一致。 */
+const REMOTE_SCENE_STATE_REPLAY_DELAY_MS = 50;
+
+/** 远程场景态补发的注入面（全注入 —— helper 零模块依赖，node 单测可直接装载生产实现）。 */
+export interface RemoteSceneStateReplayPorts {
+  /** 唯一状态读口：生产传 `() => worldStore.getState()`（远程模式 worldStore = service 快照的投影缓存）。 */
+  readonly getState: () => WorldState;
+  /** 补发口：生产传 core/bus 的 emitState（state 通道 —— 新桥订阅后即能收到）。 */
+  readonly emitState: (state: WorldState) => void;
+  /** 延迟机制：生产用 window.setTimeout 延到新场景 create 就位；注入便于单测（假时钟推进）。 */
+  readonly schedule: (callback: () => void) => () => void;
+}
+
+/**
+ * 场景创建后补发当前态（远程模式专用），返回取消函数。
+ *
+ * 守卫锚点 = 本次 project.changed 的 instanceId：重放**前**（调度时）与**后**（回调触发时）
+ * 都核对 `activeInstanceId === instanceId` —— 迟到（延迟期间切走）、跨副本、回大厅
+ * （active=null）一律不补。旧副本的状态重放进新副本的场景 = 串副本（第二份真相），
+ * 宁可这一帧空着等下一份真实快照。
+ *
+ * @param instanceId 本次要进入的副本 id。
+ * @param ports 注入面（状态读口 / 补发口 / 延迟机制）。
+ * @returns 取消挂起回调（切走时调用：置位标志 + 真正撤销 scheduler 定时器，
+ *          双保险 —— 触发时守卫本身已能拦截迟到回调）。
+ */
+export function scheduleRemoteSceneStateReplay(
+  instanceId: ProjectInstanceId,
+  ports: RemoteSceneStateReplayPorts,
+): () => void {
+  // 调度前守卫：project.changed 到达时快照还没把 store 站上该副本（断连恢复半途等合同破例）
+  // ⇒ 不排程 —— 等下一份真实快照，而不是把旧世界说成这个副本的现状。
+  if (ports.getState().activeInstanceId !== instanceId) return () => undefined;
+  let cancelled = false;
+  // R4：保存 scheduler 返回的取消函数 —— cancel 时真正 clearTimeout，而非只置位标志
+  // （置位只拦「回调已触发后的 emit」，定时器本体仍挂在事件环里直到到期）。
+  const cancelScheduled = ports.schedule(() => {
+    if (cancelled) return;
+    // 触发时守卫：延迟期间切到别的副本 / 大厅 ⇒ 迟到回调丢弃，不污染新场景。
+    if (ports.getState().activeInstanceId !== instanceId) return;
+    ports.emitState(ports.getState());
+  });
+  return () => {
+    cancelled = true;
+    cancelScheduled();
+  };
+}
+
 async function boot(): Promise<void> {
   const hudRoot = must<HTMLElement>('hud-root');
   const hudSide = must<HTMLElement>('hud-side');
@@ -457,15 +652,48 @@ async function boot(): Promise<void> {
   // why 提前到这里：流水线的站任务标记（stampTask）也要用它（见下方「流水线编排器」段）——
   //   两处各造一个客户端容易算歪（歪了 = 两个基址 = 两份真相）。
   const serviceTaskClient = createServiceTaskClient({ baseUrl: serviceBaseUrl });
+  const taskBoard = createTaskBoardClient({ baseUrl: serviceBaseUrl });
+  // 「需要你」收件箱读口（S3b-2）：与看板读**同一台** service 的只读读口（GET /api/needs-you）——
+  //   与副驾 stratix_copilot_status 的 needs_you 段同一份收件箱，不另算。
+  const needsYou = createNeedsYouPort({ baseUrl: serviceBaseUrl });
+  const copilotAgents = createCopilotAgentClient({ baseUrl: serviceBaseUrl });
+  // Agent 能力清单读取口（@since task_217_03_02）：角色屏「能力」tab 的数据源。
+  //   真相在**同一台 service** 的只读投影（GET /api/agents/manifests）——
+  //   探测缺席时 service 返 503，客户端原样抛错，屏显示真实原因 + 重试入口。
+  const agentManifests = createAgentManifestClient({ baseUrl: serviceBaseUrl });
+  const backendPreferences = createBackendPreferencesClient({ baseUrl: serviceBaseUrl });
+  // 首帧前完成后端读取与一次性迁移；失败只短时降级，服务恢复后刷新会重试。
+  await backendPreferences.getContext().catch((error: unknown) => {
+    console.warn(`[preferences] 后端上下文偏好暂不可读：${error instanceof Error ? error.message : String(error)}`);
+  });
+  const stopBackendPreferences = backendPreferences.startContextSync();
 
   // 快照即状态源：全量覆盖本地投影 + 广播给 hud / world。
   // why 也写进 worldStore：远程模式下 worldStore 退化为**投影缓存**（本文件各处现读它），
   //   写侧只有这一处 —— 本地不再有任何写入（见下方各 guard）。
   // why 覆盖而不是合并：协议 §1.2「重连 = 全量 snapshot 覆盖，不做增量合并」。
+  // ★ task_237：这里的订阅**可能晚于首帧快照**（上面那个 await 让出了事件循环，
+  //   service 在 hello 之后立刻回快照）⇒ remote-store 的 subscribe 会把已到达的那份
+  //   快照**补送**给晚到的订阅者（remote-store.ts 的 subscribe 注释）——
+  //   否则 worldStore 永远空，角色列表空、RTS 画布 0 单位、小地图无点，且毫无报错。
   const stopRemoteFeed = remote?.subscribe((state) => {
     worldStore.setState(() => state);
     emitState(state);
   });
+
+  // world-sync 视图存活性端口（@since task_237）—— HUD 状态条的真相源。
+  // why 需要：客户端必须能说清「还没收到第一份快照」与「战场真的是空的」——
+  //   混为一谈就是 task_237 的假空世界（画布空 + 角色没 + 小地图空，却显示「战场待命中」）。
+  // why 在组合根接：remote-store 是 app 层的，HUD 不许 import app（分层铁律）——
+  //   端口契约在 HUD 一处（hud/screens/main-screen-view.ts），这里只做**转发**（不另判一份）。
+  const worldSyncStatus: WorldSyncStatusPort | null = remote
+    ? {
+        get status(): WorldSyncStatus {
+          return remote.getStatus();
+        },
+        subscribe: (handler) => remote.subscribeStatus(handler),
+      }
+    : null;
 
   // ===== 远程模式：画布交互的世界事件改走转发（@since v3.3，task_156）=====
   //   远程模式**不启动本地 core runtime**（真相在 service，铁律 1）—— 画布交互（点选 / 框选 /
@@ -520,6 +748,24 @@ async function boot(): Promise<void> {
     // 本地模式：照旧走 core/bus.emitCommand（既有路径零改动）。
     emitCommand: remote ? (command) => { remote.emitCommand(command); } : emitCommand,
     themeController,
+  });
+  // main-screen 会把同一 adapter 原样交给设置屏；附加端口避免改动既有主屏装配接口。
+  (adapter as typeof adapter & {
+    copilotAgents?: typeof copilotAgents;
+    backendPreferences?: typeof backendPreferences;
+  }).copilotAgents = copilotAgents;
+  (adapter as typeof adapter & { backendPreferences?: typeof backendPreferences }).backendPreferences = backendPreferences;
+  const stopProjectOverviewClick = onWorldEvent((event) => {
+    const command = projectEnterCommandForWorldEvent(event);
+    if (command) adapter.dispatch(command);
+  });
+
+  // 相机视图态端口（@since task_224 / S2b）：顶栏品牌位双态与读屏播报的真相源。
+  //   只认 world 通道上的 camera.viewmode；facts 在事件到达那一刻从 WorldState 现算。
+  const cameraView = createCameraViewPort({
+    onWorldEvent,
+    getState: () => worldStore.getState(),
+    overviewItems: (state) => projectOverviewItems(state),
   });
 
   // ===== dev-only 调试句柄（@since v3.8，task_136）=====
@@ -607,27 +853,133 @@ async function boot(): Promise<void> {
   const { unmount: unmountGatewayBanner } = mountGatewayBanner(hudSide, { link: gatewayLink });
   const stopGatewayLink = gatewayLink.start();
 
-  // ===== 大厅面板（@since v3.3，task_188 / M1-14）=====
-  // 大厅态 = 「当前没有活跃副本」（core 广播的 `activeInstanceId === null`）⇒ 盖一层副本卡片网格。
-  // why 由组合根挂、而不是 main-screen 的一个屏位：设计 D4「大厅态 = 独立的世界场景，不是一个 HUD 屏位」
-  //   ⇒ HUD 侧不新增 ScreenId（不动总线契约）；大厅面板是**世界状态驱动**的覆盖层，
-  //   与 world 的场景切换（LobbyScene ⇄ BattlefieldScene，M1-12）读同一份事实。
-  // why 挂 #hud-side（与网关横幅 / 回放角标同一口径）：#hud-root 每次重绘都被 innerHTML 重写，挂里面会被抹掉。
-  // why 判据只认**显式 null**：undefined = 未知（开机首帧 / 老快照 / 单测夹具都属此类）——
-  //   把它们一律当大厅会让开机就盖住战场（world 开机不进大厅，见 M1-12 的 LobbyScene 文件头）⇒ HUD 与 world 打架。
-  const lobbyHost = document.createElement('div');
-  hudSide.appendChild(lobbyHost);
-  let unmountLobbyPanel: (() => void) | null = null;
-  const syncLobbyLayer = (state: WorldState): void => {
-    const inLobby = state.activeInstanceId === null;
-    if (inLobby && !unmountLobbyPanel) {
-      unmountLobbyPanel = mountLobbyPanel(adapter, lobbyHost).unmount;
-    } else if (!inLobby && unmountLobbyPanel) {
-      unmountLobbyPanel();
-      unmountLobbyPanel = null;
-    }
+  // ===== 项目 / 驱动端口（原 Atlas 全局地图，task_171 / V0；页面已于 task_226 下线）=====
+  // atlasPort 是组合根里唯一的项目 / 驱动端口：项目抽屉（添加项目 / 归档 / 待分配）、底栏副驾工具栏
+  // （submit / drivers / reclaim）、/move Agent 移动都复用它。Atlas 页面本身已删除
+  // （docs/DEPRECATION-atlas.md）：多项目总览由 RTS 画布的总览态承接，没有活动项目时抽屉自动展开。
+  const atlasPicker = atlasDirectoryPicker();
+  const atlasPort = createAtlasGatewayPort({
+    baseUrl: serviceBaseUrl,
+    ...(atlasPicker ? { selectDirectory: atlasPicker } : {}),
+  });
+  // 副驾工具栏端口（@since task_222）：主画布底栏成为副驾入口（收件人徽标 + driver 徽标 + 回执浮层）。
+  //   submit / drivers / reclaim 转调项目 / 驱动端口（AtlasGatewayPort）上的**可选**方法 —— 缺哪个就让对应方法 reject / 返回空，
+  //   不在构造期抛（端口形状不全 ≠ 应用起不来；底栏按读数如实降级，不假装能派）。
+  //   agentKind 转调设置里的副驾选择；gatewayState 与顶栏横幅读同一份三级态。
+  const copilotToolbar: CopilotToolbarPort = {
+    submit: (prompt, confirmationId) => {
+      const submitCopilot = atlasPort.submitCopilot;
+      if (!submitCopilot) return Promise.reject(new Error('副驾服务未连接：这台 service 没有副驾提交口'));
+      return submitCopilot(prompt, confirmationId);
+    },
+    drivers: () => (atlasPort.readDrivers ? atlasPort.readDrivers() : Promise.resolve([])),
+    reclaim: (instanceId) => {
+      const claimDriver = atlasPort.claimDriver;
+      if (!claimDriver) return Promise.reject(new Error('驱动者服务未连接：这台 service 没有收回口'));
+      return claimDriver(instanceId, DEFAULT_TASK_DRIVER).then((result) => {
+        if (!result.ok) throw new Error(result.error ?? '收回副驾控制权失败');
+      });
+    },
+    agentKind: async () => (await copilotAgents.get()).agentKind,
+    gatewayState: () => gatewayLink.state,
   };
-  const stopLobbyLayer = adapter.subscribe(syncLobbyLayer);
+  const unbindAtlasAgentMove = bindAtlasAgentMoveCommands(
+    atlasPort,
+    (message) => window.confirm(message),
+  );
+  // ===== 项目抽屉（task_226 / S6-2b）=====
+  // Atlas 页下线后，添加项目 / 归档 / 待分配 Agent 只有这一个入口：抽屉挂在 #hud-side（主屏每次重绘都重写
+  // #hud-root，挂里面会被抹掉），端口复用 atlasPort（结构兼容 ProjectDrawerPort），开关经主屏的
+  // ProjectDrawerTogglePort 与顶栏「项目」按钮对接。
+  const projectDrawer = mountProjectDrawer({ ...adapter, port: atlasPort }, hudSide);
+  // Esc 关闭后把焦点还给顶栏「项目」按钮：主屏每次重绘都会换掉按钮元素 ⇒ 给取元素的函数，Esc 那一刻才取；
+  // 可聚焦的是 strat-button 内层的 <button>（宿主本身没有 tabindex），取不到内层才退回宿主。
+  projectDrawer.element.returnFocusTo = () => {
+    const toggle = document.querySelector<HTMLElement>('[data-role="project-drawer-toggle"]');
+    return toggle?.shadowRoot?.querySelector<HTMLElement>('button') ?? toggle;
+  };
+  // 顶栏「项目」按钮不在「点外部关闭」之列：它的 click 自己切换开合。
+  projectDrawer.element.dismissExemptSelector = '[data-role="project-drawer-toggle"]';
+  // 抽屉上沿 = 顶栏实测高 + 8px：窄屏顶栏会换行，规格里的 40px 只是下限；模式状态条的高度由 --srf-mode-strip-h 让位。
+  const syncProjectDrawerTop = (): void => {
+    const topbarHeight = document.querySelector('.hud-topbar')?.getBoundingClientRect().height;
+    const top = (topbarHeight && topbarHeight > 0 ? topbarHeight : TOPBAR_METRICS.heightPx) + 8;
+    projectDrawer.element.style.setProperty('--project-drawer-top', `${Math.round(top)}px`);
+  };
+  syncProjectDrawerTop();
+  // 主屏重绘会换掉顶栏元素 ⇒ 盯住它的宿主 #hud-root 的子树变更（重绘后重量），另挂窗口 resize 兜底。
+  const projectDrawerTopObserver = typeof MutationObserver === 'undefined'
+    ? null
+    : new MutationObserver(() => syncProjectDrawerTop());
+  projectDrawerTopObserver?.observe(hudRoot, { childList: true, subtree: true });
+  window.addEventListener('resize', syncProjectDrawerTop);
+  // 空态自动展开：没有活动项目（注册表里没有可进入的项目）时抽屉自动展开 —— 这是「添加项目」唯一的入口；
+  //   进了项目就收起。用户自己点开的抽屉不在这里收（只收自动展开过的那一次）。
+  let projectDrawerAutoOpened = false;
+  const stopProjectDrawerSync = adapter.subscribe((state) => {
+    if (state.activeInstanceId === null) {
+      if (!projectDrawer.element.open) {
+        projectDrawerAutoOpened = true;
+        projectDrawer.element.setOpen(true);
+      }
+      return;
+    }
+    if (projectDrawerAutoOpened && projectDrawer.element.open) {
+      projectDrawerAutoOpened = false;
+      projectDrawer.element.setOpen(false);
+    }
+  });
+  const projectDrawerToggle: ProjectDrawerTogglePort = {
+    onToggle: () => projectDrawer.element.toggle(),
+    subscribe: (handler) => {
+      const listener = (event: Event): void => {
+        handler((event as CustomEvent<ProjectDrawerOpenDetail>).detail?.open === true);
+      };
+      projectDrawer.element.addEventListener(PROJECT_DRAWER_OPEN_EVENT, listener);
+      handler(projectDrawer.element.open);
+      return () => projectDrawer.element.removeEventListener(PROJECT_DRAWER_OPEN_EVENT, listener);
+    },
+  };
+
+  // ===== M0 演示镜头与单任务剧本（task_184）=====
+  // demo.focus 与 replay.beat 都是本机纯表现事件：不上行、不改 WorldState、不碰 task.* 真链路。
+  // Instance 切换只是观众导航；等待真实 activeInstanceId 到位后再落镜头，避免打到旧场景。
+  const worldFocusNavigation = createWorldFocusNavigation({
+    getState: () => worldStore.getState(),
+    subscribeState: (handler) => adapter.subscribe(handler),
+    onWorldEvent,
+    dispatch: (command) => adapter.dispatch(command),
+    emitWorldEvent,
+  });
+  /** 项目抽屉「进入」后的镜头推进（原 Atlas 卡片双击）：推到该项目的当前任务；抽屉只在有当前任务时才发。 */
+  const onAtlasFocus = (event: Event): void => {
+    const detail = (event as CustomEvent<AtlasFocusDetail>).detail;
+    if (!detail) return;
+    void worldFocusNavigation.focus({
+      kind: 'task',
+      instanceId: detail.instanceId,
+      taskId: detail.taskId ?? undefined,
+    }).catch((error: unknown) => {
+      console.warn('[demo] 镜头推进失败', error);
+    });
+  };
+  projectDrawer.element.addEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
+  const demoPlayback = mountDemoPlayback(hudSide, {
+    demo: demoMode,
+    port: createDemoTaskPort({ baseUrl: serviceBaseUrl }),
+    emitBeat: (beat) => { emitWorldEvent({ type: 'replay.beat', beat }); },
+    enterInstance: async (data) => {
+      await worldFocusNavigation.focus({
+        kind: 'task',
+        instanceId: data.result.instanceId,
+        taskId: data.result.taskId,
+        characterId: data.result.characterId,
+        source: 'result-envelope',
+      });
+    },
+    characterName: (characterId) =>
+      worldStore.getState().characters.find((character) => character.id === characterId)?.name ?? null,
+  });
 
   // ===== 模式状态条（@since v3.6，task_117）=====
   // 顶栏下方的一条全局细条：演示模式 / 导演镜头任一开启就亮出「开着的是什么 + 怎么关」。
@@ -726,13 +1078,34 @@ async function boot(): Promise<void> {
     service: serviceTaskClient,
     legacy: taskRecordApi(),
     allowLegacyFallback: remote === null,
+    getInstanceId: () => scopeOf(worldStore.getState().activeInstanceId),
   });
 
+  // 轻引导「重看」入口（@since task_212_02）：设置屏的回调要经 main-screen 透传，而轻引导在
+  //   **下方**（「轻引导三步」段）才挂载 —— 这里先前置声明，挂载后赋值；回调点击时才求值。
+  let tour: StratOnboardingTourElement | null = null;
   const screen = createMainScreen(adapter, {
+    // task_185/186：四列看板与演示回放共用同一台 service；不接 core 任务写 API，
+    // 自循环 halt 由 client 的专用 evaluation/halt 端口承担。
+    taskBoard,
+    needsYou,
     appearance: appearancePreview,
     // 网关连通性端口（@since v3.7，task_127）：态势屏「网关连接」那一行与顶栏下方的
     //   全局横幅读**同一份**三级态（在线 / 降级 / 离线）—— 两处不许各判各的。
     gateway: gatewayLink,
+    // world-sync 视图存活性（@since task_237）：顶栏下方的状态条 ——
+    //   「还没收到第一份快照 / 断线重连中 / service 不可用」必须**看得见**。
+    worldSync: worldSyncStatus,
+    cameraView,
+    // 项目抽屉开关（task_226 / S6-2b）：顶栏「项目」按钮 ⇄ 抽屉（上面挂好）。
+    projectDrawer: projectDrawerToggle,
+    // 副驾工具栏（@since task_222）：主画布底栏成为副驾入口；端口在上面用 atlasPort / gatewayLink / copilotAgents 拼好。
+    copilot: copilotToolbar,
+    focusSearch: {
+      projectOverview: (state) => projectOverviewItems(state),
+      onNavigate: (target) => worldFocusNavigation.focus(target),
+      onCancelNavigate: () => worldFocusNavigation.cancel(),
+    },
     taskStats: makeTaskStatsProvider(taskRecordsPort),
     pipelines: pipelineService.feed,
     // task_056：设置屏的注册管理组（查看 / 移除） —— 端口同向导一份（非 Electron = null 降级）。
@@ -740,6 +1113,8 @@ async function boot(): Promise<void> {
     // task_061：成长看板数据口（角色屏「成长」tab + 全场总览排行；非 Electron = 各方法
     // null 降级 —— 看板区块引导语，不拆屏可用性）。
     growth: makeGrowthStatsPort(expEventsPort, taskRecordsPort),
+    // task_217_03_02：Agent 能力清单读取口（角色屏「能力」tab）—— 与其它只读口同基址（同一台 service）。
+    agentManifests,
     // task_095：会话历史的读取口 —— 会话面板「历史抽屉」的两路真 IO
     //   （角色对话历史走 preload 通道；会话事件流走 service 的只读 REST）。
     //   service 基址：远程模式从 world-sync 端点换协议得出（同一台 service）；
@@ -755,9 +1130,21 @@ async function boot(): Promise<void> {
     // task_154：顶栏「+ 角色」一级入口 → 既有建档向导（与战场空态 CTA / ⌘K 同一条路）。
     //   openCharacterWizard 是前向闭包（向导在下面才创建），这里只捕获引用 —— 点击时才求值。
     onCreateCharacter: () => openCharacterWizard(),
+    // task_212_02：设置屏偏好组末行「重看」→ 轻引导从第一步重走（force 跳过「已走过」判断）。
+    onReplayOnboardingTour: () => tour?.start({ force: true }),
   });
   const unmountScreen = screen.mount(hudRoot);
   const unmountAdapter = adapter.mount();
+  // ★ task_237：HUD 适配器**挂载晚于**首帧快照的广播（快照在上面的 remote 订阅处就被
+  //   emitState 了，那时适配器还没挂 ⇒ core 总线不回放历史 ⇒ HUD 错过那份真相）。
+  //   后果与战场同款：角色列表空、顶栏计数 0 —— 用户只看到「什么都没有」。
+  //   故挂载后立刻补发一次当前真相；**只在收到过快照时补**（铁律 4：没收到 ≠ 空）。
+  if (remote && remote.getSeq() !== null) emitState(worldStore.getState());
+  const projectFocusMemory = createProjectFocusMemory({
+    dispatch: (command) => adapter.dispatch(command),
+  });
+  const stopProjectFocusMemory = adapter.subscribe((state) => projectFocusMemory.observeState(state));
+  projectFocusMemory.observeState(worldStore.getState());
 
   // ===== 角色对话回路（@since v3.14，task_035）=====
   // 抽屉（hud 组件）↔ chat-service（app）↔ IPC 桥 → 主进程跑 CLI transport（渲染层无 child_process）。
@@ -801,7 +1188,7 @@ async function boot(): Promise<void> {
   // 只消费 provideContextSnapshot 纯输入）。三件套：
   //   ① 话题缓存：包住聊天落库回调，顺手记每角色最近一条用户消息（「最近对话」数据源）——
   //      下方三个消费方（chat / 互聊 / 报告回流）共用同一个包过的 persister，缓存才齐全；
-  //   ② 全局开关：localStorage（settings-screen「上下文注入」行写同一键；无存储环境视为开）；
+  //   ② 全局开关：后端 dataDir（仅首次启动迁移旧 localStorage；Electron / 浏览器同源）；
   //   ③ 世界面：worldStore.getState()（角色档案 / 同场单位 / 任务史全在里面，零额外查询）。
   // ============================================================================
   // ============ 落库写侧已迁 service（A4 收尾 / task_158）============
@@ -818,7 +1205,7 @@ async function boot(): Promise<void> {
   const stratixContextSource = createStratixContextProvider({
     getState: () => worldStore.getState(),
     lastTopicFor: contextPersister.lastTopicFor,
-    isEnabled: () => isGlobalContextEnabled(typeof localStorage === 'undefined' ? null : localStorage),
+    isEnabled: () => backendPreferences.contextEnabled,
   });
   // ============================================================================
   // agent 健康监测（@since v3.30，task_054）
@@ -1303,6 +1690,9 @@ async function boot(): Promise<void> {
     host: onboardingHost,
     appearance: appearancePreview,
     customAgents: customAgentsIpcPort(),
+    copilotAgents,
+    teamPlans: createTeamPlanClient({ baseUrl: serviceBaseUrl }),
+    taskBoard,
     force: isOnboardingForced(),
     onComplete: (detail) => {
       // task_154：建档完成 = 「单位上场」的那一声轻提示 ——
@@ -1370,8 +1760,27 @@ async function boot(): Promise<void> {
   // ===== 战场空态覆盖层（@since v3.8，task_136）=====
   // 0 单位 → 亮出「战场待命中」；建了角色（core 投影出单位）→ 消失；删了 → 回来。
   // 两个动作都走**既有能力**：新建角色 = 既有首启向导（建档正路）；打开命令行 = 既有命令面板输入框。
+  // ★ task_237：远程模式加一道**可信闸** —— 「尚未收到可信快照」≠「战场是空的」。
+  //   此前这一层无条件读世界态，于是首帧没到 / 断线时它照样喊「战场待命中」：
+  //   用户看到的是「可信的空世界」，而真相是**客户端还没拿到世界**（假空世界）。
+  //   现在只有当前可信（live）才把世界态交给它；不可信期间由顶栏下方的状态条说明实情。
   const { unmount: unmountBattlefieldEmpty } = mountBattlefieldEmpty(hudRoot, {
-    subscribe: (handler) => adapter.subscribe(handler),
+    subscribe: (handler) => {
+      const unsubscribe = adapter.subscribe((state) => {
+        if (remote && remote.getStatus() !== 'live') return;
+        handler(state);
+      });
+      // 转为可信的那一刻（首帧到达 / 重连恢复）补推一次当前态 ——
+      //   否则空态层要等下一次世界态变更才更新（首帧那次变更已经在闸门外了）。
+      const unsubscribeStatus = remote?.subscribeStatus((status) => {
+        if (status !== 'live') return;
+        handler(worldStore.getState());
+      });
+      return () => {
+        unsubscribe();
+        unsubscribeStatus?.();
+      };
+    },
     onCreateCharacter: () => {
       // 向导是「新建角色」的正路（core/character 的建档口径在向导里）。
       // @since v3.9（task_148）：与新建任务对话框的死按钮出口**同一条路**（一处口径）。
@@ -1391,7 +1800,48 @@ async function boot(): Promise<void> {
   // 首开指路：命令行 → 建角色 → 看态势。走完 / 跳过都写一次性标记（组件自己管）。
   // why 要等首启向导（重流程那套）走完再上：两层都是全屏覆盖，叠着会互相挡 ——
   //   向导在时轮询等它消失，最多等 15 秒（超时也上，别让引导永远等不到）。
-  const tour = mountOnboardingTour(hudRoot, { steps: ONBOARDING_TOUR_STEPS });
+  //
+  // ★ 一次性标记的真相源 = 后端偏好（@since task_212_02；service 的 dataDir，走 task_212_01 的端口）：
+  //   换端口 / 换浏览器 / 清缓存不再重弹；老用户（有历史任务）不自动弹；设置屏可「重看」。
+  //   · 后端读得到 ⇒ 按后端说的办（判定是纯函数 onboarding-tour-launch.ts，这里只接线）：
+  //       已走过 → setDone；老用户 → 落 true + setDone；旧 localStorage 标记 → 一次性搬上后端；
+  //       真·新用户 → start。
+  //   · 后端读不到（离线 / 非 service 拓扑 / 请求失败 / 超时）⇒ **整条链**退回旧的 localStorage
+  //     口径：弹不弹按组件自己的 isDone()，收场也写 localStorage —— 与 task_139 的行为逐字一致，
+  //     且绝不因为等后端而让引导不出现（等后端有 3 秒上限）。
+  //   分支怎么走全在 onboarding-tour-launch.ts（launchOnboardingTour，可脱离 DOM 测试）；这里只接端口。
+  const TOUR_BACKEND_TIMEOUT_MS = 3000;
+  const tourPort: BackendPreferencesPort = backendPreferences;
+  const loadTourState = tourPort.getOnboarding?.bind(tourPort);
+  const saveTourState = tourPort.setOnboardingDone?.bind(tourPort);
+  // 端口在 ⇒ 两件事：① 给编排的读口 / 写口；② 给组件的后端窄口（load / save 包一层 async ——
+  //   端口同步抛错也变成 rejection，不把异常**同步**抛进组件）。端口缺席 ⇒ 两处都不给（非 service 拓扑）。
+  const tourLoad = loadTourState ? async () => loadTourState() : undefined;
+  const tourSave = saveTourState ? async (done: boolean) => saveTourState(done) : undefined;
+  const tourBackend: OnboardingTourBackend | undefined =
+    tourLoad && tourSave ? { load: tourLoad, save: tourSave } : undefined;
+  const tourElement = mountOnboardingTour(hudRoot, {
+    steps: ONBOARDING_TOUR_STEPS,
+    backend: tourBackend,
+  });
+  tour = tourElement;
+  // 旧 localStorage 标记是否为 '1'（读不到按 false —— 与组件的 isDone() 同一判据）。
+  const legacyTourDone = (): boolean => {
+    try { return globalThis.localStorage?.getItem(ONBOARDING_TOUR_DONE_KEY) === '1'; } catch { return false; }
+  };
+  // 已卸载：启动判定是异步的（等后端 ≤3 秒），卸载后迟到的判定不再碰组件。
+  let tourDisposed = false;
+  /** 轮询到点后的启动：把端口 / 旧键读写 / 组件本体交给编排（分支在 launchOnboardingTour）。 */
+  const launchTour = (): Promise<TourLaunchOutcome> => launchOnboardingTour({
+    ...(tourLoad && tourSave ? { load: tourLoad, save: tourSave } : {}),
+    legacyDone: legacyTourDone,
+    // 搬成功了才清旧键；清不掉不影响后端真相（下次仍按后端说的办）。
+    clearLegacy: () => {
+      try { globalThis.localStorage?.removeItem(ONBOARDING_TOUR_DONE_KEY); } catch { /* 见上。 */ }
+    },
+    tour: tourElement,
+    isDisposed: () => tourDisposed,
+  }, TOUR_BACKEND_TIMEOUT_MS);
   let tourWaitTicks = 0;
   let tourTimer: number | null = window.setTimeout(function waitForWizard(): void {
     tourTimer = null;
@@ -1400,7 +1850,7 @@ async function boot(): Promise<void> {
       tourTimer = window.setTimeout(waitForWizard, 500);
       return;
     }
-    tour.start();
+    void launchTour();
   }, 800);
 
   // ===== 启动恢复（@since v3.12，task_033）=====
@@ -1432,62 +1882,204 @@ async function boot(): Promise<void> {
     });
   }
 
-  // ===== 小地图（@since v3.33，task_057）=====
-  // 数据流（组件只认注入口，hud 零 import world）：
-  //   单位：位置真相在世界层（core 契约无坐标）—— 从恢复站位起步，吃 unit.position 事件累积；
-  //     皮肤/在线位从 WorldState 现读（onState 触发刷新）。新单位落位时场景会补发 unit.position，
-  //     那一路的刷新把新人补进快照；
-  //   视口：camera.moved（场景相机回调，合并窗口后的上报）+ 战场容器尺寸 → 世界坐标矩形喸入；
-  //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口。
+  // ===== 小地图（@since v3.33，task_057；@since 2026-12-08「忠实投影当前画布状态与视口」）=====
+  // 数据流（组件只认注入口，hud 零 import world / app）：
+  //   单位：core 的 WorldState.units（**与主画布同一份清单 + 同一套副本过滤口径**）
+  //     + 位置真相（世界层 unit.position 事件累积表 minimapPositions —— 小地图与快捷键居中共用同一份）
+  //     + 选择集（WorldState.selection）+ 任务相位（world 的 taskPhaseView，与主画布相位板同口径）；
+  //   任务地块与建筑：world 对账板（MapBoard）—— 主画布的建筑层吃的是同一块板、同一份输入，
+  //     这里用同一份输入喂另一块板取几何（invariant 见下）；
+  //   视口：camera.moved（相机位姿）+ 战场视口尺寸 → 世界坐标矩形；
+  //     视口尺寸变了（窗口 resize / 面板开合）按同一份位姿重算 —— 位姿没变时 world 不重报 camera.moved；
+  //   交互：组件发的 unit.select / camera.center 经 adapter.dispatch 走既有命令口（语义不变）。
   const { element: minimap, unmount: unmountMinimap } = mountMinimap(hudRoot, {
     dispatch: (command) => adapter.dispatch(command),
   });
+  // task_239_02_01 R4：须在 Phaser 创建前订阅，初始全景补报才能立即收起窄屏工作面板。
+  const stopRtsOverviewChrome = mountRtsOverviewChrome({
+    root: document.documentElement,
+    viewport: () => ({ width: battlefieldHost.clientWidth, height: battlefieldHost.clientHeight }),
+    onWorldEvent,
+  });
   // 站位种子灌进位置累积表（表本身在上方建 —— 小地图 / 快捷键居中都用它）。
   for (const [unitId, point] of injection.positionsByUnitId) minimapPositions.set(unitId, point);
-  const syncMinimapUnits = (): void => {
-    minimap.setUnits(
-      worldStore
-        .getState()
-        .units.filter((unit) => minimapPositions.has(unit.id))
-        .map((unit) => {
-          const at = minimapPositions.get(unit.id);
-          // filter 保证命中；非空断言只在同一次调用内成立，不会悬挂。
-          // status 一并喂入：v3.3（task_079）的小地图光点**按状态着色**（忙/错/离线一眼可辨）。
-          return {
-            id: unit.id,
-            x: at!.x,
-            y: at!.y,
-            skinId: unit.skinId,
-            online: unit.online,
-            status: unit.status,
-          };
-        })
-    );
+
+  // 相机位姿（最近一次 camera.moved）：视口矩形 = 位姿 × 当前视口尺寸。
+  //   why 记**位姿**而不是记矩形：窗口 resize / 面板开合时相机的位姿（中心 + 缩放）**不变**，
+  //   但视口尺寸变了 —— 按旧尺寸算出来的框就偏了；位姿没变时 world 不会重报 camera.moved
+  //   （camera-controller.syncViewport 只在位姿真变了才回调）⇒ 这里必须自己按新尺寸重算。
+  let minimapCamera: CameraState | null = null;
+
+  // 任务对账板（world 那块板的**镜像**）：主画布的建筑层吃的是 world/objects/task-building 的
+  //   MapBoard；这里用**同一份**输入（当前副本的 missions + tasks，同序）喂另一块板，
+  //   拿到同样的区域 / 建筑几何喂给小地图。
+  // ★ invariant（两条，破了就会与主画布错位）：
+  //   ① 输入同源同序：桥接层转发给场景的是「当前副本的 missions / tasks」，这里用同一条
+  //      scope 口径（scopeOf）过滤后同序喂入 ⇒ 两块板分配到的「区域占格」完全一致
+  //      （占格只取决于 mission 的出现顺序，不取决于别的）。
+  //   ② 同生命周期复位：场景换副本 / 回大厅时场景会 mapBoard.reset()（BattlefieldScene 的
+  //      场景复位），这里在 project.changed 上同步 reset —— 两块板同生共死。
+  const minimapMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /** 上次对账的输入（引用比较 —— 没变就不重算，perf：状态广播很频繁）。 */
+  let minimapBoardScope: ProjectInstanceId | null = null;
+  let minimapBoardMissions: readonly MissionView[] | null = null;
+  let minimapBoardTasks: readonly CharacterTask[] | undefined = undefined;
+  let minimapRegions: readonly { id: string; x: number; y: number; width: number; height: number; cleared: boolean }[] = [];
+  let minimapBuildings: readonly { id: string; x: number; y: number; state: 'foundation' | 'building' | 'done'; failed: boolean }[] = [];
+
+  /** 当前副本（scope 口径与桥接层同一条：scopeOf 归一后比）。 */
+  const minimapScope = (state: WorldState): ProjectInstanceId => scopeOf(state.activeInstanceId);
+  /** 当前副本的单位清单 —— 与主画布看到的是同一份（桥接层转发给场景的就是它）。 */
+  const minimapUnitsInScope = (state: WorldState): UnitView[] => {
+    const scope = minimapScope(state);
+    return state.units.filter((unit) => scopeOf(unit.instanceId) === scope);
   };
+  /** 当前副本的角色任务（编组任务同口径）。 */
+  const minimapTasksInScope = (state: WorldState): CharacterTask[] => {
+    const scope = minimapScope(state);
+    return (state.tasks ?? []).filter((task) => scopeOf(task.instanceId) === scope);
+  };
+  /** 当前副本的编组任务（= 区域）。 */
+  const minimapMissionsInScope = (state: WorldState): MissionView[] => {
+    const scope = minimapScope(state);
+    return (state.missions ?? []).filter((mission) => scopeOf(mission.instanceId) === scope);
+  };
+
+  /** 战场视口尺寸（= 相机视口的屏幕尺寸）：优先读 Phaser 画布（scale.width/height 就是它），
+   *  读不到就退回战场容器的 client 尺寸 —— 两处口径都是「相机看的那块屏幕有多大」。 */
+  const battlefieldViewportSize = (): ViewportSize => {
+    const canvas = battlefieldHost.querySelector('canvas');
+    const width = canvas?.clientWidth || battlefieldHost.clientWidth;
+    const height = canvas?.clientHeight || battlefieldHost.clientHeight;
+    return { width, height };
+  };
+
+  /** 当前视口矩形（世界坐标）：位姿 × 视口尺寸。尺寸拿不到（隐藏 / 未布局）⇒ null
+   *  （不猜默认值；尺寸回来后由 resize 观察器补上）。 */
+  const minimapViewportRect = (): Bounds | null => {
+    if (!minimapCamera) return null;
+    const size = battlefieldViewportSize();
+    if (!(size.width > 0) || !(size.height > 0)) return null;
+    return viewportRect(minimapCamera, size);
+  };
+
+  /** 单位的任务相位（与主画布相位板同一口径 —— world 的 taskPhaseView，组合根注入）。 */
+  const minimapPhaseOf = (
+    unit: UnitView,
+    tasks: readonly CharacterTask[]
+  ): MinimapTaskPhase => {
+    if (!unit.characterId) return 'none';
+    return taskPhaseView(tasks, unit.characterId).phase;
+  };
+
+  /**
+   * 重建小地图快照（**一帧一份**：单位 / 任务建筑 / 任务地块 / 视口全部来自同一次读取）。
+   * why 合成一份：分次喂会画出「半帧」画面（框与点不在同一帧），谈不上忠实投影。
+   */
+  const syncMinimapScene = (): void => {
+    const state = worldStore.getState();
+    const scope = minimapScope(state);
+    const units = minimapUnitsInScope(state);
+    const tasks = minimapTasksInScope(state);
+
+    // 位置表裁剪：只留**当前副本还在场**的单位。
+    //   why 裁：这张表是事件累积的，离场的单位不收 ⇒ 只增不减（perf：数据不许无限增长）；
+    //   why 安全：主画布的单位清单就是这一份（桥接层按同一条 scope 口径转发）——
+    //   单位不在场 ⇒ 主画布上也没有它 ⇒ 小地图不留它的位置。
+    const liveUnitIds = new Set(units.map((unit) => unit.id));
+    for (const unitId of Array.from(minimapPositions.keys())) {
+      if (!liveUnitIds.has(unitId)) minimapPositions.delete(unitId);
+    }
+
+    // 任务地块 / 建筑：同一份输入喂对账板（没变就不重算 —— 状态广播很频繁）。
+    if (
+      scope !== minimapBoardScope ||
+      state.missions !== minimapBoardMissions ||
+      state.tasks !== minimapBoardTasks
+    ) {
+      minimapBoardScope = scope;
+      minimapBoardMissions = state.missions;
+      minimapBoardTasks = state.tasks;
+      const board = minimapMapBoard.sync(minimapMissionsInScope(state), tasks);
+      minimapRegions = board.regions;
+      minimapBuildings = board.buildings;
+    }
+
+    minimap.setScene({
+      units: projectMinimapUnits({
+        units,
+        positions: minimapPositions,
+        selection: state.selection,
+        phaseOf: (unit) => minimapPhaseOf(unit, tasks),
+      }),
+      regions: minimapRegions,
+      buildings: minimapBuildings.map((building) => ({
+        id: building.id,
+        x: building.x,
+        y: building.y,
+        size: BUILDING_SIZE,
+        state: building.state,
+        failed: building.failed,
+      })),
+      viewport: minimapViewportRect(),
+    });
+  };
+
   const stopMinimapWorldFeed = onWorldEvent((event) => {
     if (event.type === 'unit.position') {
+      // 位置真相在世界层（core 契约里没有坐标）—— 这是坐标出世界层的唯一通道。
       minimapPositions.set(event.unitId, { x: event.x, y: event.y });
-      syncMinimapUnits();
+      syncMinimapScene();
       return;
     }
-    // 视口矩形：center ± 半视口（屏幕尺寸 / zoom = 世界尺寸）。容器尺寸拿不到
-    //（隐藏 / 未布局）→ 本次不喸，等下一次上报 —— 不猜默认值。
     if (event.type === 'camera.moved') {
-      const width = battlefieldHost.clientWidth;
-      const height = battlefieldHost.clientHeight;
-      if (!(width > 0) || !(height > 0)) return;
-      minimap.setViewport({
-        x: event.center.x - width / (2 * event.zoom),
-        y: event.center.y - height / (2 * event.zoom),
-        width: width / event.zoom,
-        height: height / event.zoom,
-      });
+      minimapCamera = { center: event.center, zoom: event.zoom };
+      syncMinimapScene();
+      return;
+    }
+    if (event.type === 'project.changed') {
+      // 换副本 / 回大厅：场景会复位它的对账板（BattlefieldScene 的场景复位），
+      //   这里同步复位 —— 两块板同生命周期，否则区域占格会与主画布错位。
+      minimapMapBoard.reset();
+      minimapBoardScope = null;
+      minimapBoardMissions = null;
+      minimapBoardTasks = undefined;
+      syncMinimapScene();
     }
   });
-  // 皮肤 / 在线位 / 单位增删都在 WorldState 里：广播触发一次快照重建（位置仍从累积表取）。
+  // 皮肤 / 在线位 / 单位增删 / 选择集 / 任务态都在 WorldState 里：广播触发一次快照重建。
   const stopMinimapStateFeed = onState(() => {
-    syncMinimapUnits();
+    syncMinimapScene();
   });
+
+  // 视口尺寸变化 → 按同一份位姿重算视野框。
+  //   why 需要：resize / 面板开合时相机**位姿不变**，world 不会重报 camera.moved
+  //   ⇒ 只靠 camera.moved 喂视口的话，框会一直按旧尺寸画（偏大 / 偏小）。
+  //   why rAF 节流：resize 会连着来几十次，逐次重算 + 重绘是白烧 CPU（perf）。
+  let minimapViewportFrame = 0;
+  const scheduleMinimapViewportSync = (): void => {
+    if (minimapViewportFrame !== 0) return;
+    minimapViewportFrame = requestAnimationFrame(() => {
+      minimapViewportFrame = 0;
+      syncMinimapScene();
+    });
+  };
+  window.addEventListener('resize', scheduleMinimapViewportSync);
+  // 战场容器自身尺寸变了（面板开合 / 窄屏布局重排）：ResizeObserver 兜住。
+  //   环境不支持时静默跳过（window resize 仍在；不因能力缺失而炸启动）。
+  const minimapResizeObserver =
+    typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleMinimapViewportSync) : null;
+  minimapResizeObserver?.observe(battlefieldHost);
+  const stopMinimapViewportWatch = (): void => {
+    window.removeEventListener('resize', scheduleMinimapViewportSync);
+    minimapResizeObserver?.disconnect();
+    if (minimapViewportFrame !== 0) {
+      cancelAnimationFrame(minimapViewportFrame);
+      minimapViewportFrame = 0;
+    }
+  };
+  // 首帧：把当前世界状态推一份给小地图（不等下一次广播）。
+  syncMinimapScene();
 
   // ===== 快捷键系统（@since v3.34，task_058）=====
   // 键位表与解析在 hud/components/shortcuts（集中常量，帮助浮层同源渲染）；这里只接三个口：
@@ -1620,6 +2212,12 @@ async function boot(): Promise<void> {
         // 代码路由特效的调色板（@since v3.3，task_194 / AP-04）：皮肤 token 的热读结果。
         // why 在 app 层读：world 零 DOM —— getComputedStyle 只有组合根能碰（同上口径）。
         booting.registry.set(FX_PALETTE_KEY, readFxPaletteTokens(document));
+        // 世界状态读口（@since v3.3，task_210_06 / R8）：战场的**唯一**状态读口。
+        // why 注入「读口」而不是「快照」：快照会过期（真相随时在变），读口每次现取。
+        // why 在组合根接：world 只认识 core/types 与 core/bus —— store 只有组合根认识（铁律）。
+        // why 独立一个键：这条读口与「重放时机」无关（时机由场景自己裁决），
+        //   组合根只负责把读口交出去；快照早到 / 晚到由战场在装配完成后主动重放覆盖。
+        booting.registry.set(WORLD_STATE_READ_KEY, () => worldStore.getState());
       },
     },
   });
@@ -1637,8 +2235,14 @@ async function boot(): Promise<void> {
   // （大厅 ⇄ 战场互停；FxAssetScene 常驻，素材管线不随切换断掉）。
   // why 组合根接：world 不订阅业务事件（铁律 1）—— 大厅场景零业务状态，
   //   战场场景的桥接层只认 world 通道的业务事件；场景切换是**装配级**动作，归组合根。
+  // ★ task_210_06 R3：远程补发的挂起句柄 —— 新切换 / 页面销毁都要撤（守卫能拦迟到回调，取消是双保险）。
+  let cancelPendingSceneStateReplay: (() => void) | null = null;
   const stopSceneSwitch = onWorldEvent((event) => {
     if (event.type !== 'project.changed') return;
+    projectFocusMemory.projectChanged(event.instanceId);
+    // 换副本 / 回大厅：上一份尚未触发的补发作废（不留悬空定时器，perf 资源纪律）。
+    cancelPendingSceneStateReplay?.();
+    cancelPendingSceneStateReplay = null;
     if (event.instanceId === null) {
       switchToLobby(game.scene);
       return;
@@ -1646,8 +2250,23 @@ async function boot(): Promise<void> {
     switchToBattlefield(game.scene, event.instanceId);
     // 场景重建 ⇒ 桥接层重新订阅 ⇒ store.subscribe 不回放历史（core/store.ts）
     // ⇒ 补发一次当前态（与首帧 POST_RENDER 那次补发同一理由）。
-    // 远程模式不回发：此刻 worldStore 不是真相源（task_083，远程快照未到时补发等于说「战场空了」）。
-    if (!remote) emitState(worldStore.getState());
+    // 本机：worldStore 就是真相源，同步补发（既有行为，零回归）。
+    // 远程（task_210_06 R3）：进副本快照按合同先于本事件到达（bus-adapter.ts 的 currentScope 注释），
+    //   但新桥要等 scene.create 才订阅 ⇒ 此前的「完全不回发」把那份快照永久错过了
+    //   （间歇 mapBuildings=0 的根因）。改为延迟重放：从唯一 worldStore 读当前态，
+    //   重放前后核 activeInstanceId（迟到 / 跨副本 / 大厅态一律不发 —— 见 helper 注释）。
+    if (!remote) {
+      emitState(worldStore.getState());
+      return;
+    }
+    cancelPendingSceneStateReplay = scheduleRemoteSceneStateReplay(event.instanceId, {
+      getState: () => worldStore.getState(),
+      emitState,
+      schedule: (callback) => {
+        const timer = window.setTimeout(callback, REMOTE_SCENE_STATE_REPLAY_DELAY_MS);
+        return () => window.clearTimeout(timer);
+      },
+    });
   });
 
   // ===== core 侧：闭环接线（command/world → store → state 广播）=====
@@ -1813,9 +2432,11 @@ async function boot(): Promise<void> {
    * 不补这一次，HUD 与战场都要等下一次真实变更才拿到初始状态（与 world/dev/main.ts 同一推理）。
    */
   game.events.once(Phaser.Core.Events.POST_RENDER, () => {
-    // ★ 远程模式（task_083）不发这一帧：此刻 worldStore 还是空世界（快照没到）——
-    //   发出去等于告诉 hud「战场真的空了」（未连接 ≠ 空，铁律 4）。远程模式等第一份快照。
-    if (remote) return;
+    // ★ 远程模式（task_237 改口径）：**收到过可信快照**时照发（那一帧是真相，不是空态）；
+    //   还没收到快照时**不发** —— 发出去等于告诉 hud「战场真的空了」（未连接 ≠ 空，铁律 4）。
+    //   why 现在能发了：remote-store 的 subscribe 会把早到的首帧补送给组合根（见上），
+    //   于是 worldStore 可能已经有真相 —— 这时补发正是 HUD / world 订阅者需要的。
+    if (remote && remote.getSeq() === null) return;
     emitState(worldStore.getState());
   });
 
@@ -1827,8 +2448,15 @@ async function boot(): Promise<void> {
       onboarding.dispose();
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
+      stopProjectFocusMemory();
+      worldFocusNavigation.dispose();
+      stopProjectOverviewClick();
+      stopRtsOverviewChrome();
       // 场景切换订阅（task_186）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopSceneSwitch();
+      // 远程场景态补发（task_210_06 R3）：撤掉尚未触发的延迟回调（不留悬空定时器）。
+      cancelPendingSceneStateReplay?.();
+      cancelPendingSceneStateReplay = null;
       // 特效调色板的皮肤订阅（task_194 / AP-04）：退订（页面销毁前退干净）。
       stopThemePalette();
       // 预览实例（Phaser）由向导屏 / 角色屏在各自卸载时销毁；这里再兜一次底（两个屏都没挂过时也不会有事）。
@@ -1840,15 +2468,20 @@ async function boot(): Promise<void> {
       // 小地图（task_057）：退总线订阅再卸宿主（与 toast 同一卸载纪律）。
       stopMinimapStateFeed();
       stopMinimapWorldFeed();
+      // 小地图视口观察器（2026-12-08「忠实投影」）：退 window resize 监听 + 断 ResizeObserver
+      //   + 撤掉未触发的 rAF（不留悬空帧回调，perf 资源纪律）。
+      stopMinimapViewportWatch();
       unmountMinimap();
       // 战场空态覆盖层（task_136）：退总线订阅 + 卸覆盖层（与上面同一卸载纪律）。
       unmountBattlefieldEmpty();
       // 轻引导三步（task_139）：停等向导的定时器 + 卸覆盖层（不留悬垂定时器）。
+      // @since task_212_02：启动判定是异步的（等后端 ≤3 秒）—— 先标记已卸，迟到的判定不再碰组件。
+      tourDisposed = true;
       if (tourTimer !== null) {
         window.clearTimeout(tourTimer);
         tourTimer = null;
       }
-      tour.unmount();
+      tourElement.unmount();
       // 快捷键（task_058）：退 window keydown 监听 + 关浮层 + 卸宿主（同卸载纪律）。
       unmountShortcuts();
       // ⌘K 命令面板（task_150）：退 window keydown 监听 + 卸宿主 + 注销宿主动作。
@@ -1872,11 +2505,17 @@ async function boot(): Promise<void> {
       unmountReplayClock();
       // 网关连通性横幅（task_114）：停周期探测（清定时器）+ 卸横幅宿主（退订）。
       stopGatewayLink();
+      stopBackendPreferences();
       unmountGatewayBanner();
-      // 大厅面板（task_188）：退状态订阅 + 卸面板（元素内部退订总线）。
-      stopLobbyLayer();
-      unmountLobbyPanel?.();
-      unmountLobbyPanel = null;
+      unbindAtlasAgentMove();
+      // 项目抽屉（task_226 / S6-2b / S7）：退镜头推进监听 + 退状态订阅 + 摘量测 + 卸抽屉（元素内部退订并清定时器）。
+      projectDrawer.element.removeEventListener(ATLAS_FOCUS_EVENT, onAtlasFocus);
+      stopProjectDrawerSync();
+      projectDrawerTopObserver?.disconnect();
+      window.removeEventListener('resize', syncProjectDrawerTop);
+      projectDrawer.unmount();
+      // M0 单任务回放：停唯一播放计时器、发 reset 清表现层并退演示订阅。
+      demoPlayback.unmount();
       // 模式状态条（task_117）：卸宿主（退订两个端口 + 撤版面让位变量）。
       unmountModeStrip();
       // 屏幕空间特效（task_086）：退总线订阅 + 卸两个覆盖层宿主（同卸载纪律；

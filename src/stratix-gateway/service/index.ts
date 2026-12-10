@@ -14,3 +14,4 @@ export * from './storage';
 export * from './world-restore';
 export * from './agent-detection';
 export * from './boot';
+export * from './credential-import';

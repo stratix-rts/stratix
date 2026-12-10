@@ -12,6 +12,7 @@ import express, { type Express } from 'express';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 
+import { fail, MCP_ERROR_CATALOG, McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { createMcpServer } from '../server';
 import { createMcpHttpRouter } from '../transport/http';
@@ -454,5 +455,168 @@ describe('MCP 错误文案与事实对齐（task_132 / N3）', () => {
 
     expect(frame.error?.code).toBe(-32700);
     expect(frame.error?.message).toContain('JSON');
+  });
+});
+
+/**
+ * 结构化 `details` 是失败信封的一等字段（mission_1796650494948_11 R3 · task_1796762516479_22；规范 v1.22）：
+ * 失败信封 = 四元组 + 可选 `details`。没给 `details` 的失败信封**逐字节不变** —— 不多出
+ * `details: undefined` 这种键（`toEqual` 对 undefined 键宽松，故用 `Object.keys` 钉「没有这个键」）。
+ * 本块只管信封形状：details 里装什么业务内容，由各工具自己的用例钉。
+ */
+describe('McpToolError / fail：可选 details 是信封一等字段（mission_1796650494948_11 R3）', () => {
+  const CODE = 'character_not_in_active_instance';
+  const details = { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: null };
+  const FIVE_KEYS = ['code', 'message', 'retryable', 'hint', 'details'];
+
+  it('① new McpToolError(code, msg, { details }) ⇒ toEnvelope().error 带 details，其余三项不变', async () => {
+    const base = MCP_ERROR_CATALOG[CODE];
+    // 只给 details：code / retryable / hint 取目录默认值。
+    const error = new McpToolError(CODE, '角色在档，但被换出', { details });
+    expect(error.details).toEqual(details);
+    expect(error.toEnvelope()).toEqual({
+      ok: false,
+      error: { code: CODE, message: '角色在档，但被换出', retryable: base.retryable, hint: base.hint, details },
+    });
+    // 显式给了 retryable / hint：原样带出，details 不挤掉它们。
+    const overridden = new McpToolError(CODE, '角色在档，但被换出', {
+      retryable: true,
+      hint: '自定义下一步',
+      details,
+    });
+    expect(overridden.toEnvelope().error).toEqual({
+      code: CODE,
+      message: '角色在档，但被换出',
+      retryable: true,
+      hint: '自定义下一步',
+      details,
+    });
+    // 键序：details 排在四元组之后（序列化后的字节形状稳定）。
+    expect(Object.keys(overridden.toEnvelope().error)).toEqual(FIVE_KEYS);
+
+    // 线上：工具抛带 details 的 McpToolError ⇒ HTTP 响应里的信封真带着 details
+    // （content 文本与 structuredContent 两处都是）。
+    const { url, server } = await startApp((app) => {
+      app.use(
+        '/mcp',
+        createMcpHttpRouter(
+          createMcpServer({
+            host,
+            registry: buildToolRegistry([
+              {
+                name: 'stratix_test_details',
+                domain: 'test',
+                verb: 'details',
+                order: 2,
+                description: '测试用：抛一个带 details 的业务失败。',
+                inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+                errors: [CODE],
+                readOnly: true,
+                handler: () => {
+                  throw new McpToolError(CODE, '角色在档，但被换出', { details });
+                },
+              },
+            ]),
+          })
+        )
+      );
+      app.use(express.json({ limit: '5mb' }));
+      app.use(bareErrorHandler);
+    });
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'stratix_test_details', arguments: {} },
+        }),
+      });
+      const body = (await response.json()) as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: { ok: boolean; error: Record<string, unknown> };
+          content?: { text: string }[];
+        };
+      };
+      const expected = {
+        code: CODE,
+        message: '角色在档，但被换出',
+        retryable: base.retryable,
+        hint: base.hint,
+        details,
+      };
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.structuredContent?.error).toEqual(expected);
+      expect(Object.keys(body.result?.structuredContent?.error ?? {})).toEqual(FIVE_KEYS);
+      expect(JSON.parse(body.result?.content?.[0]?.text ?? '{}')).toEqual({ ok: false, error: expected });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('② 不给 details ⇒ error 的键恰为 code / message / retryable / hint 四个（没有 details 这个键）', async () => {
+    const FOUR_KEYS = ['code', 'hint', 'message', 'retryable'];
+    const envelopes = [
+      new McpToolError('unknown_character').toEnvelope(),
+      new McpToolError('unknown_character', '未找到角色', { retryable: true, hint: '查名册' }).toEnvelope(),
+      fail('unknown_character'),
+      fail('unknown_character', '未找到角色', { retryable: true, hint: '查名册' }),
+      // 显式给了 undefined = 没给。
+      fail('unknown_character', undefined, { details: undefined }),
+      fail('character_not_in_active_instance'),
+    ];
+    for (const envelope of envelopes) {
+      expect(Object.keys(envelope.error).sort()).toEqual(FOUR_KEYS);
+      expect(envelope.error).not.toHaveProperty('details');
+      expect(JSON.stringify(envelope)).not.toContain('details');
+    }
+    // 四元组本身的取值不变（对照：与目录默认值一致）。
+    expect(envelopes[0]).toEqual({
+      ok: false,
+      error: {
+        code: 'unknown_character',
+        message: '未找到该角色的档案',
+        retryable: false,
+        hint: '用 stratix_registry 查可用的角色 id',
+      },
+    });
+
+    // 线上：没带 details 的失败信封，HTTP 响应文本里没有 "details" 这个键。
+    const { url, server } = await startApp((app) => {
+      app.use('/mcp', createMcpHttpRouter(createMcpServer({ host })));
+      app.use(express.json({ limit: '5mb' }));
+      app.use(bareErrorHandler);
+    });
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'stratix_task_assign', arguments: { character: 'x' } },
+        }),
+      });
+      const text = await response.text();
+      expect(text).toContain('"isError":true');
+      expect(text).toContain('"code":"invalid_arguments"');
+      expect(text).not.toContain('"details"');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('③ fail(code, undefined, { details }) 同①：error 带 details，其余三项取目录默认值', () => {
+    const base = MCP_ERROR_CATALOG[CODE];
+    const envelope = fail(CODE, undefined, { details });
+    expect(envelope).toEqual({
+      ok: false,
+      error: { code: CODE, message: base.message, retryable: base.retryable, hint: base.hint, details },
+    });
+    expect(Object.keys(envelope.error)).toEqual(FIVE_KEYS);
   });
 });

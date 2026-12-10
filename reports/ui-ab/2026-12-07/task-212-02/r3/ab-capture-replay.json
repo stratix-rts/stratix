@@ -1,0 +1,154 @@
+{
+  "capturedAt": "2026-12-07T02:42:10.637Z",
+  "port": 7732,
+  "timeline": {
+    "settingsGoneAfterMs": 927,
+    "tourShownAfterMs": 927,
+    "firstSeen": {
+      "key": "command",
+      "title": "先试试命令行",
+      "count": "1/3",
+      "ring": {
+        "left": 320,
+        "top": 804,
+        "right": 1120,
+        "bottom": 899,
+        "width": 800,
+        "height": 95
+      },
+      "bubble": {
+        "left": 324,
+        "top": 659,
+        "right": 644,
+        "bottom": 795,
+        "width": 320,
+        "height": 137
+      },
+      "target": {
+        "left": 324,
+        "top": 808,
+        "right": 1116,
+        "bottom": 895,
+        "width": 792,
+        "height": 87
+      },
+      "ringHasSize": true,
+      "targetInsideRing": true,
+      "bubbleInViewport": true,
+      "settingsOpen": false,
+      "mainLayoutBack": true
+    }
+  },
+  "steps": [
+    {
+      "key": "command",
+      "title": "先试试命令行",
+      "count": "1/3",
+      "ring": {
+        "left": 320,
+        "top": 804,
+        "right": 1120,
+        "bottom": 899,
+        "width": 800,
+        "height": 95
+      },
+      "bubble": {
+        "left": 324,
+        "top": 659,
+        "right": 644,
+        "bottom": 795,
+        "width": 320,
+        "height": 137
+      },
+      "target": {
+        "left": 324,
+        "top": 808,
+        "right": 1116,
+        "bottom": 895,
+        "width": 792,
+        "height": 87
+      },
+      "ringHasSize": true,
+      "targetInsideRing": true,
+      "bubbleInViewport": true,
+      "settingsOpen": false,
+      "mainLayoutBack": true
+    },
+    {
+      "key": "character",
+      "title": "建一个角色",
+      "count": "2/3",
+      "ring": {
+        "left": 1380,
+        "top": 4,
+        "right": 1428,
+        "bottom": 35,
+        "width": 48,
+        "height": 32
+      },
+      "bubble": {
+        "left": 1108,
+        "top": 43,
+        "right": 1428,
+        "bottom": 180,
+        "width": 320,
+        "height": 137
+      },
+      "target": {
+        "left": 1384,
+        "top": 8,
+        "right": 1424,
+        "bottom": 31,
+        "width": 40,
+        "height": 24
+      },
+      "ringHasSize": true,
+      "targetInsideRing": true,
+      "bubbleInViewport": true,
+      "settingsOpen": false,
+      "mainLayoutBack": true
+    },
+    {
+      "key": "situation",
+      "title": "看战场态势",
+      "count": "3/3",
+      "ring": {
+        "left": 1218,
+        "top": 738,
+        "right": 1428,
+        "bottom": 888,
+        "width": 210,
+        "height": 150
+      },
+      "bubble": {
+        "left": 1108,
+        "top": 593,
+        "right": 1428,
+        "bottom": 730,
+        "width": 320,
+        "height": 137
+      },
+      "target": {
+        "left": 1222,
+        "top": 742,
+        "right": 1424,
+        "bottom": 884,
+        "width": 202,
+        "height": 142
+      },
+      "ringHasSize": true,
+      "targetInsideRing": true,
+      "bubbleInViewport": true,
+      "settingsOpen": false,
+      "mainLayoutBack": true
+    }
+  ],
+  "afterFinishPresent": false,
+  "putBodies": [
+    "{\"tourDone\":true}"
+  ],
+  "commandsAfterClick": [
+    "ui.navigate"
+  ],
+  "errors": []
+}

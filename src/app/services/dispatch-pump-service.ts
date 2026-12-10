@@ -1,0 +1,937 @@
+/**
+ * 文件职责：调度泵服务（SAC B05）—— 「有可领任务、有能力对得上的空位、池可用」三者同时满足时，
+ *   由代码自动安排唤醒一个 worker（不再依赖副驾）。
+ *   每拍：取 / 续 leader 租约 → 读队列与在办 → `decide`（core/dispatch/pump.ts，纯函数）→
+ *   对每条唤醒计划签一张唤醒票（A1 的 `issueWakeTicket`：首选 + 两条备选、90 秒软预留）→
+ *   经端口 `wake(plan, ticket)` 叫醒 worker。
+ * 输入：数据目录（leader 租约文件落在这里；策略与能力登记表缺省也从这里读）+ 端口（世界态读口、签票口、
+ *   限流熔断器读口……全部可注入）。
+ * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`
+ *   的数据面）/ httpResponse（与框架无关的响应）。
+ * 禁止事项：
+ *   1. 重复起 worker 进程 / 起不该起的 —— 缺省 wake 端口是**真唤醒 adapter**（SAC FIX4b · R3-01 起
+ *      `STRATIX_DISPATCH_WAKE` 缺省开，SAC B05b 接的 src/app/services/wake-adapter.ts：openclaw 通道
+ *      嵌入式 exec 形态、票的 secret 进 prompt；其它通道 adapter 如实回 channel_not_supported）；
+ *      显式 `STRATIX_DISPATCH_WAKE=0`（或注入 `wake`）才回退成只打日志的日志实现；
+ *   2. 不持有 leader 租约就泵 —— 每拍先取 / 续租约，**写完回读确认**才算持有；stop 时释放；
+ *   3. 改任务相位 / 改票台 —— 泵只签票与叫人，认领的裁决在 A1 的引擎（`claimPullTask`）；
+ *   4. 定时器泄漏 —— stop 清定时器、释放租约；幂等；拍没跑完时下一拍跳过（不重入）。
+ *
+ * 节拍：缺省 10 秒一拍（`intervalMs` 可配）；首拍在启动后一个节拍。每拍各读一次策略与登记表（不缓存，
+ *   与 A0 / A2 的落盘件同一口径：免得缓存与磁盘漂移）。
+ */
+
+import { randomUUID } from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+import { DEFAULT_CLAIM_LEASE_MS } from '@stratix/task-engine';
+
+import type { CapabilityRecord } from '../../core/capability';
+import {
+  DEFAULT_PUMP_TUNING,
+  LEADER_LEASE_FILE,
+  MAX_PUMP_EVENTS,
+  decide,
+  judgeLeaderLease,
+  leaderLeaseTtlMs,
+  nextLeaderLease,
+  parseLeaderLease,
+  type DecisionSummary,
+  type DispatchPumpEvent,
+  type LeaderLease,
+  type LeaderLeaseFile,
+  type PoolView,
+  type PumpBreakerSnapshot,
+  type PumpState,
+  type PumpTicket,
+  type PumpTuning,
+  type UnmatchedTask,
+  type WakePlan,
+} from '../../core/dispatch';
+import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
+import {
+  appendCopilotEventPacket,
+  buildEventPacket,
+  COPILOT_EVENTS_ARCHIVE_MAX,
+  COPILOT_EVENTS_DEFAULT_LIMIT,
+  COPILOT_EVENTS_FILE,
+  encodeCopilotEventPacket,
+  latestCopilotEventPackets,
+  parseCopilotEventPackets,
+  type CopilotEventPacket,
+} from '../../core/needs-you';
+import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
+import type { CharacterTask, MissionView } from '../../core/types';
+
+import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
+import { createDispatchPolicyService } from './dispatch-policy-service';
+import { createNodeCapabilityStore } from './persistence/capability-store';
+import { createWakeAdapter, type WakeProcessExitInfo } from './wake-adapter';
+
+/** 缺省节拍（SPEC：10 秒一拍）。 */
+export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
+/**
+ * 泵签发的唤醒票的有效期（SAC FIX2 · F-23「寿命同寿」）：≥ 首个租约（15 分钟）+ 10 分钟。
+ * 票是 worker 认领与报结局的凭据 —— worker 被叫醒、启动会话、读任务、再调认领，全程都要带着它；
+ * 缺省的 10 分钟（DESIGN §9.3）比一份租约还短，worker 按时来认领会因为「票刚过期」白跑一趟。
+ * A1 票台自己的缺省值不动（10 分钟），泵签票时显式给这个值。
+ */
+export const PUMP_WAKE_TICKET_TTL_MS = DEFAULT_CLAIM_LEASE_MS + 10 * 60_000;
+/**
+ * unmatched 去重表的条数上限。正常情况下它跟着「排队中的任务数」收放（任务不在队列里了就删），
+ * 这里只是兜底 —— 世界态再大也最多记这么多条。
+ */
+export const MAX_UNMATCHED_SEEN = 1000;
+
+/**
+ * 真唤醒的开关环境变量名（SAC B05b；SAC FIX4b · R3-01 起缺省改「开」）：值为 `0` 才显式关
+ * （回退成只打日志的日志实现）；不设 / 留空 / `1` 都接真唤醒 adapter；其它取值不猜 ⇒ 按关跑并告警。
+ */
+export const DISPATCH_WAKE_ENV_VAR = 'STRATIX_DISPATCH_WAKE';
+
+/** {@link parseWakeSwitch} 的结果（形状照 openclaw exec 开关的解析）。 */
+export type WakeSwitchParseResult =
+  | { readonly ok: true; readonly enabled: boolean }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * 解析 `STRATIX_DISPATCH_WAKE`（**纯函数**，不读环境 —— 取值由调用方传进来）：
+ * 缺省 / 空白 / `1` ⇒ 开（FIX4b · R3-01：真唤醒是缺省产品路径，openclaw 通道真起进程；
+ * 其它通道在 adapter 里如实回 channel_not_supported）；`0`（首尾空白不计）⇒ 显式关（日志实现）；
+ * 其它 ⇒ 失败（错误文案只说规则，**不回显取值**），按关跑。
+ * why 写歪的取值仍然按关：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
+ * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律不当「开」并告警 —— 缺省开扩大的是「没表态」的情形，
+ * 不是「表了态但写歪」的情形。
+ */
+export function parseWakeSwitch(value: string | undefined): WakeSwitchParseResult {
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: true };
+  const trimmed = value.trim();
+  if (trimmed === '1') return { ok: true, enabled: true };
+  if (trimmed === '0') return { ok: true, enabled: false };
+  return {
+    ok: false,
+    error: '开关取值非法 —— 只许 1（开）/ 0（关）；不设或留空 = 开（缺省真唤醒）',
+  };
+}
+
+/**
+ * 真正叫醒 worker 的端口（缺省实现见文件头）。返回 `{ channel }` = 真的起了 worker（B05b 的
+ * 真唤醒 adapter）；返回 void = 日志实现。泵只按「有没有 channel」决定要不要记 `task.wake_spawned`。
+ */
+export type DispatchPumpWake = (
+  plan: WakePlan,
+  ticket: IssuedWakeTicket
+) => void | { readonly channel: string } | Promise<void | { readonly channel: string }>;
+
+/** 泵依赖的外部读口 / 写口（都可注入；带缺省的三项由数据目录推出来）。 */
+export interface DispatchPumpPorts {
+  /** 世界态里的任务（排队 + 在办）与编组任务。 */
+  readonly getState: () => {
+    readonly tasks?: readonly CharacterTask[];
+    readonly missions?: readonly MissionView[];
+  };
+  /** A1 的签票口（组合根递 taskService.issueWakeTicket —— 与认领入口是同一个票台）。 */
+  readonly issueWakeTicket: (input: {
+    readonly workerId: string;
+    readonly taskHints: readonly string[];
+    readonly ttlMs?: number;
+    /** 票绑定的任务（SAC FIX5 · R4-01）：计划点名的那条首选任务；认领入口按它校验回执。 */
+    readonly bindTaskId?: string;
+  }) => IssuedWakeTicket;
+  /** 限流熔断器的只读快照（taskService.rateLimitSnapshot）。缺省 = 没有通道在报错。 */
+  readonly rateLimitSnapshot?: () => PumpBreakerSnapshot;
+  /** 现在生效的策略（A2）。缺省 = `<dataDir>/dispatch-policy.json`（每拍读一次，不缓存）。 */
+  readonly readPolicy?: () => DispatchPolicy;
+  /** 能力登记表（A0）。缺省 = `<dataDir>/capability-registry.json`（每拍读一次，不缓存）。 */
+  readonly readRegistry?: () => readonly CapabilityRecord[];
+  /**
+   * 回合收尾裁决口（SAC FIX4b · R3-02）：真唤醒起的 worker 进程退出且没留显式结局时，
+   * 泵代它调这一口（taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
+   * 结构化类型（不 import task-service）：组合根递 `executionLoop.endPullTaskRound` 即可。
+   * `claimEpoch` 必带（SAC FIX5 · R4-03，fencing 必选）：从 {@link recallConsumedWakeTicket} 召回的
+   * 认领 epoch —— 上一轮被重新认领过的，按过期轮归档（kept / stale_round），不误伤新 worker 的在办。
+   * 不给这一口 ⇒ 退出上报退化为只移除在跑登记（B05b 的旧行为）。
+   */
+  readonly endPullTaskRound?: (request: {
+    readonly taskId: string;
+    readonly outputTail: string;
+    readonly claimEpoch: number;
+  }) => unknown;
+  /**
+   * 票据召回口（SAC FIX5 · R4-03）：按票 secret 找回已消费的唤醒票（含换过任务后留档的），
+   * 退出上报据此拿回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）与
+   * **票实际换来的那条任务**（`consumedForTaskId`，SAC FIX6 · N1）—— 泵签的票默认带备选，
+   * 首选领不到时认领入口合法换成备选，退出上报必须绑定换来的那条（epoch 也是它的），
+   * 不能拿计划点名的首选张冠李戴（MCP 结果路径同一把尺，task-service.resolvePullResultHolder）。
+   * 结构化类型：组合根递 `executionLoop.recallConsumedWakeTicket`。
+   * 召不回（票没消费过 / 票台上没这张）⇒ null：没有起跑过的回合，退出上报不代收尾（记日志跳过）。
+   */
+  readonly recallConsumedWakeTicket?:
+    | ((secret: string) => {
+        readonly consumedEpoch?: number;
+        readonly consumedForTaskId?: string;
+      } | null)
+    | undefined;
+}
+
+/** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
+export interface DispatchPumpSettings {
+  /** 节拍间隔（毫秒；缺省 10 秒）。 */
+  readonly intervalMs?: number;
+  /** 泵的可调项（缺省见 core/dispatch/pump.ts 的 DEFAULT_PUMP_TUNING；池唤醒间隔缺省 = 节拍的九成）。 */
+  readonly tuning?: Partial<PumpTuning>;
+  /** 唤醒 worker 的实现（缺省按 `STRATIX_DISPATCH_WAKE` 开关切：关 = 只打日志并记事件；开 = 真唤醒 adapter）。 */
+  readonly wake?: DispatchPumpWake;
+  /**
+   * 环境读口（SAC B05b；缺省 process.env）—— 开关 `STRATIX_DISPATCH_WAKE` 从这里读，
+   * 注入它是为了让单测不碰进程级环境变量（同 wiring 测试的 withPumpSwitch 先例）。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * 真唤醒用的子进程工厂（SAC B05b；缺省 = bwrap PID namespace 包裹的直接 spawn ——
+   * 与执行环同一回收边界）。开关关或显式给了 `wake` 时不起作用。
+   */
+  readonly wakeProcessFactory?: ProcessFactory;
+  /** 真唤醒的启动确认窗口毫秒（SAC B05b；缺省 1000）。 */
+  readonly wakeStartupConfirmMs?: number;
+  /** 事件外送口（缺省只进泵自己的事件环）。 */
+  readonly onEvent?: (event: DispatchPumpEvent) => void;
+  /**
+   * 各池本小时已花（键 = 池名；缺省不给数据 = 预算不设限）。
+   * why 是端口：A2 的预算只有 `perHour` 上限，仓库里没有「谁花了多少」的记账 ⇒ 谁记账谁递进来。
+   */
+  readonly readSpend?: () => Readonly<Record<string, number>>;
+  /** 时钟（缺省 Date.now）。 */
+  readonly now?: () => number;
+  /** 日志口。 */
+  readonly logger?: (line: string) => void;
+  /** 告警口。 */
+  readonly warn?: (line: string) => void;
+}
+
+export interface DispatchPumpOptions extends DispatchPumpSettings {
+  /** 数据目录：leader 租约文件 `<dataDir>/dispatch-pump-leader.json` 落在这里。 */
+  readonly dataDir: string;
+  readonly ports: DispatchPumpPorts;
+  /** 持有者身份（缺省随机；单测注入固定值）。 */
+  readonly holderId?: string;
+  /** 节拍源（缺省 setInterval + unref；返回清除函数）。 */
+  readonly setTimer?: (callback: () => void, intervalMs: number) => () => void;
+  /** leader 租约的落盘件（缺省 = `<dataDir>/dispatch-pump-leader.json`）。 */
+  readonly leaseStore?: DispatchPumpLeaseStore;
+  /** 副驾事件包存档（SAC D11 ③；缺省 = `<dataDir>/copilot-events.jsonl` 的 jsonl 落盘件）。 */
+  readonly copilotEvents?: CopilotEventArchive;
+}
+
+/** 一拍里签出去的唤醒计划（读口用；票的 secret 不在这里）。 */
+export interface WakePlanRecord {
+  readonly plan: WakePlan;
+  readonly wakeTicketId: string;
+  readonly wakeTicketExpiresAt: number;
+  /** 唤醒端口抛错了（票已从泵的票据日志撤掉，下一拍重排）。 */
+  readonly wakeFailed: boolean;
+}
+
+/** 一拍的结果。 */
+export interface PumpTickReport {
+  readonly at: number;
+  /** 这一拍是不是 leader（持有租约才泵）。 */
+  readonly leader: boolean;
+  /** 租约这一拍的动作：create 建 / renew 续 / takeover 接管 / standby 等别人到期。 */
+  readonly lease: 'create' | 'renew' | 'takeover' | 'standby';
+  /** 不是 leader 时：对方的租约到什么时候。 */
+  readonly retryAt: number | null;
+  /** 这一拍的决策摘要（候选数、计划数、被各条规则挡下的计数……）；不是 leader = null。 */
+  readonly decision: DecisionSummary | null;
+  /** 签了票的唤醒计划（按排队次序）。 */
+  readonly plans: readonly WakePlanRecord[];
+  /** 这一拍等太久仍无人可领的任务。 */
+  readonly unmatched: readonly UnmatchedTask[];
+  /** 本拍新记的 unmatched 条数（同一任务同一原因只记一次）。 */
+  readonly unmatchedNew: number;
+  /** 唤醒端口抛错的次数。 */
+  readonly wakeFailed: number;
+  /** 各池这一拍的视图。 */
+  readonly pools: readonly PoolView[];
+  /** 这一拍中途出错的说明（读口 / 签票口抛了）；没出错 = null。出错不影响下一拍。 */
+  readonly problem: string | null;
+}
+
+/** 读口 `GET /api/dispatch/pump` 的数据面。 */
+export interface DispatchPumpSnapshot {
+  readonly running: boolean;
+  /** 此刻是不是 leader（上一拍持有租约）。 */
+  readonly leader: boolean;
+  readonly holderId: string;
+  readonly intervalMs: number;
+  /** 跑过的拍数（被跳过的不算）。 */
+  readonly ticks: number;
+  /** 因上一拍没跑完而跳过的拍数。 */
+  readonly skippedTicks: number;
+  /** 最近一拍；一拍没跑 = null。 */
+  readonly last: PumpTickReport | null;
+  /** 最近的事件（最多 MAX_PUMP_EVENTS 条，旧在前）。 */
+  readonly events: readonly DispatchPumpEvent[];
+}
+
+export interface DispatchPumpService {
+  /** 持有者身份（写在租约里）。 */
+  readonly holderId: string;
+  /** 启动定时器（幂等；停了之后不能再起）。返回这次有没有真的起。 */
+  start(): boolean;
+  /** 清定时器、释放租约。幂等。 */
+  stop(): void;
+  /** 手动触发一拍（不等定时器）。上一拍没跑完 / 已停 ⇒ 回 null。永不 reject。 */
+  tick(at?: number): Promise<PumpTickReport | null>;
+  /** 读口数据面。 */
+  snapshot(): DispatchPumpSnapshot;
+  /** 读口响应（与框架无关）：200 + `{ success: true, data }`。 */
+  httpResponse(): { readonly status: 200; readonly body: { readonly success: true; readonly data: DispatchPumpSnapshot } };
+}
+
+/** 没接泵时的读口响应（与 needs-you / rate-limit 读口未附着时同一口径）。 */
+export function dispatchPumpUnavailableResponse(): {
+  readonly status: 503;
+  readonly body: { readonly success: false; readonly error: string; readonly code: 'unavailable' };
+} {
+  return { status: 503, body: { success: false, error: 'dispatch pump not attached', code: 'unavailable' } };
+}
+
+const EMPTY_TASKS: readonly CharacterTask[] = [];
+const PROBLEM_CODE_POINTS = 300;
+
+function describeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return [...text].slice(0, PROBLEM_CODE_POINTS).join('');
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === code;
+}
+
+// ============================================================================
+// leader 租约的落盘件（缺省 = 数据目录上一个带到期时间的租约文件）
+// ============================================================================
+
+/** 租约怎么存（缺省是数据目录上的文件；单测可换成带夹子的）。 */
+export interface DispatchPumpLeaseStore {
+  read(): LeaderLeaseFile;
+  /** 写一份租约。失败回 false（不抛）。 */
+  write(lease: LeaderLease, action: 'create' | 'renew' | 'takeover'): boolean;
+  /** 释放：只有租约是 holderId 的才删。 */
+  release(holderId: string): void;
+}
+
+function readLeaseFile(target: string): LeaderLeaseFile {
+  let text: string;
+  try {
+    text = fs.readFileSync(target, 'utf8');
+  } catch (error) {
+    return isErrno(error, 'ENOENT') ? { state: 'absent' } : { state: 'corrupt' };
+  }
+  try {
+    const lease = parseLeaderLease(JSON.parse(text));
+    return lease === null ? { state: 'corrupt' } : { state: 'held', lease };
+  } catch {
+    return { state: 'corrupt' };
+  }
+}
+
+/**
+ * 数据目录上的租约文件 `<dataDir>/dispatch-pump-leader.json`。
+ * 建（create）用 `wx`（已存在就失败 —— 两个进程同一瞬间都看到「没主」时只有一个建得成）；
+ * 续与接管用同目录临时文件 + rename（不留半截 JSON）。读不出来按「坏了」报（接管前先回读确认）。
+ */
+export function createFileLeaseStore(dataDir: string): DispatchPumpLeaseStore {
+  const target = path.join(dataDir, LEADER_LEASE_FILE);
+  return {
+    read: () => readLeaseFile(target),
+    write(lease, action) {
+      const body = `${JSON.stringify(lease)}\n`;
+      const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        if (action === 'create') {
+          fs.writeFileSync(target, body, { flag: 'wx' });
+        } else {
+          fs.writeFileSync(temporary, body, { flag: 'wx' });
+          fs.renameSync(temporary, target);
+        }
+        return true;
+      } catch {
+        try {
+          fs.unlinkSync(temporary);
+        } catch {
+          // 临时文件本来就没写出来（或已经 rename 走了）：没什么可清的。
+        }
+        return false;
+      }
+    },
+    release(holderId) {
+      const file = readLeaseFile(target);
+      if (file.state !== 'held' || file.lease.holderId !== holderId) return;
+      try {
+        fs.unlinkSync(target);
+      } catch {
+        // 删不掉也没关系：租约会自己过期（TTL 到了别的进程照常接管）。
+      }
+    },
+  };
+}
+
+// ============================================================================
+// 副驾事件包存档（SAC D11 ③）
+// ============================================================================
+
+/** 副驾事件包存档的读 / 追加口（jsonl 落盘件的内存投影；组合根与测试都可注入替身）。 */
+export interface CopilotEventArchive {
+  /** 追加一份事件包（超容量滚动丢弃最旧；落盘失败只告警，不影响调用方）。 */
+  append(packet: CopilotEventPacket): void;
+  /** 取最近的 N 条，最新的在前（limit 缺省 50，收幅到容量上限）。 */
+  list(options?: { readonly limit?: number }): readonly CopilotEventPacket[];
+}
+
+/**
+ * 数据目录上的副驾事件包存档 `<dataDir>/copilot-events.jsonl`（SAC D11 ③）：
+ * 一行一份包（JSON），**只追加**；容量上限 COPILOT_EVENTS_ARCHIVE_MAX = 500 条，超限滚动丢弃最旧
+ * （未到上限走追加，到上限才整档重写 —— 事件被去重与兜底后很少发生，重写有界）。
+ *
+ * 懒加载：构造不碰磁盘，第一次 append / list 才读档（每拍一次的 tick 不为空档付 IO）；
+ * 读档的坏行跳过（parseCopilotEventPackets 计数），落盘失败只告警 —— 存档是旁路观测面，
+ * 不让任务调度为一本记不上的账停下来。
+ */
+export function createNodeCopilotEventArchive(options: {
+  readonly dataDir: string;
+  readonly logger?: (line: string) => void;
+}): CopilotEventArchive {
+  const warn = options.logger ?? ((line: string) => console.warn(line));
+  const target = path.join(options.dataDir, COPILOT_EVENTS_FILE);
+  let packets: CopilotEventPacket[] | null = null;
+
+  const ensureLoaded = (): void => {
+    if (packets !== null) return;
+    let content: string | null = null;
+    try {
+      content = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+    } catch (error) {
+      warn(`[copilot-events] 存档读不了（按空档起）：${error instanceof Error ? error.message : String(error)}`);
+    }
+    packets = [...parseCopilotEventPackets(content).packets];
+  };
+
+  return {
+    append(packet) {
+      ensureLoaded();
+      const before = packets?.length ?? 0;
+      const rolled = appendCopilotEventPacket(packets ?? [], packet);
+      packets = [...rolled];
+      // 只有真的挤掉了旧条目（档已满还追加）才整档重写；未满上限一律走追加。
+      const droppedOldest = before >= COPILOT_EVENTS_ARCHIVE_MAX;
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        if (droppedOldest) {
+          const body = `${rolled.map(encodeCopilotEventPacket).join('\n')}\n`;
+          const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+          try {
+            fs.writeFileSync(temporary, body, { flag: 'wx' });
+            fs.renameSync(temporary, target);
+          } catch (error) {
+            try {
+              fs.unlinkSync(temporary);
+            } catch {
+              // 临时文件本来就没写出来（或已经 rename 走了）：没什么可清的。
+            }
+            throw error;
+          }
+        } else {
+          fs.appendFileSync(target, `${encodeCopilotEventPacket(packet)}\n`);
+        }
+      } catch (error) {
+        warn(`[copilot-events] 存档落盘失败（内存里已记）：${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    list(reading) {
+      ensureLoaded();
+      return latestCopilotEventPackets(packets ?? [], reading?.limit ?? COPILOT_EVENTS_DEFAULT_LIMIT);
+    },
+  };
+}
+
+// ============================================================================
+// 服务
+// ============================================================================
+
+export function createDispatchPumpService(options: DispatchPumpOptions): DispatchPumpService {
+  const now = options.now ?? ((): number => Date.now());
+  const logger = options.logger ?? ((): void => {});
+  const warn = options.warn ?? ((line: string): void => console.warn(line));
+  const holderId = options.holderId ?? `pump-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const intervalMs =
+    options.intervalMs !== undefined && Number.isFinite(options.intervalMs) && options.intervalMs > 0
+      ? options.intervalMs
+      : DEFAULT_PUMP_INTERVAL_MS;
+  if (options.intervalMs !== undefined && intervalMs !== options.intervalMs) {
+    warn(`[dispatch-pump] 节拍间隔不合法（${String(options.intervalMs)}），改用缺省 ${DEFAULT_PUMP_INTERVAL_MS} 毫秒`);
+  }
+  const tuning: PumpTuning = {
+    ...DEFAULT_PUMP_TUNING,
+    ...options.tuning,
+    poolWakeIntervalMs:
+      options.tuning?.poolWakeIntervalMs ?? Math.max(1, Math.floor(intervalMs * 0.9)),
+  };
+  const ttlMs = leaderLeaseTtlMs(intervalMs);
+  const leaseStore = options.leaseStore ?? createFileLeaseStore(options.dataDir);
+  // ---- 缺省 wake 的开关（SAC B05b）：显式注入优先；没注入按 STRATIX_DISPATCH_WAKE 切 ----
+  const env = options.env ?? process.env;
+  const parsedWake = parseWakeSwitch(env[DISPATCH_WAKE_ENV_VAR]);
+  if (!parsedWake.ok) {
+    warn(`[dispatch-pump] ${DISPATCH_WAKE_ENV_VAR} 配置无效，唤醒按缺省日志实现运行：${parsedWake.error}`);
+  }
+  const wakeEnabled = parsedWake.ok && parsedWake.enabled;
+  const logOnlyWake: DispatchPumpWake = (plan) => {
+    logger(
+      `[dispatch-pump] 唤醒 worker=${plan.worker.id} 任务=${plan.taskId}` +
+        `（备选 ${plan.alternatives.length > 0 ? plan.alternatives.join('、') : '无'}）` +
+        `${plan.probe ? '【半开探活】' : ''}`
+    );
+  };
+  const wake: DispatchPumpWake = options.wake ?? (wakeEnabled ? createWakeAdapter({
+    dataDir: options.dataDir,
+    factory: options.wakeProcessFactory ?? createNodeProcessFactory({ pidNamespace: true }),
+    getTask: (taskId) => options.ports.getState().tasks?.find((task) => task.id === taskId),
+    ...(options.wakeStartupConfirmMs !== undefined
+      ? { startupConfirmMs: options.wakeStartupConfirmMs }
+      : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
+    ...(options.ports.endPullTaskRound !== undefined
+      ? {
+          // 进程退出有人管（SAC FIX4b · R3-02）：worker 没留显式结局就退出 ⇒ 泵代它收尾。
+          // 已显式 complete/fail / 提问挂起 / 被重新认领的，裁决口自己会回 kept（不误伤）。
+          // fencing 必选（SAC FIX5 · R4-03）：claimEpoch 从票里召回（票消费时记下的认领 epoch）——
+          // 召不回（worker 压根没认领）⇒ 没有起跑过的回合可收尾，跳过并记日志（任务下一拍自然重排）。
+          // secret 只作召回的键，不进日志。
+          onProcessExit: (info: WakeProcessExitInfo): void => {
+            const recalled = options.ports.recallConsumedWakeTicket?.(info.wakeTicketSecret) ?? null;
+            const claimEpoch = recalled?.consumedEpoch;
+            if (claimEpoch === undefined) {
+              logger(
+                `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+                  ` 无已消费的唤醒票（worker 没认领过）：没有可收尾的回合，跳过`
+              );
+              return;
+            }
+            // 退出上报绑定「票实际换来的那条任务」（SAC FIX6 · N1）：泵签的票默认带备选，
+            // 首选领不到时认领入口合法换成备选并消费票 —— epoch 与 consumedForTaskId 都是
+            // 票消费时记下的（同一条任务的），而 info.taskId 只是计划点名的**首选**。
+            // 拿首选上报会认错任务：首选若已被别人认领，别人在办的任务会被误判
+            // worker_exited_without_result；真正在办的备选反而永远没人收尾（租约过期挂在 running）。
+            // 与 MCP 结果路径同一把尺（resolvePullResultHolder：这张票换来了哪条，就只对哪条生效）。
+            const endedTaskId = recalled?.consumedForTaskId ?? info.taskId;
+            const outcome = options.ports.endPullTaskRound?.({
+              taskId: endedTaskId,
+              outputTail: info.outputTail,
+              claimEpoch,
+            }) as { readonly action?: string } | undefined;
+            logger(
+              `[dispatch-pump] worker 进程退出 任务=${endedTaskId} worker=${info.workerId} exit=${info.exitCode}` +
+                ` epoch=${claimEpoch}` +
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/过期轮)'}` +
+                `${endedTaskId !== info.taskId ? `（票由首选 ${info.taskId} 合法换成备选，上报绑定实际认领的备选）` : ''}`
+            );
+          },
+        }
+      : {}),
+  }) : logOnlyWake);
+  const onEvent = options.onEvent;
+
+  const policyService =
+    options.ports.readPolicy === undefined ? createDispatchPolicyService({ dataDir: options.dataDir, warn }) : null;
+  const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
+  const capabilityStore =
+    options.ports.readRegistry === undefined
+      ? createNodeCapabilityStore({
+          dataDir: options.dataDir,
+          logger: warn,
+          // pool 必填（SAC FIX4b · R3-08）：缺 pool 的存量记录按策略的第一个池回填（迁移），读口告警带 pool_required。
+          defaultPool: () => {
+            const pools = readPolicy().pools;
+            return pools === undefined ? undefined : Object.keys(pools)[0];
+          },
+        })
+      : null;
+  // 副驾事件包存档（SAC D11 ③）：懒加载落盘件 —— 构造与每拍都不碰磁盘，第一条包写入时才读档。
+  const copilotEvents =
+    options.copilotEvents ?? createNodeCopilotEventArchive({ dataDir: options.dataDir, logger: warn });
+  const readRegistry =
+    options.ports.readRegistry ?? ((): readonly CapabilityRecord[] => capabilityStore?.load().records ?? []);
+  const readBreaker = options.ports.rateLimitSnapshot ?? ((): PumpBreakerSnapshot => ({ channels: [], now: now() }));
+
+  // ---- 跨拍的状态（全部有界）----
+  /** 泵自己签过的票（按签发次序；过期的每拍清；上限 MAX_WAKE_TICKETS）。 */
+  let tickets: PumpTicket[] = [];
+  let pools: PumpState['pools'];
+  let workerWakeAt: PumpState['workerWakeAt'];
+  /** unmatched 去重：任务 id → 已记过的原因签名。 */
+  const unmatchedSeen = new Map<string, Set<string>>();
+  const events: DispatchPumpEvent[] = [];
+
+  let clearTimer: (() => void) | null = null;
+  let stopped = false;
+  let ticking = false;
+  let leader = false;
+  let ticks = 0;
+  let skippedTicks = 0;
+  let last: PumpTickReport | null = null;
+
+  const pushEvent = (event: DispatchPumpEvent): void => {
+    events.push(event);
+    if (events.length > MAX_PUMP_EVENTS) events.splice(0, events.length - MAX_PUMP_EVENTS);
+    if (onEvent === undefined) return;
+    try {
+      onEvent(event);
+    } catch (error) {
+      warn(`[dispatch-pump] 事件外送口抛错（不影响泵）：${describeError(error)}`);
+    }
+  };
+
+  const unmatchedSignature = (item: UnmatchedTask): string => `${item.reason}|${[...item.blocks].sort().join(',')}`;
+
+  /**
+   * 回执唯一绑定校验（SAC FIX5 · R4-01）：绑定票被换成了绑定之外的任务 ⇒ 回执作废。
+   * 判据是事实，不是推测：任务表里有认领记录挂着这张票（claim.wakeTicketId = 票 id），而那条任务
+   * ≠ bindTaskId —— 说明这张票换来的回执不是票面点名的任务。处置：告警事件
+   * （task.wake_receipt_mismatch）+ 票从泵的票据日志撤掉（不再占并发位 / 软预留，绑定任务当拍重排）。
+   * 认领入口（claimPullTask）在提交前就拦住同一件事；这里兜的是绕过了那道口的账（旧认领 / 异常路径），
+   * 以及把「已经发生的错配」如实告警出来。票的 secret 从不在事件与日志里出现。
+   */
+  const reconcileBoundTickets = (tasks: readonly CharacterTask[], at: number): PumpTicket[] => {
+    if (tickets.length === 0) return tickets;
+    const holderByTicketId = new Map<string, string>();
+    for (const task of tasks) {
+      const ticketId = task.claim?.wakeTicketId;
+      if (ticketId !== undefined) holderByTicketId.set(ticketId, task.id);
+    }
+    let next = tickets;
+    for (const ticket of next) {
+      if (ticket.bindTaskId === undefined) continue;
+      const claimedTaskId = holderByTicketId.get(ticket.id);
+      if (claimedTaskId === undefined || claimedTaskId === ticket.bindTaskId) continue;
+      warn(
+        `[dispatch-pump] 回执绑定不符：票 ${ticket.id} 绑定任务 ${ticket.bindTaskId}，`
+          + `实际被任务 ${claimedTaskId}（worker=${ticket.workerId}）换走 —— 回执作废，绑定任务重排`
+      );
+      pushEvent({
+        type: 'task.wake_receipt_mismatch',
+        at,
+        taskId: ticket.bindTaskId,
+        claimedTaskId,
+        workerId: ticket.workerId,
+        wakeTicketId: ticket.id,
+      });
+      next = next.filter((entry) => entry.id !== ticket.id);
+    }
+    return next;
+  };
+
+  const standbyReport = (at: number, retryAt: number): PumpTickReport => ({
+    at,
+    leader: false,
+    lease: 'standby',
+    retryAt,
+    decision: null,
+    plans: [],
+    unmatched: [],
+    unmatchedNew: 0,
+    wakeFailed: 0,
+    pools: [],
+    problem: null,
+  });
+
+  const releaseLease = (): void => {
+    if (leader) leaseStore.release(holderId);
+    leader = false;
+  };
+
+  /**
+   * 一拍。签到第一张票之前全是同步的（取租约 + 读口 + decide）⇒ 两个进程同一瞬间各跑一拍时，
+   * 谁先写到租约谁持有；之后的唤醒是异步的（逐条，不并发）。
+   */
+  const runTick = async (at: number): Promise<PumpTickReport> => {
+    // 1. leader 租约：取 / 续；写完回读确认才算持有。
+    const before = leaseStore.read();
+    const verdict = judgeLeaderLease(before, holderId, at);
+    let owned = false;
+    let retryAt: number | null = null;
+    let lease: PumpTickReport['lease'] = 'standby';
+    if (verdict.owned) {
+      lease = verdict.action;
+      const next = nextLeaderLease(before.state === 'held' ? before.lease : null, holderId, at, ttlMs);
+      leaseStore.write(next, verdict.action);
+      const after = leaseStore.read();
+      owned = after.state === 'held' && after.lease.holderId === holderId;
+      if (!owned) retryAt = after.state === 'held' ? after.lease.expiresAt : at + intervalMs;
+    } else {
+      retryAt = verdict.retryAt;
+    }
+    leader = owned;
+    if (!owned) {
+      // 不是持有者：这一拍不泵。上一拍还是 leader、这一拍不是 ⇒ 说明租约被别人接走了，说一声。
+      const previous = last;
+      if (previous?.leader) warn(`[dispatch-pump] 租约已被别的进程接走：${holderId} 转为待命`);
+      return standbyReport(at, retryAt ?? at + intervalMs);
+    }
+
+    // 2. 读队列与在办 → decide。
+    let applied: Pick<PumpTickReport, 'decision' | 'plans' | 'unmatched' | 'unmatchedNew' | 'wakeFailed' | 'pools'> = {
+      decision: null,
+      plans: [],
+      unmatched: [],
+      unmatchedNew: 0,
+      wakeFailed: 0,
+      pools: [],
+    };
+    let problem: string | null = null;
+    try {
+      const world = options.ports.getState();
+      const tasks = world.tasks ?? EMPTY_TASKS;
+      // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
+      // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
+      tickets = reconcileBoundTickets(tasks, at);
+      const decision = decide(
+        {
+          tasks,
+          missions: world.missions,
+          registry: readRegistry(),
+          policy: readPolicy(),
+          tickets,
+          breaker: readBreaker(),
+          spend: options.readSpend?.(),
+          pools,
+          workerWakeAt,
+        },
+        at,
+        tuning
+      );
+      const records: WakePlanRecord[] = [];
+      let wakeFailed = 0;
+
+      // 3. 对每条唤醒计划签票（首选 + 两条备选；软预留 90 秒由 A1 的票台裁定）→ 唤醒。
+      for (const plan of decision.plans) {
+        if (stopped) break;
+        let ticket: IssuedWakeTicket;
+        try {
+          ticket = options.ports.issueWakeTicket({
+            workerId: plan.worker.id,
+            taskHints: plan.hints,
+            ttlMs: PUMP_WAKE_TICKET_TTL_MS,
+            // 回执唯一绑定（SAC FIX5 · R4-01）：票绑定点名的那条首选任务，认领入口按它校验回执。
+            bindTaskId: plan.taskId,
+          });
+        } catch (error) {
+          // 签票口抛了：这一拍剩下的计划不再签（多半是票台的问题，连签只会连着抛）。
+          problem = `签唤醒票失败：${describeError(error)}`;
+          warn(`[dispatch-pump] ${problem}`);
+          break;
+        }
+        tickets.push({
+          id: ticket.id,
+          workerId: plan.worker.id,
+          taskHints: [...plan.hints],
+          issuedAt: at,
+          expiresAt: ticket.expiresAt,
+          bindTaskId: plan.taskId,
+        });
+        pushEvent({
+          type: 'task.wake_planned',
+          at,
+          taskId: plan.taskId,
+          workerId: plan.worker.id,
+          capabilityKey: plan.worker.capabilityKey,
+          pool: plan.worker.pool,
+          alternatives: plan.alternatives,
+          probe: plan.probe,
+          wakeTicketId: ticket.id,
+        });
+        let failed = false;
+        try {
+          const receipt = await wake(plan, ticket);
+          // 真唤醒成功（SAC B05b）：记 `task.wake_spawned`（channel 是能力登记表的通道段）。
+          // 日志实现回 void ⇒ 不产生这条事件（开关关时事件环与 B05b 之前逐字一致）。
+          if (receipt !== undefined && receipt !== null && typeof receipt === 'object' && 'channel' in receipt) {
+            pushEvent({
+              type: 'task.wake_spawned',
+              at,
+              taskId: plan.taskId,
+              workerId: plan.worker.id,
+              channel: receipt.channel,
+              wakeTicketId: ticket.id,
+            });
+          }
+        } catch (error) {
+          // 没叫醒 ⇒ 这张票在泵的票据日志里撤掉（不然那个并发位会被占满一整个票期）；下一拍重排。
+          // 票台里那张票没人持有 secret，到期自然作废；真有人拿着它来领，认领仍由引擎裁决。
+          failed = true;
+          wakeFailed += 1;
+          tickets = tickets.filter((entry) => entry.id !== ticket.id);
+          const detail = describeError(error);
+          // 真唤醒重试一次仍失败（SAC B05b）：记 `task.wake_failed`（detail 有界，不含票密钥）。
+          pushEvent({
+            type: 'task.wake_failed',
+            at,
+            taskId: plan.taskId,
+            workerId: plan.worker.id,
+            wakeTicketId: ticket.id,
+            detail: detail.length > 200 ? `…${detail.slice(detail.length - 200)}` : detail,
+          });
+          warn(`[dispatch-pump] 唤醒 worker 失败（worker=${plan.worker.id} 任务=${plan.taskId}）：${detail}`);
+        }
+        records.push({ plan, wakeTicketId: ticket.id, wakeTicketExpiresAt: ticket.expiresAt, wakeFailed: failed });
+      }
+
+      // 4. unmatched：同一任务同一原因只记一次事件。
+      //    TODO(B05 → 集成者)：把这份清单接进「需要你」的投影（core/needs-you 是纯读投影，没有入队入口）。
+      let unmatchedNew = 0;
+      for (const item of decision.unmatched) {
+        const signature = unmatchedSignature(item);
+        let seen = unmatchedSeen.get(item.taskId);
+        if (seen === undefined) {
+          seen = new Set<string>();
+          unmatchedSeen.set(item.taskId, seen);
+        }
+        if (seen.has(signature)) continue;
+        seen.add(signature);
+        unmatchedNew += 1;
+        pushEvent({
+          type: 'task.unmatched',
+          at,
+          taskId: item.taskId,
+          queuedMs: item.queuedMs,
+          reason: item.reason,
+          blocks: item.blocks,
+          detail: item.detail,
+        });
+        // 副驾事件包（SAC D11 ③）：与事件同一份去重口径 —— 只在新记一条时追加一份包
+        // （瓶颈观察面：追加是旁路，落盘失败只告警，不影响这一拍）。
+        copilotEvents.append(
+          buildEventPacket(
+            {
+              kind: 'unmatched',
+              taskId: item.taskId,
+              unmatchedReason: item.reason,
+              detail: item.detail,
+            },
+            at,
+          ),
+        );
+      }
+      // 去重表跟着队列收：不在排队里的任务把它的记录删掉（上限兜底）。
+      const queuedIds = new Set<string>();
+      for (const task of tasks) {
+        if (task.status === 'queued') queuedIds.add(task.id);
+      }
+      for (const taskId of unmatchedSeen.keys()) {
+        if (!queuedIds.has(taskId)) unmatchedSeen.delete(taskId);
+      }
+      if (unmatchedSeen.size > MAX_UNMATCHED_SEEN) unmatchedSeen.clear();
+
+      // 5. 各池的运行态带进下一拍；票据日志：过期的清掉，超上限时最老的让位（与 A1 票台满时的做法一致）。
+      pools = decision.pools;
+      workerWakeAt = decision.workerWakeAt;
+      tickets = tickets.filter((entry) => entry.expiresAt > at);
+      if (tickets.length > MAX_WAKE_TICKETS) tickets = tickets.slice(tickets.length - MAX_WAKE_TICKETS);
+      applied = { decision: decision.summary, plans: records, unmatched: decision.unmatched, unmatchedNew, wakeFailed, pools: decision.poolViews };
+    } catch (error) {
+      // 读口 / decide 抛了：这一拍作废（已签的票与已记的事件都作数），下一拍照常。
+      problem = `这一拍出错：${describeError(error)}`;
+      warn(`[dispatch-pump] ${problem}（下一拍照常）`);
+    }
+    return {
+      at,
+      leader: true,
+      lease,
+      retryAt: null,
+      ...applied,
+      problem,
+    };
+  };
+
+  /** 跑一拍的壳：上一拍没跑完 ⇒ 跳过（回 undefined）；一拍里出的错都接住（永不 reject）。 */
+  const guardedTick = async (at: number): Promise<PumpTickReport | undefined> => {
+    if (stopped) return undefined;
+    if (ticking) {
+      skippedTicks += 1;
+      return undefined;
+    }
+    ticking = true;
+    try {
+      const report = await runTick(at);
+      last = report;
+      if (report.leader) ticks += 1;
+      return report;
+    } catch (error) {
+      // 兜代码缺陷：读口抛错在 runTick 里已经接住并写进报告，正常走不到这里。
+      warn(`[dispatch-pump] 一拍没跑完就出错（下一拍照常）：${describeError(error)}`);
+      last = {
+        ...standbyReport(at, at + intervalMs),
+        leader,
+        lease: leader ? 'renew' : 'standby',
+        problem: describeError(error),
+      };
+      return last;
+    } finally {
+      ticking = false;
+      if (stopped) releaseLease();
+    }
+  };
+
+  const snapshot = (): DispatchPumpSnapshot => ({
+    running: clearTimer !== null,
+    leader,
+    holderId,
+    intervalMs,
+    ticks,
+    skippedTicks,
+    last,
+    events: [...events],
+  });
+
+  return {
+    holderId,
+    start(): boolean {
+      if (stopped || clearTimer !== null) return false;
+      const setTimer = options.setTimer ?? defaultSetTimer;
+      clearTimer = setTimer((): void => {
+        // 这条路径只兜代码缺陷：一拍里出的错在 guardedTick 里已经接住，正常走不到失败分支。
+        guardedTick(now()).catch((error: unknown) => {
+          warn(`[dispatch-pump] 一拍没跑完就出错（下一拍照常）：${describeError(error)}`);
+        });
+      }, intervalMs);
+      return true;
+    },
+    stop(): void {
+      if (stopped) return;
+      stopped = true;
+      clearTimer?.();
+      clearTimer = null;
+      // 有拍在跑：等它收尾再放租约（tick 的 finally 里放）。
+      if (!ticking) releaseLease();
+    },
+    async tick(at = now()): Promise<PumpTickReport | null> {
+      const report = await guardedTick(at);
+      return report === undefined ? null : report;
+    },
+    snapshot,
+    httpResponse(): { readonly status: 200; readonly body: { readonly success: true; readonly data: DispatchPumpSnapshot } } {
+      return { status: 200, body: { success: true, data: snapshot() } };
+    },
+  };
+}
+
+/** 缺省节拍源：setInterval + unref（不让泵一个人把进程拖住）；返回清除函数。 */
+function defaultSetTimer(callback: () => void, intervalMs: number): () => void {
+  const timer = setInterval(callback, intervalMs);
+  const handle = timer as unknown as { unref?: () => void };
+  if (typeof handle.unref === 'function') handle.unref();
+  return (): void => clearInterval(timer);
+}

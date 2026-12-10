@@ -18,6 +18,7 @@ import {
   type CharacterTask,
   type ClickMods,
   type MissionView,
+  type ProjectInstanceView,
   type UnitView,
   type WorldEvent,
   type WorldState,
@@ -1010,5 +1011,268 @@ describe('bridge 按 instanceId 过滤（task_184 / M1-10）', () => {
 
     emitState(stateWith({ activeInstanceId: null }));
     expect(bridge.scope()).toBe(DEFAULT_INSTANCE_ID);
+  });
+});
+
+describe('全项目总览 state → DTO（task_239_02_01）', () => {
+  function instance(instanceId: string, patch: Partial<ProjectInstanceView> = {}): ProjectInstanceView {
+    return {
+      instanceId,
+      projectId: `spx_${instanceId}`,
+      path: `/work/${instanceId}`,
+      title: `${instanceId} 标题`,
+      lastOpenedAt: 1,
+      pinned: false,
+      archived: false,
+      status: 'idle',
+      ...patch,
+    };
+  }
+
+  test('当前副本用真实实体派生，其他副本只读自己的摘要，不跨副本借任务', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const port: WorldScenePort = {
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    };
+    const bridge = createWorldBridge(port, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const running = (id: string, instanceId: string): CharacterTask => ({
+      id,
+      characterId: 'ch',
+      prompt: id,
+      status: 'running',
+      createdAt: 9_999,
+      startedAt: 9_999,
+      endedAt: null,
+      output: '',
+      instanceId,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+        { id: 'spx_wsp_b', name: 'Beta', description: '', formatVersion: 1 },
+        { id: 'spx_wsp_c', name: 'Gamma', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: false, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      tasks: [running('task_a', 'wsp_a'), running('task_b', 'wsp_b')],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    expect(syncs[0]).toEqual([
+      expect.objectContaining({ instanceId: 'wsp_a', projectName: 'Alpha', current: true, active: true, activeTaskCount: 1 }),
+      expect.objectContaining({ instanceId: 'wsp_b', projectName: 'Beta', current: false, active: false, activeTaskCount: 7 }),
+      expect.objectContaining({ instanceId: 'wsp_c', projectName: 'Gamma', current: false, active: null, activeTaskCount: null, hasAnomaly: null }),
+    ]);
+  });
+
+  test('排队数与单位五型计数：当前副本带真实值；非当前副本的缓存摘要没有这两项 ⇒ null，不回落成 0（task_223 / S3）', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    }, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const task = (
+      id: string,
+      instanceId: string,
+      characterId: string,
+      status: CharacterTask['status'],
+    ): CharacterTask => ({
+      id,
+      characterId,
+      prompt: id,
+      status,
+      createdAt: 9_999,
+      startedAt: status === 'queued' ? null : 9_999,
+      endedAt: null,
+      output: '',
+      instanceId,
+    });
+    const unit = (
+      id: string,
+      instanceId: string,
+      characterId: string,
+      status: UnitView['status'],
+    ): UnitView => ({
+      id,
+      name: id,
+      status,
+      missionId: null,
+      power: 1,
+      characterId,
+      instanceId,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: false, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      // wsp_b 的单位与任务混在同一份 state 里：不许被算进当前副本 wsp_a
+      units: [
+        unit('unit_a_busy', 'wsp_a', 'ch_a', 'busy'),
+        unit('unit_a_idle', 'wsp_a', 'ch_b', 'idle'),
+        unit('unit_b_busy', 'wsp_b', 'ch_c', 'busy'),
+      ],
+      tasks: [
+        task('a_q_1', 'wsp_a', 'ch_b', 'queued'),
+        task('a_q_2', 'wsp_a', 'ch_b', 'queued'),
+        task('a_r_1', 'wsp_a', 'ch_a', 'running'),
+        task('b_q_1', 'wsp_b', 'ch_c', 'queued'),
+      ],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    const [current, cached, unknown] = syncs[0];
+    // 当前副本：现算 ⇒ 真实排队数（在办 3 条里 queued 的 2 条）与单位五型计数
+    expect(current).toMatchObject({
+      instanceId: 'wsp_a',
+      current: true,
+      activeTaskCount: 3,
+      queuedTaskCount: 2,
+      unitStatusCounts: { idle: 1, executing: 1, failed: 0, completed: 0, offline: 0 },
+    });
+    expect(Object.isFrozen(current.unitStatusCounts)).toBe(true);
+    // 非当前副本且缓存摘要只有旧的四个字段 ⇒ 两项都是 null（未知），不是 0
+    expect(cached).toMatchObject({
+      instanceId: 'wsp_b', current: false, activeTaskCount: 7, queuedTaskCount: null, unitStatusCounts: null,
+    });
+    // 连缓存摘要都没有的副本 ⇒ 同样 null
+    expect(unknown).toMatchObject({
+      instanceId: 'wsp_c', current: false, activeTaskCount: null, queuedTaskCount: null, unitStatusCounts: null,
+    });
+  });
+
+  test('单位摘要与异常分项文案：当前副本现算；非当前副本（有缓存摘要 / 连缓存都没有）两项都是 null，不编造（task_223 / S4a）', () => {
+    const syncs: Array<readonly import('../bridge/bus-adapter').ProjectOverviewItem[]> = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items),
+    }, { now: () => 10_000 });
+    stops.push(() => bridge.destroy());
+    const task = (id: string, characterId: string, status: CharacterTask['status']): CharacterTask => ({
+      id,
+      characterId,
+      prompt: id,
+      status,
+      createdAt: 9_999,
+      startedAt: status === 'queued' ? null : 9_999,
+      endedAt: null,
+      output: '',
+      instanceId: 'wsp_a',
+    });
+    const unit = (patch: Partial<UnitView>): UnitView => ({
+      id: 'unit',
+      name: 'unit',
+      status: 'idle',
+      missionId: null,
+      power: 1,
+      instanceId: 'wsp_a',
+      ...patch,
+    });
+
+    emitState(stateWith({
+      activeInstanceId: 'wsp_a',
+      projects: [
+        { id: 'spx_wsp_a', name: 'Alpha', description: '', formatVersion: 1 },
+      ],
+      projectInstances: [
+        instance('wsp_a'),
+        instance('wsp_b', { overview: { active: false, activeTaskCount: 7, hasAnomaly: true, directoryMissing: false } }),
+        instance('wsp_c'),
+      ],
+      units: [
+        unit({ id: 'unit_a_busy', name: 'unit_a_busy', characterId: 'ch_a', status: 'busy' }),
+        unit({ id: 'unit_a_idle', name: 'unit_a_idle', characterId: 'ch_b' }),
+        unit({ id: 'unit_a_offline', name: 'unit_a_offline', characterId: 'ch_c', status: 'busy', online: false }),
+      ],
+      tasks: [
+        task('a_q_1', 'ch_b', 'queued'),
+        task('a_q_2', 'ch_b', 'queued'),
+        task('a_r_1', 'ch_a', 'running'),
+        task('a_ap_1', 'ch_a', 'awaiting_approval'),
+      ],
+    }));
+
+    expect(syncs).toHaveLength(1);
+    const [current, cached, unknown] = syncs[0];
+    // 当前副本：单位摘要现算（五色口径），每项带已判好的 status 与它自己的 queuedTaskCount
+    expect(Array.isArray(current.units)).toBe(true);
+    expect(current.units?.length).toBeGreaterThan(0);
+    current.units?.forEach((summary) => {
+      expect(summary).toHaveProperty('status');
+      expect(summary).toHaveProperty('queuedTaskCount');
+    });
+    expect(current.units).toEqual([
+      { id: 'unit_a_busy', name: 'unit_a_busy', status: 'executing', statusColor: 'green', queuedTaskCount: 0 },
+      { id: 'unit_a_idle', name: 'unit_a_idle', status: 'idle', statusColor: 'gray', queuedTaskCount: 2 },
+      { id: 'unit_a_offline', name: 'unit_a_offline', status: 'offline', statusColor: 'dark', queuedTaskCount: 0 },
+    ]);
+    expect(Object.isFrozen(current.units)).toBe(true);
+    // 当前副本：异常分项现算 —— 有一条待审批任务 ⇒ 只有「待审批」（目录在、服务没报错）
+    expect(Array.isArray(current.anomalyLabels)).toBe(true);
+    expect(current.anomalyLabels).toEqual(['待审批']);
+    expect(current).toMatchObject({ instanceId: 'wsp_a', hasAnomaly: true, activeTaskCount: 4, queuedTaskCount: 2 });
+    // 非当前副本、缓存摘要只有汇总位 hasAnomaly ⇒ 两项都是 null（未知）：不是空数组，也不拿汇总位编分项
+    expect(cached).toMatchObject({ instanceId: 'wsp_b', hasAnomaly: true, units: null, anomalyLabels: null });
+    // 连缓存摘要都没有的副本 ⇒ 同样 null
+    expect(unknown).toMatchObject({ instanceId: 'wsp_c', hasAnomaly: null, units: null, anomalyLabels: null });
+  });
+
+  test('已收到的空项目清单原样派生为空数组', () => {
+    const syncs: number[] = [];
+    const bridge = createWorldBridge({
+      syncUnits: () => undefined,
+      syncSelection: () => undefined,
+      syncProjectOverview: (items) => syncs.push(items.length),
+    });
+    stops.push(() => bridge.destroy());
+
+    emitState(stateWith({ projectInstances: [] }));
+    expect(syncs).toEqual([0]);
+  });
+
+  test('projectClick 发出真实 instanceId；destroy 后不派', () => {
+    const { port } = createFakePort();
+    const bridge = createWorldBridge(port);
+    const { events, stop } = collectWorldEvents();
+    stops.push(stop);
+
+    bridge.projectClick('wsp_real');
+    expect(events).toEqual([{ type: 'project.click', instanceId: 'wsp_real' }]);
+    bridge.destroy();
+    bridge.projectClick('wsp_late');
+    expect(events).toHaveLength(1);
+  });
+});
+
+describe('M0 demo.focus 纯表现事件转发', () => {
+  test('任务/角色 id 原样交给场景，不进入 WorldState', () => {
+    const calls: Array<{ taskId?: string; characterId?: string }> = [];
+    const { port, unitSyncs, selectionSyncs } = createFakePort();
+    const bridge = createWorldBridge({
+      ...port,
+      syncDemoFocus: (taskId, characterId) => { calls.push({ taskId, characterId }); },
+    }, { now: clock });
+    stops.push(() => bridge.destroy());
+    emitWorldEvent({ type: 'demo.focus', taskId: 'task_real', characterId: 'ch_real' });
+    expect(calls).toEqual([{ taskId: 'task_real', characterId: 'ch_real' }]);
+    expect(unitSyncs).toEqual([]);
+    expect(selectionSyncs).toEqual([]);
   });
 });

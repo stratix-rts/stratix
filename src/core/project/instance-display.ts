@@ -1,6 +1,7 @@
 /**
  * 文件职责：**副本（project instance）展示口径的共享纯函数**（@since v3.3，task_188 / M1-14）——
- *   「路径尾段」「在办任务数」「副本显示名」「任务归属」四份口径的**唯一**出处。
+ *   「路径尾段」「在办任务数」「排队任务数」「副本显示名」「任务归属」五份口径的**唯一**出处
+ *   （「排队任务数」@since task_223 / S3：RTS 画布标记上的「待办」数，是「在办任务数」的一个相位切片）。
  *   方案来源：docs/DESIGN-project-map.md §7.1「M1-14」行（大厅卡片字段）
  *             + §1.2.1（`ProjectInstanceView` 契约）+ §2.4（默认沙盒的 COALESCE 归属口径）。
  * 输入：core 契约里的纯数据（`ProjectInstanceView` / `CharacterTask` / 字符串）。
@@ -57,6 +58,25 @@ export function countActiveTasks(tasks: readonly CharacterTask[]): number {
       task.status === 'running' ||
       task.status === 'awaiting_approval'
     ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * 「待办 / 排队」数（@since task_223 / S3）—— 「待办 N 条」。
+ *
+ * 口径 = **只数** `status === 'queued'` 的任务条数：running / awaiting_approval 已经有人在跑、
+ *   或在等审批，不算「还没开工的待办」；终态（completed / failed / cancelled）更不算。
+ *   它是 {@link countActiveTasks}（三相之和）里 queued 那一相的切片，两个数同源。
+ * 与 countActiveTasks 同一口径 —— **只数相态，不判归属**：入参是调用方已经按副本过滤好的任务
+ *   （判归属的口径在 {@link tasksOfInstance}，两件事不许混在一处）。
+ */
+export function countQueuedTasks(tasks: readonly CharacterTask[]): number {
+  let count = 0;
+  for (const task of tasks) {
+    if (task.status === 'queued') {
       count += 1;
     }
   }

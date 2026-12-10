@@ -30,14 +30,42 @@
  * （gateway 接线单）；未接入探测时守门会判「该 CLI 未安装」并把任务直接 failed ——
  *   如实失败，不假装有人能跑（铁律④：绝不假装成功）。
  *
+ * ============ 审批续段的跨重启持久化（@since task_249）============
+ * service 进程才是真正会跨重启的那一侧 ⇒ 计划轮挂起的驱动上下文必须落盘，
+ *   否则「批准」在重启后没人能续发（挂单表是内存态）。
+ * 本模块接**真实 Node store**（<dataDir>/task-continuations/*.json，原子写 + 版本化），
+ *   显式注入优先（单测可换内存实现）。渲染侧没接 ⇒ 仍是旧降级（内存态，重启即丢）。
+ *
+ * ============ 限流熔断状态的跨重启持久化（@since task_1796755150215_15）============
+ * 熔断器的通道态只在内存里 ⇒ 发版重启后冷却保护消失，再派给该通道的任务照常 spawn ⇒
+ *   立刻 429。本模块缺省接**真实 Node 实现**（<dataDir>/rate-limit-breaker.json，原子写）：
+ *   启动时恢复未过期的冷却；显式注入优先（单测 / 嵌入方可换内存实现）。
+ *
  * @since v3.41（task_078 / service-split A2）。
  */
 
-import { createTransportFor } from '../../app/services/cli-transport';
-import type { CliAdapterOptions } from '../../app/services/cli-transport';
+import path from 'path';
+
+import {
+  createNodeProcessFactory,
+  createTransportFor,
+  parseDshModelEndpoint,
+  parseDshRunner,
+  DSH_MODEL_ENDPOINT_ENV_VAR,
+  DSH_RUNNER_ENV_VAR,
+  type CliAdapterOptions,
+  type DshModelEndpoint,
+  type DshRunner,
+} from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import type { GoalPumpHooks } from '../../app/services/goal-service';
+import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
+import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
+import { resolveRuntimePaths } from '../../app/services/runtime-paths';
+import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskService } from '../../app/services/task-service';
 import type { TaskService, TaskServiceDeps, TaskTransportFactory, TaskTransportPort } from '../../app/services/task-service';
+import { createNodeTaskWorkspaceLifecycle } from '../../app/services/task-workspace-lifecycle-node';
 import type { CoreStore } from '../../core/store';
 import type { TaskManager } from '../../core/task';
 import { isCustomAgentKind } from '../../core/types';
@@ -63,11 +91,18 @@ export interface ServiceTaskExecutionDeps extends ServiceTaskExecutionPorts {
   readonly store: CoreStore;
   /** core 任务域写入面（相位回报：start / complete / fail）。 */
   readonly taskManager: TaskManager;
+  /** Stratix 数据目录；缺省按 runtime-paths 解析（与 gateway 正常启动同口径）。 */
+  readonly dataDir?: string;
   /**
    * transport 工厂（缺省 = 直接 spawn 子进程的那种，见 createNodeCliTransportFactory）。
    * 单测注入 fake adapter（echo 型测试替身）；生产走真实子进程。
    */
   readonly createTransport?: TaskTransportFactory;
+  /**
+   * goal 爬山循环的泵钩子（SAC E15）：门禁管线出结果 / 裁决落定 / 无裁决收场时推进一轮。
+   * 只在组合根给了 goalService 时挂（缺省 ⇒ 泵不推进，行为与 E15 之前逐字一致）。
+   */
+  readonly goalRounds?: GoalPumpHooks;
 }
 
 /** node-process 工厂的可选参数。 */
@@ -106,14 +141,162 @@ function unsupportedTransport(kind: AgentKind): TaskTransportPort {
  *
  * 自定义 agent（`custom:<id>`）：其 adapter 要按**注册行模板**动态构造（注册行在主进程 DB 里，
  *   归 A3 存储归一 / A4 gateway 接线），本单不接 —— 如实返回一条失败 transport（原因不失真）。
+ *
+ * PID namespace 隔离（@since task_244_02）：service worker 拉起的 CLI **默认**关进独立
+ *   PID namespace（bwrap 包裹 + 内层守卫自检）—— 真实工厂显式带 `pidNamespace: true`。
+ *   注入的 fake transport（`deps.createTransport`）不受影响：那是另一条路，本函数不碰。
+ *
+ * 进程回收边界（@since task_241）：本文件的 `pidNamespace: true` 同时也是**任务级回收边界** ——
+ *   每个 spawn 一个独立 ns ⇒ ns 的 init 退出时，内核把 ns 内**所有**进程一起收掉
+ *   （含 worker 用 setsid / nohup / double-fork 拉起、已经换了进程组的后代）；
+ *   配合 runtime 的**有界 KILL 兜底**（TERM 之后边界仍不退出 ⇒ SIGKILL），
+ *   四条终态路径（正常 / 非零 / 取消 / 超时）都不会留下监听端口或孤儿进程。
+ *   边界只作用于**本任务自己的 ns** ⇒ owner dev 与并行角色任务不受影响。
+ *   真机证据见 `reports/weak-model/task-241.md` 与 `src/app/__tests__/task-process-cleanup.test.ts`。
+ *
+ * ============ openclaw 的两种执行形态（@since SAC B06a）============
+ *   - **缺省（网关路径）**：`openclaw agent --message … --json` 的本地进程只是网关的客户端，
+ *     真正干活的 agent run 在网关那边 ⇒ 落不进上面这个 ns，终止后还要显式 `chat.abort`
+ *     （cli-transport/adapters/openclaw.ts 的中止钩子）；
+ *   - **嵌入式 exec 形态**（service 进程环境 `STRATIX_OPENCLAW_EXEC=1`，见 resolveServiceAdapterOptions）：
+ *     `openclaw agent exec` —— agent 循环就是这个 CLI 进程，它起的 shell 是它的子进程 ⇒ **整个 worker
+ *     都在这次 spawn 的 ns 里**，终止 = killTree，不需要也不会去打网关。
+ *   两种形态由 `options.adapterOptions.exec` 选择；本函数本身对两家一视同仁（同一个工厂、同一个 ns 包裹）。
  */
 export function createNodeCliTransportFactory(
   options: NodeCliTransportFactoryOptions = {}
 ): TaskTransportFactory {
   return (kind: AgentKind): TaskTransportPort => {
     if (isCustomAgentKind(kind)) return unsupportedTransport(kind);
-    return createTransportFor(kind, options.adapterOptions ?? {}, { logger: options.logger });
+    return createTransportFor(kind, options.adapterOptions ?? {}, {
+      factory: createNodeProcessFactory({ pidNamespace: true }),
+      logger: options.logger,
+    });
   };
+}
+
+// ============================================================================
+// service 侧 adapter 配置的来源（@since task_219）
+// ============================================================================
+
+/** service 侧 adapter 配置的来源（都可注入，便于单测）。 */
+export interface ServiceAdapterOptionsSources {
+  /** 缺省 process.env。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Stratix 数据目录；给了就把 dsh 覆盖层放在 `<dataDir>/dsh`、
+   * openclaw exec 形态的 `TMPDIR` 钉在 `<dataDir>/tmp`（@since SAC B06a）。
+   */
+  readonly dataDir?: string;
+  readonly logger?: (line: string) => void;
+}
+
+// ============================================================================
+// openclaw 嵌入式 exec 形态的开关（@since SAC B06a）
+// ============================================================================
+
+/**
+ * 开关环境变量名（SAC B06a）：openclaw 通道改走**嵌入式** `openclaw agent exec`。
+ * 值为 `1` 才开；不设 / 留空 / 其它取值都走缺省的网关路径（行为不变）。
+ */
+export const OPENCLAW_EXEC_ENV_VAR = 'STRATIX_OPENCLAW_EXEC';
+
+/** {@link parseOpenclawExecSwitch} 的结果（形状照 cli-transport 的 `parseDshRunner`）。 */
+export type OpenclawExecSwitchParseResult =
+  | { readonly ok: true; readonly enabled: boolean }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * 解析 `STRATIX_OPENCLAW_EXEC`（**纯函数**，不读环境 —— 取值由调用方传进来）：
+ * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它 ⇒ 失败（错误文案只说规则，**不回显取值**）。
+ *
+ * why 只认 `1`：这是「worker 跑在哪」的形态开关（网关侧 run ⇄ 引擎子进程），`true` / `yes` / `on`
+ *   这类写法各人理解不一；认错了就是把任务悄悄送进了另一种执行形态。拿不准的取值一律当「没开」并告警。
+ */
+export function parseOpenclawExecSwitch(value: string | undefined): OpenclawExecSwitchParseResult {
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: false };
+  if (value.trim() === '1') return { ok: true, enabled: true };
+  return { ok: false, error: '开关取值非法 —— 只许 1（开）；不设或留空 = 关（走网关路径）' };
+}
+
+/**
+ * 从 service 进程环境解析各家 adapter 的**进程级配置**（@since task_219；dsh 两项 + openclaw 的 exec 开关）。
+ *
+ * 三个环境变量（都可选）：
+ *   - `STRATIX_DSH_MODEL_ENDPOINT` = 端点配置的 **JSON 串**（模型路由 / baseURL / api / apiKeyEnv …）；
+ *   - `STRATIX_DSH_RUNNER` = `npx`（缺省）| `local`（直接跑 PATH 上的 dsh）；
+ *   - `STRATIX_OPENCLAW_EXEC` = `1` ⇒ openclaw 走嵌入式 `openclaw agent exec`（SAC B06a，见下）。
+ *
+ * 口径：
+ *   - 一个都没配 ⇒ 返回 `{}`（调用方拿到的参数与 task_219 之前**逐字相同**）；
+ *   - 端点配置**非法** ⇒ 告警 + **不配端点**（让 dsh 用出厂路由 ⇒ 没有 DeepSeek 凭据就如实
+ *     `MISSING_CREDENTIAL`，不吞错也不假装配好了）；
+ *   - 告警文案里**不许出现原始 JSON**（配置串里可能混着密钥 —— 解析器本身也不回显值）。
+ *
+ * ============ openclaw 嵌入式 exec 形态（@since SAC B06a）============
+ * 开关打开 ⇒ 给 adapter 两个键（只对 openclaw 生效 —— 别的 adapter 不读它们）：
+ *   - `exec: true`：argv 改走 `openclaw agent exec`，agent 循环成了引擎的子进程（落在这次 spawn 的
+ *     bwrap PID namespace 里），工具面按次收窄 —— 拼法与解析都在 cli-transport/adapters/openclaw.ts；
+ *   - `tmpDir: <dataDir>/tmp`：钉给子进程的 `TMPDIR`（上游每次在它下面 `mkdtemp` 临时状态目录；
+ *     adapter 的 prepare 负责把目录建出来）。没给数据目录 ⇒ 不钉。
+ * 开关**取值非法** ⇒ 告警 + **按关处理**（走缺省网关路径）—— 不猜用户想不想开。
+ */
+export function resolveServiceAdapterOptions(
+  sources: ServiceAdapterOptionsSources = {}
+): CliAdapterOptions {
+  const env = sources.env ?? process.env;
+  const logger = sources.logger ?? (() => { /* 缺省静默 */ });
+  const result: {
+    dshRunner?: DshRunner;
+    dshModelEndpoint?: DshModelEndpoint;
+    dshPatchDir?: string;
+    exec?: boolean;
+    tmpDir?: string;
+  } = {};
+
+  // —— 运行器（npx / local）——
+  const rawRunner = env[DSH_RUNNER_ENV_VAR];
+  if (rawRunner !== undefined && rawRunner.trim().length > 0) {
+    const parsed = parseDshRunner(rawRunner);
+    if (parsed.ok) {
+      result.dshRunner = parsed.runner;
+    } else {
+      logger(
+        `[task-execution] ${DSH_RUNNER_ENV_VAR} 配置无效，dsh 按缺省运行器（npx）运行：${parsed.error}`
+      );
+    }
+  }
+
+  // —— 模型端点（进程级；配了就经 --patch 覆盖层切默认模型）——
+  const rawEndpoint = env[DSH_MODEL_ENDPOINT_ENV_VAR];
+  if (rawEndpoint !== undefined && rawEndpoint.trim().length > 0) {
+    const parsed = parseDshModelEndpoint(rawEndpoint);
+    if (parsed.ok) {
+      result.dshModelEndpoint = parsed.endpoint;
+    } else {
+      logger(
+        `[task-execution] ${DSH_MODEL_ENDPOINT_ENV_VAR} 配置无效，dsh 按出厂路由运行：${parsed.error}`
+      );
+    }
+  }
+
+  // —— 覆盖层落点：跟着数据目录走（便于运维查看 / 清理）——
+  if (sources.dataDir) result.dshPatchDir = path.join(sources.dataDir, 'dsh');
+
+  // —— openclaw 嵌入式 exec 形态（@since SAC B06a）——
+  //   取值非法 ⇒ 告警 + 按关处理（不配 exec / tmpDir）；合法且为 1 ⇒ 打开，并把 TMPDIR 钉到数据目录下
+  //  （上游每次在 TMPDIR 下 mkdtemp 临时状态目录：落在数据目录里，运维看得到、清得掉，不混进宿主 /tmp）。
+  const parsedExec = parseOpenclawExecSwitch(env[OPENCLAW_EXEC_ENV_VAR]);
+  if (!parsedExec.ok) {
+    logger(
+      `[task-execution] ${OPENCLAW_EXEC_ENV_VAR} 配置无效，openclaw 按缺省网关路径运行：${parsedExec.error}`
+    );
+  } else if (parsedExec.enabled) {
+    result.exec = true;
+    if (sources.dataDir) result.tmpDir = path.join(sources.dataDir, 'tmp');
+  }
+
+  return result;
 }
 
 // ============================================================================
@@ -131,11 +314,47 @@ export function createNodeCliTransportFactory(
  *   处理命令时发出，晚订阅会漏掉启动前那一批（对启动前派发的任务无害：没有人跑它们）。
  */
 export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): TaskService {
+  const dataDir = deps.dataDir ?? resolveRuntimePaths().dataDir;
+  const rescueTaskArtifacts = deps.rescueTaskArtifacts ?? createNodeTaskArtifactRescue({
+    dataDir,
+    logger: deps.logger,
+  });
+  /**
+   * 审批续段的持久记录 store（@since task_249 / AGENT-AUTOLOOP P0-1）。
+   *
+   * why 生产**必须**接真实现：service 进程才是真正跨重启的那一侧 ——
+   *   渲染进程关了 / service 重启后，计划轮的挂单上下文（kind / session / 引用块 /
+   *   worktree 租约）全在内存里 ⇒ 批准时没人能续发。
+   *   落盘目录 = <dataDir>/task-continuations（与 task-workspaces 登记处同源、互不覆盖）。
+   * 显式注入优先（单测 / 嵌入方可换成内存实现）—— 注入什么就用什么，不偷偷换。
+   */
+  const continuationStore =
+    deps.continuationStore ??
+    createNodeTaskContinuationStore({
+      dataDir,
+      ...(deps.logger ? { logger: deps.logger } : {}),
+    });
   return createTaskService({
     getState: () => deps.store.getState(),
+    resolveCharacter: deps.resolveCharacter,
     taskManager: deps.taskManager,
-    createTransport: deps.createTransport ?? createNodeCliTransportFactory({ logger: deps.logger }),
+    createTransport:
+      deps.createTransport ??
+      createNodeCliTransportFactory({
+        logger: deps.logger,
+        // service 进程环境里的进程级 adapter 配置（@since task_219：dsh 的模型端点 / 运行器；
+        // @since SAC B06a：openclaw 的嵌入式 exec 开关）。
+        // 一个都没配 ⇒ 这里是 `{}` ⇒ adapter 参数与 task_219 之前逐字相同。
+        adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
+      }),
     persistTask: deps.persistTask,
+    // 阻塞提问超时（@since SAC FIX2 · F-03）：给了才传，缺省由 task-service 回落 4 小时。
+    ...(deps.questionTimeoutMs !== undefined ? { questionTimeoutMs: deps.questionTimeoutMs } : {}),
+    // 严格落库口（@since SAC A1）：拉取式任务认领的「同步落库成功后才回执」靠它（缺省 ⇒ 尽力落一次）。
+    ...(deps.persistTaskStrict ? { persistTaskStrict: deps.persistTaskStrict } : {}),
+    // 作用域凭据口（@since SAC A3 × A1 接线）：拉取式认领成功后签发 `st_…` 作用域令牌；
+    // 与 MCP 中央 scope guard 校验用的是组合根给的**同一个实例**（缺省 ⇒ 回执的 scope_token 为 null）。
+    ...(deps.taskClaimCredentials ? { taskClaimCredentials: deps.taskClaimCredentials } : {}),
     // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话（LITE 两事件）。
     sessions: deps.sessions,
     onTaskSettled: deps.onTaskSettled,
@@ -148,6 +367,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     missionTitle: deps.missionTitle,
     onMissionTitle: deps.onMissionTitle,
     pushNotice: deps.pushNotice,
+    // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
+    ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),
     onTaskChunk: deps.onTaskChunk,
     expWeight: deps.expWeight,
     provideContext: deps.provideContext,
@@ -161,6 +382,26 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     cwdProvider: deps.cwdProvider,
     provideProjectContext: deps.provideProjectContext,
     timeoutMs: deps.timeoutMs,
+    idleTimeoutMs: deps.idleTimeoutMs,
+    maxOutputEvents: deps.maxOutputEvents,
+    // 失败现场保存只在 Node 执行环接真实实现；显式注入优先（单测 / 嵌入方可替换）。
+    rescueTaskArtifacts:
+      rescueTaskArtifacts,
+    // 审批续段持久记录（@since task_249）：生产接 Node 落盘实现 ⇒ 跨重启可续办。
+    continuationStore,
+    // 限流熔断状态持久化（@since task_1796755150215_15）：生产接 Node 落盘实现 ⇒ 发版重启后
+    //   恢复未过期的冷却（已过期的丢弃）；显式注入优先（单测 / 嵌入方可换内存实现）。
+    rateLimitBreakerPersistence:
+      deps.rateLimitBreakerPersistence ??
+      createNodeRateLimitBreakerPersistence({
+        dataDir,
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      }),
+    workspaceLifecycle: deps.workspaceLifecycle ?? createNodeTaskWorkspaceLifecycle({
+      dataDir,
+      rescueTaskArtifacts,
+      logger: deps.logger,
+    }),
     logger: deps.logger,
     onTransportError: deps.onTransportError,
     notify: deps.notify,

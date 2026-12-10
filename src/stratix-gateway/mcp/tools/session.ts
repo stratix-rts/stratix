@@ -310,7 +310,7 @@ export const sessionInterruptTool: ToolSpec = {
     '中断一条会话：把进行中 / 空闲的会话显式转成 interrupted，并落一条中断标记事件（会话不再"悄悄没了"）。',
     '何时用：一场互聊卡住或超时了，想让它停下来并留下可见、可查的痕迹；想确认某条会话还活着、要不要叫停。',
     '何时不用：只是想知道有哪些会话、发生过什么 —— 用 stratix_session_list / stratix_session_get；',
-    '要取消一条排队中的角色任务 —— 用 stratix_task_cancel（中断会话停不住任务）；',
+    '要取消或停止一条角色任务 —— 用 stratix_task_cancel（排队撤掉 / 在跑的受控停止；中断会话停不住任务）；',
     '要断开一条 agent 连接 —— 连接由 agent-link 命令管，MCP 不提供。',
     '边界：只认**互聊**会话（peer_chat）—— 其余四类一律 unsupported_kind：character_chat 是每角色一条长生命周期记录（背后没有在跑的对局可停），',
     'task_run / mission_run 是任务 / 任务单实体的生命周期镜像（随实体终态自动收尾，中断它停不住任务），shell_link 是 agent-link 连接的投影（中断它不断开连接）；',

@@ -1,0 +1,98 @@
+[
+ {
+  "set": "set1",
+  "shot": "shot-01",
+  "width": 5960,
+  "height": 416,
+  "left": "kimi-states-x4.png",
+  "right": "a-states-x4.png"
+ },
+ {
+  "set": "set1",
+  "shot": "shot-02",
+  "width": 1928,
+  "height": 720,
+  "left": "kimi-panorama-zoom0.3.png",
+  "right": "b-panorama-zoom0.3.png"
+ },
+ {
+  "set": "set1",
+  "shot": "shot-03",
+  "width": 1608,
+  "height": 560,
+  "left": "kimi-detail-zoom1.0.png",
+  "right": "c-detail-zoom1.0.png"
+ },
+ {
+  "set": "set1",
+  "shot": "shot-04",
+  "width": 1928,
+  "height": 720,
+  "left": "kimi-panorama-gray.png",
+  "right": "d-panorama-gray.png"
+ },
+ {
+  "set": "set1",
+  "shot": "shot-05",
+  "width": 1928,
+  "height": 720,
+  "left": "kimi-panorama-deutan.png",
+  "right": "d-panorama-deutan.png"
+ },
+ {
+  "set": "set1",
+  "shot": "shot-06",
+  "width": 1288,
+  "height": 900,
+  "left": "kimi-narrow-640x900.png",
+  "right": "e-narrow-640x900.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-01",
+  "width": 5960,
+  "height": 416,
+  "left": "a-states-x4.png",
+  "right": "kimi-states-x4.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-02",
+  "width": 1928,
+  "height": 720,
+  "left": "b-panorama-zoom0.3.png",
+  "right": "kimi-panorama-zoom0.3.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-03",
+  "width": 1608,
+  "height": 560,
+  "left": "c-detail-zoom1.0.png",
+  "right": "kimi-detail-zoom1.0.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-04",
+  "width": 1928,
+  "height": 720,
+  "left": "d-panorama-gray.png",
+  "right": "kimi-panorama-gray.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-05",
+  "width": 1928,
+  "height": 720,
+  "left": "d-panorama-deutan.png",
+  "right": "kimi-panorama-deutan.png"
+ },
+ {
+  "set": "set2",
+  "shot": "shot-06",
+  "width": 1288,
+  "height": 900,
+  "left": "e-narrow-640x900.png",
+  "right": "kimi-narrow-640x900.png"
+ }
+]

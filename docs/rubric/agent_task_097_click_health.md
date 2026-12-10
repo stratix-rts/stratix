@@ -37,7 +37,7 @@
 | # | 元素 | 点击路径 | 预期（可见状态变化） | 结果 | 原因 / 断言 |
 |---|---|---|---|---|---|
 | 1 | 品牌 `Stratix` | `.click()` 文本节点 | 无命令、无状态变化 | **PASS** | 纯展示元素，设计如此（无点击语义）。断言 `commands.length === 0` |
-| 2 | 态势胶囊 | `.click()` | 无命令；数值随 state 广播更新 | **PASS** | 纯展示。断言 `unit-count` 由 `1`→`2` 随 store 更新 |
+| 2 | 态势胶囊 | `.click()` | 无命令；数值随 state 广播更新 | **PASS** | 纯展示。断言 `unit-count` 由 `1`→`2` 随 store 更新（task_223 S8a 起已撤除，读口改 `window.__srfApp.snapshot()`） |
 | 3 | 通知徽标 | `.click()` | 无通知时 `hidden`；有通知时显示计数；点击不发命令 | **PASS** | 纯展示（当前无点击语义）。断言 `hidden` 翻转 + 文本 `'1'` + 无命令 |
 | 4 | 🔊 声音开关 | **进 shadow DOM 点真 `<button>`** | `aria-pressed` 翻转 + localStorage 落盘 + 音量滑条随开关联动 | **PASS** | handler 已接。断言 `stratix.sound.enabled='0'`、`aria-pressed='false'`、`variant='default'`、滑条 `disabled=true` |
 | 5 | 🔊 音量层（入口） | `.click()` 音量计 | 弹层 `hidden` 翻转 | **PASS** | 断言 `sound-popover.hidden === false` |

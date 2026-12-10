@@ -7,6 +7,7 @@
  */
 
 import { emitCommand, emitWorldEvent, onState, onWorldEvent, resetBus, type Unsubscribe } from '../bus';
+import type { MissionDecompositionSpec } from '../mission/machine';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../runtime';
 import { createStore, type CoreStore } from '../store';
 import { MISSION_TITLE_PENDING } from '../types';
@@ -1098,5 +1099,93 @@ describe('HudCommand task.assign + createMission', () => {
     expect(store.getState().missions).toHaveLength(0);
     const task = store.getState().tasks?.find((t) => t.characterId === 'ch-1');
     expect(task?.missionId ?? null).toBeNull();
+  });
+});
+
+// ============================================================================
+// mission.decompose（@since task_201_02）：一次原子拆解的命令接线 —— runtime 直调同一
+// manager、落同一个 store（与 mission.* 同一口径）；失败时状态不变，零半棵树。
+// ============================================================================
+
+describe('HudCommand mission.decompose：命令 → manager → 同一 store', () => {
+  const CHILD_BRIEF = {
+    requirements: '做子任务',
+    acceptance: '子任务可验收',
+    deliverables: '子任务交付物',
+    constraints: '子任务约束',
+  };
+
+  function spec(key: string, patch: Partial<MissionDecompositionSpec> = {}): MissionDecompositionSpec {
+    return { key, title: `子任务 ${key}`, unitIds: [], brief: CHILD_BRIEF, ...patch };
+  }
+
+  test('mission.decompose → 父子树一次落进本运行时的 store（未注入 manager 的默认装配）', () => {
+    const { store, stop } = harness();
+    cleanups.push(stop);
+
+    emitCommand({ type: 'mission.create', title: '父任务', unitIds: [] });
+    const parentId = store.getState().missions[0].id;
+
+    emitCommand({
+      type: 'mission.decompose',
+      missionId: parentId,
+      specs: [spec('a', { unitIds: ['u1'] }), spec('b', { unitIds: ['u2'] })],
+    });
+
+    const missions = store.getState().missions;
+    expect(missions).toHaveLength(3);
+    expect(missions[0].decomposition?.children.map((c) => c.missionId)).toEqual([
+      missions[1].id,
+      missions[2].id,
+    ]);
+    expect(missions[1].parentId).toBe(parentId);
+    expect(missions[2].parentId).toBe(parentId);
+    // 单位占用投影也落在本 store（命令 → manager → store 一条闭环）
+    expect(store.getState().units[0].missionId).toBe(missions[1].id);
+    expect(store.getState().units[1].missionId).toBe(missions[2].id);
+  });
+
+  test('非法 specs → 零半棵树：missions 与 units 引用不变，命令不落 onUnhandled', () => {
+    const { store, unhandled, stop } = harness();
+    cleanups.push(stop);
+
+    emitCommand({ type: 'mission.create', title: '父任务', unitIds: [] });
+    const parentId = store.getState().missions[0].id;
+    const before = store.getState();
+
+    emitCommand({
+      type: 'mission.decompose',
+      missionId: parentId,
+      // 依赖成环：a → b → a
+      specs: [spec('a', { dependsOnKeys: ['b'] }), spec('b', { dependsOnKeys: ['a'] })],
+    });
+
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().units).toBe(before.units);
+    expect(store.getState().missions).toHaveLength(1);
+    expect(store.getState().notices.some((n) => n.text.includes('依赖成环'))).toBe(true);
+    // 命令已被接管（失败也是 manager 消费掉的），不算"未接上"
+    expect(unhandled).toHaveLength(0);
+  });
+
+  test('既有 mission.* 命令行为不回归：拆解后的子任务照常走 confirm / cancel', () => {
+    const { store, unhandled, stop } = harness();
+    cleanups.push(stop);
+
+    emitCommand({ type: 'mission.create', title: '父任务', unitIds: [] });
+    const parentId = store.getState().missions[0].id;
+    emitCommand({
+      type: 'mission.decompose',
+      missionId: parentId,
+      specs: [spec('a', { unitIds: ['u1'] }), spec('b')],
+    });
+    const childA = store.getState().missions[1].id;
+
+    emitCommand({ type: 'mission.confirm', missionId: childA, decision: 'accept' });
+    expect(store.getState().missions[1].phase).toBe('running');
+    emitCommand({ type: 'mission.cancel', missionId: childA });
+    expect(store.getState().missions[1].phase).toBe('cancelled');
+
+    expect(unhandled).toHaveLength(0);
   });
 });

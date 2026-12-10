@@ -14,18 +14,38 @@
 
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
+import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
+import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
-import { missionCreateTool, missionCancelTool, missionCheckpointTool, missionConfirmTool, missionStatusTool } from './tools/mission';
+import { contextAppendTool, contextCompactTool, contextGetTool } from './tools/context-file';
+import { dispatchPolicyGetTool, dispatchPolicySetTool } from './tools/dispatch-policy';
+import { driverClaimTool, driverStatusTool } from './tools/driver';
+import { GOAL_MCP_TOOLS } from './tools/goal';
+import { copilotStatusTool, missionReadyTool } from './tools/governance';
+import { labelDefineTool } from './tools/labels';
+import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
+import {
+  taskClaimTool,
+  taskCompleteTool,
+  taskEnqueueTool,
+  taskFailTool,
+  taskHeartbeatTool,
+  taskQuestionTool,
+  reviewSubmitTool,
+} from './tools/pull';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
-import { taskAssignTool, taskCancelTool, taskStatusTool } from './tools/task';
+import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskWaitTool } from './tools/task';
 import { worldSnapshotTool } from './tools/world';
 import type {
+  GapRejectionInput,
   JsonRpcId,
   JsonRpcRequest,
   JsonRpcResponse,
+  McpCallContext,
   McpHost,
+  ToolCallResult,
   ToolSpec,
 } from './types';
 
@@ -46,21 +66,25 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套十九件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套四十六件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
 }
 
 export interface McpServer {
-  /** 处理一帧（已解析的 JSON）。返回 null = 通知类请求，按协议不回包。 */
-  handlePayload(payload: unknown): Promise<JsonRpcResponse | null>;
+  /**
+   * 处理一帧（已解析的 JSON）。返回 null = 通知类请求，按协议不回包。
+   * `context` = 传输层上下文（SAC A3）：HTTP 交出 Authorization 头原文，stdio 等不传。
+   * 只供 tools/call 入口的中央 scope guard 解析 principal，其它方法不看它。
+   */
+  handlePayload(payload: unknown, context?: McpCallContext): Promise<JsonRpcResponse | null>;
   /** 供传输层复用的便捷入口：吃原始文本，吐原始文本（null = 不回包）。 */
-  handleLine(line: string): Promise<string | null>;
+  handleLine(line: string, context?: McpCallContext): Promise<string | null>;
 }
 
 /**
- * 工具面（十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（四十六件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -71,15 +95,24 @@ export interface McpServer {
  */
 export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   worldSnapshotTool, //    §2.1
+  driverStatusTool,
+  driverClaimTool,
   taskAssignTool, //       §2.2
   taskStatusTool, //       §2.3
+  taskResultTool,
+  taskListTool,
+  taskWaitTool,
   taskCancelTool, //       §2.4
   missionCreateTool, //    §2.5
+  missionDecomposeTool, // §2.21（task_201_03：mission 域写面 —— 父任务一次拆解成子任务树；位次插在 create 与 status 之间）
   missionStatusTool, //    §2.6
   missionCheckpointTool, // §2.9（位次插在 mission 域内）
   missionConfirmTool, //   §2.14（mission 域写面：放行一条待确认的编组任务）
   missionCancelTool, //    §2.15（mission 域写面：撤掉一条没开工的编组任务）
+  missionCompleteTool, //  §2.22（mission 域写面：人工关单 running → done）
   chatSendTool, //         §2.7
+  missionReadyTool,
+  copilotStatusTool,
   registryTool, //         §2.8
   sessionListTool, //      §2.10（session 域新开，排在既有九件之后）
   sessionGetTool, //       §2.11
@@ -89,10 +122,51 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   characterCreateTool, //  §2.16（character 域新开：名册供给 —— 建档即上场）
   characterDeleteTool, // §2.17（character 域写面：名册清理 —— 删除角色，usage 中角色即消失）
   characterEditTool, //   §2.18（character 域写面：名册维护 —— 改名 / 改人设 / 切上下文开关）
+  contextGetTool, //       §2.23（context 域新开：项目级上下文 —— 读全文）
+  contextAppendTool, //    §2.24（context 域写面：追加一行结论）
+  contextCompactTool, //   §2.25（context 域写面：压缩替换，旧文归档）
+  dispatchPolicyGetTool, // §2.26（dispatch_policy 域新开：调度策略 —— 读当前生效的策略与来路）
+  dispatchPolicySetTool, // §2.27（dispatch_policy 域写面：预览 diff / 确认后落盘并记审计）
+  labelDefineTool, //       §2.28（SAC A0：label 域新开 —— 受控标签词表：加 / 移除 / 列）
+  capabilityGetTool, //     §2.29（SAC A0：capability 域新开 —— 能力登记表读面）
+  workerProfileSetTool, //   §2.30（SAC A0：worker 域新开 —— 画像声明部分写面）
+  taskEnqueueTool, //       §2.31（SAC A1 拉取式入队：副驾把 SPEC 放进待领池，承接人到 worker 认领时才定）
+  taskClaimTool, //         §2.32（SAC A1 拉取式认领：原子认领 + 隔离工作区；claim:false 只看候选）
+  taskHeartbeatTool, //     §2.33（SAC A1 拉取式续租：认领持有中的任务延长租约）
+  taskCompleteTool, //     §2.34（SAC B04 worker 协议：显式交付 —— 回合结束不算交付）
+  taskFailTool, //         §2.35（SAC B04 worker 协议：显式失败，带原因码）
+  taskQuestionTool, //     §2.36（SAC B04 worker 协议：提问 —— 阻塞的进「需要你」，非阻塞只记事件）
+  reviewSubmitTool, //     §2.37（SAC C08 评审裁决提交：跨模型评审的 worker 出口 —— 结构化裁决驱动被评审任务）
+  ...GOAL_MCP_TOOLS, //    §2.38–§2.40（SAC E15 goal 爬山：get 只读 / propose 只提案 / advance 推进一轮）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: '2.0', id, result };
+}
+
+/** 入参归一：对象就用它，其它形状当「没给」（脱敏在账本侧）。 */
+function asArgsRecord(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+/** 工具自己返回的失败信封里的错误码（取不到就 unknown）。 */
+function failureCodeOf(result: ToolCallResult): string {
+  const envelope = result.structuredContent as { error?: { code?: unknown } } | undefined;
+  return typeof envelope?.error?.code === 'string' ? envelope.error.code : 'unknown';
+}
+
+/**
+ * 缺口账本记一笔（mission_1796653799589_22 K2）—— 只记元数据（脱敏在账本侧）。
+ * why 包一层 try：记账永远不能改变被拒调用的回执；账本端口缺省（stdio 等宿主）= 不记。
+ */
+function recordGap(host: McpHost, rejection: GapRejectionInput): void {
+  try {
+    host.gapLedger?.record(rejection);
+  } catch {
+    // 账本的契约是 record 不抛；这里兜底，保证回执永远照常返回。
+  }
 }
 
 /**
@@ -255,7 +329,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     })),
   });
 
-  const handleRequest = async (request: JsonRpcRequest): Promise<JsonRpcResponse | null> => {
+  const handleRequest = async (
+    request: JsonRpcRequest,
+    context: McpCallContext | undefined,
+  ): Promise<JsonRpcResponse | null> => {
     const id: JsonRpcId = request.id ?? null;
     // 通知（无 id）按协议不回包 —— 但动作照做（tools/call 的通知仍会真的派单）。
     const isNotification = request.id === undefined;
@@ -279,19 +356,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       case 'tools/call': {
         const params = (request.params ?? {}) as { name?: unknown; arguments?: unknown };
         if (typeof params.name !== 'string' || params.name.length === 0) {
+          recordGap(options.host, { surface: 'mcp', tool: '<missing>', code: 'missing_tool_name' });
           return isNotification
             ? null
             : jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, 'tools/call 缺少工具名', {
                 hint: 'params.name 传工具名字符串；用 tools/list 查当前可用的工具名',
-              });
-        }
-        const tool = registry.getTool(params.name);
-        if (!tool) {
-          // 工具名不存在 = 参数级错误 → JSON-RPC error（不进 isError 信封）。
-          return isNotification
-            ? null
-            : jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `未知工具「${params.name}」`, {
-                hint: `用 tools/list 查当前可用的工具名（注册表 ${registry.size} 件）`,
               });
         }
         const toolArgs =
@@ -300,11 +369,55 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           !Array.isArray(params.arguments)
             ? (params.arguments as Readonly<Record<string, unknown>>)
             : {};
+        // ── 中央 scope guard（SAC A3 · DESIGN §10）：tools/call 的**唯一**守门入口 ──
+        // principal 来自两种载体里的 `st_…` 作用域令牌（经 host.taskClaimCredentials 校验）：
+        //   `Authorization` 头（SAC A3）或工具入参 `scope_token`（SAC B05b，给没有头载体能力的
+        //   worker —— 头优先于入参，同一校验、同一口径）：
+        //   legacy（没带令牌）⇒ 原路径，行为逐字不变；task ⇒ 只许白名单 + task_id 必须是它绑定的那一个；
+        //   令牌无效（过期 / 吊销 / 没签发过 / 校验不了）⇒ 拒，**不退回 legacy**。
+        // 排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，
+        //   免得拿作用域令牌探出工具面（在白名单但尚未实现的，照常回 -32602 未知工具）。
+        const principal = resolveMcpPrincipal(
+          context?.authorization,
+          options.host.taskClaimCredentials,
+          toolArgs,
+        );
+        const scopeRejection = taskScopeRejection(principal, params.name, toolArgs);
+        if (scopeRejection) {
+          recordGap(options.host, {
+            surface: 'mcp',
+            tool: params.name,
+            code: scopeRejection.code,
+            args: toolArgs,
+          });
+          return respond(toToolResult(scopeRejection.toEnvelope()));
+        }
+        const tool = registry.getTool(params.name);
+        if (!tool) {
+          recordGap(options.host, {
+            surface: 'mcp',
+            tool: params.name,
+            code: 'unknown_tool',
+            args: asArgsRecord(params.arguments),
+          });
+          // 工具名不存在 = 参数级错误 → JSON-RPC error（不进 isError 信封）。
+          return isNotification
+            ? null
+            : jsonRpcError(id, JSON_RPC_ERRORS.invalidParams, `未知工具「${params.name}」`, {
+                hint: `用 tools/list 查当前可用的工具名（注册表 ${registry.size} 件）`,
+              });
+        }
         try {
-          const result = await tool.handler(toolArgs, options.host);
+          // 结局三件没带 claim_epoch 时，用作用域令牌绑定的 epoch 补上（SAC FIX2 · F-04：fencing 必选）。
+          const result = await tool.handler(applyTaskScopeDefaults(principal, params.name, toolArgs), options.host);
+          if (result.isError === true) {
+            // 工具自己返回的失败信封（没抛错的那种）同样入账。
+            recordGap(options.host, { surface: 'mcp', tool: params.name, code: failureCodeOf(result), args: toolArgs });
+          }
           return respond(result);
         } catch (error) {
           if (error instanceof McpToolError) {
+            recordGap(options.host, { surface: 'mcp', tool: params.name, code: error.code, args: toolArgs });
             // 工具层失败 = 业务失败：走信封 + isError（不进 JSON-RPC error 层）。
             return respond(toToolResult(error.toEnvelope()));
           }
@@ -329,17 +442,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
   };
 
-  const handlePayload = async (payload: unknown): Promise<JsonRpcResponse | null> => {
+  const handlePayload = async (
+    payload: unknown,
+    context?: McpCallContext,
+  ): Promise<JsonRpcResponse | null> => {
     const invalid = describeInvalidRequest(payload);
     if (invalid) {
       return jsonRpcError(null, JSON_RPC_ERRORS.invalidRequest, invalid.message, invalid.data);
     }
-    return handleRequest(payload as JsonRpcRequest);
+    return handleRequest(payload as JsonRpcRequest, context);
   };
 
   return {
     handlePayload,
-    handleLine: async (line: string): Promise<string | null> => {
+    handleLine: async (line: string, context?: McpCallContext): Promise<string | null> => {
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
@@ -351,14 +467,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           )
         );
       }
-      const response = await handlePayload(parsed);
+      const response = await handlePayload(parsed, context);
       return response === null ? null : JSON.stringify(response);
     },
   };
 }
 
 /**
- * 装配默认 server（十九件工具 + 调用方给的数据面端口）。
+ * 装配默认 server（四十六件工具 + 调用方给的数据面端口）。
  * host 由组合根注入（生产 = context.ts 的 createCoreMcpHost；单测 = 隔离的 store / dispatcher）。
  */
 export function createDefaultMcpServer(host: McpHost): McpServer {

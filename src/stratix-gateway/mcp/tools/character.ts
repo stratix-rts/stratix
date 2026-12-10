@@ -13,14 +13,29 @@
  *   3. 编造初始等级 / 经验 —— core 建档口径恒为 level 1 / exp 0（契约如此），MCP 不另设参数；
  *   4. 把人设全文无界地灌进回执 —— 人设随 WorldState 全量广播，必须有界（core 上限 32000，
  *      MCP 侧再自设一层更紧的上限，见 MAX_PERSONA_LEN）。
+ *
+ * @since task_254_01 角色级模型绑定（**只做契约与读写面**）：
+ *   - `stratix_character_create` 增可选 `model`；回执带 `model`（没绑定 = null）；
+ *   - `stratix_character_edit` 把 `model` 列入可改字段（`model: null` = 解绑）；
+ *   - 形状裁决**不在这里另写一套**：一律交给 core 的 resolveCharacterModelBinding（建档与改档共用的那一份），
+ *     工具只负责把「哪一条不合法」说给调用方听；
+ *   - **不做静默兼容**：`modelId` / `model_id` 之类拼写变体照旧被统一 schema 门拒收。
+ *   运行期把 model 透传给 CLI 已落地（task_254_02）：哪些 agent 种类支持指定模型以 cli-transport 的
+ *   MODEL_FLAG_KINDS 白名单为准（claude-code / kimi / codex / minimax / opencode / openclaw）；
+ *   白名单外的种类照常执行，但会话里记一条「模型绑定未生效」埋点。
  */
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { findCharacterDeleteBlock } from '../../../core/character/delete-guard';
-import { hasDuplicateCharacterName } from '../../../core/character/profile';
+import {
+  hasDuplicateCharacterName,
+  resolveCharacterModelBinding,
+  type CharacterModelErrorCode,
+} from '../../../core/character/profile';
 import { SKINS } from '../../../core/theme/skin-registry';
 import {
   AGENT_KINDS,
+  MAX_CHARACTER_MODEL_LEN,
   MAX_CHARACTER_NAME_LEN,
   type CharacterView,
   type WorldState,
@@ -57,6 +72,33 @@ const DEFAULT_SKIN_ID = 'default';
  */
 const MAX_PERSONA_LEN = 2000;
 
+/**
+ * 模型标识形状非法的文案（@since task_254_01）—— 哪一条不合法就说哪一条，并给对应的改法。
+ * why 用表而不是 switch：键集 = core 的 CharacterModelErrorCode，core 增一条错误码而这里没补文案时
+ *   **编译报错**（不会静默退化成一句含糊的「不合法」）。
+ * 裁决本身在 core（resolveCharacterModelBinding），这里只有文案。
+ */
+const MODEL_REJECTIONS: Readonly<
+  Record<CharacterModelErrorCode, { readonly message: string; readonly hint: string }>
+> = {
+  'model-not-a-string': {
+    message: 'model 必须是字符串',
+    hint: '给一个模型标识（如 minimax/MiniMax-M4）；不想绑定就不要传 model',
+  },
+  'empty-model': {
+    message: 'model 不能为空',
+    hint: '要么不传 model（= 不绑定），要么给一个模型标识；不要传空白串',
+  },
+  'model-has-newline': {
+    message: 'model 不能含换行符（\\r / \\n）',
+    hint: '只传一行模型标识（从多行输出里抄值时先取正确的那一行）',
+  },
+  'model-too-long': {
+    message: `model 超过 ${MAX_CHARACTER_MODEL_LEN} 码点上限`,
+    hint: `把模型标识写短一点（${MAX_CHARACTER_MODEL_LEN} 码点对任何一家的模型名都够）`,
+  },
+};
+
 export const characterCreateTool: ToolSpec = {
   name: 'stratix_character_create',
   domain: 'character',
@@ -71,8 +113,11 @@ export const characterCreateTool: ToolSpec = {
     '边界：name 必填（trim 后非空，≤ 24 码点；与现有名册重名按大小写不敏感判定，**重名直接拒绝**）。',
     'archetype 缺省 claude-code（= 绑定的 CLI agent 种类，也就是名册里的 agent_kind）；skin_id 缺省 default；',
     'persona 缺省套 core 的默认人设模板（≤ 2000 码点，MCP 侧自设）。初始等级恒为 1、经验恒为 0（core 建档口径）。',
+    'model 选填（角色级模型绑定，≤ 120 码点、单行、trim 后非空；缺省 = 不绑定，用该 CLI 的默认模型）。',
+    '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
+    'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '建档即上场：角色落库的同时在战场上多一个单位（unit_id 一并回给你），可直接拿去指派。',
-    '错误：invalid_arguments（名字缺失 / 超长 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满）/ internal_error。',
+    '错误：invalid_arguments（名字缺失 / 超长 / 重名 / 人设超长 / 原型或皮肤取值非法 / 名册已满 / model 空白、含换行或超长）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -101,6 +146,13 @@ export const characterCreateTool: ToolSpec = {
         default: DEFAULT_SKIN_ID,
         description: '皮肤资源键（渲染侧染色用）。缺省 default。',
       },
+      // @since task_254_01：角色级模型绑定（选填）。只是「有界的单行标识」—— 没有枚举，
+      //   因为各家 CLI 的模型名各不相同，core 与 MCP 都不维护模型词表（不校验是否存在）。
+      model: {
+        type: 'string',
+        maxLength: MAX_CHARACTER_MODEL_LEN,
+        description: `角色级模型绑定（选填）。≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；缺省 = 不绑定（用该 CLI 的默认模型）。模型标识原样交给绑定的 CLI：是否支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw），其余种类照常执行但会话里记一条「模型绑定未生效」；core 不校验模型是否存在。`,
+      },
     },
     required: ['name'],
     additionalProperties: false,
@@ -122,6 +174,17 @@ export const characterCreateTool: ToolSpec = {
       throw new McpToolError('invalid_arguments', `persona 超过 ${MAX_PERSONA_LEN} 码点上限`, {
         hint: '人设写短一点，或拆成几行要点',
       });
+    }
+    // 模型标识（@since task_254_01）：形状交给 core 的 resolveCharacterModelBinding 裁决（与改档同一份真相），
+    // 传**原始值**（不先 trim）—— 首尾换行要由 core 判成「含换行」拒掉，先 trim 等于替调用方藏错误。
+    // 非法 ⇒ 零副作用（还没读世界态、没发命令、不建档）。
+    const resolvedModel = resolveCharacterModelBinding(args.model);
+    if ('error' in resolvedModel) {
+      throw new McpToolError(
+        'invalid_arguments',
+        MODEL_REJECTIONS[resolvedModel.error].message,
+        { hint: MODEL_REJECTIONS[resolvedModel.error].hint }
+      );
     }
 
     // —— 准入快筛（只读，不改状态；权威裁决在 core 的 setState 内）——
@@ -146,6 +209,8 @@ export const characterCreateTool: ToolSpec = {
       agentKind: archetype,
       skinId,
       ...(persona ? { persona } : {}),
+      // 没绑定就不带这个键（落库的档案没有 model，不是 null 占位 —— 与 appearance 同一写法）。
+      ...(resolvedModel.model ? { model: resolvedModel.model } : {}),
     });
 
     const after = host.getWorldState();
@@ -199,6 +264,8 @@ function toCharacterPayload(character: CharacterView): Record<string, unknown> {
     external_session_id: character.externalSessionId ?? null,
     appearance: character.appearance ?? null,
     context_enabled: character.contextEnabled ?? null,
+    // @since task_254_01：角色级模型绑定；没绑定 = null（建档与改档回执共用这一份载荷）。
+    model: character.model ?? null,
   };
 }
 
@@ -229,7 +296,7 @@ export const characterDeleteTool: ToolSpec = {
     '何时用：名册里留着试错 / 废弃 / 出错的角色要清掉（角色建错了、重复了、CLI 换掉了）；',
     '名册满了建不出新角色时，先删掉用不上的那些。',
     '何时不用：只想看现有名册 —— 用 stratix_registry；只想改角色的名字 / 人设 / 形象 —— 那是改档不是删档；',
-    '想停掉角色手头的活 —— 用 stratix_task_cancel 撤任务（任务撤不掉就等它收尾），删角色不撤任务。',
+    '想停掉角色手头的活 —— 用 stratix_task_cancel 撤任务（排队撤掉 / 在跑的受控停止），删角色不撤任务。',
     '边界：character_id 必填（要删的角色 id，用 stratix_registry 查）。',
     '**占用中的角色删不掉**（会先说清原因，不静默跳过）：',
     '① 在任务中（还有没收尾的任务 / 战场单位还在执行编组任务）；② 在线（该角色有在办会话、正在对话）。',
@@ -334,7 +401,12 @@ export const characterDeleteTool: ToolSpec = {
  *      重名判定复用 core 的 hasDuplicateCharacterName（豁免自己）；权威裁决仍在 core；
  *   3. 放行受保护字段（皮肤 / 绑定 CLI / 等级 / 经验 / 形象）—— 它们各有各的裁决面，
  *      开放等于让外部 agent 绕过成长曲线与形象解锁门槛，一律拒绝并说清原因；
+ *      （model **不在**受保护之列，@since task_254_01：它是可改字段，见 EDITABLE_FIELDS）；
  *   4. 把"没改成"说成改成了 —— 每个字段下发后**回读状态核对**，没落地就如实报错。
+ *
+ * @since task_254_01 追加可改字段 `model`（角色级模型绑定 / 解绑）：发 HudCommand.character.model.update，
+ *   形状裁决复用 core 的 resolveCharacterModelBinding（与建档同一份）；`model: null` = 解绑；同值幂等。
+ *   ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 改它只改档案，不改任何派单行为。
  */
 
 /**
@@ -342,11 +414,14 @@ export const characterDeleteTool: ToolSpec = {
  * why 是这三项、不是别的：UI 的角色编辑中心（hud/screens/character-screen.ts）开的是
  *   「档案」（改名）/「人设」（全文编辑）/「形象」（部位选择器）三个 tab，
  *   外加 agent-panel 角色卡上的上下文开关（task_053）。
+ *   model（@since task_254_01）是第四项：角色级模型绑定。它在界面上目前只在能力 tab **只读显示**，
+ *   没有编辑入口 —— MCP 侧先行开放改档（第一半的契约与读写面），不是绕过界面门槛：
+ *   model 没有解锁门槛，core 也不校验模型是否存在。
  *   形象（appearance）**不在**其中：它的部位按角色等级解锁（hud/screens/appearance-unlock-catalog.ts），
  *   解锁门槛是界面约束、core 明确不判（见 core/types.ts 的 character.appearance.update 注释）——
  *   MCP 侧开放原样写入等于给外部 agent 开了绕过门槛的后门，故不开放，改为说清去哪改。
  */
-const EDITABLE_FIELDS = ['name', 'persona', 'context_enabled'] as const;
+const EDITABLE_FIELDS = ['name', 'persona', 'context_enabled', 'model'] as const;
 
 /**
  * 受保护字段 → 拒绝原因（"知道它，但锁着" —— 与"根本不认识它"分开说）。
@@ -370,19 +445,23 @@ export const characterEditTool: ToolSpec = {
   // 清单位次：排在 character_delete（18）之后 —— character 域三件写面挨在一起。
   order: 19,
   description: [
-    '改一个已有 agent 角色档案：改名、换人设提示词、开关角色的上下文注入。改完立即生效。',
-    '何时用：角色建好了但档案要维护 —— 名字起错了要改、人设要按新任务调、上下文块要关掉；',
+    '改一个已有 agent 角色档案：改名、换人设提示词、开关角色的上下文注入、绑定或解绑角色级模型。改完立即生效。',
+    '何时用：角色建好了但档案要维护 —— 名字起错了要改、人设要按新任务调、上下文块要关掉、',
+    '要把这个角色改派给指定模型（或解绑回默认模型）；',
     '外部 agent 建完档后要自主维护自己的档（此前改档只能走界面，MCP 侧无从下手）。',
     '何时不用：只想看现有名册 —— 用 stratix_registry；只想看战场忙闲 —— 用 stratix_world_snapshot；',
     '角色还不存在 —— 先用 stratix_character_create 建档；要删角色 —— 用 stratix_character_delete（删档不是改档）。',
-    '边界：character_id 必填；name / persona / context_enabled 至少给一个（都给就是一次改多项）。',
+    '边界：character_id 必填；name / persona / context_enabled / model 至少给一个（都给就是一次改多项）。',
     'name：trim 后非空、≤ 24 码点；与**其它**角色重名（大小写不敏感）直接拒绝；与自己当前名字相同 → 幂等成功、不写库不广播（只改大小写算真改名）；战场单位名同步刷新。',
     'persona：整份替换（不是追加）；trim 后非空、≤ 2000 码点（MCP 侧上限，与建档同一口径）；与现有人设相同 → 幂等成功。',
     'context_enabled：true = 对话 / 任务首发附带战场现状块，false = 不带；与当前值相同 → 幂等成功。',
+    'model：角色级模型绑定（≤ 120 码点、单行、trim 后非空）；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项；与现值相同 → 幂等成功。',
+    '模型标识会**原样**交给角色绑定的 CLI：哪些 agent 种类支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw）；其余种类照常执行，但会话里记一条「模型绑定未生效」；',
+    'core **不校验模型是否存在** —— 写错的模型名要等绑定 CLI 在运行期自己报，这里不替它猜、不替它查。',
     '任务中 / 在线的角色同样可改（与界面口径一致）：改名立刻生效，人设与上下文开关下一轮对话生效，不打断在跑的那一轮。',
     '受保护字段（skin_id / archetype / agent_kind / level / experience / appearance）一律拒绝并说明原因：皮肤与绑定 CLI 建档后不可改，等级 / 经验由成长曲线裁决，形象按等级解锁（走界面改）。',
     '逐项下发并逐项回读核对：某个字段没改进去会如实报错（不假装改成功），后面的字段也不再下发。',
-    '错误：invalid_arguments（character_id 缺失 / 没有要改的字段 / 字段值非法 / 未知或受保护字段）/ unknown_character（名册里没有这个 id）/ internal_error（命令没人接管）。',
+    '错误：invalid_arguments（character_id 缺失 / 没有要改的字段 / 字段值非法（含 model 空白、含换行或超长）/ 未知或受保护字段）/ unknown_character（名册里没有这个 id）/ internal_error（命令没人接管）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -407,6 +486,14 @@ export const characterEditTool: ToolSpec = {
         description:
           '角色级上下文注入开关（选填）：true = 对话 / 任务首发附带战场现状块，false = 不带。与当前值相同 → 幂等成功。',
       },
+      // @since task_254_01：角色级模型绑定（选填，可空）。type 是联合 —— null 是**有意义的值**（解绑），
+      //   不是「没给」；故不能像别的选填串那样写成 type: 'string'（那会把解绑挡在 schema 门外）。
+      //   没有枚举：各家 CLI 的模型名各不相同，core 与 MCP 都不维护模型词表（不校验是否存在）。
+      model: {
+        type: ['string', 'null'],
+        maxLength: MAX_CHARACTER_MODEL_LEN,
+        description: `角色级模型绑定（选填）：≤ ${MAX_CHARACTER_MODEL_LEN} 码点、单行、trim 后非空；传 null = 解绑（回到该 CLI 的默认模型）；不传 = 不改这一项。与现值相同 → 幂等成功。模型标识原样交给绑定的 CLI：是否支持指定模型以 MODEL_FLAG_KINDS 为准（claude-code / kimi / codex / minimax / opencode / openclaw），其余种类照常执行但会话里记一条「模型绑定未生效」；core 不校验模型是否存在。`,
+      },
     },
     required: ['character_id'],
     additionalProperties: false,
@@ -429,7 +516,14 @@ export const characterEditTool: ToolSpec = {
     const wantName = readOptionalStringField(args, 'name');
     const wantPersona = readOptionalStringField(args, 'persona');
     const wantContext = readOptionalBooleanField(args, 'context_enabled');
-    if (wantName === undefined && wantPersona === undefined && wantContext === undefined) {
+    // model 是三态：缺省 = 不改这一项；null = 解绑；字符串 = 新绑定（形状由 core 裁决）。
+    const wantModel = readOptionalModelField(args, 'model');
+    if (
+      wantName === undefined &&
+      wantPersona === undefined &&
+      wantContext === undefined &&
+      wantModel === undefined
+    ) {
       throw new McpToolError('invalid_arguments', '没有要改的字段', {
         hint: `至少给一个可改字段：${EDITABLE_FIELDS.join(' / ')}`,
       });
@@ -438,6 +532,8 @@ export const characterEditTool: ToolSpec = {
     // —— 校验（口径与界面角色编辑中心一致；core 侧仍会再裁决一次，竞态以 core 为准）——
     const nextName = wantName === undefined ? undefined : resolveEditableName(wantName, state, characterId);
     const nextPersona = wantPersona === undefined ? undefined : resolveEditablePersona(wantPersona);
+    // 全部形状校验做完才开始下发：model 非法时，同一次调用里的改名 / 改人设也**不发**（不留改了一半的档）。
+    const nextModel = wantModel === undefined ? undefined : resolveEditableModel(wantModel);
 
     // —— 逐项下发并逐项回读核对（先验后写：前一项没落地就不再往下发）——
     const changed: string[] = [];
@@ -499,6 +595,22 @@ export const characterEditTool: ToolSpec = {
           );
         }
         changed.push('context_enabled');
+      }
+    }
+
+    if (nextModel !== undefined) {
+      // 缺省（undefined）≡ null ≡ 未绑定，故比较时按 null 兜底（与 context_enabled 的「缺省即开」同一写法）。
+      if ((character.model ?? null) === nextModel) {
+        unchanged.push('model');
+      } else {
+        host.dispatchCommand({ type: 'character.model.update', characterId, model: nextModel });
+        const landed = host.getWorldState().characters.find((item) => item.id === characterId)?.model ?? null;
+        if (landed !== nextModel) {
+          throw new McpToolError('internal_error', '模型绑定未落地：本进程没有 core 运行时接管这条命令', {
+            hint: '确认 Stratix 运行时在本进程已启动后再改角色',
+          });
+        }
+        changed.push('model');
       }
     }
 
@@ -586,6 +698,39 @@ function readOptionalBooleanField(
     throw new McpToolError('invalid_arguments', `参数 ${key} 必须是布尔值`);
   }
   return value;
+}
+
+/**
+ * 选填模型字段（@since task_254_01）—— 三态：缺省 = 不改这一项；null = 解绑；字符串 = 新绑定（形状由 core 裁决）。
+ * why 不复用 readOptionalStringField：它把 null 折成「没给」，而 model 的 null 是**有意义的值**
+ *   （解绑）—— 折掉等于把「解绑」静默当成「没改」，调用方以为解了、其实还绑着。
+ * 空串**不**折成缺省（那是非法值，交给 core 裁决拒掉）；原始值原样返回（不 trim），由 core 判形状。
+ */
+function readOptionalModelField(
+  args: Readonly<Record<string, unknown>>,
+  key: string
+): string | null | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 必须是字符串或 null`);
+  }
+  return value;
+}
+
+/**
+ * 新模型绑定的形状快筛（@since task_254_01）：null = 解绑（合法，原样放行）；
+ * 字符串交给 core 的 resolveCharacterModelBinding（与建档同一份真相），非法时把「哪一条」说清。core 侧仍会再裁决一次。
+ */
+function resolveEditableModel(raw: string | null): string | null {
+  const resolved = resolveCharacterModelBinding(raw);
+  if ('error' in resolved) {
+    throw new McpToolError('invalid_arguments', MODEL_REJECTIONS[resolved.error].message, {
+      hint: MODEL_REJECTIONS[resolved.error].hint,
+    });
+  }
+  return resolved.model;
 }
 
 /**

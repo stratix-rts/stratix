@@ -1,0 +1,307 @@
+{
+  "task": "task_244_01",
+  "title": "进程隔离（PID namespace）spike —— 只做探测与证据，禁止改产品/服务",
+  "generatedAt": "2026-12-06",
+  "host": {
+    "os": "Linux 7.2.15-4-omarchy",
+    "uid": "1000(hotjp)",
+    "cgroupVersion": "v2",
+    "cgroupPath": "/user.slice/user-1000.slice/user@1000.service/app.slice/stratix-autopilot.service"
+  },
+  "scope": {
+    "productCodeChanged": false,
+    "packagesInstalled": false,
+    "globalConfigChanged": false,
+    "existingServicesTouched": false,
+    "forbiddenActionsPerformed": [],
+    "experimentObjects": "全部为本任务新建的 throwaway sleep（唯一标识 t244x01*），临时文件位于 /tmp/t244",
+    "tempDirCleanup": "/tmp/t244 已删除",
+    "pushPrMergeRebaseAmend": false
+  },
+  "capabilityProbe": [
+    {
+      "id": "cp-01",
+      "name": "bubblewrap",
+      "command": "bwrap --version",
+      "exitCode": 0,
+      "stdout": "bubblewrap 0.13.1",
+      "path": "/usr/bin/bwrap",
+      "verdict": "available"
+    },
+    {
+      "id": "cp-02",
+      "name": "util-linux unshare",
+      "command": "unshare --version",
+      "exitCode": 0,
+      "stdout": "unshare，来自 util-linux 2.42.4",
+      "verdict": "available"
+    },
+    {
+      "id": "cp-03",
+      "name": "非特权 user namespace 开关",
+      "command": "cat /proc/sys/kernel/unprivileged_userns_clone",
+      "exitCode": 0,
+      "stdout": "1",
+      "verdict": "allowed"
+    },
+    {
+      "id": "cp-04",
+      "name": "user namespace 数量上限",
+      "command": "cat /proc/sys/user/max_user_namespaces",
+      "exitCode": 0,
+      "stdout": "255258",
+      "verdict": "not-limiting"
+    },
+    {
+      "id": "cp-05",
+      "name": "单独 PID namespace（不提权）",
+      "command": "unshare --pid --fork --mount-proc /bin/sh -c 'echo $$'",
+      "exitCode": 1,
+      "stderr": "unshare: unshare 失败: 不允许的操作",
+      "verdict": "blocked",
+      "reason": "需要 CAP_SYS_ADMIN；本机为非特权用户"
+    },
+    {
+      "id": "cp-06",
+      "name": "user + pid namespace（不提权）",
+      "command": "unshare --user --map-root-user --pid --fork --mount-proc /bin/sh -c 'echo $$'",
+      "exitCode": 0,
+      "stdout": "inside_pid=1",
+      "verdict": "verified"
+    },
+    {
+      "id": "cp-07",
+      "name": "cgroup v2 根目录可写",
+      "command": "test -w /sys/fs/cgroup",
+      "exitCode": 1,
+      "verdict": "blocked",
+      "reason": "dr-xr-xr-x root root，当前用户不可写"
+    },
+    {
+      "id": "cp-08",
+      "name": "本人 user slice 可写",
+      "command": "test -w /sys/fs/cgroup/user.slice/user-1000.slice",
+      "exitCode": 1,
+      "verdict": "blocked",
+      "reason": "cgroup.procs / cgroup.subtree_control 均不可写（test -w → no）"
+    }
+  ],
+  "candidateSelection": {
+    "chosen": "bwrap --unshare-pid（bubblewrap 0.13.1）",
+    "requiresPrivilege": false,
+    "runner": "setsid bwrap --unshare-pid --unshare-uts --unshare-ipc --proc /proc --dev /dev --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 --ro-bind /tmp/t244 /tmp/t244 --die-with-parent -- /tmp/t244/sandbox.sh <external_pid>",
+    "runnerNote": "setsid 复现生产 spawn(detached:true) 的 libuv setsid 语义（进程组组长）",
+    "alternatives": ["unshare --user --map-root-user --pid --fork --mount-proc"],
+    "rejected": ["cgroup v2 限额（本机 blocked）", "unshare --pid（EPERM）"]
+  },
+  "experiments": [
+    {
+      "id": "exp-01",
+      "step": 1,
+      "name": "外部 throwaway sleep（唯一标识）",
+      "command": "bash -c \"exec -a 'sleep t244x01outside' sleep 600\" &",
+      "exitCode": 0,
+      "pid": 1144953,
+      "cmdline": "sleep t244x01outside 600 ",
+      "verdict": "verified"
+    },
+    {
+      "id": "exp-02",
+      "step": 2,
+      "name": "候选 PID namespace 内检查外部 PID 可见性",
+      "command": "bwrap ... -- /tmp/t244/sandbox.sh 1144953",
+      "exitCode": 0,
+      "observed": {
+        "ISO": "ESTABLISHED",
+        "EXT_MARKER_VISIBLE": "NOT_VISIBLE",
+        "INNER_PROC_PIDS": 5,
+        "INNER_PROC_LIST": "1 10 11 12 13 2"
+      },
+      "verdict": "verified",
+      "note": "隔离先判定后试验：ISO != ESTABLISHED 时脚本跳过 kill 试验"
+    },
+    {
+      "id": "exp-03",
+      "step": 2,
+      "name": "ns 内对外部 PID 做 kill -0 试验（仅在隔离成立后执行）",
+      "command": "kill -0 1144953",
+      "exitCode": 1,
+      "stderr": "kill: (1146645) - 没有那个进程",
+      "errno": "ESRCH",
+      "verdict": "verified",
+      "note": "ESRCH 而非 EPERM —— 说明外部 PID 在本 ns 内不可见，无法 signal；外部 sleep 未被影响"
+    },
+    {
+      "id": "exp-04",
+      "step": 3,
+      "name": "内部派生第二个 throwaway sleep",
+      "command": "bash -c \"exec -a 'sleep t244x01inside' sleep 600\" &",
+      "exitCode": 0,
+      "hostVisiblePid": 1144982,
+      "sandboxPid": 1144965,
+      "sandboxPgid": 1144965,
+      "verdict": "verified"
+    },
+    {
+      "id": "exp-05",
+      "step": 3,
+      "name": "外部 supervisor 终止整个内部树（进程组信号）",
+      "command": "kill -TERM -1144965",
+      "exitCode": 0,
+      "stderr": "",
+      "after": {
+        "inner_sleep_alive": false,
+        "sandbox_alive": false,
+        "outer_sleep_alive": true
+      },
+      "verdict": "verified",
+      "note": "一次进程组信号收掉 bwrap + 内部派生 sleep（ns init 死亡 ⇒ ns 内进程被内核 SIGKILL），ns 外外部 sleep 存活"
+    },
+    {
+      "id": "exp-06",
+      "step": 4,
+      "name": "trap 清理本次全部 PID + 残留验证",
+      "command": "trap cleanup EXIT; kill -9 <pids>; pgrep -af 't244x01'",
+      "exitCode": 0,
+      "cleanup": {
+        "killedExplicitPids": [1144953],
+        "markerSweepKilled": [],
+        "residueAfter": "NONE",
+        "residueAfterRecheck": "NONE（仅匹配到执行检查命令自身的 shell 参数行，非实验对象）"
+      },
+      "verdict": "verified"
+    }
+  ],
+  "impacts": {
+    "filesystem": [
+      {
+        "case": "工作目录只读（--ro-bind）",
+        "command": "echo x > /tmp/t244/fswork/new.txt",
+        "exitCode": 1,
+        "stderr": "只读文件系统",
+        "verdict": "verified"
+      },
+      {
+        "case": "工作目录可写（--bind）",
+        "command": "echo x > /tmp/t244/fswork/new.txt",
+        "exitCode": 0,
+        "verdict": "verified"
+      }
+    ],
+    "network": [
+      {
+        "case": "沙箱内 --unshare-net",
+        "dns": { "command": "getent hosts api.anthropic.com", "exitCode": 2 },
+        "https": { "command": "curl -s -m 5 -o /dev/null https://api.anthropic.com", "exitCode": 6 },
+        "verdict": "verified"
+      },
+      {
+        "case": "对照（不隔离网络）",
+        "dns": { "command": "getent hosts api.anthropic.com", "exitCode": 0 },
+        "https": { "command": "curl -s -m 5 -o /dev/null https://api.anthropic.com", "exitCode": 0 },
+        "verdict": "verified"
+      }
+    ],
+    "cliExecutability": [
+      {
+        "case": "沙箱内 node --version",
+        "exitCode": 0,
+        "stdout": "v26.12.0"
+      },
+      {
+        "case": "沙箱内 claude --version",
+        "exitCode": 0,
+        "stdout": "2.1.334 (Claude Code)"
+      },
+      {
+        "case": "沙箱内 command -v claude node codex",
+        "exitCode": 0,
+        "stdout": "/usr/bin/claude /usr/bin/node",
+        "note": "与宿主 PATH（~/.local/share/mise/command-wrappers/bin/claude）不同 —— 接缝需固定绝对路径"
+      }
+    ],
+    "credentials": [
+      {
+        "case": "沙箱内读 $HOME/.claude.json",
+        "readable": true
+      },
+      {
+        "case": "沙箱内读 $HOME/.claude/settings.json",
+        "readable": true
+      }
+    ]
+  },
+  "capabilityConclusions": [
+    { "capability": "PID namespace（user ns 路线）", "status": "verified", "mechanism": "bwrap --unshare-pid 或 unshare --user --map-root-user --pid" },
+    { "capability": "ns 内外部 PID 不可见", "status": "verified", "mechanism": "ns 内 /proc 不含外部 pid；kill -0 → ESRCH" },
+    { "capability": "ns 内不能 signal 外部进程", "status": "verified", "mechanism": "内核只在调用者 ns 内解析 pid" },
+    { "capability": "外部 supervisor 杀整棵内部树", "status": "verified", "mechanism": "进程组信号（kill -TERM -pgid）= 现有 killTree 同语义" },
+    { "capability": "只读化文件系统", "status": "verified", "mechanism": "bwrap --ro-bind / --bind" },
+    { "capability": "网络隔离", "status": "verified", "mechanism": "bwrap --unshare-net（默认不可开：CLI 需出网，宿主走 127.0.0.1:7890 代理）" },
+    { "capability": "CLI 在沙箱内可执行", "status": "verified", "mechanism": "ro-bind /usr /home /etc + 设 HOME/PATH" },
+    { "capability": "凭据隔离", "status": "not-provided", "mechanism": "PID ns 不隔离文件视图；ro-bind $HOME 会连带暴露凭据" },
+    { "capability": "cgroup 资源限额 / 强制回收", "status": "blocked", "mechanism": "本机 cgroup v2 树对当前用户只读" },
+    { "capability": "不提权直接 unshare --pid", "status": "blocked", "mechanism": "需要 CAP_SYS_ADMIN" }
+  ],
+  "failClosedRecommendations": [
+    "bwrap 启动即失败或非 0 退出 ⇒ 走既有 spawn_failed 通道（node-process.ts 的 error→stderr 事件），拒绝执行 CLI",
+    "沙箱建立判据必须是 /proc/self/ns/pid 的 inode 与宿主不同；相同 ⇒ 判为未隔离，拒绝 spawn（不能用「命令能跑通」当判据）",
+    "ns 内 exec 失败（PATH 差异 / binary 缺失）⇒ 报 spawn_failed 并给出绝对路径线索，绝不退回宿主 PATH 重试",
+    "使用 bwrap --die-with-parent：宿主 supervisor 死亡 ⇒ ns 内进程随之死，防孤儿",
+    "保留现有进程组杀树作为第二道兜底回收（与本次实验同语义，已验证）",
+    "任何依赖 cgroup pids.max / memory.max 的方案在本机 blocked，不得写入默认路径"
+  ],
+  "repoSeams": {
+    "read": [
+      "src/app/services/cli-transport/node-process.ts",
+      "src/app/services/cli-transport/transport.ts",
+      "src/app/services/cli-transport/runtime.ts",
+      "src/app/services/cli-transport/spawn-env.ts",
+      "src/app/services/task-execution-environment.ts",
+      "src/stratix-gateway/service/task-execution.ts"
+    ],
+    "recommended": [
+      {
+        "id": "A",
+        "seam": "src/app/services/cli-transport/transport.ts 的 ProcessFactory 注入端口（line 140）",
+        "change": "新增沙箱装饰器 createSandboxedProcessFactory(inner, policy)，把 (command,args) 改写为 (bwrap,[...opts,'--',command,...args])",
+        "size": "小（新增文件 + 一处注入，契约不变）"
+      },
+      {
+        "id": "B",
+        "seam": "src/app/services/cli-transport/runtime.ts:111（唯一 spawn 调用点）",
+        "change": "把装饰器注入 deps.factory",
+        "size": "极小"
+      },
+      {
+        "id": "C",
+        "seam": "src/stratix-gateway/service/task-execution.ts:148 createNodeCliTransportFactory",
+        "change": "增加可选 sandboxPolicy 参数（默认关闭），service 侧执行环注入沙箱工厂",
+        "size": "小"
+      },
+      {
+        "id": "D",
+        "seam": "src/app/services/cli-transport/chat-transport-bridge.ts（渲染侧经 Electron main spawn）",
+        "change": "同样包装，否则渲染侧路径绕过沙箱",
+        "size": "小"
+      },
+      {
+        "id": "E",
+        "seam": "src/app/services/cli-transport/spawn-env.ts + src/app/services/task-execution-environment.ts",
+        "change": "env 白名单与 bwrap --clearenv/--setenv 对齐，避免宿主 env 整体漏进沙箱",
+        "size": "小"
+      }
+    ],
+    "killTreeCompatibility": {
+      "status": "verified-semantics",
+      "detail": "node-process.ts:87 detached:true（libuv setsid）+ killTree 走 process.kill(-pid,sig) 杀进程组 —— 与本次 setsid + kill -TERM -pgid 实验同语义，包裹 bwrap 后依然成立"
+    },
+    "principle": "cli-transport 传输层/adapter 零改动；沙箱策略不进 ProcessFactory 契约，挂在 SpawnOptions 侧以便按 task/agent kind 分级"
+  },
+  "notVerified": [
+    "沙箱内出网走 loopback 代理（--unshare-net 下 127.0.0.1:7890 是否可用）未测",
+    "真实 claude CLI 在 bwrap 内跑一轮未做（本单只允许 throwaway sleep 实验）",
+    "凭据目录最小化挂载方案未设计",
+    "沙箱内 CLI 的 PATH 与宿主一致性只观察到差异，未做对齐"
+  ]
+}

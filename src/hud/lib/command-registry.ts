@@ -6,7 +6,7 @@
  * ============ 为什么要有这一份（此前是三份真相）============
  *   改造前：① 底栏命令行的五条 CLI 词表在 panels/command-registry.ts；
  *           ② 命令面板的九条按钮目录在 panels/command-catalog.ts；
- *           ③ 各面板把动作藏在按钮里（顶栏 ⋯ 菜单 / 会话面板示例会话 / 日志抽屉…）。
+ *           ③ 各面板把动作藏在按钮里（顶栏 ⋯ 菜单 / 日志抽屉 / 态势屏…）。
  *   三份真相的后果是「同一个动作两处入口、别名对不上、可用性判据各写一份」。
  *   ⌘K 面板要求**一个动作一处定义**：面板与 composer 都从这里读。
  *
@@ -303,14 +303,6 @@ export const APP_COMMANDS: readonly AppCommandSpec[] = Object.freeze([
     group: 'character',
     action: { kind: 'dispatch', command: { type: 'ui.navigate', screen: 'chat' } },
   },
-  {
-    id: 'session.demo',
-    title: '示例会话',
-    aliases: ['示例', '演示会话', 'demo'],
-    group: 'character',
-    unavailable: () => appActionUnavailable('toggle-demo-session'),
-    action: { kind: 'app-action', id: 'toggle-demo-session' },
-  },
 
   // —— 视图组 ——
   {
@@ -429,13 +421,25 @@ export const APP_COMMANDS: readonly AppCommandSpec[] = Object.freeze([
   },
 ]);
 
-/** 命令行绑定表（composer 的词表来源 —— 收编自 task_113 的五条 CLI 命令）。 */
+const APP_CLI_BINDINGS: readonly CliBinding[] = APP_COMMANDS
+  .filter((c) => c.cli !== undefined)
+  .map((c) => c.cli as CliBinding);
+
+/** Atlas 移动只有参数化 CLI 形态；没有可脱离参数直接执行的 ⌘K 按钮。 */
+export const ATLAS_MOVE_CLI_BINDING: CliBinding = Object.freeze({
+  id: 'move',
+  name: 'move',
+  aliases: ['移动'],
+  usage: 'move <unitId> <instanceId|unassigned>',
+  summary: '把 Agent 移到目标项目（执行中会先询问是否停止并保存现场）',
+  argRequired: true,
+  order: 15,
+});
+
+/** 命令行绑定表（composer 的词表来源）。 */
 export const CLI_BINDINGS: readonly CliBinding[] = Object.freeze(
-  APP_COMMANDS
-    .filter((c) => c.cli !== undefined)
-    .map((c) => c.cli as CliBinding)
-    // 按显式序排（老词表顺序：mission · theme · settings · replay · help）——
-    //   分组序 ≠ 词表序（见 CliBinding.order 的注释）。
+  [...APP_CLI_BINDINGS, ATLAS_MOVE_CLI_BINDING]
+    // 按显式序排（应用命令保持老顺序；move 插在 mission 之后）。
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 );
 

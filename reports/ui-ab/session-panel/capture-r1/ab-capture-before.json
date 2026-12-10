@@ -1,0 +1,493 @@
+{
+  "capturedAt": "2026-12-08T11:50:21.549Z",
+  "label": "before",
+  "base": "http://127.0.0.1:7812",
+  "lenses": {
+    "wide": {
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 549,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 549,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "panel": {
+            "scrollWidth": 548,
+            "clientWidth": 358
+          },
+          "rows": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "overflowing": [
+            {
+              "path": " div.panel",
+              "scrollWidth": 548,
+              "clientWidth": 358,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "会话 6 / 6 条 · 2 进行中 示例会话 收起 示例会话 演示数据 内置演示内容 —— 用来预览阅读面（消息分野 / 连续分组 / 跨分钟时间线 / ma"
+            },
+            {
+              "path": " div.rc-main",
+              "scrollWidth": 484,
+              "clientWidth": 469,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "审阅 agent 演示数据 结论 构建失败卡在类型检查这一步，单测其实是绿的。 阶段 状态 说明 类型检查 失败 src/hud/panels/session-"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0,
+          "mode": "demo"
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "rows": null,
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 0,
+          "entryCount": 0
+        }
+      },
+      "errors": []
+    },
+    "mid": {
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "body": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "rows": {
+            "scrollWidth": 274,
+            "clientWidth": 274
+          },
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 188,
+              "overflowX": "hidden",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 549,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "slot": {
+            "scrollWidth": 549,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "body": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "panel": {
+            "scrollWidth": 548,
+            "clientWidth": 298
+          },
+          "rows": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "overflowing": [
+            {
+              "path": " div.panel",
+              "scrollWidth": 548,
+              "clientWidth": 298,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "会话 6 / 6 条 · 2 进行中 示例会话 收起 示例会话 演示数据 内置演示内容 —— 用来预览阅读面（消息分野 / 连续分组 / 跨分钟时间线 / ma"
+            },
+            {
+              "path": " div.rc-main",
+              "scrollWidth": 484,
+              "clientWidth": 469,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "审阅 agent 演示数据 结论 构建失败卡在类型检查这一步，单测其实是绿的。 阶段 状态 说明 类型检查 失败 src/hud/panels/session-"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0,
+          "mode": "demo"
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "slot": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "rail": {
+            "scrollWidth": 300,
+            "clientWidth": 300,
+            "rectWidth": 300
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "panel": {
+            "scrollWidth": 298,
+            "clientWidth": 298
+          },
+          "rows": null,
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 0,
+          "entryCount": 0
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "rows": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "rows": {
+            "scrollWidth": 614,
+            "clientWidth": 614
+          },
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0,
+          "mode": "demo"
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "slot": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "rail": {
+            "scrollWidth": 640,
+            "clientWidth": 640,
+            "rectWidth": 640
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638
+          },
+          "rows": null,
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 0,
+          "entryCount": 0
+        }
+      },
+      "errors": []
+    },
+    "tight": {
+      "states": {
+        "expanded": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "rows": {
+            "scrollWidth": 334,
+            "clientWidth": 334
+          },
+          "overflowing": [
+            {
+              "path": " span.row-title",
+              "scrollWidth": 290,
+              "clientWidth": 248,
+              "overflowX": "hidden",
+              "whiteSpace": "nowrap",
+              "text": "互聊：阿尔法 × 布拉沃 —— 门禁契约与失败…"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0
+        },
+        "long": {
+          "host": {
+            "scrollWidth": 549,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 549,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "panel": {
+            "scrollWidth": 548,
+            "clientWidth": 358
+          },
+          "rows": {
+            "scrollWidth": 536,
+            "clientWidth": 536
+          },
+          "overflowing": [
+            {
+              "path": " div.panel",
+              "scrollWidth": 548,
+              "clientWidth": 358,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "会话 6 / 6 条 · 2 进行中 示例会话 收起 示例会话 演示数据 内置演示内容 —— 用来预览阅读面（消息分野 / 连续分组 / 跨分钟时间线 / ma"
+            },
+            {
+              "path": " div.rc-main",
+              "scrollWidth": 484,
+              "clientWidth": 469,
+              "overflowX": "visible",
+              "whiteSpace": "normal",
+              "text": "审阅 agent 演示数据 结论 构建失败卡在类型检查这一步，单测其实是绿的。 阶段 状态 说明 类型检查 失败 src/hud/panels/session-"
+            }
+          ],
+          "hasDemoChip": true,
+          "rowCount": 6,
+          "entryCount": 0,
+          "mode": "demo"
+        },
+        "collapsed": {
+          "host": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "slot": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "rail": {
+            "scrollWidth": 360,
+            "clientWidth": 360,
+            "rectWidth": 360
+          },
+          "body": {
+            "scrollWidth": 0,
+            "clientWidth": 0
+          },
+          "panel": {
+            "scrollWidth": 358,
+            "clientWidth": 358
+          },
+          "rows": null,
+          "overflowing": [],
+          "hasDemoChip": true,
+          "rowCount": 0,
+          "entryCount": 0
+        }
+      },
+      "errors": []
+    }
+  }
+}

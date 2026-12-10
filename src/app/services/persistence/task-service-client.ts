@@ -16,9 +16,10 @@
  *
  * ============ 本地直连模式的回退（铁律 7：旧路径保留可用）============
  *   旧读路径（Electron main 的 game:loadTasks / game:taskStats 通道）**保留**：
- *   本地直连模式下 service 可能压根没起（纯前端开发）—— 那时读任务历史仍走旧 IPC 通道，
- *   行为与本单之前一致。远程模式**不回退**：壳是纯视图客户端，读 service 之外的地方
- *   = 读一份陈旧副本（两份真相）。
+ *   本地直连模式下 service 可能压根没起（纯前端开发）—— 未要求副本过滤时，读任务历史仍走
+ *   旧 IPC 通道，行为与本单之前一致。旧 game:loadTasks 不支持 instanceId 过滤；要求按副本
+ *   读取时如实失败，不能把跨副本数据当作当前副本结果。远程模式**不回退**：壳是纯视图客户端，
+ *   读 service 之外的地方 = 读一份陈旧副本（两份真相）。
  *
  * 输入：service 的 HTTP 基址（组合根给）+ fetch 实现。
  * 输出：TaskRecordApi（task-record.ts 的端口 —— 与 preload 的旧 IPC 面同形，换注入件即接管）。
@@ -31,6 +32,8 @@
  * @since v3.x（task_158 / service-split A4 收尾）。
  *   v3.x（task_159_01 / B 轨收尾）追加：读半边 + 组合端口（service 优先 + 旧路兜底）。
  */
+
+import type { ProjectInstanceId } from '../../../core/types';
 
 import type { TaskRecordApi, TaskRecordWriter } from './task-record';
 import type { PersistedTaskRecord, PersistedTaskStatRow } from './task-record-dao';
@@ -129,10 +132,16 @@ export function createServiceTaskClient(options: ServiceTaskClientOptions = {}):
      */
     async loadTasks(
       characterId: string,
-      limit?: number
+      limit?: number,
+      readOptions?: Parameters<TaskRecordApi['loadTasks']>[2]
     ): Promise<{ ok: boolean; tasks?: PersistedTaskRecord[]; error?: string }> {
-      const query = limit === undefined ? '' : `?limit=${encodeURIComponent(String(limit))}`;
-      const url = `${baseUrl}${SERVICE_TASKS_PATH}/${encodeURIComponent(characterId)}${query}`;
+      const query = new URLSearchParams();
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (readOptions?.instanceId) query.set('instanceId', readOptions.instanceId);
+      const search = query.toString();
+      const url = `${baseUrl}${SERVICE_TASKS_PATH}/${encodeURIComponent(characterId)}${
+        search === '' ? '' : `?${search}`
+      }`;
       let response: Response;
       try {
         response = await doFetch(url, { method: 'GET' });
@@ -185,6 +194,7 @@ export function createServiceTaskWriter(options: ServiceTaskClientOptions = {}):
  * 写：**只认 service** —— SQLite 由 service 独占写（铁律 6），渲染层没有第二条写路。
  * 读：service 优先；service 读不到时，**仅本地直连模式**允许回退旧 IPC 读通道
  *   （铁律 7：旧路径保留可用；远程模式不回退 —— 壳不许读 service 之外的地方）。
+ *   旧 game:loadTasks 不支持副本过滤：本次读取要求 instanceId 时拒绝回退并如实失败。
  */
 export interface TaskRecordPortOptions {
   /** service 侧端口（唯一真相源；缺省 = 没有 service ⇒ 写不进去）。 */
@@ -193,6 +203,8 @@ export interface TaskRecordPortOptions {
   readonly legacy?: TaskRecordApi | null;
   /** 允许旧读路径兜底（本地直连 = true；远程模式 = false）。 */
   readonly allowLegacyFallback?: boolean;
+  /** 当前副本；每次任务读取取一次快照，缺省 / null / 空串保持全副本读取。 */
+  readonly getInstanceId?: () => ProjectInstanceId | null | undefined;
   /** 日志口（回退与失败各记一行）。缺省 = console.warn。 */
   readonly logger?: (line: string) => void;
 }
@@ -201,14 +213,14 @@ export interface TaskRecordPortOptions {
  * 造任务记录端口（写 = service；读 = service 优先 + 可选旧路兜底）。
  *
  * @param options service / 旧路 / 是否允许兜底 / 日志口。
- * @returns 端口；service 与旧路都没有时返回 null（该路未附着 —— 面板如实说「未附着」）。
+ * @returns 端口；service 与允许使用的旧路都没有时返回 null（该路未附着 —— 面板如实说「未附着」）。
  */
 export function createTaskRecordPort(options: TaskRecordPortOptions): TaskRecordApi | null {
   const service = options.service ?? null;
   const legacy = options.legacy ?? null;
   const allowLegacy = options.allowLegacyFallback === true;
   const logger = options.logger ?? ((line: string): void => console.warn(line));
-  if (!service && !legacy) return null;
+  if (!service && (!allowLegacy || !legacy)) return null;
 
   return {
     saveTask: async (record): Promise<{ ok: boolean; error?: string }> => {
@@ -220,15 +232,21 @@ export function createTaskRecordPort(options: TaskRecordPortOptions): TaskRecord
       return service.saveTask(record);
     },
     /**
-     * 读某角色最近 limit 条任务（service 优先；本地直连模式可回退旧 IPC 读通道）。
+     * 读某角色最近 limit 条任务（service 优先；本地直连模式的未过滤读取可回退旧 IPC）。
      *
      * why 回退只发生在**读**上：写侧只有 service 一条路（铁律 6）——
      *   读回退是「旧路径保留可用」（铁律 7），写回退等于第二个写者（两份真相）。
+     *   旧 game:loadTasks 没有副本过滤能力；有 instanceId 时拒绝回退，避免返回跨副本数据。
      */
     loadTasks: async (characterId, limit) => {
+      const instanceId = options.getInstanceId?.();
       if (service) {
         try {
-          const result = await service.loadTasks(characterId, limit);
+          const result = options.getInstanceId
+            ? await service.loadTasks(characterId, limit, {
+                instanceId: instanceId ?? undefined,
+              })
+            : await service.loadTasks(characterId, limit);
           if (result.ok) return result;
           if (!allowLegacy || !legacy) return result;
           logger(
@@ -246,6 +264,12 @@ export function createTaskRecordPort(options: TaskRecordPortOptions): TaskRecord
         }
       }
       if (!legacy) return { ok: false, error: 'no task source' };
+      if (instanceId) {
+        return {
+          ok: false,
+          error: `legacy IPC game:loadTasks does not support instanceId filtering（副本过滤）；refusing unscoped fallback for ${instanceId}`,
+        };
+      }
       return legacy.loadTasks(characterId, limit);
     },
     /** 读按角色×状态聚合的任务统计（service 优先；本地直连模式可回退旧 IPC 读通道）。 */

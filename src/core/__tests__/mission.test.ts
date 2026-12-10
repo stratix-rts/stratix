@@ -11,7 +11,7 @@
 
 import { emitCommand, onState, resetBus, type Unsubscribe } from '../bus';
 import { createMissionManager, reconcileAssignedUnits, syncUnitMissions } from '../mission';
-import { applyMissionAction, createMission, dropSettledMissions, isTerminalPhase, renameMission, type MissionAction } from '../mission/machine';
+import { applyMissionAction, createMission, dropSettledMissions, isTerminalPhase, renameMission, type MissionAction, type MissionDecompositionSpec } from '../mission/machine';
 import { createCoreRuntime } from '../runtime';
 import { createStore, type CoreStore } from '../store';
 import { MISSION_TITLE_PENDING } from '../types';
@@ -521,6 +521,25 @@ describe('闭环：mission.* 命令 → 状态机 → WorldState 广播', () => 
     expect(store.getState().units[0].missionId).toBeNull();
   });
 
+  test('mission.complete 把在办编组任务关成 done；没开工的关不掉（mission_1796653799586_19 K2）', () => {
+    const { store, stop } = loop();
+    cleanups.push(stop);
+
+    // running → done
+    emitCommand({ type: 'mission.create', title: '修完城墙', unitIds: ['u1'] });
+    const missionId = store.getState().missions[0].id;
+    emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
+    expect(store.getState().missions[0].phase).toBe('running');
+    emitCommand({ type: 'mission.complete', missionId });
+    expect(store.getState().missions[0].phase).toBe('done');
+
+    // 没开工（pending）的关不掉：相位不变
+    emitCommand({ type: 'mission.create', title: '侦察北门', unitIds: ['u2'] });
+    const pendingId = store.getState().missions[1].id;
+    emitCommand({ type: 'mission.complete', missionId: pendingId });
+    expect(store.getState().missions[1].phase).toBe('pending');
+  });
+
   test('mission.* 不再走 onUnhandled（已经落地的命令不许被当成"没接上"）', () => {
     resetBus();
     const store = createStore({ units: UNITS });
@@ -608,5 +627,446 @@ describe('manager.applyGeneratedTitle：只补占位标题', () => {
   test('任务不存在 / 空标题 → 静默拒绝', () => {
     const { manager } = setup();
     expect(manager.applyGeneratedTitle('mission-none', '重构总线')).toBeNull();
+  });
+});
+
+// ============================================================================
+// 动态拆解（@since task_201_02）—— manager 原子写入 + completeMission 父聚合验收门
+// ============================================================================
+
+/** 合法四段 brief（拆解合同要求全段非空）。 */
+const CHILD_BRIEF = {
+  requirements: '做子任务',
+  acceptance: '子任务可验收',
+  deliverables: '子任务交付物',
+  constraints: '子任务约束',
+};
+
+/** 造一条合法子任务 spec（键名即身份，其余可覆盖）。 */
+function spec(key: string, patch: Partial<MissionDecompositionSpec> = {}): MissionDecompositionSpec {
+  return { key, title: `子任务 ${key}`, unitIds: [], brief: CHILD_BRIEF, ...patch };
+}
+
+/** 拆解失败前后的状态引用（missions / units 引用不变 = 零写入 = 面板零重渲染）。 */
+function stateRefs(store: CoreStore): { missions: unknown; units: unknown } {
+  const state = store.getState();
+  return { missions: state.missions, units: state.units };
+}
+
+describe('manager.decomposeMission：一次原子拆解', () => {
+  test('2 个子任务原子落库：parentId / decomposition / 真实 dependsOn / 单位占用一次到位', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    expect(parent.phase).toBe('draft');
+
+    const result = manager.decomposeMission(parent.id, [
+      spec('a', { unitIds: ['u1'], dependsOnKeys: ['b'] }),
+      spec('b', { unitIds: ['u2'] }),
+    ]);
+    expect(result).not.toBeNull();
+
+    const missions = store.getState().missions;
+    expect(missions).toHaveLength(3);
+    const [p, a, b] = missions;
+    // 审计记录：按输入顺序的 key → 真实 id 映射（真实 id 由 manager 的 createId 生成）
+    expect(p.decomposition).toEqual({
+      at: expect.any(Number),
+      children: [
+        { key: 'a', missionId: a.id },
+        { key: 'b', missionId: b.id },
+      ],
+    });
+    // 子任务带父指针；客户端键依赖映射成真实 mission id
+    expect(a.parentId).toBe(p.id);
+    expect(a.dependsOn).toEqual([b.id]);
+    expect(b.parentId).toBe(p.id);
+    expect(b.dependsOn).toBeUndefined();
+    // 名单非空的子任务直接进入 pending，单位占用同一次写入同步
+    expect(a.phase).toBe('pending');
+    expect(b.phase).toBe('pending');
+    expect(store.getState().units.map((u) => u.missionId)).toEqual([a.id, b.id, null]);
+    // 返回值 = 更新后的 parent + 全量 children
+    expect(result!.parent.id).toBe(p.id);
+    expect(result!.children.map((c) => c.id)).toEqual([a.id, b.id]);
+  });
+
+  test('非法 DAG（依赖成环）→ 拒绝：状态引用与 units 不变，没有半棵树', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: [] });
+
+    const before = stateRefs(store);
+    const result = manager.decomposeMission('mission-1', [
+      spec('a', { dependsOnKeys: ['b'] }),
+      spec('b', { dependsOnKeys: ['a'] }),
+    ]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().units).toBe(before.units);
+    expect(store.getState().missions).toHaveLength(1);
+    expect(store.getState().notices.some((n) => n.text.includes('依赖成环'))).toBe(true);
+  });
+
+  test('重复拆解 → 拒绝（审计记录只此一份）', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: [] });
+    expect(manager.decomposeMission('mission-1', [spec('a'), spec('b')])).not.toBeNull();
+
+    const before = stateRefs(store);
+    const result = manager.decomposeMission('mission-1', [spec('c'), spec('d')]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().missions).toHaveLength(3);
+    expect(store.getState().notices.some((n) => n.text.includes('已拆解过'))).toBe(true);
+  });
+
+  test('父任务终态 → 拒绝拆解', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: ['u1'] });
+    manager.cancelMission('mission-1');
+
+    const before = stateRefs(store);
+    const result = manager.decomposeMission('mission-1', [spec('a'), spec('b')]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().notices.some((n) => n.text.includes('父任务已收尾'))).toBe(true);
+  });
+
+  test('父任务不存在 → not-found：不写库，回 warn 通知', () => {
+    const { store, manager } = setup();
+
+    const before = stateRefs(store);
+    const result = manager.decomposeMission('nope', [spec('a'), spec('b')]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().notices[0]).toMatchObject({ level: 'warn', text: '任务不存在' });
+  });
+
+  test('specs 为空 / 数量不在 2..6 → 拒绝', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: [] });
+
+    expect(manager.decomposeMission('mission-1', [])).toBeNull();
+    expect(manager.decomposeMission('mission-1', [spec('only-one')])).toBeNull();
+    expect(store.getState().missions).toHaveLength(1);
+    expect(store.getState().notices.some((n) => n.text.includes('数量不在允许区间'))).toBe(true);
+  });
+
+  test('容量不足 → 拒绝且不挤掉任何在办任务（状态引用与 units 不变）', () => {
+    const { store, manager } = setup({ maxMissions: 2 });
+    manager.createMission({ title: '父任务', unitIds: [] });
+    manager.createMission({ title: '占位的', unitIds: ['u2'] });
+
+    const before = stateRefs(store);
+    const result = manager.decomposeMission('mission-1', [spec('a', { unitIds: ['u1'] }), spec('b')]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toBe(before.missions);
+    expect(store.getState().units).toBe(before.units);
+    expect(store.getState().missions).toHaveLength(2);
+    expect(store.getState().notices.some((n) => n.text.includes('上限'))).toBe(true);
+  });
+
+  test('容量够但需腾位：只丢终态历史腾位置（在办任务一条不少）', () => {
+    const { store, manager } = setup({ maxMissions: 3 });
+    manager.createMission({ title: '父任务', unitIds: ['u1'] });
+    manager.createMission({ title: '历史包袱', unitIds: ['u2'] });
+    manager.cancelMission('mission-2'); // 终态历史，可腾
+
+    const result = manager.decomposeMission('mission-1', [spec('a', { unitIds: ['u1'] }), spec('b')]);
+
+    expect(result).not.toBeNull();
+    const missions = store.getState().missions;
+    expect(missions).toHaveLength(3);
+    // 父任务（在办）没被腾掉，终态历史让了位
+    expect(missions.map((m) => m.title)).toEqual(['父任务', '子任务 a', '子任务 b']);
+  });
+
+  test('生成的 id 与既有任务冲突 → 拒绝（拆解绝不覆盖任何已存在的任务）', () => {
+    const store = createStore({ units: UNITS });
+    const manager = createMissionManager({ store, createId: () => 'dup-id' });
+    manager.createMission({ title: '父任务', unitIds: [] });
+
+    const result = manager.decomposeMission('dup-id', [spec('a'), spec('b')]);
+
+    expect(result).toBeNull();
+    expect(store.getState().missions).toHaveLength(1);
+    expect(store.getState().notices.some((n) => n.text.includes('id 冲突'))).toBe(true);
+  });
+
+  test('未知单位按既有 reconcile 口径丢弃并播报（悬空 id 不进子任务）', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: [] });
+
+    const result = manager.decomposeMission('mission-1', [
+      spec('a', { unitIds: ['u1', 'ghost'] }),
+      spec('b'),
+    ]);
+
+    expect(result).not.toBeNull();
+    const childA = store.getState().missions[1];
+    expect(childA.unitIds).toEqual(['u1']);
+    expect(store.getState().notices.some((n) => n.text.includes('1 个不存在的单位'))).toBe(true);
+  });
+
+  test('子任务可声明自己的副本归属：跨副本拆解各回各的 scope，容量按副本各查各的', () => {
+    const { store, manager } = setup();
+    manager.createMission({ title: '父任务', unitIds: [] });
+
+    const result = manager.decomposeMission('mission-1', [
+      spec('a', { unitIds: ['u1'] }),
+      spec('b', { instanceId: 'wsp_other' }),
+    ]);
+
+    expect(result).not.toBeNull();
+    const [, a, b] = store.getState().missions;
+    // a 缺省继承父任务的归属（manager 建的父任务带显式 instanceId = 默认沙盒）
+    expect(a.instanceId).toBe('wsp_sandbox');
+    expect(b.instanceId).toBe('wsp_other');
+  });
+});
+
+describe('completeMission 父聚合验收门（@since task_201_02）', () => {
+  /**
+   * 造一棵最小父子树：父任务 running；子任务 a 带单位（pending）、子任务 b 无单位（draft）。
+   * 子任务 id 按 missions 顺序：[父, a, b]。
+   */
+  function tree() {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    manager.decomposeMission(parent.id, [spec('a', { unitIds: ['u1'] }), spec('b')]);
+    manager.assignMission(parent.id, ['u3']);
+    manager.decideMission(parent.id, 'accept'); // → running
+    const missions = store.getState().missions;
+    const ids = { parent: parent.id, a: missions[1].id, b: missions[2].id };
+    /** 把一条子任务推到 done（draft 先指派；pending 先接单）。 */
+    const finishChild = (id: string): void => {
+      const mission = store.getState().missions.find((m) => m.id === id)!;
+      if (mission.phase === 'draft') manager.assignMission(id, ['u2']);
+      manager.decideMission(id, 'accept');
+      manager.completeMission(id);
+    };
+    return { store, manager, ids, finishChild };
+  }
+
+  test('有未完成子任务 → 拒绝 done，列出全部 incomplete ids（含 cancelled）', () => {
+    const { store, manager, ids } = tree();
+    expect(store.getState().missions[0].phase).toBe('running');
+
+    // a pending + b draft：两个都未完成
+    expect(manager.completeMission(ids.parent)).toBeNull();
+    expect(store.getState().missions[0].phase).toBe('running'); // 未被推进
+    let notice = store.getState().notices.find((n) => n.text.includes('聚合验收未过'));
+    expect(notice).toBeDefined();
+    expect(notice!.text).toContain('2 个子任务未完成');
+    expect(notice!.text).toContain('子任务 a'); // 人能看懂：带标题
+    expect(notice!.text).toContain('子任务 b');
+
+    // a cancelled 也算未完成（作废 ≠ 完成）
+    manager.cancelMission(ids.a);
+    expect(manager.completeMission(ids.parent)).toBeNull();
+    // pushNotice 最新在前：filter 后取 [0] = 最近一次拒绝的通知
+    notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
+    expect(notice!.text).toContain(ids.a);
+    expect(store.getState().missions[0].phase).toBe('running');
+  });
+
+  test('审计声明但 missions 缺失的 child 也阻塞父门（不"看不见就放行"）', () => {
+    const { store, manager, ids } = tree();
+    // 模拟"记录声明但子任务缺失"（快照恢复时子任务被判脏丢弃的同一形态）
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.filter((mission) => mission.id !== ids.a),
+    }));
+
+    expect(manager.completeMission(ids.parent)).toBeNull();
+    const notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
+    expect(notice!.text).toContain(ids.a);
+    expect(store.getState().missions[0].phase).toBe('running');
+  });
+
+  test('子任务全部 done → 放行；无子任务的旧 mission 行为不变', () => {
+    const { store, manager, ids, finishChild } = tree();
+
+    finishChild(ids.b);
+    finishChild(ids.a);
+    expect(manager.completeMission(ids.parent)?.phase).toBe('done');
+
+    // 无子任务的 mission 不受这道门影响（既有行为）
+    const plain = manager.createMission({ title: '独立任务', unitIds: ['u1'] })!;
+    manager.decideMission(plain.id, 'accept');
+    expect(manager.completeMission(plain.id)?.phase).toBe('done');
+  });
+
+  test('跨 instance 子任务按包语义（记录权威）参与父门', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    // b 声明到另一个副本：legacy「同 instance」口径看不见它，记录权威必须算它
+    manager.decomposeMission(parent.id, [
+      spec('a', { unitIds: ['u1'] }),
+      spec('b', { instanceId: 'wsp_other' }),
+    ]);
+    manager.assignMission(parent.id, ['u3']);
+    manager.decideMission(parent.id, 'accept');
+
+    // b 还没 done → 即使它在别的副本也阻塞父门
+    const finishChild = (id: string): void => {
+      const mission = store.getState().missions.find((m) => m.id === id)!;
+      if (mission.phase === 'draft') manager.assignMission(id, ['u2']);
+      manager.decideMission(id, 'accept');
+      manager.completeMission(id);
+    };
+    const missions = store.getState().missions;
+    const aId = missions[1].id;
+    const bId = missions[2].id;
+    expect(manager.completeMission(parent.id)).toBeNull();
+
+    finishChild(aId);
+    // a 已 done、b（跨副本）未 done → 仍拒绝，且只报 b（记录权威：legacy 口径看不见 b）
+    expect(manager.completeMission(parent.id)).toBeNull();
+    const notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
+    expect(notice!.text).toContain('子任务 b');
+    expect(notice!.text).not.toContain('子任务 a');
+
+    finishChild(bId);
+    expect(manager.completeMission(parent.id)?.phase).toBe('done');
+  });
+
+  test('既有非法状态迁移优先级不变：draft 父任务报"不可执行"，不报聚合验收', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    manager.decomposeMission(parent.id, [spec('a'), spec('b')]);
+    // 父任务还是 draft（未指派未确认）—— 非法迁移先说话
+    expect(manager.completeMission(parent.id)).toBeNull();
+    expect(store.getState().notices.some((n) => n.text.includes('不可执行'))).toBe(true);
+    expect(store.getState().notices.some((n) => n.text.includes('聚合验收未过'))).toBe(false);
+  });
+
+  test('叫停不受父门限制：有未完成子任务的父任务仍可取消', () => {
+    const { store, manager, ids } = tree();
+    expect(manager.cancelMission(ids.parent)?.phase).toBe('cancelled');
+    expect(store.getState().missions[0].phase).toBe('cancelled');
+  });
+});
+
+// ============================================================================
+// 子任务没传 units ⇒ 继承父任务并落 pending（task_1796772010500_5）
+// ============================================================================
+
+/**
+ * 没传 units 的子任务 spec：unitIds 键**不出现**（= 继承父任务 units）。
+ * 与 spec(key)（显式 unitIds: [] = 待指派草稿）是两种意图，不能互相替代。
+ */
+function specInherit(key: string): MissionDecompositionSpec {
+  return { key, title: `子任务 ${key}`, brief: CHILD_BRIEF };
+}
+
+describe('manager.decomposeMission：没传 units 的子任务继承父任务并落 pending', () => {
+  test('父任务带 1 个单位、6 个子任务都没传 units ⇒ 全部 pending，unitIds 等于父任务的', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    expect(parent.phase).toBe('pending');
+
+    const result = manager.decomposeMission(
+      parent.id,
+      ['a', 'b', 'c', 'd', 'e', 'f'].map((key) => specInherit(key))
+    );
+
+    expect(result).not.toBeNull();
+    for (const child of result!.children) {
+      expect({ phase: child.phase, unitIds: child.unitIds }).toEqual({ phase: 'pending', unitIds: ['u1'] });
+      expect(child.parentId).toBe(parent.id);
+    }
+    // 落库的与回执逐条一致（真机故障是名册与回执里都是 draft / 空名单）
+    expect(
+      store
+        .getState()
+        .missions.filter((mission) => mission.parentId === parent.id)
+        .map((mission) => [mission.phase, mission.unitIds])
+    ).toEqual(Array.from({ length: 6 }, () => ['pending', ['u1']]));
+    // 继承到了单位：既没有 dropped，也没有「没继承到单位」的播报
+    expect(store.getState().notices.some((n) => n.text.includes('不存在的单位'))).toBe(false);
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('其中一条显式 units: [] ⇒ 那一条是 draft（待指派草稿），其余继承并落 pending', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), spec('b'), specInherit('c')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['pending', ['u1']],
+      ['draft', []],
+      ['pending', ['u1']],
+    ]);
+    // 显式 [] 是调用方自己要的草稿，不算「没继承到」—— 不播报
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('父任务也是 draft（没单位）⇒ 没传 units 的子任务仍是 draft，并播报一条 info 通知', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: [] })!;
+    expect(parent.phase).toBe('draft');
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['draft', []],
+      ['draft', []],
+    ]);
+    const notice = store.getState().notices.find((n) => n.text.includes('没继承到单位'));
+    // info 级：拆解本身成功了，warn 会被命令面（world-sync）当成 core 拒绝的证据
+    expect(notice).toMatchObject({ level: 'info' });
+    expect(notice!.text).toContain('2 个子任务');
+  });
+
+  test('拆解后单位占用不被子任务抢走：unit.missionId 仍是父任务 id', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    expect(store.getState().units[0].missionId).toBe(parent.id);
+
+    const result = manager.decomposeMission(parent.id, [
+      spec('a', { unitIds: ['u1', 'u3'] }),
+      specInherit('b'),
+    ]);
+
+    // u1 在父任务名单上 ⇒ 仍挂父任务（最后同步的是父任务，不是子任务 b）；
+    // u3 不在父任务名单里 ⇒ 归显式指派它的子任务 a（既有口径不变）；u2 没人指派。
+    expect(store.getState().units.map((u) => u.missionId)).toEqual([parent.id, null, result!.children[0].id]);
+    // 子任务的 unitIds 照常带着父任务的单位（confirm / 指派读的是它）
+    expect(result!.children.map((child) => child.unitIds)).toEqual([['u1', 'u3'], ['u1']]);
+  });
+
+  test('父任务 units 里有已不存在的单位 ⇒ 继承时被剔掉、dropped_units 报数，其余单位照常继承', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1', 'u2'] })!;
+    // u2 在拆解前离线：从战场上拿掉（父任务名单里还留着它）
+    store.setState((state) => ({ ...state, units: state.units.filter((unit) => unit.id !== 'u2') }));
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([
+      ['pending', ['u1']],
+      ['pending', ['u1']],
+    ]);
+    // 两条子任务各继承到 1 个已不存在的单位 ⇒ dropped = 2，与 create 同一处播报
+    expect(store.getState().notices.some((n) => n.text.includes('2 个不存在的单位'))).toBe(true);
+    expect(store.getState().notices.some((n) => n.text.includes('没继承到单位'))).toBe(false);
+  });
+
+  test('父任务的单位全部已不存在 ⇒ 继承名单被剔空：子任务 draft，dropped 与「没继承到」都播报', () => {
+    const { store, manager } = setup();
+    const parent = manager.createMission({ title: '父任务', unitIds: ['u1'] })!;
+    store.setState((state) => ({ ...state, units: state.units.filter((unit) => unit.id !== 'u1') }));
+
+    const result = manager.decomposeMission(parent.id, [specInherit('a'), specInherit('b')]);
+
+    expect(result!.children.map((child) => [child.phase, child.unitIds])).toEqual([['draft', []], ['draft', []]]);
+    expect(store.getState().notices.some((n) => n.text.includes('2 个不存在的单位'))).toBe(true);
+    expect(store.getState().notices.some((n) => n.text.includes('2 个子任务没继承到单位'))).toBe(true);
   });
 });

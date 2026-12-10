@@ -1,0 +1,97 @@
+{
+  "capturedAt": "2026-12-08T14:39:45.286Z",
+  "base": "http://127.0.0.1:7793/",
+  "steps": {
+    "enterProject": "无需点「进入项目」（快照自带激活副本，主屏直接就位）",
+    "zoomIn": "画布中心 mouse.wheel(0,-300) × 6",
+    "cameraReadout": "strat-minimap.viewport（世界坐标矩形）+ strat-minimap.scene.units（单位世界坐标）",
+    "focusButtonCount": 3
+  },
+  "initialViewport": {
+    "x": -320,
+    "y": 0,
+    "width": 3840,
+    "height": 2400
+  },
+  "before": {
+    "viewport": {
+      "x": 627.2682473395445,
+      "y": 592.0426545872153,
+      "width": 1945.463505320911,
+      "height": 1215.9146908255693
+    },
+    "units": [
+      {
+        "id": "unit_alpha",
+        "x": 1600,
+        "y": 1200
+      },
+      {
+        "id": "unit_bravo",
+        "x": 1504,
+        "y": 1200
+      },
+      {
+        "id": "unit_charlie",
+        "x": 1696,
+        "y": 1296
+      }
+    ]
+  },
+  "target": {
+    "buttonIndex": 2,
+    "unitId": "unit_charlie",
+    "unitWorld": {
+      "id": "unit_charlie",
+      "x": 1696,
+      "y": 1296
+    }
+  },
+  "after": {
+    "viewport": {
+      "x": 723.2682473395445,
+      "y": 688.0426545872153,
+      "width": 1945.463505320911,
+      "height": 1215.9146908255693
+    },
+    "units": [
+      {
+        "id": "unit_alpha",
+        "x": 1600,
+        "y": 1200
+      },
+      {
+        "id": "unit_bravo",
+        "x": 1504,
+        "y": 1200
+      },
+      {
+        "id": "unit_charlie",
+        "x": 1696,
+        "y": 1296
+      }
+    ]
+  },
+  "verdict": {
+    "beforeCenter": {
+      "x": 1600,
+      "y": 1200
+    },
+    "afterCenter": {
+      "x": 1696,
+      "y": 1296
+    },
+    "targetWorld": {
+      "id": "unit_charlie",
+      "x": 1696,
+      "y": 1296
+    },
+    "distanceBefore": 135.76450198781714,
+    "distanceAfter": 0,
+    "centerMoved": 135.76450198781714
+  },
+  "pageErrors": [
+    "console: Failed to process file: %s \"%s\" json fx:bake-manifest",
+    "pageerror: SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"
+  ]
+}

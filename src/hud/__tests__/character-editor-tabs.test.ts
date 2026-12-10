@@ -237,6 +237,11 @@ describe('角色屏 · 编辑中心（task_059）', () => {
       ?.dispatchEvent(new CustomEvent('strat-button-click', { bubbles: true }));
     expect(harness.commands.some((c) => c.type === 'ui.navigate')).toBe(false);
 
+    // 新增的「收起档案」同样不能绕过脏保护。
+    clickAction(harness.screen, 'close-details');
+    expect(harness.screen.shadowRoot?.querySelector('[data-group="focus"]')).not.toBeNull();
+    expect(harness.screen.shadowRoot?.querySelector('[data-role="persona-warn"]')?.textContent).toContain('未保存');
+
     // 放弃修改 → 脏解除 → tab 可切。
     clickAction(harness.screen, 'discard-persona');
     expect(harness.screen.personaDraftOf('c-neo')?.dirty).toBe(false);
@@ -392,6 +397,31 @@ describe('角色屏 · 编辑中心（task_059）', () => {
     clickTab(harness.screen, 'persona');
     clickTab(harness.screen, 'appearance');
     expect(harness.screen.shadowRoot?.querySelector('[data-role="appearance-unavailable"]')).not.toBeNull();
+
+    harness.unmount();
+  });
+
+  test('能力 tab（@since task_217_03_02）：tab 栏多一项，缺省 tab 不变，切得过去', () => {
+    const harness = mountScreen();
+
+    // 缺省 tab 仍是 appearance（041 行为不变）。
+    expect(harness.screen.activeEditorTab).toBe('appearance');
+    const tabs = Array.from(
+      harness.screen.shadowRoot?.querySelectorAll<HTMLElement>('[data-role="editor-tab"]') ?? []
+    );
+    expect(tabs.map((tab) => tab.getAttribute('data-tab'))).toEqual([
+      'profile',
+      'persona',
+      'appearance',
+      'growth',
+      'capabilities',
+    ]);
+
+    // 切到能力 tab：没注端口时是「能力信息未接上」的降级（不是空白、不是报错）。
+    clickTab(harness.screen, 'capabilities');
+    expect(harness.screen.activeEditorTab).toBe('capabilities');
+    expect(harness.screen.shadowRoot?.querySelector('[data-tab-body="capabilities"]')).not.toBeNull();
+    expect(harness.screen.shadowRoot?.querySelector('[data-role="capabilities-unavailable"]')).not.toBeNull();
 
     harness.unmount();
   });

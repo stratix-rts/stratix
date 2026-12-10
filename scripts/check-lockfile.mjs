@@ -21,6 +21,7 @@ export function findPrivateRegistryUrls(lockfilePath = path.join(root, 'package-
         try {
           url = new URL(entry.resolved);
         } catch {
+          if (entry.link === true && !path.isAbsolute(entry.resolved)) continue;
           offenders.push({ name, resolved: entry.resolved, reason: 'invalid URL' });
           continue;
         }

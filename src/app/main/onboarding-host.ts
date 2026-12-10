@@ -1,10 +1,10 @@
 /**
  * 文件职责：**首启向导覆盖层的挂载管理**（app 层）—— 决定何时挂、挂了怎么收。
  *   来源：.long-run-agent/tasks/task_026.md「main-entry.ts 首启触发逻辑」。
- *   背景：向导屏（hud/screens/onboarding-screen.ts）只负责屏内四步与事件派发，
+ *   背景：向导屏（hud/screens/onboarding-screen.ts）只负责屏内五步与事件派发，
  *   "什么时候出现、出现到哪儿、什么时候收起"由 app 层（组合根）负责 —— 屏不自己改 mount 接线。
  * 输入：WorldState 快照（经 evaluate 逐次喂入）+ 注入的 HUD 适配器 + 覆盖层宿主 DOM。
- * 输出：覆盖层 DOM（`<strat-onboarding-screen>`）+ 完成 / 跳过回调。
+ * 输出：覆盖层 DOM（建档屏或 TeamPlan 预览与确认开工）+ 完成 / 跳过回调。
  * 禁止事项：
  *   1. import world —— app 层只经 core/bus 与 hud 交互，战场那边不归它管；
  *   2. 绕过 adapter 直接 emitCommand —— 一律经注入的 adapter（与 HUD 其余部分同口径）；
@@ -13,7 +13,15 @@
  */
 
 import type { WorldState } from '../../core/types';
+import {
+  mountTeamOnboarding,
+  TEAM_ONBOARDING_CLOSE_EVENT,
+  TEAM_ONBOARDING_CREATE_CHARACTER_EVENT,
+  type TeamOnboardingPlanPort,
+  type TeamOnboardingTaskResultPort,
+} from '../../hud/components/team-onboarding/team-onboarding';
 import type { AppearancePreviewPort } from '../../hud/screens/appearance-preview-port';
+import type { CopilotAgentPort } from '../../hud/screens/copilot-agent-port';
 import type { CustomAgentsPort } from '../../hud/screens/custom-agents-port';
 import {
   ONBOARDING_COMPLETE_EVENT,
@@ -40,6 +48,11 @@ export interface OnboardingHostOptions {
    * 表单靠它。缺省 = 不带注册功能（屏自己跑得起来，扫描步没有那个入口）。
    */
   readonly customAgents?: CustomAgentsPort | null;
+  readonly copilotAgents?: CopilotAgentPort | null;
+  /** TeamPlan 草稿与确认执行端口；注入后建档完成进入预览，缺省保持原建档流程。 */
+  readonly teamPlans?: TeamOnboardingPlanPort | null;
+  /** 既有任务结果信封只读口；向导只经 get(taskId) 刷新 evaluation。 */
+  readonly taskBoard?: TeamOnboardingTaskResultPort | null;
   /** 开发期强制开关（STRATIX_ONBOARDING_FORCE=1）。 */
   readonly force?: boolean;
   /** 引导走完（建档完成）时的回调。 */
@@ -80,7 +93,7 @@ export interface OnboardingHost {
  *
  * 生命周期：
  *   evaluate(state) → 该挂就挂（挂载后向导屏自己订阅状态，扫描报告随之刷新）；
- *   完成 / 跳过 → 收起覆盖层并标记 settled（本次会话不再弹）。
+ *   建档完成 → 有 TeamPlan 端口时进入预览与显式确认，否则收起；跳过 → 收起并标记 settled。
  */
 export function createOnboardingHost(options: OnboardingHostOptions): OnboardingHost {
   let unmount: (() => void) | null = null;
@@ -103,6 +116,7 @@ export function createOnboardingHost(options: OnboardingHostOptions): Onboarding
     unmount = mountOnboardingScreen(options.deps, options.host, {
       ...(options.appearance ? { appearance: options.appearance } : {}),
       ...(options.customAgents ? { customAgents: options.customAgents } : {}),
+      ...(options.copilotAgents ? { copilotAgents: options.copilotAgents } : {}),
     });
 
     // 完成 / 跳过事件由向导屏派发（冒泡 + composed，故在宿主上收即可）。
@@ -110,6 +124,7 @@ export function createOnboardingHost(options: OnboardingHostOptions): Onboarding
       settled = true;
       close();
       options.onComplete?.((event as CustomEvent<OnboardingCompleteDetail>).detail);
+      if (options.teamPlans) mountTeam();
     };
     const handleSkip = (): void => {
       settled = true;
@@ -124,6 +139,30 @@ export function createOnboardingHost(options: OnboardingHostOptions): Onboarding
     unmount = () => {
       options.host.removeEventListener(ONBOARDING_COMPLETE_EVENT, handleComplete);
       options.host.removeEventListener(ONBOARDING_SKIPPED_EVENT, handleSkip);
+      previousUnmount();
+    };
+  };
+
+  const mountTeam = (): void => {
+    if (!options.teamPlans) return;
+    unmount = mountTeamOnboarding({
+      subscribe: options.deps.subscribe,
+      teamPlans: options.teamPlans,
+      ...(options.taskBoard ? { taskBoard: options.taskBoard } : {}),
+    }, options.host, { initialState: lastState });
+
+    const handleClose = (): void => close();
+    const handleCreateCharacter = (): void => {
+      close();
+      settled = false;
+      mount();
+    };
+    options.host.addEventListener(TEAM_ONBOARDING_CLOSE_EVENT, handleClose);
+    options.host.addEventListener(TEAM_ONBOARDING_CREATE_CHARACTER_EVENT, handleCreateCharacter);
+    const previousUnmount = unmount;
+    unmount = () => {
+      options.host.removeEventListener(TEAM_ONBOARDING_CLOSE_EVENT, handleClose);
+      options.host.removeEventListener(TEAM_ONBOARDING_CREATE_CHARACTER_EVENT, handleCreateCharacter);
       previousUnmount();
     };
   };

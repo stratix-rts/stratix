@@ -1,0 +1,327 @@
+{
+  "label": "B-empty",
+  "first": {
+    "snapshot": {
+      "units": 0,
+      "characters": 0,
+      "tasks": 0,
+      "missions": 0,
+      "terminalTasks": 0,
+      "taskSample": [],
+      "unitSample": [],
+      "missionSample": []
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {},
+      "mapBuildings": 0,
+      "mapBuildingSample": [],
+      "buildingLayerCount": 0,
+      "regionCount": 0,
+      "buildingNodes": [],
+      "regionNodes": [],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 14,
+      "graphicsChildren": 6,
+      "containerChildren": 1,
+      "camera": {
+        "scrollX": 1000,
+        "scrollY": 825,
+        "zoom": 0.313,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": -320,
+          "y": 0,
+          "width": 3840,
+          "height": 2400
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482556560,
+          "missions": 0,
+          "tasks": 0,
+          "scope": "wsp_sandbox",
+          "missionIds": [],
+          "taskScopes": [],
+          "taskStatuses": []
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482556538,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482556538,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482556555,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482555526,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482555809,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": null,
+        "stateUnits": 0,
+        "stateTasks": 0,
+        "stateMissions": 0
+      }
+    ]
+  },
+  "second": {
+    "snapshot": {
+      "units": 0,
+      "characters": 0,
+      "tasks": 0,
+      "missions": 0,
+      "terminalTasks": 0,
+      "taskSample": [],
+      "unitSample": [],
+      "missionSample": []
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {},
+      "mapBuildings": 0,
+      "mapBuildingSample": [],
+      "buildingLayerCount": 0,
+      "regionCount": 0,
+      "buildingNodes": [],
+      "regionNodes": [],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 14,
+      "graphicsChildren": 6,
+      "containerChildren": 1,
+      "camera": {
+        "scrollX": 1000,
+        "scrollY": 825,
+        "zoom": 0.313,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": -320,
+          "y": 0,
+          "width": 3840,
+          "height": 2400
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482556560,
+          "missions": 0,
+          "tasks": 0,
+          "scope": "wsp_sandbox",
+          "missionIds": [],
+          "taskScopes": [],
+          "taskStatuses": []
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482556538,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482556538,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482556555,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482555526,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482555809,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": null,
+        "stateUnits": 0,
+        "stateTasks": 0,
+        "stateMissions": 0
+      }
+    ]
+  },
+  "overview": {
+    "snapshot": {
+      "units": 0,
+      "characters": 0,
+      "tasks": 0,
+      "missions": 0,
+      "terminalTasks": 0,
+      "taskSample": [],
+      "unitSample": [],
+      "missionSample": []
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {},
+      "mapBuildings": 0,
+      "mapBuildingSample": [],
+      "buildingLayerCount": 0,
+      "regionCount": 0,
+      "buildingNodes": [],
+      "regionNodes": [],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 14,
+      "graphicsChildren": 6,
+      "containerChildren": 1,
+      "camera": {
+        "scrollX": 1000,
+        "scrollY": 825,
+        "zoom": 0.313,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": -320,
+          "y": 0,
+          "width": 3840,
+          "height": 2400
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482556560,
+          "missions": 0,
+          "tasks": 0,
+          "scope": "wsp_sandbox",
+          "missionIds": [],
+          "taskScopes": [],
+          "taskStatuses": []
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482556538,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482556538,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482556555,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482555526,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482555809,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": null,
+        "stateUnits": 0,
+        "stateTasks": 0,
+        "stateMissions": 0
+      }
+    ]
+  },
+  "overviewFallback": true,
+  "viewNotes": [
+    "failure: clicked 异常阻断",
+    "stress: clicked 已完成",
+    "long: clicked 任务"
+  ],
+  "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

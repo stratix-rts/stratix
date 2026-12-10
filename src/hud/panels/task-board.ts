@@ -1,0 +1,844 @@
+/**
+ * task_185 M0：四列只读任务看板（<strat-task-board>）。
+ *
+ * - active / done / failed 三个批量视图拉取完整结果信封，分栏后不复制相位真相；
+ * - 点卡片时才补拉该任务的 GET /result 与既有全文输出，展开态只是 UI 状态；
+ * - 无拖拽、无本地乐观改状态。取消/重派/去审批/查看现场复用既有 HudCommand；
+ *   自循环 halt 走 evaluation/halt 专用端口，不冒充 core 取消；
+ * - diff 的逐文件增删来自信封，原始 diff/报告/现场以 file 链接打开信封给出的路径；
+ * - 断开组件即退订；过期的异步刷新不会覆盖较新的结果。
+ * - 待办（编组任务）区（mission_1796649463041_3 K2）：把 WorldState.missions 里 pending / draft 的编组任务
+ *   画在四列之前。视图模型与重渲染签名只读复用 task-board-catalog 的 resolveMissionBacklog /
+ *   missionBacklogSignature，不另算第二份状态；「确认」「撤掉」转成既有 HudCommand
+ *   mission.confirm / mission.remove，能不能做由 core 裁决，面板不判。
+ */
+
+import type { TaskResultEnvelope, TaskResultFile } from '../../app/services/task-result';
+import type { HudCommand, WorldState } from '../../core/types';
+import type { HudBusAdapter } from '../bridge/bus-adapter';
+
+import { buildTaskAssignCommand, buildTaskCancelCommand } from './agent-catalog';
+import {
+  localFileHref,
+  MISSION_BACKLOG_COLLAPSE_AT,
+  missionBacklogSignature,
+  resolveMissionBacklog,
+  resolveTaskBoard,
+  taskBoardColumn,
+  taskBoardMetadataSignature,
+  taskBoardTimeLabel,
+  type MissionBacklogModel,
+  type MissionBacklogRow,
+  type TaskBoardCardModel,
+  type TaskBoardColumnId,
+  type TaskBoardModel,
+  type TaskBoardReadPort,
+} from './task-board-catalog';
+
+export const TASK_BOARD_TAG = 'strat-task-board';
+
+export interface TaskBoardDeps extends Pick<HudBusAdapter, 'dispatch' | 'subscribe'> {
+  readonly port: TaskBoardReadPort | null;
+}
+
+interface DetailState {
+  readonly loading: boolean;
+  readonly loaded: boolean;
+  readonly output: string | null;
+  readonly resultError: string | null;
+  readonly outputError: string | null;
+}
+
+const EMPTY_DETAIL: DetailState = {
+  loading: false,
+  loaded: false,
+  output: null,
+  resultError: null,
+  outputError: null,
+};
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char] as string);
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function shortCommit(commit: string): string {
+  return commit.length > 12 ? commit.slice(0, 12) : commit;
+}
+
+function fileLink(filePath: string | null, label: string, role: string): string {
+  if (!filePath) return `<span class="muted" data-role="${role}">${escapeHtml(label)}未记录</span>`;
+  return `<a href="${escapeHtml(localFileHref(filePath))}" target="_blank" rel="noreferrer" data-role="${role}" title="${escapeHtml(filePath)}">${escapeHtml(label)}</a>`;
+}
+
+function renderChangeFile(file: TaskResultFile): string {
+  const added = file.added === null ? '—' : `+${file.added}`;
+  const removed = file.removed === null ? '—' : `-${file.removed}`;
+  return `<li data-file="${escapeHtml(file.path)}"><code>${escapeHtml(file.path)}</code><span>${added} / ${removed}</span></li>`;
+}
+
+/** 交付链接：分支 / commit / 现场 / 报告。卡片正面与详情的事实段共用这一份。 */
+function renderDelivery(card: TaskBoardCardModel): string {
+  const { result } = card;
+  const workspace = result.workspace;
+  const commit = workspace?.headCommit ?? workspace?.wipCommit ?? null;
+  const branch = workspace?.branch ?? null;
+  const branchPart = branch && workspace
+    ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="branch-link" title="${escapeHtml(branch)}">${escapeHtml(branch)}</a>`
+    : '<span class="muted">分支未记录</span>';
+  const commitPart = commit && workspace
+    ? `<a href="${escapeHtml(localFileHref(workspace.path))}" target="_blank" rel="noreferrer" data-role="commit-link" title="${escapeHtml(commit)}">${escapeHtml(shortCommit(commit))}</a>`
+    : '<span class="muted">commit 未记录</span>';
+  const sitePath = workspace?.path ?? result.artifacts.rescueDir;
+  return `${branchPart}${commitPart}${fileLink(sitePath, '现场', 'site-link')}${fileLink(result.artifacts.reportPath, '报告', 'report-link')}`;
+}
+
+/**
+ * 事实段：承接 / 项目 / 改动 / 验证 / 交付。
+ *
+ * 全字段卡片正面与卡片详情共用这一个渲染函数（scope 决定 data-role 命名与承接是否拆分），
+ * 不复制粘贴出第二份事实实现。
+ */
+function renderFacts(card: TaskBoardCardModel, scope: 'front' | 'detail'): string {
+  const agent = escapeHtml(card.agentLabel);
+  const project = escapeHtml(card.projectLabel);
+  const delivery = renderDelivery(card);
+  if (scope === 'front') {
+    // 正面只显示名：ID 不上正面（详情里才给 ID）。
+    return [
+      `<span class="meta fact" data-role="owner"><span class="fact-label">承接</span><span>${escapeHtml(card.ownerLabel)}</span></span>`,
+      `<span class="meta fact" data-role="changes"><span class="fact-label">改动</span><span>${escapeHtml(card.changesLabel)}</span></span>`,
+      `<span class="meta fact verification" data-role="verification"><span class="fact-label">验证</span><span>${escapeHtml(card.verificationLabel)}</span></span>`,
+      `<span class="delivery fact" data-role="delivery"><span class="fact-label">交付</span>${delivery}</span>`,
+    ].join('');
+  }
+  return [
+    `<div class="meta fact" data-role="fact-agent"><span class="fact-label">承接</span><span>${agent}</span></div>`,
+    `<div class="meta fact" data-role="fact-project"><span class="fact-label">项目</span><span>${project}</span></div>`,
+    `<div class="meta fact" data-role="fact-changes"><span class="fact-label">改动</span><span>${escapeHtml(card.changesLabel)}</span></div>`,
+    `<div class="meta fact verification" data-role="fact-verification"><span class="fact-label">验证</span><span>${escapeHtml(card.verificationLabel)}</span></div>`,
+    `<div class="delivery fact" data-role="fact-delivery"><span class="fact-label">交付</span>${delivery}</div>`,
+  ].join('');
+}
+
+function renderEvaluation(result: TaskResultEnvelope): string {
+  const evaluation = result.evaluation;
+  if (!evaluation) return '';
+  const outputBudget = evaluation.budget.maxOutputEvents === null
+    ? `${evaluation.budget.usedOutputEvents}/∞`
+    : `${evaluation.budget.usedOutputEvents}/${evaluation.budget.maxOutputEvents}`;
+  const costBudget = evaluation.budget.maxCostUnits === null
+    ? `${evaluation.budget.usedCostUnits}/∞`
+    : `${evaluation.budget.usedCostUnits}/${evaluation.budget.maxCostUnits}`;
+  const human = evaluation.humanAction
+    ? `<div class="warning" data-role="evaluation-human">${escapeHtml(evaluation.humanAction.summary)}</div>`
+    : '';
+  const driver = evaluation.driverAction
+    ? `<div class="warning" data-role="evaluation-driver">待副驾 ${escapeHtml(evaluation.driverAction.driverId)} 确认：${escapeHtml(evaluation.driverAction.summary)}</div>`
+    : '';
+  const confirmations = evaluation.confirmations.length > 0
+    ? `<div class="small" data-role="evaluation-confirmations">${evaluation.confirmations.map((item) =>
+      `副驾 ${escapeHtml(item.driverId)} · ${escapeHtml(item.decision)} · ${escapeHtml(item.summary)}`).join('<br>')}</div>`
+    : '';
+  const rounds = evaluation.attempts.map((attempt) => {
+    const differences = attempt.review?.differences.map((difference) =>
+      `<li><code>${escapeHtml(difference.path ?? '全局')}</code>：期望 ${escapeHtml(difference.expected)}；实际 ${escapeHtml(difference.actual)}</li>`
+    ).join('') ?? '';
+    const commands = attempt.verification.map((record) =>
+      `<li><code>${escapeHtml(record.command)}</code> · exit ${record.exitCode} · ${record.status}</li>`
+    ).join('');
+    return `<details class="evaluation-round" data-role="evaluation-round" data-attempt="${attempt.attempt}">
+      <summary>第 ${attempt.attempt} 轮 · ${escapeHtml(attempt.review?.effectiveDecision ?? attempt.status)}${attempt.failureReason ? ` · ${escapeHtml(attempt.failureReason)}` : ''}</summary>
+      <div class="small">实施：${escapeHtml(attempt.implementation?.summary ?? '未产出')}；复核：${escapeHtml(attempt.review?.summary ?? '未复核')}</div>
+      ${commands ? `<ul class="files">${commands}</ul>` : ''}
+      ${differences ? `<ul class="files" data-role="evaluation-differences">${differences}</ul>` : ''}
+    </details>`;
+  }).join('');
+  return `<section data-role="evaluation"><h3>评估-优化自循环</h3>
+    <div class="small muted">worker ${escapeHtml(evaluation.implementerId)} · reviewer ${escapeHtml(evaluation.reviewerId)} · ${evaluation.currentAttempt}/${evaluation.maxAttempts} 轮</div>
+    <div class="small muted" data-role="evaluation-budget">共享输出预算 ${escapeHtml(outputBudget)} · 共享成本 ${escapeHtml(costBudget)} · 统一 deadline ${evaluation.budget.deadlineAt}</div>
+    ${human}${driver}${confirmations}${rounds || '<div class="muted small">尚未完成首轮</div>'}
+  </section>`;
+}
+
+/**
+ * 待办行的状态说明（mission_1796649463041_3 K2）：按顺序取第一条成立的 ——
+ * 草稿 → 被阻断 → 在制已满 → 可开工。
+ *
+ * 只改「状态说明」的文字，不改按钮有没有：可确认与否是 core 的裁决（同 mission-confirm 的禁止事项 4），
+ * 被阻断、在制已满都照渲染「确认」，面板不在本地判。
+ */
+function backlogStatusText(row: MissionBacklogRow, model: MissionBacklogModel): string {
+  if (row.draft) return '草稿 · 未指派';
+  if (row.blocked) return `被阻断：缺 ${row.blockedBy.map((dependency) => dependency.shortId).join('、')}`;
+  if (model.atWipLimit) return `在制已满 ${model.inProgress}/${model.limit}`;
+  return '可开工';
+}
+
+/** 待办区的一行（两行式）：「确认」只对 pending 行渲染，「撤掉」pending 与 draft 都有。 */
+function renderBacklogRow(row: MissionBacklogRow, model: MissionBacklogModel): string {
+  const missionId = escapeHtml(row.missionId);
+  const priority = escapeHtml(row.priority);
+  const title = escapeHtml(row.title);
+  const status = escapeHtml(backlogStatusText(row, model));
+  // 被阻断的 pending 行：「确认」照常渲染但禁用（K6）。能不能确认仍是 core 的裁决；这里只是把 core 判出来的
+  // 「前置未满足」如实画成禁用态 —— 与可开工行像素级一样的可点按钮，等于在行级说「不行」、在按钮级说「可以」。
+  // 在制已满的行不禁用：那是暂态，等在制的收尾就能确认。
+  const confirm = row.phase !== 'pending'
+    ? ''
+    : row.blocked
+      ? `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}" disabled title="前置未满足，确认会被拒绝：${status}">确认</button>`
+      : `<button type="button" class="action" data-action="backlog-confirm" data-mission-id="${missionId}" data-role="backlog-confirm" aria-label="确认 ${title}">确认</button>`;
+  return `<div class="card backlog-row" data-role="backlog-row" data-mission-id="${missionId}" data-priority="${priority}" data-blocked="${row.blocked}" draggable="false">
+    <span class="priority" data-priority="${priority}" data-role="backlog-priority">${priority}</span>
+    <span class="goal backlog-title" data-role="backlog-title" title="${title}">${title}</span>
+    <span class="backlog-status" data-role="backlog-status" title="${status}">${status}</span>
+    <span class="time backlog-time" data-role="backlog-time">${escapeHtml(taskBoardTimeLabel(row.createdAt))}</span>
+    <span class="backlog-actions">${confirm}<button type="button" class="action" data-action="backlog-cancel" data-mission-id="${missionId}" data-role="backlog-cancel" aria-label="撤掉 ${title}">撤掉</button></span>
+  </div>`;
+}
+
+export interface StratTaskBoardElement extends HTMLElement {
+  readonly model: TaskBoardModel;
+  readonly results: readonly TaskResultEnvelope[];
+  readonly lastState: WorldState | null;
+  readonly expandedTaskIds: readonly string[];
+  refresh(): Promise<void>;
+}
+
+export function defineTaskBoard(): typeof HTMLElement {
+  const existing = customElements.get(TASK_BOARD_TAG);
+  if (existing) return existing as unknown as typeof HTMLElement;
+
+  class TaskBoard extends HTMLElement implements StratTaskBoardElement {
+    private _deps: TaskBoardDeps | null = null;
+    private _state: WorldState | null = null;
+    private _results: TaskResultEnvelope[] = [];
+    private _model: TaskBoardModel = resolveTaskBoard([], null);
+    private _unsubscribe: (() => void) | null = null;
+    private _listenersBound = false;
+    private _metadataSignature: string | null = null;
+    /** 待办区重渲染签名（missionBacklogSignature）：没变就不重画。 */
+    private _backlogSignature: string | null = null;
+    /** 待办超过折叠阈值后用户点过「展开全部」；待办集合变了会复位（重新折叠）。 */
+    private _backlogExpanded = false;
+    private _expandedTasks = new Set<string>();
+    private _openColumns = new Set<TaskBoardColumnId>(['running']);
+    private _details = new Map<string, DetailState>();
+    private _loading = false;
+    private _error: string | null = null;
+    private _refreshPromise: Promise<void> | null = null;
+    private _refreshAgain = false;
+    private _generation = 0;
+
+    get model(): TaskBoardModel { return this._model; }
+    get results(): readonly TaskResultEnvelope[] { return this._results; }
+    get lastState(): WorldState | null { return this._state; }
+    get expandedTaskIds(): readonly string[] { return [...this._expandedTasks]; }
+
+    /** 组合根在挂载前注入一次；不提供运行中替换读取口的隐式通道。 */
+    initialize(deps: TaskBoardDeps): void {
+      if (this._deps) throw new Error('task board dependencies already initialized');
+      this._deps = deps;
+      this.bindAdapter();
+    }
+
+    connectedCallback(): void {
+      if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+      this.renderChrome();
+      this.bindAdapter();
+      this.render();
+      void this.refresh();
+    }
+
+    disconnectedCallback(): void {
+      this._unsubscribe?.();
+      this._unsubscribe = null;
+      this._generation += 1;
+    }
+
+    async refresh(): Promise<void> {
+      if (this._refreshPromise) {
+        this._refreshAgain = true;
+        return this._refreshPromise;
+      }
+      const generation = ++this._generation;
+      this._loading = true;
+      this._error = null;
+      this.render();
+      this._refreshPromise = this.loadAll(generation);
+      try {
+        await this._refreshPromise;
+      } finally {
+        this._refreshPromise = null;
+        if (this._refreshAgain && this.isConnected) {
+          this._refreshAgain = false;
+          void this.refresh();
+        }
+      }
+    }
+
+    private async loadAll(generation: number): Promise<void> {
+      const port = this._deps?.port;
+      if (!port) {
+        this._loading = false;
+        this._error = '任务结果读取口未附着';
+        this._results = [];
+        this.render();
+        return;
+      }
+      try {
+        const pages = await Promise.all([
+          this.readPages('active', port),
+          this.readPages('done', port),
+          this.readPages('failed', port),
+        ]);
+        if (!this.isConnected || generation !== this._generation) return;
+        // 各视图服务端各自按最近活动排序；active 内部拆分 queued/running 时保持稳定序。
+        this._results = pages.flat();
+        this._error = null;
+      } catch (error) {
+        if (!this.isConnected || generation !== this._generation) return;
+        this._error = describe(error);
+      } finally {
+        if (this.isConnected && generation === this._generation) {
+          this._loading = false;
+          this.render();
+        }
+      }
+    }
+
+    private async readPages(
+      view: 'active' | 'done' | 'failed',
+      port: TaskBoardReadPort,
+    ): Promise<readonly TaskResultEnvelope[]> {
+      const all: TaskResultEnvelope[] = [];
+      const cursors = new Set<string>();
+      const readPage = async (cursor?: string): Promise<void> => {
+        const page = await port.list(view, cursor, 100);
+        all.push(...page.tasks);
+        if (!page.nextCursor) return;
+        if (cursors.has(page.nextCursor)) throw new Error(`${view} 批量视图返回了重复游标`);
+        cursors.add(page.nextCursor);
+        await readPage(page.nextCursor);
+      };
+      await readPage();
+      return all;
+    }
+
+    private bindAdapter(): void {
+      if (!this._deps || this._unsubscribe || !this.isConnected) return;
+      this._unsubscribe = this._deps.subscribe((state) => {
+        const previous = this._metadataSignature;
+        this._state = state;
+        this._metadataSignature = taskBoardMetadataSignature(state);
+        this.render();
+        // core 的相位只当“该重取信封了”的触发信号，渲染仍只读信封。
+        if (previous !== null && previous !== this._metadataSignature) void this.refresh();
+      });
+      this._metadataSignature = taskBoardMetadataSignature(this._state);
+    }
+
+    private card(taskId: string): TaskBoardCardModel | null {
+      for (const column of Object.values(this._model.columns)) {
+        const found = [...column.cards, ...column.history].find((item) => item.result.taskId === taskId);
+        if (found) return found;
+      }
+      return null;
+    }
+
+    private async loadDetail(taskId: string): Promise<void> {
+      const port = this._deps?.port;
+      const current = this._details.get(taskId) ?? EMPTY_DETAIL;
+      if (!port || current.loading || current.loaded) return;
+      this._details.set(taskId, { ...EMPTY_DETAIL, loading: true });
+      this.render();
+      const [result, output] = await Promise.allSettled([
+        port.get(taskId),
+        port.readOutput(taskId),
+      ]);
+      if (!this.isConnected || !this._expandedTasks.has(taskId)) return;
+      if (result.status === 'fulfilled') {
+        const fresh = result.value;
+        let replaced = false;
+        this._results = this._results.map((item) => {
+          if (item.taskId !== taskId) return item;
+          replaced = true;
+          return fresh;
+        });
+        if (!replaced) this._results = [...this._results, fresh];
+      }
+      this._details.set(taskId, {
+        loading: false,
+        loaded: true,
+        output: output.status === 'fulfilled' ? output.value : null,
+        resultError: result.status === 'rejected' ? describe(result.reason) : null,
+        outputError: output.status === 'rejected' ? describe(output.reason) : null,
+      });
+      this.render();
+    }
+
+    private dispatch(command: HudCommand | null): void {
+      if (command && this._deps) this._deps.dispatch(command);
+    }
+
+    private syncDisclosure(details: HTMLDetailsElement): void {
+      const column = details.getAttribute('data-column') as TaskBoardColumnId | null;
+      if (column && details.classList.contains('column')) {
+        if (details.open) this._openColumns.add(column);
+        else this._openColumns.delete(column);
+        return;
+      }
+      const taskId = details.getAttribute('data-task-card');
+      if (!taskId) return;
+      if (details.open) {
+        this._expandedTasks.add(taskId);
+        void this.loadDetail(taskId);
+      } else {
+        this._expandedTasks.delete(taskId);
+      }
+    }
+
+    private runAction(action: string, taskId: string, button?: HTMLElement): void {
+      const card = this.card(taskId);
+      if (!card) return;
+      if (action === 'copy-id') {
+        void this.copyTaskId(taskId, button);
+        return;
+      }
+      if (action === 'cancel' && card.canCancel) {
+        this.dispatch(buildTaskCancelCommand(taskId));
+        return;
+      }
+      if (action === 'halt-loop' && card.result.evaluation?.status === 'running') {
+        const port = this._deps?.port;
+        if (!port?.haltEvaluation) return;
+        void port.haltEvaluation(taskId).then(() => this.refresh()).catch((error: unknown) => {
+          this._error = `自循环 halt 失败：${describe(error)}`;
+          this.render();
+        });
+        return;
+      }
+      if (action === 'reassign' && card.canReassign) {
+        // 重派是同一原始 prompt 的新任务；绝不能拿卡片截断文案伪造指令。
+        const prompt = this._state?.tasks?.find((task) => task.id === taskId)?.prompt;
+        if (prompt) this.dispatch(buildTaskAssignCommand(card.result.characterId, prompt));
+        return;
+      }
+      if (action === 'approval' && card.canApprove) {
+        const unit = this._state?.units.find((item) => item.characterId === card.result.characterId);
+        if (unit) this.dispatch({ type: 'unit.select', unitIds: [unit.id], mode: 'set' });
+        return;
+      }
+      if (action === 'workspace' && card.result.instanceId) {
+        this.dispatch({ type: 'project.enter', instanceId: card.result.instanceId });
+      }
+    }
+
+    /**
+     * 待办区的动作（mission_1796649463041_3 K2）：在 runAction 之前分流 —— 编组任务的 id 不是角色任务，
+     * 进 runAction 会被开头的 card(taskId) 丢掉。
+     *
+     * 只派既有 HudCommand，不发明新命令：「确认」= mission.confirm（accept）；「撤掉」= mission.remove
+     * （只认从未开工的 draft / pending，不留墓碑），不是 mission.cancel（叫停，留一条 cancelled 终态历史）。
+     */
+    private runBacklogAction(action: string, button: HTMLElement): void {
+      if (action === 'backlog-expand') {
+        this._backlogExpanded = true;
+        this.paintBacklog();
+        return;
+      }
+      const missionId = button.getAttribute('data-mission-id') ?? '';
+      if (!missionId) return;
+      if (action === 'backlog-confirm') {
+        this.dispatch({ type: 'mission.confirm', missionId, decision: 'accept' });
+      } else if (action === 'backlog-cancel') {
+        this.dispatch({ type: 'mission.remove', missionId });
+      }
+    }
+
+    /** 待办区重渲染闸门：签名没变就不重画；待办集合变了就复位展开态（重新折叠）。 */
+    private renderBacklog(): void {
+      const signature = missionBacklogSignature(this._state);
+      if (signature === this._backlogSignature) return;
+      this._backlogSignature = signature;
+      this._backlogExpanded = false;
+      this.paintBacklog();
+    }
+
+    /** 真正画待办区：只读 K1 的视图模型 resolveMissionBacklog（K1 的东西只读复用，不另算状态）。 */
+    private paintBacklog(): void {
+      const root = this.shadowRoot;
+      if (!root) return;
+      const count = root.querySelector<HTMLElement>('[data-role="backlog-count"]');
+      const note = root.querySelector<HTMLElement>('[data-role="backlog-note"]');
+      const rows = root.querySelector<HTMLElement>('[data-role="backlog-rows"]');
+      const foot = root.querySelector<HTMLElement>('[data-role="backlog-foot"]');
+      if (!count || !note || !rows || !foot) return;
+      const model = resolveMissionBacklog(this._state);
+      count.textContent = String(model.total);
+      if (model.total === 0) {
+        rows.innerHTML = '<div class="backlog-empty" data-role="backlog-empty">没有待办的编组任务</div>';
+        foot.innerHTML = '';
+        note.textContent = '没有待办的编组任务';
+        return;
+      }
+      const collapsed = model.collapsed && !this._backlogExpanded;
+      const visible = collapsed ? model.rows.slice(0, MISSION_BACKLOG_COLLAPSE_AT) : model.rows;
+      const expand = collapsed
+        ? `<button type="button" class="action backlog-expand" data-action="backlog-expand" data-role="backlog-expand">展开全部（${model.total}）</button>`
+        : '';
+      // K3：滚动盒（backlog-rows，限高 240px）里只放行；「展开全部」写进盒下方的 backlog-foot，
+      // 不然它排在第 10 行后面，要先在盒内滚到底才找得到。
+      rows.innerHTML = visible.map((row) => renderBacklogRow(row, model)).join('');
+      foot.innerHTML = expand;
+      note.textContent = model.atWipLimit
+        ? `在制已满 ${model.inProgress}/${model.limit}：就绪的单子排在上限之外，等在制的收尾`
+        : '';
+    }
+
+    /** 复制 Task ID：成功就写「已复制」，失败如实写「复制失败：<原因>」，绝不谎称成功。 */
+    private async copyTaskId(taskId: string, button?: HTMLElement): Promise<void> {
+      const target = this.copyResultTarget(button);
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== 'function') {
+        if (target) target.textContent = '复制失败：当前环境没有剪贴板接口';
+        return;
+      }
+      try {
+        await clipboard.writeText(taskId);
+        if (target) target.textContent = '已复制';
+      } catch (error) {
+        if (target) target.textContent = `复制失败：${describe(error)}`;
+      }
+    }
+
+    /** 复制结果写在触发按钮所在那张卡片的 [data-role="copy-result"] 里。 */
+    private copyResultTarget(button?: HTMLElement): HTMLElement | null {
+      const root = this.shadowRoot;
+      if (!root) return null;
+      const scope = button?.closest('[data-task-card]') ?? root;
+      return scope.querySelector<HTMLElement>('[data-role="copy-result"]');
+    }
+
+    private renderChrome(): void {
+      const root = this.shadowRoot;
+      if (!root) return;
+      root.innerHTML = `
+        <style>
+          :host { all: initial; display: block; min-height: 0; }
+          * { box-sizing: border-box; }
+          .panel {
+            display: grid; gap: var(--srf-spacing-sm); padding: var(--srf-spacing-md);
+            background: var(--srf-panel); color: var(--srf-text);
+            border: var(--srf-outer-border-width, var(--srf-border-width)) solid var(--srf-border);
+            border-radius: var(--srf-radius); box-shadow: var(--srf-double-shadow, var(--srf-shadow));
+            font-family: var(--srf-font-ui); font-size: var(--srf-font-size-sm); line-height: var(--srf-line-height);
+          }
+          .head, .meta, .delivery, .actions, .column-summary { display: flex; align-items: center; gap: var(--srf-spacing-xs); }
+          .head { justify-content: space-between; }
+          .title { font-size: var(--srf-font-size-lg); font-weight: var(--srf-font-weight-semibold); }
+          .muted { color: var(--srf-text-muted); }
+          .small { font-size: var(--srf-font-size-xs); }
+          button { font: inherit; }
+          .refresh, .action {
+            padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); background: transparent; color: var(--srf-text);
+            border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius); cursor: pointer;
+          }
+          .refresh:focus-visible, .action:focus-visible, summary:focus-visible, a:focus-visible {
+            outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs);
+          }
+          .columns { display: grid; gap: var(--srf-spacing-sm); }
+          .column { border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); overflow: hidden; }
+          /* 四列分组标题（K5）：浏览器自带的折叠标记会独占一行（summary 是 list-item，块级子元素另起一行 ⇒ 箭头一行 + 标题一行，每个 42px）；改成单行 + 自绘箭头，与待办区标题行同一种写法。 */
+          .column > summary { list-style: none; display: flex; align-items: center; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
+          .column-caret { flex: none; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .column-caret::before { content: "▶"; }
+          .column[open] .column-caret::before { content: "▼"; }
+          .column-summary { flex: 1 1 auto; min-width: 0; justify-content: space-between; font-weight: var(--srf-font-weight-semibold); }
+          .count { color: var(--srf-text-muted); font-variant-numeric: tabular-nums; }
+          .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); }
+          .card { min-width: 0; max-width: 100%; border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius); background: var(--srf-panel-elevated); }
+          .card > summary { list-style: none; cursor: pointer; padding: var(--srf-spacing-sm); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); }
+          .card > summary::-webkit-details-marker, .column > summary::-webkit-details-marker, .history > summary::-webkit-details-marker { display: none; }
+          .goal { font-weight: var(--srf-font-weight-semibold); overflow-wrap: anywhere; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+          /* 全字段卡片：状态胶囊独占第一行（不与标题抢宽度），标题因此占满整行。 */
+          .card > summary > .status { justify-self: start; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+          .card--row > summary.row { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "status goal" "meta meta"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          /* 紧凑行的状态胶囊仍按 8em 截断：第二条选择器 .card--row > summary > .status 比上面那条
+             .card > summary > .status 更具体，才不会被它的 max-width / white-space 盖掉。 */
+          .card--row .status, .card--row > summary > .status { grid-area: status; justify-self: start; min-width: 0; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .card--row .goal { grid-area: goal; }
+          .card--row .row-meta { grid-area: meta; display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
+          .card--row .verification { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-family: var(--srf-font-ui); font-size: var(--srf-font-size-xs); }
+          .card--row .time { flex: none; white-space: nowrap; margin-left: auto; }
+          .time { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
+          .status { flex: none; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); }
+          .status[data-column="running"] { color: var(--srf-accent); border-color: var(--srf-accent); }
+          .status[data-column="completed"] { color: var(--srf-success); border-color: var(--srf-success); }
+          .status[data-column="failed"] { color: var(--srf-danger); border-color: var(--srf-danger); }
+          .meta, .delivery { flex-wrap: wrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .fact { min-width: 0; }
+          .fact-label { color: var(--srf-text-disabled); margin-right: var(--srf-spacing-xxs); }
+          .verification { font-family: var(--srf-font-mono); }
+          a { color: var(--srf-accent); text-decoration: none; overflow-wrap: anywhere; }
+          a:hover { text-decoration: underline; }
+          .detail { display: grid; gap: var(--srf-spacing-sm); padding: 0 var(--srf-spacing-sm) var(--srf-spacing-sm); border-top: var(--srf-border-width) solid var(--srf-border); }
+          .detail h3 { margin: var(--srf-spacing-xs) 0 0; font-size: var(--srf-font-size-sm); }
+          .detail pre, .files {
+            margin: 0; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+            padding: var(--srf-spacing-xs); background: var(--srf-panel); border: var(--srf-border-width) solid var(--srf-border);
+            border-radius: var(--srf-radius); font-family: var(--srf-font-mono); font-size: var(--srf-font-size-xs); color: var(--srf-text);
+          }
+          .files { list-style: none; display: grid; gap: var(--srf-spacing-xxs); }
+          .files li { display: flex; justify-content: space-between; gap: var(--srf-spacing-xs); }
+          .files li > span { flex: none; white-space: nowrap; }
+          .path { color: var(--srf-text-muted); font-family: var(--srf-font-mono); overflow-wrap: anywhere; }
+          .error { color: var(--srf-danger); white-space: pre-wrap; }
+          .warning { color: var(--srf-warn); }
+          .actions { flex-wrap: wrap; }
+          .action[data-action="cancel"], .action[data-action="reassign"] { color: var(--srf-warn); }
+          .history { padding: 0 var(--srf-spacing-xs) var(--srf-spacing-xs); }
+          .history > summary { cursor: pointer; color: var(--srf-text-muted); padding: var(--srf-spacing-xs); }
+          .empty { color: var(--srf-text-muted); text-align: center; padding: var(--srf-spacing-lg); border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
+          /* —— 待办（编组任务）区（mission_1796649463041_3 K2）：只追加，不动上面的既有规则 —— */
+          .backlog { border: var(--srf-border-width) solid var(--srf-border-strong); border-left: 2px solid var(--srf-accent); border-radius: var(--srf-radius); overflow: hidden; margin-bottom: var(--srf-spacing-sm); }
+          /* K4：默认折叠；折叠箭头与标题同一行；说明行住进 summary（折叠时也看得见）。 */
+          .backlog-summary { list-style: none; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "caret title" "note note"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); cursor: pointer; background: var(--srf-panel-elevated); }
+          .backlog > summary::-webkit-details-marker { display: none; }
+          .backlog-caret { grid-area: caret; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .backlog-caret::before { content: "▶"; }
+          .backlog[open] .backlog-caret::before { content: "▼"; }
+          .backlog-summary .column-summary { grid-area: title; }
+          /* 待办行限高内滚（K3）：盒最高 240px（约 4 条两行式行），超出在盒内滚 —— 不然 10 行 + 展开按钮把四列整段推出槽位（同 .detail pre, .files 的口径）。 */
+          .backlog-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs); max-height: 240px; overflow: auto; }
+          .backlog-note { grid-area: note; min-width: 0; }
+          .backlog-note:empty { display: none; }
+          .backlog-empty { color: var(--srf-text-muted); padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          /* 待办行两行式：第 1 行 优先级 + 标题 + 时间，第 2 行 状态说明 + 动作 —— 320px 面板里单行放不下（同 .card--row 的取舍）。 */
+          .backlog-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "priority title time" "status status actions"; column-gap: var(--srf-spacing-xs); row-gap: var(--srf-spacing-xxs); align-items: center; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
+          .backlog-row .priority { grid-area: priority; flex: none; white-space: nowrap; color: var(--srf-text-muted); border: var(--srf-border-width) solid var(--srf-border); border-radius: var(--srf-radius-pill); padding: 0 var(--srf-spacing-xs); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
+          .backlog-row .priority[data-priority='P0'] { color: var(--srf-danger); border-color: var(--srf-danger); }
+          .backlog-row .priority[data-priority='P1'] { color: var(--srf-warn); border-color: var(--srf-warn); }
+          .backlog-row .backlog-title { grid-area: title; }
+          /* K4：被阻断的行不只靠状态行说话（状态行会被折叠线裁掉）：左侧警示色条 + 标题警示色。 */
+          .backlog-row[data-blocked='true'] { box-shadow: inset 2px 0 0 var(--srf-warn); }
+          .backlog-row[data-blocked='true'] .backlog-title { color: var(--srf-warn); }
+          .backlog-row .backlog-status { grid-area: status; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
+          .backlog-row[data-blocked='true'] .backlog-status { color: var(--srf-warn); }
+          .backlog-row .backlog-time { grid-area: time; justify-self: end; }
+          .backlog-row .backlog-actions { grid-area: actions; display: flex; gap: var(--srf-spacing-xxs); justify-self: end; }
+          .action[data-action="backlog-cancel"] { color: var(--srf-warn); }
+          .action[data-action="backlog-confirm"]:disabled { color: var(--srf-text-disabled); border-color: var(--srf-border); cursor: not-allowed; }
+          /* 「展开全部」的住处（K3）：滚动盒下方的 backlog-foot，不在盒里；为空时整体不占位。K4：foot 自成一条底栏（上边线 + 四周内边距），不贴着被裁的半行。 */
+          .backlog-foot { padding: var(--srf-spacing-xs); border-top: var(--srf-border-width) solid var(--srf-border); }
+          .backlog-foot:empty { display: none; }
+          /* 四列的标题：与上面的待办区分开（这一块是角色任务）。 */
+          .columns-caption { padding: 0 var(--srf-spacing-xxs); }
+        </style>
+        <section class="panel" part="panel" aria-label="任务看板">
+          <header class="head">
+            <span class="title">任务看板</span>
+            <button type="button" class="refresh" data-action="refresh">刷新</button>
+          </header>
+          <div class="small muted" data-role="summary"></div>
+          <div data-role="feedback"></div>
+          <details class="backlog" data-role="backlog">
+            <summary class="backlog-summary"><span class="backlog-caret" data-role="backlog-caret" aria-hidden="true"></span><span class="column-summary"><span>待办（编组任务）</span><span class="count" data-role="backlog-count">0</span></span><span class="backlog-note small muted" data-role="backlog-note"></span></summary>
+            <div class="backlog-rows" data-role="backlog-rows"></div>
+            <div class="backlog-foot" data-role="backlog-foot"></div>
+          </details>
+          <div class="small muted columns-caption" data-role="columns-caption">角色任务</div>
+          <div class="columns" data-role="columns"></div>
+        </section>`;
+      // 重连会重建 chrome：待办区的节点全部换新，按当前快照与展开态原地重画一遍。
+      // why 不交给 renderBacklog：签名没变，闸门会直接返回，把空白的新节点当成「没变」。
+      if (this._backlogSignature !== null) this.paintBacklog();
+
+      if (this._listenersBound) return;
+      this._listenersBound = true;
+      root.addEventListener('click', (event) => {
+        const target = event.target as HTMLElement | null;
+        const button = target?.closest?.('button[data-action]') as HTMLElement | null;
+        if (button) {
+          const action = button.getAttribute('data-action') ?? '';
+          event.preventDefault();
+          if (action.startsWith('backlog-')) {
+            this.runBacklogAction(action, button);
+            return;
+          }
+          if (action === 'refresh') void this.refresh();
+          else this.runAction(action, button.getAttribute('data-task') ?? '', button);
+          return;
+        }
+        // 明确接管卡片/列 summary 的点击：同一入口在浏览器与 jsdom 都走这条路径，
+        // 阻止浏览器默认切换后再同步一次，避免真实 toggle 与点击各加载两遍。
+        if (target?.closest?.('a')) return;
+        const summary = target?.closest?.('summary');
+        const details = summary?.parentElement as HTMLDetailsElement | null;
+        if (!details || !details.matches('.card[data-task-card], .column[data-column]')) return;
+        event.preventDefault();
+        details.open = !details.open;
+        this.syncDisclosure(details);
+      });
+      // toggle 不冒泡；捕获委托避免每次重画给 details 重新挂监听器。
+      root.addEventListener('toggle', (event) => {
+        const details = event.target as HTMLDetailsElement | null;
+        if (!details || details.tagName !== 'DETAILS') return;
+        this.syncDisclosure(details);
+      }, true);
+    }
+
+    private render(): void {
+      const root = this.shadowRoot;
+      if (!root) return;
+      this._model = resolveTaskBoard(this._results, this._state);
+      const summary = root.querySelector('[data-role="summary"]');
+      if (summary) summary.textContent = `${this._model.total} 条真实任务结果 · 状态只读，点卡片查看证据`;
+      const feedback = root.querySelector('[data-role="feedback"]');
+      if (feedback) {
+        feedback.innerHTML = this._loading
+          ? '<div class="muted" data-role="loading">正在读取任务结果信封…</div>'
+          : this._error ? `<div class="error" data-role="error">${escapeHtml(this._error)}</div>` : '';
+      }
+      this.renderBacklog();
+      const columns = root.querySelector('[data-role="columns"]');
+      if (!columns) return;
+      columns.innerHTML = (['queued', 'running', 'completed', 'failed'] as const)
+        .map((id) => this.renderColumn(id))
+        .join('');
+    }
+
+    private renderColumn(id: TaskBoardColumnId): string {
+      const column = this._model.columns[id];
+      // 「已完成」列默认紧凑行（一条一行）；其余三列是全字段卡片。
+      const render = id === 'completed'
+        ? (card: TaskBoardCardModel): string => this.renderRow(card)
+        : (card: TaskBoardCardModel): string => this.renderCard(card);
+      const cards = column.cards.map((card) => render(card)).join('');
+      const history = column.history.length > 0
+        ? `<details class="history" data-role="completed-history"><summary>历史（${column.history.length}）</summary><div class="cards">${column.history.map((card) => render(card)).join('')}</div></details>`
+        : '';
+      const empty = column.count === 0 ? '<div class="empty small">这一列暂无任务</div>' : '';
+      return `<details class="column" data-column="${id}" data-role="column" ${this._openColumns.has(id) ? 'open' : ''}>
+        <summary><span class="column-caret" aria-hidden="true"></span><span class="column-summary"><span>${column.title}</span><span class="count" data-role="count">${column.count}</span></span></summary>
+        <div class="cards">${cards}</div>${history}${empty}
+      </details>`;
+    }
+
+    /** 卡片外壳：details + 展开态详情。全字段卡片与紧凑行共用。 */
+    private cardShell(card: TaskBoardCardModel, className: string, summary: string): string {
+      const id = card.result.taskId;
+      return `<details class="${className}" data-task-card="${escapeHtml(id)}" data-column="${taskBoardColumn(card.result)}" draggable="false" ${this._expandedTasks.has(id) ? 'open' : ''}>
+        ${summary}
+        ${this._expandedTasks.has(id) ? this.renderDetail(card) : ''}
+      </details>`;
+    }
+
+    /**
+     * 全字段卡片（待完成 / 进行中 / 异常阻断）：正面只有六个事实位，不铺需求全文也不铺 ID。
+     *
+     * 正面结构是「状态胶囊独占一行 + 标题独占一行」：状态与标题不再并排，
+     * 长状态（如「已失败 · verification_failed」）不会把标题挤成十来个字。
+     */
+    private renderCard(card: TaskBoardCardModel): string {
+      const { result } = card;
+      const statusDetail = [card.statusLabel, result.failureCode].filter(Boolean).join(' · ');
+      return this.cardShell(card, 'card', `<summary data-role="card-front">
+          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status">${escapeHtml(statusDetail)}</span>
+          <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
+          ${renderFacts(card, 'front')}
+        </summary>`);
+    }
+
+    /**
+     * 紧凑行（「已完成」列）：一条一行，正面两行式 —— 第 1 行状态 + 短标题，第 2 行验证 + 时间。
+     *
+     * why 两行：320px 面板里「状态 + 标题 + 验证 + 时间」四件事单行本来就放不下，
+     * 硬塞一行只能靠 nowrap 把整张卡撑出面板（父会话在真实浏览器里量到 983px 溢出）。
+     */
+    private renderRow(card: TaskBoardCardModel): string {
+      const { result } = card;
+      const status = card.statusLabel;
+      return this.cardShell(card, 'card card--row', `<summary class="row" data-role="card-front">
+          <span class="status" data-column="${taskBoardColumn(result)}" data-role="status" title="${escapeHtml(status)}">${escapeHtml(status)}</span>
+          <span class="goal" data-role="goal" title="${escapeHtml(card.goal)}">${escapeHtml(card.title)}</span>
+          <span class="row-meta">
+            <span class="verification" data-role="verification" title="${escapeHtml(card.verificationLabel)}">${escapeHtml(card.verificationLabel)}</span>
+            <span class="time" data-role="time">${escapeHtml(card.timeLabel)}</span>
+          </span>
+        </summary>`);
+    }
+
+    private renderDetail(card: TaskBoardCardModel): string {
+      const { result } = card;
+      const detail = this._details.get(result.taskId) ?? EMPTY_DETAIL;
+      if (detail.loading) return '<div class="detail muted" data-role="detail-loading">正在读取单条结果与原始输出…</div>';
+      const errors = [detail.resultError, detail.outputError].filter((value): value is string => value !== null);
+      const output = detail.outputError
+        ? `<div class="error">原始输出读取失败：${escapeHtml(detail.outputError)}</div>`
+        : `<pre data-role="test-output">${escapeHtml(detail.output ?? '（没有原始输出）')}</pre>`;
+      const files = result.changes.files.length > 0 || result.changes.untracked.length > 0
+        ? `<ul class="files" data-role="diff-files">${result.changes.files.map(renderChangeFile).join('')}${result.changes.untracked.map((file) => `<li data-file="${escapeHtml(file)}"><code>${escapeHtml(file)}</code><span>未跟踪</span></li>`).join('')}</ul>`
+        : '<div class="muted small">没有文件改动</div>';
+      const command = result.verification.command ?? '未记录验证命令';
+      const blocked = result.blockedBy
+        ? `<div class="warning" data-role="blocked-by">依赖阻断：${escapeHtml(result.blockedBy.taskId)} · ${escapeHtml(result.blockedBy.status)} · ${escapeHtml(result.blockedBy.summary)}</div>`
+        : '';
+      const promptAvailable = this._state?.tasks?.some((task) => task.id === result.taskId && task.prompt.trim().length > 0) ?? false;
+      const unitAvailable = this._state?.units.some((unit) => unit.characterId === result.characterId) ?? false;
+      const actions = [
+        result.evaluation?.status === 'running' ? `<button type="button" class="action" data-action="halt-loop" data-task="${escapeHtml(result.taskId)}">Halt 自循环</button>` : '',
+        card.canCancel ? `<button type="button" class="action" data-action="cancel" data-task="${escapeHtml(result.taskId)}">取消</button>` : '',
+        card.canReassign && promptAvailable ? `<button type="button" class="action" data-action="reassign" data-task="${escapeHtml(result.taskId)}">重派</button>` : '',
+        card.canApprove && unitAvailable ? `<button type="button" class="action" data-action="approval" data-task="${escapeHtml(result.taskId)}">去审批</button>` : '',
+        card.canEnterWorkspace ? `<button type="button" class="action" data-action="workspace" data-task="${escapeHtml(result.taskId)}">查看现场</button>` : '',
+      ].filter(Boolean).join('');
+      const noReassign = card.canReassign && !promptAvailable
+        ? '<span class="muted small">原始指令不在当前快照，未提供不安全的重派按钮</span>' : '';
+      // 需求全文：先读 WorldState 里这条任务的 prompt，再读信封的 goalPrompt（@since task_267）。
+      // 两者都没有才说「不在当前快照」—— 单条信封带需求全文，即使这条任务已经不在快照里。
+      const statePrompt = this._state?.tasks?.find((task) => task.id === result.taskId)?.prompt ?? '';
+      const prompt = statePrompt.trim().length > 0 ? statePrompt : (result.goalPrompt ?? '');
+      const promptSection = prompt.trim().length > 0
+        ? `<details data-role="prompt-full"><summary>需求全文</summary><pre data-role="prompt-text">${escapeHtml(prompt)}</pre></details>`
+        : '<div class="muted small" data-role="prompt-missing">需求原文不在当前快照，未记录</div>';
+      const identity = `<section data-role="detail-identity"><h3>标识</h3>
+        <div class="meta fact"><span class="fact-label">Task ID</span><code data-role="task-id">${escapeHtml(result.taskId)}</code><button type="button" class="action" data-action="copy-id" data-task="${escapeHtml(result.taskId)}">复制</button><span class="small muted" data-role="copy-result"></span></div>
+        <div class="meta fact"><span class="fact-label">角色 ID</span><code data-role="character-id">${escapeHtml(result.characterId)}</code></div>
+        <div class="meta fact"><span class="fact-label">副本 ID</span><code data-role="instance-id">${escapeHtml(result.instanceId ?? '未记录')}</code></div>
+      </section>`;
+      return `<div class="detail" data-role="detail">
+        <section data-role="detail-facts"><h3>事实</h3>${renderFacts(card, 'detail')}</section>
+        ${identity}
+        ${promptSection}
+        ${detail.resultError ? `<div class="error">单条信封刷新失败：${escapeHtml(detail.resultError)}</div>` : ''}
+        ${blocked}
+        ${renderEvaluation(result)}
+        <section><h3>Diff</h3>${files}<div class="small">${fileLink(result.artifacts.diffPath, '打开原始 diff', 'diff-link')}</div></section>
+        <section><h3>测试原始输出</h3><div class="small muted"><code>${escapeHtml(command)}</code></div>${output}<div class="small">${fileLink(result.verification.logPath, '原始日志', 'log-link')}</div></section>
+        <section><h3>现场目录</h3><code class="path" data-role="workspace-path">${escapeHtml(result.workspace?.path ?? result.artifacts.rescueDir ?? '未记录')}</code><div class="small">${fileLink(result.artifacts.rescueDir, '成果物现场', 'rescue-link')}</div></section>
+        ${errors.length === 0 && !detail.loaded ? '<div class="muted">点刷新后重试</div>' : ''}
+        <div class="actions">${actions}${noReassign}</div>
+      </div>`;
+    }
+  }
+
+  customElements.define(TASK_BOARD_TAG, TaskBoard);
+  return TaskBoard as unknown as typeof HTMLElement;
+}
+
+export function mountTaskBoard(deps: TaskBoardDeps, host: HTMLElement): () => void {
+  defineTaskBoard();
+  const element = document.createElement(TASK_BOARD_TAG) as StratTaskBoardElement & {
+    initialize(deps: TaskBoardDeps): void;
+  };
+  element.initialize(deps);
+  host.appendChild(element);
+  return () => { element.remove(); };
+}

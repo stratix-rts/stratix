@@ -29,8 +29,9 @@
  *   故本实现处理 `event.push`：把 service 推来的**裁决产物**喂回**本地 core 总线** ——
  *   world 桥接层的 tween（unit-layer 的 applyUnitPosition）、小地图累积表、落库订阅者
  *   **三处自动恢复**，各自零改动。
- *   ★ 防回环：下行白名单（`PUSHABLE_WORLD_EVENT_TYPES`，首批只放 unit.position）与上行白名单
- *   **互斥**（协议层有编译期断言）⇒ 喂回本地总线的事件**不会**再被上行转发器发回 service。
+ *   ★ 防回环：下行白名单（`PUSHABLE_WORLD_EVENT_TYPES`：unit.position / camera.overview / camera.exit-overview
+ *   + @since task_1796739545866_18 / mission_34 S3 core 转发的 unit.focus / focus.unit / camera.center / camera.shake）
+ *   与上行白名单**互斥**（协议层有编译期断言）⇒ 喂回本地总线的事件**不会**再被上行转发器发回 service。
  *
  * ============ 唯一的例外：屏位（currentScreen）是**客户端自己的**视图状态 ============
  *   快照里的 `currentScreen` 落在 service 的**共享** store 上 —— 谁跳屏，所有客户端都被拽过去
@@ -59,6 +60,9 @@
 import { emitWorldEvent as emitBusWorldEvent } from '../../../core/bus';
 import { createInitialState, type CoreStore, type StateListener } from '../../../core/store';
 import type { HudCommand, ScreenId, WorldEvent, WorldState } from '../../../core/types';
+// 存活性契约与文案在 HUD 那一层（与 gateway-link-port.ts 同一纪律：契约一处，app 只实现）——
+//   这里只按类型引用，不产生运行时依赖（type-only import 编译期即被擦掉）。
+import type { WorldSyncStatus } from '../../../hud/screens/main-screen-view';
 import {
   WORLD_SYNC_ACK_TIMEOUT_MS,
   WORLD_SYNC_PATH,
@@ -137,6 +141,22 @@ export interface RemoteStore extends Pick<CoreStore, 'getState' | 'subscribe'> {
   isConnected(): boolean;
   /** 最近一份快照的版本号（从未收到过快照 = null）。 */
   getSeq(): number | null;
+  /**
+   * 当前视图存活性四态（@since task_237）—— 派生自既有事实（stale / seq / 末次错误码），
+   * **不另存一份真相**。
+   *
+   * why 需要它：「尚未收到可信快照」与「真实空快照」必须能被区分 ——
+   *   前者画布空是**故障**，后者画布空是**事实**；混为一谈就会出现 task_237 的事故观感
+   *   （刷新后画布空、角色没、小地图空，界面却端着「战场待命中」的脸）。
+   */
+  getStatus(): WorldSyncStatus;
+  /**
+   * 订阅存活性变化（@since task_237）—— 注册后**立刻**推一次当前值；返回退订闭包。
+   *
+   * why 要订阅而不是轮询：连接状态是**事件**（连上 / 收到首帧 / 断线 / service 报错），
+   *   HUD 需要在变化的那一刻改文案与形态。
+   */
+  subscribeStatus(handler: (status: WorldSyncStatus) => void): () => void;
   /** 收干净：停重连定时器 + 关连接 + 清在飞命令。幂等。 */
   dispose(): void;
 }
@@ -223,12 +243,38 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
   let commandCounter = 0;
   /** 订阅者。 */
   const listeners = new Set<StateListener>();
+  /** 存活性订阅者（@since task_237）。 */
+  const statusListeners = new Set<(status: WorldSyncStatus) => void>();
+  /** service 明确报过的错（null = 没有）；只认「状态面不可用」那两类（见 computeStatus）。 */
+  let lastFatalError: WorldSyncErrorCode | null = null;
   /** 在飞命令（等回执）。 */
   const pending = new Map<string, PendingCommand>();
 
   /** 广播新状态（订阅者拿到的永远是当前这份引用）。 */
   const notify = (): void => {
     for (const listener of Array.from(listeners)) listener(state);
+  };
+
+  /**
+   * 当前存活性四态（@since task_237）—— **派生**自既有事实，不另存一份真相：
+   *   ① service 明确报「状态面未附着 / 协议不兼容」⇒ unavailable（那是故障，不是等一等）；
+   *   ② 从未收到过快照 ⇒ connecting（没有可信真相；**不能**说成「战场是空的」）；
+   *   ③ 收到过快照且当前连接不可信 ⇒ stale（画面是最后一份快照）；
+   *   ④ 其余 ⇒ live。
+   */
+  const computeStatus = (): WorldSyncStatus => {
+    if (lastFatalError !== null) return 'unavailable';
+    if (seq === null) return 'connecting';
+    return stale ? 'stale' : 'live';
+  };
+
+  /** 存活性变了就推给订阅者（只在真变时推 —— 与 store 的「引用未变即不广播」同一纪律）。 */
+  let lastStatus: WorldSyncStatus = computeStatus();
+  const syncStatus = (): void => {
+    const next = computeStatus();
+    if (next === lastStatus) return;
+    lastStatus = next;
+    for (const handler of Array.from(statusListeners)) handler(next);
   };
 
   /** 发一条协议消息（编码失败 / 发送失败一律返回 false —— 不假装发出）。 */
@@ -262,9 +308,12 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
     seq = message.seq;
     const wasStale = stale;
     stale = false;
+    // 收到快照 = service 又能供真相了 ⇒ 之前的「状态面不可用」作废（@since task_237）。
+    lastFatalError = null;
     attempt = 0; // 连上了 → 退避重置
     if (wasStale) logger('已连上 service：本地视图恢复为可信');
     notify();
+    syncStatus();
   };
 
   /** 结算一条命令回执（按 commandId 对账）。 */
@@ -322,16 +371,25 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
         return;
       case 'event.push':
         // 下行事件面（@since v3.3，task_216 / IX-02）：service 推来的**裁决产物**
-        //   （首批只放 unit.position）→ 喂回本地 core 总线 ⇒ world 桥接层的 tween、
+        //   （unit.position / camera.overview / camera.exit-overview，@since task_1796739545866_18 / mission_34 S3
+        //   再加 core 转发的 unit.focus / focus.unit / camera.center / camera.shake）→ 喂回本地 core 总线 ⇒ world 桥接层的 tween、
         //   小地图累积表、落库订阅者三处自动恢复（各自零改动）。
         // 防回环：unit.position **不在**上行白名单内 ⇒ 本地转发器再走 emitWorldEvent 时
         //   会被 createEventForwardMessage 挡掉（返回 false、不上行）——不会绕回 service。
+        // 兼容：事件型不在本客户端的下行白名单里 ⇒ decodeMessage 判 malformed_message，上面那个
+        //   `!decoded.ok` 分支记一行日志就返回 —— 不断连、不标 stale（旧客户端只是用不上新能力）。
         emitPushedEvent(message.event);
         return;
       case 'error':
         logger(`service 报错：${message.code} ${message.message}`);
         // 未附着 = 没有真相 → 标记 stale（绝不把旧快照当真相，也不返回空态）。
         if (message.code === 'not_attached') stale = true;
+        // 「状态面不可用」那两类错误要让用户看见（@since task_237）：那是**故障**，
+        //   不是「再等等就好」—— 界面必须说清楚，而不是把画布空着当正常。
+        if (message.code === 'not_attached' || message.code === 'unsupported_version') {
+          lastFatalError = message.code;
+          syncStatus();
+        }
         return;
       default:
         // hello / command.forward / event.forward 都是**客户端 → service**方向的消息型，
@@ -358,6 +416,8 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
     pending.clear();
     // 断连就重连 —— 连都没连上（握手失败）也一样要重试，否则永远停在「未连接」。
     scheduleReconnect();
+    // 存活性如实切换（connecting / stale）—— 用户要看得见「现在信不信这块画布」（@since task_237）。
+    syncStatus();
   };
 
   /** 排一次指数退避重连。 */
@@ -464,8 +524,32 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
 
   const store: RemoteStore = {
     getState: () => state,
+    /**
+     * 订阅状态（@since task_237，**本单根因修复点**）。
+     *
+     * why 补送最后一份快照：服务在 hello 之后**立刻**回一份全量快照（协议 §4.1），
+     * 而本 store 是**构造即建连**（connect() 在工厂里就跑）—— 于是快照完全可能在
+     * 组合根挂上订阅者**之前**到达。那份快照若只靠 notify() 广播（notify 只通知
+     * **已注册**的订阅者、不回放历史），就会被**静默丢弃**：组合根的 worldStore 永远空，
+     * 角色列表空、RTS 画布 0 单位、小地图无点，而且**没有任何报错**（铁律 4 的反面：
+     * 假装成功）。task_237 的真机事故就是这么来的。
+     *
+     * 补送的语义边界（不许越界）：
+     *   ① 只补送**收到过的**快照（seq !== null）—— 没收到过时**不**回放那份空初始态：
+     *      「尚未收到可信快照」不是「战场是空的」，回放空态等于把故障说成事实；
+     *   ② 补送的是**整份最新快照**（不是增量、不是合并）—— 与协议 §1.2「全量覆盖」同口径，
+     *      重复补送是幂等的（订阅者整体覆盖，不累加）；
+     *   ③ 订阅者抛错不许连累别人 —— 一个坏订阅者不该把 subscribe 变成炸弹。
+     */
     subscribe: (listener: StateListener) => {
       listeners.add(listener);
+      if (seq !== null) {
+        try {
+          listener(state);
+        } catch (error) {
+          logger(`订阅者处理补送快照时抛错：${describeError(error)}`);
+        }
+      }
       return () => {
         listeners.delete(listener);
       };
@@ -475,6 +559,19 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
     isStale: () => stale,
     isConnected: () => opened,
     getSeq: () => seq,
+    getStatus: () => computeStatus(),
+    subscribeStatus: (handler: (status: WorldSyncStatus) => void) => {
+      statusListeners.add(handler);
+      // 注册即推一次当前态（与 gateway-link-port 的 subscribe 同一纪律：不闪一帧错态）。
+      try {
+        handler(computeStatus());
+      } catch (error) {
+        logger(`存活性订阅者抛错：${describeError(error)}`);
+      }
+      return () => {
+        statusListeners.delete(handler);
+      };
+    },
     dispose: () => {
       if (disposed) return;
       disposed = true;
@@ -493,6 +590,7 @@ export function createRemoteStore(url: string, options: RemoteStoreOptions = {})
         // 关闭失败无所谓：连接已不可用。
       }
       listeners.clear();
+      statusListeners.clear();
     },
   };
 

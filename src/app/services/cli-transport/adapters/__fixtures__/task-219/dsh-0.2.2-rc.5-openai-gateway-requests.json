@@ -1,0 +1,18 @@
+[
+  {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "model": "stub-model-1",
+    "stream": true,
+    "authPresent": true,
+    "authMatches": true
+  },
+  {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "model": "stub-model-1",
+    "stream": true,
+    "authPresent": true,
+    "authMatches": true
+  }
+]

@@ -1,0 +1,181 @@
+import type {
+  TaskDeliveryFailureCode,
+  TaskDeliveryVerificationRecord,
+} from './delivery-gates';
+import type { TaskStatus } from './types';
+
+export interface TaskResultWorkspace {
+  readonly path: string;
+  readonly branch: string;
+  readonly baseCommit: string;
+  readonly headCommit: string | null;
+  readonly wipCommit: string | null;
+}
+
+export interface TaskResultFile {
+  readonly path: string;
+  readonly added: number | null;
+  readonly removed: number | null;
+}
+
+export interface TaskResultChanges {
+  readonly files: readonly TaskResultFile[];
+  readonly untracked: readonly string[];
+}
+
+export interface TaskResultVerification {
+  readonly command: string | null;
+  readonly exitCode: number | null;
+  readonly passed: number | null;
+  readonly failed: number | null;
+  readonly skipped: number | null;
+  readonly logPath: string | null;
+}
+
+export interface TaskResultArtifacts {
+  readonly reportPath: string | null;
+  readonly rescueDir: string | null;
+  readonly diffPath: string | null;
+  readonly sessionLogPath: string | null;
+}
+
+export interface TaskResultWriteScope {
+  readonly status: 'passed' | 'failed';
+  readonly allowedPaths: readonly string[];
+  readonly forbiddenPaths: readonly string[];
+  readonly violations: readonly string[];
+  readonly auditPath: string;
+}
+
+export interface TaskResultG2 {
+  readonly status: 'passed' | 'failed';
+  readonly failureCode: TaskDeliveryFailureCode | null;
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  readonly changes: readonly string[];
+  readonly verification: readonly TaskDeliveryVerificationRecord[];
+  readonly auditPath: string;
+}
+
+export interface TaskResultSegment {
+  readonly source: 'atlas_dispatch' | 'joint_debug';
+  readonly requestId: string;
+  readonly segmentId: string;
+  readonly instanceId: string | null;
+  readonly characterId: string | null;
+  readonly taskId: string | null;
+  readonly status: string;
+  readonly summary: string;
+  readonly dependsOnTaskId: string | null;
+}
+
+export interface TaskBlockedBy {
+  readonly taskId: string;
+  readonly status: TaskStatus;
+  readonly summary: string;
+}
+
+export interface TaskResultEnvelope<TEvaluation = unknown> {
+  readonly taskId: string;
+  readonly characterId: string;
+  readonly instanceId: string | null;
+  readonly driver: string | null;
+  readonly status: TaskStatus;
+  readonly failureCode: string | null;
+  readonly workspace: TaskResultWorkspace | null;
+  readonly changes: TaskResultChanges;
+  readonly verification: TaskResultVerification;
+  readonly writeScope?: TaskResultWriteScope | null;
+  readonly g2?: TaskResultG2 | null;
+  readonly artifacts: TaskResultArtifacts;
+  readonly dependsOn: readonly string[];
+  readonly blockedBy: TaskBlockedBy | null;
+  readonly segments: readonly TaskResultSegment[];
+  readonly evaluation?: TEvaluation | null;
+  /**
+   * 目标标题（@since task_267）：服务端从库行的需求全文按 deriveGoalTitle 推导；读不到为 null。
+   *
+   * why 带上它：任务看板此前只能读 WorldState 里的任务元数据，而那是有界快照 ——
+   *   超出范围的已完成任务在看板上标题退化成 taskId、时间显示「未记录」。
+   */
+  readonly goalTitle?: string | null;
+  /** 起止时间（ms 时间戳，@since task_267）：来自库行；读不到如实为 null。 */
+  readonly createdAt?: number | null;
+  readonly startedAt?: number | null;
+  readonly endedAt?: number | null;
+  /**
+   * 需求全文（@since task_267）：**只有单条读口带**，批量视图不带（列表体积不膨胀）。
+   *
+   * why 单独一口：需求全文可能很长，批量视图逐条带上会让列表体积无谓膨胀；
+   *   真正要读全文的地方（卡片详情）走单条读口。
+   */
+  readonly goalPrompt?: string | null;
+}
+
+export function taskFailureCode(record: {
+  readonly status: TaskStatus;
+  readonly output: string;
+}): string | null {
+  if (record.status === 'cancelled') return 'cancelled';
+  if (record.status !== 'failed') return null;
+  const output = record.output;
+  const prefixes: readonly [string, string][] = [
+    ['写范围越界', 'write_scope_violation'],
+    ['交付验证失败', 'verification_failed'],
+    ['交付证据不完整', 'delivery_evidence_incomplete'],
+    ['空闲超时', 'idle_timeout'],
+    ['输出预算耗尽', 'output_budget_exceeded'],
+    ['CLI 拉起失败', 'spawn_failed'],
+    ['执行超时', 'timeout'],
+    ['CLI 异常退出', 'nonzero_exit'],
+    ['CLI 报错', 'cli_error'],
+    ['已中断', 'aborted'],
+  ];
+  for (const [label, code] of prefixes) {
+    if (output.startsWith(`${label}：`)) return code;
+  }
+  if (output.includes('未绑定 CLI agent')) return 'character_unbound';
+  if (output.includes('CLI 未安装')) return 'agent_not_installed';
+  if (output.includes('未找到该角色的档案')) return 'unknown_character';
+  if (output.includes('当前离线')) return 'character_offline';
+  if (output === '计划被驳回') return 'rejected';
+  return 'task_failed';
+}
+
+function total(matches: Iterable<RegExpMatchArray>, index = 1): number | null {
+  let found = false;
+  let sum = 0;
+  for (const match of matches) {
+    const value = Number(match[index]);
+    if (!Number.isSafeInteger(value)) continue;
+    found = true;
+    sum += value;
+  }
+  return found ? sum : null;
+}
+
+const JEST_TESTS_SUMMARY_LINE = /^[^\S\n]*Tests:[^\n]*$/gm;
+const JEST_SUMMARY_HAS_COUNTS = /\b\d+\s+(?:passed|failed|skipped|pending)\b/i;
+
+export function taskVerificationCounts(
+  text: string,
+): Pick<TaskResultVerification, 'passed' | 'failed' | 'skipped'> {
+  const matchesIn = (source: string, word: string): RegExpMatchArray[] => [
+    ...source.matchAll(new RegExp(`\\b(\\d+)\\s+${word}\\b`, 'gi')),
+  ];
+  // 同一条 Jest 日志里 `Test Suites:` 与 `Tests:` 都含 "N passed"，把套件数无差别求和会把
+  // 套件数混进用例数（真实事故：59+833=892）。只要出现带计数的 Jest `Tests:` 汇总行，
+  // passed/failed/skipped 就只从该行投影；多条汇总行（多次运行拼接的日志）取最后一条。
+  const summaryLine = [...text.matchAll(JEST_TESTS_SUMMARY_LINE)]
+    .map((match) => match[0])
+    .filter((line) => JEST_SUMMARY_HAS_COUNTS.test(line))
+    .pop();
+  const source = summaryLine ?? text;
+  return {
+    passed: total(matchesIn(source, 'passed')),
+    failed: total(matchesIn(source, 'failed')),
+    skipped: total(matchesIn(source, '(?:skipped|pending)')),
+  };
+}
+
+export const EMPTY_TASK_RESULT_CHANGES: TaskResultChanges = { files: [], untracked: [] };

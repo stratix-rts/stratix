@@ -162,7 +162,11 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Cli
     outputMode: 'jsonl',
     buildArgs(prompt: string, spawnOptions: SpawnOptions = {}): readonly string[] {
       const args: string[] = ['run', '--format', 'json'];
-      if (options.model) args.push('--model', options.model);
+      // 模型（@since task_254_02）：**每次 spawn 的入参优先，adapter 工厂配置兜底**。
+      //   角色级绑定是随任务走的（角色档案随时可改），工厂配置是进程级的 —— 入参优先，
+      //   没传才回落到工厂配置（**既有行为不变**：没传 spawn 入参时仍用工厂配置那份）。
+      const model = spawnOptions.model ?? options.model;
+      if (model) args.push('--model', model);
       // 探测到 serve 才带 --attach（降级路径不带，命令形态对上层透明）。
       const attachUrl = spawnOptions.attachUrl;
       if (attachUrl) args.push('--attach', attachUrl);

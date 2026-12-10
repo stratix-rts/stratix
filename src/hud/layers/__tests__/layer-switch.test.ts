@@ -37,6 +37,8 @@ describe('hud/layers/layer-switch：三档开关', () => {
 
   test('渲染三枚按钮（按层级词表次序）', () => {
     const { element } = mount();
+    // 旧开关带是兼容组件：默认不占左下角，正式入口在主屏 ⋯ 菜单。
+    expect(element.hidden).toBe(true);
     const buttons = element.querySelectorAll(`[data-role="${LAYER_SWITCH_BUTTON_ROLE}"]`);
     expect(buttons).toHaveLength(3);
     expect(Array.from(buttons).map((b) => (b as HTMLElement).dataset.layer)).toEqual([

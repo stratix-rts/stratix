@@ -56,8 +56,8 @@ function makeLoader(script: {
   };
 }
 
-function harness(loader?: InstanceLoaderPort): Harness {
-  const store = createStore();
+function harness(loader?: InstanceLoaderPort, initial: Parameters<typeof createStore>[0] = {}): Harness {
+  const store = createStore(initial);
   const states: WorldState[] = [];
   const events: WorldEvent[] = [];
   const unhandled: { channel: UnhandledChannel; type: string }[] = [];
@@ -122,6 +122,30 @@ describe('project.enter —— 成功路径', () => {
     emitCommand({ type: 'project.enter', instanceId: INSTANCE_ID });
     await flush();
 
+    expect(changed(events)).toHaveLength(1);
+  });
+
+  test('目标 Instance 的 running 任务已在内存执行态时，不重复装载/孤儿对账', async () => {
+    let loads = 0;
+    const loader = makeLoader({});
+    const liveTask = {
+      id: 'task_live', characterId: 'ch_live', instanceId: INSTANCE_ID,
+      prompt: '仍在执行', status: 'running' as const, output: '',
+      createdAt: 1, startedAt: 2, endedAt: null,
+    };
+    const { store, events, stop } = harness({
+      inspect: loader.inspect,
+      load: async () => { loads += 1; return loader.load(INSTANCE_ID); },
+      unload: loader.unload,
+    }, { tasks: [liveTask] });
+    cleanups.push(stop);
+
+    emitCommand({ type: 'project.enter', instanceId: INSTANCE_ID });
+    await flush();
+
+    expect(loads).toBe(0);
+    expect(store.getState().activeInstanceId).toBe(INSTANCE_ID);
+    expect(store.getState().tasks?.find((task) => task.id === 'task_live')?.status).toBe('running');
     expect(changed(events)).toHaveLength(1);
   });
 

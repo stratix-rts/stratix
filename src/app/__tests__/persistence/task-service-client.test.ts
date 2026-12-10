@@ -6,8 +6,8 @@
  *      （/api/storage/tasks/:characterId、/api/storage/task-stats）——
  *      读到的就是写进去的（单一真相源）；
  *   2. 写侧只认 service —— 旧 IPC 写口（已退役）**一次都不会被调**；
- *   3. 读侧的回退纪律：本地直连模式允许回退旧读通道；远程模式不回退（如实报失败，
- *      不返回空态假装正常）。
+ *   3. 读侧的回退纪律：本地直连模式的未过滤读取允许回退旧读通道；要求 instanceId 过滤时
+ *      旧 IPC 如实报不支持，远程模式不回退（不返回空态假装正常）。
  * 输入：假 fetch（记调用）+ 假端口。
  * 输出：jest 断言。
  */
@@ -133,13 +133,16 @@ describe('service 侧任务记录客户端（读半边 · task_159_01）', () =>
     }));
     const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
 
-    const result = await client.loadTasks('char-1', 20);
+    const result = await client.loadTasks('char-1', 20, { instanceId: 'wsp_a' });
 
     expect(result.ok).toBe(true);
     expect(result.tasks?.[0]?.id).toBe('task-1');
     expect(calls[0].method).toBe('GET');
     expect(calls[0].url).toContain(`${SERVICE_TASKS_PATH}/char-1`);
     expect(calls[0].url).toContain('limit=20');
+    const url = new URL(calls[0].url);
+    expect(url.searchParams.get('limit')).toBe('20');
+    expect(url.searchParams.get('instanceId')).toBe('wsp_a');
   });
 
   it('读：不传 limit 时不带查询串（窗口缺省交给 service 收紧 —— 口径只有一份）', async () => {
@@ -151,6 +154,34 @@ describe('service 侧任务记录客户端（读半边 · task_159_01）', () =>
     await client.loadTasks('char-1');
 
     expect(calls[0].url).toBe(`http://127.0.0.1:7524${SERVICE_TASKS_PATH}/char-1`);
+  });
+
+  it('读：instanceId 经查询串安全编码，角色 id 继续独立转义', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char/1', limit: 20, tasks: [] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+    const instanceId = 'wsp_a/东区 ?&=#';
+
+    await client.loadTasks('char/1', 20, { instanceId });
+
+    const url = new URL(calls[0].url);
+    expect(calls[0].url).toContain(`${SERVICE_TASKS_PATH}/char%2F1`);
+    expect(url.searchParams.get('limit')).toBe('20');
+    expect(url.searchParams.get('instanceId')).toBe(instanceId);
+  });
+
+  it('读：未传 options 或 instanceId 为 undefined 时不带 instanceId 键', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => ({
+      payload: { success: true, data: { characterId: 'char-1', limit: 20, tasks: [] } },
+    }));
+    const client = createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl });
+
+    await client.loadTasks('char-1', 20);
+    await client.loadTasks('char-1', 20, { instanceId: undefined });
+
+    expect(new URL(calls[0].url).searchParams.has('instanceId')).toBe(false);
+    expect(new URL(calls[1].url).searchParams.has('instanceId')).toBe(false);
   });
 
   it('读：任务统计走 /api/storage/task-stats', async () => {
@@ -214,8 +245,111 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
     expect(legacy.loadCalls).toBe(0);
   });
 
+  it('读：getInstanceId 每次现取，A/B 切换不会冻结在首次副本', async () => {
+    const readCalls: Array<{ characterId: string; limit?: number; instanceId?: string }> = [];
+    const service: TaskRecordApi = {
+      saveTask: async () => ({ ok: true }),
+      loadTasks: async (characterId, limit, readOptions) => {
+        readCalls.push({ characterId, limit, instanceId: readOptions?.instanceId });
+        return { ok: true, tasks: [] };
+      },
+      loadTaskStats: async () => ({ ok: true, rows: [] }),
+    };
+    let currentInstanceId: string | null = 'wsp_a';
+    const getInstanceId = jest.fn(() => currentInstanceId);
+    const port = createTaskRecordPort({ service, getInstanceId });
+
+    await port!.loadTasks('char-1', 20);
+    currentInstanceId = 'wsp_b';
+    await port!.loadTasks('char-1', 20);
+
+    expect(getInstanceId).toHaveBeenCalledTimes(2);
+    expect(readCalls).toEqual([
+      { characterId: 'char-1', limit: 20, instanceId: 'wsp_a' },
+      { characterId: 'char-1', limit: 20, instanceId: 'wsp_b' },
+    ]);
+  });
+
+  it('读：本地直连且要求副本过滤时，service 失败后拒绝旧 IPC 跨副本回退，并复用同一快照', async () => {
+    const readCalls: Array<{ characterId: string; limit?: number; instanceId?: string }> = [];
+    const service: TaskRecordApi = {
+      saveTask: async () => ({ ok: true }),
+      loadTasks: async (characterId, limit, readOptions) => {
+        readCalls.push({ characterId, limit, instanceId: readOptions?.instanceId });
+        return { ok: false, error: 'service unavailable' };
+      },
+      loadTaskStats: async () => ({ ok: true, rows: [] }),
+    };
+    const legacy = fakeLegacy();
+    let currentInstanceId: string | null = 'wsp_a';
+    const getInstanceId = jest.fn(() => {
+      const snapshot = currentInstanceId;
+      currentInstanceId = 'wsp_b';
+      return snapshot;
+    });
+    const port = createTaskRecordPort({
+      service,
+      legacy,
+      allowLegacyFallback: true,
+      getInstanceId,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTasks('char-1', 20);
+
+    expect(result.ok).toBe(false);
+    expect(result.tasks).toBeUndefined();
+    expect(result.error).toContain('legacy IPC game:loadTasks does not support instanceId filtering');
+    expect(result.error).toContain('wsp_a');
+    expect(legacy.loadCalls).toBe(0);
+    expect(getInstanceId).toHaveBeenCalledTimes(1);
+    expect(readCalls).toEqual([{ characterId: 'char-1', limit: 20, instanceId: 'wsp_a' }]);
+  });
+
+  it('读：无 service 时，带副本过滤的本地旧 IPC 组合同样如实失败', async () => {
+    const legacy = fakeLegacy();
+    const getInstanceId = jest.fn(() => 'wsp_a');
+    const port = createTaskRecordPort({
+      service: null,
+      legacy,
+      allowLegacyFallback: true,
+      getInstanceId,
+    });
+
+    const result = await port!.loadTasks('char-1', 20);
+
+    expect(result.ok).toBe(false);
+    expect(result.tasks).toBeUndefined();
+    expect(result.error).toMatch(/旧 IPC|legacy IPC/);
+    expect(result.error).toMatch(/instanceId|副本过滤/);
+    expect(legacy.loadCalls).toBe(0);
+    expect(getInstanceId).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, undefined, ''])('读：instanceId=%s 视为未过滤，旧 IPC 仍按原二参回退', async (instanceId) => {
+    const legacy = fakeLegacy();
+    const legacyLoadTasks = jest.spyOn(legacy, 'loadTasks');
+    const getInstanceId = jest.fn(() => instanceId);
+    const port = createTaskRecordPort({
+      service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
+      legacy,
+      allowLegacyFallback: true,
+      getInstanceId,
+      logger: () => undefined,
+    });
+
+    const result = await port!.loadTasks('c', 20);
+
+    expect(result.ok).toBe(true);
+    expect(legacy.loadCalls).toBe(1);
+    expect(getInstanceId).toHaveBeenCalledTimes(1);
+    expect(legacyLoadTasks).toHaveBeenCalledWith('c', 20);
+    expect(legacyLoadTasks.mock.calls[0]).toHaveLength(2);
+  });
+
   it('读：本地直连模式（允许兜底）→ service 读失败时回退旧读通道（铁律 7：旧路径保留可用）', async () => {
     const legacy = fakeLegacy();
+    const legacyLoadTasks = jest.spyOn(legacy, 'loadTasks');
     const port = createTaskRecordPort({
       service: createServiceTaskClient({ baseUrl: 'http://127.0.0.1:7524', fetchImpl: refusedFetch() }),
       legacy,
@@ -227,6 +361,8 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
 
     expect(result.ok).toBe(true);
     expect(legacy.loadCalls).toBe(1);
+    expect(legacyLoadTasks).toHaveBeenCalledWith('c', 20);
+    expect(legacyLoadTasks.mock.calls[0]).toHaveLength(2);
   });
 
   it('读：本地直连模式 → 任务统计同样可回退旧读通道', async () => {
@@ -273,6 +409,16 @@ describe('组合根的任务记录端口（service 优先 + 旧路兜底）', ()
 
     expect(result.ok).toBe(false);
     expect(result.rows).toBeUndefined();
+    expect(legacy.statsCalls).toBe(0);
+  });
+
+  it('读：远程模式且 service 未附着时不启用旧路', () => {
+    const legacy = fakeLegacy();
+
+    const port = createTaskRecordPort({ service: null, legacy, allowLegacyFallback: false });
+
+    expect(port).toBeNull();
+    expect(legacy.loadCalls).toBe(0);
     expect(legacy.statsCalls).toBe(0);
   });
 });

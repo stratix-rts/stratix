@@ -118,7 +118,47 @@ const DEFAULT_FILENAME = 'stratix.db';
  * ⚠️ 迁移链顺序：本条排在 `migrateTasks()`（character_tasks 那一族）之后 —— 两者表名近但
  *   **不是同一张表**（`tasks` = agent 平台队列 / zone 形状；`character_tasks` = 游戏存档域）。
  */
-const TARGET_SCHEMA_VERSION = 17;
+/**
+ * v18（@since schema v18，mission_1796737326195_6）：characters 增 `model` 列（角色级模型绑定，
+ * TEXT NULL；NULL = 未绑定）。
+ * why：角色级模型绑定（task_254_01 的契约与读写面、PR #158 的 CLI 透传）此前**只活在内存里** ——
+ *   characters 表没有 model 列，DAO 也不认识它 ⇒ 建档 / 改绑的回执显示绑定成功，服务一重启就丢
+ *   （静默丢失）。本版把绑定落库。
+ * 纯加列 → ALTER ADD 兜底（与 v9 context_enabled 同方案，见 migrateGameSaveTables）。
+ * why 可空且**无 DEFAULT**：存量行落 NULL =「未绑定」—— 与 core 的 CharacterView.model
+ *   「字段缺省 ≡ null ≡ 未绑定」同口径，迁移不替旧档案编一个默认模型。
+ * DDL 与 src/app/services/persistence/game-save-dao.ts 的 ensureGameSaveTables 同构（铁律同上）。
+ */
+/**
+ * @since v3.50（task-timeout）：character_tasks 增可空 `timeout_ms` 列（单任务首轮 / 续段超时）。
+ * 不增 schema_version（与 mission_id 的纯加列先例一致）：旧行保持 NULL，DAO 读口按 600000 归一。
+ * 加列在 initialize 中无条件兜底，故已经处于最新版本的老库也会升级；CHECK 重建随 INSERT SELECT 搬值。
+ */
+/**
+ * v19（SAC A1）：character_tasks 增三列 `source` / `priority` / `task_meta`（拉取式任务字段）。
+ *   - `source TEXT`：pull = 入队等认领；NULL = 旧的派单式（缺省即 push，读方按缺省归一）。
+ *   - `priority TEXT`：P0–P3，第一排序键；NULL = 未指定（读方按 DEFAULT_MISSION_PRIORITY）。
+ *   - `task_meta TEXT`：一段可空 JSON —— spec / labels / family / difficulty / needs / risk /
+ *     poolHint / claim / pipeline（+ pull 任务的 workspace 交付合同）。加列不占新列位。
+ * why 升版本号（与 v18 的 model 列同一先例）：这次是**一族**字段落地，不是一个可空列 ——
+ *   版本号是「这张表认不认拉取式任务」的唯一机器可读标记（排查 / 回滚都靠它）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * 加列在 migrateTaskExecutionColumns 里无条件兜底（最新版本老库也会补齐），且排在两次 CHECK
+ *   重建**之后** —— 重建只搬临时表 DDL 里的列，这三列老库本就没有数据。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensurePullTaskColumns 同构（铁律同上）。
+ */
+/**
+ * v20（SAC E15）：character_tasks 增一列 `goal`（goal 爬山循环状态）。
+ *   - `goal TEXT`：一段可空 JSON —— TaskGoal（text / version / phase / maxRounds / round /
+ *     bestScore / 可选 trailFile）。NULL = 任务没有 goal（不进爬山循环，读写口径与其余
+ *     可空字段一致：缺省 = 无键，不替旧任务编一个默认 goal）。
+ * why 升版本号（与 v19 同一先例）：goal 是「这张表认不认爬山循环」的机器可读标记；
+ *   goal.phase 是 goal 自己的相位词表（GOAL_PHASES），**不是**任务相位 —— status 的 CHECK
+ *   词表一个字不动（纯加列，不重建）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensure* 同构同步改（铁律同上）。
+ */
+const TARGET_SCHEMA_VERSION = 20;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -244,6 +284,8 @@ export class StratixDatabase {
       migration();
       log('info', `Migration complete. Now at version ${TARGET_SCHEMA_VERSION}`);
     }
+    // task-timeout：纯加列不占新版本号；最新版本老库也要在这里补上，幂等直过新库。
+    this.migrateTaskExecutionColumns();
   }
 
   private ensureSchemaVersionTable(): void {
@@ -300,6 +342,61 @@ export class StratixDatabase {
     this.migrateSessionExternalRefs();
   }
 
+  /** 执行护栏三列纯加列：可空、无 DEFAULT，旧行数据不改写；表不存在时交给新建 DDL。 */
+  private migrateTaskExecutionColumns(): void {
+    const columns = this.getColumnNames('character_tasks');
+    if (columns.size === 0) return;
+    let changed = false;
+    if (!columns.has('timeout_ms')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN timeout_ms INTEGER');
+      changed = true;
+    }
+    if (!columns.has('idle_timeout_ms')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN idle_timeout_ms INTEGER');
+      changed = true;
+    }
+    if (!columns.has('max_output_events')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN max_output_events INTEGER');
+      changed = true;
+    }
+    if (!columns.has('idempotency_key')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN idempotency_key TEXT');
+      changed = true;
+    }
+    if (!columns.has('driver')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN driver TEXT');
+      changed = true;
+    }
+    // worker 会话 id（steer S1，mission_1796770596115_10）：可空、无 DEFAULT，不增 schema_version。
+    if (!columns.has('session_id')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN session_id TEXT');
+      changed = true;
+    }
+    // 拉取式任务三列（SAC A1，schema v19）：可空、无 DEFAULT；纯加列不重建。
+    if (!columns.has('source')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN source TEXT');
+      changed = true;
+    }
+    if (!columns.has('priority')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN priority TEXT');
+      changed = true;
+    }
+    if (!columns.has('task_meta')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN task_meta TEXT');
+      changed = true;
+    }
+    // goal 爬山循环（SAC E15，schema v20）：可空、无 DEFAULT；纯加列不重建、不动 status CHECK。
+    if (!columns.has('goal')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN goal TEXT');
+      changed = true;
+    }
+    // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
+    );
+    if (changed) log('info', 'Added execution guardrail columns to character_tasks');
+  }
+
   /**
    * 角色任务表（@since v3.16，task_037）：task-service 随相位快照 upsert（completed 带全文输出）。
    * IF NOT EXISTS 幂等：新库在 createTables 里建过，这里是旧库（schema_version ≤ 3）的升级路径。
@@ -333,7 +430,21 @@ export class StratixDatabase {
           pipeline_id TEXT NOT NULL DEFAULT '',
           mission_id TEXT,
           -- 副本归属（task_198，步 N1）：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒
-          instance_id TEXT
+          instance_id TEXT,
+          -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
+          timeout_ms INTEGER,
+          idle_timeout_ms INTEGER,
+          max_output_events INTEGER,
+          idempotency_key TEXT,
+          driver TEXT,
+          -- worker 会话 id（steer S1，mission_1796770596115_10）：可空、无 DEFAULT ⇒ 老行 = NULL
+          session_id TEXT,
+          -- 拉取式任务（SAC A1，schema v19）：可空、无 DEFAULT ⇒ 老行 = NULL（缺省即 push 式）
+          source TEXT,
+          priority TEXT,
+          task_meta TEXT,
+          -- goal 爬山循环（SAC E15，schema v20）：可空 JSON（TaskGoal）；NULL = 无 goal 不爬山
+          goal TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -347,6 +458,9 @@ export class StratixDatabase {
     // why 不在这里 return：下面的 v6 加列对「重建过的 v4 表」和「原生的 v5 表」都要跑
     // （重建产物不带 artifacts 列；v5 表天然也没有）—— 早退会跳过加列。
     //
+    // timeout_ms 同样带数据：CHECK 重建前先补列，并随两次 INSERT SELECT 搬走（task-timeout）。
+    this.migrateTaskExecutionColumns();
+
     // v14（task_198）：instance_id **在重建之前**先补上 ——
     //   重建的 INSERT SELECT 只搬临时表 DDL 里有的列，而 instance_id **带数据**
     //   （这行属于哪个副本）⇒ 不搬就是静默抹平副本归属（与 artifacts 的「无数据可丢」不同）。
@@ -371,11 +485,16 @@ export class StratixDatabase {
         created_at INTEGER NOT NULL,
         started_at INTEGER,
         ended_at INTEGER,
-        instance_id TEXT
+        instance_id TEXT,
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER,
+        idempotency_key TEXT,
+        driver TEXT
       );
       INSERT INTO character_tasks_v5
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v5 RENAME TO character_tasks;
@@ -415,11 +534,16 @@ export class StratixDatabase {
         ended_at INTEGER,
         artifacts TEXT NOT NULL DEFAULT '',
         plan TEXT NOT NULL DEFAULT '',
-        instance_id TEXT
+        instance_id TEXT,
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER,
+        idempotency_key TEXT,
+        driver TEXT
       );
       INSERT INTO character_tasks_v7
-        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id)
-        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id
+        (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+        SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
         FROM character_tasks;
       DROP TABLE character_tasks;
       ALTER TABLE character_tasks_v7 RENAME TO character_tasks;
@@ -721,7 +845,9 @@ export class StratixDatabase {
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL,
           instance_id TEXT,
-          role_id TEXT
+          role_id TEXT,
+          -- @since schema v18（mission_1796737326195_6）model = 角色级模型绑定；NULL = 未绑定
+          model TEXT NULL
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_characters_kind ON characters(kind)');
@@ -735,6 +861,14 @@ export class StratixDatabase {
     if (!characterColumns.has('context_enabled')) {
       this.db.exec('ALTER TABLE characters ADD COLUMN context_enabled INTEGER NOT NULL DEFAULT 1');
       log('info', 'Added context_enabled column to characters table');
+    }
+
+    // v18（mission_1796737326195_6）：老 characters 表（v17 及以前）补 model —— 角色级模型绑定。
+    // 可空、无 DEFAULT：存量行落 NULL =「未绑定」（不编默认模型；与 CharacterView.model 的
+    // 「字段缺省 ≡ null ≡ 未绑定」同口径）。
+    if (!characterColumns.has('model')) {
+      this.db.exec('ALTER TABLE characters ADD COLUMN model TEXT NULL');
+      log('info', 'Added model column to characters table');
     }
 
     if (!tables.has('unit_positions')) {
@@ -1477,6 +1611,7 @@ export class StratixDatabase {
       -- @since v3.29 context_enabled = 角色级上下文注入开关（task_053，缺省开）
       -- @since v3.3 instance_id = 副本归属（task_198，步 N1：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒）
       -- @since v3.3 role_id = roster 角色 id（task_199，步 N4a：可空、无 DEFAULT ⇒ 旧行 = NULL = 未回填）
+      -- @since schema v18 model = 角色级模型绑定（mission_1796737326195_6：可空、无 DEFAULT ⇒ 旧行 = NULL = 未绑定）
       CREATE TABLE IF NOT EXISTS characters (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1496,7 +1631,8 @@ export class StratixDatabase {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         instance_id TEXT,
-        role_id TEXT
+        role_id TEXT,
+        model TEXT NULL
       );
 
       -- character id 重写映射表（@since v3.3，task_199，步 N4c）——
@@ -1566,7 +1702,13 @@ export class StratixDatabase {
         -- 关联 mission（task_076）：角色任务终态回报的关联键，NULL = 普通任务
         mission_id TEXT,
         -- 副本归属（task_198，步 N1）：可空、无 DEFAULT ⇒ 旧行 = NULL = 默认沙盒
-        instance_id TEXT
+        instance_id TEXT,
+        -- 单任务超时（task-timeout）：可空、无 DEFAULT ⇒ 老行读取时按 600000
+        timeout_ms INTEGER,
+        idle_timeout_ms INTEGER,
+        max_output_events INTEGER,
+        idempotency_key TEXT,
+        driver TEXT
       );
 
       -- 索引
@@ -1579,6 +1721,14 @@ export class StratixDatabase {
       CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at);
     `;
     this.db.exec(sql);
+
+    // 与 role_id 索引同理：老库在 createTables 阶段可能还没有 idempotency_key，
+    // 这里仅在列已存在时建；缺列老库由 migrateTaskExecutionColumns 补列后建索引。
+    if (this.getColumnNames('character_tasks').has('idempotency_key')) {
+      this.db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
+      );
+    }
 
     // 复合唯一索引（task_199，步 N4a）：一个副本内一个 roster 角色只能有一行角色档案。
     // NULL 视为彼此不同 ⇒ 旧行（role_id IS NULL）不冲突 ⇒ role_id 可延后回填。

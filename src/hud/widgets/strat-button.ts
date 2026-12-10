@@ -1,7 +1,7 @@
 /**
  * 文件职责：HUD 通用按钮基类（Web Component）—— 全部视觉属性走 CSS 变量，组件零硬编码样式。
  *   来源：docs/REFACTOR_PLAN_V3.md §2 screens/widgets 层级 + §3 token 体系。
- * 输入：HTML 属性 `label` / `icon` / `variant` / `disabled` / `aria-label` / `aria-pressed`；
+ * 输入：HTML 属性 `label` / `icon` / `variant` / `disabled` / `aria-label` / `aria-pressed` / `aria-expanded`；
  *      用户点击事件（click）。
  * 输出：标准 `<button>` 子树（Shadow DOM 内）+ CustomEvent `strat-button-click`。
  * 禁止事项：
@@ -48,6 +48,9 @@ interface StratButtonAttrs {
   /** 开关态（@since v3.4，task_089）：true / false / null（非开关）。
    *  「开关点亮即状态」的可访问口径：视觉用 variant，点亮态用 aria-pressed。 */
   ariaPressed: string | null;
+  /** 展开态（@since task_226 / S6-2a）：true / false / null（非展开开关）。
+   *  「按钮控制着一个浮层」的可访问口径：宿主写 aria-expanded，内部 <button> 原样带上。 */
+  ariaExpanded: string | null;
 }
 
 const DEFAULT_ATTRS: StratButtonAttrs = {
@@ -57,6 +60,7 @@ const DEFAULT_ATTRS: StratButtonAttrs = {
   disabled: false,
   ariaLabel: null,
   ariaPressed: null,
+  ariaExpanded: null,
 };
 
 /**
@@ -72,7 +76,7 @@ export function defineStratButton(): typeof HTMLElement {
     private _attrs: StratButtonAttrs = { ...DEFAULT_ATTRS };
 
     static get observedAttributes(): readonly string[] {
-      return ['label', 'icon', 'variant', 'disabled', 'aria-label', 'aria-pressed'];
+      return ['label', 'icon', 'variant', 'disabled', 'aria-label', 'aria-pressed', 'aria-expanded'];
     }
 
     connectedCallback(): void {
@@ -90,6 +94,7 @@ export function defineStratButton(): typeof HTMLElement {
         disabled: this.hasAttribute('disabled'),
         ariaLabel: this.getAttribute('aria-label'),
         ariaPressed: this.getAttribute('aria-pressed'),
+        ariaExpanded: this.getAttribute('aria-expanded'),
       };
       if (this.isConnected) this.render();
     }
@@ -105,6 +110,9 @@ export function defineStratButton(): typeof HTMLElement {
         : '';
       const ariaPressedAttr = this._attrs.ariaPressed !== null
         ? ` aria-pressed="${escapeHtml(this._attrs.ariaPressed)}"`
+        : '';
+      const ariaExpandedAttr = this._attrs.ariaExpanded !== null
+        ? ` aria-expanded="${escapeHtml(this._attrs.ariaExpanded)}"`
         : '';
 
       // 图标（@since v3.6，task_121）：inline SVG（图标组唯一来源 widgets/icon-set.ts）。
@@ -182,6 +190,14 @@ export function defineStratButton(): typeof HTMLElement {
             transform: translate(var(--srf-press-offset, 0px), var(--srf-press-offset, 0px));
             background: var(--srf-panel);
           }
+          /* 展开态（@since task_226 / S10）：按钮控制着一个浮层、浮层正开着 ⇒ 强调色描边 + 抬升面板底 + 图标变色。
+             why：aria-expanded 只是读屏口径；真机看图指出纯图标按钮展开前后外观一模一样（示能与意符）。
+             只在宿主带 aria-expanded="true" 时生效，普通按钮不受影响；排在 hover / active 之后 ⇒ 展开期间样式稳定。 */
+          :host([aria-expanded="true"]) button {
+            border-color: var(--srf-accent);
+            background: var(--srf-panel-elevated);
+            color: var(--srf-accent);
+          }
           button:focus-visible {
             outline: var(--srf-border-width) solid var(--srf-accent);
             outline-offset: var(--srf-spacing-xxs);
@@ -208,7 +224,7 @@ export function defineStratButton(): typeof HTMLElement {
           }
         ${MOTION_REDUCED_CSS}
         </style>
-        <button type="button" ${this._attrs.disabled ? 'disabled' : ''}${ariaLabelAttr}${ariaPressedAttr}>${content}</button>
+        <button type="button" ${this._attrs.disabled ? 'disabled' : ''}${ariaLabelAttr}${ariaPressedAttr}${ariaExpandedAttr}>${content}</button>
       `;
 
       const btn = root.querySelector('button');

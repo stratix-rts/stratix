@@ -65,6 +65,14 @@ describe('dsh.buildArgs：headless one-shot 形态', () => {
     expect(args[args.length - 1]).toBe('run the tests');
     expect(args).toHaveLength(6);
   });
+
+  test('角色级模型绑定（task_254_02）：dsh **不映射** model（argv 逐字不变）', () => {
+    // dsh 的 headless 命令面没有「指定模型」这个旗标 ⇒ 绑了模型也不加旗标。
+    // 不静默吞掉：派单侧（task-service）会记一条「模型绑定未生效」埋点把这件事说出来。
+    expect(createDshAdapter().buildArgs('回复 pong', { model: 'glm-5.4' })).toEqual(
+      createDshAdapter().buildArgs('回复 pong')
+    );
+  });
 });
 
 // ============================================================================

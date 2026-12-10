@@ -269,4 +269,14 @@ describe('组合根的经验事件端口（service 优先 + 旧路兜底）', ()
     expect(result.rows).toBeUndefined();
     expect(legacy.overviewCalls).toBe(0);
   });
+
+  it('读：远程模式且 service 未附着时不启用旧路', () => {
+    const legacy = fakeLegacy();
+
+    const port = createExpEventPort({ service: null, legacy, allowLegacyFallback: false });
+
+    expect(port).toBeNull();
+    expect(legacy.loadCalls).toBe(0);
+    expect(legacy.overviewCalls).toBe(0);
+  });
 });

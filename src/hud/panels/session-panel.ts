@@ -8,6 +8,8 @@
  *   ④ 点击会话行展开**历史抽屉**：按 kind 路由到对应读取器
  *      （character_chat → 角色对话历史 / peer_chat·task_run → 会话事件流 /
  *        mission_run → 任务单详情引用 / shell_link → 命令行消息投影），滚动到顶加载更早一页；
+ *      展开后把抽屉送进可视区（只挂在展开动作的处理路径上，收起 / 切筛选 / 广播刷新不滚，
+ *      mission_1796734849055_11）；
  *      抽屉里每条**会话事件**旁有「从这里分叉」钮（@since v3.48，task_102）→
  *      发 `session.fork` 命令（atSeq = 该事件的 seq，裁决在 core/session 的 manager.fork）。
  *   数据源：WorldState.sessions 订阅（core 广播即刷新，**零轮询**）。
@@ -32,13 +34,8 @@
 import type { HudCommand, SessionRecord, WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import { defineEmptyState, EMPTY_STATE_TAG } from '../components/empty-state/empty-state';
-// 阅读列（@since v3.9，task_149）：消息分野 / 连续分组 / 时间线 / 滚动记忆 / 长会话窗口化。
-import { ReadingColumn } from '../components/reading-column/reading-column';
-// markdown 管线（@since v3.9，task_145）：示例会话的正文走同一条管线（marked → DOMPurify → DOM）。
-import { MARKDOWN_CSS } from '../lib/markdown';
 import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
 
-import { buildDemoReadingMessages, DEMO_SESSION_BADGE } from './demo-session';
 import {
   SESSION_KIND_FILTERS,
   activeCount,
@@ -112,12 +109,6 @@ export interface StratSessionPanelElement extends HTMLElement {
   readonly historyStatus: SessionHistoryStatus;
   /** 抽屉错误说明（读失败时）。 */
   readonly historyError: string | null;
-  /**
-   * 示例会话是否展开（@since v3.9，task_148）—— 内置**演示数据**，让阅读面在任何环境先亮灯。
-   */
-  readonly demoOpen: boolean;
-  /** 展开 / 收起示例会话（展开时顺带把面板展开，否则藏在折叠态里看不见）。 */
-  toggleDemo(): void;
   /** 强制重算重渲染。 */
   refresh(): void;
   /** 最近一次收到的 WorldState。 */
@@ -155,8 +146,6 @@ export function defineSessionPanel(): typeof HTMLElement {
     private _state: WorldState | null = null;
     private _kindFilter: SessionKindFilter = 'all';
     private _collapsed = true;
-    /** 示例会话展开态（@since v3.9，task_148）：内置演示数据，默认收起。 */
-    private _demoOpen = false;
     private _expandedId: string | null = null;
     private _history: HistoryState | null = null;
     /** 竞态守卫：切会话后，旧请求的结果必须丢弃（否则会把上一条会话的历史画到新会话下）。 */
@@ -164,11 +153,6 @@ export function defineSessionPanel(): typeof HTMLElement {
     private _unsubscribe: (() => void) | null = null;
     private _listenersBound = false;
     private _lastSignature: string | null = null;
-    /** 示例会话块（@since v3.9，task_149）：**持久件** —— 反复重画时复用同一个节点，
-     *  阅读列的滚动位置与「新消息不打扰」状态才不会被重画冲掉。 */
-    private _demoBlock: HTMLElement | null = null;
-    /** 示例会话的阅读列实例（重画时复用，折叠再展开后按记忆恢复位置）。 */
-    private _demoColumn: ReadingColumn | null = null;
 
     // —— 属性面 ——
     get deps(): SessionPanelDeps | null { return this._deps; }
@@ -188,7 +172,6 @@ export function defineSessionPanel(): typeof HTMLElement {
     get historyStatus(): SessionHistoryStatus { return this._history?.status ?? 'idle'; }
     get historyError(): string | null { return this._history?.error ?? null; }
     get lastState(): WorldState | null { return this._state; }
-    get demoOpen(): boolean { return this._demoOpen; }
 
     connectedCallback(): void {
       // 幂等：hot-reload / 反复挂卸会重复进入，必须能安全重建。
@@ -209,10 +192,6 @@ export function defineSessionPanel(): typeof HTMLElement {
       // 资源必须可清理：不退订的话，反复挂卸会把订阅堆成 O(n)。
       this.releaseDeps();
       this._lastSignature = null;
-      // 阅读列也要拆（它自己持滚动监听器）。
-      this._demoColumn?.destroy();
-      this._demoColumn = null;
-      this._demoBlock = null;
     }
 
     // —— 交互 ——
@@ -220,25 +199,6 @@ export function defineSessionPanel(): typeof HTMLElement {
       this._collapsed = !this._collapsed;
       // 同时挂 host 属性：面板外（样式 / 测试 / 布局）也能看到折叠态。
       this.toggleAttribute('collapsed', this._collapsed);
-      this.refresh();
-      if (!this._collapsed) {
-        // 折叠期间容器 display:none → 浏览器把滚动位置清零；按记忆放回去。
-        this._demoColumn?.restorePosition();
-      }
-    }
-
-    /**
-     * 展开 / 收起示例会话（@since v3.9，task_148）。
-     *
-     * why 顺带把面板展开：面板默认是折叠的（只有标题栏），
-     *   折叠态里展开的示例会话根本看不见 —— 用户会以为按钮没生效。
-     */
-    toggleDemo(): void {
-      this._demoOpen = !this._demoOpen;
-      if (this._demoOpen && this._collapsed) {
-        this._collapsed = false;
-        this.toggleAttribute('collapsed', false);
-      }
       this.refresh();
     }
 
@@ -268,7 +228,9 @@ export function defineSessionPanel(): typeof HTMLElement {
         this.refresh();
         return;
       }
-      void this.loadHistoryPage(next, undefined, 'first');
+      // reveal：展开动作 ⇒ 这次读取的每次重画之后都把抽屉送进可视区（抽屉排在行列表后面，
+      //   右栏槽位自己会滚 —— 不送的话点完行只露出几像素）。
+      void this.loadHistoryPage(next, undefined, 'first', true);
     }
 
     refresh(): void {
@@ -342,15 +304,26 @@ export function defineSessionPanel(): typeof HTMLElement {
       }
     }
 
-    /** 读一页历史并落到抽屉状态（'first' = 换页重读；'earlier' = 往前翻一页并前插）。 */
+    /**
+     * 读一页历史并落到抽屉状态（'first' = 换页重读；'earlier' = 往前翻一页并前插）。
+     * reveal = 展开动作传入 true：**这一次读取的每次重画之后**都把抽屉送进可视区 ——
+     *   读取中一帧、读取结束一帧（抽屉在第二帧才长到完整高度，只送第一帧的话装满内容的抽屉仍会被裁）。
+     *   翻页（loadEarlier）/ 重试（retry）走缺省 false：那是抽屉里的操作，不许拽用户的滚动位置；
+     *   收起 / 切筛选 / 状态广播根本不经过这里 —— 通用 refresh() 永远不滚屏。
+     */
     private async loadHistoryPage(
       sessionId: string,
       before: string | undefined,
-      mode: 'first' | 'earlier'
+      mode: 'first' | 'earlier',
+      reveal = false,
     ): Promise<void> {
       const session = this.sessionById(sessionId);
       if (!session) return;
       const token = ++this._historyToken;
+      const repaint = (): void => {
+        this.refresh();
+        if (reveal) this.revealDrawer();
+      };
       const previous = this._history;
       this._history = {
         sessionId,
@@ -360,7 +333,7 @@ export function defineSessionPanel(): typeof HTMLElement {
         status: 'loading',
         error: null,
       };
-      this.refresh();
+      repaint();
 
       const result = await this.readHistory(session, before);
       if (token !== this._historyToken) return; // 竞态：已切到别的会话，丢弃本次结果
@@ -374,7 +347,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           status: 'unattached',
           error: result.reason,
         };
-        this.refresh();
+        repaint();
         return;
       }
       if (result.kind === 'error') {
@@ -386,7 +359,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           status: 'error',
           error: result.reason,
         };
-        this.refresh();
+        repaint();
         return;
       }
 
@@ -402,7 +375,22 @@ export function defineSessionPanel(): typeof HTMLElement {
         status: 'loaded',
         error: null,
       };
-      this.refresh();
+      repaint();
+    }
+
+    /**
+     * 把历史抽屉送进可视区（mission_1796734849055_11）。
+     * why 只由展开动作的处理路径调（expandSession → loadHistoryPage(reveal)）：抽屉在文档流里排在
+     *   行列表**后面**、右栏槽位自己会滚 —— 不送的话点完行只露出几像素，用户得自己在右栏里再滚一下。
+     * why block: 'nearest'：只滚非滚不可的那一段（抽屉已经在可视区就一步不动）；槽位 / 右栏各层
+     *   滚动容器由浏览器一并处理，不在面板里另记一份滚动账。
+     * 不传 behavior：保持缺省瞬时滚动 —— 任何动效档下都不平滑滚动，reduced-motion 口径自然成立。
+     * typeof 守卫：jsdom 没实现 scrollIntoView（单测环境不滚屏，滚不了也不该炸）。
+     * 抽屉不在（面板收起 / 读取在路上时已被收起）就什么都不做 —— 迟到的读取结果不会把页面拽回去。
+     */
+    private revealDrawer(): void {
+      const drawer = this.shadowRoot?.querySelector<HTMLElement>('[data-role="drawer"]');
+      if (drawer && typeof drawer.scrollIntoView === 'function') drawer.scrollIntoView({ block: 'nearest' });
     }
 
     /** 往前翻一页（滚动到顶 / 点「加载更早」）。 */
@@ -465,7 +453,7 @@ export function defineSessionPanel(): typeof HTMLElement {
         : '-';
       return `${sessions
         .map((r) => `${r.id}:${r.kind}:${r.status}:${r.title}:${r.lastEventAt}:${r.eventCount}`)
-        .join('|')}#${this._kindFilter}#${this._collapsed ? 'c' : 'e'}#${this._expandedId ?? '-'}#${historyPart}#${this._demoOpen ? 'demo' : '-'}`;
+        .join('|')}#${this._kindFilter}#${this._collapsed ? 'c' : 'e'}#${this._expandedId ?? '-'}#${historyPart}`;
     }
 
     private renderChrome(): void {
@@ -474,9 +462,14 @@ export function defineSessionPanel(): typeof HTMLElement {
 
       root.innerHTML = `
         <style>
-          :host { all: initial; display: block; }
+          :host { all: initial; display: block; min-width: 0; }
           .panel {
             display: grid;
+            /* 单列轨道 = minmax(0, 1fr)：**不许被内容的最小宽度撑大** ——
+               auto 轨道会让一行不换行的长内容（长 URL / 长标识符 / 代码块）
+               把整块面板顶宽，内容横向溢出容器（面板在右栏里只有 300~360px）。 */
+            grid-template-columns: minmax(0, 1fr);
+            min-width: 0;
             gap: var(--srf-spacing-sm);
             padding: var(--srf-spacing-md);
             background: var(--srf-panel);
@@ -504,8 +497,10 @@ export function defineSessionPanel(): typeof HTMLElement {
             line-height: var(--srf-line-height-body);
           }
           .head { display: flex; align-items: center; gap: var(--srf-spacing-sm); min-width: 0; }
-          .title { font-size: var(--srf-font-size-title); font-weight: var(--srf-font-weight-semibold); }
-          .summary { flex: 1; color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .title { flex: none; font-size: var(--srf-font-size-title); font-weight: var(--srf-font-weight-semibold); }
+          /* 摘要行：flex: 1 1 0 + min-width:0 —— 宽的那份让给摘要，
+             窄的时候摘要自己截断（ellipsis），绝不把标题栏顶宽。 */
+          .summary { flex: 1 1 0; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           button.chip {
             flex: none;
             padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
@@ -533,6 +528,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           }
           .body {
             display: grid;
+            grid-template-columns: minmax(0, 1fr);
             gap: var(--srf-spacing-sm);
             min-height: 0;
             /* 出入场过渡（@since v3.6）：展开 / 收起各有 200ms 淡入淡出（--srf-motion-panel）。
@@ -547,12 +543,14 @@ export function defineSessionPanel(): typeof HTMLElement {
             .body { opacity: 0; transform: translateY(-6px); }
           }
           .filters { display: flex; flex-wrap: wrap; gap: var(--srf-spacing-xs); }
-          .rows { display: grid; gap: var(--srf-spacing-xxs); max-height: 16em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
+          .rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); max-height: 16em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
           .rows::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .rows::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
           .row {
             display: grid;
-            grid-template-columns: 1fr auto;
+            /* 1fr → minmax(0, 1fr)：标题列可以缩到 0（标题自己 ellipsis），
+               徽标列（auto）保持原宽 —— 行不会被长标题顶宽。 */
+            grid-template-columns: minmax(0, 1fr) auto;
             align-items: center;
             gap: var(--srf-spacing-xxs) var(--srf-spacing-xs);
             padding: var(--srf-spacing-xs);
@@ -564,7 +562,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           .row-main {
             grid-column: 1;
             display: grid;
-            grid-template-columns: 1fr auto;
+            grid-template-columns: minmax(0, 1fr) auto;
             gap: var(--srf-spacing-xxs) var(--srf-spacing-xs);
             align-items: center;
             min-width: 0;
@@ -578,8 +576,8 @@ export function defineSessionPanel(): typeof HTMLElement {
             cursor: pointer;
           }
           .row-main:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
-          .row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-          .row-meta { grid-column: 1 / -1; color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); }
+          .row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .row-meta { grid-column: 1 / -1; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); overflow-wrap: anywhere; }
           .badge { padding: var(--srf-spacing-xxs) var(--srf-spacing-xs); border: var(--srf-border-width) solid var(--srf-border-strong); border-radius: var(--srf-radius-pill); font-size: var(--srf-font-size-caption); white-space: nowrap; }
           .badge[data-kind="character_chat"] { color: var(--srf-accent); border-color: var(--srf-accent); }
           .badge[data-kind="peer_chat"] { color: var(--srf-success); border-color: var(--srf-success); }
@@ -620,6 +618,7 @@ export function defineSessionPanel(): typeof HTMLElement {
           .empty { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); text-align: center; padding: var(--srf-spacing-lg) var(--srf-spacing-sm); border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
           .drawer {
             display: grid;
+            grid-template-columns: minmax(0, 1fr);
             gap: var(--srf-spacing-xs);
             padding: var(--srf-spacing-sm);
             border: var(--srf-border-width) solid var(--srf-border);
@@ -627,55 +626,31 @@ export function defineSessionPanel(): typeof HTMLElement {
             background: var(--srf-panel-elevated);
           }
           .drawer-head { display: flex; align-items: center; gap: var(--srf-spacing-xs); min-width: 0; }
-          .drawer-title { flex: 1; font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-          .drawer-body { display: grid; gap: var(--srf-spacing-xxs); max-height: 14em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
+          .drawer-title { flex: 1 1 0; min-width: 0; font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .drawer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); max-height: 14em; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--srf-border-strong) transparent; }
           .drawer-body::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .drawer-body::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
-          .entry { display: grid; gap: var(--srf-spacing-xxs); padding: var(--srf-spacing-xxs); border-radius: var(--srf-radius); background: var(--srf-panel); }
-          .entry-head { display: flex; gap: var(--srf-spacing-xs); align-items: baseline; }
-          .entry-author { font-size: var(--srf-font-size-caption); font-weight: var(--srf-font-weight-semibold); }
-          .entry-time { color: var(--srf-text-disabled); font-size: var(--srf-font-size-caption); font-family: var(--srf-font-mono); }
-          .entry-text { font-size: var(--srf-font-size-caption); white-space: pre-wrap; word-break: break-word; }
+          .entry { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--srf-spacing-xxs); padding: var(--srf-spacing-xxs); border-radius: var(--srf-radius); background: var(--srf-panel); }
+          .entry-head { display: flex; gap: var(--srf-spacing-xs); align-items: baseline; min-width: 0; }
+          /* 署名可缩可截（min-width:0 + ellipsis）—— 事件流里署名可能很长，
+             不截的话会把「从这里分叉」钮挤出抽屉（横向溢出）。 */
+          .entry-author { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--srf-font-size-caption); font-weight: var(--srf-font-weight-semibold); }
+          .entry-time { flex: none; color: var(--srf-text-disabled); font-size: var(--srf-font-size-caption); font-family: var(--srf-font-mono); }
+          /* 正文换行口径：长 URL / 长标识符也要断行（anywhere）——
+             否则一行不换行的正文会把抽屉横向撑破。 */
+          .entry-text { min-width: 0; font-size: var(--srf-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
           .entry[data-tone="warn"] .entry-text { color: var(--srf-warn); }
           .entry[data-tone="error"] .entry-text { color: var(--srf-danger); }
           .drawer-note { color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); text-align: center; padding: var(--srf-spacing-xs); }
-          /* —— 示例会话（@since v3.9，task_148）：内置演示数据 + 阅读面预览 —— */
-          button.chip.demo { color: var(--srf-accent); border-color: var(--srf-accent); }
-          button.chip.demo[aria-pressed="true"] { color: var(--srf-bg); background: var(--srf-accent); }
-          .demo-session {
-            display: grid;
-            gap: var(--srf-spacing-xs);
-            padding: var(--srf-spacing-sm);
-            border: var(--srf-border-width) solid var(--srf-accent);
-            border-radius: var(--srf-radius);
-            background: var(--srf-panel-elevated);
-          }
-          .demo-head { display: flex; align-items: center; gap: var(--srf-spacing-xs); }
-          .demo-title { font-size: var(--srf-font-size-body); font-weight: var(--srf-font-weight-semibold); }
-          .demo-badge {
-            padding: 0 var(--srf-spacing-xs);
-            border: var(--srf-border-width) solid var(--srf-warn);
-            border-radius: var(--srf-radius-pill);
-            color: var(--srf-warn);
-            font-size: var(--srf-font-size-caption);
-            white-space: nowrap;
-          }
-          .demo-note { color: var(--srf-text-muted); font-size: var(--srf-font-size-caption); }
-          /* 阅读列的滚动容器由阅读列自己管（.rc-list）—— 这里只给它一个高度与位置。 */
-          .demo-list { display: block; height: 22em; min-height: 0; }
-          .demo-slot:empty { display: none; }
-        ${MARKDOWN_CSS}
         ${MOTION_REDUCED_CSS}
         </style>
         <div class="panel" part="panel">
           <div class="head">
             <span class="title">会话</span>
             <span class="summary" data-role="summary">等待世界状态…</span>
-            <button type="button" class="chip demo" data-action="demo-session" aria-pressed="false" title="内置演示会话 —— 一键看见阅读面（消息分野 / 时间线 / markdown）">示例会话</button>
             <button type="button" class="chip" data-action="collapse">展开</button>
           </div>
           <div class="body" data-role="body">
-            <div class="demo-slot" data-role="demo-slot"></div>
             <div class="body-main" data-role="body-main"></div>
           </div>
         </div>
@@ -693,7 +668,6 @@ export function defineSessionPanel(): typeof HTMLElement {
           const action = holder.getAttribute('data-action');
           const sessionId = holder.getAttribute('data-session') ?? '';
           if (action === 'collapse') this.toggleCollapsed();
-          else if (action === 'demo-session') this.toggleDemo();
           else if (action === 'filter') {
             const kind = holder.getAttribute('data-kind') as SessionKindFilter | null;
             if (kind) this.setKindFilter(kind);
@@ -730,8 +704,6 @@ export function defineSessionPanel(): typeof HTMLElement {
       const summary = root.querySelector('[data-role="summary"]');
       const collapseBtn = root.querySelector<HTMLButtonElement>('button[data-action="collapse"]');
       if (collapseBtn) collapseBtn.textContent = this._collapsed ? '展开' : '收起';
-      const demoBtn = root.querySelector<HTMLButtonElement>('button[data-action="demo-session"]');
-      if (demoBtn) demoBtn.setAttribute('aria-pressed', this._demoOpen ? 'true' : 'false');
 
       const sessions = this._state?.sessions ?? [];
       const visible = this.visibleSessions;
@@ -745,7 +717,6 @@ export function defineSessionPanel(): typeof HTMLElement {
       const body = root.querySelector('[data-role="body"]');
       if (!body) return;
       const main = root.querySelector<HTMLElement>('[data-role="body-main"]');
-      const slot = root.querySelector<HTMLElement>('[data-role="demo-slot"]');
       if (!main) return;
 
       if (this._collapsed) {
@@ -758,67 +729,6 @@ export function defineSessionPanel(): typeof HTMLElement {
         ${this.renderRows(visible, sessions.length)}
         ${this.renderDrawer()}
       `;
-
-      // 示例会话（@since v3.9，task_149）：**持久件** —— 复用同一个块，
-      //   重画不冲掉阅读列的滚动位置与「新消息不打扰」状态。
-      if (slot) {
-        if (this._demoOpen) {
-          if (!this._demoBlock) {
-            this._demoBlock = this.buildDemoBlock();
-            // **先进 DOM 再挂阅读列** —— 样式要注入到面板的 Shadow Root 里，
-            //   容器还游离在文档外时注入会落错地方（样式进不了 Shadow DOM）。
-            slot.appendChild(this._demoBlock);
-            this.mountDemoColumn();
-          } else if (this._demoBlock.parentElement !== slot) {
-            slot.appendChild(this._demoBlock);
-          }
-        } else if (this._demoBlock) {
-          this._demoBlock.remove();
-          this._demoBlock = null;
-          this._demoColumn?.destroy();
-          this._demoColumn = null;
-        }
-      }
-    }
-
-    /**
-     * 示例会话区块（@since v3.9，task_148 / task_149）—— 内置**演示数据** + 阅读列。
-     *
-     * why 放在会话面板：会话面板是「多会话管理」的入口，而阅读面（消息分野 / 时间线 /
-     *   markdown 渲染）正是会话内容的最终形态 —— 样例放这儿，一键就能看见它长什么样。
-     * why 每条都挂「演示数据」徽标：演示数据与真实数据的**唯一区别就是它自己说出来了**；
-     *   没有这个徽标，样例就会被误读成真数据（那才是拿 mock 冒充实现）。
-     * why 做成持久件：重画时复用同一个 DOM 节点 —— 阅读列的滚动位置与
-     *   「用户上翻时不打扰」状态才不会每次重画就被冲掉。
-     */
-    private buildDemoBlock(): HTMLElement {
-      const block = document.createElement('div');
-      block.className = 'demo-session';
-      block.setAttribute('data-role', 'demo-session');
-      block.innerHTML = `
-        <div class="demo-head">
-          <span class="demo-title">示例会话</span>
-          <span class="demo-badge" data-role="demo-badge">${escapeHtml(DEMO_SESSION_BADGE)}</span>
-        </div>
-        <p class="demo-note">内置演示内容 —— 用来预览阅读面（消息分野 / 连续分组 / 跨分钟时间线 / markdown）。真实会话请新建角色后派发。</p>
-        <div class="demo-list" data-role="demo-list"></div>
-      `;
-      return block;
-    }
-
-    /** 给示例会话块挂上阅读列（**块必须已经在 DOM 里** —— 样式要落进面板的 Shadow Root）。 */
-    private mountDemoColumn(): void {
-      const host = this._demoBlock?.querySelector<HTMLElement>('[data-role="demo-list"]');
-      if (!host || this._demoColumn) return;
-      const column = new ReadingColumn(host, {
-        contextKey: 'demo',
-        memoryScope: 'session-panel',
-        markdown: true,
-        messageRole: 'demo-message',
-        badgeRole: 'demo-badge',
-      });
-      column.setMessages(buildDemoReadingMessages());
-      this._demoColumn = column;
     }
 
     /** 筛选筹码行（全部 + 五种 kind）。 */
@@ -944,9 +854,16 @@ export function defineSessionPanel(): typeof HTMLElement {
  * 挂载工厂：本仓库面板的统一装配口径（与 mountLogDrawer / mountCommandPanel 一致）——
  *   建元素、注入 deps、挂进容器，返回 unmount 闭包。
  */
-export function mountSessionPanel(deps: SessionPanelDeps, host: HTMLElement): () => void {
+export function mountSessionPanel(
+  deps: SessionPanelDeps,
+  host: HTMLElement,
+  options: { readonly collapsed?: boolean } = {},
+): () => void {
   defineSessionPanel();
   const element = document.createElement(SESSION_PANEL_TAG) as StratSessionPanelElement;
+  // 会话默认展开（owner 评审意见）：组件自身缺省仍是折叠，主屏显式传 collapsed:false。
+  // 入 DOM 前走既有 toggle，避免先折叠再展开造成闪帧（与 log-drawer 的 collapsed 选项同款写法）。
+  if (options.collapsed === false) element.toggleCollapsed();
   element.deps = deps;
   host.appendChild(element);
   // 移除元素会触发 disconnectedCallback → 退订，订阅随之释放。

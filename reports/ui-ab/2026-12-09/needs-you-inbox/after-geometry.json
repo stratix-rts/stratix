@@ -1,0 +1,2129 @@
+{
+ "capturedAt": "2026-12-09T05:07:59.203Z",
+ "label": "after",
+ "base": "http://127.0.0.1:7983",
+ "lenses": {
+  "wide": {
+   "states": {
+    "closed": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 1267,
+      "y": 52,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "false",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "panelHostHidden": true,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 1068,
+       "y": 90.8,
+       "w": 360,
+       "h": 340.2,
+       "right": 1428,
+       "bottom": 431
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 1267,
+      "y": 52,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 1068,
+      "y": 90.8,
+      "w": 360,
+      "h": 340.2,
+      "right": 1428,
+      "bottom": 431
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 1073,
+      "y": 95.8,
+      "w": 350,
+      "h": 543.2,
+      "right": 1423,
+      "bottom": 639
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "openDetail": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 1267,
+      "y": 52,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 1068,
+      "y": 90.8,
+      "w": 360,
+      "h": 340.2,
+      "right": 1428,
+      "bottom": 431
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 1073,
+      "y": 95.8,
+      "w": 350,
+      "h": 590.3,
+      "right": 1423,
+      "bottom": 686.1
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情\n        \n        \n      被依赖挡住：会话抽屉收尾\n      处理：stratix_mission_confirm mission_id=mission_demo_01",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "reclosed": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 1267,
+      "y": 52,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "false",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "panelHostHidden": true,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情\n        \n        \n      被依赖挡住：会话抽屉收尾\n      处理：stratix_mission_confirm mission_id=mission_demo_01",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 1068,
+       "y": 90.8,
+       "w": 360,
+       "h": 340.2,
+       "right": 1428,
+       "bottom": 431
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-empty": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        0",
+     "chipRect": {
+      "x": 1272.6,
+      "y": 52,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 1068,
+      "y": 90.8,
+      "w": 360,
+      "h": 340.2,
+      "right": 1428,
+      "bottom": 431
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 1073,
+      "y": 95.8,
+      "w": 350,
+      "h": 206.6,
+      "right": 1423,
+      "bottom": 302.4
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-degraded": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        0",
+     "chipRect": {
+      "x": 1272.6,
+      "y": 52,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 1068,
+      "y": 90.8,
+      "w": 360,
+      "h": 340.2,
+      "right": 1428,
+      "bottom": 431
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 1073,
+      "y": 95.8,
+      "w": 350,
+      "h": 224,
+      "right": 1423,
+      "bottom": 319.8
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-error": {
+     "viewport": {
+      "w": 1440,
+      "h": 900
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        ?",
+     "chipRect": {
+      "x": 1272.6,
+      "y": 52,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 1356.2,
+      "bottom": 78.8
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 1068,
+      "y": 90.8,
+      "w": 360,
+      "h": 340.2,
+      "right": 1428,
+      "bottom": 431
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 1073,
+      "y": 95.8,
+      "w": 350,
+      "h": 206.6,
+      "right": 1423,
+      "bottom": 302.4
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 1360.2,
+      "y": 52,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 1428,
+      "bottom": 78.8
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 657,
+       "right": 332,
+       "bottom": 709
+      },
+      "agent": {
+       "x": 12,
+       "y": 52,
+       "w": 320,
+       "h": 204.4,
+       "right": 332,
+       "bottom": 256.4
+      },
+      "mission": {
+       "x": 12,
+       "y": 256.4,
+       "w": 320,
+       "h": 452.6,
+       "right": 332,
+       "bottom": 709
+      },
+      "railRight": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 678,
+       "right": 1428,
+       "bottom": 730
+      },
+      "disclosure": {
+       "x": 1068,
+       "y": 52,
+       "w": 360,
+       "h": 26.8,
+       "right": 1428,
+       "bottom": 78.8
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 1068,
+       "y": 443,
+       "w": 360,
+       "h": 223,
+       "right": 1428,
+       "bottom": 666
+      },
+      "drawer": {
+       "x": 1068,
+       "y": 678,
+       "w": 360,
+       "h": 52,
+       "right": 1428,
+       "bottom": 730
+      },
+      "minimap": {
+       "x": 1222,
+       "y": 742,
+       "w": 202,
+       "h": 142,
+       "right": 1424,
+       "bottom": 884
+      },
+      "bottomBar": {
+       "x": 316.8,
+       "y": 800,
+       "w": 806.4,
+       "h": 100,
+       "right": 1123.2,
+       "bottom": 900
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    }
+   },
+   "errors": []
+  },
+  "narrow": {
+   "states": {
+    "closed": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 479,
+      "y": 686.6,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "false",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "panelHostHidden": true,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 725.6,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 725.4,
+       "w": 640,
+       "h": 408.8,
+       "right": 640,
+       "bottom": 1134.2
+      },
+      "session": {
+       "x": 0,
+       "y": 1146.2,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1348.2
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1360.2,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1412.2,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1553.6
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 479,
+      "y": 686.6,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 725.4,
+      "w": 640,
+      "h": 308,
+      "right": 640,
+      "bottom": 1033.4
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 5,
+      "y": 730.4,
+      "w": 630,
+      "h": 362.1,
+      "right": 635,
+      "bottom": 1092.5
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 624.8,
+       "right": 640,
+       "bottom": 1311.4
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 0,
+       "y": 1045.4,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1247.4
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1259.4,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1311.4
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1311.4,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1452.8
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "openDetail": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 479,
+      "y": 686.6,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 725.4,
+      "w": 640,
+      "h": 308,
+      "right": 640,
+      "bottom": 1033.4
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 5,
+      "y": 730.4,
+      "w": 630,
+      "h": 407.9,
+      "right": 635,
+      "bottom": 1138.3
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情\n        \n        \n      被依赖挡住：会话抽屉收尾\n      处理：stratix_mission_confirm mission_id=mission_demo_01",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 624.8,
+       "right": 640,
+       "bottom": 1311.4
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 0,
+       "y": 1045.4,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1247.4
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1259.4,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1311.4
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1311.4,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1452.8
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "reclosed": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        80",
+     "chipRect": {
+      "x": 479,
+      "y": 686.6,
+      "w": 89.2,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "false",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "panelHostHidden": true,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 0,
+      "y": 0,
+      "w": 0,
+      "h": 0,
+      "right": 0,
+      "bottom": 0
+     },
+     "rowCount": 12,
+     "rowIds": [
+      "mission_confirm:mission_demo_01",
+      "mission_confirm:mission_demo_01",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "requirement_gate:mission_demo_02:requirement-clarify",
+      "eval_loop:loop_demo_01",
+      "eval_loop:loop_demo_01",
+      "mission_confirm:mission_demo_03",
+      "mission_confirm:mission_demo_03",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_02",
+      "task_approval:task_demo_03",
+      "task_approval:task_demo_03"
+     ],
+     "rowTexts": [
+      "等裁决\n          登录页补「记住我」并写用例\n          编组待确认\n          等了 1 天 2 小时\n          详情\n        \n        \n      被依赖挡住：会话抽屉收尾\n      处理：stratix_mission_confirm mission_id=mission_demo_01",
+      "详情",
+      "等回答\n          把任务看板改成按角色分组\n          需求门没过\n          等了 3 小时 12 分\n          详情",
+      "详情",
+      "等裁决\n          评估-优化自循环（任务 task_demo_01）\n          自循环等确认\n          等了 47 分\n          详情",
+      "详情",
+      "等裁决\n          给 world-sync 端点补一条断线重连的 e2e\n          编组待确认\n          等了 6 分\n          详情",
+      "详情",
+      "等批准\n          重构 needs-you-summary 的排序比较器（task_demo_02）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情",
+      "等批准\n          给 /api/needs-you 补一条 503 的用例（task_demo_03）\n          任务待批准\n          不知道等了多久\n          详情",
+      "详情"
+     ],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 725.6,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 725.4,
+       "w": 640,
+       "h": 408.8,
+       "right": 640,
+       "bottom": 1134.2
+      },
+      "session": {
+       "x": 0,
+       "y": 1146.2,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1348.2
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1360.2,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1412.2
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1412.2,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1553.6
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-empty": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        0",
+     "chipRect": {
+      "x": 484.6,
+      "y": 686.6,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 725.4,
+      "w": 640,
+      "h": 216.6,
+      "right": 640,
+      "bottom": 942
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 5,
+      "y": 730.4,
+      "w": 630,
+      "h": 206.6,
+      "right": 635,
+      "bottom": 937
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 533.4,
+       "right": 640,
+       "bottom": 1220
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 0,
+       "y": 954,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1156
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1168,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1220
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1220,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1361.4
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-degraded": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        0",
+     "chipRect": {
+      "x": 484.6,
+      "y": 686.6,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 725.4,
+      "w": 640,
+      "h": 234,
+      "right": 640,
+      "bottom": 959.4
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 5,
+      "y": 730.4,
+      "w": 630,
+      "h": 224,
+      "right": 635,
+      "bottom": 954.4
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 550.8,
+       "right": 640,
+       "bottom": 1237.4
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 0,
+       "y": 971.4,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1173.4
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1185.4,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1237.4
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1237.4,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1378.8
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    },
+    "open-error": {
+     "viewport": {
+      "w": 640,
+      "h": 1200
+     },
+     "chipPresent": true,
+     "chipText": "需要你\n        ?",
+     "chipRect": {
+      "x": 484.6,
+      "y": 686.6,
+      "w": 83.6,
+      "h": 26.8,
+      "right": 568.2,
+      "bottom": 713.4
+     },
+     "chipExpanded": "true",
+     "chipCenterTop": "strat-needs-you-chip",
+     "panelHostRect": {
+      "x": 0,
+      "y": 725.4,
+      "w": 640,
+      "h": 216.6,
+      "right": 640,
+      "bottom": 942
+     },
+     "panelHostHidden": false,
+     "panelPresent": true,
+     "panelRect": {
+      "x": 5,
+      "y": 730.4,
+      "w": 630,
+      "h": 206.6,
+      "right": 635,
+      "bottom": 937
+     },
+     "rowCount": 0,
+     "rowIds": [],
+     "rowTexts": [],
+     "headline": null,
+     "footnotes": [],
+     "statusToggleRect": {
+      "x": 572.2,
+      "y": 686.6,
+      "w": 67.8,
+      "h": 26.8,
+      "right": 640,
+      "bottom": 713.4
+     },
+     "statusToggleCenterTop": "strat-button",
+     "zones": {
+      "railLeft": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 569.5,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "agent": {
+       "x": 0,
+       "y": 117.1,
+       "w": 640,
+       "h": 192.4,
+       "right": 640,
+       "bottom": 309.5
+      },
+      "mission": {
+       "x": 0,
+       "y": 309.5,
+       "w": 640,
+       "h": 377.1,
+       "right": 640,
+       "bottom": 686.6
+      },
+      "railRight": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 533.4,
+       "right": 640,
+       "bottom": 1220
+      },
+      "disclosure": {
+       "x": 0,
+       "y": 686.6,
+       "w": 640,
+       "h": 26.8,
+       "right": 640,
+       "bottom": 713.4
+      },
+      "status": {
+       "x": 0,
+       "y": 0,
+       "w": 0,
+       "h": 0,
+       "right": 0,
+       "bottom": 0
+      },
+      "session": {
+       "x": 0,
+       "y": 954,
+       "w": 640,
+       "h": 202,
+       "right": 640,
+       "bottom": 1156
+      },
+      "drawer": {
+       "x": 0,
+       "y": 1168,
+       "w": 640,
+       "h": 52,
+       "right": 640,
+       "bottom": 1220
+      },
+      "minimap": {
+       "x": 422,
+       "y": 1042,
+       "w": 202,
+       "h": 142,
+       "right": 624,
+       "bottom": 1184
+      },
+      "bottomBar": {
+       "x": 0,
+       "y": 1220,
+       "w": 640,
+       "h": 141.4,
+       "right": 640,
+       "bottom": 1361.4
+      }
+     },
+     "scroll": {
+      "doc": 0,
+      "railLeft": 0
+     }
+    }
+   },
+   "errors": []
+  }
+ }
+}

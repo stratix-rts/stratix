@@ -34,6 +34,9 @@
  *      assistant 收束 / system 失败事件、exp 逐条事件 —— 同表同列同时机，零数据迁移；
  *   ③ **校验口径不变**：原先那道「IPC 是可信度最低的入口，坏形状一律拒」的守卫随直写
  *      路径一起迁到本模块（拒绝 = 不写 + 记一行警告），不让脏行进 CHECK 约束炸库。
+ *   例外（@since SAC A1）`persistTaskStrict`：拉取式任务的认领要求「同步落库成功后才回执」
+ *      （DESIGN §9.2）⇒ 这一个口**失败就抛、写完同步落盘**（saveAtomically），供认领提交前调用；
+ *      它只给 task-service 的认领路径用，不替代上面三条口径。
  *
  * ============ 关于「谁持有 SQLite 连接」============
  *   连接归 stratix-database 的**进程内单例**（谁 initialize 谁持有）。本模块不自己 new
@@ -43,10 +46,20 @@
  *   v3.43（task_093 / v3.2a S3）追加会话两张表的写口（persistSession / persistSessionEvent）。
  */
 
+import path from 'path';
+
+// 账本投影（SAC 域一 L1）：任务落库成功后 best-effort 同步 md 投影（<dataDir>/ledger）。
+import {
+  createLedgerProjectionService,
+  type LedgerProjectionService,
+} from '../../app/services/ledger-projection-service';
 // 容量守门 + 从属行随行清理（@since v3.3，task_205 / M2-08）：
 //   ① 事件追加后按副本口径判容量，超限滚动归档最老（落盘口由组合根注入）；
 //   ② 删角色 ⇒ 连同 exp_events / unit_positions 一起删（这两张表无独立池）。
-import { deleteCharacterCascade } from '../../app/services/persistence/capacity-limits';
+import {
+  deleteCharacterCascade,
+  filterCharactersWithinCapacity,
+} from '../../app/services/persistence/capacity-limits';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import {
   ensureCharacterChatMessagesTable,
@@ -65,7 +78,13 @@ import {
   type PersistedActivityRow,
   type PersistedExpEvent,
 } from '../../app/services/persistence/exp-event-dao';
-import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import {
+  ensureGameSaveTables,
+  upsertCharacters as upsertCharacterRecords,
+  type PersistedCharacterRecord,
+  type SqliteDatabaseLike,
+} from '../../app/services/persistence/game-save-dao';
+import type { InstanceReadOptions } from '../../app/services/persistence/instance-scope';
 import {
   ensureSessionsTable,
   listSessionRecords,
@@ -92,6 +111,8 @@ import {
   type PersistedTaskRecord,
   type PersistedTaskStatRow,
 } from '../../app/services/persistence/task-record-dao';
+// 落库行 → 投影输入行的映射只认 core（同一真相，防两处口径漂移）。
+import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
 
@@ -125,6 +146,21 @@ const MAX_INSTANCE_ID_LEN = 200;
 export interface ServiceStorage {
   /** 落一条任务快照（character_tasks 表；completed 带全文输出）。 */
   readonly persistTask: (record: PersistedTaskRecord) => void;
+  /**
+   * 任务快照的**严格**落库口（@since SAC A1）：与 persistTask 写同一张表，区别只有两条 ——
+   *   守卫拒绝 / 写入抛错一律**抛**（调用方据此放弃这次提交）；写完**同步落盘**
+   *   （saveAtomically：export → 临时文件 → rename），不等防抖保存。拉取式任务认领专用。
+   *   落盘是驱动的可选能力（口径同迁移脚本）：没有这项能力 = 只写进了内存库，由防抖保存兜底。
+   */
+  readonly persistTaskStrict?: (record: PersistedTaskRecord) => void;
+  /**
+   * 任务账本投影直同步口（SAC FIX6 · L1-M1）：给**不经 persistTask 的旁路写点**用的补口 ——
+   *   开机孤儿对账（running / queued）直接 upsert DAO，修前那条写路径漏投影同步，
+   *   账本 md 永远停在旧相位（verify 假漂移、救场 CLI 读到旧相位）。
+   * 口径与 persistTask 内部的投影跟写完全同一份（`ledgerTaskRowFromRecord` → syncTask，
+   *   best-effort 自吞；本件没起投影时是空转）。可选：老调用方 / `ledger:false` 拓扑不接。
+   */
+  readonly syncTaskProjection?: (record: PersistedTaskRecord) => void;
   /** 落一条对话消息（character_chat_messages 表；role 词表与表 CHECK 一致）。 */
   readonly persistChatMessage: (message: ChatPersistInput) => void;
   /** 落一条经验事件（exp_events 表；append-only）。 */
@@ -141,9 +177,14 @@ export interface ServiceStorage {
   ) => PersistedChatMessage[];
   /**
    * 读某角色最近 limit 条任务（时间正序；缺省 20 —— 与 game:loadTasks 同口径）。
+   * options.instanceId 给了则只读该副本；缺省保持全副本读取。
    * @since task_159_01 —— 读侧切 API 的任务列表读口。
    */
-  readonly loadTasks: (characterId: string, limit?: number) => PersistedTaskRecord[];
+  readonly loadTasks: (
+    characterId: string,
+    limit?: number,
+    options?: InstanceReadOptions
+  ) => PersistedTaskRecord[];
   /**
    * 读按角色×状态聚合的任务统计（DAO 的 aggregateTaskStatusCounts 透传）。
    * @since task_159_01 —— 读侧切 API 的任务统计读口。
@@ -191,6 +232,24 @@ export interface ServiceStorage {
    * why 是**可选**方法：存储件没接这个能力时，删角色只动内存态（缺省即缺省范式）。
    */
   readonly deleteCharacter?: (characterId: string) => void;
+  /**
+   * 角色档案写穿口（@since mission_228 S1）：按 id upsert 一批 `characters` 行。
+   *
+   * why 需要它：characters 表原先在 service 拓扑里**没有运行期写入点**（只有启动回写
+   *   `writeBackRestoredCharacters`）⇒ 运行期建档 / 改名 / 改人设只进 store，切副本或重启就丢。
+   *   本口就是那个缺失的写入点。
+   *
+   * 口径（与 `world-restore.ts` 的 `writeBackRestoredCharacters` 同一份）：
+   *   - 先 `ensureGameSaveTables`（幂等兜底，老库缺表也能写）；
+   *   - 再 `filterCharactersWithinCapacity`：**新行**超容量拒入，**老行**（改档）照写；
+   *   - 坏形状 / 超容量**拒入且不抛**（照本文件既有守卫用例口径：拒绝 = 不写 + 记一行警告）；
+   *   - 失败只警告 —— 业务回路（命令返回）不因落库失败而中断。
+   *
+   * why 是**可选**方法：Electron 拓扑 / 老存储件没接这个能力时，角色只动内存态（缺省即缺省范式）。
+   *
+   * @returns 实际写入（含更新）的条数；全被拒 / 失败返回 0。
+   */
+  readonly upsertCharacters?: (records: readonly PersistedCharacterRecord[]) => number;
 }
 
 /** 存储件的创建参数。 */
@@ -211,6 +270,12 @@ export interface ServiceStorageOptions {
    * 缺省 = 不归档（缺省即缺省范式：单测与嵌入式用法不写文件）。
    */
   readonly sessionEventGuard?: SessionEventCapacityGuard;
+  /**
+   * 任务账本投影（SAC 域一 L1）：任务落库成功后 best-effort 重渲染 `<dataDir>/ledger/tasks/<id>.md`。
+   * 缺省 = dataDir 给了就起（`<dataDir>/ledger`，owner 已定 dataDir 不进 git）；`false` = 显式关
+   * （单测 / 不想要投影的嵌入式用法）；显式注入（测试打桩）优先于缺省构造。
+   */
+  readonly ledger?: LedgerProjectionService | false;
 }
 
 // ============================================================================
@@ -302,6 +367,18 @@ export function guardTaskRecord(record: PersistedTaskRecord): GuardResult {
       return 'bad instanceId';
     }
   }
+  if (record.idempotencyKey != null
+    && (typeof record.idempotencyKey !== 'string'
+      || record.idempotencyKey.length === 0
+      || record.idempotencyKey.length > 200)) {
+    return 'bad idempotencyKey';
+  }
+  if (record.driver != null
+    && (typeof record.driver !== 'string'
+      || record.driver.length === 0
+      || record.driver.length > 100)) {
+    return 'bad driver';
+  }
   return null;
 }
 
@@ -325,6 +402,53 @@ export function guardChatMessage(message: ChatPersistInput): GuardResult {
     (typeof message.sessionRef !== 'string' || message.sessionRef.length > MAX_EXTERNAL_SESSION_ID_LEN)
   ) {
     return 'bad sessionRef';
+  }
+  return null;
+}
+
+/**
+ * 角色档案守卫（@since mission_228 S1）：坏形状一律拒（不写库 + 记一行警告）。
+ *
+ * why 只判**形状**不判业务：名字长度 / 等级曲线 / 建档合法性那些真相在 core
+ *   （profile.ts），存储件不该重判一遍（否则两处口径必然漂移 —— 见本文件禁止事项第 1 条）。
+ *   这里只挡「会让 CHECK 约束炸库 / 会让读侧解不出视图」的脏行：
+ *   - id / name 为空 ⇒ 读侧 `recordToCharacterView` 判脏数据返回 null（写了也读不回来）；
+ *   - level / exp / createdAt 非有限数 ⇒ 落库后是脏数值；
+ *   - instanceId 空串 ⇒ 读口 `COALESCE(instance_id, 'wsp_sandbox')` 只替 NULL 不替 ''，
+ *     那行对**任何**副本都不可见（比 NULL 更糟），与任务行的 `bad instanceId` 同一口径。
+ */
+export function guardCharacterRecord(record: PersistedCharacterRecord): GuardResult {
+  const characterId = guardCharacterId(record?.id);
+  if (characterId) return characterId;
+  if (typeof record.name !== 'string' || record.name.length === 0) return 'bad name';
+  if (typeof record.persona !== 'string' || record.persona.length > MAX_CONTENT_LEN) {
+    return 'bad persona';
+  }
+  if (typeof record.level !== 'number' || !Number.isFinite(record.level)) return 'bad level';
+  if (typeof record.exp !== 'number' || !Number.isFinite(record.exp)) return 'bad exp';
+  if (typeof record.contextEnabled !== 'boolean') return 'bad contextEnabled';
+  const createdAt = guardTimestamp(record.createdAt);
+  if (createdAt) return createdAt;
+  if (
+    record.appearanceJson != null &&
+    (typeof record.appearanceJson !== 'string' || record.appearanceJson.length > MAX_ARTIFACTS_LEN)
+  ) {
+    return 'bad appearanceJson';
+  }
+  if (record.agentKind != null && typeof record.agentKind !== 'string') return 'bad agentKind';
+  if (record.bodyType != null && typeof record.bodyType !== 'string') return 'bad bodyType';
+  if (record.skinId != null && typeof record.skinId !== 'string') return 'bad skinId';
+  if (record.externalSessionId != null && typeof record.externalSessionId !== 'string') {
+    return 'bad externalSessionId';
+  }
+  if (record.instanceId != null) {
+    if (
+      typeof record.instanceId !== 'string' ||
+      record.instanceId.length === 0 ||
+      record.instanceId.length > MAX_INSTANCE_ID_LEN
+    ) {
+      return 'bad instanceId';
+    }
   }
   return null;
 }
@@ -398,6 +522,34 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   ensureSessionsTable(db);
   ensureSessionEventsTable(db);
 
+  // ===== 任务账本投影（SAC 域一 L1）=====
+  // 显式注入优先（测试打桩）；缺省 dataDir 给了就起（<dataDir>/ledger）；false = 显式关。
+  // why 挂在这里：本模块是 SQLite 的唯一 owner，任务快照的全部写路径（相位快照 / 认领 strict 口 /
+  //   门禁管线回写）都从下面两个口过 —— 接线点选已有写路径，不造重复事件。
+  const ledger: LedgerProjectionService | null =
+    options.ledger === false
+      ? null
+      : (options.ledger ??
+        (options.dataDir
+          ? createLedgerProjectionService({
+              ledgerDir: path.join(options.dataDir, 'ledger'),
+              db,
+              logger,
+            })
+          : null));
+
+  /** 投影同步 best-effort 口：syncTask 契约 no-throw，这里仍兜一层（异形态与落库失败分开记）。 */
+  const syncLedgerProjection = (record: PersistedTaskRecord): void => {
+    if (!ledger) return;
+    try {
+      ledger.syncTask(ledgerTaskRowFromRecord(record));
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 账本投影同步失败（${record.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+
   const persistTask = (record: PersistedTaskRecord): void => {
     try {
       const problem = guardTaskRecord(record);
@@ -406,11 +558,27 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
         return;
       }
       upsertTask(db, record);
+      // 账本投影（SAC 域一 L1）：**落库成功之后** best-effort 同步 —— fire-and-forget，
+      //   投影失败只警告，绝不影响主事务（稳定性红线；syncTask 内部 no-throw，见其文件头）。
+      syncLedgerProjection(record);
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 任务落库失败（${record?.id ?? 'unknown'}）：${error instanceof Error ? error.message : String(error)}`
       );
     }
+  };
+
+  // 严格口（@since SAC A1）：认领的读-判-写在提交前调它 —— 抛错 = 没落上，认领作废。
+  //   先写行，再把整库**原子**落盘（export → 临时文件 → rename；崩溃也不留半截文件），不等防抖保存。
+  //   落盘能力按可选处理（与迁移脚本同一口径：原子优先；驱动没有这项能力 = 只写进了内存库）。
+  const persistTaskStrict = (record: PersistedTaskRecord): void => {
+    const problem = guardTaskRecord(record);
+    if (problem) throw new Error(`任务落库被拒：${problem}`);
+    upsertTask(db, record);
+    (db as { saveAtomically?: () => void }).saveAtomically?.();
+    // 投影同步在落盘之后（同一 fire-and-forget 口径）：认领路径抛出的异常是「没落上」的
+    //   裁决信号，投影失败绝不能混进那个语义（syncLedgerProjection 内部自吞）。
+    syncLedgerProjection(record);
   };
 
   const persistChatMessage = (message: ChatPersistInput): void => {
@@ -494,9 +662,13 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   //   「读口炸了」与「库里没有」必须分得开 —— 前者回 500（铁律 4：不假装成功），
   //   后者才是空列表。上面几条之所以吞掉，是因为它们的消费方（MCP 上下文 / 会话面板）
   //   要的是「不打断调用方」的降级口径，不是本条读 API 的契约。
-  const readTasks = (characterId: string, limit?: number): PersistedTaskRecord[] => {
+  const readTasks = (
+    characterId: string,
+    limit?: number,
+    options: InstanceReadOptions = {}
+  ): PersistedTaskRecord[] => {
     try {
-      return loadRecentTasks(db, characterId, limit);
+      return loadRecentTasks(db, characterId, limit, options);
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 任务列表读取失败（${characterId}）：${error instanceof Error ? error.message : String(error)}`
@@ -646,8 +818,50 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     }
   };
 
+  // 角色档案写穿口（@since mission_228 S1）：坏形状 / 超容量拒入且不抛。
+  //   why 在存储件里做守门而不是让调用方自己判：调用方（组合根写穿包装）只管「把裁决好的
+  //   视图交给存储」，坏形状与容量是**存储语义**，与本文件其余写口同一口径。
+  const upsertCharacters = (records: readonly PersistedCharacterRecord[]): number => {
+    if (records.length === 0) return 0;
+    try {
+      // 建表兜底（幂等）：老库缺表 / 缺列也能写 —— 与启动回写同一口径。
+      ensureGameSaveTables(db);
+      // 坏形状先筛（不写库 + 逐条记一行警告）；形状没问题的才进容量守门。
+      const wellFormed: PersistedCharacterRecord[] = [];
+      for (const record of records) {
+        const problem = guardCharacterRecord(record);
+        if (problem) {
+          logger(`[ServiceStorage] 角色落库被拒（${record?.id ?? 'unknown'}）：${problem}`);
+          continue;
+        }
+        wellFormed.push(record);
+      }
+      if (wellFormed.length === 0) return 0;
+
+      const { accepted, rejected } = filterCharactersWithinCapacity(db, wellFormed);
+      if (rejected.length > 0) {
+        logger(
+          `[ServiceStorage] 角色落库被拒（超容量上限，新行不入库）：${rejected.join(', ')}`
+        );
+      }
+      if (accepted.length === 0) return 0;
+      upsertCharacterRecords(db, accepted);
+      return accepted.length;
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 角色落库失败（不影响业务回路）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return 0;
+    }
+  };
+
   return {
     persistTask,
+    persistTaskStrict,
+    // 旁路写点的投影补口（SAC FIX6 · L1-M1）：闭包内部在未起投影时空转，恒可给。
+    syncTaskProjection: syncLedgerProjection,
     persistChatMessage,
     persistExpEvent,
     readTaskOutput,
@@ -663,5 +877,6 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     persistSession,
     persistSessionEvent,
     deleteCharacter,
+    upsertCharacters,
   };
 }

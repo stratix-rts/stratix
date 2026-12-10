@@ -16,6 +16,9 @@
  *     ⇒ ② 小地图：位置累积表更新（main-entry.ts:1365 那一路）
  *     ⇒ ③ 落库：unit.position 订阅者把站位写进 unit_positions（game-save-coordinator.ts:214 那一路）
  *   ＋ 防回环：下行推来的 unit.position 不会又上行回 service（否则 service→client→service 绕圈）。
+ *   ＋ @since task_1796739545866_18 / mission_34 S3（Agent 面板 ④ 聚焦）：同一回程通道补齐 core 转发的
+ *     四条视图指令（unit.focus / focus.unit / camera.center / camera.shake）—— 客户端发
+ *     command.forward ⇒ 真实 runtime 转发 ⇒ 下行 event.push ⇒ 客户端本地总线 + world 桥接层收到 ⇒ 场景端口被调。
  *
  * ★ 为什么要「两条总线」：生产里 service 与客户端是**两个进程、两条独立总线**。
  *   单进程里若共用一条总线，客户端喂回本地的 unit.position 会被 service 端点的下行订阅
@@ -39,6 +42,7 @@ import { emitState, onWorldEvent } from '@/core/bus';
 import { createStore, type CoreStore } from '@/core/store';
 import type { CharacterView, UnitView, WorldEvent } from '@/core/types';
 import { createWorldBridge, type WorldScenePort } from '@/world/bridge/bus-adapter';
+import type { CommandAckMessage, EventPushMessage } from '../protocol';
 
 import { createDuplexPair, type MemorySocket } from './helpers/memory-socket';
 
@@ -242,6 +246,103 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     coordinator.stop();
     offForward();
     offMinimap();
+    offState();
+    remote.dispose();
+    service.endpoint.close();
+    service.stop();
+  });
+
+  it('@since task_1796739545866_18 / mission_34 S3：Agent 面板「聚焦」→ command.forward(unit.focus) → 真实 runtime 转发 → 下行 event.push → 客户端本地总线与 world 桥接层收到', async () => {
+    const service = startServiceSide();
+    const pair = createDuplexPair();
+    service.endpoint.accept(pair.server);
+
+    // ===== 客户端侧（= 本地 core 总线那一侧）=====
+    const clientStore = makeClientStore();
+    const remote = createRemoteStore('ws://127.0.0.1:0/ws/world-sync', {
+      clientId: 'electron-e2e-focus',
+      createSocket: () => new BridgedRemoteSocket(pair.client),
+      reconnectDelayMs: 10_000,
+      logger: () => {},
+    });
+    const offState = remote.subscribe((state) => {
+      clientStore.setState(() => state);
+      emitState(state);
+    });
+    // 上行转发器（组合根那一路）：本地总线事件 → event.forward → service（防回环要在这里被挡）。
+    const offForward = onWorldEvent((event) => {
+      remote.emitWorldEvent(event);
+    });
+    // 客户端本地总线的观察者（要在触发前挂上）。
+    const localEvents: WorldEvent[] = [];
+    const offLocal = onWorldEvent((event) => localEvents.push(event));
+
+    // world 桥接层（真实现）：下行事件进本地总线后，由它转给场景端口。
+    const sceneCalls: string[] = [];
+    const port: WorldScenePort = {
+      syncUnits: () => {},
+      syncSelection: () => {},
+      syncUnitPosition: () => {},
+      syncUnitFocus: (unitId) => sceneCalls.push(`syncUnitFocus:${unitId}`),
+      syncFocusUnit: (unitId) => sceneCalls.push(`syncFocusUnit:${unitId}`),
+      syncCameraCenter: (x, y) => sceneCalls.push(`syncCameraCenter:${x},${y}`),
+      syncCameraShake: (durationMs, intensity) =>
+        sceneCalls.push(`syncCameraShake:${durationMs},${intensity}`),
+    };
+    const bridge = createWorldBridge(port);
+
+    await waitFor(() => remote.isConnected() && remote.getSeq() !== null);
+
+    // ===== 触发：HUD adapter.dispatch({ type: 'unit.focus', unitId }) → 远程模式 emitCommand =====
+    const focusCommandId = remote.emitCommand({ type: 'unit.focus', unitId: 'unit_c1' });
+    // 其余三条同一链路各发一次（camera.center / camera.shake 会被真实 runtime 钳制后转发）。
+    remote.emitCommand({ type: 'focus.unit', unitId: 'unit_c1' });
+    remote.emitCommand({ type: 'camera.center', x: 300, y: 400 });
+    remote.emitCommand({ type: 'camera.shake', durationMs: 120, intensity: 0.004 });
+    await new Promise<void>((resolve) => setTimeout(resolve, 120));
+
+    // ===== 断言 ①：回执现状（钉住已知边界，不是本单要的东西）=====
+    //   端点以「WorldState 顶层字段引用变了」为落点（endpoint.ts 的 LandingProbe）；纯视图命令
+    //   不改 store ⇒ 等到 ackTimeoutMs 回 internal_error「无落点」—— 与 unit.move / camera.center
+    //   同一条**既有**已知边界（endpoint.ts 文件头「已知边界 ①」，不在本单写范围）。
+    //   端点哪天能认出「视图命令已转发」时这里会红 ⇒ 届时改断言。
+    const focusAck = pair.client
+      .messagesOfType<CommandAckMessage>('command.ack')
+      .find((ack) => ack.commandId === focusCommandId);
+    expect(focusAck?.ok).toBe(false);
+    expect(focusAck?.error?.code).toBe('internal_error');
+    // 镜头动不动看的是下行事件（下面的 ②–④），不是这张回执。
+
+    // ===== 断言 ②：端点下行四条 event.push，载荷原样 =====
+    const pushes = pair.client.messagesOfType<EventPushMessage>('event.push');
+    expect(pushes.map((push) => push.event)).toEqual([
+      { type: 'unit.focus', unitId: 'unit_c1' },
+      { type: 'focus.unit', unitId: 'unit_c1' },
+      { type: 'camera.center', x: 300, y: 400 },
+      { type: 'camera.shake', durationMs: 120, intensity: 0.004 },
+    ]);
+
+    // ===== 断言 ③：客户端本地总线收到同名事件 =====
+    expect(localEvents).toEqual(pushes.map((push) => push.event));
+
+    // ===== 断言 ④：world 桥接层把四条都转给了场景端口（远程模式下场景终于收到「镜头对到该单位」）=====
+    expect(sceneCalls).toEqual([
+      'syncUnitFocus:unit_c1',
+      'syncFocusUnit:unit_c1',
+      'syncCameraCenter:300,400',
+      'syncCameraShake:120,0.004',
+    ]);
+
+    // ===== 断言 ⑤：★ 防回环 —— 四条都没有又上行回 service =====
+    const forwarded = pair.client.sent
+      .map((raw) => JSON.parse(raw) as { type?: string; event?: { type?: string } })
+      .filter((message) => message.type === 'event.forward');
+    expect(forwarded).toEqual([]);
+
+    // ===== 收尾 =====
+    bridge.destroy();
+    offLocal();
+    offForward();
     offState();
     remote.dispose();
     service.endpoint.close();

@@ -1,0 +1,306 @@
+{
+ "viewport": [
+  640,
+  1200
+ ],
+ "roles": {
+  "@header": [
+   {
+    "tag": "header",
+    "box": [
+     0,
+     0,
+     640,
+     117.1
+    ]
+   }
+  ],
+  "@div": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     1042,
+     640,
+     141.4
+    ]
+   }
+  ],
+  "agent-panel": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     117.1,
+     640,
+     149.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "mission-confirm": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     266.5,
+     640,
+     360.8
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "session-panel": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     666,
+     640,
+     312
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "log-drawer": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     990,
+     640,
+     52
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "replay": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1055,
+     614,
+     28
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "command-panel": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1083,
+     614,
+     87.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-recipient": [
+   {
+    "tag": "span",
+    "box": [
+     22,
+     1089,
+     40,
+     20
+    ],
+    "hidden": false,
+    "text": "外部",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-send": [
+   {
+    "tag": "button",
+    "box": [
+     66,
+     1088,
+     48,
+     22
+    ],
+    "hidden": false,
+    "text": "发送",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "task-bar": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "在办任务 派单前验收命令基线预检：verificationCommands 在基线上必红的合同不许派出（防合同自相矛盾） 待确认",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-status": [
+   {
+    "tag": "div",
+    "box": [
+     13,
+     1119,
+     614,
+     25.4
+    ],
+    "hidden": false,
+    "text": "外部驱动 · xunji 在办任务 · 派单前验收命令基线预检：verificationCommands 在基线上必红的合同不许派出（防合同自相矛盾） · 待确认 收回",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "driver-badge": [
+   {
+    "tag": "span",
+    "box": [
+     22,
+     1120.7,
+     104.4,
+     22
+    ],
+    "hidden": false,
+    "text": "外部驱动 · xunji",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-summary": [
+   {
+    "tag": "span",
+    "box": [
+     174.4,
+     1120.7,
+     443.6,
+     22
+    ],
+    "hidden": false,
+    "text": "在办任务 · 派单前验收命令基线预检：verificationCommands 在基线上必红的合同不许派出（防合同自相矛盾） · 待确认",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-action": [
+   {
+    "tag": "button",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "待确认 0",
+    "kind": null,
+    "disabled": false
+   },
+   {
+    "tag": "button",
+    "box": [
+     130.4,
+     1120.7,
+     40,
+     22
+    ],
+    "hidden": false,
+    "text": "收回",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "@strat-minimap": [
+   {
+    "tag": "strat-minimap",
+    "box": [
+     422,
+     1042,
+     202,
+     142
+    ]
+   }
+  ]
+ },
+ "command": {
+  "tag": "strat-command-panel",
+  "box": [
+   13,
+   1083,
+   614,
+   87.4
+  ]
+ },
+ "counts": {
+  "inputs": 4,
+  "inputsInViewport": 2,
+  "lastPlaceholder": "输入命令…（↑↓ 选择 · Enter 执行 · Esc 关闭）",
+  "lastInputDisabled": false,
+  "lastInputReadOnly": false
+ },
+ "commandButtons": [
+  {
+   "label": "先在下方写一句任务指令",
+   "box": [
+    13,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开聊天抽屉",
+   "box": [
+    79,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开角色档案",
+   "box": [
+    145,
+    1148.4,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开设置",
+   "box": [
+    211,
+    1148.4,
+    62,
+    22
+   ]
+  }
+ ],
+ "commandText": "/* —— 动效关键帧（名字来自 core/theme/motion-spec.ts 的 MOTION_KEYFRAMES）—— */ @keyframes srf-motion-enter-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } } @keyframes srf-motion-confirm-pop { 0% { transform: scale(1); filter: brightness(1); } 35% { transform: scale(1.08); filter: brightness(1.45); } 70% { transform: scale(0.985); filter: brightness(1.12); ",
+ "docScrollWidth": 640,
+ "pageErrors": []
+}

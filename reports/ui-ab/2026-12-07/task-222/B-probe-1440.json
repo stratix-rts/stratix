@@ -1,0 +1,306 @@
+{
+ "viewport": [
+  1440,
+  900
+ ],
+ "roles": {
+  "@header": [
+   {
+    "tag": "header",
+    "box": [
+     0,
+     0,
+     1440,
+     40
+    ]
+   }
+  ],
+  "@div": [
+   {
+    "tag": "div",
+    "box": [
+     316.8,
+     800,
+     806.4,
+     100
+    ]
+   }
+  ],
+  "agent-panel": [
+   {
+    "tag": "div",
+    "box": [
+     12,
+     52,
+     320,
+     149.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "mission-confirm": [
+   {
+    "tag": "div",
+    "box": [
+     12,
+     201.4,
+     320,
+     507.6
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "session-panel": [
+   {
+    "tag": "div",
+    "box": [
+     1068,
+     90.8,
+     360,
+     305.1
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "log-drawer": [
+   {
+    "tag": "div",
+    "box": [
+     1068,
+     407.9,
+     360,
+     52
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "replay": [
+   {
+    "tag": "div",
+    "box": [
+     323.8,
+     777.6,
+     792.4,
+     28
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "command-panel": [
+   {
+    "tag": "div",
+    "box": [
+     323.8,
+     808.6,
+     792.4,
+     86.4
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-recipient": [
+   {
+    "tag": "span",
+    "box": [
+     332.8,
+     814.1,
+     40,
+     20
+    ],
+    "hidden": false,
+    "text": "外部",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-send": [
+   {
+    "tag": "button",
+    "box": [
+     1059.2,
+     808.6,
+     56,
+     31
+    ],
+    "hidden": false,
+    "text": "发送",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "task-bar": [
+   {
+    "tag": "div",
+    "box": [
+     323.8,
+     843.6,
+     792.4,
+     25.4
+    ],
+    "hidden": false,
+    "text": "在办任务 限流分类两处缺口：dsh 的上游 429 记成 cli_error 不进熔断；CC 通道的 Token Plan 用量上限记成 transient（60 秒后又撞） 进行中",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-status": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "外部驱动 · xunji 待确认 0 收回",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "driver-badge": [
+   {
+    "tag": "span",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": false,
+    "text": "外部驱动 · xunji",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-summary": [
+   {
+    "tag": "span",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": false,
+    "text": "",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "copilot-action": [
+   {
+    "tag": "button",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "待确认 0",
+    "kind": null,
+    "disabled": false
+   },
+   {
+    "tag": "button",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": false,
+    "text": "收回",
+    "kind": null,
+    "disabled": false
+   }
+  ],
+  "@strat-minimap": [
+   {
+    "tag": "strat-minimap",
+    "box": [
+     1222,
+     742,
+     202,
+     142
+    ]
+   }
+  ]
+ },
+ "command": {
+  "tag": "strat-command-panel",
+  "box": [
+   323.8,
+   808.6,
+   792.4,
+   86.4
+  ]
+ },
+ "counts": {
+  "inputs": 4,
+  "inputsInViewport": 2,
+  "lastPlaceholder": "输入命令…（↑↓ 选择 · Enter 执行 · Esc 关闭）",
+  "lastInputDisabled": false,
+  "lastInputReadOnly": false
+ },
+ "commandButtons": [
+  {
+   "label": "先在下方写一句任务指令",
+   "box": [
+    323.8,
+    873,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开聊天抽屉",
+   "box": [
+    389.8,
+    873,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开角色档案",
+   "box": [
+    455.8,
+    873,
+    62,
+    22
+   ]
+  },
+  {
+   "label": "打开设置",
+   "box": [
+    521.8,
+    873,
+    62,
+    22
+   ]
+  }
+ ],
+ "commandText": "/* —— 动效关键帧（名字来自 core/theme/motion-spec.ts 的 MOTION_KEYFRAMES）—— */ @keyframes srf-motion-enter-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } } @keyframes srf-motion-confirm-pop { 0% { transform: scale(1); filter: brightness(1); } 35% { transform: scale(1.08); filter: brightness(1.45); } 70% { transform: scale(0.985); filter: brightness(1.12); ",
+ "docScrollWidth": 1440,
+ "pageErrors": []
+}

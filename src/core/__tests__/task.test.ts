@@ -181,6 +181,47 @@ describe('旁路：fail 从 queued / running 都可直达终态', () => {
   });
 });
 
+describe('受控停止的相位边界：仍是既有六态，不新增第七态（@since task_252）', () => {
+  test('running 受控停止的落点仍是 failed（既有 fail 旁路，不造 stopped 相位）', () => {
+    const step = apply(taskAt('running', { startedAt: 1000 }), {
+      type: 'fail',
+      at: 1200,
+      reason: '已中断：任务已被受控停止',
+    });
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('failed');
+    expect(step.next.output).toBe('已中断：任务已被受控停止');
+    expect(isTerminalTaskStatus(step.next.status)).toBe(true);
+  });
+
+  test('awaiting_approval 受控停止同样落在 failed（既有 fail 旁路）', () => {
+    const step = apply(taskAt('awaiting_approval', { startedAt: 1000 }), {
+      type: 'fail',
+      at: 1200,
+      reason: '已中断：任务已被受控停止',
+    });
+    expect(step.changed).toBe(true);
+    expect(step.next.status).toBe('failed');
+  });
+
+  test('相位全集仍是六态（没有第七态）', () => {
+    const statuses: readonly TaskStatus[] = [
+      'queued',
+      'running',
+      'awaiting_approval',
+      'completed',
+      'failed',
+      'cancelled',
+    ];
+    expect(statuses).toHaveLength(6);
+    for (const status of statuses) {
+      expect(isTerminalTaskStatus(status)).toBe(
+        status === 'completed' || status === 'failed' || status === 'cancelled',
+      );
+    }
+  });
+});
+
 describe('非法迁移：原样返回 + error', () => {
   test('终态不可再动（completed/failed 对任何动作都拒）', () => {
     for (const status of ['completed', 'failed'] as const) {
@@ -311,6 +352,42 @@ describe('assignTask：守门 + 投影 + 事件', () => {
     expect(manager.assignTask({ characterId: 'ch-1', prompt: '   ' })).toBeNull();
     expect(manager.assignTask({ characterId: 'ch-1', prompt: 'a'.repeat(MAX_TASK_PROMPT_LEN + 1) })).toBeNull();
     expect(store.getState().tasks ?? []).toHaveLength(0);
+  });
+
+  // ── task_272：prompt 长度上限按**码点**判（与 MCP 工具、schema maxLength 同一把尺子）──
+  // why 这组用例：星平面字符（emoji 等）一个占 2 个 UTF-16 单元 ——
+  //   按单元判时「19999 个 emoji」在工具侧（按码点）放行、在 core（按单元）拒收，
+  //   同一批输入两侧结论相反，工具随后把 core 的拒收误报成「运行时没接管命令」。
+  test('上限按码点判：19999 个星平面字符放行并建单（UTF-16 单元已是 39998）', () => {
+    resetBus();
+    const { manager, store } = makeManager();
+
+    const task = manager.assignTask({ characterId: 'ch-1', prompt: '😀'.repeat(19999) });
+
+    expect(task?.status).toBe('queued');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+    // 放行的单不因长度发 warn Notice（只发 info 的派发回执）
+    expect(store.getState().notices.some((n) => n.level === 'warn' && n.text.includes('任务指令过长'))).toBe(false);
+  });
+
+  test('上限按码点判：20001 个星平面字符拒发，状态不变 + warn Notice', () => {
+    resetBus();
+    const { manager, store } = makeManager();
+
+    expect(manager.assignTask({ characterId: 'ch-1', prompt: '😀'.repeat(20001) })).toBeNull();
+    expect(store.getState().tasks ?? []).toHaveLength(0);
+    expect(store.getState().notices[0]).toMatchObject({ level: 'warn', source: 'core/task' });
+    expect(store.getState().notices[0].text).toContain('任务指令过长');
+  });
+
+  test('BMP 边界不变：20000 个 ASCII 放行、20001 个 ASCII 拒发', () => {
+    resetBus();
+    const { manager, store } = makeManager();
+
+    expect(manager.assignTask({ characterId: 'ch-1', prompt: 'a'.repeat(MAX_TASK_PROMPT_LEN) })).not.toBeNull();
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+    expect(manager.assignTask({ characterId: 'ch-1', prompt: 'a'.repeat(MAX_TASK_PROMPT_LEN + 1) })).toBeNull();
+    expect(store.getState().tasks ?? []).toHaveLength(1); // 拒发不建单
   });
 
   test('上限纪律：满了先丢终态历史；全在办 → 拒绝新派（任务数不破上限）', () => {

@@ -219,13 +219,13 @@ describe('HUD → core → world：Phase 1 选定的闭环链路', () => {
     expect(app.panel.lastSelection).toEqual(['u-trinity']);
   });
 
-  test('HUD 侧 main-screen 的单元计数来自真实广播', () => {
+  test('HUD 侧 main-screen 的顶栏不再显示单位 / 任务计数（task_223 S8a）', () => {
     const app = bootApp();
     apps.push(app);
 
-    expect(app.screenHost.querySelector('[data-role="unit-count"]')?.textContent).toBe('0');
+    expect(app.screenHost.querySelector('[data-role="unit-count"]')).toBeNull();
     app.store.patch({ units: UNITS });
-    expect(app.screenHost.querySelector('[data-role="unit-count"]')?.textContent).toBe('3');
+    expect(app.screenHost.querySelector('[data-role="mission-count"]')).toBeNull();
     expect(app.screenHost.querySelector(MAIN_SCREEN_TAG.toLowerCase())).toBeNull(); // main-screen 是壳，不占自定义标签位
   });
 });

@@ -6,7 +6,8 @@
  *     ① 四个写入面（character / mission / task / session manager）—— 同一份 store；
  *     ② core runtime —— 命令分发的唯一裁决点（runtime 后起）；
  *     ③ 养成回路（progression-service）—— exp.gained → 角色成长 + 升级广播；
- *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报。
+ *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报；
+ *     ⑤ 调度泵（SAC B05，可选接入）—— 定时一拍：匹配排队中的拉取式任务 → 签唤醒票 → 叫 worker。
  * 输入：可选注入端口（store / pipeline / persistExpEvent / persistSession / taskExecution /
  *   onUnhandled / logger）—— 缺省即缺省范式。
  * 输出：一个可独立 boot 的 StratixService：
@@ -73,24 +74,40 @@
  *
  * @since v3.40（task_077 / service-split A1）；v3.41（task_078 / service-split A2）追加执行环接线；
  *        v3.42（task_079 / service-split A3）追加存储端口接线；
- *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线。
+ *        v3.43（task_093 / v3.2a S3）追加会话域写入面 + 持久化口接线；
+ *        mission_1796617749310_16 R2 追加需求门接线（任务收尾解析裁定 + 关单守门端口）；
+ *        mission_1796737326195_6 S2 追加改绑 / 解绑（updateModel）写穿（角色级模型绑定改完即落库）。
  */
 
+import {
+  createDispatchPumpService,
+  type DispatchPumpService,
+  type DispatchPumpSettings,
+} from '../../app/services/dispatch-pump-service';
+import { characterViewToRecord } from '../../app/services/persistence/character-record';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
 import { toSessionEventView } from '../../app/services/persistence/session-reader';
 import { createProgressionService } from '../../app/services/progression-service';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
+import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
 import type { TaskService, TaskTransportFactory } from '../../app/services/task-service';
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
-import { createMissionManager, type MissionManager } from '../../core/mission';
+import type { CommandRejectionPort } from '../../core/command-rejection';
+import {
+  createMissionManager,
+  type MissionCompletionGuard,
+  type MissionManager,
+} from '../../core/mission';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
 import { worldStore, type CoreStore } from '../../core/store';
 import { createTaskManager, type PipelineRunnerPort, type TaskManager } from '../../core/task';
 import type {
+  CharacterView,
   HudCommand,
   InstanceLoaderPort,
   ProjectArchivePort,
@@ -136,6 +153,8 @@ export type StratixTaskExecutionOptions = ServiceTaskExecutionPorts & {
    * 单测注入 fake adapter（echo 型测试替身）。
    */
   readonly createTransport?: TaskTransportFactory;
+  /** 失败现场的数据目录；gateway 启动时传与 SQLite 相同的 dataDir。 */
+  readonly dataDir?: string;
 };
 
 /** 组合根的可选注入端口（全部可缺席，缺席即降级，不报错）。 */
@@ -163,6 +182,8 @@ export interface StratixServiceOptions {
    *   单测与缺省场景不想落库时，端口缺席即不落（养成照常，只少一条审计流）。
    */
   readonly storage?: ServiceStorage;
+  /** 项目级单活跃驱动者；缺省不守门，供独立 core 测试与旧嵌入式装配使用。 */
+  readonly drivers?: TaskDriverService;
   /**
    * 对话消息落库口（可选，@since task_158 / service-split A4 收尾）——
    *   形状 = ChatPersistInput（见 StratixPersistChatMessagePort）。
@@ -179,9 +200,39 @@ export interface StratixServiceOptions {
    */
   readonly taskExecution?: StratixTaskExecutionOptions;
   /**
+   * 调度泵接线（SAC B05；SAC FIX2 · F-06 起**缺省开**）—— 在**本进程**跑调度泵：定时一拍（缺省 10 秒）读队列与
+   * 在办 → 匹配 → 签唤醒票 → 经 `wake` 端口叫 worker。
+   *   - 省略：接了 `taskExecution` 且有数据目录（`taskExecution.dataDir`）⇒ 起泵（缺省节拍与 tuning）；
+   *   - `false`：显式关 —— 不起、不告警；
+   *   - 对象：显式设置（`intervalMs` / `wake` / `tuning` …），在此基础上起。
+   * 环境变量开关 `STRATIX_DISPATCH_PUMP`（`0` / `false` / `off` / `no` 关；见 `dispatchPumpSwitchEnabled`）是运行方的
+   * 总闸，压过以上三种。只有接了 `taskExecution` 才起（泵签的票要在执行环的同一个票台里才认）。
+   * `dataDir`：leader 租约文件落在哪里（缺省用 `taskExecution.dataDir` —— gateway 启动时它与策略、
+   * 能力登记表是同一个数据目录）；显式接了泵而两处都没给就不起泵（如实告警，不假装）。
+   */
+  readonly dispatchPump?: (DispatchPumpSettings & { readonly dataDir?: string }) | false;
+  /** Atlas 全局副驾使用的名册只读口；core 与执行环共用同一解析结果。 */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /**
    * 未落地的命令 / 事件出口（可选）。缺省 = 记一行警告（不打断服务）。
    */
   readonly onUnhandled?: (channel: UnhandledChannel, payload: HudCommand | WorldEvent) => void;
+  /**
+   * 界面命令被 core 拒绝时的上报口（mission_1796653799589_22 K3）—— 注进 mission / task 两个管理器。
+   * 缺省 = 不上报。
+   */
+  readonly onCommandRejected?: CommandRejectionPort;
+  /**
+   * 需求门账本（可选，mission_1796617749310_16 R2）—— 任务收尾时解析需求守门角色裁定的记账口。
+   * 缺省 = 不接：任务 completed 照旧直接关单（与此前完全一致）。
+   */
+  readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 关单守门端口（可选，mission_1796617749310_16 R2）—— 注进 mission 管理器
+   * （`completeMission` 在相位守门之前先问它，生产实现查需求门账本）。
+   * 缺省 = 不设守门，关单行为与此前完全一致。
+   */
+  readonly missionCompletionGuard?: MissionCompletionGuard;
   /**
    * 会话持久化口（可选，@since v3.43，task_093 / v3.2a S3）—— 形状 = core/session 的
    * SessionPersistPort（app 层 session-persister 的 SessionPersister 与之**结构同形**，
@@ -193,8 +244,11 @@ export interface StratixServiceOptions {
    */
   readonly persistSession?: SessionPersistPort;
   /**
-   * 日志口（可选）。缺省 = console.warn —— 只用于「未接任务执行环」那条提示
-   * （其余端口缺席即静默，与 app 层各服务的缺省口径一致）。
+   * 日志口（可选）。缺省 = console.warn —— 用于「未接任务执行环」那条提示；
+   * 给了还会**透传给 task-service**（@since task_264）——
+   *   熔断的「结算 / 快速失败」观测行要走同一个口子出得来；
+   *   没给 = task-service 保持缺省静默（不往 console 乱喷）。
+   * 其余端口缺席即静默，与 app 层各服务的缺省口径一致。
    */
   readonly logger?: (line: string) => void;
   /**
@@ -214,6 +268,30 @@ export interface StratixServiceOptions {
    * 缺省 = 不接：`project.exit` 按「未落地」处理（core 的退出裁决要求两个端口都在）。
    */
   readonly projectArchive?: ProjectArchivePort;
+}
+
+/**
+ * 关单守门端口的生产实现（mission_1796617749310_16 R2）：查需求门账本 ——
+ * 没登记门、或最近一次裁定是 passed ⇒ 放行；否则连同给人看的 detail 一起拒绝（任务完成 ≠ 门通过）。
+ * why 独立成函数而不是写在组合根 index.ts 的字面量闭包里：守门的每条分支都要能脱离 gateway 启动来测
+ *   （组合根那一层只有真机才跑得到）；组合根只负责把账本拼进来。
+ */
+export function createRequirementGateCompletionGuard(
+  requirementGates: RequirementGateLedger
+): MissionCompletionGuard {
+  return (mission) => {
+    const gate = requirementGates.get(mission.id);
+    if (!gate || gate.status === 'passed') return { ok: true };
+    return {
+      ok: false,
+      code: 'requirement-gate-not-passed',
+      detail: gate.status === 'awaiting_answers'
+        ? `需求澄清还有 ${gate.questions.length} 个问题待答`
+        : gate.status === 'rejected'
+          ? `需求对照被打回：${gate.gaps[0] ?? '未写明差距'}`
+          : '需求门还没有通过的裁定',
+    };
+  };
 }
 
 /** 组合根产物：service 进程持有的 core 装配。 */
@@ -240,13 +318,35 @@ export interface StratixService {
    */
   readonly taskService: TaskService | null;
   /**
+   * 调度泵（SAC B05；没接执行环 / 没有数据目录 / `dispatchPump: false` / 开关 `STRATIX_DISPATCH_PUMP` 关时为 null）。
+   * 读口 `GET /api/dispatch/pump` 的数据面在它的 `snapshot()`（路由挂载留给集成者，见 docs/SAC-PUMP.md）。
+   */
+  readonly dispatchPump: DispatchPumpService | null;
+  /**
    * 对话消息落库口（@since task_158）—— 组合根接好的那一个
    *   （存储件在 → 就是存储件的 persistChatMessage；显式给了 → 就是显式的那个）。
    * 缺省 = null（不落库）。
    */
   readonly chatPersister: StratixPersistChatMessagePort | null;
-  /** 收干净：退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅（资源必须可清理）。幂等。 */
+  /**
+   * 收干净：停调度泵（清定时器、释放 leader 租约）→ 退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅
+   * （资源必须可清理）。幂等。
+   */
   stop(): void;
+}
+
+/** 调度泵总闸的环境变量名（SAC FIX2 · F-06）。 */
+export const DISPATCH_PUMP_SWITCH_ENV = 'STRATIX_DISPATCH_PUMP';
+
+/**
+ * 调度泵开不开（SAC FIX2 · F-06）：读环境变量 `STRATIX_DISPATCH_PUMP`，**缺省开**。
+ * 只有明确的「关」才关：`0` / `false` / `off` / `no`（大小写不敏感、首尾空白不计）；
+ * 没设、空串、别的值一律按开 —— 写歪了的开关不该让泵悄悄停摆（宁可照常跑，由日志与读口说话）。
+ * 纯函数：取值由调用方从环境里读出来交进来（缺省那一句读 `process.env`）。
+ */
+export function dispatchPumpSwitchEnabled(raw: string | undefined): boolean {
+  const value = raw?.trim().toLowerCase();
+  return value !== '0' && value !== 'false' && value !== 'off' && value !== 'no';
 }
 
 /**
@@ -276,9 +376,92 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   //   ⇒ 角色删了，成长史与站位跟着删（否则这两张表照样无界增长）。
   // why 在组合根包一层（不改 core）：core 是纯逻辑层，不该认存储；
   //   而「删成功 ⇒ 通知落库侧」是**接线**问题，正是组合根的活。
-  const character: CharacterManager = storage?.deleteCharacter
+  //
+  // ===== 角色写穿（@since mission_228 S2）=====
+  // 运行期角色写命令原先只进 store（manager 八个写方法全是 setState，无 IO）⇒ 切副本
+  //   （instance-loader 整份替换）/ 重启（快照防抖窗口）就把建档 / 改名 / 人设 / 外观 / 开关丢了。
+  // 本层给五条写命令各接一次**同步**写穿：调 base → core 裁决通过（result.ok）→ 把那**一个**
+  //   角色翻译成记录 → storage.upsertCharacters([record])。命令返回时库已落，不依赖防抖窗口。
+  // 第六条：`updateModel`（改绑 / 解绑，@since schema v18 / mission_1796737326195_6 S2）——
+  //   专用服务拓扑里 characters 表没有别的写入点，不写穿 ⇒ 改完一重启就回到旧绑定。
+  //
+  // ★ 多副本不串写的关键：**每次只 upsert 那一个角色 id**，绝不做全量回写
+  //   （别的副本的行碰不到；库侧 `instance_id` 冲突走 COALESCE 不清原值）。
+  // ★ 只有 core **裁决通过**的写入才落库 —— 被拒的写命令一行都不许落（被拒 = 状态没变；
+  //   把「没变的状态」写进库 = 假装成功）。
+  // ★ 失败只警告、不抛进 core（照 `writeBackRestoredCharacters` 的口径）：命令回路的可用性
+  //   优先于历史完整性。
+  // ★ storage 缺席（Electron 拓扑 / 老存储件）⇒ 整层退回 `characterBase`，行为与今天逐字相同。
+  /** 包装层自己的「首见时刻」（CharacterView 没有 createdAt；DAO 冲突又不改 created_at）。 */
+  const characterFirstSeenAt = new Map<string, number>();
+  const writeThroughCharacter = (
+    result: { readonly ok: boolean; readonly character?: CharacterView },
+    characterId?: string
+  ): void => {
+    if (!storage?.upsertCharacters) return;
+    // ★ 裁决通过才落库（唯一的门 —— 被拒的写命令在这里就返回）。
+    if (!result.ok) return;
+    // 结果面带档案就用它（与 store 里那一份同引用）；`updateContextEnabled` 的结果面只有
+    // `enabled` ⇒ 退到 store 按 id 取。
+    const id = result.character?.id ?? characterId;
+    const view =
+      result.character ??
+      (id ? store.getState().characters.find((character) => character.id === id) : undefined);
+    if (!view) {
+      warn(`[service] 角色写穿跳过（${id ?? 'unknown'}）：结果面与 store 里都取不到它的档案`);
+      return;
+    }
+    try {
+      const createdAt = characterFirstSeenAt.get(view.id) ?? Date.now();
+      characterFirstSeenAt.set(view.id, createdAt);
+      const written = storage.upsertCharacters([characterViewToRecord(view, createdAt)]);
+      if (written === 0) {
+        warn(`[service] 角色 ${view.id} 写穿未落库（被存储件拒入：坏形状或超容量）`);
+      }
+    } catch (error: unknown) {
+      warn(
+        `[service] 角色 ${view.id} 写穿失败（不影响命令回路）：${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  };
+  const character: CharacterManager = storage?.deleteCharacter || storage?.upsertCharacters
     ? {
         ...characterBase,
+        createCharacter: (input) => {
+          const result = characterBase.createCharacter(input);
+          writeThroughCharacter(result);
+          return result;
+        },
+        updateName: (characterId, name) => {
+          const result = characterBase.updateName(characterId, name);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updatePersona: (characterId, prompt) => {
+          const result = characterBase.updatePersona(characterId, prompt);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updateAppearance: (characterId, appearance) => {
+          const result = characterBase.updateAppearance(characterId, appearance);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        updateContextEnabled: (characterId, enabled) => {
+          const result = characterBase.updateContextEnabled(characterId, enabled);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
+        // 改绑 / 解绑（@since schema v18 / mission_1796737326195_6 S2）：与上面五条同一口径 ——
+        //   core 裁决通过（result.ok）才落库；被拒（角色不在档 / 标识形状非法）时 result.ok 为 false，
+        //   writeThroughCharacter 一行都不落。解绑：视图 model 为显式 null ⇒ 记录不带 model 键 ⇒ 行落 NULL。
+        updateModel: (characterId, model) => {
+          const result = characterBase.updateModel(characterId, model);
+          writeThroughCharacter(result, characterId);
+          return result;
+        },
         deleteCharacter: (characterId: string) => {
           const result = characterBase.deleteCharacter(characterId);
           // 只有**真删掉了**才清落库（被占用拒绝时角色还在，清了就是误伤）。
@@ -287,8 +470,19 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         },
       }
     : characterBase;
-  const mission = createMissionManager({ store });
-  const task = createTaskManager({ store });
+  const mission = createMissionManager(
+    {
+      store,
+      ...(options.onCommandRejected ? { onRejection: options.onCommandRejected } : {}),
+      ...(options.missionCompletionGuard ? { completionGuard: options.missionCompletionGuard } : {}),
+    }
+  );
+  const task = createTaskManager({
+    store,
+    ...(options.onCommandRejected ? { onRejection: options.onCommandRejected } : {}),
+    ...(options.resolveCharacter ? { resolveCharacter: options.resolveCharacter } : {}),
+    ...(options.drivers ? { authorizeDriver: options.drivers.authorize } : {}),
+  });
   // 会话域写入面（@since v3.43，task_093）：纯构造、无 IO、无订阅 —— 与前三个同口径。
   // 持久化口缺省口径（与 exp_events 同一范式）：显式给了用显式的；没给而存储件在 → 用存储件接管；
   // 两者都缺 = 不落库（会话只活在 WorldState 里，不假装落库成功）。
@@ -398,12 +592,18 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   // 不接 = 任务只落 queued，没人执行 —— 明确记一行警告（如实说清没人干活，不假装成功）。
   let taskService: TaskService | null = null;
   let stopTaskExecution: (() => void) | null = null;
+  let dispatchPump: DispatchPumpService | null = null;
+  let stopDispatchPump: (() => void) | null = null;
   if (options.taskExecution) {
     taskService = createServiceTaskExecution({
       ...options.taskExecution,
       // 任务全文的落库口（A3）：显式给了就用显式的；没给而存储件在 → 落 service 侧库
       // （铁律 6：SQLite 由 service 进程独占写）。
       persistTask: options.taskExecution.persistTask ?? options.storage?.persistTask,
+      // 严格落库口（@since SAC A1）：认领同步落盘用；与上一行同一来源（存储件有就接）。
+      ...(options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict
+        ? { persistTaskStrict: options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict }
+        : {}),
       // 编组任务收尾（task_076 语义，与渲染侧组合根 main-entry.ts 同一口径）：
       //   任务 completed → mission done；任务 failed → mission cancelled（中止语义）。
       // why 组合根兜底接线（而不是留给调用方）：service 进程持有 core runtime（真相唯一），
@@ -429,8 +629,20 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
           //   回报无处可落 —— 由 settleMissionFromTaskReport 留痕（warn 日志 + Notice），
           //   不再"静默蒸发"（评估报告 r4 P1：任务跑完了，编组那边一声不响）。
           settleMissionFromTaskReport(
-            { store, mission, logger: warn },
-            { taskId: record.id, status: record.status, missionId: record.missionId ?? null }
+            {
+              store,
+              mission,
+              logger: warn,
+              // 需求门账本（mission_1796617749310_16 R2）：没给就不带这个键（任务收尾照旧不解析裁定）。
+              ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
+            },
+            {
+              taskId: record.id,
+              status: record.status,
+              missionId: record.missionId ?? null,
+              // 输出全文：需求门裁定（围栏代码块）写在交付里，任务收尾据此解析。
+              output: record.output,
+            }
           );
         }),
       // 编组任务存在性读口（@since v3.8 / task_143）：任务收尾时给 mission_run 会话
@@ -454,12 +666,83 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         }),
       store,
       taskManager: task,
+      // 日志口（@since task_264）：把 service 的**真实** logger 交给 task-service ——
+      //   缺了这一条，task-service 的 `[task-service]` 观测行（包括熔断的
+      //   「结算」「快速失败」两行）在 service 进程里**一条都出不来**
+      //   （没人接 ⇒ 缺省静默 ⇒ 熔断现场永远看不见）。
+      // 口径：显式给了 taskExecution.logger 就用显式的；没给才用 service 自己的 logger；
+      //   两者都缺 = 不给 ⇒ task-service 保持缺省静默（不往 console 乱喷）。
+      logger: options.taskExecution.logger ?? options.logger,
+      resolveCharacter: options.taskExecution.resolveCharacter ?? options.resolveCharacter,
       // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话
       // （LITE 两事件，见 app/services/task-service.ts 文件头）。
       sessions: session,
     });
-    stopTaskExecution = taskService.start();
+    const stopExecutionLoop = taskService.start();
+    // 回调里的控制流收窄会失效（taskService 是外层可空变量）⇒ 钉一个非空别名给订阅回调用。
+    const executionLoop = taskService;
+    /**
+     * 世界态恢复之后再交还一次（@since task_1796767995938_7）。
+     *
+     * why 光有下面「开机交还」那一行不够：service 开机是**大厅态**，任务不进内存态（boot.ts 只恢复
+     *   角色 / 单位，快照也不带任务）；库里的 queued 行要到 `project.enter` 装载（整份替换 store）
+     *   才进 WorldState，而装载**不发 task.queued** ⇒ 没有执行环认领 ⇒ 永久停在 queued。
+     *   `project.changed` 是 core 在「装载完成 + 写完 activeInstanceId」之后广播的权威信号
+     *   （见 core/runtime.ts 的 project.enter 四拍）⇒ 此刻 WorldState 里的 queued 任务就是待交还的全部。
+     * why 可以反复调：`requeueOnBoot` 幂等（已在内存队列里的不重复入，非 queued 的不碰）
+     *   ⇒ 切走再切回不会重复执行；退出副本（instanceId = null）不是世界态恢复，不触发。
+     */
+    const stopRequeueOnRestore = onWorldEvent((event) => {
+      if (event.type !== 'project.changed' || event.instanceId === null) return;
+      executionLoop.requeueOnBoot();
+    });
+    stopTaskExecution = (): void => {
+      stopExecutionLoop();
+      stopRequeueOnRestore();
+    };
+    // 开机交还（@since task_1796767995938_7）：执行环已订阅总线、挂单已水合之后再交还队列。
+    taskService.requeueOnBoot();
+
+    // ⑤ 调度泵（SAC B05；SAC FIX2 · F-06 起**缺省开**）：签票与熔断器读口都走上面这同一个执行环实例。
+    //   此前要调用方显式传 `dispatchPump` 才起，而组合根（boot.ts）从没传过 ⇒ 泵在产品里一次都没起过。
+    //   现在缺省 = 起：接了执行环、有数据目录，泵就在本进程跑；`dispatchPump: false` 显式关；
+    //   环境变量 STRATIX_DISPATCH_PUMP 是运行方的总闸，压过以上两种。wake 端口仍是日志实现（B05b 接真适配器）。
+    if (options.dispatchPump !== false) {
+      if (!dispatchPumpSwitchEnabled(process.env[DISPATCH_PUMP_SWITCH_ENV])) {
+        warn('[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵');
+      } else {
+        const pumpSettings = options.dispatchPump ?? {};
+        const pumpDataDir = pumpSettings.dataDir ?? options.taskExecution.dataDir;
+        if (pumpDataDir === undefined) {
+          if (options.dispatchPump !== undefined) {
+            warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
+          }
+        } else {
+          const pump = createDispatchPumpService({
+            ...pumpSettings,
+            dataDir: pumpDataDir,
+            logger: pumpSettings.logger ?? options.logger,
+            warn: pumpSettings.warn ?? warn,
+            ports: {
+              getState: () => store.getState(),
+              issueWakeTicket: (input) => executionLoop.issueWakeTicket(input),
+              rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
+              // worker 进程退出有人管（SAC FIX4b · R3-02）：无显式结局 ⇒ failed + worker_exited_without_result。
+              endPullTaskRound: (request) => executionLoop.endPullTaskRound(request),
+              // 退出上报的票据召回（SAC FIX5 · R4-03）：泵按票 secret 召回认领 epoch，收尾必带 fencing。
+              recallConsumedWakeTicket: (secret) => executionLoop.recallConsumedWakeTicket(secret),
+            },
+          });
+          dispatchPump = pump;
+          pump.start();
+          stopDispatchPump = (): void => pump.stop();
+        }
+      }
+    }
   } else {
+    if (options.dispatchPump) {
+      warn('[Stratix][service] 接了调度泵但没接任务执行环：泵没有启动（它签的票要在执行环的票台里才认）');
+    }
     stopTaskExecution = onWorldEvent((event) => {
       if (event.type !== 'task.queued') return;
       warn('[Stratix][service] 未接任务执行环：任务只落 queued，不会被执行（接入 taskExecution 端口即可）');
@@ -470,11 +753,13 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    // 逆序收：执行环先退（它订阅总线上的 task.*），再退养成回路，最后退 runtime。
+    // 逆序收：调度泵最先停（它每拍都在读世界态、给执行环签票），再退执行环（它订阅总线上的 task.*），
+    // 再退养成回路，最后退 runtime。
+    stopDispatchPump?.();
     stopTaskExecution?.();
     stopProgression();
     stopRuntime();
   };
 
-  return { store, runtime, character, mission, task, session, taskService, chatPersister, stop };
+  return { store, runtime, character, mission, task, session, taskService, dispatchPump, chatPersister, stop };
 }

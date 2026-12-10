@@ -42,8 +42,17 @@
  *   `session_external_refs`（联合键 `(external_session_id, instance_id)` = design §3.4 R3 的判据）。
  * 本文件**照写**该列（兼容期：旧代码/旧库仍读得到），但新代码的 resume 链路不再依赖它。
  *
+ * ============ 模型维度：model 列（@since schema v18，mission_1796737326195_6）============
+ * `characters` 加一列 `model`（**可空、无 DEFAULT**）= 角色级模型绑定（CharacterView.model 的镜像）。
+ * 规则：NULL / 字段缺省 = **未绑定**（与 core 的 CharacterView.model 同款语义；不编默认模型）。
+ * why 带值才写键：与 instanceId / roleId 同款的「往返保真」口径 —— 未绑定的行读出来**不带** model 键
+ *   （与写进去之前的形状一致；既有全形状断言也钉着这一点）。upsert 是**全字段覆盖**：带值写值，
+ *   不带 / null 写 NULL（解绑能落库；代价是来件不认识 model 列时会把原值清成 NULL —— 调用方要么经
+ *   characterViewToRecord（视图带值就带键），要么自己带上这一列）。
+ * DDL / 兜底与 StratixDatabase.ts 的 createTables / migrateGameSaveTables 同构（v18）。
+ *
  * @since v3.12，task_033；v3.3（task_198）两表加 instance_id 列 + 读口按副本过滤；
- * v3.3（task_199）characters 加 role_id 列 + 复合唯一索引。
+ * v3.3（task_199）characters 加 role_id 列 + 复合唯一索引；schema v18（mission_1796737326195_6）加 model 列。
  */
 
 import type { ProjectInstanceId } from '../../../core/types';
@@ -114,6 +123,13 @@ export interface PersistedCharacterRecord {
    *   `CharacterView.roleId` 同款语义）。
    */
   readonly roleId?: string | null;
+  /**
+   * 角色级模型绑定（`model` 列镜像；@since schema v18，mission_1796737326195_6）。
+   * 缺省 / null = **未绑定**（与 core 的 CharacterView.model 同款语义；不编默认模型）。
+   * why 缺省不写这个键：未绑定的行读出来**不带** model 键（与 instanceId / roleId 同款的往返保真口径）。
+   *   ★ 与它们不同的一点：本列**由 upsert 写**（带值写值、不带 / null 写 NULL ⇒ 解绑能落库）。
+   */
+  readonly model?: string | null;
 }
 
 /** unit_positions 表的一行：角色 → 战场世界坐标。 */
@@ -179,7 +195,9 @@ export function ensureGameSaveTables(db: SqliteDatabaseLike): void {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       instance_id TEXT,
-      role_id TEXT
+      role_id TEXT,
+      -- @since schema v18（mission_1796737326195_6）model = 角色级模型绑定；NULL = 未绑定
+      model TEXT NULL
     );
     CREATE TABLE IF NOT EXISTS ${UNIT_POSITIONS_TABLE} (
       character_id TEXT PRIMARY KEY,
@@ -200,6 +218,8 @@ export function ensureGameSaveTables(db: SqliteDatabaseLike): void {
   ensureRoleIdColumn(db);
   // v15 兜底（task_199，步 N4c）：character_id_map 表（角色 id 重写映射 = N4b 唯一回滚凭据）。
   ensureCharacterIdMapTable(db);
+  // v18 兜底（mission_1796737326195_6）：旧库补 model 列（可空、无 DEFAULT ⇒ 存量行落 NULL = 未绑定）。
+  ensureModelColumn(db);
 }
 
 /**
@@ -224,6 +244,15 @@ function ensureRoleIdColumn(db: SqliteDatabaseLike): void {
   );
 }
 
+/** 旧 characters 表补 model 列（存在性探测 → ALTER ADD；幂等；v18，mission_1796737326195_6）。 */
+function ensureModelColumn(db: SqliteDatabaseLike): void {
+  const rows = db.prepare(`PRAGMA table_info(${CHARACTERS_TABLE})`).all() as Array<Record<string, unknown>>;
+  const hasColumn = rows.some((row) => String(row.name) === 'model');
+  if (!hasColumn) {
+    db.exec(`ALTER TABLE ${CHARACTERS_TABLE} ADD COLUMN model TEXT NULL`);
+  }
+}
+
 /** 旧 characters 表补 context_enabled 列（存在性探测 → ALTER ADD；幂等）。 */
 function ensureContextEnabledColumn(db: SqliteDatabaseLike): void {
   const rows = db.prepare(`PRAGMA table_info(${CHARACTERS_TABLE})`).all() as Array<Record<string, unknown>>;
@@ -246,12 +275,16 @@ function ensureContextEnabledColumn(db: SqliteDatabaseLike): void {
  * ★ `role_id` 列**不写**（@since v3.3，task_225 / QA-05）：本 DAO 的角色档案 upsert 不含该列
  *   ⇒ 冲突更新也不会碰它 ⇒ roster 物化写好的身份归属不会被回写冲掉
  *   （`role_id` 的唯一写者是 `roster-materializer.ts`）。
+ *
+ * ★ `model` 列**写**（@since schema v18，mission_1796737326195_6）：带值写值、不带 / null 写 NULL
+ *   ⇒ 解绑（显式 null）能落库；全字段覆盖（与 name / persona 同款），不走 instance_id 的 COALESCE
+ *   （COALESCE 会把「解绑」当成「没带」⇒ 旧模型永远清不掉）。
  */
 export function upsertCharacters(db: SqliteDatabaseLike, records: readonly PersistedCharacterRecord[]): void {
   const stmt = db.prepare(`
     INSERT INTO ${CHARACTERS_TABLE}
-      (id, name, kind, persona, level, exp, appearance, body_type, skin_id, external_session_id, context_enabled, created_at, updated_at, instance_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, name, kind, persona, level, exp, appearance, body_type, skin_id, external_session_id, context_enabled, created_at, updated_at, instance_id, model)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       kind = excluded.kind,
@@ -264,7 +297,8 @@ export function upsertCharacters(db: SqliteDatabaseLike, records: readonly Persi
       external_session_id = excluded.external_session_id,
       context_enabled = excluded.context_enabled,
       updated_at = excluded.updated_at,
-      instance_id = COALESCE(excluded.instance_id, ${CHARACTERS_TABLE}.instance_id)
+      instance_id = COALESCE(excluded.instance_id, ${CHARACTERS_TABLE}.instance_id),
+      model = excluded.model
   `);
   const now = Date.now();
   for (const r of records) {
@@ -282,7 +316,9 @@ export function upsertCharacters(db: SqliteDatabaseLike, records: readonly Persi
       r.contextEnabled ? 1 : 0,
       r.createdAt,
       now,
-      r.instanceId ?? null
+      r.instanceId ?? null,
+      // 模型绑定镜像（v18）：带值写值；不带 / null 写 NULL（= 未绑定）。
+      r.model ?? null
     );
   }
 }
@@ -300,7 +336,7 @@ export function loadCharacters(
   const scope = instanceScopeWhere(options.instanceId);
   const rows = db
     .prepare(
-      `SELECT id, name, kind, persona, level, exp, appearance, body_type, skin_id, external_session_id, context_enabled, created_at, instance_id, role_id
+      `SELECT id, name, kind, persona, level, exp, appearance, body_type, skin_id, external_session_id, context_enabled, created_at, instance_id, role_id, model
               FROM ${CHARACTERS_TABLE} ${scope.sql} ORDER BY created_at ASC, id ASC`
     )
     .all(...scope.params) as Array<Record<string, unknown>>;
@@ -330,6 +366,10 @@ export function loadCharacters(
     // why 缺省不写这个键：未回填的行**不带** roleId 键（与读出前的形状一致 ⇒ 往返保真）。
     //   消费点拿它判身份，**不许**解析行 id 字符串（design §1.3.2 N4b 规则①）。
     ...(row.role_id === null || row.role_id === undefined ? {} : { roleId: String(row.role_id) }),
+    // 模型绑定镜像（@since schema v18，mission_1796737326195_6）：行上的 model ⇒ 记录上的 model。
+    // why 缺省不写这个键：NULL = 未绑定（字段缺省 ≡ null ≡ 未绑定，与 core 同口径）⇒ 不带 model 键
+    //   （与 instanceId / roleId 同款的往返保真口径；空串同样按未绑定处理，不把垃圾标识带回运行态）。
+    ...(row.model ? { model: String(row.model) } : {}),
   }));
 }
 

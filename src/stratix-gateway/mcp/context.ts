@@ -10,16 +10,42 @@
  *   4. 依赖具体传输 —— 本文件与 stdio / HTTP 无关（两种模式共享同一份 handler）。
  */
 
+import type { ContextFileStore } from '../../app/services/context-file';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+import type { GapLedger } from '../../app/services/gap-ledger';
+import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { SqliteDatabaseLike } from '../../app/services/persistence/game-save-dao';
+import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
+import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { ReviewService } from '../../app/services/review-service';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
+import type { TaskDriverService } from '../../app/services/task-driver';
+import type { TaskResultService } from '../../app/services/task-result';
+import type {
+  PullClaimOutcome,
+  PullClaimRequest,
+  PullCompleteOutcome,
+  PullCompleteRequest,
+  PullFailOutcome,
+  PullFailRequest,
+  PullHeartbeatOutcome,
+  PullQuestionOutcome,
+  PullQuestionRequest,
+  TaskStopOutcome,
+} from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
+import type { LabelReferenceCount } from '../../core/labels';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
-import type { HudCommand } from '../../core/types';
+import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
-import type { ChatRoundOutcome, McpHost } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost } from './types';
+
 
 export interface CoreMcpHostOptions {
   /** 状态持有者；缺省 = core/store 的 worldStore 单例（与 hud / world 两侧同一份世界态）。 */
@@ -28,6 +54,24 @@ export interface CoreMcpHostOptions {
   readonly dispatch?: (command: HudCommand) => void;
   /** 任务全文输出读取口；缺省 = SQLite 的 character_tasks 表。 */
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
+  readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null> | PersistedTaskRecord | null;
+  /**
+   * 按 id 查在档角色（store 里没有 ⇒ characters 表），接到 `host.findCharacterRecord`
+   * （@since mission_1796650494948_11 R2）。缺省 = 不挂这个键（角色守门的行为逐字不变）。
+   */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
+  readonly taskResults?: TaskResultService;
+  readonly drivers?: TaskDriverService;
+  readonly defaultDriver?: string;
+  /**
+   * 受控停止端口（@since task_252）—— 停止在跑 / 待批准的角色任务。
+   *
+   * 生产实现 = app 层 task-service 的 `stopTask`（权威语义只有那一份：它握着 AbortController
+   *   与 transport 现场）。缺省 = 本进程没有执行环 ⇒ 工具如实报 internal_error，
+   *   绝不"改个状态就算停掉了"（那会留下一条死任务 + 还在跑的进程）。
+   */
+  readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -40,6 +84,64 @@ export interface CoreMcpHostOptions {
    * 会话读口（会话摘要列表 / 单条 / 事件流）；缺省 = 同进程直读 SQLite（见 readSessionsFromDatabase）。
    */
   readonly readSessions?: SessionReadPort;
+  /** 项目级上下文存储；只有接了 dataDir 的 gateway 装配。 */
+  readonly contextFile?: ContextFileStore;
+  /** 缺口账本；只有接了 dataDir 的 gateway 装配。 */
+  readonly gapLedger?: GapLedger;
+  /** 需求门账本（mission_1796617749310_16 R2）；只有接了 dataDir 的 gateway 装配。 */
+  readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 自循环读口（mission_1796770596007_7 S2），透传到 `host.evalLoops`；只有同进程 gateway（boot 了 service）装配。
+   * 缺省 = 不挂这个键（与 requirementGates 同款）⇒ 副驾摘要如实报 not_available。
+   */
+  readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
+  /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
+  readonly atlas?: AtlasMcpHost;
+  /**
+   * 任务作用域凭据端口（SAC A3）—— 透传到 `host.taskClaimCredentials`。
+   * 生产实现 = `createNodeTaskClaimCredentialService({ dataDir })`（src/app/services/task-claim-credential.ts，
+   * 落盘 `<dataDir>/task-claim-credentials.json`，只存哈希）；缺省 = 不挂这个键（`st_` 令牌一律拒，
+   * 不带令牌的调用照常）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /** 调度策略服务；只有接了 dataDir 的 gateway 装配。 */
+  readonly dispatchPolicy?: DispatchPolicyService;
+  /** 标签词表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
+  readonly labelStore?: LabelStore;
+  /** 能力登记表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
+  readonly capabilityStore?: CapabilityStore;
+  /** 标签引用计数（调度代码化 A0）；生产实现见 service/label-ports.ts；缺省不挂这个键（工具用恒回 0 的缺省实现）。 */
+  readonly countLabelReferences?: (label: string) => LabelReferenceCount;
+  /**
+   * 拉取式认领 / 续租口（SAC A1），透传到 `host.claimPullTask` / `host.heartbeatPullTask`；
+   * 生产实现 = app 层 task-service 的同名方法（权威语义只有那一份）。
+   * 缺省 = 不挂这两个键（与 stopTask 同款）⇒ 工具如实报 internal_error，绝不假装领到 / 续上。
+   */
+  readonly claimPullTask?: (request: PullClaimRequest) => Promise<PullClaimOutcome>;
+  readonly heartbeatPullTask?: (taskId: string) => PullHeartbeatOutcome;
+  /**
+   * 拉取式结局三口（SAC B04），透传到 `host.completePullTask` / `host.failPullTask` / `host.askPullTaskQuestion`；
+   * 生产实现 = app 层 task-service 的同名方法（持有校验与读-判-写只有那一份）。
+   * 缺省 = 不挂这三个键 ⇒ 工具如实报 internal_error，绝不假装收了结局。
+   */
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
+  readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
+  /**
+   * 评审裁决口（SAC C08），透传到 `host.reviewService`：`stratix_review_submit` 的唯一落点
+   * （持有校验、暂存与回读驱动都在 app 层 review-service，这里只接线）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装收下裁决。
+   */
+  readonly reviewService?: ReviewService;
+  /**
+   * goal 爬山循环服务（SAC E15），透传到 `host.goalService`：`stratix_goal_get` /
+   * `stratix_goal_propose` / `stratix_goal_advance` 的唯一落点（证据装载、状态机裁决、
+   * 落库与轨迹都在 app 层 goal-service，这里只接线）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装推进了一轮。
+   */
+  readonly goalService?: GoalMcpPort;
+  /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
+  readonly labelValidator?: (label: string) => boolean;
 }
 
 /**
@@ -132,6 +234,15 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const readOutput = options.readTaskOutput ?? readTaskOutputFromDatabase;
   const sendChatRound = options.sendChatRound;
   const readSessions = options.readSessions ?? readSessionsFromDatabase();
+  const atlas = options.atlas;
+  const contextFile = options.contextFile;
+  const gapLedger = options.gapLedger;
+  const requirementGates = options.requirementGates;
+  const evalLoops = options.evalLoops;
+  const taskResults = options.taskResults;
+  const dispatchPolicy = options.dispatchPolicy;
+  const labelStore = options.labelStore;
+  const capabilityStore = options.capabilityStore;
 
   const host: McpHost = {
     getWorldState: () => store.getState(),
@@ -139,8 +250,46 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
       dispatch(command);
     },
     readTaskOutput: async (taskId: string) => readOutput(taskId),
+    findTaskByIdempotencyKey: async (key: string) => {
+      if (options.findTaskByIdempotencyKey) return options.findTaskByIdempotencyKey(key);
+      const db = getDatabase().getDatabase() as unknown as SqliteDatabaseLike;
+      return loadTaskByIdempotencyKey(db, key);
+    },
+    ...(taskResults ? { taskResults } : {}),
+    ...(options.drivers ? { drivers: options.drivers } : {}),
+    ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
+    // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。
+    ...(options.resolveCharacter ? { findCharacterRecord: options.resolveCharacter } : {}),
+    // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
+    ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
+    ...(atlas ? { atlas } : {}),
+    ...(contextFile ? { contextFile } : {}),
+    ...(gapLedger ? { gapLedger } : {}),
+    ...(requirementGates ? { requirementGates } : {}),
+    // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
+    ...(evalLoops ? { evalLoops } : {}),
+    // 作用域凭据端口（SAC A3）：没给就不挂这个键 —— 中央 scope guard 据此把 `st_` 令牌判为校验不了而拒。
+    ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
+    // 调度策略端口：没给就不挂这个键 —— 工具据此如实报 internal_error。
+    ...(dispatchPolicy ? { dispatchPolicy } : {}),
+    // 调度配置存储（调度代码化 A0）：没给就不挂这两个键 —— 三件工具据此如实报 internal_error。
+    ...(labelStore ? { labelStore } : {}),
+    ...(capabilityStore ? { capabilityStore } : {}),
+    ...(options.countLabelReferences ? { countLabelReferences: options.countLabelReferences } : {}),
+    // 拉取式认领 / 续租口（SAC A1）：没给就不挂这两个键 —— 工具据此如实报"本进程没有执行环"。
+    ...(options.claimPullTask ? { claimPullTask: options.claimPullTask } : {}),
+    ...(options.heartbeatPullTask ? { heartbeatPullTask: options.heartbeatPullTask } : {}),
+    // 拉取式结局三口（SAC B04）：没给就不挂这些键。
+    ...(options.completePullTask ? { completePullTask: options.completePullTask } : {}),
+    ...(options.failPullTask ? { failPullTask: options.failPullTask } : {}),
+    ...(options.askPullTaskQuestion ? { askPullTaskQuestion: options.askPullTaskQuestion } : {}),
+    ...(options.reviewService ? { reviewService: options.reviewService } : {}),
+    // goal 爬山循环服务（SAC E15）：没给就不挂这个键 —— 三件 goal 工具据此如实报 internal_error。
+    ...(options.goalService ? { goalService: options.goalService } : {}),
+    // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
+    ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };
 
   // 对话端口是可选的：没接就不挂这个键（工具据此如实报"本进程没有可用的角色对话通路"）。

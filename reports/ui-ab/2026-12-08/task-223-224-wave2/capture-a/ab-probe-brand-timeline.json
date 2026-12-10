@@ -1,0 +1,73 @@
+{
+ "capturedAt": "2026-12-07T17:15:35.583Z",
+ "watchMs": 20000,
+ "sides": {
+  "a-master": [
+   {
+    "at": 0,
+    "text": null,
+    "state": null,
+    "disabled": null,
+    "visible": false,
+    "color": null,
+    "announce": null
+   },
+   {
+    "at": 427,
+    "text": "Stratix",
+    "state": null,
+    "disabled": true,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": null
+   },
+   {
+    "at": 1052,
+    "text": "Stratix / 返回全局",
+    "state": null,
+    "disabled": false,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": null
+   }
+  ],
+  "b-candidate": [
+   {
+    "at": 1,
+    "text": null,
+    "state": null,
+    "disabled": null,
+    "visible": false,
+    "color": null,
+    "announce": null
+   },
+   {
+    "at": 449,
+    "text": "Stratix",
+    "state": "battlefield",
+    "disabled": true,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": ""
+   },
+   {
+    "at": 661,
+    "text": "Stratix",
+    "state": "battlefield",
+    "disabled": true,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": "已进入全局总览，共 0 个项目，0 个活跃"
+   },
+   {
+    "at": 950,
+    "text": "Stratix / 返回全局",
+    "state": "battlefield",
+    "disabled": false,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": "已返回 默认沙盒 战场"
+   }
+  ]
+ }
+}

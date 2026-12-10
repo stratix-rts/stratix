@@ -80,10 +80,12 @@ export class ApiClient {
     if (typeof data.success === 'boolean') {
       if (data.success) {
         // Extract the actual data (everything except success)
-        // why 明明不用 success 还要解构出来：这是**属性省略惯用法** —— 靠它把 success 从 rest 里剔除。
-        //   ESLint 的 no-unused-vars 会把 success 报成「未使用」（假阳性）⇒ 保留解构，
-        //   改成 `const { success: _success, ...rest }` 只会让 eslint 更啰嗦，语义一模一样。
+        // why 明明不用 success 还要解构出来：这是**属性省略惯用法** —— 靠它把 success 从 rest 里剔除，
+        //   所以这个绑定删不得（删了 success 就会落进 rest）。它是**有意不读**的绑定：
+        //   规则只对函数参数认 `_` 前缀（argsIgnorePattern），改名成 `_success` 实测仍告警（task_205）⇒
+        //   按仓库既有写法用 `void` 标记有意不用（同 session-dao 的 `void _KIND_ALIGNMENT`），不加 eslint-disable。
         const { success, ...rest } = data;
+        void success;
         // If there's only one key besides success, use that value; otherwise use the whole object
         const keys = Object.keys(rest);
         if (keys.length === 1) {

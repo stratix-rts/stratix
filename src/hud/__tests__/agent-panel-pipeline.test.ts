@@ -194,6 +194,39 @@ describe('流水线模式（task_051）：表单', () => {
     expect(assignees?.hidden).toBe(false);
   });
 
+  test('输入框按模式互斥：单任务 = 合同三栏（目标 / 位置 / 交付）在、task-input 藏；流水线相反', () => {
+    const { panel, harness } = mountPanel();
+    dispose.push(harness.unmount);
+    harness.emit(makeState());
+    const contractOf = (): HTMLElement | null =>
+      panel.shadowRoot?.querySelector<HTMLElement>('[data-role="contract-fields"]') ?? null;
+    const issueOf = (): HTMLTextAreaElement | null =>
+      panel.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-role="task-input"]') ?? null;
+
+    openForm(panel);
+    expect(contractOf()?.hidden).toBe(false);
+    expect(issueOf()?.hidden).toBe(true);
+    expect(
+      Array.from(contractOf()?.querySelectorAll('textarea') ?? []).map((field) => field.getAttribute('data-role'))
+    ).toEqual(['task-goal', 'task-location', 'task-delivery']);
+
+    clickFormAction(panel, 'form-mode-pipeline');
+    expect(contractOf()?.hidden).toBe(true);
+    expect(issueOf()?.hidden).toBe(false);
+    expect(issueOf()?.placeholder).toContain('流水线议题');
+
+    clickFormAction(panel, 'form-mode-single');
+    expect(contractOf()?.hidden).toBe(false);
+    expect(issueOf()?.hidden).toBe(true);
+
+    // 流水线会话里关掉表单再开：回单任务，显隐不残留上一轮
+    clickFormAction(panel, 'form-mode-pipeline');
+    clickFormAction(panel, 'task-cancel');
+    openForm(panel);
+    expect(contractOf()?.hidden).toBe(false);
+    expect(issueOf()?.hidden).toBe(true);
+  });
+
   test('派发可用态跟内容走（@since v3.9，task_151）：空议题禁用 + 写明缺什么；关表单再开不留上一轮的脏态', () => {
     const { panel, harness } = mountPanel();
     dispose.push(harness.unmount);
@@ -210,7 +243,7 @@ describe('流水线模式（task_051）：表单', () => {
     clickFormAction(panel, 'task-cancel');
     openForm(panel);
     expect(submitButton(panel)?.disabled).toBe(true);
-    expect(submitButton(panel)?.getAttribute('title')).toContain('先写一句要它做什么');
+    expect(submitButton(panel)?.getAttribute('title')).toContain('先写目标：要它做成什么');
     expect(submitButton(panel)?.getAttribute('title')).not.toContain('流水线议题');
   });
 

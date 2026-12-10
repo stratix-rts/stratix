@@ -9,6 +9,10 @@
  *     —— 右击移动时 runtime 把编队终值广播回来，场景立即写进 UnitObject 并 tween 过渡；
  *   - core/bus 的 world 通道上的 camera.center（@since v3.33，task_057，转发到 syncCameraCenter）
  *     —— 小地图点击/拖拽的跳转指令，场景把相机对中到目标世界点；
+ *   - core/bus 的 world 通道上的 camera.overview（task_239_01，转发到 syncCameraOverview，
+ *     顶栏「返回全局」= 当前画布缩小到全景，不退出副本）；
+ *   - core/bus 的 world 通道上的 camera.exit-overview（task_224 / S2a，转发到 syncCameraExitOverview，
+ *     总览态「返回战场」= 离开全局总览回战场，不退出副本、不改任何状态）；
  *   - core/bus 的 world 通道上的 camera.shake（@since v3.3，task_080，转发到 syncCameraShake，
  *     里程碑大字落下时的一记小震）
  *   - core/bus 的 world 通道上的 unit.speaking（@since v3.37，task_062，转发到 syncUnitSpeaking，
@@ -20,7 +24,10 @@
  *   - core/bus 的 world 通道上的 camera.director（@since v3.3，task_081，转发到 syncDirectorMode）
  *     —— 导演模式开合：镜头接管 + 中屏取景框标识（task_092 的 L3 提示）；
  *   - core/bus 的 state 通道上的 missions + tasks（@since v3.3，task_078，转发到 syncTasks，
- *     地图上的任务建筑三态与区域点亮 —— 区域 = 编组任务，建筑 = 角色任务）；
+ *     地图上的任务建筑三态与区域点亮 —— 区域 = 编组任务，建筑 = 角色任务；
+ *     @since v3.3，task_210_02 / M1②：同一份广播再驱动依赖接力光路 —— 真实 dependsOn
+ *     与父 decomposition 声明的「上游 → 下游」光路，成功接通 / 失败断红 / 未完成灰化 /
+ *     缺失诚实标缺失）；
  *   - core/bus 的 world 通道上的 task.queued / started / completed / failed（@since v3.3，task_076，
  *     转发到 syncTaskSpeech）—— 单位头顶冒离线模板气泡（派活 / 开工 / 完成 / 报错）；
  *   - core/bus 的 world 通道上的 unit.bubble（@since v3.3，task_076，转发到 syncUnitBubble）
@@ -32,10 +39,11 @@
  *   - 浏览器指针输入（按下 / 移动 / 松开 / 滚轮）+ 键盘 ESC（@since v3.3，task_079：回全景；
  *     @since v3.3 task_217 / IX-04：ESC 的归属链 = 仪式 > 输入焦点 > 画布 ——
  *     聊天框里打字时画布让路，见 keyboard-priority.ts）。
- * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / camera.moved），
- *   经桥接层发回 core。
+ * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / camera.moved /
+ *   camera.viewmode），经桥接层发回 core。
  * 镜头编排（@since v3.3，task_079）：拖拽平移带**橡皮筋回弹**（拉出边界 → 松手弹回）；
- *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 回全景
+ *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 两态切换
+ *   （@since task_224 / S2a：总览态回战场、战场态回全景；此前恒为回全景）
  *   （@since v3.3，task_217 / IX-04：ESC 先过归属链 —— 仪式在演就归仪式、输入框持焦就归输入框）；
  *   氛围彩蛋：每 30-60s 飘过一朵小云 + 真实时间 19-24 点背景格网微微变暖（都不发总线事件）。
  * RTS 操作语义（@since v3.21，task_045。血缘：交互口径移植 v2 StratixRTSGameScene 的
@@ -80,8 +88,10 @@ import {
   type SpeechCopyPicker,
   type SpeechKey,
 } from '../../core/theme/bubble-copy';
+import type { PersonalityProfile } from '../../core/theme/personality';
 import type {
   Bounds,
+  CameraViewMode,
   CharacterTask,
   ClickMods,
   MissionView,
@@ -90,6 +100,7 @@ import type {
   ReplayBeat,
   SelectionState,
   UnitView,
+  WorldState,
 } from '../../core/types';
 import { readCodeFxSources } from '../appearance/code-fx-sources';
 import { SPRITE_FX_SOURCES } from '../appearance/fx-sources.generated';
@@ -98,6 +109,8 @@ import type { UnitTaskPhase } from '../appearance/unit-animation';
 import {
   CAMERA_EVENT_INTERVAL_MS,
   createWorldBridge,
+  WORLD_STATE_READ_KEY,
+  type ProjectOverviewItem,
   type TaskFxPhase,
   type WorldBridge,
   type WorldScenePort,
@@ -105,10 +118,13 @@ import {
 import {
   CameraController,
   DEFAULT_WORLD_BOUNDS,
+  FirstRegionFraming,
   clampCameraCenter,
   overviewPose,
+  regionFocusPose,
   rubberBandDisplay,
   rubberBandOffset,
+  sceneInitialPose,
   zoomWithUserLimits,
   type CameraPose,
   type ClickStamp,
@@ -127,6 +143,9 @@ import { BuildingLayer } from '../objects/building-layer';
 import { CloudLayer } from '../objects/cloud-layer';
 // 代码路由特效层（@since v3.3，task_194 / AP-04）：运行时逐像素算出来的特效（DESIGN §1.3）。
 import { CodeFxLayer } from '../objects/code-fx-layer';
+// 依赖接力光路（@since v3.3，task_210_02 / M1②）：dependsOn / decomposition → 上游到下游的光路。
+import { projectDependencyFlows } from '../objects/dependency-flow';
+import { DependencyFlowLayer } from '../objects/dependency-flow-layer';
 import { DirectorFrameLayer } from '../objects/director-frame-layer';
 import { FocusLinkLayer } from '../objects/focus-link-layer';
 // 特效路由（@since v3.3，task_194 / AP-04）：代码路由优先，播不成静默回落 sheet 路由。
@@ -136,12 +155,14 @@ import {
   InstanceNameplate,
   type InstanceNameplateData,
 } from '../objects/instance-nameplate';
+import { completionLineFor, gestureCueFor, snapshotGestureCueFor } from '../objects/personality-cue';
+import { canEnterProject, ProjectOverviewLayer } from '../objects/project-overview-layer';
 import { ReplayBoard, replayAnchorId, replayAvatarPosition } from '../objects/replay-board';import { ReplayLayer } from '../objects/replay-layer';
 import { SelectionBox } from '../objects/selection-box';
 import { SpeechBubbleBoard } from '../objects/speech-bubble';
 import { SpeechBubbleLayer } from '../objects/speech-bubble-layer';
 import { SpeechTrigger } from '../objects/speech-trigger';
-import { MapBoard, BUILDING_SIZE, type MapSyncResult } from '../objects/task-building';
+import { MapBoard, BUILDING_SIZE, type MapBuilding, type MapSyncResult } from '../objects/task-building';
 import { TaskFxBoard, applyTaskFxEvent, fxKindForTaskPhase } from '../objects/task-fx';
 import { TaskFxLayer } from '../objects/task-fx-layer';
 import { UnitLayer } from '../objects/unit-layer';
@@ -169,8 +190,8 @@ const BOUNDS_FILL = WORLD_PALETTE.background;
 /** 超过该屏幕位移才算"拖拽"，否则按点击处理。 */
 const DRAG_THRESHOLD_PX = 4;
 
-/** 拖拽模式：pan = 平移镜头，box = 框选，click = 候选点击（尚未松手）。 */
-type DragMode = 'none' | 'pan' | 'box' | 'click';
+/** 拖拽模式：pan = 平移镜头，box = 框选，click/project = 候选点击（尚未松手）。 */
+type DragMode = 'none' | 'pan' | 'box' | 'click' | 'project';
 
 /** 指针原生事件里的修饰键；TouchEvent 没有这些字段，故用可选结构收窄。 */
 interface ModifierBag {
@@ -216,8 +237,23 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private groundLayer!: GroundLayer;
   /** 地图对账板（@since v3.3，task_078）：core 任务状态 → 建筑/区域布局与跳变事件。 */
   private readonly mapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /**
+   * 首个非空任务区域的**一次性**取景闸门（@since v3.3，task_210_06 / R7）。
+   * why 是对象而不是裸 bool：闸门本身带「peek / commit」语义（位姿算不出来就不消耗机会），
+   *   且这套策略能在 node 下真跑真测（Phaser 在 node 里起不来）。
+   * 复位点 = init()（Phaser 复用场景实例 ⇒ 上一次的取景不能带进下一场）。
+   */
+  private readonly taskRegionFraming = new FirstRegionFraming();
+  /** 最近一次真实任务→建筑投影；M0 镜头据此定位地块，不猜坐标。 */
+  private mapBuildings: readonly MapBuilding[] = [];
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
   private buildingLayer!: BuildingLayer;
+  /**
+   * 依赖接力光路层（@since v3.3，task_210_02 / M1②）：真实 dependsOn 与父 decomposition
+   * 声明的「上游 → 下游」光路 —— 成功接通流光、失败断红、未完成灰化、缺失诚实标缺失。
+   * 投影是纯函数（无内部状态），本层生命周期与建筑层一致：create() 建、shutdown 析构。
+   */
+  private dependencyFlowLayer!: DependencyFlowLayer;
   /**
    * 气泡板（@since v3.3，task_076）：同屏 ≤3 / 同单位 5s 冷却 / 存活 4s 的频率规则真相。
    * why 在 create() 里建（而不是字段初始化器）：时钟取场景时钟（this.time.now），
@@ -261,6 +297,23 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   /** 回放镜头落位是否已排期（一帧只排一次）。 */
   private replayFocusScheduled = false;
   /**
+   * 回放镜头落位的定时器句柄（@since task_210_04，M1④）。
+   * why 要留句柄：原来只记了一个「已排期」标志 ⇒ 退场/清场时**取消不掉**那个
+   *   delayedCall，它会在下一帧把镜头拉到已经退掉的回放位置（画面回不到工作界面）。
+   */
+  private replayFocusTimer: Phaser.Time.TimerEvent | null = null;
+  /**
+   * 回放表现是否冻结（@since task_210_04，M1④）：暂停拍把化身动画与镜头补间一起定格。
+   * why 单独一份：镜头归场景管、化身归层管，两边都得知道冻没冻（各自只管一半会漂）。
+   */
+  private replayPaused = false;
+  /**
+   * 回放镜头补间句柄（@since task_210_04）：暂停时冻结它、退场时取消它。
+   * why 与 cameraTween 分开记：cameraTween 是「全场镜头补间」这一位，
+   *   暂停只该冻结**回放自己发起的**那一条，不该冻住用户手动拖出来的镜头。
+   */
+  private replayCameraTween: Phaser.Tweens.Tween | null = null;
+  /**
    * 拖拽平移的目标中心（世界坐标，**未钳制**）—— 橡皮筋的真相。
    * why 单独记一份：钳制后的中心丢了「用户想拉到哪」的信息，越界量就无从算起。
    */
@@ -293,6 +346,33 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private instanceView: ProjectInstanceView | null = null;
   /** 在办任务数（未终结的任务条数；null = 还没收到任务快照）。 */
   private activeTaskCount: number | null = null;
+  /**
+   * 人设个性档案索引（@since task_210_03_02）：角色 id → 口头禅 / 个性动作。
+   *
+   * 来源 = 桥接层转发的解析结果（bridge/bus-adapter 的 syncPersonalities）——
+   *   解析口径在 core/theme/personality.ts（唯一事实源），场景只存**引用**、不解析、不改写。
+   * why 是「演出镜像」不是第二份真相：真相在 core 的 WorldState.characters，
+   *   本字段只是「此刻这场戏里有哪些角色有个性」的投影（与 taskPhases 同一套路）。
+   */
+  private personalities: ReadonlyMap<string, PersonalityProfile> = new Map();
+  /**
+   * 已被**快照路**同步过至少一次的单位 id（@since task_210_03_02 / R2）。
+   *
+   * why 需要它：快照路只拿到**全量快照**，没有「事件发生的瞬间」可依据 ——
+   *   单位从「无相位」直接变成 running 时，相位板返回的是 'seeded'（不是 'entered-running'）。
+   *   本集合回答「这个单位此前是否被同步过」：
+   *     - 同步过 ⇒ 基线已建立 ⇒ 此后它出现的相位就是**客户端在场时**发生的（可以演）；
+   *     - 没同步过 ⇒ 这是客户端看到的**第一份**快照 ⇒ 它可能早就开工了（不补演）。
+   * 复位点 = init()（Phaser 复用场景实例 ⇒ 上一场的基线不能带进下一场）。
+   * 离场的单位会被修剪掉 ⇒ 它下次回来算新基线（它离开期间客户端不在场）。
+   */
+  private taskPhaseSeen: Set<string> = new Set();
+  private projectOverviewLayer: ProjectOverviewLayer | null = null;
+  /**
+   * 最近一次已广播的视图态（@since task_224 / S2a）—— 与项目标记层的实际可见性对账用：
+   * 只有真的翻转才发 camera.viewmode（没翻转什么都不发）。初值 = 战场态。
+   */
+  private lastViewMode: CameraViewMode = 'battlefield';
 
   private dragMode: DragMode = 'none';
   private dragStartScreen: Point = { x: 0, y: 0 };
@@ -349,14 +429,28 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   视图 / 在办任务数都是**本副本**的投影，换副本就得清零。
     this.instanceView = null;
     this.activeTaskCount = null;
+    // 人设个性档案索引（@since task_210_03_02）：同样复位。
+    // why：桥接层是「变了才转发」，新桥的初值是空索引 ⇒ 若这一轮人设恰好是空的
+    //   （角色集体撤掉了口头禅 / 动作），它不会转发 ⇒ 场景若留着上一轮那份就会演出过期人设。
+    this.personalities = new Map();
+    // 快照路的「基线已建立」集合（@since task_210_03_02 / R2）：同样复位。
+    // why：上一场同步过的单位，在这一场的第一份快照里出现时不该被当成「客户端在场时接的单」。
+    this.taskPhaseSeen.clear();
     // 单位注册表：清 objects / restoredPositions / spawnCursor（已有析构方法，此前全仓无调用方）。
     this.units.destroy();
     // 任务表现板：清浮标（working / done / failed / awaiting 四态）。
     this.taskFx.clearAll();
     // 回放表现板：清化身 / 相位 / 占位（拖动回放时的那次 reset 走的是同一份清场逻辑）。
     this.replayBoard.reset();
+    // 回放控制态（@since task_210_04）：冻结标记与未落地的镜头一并复位（场景复用 ⇒ 不能带残留）。
+    this.replayPaused = false;
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
     // 地图对账板：清区域占格 / nextSlot / 上次态 / 已点亮区域（M1-08 的对称析构）。
     this.mapBoard.reset();
+    // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
+    this.taskRegionFraming.reset();
+    this.mapBuildings = [];
   }
 
   create(): void {
@@ -376,8 +470,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.focusLink = new FocusLinkLayer(this);
     this.directorFrame = new DirectorFrameLayer(this);
 
-    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿
-    this.bridge = createWorldBridge(this);
+    // 桥接层先建：相机控制器的 onChange 会立刻回调它上报初始位姿。
+    // ★ task_210_06 / R8：把组合根给的**世界状态读口**接上（registry 注入，缺省即没有）。
+    //   why 现在接：读口只是「取当前快照」的能力，此刻接与稍后接等价 ——
+    //   但**重放**必须等表现层齐了才能做（见 create() 末尾的 refresh）。
+    const readState = this.registry.get(WORLD_STATE_READ_KEY) as (() => WorldState) | undefined;
+    this.bridge = createWorldBridge(this, { readState });
 
     // 导演控制器（@since v3.3，task_081）：默认关闭，由 core 经 camera.director 事件开启。
     // 宿主把 Phaser 能力（补间 / 场景时钟 / 延时）注入 —— 编排逻辑本身零渲染依赖（可单测）。
@@ -427,6 +525,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 数据源是 core 广播的 missions/tasks（经桥接层 syncTasks 转发），场景只被驱动。
     this.buildingLayer = new BuildingLayer(this);
 
+    // 依赖接力光路层（@since v3.3，task_210_02 / M1②）：与建筑层同一批状态广播驱动，
+    // 画在建筑之下（区域底色之上）—— 光路从街区之间穿过。建在建筑层之后只是阅读顺序，
+    // 数据源完全一致（mapBoard.sync 的真实区域 + 桥接层转发的 missions/tasks）。
+    this.dependencyFlowLayer = new DependencyFlowLayer(this);
+
     // 回放化身层（@since v3.3，task_082）：回放节拍（经桥接层 syncReplayBeat 转发）驱动的
     // 战场重演。相位裁决在 ReplayBoard，本层只画。
     this.replayLayer = new ReplayLayer(this);
@@ -459,11 +562,24 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.view = new CameraController(this.cameras.main, {
       viewport: () => ({ width: this.scale.width, height: this.scale.height }),
       worldBounds: DEFAULT_WORLD_BOUNDS,
+      // 初始位姿 = 全景（@since v3.3，task_210_06 / R6）：
+      //   why：过去的初态是「世界正中 + zoom=1」（CameraController 的默认值），那不是全景 ——
+      //   战场（3200×2400）远大于视口，zoom=1 的视口只盖住世界正中一小块，
+      //   散落在世界左上区的任务建筑（实测 x=532..887 / y=96..384）首屏**一栋都看不见**
+      //   （真实服务 + 真实 UI 探针实证：scrollX=1000/scrollY=825/zoom=1 ⇒ 建筑屏幕坐标为负）。
+      //   首屏不能指望「进副本仪式」的相机归位兜底：开机直接进战场时 scene data 为空
+      //   ⇒ instanceId=null ⇒ 仪式不演 ⇒ 首屏位姿只能由**初始装配**决定。
+      //   how：直接复用 overviewPose（唯一全景入口）与 CameraController 的 initial 位姿写入口，
+      //   不另写一套缩放/钳制公式；只在初始装配时设一次 ——
+      //   syncTasks / 每帧都不碰相机（不抢用户镜头），仪式 / ESC 归位 / 拖拽 / 缩放 /
+      //   导演模式 / camera.moved 上报语义一律不变。
+      initial: sceneInitialPose(this.viewport(), DEFAULT_WORLD_BOUNDS) ?? undefined,
       // 姿态变化两路消费：上报总线（camera.moved 合并窗口）+ 喂单位层（task_062：名字
       // 标签/气泡的低缩放自动隐藏阈值要读 zoom；只存值，可见性裁决在 presence tick）。
       onChange: (pose) => {
         this.bridge.cameraMoved(pose.center, pose.zoom);
         this.unitLayer.setCameraZoom(pose.zoom);
+        this.projectOverviewLayer?.setCameraZoom(pose.zoom);
       },
     });
     // 初始位姿补报（task_057）：相机控制器构造时不回调 onChange，不补这一声的话，
@@ -472,6 +588,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 初始 zoom 同样要补喂（task_062）：onChange 不回放初始姿态，不补的话名字标签的
     // 可见性要等第一次拖拽/滚轮才被纠正。
     this.unitLayer.setCameraZoom(this.view.current.zoom);
+    this.projectOverviewLayer = new ProjectOverviewLayer(this, DEFAULT_WORLD_BOUNDS);
+    this.projectOverviewLayer.setCameraZoom(this.view.current.zoom);
 
     // 进副本仪式（@since v3.3，task_187 / M1-13；design §2.2 两拍表）：
     //   本次是「进副本」（scene data 带了 instanceId）才演 —— 开机直接进战场不演（老行为不变）。
@@ -483,6 +601,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       });
       this.nameplate.start(this.nameplateData());
     }
+
+    // ★ task_210_06 / R8：**主动重放当前世界态**（快照早于桥订阅到达时的确定性补丁）。
+    //   why 在**全部表现层与相机控制器装配之后**：重放走的是与总线同一份投影，
+    //   它会调 syncUnits / syncTasks / syncInstanceView ⇒ 建筑层、光路层、单位层、
+    //   相机控制器、副本名牌都得先在场（否则第一批数据打在空引用上）。
+    //   why 不能在桥构造时立刻做：那时 buildingLayer / dependencyFlowLayer / 相机控制器都还没建。
+    //   why 不会反复抢镜头：R7 的 FirstRegionFraming 闸门是**一次性**的 ——
+    //   首帧取景之后，后续 refresh / project.changed / POST_RENDER 都不再动相机。
+    this.bridge.refresh?.();
 
     this.input.on('pointerdown', this.onPointerDown, this);
     this.input.on('pointermove', this.onPointerMove, this);
@@ -555,7 +682,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    */
   syncTasks(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void {
     const result = this.mapBoard.sync(missions, tasks);
+    this.mapBuildings = result.buildings;
     this.buildingLayer.sync(result);
+    // 依赖接力光路（@since v3.3，task_210_02 / M1②）：同一份真实 missions/tasks +
+    //   mapBoard 的真实区域 → 纯投影 → 光路层对账。不另造任务真相、不猜坐标
+    //   （区域坐标是光路端点的唯一来源）。
+    this.dependencyFlowLayer.sync(projectDependencyFlows(missions, tasks, result.regions));
     this.playTaskPointFx(result);
     // 动画八态（@since v3.8，task_141）：快照路的任务相位 → 单位基态。
     this.syncUnitTaskPhases(tasks);
@@ -564,6 +696,42 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   ⇒ 这里的条数就是「本副本在办几条」，不需要场景再判归属。
     this.activeTaskCount = countActiveTasks(tasks);
     this.refreshNameplate();
+    // 首个非空任务区域的**一次性**取景（@since v3.3，task_210_06 / R7）：
+    //   放在全部表现层投影之后 —— 先把该画的画完，再决定镜头往哪儿摆。
+    this.frameFirstTaskRegion(result);
+  }
+
+  /**
+   * 首个非空任务区域的一次性取景（@since v3.3，task_210_06 / R7）。
+   *
+   * why 需要这一步（R6 之后仍不可合并 —— 父会话真实 A/B 实看图裁决）：
+   *   R6 的首屏全景（zoom=0.3125）确实看得见「世界里有建筑」，但建筑被缩到几十像素、
+   *   又全挤在世界左上（未归属任务区）⇒ 截图里只剩零星小点，左侧 Agent 面板与顶栏还压着它们。
+   *   这里在**首批真实任务数据**到达时，把镜头一次性对到第一个非空区域，
+   *   让那 10 栋 done/foundation 建筑以 1:1 的可读尺度落在画面中央。
+   * why 一次性（闸门在 camera 层，可单测）：取景之后 syncTasks / 任务完成 / 单位同步 /
+   *   每帧 update 都不再动相机 —— 用户的拖拽与缩放归用户，ESC 仍回 R6 全景。
+   * why 缩放不放大过 1：`regionFocusPose` 的 zoom 上限是既有 DEFAULT_ZOOM(1)
+   *   （再放大区域就钻到 HUD 面板后面去了），世界边界钳制仍由 CameraController 负责。
+   */
+  private frameFirstTaskRegion(result: MapSyncResult): void {
+    const region = this.taskRegionFraming.peek(result.regions, result.buildings.length);
+    if (!region) return;
+    const pose = regionFocusPose(this.viewport(), {
+      x: region.x,
+      y: region.y,
+      width: region.width,
+      height: region.height,
+    });
+    // 视口还没布局好 ⇒ 位姿算不出来 ⇒ 不消耗这次机会，等下一批数据再取景。
+    if (!pose) return;
+    this.taskRegionFraming.commit();
+    this.setProjectOverviewVisible(false);
+    this.view.apply(pose);
+    // 位姿上报：小地图的视口框得跟上这次取景。
+    // why 要显式补发：onChange 的 camera.moved 可能落在桥接层的合并窗口（120ms）里被吞掉
+    //   ⇒ 不补发的话小地图的框会停在旧的全景位姿上（与 syncCameraCenter 同一口径）。
+    this.scheduleCameraFlush();
   }
 
   /**
@@ -575,6 +743,92 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   syncInstanceView(view: ProjectInstanceView | null): void {
     this.instanceView = view;
     this.refreshNameplate();
+  }
+
+  /**
+   * 项目标记可见性的**唯一写口**（@since task_224 / S2a）：改完立刻对账视图态 ——
+   * 场景里任何一处要显示 / 隐藏项目标记都只能走这里，不许绕过去直接调标记层的 setVisible
+   * （绕过去 HUD 就会停在错的态上）。本方法不决定显不显示，只负责「改 + 对账」。
+   */
+  private setProjectOverviewVisible(visible: boolean): void {
+    if (this.projectOverviewLayer) this.projectOverviewLayer.setVisible(visible);
+    this.emitCameraViewMode();
+    // 待办徽标对账（task_223 / S5）：进总览 ⇒ 全部收起；回战场 ⇒ 按最近一份清单重新对账。
+    this.syncQueuedBadges();
+  }
+
+  /**
+   * 总览 / 战场翻转时经桥接层广播 camera.viewmode（@since task_224 / S2a）；没翻转什么都不发。
+   * 态的定义 = 项目标记层此刻可不可见（可见 = 总览态，不可见 = 战场态）；
+   * 真相在世界层，core 状态机不消费这条事件（不写 WorldState）。
+   */
+  private emitCameraViewMode(): void {
+    const mode: CameraViewMode = this.projectOverviewLayer?.visible === true ? 'overview' : 'battlefield';
+    if (mode === this.lastViewMode) return;
+    this.lastViewMode = mode;
+    this.bridge.cameraViewMode(mode);
+  }
+
+  syncProjectOverview(items: readonly ProjectOverviewItem[]): void {
+    // 待办徽标的数据源（task_223 / S5）：只存引用，解析在 syncQueuedBadges。
+    this.lastProjectOverviewItems = items;
+    if (this.projectOverviewLayer) this.projectOverviewLayer.sync(items);
+    // 待办徽标对账（task_223 / S5）：清单变了，单位身旁的排队数跟着对一次账。
+    this.syncQueuedBadges();
+    // 视图态对账（task_224 / S2a）：标记清单本身不改变态，但这是标记层被驱动的时点之一 ——
+    // 末尾统一补一次，保证 HUD 听到的态与标记层的实际可见性一致（没翻转什么都不发）。
+    this.emitCameraViewMode();
+  }
+
+  /**
+   * 最近一次 syncProjectOverview 收到的总览项（@since task_223 / S5）—— 待办徽标的数据源。
+   * why 只存引用不解释：哪个单位排着几条是 core 的事实（AtlasUnitSummary.queuedTaskCount），
+   *   场景不另算一份；视图态翻转（进总览 / 回战场）时要拿它重新对账，所以得留住最近这份。
+   * 初值 = 空数组 = 还没收到过清单（一个徽标都不画，不猜）。
+   */
+  private lastProjectOverviewItems: readonly ProjectOverviewItem[] = [];
+
+  /**
+   * 把当前副本各单位的排队数喂给待办徽标（task_223 / S5）。数据只认 ProjectOverviewItem.units
+   * （非当前副本为 null ⇒ 不画）。
+   *
+   * 画不画、写什么字的裁决全在 objects/task-fx 的 shouldShowQueuedBadge / queuedBadgeLabel；
+   * 本方法只做两件事：把当前副本的单位摘要翻译成徽标输入（形状 = QueuedBadgeEntry），
+   * 以及把「此刻在不在总览态」一并递给表现层（总览态一个都不画）。
+   * 两个调用时点：清单同步（syncProjectOverview）与项目标记显隐的唯一写口
+   * （setProjectOverviewVisible —— 它覆盖两种翻转：进总览 ⇒ 全部收起，回战场 ⇒ 重新对账）。
+   */
+  private syncQueuedBadges(): void {
+    const units = this.lastProjectOverviewItems.find((item) => item.current)?.units ?? [];
+    const entries = units.map((unit) => ({
+      unitId: unit.id,
+      status: unit.status,
+      queuedCount: unit.queuedTaskCount,
+    }));
+    // why 可选链而不是硬调用：这两条驱动路径（清单同步 / 显隐写口）也是既有镜头夹具的必经之路 ——
+    //   那些夹具拿的是没走 create() 的裸场景（任务表现层不存在），或只桩了各自用得到的方法；
+    //   拿不到对账口就没有徽标可画，静默跳过。生产路径上该层在 create() 里先于第一次对账建成，
+    //   对账照常执行。
+    this.taskFxLayer?.syncQueuedBadges?.(entries, {
+      overview: this.projectOverviewLayer?.visible === true,
+    });
+  }
+
+  /**
+   * 人设个性档案索引同步（@since task_210_03_02；由桥接层转发 state 通道的 characters）。
+   *
+   * why 只存引用：解析口径在 core（唯一事实源），场景不重写一份、不改写内容。
+   * why 不解析 persona 文本：persona 是自由文本，解析规则在 core/theme/personality.ts ——
+   *   world 再写一份 startsWith 就会慢慢漂移。
+   */
+  syncPersonalities(index: ReadonlyMap<string, PersonalityProfile>): void {
+    this.personalities = index;
+  }
+
+  /** 某角色的人设画像（没有这个角色 / 没有个性声明 → undefined）。 */
+  private personalityOf(characterId: string | null | undefined): PersonalityProfile | undefined {
+    if (!characterId) return undefined;
+    return this.personalities.get(characterId);
   }
 
   /**
@@ -651,7 +905,41 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * 小地图视口框才不会停在倒数第二帧。
    */
   syncCameraCenter(x: number, y: number): void {
+    this.setProjectOverviewVisible(false);
     this.view.apply({ center: { x, y }, zoom: this.view.current.zoom });
+    this.scheduleCameraFlush();
+  }
+
+  syncCameraOverview(): void {
+    this.releaseFollow();
+    this.releaseDirector();
+    this.view.clearOvershoot();
+    this.rubberOffset = { x: 0, y: 0 };
+    this.cameraHome(CAMERA_METRICS.moveDurationMs);
+  }
+
+  /**
+   * 离开总览回战场（@since task_224 / S2a；由桥接层转发 world 通道的 camera.exit-overview）。
+   * 总览态下顶栏品牌位的「返回战场」与总览态下的 ESC 都走这里：收尾与 syncCameraOverview 同一组
+   * （解除跟随 / 导演让位 / 清橡皮筋），隐藏项目标记，再把镜头补间到战场。
+   * 落点**不伪造坐标**，照 syncDemoFocus 的回退链：任务建筑区的第一栋 → 第一个单位 → 世界中心；
+   * 不高亮建筑（那是演示聚焦的 affordance，syncDemoFocus 一字不动）。
+   * 只动镜头与项目标记的可见性，不退出项目、不改任何任务状态。
+   */
+  syncCameraExitOverview(): void {
+    this.releaseFollow();
+    this.releaseDirector();
+    this.view.clearOvershoot();
+    this.rubberOffset = { x: 0, y: 0 };
+    this.setProjectOverviewVisible(false);
+    const target: Point =
+      this.mapBuildings[0]
+      ?? this.units.list()[0]?.position
+      ?? {
+        x: DEFAULT_WORLD_BOUNDS.x + DEFAULT_WORLD_BOUNDS.width / 2,
+        y: DEFAULT_WORLD_BOUNDS.y + DEFAULT_WORLD_BOUNDS.height / 2,
+      };
+    this.tweenCameraTo({ center: target, zoom: CAMERA_METRICS.demoFocusZoom });
     this.scheduleCameraFlush();
   }
 
@@ -689,6 +977,11 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
               ? 'failed'
               : 'none';
       const transition = this.unitLayer.setTaskPhase(unitId, next, task.id);
+      // 人设个性动作（@since task_210_03_02）：角色声明了动作 + 此刻正是它的上演时刻
+      //   ⇒ 起一次叠加姿态（敬礼 / 转圈 / 挠头）。
+      // why 用 transition 卡一道：同一事件被事件路与快照路各送一次时只演一次。
+      const cue = gestureCueFor(this.personalityOf(task.characterId), phase, transition);
+      if (cue) this.unitLayer.triggerGesture(unitId, cue);
       // 完成演出（@since v3.3，task_075）：任务落到谁头上，谁就 squash → 跳 20px → 落地星尘。
       //   'unchanged' = 这单已经演过（快照路先到并演掉了）→ 不重复演。
       if (next === 'completed' && transition !== 'unchanged') {
@@ -716,15 +1009,65 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   （客户端不在场时收到的旧完成单不补演）；failed 驻留（❗ 挂着，与 task-fx 同款语义）。
    */
   private syncUnitTaskPhases(tasks: readonly CharacterTask[]): void {
+    /** 本轮仍在场、且认了角色的单位（离场的单位下次回来算新基线）。 */
+    const alive = new Set<string>();
     for (const unit of this.units.list()) {
       if (!unit.characterId) continue;
+      alive.add(unit.id);
       const view = taskPhaseView(tasks, unit.characterId);
       // 没有前相位就不落 'completed'：客户端不在场 → 不补演庆祝（免得开局集体跳一下）。
       const next: UnitTaskPhase =
         view.phase === 'completed' && !this.unitLayer.hasTaskPhase(unit.id) ? 'none' : view.phase;
+      // 「此前是否被同步过」要在落板**之前**取：它决定这次跳变是不是客户端在场时发生的
+      //   （快照路没有事件时刻可依据，只有「基线是否已建立」这一条线索）。
+      const seenBefore = this.taskPhaseSeen.has(unit.id);
       const transition = this.unitLayer.setTaskPhase(unit.id, next, view.taskId);
-      if (transition === 'entered-completed') this.unitLayer.triggerCompleted(unit.id);
+      this.taskPhaseSeen.add(unit.id);
+      if (transition === 'entered-completed') {
+        this.unitLayer.triggerCompleted(unit.id);
+        // 完工口头禅（@since task_210_03_02 / R2）：快照路的完工跳变上也说那句口头禅
+        //   （角色声明了才有；没声明 ⇒ 快照路什么也不说 ——
+        //   快照路不新增任何通用事件池气泡，保持与合并前逐帧一致）。
+        this.speakCatchphraseOnComplete(unit.id, unit.characterId);
+      }
+      // 人设个性动作（@since task_210_03_02 / R2）：快照路的手势闸门统一走
+      //   snapshotGestureCueFor（敬礼=开工 / 转圈=完工 / 挠头=搞砸；
+      //   客户端不在场时不补演 —— 首次同步的 'seeded' 不演）。
+      const cue = snapshotGestureCueFor(
+        this.personalityOf(unit.characterId),
+        next,
+        transition,
+        seenBefore,
+      );
+      if (cue) this.unitLayer.triggerGesture(unit.id, cue);
     }
+    // 离场的单位下次回来算新基线（它离开期间发生的相位，客户端不在场 ⇒ 不补演）。
+    for (const id of Array.from(this.taskPhaseSeen)) {
+      if (!alive.has(id)) this.taskPhaseSeen.delete(id);
+    }
+  }
+
+  /**
+   * 完工口头禅（@since task_210_03_02 / R2）：角色声明了口头禅 → 说自己的那句
+   *   （显式文案气泡 speechLayer.speakText）+ 记一次活动（speechTrigger.noteActivity）；
+   *   没声明 → 什么也不做，返回 false（调用方据此回落通用事件池文案）。
+   *
+   * why 事件路与快照路共用这一份判断：抄两份 ⇒ 两条路的口径迟早漂移
+   *   （R1 的口头禅只在事件路接，远程模式下永远不出现 —— 就是这么漏的）。
+   * why 快照路不回落通用句池：快照路**不得新增任何通用事件池气泡**
+   *   （未声明人设的角色在快照路上的行为必须与合并前逐帧一致）。
+   *
+   * @returns 该单位是否说了口头禅（true = 说了；false = 没声明，什么也没做）
+   */
+  private speakCatchphraseOnComplete(
+    unitId: string,
+    characterId: string | null | undefined,
+  ): boolean {
+    const line = completionLineFor(this.personalityOf(characterId));
+    if (line === null) return false;
+    this.speechLayer.speakText(unitId, line);
+    this.speechTrigger.noteActivity();
+    return true;
   }
 
   /**
@@ -741,6 +1084,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   syncTaskSpeech(task: CharacterTask, kind: SpeechKey): void {
     const units = this.units.list().filter((unit) => unit.characterId === task.characterId);
     if (units.length === 0) return;
+    // 口头禅那次已经记过活动了（@since task_210_03_02 / R2）⇒ 末尾不重复记。
+    let activityNoted = false;
     for (const unit of units) {
       if (kind === 'thinking') {
         // 接了活还没开工 —— 状态由触发链持有，本层只喂信号。
@@ -756,10 +1101,18 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       // 完成 / 报错：任务结束 ⇒ 这个单位不再忙也不再思考（状态归零）。
       this.speechTrigger.setThinking(unit.id, false);
       this.speechTrigger.setBusy(unit.id, false);
+      // 完工台词（@since task_210_03_02）：角色声明了口头禅 ⇒ 说自己的那句（显式文案气泡）；
+      //   没声明 ⇒ 照旧走通用事件池文案（speak(unit.id, kind)）。
+      // why 只有 'complete' 走口头禅：口头禅是「收工」的话，报错时说它不合情境。
+      // why 走共享方法（@since task_210_03_02 / R2）：事件路与快照路同一份判断，不许抄两份。
+      if (kind === 'complete' && this.speakCatchphraseOnComplete(unit.id, task.characterId)) {
+        activityNoted = true;
+        continue;
+      }
       this.speechLayer.speak(unit.id, kind);
     }
     // 事件气泡也是「有事发生」—— 闲置彩蛋的静默门槛看它。
-    if (!isSpeechStateKey(kind)) this.speechTrigger.noteActivity();
+    if (!isSpeechStateKey(kind) && !activityNoted) this.speechTrigger.noteActivity();
   }
 
   /**
@@ -866,24 +1219,31 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   所以用 `replay:<characterId>` 当说话方 id，位置由回放化身给（锚点覆盖）。
    */
   syncReplayBeat(beat: ReplayBeat): void {
+    // 控制拍（@since task_210_04，M1④）：pause / resume / exit —— 只动表现层，
+    //   绝不碰真实单位 / 任务相位 / 总线（控制拍不进回放态板 ⇒ 不产生化身）。
+    if (beat.control) {
+      if (beat.control === 'pause') this.setReplayPaused(true);
+      else if (beat.control === 'resume') this.setReplayPaused(false);
+      else this.exitReplayPresentation();
+      return;
+    }
     if (beat.kind === 'reset') {
-      for (const avatar of this.replayBoard.list()) {
-        const anchorId = replayAnchorId(avatar.characterId);
-        this.speechLayer.clearUnit(anchorId);
-        this.speechLayer.clearAnchor(anchorId);
-      }
-      this.replayBoard.reset();
-      this.replayLayer.clear();
-      this.replayBubbleTick = 0;
-      // 回放插的旗子跟着收（画面要回到那一刻的样子，不是那一刻 + 后来）。
-      this.taskFxLayer.clearFlagsWithPrefix('replay:');
+      // 清场（seek / load 的清场语义）：顺手把「还没落地的镜头」与「在飞的镜头」收掉 ——
+      //   否则拖动时间轴后镜头还会自己飞到上一轮的位置（语义也不该混成「每次 seek 回全景」）。
+      this.cancelReplayFocus();
+      this.cancelReplayCameraTween();
+      this.clearReplayStage();
       return;
     }
     const avatar = this.replayBoard.apply(beat);
     if (!avatar) return;
 
     const unit = this.units.list().find((item) => item.characterId === avatar.characterId);
-    const position = replayAvatarPosition(
+    const building = beat.taskId
+      ? this.mapBuildings.find((item) => item.id === beat.taskId) ?? null
+      : null;
+    if (building) this.buildingLayer.highlight(building.id);
+    const position = building ?? replayAvatarPosition(
       avatar,
       unit ? unit.position : null,
       DEFAULT_WORLD_BOUNDS
@@ -914,6 +1274,100 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   }
 
   /**
+   * 清场（@since task_210_04）：化身、回放气泡、插的旗子、建筑高亮一并收掉。
+   * why 抽出来：reset（seek / load）与 exit（退场）都要它 —— 两者的差别只在镜头，
+   *   画面收尾口径必须**只有一份**（两份必然漂）。
+   */
+  private clearReplayStage(): void {
+    for (const avatar of this.replayBoard.list()) {
+      const anchorId = replayAnchorId(avatar.characterId);
+      this.speechLayer.clearUnit(anchorId);
+      this.speechLayer.clearAnchor(anchorId);
+    }
+    this.replayBoard.reset();
+    this.replayLayer.clear();
+    this.replayBubbleTick = 0;
+    // 回放插的旗子跟着收（画面要回到那一刻的样子，不是那一刻 + 后来）。
+    this.taskFxLayer.clearFlagsWithPrefix('replay:');
+    this.buildingLayer.clearHighlight();
+  }
+
+  /**
+   * 冻结 / 解冻回放表现（@since task_210_04，M1④）。
+   * 冻结范围：化身动画（ReplayLayer）+ 进行中的回放镜头补间 + 帧末聚焦（待落位的镜头）。
+   * why 不冻结整个 scene：真实单位 / 任务 / 总线照常走 —— 只冻结「演示回放」这一层。
+   */
+  private setReplayPaused(paused: boolean): void {
+    const changed = this.replayPaused !== paused;
+    this.replayPaused = paused;
+    this.replayLayer.setPaused(paused);
+    if (!changed) return;
+    if (paused) {
+      // 在飞的镜头补间定格；帧末聚焦（还没落地的那一拍）也按住不落地。
+      this.replayCameraTween?.pause();
+      if (this.replayFocusTimer) this.replayFocusTimer.paused = true;
+      return;
+    }
+    this.replayCameraTween?.resume();
+    if (this.replayFocusTimer) this.replayFocusTimer.paused = false;
+    // 冻结期间攒下的落位点：恢复时补上（暂停期间镜头不许自己动）。
+    if (this.replayFocusTarget) this.scheduleReplayFocus();
+  }
+
+  /** 取消未执行的帧末落位（退场 / 清场时）：否则它会在下一帧把镜头拉到旧位置。 */
+  private cancelReplayFocus(): void {
+    this.replayFocusTarget = null;
+    this.replayFocusScheduled = false;
+    this.replayFocusTimer?.remove(false);
+    this.replayFocusTimer = null;
+  }
+
+  /** 取消进行中的回放镜头补间（退场 / 清场时）。 */
+  private cancelReplayCameraTween(): void {
+    const tween = this.replayCameraTween;
+    this.replayCameraTween = null;
+    if (!tween) return;
+    tween.remove();
+    if (this.cameraTween === tween) this.cameraTween = null;
+  }
+
+  /**
+   * 退场（@since task_210_04，M1④）：Esc 退出演示时把现场收干净 ——
+   *   清化身 / 气泡 / 旗子 / 建筑高亮，取消未执行的帧末聚焦与在飞的镜头补间，镜头回全景。
+   * why 与 reset 分开：reset 是「回到某个时刻」（seek / load 的清场），exit 是「退出回放」——
+   *   语义混在一起就会出现「每次拖动时间轴都回全景」的怪事。
+   */
+  private exitReplayPresentation(): void {
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
+    this.clearReplayStage();
+    this.setReplayPaused(false);
+    this.syncCameraOverview();
+  }
+
+  /**
+   * M0 Atlas 双击项目格：推进到项目基地；若项目有当前任务，直接落在真实建筑上并高亮。
+   * 找不到任务建筑时退到角色，再退到世界中心，不伪造地块坐标。
+   */
+  syncDemoFocus(taskId?: string, characterId?: string): void {
+    const building = taskId ? this.mapBuildings.find((item) => item.id >= taskId) ?? null : null;
+    const unit = characterId
+      ? this.units.list().find((item) => item.characterId === characterId) ?? null
+      : null;
+    if (building) this.buildingLayer.highlight(building.id);
+    else this.buildingLayer.clearHighlight();
+    const target = building
+      ?? (unit ? { x: unit.position.x, y: unit.position.y } : null)
+      ?? {
+        x: DEFAULT_WORLD_BOUNDS.x + DEFAULT_WORLD_BOUNDS.width / 2,
+        y: DEFAULT_WORLD_BOUNDS.y + DEFAULT_WORLD_BOUNDS.height / 2,
+      };
+    this.releaseDirector();
+    this.releaseFollow();
+    this.tweenCameraTo({ center: target, zoom: CAMERA_METRICS.demoFocusZoom });
+  }
+
+  /**
    * 回放镜头跟到某个点（@since v3.3，task_082：「60 秒看完今天」的自动导演镜头）。
    *
    * why 归 world 而不是 hud：化身的确切落位只有 world 知道（真实单位位置 / 稳定槽位），
@@ -923,16 +1377,36 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    */
   private focusReplay(position: Point): void {
     this.replayFocusTarget = position;
+    // 冻结中（@since task_210_04）：镜头不许自己动 —— 落位点攒着，恢复时再补。
+    if (this.replayPaused) return;
+    this.scheduleReplayFocus();
+  }
+
+  /**
+   * 帧末合并落位（perf：一帧多拍只落一次）。
+   * @since task_210_04：定时器句柄留档 ⇒ 退场 / 清场时能取消它。
+   */
+  private scheduleReplayFocus(): void {
     if (this.replayFocusScheduled) return;
     this.replayFocusScheduled = true;
-    this.time.delayedCall(0, () => {
+    this.replayFocusTimer = this.time.delayedCall(0, () => {
       this.replayFocusScheduled = false;
+      this.replayFocusTimer = null;
       const target = this.replayFocusTarget;
       this.replayFocusTarget = null;
       if (!target) return;
+      if (this.replayPaused) {
+        // 落位途中被冻结 ⇒ 攒着，恢复时再落（暂停 = 画面完全定格）。
+        this.replayFocusTarget = target;
+        return;
+      }
       // 跟随镜头让位（两处镜头控制不能同时开 —— 同手动优先的口径）。
+      this.releaseDirector();
       this.releaseFollow();
-      this.tweenCameraTo({ center: { x: target.x, y: target.y }, zoom: this.view.current.zoom });
+      this.replayCameraTween = this.tweenCameraTo({
+        center: { x: target.x, y: target.y },
+        zoom: CAMERA_METRICS.demoFocusZoom,
+      });
     });
   }
 
@@ -969,6 +1443,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.dragStartScreen = { x: pointer.x, y: pointer.y };
     this.dragStartWorld = world;
     this.draggedFar = false;
+    if (this.projectOverviewLayer?.hitTest(world.x, world.y)) {
+      this.dragMode = 'project';
+      return;
+    }
 
     // 起点落在单位上就先按"点击"处理；落在空地才是框选
     this.dragMode = this.unitLayer.hitTest(world.x, world.y) === null ? 'box' : 'click';
@@ -979,6 +1457,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // why 拖拽中不判 hover：拖拽是在操作（框选 / 平移），不是悬停 —— 边拖边放大很吵。
     if (this.dragMode === 'none') {
       const hoverWorld = this.toWorldPoint(pointer);
+      if (this.projectOverviewLayer?.hitTest(hoverWorld.x, hoverWorld.y)) {
+        this.unitLayer.setHovered(null);
+        return;
+      }
       const hovered = this.unitLayer.hitTest(hoverWorld.x, hoverWorld.y);
       this.unitLayer.setHovered(hovered ? hovered.id : null);
       return;
@@ -1020,6 +1502,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       // 无选中 = 纯无操作（不硬凑聚焦）；中键短按 = 无操作。
       if (this.panButton === 'right' && !this.draggedFar) this.issueMoveCommand(pointer);
       this.panButton = null;
+      return;
+    }
+
+    if (mode === 'project') {
+      const start = this.projectOverviewLayer?.hitTest(this.dragStartWorld.x, this.dragStartWorld.y);
+      const end = this.toWorldPoint(pointer);
+      const hit = this.projectOverviewLayer?.hitTest(end.x, end.y);
+      if (!this.draggedFar && start && hit?.instanceId === start.instanceId && canEnterProject(start)) {
+        this.bridge.projectClick(start.instanceId);
+      }
       return;
     }
 
@@ -1162,6 +1654,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.releaseFollow();
     // 手动优先（task_081）：导演让位，本次切换退出。
     this.releaseDirector();
+    this.setProjectOverviewVisible(false);
     this.view.apply({ center: this.view.current.center, zoom });
     this.scheduleCameraFlush();
   }
@@ -1217,6 +1710,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   而相机位姿必须始终在边界内（上报 / 小地图视野框都按它算）。
    */
   private applyPanDelta(dx: number, dy: number): void {
+    this.setProjectOverviewVisible(false);
     const desired = this.panDesired ?? { ...this.view.current.center };
     this.panDesired = { x: desired.x + dx, y: desired.y + dy };
     const zoom = this.view.current.zoom;
@@ -1298,6 +1792,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       now: () => this.time.now,
       tweenTo: (pose, durationMs) => this.tweenCameraTo(pose, durationMs),
       place: (pose) => {
+        this.setProjectOverviewVisible(false);
         this.view.apply(pose);
       },
       schedule: (ms, fn) => {
@@ -1317,7 +1812,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * why 自己插值而不直接补间相机属性：相机位姿要过一遍钳制（camera-math），
    *   中间帧也得落在边界内 —— 补间相机 scroll 会绕过钳制。
    */
-  private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): void {
+  private tweenCameraTo(target: CameraPose, durationMs: number = CAMERA_METRICS.moveDurationMs): Phaser.Tweens.Tween {
+    this.setProjectOverviewVisible(false);
     this.cameraTween?.remove();
     const from = this.view.current;
     const lerp = (a: number, b: number, k: number): number => a + (b - a) * k;
@@ -1336,13 +1832,16 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
           zoom: lerp(from.zoom, target.zoom, k),
         });
       },
-      onComplete: () => {
+      onComplete: (tween: Phaser.Tweens.Tween) => {
         this.cameraTween = null;
+        // 回放自己发起的补间到此为止（别留一条死引用给暂停/退场去动）。
+        if (this.replayCameraTween === tween) this.replayCameraTween = null;
         // 补间途中的位姿被桥接层的合并窗口吞掉了最后一个 —— 收尾补发一次
         // （小地图视野框要落在最终位姿上，不然它会停在半路）。
         this.scheduleCameraFlush();
       },
     });
+    return this.cameraTween;
   }
 
   /**
@@ -1362,12 +1861,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     }
     // 输入焦点在输入框里 ⇒ 这次 ESC 归输入框：画布不动。
     if (owner === 'input') return;
-    this.releaseFollow();
-    // 手动优先（task_081）：ESC 回全景也是手动操作 —— 导演让位。
-    this.releaseDirector();
-    this.view.clearOvershoot();
-    this.rubberOffset = { x: 0, y: 0 };
-    this.tweenCameraTo(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS));
+    // 总览态 ⇒ 回战场；战场态 ⇒ 回全景（task_224 / S2a：ESC 在两态之间切换）。
+    if (this.projectOverviewLayer?.visible === true) {
+      this.syncCameraExitOverview();
+      return;
+    }
+    this.syncCameraOverview();
   }
 
   /**
@@ -1416,6 +1915,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   /** 相机归位（进副本仪式的正常收尾）：补间回 `overviewPose()`。 */
   private cameraHome(durationMs: number): void {
     this.tweenCameraTo(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS), durationMs);
+    this.setProjectOverviewVisible(true);
   }
 
   /** 相机归位（进副本仪式被跳过）：**瞬跳**回 `overviewPose()`（跳到末态，不补间）。 */
@@ -1423,6 +1923,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.cameraTween?.remove();
     this.cameraTween = null;
     this.view.apply(overviewPose(this.viewport(), DEFAULT_WORLD_BOUNDS));
+    this.setProjectOverviewVisible(true);
   }
 
   /**
@@ -1517,6 +2018,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.selectionBox.destroy();
     // 地面层与建筑层的显示对象 / tween / 定时器一并回收（perf：资源必须可清理）。
     this.buildingLayer.destroy();
+    // 依赖接力光路层（task_210_02）：显示节点 + 共享流光时钟一并回收（perf：资源必须可清理）。
+    this.dependencyFlowLayer.destroy();
+    if (this.projectOverviewLayer) this.projectOverviewLayer.destroy();
     this.groundLayer.destroy();
     // 氛围彩蛋层（task_079）：小云的 tween / 定时器 + 入夜巡检定时器一并回收。
     this.cloudLayer.destroy();
@@ -1529,6 +2033,10 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       this.speechLayer.clearAnchor(replayAnchorId(avatar.characterId));
     }
     this.replayBoard.reset();
+    // 回放控制态（@since task_210_04）：未落地的聚焦定时器与在飞的镜头补间一并回收（幂等）。
+    this.cancelReplayFocus();
+    this.cancelReplayCameraTween();
+    this.replayPaused = false;
     this.warmthTimer?.remove(false);
     this.warmthTimer = null;
     this.cameraTween?.remove();

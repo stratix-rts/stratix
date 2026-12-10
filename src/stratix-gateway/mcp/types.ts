@@ -10,8 +10,55 @@
  *   4. 在这里复制 core 的状态形状 —— 世界态只有 core/types.ts 一份真相，本文件只引用它。
  */
 
+import type {
+  AtlasAgentMoveInput,
+  AtlasAgentMoveResult,
+} from '../../app/services/atlas-agent-move-service';
+import type {
+  AtlasCopilotDispatchInput,
+} from '../../app/services/atlas-copilot-service';
+import type {
+  AtlasJointDebugMapEntry,
+  AtlasJointDebugStartInput,
+  AtlasJointDebugState,
+} from '../../app/services/atlas-joint-debug-service';
+import type { AtlasProjectionService } from '../../app/services/atlas-projection-service';
+import type { ContextFileStore } from '../../app/services/context-file';
+import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
+import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
+import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
+import type { GoalService } from '../../app/services/goal-service';
+import type {
+  IntegrationPipelineInput,
+  IntegrationPipelineReport,
+} from '../../app/services/integration-pipeline';
+import type { CapabilityStore } from '../../app/services/persistence/capability-store';
+import type { LabelStore } from '../../app/services/persistence/label-store';
+import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { ReviewService } from '../../app/services/review-service';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
+import type { TaskDriverService } from '../../app/services/task-driver';
+import type { TaskResultService } from '../../app/services/task-result';
+import type {
+  PullClaimOutcome,
+  PullClaimRequest,
+  PullCompleteOutcome,
+  PullCompleteRequest,
+  PullFailOutcome,
+  PullFailRequest,
+  PullHeartbeatOutcome,
+  PullQuestionOutcome,
+  PullQuestionRequest,
+  TaskStopOutcome,
+} from '../../app/services/task-service';
+import type { LabelReferenceCount } from '../../core/labels';
+import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
-import type { HudCommand, WorldState } from '../../core/types';
+import type { CharacterView, HudCommand, WorldState } from '../../core/types';
+
+/** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
+export type { GapRejectionInput };
 
 /** JSON-RPC 2.0 的请求 id。缺省（无 id）= 通知，按协议不回响应。 */
 export type JsonRpcId = string | number | null;
@@ -49,7 +96,12 @@ export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 export interface JsonSchemaProperty {
   readonly type?: string | readonly string[];
   readonly description?: string;
-  readonly enum?: readonly string[];
+  /**
+   * 取值词表。允许 null 的可枚举字段要把 `null` **写进 enum**（如 competence.*）：
+   * schema 广播出去后，合规的客户端侧校验器按 JSON Schema 语义把 enum 当无条件约束，
+   * enum 不含 null 就会拒掉服务端其实收的 null（wave-a 评审收修 A0-5）。
+   */
+  readonly enum?: readonly (string | null)[];
   readonly items?: JsonSchemaProperty;
   readonly properties?: Readonly<Record<string, JsonSchemaProperty>>;
   readonly required?: readonly string[];
@@ -134,6 +186,13 @@ export interface ToolSpec {
 export type McpErrorCode =
   | 'invalid_arguments'
   | 'unknown_character'
+  /**
+   * 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22）。
+   * why 与 unknown_character 分开：一个是「这个 id 没有」，一个是「它在，只是当前副本的世界态里
+   *   没有它」—— 模型据此让界面切回它所在的副本，而不是换 id 重试或以为角色没了。
+   *   失败信封带结构化 details（character_id / character_instance / active_instance）。
+   */
+  | 'character_not_in_active_instance'
   | 'character_unbound'
   | 'agent_not_installed'
   | 'character_offline'
@@ -141,8 +200,15 @@ export type McpErrorCode =
   | 'task_not_found'
   | 'task_not_cancellable'
   | 'task_capacity_exceeded'
+  | 'driver_not_active'
   | 'mission_not_found'
   | 'mission_capacity_exceeded'
+  /**
+   * 项目上下文文件（context.md）追加后会超过 2000 码点上限（stratix_context_append，§2.24）。
+   * why 单列一码而不并进 invalid_arguments：模型据此去「先压缩再追加」，
+   *   而不是把自己的文本改短一点再撞一次同样的墙。
+   */
+  | 'context_capacity_exceeded'
   /**
    * 编组任务已进终态（done / cancelled），该操作被拒。
    * why 单列一码而不并进 illegal_transition：两类拒绝要给人不同的说法 ——
@@ -164,7 +230,76 @@ export type McpErrorCode =
    * 模型据此去换一条可操作的会话（挑一条对话类会话），而不是以为会话没了再重列一遍。
    */
   | 'unsupported_kind'
-  | 'internal_error';
+  /**
+   * 调度策略的**内容**不合规（stratix_dispatch_policy_set，§2.27）：引用了不存在的池、数字不是正数、
+   * 多了未知字段……文案逐字段列出问题。
+   * why 单列一码而不并进 invalid_arguments：invalid_arguments 是「参数形状不对」（过不了入参 schema），
+   *   这一码是「形状对、内容不合规」—— 模型据此按字段改策略，而不是原样重发一次。
+   * 不带 details：问题清单已经拼进文案（路径 + 说明），附录 A「带 details 的码」不用为此改口。
+   */
+  | 'dispatch_policy_invalid'
+  /**
+   * 标签不在受控词表里（调度代码化 A0）：任务或画像带了词表里没有的标签。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_label_define 先把标签加进词表
+   *   （或改成已有的标签），而不是把自己的文本改短一点再撞一次同样的墙。失败信封带 details.unknown。
+   */
+  | 'unknown_label'
+  /**
+   * 能力登记表里没有这个 key（调度代码化 A0）：`<通道>+<模型>` 写错了，或这个 worker 还没登记。
+   * why 单列一码：模型据此去重列登记表确认 key、或用 stratix_worker_profile_set 登记，而不是重试同一个 key。
+   */
+  | 'capability_not_found'
+  /**
+   * 画像上的 `pool` 不是调度策略里已定义的池名（wave-a 评审收修 A2-4；docs/MCP-SPEC.md §2.30 / 附录 A）。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_dispatch_policy_get 看现有池、
+   *   或先 stratix_dispatch_policy_set 定义池，而不是反复换着拼写重试。失败信封带 details.pool。
+   */
+  | 'unknown_pool'
+  /**
+   * 拉取式认领的四个专用码（SAC A1，docs/MCP-SPEC.md §2.32 / 附录 A）。
+   * why 分四码而不并成「认领失败」一码：四者要给模型**不同的下一步** ——
+   *   no_claimable_task / claim_conflict 可重试（等一等、换下一条候选），
+   *   wake_ticket_invalid / task_not_claimable 不可重试（票作废了、任务领不了）。
+   *   失败信封带结构化 details（被排除的任务与原因 / 票面任务的逐条去向 / 下一条候选）。
+   */
+  | 'no_claimable_task'
+  | 'claim_conflict'
+  | 'wake_ticket_invalid'
+  | 'task_not_claimable'
+  /**
+   * 拉取式结局的持有校验两码（SAC B04，docs/MCP-SPEC.md §2.34–§2.36 / 附录 A）。
+   * why 分两码而不并成「不是你的任务」一码：task_not_held 是**归属**不对（不是 pull 任务 / 不在办 /
+   *   在别的 worker 名下）—— 换哪条任务都不会变；claim_epoch_mismatch 是**租约过期后 epoch 已递增**
+   *   —— 重新认领就能继续。模型据此分清「换一条」和「重新领这一条」。失败信封带 details。
+   */
+  | 'task_not_held'
+  | 'claim_epoch_mismatch'
+  /**
+   * 回执唯一绑定被破坏（SAC FIX5 · R4-01，docs/MCP-SPEC.md §2.32 / 附录 A）：唤醒票绑定了任务 A，
+   * 这次认领却要回任务 B 的回执 —— 认领没提交、票没消费。why 单列一码：worker 据此知道**错在票侧**
+   * （票是编排方签的），该做的是向编排方报告换票，而不是换条任务硬干、也不是拿同一张票反复重试。
+   */
+  | 'wake_receipt_mismatch'
+  /**
+   * goal 爬山循环的三码（SAC E15，docs/MCP-SPEC.md §2.38–§2.40 / 附录 A）。
+   * why 分三码而不并成一个「goal 失败」：三者要给模型**不同的下一步** ——
+   *   goal_not_found 是这条任务没有 goal（先 stratix goal set 挂载 / 换一条）；
+   *   goal_not_climbing 是 goal 已终态（converged / stalled / aborted，读 phase 照实回报，别再推进）；
+   *   goal_evidence_unreadable 是证据文件读不了（换一份有效证据重试）。失败信封带 details.ref。
+   */
+  | 'goal_not_found'
+  | 'goal_not_climbing'
+  | 'goal_evidence_unreadable'
+  | 'internal_error'
+  /**
+   * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
+   * 工具不在白名单 / task_id 与令牌不符 / 令牌过期或已吊销。文案说清是哪一条不满足。
+   * 只在 server.ts 的 tools/call 入口由 guard 抛出，不是任何工具自己声明的码。
+   *
+   * 声明的先后与 envelope.ts 的 MCP_ERROR_CATALOG 同序（SAC 批次集成 wave-a）：其它切片新加的码
+   * 一律排在 internal_error 之前，task_scope_violation 紧跟其后、排在末尾（registry.test.ts 钉住了这两点）。
+   */
+  | 'task_scope_violation';
 
 /**
  * 一轮角色对话的结果（app 层 chat-service 的对外投影 —— MCP 只读这个形状，不认识抽屉）。
@@ -193,6 +328,19 @@ export interface ChatRoundOutcome {
   readonly messageId: string | null;
 }
 
+/** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
+export interface AtlasMcpHost {
+  readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
+  dispatch(input: AtlasCopilotDispatchInput): Promise<AtlasCopilotStatusResult>;
+  dispatchStatus(requestId: string): AtlasCopilotStatusResult | null;
+  moveAgent(input: AtlasAgentMoveInput): Promise<AtlasAgentMoveResult>;
+  startJointDebug(input: AtlasJointDebugStartInput): Promise<AtlasJointDebugState>;
+  advanceJointDebug(orchestrationId: string): Promise<AtlasJointDebugState | null>;
+  getJointDebug(orchestrationId: string): AtlasJointDebugState | null;
+  listJointDebug(): readonly AtlasJointDebugMapEntry[];
+  runIntegration(input: IntegrationPipelineInput): Promise<IntegrationPipelineReport>;
+}
+
 /**
  * 数据面端口（MCP 侧对 core 总线与状态的**唯一**依赖面）。
  *
@@ -207,6 +355,38 @@ export interface McpHost {
   readonly dispatchCommand: (command: HudCommand) => void;
   /** 只读：取任务输出**全文**（SQLite 投影）；取不到返回 null（此时回摘要）。 */
   readonly readTaskOutput?: (taskId: string) => Promise<string | null>;
+  /** 幂等派单键的跨重启反查；仅在请求携带 key 时调用。 */
+  readonly findTaskByIdempotencyKey?: (key: string) => Promise<PersistedTaskRecord | null>;
+  /**
+   * 只读：按 id 查**在档**角色（@since mission_1796650494948_11 R2）—— store 里没有就回库查
+   * （characters 表）；两处都没有返回 undefined（不编造）。
+   *
+   * why 是端口：世界态跟着界面进入的副本走 —— 有客户端进了别的副本 / 退到大厅之后，
+   *   `state.characters` 被整份替换，本副本的角色对只认 store 的角色守门就成了 unknown_character
+   *   （2026-12-07 真机事故）。守门据此把「在档但被换出活跃副本」与「不存在」分开报；
+   *   **不放宽守门**（该拒照拒），只是拒绝的理由要说对。
+   * 缺省 = 宿主没有回库的通路（stdio 等）⇒ 不挂这个键 ⇒ 守门行为逐字不变。
+   * 组合根的权威实现 = service/boot.ts 的 `resolveCharacter`（与派单 cwd 同一把尺子）。
+   */
+  readonly findCharacterRecord?: (characterId: string) => CharacterView | undefined;
+  /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
+  readonly taskResults?: TaskResultService;
+  /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */
+  readonly drivers?: TaskDriverService;
+  /**
+   * **受控停止一条在跑 / 待批准的角色任务**（@since task_252）—— 外部 driver 唯一的停止入口。
+   *
+   * why 是**端口**而不是 HudCommand：停止要真的**杀进程**（transport 的 AbortSignal →
+   *   killTree → PID namespace 边界退出），那件事只有握着执行现场的 app 层 task-service 做得成；
+   *   core 只判相位、碰不到进程（core 零 IO 铁律）—— 与 session.resume / pipeline.start
+   *   同一纪律（core 不认识"活儿怎么跑"，只转发）。
+   *
+   * 权威实现 = app/services/task-service.ts 的 `TaskService.stopTask`（唯一一份语义）。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装停掉了。
+   */
+  readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /** 当前 MCP 端点的缺省来源：公共端点 external:mcp，内置副驾端点 ui-copilot。 */
+  readonly defaultDriver?: string;
   /**
    * 只读：会话读口（core/session 的 SessionReadPort —— 会话摘要列表 / 单条 / 事件流）。
    *
@@ -231,4 +411,153 @@ export interface McpHost {
    * 绝不自己造一条回复。
    */
   readonly sendChatRound?: (characterId: string, text: string) => Promise<ChatRoundOutcome>;
+  /**
+   * 项目级上下文文件（context.md）的存储端口（mission_1796653799590_25）。
+   *
+   * why 是端口而不是工具直接开文件：落盘只在 service 进程（dataDir 归它管），stdio 等宿主没有 dataDir。
+   * 缺省 = 本进程没有上下文存储，工具如实报 internal_error，绝不回一个空文件假装「没有上下文」。
+   * 与编组任务检查点的分工：检查点是任务级（挂在一条 mission 上），这里是项目级（跨任务跨会话）。
+   */
+  readonly contextFile?: ContextFileStore;
+  /**
+   * 缺口账本（mission_1796653799589_22 K2）：MCP 拒绝口与副驾摘要共用的读写端口。
+   *
+   * why 是端口：账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有账本（stdio 等宿主）：被拒时**不记**，副驾摘要如实报 not_available。
+   * 契约：`record` 不抛错（写失败由账本自己留痕），被拒调用的回执永远照常返回。
+   */
+  readonly gapLedger?: GapLedger;
+  /**
+   * 需求门账本（mission_1796617749310_16 R2）：拆解登记（children[i].gate）、人工关单拦截
+   * （stratix_mission_complete）与副驾摘要（requirement_gates 段）共用的读写端口。
+   *
+   * why 是端口：与缺口账本同款 —— 账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有账本（stdio 等宿主）：带 gate 的拆解在派发前被拒（零副作用），副驾摘要如实报
+   * not_available。裁定（recordVerdict）不在这里记 —— 那是 service 任务收尾的活。
+   * 契约：`register` 冲突返回 null（不抛）。
+   */
+  readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 自循环（评估-优化循环）的只读读口（mission_1796770596007_7 S2）：副驾摘要 `needs_you` 段的自循环一路只读它。
+   *
+   * why 是端口：自循环状态住在本进程的 store（service 进程的内存 + 审计文件），**不在 WorldState 里** ——
+   * 只认 McpHost 的工具层只能经 service 端口读，不直接 import 那个 store。
+   * 缺省 = 宿主没有自循环读口（stdio 等未接 service 的宿主）⇒ `needs_you.sources.eval_loops` 如实报
+   * not_available，那一路不进 items（它在 counts 里是 0 不表示没有在等的自循环）。
+   * 只取 `list`：这一段只读 —— 不确认、不停自循环。
+   */
+  readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
+  /** Atlas 全局投影与编排；stdio 等未接 service 的宿主不提供，工具如实报错。 */
+  readonly atlas?: AtlasMcpHost;
+  /**
+   * 任务作用域凭据端口（SAC A3）：签发 / 校验 / 吊销 `st_…` 作用域令牌。
+   *
+   * why 是端口：登记表落盘在 service 进程（`<dataDir>/task-claim-credentials.json`，只存哈希），
+   * 协议层与工具层不认识文件。中央 scope guard（scope-guard.ts）经它校验
+   * `Authorization: Bearer st_…`；认领处经 `issueTaskClaimCredential` 签发；收尾处经
+   * `revokeTaskClaimCredential` 吊销。
+   * 缺省 = 本进程没有凭据口（stdio 等宿主）：不带 `st_` 令牌的调用照常（legacy），
+   * 带了 `st_` 令牌的一律拒（校验不了就不放行，绝不退回 legacy）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * 调度策略服务（调度代码化设计 DESIGN §6：哪个池先领 / 强池留给谁 / 各池怎么分摊）——
+   * stratix_dispatch_policy_get / _set 的端口。
+   *
+   * why 是端口：策略文件与审计账本落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件。
+   * 缺省 = 本进程没有调度策略（stdio 等宿主）⇒ 工具如实报 internal_error，
+   * 绝不回一份默认策略假装「策略是空的」。
+   */
+  readonly dispatchPolicy?: DispatchPolicyService;
+  /**
+   * 标签词表存储（调度代码化 A0）：stratix_label_define 经它读写受控词表。
+   *
+   * why 是端口：词表落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件；
+   * 词表是调度配置，不进 WorldState、不进 SQLite。
+   * 缺省 = 本进程没有词表存储（stdio 等宿主）⇒ 工具如实报 internal_error，绝不回一份起始词表假装读到了。
+   */
+  readonly labelStore?: LabelStore;
+  /**
+   * 能力登记表存储（调度代码化 A0）：stratix_capability_get / stratix_worker_profile_set 经它读写。
+   * 口径同 labelStore：缺省 = 本进程没有登记表 ⇒ 工具如实报 internal_error，不回空列表冒充「没有 worker」。
+   */
+  readonly capabilityStore?: CapabilityStore;
+  /**
+   * 标签引用计数（调度代码化 A0）：移除标签前查「还有多少任务、多少画像在用它」。
+   *
+   * why 是端口：任务记录与画像的引用要跨存储数（任务在世界态、画像在能力登记表），工具层不自己去扫。
+   * 生产实现 = service/label-ports.ts 的 `createLabelReferenceCounter`（数世界态里任务单的
+   * kind / requires / excludes 与登记表记录的 labels），组合根（index.ts）挂到两个 host 上。
+   * 缺省 = 不挂这个键 ⇒ 工具用 core/labels 恒回 0 的缺省实现（noLabelReferences；stdio 等宿主）。
+   */
+  readonly countLabelReferences?: (label: string) => LabelReferenceCount;
+  /**
+   * 拉取式认领口（SAC A1）—— `stratix_task_claim` 的唯一落点。
+   *
+   * why 是端口而不是 HudCommand：认领要在提交前**同步落库**、提交后**准备隔离工作区**（建 worktree），
+   *   那两件事只有握着执行环与存储件的 app 层 task-service 做得成（core 零 IO）；读-判-写在它那边
+   *   的一个同步段里完成（原子性由那里保证），工具不另写一套裁决。
+   * 权威实现 = app/services/task-service.ts 的 `claimPullTask`。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装领到。
+   */
+  readonly claimPullTask?: (request: PullClaimRequest) => Promise<PullClaimOutcome>;
+  /**
+   * 拉取式续租口（SAC A1）—— `stratix_task_heartbeat` 的唯一落点：给认领持有中的任务延长租约。
+   * 权威实现 = app/services/task-service.ts 的 `heartbeatPullTask`；缺省口径同 claimPullTask。
+   */
+  readonly heartbeatPullTask?: (taskId: string) => PullHeartbeatOutcome;
+  /**
+   * 标签词表校验口（SAC A1）—— `stratix_task_enqueue` 的 requires / excludes（完整标签
+   * `<命名空间>:<名字>`）与 kind（按 `kind:<名字>` 问）是否在受控词表里。
+   *
+   * why 是端口：词表归调度代码化 A0（落盘在 service 进程），协议层与工具层不认识词表。
+   * 生产实现 = service/label-ports.ts 的 `createLabelValidator`，组合根（index.ts）挂到两个 host 上。
+   * 缺省 = 不挂这个键 ⇒ 工具只查**形状**（`<命名空间>:<名字>`），入队不被词表卡死（stdio 等宿主）。
+   * 契约：回 true = 在词表里；回 false = 不在（工具报 unknown_label，details.unknown 列出是哪些）。
+   * 校验口应当是纯查询，不抛错。
+   */
+  readonly labelValidator?: (label: string) => boolean;
+  /**
+   * 拉取式结局三口（SAC B04）—— `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`
+   * 的唯一落点：只对调用方持有的在办 pull 任务生效，读-判-写在 app 层 task-service 的一个同步段里
+   * （core 零 IO），工具不另写一套持有校验。
+   * 权威实现 = app/services/task-service.ts 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这些键 ⇒ 工具如实报 internal_error，绝不假装收了。
+   */
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
+  readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
+  /**
+   * 评审裁决口（SAC C08）—— `stratix_review_submit` 的唯一落点：worker 对**自己持有的在办
+   * kind=review 任务**提交结构化裁决（approve / request_changes + findings）。持有校验与
+   * 结局三件是同一份（`adjudicatePullTaskHolder`），在 app 层 review-service 的一个同步段里，
+   * 工具不另写一套。服务收下后暂存（进程内有界），评审任务收尾事件驱动被评审任务
+   * （approve ⇒ review_passed；request_changes ⇒ 返修；用尽/读不出 ⇒ 转副驾）。
+   * 权威实现 = app/services/review-service.ts 的 `createReviewService`（组合根创建并订阅总线）。
+   * 缺省 = 本进程没有评审服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装收下裁决。
+   */
+  readonly reviewService?: ReviewService;
+  /**
+   * goal 爬山循环服务（SAC E15）—— `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`
+   * 的唯一落点：get 只读；propose 只提案不采纳（暂存 latest-wins）；advance 读证据文件
+   * （gates.json / C08 verdict）→ computeGoalScore → 状态机裁决 → 落库 + 轨迹 + 事件。
+   * 权威实现 = app/services/goal-service.ts 的 `createGoalService`（组合根创建并挂到两个 host）。
+   * 缺省 = 本进程没有 goal 服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装推进了一轮。
+   */
+  readonly goalService?: GoalMcpPort;
+}
+
+/**
+ * goal 服务暴露给 MCP 层的最小面（SAC E15）：结构上就是 app 层 GoalService 的只读子集
+ * （describeGoal / proposeGoal / advanceGoal）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
+ */
+export type GoalMcpPort = Pick<GoalService, 'describeGoal' | 'proposeGoal' | 'advanceGoal'>;
+
+/**
+ * 一次 MCP 调用的**传输层上下文**（SAC A3）—— 协议层不认识 HTTP / express，传输层只把它需要的
+ * 请求级事实按这里的形状交过来。stdio 等没有头的传输不传。
+ * 当前只有一个字段：`Authorization` 头原文（中央 scope guard 据此解析 principal；传输层只转交、不解析）。
+ */
+export interface McpCallContext {
+  readonly authorization?: string;
 }

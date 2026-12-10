@@ -1,0 +1,196 @@
+{
+ "shots": [
+  {
+   "label": "a-master",
+   "file": "/tmp/ab2100304/out/a-master-full-1440.png",
+   "tour1": {
+    "clicked": 0,
+    "seen": false
+   },
+   "tour2": {
+    "clicked": 0,
+    "seen": false
+   },
+   "veilAfter": false,
+   "units": [
+    {
+     "name": "执矩",
+     "sx": 720,
+     "sy": 450
+    },
+    {
+     "name": "拾薪",
+     "sx": 566,
+     "sy": 450
+    },
+    {
+     "name": "衡宇",
+     "sx": 874,
+     "sy": 603
+    },
+    {
+     "name": "观澜",
+     "sx": 413,
+     "sy": 603
+    },
+    {
+     "name": "织云",
+     "sx": 1027,
+     "sy": 757
+    },
+    {
+     "name": "砚青",
+     "sx": 259,
+     "sy": 757
+    }
+   ],
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "label": "b-idle",
+   "file": "/tmp/ab2100304/out/b-idle-full-1440.png",
+   "tour1": {
+    "clicked": 0,
+    "seen": false
+   },
+   "tour2": {
+    "clicked": 0,
+    "seen": false
+   },
+   "veilAfter": false,
+   "units": [
+    {
+     "name": "执矩",
+     "sx": 720,
+     "sy": 450
+    },
+    {
+     "name": "拾薪",
+     "sx": 566,
+     "sy": 450
+    },
+    {
+     "name": "衡宇",
+     "sx": 874,
+     "sy": 603
+    },
+    {
+     "name": "观澜",
+     "sx": 413,
+     "sy": 603
+    },
+    {
+     "name": "织云",
+     "sx": 1027,
+     "sy": 757
+    },
+    {
+     "name": "砚青",
+     "sx": 259,
+     "sy": 757
+    }
+   ],
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "label": "a-master-narrow",
+   "file": "/tmp/ab2100304/out/a-master-narrow-full-640.png",
+   "tour1": {
+    "clicked": 0,
+    "seen": false
+   },
+   "tour2": {
+    "clicked": 0,
+    "seen": false
+   },
+   "veilAfter": false,
+   "units": [
+    {
+     "name": "执矩",
+     "sx": 320,
+     "sy": 450
+    },
+    {
+     "name": "拾薪",
+     "sx": 224,
+     "sy": 450
+    },
+    {
+     "name": "衡宇",
+     "sx": 416,
+     "sy": 546
+    },
+    {
+     "name": "观澜",
+     "sx": 128,
+     "sy": 546
+    },
+    {
+     "name": "织云",
+     "sx": 512,
+     "sy": 642
+    },
+    {
+     "name": "砚青",
+     "sx": 32,
+     "sy": 642
+    }
+   ],
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "label": "b-idle-narrow",
+   "file": "/tmp/ab2100304/out/b-idle-narrow-full-640.png",
+   "tour1": {
+    "clicked": 0,
+    "seen": false
+   },
+   "tour2": {
+    "clicked": 0,
+    "seen": false
+   },
+   "veilAfter": false,
+   "units": [
+    {
+     "name": "执矩",
+     "sx": 320,
+     "sy": 450
+    },
+    {
+     "name": "拾薪",
+     "sx": 224,
+     "sy": 450
+    },
+    {
+     "name": "衡宇",
+     "sx": 416,
+     "sy": 546
+    },
+    {
+     "name": "观澜",
+     "sx": 128,
+     "sy": 546
+    },
+    {
+     "name": "织云",
+     "sx": 512,
+     "sy": 642
+    },
+    {
+     "name": "砚青",
+     "sx": 32,
+     "sy": 642
+    }
+   ],
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  }
+ ]
+}

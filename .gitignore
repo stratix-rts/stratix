@@ -14,6 +14,13 @@ build/
 #   值得在忽略清单里占一行 —— 万一日后有人放开 dist/ 的部分路径，这条规则仍在守门。
 dist/frontend/fx/
 
+# Python
+# 字节码缓存是解释器运行产物，本地生成、随时可再生，绝不入库
+# why 显式点名：跑一次 python3 单测就会在脚本目录旁写出 __pycache__/，
+#   而 .gitignore 不含这两条时，这些未跟踪垃圾会被现场保存（git add -A）误提交。
+__pycache__/
+*.pyc
+
 # Environment
 .env
 .env.local
@@ -33,6 +40,8 @@ Thumbs.db
 # Logs
 logs/
 *.log
+# why 例外：CLI 日志 / stderr 样本是单测夹具，__fixtures__/ 下的 .log 不需要 git add -f（仓规测试：src/architecture/__tests__/repo-ignore-rules.test.ts）；logs/、npm-debug.log* 与不在夹具目录里的 *.log 仍被忽略
+!**/__fixtures__/**/*.log
 npm-debug.log*
 
 # Runtime data

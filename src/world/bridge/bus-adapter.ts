@@ -14,6 +14,9 @@
  *   - state 通道 → 场景（@since v3.3，task_184 / M1-10）：转发**前**按当前 instanceId 过滤 ——
  *     转发给场景的 units / missions / tasks **全部**属于当前副本（scope 感知转发）；
  *     当前副本的真相来源 = state 通道的 `activeInstanceId`（随 store 同步广播，见下）；
+ *   - state 通道 → 场景（@since task_210_03_02）：转发**人设个性档案索引**
+ *     （characters → 角色 id → 口头禅 / 个性动作），战场据此演个性动作、冒口头禅；
+ *     只在索引真的变了时才转发（每次广播都走 applyState ⇒ 不重发）。
  *   - state 通道 → 场景（@since v3.3，task_187 / M1-13）：再转发**活跃副本的实例视图**
  *     （`projectInstances` 里命中 `activeInstanceId` 的那一条）→ syncInstanceView，
  *     战场据此画「进副本仪式」的副本名牌（名字 / 分支 / 路径尾段）。
@@ -31,6 +34,12 @@
  *     转发的同名事件）→ syncUnitFocus，场景把镜头对到该单位；
  *   - world 通道 → 场景（@since v3.3，task_161）：level.up（app 层 progression-service 广播的
  *     角色升级事件）→ syncLevelUp，场景在该角色所在单位脚下播升级光环（sheet 动画特效）。
+ *   - 主动重放（@since v3.3，task_210_06 / R8）：WorldBridgeOptions.readState 注入**唯一**状态读口
+ *     （组合根给的 worldStore 读口），refresh() 让桥把**当前**快照走一遍与 onState **同一份**
+ *     applyState 投影（scope 过滤 / 单位 / 选择 / 任务 / 副本视图）——
+ *     why 需要它：远程合同「state 快照先于 world project.changed」⇒ 快照可能在桥订阅**之前**到达
+ *     （store.subscribe 不回放历史）⇒ 那份快照对战场永远缺席（R3 的延迟重放只是补发，仍依赖时序运气）。
+ *     场景在**全部表现层与相机控制器装配完成后**主动 refresh 一次 ⇒ 早晚两种到达顺序都覆盖。
  * 输出：端口回调（渲染侧）+ bus 的 world 通道（业务侧）。
  * 禁止事项：
  *   1. import phaser 或任何 hud / vue / legacy(stratix-rts) 文件 —— 铁律：world 只认识 core/types 与 core/bus；
@@ -42,11 +51,16 @@
  */
 
 import { emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
-import { scopeOf } from '../../core/project/entity-scope';
+import { atlasAnomalyLabels, projectAtlasInstance } from '../../core/project/atlas-projection';
+import type { AtlasUnitSummary, AtlasUnitStatus } from '../../core/project/atlas-projection';
+import { filterInstanceScope, scopeOf } from '../../core/project/entity-scope';
+import { instanceDisplayName } from '../../core/project/instance-display';
 import type { SpeechKey } from '../../core/theme/bubble-copy';
+import type { PersonalityProfile } from '../../core/theme/personality';
 import {
   DEFAULT_INSTANCE_ID,
   type Bounds,
+  type CameraViewMode,
   type CharacterTask,
   type ClickMods,
   type MissionView,
@@ -63,10 +77,24 @@ import {
 import type { DirectorEventKind } from '../camera/director-policy';
 import type { TaskFxPhase } from '../objects/task-fx';
 
+import { personalityIndex, samePersonalityIndex } from './personality-index';
+
 export type { TaskFxPhase } from '../objects/task-fx';
 
 /** 相机事件的最小上报间隔（ms）。窗口内只保留最后一个位姿，等 flush 或下一次放行再发。 */
 export const CAMERA_EVENT_INTERVAL_MS = 120;
+
+/**
+ * **世界状态读口**在 game.registry 里的键（@since v3.3，task_210_06 / R8）。
+ *
+ * 值形状 = `() => WorldState`（组合根注入的唯一读口：生产传 `() => worldStore.getState()`）。
+ * why 走 registry（而不是构造器注入）：场景由 Phaser 实例化，构造器拿不到注入 ——
+ *   与 UNIT_SPRITE_SOURCE_KEY / REDUCED_MOTION_KEY 同一模式。
+ * why 键名带命名空间（`stratix:`）：registry 是全局键仓，别人的键不许撞车。
+ * why world 不 import core/store：铁律 —— world 只认识 core/types 与 core/bus，
+ *   状态的**取用**由组合根（唯一认识 store 的人）接上，world 只拿到一个「读口」。
+ */
+export const WORLD_STATE_READ_KEY = 'stratix:world-state-read';
 
 // 实体的**有效归属**（副本 scope）—— COALESCE 口径（design §1.2.1 / R1-03）。
 //   ★ 口径的**唯一**出处在 core（@since v3.3，task_204 / M2-07）：
@@ -87,6 +115,95 @@ function activeInstanceView(state: WorldState): ProjectInstanceView | null {
   const activeId = state.activeInstanceId ?? null;
   if (!activeId) return null;
   return (state.projectInstances ?? []).find((view) => view.instanceId === activeId) ?? null;
+}
+
+export interface ProjectOverviewItem {
+  readonly instanceId: ProjectInstanceId;
+  readonly projectName: string;
+  readonly current: boolean;
+  readonly archived: boolean;
+  readonly active: boolean | null;
+  readonly activeTaskCount: number | null;
+  /**
+   * 该副本的「待办 / 排队」任务数（@since task_223 / S3）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.queuedTaskCount`）；非当前副本读的是缓存摘要
+   * `ProjectInstanceOverviewSummary`，它没有这一项 ⇒ **null（未知），不回落成 0**。
+   */
+  readonly queuedTaskCount: number | null;
+  /**
+   * 该副本单位五型各多少个（@since task_223 / S3；键 = idle / executing / failed /
+   * completed / offline）。同上：当前副本现算，非当前副本 ⇒ null（未知）。
+   */
+  readonly unitStatusCounts: Readonly<Record<AtlasUnitStatus, number>> | null;
+  /**
+   * 该副本的单位摘要（五色口径 = summarizeAtlasUnits；@since task_223 / S4a）。只有**当前副本**有真实值
+   * （现算的 `AtlasInstanceSummary.units`）；非当前副本的缓存摘要没有单位 ⇒ **null（未知）**，
+   * 不回落成空数组（空数组 = 「确实没有单位」，是另一种事实）。
+   */
+  readonly units: readonly AtlasUnitSummary[] | null;
+  /**
+   * 异常分项文案（atlasAnomalyLabels 的结果；@since task_223 / S4a）。当前副本现算；非当前副本的缓存摘要
+   * 只有汇总位 hasAnomaly、没有分项 ⇒ **null（未知）**，不回落成空数组、也不拿汇总位编造分项。
+   */
+  readonly anomalyLabels: readonly string[] | null;
+  readonly hasAnomaly: boolean | null;
+  readonly directoryMissing: boolean;
+}
+
+export function projectOverviewItems(state: WorldState, now = Date.now()): readonly ProjectOverviewItem[] {
+  const projectNames = new Map((state.projects ?? []).map((project) => [project.id, project.name]));
+  return Object.freeze((state.projectInstances ?? []).map((instance) => {
+    const current = state.activeInstanceId === instance.instanceId;
+    const projectName = projectNames.get(instance.projectId)?.trim()
+      || instanceDisplayName(instance, instance.projectId);
+    const archived = instance.archived || instance.status === 'archived';
+    if (current) {
+      const summary = projectAtlasInstance({
+        instance,
+        entities: {
+          units: filterInstanceScope(state.units, instance.instanceId),
+          tasks: filterInstanceScope(state.tasks ?? [], instance.instanceId),
+          sessions: filterInstanceScope(state.sessions ?? [], instance.instanceId),
+        },
+        now,
+        projectName,
+      });
+      return Object.freeze({
+        instanceId: instance.instanceId,
+        projectName: summary.projectName,
+        current,
+        archived,
+        active: summary.active,
+        activeTaskCount: summary.activeTaskCount,
+        queuedTaskCount: summary.queuedTaskCount,
+        unitStatusCounts: summary.unitStatusCounts,
+        units: summary.units,
+        anomalyLabels: atlasAnomalyLabels(summary),
+        hasAnomaly: summary.hasAnomaly,
+        directoryMissing: summary.directoryMissing,
+      });
+    }
+
+    const summary = instance.overview;
+    const directoryMissing = summary?.directoryMissing
+      ?? (instance.missing === true || instance.status === 'missing');
+    return Object.freeze({
+      instanceId: instance.instanceId,
+      projectName,
+      current,
+      archived,
+      active: summary?.active ?? null,
+      activeTaskCount: summary?.activeTaskCount ?? null,
+      // 缓存摘要没有排队数 / 单位五型计数这两项 ⇒ 未知（null）；不拿 0 冒充「已知为零」。
+      queuedTaskCount: null,
+      unitStatusCounts: null,
+      // 缓存摘要同样没有单位明细、没有异常分项 ⇒ 未知（null）；不编造（空数组会被读成「确实没有」）。
+      units: null,
+      anomalyLabels: null,
+      hasAnomaly: summary?.hasAnomaly ?? (directoryMissing ? true : null),
+      directoryMissing,
+    });
+  }));
 }
 
 /** 场景侧需要被 state 驱动的接口（由 BattlefieldScene 实现）。 */
@@ -114,6 +231,14 @@ export interface WorldScenePort {
    * 视口钳制（比 core 的点钳制多一层视口半宽，双重钳制同源无害）。
    */
   syncCameraCenter?(x: number, y: number): void;
+  /** 回到当前战场的全景；只动镜头，不改变项目或任务状态。 */
+  syncCameraOverview?(): void;
+  /**
+   * 离开总览回战场（@since task_224 / S2a；world 通道上的 camera.exit-overview 转发进场景）
+   *   —— 总览态下顶栏品牌位的「返回战场」。可选成员：不实现不破编译（同 syncCameraOverview 惯例）。
+   *   只动镜头与项目标记的可见性，不改变项目或任务状态。
+   */
+  syncCameraExitOverview?(): void;
   /**
    * 镜头震动钩子（@since v3.3，task_080）：world 通道上的 camera.shake（HudCommand 同名命令
    *   经 core 钳制后的转发形态）转发进场景 —— 里程碑大字落下时的一记小震（Phaser 相机 shake）。
@@ -164,6 +289,8 @@ export interface WorldScenePort {
    *   也不该留在状态快照里 —— 它是"把今天再演一遍"，不是"今天是什么"）。
    */
   syncReplayBeat?(beat: ReplayBeat): void;
+  /** M0 演示镜头：高亮当前任务地块并平滑推进；纯表现，不改业务状态。 */
+  syncDemoFocus?(taskId?: string, characterId?: string): void;
   /**
    * 导演模式事件钩子（@since v3.3，task_081）：world 通道上的 task.started / completed / failed
    * 转发进场景 —— 导演控制器据此编排镜头（缓动到事件点 → 停留 → 回全景）。
@@ -219,11 +346,25 @@ export interface WorldScenePort {
    *   `activeInstanceId` 为 null（大厅态）⇒ 传 null（名牌不画）。
    */
   syncInstanceView?(view: ProjectInstanceView | null): void;
+  /** 全部真实实例的只读总览摘要；空数组只来自已收到的空清单。 */
+  syncProjectOverview?(items: readonly ProjectOverviewItem[]): void;
+  /**
+   * 人设档案索引钩子（@since task_210_03_02）：state 通道上的 characters（角色档案全表）
+   * → 解析后的个性档案索引（角色 id → 口头禅 / 个性动作）转发进场景 ——
+   * 战场据此在任务事件上演个性动作、在完工时冒口头禅。
+   *
+   * 可选成员：不实现不破编译（同 syncTaskEvent 惯例）。
+   * 只在索引**真的变了**时才转发（见 applyState）⇒ 状态每次广播不会重复惊动场景。
+   * why 转发解析后的档案而不是整份 persona 文本：表现层只要「这个人声明了什么」，
+   *   解析口径留在 core/theme/personality.ts（唯一事实源），world 不重写一份。
+   */
+  syncPersonalities?(index: ReadonlyMap<string, PersonalityProfile>): void;
 }
 
 /** 场景侧的交互出口：场景调这些方法，桥接层负责转成 WorldEvent 发给 core。 */
 export interface WorldEventSink {
   unitClick(unitId: string, mods: ClickMods): void;
+  projectClick(instanceId: ProjectInstanceId): void;
   /**
    * 双击单位 → 打开该 agent 的**单独聊天框**（@since v3.3，task_214 / IX-03）。
    * 走 WorldEvent 的 `unit.chat.open`（铁律：世界层不发 HudCommand，也不直调 HUD）——
@@ -238,6 +379,13 @@ export interface WorldEventSink {
    */
   selectionBox(bounds: Bounds, hitUnitIds?: readonly string[], additive?: boolean): void;
   cameraMoved(center: Point, zoom: number): void;
+  /**
+   * 相机视图态上报（@since task_224 / S2a）：场景在「总览 / 战场」翻转时调本方法，
+   * 桥接层**直接**发 camera.viewmode —— 不走 cameraMoved 的合并窗口：翻转是低频离散事件，
+   * 吞掉一次 HUD 就会停在错的态上。消费者是 HUD（品牌位双态与读屏播报）；
+   * core 状态机不消费（相机与图层可见性的真相在世界层，不写 WorldState）。
+   */
+  cameraViewMode(mode: CameraViewMode): void;
   /** 补发被合并窗口吞掉的最后一次相机位姿（拖拽结束 / 滚轮停止时调用）。 */
   flushCamera(): void;
   /**
@@ -280,6 +428,16 @@ export interface WorldBridge extends WorldEventSink {
    *   与 scope 过滤同一口径（见 createWorldBridge 内部注释）。
    */
   scope(): ProjectInstanceId;
+  /**
+   * 主动重放**当前**世界态（@since v3.3，task_210_06 / R8）。
+   *
+   * why 需要：远程合同「state 快照先于 world project.changed」⇒ 快照可能在桥订阅**之前**到达
+   *   （core/store.ts 的 subscribe 不回放历史）⇒ 那份快照对战场永远缺席（建筑一栋都不出）。
+   *   场景在**全部表现层与相机控制器装配完成后**调一次 ⇒ 快照早到 / 晚到都覆盖。
+   * 可选成员：没注入读口（dev / 老夹具）时整个方法缺席 ⇒ 调用方 `bridge.refresh?.()` 安全跳过，
+   *   行为与从前完全一致（不逼所有 fake port 改签名）。
+   */
+  refresh?(): void;
   /** 退订总线。场景 shutdown 时必须调用。 */
   destroy(): void;
 }
@@ -287,6 +445,16 @@ export interface WorldBridge extends WorldEventSink {
 export interface WorldBridgeOptions {
   /** 时钟注入（默认 Date.now），供单测确定性地推进合并窗口。 */
   readonly now?: () => number;
+  /**
+   * **世界状态读口**（@since v3.3，task_210_06 / R8）：组合根注入的唯一状态读口
+   * （生产 = `() => worldStore.getState()`）。
+   *
+   * why 不在桥里 import store：铁律 —— world 只认识 core/types 与 core/bus；
+   *   状态的**取用**由组合根（唯一认识 store 的人）接上。
+   * why 缺省即「不主动重放」：dev 页面 / 老测试夹具没注入读口 ⇒ refresh() 是空操作，
+   *   既有行为一字不变。
+   */
+  readonly readState?: () => WorldState;
 }
 
 /**
@@ -314,11 +482,22 @@ export function createWorldBridge(
   // 缺省 = 默认沙盒：还没进入任何副本时，战场看的仍是默认沙盒（老数据全在它名下）。
   let currentScope: ProjectInstanceId = DEFAULT_INSTANCE_ID;
 
+  // 上一次转发出去的人设索引（@since task_210_03_02）：state 每次广播都走 applyState ⇒
+  // 用它做「变了才转发」的闸门，避免每次状态广播都重发一份同样的索引。
+  // 初值 = 空索引：场景侧的缺省也是空索引 ⇒ 空索引不必转发（真变了会带着内容来）。
+  let lastPersonalities: ReadonlyMap<string, PersonalityProfile> = new Map();
+
   /** 某个实体是否属于当前副本（scope 感知过滤的统一判据）。 */
   const inScope = (instanceId?: ProjectInstanceId | null): boolean =>
     scopeOf(instanceId) === currentScope;
 
-  const unsubscribeState = onState((state: WorldState) => {
+  /**
+   * state → 场景的**唯一一份**投影（@since v3.3，task_210_06 / R8 收敛于此）。
+   *
+   * why 收敛：onState（总线下行）与 refresh（主动重放当前快照）走**同一份**逻辑 ——
+   *   两份投影必然漂移（scope 过滤口径、任务转发、副本视图归拢各写一遍 = 两份真相）。
+   */
+  const applyState = (state: WorldState): void => {
     if (destroyed) return;
     currentScope = scopeOf(state.activeInstanceId);
     // scope 过滤（task_184 / M1-10）：转发给场景的实体必须**全部**属于当前副本 ——
@@ -340,6 +519,20 @@ export function createWorldBridge(
     //   此时**没有**活跃副本 ⇒ 传 null（名牌不画）；currentScope 是 COALESCE 后的口径
     //   （null ⇒ 默认沙盒），拿它去挑会把大厅态说成「站在默认沙盒」。
     port.syncInstanceView?.(activeInstanceView(state));
+    port.syncProjectOverview?.(projectOverviewItems(state, now()));
+    // 人设个性档案（@since task_210_03_02）：角色档案全表 → 解析后的个性索引。
+    // why 放在桥接层：解析口径在 core（唯一事实源），桥接层只做「转发前归拢」——
+    //   场景不该自己去整份 characters 里挑（那会把「挑谁」的逻辑写两份）。
+    // why 只在变了才发：state 通道每次广播都到这里 ⇒ 每次都发等于每次都惊动场景。
+    const personalities = personalityIndex(state);
+    if (!samePersonalityIndex(lastPersonalities, personalities)) {
+      lastPersonalities = personalities;
+      port.syncPersonalities?.(personalities);
+    }
+  };
+
+  const unsubscribeState = onState((state: WorldState) => {
+    applyState(state);
   });
 
   // world 通道 → 场景（@since v3.17，task_038；@since v3.21，task_045 补 unit.position）：
@@ -403,6 +596,13 @@ export function createWorldBridge(
       case 'camera.center':
         port.syncCameraCenter?.(event.x, event.y);
         break;
+      case 'camera.overview':
+        port.syncCameraOverview?.();
+        break;
+      // 离开总览（@since task_224 / S2a）：总览态品牌位「返回战场」→ 场景隐藏项目标记并回战场。
+      case 'camera.exit-overview':
+        port.syncCameraExitOverview?.();
+        break;
       // 镜头震动（task_080）：里程碑大字的那记小震 → 场景相机 shake（不改 scroll）。
       case 'camera.shake':
         port.syncCameraShake?.(event.durationMs, event.intensity);
@@ -418,6 +618,9 @@ export function createWorldBridge(
       // 回放节拍（task_082）：hud 侧回放控制器发的重演指令 → 战场按节拍重演。
       case 'replay.beat':
         port.syncReplayBeat?.(event.beat);
+        break;
+      case 'demo.focus':
+        port.syncDemoFocus?.(event.taskId, event.characterId);
         break;
       // 导演模式开关（task_081）：core → world 的落位指令（hud 顶栏「🎬 导演」按钮经 core 转发）。
       //   反向也走这一条：world 检测到手动介入时发 enabled=false，core 据此把开关写回并广播。
@@ -448,6 +651,11 @@ export function createWorldBridge(
   };
 
   const bridge: WorldBridge = {
+    projectClick(instanceId: ProjectInstanceId): void {
+      if (destroyed) return;
+      emitWorldEvent({ type: 'project.click', instanceId });
+    },
+
     unitClick(unitId: string, mods: ClickMods): void {
       // 场景已 destroy 后的迟到输入直接丢弃：core 收到的事件必须对应一个活着的场景
       if (destroyed) return;
@@ -506,6 +714,11 @@ export function createWorldBridge(
       emitCamera(center, zoom);
     },
 
+    cameraViewMode(mode: CameraViewMode): void {
+      if (destroyed) return;
+      emitWorldEvent({ type: 'camera.viewmode', mode });
+    },
+
     flushCamera(): void {
       if (destroyed || pendingCamera === null) return;
       emitCamera(pendingCamera.center, pendingCamera.zoom);
@@ -515,6 +728,22 @@ export function createWorldBridge(
     // （真相来源 = state 通道的 activeInstanceId）⇒ 场景取站位种子与转发实体用同一口径。
     scope(): ProjectInstanceId {
       return currentScope;
+    },
+
+    /**
+     * 主动重放当前世界态（@since v3.3，task_210_06 / R8）。
+     *
+     * 走的是 applyState —— 与总线下行**同一份**投影（不复制第二份 scope 过滤 / 任务转发）。
+     * 三个空操作条件：
+     *   ① 桥已 destroy（场景没了 ⇒ 不为死场景驱动表现）；
+     *   ② 没注入读口（dev / 老夹具 ⇒ 行为与从前一字不变）；
+     *   ③ 读口缺席时的默认：直接返回，不自己造一份状态（真相只在 worldStore）。
+     */
+    refresh(): void {
+      if (destroyed) return;
+      const readState = options.readState;
+      if (!readState) return;
+      applyState(readState());
     },
 
     destroy(): void {

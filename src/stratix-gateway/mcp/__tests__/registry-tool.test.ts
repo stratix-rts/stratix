@@ -85,6 +85,8 @@ interface RegistryData {
     online: boolean;
   }>;
   totals: { agents: number; characters: number; units: number };
+  /** 当前活跃副本（大厅态 = null）；mission_1796650494948_11 R2。 */
+  active_instance_id: string | null;
 }
 
 async function callRegistry(store: CoreStore): Promise<RegistryData> {
@@ -148,5 +150,26 @@ describe('stratix_registry', () => {
     const first = await callRegistry(store);
     const second = await callRegistry(store);
     expect(second).toEqual(first);
+  });
+
+  it('active_instance_id 说出名册是哪个副本的：有活跃副本 = 它的 id；大厅态 = null（mission_1796650494948_11 R2）', async () => {
+    // 大厅态（createInitialState 的 activeInstanceId = null）。
+    const lobby = makeStore();
+    expect((await callRegistry(lobby)).active_instance_id).toBeNull();
+
+    // 有活跃副本：名册就是那个副本世界态里的名册。
+    const active = makeStore();
+    active.setState((state) => ({ ...state, activeInstanceId: 'wsp_uc_active' }));
+    const data = await callRegistry(active);
+    expect(data.active_instance_id).toBe('wsp_uc_active');
+    // 既有字段逐字不变（只加字段，追加在末尾）。
+    expect(Object.keys(data)).toEqual(['agents', 'characters', 'units', 'totals', 'active_instance_id']);
+  });
+
+  it('inputSchema：收可选的 scope_token 入参（SAC FIX5 · R3-03 半边）—— 带作用域令牌的 worker 查名册不再撞 schema 门', () => {
+    const schema = registryTool.inputSchema as { properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: boolean };
+    expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
+    expect(schema.required).toBeUndefined();
+    expect(schema.additionalProperties).toBe(false);
   });
 });

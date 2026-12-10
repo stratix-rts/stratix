@@ -1,0 +1,3256 @@
+{
+ "startedAt": 1796571800987,
+ "labels": [
+  "a-master",
+  "b-r2"
+ ],
+ "events": [
+  {
+   "at": 1796571844014,
+   "name": "00-idle",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 2.68
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 2.17
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571844917,
+   "name": "01-started-salute-350ms",
+   "frozen": {
+    "a-master": {
+     "actor": "拾薪",
+     "tRef": 43048.6,
+     "now": 43431.8,
+     "ageMs": 383.20000000000437,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0999793223096417,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9999812020996741,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9999812020996741,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736672_2",
+       "kind": null,
+       "text": "Ctrl/⌘ + A 一次选中全场",
+       "ageMs": 716.6000000000058
+      }
+     ]
+    },
+    "b-r2": {
+     "actor": "拾薪",
+     "tRef": 23398.8,
+     "now": 23798.8,
+     "ageMs": 400,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0994690754192118,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.35972696215381106,
+        "sx": 0.9995173412901925,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 450.09999999999854
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9995173412901925,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    }
+   }
+  },
+  {
+   "at": 1796571850149,
+   "name": "01-started-settled",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 1.0996,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9996,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9996,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736672_2",
+       "kind": null,
+       "text": "Ctrl/⌘ + A 一次选中全场",
+       "ageMs": 3599.800000000003
+      }
+     ],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 1.094,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": {
+        "kind": "salute",
+        "atMs": 23348.7,
+        "ageMs": 4699.799999999999
+       },
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9945,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9945,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571851191,
+   "name": "02-completed-twirl-450ms",
+   "frozen": {
+    "a-master": {
+     "actor": "执矩",
+     "tRef": 49165,
+     "now": 49681.6,
+     "ageMs": 516.5999999999985,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0.261661745881346,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0496411676093278,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0496411676093278,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "执矩",
+     "tRef": 29598.5,
+     "now": 30098.5,
+     "ageMs": 500,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": -0.7552535487562471,
+        "y": -8.410020613757053,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 566.5999999999985
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.041114251303155,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 6749.799999999999
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.041114251303155,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796478825289_3",
+       "kind": null,
+       "text": "收工，下一单。",
+       "ageMs": 566.5999999999985
+      }
+     ]
+    }
+   }
+  },
+  {
+   "at": 1796571854390,
+   "name": "02-completed-bubble",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9999,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9999,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 29531.9,
+        "ageMs": 2899.7999999999993
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": {
+        "kind": "salute",
+        "atMs": 23348.7,
+        "ageMs": 9083
+       },
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9891,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9891,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796478825289_3",
+       "kind": null,
+       "text": "收工，下一单。",
+       "ageMs": 2899.7999999999993
+      }
+     ],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571855067,
+   "name": "03-failed-scratch-50ms",
+   "frozen": {
+    "a-master": {
+     "actor": "衡宇",
+     "tRef": 53448.1,
+     "now": 53531.5,
+     "ageMs": 83.40000000000146,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9939062447925926,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "衡宇",
+     "tRef": 33831.7,
+     "now": 33931.7,
+     "ageMs": 100,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 4399.799999999996
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9891234994378072,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 10582.999999999996
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": -0.04873344114288258,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 183.29999999999563
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    }
+   }
+  },
+  {
+   "at": 1796571859683,
+   "name": "03-failed-settled",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9909,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 29531.9,
+        "ageMs": 8349.599999999999
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": {
+        "kind": "salute",
+        "atMs": 23348.7,
+        "ageMs": 14532.8
+       },
+       "rig": {
+        "rot": 0.1396,
+        "sx": 1.0009,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": {
+        "kind": "scratch",
+        "atMs": 33748.4,
+        "ageMs": 4133.0999999999985
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571864387,
+   "name": "04-completed-long-1500ms",
+   "frozen": {
+    "a-master": {
+     "actor": "织云",
+     "tRef": 61331.2,
+     "now": 62881.1,
+     "ageMs": 1549.9000000000015,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9999003902655408,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "织云",
+     "tRef": 41731.4,
+     "now": 43281.3,
+     "ageMs": 1549.9000000000015,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 13749.400000000001
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9993801272176001,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 19932.600000000002
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 9532.900000000001
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 1616.6000000000058
+       }
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736674_4",
+       "kind": null,
+       "text": "这是一句特别长的口头禅…",
+       "ageMs": 1616.6000000000058
+      }
+     ]
+    }
+   }
+  },
+  {
+   "at": 1796571871597,
+   "name": "04-completed-gone",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 1.0088,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 1440,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 720,
+       "sy": 450,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 29531.9,
+        "ageMs": 20715.799999999996
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 566,
+       "sy": 450,
+       "gesture": {
+        "kind": "salute",
+        "atMs": 23348.7,
+        "ageMs": 26898.999999999996
+       },
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.975,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 874,
+       "sy": 603,
+       "gesture": {
+        "kind": "scratch",
+        "atMs": 33748.4,
+        "ageMs": 16499.299999999996
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 413,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 1027,
+       "sy": 757,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 41664.7,
+        "ageMs": 8583
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": 259,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571891434,
+   "name": "tour-narrow",
+   "label": "a-master",
+   "tourBefore": {
+    "veil": null,
+    "ring": null,
+    "tip": null
+   },
+   "dismissed": {
+    "clicked": 0,
+    "seen": false
+   }
+  },
+  {
+   "at": 1796571909327,
+   "name": "tour-narrow",
+   "label": "b-r2",
+   "tourBefore": {
+    "veil": null,
+    "ring": null,
+    "tip": null
+   },
+   "dismissed": {
+    "clicked": 0,
+    "seen": false
+   }
+  },
+  {
+   "at": 1796571910593,
+   "name": "10-narrow-idle",
+   "still": {
+    "a-master": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 640,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 320,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 166,
+       "sy": 450,
+       "gesture": null,
+       "rig": {
+        "rot": 0.1396,
+        "sx": 1.0482,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 474,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 13,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 627,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": -141,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": null,
+     "seen": null
+    },
+    "b-r2": {
+     "zoom": 1.6,
+     "canvas": {
+      "left": 0,
+      "top": 0,
+      "w": 640,
+      "h": 900
+     },
+     "units": [
+      {
+       "name": "执矩",
+       "sx": 320,
+       "sy": 450,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 29531.9,
+        "ageMs": 59647.6
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "拾薪",
+       "sx": 166,
+       "sy": 450,
+       "gesture": {
+        "kind": "salute",
+        "atMs": 23348.7,
+        "ageMs": 65830.8
+       },
+       "rig": {
+        "rot": 0.1396,
+        "sx": 0.9752,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "衡宇",
+       "sx": 474,
+       "sy": 603,
+       "gesture": {
+        "kind": "scratch",
+        "atMs": 33748.4,
+        "ageMs": 55431.1
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": true
+      },
+      {
+       "name": "观澜",
+       "sx": 13,
+       "sy": 603,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "织云",
+       "sx": 627,
+       "sy": 757,
+       "gesture": {
+        "kind": "twirl",
+        "atMs": 41664.7,
+        "ageMs": 47514.8
+       },
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      },
+      {
+       "name": "砚青",
+       "sx": -141,
+       "sy": 757,
+       "gesture": null,
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0
+       },
+       "hasPhase": false
+      }
+     ],
+     "bubbles": [],
+     "personalities": [
+      [
+       "character_1796478825289_3",
+       {
+        "catchphrase": "收工，下一单。",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796478825287_2",
+       {
+        "catchphrase": "搞定了。",
+        "gesture": "salute"
+       }
+      ],
+      [
+       "character_1796484736672_2",
+       {
+        "catchphrase": null,
+        "gesture": "scratch"
+       }
+      ],
+      [
+       "character_1796484736674_4",
+       {
+        "catchphrase": "这是一句特别长的口头禅…",
+        "gesture": "twirl"
+       }
+      ],
+      [
+       "character_1796484736673_3",
+       {
+        "catchphrase": "好了。",
+        "gesture": "salute"
+       }
+      ]
+     ],
+     "seen": 6
+    }
+   }
+  },
+  {
+   "at": 1796571912487,
+   "name": "11-narrow-completed-bubble-1500ms",
+   "frozen": {
+    "a-master": {
+     "actor": "拾薪",
+     "tRef": 109529.2,
+     "now": 111045.8,
+     "ageMs": 1516.6000000000058,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "拾薪",
+     "tRef": 89912.8,
+     "now": 91446,
+     "ageMs": 1533.199999999997,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 61914.1
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 68097.3
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 57697.6
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 49781.3
+       }
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796478825287_2",
+       "kind": null,
+       "text": "搞定了。",
+       "ageMs": 1566.5
+      }
+     ]
+    }
+   }
+  },
+  {
+   "at": 1796571915887,
+   "name": "12-narrow-started-salute-350ms",
+   "frozen": {
+    "a-master": {
+     "actor": "砚青",
+     "tRef": 114079,
+     "now": 114445.7,
+     "ageMs": 366.6999999999971,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9896045846489152,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "砚青",
+     "tRef": 94462.6,
+     "now": 94829.2,
+     "ageMs": 366.59999999999127,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 65297.299999999996
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 71480.5
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 61080.799999999996
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 53164.5
+       }
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "running",
+       "rig": {
+        "rot": 0.3778461686798842,
+        "sx": 1.0136198467959838,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 400
+       }
+      }
+     ],
+     "bubbles": []
+    }
+   }
+  },
+  {
+   "at": 1796571919334,
+   "name": "13-narrow-completed-450ms",
+   "frozen": {
+    "a-master": {
+     "actor": "砚青",
+     "tRef": 117445.6,
+     "now": 117912.2,
+     "ageMs": 466.59999999999127,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": 1.0012996395264748,
+        "y": -15.892836894180025,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2": {
+     "actor": "砚青",
+     "tRef": 97829.1,
+     "now": 98279.1,
+     "ageMs": 450,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 68747.20000000001
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 74930.40000000001
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 64530.700000000004
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 56614.40000000001
+       }
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": 1.002541787634019,
+        "y": -14.736816960796464,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 3849.9000000000087
+       }
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736673_3",
+       "kind": null,
+       "text": "好了。",
+       "ageMs": 483.3000000000029
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "errors",
+   "label": "a-master",
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "name": "errors",
+   "label": "b-r2",
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "at": 1796571963834,
+   "name": "20-reduced-started-350ms",
+   "frozen": {
+    "a-master-reduced": {
+     "actor": "拾薪",
+     "tRef": 40755.5,
+     "now": 41155.5,
+     "ageMs": 400,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.07298114,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9754374,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9754374,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736674_4",
+       "kind": null,
+       "text": "小技巧：⌘K 打开命令面板",
+       "ageMs": 83.40000000000146
+      }
+     ]
+    },
+    "b-r2-reduced": {
+     "actor": "拾薪",
+     "tRef": 21527.4,
+     "now": 21927.4,
+     "ageMs": 400,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0877622117396388,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.3839724354387535,
+        "sx": 0.988874737945126,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 450
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.988874737945126,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    }
+   }
+  },
+  {
+   "at": 1796571967431,
+   "name": "21-reduced-completed-450ms",
+   "frozen": {
+    "a-master-reduced": {
+     "actor": "执矩",
+     "tRef": 44272,
+     "now": 44738.7,
+     "ageMs": 466.6999999999971,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1000754458161865,
+        "y": -6.3856968771423865,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9989427579024,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 0.9989427579024,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796484736674_4",
+       "kind": null,
+       "text": "小技巧：⌘K 打开命令面板",
+       "ageMs": 3666.5999999999985
+      }
+     ]
+    },
+    "b-r2-reduced": {
+     "actor": "执矩",
+     "tRef": 24993.9,
+     "now": 25510.5,
+     "ageMs": 516.5999999999985,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "completed",
+       "rig": {
+        "rot": 0,
+        "sx": -1.1000028110887792,
+        "y": -0.05805450078301355,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 583.2999999999993
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.006678414814815,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 4033.0999999999985
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.006678414814815,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796478825289_3",
+       "kind": null,
+       "text": "收工，下一单。",
+       "ageMs": 583.2999999999993
+      }
+     ]
+    }
+   }
+  },
+  {
+   "at": 1796571970729,
+   "name": "22-reduced-failed-50ms",
+   "frozen": {
+    "a-master-reduced": {
+     "actor": "衡宇",
+     "tRef": 47921.8,
+     "now": 48005.2,
+     "ageMs": 83.39999999999418,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0033871653574742,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": []
+    },
+    "b-r2-reduced": {
+     "actor": "衡宇",
+     "tRef": 28693.8,
+     "now": 28777,
+     "ageMs": 83.20000000000073,
+     "units": [
+      {
+       "id": "unit_character_1796478825289_3",
+       "name": "执矩",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1.1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "twirl",
+        "ageMs": 3849.7999999999993
+       }
+      },
+      {
+       "id": "unit_character_1796478825287_2",
+       "name": "拾薪",
+       "phase": "running",
+       "rig": {
+        "rot": 0.13962634015954656,
+        "sx": 1.0298487551668285,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "salute",
+        "ageMs": 7299.5999999999985
+       }
+      },
+      {
+       "id": "unit_character_1796484736672_2",
+       "name": "衡宇",
+       "phase": "failed",
+       "rig": {
+        "rot": 0.12217304763960257,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": {
+        "kind": "scratch",
+        "ageMs": 150
+       }
+      },
+      {
+       "id": "unit_character_1796484736671_1",
+       "name": "观澜",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736674_4",
+       "name": "织云",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      },
+      {
+       "id": "unit_character_1796484736673_3",
+       "name": "砚青",
+       "phase": "none",
+       "rig": {
+        "rot": 0,
+        "sx": 1,
+        "y": 0,
+        "alpha": 1
+       },
+       "gesture": null
+      }
+     ],
+     "bubbles": [
+      {
+       "unitId": "unit_character_1796478825289_3",
+       "kind": null,
+       "text": "收工，下一单。",
+       "ageMs": 3849.7999999999993
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "errors",
+   "label": "a-master-reduced",
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  },
+  {
+   "name": "errors",
+   "label": "b-r2-reduced",
+   "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+   ]
+  }
+ ]
+}

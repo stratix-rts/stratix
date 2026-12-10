@@ -1,0 +1,27 @@
+{
+  "capturedAt": "2026-12-08T11:33:03.722Z",
+  "sides": {
+    "a": {
+      "atLoad": {
+        "drawCount": 9,
+        "unitCount": 4
+      },
+      "after10sIdle": {
+        "drawCount": 9,
+        "unitCount": 4
+      },
+      "idleRedraws": 0
+    },
+    "b": {
+      "atLoad": {
+        "drawCount": 8,
+        "unitCount": 4
+      },
+      "after10sIdle": {
+        "drawCount": 8,
+        "unitCount": 4
+      },
+      "idleRedraws": 0
+    }
+  }
+}

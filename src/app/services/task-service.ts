@@ -1,7 +1,8 @@
 /**
  * 文件职责：**角色任务执行服务**（task_037）—— 每角色 FIFO 队列、并发 1，把 core/task 派出的
  *   queued 任务经 CLI transport 执行完一个回合，并把相位回报给 core（start / complete / fail）。
- * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队、其余转发落库）；
+ * 输入：core 总线上的 task.* 生命周期事件（task.queued 出队；TeamPlan evaluation lane 不进 FIFO，
+ *   由执行单显式准备 worktree、开工并交给 EvalOptimizeLoopService，终态仍走本服务收尾；其余转发落库）；
  *   WorldState 快照（characters + detectedAgents，守门用）；注入的 transport 工厂。
  * 输出：core TaskManager 的相位迁移调用（写 WorldState.tasks + 单位忙闲派生 + 再发事件）；
  *   任务落库回调（tasks 表：状态快照随事件落，**全文输出**随 complete 落 —— 状态里只有摘要）。
@@ -44,6 +45,15 @@
  * M0 阶段供给口缺省恒 undefined ⇒ cwd 仍为 undefined ⇒ 子进程继承宿主进程 cwd，
  *   **行为与今天逐字节一致**（S6b 接入活跃实例后才给值）。
  *
+ * ============ 任务工作区块（@since task_1796751133278_9）============
+ * 每条派单信封带一段【任务工作区】（任务号 + 工作区绝对路径 + 分支名；各通道同一份）——
+ *   why：各通道 exec 的初始目录不统一（Claude Code 通道 = 任务 worktree；OpenClaw 通道 =
+ *   OpenClaw 自己的工作区），信封不带路径时 worker 只能猜，猜错就把交付写进别的任务的工作区。
+ *   块文本由 buildTaskWorkspaceBlock 渲染（纯函数）；runTask 在**租约准备好之后**才拼 prompt
+ *   （路径与分支取自租约，不另存一份任务状态）；session 丢失的重讲（buildResumedTaskPrompt）
+ *   同样带。没有独立工作区也出一段（写明「无独立工作区」并要 worker 回报 pwd）——
+ *   worker 分不清「信封没写」和「不建 worktree」；同 session 的短续段不动。
+ *
  * ============ 项目契约块注入（@since v3.3，task_170 / §8 M0-06）============
  * 派单 prompt 里的 `<stratix-project>` 块（`.stratix` 项目契约快照）**与 `<stratix-context>`
  *   战场现状块同一注入点**（都是 runTask 里拼装首发 prompt 时取一次快照），
@@ -64,13 +74,18 @@
  *     （六态机 awaiting_approval，plan 字段存已剥离标记行的草稿，状态机截断到上限）；
  *   ③ 挂起期间该角色 busy **不释放**（审批门占位：批准前不泵下一条 —— 门的意义就是
  *     「这个角色先停一停」）；挂起**不限时**：等多久都行，驱动是事件（命令）不是时钟。
- *     重启后挂单表丢失（内存态），awaiting 快照留在库里做审计 —— 没人再驱动它，
- *     与其他运行期内存态（队列 / busy）同一取舍；
+ *     **跨重启（@since task_249 / AGENT-AUTOLOOP P0-1）**：挂单上下文（kind / sessionId /
+ *     referenceBlock / 原指令 / 计划 / worktree 租约引用）落进**版本化的持久记录**
+ *     （deps.continuationStore），重启后按需水合回挂单表 + 角色占位 ⇒ 批准能续发；
+ *     没接 store 的宿主（渲染进程侧）仍是内存态，重启即丢、批准走 TASK_MSG_RESUME_LOST
+ *     诚实失败（**不假装已持久化**）；
  *   ④ 批准（task.approve 命令 → manager.approveTask → task.approved 事件）：本服务听事件
  *     接手 —— 同 session 续发 TASK_APPROVAL_RESUME_PROMPT；续段完成 → completeTask（output
  *     = 续段产出全文；计划全文已在 awaiting 快照与 plan 列存档）；续段出错 → failTask；
  *     找不到挂单（重启后残留的 awaiting 任务被批准）→ failTask(TASK_MSG_RESUME_LOST)
  *     兑底，状态机不留无人驱动的 running；
+ *     **重复 / 并发批准只续发一次**（continuingTasks 闸）；批准开始续段前**先消费持久记录**
+ *     ⇒ 续段中途崩溃由既有 running 孤儿对账诚实收尾，不会二次续发；
  *   ⑤ 驳回（task.reject 命令 → manager.rejectTask → task.failed 事件）：与其它失败同面
  *     （落库 + 回流 + exp —— 计划轮也是跑过的产出，「做过就有收获」），同时释放占位的
  *     busy 并继续泵队列（task.failed 事件处理里查挂单表补释放 —— 服务外驱动的收尾也要放门）；
@@ -83,6 +98,22 @@
  *   WorldState.tasks 的相位做**双层防御**：只有仍是 queued 的任务才进 transport，其余跳过继续
  *   泵下一条（防外部直改状态的同帧竞态与未来新路径）。取消的任务：不进 transport、不发 exp、
  *   不触发 onTaskSettled 回流（没跑过，没有可回的结果）；cancelled 快照照常落库（审计可见）。
+ *
+ * ============ 受控停止在跑的任务（task_252）============
+ * 事故：`task_1796529617753_9` 在 running 相位挂了 20 多分钟没有产出，而外部 driver 手里的
+ *   两个入口都停不住它 —— `stratix_task_cancel` 只认 queued（返 task_not_cancellable）、
+ *   `stratix_session_interrupt` 只认 peer_chat（返 unsupported_kind）⇒ 只能等硬超时。
+ * 口径（**权威实现只有这一份**，工具层只是它的入口，不另写一套判定）：
+ *   - 权威实现 = 本服务的 `stopTask`：只有它握着那一轮执行的 AbortController 与 transport 现场；
+ *   - running ⇒ `AbortController.abort` ⇒ transport 走**既有**终止路径（killTree 杀整棵进程树 /
+ *     PID namespace 边界退出 / 有界 KILL 兜底）⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾落 failed；
+ *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ 走**既有**失败收尾（释放审批占位 + 消费续段记录 +
+ *     worktree 现场保存一次）；
+ *   - **不新增第七态**：停止后的终态仍是既有六态里的 failed；失败原因仍以「已中断：」开头
+ *     （@stratix/task-engine 的 taskFailureCode 据此把 failureCode 判成既有的 aborted）；
+ *   - 幂等：同一条任务的第二次停止直接回「已受理过」—— 不二次 abort、不二次 settle（不双收尾）；
+ *   - 角色占位与队列：收尾走既有路径 ⇒ busy 释放 + 同角色队列的下一条继续跑；
+ *   - 停止**不碰评估自循环**：自循环的停止仍走既有 evaluation halt（见 MCP 侧任务工具的边界说明）。
  *
  * ============ 落库口径（独立 tasks 表，与聊天审计分离）============
  * persistTask 回调随每条 task.* 事件落状态快照（queued / running / failed 的 output 都很短）；
@@ -133,6 +164,20 @@
  * （任务结果只收 message 文本，与 output 拼接同一口径）。转发在 startTask 之后开始 ——
  * 总线同步广播保证了订阅方先见到 running 再见到 chunk，面板的开工对账（清空重开）不会丢流。
  *
+ * ============ 拉取式任务：认领 / 软预留 / 租约（@since SAC A1）============
+ * 拉取式任务（source = pull）**不进角色 FIFO**：副驾只入队（task.enqueued），worker 一步认领
+ *   （claimPullTask）。裁决本身在两个纯模块里（core/task/claim.ts、wake-ticket.ts），本服务只做四件事：
+ *   ① 泵跳过：task.queued / enqueue / pump / requeueOnBoot 四处都不把 pull 任务交给旧泵；
+ *   ② 认领入口：校验票 → 重读任务 → 重算候选与互斥 → 写 claim → **同步落库** → 才回执。
+ *      读-判-写在**一个同步段**里完成（进门到 manager.claimTask 提交之间没有任何 await）；
+ *      唯一的 await（worktree 托管器 prepare）在提交之后、只有赢家走；
+ *   ③ 心跳与租约：heartbeatPullTask 续租；到期只做「标过期并递增 epoch」（扫租约器每分钟一趟，
+ *      每次认领 / 心跳也顺带扫一遍）；
+ *   ④ 唤醒票台：issueWakeTicket（泵在后续切片调用；本切片只提供函数与内存表，落盘后置 ——
+ *      进程重启票台清空，在途票作废）。
+ * pull 任务的终态副作用（回流 / exp / mission 回报 / 会话记账）本切片**不接** —— 显式
+ *   complete / fail 归后续切片；这里只落快照、清认领簿记。
+ *
  * @since v3.16（task_037）；v3.18（task_039）追加终态副作用；v3.22（task_046）追加流转发端口；
  *   v3.23（task_047）追加取消的队列纪律（事件剔除 + 出队防御）；v3.24（task_048）追加成果物解析落列；
  *   v3.25（task_049）追加任务审批门（plan-first 挂起 / 批准续发 / 驳回落位）；
@@ -142,43 +187,149 @@
  *   FIFO / 并发 1 / 守门 / 相位回报逻辑，两边只是 transport 工厂的来源不同；
  *   v3.43（task_093 / v3.2a S3）追加会话域接线（task_run / mission_run：LITE 建 + 收尾两事件）。
  *   v3.3（task_170 / §8 M0-06）追加项目契约块注入点（`<stratix-project>`，首发注 / 续发不注）。
+ *   mission_1796770596115_10（steer S1）所有任务都记下 worker 会话 id 并随快照落库（session_id 列）。
+ *   SAC A1 追加拉取式任务：认领入口 claimPullTask / 心跳 heartbeatPullTask / 唤醒票 issueWakeTicket，
+ *   泵跳过 pull 任务（见上方「拉取式任务」一节）。
+ *   SAC B04 追加 worker 协议：显式结局 completePullTask / failPullTask / askPullTaskQuestion 与回合收尾
+ *   endPullTaskRound（回合结束不算交付）；裁决本身是纯函数（core/task/worker-result.ts），这里只做读-判-写。
+ *   SAC FIX2 · F-05 追加拉取式回合执行环 runPullTaskRound：给认领持有中的 pull 任务跑一轮 worker transport，
+ *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
+import { filterInstanceScope } from '../../core/project/entity-scope';
 import type { SessionManager, SessionTitleService } from '../../core/session';
-import type { TaskManager } from '../../core/task';
+import {
+  adjudicatePullTaskHolder,
+  adjudicateWorkerRoundEnd,
+  createWakeTicketTable,
+  failReasonText,
+  isInFlightTask,
+  isPullQuestionTimedOut,
+  isPullTask,
+  pipelineAfterDelivery,
+  pipelineAfterFail,
+  pipelineAfterQuestion,
+  pipelineAfterQuestionTimeout,
+  pullCandidateContextOf,
+  pullCandidateExclusion,
+  pullTaskTitle,
+  selectPullCandidates,
+  DEFAULT_QUESTION_TIMEOUT_MS,
+  QUESTION_TIMEOUT,
+  PIPELINE_STAGE_NEEDS_COPILOT,
+  WORKER_EXITED_WITHOUT_RESULT,
+  type IssuedWakeTicket,
+  type PullTaskFailReasonCode,
+  type PullTaskHolder,
+  type PullTaskHoldCode,
+  type PullTaskNotHeldReason,
+  type PullCandidateExcluded,
+  type PullCandidateExclusion,
+  type TaskManager,
+  type WakeTicketRecord,
+} from '../../core/task';
 import type {
   AgentKind,
+  BuiltinAgentKind,
   CharacterTask,
   CharacterView,
   ExpSource,
+  MissionPriority,
   Notice,
   ProjectInstanceId,
+  TaskClaim,
+  TaskDeliveryContract,
+  TaskDifficulty,
+  TaskFamily,
+  TaskGoal,
+  TaskLabels,
+  TaskPipeline,
+  TaskRisk,
+  TaskSource,
+  TaskSpec,
   TaskStatus,
+  TaskWorkspaceSpec,
   WorldEvent,
   WorldState,
 } from '../../core/types';
-import { MISSION_TITLE_PENDING, NOTICE_TTL_MS, TASK_PLAN_WAIT_MARKER } from '../../core/types';
+import {
+  AGENT_KINDS,
+  DEFAULT_CLAIM_LEASE_MS,
+  DEFAULT_MISSION_PRIORITY,
+  DEFAULT_TASK_TIMEOUT_MS,
+  isBindableAgentKind,
+  isCustomAgentKind,
+  MISSION_TITLE_PENDING,
+  NOTICE_TTL_MS,
+  TASK_PLAN_WAIT_MARKER,
+} from '../../core/types';
 
-import type { SpawnOptions, TransportErrorCode, TransportEvent } from './cli-transport/transport';
+export {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  DEFAULT_TASK_TIMEOUT_MS,
+} from '../../core/types';
+
+import {
+  RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER,
+  RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS,
+  RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS,
+  parseRateLimitQuotaGroups,
+  resolveQuotaRecovery,
+} from './cli-transport/rate-limit-breaker';
+import type {
+  RateLimitKind,
+  SpawnOptions,
+  TransportErrorCode,
+  TransportEvent,
+} from './cli-transport/transport';
+import { MODEL_FLAG_KINDS } from './cli-transport/transport';
+import { runDeliveryGatePipeline } from './delivery-gate-service';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
   type DispatchCwdProvider,
 } from './dispatch-cwd';
 import { defaultExpWeight } from './exp-config';
+import type { GoalPumpHooks } from './goal-service';
 import {
   resolveProjectContextBlock,
   type ProjectContextSource,
 } from './project-context';
+import type {
+  RateLimitBreakerPersistence,
+  RateLimitBreakerSnapshot,
+  RateLimitBreakerSnapshotChannel,
+} from './rate-limit-breaker-store';
 import {
   resolveSessionReferences,
   type SessionReferenceService,
 } from './session-reference';
 import { resolveStratixContextBlock, type StratixContextSource } from './stratix-context';
+import {
+  appendTaskArtifactNotice,
+  taskArtifactRescueNotice,
+  type TaskArtifactRescue,
+} from './task-artifact-rescue';
 import { parseTaskArtifacts, serializeTaskArtifacts } from './task-artifacts';
+import type { TaskClaimCredentialService } from './task-claim-credential';
+import {
+  TASK_CONTINUATION_VERSION,
+  type TaskContinuationEntry,
+  type TaskContinuationRecord,
+  type TaskContinuationStore,
+} from './task-continuation-store';
+import { taskDeliveryFailureText } from './task-delivery';
 import { createTaskSessionRecorder } from './task-session-recorder';
+import {
+  taskWorkspaceSettlementNotice,
+  type TaskWorkspaceLease,
+  type TaskWorkspaceLeaseRef,
+  type TaskWorkspaceLifecycle,
+  type TaskWorkspaceSettlement,
+} from './task-workspace-lifecycle';
 
 // ============================================================================
 // 端口与常量
@@ -226,10 +377,45 @@ export interface TaskPersistRecord {
    * 缺省 / null = 未标注（老行 / 不带归属的来件）。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /** @since v3.50（task-timeout）：任务自身超时；缺省 / NULL 老行按 DEFAULT_TASK_TIMEOUT_MS 读取。 */
+  readonly timeoutMs?: number;
+  readonly idleTimeoutMs?: number;
+  readonly maxOutputEvents?: number;
+  /** 幂等派单键随快照落库；与 core 的 CharacterTask 字段一一对应。 */
+  readonly idempotencyKey?: string;
+  /** 驱动者来源随每次快照保留；后续写方缺字段时 DAO 会保留首次值。 */
+  readonly driver?: string;
+  /**
+   * worker 会话 id（steer S1，mission_1796770596115_10）：落库层落进 character_tasks.session_id 列。
+   * 缺省 / null = 没有会话（custom agent 无 session 语义 / 没进 transport）。
+   */
+  readonly sessionId?: string | null;
+  /**
+   * 拉取式任务字段（SAC A1）：与 core 的 CharacterTask 同名字段一一对应，随快照落库
+   * （source / priority 进独立列，其余进 `task_meta` JSON）。
+   * 缺省 = 旧的派单式快照（不带键，落库后与字段落地前的行逐列相同）。
+   * workspace 只对拉取式任务携带 —— 交付合同要跨重启保真（认领重算互斥、回执要原样给）；
+   *   旧的派单式快照照旧不带它（落盘口径不变）。
+   */
+  readonly source?: TaskSource;
+  readonly priority?: MissionPriority;
+  readonly workspace?: TaskWorkspaceSpec;
+  readonly spec?: TaskSpec;
+  readonly labels?: TaskLabels;
+  readonly family?: TaskFamily;
+  readonly difficulty?: TaskDifficulty;
+  readonly needs?: readonly string[];
+  readonly risk?: TaskRisk;
+  readonly poolHint?: readonly string[];
+  readonly claim?: TaskClaim;
+  readonly pipeline?: TaskPipeline;
+  /**
+   * goal 爬山循环状态（SAC E15）：落库层落进 character_tasks.goal 列（一段 JSON）。
+   * 与 core 的 CharacterTask.goal 一一对应，随快照搬运；缺省 = 无 goal（不进爬山循环）。
+   * goal.phase 是 goal 自己的相位（GOAL_PHASES），**不是**任务相位。
+   */
+  readonly goal?: TaskGoal;
 }
-
-/** 任务单轮执行超时（ms）。CLI 跑任务比聊天长得多，取 035 档主进程上限：10 分钟。 */
-export const DEFAULT_TASK_TIMEOUT_MS = 600_000;
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
 
@@ -256,9 +442,793 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
   spawn_failed: 'CLI 拉起失败',
   aborted: '已中断',
   timeout: '执行超时',
+  idle_timeout: '空闲超时',
+  output_budget_exceeded: '输出预算耗尽',
   nonzero_exit: 'CLI 异常退出',
   cli_error: 'CLI 报错',
+  rate_limited: 'CLI 触发上游限流',
 };
+
+// ============================================================================
+// 上游限流熔断器（@since task_246）
+// ============================================================================
+
+/**
+ * 熔断器参数（可注入时钟 —— **单测不得真睡**）。
+ *
+ * why 有界：Token Plan 的用量上限是**配额**（不是崩溃）—— 冷却必须能自己到期，
+ *   且退避有上限，否则一次事故就把这条 kind 封死到天荒地老。
+ */
+export interface RateLimitBreakerOptions {
+  /** 时钟（缺省 Date.now）。单测注入可控时钟。 */
+  readonly now?: () => number;
+  /** 首次 429 的冷却时长（ms；缺省 60s）。 */
+  readonly baseCooldownMs?: number;
+  /** 冷却上限（ms；缺省 30min）—— 指数退避与上游建议的等待都受它封顶。 */
+  readonly maxCooldownMs?: number;
+  /** 指数退避的倍数上限（缺省 8）。 */
+  readonly maxBackoffMultiplier?: number;
+  /**
+   * 配额耗尽时**配置明确给出**的冷却时长（ms；@since task_248）。
+   *
+   * why 单独一项：普通限流的冷却上限是 30min，配额耗尽要走的是**长窗口**
+   *   （MiniMax Token Plan 是 5 小时滚动窗口）—— 两者不可共用同一套上限。
+   *   缺省 = 没说 ⇒ 走 `resolveQuotaRecovery` 的默认窗口策略（可审计的兜底，不是上游事实）。
+   */
+  readonly quotaCooldownMs?: number;
+  /**
+   * 配额冷却的**上限**（ms；缺省 24h）—— @since task_248。
+   *
+   * why 独立于 `maxCooldownMs`：配额冷却**不受**普通 30min 上限截断，
+   *   但任何来源（上游 / 配置 / 默认 × 退避）都必须受这个 24h 上限封顶 ⇒ 有界。
+   */
+  readonly quotaMaxCooldownMs?: number;
+  /**
+   * 配额冷却的**默认窗口**（ms；缺省 5h）—— @since task_248。
+   *
+   * why 5h：owner 事实是「MiniMax Token Plan 采用 5 小时滚动窗口」⇒ 上游没给恢复时间时，
+   *   保守下界就是等满一整个窗口（宁可多等也别提前放行去再撞一次额度）。
+   */
+  readonly quotaDefaultCooldownMs?: number;
+  /** 配额连续耗尽的退避倍数（缺省 2）—— 再耗尽要更久，但受 24h 上限封顶（有界）。 */
+  readonly quotaBackoffMultiplier?: number;
+  /**
+   * 配额分组（@since task_260）—— 同组的 kind **共用一条熔断通道**。
+   *
+   * why 需要：`claude-code` 与 `minimax` 在本机**共用同一个 MiniMax Token Plan** ——
+   *   配额是**同一份额度**，一条耗尽另一条也该停；各封各的会让两条路轮流把额度烧穿。
+   *
+   * 语义（分组后自然成立）：
+   *   - 同组的所有 kind 落到**同一条** RateLimitChannel（status / cooldownUntil /
+   *     failures / quotaFailures / lastKind / generation **全部共享**）；
+   *   - half-open 的「只放一路试通」在**整组范围内**严格单路（整组共用一个试通名额）；
+   *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
+   *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
+   *
+   * 构造期校验（违反即 `throw new Error`，**不静默忽略**）：
+   *   同一个 kind 出现在两个分组 / 某组去重后成员少于 2 个 / 成员不是合法内置 kind。
+   */
+  readonly quotaGroups?: readonly (readonly AgentKind[])[];
+  /**
+   * 熔断状态的持久化端口（@since task_1796755150215_15）。
+   *
+   * 口径：文件是熔断器的**快照**，不是第二个真相源 —— 裁决（admit / settle）只在这里；
+   *   构造期 `load()` 一次（只恢复**未过期**的冷却），之后通道态确实变了才 `save`。
+   *   缺省 / 不给 ⇒ 不落盘、不恢复（渲染侧 / 既有单测行为**逐字不变**）。
+   */
+  readonly persistence?: RateLimitBreakerPersistence;
+  /**
+   * 熔断器自己的日志口（@since task_1796755150215_15；缺省静默）：
+   *   恢复 / 丢弃 / 落盘失败各记一行（「恢复还是新建」要能从日志看出来）。
+   */
+  readonly logger?: (line: string) => void;
+}
+
+/** 首次 429 的默认冷却时长（1 分钟）。 */
+export const RATE_LIMIT_BASE_COOLDOWN_MS = 60_000;
+/** 冷却上限（30 分钟）—— 退避再高也不许超过它。 */
+export const RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
+/** 指数退避的倍数上限。 */
+export const RATE_LIMIT_MAX_BACKOFF_MULTIPLIER = 8;
+
+/** 通道状态：closed（正常） / open（冷却中） / half_open（试通中）。 */
+export type RateLimitStatus = 'closed' | 'open' | 'half_open';
+
+/** 通道状态的只读视图（观察口：单测 / 调试）。 */
+export interface RateLimitChannelView {
+  readonly status: RateLimitStatus;
+  /** 冷却到什么时候（ms 时间戳；closed 时为 0）。 */
+  readonly cooldownUntil: number;
+  /** 连续 429 次数（退避档位；成功清零）。 */
+  readonly failures: number;
+  /**
+   * 连续**配额耗尽**次数（@since task_248）—— 与普通 429 的 `failures` **分开记**。
+   *
+   * why 分开：两者的退避档位完全不同（普通 429 是分钟级、配额耗尽是小时级），
+   *   混在一个计数器里会让「撞了 3 次普通 429」把配额档位也抬上去（把通道封得更久）。
+   */
+  readonly quotaFailures: number;
+  /** 最近一次限流结算的分类（@since task_248；没限流过 = undefined）。 */
+  readonly lastKind?: RateLimitKind;
+  /** 状态世代：每次开闸 +1 —— 用来识别「更早那批任务」的迟到终态。 */
+  readonly generation: number;
+  /**
+   * 这条通道的熔断态是不是**重启后从快照恢复来的**（@since task_1796755150215_15）。
+   *
+   *   - true = 冷却是上个进程定的（重启不算「再试一次」）；
+   *   - 通道转到 closed 时清回 false（之后的熔断都是本进程新建的）。
+   */
+  readonly restored: boolean;
+}
+
+/**
+ * 通道的**只读清单条目**（@since task_264）—— 观察口的对外形状。
+ *
+ * why 是清单而不是裸视图：一条通道（channel）可能承载**多个** kind
+ *   （配额分组时同组共用一条通道）⇒ 只给 kind + 状态是不够的 ——
+ *   读口必须能说清「这条通道上有谁」。
+ */
+export interface RateLimitChannelSummary {
+  /** 通道键（分组 = 组内首个成员；未分组 = kind 本身）。 */
+  readonly key: AgentKind;
+  /** 落在这条通道上的全部 kind（未分组 = `[key]`）。 */
+  readonly kinds: readonly AgentKind[];
+  /** 既有观察口的状态（status / cooldownUntil / failures / quotaFailures / lastKind / generation）。 */
+  readonly view: RateLimitChannelView;
+}
+
+/**
+ * 限流熔断的**只读快照**（@since task_264）—— 读口唯一的数据形状。
+ *
+ * why 只是一份投影：不新增第二份状态 —— quotaGroups 是**配置**（回显），
+ *   channels 是**既有熔断器**的投影，now 是读这一刻的时刻。
+ */
+export interface TaskRateLimitSnapshot {
+  /** 解析后的配额分组（未配置 = `[]`）。 */
+  readonly quotaGroups: readonly (readonly AgentKind[])[];
+  /** 已经建出来的通道（没建过 = `[]`，如实不编造）。 */
+  readonly channels: readonly RateLimitChannelSummary[];
+  /** 读这一刻的时刻（ms 时间戳；与冷却剩余同一时钟口径）。 */
+  readonly now: number;
+}
+
+/** 准入结果：允许（带世代号）/ 拒绝（带原因与剩余冷却）。 */
+export interface RateLimitAdmission {
+  readonly allowed: boolean;
+  readonly generation: number;
+  readonly message?: string;
+  readonly retryAfterMs?: number;
+  /**
+   * 本次熔断的**限流分类**（@since task_248）—— 配额耗尽时是 `quota_exhausted`。
+   *
+   * why 带上：快速失败的那条 error 事件要能说明「是配额没了（等几小时）」还是
+   *   「普通限流（等几十秒）」—— 上层展示与审计都靠它。
+   */
+  readonly rateLimitKind?: RateLimitKind;
+}
+
+/** 终局口径：done（成功）/ rate_limited（限流）/ failed（其它失败）。 */
+export type RateLimitOutcome = 'done' | 'rate_limited' | 'failed';
+
+/**
+ * 限流结算的**附加信息**（@since task_248）—— `settle` 的可选末参。
+ *
+ * why 是可选末参而不是改既有签名：`settle(kind, generation, outcome, retryAfterMs)`
+ *   是既有调用形状（task_246 起的全部调用点），保持**逐字兼容**；
+ *   老调用不传 ⇒ 语义不变（按普通限流结算）。
+ */
+export interface RateLimitSettleInfo {
+  /** 限流分类（缺省 = 普通限流 transient）。 */
+  readonly rateLimitKind?: RateLimitKind;
+  /** 上游明确给出的**绝对恢复时刻**（ms 时间戳）；上游没给就没有这个字段。 */
+  readonly resetAt?: number;
+}
+
+/**
+ * 限流结算的结果（@since task_268）—— `settle()` 的返回值。
+ *
+ * why 要返回值：观测日志必须能说清「这次结算**生效了没有**」——
+ *   此前只有一句「冷却=unknown」，读起来像「不知道」，
+ *   实际是「这次结算没生效」（换代保护丢弃）—— 两件事运维分不出来。
+ *
+ * 口径：
+ *   - `applied: true`  —— 结算**生效**（含「本来就不需要改状态」的情形：
+ *     通道本来就通、旧终态之外的普通结算）；
+ *   - `applied: false` —— 结算被**换代保护丢弃**（迟到的旧终态不许改动更新的状态）。
+ */
+export type RateLimitSettleResult =
+  | { readonly applied: true }
+  | { readonly applied: false; readonly reason: 'stale_generation' };
+
+export interface RateLimitBreaker {
+  /** 准入：这条任务能不能真的拉起 CLI 进程。 */
+  admit(kind: AgentKind): RateLimitAdmission;
+  /**
+   * 终局回报（按准入时的世代结算 —— 迟到的旧终态不覆盖更新的状态）。
+   *
+   * @since task_268：**429（rate_limited）不受换代保护丢弃** ——
+   *   429 是「此刻」的证据，与这条任务何时 admitted 无关；
+   *   `done` / `failed` 的换代语义**一字不改**（旧任务的成功不许把刚开的熔断关掉）。
+   *   返回值说明这次结算**是否生效**（见 {@link RateLimitSettleResult}）。
+   */
+  settle(
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
+  ): RateLimitSettleResult;
+  /** 观察口。 */
+  stateOf(kind: AgentKind): RateLimitChannelView;
+  /**
+   * 观察口：**通道清单**（@since task_264）—— 已经建出来的那些通道。
+   *
+   * 口径：
+   *   - **懒建语义**：只列真正创建过的通道（`stateFor` 建过的）——
+   *     列清单**不得**顺手把没碰过的 kind 也建出来（否则「清单里有几条」就是假的）；
+   *   - **一条通道 = 一组 kind**：分组时（task_260）同组共用一条通道 ⇒
+   *     清单项必须带 `kinds`（这条通道上有谁），否则读口说不清「封的是哪几条路」；
+   *   - 按通道键排序（稳定序 ⇒ 读口输出可 diff）。
+   */
+  list(): readonly RateLimitChannelSummary[];
+  /**
+   * 观察口：**解析后的配额分组**（@since task_264）—— 原样回显构造期解析出的分组。
+   *
+   * why 要回显：读口得让人知道「这些通道为什么会共用」——
+   *   清单只给通道不给分组，就没法区分「分组共用」与「各管各的」。
+   */
+  quotaGroups(): readonly (readonly AgentKind[])[];
+}
+
+/** 通道内部态（可变）。 */
+interface RateLimitChannel {
+  status: RateLimitStatus;
+  cooldownUntil: number;
+  failures: number;
+  /** 连续配额耗尽次数（与 `failures` 分开）。 */
+  quotaFailures: number;
+  /** 最近一次限流结算的分类。 */
+  lastKind?: RateLimitKind;
+  generation: number;
+  /** 熔断态是否重启后从快照恢复来的（转到 closed 时清回 false）。 */
+  restored: boolean;
+}
+
+/**
+ * 造熔断器（每个 kind 一条独立通道）。
+ *
+ * ============ 状态机 ============
+ *   closed  ──429──▶  open ──冷却到期──▶  half_open ──done──▶ closed（退避清零）
+ *                      ▲                    │
+ *                      └────429（退避 +1）───┘
+ *
+ * 口径：
+ *   - **open**：同 kind 的新任务在**调用真实 transport.spawn 之前**快速失败
+ *     （不创建 CLI 进程）—— 事故里两个任务各撞了 10 次 429，就是缺这道闸；
+ *   - **half_open**：只放**一路**真实任务试通，同 kind 的并发另一路快速失败；
+ *     **试通结算前严格单路**（不设超时回收兜底 —— 兜底会让第二个真实任务与
+ *     仍在运行的试通并发，一起撞上游配额）；
+ *   - **done**：通道恢复（closed）并清零退避 ⇒ 下次 429 从第一档重新算；
+ *   - **再次 429**：冷却按有界指数退避增长（上游给了 retryAfterMs 就**直接采纳**它，
+ *     仅受上限封顶 —— 不许用本地退避把它拉长）。
+ *
+ * ============ 配额耗尽 vs 普通限流（@since task_248）============
+ *   同样是「上游不让用了」，但**处置完全不同**：
+ *   - **普通限流（transient）**：短退避 + 采纳上游 Retry-After（既有语义，一字不改）；
+ *   - **配额耗尽（quota_exhausted）**：**长窗口** —— 恢复时间按
+ *     `resetAt > retryAfterMs > 配置 > 默认` 解析（`resolveQuotaRecovery`），
+ *     **不受**普通 30min 上限截断，但受配额自己的 24h 上限封顶（⇒ 有界）。
+ *   - 两条计数**分开记**（`failures` / `quotaFailures`）：退避档位不同，混记会互相抬高；
+ *   - 成功（done）后**两者都清零**；
+ *   - half-open 的非 429 失败（CLI 崩了 / 超时 / 被取消）**仍按既有短冷却**结算 ——
+ *     不许拿配额窗口（几小时）去盖一次普通失败（那会把通道误封成小时级）。
+ *
+ * ============ 换代保护与「在途旧任务的 429」（@since task_268）============
+ *   换代保护的本意是「**旧任务的成功**不许把刚开的熔断关掉」；
+ *   但同一道门若把**在途旧任务此刻刚收到的 429**也丢了，熔断就会**少计失败** ——
+ *   那是真证据（CLI 刚被上游拒绝），丢掉它等于放更多注定失败的任务去撞上游。
+ *   口径（settle 的 `outcome === 'rate_limited'`）：
+ *     - **不受换代保护丢弃**（429 是「此刻」的证据，与何时 admitted 无关）；
+ *     - 通道 `closed` ⇒ 按一次失败开闸（failures + 1、冷却按既有退避 / retryAfterMs 口径）并**换代**；
+ *     - 通道 `half_open` ⇒ 重新开闸（failures + 1）并**换代**（与「试通又撞 429」逐字一致）；
+ *     - 通道 `open`（且这次结算来自**换代前派出的旧任务**）⇒ **不改冷却**（不缩短也不延长）、
+ *       **不换代**（这一轮冷却照旧），但失败**照记**；
+ *     - **同世代**的 429 走既有路径**一字不改**（含「冷却中又把冷却顶到上限」那条既有语义）；
+ *     - `done` / `failed` 的换代语义**一字不改**（世代不符 ⇒ 丢弃，返回 stale_generation）。
+ *
+ * ============ 配额分组：共用一条通道（@since task_260）============
+ *   `claude-code` 与 `minimax` 在本机共用同一个 MiniMax Token Plan —— 配额是**同一份额度**，
+ *   所以分组后（同组共用一条 RateLimitChannel）的语义是：
+ *   - **同组的所有 kind 共享** status / cooldownUntil / failures / quotaFailures /
+ *     lastKind / generation（一条路配额耗尽 ⇒ 整组一起进长窗口冷却）；
+ *   - half-open 的「只放一路试通」在**整组范围内严格单路**（整组只有一个试通名额）；
+ *   - 任意一路 **done** ⇒ **整组**恢复（closed）并清零退避；
+ *   - 未分组的 kind 行为与今天**逐字一致**（缺省 = 不分组）。
+ */
+export function createRateLimitBreaker(options: RateLimitBreakerOptions = {}): RateLimitBreaker {
+  const now = options.now ?? ((): number => Date.now());
+  const baseCooldownMs = Math.max(0, options.baseCooldownMs ?? RATE_LIMIT_BASE_COOLDOWN_MS);
+  const maxCooldownMs = Math.max(
+    baseCooldownMs,
+    options.maxCooldownMs ?? RATE_LIMIT_MAX_COOLDOWN_MS
+  );
+  const maxMultiplier = Math.max(1, options.maxBackoffMultiplier ?? RATE_LIMIT_MAX_BACKOFF_MULTIPLIER);
+  // 配额侧的三档（与普通限流**完全独立**）：配置冷却 / 上限 / 默认窗口。
+  const quotaCooldownMs = options.quotaCooldownMs;
+  const quotaMaxCooldownMs = Math.max(
+    0,
+    options.quotaMaxCooldownMs ?? RATE_LIMIT_QUOTA_MAX_COOLDOWN_MS
+  );
+  const quotaDefaultCooldownMs = Math.max(
+    0,
+    options.quotaDefaultCooldownMs ?? RATE_LIMIT_QUOTA_DEFAULT_COOLDOWN_MS
+  );
+  const quotaBackoffMultiplier = Math.max(
+    1,
+    options.quotaBackoffMultiplier ?? RATE_LIMIT_QUOTA_BACKOFF_MULTIPLIER
+  );
+  const channels = new Map<AgentKind, RateLimitChannel>();
+
+  /**
+   * 配额分组的登记表（@since task_260）：kind → 通道键（= 组内首个成员）。
+   *
+   * why 用「登记表 + 通道键」而不是给每个 kind 各建一条通道：
+   *   同组的 kind 必须**共用同一条** RateLimitChannel（status / cooldownUntil /
+   *   failures / quotaFailures / lastKind / generation 全部共享）——
+   *   否则「一条路配额耗尽」封不住共用同一份额度的另一条路。
+   */
+  const groupChannel = new Map<AgentKind, AgentKind>();
+  /** 通道键 → 组员（用于拒绝文案里的分组标签）。 */
+  const groupMembers = new Map<AgentKind, readonly AgentKind[]>();
+  /**
+   * 解析后的分组（@since task_264）—— 读口回显用（不另存第二份状态：
+   *   这里存的就是上面登记表**推导**出来的分组，构造期一次算清）。
+   */
+  const parsedQuotaGroups: (readonly AgentKind[])[] = [];
+
+  /**
+   * 登记配额分组（构造期校验 —— 违反即抛，**不静默忽略**）。
+   *
+   * why 抛而不忽略：分组配错 = 「额度其实已经没了却还以为通道是通的」——
+   *   静默降级会让真实事故重演（两条路各撞一轮额度）。
+   */
+  for (const group of options.quotaGroups ?? []) {
+    const members = [...group];
+    for (const member of members) {
+      if (!AGENT_KINDS.includes(member as BuiltinAgentKind)) {
+        throw new Error(
+          `限流配额分组配置非法：未知 kind「${member}」。可用 kind：${AGENT_KINDS.join(' / ')}`
+        );
+      }
+    }
+    const unique = [...new Set(members)];
+    if (unique.length < 2) {
+      throw new Error(
+        `限流配额分组配置非法：分组至少要有两个成员（${members.join('+')}）。可用 kind：${AGENT_KINDS.join(' / ')}`
+      );
+    }
+    for (const member of unique) {
+      if (groupChannel.has(member)) {
+        throw new Error(
+          `限流配额分组配置非法：kind「${member}」出现在多个分组里。可用 kind：${AGENT_KINDS.join(' / ')}`
+        );
+      }
+    }
+    const key = unique[0];
+    for (const member of unique) groupChannel.set(member, key);
+    groupMembers.set(key, unique);
+    parsedQuotaGroups.push(unique);
+  }
+
+  const stateFor = (kind: AgentKind): RateLimitChannel => {
+    // 分组里的 kind 落到**同一条**通道（未分组的 kind 落回自己 —— 行为与今天逐字一致）。
+    const key = groupChannel.get(kind) ?? kind;
+    const existing = channels.get(key);
+    if (existing) return existing;
+    const created: RateLimitChannel = {
+      status: 'closed',
+      cooldownUntil: 0,
+      failures: 0,
+      quotaFailures: 0,
+      generation: 0,
+      restored: false,
+    };
+    channels.set(key, created);
+    return created;
+  };
+
+  /**
+   * 拒绝文案里的标签：分组的 kind 显示整组（`claude-code / minimax`），
+   *   未分组的仍显示 kind 本身。
+   */
+  const labelFor = (kind: AgentKind): string => {
+    const members = groupMembers.get(groupChannel.get(kind) ?? kind);
+    return members ? members.join(' / ') : kind;
+  };
+
+  /** 有界指数退避：base * mult^(failures-1)，封顶 maxCooldownMs。 */
+  const backoffFor = (failures: number): number =>
+    Math.min(baseCooldownMs * maxMultiplier ** (failures - 1), maxCooldownMs);
+
+  // ---- 跨重启持久化（@since task_1796755150215_15）----
+
+  /** 持久化端口；缺省 = 不落盘、不恢复。 */
+  const persistence = options.persistence;
+
+  /**
+   * 熔断器自己的日志口 —— 没给就静默。
+   * why 包一层 try：日志口是外部注入的，它抛了不许绑架构造 / 准入 / 结算。
+   */
+  const logBreaker = (line: string): void => {
+    if (!options.logger) return;
+    try {
+      options.logger(line);
+    } catch {
+      // 日志口抛错不绑架熔断裁决。
+    }
+  };
+  const describeBreakerError = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  /**
+   * 启动恢复（@since task_1796755150215_15）—— 构造期读一次快照，逐条通道处理。
+   *
+   * 口径（owner：已过期的冷却不恢复；额度耗尽类冷却重启不算「再试一次」）：
+   *   - `open` 且 `cooldownUntil > now` ⇒ **原样恢复**（冷却点 / 计数 / 分类 / 世代全用快照值）
+   *     ⇒ 冷却保护跨重启连续，重启不会提前放行去再撞一次额度；
+   *   - `open` 但已过期 ⇒ 不恢复（通道回到未建）；
+   *   - `half_open` ⇒ 恢复成 `open` + **一段短冷却**（baseCooldownMs），计数保留。
+   *     why 不恢复成 half_open：half-open 是「严格单路」—— 那一路试通任务是旧进程派的，
+     *     随旧进程消失了，**永远不会有 settle**；照原样恢复成 half_open 会让通道永久卡死
+   *     （admit 一律拒）。短冷却之后照常放一路试通（那时冷却早已过期，没有提前试探的问题）；
+   *   - 快照里的 key 不是合法 kind ⇒ 跳过并记日志；
+   *   - 快照**不存 kinds**：落位与标签一律按**当前配置**的分组重新算（不信任旧分组）。
+   */
+  const restore = (): void => {
+    if (!persistence) return;
+    let snapshot: RateLimitBreakerSnapshot | null;
+    try {
+      snapshot = persistence.load();
+    } catch (error) {
+      logBreaker(
+        `[task-service] 限流熔断恢复：快照读取失败，按无快照启动（${describeBreakerError(error)}）`
+      );
+      return;
+    }
+    if (!snapshot) return;
+    const at = now();
+    /** 目标通道键 → 已恢复进去的那条快照的 key（多条快照并到同一条通道时日志要说得清）。 */
+    const restoredKeys = new Map<AgentKind, string>();
+    for (const channel of snapshot.channels) {
+      // 端口是注入的：key 在运行时可能是任何值 ⇒ 先按字符串过合法性，再当 AgentKind 用。
+      const key: unknown = channel.key;
+      if (typeof key !== 'string' || !isBindableAgentKind(key)) {
+        logBreaker(`[task-service] 限流熔断恢复跳过：「${String(key)}」不是合法的 agent kind`);
+        continue;
+      }
+      const targetKey = groupChannel.get(key) ?? key;
+      const label = labelFor(key);
+      if (channel.status === 'open' && !(channel.cooldownUntil > at)) {
+        logBreaker(`[task-service] 限流熔断恢复：${key}（${label}）冷却已过期，不恢复`);
+        continue;
+      }
+      const cooldownUntil =
+        channel.status === 'half_open' ? at + baseCooldownMs : channel.cooldownUntil;
+      const keptKey = restoredKeys.get(targetKey);
+      const previous = channels.get(targetKey);
+      // 多条快照通道落到当前配置的**同一条**通道（旧配置未分组、新配置并成一组）⇒
+      //   保守：留冷却**更晚结束**的那条（并组后额度是同一份，短的那一方不代表整组已恢复）。
+      if (previous && keptKey !== undefined && previous.cooldownUntil > cooldownUntil) {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${keptKey}，跳过 ${key}`
+        );
+        continue;
+      }
+      channels.set(targetKey, {
+        status: 'open',
+        cooldownUntil,
+        failures: channel.failures,
+        quotaFailures: channel.quotaFailures,
+        ...(channel.lastKind !== null ? { lastKind: channel.lastKind } : {}),
+        generation: channel.generation,
+        restored: true,
+      });
+      restoredKeys.set(targetKey, key);
+      if (keptKey !== undefined) {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）与 ${keptKey} 在当前配置下共用一条通道，冷却更晚结束的是 ${key}，覆盖 ${keptKey}`
+        );
+      }
+      if (channel.status === 'half_open') {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）上次停在试通中（half-open），试通任务随旧进程消失，短冷却后再放一路试通（冷却约 ${Math.ceil(baseCooldownMs / 1000)} 秒）`
+        );
+      } else {
+        logBreaker(
+          `[task-service] 限流熔断恢复：${key}（${label}）冷却剩余约 ${Math.ceil((cooldownUntil - at) / 1000)} 秒`
+        );
+      }
+    }
+  };
+  restore();
+
+  /** 通道态指纹（判「这次结算到底改没改状态」用；只在接了持久化时算）。 */
+  const fingerprintOf = (state: RateLimitChannel): string =>
+    `${state.status}|${state.cooldownUntil}|${state.failures}|${state.quotaFailures}|${String(state.lastKind)}|${state.generation}`;
+
+  /**
+   * 落盘（@since task_1796755150215_15）—— 把**当前**的 open / half_open 通道写成一份快照。
+   *
+   * why 每次都写整份：文件是熔断器的快照 ⇒ 通道关掉（closed）之后也要写（全关 = 空清单），
+   *   否则下一次重启会把早已恢复的通道再封一遍。
+   * 失败不抛、不影响结算：落盘只关系「重启后能不能恢复」，不关系本进程的裁决。
+   */
+  const persist = (): void => {
+    if (!persistence) return;
+    const saved: RateLimitBreakerSnapshotChannel[] = [];
+    for (const [key, state] of channels) {
+      if (state.status === 'closed') continue;
+      saved.push({
+        key,
+        status: state.status,
+        cooldownUntil: state.cooldownUntil,
+        failures: state.failures,
+        quotaFailures: state.quotaFailures,
+        lastKind: state.lastKind ?? null,
+        generation: state.generation,
+      });
+    }
+    saved.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    try {
+      persistence.save({ version: 1, savedAt: now(), channels: saved });
+    } catch (error) {
+      logBreaker(
+        `[task-service] 限流熔断落盘失败（不影响本轮结算）：${describeBreakerError(error)}`
+      );
+    }
+  };
+
+  const admitInner = (kind: AgentKind): RateLimitAdmission => {
+    const state = stateFor(kind);
+    const at = now();
+
+    if (state.status === 'open') {
+      if (at < state.cooldownUntil) {
+        const remaining = state.cooldownUntil - at;
+        return {
+          allowed: false,
+          generation: state.generation,
+          message: `「${labelFor(kind)}」触发上游限流（429），通道熔断中（剩余约 ${Math.ceil(remaining / 1000)} 秒）`,
+          retryAfterMs: remaining,
+          ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
+        };
+      }
+      // 冷却到期 → half-open：**本路占用唯一的试通名额**。
+      state.status = 'half_open';
+      return { allowed: true, generation: state.generation };
+    }
+
+    if (state.status === 'half_open') {
+      // 试通名额已被占（同一 kind 的并发另一路 → 快速失败）。
+      // **严格单路**：试通结算（done / rate_limited / failed）之前一律拒绝 ——
+      //   不设超时回收兜底（兜底会让第二个真实任务与仍在运行的试通并发，
+      //   两个进程一起撞上游配额）。既有任务的 timeout / abort / transport 收尾
+      //   都会 settleOnce('failed')，不需要额外的自动重试。
+      // @since task_260：分组的 kind —— 「同 kind」升级成**同通道**（整组共用一个试通名额）。
+      return {
+        allowed: false,
+        generation: state.generation,
+        message: `「${labelFor(kind)}」正在试通（half-open），同通道的并发任务快速失败`,
+        retryAfterMs: baseCooldownMs,
+        ...(state.lastKind !== undefined ? { rateLimitKind: state.lastKind } : {}),
+      };
+    }
+
+    return { allowed: true, generation: state.generation };
+  };
+
+  const settleInner = (
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
+  ): RateLimitSettleResult => {
+    const state = stateFor(kind);
+    const at = now();
+
+    if (outcome === 'rate_limited') {
+      // 分类：缺省 = 普通限流（老调用形状不变 ⇒ 既有行为逐字保持）。
+      const limitKind: RateLimitKind = rateLimit?.rateLimitKind ?? 'transient';
+
+      // @since task_268：**不受换代保护丢弃** ——
+      //   429 是「此刻」的证据（CLI 刚被上游拒绝），与这条任务何时 admitted 无关；
+      //   换代保护只针对「旧任务的成功/失败不许改动更新的状态」。
+      if (generation !== state.generation && state.status === 'open') {
+        // 换代前派出的旧任务，此刻在冷却期内又收到 429：
+        //   **这一轮冷却照旧**（不缩短也不延长）、**不换代**（冷却与退避档位是一对）；
+        //   但失败**照记** —— 这是一次真实的上游拒绝，少计失败会放更多注定失败的任务去撞上游。
+        //   why 不动 lastKind：这一轮冷却的成因（transient / quota）不能被后来的证据改写
+        //   （否则短冷却会被报成配额长窗口 —— 与 task_248 R3 同一纪律）。
+        if (limitKind === 'quota_exhausted') state.quotaFailures += 1;
+        else state.failures += 1;
+        return { applied: true };
+      }
+
+      state.lastKind = limitKind;
+
+      if (limitKind === 'quota_exhausted') {
+        // 配额耗尽：**长窗口** —— 恢复时间按 resetAt > retryAfterMs > 配置 > 默认解析。
+        state.quotaFailures += 1;
+        const recovery = resolveQuotaRecovery({
+          now: at,
+          ...(rateLimit?.resetAt !== undefined ? { resetAt: rateLimit.resetAt } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          ...(quotaCooldownMs !== undefined ? { configuredCooldownMs: quotaCooldownMs } : {}),
+          defaultCooldownMs: quotaDefaultCooldownMs,
+          // 配额冷却**不受**普通 maxCooldownMs 截断，但受配额自己的上限封顶（⇒ 有界）。
+          maxCooldownMs: quotaMaxCooldownMs,
+          backoffMultiplier: quotaBackoffMultiplier,
+          failures: state.quotaFailures,
+        });
+        state.status = 'open';
+        state.cooldownUntil = at + recovery.cooldownMs;
+        state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
+        return { applied: true };
+      }
+
+      state.failures += 1;
+      // 上游给了建议等待就**直接采纳**它（仅受上限封顶）：
+      //   不用本地退避把它拉长（上游说 250ms 就等 250ms —— 拉长只会多撞配额）。
+      const cooldown =
+        retryAfterMs === undefined
+          ? backoffFor(state.failures)
+          : Math.min(retryAfterMs, maxCooldownMs);
+      state.status = 'open';
+      state.cooldownUntil = at + cooldown;
+      state.generation += 1; // 换代：在途的旧任务不得再改动本轮熔断状态
+      return { applied: true };
+    }
+
+    // 换代保护：更早那批任务的迟到终态不许覆盖更新的状态
+    //   （旧任务的成功不许把「刚开的熔断」关掉）。
+    if (generation !== state.generation) return { applied: false, reason: 'stale_generation' };
+
+    if (state.status !== 'half_open') return { applied: true }; // 通道本来就通：无熔断状态要改
+
+    if (outcome === 'done') {
+      state.status = 'closed';
+      state.failures = 0; // 退避清零：下次 429 从第一档重新算
+      state.quotaFailures = 0; // 配额计数一并清零（两条计数都恢复）
+      state.cooldownUntil = 0;
+      // 通道恢复正常 ⇒ **不保留**历史分类（@since task_248 R3）：
+      //   否则一次旧的 quota_exhausted 会一直挂在 lastKind 上，让后续的快速失败
+      //   继续被报成「配额长窗口」—— 通道已通，哪来的配额窗口。
+      state.lastKind = undefined;
+      // 通道通了 ⇒ 「恢复来的」标记清掉（@since task_1796755150215_15：之后的熔断都是本进程新建的）。
+      state.restored = false;
+      return { applied: true };
+    }
+
+    // 试通失败（但不是 429 —— 例如 CLI 崩了）：通道仍未证明可用 ⇒ 退回 open 重新冷却。
+    //   **短冷却**（baseCooldownMs）：不许拿配额窗口（几小时）盖一次普通失败。
+    state.status = 'open';
+    state.cooldownUntil = at + baseCooldownMs;
+    // 当前这一轮冷却是**普通故障**引起的 ⇒ 分类必须是 transient（@since task_248 R3）。
+    //   why：否则 lastKind 仍留着上一次的 quota_exhausted，短冷却期内的 admit()
+    //   会向外发 rateLimitKind='quota_exhausted' —— 把一次普通失败误报成配额长窗口。
+    state.lastKind = 'transient';
+    return { applied: true };
+  };
+
+  /**
+   * 准入（@since task_1796755150215_15 在既有裁决外面包一层落盘）—— **裁决一字不改**（在 admitInner 里）。
+   *   open → half_open 那一下落盘：重启后才知道这条通道「冷却已过、放了一路试通」⇒
+   *   恢复成「短冷却后再放一路试通」，而不是照着早已过期的旧冷却点判「已过期，不恢复」
+   *   （那会让重启后的并发任务全部放行）。没接持久化 ⇒ 直通，行为逐字不变。
+   */
+  const admit = (kind: AgentKind): RateLimitAdmission => {
+    if (!persistence) return admitInner(kind);
+    const state = stateFor(kind);
+    const wasOpen = state.status === 'open';
+    const admission = admitInner(kind);
+    if (wasOpen && state.status === 'half_open') persist();
+    return admission;
+  };
+
+  /**
+   * 终局回报（@since task_1796755150215_15 在既有结算外面包一层落盘）—— **裁决一字不改**（在 settleInner 里）。
+   *   `applied: true` 且通道态**确实变了**才落盘（换代保护丢弃的 / 通道本来就通的都不写）。
+   *   没接持久化 ⇒ 直通，行为逐字不变。
+   */
+  const settle = (
+    kind: AgentKind,
+    generation: number,
+    outcome: RateLimitOutcome,
+    retryAfterMs?: number,
+    rateLimit?: RateLimitSettleInfo
+  ): RateLimitSettleResult => {
+    if (!persistence) return settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    const state = stateFor(kind);
+    const before = fingerprintOf(state);
+    const result = settleInner(kind, generation, outcome, retryAfterMs, rateLimit);
+    if (result.applied && fingerprintOf(state) !== before) persist();
+    return result;
+  };
+
+  /** 通道内部态 → 观察视图（@since task_264：清单与单条查询共用同一份投影口径）。 */
+  const viewOf = (state: RateLimitChannel): RateLimitChannelView => ({
+    status: state.status,
+    cooldownUntil: state.cooldownUntil,
+    failures: state.failures,
+    quotaFailures: state.quotaFailures,
+    ...(state.lastKind !== undefined ? { lastKind: state.lastKind } : {}),
+    generation: state.generation,
+    restored: state.restored,
+  });
+
+  const stateOf = (kind: AgentKind): RateLimitChannelView => {
+    const state = stateFor(kind);
+    return viewOf(state);
+  };
+
+  /**
+   * 通道清单（@since task_264）—— **只列已经建出来的通道**。
+   *
+   * why 直接遍历 `channels` 而不是拿 AGENT_KINDS 逐个问一遍：
+   *   `stateFor` 是**懒建**（第一次碰到才建通道）⇒ 遍历全部 kind 会把
+   *   没碰过的 kind 也建出来 ⇒ 「清单里有几条」就成了假话。
+   *
+   * why `kinds` 取组员而不是 `[key]`：
+   *   分组时（task_260）一条通道承载**整组** kind ⇒ 读口必须说得清这条通道封了谁。
+   */
+  const list = (): readonly RateLimitChannelSummary[] => {
+    const summaries: RateLimitChannelSummary[] = [];
+    for (const [key, channel] of channels) {
+      summaries.push({
+        key,
+        kinds: groupMembers.get(key) ?? [key],
+        view: viewOf(channel),
+      });
+    }
+    // 按通道键排序（字符串序）⇒ 读口输出稳定、可 diff。
+    summaries.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return summaries;
+  };
+
+  /** 解析后的分组（@since task_264）—— 回显构造期解析出的分组（拷贝一份，防外部改坏内部态）。 */
+  const quotaGroups = (): readonly (readonly AgentKind[])[] =>
+    parsedQuotaGroups.map((group) => [...group]);
+
+  return { admit, settle, stateOf, list, quotaGroups };
+}
+
+/**
+ * 环境变量名：**限流配额分组**（@since task_260）。
+ *
+ * 值格式：`claude-code+minimax`（`+` 连成员）`,` 分多组 —— 例：`claude-code+minimax, kimi+dsh`。
+ */
+export const STRATIX_RATE_LIMIT_QUOTA_GROUPS_ENV = 'STRATIX_RATE_LIMIT_QUOTA_GROUPS';
+
+/**
+ * 从环境变量读熔断器参数（@since task_260）—— **只读**配额分组这一项。
+ *
+ * 口径：
+ *   - 未设置 / 空串 / 全空白 ⇒ `{ quotaGroups: [] }` ⇒ **行为与今天逐字一致**（不分组）；
+ *   - 配错（未知 kind / 单成员组 / 成员重复）⇒ **抛 Error**（不静默忽略 ——
+ *     配错等于「额度没了却还以为通道是通的」）。
+ *
+ * why 是 env 而不是配置文件：本机 `claude-code` 与 `minimax` 共用同一个 MiniMax
+ *   Token Plan，这个事实**因机器而异** —— 换台机器额度就不是同一份了，
+ *   所以必须是**部署侧**可配的，而不是写死在代码里。
+ */
+export function rateLimitBreakerOptionsFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined
+): RateLimitBreakerOptions {
+  return {
+    quotaGroups: parseRateLimitQuotaGroups(env?.STRATIX_RATE_LIMIT_QUOTA_GROUPS, AGENT_KINDS),
+  };
+}
 
 // ============================================================================
 // 纯函数（可独立单测）
@@ -274,9 +1244,10 @@ const ERROR_LABELS: Readonly<Record<TransportErrorCode, string>> = {
  */
 export function guardTaskCharacter(
   state: Pick<WorldState, 'characters' | 'detectedAgents' | 'units'>,
-  characterId: string
+  characterId: string,
+  resolveCharacter?: (characterId: string) => CharacterView | undefined,
 ): { readonly ok: true; readonly character: CharacterView; readonly kind: AgentKind } | { readonly ok: false; readonly reason: string; readonly offline?: string } {
-  const character = state.characters.find((c) => c.id === characterId);
+  const character = state.characters.find((c) => c.id === characterId) ?? resolveCharacter?.(characterId);
   if (!character) return { ok: false, reason: TASK_MSG_NO_PROFILE };
   const kind = character.agentKind;
   if (!kind) return { ok: false, reason: TASK_MSG_UNBOUND };
@@ -289,6 +1260,53 @@ export function guardTaskCharacter(
     return { ok: false, reason: taskOfflineReason(character.name), offline: character.name };
   }
   return { ok: true, character, kind };
+}
+
+/**
+ * 【任务工作区】块的输入（@since task_1796751133278_9）。
+ */
+export interface TaskWorkspaceBlockInput {
+  readonly taskId: string;
+  /** 隔离工作区绝对路径；没有独立工作区 = null（空串同样按「没有」处理 —— 空串不是一条路径）。 */
+  readonly cwd: string | null;
+  /** 隔离工作区分支名；没有独立工作区 = null（有路径而分支为空 ⇒ 分支行省略，不抛错）。 */
+  readonly branch: string | null;
+}
+
+/**
+ * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，各通道同一份。
+ *
+ * why 要写进派单信封：各通道 worker 的 exec 初始目录不统一 —— Claude Code 通道由 adapter 把
+ *   进程 cwd 设成任务 worktree，OpenClaw 通道的 exec 初始目录是 OpenClaw 自己的工作区；
+ *   信封里不带路径时 worker 只能自己猜（按分支名翻 worktree 列表），猜错就把全部交付写进
+ *   别的任务的工作区、自己的工作区零改动而门禁照常通过。路径由服务侧从**已准备好的租约**里
+ *   取了写进来，worker 不必再找。
+ * why 没有独立工作区也出一段（而不是省掉）：worker 分不清「信封没写」和「本任务不建
+ *   worktree」；如实写出「无独立工作区」并要它把实际工作目录贴在报告开头，错位才看得见。
+ * why 要 worker 回报 pwd：声明归声明，报告开头的实测输出才是「真落在了哪个目录」的证据。
+ * 纯函数、零 IO：不读进程 cwd、不读 git —— 这里只负责把给定的租约事实写成 worker 读得懂的段。
+ */
+export function buildTaskWorkspaceBlock(input: TaskWorkspaceBlockInput): string {
+  const lines: string[] = ['【任务工作区】', `任务号：${input.taskId}`];
+  // 「非空」才算有工作区：null / undefined / 空串都不是一条路径，按「无独立工作区」如实写
+  // （写出「工作区绝对路径：」后跟空的残行，比不写更误导）。
+  const cwd = input.cwd?.trim() ?? '';
+  if (cwd.length === 0) {
+    lines.push('无独立工作区（本次任务不建独立 worktree）。');
+    lines.push('报告开头贴出你开工时执行 pwd 的输出（实际工作目录）。');
+    return lines.join('\n');
+  }
+  lines.push(`工作区绝对路径：${cwd}`);
+  // 有路径而分支为空 ⇒ 分支行省略（不抛错）：路径已经是可执行的事实，分支只是补充。
+  const branch = input.branch?.trim() ?? '';
+  if (branch.length > 0) lines.push(`分支：${branch}`);
+  lines.push(
+    '本任务的全部改动只落在这个目录里。进程的初始目录不一定是它：每条命令都先 cd 进上面这个路径再执行。'
+  );
+  lines.push(
+    '报告开头贴出你开工时在这个目录里执行 pwd 与 git rev-parse --abbrev-ref HEAD 的输出（实际工作目录与分支）。'
+  );
+  return lines.join('\n');
 }
 
 /**
@@ -307,6 +1325,12 @@ export interface TaskPromptOptions {
    * 缺省 = 不注入（行为与 M0 之前一致）。
    */
   readonly projectBlock?: string;
+  /**
+   * 【任务工作区】块（@since task_1796751133278_9）：任务号 + 工作区绝对路径 + 分支名，
+   * 文本由 buildTaskWorkspaceBlock 渲染。位置：**项目契约块之后、引用会话之前**
+   * （上下文头部，紧跟角色设定）。缺省 = 不注入（输出与之前逐字相同）。
+   */
+  readonly workspaceBlock?: string;
 }
 
 /**
@@ -326,6 +1350,9 @@ export interface TaskPromptOptions {
  * @since v3.3（task_170 / §8 M0-06）options.projectBlock：`<stratix-project>` 项目契约块。
  *   插在 **角色设定之后、引用会话之前**（独立标签，**不**嵌进 `<stratix-context>` 内部）。
  *   续发路径（buildResumedTaskPrompt）**不传**这个块 ⇒ 续段 prompt 不重注项目契约。
+ * @since task_1796751133278_9 可选 options.workspaceBlock：【任务工作区】块（任务号 + 工作区
+ *   绝对路径 + 分支名）。插在 **项目契约块之后、引用会话之前**；只有它非空时也走拼装
+ *   （persona 空不再直接早返回）。不传 ⇒ 输出与之前逐字相同。
  */
 export function buildTaskPrompt(
   character: CharacterView,
@@ -339,11 +1366,14 @@ export function buildTaskPrompt(
   const hasReference = referenceBlock !== undefined && referenceBlock.length > 0;
   const projectBlock = options?.projectBlock;
   const hasProject = projectBlock !== undefined && projectBlock.length > 0;
+  const workspaceBlock = options?.workspaceBlock;
+  const hasWorkspace = workspaceBlock !== undefined && workspaceBlock.length > 0;
   if (
     persona.length === 0 &&
     !hasContext &&
     !hasReference &&
     !hasProject &&
+    !hasWorkspace &&
     !options?.askTitle
   ) {
     return taskPrompt;
@@ -354,6 +1384,8 @@ export function buildTaskPrompt(
   if (persona.length > 0) parts.push(`【角色设定】\n${persona}`);
   // 项目契约块（task_170）：角色设定之后、引用会话之前（首发注入一次）。
   if (hasProject) parts.push(projectBlock as string);
+  // 【任务工作区】块（task_1796751133278_9）：项目契约块之后、引用会话之前（上下文头部）。
+  if (hasWorkspace) parts.push(workspaceBlock as string);
   if (hasReference) parts.push(referenceBlock as string);
   if (hasContext) parts.push(contextBlock as string);
   parts.push(`【任务指令】\n${taskPrompt}`);
@@ -414,7 +1446,13 @@ export const TASK_PLAN_INSTRUCTION =
 /** 批准后续发的短指令（同 session 续发语义：上下文里已有 persona 与计划全文）。 */
 export const TASK_APPROVAL_RESUME_PROMPT = '计划已批准，按计划执行。';
 
-/** 挂单丢失兑底（重启后残留 awaiting 被批准 → 续发无驱动）：failed 收尾，不留无人驾驶的 running。 */
+/**
+ * 挂单丢失兑底（重启后残留 awaiting 被批准 → 续发无驱动）：failed 收尾，不留无人驾驶的 running。
+ *
+ * @since task_249：接了持久续段 store 的宿主**很少**走到这里（记录能恢复）；
+ *   走到这里说明记录确实没有 / 不可用 —— 失败原因会写明是"记录坏了"还是"记录没了"，
+ *   不再是一句笼统的"重启丢了"。
+ */
 export const TASK_MSG_RESUME_LOST = '批准时任务服务已重启，计划续发丢失，任务未继续';
 
 /**
@@ -447,16 +1485,21 @@ export function extractPlanDraft(output: string): string | null {
  * @since v3.3（task_170 / §8 M0-06）：**不传项目契约块** —— 续发不重注
  *（dsh 的 session 是 append-only 事件 log，resume 重放历史 ⇒ 首发那一条里的
  *   `<stratix-project>` 仍在上下文里；再注一遍就是重复注入）。
+ * @since task_1796751133278_9 可选第六参 options.workspaceBlock：【任务工作区】块**要带** ——
+ *   重讲 = 新开一条没有历史的会话，首发信封里的工作区段不在上下文里，不重写 worker 又得猜。
  */
 export function buildResumedTaskPrompt(
   character: CharacterView,
   task: CharacterTask,
   plan: string,
   contextBlock?: string,
-  referenceBlock?: string
+  referenceBlock?: string,
+  options?: { readonly workspaceBlock?: string }
 ): string {
   return [
-    buildTaskPrompt(character, task.prompt, contextBlock, referenceBlock),
+    buildTaskPrompt(character, task.prompt, contextBlock, referenceBlock, {
+      workspaceBlock: options?.workspaceBlock,
+    }),
     '【计划审批】\n以下是此前输出的执行计划，已获批准：',
     plan,
     '请按上述计划继续执行并给出结果。',
@@ -485,6 +1528,54 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     ...(task.instanceId !== undefined && task.instanceId !== null
       ? { instanceId: task.instanceId }
       : {}),
+    ...(task.timeoutMs !== undefined ? { timeoutMs: task.timeoutMs } : {}),
+    ...(task.idleTimeoutMs !== undefined ? { idleTimeoutMs: task.idleTimeoutMs } : {}),
+    ...(task.maxOutputEvents !== undefined ? { maxOutputEvents: task.maxOutputEvents } : {}),
+    ...(task.idempotencyKey !== undefined ? { idempotencyKey: task.idempotencyKey } : {}),
+    ...(task.driver !== undefined ? { driver: task.driver } : {}),
+    // 拉取式任务字段（SAC A1）：只对 pull 任务搬运 —— 旧的派单式快照不带这些键，落库口径不变。
+    ...pullTaskPersistFields(task),
+    // goal 爬山循环（SAC E15）：任务快照带 goal 就随快照落库（push / pull 都可以带）——
+    //   状态机每次推进都经 store 快照走这里，与相位快照同一张车；旧写方无此键时 DAO 的
+    //   COALESCE 保护库里的值不被清掉。
+    ...(task.goal !== undefined ? { goal: task.goal } : {}),
+  };
+}
+
+/**
+ * 拉取式任务快照的附加字段（SAC A1）：来源 / 优先级 / 标签 / 认领记录 / 流水线阶段，
+ * 外加交付合同（workspace —— 认领要重算互斥，重启后回执要原样给）。
+ * 非 pull 任务回空对象：旧的派单式任务的落库记录**逐键不变**（source 列保持 NULL）。
+ */
+export function pullTaskPersistFields(task: CharacterTask): Pick<
+  TaskPersistRecord,
+  | 'source'
+  | 'priority'
+  | 'workspace'
+  | 'spec'
+  | 'labels'
+  | 'family'
+  | 'difficulty'
+  | 'needs'
+  | 'risk'
+  | 'poolHint'
+  | 'claim'
+  | 'pipeline'
+> {
+  if (task.source !== 'pull') return {};
+  return {
+    source: 'pull',
+    ...(task.priority !== undefined ? { priority: task.priority } : {}),
+    ...(task.workspace !== undefined ? { workspace: task.workspace } : {}),
+    ...(task.spec !== undefined ? { spec: task.spec } : {}),
+    ...(task.labels !== undefined ? { labels: task.labels } : {}),
+    ...(task.family !== undefined ? { family: task.family } : {}),
+    ...(task.difficulty !== undefined ? { difficulty: task.difficulty } : {}),
+    ...(task.needs !== undefined ? { needs: [...task.needs] } : {}),
+    ...(task.risk !== undefined ? { risk: task.risk } : {}),
+    ...(task.poolHint !== undefined ? { poolHint: [...task.poolHint] } : {}),
+    ...(task.claim !== undefined ? { claim: task.claim } : {}),
+    ...(task.pipeline !== undefined ? { pipeline: task.pipeline } : {}),
   };
 }
 
@@ -522,9 +1613,13 @@ export interface TaskServiceDeps {
    * 世界快照读取口（组合根传 worldStore.getState；单测传夹具）。
    * @since v3.23（task_047）类型面增 tasks：出队防御要查任务当前相位（仅 queued 才执行）。
    * @since v3.30（task_054）类型面增 units：离线守门要查在线位（guardTaskCharacter）。
-   * 组合根与测试注入的都是完整 getState，零改动兼容。
+   * @since SAC A1 类型面增 missions / activeInstanceId（可选）：认领的候选与互斥按副本口径算，
+   *   依赖过滤要读编组任务名册。组合根与测试注入的都是完整 getState，零改动兼容。
    */
-  readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'>;
+  readonly getState: () => Pick<WorldState, 'characters' | 'detectedAgents' | 'tasks' | 'units'> &
+    Partial<Pick<WorldState, 'missions' | 'activeInstanceId'>>;
+  /** Atlas 全局派单的持久化名册只读口；缺省保持原守门行为。 */
+  readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** transport 工厂（生产：复用 chat-transport-bridge 的 IPC 工厂；单测：打桩）。 */
   readonly createTransport: TaskTransportFactory;
   /**
@@ -549,6 +1644,8 @@ export interface TaskServiceDeps {
    * 且 record.missionId 非空时调用；组合根分别接 completeMission / cancelMission。
    */
   readonly onMissionSettled?: (record: TaskPersistRecord) => void;
+  /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
+  readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
    * 编组任务存在性读口（@since v3.8 / task_143；缺省 = 一律认为存在）。
    *
@@ -581,6 +1678,12 @@ export interface TaskServiceDeps {
   /** mission 回报 Notice 写入口（source / missionId 由本服务补齐）；缺省不发 Notice。 */
   readonly pushNotice?: (notice: Notice) => void;
   /**
+   * goal 爬山钩子（SAC E15，缺省不接 = 任务泵不推进 goal）：交付门禁管线出了裁决时回调
+   * （门禁绿等评审、门禁红 / 没证据按 score 0 推进 —— 语义见 GoalPumpHooks）。
+   * 组合根把 goalService.pumpHooks 挂进来；fire-and-forget，抛错不绑架交付回执。
+   */
+  readonly goalRounds?: GoalPumpHooks;
+  /**
    * 流式输出转发端口（@since v3.22，task_046；缺省不转发）。执行期每个 message 事件的
    * 文本 chunk 按到达顺序转发（characterId, chunk）。同步签名、fire-and-forget：抛错只记
    * 日志，绝不绑架任务执行回路。组合根接 hud 任务输出面板的 appendTaskOutput（实时 tail 视图）。
@@ -609,8 +1712,39 @@ export interface TaskServiceDeps {
    *   - provider 抛错 ⇒ 吞错降级为无块（「上下文是增强，不是依赖」，不绑架任务回路）。
    */
   readonly provideProjectContext?: ProjectContextSource;
-  /** 单轮执行超时；缺省 DEFAULT_TASK_TIMEOUT_MS（10min，主进程上限同档）。 */
+  /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
+  /**
+   * 阻塞提问的超时（@since SAC FIX2 · F-03）：拉取式任务停在 needs_copilot 等回答，自提问起过了这么久
+   * 还没人回答 ⇒ 按失败收（question_timeout）。缺省（或给的值不是正的有限数）回落 DEFAULT_QUESTION_TIMEOUT_MS（4 小时）。
+   */
+  readonly questionTimeoutMs?: number;
+  /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
+  readonly idleTimeoutMs?: number;
+  /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
+  readonly maxOutputEvents?: number;
+  /**
+   * 限流熔断器参数（@since task_246；缺省 = 走默认参数）。
+   *
+   * 口径：熔断器**默认启用**（不改既有行为 —— 只有真的收到结构化 429 才会开闸）；
+   *   参数项只用于调整冷却时长与时钟来源（单测注入可控时钟，不真睡）。
+   */
+  readonly rateLimitBreaker?: RateLimitBreakerOptions;
+  /**
+   * 限流熔断状态的持久化端口（@since task_1796755150215_15；缺省 = 不落盘、不恢复，行为逐字不变）。
+   *
+   * 口径：给了就并进熔断器参数（`rateLimitBreaker` / env 解析出的分组照旧），并把本服务的
+   *   logger 一并交给熔断器（恢复 / 丢弃 / 落盘失败各记一行）。生产由 service 组合根接 Node 实现
+   *   （<dataDir>/rate-limit-breaker.json）；渲染侧 / 单测不接 ⇒ 内存态，重启即丢（不假装已持久化）。
+   */
+  readonly rateLimitBreakerPersistence?: RateLimitBreakerPersistence;
+  /**
+   * 超时 / 取消 / transport 异常时的工作区现场保存口（可选，Node 执行环注入）。
+   * completed、出队守门失败、引用解析失败不调用；实现异常不得影响原失败收尾。
+   */
+  readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /** 可选任务级 worktree 托管器；仅 task.workspace 非空时调用。 */
+  readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
   /** 日志口；缺省静默。 */
   readonly logger?: (line: string) => void;
   /**
@@ -654,24 +1788,647 @@ export interface TaskServiceDeps {
    * 缺省 = 指令里的 `@session_…` **无法解析**（此时任务如实失败并给出原因）。
    */
   readonly references?: SessionReferenceService;
+  /**
+   * **审批续段的持久记录 store**（可选，@since task_249 / AGENT-AUTOLOOP P0-1）。
+   *
+   * why 是可选端口：
+   *   - 注入 ⇒ 挂起的计划轮**跨重启可续办**（批准时按持久记录重建等价续段）；
+   *   - 未注入 ⇒ 沿用旧的内存挂单表（进程重启即丢，批准走 TASK_MSG_RESUME_LOST 诚实失败）。
+   *     **不假装已持久化** —— 没接 store 的宿主（渲染进程侧）行为逐字节不变。
+   * 生产（service 进程）由组合根接 Node 实现（见 task-execution.ts）。
+   */
+  readonly continuationStore?: TaskContinuationStore;
+  /**
+   * **同步落库口**（可选，SAC A1）：拉取式任务认领提交前调用，**失败必须抛错** —— 与 `persistTask`
+   * 的 fire-and-forget 语义相反（认领的回执以「磁盘上已是 running」为前提，DESIGN §9.2）。
+   * 给了 ⇒ 落库成功才提交认领、才回执；抛错 ⇒ 认领不提交（任务仍是 queued）。
+   * 没给 ⇒ 退回 `persistTask` 尽力落一次（可选端口范式：渲染侧 / 单测不接 ⇒ 只是少了这条保证）。
+   */
+  readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
+  /** 拉取式簿记的时钟（SAC A1；缺省 Date.now）：唤醒票有效期、软预留、候选等待时长都读它。单测注入可控时钟。 */
+  readonly now?: () => number;
+  /** 唤醒票 secret 的随机源（SAC A1；缺省 Web Crypto）。单测注入确定性来源。 */
+  readonly wakeTicketSecret?: () => string;
+  /**
+   * **作用域凭据口**（可选，SAC A3 × A1 接线 · wave-a 评审 A3-1）：拉取式认领提交成功后经它签发 `st_…`
+   * 作用域令牌，明文随认领回执的 `scope_token` 给出（只此一次）；worker 后续调用把它放在
+   * `Authorization: Bearer` 里，中央 scope guard 据此把它限定在认领的这一个任务上。
+   * 只在认领的**成功路径**上签发，与这份租约同寿；签不出来 ⇒ 这次认领按失败收尾（没有令牌的认领不开工）。
+   * 没给 ⇒ 回执的 `scope_token` 恒为 null（可选端口范式：渲染侧 / 单测不接 ⇒ 行为与此前逐字一致）。
+   * 续期口（SAC FIX2 · F-02）同样是可选项：给了 ⇒ 心跳续租时同步续令牌；没给 ⇒ 只续租（与此前一致）。
+   */
+  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>
+    & Partial<Pick<TaskClaimCredentialService, 'extendTaskClaimCredential'>>;
 }
 
+/**
+ * 受控停止的默认原因（@since task_252）—— 调用方没给理由时用它。
+ *
+ * why 是一句人话而不是错误码：它会被写进任务的失败原因（= 审计痕迹），
+ *   模型/人读这条任务时能一眼看出"这不是跑挂了，是被叫停的"。
+ */
+export const TASK_STOPPED_REASON = '任务已被受控停止';
+
+/** 停止原因的长度上限（码点）—— 原因要进任务输出（落库 + 状态摘要），必须有界。 */
+export const MAX_TASK_STOP_REASON_LEN = 200;
+
+// ---- steer（mission_1796770596115_10 S2）：运行中追加指令 ----
+
+/** 追加指令的受理结果（与 TaskStopOutcome 同一设计口径：失败面装进 code，不抛）。 */
+export type TaskSteerOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 受理追加指令那一刻的相位（仍是 running：当前轮正在退，续轮尚未开始）。 */
+      readonly status: TaskStatus;
+      /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
+      readonly mode: 'resume' | 'restart';
+    }
+  | {
+      readonly ok: false;
+      /** not-found / not-running / no-active-run 同 TaskStopOutcome；already-steering：上一条追加指令还没被续轮接手；stopping：已受理停止；evaluation-active：自循环任务；invalid-instruction：指令为空或超长。 */
+      readonly code:
+        | 'not-found' | 'not-running' | 'no-active-run' | 'already-steering'
+        | 'stopping' | 'evaluation-active' | 'invalid-instruction';
+      readonly status: TaskStatus | null;
+      readonly message: string;
+    };
+
+/** 审计：每受理一条追加指令记一条（组合根落 task-artifacts/<taskId>/steer.jsonl）。 */
+export interface TaskSteerAuditEntry {
+  readonly taskId: string;
+  readonly characterId: string;
+  readonly who: string;
+  readonly instruction: string;
+  readonly at: number;
+  readonly mode: 'resume' | 'restart';
+}
+
+/** abort 的原因（只进日志 / signal.reason；不进任务失败原因 —— 续轮不算失败）。 */
+export const TASK_STEER_ABORT_REASON = '追加指令：中止当前轮后续一轮';
+/** 追加指令长度上限（码点）；超长拒收，不静默截断。 */
+export const MAX_TASK_STEER_INSTRUCTION_LEN = 8000;
+/** restart 模式带回的半成品输出尾部上限（字符）。 */
+export const TASK_STEER_PARTIAL_TAIL_LEN = 2000;
+
+/** resume 模式的续轮 prompt：同会话上下文里已有原合同，只发追加指令（不重注）。 */
+export function buildSteerResumePrompt(by: string, instruction: string): string {
+  return [
+    `【追加指令】（来自 ${by}）`,
+    instruction,
+    '',
+    '上一轮执行已被中断，工作区里可能留着做到一半的改动。请在上述追加指令的基础上继续执行并给出结果；交付要求以最初的任务说明为准。',
+  ].join('\n');
+}
+
+/** restart 模式追加在首发合同之后的块（新会话没有历史 ⇒ 原合同要重发，这里只补追加指令与半成品尾部）。 */
+export function buildSteerRestartBlock(by: string, instruction: string, partialOutput: string): string {
+  const tail = partialOutput.length > TASK_STEER_PARTIAL_TAIL_LEN
+    ? partialOutput.slice(-TASK_STEER_PARTIAL_TAIL_LEN)
+    : partialOutput;
+  return [
+    `【追加指令】（来自 ${by}）`,
+    instruction,
+    '',
+    '说明：上一轮执行被中断后重新开始。上一轮已产出的输出尾部如下，仅供参考（未完成的部分不要当成已完成）：',
+    tail.length > 0 ? tail : '（上一轮没有产出文本）',
+  ].join('\n');
+}
+
+/**
+ * 受控停止的结构化结果（@since task_252）。
+ *
+ * why 不用 `CharacterTask | null`：停止要能区分**为什么没停成**
+ *   （不在跑 / 本进程没有执行现场 / 根本不存在），null 装不下这几种失败面
+ *   —— 与 core 的 TaskCancelOutcome 同一设计口径。
+ */
+export type TaskStopOutcome =
+  | {
+      readonly ok: true;
+      readonly taskId: string;
+      /** 受理停止那一刻的相位（running ⇒ 仍是 running：进程还在退，收尾尚未发生）。 */
+      readonly status: TaskStatus;
+      /** 受理停止前的相位（running / awaiting_approval）。 */
+      readonly previousStatus: TaskStatus;
+      /**
+       * true = 这条任务此前已被受理过停止（幂等重入：不再二次 abort、不再二次 settle）。
+       * 重复停止**不是错误** —— 它只是同一次停止的第二次观测。
+       */
+      readonly idempotent: boolean;
+      /** 停止原因（写进任务失败原因 ⇒ 审计可见）。 */
+      readonly reason: string;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；not-running：没有在跑的执行（终态 / 排队）；no-active-run：状态说在跑，但本进程没有它的执行现场。 */
+      readonly code: 'not-found' | 'not-running' | 'no-active-run';
+      /** 被拒时的当前相位（not-found 时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** 面向人的一句话（工具据此如实回，不编造）。 */
+      readonly message: string;
+    };
+
+// ---- 拉取式任务：认领 / 心跳 / 唤醒票（SAC A1）----
+
+/** 认领凭据的来源：票（泵签发，worker 身份来自票）或 driver 兜底（没有票时自报 worker_id）。 */
+export type PullClaimIdentity = 'wake_ticket' | 'driver-fallback';
+
+/**
+ * 认领回执（MCP `stratix_task_claim` 的 data 原样透出 —— 字段名即线上的名字，不转驼峰）。
+ * 同一张票重放 / 同一 worker 已有在办时回的是同一份。
+ */
+export interface PullClaimReceipt {
+  readonly task_id: string;
+  readonly identity: PullClaimIdentity;
+  readonly worker_id: string;
+  /** 隔离工作区（worktree 绝对路径 / 分支 / 基点提交）；任务没声明工作区合同时为 null。 */
+  readonly workspace: {
+    readonly path: string;
+    readonly branch: string;
+    readonly baseCommit: string;
+  } | null;
+  readonly spec: TaskSpec;
+  readonly delivery: TaskDeliveryContract | null;
+  readonly verification_commands: readonly string[];
+  /**
+   * 作用域令牌（SAC A3）：认领成功时签发的 `st_…`，明文只随这份回执给出一次；同一张票重放回的是同一枚。
+   * 为 null 的两种情形：本进程没接凭据口；这条在办任务不是本进程认领的（明文不在本进程，不另签一枚）。
+   * 与认领时的租约同寿 —— 过期后带它的调用一律按越界拒（不会退回全权）。
+   */
+  readonly scope_token: string | null;
+  readonly claim_epoch: number;
+  /** 租约到期时刻（ms 时间戳，core 任务域的时钟）；到期前要心跳续租，否则被标过期并递增 epoch。 */
+  readonly lease_until: number;
+}
+
+/** `claim:false` 回的候选（只读视图，不带 SPEC 全文）。 */
+export interface PullClaimCandidateView {
+  readonly task_id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly priority: MissionPriority;
+  /** 在队列里等了多久（ms）。 */
+  readonly waitingMs: number;
+}
+
+/** 票面任务的去向（claim_conflict / task_not_claimable 的 details.tasks 里逐条给出）。 */
+export type PullHintDisposition = PullCandidateExclusion | 'claimed_by_other' | 'unavailable';
+
+export type PullClaimFailureCode =
+  /** 票未知 / 已过期 / 已回收，或与同时给出的 worker_id 不是同一个 worker。 */
+  | 'wake_ticket_invalid'
+  /** 票面的任务已被别的 worker 领走或占住（DESIGN §9.5「输了不白跑」）。 */
+  | 'claim_conflict'
+  /** 票面的任务都领不了，且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队）。 */
+  | 'task_not_claimable'
+  /** 没有可领的（不带票、或票面没有任务提示时的回答）：无候选 / 全被互斥。 */
+  | 'no_claimable_task'
+  /** 认领没提交：执行环没有项目根或 worktree 托管器（任务原样留在队列里）。 */
+  | 'workspace_unavailable'
+  /** 同步落库抛错 —— 认领没提交，任务仍是 queued。 */
+  | 'persist_failed'
+  /**
+   * 回执唯一绑定被破坏（SAC FIX5 · R4-01）：票绑定了任务 A，认领却要回任务 B 的回执 ——
+   * 回执作废：认领没提交、票不消费（worker 不受罚 —— 票是泵签的，错配多半在票侧）。
+   */
+  | 'wake_receipt_mismatch'
+  /** 既没有票也没有 worker_id（入口层本该先拦；这里兜底）。 */
+  | 'invalid_request';
+
+/**
+ * `stratix_task_claim` 一次调用的成功面：认领成功 = 回执；`claim:false`（只看候选）= 回执为 null、带候选。
+ * 幂等：同一张票重复认领、或同一 worker 已有在办任务时，回的**就是那一次的结果**（内容逐字相同）——
+ *   调用方不必（也没法）区分「刚领到」与「重放」：拿到的回执都能直接开工。
+ */
+export interface PullClaimSuccess {
+  /** 认领成功 = 回执；`claim:false`（只看候选）= null。 */
+  readonly receipt: PullClaimReceipt | null;
+  /** `claim:false` 的候选（最多 limit 条）；认领成功时为空数组。 */
+  readonly candidates: readonly PullClaimCandidateView[];
+  /**
+   * `claim:false` 时截断**之前**可领候选的总数（只看候选时带）：MCP 回执的 `total` / `truncated`
+   * 由它来 —— 候选对每名 worker 不一样（软预留 / 互斥），工具层没法自己数，只能由裁决处给。
+   */
+  readonly candidateTotal?: number;
+  /** 被排除的排队任务及原因（候选视图的旁注）。 */
+  readonly excluded: readonly PullCandidateExcluded[];
+}
+
+/** `stratix_task_claim` 一次调用的结果（失败面装进 code，不抛）。 */
+export type PullClaimOutcome =
+  | ({ readonly ok: true } & PullClaimSuccess)
+  | {
+      readonly ok: false;
+      readonly code: PullClaimFailureCode;
+      readonly message: string;
+      /** `no_claimable_task` 的原因：队列里没有排队的拉取式任务 / 有但全被排除（互斥 / 软预留 / 依赖）。 */
+      readonly reason?: 'no_candidates' | 'all_excluded';
+      /** 被排除的排队任务及原因。 */
+      readonly excluded?: readonly PullCandidateExcluded[];
+      /** 票面任务的逐条去向（`claim_conflict` / `task_not_claimable` 时带）。 */
+      readonly tasks?: readonly { readonly task_id: string; readonly reason: PullHintDisposition }[];
+      /** 「输了不白跑」：此刻对这名 worker 最合适的下一条候选（没有 = null）。 */
+      readonly next_candidate?: PullClaimCandidateView | null;
+      /**
+       * `workspace_unavailable` 专用：这次认领**已提交**（工作区在提交后备不出来 ⇒ 任务已按失败收尾）。
+       * 缺省 = 认领没提交，任务仍在队列里。两种去的下一步相反，入口层据此给准确的话。
+       */
+      readonly claimed?: boolean;
+    };
+
+export interface PullClaimRequest {
+  /** 唤醒票的 secret（泵签发时只回给 worker 的那一份）。 */
+  readonly wakeTicket?: string;
+  /** 没有票时的身份（入口层鉴权退回 driver 授权）；带了票时必须与票是同一个 worker。 */
+  readonly workerId?: string;
+  /** false = 只看候选，不认领（缺省 true）。 */
+  readonly claim?: boolean;
+  /** `claim:false` 最多回几条候选（1–3，缺省 1）。 */
+  readonly limit?: number;
+  /** 租约时长（缺省 DEFAULT_CLAIM_LEASE_MS = 15 分钟）。 */
+  readonly leaseMs?: number;
+}
+
+/** 心跳（续租）的结果。 */
+export type PullHeartbeatOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly claim_epoch: number;
+      readonly lease_until: number;
+    }
+  | {
+      readonly ok: false;
+      /** not-found：任务不在状态里；not-claimable：不是认领持有中的拉取式任务（不是 pull / 不在 running / 没有认领记录 / 租约已过期）。 */
+      readonly code: 'not-found' | 'not-claimable';
+      readonly message: string;
+    };
+
+// ---- 拉取式任务：显式结局 complete / fail / question 与回合收尾（SAC B04）----
+
+/** 结局调用的 worker 身份来源（与认领同一个词表）：票 / driver 兜底。 */
+export type PullTaskResultIdentity = 'wake_ticket' | 'driver-fallback';
+
+/** 三个结局工具共用的寻址与身份（driver 兜底的授权在入口层做过，这里只认身份）。 */
+export interface PullTaskResultAddress {
+  readonly taskId: string;
+  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。票过期不影响报结局（SAC FIX2 · F-23：换过任务的票留档）。 */
+  readonly wakeTicket?: string;
+  /** 没有票时的身份（自报）。 */
+  readonly workerId?: string;
+  /** 调用方显式给的认领 epoch（MCP 入参 claim_epoch，取自认领回执）：给了就必须等于任务当前的认领 epoch（DESIGN §9.6：旧 epoch 的结局一律作废）。 */
+  readonly claimEpoch?: number;
+}
+
+/**
+ * 结局调用的失败面：码原样透出到 MCP —— task_not_found / task_not_held / claim_epoch_mismatch 是
+ * 持有校验的三码（core/task/worker-result.ts），wake_ticket_invalid / invalid_request 是身份解析的。
+ */
+export interface PullTaskResultFailure {
+  readonly ok: false;
+  readonly code: PullTaskHoldCode | 'wake_ticket_invalid' | 'invalid_request';
+  readonly message: string;
+  /** task_not_held 时带：not_pull / not_running / no_claim / other_worker。 */
+  readonly reason?: PullTaskNotHeldReason;
+  /** 任务此刻的相位（task_not_found / 票无效时为 null）。 */
+  readonly status: TaskStatus | null;
+}
+
+export interface PullCompleteRequest extends PullTaskResultAddress {
+  /** 交付摘要（落成任务 output）。 */
+  readonly summary: string;
+  /** worker 自报的提交号（记进任务现场 pipeline.commit）。 */
+  readonly commit?: string;
+}
+
+export type PullCompleteOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly status: 'completed';
+      /** 收尾后的阶段（恒 delivered）。 */
+      readonly stage: 'delivered';
+      /** 记进任务现场的提交号；没给 = null。 */
+      readonly commit: string | null;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+export interface PullFailRequest extends PullTaskResultAddress {
+  readonly reasonCode: PullTaskFailReasonCode;
+  readonly detail: string;
+}
+
+export type PullFailOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly status: 'failed';
+      readonly reason_code: PullTaskFailReasonCode;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+export interface PullQuestionRequest extends PullTaskResultAddress {
+  readonly question: string;
+  readonly blocking: boolean;
+  readonly assumption?: string;
+}
+
+export type PullQuestionOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** 提问不动相位：恒 running。 */
+      readonly status: 'running';
+      /** 阻塞 ⇒ needs_copilot；非阻塞 ⇒ 还是提问之前那个阶段。 */
+      readonly stage: string;
+      readonly blocking: boolean;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+/** 回合收尾的入参：transport 结束时由握着那一轮的执行路径调用。 */
+export interface PullRoundEndRequest {
+  readonly taskId: string;
+  /** 这一轮的输出（只取尾部进 output）。 */
+  readonly outputTail: string;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch；必填，SAC FIX5 · R4-03 收口 R3-02 的半边）。
+   * fencing（DESIGN §9.6）：任务已被重新认领 ⇒ 这一轮是旧回合，不动它（kept / stale_round，记一笔归档轨迹）。
+   * 泵的退出上报从唤醒票里召回这一 epoch（票消费时记下的 consumedEpoch）；transport 结束路径用起跑时的那个。
+   */
+  readonly claimEpoch: number;
+}
+
+export type PullRoundEndOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** 收尾后的相位（任务不存在时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** failed = 按回合结束无结果收成 failed；kept = 不动。 */
+      readonly action: 'failed' | 'kept';
+      readonly reason:
+        | typeof WORKER_EXITED_WITHOUT_RESULT
+        | 'task_not_found'
+        | 'not_pull'
+        | 'already_settled'
+        | 'stale_round'
+        | 'question_pending';
+      /** action = failed 时带：收尾后的 attempts。 */
+      readonly attempts?: number;
+    };
+
+/** 拉取式回合的起跑入参（SAC FIX2 · F-05）：谁叫 worker 开工，谁调它（泵的唤醒适配器）。 */
+export interface PullRoundRunRequest {
+  readonly taskId: string;
+  /**
+   * 跑这一轮的 agent 种类（worker 的 runtime）；缺省 = 任务此刻所挂角色档案的 agentKind。
+   * 待领池占位角色没绑 kind、调用方又没给 ⇒ 起不了回合（no_runtime）。
+   */
+  readonly agentKind?: AgentKind;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch）；缺省 = 任务当前认领记录的 epoch。
+   * 回合结束时原样交给 endPullTaskRound 做 fencing：回合跑到一半任务被重新认领 ⇒ 这一轮的结束不动它。
+   */
+  readonly claimEpoch?: number;
+}
+
+/** 回合起不了时的拒绝码。 */
+export type PullRoundRunRefusal =
+  | 'task_not_found'
+  | 'not_claimed'
+  | 'stale_round'
+  | 'round_in_flight'
+  | 'no_runtime';
+
+export type PullRoundRunOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** transport 结束那一刻 endPullTaskRound 的裁决（failed = 回合结束无结果；kept = 已有显式结局 / 提问挂起 / 旧回合）。 */
+      readonly round: PullRoundEndOutcome;
+    }
+  | {
+      readonly ok: false;
+      readonly code: PullRoundRunRefusal;
+      readonly message: string;
+    };
+
+/** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
+export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
+/**
+ * 作用域令牌比租约多活的余量（SAC FIX2 · F-02「令牌与租约同寿」）：令牌有效期 ≥ 当前租约 + 这段余量 ——
+ * 租约到点前后有一点时钟 / 调用延迟时，worker 报结局的那一次调用不会先被 scope guard 以「令牌过期」挡掉。
+ */
+export const PULL_SCOPE_TOKEN_LEASE_GRACE_MS = 5 * 60_000;
+
+/** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
+export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
+
+/**
+ * 开机重新入队（`requeueOnBoot`，@since task_1796767995938_7）的日志行最多列多少个任务 id
+ * （其余只报总数 —— 日志行要有界，任务可以上百条）。
+ */
+const REQUEUE_ON_BOOT_LOG_MAX_IDS = 20;
+
 export interface TaskService {
+  /** 为 TeamPlan 的真实 CharacterTask 准备并保留同一隔离租约；不迁移相位、不启动普通 implementer。 */
+  prepareEvaluationWorkspace(taskId: string): Promise<TaskWorkspaceLease>;
+  /** evaluation.start 前经 core 开工，并复用 task_run 记录工作区与执行开始步骤。 */
+  startEvaluationTask(taskId: string): Promise<TaskWorkspaceLease>;
+  /** TeamPlan evaluation 唯一终态口；G2、租约、落库与结果回流均复用普通任务路径。 */
+  settleEvaluationTask(
+    taskId: string,
+    outcome: 'completed' | 'failed',
+    output: string,
+  ): Promise<CharacterTask | null>;
   /**
    * 接上总线（订阅 task.* 生命周期事件）。必须在 runtime.start 之后调：core/task 的
    * assignTask 在命令处理里同步发 task.queued，晚订阅只会漏掉启动前的派发（无害）。
    * 返回 stop；重复 start 是 no-op。
    */
   start(): () => void;
-  /** 某角色是否有一轮任务在跑（观察口：测试 / 调试）。 */
+  /**
+   * **开机把合法 queued 任务重新交给任务泵**（@since task_1796767995938_7）—— 等价于重放 task.queued。
+   *
+   * why 需要：`start()` 只做订阅与挂单水合，**不扫 store 里已有的 queued 任务**；内存队列是闭包里的
+   *   `queues`，随进程消失。服务重启后库里 / 世界态里仍是 queued 的任务再也没有 task.queued 事件
+   *   ⇒ 没有任何执行环认领 ⇒ 永久停在 queued（与 task_243 修掉的「running 行永远 running」
+   *   同族，只是相位不同）。
+   *
+   * 口径（先看，再问：只交还，不放宽状态机）：
+   *   - 只取 `status === 'queued'`；跳过幂等键以 TEAM_PLAN_EVALUATION_TASK_PREFIX 起头的评估任务
+   *     （与总线 `case 'task.queued'` 同一例外 —— 评估是另一条车道）；
+   *     也跳过拉取式任务（SAC A1：`source = pull` 的「queued」是在池里等认领，不归旧泵）；
+   *   - 按 createdAt 升序、同刻按 id 字典序；逐条走**既有** enqueue（不另写一套入队）；
+   *   - **幂等**：该角色内存队列里已有同一 id 的不再入 ⇒ 重复调用返回空数组、不重复执行；
+   *   - `tasks` 缺省（老快照 / 裁剪态）⇒ 空数组；
+   *   - 纯内存、零 IO：只读 WorldState、只动内存队列；不改相位（queued → running 走既有 startTask）、
+   *     不落库；出队守门照旧由 pump 裁决 ⇒ 角色不在档 / agent 未检出的任务直达 failed（带原因，
+   *     不假装成功）；
+   *   - 必须在 `start()` **之后**调（先订阅总线，相位事件才有落库 / 回流）；
+   *   - 日志经 deps.logger 打**一行**（0 条不打；id 超过 20 个只列前 20 个再加「等 N 条」），
+   *     只出现任务 id，不出现提示词。
+   *
+   * 宿主接线（@since 同上）：
+   *   - service 拓扑（`StratixService`）：`taskService.start()` 之后紧接着调一次；进副本装载
+   *     （世界态恢复）后由 `project.changed` 再调一次（方法幂等）—— service 开机是**大厅态**，
+   *     任务不进内存态，库里的 queued 行要到 `project.enter` 才被装载进 store；
+   *   - Electron 拓扑（`src/app/main/main-entry.ts`）**本单未接**：渲染侧留在 store 里的 queued 任务
+   *     仍停在 queued（已知限制，不在本单写范围内）。
+   *
+   * @returns 本次调用重新入队的任务 id（按入队次序）。
+   */
+  requeueOnBoot(): { readonly requeuedTaskIds: readonly string[] };
+  /**
+   * 某角色是否有一轮任务在跑（观察口：测试 / 调试）。
+   *
+   * @since task_249：这也是**按需水合的入口之一** —— 批准挂单恢复后角色仍被占位，
+   *   所以这里读到的 busy 包含"审批门占位"（与重启前的口径一致）。
+   */
   isBusy(characterId: string): boolean;
   /** 某角色的待执行队列长度（观察口：038 的队列可见性读 WorldState，这里仅供测试）。 */
   queueLength(characterId: string): number;
+  /**
+   * Atlas 归属移动专用：暂停后续出队；若正在执行则 abort 并等待 task_163 现场保存完成。
+   * 返回的 release 必须在归属事务结束（成功或失败）后调用，期间新任务只排队、不派发。
+   */
+  stopForAssignmentMove(characterId: string): Promise<TaskAssignmentMoveStop>;
+  /**
+   * **受控停止一条在跑 / 待批准的角色任务**（@since task_252）—— 外部 driver 的唯一合法
+   * 停止入口（权威实现；MCP 的 `stratix_task_cancel` 只是它的调用方）。
+   *
+   * 语义：
+   *   - running ⇒ abort 那一轮的 AbortController ⇒ transport 杀整棵进程树 ⇒ 流以
+   *     error{aborted} 收尾 ⇒ **既有**失败收尾（现场保存 / worktree settle / 落库 / 回流）
+   *     ⇒ 终态 failed（既有六态之一，不新增状态）；角色占位释放、同角色队列继续下一条；
+   *   - awaiting_approval ⇒ 没有 CLI 在跑 ⇒ **既有**失败收尾（释放审批占位、消费续段记录、
+   *     worktree 现场保存一次）；
+   *   - 重复停止 ⇒ 幂等（回「已受理过」，不二次 abort、不二次 settle）；
+   *   - 排队 / 终态 ⇒ 拒（排队取消走 core 的 task.cancel 命令，不走这里）。
+   *
+   * @param taskId 要停的任务 id。
+   * @param reason 停止原因（人话；写进失败原因 ⇒ 审计可见；超长按上限截断）。
+   */
+  stopTask(taskId: string, reason: string): Promise<TaskStopOutcome>;
+  /**
+   * 运行中追加一条指令（steer，mission_1796770596115_10 S2）：中止当前轮，有会话 id 就同会话续一轮，
+   * 没有就重发原合同并带上追加指令；状态全程保持 running。只认 running 且本进程有执行现场的任务。
+   */
+  steerTask(taskId: string, instruction: string, by: string): Promise<TaskSteerOutcome>;
+  /**
+   * **限流熔断的只读快照**（@since task_264）—— 读口（HTTP / 调试）唯一的数据面。
+   *
+   * 口径：
+   *   - **只投影，不另存**：分组是**配置**（回显），通道是**既有熔断器**的投影，
+   *     `now` 是读这一刻的时刻 ⇒ 读口看到的永远是熔断器的真实状态；
+   *   - **没有通道 = `[]`**：没建过的通道不编（宁可空着，也不假装有一条通的）。
+   */
+  rateLimitSnapshot(): TaskRateLimitSnapshot;
+
+  /**
+   * **拉取式任务的认领入口**（SAC A1，DESIGN §9.2）—— `stratix_task_claim` 的权威实现。
+   *
+   * `claim:true` 一步完成：校验票 → 重读任务 → 重算候选与互斥 → 写 claim → 同步落库 → 才回执。
+   * 进门到 `manager.claimTask` 提交之间**没有任何 await**（单写者，赢家由引擎裁定）；提交之后
+   * 只有赢家会 await worktree 托管器的 prepare。
+   *
+   * 身份：带票 ⇒ worker 身份来自票（回执 identity = wake_ticket）；没有票 ⇒ 用 `workerId`
+   * （回执 identity = driver-fallback；鉴权在入口层退回 driver 授权，本服务不重复判）。
+   *
+   * 幂等：同一张票重复认领回同一结果（回执按票缓存到票过期）；同一 worker 已有在办的拉取式任务
+   * 时直接回那条（票不消费）。认领失败（冲突 / 无可领 / 落库失败）不消费票。
+   *
+   * 失败面装进 `code`，不抛。
+   */
+  claimPullTask(request: PullClaimRequest): Promise<PullClaimOutcome>;
+  /**
+   * 心跳续租（SAC A1）—— `stratix_task_heartbeat` 的权威实现。只认「认领持有中」的拉取式任务
+   * （running 且认领记录未过期）；续租后的快照落库是 fire-and-forget（重启后 running 行本来就按
+   * 孤儿对账落 failed，租约不需要同步落盘）。
+   */
+  heartbeatPullTask(taskId: string, leaseMs?: number): PullHeartbeatOutcome;
+  /**
+   * 显式交付（SAC B04，stratix_task_complete）：只对调用方持有的在办 pull 任务生效。
+   * 任务收尾成 completed、output = summary、pipeline.stage = delivered、提交号记进 pipeline.commit。
+   */
+  completePullTask(request: PullCompleteRequest): PullCompleteOutcome;
+  /**
+   * 显式失败（SAC B04，stratix_task_fail）：收尾成 failed，output 与 pipeline.lastError 同步成
+   * 「原因码：说明」。
+   */
+  failPullTask(request: PullFailRequest): PullFailOutcome;
+  /**
+   * 提问（SAC B04，stratix_task_question）：记一条 task.question_asked，相位不动。
+   * 阻塞的 ⇒ pipeline.stage = needs_copilot（进「需要你」）；非阻塞的只记事件。
+   */
+  askPullTaskQuestion(request: PullQuestionRequest): PullQuestionOutcome;
+  /**
+   * 回合结束不算交付（SAC B04）：pull 任务的一轮 transport 结束时调用。任务还在 running、没有显式
+   * complete / fail、也没有挂起的阻塞提问 ⇒ 收尾成 failed（worker_exited_without_result），attempts + 1。
+   * push 任务与本方法无关（裁决里判 not_pull，不动）。
+   */
+  endPullTaskRound(request: PullRoundEndRequest): PullRoundEndOutcome;
+  /**
+   * 发起一条拉取式任务的回合（SAC FIX2 · F-05）：给认领持有中的 pull 任务跑一轮 worker transport。
+   * transport 一结束（done / error / 流结束 / 抛错，四条路都算）就调 endPullTaskRound ——
+   * 回合结束不算交付：没有显式 complete / fail ⇒ failed + worker_exited_without_result。
+   * 同一条任务在本进程至多一轮在途；回合结束即清（不留句柄、不起定时器）。
+   */
+  runPullTaskRound(request: PullRoundRunRequest): Promise<PullRoundRunOutcome>;
+  /**
+   * 签发一张唤醒票（SAC A1；泵在后续切片调用）。纯内存票台：进程重启即清空，在途票作废。
+   * 票面第一条任务提示是首选 —— 签发起 90 秒内别的 worker 不能领它（软预留）。
+   * `bindTaskId`（SAC FIX5 · R4-01）：票绑定首选任务，认领入口按它校验回执（回执唯一绑定）。
+   */
+  issueWakeTicket(input: {
+    readonly workerId: string;
+    readonly taskHints: readonly string[];
+    readonly ttlMs?: number;
+    readonly bindTaskId?: string;
+  }): IssuedWakeTicket;
+  /**
+   * 按票 secret 召回已消费的唤醒票（SAC FIX5 · R4-03；含换过任务后留档的），泵在退出上报时
+   * 用它召回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）——fencing 必选的 epoch 来源。
+   * 没消费过的票（或票台上没这张票）⇒ null：没有起跑过的回合，无从收尾。
+   */
+  recallConsumedWakeTicket(secret: string): WakeTicketRecord | null;
+}
+
+export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
+
+export interface TaskAssignmentMoveStop {
+  /** 被停止的任务；调用时不在执行则为 null。 */
+  readonly taskId: string | null;
+  /** 释放移动期间的出队锁。幂等。 */
+  readonly release: () => void;
 }
 
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const askedTimeoutMs = deps.questionTimeoutMs;
+  const questionTimeoutMs =
+    askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
+      ? askedTimeoutMs
+      : DEFAULT_QUESTION_TIMEOUT_MS;
+  const executionOptionsFor = (task: CharacterTask): Pick<
+    SpawnOptions,
+    'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
+  > => {
+    const idleTimeoutMs = task.idleTimeoutMs ?? deps.idleTimeoutMs;
+    const maxOutputEvents = task.maxOutputEvents ?? deps.maxOutputEvents;
+    return {
+      timeoutMs: task.timeoutMs ?? defaultTimeoutMs,
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(maxOutputEvents !== undefined ? { maxOutputEvents } : {}),
+    };
+  };
   /**
    * 派发 cwd 供给口（@since v3.44，task_166）：缺省恒 undefined（M0 行为不变）。
    * 每轮派发现问一次 —— 活跃实例可在两次派发之间换（取值点见 dispatch-cwd.ts）。
@@ -679,19 +2436,113 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const cwdProvider = deps.cwdProvider ?? defaultDispatchCwdProvider;
   const manager = deps.taskManager;
   const expWeight = deps.expWeight ?? defaultExpWeight;
+  /**
+   * 限流熔断器（@since task_246）：**每个服务实例一条**（状态随实例活着，不跨进程共享）。
+   * 参数可注入（单测注入可控时钟 —— 不真睡）。
+   *
+   * 配额分组（@since task_260）：**显式注入优先**（deps.rateLimitBreaker 给了就不看 env ——
+   *   保证单测确定）；没给才读环境变量 STRATIX_RATE_LIMIT_QUOTA_GROUPS。
+   */
+  const baseBreakerOptions =
+    deps.rateLimitBreaker ??
+    rateLimitBreakerOptionsFromEnv(
+      typeof process !== 'undefined' && process.env ? process.env : undefined
+    );
+  /**
+   * 熔断器实际拿到的参数（@since task_1796755150215_15）：注入了持久化端口才并进去 ——
+   *   没注入时**就是上面那份**（渲染侧 / 既有单测的参数对象原样透传，行为逐字不变）。
+   */
+  const breakerOptions: RateLimitBreakerOptions = deps.rateLimitBreakerPersistence
+    ? {
+        ...baseBreakerOptions,
+        persistence: deps.rateLimitBreakerPersistence,
+        ...(deps.logger ? { logger: deps.logger } : {}),
+      }
+    : baseBreakerOptions;
+  const quotaGroups = breakerOptions.quotaGroups ?? [];
+  if (quotaGroups.length > 0) {
+    logger(
+      `[task-service] 限流配额分组：${quotaGroups.map((group) => group.join('+')).join(',')}（共用熔断）`
+    );
+  }
+  const breaker = createRateLimitBreaker(breakerOptions);
+
+  /**
+   * 熔断器的时钟（@since task_264）—— 与 breaker 内部用的是**同一个**。
+   *
+   * why 必须同源：读口（日志 / 快照）要把 `cooldownUntil`（绝对时刻）换算成
+   *   「还剩多少毫秒」⇒ 必须用熔断器自己的时钟；拿 Date.now 换算，
+   *   在注入了可控时钟的单测里会算出巨大值/负数 ⇒ 读出来的数是假的。
+   */
+  const breakerNow = breakerOptions.now ?? ((): number => Date.now());
+
+  /**
+   * 熔断观测日志（@since task_264）—— **只在宿主给了 logger 时**才打。
+   *
+   * why 单独一个口子而不是复用 `logger` 变量：熔断的两条观测日志是**结构化**的
+   *   （kind / 分类 / 毫秒 / 任务号），是给读口与人看的现场记录；
+   *   缺省静默 ⇒ Electron 渲染侧（不接 logger）行为**逐字不变**。
+   */
+  const logRateLimit = (line: string): void => {
+    if (!deps.logger) return;
+    deps.logger(line);
+  };
+
+  /**
+   * 通道剩余冷却毫秒（@since task_264）—— 拿不到就返回 undefined（**不编 0**）。
+   *
+   * why 会拿不到：通道压根没开闸（closed ⇒ 没有冷却点），
+   *   或这一轮结算被换代保护丢弃（迟到的旧终态）
+   *   ⇒ 这时「剩余 0」是**假话**，日志里应写 unknown。
+   */
+  const cooldownRemainingMs = (kind: AgentKind): number | undefined => {
+    const view = breaker.stateOf(kind);
+    if (view.cooldownUntil <= 0) return undefined;
+    const remaining = view.cooldownUntil - breakerNow();
+    return remaining > 0 ? remaining : undefined;
+  };
+
+  /**
+   * 限流熔断的**只读快照**（@since task_264）—— 读口的唯一数据面。
+   *
+   * why 只投影不另存：分组是**配置**（回显），通道是**既有熔断器**的投影，
+   *   `now` 是读这一刻的时刻 ⇒ 读口看到的永远是熔断器的真实状态。
+   */
+  const rateLimitSnapshot = (): TaskRateLimitSnapshot => ({
+    quotaGroups: breaker.quotaGroups(),
+    channels: breaker.list(),
+    now: breakerNow(),
+  });
 
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
   /** 正在执行的角色集合（并发 1 的执行纪律；core 侧另有状态机兜底）。 */
   const busy = new Set<string>();
-  /** kind → transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
+  /** 归属事务期间锁住出队；运行中的那一条仍由 activeRuns 负责 abort 与现场保存。 */
+  const assignmentHolds = new Set<string>();
+  interface ActiveTaskRun {
+    readonly taskId: string;
+    readonly controller: AbortController;
+    readonly done: Promise<void>;
+    readonly finish: () => void;
+  }
+  /** characterId → 实际 transport 轮次；stopForAssignmentMove 等待它完整收尾后才返回。 */
+  const activeRuns = new Map<string, ActiveTaskRun>();
+  /** kind → **真实** transport 缓存（IPC 桥的 transport 无状态可缓存；省一次工厂往返）。 */
   const transports = new Map<AgentKind, TaskTransportPort>();
 
   /**
    * 审批门挂单表（task_049）：taskId → 计划轮的驱动上下文（角色 / kind / sessionId / 原指令）。
-   * 内存态：挂起**不限时**，但重启即丢（awaiting 快照已在库里，审计可见；丢后批准走
-   * TASK_MSG_RESUME_LOST 兑底）。只进一张：批准时立刻移除（同一任务不会二次挂起 ——
-   * 批准后的续段里再现 PLAN_WAIT 只当普通文本收尾，见 runContinuation）。
+   *
+   * ============ 跨重启（@since task_249 / AGENT-AUTOLOOP P0-1）============
+   * 挂起**不限时**，但进程重启会丢内存表 ⇒ 挂单上下文必须**可持久化**。
+   * 口径：
+   *   - 挂起形成的同一拍把驱动上下文写进 `deps.continuationStore`（同步写 —— 进程随时可能被杀，
+   *     异步写会丢窗口）；
+   *   - 重启后由**按需水合**（hydrateAwaitingEntries）从 store + 当前 core 状态重建本表与角色占位；
+   *   - 没接 store 的宿主（渲染进程侧）行为不变：仍是纯内存，重启即丢（诚实失败，不假装持久化）。
+   * 只进一张：批准时立刻移除（同一任务不会二次挂起 —— 批准后的续段里再现 PLAN_WAIT 只当普通文本
+   * 收尾，见 runContinuation）。
    */
   interface AwaitingEntry {
     readonly task: CharacterTask;
@@ -703,8 +2554,43 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
      * 否则重讲出来的就不是用户交代的那件事了（同 session 续发时上下文里已经有了）。
      */
     readonly referenceBlock: string;
+    /** 首轮与续段必须落在同一租约，不能因活跃实例切换而改 cwd。 */
+    readonly workspaceLease: TaskWorkspaceLease | null;
+    /**
+     * worktree 租约的**可序列化引用**（@since task_249）：重启后据此从 task-workspaces 登记处
+     * 找回**同一个 active 租约**。首轮挂起时为 null（租约本体还在内存里，不必绕登记处）。
+     */
+    readonly workspaceLeaseRef: TaskWorkspaceLeaseRef | null;
+    /** 原指令（重讲兜底用；重启后取持久记录里的原文，不靠 core 快照）。 */
+    readonly prompt: string;
+    /** 计划全文（重讲兜底用）。 */
+    readonly plan: string;
   }
   const awaitingTasks = new Map<string, AwaitingEntry>();
+  /**
+   * 正在续段的任务（@since task_249）：重复 / 并发批准时**只续发一次**。
+   * 批准事件可能重复到达（外部驱动重放），续段一旦开始就不再起第二路。
+   */
+  const continuingTasks = new Set<string>();
+  /** 水合重入闸（hydrate 内部会 failTask ⇒ 同步发事件 ⇒ 可能再进 hydrate）。 */
+  let hydrating = false;
+
+  /** 该角色是否还压着一条审批挂单（占位中）。 */
+  const hasAwaitingHold = (characterId: string): boolean =>
+    [...awaitingTasks.values()].some((entry) => entry.task.characterId === characterId);
+
+  /**
+   * 释放执行位（@since task_249 加闸）。
+   *
+   * why 要看挂单：审批挂起期间 busy 不释放（门 = "这个角色先停一停"）。
+   *   恢复出来的挂单也会占 busy；若此时该角色还有别的轮次收尾，直接 `busy.delete`
+   *   会把审批占位一起抹掉 ⇒ 排队的下一条就越过了还等着批准的挂单。
+   *   所以只有"这个角色没有审批占位了"才真正释放。
+   */
+  const releaseBusy = (characterId: string): void => {
+    if (hasAwaitingHold(characterId)) return;
+    busy.delete(characterId);
+  };
 
   /**
    * 离线拦截去重表（task_054）：离线期间每角色只 toast 一次（队列里 N 条任务不炸 N 条）。
@@ -724,22 +2610,1290 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
   };
 
-  const transportFor = (kind: AgentKind): TaskTransportPort => {
-    const cached = transports.get(kind);
-    if (cached) return cached;
-    const created = deps.createTransport(kind);
-    transports.set(kind, created);
-    return created;
+  /**
+   * 熔断包装：把真实 transport 包一层**按通道共享**的限流闸（@since task_246）。
+   *
+   * why 包在 transportFor（唯一取 transport 的地方）：闸必须对**所有**派发路径生效
+   *   （首发 runTask 与审批续段 runContinuation 都走这里），
+   *   且闸的状态随熔断器活着 —— 同通道的下一个任务
+   *   在冷却期内**不创建 CLI 进程**就快速失败。
+   *
+   * why 每次派发**现包**（不缓存包好的那一个）：熔断的观测日志要指名
+   *   **是哪条任务**（task_264）⇒ 闸必须带上本轮的 taskId
+   *   ⇒ 包好的闸不能是「按 kind 缓存的那一个」。
+   *   闸的**状态**在 breaker 上（按通道共享）⇒ 现包不影响熔断语义；
+   *   被缓存的仍是**真实 transport**（省一次工厂往返，行为不变）。
+   */
+  const wrapWithRateLimitBreaker = (
+    kind: AgentKind,
+    real: TaskTransportPort,
+    taskId: string
+  ): TaskTransportPort => ({
+    async *spawn(prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> {
+      const admission = breaker.admit(kind);
+      if (!admission.allowed) {
+        // 冷却期内 / half-open 名额已被占：**不碰真实 transport**（绝不创建 CLI 进程）。
+        logger(`[task-service] ${kind} 限流熔断，快速失败：${admission.message ?? ''}`);
+        // 观测日志（@since task_264）：结构化的一行 —— 谁被拒了 / 什么分类 / 还剩多久。
+        logRateLimit(
+          `[task-service] 熔断快速失败 kind=${kind} 分类=${admission.rateLimitKind ?? 'unknown'} 剩余=${admission.retryAfterMs === undefined ? 'unknown' : `${admission.retryAfterMs}ms`} 任务=${taskId}`
+        );
+        yield {
+          type: 'error',
+          message: admission.message ?? '上游限流，通道已熔断',
+          code: 'rate_limited',
+          ...(admission.retryAfterMs !== undefined ? { retryAfterMs: admission.retryAfterMs } : {}),
+          ...(admission.rateLimitKind !== undefined ? { rateLimitKind: admission.rateLimitKind } : {}),
+        };
+        return;
+      }
+      let settled = false;
+      const settleOnce = (
+        outcome: RateLimitOutcome,
+        retryAfterMs?: number,
+        rateLimit?: RateLimitSettleInfo
+      ): void => {
+        if (settled) return;
+        settled = true;
+        const result = breaker.settle(kind, admission.generation, outcome, retryAfterMs, rateLimit);
+        // 观测日志（@since task_264 / task_268）：结构化的一行 ——
+        //   谁被限了 / 什么分类 / 冷却多久 / **这次结算生效了没有**。
+        // why 要补「生效」（@since task_268）：此前「冷却=unknown」兼着两件事 ——
+        //   「不知道还剩多久」与「这次结算被丢弃」—— 运维分不出来。
+        //   现在由 settle() 的返回值说话：生效=是 / 生效=否 + 原因。
+        // 冷却毫秒取**熔断器此刻的真实冷却剩余**；取不到（没开闸 / 迟到终态）写 unknown，
+        //   **绝不编 0**（0 会被读成「没有冷却」，那是假话）。
+        if (outcome !== 'rate_limited' && result.applied) return;
+        const cooldown = cooldownRemainingMs(kind);
+        const classification =
+          outcome === 'rate_limited'
+            ? (rateLimit?.rateLimitKind ?? 'transient')
+            : (breaker.stateOf(kind).lastKind ?? 'unknown');
+        logRateLimit(
+          `[task-service] 限流结算 kind=${kind} 分类=${classification} 冷却=${cooldown === undefined ? 'unknown' : `${cooldown}ms`} 生效=${result.applied ? '是' : '否'}${result.applied ? '' : ' 原因=换代前派出的任务'} 任务=${taskId}`
+        );
+      };
+      try {
+        for await (const event of real.spawn(prompt, options)) {
+          if (event.type === 'error' && event.code === 'rate_limited') {
+            // 限流**当场开闸**：同 kind 的并发任务从这一刻起就快速失败（不等本轮流完）。
+            // @since task_248：分类（rateLimitKind）与上游明确的恢复时刻（resetAt）
+            //   **必须真的送到熔断器** —— 否则配额耗尽会退化成普通 429 的分钟级短退避
+            //   （那是首轮事故里「额度没了却每分钟再撞一次」的根因）。
+            settleOnce('rate_limited', event.retryAfterMs, {
+              ...(event.rateLimitKind !== undefined ? { rateLimitKind: event.rateLimitKind } : {}),
+              ...(event.resetAt !== undefined ? { resetAt: event.resetAt } : {}),
+            });
+          } else if (event.type === 'done') {
+            settleOnce('done');
+          }
+          yield event;
+        }
+        settleOnce('failed'); // 流结束却没有 done：算失败（不是成功）
+      } finally {
+        settleOnce('failed'); // 消费者提前退出（错误收尾 / 取消）也结算一次
+      }
+    },
+  });
+
+  /**
+   * 取 transport（唯一取 transport 的地方）—— 闸在这里套上。
+   *
+   * @param taskId 本轮任务号（@since task_264）：熔断日志要指名是哪条任务。
+   */
+  const transportFor = (kind: AgentKind, taskId: string): TaskTransportPort => {
+    let real = transports.get(kind);
+    if (!real) {
+      real = deps.createTransport(kind);
+      transports.set(kind, real);
+    }
+    return wrapWithRateLimitBreaker(kind, real, taskId);
   };
+
+  /**
+   * worker 会话 id 的内存台账（steer S1，mission_1796770596115_10）：taskId → transport 回报的会话 id。
+   * why 台账 + 落库两份：执行中要读（S2 的 steer 续轮）、重启后要从库读回；core 的 CharacterTask
+   *   不带这一列（core 零 IO，会话 id 是 app 层与 adapter 之间的事）。任务到终态后清掉，不积历史。
+   */
+  const taskSessionIds = new Map<string, string>();
+
+  /**
+   * steer 受理表（steer S2）：taskId → 已受理、尚未被续轮接手的追加指令。
+   * 只在「受理 → 当前轮收到 error{aborted}」这个窗口里有内容 ⇒ 续轮接手时取走（同一时刻至多一条在途）。
+   */
+  interface SteerRequest {
+    readonly instruction: string;
+    readonly by: string;
+    readonly at: number;
+    readonly mode: 'resume' | 'restart';
+  }
+  const steerRequests = new Map<string, SteerRequest>();
+
+  /**
+   * 这条 error{aborted} 是不是「追加指令」造成的：是就取走受理记录，不是返回 null。
+   * 已受理停止 / 归属移动占位时停止优先 —— 追加指令作废，走既有失败收尾。
+   */
+  const takeSteerRequest = (
+    taskId: string,
+    event: { readonly code: TransportErrorCode },
+    characterId: string,
+  ): SteerRequest | null => {
+    if (event.code !== 'aborted') return null;
+    const request = steerRequests.get(taskId);
+    if (!request) return null;
+    steerRequests.delete(taskId);
+    if (stopRequestOf(taskId) || assignmentHolds.has(characterId)) return null;
+    return request;
+  };
+
+  /** 快照带上台账里的会话 id（没记过 ⇒ 不带这个键；DAO 侧 COALESCE 保留库里已有的值）。 */
+  const withTaskSessionId = (record: TaskPersistRecord): TaskPersistRecord =>
+    taskSessionIds.has(record.id) ? { ...record, sessionId: taskSessionIds.get(record.id) } : record;
 
   /** 落库（fire-and-forget）：抛错只记日志 —— 历史完整性不绑架任务执行回路。 */
   const persist = (record: TaskPersistRecord): void => {
     if (!deps.persistTask) return;
     try {
-      deps.persistTask(record);
+      deps.persistTask(withTaskSessionId(record));
     } catch (error) {
       logger(`[task-service] 任务落库回调抛错（${record.id}/${record.status}）：${describe(error)}`);
     }
+  };
+
+  // ==========================================================================
+  // 审批续段的持久化与跨重启恢复（@since task_249 / AGENT-AUTOLOOP P0-1）
+  // ==========================================================================
+
+  /** core 当前状态里的任务（真相源；tasks 缺省 = 老快照裁剪态）。 */
+  const coreTaskById = (taskId: string): CharacterTask | null => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return null;
+    return tasks.find((task) => task.id === taskId) ?? null;
+  };
+
+  // ==========================================================================
+  // 拉取式任务：认领 / 软预留 / 租约（SAC A1）
+  // ==========================================================================
+
+  /** 拉取式簿记的时钟（票的有效期 / 软预留 / 候选等待时长读它）。租约的到期与否由任务域自己的时钟裁决，两套不换算。 */
+  const pullNow = deps.now ?? ((): number => Date.now());
+  /** 唤醒票台：每个服务实例一张，纯内存 —— 进程重启即清空（落盘后置，见文件头）。 */
+  const wakeTickets = createWakeTicketTable({
+    now: pullNow,
+    ...(deps.wakeTicketSecret ? { createSecret: deps.wakeTicketSecret } : {}),
+  });
+  /** taskId → 这条拉取式任务的 worktree 租约（后续切片的 complete / fail 收尾用；任务离开 running 即清）。 */
+  const pullWorkspaces = new Map<string, TaskWorkspaceLease>();
+  /** taskId → 认领的在途结果（同一 worker 再来时回同一份）；任务离开 running 即清。 */
+  const pullClaimOutcomes = new Map<string, Promise<PullClaimOutcome>>();
+  /** 票 id → 那一次认领的结果（幂等键 = 票 id）；票过期即清。 */
+  const pullTicketOutcomes = new Map<string, {
+    readonly expiresAt: number;
+    readonly outcome: Promise<PullClaimOutcome>;
+  }>();
+  let leaseSweeper: ReturnType<typeof setInterval> | null = null;
+
+  /** 清掉一条拉取式任务的认领簿记（任务离开 running：终态 / 租约过期）。按票缓存的结果不动 —— 重放仍回同一份。 */
+  const releasePullBookkeeping = (taskId: string): void => {
+    pullClaimOutcomes.delete(taskId);
+    pullWorkspaces.delete(taskId);
+  };
+
+  const prunePullTicketOutcomes = (): void => {
+    const at = pullNow();
+    for (const [ticketId, entry] of pullTicketOutcomes) {
+      if (entry.expiresAt <= at) pullTicketOutcomes.delete(ticketId);
+    }
+  };
+
+  /** 当前副本里的任务（候选 / 在办 / 互斥都是每副本的）。 */
+  const pullScopedTasks = (state: {
+    readonly tasks?: readonly CharacterTask[];
+    readonly activeInstanceId?: string | null;
+  }): readonly CharacterTask[] =>
+    filterInstanceScope(state.tasks ?? [], state.activeInstanceId);
+
+  /**
+   * 这个 worker 认领持有中的拉取式任务（规则上至多一条；真有多条时取最近认领的那条）。
+   * `forBoundTicket`（SAC FIX5 · R4-01）：带绑定票的认领把 needs_copilot 不算占位 —— 泵的并发位
+   * 已经为等副驾的任务腾出（core/dispatch/pump.ts 同一句、同一个常量），票要能领到新任务。
+   * 只对绑定票生效：worker 自己不带票重问「我手里这条」（幂等回执）仍要能看到 needs_copilot 的在办，
+   * 否则无票认领会绕开「至多一条在办」去领第二条。
+   */
+  const inFlightPullTaskOf = (
+    workerId: string,
+    state: Parameters<typeof pullScopedTasks>[0],
+    forBoundTicket = false
+  ): CharacterTask | null => {
+    let found: CharacterTask | null = null;
+    for (const task of pullScopedTasks(state)) {
+      const claim = task.claim;
+      if (!isPullTask(task) || !isInFlightTask(task) || !claim) continue;
+      // 等副驾的不占位（只对绑定票的认领）—— 把它算在办的话，泵叫醒 worker 领新任务时会被旧任务的回执顶掉。
+      if (forBoundTicket && task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
+      if (claim.workerId !== workerId || claim.expiredAt !== undefined) continue;
+      if (!found || claim.claimedAt > (found.claim?.claimedAt ?? claim.claimedAt)) found = task;
+    }
+    return found;
+  };
+
+  const pullCandidateView = (task: CharacterTask, now: number): PullClaimCandidateView => ({
+    task_id: task.id,
+    title: pullTaskTitle(task),
+    kind: task.labels?.kind ?? '',
+    priority: task.priority ?? DEFAULT_MISSION_PRIORITY,
+    waitingMs: Math.max(0, now - task.createdAt),
+  });
+
+  /**
+   * 认领持有中的任务 → 回执。租约不在内存里（不是本进程认领的）⇒ 工作区信息如实给 null，不编；
+   * 作用域令牌同理（scopeToken 缺省 null）。
+   */
+  const pullReceiptOf = (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease | null,
+    scopeToken: string | null = null,
+  ): PullClaimReceipt => {
+    const claim = task.claim;
+    const delivery = task.workspace?.delivery ?? null;
+    return {
+      task_id: task.id,
+      identity: claim?.wakeTicketId !== undefined ? 'wake_ticket' : 'driver-fallback',
+      worker_id: claim?.workerId ?? '',
+      workspace: lease
+        ? { path: lease.cwd, branch: lease.branch, baseCommit: lease.baseCommit }
+        : null,
+      spec: task.spec ?? { text: task.prompt, version: 1 },
+      delivery,
+      verification_commands: delivery?.verificationCommands ?? [],
+      scope_token: scopeToken,
+      claim_epoch: claim?.epoch ?? 0,
+      lease_until: claim?.leaseUntil ?? 0,
+    };
+  };
+
+  /** 不带票（或票面没有任务提示）时「没有可领」的回答：无候选 / 全被排除，附逐条原因。 */
+  const pullNothingClaimable = (
+    selection: ReturnType<typeof selectPullCandidates>,
+  ): PullClaimOutcome => ({
+    ok: false,
+    code: 'no_claimable_task',
+    message: selection.excluded.length === 0
+      ? '当前没有排队的拉取式任务'
+      : '排队的拉取式任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 被别的 worker 软预留）',
+    reason: selection.excluded.length === 0 ? 'no_candidates' : 'all_excluded',
+    excluded: selection.excluded,
+    next_candidate: null,
+  });
+
+  /**
+   * 票面的任务一条都领不了时的回答（DESIGN §9.5「输了不白跑」）：
+   *   - 有任务被别的 worker **领走或占住** ⇒ `claim_conflict`；
+   *   - 否则（依赖未满足 / 写范围互斥 / 已不在排队）⇒ `task_not_claimable`；
+   *   两种都附票面任务的逐条去向，以及此刻对这名 worker 最合适的下一条候选（票面之外的）。
+   */
+  const pullHintsUnclaimable = (
+    hints: readonly string[],
+    selection: ReturnType<typeof selectPullCandidates>,
+    state: Parameters<typeof pullScopedTasks>[0],
+    now: number,
+  ): PullClaimOutcome => {
+    const excludedBy = new Map(selection.excluded.map((entry) => [entry.taskId, entry.reason]));
+    const tasks = hints.map((hint) => {
+      const task = pullScopedTasks(state).find((item) => item.id === hint);
+      let reason: PullHintDisposition;
+      if (!task || task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled') {
+        reason = 'unavailable';
+      } else if (task.status !== 'queued') {
+        // running / awaiting_approval：租约已过期的也算 —— 旧 worker 可能还在写，保守按「在别人手里」报。
+        reason = 'claimed_by_other';
+      } else {
+        reason = excludedBy.get(hint) ?? 'unavailable';
+      }
+      return { task_id: hint, reason };
+    });
+    const lost = tasks.some((entry) => entry.reason === 'claimed_by_other' || entry.reason === 'held_for_other');
+    // 票面的任务都领不了 ⇒ 候选里只剩票面之外的；头一条就是「下一条候选」。
+    const next = selection.candidates[0];
+    const next_candidate = next ? pullCandidateView(next, now) : null;
+    return lost
+      ? {
+          ok: false,
+          code: 'claim_conflict',
+          message: '票面上的任务已被别的 worker 领走或占住',
+          tasks,
+          next_candidate,
+        }
+      : {
+          ok: false,
+          code: 'task_not_claimable',
+          message: '票面上的任务都领不了（依赖未满足 / 写范围与在办任务互斥 / 已不在排队）',
+          tasks,
+          next_candidate,
+        };
+  };
+
+  /** 认领快照的同步落库：strict 口优先（抛错 = 失败 ⇒ 认领不提交）；没接 strict 口的宿主退回尽力落一次。 */
+  const persistPullClaim = (claimed: CharacterTask): void => {
+    const record = withTaskSessionId(taskEventToRecord(claimed));
+    if (deps.persistTaskStrict) {
+      deps.persistTaskStrict(record);
+      return;
+    }
+    persist(claimed);
+  };
+
+  /**
+   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，
+   * 有效期 = 这份租约的时长 + 余量（SAC FIX2 · F-02：令牌至少活到租约之后 5 分钟）。
+   * 时长是「一段时间」而不是「某个时刻」—— 租约的时刻在任务域的时钟上，令牌的时刻在凭据服务的时钟上，两套不换算。
+   * 没接凭据口 ⇒ null；认领不在持有中（已过期）⇒ null（过期不签发）。
+   * 签发口抛错原样抛给调用方（claimPullTask 的收尾处决定怎么处置）。
+   */
+  const issuePullClaimScopeToken = (claimed: CharacterTask): string | null => {
+    const credentials = deps.taskClaimCredentials;
+    if (!credentials) return null;
+    const claim = claimed.claim;
+    if (!claim || claim.expiredAt !== undefined) return null;
+    return credentials.issueTaskClaimCredential({
+      taskId: claimed.id,
+      workerId: claim.workerId,
+      characterId: claimed.characterId,
+      epoch: claim.epoch,
+      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt) + PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
+    }).token;
+  };
+
+  /**
+   * 续租之后同步续作用域令牌（SAC FIX2 · F-02）：刚续上的租约还剩 leaseMs ⇒ 令牌续到「此刻起 leaseMs + 余量」。
+   * 续不了（没接续期口 / 续期口抛错）不让心跳失败：租约已经续上并落库，令牌只是跟着租约走的那一个；
+   * 失败留一条日志 —— 令牌没续上时 worker 手里那枚到点会被 scope guard 拒，下一次心跳成功即补上。
+   */
+  const extendPullClaimScopeToken = (renewed: CharacterTask, leaseMs: number): void => {
+    const extend = deps.taskClaimCredentials?.extendTaskClaimCredential;
+    const claim = renewed.claim;
+    if (!extend || !claim) return;
+    try {
+      extend({ taskId: renewed.id, epoch: claim.epoch, ttlMs: leaseMs + PULL_SCOPE_TOKEN_LEASE_GRACE_MS });
+    } catch (error) {
+      logger(`[task-service] 作用域令牌续期失败（任务 ${renewed.id} / epoch ${claim.epoch}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * 提交之后的那一段（只有赢家走到这里）：准备隔离工作区 → 签作用域令牌 → 回执。
+   * 认领此刻已经落地（内存 + 库都是 running），回不去 queued（状态机没有「退认领」）——
+   * 工作区备不出来就走派单式同一处置：任务如实 failed；票不退（一票至多一次认领）。
+   */
+  const finishPullClaim = async (
+    claimed: CharacterTask,
+    identity: PullClaimIdentity,
+    sourceCwd: string | undefined,
+  ): Promise<PullClaimOutcome> => {
+    let lease: TaskWorkspaceLease | null = null;
+    if (claimed.workspace) {
+      try {
+        // 唯一的 await —— 在认领提交之后（见 claimPullTask 的同步段说明）。
+        lease = await deps.workspaceLifecycle!.prepare({
+          taskId: claimed.id,
+          sourceCwd: sourceCwd ?? '',
+          workspace: claimed.workspace,
+        });
+      } catch (error) {
+        const reason = `隔离工作区创建失败：${describe(error)}`;
+        manager.failTask(claimed.id, reason);
+        return { ok: false, code: 'workspace_unavailable', message: reason, claimed: true };
+      }
+      pullWorkspaces.set(claimed.id, lease);
+    }
+    // 作用域令牌（SAC A3 × A1）：认领已提交、工作区已备好 —— 只在这条成功路径上签发。
+    // 明文随回执进在途结果：同一张票重放 / 同一 worker 再认领拿到的是同一份（claimPullTask 登记的那一个 Promise）。
+    let scopeToken: string | null;
+    try {
+      scopeToken = issuePullClaimScopeToken(claimed);
+    } catch (error) {
+      // 签不出令牌就不开工：没接凭据口时上面回 null、走不到这里；接了却签失败（落盘失败 / 在期凭据满了）⇒
+      // 与工作区备不出来同一处置 —— 认领早已提交、回不去 queued，任务如实 failed，票不退。
+      const reason = `作用域令牌签发失败：${describe(error)}`;
+      manager.failTask(claimed.id, reason);
+      return { ok: false, code: 'workspace_unavailable', message: reason, claimed: true };
+    }
+    return {
+      ok: true,
+      receipt: { ...pullReceiptOf(claimed, lease, scopeToken), identity },
+      candidates: [],
+      excluded: [],
+    };
+  };
+
+  /**
+   * 阻塞提问超时收尾（SAC FIX2 · F-03）：pipeline 先落地、再按失败收 —— 收尾事件（task.failed ⇒ settlePullTaskTerminal）
+   * 带出去的就是最终那份现场（attempts + 1、lastError = question_timeout）；落快照、关会话、清认领簿记、收工作区
+   * 都在那条既有的收尾路径上。worker 位随之释放（任务不再在办）；「需要你」里的 task_question 一项只读在办任务，随之消失。
+   * 返回收尾后的任务；状态机拒绝（已不在办）返回 null —— 这一拍不再动它。
+   */
+  const failPullQuestionTimeout = (task: CharacterTask, claim: TaskClaim): CharacterTask | null => {
+    const askedAt = task.pipeline?.question?.askedAt;
+    const waitedMs = askedAt === undefined ? questionTimeoutMs : pullNow() - askedAt;
+    recordPullResultEvent(task, 'task.question_timed_out', {
+      task_id: task.id,
+      worker_id: claim.workerId,
+      question_timeout_ms: questionTimeoutMs,
+      waited_ms: waitedMs,
+    });
+    patchPullTaskPipeline(task.id, pipelineAfterQuestionTimeout(task.pipeline));
+    const finished = manager.failTask(
+      task.id,
+      `${QUESTION_TIMEOUT}：阻塞提问等了 ${waitedMs} 毫秒没人回答，任务按失败收（worker 位已释放）`
+    );
+    logger(
+      finished
+        ? `[task-service] 阻塞提问超时：任务 ${task.id} 按失败收（等了 ${waitedMs} 毫秒 / 上限 ${questionTimeoutMs}；worker ${claim.workerId} 的位子已释放）`
+        : `[task-service] 阻塞提问超时：任务 ${task.id} 的失败收尾被状态机拒绝（已不在办）`
+    );
+    return finished;
+  };
+
+  /**
+   * 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。
+   * 停在 needs_copilot 的阻塞提问不计租约；但等超过 questionTimeoutMs（缺省 4 小时）⇒ 按失败收（SAC FIX2 · F-03）。
+   * 停在 needs_copilot 等回答的阻塞提问不计租约（SAC B04）：这一轮已经结束、没人心跳，标过期会把挂起的提问一并抹掉
+   * （任务域的过期迁移把 pipeline 整份换成 lease_expired），提问就从「需要你」里消失。认领与 epoch 保持有效，
+   * 拿到回答后 worker 一心跳就续上租；阶段挪出 needs_copilot 后照常计租约。
+   */
+  const sweepPullLeases = (): number => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return 0;
+    const at = pullNow();
+    let expired = 0;
+    for (const task of tasks) {
+      const claim = task.claim;
+      if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
+      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) {
+        // 不计租约，但等得太久要有个头（SAC FIX2 · F-03）：到点 ⇒ 按失败收，worker 位释放。
+        if (isPullQuestionTimedOut(task, at, questionTimeoutMs)) failPullQuestionTimeout(task, claim);
+        continue;
+      }
+      const expiredTask = manager.expireTaskLease(task.id);
+      if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
+      expired += 1;
+      releasePullBookkeeping(task.id);
+      persist(taskEventToRecord(expiredTask));
+      logger(
+        `[task-service] 拉取任务租约过期：已标过期并递增 epoch（任务 ${task.id} / worker ${claim.workerId} / epoch ${expiredTask.claim?.epoch ?? '?'}），相位不变`
+      );
+    }
+    return expired;
+  };
+
+  const claimPullTask = (request: PullClaimRequest): Promise<PullClaimOutcome> => {
+    // 顺带扫一遍：到期的租约标过期、过期的票回收（幂等、便宜 —— 任务数与票数都有上限）。
+    sweepPullLeases();
+    wakeTickets.sweep();
+    prunePullTicketOutcomes();
+
+    // ① 校验票。带了票 ⇒ worker 身份来自票；同时自报的 worker_id 与票不是同一个 worker ⇒ 当票无效（不泄露票的归属）。
+    let ticket: WakeTicketRecord | null = null;
+    let ticketSecret: string | null = null;
+    let workerId: string;
+    let identity: PullClaimIdentity;
+    if (request.wakeTicket !== undefined) {
+      ticket = wakeTickets.peekWakeTicket(request.wakeTicket);
+      if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
+        return Promise.resolve({
+          ok: false,
+          code: 'wake_ticket_invalid',
+          message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+        });
+      }
+      // 幂等（键 = 票 id）：这张票已经换成过一条任务 ⇒ 回同一份结果。
+      const replay = pullTicketOutcomes.get(ticket.id);
+      if (replay) return replay.outcome;
+      workerId = ticket.workerId;
+      identity = 'wake_ticket';
+      ticketSecret = request.wakeTicket;
+    } else {
+      if (!request.workerId) {
+        return Promise.resolve({
+          ok: false,
+          code: 'invalid_request',
+          message: '认领需要唤醒票（wake_ticket）或 worker_id',
+        });
+      }
+      workerId = request.workerId;
+      identity = 'driver-fallback';
+    }
+
+    const limit = request.limit ?? 1;
+    const now = pullNow();
+    const state = deps.getState();
+    // ② 重读任务 + 重算候选与互斥（纯函数；软预留来自票台）。
+    const selection = selectPullCandidates(
+      pullCandidateContextOf(state, { now, workerId, holds: wakeTickets.listWakeTicketHolds() }),
+      ticket?.taskHints ?? [],
+    );
+    if (request.claim === false) {
+      return Promise.resolve({
+        ok: true,
+        receipt: null,
+        candidates: selection.candidates.slice(0, limit).map((task) => pullCandidateView(task, now)),
+        candidateTotal: selection.candidates.length,
+        excluded: selection.excluded,
+      });
+    }
+
+    // 幂等：同一 worker 已有在办的拉取式任务 ⇒ 直接回那条（票不消费）。本进程认领的 ⇒ 回那一次的结果本身。
+    // 带绑定票的认领（SAC FIX5 · R4-01）把 needs_copilot 不算占位 —— 见 inFlightPullTaskOf 的 forBoundTicket。
+    const boundTicket = ticket?.bindTaskId !== undefined;
+    const inFlight = inFlightPullTaskOf(workerId, state, boundTicket);
+    if (inFlight) {
+      // 回执唯一绑定（SAC FIX5 · R4-01）：票绑定的是另一条任务 ⇒ 这次认领不回执 —— 认领没提交、
+      // 票不消费、不当幂等命中（回 wake_receipt_mismatch）。worker 不受罚：票是泵签的，错配多半在票侧，
+      // 泵那侧的票据日志校验（task.wake_receipt_mismatch）会告警并重排绑定任务。
+      if (ticket?.bindTaskId !== undefined && ticket.bindTaskId !== inFlight.id) {
+        return Promise.resolve({
+          ok: false,
+          code: 'wake_receipt_mismatch',
+          message: `唤醒票绑定的是任务「${ticket.bindTaskId}」，但这个 worker 在办的是「${inFlight.id}」：回执作废，票未消费，请重新向编排方要票`,
+        });
+      }
+      return (
+        pullClaimOutcomes.get(inFlight.id) ??
+        Promise.resolve({
+          ok: true as const,
+          receipt: pullReceiptOf(inFlight, pullWorkspaces.get(inFlight.id) ?? null),
+          candidates: [] as readonly PullClaimCandidateView[],
+          excluded: selection.excluded,
+        })
+      );
+    }
+
+    // 票面有任务提示 ⇒ 只领票面上的（首选 → 备选，是泵点给这个 worker 的）；没有提示 ⇒ 按排名领第一条。
+    const hints = ticket?.taskHints ?? [];
+    const target = hints.length > 0
+      ? selection.candidates.find((task) => hints.includes(task.id))
+      : selection.candidates[0];
+    if (!target) {
+      return Promise.resolve(
+        hints.length > 0 ? pullHintsUnclaimable(hints, selection, state, now) : pullNothingClaimable(selection),
+      );
+    }
+
+    // ③ 工作区前提（提交之前先看，同步）：声明了工作区合同的任务要有项目根与托管器才领 ——
+    //    缺件就不认领（任务原样留在池里，不因环境缺件被判失败），如实回错。
+    const sourceCwd = target.workspace
+      ? resolveDispatchCwd(cwdProvider, logger, target.characterId)
+      : undefined;
+    if (target.workspace && (!deps.workspaceLifecycle || !sourceCwd)) {
+      return Promise.resolve({
+        ok: false,
+        code: 'workspace_unavailable',
+        message: '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器',
+        next_candidate: null,
+      });
+    }
+
+    // ④ 读-判-写：一个同步段（到这里为止、直到 claimTask 返回都没有 await）。
+    const claim = manager.claimTask({
+      taskId: target.id,
+      workerId,
+      leaseMs: request.leaseMs ?? DEFAULT_CLAIM_LEASE_MS,
+      ...(ticket ? { wakeTicketId: ticket.id } : {}),
+      // 提交前复核：拿 updater 里的同一份状态把依赖 / 互斥 / 软预留重算一遍。
+      revalidate: (task, current) =>
+        pullCandidateExclusion(
+          task,
+          pullCandidateContextOf(current, {
+            now: pullNow(),
+            workerId,
+            holds: wakeTickets.listWakeTicketHolds(),
+          }),
+        ),
+      beforeCommit: (claimed) => {
+        // 落库之前只查不消费：落库抛错 ⇒ 认领不提交，票原样留着（认领失败不消费票）。
+        if (ticketSecret !== null) {
+          const live = wakeTickets.peekWakeTicket(ticketSecret);
+          if (!live || live.consumedForTaskId !== undefined) {
+            throw new Error('唤醒票已被使用或已失效');
+          }
+        }
+        persistPullClaim(claimed);
+        // 同步落库成功 ⇒ 票换成这条任务（一次性）。上一行没抛 ⇒ 这一步不可能失败。
+        if (ticketSecret !== null) {
+          // 记下这次认领的 epoch：票过期后 worker 还拿它报结局时，拿它当缺省的 fencing epoch（SAC FIX2 · F-23）。
+          wakeTickets.consumeWakeTicket(ticketSecret, claimed.id, claimed.claim?.epoch);
+        }
+      },
+    });
+    if (!claim.ok) {
+      return Promise.resolve({
+        ok: false,
+        code: claim.code === 'persist-failed' ? 'persist_failed' : 'task_not_claimable',
+        message: claim.code === 'persist-failed'
+          ? `认领落库失败，任务仍在队列里：${claim.reason ?? '未知错误'}`
+          : '任务在提交前复核时已不可认领（已被领走或已不在排队），请重新认领',
+      });
+    }
+
+    // 在途结果先登记（同步）⇒ 同一拍里再来的同票 / 同 worker 调用拿到的是同一份。
+    let resolveClaim: (outcome: PullClaimOutcome) => void = (): void => { /* 构造时替换 */ };
+    const outcome = new Promise<PullClaimOutcome>((resolve) => {
+      resolveClaim = resolve;
+    });
+    pullClaimOutcomes.set(claim.task.id, outcome);
+    if (ticket) pullTicketOutcomes.set(ticket.id, { expiresAt: ticket.expiresAt, outcome });
+    void finishPullClaim(claim.task, identity, sourceCwd).then(resolveClaim, (error: unknown) => {
+      resolveClaim({
+        ok: false,
+        code: 'workspace_unavailable',
+        message: `认领后准备隔离工作区时抛错：${describe(error)}`,
+        // 走到这儿时认领早已提交（finishPullClaim 只在提交之后被调）—— 与上面 catch 分支同一种去向。
+        claimed: true,
+      });
+    });
+    return outcome;
+  };
+
+  const heartbeatPullTask = (
+    taskId: string,
+    leaseMs: number = DEFAULT_CLAIM_LEASE_MS,
+  ): PullHeartbeatOutcome => {
+    sweepPullLeases();
+    const task = coreTaskById(taskId);
+    if (!task) return { ok: false, code: 'not-found', message: `任务 ${taskId} 不存在` };
+    const claim = task.claim;
+    if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) {
+      return {
+        ok: false,
+        code: 'not-claimable',
+        message: `任务 ${taskId} 不在认领持有中（当前相位 ${task.status}${claim?.expiredAt !== undefined ? '，租约已过期' : ''}），无法续租`,
+      };
+    }
+    const renewed = manager.renewTaskLease(taskId, leaseMs);
+    if (!renewed || !renewed.claim) {
+      return { ok: false, code: 'not-claimable', message: `任务 ${taskId} 的续租被状态机拒绝` };
+    }
+    persist(taskEventToRecord(renewed));
+    // 令牌与租约同寿（SAC FIX2 · F-02）：续租成功 ⇒ 同步把这枚作用域令牌续到「新租约 + 余量」。
+    extendPullClaimScopeToken(renewed, leaseMs);
+    return {
+      ok: true,
+      task_id: renewed.id,
+      claim_epoch: renewed.claim.epoch,
+      lease_until: renewed.claim.leaseUntil,
+    };
+  };
+
+  /**
+   * 拉取式任务离开 running（failed / cancelled，SAC A1）：落快照、清认领簿记、收工作区租约。
+   * 工作区沿用现有生命周期 —— 租约不收，登记处会永远停在 active（现场没保存、目录没回收）；
+   * settle 幂等（终态只提交、保存、回收一次），显式 complete / fail 走的也是这里（SAC B04）。
+   * 按失败收：现场保存 + 留证（diff / 日志），工作区去留照任务自己的 retain 声明；
+   * 显式交付（completed）按完成收。
+   * 会话收尾（SAC B04）：提问 / 交付 / 失败记过 task.question_asked 等事件的，终态在这里记上并关掉会话
+   * （不收 = 留下一条永不关闭的会话）。
+   */
+  const settlePullTaskTerminal = (task: CharacterTask): void => {
+    persist(taskEventToRecord(task));
+    recordTaskSession(taskEventToRecord(task));
+    const lease = pullWorkspaces.get(task.id) ?? null;
+    releasePullBookkeeping(task.id);
+    if (!lease) return;
+    void lease
+      .settle({ outcome: task.status === 'completed' ? 'completed' : 'failed', sessionLog: recorder.sessionLog(task.id) })
+      .then(
+        (result) => logger(`[task-service] ${taskWorkspaceSettlementNotice(lease, result)}`),
+        (error: unknown) =>
+          logger(`[task-service] 拉取任务工作区收尾抛错（${task.id}）：${describe(error)}`)
+      );
+  };
+
+  // ---- 显式结局（SAC B04）：只对调用方持有的在办 pull 任务生效；裁决是纯函数（core/task/worker-result.ts）----
+
+  /** 把下一份 pipeline 落到任务上（相位不动；manager 没有改 pipeline 的入口，这里经它的 store 写）。 */
+  const patchPullTaskPipeline = (taskId: string, pipeline: TaskPipeline): CharacterTask | null => {
+    const next = manager.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks ? state.tasks.map((task) => (task.id === taskId ? { ...task, pipeline } : task)) : state.tasks,
+    }));
+    return next.tasks?.find((task) => task.id === taskId) ?? null;
+  };
+
+  /**
+   * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
+   * 没有票 ⇒ 自报的 worker_id（driver 兜底的授权在入口层做过）。
+   * claim_epoch 给了就一并交给持有校验：与任务当前的认领 epoch 对不上 ⇒ claim_epoch_mismatch（fencing）。
+   * 票过期不算失效（SAC FIX2 · F-23）：换过任务的票过期后仍在票台留档里 —— 报结局只要求「这张票换来的就是这条任务」
+   * 且 epoch 对得上，不要求票还在有效期内；票的有效期只管「能不能拿它认领」。没换过任务的票过期即无效。
+   * 没给 claim_epoch 时，缺省用这张票换来的那次认领的 epoch —— 报结局从此带 fencing。
+   */
+  const resolvePullResultHolder = (
+    request: PullTaskResultAddress,
+  ): { readonly holder: PullTaskHolder; readonly identity: PullTaskResultIdentity } | PullTaskResultFailure => {
+    if (request.wakeTicket !== undefined) {
+      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket)
+        ?? wakeTickets.recallConsumedWakeTicket(request.wakeTicket);
+      if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
+        return {
+          ok: false,
+          code: 'wake_ticket_invalid',
+          status: null,
+          message: '唤醒票无效：不存在、已过期且没换成过任务，或与 worker_id 不是同一个 worker',
+        };
+      }
+      // 带票时 task_id 必须等于票绑定的任务：这张票换来的是哪条，就只对哪条生效。
+      if (ticket.consumedForTaskId !== undefined && ticket.consumedForTaskId !== request.taskId) {
+        return {
+          ok: false,
+          code: 'wake_ticket_invalid',
+          status: null,
+          message: `唤醒票已换成任务 ${ticket.consumedForTaskId}，不能用来给任务 ${request.taskId} 报结局`,
+        };
+      }
+      const claimEpoch = request.claimEpoch
+        ?? (ticket.consumedForTaskId !== undefined ? ticket.consumedEpoch : undefined);
+      return {
+        holder: { taskId: request.taskId, workerId: ticket.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
+        identity: 'wake_ticket',
+      };
+    }
+    if (!request.workerId) {
+      return {
+        ok: false,
+        code: 'invalid_request',
+        status: null,
+        message: '报结局需要唤醒票（wake_ticket）或 worker_id',
+      };
+    }
+    return {
+      holder: { taskId: request.taskId, workerId: request.workerId, ...(request.claimEpoch !== undefined ? { claimEpoch: request.claimEpoch } : {}) },
+      identity: 'driver-fallback',
+    };
+  };
+
+  /** 身份解析 + 持有校验 + 回读任务；任一不过就把失败面原样交回（不抛）。 */
+  const holdPullTask = (
+    request: PullTaskResultAddress,
+  ):
+    | { readonly task: CharacterTask; readonly claim: TaskClaim; readonly identity: PullTaskResultIdentity }
+    | PullTaskResultFailure => {
+    const resolved = resolvePullResultHolder(request);
+    if (!('holder' in resolved)) return resolved;
+    const task = coreTaskById(request.taskId);
+    const verdict = adjudicatePullTaskHolder(task, resolved.holder);
+    if (!task) {
+      return { ok: false, code: 'task_not_found', message: `任务 ${request.taskId} 不存在`, status: null };
+    }
+    if (!verdict.ok) return verdict;
+    return { task, claim: verdict.claim, identity: resolved.identity };
+  };
+
+  /** 结局事件记进这条任务的会话（没开工过的补一次 begin —— 幂等；没有会话域 = 不记）。 */
+  const recordPullResultEvent = (task: CharacterTask, label: string, payload: unknown): void => {
+    recorder.begin({ taskId: task.id, characterId: task.characterId, prompt: task.prompt });
+    recorder.step(task.id, label, JSON.stringify(payload));
+  };
+
+  const completePullTask = (request: PullCompleteRequest): PullCompleteOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    const commit = request.commit;
+    if (commit !== undefined) recordPullResultEvent(task, 'task_complete', { task_id: task.id, commit });
+    // pipeline 先于相位落地：收尾事件（task.completed）带出去的就是最终那份现场。
+    patchPullTaskPipeline(task.id, pipelineAfterDelivery(task.pipeline, commit));
+    const finished = manager.completeTask(task.id, request.summary);
+    if (!finished) {
+      return {
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status: coreTaskById(task.id)?.status ?? null,
+        message: `任务 ${task.id} 的交付被状态机拒绝（已不在办）`,
+      };
+    }
+    // 交付门禁（SAC C07）：在 settle 事件回路的落库之后 fire-and-forget；裁决与返修都在管线里，本函数只管显式交付回执。
+    // goal 爬山钩子（SAC E15）：管线裁决出来推进一轮（绿等评审 / 红按 0 推进）—— 同一条 then 链，零额外 IO。
+    void runDeliveryGatePipeline({
+      task: finished,
+      manager,
+      persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
+      logger,
+      now: pullNow,
+    })
+      .then((outcome) => {
+        deps.goalRounds?.onGateOutcome(finished, outcome);
+      })
+      .catch((error: unknown) => logger(`[task-service] 交付门禁管线抛错（${task.id}）：${describe(error)}`));
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'completed',
+      stage: 'delivered',
+      commit: commit ?? null,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const failPullTask = (request: PullFailRequest): PullFailOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    recordPullResultEvent(task, 'task_fail', {
+      task_id: task.id,
+      reason_code: request.reasonCode,
+      detail: request.detail,
+    });
+    patchPullTaskPipeline(task.id, pipelineAfterFail(task.pipeline, request.reasonCode, request.detail));
+    const finished = manager.failTask(task.id, failReasonText(request.reasonCode, request.detail));
+    if (!finished) {
+      return {
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status: coreTaskById(task.id)?.status ?? null,
+        message: `任务 ${task.id} 的失败收尾被状态机拒绝（已不在办）`,
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'failed',
+      reason_code: request.reasonCode,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const askPullTaskQuestion = (request: PullQuestionRequest): PullQuestionOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    const assumption = request.assumption;
+    recordPullResultEvent(task, 'task.question_asked', {
+      task_id: task.id,
+      question: request.question,
+      blocking: request.blocking,
+      ...(assumption !== undefined ? { assumption } : {}),
+    });
+    const pipeline = pipelineAfterQuestion(
+      task.pipeline,
+      { text: request.question, ...(assumption !== undefined ? { assumption } : {}), askedAt: pullNow() },
+      request.blocking,
+    );
+    patchPullTaskPipeline(task.id, pipeline);
+    return {
+      ok: true,
+      task_id: task.id,
+      status: 'running',
+      stage: pipeline.stage,
+      blocking: request.blocking,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const endPullTaskRound = (request: PullRoundEndRequest): PullRoundEndOutcome => {
+    const { taskId } = request;
+    const task = coreTaskById(taskId);
+    const verdict = adjudicateWorkerRoundEnd(task, request.outputTail, { claimEpoch: request.claimEpoch });
+    if (verdict.action === 'none') {
+      if (verdict.reason === 'stale_round') {
+        // 过期轮上报归档留轨迹（SAC FIX5 · R4-03）：只记一笔，不改任务状态（裁决本来就是 kept）。
+        logger(
+          `[task-service] 过期轮上报归档（任务 ${taskId}）：上报的 epoch=${request.claimEpoch}，` +
+            `任务此刻的认领 epoch=${task?.claim?.epoch ?? '无'}；这一轮是旧回合，不动任务状态`
+        );
+      }
+      return { ok: true, task_id: taskId, status: verdict.status, action: 'kept', reason: verdict.reason };
+    }
+    recordPullResultEvent(task as CharacterTask, 'task.round_ended_without_result', { task_id: taskId });
+    patchPullTaskPipeline(taskId, verdict.pipeline);
+    const finished = manager.failTask(taskId, verdict.output);
+    if (!finished) {
+      return {
+        ok: true,
+        task_id: taskId,
+        status: coreTaskById(taskId)?.status ?? null,
+        action: 'kept',
+        reason: 'already_settled',
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'failed',
+      action: 'failed',
+      reason: WORKER_EXITED_WITHOUT_RESULT,
+      attempts: verdict.pipeline.attempts,
+    };
+  };
+
+  // ---- 拉取式回合（SAC FIX2 · F-05）：发起 pull 回合的执行环 ----
+
+  /** 在途的拉取式回合（taskId）：同一条任务在本进程至多一轮；回合一结束就清，不持定时器。 */
+  const pullRoundsInFlight = new Set<string>();
+
+  /**
+   * 给认领持有中的 pull 任务跑一轮 worker transport，transport 结束处收尾（回合结束不算交付，SAC B04）。
+   *
+   * why 单独一条执行环、不复用派单式的 runTaskInner：pull 任务认领时就已经是 running（不走 startTask），
+   *   完成与否只认 worker 的显式结局（complete / fail），transport 结束本身不是结局 —— 四条结束路径
+   *   （done / error / 流结束 / 抛错）一律交 endPullTaskRound 裁决：
+   *   · worker 静默退出（没报结局）⇒ failed + worker_exited_without_result + attempts + 1；
+   *   · 回合里已经显式 complete / fail 过 ⇒ 终态不改写（kept / already_settled）；
+   *   · 阻塞提问挂着（needs_copilot）⇒ 不判失败（kept / question_pending）；
+   *   · 回合跑到一半任务被重新认领 ⇒ 旧回合的结束不动它（kept / stale_round，靠起跑时的 epoch）。
+   * 租约 / 轮询 / 工作区都沿用认领时的现场（pullWorkspaces）；谁来叫它开工（泵的唤醒适配器）不在本函数里。
+   */
+  const runPullTaskRound = async (request: PullRoundRunRequest): Promise<PullRoundRunOutcome> => {
+    const taskId = request.taskId;
+    const task = coreTaskById(taskId);
+    if (!task) return { ok: false, code: 'task_not_found', message: `任务 ${taskId} 不存在` };
+    const claim = task.claim;
+    if (!isPullTask(task) || task.status !== 'running' || !claim) {
+      return {
+        ok: false,
+        code: 'not_claimed',
+        message: `任务 ${taskId} 不是认领持有中的拉取式任务（status=${task.status}），起不了回合`,
+      };
+    }
+    const claimEpoch = request.claimEpoch ?? claim.epoch;
+    if (claimEpoch !== claim.epoch) {
+      return {
+        ok: false,
+        code: 'stale_round',
+        message: `任务 ${taskId} 的认领 epoch 是 ${claim.epoch}，这一轮带的是 ${claimEpoch}：任务已被重新认领，旧回合不再起跑`,
+      };
+    }
+    if (pullRoundsInFlight.has(taskId)) {
+      return { ok: false, code: 'round_in_flight', message: `任务 ${taskId} 已有一轮回合在本进程在途` };
+    }
+    const character = characterById(task.characterId);
+    const kind = request.agentKind ?? character?.agentKind ?? null;
+    if (!character || !kind) {
+      return {
+        ok: false,
+        code: 'no_runtime',
+        message: `任务 ${taskId} 起不了回合：没有可用的 agent 种类（任务所挂角色没绑 kind，调用方也没给 agentKind）`,
+      };
+    }
+    const lease = pullWorkspaces.get(taskId) ?? null;
+    const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
+    const prompt = buildTaskPrompt(
+      character,
+      task.prompt,
+      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      undefined,
+      {
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
+        workspaceBlock: buildTaskWorkspaceBlock({
+          taskId,
+          cwd: lease?.cwd ?? null,
+          branch: lease?.branch ?? null,
+        }),
+      }
+    );
+
+    pullRoundsInFlight.add(taskId);
+    let output = '';
+    /** transport 结束处：把这一轮的输出尾部与起跑时的 epoch 交给回合收尾（裁决是纯函数，这里只转交）。 */
+    const end = (): PullRoundRunOutcome => ({
+      ok: true,
+      task_id: taskId,
+      round: endPullTaskRound({ taskId, outputTail: output, claimEpoch }),
+    });
+    try {
+      const transport = transportFor(kind, taskId);
+      recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
+      recorder.step(taskId, '拉取式回合开始', `agent=${kind} worker=${claim.workerId} epoch=${claimEpoch}`);
+      for await (const event of transport.spawn(prompt, {
+        sessionId: null,
+        ...executionOptionsFor(task),
+        cwd,
+        executionEnvironment: lease?.executionEnvironment ?? {},
+      })) {
+        if (event.type === 'message') {
+          output += event.text;
+          continue;
+        }
+        if (event.type === 'session') {
+          rememberTaskSessionId(taskId, kind, event.sessionId);
+          continue;
+        }
+        if (event.type === 'done') {
+          if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
+          recorder.outputTail(taskId, output);
+          return end();
+        }
+        if (event.type === 'error') {
+          // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
+          reportTransportError(kind, event.code);
+          recorder.outputTail(taskId, output);
+          logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);
+          return end();
+        }
+      }
+      // 流自然结束却没有 done / error：runtime 契约上不该发生 —— 对 pull 任务同样只是回合结束。
+      recorder.outputTail(taskId, output);
+      return end();
+    } catch (error) {
+      recorder.outputTail(taskId, output);
+      logger(`[task-service] 拉取式回合抛错（任务 ${taskId}）：${describe(error)}`);
+      return end();
+    } finally {
+      pullRoundsInFlight.delete(taskId);
+    }
+  };
+
+  /** 租约巡检器（SAC A1）：start() 时起、stop() 时清 —— 定时器不吊住进程（unref）。 */
+  const startPullLeaseSweeper = (): void => {
+    if (leaseSweeper) return;
+    leaseSweeper = setInterval(sweepPullLeases, PULL_LEASE_SWEEP_INTERVAL_MS);
+    // Node 侧有 unref；浏览器侧没有 → 跳过（与 remote-store 的 unrefTimer 同一手法）。
+    (leaseSweeper as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const stopPullLeaseSweeper = (): void => {
+    if (leaseSweeper) clearInterval(leaseSweeper);
+    leaseSweeper = null;
+  };
+
+  /** 只记台账（steer S1）：自定义 agent（kind = `custom:<id>`）没有 session 语义 ⇒ 不记（库里恒 NULL）。 */
+  const noteTaskSessionId = (taskId: string, kind: AgentKind, sessionId: string): void => {
+    if (isCustomAgentKind(kind)) return;
+    taskSessionIds.set(taskId, sessionId);
+  };
+
+  /**
+   * 记下 worker 会话 id 并落一次快照（steer S1，mission_1796770596115_10）：**所有任务都记** ——
+   * 运行中追加指令（S2）要在中止当前轮后拿它续轮。why 记下的同一拍落库：进程中途被杀，
+   * 库里的行也带着会话 id（重启后读得回来）。多出来的那次快照是 running 态，与 task.started 那次同形。
+   */
+  const rememberTaskSessionId = (taskId: string, kind: AgentKind, sessionId: string): void => {
+    if (isCustomAgentKind(kind)) return;
+    // 同一个 id 不重复落快照（session 事件与 done 事件常带同一个 id）。
+    if (taskSessionIds.get(taskId) === sessionId) return;
+    noteTaskSessionId(taskId, kind, sessionId);
+    const current = coreTaskById(taskId);
+    if (current) persist(taskEventToRecord(current));
+  };
+
+  /** 角色视图（core 快照优先，resolveCharacter 兜底 —— 后者读库，能看到未进快照的档案）。 */
+  const characterById = (characterId: string): CharacterView | null => {
+    const state = deps.getState();
+    const found = state.characters.find((item) => item.id === characterId);
+    if (found) return found;
+    return deps.resolveCharacter?.(characterId) ?? null;
+  };
+
+  /** 租约 → 可序列化引用（只存"找得回同一个 worktree"所需的那几项；不存函数）。 */
+  const leaseRefOf = (taskId: string, lease: TaskWorkspaceLease): TaskWorkspaceLeaseRef => ({
+    taskId,
+    directory: lease.cwd,
+    branch: lease.branch,
+    baseCommit: lease.baseCommit,
+    executionEnvironment: lease.executionEnvironment,
+  });
+
+  /**
+   * 挂起形成时把续段上下文**同步**写进 store（@since task_249）。
+   *
+   * why 同步：进程随时可能被杀 ⇒ 异步写会丢"挂起已形成但上下文没落盘"的窗口。
+   * 写失败只记日志：持久化失败 ⇒ 重启后按"挂单丢失"诚实失败，**不假装已持久化**。
+   */
+  const saveContinuationRecord = (entry: AwaitingEntry): void => {
+    const store = deps.continuationStore;
+    if (!store) return;
+    const record: TaskContinuationRecord = {
+      version: TASK_CONTINUATION_VERSION,
+      taskId: entry.task.id,
+      characterId: entry.task.characterId,
+      kind: entry.kind,
+      sessionId: entry.sessionId,
+      referenceBlock: entry.referenceBlock,
+      prompt: entry.prompt,
+      plan: entry.plan,
+      workspaceLeaseRef: entry.workspaceLease ? leaseRefOf(entry.task.id, entry.workspaceLease) : null,
+      state: 'awaiting_approval',
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      store.save(record);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录落盘失败（${entry.task.id}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * 消费（删除）一条续段记录（@since task_249）：批准开始续段、驳回、其它收尾各删一次。
+   *
+   * why 批准时要**先删再续发**：记录是"还等着批准"的凭据；续段一旦开始，这条凭据就该消失 ——
+   *   否则进程在续段中途被杀，重启后又会拿它续发一次（同一份计划跑两遍）。
+   *   删掉之后，中途崩溃由**既有的 running 孤儿对账**诚实收尾（落 failed，不重跑）。
+   */
+  const consumeContinuationRecord = (taskId: string): void => {
+    const store = deps.continuationStore;
+    if (!store) return;
+    try {
+      store.remove(taskId);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录删除失败（${taskId}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * **按需水合**（@since task_249）：从 store + 当前 core 状态重建挂单表与角色占位。
+   *
+   * ============ 为什么是"按需"而不是 start() 时一次 ============
+   * service 执行环**先于** world snapshot / database restore 启动（boot 的组合根顺序）⇒
+   *   `start()` 那一刻 core 里还没有那条 awaiting 任务 ⇒ 那时水合必然扑空。
+   *   所以恢复挂在**入口**上：第一个 enqueue / approve / isBusy 之前先看一眼 store。
+   *
+   * ============ 四条处置口径 ============
+   *   ① 记录损坏（坏 JSON / 未知版本 / 缺字段 / 形状不合法）
+   *      ⇒ 对应的 awaiting 任务**诚实 failed**（保留可读原因），**绝不自动 spawn**。
+   *   ② core 里还没有这条任务（世界尚未恢复）⇒ **等待后续入口**，不误判损坏、不删记录。
+   *   ③ core 里这条任务已不是 awaiting（批准过 / 已收尾，记录没清干净）
+   *      ⇒ 消费掉记录（**不得二次续发**），任务交给既有对账收尾。
+   *   ④ 记录有效且任务在 awaiting ⇒ 重建挂单条目 + **重建角色 busy 占位**
+   *      （审批门占位：恢复期间该角色不再出队，后续 queued 任务不许越过）。
+   *
+   * @param exemptTaskId 豁免的任务 id（批准路径用）：**正在被批准**的任务此刻已被状态机
+   *   迁成 running（core 的 approve 先改状态、再发事件）⇒ 通用水合会把它当"过期记录"
+   *   消费掉。豁免它，改由定点恢复（restoreApprovedEntry）接手。
+   */
+  const hydrateAwaitingEntries = (exemptTaskId?: string): void => {
+    const store = deps.continuationStore;
+    if (!store || hydrating) return;
+    hydrating = true;
+    try {
+      let entries: readonly TaskContinuationEntry[];
+      try {
+        entries = store.list();
+      } catch (error) {
+        logger(`[task-service] 审批续段记录读取失败：${describe(error)}`);
+        return;
+      }
+      for (const item of entries) {
+        if (item.status === 'invalid') {
+          // ① 损坏记录：对应的 awaiting 任务诚实失败，不 spawn。
+          if (item.taskId === exemptTaskId) continue;
+          const broken = coreTaskById(item.taskId);
+          if (!broken) continue; // ② core 还没水合这条任务 → 等后续入口，不误判
+          if (broken.status !== 'awaiting_approval') continue;
+          logger(`[task-service] 审批续段记录损坏（${item.taskId}）：${item.reason}`);
+          manager.failTask(broken.id, `审批续段记录不可用：${item.reason}`);
+          continue;
+        }
+        const record = item.record;
+        if (record.taskId === exemptTaskId) continue;
+        if (awaitingTasks.has(record.taskId)) continue; // 已在挂单表里（首轮挂起的那条）
+        const task = coreTaskById(record.taskId);
+        if (!task) continue; // ② 世界尚未恢复 → 等后续入口
+        if (task.status !== 'awaiting_approval') {
+          // ③ 过期记录：批准过或已收尾 ⇒ 消费掉，绝不二次续发。
+          consumeContinuationRecord(record.taskId);
+          continue;
+        }
+        const character = characterById(record.characterId);
+        if (!character) {
+          // 角色档案没了 ⇒ 续段无从谈起（找不到"扮演谁"）⇒ 诚实失败。
+          manager.failTask(task.id, `审批续段无法恢复：角色档案缺失（${record.characterId}）`);
+          consumeContinuationRecord(record.taskId);
+          continue;
+        }
+        awaitingTasks.set(record.taskId, {
+          task,
+          character,
+          kind: record.kind,
+          sessionId: record.sessionId,
+          referenceBlock: record.referenceBlock,
+          // 租约本体要跨重启找回 ⇒ 这里只有引用（首轮那条租约还在内存里，不走登记处）。
+          workspaceLease: null,
+          workspaceLeaseRef: record.workspaceLeaseRef,
+          prompt: record.prompt,
+          plan: record.plan,
+        });
+        busy.add(record.characterId); // ④ 审批门占位：恢复期间该角色不再出队
+        logger(`[task-service] 审批续段已恢复（${record.taskId}）`);
+      }
+    } finally {
+      hydrating = false;
+    }
+  };
+
+  /**
+   * **定点恢复**（@since task_249）：批准路径专用 —— 按 taskId 从 store 取回那条记录，
+   * 直接为"正在被批准"的任务造挂单条目。
+   *
+   * why 需要它：core 的 approve 先把任务迁成 running、再发 task.approved ⇒ 通用水合看到
+   *   的状态已经不是 awaiting（会当过期记录消费掉）。而这条任务**确实**有一份待续的记录
+   *   （正常路径下它刚被批准）⇒ 得按 id 精确取回，而不是靠状态筛。
+   */
+  const restoreApprovedEntry = (task: CharacterTask): AwaitingEntry | null => {
+    const store = deps.continuationStore;
+    if (!store) return null;
+    let stored: TaskContinuationEntry | null = null;
+    try {
+      stored = store.get(task.id);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录读取失败（${task.id}）：${describe(error)}`);
+      return null;
+    }
+    if (!stored || stored.status === 'invalid') return null;
+    const record = stored.record;
+    const character = characterById(record.characterId);
+    if (!character) return null;
+    busy.add(task.characterId); // 审批门占位：定点恢复也要占住角色
+    return {
+      task,
+      character,
+      kind: record.kind,
+      sessionId: record.sessionId,
+      referenceBlock: record.referenceBlock,
+      workspaceLease: null,
+      workspaceLeaseRef: record.workspaceLeaseRef,
+      prompt: record.prompt,
+      plan: record.plan,
+    };
+  };
+
+  /**
+   * 续段要用的 worktree 租约（@since task_249）：内存里有就用内存里的；只有引用就**从登记处找回**。
+   *
+   * why 找回而不是新建：登记处（task-workspaces registry）是唯一真相源 —— 首轮建的目录 /
+   *   分支 / 基点都在那；另建一份 worktree 管理会让"终态只提交一次"的幂等承诺分叉。
+   * why 找不到就失败而不是"没有工作区地跑"：续段必须落在**同一个** worktree / 分支 / 基点上，
+   *   换地方跑 = 交付物落在另一个目录 ⇒ 与重启前不等价。
+   */
+  const resolveContinuationLease = async (
+    entry: AwaitingEntry
+  ): Promise<
+    { readonly ok: true; readonly lease: TaskWorkspaceLease | null } | { readonly ok: false; readonly reason: string }
+  > => {
+    if (entry.workspaceLease) return { ok: true, lease: entry.workspaceLease };
+    const ref = entry.workspaceLeaseRef;
+    if (!ref) return { ok: true, lease: null };
+    const lifecycle = deps.workspaceLifecycle;
+    if (!lifecycle || typeof lifecycle.restore !== 'function') {
+      return { ok: false, reason: '当前执行环不支持工作区恢复，无法续发隔离工作区任务' };
+    }
+    let lease: TaskWorkspaceLease | null = null;
+    try {
+      lease = await lifecycle.restore(ref);
+    } catch (error) {
+      return { ok: false, reason: `工作区恢复失败：${describe(error)}` };
+    }
+    if (!lease) {
+      return {
+        ok: false,
+        reason: `工作区登记不一致或已回收（${ref.directory}），无法续发隔离工作区任务`,
+      };
+    }
+    return { ok: true, lease };
   };
 
   /**
@@ -827,8 +3981,149 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       characterId: record.characterId,
       prompt: record.prompt,
       outcome: completed ? 'completed' : 'failed',
-      summary: completed ? (stateTaskSummary(record.id) ?? '') : record.output,
+      // 托管工作区会在 completeTask 之前保存现场，此时状态摘要尚未写入；用终态记录全文兑底，
+      // 避免 session.log 的 completed 事件带空摘要。
+      summary: completed ? (stateTaskSummary(record.id) || record.output) : record.output,
     });
+  };
+
+  /**
+   * 验尸门禁（@since task_279）：失败收尾时，对**现场保存提交**再跑一遍与 G2 同一份门禁。
+   *
+   * why 只认 nonzero_exit / cli_error：这两种失败最可能是"代码写完了但收尾炸了"——
+   *   现场保存提交里可能就有可交付的实现，值得再验一次；其它失败码（取消 / 超时 / 限流）
+   *   的现场多半是半成品，跑了也只是噪声。
+   * why 要求现场保存提交非空（settlement.headCommit !== lease.baseCommit）：没有提交可验 ⇒ 不跑。
+   * why 是旁路：验尸抛错**不许改写原失败原因** —— 只记一行日志，output 原样返回。
+   */
+  const appendPostMortemNotice = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    settlement: TaskWorkspaceSettlement | null,
+    transportCode: TransportErrorCode | undefined,
+    output: string,
+  ): Promise<string> => {
+    if (transportCode !== 'nonzero_exit' && transportCode !== 'cli_error') return output;
+    if (!settlement || settlement.error) return output;
+    if (settlement.headCommit === lease.baseCommit) return output;
+    if (!lease.postMortem) return output;
+    try {
+      const review = await lease.postMortem();
+      const audit = review?.audit;
+      if (!audit) return output;
+      const suffix = audit.failureCode ? `（${audit.failureCode}）` : '';
+      return appendTaskArtifactNotice(
+        output,
+        `验尸门禁（对现场保存提交 ${audit.headCommit.slice(0, 8)}）：${audit.status}${suffix}；见 ${audit.auditPath}`,
+      );
+    } catch (error) {
+      logger(`[task-service] 验尸门禁抛错（${task.id}）：${describe(error)}`);
+      return output;
+    }
+  };
+
+  /**
+   * transport 失败收尾：先保存现场，再沿原有 failTask → task.failed 唯一相位路径落地。
+   *
+   * why 先 recordTaskSession：session.log 必须包含这条任务的 failed 终态事件；recorder 的
+   * 终态幂等保证随后 settle 不会记第二遍。只有真正派发了 cwd 的执行路径会进这里，
+   * 所以守门拦截 / completed 不会意外产生现场。
+   *
+   * @since task_268：限流失败额外留一份**结构化**证据（分类 / 等待 / 上游原文）到会话 ——
+   *   failed 事件的 reason 里已有「上游原文：」一行（人话），
+   *   结构化的一份留给机器读（事后分普通限流 vs 配额耗尽）。
+   *
+   * @since task_279：transportCode 传入时，收尾后**可选**对现场保存提交再跑一遍验尸门禁
+   *   （旁路：只多一行说明，不改写原失败原因，也不改任务终态）。
+   */
+  const failTaskWithRescue = async (
+    task: CharacterTask,
+    reason: string,
+    cwd: string | undefined,
+    workspaceLease: TaskWorkspaceLease | null = null,
+    rateLimit?: RateLimitFailureEvidence,
+    transportCode?: TransportErrorCode,
+  ): Promise<void> => {
+    // 限流留证（@since task_268）：结构化快照进会话（JSON 一行，可被机器读）。
+    if (rateLimit) recorder.step(task.id, '上游限流', JSON.stringify(rateLimit));
+    let output = reason;
+    if (workspaceLease) {
+      const settled = await settleTaskWorkspace(task, workspaceLease, 'failed', reason);
+      output = settled.output;
+      output = await appendPostMortemNotice(task, workspaceLease, settled.settlement, transportCode, output);
+    } else if (deps.rescueTaskArtifacts && cwd) {
+      try {
+        recordTaskSession({
+          ...taskEventToRecord(task),
+          status: 'failed',
+          output: reason,
+        });
+        const rescued = await deps.rescueTaskArtifacts({
+          taskId: task.id,
+          cwd,
+          sessionLog: recorder.sessionLog(task.id),
+        });
+        if (rescued) {
+          output = appendTaskArtifactNotice(output, taskArtifactRescueNotice(cwd, rescued));
+        }
+      } catch (error) {
+        // 保存现场是旁路：注入件即便违约抛错，也只能记日志，原失败原因一字不改。
+        logger(`[task-service] 工作区现场保存抛错（${task.id}）：${describe(error)}`);
+      }
+    }
+    manager.failTask(task.id, output);
+  };
+
+  /** 托管工作区在任务相位收尾前落 commit/diff/log，确保终态回调发生时现场已完整。 */
+  const settleTaskWorkspace = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    outcome: 'completed' | 'failed',
+    output: string
+  ): Promise<{ output: string; settlement: TaskWorkspaceSettlement | null }> => {
+    recordTaskSession({ ...taskEventToRecord(task), status: outcome, output });
+    try {
+      const result = await lease.settle({ outcome, sessionLog: recorder.sessionLog(task.id) });
+      const notice = taskWorkspaceSettlementNotice(lease, result);
+      logger(`[task-service] ${notice}`);
+      return { output: appendTaskArtifactNotice(output, notice), settlement: result };
+    } catch (error) {
+      const notice = `任务工作区 ${lease.branch} 收尾失败：${describe(error)}；请检查登记处并保留现场`;
+      logger(`[task-service] ${notice}`);
+      return { output: appendTaskArtifactNotice(output, notice), settlement: null };
+    }
+  };
+
+  const settleCompletedTaskWorkspace = async (
+    task: CharacterTask,
+    lease: TaskWorkspaceLease,
+    output: string,
+    cwd: string | undefined,
+  ): Promise<string | null> => {
+    let review;
+    try {
+      review = await lease.reviewDelivery();
+    } catch (error) {
+      await failTaskWithRescue(task, `交付证据不完整：${describe(error)}`, cwd, lease);
+      return null;
+    }
+    if (review?.status === 'failed') {
+      await failTaskWithRescue(task, taskDeliveryFailureText(review), cwd, lease);
+      return null;
+    }
+    const settled = await settleTaskWorkspace(task, lease, 'completed', output);
+    if (review && (
+      !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
+      !review.auditPath || !review.audit.baseCommit || !review.audit.headCommit ||
+      review.audit.verification.length !== review.audit.verificationCommands.length
+    )) {
+      manager.failTask(
+        task.id,
+        appendTaskArtifactNotice('交付证据不完整：commit/diff/log/审计未能完整保存', settled.output),
+      );
+      return null;
+    }
+    return settled.output;
   };
 
   /**
@@ -862,6 +4157,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 只在状态机相位迁移成功时调（迁移没走动就不算终态，不发生副作用）。
    */
   const settle = (record: TaskPersistRecord, source: ExpSource): void => {
+    // steer S1：终态快照已带着会话 id 落库 ⇒ 台账清掉，不积历史。
+    taskSessionIds.delete(record.id);
+    // steer S2：任务已终态 ⇒ 没被接手的追加指令作废（否则这条任务永远回 already-steering）。
+    steerRequests.delete(record.id);
     // 会话域记账（@since v3.43，task_093）：任务到终态 → task_run 会话；有带单则连带 mission_run。
     recordTaskSession(record);
     if (record.missionId) recordMissionSession(record);
@@ -903,15 +4202,48 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     emitExp(record.characterId, source);
   };
 
+  const completeTaskAndSettle = (
+    task: CharacterTask,
+    fullText: string,
+    rawOutput = fullText,
+    plan?: string,
+  ): CharacterTask | null => {
+    const finished = manager.completeTask(task.id, fullText);
+    const artifactsJson = rawOutput.length > 0
+      ? serializeTaskArtifacts(parseTaskArtifacts(fullText))
+      : '';
+    const record: TaskPersistRecord = {
+      ...taskEventToRecord(finished ?? task),
+      status: 'completed',
+      output: fullText,
+      ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
+      ...(plan ? { plan } : {}),
+    };
+    persist(record);
+    if (finished) settle(record, 'task_completed');
+    return finished;
+  };
+
   /** 总线事件处理：task.queued → 出队执行；其余相位 → 落状态快照 / 审批门驱动。 */
   const handleEvent = (event: WorldEvent): void => {
     switch (event.type) {
       case 'task.queued':
         persist(taskEventToRecord(event.task));
-        enqueue(event.task);
+        // 拉取式任务不归角色 FIFO（SAC A1；防御 —— 入队分支发的是 task.enqueued，到不了这里）。
+        if (isPullTask(event.task)) return;
+        if (!event.task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+          enqueue(event.task);
+        }
+        return;
+      // 拉取式任务入队（SAC A1）：只落快照 —— 它在池里等认领（claimPullTask），泵不出队。
+      case 'task.enqueued':
+        persist(taskEventToRecord(event.task));
         return;
       case 'task.started':
         persist(taskEventToRecord(event.task));
+        return;
+      // 拉取式任务被认领（SAC A1）：快照在提交前已**同步**落库（claimPullTask），这里无事可做。
+      case 'task.claimed':
         return;
       case 'task.awaiting_approval':
         // task_049：挂起快照落库 —— output 用**计划全文**（事件里的 task.plan，已剥离标记行；
@@ -935,6 +4267,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   服务内四条失败路径与外部直发的 task.failed 都恰好流经这里一次。
         // task_049：若被收尾的是挂起中的任务（驳回 / 挂起期外部 fail），释放它占住的 busy
         //   并继续泵队列 —— 收尾路径在服务外（命令驱动），不能靠 runTask 的 finally。
+        // 拉取式任务（SAC A1）：只落快照、清认领簿记、收工作区 —— 回流 / exp / 会话记账不接
+        //   （显式 complete / fail 归后续切片，见文件头）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         if (awaitingTasks.has(event.task.id)) {
           releaseAwaitingHold(event.task);
         }
@@ -945,10 +4283,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         // task_047：cancelled 快照照常落库（审计可见），但**不算「跑过」** —— 不发 exp、
         // 不触发 onTaskSettled 回流（见文件头「取消的队列纪律」）。同时把它从待执行队列
         // 剔除：取消事件是同步广播，下次 pump 之前队里就没有它了（取消与出队同帧的竞态面）。
+        // 拉取式任务（SAC A1）：同上 —— 只落快照与清簿记（它不在角色队列里，dequeue 是空操作）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         persist(taskEventToRecord(event.task));
+        taskSessionIds.delete(event.task.id); // steer S1：终态快照已落库，台账清掉
+        steerRequests.delete(event.task.id); // steer S2：没被接手的追加指令作废
         dequeue(event.task);
         return;
       case 'task.completed':
+        // 拉取式任务（SAC B04）：显式交付的收尾 —— 落快照、清认领簿记、收工作区（outcome 随相位）；
+        // 回流 / exp 不接（与 task.failed 的 pull 分支同一口径）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         return;
       default:
         return;
@@ -958,29 +4309,93 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 释放挂单占住的执行位（task_049，驳回 / 挂起期外部收尾共用）：删挂单 → 释放 busy → 继续泵。
    * 挂起任务占位不占队列（它早已出队），这里不需要动 queues。
+   *
+   * @since task_249：同时**消费持久续段记录**（驳回 / 外部收尾后记录必须消失，
+   *   否则重启后又被当成"还等着批准"续发一次）；恢复出来的挂单若带 worktree 租约引用，
+   *   收尾时把租约**从登记处找回再 settle**（与首轮同一条路）—— 否则那个 worktree
+   *   会永远停在登记处的 active 状态（现场没保存、目录没回收）。
    */
   const releaseAwaitingHold = (task: CharacterTask): void => {
+    const entry = awaitingTasks.get(task.id);
     awaitingTasks.delete(task.id);
-    busy.delete(task.characterId);
-    pump(task.characterId);
+    consumeContinuationRecord(task.id);
+    const release = (): void => {
+      releaseBusy(task.characterId);
+      pump(task.characterId);
+    };
+    if (entry?.workspaceLease) {
+      void settleTaskWorkspace(task, entry.workspaceLease, 'failed', task.output)
+        .catch(() => undefined) // settleTaskWorkspace 已兜底；这里绝不把 busy 永久占住。
+        .then(release);
+      return;
+    }
+    if (entry?.workspaceLeaseRef) {
+      void resolveContinuationLease(entry)
+        .then((resolution) =>
+          resolution.ok && resolution.lease
+            ? settleTaskWorkspace(task, resolution.lease, 'failed', task.output)
+            : null
+        )
+        .catch(() => null) // 租约找不回来也照样释放占位（不能把角色吊在审批门后）
+        .then(release);
+      return;
+    }
+    release();
   };
 
   /**
    * 批准接手（task_049，task.approved 事件驱动）：查挂单 → 续段执行。
    * 查不到（重启后残留 awaiting 被批准 / 竞态外部直驱）→ failTask 兑底：状态机不留
    * 无人驱动的 running（挂着比诚实报错更糟 —— 用户以为在跑）。
+   *
+   * @since task_249：
+   *   - **先水合再查挂单**（批准是恢复挂单最典型的入口）；
+   *   - **重复 / 并发批准只续发一次**（continuingTasks 闸）；
+   *   - **先消费持久记录再续发**（中途崩溃由既有 running 孤儿对账收尾，不二次续发）。
    */
   const resumeApprovedTask = (task: CharacterTask): void => {
-    const entry = awaitingTasks.get(task.id);
-    if (!entry) {
-      manager.failTask(task.id, TASK_MSG_RESUME_LOST);
-      return;
+    void (async (): Promise<void> => {
+      // 先水合（豁免本条：它刚被批准成 running，通用水合会把它当"过期记录"消费掉）。
+      hydrateAwaitingEntries(task.id);
+      if (continuingTasks.has(task.id)) return; // 重复 / 并发批准：已在续段，不再起第二路
+      const entry = awaitingTasks.get(task.id) ?? restoreApprovedEntry(task);
+      if (!entry) {
+        manager.failTask(task.id, resumeLostReason(task.id));
+        return;
+      }
+      awaitingTasks.delete(task.id);
+      continuingTasks.add(task.id);
+      consumeContinuationRecord(task.id); // 凭据已用掉：续段中途崩溃 ⇒ 对账收尾，不二次续发
+      try {
+        await runContinuation(entry);
+      } finally {
+        continuingTasks.delete(task.id);
+      }
+    })();
+  };
+
+  /** 找不到挂单时的失败原因（尽量说清是"记录坏了"还是"记录没了"，不甩锅给用户）。 */
+  const resumeLostReason = (taskId: string): string => {
+    const store = deps.continuationStore;
+    if (!store) return TASK_MSG_RESUME_LOST;
+    let stored: TaskContinuationEntry | null = null;
+    try {
+      stored = store.get(taskId);
+    } catch (error) {
+      logger(`[task-service] 审批续段记录读取失败（${taskId}）：${describe(error)}`);
+      return TASK_MSG_RESUME_LOST;
     }
-    awaitingTasks.delete(task.id);
-    void runContinuation(entry);
+    if (!stored) return TASK_MSG_RESUME_LOST;
+    if (stored.status === 'invalid') return `审批续段记录不可用：${stored.reason}`;
+    return '审批续段记录存在但无法恢复（缺少运行上下文），任务未继续';
   };
 
   const enqueue = (task: CharacterTask): void => {
+    // 拉取式任务不进角色 FIFO（SAC A1）：它在池里等认领（claimPullTask），泵不碰它。
+    if (isPullTask(task)) return;
+    // @since task_249：**出队前先水合** —— 恢复中的审批必须先占住角色，
+    //   否则这条新任务会越过"还等着批准的挂单"先跑（审批门的意义就没了）。
+    hydrateAwaitingEntries();
     const queue = queues.get(task.characterId) ?? [];
     queue.push(task);
     queues.set(task.characterId, queue);
@@ -1016,18 +4431,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 已被取消/收尾 → 跳过继续泵（task_047：cancelled 绝不进 transport）。
    */
   const pump = (characterId: string): void => {
-    if (busy.has(characterId)) return;
+    if (busy.has(characterId) || assignmentHolds.has(characterId)) return;
     const queue = queues.get(characterId);
     if (!queue || queue.length === 0) return;
     const task = queue.shift();
     if (!task) return;
 
+    if (isPullTask(task)) {
+      pump(characterId); // 拉取式任务不归泵（SAC A1，防御）：跳过，接着看下一条
+      return;
+    }
     if (!isStillQueued(task.id)) {
       pump(characterId); // 已被取消（或外部收尾）：跳过，接着看下一条
       return;
     }
 
-    const guard = guardTaskCharacter(deps.getState(), characterId);
+    const guard = guardTaskCharacter(deps.getState(), characterId, deps.resolveCharacter);
     if (!guard.ok) {
       // 规格⑤：agent 未检出等 → 任务直接 failed 带原因，不进 transport。
       // task_054：离线拦截补一条轻提示（去重口径见 offlineNotified）。
@@ -1058,17 +4477,79 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     void runTask(task, guard.character, guard.kind)
       .then((outcome) => {
         if (outcome === 'awaiting') return;
-        busy.delete(characterId);
+        releaseBusy(characterId);
         pump(characterId); // FIFO 继续：上一条收尾（任何相位）后立刻看下一条
       })
       .catch(() => {
-        busy.delete(characterId);
+        releaseBusy(characterId);
         pump(characterId);
       });
   };
 
-  /** 一轮任务执行的完整生命周期（守门已过）；返回 'awaiting' = 挂起占位（task_049）。 */
+  /**
+   * 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）。
+   * 口径与宿主接线见接口 JSDoc：只交还、不改相位、幂等、纯内存零 IO。
+   */
+  const requeueOnBoot = (): { readonly requeuedTaskIds: readonly string[] } => {
+    const tasks = deps.getState().tasks;
+    if (!tasks) return { requeuedTaskIds: [] };
+    const queued = tasks
+      .filter((task) => task.status === 'queued')
+      // 拉取式任务的「queued」是在池里等认领，不归旧泵（SAC A1）。
+      .filter((task) => !isPullTask(task))
+      .filter((task) => !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX))
+      .sort((left, right) =>
+        left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+      );
+    const requeuedTaskIds: string[] = [];
+    for (const task of queued) {
+      // 幂等：已在本进程内存队列里（排队中）的不再入 —— 重复调用不重复执行。
+      if (queues.get(task.characterId)?.some((item) => item.id === task.id)) continue;
+      requeuedTaskIds.push(task.id);
+      enqueue(task);
+    }
+    if (requeuedTaskIds.length > 0) {
+      const listed = requeuedTaskIds.slice(0, REQUEUE_ON_BOOT_LOG_MAX_IDS).join(', ');
+      logger(
+        `[task-service] 开机重新入队 ${requeuedTaskIds.length} 条排队任务：${listed}` +
+          (requeuedTaskIds.length > REQUEUE_ON_BOOT_LOG_MAX_IDS
+            ? ` 等 ${requeuedTaskIds.length} 条`
+            : '')
+      );
+    }
+    return { requeuedTaskIds };
+  };
+
+  const trackActiveRun = (task: CharacterTask): ActiveTaskRun => {
+    let finish = (): void => { /* 构造时替换 */ };
+    const done = new Promise<void>((resolve) => { finish = resolve; });
+    const entry: ActiveTaskRun = {
+      taskId: task.id,
+      controller: new AbortController(),
+      done,
+      finish,
+    };
+    activeRuns.set(task.characterId, entry);
+    return entry;
+  };
+
+  /** 包装 actual run：无论成功、失败或 abort，都先解除 active 句柄再唤醒停止方。 */
   const runTask = async (
+    task: CharacterTask,
+    character: CharacterView,
+    kind: AgentKind
+  ): Promise<'awaiting' | 'settled'> => {
+    const active = trackActiveRun(task);
+    try {
+      return await runTaskInner(task, character, kind);
+    } finally {
+      activeRuns.delete(task.characterId);
+      active.finish();
+    }
+  };
+
+  /** 一轮任务执行的完整生命周期（守门已过）；返回 'awaiting' = 挂起占位（task_049）。 */
+  const runTaskInner = async (
     task: CharacterTask,
     character: CharacterView,
     kind: AgentKind
@@ -1109,12 +4590,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       titleApplied = true;
       writeGeneratedTitle(missionId, title);
     };
+    let output = '';
+    // task_049：计划轮要记 session id（批准后同 session 续发）。
+    // steer S1（mission_1796770596115_10）：常规任务也记 —— 所有任务的会话 id 都落库（rememberTaskSessionId）。
+    let sessionId: string | null = null;
+    const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
+    let workspaceLease: TaskWorkspaceLease | null = null;
+    if (task.workspace) {
+      if (!deps.workspaceLifecycle || !sourceCwd) {
+        manager.failTask(task.id, '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器');
+        return 'settled';
+      }
+      try {
+        workspaceLease = await deps.workspaceLifecycle.prepare({
+          taskId: task.id,
+          sourceCwd,
+          workspace: task.workspace,
+        });
+        recorder.step(task.id, '工作区已创建', `${workspaceLease.branch} @ ${workspaceLease.cwd}`);
+      } catch (error) {
+        manager.failTask(task.id, `隔离工作区创建失败：${describe(error)}`);
+        return 'settled';
+      }
+    }
+    const cwd = workspaceLease?.cwd ?? sourceCwd;
     // persona 每次内嵌（常规任务会话隔离 → 无续发，每条任务都是首发）；plan-first 追加计划指令
     //（见文件头）。task_053：首发语义 → 同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
     // task_107：@会话引用块插在 persona 之后、战场现状块之前（上下文头部）。
     // task_170（M0-06）：项目契约块与战场现状块**同一注入点**（这里取一次快照）——
     //   独立标签（不嵌进战场现状块内）、位置在角色设定之后、引用会话之前；**只在首发注入**
     //   （续发路径 buildResumedTaskPrompt 不传 ⇒ 续段 prompt 不含项目块）。
+    // task_1796751133278_9：拼装放在租约准备**之后** —— 【任务工作区】块要写租约里的绝对路径
+    //   与分支，租约没准备好之前拼不出来；上面两个租约失败分支 failTask 后直接 return，不拼 prompt。
     const prompt = buildTaskPrompt(
       character,
       task.prompt,
@@ -1122,23 +4629,124 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       references.block.length > 0 ? references.block : undefined,
       {
         askTitle: titlePending,
-        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger) || undefined,
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
+        workspaceBlock: buildTaskWorkspaceBlock({
+          taskId: task.id,
+          cwd: workspaceLease?.cwd ?? null,
+          branch: workspaceLease?.branch ?? null,
+        }),
       }
     );
-    let output = '';
-    // task_049：计划轮要记 session id（批准后同 session 续发）；常规任务恒 null。
-    let sessionId: string | null = null;
+
+    /**
+     * steer 续轮（steer S2）：当前轮被「追加指令」中止后，在**同一作用域**续一轮 ——
+     * 租约 / cwd / 首发拼装都在手；托管工作区只在续轮收尾时 settle 一次（中止的那一轮不算失败）。
+     */
+    const runSteerRound = async (steer: SteerRequest, partialOutput: string): Promise<'settled'> => {
+      const roundPrompt = steer.mode === 'resume'
+        ? buildSteerResumePrompt(steer.by, steer.instruction)
+        : `${prompt}\n\n${buildSteerRestartBlock(steer.by, steer.instruction, partialOutput)}`;
+      // 续轮要有自己的执行现场（首轮的 AbortSignal 已经 abort 了）。
+      const round = trackActiveRun(task);
+      let roundOutput = '';
+      try {
+        const transport = transportFor(kind, task.id);
+        recorder.step(task.id, '追加指令后续一轮', `mode=${steer.mode}`);
+        for await (const event of transport.spawn(roundPrompt, {
+          sessionId: steer.mode === 'resume' ? (taskSessionIds.get(task.id) ?? null) : null,
+          signal: round.controller.signal,
+          ...executionOptionsFor(task),
+          cwd,
+          executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+          model: character.model ?? null,
+        })) {
+          if (event.type === 'message') {
+            roundOutput += event.text;
+            emitChunk(task.characterId, event.text);
+            applyGeneratedTitle(roundOutput); // 标题回写与首轮同一口径（续轮往往是第一份完整回报）
+            continue;
+          }
+          if (event.type === 'session') {
+            rememberTaskSessionId(task.id, kind, event.sessionId);
+            continue;
+          }
+          if (event.type === 'done') {
+            if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId);
+            applyGeneratedTitle(roundOutput, true); // 收尾前把生成标题落上去（终态不再改写）
+            let fullText = roundOutput.length > 0 ? roundOutput : '（任务完成，无文本输出）';
+            recorder.outputTail(task.id, roundOutput);
+            if (workspaceLease) {
+              const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
+              if (settledOutput === null) return 'settled';
+              fullText = settledOutput;
+            }
+            completeTaskAndSettle(task, fullText, roundOutput);
+            return 'settled';
+          }
+          if (event.type === 'error') {
+            // 续轮里又被追加指令 ⇒ 再续一轮（同一时刻仍只有一条在途）。
+            const next = takeSteerRequest(task.id, event, task.characterId);
+            if (next) return runSteerRound(next, roundOutput);
+            reportTransportError(kind, event.code);
+            recorder.outputTail(task.id, roundOutput);
+            await failTaskWithRescue(
+              task,
+              transportFailureText(task.id, event),
+              cwd,
+              workspaceLease,
+              rateLimitFailureOf(event),
+              event.code,
+            );
+            return 'settled';
+          }
+        }
+        recorder.outputTail(task.id, roundOutput);
+        await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, workspaceLease);
+      } catch (error) {
+        recorder.outputTail(task.id, roundOutput);
+        await failTaskWithRescue(
+          task,
+          taskErrorText('cli_error', describe(error)),
+          cwd,
+          workspaceLease,
+          undefined,
+          'cli_error',
+        );
+      } finally {
+        activeRuns.delete(task.characterId);
+        round.finish();
+      }
+      return 'settled';
+    };
 
     try {
-      const transport = transportFor(kind);
+      const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点一 —— 执行启动（transport 已就位）。
       recorder.step(task.id, '执行开始', `agent=${kind}`);
+      // 角色级模型绑定（@since task_254_02）：承接角色绑了模型、但这家 CLI **不支持指定模型**
+      //   ⇒ 任务**照常执行**（不因此失败、不改入参），但把「绑定没生效」这件事**说出来**
+      //   （一条 step 埋点，与「执行开始」同一种事件）。
+      //   只在**首次执行**这一处发 ⇒ 每条任务自然最多一条（续段执行那一处不发）。
+      if (character.model && !MODEL_FLAG_KINDS.includes(kind)) {
+        recorder.step(
+          task.id,
+          '模型绑定未生效',
+          `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
+        );
+      }
       // sessionId 恒 null：常规任务会话一次性，不复用聊天会话也不跨任务续接（见文件头「会话隔离」）。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
         sessionId: null,
-        timeoutMs,
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        signal: activeRuns.get(task.characterId)?.controller.signal,
+        ...executionOptionsFor(task),
+        cwd,
+        executionEnvironment: workspaceLease?.executionEnvironment ?? {},
+        // 角色级模型绑定（@since task_254_02）：承接角色的档案模型**原样**交给 adapter
+        //   映射成各家 CLI 旗标（传输层不解释、不校验）。
+        //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
+        //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
+        model: character.model ?? null,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1147,12 +4755,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'session') {
-          // task_049：plan-first 记下会话 id（批准续发复用）；常规任务仍然忽略。
-          if (planFirst) sessionId = event.sessionId;
+          // steer S1：所有任务都记下 worker 会话 id 并落库（task_049 的 plan-first 续发仍从这里取）。
+          sessionId = event.sessionId;
+          rememberTaskSessionId(task.id, kind, event.sessionId);
           continue;
         }
         if (event.type === 'done') {
-          if (planFirst) sessionId = event.sessionId ?? sessionId;
+          // done 带了会话 id 就以它为准；没带 ⇒ 保留 session 事件记下的那个。
+          if (event.sessionId !== null) {
+            sessionId = event.sessionId;
+            rememberTaskSessionId(task.id, kind, event.sessionId);
+          }
           // 标题回写（@since v3.11，task_155）：收尾前把生成标题落上去 ——
           //   任务一收尾，任务单就进终态，终态不再改写（core/mission 的铁律）。
           applyGeneratedTitle(output, true);
@@ -1164,13 +4777,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             if (draft !== null) {
               const awaiting = manager.requestApproval(task.id, draft);
               if (awaiting) {
-                awaitingTasks.set(task.id, {
+                const entry: AwaitingEntry = {
                   task: awaiting,
                   character,
                   kind,
                   sessionId,
                   referenceBlock: references.block,
-                });
+                  workspaceLease,
+                  workspaceLeaseRef: null, // 首轮租约还在内存里，不必绕登记处找回
+                  prompt: task.prompt,
+                  plan: awaiting.plan ?? draft,
+                };
+                awaitingTasks.set(task.id, entry);
+                // @since task_249：挂起形成的**同一拍**把续段上下文落盘 ⇒ 跨重启可续办。
+                saveContinuationRecord(entry);
                 // 会话埋点（@since v3.46，task_105）：关键节点二 —— 计划待批准（门在等人裁决）。
                 recorder.step(task.id, '计划待批准', draft);
                 return 'awaiting';
@@ -1180,45 +4800,53 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             }
           }
           // 空输出也给一句占位（与 chat 的空回复占位同一口径），失败/成功都有可读的 output。
-          const fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
+          let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字，core 侧收口）。
           // 记在 completeTask **之前**：收尾事件（completed）之后会话即终态，终态拒收事件。
           recorder.outputTail(task.id, output);
-          const finished = manager.completeTask(task.id, fullText); // 状态里存摘要
-          // 成果物解析（task_048）：同步算、永不抛（解析器内部兜底空）；解析不出 → 缺省字段。
-          // 空输出（占位文案）不解析 —— 占位符不是执行产出，解析它只会造出假 summary。
-          const artifactsJson =
-            output.length > 0 ? serializeTaskArtifacts(parseTaskArtifacts(fullText)) : '';
-          const record: TaskPersistRecord = {
-            ...taskEventToRecord(finished ?? started),
-            status: 'completed',
-            output: fullText, // 库里存全文（状态/事件里只有摘要）
-            ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
-          };
-          persist(record);
-          // 终态副作用（task_039）：回流回调拿全文 + 发 exp。只在状态机确认收尾时发生
-          // （finished 为 null = 状态没走动，不产生副作用；防御性落库照旧，见上面 record 兑底）。
-          if (finished) settle(record, 'task_completed');
+          if (workspaceLease) {
+            const settledOutput = await settleCompletedTaskWorkspace(task, workspaceLease, fullText, cwd);
+            if (settledOutput === null) return 'settled';
+            fullText = settledOutput;
+          }
+          completeTaskAndSettle(started, fullText, output);
           return 'settled';
         }
         if (event.type === 'error') {
+          // steer（S2）：这轮是被「追加指令」中止的 ⇒ 不走失败收尾，在同一作用域续一轮。
+          const steer = takeSteerRequest(task.id, event, task.characterId);
+          if (steer) return runSteerRound(steer, output);
           // 失败不自动重试（规格⑤）：failed 即终态；事件回环落 failed 快照（output=原因）。
           // task_054：exit 异常（非用户中断）旁路上报健康监测（审计 unhealthy）。
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前已产出的部分输出留个尾巴（失败也有产出）。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(
+            task,
+            transportFailureText(task.id, event),
+            cwd,
+            workspaceLease,
+            rateLimitFailureOf(event),
+            event.code,
+          );
           return 'settled';
         }
         // tool_use / tool_result：任务结果只收 message 文本，工具回执不进输出。
       }
       // 流自然结束却没有 done / error —— runtime 契约上不该发生，防御性失败收尾。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, workspaceLease);
     } catch (error) {
       // runtime 不该抛（内部全转 error 事件）；真抛了也要给任务一个 failed 收尾，别把它吊死在 running。
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(
+        task,
+        taskErrorText('cli_error', describe(error)),
+        cwd,
+        workspaceLease,
+        undefined,
+        'cli_error',
+      );
     }
     return 'settled';
   };
@@ -1231,33 +4859,72 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * busy 释放放在 finally：任何路径都不许把角色吊死在审批门后。
    */
   const runContinuation = async (entry: AwaitingEntry): Promise<void> => {
+    const active = trackActiveRun(entry.task);
+    try {
+      await runContinuationInner(entry);
+    } finally {
+      activeRuns.delete(entry.task.characterId);
+      active.finish();
+    }
+  };
+
+  const runContinuationInner = async (entry: AwaitingEntry): Promise<void> => {
     const { task, character, kind, sessionId } = entry;
-    const plan = task.plan ?? '';
+    // @since task_249：租约先找回来（首轮那条在内存里；重启后从 task-workspaces 登记处找回）。
+    //   找不回 ⇒ **诚实失败**（绝不换目录 / 换分支地跑，那不是等价续段）。
+    const resolution = await resolveContinuationLease(entry);
+    if (!resolution.ok) {
+      logger(`[task-service] 审批续段无法恢复（${task.id}）：${resolution.reason}`);
+      manager.failTask(task.id, `审批续段无法恢复：${resolution.reason}`);
+      return;
+    }
+    const lease = resolution.lease;
+    // steer S1：首轮记下的会话 id 先进台账（续段收尾的快照要带着它）；只记台账，不多落快照。
+    if (sessionId !== null) noteTaskSessionId(task.id, kind, sessionId);
+    // 计划全文与原指令都取**持久记录**里的那份（重启后不靠 core 快照拼凑）。
+    const plan = entry.plan;
+    const resumeTask: CharacterTask = { ...task, prompt: entry.prompt };
     const prompt =
       sessionId !== null
         ? TASK_APPROVAL_RESUME_PROMPT
         : buildResumedTaskPrompt(
             character,
-            task,
+            resumeTask,
             plan,
             // 丢 session 的重讲 = 首发语义重建（task_053）：同样附战场现状块。
             resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
             // 同样附 @会话引用块（task_107）：重讲也得是用户交代的那件事。
-            entry.referenceBlock.length > 0 ? entry.referenceBlock : undefined
+            entry.referenceBlock.length > 0 ? entry.referenceBlock : undefined,
             // ⚠️ 不传项目契约块（task_170 / §8 M0-06）：续发**不重注**
             //   （dsh 的 session 是 append-only 事件 log，resume 重放历史 ⇒ 首发那条里的
             //     <stratix-project> 仍在上下文里；再注一遍就是重复注入）。
+            // 【任务工作区】块（task_1796751133278_9）要带：重讲 = 新开一条没有历史的会话，
+            //   首发信封里的工作区段不在上下文里；路径与分支取续段**实际要用**的那份租约。
+            {
+              workspaceBlock: buildTaskWorkspaceBlock({
+                taskId: task.id,
+                cwd: lease?.cwd ?? null,
+                branch: lease?.branch ?? null,
+              }),
+            }
           );
     let output = '';
+    const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
     try {
-      const transport = transportFor(kind);
+      const transport = transportFor(kind, task.id);
       // 会话埋点（@since v3.46，task_105）：关键节点三 —— 计划已批准，续段执行。
       recorder.step(task.id, '计划已批准', '续段执行');
       for await (const event of transport.spawn(prompt, {
         sessionId,
-        timeoutMs,
+        signal: activeRuns.get(task.characterId)?.controller.signal,
+        ...executionOptionsFor(task),
         // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 同 runTask 一口径。
-        cwd: resolveDispatchCwd(cwdProvider, logger),
+        cwd,
+        executionEnvironment: lease?.executionEnvironment ?? {},
+        // 角色级模型绑定（@since task_254_02）：**同首次执行一口径** ——
+        //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
+        //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
+        model: character.model ?? null,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -1265,21 +4932,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           continue;
         }
         if (event.type === 'done') {
-          const fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
+          if (event.sessionId !== null) rememberTaskSessionId(task.id, kind, event.sessionId); // steer S1
+          let fullText = output.length > 0 ? output : '（任务完成，无文本输出）';
           // 会话埋点（@since v3.46，task_105）：输出尾部（尾 500 字）—— 记在收尾之前。
           recorder.outputTail(task.id, output);
-          const finished = manager.completeTask(task.id, fullText);
-          const artifactsJson =
-            output.length > 0 ? serializeTaskArtifacts(parseTaskArtifacts(fullText)) : '';
-          const record: TaskPersistRecord = {
-            ...taskEventToRecord(finished ?? task),
-            status: 'completed',
-            output: fullText,
-            ...(artifactsJson.length > 0 ? { artifacts: artifactsJson } : {}),
-            ...(plan.length > 0 ? { plan } : {}), // 溯源：这单是按哪份计划做完的
-          };
-          persist(record);
-          if (finished) settle(record, 'task_completed');
+          if (lease) {
+            const settledOutput = await settleCompletedTaskWorkspace(task, lease, fullText, cwd);
+            if (settledOutput === null) return;
+            fullText = settledOutput;
+          }
+          completeTaskAndSettle(task, fullText, output, plan);
           return;
         }
         if (event.type === 'error') {
@@ -1287,39 +4949,496 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           reportTransportError(kind, event.code);
           // 会话埋点（@since v3.46，task_105）：失败前的部分输出留个尾巴。
           recorder.outputTail(task.id, output);
-          manager.failTask(task.id, taskErrorText(event.code, event.message));
+          await failTaskWithRescue(
+            task,
+            transportFailureText(task.id, event),
+            cwd,
+            lease,
+            rateLimitFailureOf(event),
+            event.code,
+          );
           return;
         }
-        // session / tool_*：同 runTask 口径（session 已在手；任务结果只收 message 文本）。
+        if (event.type === 'session') {
+          // steer S1：续段回报的会话 id 同样记下并落库（续段可能换了会话）。
+          rememberTaskSessionId(task.id, kind, event.sessionId);
+          continue;
+        }
+        // tool_*：同 runTask 口径（任务结果只收 message 文本）。
       }
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, 'transport 事件流异常结束（无 done 事件）');
+      await failTaskWithRescue(task, 'transport 事件流异常结束（无 done 事件）', cwd, lease);
     } catch (error) {
       recorder.outputTail(task.id, output);
-      manager.failTask(task.id, taskErrorText('cli_error', describe(error)));
+      await failTaskWithRescue(
+        task,
+        taskErrorText('cli_error', describe(error)),
+        cwd,
+        lease,
+        undefined,
+        'cli_error',
+      );
     } finally {
-      busy.delete(task.characterId);
+      releaseBusy(task.characterId);
       pump(task.characterId);
     }
+  };
+
+  // ==========================================================================
+  // 受控停止（@since task_252）—— 停止在跑 / 待批准任务的**唯一权威实现**
+  // ==========================================================================
+
+  /**
+   * 停止受理记录：taskId → {reason, at}。
+   *
+   * why 要留档（而不是 abort 完就忘）：
+   *   ① **幂等**：第二次停止靠它认出「这条已经停过了」⇒ 不二次 abort、不二次 settle；
+   *   ② **审计**：transport 报上来的 error{aborted} 本身不带原因，原因在这里 ⇒
+   *      失败原因能写成「已中断：任务已被 … 停止（调用被取消，已终止进程）」——
+   *      前缀仍是既有的「已中断：」⇒ 结果信封的 failureCode 仍是既有的 aborted。
+   *
+   * 有界：停止记录**不许无限增长**（perf 硬约束）—— 超过上限时淘汰最老的一条。
+   */
+  const stopRequests = new Map<
+    string,
+    { readonly reason: string; readonly at: number; readonly previousStatus: TaskStatus }
+  >();
+  /** 停止受理记录条数上限（超限淘汰最老的一条 —— Map 保插入序）。 */
+  const MAX_STOP_RECORDS = 200;
+
+  const recordStopRequest = (taskId: string, reason: string, previousStatus: TaskStatus): void => {
+    if (stopRequests.size >= MAX_STOP_RECORDS) {
+      const oldest = stopRequests.keys().next();
+      if (!oldest.done) stopRequests.delete(oldest.value);
+    }
+    stopRequests.set(taskId, { reason, at: Date.now(), previousStatus });
+  };
+
+  /** 这条任务有没有被受理过停止（幂等判定 + 失败原因取用）。 */
+  const stopRequestOf = (
+    taskId: string,
+  ): { readonly reason: string; readonly at: number; readonly previousStatus: TaskStatus } | null =>
+    stopRequests.get(taskId) ?? null;
+
+  /**
+   * 停止原因 → 失败原因文本（**既有**形状：以「已中断：」开头 ⇒ failureCode 仍是 aborted）。
+   *
+   * why 不另造错误码 / 不新增状态：停止是「被叫停」，不是「跑挂了」——
+   *   但它复用的仍是既有的 aborted 通道（transport 的终止错误码），不新开第七态。
+   */
+  const stoppedFailureText = (reason: string, detail?: string): string =>
+    taskErrorText('aborted', detail ? `${reason}（${detail}）` : reason);
+
+  /**
+   * transport 的 error 事件 → 失败原因文本（@since task_252 追加停止原因）。
+   *
+   * why 要在这里拼：transport 只知道"被取消了"，不知道"是谁让它停的"——
+   *   停止原因记在本服务的受理记录里 ⇒ 这里补进失败原因（审计可见），
+   *   而前缀仍是既有的「已中断：」⇒ 结果信封的 failureCode 仍是既有的 aborted（不新造码）。
+   *
+   * @since task_268：限流失败**追加一行**「上游原文：<evidence>」——
+   *   第一句一个字不改（`stratix_task_status` 的 output 文案靠第一句判失败类别），
+   *   追加的这一行才是「上游真的说了什么」的凭据（归一化文案分不出普通限流与配额耗尽）。
+   */
+  const transportFailureText = (
+    taskId: string,
+    event: {
+      readonly code: TransportErrorCode;
+      readonly message: string;
+      readonly evidence?: string;
+    },
+  ): string => {
+    const stop = stopRequestOf(taskId);
+    const base =
+      !stop || event.code !== 'aborted'
+        ? taskErrorText(event.code, event.message)
+        : stoppedFailureText(stop.reason, event.message);
+    if (event.code !== 'rate_limited' || !event.evidence) return base;
+    return `${base}\n上游原文：${event.evidence}`;
+  };
+
+  /**
+   * 限流失败的**留证信息**（@since task_268）—— 结构化快照（分类 / 等待 / 文案 / 上游原文）。
+   *
+   * why 要留结构化的一份：失败原因文本只有人话（「上游限流（429）」），
+   *   事后分不出普通限流与配额耗尽，也读不到上游建议的等待时间。
+   */
+  interface RateLimitFailureEvidence {
+    /** 限流分类（普通限流 / 配额耗尽）。 */
+    readonly kind: RateLimitKind;
+    /** 上游建议的等待（毫秒）；上游没给就没有这个字段。 */
+    readonly retryAfterMs?: number;
+    /** 归一化后的失败文案。 */
+    readonly message: string;
+    /** 上游原文摘录（≤ 500 字符）；上游没给就没有这个字段。 */
+    readonly evidence?: string;
+  }
+
+  /**
+   * transport 的 error 事件 → 限流留证信息（非限流 = undefined）。
+   *
+   * why 只认 `rate_limited`：其它错误码没有「上游限流」这回事，
+   *   硬凑一份留证只会把噪声写进会话。
+   */
+  const rateLimitFailureOf = (event: {
+    readonly code: TransportErrorCode;
+    readonly message: string;
+    readonly rateLimitKind?: RateLimitKind;
+    readonly retryAfterMs?: number;
+    readonly evidence?: string;
+  }): RateLimitFailureEvidence | undefined => {
+    if (event.code !== 'rate_limited') return undefined;
+    return {
+      kind: event.rateLimitKind ?? 'transient',
+      ...(event.retryAfterMs !== undefined ? { retryAfterMs: event.retryAfterMs } : {}),
+      message: event.message,
+      ...(event.evidence !== undefined ? { evidence: event.evidence } : {}),
+    };
+  };
+
+  /**
+   * 受控停止一条在跑 / 待批准的任务（@since task_252）。
+   *
+   * ============ 幂等口径 ============
+   * 受理记录先于一切判定：同一条任务的第二次停止**直接回「已受理过」**——
+   *   不再 abort（abort 第二次虽无害，但语义上不该有第二次停止）、不再 settle（不双收尾）。
+   *   已收尾（终态）的任务同样命中这条：停止已经发生过 ⇒ 幂等成功，不是错误。
+   *
+   * ============ 为什么 running 只能经 AbortSignal 收尾 ============
+   * 进程在 transport 手里（PID namespace 边界 + 进程组），core 碰不到它；
+   *   唯一能真正回收子进程的就是 transport 的 abort 路径（killTree + 有界 KILL 兜底）。
+   *   所以「停止」= abort，让**既有**的终止/收尾链去完成剩下的事（现场保存 / worktree settle /
+   *   落库 / 回流 / 释放占位 / 继续队列）—— 本方法只负责发起，不另写一条收尾路径。
+   */
+  const stopTask = async (taskId: string, rawReason: string): Promise<TaskStopOutcome> => {
+    const reason =
+      rawReason.trim().slice(0, MAX_TASK_STOP_REASON_LEN) || TASK_STOPPED_REASON;
+
+    // ① 幂等：已受理过的停止直接回（不再二次 abort / 不再二次 settle）。
+    const accepted = stopRequestOf(taskId);
+    if (accepted) {
+      const task = coreTaskById(taskId);
+      const status = task?.status ?? 'failed';
+      return {
+        ok: true,
+        taskId,
+        status,
+        // 受理停止那一刻的相位（不是"此刻"的相位）—— 幂等重入时报的还是原来那一次。
+        previousStatus: accepted.previousStatus,
+        idempotent: true,
+        reason: accepted.reason,
+      };
+    }
+
+    // ② 任务存在性是**查**出来的（不是判出来的）。
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+    }
+    // ③ 相位：只有 running / awaiting_approval 有可停的东西。
+    //    排队中的任务走 core 的 task.cancel（既有口径），终态不改写历史。
+    if (task.status !== 'running' && task.status !== 'awaiting_approval') {
+      return {
+        ok: false,
+        code: 'not-running',
+        status: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，没有可停止的执行`,
+      };
+    }
+
+    // ④ awaiting_approval：没有 CLI 在跑 ⇒ 走既有失败收尾。
+    if (task.status === 'awaiting_approval') {
+      recordStopRequest(taskId, reason, 'awaiting_approval');
+      const entry = awaitingTasks.get(taskId);
+      const failure = stoppedFailureText(reason);
+      if (entry?.workspaceLease) {
+        // 有托管工作区：收尾（settle）由 task.failed 事件的 releaseAwaitingHold 统一做
+        //   （现场保存**只一次**）—— 这里只落终态，不重复 settle。
+        manager.failTask(taskId, failure);
+      } else {
+        // 无托管工作区：走既有失败现场保存口（cwd 里的产物要留下）。
+        const cwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+        await failTaskWithRescue(task, failure, cwd);
+      }
+      return {
+        ok: true,
+        taskId,
+        status: 'failed',
+        previousStatus: 'awaiting_approval',
+        idempotent: false,
+        reason,
+      };
+    }
+
+    // ⑤ running：必须有**本进程的执行现场**才能停。
+    //    没有 ⇒ 如实拒绝（状态说在跑但执行在别处：假停止只会留下一条死任务 + 活进程）。
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) {
+      return {
+        ok: false,
+        code: 'no-active-run',
+        status: task.status,
+        message: `任务「${taskId}」在本进程没有执行现场，无法受控停止（不能只改状态而让进程继续跑）`,
+      };
+    }
+    recordStopRequest(taskId, reason, 'running');
+    // ⑥ 发起停止：abort ⇒ transport 杀进程树 ⇒ 流以 error{aborted} 收尾 ⇒ 既有失败收尾。
+    active.controller.abort(reason);
+    return {
+      ok: true,
+      taskId,
+      status: task.status,
+      previousStatus: 'running',
+      idempotent: false,
+      reason,
+    };
+  };
+
+  /**
+   * 运行中追加一条指令（steer，mission_1796770596115_10 S2）。
+   * 口径与 stopTask 对称：先查受理表（already-steering / stopping），再查相位，再要本进程的执行现场；
+   * 受理 = 写审计 + 记受理表 + abort 当前轮；续轮由当前轮的 error{aborted} 分支接手（runSteerRound）。
+   */
+  const steerTask = async (taskId: string, rawInstruction: string, rawBy: string): Promise<TaskSteerOutcome> => {
+    const instruction = rawInstruction.trim();
+    const by = rawBy.trim() || 'unknown';
+    if (instruction.length === 0 || instruction.length > MAX_TASK_STEER_INSTRUCTION_LEN) {
+      return {
+        ok: false,
+        code: 'invalid-instruction',
+        status: null,
+        message: `追加指令不能为空，且不能超过 ${MAX_TASK_STEER_INSTRUCTION_LEN} 个字符`,
+      };
+    }
+    const task = coreTaskById(taskId);
+    if (!task) {
+      return { ok: false, code: 'not-found', status: null, message: `任务「${taskId}」不存在` };
+    }
+    if (task.status !== 'running') {
+      return {
+        ok: false,
+        code: 'not-running',
+        status: task.status,
+        message: `任务「${taskId}」当前是 ${task.status} 相位，只有运行中的任务能追加指令`,
+      };
+    }
+    if (steerRequests.has(taskId)) {
+      return {
+        ok: false,
+        code: 'already-steering',
+        status: task.status,
+        message: `任务「${taskId}」上一条追加指令还没被接手`,
+      };
+    }
+    if (stopRequestOf(taskId)) {
+      return { ok: false, code: 'stopping', status: task.status, message: `任务「${taskId}」已受理停止` };
+    }
+    if (task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+      return { ok: false, code: 'evaluation-active', status: task.status, message: `任务「${taskId}」是自循环任务，不追加指令` };
+    }
+    const active = activeRuns.get(task.characterId);
+    if (!active || active.taskId !== taskId) {
+      return {
+        ok: false,
+        code: 'no-active-run',
+        status: task.status,
+        message: `任务「${taskId}」在本进程没有执行现场，无法追加指令`,
+      };
+    }
+    const mode = taskSessionIds.has(taskId) ? 'resume' : 'restart';
+    const request: SteerRequest = { instruction, by, at: Date.now(), mode };
+    steerRequests.set(taskId, request);
+    if (deps.onTaskSteer) {
+      try {
+        deps.onTaskSteer({ taskId, characterId: task.characterId, who: by, instruction, at: request.at, mode });
+      } catch (error) {
+        logger(`[task-service] 追加指令审计回调抛错（${taskId}）：${describe(error)}`);
+      }
+    }
+    recorder.step(task.id, '已追加指令', `mode=${mode}`);
+    active.controller.abort(TASK_STEER_ABORT_REASON);
+    return { ok: true, taskId, status: task.status, mode };
+  };
+
+  const evaluationWorkspacePreparations = new Map<string, Promise<TaskWorkspaceLease>>();
+  const evaluationWorkspaces = new Map<string, TaskWorkspaceLease>();
+  const evaluationSettlements = new Map<string, Promise<CharacterTask | null>>();
+
+  const prepareEvaluationWorkspace = (taskId: string): Promise<TaskWorkspaceLease> => {
+    const prepared = evaluationWorkspaces.get(taskId);
+    if (prepared) return Promise.resolve(prepared);
+    const active = evaluationWorkspacePreparations.get(taskId);
+    if (active) return active;
+    const preparation = (async (): Promise<TaskWorkspaceLease> => {
+      const task = coreTaskById(taskId);
+      if (!task || !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+        throw new Error(`任务 ${taskId} 不是 TeamPlan evaluation lane 任务`);
+      }
+      if (!task.workspace) throw new Error(`任务 ${taskId} 未声明隔离工作区`);
+      if (!deps.workspaceLifecycle) throw new Error('当前执行环没有 worktree 托管器');
+      const sourceCwd = resolveDispatchCwd(cwdProvider, logger, task.characterId);
+      if (!sourceCwd) throw new Error('当前执行环没有项目根，无法准备隔离工作区');
+      const lease = await deps.workspaceLifecycle.prepare({
+        taskId: task.id,
+        sourceCwd,
+        workspace: task.workspace,
+      });
+      evaluationWorkspaces.set(taskId, lease);
+      return lease;
+    })();
+    evaluationWorkspacePreparations.set(taskId, preparation);
+    preparation.then(
+      () => evaluationWorkspacePreparations.delete(taskId),
+      () => evaluationWorkspacePreparations.delete(taskId),
+    );
+    return preparation;
+  };
+
+  const startEvaluationTask = async (taskId: string): Promise<TaskWorkspaceLease> => {
+    const lease = await prepareEvaluationWorkspace(taskId);
+    const task = coreTaskById(taskId);
+    if (!task) throw new Error(`任务 ${taskId} 不存在`);
+    if (task.status === 'running') return lease;
+    if (task.status !== 'queued') throw new Error(`evaluation 任务 ${taskId} 当前是 ${task.status}，不能开工`);
+    const started = manager.startTask(taskId);
+    if (!started) throw new Error(`evaluation 任务 ${taskId} 未能从 queued 迁移到 running`);
+    recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
+    recorder.step(taskId, '工作区已创建', `${lease.branch} @ ${lease.cwd}`);
+    recorder.step(taskId, '执行开始', 'agent=evaluation');
+    return lease;
+  };
+
+  const settleEvaluationTask = (
+    taskId: string,
+    outcome: 'completed' | 'failed',
+    output: string,
+  ): Promise<CharacterTask | null> => {
+    const active = evaluationSettlements.get(taskId);
+    if (active) return active;
+    const settlement = Promise.resolve().then(async (): Promise<CharacterTask | null> => {
+      const task = coreTaskById(taskId);
+      if (!task || !task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+        throw new Error(`任务 ${taskId} 不是 TeamPlan evaluation lane 任务`);
+      }
+      if (task.status === 'completed' || task.status === 'failed') return task;
+      if (task.status !== 'running' && task.status !== 'queued') return task;
+      const lease = evaluationWorkspaces.get(taskId) ?? null;
+      const fullText = output.trim() || (outcome === 'completed'
+        ? '（evaluation 已完成，无文本输出）'
+        : 'evaluation 未提供失败原因');
+      recorder.outputTail(taskId, output);
+      if (outcome === 'failed') {
+        await failTaskWithRescue(task, fullText, lease?.cwd, lease);
+        return coreTaskById(taskId);
+      }
+      if (task.status !== 'running' || !lease) {
+        await failTaskWithRescue(task, 'evaluation 任务未开工或工作区租约不存在，拒绝完成', lease?.cwd, lease);
+        return coreTaskById(taskId);
+      }
+      const settledOutput = await settleCompletedTaskWorkspace(task, lease, fullText, lease.cwd);
+      if (settledOutput === null) return coreTaskById(taskId);
+      completeTaskAndSettle(task, settledOutput, output);
+      return coreTaskById(taskId);
+    });
+    evaluationSettlements.set(taskId, settlement);
+    return settlement;
   };
 
   let stop: (() => void) | null = null;
 
   return {
+    prepareEvaluationWorkspace,
+    startEvaluationTask,
+    settleEvaluationTask,
+
     // 直连 core/bus 单例（与 game-save-coordinator 同一手法：app → core 是合法依赖方向，
     // 单测隔离靠 resetBus，不必为订阅口多开一层注入）。
     start: (): (() => void) => {
       if (stop) return stop;
       const off = onWorldEvent(handleEvent);
+      // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
+      //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
+      //   后续入口（enqueue / approve / isBusy）会再水合。
+      hydrateAwaitingEntries();
+      // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
+      startPullLeaseSweeper();
       stop = () => {
         off();
+        stopPullLeaseSweeper();
         stop = null;
       };
       return stop;
     },
 
-    isBusy: (characterId: string): boolean => busy.has(characterId),
+    isBusy: (characterId: string): boolean => {
+      // @since task_249：观察口也是水合入口 —— 恢复中的审批必须先占住角色。
+      hydrateAwaitingEntries();
+      return busy.has(characterId);
+    },
 
     queueLength: (characterId: string): number => queues.get(characterId)?.length ?? 0,
+
+    // 受控停止（@since task_252）：外部 driver 停止在跑 / 待批准任务的唯一入口。
+    stopTask,
+    steerTask,
+
+    // 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）：幂等、纯内存、零 IO。
+    requeueOnBoot,
+
+    // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。
+    rateLimitSnapshot,
+
+    // 拉取式任务（SAC A1）：一步认领 / 心跳续租 / 唤醒票台（见文件头「拉取式任务」一节）。
+    claimPullTask,
+    heartbeatPullTask,
+    completePullTask,
+    failPullTask,
+    askPullTaskQuestion,
+    endPullTaskRound,
+    runPullTaskRound,
+    issueWakeTicket: (input: {
+      readonly workerId: string;
+      readonly taskHints: readonly string[];
+      readonly ttlMs?: number;
+      readonly bindTaskId?: string;
+    }): IssuedWakeTicket => wakeTickets.issueWakeTicket(input),
+    recallConsumedWakeTicket: (secret: string): WakeTicketRecord | null => wakeTickets.recallConsumedWakeTicket(secret),
+
+    stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
+      assignmentHolds.add(characterId);
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        assignmentHolds.delete(characterId);
+        pump(characterId);
+      };
+      const active = activeRuns.get(characterId);
+      const awaiting = [...awaitingTasks.values()].find((entry) => entry.task.characterId === characterId);
+      const taskId = active?.taskId ?? awaiting?.task.id ?? null;
+      try {
+        if (active) {
+          active.controller.abort(TASK_ASSIGNMENT_MOVE_STOP_REASON);
+          await active.done;
+        } else if (awaiting) {
+          // 审批挂起没有 transport 可 abort；走同一失败现场保存，再由 task.failed 释放挂单。
+          // worktree 由 releaseAwaitingHold 的 lease.settle 保存，不能在这里重复 settle。
+          const cwd = awaiting.workspaceLease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, characterId);
+          if (awaiting.workspaceLease) {
+            manager.failTask(awaiting.task.id, TASK_ASSIGNMENT_MOVE_STOP_REASON);
+          } else {
+            await failTaskWithRescue(awaiting.task, TASK_ASSIGNMENT_MOVE_STOP_REASON, cwd);
+          }
+        }
+        // active.done 在 runTask finally 触发；pump 的 .then 与审批 lease 收尾可能还晚一拍。
+        while (busy.has(characterId) || activeRuns.has(characterId) || awaitingTasks.has(characterId)) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+        return { taskId, release };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
   };
 }

@@ -1,0 +1,337 @@
+{
+  "generatedBy": "/tmp/fx-strips.cjs",
+  "background": "#0b1114",
+  "note": "native strips = 原始帧 x3 最近邻；runtime strips = 按 fx-sources.generated.ts 的 scale 做最近邻降采样后再 x3；每行最左为 LPC 角色帧（0.8 缩放后 x3）作对照",
+  "kinds": {
+    "celebrate": {
+      "sheet": {
+        "w": 1400,
+        "h": 1400
+      },
+      "frames": 69,
+      "fps": 20,
+      "frameSize": [
+        200,
+        140
+      ],
+      "columns": 7,
+      "loop": false,
+      "pivot": [
+        100,
+        126
+      ],
+      "runtimeScale": 0.45,
+      "runtimeFramePx": [
+        90,
+        63
+      ],
+      "durationMs": 3450,
+      "nativeStripFrames": [
+        0,
+        10,
+        19,
+        29,
+        39,
+        49,
+        58,
+        68
+      ],
+      "runtimeStripFrames": [
+        0,
+        8,
+        15,
+        23,
+        30,
+        38,
+        45,
+        53,
+        60,
+        68
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 3865,
+        "mean": 1105,
+        "frameArea": 28000,
+        "meanCoveragePct": 3.9
+      },
+      "emptyFrames": 3,
+      "maxContentBBoxAreaPx": 12375
+    },
+    "levelUp": {
+      "sheet": {
+        "w": 1536,
+        "h": 1360
+      },
+      "frames": 59,
+      "fps": 20,
+      "frameSize": [
+        256,
+        136
+      ],
+      "columns": 6,
+      "loop": false,
+      "pivot": [
+        128,
+        104
+      ],
+      "runtimeScale": 0.4,
+      "runtimeFramePx": [
+        102,
+        54
+      ],
+      "durationMs": 2950,
+      "nativeStripFrames": [
+        0,
+        8,
+        17,
+        25,
+        33,
+        41,
+        50,
+        58
+      ],
+      "runtimeStripFrames": [
+        0,
+        6,
+        13,
+        19,
+        26,
+        32,
+        39,
+        45,
+        52,
+        58
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 10252,
+        "mean": 3823,
+        "frameArea": 34816,
+        "meanCoveragePct": 11
+      },
+      "emptyFrames": 4,
+      "maxContentBBoxAreaPx": 21000
+    },
+    "error": {
+      "sheet": {
+        "w": 1216,
+        "h": 1044
+      },
+      "frames": 65,
+      "fps": 20,
+      "frameSize": [
+        152,
+        116
+      ],
+      "columns": 8,
+      "loop": false,
+      "pivot": [
+        76,
+        84
+      ],
+      "runtimeScale": 0.7,
+      "runtimeFramePx": [
+        106,
+        81
+      ],
+      "durationMs": 3250,
+      "nativeStripFrames": [
+        0,
+        9,
+        18,
+        27,
+        37,
+        46,
+        55,
+        64
+      ],
+      "runtimeStripFrames": [
+        0,
+        7,
+        14,
+        21,
+        28,
+        36,
+        43,
+        50,
+        57,
+        64
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 9634,
+        "mean": 2333,
+        "frameArea": 17632,
+        "meanCoveragePct": 13.2
+      },
+      "emptyFrames": 6,
+      "maxContentBBoxAreaPx": 12296
+    },
+    "spawn": {
+      "sheet": {
+        "w": 1664,
+        "h": 1500
+      },
+      "frames": 77,
+      "fps": 20,
+      "frameSize": [
+        208,
+        150
+      ],
+      "columns": 8,
+      "loop": false,
+      "pivot": [
+        104,
+        122
+      ],
+      "runtimeScale": 0.45,
+      "runtimeFramePx": [
+        94,
+        68
+      ],
+      "durationMs": 3850,
+      "nativeStripFrames": [
+        0,
+        11,
+        22,
+        33,
+        43,
+        54,
+        65,
+        76
+      ],
+      "runtimeStripFrames": [
+        0,
+        8,
+        17,
+        25,
+        34,
+        42,
+        51,
+        59,
+        68,
+        76
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 10833,
+        "mean": 4284,
+        "frameArea": 31200,
+        "meanCoveragePct": 13.7
+      },
+      "emptyFrames": 5,
+      "maxContentBBoxAreaPx": 16132
+    },
+    "despawn": {
+      "sheet": {
+        "w": 672,
+        "h": 552
+      },
+      "frames": 33,
+      "fps": 20,
+      "frameSize": [
+        112,
+        92
+      ],
+      "columns": 6,
+      "loop": false,
+      "pivot": [
+        56,
+        80
+      ],
+      "runtimeScale": 0.6,
+      "runtimeFramePx": [
+        67,
+        55
+      ],
+      "durationMs": 1650,
+      "nativeStripFrames": [
+        0,
+        5,
+        9,
+        14,
+        18,
+        23,
+        27,
+        32
+      ],
+      "runtimeStripFrames": [
+        0,
+        4,
+        7,
+        11,
+        14,
+        18,
+        21,
+        25,
+        28,
+        32
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 3720,
+        "mean": 1150,
+        "frameArea": 10304,
+        "meanCoveragePct": 11.2
+      },
+      "emptyFrames": 5,
+      "maxContentBBoxAreaPx": 5382
+    },
+    "command": {
+      "sheet": {
+        "w": 1976,
+        "h": 1856
+      },
+      "frames": 101,
+      "fps": 20,
+      "frameSize": [
+        152,
+        232
+      ],
+      "columns": 13,
+      "loop": false,
+      "pivot": [
+        76,
+        226
+      ],
+      "runtimeScale": 0.3,
+      "runtimeFramePx": [
+        46,
+        70
+      ],
+      "durationMs": 5050,
+      "nativeStripFrames": [
+        0,
+        14,
+        29,
+        43,
+        57,
+        71,
+        86,
+        100
+      ],
+      "runtimeStripFrames": [
+        0,
+        11,
+        22,
+        33,
+        44,
+        56,
+        67,
+        78,
+        89,
+        100
+      ],
+      "opaquePxPerFrame": {
+        "min": 0,
+        "max": 9916,
+        "mean": 4768,
+        "frameArea": 35264,
+        "meanCoveragePct": 13.5
+      },
+      "emptyFrames": 3,
+      "maxContentBBoxAreaPx": 22156
+    }
+  }
+}

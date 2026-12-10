@@ -16,24 +16,49 @@ import http from 'http';
 import path from 'path';
 
 import cors from 'cors';
-import dotenv from 'dotenv';
-import express from 'express';
+import { config as loadDotenvConfig } from 'dotenv';
+import express, { json as expressJson, static as expressStatic } from 'express';
 import { ensureDirSync } from 'fs-extra';
 
+import { createAtlasInstanceService } from '../app/services/atlas-instance-service';
+import type { ChatTransportPort } from '../app/services/chat-service';
+import { createDispatchPolicyService } from '../app/services/dispatch-policy-service';
+import { gapRejectionOfCore } from '../app/services/gap-ledger-core-bridge';
+import { createGoalService } from '../app/services/goal-service';
+import {
+  createAtlasInstanceId,
+  createNodeAtlasWorkspaceStore,
+  inspectAtlasDirectory,
+} from '../app/services/persistence/atlas-workspace-node';
+import { createNodeCapabilityStore } from '../app/services/persistence/capability-store';
+import { createNodeContextFileStore } from '../app/services/persistence/context-file-node';
+import { createCopilotEventsArchive } from '../app/services/persistence/copilot-events-archive-node';
 import { createInstanceRegistryWithDefaultSandbox } from '../app/services/persistence/default-sandbox';
 import {
   nodeProcessCwd,
   nodeProcessGitBranch,
 } from '../app/services/persistence/default-sandbox-node';
 import type { SqliteDatabaseLike } from '../app/services/persistence/game-save-dao';
+import { createNodeGapLedger } from '../app/services/persistence/gap-ledger-node';
+import { createNodeLabelStore } from '../app/services/persistence/label-store';
 import {
   createInstanceRootResolver,
   createNodeArchiveAppender,
 } from '../app/services/persistence/project-archive-node';
+import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
+import { loadTaskById } from '../app/services/persistence/task-record-dao';
+import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
-import type { TaskTransportFactory } from '../app/services/task-service';
+import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
+import { createNodeTaskResultService } from '../app/services/task-result-node';
+import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
+import { createTeamPlanService } from '../app/services/team-plan';
+import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
+import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
+import { worldStore } from '../core/store';
+import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
 import { initializeDatabase } from '../stratix-database';
 import { createNocoDBService, type NocoDBServiceOptions } from '../stratix-nocodb';
@@ -44,12 +69,20 @@ import { AgentRuntimeService } from './agent-runtime/AgentRuntimeService';
 import agentRoutes from './api/routes/agent';
 import agentOrchestrationRoutes from './api/routes/agentOrchestration';
 import agentTaskRoutes from './api/routes/agentTask';
+import { createAtlasRoutes } from './api/routes/atlas';
 import commandRoutes, { setStatusSyncService as setCommandStatusSyncService } from './api/routes/command';
+import { createCopilotEventsRoutes } from './api/routes/copilot-events';
+import { createDriverRoutes } from './api/routes/drivers';
 import lraRoutes from './api/routes/lra';
+import { createNeedsYouRoutes } from './api/routes/needs-you';
 import openclawRoutes, { initWebSocketServer, initConnectionStore, destroyOpenClawWebSockets } from './api/routes/openclaw';
+import { createPreferencesRoutes } from './api/routes/preferences';
+import { createRateLimitRoutes } from './api/routes/rate-limit';
 import { createSessionStorageRoutes } from './api/routes/session-storage';
 import skillRoutes from './api/routes/skill';
 import { createStorageRoutes } from './api/routes/storage';
+import { createTaskResultRoutes } from './api/routes/tasks';
+import { createTeamPlanRoutes } from './api/routes/team-plans';
 import templateRoutes from './api/routes/template';
 import textureRoutes from './api/routes/texture';
 import { StatusSyncService } from './api/websocket/StatusSync';
@@ -57,12 +90,23 @@ import { attachWorldSyncEndpoint, type WorldSyncEndpoint } from './api/websocket
 import { WORLD_SYNC_PATH } from './api/websocket/world-sync/protocol';
 import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
+import { createAtlasCopilotMcpServer } from './mcp/copilot';
 import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
 import { createMcpHttpRouter } from './mcp/transport/http';
+import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
+import { createAgentManifestRoutes } from './service/agent-manifest-routes';
 import { bootStratixService, type BootedStratixService } from './service/boot';
+import { importSystemdCredentials } from './service/credential-import';
+import { createLabelReferenceCounter, createLabelValidator } from './service/label-ports';
+import { captureRuntimeIdentity, withRuntimeIdentity } from './service/runtime-identity';
 import { createServiceStorage } from './service/storage';
 import { createStorageWriteRoutes } from './service/storage-write-routes';
+import { createRequirementGateCompletionGuard } from './service/stratix-service';
+import {
+  captureTaskEngineBuildEvidence,
+  withTaskEngineBuildEvidence,
+} from './service/task-engine-build-evidence';
 
 
 
@@ -93,6 +137,10 @@ export interface GatewayServiceOptions {
    *   「按环境变量换执行器」会让生产路径与测试路径在代码里分叉（看不清谁在跑什么）。
    */
   serviceTransport?: TaskTransportFactory;
+  /** 常驻副驾的 CLI 注入口；e2e 可据此注入确定性 transport。 */
+  copilotTransport?: ChatTransportPort;
+  /** 显式 false 关闭常驻主通路，保留规则路由。 */
+  copilotEnabled?: boolean;
 }
 
 /**
@@ -120,7 +168,22 @@ export async function startGatewayService(
   options: GatewayServiceOptions = {}
 ): Promise<GatewayServiceInstance> {
   // 加载环境变量
-  dotenv.config({ path: path.resolve(__dirname, '.env') });
+  loadDotenvConfig({ path: path.resolve(__dirname, '.env') });
+  // task_219 R1b：systemd 凭据目录（LoadCredential= 挂进来的只读目录）导入进程环境。
+  // why 紧跟 dotenv 之后：dotenv 先落（显式环境 / .env 优先），再在 service boot 之前
+  //   把凭据备好（agent 探测、任务执行环启动时环境已齐）。位置不许再往后挪。
+  importSystemdCredentials();
+  const runtimeIdentity = captureRuntimeIdentity();
+  // task_238：启动时一次性核对 task-engine 构建指纹（与 runtime identity 同语义 ——
+  // 证据 = 本进程启动时磁盘上真实参与加载的那份包）。stale / 缺 manifest 时这里只如实记录，
+  // 硬拦截发生在 /health 的 build.taskEngine 字段与发布后核实门（fresh!==true 即 fail）。
+  const taskEngineBuildEvidence = captureTaskEngineBuildEvidence();
+  console.log(
+    `[Gateway] task-engine build evidence: status=${taskEngineBuildEvidence.status} ` +
+      `fresh=${taskEngineBuildEvidence.fresh} ` +
+      `fingerprint=${taskEngineBuildEvidence.sourceFingerprint ?? 'n/a'} ` +
+      `dir=${taskEngineBuildEvidence.packageDir ?? 'n/a'}`
+  );
   
   // 端口缺省值 = 7524 / 7525。
   // why：整条链路的端口口径早已定在 7524/7525 —— 渲染层固定连
@@ -179,7 +242,7 @@ export async function startGatewayService(
   });
   
   // 静态文件服务
-  app.use('/textures', express.static(TEXTURES_DIR));
+  app.use('/textures', expressStatic(TEXTURES_DIR));
 
   // ===== 初始化 SQLite 数据库 + 存储归一（A3 / task_079）=====
   // 本进程是 SQLite 的**唯一写者**（铁律 6）：三个落库点（任务全文 / chat / exp_events）
@@ -189,9 +252,11 @@ export async function startGatewayService(
   console.log('SQLite database initialized:', db.getPath());
   // 实例注册表（副本清单；默认沙盒恒在）—— **进程里唯一一份**：
   //   组合根用它装载副本，容量守门用它定位副本根（归档到 `.stratix/history`）。
+  const atlasWorkspaceStore = createNodeAtlasWorkspaceStore(path.join(dataDir, 'workspaces.json'));
   const instanceRegistry = createInstanceRegistryWithDefaultSandbox({
     cwd: nodeProcessCwd(),
     branch: nodeProcessGitBranch(),
+    views: atlasWorkspaceStore.load(),
   });
   // 编排链的**实例维度**接线（@since v3.3，task_206 / M2-09）：agent 的工作目录 =
   //   **实例注册表查到的 path**（不再由调用方自带 projectPath —— 该链路已退役）。
@@ -223,14 +288,73 @@ export async function startGatewayService(
   //   纯文本、可人工检查；坏档降级成空世界（不崩），进程照常服务。
   const snapshotPath = path.join(dataDir, 'world-snapshot.json');
   console.log('[service] boot start...');
+  // 缺口账本（mission_1796653799589_22）：<dataDir>/gap-ledger.jsonl，只追加。
+  // 必须先于 service 启动建好：core 的界面命令拒绝口在启动时就要拿到它；
+  // MCP 拒绝口与副驾摘要（stratix_copilot_status）经 host.gapLedger 用的是同一个实例。
+  const gapLedger = createNodeGapLedger({ dataDir });
+  // 需求门账本（mission_1796617749310_16 R2）：<dataDir>/requirement-gates.jsonl，只追加。
+  // 与缺口账本同一个 dataDir：service 的任务收尾（解析裁定）、MCP 的拆解登记 / 人工关单拦截 /
+  // 副驾摘要（host.requirementGates）与关单守门端口用的都是这一个实例。
+  const requirementGates = createNodeRequirementGateLedger({ dataDir });
+  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
+  // 落盘归 service 进程（它管 dataDir）。全进程只有这一个实例，三处共用：执行环在拉取式认领成功处
+  // 签发（wave-a 评审 A3-1 的接线）、中央 scope guard 校验 `Authorization: Bearer st_…`（公共端点与
+  // 副驾端点同一个实例）、收尾处吊销。
+  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
+  // （与缺口账本同一口径）。
+  const taskClaimCredentials = createNodeTaskClaimCredentialService({
+    dataDir,
+    logger: (line) => console.warn(line),
+  });
+
+  // ===== goal 爬山循环（SAC E15）=====
+  // 副驾事件档案（SAC D11 ③ / E15）：<dataDir>/copilot-events.jsonl（上限 500 滚动）。
+  // goal 四个 kind 的状态变化经 goalService.emitEvent 落这里；GET /api/copilot-events 读的是同一份。
+  // why boot 之前建：goalService 的泵钩子要随 bootStratixService 的 options 穿进执行环
+  //   （与 taskClaimCredentials 同一条穿线路径）。
+  const copilotEventsArchive = createCopilotEventsArchive(dataDir);
+  // goal 服务（SAC E15）：store 用 worldStore 单例 —— bootStratixService 的 store 也是它
+  //   （gateway 不传 options.store ⇒ boot.ts: `options.store ?? worldStore`），两处同一份世界态。
+  //   落库与 task-service / review-service 同一张表、同一个 serviceStorage.persistTask。
+  //   泵钩子经 boot options 进 task-service（门禁管线出结果 / 无裁决收场）与 review-service（裁决落定）。
+  const goalService = createGoalService({
+    manager: { store: worldStore },
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+    dataDir,
+    logger: (line) => console.log(line),
+    emitEvent: (packet) => {
+      void copilotEventsArchive.append(packet).catch((error: unknown) => {
+        console.warn(`[copilot-events] 追加失败（事件丢弃不阻塞主流程）：${error instanceof Error ? error.message : String(error)}`);
+      });
+    },
+  });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
         storage: serviceStorage,
+        dataDir,
+        // 执行环经它在认领成功处签发作用域令牌；下面两个 MCP host 拿的是同一个实例。
+        taskClaimCredentials,
+        // goal 爬山泵钩子（SAC E15）：门禁管线出结果 / 无裁决收场时推进一轮（裁决落定走 reviewService）。
+        goalRounds: goalService.pumpHooks,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
+        // 界面命令拒绝口（mission_1796653799589_22 K3）：core 只上报结构化事实，映射成账本码在组合根。
+        onCommandRejected: (rejection) => {
+          gapLedger.record(gapRejectionOfCore(rejection));
+        },
+        requirementGates,
+        // 关单守门（mission_1796617749310_16 R2）：core 的 completeMission 在相位守门之前先问它 ——
+        //   挂了需求门且最近一次裁定不是 passed 的编组任务不能关单（任务完成 ≠ 门通过）。
+        //   没登记门的编组任务放行，行为与此前完全一致。判定逻辑在同目录 stratix-service.ts 的
+        //   createRequirementGateCompletionGuard（可脱离 gateway 启动单测），这里只把账本拼进来。
+        missionCompletionGuard: createRequirementGateCompletionGuard(requirementGates),
         ...(options.serviceTransport ? { createTransport: options.serviceTransport } : {}),
+        ...(options.copilotTransport ? { copilotTransport: options.copilotTransport } : {}),
+        copilotMcpEndpoint: `http://127.0.0.1:${port}/mcp/copilot`,
+        ...(options.copilotEnabled === false ? { copilotEnabled: false } : {}),
       });
     } catch (error) {
       console.error('[service] boot failed:', error);
@@ -241,6 +365,13 @@ export async function startGatewayService(
     }
   })();
   const service = booted.service;
+  const atlasInstances = createAtlasInstanceService({
+    registry: instanceRegistry,
+    store: service.store,
+    inspectDirectory: inspectAtlasDirectory,
+    createInstanceId: createAtlasInstanceId,
+    persist: (views) => atlasWorkspaceStore.save(views),
+  });
   console.log(
     `[service] boot ok（characters=${booted.restore.characters} units=${booted.restore.units} ` +
       `records=${booted.restore.records} runtime=${service.runtime.running ? 'running' : 'stopped'}）`
@@ -258,11 +389,164 @@ export async function startGatewayService(
   //   全局解析器若先解析，畸形 JSON 会在到达本路由之前抛错 → 跳过 /mcp 路由 →
   //   落到 app 级错误处理器 → 客户端收到裸 {"code":500}（违反 JSON-RPC 2.0 的 -32700）。
   //   MCP 路由自带解析器（transport/http.ts，1mb 上限）并自己把解析错误读成 JSON-RPC 帧。
-  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(createCoreMcpHost({ store: service.store }))));
+  const atlasMcp: AtlasMcpHost | undefined = booted.atlas && booted.agentMoves && booted.jointDebug && booted.integrationPipeline && booted.copilot
+    ? {
+        projection: booted.atlas,
+        dispatch: (input) => booted.copilot!.dispatch(input),
+        dispatchStatus: (requestId) => booted.copilot!.status(requestId),
+        moveAgent: (input) => booted.agentMoves!.move(input),
+        startJointDebug: (input) => booted.jointDebug!.start(input),
+        advanceJointDebug: (id) => booted.jointDebug!.advance(id),
+        getJointDebug: (id) => booted.jointDebug!.get(id),
+        listJointDebug: () => booted.jointDebug!.list(),
+        runIntegration: (input) => booted.integrationPipeline!.run(input),
+      }
+    : undefined;
+  const taskResults = createNodeTaskResultService({
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    dataDir,
+    store: service.store,
+    copilot: booted.copilot,
+    jointDebug: booted.jointDebug,
+    evaluationLoops: booted.evalLoops,
+  });
+  // task_209 R2：worker context 的生产水合口 ——「id 由调用方给、事实由服务端水合」。
+  // 父 mission 读 service 进程那份 core store 的真实 MissionView；task 记录先读内存态、
+  // 缺了再读 SQLite（与 jointDebug 的 getTask 同一口径）；兄弟结果信封复用同一个
+  // TaskResultService。不新增 MCP 工具，不改 core，不接 LRA。
+  const workerContextHydrator = createWorkerContextHydrator({
+    getMission: (missionId) =>
+      service.store.getState().missions.find((mission) => mission.id === missionId) ?? null,
+    getTask: (taskId) => service.store.getState().tasks?.find((task) => task.id === taskId)
+      ?? loadTaskById(db.getDatabase() as unknown as SqliteDatabaseLike, taskId),
+    getTaskResult: (taskId) => taskResults.get(taskId),
+  });
+  /**
+   * 受控停止端口（@since task_252）—— 外部 driver 停止在跑 / 待批准的角色任务的唯一入口。
+   *
+   * why 接的是**执行环**（app 层 task-service）：只有它握着那一轮的 AbortController 与
+   *   transport 现场 ⇒ 才能真的把 CLI 进程树收掉（core 碰不到进程）。
+   *   没接执行环的宿主（不该有）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假停止。
+   */
+  const stopTask = service.taskService
+    ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
+    : undefined;
+  /**
+   * 拉取式认领 / 续租口（SAC A1）—— 与 stopTask 同款：接的是**执行环**（app 层 task-service）。
+   *   认领的读-判-写与同步落库、认领后准备隔离工作区、租约续期，都只有它做得成。
+   *   没接执行环的宿主 ⇒ 不挂这两个键 ⇒ stratix_task_claim / stratix_task_heartbeat 如实报
+   *   internal_error，绝不假装领到 / 续上。副驾端点一并挂上：副驾白名单不开这两件工具，
+   *   挂上只是让两个端点的数据面保持同一份（将来开白名单不必再补接线）。
+   */
+  const taskService = service.taskService;
+  const pullClaims = taskService
+    ? {
+        claimPullTask: (request: Parameters<typeof taskService.claimPullTask>[0]) =>
+          taskService.claimPullTask(request),
+        heartbeatPullTask: (taskId: string) => taskService.heartbeatPullTask(taskId),
+        // worker 协议（SAC B04）：显式 complete / fail / question —— 持有校验在 task-service 里。
+        completePullTask: (request: Parameters<typeof taskService.completePullTask>[0]) =>
+          taskService.completePullTask(request),
+        failPullTask: (request: Parameters<typeof taskService.failPullTask>[0]) =>
+          taskService.failPullTask(request),
+        askPullTaskQuestion: (request: Parameters<typeof taskService.askPullTaskQuestion>[0]) =>
+          taskService.askPullTaskQuestion(request),
+      }
+    : undefined;
+  // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
+  // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
+  const contextFile = createNodeContextFileStore({ dataDir });
+  // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
+  // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
+  const dispatchPolicy = createDispatchPolicyService({ dataDir });
+  // 调度配置的落盘件（调度代码化 A0）：<dataDir>/label-vocabulary.json 与 <dataDir>/capability-registry.json。
+  // 与 contextFile 同款分工：落盘归 service 进程（它管 dataDir），stratix_label_define /
+  // stratix_capability_get / stratix_worker_profile_set 经 host 端口读写，不直接开文件。
+  // 公共 /mcp 与副驾 /mcp/copilot 两个 host 都挂（wave-a 评审 A0-3：副驾要能读改调度策略 / 词表 / 画像，
+  // 这五件工具已进副驾白名单，见 mcp/copilot.ts）。
+  const labelStore = createNodeLabelStore({ dataDir });
+  const capabilityStore = createNodeCapabilityStore({ dataDir });
+  // 词表的两个端口（wave-a 评审 A0-1 / A0-2 / INT-1；实现见 service/label-ports.ts）：
+  //   labelValidator —— stratix_task_enqueue 的 kind / requires / excludes 不在受控词表 ⇒ unknown_label；
+  //   countLabelReferences —— stratix_label_define 移除前真查「还有多少任务 / 画像在用」。
+  // 两个 host 各挂一份闭包，读的是同一份词表文件 / 登记表 / 世界态（与 taskClaimCredentials 同一口径）。
+  const labelValidator = createLabelValidator(labelStore);
+  const countLabelReferences = createLabelReferenceCounter({ store: service.store, capabilityStore });
+  // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
+  // 评审服务（SAC C08）：收下 stratix_review_submit 的结构化裁决（暂存进程内、有界），并订阅总线
+  //   task.completed / task.failed —— kind=review 的评审任务收尾时读回裁决驱动被评审任务
+  //   （approve ⇒ review_passed；request_changes ⇒ 返修；用尽 / 读不出 ⇒ 转副驾）。
+  // store 与任务管理器同一份世界态（core/runtime 的 createTaskManager({ store }) 同源）；
+  // 落库与 task-service 同一张表（快照 → 记录 → serviceStorage.persistTask）。
+  // 只挂公共 /mcp：裁决是 worker 的出口，副驾白名单不开它（copilot host 不挂）。
+  // goal 泵钩子（SAC E15）：裁决应用（approve / request_changes）与无裁决收场都推进 goal 一轮 ——
+  //   与 task-service 的 goalRounds 同一个实例（推进不双记账：门禁绿只在裁决应用或无裁决收场之一推进）。
+  const reviewService = createReviewService({
+    manager: { store: service.store },
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+    dataDir,
+    logger: (line) => console.log(line),
+    goalRounds: goalService.pumpHooks,
+  });
+  const mcpHost = createCoreMcpHost({
+    store: service.store,
+    taskResults,
+    drivers: booted.drivers,
+    contextFile,
+    dispatchPolicy,
+    labelStore,
+    capabilityStore,
+    labelValidator,
+    countLabelReferences,
+    gapLedger,
+    requirementGates,
+    evalLoops: booted.evalLoops,
+    // 作用域凭据端口（SAC A3）：中央 scope guard（mcp/scope-guard.ts）经它校验 Authorization 头里的 `st_…`。
+    taskClaimCredentials,
+    // 评审裁决口（SAC C08）：stratix_review_submit 的唯一落点（公共端点；副驾白名单不开它）。
+    reviewService,
+    // goal 爬山口（SAC E15）：三件 goal 工具（get / propose / advance）的落点。
+    goalService,
+    defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+    // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
+    resolveCharacter: booted.resolveCharacter,
+    ...(stopTask ? { stopTask } : {}),
+    ...(pullClaims ? pullClaims : {}),
+    ...(atlasMcp ? { atlas: atlasMcp } : {}),
+  });
+  const copilotMcpHost = createCoreMcpHost({
+    store: service.store,
+    taskResults,
+    drivers: booted.drivers,
+    gapLedger,
+    requirementGates,
+    evalLoops: booted.evalLoops,
+    // 调度策略 / 词表 / 能力登记表（wave-a 评审 A0-3）：副驾端点与公共端点读的是同一批文件、同一把尺子。
+    dispatchPolicy,
+    labelStore,
+    capabilityStore,
+    labelValidator,
+    countLabelReferences,
+    // 作用域凭据端口（SAC A3）：副驾端点与公共端点同一份登记表、同一把尺子。
+    taskClaimCredentials,
+    // goal 爬山口（SAC E15）：三件 goal 工具全开在副驾白名单（propose 只提案不采纳 —— 采纳权在状态机），
+    //   副驾端点与公共端点用同一个服务实例。
+    goalService,
+    defaultDriver: DEFAULT_TASK_DRIVER,
+    // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
+    resolveCharacter: booted.resolveCharacter,
+    ...(stopTask ? { stopTask } : {}),
+    ...(pullClaims ? pullClaims : {}),
+    ...(atlasMcp ? { atlas: atlasMcp } : {}),
+  });
+  app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {
+    observe: (event) => booted.copilotSession?.recordMcpCall(event),
+  })));
+  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost)));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）
-  app.use(express.json({ limit: '5mb' }));
+  app.use(expressJson({ limit: '5mb' }));
   app.use('/api/stratix/agent', agentRoutes);
   app.use('/api/stratix/config/agent', agentRoutes);
   app.use('/api/agent', agentTaskRoutes);
@@ -271,8 +555,64 @@ export async function startGatewayService(
   app.use('/api/stratix/texture', textureRoutes);
   app.use('/api/stratix/openclaw', openclawRoutes);
   app.use('/api/lra', lraRoutes);
+  app.use('/api/tasks', createTaskResultRoutes(taskResults, booted.evalLoops, workerContextHydrator));
+  // 限流熔断的只读读口（@since task_264）：把熔断器当前状态摊平成 JSON。
+  //   taskService 未附着 ⇒ 挂一个恒回 503「服务未接」的实例（如实说没接，不冒充空列表）。
+  app.use('/api/rate-limit', createRateLimitRoutes({ taskService: service.taskService }));
+  // 「需要你」收件箱的只读读口（task_1796779191256_3）：界面经 HTTP 读到与副驾 needs_you 段同一份拼装。
+  //   mcpHost 在结构上就是 NeedsYouReadHost（getWorldState / requirementGates / evalLoops 三个只读口）。
+  app.use('/api/needs-you', createNeedsYouRoutes({ host: mcpHost }));
+  // 副驾事件档案的只读读口（SAC D11 ③ / E15）：与 <dataDir>/copilot-events.jsonl 同一份事件流
+  //   （五路「叫副驾」的出口 + goal 爬山的四个状态变化）。
+  app.use('/api/copilot-events', createCopilotEventsRoutes({ archive: copilotEventsArchive }));
+  // task_211_01：一句话建队 —— 草稿团队计划的生成与读回。上下文读本进程的两份真相：
+  //   characters/units 来自 service 持有的 core store；活跃 driver 来自 booted.drivers 注册表
+  //   （未显式接管时即内置副驾 ui-copilot —— 它是真实确认者，不是 null）。生成零 dispatch。
+  const teamPlans = createTeamPlanService({
+    resolveContext: (instanceId) => ({
+      characters: service.store.getState().characters,
+      units: service.store.getState().units,
+      activeDriver: booted.drivers.get(instanceId).driver ?? null,
+    }),
+  });
+  const teamPlanExecution = createTeamPlanExecutionService({
+    plans: teamPlans,
+    missions: service.mission,
+    tasks: service.task,
+    taskService: service.taskService,
+    evaluations: booted.evalLoops,
+    getState: () => service.store.getState(),
+    getActiveDriver: (instanceId) => booted.drivers.get(instanceId).driver ?? null,
+  });
+  app.use('/api/team-plans', createTeamPlanRoutes(teamPlans, teamPlanExecution));
+  app.use('/api/drivers', createDriverRoutes(booted.drivers));
+  if (booted.backendPreferences && booted.copilotModel) {
+    app.use('/api/preferences', createPreferencesRoutes({
+      preferences: booted.backendPreferences,
+      model: booted.copilotModel,
+      // 终态任务计数口（task_212_01 → task_281）：**任务库（持久层）**里已到终态的条数 ——
+      //   completed / failed / cancelled 三态合计（终态口径与 core/task 的任务状态机一致）。
+      //   task_281：数的是持久层任务库，不是世界态内存集合 —— 后者重启后清零，
+      //   会把老用户数成新用户（真机事故：重启后 historyTasks 从 100 掉到 0）。
+      //   读不到 / 读抛错 ⇒ 计数口回 null ⇒ 路由回 null（不编 0）。
+      countTerminalTasks: async (): Promise<number | null> => {
+        const counted = await taskResults.countTerminal?.();
+        return counted ?? null;
+      },
+    }));
+  }
   app.use('/api/agents/orchestration', agentOrchestrationRoutes);
+  // Adapter Manifest 只读投影（task_217_03_01）：复用 booted.detection 那一轮探测的读回，
+  //   **不另跑 CLI**（重跑会和健康监测抢 PATH）；探测缺席（detectAgents=false）⇒ 503 结构化 unavailable。
+  app.use('/api/agents', createAgentManifestRoutes(booted.detection));
   app.use('/api/skills', skillRoutes);
+  app.use('/api/atlas', createAtlasRoutes({
+    projection: booted.atlas,
+    instances: atlasInstances,
+    agentMoves: booted.agentMoves,
+    copilot: booted.copilot,
+    copilotAgents: booted.copilotAgents,
+  }));
   // 读 API（A3 / task_079）：SQLite 的只读门面 —— 写在本进程独占，读经这里。
   app.use('/api/storage', createStorageRoutes(serviceStorage));
   // 会话读 API（task_092）：同一前缀下的会话那半边（摘要列表 + 事件流；同样只读）。
@@ -284,7 +624,7 @@ export async function startGatewayService(
   app.use('/api/storage', createStorageWriteRoutes(serviceStorage));
   // 健康检查
   app.get('/health', (req, res) => {
-    res.json({
+    res.json(withTaskEngineBuildEvidence(withRuntimeIdentity({
       status: 'ok',
       timestamp: Date.now(),
       mode,
@@ -294,12 +634,12 @@ export async function startGatewayService(
         dataStore: dataStoreService.isInitialized() ? 'initialized' : 'not initialized',
         sqlite: 'initialized',
       },
-    });
+    }, runtimeIdentity), taskEngineBuildEvidence));
   });
   
   if (process.env.STRATIX_SERVE_FRONTEND === '1') {
     const frontendDir = path.resolve(__dirname, '../frontend');
-    app.use(express.static(frontendDir));
+    app.use(expressStatic(frontendDir));
     app.use((req, res, next) => {
       if (req.method === 'GET' && req.accepts('html') && !req.path.startsWith('/api/') && req.path !== '/mcp') {
         res.sendFile(path.join(frontendDir, 'index.html'));
@@ -312,7 +652,8 @@ export async function startGatewayService(
 
   // 错误处理
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    console.error('Error:', err);
+    // body-parser 的 SyntaxError 可能携带原始 body；只记 message，避免 API Key 因畸形请求进入日志。
+    console.error('Error:', err instanceof Error ? err.message : String(err));
     // /mcp 端点**绝不**漏裸错误体（task_118）：MCP 走 JSON-RPC 2.0，
     // 客户端要的是错误码（-32700 / -32603 之类），不是一句 "Internal server error"。
     // 这里只兜住"绕过 MCP 路由、才落到 app 级"的漏网异常 → -32603。
@@ -471,6 +812,11 @@ export async function startGatewayService(
     // service（A4 / task_080）：先停大脑（退执行环 / 养成回路 / runtime 订阅），再停周边子系统。
     await runStep('Stop Stratix service', () => {
       booted.stop();
+    });
+
+    // 评审服务（SAC C08）：退订总线（裁决回读的订阅随进程收尾撤销，避免关停期再消费事件）。
+    await runStep('Stop review service', () => {
+      reviewService.stop();
     });
 
     await runStep('Stop agent runtimes', async () => {

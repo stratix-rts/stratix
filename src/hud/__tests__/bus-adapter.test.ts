@@ -7,6 +7,7 @@
 import type { Unsubscribe } from '../../core/bus';
 import type { HudCommand, WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../bridge/bus-adapter';
+import { demoMode } from '../theme/demo-mode';
 import type { ThemeController } from '../theme/theme-controller';
 
 const emptyState = (): WorldState => ({
@@ -136,6 +137,24 @@ describe('createHudBusAdapter', () => {
     h.emit({ type: 'unit.select', unitIds: ['u1'], mode: 'set' });
     expect(h.applyThemeCalls).toEqual([]);
     expect(h.received.map((c) => c.type)).toEqual(['chat.send', 'ui.navigate', 'unit.select']);
+  });
+
+  test('演示模式拦截业务写命令，但放行项目导航与相机视图命令', () => {
+    const h = makeHarness();
+    demoMode.set(false);
+    try {
+      demoMode.set(true);
+      h.emit({ type: 'task.assign', characterId: 'ch_1', prompt: '不应派发' });
+      h.emit({ type: 'chat.send', text: '不应发送' });
+      h.emit({ type: 'project.enter', instanceId: 'wsp_demo' });
+      h.emit({ type: 'camera.center', x: 100, y: 200 });
+      expect(h.received).toEqual([
+        { type: 'project.enter', instanceId: 'wsp_demo' },
+        { type: 'camera.center', x: 100, y: 200 },
+      ]);
+    } finally {
+      demoMode.set(false);
+    }
   });
 
   test('unmount 后清空订阅，新 state 不再送达', () => {

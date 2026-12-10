@@ -1,7 +1,7 @@
 /**
  * 文件职责：返回信封与错误码 —— docs/MCP-SPEC.md 附录 A 的**唯一实现处**。
  * 输入：工具 handler 的返回值（数据载荷）或一次失败（错误码 + 可选覆盖文案）。
- * 输出：统一信封（成功 ok=true / 失败 ok=false + error 四元组）与 MCP 工具结果（isError 标注）。
+ * 输出：统一信封（成功 ok=true / 失败 ok=false + error 四元组 + 可选 details）与 MCP 工具结果（isError 标注）。
  * 禁止事项：
  *   1. 新增附录 A 总表以外的错误码 —— 新码须先改规范（§5.4 维护责任：实现与规范同 PR）；
  *   2. 在这里塞业务判断 —— 本文件只管信封形状与错误码元数据（message / retryable / hint）；
@@ -11,7 +11,10 @@
 
 import type { McpErrorCode, ToolCallResult } from './types';
 
-/** 失败信封里的错误四元组（附录 A）。 */
+/**
+ * 失败信封里的错误：四元组（附录 A）+ 可选 `details`。
+ * 没给 details 时信封里**没有这个键**（不多出 `details: undefined`）—— 没带它的码，信封逐字节不变。
+ */
 export interface McpErrorPayload {
   /** 机器可读错误码（附录 A 总表）。 */
   readonly code: McpErrorCode;
@@ -21,6 +24,11 @@ export interface McpErrorPayload {
   readonly retryable: boolean;
   /** 面向模型的下一步（该调什么 / 改什么 / 等什么）。 */
   readonly hint: string;
+  /**
+   * 结构化补充（信封的一等字段，v1.22 起）：仅有需要的服务码才带（首个：character_not_in_active_instance）。
+   * 放机器要读的事实（哪个角色、哪两个副本对不上）；message 仍是面向人的一句话。
+   */
+  readonly details?: Readonly<Record<string, unknown>>;
 }
 
 export interface McpSuccessEnvelope<T = unknown> {
@@ -49,6 +57,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '未找到该角色的档案',
     retryable: false,
     hint: '用 stratix_registry 查可用的角色 id',
+  },
+  character_not_in_active_instance: {
+    message: '该角色在档，但不在当前活跃副本的世界态里',
+    retryable: false,
+    hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
   },
   character_unbound: {
     message: '该角色未绑定 CLI agent',
@@ -85,6 +98,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: '等在办任务收尾后重试',
   },
+  driver_not_active: {
+    message: '当前 driver 不是该项目的活跃编排者',
+    retryable: false,
+    hint: '用 stratix_driver_status 查活跃 driver，再用 stratix_driver_claim 显式接管后重试',
+  },
   mission_not_found: {
     message: '编组任务不存在',
     retryable: false,
@@ -94,6 +112,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '编组任务数已满',
     retryable: true,
     hint: '等在办编组任务收尾后重试',
+  },
+  context_capacity_exceeded: {
+    message: '项目上下文文件已到上限，先压缩再追加',
+    retryable: false,
+    hint: '用 stratix_context_get 读全文，压成更短的版本后用 stratix_context_compact 替换，再追加',
   },
   mission_terminal: {
     message: '编组任务已收尾，不再接受该操作',
@@ -115,10 +138,87 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '换一条支持该操作的会话（如对话类会话）再试',
   },
+  // SAC 批次集成（wave-a）：其它切片新加的码一律排在 internal_error **之前** ——
+  // task_scope_violation（SAC A3）必须紧跟 internal_error 且是目录最后一枚（registry.test.ts 钉住了这两点）。
+  dispatch_policy_invalid: {
+    message: '调度策略不合法',
+    retryable: false,
+    hint: '按文案里列出的字段逐条改好，先不带 confirm 预览，再带 confirm 落盘',
+  },
+  unknown_label: {
+    message: '标签不在受控词表里',
+    retryable: false,
+    hint: '先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签',
+  },
+  capability_not_found: {
+    message: '能力登记表里没有这条记录',
+    retryable: false,
+    hint: '用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记',
+  },
+  unknown_pool: {
+    message: '这个池名不在调度策略里',
+    retryable: false,
+    hint: '先用 stratix_dispatch_policy_get 看现有池名（池名：小写字母开头，其后小写字母 / 数字 / -，最长 40 位）；要用的池还没定义就用 stratix_dispatch_policy_set 在 pools 里定义，或改成已有的池',
+  },
+  no_claimable_task: {
+    message: '没有可认领的任务',
+    retryable: true,
+    hint: 'details.reason 是 no_candidates（待领池是空的）就等有任务入队再来；是 all_excluded 就按 details.excluded 的逐条原因处理后再认领',
+  },
+  claim_conflict: {
+    message: '票面上的任务已被别的 worker 领走或占住',
+    retryable: true,
+    hint: '按 details.next_candidate（如有）带 worker_id 或新的唤醒票重新认领；没有下一条就等泵发下一张票',
+  },
+  wake_ticket_invalid: {
+    message: '唤醒票无效',
+    retryable: false,
+    hint: '票不存在、已过期、已回收，或与 worker_id 不是同一个 worker；没有票时改带 worker_id 认领',
+  },
+  task_not_claimable: {
+    message: '任务当前不可认领',
+    retryable: false,
+    hint: '按 details.tasks 的逐条原因处理（依赖未满足 / 写范围互斥 / 已不在排队）后再重新认领',
+  },
+  task_not_held: {
+    message: '任务不在调用方持有的在办拉取式任务里',
+    retryable: false,
+    hint: '只对自己认领持有中的拉取式任务生效：details.reason 是 not_pull（不是拉取式任务）/ not_running（已不在办，终态不改写）/ no_claim（没有认领记录）/ other_worker（在别的 worker 名下）；要接别的任务用 stratix_task_claim 重新认领',
+  },
+  claim_epoch_mismatch: {
+    message: '认领 epoch 对不上：租约已过期，旧 epoch 的调用一律作废',
+    retryable: false,
+    hint: '租约过期后 claim_epoch 已递增：重新用 stratix_task_claim 认领这条任务后再报结局；之后在到期前用 stratix_task_heartbeat 续租',
+  },
+  wake_receipt_mismatch: {
+    message: '唤醒票绑定的任务与这次认领要对上的任务不一致：回执作废',
+    retryable: false,
+    hint: '错在票侧（票是编排方签的），不在你：停下当前任务，向编排方报告这张票的绑定不符，等它重新签票；不要拿同一张票反复重试，也不要改干别的任务',
+  },
+  goal_not_found: {
+    message: '任务不存在或没有挂 goal',
+    retryable: false,
+    hint: 'goal 是任务上的可选字段：确认 task_id 没写错；没挂 goal 的任务先用 stratix goal set 挂载（CLI），或换一条带 goal 的任务',
+  },
+  goal_not_climbing: {
+    message: 'goal 已不在爬山相位',
+    retryable: false,
+    hint: 'goal.phase 是 converged / stalled / aborted 之一（回执 details.phase 有具体值）：终态 goal 不再推进，读 goal_get 照实回报即可',
+  },
+  goal_evidence_unreadable: {
+    message: '证据文件读不了或形状不对',
+    retryable: true,
+    hint: 'details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,
     hint: '稍后重试；若持续失败请查服务端日志',
+  },
+  task_scope_violation: {
+    message: '作用域令牌只允许操作它绑定的那一个任务，本次调用越出了作用域',
+    retryable: false,
+    hint: '只用作用域白名单里的工具，task_id 只用令牌绑定的那一个；不要改参数试探别的任务或工具',
   },
 };
 
@@ -129,13 +229,19 @@ export function ok<T>(data: T): McpSuccessEnvelope<T> {
 
 /**
  * 失败信封。message / hint / retryable 可覆盖默认值（覆盖时必须仍取自附录 A 的语义）。
+ * `details`（可选）：结构化补充，原样放进 error —— 不给（或给了 undefined）⇒ 信封里没有这个键。
  */
 export function fail(
   code: McpErrorCode,
   message?: string,
-  overrides?: { readonly retryable?: boolean; readonly hint?: string }
+  overrides?: {
+    readonly retryable?: boolean;
+    readonly hint?: string;
+    readonly details?: Readonly<Record<string, unknown>>;
+  }
 ): McpFailureEnvelope {
   const base = MCP_ERROR_CATALOG[code];
+  const details = overrides?.details;
   return {
     ok: false,
     error: {
@@ -143,6 +249,7 @@ export function fail(
       message: message ?? base.message,
       retryable: overrides?.retryable ?? base.retryable,
       hint: overrides?.hint ?? base.hint,
+      ...(details === undefined ? {} : { details }),
     },
   };
 }
@@ -155,11 +262,17 @@ export class McpToolError extends Error {
   readonly code: McpErrorCode;
   readonly retryable: boolean;
   readonly hint: string;
+  /** 结构化补充（可选）：没给 = undefined，转信封时不出这个键。 */
+  readonly details: Readonly<Record<string, unknown>> | undefined;
 
   constructor(
     code: McpErrorCode,
     message?: string,
-    overrides?: { readonly retryable?: boolean; readonly hint?: string }
+    overrides?: {
+      readonly retryable?: boolean;
+      readonly hint?: string;
+      readonly details?: Readonly<Record<string, unknown>>;
+    }
   ) {
     const base = MCP_ERROR_CATALOG[code];
     super(message ?? base.message);
@@ -167,11 +280,16 @@ export class McpToolError extends Error {
     this.code = code;
     this.retryable = overrides?.retryable ?? base.retryable;
     this.hint = overrides?.hint ?? base.hint;
+    this.details = overrides?.details;
   }
 
-  /** 转成失败信封。 */
+  /** 转成失败信封（带 details —— 信封的一等字段）。 */
   toEnvelope(): McpFailureEnvelope {
-    return fail(this.code, this.message, { retryable: this.retryable, hint: this.hint });
+    return fail(this.code, this.message, {
+      retryable: this.retryable,
+      hint: this.hint,
+      details: this.details,
+    });
   }
 }
 

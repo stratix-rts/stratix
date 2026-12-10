@@ -1,7 +1,8 @@
 /**
  * 文件职责：任务终态 → 编组任务（mission）的**回报落点** —— 含「编组任务已消失」的兜底。
  * 输入：一条任务终态记录（任务 id / 终态 / missionId）+ core store + mission 写入面 + 日志口。
- * 输出：回报结果（已收尾 / 编组任务不存在 / 被相位机拒 / 本单不带编组）。
+ *      R2 起多两项可选输入：任务输出全文（解析需求门裁定用）+ 需求门账本。
+ * 输出：回报结果（已收尾 / 编组任务不存在 / 被相位机拒 / 本单不带编组 / 需求门未过不关单）。
  * 禁止事项：
  *   1. 静默丢弃回报 —— 回报落空（编组已被撤掉 / 删除）必须**留痕**：warn 日志 + Notice，
  *      绝不"任务跑完了、编组那边一声不响"（评估报告 r4 P1：终态回报静默蒸发，日志零异常）；
@@ -15,9 +16,19 @@
  * MCP 工具层看不到这个时刻；能看见的是 service 进程（它持有 core runtime 与执行环）。
  * 所以兜底落在这里：日志进网关日志，Notice 进世界态（HUD / world-sync 可见）。
  *
+ * @since mission_1796617749310_16 R2 需求门接进任务收尾：挂了门的编组任务，角色任务 completed 时
+ *   先解析需求守门角色写在交付里的裁定（decideRequirementGate）并记进账本 —— 门没过就写检查点、
+ *   **不关单**（任务完成 ≠ 门通过）；门过了才照旧交给 core 关单。
+ *
  * @since v3.8（task_143）。
  */
 
+import {
+  decideRequirementGate,
+  type RequirementGateKind,
+  type RequirementGateLedger,
+  type RequirementGateStatus,
+} from '../../app/services/requirement-gate';
 import type { MissionManager } from '../../core/mission';
 import type { CoreStore } from '../../core/store';
 import { NOTICE_TTL_MS, type MissionPhase } from '../../core/types';
@@ -30,9 +41,19 @@ export interface MissionReportInput {
   readonly status: string;
   /** 关联的编组任务 id；null / undefined = 本单不带编组（无需回报）。 */
   readonly missionId?: string | null;
+  /**
+   * 任务终态时的输出全文（可选，mission_1796617749310_16 R2）—— 解析需求门裁定用。
+   * 缺省按空文本裁决（没有裁定块 = malformed，解析不了不算通过）。
+   */
+  readonly output?: string;
 }
 
-/** 回报结果（四态，穷举 —— 调用方能据此区分"收好了"与"没送出去"）。 */
+/**
+ * 回报结果（五态，穷举 —— 调用方能据此区分"收好了"与"没送出去"）。
+ * 第五态 gate_held（mission_1796617749310_16 R2）：编组任务挂着需求门、这次 completed 回报的裁定没通过 ——
+ * 已写检查点、**没有关单**，编组任务留在原相位等回答 / 返修后重新交裁定。
+ * `status` 是门的状态（awaiting_answers / rejected / malformed），`questions` / `gaps` 是裁决记下的那一份。
+ */
 export type MissionReportOutcome =
   /** 本单不带编组任务：无事可做（不是异常）。 */
   | { readonly kind: 'no_mission' }
@@ -51,6 +72,16 @@ export type MissionReportOutcome =
       readonly missionId: string;
       readonly taskId: string;
       readonly status: string;
+    }
+  /** 需求门未过：已写检查点、没有关单（见上）。 */
+  | {
+      readonly kind: 'gate_held';
+      readonly missionId: string;
+      readonly taskId: string;
+      readonly gate: RequirementGateKind;
+      readonly status: RequirementGateStatus;
+      readonly questions: readonly string[];
+      readonly gaps: readonly string[];
     };
 
 /** 兜底所需的端口。 */
@@ -63,6 +94,11 @@ export interface MissionReportDeps {
   readonly logger?: (line: string) => void;
   /** 时钟（缺省 Date.now）。 */
   readonly now?: () => number;
+  /**
+   * 需求门账本（可选，mission_1796617749310_16 R2）—— 给了才在 completed 回报时解析需求门裁定。
+   * 缺省 = 不解析：任务 completed 照旧直接关单（与此前完全一致）。
+   */
+  readonly requirementGates?: RequirementGateLedger;
 }
 
 /** 兜底留痕用的来源标记（与 HUD 日志抽屉的"来源"列同一口径）。 */
@@ -108,6 +144,36 @@ export function settleMissionFromTaskReport(
       taskId: report.taskId,
       status: report.status,
     };
+  }
+
+  // 需求门（mission_1796617749310_16 R2）：任务完成 ≠ 门通过。
+  // 挂了门的编组任务，completed 回报先把需求守门角色写在交付文本里的裁定解析出来（decideRequirementGate）
+  // 并记进账本 —— 门没过就写检查点、**不关单**（编组任务留在原相位，等回答 / 返修后重新交裁定）；
+  // 门过了才往下走，照旧交给 core 关单。
+  // 只在 completed 时解析：failed 等其他终态与门无关（中止语义不变）；没挂门的编组任务不受影响。
+  // 这里仍不判相位：门没过时写不写得上检查点由 core 的写入面裁决（终态任务静默拒）。
+  const requirementGates = report.status === 'completed' ? deps.requirementGates : undefined;
+  const gate = requirementGates?.get(missionId) ?? null;
+  if (requirementGates && gate) {
+    const output = report.output ?? '';
+    const decision = decideRequirementGate(gate.kind, output);
+    requirementGates.recordVerdict({ missionId, taskId: report.taskId, resultText: output });
+    if (decision.status !== 'passed') {
+      if (decision.checkpointNote) deps.mission.checkpointMission(missionId, decision.checkpointNote);
+      logger(
+        `[Stratix][service] 需求门未过（${gate.kind} / ${decision.status}）：编组任务「${missionId}」，` +
+          `任务 ${report.taskId} 未关单`
+      );
+      return {
+        kind: 'gate_held',
+        missionId,
+        taskId: report.taskId,
+        gate: gate.kind,
+        status: decision.status,
+        questions: decision.questions,
+        gaps: decision.gaps,
+      };
+    }
   }
 
   // 收尾裁决交给 core（completed → done；failed → cancelled 中止语义）。

@@ -1,0 +1,146 @@
+[
+  {
+    "label": "A",
+    "scenario": "main",
+    "candidate": false,
+    "missions": 4,
+    "tasks": 4,
+    "buildings": 4,
+    "failed": 0,
+    "declaredEdges": 3,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/A-main.png"
+  },
+  {
+    "label": "A",
+    "scenario": "failure",
+    "candidate": false,
+    "missions": 4,
+    "tasks": 4,
+    "buildings": 4,
+    "failed": 1,
+    "declaredEdges": 3,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/A-failure.png"
+  },
+  {
+    "label": "A",
+    "scenario": "empty",
+    "candidate": false,
+    "missions": 0,
+    "tasks": 0,
+    "buildings": 0,
+    "failed": 0,
+    "declaredEdges": 0,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/A-empty.png"
+  },
+  {
+    "label": "A",
+    "scenario": "long",
+    "candidate": false,
+    "missions": 3,
+    "tasks": 3,
+    "buildings": 3,
+    "failed": 0,
+    "declaredEdges": 2,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/A-long.png"
+  },
+  {
+    "label": "A",
+    "scenario": "stress",
+    "candidate": false,
+    "missions": 12,
+    "tasks": 120,
+    "buildings": 120,
+    "failed": 4,
+    "declaredEdges": 11,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/A-stress.png"
+  },
+  {
+    "label": "B",
+    "scenario": "main",
+    "candidate": true,
+    "missions": 4,
+    "tasks": 4,
+    "buildings": 4,
+    "failed": 0,
+    "declaredEdges": 3,
+    "projectedEdges": 3,
+    "projectedStates": {
+      "flowing": 2,
+      "blocked": 1
+    },
+    "path": "/tmp/stratix-task-210-02-ab/B-main.png"
+  },
+  {
+    "label": "B",
+    "scenario": "failure",
+    "candidate": true,
+    "missions": 4,
+    "tasks": 4,
+    "buildings": 4,
+    "failed": 1,
+    "declaredEdges": 3,
+    "projectedEdges": 3,
+    "projectedStates": {
+      "flowing": 1,
+      "broken": 1,
+      "missing": 1
+    },
+    "path": "/tmp/stratix-task-210-02-ab/B-failure.png"
+  },
+  {
+    "label": "B",
+    "scenario": "empty",
+    "candidate": true,
+    "missions": 0,
+    "tasks": 0,
+    "buildings": 0,
+    "failed": 0,
+    "declaredEdges": 0,
+    "projectedEdges": 0,
+    "projectedStates": {},
+    "path": "/tmp/stratix-task-210-02-ab/B-empty.png"
+  },
+  {
+    "label": "B",
+    "scenario": "long",
+    "candidate": true,
+    "missions": 3,
+    "tasks": 3,
+    "buildings": 3,
+    "failed": 0,
+    "declaredEdges": 2,
+    "projectedEdges": 2,
+    "projectedStates": {
+      "flowing": 1,
+      "blocked": 1
+    },
+    "path": "/tmp/stratix-task-210-02-ab/B-long.png"
+  },
+  {
+    "label": "B",
+    "scenario": "stress",
+    "candidate": true,
+    "missions": 12,
+    "tasks": 120,
+    "buildings": 120,
+    "failed": 4,
+    "declaredEdges": 11,
+    "projectedEdges": 11,
+    "projectedStates": {
+      "flowing": 3,
+      "blocked": 6,
+      "broken": 2
+    },
+    "path": "/tmp/stratix-task-210-02-ab/B-stress.png"
+  }
+]

@@ -1,0 +1,7300 @@
+{
+ "capturedAt": "2026-12-07T20:46:03.542Z",
+ "note": "A = master 91d6e94d (vite 7741) · B = autopilot/mission-board-backlog-final @ 934573ec (vite 7742) · 夹具 7761（模板 = 专用实例 7724 的只读快照；场景 real / empty / edge）",
+ "sides": {
+  "a-master": {
+   "hasBacklog": false,
+   "errors": [],
+   "scenarios": {
+    "real": {
+     "shots": [
+      "a-master-real-full-1400x900.png",
+      "a-master-real-slot-1400x900.png",
+      "a-master-real-full-640x1200.png",
+      "a-master-real-slot-640x1200.png",
+      "a-master-real-full-1400x2000.png",
+      "a-master-real-slot-1400x2000.png",
+      "a-master-real-board-x2.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 428
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 508,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 428,
+       "clientH": 428
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 428
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 342,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     }
+    },
+    "empty": {
+     "shots": [
+      "a-master-empty-full-1400x900.png",
+      "a-master-empty-slot-1400x900.png",
+      "a-master-empty-full-640x1200.png",
+      "a-master-empty-slot-640x1200.png",
+      "a-master-empty-full-1400x2000.png",
+      "a-master-empty-slot-1400x2000.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 428
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 508,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 428,
+       "clientH": 428
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 428
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 342,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     }
+    },
+    "edge": {
+     "shots": [
+      "a-master-edge-full-1400x900.png",
+      "a-master-edge-slot-1400x900.png",
+      "a-master-edge-full-640x1200.png",
+      "a-master-edge-slot-640x1200.png",
+      "a-master-edge-full-1400x2000.png",
+      "a-master-edge-slot-1400x2000.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 428
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 508,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 428,
+       "clientH": 428
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 428
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 428
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 342,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 448
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 448
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 277,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 75,
+      "ok": null
+     }
+    }
+   }
+  },
+  "b-candidate": {
+   "hasBacklog": true,
+   "errors": [],
+   "scenarios": {
+    "real": {
+     "shots": [
+      "b-candidate-real-full-1400x900.png",
+      "b-candidate-real-slot-1400x900.png",
+      "b-candidate-real-full-640x1200.png",
+      "b-candidate-real-slot-640x1200.png",
+      "b-candidate-real-full-1400x2000.png",
+      "b-candidate-real-slot-1400x2000.png",
+      "b-candidate-real-slot-1400x2000-expanded.png",
+      "b-candidate-real-slot-1400x2000-details-closed.png",
+      "b-candidate-real-backlog-x2.png",
+      "b-candidate-real-backlog-expanded-x2.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 764
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "slot-1400x2000-expanded": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "slot-1400x2000-details-closed": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "backlog-expanded-x2": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 783,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 783
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 783
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 612,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 328
+       },
+       "count": "52",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（52）",
+        "rect": {
+         "x": 30,
+         "y": 577,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（52）</button>",
+        "rect": {
+         "x": 26,
+         "y": 577,
+         "w": 292,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 764
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 764,
+       "clientH": 764
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 764
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 764
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 677,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 13,
+        "y": 342,
+        "w": 614,
+        "h": 328
+       },
+       "count": "52",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（52）",
+        "rect": {
+         "x": 18,
+         "y": 642,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 612,
+       "rowsBoxClientW": 612,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（52）</button>",
+        "rect": {
+         "x": 14,
+         "y": 642,
+         "w": 612,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 406,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 462,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 518,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 574,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 630,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 687,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 743,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 799,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 855,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 911,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 783
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 783
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 612,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 328
+       },
+       "count": "52",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（52）",
+        "rect": {
+         "x": 30,
+         "y": 577,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（52）</button>",
+        "rect": {
+         "x": 26,
+         "y": 577,
+         "w": 292,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "expanded": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 757
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 757
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 586,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 384,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 301
+       },
+       "count": "52",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 52,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 2926,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": "rgb(154, 163, 178)",
+        "P3": "rgb(154, 163, 178)"
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749374_34",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 902,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749377_37",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 959,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749381_40",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1015,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749396_43",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1071,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749404_46",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1127,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796621136336_3",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1183,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650455800_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1240,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650494948_11",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1296,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148230_5",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1352,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_10",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1408,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_6",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1464,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_7",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1521,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1577,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_9",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8、mission_7",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1633,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361123_12",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1689,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749440_52",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1745,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749442_55",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1801,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749444_58",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1858,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749449_61",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1914,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749459_64",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1970,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749490_67",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2026,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749492_70",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2082,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749498_73",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2139,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749504_76",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2195,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749511_79",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2251,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749529_82",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2307,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749555_85",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2363,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749565_88",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2420,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749577_91",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2476,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749602_94",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2532,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749605_97",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2588,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617843257_126",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2644,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059911_138",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2700,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796622231360_6",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2757,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593353_1",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2813,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593414_4",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2869,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796646958234_2",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2925,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361128_16",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2981,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749615_103",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3038,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749622_106",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3094,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059912_141",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3150,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059913_144",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3206,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "collapsedDetails": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 499
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 499
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 328,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 127,
+      "ok": true,
+      "backlog": {
+       "open": false,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 44
+       },
+       "count": "52",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 52,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 2926,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": "rgb(154, 163, 178)",
+        "P3": "rgb(154, 163, 178)"
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2345,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2289,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2233,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2177,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2121,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2064,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2008,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1952,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1896,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1840,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749374_34",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1784,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749377_37",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1727,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749381_40",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1671,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749396_43",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1615,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749404_46",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1559,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796621136336_3",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1503,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650455800_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1446,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650494948_11",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1390,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148230_5",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1334,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_10",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1278,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_6",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1222,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_7",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1165,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1109,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_9",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8、mission_7",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1053,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361123_12",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -997,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749440_52",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -941,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749442_55",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -885,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749444_58",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -828,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749449_61",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -772,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749459_64",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -716,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749490_67",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -660,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749492_70",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -604,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749498_73",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -547,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749504_76",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -491,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749511_79",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -435,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749529_82",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -379,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749555_85",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -323,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749565_88",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -266,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749577_91",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -210,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749602_94",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -154,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749605_97",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -98,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617843257_126",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -42,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059911_138",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 14,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796622231360_6",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 71,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593353_1",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 127,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593414_4",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 183,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796646958234_2",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 239,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361128_16",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 295,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749615_103",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 352,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749622_106",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 408,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059912_141",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 464,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059913_144",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 520,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "interaction": {
+      "confirmClickedAt": 1796676445914,
+      "confirmMissionId": "mission_1796653799586_19",
+      "cancelClickedAt": 1796676448116,
+      "cancelMissionId": "mission_1796618059913_144"
+     },
+     "expandClickedAt": 1796676442296
+    },
+    "empty": {
+     "shots": [
+      "b-candidate-empty-full-1400x900.png",
+      "b-candidate-empty-slot-1400x900.png",
+      "b-candidate-empty-full-640x1200.png",
+      "b-candidate-empty-slot-640x1200.png",
+      "b-candidate-empty-full-1400x2000.png",
+      "b-candidate-empty-slot-1400x2000.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 513
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 532,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 532
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 532
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 361,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 160,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 76
+       },
+       "count": "0",
+       "note": "",
+       "emptyText": "没有待办的编组任务",
+       "rendered": 0,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 33,
+       "rowsBoxClientH": 33,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": null,
+       "chipColors": {
+        "P0": null,
+        "P1": null,
+        "P2": null,
+        "P3": null
+       },
+       "rows": []
+      }
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 513
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 513,
+       "clientH": 513
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 513
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 513
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 426,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 160,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 13,
+        "y": 342,
+        "w": 614,
+        "h": 76
+       },
+       "count": "0",
+       "note": "",
+       "emptyText": "没有待办的编组任务",
+       "rendered": 0,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 612,
+       "rowsBoxClientW": 612,
+       "rowsBoxScrollH": 33,
+       "rowsBoxClientH": 33,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": null,
+       "chipColors": {
+        "P0": null,
+        "P1": null,
+        "P2": null,
+        "P3": null
+       },
+       "rows": []
+      }
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 532
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 532
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 361,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 160,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 76
+       },
+       "count": "0",
+       "note": "",
+       "emptyText": "没有待办的编组任务",
+       "rendered": 0,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 33,
+       "rowsBoxClientH": 33,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": null,
+       "chipColors": {
+        "P0": null,
+        "P1": null,
+        "P2": null,
+        "P3": null
+       },
+       "rows": []
+      }
+     }
+    },
+    "edge": {
+     "shots": [
+      "b-candidate-edge-full-1400x900.png",
+      "b-candidate-edge-slot-1400x900.png",
+      "b-candidate-edge-full-640x1200.png",
+      "b-candidate-edge-slot-640x1200.png",
+      "b-candidate-edge-full-1400x2000.png",
+      "b-candidate-edge-slot-1400x2000.png",
+      "b-candidate-edge-slot-1400x2000-expanded.png",
+      "b-candidate-edge-slot-1400x2000-details-closed.png",
+      "b-candidate-edge-backlog-x2.png",
+      "b-candidate-edge-backlog-expanded-x2.png"
+     ],
+     "clips": {
+      "slot-1400x900": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 508
+      },
+      "slot-640x1200": {
+       "x": 0,
+       "y": 266,
+       "width": 640,
+       "height": 764
+      },
+      "slot-1400x2000": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "slot-1400x2000-expanded": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "slot-1400x2000-details-closed": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      },
+      "backlog-expanded-x2": {
+       "x": 12,
+       "y": 201,
+       "width": 320,
+       "height": 1608
+      }
+     },
+     "1400x900": {
+      "viewport": {
+       "w": 1400,
+       "h": 900
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 508
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 783,
+       "clientH": 508
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 783
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 783
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 612,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 328
+       },
+       "count": "55",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（55）",
+        "rect": {
+         "x": 30,
+         "y": 577,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（55）</button>",
+        "rect": {
+         "x": 26,
+         "y": 577,
+         "w": 292,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_draft",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "草稿 · 未指派",
+         "actions": [
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_blocked",
+         "priority": "P0",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_25",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_long",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "640x1200": {
+      "viewport": {
+       "w": 640,
+       "h": 1200
+      },
+      "host": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 764
+       },
+       "scrollW": 640,
+       "clientW": 640,
+       "scrollH": 764,
+       "clientH": 764
+      },
+      "board": {
+       "x": 0,
+       "y": 266,
+       "w": 640,
+       "h": 764
+      },
+      "panel": {
+       "rect": {
+        "x": 0,
+        "y": 266,
+        "w": 640,
+        "h": 764
+       },
+       "contentLeft": 13,
+       "contentRight": 627,
+       "scrollW": 638,
+       "clientW": 638
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 13,
+       "y": 677,
+       "w": 614,
+       "h": 340
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 13,
+        "y": 342,
+        "w": 614,
+        "h": 328
+       },
+       "count": "55",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（55）",
+        "rect": {
+         "x": 18,
+         "y": 642,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 612,
+       "rowsBoxClientW": 612,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（55）</button>",
+        "rect": {
+         "x": 14,
+         "y": 642,
+         "w": 612,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 406,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_draft",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "草稿 · 未指派",
+         "actions": [
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 462,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 518,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 574,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_blocked",
+         "priority": "P0",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_25",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 630,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_long",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 687,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 743,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 799,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 855,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": false,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 18,
+          "y": 911,
+          "w": 604,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "1400x2000": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 783
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 783
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 612,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 411,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 328
+       },
+       "count": "55",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 10,
+       "expand": {
+        "text": "展开全部（55）",
+        "rect": {
+         "x": 30,
+         "y": 577,
+         "w": 95,
+         "h": 23
+        }
+       },
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 566,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "<button type=\"button\" class=\"action backlog-expand\" data-action=\"backlog-expand\" data-role=\"backlog-expand\">展开全部（55）</button>",
+        "rect": {
+         "x": 26,
+         "y": 577,
+         "w": 292,
+         "h": 27
+        },
+        "children": 1
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": null,
+        "P3": null
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_draft",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "草稿 · 未指派",
+         "actions": [
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_blocked",
+         "priority": "P0",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_25",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_long",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "expanded": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 757
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 757
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 586,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 384,
+      "ok": true,
+      "backlog": {
+       "open": true,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 301
+       },
+       "count": "55",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 55,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 3094,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": "rgb(154, 163, 178)",
+        "P3": "rgb(154, 163, 178)"
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 341,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_draft",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "草稿 · 未指派",
+         "actions": [
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 397,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 453,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 509,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_blocked",
+         "priority": "P0",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_25",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 565,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_long",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 622,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 678,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 734,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 790,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 846,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 902,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 959,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1015,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749374_34",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1071,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749377_37",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1127,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749381_40",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1183,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749396_43",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1240,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749404_46",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1296,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796621136336_3",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1352,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650455800_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1408,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650494948_11",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1464,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148230_5",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1521,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_10",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1577,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_6",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1633,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_7",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1689,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1745,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_9",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8、mission_7",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1801,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361123_12",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1858,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749440_52",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1914,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749442_55",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 1970,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749444_58",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2026,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749449_61",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2082,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749459_64",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2139,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749490_67",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2195,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749492_70",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2251,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749498_73",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2307,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749504_76",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2363,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749511_79",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2420,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749529_82",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2476,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749555_85",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2532,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749565_88",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2588,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749577_91",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2644,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749602_94",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2700,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749605_97",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2757,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617843257_126",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2813,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059911_138",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2869,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796622231360_6",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2925,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593353_1",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 2981,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593414_4",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3038,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796646958234_2",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3094,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361128_16",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3150,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749615_103",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3206,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749622_106",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3262,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059912_141",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3319,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059913_144",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 3375,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "collapsedDetails": {
+      "viewport": {
+       "w": 1400,
+       "h": 2000
+      },
+      "host": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 1608
+       },
+       "scrollW": 320,
+       "clientW": 320,
+       "scrollH": 1608,
+       "clientH": 1608
+      },
+      "board": {
+       "x": 12,
+       "y": 201,
+       "w": 320,
+       "h": 499
+      },
+      "panel": {
+       "rect": {
+        "x": 12,
+        "y": 201,
+        "w": 320,
+        "h": 499
+       },
+       "contentLeft": 25,
+       "contentRight": 319,
+       "scrollW": 318,
+       "clientW": 318
+      },
+      "summary": "315 条真实任务结果 · 状态只读，点卡片查看证据",
+      "columns": {
+       "x": 25,
+       "y": 328,
+       "w": 294,
+       "h": 360
+      },
+      "columnsAfterBoardTop": 127,
+      "ok": true,
+      "backlog": {
+       "open": false,
+       "rect": {
+        "x": 25,
+        "y": 277,
+        "w": 294,
+        "h": 44
+       },
+       "count": "55",
+       "note": "在制已满 2/2：就绪的单子排在上限之外，等在制的收尾",
+       "emptyText": null,
+       "rendered": 55,
+       "expand": null,
+       "beforeColumns": true,
+       "rowsBoxScrollW": 292,
+       "rowsBoxClientW": 292,
+       "rowsBoxScrollH": 3094,
+       "rowsBoxClientH": 240,
+       "rowsBoxOverflowY": "auto",
+       "rowsBoxMaxHeight": "240px",
+       "foot": {
+        "html": "",
+        "rect": {
+         "x": 0,
+         "y": 0,
+         "w": 0,
+         "h": 0
+        },
+        "children": 0
+       },
+       "rowsOutsideContentBox": 0,
+       "minFontPx": 11,
+       "chipColors": {
+        "P0": "rgb(224, 108, 117)",
+        "P1": "rgb(240, 198, 116)",
+        "P2": "rgb(154, 163, 178)",
+        "P3": "rgb(154, 163, 178)"
+       },
+       "rows": [
+        {
+         "missionId": "mission_1796653799586_19",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2513,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_draft",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "草稿 · 未指派",
+         "actions": [
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2457,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799589_22",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2401,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796653799590_25",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2345,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_blocked",
+         "priority": "P0",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_25",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2289,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_ab_edge_long",
+         "priority": "P0",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2232,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617743715_1",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2176,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749310_16",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2120,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749314_19",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2064,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749316_22",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -2008,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749335_25",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1952,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749361_28",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1895,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749371_31",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1839,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749374_34",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1783,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749377_37",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1727,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749381_40",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1671,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749396_43",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1614,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749404_46",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1558,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796621136336_3",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1502,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650455800_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1446,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796650494948_11",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1390,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148230_5",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1333,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_10",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1277,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_6",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1221,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_7",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1165,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_8",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1109,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651148231_9",
+         "priority": "P1",
+         "blocked": "true",
+         "status": "被阻断：缺 mission_8、mission_7",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -1053,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361123_12",
+         "priority": "P1",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -996,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749440_52",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -940,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749442_55",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -884,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749444_58",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -828,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749449_61",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -772,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749459_64",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -715,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749490_67",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -659,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749492_70",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -603,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749498_73",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -547,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749504_76",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -491,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749511_79",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -434,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749529_82",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -378,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749555_85",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -322,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749565_88",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -266,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749577_91",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -210,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749602_94",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -154,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749605_97",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -97,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617843257_126",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": -41,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059911_138",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 15,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796622231360_6",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 71,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593353_1",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 127,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796644593414_4",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 184,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796646958234_2",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 240,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796651361128_16",
+         "priority": "P2",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 296,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749615_103",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 352,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796617749622_106",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 408,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059912_141",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 465,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        },
+        {
+         "missionId": "mission_1796618059913_144",
+         "priority": "P3",
+         "blocked": "false",
+         "status": "在制已满 2/2",
+         "actions": [
+          "backlog-confirm",
+          "backlog-cancel"
+         ],
+         "rect": {
+          "x": 30,
+          "y": 521,
+          "w": 284,
+          "h": 52
+         },
+         "insideContentBox": true,
+         "titleEllipsis": true,
+         "statusEllipsis": false,
+         "minFontPx": 11
+        }
+       ]
+      }
+     },
+     "interaction": {
+      "confirmClickedAt": 1796676484278,
+      "confirmMissionId": "mission_1796653799586_19",
+      "cancelClickedAt": 1796676486629,
+      "cancelMissionId": "mission_1796618059913_144"
+     },
+     "expandClickedAt": 1796676480539
+    }
+   }
+  }
+ }
+}

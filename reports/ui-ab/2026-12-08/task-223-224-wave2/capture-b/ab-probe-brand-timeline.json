@@ -1,0 +1,35 @@
+{
+ "capturedAt": "2026-12-07T17:46:22.848Z",
+ "watchMs": 20000,
+ "sides": {
+  "b-candidate": [
+   {
+    "at": 1,
+    "text": null,
+    "state": null,
+    "disabled": null,
+    "visible": false,
+    "color": null,
+    "announce": null
+   },
+   {
+    "at": 421,
+    "text": "Stratix",
+    "state": "battlefield",
+    "disabled": true,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": ""
+   },
+   {
+    "at": 1061,
+    "text": "Stratix / 返回全局",
+    "state": "battlefield",
+    "disabled": false,
+    "visible": true,
+    "color": "rgb(154, 163, 178)",
+    "announce": ""
+   }
+  ]
+ }
+}

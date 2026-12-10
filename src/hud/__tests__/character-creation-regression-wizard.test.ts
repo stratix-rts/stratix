@@ -360,6 +360,7 @@ describe('V8 · 人设步「用默认模板」→ 解锁并进确认步', () => 
     expect(h.screen.shadowRoot?.querySelector('[data-role="default-template-state"]')?.textContent).toContain('已用默认模板');
 
     h.screen.next();
+    h.screen.next();
     expect(h.screen.step).toBe('confirm');
     h.unmount();
   });

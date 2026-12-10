@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.13）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.41）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,9 +12,9 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
-- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)
+- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
 - [6. v2 设计章](#6-v2-设计章四条工程模式草案--未实现)（**未实现**）：[6.0 四模式总览](#60-四模式总览)｜[6.1 waterfall 工具管线](#61-waterfall-工具管线)｜[6.2 capability seam 三件套](#62-capability-seam-三件套)｜[6.3 事件日志 + 投影](#63-事件日志--投影)｜[6.4 可逆注册](#64-可逆注册)｜[6.5 交叉约束与落地顺序](#65-四模式的交叉约束与落地顺序)
 - [附录](#附录-a返回信封与错误码总表)：[A 信封与错误码](#附录-a返回信封与错误码总表)｜[B description 模板](#附录-bdescription-写作模板)｜[C 评审清单](#附录-c新工具评审清单)
@@ -134,7 +134,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **规则**：① 名称形态 `stratix_<域>_<动词>_<资源>`（单域工具可省域，如 `stratix_registry`），全小写 `snake_case`；② 一个工具**只对应一个状态迁移或一个只读查询**；③ **禁止 `action` 万能参数** —— 不得出现 `action: 'create' | 'cancel' | 'status'` 这类把多动作压进一个枚举的写法；④ 允许的参数化维度是**过滤/选择**（`filters`、`include_output`）而非动作分支 —— 过滤器不改变状态，且各有独立 schema 描述。
 
-**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`。三者的参数与边界完全不同：取消**只认 `queued` 相位**（`src/core/task/machine.ts` 的 `applyTaskAction` → `cancel` 分支），running 与终态一律 `illegal-transition` —— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
+**正例**：`stratix_task_assign` / `stratix_task_status` / `stratix_task_cancel` 是三个工具，因为它们对应三条互不相同的世界状态迁移：派单 → `HudCommand.task.assign`（`src/core/types.ts` 第 1133 行起，联合类型定义在第 964 行起）；取消 → `task.cancel`（第 1146 行）；查状态 → 只读 `WorldState.tasks`。三者的参数与边界完全不同：取消这条工具**分两段边界**（@since task_252）—— `queued` 走 core 状态机的 `cancel` 分支（`src/core/task/machine.ts` 的 `applyTaskAction`），`running` / `awaiting_approval` 走 app 层注入端口 `TaskService.stopTask`（受控停止：中止那一轮执行 → 进程树被杀 → 既有 `failed` 收尾），终态一律拒（历史不改写）—— 拆成三个工具，"取消不了"这条边界就写在 `stratix_task_cancel` 的 description 里，模型看到就知道该先 `stratix_task_status`。
 
 **反例**：
 
@@ -219,14 +219,27 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 | `MissionRejectionCode.limit-exceeded` / `TaskRejectionCode.limit-exceeded` | `mission_capacity_exceeded` / `task_capacity_exceeded` |
 | `MissionRejectionCode.illegal-transition` / `MissionErrorCode.illegal-transition` | `illegal_transition` |
 | 终态拒绝（`appendMissionCheckpoint` 的终态分支，`src/core/mission/machine.ts`） | `mission_terminal` |
+| 拆解被拒（`MissionRejectionCode.decompose-rejected`：拆解合同 / DAG / id 冲突类 issue，`src/core/mission/manager.ts`）—— MCP 侧先用包的**同一份** `validateMissionDecomposition` 纯函数预校验（§2.21），不合法在派发命令前即回 `invalid_arguments`；漏到 core 才拒的（容量 / 撞 id）按文案分别落 `mission_capacity_exceeded` / `illegal_transition` | `invalid_arguments` / `mission_capacity_exceeded` / `illegal_transition` |
 | `TaskRejectionCode.not-found` | `task_not_found` |
 | `TaskRejectionCode.illegal-transition` / `TaskCancelOutcome.code='not-queued'` | `task_not_cancellable` |
 | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE`（`src/app/services/task-service.ts`） | `unknown_character` |
+| MCP 角色守门（`guardCharacter`，`src/stratix-gateway/mcp/tools/common.ts`；v1.22）：`state.characters` 里没有、但 characters 表里有（宿主接了 `findCharacterRecord`）—— 角色在档，只是被整份替换换出了活跃副本的世界态 | `character_not_in_active_instance` |
+| MCP 角色守门：`state.characters` 与 characters 表**两处都没有**（或宿主没接 `findCharacterRecord`） | `unknown_character` |
 | `guardTaskCharacter` → `TASK_MSG_UNBOUND` / `TASK_MSG_NOT_INSTALLED` / `taskOfflineReason(...)` | `character_unbound` / `agent_not_installed` / `character_offline` |
 | 会话读口查到 id 不存在（`SessionReadPort.readSession` 回 null，`src/app/services/persistence/session-reader.ts:44`） | `session_not_found` |
 | `SessionRejectionCode.not-found`（会话写面：`src/core/session/manager.ts`） | `session_not_found` |
 | `SessionRejectionCode.illegal-transition`（core/session/machine.ts 的 interrupt 分支） | `illegal_transition` |
 | 会话 kind 不在工具面允许的集合内（本工具面的 kind 边界，见 §2.12 / §2.13） | `unsupported_kind` |
+| `ContextFileError.capacity_exceeded`（追加后会超过 2000 码点，`src/app/services/context-file.ts`） | `context_capacity_exceeded` |
+| `DispatchPolicyError.invalid_policy`（策略内容不合规，逐字段的问题清单按「；」拼在 `message` 里、不带 `details`；`src/app/services/dispatch-policy-service.ts`，v1.27） | `dispatch_policy_invalid` |
+| `core/labels` 的 `validateLabels` / `removeLabel` 报 `unknown_label`（标签不在词表里，`src/core/labels/vocabulary.ts`）；`core/capability` 的 `applyCapabilityPatch` 报 `unknown_label`（`patch.labels` 不在词表里，`src/core/capability/patch.ts`）（v1.28） | `unknown_label` |
+| `core/capability` 的 `applyCapabilityPatch` 报 `unknown_pool`（`patch.pool` 不是调度策略里已有的池名，判据 `isKnownPool` 由工具层从 `host.dispatchPolicy` 造；`src/core/capability/patch.ts`；失败信封带 `details { pool }`，§2.30）（v1.31） | `unknown_pool` |
+| `core/capability` 的 `findCapability` 查不到 key（`stratix_capability_get`，§2.29）（v1.28） | `capability_not_found` |
+| `core/labels` 的 `invalid_label` / `duplicate_label` / `label_capacity_exceeded` / `label_in_use`；`core/capability` 的 `invalid_key` / `invalid_patch` / `registry_full`（core 侧拒绝码，只在工具层翻译、不对调用方露出；`label_in_use` 的失败信封带 `details { label, tasks, profiles }`，§2.28）（v1.28） | `invalid_arguments` |
+| `TaskClaimOutcome.code='illegal-transition'` / `'not-found'`（`src/core/task/manager.ts` 的 `claimTask`：任务不在状态里，或相位不是 `queued` —— 已被领走 / 已终态 / 不是拉取式任务；v1.29） | `task_not_claimable` |
+| `PullClaimOutcome.code`（app 层 `task-service` 的 `claimPullTask`；v1.29）—— `wake_ticket_invalid` / `claim_conflict` / `task_not_claimable` / `no_claimable_task` 四码原样透出，`wake_receipt_mismatch` 同样原样透出（v1.37，回执唯一绑定）；`workspace_unavailable` / `persist_failed` / `invalid_request` 三码并进 `internal_error` | 同名五码 / `internal_error` |
+| `PullHeartbeatOutcome.code='not-claimable'`（app 层 `task-service` 的 `heartbeatPullTask`：不是认领持有中的拉取式任务，或租约已过期；v1.29） | `task_not_claimable` |
+| `PullCompleteOutcome` / `PullFailOutcome` / `PullQuestionOutcome` 的 `code`（app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`；v1.30）—— `task_not_found` / `task_not_held` / `claim_epoch_mismatch` / `wake_ticket_invalid` 四码原样透出（持有校验在 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`）；`invalid_request` 并进 `invalid_arguments` | 同名四码 / `invalid_arguments` |
 
 **origin 审计字段**：所有写类工具接受可选 `origin`，取值 `ui` | `mcp` | `script` | `agent`。
 
@@ -292,8 +305,9 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 > 派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。
 > **何时用**：需要某个角色干一件具体的事（写代码、查资料、审阅）。
 > **何时不用**：只问一句话或要一次讨论 —— 用 `stratix_chat_send`；要编组多人协同 —— 用 `stratix_mission_create`。
-> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 `timeout_ms`（默认 600000，上限 600000），超时判失败。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `invalid_arguments`（prompt 为空或超长、origin 非法）。
+> **边界**：每个角色串行执行（并发 1），入队即返回、不等执行完。`timeout_ms` 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），超时判失败。`idle_timeout_ms` 是连续无输出判死阈值（缺省不启用；传 0 用推荐默认 180000，正整数为自定义阈值，上限 3600000）。`max_output_events` 是输出事件数预算（缺省不限；传 0 用默认 10000，正整数为自定义上限，上限 1000000）。`mission_id` 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）；`mission_id` 不存在一律拒收（`mission_not_found`，零副作用）。`driver` 标识派单来源；同一项目只有当前活跃 driver 可派单，外部 agent 先调 `stratix_driver_claim` 显式接管。`workspace` 必填并声明隔离工作区（`base_ref` 缺省 HEAD、`branch` 缺省 `stratix/<task_id>`、`retain` 缺省 true）；`allowedPaths`（非空）与 `verificationCommands`（非空）必填、`forbiddenPaths` 可缺省 `[]`，它们是持久化交付合同（worker done 后在 worktree 内逐条真实执行）。
+> **错误**：`unknown_character` / `character_not_in_active_instance` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `task_capacity_exceeded`（可重试）/ `driver_not_active` / `mission_not_found` / `invalid_arguments`（prompt 为空或超长、title 为空 / 含换行 / 超 80 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。
+> **角色「不存在」分两档**（v1.22）：`unknown_character` = `state.characters` 与 characters 表两处都查不到；`character_not_in_active_instance` = 角色**在档**、但不在当前活跃副本的世界态里（有界面客户端切走了副本 / 退到大厅，整份替换把它换出了 store）。两档**都是拒绝**（守门不放宽）；后者 `retryable:false`，失败信封的 `error` 在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`，后两者可为 `null`），hint =「让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试」。
 
 **inputSchema**
 
@@ -303,11 +317,29 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "properties": {
     "character": { "type": "string", "description": "角色 id（见 stratix_registry）。" },
     "prompt": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "任务指令原文。上限 20000 码点（MAX_TASK_PROMPT_LEN）。" },
-    "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id；缺省 = 普通派发。" },
-    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000, "default": 600000, "description": "执行超时（毫秒）。" },
-    "origin": { "type": "string", "enum": ["mcp", "agent", "script"], "default": "mcp", "description": "审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。" }
+    "title": { "type": "string", "description": "目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（\"# <标题>\" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。长度按 trim 后的码点裁决（在本工具的 handler 里做一次；schema 不再按原值判长度）。" },
+    "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。" },
+    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 600000, "description": "这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。" },
+    "idle_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 3600000, "description": "连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。" },
+    "max_output_events": { "type": "integer", "minimum": 0, "maximum": 1000000, "description": "非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。" },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "base_ref": { "type": "string", "description": "基点 ref，缺省 HEAD；派发时固定为 commit。" },
+        "branch": { "type": "string", "description": "新分支名，缺省 stratix/<task_id>。" },
+        "retain": { "type": "boolean", "default": true, "description": "终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。" }
+      },
+      "additionalProperties": false
+    },
+    "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。" },
+    "forbiddenPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。" },
+    "verificationCommands": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。" },
+    "origin": { "type": "string", "enum": ["mcp", "agent", "script"], "default": "mcp", "description": "审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。" },
+    "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 200, "description": "幂等派单键；同键重复提交返回首次任务。" },
+    "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "idempotencyKey 的 snake_case 别名。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
   },
-  "required": ["character", "prompt"],
+  "required": ["character", "prompt", "workspace", "allowedPaths", "verificationCommands"],
   "additionalProperties": false
 }
 ```
@@ -318,9 +350,25 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 { "ok": true, "data": {
   "task_id": "task_1754..._3",
   "character": { "id": "ch_kimi", "name": "Kimi", "agent_kind": "kimi" },
-  "status": "queued", "mission_id": null, "origin": "agent", "timeout_ms": 600000, "queued_at": 1754000000000,
-  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._3" } } } }
+  "status": "queued",
+  "title": "熔断可观测口补齐",
+  "mission_id": null,
+  "driver": "external:mcp",
+  "origin": "agent",
+  "idempotency_key": null,
+  "idempotent_replay": false,
+  "timeout_ms": 600000,
+  "idle_timeout_ms": null,
+  "max_output_events": null,
+  "workspace": {
+    "base_ref": "HEAD", "branch": "stratix/task_1754..._3", "retain": true,
+    "allowed_paths": ["src/app"], "forbidden_paths": [], "verification_commands": ["npm test"] },
+  "queued_at": 1754000000000,
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._3" } },
+  "wait": { "tool": "stratix_task_wait", "args": { "task_id": "task_1754..._3" } } } }
 ```
+
+（`title` = 派单方给的目标标题（trim 后）；没给为 `null`，此时标题由需求全文首句推导。`idempotent_replay` = true 表示这是同一幂等键的重放，回执只回显**本次调用**给的 `title`。）
 
 **映射**：`HudCommand.task.assign`（`src/core/types.ts` 第 1133 行）→ `core/task/manager` → app 层 `task-service` 出队执行。
 
@@ -343,7 +391,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "type": "object",
   "properties": {
     "task_id": { "type": "string" },
-    "include_output": { "type": "boolean", "default": false, "description": "true = 返回执行结果全文；false = 只回摘要。" }
+    "include_output": { "type": "boolean", "default": false, "description": "true = 返回执行结果全文；false = 只回摘要。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" }
   },
   "required": ["task_id"],
   "additionalProperties": false
@@ -368,19 +417,28 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **description**
 
-> 取消一条**排队中**的角色任务。
-> **何时用**：派错了单、任务不再需要，在它开跑之前叫停。
-> **何时不用**：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 `task_not_cancellable`（在跑的任务只能等它跑完或失败）；任务已终态 —— 同上，历史不改写。
-> **边界**：只有 `queued` 相位可取消；`running` / `awaiting_approval` / 终态一律拒绝并回当前相位。取消不产生结果输出（`output` 恒为固定占位文案「任务在排队时被取消」）。
-> **错误**：`task_not_found` / `task_not_cancellable`。
+> 取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。
+> **何时用**：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。
+> **何时不用**：任务已终态 —— 历史不改写（回 `task_not_cancellable`）；要停一条**评估自循环** —— 自循环走既有 evaluation halt（`POST /api/tasks/:taskId/evaluation/halt`），本工具不代劳、也不冒名。
+> **边界**：`queued` → 撤掉（不产生结果输出，`output` 恒为「任务在排队时被取消」）；`running` / `awaiting_approval` → 受控停止：中止那一轮执行 → CLI 进程树被杀 → 任务按既有语义收尾为 `failed`（**不新增状态**），现场（worktree / diff / log）保留，角色占位释放后同角色队列继续跑。停止需要**当前副本的活跃 driver 身份**（否则 `driver_not_active`）与副本归属（不在当前副本的任务按 `task_not_found` 拒）。重复停止是幂等的 —— 第二次不会二次收尾，回执里 `idempotent=true`。挂着**进行中的评估自循环**时拒绝普通停止（`task_not_cancellable`，自循环的停止归既有 evaluation halt）；自循环状态**读口不可用**时同样拒绝停止（`internal_error`）—— 确认不了「没有进行中的自循环」就不停（fail-closed，不靠猜测放行）。
+> **错误**：`task_not_found` / `task_not_cancellable` / `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有执行环，或自循环状态读口不可用）。
 
 **inputSchema**
 
 ```json
-{ "type": "object", "properties": { "task_id": { "type": "string" } }, "required": ["task_id"], "additionalProperties": false }
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id（派单回执里给的那个）。" },
+    "reason": { "type": "string", "maxLength": 200, "description": "停止原因（一句话，会写进任务失败原因 ⇒ 审计可见）；缺省 = 「任务已被受控停止」。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
 ```
 
-**返回（成功）**
+**返回（成功 · 排队取消）**
 
 ```json
 { "ok": true, "data": {
@@ -389,7 +447,20 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._4" } } } }
 ```
 
-**映射**：`HudCommand.task.cancel`（`src/core/types.ts` 第 1146 行）→ `core/task/manager.ts` 的 `cancelTask`，其结构化结果区分 `not-found` 与 `not-queued`（`TaskCancelOutcome`）。
+**返回（成功 · 受控停止）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1754..._4", "status": "failed", "previous_status": "running",
+  "stopped": true, "idempotent": false, "reason": "任务已被 driver「external:mcp」请求停止：卡住了",
+  "output": "已中断：任务已被 driver「external:mcp」请求停止：卡住了",
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1754..._4" } } } }
+```
+
+**映射**：
+- `queued` → `HudCommand.task.cancel`（`src/core/types.ts` 第 1146 行）→ `core/task/manager.ts` 的 `cancelTask`，其结构化结果区分 `not-found` 与 `not-queued`（`TaskCancelOutcome`）。
+- `running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask`（`src/app/services/task-service.ts`）—— **权威实现只有这一份**：它持有那一轮执行的 `AbortController`，中止后走既有传输层语义（`AbortSignal` → `killTree` → `error{code:'aborted'}` → 既有失败收尾），因此终态是既有的 `failed`，失败原因前缀沿用既有的「已中断：」（结果信封的 `failureCode` 仍是既有的 `aborted`，不新增错误码）。`awaiting_approval` 没有 CLI 在跑 ⇒ 释放审批占位、消费 continuation，按既有失败路径收尾一次。
+- **评估自循环边界（fail-closed）**：停止前先读同进程任务结果读口（`McpHost.taskResults`）确认这条任务**没有**进行中的自循环 —— 读口只有**明确**回报「没有」才放行；读口缺席 / 抛错 / 读不到该任务的结果信封 ⇒ **无法确认** ⇒ 拒绝停止（`internal_error`，任务状态不改写），因为「任务已死、自循环还在跑」是半截现场。宿主连 `stopTask` 都没有（既缺读口又缺执行环）⇒ 走既有的「本进程没有执行环」错误，不新增状态、不新增工具。
 
 ### 2.5 `stratix_mission_create`
 
@@ -400,7 +471,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 > **何时不用**：只派一个人 —— 用 `stratix_task_assign`；只想查现有编组任务 —— 用 `stratix_mission_status`；任务已经建好、只是卡在待确认 —— 用 `stratix_mission_confirm` 放行；建错了要撤掉 —— 用 `stratix_mission_cancel`。
 > **边界**：`units` 是战场单位 id 列表（可空；空 = 草稿任务，不会自己开工）。单位 id 不存在时**静默剔除**并在 `dropped_units` 里报数（不猜、不报错）。`auto_confirm=false` 时任务停在 `pending` 待确认 —— 用 `stratix_mission_confirm` 放行开工、用 `stratix_mission_cancel` 撤掉（core 口径：`confirm` 只认 `pending`）。`auto_confirm=true` 时若有效名单为空（`units` 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：名册里不留孤儿草稿），回 `illegal_transition` 并说明为什么没建成；建档后才暴露的失败一律回滚撤下，错误里带 `mission_id` 供调用方收尾。编组任务上限 100 条，超限拒绝新建。
 > **正文与依赖**：`brief` 是这条任务的结构化正文契约（`requirements` 需求 / `acceptance` 验收标准 / `deliverables` 交付物 / `constraints` 约束），四段皆可选，**只记不校验**（不会自动写进派单 prompt）。`depends_on` 是前置编组任务 id 列表（上限 32）：**带依赖的编组会在依赖满足前拒绝 `confirm`** —— 任务停在 `pending`，回执的 `blocked_by_dependencies` 报出还差哪几个前置（这是**正常结果**，不是失败：任务已建成，只是还不能开工）。
-> **错误**：`invalid_arguments`（title 为空或超长 / brief 段名非法或超长 / `depends_on` 超 32 条）/ `mission_capacity_exceeded`（可重试）/ `illegal_transition`。
+> **错误**：`invalid_arguments`（title 为空或超长 / brief 段名非法或超长 / `depends_on` 超 32 条）/ `mission_capacity_exceeded`（可重试；容量口径与 core 同一把尺子：上限按**每副本**只数**在办**编组任务 —— 终态历史（done / cancelled）不算满，由 core 在建单时先丢终态腾位；全是在办任务、腾不出位置才拒）/ `illegal_transition`。
 
 **inputSchema**
 
@@ -480,6 +551,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **何时用**：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。
 > **何时不用**：查单个角色的任务 —— 用 `stratix_task_status`；查全场忙闲 —— 用 `stratix_world_snapshot`。
 > **边界**：只读。列模式默认返回最近 20 条（`limit` 可调，上限 100），按创建时间倒序；被截断时 `truncated=true`。单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 `brief`（结构化正文）与 `checkpoints`（append-only 记账行，全量，上限 64 条）—— 写进去的契约与记账都读得回来。
+> **父子审计读回面（v1.14）**：单条模式同时回 `parent_id`（作为子任务时）/ `instance_id`（有才出现）/ `decomposition`（core 原样审计记录，有才出现）/ `children`（按记录顺序投影 `key / id / title / phase / depends_on / instance_id`；记录声明但名册缺失的子任务以 `missing:true` 标出，不静默消失）/ `aggregation`（调 core 的同一份 `evaluateParentMissionCompletion`：`allowed` + 完整 `incomplete_child_ids`，含 cancelled / 缺失 / 跨副本子任务；无子任务恒 `allowed=true`、空数组）。列表模式每条可附 `parent_id` / `child_count`（均为单值，无界输出零风险）。
 > **错误**：`mission_not_found` / `invalid_arguments`。
 
 **inputSchema**
@@ -514,6 +586,8 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 
 **读回面（v1.8 补齐）**：单条模式回 `brief` 正文与 `checkpoints` 全量（`brief` 缺省时该字段不出现；`checkpoints` 恒为数组，未记账时为空数组；顺序即记账顺序，旧 → 新）。why 必须有这一面：经 MCP 写进去的契约与记账若读不回来，就成了"只写不读"的审计流 —— 调用方只能靠 create 回执里那句 `brief_fields`（只报段名）猜正文。`checkpoint_limit` 与 `stratix_mission_checkpoint` 回执里的 `checkpoint_limit` 同值（core 的 `MAX_MISSION_CHECKPOINTS` = 64，超限丢最旧；读面另兜一层尾截断，只回最新 64 条）。
 
+**父子审计读回面（v1.14 补齐，随 §2.21）**：`stratix_mission_decompose` 写进去的父子树同样要读得回来 —— 单条模式的 `decomposition`（core 原样审计记录）/ `children`（按记录顺序投影）与 `aggregation`（父聚合验收门的实时判定，**与 core `completeMission` 落库前守门是同一个函数** `evaluateParentMissionCompletion`，读回说 allowed 与 core 放行 complete 是同一份口径）。声明但缺失的 child 以 `missing:true` 可读：父任务卡在聚合门时，调用方必须能看见"是谁挡的"，不能"看不见就当没有"。
+
 ### 2.7 `stratix_chat_send`
 
 **description**
@@ -524,7 +598,8 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **边界**：本工具**同步等一轮**（受服务端单轮超时约束），返回该轮回复文本（超过 2000 码点截断并标 `reply_truncated`）。同一角色同时只允许一轮在跑；已有轮次在跑时返回 `chat_busy`，**不静默丢弃**。对话历史不随本工具返回（历史在 UI 抽屉与落库表里）；MCP 侧目前没有读对话历史的工具，别去找不存在的名字。
 >
 > **注（v1.8 修正）**：本描述原先指向"扩展位 `stratix_chat_history`" —— 该工具只在 §4.2 的**预留命名位**表里登记，**尚未实现**，tools/list 里没有它（悬空引用：agent 会按图索骥扑空）。也不能改指 `stratix_session_get`：角色对话的消息本体在 `chat_messages` 表里，不在会话事件流里（会话侧只有一条空的 `round` 记账事件），`session_get` 读不到对话正文。
-> **错误**：`unknown_character` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `chat_busy`（可重试）/ `invalid_arguments`。
+> **错误**：`unknown_character` / `character_not_in_active_instance` / `character_unbound` / `agent_not_installed` / `character_offline`（可重试）/ `chat_busy`（可重试）/ `invalid_arguments`。
+> **角色「不存在」分两档**（v1.22，与 §2.2 同一份守门）：在档但不在当前活跃副本的世界态里 ⇒ `character_not_in_active_instance`（`retryable:false`，信封带 `details`）；两处都查不到 ⇒ `unknown_character`。
 
 **inputSchema**
 
@@ -561,12 +636,13 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 > **何时用**：第一次派单前查"有哪些角色、分别绑的是哪个 CLI、谁在线"；拿到 `unknown_character` 错误后查该用哪个 id。
 > **何时不用**：查任务进展 —— 用 `stratix_task_status` / `stratix_mission_status`；查总体忙闲分布 —— 用 `stratix_world_snapshot`。
 > **边界**：只读。返回三段：`agents`（本地 CLI agent 探测结果）、`characters`（角色名册：id、名字、绑定的 agent 种类、等级、在线位）、`units`（战场单位：id、名字、关联角色、忙闲）。**不含**角色人设全文与外部会话凭据。列表按 id 字典序稳定排序。
+> **活跃副本**（v1.22）：`active_instance_id` = 当前活跃副本的 id（大厅态为 `null`）。名册只列**活跃副本世界态里**的角色 —— 角色在档、但它所在的副本被切走了时，它不在这份名册里（派单 / 对话会得到 `character_not_in_active_instance`，见 §2.2）。
 > **错误**：`internal_error`。
 
 **inputSchema**
 
 ```json
-{ "type": "object", "properties": {}, "additionalProperties": false }
+{ "type": "object", "properties": { "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" } }, "additionalProperties": false }
 ```
 
 **返回（成功）**
@@ -580,10 +656,11 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
   "characters": [
     { "id": "ch_kimi", "name": "Kimi", "agent_kind": "kimi", "level": 7, "online": true, "unit_id": "unit_kimi" } ],
   "units": [ { "id": "unit_kimi", "name": "Kimi", "character_id": "ch_kimi", "status": "busy", "online": true } ],
-  "totals": { "agents": 2, "characters": 1, "units": 1 } } }
+  "totals": { "agents": 2, "characters": 1, "units": 1 },
+  "active_instance_id": "wsp_sandbox" } }
 ```
 
-**映射**：只读 `WorldState.detectedAgents` / `WorldState.characters` / `WorldState.units`（`src/core/types.ts`）。
+**映射**：只读 `WorldState.detectedAgents` / `WorldState.characters` / `WorldState.units`（`src/core/types.ts`）；`active_instance_id` 读 `WorldState.activeInstanceId`（v1.22）。
 
 ### 2.9 `stratix_mission_checkpoint`
 
@@ -888,11 +965,12 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 
 **description**
 
-> 撤掉一条**还没开工**的编组任务（mission，`draft` / `pending` 相位）—— 它从战场移除，`world_snapshot` 里不再出现。
+> 撤掉一条**还没开工**的编组任务（mission，`draft` / `pending` 相位）—— 它从战场移除，`world_snapshot` 里不再出现；挂着需求门、门卡住了的 `running` 任务走这条工具的**放弃出口**（任务转 `cancelled`，留墓碑）。
 > **何时用**：自己建的任务不要了 —— 建错了、只是探针、前置依赖永远等不到的悬空任务；清理掉，别让它挂在战场上。
-> **何时不用**：任务已经开工（`confirmed` / `running`）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；任务已收尾（`done` / `cancelled`）—— 终态不改写历史（回 `mission_terminal`）；想放行一条待确认的任务 —— 用 `stratix_mission_confirm`；只想查 —— 用 `stratix_mission_status`。
-> **边界**：只认**从未开工**的相位（`draft` / `pending`，core 的 `canRemoveMission` 守门，工具不另写一套）；撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失（需要留痕就派一条带 `mission_id` 的角色任务，别指望编组任务的记账行当历史）。
-> **错误**：`mission_not_found`（任务不存在）/ `illegal_transition`（已开工，撤不掉）/ `mission_terminal`（任务已收尾）/ `invalid_arguments`（`mission_id` 为空）。
+> **何时用（放弃出口）**：`running` 的编组任务挂着需求门且门没过 —— 待答问题没人能回答、对照被打回又没法返修；放弃后任务转 `cancelled` 留墓碑，门仍在账本里。
+> **何时不用**：任务已经开工（`confirmed` / `running`）且不在放弃出口内（没挂需求门，或门已 `passed`）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；任务已收尾（`done` / `cancelled`）—— 终态不改写历史（回 `mission_terminal`）；想放行一条待确认的任务 —— 用 `stratix_mission_confirm`；只想查 —— 用 `stratix_mission_status`。
+> **边界**：撤掉只认**从未开工**的相位（`draft` / `pending`，core 的 `canRemoveMission` 守门，工具不另写一套）；放弃出口只认 `running` + 挂着未通过的需求门（按需求门账本查），派的是 core 既有的 `mission.cancel`；撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失（需要留痕就派一条带 `mission_id` 的角色任务，别指望编组任务的记账行当历史）。
+> **错误**：`mission_not_found`（任务不存在）/ `illegal_transition`（已开工且不在放弃出口内，撤不掉；或叫停没被 core 落地）/ `mission_terminal`（任务已收尾）/ `invalid_arguments`（`mission_id` 为空）。
 
 **inputSchema**
 
@@ -917,16 +995,26 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
   "poll": { "tool": "stratix_world_snapshot", "args": { "filters": { "domains": ["missions"] } } } } }
 ```
 
-**映射**：`HudCommand.mission.remove`（v3.6 新增）→ core 的 `mission.removeMission`（守门 `canRemoveMission`：只认 `draft` / `pending`）。**回执自己核实**：工具在命令之后**回读状态** —— 这条编组任务不见了才算撤成功；还在 = core 拒绝了，按当前相位如实回报 `illegal_transition`，绝不假装撤掉。
+**返回（放弃出口成功，v1.21）** —— 任务相位是 `running` 且挂着未通过的需求门（`open` / `awaiting_answers` / `rejected` / `malformed`）时：
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1796..._7", "title": "挂门的在办编组", "previous_phase": "running",
+  "abandoned": true, "gate": { "kind": "requirement-match", "status": "rejected" },
+  "note": "这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。",
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._7" } } } }
+```
+
+**映射**：`HudCommand.mission.remove`（v3.6 新增）→ core 的 `mission.removeMission`（守门 `canRemoveMission`：只认 `draft` / `pending`）。**回执自己核实**：工具在命令之后**回读状态** —— 这条编组任务不见了才算撤成功；还在 = core 拒绝了，按当前相位如实回报 `illegal_transition`，绝不假装撤掉。**放弃出口（v1.21）**派的是 `HudCommand.mission.cancel` → core 既有的 `cancelMission`（`running` → `cancelled`，留墓碑）；回读相位不是 `cancelled` 就落到同一条 `illegal_transition` 报错路径，不新造错误码，也绝不假装放弃。
 
 **与 core 的 `mission.cancel` 的分工（两个动作不是一回事，别混用）**：
 
 | 动作 | 语义 | 相位 | 留下什么 |
 |------|------|------|---------|
 | `mission.remove`（本工具） | **撤掉** —— 这条任务从没开工，什么都没发生，世界态里不必留墓碑 | 只认 `draft` / `pending` | **不留痕**（任务从世界态消失，占用的单位释放） |
-| `mission.cancel`（core 内部，UI 的「停止任务」走这条） | **叫停** —— 任务已经开跑过，得有个"被叫停了"的交代 | 任意非终态 → `cancelled` | 留一条终态墓碑（历史不改写） |
+| `mission.cancel`（core 既有；UI 的「停止任务」走这条；v1.21 起 MCP 只经本工具的**放弃出口**走它） | **叫停** —— 任务已经开跑过，得有个"被叫停了"的交代 | 任意非终态 → `cancelled`（MCP 面只对「running + 未通过的需求门」派发） | 留一条终态墓碑（历史不改写） |
 
-why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任务背后有角色任务在跑，`remove` 一律拒绝（`illegal_transition`）；而终态是历史，改写不得。MCP 只暴露"撤掉从未开工的任务"这一件 —— 外部 agent 的清理需求（清理自己造的悬空 / 探针任务）到此为止，"叫停在跑的编组"是 UI 面板的活儿（§3.3：渲染层操作不通过 MCP 暴露）。
+why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任务背后有角色任务在跑，`remove` 一律拒绝（`illegal_transition`）；而终态是历史，改写不得。MCP 只暴露"撤掉从未开工的任务"这一件 —— 外部 agent 的清理需求（清理自己造的悬空 / 探针任务）到此为止，"叫停在跑的编组"是 UI 面板的活儿（§3.3：渲染层操作不通过 MCP 暴露）。**唯一的例外是放弃出口（v1.21，mission_1796698998842_32 R1）**：需求门把一条 `running` 的任务拦下、又没人能回答问题时，撤掉（`mission.remove` 只认未开工）与关单（§2.22 被同一道门拦）都走不通，任务会一直占着在制名额 —— 这时本工具派 `mission.cancel` 让它落到 `cancelled`。通用的叫停（没挂门 / 门已 `passed` 的在跑任务）仍是 UI 面板的活儿，见 `docs/COMMAND-PARITY.md`。
 
 ---
 
@@ -992,7 +1080,7 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 > 删除一个 agent 角色档案：角色从名册消失，它在战场上的单位也一并撤下。
 > **何时用**：名册里留着试错 / 废弃 / 出错的角色要清掉（角色建错了、重复了、CLI 换掉了）；名册满了建不出新角色时，先删掉用不上的那些。
-> **何时不用**：只想看现有名册 —— 用 `stratix_registry`；只想改角色的名字 / 人设 / 形象 —— 那是改档不是删档；想停掉角色手头的活 —— 用 `stratix_task_cancel` 撤任务（任务撤不掉就等它收尾），删角色不撤任务。
+> **何时不用**：只想看现有名册 —— 用 `stratix_registry`；只想改角色的名字 / 人设 / 形象 —— 那是改档不是删档；想停掉角色手头的活 —— 用 `stratix_task_cancel`（在跑的任务走受控停止，@since task_252），删角色不撤任务。
 > **边界**：`character_id` 必填（要删的角色 id，用 `stratix_registry` 查）。**占用中的角色删不掉**（会先说清原因，不静默跳过）：① 在任务中（还有没收尾的任务 / 战场单位还在执行编组任务）；② 在线（该角色有在办会话、正在对话）。删除后名册与战场同时少一位（不会出现"名册没了、战场上还留个单位"的幽灵单位）。删一个不存在的 id → 报 `unknown_character`（明确说没有这条角色），不当成删成功。
 > **错误**：`invalid_arguments`（character_id 缺失）/ `unknown_character`（名册里没有这个 id）/ `illegal_transition`（角色在任务中）/ `chat_busy`（角色在线、有在办会话）/ `internal_error`。
 
@@ -1086,6 +1174,1437 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ---
 
+### 2.19 `stratix_driver_status`
+
+只读查询项目当前活跃驱动者。可选 `instance`；缺省列出所有显式记录，未登记的项目默认 `ui-copilot`。不同项目可有不同 driver，同一项目只有一个活跃编排者。
+
+### 2.20 `stratix_driver_claim`
+
+显式接管项目驱动权，必填 `instance` 与 `driver`。传 `ui-copilot` 可交还内置副驾。切换只改当前编排权，不改写历史任务的 driver；任务、结果信封与审计仍由同一后端提供。`stratix_task_assign` 不会隐式接管，非活跃调用方返回 `driver_not_active`。
+
+---
+
+### 2.21 `stratix_mission_decompose`（v1.14 新增）
+
+**description**
+
+> 把一条既有编组任务（mission）一次拆解成 2–6 个带完整 brief 与依赖关系（DAG）的子任务 —— 父子树一次原子落库，不产生半棵树。
+> **何时用**：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。
+> **何时不用**：任务还没建 —— 用 `stratix_mission_create`；只想看已有子任务与聚合进度 —— 用 `stratix_mission_status`（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 `stratix_mission_create` 即可，不必拆。
+> **边界**：`mission_id` 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；`children` 2–6 条，每条 `key`（≤64 码点、本次拆解内唯一）/ `title`（≤200 码点）/ `brief` 四段（`requirements / acceptance / deliverables / constraints`，每段必填、≤500 码点）必填，`units`（不传 = 继承父任务的单位；传 `[]` = 待指派草稿）/ `priority`（P0–P3，缺省继承父任务）/ `instance_id`（缺省继承父任务）/ `depends_on_keys`（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。
+> **需求门**：`children[i].gate` 把子任务登记成需求门（`requirement-clarify` 需求澄清 / `requirement-match` 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动关单，也不能用 `stratix_mission_complete` 人工关单。本进程没有需求门账本（stdio 等宿主）时带 `gate` 的拆解在派发前被拒。
+> 合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 `invalid_arguments`，零副作用）；实际落库只经 `mission.decompose` 命令由 core 原子裁决 —— 子任务**没传 `units` ⇒ 继承父任务的 units 并落 `pending`**（与 `priority` / `instance_id` 的缺省继承同一口径；父任务自己没有单位、或它的单位都已不在战场上时仍是 `draft`，并播报一条 info 通知），显式 `units: []` ⇒ 待指派草稿（`draft`），留给确实想先拆后点的调用方；**不擅自 confirm**，用 `stratix_mission_confirm` 放行、`stratix_mission_cancel` 撤掉。继承来的名单同样按既有口径对账：不存在的单位 id 剔除并在 `dropped_units` 里报数。拆解后父任务带上拆解审计记录（`decomposition`），它的收尾要等全部子任务 done（父聚合验收门，见 §2.6 的 aggregation 读回）；**已拆解的父任务不再出现在 `stratix_mission_ready` 的就绪队列里**（它的活已分给子任务，自己只做聚合验收 —— 要确认开工的是它的 pending 子任务；`stratix_mission_status` 对它的读数不变）。父任务名单上的单位仍挂在父任务名下（`unit.missionId` 指向父任务，不被子任务抢走）。回执的 `dependency_edges` 方向：`from` = 依赖方子任务（被阻塞的一方），`to` = 它的前置子任务（要先完成的一方）。
+> **错误**：`mission_not_found`（父任务不存在）/ `mission_terminal`（父任务已收尾）/ `illegal_transition`（父任务已拆解过，或 core 拒绝了这次拆解）/ `mission_capacity_exceeded`（子任务归属副本的编组任务数已满，可重试）/ `invalid_arguments`（children 数量、key / title / brief / depends_on_keys 的形状长度非法，或依赖 DAG 不合法）/ `internal_error`（命令没人接管，未落地）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": { "type": "string", "minLength": 1, "description": "要拆解的既有父编组任务 id（见 stratix_mission_status）。" },
+    "children": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 64, "description": "客户端 key：本次拆解内稳定且唯一（≤64 码点），依赖用它互相引用，落库后进父任务的 decomposition 审计记录。" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200, "description": "子任务标题（≤200 码点，与 stratix_mission_create 同一上限）。" },
+          "units": { "type": "array", "items": { "type": "string" }, "maxItems": 256, "description": "指派的战场单位 id 列表（可选，上限 256）。不传 = 继承父任务的 units，子任务落在 pending 待确认；传 [] = 待指派草稿（draft）。不存在的单位 id 由 core 按既有口径静默剔除并在 dropped_units 里报数。" },
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "子任务优先级 P0–P3；缺省继承父任务的 priority。" },
+          "instance_id": { "type": "string", "maxLength": 128, "description": "子任务归属副本 id（可选，≤128 码点）；缺省继承父任务的副本归属。" },
+          "brief": {
+            "type": "object",
+            "properties": {
+              "requirements": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "acceptance": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "deliverables": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "constraints": { "type": "string", "minLength": 1, "maxLength": 500 }
+            },
+            "required": ["requirements", "acceptance", "deliverables", "constraints"],
+            "additionalProperties": false
+          },
+          "depends_on_keys": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 64 }, "maxItems": 5, "description": "前置兄弟任务的 key 列表（可选，≤5 条）。只能引用本次拆解内的其他 key；自依赖 / 重复 / 引用拆解外的 key / 成环一律拒绝。落库时映射成真实子任务 mission id 写进 dependsOn。" },
+          "gate": { "type": "string", "enum": ["requirement-clarify", "requirement-match"], "description": "把这条子任务登记成需求门（可选）：requirement-clarify 需求澄清（开工前）/ requirement-match 需求对照（交付后），由需求守门角色把关。门没过时这条编组任务不会被角色任务 completed 自动关单。" }
+        },
+        "required": ["key", "title", "brief"],
+        "additionalProperties": false
+      },
+      "maxItems": 6
+    }
+  },
+  "required": ["mission_id", "children"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "parent_id": "mission_1753..._1", "parent_phase": "draft",
+  "children": [
+    { "key": "implementation", "mission_id": "mission_1754..._2", "title": "实现子任务", "phase": "pending",
+      "depends_on": [ "mission_1754..._3" ], "unit_ids": [ "unit_kimi" ], "instance_id": "wsp_sandbox" },
+    { "key": "research", "mission_id": "mission_1754..._3", "title": "研究子任务", "phase": "pending",
+      "depends_on": [], "unit_ids": [ "unit_codex" ], "instance_id": "wsp_sandbox" } ],
+  "decomposition": { "at": 1754000000000,
+    "children": [ { "key": "implementation", "mission_id": "mission_1754..._2" },
+                  { "key": "research", "mission_id": "mission_1754..._3" } ] },
+  "dependency_edges": [ { "from": "mission_1754..._2", "to": "mission_1754..._3" } ],
+  "dropped_units": 0,
+  "gates": [ ],
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1753..._1" } } } }
+```
+
+**映射**：只发**一条** `HudCommand.mission.decompose`（`missionId` + `specs`，specs 复用 `@stratix/task-engine` 的 `MissionDecompositionSpec`）；合同校验 / DAG 判定 / 物化 / 每副本容量 / 原子写入全在 core（`src/core/mission/manager.ts` 的 `decomposeMission` → 包里的 `validateMissionDecomposition` / `materializeMissionDecomposition` 纯函数）。MCP 在派发前调**同一份** `validateMissionDecomposition` 做领域预校验（规则只有一份，只为把非法合同挡在零副作用处），不复制、不改写任何 DAG / 物化 / 聚合规则；`children` 的 `depends_on` / `dependency_edges` / `decomposition` 一律由 core 实际落库的状态投影，不从入参反推。
+
+**失败口径**：core 的拒绝走 Notice（同步落库），工具在派发前记录既有通知 id、派发后比对 —— "命令后状态没变"绝不当成功：有拒绝 Notice 时把真实文案报出去（容量 → `mission_capacity_exceeded`，其余 → `illegal_transition`），一条新 Notice 都没有 = 命令没人接管 → `internal_error`（与 §2.5 create 的诚实口径一致）。core 的拆解是**原子**的（任一步失败整条作废），不存在半棵树。
+
+**需求门（v1.20，mission_1796617749310_16 R2）**：`children[i].gate` 可选；给了就把这条子任务登记成需求门。① `gate` **不进** `mission.decompose` 的 specs（core 的 `MissionDecompositionSpec` 没有这个字段），工具在条目上单独带着；取值非法 ⇒ `invalid_arguments`（报错带路径 `children[i].gate`）。② 派发前先看本进程有没有需求门账本（`host.requirementGates`）：有子任务要挂门而没有账本 ⇒ **派发前拒绝**（`internal_error`，与「数据面端口未接」同一口径；零副作用）—— 拆完才发现没地方登记，留下的就是一棵挂不上门的树。③ 拆解落地后按**审计记录顺序**把带 `gate` 的条目对回真实子任务 id，登记 `{ missionId: 子任务 id, kind: gate, parentMissionId: 父任务 id, instanceId: core 实际落库的副本 }`；登记冲突（账本拒绝）⇒ `internal_error`，并说清「拆解已落地、门没挂上」（登记是拆解之后的另一步，**不回滚拆解**）。④ 回执：`gates = [{ key, mission_id, kind }]`（没有门时为空数组）；带门的 children 条目多一个 `gate` 字段（没挂门的条目不出现这个键）。
+
+**门没过会怎样**：挂了门的编组任务，角色任务 completed 时 service 先解析需求守门角色写在交付里的裁定并记进账本 —— 门没过就写检查点、**不自动关单**；`stratix_mission_complete` 同样在派发前拒绝（§2.22）。协议（澄清单 / 对照单的围栏代码块）见 `docs/REQUIREMENT-GATE.md`。
+
+---
+
+### 2.22 `stratix_mission_complete`（v1.16 新增）
+
+> **排序位**：第 9.1 位（紧跟 `stratix_mission_cancel`；条目号 §2.22 按「只加不删」追加在末尾）。
+> **v1.16 新增**：`mission` 域的**人工关单面**（此前没有挂角色任务的编组任务 —— 纯文档单、人工推进的单 —— 在界面与 MCP 都**关不掉**）。
+
+**description**
+
+> 把一条**进行中**（running）的编组任务（mission）人工关单 —— 相位变成 done。
+> **何时用**：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。
+> **何时不用**：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。
+> **边界**：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。
+> **需求门**：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。
+> 常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。
+> **错误**：mission_not_found（任务不存在）/ illegal_transition（没开工，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": { "type": "string", "minLength": 1, "description": "编组任务 id（见 stratix_mission_status）。" }
+  },
+  "required": ["mission_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1796..._3", "title": "人工推进的单", "previous_phase": "running", "phase": "done",
+  "closed": true,
+  "note": "这条编组任务已关单（running → done）。",
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1796..._3" } } } }
+```
+
+**映射**：`HudCommand.mission.complete`（mission_1796653799586_19 K2 新增）→ core 的 `mission.completeMission`（`src/core/mission/manager.ts`）。守门 = 终态机只认 `running → done` + 父任务聚合验收门 `evaluateParentMissionCompletion` —— 与「挂了 mission_id 的角色任务 completed 自动收尾」是同一个函数，**不存在绕过聚合门的完成通道**（有未 done 的子任务时 `commit` 回 `children-incomplete`，manager 打一条 warn Notice、相位不变）。工具只发命令、回读状态，**不另写一套相位规则**。**回执自己核实**：命令之后回读 —— 相位真的变成 `done` 才算关单成功；没变 = core 拒绝了，把派发后新增的那条 warn Notice 原话带出去（`illegal_transition`），绝不把「命令后状态没变」当成功。
+
+| 错误码 | 触发 |
+|--------|------|
+| `mission_not_found` | `mission_id` 不在世界态里（查出来的，不是判出来的） |
+| `mission_terminal` | 任务已是终态（`done` / `cancelled`）—— 历史不改写 |
+| `illegal_transition` | 任务没开工（`draft` / `pending` / `confirmed`），或父任务聚合验收未过（有未 done 的子任务）—— 文案带 core 的拒绝原话；或挂了需求门且门未过（v1.20，派发前拒绝，相位不变）—— 文案带门的类型与状态，`hint` 按状态给下一步 |
+| `invalid_arguments` | `mission_id` 缺失 / 非字符串 / 为空 |
+| `internal_error` | 任务在关单过程中从世界态消失（不应发生） |
+
+**常规路径优先**：给角色任务带上 `mission_id`，角色任务 `completed` 时编组任务自动收尾（组合根调的是同一个 `completeMission`），**不需要**人工关单；`stratix_mission_complete` 只是给「没有挂角色任务的编组任务」补一个出口，不是收尾的常规手段。与 §2.15 `stratix_mission_cancel` 的分工：`cancel` 是**撤掉**从未开工的任务（走 `mission.remove`，不留痕）；本工具是**关单**在跑的任务（走 `mission.complete`，落 `done` 终态、留下历史）。叫停在跑的编组任务（`mission.cancel`，落 `cancelled`）在 MCP 面只开了一个口 —— 需求门卡住的 `running` 任务经 §2.15 的放弃出口（v1.21）；通用叫停仍只在界面侧，见 `docs/COMMAND-PARITY.md`。
+
+**需求门拦截（v1.20，mission_1796617749310_16 R2）**：存在性与终态预检之后、派发之前，工具按需求门账本（`host.requirementGates`）查这条编组任务的门 —— 登记了门且最近一次裁定不是 `passed` ⇒ 拒绝关单（一条命令都不发，相位不变）。`awaiting_answers`（回答待答问题后让需求守门重新裁定）/ `rejected`（按差距返修后重新对照）/ `malformed`（交付里要有可解析的裁定代码块）/ `open`（还没有裁定）四种未通过状态各有一句下一步，写在 `hint` 里；待答问题与差距也写在 `hint` 里。⚠️ 过渡口径：错误码暂借 `illegal_transition`（与本工具对 core 聚合验收门拒绝的报法同一口径）—— 专用码 `requirement_gate_not_passed` 尚未启用（结构化 `details` 自 v1.22 起启用；本处的借码不动，仍是过渡口径），见 §5.5 的 v1.20 行。core 的关单守门端口（`MissionManagerOptions.completionGuard`）是同一道门的兜底：gateway 装配时注入，没注入的宿主靠工具这一层拦。
+
+### 2.23 `stratix_context_get`（v1.17 新增）
+
+> **排序位**：第 28 位（排序位 28.1，排在工具清单**末尾** —— `context` 域本次新开；条目号 §2.23 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文读面** —— agent 每轮醒来先读它（≤ 2000 码点），不必重读大量历史才能恢复上下文。
+
+**description**
+
+> 读取一个项目实例的项目级上下文文件（context.md）全文与长度。
+> 何时用：每轮工作开头 —— 先读它再决定做什么；它是跨会话累积的「下一轮要知道」的短结论。
+> 何时不用：查任务级进度用 stratix_mission_status（编组任务检查点是任务级、随任务走）；查项目进度用 stratix_copilot_status。
+> 边界：只读、按 instance_id 隔离；全文上限 2000 码点；文件还没有时 content 为空串、exists=false（这是事实，不是读失败 —— 读失败会报 internal_error）。
+> 写：追加一条用 stratix_context_append；满了先压短再用 stratix_context_compact 替换（旧文归档进 context-history.md，不丢）。
+> 错误：invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" }
+  },
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "history_file": "context-history.md" } }
+```
+
+**映射与落点**：落点 = 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入（`src/stratix-gateway/index.ts` 的 `createCoreMcpHost({ contextFile })`）。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程（它管 `dataDir`）独占写；端口缺省 = 本进程没有上下文存储，工具如实报 `internal_error`，绝不回一个空文件假装「没有上下文」。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `instance_id` 给了但不是字符串 |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或读文件失败（`ContextFileError.code='io'`） |
+
+**与编组任务检查点的分工（任务级 vs 项目级）**：
+
+| 面 | 载体 | 生命周期 | 工具 |
+|----|------|----------|------|
+| 编组任务检查点 | 一条 mission 的记账行（`HudCommand.mission.checkpoint`） | 随那条任务走，任务撤掉时账也一起消失 | `stratix_mission_checkpoint`（§2.9） |
+| 项目级上下文 | `<dataDir>/<instanceId>/context.md` | 跨任务、跨会话，只增不删 | `stratix_context_get` / `_append` / `_compact`（§2.23 / §2.24 / §2.25） |
+
+why 分开：任务级记账回答「这条任务走到哪了」，项目级上下文回答「这个项目下一轮该知道什么」—— 后者要跨任务存活；把两件事塞进同一个面，会让任务收尾时误删项目级的结论。
+
+---
+
+### 2.24 `stratix_context_append`（v1.17 新增）
+
+> **排序位**：第 29 位（排序位 28.2，紧跟 `stratix_context_get`；条目号 §2.24 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文写面（追加）** —— 一轮结束时只写「下一轮要知道」的结论。
+
+**description**
+
+> 给一个项目实例的项目级上下文文件（context.md）追加**一行**结论（带 UTC 时间与来源）。
+> 何时用：一轮工作结束时，只写「下一轮要知道」的结论（在途任务 id、卡点、已拍板的决定、踩过的坑）。
+> 何时不用：任务级的过程记录用 stratix_mission_checkpoint（随编组任务走）；过程性的长文不要写进来 —— 上限只有 2000 码点。
+> 边界：只追加、不改写、不删行；一行一条，单条 ≤ 400 码点；追加后超过 2000 码点即拒绝（context_capacity_exceeded），文件不变。
+> 何时压缩：回执里 remaining 不足 200 码点，或追加被 context_capacity_exceeded 拒绝 —— 先 stratix_context_get 读全文，压成更短的版本，用 stratix_context_compact 替换，再追加。
+> 错误：invalid_arguments（空行 / 多行 / 单条超长 / 来源标记非法）/ context_capacity_exceeded（会超上限）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 400, "description": "一条结论：单行、非空白、不超过 400 码点。" },
+    "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "来源标记：谁写的（如 autopilot / copilot / 角色名）；1–32 位小写字母、数字、_ . : -。" }
+  },
+  "required": ["text", "source"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "appended": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接",
+  "warning": null } }
+```
+
+**映射与落点**：同 §2.23 —— 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写。追加是**只增不改**：每次写一行 `- <UTC 分钟> [<source>] <text>`，写文件用「临时文件 + rename」原子替换。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `text` 缺失 / 非字符串 / 为空或纯空白（`blank`）/ 含换行（`multiline`）/ 超 400 码点（`entry_too_long`）；`source` 缺失或不在 `1–32 位小写字母 / 数字 / _ . : -` 词表内（`invalid_source`）；`instance_id` 非法形状（`invalid_instance`） |
+| `context_capacity_exceeded` | 追加后全文会超过 2000 码点上限 —— **文件一个字都不改**（why 单列一码：模型据此去「先压缩再追加」，而不是把自己的文本改短一点再撞一次同样的墙） |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或写文件失败（`ContextFileError.code='io'`） |
+
+**为什么上限到了要先压缩**：全文上限 2000 码点、单条上限 400 码点。写满了以后**必须先压短才能继续追加**。**压缩由调用方（agent）自己读完再压** —— 本工具不调模型、不做自动摘要：自动摘要会把「哪些结论可丢、谁写的」这两件事交给一个看不见上下文的过程；调用方先用 `stratix_context_get` 读全文，自己判断哪些结论还值得留，压短后交给 `stratix_context_compact`。旧文**原样追加**到同目录的 `context-history.md`（只增不删）—— 压短不是删历史。
+
+---
+
+### 2.25 `stratix_context_compact`（v1.17 新增）
+
+> **排序位**：第 30 位（排序位 28.3，紧跟 `stratix_context_append`；条目号 §2.25 按「只加不删」追加在末尾）。
+> **v1.17 新增**：**项目级上下文写面（压缩替换）** —— 用更短的正文整体替换，旧文归档不丢。
+
+**description**
+
+> 把一个项目实例的项目级上下文文件（context.md）整体替换成调用方压好的更短正文，旧文归档。
+> 何时用：stratix_context_append 被 context_capacity_exceeded 拒绝，或 stratix_context_get 回执里 remaining 不足 200 码点。
+> 何时不用：只想追加一条结论用 stratix_context_append；压缩要自己读完再压（本工具不调模型、不做自动摘要）。
+> 边界：新正文必须比现在的短且不超过 2000 码点；旧全文原样追加到同目录的 context-history.md（只增不删）；文件为空时拒绝（没有可压的内容）。
+> 错误：invalid_arguments（正文为空 / 超上限 / 不比现在短 / 文件为空）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "instance_id": { "type": "string", "description": "项目实例 id；缺省为当前活跃实例，无活跃实例时为默认沙盒。" },
+    "content": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "压缩后的新正文（可多行），必须比现在的全文短。" },
+    "source": { "type": "string", "minLength": 1, "maxLength": 32, "description": "来源标记：谁写的（如 autopilot / copilot / 角色名）；1–32 位小写字母、数字、_ . : -。" }
+  },
+  "required": ["content", "source"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "instance_id": "wsp_sandbox", "exists": true,
+  "content": "- 2026-12-07T22:42Z [autopilot] 下一轮从 X 接\n",
+  "length": 40, "limit": 2000, "remaining": 1960, "line_count": 1,
+  "updated_at": 1765137720000,
+  "previous_length": 214,
+  "history_file": "context-history.md" } }
+```
+
+**映射与落点**：同 §2.23 —— 新的 `ContextFileStore`（`src/app/services/context-file.ts` 纯逻辑 + `src/app/services/persistence/context-file-node.ts` 落盘），经 `McpHost.contextFile` 端口注入。**这是一条新的文件型持久化面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写。压缩的顺序是：**先校验、再归档、最后替换** —— 任一校验不过（正文为空 / 超上限 / 不比现在短 / 文件为空），`context.md` 与 `context-history.md` **都不动**。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 正文为空或只有空行（`invalid_content`）/ 超 2000 码点（`invalid_content`）/ 不比现在的全文短（`not_smaller`）/ 文件是空的没东西可压（`nothing_to_compact`）；`source` 非法（`invalid_source`）；`instance_id` 非法形状（`invalid_instance`） |
+| `internal_error` | 本进程没有接 `contextFile` 端口（stdio 等宿主）；或写文件 / 写归档失败（`ContextFileError.code='io'`） |
+
+**旧文归档到哪**：压缩时把**旧全文原样**追加到同一实例目录下的 `context-history.md`（只增不删），每次压缩前加一个标题行 `## 压缩于 <UTC 分钟>（来源 <source>）`。压缩不丢历史 —— 只是把「上下文正文」这个短文件换成了更短的版本。
+
+---
+
+### 2.26 `stratix_dispatch_policy_get`（v1.27 新增）
+
+> **排序位**：第 32 位（排序位 29.1，紧跟 `stratix_context_compact` 的 28.3；条目号 §2.26 按「只加不删」追加在末尾）。
+> **v1.27 新增**：**调度策略读面** —— 读当前生效的调度策略（哪个池先领 / 强池留给谁 / 各池怎么分摊 / 预算多少），并说清它是从哪来的（落盘的那份 / 缺省 / 文件坏了之后的降级）。调度代码化：引擎不内置任何池顺序，策略是一份配置，副驾与人商量后经工具改它。
+
+**description**
+
+> 读取当前生效的调度策略：哪个池先领（priority）、强池留给谁（reserve）、各池怎么分摊（balance / weights）、预算多少（budgets）。
+> 何时用：和人商量池的用法之前先看现状；用 stratix_dispatch_policy_set 改完之后核对落盘的结果。
+> 何时不用：查某个 worker 的能力、并发、归属池不在这里。
+> 边界：只读。回执带 source —— file（落盘的那份）/ default（还没有策略文件，用的是不含任何池的缺省策略）/ degraded（策略文件坏了，降级用的缺省策略，problem 写明哪里不对：这时读到的不是你落盘的那份）。已经认领的任务不受策略变更影响。
+> 鉴权（v1.32 起，SAC FIX2 · A2-2）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试）。本工具没有 driver 入参，身份取端点的缺省 driver（公共端点 external:mcp / 副驾端点 ui-copilot）；`stratix_driver_claim` 不会隐式接管。
+> 错误：driver_not_active / invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{ "type": "object", "properties": {}, "additionalProperties": false }
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "policy": {
+    "version": 1,
+    "pools": { "glm": { "modelFamilies": ["glm"], "concurrency": 1, "wakeIntervalMs": 45000 },
+               "local": { "modelFamilies": ["qwen"], "concurrency": 2 } },
+    "priority": { "default": ["local", "glm"], "byKind": { "review": ["glm", "local"] } },
+    "reserve": {},
+    "claimGraceMs": 60000,
+    "balance": "weighted",
+    "weights": { "glm": 1, "local": 3 },
+    "budgets": {},
+    "unmatchedTimeoutMs": 600000,
+    "respectPoolHint": false,
+    "tierFloor": { "simple": ["simple", "medium", "hard", "unknown"], "medium": ["medium", "hard"], "hard": ["hard"] } },
+  "source": "file",
+  "problem": null,
+  "audit_file": "dispatch-policy-audit.jsonl" } }
+```
+
+- `policy`：现在生效的策略，是规范化后的样子（只含已知字段、固定结构的键按声明顺序、池名等表的键按码位序）。`source` 为 `default` / `degraded` 时它是**缺省策略** —— 不含任何池：`pools` / `priority.byKind` / `reserve` / `weights` / `budgets` 全空，`balance` 为 `cheapest-first`，`claimGraceMs` 60000，`unmatchedTimeoutMs` 600000，`respectPoolHint` false。
+- `source`：`file`（落盘的那份）/ `default`（还没有策略文件）/ `degraded`（策略文件坏了，降级用的缺省策略）。
+- `problem`：降级的原因 —— `source` 为 `degraded` 时有内容（不是合法 JSON，或不是合法策略 + 至多 5 条逐字段的问题），其余为 `null`。
+- `audit_file`：审计账本的文件名（相对 dataDir），只是指路；本工具不读账本。
+
+**映射与落点**：新的 `DispatchPolicyService`（`src/app/services/dispatch-policy-service.ts`）—— 读 `<dataDir>/dispatch-policy.json`，`JSON.parse` 后过 core 的 `validatePolicy`（`src/core/dispatch-policy`，零 IO 纯模块：types / defaults / validate / diff）；经 `McpHost.dispatchPolicy` 端口注入，组合根（`src/stratix-gateway/index.ts`）在接了 `dataDir` 的同进程宿主上接它。**这是一条新的文件型配置面** —— 不进 `WorldState`、不进 SQLite，由 service 进程独占写；与 `context.md`（每个项目实例一份）不同，调度策略是**整个部署共用**的一份配置，不按项目实例隔离。每次调用都重新读盘（不缓存）。
+
+**坏文件怎么处理**：文件存在但不合法（不是合法 JSON / 校验不过）⇒ 回缺省策略 + `source: "degraded"` + `problem` 写明哪里不对，同时打一行告警（`[dispatch-policy] …已降级为默认策略`；同一个坏文件只告警一次，内容换了再报）—— 一份坏配置不该让读口跟着失败，但回执必须让人看得出「现在生效的不是你落盘的那份」。文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）同样按 `degraded` 回，`problem` 写明原因。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 入参带了任何字段（本工具不收参数；未知字段由 §4.1 的统一 schema 门在 handler 之前拒收） |
+| `driver_not_active` | 当前端点的 driver 不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2）—— 判定在 handler 最前，只读、零副作用；`message` / `hint` 与 `stratix_task_assign` 的同一条拒绝一字不差 |
+| `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）—— 如实报错，**不回一份缺省策略充数**（「读不到」与「策略是空的」是两件事） |
+
+---
+
+### 2.27 `stratix_dispatch_policy_set`（v1.27 新增）
+
+> **排序位**：第 33 位（排序位 29.2，紧跟 `stratix_dispatch_policy_get`；条目号 §2.27 按「只加不删」追加在末尾）。
+> **v1.27 新增**：**调度策略写面（整份替换 + 两段式确认）** —— 不带 `confirm` 只校验、只回 diff；带 `confirm` 才落盘，并往审计账本追加一行（谁、为什么、改了什么）。
+
+**description**
+
+> 改调度策略（整份替换）。不带 confirm 只预览，带 confirm 才落盘；落盘的那一次追加一行审计（谁、为什么、改了什么）。
+> 何时用：人和你商量好了池的用法（如「MiniMax 额度恢复了，多用它」）—— 改 weights 或 priority.default；策略是一份配置，调度泵按它派活，改策略不用改代码、不用重启。
+> 何时不用：只想看现在的策略用 stratix_dispatch_policy_get；改某个 worker 的并发或归属池不在这里。
+> 怎么用：先不带 confirm 发一次 —— 只校验并回 diff，回执标 policy_preview，什么都不写；diff 与预期一致后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘（回执标 policy_applied）。
+> 边界：policy 是完整的新策略，不是补丁 —— 十一个必填字段都得给，不认识的字段拒绝；引用不存在的池、数字不是正数、priority.default 为空等一律不落盘，文案逐字段说明。previous_source 为 degraded 时 diff 是相对缺省策略算的（策略文件坏了），这次落盘会顺手把它修好。本工具只落盘与记审计，不派活：策略什么时候起作用取决于调度泵，已经认领的任务不受影响。
+> 鉴权（v1.32 起，SAC FIX2 · A2-2）：与 stratix_task_assign 同一把尺、同一个判定函数 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试）；不带 confirm 的预览与带 confirm 的落盘都要过，不是活跃驱动者连预览的 diff 也不给。本工具没有 driver 入参，身份取端点的缺省 driver（公共端点 external:mcp / 副驾端点 ui-copilot），审计行的 actor 就是它。
+> 错误：driver_not_active（当前端点不是项目的活跃驱动者，不可重试）/ invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "policy": { "type": "object", "additionalProperties": true, "description": "完整的新策略（整份替换，不是补丁）。池名只认小写字母开头，其后小写字母 / 数字 / -（最长 40 位；worker 画像的 pool 要逐字对上它）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "为什么改：一句话，不超过 500 码点，原样进审计账本。" },
+    "confirm": { "type": "boolean", "description": "缺省 false：只校验并回 diff，不落盘。看过预览的 diff 没问题后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘。" }
+  },
+  "required": ["policy", "reason"],
+  "additionalProperties": false
+}
+```
+
+`policy` 在 schema 门这一层是自由对象（`additionalProperties: true`）—— 它的形状由 core 的 `validatePolicy` 逐字段把关，不合规报专用码 `dispatch_policy_invalid`（文案逐字段），而不是 `invalid_arguments`（那一码留给「参数形状不对」）。
+
+**返回（成功）**
+
+```jsonc
+// 不带 confirm（缺省）：只校验、只回 diff，什么都没写
+{ "ok": true, "data": {
+  "status": "policy_preview",
+  "diff": [
+    { "path": "pools.glm", "kind": "added", "after": { "modelFamilies": ["glm"], "concurrency": 1, "wakeIntervalMs": 45000 } },
+    { "path": "pools.local", "kind": "added", "after": { "modelFamilies": ["qwen"], "concurrency": 2 } },
+    { "path": "priority.default", "kind": "changed", "before": [], "after": ["local", "glm"] },
+    { "path": "priority.byKind.review", "kind": "added", "after": ["glm", "local"] },
+    { "path": "balance", "kind": "changed", "before": "cheapest-first", "after": "weighted" },
+    { "path": "weights.glm", "kind": "added", "after": 1 },
+    { "path": "weights.local", "kind": "added", "after": 3 } ],
+  "previous_source": "default",
+  "problem": null } }
+
+// confirm=true：已落盘并追加一行审计
+{ "ok": true, "data": {
+  "status": "policy_applied",
+  "diff": [ /* 与预览回给的是同一份 */ ],
+  "previous_source": "default",
+  "problem": null,
+  "actor": "external:mcp",
+  "audit_file": "dispatch-policy-audit.jsonl" } }
+```
+
+- `status`：`policy_preview`（只校验、只回 diff，**什么都没写**）/ `policy_applied`（已落盘并记审计）。预览回执**没有** `actor` / `audit_file` 这两个键。
+- `diff`：逐字段的变更清单，相对**改之前生效的策略**算。每条 `{ path, kind, before?, after? }` —— `path` 是相对策略根的字段路径（`weights.glm` / `pools.local.concurrency` / `priority.default[1]`），`kind` 为 `added`（没有 `before`）/ `removed`（没有 `after`）/ `changed`；表（`pools` / `priority.byKind` / `reserve` / `weights` / `budgets`）整条新增或删除算一条；数组与标量整体比较（池顺序调换算 `priority.default` 一条 `changed`）；只是键的书写顺序变了不算变更。两份策略相同 ⇒ `[]`。顺序固定：同样的输入必得同样的清单。
+- `previous_source` / `problem`：改之前生效的策略从哪来、（降级时）为什么 —— 取值同 §2.26 的 `source` / `problem`。
+- `actor`：审计行里记的「谁改的」。MCP 面没有「谁在调」的身份，取宿主给端点标的缺省来源（`McpHost.defaultDriver`），没标就是公共端点的 `external:mcp` —— **它是端点的标签，不是经验证的身份**。
+
+**映射与落点**：同 §2.26 的 `DispatchPolicyService`（`preview()` / `set()`，同一个 `McpHost.dispatchPolicy` 端口）。**两段式走的是同一条代码路径** —— `preview()` 就是 `set()` 去掉写盘那两步，所以预览时校验通不通过、diff 是什么，落盘时就还是什么。`confirm=true` 的顺序是：**先校验、再读现状算 diff、写盘、最后记审计**：
+
+1. **校验**：`validatePolicy`（core）不合法 ⇒ `dispatch_policy_invalid`，策略文件与审计账本**都不动**（连 diff 都不算）；
+2. **读现状**：现有文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）⇒ `internal_error`，不拿新策略盖掉读不到的东西；
+3. **写盘**：`JSON.stringify(policy, null, 2)` 先写临时文件再 `rename` —— 磁盘上任何时刻要么是旧文件、要么是新文件，没有写了一半的中间态；
+4. **记审计**：往 `<dataDir>/dispatch-policy-audit.jsonl` **追加**一行 `{ at, actor, reason, diff }`（`at` 为写入时刻的 epoch 毫秒，`diff` 与回执里的同一份）。审计行写不进去 ⇒ 把策略文件退回改之前的样子（字节原样；原来没有文件就删掉），报 `internal_error`，文案里写明「这次改动不算数」—— 没有审计行的改动不算数。账本只追加，没有轮转，也没有读它的工具（要看历史直接读这个文件）。
+
+全程同步、没有 `await`，两次 `confirm` 天然一前一后，不会交错写坏文件。
+
+**内容守门（core 的 `validatePolicy`，全有或全无）**：不静默兜底 —— 缺字段不补缺省、未知字段不丢弃、非法数字不取整，一律报出来由调用方改。
+
+- 十一个必填字段一个不能少：`version`（现只认 `1`）/ `pools` / `priority` / `reserve` / `claimGraceMs` / `balance` / `weights` / `budgets` / `unmatchedTimeoutMs` / `respectPoolHint` / `tierFloor`（`simple` / `medium` / `hard` 三个难度各一份非空的档位名单；**缺省表由 A0 的 `tierCovers` 生成**、只有这一份实现 —— 简单任务四档都够（含 unknown）、中等要 medium / hard、难只要 hard，v1.31 起）；每一层不认识的字段都拒绝（文案点名这一层认哪些字段）。
+- 名字（v1.31 起池名与类别名分两套规范）：**池名**（`pools` 的键）只允许小写字母 / 数字 / `-`，1–40 位，以小写字母开头（`^[a-z][a-z0-9-]{0,39}$`）—— 池名只有一种写法，大写、下划线、点、数字开头、41 位一律 `dispatch_policy_invalid`（文案带「池名」两个字与这条规范）；它是池的**唯一出处**，worker 画像的 `pool` 必须逐字等于它（§2.30）。**任务类别名**（`priority.byKind` 的键与 `reserve.*.onlyFor` / `budgets.*.reserveFor` 里的项）仍只允许字母 / 数字 / `_` / `-`，1–64 位，以字母或数字开头。池名、名单里的项不许重复。
+- 引用：`priority.default` / `priority.byKind.*` 的项与 `reserve` / `weights` / `budgets` 的键必须是 `pools` 里已有的池；有池时 `priority.default` 至少要有一个池。
+- 数字：`claimGraceMs` / `unmatchedTimeoutMs` / `weights.*` / `budgets.*.perHour` / `pools.*.wakeIntervalMs` 必须是正的有限数；`concurrency` 必须是正整数；`balance` 只能是 `cheapest-first` / `weighted` / `manual`。
+- 池的可选字段（v1.33 起，SAC FIX3 · A2-5）：`pools.*.wakeIntervalMs` —— 这个池两次唤醒之间的最小间隔（毫秒），调度泵逐池取它，**不写 = 回落泵的全局可调项**（`tuning.poolWakeIntervalMs`，服务按节拍填）；显式 `undefined` 与不写一样。可选字段不落键：校验通过的策略里，没写它的池没有这个键。
+- 上限：池 / 类别 / 各类名单的条数各不超过 64；模型族是不带空白的非空字符串（不超过 64 码点）。
+- 问题清单逐字段写进 `message`（每条以字段路径开头，用「；」隔开，至多 50 条，超出的只报条数）。`pools` 自己不合规时跳过「引用了不存在的池」那一类检查 —— 否则每个引用都会跟着报一条，把真正的问题淹掉。
+
+**边界**：
+
+- `policy` 是**完整的新策略，不是补丁**：不存在「没写的字段沿用它原来的值」，所以先用 `stratix_dispatch_policy_get` 读现状、在它基础上改，再整份发回来。
+- 现有文件坏了（不是合法 JSON / 校验不过）：`previous_source` 为 `degraded`、`problem` 写明哪里不对，diff 相对**缺省策略**算；预览不修文件，`confirm` 落盘的那一次顺手把它修好。
+- 与现值完全相同的策略带 `confirm`：照常写盘并记一行审计（`diff` 为 `[]`）—— `confirm` 是一次明确的「就这么定」，不是「有变化才写」。
+- `reason` 去掉首尾空白后不能为空、不超过 500 码点，原样进审计行；它是调用方自述的说明，**不作为信任凭据**（同 §2.24 的 `source`）。
+- 本工具只落盘与记审计，**不派活、不动任务**：策略什么时候起作用取决于调度泵；已经认领的任务不受策略变更影响。
+- 服务自身的文件读写上限是 4 MiB（合法策略各项顶格实测约 194 万字节，一定写得进去也读得回来）；经 HTTP `/mcp` 发送时还受 MCP 侧 1mb 的帧上限约束（§4.4）。
+
+**鉴权**：同配置类工具的现行做法（`stratix_context_append` / `stratix_context_compact`，§2.24 / §2.25）—— 不另设鉴权、不设 driver 守门；能调到本工具就意味着已经能访问 `/mcp` 端点（stdio 子进程，或只绑 `127.0.0.1` 的 HTTP 端点，见 §4.4 安全边界）。约束靠三件事：必填的 `reason`、两段式 `confirm`、只追加的审计账本。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `policy` 不是对象或缺失；`reason` 缺失、全是空白或超过 500 码点；`confirm` 不是布尔；未知字段；宿主标的来源（审计行的 `actor`）为空或超过 100 码点（`DispatchPolicyError.code='invalid_meta'`） |
+| `dispatch_policy_invalid` | `policy` 内容不合规（`DispatchPolicyError.code='invalid_policy'`）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等，`message` 逐字段列出（每条以字段路径开头）；**不带 `confirm` 与带 `confirm` 都一样报**，策略文件与审计账本都不动 |
+| `driver_not_active` | 当前端点的 driver 不是项目的活跃驱动者（v1.32 起，SAC FIX2 · A2-2）—— 预览与落盘都要过；判定在 handler 最前，策略文件与审计账本一个字都不写，也不替调用方改驱动者注册表 |
+| `internal_error` | 本进程没有接 `dispatchPolicy` 端口（stdio 等宿主）；或现有策略文件读不出来（权限 / 不是普通文件 / 超过 4 MiB 上限）；或写文件 / 写审计失败（`DispatchPolicyError.code='io'`；审计写不进去时策略文件已退回原样，文案里说明） |
+
+---
+
+### 2.28 `stratix_label_define`（v1.28 新增）
+
+> **排序位**：第 34 位（排序位 29.3，排在工具清单**末尾** —— `label` 域本次新开；条目号 §2.28 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**受控标签词表的维护面**（调度代码化 A0）—— 任务要什么、worker 擅长什么，都只能取自这份词表；词表外的标签后续一律拒收（`unknown_label`）。**不走状态机**（§3.4）。
+
+**description**
+
+> 维护受控标签词表：加标签、移除标签、列出词表。标签形式是 <命名空间>:<名字>，命名空间四种：kind（活的样子）/ lang（语言）/ domain（模块）/ skill（技能）。
+> 何时用：入队任务或改 worker 画像前先看有哪些标签可用（action=list）；要用的标签不在词表里（拿到 unknown_label）就先加进去（action=add）；一个标签确实没人用了再移除（action=remove）。
+> 何时不用：查某个 worker 擅长什么 —— 用 stratix_capability_get；词表只回答「有哪些标签」，不回答「谁有这个标签」。
+> 边界：action=list 不接受 labels；add / remove 必须带 labels（一次最多 64 个），整批要么全成要么全不成（有任何一个被拒，文件一个字不改）；
+> 已在词表里的标签不能再加（invalid_arguments）；移除前查引用，仍有任务或画像在用的标签不能移除；单个命名空间最多 128 个标签。
+> 词表是调度配置（label-vocabulary.json），不进世界态，改了立即生效、不用重启。
+> 错误：invalid_arguments（标签形式不对 / 已在词表里 / action 与 labels 不匹配 / 仍有引用）/ unknown_label（要移除的标签不在词表里）/ internal_error（本进程没有词表存储，或写文件失败）。
+
+> ⚠️ **`action` 是切片合同点名的参数形状**（`add` / `remove` / `list`），与[附录 C](#附录-c新工具评审清单)「无 `action` / `op` / `mode` 这类万能枚举参数」不一致。取舍：三个取值围绕同一份词表、共用同一套参数（只有 `labels`），不是「一个取值一套参数」的万能枚举；切片合同逐字给了工具名与参数，拆成三件不在本切片写范围 —— 记在这里供评审裁决。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "action": { "type": "string", "enum": ["add", "remove", "list"], "description": "add = 把标签加进词表；remove = 从词表移除（先查引用）；list = 列出全部标签。" },
+    "labels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100, "description": "一个标签：<命名空间>:<名字>。" }, "maxItems": 64,
+                "description": "add / remove 必填：要加或要移除的标签（一次最多 64 个）；list 不接受。" }
+  },
+  "required": ["action"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```jsonc
+// action=list（从没写过盘：回内置的起始词表，不落盘）
+{ "ok": true, "data": {
+  "action": "list",
+  "vocabulary": { "kind": ["bugfix", "docs", "evidence", "feature", "integration", "release-verify", "review", "tests", "ui-tweak"],
+                  "lang": ["css", "python", "ts"],
+                  "domain": ["docs", "engine", "gateway", "hud", "mcp"],
+                  "skill": ["integration", "release", "review", "vision"] },
+  "total": 21, "file": "label-vocabulary.json" } }
+```
+
+```jsonc
+// action=add（action=remove 把 added 换成 removed，其余同形）
+{ "ok": true, "data": {
+  "action": "add", "added": ["domain:scheduler"],
+  "vocabulary": { /* 改后的整份词表（四类齐全、各按码位序），形状同上 */ },
+  "total": 22, "file": "label-vocabulary.json",
+  "poll": { "tool": "stratix_label_define", "args": { "action": "list" } } } }
+```
+
+**映射与落点**：落点 = 新的 `LabelStore`（纯逻辑在 `src/core/labels/vocabulary.ts`：解析 / 校验 / 增删全是纯函数；落盘 `src/app/services/persistence/label-store.ts`），经 `McpHost.labelStore` 端口注入（`src/stratix-gateway/index.ts` 的 `createCoreMcpHost({ labelStore })`）。**这是一条新的文件型持久化面** —— `<dataDir>/label-vocabulary.json`（`{ version, savedAt, labels: { kind, lang, domain, skill } }`；文件里的键叫 `labels`，线上回执里叫 `vocabulary`），不进 `WorldState`、不进 SQLite，由 service 进程（它管 `dataDir`）独占写，写文件用「同目录临时文件 + rename」原子替换。**不发 `HudCommand`、不走状态机**（§3.4）：工具只做「读盘 → 逐个算 → 落盘」，读-算-写之间没有 `await` —— 一批标签里任何一个被拒就不写盘，**文件一个字都不改**。
+
+**「空」是什么**：词表不是从零长出来的 —— 文件不存在（从没写过：**不落盘、不记日志**）与文件损坏都回到**起始词表**（内置基线 21 个：kind 9 / lang 3 / domain 5 / skill 4，`INITIAL_LABEL_VOCABULARY`），不是四个空清单。坏文件（读不出来 / JSON 坏 / 版本或字段不合法）降级时**打一行带文件路径的日志**，文件原样不动，下一次成功写盘把它盖掉 —— 丢的只是「后加的标签」，内置的那批还在。
+
+**引用计数**：移除前经端口 `McpHost.countLabelReferences(label) → { tasks, profiles }` 查还有多少任务、多少画像在用它；`tasks` 或 `profiles` 大于 0 ⇒ 拒。v1.31 起组合根挂上了真实计数（`src/stratix-gateway/service/label-ports.ts` 的 `createLabelReferenceCounter`）：`tasks` = 世界态里 `labels.kind` 对应的 `kind:<名字>`、或 `requires` / `excludes` 含它的任务数（**任何相位都算**，含已收尾的历史任务 —— 移除一个还被任务单引用的标签，那张任务单的筛选条件就永久失效；世界态的任务列表有上限，被挤掉的旧任务不计）；`profiles` = 能力登记表里 `labels` 含它的记录数。stdio 等没挂这个端口的宿主仍用恒回 0 的缺省实现（`noLabelReferences`）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `action` 缺失或不在 `add` / `remove` / `list` 内；`list` 带了 `labels`；`add` / `remove` 没带 `labels` 或是空数组；`labels` 超过 64 个或有非字符串 / 空串项；标签**形式不合法**（命名空间不在四种内 / 名字不是 `[a-z0-9-]+` / 大小写不对 / 带空白 —— **原样读入、不 trim**：`kind:tests ` 带尾空格是「不合法」，不会被洗成 `kind:tests` 加进去）；要加的标签已在词表里；命名空间到了 128 个的上限；要移除的标签仍有引用（失败信封带 `details { label, tasks, profiles }`）—— 以上**文件一个字都不改** |
+| `unknown_label` | 要移除的标签不在词表里（失败信封带 `details.unknown`；**文件不变**） |
+| `internal_error` | 本进程没有接 `labelStore` 端口（stdio 等宿主）；或写文件失败（**本次修改没有落盘**，词表还是改动前的样子） |
+
+---
+
+### 2.29 `stratix_capability_get`（v1.28 新增）
+
+> **排序位**：第 35 位（排序位 29.4，紧跟 `stratix_label_define`；条目号 §2.29 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**能力登记表读面**（调度代码化 A0）—— 一个「通道 + 模型」能做什么：能力档 / 模态 / 标签 / 池 / 并发 / 提示词模板。
+
+**description**
+
+> 读能力登记表：不带 key 列出全部 worker 画像的摘要；带 key 读一条的全文（模态声明、证据、提示词模板）。
+> 何时用：派活前看哪个 worker 擅长什么（能力档、模态、标签、池、并发）；拿到 capability_not_found 后确认 key 的写法；改画像前先读回现状。
+> 何时不用：改画像用 stratix_worker_profile_set；查有哪些标签可用用 stratix_label_define（action=list）。
+> 边界：只读。记录按 key 码位序稳定排序；key 的形式是 <通道>+<模型>（如 openclaw+newapi/qwen4-35b-a3b）。列表只回摘要，章程与剧本正文要带 key 才读。
+> 能力档按任务族分开记（code / docs / ui / analysis），unknown 表示没评测过（只能领简单任务且必须过评审）。
+> 错误：invalid_arguments / capability_not_found（登记表里没有这个 key）/ internal_error（本进程没有能力登记表存储）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>；缺省列出全部记录的摘要。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" }
+  },
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+不带 `key` —— 列全部记录的摘要（登记表最多 64 条，整份回，`truncated` 恒 `false`）：
+
+```json
+{ "ok": true, "data": {
+  "records": [
+    { "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+      "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+      "modalities_supported": ["vision"], "labels": ["kind:tests", "lang:ts"],
+      "pool": "local", "concurrency": 2,
+      "evidence": { "evaluated_at": null, "stale": false },
+      "templates": { "charter": true, "playbook_count": 1 } } ],
+  "returned": 1, "total": 1, "truncated": false, "file": "capability-registry.json" } }
+```
+
+带 `key` —— 一条记录的全文（摘要之外多出模态声明、证据明细、章程与剧本正文；缺席的可选项回 `null`，不出 `undefined`）：
+
+```json
+{ "ok": true, "data": { "record": {
+  "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+  "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+  "evidence": { "evaluated_at": null, "stale": false, "prior": {}, "record": {} },
+  "modalities": { "vision": { "native": false, "via_tool": "image_reader", "granted": true, "probe": "probe-48 @ 2026-12-09 通过" } },
+  "modalities_supported": ["vision"],
+  "labels": ["kind:tests", "lang:ts"],
+  "pool": "local", "concurrency": 2,
+  "templates": { "charter": "交付前自测；报告写明没做的事", "playbooks": { "kind:tests": "先跑定向测试再交" } } } } }
+```
+
+| 字段 | 说明 |
+|------|------|
+| `competence` | 四个任务族（`code` / `docs` / `ui` / `analysis`）的能力档，恒四键齐全：`simple` / `medium` / `hard` / `unknown` |
+| `modalities` | 六项模态（`vision` / `image_gen` / `video_gen` / `audio_gen` / `browser` / `computer_use`）里**声明了的**那几项；每项 `{ native, via_tool, granted, probe }`。没声明 = 不支持 |
+| `modalities_supported` | **具备**的模态：`native: true`，或 `via_tool` 非空且 `granted: true`（经工具授权支持）。只声明了工具但没授权的不在列（声明了 ≠ 具备） |
+| `labels` | 擅长哪类活，取自受控词表（§2.28）；码位序、已去重 |
+| `evidence`（全文） | `evaluated_at`（没有回 `null`）、`stale`（没有回 `false`），外加两份明细：`prior[族] = { first_pass: { simple, medium, hard }, out_of_scope, bench, at }`（先验评测）、`record[族] = { outcomes: [{ difficulty, passed, at }] }`（后验档案）。**只由评测写入**（`stratix_capability_eval` 留给后续切片）—— v1.28 里没有工具写它，经 `stratix_worker_profile_set` 新建的记录证据恒为空（`prior` / `record` 回 `{}`、`evaluated_at` 回 `null`） |
+| `evidence`（摘要） | 只有 `evaluated_at` 与 `stale` 两个读数 |
+| `templates` | 全文回 `{ charter, playbooks }` 正文；摘要只回 `{ charter: 是否有, playbook_count: 份数 }` |
+
+**映射与落点**：落点 = 新的 `CapabilityStore`（纯逻辑在 `src/core/capability/`；落盘 `src/app/services/persistence/capability-store.ts`），经 `McpHost.capabilityStore` 端口注入。**这是一条新的文件型持久化面** —— `<dataDir>/capability-registry.json`（`{ version, savedAt, records: [...] }`，最多 64 条、按 key 码位序），不进 `WorldState`、不进 SQLite，由 service 进程独占写。文件不存在 ⇒ 空表（**不记日志**：从没登记过是事实，不是故障）；读不出来 / JSON 坏 / 版本或字段不合法 / **任意一条记录校验不过 / 同一个键出现两次** ⇒ **整份判损坏、降级为空表并打日志**（不半恢复：半张表会让调度以为「没有别的 worker」），不报错。端口缺省 = 本进程没有登记表存储，如实报 `internal_error`，不回一个空列表冒充读到了。
+
+**线上格式与落盘格式**：线上按 MCP 惯例 snake_case（`via_tool` / `first_pass` / `out_of_scope` / `evaluated_at` / `modalities_supported` / `playbook_count`），落盘文件按领域格式 camelCase（`viaTool` / `firstPass` / `outOfScope` / `evaluatedAt`）。翻译只在工具层，core 与落盘不认识线上键名。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `key` 给了但不是字符串 / 超 200 码点（schema 门）。只有空白的 `key` **不报错** —— 读参时先 trim（`src/stratix-gateway/mcp/args.ts` 的 `optionalString`，与既有工具同一口径），trim 完是空串就按「没给」处理 ⇒ 列全部；查找用的也是 trim 后的 `key` |
+| `capability_not_found` | 带 `key` 读而登记表里没有这条记录 —— `key` 形状不对（如少了 `+`）也是这一码：读面不猜、不回一个空记录。失败信封带 `details.key` |
+| `internal_error` | 本进程没有接 `capabilityStore` 端口（stdio 等宿主） |
+
+---
+
+### 2.30 `stratix_worker_profile_set`（v1.28 新增）
+
+> **排序位**：第 36 位（排序位 29.5，紧跟 `stratix_capability_get`；条目号 §2.30 按「只加不删」追加在末尾）。
+> **v1.28 新增**：**worker 画像的声明部分写面**（调度代码化 A0）—— 按 `key` 写入：在就改、不在就新建。证据不在这里改（只由评测写入）。**不走状态机**（§3.4）。
+
+**description**
+
+> 改一个 worker 画像的声明部分：能力档、模态、标签、池、并发、提示词模板。key 在登记表里就改，不在就新建（新建的记录四个任务族都是 unknown）。
+> 何时用：新通道 / 新模型接进来时登记它能做什么；评测评出结果后把某个任务族的档位写上；授予或撤掉一项模态（如看图）；调整它所在的池与并发；挂上章程与剧本。
+> 何时不用：只看画像用 stratix_capability_get；加标签用 stratix_label_define（这里的 labels 必须已在词表里）。证据（先验评测 / 后验档案）不在这里改，它只由评测写入。
+> 边界：key 的形式是 <通道>+<模型>。patch 里给了的字段才动：competence / modalities 逐键合并，某个键给 null 即清除（族回到 unknown、模态撤掉声明）；
+> labels 整体替换；pool / concurrency / templates.charter 给 null 即清掉；templates.playbooks 逐标签合并，给 null 删那一份。空 patch 被拒。
+> pool 必须是调度策略里已定义的池名（池的唯一权威是 stratix_dispatch_policy_get 看到的 pools；画像上的 pool 只是「这个 worker 属于哪个池」的标注）；池名以小写字母开头，其后小写字母 / 数字 / -，最长 40 位。
+> labels 最多 64 个且必须在词表内；章程不超过 6000 码点，单份剧本不超过 3000 码点，一条记录最多 16 份剧本。
+> 回执的 changed 列出真正改变了取值的字段（值没变的不列）；重复发同一个 patch 不会产生第二条记录。
+> 错误：invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试：先用 stratix_dispatch_policy_get 看现有池，没有就先 stratix_dispatch_policy_set 定义）/ internal_error（本进程没有存储或调度策略，或写文件失败）。
+
+**inputSchema**（等价缩写：四个任务族、六项模态各只把形状写一遍，逐字的 schema 以 `tools/list` 为准）
+
+```jsonc
+{
+  "type": "object",
+  "properties": {
+    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>（如 openclaw+newapi/qwen4-35b-a3b）；不在登记表里就新建。" },
+    "patch": {
+      "type": "object",
+      "properties": {
+        "competence": {
+          "type": "object",
+          "properties": {
+            // code / docs / ui / analysis 各一项，形状相同（description 只在末尾注明是哪个族）；enum 含 null（v1.31：允许 null 的可枚举字段必须把 null 写进 enum）
+            "code":     { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown", null], "description": "能力档：simple / medium / hard / unknown；unknown = 没评测过（只能领简单任务且必须过评审）；null = 这个族回到 unknown。（code 族）" },
+            "docs":     { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown", null], "description": "……（docs 族）" },
+            "ui":       { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown", null], "description": "……（ui 族）" },
+            "analysis": { "type": ["string", "null"], "enum": ["simple", "medium", "hard", "unknown", null], "description": "……（analysis 族）" }
+          },
+          "additionalProperties": false,
+          "description": "按任务族写能力档；没给的族不动。"
+        },
+        "modalities": {
+          "type": "object",
+          "properties": {
+            // vision / image_gen / video_gen / audio_gen / browser / computer_use 各一项，形状相同
+            "vision":       { "type": ["object", "null"], "required": ["native"], "additionalProperties": false,
+                              "description": "模态声明：native 原生支持；或 { native: false, via_tool: 工具名, granted: true } 经工具授权支持；null = 撤掉这项声明。",
+                              "properties": {
+                                "native":   { "type": "boolean", "description": "是否原生支持。" },
+                                "via_tool": { "type": ["string", "null"], "maxLength": 128, "description": "经哪个工具支持（工具名）；原生支持时省略或给 null。" },
+                                "granted":  { "type": "boolean", "description": "这个工具当前是否已授权；经工具支持必须为 true 才算具备。" },
+                                "probe":    { "type": ["string", "null"], "maxLength": 500, "description": "探针证据（如「probe-48 @ 2026-12-09 通过」）；声明要有证据。" } } },
+            "image_gen":     { /* 同 vision */ },
+            "video_gen":     { /* 同 vision */ },
+            "audio_gen":     { /* 同 vision */ },
+            "browser":       { /* 同 vision */ },
+            "computer_use":  { /* 同 vision */ }
+          },
+          "additionalProperties": false,
+          "description": "模态声明，逐项合并；某一项给 null 即撤掉这项声明。"
+        },
+        "labels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 100, "description": "一个词表内的标签：<命名空间>:<名字>。" }, "maxItems": 64,
+                    "description": "这个 worker 擅长哪类活（整体替换）；必须都在词表内。" },
+        "pool": { "type": ["string", "null"], "minLength": 1, "maxLength": 64, "description": "所在的池（小写字母、数字、._-）；null = 清掉。" },
+        "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64, "description": "最多同时接几条任务（1..64）；null = 清掉。" },
+        "templates": {
+          "type": "object",
+          "properties": {
+            "charter":   { "type": ["string", "null"], "maxLength": 6000, "description": "章程正文（边界、交付协议、报告格式；不超过 6000 码点）；null = 清掉。" },
+            "playbooks": { "type": "object", "additionalProperties": true, "description": "剧本：{ \"<任务标签>\": 正文 }，逐标签合并；某个标签给 null 即删掉这份剧本。" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["key", "patch"],
+  "additionalProperties": false
+}
+```
+
+**patch 语义**（一句话：**给了的字段才动，映射逐键合并，null 清除**）
+
+| 字段 | 语义 | 给 `null` |
+|------|------|----------|
+| `competence` | 按任务族逐键合并；族、档不在词表内或是个空对象 ⇒ 拒。**inputSchema 的 `enum` 含 `null`**（v1.31）：type 允许 null 的可枚举字段必须把 `null` 写进 enum —— 否则合规的客户端侧校验器（ajv / zod / 各家 MCP client）会按 enum 拒掉服务端其实收的 `null`；schema 门的 enum 对 `null` 同样生效（enum 含 `null` 才收），两边一个口径 | 这个族回到 `unknown` |
+| `modalities` | 逐项合并；六项之外的名字 ⇒ 拒；声明形状 `{ native（必填）, via_tool?, granted?, probe? }`，空对象 ⇒ 拒 | 撤掉这项声明（= 不支持） |
+| `labels` | **整体替换**（去重、码位序；空数组 = 清空这条记录的标签）；必须都在词表内（§2.28），有词表外的 ⇒ `unknown_label` | 不接受（schema 门拒） |
+| `pool` / `concurrency` | 整体替换；**pool 必须逐字命中调度策略 `pools` 里已有的池名**（v1.31：池名以小写字母开头，其后小写字母 / 数字 / `-`，最长 40 位 —— 策略里定义不出别的写法；形状预检仍放宽到小写字母 / 数字 / `._-`、≤ 64 位，过得了形状却对不上策略的 ⇒ `unknown_pool`）/ 并发是 1..64 的整数 | 清掉 |
+| `templates.charter` | 整体替换；非空白正文 ≤ 6000 码点（按码点算，不 trim） | 清掉章程 |
+| `templates.playbooks` | 逐标签合并；键必须是合法标签、值是非空白正文 ≤ 3000 码点；一条记录最多 16 份（合并后超了 ⇒ 拒） | 删掉这份剧本（删光后 `playbooks` 键整个消失；章程还在时 `templates` 留下章程） |
+
+**返回（成功）**（受理回执：`record` 是改后记录的摘要，形状同 §2.29 列表里的 `records[]` 每一条）
+
+```json
+{ "ok": true, "data": {
+  "key": "openclaw+newapi/qwen4-35b-a3b", "created": true,
+  "changed": ["competence", "modalities", "labels", "pool", "concurrency", "templates"],
+  "record": { "key": "openclaw+newapi/qwen4-35b-a3b", "runtime": "openclaw", "model": "newapi/qwen4-35b-a3b",
+              "competence": { "code": "medium", "docs": "hard", "ui": "simple", "analysis": "unknown" },
+              "modalities_supported": ["vision"], "labels": ["kind:tests", "lang:ts"],
+              "pool": "local", "concurrency": 2,
+              "evidence": { "evaluated_at": null, "stale": false },
+              "templates": { "charter": true, "playbook_count": 1 } },
+  "poll": { "tool": "stratix_capability_get", "args": { "key": "openclaw+newapi/qwen4-35b-a3b" } } } }
+```
+
+**映射与落点**：同 §2.29 的 `CapabilityStore`，另经 `McpHost.labelStore` 读词表（`patch.labels` 必须都在词表里）。合并的裁决全在 core 的 `applyCapabilityPatch`（`src/core/capability/patch.ts`，纯函数、不改入参）：工具只做「读盘 → 算 → 落盘」。顺序是 **先校验（`key` → patch 形状 → 词表 → 容量）、再合并、最后落盘** —— 任一步被拒，`capability-registry.json` **一个字都不改**；读-算-写之间没有 `await`，单进程里并发的两次调用不会互相盖掉对方的修改。
+
+**`key` 的形式**：`<通道>+<模型>`，在第一个 `+` 处切（模型名里可以再有 `+`）；通道是小写字母、数字、`._:-`（以字母或数字开头，≤ 64 位），模型非空、不含空白、≤ 128 位，整个 `key` ≤ 200 位。读参时先 trim（同 §2.29，`requireString`）：回执里的 `key` 是 trim 后的；trim 完是空串（如只给空白）⇒ `invalid_arguments`。形状不对 ⇒ `invalid_arguments`（不拼一个解析不回来的键）。
+
+**幂等**：重复发同一个 patch ⇒ 第二次回 `created: false, changed: []`（值没变的不列），**不产生第二条记录**（§3.4）。
+
+**证据只由评测写入**：`evidence`（先验评测 / 后验档案 / 评测时刻 / `stale`）在 patch 里**没有入口**（带了 ⇒ 不认识的字段，拒）。`stratix_capability_eval` 留给后续切片 —— v1.28 里登记表上的证据恒为空，能力档靠人 / 副驾经本工具声明。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `key` / `patch` 缺失；`key` 形状不对；patch 是空对象或带不认识的字段（含 `evidence`）；上表任一形状 / 上限不满足（不认识的族 / 档 / 模态、空对象、标签形式不合法或超过 64 个、池名 / 并发越界、剧本超过 16 份、正文空白或超长、`via_tool` / `probe` 超长）；登记表已有 64 条记录且 `key` 是新的（登记表没有删除工具：确认真的用满了，手动整理 `dataDir` 下的 `capability-registry.json`）—— 以上**文件一个字都不改** |
+| `unknown_label` | `patch.labels` 里有不在词表里的标签（失败信封带 `details.unknown`：保持 patch 里的顺序、已去重；**文件不变**） |
+| `unknown_pool` | `patch.pool` 给了非 null 的值，却不是调度策略 `pools` 里已有的池名（v1.31；池的唯一权威是策略）。失败信封带 `details.pool`（那个池名）；**文件不变** |
+| `internal_error` | 本进程没有接 `capabilityStore` 或 `labelStore` 端口（stdio 等宿主）；或 `patch.pool` 给了非 null 的值而本进程没有接 `dispatchPolicy` 端口（核对不了就不落盘）；或写文件失败（**本次修改没有落盘**，画像还是改动前的样子） |
+
+---
+
+### 2.31 `stratix_task_enqueue`（v1.29 新增）
+
+> **排序位**：第 37 位（排序位 29.6，紧跟 `stratix_worker_profile_set` 的 29.5；条目号 §2.31 按「只加不删」追加在末尾）。
+> **v1.29 新增**：**拉取式任务的入队面** —— 把一件带 SPEC 的活放进待领池，不派给任何角色；承接人到 worker 用 `stratix_task_claim`（§2.32）认领时才定。
+
+**description**
+
+> 把一件活放进待领池（拉取式任务）：只入队、不派给任何角色，等 worker 用 stratix_task_claim 认领时才定承接人。
+> 何时用：副驾和人商量出一件可独立交付的活（有明确的 SPEC、写范围与验收命令），交给池里的 worker 去干。
+> 何时不用：要指定某个角色立刻去干 —— 用 stratix_task_assign。
+> 边界：入队即返回，不等开工。title 必填（trim 后 1..80 码点、单行）；prompt 是 SPEC 全文（不含标题行）；
+> 落库的需求全文 = "# <title>" + 空行 + prompt，拼接后整体上限 20000 码点。
+> kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。
+> kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。
+> delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。
+> priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。
+> timeout_ms 缺省 600000、上限 3600000；idle_timeout_ms 缺省不启用，传 0 用推荐默认 180000。
+> 任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。
+> driver 是入队方的项目活跃驱动者标识（缺省 = 当前 MCP 端点身份）；外部 agent 先用 stratix_driver_claim 显式接管再携同一 driver 入队。
+> mission_id 给了就把任务挂在那条编组任务上；编组任务不存在时拒收（mission_not_found），零副作用：不建单。
+> 错误：invalid_arguments（title / prompt / kind / 标签形状 / 交付合同 / 超时越界、顶层或 delivery 内的未知字段）/
+> unknown_label（kind / requires / excludes 不在受控词表，不可重试：先 stratix_label_define）/ driver_not_active（不可重试）/ mission_not_found（不可重试）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "title": { "type": "string", "minLength": 1, "description": "任务标题（必填）：trim 后 1..80 码点、单行。落库的需求全文 = \"# <title>\" + 空行 + prompt；候选清单与任务看板用这个标题。" },
+    "prompt": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "SPEC 全文（任务指令原文，不含标题行）；拼接标题后整体上限 20000 码点。" },
+    "kind": { "type": "string", "minLength": 1, "maxLength": 100, "description": "任务类型（必填），传裸名字，如 tests / feature / review；不带 kind: 前缀。" },
+    "family": { "type": "string", "enum": ["code", "docs", "ui", "analysis"], "description": "任务族（决定比哪一维的能力档）：code / docs / ui / analysis；缺省不标。" },
+    "difficulty": { "type": "string", "enum": ["simple", "medium", "hard"], "description": "难度档：simple / medium / hard；缺省不标。" },
+    "risk": { "type": "string", "enum": ["low", "medium", "high", "critical"], "description": "风险类：low / medium / high / critical；缺省不标。" },
+    "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"], "description": "优先级 P0–P3，候选排序的第一键；缺省按 P2。" },
+    "needs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 32, "description": "需要的模态能力（如 vision）；每项一个名字。" },
+    "requires": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 32, "description": "worker 必须有的标签，<命名空间>:<名字>，如 [\"lang:ts\"]。" },
+    "excludes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 32, "description": "worker 不能有的标签，<命名空间>:<名字>。" },
+    "pool_hint": { "type": "array", "items": { "type": "string", "minLength": 1 }, "maxItems": 32, "description": "池提示（副驾与人商量后的建议，如 [\"local\"]）；每项一个名字。" },
+    "base_ref": { "type": "string", "minLength": 1, "maxLength": 255, "description": "隔离工作区的基点 ref（分支 / 标签 / 提交号）；缺省 origin/master。" },
+    "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 600000, "description": "这条任务每轮 CLI 执行的超时（毫秒）；缺省 600000，上限 3600000。" },
+    "idle_timeout_ms": { "type": "integer", "minimum": 0, "maximum": 3600000, "description": "连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值。" },
+    "mission_id": { "type": ["string", "null"], "description": "关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 不挂编组任务。id 不存在 → mission_not_found（拒收，不建单）。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" },
+    "delivery": {
+      "type": "object",
+      "description": "交付合同（必填）：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []。认领时 Stratix 据此建隔离 worktree。",
+      "properties": {
+        "allowedPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。" },
+        "forbiddenPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "default": [], "description": "禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。" },
+        "verificationCommands": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。" }
+      },
+      "required": ["allowedPaths", "verificationCommands"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["title", "prompt", "kind", "delivery"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12",
+  "title": "给 MCP 网关补错误码文档",
+  "status": "queued",
+  "source": "pull",
+  "instance_id": "wsp_sandbox",
+  "kind": "docs",
+  "requires": ["lang:ts"], "excludes": [], "needs": [], "pool_hint": [],
+  "family": "docs", "difficulty": "simple", "risk": "low",
+  "priority": "P2",
+  "mission_id": null,
+  "driver": "ui-copilot",
+  "pipeline": { "stage": "queued", "attempts": 0 },
+  "workspace": {
+    "base_ref": "origin/master",
+    "allowed_paths": ["docs"], "forbidden_paths": [], "verification_commands": ["npm run typecheck"] },
+  "timeout_ms": 600000,
+  "idle_timeout_ms": null,
+  "queued_at": 1765137720000,
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1765..._12" } },
+  "claim": { "tool": "stratix_task_claim" } } }
+```
+
+（`priority` 回的是**生效**的那一档 —— 没给就是缺省的 P2。`claim` 只指工具、不给 `args`：认领的入参是 worker 自己的凭据（唤醒票或 `worker_id`），入队方没有也不该有。回执没有 `character` / `wait` —— 没有承接角色可等，开工与否用 `poll` 查相位。）
+
+**映射与落点**：`HudCommand.task.assign` + `source: 'pull'`（`src/core/types.ts`）→ `src/core/runtime.ts` 同步直调 `core/task/manager` 的**入队分支**。与派单分支的差别只有三处 —— 不找承接人（任务挂在占位承接人 `pool:unclaimed` 名下，认领时才定）、任务落进**当前副本**（没有角色可跟随归属）、发 `task.enqueued` 而**不发 `task.queued`** —— 角色队列的泵只认 `task.queued`，拉取式任务不会被泵领走。core 契约**只增不改**：`task.assign` 多一组可选字段（`source` / `spec` / `labels` / `family` / `difficulty` / `needs` / `risk` / `priority` / `poolHint` / `pipeline`）与两条事件（`task.enqueued` / `task.claimed`），不新增命令、不新增相位。**不新增 `HudCommand`** —— 入队复用既有命令链路（§5.3「加参数优于改语义」：缺省行为逐字不变，`source` 缺省 = 派单式）。
+
+**落库**：`character_tasks` 增 `source` / `priority` / `task_meta` 三列（schema v18 → v19；纯加列，可空无 DEFAULT，存量行不迁）。旧库 / 旧快照里的任务读出来一律按派单式归一（`source` 缺省即 `push`）。
+
+**鉴权与容量**：与 `stratix_task_assign` 同一把尺 —— 发命令前先做零副作用的先拒（`driver_not_active` / `task_capacity_exceeded`，上限 `MAX_TASKS=100`，**每副本**口径），core 入队分支会再守一次；命令通道是 fire-and-forget，工具靠**状态差分**确认落地（回读新出现的拉取式任务），没落地时按 core 的拒收 Notice 分辨原因，不谎报成成功。
+
+**副驾白名单**：本工具在 Atlas 副驾专用端点（`/mcp/copilot`，`src/stratix-gateway/mcp/copilot.ts`）的白名单里 —— **副驾只入队**；`stratix_task_claim` / `stratix_task_heartbeat` 不在（认领与续租是 worker 的事，§2.32 / §2.33）。公共端点 `/mcp` 三件都有。v1.31 起副驾端点另加了调度配置五件（§2.26–§2.30：`stratix_dispatch_policy_get` / `_set` / `stratix_label_define` / `stratix_capability_get` / `stratix_worker_profile_set`；评测 `stratix_capability_eval` 仍只在公共端点），词表校验与引用计数两个端口在两个端点上是同一份实现。
+
+**幂等**：本工具**不带幂等键**，也没有 `origin` / `character` 参数（未知字段一律拒收）—— 重复调用产生重复任务，遵守 §3.4 的通则。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `title` 空白 / 含换行 / 超过 80 码点；`prompt` 缺失或拼接标题后超过 20000 码点；`kind` 不是裸名字（含空白或冒号）；`requires` / `excludes` 不是 `<命名空间>:<名字>` 形状或每类超过 32 项；`needs` / `pool_hint` 的项不是单个名字；`delivery` 缺失，或 `allowedPaths` / `verificationCommands` 为空、路径不合规（绝对路径 / `..` / 反斜杠 / `.git`）；`base_ref` 不是合法 ref（`-` 开头 / 含空白或控制字符 / 超过 255 码点）；`timeout_ms` / `idle_timeout_ms` 越界；枚举字段取值非法；顶层或 `delivery` 内的未知字段（运行期 schema 门） |
+| `unknown_label` | `kind`（按 `kind:<名字>`）/ `requires` / `excludes` 里有不在受控词表里的标签（v1.31 起组合根挂了词表校验口；service 进程的 HTTP 端点一定查）。失败信封带 `details.unknown`（不在词表里的完整标签）；零副作用：不建单。不可重试 —— 先 `stratix_label_define`（action=list 看词表 / action=add 加标签）或改成已有的标签（§2.28） |
+| `driver_not_active` | 入队方的 `driver` 不是项目活跃驱动者 —— 发命令前的零副作用先拒；命令发出后没落地且复查发现 driver 在这一拍被换掉，也回它（不可重试） |
+| `mission_not_found` | `mission_id` 在编组任务名册里不存在（零副作用：不建单；不可重试） |
+| `task_capacity_exceeded` | 当前副本的在办任务到了上限 100（每副本口径；可重试：等在办任务收尾后重试） |
+| `internal_error` | 命令发出后回读不到新任务、也没有 core 的拒收 Notice（本进程没有 core 运行时接管这条命令）；或回读到一条工具层没预期的 core 拒收 Notice（入队口与 core 的驱动者口径对不上）—— 按原话带回，不改参数重试 |
+
+---
+
+### 2.32 `stratix_task_claim`（v1.29 新增）
+
+> **排序位**：第 38 位（排序位 29.7）。
+> **v1.29 新增**：**拉取式任务的认领面** —— worker 一步到位拿到 SPEC 全文、交付合同与隔离工作区；认领是**原子**的。
+
+**description**
+
+> 从待领池认领一件拉取式任务：一步到位拿到 SPEC 全文、交付合同与隔离工作区（worktree 路径 / 分支 / 基点提交）；认领是原子的。
+> 何时用：worker（池里的执行者）有空位、要领活干。带泵签发的唤醒票（wake_ticket）；没有票时自报 worker_id，
+> 鉴权退回 driver 授权（与 stratix_task_assign 同一把尺），回执 identity = driver-fallback。
+> 何时不用：只看池里有什么、先不领 —— 传 claim:false（仍要带 wake_ticket 或 worker_id：候选对每名 worker 不一样）。
+> 把活放进池里用 stratix_task_enqueue。
+> 边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执（identity 标的是那条认领当时凭的凭据，不随这次调用改写），拿到的都能直接开工。
+> scope_token：作用域令牌（st_…，明文只随这份回执给一次；同一张票重放回的是同一枚），与这份租约同寿。
+> 后续调用把它放进 Authorization: Bearer，或以 scope_token 入参随每次调用携带（v1.33 起；两种载体同一校验，头优先）—— 带它的调用只能动这一条任务、只能调作用域白名单里的工具（查状态 / 结果、续租、交付 / 失败 / 提问）；过期或已吊销后带它的调用一律被拒。
+> 本进程没接凭据口时 scope_token 为 null。
+> 认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 15 分钟，到期前用 stratix_task_heartbeat 续租，
+> 否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。
+> limit（1–3，缺省 1）只在 claim:false 时生效：最多回几条候选；返回带 returned / total / truncated。
+> 错误：wake_ticket_invalid（票未知 / 过期 / 已回收，或与 worker_id 不是同一个 worker；不可重试）/
+> claim_conflict（可重试：票面的任务已被别人领走或占住；details.next_candidate 是此刻最合适的下一条，带 worker_id 或新票重新认领）/
+> task_not_claimable（不可重试：票面的任务都领不了 —— 依赖未满足 / 写范围互斥 / 已不在排队，见 details.tasks）/
+> no_claimable_task（可重试：没有可领的 —— 无候选或全被排除，details.reason 说明是哪种）/
+> driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error（工作区托管器缺失或同步落库失败：任务原样留在池里）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "泵签发的唤醒票（签发时只回给 worker 的那一份）。带了票 ⇒ worker 身份来自票。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权，回执 identity = driver-fallback。带了票时必须与票是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim": { "type": "boolean", "default": true, "description": "false = 只看候选，不认领。" },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "claim:false 时最多回几条候选（1–3）；认领时不起作用。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。" }
+  },
+  "additionalProperties": false
+}
+```
+
+（没有 `required`：`wake_ticket` 与 `worker_id` 二选一由 handler 裁决，都没给回 `invalid_arguments`。）
+
+**返回（成功 —— 认领到）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12",
+  "identity": "wake_ticket",
+  "worker_id": "worker-7",
+  "workspace": { "path": "<worktree 绝对路径>", "branch": "stratix/task_1765..._12", "baseCommit": "3f2a91c..." },
+  "spec": { "text": "# 给 MCP 网关补错误码文档\n\n...", "version": 1 },
+  "delivery": { "allowedPaths": ["docs"], "forbiddenPaths": [], "verificationCommands": ["npm run typecheck"] },
+  "verification_commands": ["npm run typecheck"],
+  "scope_token": "st_<id>.<secret>",
+  "claim_epoch": 1,
+  "lease_until": 1765138620000,
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1765..._12" } },
+  "heartbeat": { "tool": "stratix_task_heartbeat", "args": { "task_id": "task_1765..._12" } } } }
+```
+
+（`identity` = 这条认领当时凭的凭据：`wake_ticket`（票）或 `driver-fallback`（没有票、自报 `worker_id`）。`delivery` 是任务上的交付合同对象原样透出 —— 键是任务字段的 camelCase；`verification_commands` 是它的 snake_case 副本，没声明交付合同时为 `[]`。任务没声明工作区合同时（不经 MCP 入队的待领任务）`workspace` / `delivery` 为 `null`、不备 worktree。）
+
+**`scope_token`（v1.31 起）**：认领成功处签发的作用域令牌（§4.5），明文只随这份回执给出一次、落盘只存哈希；绑定这条任务 / 这名 worker / 这个 `claim_epoch`，有效期 = 这次认领的租约时长 **+ 5 分钟余量**（v1.32 起；此前 = 租约时长）；`stratix_task_heartbeat` 续租成功时**同步续这枚令牌**（仍是同一枚，不重签），令牌始终比当前租约多活 5 分钟。同一张票重放、同一 worker 已有在办任务时回的是同一份回执（同一枚令牌）。为 `null` 的两种情形：本进程没接凭据口；这条在办任务不是本进程认领的（明文不在本进程，不另签一枚）。签不出来（凭据登记表写失败 / 在期凭据满）时认领按失败收尾（任务 `failed`，回 `internal_error` 并说明任务去向）—— 没有令牌的认领不开工。
+
+**令牌的两种载体（v1.33 起，SAC B05b；v1.40 起补齐只读侧）**：后续调用把令牌放 `Authorization: Bearer` 头（§4.5），**或**放进白名单里已实现工具的入参 `scope_token` —— worker 协议五件（`stratix_task_claim`（仅 `claim:false`）/ `_heartbeat` / `_complete` / `_fail` / `_question`）+ `stratix_review_submit`（v1.36 起）+ 四件只读（`stratix_task_status` / `stratix_task_result` / `stratix_registry` / `stratix_capability_get`，v1.40 起）—— 给没有头载体能力的 worker（如泵经嵌入式 exec 起的无头进程）。两种载体**同一校验、同一口径**（哈希 / 有效期 / 任务绑定 / 白名单全一样，`scope-guard.ts` 的一处判定），头优先于入参；键不存在时行为与 v1.32 之前逐字一致（legacy 判定不变）。白名单外的工具不声明这个入参键（运行期 schema 门会拒）—— 它们仍可用头载体；stdio 没有 `Authorization` 头，所以 stdio 宿主上入参载体是唯一能让带票 worker 落进作用域约束的路。修前（v1.33–v1.39）只读四件没声明这个键，带令牌查状态会被 schema 门拒成 `invalid_arguments`（「参数 scope_token 不是已知字段」）—— worker 认领后第一步查状态就被逼着把令牌摘掉，退回 legacy 全权（R3 的 E4-C 实测），R3-03 的安全面原地归零。
+
+**返回（成功 —— `claim:false` 只看候选）**
+
+```json
+{ "ok": true, "data": {
+  "claim": false,
+  "candidates": [
+    { "task_id": "task_1765..._12", "title": "给 MCP 网关补错误码文档", "kind": "docs", "priority": "P2", "waitingMs": 900000 } ],
+  "excluded": [ { "task_id": "task_1765..._13", "reason": "scope_conflict" } ],
+  "returned": 1, "total": 1, "truncated": false } }
+```
+
+**映射与落点**：**不经 core 命令总线** —— 经宿主端口 `McpHost.claimPullTask` 直达 app 层 `task-service` 的 `claimPullTask`（`src/app/services/task-service.ts`），由它调 core 的 `TaskManager.claimTask`。读-判-写在**一个同步段**里完成，次序是：
+
+1. **校验票** —— 带了票，worker 身份来自票；同时自报的 `worker_id` 与票不是同一个 worker ⇒ 当票无效（不泄露票的归属）。没有票 ⇒ 身份自报，鉴权退回 driver 授权（与 `stratix_task_assign` 同一把尺）。
+2. **重读任务 + 重算候选与互斥**（纯函数，`src/core/task/claim.ts`）—— 候选 = 当前副本里 `queued` 的拉取式任务；排除原因三种：`dependency_unmet`（挂的编组任务依赖未满足）/ `scope_conflict`（`allowedPaths` 与任何**在办**任务前缀重叠）/ `held_for_other`（别的 worker 的票把这条任务点作首选、90 秒软预留还没过）。排序：`priority`（P0 → P3，缺省 P2）→ 入队时间 → id。
+3. **定目标** —— 票面有任务提示 ⇒ 只领票面上的（首选 → 备选）；没有提示 ⇒ 按排名领第一条。
+4. **工作区前提**（提交之前）—— 任务声明了交付合同就要有项目根与 worktree 托管器才领；缺件**不认领**（任务原样留在池里，不因环境缺件被判失败）。
+5. **原子提交**（`claimTask`，一次 `setState`）—— 重读 → 状态机裁相位（只认拉取式的 `queued`）→ 提交前复核互斥 / 软预留 / 依赖 → **同步落库**（抛错 = 没落上，整次认领作废：状态原引用返回，任务仍是 `queued`，票不消费）→ 写入认领记录 `claim { workerId, epoch, leaseUntil, wakeTicketId? }`、相位 `queued → running`；事件 `task.claimed` 在**落库与写入之后**才发。
+6. **提交之后**（只有赢家走到这里）—— 准备隔离工作区（worktree / 分支 / 基点提交），回执。
+
+**原子性**：从进 `claimPullTask` 到 `claimTask` 返回**没有任何 `await`**（唯一的异步段在第 6 步、认领提交之后）—— 同一事件循环里并发认领同一件任务恰好一个成功，后来者重读到的相位已经不是 `queued`。同步落库失败时回执失败（`internal_error`），任务仍是 `queued`。
+
+**提交后工作区备不出来**：认领此刻已经落地（内存 + 库都是 `running`，状态机没有「退认领」）—— 走派单式同一处置：任务如实 `failed`；回 `internal_error`，hint 写明「这次认领已提交、任务已按失败收尾」；票不退（一票至多一次认领）。
+
+**唤醒票**：`issueWakeTicket({ workerId, taskHints, ttlMs, bindTaskId? })` → `{ id, secret, expiresAt }`（`src/core/task/wake-ticket.ts`）—— 票台缺省 10 分钟有效、**一次性**，幂等键是票 id；调度泵签票时显式给 `ttlMs` = 首个租约（15 分钟）+ 10 分钟 = 25 分钟（`PUMP_WAKE_TICKET_TTL_MS`，v1.32 起）。**回执唯一绑定（v1.37，SAC FIX5 · R4-01）**：泵签票时带 `bindTaskId` = 计划点名的那条首选任务，认领入口按它校验 —— 票面绑定了任务而这次认领要回的是另一条在办任务的回执 ⇒ `wake_receipt_mismatch`（认领没提交、票不消费、worker 不受罚）；等副驾（`needs_copilot`）的在办任务不再被绑定票的认领当作占位（否则泵叫醒的 worker 会被旧任务的回执顶掉，新任务永远领不到 —— 与调度泵的并发位口径同一句）。泵侧每拍按票据日志对账：票被换成了绑定之外的任务 ⇒ `task.wake_receipt_mismatch` 事件 + 撤票、绑定任务当拍重排。票是凭据：**只进不出**（secret 不进回执 / Notice）。票台在内存（每个服务实例一张，进程重启即清空）；本切片只提供签发函数与内存表，**泵在后续切片调用**。
+
+**会话复用（SAC E14）**：泵给 worker 起会话的复用决策由开关 `STRATIX_SESSION_REUSE` 管（缺省 off；off 时 spawn 形态与现状逐字节一致）。五槽缓存结构与决策器常数见 [SAC-SESSION-REUSE.md](SAC-SESSION-REUSE.md)—— 本开关不改任何 MCP 工具的入参语义。
+
+**幂等（§3.4 通则的例外）**：重复**认领**不产生第二个实体，回的是**同一份回执**而不是错误 —— ① 同一张票重复调用 ⇒ 回那一次的结果（票过期之后再重放 ⇒ `wake_ticket_invalid`）；② 同一 worker 已有在办的拉取式任务 ⇒ 直接回那条任务的回执（票不消费）。两种情况下 `identity` 标的都是**那条认领当时**凭的凭据，不随这次调用改写。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 既没有 `wake_ticket` 也没有 `worker_id`（只看候选也要身份：候选对每名 worker 不一样）；`worker_id` / `driver` 含空白或控制字符、超过 100 码点；`limit` 不在 1–3；未知字段（运行期 schema 门） |
+| `wake_ticket_invalid` | 票未知 / 已过期 / 已回收，或与同时给出的 `worker_id` 不是同一个 worker（不可重试；不带 `details`） |
+| `claim_conflict` | 票面的任务已被别的 worker 领走或占住（可重试）：`details.tasks` 逐条给票面任务的去向（`claimed_by_other` / `held_for_other` / `dependency_unmet` / `scope_conflict` / `unavailable`），`details.next_candidate` 是此刻对这名 worker 最合适的下一条（没有 = `null`） |
+| `task_not_claimable` | 票面的任务都领不了、且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队）—— 带 `details.tasks` 与 `details.next_candidate`；或提交前复核不通过（任务在提交前被领走 / 已不在排队）—— 这种不带 `details`（不可重试） |
+| `no_claimable_task` | 没有票（或票面没有任务提示）时没有可领的（可重试）：`details.reason` = `no_candidates`（待领池里没有排队的拉取式任务）或 `all_excluded`（有但全被排除），`details.excluded` 逐条给排除原因，`details.next_candidate` = `null` |
+| `wake_receipt_mismatch` | 票绑定的任务与这次认领要对上的任务不一致：回执作废、认领没提交、票不消费（不可重试；不带 `details`；v1.37）—— 向编排方报告换票，别拿同一张票反复重试，也别改干别的任务 |
+| `driver_not_active` | 没有票、`driver` 不是项目活跃驱动者（不可重试） |
+| `internal_error` | 本进程没接认领口（与 service 不同进程的宿主）；任务声明了交付合同但执行环没有项目根 / worktree 托管器 —— **认领没提交**，任务仍在队列里；同步落库失败 —— 认领没提交，任务仍是 `queued`；提交后隔离工作区备不出来 —— 认领已提交，任务已按失败收尾。后三种 hint 各自写明是哪一种 |
+
+**「池空」与「被抢走」是两个码**：不带票的 worker 来晚了（任务已被别人领走、池里没有别的可领）回 `no_claimable_task`（`reason = no_candidates`）—— 这不是冲突，是「此刻没活」；带票的 worker 发现票面的任务被别人领走或占住才回 `claim_conflict`，并尽量给下一条候选（「输了不白跑」）。
+
+---
+
+### 2.33 `stratix_task_heartbeat`（v1.29 新增）
+
+> **排序位**：第 39 位（排序位 29.8）。
+> **v1.29 新增**：**拉取式任务的续租面** —— 给自己认领持有中的任务延长租约。
+
+**description**
+
+> 给一条自己认领中的拉取式任务续租（stratix_task_claim 拿到的 task_id）：把租约再延一个缺省周期（15 分钟）。
+> 何时用：活还在干、离 lease_until 快到了 —— 在到期前调一次。
+> 何时不用：还没认领（先用 stratix_task_claim）；任务不是拉取式、或不在认领持有中。
+> 边界：续租不改变相位与 claim_epoch。租约到期后没续 ⇒ 任务被标过期并递增 claim_epoch，之后续租被拒（task_not_claimable）。
+> 续租成功时同步续这条任务的作用域令牌（v1.32 起）：令牌有效期 ≥ 续租后的租约 + 5 分钟，仍是同一枚令牌。
+> 本工具不校验调用方身份（没有 worker_id / epoch 入参）—— 持有校验由后续能力接。
+> 错误：task_not_found（任务不存在，不可重试）/ task_not_claimable（不是认领持有中的拉取式任务，或租约已过期；不可重试）/
+> invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "要续租的任务 id（stratix_task_claim 回执里的 task_id）。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12", "status": "running", "claim_epoch": 1,
+  "lease_until": 1765139520000, "lease_ms": 900000,
+  "heartbeat": { "tool": "stratix_task_heartbeat", "args": { "task_id": "task_1765..._12" } } } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.heartbeatPullTask` 直达 app 层 `task-service` 的 `heartbeatPullTask`（先顺带扫一遍到期的租约）→ core 的 `renewTaskLease`：任务在 `running`、持认领记录、租约未过期才续（`leaseUntil = now + leaseMs`，缺省 `DEFAULT_CLAIM_LEASE_MS = 900000`）；不改相位、不改 `claim_epoch`；续租后的认领记录落盘（尽力落一次）。
+
+**租约**：认领后租约缺省 15 分钟，到期前续租。到期没续 ⇒ app 层的巡检（每 60 秒一趟；认领与心跳入口也顺带扫）把任务**标过期并递增 `claim_epoch`**（认领记录上落 `expiredAt`；相位不变、不重排、不收进程 —— 重排与收尾由后续切片接）；过期之后旧 worker 的 epoch 作废，续租被拒。**例外（v1.30）**：停在 `needs_copilot` 等回答的阻塞提问（§2.36）**不计租约** —— 这一轮已经结束、没人心跳，巡检也不把它标过期（标过期会把挂起的提问一并抹掉，任务就从「需要你」里消失）；认领与 `claim_epoch` 保持有效，阶段挪出 `needs_copilot` 后恢复计租约。
+
+**边界**：本工具**不校验调用方身份**（没有 `worker_id` / epoch 入参）—— 持有校验（作用域令牌）由后续能力接；不在副驾白名单里（副驾只入队，§2.31）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_found` | 任务 id 不在状态里（不可重试） |
+| `task_not_claimable` | 不是认领持有中的拉取式任务（不是拉取式 / 不在 `running` / 没有认领记录），或租约已过期（不可重试；不带 `details`） |
+| `invalid_arguments` | `task_id` 缺失 / 空白；未知字段（运行期 schema 门） |
+| `internal_error` | 本进程没接续租口（与 service 不同进程的宿主） |
+
+---
+
+### 2.34 `stratix_task_complete`（v1.30 新增）
+
+> **排序位**：第 40 位（排序位 29.9）。
+> **v1.30 新增**：**worker 协议的交付面** —— 拉取式任务的结局只能由 worker **显式声明**；会话结束了却没有结果，不算交付（SAC B04）。
+
+**三件结局工具共用的口径**（§2.34 / §2.35 / §2.36）：
+
+- **只对调用方持有的在办 pull 任务生效**，与 `stratix_task_claim` 同一把尺判 worker 身份：带 `wake_ticket` ⇒ 身份来自票、不问 driver，且 `task_id` 必须**等于这张票换来的那条任务**（票已换成别的任务 ⇒ `wake_ticket_invalid`）；没有票 ⇒ 自报 `worker_id`，鉴权退回 driver 授权（`driver_not_active`）。带 `st_…` 作用域令牌（§4.5）时，`task_id` 必须等于令牌绑定的任务，否则入口的中央 scope guard 直接回 `task_scope_violation`（此时身份仍要带 `wake_ticket` 或 `worker_id`：守门不把令牌里的身份交给工具）。
+- **持有校验**（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在 app 层 `task-service` 的一个同步段里）：任务不在 ⇒ `task_not_found`；不是 pull 任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下 ⇒ `task_not_held`（`details.reason` 说明是哪一种）；租约已过期（`claim_epoch` 已递增）或给出的 epoch 对不上 ⇒ `claim_epoch_mismatch`（DESIGN §9.6：旧 epoch 的结局一律作废）。「给出的 epoch」取自三处之一：入参 `claim_epoch`（`stratix_task_claim` 回执里的那个）、调用带的唤醒票（票换来的那次认领的 epoch）、调用带的作用域令牌（守门放行时已把它绑定的 epoch 补成入参的 `claim_epoch`，§4.5）。同一个 worker 租约过期后重新认领时，旧回合还活着、自报的还是同一个 `worker_id` —— 只比 worker id 挡不住，靠它挡。**fencing 是必选项（v1.32 起，SAC FIX2 · F-04）**：任务的认领记录带 epoch 而三处一处都没给到 ⇒ 同样 `claim_epoch_mismatch`（此前不带只按 worker id 与租约状态判）；认领记录本身没有 epoch 的老任务不比对。
+- **不在副驾白名单里**：这三件是 worker 用的（副驾只入队，§2.31）。
+- **回合结束不算交付**：`source = pull` 的任务，transport 结束时若没收到显式的 complete / fail，收尾成 `failed`、原因 `worker_exited_without_result`、`pipeline.attempts + 1`、output 带输出尾部 —— 这条规则**不是 MCP 工具**，是 app 层 `task-service` 的服务入口 `endPullTaskRound`（纯函数裁决 `adjudicateWorkerRoundEnd`）；push 任务不受影响。阻塞提问挂起（`pipeline.stage = needs_copilot`）时回合结束**不判失败**（worker 在等回答）。调用方**必带**这一轮起跑时的认领 epoch（`claimEpoch`，v1.38 起 fencing 必选，SAC FIX5 · R4-03 收口 R3-02 的半边）：任务已被重新认领 ⇒ 这一轮是旧回合，不动它（`stale_round`，记一笔归档轨迹、不改任务状态）；租约到点了但还没人重新认领的，仍按失败收。**发起方（v1.32 起，SAC FIX2 · F-05）**：app 层 `task-service` 的 `runPullTaskRound({ taskId, claimEpoch?, agentKind? })` —— 给认领持有中的 pull 任务跑一轮 worker transport，transport 一结束（`done` / `error` / 流结束 / 抛错）就带上起跑时的 epoch 调 `endPullTaskRound`；同一条任务在一个进程里至多一轮在途。它不是 MCP 工具；谁去叫它开工（泵的唤醒适配器）是后续切片的事。
+
+**description**
+
+> 交付：显式声明「这条拉取式任务做完了」—— 任务收尾成 completed，output 是 summary，pipeline.stage = delivered，提交号记进任务现场。
+> 何时用：worker（stratix_task_claim 认领到任务的那一方）做完了、验收也过了 —— 在回合结束前调一次。
+> 何时不用：还没做完（继续干，到期前用 stratix_task_heartbeat 续租）；干不成 —— 用 stratix_task_fail；
+> 有阻塞问题要问 —— 用 stratix_task_question。
+> 边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；
+> 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.34 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。
+> 回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。
+> 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/
+> task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
+> driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "要交付的任务 id（stratix_task_claim 回执里的 task_id）。" },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "交付摘要（成为任务的 output，最长 2000 字）：做了什么、怎么验证的。" },
+    "commit": { "type": "string", "minLength": 1, "maxLength": 100, "description": "提交号（可选）：记进任务现场（pipeline.commit）。" },
+    "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。入参 / wake_ticket / 作用域令牌三处至少要给得到一处（带作用域令牌调用时入口自动补上）；一处都没有 ⇒ claim_epoch_mismatch。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。" }
+  },
+  "required": ["task_id", "summary"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12", "status": "completed", "stage": "delivered", "commit": "abc1234",
+  "claim_epoch": 1, "identity": "driver-fallback",
+  "result": { "tool": "stratix_task_result", "args": { "task_id": "task_1765..._12" } } } }
+```
+
+没给 `commit`（或只给了空白）⇒ 回执 `commit: null`，`pipeline` 里不落 `commit` 键。
+
+**映射与落点**：经宿主端口 `McpHost.completePullTask` 直达 app 层 `task-service` 的 `completePullTask` → core 的 `completeTask`：相位 `running → completed`、output = `summary`；**不经 core 命令总线**。`pipeline` 先于相位落地（`stage = delivered`、带 `commit`、清掉上一次的 `lastError`），所以收尾事件（`task.completed`）带出去的就是最终那份现场；给了 `commit` 时往这条任务的会话流记一条 `task_complete` 步骤。终态收尾与既有路径同一份：工作区租约结清、回流 / 编组任务回报照常。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_held` | 不是 pull 任务（`details.reason = not_pull`）/ 不在 `running`（`not_running`；终态不改写历史）/ 没有认领记录（`no_claim`）/ 在别的 worker 名下（`other_worker`，文案不泄露持有者是谁）；`details` 另带 `task_id` 与任务此刻的 `status`（不可重试） |
+| `claim_epoch_mismatch` | 租约已过期（认领记录上落了 `expiredAt`、`claim_epoch` 已递增）：旧 epoch 的结局一律作废；或入参 `claim_epoch` 与任务当前的认领 epoch 对不上（同一个 worker 重新认领后，旧回合晚到的结局）；或任务的认领记录带 epoch、而入参 / 唤醒票 / 作用域令牌一处都没给到（v1.32 起：fencing 必选）；`details` 带 `task_id` 与 `status`（不可重试） |
+| `task_not_found` | 任务 id 不在状态里（不可重试） |
+| `wake_ticket_invalid` | 票未知 / 已回收，或这张票换来的是**别的**任务（`task_id` 与票绑定的任务不符）（不可重试；不带 `details`）。**票过期不算无效**（v1.32 起）：换过任务的票过期后仍可用来对它换来的那条任务报结局（有效期只管「能不能拿它认领」），没换过任务的票过期即无效 |
+| `driver_not_active` | 没有票、`driver`（缺省 = 当前 MCP 端点身份）不是项目活跃驱动者 |
+| `invalid_arguments` | `task_id` / `summary` 缺失或空白；`summary` 超过 2000 码点；`commit` 含空白或超过 100 码点；既没有票也没有 `worker_id`；未知字段 |
+| `internal_error` | 本进程没接结局口（与 service 不同进程的宿主） |
+
+---
+
+### 2.35 `stratix_task_fail`（v1.30 新增）
+
+> **排序位**：第 41 位（排序位 29.91 —— 位次是数字，`29.10` 就是 `29.1`，会排到 `29.2` 之前，所以 `29.9` 之后用 `29.91` / `29.92`）。
+> **v1.30 新增**：**worker 协议的失败面** —— 干不成要**显式**报，原因码才准；不报就结束回合同样按失败收（原因记成 `worker_exited_without_result`）。
+
+**description**
+
+> 干不成：显式声明「这条拉取式任务做不下去」—— 任务收尾成 failed，pipeline.lastError 同步成「原因码：说明」。
+> 何时用：worker（stratix_task_claim 认领到任务的那一方）确认做不成 —— SPEC 说不清、复现不了、被写范围挡住、环境起不来……
+> 何时不用：只是有个问题想确认、但还能往下做 —— 用 stratix_task_question（blocking:false）；
+> 不做了想撒手 —— 同样本工具（原因码按实情选），别让回合空结束。
+> 边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；
+> 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.34 起：守门校验通过即身份，workerId / epoch 取自令牌））。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，
+> 任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。
+> 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/
+> task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
+> driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "要报失败的任务 id（stratix_task_claim 回执里的 task_id）。" },
+    "reason_code": { "type": "string", "enum": ["spec_unclear", "cannot_reproduce", "out_of_scope_blocked", "environment", "other"], "description": "原因码：spec_unclear（SPEC 说不清）/ cannot_reproduce（复现不了）/ out_of_scope_blocked（被写范围挡住）/ environment（环境问题）/ other（以上都不是）。" },
+    "detail": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "具体说明（卡在哪、试过什么；成为 output 的一部分，最长 2000 字）。" },
+    "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。入参 / wake_ticket / 作用域令牌三处至少要给得到一处（带作用域令牌调用时入口自动补上）；一处都没有 ⇒ claim_epoch_mismatch。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。" }
+  },
+  "required": ["task_id", "reason_code", "detail"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12", "status": "failed", "reason_code": "environment",
+  "claim_epoch": 1, "identity": "driver-fallback",
+  "status_check": { "tool": "stratix_task_status", "args": { "task_id": "task_1765..._12" } } } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.failPullTask` 直达 app 层 `task-service` 的 `failPullTask` → core 的 `failTask`：相位 `running → failed`、output = `<reason_code>：<detail>`（没写说明 = 只有原因码）。`pipeline.lastError` 同步成同一份文本（阶段与 `attempts` 不动）；往这条任务的会话流记一条 `task_fail` 步骤。失败**不自动重试、不重排**（§3.2）；返修轮的重排由后续切片接。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_held` / `claim_epoch_mismatch` / `task_not_found` / `wake_ticket_invalid` / `driver_not_active` | 与 §2.34 同一张表（持有校验是三件共用的同一份） |
+| `invalid_arguments` | `task_id` / `detail` 缺失或空白；`reason_code` 缺失或不在五个枚举值里；`detail` 超过 2000 码点；既没有票也没有 `worker_id`；未知字段 |
+| `internal_error` | 本进程没接结局口 |
+
+---
+
+### 2.36 `stratix_task_question`（v1.30 新增）
+
+> **排序位**：第 42 位（排序位 29.92）。
+> **v1.30 新增**：**worker 协议的提问面** —— 记一条 `task.question_asked` 事件；阻塞的进「需要你」（`needs_you` 新类别 `task_question`），非阻塞的只记事件、worker 继续干。
+
+**description**
+
+> 提问：记一条 task.question_asked 事件（任务 id / 问题原文 / 是否阻塞 / 假设）。任务相位不动。
+> 何时用：worker（stratix_task_claim 认领到任务的那一方）干的过程中有问题。
+> blocking:true（阻塞）—— 不问清楚没法往下做：pipeline.stage = needs_copilot，这条进「需要你」汇总（类别 task_question，
+> stratix_copilot_status 的 needs_you 段），worker 这一轮可以结束（不会被当成「没结果就走了」）。
+> blocking:false（非阻塞）—— 只记事件，worker 按自己的假设（assumption）继续干；不进「需要你」。
+> 何时不用：做完了 —— 用 stratix_task_complete；做不成 —— 用 stratix_task_fail（都不是「问一句」）。
+> 边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；
+> 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.34 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具只管问，不管答：回答（steer）不在本工具。
+> 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/
+> task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
+> driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "要提问的任务 id（stratix_task_claim 回执里的 task_id）。" },
+    "question": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "问题原文（最长 2000 字）：要人回答的那一件事。" },
+    "blocking": { "type": "boolean", "description": "true = 阻塞（不答没法往下做，进「需要你」）；false = 非阻塞（只记事件，worker 继续干）。必填。" },
+    "assumption": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "worker 打算按哪个假设继续（可选；阻塞时也可以写上「你不答我就按这个来」的打算）。" },
+    "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。入参 / wake_ticket / 作用域令牌三处至少要给得到一处（带作用域令牌调用时入口自动补上）；一处都没有 ⇒ claim_epoch_mismatch。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。" }
+  },
+  "required": ["task_id", "question", "blocking"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1765..._12", "status": "running", "stage": "needs_copilot", "blocking": true,
+  "claim_epoch": 1, "identity": "driver-fallback", "event": "task.question_asked",
+  "needs_you": "task_question",
+  "next": "这一轮可以结束：任务停在 needs_copilot 等回答，不会被当成「没结果就走了」。拿到回答后继续，做完调 stratix_task_complete。" } }
+```
+
+`blocking:false` 时回执不带 `needs_you`，`stage` 保持原值，`next` 提醒回合结束前必须显式报结局。
+
+**映射与落点**：经宿主端口 `McpHost.askPullTaskQuestion` 直达 app 层 `task-service` 的 `askPullTaskQuestion`：**不改相位**（仍是 `running`）。记事件 = 往这条任务的会话流记一条 `task.question_asked` 步骤（载荷 = 任务 id / 问题原文 / 是否阻塞 / 假设），并把结构化的提问落进 `pipeline.question`（`text` / `assumption?` / `askedAt`）；阻塞的另把 `pipeline.stage` 置为 `needs_copilot`。
+
+**阻塞提问进「需要你」**：`stratix_copilot_status` 的 `needs_you` 段追加第六路 `task_question` —— 入列条件 = 在办（`running`）+ `pipeline.stage = needs_copilot` + 有挂起的 `pipeline.question`；`blockedKind = question`；`since` 取提问时刻 `askedAt`；`action` 指向 `stratix_task_status`（回答 steer 不在本版）；窗口保底表同步加键（上限 20，与待批准同）。非阻塞提问不入列。
+
+挂起期间**不计租约**（§2.33 的例外）：回合结束、没有心跳也不会被标过期，回执 `next` 里「拿到回答后继续」才成立 —— 带着原来的 `claim_epoch` 接着做，做完调 `stratix_task_complete`。代价：这条认领一直在，同一个 worker 领不了别的拉取式任务（§2.32：已有在办的直接回那条）；不打算等了就用 `stratix_task_fail` 报失败放手（非阻塞提问照常计租约）。回答提问的切片把阶段挪出 `needs_copilot` 时要顺带续一次租（或让 worker 先心跳），否则下一次巡检会把早已到点的租约标过期。
+
+**阻塞提问超时（v1.32 起，SAC FIX2 · F-03）**：等得太久要有个头 —— 自提问时刻（`pipeline.question.askedAt`）起超过 `questionTimeoutMs`
+（缺省 **4 小时**，`DEFAULT_QUESTION_TIMEOUT_MS`；服务级可配：执行环选项 `taskExecution.questionTimeoutMs`，配成 0 / 负数 / 非数回落缺省）
+还没回答 ⇒ app 层的租约巡检（每 60 秒一趟；认领与心跳入口也顺带扫）把任务**按失败收**：相位 `failed`、`pipeline.attempts + 1`、
+`pipeline.lastError = question_timeout`、output 以 `question_timeout：` 开头；收尾走既有的那条路（落快照、关会话、清认领簿记、收工作区），
+worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它只读在办任务）。差一毫秒不算、恰好到点算。这不是 MCP 工具，也不是 worker
+自报的原因码（`stratix_task_fail` 的 `reason_code` 枚举不变）；收尾之后旧 worker 的续租 / 结局一律不受理。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_held` / `claim_epoch_mismatch` / `task_not_found` / `wake_ticket_invalid` / `driver_not_active` | 与 §2.34 同一张表（持有校验是三件共用的同一份） |
+| `invalid_arguments` | `task_id` / `question` 缺失或空白；`blocking` 缺失或不是布尔（**不设缺省**：缺省会把阻塞问题悄悄变成非阻塞）；`question` / `assumption` 超过 2000 码点；既没有票也没有 `worker_id`；未知字段 |
+| `internal_error` | 本进程没接结局口 |
+
+---
+
+### 2.37 `stratix_review_submit`（v1.36 新增）
+
+> **排序位**：第 43 位（排序位 29.93）。
+> **v1.36 新增**：**worker 协议的评审裁决面（SAC C08）** —— 评审 worker 对自己在办的 `kind=review` 任务显式交一份结构化裁决；裁决暂存在评审服务里，评审任务**收尾交付**（`stratix_task_complete`）时生效，驱动被评审任务的下一程（approve → `review_passed`；request_changes → 返修）。
+
+**description**
+
+> 评审裁决提交：worker（stratix_task_claim 认领到 kind=review 评审任务的那一方）对自己在办的评审任务
+> 显式交一份结构化裁决 —— decision（approve / request_changes）+ 逐条 findings（severity + note，file / line 可选）+ 总体 note。
+> 裁决在评审任务收尾（stratix_task_complete 交付）时生效：approve ⇒ 被评审任务 pipeline.stage = review_passed；
+> request_changes ⇒ 被评审任务返修（findings 并进它的 SPEC 附注；上一轮工作区按 C07 同一份实现归档、workspace 合同改写为新分支 + 上一轮 HEAD —— v1.39 起，下一轮认领在同一工作区路径从上一轮落点接着干、不再撞旧分支名；两轮返修用完进「需要你」）。
+> 何时用：评审做完了、结论想结构化地交（评审指令默认要求的方式）。
+> 何时不用：评审还没做完（继续读代码与 diff）；结构性意见之外还想留正文 —— 正文写进交付摘要（结尾可再放一份等价的 JSON）。
+> 边界：只对调用方持有的在办 kind=review 任务生效（与结局三件同一把持有校验）。身份两种：自报 worker_id（鉴权退回 driver 授权）
+> 或作用域令牌（scope_token 入参：守门校验通过即身份，workerId / epoch 取自令牌）。唤醒票不支持 —— 票绑定在实现者任务的认领上，评审提交不走票。
+> 没调本工具也可以交裁决：交付摘要结尾放一份 {"decision":...,"findings":[...]} 的 JSON，服务读回时解析（结构化字段不猜文本）。
+> 错误：task_not_held（不可重试：不在办 / 在别的 worker 名下，见 details.reason）/ claim_epoch_mismatch（不可重试：租约已过期、
+> epoch 已递增，或入参 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/ task_not_found（不可重试）/
+> driver_not_active（自报 worker_id 且 driver 不是活跃驱动者）/ invalid_arguments（裁决结构不合法：decision 词表外、findings 条目缺 severity / note、
+> 超长，或 task_id 不是评审任务）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "评审任务的 id（stratix_task_claim 认领 kind=review 任务回执里的 task_id）。" },
+    "decision": { "type": "string", "enum": ["approve", "request_changes"], "description": "approve = 交付过评审（被评审任务 review_passed）；request_changes = 要改（被评审任务按 findings 返修）。必填。" },
+    "findings": { "type": "array", "maxItems": 32, "items": { "type": "object", "properties": { "file": { "type": "string", "maxLength": 200, "description": "相关文件（相对被评审任务工作区根的路径，可选）。" }, "line": { "type": "integer", "minimum": 1, "description": "相关行号（可选）。" }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"], "description": "blocker = 不改不能过；major = 应当改；minor = 可改可不改。" }, "note": { "type": "string", "minLength": 1, "maxLength": 600, "description": "这条发现的一句话说明（最长 600 字）：写清在哪、什么问题、为什么。" } }, "required": ["severity", "note"], "additionalProperties": false }, "description": "逐条发现（必填；approve 时给空数组）。request_changes 时每条并进被评审任务的 SPEC 附注。" },
+    "note": { "type": "string", "maxLength": 2000, "description": "总体意见（可选，最长 2000 字）：给被评审任务 worker 看的返修说明（request_changes 时排在 findings 前）。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "身份（自报）：鉴权退回 driver 授权。带了作用域令牌时必须与令牌是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在自报 worker_id 时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch。给了就必须等于评审任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的裁决。自报 worker_id 时必给（入参 / 作用域令牌至少一处带得到）；令牌身份时缺省取令牌绑定的 epoch。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；校验不过一律被拒（不退回无令牌路径）。**不声明 wake_ticket** —— 唤醒票绑定在实现者任务的认领上，评审提交不走票。" }
+  },
+  "required": ["task_id", "decision", "findings"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_review_1", "decision": "request_changes", "findings_count": 1,
+  "note": "总体要改", "reviewer": "openclaw+pro-a3b#0", "reviewed_at": 1796883676305,
+  "next": "裁决已收下：评审任务收尾（回合结束前调 stratix_task_complete 交付）时按它驱动被评审任务 —— approve ⇒ review_passed，request_changes ⇒ 返修。" } }
+```
+
+**裁决的生效时机（本工具不驱动）**：`submitVerdict` 只做**持有校验 + 结构归一 + 暂存**（裁决挂在评审任务的认领上，有界 64 条、满了丢最旧）；真正驱动被评审任务发生在评审任务经总线收尾时（`task.completed` / `task.failed`）：交付 ⇒ 读暂存（没有暂存就从交付摘要尾部的 JSON 解析，读不出 ⇒ 被评审任务 `needs_copilot`）→ `approve` ⇒ `pipeline.stage = review_passed`；`request_changes` ⇒ 被评审任务返修（`note` + findings 并进 SPEC 附注、回收保留的工作区、spec version +1、`status = queued`、认领 epoch +1、`pipeline.stage = queued`、`attempts + 1` 为下一轮）；评审任务失败（没交付就收场）⇒ 被评审任务 `needs_copilot`（评审没做成，不是被评审任务的问题）。
+
+**映射与落点**：经宿主端口 `McpHost.reviewService` 直达 app 层 `createReviewService`（`src/app/services/review-service.ts`，组合根 `src/stratix-gateway/index.ts` 装配）；持有校验复用 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`（与结局三件同一把尺，kind 检查在持有校验之后 —— 不向非持有者泄露任务形状）；`not_review_task` 归 `invalid_arguments`（持有都过了、只是任务形状不对）。评审任务的入队在交付门禁：`gates_passed` 时追加一次 `enqueueReviewTask`（`requires: ['skill:review']`，实现者线索 `reviewOf` = 实现者的池与模型族，跨模型排除语义 = FIX3 族排除：同族 worker 被调度拒、判不出实现者族就不排除）。**副驾白名单不含本工具**（裁决是 worker 的出口）；副驾 host 不挂评审口。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_held` | 与 §2.34 同一把持有校验：不在办 / 在别的 worker 名下（details 带 `reason`） |
+| `claim_epoch_mismatch` | 入参 / 作用域令牌一处都没带 claim_epoch，或与当前认领对不上 |
+| `task_not_found` | 任务 id 不存在 |
+| `invalid_arguments` | `task_id` / `decision` / `findings` 缺失；`decision` 词表外；`findings` 不是数组 / 条目缺 `severity` / `note` / 超过 32 条 / `severity` 词表外 / 超长；`note` 超 2000 码点；既没有 `worker_id` 也没有 `scope_token`；任务不是 `kind=review`（details 带 `task_id` / `status`）；未知字段 |
+| `driver_not_active` | 自报 worker_id 且 driver 不是活跃驱动者 |
+| `internal_error` | 本进程没接评审口 |
+
+---
+
+### 2.38 `stratix_goal_get`（v1.41 新增）
+
+> **排序位**：第 44 位（排序位 29.94）。
+> **v1.41 新增**：**goal 爬山循环的读面（SAC E15）** —— 读一条任务的 goal（爬山循环状态）：goal 文本与版本、goal 自己的相位（`climbing` / `converged` / `stalled` / `aborted`，**不是任务相位**）、轮次与触顶上限、历史最优分，外加轨迹文件最近几行。主要供给**副驾**：接手带 goal 的任务前先看爬到哪了。
+
+**description**
+
+> goal 只读快照：查一条任务的爬山循环状态 —— goal 文本与版本、相位（climbing / converged / stalled / aborted）、
+> 轮次与触顶上限、历史最优分，外加轨迹文件最近几行（每轮一条：round / goalVersion / score / verdict / accepted / at）。
+> 何时用：接手带 goal 的任务前先看爬到哪了；一轮推进后核对状态机把它带到了哪。
+> 何时不用：要改 goal —— propose 只管提案、advance 才推进；goal 还没挂的任务（先确认 task_id）。
+> 边界：纯只读，不改任何状态；任务不存在或没挂 goal 报 goal_not_found；轨迹文件还没落（挂载后没跑过轮）时 trail_tail 为空。
+> 错误：goal_not_found（不可重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（带 goal 字段的那一条）。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g",
+  "goal": { "text": "让所有测试变绿", "version": 2, "phase": "climbing", "max_rounds": 5, "round": 1, "best_score": 60 },
+  "trail_tail": [ { "round": 1, "goal_version": 1, "score": 0, "verdict": null, "accepted": false, "at": 1797000000000 } ],
+  "pending_proposals": 1,
+  "trail_file": "<dataDir>/task-artifacts/task_g/goal-trail.jsonl" } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService` 的 `describeGoal`（`src/app/services/goal-service.ts`，组合根 `src/stratix-gateway/index.ts` 装配）；只读 `WorldState` 投影里的 `task.goal` 与轨迹文件（读不了 = `trail_tail` 空，不报错 —— 挂载后没跑过轮是常态）。本进程没接 goal 口（stdio 等宿主）⇒ `internal_error`（三件 goal 工具同此守门）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal（details 无；goal 是可选字段，没有 = 没挂） |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
+### 2.39 `stratix_goal_propose`（v1.41 新增）
+
+> **排序位**：第 45 位（排序位 29.95）。
+> **v1.41 新增**：**goal 爬山循环的提案面（SAC E15）** —— 副驾跟进任务时提议下一版 goal 文本。**只提案，不采纳**：提案进服务端暂存（同一条任务只留最新一份，latest-wins），下一轮 `stratix_goal_advance` 或泵的自动推进时，状态机按那轮的分数裁决 —— 严格更优才采纳（`version + 1`）。**采纳权在泵的状态机手里，agent 不能既爬山又改山。**
+
+**description**
+
+> goal 改写提案：认为这条任务的 goal 文本应当改成什么样，就随提案交上来 —— 只提案，**不采纳**。
+> 提案进服务端暂存（同一条任务只留最新一份），下一轮 goal_advance（或泵的自动推进）时状态机会看到它：
+> 只有当那轮严格更优（score > 0 且 > 历史最优）才会被采纳并 version + 1；平分、更差、门禁红一律保留原文。
+> 何时用：干完一轮发现 goal 文本本身该改（方向要收窄 / 验收要改写）。
+> 何时不用：goal 文本没问题、只是这轮没干好（不用提案，下一轮照原文爬）；goal 已终态（提案也没轮次可消费）。
+> 边界：采纳与否不由提案者决定 —— 状态机按打分裁决（agent 不能既爬山又改山）；rationale 只是给人看的附注，
+> 不进轨迹行也不进分数。任务不存在 / 没挂 goal 报 goal_not_found；goal 不在 climbing 报 goal_not_climbing。
+> 错误：goal_not_found（不可重试）/ goal_not_climbing（不可重试）/ invalid_arguments（proposed_text 空白或超长）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（goal 相位为 climbing 的那一条）。" },
+    "proposed_text": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "提议的下一版 goal 文本（最长 20000 字）；空白视同没有提议（采纳不了）。" },
+    "rationale": { "type": "string", "maxLength": 2000, "description": "提案附注（可选，最长 2000 字）：为什么该这么改 —— 给人与评审看，不进分数。" }
+  },
+  "required": ["task_id", "proposed_text"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g", "against_version": 2, "rationale": "方向收窄，先过门禁",
+  "next": "提案已暂存（只提案，未采纳）：下一轮 goal_advance 或泵的自动推进时，状态机按那轮的分数裁决 —— 严格更优才采纳（version + 1）。" } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService` 的 `proposeGoal`；提案暂存在**进程内存**（`Map<taskId, 提案>`，有界 64 条、latest-wins、advance 即消费 —— 与 C08 裁决暂存同一款有界纪律），**不进 `WorldState`、不落库**：提案不是状态，采纳后的 goal 才是（由状态机写）。rationale 只进回执与日志（轨迹行的字段面是冻结的），超预算按码点截尾。goal 不在 `climbing`（终态）⇒ `goal_not_climbing`（`details.phase` 带具体相位）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal |
+| `goal_not_climbing` | goal.phase 已是 `converged` / `stalled` / `aborted` 之一（`details.phase`） |
+| `invalid_arguments` | `proposed_text` 缺失 / 空白 / 超 20000 码点；`rationale` 超 2000 码点；未知字段 |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
+### 2.40 `stratix_goal_advance`（v1.41 新增）
+
+> **排序位**：第 46 位（排序位 29.96）。
+> **v1.41 新增**：**goal 爬山循环的推进面（SAC E15）** —— 交证据、打分、让状态机裁决一轮：门禁证据（gates.json，顶层布尔 `passed`）必给，评审裁决（C08 verdict JSON）可选。打分口径：门禁全绿 = 60 基座（红 / 缺证据 = 0，fail-closed）+ approve 40 / request_changes 按 blocker −25 / major −12 / minor −3 计负。泵在门禁 / 评审出口会**自动**推进 —— 本工具是副驾手动推进与补记的口，别与泵抢跑双记账。
+
+**description**
+
+> goal 推进一轮：交证据、打分、让状态机裁决 —— 门禁证据（gates.json，带布尔 passed）必给，
+> 评审裁决（C08 verdict JSON）可选。打分口径：门禁全绿 = 60 基座（红 / 缺证据 = 0）+ approve 40 /
+> request_changes 按 blocker -25 / major -12 / minor -3 计负。裁决：满分收敛（converged）；触顶如实上报（stalled）；
+> 有提案且严格更优才采纳改写（version + 1）；其余保留原文只记轮次与最优分。
+> 何时用：这轮的证据文件在手（gates.json 由交付门禁落盘在 <dataDir>/task-artifacts/<task_id>/gates/），
+> 想立即推进一轮；或复现 / 补记泵漏掉的推进。
+> 何时不用：任务在泵的常规流水里（泵会在门禁 / 评审出口自动推进，别抢跑双记账）；证据还没落盘；goal 已终态。
+> 边界：只应传**这条任务自己的**证据文件路径；ref 读不了或形状不对报 goal_evidence_unreadable（details.ref）。
+> 错误：goal_not_found（不可重试）/ goal_not_climbing（不可重试）/ goal_evidence_unreadable（换有效证据重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（goal 相位为 climbing 的那一条）。" },
+    "gate_result_ref": { "type": "string", "minLength": 1, "description": "门禁证据文件路径（这条任务的 gates.json —— 交付门禁落盘的那份，顶层要有布尔 passed 字段）。" },
+    "review_verdict_ref": { "type": "string", "minLength": 1, "description": "评审裁决文件路径（可选：C08 verdict JSON，{ decision, findings, note? }）；缺省 = 本轮没有评审结论（只算门禁基座）。" }
+  },
+  "required": ["task_id", "gate_result_ref"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g", "action": "accept", "score": 57,
+  "goal": { "text": "收窄范围", "version": 3, "phase": "climbing", "max_rounds": 5, "round": 2, "best_score": 57 } } }
+```
+
+**打分与裁决（唯一实现，两处调用）**：分数 = `computeGoalScore(gateResult, reviewVerdict)`（`src/core/goal/score.ts` 纯函数 —— 门禁红或没证据恒 0；绿基座 60；approve +40；request_changes 逐条计负，下限 0）。裁决 = `advanceGoalRound`（`src/core/goal/hill-climb.ts` 纯状态机 —— 满分收敛 `converged`、轮次触顶 `stalled`、有提案且严格更优 `accept`（version + 1）、其余 `reject-keep`）。**泵的自动推进走同一个函数**：task-service 在门禁管线出结果处回调 `onGateOutcome`（绿等评审 / 红按 0 推进），review-service 在裁决应用处回调 `onVerdictApplied`、无裁决收场回调 `onRoundWithoutVerdict`，总线 `task.failed` 由 goal-service 自订阅按 0 推进 —— 一轮只在**一个**出口记账（门禁绿的轮只在「裁决应用」或「无裁决收场」之一推进），MCP 手动口是补记 / 复现用，别与泵抢跑。推进副作用：store 的 `task.goal` 更新 + 同步落库（`character_tasks.goal` 列）+ 轨迹 jsonl 追加一行（`<dataDir>/task-artifacts/<task_id>/goal-trail.jsonl`，字段面冻结：round / goalVersion / score / verdict / accepted / at）+ 状态变化发副驾事件包（`goal_accepted` / `goal_converged` / `goal_stalled` / `goal_aborted` 四 kind —— reject-keep 不是状态变化，不发）。**本工具不改任务相位**：goal.phase 是 goal 自己的字段（GOAL_PHASES 四值），任务 `status` 词表与状态机一字不动。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal |
+| `goal_not_climbing` | goal.phase 已是终态（`details.phase`） |
+| `goal_evidence_unreadable` | `gate_result_ref` / `review_verdict_ref` 读不了、不是 JSON、形状不对（门禁证据要顶层布尔 `passed`；评审证据要过 C08 verdict 校验）（`details.ref` 带回读不了的路径；可重试 —— 换有效证据） |
+| `invalid_arguments` | `gate_result_ref` 缺失；未知字段 |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -1095,16 +2614,24 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 | MCP 工具 | 落点 | 说明 |
 |----------|------|------|
 | `stratix_task_assign` | `HudCommand.task.assign` | app 层 `task-service` 出队执行 |
-| `stratix_task_cancel` | `HudCommand.task.cancel` | core 状态机裁决相位 |
+| `stratix_task_cancel` | `queued` → `HudCommand.task.cancel`；`running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask` | core 状态机裁决排队取消；受控停止由 app 层执行环裁决（中止那一轮 → 既有 `failed` 收尾） |
 | `stratix_mission_create` | `HudCommand.mission.create` + `.assign` + `.confirm` | 内部串起，见 §1.2 |
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
-| `stratix_mission_cancel` | `HudCommand.mission.remove` | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失 |
+| `stratix_mission_cancel` | `HudCommand.mission.remove`；放弃出口走 `HudCommand.mission.cancel`（v1.21） | core 守门（只认没开工的 `draft` / `pending`）；撤掉后这条任务从世界态消失；`running` 且挂着未通过需求门的任务经 `mission.cancel` 转 `cancelled`（留墓碑），见 §2.15 |
+| `stratix_mission_decompose` | `HudCommand.mission.decompose` | core 一次原子拆解（合同 / DAG / 物化 / 容量 / 写入全在 core，MCP 只发一条命令并投影落库结果，见 §2.21） |
 | `stratix_chat_send` | app 层 `chat-service.send` | 角色会话（非 link 会话） |
 | `stratix_session_interrupt` | `HudCommand.session.interrupt` | core 状态机裁决相位（只认 active / idle） |
 | `stratix_session_resume` | `HudCommand.session.resume` | core 会话域裁决准入（只认 peer_chat + interrupted）+ 回灌上下文快照 |
 | `stratix_character_create` | `HudCommand.character.create` | core 的 character manager 裁决（同名 / 上限 / 合法性）+ 建档即上场（投影战场单位） |
 | `stratix_character_delete` | `HudCommand.character.delete` | core 的 character manager 裁决（占用：在任务中 / 在线）+ 同一次 `setState` 里撤下角色与它的战场单位 |
+| `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set` | app 层 `dispatch-policy-service`（`get` / `preview` / `set`，`src/app/services/dispatch-policy-service.ts`） | 文件型配置面（§2.26 / §2.27，v1.27）：读 / 预览 / 落盘 `<dataDir>/dispatch-policy.json` 并往审计账本追加一行；守门是 core 的 `validatePolicy`（`src/core/dispatch-policy`），不发 `HudCommand`、不进 `WorldState` |
+| `stratix_task_enqueue`（v1.29） | `HudCommand.task.assign` + `source: 'pull'` | core 的 task manager 走**入队分支**：不找承接人（占位 `pool:unclaimed`）、落进当前副本、发 `task.enqueued` 而不发 `task.queued`（角色队列的泵不出队）；工具靠状态差分确认落地，见 §2.31 |
+| `stratix_task_claim`（v1.29） | app 层 `task-service.claimPullTask`（经宿主端口 `McpHost.claimPullTask`）→ core 的 `TaskManager.claimTask` | **不经 core 命令总线**：读-判-写与同步落库在一个同步段里完成；相位由同一个状态机裁决（只认拉取式的 `queued`），提交前复核互斥 / 软预留 / 依赖，同步落库成功才算认领，见 §2.32 |
+| `stratix_task_heartbeat`（v1.29） | app 层 `task-service.heartbeatPullTask`（经宿主端口 `McpHost.heartbeatPullTask`）→ core 的 `TaskManager.renewTaskLease` | 认领持有中才续（到期的租约先被巡检标过期）；不改相位，见 §2.33 |
+| `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（v1.30） | app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（经宿主端口 `McpHost.completePullTask` / `failPullTask` / `askPullTaskQuestion`）→ core 的 `completeTask` / `failTask`（提问不改相位） | **不经 core 命令总线**：持有校验（只对调用方持有的在办 pull 任务生效）+ 读-判-写在一个同步段里完成；`pipeline`（`delivered` / `lastError` / `needs_copilot` / `question` / `commit`）与相位在同一段里落地，见 §2.34–§2.36 |
+| `stratix_review_submit`（v1.36） | app 层 `createReviewService` 的 `submitVerdict`（经宿主端口 `McpHost.reviewService`）→ 暂存裁决，评审任务收尾时由同一服务经总线驱动被评审任务 | **不经 core 命令总线**：持有校验（复用 `adjudicatePullTaskHolder`，只对调用方持有的在办 `kind=review` 任务生效）+ 结构归一在一个同步段里完成；驱动（`review_passed` / 返修 / `needs_copilot`）在评审任务交付 / 失败事件里落地，见 §2.37 |
+| `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41） | app 层 `createGoalService` 的 `describeGoal` / `proposeGoal` / `advanceGoal`（经宿主端口 `McpHost.goalService`）→ `computeGoalScore` + `advanceGoalRound`（core/goal 纯函数）裁决后写 `WorldState` 的 `task.goal` + 同步落库 + 轨迹 jsonl + 副驾事件包 | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 goal 自己的相位（GOAL_PHASES 四值，任务的 `goal` 字段），**任务相位（TaskStatus）一字不动** —— goal.phase 不是任务相位（§3.2 口径同样适用）；propose 只进内存暂存（不进 WorldState、不落库），采纳权在状态机。泵在门禁 / 评审出口自动走同一函数（一轮只在一处记账），见 §2.38–§2.40 |
 | 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
@@ -1117,12 +2644,17 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 |------|---------|-----------|
 | 任务取消只认 `queued`，且不杀在跑的任务 | `core/task/machine.ts` 的 `cancel` 分支 | `task_not_cancellable` + 回当前相位 |
 | 编组任务确认只认 `pending` | `core/mission/machine.ts` 的 `decide` 分支 | `illegal_transition`（`stratix_mission_confirm` 对 `draft`（没编组可确认）与已确认过 / 在跑的任务一律拒绝） |
-| 编组任务的「撤掉」只认**从未开工**（`draft` / `pending`） | `core/mission/machine.ts` 的 `canRemoveMission` + `core/mission/manager.ts` 的 `removeMission` | `stratix_mission_cancel` 对已确认 / 在跑的任务拒绝（`illegal_transition`），对终态拒绝（`mission_terminal`）—— 撤任务不等于撤活儿 |
+| 编组任务的「撤掉」只认**从未开工**（`draft` / `pending`） | `core/mission/machine.ts` 的 `canRemoveMission` + `core/mission/manager.ts` 的 `removeMission` | `stratix_mission_cancel` 对已确认 / 在跑的任务拒绝（`illegal_transition`；例外：`running` 且挂着未通过需求门的走 `mission.cancel` 放弃出口，转 `cancelled`，§2.15），对终态拒绝（`mission_terminal`）—— 撤任务不等于撤活儿 |
 | 带依赖的编组任务在**依赖满足前不被允许确认** | `core/mission/machine.ts` 的 `findMissingDependencies` + `core/mission/manager.ts` 的 confirm 守门 | `stratix_mission_create` / `stratix_mission_confirm` 的 `confirm` 被拒 → 任务停在 `pending`，回执 `blocked_by_dependencies` 报出还差哪几个（**不是失败**：任务已建成） |
 | **编组任务只有 `running` 才能被回报完成** | `core/mission/machine.ts` 的 `complete` 分支（仅认 `running`） | 不存在"直接置完成"的 MCP 工具；完成只能由 `running → done` 到达 |
+| **拆解过的父任务收尾需全部子任务 done（父聚合验收门）** | `core/mission/manager.ts` 的 `completeMission` 前置 `evaluateParentMissionCompletion`（记录权威：含 cancelled / 记录声明但缺失 / 跨副本子任务） | 不存在绕过聚合门的完成通道；`stratix_mission_decompose`（§2.21）只拆不完成，`stratix_mission_status`（§2.6）的 `aggregation` 读回与这道守门是**同一个函数** |
+| **已拆解的父任务不进就绪队列** | `stratix-gateway/mcp/tools/governance.ts` 的 `confirmableReady`：带 `decomposition` 记录的 pending 父任务不列（`stratix_mission_ready` 与 `stratix_copilot_status` 的 ready 段读的是同一份队列、同一口径） | 已拆解的父任务不出现在 ready 清单里（活已分给子任务，自己只做聚合验收）；要确认开工的是它的 pending 子任务，父子关系用 `stratix_mission_status`（§2.6）读回。父任务**不会**在最后一个子任务 done 时自动关单：`complete` 只认 `running`，停在 `pending` 的父任务要先经 `stratix_mission_confirm` 进 `running` 才能 `stratix_mission_complete`，不打算收尾的用 `stratix_mission_cancel` 撤掉 |
+| **需要你收件箱是只读投影** | `stratix-gateway/mcp/tools/governance.ts` 的 `needs_you` 拼装（把世界态 / 需求门账本 / 自循环读口翻成入参）→ `core/needs-you` 的 `buildNeedsYouSummary` | `stratix_copilot_status` 的 `needs_you` 段不改相位、不发命令；`action` 只是处理它的工具名与参数（v1.24） |
 | 终态不改写历史 | 两个 machine 的终态守卫 | 重复取消 / 重复回报一律拒绝；终态任务不接受检查点记账 → `mission_terminal` |
 | 失败不自动重试 | `core/task/machine.ts`（无 retry 动作） | 重派 = 新的一次 `stratix_task_assign` |
 | 队列/历史上限 | `MAX_TASKS=100` / `MAX_MISSIONS=100` / `MAX_CHARACTERS=64`（**每副本**口径 = 单副本名册上限；跨副本总量上限另在落库层 `MAX_CHARACTERS_TOTAL`） | 满则拒绝并回 `*_capacity_exceeded`，绝不静默挤掉在办条目（角色名册满 → `invalid_arguments` + hint 先移除不需要的角色，§2.16） |
+| **拉取式任务只有 `queued` 能被认领，认领与同步落库是一次原子迁移**（v1.29） | `core/task/machine.ts` 的 `claim` 分支 + `core/task/manager.ts` 的 `claimTask`（一次 `setState`：重读 → 复核 → 同步落库 → 写入） | `stratix_task_claim` 对已被领走 / 已终态 / 不是拉取式的任务回 `task_not_claimable`；同步落库失败时认领**不提交**、任务仍是 `queued`（回 `internal_error`，§2.32）；**租约过期只标认领记录、不改相位**（`expireLease` 分支），过期后续租回 `task_not_claimable`（§2.33） |
+| **拉取式任务的结局只能由 worker 显式声明，回合结束不算交付**（v1.30） | `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder` / `adjudicateWorkerRoundEnd`（纯函数）+ app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion` / `endPullTaskRound` / `runPullTaskRound`（v1.32：回合执行环，transport 结束处调回合收尾） | 对非本人 / 非在办 / 非 pull 任务的结局调用回 `task_not_held`（`details.reason`），租约过期的回 `claim_epoch_mismatch`，认领记录带 epoch 而入参 / 唤醒票 / 作用域令牌一处都没给到的也回它（v1.32：fencing 必选）；`source = pull` 的任务 transport 结束时没有显式 complete / fail ⇒ `failed` + `worker_exited_without_result` + `attempts + 1`（阻塞提问挂起时除外；带了这一轮的认领 epoch 而任务已被重新认领 ⇒ 不动）；push 任务不受影响；终态不改写 |
 
 **"非 running 不能被回报完成"要特别说清**：第一期**不提供**任何"把 mission 置为完成"的工具。编组任务的收尾只有一条路径 —— 挂在它下面的角色任务到达终态，由 app 层 `task-service` 的终态回报链（`task_076` 引入的 `missionId` 关联）驱动 `completeMission` / `cancelMission`。MCP 想让一条 mission 收尾，正确做法是派一条带 `mission_id` 的任务，而不是找一个"直接完成"的工具 —— 后者若存在，就等于给 MCP 开了一条绕过状态机的后门。
 
@@ -1138,10 +2670,16 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41））：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+
+> `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是**活跃 driver 判定**（v1.32 起，SAC FIX2 · A2-2 —— 与 `stratix_task_assign` 同一把尺，不是活跃驱动者连预览的 diff 也不给）加 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
+>
+> v1.28 起另有 `stratix_label_define` / `stratix_worker_profile_set`（§2.28 / §2.30）**同样不走状态机** —— 它们写的是调度配置文件（`label-vocabulary.json` / `capability-registry.json`），不进 `WorldState`、不进 SQLite，没有「相位迁移」可言；守门同样是**内容守门**（标签形式 / 词表内 / 引用计数 / patch 形状与上限），拒绝时文件一个字都不改。这两件没有状态机可拒，下一段的幂等要求靠「先查后写」保证：往词表里加一个已在词表里的标签 ⇒ 拒（`invalid_arguments`）；同一个 patch 重复发 ⇒ 第二次回 `created: false, changed: []`（值没变），**不产生第二个实体**。
 
 **幂等要求**：同一个写调用重复发出，第二次应被状态机以明确错误码拒绝（`illegal_transition` / `task_not_cancellable` / `mission_not_found`），**不得产生第二个实体**。MCP 不提供"幂等键"机制 —— 重复调用产生重复实体的风险，由"模型用回执里的 id 去查、去取消"来消解，而不是靠服务端猜。
+
+> **拉取式认领是这条要求的例外（v1.29，§2.32）**：重复**认领**不产生第二个实体，但回的不是错误而是**同一份回执** —— 同一张唤醒票重复调用、或同一 worker 已有在办任务时再调，拿到的都是那一次认领的结果（票是一次性凭据，重放拿回同一份，调用方不必区分「刚领到」与「重放」）。入队（§2.31）仍是上面的通则：`stratix_task_enqueue` 不带幂等键，重复调用产生重复任务。
 
 ---
 
@@ -1166,7 +2704,8 @@ why 拆成两个动作：**撤任务不等于撤活儿** —— 已开工的任�
 ```
 src/stratix-gateway/mcp/
 ├── server.ts      # MCP server 实例装配（协议层）
-├── registry.ts    # 工具注册表：ToolSpec 集合 + 按名查找 + 确定性排序
+├── registry.ts    # 工具注册表：ToolSpec 集合 + 按名查找 + 确定性排序（注册时包 schema 门）
+├── validation.ts  # 运行期 schema 校验门（v1.15：有界 JSON Schema 子集校验，纯函数）
 ├── envelope.ts    # 成功/失败信封与错误码映射（附录 A 的唯一实现处）
 ├── transport/     # stdio.ts（stdio）· http.ts（Streamable HTTP + 旧版 SSE 兼容端点）
 └── tools/         # world.ts · task.ts · mission.ts · chat.ts · registry.ts（按域一文件）
@@ -1174,9 +2713,23 @@ src/stratix-gateway/mcp/
 
 **注册表的确定性**：`tools/list` 按每件工具自己的**排序位**（`ToolSpec.order`）返回（不是注册顺序、不是文件顺序）；同位再按 `name` 码位序兜底。顺序稳定 = 客户端提示词缓存稳定。排序位与本文档条目号是两套编号（见 §2.0）。
 
+**运行期 schema 门（v1.15 起，task_201_06）**：`inputSchema` 不只是广播给客户端的文档 —— 注册表在**注册时**用统一校验门包装 handler（`registry.ts` 的 `registerTool` → `validation.ts` 的 `withSchemaValidationGate`），HTTP（`/mcp`）、stdio（`stratix-mcp`）、Atlas Copilot（`/mcp/copilot`）与一切经注册表的调用共享同一道门。执行规则：
+
+| 规则 | 说明 |
+|------|------|
+| 校验的 schema 子集 | 顶层/嵌套 `type: object` 与 `properties` / `required` / `additionalProperties`；`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `type: ["string","null"]` 联合）；`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength` / `maxItems`；`additionalProperties: true` 的显式自由对象（Atlas 自由 input 合同，不误伤） |
+| `default` 只是元数据 | 校验器**不注入缺省值、不修改 arguments**；缺省回落仍是 handler 内既有读取器的职责 |
+| 未知字段最优先 | `additionalProperties: false` 的层（顶层与嵌套同规则递归）上，未知字段在 `required` / 类型检查**之前**拒绝；错误指名道姓（含嵌套路径，如 `children[0].brief.extra`），码为 `invalid_arguments`（业务信封 + `isError`，不进 JSON-RPC error 层） |
+| 显式 null 由 `type` 决定 | `required` 判键是否存在（键值 `undefined` 视同缺失）；显式 `null` 只有 type 声明了 `'null'` 才合法 |
+| 长度按码点 | `minLength` / `maxLength` 按 Unicode 码点计数（与各 handler 的既有口径同一把尺），不是 UTF-16 code unit |
+| 有界校验 | 递归深度固定上界（现实现 8 层，现役最深 3 层），只报告**首个**错误；零 npm 依赖、零 IO、纯函数 |
+| 入口归一 | 非 object 的 `tools/call arguments` 先按协议归一为 `{}` 再过门（缺 `required` 报 `invalid_arguments`，不崩） |
+
+契约纪律：不得为绕开门拒收而改工具的公开 schema；`task_assign` 的 `idempotencyKey` / `idempotency_key` 双别名是既有公开合同（两个字段都在 schema 里），不受"拼写变体不静默兼容"影响。工具**不得**再自备第二份字段词表来拒未知字段（历史局部词表已于 v1.15 收敛进统一门）—— handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机）。
+
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel`）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -1188,7 +2741,7 @@ src/stratix-gateway/mcp/
 
 > **已转正（原预留位）**：`stratix_mission_confirm` —— 原为 `mission` 域的预留命名位（"人工确认编组任务（第一期确认权留给 UI）"）；**v1.9 起已实现**（§2.14），预留位转正，命名位按 §4.2 的"预留 ≠ 已实现"规矩撤销占用。
 
-**动作词受控表**：新增工具优先取自 `list` / `get` / `create` / `update` / `assign` / `send` / `cancel` / `start` / `status` / `snapshot` / `search`。确需新动词时先在本节登记再用 —— 动词词表膨胀会让"同类工具"失去可预测性。
+**动作词受控表**：新增工具优先取自 `list` / `get` / `create` / `update` / `assign` / `send` / `cancel` / `start` / `status` / `snapshot` / `search` / `claim`。确需新动词时先在本节登记再用 —— 动词词表膨胀会让"同类工具"失去可预测性。
 
 **已登记的扩展动词**：`checkpoint`（`stratix_mission_checkpoint`，§2.9）—— 在一条编组任务上追加一条 append-only 记账行（不改相位）。登记理由：它是"写一条记账"这一个动作，与 `create`（立任务）、`assign`（派活）都不是同一件事；不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
 
@@ -1202,7 +2755,44 @@ src/stratix-gateway/mcp/
 
 `delete`（`stratix_character_delete`，§2.17）—— 把一个角色档案从名册里删掉。登记理由：它与 `cancel`（撤掉一条还没开跑的活）**不是同一件事** —— `cancel` 撤的是"任务"，`delete` 删的是"角色"；一个角色可能手上一条活都没有（试错留下的废角色），那就没有可 `cancel` 的东西，只能删。用 `cancel` 硬套会把"撤活"与"删人"混成一个动词，模型分不清该撤任务还是该清名册。
 
-**`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 两者都只认"还没开跑的那一个"，都不动已经在跑的东西。
+`complete`（`stratix_mission_complete`，§2.22）—— 把一条**在跑**的编组任务人工关单（`running → done`），落一个终态。登记理由：它与 `cancel`（撤掉一条还没开工的任务，任务从世界态消失）和 `status`（只读查相位）**都不是同一件事** —— `complete` 是「活儿做完了，盖章收尾」，留下 `done` 的终态历史；也不该用 `update` 硬套 —— `update` 的语义是"改字段"，而这里是走状态机的相位迁移，守门（只认 `running` + 父任务聚合验收）在 core。
+
+`append`（`stratix_context_append`，§2.24 —— 追加一条 append-only 记账行，与 `checkpoint` 同类，但载体是项目级文件而不是某条任务）。登记理由：它与 `checkpoint` 是**同一个动作形状**（只追加一行、不改写既有内容），但**不是同一件事** —— `checkpoint` 记的是「一条编组任务走到哪了」，载体是那条任务；`append` 记的是「这个项目下一轮要知道什么」，载体是跨任务跨会话的 `context.md`。不登记就得用 `update` 硬套，而 `update` 的语义是"改字段"，会把"只追加不改写"的记账语义说糊。
+
+`compact`（`stratix_context_compact`，§2.25 —— 用更短的正文整体替换并把旧文归档）。登记理由：它与 `update` **不是同一件事** —— `update` 改字段，这里是「压短全文且不丢历史」：一次动作里替换的是**整份正文**，同时把旧全文原样归档进 `context-history.md`；用 `update` 硬套会把"改一条记录"与"压短整份上下文"混成一个动词，模型分不清该在什么时候用哪个。
+
+`set`（`stratix_dispatch_policy_set`，§2.27 —— 整份替换调度策略；不带 `confirm` 只预览差异，带 `confirm` 才落盘并记审计）。登记理由：它与 `update` **不是同一件事** —— `update` 的语义是"改字段"（改一条任务的状态、改一条会话的标题），暗示「只传要改的那几个」；而这里的 `policy` 是**完整的一份设定、不是补丁**，这个动作是"把整份配置设定成这样"，与 `update` 的暗示正好相反 —— 用 `update` 硬套会把模型往「只传要改的字段」上带，而那会被内容守门以「缺必填字段」拒收。
+
+`define`（`stratix_label_define`，§2.28 —— 往受控词表里加一个标签 / 移除一个 / 列出全部）。登记理由：它与 `create` **不是同一件事** —— `create` 是「立一个实体」（任务 / 角色 / 编组，有生命周期、有状态迁移），`define` 是「给词表定一个取值」：标签不是一个对象，是别的对象（任务 / 画像）引用的一个**受控取值** —— 加进去只是让它「可以被引用」，移除之前还要先查有没有人引用（否则留下悬空引用）。用 `create` 硬套会让模型以为可以像删任务那样随手删标签。
+
+`set`（`stratix_worker_profile_set`，§2.30 —— 按 key 写一个 worker 画像的声明部分，key 在就合并、不在就新建）。登记理由：它与 `update` / `edit` **不是同一件事** —— `update` 是「改字段」、`edit` 是「改档」且对象**必须已存在**；这里是「按 key 写入一份声明」：不存在的 key 就新建，并且**不碰证据**（证据只由评测写入，这里没有入口）。用 `update` / `edit` 硬套会让模型以为得先有一个「建画像」的工具，而登记一个新 worker 恰恰就是这一步。⚠️ 语序是 `<域>_<资源>_<动词>`（`worker` / `profile` / `set`，与 `stratix_atlas_dispatch_status` 同一语序），与附录 C 模板 `<域>_<动词>_<资源>` 相反 —— 名字由切片合同逐字给定；域登记为 `worker`、动词登记为 `set`。
+
+**v1.29 增量（SAC A1，拉取式任务面）**：`task` 域新增 `_enqueue` / `_claim` / `_heartbeat`（§2.31 / §2.32 / §2.33 —— 把活放进待领池 / 从待领池原子认领 / 给认领持有中的任务续租）；没有新开域。
+
+`enqueue`（`stratix_task_enqueue`，§2.31 —— 把一件活放进待领池，不派给任何角色，承接人到 worker 认领时才定）。登记理由：它与 `assign` **不是同一件事** —— `assign` 派的是「谁去干什么」（指定承接角色，任务进那个角色的 FIFO 队列等泵），`enqueue` 只是把活放进池里等 worker 来领；用 `assign` 硬套就得凭空给一个承接角色，任务还会被泵领走、轮不到认领。
+
+`heartbeat`（`stratix_task_heartbeat`，§2.33 —— 给认领持有中的任务续租，把租约到期时刻往后延一个周期）。登记理由：它与 `update` / `status` **都不是同一件事** —— `update` 改的是业务字段，`status` 只读，而续租是「我还在干」的心跳：只动租约、不改相位与任何业务字段；用 `update` 硬套会让模型以为可以顺手改任务的其它字段。
+
+**v1.30 增量（SAC B04，worker 协议）**：`task` 域新增 `_complete` / `_fail` / `_question`（§2.34 / §2.35 / §2.36 —— 显式交付 / 显式失败 / 提问）；没有新开域。
+
+`fail`（`stratix_task_fail`，§2.35 —— worker 显式声明「这条拉取式任务做不下去」，带原因码收尾成 `failed`）。登记理由：它与 `cancel` **不是同一件事** —— `cancel` 是派单的一方撤掉一条排队中的任务，`fail` 是**干活的 worker** 报告自己没做成；用 `cancel` 硬套会让模型以为可以替别人撤单，也会丢掉「为什么没做成」的原因码。本版不自动重试、不重排。
+
+`question`（`stratix_task_question`，§2.36 —— worker 就一条在办的拉取式任务提问：阻塞的进「需要你」，非阻塞的只记事件）。登记理由：它与 `send` / `status` **都不是同一件事** —— `send` 是发一轮对话，`status` 只读；提问是「我卡住了 / 我要确认一件事」的一次记账，不改相位、不要回复帧。回答（steer）不在本版。
+
+`review`（`stratix_review_submit`，§2.37 —— 评审 worker 对自己在办的 `kind=review` 任务显式交一份结构化裁决）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `complete` 是把任务收尾（这里收尾仍走 `stratix_task_complete`，裁决只是它生效的依据），`update` 是"改字段"；评审裁决是「交一份结论」这一个动作（decision + findings + note 三件结构化载荷），被评审任务怎么改（返修 / 放行）由评审服务按裁决驱动，worker 本身不碰被评审任务。不登记就得用 `complete` 硬套，而 `complete` 不带结构化结论，模型会把裁决文本塞进交付摘要里丢掉结构。
+
+**v1.41 增量（SAC E15，goal 爬山循环）**：`task` 域新增 `_goal_get` / `_goal_propose` / `_goal_advance`（§2.38 / §2.39 / §2.40 —— 读爬山状态 / 提案下一版 goal 文本 / 推进一轮）；没有新开域（goal 是任务上的可选字段，工具名按 `stratix_goal_*` 三段语序，资源词 `goal` 在域与动词之间 —— 与 `stratix_worker_profile_set` 同款语序）。
+
+`propose`（`stratix_goal_propose`，§2.39 —— 副驾对一条任务的 goal 提议下一版文本，**只提案不采纳**）。登记理由：它与 `update` / `edit` **都不是同一件事** —— `update` 是"改字段"（改了就生效），`propose` 交的是一份**待裁决的提案**：进暂存等下一轮打分，严格更优才被状态机采纳（version + 1），平分更差一律保留原文。采纳权在泵的状态机（「agent 不能既爬山又改山」）；用 `update` 硬套会让模型以为提案即生效。
+
+`advance`（`stratix_goal_advance`，§2.40 —— 给一条任务的爬山循环交证据推进一轮：打分 → 状态机裁决 → 落轨迹与事件）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `advance` 不收尾也不改字段，是「这一轮到此为止，按分数走下一步」的一次裁决推进（可能 accept / reject-keep / converged / stalled）；泵在门禁 / 评审出口会自动推进，手动口是补记与复现用。用 `update` 硬套会把"改 goal 字段"与"跑一轮裁决"混成一个动词，模型分不清该不该带证据文件。
+
+**`complete` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_mission_complete`（§2.22）是**人工**给一条在跑的编组任务关单（`running → done`，父任务聚合验收），`stratix_task_complete`（§2.34）是**worker** 给自己认领持有中的拉取式任务报交付（`running → completed`，不评审）。
+
+
+**`claim` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_driver_claim`（§2.20）接管的是**项目级的驱动者身份**，`stratix_task_claim`（§2.32）认领的是**待领池里的一条任务** —— 前者改的是「谁有权派单」，后者改的是「这条活归谁干」。
+
+**`cancel` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_task_cancel` 撤的是一条**排队中**的角色任务（§2.4；@since task_252 起，在跑 / 待批准的任务改走同一条工具的**受控停止**分支 —— 那是「停止在跑的活儿」，不是「撤销一条已开跑的任务单」），`stratix_mission_cancel` 撤的是一条**从未开工**的编组任务（§2.15，撤掉后任务从世界态消失）—— 编组任务**任何时候都不动已经在跑的东西**。
 
 ### 4.3 新工具提案到上线的流程
 
@@ -1242,7 +2832,7 @@ src/stratix-gateway/mcp/
 
 两种模式**共享同一份注册表与 handler** —— 传输层只负责收发帧，工具语义完全一致。这是硬要求：stdio 下跑通的行为，HTTP 下必须一模一样（否则调试时永远在怀疑"是不是 transport 的问题"）。
 
-**安全边界**（第一期）：MCP client 与 Stratix 同机同用户，**不做多租户鉴权**；但 HTTP 端点**必须**绑 `127.0.0.1`（不绑 `0.0.0.0`）—— 工作台的数据面（角色档案、任务内容）不应暴露到局域网。工具入参一律走 schema 校验后再落命令，不允许"万能透传"绕过 core 的守门；origin 字段用于审计留痕，但**不作为信任凭据**（它由调用方自称，不构成鉴权）。
+**安全边界**（第一期）：MCP client 与 Stratix 同机同用户，**不做多租户鉴权**；但 HTTP 端点**必须**绑 `127.0.0.1`（不绑 `0.0.0.0`）—— 工作台的数据面（角色档案、任务内容）不应暴露到局域网。工具入参一律走 schema 校验后再落命令，不允许"万能透传"绕过 core 的守门（v1.15 起这道校验由注册表的统一 schema 门在 handler 之前真实执行，见 §4.1）；origin 字段用于审计留痕，但**不作为信任凭据**（它由调用方自称，不构成鉴权）。
 
 **传输层错误信封（协议级失败一律 JSON-RPC 帧）**：MCP 端点上的**任何**失败都必须长成 JSON-RPC 帧 —— 绝不允许把宿主框架的裸错误体（如 `{"code":500,"message":"Internal server error"}`）漏给 client。漏出去等于把"可判定的错误码"降级成一句"内部错误"，agent 无法据此决定"重试 / 改参 / 查日志"，只能盲重试。
 
@@ -1273,6 +2863,48 @@ src/stratix-gateway/mcp/
 1. **HTTP 状态码恒 200**（通知类请求 202 空体）—— 判据是帧里的错误码；用 4xx/5xx 承载协议错误会让部分 client 直接判"传输失败"，连帧都读不到。
 2. **未捕获异常 ≠ 业务失败** —— 只有工具主动抛的 `McpToolError` 才走失败信封；崩溃一律 `-32603`。把崩溃报成 `internal_error` 会让 agent 以为"业务上拒绝"，从而去改参数重试，而不是查服务端日志。
 3. **挂载位次是硬约束** —— `/mcp` 必须挂在宿主的全局 body 解析器**之前**：否则畸形 JSON 在到达 MCP 路由之前就被全局解析器抛掉，错误绕过 MCP 路由、落到宿主 app 级错误处理器（裸 500）。MCP 路由自带解析器（1mb 上限）并自己把解析错误读成 `-32700`。
+
+### 4.5 作用域令牌与中央 scope guard（SAC A3 新增）
+
+worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与凭据」）。本节是**凭据与守门**两件事的规范；认领处签发令牌自 v1.31 起接上（`stratix_task_claim` 回执的 `scope_token`，见 §2.32）—— 签发点在 `claimPullTask` 认领成功路径的收尾处（工作区备好之后、回执之前），只在成功路径上签发，与这次认领的租约同寿。收尾处吊销（`revokeTaskClaimCredential`）仍未接线：令牌到期靠有效期收口（= 租约时长 + 5 分钟余量；心跳续租时经 `extendTaskClaimCredential` 同步续，v1.32 起），`epoch` 换代时由下一次签发顺带吊销旧 epoch 的在期令牌。
+
+**凭据（`src/app/services/task-claim-credential.ts`）**：
+
+- `issueTaskClaimCredential({ taskId, workerId, characterId?, epoch, ttlMs })` → `st_<id>.<secret>`。**明文只在这一次返回**；落盘 `<dataDir>/task-claim-credentials.json` **只存 sha256(token)**，带 `epoch` / `issuedAt` / `expiresAt` / `revokedAt`。
+- `extendTaskClaimCredential({ taskId, epoch, ttlMs })`（v1.32 起）：把该任务、该 epoch 的在期令牌续到「不早于此刻 + ttlMs」，**只延不缩**，回本次续了的条数（没有可续的在期令牌 ⇒ 0、不写盘）。why 续而不重签：明文只在签发那一次返回，重签等于把 worker 手里那枚作废。
+- `verifyTaskClaimCredential(token)`：过期（`now >= expiresAt`）与吊销都判无效；不通过的原因分五档 `malformed` / `unknown` / `expired` / `revoked` / `unverifiable`。
+- `revokeTaskClaimCredential(taskId)`：吊销该任务全部在期令牌（幂等，回本次吊销条数）。给同一任务签发**新 epoch** 的令牌时，旧 epoch 的在期令牌自动一并吊销（DESIGN §9.6）。
+- 登记表坏了（不是 JSON / 形状不对 / 记录不合法 / id 重复）⇒ 整份降级为空，所有令牌判无效；读不出来（IO 错）⇒ 校验回 `unverifiable`、签发 / 吊销抛错不覆盖写。登记表有界（在期 512 条上限；失效记录按 24h 保留期与 256 条裁剪）。
+
+**principal**（`src/stratix-gateway/mcp/scope-guard.ts`）：
+
+| principal | 来源 | 待遇 |
+|---|---|---|
+| `task` | 两种载体之一里的 `st_…` 校验通过：`Authorization: Bearer st_…`（v1.26 起）或工具入参 `scope_token`（v1.33 起，**头优先** —— 头里有令牌时入参这份被忽略；头里不是令牌形状的凭据时才轮到入参） | 只许白名单，且 `task_id` 必须是令牌绑定的那一个；调结局三件而入参没带 `claim_epoch` 时，补入令牌绑定的 epoch（v1.32 起） |
+| `legacy` | 两种载体都没有 `st_` 作用域令牌（没带 `Authorization`、凭据不以 `st_` 开头、入参也没有 `scope_token` 键） | 原路径，全权，行为不变 |
+| `invalid_scope_token` | 任一载体带了 `st_` 凭据但校验不过（格式不对 / 没签发过 / 过期 / 已吊销 / 本进程没有凭据校验口） | 一律拒 —— **不退回 legacy**（否则令牌一过期，权限反而变大） |
+
+`st_` 前缀自此**保留给作用域令牌**：凭据以 `st_` 开头（不论 scheme 写成 `Bearer` / `bearer` / 别的）就按作用域令牌处理，写歪的判格式不合法而拒掉，不会变回 legacy。
+
+**入参载体（v1.33 起，SAC B05b；v1.40 起白名单补齐只读侧）**：白名单工具的 inputSchema 声明了可选入参 `scope_token`（string，1–512 码点）—— 名单与 §2.1「令牌的两种载体」同一份（一处判定，改这里必须同步那里）：worker 协议五件（`stratix_task_claim`（仅 `claim:false`）/ `_heartbeat` / `_complete` / `_fail` / `_question`）+ `stratix_review_submit`（v1.36 起）+ 四件只读（`stratix_task_status` / `stratix_task_result` / `stratix_registry` / `stratix_capability_get`，v1.40 起）—— 给没有头载体能力的 worker（如泵经嵌入式 exec 起的无头进程，DESIGN §9.3）。校验**仍在守门这一处**：`resolveMcpPrincipal` 先看头、头里没有令牌形状的凭据才看入参；键存在就按令牌处理（写歪 / 类型不对 ⇒ malformed 拒，**不静默变回 legacy**）。白名单外的工具不声明这个键（运行期 schema 门会拒）—— 它们仍可用头载体。legacy 判定不受影响：两种载体都没有 `st_` 令牌的调用与 v1.32 之前逐字一致。
+
+**结局三件的令牌身份（v1.34 起，SAC B05b）**：`stratix_task_complete` / `_fail` / `_question` 在调用方**既没带 `wake_ticket` 也没自报 `worker_id`、只带 `scope_token`** 时，令牌本身就是身份（不再是仅约束白名单的守门判定）：工具层在守门之后用同一凭据口再验一次（哈希查表、无副作用；到得了工具层 = 守门已验过、绑定本 `task_id`），取令牌绑定的 `workerId` 与 `epoch` 组持有校验的 holder（服务层的 `adjudicatePullTaskHolder` 口径不变：workerId 必须对上、epoch 必须对上）；调用方显式给了 `claim_epoch` 就以调用方的为准（给错了由服务层 fencing 判 `claim_epoch_mismatch`，不静默改写）。**边界**：`Authorization` 头载体的调用，工具层拿不到头（handler 只看得见入参）—— 头载体报结局仍要 `wake_ticket` / `worker_id`（v1.33 之前的行为不变）；回执的 `identity` 标 `driver-fallback`（令牌核出的 workerId 与自报在服务层同一条路，标签不细分）。带票 / 自报 worker_id 的既有分支次序不变（票最优先，其次自报 + driver 授权），最后才是令牌支路。
+
+**守门只在 `tools/call` 一处**（`server.ts` —— HTTP 与 stdio 共用的唯一分发点；stdio 没有 `Authorization` 头，但 v1.33 起可以走入参 `scope_token` 载体 —— 两种载体都汇到同一处判定）。principal 为 `task` 时三条都满足才放行：
+
+| 条件 | 说明 |
+|---|---|
+| ① 工具在白名单内 | `stratix_task_claim`（仅显式 `claim:false`）、`stratix_task_status`、`stratix_task_result`、`stratix_task_heartbeat`、`stratix_task_complete`、`stratix_task_fail`、`stratix_task_question`、`stratix_review_submit`、`stratix_registry`（只读）、`stratix_capability_get`。**按名字判定**，与注册表无关：名单里尚未实现的工具不影响判定（在白名单但没注册的，照常回 `-32602` 未知工具） |
+| ② `task_id` 一致 | 入参里出现的 `task_id` / `taskId` 都必须等于令牌绑定的 taskId（严格相等；别的类型、`null`、空串都算不符） |
+| ③ 按任务寻址的工具必须显式带 `task_id` | 状态 / 结果 / 心跳 / 交付 / 提问 / 评审裁决这几件：handler 的入参里没有 principal，不带 `task_id` 无从证明说的是哪个任务 |
+
+其余一律拒：**`task_scope_violation`**（附录 A），`retryable:false`，`message` 说清是哪几条不满足（一次报全），`hint` 给下一步。守门排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，拿作用域令牌探不出工具面。越界调用入缺口账本（码 = `task_scope_violation`，与其它 MCP 拒绝口同一口径），handler 零执行、一条命令都不发。
+
+**放行之后的缺省补入（v1.32 起，SAC FIX2 · F-04）**：principal 为 `task`、工具是结局三件（`stratix_task_complete` / `_fail` / `_question`）、入参**没带** `claim_epoch` ⇒ 先补上令牌绑定的 epoch 再交给 handler（`applyTaskScopeDefaults`，仍在 `tools/call` 这一处）。带作用域令牌的 worker 因此不必自己带 `claim_epoch` —— 令牌本身就是 fencing 凭据；入参自己带了 ⇒ 原样交出，对不对由持有校验判（令牌 epoch 与入参不一致不会因此放行）。legacy 调用与别的工具入参原样不动（同一个引用）。
+
+**不受 guard 影响的**：`initialize` / `ping` / `tools/list`（`tools/list` 目前**不按 principal 过滤** —— 带作用域令牌的调用方仍看得到全部工具清单，只是调不动）；legacy principal 的一切调用。
+
+**安全边界不变（§4.4）**：legacy 是**缺省** —— 不带 `st_` 凭据的调用就是全权。作用域令牌约束的是「带着令牌进来的 MCP 调用」，**不是网络边界**：worker 进程若绕开 MCP client、不带令牌直接打 `POST /mcp`，仍是 legacy 全权。把这条路堵上靠后续切片的沙箱（按通道收窄工具面与网络），不在本节范围。
 
 
 ---
@@ -1314,6 +2946,34 @@ src/stratix-gateway/mcp/
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.41 | 2026-12-10 | **新增工具** `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40，SAC E15 · **goal 爬山循环**）：任务可以带一个目标（`character_tasks` 新列 `goal`，schema v20，一段可空 JSON —— TaskGoal：text / version / phase / maxRounds / round / bestScore / 可选 trailFile）而不是一次性 SPEC；worker 干一轮 → 门禁五条 + 评审 verdict 打分（`computeGoalScore`：门禁绿基座 60、红恒 0；approve +40；request_changes 按 blocker −25 / major −12 / minor −3 计负，下限 0）→ `advanceGoalRound` 状态机按分数裁决（严格更优才采纳改写 version+1；满分收敛 `converged`；轮次触顶如实 `stalled`；外部取消 `aborted`）。三件工具经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService`；**泵接线**：task-service 门禁管线出结果回调 `onGateOutcome`（绿等评审 / 红按 0）、review-service 裁决应用回调 `onVerdictApplied`、无裁决收场回调 `onRoundWithoutVerdict`、总线 `task.failed` 由 goal-service 自订阅按 0 推进 —— 一轮只在一处记账。**D11 事件衔接**：`CopilotEventKind` 追加 goal 四变体（`goal_accepted` / `goal_converged` / `goal_stalled` / `goal_aborted`，一轮事实 goalScore / goalRound / goalVersion 进 context），经 `GET /api/copilot-events` 出口可见（本版落地了该路由的挂载与共享存档实例，D11 §3 留给集成者的那一步）。**副驾白名单三件全开**（get 只读 / propose 只提案不采纳 / advance 推进 —— 主消费者是副驾）；**新增错误码** `goal_not_found` / `goal_not_climbing` / `goal_evidence_unreadable`（附录 A）；**新增动词** `propose` / `advance` 登记（§4.2）；§2.0 排序位、§3.1 写面清单、§3.4 只读 / 写面分界同步；`tools/list` 新增三件（四十三件 → 四十六件），排序位 29.94–29.96 插在 `stratix_review_submit` 之后；CLI 三命令 `stratix goal set / show / abort`（`scripts/stratix-goal.ts` + `src/app/services/goal-cli.ts`，直写 SQLite、网关重启后进泵视野） | ✅ 纯增量：既有四十三件工具的名字、参数、语义与缺省行为均未变；schema 纯加列（可空、无 DEFAULT，存量行 NULL，status CHECK 词表不动，不重建表）；任务相位词表（TaskStatus）零改动 —— goal.phase 是 goal 自己的字段（GOAL_PHASES 四值），取值域测试钉住两套词表零交集；`tools/list` 顺序在末尾追加（既有工具相对次序不变，客户端提示词缓存只需追加段）；泵钩子是可选注入（不给 = 行为与 v1.36 逐字一致）；⚠️ `GET /api/copilot-events` 从「未挂载」变「已挂载」（D11 留给集成者的挂载点，事件流仍是同一份 jsonl）；⚠️ goal 事件的 context 多三个可选键（`goalScore` / `goalRound` / `goalVersion`，按全量键读 context 的客户端要跟上）。报告见 `reports/sac/E15-goal-hillclimb.md` |
+| v1.40 | 2026-12-10 | **作用域令牌入参载体补齐只读工具（SAC FIX5 · R3-03 半边收口；不新增工具、不改既有字段语义）**：白名单十件里尚未声明 `scope_token` 入参的四件只读工具补上 —— `stratix_task_status`（§2.3）、`stratix_task_result`、`stratix_registry`（§2.8）、`stratix_capability_get`（§2.29），形状与 v1.33 的五件 worker 协议工具同一份（`st_…` 字符串，512 上限，头优先于入参）；§4.5 两种载体的名单句同步（v1.33–v1.39 的「其余工具不声明这个入参键」就此作废） | ✅ 不新增错误码 / 相位 / 工具；不带令牌的调用逐字不变（键不存在 = legacy 判定照旧）；⚠️ **行为变更**：带作用域令牌调这四件从 `invalid_arguments`（「参数 scope_token 不是已知字段」）变为正常放行（守门按白名单 + 任务绑定判定）—— 真 worker 认领后「查状态」这一步不再被逼着摘令牌（R3-03 的病根）。报告见 `reports/sac/FIX5-r4-majors.md` |
+| v1.39 | 2026-12-10 | **评审返修接上工作区合同改写（SAC FIX5 · R4-02；不新增工具、不改 inputSchema）**：`request_changes` 返修分支的工作区回收从「只归档、任务合同原样」补齐为与 C07 门禁返修同一份落点 —— 归档 attempt 与门禁侧同一口径（`pipeline?.attempts ?? 1`，此前评审侧硬编码 1，第 2 轮起归档目录 / 分支名会与门禁侧口径错位）；归档成功 ⇒ 被评审任务 `workspace` 合同改写（`baseRef` = 上一轮 `headCommit ?? baseCommit`、`branch` = 归档给出的新分支名），SPEC 附注末尾追加上一轮交付的去向（分支 / HEAD / 归档目录）；归档失败 / 登记处读不到 ⇒ 问题如实进「工作区回收有残留」日志（此前该分支不可达，`recycleProblems` 恒空）。真 git 反例：评审 request_changes 后按**改写后的合同**做下一轮认领的 `worktree add` 在原路径成功、起步带上一轮交付 | ✅ 不新增错误码 / 相位 / 工具；没有 retained 工作区登记的任务（无工作区 / 已回收）返修行为逐字不变；⚠️ **行为变更**：有 retained 工作区的被评审任务，评审返修后下一轮认领从上一轮 HEAD 接着干（修前合同还是旧分支名，`worktree add -b 旧分支` 撞归档 worktree ⇒ 认领失败）。报告见 `reports/sac/FIX5-r4-majors.md` |
+| v1.38 | 2026-12-10 | **退出上报 fencing 必选（SAC FIX5 · R4-03，收口 R3-02 的半边；不新增工具、不改 inputSchema）**：app 层 `endPullTaskRound` 的 `claimEpoch` 从可选改为**必填**（不再有「不给 = 不做 fencing」的字面通道）；调度泵的进程退出上报（FIX4b · R3-02）从「裸报 `{taskId, outputTail}`」改为带票召回的认领 epoch —— 唤醒 adapter 的退出载荷新增 `wakeTicketSecret`（只作召回键，不进日志），泵端口新增 `recallConsumedWakeTicket`（组合根递 `taskService.recallConsumedWakeTicket`），按票消费时记下的 `consumedEpoch` 取 epoch 再调收尾；召不回（worker 没认领过就退出）⇒ 不代收尾、记日志跳过（任务下一拍自然重排）。错报（epoch 对不上 = 任务已被重新认领）按过期轮归档：`kept / stale_round` + 归档轨迹日志，不改任务状态（不误伤新 worker 的在办）。§2.34 回合结束句同步 | ✅ 不新增错误码 / 相位 / 工具；transport 结束路径（`runPullTaskRound`）本来就带起跑时的 epoch，行为不变；⚠️ **行为变更**：(a) 泵的退出上报从此必带 epoch —— 修前旧 worker 的迟到退出会把被重新认领后的新 worker 在办误收成 failed（R4-03 的病根）；(b) 没认领过就退出的 worker 不再触发收尾调用（此前裸调一次、靠裁决口回 kept 兜住）；(c) `endPullTaskRound` 对不传 `claimEpoch` 的调用方是类型级破坏（app 内部入口，非 MCP 面）。报告见 `reports/sac/FIX5-r4-majors.md` |
+| v1.37 | 2026-12-10 | **回执唯一绑定（SAC FIX5 · R4-01；不新增工具、不改 inputSchema）**：`issueWakeTicket` 新增可选 `bindTaskId`（票绑定的任务），调度泵签票时带它 = 计划点名的那条首选任务；`stratix_task_claim` 按它校验回执 —— 票面绑定了任务而这次认领要回的是另一条在办任务的回执 ⇒ **新增错误码** `wake_receipt_mismatch`（附录 A，排在 `claim_epoch_mismatch` 之后 / `internal_error` 之前；认领没提交、票不消费、worker 不受罚）；等副驾（`needs_copilot`）的在办任务不再被绑定票的认领当作占位（与调度泵 R3-10 的并发位口径同一句、同一个常量）。泵侧每拍按票据日志对账：票被换成了绑定之外的任务 ⇒ 泵事件环新增 `task.wake_receipt_mismatch`（不进世界总线）+ 告警 + 撤票，绑定任务当拍重排。§2.32 唤醒票 / 幂等 / 错误表与 §2.0 映射表同步 | ✅ 既有行为未变的部分：没绑定 `bindTaskId` 的票（旧形状 / 手工签发）不校验绑定，幂等语义照旧；⚠️ **行为变更**：泵签的票从此带绑定，错配认领从「回旧任务回执」变为 `wake_receipt_mismatch`；带绑定票的认领在 worker 等副驾（`needs_copilot`）时能领到新任务（修前被旧任务回执顶掉，R4-01 的病根）。报告见 `reports/sac/FIX5-r4-majors.md` |
+| v1.36 | 2026-12-10 | **新增工具** `stratix_review_submit`（§2.37，SAC C08 · **worker 协议的评审裁决面**）：交付门禁放行（`gates_passed`）后自动排一条 `kind=review` 评审任务（`requires: ['skill:review']`，`reviewOf` 带实现者的池与模型族线索 —— 调度按 FIX3 族排除跨模型评审：同族 worker 认领被拒、判不出实现者族就不排除）；评审 worker 用本工具交结构化裁决（`decision` + `findings` + `note`），持有校验复用 `adjudicatePullTaskHolder`，**不声明 `wake_ticket`**（票绑定实现者认领）；裁决暂存（有界 64），评审任务收尾交付时驱动被评审任务（`approve` → `review_passed`；`request_changes` → 返修：findings 并进 SPEC 附注、工作区回收重建、spec version +1、重新入队；裁决读不出 / 评审任务失败 → `needs_copilot`）。**新增动词** `review` 登记（§4.2）；§3.1 写面清单同步；`tools/list` 新增一件（四十二件 → 四十三件），排序位 29.93 插在 `stratix_task_question` 之后；副驾白名单不动（裁决是 worker 用的） | ✅ 纯增量：既有四十二件工具的名字、参数、语义与缺省行为均未变；交付门禁只追加一次入队调用（`gates_passed` 分支 fire-and-forget，入队失败不挡交付）；不新增错误码（`not_review_task` 归既有的 `invalid_arguments`，`task_not_held` / `claim_epoch_mismatch` 复用附录 A）；评审任务的调度排除读的是既有 `reviewOf` 字段（评审服务写、调度读，同一份字段）。⚠️ **行为变更**：交付过门禁的 pull 任务从此会自动派一条评审任务（此前停在 `gates_passed` 等副驾）；被评审任务 `review_passed` / 返修轮由评审裁决驱动。报告见 `reports/sac/C08-review.md` |
+| v1.35 | 2026-12-10 | **作用域令牌成为结局三件的第三种身份载体**（SAC B05b · F-01 收尾）：`stratix_task_complete` / `_fail` / `_question` 在调用方既没带 `wake_ticket` 也没自报 `worker_id`、只带 `scope_token`（入参）时，工具层在守门之后用同一凭据口再验一次，取令牌绑定的 `workerId` / `epoch` 组持有校验的 holder —— 无头 worker 的完整闭环（claim 拿令牌 → 令牌报结局）不再需要保留票面或自报身份；调用方显式 `claim_epoch` 优先，缺省用令牌绑定的 epoch；三件工具 description 的边界句同步。**边界**：`Authorization` 头载体的结局调用工具层拿不到头，仍要 `wake_ticket` / `worker_id`（行为不变）；带票 / 自报分支与次序全部不变 | ✅ 纯增量：带票 / 自报 worker_id / 两种载体头与入参的既有调用路径逐字不变（令牌支路只在「三样都没有、只有 scope_token」时才走）；不新增错误码（验不过回既有的 `invalid_arguments`）；回执 `identity` 标 `driver-fallback`（不细分）。⚠️ **行为变更**：此前「只有 scope_token」的结局调用一律 `invalid_arguments` 拒（worker 拿令牌交付不了 —— F-01 / F-07 闭环缺口），v1.34 起放行且落入服务层同一把持有校验。报告见 `reports/sac/B05b-real-wake.md` |
+| v1.35 | 2026-12-10 | **作用域令牌的第二种载体：工具入参 `scope_token`**（SAC B05b · F-01；不新增工具、不新增错误码）：① 五件 worker 协议工具（`stratix_task_claim`（仅 `claim:false` 时带它）/ `_heartbeat` / `_complete` / `_fail` / `_question`）的 inputSchema 各新增**可选**入参 `scope_token`（string，1–512 码点）—— 给没有头载体能力的 worker（泵经嵌入式 exec 起的无头进程，DESIGN §9.3）随每次调用携带令牌；② 中央 scope guard（§4.5）的 `resolveMcpPrincipal` 接受两种载体：`Authorization` 头（原有）或工具入参 `scope_token`，**头优先于入参**，同一凭据校验口、同一白名单判定 —— 键存在就按令牌处理（写歪 / 类型不对 ⇒ malformed 拒，不退回 legacy）；其余工具不声明这个键，仍可用头载体；③ `stratix_task_claim` 的 description 同步说明两种载体（§2.32 / §4.5 同步） | ✅ 纯增量：**两种载体都没有 `st_` 令牌的调用（legacy principal）行为逐字不变**（`scope_token` 键不存在 ⇒ 判定路径与 v1.32 之前一致）；既有工具的名字 / 次序 / required / 语义均未变（只加了可选属性）；不新增错误码（越界 / 无效令牌仍回既有的 `task_scope_violation`）。⚠️ **行为变更**：带 `st_` 令牌入参的调用从此落进作用域约束（此前带票 worker 没有任何途径让 guard 约束到它 —— 全部按 legacy 全权放行；v1.33 起 五件 worker 协议工具上带令牌入参的越界调用被拒）；⚠️ stdio 宿主上带令牌入参且本进程没接凭据校验口时按 `unverifiable` 拒（与头载体同一口径）。报告见 `reports/sac/B05b-real-wake.md` |
+| v1.33 | 2026-12-10 | **wave-a 复评收修（FIX3）· 策略池新增可选字段 `wakeIntervalMs`（A2-5 字面闭环）**（REVIEW2 A2-5；不新增工具、不改 inputSchema 的结构）：`stratix_dispatch_policy_set` 的策略 `pools.*` 结构新增**可选**字段 `wakeIntervalMs`（正的有限数，毫秒）—— 这个池两次唤醒之间的最小间隔，调度泵逐池取值，**不写 = 回落泵的全局可调项**（`tuning.poolWakeIntervalMs`，服务按节拍填）。落点：`src/core/dispatch-policy`（types 加可选字段 / internal 的池字段清单末尾追加 `wakeIntervalMs` / validate 按可选正数校验，落盘键序 modelFamilies → concurrency → wakeIntervalMs）与 `src/core/dispatch/pump.ts`（新 `poolWakeIntervalMsOf`：池写了用池的、没写回落全局；节流的两处取值都改走它）；§2.26 示例、§2.27 数字规则同步 | ⚠️ **行为变更**：此前提交带 `pools.*.wakeIntervalMs` 的策略被 `dispatch_policy_invalid` 拒（那一层只认 modelFamilies / concurrency），现在合法并生效 —— 逐池唤醒节流从此可配；没写该字段的池校验与派活行为逐字不变（既有策略文件零改动兼容）。不新增错误码 / 相位 / 持久化面。报告见 `reports/sac/FIX3-wave-a.md` |
+| v1.32 | 2026-12-10 | **wave-a 复评收修（FIX2）· 寿命同寿 + fencing 必选 + 回合执行环**（REVIEW2 F-02 / F-23 / F-04 / F-05；不新增工具、不改 inputSchema 的结构）：① 作用域令牌有效期从「= 租约时长」改为「= 租约时长 + 5 分钟余量」，`stratix_task_heartbeat` 续租成功时同步续令牌（凭据服务新增续期口 `extendTaskClaimCredential`，只延不缩；§2.33 / §4.5）；② 调度泵签发的唤醒票有效期从票台缺省 10 分钟改为「首个租约 + 10 分钟」= 25 分钟（`PUMP_WAKE_TICKET_TTL_MS`；票台自己的缺省值不变）；③ 换过任务的票过期后进票台留档（有上限 512 条），`stratix_task_complete` / `_fail` / `_question` 带它报结局不再因票过期回 `wake_ticket_invalid`（§2.34–§2.36）—— 认领入口（`stratix_task_claim`）的票过期语义不变；④ **fencing 必选**（F-04）：结局三件在任务的认领记录带 `claim_epoch` 时**必须比对 epoch**，epoch 取自入参 / 唤醒票 / 作用域令牌任一处 —— 带作用域令牌调用而入参没带 `claim_epoch` 时，`tools/call` 入口自动补入令牌绑定的 epoch（§4.5 `applyTaskScopeDefaults`）；三处一处都没给到 ⇒ `claim_epoch_mismatch`（§2.34–§2.36，工具的 `claim_epoch` 描述文字同步改口）；⑤ **回合执行环**（F-05）：app 层 `task-service` 新增 `runPullTaskRound`（不是 MCP 工具）—— 给认领持有中的 pull 任务跑一轮 worker transport，transport 一结束就调 `endPullTaskRound`，「回合结束不算交付」从此有调用方（§2.34）；⑥ **阻塞提问超时**（F-03）：停在 `needs_copilot` 的拉取式任务自提问起超过 `questionTimeoutMs`（缺省 4 小时、服务级可配）没人回答 ⇒ 租约巡检按失败收（§2.36；不是 MCP 工具，`reason_code` 枚举不变）；⑦ **调度策略 get / set 补活跃 driver 判定**（A2-2，§2.26 / §2.27）：两件都先过与 `stratix_task_assign` 同一个判定函数（`authorizeDriver`），不是活跃驱动者 ⇒ `driver_not_active`（不可重试；预览与落盘都要过）—— 收修前两个端点都能不经鉴权改策略 | ✅ 既有工具的名字 / 次序 / inputSchema 结构**均未变**（`claim_epoch` 的描述文字改口）；不新增错误码 / 相位 / 持久化面。⚠️ **行为变更**：(a) 令牌比租约晚 5 分钟过期（此前同时过期）；(b) 泵签的票 25 分钟内仍占并发位（此前 10 分钟）；(c) 结局工具对「已过期但换过任务」的票从 `wake_ticket_invalid` 改为照常受理，且不带 `claim_epoch` 时以票换来的那次认领的 epoch 做 fencing（epoch 对不上 ⇒ `claim_epoch_mismatch`）；(d) 不带 `claim_epoch`、也不带票 / 作用域令牌的结局调用，对带认领 epoch 的任务从「只按 worker id 判」改为 `claim_epoch_mismatch`（legacy 调用方要带 `claim_epoch` 或唤醒票）；(e) 阻塞提问挂起不再无限期：4 小时（缺省）没人回答 ⇒ 任务 `failed`（`question_timeout`），此后旧 worker 的续租 / 结局回 `task_not_held` / `not-claimable`；(f) `stratix_dispatch_policy_get` / `_set` 从「不问调用方是谁」改为要过活跃 driver 判定：外部 agent 得先 `stratix_driver_claim` 接管自己的 driver 才能读 / 改策略，项目被外部 agent 接管时内置副驾（`ui-copilot` 端点）连读也被拒（与它入队时的待遇一致；此前不鉴权）。报告见 `reports/sac/FIX2-wave-a-r1.md` |
+| v1.31 | 2026-12-10 | **wave-a 评审收修（FIX r1）**（不新增工具）：① **作用域令牌接上签发点**（§2.32 / §4.5；评审 A3-1）——`stratix_task_claim` 认领成功处签发 `st_…`，回执的 `scope_token` 从恒 `null` 改为真令牌（与这次认领的租约同寿；同一张票重放回同一枚；签不出来 ⇒ 认领按失败收尾）；② **中央 scope guard 的前缀判定改大小写不敏感**（§4.5；评审 A3-2，blocker）——`ST_` / `St_` / `sT_` 开头的凭据同样当作用域令牌处理（校验不过就拒，不退回 legacy） ；③ **入队查词表**（§2.28 / §2.31；评审 A0-1 / A0-2 / INT-1）——组合根挂上 `labelValidator` 与 `countLabelReferences`：`stratix_task_enqueue` 的 kind / requires / excludes 不在受控词表 ⇒ `unknown_label`（带 `details.unknown`；形状不对仍是 `invalid_arguments`）；`stratix_label_define` 的 remove 真查任务（任何相位的任务单：kind / requires / excludes）与画像的引用；④ **副驾端点补齐**（评审 A0-3）——白名单加 `stratix_dispatch_policy_get` / `_set` / `stratix_label_define` / `stratix_capability_get` / `stratix_worker_profile_set`，副驾 host 挂上调度策略 / 词表 / 能力登记表三个存储；⑤ **池语义统一**（§2.27 / §2.30；评审 A2-3 / A2-4）—— 池的唯一权威是调度策略 `pools` 的键名，池名只认 `^[a-z][a-z0-9-]{0,39}$`（不合规范的池名 ⇒ `dispatch_policy_invalid`）；`stratix_worker_profile_set` 的 `patch.pool` 必须逐字命中它，对不上 ⇒ 新码 `unknown_pool`（带 `details.pool`，不落盘；新码在错误码目录里紧随 `capability_not_found`，排在 `internal_error` 之前）；⑥ **档位判定只剩一份实现**（§2.27；评审 A2-6）—— `tierFloor` 的缺省表由 A0 的 `tierCovers` 生成（取值不变），不再另抄一份规则；⑦ **inputSchema 与实现一致**（§2.30；评审 A0-5）—— `stratix_worker_profile_set` 的 `competence.*` 的 `enum` 补上 `null`（此前不含，与描述承诺的「null = 这个族回到 unknown」自相矛盾）；schema 门的 `enum` 对 `null` 不再网开一面（enum 含 `null` 才收），错误文案把 `null` 列为合法取值；`tool-contract` 新增契约自洽检查（type 含 `null` ⇔ enum 含 `null`） | ⚠️ **行为变化落在四处**：`stratix_task_claim` 成功回执的 `scope_token`（此前恒 `null`）；`stratix_task_enqueue` 对词表外标签从放行改为 `unknown_label`（此前只查形状），`stratix_label_define` 的 remove 对仍有任务 / 画像引用的标签从放行改为拒（此前恒回 0）；`stratix_worker_profile_set` 对策略里没有的池从放行改为 `unknown_pool`、`stratix_dispatch_policy_set` 对不合池名规范的池名（大写 / 下划线 / 点 / 数字开头 / 41–64 位）从落盘改为 `dispatch_policy_invalid`（此前只查宽规范）。**不带 `st_` 凭据的调用（legacy principal）在其余工具上行为不变**；`st_` 前缀大小写变体自此不再有「legacy」这一条去路（此前也没有任何客户端依赖它）。不新增状态机 / 相位 / 持久化面。报告见 `reports/sac/FIX-wave-a-r1.md` |
+| v1.30 | 2026-12-10 | **新增工具** `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（§2.34–§2.36，**worker 协议**：显式交付 / 显式失败（原因码 `spec_unclear` / `cannot_reproduce` / `out_of_scope_blocked` / `environment` / `other`）/ 提问（阻塞的进「需要你」）；三件都收可选入参 `claim_epoch`（取认领回执里的那个，与当前认领对不上 ⇒ `claim_epoch_mismatch`：挡住同一个 worker 重新认领后旧回合晚到的结局））。**落点**：三件都经宿主端口直达 app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（持有校验 = 纯函数 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在一个同步段里），交付 / 失败走 core 既有的 `completeTask` / `failTask`，提问不改相位。**回合结束不算交付**（不是 MCP 工具）：`source = pull` 的任务 transport 结束时没有显式 complete / fail ⇒ app 层 `endPullTaskRound` 收尾成 `failed`、原因 `worker_exited_without_result`、`pipeline.attempts + 1`；push 任务不受影响。**core 契约只增**：`TaskPipeline` 加可选的 `commit` 与 `question`（走既有的 `task_meta` 列，**不加列、不改 DDL**）；`needs_you` 追加第六路 `task_question`（`stratix_copilot_status` 的 `needs_you.counts` 多一个键，窗口保底表同步）。**新增错误码** `task_not_held` / `claim_epoch_mismatch`（附录 A）；**新增动词** `fail` / `question` 登记（§4.2）；§2.0 错误码映射、§3.1 写面清单、§3.2 状态机约束同步；`tools/list` 新增三件（三十九件 → 四十二件），排序位 29.9 / 29.91 / 29.92 插在 `stratix_task_heartbeat` 之后（既有工具之间的相对次序不变）；副驾白名单不动（三件都是 worker 用的） | ✅ 纯增量：既有三十九件工具的名字、参数、语义与缺省行为**均未变**；**不新增命令、不新增相位、不加列**；⚠️ `needs_you.counts` 多一个键 `task_question`（按全量键读 `counts` 的客户端要跟上）；⚠️ 失败信封带 `details` 的码新增两码（见附录 A）；⚠️ 回合结束的收尾入口 `endPullTaskRound` 由**发起 pull 回合的切片**在 transport 结束处调用（本版仓库里还没有发起方）；⚠️ 回答提问（steer）、返修轮重排、评审不在本版；⚠️ 阻塞提问挂起（`pipeline.stage = needs_copilot`）的拉取式任务**不计租约**（§2.33 的例外：巡检不标过期，认领与 `claim_epoch` 保持有效） |
+| v1.29 | 2026-12-10 | **新增工具** `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat`（§2.31–§2.33，**拉取式任务面**：把带 SPEC 的活放进待领池 / worker 原子认领一步拿到 SPEC + 交付合同 + 隔离工作区 / 给认领持有中的任务续租）。**落点**：入队 = 既有 `HudCommand.task.assign` 加 `source: 'pull'`，走 core task manager 的入队分支（不找承接人、发 `task.enqueued`，角色队列的泵不出队）；认领与续租经宿主端口直达 app 层 `task-service` 与 core 的 `claimTask` / `renewTaskLease`（读-判-写与同步落库在一个同步段里，无 `await` 让出点）。**core 契约只增**：`task.assign` 的一组可选拉取式字段、两条事件 `task.enqueued` / `task.claimed`、任务字段 `source` / `spec` / `labels` / `family` / `difficulty` / `needs` / `risk` / `priority` / `poolHint` / `claim` / `pipeline` 与三个状态机动作 `claim` / `renewLease` / `expireLease`；**新增动词** `enqueue` / `heartbeat` 登记（§4.2）；**新增错误码** `wake_ticket_invalid` / `claim_conflict` / `task_not_claimable` / `no_claimable_task`（附录 A）；§2.0 错误码映射、§3.1 投影表、§3.2 状态机约束、§3.4 写面清单同步；`tools/list` 新增三件（三十六件 → 三十九件），排序位 29.6–29.8 插在 `worker_profile_set` 之后（既有工具之间的相对次序不变）；副驾白名单只加 `stratix_task_enqueue`（副驾只入队，认领与续租不开给副驾） | ✅ 纯增量：既有三十六件工具的名字、参数、语义与缺省行为**均未变**；**不新增命令、不新增相位**（认领走既有的 `queued → running`；租约过期只标认领记录、相位不变）；⚠️ **新增持久化列**：`character_tasks` 增 `source` / `priority` / `task_meta` 三列（schema v18 → v19；纯加列，存量行不迁，读出按派单式归一）；⚠️ 唤醒票与软预留**只在内存**（进程重启即清空，落盘后置）；⚠️ 失败信封带 `details` 的码新增三码（见附录 A）；拉取式任务的终态收尾（回流 / exp / 编组任务回报）本版未接 |
+| v1.28 | 2026-12-10 | **新增工具** `stratix_label_define` / `stratix_capability_get` / `stratix_worker_profile_set`（§2.28–§2.30，调度代码化 A0 —— **标签词表 + 能力登记表**：`stratix_label_define` 维护受控标签词表 `<dataDir>/label-vocabulary.json`（加 / 移除 / 列；起始词表 21 个，四类命名空间 `kind` / `lang` / `domain` / `skill`）；`stratix_capability_get` 读能力登记表 `<dataDir>/capability-registry.json`（一个「通道 + 模型」能做什么：能力档 / 模态 / 标签 / 池 / 并发 / 提示词模板；不带 key 列摘要、带 key 读全文）；`stratix_worker_profile_set` 按 key 写画像的**声明部分**（key 在就合并、不在就新建；`labels` 必须在词表内；证据只由评测写入、patch 里没有入口）。新开域 `label` / `capability` / `worker` 与动词 `define` / `set`；新增错误码 `unknown_label` / `capability_not_found`） | ✅ 纯增量：既有三十三件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（三十三件 → 三十六件），排在清单末尾（排序位 29.3 / 29.4 / 29.5；既有工具之间的相对次序不变）；⚠️ 新增**两个**文件型持久化面（`label-vocabulary.json` / `capability-registry.json`，service 进程独占写，同目录临时文件 + rename 原子替换，不进 WorldState / SQLite）；不新增状态机、不新增任务相位（两件写工具与 §2.24 / §2.25 同类：不走状态机，守门是内容守门，§3.4）；⚠️ 失败信封带 `details` 的地方从一处变四处（附录 A：`unknown_label` / `capability_not_found` / 移除被引用标签时的 `invalid_arguments`）；⚠️ `stratix_label_define` 带 `action` 枚举（切片合同点名的形状，与附录 C「无万能枚举参数」不一致，见 §2.28）；⚠️ 标签引用计数端口本版未接（恒回 0 ⇒ 词表内标签均可移除，见 §2.28）。报告见 `reports/sac/A0-labels-capability.md` |
+| v1.27 | 2026-12-10 | **新增工具** `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set`（§2.26 / §2.27，**调度策略面**：读当前生效的策略 / 整份替换 —— 不带 `confirm` 只校验并回 diff（回执标 `policy_preview`，零写入），带 `confirm` 才落盘并往只追加的审计账本追加一行 `{ at, actor, reason, diff }`（回执标 `policy_applied`）；新开域 `dispatch_policy` 与动词 `set` 登记；新增错误码 `dispatch_policy_invalid`（策略内容不合规，文案逐字段，`retryable:false`、不带 `details`）；落点是新的 app 层 `DispatchPolicyService`（`<dataDir>/dispatch-policy.json`），校验是 core 的纯模块 `src/core/dispatch-policy`（`validatePolicy` / `diffPolicy` / `defaultPolicy`）；坏文件降级为缺省策略并告警，回执带 `source` / `problem` 说明来路） | ✅ 纯增量：既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增两件（三十一件 → 三十三件），排在清单末尾（排序位 29.1 / 29.2；既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型配置面（`<dataDir>/dispatch-policy.json` 与只追加的审计账本 `<dataDir>/dispatch-policy-audit.jsonl`，service 进程独占写，不进 WorldState / SQLite；整个部署共用，不按项目实例隔离）；不新增状态机 / 相位；**不接调度泵** —— 策略由后续切片消费，本版落盘的策略不改变任何派活行为、不动任务记录；鉴权同配置类工具的现行做法（不另设鉴权，§2.27）。报告见 `reports/sac/A2-dispatch-policy.md` |
+| v1.26 | 2026-12-09 | **作用域令牌 + 中央 scope guard**（SAC A3 · DESIGN §10；§4.5 新增小节；附录 A 新增错误码 `task_scope_violation`）：worker 会话只能操作它认领的那一个任务 —— ① 新增凭据 `src/app/services/task-claim-credential.ts`（`issueTaskClaimCredential` / `verifyTaskClaimCredential` / `revokeTaskClaimCredential`；令牌 `st_<id>.<secret>` 明文只返回一次，落盘 `<dataDir>/task-claim-credentials.json` 只存 sha256(token)，过期与吊销都判无效，坏文件降级为空）；② MCP 的 `tools/call` 入口（`server.ts`，HTTP 与 stdio 共用的唯一分发点）加**中央 scope guard**（`src/stratix-gateway/mcp/scope-guard.ts`）：`Authorization: Bearer st_…` 校验通过时只许白名单十件工具、`task_id` / `taskId` 必须等于令牌绑定的任务，其余一律 `task_scope_violation`（`retryable:false`，文案说清哪一条不满足）；令牌无效（过期 / 吊销 / 没签发过 / 校验不了）同样拒、**不退回 legacy**；③ HTTP 传输把 `Authorization` 头原文经 `McpCallContext` 交给协议层（`McpServer.handlePayload` / `handleLine` 新增可选第二参数）；④ `McpHost` 新增可选端口 `taskClaimCredentials`（`createCoreMcpHost` 透传）；⑤ 组合根 `src/stratix-gateway/index.ts` 给公共端点与副驾端点各挂同一个凭据实例（`createNodeTaskClaimCredentialService({ dataDir })`）。认领处签发（`stratix_task_claim` 回执的 `scope_token`）由后续切片接 | ✅ 既有三十一件工具的名字 / 次序 / inputSchema **均未变**；**不带 `st_` 凭据的调用（legacy principal）行为逐字不变** —— stdio 恒为 legacy，`initialize` / `ping` / `tools/list` 不受影响。⚠️ 新错误码只在带 `st_` 作用域令牌的调用上出现（此前没有任何调用带这种凭据）；⚠️ `st_` 前缀自此保留给作用域令牌；⚠️ 作用域令牌不是网络边界（不带令牌的调用仍是 legacy 全权，见 §4.5 末段）；不新增状态机 / 相位；新增一个文件型持久化面（`task-claim-credentials.json`，service 进程独占写、只存哈希）；组合根已接（公共端点与副驾端点同一个凭据实例），没接凭据口的宿主（stdio bin）上带 `st_` 令牌的调用一律按「校验不了」拒。报告见 `reports/sac/A3-scope-token.md` |
+| v1.25 | 2026-12-09 | **「需要你」收件箱窗口按类别保底**（mission_1796779051391_1 S2.5 / task_1796780416387_8；纯读投影 —— 只改 `core/needs-you` 的 `buildNeedsYouSummary` 里 `items` 的窗口取舍，`NeedsYouSummary` 的字段形状不变）：**真机起因** —— S2 上线后的真机读数（专用实例 `6bf50086`）里 `needs_you.counts.mission_confirm = 74`，而 `items` 的 20 条**全是** `mission_confirm`（最久约 44.5 小时）：`items` 此前按「等待时长降序、不知道等了多久的排最后」排完直接截前 20 条，新进的 `task_approval` / `requirement_gate` 等得短、排在第 75 位之后，永远进不了 `items`。**新规则**：全局顺序不变（按已等待时长降序、不知道等了多久的排最后，组内按 id 字典序）；在排好序的清单上逐条取 —— 已取总数不到总上限且该类已取条数不到该类上限才取；**每类上限** `mission_confirm` 8 / `atlas_block` 4 / 其余三类（`task_approval` / `requirement_gate` / `eval_loop`）不设；**总上限 20**；**不回填**（某类没用完的名额不给别的类 —— 某类只有它自己时，列最久的 8 条 + `counts` 已够）；`counts` 与 `oldestWaitingMs` 仍按全量（去重后、取舍前）算。常量 `NEEDS_YOU_MAX_ITEMS` / `NEEDS_YOU_WINDOW_BY_KIND` 自 `src/core/needs-you` 出口导出；`stratix_copilot_status` 的 description 同步改口 | ✅ `needs_you` 的**字段形状不变**（`items[]` 每条的字段、`counts`、`oldestWaitingMs`、`generatedAt`、`sources` 均未动）；**不新增错误码**、不新增状态机 / 持久化面；既有三十一件工具的名字 / 次序 / inputSchema **均未变**（只有 `stratix_copilot_status` 的 description 变长）。⚠️ **行为变更**：同一条数据下 `needs_you.items` 的条数与内容会变 —— 原先 20 条全是 `mission_confirm`，现在 `mission_confirm` 最多 8 条、`atlas_block` 最多 4 条，腾出的名额给等得短的 `task_approval` / `requirement_gate` 等；`counts` 与 `oldestWaitingMs` 不变。报告见 `reports/weak-model/needs_you_inbox_s2p5_window_fair_share.md` |
+| v1.24 | 2026-12-09 | **「需要你」收件箱接进副驾摘要 + 需求门按实例过滤**（mission_1796770596007_7 S2；纯读投影 —— 不改相位、不发命令，核心形状与排序在 `src/core/needs-you/`）：**`stratix_copilot_status` 的 data 末尾新增 `needs_you`** —— 在等人的事项清单，五路（`task_approval` 任务待批准 / `mission_confirm` 编组待确认 / `requirement_gate` 需求门没过 / `eval_loop` 自循环等副驾或等人 / `atlas_block` Atlas 段被挡）合成一份：`items[]`（每条 `id = <kind>:<实体 id>` / `kind` / `blockedKind`（`approval` / `question` / `decision`）/ `title` / `since` / `waitingMs` / `ageUnknown` / `action { tool, args }` / `detail`；按已等待时长降序、不知道等了多久的排最后，最多 20 条）、`counts`（按 kind 计**全量**，五个键恒在）、`oldestWaitingMs`、`generatedAt`、`sources`（四路数据源逐路如实报：`world_state` 恒 `available`；`requirement_gates` 为 `available` / `not_available`；`eval_loops` 为 `available` / `not_available`（本进程没有自循环读口）/ `unavailable`（读抛错不吞）；`atlas_segments` 恒 `not_available` —— Atlas 段没有列出端口（`AtlasMcpHost` 只有按 requestId 的 `dispatchStatus`），本路恒为空，不表示没有被挡的段）。**时间口径**：`since` 只取实体上已有的时间戳，没有就 `ageUnknown: true`，不编造 —— 任务没有「进入待批准」的时间戳，`task_approval` 一律 `ageUnknown`；`mission_confirm` 取 `createdAt`；`requirement_gate` 取 `updatedAt ?? registeredAt`；`eval_loop` 的 `needs_driver` 取 `driverAction.requestedAt`（最近一次发出副驾确认请求的时刻），其余取 `updatedAt`。**`requirement_gates` 段改为按实例过滤**：归属 = 门登记时记的副本，没记取所属任务的副本，都没有按默认沙盒口径；先副本、后终态 / 已删除；available 时新增 `omitted_other_instance`（属于别的副本的门数，0 也如实给），`omitted_terminal` 只数终态 / 已删除，`count + omitted_terminal + omitted_other_instance = listOpen().length`；`needs_you` 的需求门一路与它共用同一个过滤。`needs_driver` 的确认本身走 service 的 HTTP 口 `POST /api/tasks/<taskId>/evaluation/confirmation`（MCP 面没有对应工具，`action` 只指向 `stratix_driver_claim` 先认领）。告警类（命令被拒、`driver_not_active`、熔断 open）不是待办、不进 `needs_you` | ✅ 既有三十一件工具的名字 / 次序 / inputSchema **均未变**（只有 `stratix_copilot_status` 的 description 变长）；data **只增不改**（末尾新增 `needs_you`；`requirement_gates` 在 available 时新增 `omitted_other_instance`）。⚠️ **行为变更**：`requirement_gates.open[]` 此前是全局未通过清单，现在只列本实例的（别的副本的门记入 `omitted_other_instance`）。⚠️ `needs_you.sources` 里 `not_available` / `unavailable` 的那一路不计入 `items`，它在 `counts` 里是 0 不表示没有。**不新增错误码**；不新增状态机 / 持久化面（`evalLoops` 是 `McpHost` 上的进程内可选只读端口，不落盘）；`action` 只是处理它的工具名与参数，由调用方另行发起、仍受同一套状态机守门（`task.approve` / `task.reject` 在 MCP 侧没有对应工具，是既有缺口）。报告见 `reports/weak-model/needs_you_inbox_s2_copilot_status.md` |
+| v1.23 | 2026-12-09 | **拆解子任务缺省继承父任务 units + 已拆解的父任务不进就绪队列**（mission_1796651361123_12 / task_1796772010500_5）：`stratix_mission_decompose`（§2.21）的 `children[i].units` **不传**时不再落 `draft`，而是继承父任务的 units 并落 `pending`（与 `priority` / `instance_id` 的缺省继承同一口径；父任务没有可指派的单位时仍是 `draft` 并播报 info 通知）；显式 `units: []` 仍是待指派草稿（`draft`）。继承来的名单同样按既有口径对账（不存在的单位 id 剔除、`dropped_units` 报数）；回执里每个子任务的 `unit_ids` / `phase` 如实带出（字段名与形状未变）。拆解后父任务名单上的单位仍挂在父任务名下（`unit.missionId` 指向父任务，不被子任务抢走）。`stratix_mission_ready` 不再列出带 `decomposition` 记录的父任务，`stratix_copilot_status` 的 ready 段同口径（§3.2）。报告见 `reports/weak-model/mission_decompose_inherit_units.md` | ⚠️ **缺省行为变更（inputSchema 零变更）**：此前不带 `units` 的拆解落 `draft`（而 MCP 面没有给 `draft` 指派单位的工具，拆完开不了工），现在落 `pending` —— 想要先拆后点的调用方显式传 `units: []`。既有三十一件工具的名字、次序、inputSchema 形状**均未变**（只有 decompose 的 `units` 与 `stratix_mission_ready` 的 description 文案更新）；**不新增错误码**；不新增状态机 / 持久化面（相位词与状态机迁移规则未动：子任务相位仍由 `createMission` 的「名单非空 = pending」判据决定）；`stratix_mission_status` 对已拆解父任务的读数不变。⚠️ 已拆解的父任务**不会**在最后一个子任务 done 时自动关单，仍须人工收尾（§3.2） |
+| v1.22 | 2026-12-09 | **在档但被换出活跃副本 ⇒ 自解释错误码 + 名册带活跃副本 + 副本切换日志**（mission_1796650494948_11 R2；根因见 reports/weak-model/mission_unknown_character_root_cause.md）：世界态跟着界面进入的副本走 —— 有客户端进了别的副本 / 退到大厅后，`state.characters` 被整份替换，本副本的角色对只认 store 的角色守门就是 `unknown_character`（2026-12-07 事故）。本轮**不修**这件事、**不放宽守门**，只做三件事：① **新增错误码 `character_not_in_active_instance`**（附录 A）：`stratix_task_assign` / `stratix_chat_send` 的角色守门经宿主新端口 `findCharacterRecord`（store 里没有 ⇒ characters 表）把「在档但被换出」与「不存在」分开报 —— 两处都没有仍回 `unknown_character`（文案逐字不变）；新码 `retryable:false`，失败信封的 `error` 在四元组之外**首次带结构化 `details`**（`character_id` / `character_instance` / `active_instance`；仅此一码）；宿主没接该端口（stdio 等）时行为逐字不变；② **`stratix_registry` 的 data 新增 `active_instance_id`**（当前活跃副本；大厅态 `null`）—— 名册只列活跃副本世界态里的角色，说清它是哪个副本的名册；③ service 进程在 `activeInstanceId` 每变一次时经 logger 打一行 `[service] 副本切换：<from> → <to>；角色 a → b，在办任务 c → d`（事后不必再靠 HTTP 读请求的形状去猜）。**错误码目录已同步**（R3）：附录 A 的代码侧镜像 `MCP_ERROR_CATALOG`（`src/stratix-gateway/mcp/envelope.ts`，穷举）与 `McpErrorCode` 联合都加了这一支 —— 不带文案的 `fail(code)` 取得到默认值，不再靠 `mcp/tools/common.ts` 单点断言类型；结构化 `details` 自 v1.22 起是失败信封的**一等字段**（`McpToolError` / `fail` 的可选项，没给 `details` 的失败信封逐字节不变）；hint 的事实口径修正为「重启服务（开机会从快照与库整份恢复名册）」 | ✅ 既有工具的名字与次序**均未变**；输入 schema 零变更；`stratix_registry` 只**加**一个字段（既有字段与次序不变）；不新增状态机 / 持久化面；core / app 写路径零改动；⚠️ `stratix_task_assign` / `stratix_chat_send` 对「在档但被换出活跃副本」的角色从回 `unknown_character` 改回 `character_not_in_active_instance`（**仍是拒绝**，只是码与文案变了 —— 只认 `unknown_character` 的调用方需要补认这一码）；宿主没接 `findCharacterRecord` 时逐字不变 |
+| v1.21 | 2026-12-08 | **需求门放弃出口 + 副驾摘要过滤终态门**（mission_1796698998842_32 R1；门的协议见 docs/REQUIREMENT-GATE.md）：**`stratix_mission_cancel` 新增放弃出口**（§2.15）—— 任务相位是 `running` 且挂着未通过的需求门（`open` / `awaiting_answers` / `rejected` / `malformed`）时改派 core 既有的 `HudCommand.mission.cancel`（`running` → `cancelled`，留墓碑），回执带 `abandoned: true` / `previous_phase: "running"` / `gate { kind, status }`，门仍在账本里；没挂门 / 门已 `passed` 的任务行为逐字不变（仍派 `mission.remove`，`running` 照旧 `illegal_transition`）。**`stratix_copilot_status` 的 `requirement_gates` 段**（status = available 时）新增 `omitted_terminal`：已收尾（`done` / `cancelled`）或已从战场移除的任务上的门不再列进 `open[]`，数量记在这个字段（0 也如实给），`count` 仍等于列出的条数。缺口账本：core 的拒绝码 `requirement-gate-not-passed` 改按逐字码入账（`src/app/services/gap-ledger-core-bridge.ts` 的 `VERBATIM_CODES`；此前落进兜底被记成 `illegal_transition`） | ✅ 既有三十一件工具的名字与次序**均未变**；输入 schema 零变更；**不新增错误码**（放弃没被 core 落地时落回既有的 `illegal_transition`）；core 状态机零增补（`mission.cancel` 是既有命令，此前只有界面派发）；对等矩阵里 `mission.cancel` 由 GAP 改判 COVERED —— 只覆盖「需求门卡住」这一种情形，通用叫停仍只在界面（见 docs/COMMAND-PARITY.md） |
+| v1.20 | 2026-12-08 | **需求门接进 MCP**（mission_1796617749310_16 R2；门的协议与机制见 docs/REQUIREMENT-GATE.md）：**新增可选参数** `stratix_mission_decompose` 的 `children[i].gate`（枚举 `requirement-clarify` 需求澄清 / `requirement-match` 需求对照，§2.21）—— 把子任务登记成需求门：拆解落地后按子任务的**真实 id** 登记（parent = 被拆的父任务），回执新增 `gates`（`[{ key, mission_id, kind }]`，没有门时为空数组），带门的 children 条目多一个 `gate` 字段；`gate` 不进 `mission.decompose` 的 specs（core 合同零增补）。**人工关单拦截**（§2.22）：`stratix_mission_complete` 对挂了门且门未过的编组任务在派发前拒绝。**副驾摘要增段**：`stratix_copilot_status` 的 data 在 `gap_ledger` 之后新增 `requirement_gates`（status = available / not_available；available 时带 `count` 与未通过门的清单 `open[]`：mission_id / kind / status / questions / gaps / title / phase）。⚠️ **错误码为过渡口径**：需求门的两种拒绝暂借既有码报出 —— 没有需求门账本的宿主带 `gate` ⇒ `internal_error`（与「数据面端口未接」同一口径，零副作用）；门未过的人工关单 ⇒ `illegal_transition`（hint 按门的状态给下一步，门的类型 / 状态在 message、待答问题 / 差距在 hint）。专用码 `requirement_gate_unavailable` / `requirement_gate_not_passed` 与结构化 `details` **尚未启用**（`details` 自 v1.22 起启用；需求门的专用码仍是过渡口径）（错误码目录与失败信封的四元组形状在 `src/stratix-gateway/mcp/envelope.ts`，不在本单写范围），启用时另行记版本 | ✅ 既有三十一件工具的名字与次序**均未变**；不带 `gate` 的拆解、没登记门的关单，参数 / 语义 / 返回形状逐字未动（`tools/list` 里只有 decompose 的 inputSchema 多一个可选属性 `children.items.properties.gate`）；**不新增错误码**（暂借既有码，见变更列）；不新增状态机；⚠️ 新增一个文件型持久化面的**生产调用方**（`<dataDir>/requirement-gates.jsonl`，service 进程独占写、只追加；落盘实现由 R1 交付，此前没有调用方） |
+| v1.19 | 2026-12-08 | **缺口账本补齐界面命令拒绝口**：core 的 mission / task 管理器在每条拒绝路径上报结构化事实（`src/core/command-rejection.ts` 的 `CommandRejectionPort`，core 零 IO），组合根把它映射成账本码记 `surface = hud`（`src/app/services/gap-ledger-core-bridge.ts`）；设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 工具面**零变更**（三十一件工具的名字 / 参数 / 语义 / 返回形状与 `tools/list` 顺序全部未动）；不新增错误码；不新增状态机与相位规则（只加一条上报回调，Notice 与状态迁移逐字未动）；不新增持久化面（复用 `gap-ledger.jsonl`） |
+| v1.18 | 2026-12-08 | **副驾摘要增段**：`stratix_copilot_status` 的 data 新增 `gap_ledger`（status = available / unavailable / not_available；available 时带 Top 10 条目与最近样例）；**缺口账本上线**：MCP 拒绝口（业务失败信封 / 未知工具 / 缺工具名 / 工具自己返回的失败信封）自动记一条脱敏事件到 `<dataDir>/gap-ledger.jsonl`（只追加；只记元数据，不记 prompt 正文与密钥），设计与复盘节奏见 docs/GAP-LEDGER.md | ✅ 既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 未变；**不新增错误码**；不新增状态机；⚠️ 新增一个文件型持久化面（`gap-ledger.jsonl`，service 进程独占写）；崩溃（`-32603`）与协议层帧错误不入账 |
+| v1.17 | 2026-12-08 | **新增工具** `stratix_context_get` / `stratix_context_append` / `stratix_context_compact`（§2.23–§2.25，**项目级上下文面**：每个项目实例一个 ≤2000 码点的 context.md，读全文 / 追加一行 / 压缩替换；新开域 `context` 与动词 `append` / `compact`；新增错误码 `context_capacity_exceeded`） | ✅ 纯增量：既有二十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（二十八件 → 三十一件），排在清单末尾（既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型持久化面（`<dataDir>/<instanceId>/context.md` 与归档 `context-history.md`，service 进程独占写，不进 WorldState / SQLite）；不新增状态机 |
+| v1.16 | 2026-12-08 | **新增工具** `stratix_mission_complete`（§2.22，**人工关单面**：把 running 的编组任务关成 done —— 落点 = task 已有的 core `completeMission`；配套新增 `HudCommand.mission.complete`，登记进对等账本 docs/COMMAND-PARITY.md） | ✅ 纯增量：既有二十七件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增一件（二十七件 → 二十八件），排序位 9.1 插在 `mission_cancel` 之后（既有工具之间的相对次序不变）；**不新增任何错误码**（复用 `mission_not_found` / `illegal_transition` / `mission_terminal` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（`running → done` 早已存在；core 契约只**增**一条 `HudCommand.mission.complete`） |
+| v1.15 | 2026-12-05 | **运行期 schema 门**（§4.1 新增小节；`inputSchema` 从"只广播不执行"变为**注册时统一执行**）—— 注册表在注册时用统一校验门包装 handler（`registry.ts` → 新增 `validation.ts`，有界 JSON Schema 子集纯函数校验：`properties` / `required` / `additionalProperties`（含嵌套递归与 `additionalProperties:true` 自由对象）、`string` / `integer` / `number` / `boolean` / `array` / `object` / `null`（含 `["string","null"]`）、`enum` / `items` / `minimum` / `maximum` / `minLength` / `maxLength`（码点口径） / `maxItems`；`default` 仅元数据不注入、不改 arguments；固定递归深度、只报首个错误）；未知字段在 `required` / 类型检查**之前**拒收，码 `invalid_arguments`（业务信封 + `isError`）、错误含嵌套路径、业务 handler 零执行零副作用；HTTP / stdio / Atlas Copilot 经同一注册表共享同一道门；非 object `arguments` 先归一 `{}` 再过门；**历史局部词表收敛**：`task_assign` 的 `ASSIGN_TOP_FIELDS`（task_201_05）与 `mission_decompose` 的顶层 / children 条目 / brief 三层手写词表（task_201_03）退役，handler 内只保留 schema 不覆盖的领域校验（DAG / 数量 / 依赖 / 状态机原样） | ✅ 工具面**零变更**：35 件工具（默认 27 + Atlas 8）的名字、参数名、语义、返回形状、`tools/list` 顺序全部未动；schema 对象逐字未动（tools/list 广播的与运行期执行的是**同一对象**）；**不新增任何错误码**（复用 `invalid_arguments`）；合法调用逐字未变（含 `idempotencyKey` / `idempotency_key` 双别名、显式 `mission_id: null`）；⚠️ 行为**收紧**两点（都是把 schema 写明的合同真实执行，不是改合同）：① 显式 `null` 落在未声明 `'null'` 的字段上（此前部分 handler 当缺省）与 ② 越界 / 超长 / 词表外取值，现在统一在 handler 之前 `invalid_arguments` 拒收 |
+| v1.14 | 2026-12-05 | **新增工具** `stratix_mission_decompose`（§2.21，**动态拆解面**：把一条既有编组任务一次拆成 2–6 个带完整四段 brief 与依赖 DAG 的子任务 —— 落点 = task_201_02 已接线的 `HudCommand.mission.decompose`，core 契约零增补；合同 / DAG 预校验调包的**同一份** `validateMissionDecomposition` 纯函数，实际落库只走命令，未知字段 / 非法形状在派发前 `invalid_arguments` 零副作用）；**mission_status 审计读回扩充**（§2.6）：单条模式新增 `parent_id` / `instance_id` / `decomposition` / `children`（缺失 child 以 `missing:true` 标出）/ `aggregation`（与 core completeMission 守门**同一个** `evaluateParentMissionCompletion`），列表模式每条可附 `parent_id` / `child_count`；§2.0 错误码映射、§3.1 投影表、§3.2 聚合门约束、§3.4 写面清单同步；`tools/list` 新增一件（二十六件 → 二十七件），排序位 5.5 插在 `mission_create` 与 `mission_status` 之间（既有工具之间的相对次序不变） | ✅ 纯增量：既有二十六件工具的名字、参数、语义与缺省行为**均未变**；`mission_status` 的既有字段逐字未动（v1.14 只**加字段**：单条 `parent_id` / `instance_id` / `decomposition` / `children` / `aggregation`，列表 `parent_id` / `child_count`）；**不新增任何错误码**（复用 `mission_not_found` / `mission_terminal` / `illegal_transition` / `mission_capacity_exceeded` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走 task_201_02 已交付的 `mission.decompose` 命令与 core manager） |
 | v1.13 | 2026-11-04 | **传输层错误文案与事实对齐**（§4.4「传输层错误信封」表扩充 + 新增文案纪律）—— `Content-Type` 不是 `application/json` 的请求不再被说成「请求帧不是合法的 JSON-RPC 2.0 请求」（帧其实合法），改说 Content-Type 并给出 `expected_content_type` / `received_content_type`；空 body 报 `received:"empty"`、JSON 数组报 `received:"array"`、裸标量（**是**合法 JSON、只是顶层不是对象/数组）单列一条文案；帧不合法时点名是 `jsonrpc` / `method` / `id` 哪个字段不对；未知方法 / 未知工具 / 缺工具名 / GET 405 / body 超限 / 未捕获异常补 `data.hint`（面向模型的下一步）；`Accept` 显式点名非 `application/json` 时按 `-32600` 拒（缺 `Accept` 不拦 —— 简单客户端常省这个头） | ✅ 协议层**文案**修正，**错误码分型一字未动**（`-32700` / `-32600` / `-32601` / `-32602` / `-32603` 的触发点与 task_118 逐条一致）；工具面**零变更**（十九件工具的名字 / 参数 / 语义 / 返回形状 / `tools/list` 顺序全部未动）；成功路径逐字未变；HTTP 状态码恒 200、通知类 202 的纪律未变 |
 | v1.12 | 2026-11-04 | **新增工具** `stratix_character_edit`（§2.18，**名册维护面**：改一个已有角色档案的名字 / 人设 / 上下文开关 —— 落点 = **既有**的 `HudCommand.character.name.update` / `character.persona.update` / `character.contextEnabled.update`，core 契约零增补，回执带 `changed` / `unchanged` 两段）；**新增动词** `edit` 登记（§4.2）；**受保护字段**（皮肤 / 绑定 CLI / 等级 / 经验 / 形象）拒绝并说明原因；`tools/list` 新增一件（十八件 → 十九件），排在 `character_delete` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有十八件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 的既有次序逐字未动；**不新增任何错误码**（复用 `invalid_arguments` / `unknown_character` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机；§2.16 的 description 里「改档走界面」改为指向本工具 |
 | v1.11 | 2026-11-04 | **新增工具** `stratix_character_delete`（§2.17，**名册清理面**：删除一个 agent 角色档案 —— 落点 = 新增的 `HudCommand.character.delete`，core 同一次 `setState` 里撤下角色与它的战场单位，回执带 `character_id` + `name` + `removed_unit_id`）；**core 契约增补** —— `HudCommand` 新增 `character.delete`，占用裁决在 core（`character/manager.ts` 的 `deleteCharacter` + `character/delete-guard.ts` 的纯函数：① 在任务中（未收尾任务 / 单位仍挂在编组任务上）② 在线（该角色有在办会话））；`tools/list` 新增一件（十七件 → 十八件），排在 `character_create` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有十七件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 的既有次序逐字未动；**不新增任何错误码**（复用 `unknown_character` / `illegal_transition` / `chat_busy` / `invalid_arguments` / `internal_error`）；不新增状态通道 / 持久化表 / 状态机（写面走既有 character manager 与既有 `WorldState` 字段）；占用判定**只有一份**（core 的 `findCharacterDeleteBlock`，工具只做发命令前的快筛） |
@@ -1449,7 +3109,7 @@ if (!landed) throw ...;        // 失败时状态已被改动，pre 的"无副�
 | 1 | `stratix_world_snapshot` | 过滤器词表校验（`domains` / `unit_status` / `mission_phase` / `task_status`）+ `limit` 上下界 | 无（只读） | 无 | 段位未标注；过滤器校验与词表定义同文件两份（`world.ts` 的 `DOMAINS` 与 spec §2.1 各一份） |
 | 2 | `stratix_task_assign` | `origin` 值域校验 + `prompt` 非空/上限 + `guardCharacter('assign')` + 队列容量（`MAX_TASKS`） | `dispatchCommand(task.assign)` | 差分任务集合 + 匹配 `characterId` + `prompt` 相等的新任务 | `mission_id` **存在性未校验**（指向不存在的编组时任务照派，终态回报链找不到收尾对象，错误只落日志，调用方看不见）；`origin` 不落库；差分匹配抗不了同 prompt 并发 |
 | 3 | `stratix_task_status` | `task_id` 形状校验 | 无（只读） | 无 | `include_output=true` 时全文来自 SQLite（跨投影面），回落摘要时用 `output_truncated=true` 表达（见 §6.3） |
-| 4 | `stratix_task_cancel` | `task_id` 形状校验 + **存在性**（查状态，不判状态） | `dispatchCommand(task.cancel)` | before/after 相位比对：`queued → cancelled` 才算成功；状态机拒了 → `task_not_cancellable`；没变 → `internal_error`（命令没人接管） | 段位未标注；「仍 queued」与「没人接管」靠推断区分（当前靠"排队中的任务被取消后必然变 cancelled"这一不变量） |
+| 4 | `stratix_task_cancel` | `task_id` 形状校验 + **存在性**（查状态，不判状态）+ 副本归属 + 活跃 driver 授权（@since task_252） | `queued` → `dispatchCommand(task.cancel)`；`running` / `awaiting_approval` → `host.stopTask`（受控停止） | before/after 相位比对：`queued → cancelled` 才算成功；状态机拒了 → `task_not_cancellable`；受控停止回执带 `stopped` / `idempotent` / `reason`；没变 → `internal_error`（命令没人接管 / 本进程没有执行环） | 段位未标注；「仍 queued」与「没人接管」靠推断区分（当前靠"排队中的任务被取消后必然变 cancelled"这一不变量） |
 | 5 | `stratix_mission_create` | `title` 非空/上限 + `units` 条数上限 + `brief` 四段形状与长度 + `depends_on` 条数上限 + 容量（`MAX_MISSIONS`） | **三步**：`mission.create` → `mission.assign` →（`auto_confirm` 时）`mission.confirm(accept)` | 回读最终相位；以 `phase==='running'` 判 `auto_confirm_applied`；依赖未满足时用 core 的 `findMissingDependencies` 判定（**不另写一份依赖规则**） | post 段里混着"落地核对"与"依赖是否满足"两件事；多步执行的段位无规范口径 |
 | 6 | `stratix_mission_status` | `mission_id` 形状 + `limit` 上下界 | 无（只读） | 无 | 列模式截断标记齐全（`returned`/`total`/`truncated`），无缺口 |
 | 7 | `stratix_mission_checkpoint` | `mission_id` / `note` 形状 + `note` 上限（500 码点）+ **存在性** + **终态**（`isTerminalPhase`） | `dispatchCommand(mission.checkpoint)` | 回读最后一条 checkpoint 的 note 是否与入参相等（core 记账是静默的） | 记账是 domain 里**唯一的 append-only 事件行**，但没有统一的"事件已记录"契约（见 §6.3） |
@@ -1463,7 +3123,7 @@ if (!landed) throw ...;        // 失败时状态已被改动，pre 的"无副�
 | 1 | `stratix_world_snapshot` | 过滤器词表校验（词表单一来源） | 无 | 无（读工具不核对） | P1：词表与 spec 同源 |
 | 2 | `stratix_task_assign` | 形状 + 上限 + `origin` 值域 + **origin 落库位** + 角色守门 + 队列容量 + **`mission_id` 存在性** | `task.assign` | 落地判据（P2：变更计数 / 命令回执，抗同 prompt 并发） | P1 + P2 |
 | 3 | `stratix_task_status` | 形状 | 无 | 无（**加** `output_source` 字段标来源，见 §6.3） | P0（文档）+ 后续加字段（§5.1 允许加参数/加字段） |
-| 4 | `stratix_task_cancel` | 形状 + 存在性 | `task.cancel` | 相位比对不变（已是状态事实判据） | P0（标注段位） |
+| 4 | `stratix_task_cancel` | 形状 + 存在性 + 副本归属 + driver 授权 | `task.cancel`（排队）/ `stopTask`（受控停止） | 相位比对不变（已是状态事实判据） | P0（标注段位） |
 | 5 | `stratix_mission_create` | 形状 + 上限 + 容量 + **`brief` / `depends_on` 归一仍交 core** | 三步串起（每步独立裁决） | 一次核对最终落点 | P0（口径写死） |
 | 6 | `stratix_mission_status` | 形状 + `limit` | 无 | 无 | P0 |
 | 7 | `stratix_mission_checkpoint` | 形状 + 上限 + 存在性 + 终态 | `mission.checkpoint` | 核对最后一条（不变） | P0 |
@@ -1768,7 +3428,7 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 
 **成功信封**：`{ "ok": true, "data": { /* 工具特有载荷 */ } }`
 
-**失败信封**（MCP 结果 `isError = true`；JSON-RPC 层错误不套此信封）：
+**失败信封**（四元组 + 可选 `details`（结构化补充，仅有需要的服务码才带；v1.22 起）；MCP 结果 `isError = true`；JSON-RPC 层错误不套此信封）：
 
 ```json
 { "ok": false, "error": {
@@ -1778,12 +3438,21 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
     "hint": "等 CLI 恢复在线后重新派单，或换一位在线角色" } }
 ```
 
+带 `details` 的失败信封（v1.22–v1.25 仅 `character_not_in_active_instance` 一码）：`error` 在四元组**之后**多一个 `details` 对象（该码为 `character_id` / `character_instance` / `active_instance`）；没带它的码**没有这个键**（不是 `null`、不是 `undefined` 占位），信封形状与此前逐字节相同。
+
+v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`unknown` —— 不在词表里的标签清单）、`capability_not_found`（`key`）、`stratix_label_define` 移除仍有引用的标签时的 `invalid_arguments`（`label` / `tasks` / `profiles`）；其余的码与其余触发仍**没有这个键**（§2.28–§2.30）。
+
+**`details` 的其它来源（v1.29 起，拉取式认领）**：`no_claimable_task` / `claim_conflict` / `task_not_claimable` 三个码在 `stratix_task_claim` 里也带 `details`（§2.32）—— `reason`（仅 `no_claimable_task`）/ `excluded[]` / `tasks[]` / `next_candidate`，**服务给了哪些就带哪些**，没有可带的就不出这个键（例如提交前复核不通过的 `task_not_claimable`、以及 `stratix_task_heartbeat` 回的同名码都不带）。四元组的键序与位置不变：`details` 仍在 `hint` 之后。
+
+**`details` 的其它来源（v1.30 起，拉取式结局）**：`task_not_held` / `claim_epoch_mismatch` 两码在 `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question` 里带 `details`（§2.34–§2.36）—— `task_id`、`reason`（仅 `task_not_held`：`not_pull` / `not_running` / `no_claim` / `other_worker`）、任务此刻的 `status`。同一批工具回的 `task_not_found` / `wake_ticket_invalid` 不带 `details`。
+
 **错误码总表**（MCP 工具只能使用本表中的码；新增须先改本表）：
 
 | code | 含义 | 可重试 | 典型触发 |
 |------|------|--------|---------|
 | `invalid_arguments` | 入参不满足 schema 或工具层校验 | ❌ | title 空白 / prompt 超 20000 码点 / origin 非法 / 过滤器取值非法 |
 | `unknown_character` | 角色 id 不在名册中 | ❌ | `guardTaskCharacter` → `TASK_MSG_NO_PROFILE` |
+| `character_not_in_active_instance` | 角色在档，但不在当前活跃副本的世界态里（被整份替换换出；v1.22） | ❌ | 有界面客户端进了别的副本 / 退到大厅之后，经 MCP 给本副本的角色派单 / 对话（守门只认活跃副本的 `state.characters`）；`state.characters` 与 characters 表两处都没有仍是 `unknown_character`。v1.22–v1.25 仅此一码的失败信封在四元组之外带 `details`（`character_id` / `character_instance` / `active_instance`）；hint =「让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试」 |
 | `character_unbound` | 角色未绑定 CLI agent | ❌ | `TASK_MSG_UNBOUND` |
 | `agent_not_installed` | 绑定的 CLI 未被检出 | ❌ | `TASK_MSG_NOT_INSTALLED` |
 | `character_offline` | 绑定的 CLI 健康监测判离线 | ✅ | `taskOfflineReason(...)` |
@@ -1791,13 +3460,30 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 | `task_not_found` | 任务 id 不在状态里 | ❌ | `TaskRejectionCode.not-found` |
 | `task_not_cancellable` | 任务不在 `queued` 相位 | ❌ | `TaskCancelOutcome.code='not-queued'` |
 | `task_capacity_exceeded` | 任务队列已满（100） | ✅ | `TaskRejectionCode.limit-exceeded` |
+| `driver_not_active` | 当前 driver 不是项目活跃编排者 | ❌ | 外部/内置 driver 未显式接管就派单；v1.32 起读 / 改调度策略（`stratix_dispatch_policy_get` / `_set`，§2.26 / §2.27；SAC FIX2 · A2-2）同样要过这道门 |
 | `mission_not_found` | 编组任务 id 不存在 | ❌ | `MissionRejectionCode.not-found` |
 | `mission_capacity_exceeded` | 编组任务数已满（100） | ✅ | `MissionRejectionCode.limit-exceeded` |
+| `context_capacity_exceeded` | 项目上下文文件（context.md）追加后会超过 2000 码点上限 | ❌ | `ContextFileError` 的 `capacity_exceeded`（`stratix_context_append`，§2.24） |
 | `mission_terminal` | 编组任务已收尾（done / cancelled），不再接受该操作 | ❌ | 终态拒绝（`appendMissionCheckpoint` 的终态分支；`stratix_mission_confirm` / `stratix_mission_cancel` 对终态任务同样拒绝，§2.14 / §2.15） |
-| `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15） |
+| `illegal_transition` | 状态机拒绝该迁移 | ❌ | `MissionErrorCode.illegal-transition` / 编组任务相位不对（确认只认 `pending`、撤掉只认没开工，§2.14 / §2.15）/ 需求门未过的人工关单（§2.22，v1.20 过渡口径） |
 | `session_not_found` | 会话 id 不存在 | ❌ | `SessionReadPort.readSession` 回 null（`src/app/services/persistence/session-reader.ts:44`）/ `SessionRejectionCode.not-found` |
 | `unsupported_kind` | 该类会话不支持此操作 | ❌ | 会话 kind 不在工具面允许的集合内（`stratix_session_interrupt` / `stratix_session_resume` 只认 `peer_chat`，见 §2.12 / §2.13） |
-| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions`）、命令没人接管、状态在操作中消失 |
+| `dispatch_policy_invalid` | 调度策略内容不合规（逐字段的问题清单按「；」拼在 `message` 里，不带 `details`；v1.27） | ❌ | core 的 `validatePolicy` 判不合法（`DispatchPolicyError` 的 `invalid_policy`，`stratix_dispatch_policy_set`，§2.27）：缺必填字段 / 不认识的字段 / 引用不存在的池 / 数字不是正数 / `priority.default` 为空等；策略文件与审计账本都不动 |
+| `unknown_label` | 标签不在受控词表里（v1.28） | ❌ | `stratix_label_define` 移除词表里没有的标签；`stratix_worker_profile_set` 的 `patch.labels` 里有词表外的标签（§2.28 / §2.30）。失败信封带 `details.unknown`（不在词表里的标签清单）；hint =「先用 stratix_label_define（action=list）查词表；要用的标签还没定义就用 action=add 加进去，或改成已有的标签」。why 单列一码而不并进 `invalid_arguments`：模型据此去把标签加进词表（或换成已有的），而不是把自己的标签改一改再撞一次同样的墙 |
+| `capability_not_found` | 能力登记表里没有这个 key（v1.28） | ❌ | `stratix_capability_get` 带 `key` 读而登记表里没有这条记录（§2.29）。失败信封带 `details.key`；hint =「用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记」 |
+| `unknown_pool` | `patch.pool` 不是调度策略里已有的池名（v1.31） | ❌ | `stratix_worker_profile_set` 的 `patch.pool` 给了非 null 的值、却对不上 `stratix_dispatch_policy_get` 看到的 `pools`（§2.30）。失败信封带 `details.pool`；hint =「先用 stratix_dispatch_policy_get 看现有池名（池名：小写字母开头，其后小写字母 / 数字 / -，最长 40 位）；要用的池还没定义就用 stratix_dispatch_policy_set 在 pools 里定义，或改成已有的池」 |
+| `no_claimable_task` | 没有可认领的任务：待领池里没有排队的拉取式任务，或全被排除（v1.29） | ✅ | `stratix_task_claim` 的 `PullClaimOutcome.code='no_claimable_task'`（§2.32）；`details.reason` = `no_candidates` / `all_excluded`，`details.excluded` 逐条给排除原因（`dependency_unmet` / `scope_conflict` / `held_for_other`），`details.next_candidate` = `null` |
+| `claim_conflict` | 票面上的任务已被别的 worker 领走或占住（v1.29） | ✅ | `stratix_task_claim` 的 `PullClaimOutcome.code='claim_conflict'`（§2.32）；`details.tasks` 给票面任务的逐条去向，`details.next_candidate` 给此刻最合适的下一条（没有 = `null`） |
+| `wake_ticket_invalid` | 唤醒票无效：票未知 / 已过期 / 已回收，或与同时给出的 `worker_id` 不是同一个 worker（v1.29） | ❌ | `stratix_task_claim` 的 `PullClaimOutcome.code='wake_ticket_invalid'`（§2.32）；不带 `details` |
+| `task_not_claimable` | 任务当前不可认领：票面的任务都领不了且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队），或提交前复核不通过；续租时 = 不是认领持有中的拉取式任务，或租约已过期（v1.29） | ❌ | `stratix_task_claim`：`PullClaimOutcome.code='task_not_claimable'`，以及 `TaskClaimOutcome.code` 的 `not-claimable` / `illegal-transition` / `not-found`（`src/core/task/manager.ts` 的 `claimTask`）；`stratix_task_heartbeat` 的 `PullHeartbeatOutcome.code='not-claimable'`（§2.33）。认领时带 `details.tasks` / `details.next_candidate`（提交前复核不通过的那种不带）；续租时不带 |
+| `task_not_held` | 任务不在调用方持有的在办拉取式任务里：不是拉取式任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下（v1.30） | ❌ | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question` 的持有校验（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，§2.34）；`details.task_id` / `details.reason` / `details.status`；文案不泄露持有者是谁。why 单列一码：模型据此分清「换一条」（归属不对）和「重新领这一条」（租约过期，见下一码） |
+| `claim_epoch_mismatch` | 认领 epoch 对不上：租约已过期（`claim_epoch` 已递增），旧 epoch 的结局一律作废；或入参 `claim_epoch` 与认领记录不符（v1.30）；或认领记录带 epoch 而入参 / 唤醒票 / 作用域令牌一处都没给到（v1.32 起：fencing 必选） | ❌ | 同上三件工具的持有校验（认领记录上落了 `expiredAt`）；`details.task_id` / `details.status`；hint =「重新用 stratix_task_claim 认领这条任务后再报结局」 |
+| `wake_receipt_mismatch` | 唤醒票绑定的任务与这次认领要对上的任务不一致：回执作废、票未消费（v1.37，SAC FIX5 · R4-01 回执唯一绑定） | ❌ | `stratix_task_claim` 的 `PullClaimOutcome.code='wake_receipt_mismatch'`：票面带了 `bindTaskId`（泵点名的那条首选任务），而认领此刻要回的是另一条在办任务的回执（§2.32）。why 单列一码：worker 据此知道错在票侧（票是编排方签的），该做的是向编排方报告换票，而不是换条任务硬干、也不是拿同一张票反复重试；不带 `details` |
+| `goal_not_found` | 任务不存在或没有挂 goal（v1.41） | ❌ | `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40）；goal 是任务的可选字段，没有 = 没挂。hint =「goal 是任务上的可选字段：确认 task_id 没写错；没挂 goal 的任务先用 stratix goal set 挂载（CLI），或换一条带 goal 的任务」。why 单列一码：模型据此去挂 goal 或换任务，而不是对着一条普通任务反复重试 |
+| `goal_not_climbing` | goal 已不在爬山相位（v1.41） | ❌ | 同上三件工具对终态 goal（`converged` / `stalled` / `aborted`）的调用；失败信封带 `details.phase`（具体相位）。hint =「终态 goal 不再推进，读 goal_get 照实回报即可」。why 单列一码：模型据此停止推进（终态不是错误现场，是爬山的正常终点） |
+| `goal_evidence_unreadable` | 证据文件读不了或形状不对（v1.41） | ✅ | `stratix_goal_advance` 的 `gate_result_ref` / `review_verdict_ref`：文件不存在、不是 JSON、顶层没有布尔 `passed`（门禁证据）或过不了 C08 verdict 校验（评审证据）；失败信封带 `details.ref`。hint =「details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema」。why 单列一码：换有效证据重试可成功，与终态拒绝（不可重试）分码 |
+| `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
+| `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
 
 **协议层错误（JSON-RPC error，不套失败信封）**：失败发生在"帧进不来 / 方法不在 / 崩了"这一层，不套上面的信封，直接回 JSON-RPC error 帧（错误码与触发点见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)）：
 
@@ -1827,11 +3513,11 @@ offConsumer();   // 后  ❌ 应当逆序：offConsumer(); offProvider();
 
 **样例（`stratix_task_cancel` 的 description 原文）**：
 
-> 取消一条**排队中**的角色任务。
-> 何时用：派错了单、任务不再需要，在它开跑之前叫停。
-> 何时不用：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 `task_not_cancellable`（在跑的任务只能等它跑完或失败）；任务已终态 —— 同上，历史不改写。
-> 边界：只有 `queued` 相位可取消；`running` / `awaiting_approval` / 终态一律拒绝并回当前相位。取消不产生结果输出（`output` 恒为固定占位文案「任务在排队时被取消」）。
-> 错误：`task_not_found` / `task_not_cancellable`。
+> 取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。
+> 何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。
+> 何时不用：任务已终态 —— 历史不改写（回 `task_not_cancellable`）；要停一条**评估自循环** —— 自循环走既有 evaluation halt，本工具不代劳、也不冒名。
+> 边界：`queued` → 撤掉（`output` 恒为「任务在排队时被取消」）；`running` / `awaiting_approval` → 受控停止（中止那一轮 → CLI 进程树被杀 → 按既有语义收尾为 `failed`，不新增状态；现场保留；角色占位释放后同角色队列继续跑）；停止需要当前副本的活跃 driver 身份；重复停止幂等（`idempotent=true`）；挂着进行中的评估自循环时拒绝普通停止，自循环状态读口不可用时同样拒绝（确认不了就不停）。
+> 错误：`task_not_found` / `task_not_cancellable` / `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有执行环，或自循环状态读口不可用）。
 
 **反例**："取消任务。" —— 没有何时用、何时不用、边界与错误，模型不知道"running 能不能取消"，只能试。"取消一个还没开始执行的任务，如果任务已经在运行将会返回错误。" —— 有边界，但没有**错误码**、没有可重试性、没有"何时不用"。
 

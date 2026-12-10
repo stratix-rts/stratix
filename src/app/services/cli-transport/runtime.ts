@@ -11,10 +11,42 @@
  *
  * 取消语义（AGENT-MATRIX「集成要点」第 5 条）：
  *   AbortSignal → 立刻 killTree（**整个进程树**）→ 流以 error{code:'aborted'} 收尾。
- *   超时走同一条路径，只是错误码是 timeout —— 两条路径的清理动作完全一样，不分叉。
+ *   超时走同一条路径，只是错误码不同（wall-clock=timeout / idle=idle_timeout /
+ *   输出预算=output_budget_exceeded）—— 各条路径的清理动作完全一样，不分叉。
+ *   TERM 之后还有**有界 KILL 兜底**（@since task_241）：CLI 忽略 SIGTERM 时，
+ *   边界必须仍能被强杀收掉 —— 否则本任务拉起的 detached 后代会一直活（占端口）。
+ *
+ * 终止后收掉远端执行体（@since task_1796765158931_4）：有的 CLI 本地进程只是**网关的客户端**
+ *   （openclaw：`openclaw agent` 把活交给 gateway 侧的 agent run）—— killTree 杀掉的只是这个客户端。
+ *   故 adapter **成对提供** buildStopArgs / parseStopOutput 时，终止路径在本地进程退出、stderr 排干之后、
+ *   终局 error 之前，经**同一个** ProcessFactory 再拉一条「中止远端执行体」的命令（**有界等待**
+ *   REMOTE_STOP_TIMEOUT_MS；cwd 不给、不带 executionEnvironment —— 它走的是网关，不是任务工作区），
+ *   把回执翻成证据拼进终局 error 的文案（已确认 / ⚠ 可能仍在运行）。
+ *   没有独占会话 id（按 agent 路由的那种形态）⇒ **不执行任何命令**；没有钩子的 adapter ⇒ 行为逐字不变。
+ *   结构化限流那条路径不执行（run 已随错误信封结束）。
  *
  * stderr 收割（@since v3.31，task_055）：adapter 可选地解析 stderr 行（parseStderrLine），
  *   session 事件在进程退出、stderr 排干之后统一上送（见下「stderr 收割」注）。
+ *
+ * stderr 里的限流（@since task_260）：stderr 里的 `error{code:'rate_limited'}` **只在进程非 0 退出的
+ *   失败语境**被采纳 —— 采纳后这条 error 即终局（取代 nonzero_exit），让配额耗尽能进既有熔断；
+ *   退出码为 0 时绝不采纳（成功就是成功，不许翻成限流）。
+ *
+ * 失败后诊断（@since task_253）：adapter 可选地提供 `diagnoseFailure(context)` —— 在
+ *   「进程非 0 退出、且没有被上面任何一条更具体的判定抢先命中」的失败语境里，
+ *   给它一次**有界**（默认 2s）机会去读 CLI 自己的日志取证（stdout/stderr 里可能一个字都没有）。
+ *   运行时**只**采纳它返回的 `error{code:'rate_limited'}`；返回 null / 其它事件 / 抛错 / 超时
+ *   ⇒ 一律回落到既有的 `nonzero_exit`（**不编造**结论）。
+ *
+ * 重试通知诊断（@since mission_1796622577507_9）：adapter 可选地提供 `isRetryNotice(line)` + `diagnoseRetry(line, context)`
+ *   —— **jsonl 模式**下，每个非空 stdout 行进 `parseLine` **之前**先问 `isRetryNotice`：判真的行给 `diagnoseRetry`
+ *   一次**有界**机会（同一个 `FAILURE_DIAGNOSIS_TIMEOUT_MS`）去 CLI 自己的会话文件里取证
+ *   （真机事实：Claude Code 的 `api_retry` 通知只带 `error:"rate_limit"`，配额文案只在它的会话转写里）。
+ *   运行时**只**采纳 `error{code:'rate_limited', rateLimitKind:'quota_exhausted'}`：采纳后它即终局
+ *   （立刻杀树 —— 额度耗尽时不许无意义重试烧额度，**通常在头一两条重试通知内收尾**；
+ *   转写的写入可能略晚于 stdout 通知，首条取不到就等下一条）。
+ *   返回 null / 其它 / transient / 抛错 / 超时 ⇒ **什么都不做**，该行照旧交给 `parseLine`
+ *   （瞬态照旧让 CLI 自己重试 —— task_278 的口径不变）。非 jsonl 模式没有逐行通知 ⇒ 不调用。
  *
  * env 组装（@since v3.44，task_090）：spawn options 的 env 字段在这里**统一拼一次**
  *   （spawn-env.ts）—— STRATIX_CLI_ENV > 主进程代理类变量透传 > 调用方逐次 env。
@@ -23,20 +55,100 @@
  * cwd 供给（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）：子进程工作目录由注入的
  *   `CwdProvider` 端口供给（缺省实现返回 undefined ⇒ 与今天逐字节一致）—— 见「resolveCwd」。
  *
+ * 用量与退出码（@since B06a · SAC）：adapter 可在 message / error 事件上带可选的 `usage` / `costUsd`
+ *   （TransportEvent 词汇表字段，CLI 自报才有）—— 运行时把**最后见到**的那份带到收尾 `done` 上，并在收尾时
+ *   打一行日志（`[cli-transport] <kind> 用量 input=… output=… total=…`）：上层今天还不落用量，
+ *   服务日志是它唯一出得来的地方（真机门禁据此判「usage 非空」）。
+ *   adapter 还可选地提供 `parseExitCode(exitCode, stderrTail)`：进程非 0 退出、且没有被更具体的判定命中时，
+ *   运行时**只**采纳它返回的 `error` 事件（取代 `nonzero_exit`）；没提供 / 返回 null / 抛错 ⇒ 行为逐字不变。
+ *   两者都不认识任何一家 CLI 的字段（openclaw 的翻译在 adapters/openclaw.ts）。
+ *
  * @since v3.8（task_023）
  */
+
+import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { resolveSpawnEnv } from './spawn-env';
 import {
   defaultCwdProvider,
+  getRemoteStopHooks,
   stderrTail,
   type CliAdapter,
+  type CliFailureContext,
+  type CliProcessHandle,
+  type CliRetryContext,
   type CliTransport,
   type CwdProvider,
   type ProcessFactory,
+  type RemoteStopEvidence,
+  type RemoteStopHooks,
   type SpawnOptions,
   type TransportEvent,
+  type TransportUsage,
+  type TransportUsageFields,
 } from './transport';
+
+/**
+ * 终止后**有界**的 KILL 兜底延迟（ms）—— @since task_241。
+ *
+ * why 需要：CLI 可能忽略 / 吞掉 SIGTERM。没有兜底就会出现两种坏结果：
+ *   ① 这一轮任务**永不收尾**（流一直等 stdout EOF）；
+ *   ② 本任务拉起的 detached 后代（setsid / double-fork 拉起的验收 service / UI）
+ *      会跟着一直活、一直占着端口 —— 正是 task_241 要堵的历史事故洞。
+ * 取值口径：够 CLI 优雅收尾（2s），又不会让任务长时间挂死。
+ * 只在**终止路径**上挂（取消 / 超时 / idle / 输出预算）；正常完成路径不挂 ——
+ *   正常完成时进程早已退出，这里再杀一次就是「无差别杀别的进程」。
+ */
+export const KILL_ESCALATION_DELAY_MS = 2000;
+
+/**
+ * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
+ *
+ * why 需要上界：诊断钩子背后是**真实的文件 IO**（读 CLI 自己的会话日志）——
+ *   文件系统卡住（NFS 挂死 / 巨量目录）时，本轮收尾不能被它拖死。
+ *   到点按「没诊断出来」处理 ⇒ 回落到既有的 `nonzero_exit`（**不编造**结论）。
+ *
+ * why 默认 2s：够读完一个会话目录的 `state.json` 与日志尾巴；
+ *   又不至于让一次失败多等好几秒（失败路径本来就常被运维盯着）。
+ *
+ * @since mission_1796622577507_9：**重试通知诊断**（`diagnoseRetry`）**共用**这一个上界 ——
+ *   它发生在 stdout 泵里（任务还在跑），更没有理由等更久。
+ */
+export const FAILURE_DIAGNOSIS_TIMEOUT_MS = 2000;
+
+/**
+ * 终止后「中止远端执行体」命令的**有界等待**（ms）—— @since task_1796765158931_4。
+ *
+ * why 需要上界：这条命令打的是网关（另一条连接），网关卡住 / 不回时本轮收尾不能被它拖死 ——
+ *   任务已经判死，运维在等那条「已确认 / 可能仍在运行」的结论。到点 ⇒ killTree、按「未确认」收尾
+ *   （**不编造**「已停下」）。
+ * why 是 8000：adapter 侧给网关调用的 `--timeout`（openclaw：6000）必须**短于**这个值，
+ *   正常情况下命令自己先超时退出、把失败原因带回 stdout / stderr；这里的上界只兜「连超时都不退」的形态。
+ */
+export const REMOTE_STOP_TIMEOUT_MS = 8000;
+
+/**
+ * 中止命令 stdout / stderr 各自的封顶（字符）—— 与主路径的 stderr 上限同一个量级（perf：数据不许无界）。
+ * why 两路都要收：中止命令的结果可能打在 stdout（JSON 回执）也可能打在 stderr（报错尾巴），
+ *   而 child_process 的管道两头都要有人读 —— 不读的一头写满 64 KiB 就会把命令自己堵死。
+ */
+export const REMOTE_STOP_OUTPUT_MAX_CHARS = 16 * 1024;
+
+/**
+ * 没有独占会话 id 时终局 error 里固定附的那句（@since task_1796765158931_4）——
+ * 不执行任何命令，但必须把「执行体可能还活着」说出来。
+ */
+export const REMOTE_STOP_NO_SESSION_NOTE =
+  '⚠ 执行体可能仍在运行：本任务没有独占的网关会话，没法安全中止';
+
+/**
+ * stderr 里收下的**限流** error 事件（@since task_260）—— `error` 且 `code === 'rate_limited'`。
+ *
+ * why 单独一个类型：它与 stdout 的限流事件**处置不同** ——
+ *   stdout 的限流是「当场杀树、立刻终止」（task_246）；stderr 的限流是
+ *   「进程已经非 0 退出后才被采纳」，不杀树（进程早就没了）。
+ */
+type StderrRateLimitEvent = Extract<TransportEvent, { readonly type: 'error' }>;
 
 /** runtime 依赖。 */
 export interface CliTransportDeps {
@@ -49,6 +161,12 @@ export interface CliTransportDeps {
   readonly cwdProvider?: CwdProvider;
   /** 日志回调；缺省不打日志（单测里静默，真机调试时接 console）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
+   * 缺省 {@link FAILURE_DIAGNOSIS_TIMEOUT_MS}；单测可注入小值（「钩子永不 resolve」那条用例）。
+   * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
+   */
+  readonly failureDiagnosisTimeoutMs?: number;
 }
 
 /**
@@ -59,6 +177,8 @@ export interface CliTransportDeps {
 export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps): CliTransport {
   const logger = deps.logger ?? ((): void => { /* 默认静默 */ });
   const cwdProvider = deps.cwdProvider ?? defaultCwdProvider;
+  /** 失败后诊断的有界等待（ms）—— 单测可注入小值。 */
+  const diagnosisTimeoutMs = deps.failureDiagnosisTimeoutMs ?? FAILURE_DIAGNOSIS_TIMEOUT_MS;
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -100,10 +220,26 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 各 adapter 零改动 —— 注入点就在这层 spawn options 组装处。
     const envAssembly = resolveSpawnEnv(effective.env);
     for (const warning of envAssembly.warnings) logger(`[cli-transport] ${warning}`);
+    const executionEnvironment = options.executionEnvironment;
+    const env = executionEnvironment
+      ? resolveTaskExecutionEnv(envAssembly.env, executionEnvironment)
+      : envAssembly.env;
+    // —— 拉起前一刻（@since task_253）——
+    //   `resolveCwd(effective)` **只算一次**：既传给工厂，也留给失败诊断钩子
+    //   （诊断方要按「子进程实际在哪儿跑」去找 CLI 自己的会话日志）。
+    //   `startedAt` 是拉起前的时间戳 —— 诊断方用它判断「日志里哪一行属于这一轮」。
+    const spawnCwd = resolveCwd(effective);
+    // —— 给 adapter 拼参用的那份（@since B06a）——
+    //   子进程**实际**拿到的工作目录（spawnCwd，上面只算一次的那个值）回填进 `cwd`：有的 CLI 除了进程
+    //   cwd，还要把工作区作为旗标传进去（`openclaw agent exec --cwd`），两者必须同源 —— 所以拼参时给的
+    //   不是调用方原样那份，而是解析后的这份。既有 adapter 都不读 `cwd` ⇒ 它们的 argv 逐字不变。
+    const buildOptions: SpawnOptions = spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd };
+    const startedAt = Date.now();
     try {
-      handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, effective), {
-        cwd: resolveCwd(effective),
-        env: envAssembly.env,
+      handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, buildOptions), {
+        cwd: spawnCwd,
+        env,
+        ...(executionEnvironment ? { executionEnvironment } : {}),
       });
     } catch (error) {
       yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed' };
@@ -116,11 +252,30 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
      * 只有对外的错误码不同。故用个字段记原因，而不是两个布尔量（两个布尔量容易漏判：
      * 超时后进程非 0 退出，若先判「非 0 退出」就会把超时误报成 CLI 失败）。
      */
-    let terminateReason: 'aborted' | 'timeout' | null = null;
+    let terminateReason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded' | null = null;
     let lastText: string | null = null;
     let sessionId: string | null = effective.sessionId ?? null;
-    /** 已经报过错就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
+    /**
+     * 本任务**独占的远端会话 id**（@since task_1796765158931_4）—— 终止后中止远端执行体时用的就是它。
+     *
+     * why 另记一份而不复用下面的 `sessionId`：`sessionId` 会被输出里的 session 事件改写（applySession），
+     *   那是 CLI **回报**的会话标识，各家命名空间不同（uuid / sessionKey 都有可能）——
+     *   中止命令必须瞄准**这条命令是用哪个 id 起的**（`--session-id` 那个值），不能拿回报值去拼。
+     * why 空串按「没有」处理：没有独占会话就没法安全中止 —— 绝不去中止别人的会话。
+     */
+    const launchSessionId =
+      typeof effective.sessionId === 'string' && effective.sessionId.length > 0
+        ? effective.sessionId
+        : null;
+    /** 已经报错过就不要再补 done —— 「失败」与「正常结束」是两种语义，不能同时出现。 */
     let failed = false;
+    /**
+     * 结构化限流已命中（@since task_246）：收到 error{code:'rate_limited'} 后立刻杀树，
+     *   不让 CLI 内部把剩余重试跑完（事故里单个任务撞了 10 次 429 才失败）。
+     *   终局只有一个失败语义：这条 error 即终态，**不再补 done / 不再补 error**，
+     *   随后的非 0 退出（killTree 造成的 143）也不许改写分类。
+     */
+    let rateLimited = false;
 
     /**
      * 记下会话 id；**重复的同一个 id 不再上送**。
@@ -134,13 +289,61 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       return true;
     };
 
-    const terminate = (reason: 'aborted' | 'timeout'): void => {
-      terminateReason = reason;
+    /**
+     * 本轮**最后见到**的用量（@since B06a）：adapter 在 message / error 事件上带了 `usage` / `costUsd` 才有值。
+     * 收尾时带进 `done`、打一行日志（见文件头「用量与退出码」）。两个值各自记最后一次 ——
+     * 上游在最后一条事件上给的数最准（中途的读数是累计中的）。
+     */
+    let seenUsage: TransportUsage | undefined;
+    let seenCostUsd: number | undefined;
+    const noteUsage = (event: TransportEvent): void => {
+      if (event.type !== 'message' && event.type !== 'error') return;
+      if (event.usage !== undefined) seenUsage = event.usage;
+      if (event.costUsd !== undefined) seenCostUsd = event.costUsd;
+    };
+    /** 带进收尾 done 的用量字段（一个都没见到 ⇒ `{}`，done 形状与改动前逐字相同）。 */
+    const usageFields = (): TransportUsageFields => ({
+      ...(seenUsage !== undefined ? { usage: seenUsage } : {}),
+      ...(seenCostUsd !== undefined ? { costUsd: seenCostUsd } : {}),
+    });
+
+    /**
+     * TERM 之后**有界**的 KILL 兜底定时器（@since task_241）。
+     * why 是「有界」而不是「无限等」：CLI 可能忽略 SIGTERM ⇒ 边界不退出 ⇒
+     *   detached 后代一直活、端口一直占着（历史事故的形状）。
+     * why 只杀本任务的边界：killTree 走的是**本任务自己的进程组 / PID namespace**，
+     *   不按进程名、不按端口扫 ⇒ owner dev 与并行角色任务不受影响。
+     */
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    /**
+     * 杀进程树（失败只记日志 —— 杀不掉不该把整轮对话也炸了）。
+     * @since task_241：TERM 之后挂**有界 KILL 兜底** —— CLI 忽略 SIGTERM 时边界仍能被强杀收掉。
+     * @since task_246：从 terminate 里**抽成独立函数** —— 「结构化限流」终局要求
+     *   立刻杀树（不让 CLI 把内部剩余重试跑完），那条路径不走 terminate，
+     *   但同样需要 TERM + 有界 KILL 兜底，不能只发一个软信号。
+     */
+    const killTree = (): void => {
       try {
         handle.killTree('SIGTERM');
       } catch (error) {
         logger(`[cli-transport] killTree 失败：${describe(error)}`);
       }
+      // 兜底：TERM 之后边界仍未退出 ⇒ 强杀（只针对本任务的边界）。
+      killTimer = setTimeout(() => {
+        try {
+          handle.killTree('SIGKILL');
+        } catch (error) {
+          logger(`[cli-transport] killTree(SIGKILL) 失败：${describe(error)}`);
+        }
+      }, KILL_ESCALATION_DELAY_MS);
+    };
+
+    const terminate = (reason: 'aborted' | 'timeout' | 'idle_timeout' | 'output_budget_exceeded'): void => {
+      // 第一原因胜出：wall-clock、idle、取消可能同一拍落地，后到的不能改写失败分类。
+      if (terminateReason !== null) return;
+      terminateReason = reason;
+      killTree();
     };
 
     const onAbort = (): void => terminate('aborted');
@@ -149,6 +352,34 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     if (effective.timeoutMs !== undefined && effective.timeoutMs > 0) {
       timer = setTimeout(() => terminate('timeout'), effective.timeoutMs);
     }
+
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const noteOutputActivity = (): void => {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
+      if (
+        terminateReason === null &&
+        effective.idleTimeoutMs !== undefined &&
+        effective.idleTimeoutMs > 0
+      ) {
+        idleTimer = setTimeout(() => terminate('idle_timeout'), effective.idleTimeoutMs);
+      }
+    };
+    // 首 token 也受 idle 看门狗保护；缺省 / 非正数不装 timer ⇒ 未传参数时行为不变。
+    noteOutputActivity();
+
+    let outputEventCount = 0;
+    /** true = 这条事件在预算内可以上送；false = 已超额并终止，不再上送业务事件。 */
+    const admitOutputEvent = (): boolean => {
+      if (terminateReason !== null) return false;
+      if (effective.maxOutputEvents === undefined || effective.maxOutputEvents <= 0) return true;
+      if (outputEventCount >= effective.maxOutputEvents) {
+        terminate('output_budget_exceeded');
+        return false;
+      }
+      outputEventCount += 1;
+      return true;
+    };
 
     if (effective.signal) {
       if (effective.signal.aborted) {
@@ -166,9 +397,16 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     // 等进程退出、stderr 排干之后统一上送（在收尾 done/error **之前**），
     // 保证 done.sessionId 已经吸收了 stderr 里的 id。契约上 stderr 只许出 session/error 事件
     //（adapter 钩子的 JSDoc 已锁死），这里再保险一层：只故 session 事件，其余丢弃。
+    //
+    // —— stderr 里的限流（@since task_260）——
+    // 配额耗尽可能**只**出现在 stderr（mcode 的 2056 就是：stdout 空、stderr 一行）。
+    //   故这里额外收下 `error{code:'rate_limited'}`，但**不在泵里上送** ——
+    //   它只在「进程非 0 退出」的**失败语境**下才被采纳（见收尾处的采纳点）：
+    //   退出码为 0 时成功就是成功，绝不翻成限流。
     const stderrChunks: string[] = [];
     let stderrSize = 0;
     const stderrSessions: TransportEvent[] = [];
+    const stderrRateLimits: StderrRateLimitEvent[] = [];
     const stderrPump = (async (): Promise<void> => {
       for await (const line of handle.stderr) {
         if (stderrSize >= 64 * 1024) continue; // stderr 也要有界（perf：数据不许无限增长）
@@ -176,24 +414,70 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         stderrSize += line.length + 1;
         if (!adapter.parseStderrLine) continue;
         for (const event of safeParse(adapter, line, logger, 'stderr')) {
-          if (event.type === 'session') stderrSessions.push(event);
+          if (event.type === 'session') {
+            stderrSessions.push(event);
+            continue;
+          }
+          if (event.type === 'error' && event.code === 'rate_limited') {
+            stderrRateLimits.push(event);
+          }
+          // 其它 error 事件照旧丢弃（既有行为不变）。
         }
       }
     })();
+
+    /**
+     * 事件上送（统一口径 —— @since task_246 抽出，两条 stdout 分支共用一份）：
+     *   - message / tool_* / session 照常上送；
+     *   - **结构化限流（error{code:'rate_limited'}）立刻杀树**：不让 CLI 内部继续剩余重试，
+     *     且这条 error 即终态（不再补 done / 不再补 error，随后的非 0 退出也不改写分类）。
+     */
+    const pumpEvents = function* (events: readonly TransportEvent[]): Generator<TransportEvent> {
+      for (const event of events) {
+        // 用量先记账再谈上送：限流那条路会立刻 return，但这一条事件上的读数仍然算数。
+        noteUsage(event);
+        if (event.type === 'message') lastText = event.text;
+        if (event.type === 'session') {
+          if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
+        }
+        if (event.type === 'error' && event.code === 'rate_limited') {
+          rateLimited = true;
+          failed = true;
+          killTree();
+          yield event;
+          return; // 本批到此为止（后面的事件不再上送）
+        }
+        if (!admitOutputEvent()) continue;
+        if (event.type === 'error') failed = true;
+        yield event;
+      }
+    };
 
     try {
       if (adapter.outputMode === 'jsonl') {
         for await (const line of handle.stdout) {
           if (line.trim().length === 0) continue;
-          const events = safeParse(adapter, line, logger);
-          for (const event of events) {
-            if (event.type === 'message') lastText = event.text;
-            if (event.type === 'session') {
-              if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
+          noteOutputActivity();
+          // —— 重试通知诊断（@since mission_1796622577507_9）——
+          //   只在 jsonl 模式（逐行才有「通知」这一说）、只对 isRetryNotice 判真的行、每行至多一次。
+          //   采纳的只可能是 error{rate_limited, quota_exhausted} ⇒ 与结构化限流同一条终局路径
+          //   （pumpEvents：杀树 + 这条 error 即终态）；没采纳 ⇒ 这一行的行为与改动前逐字相同。
+          if (isRetryNotice(adapter, line, logger)) {
+            const diagnosed = await diagnoseRetry(
+              adapter,
+              line,
+              { cwd: spawnCwd, spawnOptions: effective, startedAt },
+              diagnosisTimeoutMs,
+              logger
+            );
+            if (diagnosed) {
+              for (const event of pumpEvents([diagnosed])) yield event;
+              if (rateLimited) break; // 已杀树：不再往下读剩余输出
             }
-            if (event.type === 'error') failed = true;
-            yield event;
           }
+          const events = safeParse(adapter, line, logger);
+          for (const event of pumpEvents(events)) yield event;
+          if (rateLimited) break; // 已杀树：不再往下读剩余输出
         }
       } else {
         // 非 jsonl 模式：整段收下 stdout（纯文本回答 / 一个 pretty-print 的 JSON 文档）。
@@ -201,53 +485,146 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         //   而 pretty-print 的 JSON 逐行解必然失败（每行都不是完整 JSON）。
         const chunks: string[] = [];
         for await (const line of handle.stdout) {
+          if (line.trim().length > 0) noteOutputActivity();
           chunks.push(line);
         }
         const whole = chunks.join('\n').trim();
         if (whole.length > 0) {
           const events = safeParse(adapter, whole, logger);
           if (events.length > 0) {
-            for (const event of events) {
-              if (event.type === 'message') lastText = event.text;
-              if (event.type === 'session') {
-                if (!applySession(event.sessionId)) continue; // 重复的会话 id 不重复上送
-              }
-              if (event.type === 'error') failed = true;
-              yield event;
-            }
+            for (const event of pumpEvents(events)) yield event;
           } else if (adapter.outputMode === 'text') {
             // 解析不出来 = 这就是一段普通文本（kimi 的常态）—— 整段当一条消息。
-            lastText = whole;
-            yield { type: 'message', text: whole };
+            if (!admitOutputEvent()) {
+              // 预算已终止：不把整段文本再当作一条正常回复上送。
+            } else {
+              lastText = whole;
+              yield { type: 'message', text: whole };
+            }
           } else {
             // json 模式却解析不出来：输出坏了，必须报错而不是假装没事。
-            failed = true;
-            yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error' };
+            if (!admitOutputEvent()) {
+              // 预算已终止：统一由下方终止原因收尾。
+            } else {
+              failed = true;
+              yield { type: 'error', message: '无法解析 CLI 的 JSON 输出', code: 'cli_error' };
+            }
           }
         }
       }
 
       const exitCode = await handle.exit;
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
       // 进程退出后排干 stderr（exit 在 stdio 关闭后落地，泵此时必然很快结束）：
       // 一是为了非 0 退出的错误尾巴更完整，二是让 stderr 收割的 session 事件先于收尾事件上送。
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
       for (const event of stderrSessions) {
         if (event.type !== 'session') continue; // 类型双保险（钩子契约已限 session/error）
         if (!applySession(event.sessionId)) continue; // 与 stdout 重复的同一个 id 不重复上送
+        if (!admitOutputEvent()) continue;
         yield event;
       }
 
+      // task_246：结构化限流已命中 —— **终局只有一个失败语义**：
+      //   这条 error{rate_limited} 就是终态，不再补 error / 不再补 done；
+      //   killTree 造成的非 0 退出（143）也不许把分类改写成 nonzero_exit。
+      if (rateLimited) return;
+
       if (terminateReason) {
+        const message =
+          terminateReason === 'timeout'
+            ? '调用超时，已终止进程'
+            : terminateReason === 'idle_timeout'
+              ? `连续 ${effective.idleTimeoutMs}ms 无输出，已终止进程`
+              : terminateReason === 'output_budget_exceeded'
+                ? `输出事件数超过预算 ${effective.maxOutputEvents}，已终止进程`
+                : '调用被取消，已终止进程';
+        // —— 收掉远端执行体（@since task_1796765158931_4）——
+        //   只对**成对提供**中止钩子的 adapter 生效；没有钩子的 adapter 这条 error **逐字不变**。
+        const stopHooks = getRemoteStopHooks(adapter);
+        if (!stopHooks) {
+          yield { type: 'error', message, code: terminateReason };
+          return;
+        }
+        let note: string;
+        if (launchSessionId === null) {
+          // 没有独占的远端会话（按 agent 路由的那种形态）⇒ 不执行任何命令 —— 绝不去中止别人的会话。
+          note = REMOTE_STOP_NO_SESSION_NOTE;
+        } else {
+          // env 与主命令同一套组装；**不带** executionEnvironment（这条命令走的是网关，不是任务工作区）。
+          const evidence = await stopRemoteRun(
+            adapter,
+            stopHooks,
+            launchSessionId,
+            envAssembly.env,
+            deps.factory,
+            logger
+          );
+          note = evidence.confirmed ? evidence.detail : `⚠ 执行体可能仍在运行：${evidence.detail}`;
+        }
         yield {
           type: 'error',
-          message: terminateReason === 'timeout' ? '调用超时，已终止进程' : '调用被取消，已终止进程',
+          // 「已终止进程」说的是本地 CLI 进程（只是网关的客户端）—— 文案必须说准是谁被终止了。
+          message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
           code: terminateReason,
         };
         return;
       }
 
+      // —— stderr 里的限流（@since task_260）：**只在失败语境下采纳** ——
+      //   进程非 0 退出 + stderr 里有 error{rate_limited} ⇒ 这条 error 即终局：
+      //   取代 nonzero_exit（不补 done、不补第二条 error）。
+      //   why：配额耗尽（mcode 的 2056）只出现在 stderr —— 不采纳就只落 nonzero_exit，
+      //   任务**不进熔断**，额度没了还继续撞。
+      //   退出码为 0 ⇒ **绝不**看 stderrRateLimits（成功就是成功，不许翻成限流）。
+      if (exitCode !== 0 && stderrRateLimits.length > 0) {
+        failed = true;
+        yield stderrRateLimits[0];
+        return;
+      }
+
       if (exitCode !== 0) {
         const tail = stderrTail(stderrChunks.join('\n'));
+
+        // —— 失败后诊断（@since task_253）——
+        //   位置：**stderr 限流采纳之后、nonzero_exit 之前** ⇒
+        //     - 结构化限流已命中（rateLimited）→ 早就 return 了，轮不到这里；
+        //     - 终止原因已设（取消 / 超时 / idle / 输出预算）→ 早就 return 了，轮不到这里；
+        //     - stderr 里的限流已采纳 → 上一段就 return 了，轮不到这里；
+        //     - 退出码为 0 → 根本进不来这个分支。
+        //   ⇒ 走到这里只可能是「进程非 0 退出、且没有任何更具体的失败判定」——正是诊断的语境。
+        if (adapter.diagnoseFailure) {
+          const diagnosed = await diagnoseFailure(
+            adapter,
+            {
+              exitCode,
+              stderrTail: tail,
+              cwd: spawnCwd,
+              spawnOptions: effective,
+              startedAt,
+            },
+            diagnosisTimeoutMs,
+            logger
+          );
+          // 只采纳 `error{rate_limited}`：采纳后它就是终局（取代 nonzero_exit，不补 done）。
+          if (diagnosed && diagnosed.type === 'error' && diagnosed.code === 'rate_limited') {
+            failed = true;
+            yield diagnosed;
+            return;
+          }
+        }
+
+        // —— 退出码翻译（@since B06a）——
+        //   位置：失败诊断**之后**、nonzero_exit **之前** ⇒ 诊断采纳的限流（更具体）不会被盖掉。
+        //   adapter 没提供钩子 / 交回 null / 交回的不是 error / 抛错 ⇒ 一律回落到既有的 nonzero_exit。
+        const mapped = parseExitCode(adapter, exitCode, tail, logger);
+        if (mapped) {
+          failed = true;
+          yield mapped;
+          return;
+        }
+
         yield {
           type: 'error',
           message: tail.length > 0 ? tail : `${adapter.binary} 退出码 ${exitCode}`,
@@ -257,10 +634,20 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
 
       if (failed) return; // 已经报过错（CLI 自报）—— 不再补 done
-      yield { type: 'done', exitCode, text: lastText, sessionId };
+      yield { type: 'done', exitCode, text: lastText, sessionId, ...usageFields() };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      // KILL 兜底定时器随本轮结束一起撤掉：进程已经退出（或已被强杀），不必再补一刀。
+      if (killTimer !== undefined) clearTimeout(killTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
+      // 用量日志（@since B06a）：本轮见到过用量才打、只打一行 —— 成功 / 自报失败 / 非零退出同一口径。
+      if (seenUsage !== undefined) {
+        logger(
+          `[cli-transport] ${adapter.kind} 用量 input=${seenUsage.input} output=${seenUsage.output} total=${seenUsage.total}` +
+            (seenCostUsd !== undefined ? ` costUsd=${seenCostUsd}` : '')
+        );
+      }
       await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
     }
   }
@@ -271,6 +658,283 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     buildArgs: (prompt, options) => adapter.buildArgs(prompt, options),
     spawn: (prompt, options) => run(prompt, options ?? {}),
   };
+}
+
+/**
+ * 终止后**收掉远端执行体**（@since task_1796765158931_4）—— 经**同一个** ProcessFactory 拉起 adapter 拼好的
+ * 中止命令，有界等待，把回执翻成证据；**绝不抛出**（任何一步出问题都按「未确认」交回，不炸整条流）。
+ *
+ * 口径：
+ *   - 命令拉不起来（工厂**同步**抛错）⇒ 未确认「中止命令拉起失败：…」
+ *     （真实工厂的 ENOENT 是**异步**的：错误行进 stderr、退出码 1 ⇒ 走下面「回执」那一档，同样未确认）；
+ *   - {@link REMOTE_STOP_TIMEOUT_MS} 内没有结束 ⇒ killTree（TERM + 有界 KILL 兜底）、未确认「…ms 内未结束」；
+ *   - 正常结束 ⇒ adapter.parseStopOutput(stdout, stderr, exitCode)；它抛错 / 交回的证据形状不对 ⇒ 未确认。
+ *
+ * why 自己收尾而不是复用 run 里的 killTree：run 里那份的 KILL 兜底定时器随本轮流结束就撤掉了
+ *   （主进程那时早已退出）；中止命令超时时**还活着**，必须等它真的退出（或被强杀）才算收干净。
+ */
+async function stopRemoteRun(
+  adapter: CliAdapter,
+  hooks: RemoteStopHooks,
+  sessionId: string,
+  env: Readonly<Record<string, string>>,
+  factory: ProcessFactory,
+  logger: (line: string) => void
+): Promise<RemoteStopEvidence> {
+  const log = (line: string): void => logger(`[cli-transport] ${adapter.kind} 远端中止${line}`);
+
+  let handle: CliProcessHandle;
+  try {
+    handle = factory(adapter.binary, hooks.buildStopArgs(sessionId), { env });
+  } catch (error) {
+    log(`命令拉起失败：${describe(error)}`);
+    return { confirmed: false, detail: `中止命令拉起失败：${describe(error)}` };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // 两路输出**都要有人读**（否则写满管道就把命令自己堵死），各封顶 16 KiB；读失败不影响结论。
+    const stdoutText = readStopOutput(handle.stdout);
+    const stderrText = readStopOutput(handle.stderr);
+    const settled: Promise<'settled'> = Promise.all([handle.exit, stdoutText, stderrText]).then(
+      () => 'settled' as const,
+      () => 'settled' as const
+    );
+    const timedOut = new Promise<'timed-out'>((resolve) => {
+      timer = setTimeout(() => resolve('timed-out' as const), REMOTE_STOP_TIMEOUT_MS);
+    });
+    if ((await Promise.race([settled, timedOut])) === 'timed-out') {
+      log(`命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令`);
+      await killStopCommand(handle, log);
+      return {
+        confirmed: false,
+        detail: `中止命令 ${REMOTE_STOP_TIMEOUT_MS}ms 内未结束，已终止本地中止命令，没法确认`,
+      };
+    }
+
+    const [exitCode, stdout, stderr] = await Promise.all([
+      handle.exit.catch(() => null),
+      stdoutText.catch(() => ''),
+      stderrText.catch(() => ''),
+    ]);
+    try {
+      const parsed = hooks.parseStopOutput(stdout, stderr, exitCode);
+      if (
+        parsed === null ||
+        typeof parsed !== 'object' ||
+        typeof parsed.confirmed !== 'boolean' ||
+        typeof parsed.detail !== 'string' ||
+        parsed.detail.length === 0
+      ) {
+        throw new Error('中止钩子交回的证据形状不对（要非空的 { confirmed, detail }）');
+      }
+      // 「已确认」只认严格的 true（钩子回了 1 / 'true' 这类真值一律按未确认）。
+      const evidence: RemoteStopEvidence = { confirmed: parsed.confirmed === true, detail: parsed.detail };
+      log(evidence.confirmed ? `已确认：${evidence.detail}` : `未确认：${evidence.detail}`);
+      return evidence;
+    } catch (error) {
+      log(`结果解析失败：${describe(error)}`);
+      return { confirmed: false, detail: `中止结果解析失败：${describe(error)}` };
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** 读光一路输出并拼回一段文本（封顶 {@link REMOTE_STOP_OUTPUT_MAX_CHARS}；超限之后照读不存 —— 管道必须排干）。 */
+async function readStopOutput(lines: AsyncIterable<string>): Promise<string> {
+  const chunks: string[] = [];
+  let size = 0;
+  for await (const line of lines) {
+    if (size >= REMOTE_STOP_OUTPUT_MAX_CHARS) continue;
+    chunks.push(line);
+    size += line.length + 1;
+  }
+  return chunks.join('\n');
+}
+
+/** 终止中止命令自己的进程树：TERM → 有界等退出 → 仍不退 ⇒ KILL → 再有界等退出。 */
+async function killStopCommand(handle: CliProcessHandle, log: (line: string) => void): Promise<void> {
+  const signal = (name: NodeJS.Signals): void => {
+    try {
+      handle.killTree(name);
+    } catch (error) {
+      log(`命令终止失败（${name}）：${describe(error)}`);
+    }
+  };
+  signal('SIGTERM');
+  if (await exitsWithin(handle.exit, KILL_ESCALATION_DELAY_MS)) return;
+  // 忽略 TERM ⇒ 强杀（只针对这条命令自己的进程树）。
+  signal('SIGKILL');
+  await exitsWithin(handle.exit, KILL_ESCALATION_DELAY_MS);
+}
+
+/** 退出码在 timeoutMs 内落地 ⇒ true；到点 / 退出码的 promise 拒绝 ⇒ 都不再等。 */
+function exitsWithin(exit: Promise<number>, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const done = (): void => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    exit.then(done, done);
+  });
+}
+
+/**
+ * 「失败诊断有界等待**到点**」的唯一哨兵（@since task_253 R2）。
+ *
+ * why 需要它：`Promise.race` 的两条路都会产出 `null` ——
+ *   ① 钩子**正常返回 null**（没找到证据 —— 这是常态路径）；
+ *   ② 真的**等到点**了。
+ *   两者用 `null` 区分不了 ⇒ 常态路径上每次都误报一次「失败诊断超时」。
+ * 用一个模块私有的 `unique symbol` 把「到点」单独标出来，两条路就分得开了。
+ */
+const DIAGNOSIS_TIMED_OUT = Symbol('diagnosis-timed-out');
+
+/**
+ * 调 adapter 的**失败后诊断**钩子（@since task_253）—— 有界等待 + 绝不抛出。
+ *
+ * 口径：
+ *   - 钩子**抛错** / **超时** / 返回 null / 返回非限流事件 ⇒ 一律返回 null
+ *     （调用方据此回落到既有的 `nonzero_exit`——**不编造**结论）；
+ *   - 钩子返回 `error{rate_limited}` ⇒ 原样交回调用方采纳（它就是终局）。
+ *
+ * 日志口径（R2 修）：**只有真等到点**才打「失败诊断超时」；
+ *   钩子正常返回 null（= 没找到证据）**不打任何日志** ——
+ *   日志是在陈述事实，不能把「没证据」说成「超时」（否则运维会以为文件系统卡住了）。
+ *
+ * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
+ *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
+ *   到点后那个 Promise 仍在后台跑，但它已经不影响本轮收尾了。
+ *
+ * @since mission_1796622577507_9：有界等待的那段抽成 {@link settleDiagnosis}，与重试诊断共用 ——
+ *   本函数的对外行为与日志措辞**逐字不变**。
+ */
+async function diagnoseFailure(
+  adapter: CliAdapter,
+  context: CliFailureContext,
+  timeoutMs: number,
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
+  return settleDiagnosis(() => adapter.diagnoseFailure?.(context), timeoutMs, adapter.kind, '失败诊断', logger);
+}
+
+/**
+ * 诊断钩子的**有界等待**（@since task_253；@since mission_1796622577507_9 自 `diagnoseFailure` 抽出，
+ *   失败诊断与重试诊断**共用这一份**）—— 绝不抛出。
+ *
+ * 口径：
+ *   - 钩子没提供（`start()` 返回 undefined）⇒ null；
+ *   - 钩子**正常返回** ⇒ 原样交回（事件 / null 都是；采不采纳由调用方定）；
+ *   - 钩子**抛错**（同步抛 / reject）⇒ 一行「<label>失败：…」+ null；
+ *   - **真等到点** ⇒ 一行「<label>超时（Nms），按未诊断出处理」+ null。
+ *   日志措辞：失败诊断是「失败诊断超时 / 失败诊断失败」，重试诊断是「重试诊断超时 / 重试诊断失败」。
+ *
+ * 日志口径（R2 修）：**只有真等到点**才打「超时」；
+ *   钩子正常返回 null（= 没找到证据）**不打任何日志** ——
+ *   日志是在陈述事实，不能把「没证据」说成「超时」（否则运维会以为文件系统卡住了）。
+ *
+ * why 用 `Promise.race` 而不是 `AbortSignal`：诊断钩子背后是**文件 IO**，
+ *   我们**没法**取消它（fs 读不可中断）⇒ 只能「到点不等它」——
+ *   到点后那个 Promise 仍在后台跑，但它已经不影响本轮收尾了。
+ */
+async function settleDiagnosis(
+  start: () => Promise<TransportEvent | null> | undefined,
+  timeoutMs: number,
+  kind: CliAdapter['kind'],
+  label: '失败诊断' | '重试诊断',
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pending = start();
+    if (!pending) return null;
+    const timeout = new Promise<typeof DIAGNOSIS_TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => resolve(DIAGNOSIS_TIMED_OUT), timeoutMs);
+    });
+    // race 的两个分支都已挂了处理器 ⇒ 迟到的 reject 不会变成 unhandledRejection。
+    const result = await Promise.race([pending, timeout]);
+    if (result === DIAGNOSIS_TIMED_OUT) {
+      logger(`[cli-transport] ${kind} ${label}超时（${timeoutMs}ms），按未诊断出处理`);
+      return null;
+    }
+    // 钩子正常返回 null = 没找到证据（常态）⇒ 静默返回，不谎报「超时」。
+    if (result === null) return null;
+    return result;
+  } catch (error) {
+    logger(`[cli-transport] ${kind} ${label}失败：${describe(error)}`);
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * 这一行 stdout 是不是「上游重试通知」（@since mission_1796622577507_9）。
+ * 口径：adapter 没提供 `diagnoseRetry` ⇒ 恒 false（没有诊断钩子就不必识别）；
+ *   `isRetryNotice` **抛错 ⇒ 当 false** 并记一行日志（识别失败不许让整轮对话失败）。
+ */
+function isRetryNotice(adapter: CliAdapter, line: string, logger: (line: string) => void): boolean {
+  if (adapter.diagnoseRetry === undefined || adapter.isRetryNotice === undefined) return false;
+  try {
+    return adapter.isRetryNotice(line) === true;
+  } catch (error) {
+    logger(`[cli-transport] ${adapter.kind} 重试通知识别失败：${describe(error)}`);
+    return false;
+  }
+}
+
+/**
+ * 调 adapter 的**重试通知诊断**钩子（@since mission_1796622577507_9）——
+ * 有界等待（共用 {@link settleDiagnosis}）+ 绝不抛出 + **只采纳配额耗尽**。
+ *
+ * 口径：
+ *   - 返回值是 `error` 且 `code === 'rate_limited'` 且 `rateLimitKind === 'quota_exhausted'` ⇒ 交回（它就是终局）；
+ *   - 其它一切（含 `transient` / 别的事件 / null / 抛错 / 超时）⇒ null ⇒ 调用方什么都不做，
+ *     该行照旧交给 `parseLine`（瞬态照旧让 CLI 自己重试 —— task_278 的口径不变，**不编造**结论）。
+ */
+async function diagnoseRetry(
+  adapter: CliAdapter,
+  line: string,
+  context: CliRetryContext,
+  timeoutMs: number,
+  logger: (line: string) => void
+): Promise<TransportEvent | null> {
+  const settled = await settleDiagnosis(
+    () => adapter.diagnoseRetry?.(line, context),
+    timeoutMs,
+    adapter.kind,
+    '重试诊断',
+    logger
+  );
+  if (settled === null || settled.type !== 'error' || settled.code !== 'rate_limited') return null;
+  return settled.rateLimitKind === 'quota_exhausted' ? settled : null;
+}
+
+/**
+ * 调 adapter 的**退出码翻译**钩子（@since B06a）—— 同步、零 IO、**绝不抛出**、**只采纳 error 事件**。
+ *
+ * 口径：
+ *   - 钩子没提供 ⇒ null（既有 adapter 都没提供 ⇒ 行为逐字不变）；
+ *   - 钩子**交回 error** ⇒ 原样交回（调用方用它取代 `nonzero_exit`，它就是终局）；
+ *   - 钩子交回 `null` / 其它种类的事件 ⇒ null（调用方回落到既有的 `nonzero_exit` —— **不编造**结论）；
+ *   - 钩子**抛错** ⇒ 一行「退出码翻译失败：…」+ null。
+ */
+function parseExitCode(
+  adapter: CliAdapter,
+  exitCode: number,
+  stderrTailText: string,
+  logger: (line: string) => void
+): Extract<TransportEvent, { readonly type: 'error' }> | null {
+  if (adapter.parseExitCode === undefined) return null;
+  try {
+    const event = adapter.parseExitCode(exitCode, stderrTailText);
+    return event !== null && event.type === 'error' ? event : null;
+  } catch (error) {
+    logger(`[cli-transport] ${adapter.kind} 退出码翻译失败：${describe(error)}`);
+    return null;
+  }
 }
 
 /**

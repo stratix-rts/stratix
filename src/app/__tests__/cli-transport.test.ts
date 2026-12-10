@@ -20,6 +20,7 @@ import {
   createCodexAdapter,
   createDshAdapter,
   createKimiAdapter,
+  createMinimaxAdapter,
   createNodeProcessFactory,
   createOpenclawAdapter,
   createOpencodeAdapter,
@@ -39,7 +40,7 @@ describe('CliTransport 抽象', () => {
     const { ok, missing } = verifyAdapterRoster();
     expect(missing).toEqual([]);
     expect(ok).toBe(true);
-    expect(AGENT_KINDS).toHaveLength(6);
+    expect(AGENT_KINDS).toHaveLength(7);
   });
 
   test('每家 adapter 都声明了自己的 kind / binary / 输出形态', () => {
@@ -50,6 +51,7 @@ describe('CliTransport 抽象', () => {
       [createKimiAdapter(), 'kimi', 'kimi'],
       [createOpenclawAdapter(), 'openclaw', 'openclaw'],
       [createDshAdapter(), 'dsh', 'npx'],
+      [createMinimaxAdapter(), 'minimax', 'mise'],
     ];
     for (const [adapter, kind, binary] of cases) {
       expect(adapter.kind).toBe(kind);
@@ -59,7 +61,51 @@ describe('CliTransport 抽象', () => {
 });
 
 // ============================================================================
-// 2. 运行时：样例 stdout 流 → 事件序列
+// 2. 运行时：角色级模型绑定 → 真 argv（task_254_02）
+// ============================================================================
+
+describe('runtime：角色级模型绑定 → 真 argv（task_254_02）', () => {
+  test('claude：spawn 的 model 入参落到真 argv 的 --model（prepare 不丢字段）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ type: 'result', is_error: false })] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong', { model: 'glm-5.4' }));
+
+    expect(fake.calls).toHaveLength(1);
+    const args = fake.calls[0].args;
+    expect(args).toContain('--model');
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+  });
+
+  test('没绑模型 ⇒ 真 argv 与绑定功能落地前逐字相同（零变化钉子）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ type: 'result', is_error: false })] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong'));
+
+    expect(fake.calls[0].args).toEqual([
+      '-p',
+      '回复 pong',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--permission-mode',
+      'bypassPermissions',
+    ]);
+  });
+
+  test('openclaw：该 adapter 映射 model ⇒ 绑了模型真 argv 里带 --model <model>（--message 之前）', async () => {
+    const fake = createFakeProcessFactory({ stdout: [JSON.stringify({ status: 'ok', result: { payloads: [] } })] });
+    const transport = createCliTransport(createOpenclawAdapter(), { factory: fake.factory });
+    await collect(transport.spawn('回复 pong', { model: 'glm-5.4' }));
+
+    const args = fake.calls[0].args;
+    expect(args.filter((item) => item === '--model')).toHaveLength(1);
+    expect(args[args.indexOf('--model') + 1]).toBe('glm-5.4');
+    expect(args.indexOf('--model')).toBeLessThan(args.indexOf('--message'));
+  });
+});
+
+// ============================================================================
+// 3. 运行时：样例 stdout 流 → 事件序列
 // ============================================================================
 
 describe('runtime：样例 stdout 流 → 事件序列', () => {
@@ -204,9 +250,9 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     expect(events[1]).toMatchObject({ code: 'cli_error', message: 'Model is unavailable.' });
   });
 
-  test('kimi：纯文本输出整段作为一条 message（不逐行拆）', async () => {
+  test('kimi（text 兼容面）：纯文本输出整段作为一条 message（不逐行拆）', async () => {
     const fake = createFakeProcessFactory({ stdout: ['pong', '第二行', '第三行'] });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 
@@ -230,13 +276,13 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     expect(events[1]).toEqual({ type: 'message', text: 'pong' });
   });
 
-  test('kimi：stderr 收尾提示行的会话 id → session 事件先于 done，done 带上 id（task_055）', async () => {
+  test('kimi（text 兼容面）：stderr 收尾提示行的会话 id → session 事件先于 done，done 带上 id（task_055）', async () => {
     // 真机形状：stdout 是整段回答文本，stderr 尾行带 resume 提示（成功/失败轮都打）。
     const fake = createFakeProcessFactory({
       stdout: ['pong'],
       stderr: ['To resume this session: kimi -r 1303b488-0da8-4870-817e-40ed13a45143'],
     });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 
@@ -247,13 +293,13 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
     ]);
   });
 
-  test('kimi：非 0 退出但 stderr 带会话 id —— session 事件照常上送（失败轮的会话也建立了）', async () => {
+  test('kimi（text 兼容面）：非 0 退出但 stderr 带会话 id —— session 事件照常上送（失败轮的会话也建立了）', async () => {
     const fake = createFakeProcessFactory({
       stdout: ['Authorization failed.'],
       stderr: ['', 'To resume this session: kimi -r 79ffbdd1-4e9d-402e-94fb-93c783d6541a'],
       exitCode: 1,
     });
-    const transport = createCliTransport(createKimiAdapter(), { factory: fake.factory });
+    const transport = createCliTransport(createKimiAdapter({ streamJson: false }), { factory: fake.factory });
 
     const events = await collect(transport.spawn('回复 pong'));
 
@@ -276,7 +322,7 @@ describe('runtime：样例 stdout 流 → 事件序列', () => {
 });
 
 // ============================================================================
-// 3. 取消与超时
+// 4. 取消与超时
 // ============================================================================
 
 describe('runtime：AbortSignal → 终止进程树', () => {
@@ -326,10 +372,84 @@ describe('runtime：AbortSignal → 终止进程树', () => {
     expect(events.map((event) => event.type)).toEqual(['error']);
     expect(events[0]).toMatchObject({ code: 'timeout' });
   });
+
+  test('idle 超时：错误码与文案均区别于 wall-clock timeout', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(
+      transport.spawn('你好', { timeoutMs: 500, idleTimeoutMs: 20 })
+    );
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'error',
+      code: 'idle_timeout',
+      message: '连续 20ms 无输出，已终止进程',
+    });
+    expect(events[0]).not.toMatchObject({ code: 'timeout', message: '调用超时，已终止进程' });
+  });
+
+  test('持续输出的长任务总时长超过 idle 阈值也不会被误杀', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    const pumping = collect(
+      transport.spawn('持续工作', { timeoutMs: 1_000, idleTimeoutMs: 120 })
+    );
+    await waitFor(() => fake.calls.length === 1);
+
+    // 总跨度约 180ms > idle=120ms，但每 30ms 都有 stdout，看门狗必须持续重置。
+    for (let index = 0; index < 6; index += 1) {
+      fake.pushStdout(JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: `进展 ${index}` }] },
+      }));
+      await delay(30);
+    }
+    fake.close();
+    const events = await pumping;
+
+    expect(events.filter((event) => event.type === 'message')).toHaveLength(6);
+    expect(events.at(-1)).toMatchObject({ type: 'done', exitCode: 0 });
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+  });
+
+  test('输出事件预算：第 N+1 条不再上送，以独立错误码杀树收尾', async () => {
+    const line = (text: string): string => JSON.stringify({
+      type: 'assistant',
+      message: { content: [{ type: 'text', text }] },
+    });
+    const fake = createFakeProcessFactory({ stdout: [line('一'), line('二'), line('三')] });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(transport.spawn('控制输出量', { maxOutputEvents: 2 }));
+
+    expect(events.map((event) => event.type)).toEqual(['message', 'message', 'error']);
+    expect(events[2]).toMatchObject({
+      code: 'output_budget_exceeded',
+      message: '输出事件数超过预算 2，已终止进程',
+    });
+    expect(fake.kills).toEqual(['SIGTERM']);
+  });
+
+  test('不传 idle / 预算参数：没有新增看门狗，静默后正常退出仍按原行为完成', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+    const pumping = collect(transport.spawn('保持旧行为'));
+    await waitFor(() => fake.calls.length === 1);
+
+    await delay(40);
+    fake.close();
+    const events = await pumping;
+
+    expect(events).toEqual([{ type: 'done', exitCode: 0, text: null, sessionId: null }]);
+    expect(fake.kills).toEqual([]);
+  });
 });
 
 // ============================================================================
-// 4. 真机杀树（真实 child_process）
+// 5. 真机杀树（真实 child_process）
 // ============================================================================
 
 describe('真机：杀进程树（孙进程必须一起死）', () => {
@@ -378,6 +498,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error('等待条件超时');
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** 读 pid 文件里的孙进程 pid。 */

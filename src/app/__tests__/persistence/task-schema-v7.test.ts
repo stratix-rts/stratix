@@ -120,7 +120,7 @@ describe('StratixDatabase schema v7（六态 + plan 列，task_049）', () => {
     try {
       expect(hasSixStateCheck(db)).toBe(true);
       expect(columnNames(db)).toEqual(expect.arrayContaining(['artifacts', 'plan']));
-      expect(versionOf(db)).toBe(17); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）
+      expect(versionOf(db)).toBe(20); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）
       // 六态词表全走一遍：挂起行 + 驳回行都能进（CHECK 不炸就是迁移成功的硬证据）
       upsertTask(db.getDatabase(), record());
       upsertTask(
@@ -152,7 +152,7 @@ describe('StratixDatabase schema v7（六态 + plan 列，task_049）', () => {
     try {
       expect(hasSixStateCheck(db)).toBe(true);
       expect(columnNames(db)).toEqual(expect.arrayContaining(['artifacts', 'plan']));
-      expect(versionOf(db)).toBe(17); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）
+      expect(versionOf(db)).toBe(20); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）
       // 老行零丢失：artifacts（v6 加列）随重建搬运，plan 是新列落缺省（读侧 undefined）
       const old = loadRecentTasks(db.getDatabase(), 'ch-1')[0];
       expect(old).toMatchObject({ id: 'task_old', output: '老结果全文', plan: undefined });
@@ -182,7 +182,7 @@ describe('StratixDatabase schema v7（六态 + plan 列，task_049）', () => {
     try {
       expect(hasSixStateCheck(db)).toBe(true);
       expect(columnNames(db)).toEqual(expect.arrayContaining(['artifacts', 'plan']));
-      expect(versionOf(db)).toBe(17); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）
+      expect(versionOf(db)).toBe(20); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）
       const old = loadRecentTasks(db.getDatabase(), 'ch-1')[0];
       expect(old).toMatchObject({ id: 'task_old', output: '老结果全文' });
       upsertTask(db.getDatabase(), record());
@@ -206,7 +206,7 @@ describe('StratixDatabase schema v7（六态 + plan 列，task_049）', () => {
     try {
       expect(hasSixStateCheck(db)).toBe(true);
       expect(columnNames(db)).toEqual(expect.arrayContaining(['artifacts', 'plan']));
-      expect(versionOf(db)).toBe(17); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）
+      expect(versionOf(db)).toBe(20); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）
       const old = loadRecentTasks(db.getDatabase(), 'ch-1')[0];
       expect(old).toMatchObject({ id: 'task_old', output: '老结果全文' });
       // 五态（cancelled）与六态（awaiting_approval）都可用 —— 全链迁移后的表两代词表都收

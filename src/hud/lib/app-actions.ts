@@ -4,7 +4,6 @@
  *
  * ============ 为什么需要它（为什么不塞进 HudCommand）============
  *   命令面板 ⌘K 收编的是**全应用动作**，其中有一类不是总线命令：
- *     · 展开示例会话（会话面板的公开方法）
  *     · 展开日志抽屉（抽屉的公开方法）
  *     · 聚焦态势屏（纯展示区块，core 契约里没有这个概念）
  *     · 打开建档向导（首启向导的公开能力）
@@ -28,7 +27,6 @@
 /** 宿主动作 id（面板 / 底栏 composer / 组合根之间共用的稳定标识）。 */
 export type AppActionId =
   | 'open-character-wizard'
-  | 'toggle-demo-session'
   | 'toggle-log-drawer'
   | 'focus-status-screen'
   | 'clear-draft'

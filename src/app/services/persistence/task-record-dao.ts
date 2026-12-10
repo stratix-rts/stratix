@@ -56,13 +56,37 @@
  *   v3.3（task_198）增可空 instance_id 列（副本维度；design §1.3.2 步 N1）+ 读口按副本过滤
  *   （步 N2 的 COALESCE 命中口径）。⚠️ 该列与 artifacts / plan 的处置**不同**：
  *   它**带数据**（行归属哪个副本）⇒ 重建迁移必须把它**搬过去**（见下方 rebuild 的 DDL 注释）。
+ *   task_1796769725970_1 增 loadInFlightTasks / loadRecentTerminalTasks（副本装载「在办优先 + 历史公平」
+ *   的两个纯读口；loadRecentTasks 原样不动 —— 其它调用方还在用）。
  */
 
-import type { ProjectInstanceId } from '../../../core/types';
+import {
+  DEFAULT_TASK_TIMEOUT_MS,
+  MISSION_PRIORITIES,
+  PULL_TASK_UNASSIGNED_CHARACTER_ID,
+  TASK_DIFFICULTIES,
+  TASK_FAMILIES,
+  TASK_RISKS,
+  isGoalPhase,
+  type GoalPhase,
+  type MissionPriority,
+  type ProjectInstanceId,
+  type TaskClaim,
+  type TaskDifficulty,
+  type TaskFamily,
+  type TaskGoal,
+  type TaskLabels,
+  type TaskPipeline,
+  type TaskRisk,
+  type TaskSource,
+  type TaskSpec,
+  type TaskWorkspaceSpec,
+} from '../../../core/types';
 
 import type { SqliteDatabaseLike } from './game-save-dao';
 import {
   ensureInstanceIdColumn,
+  instanceScopeCondition,
   instanceScopeWhere,
   type InstanceReadOptions,
 } from './instance-scope';
@@ -125,6 +149,54 @@ export interface PersistedTaskRecord {
    * 缺省 / null = 未归属（老行 / 不带归属的来件）。
    */
   readonly instanceId?: ProjectInstanceId | null;
+  /**
+   * @since v3.50（task-timeout）任务自身的单轮执行超时（`timeout_ms` 列镜像）。
+   * 写入缺省 = NULL；读取时 NULL（含老行）归一为 DEFAULT_TASK_TIMEOUT_MS（600000）。
+   */
+  readonly timeoutMs?: number;
+  /** 可选 idle 超时；NULL / 缺省 = 不启用。 */
+  readonly idleTimeoutMs?: number;
+  /** 可选输出事件预算；NULL / 缺省 = 不限。 */
+  readonly maxOutputEvents?: number;
+  /** 可选幂等派单键；`idempotency_key` 上的部分唯一索引负责跨重启去重。 */
+  readonly idempotencyKey?: string;
+  /** 派单来源；老行 NULL/缺省表示该字段落地前的历史任务。 */
+  readonly driver?: string;
+  /**
+   * worker 会话 id（steer S1，mission_1796770596115_10）：transport 的 session / done 事件回报的
+   * 会话 id 镜像（`session_id` 列）。NULL / 缺省 / 老行 = 没有会话（custom agent 无 session 语义、
+   * 守门拦截没进 transport、字段落地前的历史任务）。
+   */
+  readonly sessionId?: string | null;
+  /**
+   * 任务来源（SAC A1，`source` 列）：pull = 入队等认领；push = 旧的派单式。
+   * 老行 NULL ⇒ **不带这个键**（往返保真，与其余可空列同款）；「缺省即 push」的归一在
+   * CharacterTask 映射层兑现（instance-loader-node 的 toCharacterTask）。写侧缺字段时 DAO 保留库里的值。
+   */
+  readonly source?: TaskSource;
+  /** 优先级（`priority` 列，P0–P3）；NULL / 缺省 = 未指定（读方按 DEFAULT_MISSION_PRIORITY）。 */
+  readonly priority?: MissionPriority;
+  /**
+   * 拉取式任务的其余字段（`task_meta` 列，一段 JSON）：spec / labels / family / difficulty /
+   * needs / risk / poolHint / claim / pipeline，外加 pull 任务的 workspace（交付合同 —— 认领时
+   * 要重算互斥、重启后要原样回执）。记录上是**结构化对象**，序列化归本 DAO；
+   * 老行 NULL / 坏 JSON ⇒ 这些键一律不带（读口不抛）。
+   */
+  readonly workspace?: TaskWorkspaceSpec;
+  readonly spec?: TaskSpec;
+  readonly labels?: TaskLabels;
+  readonly family?: TaskFamily;
+  readonly difficulty?: TaskDifficulty;
+  readonly needs?: readonly string[];
+  readonly risk?: TaskRisk;
+  readonly poolHint?: readonly string[];
+  readonly claim?: TaskClaim;
+  readonly pipeline?: TaskPipeline;
+  /**
+   * goal 爬山循环状态（SAC E15，`goal` 列，一段 JSON）。NULL / 老行 / 坏 JSON ⇒ **不带这个键**
+   * （没有 goal 的任务不进爬山循环；读口不抛，粗筛见 parseGoal）。
+   */
+  readonly goal?: TaskGoal;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -150,7 +222,7 @@ export interface PersistedTaskStatRow {
   readonly avgDurationMs: number | null;
 }
 
-/** 建表 DDL（六态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id）
+/** 建表 DDL（六态 CHECK + artifacts + plan + pipeline_id + mission_id + instance_id + timeout_ms）
  *  —— 与 StratixDatabase 的 DDL 同构，两处同步改。
  *  why instance_id 放最后：与 ALTER ADD 落地的列序一致（新建库与老库升级后形状逐列相同）。 */
 const CHARACTER_TASKS_DDL = `
@@ -167,7 +239,17 @@ const CHARACTER_TASKS_DDL = `
     plan TEXT NOT NULL DEFAULT '',
     pipeline_id TEXT NOT NULL DEFAULT '',
     mission_id TEXT,
-    instance_id TEXT
+    instance_id TEXT,
+    timeout_ms INTEGER,
+    idle_timeout_ms INTEGER,
+    max_output_events INTEGER,
+    idempotency_key TEXT,
+    driver TEXT,
+    session_id TEXT,
+    source TEXT,
+    priority TEXT,
+    task_meta TEXT,
+    goal TEXT
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -214,11 +296,16 @@ function migrateTaskStatusCheckToFive(db: SqliteDatabaseLike): void {
       created_at INTEGER NOT NULL,
       started_at INTEGER,
       ended_at INTEGER,
-      instance_id TEXT
+      instance_id TEXT,
+      timeout_ms INTEGER,
+      idle_timeout_ms INTEGER,
+      max_output_events INTEGER,
+      idempotency_key TEXT,
+      driver TEXT
     );
     INSERT INTO ${CHARACTER_TASKS_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -267,11 +354,16 @@ function migrateTaskStatusCheckToSix(db: SqliteDatabaseLike): void {
       ended_at INTEGER,
       artifacts TEXT NOT NULL DEFAULT '',
       plan TEXT NOT NULL DEFAULT '',
-      instance_id TEXT
+      instance_id TEXT,
+      timeout_ms INTEGER,
+      idle_timeout_ms INTEGER,
+      max_output_events INTEGER,
+      idempotency_key TEXT,
+      driver TEXT
     );
     INSERT INTO ${CHARACTER_TASKS_V7_MIGRATION_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id)
-      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver)
+      SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver
       FROM ${CHARACTER_TASKS_TABLE};
     DROP TABLE ${CHARACTER_TASKS_TABLE};
     ALTER TABLE ${CHARACTER_TASKS_V7_MIGRATION_TABLE} RENAME TO ${CHARACTER_TASKS_TABLE};
@@ -304,6 +396,51 @@ function ensurePipelineIdColumn(db: SqliteDatabaseLike): void {
   db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN pipeline_id TEXT NOT NULL DEFAULT ''`);
 }
 
+/** session_id 列兑底（steer S1，mission_1796770596115_10）：可空、无 DEFAULT，纯加列无需重建；老行保持 NULL。 */
+function ensureSessionIdColumn(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.some((column) => column.name === 'session_id')) return;
+  db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN session_id TEXT`);
+}
+
+/**
+ * 拉取式任务三列兑底（SAC A1，schema v19）：`source` / `priority` / `task_meta`。
+ * 可空、无 DEFAULT，纯加列无需重建；老行保持 NULL（读口按缺省归一：source = push、其余不带键）。
+ * 与 StratixDatabase 的 migrateTaskExecutionColumns 同构（两处同步改）。
+ */
+function ensurePullTaskColumns(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0) return;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('source')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN source TEXT`);
+  }
+  if (!names.has('priority')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN priority TEXT`);
+  }
+  if (!names.has('task_meta')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN task_meta TEXT`);
+  }
+}
+
+/**
+ * goal 爬山循环列兑底（SAC E15，schema v20）：`goal`。
+ * 可空、无 DEFAULT，纯加列无需重建（status 的 CHECK 词表一个字不动）；老行保持 NULL。
+ * 与 StratixDatabase 的 migrateTaskExecutionColumns 同构（两处同步改）。
+ */
+function ensureGoalColumn(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0) return;
+  if (columns.some((column) => column.name === 'goal')) return;
+  db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN goal TEXT`);
+}
+
 /** mission_id 列兑底（task_076，不增 schema_version）：可空关联键，纯加列无需重建。 */
 function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
   const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
@@ -311,6 +448,33 @@ function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
   }>;
   if (columns.some((column) => column.name === 'mission_id')) return;
   db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN mission_id TEXT`);
+}
+
+/**
+ * 执行护栏三列兑底：可空、无 DEFAULT，纯 ALTER ADD。老行保持 NULL；
+ * 两次 CHECK 重建前先补列并随 INSERT SELECT 搬运，避免丢值。
+ */
+function ensureTaskExecutionColumns(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0) return;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('timeout_ms')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN timeout_ms INTEGER`);
+  }
+  if (!names.has('idle_timeout_ms')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN idle_timeout_ms INTEGER`);
+  }
+  if (!names.has('max_output_events')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN max_output_events INTEGER`);
+  }
+  if (!names.has('idempotency_key')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN idempotency_key TEXT`);
+  }
+  if (!names.has('driver')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN driver TEXT`);
+  }
 }
 
 /**
@@ -322,6 +486,8 @@ function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
  * id 冲突时全字段覆盖。
  */
 export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
+  // 执行护栏列与 instance_id 一样带数据：CHECK 重建前先补列，临时表 INSERT SELECT 才能搬它们。
+  ensureTaskExecutionColumns(db);
   // instance_id 先行（task_198）：两次重建的 INSERT SELECT 都要搬它（列带数据，不能丢）。
   ensureInstanceIdColumn(db, CHARACTER_TASKS_TABLE);
   migrateTaskStatusCheckToFive(db);
@@ -329,6 +495,8 @@ export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
     ${CHARACTER_TASKS_DDL};
     CREATE INDEX IF NOT EXISTS idx_tasks_character
       ON ${CHARACTER_TASKS_TABLE}(character_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency
+      ON ${CHARACTER_TASKS_TABLE}(idempotency_key) WHERE idempotency_key IS NOT NULL;
   `);
   ensureArtifactsColumn(db);
   migrateTaskStatusCheckToSix(db);
@@ -337,6 +505,11 @@ export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
   // 老库 / 刚重建过的库都在这里补齐 —— 新库（上面的全列 DDL）零成本直过。
   ensurePipelineIdColumn(db);
   ensureMissionIdColumn(db);
+  ensureSessionIdColumn(db);
+  // 拉取式任务三列兑底（SAC A1）：排在最后 —— 上面的两次 CHECK 重建只搬临时表 DDL 里的列。
+  ensurePullTaskColumns(db);
+  // goal 爬山循环列兑底（SAC E15）：同样排在重建之后（纯加列，不参与 INSERT SELECT 搬运）。
+  ensureGoalColumn(db);
 }
 
 /**
@@ -355,15 +528,21 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
 /**
  * upsert 一条任务（按 id 冲突时全字段覆盖 —— core 的相位推进会多次写同一条任务：
  * queued 落一次、running 落一次、终态落一次（终态带全文输出））。
- * pipeline_id 是唯一不「全字段覆盖」的列（task_051）：CASE 守卫只允许非空值改写 ——
- * 相位快照（不带 pipelineId）永远不抹掉 stamp 注入件标记的归属。见文件头写入口径。
+ * pipeline_id 用 CASE 守卫只允许非空值改写（task_051）：相位快照不抹掉 stamp 注入件归属。
+ * 执行护栏列 / instance_id 用 COALESCE：缺字段的旧写方不会清掉已经持久化的值。
+ * 拉取式任务三列（SAC A1）同款 COALESCE；`character_id` **平时从不改写**（插入后即不可变 ——
+ *   N4b 的 id 重写直接改库，事后到的旧快照不得把它改回去），唯一的例外是拉取式认领：
+ *   库里还是占位值、来件带了真实承接人 ⇒ 跟着走。CASE 守卫只放行「占位值 → 真实 id」这一个方向。
  */
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
+      character_id = CASE WHEN ${CHARACTER_TASKS_TABLE}.character_id = '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
+          AND excluded.character_id <> '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
+        THEN excluded.character_id ELSE ${CHARACTER_TASKS_TABLE}.character_id END,
       status = excluded.status,
       output = excluded.output,
       started_at = excluded.started_at,
@@ -372,7 +551,17 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       plan = excluded.plan,
       pipeline_id = CASE WHEN excluded.pipeline_id <> '' THEN excluded.pipeline_id ELSE ${CHARACTER_TASKS_TABLE}.pipeline_id END,
       mission_id = excluded.mission_id,
-      instance_id = COALESCE(excluded.instance_id, ${CHARACTER_TASKS_TABLE}.instance_id)
+      instance_id = COALESCE(excluded.instance_id, ${CHARACTER_TASKS_TABLE}.instance_id),
+      timeout_ms = COALESCE(excluded.timeout_ms, ${CHARACTER_TASKS_TABLE}.timeout_ms),
+      idle_timeout_ms = COALESCE(excluded.idle_timeout_ms, ${CHARACTER_TASKS_TABLE}.idle_timeout_ms),
+      max_output_events = COALESCE(excluded.max_output_events, ${CHARACTER_TASKS_TABLE}.max_output_events),
+      idempotency_key = COALESCE(excluded.idempotency_key, ${CHARACTER_TASKS_TABLE}.idempotency_key),
+      driver = COALESCE(excluded.driver, ${CHARACTER_TASKS_TABLE}.driver),
+      session_id = COALESCE(excluded.session_id, ${CHARACTER_TASKS_TABLE}.session_id),
+      source = COALESCE(excluded.source, ${CHARACTER_TASKS_TABLE}.source),
+      priority = COALESCE(excluded.priority, ${CHARACTER_TASKS_TABLE}.priority),
+      task_meta = COALESCE(excluded.task_meta, ${CHARACTER_TASKS_TABLE}.task_meta),
+      goal = COALESCE(excluded.goal, ${CHARACTER_TASKS_TABLE}.goal)
   `).run(
     record.id,
     record.characterId,
@@ -386,8 +575,257 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.plan ?? '',
     record.pipelineId ?? '',
     record.missionId ?? null,
-    record.instanceId ?? null
+    record.instanceId ?? null,
+    record.timeoutMs ?? null,
+    record.idleTimeoutMs ?? null,
+    record.maxOutputEvents ?? null,
+    record.idempotencyKey ?? null,
+    record.driver ?? null,
+    record.sessionId ?? null,
+    record.source ?? null,
+    record.priority ?? null,
+    serializeTaskMeta(record),
+    serializeGoal(record)
   );
+}
+
+/** `task_meta` 列的键集（SAC A1）：记录上的结构化字段 ↔ 一段可空 JSON。 */
+const TASK_META_KEYS = [
+  'workspace',
+  'spec',
+  'labels',
+  'family',
+  'difficulty',
+  'needs',
+  'risk',
+  'poolHint',
+  'claim',
+  'pipeline',
+] as const;
+
+type TaskMetaRecord = Pick<PersistedTaskRecord, (typeof TASK_META_KEYS)[number]>;
+
+/**
+ * 记录 → `task_meta` JSON（SAC A1）：只带**有值**的键；一个都没有 ⇒ NULL（旧的派单式行保持 NULL，
+ * 与字段落地前的历史行逐列相同）。纯序列化 —— 不判业务（何时期写入归 task-service）。
+ */
+function serializeTaskMeta(record: PersistedTaskRecord): string | null {
+  let meta: Record<string, unknown> | null = null;
+  for (const key of TASK_META_KEYS) {
+    const value = record[key];
+    if (value === undefined || value === null) continue;
+    meta ??= {};
+    meta[key] = value;
+  }
+  return meta === null ? null : JSON.stringify(meta);
+}
+
+/** `task_meta` 里的对象键 / 数组键 / 有限词表键（读口按形状粗筛，坏形状的键丢弃而不是抛）。 */
+const TASK_META_OBJECT_KEYS = ['workspace', 'spec', 'labels', 'claim', 'pipeline'] as const;
+const TASK_META_ARRAY_KEYS = ['needs', 'poolHint'] as const;
+const TASK_META_ENUM_KEYS = { family: TASK_FAMILIES, difficulty: TASK_DIFFICULTIES, risk: TASK_RISKS } as const;
+
+/**
+ * `task_meta` JSON → 记录上的结构化字段（SAC A1）。**读口不抛**：NULL / 坏 JSON / 非对象 ⇒ 空对象；
+ * 只认键集里的键，值按形状粗筛（对象键要非数组对象、数组键要字符串数组、词表键要在词表内）——
+ * 老行与被手改过的行读出来至多是「少几个键」，绝不把脏形状泄给消费方。
+ */
+function parseTaskMeta(raw: unknown): TaskMetaRecord {
+  const meta: TaskMetaRecord = {};
+  if (typeof raw !== 'string' || raw.length === 0) return meta;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return meta;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return meta;
+  const source = parsed as Record<string, unknown>;
+  for (const key of TASK_META_OBJECT_KEYS) {
+    const value = source[key];
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      (meta as Record<string, unknown>)[key] = value;
+    }
+  }
+  for (const key of TASK_META_ARRAY_KEYS) {
+    const value = source[key];
+    if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+      (meta as Record<string, unknown>)[key] = value;
+    }
+  }
+  for (const key of Object.keys(TASK_META_ENUM_KEYS) as Array<keyof typeof TASK_META_ENUM_KEYS>) {
+    const value = source[key];
+    if (typeof value === 'string' && (TASK_META_ENUM_KEYS[key] as readonly string[]).includes(value)) {
+      (meta as Record<string, unknown>)[key] = value;
+    }
+  }
+  return meta;
+}
+
+/**
+ * 记录 → `goal` 列 JSON（SAC E15）：整份 TaskGoal 一段 JSON；没带 goal ⇒ NULL（没有 goal 的任务
+ * 保持 NULL，与字段落地前的历史行逐列相同）。纯序列化 —— 何时写入归 task-service / goal-service。
+ */
+function serializeGoal(record: PersistedTaskRecord): string | null {
+  return record.goal === undefined || record.goal === null ? null : JSON.stringify(record.goal);
+}
+
+/**
+ * `goal` 列 JSON → 记录上的 goal（SAC E15）。**读口不抛**：NULL / 坏 JSON / 形状不对 ⇒ 不带键
+ * （「没有 goal」），绝不把半截状态泄给消费方：
+ *   - text / version / phase / maxRounds / round / bestScore 六个字段全部在场且类型合规才收，
+ *     其中 phase 必须在 GOAL_PHASES 词表内、maxRounds/round/version 必须整数；
+ *   - bestScore 允许 null（还没有任何一轮打分）或有限数；
+ *   - trailFile 可选，只收非空字符串；未知键丢弃。
+ */
+function parseGoal(raw: unknown): { goal?: TaskGoal } {
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  const source = parsed as Record<string, unknown>;
+  if (typeof source.text !== 'string' || source.text.length === 0) return {};
+  if (typeof source.version !== 'number' || !Number.isInteger(source.version) || source.version < 1) return {};
+  if (!isGoalPhase(source.phase)) return {};
+  if (typeof source.maxRounds !== 'number' || !Number.isInteger(source.maxRounds) || source.maxRounds < 1) return {};
+  if (typeof source.round !== 'number' || !Number.isInteger(source.round) || source.round < 0) return {};
+  if (source.bestScore !== null && (typeof source.bestScore !== 'number' || !Number.isFinite(source.bestScore))) return {};
+  if (source.trailFile !== undefined && typeof source.trailFile !== 'string') return {};
+  const goal: TaskGoal = {
+    text: source.text,
+    version: source.version,
+    phase: source.phase as GoalPhase,
+    maxRounds: source.maxRounds,
+    round: source.round,
+    bestScore: source.bestScore as number | null,
+    ...(typeof source.trailFile === 'string' && source.trailFile.length > 0 ? { trailFile: source.trailFile } : {}),
+  };
+  return { goal };
+}
+
+/** 按稳定任务 id 读取单个快照，供 Atlas 串行编排跨副本推进；不装载任何项目上下文。 */
+export function loadTaskById(
+  db: SqliteDatabaseLike,
+  taskId: string,
+): PersistedTaskRecord | null {
+  const row = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE id = ?
+       LIMIT 1`
+    )
+    .get(taskId) as Record<string, unknown> | undefined;
+  return row ? toPersistedTaskRecord(row) : null;
+}
+
+/** 按调用方幂等键反查首次任务；键不存在返回 null。 */
+export function loadTaskByIdempotencyKey(
+  db: SqliteDatabaseLike,
+  idempotencyKey: string,
+): PersistedTaskRecord | null {
+  const row = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE idempotency_key = ?
+       LIMIT 1`
+    )
+    .get(idempotencyKey) as Record<string, unknown> | undefined;
+  return row ? toPersistedTaskRecord(row) : null;
+}
+
+export type TaskResultView = 'active' | 'done' | 'failed';
+
+/** 批量读口的稳定 keyset 游标（最近活动优先；同毫秒用 id 打破平局）。 */
+export interface TaskPageCursor {
+  readonly activityAt: number;
+  readonly id: string;
+}
+
+export interface TaskPageFilter {
+  readonly view: TaskResultView;
+  readonly instanceId?: string;
+  readonly driver?: string;
+  readonly cursor?: TaskPageCursor;
+  readonly limit?: number;
+}
+
+export interface TaskPage {
+  readonly tasks: readonly PersistedTaskRecord[];
+  readonly nextCursor: TaskPageCursor | null;
+}
+
+/**
+ * Agent 批量任务读口：状态/副本过滤 + keyset 翻页，避免 offset 在新任务插入时重复或漏行。
+ * failed 视图含 cancelled（两者都是异常终态）；blocked 是未建单的编排段，不伪造 task 行。
+ */
+export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): TaskPage {
+  const limit = Math.max(1, Math.min(filter.limit ?? 20, 100));
+  const statuses = filter.view === 'active'
+    ? "('queued', 'running', 'awaiting_approval')"
+    : filter.view === 'done' ? "('completed')" : "('failed', 'cancelled')";
+  const scope = instanceScopeCondition(filter.instanceId);
+  const conditions = [`status IN ${statuses}`];
+  const params: unknown[] = [];
+  if (scope.sql) {
+    conditions.push(scope.sql);
+    params.push(...scope.params);
+  }
+  if (filter.driver !== undefined) {
+    conditions.push('driver = ?');
+    params.push(filter.driver);
+  }
+  const activity = 'COALESCE(ended_at, started_at, created_at)';
+  if (filter.cursor) {
+    conditions.push(`(${activity} < ? OR (${activity} = ? AND id < ?))`);
+    params.push(filter.cursor.activityAt, filter.cursor.activityAt, filter.cursor.id);
+  }
+  const rows = db.prepare(
+    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal,
+            ${activity} AS activity_at
+     FROM ${CHARACTER_TASKS_TABLE}
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY ${activity} DESC, id DESC
+     LIMIT ?`
+  ).all(...params, limit + 1) as Array<Record<string, unknown>>;
+  const pageRows = rows.slice(0, limit);
+  const last = pageRows[pageRows.length - 1];
+  return {
+    tasks: pageRows.map(toPersistedTaskRecord),
+    nextCursor: rows.length > limit && last
+      ? { activityAt: Number(last.activity_at), id: String(last.id) }
+      : null,
+  };
+}
+
+/**
+ * 任务库里的终态任务计数（task_281）：**一条 SQL 数出来** —— 不把整库任务读进内存再 filter。
+ *
+ * 终态口径与 core/task 的任务状态机一致：completed / failed / cancelled 三态合计
+ *   （与 task_212_01 原来的注入处同口径 —— 变的只是「数哪一份」，不是「算什么」）。
+ * 副本范围沿用 instanceScopeCondition：缺省 = 不过滤（与 listTaskPage 的默认口径相同）；
+ *   给了副本 ⇒ 按步 N2 的 COALESCE 命中口径数那一副本的行。
+ */
+export function countTerminalTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {},
+): number {
+  const scope = instanceScopeCondition(options.instanceId);
+  const conditions = ["status IN ('completed', 'failed', 'cancelled')"];
+  const params: unknown[] = [];
+  if (scope.sql) {
+    conditions.push(scope.sql);
+    params.push(...scope.params);
+  }
+  const row = db.prepare(
+    `SELECT COUNT(*) AS total FROM ${CHARACTER_TASKS_TABLE} WHERE ${conditions.join(' AND ')}`
+  ).get(...params) as { readonly total?: number } | undefined;
+  return Number(row?.total ?? 0);
 }
 
 /**
@@ -408,38 +846,260 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
        LIMIT ?`
     )
     .all(characterId, ...scope.params, limit) as Array<Record<string, unknown>>;
-  return rows
-    .map((row) => ({
-      id: String(row.id),
-      characterId: String(row.character_id),
-      prompt: String(row.prompt ?? ''),
-      status: (PERSISTED_TASK_STATUSES as readonly string[]).includes(String(row.status))
-        ? (String(row.status) as PersistedTaskStatus)
-        : 'failed', // CHECK 约束兜底：词表外的 status 理论上进不来，防御性归一不抛
-      output: String(row.output ?? ''),
-      createdAt: Number(row.created_at ?? 0),
-      startedAt: row.started_at === null || row.started_at === undefined ? null : Number(row.started_at),
-      endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
-      // 老库行（v5 及以前）没有该列 → undefined（消费方口径：undefined = 无成果物，降级纯文本）。
-      artifacts: typeof row.artifacts === 'string' && row.artifacts.length > 0 ? row.artifacts : undefined,
-      // 计划草稿（task_049）：同 artifacts 口径 —— 老库行 / 非审批任务 → undefined。
-      plan: typeof row.plan === 'string' && row.plan.length > 0 ? row.plan : undefined,
-      // 流水线归属（task_051）：老库行（v7 及以前）/ 非流水线任务 → undefined。
-      pipelineId: typeof row.pipeline_id === 'string' && row.pipeline_id.length > 0 ? row.pipeline_id : undefined,
-      missionId: typeof row.mission_id === 'string' && row.mission_id.length > 0 ? row.mission_id : undefined,
-      // 副本归属镜像（task_207 / M2-10）：NULL = 未归属（老行）⇒ 不带这个键（往返保真）。
-      ...(row.instance_id === null || row.instance_id === undefined
-        ? {}
-        : { instanceId: String(row.instance_id) }),
-    }))
-    .reverse();
+  return rows.map(toPersistedTaskRecord).reverse();
+}
+
+/** SQLite 行 → 持久化任务记录；所有读口共用一份映射，避免孤儿对账与历史窗口字段漂移。 */
+function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecord {
+  return {
+    id: String(row.id),
+    characterId: String(row.character_id),
+    prompt: String(row.prompt ?? ''),
+    status: (PERSISTED_TASK_STATUSES as readonly string[]).includes(String(row.status))
+      ? (String(row.status) as PersistedTaskStatus)
+      : 'failed', // CHECK 约束兜底：词表外的 status 理论上进不来，防御性归一不抛
+    output: String(row.output ?? ''),
+    createdAt: Number(row.created_at ?? 0),
+    startedAt: row.started_at === null || row.started_at === undefined ? null : Number(row.started_at),
+    endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
+    // 老库行（v5 及以前）没有该列 → undefined（消费方口径：undefined = 无成果物，降级纯文本）。
+    artifacts: typeof row.artifacts === 'string' && row.artifacts.length > 0 ? row.artifacts : undefined,
+    // 计划草稿（task_049）：同 artifacts 口径 —— 老库行 / 非审批任务 → undefined。
+    plan: typeof row.plan === 'string' && row.plan.length > 0 ? row.plan : undefined,
+    // 流水线归属（task_051）：老库行（v7 及以前）/ 非流水线任务 → undefined。
+    pipelineId: typeof row.pipeline_id === 'string' && row.pipeline_id.length > 0 ? row.pipeline_id : undefined,
+    missionId: typeof row.mission_id === 'string' && row.mission_id.length > 0 ? row.mission_id : undefined,
+    // 副本归属镜像（task_207 / M2-10）：NULL = 未归属（老行）⇒ 不带这个键（往返保真）。
+    ...(row.instance_id === null || row.instance_id === undefined
+      ? {}
+      : { instanceId: String(row.instance_id) }),
+    // NULL = 老行 / 未显式指定：读口统一兑现为既有默认 10 分钟，不把 null 泄漏给消费方。
+    timeoutMs:
+      row.timeout_ms === null || row.timeout_ms === undefined
+        ? DEFAULT_TASK_TIMEOUT_MS
+        : Number(row.timeout_ms),
+    ...(row.idle_timeout_ms === null || row.idle_timeout_ms === undefined
+      ? {}
+      : { idleTimeoutMs: Number(row.idle_timeout_ms) }),
+    ...(row.max_output_events === null || row.max_output_events === undefined
+      ? {}
+      : { maxOutputEvents: Number(row.max_output_events) }),
+    ...(typeof row.idempotency_key === 'string' && row.idempotency_key.length > 0
+      ? { idempotencyKey: row.idempotency_key }
+      : {}),
+    ...(typeof row.driver === 'string' && row.driver.length > 0
+      ? { driver: row.driver }
+      : {}),
+    // worker 会话 id（steer S1）：NULL / 老行 / 不带该列的查询 ⇒ 不带这个键（往返保真）。
+    ...(typeof row.session_id === 'string' && row.session_id.length > 0
+      ? { sessionId: row.session_id }
+      : {}),
+    // 拉取式任务（SAC A1）：source 老行 NULL ⇒ 不带键（缺省即 push 式，归一在 CharacterTask 映射层）；
+    //   priority 只认词表内的值；task_meta 坏形状 ⇒ 整体按「没有这些字段」处理（读口不抛）。
+    ...(row.source === 'pull' ? { source: 'pull' as const } : {}),
+    ...(typeof row.priority === 'string' && (MISSION_PRIORITIES as readonly string[]).includes(row.priority)
+      ? { priority: row.priority as MissionPriority }
+      : {}),
+    ...parseTaskMeta(row.task_meta),
+    ...parseGoal(row.goal),
+  };
+}
+
+/**
+ * 读某副本内全部 running 任务（启动恢复对账用）。故意不经角色 / 最近窗口：
+ * 即使角色行已缺失、或任务跌出历史窗口，遗留 running 行也必须拿到终态。
+ */
+export function loadRunningTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {}
+): PersistedTaskRecord[] {
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status = 'running'${scope.sql}
+       ORDER BY created_at, id`
+    )
+    .all(...scope.params) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/**
+ * 读某副本内全部 queued 任务（@since task_255：孤儿排队任务对账用）。
+ *
+ * 与 `loadRunningTasks` **同构**：同一列清单、同一副本口径（`instanceScopeWhere`）、
+ *   同一 `toPersistedTaskRecord` 映射，只换 WHERE 里的状态词与 ORDER BY。
+ * why 单独一个读口而不是给 `loadRunningTasks` 加参数：两个对账件的语义独立
+ *   （running = 执行进程已消失；queued = 角色/副本已消失），口径一旦合并就会漂移。
+ */
+export function loadQueuedTasks(
+  db: SqliteDatabaseLike,
+  options: InstanceReadOptions = {}
+): PersistedTaskRecord[] {
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status = 'queued'${scope.sql}
+       ORDER BY created_at, id`
+    )
+    .all(...scope.params) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/** 装载读口的条数上限缺省（与 loadRecentTasks 的缺省窗口同量级；DAO 不反向 import task-record.ts）。 */
+const TASK_READ_LIMIT = 20;
+
+/** 条数上限归一：缺省 / 非有限值 ⇒ 缺省；否则取不小于 0 的整数（0 = 不读）。 */
+function normalizeTaskReadLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return TASK_READ_LIMIT;
+  return Math.max(0, Math.trunc(limit));
+}
+
+/**
+ * 名册过滤片段：` AND character_id IN (?, …)`（占位符个数 = 名册长度，值一律绑定，不拼值）。
+ * 名册缺省 ⇒ 空串（不过滤）；空名册 ⇒ null（调用方直接回空：`IN ()` 是语法错，且空名册本就不该读到东西）。
+ * 绑参顺序约定（两个读口的 .all(...) 同序）：范围参数 → 名册参数 → LIMIT。
+ */
+function rosterFilterOf(characterIds: readonly string[] | undefined): string | null {
+  if (characterIds === undefined) return '';
+  if (characterIds.length === 0) return null;
+  return ` AND character_id IN (${characterIds.map(() => '?').join(', ')})`;
+}
+
+/**
+ * 副本装载读口的公共选项（@since task_1796769725970_1）：副本范围（步 N2 的 COALESCE 口径 ——
+ * 与 loadRecentTasks / loadRunningTasks / loadQueuedTasks 同一个 instanceScopeWhere）+ 条数上限。
+ */
+export interface TaskWindowReadOptions extends InstanceReadOptions {
+  /**
+   * 最多回多少条；缺省 20（与 loadRecentTasks 的缺省窗口同量级），0 = 不读。
+   * 非有限值（NaN / Infinity）按缺省处理 —— 不把脏数值绑进 LIMIT。
+   */
+  readonly limit?: number;
+  /**
+   * 只读这些角色的任务（装载传名册）；缺省 = 范围内全部角色，空数组 = 不读。
+   * why 装载必须带名册：世界里没有的角色，它的任务不该出现在世界态里（characterId 悬空）——
+   *   旧口径逐角色读天然如此；整批读不带名册，名册为空时会灌进一批悬空任务。
+   */
+  readonly characterIds?: readonly string[];
+  /**
+   * 连拉取式任务（`source = 'pull'`，SAC A1）一起读；缺省 false = 只读名册内角色（口径不变）。
+   * why 单独一个开关而不是并进名册：拉取式任务的 character_id 是入队占位值，不在任何名册里；
+   *   只有副本装载的「在办优先」那一轮要它们，其余调用方照旧只认名册。
+   */
+  readonly includePull?: boolean;
+}
+
+/**
+ * 归属过滤片段（名册过滤 + 拉取式任务放行）：回 null = 调用方直接回空（空名册且不带拉取式任务）。
+ * 绑参顺序不变：范围参数 → 名册参数 → LIMIT（拉取式任务走 `source = 'pull'`，不占占位符）。
+ */
+function ownerFilterOf(
+  characterIds: readonly string[] | undefined,
+  includePull: boolean | undefined
+): string | null {
+  const rosterFilter = rosterFilterOf(characterIds);
+  if (!includePull) return rosterFilter;
+  if (characterIds === undefined) return ''; // 名册缺省 = 本就不过滤 ⇒ 拉取式任务天然在内
+  if (characterIds.length === 0) return " AND source = 'pull'";
+  return ` AND (character_id IN (${characterIds.map(() => '?').join(', ')}) OR source = 'pull')`;
+}
+
+export interface RecentTerminalTaskReadOptions extends TaskWindowReadOptions {
+  /**
+   * 剔除这些任务 id（装载时「已装的不再装」）。
+   * 剔除后**条数仍然确定**：SQL 多取 excludeIds 的条数再在 JS 里过滤 ⇒ 范围内够数时恒回 limit 条
+   * （前 limit + excludeIds 条里至多 excludeIds 条被剔 ⇒ 剩下的不少于 limit 条），不够时有多少回多少。
+   */
+  readonly excludeIds?: readonly string[];
+}
+
+/**
+ * 读某副本内的**在办**任务（可限定到名册内角色；@since task_1796769725970_1：副本装载「在办优先」
+ * 的数据源）。
+ *
+ * 在办 = queued / running / awaiting_approval 三态（与 listTaskPage 的 active 视图同一词表）。
+ * why 单独一个读口而不是按角色走 loadRecentTasks：在办任务必须**先于**历史整批拿到 ——
+ *   按角色取「最近 N 条」时，在办会被同角色的历史挤出窗口（真机事故：名册靠后角色的 queued
+ *   任务装不进世界态，requeueOnBoot 扫不到 ⇒ 永远没人执行）。
+ *
+ * 与 loadRunningTasks / loadQueuedTasks 同构：同一列清单、同一副本口径、同一行映射；
+ *   ORDER BY created_at, id（升序，同刻按 id 升序）⇒ 先排队的先回来。
+ * 纯读：零写入。
+ */
+export function loadInFlightTasks(
+  db: SqliteDatabaseLike,
+  options: TaskWindowReadOptions = {}
+): PersistedTaskRecord[] {
+  const limit = normalizeTaskReadLimit(options.limit);
+  if (limit === 0) return [];
+  // 拉取式任务（SAC A1）：带 includePull 时空名册不再短路 —— 它们的 character_id 是占位值，本就不靠名册命中。
+  const ownerFilter = ownerFilterOf(options.characterIds, options.includePull);
+  if (ownerFilter === null) return [];
+  const rosterParams = options.characterIds ?? [];
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status IN ('queued', 'running', 'awaiting_approval')${scope.sql}${ownerFilter}
+       ORDER BY created_at, id
+       LIMIT ?`
+    )
+    .all(...scope.params, ...rosterParams, limit) as Array<Record<string, unknown>>;
+  return rows.map(toPersistedTaskRecord);
+}
+
+/**
+ * 读某副本内最近的 **limit 条终态任务**（可限定到名册内角色；@since task_1796769725970_1：
+ * 副本装载「历史公平」的每角色窗口（名册 = 单个角色）+ 「余量补齐」的名册内全局最近，两处共用）。
+ *
+ * 终态 = completed / failed / cancelled 三态（与 core/task 的任务状态机、countTerminalTasks 同口径）。
+ * why 只认终态：在办任务已由 loadInFlightTasks 整批先装 —— 历史窗口里再混进在办，
+ *   就等于让在办吃掉该角色的历史份额（份额按「剩余名额 ÷ 角色数」算，口径必须单一）。
+ *
+ * 顺序：created_at 降序、同刻 id 降序 —— 与 loadRecentTasks 的「尾部 N 条」窗口同一取法
+ * （窗口成员逐条相同，只是这里不反转成升序）。excludeIds 的条数确定性见选项注释。
+ * 纯读：零写入。
+ */
+export function loadRecentTerminalTasks(
+  db: SqliteDatabaseLike,
+  options: RecentTerminalTaskReadOptions = {}
+): PersistedTaskRecord[] {
+  const limit = normalizeTaskReadLimit(options.limit);
+  if (limit === 0) return [];
+  const rosterFilter = rosterFilterOf(options.characterIds);
+  if (rosterFilter === null) return [];
+  const rosterParams = options.characterIds ?? [];
+  const scope = instanceScopeWhere(options.instanceId, 'AND ');
+  const excluded = new Set(options.excludeIds ?? []);
+  const rows = db
+    .prepare(
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
+       FROM ${CHARACTER_TASKS_TABLE}
+       WHERE status IN ('completed', 'failed', 'cancelled')${scope.sql}${rosterFilter}
+       ORDER BY created_at DESC, id DESC
+       LIMIT ?`
+    )
+    // 多取被剔除条的条数：前 limit + excludeIds 条里至多 excludeIds 条会被过滤掉 ⇒ 够数时恒回 limit 条。
+    .all(...scope.params, ...rosterParams, limit + excluded.size) as Array<Record<string, unknown>>;
+  const picked: PersistedTaskRecord[] = [];
+  for (const row of rows) {
+    if (excluded.has(String(row.id))) continue;
+    picked.push(toPersistedTaskRecord(row));
+    if (picked.length >= limit) break;
+  }
+  return picked;
 }
 
 /**

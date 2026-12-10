@@ -12,11 +12,17 @@
  *   5. 引入图片 / 字体资产 —— 全部用 Graphics 画（零资产）。
  *
  * @since v3.3（task_082）。
+ * @since task_210_04（M1④）：动画预算收口 ——
+ *   ① 定时器**懒启**：没有化身不空转（原来构造即开表 ⇒ 全场永远 30fps 白跑）；
+ *   ② 暂停冻结：pause 时停表（定格），resume 时从同一画面继续（时钟不跳变）；
+ *   ③ reduced-motion 降级：静态可读，不跑动画时钟；
+ *   ④ 析构幂等：destroy 之后再 upsert 不复活任何东西。
  */
 
 import Phaser from 'phaser';
 
 import type { Point } from '../../core/types';
+import { readReducedMotion } from '../motion';
 import { WORLD_PALETTE } from '../theme';
 
 import type { ReplayAvatar, ReplayPhase } from './replay-board';
@@ -48,20 +54,41 @@ export class ReplayLayer {
   private readonly scene: Phaser.Scene;
   private timer: Phaser.Time.TimerEvent | null = null;
   private destroyed = false;
+  /**
+   * 表现时钟（ms）—— 只在「有化身且未暂停」时推进。
+   * why 不用 scene.time.now 直接算相位：暂停要**定格**（恢复后从同一画面继续），
+   *   直接用墙上时间会在恢复瞬间跳一下（看着像卡顿）。
+   */
+  private clock = 0;
+  /** 上一帧的时钟读数（算增量用；暂停/恢复后重置，避免时钟跳变）。 */
+  private lastTickAt: number | null = null;
+  /** 是否冻结（@since task_210_04）：暂停拍把化身动画定格。 */
+  private paused = false;
+  /** reduced-motion（@since task_210_04）：降级成静态可读（不跑动画时钟）。 */
+  private readonly reducedMotion: boolean;
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
-    this.ensureTimer();
+    this.reducedMotion = readReducedMotion(scene.registry);
   }
 
-  /** 全场一个 tick（perf：不给每个化身开定时器）。 */
+  /** 全场至多一个动画定时器（perf：不按化身数开表；无化身 / 暂停 / 降级时不开）。 */
   private ensureTimer(): void {
-    if (this.timer || this.destroyed) return;
+    if (this.timer || this.destroyed || this.paused || this.reducedMotion) return;
+    if (this.nodes.size === 0) return;
     this.timer = this.scene.time.addEvent({
       delay: TICK_MS,
       loop: true,
       callback: () => this.tick(),
     });
+  }
+
+  /** 收掉动画定时器（无化身 / 暂停 / 析构时 —— 不留空转的表）。 */
+  private stopTimer(): void {
+    if (!this.timer) return;
+    this.timer.remove(false);
+    this.timer = null;
+    this.lastTickAt = null;
   }
 
   /**
@@ -94,7 +121,9 @@ export class ReplayLayer {
     }
     node.container.setPosition(position.x, position.y);
     node.label.setText(truncateLabel(avatar.label));
-    this.draw(node, 0);
+    this.draw(node, this.clock);
+    // 第一个化身进场才开表（没有化身时不空转 —— perf 硬约束）。
+    this.ensureTimer();
   }
 
   /** 收掉某个化身（单位离场 / 清场）。 */
@@ -103,20 +132,46 @@ export class ReplayLayer {
     if (!node) return;
     node.container.destroy();
     this.nodes.delete(characterId);
+    if (this.nodes.size === 0) this.stopTimer();
   }
 
   /** 清场（拖动回放的 reset 拍用）。 */
   clear(): void {
     for (const node of this.nodes.values()) node.container.destroy();
     this.nodes.clear();
+    this.stopTimer();
+  }
+
+  /**
+   * 冻结 / 解冻化身动画（@since task_210_04，M1④）。
+   * why 暂停要冻结表现时钟：面板写着「已暂停」而战场里的化身还在呼吸 = 两份真相。
+   * why 靠「停表」而不是「不改相位」：定格 = 呼吸环 / 旋转弧停在原处，恢复后从原处继续。
+   * why 暂停不销毁表：Phaser 的 TimerEvent 有 paused 位 —— 同一张表按住即可，
+   *   恢复时**不新建第二张表**（重复建表 = 两份动画时钟 = 化身跳帧）。
+   */
+  setPaused(paused: boolean): void {
+    if (this.destroyed || this.paused === paused) return;
+    this.paused = paused;
+    if (this.timer) this.timer.paused = paused;
+    if (paused) return;
+    this.lastTickAt = null;
+    this.ensureTimer();
+  }
+
+  /** 当前是否在跑动画时钟（观察口：测试与 perf 巡检用）。 */
+  get animating(): boolean {
+    return this.timer !== null && !this.paused;
+  }
+
+  /** 当前在场化身数（观察口）。 */
+  get avatarCount(): number {
+    return this.nodes.size;
   }
 
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
-    if (this.timer) {
-      this.timer.remove(false);
-      this.timer = null;
-    }
+    this.stopTimer();
     this.clear();
   }
 
@@ -124,7 +179,9 @@ export class ReplayLayer {
   private tick(): void {
     if (this.destroyed) return;
     const now = this.scene.time.now;
-    for (const node of this.nodes.values()) this.draw(node, now);
+    if (this.lastTickAt !== null) this.clock += Math.max(0, now - this.lastTickAt);
+    this.lastTickAt = now;
+    for (const node of this.nodes.values()) this.draw(node, this.clock);
   }
 
   /**

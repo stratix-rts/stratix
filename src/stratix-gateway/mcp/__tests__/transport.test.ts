@@ -78,18 +78,27 @@ describe('MCP 传输层', () => {
     });
 
     const body = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    // 十九件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关）。
+    // 四十六件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具）。
     expect(body.result.tools.map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot',
+      'stratix_driver_status',
+      'stratix_driver_claim',
       'stratix_task_assign',
       'stratix_task_status',
+      'stratix_task_result',
+      'stratix_task_list',
+      'stratix_task_wait',
       'stratix_task_cancel',
       'stratix_mission_create',
+      'stratix_mission_decompose',
       'stratix_mission_status',
       'stratix_mission_checkpoint',
       'stratix_mission_confirm',
       'stratix_mission_cancel',
+      'stratix_mission_complete',
       'stratix_chat_send',
+      'stratix_mission_ready',
+      'stratix_copilot_status',
       'stratix_registry',
       'stratix_session_list',
       'stratix_session_get',
@@ -99,6 +108,24 @@ describe('MCP 传输层', () => {
       'stratix_character_create',
       'stratix_character_delete',
       'stratix_character_edit',
+      'stratix_context_get',
+      'stratix_context_append',
+      'stratix_context_compact',
+      'stratix_dispatch_policy_get',
+      'stratix_dispatch_policy_set',
+      'stratix_label_define',
+      'stratix_capability_get',
+      'stratix_worker_profile_set',
+      'stratix_task_enqueue',
+      'stratix_task_claim',
+      'stratix_task_heartbeat',
+      'stratix_task_complete',
+      'stratix_task_fail',
+      'stratix_task_question',
+      'stratix_review_submit',
+      'stratix_goal_get', //     SAC E15：goal 爬山三件（29.94–29.96）
+      'stratix_goal_propose',
+      'stratix_goal_advance',
     ]);
   });
 

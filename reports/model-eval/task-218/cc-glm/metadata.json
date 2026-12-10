@@ -1,0 +1,79 @@
+{
+  "group": "cc-glm",
+  "harness": "Claude Code Harness",
+  "model_requested": "glm-5.3-flash",
+  "model_observed": "glm-5.3-flash",
+  "transport": "claude -p (Claude Code CLI, v2.1.337) -> ANTHROPIC_BASE_URL=http://127.0.0.1:3000 (local Anthropic-compatible proxy), anthropic-version default, Bearer auth via ANTHROPIC_AUTH_TOKEN",
+  "status": "succeeded",
+  "started_at": "2026-12-05T23:33:39+08:00",
+  "completed_at": "2026-12-05T23:34:20+08:00",
+  "wallclock_ms": 40692,
+  "exit_code": 0,
+  "http_status": null,
+  "usage": {
+    "input_tokens": 11224,
+    "output_tokens": 1779,
+    "cache_read_input_tokens": 512,
+    "cache_creation_input_tokens": 0,
+    "thinking_tokens": 0,
+    "web_search_requests": 0,
+    "web_fetch_requests": 0,
+    "service_tier": "standard",
+    "harness_duration_ms": 37453,
+    "harness_duration_api_ms": 37372,
+    "harness_num_turns": 1,
+    "ttft_ms": 31252,
+    "first_content_frame_ms": 4770,
+    "time_to_request_ms": 79,
+    "stop_reason": "end_turn",
+    "terminal_reason": "completed",
+    "safety_stops": 0,
+    "permission_denials": [],
+    "harness_subtype": "success",
+    "harness_is_error": false
+  },
+  "cost": {
+    "total_cost_usd": 0.100851,
+    "modelUsage": {
+      "glm-5.3-flash": {
+        "inputTokens": 11224,
+        "outputTokens": 1779,
+        "cacheReadInputTokens": 512,
+        "cacheCreationInputTokens": 0,
+        "webSearchRequests": 0,
+        "costUSD": 0.100851,
+        "contextWindow": 262144,
+        "maxOutputTokens": 32000,
+        "thinkingTokens": 0,
+        "canonicalModel": "glm-5.3-flash",
+        "provider": "firstParty",
+        "costBasis": "unknown"
+      }
+    }
+  },
+  "error": null,
+  "command_semantics": {
+    "cwd": "/tmp/task218-ccglm-run",
+    "command": "claude -p --model glm-5.3-flash --output-format json \"$(cat /tmp/task218-ccglm-run/prompt.txt)\"",
+    "prompt_delivery": "prompt text passed verbatim as the single positional argument (UTF-8, 491 bytes including trailing newline); no system-prompt addition, no scoring hints, no appended instructions",
+    "stdout_captured_to": "reports/model-eval/task-218/cc-glm/raw-output.txt",
+    "stderr_captured_to": "reports/model-eval/task-218/cc-glm/stderr.txt",
+    "answer_extraction": "mechanical: json.load(raw-output.txt)['result'], written byte-for-byte to answer.md (only a trailing newline added)",
+    "env": {
+      "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
+      "CLAUDE_CONFIG_DIR": "/tmp/task218-ccglm-cfg",
+      "ANTHROPIC_API_KEY": "set from secret-tool (value never printed, never written to any artifact)",
+      "ANTHROPIC_AUTH_TOKEN": "set from the same secret-tool lookup (value never printed, never written to any artifact)"
+    },
+    "isolation": {
+      "claude_config_dir": "install -d -m 700 /tmp/task218-ccglm-cfg (fresh dir; ~/.claude/settings.json never read or written)",
+      "cwd": "/tmp/task218-ccglm-run (outside the repository, so no project CLAUDE.md is injected into the inner session)",
+      "written_paths": "only reports/model-eval/task-218/cc-glm/ in the assigned worktree"
+    },
+    "http_status_note": "not directly observable: the inner call was made by the Claude Code CLI, not by a curl invocation made by the outer worker. The harness reported api_error_status=null, subtype=success, is_error=false, exit_code=0; the proxy was confirmed reachable beforehand via a separate GET /v1/models probe that returned HTTP 401 unauthenticated and HTTP 200 with the same bearer credential (model id glm-5.3-flash present).",
+    "stderr_notes": "stderr contains two benign harness notices: 'Warning: no stdin data received in 3s, proceeding without it.' and '[claude-code:unrecognized_model] {\"model\":\"glm-5.3-flash\",\"query_source\":\"sdk\"}'. Neither indicates a failure; the run exited 0.",
+    "invocations": 1,
+    "retries": 0,
+    "outer_model_substitution": "none; the answer was produced solely by the inner harness"
+  }
+}

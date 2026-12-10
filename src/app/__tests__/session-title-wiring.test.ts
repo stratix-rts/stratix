@@ -11,7 +11,12 @@
  */
 
 import { resetBus } from '../../core/bus';
-import { createSessionManager, type SessionManager, type TitleProvider } from '../../core/session';
+import {
+  createRulesTitleProvider,
+  createSessionManager,
+  type SessionManager,
+  type TitleProvider,
+} from '../../core/session';
 import { createStore, type CoreStore } from '../../core/store';
 import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
 import { createAgentChatService, type AgentChatDrawerView } from '../services/agent-chat-service';
@@ -226,5 +231,56 @@ describe('task_run：建会话后异步起名', () => {
     slow.release();
     for (let i = 0; i < 24; i += 1) await Promise.resolve();
     expect((store.getState().sessions ?? [])[0]?.title).toBe('任务起名');
+  });
+});
+
+// ============================================================================
+// task_run：起名素材 = 目标标题（@since task_271）
+// ============================================================================
+
+describe('task_run：起名素材是目标标题（task_271）', () => {
+  /** 带 title 的需求全文（派单方给的目标标题随需求全文首行落库）。 */
+  const titledPrompt = '# 熔断可观测口补齐\n\n你是 Stratix worker，执行 task_271。';
+
+  test('带 title 的任务：会话标题不含「#」，正文就是目标标题', () => {
+    const { store, sessions } = harness();
+    // 不接起名服务 ⇒ 建会话时那条**规则版**标题生效（它吃的是同一份起名素材）。
+    const recorder = createTaskSessionRecorder({ sessions });
+
+    recorder.begin({ taskId: 'task_271', characterId: 'ch-a', prompt: titledPrompt });
+
+    const record = (store.getState().sessions ?? [])[0];
+    expect(record?.kind).toBe('task_run');
+    // 「# 」记号不再露出：标题主体是目标标题（熔断可观测口补齐），不是「# 熔断可观测口补齐」。
+    expect(record?.title).not.toContain('#');
+    expect(record?.title).toBe('任务执行：熔断可观测口补齐');
+  });
+
+  test('起名旁路（retitle）的素材同样是目标标题：写回的标题也不含「#」', async () => {
+    const { store, sessions } = harness();
+    const recorder = createTaskSessionRecorder({
+      sessions,
+      // 规则版起名实现（core/session 的默认实现）—— 与建会话那条同源。
+      titles: createSessionTitleService({ sessions, provider: createRulesTitleProvider() }),
+    });
+
+    recorder.begin({ taskId: 'task_271-b', characterId: 'ch-a', prompt: titledPrompt });
+    for (let i = 0; i < 24; i += 1) await Promise.resolve();
+
+    const record = (store.getState().sessions ?? [])[0];
+    expect(record?.title).not.toContain('#');
+    expect(record?.title).toBe('任务执行：熔断可观测口补齐');
+  });
+
+  test('不带 title 的任务：会话标题与改动前逐字一致（仍是任务指令本身）', () => {
+    const { store, sessions } = harness();
+    const recorder = createTaskSessionRecorder({ sessions });
+
+    recorder.begin({
+      taskId: 'task_271-c', characterId: 'ch-a', prompt: '去东门放哨并记录可疑动静',
+    });
+
+    // 改动前的标题就是「任务执行：」+ 任务指令（首条消息原值）；这一条逐字不变。
+    expect((store.getState().sessions ?? [])[0]?.title).toBe('任务执行：去东门放哨并记录可疑动静');
   });
 });

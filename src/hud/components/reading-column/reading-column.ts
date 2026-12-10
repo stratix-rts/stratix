@@ -9,7 +9,7 @@
  *   ⑤ **长会话不卡** —— 200+ 消息只渲染可视区 + 缓冲（手写轻方案，零新依赖）。
  *
  * ============ 为什么是「渲染进容器」而不是自定义元素 ============
- *   阅读列要能被**塞进别的 Shadow DOM**（会话面板的抽屉 / 示例会话都在面板里），
+ *   阅读列要能被**塞进别的 Shadow DOM**（会话面板的抽屉就在面板里），
  *   嵌套 Shadow DOM 会让外层测试与外层样式都够不着它。渲染进容器 +
  *   作用域前缀类名（`.rc-*`）两头都顾得上：样式不外泄，行也能被外层断言。
  *
@@ -564,6 +564,19 @@ export const READING_COLUMN_CSS = `
   overflow-wrap: anywhere;
 }
 .rc-text:not(.md-content) { white-space: pre-wrap; }
+/* —— markdown 里的代码块 / 表格不换行 —— 让**它们自己**横向滚，绝不撑破外层容器。
+   why：markdown 正文里一段长代码或一张宽表，其最小宽度远大于阅读列的槽位
+   （会话面板的右栏只有 300~360px）—— 不收口的话，整块面板会被顶宽、
+   内容横向溢出容器（owner 实测：会话面板内容横向超宽）。 */
+.rc-text pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.rc-text table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
 /* —— 时间戳：默认轻呈现（hover 显形）—— */
 .rc-time {
   color: var(--srf-text-disabled);

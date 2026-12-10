@@ -8,6 +8,9 @@
  *   ⑥ 事件面（@since v3.3，task_156：emitWorldEvent → event.forward；白名单外的事件不上行）。
  *   ⑦ 下行事件面（@since v3.3，task_216 / IX-02：event.push → 喂回本地 core 总线；
  *      且 unit.position **不上行** ⇒ 不回环）。
+ *   ⑧ 下行白名单补入 core 转发的四条视图指令（@since task_1796739545866_18 / mission_34 S3：
+ *      unit.focus / focus.unit / camera.center / camera.shake 进本地总线且不上行；
+ *      不认识的事件型只忽略、不断连）。
  * 输入：内存 WebSocket 替身（**不起真端口**、不连真 service）+ 协议层构造助手（B1 产物）。
  * 输出：逐条断言（任一失败即红）。
  * 禁止事项：
@@ -344,6 +347,47 @@ describe('createRemoteStore（前后端分离 B3：Electron 远程 store）', ()
     store.dispose();
   });
 
+  it('⑦ camera.overview 下行后进入本地总线，且不作为世界事件回传', () => {
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+
+    socket.deliver({ type: 'event.push', event: { type: 'camera.overview' } });
+
+    expect(seen).toEqual([{ type: 'camera.overview' }]);
+    expect(store.emitWorldEvent({ type: 'camera.overview' })).toBe(false);
+    expect(socket.sentMessages().filter((message) => message.type === 'event.forward')).toHaveLength(0);
+
+    unsubscribe();
+    store.dispose();
+  });
+
+  it('⑧ camera.exit-overview 下行后进入本地总线且不作为世界事件回传；camera.viewmode 不上行（@since task_224 / S2a）', () => {
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+    const forwards = (): number =>
+      socket.sentMessages().filter((message) => message.type === 'event.forward').length;
+
+    socket.deliver({ type: 'event.push', event: { type: 'camera.exit-overview' } });
+
+    // 下行：原样喂回本地 core 总线（场景经桥接层收到「返回战场」）。
+    expect(seen).toEqual([{ type: 'camera.exit-overview' }]);
+    // 不回传：下行白名单与上行白名单互斥 ⇒ 不会 service→client→service 绕圈。
+    expect(store.emitWorldEvent({ type: 'camera.exit-overview' })).toBe(false);
+    expect(forwards()).toBe(0);
+    // 本机视图态（world → hud 方向，与 camera.moved 同类）：不上行。
+    expect(store.emitWorldEvent({ type: 'camera.viewmode', mode: 'battlefield' })).toBe(false);
+    expect(forwards()).toBe(0);
+
+    unsubscribe();
+    store.dispose();
+  });
+
   it('⑦′ 缺省落地口是**本地 core 总线**（不注入时也喂回总线）', () => {
     const seen: WorldEvent[] = [];
     const unsubscribe = onWorldEvent((event) => seen.push(event));
@@ -385,6 +429,70 @@ describe('createRemoteStore（前后端分离 B3：Electron 远程 store）', ()
     const eventForwards = socket.sentMessages().filter((m) => m.type === 'event.forward');
     expect(eventForwards).toHaveLength(0);
 
+    store.dispose();
+  });
+
+  it('⑨ ★ @since task_1796739545866_18 / mission_34 S3：unit.focus 经 event.push 进本地总线，且不作为世界事件回传（不上行）', () => {
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+    const forwards = (): number =>
+      socket.sentMessages().filter((message) => message.type === 'event.forward').length;
+
+    socket.deliver({ type: 'event.push', event: { type: 'unit.focus', unitId: 'unit_c1' } });
+
+    // 下行：原样喂回本地 core 总线（场景经桥接层收到「镜头对到该单位」）。
+    expect(seen).toEqual([{ type: 'unit.focus', unitId: 'unit_c1' }]);
+    // 不回传：下行白名单与上行白名单互斥 ⇒ 组合根的上行转发器拿到它也直接拒。
+    expect(store.emitWorldEvent({ type: 'unit.focus', unitId: 'unit_c1' })).toBe(false);
+    expect(forwards()).toBe(0);
+
+    // 其余三条同口径（只下行、不上行）。
+    socket.deliver({ type: 'event.push', event: { type: 'focus.unit', unitId: 'unit_c1' } });
+    socket.deliver({ type: 'event.push', event: { type: 'camera.center', x: 300, y: 400 } });
+    socket.deliver({
+      type: 'event.push',
+      event: { type: 'camera.shake', durationMs: 120, intensity: 0.004 },
+    });
+    expect(seen.slice(1)).toEqual([
+      { type: 'focus.unit', unitId: 'unit_c1' },
+      { type: 'camera.center', x: 300, y: 400 },
+      { type: 'camera.shake', durationMs: 120, intensity: 0.004 },
+    ]);
+    expect(store.emitWorldEvent({ type: 'focus.unit', unitId: 'unit_c1' })).toBe(false);
+    expect(store.emitWorldEvent({ type: 'camera.center', x: 300, y: 400 })).toBe(false);
+    expect(store.emitWorldEvent({ type: 'camera.shake', durationMs: 120, intensity: 0.004 })).toBe(
+      false,
+    );
+    expect(forwards()).toBe(0);
+
+    unsubscribe();
+    store.dispose();
+  });
+
+  it('⑨′ 兼容：event.push 里的事件型本客户端不认识 ⇒ 只是解码失败后忽略，不断连、不标 stale、不进本地总线', () => {
+    // 这就是「新 service → 旧客户端」的画面：旧客户端的下行白名单里没有新事件型。
+    const { store, sockets } = setup({});
+    const socket = sockets[0];
+    socket.open();
+    socket.deliver(createSnapshotMessage(1, stateWithUnits(['u1'])));
+    expect(store.isStale()).toBe(false);
+    const seen: WorldEvent[] = [];
+    const unsubscribe = onWorldEvent((event) => seen.push(event));
+
+    socket.deliver({ type: 'event.push', event: { type: 'future.view', x: 1 } });
+
+    expect(seen).toEqual([]);
+    expect(store.isConnected()).toBe(true);
+    expect(store.isStale()).toBe(false);
+    expect(socket.closed).toBe(false);
+    // 连接还活着：下一帧照常处理。
+    socket.deliver({ type: 'event.push', event: { type: 'unit.focus', unitId: 'u1' } });
+    expect(seen).toEqual([{ type: 'unit.focus', unitId: 'u1' }]);
+
+    unsubscribe();
     store.dispose();
   });
 });

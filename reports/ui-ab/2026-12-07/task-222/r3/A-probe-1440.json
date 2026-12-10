@@ -1,0 +1,283 @@
+{
+ "viewport": [
+  1440,
+  900
+ ],
+ "atlas": [
+  0,
+  0,
+  1440,
+  900
+ ],
+ "roles": {
+  "atlas": [
+   {
+    "tag": "main",
+    "box": [
+     0,
+     0,
+     1440,
+     900
+    ],
+    "hidden": false,
+    "text": "全局地图 Atlas 1 个项目同屏 · 1 个活跃 · 0 个已归档 添加项目 刷新 显示已归档 全局副驾 常驻会话 + 全局 MCP · 歧义先确认 · CLI 不可用时明确降级 配置模型与副驾 当前由外部 agent 驱动：默认沙盒（"
+   }
+  ],
+  "summary": [
+   {
+    "tag": "p",
+    "box": [
+     24,
+     50.5,
+     1144,
+     17
+    ],
+    "hidden": false,
+    "text": "1 个项目同屏 · 1 个活跃 · 0 个已归档"
+   }
+  ],
+  "add": [
+   {
+    "tag": "button",
+    "box": [
+     1180,
+     24,
+     82,
+     32
+    ],
+    "hidden": false,
+    "text": "添加项目"
+   }
+  ],
+  "refresh": [
+   {
+    "tag": "button",
+    "box": [
+     1270,
+     24,
+     54,
+     32
+    ],
+    "hidden": false,
+    "text": "刷新"
+   }
+  ],
+  "show-archived": [
+   {
+    "tag": "input",
+    "box": [
+     1336,
+     33.5,
+     13,
+     13
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "copilot-settings": [
+   {
+    "tag": "button",
+    "box": [
+     1279,
+     96.5,
+     124,
+     32
+    ],
+    "hidden": false,
+    "text": "配置模型与副驾"
+   }
+  ],
+  "driver-status": [
+   {
+    "tag": "div",
+    "box": [
+     37,
+     136.5,
+     1366,
+     50
+    ],
+    "hidden": false,
+    "text": "当前由外部 agent 驱动：默认沙盒（external:xunji）。内置副驾在这些项目仅只读观察与解释，不会派单。 交还内置副驾"
+   }
+  ],
+  "copilot-input": [
+   {
+    "tag": "textarea",
+    "box": [
+     37,
+     194.5,
+     1304,
+     40
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "copilot-submit": [
+   {
+    "tag": "button",
+    "box": [
+     1349,
+     194.5,
+     54,
+     40
+    ],
+    "hidden": false,
+    "text": "发送"
+   }
+  ],
+  "copilot-output": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "status": [
+   {
+    "tag": "p",
+    "box": [
+     24,
+     263.5,
+     1392,
+     18
+    ],
+    "hidden": false,
+    "text": ""
+   }
+  ],
+  "empty": [
+   {
+    "tag": "div",
+    "box": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "hidden": true,
+    "text": "还没有项目。点击「添加项目」选择一个本机目录。"
+   }
+  ],
+  "grid": [
+   {
+    "tag": "section",
+    "box": [
+     24,
+     293.5,
+     1392,
+     344
+    ],
+    "hidden": false,
+    "text": "默认沙盒 分支未知 /home/hotjp/Work/stratix-autopilot Agent 15 活跃任务 0 未读 0 默认沙盒 外部驱动 external:xunji 拾 拾薪 执 执矩 观 观澜 衡 衡宇 砚 砚青 织 织云"
+   }
+  ]
+ },
+ "actions": {
+  "add": [
+   {
+    "tag": "button",
+    "box": [
+     1180,
+     24,
+     82,
+     32
+    ],
+    "text": "添加项目"
+   }
+  ],
+  "refresh": [
+   {
+    "tag": "button",
+    "box": [
+     1270,
+     24,
+     54,
+     32
+    ],
+    "text": "刷新"
+   }
+  ],
+  "copilot-settings": [
+   {
+    "tag": "button",
+    "box": [
+     1279,
+     96.5,
+     124,
+     32
+    ],
+    "text": "配置模型与副驾"
+   }
+  ],
+  "claim-copilot": [
+   {
+    "tag": "button",
+    "box": [
+     611.4,
+     145.5,
+     98,
+     32
+    ],
+    "text": "交还内置副驾"
+   }
+  ],
+  "copilot-submit": [
+   {
+    "tag": "button",
+    "box": [
+     1349,
+     194.5,
+     54,
+     40
+    ],
+    "text": "发送"
+   }
+  ],
+  "enter": [
+   {
+    "tag": "button",
+    "box": [
+     265,
+     592.5,
+     82,
+     32
+    ],
+    "text": "进入项目"
+   }
+  ]
+ },
+ "classes": {
+  "copilot": 1,
+  "copilot-input": 1,
+  "copilot-send": 1,
+  "copilot-output": 1,
+  "driver-status": 1,
+  "toolbar": 1,
+  "head": 1,
+  "grid": 2
+ },
+ "text": ":host { all: initial; position: absolute; inset: 0; z-index: var(--srf-z-overlay, 45); display: block; box-sizing: border-box; overflow: auto; pointer-events: auto; color: var(--srf-text); background: var(--srf-bg); font-family: var(--srf-font-ui); font-size: var(--srf-font-size-md); } *, *::before, *::after { box-sizing: border-box; } button, input, textarea { font: inherit; } .page { width: min(1440px, 100%); min-height: 100%; margin: 0 auto; padding: var(--srf-spacing-xl); } .head { display: ",
+ "docScrollHeight": 900,
+ "externalDriverBadges": [
+  {
+   "box": [
+    37,
+    398.5,
+    129.9,
+    20
+   ],
+   "text": "外部驱动 external:xunji"
+  }
+ ],
+ "projectCards": 1,
+ "textareas": 1,
+ "pageErrors": []
+}

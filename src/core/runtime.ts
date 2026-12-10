@@ -71,6 +71,8 @@
  *   归档失败 ⇒ 拒绝退出(activeInstanceId 保持不变、**不广播** project.changed)。
  *   归档 IO 在 app 层注入的 ProjectArchivePort 里;与 project.enter 共用同一条串行链
  *   (切换方向相反 ⇒ 必须互斥)。
+ * @since task_201_02 追加 mission.decompose 命令接线:一次原子拆解(父任务 → 2..6 个子任务,
+ *   同一 manager 实例、同一 store 直调;合同/物化/容量裁决全在 core/mission/manager.ts)。
  */
 
 import type { AgentLinkManager } from './agent-link';
@@ -85,6 +87,7 @@ import { worldStore } from './store';
 import { createTaskManager, type PipelineRunnerPort, type TaskManager } from './task';
 import {
   MAX_CONTROL_GROUP_SLOT,
+  DEFAULT_INSTANCE_ID,
   MAX_NOTICES,
   MISSION_TITLE_PENDING,
   MIN_CONTROL_GROUP_SLOT,
@@ -473,6 +476,20 @@ async function adjudicateProjectEnter(
     rejectProjectEnter(instanceId, rejection);
     return;
   }
+  // 内存里的 running / awaiting_approval 是 service 正在执行或挂起的活任务，
+  // 不是 SQLite 孤儿。再次进入同一 Instance 时若重新走 loader，旧实现会把它们
+  // 误写成「服务重启导致执行中断」。复用活快照，既保留真实执行，也避免演示/Atlas
+  // 的纯导航把在办任务收尾；目标没有活任务时仍走原有完整装载与孤儿对账。
+  const hasLiveExecution = (store.getState().tasks ?? []).some((task) =>
+    (task.instanceId ?? DEFAULT_INSTANCE_ID) === instanceId
+    && (task.status === 'running' || task.status === 'awaiting_approval'));
+  if (hasLiveExecution) {
+    store.setState((state) =>
+      state.activeInstanceId === instanceId ? state : { ...state, activeInstanceId: instanceId }
+    );
+    emitWorldEvent({ type: 'project.changed', instanceId });
+    return;
+  }
   const loaded = await safeLoad(loader, instanceId);
   if (!loaded.ok) {
     rejectProjectEnter(instanceId, loaded.reason);
@@ -674,6 +691,15 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         emitWorldEvent({ type: 'camera.center', x: clamped.x, y: clamped.y });
         return;
       }
+      case 'camera.overview':
+        emitWorldEvent({ type: 'camera.overview' });
+        return;
+      // @since task_224 / S2a 顶栏品牌位在总览态的「返回战场」:只转发同名事件到 world 通道
+      //   (消费者是场景,bridge 转发 syncCameraExitOverview)。不退出项目、不改任何状态 --
+      //   落点由世界层决定,core 不持有坐标,同 camera.overview 惯例。
+      case 'camera.exit-overview':
+        emitWorldEvent({ type: 'camera.exit-overview' });
+        return;
       // @since v3.3 镜头震动(task_080):里程碑大字的那记小震。钳制(core/camera.ts 的 clampShake:
       //   时长 ≤ 500ms、强度 ≤ 2% 视口)后以同名 WorldEvent 转发到 world 通道 ——
       //   消费者是场景相机(bridge 转发 syncCameraShake)。core 不持有相机状态,只做钳制与转交
@@ -720,6 +746,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           unitIds: command.unitIds,
           brief: command.brief,
           dependsOn: command.dependsOn,
+          priority: command.priority,
         });
         return;
       case 'mission.assign':
@@ -731,6 +758,11 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'mission.cancel':
         mission.cancelMission(command.missionId);
         return;
+      // @since mission_1796653799586_19 K2：人工关单 —— 与角色任务 completed 的自动关单走同一个
+      //   manager.completeMission（相位守门与聚合验收都在 core/mission 里，runtime 只转译）。
+      case 'mission.complete':
+        mission.completeMission(command.missionId);
+        return;
       // @since v3.6(task_120):撤掉一条从未开工的编组任务(draft / pending)—— 不是相位迁移,
       // 是从世界态里移除(不留终态墓碑)。判据在 core/mission/machine.ts 的 canRemoveMission。
       case 'mission.remove':
@@ -739,6 +771,12 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       // @since v3.38(task_077):检查点记账 —— 静默(不发 Notice),终态由 core/mission 裁决并静默拒绝。
       case 'mission.checkpoint':
         mission.checkpointMission(command.missionId, command.note);
+        return;
+      // @since task_201_02 一次原子拆解:直调同一 manager(与 mission.* 同一口径 —— 任务域无 IO
+      //   无长驻资源,四行 case 换一层归属判定不值)。合同校验 / 物化 / 容量 / 原子写入全在
+      //   manager 的同一次 setState 里;本单只接 core 命令通道,不接 MCP / HTTP / UI。
+      case 'mission.decompose':
+        mission.decomposeMission(command.missionId, command.specs);
         return;
       // @since v3.6 角色提示词写入:落到 character manager(不再走 onUnhandled)。
       // 合法性与 trim 由 core/character/persona.ts 校验;被拒走 Notice(manager 内部完成)。
@@ -765,6 +803,13 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       case 'character.name.update':
         character.updateName(command.characterId, command.name);
         return;
+      // @since task_254_01 角色级模型绑定 / 解绑（契约与读写面的改档面）：落到 character manager。
+      // 形状由 core/character/profile.ts 的 resolveCharacterModelBinding 裁决（与建档同一份）；
+      // null = 解绑；同值幂等不广播；只写 characters（战场单位不投影 model，无单位同步）。
+      // ⚠️ 运行期把 model 透传给 CLI 是第二半（task_254_02）—— 本 case 只落库，不改任何派单行为。
+      case 'character.model.update':
+        character.updateModel(command.characterId, command.model);
+        return;
       // @since v3.7 角色建档(首启引导):落到 character manager(不再走 onUnhandled)。
       // 建档合法性由 core/character/profile.ts 的纯函数裁决;同名冲突 / 条数上限由 manager 判;
       // 落库后由本文件的 store 订阅把整份 WorldState(含 characters)全量广播给两侧。
@@ -775,6 +820,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           skinId: command.skinId,
           persona: command.persona,
           appearance: command.appearance,
+          // @since task_254_01：可选的角色级模型绑定（缺省 = 未绑定，档案里不带 model 键）。
+          model: command.model,
         });
         return;
       // @since v3.7(task_129) 名册清理:删除角色档案 —— 落到 character manager(不再走 onUnhandled)。
@@ -789,6 +836,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       // @since v3.26(task_050):可选 targetCharacterId 透传 —— 指定承接人直达其队列,
       // 在档校验在 manager(不存在 → error Notice);「自动」的择人决策在 HUD 推荐纯函数。
       // @since v3.36(task_076):可选 missionId 原样透传,终态回报由 app 层 task-service 完成。
+      // @since v3.50(task-timeout):可选 timeoutMs 原样透传,首轮与续段由 app 层 task-service 使用。
       // @since v3.11(task_155):可选 createMission —— **顺带立一条任务单**(提示词直发路径)。
       //   立单与派工在同一个 core runtime 里原子落地:任务单的 id 就是回报链的钥匙
       //   (HUD 派发是 fire-and-forget 的,拿不到新任务单的 id —— 两步走必然断链)。
@@ -798,6 +846,24 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           prompt: command.prompt,
           targetCharacterId: command.targetCharacterId,
           missionId: launchMissionId(command),
+          timeoutMs: command.timeoutMs,
+          idleTimeoutMs: command.idleTimeoutMs,
+          maxOutputEvents: command.maxOutputEvents,
+          idempotencyKey: command.idempotencyKey,
+          driver: command.driver,
+          workspace: command.workspace,
+          // @since SAC A1:拉取式入队字段原样透传(source = 'pull' 时 manager 走入队分支,
+          //   发 task.enqueued;缺省 = 派单式,这些键全是 undefined,旧调用方逐字不变)。
+          source: command.source,
+          spec: command.spec,
+          labels: command.labels,
+          family: command.family,
+          difficulty: command.difficulty,
+          needs: command.needs,
+          risk: command.risk,
+          priority: command.priority,
+          poolHint: command.poolHint,
+          pipeline: command.pipeline,
         });
         return;
       // @since v3.23 排队任务取消(task_047):同口径直调 manager。相位裁决(仅 queued 可取消)
@@ -1009,6 +1075,15 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   小地图跳转指令,消费者在世界场景(bridge 转发 syncCameraCenter) -- core 发出后
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 unit.position 惯例,不进 onUnhandled)。
         if (event.type === 'camera.center') return;
+        if (event.type === 'camera.overview') return;
+        // camera.exit-overview(@since task_224 / S2a):同名 WorldEvent 是 handleCommand 转发出去的
+        //   「返回战场」指令,消费者在世界场景(bridge 转发 syncCameraExitOverview) -- core 发出后
+        //   又在 world 通道上回到本订阅一次,这里显式接地(同 camera.overview 惯例,不进 onUnhandled)。
+        if (event.type === 'camera.exit-overview') return;
+        // camera.viewmode(@since task_224 / S2a):世界场景在「总览 / 战场」翻转时广播的本机视图态,
+        //   消费者是 HUD(品牌位双态与读屏播报) -- core 状态机不消费(相机与图层可见性的真相在
+        //   世界层,不写 WorldState),同 camera.moved 惯例显式接地,不进 onUnhandled。
+        if (event.type === 'camera.viewmode') return;
         // camera.shake(@since v3.3,task_080):同名 WorldEvent 是 handleCommand 转发出去的
         //   里程碑震动指令,消费者在世界场景(bridge 转发 syncCameraShake) -- core 发出后
         //   又在 world 通道上回到本订阅一次,这里显式接地(同 camera.center 惯例,不进 onUnhandled)。
@@ -1047,11 +1122,16 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         //   不写 WorldState -- 同 unit.bubble 惯例显式接地,不进 onUnhandled
         //   (否则拖一次时间轴就会报一串「未处理」噪音)。
         if (event.type === 'replay.beat') return;
+        // demo.focus 与 replay.beat 同为纯表现事件：由组合根本机发给战场，
+        // core 不消费坐标、不写 WorldState，显式接地即可。
+        if (event.type === 'demo.focus') return;
         // project.changed / project.enter.failed / project.exit.failed(@since v3.3,
         //   task_177 / M1-03;task_178 / M1-04):core 自己在
         //   world 通道上发出的三条事件(切换信号 / 拒绝信号),会绕回本订阅一次 —— 显式接地
         //   (同 camera.center 惯例),不进 onUnhandled(否则每次切副本都报一次「未处理」噪音)。
         if (event.type === 'project.changed') return;
+        // project.click 由组合根翻译成 project.enter；core 只接地，不复制项目进入状态机。
+        if (event.type === 'project.click') return;
         if (event.type === 'project.enter.failed') return;
         if (event.type === 'project.exit.failed') return;
         reportUnhandled('world', event);

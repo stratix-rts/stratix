@@ -28,10 +28,8 @@
  *      收尾加「…」并保留闭合标签 —— 包裹标签任何情况下都保持配对完整。
  *
  * ============ 开关两级（注入条件，task_053 规格③）============
- *   - 全局开关：localStorage 键 STRATIX_CONTEXT_TOGGLE_KEY（'stratix.context.enabled'，
- *     值 '0' = 关）。读法见 isGlobalContextEnabled —— 键在 core/types.ts 冻结（hud 设置屏写入 /
- *     app 层读取，两侧共用同一份常量，不各抄一份）。缺省（无键 / 无 localStorage）= 开。
- *   - 角色级开关：CharacterView.contextEnabled（characters 表 context_enabled 列，schema v9；
+ *   - 全局开关：@since task_180 由组合根注入后端 dataDir 的当前值；旧 localStorage 只用于迁移。
+ *     角色级开关仍为 CharacterView.contextEnabled（characters.context_enabled，schema v9）。
  *     false = 该角色不注入）。两开关是**与**关系，全局关或角色关都不注入。
  *   两级开关都在 provider 内裁决（service 无感知）；provider 返回 null = 不注入。
  *
@@ -211,10 +209,10 @@ export function buildStratixContextBlock(input: StratixContextInput): string {
 }
 
 // ============================================================================
-// 全局开关（localStorage；键常量在 core/types.ts 冻结，见文件头「开关两级」）
+// 旧 localStorage 读取函数仅保留给历史契约测试；生产组合根不得用它读取全局开关。
 // ============================================================================
 
-/** 最小 Storage 面（localStorage / 单测内存面都满足；null = 无存储环境 → 视为开）。 */
+/** @deprecated task_180 起生产读后端；此函数只用于验证旧迁移语义。 */
 export function isGlobalContextEnabled(storage: Storage | null): boolean {
   if (!storage) return true;
   try {

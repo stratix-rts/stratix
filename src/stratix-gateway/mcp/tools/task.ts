@@ -1,8 +1,9 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
- *   —— 角色任务域的三个工具。
- * 输入：assign = character / prompt / mission_id / timeout_ms / origin；status = task_id / include_output；
- *      cancel = task_id。
+ *   —— 角色任务域的六个工具。
+ * 输入：assign = character / prompt / title / mission_id / timeout_ms / idle_timeout_ms /
+ *      max_output_events / origin；status = task_id / include_output；
+ *      cancel = task_id / reason / driver。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 派单只发 HudCommand.task.assign，由 core 状态机裁决落库；
@@ -10,34 +11,93 @@
  *      同一份判定口径），**不改变 app 层出队时的裁决权**；
  *   3. 回显角色人设全文 —— 人设不进回执（那是角色自己的设定，不是这次派单的结果）；
  *   4. 把 origin 当鉴权凭据 —— origin 是审计留痕（调用方自称），不构成任何信任；
- *   5. 在工具侧另写一套相位判定 —— 取消能不能成由 core 状态机裁决，工具只读回结果。
+ *   5. 在工具侧另写一套相位判定 —— 排队取消能不能成由 core 状态机裁决，工具只读回结果；
+ *      受控停止（@since task_252）的相位裁决同样不在工具侧另写：能不能停由 app 层的
+ *      `TaskService.stopTask` 裁决（它握着执行现场），工具只做**归属闸**（副本 / driver /
+ *      评估自循环边界）与结果映射。
+ *
+ * @since task_252 **`stratix_task_cancel` 同时是「停止在跑的任务」的入口**：
+ *   事故（`task_1796529617753_9` 在 running 相位挂了 20 多分钟）：外部 driver 手里只有
+ *   `stratix_task_cancel`（只认 queued）与 `stratix_session_interrupt`（只认 peer_chat），
+ *   两个入口都停不住在跑的 worker ⇒ 只能等硬超时。
+ *   现在排队取消仍是**原样**（core 的 task.cancel 命令，排队口径逐字保留），
+ *   而 running / awaiting_approval 走**受控停止**：app 层 task-service 的 `stopTask`
+ *   （唯一权威实现 —— 它握着 AbortController 与 transport 现场）abort 那一轮 ⇒
+ *   CLI 进程树被杀 ⇒ 任务按**既有**语义收尾为 failed（不新增状态；失败原因以「已中断：」
+ *   开头 ⇒ 结果信封的 failureCode 仍是既有的 aborted）。
+ *   停止路径另加三道闸：副本归属（只停当前副本的任务）、driver 归属（该项目的活跃 driver）、
+ *   评估自循环边界（挂着进行中的自循环时拒 —— 自循环的停止仍走既有 evaluation halt，
+ *   普通取消**不冒名**）。
+ * @since task_252 R2 **自循环边界 fail-closed**：读口（taskResults）读不到 / 读抛错时，
+ *   首轮口径是"读不到就不拒"⇒ 读口一坏，普通停止照放行 ⇒ 自循环还在跑、父任务被打死 ⇒ 半截现场。
+ *   现在改成：读口只有**明确**回报"没有进行中的自循环"才放行；读不到 = 不确认 = 不停
+ *   （可读 internal_error，任务状态不改）。宿主连 stopTask 都没有 ⇒ 走既有的「无执行环」错误。
  *
  * @since v3.8（task_143）**mission_id 存在性先验**：派单前查名册 —— 编组任务不存在时拒收
  *   （mission_not_found / 不可重试 / hint 指 mission_create 或 snapshot），零副作用（不建单不派活）。
  *   why：此前 mission_id 是裸通道（假 id 照收、任务照跑、终态回报静默蒸发，评估报告 r4 P1）。
+ * @since task_201_05 **顶层未知字段运行期拒收**：schema 的 additionalProperties: false 此前只写在
+ *   文档上 —— 运行期没有 schema 校验器（server.ts 只广播 schema，不做入参校验），调用方把
+ *   mission_id 手滑成 camelCase 的 missionId 会被静默忽略：任务照派、照跑、照 completed，
+ *   但 mission 关联键从未落库，父聚合永远等不到终态回报。
+ * @since task_201_06 **局部词表退役**：本工具的 ASSIGN_TOP_FIELDS 手写白名单被统一运行期
+ *   schema 门（mcp/validation.ts + registry.ts 注册时包装）替代 —— 全部工具按各自
+ *   inputSchema 在 handler 之前拒收未知字段（invalid_arguments、零副作用）。本文件不再
+ *   保留第二份字段词表；camelCase 拒收的合同语义不变，执行点从 handler 内移到统一门。
  */
 
-import { MAX_TASKS, MAX_TASK_PROMPT_LEN, MAX_TASK_SUMMARY_LEN } from '../../../core/types';
+// 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
+// GOAL_TITLE_MAX（数值 = 80）。
+// why 直接用包里那一份：任务看板正面短标题、结果信封的 goalTitle、这里的派单标题
+//   是**同一个上限**的三处显示 —— 上限散成多份本地常量，改一处另两处就悄悄漂了
+//   （task_267_02 观察项 6）。包里那份是目标标题推导所在的唯一事实源。
+// why 仍然在入参侧卡住：派单方给的标题是**直接**当短标题用的，超出上限的标题在看板正面会被
+//   截成省略号 —— 那时派单方以为自己写清了、看板却只显示半句。
+//
+// dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
+//   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
+import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
+
+import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
+import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
+import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
+import {
+  DEFAULT_EXTERNAL_TASK_DRIVER,
+  normalizeTaskDriver,
+} from '../../../core/task';
+import {
+  DEFAULT_TASK_IDLE_TIMEOUT_MS,
+  DEFAULT_TASK_MAX_OUTPUT_EVENTS,
+  DEFAULT_TASK_TIMEOUT_MS,
+  DEFAULT_INSTANCE_ID,
+  MAX_TASKS,
+  MAX_TASK_PROMPT_LEN,
+  MAX_TASK_SUMMARY_LEN,
+  type CharacterTask,
+  type TaskWorkspaceSpec,
+  type WorldState,
+} from '../../../core/types';
 import {
   countCodePoints,
   optionalBoolean,
   optionalInteger,
+  optionalObject,
   optionalString,
+  optionalStringArray,
   optionalStringOrNull,
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-import type { ToolSpec } from '../types';
+import type { McpHost, ToolSpec } from '../types';
 
-import { guardCharacter } from './common';
+import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
-/**
- * 执行期超时的生效值（毫秒）。
- * why 是常量而不是入参：timeout_ms 属 app 层执行器口径（core 契约零 IO，不带超时字段），
- * 当前执行器尚未支持单任务超时 → 实际生效值恒为缺省 600000，回执回显生效值而非请求值
- * （docs/MCP-SPEC.md §2.2 边界补充）。
- */
-const EFFECTIVE_TASK_TIMEOUT_MS = 600_000;
+/** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
+const MAX_TASK_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
+const MAX_TASK_OUTPUT_EVENTS = 1_000_000;
 
 /**
  * 审计来源的合法取值全集（spec §2.0：ui | mcp | script | agent）。
@@ -52,6 +112,100 @@ const DEFAULT_ORIGIN = 'mcp';
 
 type Origin = (typeof ORIGIN_VALUES)[number];
 
+function assignmentReceipt(
+  task: CharacterTask | PersistedTaskRecord,
+  state: WorldState,
+  origin: Origin,
+  replay: boolean,
+  title: string | null,
+) {
+  const character = state.characters.find((item) => item.id === task.characterId);
+  const workspace = 'workspace' in task ? task.workspace : undefined;
+  return {
+    task_id: task.id,
+    character: { id: task.characterId, name: character?.name ?? null, agent_kind: character?.agentKind ?? null },
+    status: task.status,
+    /** 派单方给的目标标题（trim 后）；没给为 null（标题由需求全文首句推导）。 */
+    title,
+    mission_id: task.missionId ?? null,
+    driver: task.driver ?? null,
+    origin,
+    idempotency_key: task.idempotencyKey ?? null,
+    idempotent_replay: replay,
+    timeout_ms: task.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    idle_timeout_ms: task.idleTimeoutMs ?? null,
+    max_output_events: task.maxOutputEvents ?? null,
+    workspace: workspace ? {
+      base_ref: workspace.baseRef ?? 'HEAD',
+      branch: workspace.branch ?? `stratix/${task.id}`,
+      retain: workspace.retain ?? true,
+      allowed_paths: workspace.delivery?.allowedPaths ?? null,
+      forbidden_paths: workspace.delivery?.forbiddenPaths ?? null,
+      verification_commands: workspace.delivery?.verificationCommands ?? null,
+    } : null,
+    queued_at: task.createdAt,
+    poll: { tool: 'stratix_task_status', args: { task_id: task.id } },
+    wait: { tool: 'stratix_task_wait', args: { task_id: task.id } },
+  };
+}
+
+/**
+ * 读取可选的目标标题（task_267_02）。
+ *
+ * why 自己写而不用 optionalString：optionalString 把 trim 后为空的串当缺省处理
+ *   （返回 undefined）—— 那是「没给标题」与「给了个空白标题」两回事，后者必须报错。
+ *   这里只做**读取**（形状判：给了必须是字符串），空值 / 换行 / 长度的**业务校验**
+ *   留给调用方按合同逐条抛 invalid_arguments。
+ *
+ * why 返回**未 trim** 的原值：换行必须按原值判（尾随换行 trim 后看不见），
+ *   空值与长度则按 trim 后的值判（合同口径）。
+ */
+function optionalTitle(args: Readonly<Record<string, unknown>>): string | undefined {
+  const value = args.title;
+  if (value === undefined) return undefined;
+  // null / 非字符串：与 schema 门（type: string）同一口径 —— 显式 null 也要拒，不当缺省。
+  if (typeof value !== 'string') {
+    throw new McpToolError('invalid_arguments', '参数 title 必须是字符串');
+  }
+  return value;
+}
+
+function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
+  const value = optionalObject(args, 'workspace');
+  if (!value) return undefined;
+  const baseRef = optionalString(value, 'base_ref');
+  const branch = optionalString(value, 'branch');
+  const retain = optionalBoolean(value, 'retain', true);
+  return {
+    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+    retain,
+  };
+}
+
+function requiredDelivery(args: Readonly<Record<string, unknown>>) {
+  const allowedPaths = optionalStringArray(args, 'allowedPaths');
+  const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
+  const verificationCommands = optionalStringArray(args, 'verificationCommands');
+  if (!allowedPaths || allowedPaths.length === 0) {
+    throw new McpToolError('invalid_arguments', 'allowedPaths 必须是非空 repo-relative 路径数组', {
+      hint: '声明允许写入的精确文件或目录前缀，例如 allowedPaths:["src/app", "scripts/tool.py"]',
+    });
+  }
+  if (!verificationCommands || verificationCommands.length === 0) {
+    throw new McpToolError('invalid_arguments', 'verificationCommands 必须是非空命令数组', {
+      hint: '给出会在任务 worktree 内真实执行的验收命令，例如 verificationCommands:["npm test -- --runInBand"]',
+    });
+  }
+  try {
+    return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+  } catch (error) {
+    throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
+      hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+    });
+  }
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -59,16 +213,28 @@ export const taskAssignTool: ToolSpec = {
   order: 2,
   description: [
     '派一条角色任务：把一段自由文本指令交给指定角色，由该角色绑定的 CLI agent 执行，产出文本结果。',
+    `title 是可选的目标标题（trim 后 1..${GOAL_TITLE_MAX} 码点、单行）：给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库 —— 任务看板与结果信封的 goalTitle 用它；`,
+    '不给时 prompt 逐字节不变，标题由 prompt 首句推导（首句是"你是 Stratix worker…"这类套话时，看板上的标题就会长得都一样）。',
     '何时用：需要某个角色干一件具体的事（写代码、查资料、审阅）。',
     '何时不用：只问一句话或要一次讨论 —— 用 stratix_chat_send（⚠ 本部署暂不可用，见其描述：对话只在应用内的聊天抽屉里发生）；要编组多人协同 —— 用 stratix_mission_create。',
-    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。任务最长 timeout_ms（缺省 600000，上限 600000），',
-    '超时判失败 —— 当前执行器尚未支持单任务超时，实际生效超时恒为 600000（回执回显生效值）。',
+    '边界：每个角色串行执行（并发 1），入队即返回、不等执行完。timeout_ms 是这条任务每轮 CLI 执行的超时（缺省 600000，上限 3600000），',
+    '首轮与计划批准后的续段都按该值计时，超时判失败；回执回显这条任务的实际生效值。',
+    'idle_timeout_ms 是连续无输出判死阈值：缺省不启用（保持旧行为）；传 0 启用推荐默认 180000ms，正整数表示自定义阈值。',
+    'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
+    'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
+    'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
+    'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
+    'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务收尾；失败 → 按中止收尾）。',
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
-    '错误：unknown_character / character_unbound / agent_not_installed / character_offline（可重试）/',
+    'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
+    'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
+    '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
+    '让界面切回该角色所在的副本，不要换 id 重试。',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    'invalid_arguments（prompt 为空或超长、origin 非法）。',
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -83,17 +249,65 @@ export const taskAssignTool: ToolSpec = {
         maxLength: MAX_TASK_PROMPT_LEN,
         description: '任务指令原文。上限 20000 码点（MAX_TASK_PROMPT_LEN）。',
       },
+      title: {
+        type: 'string',
+        description:
+          '目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。长度按 trim 后的码点裁决（在本工具的 handler 里做一次；schema 不再按原值判长度）。',
+      },
       mission_id: {
         type: ['string', 'null'],
         description:
-          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。',
+          '关联的编组任务 id（必须来自 stratix_mission_create 的回执或 stratix_world_snapshot 的 missions 列表）；缺省 = 普通派发。id 不存在 → mission_not_found（拒收，不建单）。键名必须逐字是 mission_id：camelCase 的 missionId 属未知字段，invalid_arguments 拒收。',
       },
       timeout_ms: {
         type: 'integer',
         minimum: 1000,
-        maximum: 600_000,
-        default: EFFECTIVE_TASK_TIMEOUT_MS,
-        description: '执行超时（毫秒）。当前执行器尚未支持单任务超时，生效值恒为 600000。',
+        maximum: MAX_TASK_TIMEOUT_MS,
+        default: DEFAULT_TASK_TIMEOUT_MS,
+        description: '这条任务每轮 CLI 执行的超时（毫秒），首轮与续段都生效；缺省 600000，上限 3600000。',
+      },
+      idle_timeout_ms: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_IDLE_TIMEOUT_MS,
+        description:
+          '连续无输出判死阈值（毫秒）。缺省不启用；传 0 使用推荐默认 180000；正整数为自定义阈值，上限 3600000。',
+      },
+      max_output_events: {
+        type: 'integer',
+        minimum: 0,
+        maximum: MAX_TASK_OUTPUT_EVENTS,
+        description:
+          '非终态输出事件数预算。缺省不限；传 0 使用默认 10000；正整数为自定义上限，上限 1000000。',
+      },
+      workspace: {
+        type: 'object',
+        properties: {
+          base_ref: { type: 'string', description: '基点 ref，缺省 HEAD；派发时固定为 commit。' },
+          branch: { type: 'string', description: '新分支名，缺省 stratix/<task_id>。' },
+          retain: {
+            type: 'boolean',
+            default: true,
+            description: '终态后是否保留目录；false = 保存现场后回收（分支与登记不删）。',
+          },
+        },
+        additionalProperties: false,
+      },
+      allowedPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: '允许写入的 repo-relative 精确文件或目录前缀；禁止绝对路径、..、反斜杠和 .git。',
+      },
+      forbiddenPaths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        default: [],
+        description: '禁止写入的 repo-relative 精确文件或目录前缀；优先级高于 allowedPaths，缺省 []。',
+      },
+      verificationCommands: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。',
       },
       origin: {
         type: 'string',
@@ -102,26 +316,75 @@ export const taskAssignTool: ToolSpec = {
         description:
           '审计来源（取值 mcp / agent / script；ui 不接受）。缺省按调用通道记为 mcp；agent 经 MCP 派单必须显式传 agent。',
       },
+      idempotencyKey: { type: 'string', minLength: 1, maxLength: 200, description: '幂等派单键；同键重复提交返回首次任务。' },
+      idempotency_key: { type: 'string', minLength: 1, maxLength: 200, description: 'idempotencyKey 的 snake_case 别名。' },
+      driver: { type: 'string', minLength: 1, maxLength: 100, description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。' },
     },
-    required: ['character', 'prompt'],
+    required: ['character', 'prompt', 'workspace', 'allowedPaths', 'verificationCommands'],
     additionalProperties: false,
   },
   errors: [
     'invalid_arguments',
     'unknown_character',
+    CHARACTER_NOT_IN_ACTIVE_INSTANCE,
     'character_unbound',
     'agent_not_installed',
     'character_offline',
     'task_capacity_exceeded',
+    'driver_not_active',
     'mission_not_found',
     'internal_error',
   ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
+    // 顶层未知字段拒绝（task_201_05 引入、task_201_06 收敛）：由注册表的统一 schema 门
+    //    （mcp/validation.ts，registry.ts 注册时包装）在 handler 之前执行 —— 拒收点先于
+    //    本函数的一切读取与副作用，天然零副作用（不建单、不派 CLI、不动 mission）。
+    //    本函数只处理 schema 允许的字段；不再保留第二份字段词表（防漂移）。
     const characterId = requireString(args, 'character');
     const promptRaw = requireString(args, 'prompt');
     const missionId = optionalStringOrNull(args, 'mission_id') ?? null;
-    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: 600_000 });
+    const requestedTimeout = optionalInteger(args, 'timeout_ms', { min: 1000, max: MAX_TASK_TIMEOUT_MS });
+    const requestedIdleTimeout = optionalInteger(args, 'idle_timeout_ms', {
+      min: 0,
+      max: MAX_TASK_IDLE_TIMEOUT_MS,
+    });
+    const requestedMaxOutputEvents = optionalInteger(args, 'max_output_events', {
+      min: 0,
+      max: MAX_TASK_OUTPUT_EVENTS,
+    });
+    const idleTimeoutMs =
+      requestedIdleTimeout === undefined
+        ? undefined
+        : requestedIdleTimeout === 0
+          ? DEFAULT_TASK_IDLE_TIMEOUT_MS
+          : requestedIdleTimeout;
+    const maxOutputEvents =
+      requestedMaxOutputEvents === undefined
+        ? undefined
+        : requestedMaxOutputEvents === 0
+          ? DEFAULT_TASK_MAX_OUTPUT_EVENTS
+          : requestedMaxOutputEvents;
+    const workspaceValue = optionalWorkspace(args);
+    if (!workspaceValue) {
+      throw new McpToolError('invalid_arguments', '外部派单必须声明托管 workspace', {
+        hint: '传入 workspace:{}（可选 base_ref/branch/retain），由 Stratix 创建并托管独立 worktree；不要传本地绝对路径',
+      });
+    }
+    const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    const camelKey = optionalString(args, 'idempotencyKey');
+    const snakeKey = optionalString(args, 'idempotency_key');
+    if (camelKey && snakeKey && camelKey !== snakeKey) {
+      throw new McpToolError('invalid_arguments', 'idempotencyKey 与 idempotency_key 同时给出时必须一致');
+    }
+    const idempotencyKey = camelKey ?? snakeKey;
+    if (idempotencyKey && idempotencyKey.length > 200) {
+      throw new McpToolError('invalid_arguments', 'idempotencyKey 不能超过 200 字符');
+    }
+    const driver = normalizeTaskDriver(optionalString(args, 'driver')
+      ?? host.defaultDriver
+      ?? DEFAULT_EXTERNAL_TASK_DRIVER);
+    if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
 
     // origin：显式值必须在合法取值集内（mcp / agent / script）；缺省 = mcp。
     const originRaw = optionalString(args, 'origin');
@@ -135,23 +398,91 @@ export const taskAssignTool: ToolSpec = {
       origin = originRaw as Origin;
     }
 
-    const prompt = promptRaw.trim();
-    if (prompt.length === 0) {
+    // ── title（目标标题）：读取 + 校验（**零副作用**：不建单、不派活）──
+    // why 是单独一段：标题错了必须**在**派单前拒掉 —— 派出去再发现标题不合法，
+    //   任务已经在跑了，标题却没能进需求全文首行（worker 看到的是套话首句）。
+    const titleRaw = optionalTitle(args);
+    let title: string | null = null;
+    if (titleRaw !== undefined) {
+      const trimmed = titleRaw.trim();
+      if (trimmed.length === 0) {
+        throw new McpToolError('invalid_arguments', 'title 不能为空', {
+          hint: `title 要么不给，要么给一句不超过 ${GOAL_TITLE_MAX} 码点的短标题`,
+        });
+      }
+      // 换行检查按**原值**判：尾随换行 trim 后看不见，但它仍说明调用方没把标题当一行写。
+      if (/[\r\n]/.test(titleRaw)) {
+        throw new McpToolError('invalid_arguments', 'title 不能含换行', {
+          hint: 'title 是**一行**短标题；展开的内容请写进 prompt 正文',
+        });
+      }
+      // 长度按 **trim 后**的码点判（@since task_271）：schema 门此前按**原值**判，
+      //   于是「'  ' + 78 个汉字 + '  '」这种（trim 后合规、原值 82 码点）经真实路径被门拒、
+      //   直调 handler 却放行 —— 同一批输入两条路径结论不一致。现在长度只在 handler 裁决一次。
+      if (countCodePoints(trimmed) > GOAL_TITLE_MAX) {
+        throw new McpToolError('invalid_arguments', `title 超过 ${GOAL_TITLE_MAX} 码点上限`, {
+          hint: `把标题压到 ${GOAL_TITLE_MAX} 码点以内；细节写进 prompt`,
+        });
+      }
+      title = trimmed;
+    }
+
+    // 需求全文 = 标题首行（可选）+ prompt 原文。
+    // why 走 Markdown 一级标题而不是新字段：标题随 prompt 落库 ⇒ 不动数据库、
+    //   不动 core 命令；任务看板与结果信封的 goalTitle 由 deriveGoalTitle（task_267_01）从首行剥出。
+    const body = promptRaw.trim();
+    // 空值判**正文**（拼接前的 body），绝不判拼接后的 prompt：带了标题时 `# 标题\n\n` 本身非空，
+    //   判拼接后的串会把「只有标题、没有正文」放过去 ⇒ 派出去一条没有正文的任务。
+    //   今天到不了这一行（上面的 requireString 已先拒空白 prompt，文案是「参数 prompt 不能为空」）——
+    //   它是按正文写的兜底：正确性不依赖 requireString 的执行顺序。长度上限见下，判的是拼接后的 prompt。
+    if (body.length === 0) {
       throw new McpToolError('invalid_arguments', 'prompt 不能为空', {
         hint: '给出一句明确的任务指令',
       });
     }
+    const prompt = title ? `# ${title}\n\n${body}` : body;
+    // 长度上限按**码点**判，与 core 的 assignTask（@since task_272 已同尺）、schema 的
+    //   maxLength 是同一把尺子 ⇒ 本工具放行的 prompt，core 不会再按另一种口径拒收。
+    // 纵深说明：core 判的是**拼接后**的 prompt 的码点数，判据与此处完全相同
+    //   （core 侧 trim 后再数，工具侧 body 已 trim ⇒ 两者数值相等）。
+    //   ⇒ 不需要再补一道「按 UTF-16 单元也不会让 core 拒收」的额外校验 ——
+    //   那道校验在旧口径下才有意义（旧时 core 按 code unit 判，19999 个 emoji
+    //   在工具侧放行、在 core 被拒，工具随后误报 internal_error）。task_272 之后已同尺。
     if (countCodePoints(prompt) > MAX_TASK_PROMPT_LEN) {
+      // 长度判**拼接后**的 prompt：标题也占额度（标题 + 空行 + 正文一起进落库的那份需求全文）。
       throw new McpToolError(
         'invalid_arguments',
-        `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
-        { hint: '把指令拆短后重试' }
+        title
+          ? `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`
+          : `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+        { hint: title ? '缩短 title 或 prompt 后重试' : '把指令拆短后重试' }
       );
     }
-    // 请求了超时但当前执行器不支持单任务超时 → 不静默吞掉：回执回显生效值（下方统一用生效值）。
-    void requestedTimeout;
-
     const state = host.getWorldState();
+
+    // 重复键先于角色/容量守门：原角色可能已删除，原任务也可能已终态；重放仍只取原回执。
+    if (idempotencyKey) {
+      const inMemory = (state.tasks ?? []).find((task) => task.idempotencyKey === idempotencyKey);
+      let persisted: PersistedTaskRecord | null = null;
+      if (!inMemory && host.findTaskByIdempotencyKey) {
+        try {
+          persisted = await host.findTaskByIdempotencyKey(idempotencyKey);
+        } catch (error) {
+          throw new McpToolError('internal_error', '幂等派单键读取失败；为避免重复执行，本次未派单', {
+            hint: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      const existing = inMemory ?? persisted;
+      if (existing) {
+        return toToolResult({
+          ok: true,
+          // 幂等重放：title 回显**本次调用**给的值（重放时调用方一般带同样的 title；
+          // 没带就如实回 null —— 回执只说本次调用说了什么，不替既有任务编标题）。
+          data: assignmentReceipt(existing, host.getWorldState(), origin, true, title),
+        });
+      }
+    }
 
     // ── mission_id 存在性校验（@since v3.8 / task_143）：**先验后派**，零副作用 ──
     // why 必须先验：mission_id 是**引用型入参**，此前是裸通道 —— 手滑一位（mission_R1_ID）
@@ -171,8 +502,32 @@ export const taskAssignTool: ToolSpec = {
     }
 
     // ── 前置守门（与 app 层 guardTaskCharacter 同一份判定口径；app 层出队时仍会再守一次）──
-    const character = guardCharacter(state, characterId, 'assign');
-    if ((state.tasks ?? []).length >= MAX_TASKS) {
+    //   findCharacterRecord（mission_1796650494948_11 R2）：store 里没有时回查在档角色 ——
+    //   「在档但被换出活跃副本」与「不存在」分开报；两档都是拒绝，不放宽守门。
+    guardCharacter(state, characterId, 'assign', host.findCharacterRecord);
+    const character = state.characters.find((item) => item.id === characterId);
+    const instanceId = character?.instanceId ?? state.activeInstanceId ?? DEFAULT_INSTANCE_ID;
+    const driverRejection = host.drivers?.authorize(instanceId, driver);
+    if (driverRejection) {
+      throw new McpToolError('driver_not_active', driverRejection, {
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${instanceId} 显式接管 driver=${driver}，或改用当前活跃 driver`,
+      });
+    }
+    // ── 容量守门（@since task_277）：与 core 的 assignTask **同一把尺子** ──
+    // why 口径必须与 core 一致（事故：2026-12-07，重启后 MCP 派单入口全死）：
+    //   容量是「**在办任务**」的上限，不是「历史条数」的上限。终态历史由 core 在建单时
+    //   腾位子（dropSettledTasks 只丢终态，在办任务一条不丢）；前置守门若把终态历史也算进去，
+    //   命令根本发不到 core —— 而开机恢复每次都把世界态装满到上限 ⇒ 每次重启之后
+    //   MCP 派单入口都是死的，重启也解不开。
+    //   判定积木与 core 逐条同源（scopeOf(state.activeInstanceId) → filterInstanceScope →
+    //   dropSettledTasks(scoped, MAX_TASKS - 1) → kept.length >= MAX_TASKS 才算真满了），
+    //   「什么算终态」不在这里另写一份（那份定义在 @stratix/task-engine）。
+    //   副本口径：上限是**每副本**的 —— 别的副本的任务不占本副本的位子（design §1.4 B4a）。
+    const capacityScope = scopeOf(state.activeInstanceId);
+    const scopedTasks = filterInstanceScope(state.tasks ?? [], capacityScope);
+    const keptTasks = dropSettledTasks(scopedTasks, MAX_TASKS - 1);
+    if (keptTasks.length >= MAX_TASKS) {
       throw new McpToolError('task_capacity_exceeded', `任务队列已满（上限 ${MAX_TASKS}）`, {
         hint: '等在办任务收尾后重试',
       });
@@ -180,18 +535,46 @@ export const taskAssignTool: ToolSpec = {
 
     // ── 派单：只发 core 命令，落库与相位由 core 状态机裁决 ──
     const before = new Set((state.tasks ?? []).map((task) => task.id));
+    // 派单**前**的 Notice 快照：core 的拒收走 Notice（同步落库，回执据此分辨
+    //   「命令没人接管」与「core 拒收」—— 两者排查方向完全不同）。
+    // 快照是**有界**的：只认这次派单之后新增的 Notice，几分钟前的旧 Notice 不算这次的。
+    const noticeIdsBefore = new Set((host.getWorldState().notices ?? []).map((notice) => notice.id));
     host.dispatchCommand({
       type: 'task.assign',
       characterId,
       prompt,
       missionId,
+      timeoutMs: requestedTimeout,
+      idleTimeoutMs,
+      maxOutputEvents,
+      idempotencyKey,
+      driver,
+      workspace,
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
-    const created = (host.getWorldState().tasks ?? [])
+    const afterState = host.getWorldState();
+    const created = (afterState.tasks ?? [])
       .filter((task) => !before.has(task.id) && task.characterId === characterId && task.prompt === prompt)
       .pop();
     if (!created) {
+      const rejection = host.drivers?.authorize(instanceId, driver);
+      if (rejection) throw new McpToolError('driver_not_active', rejection, { retryable: false });
+      // core 拒收的原因如实透出（@since task_272）：本次派单刚产生的 warn Notice 里，
+      //   若是「任务指令过长 / 不能为空」这两条，说明**指令本身**被 core 拒了 ——
+      //   报 internal_error「本进程没有 core 运行时接管这条命令」会把排查方向带偏
+      //   （真因是 prompt 超限，不是运行时没起来；task_267_02 R2 观察）。
+      const coreRejection = (afterState.notices ?? []).find(
+        (notice) =>
+          !noticeIdsBefore.has(notice.id) &&
+          notice.level === 'warn' &&
+          (notice.text.startsWith('任务指令过长') || notice.text.startsWith('任务指令不能为空'))
+      );
+      if (coreRejection) {
+        throw new McpToolError('invalid_arguments', coreRejection.text, {
+          hint: '缩短 prompt（或 title）后重试：需求全文超过 core 的长度上限，core 不建单',
+        });
+      }
       throw new McpToolError(
         'internal_error',
         '派单未落地：本进程没有 core 运行时接管这条命令',
@@ -201,24 +584,88 @@ export const taskAssignTool: ToolSpec = {
 
     return toToolResult({
       ok: true,
-      data: {
-        task_id: created.id,
-        character: {
-          id: character.id,
-          name: character.name,
-          agent_kind: character.agentKind ?? null,
-        },
-        status: created.status,
-        mission_id: created.missionId ?? null,
-        origin,
-        timeout_ms: EFFECTIVE_TASK_TIMEOUT_MS,
-        queued_at: created.createdAt,
-        poll: {
-          tool: 'stratix_task_status',
-          args: { task_id: created.id },
-        },
-      },
+      data: assignmentReceipt(created, host.getWorldState(), origin, false, title),
     });
+  },
+};
+
+function taskResults(host: McpHost) {
+  if (!host.taskResults) {
+    throw new McpToolError('internal_error', '任务结果读口未接入本进程', {
+      hint: '需要与 service 同进程的 gateway MCP 端点',
+    });
+  }
+  return host.taskResults;
+}
+
+export const taskResultTool: ToolSpec = {
+  name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
+  description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
+  // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查结果不再撞 schema 门。
+  inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, scope_token: SCOPE_TOKEN_ARG_PROPERTY }, required: ['task_id'], additionalProperties: false },
+  errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const result = await taskResults(host).get(taskId);
+    if (!result) throw new McpToolError('task_not_found', `任务「${taskId}」不存在`);
+    return toToolResult({ ok: true, data: result });
+  },
+};
+
+export const taskListTool: ToolSpec = {
+  name: 'stratix_task_list', domain: 'task', verb: 'list', order: 3.2, readOnly: true,
+  description: '按 view=active|done|failed 与可选 instance 读取批量结果信封；next_cursor 非空时原样传入继续翻页。',
+  inputSchema: {
+    type: 'object', properties: {
+      view: { type: 'string', enum: ['active', 'done', 'failed'], default: 'active' },
+      instance: { type: 'string' }, cursor: { type: 'string' },
+      driver: { type: 'string', description: '可选：只读指定来源发起的任务。' },
+      limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+    }, additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'internal_error'],
+  handler: async (args, host) => {
+    const view = optionalString(args, 'view') ?? 'active';
+    if (view !== 'active' && view !== 'done' && view !== 'failed') {
+      throw new McpToolError('invalid_arguments', 'view 只能是 active / done / failed');
+    }
+    const limit = optionalInteger(args, 'limit', { min: 1, max: 100 }) ?? 20;
+    const instanceId = optionalString(args, 'instance');
+    const driver = optionalString(args, 'driver');
+    const cursor = optionalString(args, 'cursor');
+    try {
+      const page: TaskResultListPage = await taskResults(host).list({
+        view, limit,
+        ...(instanceId ? { instanceId } : {}),
+        ...(driver ? { driver } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      return toToolResult({ ok: true, data: { tasks: page.tasks, next_cursor: page.nextCursor } });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'bad cursor') {
+        throw new McpToolError('invalid_arguments', 'cursor 无效或与当前 view/instance/driver 不匹配');
+      }
+      throw error;
+    }
+  },
+};
+
+export const taskWaitTool: ToolSpec = {
+  name: 'stratix_task_wait', domain: 'task', verb: 'wait', order: 3.3, readOnly: true,
+  description: '长等待一条任务到 completed/failed/cancelled，终态立即返回完整结果信封，调用方无需手写轮询。timeout 为毫秒（0..60000，缺省30000）；超时返回 timed_out=true 与当时真实相位。',
+  inputSchema: {
+    type: 'object', properties: {
+      task_id: { type: 'string' },
+      timeout: { type: 'integer', minimum: 0, maximum: 60000, default: 30000 },
+    }, required: ['task_id'], additionalProperties: false,
+  },
+  errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const timeout = optionalInteger(args, 'timeout', { min: 0, max: 60000 }) ?? 30000;
+    const waited: TaskWaitResult | null = await taskResults(host).wait(taskId, timeout);
+    if (!waited) throw new McpToolError('task_not_found', `任务「${taskId}」不存在`);
+    return toToolResult({ ok: true, data: { ...waited.result, timed_out: waited.timedOut } });
   },
 };
 
@@ -230,7 +677,7 @@ export const taskStatusTool: ToolSpec = {
   description: [
     '读取一条角色任务的当前状态与结果摘要。',
     '何时用：派单后查进展；任务回报完成时取结果。',
-    '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消一条排队中的任务 —— 用 stratix_task_cancel。',
+    '何时不用：只想知道"还有谁在忙" —— 用 stratix_world_snapshot；要取消或停止一条角色任务 —— 用 stratix_task_cancel。',
     '边界：include_output=false（缺省）时 output 是摘要（core 侧 CharacterTask.output 本就只存摘要，上限 2000 码点）；',
     'include_output=true 时取 SQLite 里的全文（可能很长，仅在确需原文时用；库里还没有这一条时回落摘要并把',
     'output_truncated 置为 true）。任务处于 awaiting_approval 时额外返回 plan（计划草稿，待用户裁决；此时任务不会自行继续）。',
@@ -245,6 +692,8 @@ export const taskStatusTool: ToolSpec = {
         default: false,
         description: 'true = 返回执行结果全文；false = 只回摘要。',
       },
+      // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查状态不再撞 schema 门。
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
     required: ['task_id'],
     additionalProperties: false,
@@ -292,12 +741,23 @@ export const taskStatusTool: ToolSpec = {
         },
         status: task.status,
         mission_id: task.missionId ?? null,
+        driver: task.driver ?? null,
         created_at: task.createdAt,
         started_at: task.startedAt,
         ended_at: task.endedAt,
         output,
         output_truncated: outputTruncated,
         plan: task.plan ?? null,
+        workspace: task.workspace
+          ? {
+              base_ref: task.workspace.baseRef ?? 'HEAD',
+              branch: task.workspace.branch ?? `stratix/${task.id}`,
+              retain: task.workspace.retain ?? true,
+              allowed_paths: task.workspace.delivery?.allowedPaths ?? null,
+              forbidden_paths: task.workspace.delivery?.forbiddenPaths ?? null,
+              verification_commands: task.workspace.delivery?.verificationCommands ?? null,
+            }
+          : null,
         poll: {
           tool: 'stratix_task_status',
           args: { task_id: task.id },
@@ -307,35 +767,138 @@ export const taskStatusTool: ToolSpec = {
   },
 };
 
+/**
+ * 评估自循环边界的读口结论（@since task_252 R2）。
+ *
+ * - `'none'`：读口**明确**回报这条任务没有进行中的自循环 ⇒ 可以继续；
+ * - `'running'`：挂着进行中的自循环 ⇒ 必须拒（普通停止不代劳自循环的停止）；
+ * - `'unavailable'`：读口缺席 / 读口抛错 / 读不到这条任务的结果信封 ⇒ **无法确认**。
+ */
+type EvaluationProbe = 'none' | 'running' | 'unavailable';
+
+/**
+ * 停止在跑 / 待批准的任务前，先查这条任务有没有挂着**进行中的评估自循环**。
+ *
+ * why 边界在这里守（@since task_252）：自循环的停止走**既有 evaluation halt**
+ *   （POST /api/tasks/:taskId/evaluation/halt）—— 那是另一套状态机（自循环自己的相位、
+ *   预算、审计）。普通任务取消**不冒名**：它既不去 halt 自循环，也不该在自循环还活着的时候
+ *   把它的父任务打死（那会留下"任务已死、自循环还在跑"的半截现场）。
+ *
+ * why 读口不可用 ⇒ **fail-closed**（@since task_252 R2 修正首轮口径）：首轮这里"读不到就不拒"
+ *   （`get` 抛错 / 读口缺席一律当"没查到自循环"）⇒ 读口一坏，普通停止照样放行 ⇒ 自循环还在跑、
+ *   父任务被打死 ⇒ 留下半截现场。**猜不得**：读口只有明确回报"没有进行中的自循环"才放行；
+ *   读不到 / 读崩了 = 无法确认 = 不放行（见调用处的 internal_error）。
+ *
+ * @returns 读口结论：'none' 可继续 / 'running' 必须拒 / 'unavailable' 无法确认（不放行）。
+ */
+async function probeActiveEvaluation(host: McpHost, taskId: string): Promise<EvaluationProbe> {
+  if (!host.taskResults) return 'unavailable';
+  try {
+    const envelope = await host.taskResults.get(taskId);
+    // 读不到这条任务的结果信封 = 同样无法确认（不是"确认没有自循环"）。
+    if (!envelope) return 'unavailable';
+    return envelope.evaluation?.status === 'running' ? 'running' : 'none';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/**
+ * 停止原因 → 写进任务失败原因的那句话（@since task_252）。
+ *
+ * why 把 driver 写进原因：失败原因 = 审计痕迹 ⇒ 事后能看出「谁叫停的」。
+ */
+function stopReasonFor(driver: string, note: string | undefined): string {
+  return `任务已被 driver「${driver}」请求停止${note ? `：${note}` : ''}`;
+}
+
+/**
+ * 受控停止后的终态等待上限（ms）—— **有界**。
+ *
+ * why 要等：停止是「发起」（abort），收尾（进程退出 → 失败落库）是**异步**的 ——
+ *   立刻回读世界态大概率还是 running ⇒ 回执会说"停了但还在跑"，读的人不信。
+ * 取 3s 的依据：传输层 TERM 之后 2s 才升 SIGKILL（`KILL_ESCALATION_DELAY_MS`），
+ *   3s 足够让终态落下来；再久就是拖住调用方了。
+ */
+const STOP_SETTLE_WAIT_MS = 3_000;
+/** 终态等待的轮询间隔（ms）。 */
+const STOP_SETTLE_POLL_MS = 50;
+/** 任务的终态相位全集（既有六态里的三个终态）。 */
+const TERMINAL_TASK_STATUSES: readonly string[] = ['completed', 'failed', 'cancelled'];
+
+/**
+ * 等停止后的终态落下来（有界）。
+ *
+ * why 有界而不是无限等：CLI 可能吞掉 SIGTERM（虽有 KILL 兜底，但兜底本身也可能失败）；
+ *   等不到就如实回**观测到的**相位（不假装成功、也不假装失败）。
+ */
+async function waitForTerminalStatus(
+  host: McpHost,
+  taskId: string,
+): Promise<{ status: string | undefined; output: string | undefined }> {
+  const deadline = Date.now() + STOP_SETTLE_WAIT_MS;
+  for (;;) {
+    const task = (host.getWorldState().tasks ?? []).find((item) => item.id === taskId);
+    const status = task?.status;
+    if (status && TERMINAL_TASK_STATUSES.includes(status)) {
+      return { status, output: task?.output };
+    }
+    if (Date.now() >= deadline) return { status, output: task?.output };
+    await new Promise((resolve) => setTimeout(resolve, STOP_SETTLE_POLL_MS));
+  }
+}
+
 export const taskCancelTool: ToolSpec = {
   name: 'stratix_task_cancel',
   domain: 'task',
   verb: 'cancel',
   order: 4,
   description: [
-    '取消一条**排队中**的角色任务。',
-    '何时用：派错了单、任务不再需要，在它开跑之前叫停。',
-    '何时不用：任务已经在跑 —— 取消**不杀在跑的任务**，此时会返回 task_not_cancellable（在跑的任务只能等它跑完或失败）；',
-    '任务已终态 —— 同上，历史不改写。',
-    '边界：只有 queued 相位可取消；running / awaiting_approval / 终态一律拒绝并回当前相位。',
-    '取消不产生结果输出（output 恒为固定占位文案「任务在排队时被取消」）。',
-    '错误：task_not_found / task_not_cancellable。',
+    '取消或停止一条角色任务：排队中的直接撤掉；在跑的**受控停止**（真的叫停 CLI 进程）。',
+    '何时用：派错了单、任务不再需要（排队中 → 撤掉）；任务卡住 / 长时间没产出，想让它停下来（在跑 → 受控停止）。',
+    '何时不用：任务已终态 —— 历史不改写（回 task_not_cancellable）；',
+    '要停一条**评估自循环** —— 自循环走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt），本工具不代劳、也不冒名。',
+    '边界：queued → 撤掉（不产生结果输出，output 恒为「任务在排队时被取消」）；',
+    'running / awaiting_approval → 受控停止：中止那一轮执行 → CLI 进程树被杀 → 任务按既有语义收尾为 failed（不新增状态），现场（worktree / diff / log）保留；',
+    '停止需要**当前副本的活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
+    '重复停止是幂等的 —— 第二次不会二次收尾，回执里 idempotent=true；',
+    '评估自循环进行中时拒绝普通停止（task_not_cancellable）：自循环的停止归 evaluation halt。',
+    '自循环状态**读口不可用**时同样拒绝停止（internal_error）：确认不了"没有进行中的自循环"就不停 —— 不靠猜测放行。',
+    '错误：task_not_found（任务不存在 / 不在当前副本）/ task_not_cancellable（已终态 / 挂着进行中的自循环）/ driver_not_active / invalid_arguments / internal_error（本进程没有执行环，或自循环状态读口不可用）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
     properties: {
       task_id: { type: 'string', description: '任务 id（派单回执里给的那个）。' },
+      reason: {
+        type: 'string',
+        maxLength: 200,
+        description: '停止原因（一句话，会写进任务失败原因 ⇒ 审计可见）；缺省 = 「任务已被受控停止」。',
+      },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
     },
     required: ['task_id'],
     additionalProperties: false,
   },
-  errors: ['task_not_found', 'task_not_cancellable', 'invalid_arguments'],
+  errors: [
+    'task_not_found',
+    'task_not_cancellable',
+    'driver_not_active',
+    'invalid_arguments',
+    'internal_error',
+  ],
   readOnly: false,
-  handler: (args, host) => {
+  handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
 
     // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
-    const before = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    const state = host.getWorldState();
+    const before = (state.tasks ?? []).find((task) => task.id === taskId);
     if (!before) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
         hint: '用 stratix_world_snapshot 确认任务 id',
@@ -343,44 +906,163 @@ export const taskCancelTool: ToolSpec = {
     }
     const previousStatus = before.status;
 
+    // ── 排队取消（既有口径，逐字保留）──
     // 相位裁决交给 core 状态机（core/task/machine.ts 的 cancel 分支：只认 queued）——
     // 工具侧不另写一套判定，否则两套规则必然漂移。命令是同步的，投完就能读回结果。
-    host.dispatchCommand({ type: 'task.cancel', taskId });
+    if (before.status === 'queued') {
+      host.dispatchCommand({ type: 'task.cancel', taskId });
 
-    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
-    if (!after) {
-      throw new McpToolError('internal_error', '取消后任务从状态里消失了（不应发生）', {
-        hint: '查服务端日志确认 core 运行时是否异常',
+      const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+      if (!after) {
+        throw new McpToolError('internal_error', '取消后任务从状态里消失了（不应发生）', {
+          hint: '查服务端日志确认 core 运行时是否异常',
+        });
+      }
+      if (after.status === 'cancelled') {
+        return toToolResult({
+          ok: true,
+          data: {
+            task_id: after.id,
+            status: after.status,
+            previous_status: previousStatus,
+            output: after.output,
+            poll: {
+              tool: 'stratix_task_status',
+              args: { task_id: after.id },
+            },
+          },
+        });
+      }
+      // 仍是 queued —— 排队中的任务被取消后必然变 cancelled，所以"没变"只可能是命令没人接管。
+      throw new McpToolError(
+        'internal_error',
+        '取消未落地：本进程没有 core 运行时接管这条命令',
+        { hint: '确认 Stratix 运行时在本进程已启动后再取消' }
+      );
+    }
+
+    // ── 受控停止（running / awaiting_approval）──
+    // ① 副本归属：只停**当前副本**的任务（其它副本的活儿归别的项目管）。
+    const taskInstance = scopeOf(before.instanceId);
+    const activeInstance = scopeOf(state.activeInstanceId);
+    if (taskInstance !== activeInstance) {
+      throw new McpToolError(
+        'task_not_found',
+        `任务「${taskId}」不在当前副本（${activeInstance}）里`,
+        { hint: `该任务属于副本 ${taskInstance}；切到那个副本再停，或用 stratix_world_snapshot 确认任务 id` },
+      );
+    }
+    // ② driver 归属：停止是编排动作 ⇒ 必须由该项目的**活跃 driver** 发起。
+    const driver = normalizeTaskDriver(optionalString(args, 'driver')
+      ?? host.defaultDriver
+      ?? DEFAULT_EXTERNAL_TASK_DRIVER);
+    if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
+    const driverRejection = host.drivers?.authorize(taskInstance, driver);
+    if (driverRejection) {
+      throw new McpToolError('driver_not_active', driverRejection, {
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${taskInstance} 显式接管 driver=${driver}，或改用当前活跃 driver`,
       });
     }
-    if (before.status === 'queued' && after.status === 'cancelled') {
+    // ③ 评估自循环边界：普通停止不冒名自循环的停止（自循环走既有 evaluation halt）。
+    const evaluationProbe = await probeActiveEvaluation(host, taskId);
+    if (evaluationProbe === 'running') {
+      throw new McpToolError(
+        'task_not_cancellable',
+        `任务「${taskId}」挂着进行中的评估自循环，普通停止不代劳自循环的停止`,
+        {
+          retryable: false,
+          hint: '自循环请走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt）；本工具只停角色任务本身',
+        },
+      );
+    }
+    // ③b fail-closed（@since task_252 R2）：读口不可用 ⇒ **无法确认**这条任务没挂着进行中的自循环
+    //     ⇒ 宁可不停止，也不留下「任务已死、自循环还在跑」的半截现场（首轮此处是"读不到就放行"，
+    //     读口一崩就等于自循环边界形同虚设）。可读地报 internal_error：说清是**读口**不可用，
+    //     不是"停不掉"，任务状态一个字不改。
+    //     宿主同时缺 taskResults 与 stopTask ⇒ 不在这里拦（那儿根本停不了 ⇒ 走既有的「无执行环」错误）。
+    if (evaluationProbe === 'unavailable' && host.stopTask) {
+      throw new McpToolError(
+        'internal_error',
+        `任务「${taskId}」的评估自循环状态读口不可用，无法确认它是否挂着进行中的自循环；` +
+          '为避免留下「任务已死、自循环还在跑」的半截现场，本次未停止（任务状态未改写）',
+        {
+          hint: '读口恢复后重试；若这条任务确实挂着自循环，请走既有 evaluation halt（POST /api/tasks/:taskId/evaluation/halt）',
+        },
+      );
+    }
+    // ④ 终态：历史不改写（与排队取消同一条边界 —— 不是"停不掉"，是"已经收尾了"）。
+    //    **例外**：这条任务刚被停过 ⇒ 那不是"又停一次"，而是同一次停止的第二次观测
+    //    （幂等）—— 判据在权威实现手里（stopTask 记得受理记录）⇒ 问它，不在这里另判。
+    if (before.status !== 'running' && before.status !== 'awaiting_approval') {
+      if (!host.stopTask) {
+        throw new McpToolError(
+          'task_not_cancellable',
+          `任务「${taskId}」当前是 ${before.status} 相位，已收尾的任务不改写历史`,
+          { hint: '用 stratix_task_status 看当前相位与结果；终态任务只能新派一条' },
+        );
+      }
+      const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+      if (!outcome.ok) {
+        throw new McpToolError('task_not_cancellable', outcome.message, {
+          retryable: false,
+          hint: '先查 stratix_task_status 看当前相位；终态任务不改写历史',
+        });
+      }
+      // 幂等命中：这条任务此前已被受理过停止 —— 回执如实说"停过了"，不二次收尾。
       return toToolResult({
         ok: true,
         data: {
-          task_id: after.id,
-          status: after.status,
-          previous_status: previousStatus,
-          output: after.output,
-          poll: {
-            tool: 'stratix_task_status',
-            args: { task_id: after.id },
-          },
+          task_id: taskId,
+          status: before.status,
+          previous_status: outcome.previousStatus,
+          stopped: true,
+          idempotent: outcome.idempotent,
+          reason: outcome.reason,
+          output: before.output,
+          poll: { tool: 'stratix_task_status', args: { task_id: taskId } },
         },
       });
     }
-    if (after.status !== 'queued') {
-      // 状态机拒了（running / awaiting_approval / 终态）—— 如实回当前相位。
-      throw new McpToolError(
-        'task_not_cancellable',
-        `任务「${taskId}」当前是 ${after.status} 相位，只有排队中的任务可取消`,
-        { hint: '先查 stratix_task_status 看当前相位；在跑的任务只能等它跑完或失败' }
-      );
+    // ⑤ 执行现场：本进程没有执行环就**如实说清** —— 绝不"改个状态就算停掉了"。
+    if (!host.stopTask) {
+      throw new McpToolError('internal_error', '本进程没有任务执行环，无法受控停止在跑的任务', {
+        hint: '受控停止需要与执行环同进程（MCP 与 service 同进程时可用）',
+      });
     }
-    // 仍是 queued —— 排队中的任务被取消后必然变 cancelled，所以"没变"只可能是命令没人接管。
-    throw new McpToolError(
-      'internal_error',
-      '取消未落地：本进程没有 core 运行时接管这条命令',
-      { hint: '确认 Stratix 运行时在本进程已启动后再取消' }
-    );
+    const outcome = await host.stopTask(taskId, stopReasonFor(driver, optionalString(args, 'reason')));
+    if (!outcome.ok) {
+      if (outcome.code === 'not-found') {
+        throw new McpToolError('task_not_found', outcome.message, {
+          hint: '用 stratix_world_snapshot 确认任务 id',
+        });
+      }
+      throw new McpToolError('task_not_cancellable', outcome.message, {
+        retryable: false,
+        hint:
+          outcome.code === 'no-active-run'
+            ? '该任务的执行不在本进程（或已收尾）；本进程没有它的执行现场，不能只改状态 —— 请在执行所在的那一侧停它'
+            : '先查 stratix_task_status 看当前相位；终态任务不改写历史',
+      });
+    }
+    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    const settled = await waitForTerminalStatus(host, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: taskId,
+        status: settled.status ?? after?.status ?? outcome.status,
+        previous_status: outcome.previousStatus,
+        stopped: true,
+        /** true = 这条任务此前已被受理过停止（重复停止是同一次停止的第二次观测，不二次收尾）。 */
+        idempotent: outcome.idempotent,
+        reason: outcome.reason,
+        output: settled.output ?? after?.output ?? '',
+        poll: {
+          tool: 'stratix_task_status',
+          args: { task_id: taskId },
+        },
+      },
+    });
   },
 };

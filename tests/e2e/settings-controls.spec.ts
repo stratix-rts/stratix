@@ -2,9 +2,8 @@
  * e2e：设置页控件（@since v3.6，task_116）—— UI 评审死功能 #4/#5/#6 的验收。
  *
  * 覆盖（逐控件点击断言 DOM 状态 + localStorage 键值 + 刷新保持）：
- *   ① 四个偏好开关（通知提示 / 音效 / 上下文注入 / 单位名字）：点一下文字在「开 ↔ 关」之间翻转
- *      （此前点 0 像素变化 —— 那一行的按钮发的是 core 从未接线的 settings.set），
- *      值落进 localStorage，**刷新后仍是同一个值**；
+ *   ① 三个纯展示偏好（通知提示 / 音效 / 单位名字）写 localStorage；上下文注入单测后端 API：
+ *      三行展示偏好值落进 localStorage，上下文值落 service；刷新后仍是同一个值；
  *   ② 音量计：点击循环档位（静音 / 30 / 70 / 100），title 与数值同步更新，
  *      声音引擎用的键（stratix.sound.volume）随之落盘；
  *   ③ 危险区「重置编组」：先弹确认框（遮罩 + 居中面板）→ 确认后才执行；取消不发命令；
@@ -18,12 +17,11 @@ import { expect, test, type Page } from '@playwright/test';
 
 const APP_URL = '/src/app/main/index.html';
 
-/** 四个偏好行（id = DOM 上的 data-pref；key = 本机持久层的键）。 */
+/** 纯展示偏好行；上下文注入由下方后端专项覆盖。 */
 const PREF_ROWS: ReadonlyArray<{ id: string; key: string }> = [
   { id: 'notificationsEnabled', key: 'stratix.notifications.enabled' },
   // ★ @since v3.7（task_130）：音效行收敛到声音引擎那一个键（老键 stratix.sfx.enabled 只作迁移来源）。
   { id: 'sfx', key: 'stratix.sound.enabled' },
-  { id: 'context', key: 'stratix.context.enabled' },
   { id: 'nametags', key: 'stratix.unit.nametags' },
 ];
 
@@ -68,6 +66,24 @@ function readKey(page: Page, key: string): Promise<string | null> {
 }
 
 test.describe('偏好开关：点击翻转 + 落盘 + 刷新保持', () => {
+  test('context：只写后端并清除旧键，不再以 localStorage 为真相', async ({ page }) => {
+    await page.request.put('/api/preferences/context', { data: { enabled: true } });
+    await boot(page);
+    await openSettings(page);
+    const button = page.locator('strat-settings-screen').locator('button[data-pref="context"]');
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText('开');
+    await button.click();
+    await expect(button).toHaveText('关');
+    const off = await page.evaluate(async () => {
+      const body = await fetch('/api/preferences/context').then((response) => response.json());
+      return { enabled: body.data.contextEnabled, legacy: localStorage.getItem('stratix.context.enabled') };
+    });
+    expect(off).toEqual({ enabled: false, legacy: null });
+    await button.click();
+    await expect(button).toHaveText('开');
+  });
+
   for (const row of PREF_ROWS) {
     test(`${row.id}：点一下 → 「开」翻成「关」+ 键写 0；再点回「开」+ 键写 1`, async ({ page }) => {
       await boot(page);

@@ -1,11 +1,14 @@
 /**
- * 集成测试：小地图组件（hud/components/minimap/minimap.ts，task_057；v3.3 视觉升级 task_079）。
+ * 集成测试：小地图组件（hud/components/minimap/minimap.ts，task_057；v3.3 视觉升级 task_079；
+ * 2026-12-08「忠实投影当前画布状态与视口」）。
  * jsdom + canvas 2d 上下文 mock（jsdom 无 canvas 实现，stub 只记录绘制调用 —— 断言语义面：
  * 画了几个点 / 画没画视口框 / 光点按什么色上色）。
  * 覆盖：映射纯函数（世界↔画布往返 / letterbox / 钳制 / 坏尺寸回落）、点命中、
  * 点击/拖拽 → 命令分发（camera.center / unit.select）、固定展开（v3.5：折叠钮 / 折叠记忆
  * 全解除）、挂卸，
- * 以及 v3.3 的视觉面：岛屿轮廓 + 视野白框 + 外框 + MAP 角标 + 状态着色光点。
+ * 以及 v3.3 的视觉面：岛屿轮廓 + 视野白框 + 外框 + MAP 角标 + 状态着色光点；
+ * 以及 2026-12-08 的「忠实投影」面：投影纯函数（视口矩形 / 单位清单）、任务地块、任务建筑、
+ * 选中环与任务相位环、一帧一份快照（没变不重绘）。
  * @jest-environment jsdom
  */
 
@@ -24,17 +27,37 @@ import {
   type StratMinimapElement,
 } from '../components/minimap/minimap';
 import {
+  EMPTY_MINIMAP_SCENE,
+  projectMinimapUnits,
+  sameMinimapScene,
+  viewportRect,
+  type MinimapScene,
+} from '../components/minimap/minimap-projection';
+import {
   CONTROL_ISLAND_METRICS,
   MINIMAP_METRICS,
   VISUAL_PALETTE,
 } from '../../core/theme/visual-spec';
-import { WORLD_BOUNDS } from '../../core/types';
+import { WORLD_BOUNDS, type UnitView } from '../../core/types';
 
 /** 默认尺寸（200×120）下世界 3200×2400 等比铺进画布（scale=1/20，左右各留 20px）。 */
 const SIZE = { width: MINIMAP_WIDTH_PX, height: MINIMAP_HEIGHT_PX };
 
 /** 世界中心在画布上的位置（= 画布中心：letterbox 左右对称）。 */
 const CANVAS_CENTER = { x: MINIMAP_WIDTH_PX / 2, y: MINIMAP_HEIGHT_PX / 2 };
+
+/**
+ * rgba 字面量助手（与组件里的 hexToRgba 同形）。
+ * why 不写死色值：调色板色值只此一份（core/theme/visual-spec）—— 断言里抄一份就漂了，
+ *   而且纪律测试（core/theme/__tests__/visual-spec.test.ts）会当场抓到源码里的色值字面量。
+ */
+function rgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 /** canvas 2d 上下文 stub：记录绘制调用（jsdom 没有 canvas，mock 模式参照 appearance fakes）。 */
 interface CtxStub {
@@ -51,8 +74,12 @@ interface CtxStub {
   readonly fillText: jest.Mock;
   /** 每次 fill() 时的 fillStyle（光点着色断言用）。 */
   readonly fills: string[];
+  /** 每次 fillRect() 时的 fillStyle（任务建筑方块着色断言用）。 */
+  readonly fillRects: string[];
   /** 每次 strokeRect() 时的 strokeStyle（视野白框 / 外框描边断言用）。 */
   readonly strokes: string[];
+  /** 每次 stroke() 时的 strokeStyle（岛屿轮廓 / 选中环 / 相位环断言用）。 */
+  readonly strokeStyles: string[];
   fillStyle: string;
   strokeStyle: string;
   lineWidth: number;
@@ -62,10 +89,14 @@ interface CtxStub {
 
 function createCtxStub(): CtxStub {
   const fills: string[] = [];
+  const fillRects: string[] = [];
   const strokes: string[] = [];
+  const strokeStyles: string[] = [];
   const ctx: CtxStub = {
     clearRect: jest.fn(),
-    fillRect: jest.fn(),
+    fillRect: jest.fn(() => {
+      fillRects.push(ctx.fillStyle);
+    }),
     strokeRect: jest.fn(() => {
       strokes.push(ctx.strokeStyle);
     }),
@@ -74,13 +105,17 @@ function createCtxStub(): CtxStub {
     fill: jest.fn(() => {
       fills.push(ctx.fillStyle);
     }),
-    stroke: jest.fn(),
+    stroke: jest.fn(() => {
+      strokeStyles.push(ctx.strokeStyle);
+    }),
     moveTo: jest.fn(),
     lineTo: jest.fn(),
     closePath: jest.fn(),
     fillText: jest.fn(),
     fills,
+    fillRects,
     strokes,
+    strokeStyles,
     fillStyle: '',
     strokeStyle: '',
     lineWidth: 0,
@@ -473,5 +508,222 @@ describe('mountMinimap：建元素挂进容器并接好命令口', () => {
 
     unmount();
     expect(container.querySelector(MINIMAP_TAG)).toBeNull();
+  });
+});
+
+// ============================================================================
+// 2026-12-08「忠实投影」：投影纯函数（世界状态 → 小地图快照）
+// ============================================================================
+
+describe('投影纯函数：视口矩形（core/camera 的逆映射）', () => {
+  test('位姿 × 视口尺寸 → 世界坐标矩形（zoom 越大看得越近，中心不动）', () => {
+    expect(
+      viewportRect({ center: { x: 1600, y: 1200 }, zoom: 1 }, { width: 800, height: 600 })
+    ).toEqual({ x: 1200, y: 900, width: 800, height: 600 });
+    // zoom=2 ⇒ 同样一块屏幕只看得到一半的世界（矩形等比缩小）
+    expect(
+      viewportRect({ center: { x: 1600, y: 1200 }, zoom: 2 }, { width: 800, height: 600 })
+    ).toEqual({ x: 1400, y: 1050, width: 400, height: 300 });
+  });
+
+  test('坏输入不吐 NaN：zoom=0 回落 1；负尺寸 → 0；中心非法 → 0', () => {
+    expect(
+      viewportRect({ center: { x: 1600, y: 1200 }, zoom: 0 }, { width: 800, height: 600 })
+    ).toEqual({ x: 1200, y: 900, width: 800, height: 600 });
+    const broken = viewportRect(
+      { center: { x: Number.NaN, y: Number.NaN }, zoom: Number.NaN },
+      { width: -10, height: -10 }
+    );
+    expect(Number.isFinite(broken.x)).toBe(true);
+    expect(Number.isFinite(broken.y)).toBe(true);
+    expect(broken.width).toBe(0);
+    expect(broken.height).toBe(0);
+  });
+});
+
+describe('投影纯函数：单位清单 → 小地图单位点', () => {
+  const unit = (id: string): UnitView => ({
+    id,
+    name: id,
+    status: 'idle',
+    missionId: null,
+    power: 0,
+  });
+  const emptySelection = { unitIds: [], previewUnitIds: [], revision: 0 };
+
+  test('位置未知的单位不画（主画布没有的东西不许在小地图上凭空出现）', () => {
+    const units = projectMinimapUnits({
+      units: [unit('u1'), unit('u2')],
+      positions: new Map([['u1', { x: 100, y: 200 }]]),
+      selection: emptySelection,
+      phaseOf: () => 'none',
+    });
+    expect(units.map((item) => item.id)).toEqual(['u1']);
+    expect(units[0]).toMatchObject({ x: 100, y: 200 });
+  });
+
+  test('选中与框选预览都算选中（主画布的选中环要同步到小地图）', () => {
+    const units = projectMinimapUnits({
+      units: [unit('u1'), unit('u2'), unit('u3')],
+      positions: new Map([
+        ['u1', { x: 0, y: 0 }],
+        ['u2', { x: 0, y: 0 }],
+        ['u3', { x: 0, y: 0 }],
+      ]),
+      selection: { unitIds: ['u1'], previewUnitIds: ['u2'], revision: 1 },
+      phaseOf: () => 'none',
+    });
+    expect(units.map((item) => item.selected)).toEqual([true, true, false]);
+  });
+
+  test('任务相位按注入的查询结果投影（判定口径在 world，hud 不另判一份）', () => {
+    const units = projectMinimapUnits({
+      units: [unit('u1')],
+      positions: new Map([['u1', { x: 0, y: 0 }]]),
+      selection: emptySelection,
+      phaseOf: () => 'running',
+    });
+    expect(units[0].phase).toBe('running');
+  });
+});
+
+describe('投影纯函数：两帧快照比较（组件的重绘闸门）', () => {
+  test('内容相同 ⇒ 判定相同（引用不同也不算变）', () => {
+    const one = {
+      units: [{ id: 'u1', x: 1, y: 2 }],
+      buildings: [{ id: 'b1', x: 3, y: 4, size: 48, state: 'done' as const, failed: false }],
+      regions: [{ id: 'r1', x: 5, y: 6, width: 7, height: 8, cleared: false }],
+      viewport: { x: 0, y: 0, width: 10, height: 10 },
+    };
+    const two = {
+      units: [{ id: 'u1', x: 1, y: 2 }],
+      buildings: [{ id: 'b1', x: 3, y: 4, size: 48, state: 'done' as const, failed: false }],
+      regions: [{ id: 'r1', x: 5, y: 6, width: 7, height: 8, cleared: false }],
+      viewport: { x: 0, y: 0, width: 10, height: 10 },
+    };
+    expect(sameMinimapScene(one, two)).toBe(true);
+    expect(sameMinimapScene(one, { ...two, viewport: { x: 0, y: 0, width: 11, height: 10 } })).toBe(false);
+    expect(sameMinimapScene(one, { ...two, units: [] })).toBe(false);
+    expect(sameMinimapScene(EMPTY_MINIMAP_SCENE, EMPTY_MINIMAP_SCENE)).toBe(true);
+  });
+});
+
+// ============================================================================
+// 2026-12-08「忠实投影」：组件的新图层
+// ============================================================================
+
+describe('组件：任务地块 / 任务建筑 / 选中环 / 相位环', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="mm-host"></div>';
+    try {
+      localStorage.clear();
+    } catch {
+      /* ignore */
+    }
+    jest.clearAllMocks();
+  });
+
+  const scene = (over: Partial<MinimapScene> = {}): MinimapScene => ({
+    units: [],
+    buildings: [],
+    regions: [],
+    viewport: null,
+    ...over,
+  });
+
+  test('任务地块：只描边不填色（填了会把地块里的建筑方块糊掉）；点亮的地块换成功色', () => {
+    const { el } = host();
+    jest.clearAllMocks(); // 首绘不计入：只看本次 setScene 触发的那一次重绘
+    el.setScene(
+      scene({
+        regions: [
+          { id: 'r1', x: 0, y: 0, width: 400, height: 400, cleared: false },
+          { id: 'r2', x: 800, y: 800, width: 400, height: 400, cleared: true },
+        ],
+      })
+    );
+    expect(el.regionCount).toBe(2);
+    // 2 块地块 + 1 个小地图外框
+    expect(ctx.strokeRect).toHaveBeenCalledTimes(3);
+    expect(ctx.fills).not.toContain(rgba(VISUAL_PALETTE.accent, MINIMAP_METRICS.regionStrokeAlpha)); // 地块不参与填充
+    // 最后一道是小地图外框（accent 实色），地块的两道在它前面
+    expect(ctx.strokes.slice(-3, -1)).toEqual([
+      rgba(VISUAL_PALETTE.accent, MINIMAP_METRICS.regionStrokeAlpha), // 未点亮 = accent
+      rgba(VISUAL_PALETTE.success, MINIMAP_METRICS.regionStrokeAlpha), // 已点亮 = success
+    ]);
+  });
+
+  test('任务建筑：四态着色（地基暗灰 / 施工琥珀 / 完工翠绿 / 失败绯红）', () => {
+    const { el } = host();
+    jest.clearAllMocks(); // 首绘不计入
+    el.setScene(
+      scene({
+        buildings: [
+          { id: 'b1', x: 100, y: 100, size: 48, state: 'foundation', failed: false },
+          { id: 'b2', x: 200, y: 100, size: 48, state: 'building', failed: false },
+          { id: 'b3', x: 300, y: 100, size: 48, state: 'done', failed: false },
+          { id: 'b4', x: 400, y: 100, size: 48, state: 'foundation', failed: true },
+        ],
+      })
+    );
+    expect(el.buildingCount).toBe(4);
+    expect(ctx.fillRect).toHaveBeenCalledTimes(4);
+    expect(ctx.fillRects.slice(-4)).toEqual([
+      rgba('#5a6373', MINIMAP_METRICS.buildingFillAlpha), // 地基 = 暗灰（--srf-text-disabled 回落值）
+      rgba(VISUAL_PALETTE.progress, MINIMAP_METRICS.buildingFillAlpha), // 施工 = 琥珀
+      rgba(VISUAL_PALETTE.success, MINIMAP_METRICS.buildingFillAlpha), // 完工 = 翠绿
+      rgba(VISUAL_PALETTE.danger, MINIMAP_METRICS.buildingFillAlpha), // 失败 = 绯红
+    ]);
+  });
+
+  test('单位选中环 + 任务相位环：两圈描边，光点的填充色不受影响', () => {
+    const { el } = host();
+    jest.clearAllMocks(); // 首绘不计入
+    el.setScene(
+      scene({
+        units: [
+          { id: 'u1', x: 1600, y: 1200, selected: true, phase: 'running' },
+          { id: 'u2', x: 800, y: 600 },
+        ],
+      })
+    );
+    // 环用描边：岛屿轮廓之后是选中环（accent）+ 相位环（progress）
+    expect(ctx.strokeStyles.slice(-2)).toEqual([VISUAL_PALETTE.accent, VISUAL_PALETTE.progress]);
+    // 环的半径：选中环 > 相位环 > 光点（同心套圈）
+    const radii = ctx.arc.mock.calls.map((call) => call[2]);
+    expect(radii).toEqual([
+      MINIMAP_METRICS.selectionRingRadiusPx,
+      MINIMAP_METRICS.phaseRingRadiusPx,
+      MINIMAP_METRICS.dotRadiusPx,
+      MINIMAP_METRICS.dotRadiusPx,
+    ]);
+    // 光点仍然是「最后一次填充」—— 环不许插到填充序列里搅乱配色断言
+    expect(ctx.fills.slice(-2)).toEqual(['#94a3b8', '#94a3b8']);
+  });
+
+  test('一帧一份快照：内容没变不重绘（状态广播很频繁，perf）', () => {
+    const { el } = host();
+    const one = scene({ units: [{ id: 'u1', x: 100, y: 100 }] });
+    el.setScene(one);
+    const after = el.drawCount;
+    el.setScene({ ...one, units: [...one.units] }); // 同内容、新引用
+    expect(el.drawCount).toBe(after);
+    el.setScene({ ...one, viewport: { x: 0, y: 0, width: 10, height: 10 } });
+    expect(el.drawCount).toBe(after + 1);
+  });
+
+  test('setScene 里的视口照样画框（一帧一份：框与点同帧）', () => {
+    const { el } = host();
+    jest.clearAllMocks(); // 首绘不计入
+    el.setScene(
+      scene({
+        units: [{ id: 'u1', x: 1600, y: 1200 }],
+        viewport: { x: 400, y: 300, width: 800, height: 600 },
+      })
+    );
+    expect(el.viewport).toEqual({ x: 400, y: 300, width: 800, height: 600 });
+    expect(ctx.fillRect).toHaveBeenCalledTimes(1); // 视野框填充
+    expect(ctx.strokeRect).toHaveBeenCalledTimes(2); // 视野框描边 + 小地图外框
+    expect(ctx.strokes).toContain('#ffffff'); // 白框
   });
 });

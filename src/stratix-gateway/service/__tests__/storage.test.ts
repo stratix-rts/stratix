@@ -15,6 +15,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { loadCharacters, type PersistedCharacterRecord } from '../../../app/services/persistence/game-save-dao';
+import { loadTaskById } from '../../../app/services/persistence/task-record-dao';
+import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
+import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 import { emitWorldEvent, resetBus } from '../../../core/bus';
 import { createStore } from '../../../core/store';
 import { destroyDatabase, getDatabase } from '../../../stratix-database';
@@ -27,6 +31,15 @@ function countRows(table: string): number {
     .getDatabase()
     .prepare(`SELECT COUNT(*) AS n FROM ${table}`)
     .get() as { n?: number } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+/** 按条件数一张表的行数（与 countRows 同源：直接从库里数）。 */
+function countRowsWhere(table: string, where: string, ...params: unknown[]): number {
+  const row = getDatabase()
+    .getDatabase()
+    .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)
+    .get(...params) as { n?: number } | undefined;
   return Number(row?.n ?? 0);
 }
 
@@ -129,6 +142,43 @@ describe('service 侧存储归一（createServiceStorage）', () => {
     expect(logs.some((line) => line.includes('bad status'))).toBe(true);
   });
 
+  it('严格落库口 persistTaskStrict（SAC A1）：认领快照写完立刻原子落盘（同一个同步段里盘上就有了）；坏形状抛错且不写', () => {
+    const strict = storage.persistTaskStrict;
+    if (!strict) throw new Error('严格落库口没接上');
+    const dbFile = path.join(dir, 'stratix.db.sqlite');
+    const claimed = {
+      id: 'task-strict-claim',
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt: '# 待领的活\n\n正文',
+      status: 'running' as const,
+      output: '',
+      createdAt: 10,
+      startedAt: 11,
+      endedAt: null,
+      source: 'pull' as const,
+      claim: { workerId: 'worker-strict', epoch: 1, claimedAt: 11, leaseUntil: 20 },
+      pipeline: { stage: 'implementing' as const, attempts: 1 },
+    };
+
+    // 调用一返回（没等 100ms 防抖保存）：库里有、盘上的库文件里也有这次写入的标记。
+    expect(fs.readFileSync(dbFile).includes(Buffer.from('worker-strict'))).toBe(false);
+    strict(claimed);
+    expect(fs.readFileSync(dbFile).includes(Buffer.from('worker-strict'))).toBe(true);
+    expect(loadTaskById(getDatabase().getDatabase() as never, 'task-strict-claim')).toMatchObject({
+      status: 'running',
+      source: 'pull',
+      claim: { workerId: 'worker-strict', epoch: 1 },
+      pipeline: { stage: 'implementing', attempts: 1 },
+    });
+
+    // 守卫口径与尽力口一致（坏形状不写库）；区别是这里**抛错**——调用方据此判「没落上」。
+    const before = countRows('character_tasks');
+    expect(() => strict({ ...claimed, id: 'task-strict-bad', status: 'not-a-status' as never })).toThrow(
+      /bad status/
+    );
+    expect(countRows('character_tasks')).toBe(before);
+  });
+
   it('守卫：非 level_up 行带 level 被拒；消息角色词表外被拒', () => {
     const beforeExp = countRows('exp_events');
     const beforeChat = countRows('character_chat_messages');
@@ -176,5 +226,99 @@ describe('service 侧存储归一（createServiceStorage）', () => {
 
     service.stop();
     resetBus();
+  });
+
+  // ===== 角色档案写穿口（@since mission_228 S1）=====
+  //   验三件事：新端口真落库且读得回来；坏形状拒入且不抛；超容量拒入（老行改档照写）。
+
+  /** 造一条形状合法的角色记录（缺省归 `wsp_wt` 副本）。 */
+  const characterRecord = (
+    overrides: Partial<PersistedCharacterRecord> = {}
+  ): PersistedCharacterRecord => ({
+    id: 'char-wt-1',
+    name: '写穿角色',
+    agentKind: 'claude-code',
+    persona: '人设',
+    level: 2,
+    exp: 30,
+    appearanceJson: JSON.stringify({ bodyType: 'male', parts: { body: 'light' } }),
+    bodyType: 'male',
+    skinId: 'skin-default',
+    externalSessionId: null,
+    contextEnabled: false,
+    createdAt: 1234,
+    instanceId: 'wsp_wt',
+    ...overrides,
+  });
+
+  it('角色写穿口：落库 + 读回（instance_id 随记录落，created_at 首次入库）', () => {
+    const written = storage.upsertCharacters?.([characterRecord()]);
+    expect(written).toBe(1);
+
+    const rows = loadCharacters(getDatabase().getDatabase() as never, { instanceId: 'wsp_wt' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'char-wt-1',
+      name: '写穿角色',
+      agentKind: 'claude-code',
+      persona: '人设',
+      level: 2,
+      exp: 30,
+      bodyType: 'male',
+      skinId: 'skin-default',
+      contextEnabled: false,
+      createdAt: 1234,
+      instanceId: 'wsp_wt',
+    });
+    // 别的副本读不到这一行（副本隔离靠 instance_id 列）。
+    expect(loadCharacters(getDatabase().getDatabase() as never, { instanceId: 'wsp_other' })).toEqual(
+      []
+    );
+  });
+
+  it('守卫：角色档案坏形状一律拒（不写库 + 记一行警告，不抛）', () => {
+    const before = countRows('characters');
+
+    const written = storage.upsertCharacters?.([
+      characterRecord({ id: 'char-bad-name', name: '' }),
+      characterRecord({ id: 'char-bad-level', level: Number.NaN }),
+      characterRecord({ id: 'char-bad-instance', instanceId: '' }),
+    ]);
+
+    expect(written).toBe(0);
+    expect(countRows('characters')).toBe(before);
+    expect(logs.some((line) => line.includes('bad name'))).toBe(true);
+    expect(logs.some((line) => line.includes('bad level'))).toBe(true);
+    expect(logs.some((line) => line.includes('bad instanceId'))).toBe(true);
+  });
+
+  it('容量守门：新行超每副本上限拒入（老行改档照写）', () => {
+    const instanceId = 'wsp_cap';
+    const batch = Array.from({ length: MAX_CHARACTERS_PER_INSTANCE }, (_, index) =>
+      characterRecord({ id: `char-cap-${index}`, name: `容量角色${index}`, instanceId })
+    );
+    expect(storage.upsertCharacters?.(batch)).toBe(MAX_CHARACTERS_PER_INSTANCE);
+
+    // 第 65 个**新行**：拒入（不写库 + 记一行警告）。
+    expect(
+      storage.upsertCharacters?.([
+        characterRecord({ id: 'char-cap-over', name: '超容量', instanceId }),
+      ])
+    ).toBe(0);
+    expect(
+      countRowsWhere('characters', 'instance_id = ?', instanceId)
+    ).toBe(MAX_CHARACTERS_PER_INSTANCE);
+    expect(logs.some((line) => line.includes('超容量上限'))).toBe(true);
+
+    // **老行**改档不受容量限制（否则副本满位时改个名字都写不进去）。
+    expect(
+      storage.upsertCharacters?.([
+        characterRecord({ id: 'char-cap-0', name: '满位后改名', instanceId }),
+      ])
+    ).toBe(1);
+    const renamed = loadCharacters(getDatabase().getDatabase() as never, { instanceId }).find(
+      (row) => row.id === 'char-cap-0'
+    );
+    expect(renamed?.name).toBe('满位后改名');
   });
 });

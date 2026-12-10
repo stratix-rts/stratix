@@ -285,3 +285,57 @@ describe('stratix_chat_send', () => {
     ).rejects.toBeInstanceOf(McpToolError);
   });
 });
+
+/**
+ * 「在档但被换出活跃副本」⇒ character_not_in_active_instance（mission_1796650494948_11 R2）——
+ * 与派单同一份守门口径（mcp/tools/common 的 guardCharacter）；守门照旧拒绝，不落到对话。
+ */
+describe('stratix_chat_send：在档但被换出活跃副本 ⇒ character_not_in_active_instance（mission_1796650494948_11 R2）', () => {
+  it('宿主挂了 findCharacterRecord、角色在档但不在 state.characters ⇒ 自解释错误码 + details，不落到对话', async () => {
+    // 活跃副本的世界态里一个角色都没有（都被换出了）；ch_kimi 在档，但档案没标注归属（null）。
+    const full = makeStore();
+    const swapped = full.getState().characters[0];
+    const store = makeStore({ characters: [], units: [], activeInstanceId: 'wsp_uc_active' });
+    let rounds = 0;
+    const host: McpHost = {
+      ...makeHost(store, async () => {
+        rounds += 1;
+        return { status: 'completed', reply: '在的', sessionId: null, durationMs: 1, messageId: null };
+      }),
+      findCharacterRecord: (characterId) => (characterId === 'ch_kimi' ? swapped : undefined),
+    };
+
+    try {
+      await chatSendTool.handler({ character: 'ch_kimi', message: '在吗' }, host);
+      throw new Error('应当抛错');
+    } catch (error) {
+      const gate = error as McpToolError & { details?: unknown };
+      expect(gate).toBeInstanceOf(McpToolError);
+      expect(gate.code).toBe('character_not_in_active_instance');
+      expect(gate.message).toBe(
+        '角色「ch_kimi」在档，但不在当前活跃副本的世界态里（活跃副本：wsp_uc_active；角色归属：未标注）'
+        + '—— 世界态跟着界面进入的副本走，有客户端切走了副本'
+      );
+      expect(gate.retryable).toBe(false);
+      expect(gate.hint).toBe('让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试');
+      expect(gate.details).toEqual({
+        character_id: 'ch_kimi',
+        character_instance: null,
+        active_instance: 'wsp_uc_active',
+      });
+      // 线上信封：四元组之外带 details。
+      expect(gate.toEnvelope()).toEqual({
+        ok: false,
+        error: {
+          code: 'character_not_in_active_instance',
+          message: gate.message,
+          retryable: false,
+          hint: gate.hint,
+          details: { character_id: 'ch_kimi', character_instance: null, active_instance: 'wsp_uc_active' },
+        },
+      });
+    }
+    // 守门照旧拒绝：一轮对话都没跑。
+    expect(rounds).toBe(0);
+  });
+});

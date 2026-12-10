@@ -1,0 +1,1184 @@
+{
+  "label": "B2",
+  "first": {
+    "snapshot": {
+      "activeInstanceId": "wsp_sandbox",
+      "units": 3,
+      "characters": 3,
+      "tasks": 10,
+      "missions": 9,
+      "terminalTasks": 10,
+      "taskSample": [
+        {
+          "id": "task_1796469345661_22",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474343049_43",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796475590778_49",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472327327_38",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474445583_45",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "unitSample": [
+        {
+          "id": "unit_character_1796469332648_1",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796469517300_2",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796472210176_3",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "missionSample": [
+        {
+          "id": "mission_1796464053421_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "draft"
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "running"
+        }
+      ]
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {
+        "mission_1796464053421_1": 0,
+        "mission_1796464053424_4": 1,
+        "mission_1796464053424_5": 2,
+        "mission_1796467975690_1": 3,
+        "mission_1796467975695_5": 4,
+        "mission_1796467975695_6": 5,
+        "mission_1796468683663_12": 6,
+        "mission_1796468683666_16": 7,
+        "mission_1796468683666_17": 8,
+        "stratix:region:unassigned": 9
+      },
+      "mapBuildings": 10,
+      "mapBuildingSample": [
+        {
+          "id": "task_1796469345661_22",
+          "x": 532,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "x": 635,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "x": 737,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "x": 839,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "x": 532,
+          "y": 240,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "x": 635,
+          "y": 240,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        }
+      ],
+      "buildingLayerCount": 10,
+      "regionCount": 10,
+      "buildingNodes": [
+        {
+          "id": "task_1796469345661_22",
+          "state": "foundation",
+          "x": 532,
+          "y": 96,
+          "screen": {
+            "sx": 446,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796469531163_24",
+          "state": "done",
+          "x": 635,
+          "y": 96,
+          "screen": {
+            "sx": 549,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796470950511_28",
+          "state": "done",
+          "x": 737,
+          "y": 96,
+          "screen": {
+            "sx": 651,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471305214_31",
+          "state": "foundation",
+          "x": 839,
+          "y": 96,
+          "screen": {
+            "sx": 753,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471785827_33",
+          "state": "done",
+          "x": 532,
+          "y": 240,
+          "screen": {
+            "sx": 446,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796472256963_36",
+          "state": "foundation",
+          "x": 635,
+          "y": 240,
+          "screen": {
+            "sx": 549,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        }
+      ],
+      "regionNodes": [
+        {
+          "id": "mission_1796464053421_1",
+          "x": 1600,
+          "y": 1200,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "x": 1143,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "x": 1600,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "x": 2057,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        }
+      ],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 54,
+      "graphicsChildren": 15,
+      "containerChildren": 19,
+      "camera": {
+        "scrollX": 86,
+        "scrollY": 0,
+        "zoom": 1,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": 86,
+          "y": 0,
+          "width": 1200,
+          "height": 750
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482318113,
+          "missions": 9,
+          "tasks": 10,
+          "scope": "wsp_sandbox",
+          "missionIds": [
+            "mission_1796464053421_1",
+            "mission_1796464053424_4",
+            "mission_1796464053424_5",
+            "mission_1796467975690_1"
+          ],
+          "taskScopes": [
+            "wsp_sandbox"
+          ],
+          "taskStatuses": [
+            "failed",
+            "completed",
+            "completed",
+            "failed",
+            "failed",
+            "completed",
+            "failed",
+            "completed",
+            "completed",
+            "failed"
+          ]
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482318061,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482318061,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482318078,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482316800,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482317342,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": "wsp_sandbox",
+        "stateUnits": 3,
+        "stateTasks": 10,
+        "stateMissions": 9
+      }
+    ]
+  },
+  "second": {
+    "snapshot": {
+      "activeInstanceId": "wsp_sandbox",
+      "units": 3,
+      "characters": 3,
+      "tasks": 10,
+      "missions": 9,
+      "terminalTasks": 10,
+      "taskSample": [
+        {
+          "id": "task_1796469345661_22",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474343049_43",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796475590778_49",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472327327_38",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474445583_45",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "unitSample": [
+        {
+          "id": "unit_character_1796469332648_1",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796469517300_2",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796472210176_3",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "missionSample": [
+        {
+          "id": "mission_1796464053421_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "draft"
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "running"
+        }
+      ]
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {
+        "mission_1796464053421_1": 0,
+        "mission_1796464053424_4": 1,
+        "mission_1796464053424_5": 2,
+        "mission_1796467975690_1": 3,
+        "mission_1796467975695_5": 4,
+        "mission_1796467975695_6": 5,
+        "mission_1796468683663_12": 6,
+        "mission_1796468683666_16": 7,
+        "mission_1796468683666_17": 8,
+        "stratix:region:unassigned": 9
+      },
+      "mapBuildings": 10,
+      "mapBuildingSample": [
+        {
+          "id": "task_1796469345661_22",
+          "x": 532,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "x": 635,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "x": 737,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "x": 839,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "x": 532,
+          "y": 240,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "x": 635,
+          "y": 240,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        }
+      ],
+      "buildingLayerCount": 10,
+      "regionCount": 10,
+      "buildingNodes": [
+        {
+          "id": "task_1796469345661_22",
+          "state": "foundation",
+          "x": 532,
+          "y": 96,
+          "screen": {
+            "sx": 446,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796469531163_24",
+          "state": "done",
+          "x": 635,
+          "y": 96,
+          "screen": {
+            "sx": 549,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796470950511_28",
+          "state": "done",
+          "x": 737,
+          "y": 96,
+          "screen": {
+            "sx": 651,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471305214_31",
+          "state": "foundation",
+          "x": 839,
+          "y": 96,
+          "screen": {
+            "sx": 753,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471785827_33",
+          "state": "done",
+          "x": 532,
+          "y": 240,
+          "screen": {
+            "sx": 446,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796472256963_36",
+          "state": "foundation",
+          "x": 635,
+          "y": 240,
+          "screen": {
+            "sx": 549,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        }
+      ],
+      "regionNodes": [
+        {
+          "id": "mission_1796464053421_1",
+          "x": 1600,
+          "y": 1200,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "x": 1143,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "x": 1600,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "x": 2057,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        }
+      ],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 54,
+      "graphicsChildren": 15,
+      "containerChildren": 19,
+      "camera": {
+        "scrollX": 86,
+        "scrollY": 0,
+        "zoom": 1,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": 86,
+          "y": 0,
+          "width": 1200,
+          "height": 750
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482318113,
+          "missions": 9,
+          "tasks": 10,
+          "scope": "wsp_sandbox",
+          "missionIds": [
+            "mission_1796464053421_1",
+            "mission_1796464053424_4",
+            "mission_1796464053424_5",
+            "mission_1796467975690_1"
+          ],
+          "taskScopes": [
+            "wsp_sandbox"
+          ],
+          "taskStatuses": [
+            "failed",
+            "completed",
+            "completed",
+            "failed",
+            "failed",
+            "completed",
+            "failed",
+            "completed",
+            "completed",
+            "failed"
+          ]
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482318061,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482318061,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482318078,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482316800,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482317342,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": "wsp_sandbox",
+        "stateUnits": 3,
+        "stateTasks": 10,
+        "stateMissions": 9
+      }
+    ]
+  },
+  "overview": {
+    "snapshot": {
+      "activeInstanceId": "wsp_sandbox",
+      "units": 3,
+      "characters": 3,
+      "tasks": 10,
+      "missions": 9,
+      "terminalTasks": 10,
+      "taskSample": [
+        {
+          "id": "task_1796469345661_22",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474343049_43",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796475590778_49",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472327327_38",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796474445583_45",
+          "status": "completed",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "status": "failed",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "unitSample": [
+        {
+          "id": "unit_character_1796469332648_1",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796469517300_2",
+          "instanceId": "wsp_sandbox"
+        },
+        {
+          "id": "unit_character_1796472210176_3",
+          "instanceId": "wsp_sandbox"
+        }
+      ],
+      "missionSample": [
+        {
+          "id": "mission_1796464053421_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "draft"
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "instanceId": "wsp_sandbox",
+          "phase": "done"
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "instanceId": "wsp_sandbox",
+          "phase": "running"
+        }
+      ]
+    },
+    "sceneState": {
+      "sceneKey": "battlefield",
+      "sceneStatus": 5,
+      "instanceId": null,
+      "mapBoardRegions": {
+        "mission_1796464053421_1": 0,
+        "mission_1796464053424_4": 1,
+        "mission_1796464053424_5": 2,
+        "mission_1796467975690_1": 3,
+        "mission_1796467975695_5": 4,
+        "mission_1796467975695_6": 5,
+        "mission_1796468683663_12": 6,
+        "mission_1796468683666_16": 7,
+        "mission_1796468683666_17": 8,
+        "stratix:region:unassigned": 9
+      },
+      "mapBuildings": 10,
+      "mapBuildingSample": [
+        {
+          "id": "task_1796469345661_22",
+          "x": 532,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796469531163_24",
+          "x": 635,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796470950511_28",
+          "x": 737,
+          "y": 96,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471305214_31",
+          "x": 839,
+          "y": 96,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796471785827_33",
+          "x": 532,
+          "y": 240,
+          "state": "done",
+          "regionId": "stratix:region:unassigned"
+        },
+        {
+          "id": "task_1796472256963_36",
+          "x": 635,
+          "y": 240,
+          "state": "foundation",
+          "regionId": "stratix:region:unassigned"
+        }
+      ],
+      "buildingLayerCount": 10,
+      "regionCount": 10,
+      "buildingNodes": [
+        {
+          "id": "task_1796469345661_22",
+          "state": "foundation",
+          "x": 532,
+          "y": 96,
+          "screen": {
+            "sx": 446,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796469531163_24",
+          "state": "done",
+          "x": 635,
+          "y": 96,
+          "screen": {
+            "sx": 549,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796470950511_28",
+          "state": "done",
+          "x": 737,
+          "y": 96,
+          "screen": {
+            "sx": 651,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471305214_31",
+          "state": "foundation",
+          "x": 839,
+          "y": 96,
+          "screen": {
+            "sx": 753,
+            "sy": 96
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796471785827_33",
+          "state": "done",
+          "x": 532,
+          "y": 240,
+          "screen": {
+            "sx": 446,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        },
+        {
+          "id": "task_1796472256963_36",
+          "state": "foundation",
+          "x": 635,
+          "y": 240,
+          "screen": {
+            "sx": 549,
+            "sy": 240
+          },
+          "visible": true,
+          "alpha": 1,
+          "depth": -2,
+          "bodyVisible": true,
+          "children": 3
+        }
+      ],
+      "regionNodes": [
+        {
+          "id": "mission_1796464053421_1",
+          "x": 1600,
+          "y": 1200,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_4",
+          "x": 1143,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796464053424_5",
+          "x": 1600,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        },
+        {
+          "id": "mission_1796467975690_1",
+          "x": 2057,
+          "y": 720,
+          "w": 409,
+          "visible": true,
+          "alpha": 1,
+          "depth": -3
+        }
+      ],
+      "flowNodes": null,
+      "flowSample": null,
+      "displayList": 54,
+      "graphicsChildren": 15,
+      "containerChildren": 19,
+      "camera": {
+        "scrollX": 86,
+        "scrollY": 0,
+        "zoom": 1,
+        "width": 1200,
+        "height": 750,
+        "worldView": {
+          "x": 86,
+          "y": 0,
+          "width": 1200,
+          "height": 750
+        }
+      },
+      "units": 0,
+      "unitPositions": []
+    },
+    "probe": {
+      "events": [],
+      "syncs": [
+        {
+          "t": 1796482318113,
+          "missions": 9,
+          "tasks": 10,
+          "scope": "wsp_sandbox",
+          "missionIds": [
+            "mission_1796464053421_1",
+            "mission_1796464053424_4",
+            "mission_1796464053424_5",
+            "mission_1796467975690_1"
+          ],
+          "taskScopes": [
+            "wsp_sandbox"
+          ],
+          "taskStatuses": [
+            "failed",
+            "completed",
+            "completed",
+            "failed",
+            "failed",
+            "completed",
+            "failed",
+            "completed",
+            "completed",
+            "failed"
+          ]
+        }
+      ],
+      "replay": [],
+      "scenes": [
+        {
+          "t": 1796482318061,
+          "ev": "init",
+          "data": "{}"
+        },
+        {
+          "t": 1796482318061,
+          "ev": "create",
+          "instanceId": null
+        }
+      ],
+      "bridges": [
+        {
+          "t": 1796482318078,
+          "scopeAtCreate": "wsp_sandbox",
+          "destroyedAt": null,
+          "scopeAtDestroy": null,
+          "scopeNow": "wsp_sandbox"
+        }
+      ]
+    },
+    "ws": [
+      {
+        "t": 1796482316800,
+        "dir": "down",
+        "type": "connected",
+        "keys": [
+          "type"
+        ]
+      },
+      {
+        "t": 1796482317342,
+        "dir": "down",
+        "type": "snapshot",
+        "keys": [
+          "type",
+          "seq",
+          "state",
+          "delta"
+        ],
+        "stateActive": "wsp_sandbox",
+        "stateUnits": 3,
+        "stateTasks": 10,
+        "stateMissions": 9
+      }
+    ]
+  },
+  "viewNotes": [
+    "failure: clicked 异常阻断",
+    "stress: clicked 已完成",
+    "long: clicked 任务"
+  ],
+  "errors": [
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

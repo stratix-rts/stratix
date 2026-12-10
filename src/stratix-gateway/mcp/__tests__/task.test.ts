@@ -8,15 +8,25 @@
  *   2. 不复用全局 worldStore —— 每个用例一份隔离的 store，跑完即弃。
  */
 
+import { GOAL_TITLE_MAX } from '@stratix/task-engine';
+
 import { emitCommand } from '../../../core/bus';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
-import type { WorldState } from '../../../core/types';
+import { DEFAULT_EXTERNAL_TASK_DRIVER } from '../../../core/task';
+import { DEFAULT_INSTANCE_ID, MAX_TASK_PROMPT_LEN, MAX_TASKS, type CharacterTask, type HudCommand, type WorldState } from '../../../core/types';
+import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
+import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
+import { createTaskDriverService } from '../../../app/services/task-driver';
+import type { TaskResultService } from '../../../app/services/task-result';
+import { createTaskService, type TaskPersistRecord } from '../../../app/services/task-service';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
-import { McpToolError } from '../envelope';
-import { taskAssignTool, taskCancelTool, taskStatusTool } from '../tools/task';
-import type { McpHost } from '../types';
+import { countCodePoints } from '../args';
+import { McpToolError, type McpEnvelope } from '../envelope';
+import { createDefaultMcpServer } from '../server';
+import { taskAssignTool, taskCancelTool, taskResultTool, taskStatusTool } from '../tools/task';
+import type { JsonRpcSuccessResponse, McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
   return createStore({
@@ -57,14 +67,59 @@ function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
   });
 }
 
+/**
+ * 任务结果读口替身（受控停止的自循环边界从那儿读）。
+ *
+ * why 默认「明确回报没有自循环」：生产组合根同时挂 `taskResults` 与 `stopTask` ⇒
+ *   "读口坏掉"是一条**独立的**失效路径（fail-closed），不该和"正常停止"混在一条夹具里。
+ */
+function makeTaskResults(overrides: {
+  /** 结果信封里的自循环投影（缺省 = null = 明确没有自循环）。 */
+  readonly evaluation?: unknown;
+  /** 读口实现（缺省 = 回一份没有自循环的信封）；抛错即"读口不可用"。 */
+  readonly get?: (taskId: string) => Promise<unknown>;
+} = {}): TaskResultService {
+  const envelope = {
+    taskId: 'task_x',
+    characterId: 'ch_kimi',
+    instanceId: null,
+    driver: null,
+    status: 'running',
+    failureCode: null,
+    workspace: null,
+    changes: { files: [], untracked: [] },
+    verification: { commands: [], passed: 0, failed: 0, skipped: 0 },
+    artifacts: { files: [] },
+    dependsOn: [],
+    blockedBy: null,
+    segments: [],
+    evaluation: overrides.evaluation ?? null,
+  };
+  return {
+    get: overrides.get ?? (async () => envelope),
+    list: async () => ({ tasks: [], nextCursor: null }),
+    wait: async () => null,
+  } as unknown as TaskResultService;
+}
+
 interface AssignData {
   task_id: string;
   character: { id: string; name: string; agent_kind: string | null };
   status: string;
+  /** 派单方给的目标标题（trim 后）；没给为 null（task_267_02）。 */
+  title: string | null;
   mission_id: string | null;
   origin: string;
   timeout_ms: number;
+  idle_timeout_ms: number | null;
+  max_output_events: number | null;
+  workspace: {
+    base_ref: string; branch: string; retain: boolean;
+    allowed_paths: string[] | null; forbidden_paths: string[] | null; verification_commands: string[] | null;
+  } | null;
   queued_at: number;
+  idempotency_key: string | null;
+  idempotent_replay: boolean;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -79,6 +134,10 @@ interface StatusData {
   output: string;
   output_truncated: boolean;
   plan: string | null;
+  workspace: {
+    base_ref: string; branch: string; retain: boolean;
+    allowed_paths: string[] | null; forbidden_paths: string[] | null; verification_commands: string[] | null;
+  } | null;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -87,6 +146,10 @@ interface CancelData {
   status: string;
   previous_status: string;
   output: string;
+  /** 受控停止路径的受理标记（排队取消路径没有这两个字段）。 */
+  stopped?: boolean;
+  idempotent?: boolean;
+  reason?: string;
   poll: { tool: string; args: { task_id: string } };
 }
 
@@ -94,10 +157,37 @@ async function callAssign(
   host: McpHost,
   args: Record<string, unknown>
 ): Promise<AssignData> {
-  const result = await taskAssignTool.handler(args, host);
+  const result = await taskAssignTool.handler({
+    workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'], ...args,
+  }, host);
   const envelope = result.structuredContent as { ok: boolean; data: AssignData };
   expect(envelope.ok).toBe(true);
   return envelope.data;
+}
+
+/**
+ * 经统一 schema 门派单（task_201_06）：走 createDefaultMcpServer 的完整分发路径
+ * （协议层 → 注册表（注册时包装的 schema 门）→ 业务 handler），与 HTTP / stdio 同一条路。
+ * 拒收时不再以异常形式出现，而是 isError 信封 —— 拒收/放行都从 structuredContent 读。
+ */
+async function callAssignViaGate(
+  host: McpHost,
+  args: Record<string, unknown>
+): Promise<McpEnvelope<AssignData>> {
+  const server = createDefaultMcpServer(host);
+  const response = (await server.handlePayload({
+    jsonrpc: '2.0',
+    id: 'task-gate',
+    method: 'tools/call',
+    params: {
+      name: 'stratix_task_assign',
+      arguments: {
+        workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'], ...args,
+      },
+    },
+  })) as JsonRpcSuccessResponse;
+  const result = response.result as ToolCallResult;
+  return result.structuredContent as McpEnvelope<AssignData>;
 }
 
 async function callStatus(
@@ -144,6 +234,54 @@ describe('stratix_task_assign / stratix_task_status', () => {
       ...overrides,
     });
 
+  it('G1 缺 prompt、workspace、allowedPaths、verificationCommands 或路径非法均零副作用拒单', async () => {
+    const host = makeHost();
+    const valid = {
+      character: 'ch_kimi', prompt: '合规任务', workspace: {},
+      allowedPaths: ['src/app'], forbiddenPaths: ['src/app/secret.ts'], verificationCommands: ['npm test'],
+    };
+    const invalidCases: Array<Record<string, unknown>> = [
+      { ...valid, prompt: undefined },
+      { ...valid, workspace: undefined },
+      { ...valid, allowedPaths: undefined },
+      { ...valid, allowedPaths: [] },
+      { ...valid, verificationCommands: undefined },
+      { ...valid, verificationCommands: [] },
+      { ...valid, allowedPaths: ['../outside'] },
+      { ...valid, allowedPaths: ['/absolute/path'] },
+      { ...valid, forbiddenPaths: ['.git'] },
+    ];
+    for (const args of invalidCases) {
+      try {
+        await taskAssignTool.handler(args, host);
+        throw new Error(`应当拒单：${JSON.stringify(args)}`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(McpToolError);
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+        expect((error as McpToolError).hint).toBeTruthy();
+      }
+    }
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('G1 合法合同完整落入 core 快照与回执', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '合规合同', workspace: { base_ref: 'HEAD' },
+      allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      verificationCommands: ['npm test', 'npm run typecheck'],
+    });
+    expect(data.workspace).toMatchObject({
+      allowed_paths: ['src/app', 'scripts/tool.py'],
+      forbidden_paths: ['src/app/forbidden.ts'],
+      verification_commands: ['npm test', 'npm run typecheck'],
+    });
+    expect(store.getState().tasks?.[0]?.workspace?.delivery).toEqual({
+      allowedPaths: ['src/app', 'scripts/tool.py'], forbiddenPaths: ['src/app/forbidden.ts'],
+      verificationCommands: ['npm test', 'npm run typecheck'],
+    });
+  });
+
   it('派单落进 core 状态，回执含标识 + 角色 + 状态 + 查法', async () => {
     const host = makeHost();
     const data = await callAssign(host, { character: 'ch_kimi', prompt: '  补一条单测  ' });
@@ -153,6 +291,8 @@ describe('stratix_task_assign / stratix_task_status', () => {
     expect(data.character).toEqual({ id: 'ch_kimi', name: 'Kimi', agent_kind: 'kimi' });
     expect(data.mission_id).toBeNull();
     expect(data.timeout_ms).toBe(600000);
+    expect(data.idle_timeout_ms).toBeNull();
+    expect(data.max_output_events).toBeNull();
     expect(typeof data.queued_at).toBe('number');
     expect(data.poll).toEqual({
       tool: 'stratix_task_status',
@@ -168,6 +308,74 @@ describe('stratix_task_assign / stratix_task_status', () => {
       status: 'queued',
       prompt: '补一条单测',
     });
+    expect(tasks[0]).not.toHaveProperty('idleTimeoutMs');
+    expect(tasks[0]).not.toHaveProperty('maxOutputEvents');
+  });
+
+  it('idle_timeout_ms / max_output_events 随派单落地；0 展开为推荐默认值', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '带 idle 与输出预算的长任务',
+      idle_timeout_ms: 0,
+      max_output_events: 25,
+    });
+
+    expect(data.idle_timeout_ms).toBe(180000);
+    expect(data.max_output_events).toBe(25);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      idleTimeoutMs: 180000,
+      maxOutputEvents: 25,
+    });
+
+    const custom = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '自定义 idle，预算也用默认值',
+      idle_timeout_ms: 240000,
+      max_output_events: 0,
+    });
+    expect(custom.idle_timeout_ms).toBe(240000);
+    expect(custom.max_output_events).toBe(10000);
+  });
+
+  it('workspace 经 MCP → runtime → core 落地，缺省 branch/base_ref/retain 可回读', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '隔离执行', workspace: { base_ref: 'master', retain: false },
+    });
+    expect(data.workspace).toEqual({
+      base_ref: 'master', branch: `stratix/${data.task_id}`, retain: false,
+      allowed_paths: ['src'], forbidden_paths: [], verification_commands: ['npm test'],
+    });
+    expect(store.getState().tasks?.[0]?.workspace).toEqual({
+      baseRef: 'master', retain: false,
+      delivery: { allowedPaths: ['src'], forbiddenPaths: [], verificationCommands: ['npm test'] },
+    });
+    await expect(callStatus(host, { task_id: data.task_id })).resolves.toMatchObject({
+      workspace: data.workspace,
+    });
+
+    await expect(callAssign(host, {
+      character: 'ch_kimi', prompt: '坏参数', workspace: { retain: 'yes' },
+    })).rejects.toMatchObject({ code: 'invalid_arguments' });
+  });
+
+  it('idle / 输出预算越界 → invalid_arguments，且零派单副作用', async () => {
+    const host = makeHost();
+    for (const args of [
+      { idle_timeout_ms: -1 },
+      { idle_timeout_ms: 3_600_001 },
+      { max_output_events: -1 },
+      { max_output_events: 1_000_001 },
+    ]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '越界护栏', ...args });
+        throw new Error('应当抛错');
+      } catch (error) {
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+      }
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('origin 缺省记 mcp，显式传 agent 记 agent，显式传 ui 被拒', async () => {
@@ -193,6 +401,36 @@ describe('stratix_task_assign / stratix_task_status', () => {
     } catch (error) {
       expect((error as McpToolError).code).toBe('invalid_arguments');
     }
+  });
+
+  it('timeout_ms=1800000 随命令落到任务，回执回显实际值', async () => {
+    const host = makeHost();
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '跑一单长代码修复',
+      timeout_ms: 1_800_000,
+    });
+
+    expect(data.timeout_ms).toBe(1_800_000);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)?.timeoutMs).toBe(1_800_000);
+    expect(taskAssignTool.inputSchema.properties?.timeout_ms).toMatchObject({
+      minimum: 1000,
+      maximum: 3_600_000,
+      default: 600_000,
+    });
+  });
+
+  it('timeout_ms 越界 → invalid_arguments，且零派单副作用', async () => {
+    const host = makeHost();
+    for (const timeoutMs of [999, 3_600_001]) {
+      try {
+        await callAssign(host, { character: 'ch_kimi', prompt: '越界超时', timeout_ms: timeoutMs });
+        throw new Error('应当抛错');
+      } catch (error) {
+        expect((error as McpToolError).code).toBe('invalid_arguments');
+      }
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
   });
 
   it('origin 显式传 mcp 也合法（与缺省同义；schema 的 default 必须在 enum 内）', async () => {
@@ -330,6 +568,21 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
+  it('同一 idempotencyKey 重复派单返回原 task id，core 只建单一次', async () => {
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const first = await callAssign(host, {
+      character: 'ch_kimi', prompt: '只执行一次', idempotencyKey: 'req-20261204-1',
+    });
+    const second = await callAssign(host, {
+      character: 'ch_kimi', prompt: '只执行一次', idempotencyKey: 'req-20261204-1',
+    });
+    expect(second.task_id).toBe(first.task_id);
+    expect(first.idempotent_replay).toBe(false);
+    expect(second.idempotent_replay).toBe(true);
+    expect(second.idempotency_key).toBe('req-20261204-1');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
   // ── mission_id 存在性校验（@since v3.8 / task_143）──
   it('mission_id 不存在 → mission_not_found（不可重试 + hint 指路），零副作用', async () => {
     const host = makeHost();
@@ -380,6 +633,174 @@ describe('stratix_task_assign / stratix_task_status', () => {
     }
   });
 
+  // ── 顶层未知字段运行期拒收（task_201_05 事故回归；task_201_06 起改经统一 schema 门验证：
+  //    词表检查已从 handler 收敛到注册表的统一门，测试必须从统一入口进来才打得着那道门）──
+  it('未知字段 missionId → 统一门 invalid_arguments，零副作用（事故原样复现：mission 不动、不建单）', async () => {
+    // 事故现场：编组任务在跑，调用方把 mission_id 手滑成 camelCase 的 missionId。
+    const withMission = makeStore({
+      missions: [
+        { id: 'mission_live_1', title: '在跑的编组', phase: 'running', unitIds: [], createdAt: 1 },
+      ],
+    });
+    const runtime = createCoreRuntime({ store: withMission });
+    const stop = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
+      const envelope = await callAssignViaGate(host, {
+        character: 'ch_kimi',
+        prompt: '手滑传了 camelCase 关联键',
+        missionId: 'mission_live_1',
+      });
+      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      const failure = (envelope as { ok: false; error: { code: string; message: string; hint: string } }).error;
+      expect(failure.message).toContain('missionId');
+      // 话术要把调用方引回正确的键（mission_id 在合法词表里），不是一句干巴巴的"参数错了"。
+      expect(failure.hint).toContain('mission_id');
+      // 零副作用铁律：一条单都没建（不建任务 = 不派 CLI），mission 原样未动。
+      expect(withMission.getState().tasks ?? []).toEqual([]);
+      expect(withMission.getState().missions?.[0]).toMatchObject({
+        id: 'mission_live_1',
+        phase: 'running',
+      });
+    } finally {
+      stop();
+    }
+  });
+
+  it('其余未知字段（含 camelCase 变体家族）经统一门一律 invalid_arguments，不做静默兼容', async () => {
+    const host = makeHost();
+    for (const unknownKey of [
+      'timeoutMs',
+      'idleTimeoutMs',
+      'maxOutputEvents',
+      'allowedpaths',
+      'missionID',
+      'foo',
+    ]) {
+      const envelope = await callAssignViaGate(host, {
+        character: 'ch_kimi', prompt: '带私货字段', [unknownKey]: 1,
+      });
+      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      // 报错指名道姓是哪个字段（调用方不用猜哪个键出了问题）。
+      expect((envelope as { ok: false; error: { message: string } }).error.message).toContain(unknownKey);
+    }
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('统一 schema 门不拦合法调用：全字段与 idempotencyKey / idempotency_key 双别名经同一门放行（task_201_06）', async () => {
+    // 幂等键走内存查重：显式给空持久层（与既有幂等用例同做法），隔离测试不碰 SQLite。
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const fullFields = {
+      character: 'ch_kimi',
+      prompt: '统一门放行的全字段合同',
+      mission_id: null,
+      timeout_ms: 1_100_000,
+      idle_timeout_ms: 90_000,
+      max_output_events: 300,
+      workspace: { base_ref: 'HEAD', branch: 'stratix/gate', retain: true },
+      allowedPaths: ['src/app'],
+      forbiddenPaths: [],
+      verificationCommands: ['npm test'],
+      origin: 'agent',
+      driver: 'driver_gate',
+    };
+    // camelCase 幂等键路径（显式双别名合同的一侧 —— 与 missionId 手滑不同类，不得误伤）。
+    const viaCamel = await callAssignViaGate(host, { ...fullFields, idempotencyKey: 'req-gate-camel' });
+    expect(viaCamel.ok).toBe(true);
+    expect((viaCamel as { data: AssignData }).data).toMatchObject({
+      status: 'queued',
+      origin: 'agent',
+      idempotency_key: 'req-gate-camel',
+      driver: 'driver_gate',
+    });
+    // snake_case 别名路径。
+    const viaSnake = await callAssignViaGate(host, { ...fullFields, idempotency_key: 'req-gate-snake' });
+    expect(viaSnake.ok).toBe(true);
+    expect((viaSnake as { data: AssignData }).data).toMatchObject({
+      status: 'queued',
+      idempotency_key: 'req-gate-snake',
+    });
+    expect(store.getState().tasks ?? []).toHaveLength(2);
+  });
+
+  it('合法全字段一次传入 → 全部生效落地（白名单不漏任何真实字段）', async () => {
+    // 幂等键走内存查重：显式给空持久层（与幂等用例同一做法），隔离测试不碰 SQLite。
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const data = await callAssign(host, {
+      character: 'ch_kimi',
+      prompt: '全字段合同',
+      mission_id: null,
+      timeout_ms: 1_200_000,
+      idle_timeout_ms: 120_000,
+      max_output_events: 500,
+      workspace: { base_ref: 'HEAD', branch: 'stratix/custom', retain: false },
+      allowedPaths: ['src/app'],
+      forbiddenPaths: ['src/app/secret.ts'],
+      verificationCommands: ['npm test'],
+      origin: 'agent',
+      idempotency_key: 'req-full-fields-1', // snake_case 别名路径（camelCase 路径由幂等用例覆盖）
+      driver: 'driver_alpha',
+    });
+    expect(data).toMatchObject({
+      status: 'queued',
+      mission_id: null,
+      timeout_ms: 1_200_000,
+      idle_timeout_ms: 120_000,
+      max_output_events: 500,
+      origin: 'agent',
+      idempotency_key: 'req-full-fields-1',
+      idempotent_replay: false,
+      driver: 'driver_alpha',
+    });
+    expect(data.workspace).toEqual({
+      base_ref: 'HEAD',
+      branch: 'stratix/custom',
+      retain: false,
+      allowed_paths: ['src/app'],
+      forbidden_paths: ['src/app/secret.ts'],
+      verification_commands: ['npm test'],
+    });
+    const stored = store.getState().tasks?.find((item) => item.id === data.task_id);
+    expect(stored).toMatchObject({
+      timeoutMs: 1_200_000,
+      idleTimeoutMs: 120_000,
+      maxOutputEvents: 500,
+      driver: 'driver_alpha',
+    });
+    // mission_id 显式 null = 无关联：core 不落 missionId 键（与 idleTimeoutMs 缺省同一约定，
+    // 回执侧归一为 null —— 见上方回执断言）。
+    expect(stored).not.toHaveProperty('missionId');
+  });
+
+  it('mission 关联存活到终态：completed 后 missionId 仍在任务记录上（app 层终态回报链的钥匙不丢）', async () => {
+    const withMission = makeStore({
+      missions: [
+        { id: 'mission_ok_flow', title: '等回报的编组', phase: 'running', unitIds: [], createdAt: 1 },
+      ],
+    });
+    const runtime = createCoreRuntime({ store: withMission });
+    const stop = runtime.start();
+    try {
+      const host = createCoreMcpHost({ store: withMission, dispatch: emitCommand });
+      const data = await callAssign(host, {
+        character: 'ch_kimi',
+        prompt: '挂在编组上的单，跑完要回报',
+        mission_id: 'mission_ok_flow',
+      });
+      // 走 core 状态机推到终态（queued → running → completed）——
+      // app 层回报链（task-service 的 onMissionSettled：completed→completeMission）读的
+      // 就是这份记录的 missionId；camelCase 事故的后果正是这个键为空、回报链哑火。
+      const manager = createTaskManager({ store: withMission });
+      manager.startTask(data.task_id);
+      manager.completeTask(data.task_id, '干完了');
+      const settled = withMission.getState().tasks?.find((item) => item.id === data.task_id);
+      expect(settled?.status).toBe('completed');
+      expect(settled?.missionId).toBe('mission_ok_flow');
+    } finally {
+      stop();
+    }
+  });
+
   it('prompt 为空 / 超长 → invalid_arguments', async () => {
     const host = makeHost();
     await expect(callAssign(host, { character: 'ch_kimi', prompt: '   ' })).rejects.toBeInstanceOf(
@@ -388,6 +809,754 @@ describe('stratix_task_assign / stratix_task_status', () => {
     await expect(
       callAssign(host, { character: 'ch_kimi', prompt: 'x'.repeat(20001) })
     ).rejects.toBeInstanceOf(McpToolError);
+  });
+
+  // ── task_272：prompt 长度一把尺子（码点）+ core 拒收原因如实透出 ──
+
+  it('星平面字符（😀）按码点算长度：19999 个照常派单成功（此前被 core 按 UTF-16 单元拒收 → 误报 internal_error）', async () => {
+    const host = makeHost();
+    // 19999 个 emoji = 19999 码点（UTF-16 单元则是 39998）。
+    // task_272 之前：工具按码点放行、core 按单元拒收 ⇒ 工具回读发现没落地 ⇒ 误报
+    //   internal_error「本进程没有 core 运行时接管这条命令」（排查方向被带偏）。
+    // task_272 之后：core 与工具同尺 ⇒ 真落地、真成功。
+    // 走真实 MCP 分发路径（统一 schema 门 → handler）：schema 的 maxLength 同样按码点判
+    //   （validation.ts 用 countCodePoints），三条路径必须给出同一个结论。
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi', prompt: '😀'.repeat(19999),
+    });
+    if (!envelope.ok) throw new Error(`应当派单成功：${JSON.stringify(envelope.error)}`);
+    const data = envelope.data;
+
+    expect(data.status).toBe('queued');
+    const tasks = store.getState().tasks ?? [];
+    expect(tasks).toHaveLength(1);
+    expect(countCodePoints(tasks[0].prompt)).toBe(19999);
+    // 没有「core 拒收」的痕迹：不存在 warn 级「任务指令过长」Notice
+    expect(
+      store.getState().notices.some((n) => n.level === 'warn' && n.text.includes('任务指令过长'))
+    ).toBe(false);
+  });
+
+  it('core 拒收（派单时发「任务指令过长」Notice 且不建单）→ 工具回 invalid_arguments 并透出 core 原句', async () => {
+    // 夹具：模拟 core 的 assignTask 拒收 —— 发一条 warn Notice、不建单。
+    // why 用夹具而不是真派单：task_272 之后工具与 core 同尺（都按码点判），
+    //   真派单时**工具先拒**（零副作用），core 根本收不到这条命令 ——
+    //   「core 拒了但工具没拦住」这个局面只能由夹具制造。
+    const rejectText = `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`;
+    const host = makeHost({
+      dispatch: () => {
+        store.pushNotice({
+          id: 'notice_core_reject',
+          level: 'warn',
+          text: rejectText,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+          source: 'core/task',
+        });
+      },
+    });
+
+    try {
+      await callAssign(host, { character: 'ch_kimi', prompt: '干活' });
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      expect((error as McpToolError).code).toBe('invalid_arguments');
+      // message 是 core 那句原文（调用方据此知道是「指令超限」而不是「运行时没起来」）
+      expect((error as McpToolError).message).toContain(rejectText);
+      expect((error as McpToolError).hint).toContain('缩短 prompt');
+    }
+    expect(store.getState().tasks ?? []).toHaveLength(0);
+  });
+
+  it('派单前就有的旧「任务指令过长」Notice 不当成本次的拒收原因：这次派单正常落地 ⇒ 不受影响', async () => {
+    // 先在世界里留一条**旧**的「任务指令过长」Notice（几分钟前 core 拒的）。
+    store.pushNotice({
+      id: 'notice_old_reject',
+      level: 'warn',
+      text: `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      source: 'core/task',
+    });
+    const host = makeHost();
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '正常的一条单' });
+
+    expect(data.status).toBe('queued');
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+  });
+
+  it('「本次派单刚产生」的判定有界：旧 Notice 在场、这次没落地且无新 Notice ⇒ 仍是 internal_error（不误判成 core 拒收）', async () => {
+    store.pushNotice({
+      id: 'notice_old_reject',
+      level: 'warn',
+      text: `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+      source: 'core/task',
+    });
+    // dispatch 换成空实现 = 总线无人消费这条命令（这次没落地，也没有新 Notice）。
+    const host = makeHost({ dispatch: () => { /* 无人消费 */ } });
+
+    try {
+      await callAssign(host, { character: 'ch_kimi', prompt: '干活' });
+      throw new Error('应当抛错');
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      expect((error as McpToolError).code).toBe('internal_error');
+    }
+  });
+
+  // ── task_267_02：stratix_task_assign 增 title（目标标题作为需求全文首行标题随 prompt 落库）──
+
+  /** title 三条业务校验各自的 hint（与实现逐字对齐 —— hint 是给模型的下一步，改了要过这里）。 */
+  const TITLE_HINTS = {
+    blank: 'title 要么不给，要么给一句不超过 80 码点的短标题',
+    newline: 'title 是**一行**短标题；展开的内容请写进 prompt 正文',
+    tooLong: '把标题压到 80 码点以内；细节写进 prompt',
+  } as const;
+
+  /**
+   * 带派单命令记录的 host：dispatch 既记下每条命令，又真的发给 core 总线。
+   * why 两头都要：只记不发 ⇒ 测的是「命令长得对」；只发不记 ⇒ 「零派单命令」只能靠数任务间接猜。
+   */
+  const makeRecordingHost = (overrides: Partial<CoreMcpHostOptions> = {}) => {
+    const dispatched: HudCommand[] = [];
+    const host = makeHost({
+      ...overrides,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+    return { host, dispatched };
+  };
+
+  /** 记录下来的派单命令（task.assign）—— 它的 prompt 就是「真的派出去的需求全文」。 */
+  const assignCommands = (dispatched: readonly HudCommand[]) =>
+    dispatched.filter(
+      (command): command is Extract<HudCommand, { type: 'task.assign' }> =>
+        command.type === 'task.assign'
+    );
+
+  /** 业务错误的可比对快照（码 / 文案 / hint / 可重试性）。 */
+  const failureSnapshot = (failure: McpToolError) => ({
+    code: failure.code,
+    message: failure.message,
+    hint: failure.hint,
+    retryable: failure.retryable,
+  });
+
+  /** 派单必须失败：抓下业务错误；没抛就当场失败（不许「没报错也过」），非业务错误原样抛出。 */
+  const captureAssignFailure = async (
+    host: McpHost,
+    args: Record<string, unknown>
+  ): Promise<McpToolError> => {
+    try {
+      await callAssign(host, args);
+    } catch (error) {
+      if (!(error instanceof McpToolError)) throw error;
+      return error;
+    }
+    throw new Error(`应当拒单：${JSON.stringify(args)}`);
+  };
+
+  it('title 给了：派单命令的 prompt = "# <标题>" + 空行 + prompt 原文，回执 title 回显 trim 后的标题', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    const body =
+      '你是 Stratix worker，执行 task_267_02：给 stratix_task_assign 补测试。\n\n先读、再改、再跑验证。';
+    const expectedPrompt = `# 熔断可观测口\n\n${body}`;
+
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: body, title: '  熔断可观测口  ',
+    });
+
+    // 派单命令带的是拼接后的需求全文（标题已 trim、正文是入参原文）。
+    const sent = assignCommands(dispatched);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ type: 'task.assign', characterId: 'ch_kimi' });
+    expect(sent[0].prompt).toBe(expectedPrompt);
+    // 回执顶层 title = 调用方给的标题（trim 后）。
+    expect(data.title).toBe('熔断可观测口');
+    expect(data).toMatchObject({ status: 'queued', idempotent_replay: false });
+    // 落库的需求全文 = 派单命令的 prompt（core 原样落库，不是回执自说自话）。
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)?.prompt).toBe(expectedPrompt);
+  });
+
+  it('title 不给（缺省或显式 undefined）：派单命令的 prompt 与入参原文（trim 后）逐字节相等，回执 title 为 null', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    const raw = '\n  你是 Stratix worker，执行 task_267_02。  \n\n先读、再改、再跑验证。\n';
+    const expectedPrompt = raw.trim();
+
+    const omitted = await callAssign(host, { character: 'ch_kimi', prompt: raw });
+    const explicitUndefined = await callAssign(host, {
+      character: 'ch_kimi', prompt: raw, title: undefined,
+    });
+
+    expect(omitted.title).toBeNull();
+    expect(explicitUndefined.title).toBeNull();
+    const sent = assignCommands(dispatched);
+    expect(sent).toHaveLength(2);
+    for (const { prompt } of sent) {
+      expect(prompt).toBe(expectedPrompt);
+      // 逐字节：UTF-8 字节序列相等（不是「看起来一样」）。
+      expect(Buffer.from(prompt, 'utf8').equals(Buffer.from(expectedPrompt, 'utf8'))).toBe(true);
+    }
+    for (const task of store.getState().tasks ?? []) {
+      expect(task.prompt).toBe(expectedPrompt);
+    }
+  });
+
+  it('title 非法（trim 后为空 / 含换行 / 超 80 码点）→ invalid_arguments 且文案逐字如合同，零派单命令、零建单', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly title: string;
+      readonly message: string;
+      readonly hint: string;
+    }> = [
+      { label: '空白标题', title: '   ', message: 'title 不能为空', hint: TITLE_HINTS.blank },
+      { label: '中间换行', title: '熔断\n可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '回车符', title: '熔断\r可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      // 尾随换行 trim 后看不见 —— 仍按**原值**拒：调用方没把标题当一行写。
+      { label: '尾随换行', title: '熔断可观测口\n', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '81 个汉字', title: '汉'.repeat(81), message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong },
+    ];
+
+    for (const { label, title, message, hint } of cases) {
+      const failure = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      // label 两边都带：失败时 diff 里直接看得出是哪一条入参。
+      expect({ label, ...failureSnapshot(failure) }).toEqual({
+        label, code: 'invalid_arguments', message, hint, retryable: false,
+      });
+    }
+
+    // 零副作用：一条派单命令都没发、一条单都没建。
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('title 非法经真实 MCP 分发路径（统一 schema 门 → handler）同样拒收：invalid_arguments、零派单命令', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    // 门在前、handler 在后，谁先拒就报谁的文案：
+    //   空白 / 换行 / 超长都是**业务规则**（schema 表达不了「trim 后 1..80 码点」这一条）
+    //   ⇒ 过门之后由 handler 拒，文案即合同原文。
+    // @since task_271：schema 不再声明 title 的 minLength / maxLength ——
+    //   长度裁决只在 handler 做一次（按 trim 后的码点），两条路径（真实分发 / 直调 handler）
+    //   对同一批输入的结论因此一致；此前 81 码点由门先拒、文案带「参数」前缀。
+    const cases: ReadonlyArray<{ readonly title: string; readonly message: string; readonly hint: string }> = [
+      { title: '   ', message: 'title 不能为空', hint: TITLE_HINTS.blank },
+      { title: '熔断\n可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      {
+        title: '汉'.repeat(81),
+        message: 'title 超过 80 码点上限',
+        hint: TITLE_HINTS.tooLong,
+      },
+    ];
+
+    for (const { title, message, hint } of cases) {
+      const envelope = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments', message, hint } });
+    }
+
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('title + 接近上限的 prompt：拼接后超过 MAX_TASK_PROMPT_LEN → invalid_arguments（信息含「拼接」），零派单；恰好等于上限则放行', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    // 用 BMP 字符填充：这里测的是本工具的拼接口径。core 的 assignTask 按 UTF-16 单元判长
+    // （manager.ts），与 MCP 侧的码点尺子不是一把 —— 星平面字符会掺进那个既有差异，故不用。
+    const title = 'T'; // 拼接头 '# T\n\n' 占 5 码点
+    const nearLimit = 'x'.repeat(MAX_TASK_PROMPT_LEN);
+
+    // 不带 title 时它恰好卡在上限内；带上 title 就超了 —— 说清是「拼接后」超的。
+    const failure = await captureAssignFailure(host, { character: 'ch_kimi', prompt: nearLimit, title });
+    expect(failureSnapshot(failure)).toEqual({
+      code: 'invalid_arguments',
+      message: `prompt 拼接标题后超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+      hint: '缩短 title 或 prompt 后重试',
+      retryable: false,
+    });
+    expect(failure.message).toContain('拼接');
+    expect(dispatched).toHaveLength(0);
+
+    // 拼接后恰好等于上限（19995 + 5）放行，派出去的需求全文正是 MAX_TASK_PROMPT_LEN 码点。
+    const exact = await callAssign(host, {
+      character: 'ch_kimi', prompt: 'x'.repeat(MAX_TASK_PROMPT_LEN - 5), title,
+    });
+    const sent = assignCommands(dispatched);
+    expect(sent).toHaveLength(1);
+    expect(countCodePoints(sent[0].prompt)).toBe(MAX_TASK_PROMPT_LEN);
+    expect(exact.title).toBe('T');
+    expect(store.getState().tasks?.find((task) => task.id === exact.task_id)?.prompt).toBe(sent[0].prompt);
+
+    // 不带 title 的既有文案逐字不变（不提「拼接」）。
+    const noTitle = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: 'x'.repeat(MAX_TASK_PROMPT_LEN + 1),
+    });
+    expect(failureSnapshot(noTitle)).toEqual({
+      code: 'invalid_arguments',
+      message: `prompt 超过 ${MAX_TASK_PROMPT_LEN} 码点上限`,
+      hint: '把指令拆短后重试',
+      retryable: false,
+    });
+    expect(assignCommands(dispatched)).toHaveLength(1);
+  });
+
+  it('inputSchema：title 是可选字符串（type: string），长度不在 schema 里判，required 里没有 title', () => {
+    const schema = taskAssignTool.inputSchema;
+    // @since task_271：schema 不再声明 minLength / maxLength ——
+    //   schema 的长度词只能按**原值**判（门按原值数码点），而合同的尺子是「trim 后 1..80 码点」，
+    //   两把尺子不一致 ⇒ 同一批输入在两条路径上结论不同。长度裁决因此只在 handler 做一次。
+    expect(schema.properties?.title).toMatchObject({ type: 'string' });
+    expect(schema.properties?.title?.minLength).toBeUndefined();
+    expect(schema.properties?.title?.maxLength).toBeUndefined();
+    // required 是真清单（prompt 在里面），而 title 不在 —— title 是可选字段。
+    expect(schema.required).toContain('prompt');
+    expect(schema.required).not.toContain('title');
+  });
+
+  // ── task_271：门与 handler 同一把尺子（长度按 trim 后的码点裁决，只在 handler 做一次）──
+
+  it('门与 handler 同一把尺子：同一批边界输入在「真实 MCP 分发」与「直调 handler」两条路径上结论一致', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    // 这批输入就是 task_267_02 报告里的边界组：空白 / 中间换行 / 尾随换行 / 81 汉字 /
+    // 80 与 81 个 emoji / 首尾空白 + 78 汉字。
+    // 此前两条路径结论不一致（schema 门按**原值**数码点判、handler 按 trim 后判）：
+    //   '  ' + 78 汉字 + '  '（原值 82 码点）经真实路径被门拒、直调 handler 却放行。
+    // 现在长度只在 handler 裁决（trim 后 1..80 码点）⇒ 两条路径必须给出同一个结论。
+    const rejected: ReadonlyArray<{
+      readonly label: string;
+      readonly title: string;
+      readonly message: string;
+      readonly hint: string;
+    }> = [
+      { label: '空白标题', title: '   ', message: 'title 不能为空', hint: TITLE_HINTS.blank },
+      { label: '中间换行', title: '熔断\n可观测口', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '尾随换行', title: '熔断可观测口\n', message: 'title 不能含换行', hint: TITLE_HINTS.newline },
+      { label: '81 个汉字', title: '汉'.repeat(81), message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong },
+      { label: '81 个 emoji', title: '😀'.repeat(81), message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong },
+    ];
+
+    for (const { label, title, message, hint } of rejected) {
+      const direct = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      const gated = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      // 两条路径：同一个码、同一条文案、同一个 hint（结论一致 = 文案逐字也一致）。
+      expect({ label, direct: failureSnapshot(direct) }).toEqual({
+        label,
+        direct: { code: 'invalid_arguments', message, hint, retryable: false },
+      });
+      if (gated.ok) throw new Error(`应当拒收：${label}`);
+      expect({ label, gated: gated.error }).toMatchObject({
+        label, gated: { code: 'invalid_arguments', message, hint },
+      });
+    }
+
+    // 放行组：80 个 emoji（恰好到上限）、首尾空白包着 78 个汉字（trim 后 78 码点）。
+    const accepted: ReadonlyArray<{ readonly label: string; readonly title: string; readonly trimmed: string }> = [
+      { label: '80 个 emoji', title: '😀'.repeat(80), trimmed: '😀'.repeat(80) },
+      { label: '首尾空白 + 78 汉字', title: `  ${'汉'.repeat(78)}  `, trimmed: '汉'.repeat(78) },
+    ];
+
+    for (const { label, title, trimmed } of accepted) {
+      const direct = await callAssign(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      const gated = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      if (!gated.ok) throw new Error(`应当放行：${label}`);
+      expect({ label, direct: direct.title, gated: gated.data.title }).toEqual({
+        label, direct: trimmed, gated: trimmed,
+      });
+    }
+
+    // 拒的没派出去、放行的派了（每条放行输入走两条路径 ⇒ 两条派单命令）——
+    // 零副作用只对被拒的那批成立。
+    expect(assignCommands(dispatched)).toHaveLength(accepted.length * 2);
+  });
+
+  it('目标标题上限是单一来源：GOAL_TITLE_MAX（= 80）即派单标题上限，schema 不再自带一份', async () => {
+    // 钉住数值：GOAL_TITLE_MAX 一旦被改成别的数，这条先红（上限只有一个事实源）。
+    expect(GOAL_TITLE_MAX).toBe(80);
+    // schema 不再声明长度 ⇒ 上限没有第二份副本（此前 schema 的 maxLength 与 handler 各一份，且尺子不同）。
+    expect(taskAssignTool.inputSchema.properties?.title?.maxLength).toBeUndefined();
+    expect(taskAssignTool.inputSchema.properties?.title?.minLength).toBeUndefined();
+
+    const host = makeHost();
+    // handler 的边界跟着常量走：恰好 GOAL_TITLE_MAX 码点放行、+1 拒。
+    const atLimit = await callAssign(host, {
+      character: 'ch_kimi', prompt: '合规正文', title: '汉'.repeat(GOAL_TITLE_MAX),
+    });
+    expect(atLimit.title).toBe('汉'.repeat(GOAL_TITLE_MAX));
+
+    const overLimit = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: '合规正文', title: '汉'.repeat(GOAL_TITLE_MAX + 1),
+    });
+    expect(failureSnapshot(overLimit)).toEqual({
+      code: 'invalid_arguments',
+      message: `title 超过 ${GOAL_TITLE_MAX} 码点上限`,
+      hint: TITLE_HINTS.tooLong,
+      retryable: false,
+    });
+  });
+
+  it('title 给了但 prompt 是空白 → 仍报 prompt 不能为空（与不带 title 时同一条错误、同一 hint），零派单命令', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    const withTitle = await captureAssignFailure(host, {
+      character: 'ch_kimi', title: '只有标题', prompt: '   ',
+    });
+    const withoutTitle = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '   ' });
+
+    // 现有文案来自 requireString（「参数 prompt 不能为空」），hint 是 invalid_arguments 的目录缺省值。
+    expect(failureSnapshot(withTitle)).toEqual({
+      code: 'invalid_arguments',
+      message: '参数 prompt 不能为空',
+      hint: '按工具 description 里的边界改参数后重试',
+      retryable: false,
+    });
+    expect(withTitle.message).toContain('prompt 不能为空');
+    // 「仍然」：带不带 title，空 prompt 报的是同一条错误（标题不能把空正文带过去）。
+    expect(failureSnapshot(withTitle)).toEqual(failureSnapshot(withoutTitle));
+
+    // 真实分发路径同理：门放行（title 是字符串就过门），handler 以同一条错误拒收。
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi', title: '只有标题', prompt: '   ',
+    });
+    expect(envelope).toMatchObject({
+      ok: false, error: { code: 'invalid_arguments', message: '参数 prompt 不能为空' },
+    });
+
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('title 给了但不是字符串（显式 null / 数字 / 布尔 / 对象 / 数组）→ invalid_arguments，零派单命令', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    for (const title of [null, 123, true, {}, []]) {
+      // 直调 handler：读取器自己拒（不靠门）。
+      const failure = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      expect({ title, ...failureSnapshot(failure) }).toEqual({
+        title, code: 'invalid_arguments', message: '参数 title 必须是字符串',
+        hint: '按工具 description 里的边界改参数后重试', retryable: false,
+      });
+      // 经门：schema 的 type: string 先拒，文案同款。
+      const envelope = await callAssignViaGate(host, { character: 'ch_kimi', prompt: '合规正文', title });
+      expect(envelope).toMatchObject({
+        ok: false, error: { code: 'invalid_arguments', message: '参数 title 必须是字符串' },
+      });
+    }
+
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('title 长度按码点算且 trim 后回显：80 个汉字 / 80 个 emoji 放行，81 个 emoji 拒', async () => {
+    const host = makeHost();
+
+    const han80 = await callAssign(host, { character: 'ch_kimi', prompt: '汉字边界', title: '汉'.repeat(80) });
+    expect(han80.title).toBe('汉'.repeat(80));
+
+    // emoji 是星平面字符（1 码点 = 2 个 UTF-16 单元）：80 个是 80 码点 / 160 个 UTF-16 单元 —— 按码点放行。
+    const emoji80 = await callAssign(host, { character: 'ch_kimi', prompt: '码点口径', title: '😀'.repeat(80) });
+    expect(emoji80.title).toBe('😀'.repeat(80));
+    const emoji81 = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '码点口径', title: '😀'.repeat(81) });
+    expect(emoji81).toMatchObject({
+      code: 'invalid_arguments', message: 'title 超过 80 码点上限', hint: TITLE_HINTS.tooLong,
+    });
+
+    // 首尾空白不进标题（trim 后回显），正文不受影响。
+    const padded = await callAssign(host, { character: 'ch_kimi', prompt: 'trim 口径', title: '\t 熔断可观测口 \t' });
+    expect(padded.title).toBe('熔断可观测口');
+    expect(store.getState().tasks?.find((task) => task.id === padded.task_id)?.prompt).toBe(
+      '# 熔断可观测口\n\ntrim 口径'
+    );
+  });
+
+  it('幂等重放同样回显本次调用给的 title：带同样标题回显；重放时不带就如实回 null；core 只建单一次', async () => {
+    const { host, dispatched } = makeRecordingHost({ findTaskByIdempotencyKey: async () => null });
+    const key = 'req-title-replay-1';
+    const prompt = '只执行一次';
+
+    const first = await callAssign(host, {
+      character: 'ch_kimi', prompt, idempotencyKey: key, title: '带标题的幂等单',
+    });
+    const replaySameTitle = await callAssign(host, {
+      character: 'ch_kimi', prompt, idempotencyKey: key, title: '带标题的幂等单',
+    });
+    const replayWithoutTitle = await callAssign(host, { character: 'ch_kimi', prompt, idempotencyKey: key });
+    const replayOtherTitle = await callAssign(host, {
+      character: 'ch_kimi', prompt, idempotencyKey: key, title: '重放时换了个标题',
+    });
+
+    expect(first).toMatchObject({ title: '带标题的幂等单', idempotent_replay: false });
+    expect(replaySameTitle).toMatchObject({
+      task_id: first.task_id, title: '带标题的幂等单', idempotent_replay: true,
+    });
+    expect(replayWithoutTitle).toMatchObject({
+      task_id: first.task_id, title: null, idempotent_replay: true,
+    });
+    // 回执只说**本次调用**说了什么，不替既有任务编标题。
+    expect(replayOtherTitle).toMatchObject({
+      task_id: first.task_id, title: '重放时换了个标题', idempotent_replay: true,
+    });
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+    // 落库的需求全文始终是首次派单的那份（重放不改写既有任务），派单命令也只发过一次。
+    expect(store.getState().tasks?.[0]?.prompt).toBe('# 带标题的幂等单\n\n只执行一次');
+    expect(assignCommands(dispatched)).toHaveLength(1);
+
+    // 重放时标题非法 → 仍然拒收（校验先于幂等查重），不建单。
+    const invalid = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt, idempotencyKey: key, title: '   ',
+    });
+    expect(invalid).toMatchObject({ code: 'invalid_arguments', message: 'title 不能为空' });
+    expect(store.getState().tasks ?? []).toHaveLength(1);
+    expect(assignCommands(dispatched)).toHaveLength(1);
+  });
+
+  it('幂等重放走持久层读口（内存快照里没有那条任务）时同样回显本次调用给的 title，且不发派单命令', async () => {
+    const persisted: PersistedTaskRecord = {
+      id: 'task_persisted_1',
+      characterId: 'ch_kimi',
+      prompt: '# 重启前的标题\n\n重启前派的单',
+      status: 'completed',
+      output: '',
+      createdAt: 1,
+      startedAt: 2,
+      endedAt: 3,
+      idempotencyKey: 'req-title-persisted-1',
+    };
+    const { host, dispatched } = makeRecordingHost({
+      findTaskByIdempotencyKey: async (key) => (key === persisted.idempotencyKey ? persisted : null),
+    });
+
+    const withTitle = await callAssign(host, {
+      character: 'ch_kimi', prompt: '重启前派的单', idempotencyKey: 'req-title-persisted-1', title: '重启前的标题',
+    });
+    const withoutTitle = await callAssign(host, {
+      character: 'ch_kimi', prompt: '重启前派的单', idempotencyKey: 'req-title-persisted-1',
+    });
+
+    expect(withTitle).toMatchObject({
+      task_id: 'task_persisted_1', status: 'completed', title: '重启前的标题', idempotent_replay: true,
+    });
+    expect(withoutTitle).toMatchObject({
+      task_id: 'task_persisted_1', title: null, idempotent_replay: true,
+    });
+    expect(dispatched).toHaveLength(0);
+  });
+
+  it('统一 schema 门不拦 title：全字段（含 title）经真实 MCP 分发路径放行，落库的需求全文首行是标题', async () => {
+    // 幂等键走内存查重：显式给空持久层（与既有幂等用例同做法），隔离测试不碰 SQLite。
+    const host = makeHost({ findTaskByIdempotencyKey: async () => null });
+    const body = '经真实分发路径派出的全字段合同';
+
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi',
+      prompt: body,
+      title: '门放行的标题',
+      mission_id: null,
+      timeout_ms: 1_100_000,
+      idle_timeout_ms: 90_000,
+      max_output_events: 300,
+      workspace: { base_ref: 'HEAD', branch: 'stratix/gate-title', retain: true },
+      allowedPaths: ['src/app'],
+      forbiddenPaths: [],
+      verificationCommands: ['npm test'],
+      origin: 'agent',
+      driver: 'driver_gate',
+      idempotencyKey: 'req-gate-title',
+    });
+
+    expect(envelope.ok).toBe(true);
+    const data = (envelope as { data: AssignData }).data;
+    expect(data).toMatchObject({
+      status: 'queued',
+      title: '门放行的标题',
+      origin: 'agent',
+      idempotency_key: 'req-gate-title',
+      idempotent_replay: false,
+    });
+    expect(data.workspace).toMatchObject({
+      base_ref: 'HEAD', branch: 'stratix/gate-title', retain: true,
+    });
+    // 门没把 title 当未知字段拒掉，也没把它吞掉：落库的需求全文带着标题首行。
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)?.prompt).toBe(
+      `# 门放行的标题\n\n${body}`
+    );
+  });
+});
+
+// ============================================================================
+// 容量守门与 core 同一把尺子（@since task_277）
+//
+// 真机事故（2026-12-07）：服务重启后世界态里有 100 条任务（63 completed + 36 failed +
+//   1 running），经 MCP 派单被拒 task_capacity_exceeded「任务队列已满（上限 100）」——
+//   但 99 条是**终态历史**，core 的 assignTask 本来就会先腾位子（只丢终态历史）再建单。
+//   ⇒ 是 MCP 工具的**前置守门**把终态历史也算进了容量，命令根本没发到 core。
+//   开机恢复每次都把世界态装满到上限 ⇒ 每次重启之后 MCP 派单入口都是死的，重启也解不开。
+//
+// 本块断言的是**同一把尺子**：容量 = 在办任务数（终态历史不算数），
+//   且上限是**每副本**的（别的副本的任务不占本副本的位子）。
+// ============================================================================
+
+describe('stratix_task_assign：容量守门与 core 同一把尺子（task_277）', () => {
+  let store: CoreStore;
+  let stopRuntime: (() => void) | undefined;
+  let dispatched: HudCommand[];
+
+  /** 另一个物理副本的 id（与本副本的 activeInstanceId 不同）。 */
+  const OTHER_INSTANCE = 'wsp_other';
+
+  /**
+   * 造一批终态历史任务（completed / failed 混合 —— 真机事故就是这两种占绝大多数）。
+   * 终态历史**不占位子**：它们只是世界态里的旧记录。
+   */
+  const settledTasks = (count: number, tag: string, instanceId?: string): CharacterTask[] =>
+    Array.from({ length: count }, (_, i): CharacterTask => ({
+      id: `task_settled_${tag}_${i}`,
+      characterId: 'ch_kimi',
+      prompt: `历史任务 ${tag} ${i}`,
+      status: i % 2 === 0 ? 'completed' : 'failed',
+      createdAt: 1000 + i,
+      startedAt: 1100 + i,
+      endedAt: 1200 + i,
+      output: '收尾了',
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /**
+   * 造一批**在办**任务（running / queued 混合）—— 这才是真正占位子的那种。
+   */
+  const activeTasks = (count: number, tag: string, instanceId?: string): CharacterTask[] =>
+    Array.from({ length: count }, (_, i): CharacterTask => ({
+      id: `task_active_${tag}_${i}`,
+      characterId: 'ch_kimi',
+      prompt: `在办任务 ${tag} ${i}`,
+      status: i % 2 === 0 ? 'running' : 'queued',
+      createdAt: 1000 + i,
+      startedAt: i % 2 === 0 ? 1100 + i : null,
+      endedAt: null,
+      output: '',
+      ...(instanceId ? { instanceId } : {}),
+    }));
+
+  /**
+   * 起一份隔离的世界态：真 core 运行时 + 真总线（派单真的过一遍 core 状态机）。
+   *
+   * why 先停掉上一个运行时：core runtime 订阅的是**进程内全局总线** ——
+   *   两个 runtime 同时在跑时，一条派单命令会被两个 store 都接走（串台）。
+   */
+  const bootWorld = (tasks: CharacterTask[], activeInstanceId?: string): McpHost => {
+    stopRuntime?.();
+    store = makeStore({
+      tasks,
+      ...(activeInstanceId ? { activeInstanceId } : {}),
+    });
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+    dispatched = [];
+    return createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+    });
+  };
+
+  beforeEach(() => {
+    dispatched = [];
+  });
+
+  afterEach(() => {
+    stopRuntime?.();
+  });
+
+  /** 记录下来的派单命令（task.assign）—— 数它就知道命令到底发出去没有。 */
+  const assignCommands = (): HudCommand[] =>
+    dispatched.filter((command) => command.type === 'task.assign');
+
+  /** 派单必须失败：抓下业务错误；没抛就当场失败（不许「没报错也过」）。 */
+  const captureAssignFailure = async (
+    host: McpHost,
+    args: Record<string, unknown>
+  ): Promise<McpToolError> => {
+    try {
+      await callAssign(host, args);
+    } catch (error) {
+      if (!(error instanceof McpToolError)) throw error;
+      return error;
+    }
+    throw new Error(`应当拒单：${JSON.stringify(args)}`);
+  };
+
+  it('事故复现：99 条终态历史 + 1 条在办 ⇒ 派单成功（终态历史不算占位子）', async () => {
+    // 真机事故原样：63 completed + 36 failed + 1 running = 100 条（正好顶到上限）。
+    const host = bootWorld([
+      ...settledTasks(63, 'a'),
+      ...settledTasks(36, 'b'),
+      ...activeTasks(1, 'run'),
+    ]);
+    expect(store.getState().tasks).toHaveLength(100);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '重启后也要能派单' });
+
+    // 命令真的发出去了（不再被前置守门拦在门外）。
+    expect(assignCommands()).toHaveLength(1);
+    // 任务真的落库了（core 腾位子后建的，不只是回执自说自话）。
+    const created = store.getState().tasks?.find((task) => task.id === data.task_id);
+    expect(created).toMatchObject({ characterId: 'ch_kimi', status: 'queued', prompt: '重启后也要能派单' });
+  });
+
+  it('真的满了仍拒：100 条在办任务（running / queued）⇒ task_capacity_exceeded，零派单命令', async () => {
+    const host = bootWorld(activeTasks(100, 'full'));
+
+    const failure = await captureAssignFailure(host, { character: 'ch_kimi', prompt: '真满了就该拒' });
+
+    expect(failure.code).toBe('task_capacity_exceeded');
+    expect(failure.message).toBe(`任务队列已满（上限 ${MAX_TASKS}）`);
+    expect(failure.hint).toBe('等在办任务收尾后重试');
+    // 命令一条都没发出去（拒单零副作用）。
+    expect(assignCommands()).toHaveLength(0);
+    expect(store.getState().tasks).toHaveLength(100);
+  });
+
+  it('副本口径：别的副本的任务（终态或在办各验一组）不占本副本的位子 ⇒ 派单成功', async () => {
+    // 本副本是空的；100 条在办任务全在别的副本上 ⇒ 本副本的位子一个没被占。
+    const host = bootWorld(activeTasks(100, 'other', OTHER_INSTANCE), DEFAULT_INSTANCE_ID);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '别的副本满不算我满' });
+
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+  });
+
+  it('副本口径：别的副本的 100 条**终态历史**也不占本副本的位子 ⇒ 派单成功', async () => {
+    const host = bootWorld(settledTasks(100, 'other', OTHER_INSTANCE), DEFAULT_INSTANCE_ID);
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '别的副本的历史也不算我满' });
+
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+  });
+
+  it('边界：99 条在办 + 0 条终态 ⇒ 成功（腾位子后 99 < 100）；100 条在办 ⇒ 拒', async () => {
+    // 99 条在办：还没顶到上限 ⇒ 放行。
+    const okHost = bootWorld(activeTasks(99, 'edge'));
+    const data = await callAssign(okHost, { character: 'ch_kimi', prompt: '九十九条还能派' });
+    expect(assignCommands()).toHaveLength(1);
+    expect(store.getState().tasks?.find((task) => task.id === data.task_id)).toMatchObject({
+      status: 'queued',
+    });
+
+    // 100 条在办：正好顶到上限 ⇒ 拒。
+    const fullHost = bootWorld(activeTasks(100, 'edge_full'));
+    const failure = await captureAssignFailure(fullHost, { character: 'ch_kimi', prompt: '一百条就得拒' });
+    expect(failure.code).toBe('task_capacity_exceeded');
+    expect(assignCommands()).toHaveLength(0);
   });
 });
 
@@ -428,7 +1597,7 @@ describe('stratix_task_cancel', () => {
     );
   });
 
-  it('running 相位不可取消 → task_not_cancellable（不强杀在跑的任务）', async () => {
+  it('running 相位：不再 task_not_cancellable，改走受控停止（task_252）', async () => {
     const host = makeHost();
     const assigned = await callAssign(host, { character: 'ch_kimi', prompt: '在跑的单' });
 
@@ -440,10 +1609,11 @@ describe('stratix_task_cancel', () => {
       await callCancel(host, { task_id: assigned.task_id });
       throw new Error('应当抛错');
     } catch (error) {
-      expect((error as McpToolError).code).toBe('task_not_cancellable');
-      expect((error as McpToolError).retryable).toBe(false);
+      // 不再是"排队口径"的 task_not_cancellable：这个 host 没有执行环（没有 stopTask 端口），
+      // 如实报 internal_error —— 不能只改状态而让进程继续跑。
+      expect((error as McpToolError).code).toBe('internal_error');
     }
-    // 状态没被改写。
+    // 状态没被改写（停不掉就不假装停了）。
     expect(store.getState().tasks?.find((task) => task.id === assigned.task_id)?.status).toBe(
       'running'
     );
@@ -489,5 +1659,454 @@ describe('stratix_task_cancel', () => {
     expect(store.getState().tasks?.find((task) => task.id === assigned.task_id)?.status).toBe(
       'queued'
     );
+  });
+});
+
+// ============================================================================
+// 受控停止在跑的任务（task_252）
+// ============================================================================
+
+/**
+ * 受控停止的真执行环夹具：core 运行时 + 真 task manager + **真 task-service**
+ * （transport 挂起到被 abort ⇒ 复刻 cli-transport 的终止路径）。
+ *
+ * why 用真执行环而不是打桩 stopTask 端口：停止这件事的成败全在
+ *   「abort → transport 收尾 → 任务终态 → 队列继续」这条链上 ——
+ *   打桩端口只能证明"工具调了端口"，证明不了"worker 真的停了"。
+ */
+describe('stratix_task_cancel：受控停止在跑的任务（task_252）', () => {
+  interface StopHarness {
+    readonly host: McpHost;
+    readonly store: CoreStore;
+    readonly manager: ReturnType<typeof createTaskManager>;
+    /** 终态回流记录（每条任务恰好一条）。 */
+    readonly settled: TaskPersistRecord[];
+    /** 停止口的调用记录（评估自循环边界那条用它证明"没被调用"）。 */
+    readonly stopCalls: Array<{ taskId: string; reason: string }>;
+    stop(): void;
+  }
+
+  function makeStopHarness(options: {
+    /** 角色所属副本（缺省 = 默认沙盒）。 */
+    readonly characterInstanceId?: string;
+    /** 角色的活跃 driver（缺省 = 不接管 ⇒ 活跃 driver 仍是内置副驾）。 */
+    readonly activeDriver?: string;
+    /**
+     * 任务结果读口（评估自循环状态从那儿读）。
+     *
+     * 缺省 = **读口在、明确回报没有自循环**（与生产同形：生产组合根同时挂 taskResults 与
+     * stopTask）⇒ 普通停止放行。
+     * `'absent'` = 宿主没挂读口；`'broken'` = 读口抛错 ⇒ 两者都**无法确认**有没有进行中的
+     * 自循环 ⇒ fail-closed（task_252 R2：确认不了就不停）。
+     */
+    readonly taskResults?: TaskResultService | 'absent' | 'broken';
+    /** plan-first 人设 ⇒ 计划轮结束即挂起（awaiting_approval）。 */
+    readonly planFirst?: boolean;
+  } = {}): StopHarness {
+    const character = {
+      id: 'ch_kimi',
+      name: 'Kimi',
+      persona: options.planFirst ? '你是 Kimi\n# 行为规则 RULES\n- 先出计划，经批准后再执行' : '你是 Kimi',
+      level: 7,
+      experience: 120,
+      agentKind: 'kimi' as const,
+      ...(options.characterInstanceId ? { instanceId: options.characterInstanceId } : {}),
+    };
+    const store = makeStore({ characters: [character] });
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    const manager = createTaskManager({ store });
+    const settled: TaskPersistRecord[] = [];
+    const taskService = createTaskService({
+      getState: () => store.getState(),
+      taskManager: manager,
+      createTransport: () => ({
+        spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => ({
+          async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+            if (options.planFirst) {
+              // 计划轮：吐计划 + PLAN_WAIT ⇒ 任务挂起等批准（无 CLI 在跑）。
+              yield { type: 'message', text: '一、摸底。\nPLAN_WAIT\n' };
+              yield { type: 'done', exitCode: 0, text: '一、摸底。\nPLAN_WAIT\n', sessionId: 'sess-1' };
+              return;
+            }
+            yield { type: 'message', text: '开工了' };
+            const signal = spawnOptions?.signal;
+            if (!signal) return;
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) {
+                resolve();
+                return;
+              }
+              signal.addEventListener('abort', () => resolve(), { once: true });
+            });
+            yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+          },
+        }),
+      }),
+      onTaskSettled: (record) => settled.push(record),
+    });
+    const stopService = taskService.start();
+    const drivers = createTaskDriverService();
+    if (options.activeDriver) drivers.claim(DEFAULT_INSTANCE_ID, options.activeDriver);
+    const stopCalls: Array<{ taskId: string; reason: string }> = [];
+    // 读口装配（task_252 R2）：默认「读口在、明确没有自循环」⇒ 放行；
+    // 'absent' = 没挂读口；'broken' = 读口抛错 ⇒ 两者都无法确认 ⇒ fail-closed。
+    const taskResultsPort = options.taskResults === undefined
+      ? makeTaskResults()
+      : options.taskResults === 'absent'
+        ? undefined
+        : options.taskResults === 'broken'
+          ? makeTaskResults({ get: async () => { throw new Error('读口炸了'); } })
+          : options.taskResults;
+    const host = createCoreMcpHost({
+      store,
+      dispatch: emitCommand,
+      drivers,
+      defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      stopTask: (taskId, reason) => {
+        stopCalls.push({ taskId, reason });
+        return taskService.stopTask(taskId, reason);
+      },
+      ...(taskResultsPort ? { taskResults: taskResultsPort } : {}),
+    });
+    return {
+      host,
+      store,
+      manager,
+      settled,
+      stopCalls,
+      stop: () => {
+        stopService();
+        stopRuntime();
+      },
+    };
+  }
+
+  /** 让微任务跑几拍（执行环是 fire-and-forget 的异步链路）。 */
+  async function flush(times = 24): Promise<void> {
+    for (let i = 0; i < times; i += 1) await Promise.resolve();
+  }
+
+  /** 调用取消工具并断言它**失败**（拿错误码）。 */
+  async function callCancelExpectError(
+    host: McpHost,
+    args: Record<string, unknown>,
+  ): Promise<McpToolError> {
+    try {
+      await taskCancelTool.handler(args, host);
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      return error as McpToolError;
+    }
+    throw new Error('应当抛错');
+  }
+
+  it('running 相位：受控停止（不再 task_not_cancellable）→ abort → 收尾 → 终态 failed', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(data.previous_status).toBe('running');
+    expect(data.idempotent).toBe(false);
+    expect(data.reason).toContain(DEFAULT_EXTERNAL_TASK_DRIVER);
+    // 回执带的是**终态**（停止是异步收尾 ⇒ 工具侧有界等它落下来，最多 3s）。
+    expect(data.status).toBe('failed');
+    expect(data.output).toContain('已中断：');
+
+    await flush();
+    const stored = h.store.getState().tasks!.find((t) => t.id === task!.id);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.output).toContain('已中断：');
+    // 收尾恰好一次
+    expect(h.settled).toHaveLength(1);
+    h.stop();
+  });
+
+  it('无权 driver → driver_not_active（不是活跃编排者就停不了）', async () => {
+    const h = makeStopHarness({ activeDriver: 'someone:else' });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('driver_not_active');
+    expect(error.retryable).toBe(false);
+    // 停止口压根没被调用 ⇒ 任务没被碰
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('跨副本的任务 → task_not_found（别的项目的活儿不归这个 driver 管）', async () => {
+    const h = makeStopHarness({
+      characterInstanceId: 'proj_other',
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '别的项目在跑的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('task_not_found');
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('重复停止幂等：第二次回 idempotent=true，且只收尾一次', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const first = await callCancel(h.host, { task_id: task!.id });
+    expect(first.idempotent).toBe(false);
+    const second = await callCancel(h.host, { task_id: task!.id });
+    expect(second.idempotent).toBe(true);
+    expect(second.stopped).toBe(true);
+
+    await flush();
+    // 只收尾一次（不双 settle）
+    expect(h.settled).toHaveLength(1);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('awaiting_approval：受控停止 → 释放审批占位 → 终态 failed（无 CLI 在跑也不假停）', async () => {
+    const h = makeStopHarness({ activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER, planFirst: true });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '先出计划' });
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('awaiting_approval');
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(data.previous_status).toBe('awaiting_approval');
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('挂着进行中的评估自循环 → 拒绝普通停止（自循环的停止仍走既有 evaluation halt）', async () => {
+    const taskResults = makeTaskResults({ evaluation: { status: 'running' } });
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults,
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('task_not_cancellable');
+    expect(error.message).toContain('评估自循环');
+    // 停止口没被调用 ⇒ 普通取消**没有冒名**自循环的停止
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('自循环读口抛错 → fail-closed：拒绝停止（internal_error），停止口零调用', async () => {
+    // 首轮口径是"读不到就不拒"（读口抛错 = 当作没查到自循环）⇒ 读口一坏，普通停止照放行
+    // ⇒ 自循环还在跑、父任务被打死 ⇒ 半截现场。现在读口明确回报"不知道"就不放行。
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: 'broken',
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    // 可读：说清是"读口不可用"，不是"停不掉"
+    expect(error.message).toContain('读口不可用');
+    expect(error.hint).toContain('evaluation halt');
+    // 停止口**零调用** ⇒ 任务没被碰
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('自循环读口缺席（宿主没挂 taskResults）→ 同样 fail-closed：停止口零调用', async () => {
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: 'absent',
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const error = await callCancelExpectError(h.host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    expect(error.message).toContain('读口不可用');
+    expect(h.stopCalls).toHaveLength(0);
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    h.stop();
+  });
+
+  it('读口明确回报没有自循环 → 放行（普通停止照走）', async () => {
+    const h = makeStopHarness({
+      activeDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      taskResults: makeTaskResults({ evaluation: null }),
+    });
+    const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    await flush();
+
+    const data = await callCancel(h.host, { task_id: task!.id });
+    expect(data.stopped).toBe(true);
+    expect(h.stopCalls).toHaveLength(1);
+    await flush();
+    expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('failed');
+    h.stop();
+  });
+
+  it('本进程没有执行环 → internal_error（如实说清，绝不假装停掉了）', async () => {
+    const store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    const manager = createTaskManager({ store });
+    const task = manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+    manager.startTask(task!.id);
+
+    // 这个宿主**同时缺** taskResults 与 stopTask ⇒ 走既有的「无执行环」错误，
+    // 不是新增的"读口不可用"分支（不新增状态 / 不新增工具）。
+    const host = createCoreMcpHost({ store, dispatch: emitCommand });
+    const error = await callCancelExpectError(host, { task_id: task!.id });
+    expect(error.code).toBe('internal_error');
+    expect(error.message).toContain('执行环');
+    // 状态没被改写
+    expect(store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    stopRuntime();
+  });
+});
+
+/**
+ * 「在档但被换出活跃副本」⇒ character_not_in_active_instance（mission_1796650494948_11 R2）。
+ *
+ * 背景：进出副本走 store.replaceEntities **整份替换** —— 有界面客户端进了别的副本之后，
+ * 本副本的角色对只认 state.characters 的守门就是 unknown_character（2026-12-07 事故：
+ * 21:25–21:31 派单连续「未找到角色」，21:38 重启后恢复）。宿主挂了 findCharacterRecord
+ * （store 里没有 ⇒ characters 表）之后，这一档与「不存在」分开报；守门照旧拒绝，不放宽。
+ */
+describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not_in_active_instance（mission_1796650494948_11 R2）', () => {
+  const ACTIVE = 'wsp_uc_active';
+  const OWNER = 'wsp_uc_swapped';
+
+  /** 在档、但被换出当前活跃副本世界态的角色（只在 characters 表那一侧）。 */
+  const swappedRecord = makeStore().getState().characters[0];
+  const swapped = { ...swappedRecord, id: 'ch_swp', name: '被换出的人', instanceId: OWNER };
+
+  function makeGateHost(
+    overrides: Partial<CoreMcpHostOptions>,
+    stateOverrides: Partial<WorldState> = {}
+  ): { host: McpHost; dispatched: unknown[] } {
+    const dispatched: unknown[] = [];
+    // 世界态 = 活跃副本的那一份：名册里一个角色都没有（都被换出了）。
+    const gateStore = makeStore({ characters: [], units: [], ...stateOverrides });
+    const host = createCoreMcpHost({ store: gateStore, dispatch: (command) => dispatched.push(command), ...overrides });
+    return { host, dispatched };
+  }
+
+  /** 走完整分发路径（协议层 → 注册表 → handler），取失败信封本体。 */
+  async function assignFailure(host: McpHost, character: string): Promise<Record<string, unknown>> {
+    const server = createDefaultMcpServer(host);
+    const response = (await server.handlePayload({
+      jsonrpc: '2.0',
+      id: 'uc-r2',
+      method: 'tools/call',
+      params: {
+        name: 'stratix_task_assign',
+        arguments: { character, prompt: '干活', workspace: {}, allowedPaths: ['src'], verificationCommands: ['npm test'] },
+      },
+    })) as JsonRpcSuccessResponse;
+    const result = response.result as ToolCallResult;
+    expect(result.isError).toBe(true);
+    return (JSON.parse(result.content[0]?.text ?? '{}') as { error: Record<string, unknown> }).error;
+  }
+
+  it('① 宿主挂了 findCharacterRecord、角色在档但不在 state.characters ⇒ character_not_in_active_instance（details 三字段 + message 逐字）', async () => {
+    const { host, dispatched } = makeGateHost(
+      { resolveCharacter: (characterId) => (characterId === 'ch_swp' ? swapped : undefined) },
+      { activeInstanceId: ACTIVE }
+    );
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error).toEqual({
+      code: 'character_not_in_active_instance',
+      message:
+        '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：wsp_uc_active；角色归属：wsp_uc_swapped）'
+        + '—— 世界态跟着界面进入的副本走，有客户端切走了副本',
+      retryable: false,
+      hint: '让界面切回该角色所在的副本，或重启服务（开机会从快照与库整份恢复名册）；不要换 id 重试',
+      details: { character_id: 'ch_swp', character_instance: 'wsp_uc_swapped', active_instance: 'wsp_uc_active' },
+    });
+    // 守门照旧拒绝：一条命令都没发出去（零副作用）。
+    expect(dispatched).toEqual([]);
+  });
+
+  it('大厅态（活跃副本为 null）：message 写「大厅」，details.active_instance 保持 null', async () => {
+    const { host, dispatched } = makeGateHost(
+      { resolveCharacter: (characterId) => (characterId === 'ch_swp' ? swapped : undefined) },
+      { activeInstanceId: null }
+    );
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error.code).toBe('character_not_in_active_instance');
+    expect(error.message).toBe(
+      '角色「ch_swp」在档，但不在当前活跃副本的世界态里（活跃副本：大厅；角色归属：wsp_uc_swapped）'
+      + '—— 世界态跟着界面进入的副本走，有客户端切走了副本'
+    );
+    expect(error.details).toEqual({
+      character_id: 'ch_swp',
+      character_instance: 'wsp_uc_swapped',
+      active_instance: null,
+    });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('② 两处都没有（store 与 characters 表都查不到）⇒ 仍是 unknown_character，文案与今天逐字相同（对照）', async () => {
+    const { host, dispatched } = makeGateHost({ resolveCharacter: () => undefined }, { activeInstanceId: ACTIVE });
+
+    const error = await assignFailure(host, 'ch_ghost');
+
+    expect(error).toEqual({
+      code: 'unknown_character',
+      message: '未找到角色「ch_ghost」的档案',
+      retryable: false,
+      hint: '用 stratix_registry 查可用的角色 id',
+    });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('③ 宿主没挂 findCharacterRecord ⇒ 被换出的角色仍回 unknown_character（旧行为逐字不变）', async () => {
+    const { host, dispatched } = makeGateHost({}, { activeInstanceId: ACTIVE });
+    expect('findCharacterRecord' in host).toBe(false);
+
+    const error = await assignFailure(host, 'ch_swp');
+
+    expect(error).toEqual({
+      code: 'unknown_character',
+      message: '未找到角色「ch_swp」的档案',
+      retryable: false,
+      hint: '用 stratix_registry 查可用的角色 id',
+    });
+    expect(dispatched).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 作用域令牌入参载体（SAC FIX5 · R3-03 半边收口）：白名单里已实现的只读任务工具声明 scope_token，
+// 带令牌的 worker 查状态 / 读结果不再被 schema 门（additionalProperties:false）拒成 invalid_arguments。
+// ============================================================================
+
+describe('stratix_task_status / stratix_task_result · scope_token 入参声明（SAC FIX5 · R3-03 半边）', () => {
+  it('inputSchema：两件工具都收可选的 scope_token（B05b 同一形状），task_id 必填不变', () => {
+    for (const spec of [taskStatusTool, taskResultTool]) {
+      const schema = spec.inputSchema as { properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: boolean };
+      expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
+      expect(schema.required).toEqual(['task_id']);
+      expect(schema.additionalProperties).toBe(false);
+    }
   });
 });

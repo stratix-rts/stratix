@@ -34,6 +34,11 @@
  *   承接人卡片的重画走自己的判重签名（覆盖全体角色的忙闲，比面板签名宽 —— 面板签名只看
  *   选中单位，别的角色排队变化也该实时反映在卡片上）。提交时手动选择 > 自动推荐解析 >
  *   表单角色（038 行为兜底），指定承接人经 targetCharacterId 落 core 校验直达目标队列。
+ * @since task_1796739400801_15（mission_34 S2）：单任务模式改**合同式派单**（目标 / 位置 / 交付
+ *   三栏，`[data-role="contract-fields"]`；prompt 由 agent-catalog.ts 的 buildContractTaskPrompt 拼成
+ *   固定三段）；`data-role="task-input"` 只留给流水线模式当议题源文本，两套输入的显隐收口在
+ *   syncFormInputVisibility。详情区「上下文：开 / 关」按钮下方加一行人话说明
+ *   （CONTEXT_NOTE_ON / CONTEXT_NOTE_OFF，agent-catalog.ts）；编组行「取消选择」加悬停说明。
  */
 
 import { MAX_TASK_PROMPT_LEN, type AgentKind, type CharacterView, type HudCommand, type WorldState } from '../../core/types';
@@ -54,10 +59,14 @@ import type {
 import {
   agentPanelSignature,
   buildAgentCommand,
+  buildContractTaskPrompt,
   buildTaskApproveCommand,
   buildTaskAssignCommand,
   buildTaskCancelCommand,
   buildTaskRejectCommand,
+  CAPABILITIES_UNEVALUATED_TEXT,
+  CONTEXT_NOTE_OFF,
+  CONTEXT_NOTE_ON,
   resolveAgentPanel,
 } from './agent-catalog';
 // 流水线模式（task_051）：目录纯函数 + 实时 feed 注入口。hud 不 import world/app ——
@@ -116,6 +125,28 @@ function escapeHtml(s: string): string {
     '"': '&quot;',
     "'": '&#39;',
   })[c] as string);
+}
+
+/** 祖先链跨过 shadow 边界：shadow 根的顶层接着从宿主往上（面板挂在别的组件的 shadow 里时不断链）。 */
+function ancestorOf(node: Element): Element | null {
+  if (node.parentElement) return node.parentElement;
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? root.host : null;
+}
+
+/** 从 start 自身起沿祖先链一路往上的全部节点（含起点；跨 shadow 边界的口径同 ancestorOf）。 */
+function ancestorsFrom(start: Element): Element[] {
+  const chain: Element[] = [];
+  for (let node: Element | null = start; node; node = ancestorOf(node)) {
+    chain.push(node);
+  }
+  return chain;
+}
+
+/** 这一层是不是用户滚得动的滚动容器（overflow 为 auto / scroll；hidden / clip / visible 只能被脚本滚）。 */
+function isScrollContainer(style: CSSStyleDeclaration): boolean {
+  const scrollable = (value: string): boolean => value === 'auto' || value === 'scroll';
+  return scrollable(style.overflowY) || scrollable(style.overflowX);
 }
 
 /**
@@ -295,6 +326,8 @@ export function defineAgentPanel(): typeof HTMLElement {
           .title, .unit-name { font-size: var(--srf-font-size-lg); font-weight: var(--srf-font-weight-semibold); }
           .summary, .empty { color: var(--srf-text-muted); font-size: var(--srf-font-size-sm); }
           .empty { padding: var(--srf-spacing-lg); text-align: center; border: var(--srf-border-width) dashed var(--srf-border); border-radius: var(--srf-radius); }
+          /* 「状态 + 原因」的多行说明（如能力未评估态）：整句左对齐，居中的多行长句两头都是毛边。 */
+          .empty-note { text-align: left; }
           .detail, .group { display: grid; gap: var(--srf-spacing-sm); }
           .badge, .task-badge, .assignee-kind, .assignee-reco {
             padding: var(--srf-spacing-xxs) var(--srf-spacing-xs);
@@ -350,7 +383,7 @@ export function defineAgentPanel(): typeof HTMLElement {
           }
           .row-main:hover { color: var(--srf-accent-hover); background: var(--srf-panel); }
           .row-main:active { color: var(--srf-accent); }
-          .row-main:focus-visible, button.action:focus-visible, .assignee:focus-visible, .mode-toggle:focus-visible, .preset:focus-visible, .task-input:focus-visible, .station-input:focus-visible, .station-select:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
+          .row-main:focus-visible, button.action:focus-visible, .assignee:focus-visible, .mode-toggle:focus-visible, .preset:focus-visible, .contract-input:focus-visible, .task-input:focus-visible, .station-input:focus-visible, .station-select:focus-visible { outline: var(--srf-border-width) solid var(--srf-accent); outline-offset: var(--srf-spacing-xxs); }
           .row-meta { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           button.action, .mode-toggle, .preset, .assignee {
             background: var(--srf-panel);
@@ -369,6 +402,19 @@ export function defineAgentPanel(): typeof HTMLElement {
           .actions { display: flex; gap: var(--srf-spacing-sm); }
           .queue-badge { color: var(--srf-warn); font-size: var(--srf-font-size-xs); margin-left: var(--srf-spacing-xs); }
           .task-list, .assignee-list, .pipeline-presets { display: grid; gap: var(--srf-spacing-xs); }
+          /* 候选人列表限高内滚：在档角色一多，「交给谁」的卡片就把整张表单撑得比左栏还高，「派发 / 取消」被挤出视口
+             （实测 17 个在档角色 ⇒ 18 张卡、表单 1388.5px，1440×900 下左栏可视高只有 657px）。卡在列表里滚，表单不长。
+             328px = 5 张整卡（各 56px）+ 5 道间距（各 4px）+ 半张露头：整卡看得全，露出的半张说明下面还有。
+             预算 = 左栏可视高 657px − 表单其余部分 328.5px（含按钮条上下内边距 16px）= 328.5px，刚好够；
+             表单仍然比左栏高时（自定义流水线）由下面的按钮条吸底兜住。测量依据见
+             reports/weak-model/mission_agent_task_form_reveal.md。候选人 ≤ 5 个时列表自然高不到上限，布局照旧。 */
+          .assignee-list { max-height: 328px; overflow-y: auto; }
+          /* 窄屏（≤700px）把上限再压一档到 210px。why：640×1200 下 17 个在档角色时，328px 把「派发 / 取消」推到
+             1095.8–1122.8，这一条正好被右下角的 strat-minimap 盖住（真鼠标点「取消」落在小地图上，表单关不上）。
+             实测按钮中心 y = 781.3 + 上限：260 → 1041.3 仍被盖住；230 → 1011.3 已命中，但没给小地图上沿留够 28px；
+             210 → 991.3，达标里最大的一个（210px = 3 张整卡 + 第 4 张露头）。宽屏不走这条，仍是上面的 328px。
+             读数见 reports/weak-model/mission_agent_task_form_reveal.md 的 R3 一节。 */
+          @media (max-width: 700px) { .assignee-list { max-height: 210px; } }
           .task-list { margin-top: var(--srf-spacing-xs); }
           .task-item {
             display: grid;
@@ -419,6 +465,22 @@ export function defineAgentPanel(): typeof HTMLElement {
           .approval-plan::-webkit-scrollbar { width: var(--srf-spacing-sm); }
           .approval-plan::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
           .approval-actions, .task-form-actions { display: flex; gap: var(--srf-spacing-sm); justify-content: flex-end; }
+          /* 按钮条吸底：表单比左栏还高时（自定义流水线实测 776.8px），「派发 / 取消」贴在左栏可视区底边，
+             不用滚到表单末尾才点得到。只有下内边距 —— 吸底时按钮离左栏底边留一口气；不加上的：它会把没吸底时
+             （表单整块在栏内）的按钮整体往下挪 8px，640×1200 下预设流水线的按钮中心就进了 strat-minimap 盖住的
+             那一条（实测 1025–1052 命中 → 1033–1060 落空）。背景要遮得住从条底下滚过的内容，而主屏里的 --srf-panel
+             不是不透明的：main-screen-style.ts 把它换成了带透明度的 overlay 版（真浏览器实测 rgba(24, 28, 37, 0.88)），
+             所以叠两层同色 —— 等效不透明度 = 1 − (1 − a)²，a = 0.88 ⇒ 98.56%。只引用面板作用域里的既有 --srf-* token
+             （不硬编码色值）。条在表单里面：表单 hidden 时整块 display: none（上面的 .task-form[hidden]），
+             不会单独露出来。 */
+          .task-form-actions {
+            position: sticky;
+            bottom: 0;
+            padding-bottom: var(--srf-spacing-sm);
+            background:
+              linear-gradient(var(--srf-panel), var(--srf-panel)),
+              linear-gradient(var(--srf-panel), var(--srf-panel));
+          }
           .task-form {
             display: grid;
             gap: var(--srf-spacing-sm);
@@ -441,7 +503,7 @@ export function defineAgentPanel(): typeof HTMLElement {
           .assignee-reason, .preset-desc { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
           .queue-hint { color: var(--srf-warn); font-size: var(--srf-font-size-sm); }
           .queue-hint[hidden] { display: none; }
-          .task-input, .station-input, .station-select {
+          .task-input, .contract-input, .station-input, .station-select {
             box-sizing: border-box;
             padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
             background: var(--srf-panel);
@@ -455,12 +517,26 @@ export function defineAgentPanel(): typeof HTMLElement {
           }
           .task-input, .station-input { width: 100%; resize: vertical; }
           .task-input { min-height: 3em; }
-          .task-input:hover, .station-input:hover, .station-select:hover { border-color: var(--srf-border-strong); }
-          .task-input:disabled, .station-input:disabled, .station-select:disabled { color: var(--srf-text-disabled); cursor: not-allowed; opacity: 0.6; }
+          /* 合同三栏（单任务模式）：皮肤复用 .task-input 同一组 --srf-* 变量；min-width: 0 防窄栏横向溢出。 */
+          .contract-fields { display: grid; gap: var(--srf-spacing-sm); min-width: 0; }
+          .contract-fields[hidden] { display: none; }
+          .contract-field { display: grid; gap: var(--srf-spacing-xxs); min-width: 0; }
+          .contract-label { min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-weight: var(--srf-font-weight-semibold); }
+          .contract-tag { margin-left: var(--srf-spacing-xs); color: var(--srf-text-muted); font-weight: 400; }
+          .contract-input { display: block; width: 100%; min-width: 0; resize: vertical; }
+          .context-note { margin: 0; min-width: 0; color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); line-height: var(--srf-line-height); overflow-wrap: anywhere; }
+          .task-input:hover, .contract-input:hover, .station-input:hover, .station-select:hover { border-color: var(--srf-border-strong); }
+          .task-input:disabled, .contract-input:disabled, .station-input:disabled, .station-select:disabled { color: var(--srf-text-disabled); cursor: not-allowed; opacity: 0.6; }
           .form-modes { display: flex; gap: var(--srf-spacing-xs); }
           .mode-toggle { flex: 1; color: var(--srf-text-muted); padding: var(--srf-spacing-xs) 0; }
           .mode-toggle[data-active="true"] { border-color: var(--srf-accent); color: var(--srf-text); }
           .pipeline-presets[hidden], .pipeline-custom[hidden] { display: none; }
+          /* 候选人列表在流水线模式下要真收起：hidden 属性只带浏览器缺省样式的 display: none，会被上面的类选择器
+             「.task-list, .assignee-list, .pipeline-presets」那条 display: grid 压过去 —— 不补这条，列表在流水线模式下
+             照常占高（640×1200 × 17 个在档角色：预设流水线的「派发 / 取消」被顶到 1056–1083，落进 strat-minimap
+             盖住的那一条）。流水线的承接人由各站的 kind / 自定义站决定，不读这张列表。读数见
+             reports/weak-model/mission_agent_task_form_reveal.md 的 R4 一节。 */
+          .assignee-list[hidden] { display: none; }
           .preset { display: grid; gap: var(--srf-spacing-xxs); text-align: left; padding: var(--srf-spacing-xs) var(--srf-spacing-sm); }
           .station { display: grid; gap: var(--srf-spacing-xs); padding: var(--srf-spacing-xs) 0; }
           .station-head { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); }
@@ -502,16 +578,39 @@ export function defineAgentPanel(): typeof HTMLElement {
               <button type="button" class="mode-toggle" data-action="form-mode-single">单任务</button>
               <button type="button" class="mode-toggle" data-action="form-mode-pipeline">流水线</button>
             </div>
+            <!-- 合同式派单（单任务模式）：目标 / 位置 / 交付三栏，挂在外壳里所以草稿不丢；
+                 prompt 由 agent-catalog.ts 的 buildContractTaskPrompt 拼成固定三段。
+                 与下方 task-input（流水线模式的议题源文本）显隐互斥，收口在 syncFormInputVisibility。 -->
+            <div class="contract-fields" data-role="contract-fields">
+              <label class="contract-field">
+                <span class="contract-label">目标<span class="contract-tag">必填</span></span>
+                <textarea class="contract-input" data-role="task-goal" rows="2" maxlength="4000" placeholder="要它做成什么？一句话写清结果"></textarea>
+              </label>
+              <label class="contract-field">
+                <span class="contract-label">位置<span class="contract-tag">选填</span></span>
+                <textarea class="contract-input" data-role="task-location" rows="1" maxlength="2000" placeholder="在哪里做：仓库 / 目录 / 文件"></textarea>
+              </label>
+              <label class="contract-field">
+                <span class="contract-label">交付<span class="contract-tag">选填</span></span>
+                <textarea class="contract-input" data-role="task-delivery" rows="2" maxlength="4000" placeholder="怎么算做完：要交出什么"></textarea>
+              </label>
+            </div>
             <div class="assignee-list" data-role="assignee-list"></div>
             <div class="queue-hint" data-role="queue-hint" hidden></div>
             <div class="pipeline-presets" data-role="pipeline-presets" hidden></div>
             <div class="pipeline-custom" data-role="pipeline-custom" hidden></div>
+            <!-- maxlength 按 HTML 规范计 **UTF-16 code unit**，而上限的单位是**码点**
+                 （MAX_TASK_PROMPT_LEN，见 core/types.ts）—— 一个星平面字符（emoji 等）占 2 个
+                 单元 ⇒ 这个属性比 core 的守门偏严（约 10000 个 emoji 就到顶）。
+                 why 不改：方向是**偏严不是偏松** —— 只会更早拦住输入，不会出现「core 拒了、
+                 表单却放行」的两侧结论相反（task_272 §4 遗留，task_276 只补注释不改行为）。 -->
             <textarea
               class="task-input"
               data-role="task-input"
               rows="3"
               maxlength="${MAX_TASK_PROMPT_LEN}"
               placeholder="要它做什么？一段话描述（Ctrl+Enter 派发）"
+              hidden
             ></textarea>
             <div class="task-form-actions">
               <button type="button" class="action" data-action="task-submit">派发</button>
@@ -562,9 +661,13 @@ export function defineAgentPanel(): typeof HTMLElement {
               return;
             case 'form-mode-single':
               this.setFormMode('single');
+              this.revealTaskForm();
               return;
             case 'form-mode-pipeline':
               this.setFormMode('pipeline');
+              // 模式切换会改表单高度（实测 1440×900：单任务 488.5px → 流水线 566.8px），
+              // 长出来的那截把「派发 / 取消」推出左栏下沿 —— 切完再送一次。
+              this.revealTaskForm();
               return;
             case 'pipeline-preset': {
               // 预设选择（task_051）：选中态切换；'custom' = 自定义两站（另一套控件显形）。
@@ -627,14 +730,18 @@ export function defineAgentPanel(): typeof HTMLElement {
         });
 
         // Ctrl/Cmd + Enter 在 textarea 里直接派发（表单快捷提交，不占用全局键盘）。Shift+Enter 留给换行。
-        const input = root.querySelector('[data-role="task-input"]');
-        input?.addEventListener('keydown', (ev: Event) => {
+        const submitOnModifierEnter = (ev: Event): void => {
           const key = (ev as KeyboardEvent).key;
           const withModifier = (ev as KeyboardEvent).ctrlKey || (ev as KeyboardEvent).metaKey;
           if (withModifier && key === 'Enter') {
             ev.preventDefault();
             this.submitTaskForm();
           }
+        };
+        root.querySelector('[data-role="task-input"]')?.addEventListener('keydown', submitOnModifierEnter);
+        // 合同三栏（单任务模式）的三个 textarea：同一快捷键、同一条提交路径。
+        root.querySelectorAll('[data-role="contract-fields"] textarea').forEach((field) => {
+          field.addEventListener('keydown', submitOnModifierEnter);
         });
 
         // 表单内容一变，「派发」能不能点就得跟着变（@since v3.9，task_148）。
@@ -660,9 +767,11 @@ export function defineAgentPanel(): typeof HTMLElement {
       const form = root?.querySelector('[data-role="task-form"]') as HTMLElement | null;
       const name = root?.querySelector('[data-role="task-form-name"]') as HTMLElement | null;
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      if (!form || !input) return;
+      const goal = root?.querySelector('[data-role="task-goal"]') as HTMLTextAreaElement | null;
+      if (!form || !input || !goal) return;
       if (name) name.textContent = detail.name;
       input.value = '';
+      this.clearContractFields();
       form.hidden = false;
       // 模式回缺省（task_051）：上次表单的模式/预设选择不跨表单存活（每次派发都是新决策）。
       this.setFormMode('single');
@@ -678,7 +787,62 @@ export function defineAgentPanel(): typeof HTMLElement {
       // 打开时刷新即可，不做实时订阅 —— 回来后清签名重画一次，成功率/预计随之更新）。
       this.renderAssignees();
       this.refreshTaskStats();
-      input.focus();
+      // 焦点落在合同第一栏「目标」：开表单即单任务模式，必填项就是它（task-input 此时隐藏）。
+      goal.focus();
+      this.revealTaskForm();
+    }
+
+    /**
+     * 把派任务表单送进可视区（mission_1796740696927_17）。
+     * why 只由用户动作的处理路径调：打开表单（openTaskForm 末尾）、表单开着时切模式
+     *   （form-mode-single / form-mode-pipeline）—— 这两处都会改表单高度。
+     *   表单在文档流里排在详情区**后面**、左栏自己会滚 —— 打开时不送的话 1440×900 下
+     *   「派发 / 取消」落在首屏下沿之外（焦点滚动只保证第一栏「目标」可见），用户得自己在栏里
+     *   再滚一下才看得到按钮。
+     * why block: 'nearest'：只滚非滚不可的那一段（表单已经在可视区就一步不动）；栏 / 槽位各层
+     *   滚动容器由浏览器一并处理，不在面板里另记一份滚动账。
+     * 不传 behavior：保持缺省瞬时滚动 —— 任何动效档下都不平滑滚动，reduced-motion 口径自然成立。
+     * typeof 守卫：jsdom 没实现 scrollIntoView（单测环境不滚屏，滚不了也不该炸）。
+     * 通用 refresh()（状态广播）与候选人卡片重画永远不调它 —— 用户正在写目标时被拽走是事故。
+     *   统计回来那次重画也不送：实测卡片文案在同一行内变长、表单高度不变（488.5px），按钮仍在视口内。
+     *   选预设（pipeline-preset）也不送：实测「自定义两站」显形后表单（776.8px）比左栏可视高度（657px）
+     *   还高，nearest 只能对齐顶边，按钮照样被栏裁掉；窄屏版式下左栏不限高，这一次滚动会冒到外层
+     *   把整块 HUD 顶走 —— 送了没用还带副作用（取舍见 reports/weak-model/mission_agent_task_form_reveal.md）。
+     * 只许离面板最近的滚动容器动：scrollIntoView 会沿祖先链一路往外滚，≤700px 版式下左栏不限高
+     *   （main-screen-style.ts 的容器查询把它改成 `position: static; height: auto`），滚动量落到整块 HUD 的根
+     *   （`.hud-root`，pointer-events: none —— 用户滚不回来）上，表单收起后也不会复位。实测在档角色 17 个时
+     *   它被顶走 498px 并一直留着；所以更外层的容器送完一律夹回原位。
+     */
+    private revealTaskForm(): void {
+      const form = this.shadowRoot?.querySelector<HTMLElement>('[data-role="task-form"]');
+      if (!form || typeof form.scrollIntoView !== 'function') return;
+      const outer: Array<{ node: HTMLElement; top: number; left: number }> = [];
+      let ownerFound = false;
+      for (const node of ancestorsFrom(this)) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (!ownerFound) {
+          if (isScrollContainer(getComputedStyle(node))) {
+            ownerFound = true;
+            continue;
+          }
+        }
+        outer.push({ node, top: node.scrollTop, left: node.scrollLeft });
+      }
+      form.scrollIntoView({ block: 'nearest' });
+      for (const { node, top, left } of outer) {
+        if (node.scrollTop !== top) node.scrollTop = top;
+        if (node.scrollLeft !== left) node.scrollLeft = left;
+      }
+    }
+
+    /** 合同三栏的 textarea（agent-panel.ts 外壳里 `[data-role="contract-fields"]` 下的全部 textarea）。 */
+    private contractFields(): HTMLTextAreaElement[] {
+      return Array.from(this.shadowRoot?.querySelectorAll<HTMLTextAreaElement>('[data-role="contract-fields"] textarea') ?? []);
+    }
+
+    /** 清空合同三栏的草稿（与 task-input 的清理同口径：草稿只是本地瞬时态，不是任务真相）。 */
+    private clearContractFields(): void {
+      for (const field of this.contractFields()) field.value = '';
     }
 
     /**
@@ -710,12 +874,14 @@ export function defineAgentPanel(): typeof HTMLElement {
     private resolveSubmitState(): { readonly enabled: boolean; readonly reason: string } {
       const root = this.shadowRoot;
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      const issue = (input?.value ?? '').trim();
       if (this._formMode !== 'pipeline') {
-        return issue.length === 0
-          ? { enabled: false, reason: '先写一句要它做什么（空指令派不出去）' }
+        // 单任务 = 合同式派单：只看「目标」是否为空（位置 / 交付选填，未填由 buildContractTaskPrompt 补默认句）。
+        const goal = (root?.querySelector<HTMLTextAreaElement>('[data-role="task-goal"]')?.value ?? '').trim();
+        return goal.length === 0
+          ? { enabled: false, reason: '先写目标：要它做成什么（空目标派不出去）' }
           : { enabled: true, reason: '' };
       }
+      const issue = (input?.value ?? '').trim();
       if (issue.length === 0) return { enabled: false, reason: '先写清楚这次要解决的议题（流水线议题不能为空）' };
       if (this._formPresetId !== 'custom') return { enabled: true, reason: '' };
       const stations = Array.from(root?.querySelectorAll('[data-role="pipeline-station-character"]') ?? []);
@@ -735,13 +901,25 @@ export function defineAgentPanel(): typeof HTMLElement {
     private submitTaskForm(): void {
       const characterId = this._formCharacterId;
       if (!characterId || !this._adapter) return;
-      const input = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const issueInput = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const valueOf = (role: string): string =>
+        (this.shadowRoot?.querySelector<HTMLTextAreaElement>(`[data-role="${role}"]`)?.value ?? '');
+      // prompt 按模式取源：单任务 = 合同三栏拼成的固定三段（buildContractTaskPrompt，空目标返回空串
+      // ⇒ 下面的空指令分支不发）；流水线 = task-input 的值 —— task-input 上的 Ctrl+Enter 在两种模式下
+      // 都走本方法（038 起的行为，流水线模式不变）。
+      const prompt = this._formMode === 'pipeline'
+        ? (issueInput?.value ?? '')
+        : buildContractTaskPrompt({
+            goal: valueOf('task-goal'),
+            location: valueOf('task-location'),
+            delivery: valueOf('task-delivery'),
+          });
       // 承接人解析（task_050）：手动选择优先；自动 = 推荐排序第一位；两者都拿不到（无状态/
       // 无候选）退回表单角色（038 行为）。提交时重算而非复用上一次渲染的列表 ——
       // 签名闸可能刚拦掉一次广播，用旧排序会派给「上一帧的推荐人」。
       const assignees = recommendAssignees(this._state, this._taskStats);
       const target = this._formTarget ?? resolveAutoTarget(assignees, null) ?? characterId;
-      const command = buildTaskAssignCommand(characterId, input?.value ?? '', target);
+      const command = buildTaskAssignCommand(characterId, prompt, target);
       if (!command) return; // 空指令不发（表单保持开着，用户接着写）
       this._adapter.dispatch(command);
       this.closeTaskForm();
@@ -759,22 +937,44 @@ export function defineAgentPanel(): typeof HTMLElement {
       const input = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
       if (form) form.hidden = true;
       if (input) input.value = '';
+      // 合同三栏一并清掉：派发 / 取消后草稿即清空（不造第二份任务状态，重派走队列列表的 prompt 全文）。
+      this.clearContractFields();
     }
 
     // —— 流水线模式（task_051）：模式切换 / 控件显隐 / 提交 ——
+
+    /**
+     * 两套输入的显隐互斥，只由 _formMode 决定（单任务 = 合同三栏；流水线 = task-input，它是议题、
+     * `{{task}}` 的源文本）。独立成一个方法是因为 setFormMode 的早退分支也要收口：
+     * closeTaskForm 把模式直接复位成 single 而不经过 setFormMode，再次开表单时走的就是早退分支。
+     */
+    private syncFormInputVisibility(): void {
+      const root = this.shadowRoot;
+      const pipelineMode = this._formMode === 'pipeline';
+      const issue = root?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
+      const contract = root?.querySelector('[data-role="contract-fields"]') as HTMLElement | null;
+      if (issue) {
+        // 模式切换时议题语义不变（{{task}} 的源文本），textarea 草稿保留。
+        issue.placeholder = pipelineMode ? '流水线议题：一段话描述要解决的问题（{{task}} 的源文本）' : '要它做什么？一段话描述（Ctrl+Enter 派发）';
+        issue.hidden = !pipelineMode;
+      }
+      if (contract) contract.hidden = pipelineMode;
+    }
 
     /**
      * 模式切换：单任务（038 的承接人列表）↔ 流水线（预设 + 自定义两站）。控件显隐互斥
      * 收口在这里，两套控件都常驻外壳（不随 body 重建 —— 草稿与选择不被广播冲掉）。
      */
     private setFormMode(mode: 'single' | 'pipeline'): void {
-      if (this._formMode === mode && mode === 'single') return;
+      // 早退分支（上一轮已是单任务）也要收口显隐：closeTaskForm 把模式直接复位成 single 而不经过这里。
+      if (this._formMode === mode && mode === 'single') {
+        this.syncFormInputVisibility();
+        return;
+      }
       this._formMode = mode;
       if (mode === 'single') this._formPresetId = null;
       if (mode === 'pipeline' && !this._formPresetId) this._formPresetId = PIPELINE_PRESETS[0]?.id ?? null;
-      // 模式切换时议题语义不变（{{task}} 的源文本），textarea 草稿保留。
-      const input = this.shadowRoot?.querySelector('[data-role="task-input"]') as HTMLTextAreaElement | null;
-      if (input) input.placeholder = mode === 'pipeline' ? '流水线议题：一段话描述要解决的问题（{{task}} 的源文本）' : '要它做什么？一段话描述（Ctrl+Enter 派发）';
+      this.syncFormInputVisibility();
       this.renderPipelineFormSections();
       this.syncSubmitState();
     }
@@ -1053,6 +1253,10 @@ export function defineAgentPanel(): typeof HTMLElement {
       const contextToggle = detail.growth
         ? `<button type="button" class="action" data-action="context-toggle" data-character="${escapeHtml(detail.growth.characterId)}" data-enabled="${detail.growth.contextEnabled ? '1' : '0'}">上下文：${detail.growth.contextEnabled ? '开' : '关'}</button>`
         : '';
+      // 说明行（task_1796739400801_15）：与开关钮同一条件渲染，文字随当前开关态（文案是常量，不含用户输入）。
+      const contextNote = detail.growth
+        ? `<p class="context-note" data-role="context-note">${detail.growth.contextEnabled ? CONTEXT_NOTE_ON : CONTEXT_NOTE_OFF}</p>`
+        : '';
 
       return `
         <div class="detail" data-role="detail" data-unit="${escapeHtml(detail.id)}" data-online="${detail.online ? 'true' : 'false'}">
@@ -1062,7 +1266,6 @@ export function defineAgentPanel(): typeof HTMLElement {
             ${detail.online ? '' : '<span class="badge badge-offline" data-role="offline-badge">离线</span>'}
           </div>
           <dl class="facts">
-            <div class="fact"><dt>战力</dt><dd data-role="power">${detail.power}</dd></div>
             <div class="fact"><dt>任务</dt><dd data-role="mission">${mission}</dd></div>
             <div class="fact"><dt>成长</dt><dd data-role="growth">${growth}</dd></div>
             ${detail.characterId ? `<div class="fact"><dt>队列</dt><dd data-role="task-queue">${queue}</dd></div>` : ''}
@@ -1074,13 +1277,13 @@ export function defineAgentPanel(): typeof HTMLElement {
             <button type="button" class="action" data-action="focus" data-unit="${escapeHtml(detail.id)}">聚焦</button>
             ${assignButton}
             ${contextToggle}
-            <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(detail.id)}">移出选择</button>
+            <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(detail.id)}">取消选择</button>
           </div>
+          ${contextNote}
         </div>
       `;
     }
 
-    /** 能力区：core 未给 capabilities 时显示「未评估」，绝不用 power 冒充六维。 */
     /**
      * 审批卡（task_049）：计划全文（pre-wrap 不截断 —— 逐条核对才是审批）+ 批准 / 驳回。
      * 模型只在 awaiting 相位产生（resolveTaskApproval），所以这里不需要条件按钮 ——
@@ -1120,13 +1323,17 @@ export function defineAgentPanel(): typeof HTMLElement {
       `;
     }
 
-    /** 能力区：core 未给 capabilities 时显示「未评估」，绝不用 power 冒充六维。 */
+    /**
+     * 能力区：core 未给 capabilities 时显示「未评估 + 原因」（CAPABILITIES_UNEVALUATED_TEXT，
+     * agent-catalog.ts）—— 运行时没有能力数据来源是常态，只写「未评估」等于零信息；
+     * 绝不用 power / 等级 / 经验冒充六维。有 capabilities 时渲染不变。
+     */
     private renderCapabilities(detail: UnitDetailModel): string {
       if (!detail.capabilities) {
         return `
           <div class="detail">
             <div class="section-name">能力</div>
-            <div class="empty" data-role="capabilities">未评估</div>
+            <div class="empty empty-note" data-role="capabilities" data-state="unevaluated">${CAPABILITIES_UNEVALUATED_TEXT}</div>
           </div>
         `;
       }
@@ -1158,17 +1365,18 @@ export function defineAgentPanel(): typeof HTMLElement {
     }
 
     private renderRow(row: UnitRowModel): string {
-      const mission = row.missionTitle ? ` · ${escapeHtml(row.missionTitle)}` : '';
+      // 行内读数只留在办任务标题；没有任务就不渲染这一段（不补占位文案）。
+      const mission = row.missionTitle ? `<span class="row-meta">${escapeHtml(row.missionTitle)}</span>` : '';
       return `
         <div class="row" data-unit="${escapeHtml(row.id)}" data-online="${row.online ? 'true' : 'false'}">
           <button type="button" class="row-main" data-action="inspect" data-unit="${escapeHtml(row.id)}" title="查看详情">
             <span class="badge" data-status="${escapeHtml(row.statusTone)}">${escapeHtml(row.statusLabel)}</span>
             ${row.online ? '' : '<span class="badge badge-offline">离线</span>'}
             <span class="row-name">${escapeHtml(row.name)}</span>
-            <span class="row-meta">战力 ${row.power}${mission}</span>
+            ${mission}
           </button>
           <button type="button" class="action" data-action="focus" data-unit="${escapeHtml(row.id)}">聚焦</button>
-          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}">移出编组</button>
+          <button type="button" class="action" data-action="remove" data-unit="${escapeHtml(row.id)}" title="从当前选择里去掉这个单位">取消选择</button>
         </div>
       `;
     }

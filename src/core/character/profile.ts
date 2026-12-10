@@ -1,6 +1,6 @@
 /**
  * 文件职责：角色档案的**构造面**（纯函数）—— 「起一个 agent 角色」这件事的合法性裁决点：
- *   名字 / agent 种类 / 皮肤 id / 人设提示词的校验与规范化全部集中在这里，
+ *   名字 / agent 种类 / 皮肤 id / 人设提示词 / 模型标识的校验与规范化全部集中在这里，
  *   manager 只做「落库 + 报错」，纯函数与单测共用同一份「什么算合法档案」。
  *   来源：.long-run-agent/tasks/task_021.md（AgentProfile 模型 + character.create 命令）
  *        + docs/AGENT-MATRIX.md（本地 CLI agent 词表 / externalSessionId 原样透传）。
@@ -23,6 +23,7 @@ import {
   MAX_APPEARANCE_ITEM_ID_LEN,
   MAX_APPEARANCE_PARTS,
   MAX_APPEARANCE_VARIANT_LEN,
+  MAX_CHARACTER_MODEL_LEN,
   MAX_CHARACTER_NAME_LEN,
   MAX_EXTERNAL_SESSION_ID_LEN,
   MAX_SKIN_ID_LEN,
@@ -65,8 +66,27 @@ export type ProfileErrorCode =
   | 'invalid-session-id'
   /** 外观（@since v3.10）不是合法形状：体型不在词表内 / 部位字典非法 / 条数或长度超限。 */
   | 'invalid-appearance'
+  /** 模型标识（@since task_254_01）的形状问题，见 CharacterModelErrorCode。 */
+  | CharacterModelErrorCode
   /** persona 的类型 / 长度问题（口径来自 persona.ts）。 */
   | PersonaErrorCode;
+
+/**
+ * 角色级模型标识被拒的机器可读原因（@since task_254_01）。
+ * 分四条而不是合成一个「invalid-model」：MCP 工具要据此把「哪一条不合法」说给调用方听
+ * （空白 / 含换行 / 超长各是不同的改法），合成一条就只能回一句含糊的「不合法」。
+ * ★ core **不校验模型是否真实存在**（各家 CLI 的模型名各不相同，core 不认识词表）——
+ *   故这里没有「unknown-model」这种码：不存在的模型由绑定 CLI 在运行期自己报。
+ */
+export type CharacterModelErrorCode =
+  /** model 不是字符串（且不是 undefined / null）。 */
+  | 'model-not-a-string'
+  /** model trim 后为空（要么不给，要么给一个标识）。 */
+  | 'empty-model'
+  /** model 含 \r 或 \n（判在原始值上，见 resolveCharacterModelBinding）。 */
+  | 'model-has-newline'
+  /** model trim 后超过 MAX_CHARACTER_MODEL_LEN 码点。 */
+  | 'model-too-long';
 
 export interface AgentProfileInput {
   /** 角色 id：由调用方（manager）生成，本文件不生成、不校验。 */
@@ -78,6 +98,8 @@ export interface AgentProfileInput {
   readonly externalSessionId?: unknown;
   /** 外观（@since v3.10）：缺省 / null = 无外观（老档案照旧合法，不补默认长相）。 */
   readonly appearance?: unknown;
+  /** 模型标识（@since task_254_01）：缺省 / null = 未绑定；给了就按 resolveCharacterModelBinding 裁决。 */
+  readonly model?: unknown;
 }
 
 export type ProfileResult =
@@ -107,7 +129,9 @@ function isAgentKind(value: unknown): value is AgentKind {
  *      其余走 persona.ts 的既有校验（类型 / 长度口径与改写 persona 时完全一致）；
  *   5. externalSessionId：缺省 / null → null；给了就必须是非空字符串且不超长；
  *   6. appearance（@since v3.10）：缺省 / null → 档案不带外观（老档案照旧合法）；
- *      给了就按 resolveAppearance 的四条校验逐项判，给了但非法 → 拒发。
+ *      给了就按 resolveAppearance 的四条校验逐项判，给了但非法 → 拒发；
+ *   7. model（@since task_254_01）：缺省 / null → 档案不带 model（未绑定，不编默认模型）；
+ *      给了就按 resolveCharacterModelBinding 裁决（与改档 manager.updateModel 同一份真相），给了但非法 → 拒发。
  * 被拒一律返回错误码，**不抛异常**（命令总线是同步的）。
  */
 /**
@@ -124,6 +148,44 @@ export function resolveCharacterName(
   if (name.length === 0) return { error: 'empty-name' };
   if (codePointLength(name) > MAX_CHARACTER_NAME_LEN) return { error: 'name-too-long' };
   return { name };
+}
+
+/**
+ * 角色级模型标识的形状裁决（@since task_254_01）。
+ * why 单独抽出来：建档（createAgentProfile）与改档（manager.updateModel）必须共用同一份
+ *   「什么算合法模型标识」真相 —— 与 resolveCharacterName 同一思路，两处各判一次必然漂移。
+ *
+ * 裁决五条（按序判，先撞上的先报）：
+ *   1. undefined / null → 未绑定（合法）：要么不给，要么给一个标识，不替调用方编一个模型名；
+ *   2. 非字符串 → 拒（model-not-a-string）；
+ *   3. trim 后为空 → 拒（empty-model）；
+ *   4. 含 \r / \n → 拒（model-has-newline）—— 判在**原始值**上：首尾的换行会被 trim 悄悄吃掉，
+ *      而那正是「从多行输出里抄错了一行」的典型现场，吃掉等于把错误藏起来；
+ *      且这个标识将来要原样交给 CLI（第二半透传），单行是硬约束；
+ *   5. trim 后超过 MAX_CHARACTER_MODEL_LEN（120）码点 → 拒（model-too-long）；
+ *   合法 → 返回 trim 后的值。
+ * ★ **不校验模型是否真实存在**：各家 CLI 的模型名各不相同，core 不认识词表 ——
+ *   'minimax/MiniMax-M4' 与 'glm-5.4' 对 core 同样合法，存不存在由绑定 CLI 在运行期自己报。
+ *
+ * @since task_254_01 R3：改名。原因是本函数**原名**与 `src/hud/screens/character-catalog.ts` 里
+ *   **早于本单就存在**的同名导出（角色屏**视图模型**解析器 —— model = view model，
+ *   与模型绑定无关）撞名，触发了架构铁律 LAW-5（契约名不得有第二处独立定义）：
+ *   同一个名字在仓里指两件事，读者与扫描器都分不清。改名的是**本单新来的这个**
+ *   （语义 = 模型绑定的形状裁决）；HUD 那个视图模型解析器保持原名不动。
+ *   纯改名：裁决逻辑、错误码、调用顺序一字未动。
+ *   ★ 本仓的旧名门禁要求 core / gateway / app 三处不再出现旧名字面，故此处不复述旧名
+ *     （原名与旧名全部出现位置的完整清单见 reports/weak-model/task_254_01.md 的「R3（改名过 LAW-5）」）。
+ */
+export function resolveCharacterModelBinding(
+  raw: unknown
+): { model: string | null } | { error: CharacterModelErrorCode } {
+  if (raw === undefined || raw === null) return { model: null };
+  if (typeof raw !== 'string') return { error: 'model-not-a-string' };
+  const model = raw.trim();
+  if (model.length === 0) return { error: 'empty-model' };
+  if (raw.includes('\r') || raw.includes('\n')) return { error: 'model-has-newline' };
+  if (codePointLength(model) > MAX_CHARACTER_MODEL_LEN) return { error: 'model-too-long' };
+  return { model };
 }
 
 export function createAgentProfile(input: AgentProfileInput): ProfileResult {
@@ -154,6 +216,10 @@ export function createAgentProfile(input: AgentProfileInput): ProfileResult {
   const appearance = resolveAppearance(input.appearance);
   if ('error' in appearance) return { ok: false, code: 'invalid-appearance' };
 
+  // —— 模型标识（@since task_254_01，可选）——
+  const model = resolveCharacterModelBinding(input.model);
+  if ('error' in model) return { ok: false, code: model.error };
+
   return {
     ok: true,
     profile: {
@@ -167,6 +233,8 @@ export function createAgentProfile(input: AgentProfileInput): ProfileResult {
       externalSessionId: externalSessionId.sessionId,
       // 只有真给了外观才带上这个键：老档案的投影形状保持原样（不凭空多一个 undefined 字段）。
       ...(appearance.appearance ? { appearance: appearance.appearance } : {}),
+      // 同理：没绑模型就不带这个键（「未绑定」= 字段缺省，不是 null 占位，更不是编一个默认模型）。
+      ...(model.model ? { model: model.model } : {}),
     },
   };
 }
@@ -342,5 +410,7 @@ export function toAgentProfile(character: CharacterView): AgentProfile | null {
     externalSessionId: character.externalSessionId ?? null,
     // 同理：角色没外观 → 投影里就不带这个键（老档案的投影形状保持原样）。
     ...(character.appearance ? { appearance: character.appearance } : {}),
+    // 同理（@since task_254_01）：角色没绑模型 → 投影里就不带这个键。
+    ...(character.model ? { model: character.model } : {}),
   };
 }

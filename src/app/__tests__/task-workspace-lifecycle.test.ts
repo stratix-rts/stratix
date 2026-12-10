@@ -1,0 +1,535 @@
+/** task_166：真实 git worktree 生命周期集成验收。 */
+
+import { execFileSync } from 'child_process';
+import { existsSync } from 'fs';
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import os from 'os';
+import path from 'path';
+
+import { resetBus } from '../../core/bus';
+import { createSessionManager } from '../../core/session';
+import { createStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
+import type { CharacterView, DetectedAgent } from '../../core/types';
+import { createServiceTaskExecution } from '../../stratix-gateway/service/task-execution';
+import type { SpawnOptions, TransportEvent } from '../services/cli-transport/transport';
+import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
+import type { TaskPersistRecord, TaskTransportFactory } from '../services/task-service';
+import type { TaskWorkspaceLeaseRef } from '../services/task-workspace-lifecycle';
+import {
+  createNodeTaskWorkspaceLifecycle,
+  readTaskWorkspaceRegistry,
+} from '../services/task-workspace-lifecycle-node';
+
+const detected: DetectedAgent = {
+  kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: '1', path: '/fake',
+};
+const characters: CharacterView[] = ['ch-1', 'ch-2'].map((id) => ({
+  id, name: id, persona: '', level: 1, experience: 0, agentKind: 'claude-code', skinId: null,
+  externalSessionId: null,
+}));
+const temps: string[] = [];
+const stops: Array<() => void> = [];
+let idSeq = 0;
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  temps.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' });
+}
+
+async function makeRepo(): Promise<string> {
+  const repo = await tempDir('stratix-worktree-repo-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'workspace-test@example.invalid');
+  git(repo, 'config', 'user.name', 'Workspace Test');
+  await writeFile(path.join(repo, '.gitignore'), 'node_modules/\n.env\n', 'utf8');
+  await writeFile(path.join(repo, '.worktreeinclude'), '.env\n', 'utf8');
+  await writeFile(path.join(repo, '.env'), 'TOKEN=from-main\n', 'utf8');
+  await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
+  await mkdir(path.join(repo, 'node_modules'));
+  await writeFile(path.join(repo, 'node_modules', 'marker.txt'), 'shared\n', 'utf8');
+  git(repo, 'add', '.gitignore', '.worktreeinclude', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  return repo;
+}
+
+type Script = (options: SpawnOptions | undefined) => AsyncGenerator<TransportEvent>;
+
+interface HarnessOptions {
+  readonly repo: string;
+  readonly dataDir: string;
+  readonly scripts: Script[];
+  readonly characters?: CharacterView[];
+}
+
+function makeHarness(options: HarnessOptions): {
+  readonly manager: ReturnType<typeof createTaskManager>;
+  readonly store: ReturnType<typeof createStore>;
+  readonly settled: TaskPersistRecord[];
+  readonly missionSettled: TaskPersistRecord[];
+  readonly spawns: Array<SpawnOptions | undefined>;
+} {
+  resetBus();
+  idSeq = 0;
+  const store = createStore();
+  store.setState((state) => ({ ...state, characters: options.characters ?? characters, detectedAgents: [detected], units: [] }));
+  const manager = createTaskManager({
+    store, now: () => 1_700_000_000_000, createId: (prefix) => `${prefix}_${++idSeq}`,
+  });
+  const sessions = createSessionManager({ store });
+  const settled: TaskPersistRecord[] = [];
+  const missionSettled: TaskPersistRecord[] = [];
+  const spawns: Array<SpawnOptions | undefined> = [];
+  let index = 0;
+  const createTransport: TaskTransportFactory = () => ({
+    spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => {
+      spawns.push(spawnOptions);
+      const script = options.scripts[Math.min(index++, options.scripts.length - 1)];
+      const run = script(spawnOptions);
+      return { [Symbol.asyncIterator]: () => run };
+    },
+  });
+  const service = createServiceTaskExecution({
+    store, taskManager: manager, sessions, createTransport,
+    cwdProvider: () => options.repo,
+    dataDir: options.dataDir,
+    persistTask: () => undefined,
+    onTaskSettled: (record) => settled.push(record),
+    onMissionSettled: (record) => missionSettled.push(record),
+  });
+  stops.push(service.start());
+  return { manager, store, settled, missionSettled, spawns };
+}
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release = (): void => undefined;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
+}
+
+afterEach(async () => {
+  stops.splice(0).forEach((stop) => stop());
+  resetBus();
+  await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+test('派单创建固定基点的 worktree，agent cwd 指向它；成功保留 WIP/commit/diff/log，主检出不改', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD').trim();
+  await writeFile(path.join(repo, 'main-only.txt'), 'main moved\n', 'utf8');
+  git(repo, 'add', 'main-only.txt');
+  git(repo, 'commit', '-m', 'main moves after base');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const mainStatus = git(repo, 'status', '--porcelain');
+
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    if (!options?.cwd) throw new Error('缺少 cwd');
+    await writeFile(path.join(options.cwd, 'tracked.txt'), 'agent success\n', 'utf8');
+    await writeFile(path.join(options.cwd, 'new.txt'), 'new from agent\n', 'utf8');
+    yield { type: 'message', text: '完成' };
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '成功任务',
+    workspace: { baseRef: baseCommit, branch: 'agent/success', retain: true },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, '成功任务收尾');
+
+  const cwd = h.spawns[0]?.cwd;
+  expect(cwd).toBe(path.join(dataDir, 'task-workspaces', task.id, 'worktree'));
+  expect(h.spawns[0]?.executionEnvironment).toEqual({
+    dataDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'data'),
+    logDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'logs'),
+  });
+  expect(existsSync(h.spawns[0]?.executionEnvironment?.dataDir ?? '')).toBe(true);
+  expect(existsSync(h.spawns[0]?.executionEnvironment?.logDir ?? '')).toBe(true);
+  expect(cwd).not.toBe(repo);
+  expect(git(cwd!, 'branch', '--show-current').trim()).toBe('agent/success');
+  expect(git(cwd!, 'rev-list', '--count', 'HEAD').trim()).toBe('2');
+  expect(git(cwd!, 'show', '--format=%s', '--no-patch', 'HEAD').trim()).toBe(`chore(stratix): WIP ${task.id}`);
+  expect(existsSync(path.join(cwd!, 'main-only.txt'))).toBe(false); // base 被固定，而非跟随主 HEAD
+  expect((await lstat(path.join(cwd!, 'node_modules'))).isSymbolicLink()).toBe(true);
+  await expect(readFile(path.join(cwd!, '.env'), 'utf8')).resolves.toBe('TOKEN=from-main\n');
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({
+    taskId: task.id, state: 'retained', outcome: 'completed', branch: 'agent/success', baseCommit,
+  });
+  expect(entry.headCommit).not.toBe(baseCommit);
+  const artifacts = entry.artifactDirectory!;
+  await expect(readFile(path.join(artifacts, 'commit.txt'), 'utf8')).resolves.toContain(entry.headCommit);
+  await expect(readFile(path.join(artifacts, 'workspace.diff'), 'utf8')).resolves.toContain('agent success');
+  const log = await readFile(path.join(artifacts, 'session.log'), 'utf8');
+  expect(log).toContain('"type":"completed"');
+  expect(h.settled[0].output).toContain(artifacts);
+
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
+});
+
+test('失败任务先保存 commit/diff/log 再回收；分支和登记仍可查，主检出不改', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const mainStatus = git(repo, 'status', '--porcelain');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'failure.txt'), 'partial failure\n', 'utf8');
+    yield { type: 'message', text: '做到一半' };
+    yield { type: 'error', code: 'cli_error', message: '模拟失败' };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '失败任务', workspace: { branch: 'agent/failure', retain: false },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, '失败任务收尾');
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ taskId: task.id, state: 'recycled', outcome: 'failed' });
+  expect(existsSync(entry.directory)).toBe(false);
+  expect(git(repo, 'rev-parse', 'agent/failure').trim()).toBe(entry.headCommit);
+  expect(entry.headCommit).not.toBe(mainHead);
+  const artifacts = entry.artifactDirectory!;
+  await expect(readFile(path.join(artifacts, 'commit.txt'), 'utf8')).resolves.toContain('WIP');
+  await expect(readFile(path.join(artifacts, 'workspace.diff'), 'utf8')).resolves.toContain('partial failure');
+  const log = await readFile(path.join(artifacts, 'session.log'), 'utf8');
+  expect(log).toContain('"type":"failed"');
+  expect(log).toContain('做到一半');
+  expect(h.settled[0].output).toContain('工作区已回收');
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe(mainStatus);
+});
+
+test('两个并行任务同时持有不同 worktree/branch，主检出保持不变', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const mainHead = git(repo, 'rev-parse', 'HEAD').trim();
+  const gate1 = deferred();
+  const gate2 = deferred();
+  const script = (name: string, gate: ReturnType<typeof deferred>): Script => async function* (options) {
+    await writeFile(path.join(options!.cwd!, `${name}.txt`), name, 'utf8');
+    await gate.promise;
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  };
+  const h = makeHarness({ repo, dataDir, scripts: [script('one', gate1), script('two', gate2)] });
+  const first = h.manager.assignTask({ characterId: 'ch-1', prompt: '并行一', workspace: {} });
+  const second = h.manager.assignTask({ characterId: 'ch-2', prompt: '并行二', workspace: {} });
+  if (!first || !second) throw new Error('派单失败');
+  await waitFor(() => h.spawns.length === 2, '两个 agent 同时开工');
+  const active = await readTaskWorkspaceRegistry(dataDir);
+  expect(active.map((entry) => entry.state)).toEqual(['active', 'active']);
+  expect(new Set(active.map((entry) => entry.directory)).size).toBe(2);
+  expect(new Set(active.map((entry) => entry.branch)).size).toBe(2);
+  expect(h.spawns.map((spawn) => spawn?.cwd).sort()).toEqual(active.map((entry) => entry.directory).sort());
+
+  gate1.release();
+  gate2.release();
+  await waitFor(() => h.settled.length === 2, '两个并行任务收尾');
+  expect(git(repo, 'rev-parse', 'HEAD').trim()).toBe(mainHead);
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+});
+
+test('并行任务声明同一分支时后者如实失败，绝不共用工作区', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-data-');
+  const gate = deferred();
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    await gate.promise;
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const first = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '占用分支', workspace: { branch: 'agent/shared' },
+  });
+  await waitFor(() => h.spawns.length === 1, '首个任务开工');
+  h.manager.assignTask({
+    characterId: 'ch-2', prompt: '同分支冲突', workspace: { branch: 'agent/shared' },
+  });
+  await waitFor(() => h.settled.length === 1, '冲突任务失败');
+  expect(h.settled[0]).toMatchObject({ characterId: 'ch-2', status: 'failed' });
+  expect(h.settled[0].output).toContain('占用');
+  expect(h.spawns).toHaveLength(1);
+  gate.release();
+  await waitFor(() => h.settled.length === 2, '首个任务收尾');
+  expect(first).not.toBeNull();
+});
+
+
+test('G2 合规精确文件与目录前缀通过，untracked 和真实验证输出进入持久审计', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-pass-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'tracked.txt'), 'allowed exact\n', 'utf8');
+    await mkdir(path.join(options!.cwd!, 'new-dir'), { recursive: true });
+    await writeFile(path.join(options!.cwd!, 'new-dir', 'nested.txt'), 'allowed prefix\n', 'utf8');
+    yield { type: 'message', text: 'worker 自称完成且测试通过' };
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: 'G2 合规任务', workspace: {
+      branch: 'agent/g2-pass', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt', 'new-dir'], forbiddenPaths: ['new-dir/blocked.txt'],
+        verificationCommands: [
+          'node -e "console.log(\'real stdout\'); console.error(\'real stderr\')"',
+          'node -e "process.exit(0)"',
+        ],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 合规任务收尾');
+
+  expect(h.settled[0].status).toBe('completed');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.outcome).toBe('completed');
+  expect(entry.deliveryAudit).toMatchObject({
+    status: 'passed', failureCode: null, baseCommit: entry.baseCommit,
+    changes: ['new-dir/nested.txt', 'tracked.txt'],
+    writeScope: { status: 'passed', violations: [] },
+    verification: [
+      { command: 'node -e "console.log(\'real stdout\'); console.error(\'real stderr\')"', cwd: entry.directory, exitCode: 0, timedOut: false, stdout: 'real stdout\n', stderr: 'real stderr\n' },
+      { exitCode: 0, timedOut: false },
+    ],
+  });
+  expect(entry.deliveryAudit?.verification[0]?.durationMs).toBeGreaterThanOrEqual(0);
+  const persisted = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as { status: string };
+  expect(persisted.status).toBe('passed');
+});
+
+test('G2 forbidden 优先于 allowed，越界任务 failed、mission 不 done 且现场审计完整', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-scope-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* (options) {
+    await writeFile(path.join(options!.cwd!, 'tracked.txt'), 'forbidden write\n', 'utf8');
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '越界任务', missionId: 'mission_scope', workspace: {
+      branch: 'agent/g2-scope', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: ['tracked.txt'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 越界任务收尾');
+
+  expect(h.settled).toHaveLength(1);
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('写范围越界：tracked.txt');
+  expect(h.settled.filter((record) => record.status === 'completed')).toEqual([]);
+  expect(h.missionSettled).toHaveLength(1);
+  expect(h.missionSettled[0].status).toBe('failed');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('failed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
+    status: 'failed', failureCode: 'write_scope_violation',
+    writeScope: { status: 'failed', violations: ['tracked.txt'] },
+    verification: [{ exitCode: 0 }],
+  } });
+  const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
+    failureCode: string; changes: string[]; writeScope: { violations: string[] };
+  };
+  expect(audit).toMatchObject({ failureCode: 'write_scope_violation', changes: ['tracked.txt'], writeScope: { violations: ['tracked.txt'] } });
+  expect(existsSync(entry.artifactDirectory!)).toBe(true);
+});
+
+test('G2 验证命令写入越界文件后，最终采集仍判定 write_scope_violation', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-verification-scope-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const verificationCommand = 'node -e "require(\'fs\').writeFileSync(\'verification-only.txt\', \'written by verification\'); process.exit(0)"';
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '验证命令越界', missionId: 'mission_verification_scope', workspace: {
+      branch: 'agent/g2-verification-scope', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: ['verification-only.txt'],
+        verificationCommands: [verificationCommand],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 验证命令越界收尾');
+
+  expect(h.settled).toHaveLength(1);
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('写范围越界：verification-only.txt');
+  expect(h.settled.filter((record) => record.status === 'completed')).toEqual([]);
+  expect(h.missionSettled).toHaveLength(1);
+  expect(h.missionSettled[0].status).toBe('failed');
+  expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('failed');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ outcome: 'failed', deliveryAudit: {
+    status: 'failed', failureCode: 'write_scope_violation',
+    changes: ['verification-only.txt'],
+    writeScope: { status: 'failed', violations: ['verification-only.txt'] },
+    verification: [{ command: verificationCommand, exitCode: 0, timedOut: false }],
+  } });
+  const audit = JSON.parse(await readFile(entry.deliveryAudit!.auditPath, 'utf8')) as {
+    failureCode: string; changes: string[]; writeScope: { violations: string[] };
+  };
+  expect(audit).toMatchObject({
+    failureCode: 'write_scope_violation',
+    changes: ['verification-only.txt'],
+    writeScope: { violations: ['verification-only.txt'] },
+  });
+});
+
+test('G2 真实验证非零退出即 failed，保留输出且绝不采用 worker 自述', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-verify-data-');
+  const h = makeHarness({ repo, dataDir, scripts: [async function* () {
+    yield { type: 'message', text: '所有测试均已通过' };
+    yield { type: 'done', exitCode: 0, text: null, sessionId: null };
+  }] });
+  const task = h.manager.assignTask({
+    characterId: 'ch-1', prompt: '验证失败任务', workspace: {
+      branch: 'agent/g2-verify', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: [
+          'node -e "console.log(\'before failure\'); console.error(\'deliberate failure\'); process.exit(7)"',
+          'node -e "console.log(\'still recorded\')"',
+        ],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(() => h.settled.length === 1, 'G2 验证失败收尾');
+
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('交付验证失败');
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry.deliveryAudit).toMatchObject({
+    status: 'failed', failureCode: 'verification_failed',
+    verification: [
+      { exitCode: 7, timedOut: false, stdout: 'before failure\n', stderr: 'deliberate failure\n' },
+      { exitCode: 0, stdout: 'still recorded\n' },
+    ],
+  });
+});
+
+
+test('G2 审批续段与首轮共用同一交付门', async () => {  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-g2-approval-data-');
+  const planCharacter: CharacterView = {
+    id: 'ch-plan', name: 'Plan', persona: '先出计划', level: 1, experience: 0,
+    agentKind: 'claude-code', skinId: null, externalSessionId: null,
+  };
+  const h = makeHarness({
+    repo, dataDir, characters: [planCharacter], scripts: [
+      async function* () {
+        yield { type: 'session', sessionId: 'g2-plan-session' };
+        yield { type: 'message', text: '计划\nPLAN_WAIT\n' };
+        yield { type: 'done', exitCode: 0, text: null, sessionId: 'g2-plan-session' };
+      },
+      async function* (options) {
+        await writeFile(path.join(options!.cwd!, 'tracked.txt'), 'continuation violation\n', 'utf8');
+        yield { type: 'done', exitCode: 0, text: null, sessionId: 'g2-plan-session' };
+      },
+    ],
+  });
+  const task = h.manager.assignTask({
+    characterId: 'ch-plan', prompt: '审批后越界', workspace: {
+      branch: 'agent/g2-approval', retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: ['tracked.txt'],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  if (!task) throw new Error('派单失败');
+  await waitFor(
+    () => h.store.getState().tasks?.[0]?.status === 'awaiting_approval',
+    '等待计划审批',
+  );
+  expect(h.settled).toEqual([]);
+  h.manager.approveTask(task.id);
+  await waitFor(() => h.settled.length === 1, '审批续段 G2 收尾');
+  expect(h.spawns).toHaveLength(2);
+  expect(h.spawns[0]?.executionEnvironment).toEqual({
+    dataDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'data'),
+    logDir: path.join(dataDir, 'task-workspaces', task.id, 'execution', 'logs'),
+  });
+  expect(h.spawns[1]?.executionEnvironment).toBe(h.spawns[0]?.executionEnvironment);
+  expect(h.settled[0]).toMatchObject({ status: 'failed' });
+  expect(h.settled[0].output).toContain('写范围越界：tracked.txt');
+  expect(h.store.getState().tasks?.[0]?.status).toBe('failed');
+});
+
+test('task_249：从登记处恢复同一个 active 租约；恢复后的 settle / reviewDelivery 仍幂等，不新建第二套 worktree', async () => {
+  const repo = await makeRepo();
+  const dataDir = await tempDir('stratix-worktree-restore-data-');
+  const rescueTaskArtifacts = createNodeTaskArtifactRescue({ dataDir });
+  const lifecycle = createNodeTaskWorkspaceLifecycle({ dataDir, rescueTaskArtifacts });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_restore',
+    sourceCwd: repo,
+    workspace: {
+      branch: 'agent/restore',
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'],
+        forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  const ref: TaskWorkspaceLeaseRef = {
+    taskId: 'task_restore',
+    directory: lease.cwd,
+    branch: lease.branch,
+    baseCommit: lease.baseCommit,
+    executionEnvironment: lease.executionEnvironment,
+  };
+
+  // 模拟重启：新生命周期实例从登记处找回**同一个 active 租约**（不是再建一份 worktree）
+  const restarted = createNodeTaskWorkspaceLifecycle({ dataDir, rescueTaskArtifacts });
+  expect(typeof restarted.restore).toBe('function');
+  const restored = await restarted.restore!(ref);
+  expect(restored).not.toBeNull();
+  expect(restored!.cwd).toBe(lease.cwd);
+  expect(restored!.branch).toBe(lease.branch);
+  expect(restored!.baseCommit).toBe(lease.baseCommit);
+  expect(restored!.executionEnvironment).toEqual(lease.executionEnvironment);
+
+  // 登记不一致 ⇒ 找不回（上层据此诚实失败，不换目录跑）
+  expect(await restarted.restore!({ ...ref, branch: 'agent/other' })).toBeNull();
+  expect(await restarted.restore!({ ...ref, baseCommit: 'deadbeef' })).toBeNull();
+  expect(await restarted.restore!({ ...ref, taskId: 'task_missing' })).toBeNull();
+
+  // 恢复出来的租约：reviewDelivery 幂等（同一份审计只写一次）
+  const review = await restored!.reviewDelivery();
+  expect(review?.status).toBe('passed');
+  const reviewAgain = await restored!.reviewDelivery();
+  expect(reviewAgain).toEqual(review);
+
+  // settle 幂等：同一租约只收尾一次（终态不二次提交 / 不二次回收）
+  const settled = await restored!.settle({ outcome: 'completed', sessionLog: '' });
+  expect(settled.headCommit).toBeTruthy();
+  const settledAgain = await restored!.settle({ outcome: 'completed', sessionLog: '' });
+  expect(settledAgain).toEqual(settled);
+
+  const [entry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(entry).toMatchObject({ taskId: 'task_restore', state: 'retained', outcome: 'completed' });
+  // 租约已收尾 ⇒ 再也恢复不回来（不会有人在已回收的目录上续段）
+  expect(await restarted.restore!(ref)).toBeNull();
+});

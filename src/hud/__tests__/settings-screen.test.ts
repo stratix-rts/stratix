@@ -25,6 +25,11 @@ import { createOcclusionController } from '../layers/occlusion';
 import { readSoundVolume } from '../sound-engine';
 import { createThemeController, STYLE_ID_PREFIX } from '../theme/theme-controller';
 import type { CustomAgentsPort } from '../screens/custom-agents-port';
+import type { CopilotAgentPort } from '../screens/copilot-agent-port';
+import type { BackendPreferencesPort } from '../screens/backend-preferences-port';
+import type { CopilotModelSnapshot } from '../../core/preferences';
+// task_212_02：设置屏「重看轻引导」的回调由组合根经主屏透传 —— 透传链在下方专项用例里走真实主屏。
+import { createMainScreen } from '../screens/main-screen';
 
 import {
   DANGER_ACTIONS,
@@ -38,6 +43,23 @@ import {
   type SettingsScreenDeps,
   type StratSettingsScreenElement,
 } from '../screens/settings-screen';
+
+const MODEL_SNAPSHOT: CopilotModelSnapshot = {
+  source: 'cli', endpoint: '', model: '', hasApiKey: false, configured: true,
+  status: 'configured', statusText: '本机 CLI · 可用性由 Agent 探测决定',
+  credentialError: null, lastCheck: null,
+};
+
+function backendPort(overrides: Partial<BackendPreferencesPort> = {}): BackendPreferencesPort {
+  return {
+    getContext: async () => ({ contextEnabled: true, initialized: true }),
+    setContext: async (enabled) => ({ contextEnabled: enabled, initialized: true }),
+    getModel: async () => MODEL_SNAPSHOT,
+    saveModel: async () => MODEL_SNAPSHOT,
+    testModel: async () => ({ ok: true, message: '连接成功', at: 1, latencyMs: 2 }),
+    ...overrides,
+  };
+}
 
 const UNITS: UnitView[] = [
   { id: 'u-neo', name: 'Neo', status: 'idle', missionId: null, power: 3 },
@@ -77,7 +99,11 @@ interface Harness {
   unmount(): void;
 }
 
-function mountScreen(partialState: Partial<WorldState> = {}): Harness {
+function mountScreen(
+  partialState: Partial<WorldState> = {},
+  copilotAgents?: CopilotAgentPort,
+  backendPreferences?: BackendPreferencesPort,
+): Harness {
   const commands: HudCommand[] = [];
   const store = createStore(partialState);
   const themeController = createThemeController({
@@ -106,6 +132,8 @@ function mountScreen(partialState: Partial<WorldState> = {}): Harness {
     // why 用 getter 而不是快照值：皮肤是活的真相，快照会在切完之后停在旧皮肤上。
     get themeId() { return adapter.themeId; },
     subscribeTheme: (listener) => adapter.subscribeTheme(listener),
+    ...(copilotAgents ? { copilotAgents } : {}),
+    ...(backendPreferences ? { backendPreferences } : {}),
   };
 
   const host = document.createElement('div');
@@ -138,6 +166,10 @@ function clickInScreen(screen: StratSettingsScreenElement, selector: string): vo
   node.click();
 }
 
+async function flushScreen(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 function screenText(screen: StratSettingsScreenElement, selector: string): string {
   return screen.shadowRoot?.querySelector(selector)?.textContent ?? '';
 }
@@ -160,7 +192,7 @@ describe('纯派生函数', () => {
   test('preference 值为 0 → 读作关（键值口径：\'0\' = 关，其余 = 开）', () => {
     localStorage.setItem('stratix.sound.enabled', '0');
     localStorage.setItem('stratix.context.enabled', '0');
-    const values = resolvePreferences();
+    const values = resolvePreferences(false);
     expect(values.sfx).toBe(false);
     expect(values.context).toBe(false);
     // 没动的那两行不受影响
@@ -242,6 +274,104 @@ describe('设置屏：挂载与渲染', () => {
   });
 });
 
+describe('副驾 Agent 设置', () => {
+  test('显示 service 当前值，可改成其它已装 Agent；不可用项带原因且禁止选择', async () => {
+    const writes: string[] = [];
+    const port: CopilotAgentPort = {
+      get: async () => ({ agentKind: 'kimi' }),
+      set: async (agentKind) => { writes.push(agentKind); return { agentKind }; },
+    };
+    const h = mountScreen({
+      detectedAgents: [
+        { kind: 'kimi', tier: 'T1', installed: true, status: 'installed', version: '2.8.1', path: '/bin/kimi' },
+        { kind: 'codex', tier: 'T1', installed: true, status: 'installed', version: '1.0.0', path: '/bin/codex' },
+        { kind: 'gemini', tier: 'T2', installed: true, status: 'installed', version: '1.0.0', path: '/bin/gemini' },
+        { kind: 'claude-code', tier: 'T1', installed: false, status: 'not-installed', version: null, path: null },
+      ],
+    }, port);
+    try {
+      h.emit(h.store.getState());
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(screenText(h.screen, '[data-role="copilot-agent-current"]')).toBe('Kimi');
+      const gemini = h.screen.shadowRoot?.querySelector<HTMLOptionElement>('option[value="gemini"]');
+      const claude = h.screen.shadowRoot?.querySelector<HTMLOptionElement>('option[value="claude-code"]');
+      expect(gemini?.disabled).toBe(true);
+      expect(gemini?.textContent).toContain('尚未适配');
+      expect(claude?.disabled).toBe(true);
+      expect(claude?.textContent).toContain('未安装');
+
+      const select = h.screen.shadowRoot?.querySelector<HTMLSelectElement>('select[data-role="copilot-agent"]');
+      if (!select) throw new Error('副驾下拉未渲染');
+      select.value = 'codex';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(writes).toEqual(['codex']);
+      expect(screenText(h.screen, '[data-role="copilot-agent-current"]')).toBe('Codex');
+      expect(screenText(h.screen, '[data-role="copilot-agent-notice"]')).toContain('下一条副驾会话消息生效');
+    } finally {
+      h.unmount();
+    }
+  });
+});
+
+describe('模型与副驾设置（task_180）', () => {
+  const custom: CopilotModelSnapshot = {
+    source: 'custom-api', endpoint: 'https://api.example.test/v1', model: 'old-model',
+    hasApiKey: true, configured: true, status: 'configured', statusText: '已配置，尚未自检',
+    credentialError: null, lastCheck: null,
+  };
+
+  test('保存自定义 API：Key 只进入端口请求，DOM/localStorage 均不回显', async () => {
+    let submitted: unknown;
+    const h = mountScreen({}, undefined, backendPort({
+      getModel: async () => custom,
+      saveModel: async (input) => { submitted = input; return { ...custom, model: 'new-model' }; },
+    }));
+    try {
+      await flushScreen();
+      const endpoint = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-endpoint"]')!;
+      const model = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-name"]')!;
+      const key = h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-api-key"]')!;
+      model.value = 'new-model';
+      key.value = 'sk-ui-secret-never-render';
+      clickInScreen(h.screen, 'button[data-role="model-save"]');
+      await flushScreen();
+      expect(submitted).toEqual({
+        source: 'custom-api', endpoint: endpoint.value, model: 'new-model', apiKey: 'sk-ui-secret-never-render',
+      });
+      expect(h.screen.shadowRoot?.innerHTML).not.toContain('sk-ui-secret-never-render');
+      expect(h.screen.shadowRoot?.querySelector<HTMLInputElement>('[data-role="model-api-key"]')?.value).toBe('');
+      expect(localStorage.getItem('stratix.model.apiKey')).toBeNull();
+    } finally {
+      h.unmount();
+    }
+  });
+
+  test('自检失败原因回到界面；成功后状态变为 ready', async () => {
+    let result = { ok: false, message: 'HTTP 401：Key 无效', at: 1, latencyMs: null as number | null };
+    const h = mountScreen({}, undefined, backendPort({
+      getModel: async () => ({ ...custom, status: result.ok ? 'ready' : 'error', statusText: result.message }),
+      testModel: async () => result,
+    }));
+    try {
+      await flushScreen();
+      clickInScreen(h.screen, 'button[data-role="model-test"]');
+      await flushScreen();
+      expect(screenText(h.screen, '[data-role="model-status"]')).toContain('HTTP 401：Key 无效');
+      result = { ok: true, message: '连接成功：模型已响应', at: 2, latencyMs: 20 };
+      clickInScreen(h.screen, 'button[data-role="model-test"]');
+      await flushScreen();
+      expect(screenText(h.screen, '[data-role="model-status"]')).toContain('连接成功：模型已响应');
+    } finally {
+      h.unmount();
+    }
+  });
+});
+
 describe('皮肤切换：实测 token 换掉（真 theme-controller + 真 token 文件）', () => {
   let h: Harness | undefined;
   afterEach(() => { h?.unmount(); h = undefined; });
@@ -293,11 +423,10 @@ describe('偏好开关：localStorage 直写 → 文字翻转 → 刷新保持',
   beforeEach(() => { localStorage.clear(); });
   afterEach(() => { h?.unmount(); h = undefined; localStorage.clear(); });
 
-  /** 四行偏好各自的存储键（与词表一致，写在用例里避免"用实现验证实现"）。 */
+  /** 纯展示三行仍走 localStorage；上下文行由后端端口的专项测试覆盖。 */
   const ROWS: ReadonlyArray<{ id: string; key: string; selector: string }> = [
     { id: 'notificationsEnabled', key: 'stratix.notifications.enabled', selector: 'button[data-pref="notificationsEnabled"]' },
     { id: 'sfx', key: 'stratix.sound.enabled', selector: 'button[data-pref="sfx"]' },
-    { id: 'context', key: 'stratix.context.enabled', selector: 'button[data-pref="context"]' },
     { id: 'nametags', key: 'stratix.unit.nametags', selector: 'button[data-pref="nametags"]' },
   ];
 
@@ -580,7 +709,7 @@ describe('生命周期', () => {
 // 上下文注入全局开关（@since v3.29，task_053）：localStorage 落地（不走总线）
 // ============================================================================
 
-describe('上下文注入全局开关（task_053）', () => {
+describe('上下文注入全局开关（task_180：后端唯一真相）', () => {
   let h: Harness | undefined;
   beforeEach(() => {
     localStorage.removeItem('stratix.context.enabled');
@@ -591,36 +720,52 @@ describe('上下文注入全局开关（task_053）', () => {
     localStorage.removeItem('stratix.context.enabled');
   });
 
-  test('偏好组渲染「上下文注入」行；缺省读作开', () => {
-    h = mountScreen();
+  test('偏好组渲染后端值；即使旧 localStorage 相反也不读取它', async () => {
+    localStorage.setItem('stratix.context.enabled', '1');
+    const getItem = jest.spyOn(Storage.prototype, 'getItem');
+    h = mountScreen({}, undefined, backendPort({
+      getContext: async () => ({ contextEnabled: false, initialized: true }),
+    }));
     h.emit(h.store.getState());
+    await flushScreen();
     const row = h.screen.shadowRoot?.querySelector('[data-pref-row="context"]');
     const btn = h.screen.shadowRoot?.querySelector('button[data-context-toggle]');
     expect(row).not.toBeNull();
-    expect(btn?.textContent).toContain('开');
-    expect(btn?.getAttribute('aria-checked')).toBe('true');
+    expect(btn?.textContent).toContain('关');
+    expect(btn?.getAttribute('aria-checked')).toBe('false');
+    expect(getItem).not.toHaveBeenCalledWith('stratix.context.enabled');
+    getItem.mockRestore();
   });
 
-  test('点击 → 写 localStorage 值 0 并本屏重画为关；再点回 1；全程零命令派发', () => {
-    h = mountScreen();
+  test('点击 → 后端写入并本屏重画；再点恢复；旧键和命令总线都不写', async () => {
+    const writes: boolean[] = [];
+    h = mountScreen({}, undefined, backendPort({
+      setContext: async (enabled) => { writes.push(enabled); return { contextEnabled: enabled, initialized: true }; },
+    }));
     h.emit(h.store.getState());
+    await flushScreen();
     clickInScreen(h.screen, 'button[data-context-toggle]');
-    expect(localStorage.getItem('stratix.context.enabled')).toBe('0');
+    await flushScreen();
+    expect(writes).toEqual([false]);
+    expect(localStorage.getItem('stratix.context.enabled')).toBeNull();
     expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('关');
 
     clickInScreen(h.screen, 'button[data-context-toggle]');
-    expect(localStorage.getItem('stratix.context.enabled')).toBe('1');
+    await flushScreen();
+    expect(writes).toEqual([false, true]);
+    expect(localStorage.getItem('stratix.context.enabled')).toBeNull();
     expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('开');
 
-    // 开关只在本机生效：不发 HudCommand（与 settings.set 的偏好键区分 —— 断言零派发）
     expect(h.commands).toHaveLength(0);
   });
 
-  test('预置 0（全局关）→ 挂载即读作关', () => {
+  test('后端端口缺席时开关禁用，不回退 localStorage', () => {
     localStorage.setItem('stratix.context.enabled', '0');
     h = mountScreen();
     h.emit(h.store.getState());
-    expect(h.screen.shadowRoot?.querySelector('button[data-context-toggle]')?.textContent).toContain('关');
+    const button = h.screen.shadowRoot?.querySelector<HTMLButtonElement>('button[data-context-toggle]');
+    expect(button?.disabled).toBe(true);
+    expect(button?.textContent).toContain('开');
   });
 });
 
@@ -948,5 +1093,173 @@ describe('task_056 设置屏：自定义 agent 注册组', () => {
     unmountScreen();
     unmountAdapter();
     host.remove();
+  });
+});
+
+// ============================================================================
+// task_212_02：重看轻引导（偏好组四行之后追加的一行）
+//   轻引导标记的真相源在后端偏好（task_212_01）—— 本屏**不读不写**它，只经回调叫组合根
+//   `tour.start({ force: true })`。回调缺席 ⇒ 不给可点按钮（假按钮禁令，与危险区同一口径）。
+// ============================================================================
+
+describe('task_212_02 设置屏：重看轻引导', () => {
+  let cleanup: (() => void) | undefined;
+  afterEach(() => {
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  interface ReplayHarness {
+    readonly screen: StratSettingsScreenElement;
+    readonly commands: HudCommand[];
+    readonly replay: jest.Mock<void, []>;
+  }
+
+  /** 真 store + 真 adapter（与文件头夹具同口径）；重看回调经 deps 或经 mountSettingsScreen 的 options 给。 */
+  function mountWithReplay(via: 'deps' | 'options' | 'none'): ReplayHarness {
+    const commands: HudCommand[] = [];
+    const store = createStore();
+    const themeController = createThemeController({
+      sources: { default: readCss('tokens-default.css'), pixel: readCss('tokens-pixel.css') },
+      initial: 'default',
+    });
+    const adapter = createHudBusAdapter({
+      themeController,
+      onState: (handler) => store.subscribe(handler),
+      emitCommand: (command) => { commands.push(command); },
+    });
+    const replay = jest.fn<void, []>();
+    const deps: SettingsScreenDeps = {
+      dispatch: (command) => adapter.dispatch(command),
+      subscribe: (handler) => adapter.subscribe(handler),
+      get themeId() { return adapter.themeId; },
+      subscribeTheme: (listener) => adapter.subscribeTheme(listener),
+      ...(via === 'deps' ? { onReplayOnboardingTour: replay } : {}),
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const unmountScreen = mountSettingsScreen(
+      deps,
+      host,
+      via === 'options' ? { onReplayOnboardingTour: replay } : {}
+    );
+    const unmountAdapter = adapter.mount();
+    store.patch(makeState());
+    const screen = host.querySelector(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement;
+    cleanup = () => {
+      unmountScreen();
+      unmountAdapter();
+      host.remove();
+      document.head.querySelectorAll(`style[id^="${STYLE_ID_PREFIX}"]`).forEach((n) => n.remove());
+    };
+    return { screen, commands, replay };
+  }
+
+  const tourRow = (screen: StratSettingsScreenElement): Element | null | undefined =>
+    screen.shadowRoot?.querySelector('[data-role="onboarding-tour-row"]');
+  const replayButton = (screen: StratSettingsScreenElement): HTMLButtonElement | null | undefined =>
+    screen.shadowRoot?.querySelector<HTMLButtonElement>('button[data-role="replay-onboarding-tour"]');
+
+  test('有回调 ⇒ 偏好组四行之后渲染「轻引导」行 + 可点的「重看」；点击调用回调恰好一次、不发命令', () => {
+    const h = mountWithReplay('deps');
+    const row = tourRow(h.screen);
+    const group = h.screen.shadowRoot?.querySelector('[data-group="preferences"]');
+
+    // 行在偏好组里，排在四个偏好开关行之后（位置契约：「在偏好行之后新增一行」）。
+    expect(group?.contains(row ?? null)).toBe(true);
+    expect(group?.querySelectorAll('[data-pref-row]').length).toBe(4);
+    expect(row?.previousElementSibling?.getAttribute('data-pref-row')).toBe('nametags');
+    expect(group?.lastElementChild).toBe(row);
+
+    // 文案契约。
+    expect(row?.querySelector('.row-label')?.textContent).toBe('轻引导');
+    expect(row?.querySelector('.row-hint')?.textContent).toBe('三步指路：命令行 → 新建角色 → 看战场态势');
+    expect(replayButton(h.screen)?.textContent).toBe('重看');
+    expect(replayButton(h.screen)?.disabled).toBe(false);
+
+    clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]');
+
+    expect(h.replay).toHaveBeenCalledTimes(1);
+    // 重看是组合根的事（tour.start）：本屏不派 HudCommand、不写任何 localStorage 键。
+    expect(h.commands).toHaveLength(0);
+    expect(localStorage.getItem('stratix.onboarding.tour.done')).toBeNull();
+  });
+
+  test('回调经 mountSettingsScreen 的 options 传入 ⇒ 并进 deps；皮肤 getter 仍是活的（高亮跟着切）', () => {
+    const h = mountWithReplay('options');
+    expect(replayButton(h.screen)?.disabled).toBe(false);
+
+    // 并进 deps 的那一下不许把 themeId 拍成快照：切皮肤后高亮要跟上。
+    clickInScreen(h.screen, 'button[data-skin="pixel"]');
+    expect(h.screen.currentThemeId).toBe('pixel');
+    expect(h.screen.shadowRoot?.querySelector('button[data-skin="pixel"]')?.getAttribute('data-active'))
+      .toBe('true');
+    expect(h.screen.shadowRoot?.querySelector('button[data-skin="default"]')?.getAttribute('data-active'))
+      .toBe('false');
+
+    clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]');
+    expect(h.replay).toHaveBeenCalledTimes(1);
+    expect(h.commands).toEqual([{ type: 'theme.set', themeId: 'pixel' }]); // 只有切皮肤那一条
+  });
+
+  test('无回调 ⇒ 没有可点的「重看」按钮：行还在、按钮禁用并说明原因；点了也不发命令', () => {
+    const h = mountWithReplay('none');
+
+    expect(h.screen.shadowRoot?.querySelector('button[data-role="replay-onboarding-tour"]:not([disabled])'))
+      .toBeNull();
+    const button = replayButton(h.screen);
+    expect(button?.disabled).toBe(true);
+    expect(button?.getAttribute('title') ?? '').not.toBe('');
+    // 行还在（二选一里取「行还在、说明为什么不能点」—— 与危险区未落地命令同一口径）。
+    expect(tourRow(h.screen)).not.toBeNull();
+
+    expect(() => clickInScreen(h.screen, 'button[data-role="replay-onboarding-tour"]')).not.toThrow();
+    expect(h.commands).toHaveLength(0);
+  });
+
+  test('主屏把 onReplayOnboardingTour 透传到设置屏（点「重看」⇒ 先回主屏，回主屏后才回调一次）', () => {
+    const commands: HudCommand[] = [];
+    const store = createStore();
+    const themeController = createThemeController({
+      sources: { default: readCss('tokens-default.css'), pixel: readCss('tokens-pixel.css') },
+      initial: 'default',
+    });
+    const adapter = createHudBusAdapter({
+      themeController,
+      onState: (handler) => store.subscribe(handler),
+      emitCommand: (command) => { commands.push(command); },
+    });
+    const replay = jest.fn<void, []>();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const screen = createMainScreen(adapter, { onReplayOnboardingTour: replay });
+    const unmountMain = screen.mount(host);
+    const unmountAdapter = adapter.mount();
+    cleanup = () => {
+      unmountMain();
+      unmountAdapter();
+      host.remove();
+      document.head.querySelectorAll(`style[id^="${STYLE_ID_PREFIX}"]`).forEach((n) => n.remove());
+    };
+    store.patch(makeState());
+    expect(host.querySelector(SETTINGS_SCREEN_TAG)).toBeNull(); // 起始在主屏
+
+    // core 广播切到设置屏（顶栏 ⋯ → 去设置 的落点）。
+    store.patch({ ...makeState(), currentScreen: 'settings' });
+    const settings = host.querySelector(SETTINGS_SCREEN_TAG) as StratSettingsScreenElement;
+    const button = replayButton(settings);
+    expect(button?.disabled).toBe(false);
+
+    button?.click();
+
+    // task_212_02 R3：点「重看」不再就地开引导 —— 设置屏开着时主屏布局已被拆掉，
+    //   三步目标不在 DOM 里（聚光框 0×0）。改为「先回主屏」：派发与返回/ESC/遮罩同一条命令，
+    //   主屏布局回来（renderMain 走完）才开走三步 ⇒ 此刻回调还没被调。
+    expect(commands).toEqual([{ type: 'ui.navigate', screen: 'main' }]);
+    expect(replay).not.toHaveBeenCalled();
+
+    // core 回报「回到主屏」⇒ 主屏布局重建 ⇒ 这时才回调一次。
+    store.setCurrentScreen(null);
+    expect(replay).toHaveBeenCalledTimes(1);
   });
 });

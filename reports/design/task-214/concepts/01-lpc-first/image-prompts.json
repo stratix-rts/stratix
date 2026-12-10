@@ -1,0 +1,42 @@
+{
+  "concept": "01-lpc-first / 星策边境 · 拓荒营地",
+  "generatorNote": "离线生成 → 像素化（降采样到 32px 级网格、调色板量化到 ≤32 色）→ 人工修描边 → 入库。运行时不依赖生成机；生成图只作为参考与补充，LPC / OGA 现成件优先。",
+  "shots": [
+    {
+      "id": "01-panorama-mood",
+      "aspectRatio": "16:9",
+      "prompt": "Wide establishing shot of a medieval frontier settlement at dusk, top-down three-quarter RPG view, 16-bit pixel art in the style of the Liberated Pixel Cup (LPC) universal tileset. A newly founded village on a grassy plain: four fenced dirt plots, half-built timber houses with wooden scaffolding and a small wooden crane, thatched roofs, a stone watchtower with a signal brazier, a blacksmith forge with a glowing chimney, a dye workshop with red blue and yellow cloth hanging on a line. Dirt roads connect the plots, lit lantern posts and torches cast warm pools of light, long soft shadows, deep blue-violet evening sky tint over the ground. Small chibi pixel villagers in orange tunics with dark outlines work: one hammers at an anvil, one carries planks, one stands waiting by a notice board, one holds a scroll, one paints, one walks with a lantern. Muted earthy ground, warm amber construction accents, emerald green completion flags, one ruined plot with grey smoke. Cozy industrious mood, readable silhouettes, no UI, no text.",
+      "negativePrompt": "text, letters, UI, HUD, watermark, signature, photorealistic, 3D render, smooth vector, blurry, anti-aliased gradients, isometric diamond grid, neon cyberpunk, sci-fi, modern city, cars, electricity pylons, oversaturated rainbow, noisy dithering, high-detail realistic faces, cropped characters, empty featureless ground, perspective distortion, fisheye"
+    },
+    {
+      "id": "02-four-archetypes-under-construction",
+      "aspectRatio": "16:9",
+      "prompt": "Pixel art sprite lineup, 16-bit LPC style, top-down three-quarter view, four buildings under construction side by side on identical square dirt plots, evenly spaced left to right, plain dark slate background. Left: blacksmith workshop frame, stone foundation, timber posts, half plaster wall, forge chimney stub, anvil, wooden scaffolding with amber orange beams and a small crane. Second: stone watchtower under construction, half height masonry, wooden scaffold around it, signal brazier not yet lit. Third: scholar hut frame with thatch roof half laid, round window opening, stack of scrolls on the ground. Fourth: dye workshop frame with one cloth line and two dye vats, large window opening. Each has wooden scaffolding in amber orange, exposed timber, tools on the ground. Consistent 1px dark outline, limited palette, same light direction from top left, same scale, no characters, no text.",
+      "negativePrompt": "text, labels, numbers, UI, watermark, photorealistic, 3D, blurry, different scales, different perspectives, completed finished buildings, characters, people, cluttered background, gradients, anti-aliasing, isometric diamond tiles"
+    },
+    {
+      "id": "03-four-archetypes-completed",
+      "aspectRatio": "16:9",
+      "prompt": "Pixel art sprite lineup, 16-bit LPC style, top-down three-quarter view, four completed medieval buildings side by side on identical square dirt plots, evenly spaced left to right, plain dark slate background. Left: blacksmith workshop, stone base, plaster and timber walls, slate roof, tall chimney with warm ember glow, anvil outside. Second: stone watchtower with crenellations, lit signal brazier burning emerald green, warm lit window, wooden door. Third: scholar hut with full thatched roof, round window glowing warm, small telescope on the roof, pile of scrolls outside. Fourth: dye workshop with red roof, large glowing window, three cloths in red blue and yellow hanging on a line, dye vat. Each building has a small emerald green pennant flag on the roof and warm lit windows. Consistent 1px dark outline, limited palette, same light direction, same scale, no characters, no text.",
+      "negativePrompt": "text, labels, numbers, UI, watermark, photorealistic, 3D, blurry, different scales, scaffolding, construction, ruins, characters, people, gradients, anti-aliasing, isometric diamond tiles"
+    },
+    {
+      "id": "04-mission-block-topdown",
+      "aspectRatio": "16:9",
+      "prompt": "Top-down three-quarter pixel art view of one fenced village block (a mission district) on a grassy plain, 16-bit LPC style. A rectangular dirt plot enclosed by a low wooden fence with a gate gap at the bottom, four buildings inside in a grid: one completed thatched house with a green flag, one half-built timber frame with amber scaffolding and crane, one staked empty plot with a blue blueprint scroll lying on the ground, one stone watchtower. Props and decorations: a stone well, wooden barrels, crates, hay bales, a wooden signpost, a hand cart, lantern posts with warm glow, bushes and a tree at the edges, dirt path leading out of the gate. Four small chibi pixel villagers in orange tunics with dark outlines: one hammering, one carrying planks, one reading a scroll, one standing idle with a bucket. Dusk lighting, warm lantern pools, muted earthy palette, readable, no UI, no text.",
+      "negativePrompt": "text, labels, UI, HUD, watermark, photorealistic, 3D, blurry, isometric diamond grid, empty plot, oversized characters, characters covering buildings, neon colors, sci-fi, modern objects, gradients, anti-aliasing"
+    },
+    {
+      "id": "05-state-moments",
+      "aspectRatio": "16:9",
+      "prompt": "Pixel art comparison strip, 16-bit LPC style, top-down three-quarter view, three construction sites side by side on identical dirt plots, plain dark slate background, each showing a different task state. Left: awaiting approval — half-built timber frame with grey frozen scaffolding, a wooden notice board with a paper plan and an amber wax seal, an amber orange pennant flag on a pole, a villager standing still with a scroll, no crane motion. Middle: failed — collapsed timber frame, broken posts, rubble of grey stones, a crimson red warning sign with a white cross on a stake, three puffs of grey smoke rising. Right: cancelled — dismantled site, neat pile of planks, two short stakes, a grey crossed rope seal over the plot, no smoke, no people. Consistent 1px dark outline, limited palette, same scale, same light direction, no text.",
+      "negativePrompt": "text, labels, numbers, UI, watermark, photorealistic, 3D, blurry, different scales, completed buildings, fire, explosion, blood, characters fighting, gradients, anti-aliasing, isometric diamond tiles"
+    },
+    {
+      "id": "06-decoration-prop-sheet",
+      "aspectRatio": "1:1",
+      "prompt": "Pixel art asset sheet on a flat solid dark slate blue background, 16-bit LPC style, top-down three-quarter view, items arranged in a neat grid with even spacing, each item isolated with a 1px dark outline and a small soft ground shadow. Row one: stone well, wooden barrel, wooden crate, hay bale, wooden signpost, hand cart, wooden fence segment, lantern post lit. Row two: oak tree, bush, grey rock, grass tuft, small flowers, wooden bucket, iron hammer, plank. Row three: rolled blueprint scroll, paper scroll, paint brush, lit hand lantern, wooden stakes with rope, pile of planks, anvil, wooden crane arm. Consistent scale, limited palette of earthy browns, greys, muted greens, warm amber highlights, no text, no labels, no borders.",
+      "negativePrompt": "text, labels, numbers, grid lines, UI, watermark, photorealistic, 3D, blurry, drop shadows on background, gradient background, perspective mismatch, different pixel sizes, anti-aliasing, characters, buildings, isometric diamond tiles"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+A1 vs A2 rmse=403.552
+B1 vs B2 rmse=288.162
+A1 vs B1 rmse=384.566
+A2 vs B1 rmse=305.808
+A2 vs B2 rmse=54.8654
+A1 vs B2 rmse=375.55

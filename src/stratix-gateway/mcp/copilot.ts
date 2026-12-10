@@ -1,0 +1,100 @@
+/** Atlas 副驾专用 MCP 服务端白名单；与 Kimi enabledTools/agent tools 使用同一份名单。 */
+
+import { buildToolRegistry } from './registry';
+import { createMcpServer, DEFAULT_MCP_TOOLS, type McpServer } from './server';
+import { ATLAS_MCP_TOOLS } from './tools/atlas';
+import type { McpHost } from './types';
+
+export interface AtlasCopilotMcpObservation {
+  readonly phase: 'use' | 'result';
+  readonly tool: string;
+  readonly detail: unknown;
+}
+
+export interface AtlasCopilotMcpServerOptions {
+  /** 服务端真实调用留痕；与 CLI 是否输出 tool_use 事件解耦。 */
+  readonly observe?: (event: AtlasCopilotMcpObservation) => void;
+}
+
+export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
+  'stratix_world_snapshot',
+  'stratix_task_assign',
+  'stratix_task_status',
+  'stratix_task_result',
+  'stratix_task_list',
+  'stratix_task_wait',
+  'stratix_task_cancel',
+  'stratix_mission_create',
+  'stratix_mission_decompose',
+  'stratix_mission_status',
+  'stratix_mission_checkpoint',
+  'stratix_mission_confirm',
+  'stratix_mission_cancel',
+  'stratix_mission_ready',
+  'stratix_copilot_status',
+  'stratix_registry',
+  'stratix_session_list',
+  'stratix_session_get',
+  'stratix_session_interrupt',
+  'stratix_session_resume',
+  'stratix_session_fork',
+  'stratix_character_create',
+  'stratix_character_delete',
+  'stratix_character_edit',
+  'stratix_atlas_snapshot',
+  'stratix_atlas_agent_move',
+  'stratix_atlas_dispatch',
+  'stratix_atlas_dispatch_status',
+  'stratix_atlas_joint_debug_start',
+  'stratix_atlas_joint_debug_status',
+  'stratix_atlas_joint_debug_advance',
+  'stratix_integration_run',
+  // SAC A1：副驾只入队（把活放进待领池）；认领与续租是 worker 的事，不进副驾白名单。
+  'stratix_task_enqueue',
+  // 调度代码化 A0 / A2（wave-a 评审 A0-3）：副驾要看改调度策略、看改词表、看画像、改 worker 画像。
+  // 顺序 = 注册表里的排序位（29.1 / 29.2 / 29.3 / 29.4 / 29.5）；评测（stratix_capability_eval）不进白名单。
+  'stratix_dispatch_policy_get',
+  'stratix_dispatch_policy_set',
+  'stratix_label_define',
+  'stratix_capability_get',
+  'stratix_worker_profile_set',
+  // SAC E15：goal 爬山三件全开给副驾 —— get 只读、propose 只提案不采纳（采纳权在状态机）、
+  // advance 推进一轮。顺序 = 注册表里的排序位（29.94 / 29.95 / 29.96）。
+  'stratix_goal_get',
+  'stratix_goal_propose',
+  'stratix_goal_advance',
+];
+
+/** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */
+export function createAtlasCopilotMcpServer(
+  host: McpHost,
+  options: AtlasCopilotMcpServerOptions = {},
+): McpServer {
+  const allowed = new Set(ATLAS_COPILOT_MCP_TOOL_NAMES);
+  const specs = [...DEFAULT_MCP_TOOLS, ...ATLAS_MCP_TOOLS].filter((tool) => allowed.has(tool.name));
+  if (specs.length !== allowed.size) {
+    const present = new Set(specs.map((tool) => tool.name));
+    const missing = ATLAS_COPILOT_MCP_TOOL_NAMES.filter((name) => !present.has(name));
+    throw new Error(`Atlas 副驾 MCP 白名单含有未注册工具：${missing.join(', ')}`);
+  }
+  const audited = options.observe
+    ? specs.map((spec) => ({
+        ...spec,
+        handler: async (args: Readonly<Record<string, unknown>>, toolHost: McpHost) => {
+          options.observe?.({ phase: 'use', tool: spec.name, detail: args });
+          try {
+            const result = await spec.handler(args, toolHost);
+            options.observe?.({ phase: 'result', tool: spec.name, detail: result });
+            return result;
+          } catch (error) {
+            options.observe?.({
+              phase: 'result', tool: spec.name,
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            throw error;
+          }
+        },
+      }))
+    : specs;
+  return createMcpServer({ host, registry: buildToolRegistry(audited) });
+}

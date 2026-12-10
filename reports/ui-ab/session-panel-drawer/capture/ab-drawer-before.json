@@ -1,0 +1,1882 @@
+{
+  "capturedAt": "2026-12-08T17:17:21.957Z",
+  "label": "before",
+  "base": "http://127.0.0.1:7842",
+  "scriptVersion": "r1 (真鼠标点第一行 → 不滚动 → 读数；广播 / 用户滚走 / 收起 / 切筛选四步验不擅自滚)",
+  "reducedMotion": false,
+  "lenses": {
+    "wide": {
+      "width": 1440,
+      "height": 900,
+      "reducedMotion": false,
+      "steps": {
+        "pre": {
+          "step": "pre",
+          "innerHeight": 900,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 40 事件",
+          "drawerNote": null
+        },
+        "preClickAligned": {
+          "step": "preClickAligned",
+          "innerHeight": 900,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 40 事件",
+          "drawerNote": null
+        },
+        "expanded": {
+          "step": "expanded",
+          "innerHeight": 900,
+          "drawer": {
+            "top": 659.9,
+            "bottom": 934.9,
+            "height": 275,
+            "left": 1081,
+            "right": 1415,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 1248,
+              "y": 705.7,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-log-drawer",
+              "docFirstHit": "strat-log-drawer"
+            },
+            {
+              "name": "中",
+              "x": 1248,
+              "y": 797.4,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-minimap",
+              "docFirstHit": "strat-minimap"
+            },
+            {
+              "name": "下",
+              "x": 1248,
+              "y": 889.1,
+              "inDrawer": false,
+              "shadowFirstHit": "canvas",
+              "docFirstHit": "canvas"
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 659.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 305,
+              "overflowY": "auto",
+              "rectTop": 360.9,
+              "rectBottom": 666
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 678,
+              "clientHeight": 678,
+              "overflowY": "visible",
+              "rectTop": 52,
+              "rectBottom": 730
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 40 事件",
+          "drawerNote": null,
+          "entriesReady": true
+        },
+        "broadcast1": {
+          "step": "broadcast1",
+          "innerHeight": 900,
+          "drawer": {
+            "top": 659.9,
+            "bottom": 934.9,
+            "height": 275,
+            "left": 1081,
+            "right": 1415,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 1248,
+              "y": 705.7,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-log-drawer",
+              "docFirstHit": "strat-log-drawer"
+            },
+            {
+              "name": "中",
+              "x": 1248,
+              "y": 797.4,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-minimap",
+              "docFirstHit": "strat-minimap"
+            },
+            {
+              "name": "下",
+              "x": 1248,
+              "y": 889.1,
+              "inDrawer": false,
+              "shadowFirstHit": "canvas",
+              "docFirstHit": "canvas"
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 659.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 305,
+              "overflowY": "auto",
+              "rectTop": 360.9,
+              "rectBottom": 666
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 678,
+              "clientHeight": 678,
+              "overflowY": "visible",
+              "rectTop": 52,
+              "rectBottom": 730
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 41 事件",
+          "drawerNote": null
+        },
+        "userScroll": {
+          "step": "userScroll",
+          "innerHeight": 900,
+          "drawer": {
+            "top": 659.9,
+            "bottom": 934.9,
+            "height": 275,
+            "left": 1081,
+            "right": 1415,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 1248,
+              "y": 705.7,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-log-drawer",
+              "docFirstHit": "strat-log-drawer"
+            },
+            {
+              "name": "中",
+              "x": 1248,
+              "y": 797.4,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-minimap",
+              "docFirstHit": "strat-minimap"
+            },
+            {
+              "name": "下",
+              "x": 1248,
+              "y": 889.1,
+              "inDrawer": false,
+              "shadowFirstHit": "canvas",
+              "docFirstHit": "canvas"
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 659.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 305,
+              "overflowY": "auto",
+              "rectTop": 360.9,
+              "rectBottom": 666
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 678,
+              "clientHeight": 678,
+              "overflowY": "visible",
+              "rectTop": 52,
+              "rectBottom": 730
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 5260,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 41 事件",
+          "drawerNote": null
+        },
+        "broadcast2": {
+          "step": "broadcast2",
+          "innerHeight": 900,
+          "drawer": {
+            "top": 659.9,
+            "bottom": 934.9,
+            "height": 275,
+            "left": 1081,
+            "right": 1415,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 1248,
+              "y": 705.7,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-log-drawer",
+              "docFirstHit": "strat-log-drawer"
+            },
+            {
+              "name": "中",
+              "x": 1248,
+              "y": 797.4,
+              "inDrawer": false,
+              "shadowFirstHit": "strat-minimap",
+              "docFirstHit": "strat-minimap"
+            },
+            {
+              "name": "下",
+              "x": 1248,
+              "y": 889.1,
+              "inDrawer": false,
+              "shadowFirstHit": "canvas",
+              "docFirstHit": "canvas"
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 659.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 408.9,
+              "rectBottom": 934.9
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 360.9,
+              "rectBottom": 947.9
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 305,
+              "overflowY": "auto",
+              "rectTop": 360.9,
+              "rectBottom": 666
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 678,
+              "clientHeight": 678,
+              "overflowY": "visible",
+              "rectTop": 52,
+              "rectBottom": 730
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 5260,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null
+        },
+        "collapsed": {
+          "step": "collapsed",
+          "innerHeight": 900,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 5260,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            }
+          ],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null
+        },
+        "filter": {
+          "step": "filter",
+          "innerHeight": 900,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 900,
+              "clientHeight": 900,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 900
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 5260,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            }
+          ],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null
+        }
+      },
+      "errors": [],
+      "preclickScroll": {
+        "moved": [],
+        "note": "首行已在目标位之上，未滚"
+      },
+      "click": {
+        "x": 1100,
+        "y": 474.40625,
+        "session": "session_peer_long",
+        "rowRect": {
+          "top": 440.9,
+          "bottom": 507.9
+        },
+        "pointInViewport": true,
+        "hitInsideTrigger": true
+      },
+      "broadcast1": {
+        "ok": true,
+        "seq": 2,
+        "eventCount": 41,
+        "receivers": 1
+      },
+      "userScroll": [],
+      "broadcast2": {
+        "ok": true,
+        "seq": 3,
+        "eventCount": 42,
+        "receivers": 1
+      }
+    },
+    "narrow": {
+      "width": 640,
+      "height": 1200,
+      "reducedMotion": false,
+      "steps": {
+        "pre": {
+          "step": "pre",
+          "innerHeight": 1200,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null
+        },
+        "preClickAligned": {
+          "step": "preClickAligned",
+          "innerHeight": 1200,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            }
+          ],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null
+        },
+        "expanded": {
+          "step": "expanded",
+          "innerHeight": 1200,
+          "drawer": {
+            "top": 981.2,
+            "bottom": 1256.2,
+            "height": 275,
+            "left": 13,
+            "right": 627,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 320,
+              "y": 1027.1,
+              "inDrawer": true,
+              "shadowFirstHit": "div.entry-head",
+              "docFirstHit": "strat-session-panel"
+            },
+            {
+              "name": "中",
+              "x": 320,
+              "y": 1118.7,
+              "inDrawer": true,
+              "shadowFirstHit": "div[entry].entry",
+              "docFirstHit": "strat-session-panel"
+            },
+            {
+              "name": "下",
+              "x": 320,
+              "y": 1210.4,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 981.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 730.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 730.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "auto",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 1129,
+              "clientHeight": 1129,
+              "overflowY": "visible",
+              "rectTop": 204.6,
+              "rectBottom": 1333.2
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 439,
+              "scrollHeight": 1914,
+              "clientHeight": 1200,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 42 事件",
+          "drawerNote": null,
+          "entriesReady": true
+        },
+        "broadcast1": {
+          "step": "broadcast1",
+          "innerHeight": 1200,
+          "drawer": {
+            "top": 981.2,
+            "bottom": 1256.2,
+            "height": 275,
+            "left": 13,
+            "right": 627,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 320,
+              "y": 1027.1,
+              "inDrawer": true,
+              "shadowFirstHit": "div.entry-head",
+              "docFirstHit": "strat-session-panel"
+            },
+            {
+              "name": "中",
+              "x": 320,
+              "y": 1118.7,
+              "inDrawer": true,
+              "shadowFirstHit": "div[entry].entry",
+              "docFirstHit": "strat-session-panel"
+            },
+            {
+              "name": "下",
+              "x": 320,
+              "y": 1210.4,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 981.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 730.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 730.2,
+              "rectBottom": 1256.2
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "auto",
+              "rectTop": 682.2,
+              "rectBottom": 1269.2
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 1129,
+              "clientHeight": 1129,
+              "overflowY": "visible",
+              "rectTop": 204.6,
+              "rectBottom": 1333.2
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 439,
+              "scrollHeight": 1914,
+              "clientHeight": 1200,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 43 事件",
+          "drawerNote": null
+        },
+        "userScroll": {
+          "step": "userScroll",
+          "innerHeight": 1200,
+          "drawer": {
+            "top": 1420.2,
+            "bottom": 1695.2,
+            "height": 275,
+            "left": 13,
+            "right": 627,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 320,
+              "y": 1466.1,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            },
+            {
+              "name": "中",
+              "x": 320,
+              "y": 1557.7,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            },
+            {
+              "name": "下",
+              "x": 320,
+              "y": 1649.4,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 1420.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 1169.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 1169.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "auto",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 1129,
+              "clientHeight": 1129,
+              "overflowY": "visible",
+              "rectTop": 643.6,
+              "rectBottom": 1772.2
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 1914,
+              "clientHeight": 1200,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            },
+            {
+              "at": 4476,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            },
+            {
+              "at": 4477,
+              "who": "div.hud-root",
+              "scrollTop": 0
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 43 事件",
+          "drawerNote": null
+        },
+        "broadcast2": {
+          "step": "broadcast2",
+          "innerHeight": 1200,
+          "drawer": {
+            "top": 1420.2,
+            "bottom": 1695.2,
+            "height": 275,
+            "left": 13,
+            "right": 627,
+            "session": "session_peer_long",
+            "entryCount": 40,
+            "fullyInViewport": false
+          },
+          "thirds": [
+            {
+              "name": "上",
+              "x": 320,
+              "y": 1466.1,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            },
+            {
+              "name": "中",
+              "x": 320,
+              "y": 1557.7,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            },
+            {
+              "name": "下",
+              "x": 320,
+              "y": 1649.4,
+              "inDrawer": false,
+              "shadowFirstHit": null,
+              "docFirstHit": null
+            }
+          ],
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "div[drawer].drawer",
+              "scrollTop": 0,
+              "scrollHeight": 273,
+              "clientHeight": 273,
+              "overflowY": "visible",
+              "rectTop": 1420.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div[body-main].body-main",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 1169.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div[body].body",
+              "scrollTop": 0,
+              "scrollHeight": 526,
+              "clientHeight": 526,
+              "overflowY": "visible",
+              "rectTop": 1169.2,
+              "rectBottom": 1695.2
+            },
+            {
+              "el": "div.panel",
+              "scrollTop": 0,
+              "scrollHeight": 585,
+              "clientHeight": 585,
+              "overflowY": "visible",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "strat-session-panel",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "visible",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "div[session-panel].hud-session-slot.hud-surface",
+              "scrollTop": 0,
+              "scrollHeight": 587,
+              "clientHeight": 587,
+              "overflowY": "auto",
+              "rectTop": 1121.2,
+              "rectBottom": 1708.2
+            },
+            {
+              "el": "div.hud-rail-right",
+              "scrollTop": 0,
+              "scrollHeight": 1129,
+              "clientHeight": 1129,
+              "overflowY": "visible",
+              "rectTop": 643.6,
+              "rectBottom": 1772.2
+            },
+            {
+              "el": "div.hud-root",
+              "scrollTop": 0,
+              "scrollHeight": 1914,
+              "clientHeight": 1200,
+              "overflowY": "auto",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "div",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "visible",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "body",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "html",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            },
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            },
+            {
+              "at": 4476,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            },
+            {
+              "at": 4477,
+              "who": "div.hud-root",
+              "scrollTop": 0
+            }
+          ],
+          "expandedRow": "session_peer_long",
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 44 事件",
+          "drawerNote": null
+        },
+        "collapsed": {
+          "step": "collapsed",
+          "innerHeight": 1200,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            },
+            {
+              "at": 4476,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            },
+            {
+              "at": 4477,
+              "who": "div.hud-root",
+              "scrollTop": 0
+            }
+          ],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 44 事件",
+          "drawerNote": null
+        },
+        "filter": {
+          "step": "filter",
+          "innerHeight": 1200,
+          "drawer": null,
+          "thirds": null,
+          "allThirdsInDrawer": false,
+          "scrollChain": [
+            {
+              "el": "document",
+              "scrollTop": 0,
+              "scrollHeight": 1200,
+              "clientHeight": 1200,
+              "overflowY": "hidden",
+              "rectTop": 0,
+              "rectBottom": 1200
+            }
+          ],
+          "scrollIntoViewCalls": 0,
+          "sivCalls": [],
+          "scrollEvents": [
+            {
+              "at": 1833,
+              "who": "(marker) preClickAligned",
+              "scrollTop": null
+            },
+            {
+              "at": 1833,
+              "who": "div.hud-root",
+              "scrollTop": 439
+            },
+            {
+              "at": 1833,
+              "who": "div[rows].rows",
+              "scrollTop": 12
+            },
+            {
+              "at": 4476,
+              "who": "(marker) userScroll-begin",
+              "scrollTop": null
+            },
+            {
+              "at": 4477,
+              "who": "div.hud-root",
+              "scrollTop": 0
+            }
+          ],
+          "expandedRow": null,
+          "firstRowSession": "session_peer_long",
+          "firstRowMeta": "13 小时前 · 44 事件",
+          "drawerNote": null
+        }
+      },
+      "errors": [],
+      "preclickScroll": {
+        "moved": [
+          {
+            "el": "div.hud-root",
+            "from": 0,
+            "to": 439
+          },
+          {
+            "el": "div.rows",
+            "from": 0,
+            "to": 12
+          }
+        ]
+      },
+      "click": {
+        "x": 32,
+        "y": 783.71875,
+        "session": "session_peer_long",
+        "rowRect": {
+          "top": 750.2,
+          "bottom": 817.2
+        },
+        "pointInViewport": true,
+        "hitInsideTrigger": true
+      },
+      "broadcast1": {
+        "ok": true,
+        "seq": 4,
+        "eventCount": 43,
+        "receivers": 1
+      },
+      "userScroll": [
+        {
+          "el": "hud-root",
+          "from": 439
+        }
+      ],
+      "broadcast2": {
+        "ok": true,
+        "seq": 5,
+        "eventCount": 44,
+        "receivers": 1
+      }
+    }
+  }
+}

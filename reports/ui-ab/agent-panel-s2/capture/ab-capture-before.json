@@ -1,0 +1,911 @@
+{
+  "capturedAt": "2026-12-08T14:28:58.307Z",
+  "label": "before",
+  "base": "http://127.0.0.1:7872",
+  "lenses": {
+    "wide": {
+      "states": {
+        "group": {
+          "summary": "已选中 3 个单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 204.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 204.4
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 148
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 0,
+          "contextToggle": null,
+          "contextNote": null,
+          "rowRemoveTitles": [
+            null,
+            null,
+            null
+          ],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "inspectClicked": true
+        },
+        "detail": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 307.8
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 0,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 137,
+              "y": 376.1,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "taskOpenClicked": true,
+          "contextToggleClicked": true
+        },
+        "form": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 738.9
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 738.9
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 307.8
+            }
+          },
+          "form": {
+            "hidden": false,
+            "scrollWidth": 292,
+            "clientWidth": 292,
+            "rect": {
+              "x": 25,
+              "y": 411.1,
+              "width": 294,
+              "height": 366.8
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "block",
+              "rect": {
+                "x": 38,
+                "y": 669.5,
+                "width": 268,
+                "height": 60.4
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": true,
+            "title": "先写一句要它做什么（空指令派不出去）",
+            "rect": {
+              "x": 214,
+              "y": 737.9,
+              "width": 42,
+              "height": 27
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 137,
+              "y": 376.1,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "typed": {
+            "contract": false,
+            "issue": true
+          }
+        },
+        "form-filled": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": -30,
+              "width": 320,
+              "height": 738.9
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": -30,
+              "width": 320,
+              "height": 738.9
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 13.4,
+              "width": 294,
+              "height": 307.8
+            }
+          },
+          "form": {
+            "hidden": false,
+            "scrollWidth": 292,
+            "clientWidth": 292,
+            "rect": {
+              "x": 25,
+              "y": 329.1,
+              "width": 294,
+              "height": 366.8
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "block",
+              "rect": {
+                "x": 38,
+                "y": 587.5,
+                "width": 268,
+                "height": 60.4
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": "给派任务表单补一条「空目标不可派发」的回归用例，并跑通三个受影响的测试文件\n位置：src/hud/__tests__/agent-panel.test.ts\n交付：新增用例全绿；报告写明改了哪些既有断言"
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 214,
+              "y": 655.9,
+              "width": 42,
+              "height": 27
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 137,
+              "y": 294.1,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": []
+        },
+        "detail-off": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "panel": {
+            "scrollWidth": 318,
+            "clientWidth": 318,
+            "rect": {
+              "x": 12,
+              "y": 52,
+              "width": 320,
+              "height": 364.1
+            }
+          },
+          "body": {
+            "scrollWidth": 294,
+            "clientWidth": 294,
+            "rect": {
+              "x": 25,
+              "y": 95.4,
+              "width": 294,
+              "height": 307.8
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：关",
+            "enabled": "0",
+            "rect": {
+              "x": 137,
+              "y": 376.1,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": []
+        }
+      },
+      "errors": []
+    },
+    "narrow": {
+      "states": {
+        "group": {
+          "summary": "已选中 3 个单位",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 192.4
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 192.4
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 136
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 0,
+          "contextToggle": null,
+          "contextNote": null,
+          "rowRemoveTitles": [
+            null,
+            null,
+            null
+          ],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "inspectClicked": true
+        },
+        "detail": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 291
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 0,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 125,
+              "y": 424.4,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "taskOpenClicked": true,
+          "contextToggleClicked": true
+        },
+        "form": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 722.1
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 117.1,
+              "width": 640,
+              "height": 722.1
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 160.5,
+              "width": 614,
+              "height": 291
+            }
+          },
+          "form": {
+            "hidden": false,
+            "scrollWidth": 612,
+            "clientWidth": 612,
+            "rect": {
+              "x": 13,
+              "y": 459.4,
+              "width": 614,
+              "height": 366.8
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "block",
+              "rect": {
+                "x": 26,
+                "y": 717.8,
+                "width": 588,
+                "height": 60.4
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": true,
+            "title": "先写一句要它做什么（空指令派不出去）",
+            "rect": {
+              "x": 522,
+              "y": 786.2,
+              "width": 42,
+              "height": 27
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 125,
+              "y": 424.4,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": [],
+          "typed": {
+            "contract": false,
+            "issue": true
+          }
+        },
+        "form-filled": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 74.1,
+              "width": 640,
+              "height": 722.1
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 74.1,
+              "width": 640,
+              "height": 722.1
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 117.5,
+              "width": 614,
+              "height": 291
+            }
+          },
+          "form": {
+            "hidden": false,
+            "scrollWidth": 612,
+            "clientWidth": 612,
+            "rect": {
+              "x": 13,
+              "y": 416.4,
+              "width": 614,
+              "height": 366.8
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "block",
+              "rect": {
+                "x": 26,
+                "y": 674.8,
+                "width": 588,
+                "height": 60.4
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": "给派任务表单补一条「空目标不可派发」的回归用例，并跑通三个受影响的测试文件\n位置：src/hud/__tests__/agent-panel.test.ts\n交付：新增用例全绿；报告写明改了哪些既有断言"
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 522,
+              "y": 743.2,
+              "width": 42,
+              "height": 27
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：开",
+            "enabled": "1",
+            "rect": {
+              "x": 125,
+              "y": 381.4,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": []
+        },
+        "detail-off": {
+          "summary": "阿尔法",
+          "host": {
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 74.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "panel": {
+            "scrollWidth": 638,
+            "clientWidth": 638,
+            "rect": {
+              "x": 0,
+              "y": 74.1,
+              "width": 640,
+              "height": 347.3
+            }
+          },
+          "body": {
+            "scrollWidth": 614,
+            "clientWidth": 614,
+            "rect": {
+              "x": 13,
+              "y": 117.5,
+              "width": 614,
+              "height": 291
+            }
+          },
+          "form": {
+            "hidden": true,
+            "scrollWidth": 0,
+            "clientWidth": 0,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "contractFields": null,
+          "contractLabels": [],
+          "inputs": {
+            "taskInput": {
+              "hiddenAttr": false,
+              "display": "inline-block",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 0,
+                "height": 0
+              },
+              "placeholder": "要它做什么？一段话描述（Ctrl+Enter 派发）",
+              "value": ""
+            },
+            "taskGoal": null,
+            "taskLocation": null,
+            "taskDelivery": null
+          },
+          "submit": {
+            "text": "派发",
+            "disabled": false,
+            "title": null,
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            }
+          },
+          "assigneeCards": 3,
+          "contextToggle": {
+            "text": "上下文：关",
+            "enabled": "0",
+            "rect": {
+              "x": 125,
+              "y": 381.4,
+              "width": 78,
+              "height": 27
+            }
+          },
+          "contextNote": null,
+          "rowRemoveTitles": [],
+          "detailRemoveTitle": null,
+          "overflowing": []
+        }
+      },
+      "errors": []
+    }
+  }
+}

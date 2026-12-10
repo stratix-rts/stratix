@@ -23,6 +23,9 @@
 import { execFile, spawn, type ChildProcessByStdio } from 'child_process';
 import type { Readable } from 'stream';
 
+import { resolveTaskExecutionEnv } from '../task-execution-environment';
+
+import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
 import type { CliProcessHandle, ProcessFactory } from './transport';
 
 export interface NodeProcessFactoryOptions {
@@ -32,6 +35,14 @@ export interface NodeProcessFactoryOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** 平台覆盖（测试用；缺省取当前进程平台）。 */
   readonly platform?: NodeJS.Platform;
+  /**
+   * 把子进程关进**独立 PID namespace**（bwrap 包裹 + 内层守卫自检）。
+   * @since task_244_02。
+   * 缺省 false —— 行为与本单之前逐字节一致。
+   * true 时**失败一律 fail closed**：非 Linux / 读不到宿主 ns / bwrap 缺失 /
+   *   ns 建立失败 —— 一律拒绝执行，**绝不退回「宿主直跑原命令」**。
+   */
+  readonly pidNamespace?: boolean;
 }
 
 /**
@@ -73,12 +84,39 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       if (command !== 'claude') throw new Error(`演示模式只允许内置离线 CLI，已拒绝执行：${command}`);
       effectiveCommand = demoCli;
     }
-    const child = spawn(effectiveCommand, [...args], {
+    const mergedEnv = spawnOptions.env ? { ...env, ...spawnOptions.env } : env;
+
+    // —— PID namespace 包裹（@since task_244_02）——
+    // 接缝在「demo effectiveCommand 裁决之后、spawn 之前」：demo 模式替换出来的
+    //   离线 CLI 同样要被裹进去（裁决用的仍是原 command，故 demo 白名单不受影响）。
+    // why 不在更早的位置包：那样 command 会变成 bwrap，demo 的「只允许 claude」裁决会误伤。
+    let spawnCommand = effectiveCommand;
+    let spawnArgs: readonly string[] = [...args];
+    if (options.pidNamespace) {
+      // fail closed：以下任一情况都**拒绝执行**，绝不退回「宿主直跑原命令」。
+      if (platform !== 'linux') {
+        throw new Error(
+          `PID namespace 隔离仅支持 Linux（当前平台：${platform}），已拒绝启动外部 CLI`
+        );
+      }
+      const invocation = buildPidNamespaceInvocation(
+        effectiveCommand,
+        args,
+        readHostPidNamespace()
+      );
+      spawnCommand = invocation.command;
+      spawnArgs = invocation.args;
+    }
+
+    const child = spawn(spawnCommand, [...spawnArgs], {
       cwd: spawnOptions.cwd ?? options.cwd,
-      env: spawnOptions.env ? { ...env, ...spawnOptions.env } : env,
+      env: spawnOptions.executionEnvironment
+        ? resolveTaskExecutionEnv(mergedEnv, spawnOptions.executionEnvironment)
+        : mergedEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // POSIX：让子进程自成一个进程组组长 —— killTree 才能一发收掉整棵树。
+      // （bwrap 也是这个进程组的组长 ⇒ 一次进程组信号就收掉整个 ns 内进程树。）
       detached: platform !== 'win32',
     }) as ChildProcessByStdio<null, Readable, Readable>;
 
@@ -87,7 +125,7 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
     // 这样调用方能看到「spawn claude ENOENT」而不是一个干巴巴的退出码。
     const spawnErrorLines: string[] = [];
     child.once('error', (error: Error) => {
-      spawnErrorLines.push(`spawn ${command} 失败：${error.message}`);
+      spawnErrorLines.push(`spawn ${spawnCommand} 失败：${error.message}`);
     });
 
     const exit = new Promise<number>((resolve) => {

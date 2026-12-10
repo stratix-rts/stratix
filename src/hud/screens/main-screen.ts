@@ -47,63 +47,51 @@
  *   ② ESC 可关 + 点遮罩可关（双关闭途径必齐 —— 方案 §二 R4），两条都收口到「回主屏」这条命令。
  */
 
-// 顶栏度量（@since v3.4，task_089）：Z1 的高度与「7 元素封顶」口径 —— 数字取自唯一事实源。
-// 控制岛度量（@since v3.4，task_090）：Z4 的宽 / 高上限 / 与角件的间距口径 —— 同样只此一份。
-import {
-  CONTROL_ISLAND_METRICS,
-  CONTROL_ISLAND_SIDE_INSET_PX,
-  HUD_OVERLAY_BAND_METRICS,
-  TOPBAR_METRICS,
-} from '../../core/theme/visual-spec';
-import type { MissionView, WorldState } from '../../core/types';
+import type { WorldState } from '../../core/types';
 import type { HudBusAdapter } from '../bridge/bus-adapter';
 import type { GatewayLinkPort } from '../bridge/gateway-link-port';
-// 当日回放（@since v3.3，task_082）：底栏时间轴 scrubber（组件 + 控制器口径）。
-import { mountDayReplay } from '../components/replay/day-replay';
 import type { ReplayController } from '../components/replay/replay-controller';
 // 遮挡规则（@since v3.5，task_099）：全屏弹窗壳（遮罩 + 居中面板 + ESC/遮罩双关闭）
 //   + 遮挡控制器（弹窗开着 → 四角常驻件降对比禁点）。
 import { mountModalShell, type OcclusionController } from '../layers/occlusion';
 // 宿主动作登记口（@since v3.9，task_150）：⌘K 面板要能叫到本屏的私有能力
-//   （示例会话 / 日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
+//   （日志抽屉 / 态势屏）—— 它们不落总线契约（core 不该知道 HUD 有个抽屉），
 //   走这张动作表登记；注销随本屏卸载（全局单例 —— 留着会变成「永远可用但点了没反应」的幽灵）。
 import { registerAppAction } from '../lib/app-actions';
-import { mountAgentPanel, type AgentPanelDeps } from '../panels/agent-panel';
-import { mountCommandPanel } from '../panels/command-panel';
-import { mountLogDrawer, LOG_DRAWER_TAG, type StratLogDrawerElement } from '../panels/log-drawer';
-import { mountMissionConfirm } from '../panels/mission-confirm';
+import type { CopilotToolbarPort } from '../panels/copilot-toolbar-model';
+import type { NeedsYouReadPort } from '../panels/needs-you-catalog';
 import type { PipelineFeedInput } from '../panels/pipeline-catalog';
 import type { SessionHistoryPort } from '../panels/session-catalog';
-import {
-  mountSessionPanel,
-  SESSION_PANEL_TAG,
-  type StratSessionPanelElement,
-} from '../panels/session-panel';
+import type { StratSessionPanelElement } from '../panels/session-panel';
 import type { TaskStatsProvider } from '../panels/task-assign-catalog';
+import type { TaskBoardReadPort } from '../panels/task-board-catalog';
 // 声音包（@since v3.3，task_083）：顶栏的总开关 + 音量滑条 —— 读写 localStorage
 //   （真源在 hud/sound-engine.ts，引擎每次播放现读，这里只做读写与回显）。
-import {
-  readSoundEnabled,
-  readSoundVolume,
-  subscribeSoundChanges,
-  writeSoundEnabled,
-  writeSoundVolume,
-} from '../sound-engine';
+import { readSoundVolume } from '../sound-engine';
 import { demoMode } from '../theme/demo-mode';
-// 浮层堆叠登记制度（@since v3.9，task_146）：z-index 一律取刻度表（不再有裸数字）。
-import { zVar } from '../theme/layer-tokens';
-import { MOTION_REDUCED_CSS } from '../theme/motion-tokens';
-// 排版字阶与截断规则（@since v3.8，task_137）：字阶 token 走皮肤层（theme-controller 注入），
-//   截断规则是文档级工具类（各表面共用同一份文案，见 theme/type-scale.ts）。
-import { TRUNCATE_CSS } from '../theme/type-scale';
-import { defineStratButton, escapeHtml, STRAT_BUTTON_TAG } from '../widgets/strat-button';
+import { defineStratButton } from '../widgets/strat-button';
 
+import type { AgentManifestPort } from './agent-manifest-port';
 import type { AppearancePreviewPort } from './appearance-preview-port';
 import { mountCharacterScreen } from './character-screen';
 import type { CustomAgentsPort } from './custom-agents-port';
 import type { GrowthStatsPort } from './growth-catalog';
+import { mountMainScreenControls, type MainScreenFocusSearchOptions } from './main-screen-controls';
+import { renderMainScreenLayout } from './main-screen-layout';
+import { mountMainScreenPanels } from './main-screen-panels';
+import { MAIN_SCREEN_STYLE } from './main-screen-style';
+import { currentTaskLine, volumeLabel, type CameraViewPort, type ProjectDrawerTogglePort, type WorldSyncStatusPort } from './main-screen-view';
 import { mountSettingsScreen } from './settings-screen';
-import { mountStatusScreen } from './status-screen';
+
+export { currentTaskLine, nextVolumePreset, volumeLabel, VOLUME_PRESETS } from './main-screen-view';
+export type {
+  CameraViewEvent,
+  CameraViewFacts,
+  CameraViewPort,
+  ProjectDrawerTogglePort,
+  WorldSyncStatus,
+  WorldSyncStatusPort,
+} from './main-screen-view';
 
 /** currentScreen 缺省回落（与读取 WorldState.currentScreen 的各处共用）。 */
 const DEFAULT_SCREEN: WorldState['currentScreen'] = 'main';
@@ -116,351 +104,6 @@ function resolveCurrentScreen(state: WorldState | null): CurrentScreen {
   // 'chat' 由 core/types 注释说明不由 currentScreen 承载；runtime 也不会写它进来 —— 落到 'main'。
   return screen === 'settings' || screen === 'character' ? screen : 'main';
 }
-
-/**
- * 音量档位（@since v3.6，task_116）：点顶栏音量计 = 循环切到下一档。
- * why 有档位而不是连续调：20×6px 的小条上连续调无从下手，循环档位是能被「点出来」的交互。
- */
-export const VOLUME_PRESETS: readonly number[] = [0, 30, 70, 100];
-
-/**
- * 下一档音量：找**严格大于**当前值的档位；没有（已到顶或超出）则回到静音档。
- * @since v3.6，task_116
- */
-export function nextVolumePreset(current: number): number {
-  for (const preset of VOLUME_PRESETS) {
-    if (preset > current) return preset;
-  }
-  return VOLUME_PRESETS[0] ?? 0;
-}
-
-/**
- * 音量的文字标签：0 → 「静音」，其余 → 「N%」。
- * why 单独抽：标题、aria-label、数值文本三处用同一口径，避免出现「静音 0%」这类自相矛盾。
- * @since v3.6，task_116
- */
-export function volumeLabel(volume: number): string {
-  return volume <= 0 ? '静音' : `${Math.round(volume)}%`;
-}
-
-/**
- * 主屏 / 子屏共用的样式表（模块级常量）。
- * why 独立成常量：屏位切换会重写主屏布局的 DOM，样式必须能一直跟着，否则子屏会裸奔。
- * why 类名带 hud- 前缀：本表是文档级样式表（style 元素不进 shadow DOM），类名不加前缀会与
- * 页面里其它同名词撞车（settings / character 屏在 shadow DOM 内，不受影响，但主屏布局在文档流里）。
- */
-const MAIN_SCREEN_STYLE = `
-  .hud-root {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    overflow: auto;
-    pointer-events: none;
-    container-type: size;
-    --hud-topbar-h: ${TOPBAR_METRICS.heightPx}px;
-    --hud-gap: var(--srf-spacing-md);
-    /* 控制岛（Z4）度量 —— 唯一事实源在 core/theme/visual-spec.ts（CONTROL_ISLAND_METRICS）。
-       why 不再是 --hud-bottom-h: min(34cqh, 300px)：那是写死视口比例的底栏，
-       720p 下吃掉 34% 视口高，中轴只剩 66%（proposal §1.9 P1）。
-       岛改成贴底居中、内容自适应、高度封顶 --hud-island-max-h。 */
-    --hud-island-w: ${Math.round(CONTROL_ISLAND_METRICS.widthRatio * 100)}%;
-    --hud-island-max-h: ${CONTROL_ISLAND_METRICS.maxHeightPx}px;
-    /* 单侧留边 = 角件留边 + 角件宽 + 最小间距（事件轨侧更宽，取它为约束方）。
-       岛宽超过「屏宽 − 两侧留边」就会压到左下事件轨上 —— 这一条是宽度公式的上限。 */
-    --hud-island-inset: ${CONTROL_ISLAND_SIDE_INSET_PX}px;
-    /* 右下角件（小地图）占高 —— 右竖栏的下边界按它让开。 */
-    --hud-corner-stack-h: ${CONTROL_ISLAND_METRICS.cornerStackHeightPx}px;
-    /* 左下角浮层带高（@since v3.9，task_146）：事件轨带 + 信息层级开关带 ——
-       左栏（agent 侧栏）的下边界按它让开，于是三者各占一段、互不重叠
-       （用户报告的「信息层级框和 agent 事件列表压在一起」即此病灶）。
-       唯一事实源：core/theme/visual-spec.ts 的 HUD_OVERLAY_BAND_METRICS。 */
-    --hud-corner-band-h: ${HUD_OVERLAY_BAND_METRICS.cornerBandPx}px;
-    color: var(--srf-text);
-    font-family: var(--srf-font-ui);
-    font-size: var(--srf-font-size-md);
-    scrollbar-width: thin;
-    scrollbar-color: var(--srf-border-strong) transparent;
-  }
-  .hud-root::-webkit-scrollbar { width: var(--srf-spacing-sm); height: var(--srf-spacing-sm); }
-  .hud-root::-webkit-scrollbar-thumb { background: var(--srf-border-strong); border-radius: var(--srf-radius-pill); }
-  .hud-surface {
-    --srf-panel: var(--srf-panel-overlay);
-    --srf-panel-elevated: var(--srf-panel-elevated-overlay);
-    pointer-events: auto;
-  }
-  .hud-topbar {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    min-height: var(--hud-topbar-h);
-    z-index: ${zVar('raised')};
-    box-sizing: border-box;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--srf-space-room);
-    padding: var(--srf-space-tight) var(--srf-space-room);
-    background: var(--srf-panel-overlay);
-    border-bottom: var(--srf-border-width) solid var(--srf-border);
-    box-shadow: var(--srf-shadow);
-    pointer-events: auto;
-  }
-  /* 品牌（@since v3.8，task_137）：降为**辅助级** —— 顶栏的视觉主角是「当前任务一句话」，
-     品牌退到第二梯队（辅助字号 + 弱化色），信息层级才立得住。 */
-  .hud-brand {
-    font-size: var(--srf-font-size-caption);
-    font-weight: var(--srf-font-weight-semibold);
-    letter-spacing: 0.08em;
-    color: var(--srf-text-muted);
-    white-space: nowrap;
-  }
-  /* 当前任务一句话（@since v3.8，task_137）：顶栏的**视觉主角** —— 标题级字号 + 单行截断。
-     why 放在品牌之后、态势之前：一眼看到的是「现在在干什么」，而不是「这是哪个产品 /
-     有几个单位」—— 那是评估 r1-r3 反复点的「顶栏信息密度偏高」的正解。 */
-  .hud-task {
-    display: flex;
-    align-items: baseline;
-    gap: var(--srf-space-tight);
-    flex: 1 1 auto;
-    /* 上限：任务标题不许吃掉态势胶囊与右侧操作区的位置（长标题靠截断收敛，不靠挤压别人）。 */
-    max-width: 48%;
-    min-width: 0;
-  }
-  .hud-task-kicker {
-    color: var(--srf-text-disabled);
-    font-size: var(--srf-font-size-caption);
-    letter-spacing: 0.06em;
-    white-space: nowrap;
-  }
-  .hud-task-title {
-    color: var(--srf-text);
-    font-size: var(--srf-font-size-title);
-    line-height: var(--srf-line-height-title);
-    font-weight: var(--srf-font-weight-semibold);
-    min-width: 0;
-  }
-  /* 态势胶囊（@since v3.4）：单位 / 任务 / 会话三值合一 —— Z1 只占一个元素位。 */
-  .hud-capsule {
-    display: flex;
-    align-items: center;
-    gap: var(--srf-spacing-xs);
-    padding: var(--srf-spacing-xxs) var(--srf-spacing-sm);
-    border-radius: var(--srf-radius-pill);
-    border: var(--srf-border-width) solid var(--srf-border);
-    background: var(--srf-panel);
-    color: var(--srf-text-muted);
-    font-size: var(--srf-font-size-caption);
-    white-space: nowrap;
-  }
-  .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }
-  .hud-capsule-value {
-    color: var(--srf-text);
-    font-size: var(--srf-font-size-body);
-    font-weight: var(--srf-font-weight-semibold);
-    font-variant-numeric: tabular-nums;
-  }
-  .hud-actions {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--srf-spacing-sm);
-    margin-left: auto;
-  }
-  .hud-notice-badge {
-    min-width: 18px;
-    height: 18px;
-    padding: 0 var(--srf-spacing-xs);
-    box-sizing: border-box;
-    border-radius: var(--srf-radius-pill);
-    background: var(--srf-danger);
-    color: var(--srf-bg);
-    font-size: var(--srf-font-size-caption);
-    font-weight: var(--srf-font-weight-semibold);
-    line-height: 18px;
-    text-align: center;
-  }
-  .hud-notice-badge[hidden] { display: none; }
-  /* 弹出层（@since v3.4）：音量层 + ⋯ 溢出菜单共用一套外观；默认 hidden（不占顶栏宽度）。 */
-  .hud-popover {
-    position: absolute;
-    top: calc(100% + var(--srf-spacing-xs));
-    z-index: ${zVar('sticky')};
-    display: flex;
-    align-items: center;
-    gap: var(--srf-spacing-xs);
-    padding: var(--srf-spacing-xs) var(--srf-spacing-sm);
-    border-radius: var(--srf-radius);
-    border: var(--srf-border-width) solid var(--srf-border-strong);
-    background: var(--srf-panel-elevated);
-    box-shadow: var(--srf-shadow);
-    pointer-events: auto;
-    /* 出入场过渡（@since v3.6）：200ms 淡入淡出（--srf-motion-panel）+ 轻微上浮。
-       why 用 allow-discrete + @starting-style：hidden 属性的 display:none 会**掐断**过渡，
-       改成"display 离散过渡"后收起时能播完淡出、展开时能播淡入（纯 CSS，无 JS 计时器）。 */
-    opacity: 1;
-    transform: translateY(0);
-    transition: opacity var(--srf-motion-panel), transform var(--srf-motion-panel), display var(--srf-motion-panel) allow-discrete;
-  }
-  .hud-popover[hidden] { display: none; opacity: 0; transform: translateY(-6px); }
-  @starting-style {
-    .hud-popover { opacity: 0; transform: translateY(-6px); }
-  }
-  .hud-menu { right: 0; flex-direction: column; align-items: stretch; min-width: 200px; }
-  /* 菜单分组隔断（@since v3.8，task_137）：收纳项按「开关 / 导航」两段分组。 */
-  .hud-menu-divider { height: 1px; background: var(--srf-border); margin: var(--srf-space-xxs) 0; }
-  /* 声音段（@since v3.8，task_137）：音量滑条从「顶栏浮层」改成「菜单内行内展开」——
-     声音件已经收进 ⋯ 菜单，浮层再浮一层就是两层套娃。 */
-  .hud-menu .hud-sound-slot { width: 100%; }
-  .hud-menu .hud-sound-popover {
-    position: static;
-    padding: 0;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-  }
-  .hud-popover-value { color: var(--srf-text-muted); font-size: var(--srf-font-size-xs); font-variant-numeric: tabular-nums; }
-  /* 声音件（@since v3.4）：🔊 开关 + 音量计（音量层的入口，见 §4 A7/A8）。 */
-  .hud-sound-slot { position: relative; display: flex; align-items: center; gap: var(--srf-spacing-xxs); }
-  .hud-sound-popover { left: 0; }
-  .hud-sound-level {
-    /* @since v3.6：20×6px 的小条看不出是音量、也不知道能点 ——
-       放大到 28×8px（顶栏高度不变，仍在一行内），并把 fill 做成可读的档位指示。 */
-    width: 28px;
-    height: 8px;
-    padding: 0;
-    border-radius: var(--srf-radius-pill);
-    border: var(--srf-border-width) solid var(--srf-border);
-    background: var(--srf-panel);
-    cursor: pointer;
-    overflow: hidden;
-  }
-  .hud-sound-level-fill { display: block; height: 100%; width: 0%; background: var(--srf-accent); }
-  /* 音量滑条（@since v3.3，@since v3.4 收进 🔊 弹出层）：0-100。 */
-  .hud-volume {
-    width: 84px;
-    accent-color: var(--srf-accent);
-    cursor: pointer;
-  }
-  .hud-volume:disabled { opacity: 0.4; cursor: not-allowed; }
-  .hud-rail-left {
-    position: absolute;
-    left: var(--hud-gap);
-    /* 模式状态条（@since v3.6）：细条亮出时下方版面整体下移一条 ——
-       让位量由 mode-strip 组件写在 <html> 上的 --srf-mode-strip-h 给（没亮 = 0）。 */
-    top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--hud-gap));
-    /* 下边界避开三件：控制岛（居中，与左栏只有一条窄带重叠）、左下事件轨、信息层级开关。
-       why 用「角件带高」而不是「岛的高度上限」（@since v3.9，task_146）：
-       左下角现在有**两件**角件（事件轨 + 信息层级开关），它们合计占高 = --hud-corner-band-h；
-       栏的下边界按这条带留 —— 宁可空一截，也不能让栏压到角件上（那正是用户报告的重叠）。
-       why 用带高上限而不是实测高度：角件带高随事件条数变（展开态最高），按上限留才稳。 */
-    bottom: var(--hud-corner-band-h);
-    width: min(320px, 28vw);
-    z-index: ${zVar('panel')};
-    overflow: auto;
-    /* 左栏改成竖向两段（@since v3.9，task_148）：
-       ① Agent 侧栏（选中单位的业务态，高度随内容）；
-       ② 任务确认单（mission-confirm）—— **恢复它的存在感**：
-          146 的堆叠重构把它从界面上撤掉了，任务单从此「开了也没人看见」。
-          why 放左栏：左栏本来就是「人 / 事」两根竖条，任务单归在下面不抢战场视线；
-          why 不动 146 的堆叠秩序：两段都在同一条栏里顺序排列，不叠、不压角件。 */
-    display: flex;
-    flex-direction: column;
-    gap: var(--srf-gap);
-  }
-  .hud-rail-left-agent { flex: 0 0 auto; }
-  .hud-mission-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
-  .hud-rail-right {
-    position: absolute;
-    right: var(--hud-gap);
-    /* 同 .hud-rail-left：模式状态条亮出时让位一条（--srf-mode-strip-h）。 */
-    top: calc(var(--hud-topbar-h) + var(--srf-mode-strip-h, 0px) + var(--hud-gap));
-    /* 右下角是小地图（200×120 + 标题栏）—— 右栏的下边界按它的高度让开。 */
-    bottom: calc(var(--hud-corner-stack-h) + var(--hud-gap));
-    width: min(360px, 30vw);
-    z-index: ${zVar('panel')};
-    display: flex;
-    flex-direction: column;
-    gap: var(--hud-gap);
-    pointer-events: none;
-  }
-  .hud-status-slot { flex: 1 1 auto; min-height: 0; overflow: auto; }
-  .hud-drawer-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
-  .hud-session-slot { flex: 0 0 auto; max-height: 45%; overflow: auto; }
-  /* 控制岛（Z4；@since v3.4）：贴底居中一块，内容自适应、高度封顶。
-     why 不再是「通栏底栏」：通栏底栏在 720p 下高 245px（34% 视口高），中轴只剩 66%；
-     岛收成 56% 屏宽、约 60-90px 高之后，中轴在 720p 下回到 85% 以上。 */
-  .hud-bottom-bar {
-    position: absolute;
-    left: 50%;
-    bottom: 0;
-    /* 贴底居中：用 translate 而不是 left/right 各半 —— 宽度是 min() 的结果，两侧留白自动均分。 */
-    transform: translateX(-50%);
-    /* 宽度 = 56% 屏宽，但不得越过「屏宽 − 两侧角件留边」——
-       留边 = 角件留边 + 角件宽 + ≥40px 间距（CONTROL_ISLAND_SIDE_INSET_PX）。 */
-    width: min(var(--hud-island-w), calc(100% - 2 * var(--hud-island-inset)));
-    max-height: var(--hud-island-max-h);
-    z-index: ${zVar('island')};
-    box-sizing: border-box;
-    display: flex;
-    /* 回放条在上、命令面板在下：岛内竖排（列方向 flex）—— 同岛上下分层。 */
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-end;
-    gap: 3px;
-    padding: 4px 6px;
-    background: var(--srf-panel-overlay);
-    border: var(--srf-border-width) solid var(--srf-border);
-    border-radius: var(--srf-radius);
-    box-shadow: var(--srf-shadow);
-    pointer-events: auto;
-  }
-  /* 命令面板槽位：整行铺满岛的宽度（面板本体在 strip 形态里自己排成 1 行）。 */
-  .hud-bottom-bar > .hud-surface { width: 100%; flex: 0 0 auto; min-height: 0; }
-  /* 回放条槽位：自己接指针事件（岛内其余部分让位给画布）。
-     底色 / 边框由岛统一提供 —— 槽位只管排版。
-     why 热力条变矮：岛的高度预算是 100px（硬验收），且 720p 下中轴可用高度要 ≥85% ——
-       留 14px 给热力条（96 根柱子仍是缩略图口径），剩下的留给命令行。 */
-  .hud-replay-slot {
-    width: 100%;
-    flex: 0 0 auto;
-    pointer-events: auto;
-    background: transparent;
-    border: none;
-    border-radius: 0;
-    --replay-strip-h: 14px;
-    --replay-pad-y: 1px;
-    --replay-pad-x: 0px;
-  }
-  .hud-sub-screen {
-    position: absolute;
-    inset: 0;
-    z-index: ${zVar('modal')};
-    pointer-events: auto;
-    /* 透明：这层只是**弹窗宿主** —— 底色由弹窗壳的遮罩（--srf-backdrop）给。
-       why 不是不透明：全屏弹窗开着时，四角常驻件要在遮罩**之下**可见并降对比
-       （v3.5 遮挡规则 R1）—— 铺一层不透明底色会把它们整个盖掉，降对比就白做了。 */
-    background: transparent;
-  }
-  @container (max-width: 700px) {
-    .hud-topbar { position: static; }
-    .hud-rail-left,
-    .hud-rail-right,
-    .hud-bottom-bar {
-      position: static;
-      width: auto;
-      height: auto;
-      max-height: none;
-    }
-    /* 窄屏（容器宽 ≤700px）：岛退化成文档流里的一块（不再居中浮起，也不再 translate）。 */
-    .hud-bottom-bar { display: block; padding: var(--hud-gap); transform: none; }
-    .hud-bottom-bar > .hud-surface { width: auto; height: auto; overflow: visible; }
-  }
-  /* 统一截断规则（@since v3.8，task_137）：单行 ellipsis，完整文本由 title 属性兜底。 */
-${TRUNCATE_CSS}
-${MOTION_REDUCED_CSS}
-`;
 
 export const MAIN_SCREEN_TAG = 'strat-main-screen';
 
@@ -486,11 +129,16 @@ export const MAIN_SCREEN_TAG = 'strat-main-screen';
  *     建角色的入口原先只在 ⌘K 与战场空态里，等于**藏起来**。
  *     新建角色是产品的主动作之一（agent 是被指挥的对象），它值得一个常驻位；
  *     低频开关（声音 / 导演 / 演示）仍然收在 ⋯ 菜单里 —— 密度没失控，只是把主角放对位置。
+ *
+ * 6 位（@since task_226 / S6-2a，mission_1796687228840_16 —— Atlas 页下线）：
+ *   projects  项目抽屉的触发按钮（纯图标钮）—— 添加项目 / 归档 / 待分配 Agent 收进项目抽屉后，
+ *     这是它们在界面上唯一的入口，必须常驻；主屏只经 ProjectDrawerTogglePort 转两件事（点击 / 开合对账）。
  */
 export const TOPBAR_ITEM_ROLES = Object.freeze([
   'brand',
   'task',
   'capsule',
+  'projects',
   'create-character',
   'overflow',
 ] as const);
@@ -510,26 +158,6 @@ export const TOPBAR_OVERFLOW_ROLES = Object.freeze([
   'settings',
   'theme',
 ] as const);
-
-/**
- * 顶栏「当前任务一句话」的取词口径（@since v3.8，task_137）。
- *
- * why 要一个明确口径而不是「随便取一条」：顶栏的主角位只能有一条真相 ——
- *   取「最近创建且**未终结**」的那条（running / pending / confirmed / draft 都算在跑）；
- *   一条都没在跑时明说「暂无进行中的任务」（不拿已完成的旧任务冒充当前任务）。
- *
- * @param missions 世界态里的任务列表（core 保留最近 MAX_MISSIONS 条）。
- * @returns 顶栏显示的一句话（空列表 → 明确的空态文案，不留空白）。
- */
-export function currentTaskLine(missions: readonly MissionView[]): string {
-  const TERMINAL: readonly MissionView['phase'][] = ['done', 'cancelled'];
-  let active: MissionView | null = null;
-  for (const mission of missions) {
-    if (TERMINAL.includes(mission.phase)) continue;
-    if (!active || mission.createdAt >= active.createdAt) active = mission;
-  }
-  return active ? active.title : '暂无进行中的任务';
-}
 
 /**
  * 回放条槽位（@since v3.3，task_082）—— 本屏只认「一个控制器」，不认数据源。
@@ -556,6 +184,10 @@ export interface MainScreenHandle {
  *   表单仍可发起 —— 只是发起后看不到站序读数）。
  */
 export interface MainScreenOptions {
+  /** task_185：任务结果信封只读取口；缺省时看板明确显示未附着，不编造任务。 */
+  readonly taskBoard?: TaskBoardReadPort | null;
+  /** 「需要你」收件箱读口（S3b-2）：右栏披露条里「态势」左边的入口 + 它下面的面板槽位；缺省 / null ⇒ 不挂（不占位）。 */
+  readonly needsYou?: NeedsYouReadPort | null;
   readonly appearance?: AppearancePreviewPort;
   readonly taskStats?: TaskStatsProvider;
   readonly pipelines?: PipelineFeedInput;
@@ -564,6 +196,11 @@ export interface MainScreenOptions {
    * 缺省 = 引导语降级（非 Electron 场景），不拆屏可用性。
    */
   readonly growth?: GrowthStatsPort | null;
+  /**
+   * Agent 能力清单端口（@since task_217_03_02）：角色屏「能力」tab 的数据源（Adapter Manifest 只读投影）。
+   * 缺省 = 能力区降级成「能力信息未接上」（与 appearance / growth 同口径：不拆屏可用性）。
+   */
+  readonly agentManifests?: AgentManifestPort | null;
   /**
    * 自定义 agent 注册端口（@since v3.32，task_056）：设置屏的注册管理组（查看 / 移除，
    * 新增入口在向导）。缺省 = 不显示该组（非 Electron 降级）。
@@ -593,11 +230,42 @@ export interface MainScreenOptions {
    */
   readonly gateway?: GatewayLinkPort | null;
   /**
+   * world-sync 视图存活性端口（@since task_237）—— 顶栏下方的状态条读它：
+   *   「尚未收到可信快照 / 连接断开重连中 / service 不可用」三种情况都**必须可见**，
+   *   否则客户端会把「没收到」显示成「战场是空的」（task_237 的假空世界）。
+   *   缺省 = 本地直连模式（没有 world-sync 连接这回事）⇒ 状态条不出现。
+   */
+  readonly worldSync?: WorldSyncStatusPort | null;
+  /**
+   * 相机视图态端口（@since task_224 / S2b）—— 顶栏品牌位双态（「返回全局」⇄「返回战场」）与
+   *   读屏播报的真相源：相机在「总览 / 战场」哪一态只有世界层知道，经 world 通道的
+   *   `camera.viewmode` 广播，由组合根订阅后经本端口喂进来（HUD 不直接依赖 core/bus）。
+   *   缺省 / null = 没有端口 ⇒ 品牌位一切与现状一致（战场态文案，点击只派 camera.overview）。
+   */
+  readonly cameraView?: CameraViewPort | null;
+  /**
    * 「新建角色」一级入口（@since v3.10，task_154）：顶栏「+ 角色」按钮的落地面 ——
    *   直达**既有建档向导**（与战场空态 CTA / ⌘K「新建角色」同一条路，一处口径）。
    *   缺省 = 没注入 → 按钮退到角色中心（既有路由），不留死按钮。
    */
   readonly onCreateCharacter?: (() => void) | null;
+  /**
+   * 项目抽屉开关端口（@since task_226 / S6-2a）：顶栏「项目」按钮的落地面 —— 点击 ⇒ onToggle，
+   *   抽屉开合 ⇒ 对账按钮的 aria-expanded。缺省 = 没注入 → 按钮点了不派任何东西。
+   */
+  readonly projectDrawer?: ProjectDrawerTogglePort | null;
+  /**
+   * 设置屏「重看轻引导」的落地面（@since task_212_02）—— 原样透传给设置屏偏好组末行。
+   *   缺省 = 没注入 → 该行的「重看」不给可点按钮（设置屏自己的假按钮禁令），不留死按钮。
+   */
+  readonly onReplayOnboardingTour?: () => void;
+  /** RTS 顶栏统一搜索；组合根注入 world 的项目总览只读投影与统一焦点协调器。 */
+  readonly focusSearch?: MainScreenFocusSearchOptions;
+  /**
+   * 副驾工具栏端口（@since task_222）：主画布底栏成为副驾入口（收件人徽标 + driver 徽标 + 回执浮层）。
+   * 缺省 / null = 底栏**不是**副驾入口 —— DOM / 占位文案 / 提交语义 / 样式与 task_222 之前逐字相同。
+   */
+  readonly copilot?: CopilotToolbarPort | null;
 }
 
 /** 工厂：构造 main-screen 句柄；接受一个已建好的 bus-adapter（依赖注入）。 */
@@ -616,6 +284,16 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
     let unsubscribeTheme: (() => void) | null = null;
     /** core 订阅闭包（订阅 WorldState.currentScreen 变化）；只在 mount 期间存在。 */
     let unsubscribeState: (() => void) | null = null;
+    /**
+     * 「重看轻引导」的中转标志（@since task_212_02 R3）。
+     *   why 需要中转：设置屏一进来就把主屏布局拆了（`rootEl.innerHTML = ''`），
+     *   三步的目标（命令行面板 / 顶栏「更多」/ 新建角色按钮）那时不在 DOM 里 ——
+     *   真机表现是聚光框 0×0、气泡退回居中。**小地图**挂在宿主上（组合根管的），
+     *   所以第三步还能指到 —— 于是出现「前两步空框、第三步正常」的半吊子现象。
+     *   做法：设置屏点「重看」⇒ 置位 + 发「回主屏」那条命令 ⇒ 等主屏布局回来
+     *   （renderMain 走完）再真正开走三步。本屏卸载时清掉（不留悬垂的重看）。
+     */
+    let replayTourWhenMain = false;
 
     /**
      * 本屏**自有子树**（样式表 + .hud-root 根节点）—— 挂在宿主下，但**不接管宿主本身**。
@@ -664,387 +342,61 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       //   不再另挂一个 theme-tag 文本（§4 A13：状态不写第二遍）。
       const themeLabel = adapter.themeId === 'pixel' ? '像素' : '默认';
       // 顶栏主角位的一句话（@since v3.8，task_137）：初始取世界态最新快照，订阅后再刷新。
-      const initialTask = currentTaskLine(adapter.latest?.missions ?? []);
-      rootEl.innerHTML = `
-        <header class="hud-topbar" data-role="topbar">
-          <span class="hud-brand" data-topbar-item="brand">Stratix</span>
-          <div class="hud-task" data-topbar-item="task" data-role="current-task">
-            <span class="hud-task-kicker">当前任务</span>
-            <span class="hud-task-title truncate" data-role="current-task-title" title="${escapeHtml(initialTask)}">${escapeHtml(initialTask)}</span>
-          </div>
-          <div class="hud-capsule" data-topbar-item="capsule" data-role="status-capsule" title="单位 / 任务 / 会话">
-            <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="mission-count">0</b> 任务</span>
-            <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="unit-count">0</b> 单位</span>
-            <span class="hud-capsule-item"><b class="hud-capsule-value" data-role="link-count">0</b> 会话</span>
-            <span class="hud-notice-badge" data-role="notice-badge" hidden title="待处理通知">0</span>
-          </div>
-          <div class="hud-actions">
-            <${STRAT_BUTTON_TAG} icon="plus" label="角色" variant="default" title="新建角色" aria-label="新建角色" data-topbar-item="create-character" data-role="create-character"></${STRAT_BUTTON_TAG}>
-            <${STRAT_BUTTON_TAG} icon="more" variant="default" title="更多" aria-label="更多" data-topbar-item="overflow" data-role="overflow"></${STRAT_BUTTON_TAG}>
-            <div class="hud-popover hud-menu" data-role="overflow-menu" hidden>
-              <div class="hud-sound-slot" data-role="sound-slot">
-                <${STRAT_BUTTON_TAG} icon="sound" label="声音" variant="default" stretch title="声音开关" aria-label="声音开关" data-role="sound" data-menu-item="sound"></${STRAT_BUTTON_TAG}>
-                <button class="hud-sound-level" type="button" data-role="sound-volume-open"
-                        title="音量 ${soundVolumeLabel}（点击切换档位）" aria-label="音量 ${soundVolumeLabel}">
-                  <span class="hud-sound-level-fill" data-role="sound-level-fill"></span>
-                </button>
-                <div class="hud-popover hud-sound-popover" data-role="sound-popover" hidden>
-                  <input class="hud-volume" type="range" min="0" max="100" step="5"
-                         value="${soundVolume}" data-role="sound-volume"
-                         aria-label="音效音量" title="音量 ${soundVolumeLabel}">
-                  <span class="hud-popover-value" data-role="sound-volume-value">${soundVolumeLabel}</span>
-                </div>
-              </div>
-              <${STRAT_BUTTON_TAG} icon="director" label="导演镜头" variant="default" stretch title="导演镜头" aria-label="导演镜头" data-role="director" data-menu-item="director"></${STRAT_BUTTON_TAG}>
-              <${STRAT_BUTTON_TAG} icon="demo" label="演示模式" variant="default" stretch title="演示模式" aria-label="演示模式" data-role="demo" data-menu-item="demo"></${STRAT_BUTTON_TAG}>
-              <div class="hud-menu-divider"></div>
-              <${STRAT_BUTTON_TAG} icon="chat" label="打开聊天" variant="default" stretch data-role="chat" data-menu-item="chat"></${STRAT_BUTTON_TAG}>
-              <${STRAT_BUTTON_TAG} icon="sessions" label="会话面板" variant="default" stretch data-role="sessions" data-menu-item="sessions"></${STRAT_BUTTON_TAG}>
-              <${STRAT_BUTTON_TAG} icon="character" label="看角色" variant="default" stretch data-role="character" data-menu-item="character"></${STRAT_BUTTON_TAG}>
-              <${STRAT_BUTTON_TAG} icon="settings" label="去设置" variant="default" stretch data-role="settings" data-menu-item="settings"></${STRAT_BUTTON_TAG}>
-              <${STRAT_BUTTON_TAG} icon="palette" label="像素风 · ${themeLabel}" variant="default" stretch title="切换像素风" aria-label="切换像素风" aria-pressed="${adapter.themeId === 'pixel' ? 'true' : 'false'}" data-role="theme" data-menu-item="theme"></${STRAT_BUTTON_TAG}>
-            </div>
-          </div>
-        </header>
-        <div class="hud-rail-left">
-          <div class="hud-rail-left-agent hud-surface" data-role="agent-panel"></div>
-          <div class="hud-mission-slot hud-surface" data-role="mission-confirm"></div>
-        </div>
-        <div class="hud-rail-right">
-          <div class="hud-status-slot hud-surface" data-role="status-screen"></div>
-          <div class="hud-session-slot hud-surface" data-role="session-panel"></div>
-          <div class="hud-drawer-slot hud-surface" data-role="log-drawer" data-engineering="true"></div>
-        </div>
-        <div class="hud-bottom-bar">
-          <div class="hud-replay-slot" data-role="replay"></div>
-          <div class="hud-surface" data-role="command-panel"></div>
-        </div>
-    `;
-
-      // 计数元素缓存一次：core 每次状态变更都全量广播，逐帧 querySelector 是纯浪费。
-      const unitCounter = rootEl.querySelector('[data-role="unit-count"]');
-      const missionCounter = rootEl.querySelector('[data-role="mission-count"]');
-      const linkCounter = rootEl.querySelector('[data-role="link-count"]');
-      const noticeBadge = rootEl.querySelector<HTMLElement>('[data-role="notice-badge"]');
-      // 顶栏主角位：当前任务一句话（@since v3.8，task_137）—— 文本 + title 双写，
-      // 省略号截断后仍可悬停读到完整标题（截断规则的一半是"被截掉的内容还在"）。
-      const taskTitle = rootEl.querySelector<HTMLElement>('[data-role="current-task-title"]');
-
-      /**
-       * 开关态回显（@since v3.4，task_089）：**点亮即状态** —— 顶栏不再挂 on/off 文本标签
-       *   （§4 A13：那是"把开关状态用文字再写一遍"）。视觉用 variant（primary = 亮），
-       *   可访问用 aria-pressed（读屏能听出"开/关"）。
-       */
-      const applySwitchState = (el: HTMLElement | null, on: boolean): void => {
-        if (!el) return;
-        el.setAttribute('variant', on ? 'primary' : 'default');
-        el.setAttribute('aria-pressed', on ? 'true' : 'false');
-      };
-
-      // 导演开关（@since v3.3，task_081）：按钮读 core 广播的同一份真相
-      //   （WorldState.directorEnabled）—— HUD 不自己存一份「导演开着吗」。
-      const directorButton = rootEl.querySelector<HTMLElement>('[data-role="director"]');
-      applySwitchState(directorButton, adapter.latest?.directorEnabled === true);
-
-      // 演示开关（@since v3.3，task_110）：本地展示态（demo-mode 是唯一真相源）。
-      const demoButton = rootEl.querySelector<HTMLElement>('[data-role="demo"]');
-      applySwitchState(demoButton, demoMode.enabled);
-
-      // 声音包开关与音量（@since v3.3，task_083）：纯本地展示态 —— 不发 HudCommand、
-      //   不进总线（与演示模式同一口径：音效不进 WorldState）。真源是 localStorage，
-      //   声音引擎每次播放现读 → 这里改完立即生效，不留第二份真相。
-      const soundButton = rootEl.querySelector<HTMLElement>('[data-role="sound"]');
-      const volumeInput = rootEl.querySelector<HTMLInputElement>('[data-role="sound-volume"]');
-      const volumeValue = rootEl.querySelector<HTMLElement>('[data-role="sound-volume-value"]');
-      const levelFill = rootEl.querySelector<HTMLElement>('[data-role="sound-level-fill"]');
-      const soundPopover = rootEl.querySelector<HTMLElement>('[data-role="sound-popover"]');
-      const volumeOpenButton = rootEl.querySelector<HTMLElement>('[data-role="sound-volume-open"]');
-      /** 把当前开关 / 音量状态回显到顶栏（按钮点亮 + 滑条可用性 + 音量计 + 数值 + 标题）。 */
-      const applySoundState = (): void => {
-        const enabled = readSoundEnabled();
-        applySwitchState(soundButton, enabled);
-        // 图标随开关换形（@since v3.6，task_121）：静音 = 喇叭上打斜杠。
-        //   why 要换形而不只是变亮：亮/暗在小图标上分不清"开着"还是"关了"，
-        //   形状差（斜杠）才是一眼可辨的状态差。
-        soundButton?.setAttribute('icon', enabled ? 'sound' : 'sound-muted');
-        if (volumeInput) volumeInput.disabled = !enabled;
-        const volume = readSoundVolume();
-        const label = volumeLabel(volume);
-        if (levelFill) levelFill.style.width = `${volume}%`;
-        if (volumeValue) volumeValue.textContent = label;
-        // 标题同步（@since v3.6，task_116）：音量变了，title 必须跟着变 ——
-        //   否则点完还是「音量 70%」，正是死功能报告里「点了没反应」的观感来源。
-        if (volumeOpenButton) {
-          volumeOpenButton.title = `音量 ${label}（点击切换档位）`;
-          volumeOpenButton.setAttribute('aria-label', `音量 ${label}`);
-        }
-        if (volumeInput) volumeInput.title = `音量 ${label}`;
-      };
-      applySoundState();
-      // 声音偏好跨组件同步（@since v3.8，task_139）：设置页改「音效」开关 → 顶栏声音钮
-      //   必须立刻跟上（图标换形 + aria-pressed 翻转）。真源仍是 localStorage ——
-      //   事件只是"有人改了，重读一遍"的信号，载荷里不带状态（不带第二份真相）。
-      const unsubscribeSound = subscribeSoundChanges(() => applySoundState());
-
-      // ── 弹出层开合（@since v3.4，task_089）────────────────────────────────
-      //   两个弹层：🔊 音量层（§4 A8）与 ⋯ 溢出菜单（§4 A4/A9/A10/A11/A12）。
-      //   why 不用 <details>：弹层要能被「点外面关掉 / Esc 关掉」，且开合态要在 DOM 上可断言。
-      const overflowMenu = rootEl.querySelector<HTMLElement>('[data-role="overflow-menu"]');
-      const setPopover = (el: HTMLElement | null, open: boolean): void => {
-        if (!el) return;
-        el.hidden = !open;
-      };
-      /** 收起弹层；返回「刚才确实开着某个弹层吗」（给 ESC 的栈顶语义用）。 */
-      const closePopovers = (): boolean => {
-        let closed = false;
-        if (overflowMenu && !overflowMenu.hidden) {
-          setPopover(overflowMenu, false);
-          closed = true;
-        }
-        if (soundPopover && !soundPopover.hidden) {
-          setPopover(soundPopover, false);
-          closed = true;
-        }
-        return closed;
-      };
-      // 点顶栏以外 → 弹层收起（顶栏内部的开合由顶栏自己管）。
-      // why 挂 document 而不是 host：顶栏是浮层，点空白（战场画布）也得能收起它。
-      const onDocumentClick = (e: Event): void => {
-        const target = e.target as HTMLElement | null;
-        // closest?.：target 未必是 Element（点 document 本身时就是）—— 别在这儿抛。
-        if (!target?.closest?.('.hud-topbar')) closePopovers();
-      };
-      // Esc → 收起（键盘可达：图标开关也得能用键盘操作）。
-      const onDocumentKeydown = (e: KeyboardEvent): void => {
-        if (e.key !== 'Escape') return;
-        // 栈顶语义（@since v3.9，task_152）：弹层开着时，这一下 ESC **归弹层** ——
-        //   吃掉事件，别让下层（onboarding 聚光引导的 ESC 退场）跟着一起关。
-        //   why 用 stopImmediatePropagation：同一节点（document）上的后注册监听器会被挡掉。
-        if (closePopovers()) e.stopImmediatePropagation();
-      };
-      document.addEventListener('click', onDocumentClick);
-      document.addEventListener('keydown', onDocumentKeydown);
-
-      // 音量层的入口 = 声音件里的音量计（§4 A7：「点击旁边的音量区 = 弹出音量层」）。
-      // why 顺带循环档位（@since v3.6，task_116）：原实现点了只弹层、不改音量，
-      //   20×6px 的小条既看不出是音量也不知道能点 —— 现在点击 = 切到下一档
-      //   （静音/30/70/100）并同步标题，同时展开滑条供细调（老行为保留）。
-      const onVolumeOpenClick = (): void => {
-        const next = nextVolumePreset(readSoundVolume());
-        writeSoundVolume(next);
-        setPopover(soundPopover, true);
-        applySoundState();
-      };
-      volumeOpenButton?.addEventListener('click', onVolumeOpenClick);
-
-      /**
-       * 皮肤菜单项的回显（@since v3.6，task_115）：菜单项自带当前皮肤名（@since v3.4，task_089）。
-       * why 从 adapter 读而不是本屏存一份：皮肤真源是主题控制器（token + localStorage 记忆）——
-       *   本屏另存一份必然和「刷新后恢复的皮肤」对不上（那正是死功能报告里点不动的症状之一）。
-       */
-      const syncThemeButton = (): void => {
-        const themeButton = rootEl.querySelector<HTMLElement>('[data-role="theme"]');
-        if (!themeButton) return;
-        const themeId = adapter.themeId;
-        themeButton.setAttribute('label', `像素风 · ${themeId === 'pixel' ? '像素' : '默认'}`);
-        themeButton.setAttribute('aria-pressed', themeId === 'pixel' ? 'true' : 'false');
-      };
-
-      const onThemeClick = (): void => {
-        // 下一套皮肤 = 当前皮肤的对面（真源在 adapter，不在本屏）。
-        const next = adapter.themeId === 'default' ? 'pixel' : 'default';
-        adapter.dispatch({ type: 'theme.set', themeId: next });
-        // 回显由皮肤订阅统一驱动（dispatch → 落 token → 订阅回调 → 菜单项改名）；
-        // 这里再补一次是为了「派发即回显」，不等订阅那一拍。
-        syncThemeButton();
-      };
-      const onDemoClick = (): void => {
-        // 演示模式是纯本地展示态：不发 HudCommand、不进总线（见 demo-mode.ts 文件头）。
-        // 状态变化由 demo-mode 的订阅回调统一触发重渲（工程件显隐 + 顶栏标签）。
-        demoMode.toggle();
-      };
-      const onDirectorClick = (): void => {
-        // 导演模式（@since v3.3，task_081）：HUD 只发**开关命令**，绝不直接操控 world（铁律）。
-        // 当前态取自 core 广播的 WorldState.directorEnabled（core 是唯一真相）：
-        //   用户开 → core 写 true → 广播 → 按钮点亮；
-        //   用户在战场上手动碰了镜头 → world 发 camera.director=false → core 写回 false
-        //   → 广播 → 按钮熄灭（手动优先，导演让位）。
-        const enabled = adapter.latest?.directorEnabled === true;
-        adapter.dispatch({ type: 'camera.director', enabled: !enabled });
-      };
-      const onSoundClick = (): void => {
-        // 声音包总开关（@since v3.3，task_083）：直写 localStorage（引擎每次播放现读）——
-        //   纯本地展示态，不发 HudCommand、不进总线。缺省开（演示模式默认有声）。
-        writeSoundEnabled(!readSoundEnabled());
-        applySoundState();
-      };
-      const onVolumeInput = (): void => {
-        // 音量滑条（0-100）：即拖即写 —— 引擎下次播放现读，立即生效。
-        if (!volumeInput) return;
-        const value = Number.parseInt(volumeInput.value, 10);
-        if (!Number.isFinite(value)) return;
-        writeSoundVolume(value);
-        // 音量计、数值与标题同步（@since v3.4 task_089 / v3.6 task_116）：
-        //   拖条时顶栏立刻看出音量到哪了，标题也跟着变。
-        applySoundState();
-      };
-      volumeInput?.addEventListener('input', onVolumeInput);
-      const onSettingsClick = (): void => {
-        adapter.dispatch({ type: 'ui.navigate', screen: 'settings' });
-      };
-      const onCharacterClick = (): void => {
-        adapter.dispatch({ type: 'ui.navigate', screen: 'character' });
-      };
-      const onChatClick = (): void => {
-        // 'chat' 由 core 解释为打开聊天抽屉（见 types.ts ScreenId 注释）；不进 currentScreen。
-        adapter.dispatch({ type: 'ui.navigate', screen: 'chat' });
-        const state = adapter.latest;
-        const selectedUnitId = state?.selection.unitIds.length === 1 ? state.selection.unitIds[0] : null;
-        const characterId = state?.units.find((unit) => unit.id === selectedUnitId)?.characterId ?? undefined;
-        host.dispatchEvent(new CustomEvent('stratix:chat-open', {
-          bubbles: true,
-          detail: { characterId },
-        }));
-      };
+      // task_236：口径改为角色任务投影（WorldState.tasks）—— 与任务看板「进行中」列同源，
+      //   不再读 missions（战场编组是另一领域，回答不了"哪条角色任务正在执行"）。
+      const initialTask = currentTaskLine(adapter.latest?.tasks ?? []);
+      rootEl.innerHTML = renderMainScreenLayout({
+        initialTask,
+        soundVolume,
+        soundVolumeLabel,
+        themeLabel,
+        themeId: adapter.themeId,
+        infoLayer: adapter.latest?.infoLayer,
+        focusSearch: options.focusSearch !== undefined,
+      });
 
       // 会话面板的元素引用（顶栏「会话面板」钮要能展开/收起它 —— 入口常驻可见）。
       let sessionPanelEl: StratSessionPanelElement | null = null;
+      const controls = mountMainScreenControls({
+        adapter,
+        host,
+        rootEl,
+        gateway: options.gateway,
+        worldSync: options.worldSync ?? null,
+        cameraView: options.cameraView ?? null,
+        onCreateCharacter: options.onCreateCharacter,
+        projectDrawer: options.projectDrawer ?? null,
+        focusSearch: options.focusSearch,
+        onSessionsClick: () => sessionPanelEl?.toggleCollapsed(),
+        onSettingsClick: () => adapter.dispatch({ type: 'ui.navigate', screen: 'settings' }),
+      });
 
-      const onSessionsClick = (): void => {
-        sessionPanelEl?.toggleCollapsed();
-      };
+      const panelMounts = mountMainScreenPanels(adapter, rootEl, {
+        taskBoard: options.taskBoard,
+        needsYou: options.needsYou,
+        taskStats: options.taskStats,
+        pipelines: options.pipelines,
+        sessionHistory: options.sessionHistory,
+        replayController: options.replay?.controller ?? null,
+        gateway: options.gateway,
+        copilot: options.copilot ?? null,
+      });
+      sessionPanelEl = panelMounts.sessionPanelEl;
 
-      /**
-       * ⋯ 溢出菜单开合（@since v3.4，task_089）：收纳 5 项低频操作
-       *   （聊天 / 会话 / 角色 / 设置 / 像素风 —— §4 A4 / A9 / A10 / A11 / A12，功能零删减）。
-       *   开菜单时顺手收起音量层：两个弹层不叠着（省一层视觉噪音）。
-       */
-      const onOverflowClick = (): void => {
-        const nextOpen = overflowMenu?.hidden ?? true;
-        setPopover(overflowMenu, nextOpen);
-        setPopover(soundPopover, false);
-      };
-
-      /**
-       * 顶栏「+ 角色」→ 建档向导（@since v3.10，task_154）。
-       * why 走注入的回调而不是本屏自己开面板：向导由组合根持有（app 层的事），
-       *   HUD 这一层只负责「有人点了 → 告诉宿主一声」（与 agent-panel 的端口同一口径）。
-       * 缺省（没注入回调）→ 退到角色中心（既有路由）：宁可去「看角色」那页，
-       *   也不留一个点了没反应的按钮（死按钮治理，task_148 同一口径）。
-       */
-      const onCreateCharacterClick = (): void => {
-        if (options.onCreateCharacter) {
-          options.onCreateCharacter();
-          return;
-        }
-        adapter.dispatch({ type: 'ui.navigate', screen: 'character' });
-      };
-
-      const themeHandler = (e: Event): void => {        const target = e.target as HTMLElement | null;
-        if (target?.closest('[data-role="overflow"]')) onOverflowClick();
-        else if (target?.closest('[data-role="theme"]')) { onThemeClick(); closePopovers(); }
-        else if (target?.closest('[data-role="demo"]')) onDemoClick();
-        else if (target?.closest('[data-role="director"]')) onDirectorClick();
-        else if (target?.closest('[data-role="sound"]')) onSoundClick();
-        else if (target?.closest('[data-role="chat"]')) { onChatClick(); closePopovers(); }
-        else if (target?.closest('[data-role="sessions"]')) { onSessionsClick(); closePopovers(); }
-        else if (target?.closest('[data-role="character"]')) { onCharacterClick(); closePopovers(); }
-        else if (target?.closest('[data-role="settings"]')) { onSettingsClick(); closePopovers(); }
-        // 顶栏「+ 角色」（@since v3.10，task_154）：**一级入口** ——
-        //   用户原话「不知道如何添加 agent」：新建角色原先只藏在 ⌘K 与战场空态里。
-        //   这里给它一个常驻按钮，点击直达既有建档向导（与空态 CTA / ⌘K 同一条路）。
-        else if (target?.closest('[data-role="create-character"]')) onCreateCharacterClick();
-      };
-      host.addEventListener('strat-button-click', themeHandler);
-
-      // 命令面板：唯一命令入口。注入同一个 adapter —— 与顶栏按钮共用一条派发通道，
-      // 不给面板另开总线口子。必须在 rootEl.innerHTML 之后挂（容器节点得先存在）。
-      // variant='strip'（@since v3.4，task_090）：控制岛形态 —— 1 行命令条，
-      //   两个 scope 分组的按钮摊平成一条横向滚动行（其余命令滚动可达，一条不减）。
-      // replay（@since v3.6，task_113）：当日回放控制器 —— 命令行 `replay` 的落地面；
-      //   与回放条（mountDayReplay）共用**同一个**控制器实例（两处读数必须是同一份）。
-      const panelHost = rootEl.querySelector<HTMLElement>('[data-role="command-panel"]');
-      const unmountPanel = panelHost
-        ? mountCommandPanel(adapter, panelHost, {
-            variant: 'strip',
-            replay: options.replay?.controller ?? null,
-          })
-        : null;
-
-      // 当日回放条（@since v3.3，task_082）：底栏上沿的时间轴 scrubber。
-      // 组件只被控制器驱动（它自己不读数据）；控制器由组合根注入（它才有读取口）。
-      const replayHost = rootEl.querySelector<HTMLElement>('[data-role="replay"]');
-      const unmountReplay = replayHost
-        ? mountDayReplay(replayHost, { controller: options.replay?.controller ?? null })
-        : null;
-
-      // Agent 侧栏：选中单位的业务态。与命令面板共用同一个 adapter —— 两条派发通道合成一条；
-      // task_050：可选的历史统计提供口一并注入（派发推荐「交给谁」选择器用）；
-      // task_051：可选的流水线实时读数口一并注入（发起后的流水线卡片用）。
-      const agentHost = rootEl.querySelector<HTMLElement>('[data-role="agent-panel"]');
-      const agentDeps: AgentPanelDeps =
-        options.taskStats || options.pipelines
-          ? {
-              dispatch: (command) => adapter.dispatch(command),
-              subscribe: (handler) => adapter.subscribe(handler),
-              taskStats: options.taskStats,
-              pipelines: options.pipelines,
-            }
-          : adapter;
-      const unmountAgentPanel = agentHost ? mountAgentPanel(agentDeps, agentHost) : null;
-
-      // 任务确认单（@since v3.9，task_148）：**恢复它在场** —— 任务单从「开了也没人看见」
-      // 回到左栏的常驻一段。与 Agent 侧栏共用同一个 adapter（同一份真相、同一套派发通道）。
-      const missionHost = rootEl.querySelector<HTMLElement>('[data-role="mission-confirm"]');
-      const unmountMissionConfirm = missionHost ? mountMissionConfirm(adapter, missionHost) : null;
-
-      // 日志抽屉：纯展示，不发命令 —— 只把同一个 adapter 的 subscribe 能力给它。
-      // 演示模式（@since v3.3，task_110）：日志抽屉是工程件（时间戳 / 来源 / 级别四列），
-      //   演示时不挂载 —— 既不占画面也不订阅总线（省一份无谓的订阅）。
-      const drawerHost = rootEl.querySelector<HTMLElement>('[data-role="log-drawer"]');
-      const unmountDrawer = drawerHost && !demoMode.enabled ? mountLogDrawer(adapter, drawerHost) : null;
-
-      // 会话面板（@since v3.43，task_095）：多会话管理的入口 —— 列表 / kind 筛选 / 状态徽标 /
-      //   中断钮（发 session.interrupt）+ 历史抽屉。历史读取口可选（缺省 = 面板说"未附着"）。
-      const sessionHost = rootEl.querySelector<HTMLElement>('[data-role="session-panel"]');
-      const unmountSession = sessionHost
-        ? mountSessionPanel(
-            {
-              adapter,
-              ...(options.sessionHistory ? { history: options.sessionHistory } : {}),
-            },
-            sessionHost
-          )
-        : null;
-      sessionPanelEl = sessionHost?.querySelector(SESSION_PANEL_TAG) as StratSessionPanelElement | null;
-
-      // 态势屏：同为纯展示区块（指标卡 / 系统状态 / 最近事件全由 WorldState 派生），
-      // 复用同一个 adapter —— 它唯一的出口是导航 ui.navigate，不发任何业务命令。
-      const statusHost = rootEl.querySelector<HTMLElement>('[data-role="status-screen"]');
-      const unmountStatus = statusHost
-        ? mountStatusScreen(adapter, statusHost, options.gateway ?? null)
-        : null;
-
-      // 宿主动作登记（@since v3.9，task_150）：⌘K 面板的三条本屏私有能力。
-      //   · 示例会话 → 会话面板的公开方法；
+      // 宿主动作登记（@since v3.9，task_150）：⌘K 面板的两条本屏私有能力。
       //   · 日志抽屉 → 抽屉的公开方法（折叠中才展开 —— 命令说的是「打开」）；
-      //   · 态势屏   → 滚到右栏的态势区块（它是纯展示区块，没有契约命令可派）。
+      //   · 态势屏   → 展开右栏区块并滚到它（默认收起后，只 scroll 会打开一个不可见目标）。
       // why 演示模式不登记日志抽屉：演示时它压根没挂 —— 没挂的动作就是死按钮（灰态 + 原因）。
       const unregisterAppActions: Array<() => void> = [];
-      if (sessionPanelEl) {
-        unregisterAppActions.push(registerAppAction('toggle-demo-session', () => {
-          sessionPanelEl?.toggleDemo();
-        }));
-      }
-      if (unmountDrawer) {
-        const drawerEl = drawerHost?.querySelector(LOG_DRAWER_TAG) as StratLogDrawerElement | null;
+      if (panelMounts.drawerEl) {
+        const drawerEl = panelMounts.drawerEl;
         unregisterAppActions.push(registerAppAction('toggle-log-drawer', () => {
-          if (drawerEl?.collapsed) drawerEl.toggleCollapsed();
+          if (drawerEl.collapsed) drawerEl.toggleCollapsed();
         }));
       }
-      if (statusHost) {
+      if (controls.statusHost) {
         unregisterAppActions.push(registerAppAction('focus-status-screen', () => {
-          statusHost.scrollIntoView({ block: 'nearest' });
+          controls.openStatus();
         }));
       }
 
@@ -1057,27 +409,9 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       // why 订阅而不是各入口自己改：皮肤可能从设置页 / 底栏命令 / 本菜单三处任一处切，
       //   菜单项只有一个真相来源（主题控制器）。
       unsubscribeTheme?.();
-      unsubscribeTheme = adapter.subscribeTheme(() => syncThemeButton());
+      unsubscribeTheme = adapter.subscribeTheme(() => controls.syncTheme());
 
-      const unsubscribe = adapter.subscribe((state) => {
-        if (unitCounter) unitCounter.textContent = String(state.units.length);
-        if (missionCounter) missionCounter.textContent = String(state.missions.length);
-        if (linkCounter) linkCounter.textContent = String(state.links.length);
-        if (noticeBadge) {
-          const pending = state.notices.length;
-          noticeBadge.textContent = String(pending);
-          noticeBadge.hidden = pending === 0;
-        }
-        // 顶栏主角位刷新（@since v3.8，task_137）：当前任务一句话随世界态走。
-        if (taskTitle) {
-          const line = currentTaskLine(state.missions);
-          taskTitle.textContent = line;
-          taskTitle.setAttribute('title', line);
-        }
-        // 导演开关回显（task_081 / task_089）：点亮即状态 —— 读 core 广播的同一份真相，
-        //   不再另写一份 on/off 文本。
-        applySwitchState(directorButton, state.directorEnabled === true);
-      });
+      controls.subscribeState();
 
       // 工程件过滤（骨架机制）：标了 data-engineering 的节点在演示模式下隐藏。
       // 各面板后续只需给自己的工程件标这个属性即可接入（无需改本屏）。
@@ -1087,7 +421,7 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
 
       // 主屏布局内所有挂载闭包打包到一个闭包里：renderScreen 拆主屏布局时一次性释放。
       unmountMain = () => {
-        unsubscribe();
+        controls.unmount();
         // 宿主动作注销（@since v3.9，task_150）：动作表是全局单例 —— 本屏拆了就该注销，
         //   否则 ⌘K 面板会列出「点了没反应」的动作（那正是死按钮的定义）。
         unregisterAppActions.forEach((dispose) => { dispose(); });
@@ -1096,26 +430,17 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         unsubscribeDemo = null;
         unsubscribeTheme?.();
         unsubscribeTheme = null;
-        unmountSession?.();
-        unmountDrawer?.();
-        unmountStatus?.();
-        unmountAgentPanel?.();
-        unmountMissionConfirm?.();
-        unmountPanel?.();
-        unmountReplay?.unmount();
-        // 音量滑条的 input 监听（task_083）：随本屏布局一起拆（滑条节点本也会被丢弃，
-        //   但显式摘掉更符合本文件的卸载纪律）。
-        volumeInput?.removeEventListener('input', onVolumeInput);
-        // 音量层入口的 click 监听（task_089）+ document 上的「点外面关 / Esc 关」监听：
-        //   同样随本屏布局一起摘 —— 监听器留在 document 上就是泄漏（perf 铁律）。
-        volumeOpenButton?.removeEventListener('click', onVolumeOpenClick);
-        document.removeEventListener('click', onDocumentClick);
-        document.removeEventListener('keydown', onDocumentKeydown);
-        // 声音偏好订阅（task_139）：摘掉 —— 监听器留着就是泄漏（perf 铁律）。
-        unsubscribeSound();
-        host.removeEventListener('strat-button-click', themeHandler);
+        panelMounts.unmount();
         // 这里不置空 rootEl —— renderMain 自身会立刻重写（rootEl 是本屏自有的那块）。
       };
+
+      // 「重看轻引导」的消费点（@since task_212_02 R3）：主屏布局与各挂载都回来了 ——
+      //   三步的目标此刻都在 DOM 里 → 这时候开走才是真的「圈得到」。
+      //   先清标志再回调（回调里可能再次触发本屏渲染 —— 不能重入）。
+      if (replayTourWhenMain) {
+        replayTourWhenMain = false;
+        options.onReplayOnboardingTour?.();
+      }
     };
 
     const renderSettings = (): void => {
@@ -1147,6 +472,17 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
         //   全屏弹窗模式（遮罩 + 居中面板 + ESC/点遮罩双关闭），需登记进遮挡栈 ——
         //   否则 ESC 会把设置页一起关掉（栈顶即当前模态）。
         occlusion: options.occlusion ?? null,
+        // 重看轻引导（@since task_212_02 R3）：不再是「原样透传、点了就开」——
+        //   设置屏开着时主屏布局已被拆掉，三步目标不在 DOM 里（聚光框 0×0）。
+        //   改为「先回主屏」：置标志 + 发**同一条**「回主屏」命令（与返回/ESC/点遮罩一致），
+        //   等主屏布局回来后由 renderMain 消费标志、再真正开走三步。
+        //   回调缺席 ⇒ 传 undefined —— 设置屏那一行照旧是禁用态（不造死按钮）。
+        onReplayOnboardingTour: options.onReplayOnboardingTour
+          ? (): void => {
+            replayTourWhenMain = true;
+            adapter.dispatch({ type: 'ui.navigate', screen: 'main' });
+          }
+          : undefined,
       });
       unmountSubScreen = () => {
         unmountSettings();
@@ -1180,6 +516,8 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       const unmountCharacter = mountCharacterScreen(adapter, shell.panel, {
         appearance: options.appearance,
         growth: options.growth,
+        // 能力清单端口（@since task_217_03_02）：与 appearance / growth 同款注入 —— 没给 = 能力区降级。
+        agentManifests: options.agentManifests,
       });
       unmountSubScreen = () => {
         unmountCharacter();
@@ -1212,6 +550,8 @@ export function createMainScreen(adapter: HudBusAdapter, options: MainScreenOpti
       unmountMain = null;
       unmountSubScreen?.();
       unmountSubScreen = null;
+      // 标志随本屏一起清掉：屏没了就没有「回头开引导」这回事（不留悬垂的重看）。
+      replayTourWhenMain = false;
       dropSubHost();
       // ★ 只卸本屏自己的两个节点 —— **不清 host.innerHTML**：
       //   宿主里还有组合根挂的覆盖层（小地图 / 事件轨 / toast / 聊天抽屉 / 快捷键帮助），

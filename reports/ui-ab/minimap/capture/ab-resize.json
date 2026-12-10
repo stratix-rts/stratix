@@ -1,0 +1,60 @@
+{
+  "capturedAt": "2026-12-08T11:24:56.535Z",
+  "steps": {},
+  "sides": {
+    "a": {
+      "before": {
+        "minimapViewport": {
+          "x": 880,
+          "y": 750,
+          "width": 1440,
+          "height": 900
+        },
+        "battlefield": [
+          1440,
+          900
+        ]
+      },
+      "after": {
+        "minimapViewport": {
+          "x": 880,
+          "y": 750,
+          "width": 1440,
+          "height": 900
+        },
+        "battlefield": [
+          1000,
+          700
+        ]
+      },
+      "pageErrors": []
+    },
+    "b": {
+      "before": {
+        "minimapViewport": {
+          "x": 880,
+          "y": 750,
+          "width": 1440,
+          "height": 900
+        },
+        "battlefield": [
+          1440,
+          900
+        ]
+      },
+      "after": {
+        "minimapViewport": {
+          "x": 1100,
+          "y": 850,
+          "width": 1000,
+          "height": 700
+        },
+        "battlefield": [
+          1000,
+          700
+        ]
+      },
+      "pageErrors": []
+    }
+  }
+}
