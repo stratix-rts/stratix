@@ -146,8 +146,8 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
-import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
+import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
