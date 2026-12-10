@@ -23,8 +23,8 @@
 | 5 | A2-1 策略没有消费者 | major | 待核 | — |
 | 6 | A2-3 / A2-4 / A2-6 池名两套规范 / 档位两份实现 | major | **已修** | （提交号见 §2 该条） |
 | 7 | A0-5 inputSchema 与实现不一致 | major | **已修** | （提交号见 §2 该条） |
-| 8 | B06a-1 deny 清单与 S00 不一致 | major | 进行中 | — |
-| 9 | B06a-7 `--config-override` 替换语义没写明 | major | 进行中 | — |
+| 8 | B06a-1 deny 清单与 S00 不一致 | major | **已修**（清单 19 → 42 项） | （提交号见 §2 该条） |
+| 9 | B06a-7 `--config-override` 替换语义没写明 | major | **已修**（注释与报告写明，不改行为） | （提交号见 §2 该条） |
 | 10 | A1-1 / A1-2 认领原子性只在单进程 | major | 未修（见 §4） | — |
 | 11 | A2-5 池唤醒间隔字段 | major | 未修（见 §4） | — |
 
@@ -67,6 +67,17 @@
 
 - 提交 `f0eba85c` 把 `unknown_pool` 放在 `internal_error` 的紧前一位，结果 B04 的 `pull-result.test.ts`「持有校验两码排在 internal_error 之前」红了（那条用例按相对位置钉住 `task_not_held` / `claim_epoch_mismatch` 紧挨 `internal_error`）；当时的定向集没含这份文件，全量 jest 才会暴露。**下一条提交把它挪到 `capability_not_found` 之后**（与 A0 的 `unknown_label` / `capability_not_found` 相邻；`internal_error` 之前、`task_scope_violation` 仍是末位这两条约束不变），B04 的用例一字未改、恢复为绿。这是 `f0eba85c` 的一个回归，已在本单内修掉。
 
+### B06a-1（major，已修，提交号见本单下一条提交）
+
+- 修了什么：`OPENCLAW_EXEC_DENIED_TOOLS`（`src/app/services/cli-transport/adapters/openclaw.ts`）从 19 项补到 42 项 —— 前 19 项（合同顺序）一字未动，23 项追加在后面，展开后禁掉 27 件工具。逐项清单与展开结果见 `reports/sac/B06a-openclaw-exec.md` §11.1。禁完后 worker 还拿得到 14 件（文件 5 + `exec` + 模态生成 4 + 技能只读 3 + `decision_evaluate`）。
+- 名字的来源：对着**本机在跑的** openclaw v2026.12.1 的工具表（只读探针：只 import 上游的纯函数 `resolveCoreToolProfilePolicy("coding")` 与组表，没起任何 openclaw 进程、没读用户配置）—— `coding` 档 58 件，禁完合同 19 项余 41 件，与评审数字一致。
+- 用例：`cli-transport-openclaw-exec.test.ts` 的完整清单断言改为 42 项逐项对照；新增一条把「41 → 14」钉住（41 件的上游快照在测试里，新加的每一项都得是真名字，禁完剩下的必须恰是那 14 件）。63 passed。
+- **与裁决字面的出入**：裁决写「对照 S00 §3 的工具面，补齐到与 S00 一致」。S00 证据 §6 实施清单第 2 条 + 第 3 条给出的正是合同那 19 项 —— 实现与 S00 **本来就一致**，评审 B06a-1 指的是这 19 项**不够**（`coding` 档之上还开着密钥 / 发布 / 出网 / 跨会话）。按「把 major 修掉」的目标，取评审点名的那批补齐（§4「要补的清单」里的七件全在，另加同类 16 项）；取舍见 §3 ④。
+
+### B06a-7（major，已修，同一条提交）
+
+- 修了什么（不改行为）：`OPENCLAW_EXEC_DENIED_TOOLS` 与 `openclawExecConfigOverride` 的注释改准 —— `--config-override` 的数组是**替换**语义，这份 `tools.deny` 会顶掉上游用户配置里全局的那一份，所以**清单必须整份给出**（要多禁一件就加进这个常量，不要写在部署侧的全局 deny 里）。`reports/sac/B06a-openclaw-exec.md` 新增 §11.2 写明同一件事，并订正 §9 第 4 条的口径。
+
 ## 3. 与裁决的偏差与取舍
 
 ② 裁决 3 只点了 `index.ts`。为了让接线可测、不在组合根里堆逻辑，新增了小模块 `service/label-ports.ts`（新文件，不动既有文件）。引用计数把**任何相位**的任务单都算上（含历史任务与 excludes）—— 移除一个还被任务单引用的标签会让那张任务单的筛选条件永久失效；世界态任务列表有上限，被挤掉的旧任务不计。`stratix_capability_eval` 没进副驾白名单（裁决没点）。
@@ -77,6 +88,12 @@
 - 宿主没挂 `dispatchPolicy` 端口而 patch 带非 null 的 pool ⇒ `internal_error`（fail-closed，不落盘；生产 `index.ts` 两个 host 都挂了）。判据惰性求值：形状错先报 `invalid_arguments`。`pool: null` 是清除，不用核对。
 - 池被移出策略后，**已经标了它的旧记录不会被改写**（校验只管写入那一刻）；这类记录在 B05 泵里怎么处理不在本单范围（给集成者的提示，见 §5）。
 - 跟着改的数字：顶格策略文件实测从 2,046,348 字节降到 1,940,364 字节（池名短了），`dispatch-policy-service.test.ts` 的窗口从 (200 万, 210 万) 改为 (190 万, 200 万)，窗口变窄不是放宽。
+
+④ 裁决 6（deny 清单）：
+- 补的范围比评审「建议」那一句多。评审的建议是补 `secrets` / `github_publish` / `web_fetch` / `web_search` / `bundle-mcp` / `sessions_create` / `conversations_turn` 七件；它同一行还列了 `x_search`、`memory_get` / `memory_search`、`sessions` / `session_project` / `session_status`、`code_execution`、`ask_user` / `suggest_task` / `create_goal` / `progress_card` / `skill_workshop` 是「要害」。我把这些类别里**同一意图**的一并补了（`github_identity_status`、`conversations_list`、`presence`、`agents_wait`、`personal_instructions`、`dismiss_task`、`update_goal` / `get_goal`），理由是 S00 §2 的三条意图本就是「不许发消息 / 起子会话」「跨会话不可见」「不加载共享技能」，只禁一半等于没禁。
+- **出网检索（`group:web`）也禁了** —— 这是唯一一处有能力代价的取舍：worker 查不了线上资料。评审把它列在要害里；要放开，从清单里删那一行即可（单测的 41 → 14 快照要同步改）。
+- `decision_evaluate`、`skills_read` / `skills_search` / `skill_library` 留着：前一个是推理辅助，后三个在 `skills = []` 下读不到东西。
+- 没做：把上游全局 deny 读出来与清单合并（见 B06a 报告 §11.2）；真机测工具面。
 
 ① 裁决 2 括号里写「凭据服务按 taskId + epoch 幂等」。实现上**没有改凭据服务**：它落盘只存 sha256、A3 SPEC 明写「明文只返回一次」，服务级缓存明文会违背该条。「同一票回同一令牌」由 A1 既有的在途回执缓存保证（同一张票重放拿到的是同一个 Promise）。括号那句按「同 taskId + epoch 重复签发不改变授权范围、不互相吊销」理解，现有实现已满足。
 

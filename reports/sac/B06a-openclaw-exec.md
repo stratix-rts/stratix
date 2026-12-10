@@ -45,7 +45,8 @@
 openclaw agent exec [--cwd <派单 cwd>] [--model <角色模型>] --config-override '<json>' --json -- <prompt>
 ```
 
-`<json>` 是导出的常量函数 `openclawExecConfigOverride()`（`adapters/openclaw.ts:301`）序列化的结果，每次调用给一份新对象：
+`<json>` 是导出的常量函数 `openclawExecConfigOverride()`（`adapters/openclaw.ts:301`）序列化的结果，每次调用给一份新对象。
+> ⚠️ **下面这份 JSON 是 B06a 交付时的样子（19 项 deny），已被 wave-a 评审收修更新为 42 项** —— 现行清单见文末 §11，以 `OPENCLAW_EXEC_DENIED_TOOLS` 为准：
 
 ```json
 {"tools":{"profile":"coding","deny":["message","group:messaging","sessions_send","conversations_send","sessions_spawn","sessions_yield","subagents","sessions_list","sessions_history","sessions_search","gateway","openclaw","plugins","cron","automations","nodes","computer","group:ui","process"],"elevated":{"enabled":false}},"agents":{"defaults":{"skills":[]}}}
@@ -274,3 +275,31 @@ echo $?                                                              # 0 = 四�
 6. `--model` 的兜底链：exec 的 `--fallback` 是旗标（可重复，要求同时给 `--model`），网关路径的兜底链来自 agent 配置。带 `--model` 的 exec 是否还认配置里的兜底链，没有核实。
 7. durable exec（systemd user unit）会逃出 PID namespace，只靠 deny 里的 `process` 堵；没有让 worker 去试。
 8. 开关的文档（§9 第 2 条）。
+
+## 11. wave-a 评审收修（FIX r1，2026-12-10）
+
+评审 `reports/sac/REVIEW-wave-a.md` 对本切片提了两条 major：B06a-1（deny 清单漏掉危险工具）与 B06a-7（`--config-override` 的 deny 是替换语义，注释写得不准）。收修记录在 `reports/sac/FIX-wave-a-r1.md`；这一节只记与本切片直接相关的两件事。
+
+### 11.1 B06a-1：deny 清单从 19 项补到 42 项
+
+- **没改前 19 项**（合同顺序原样保留，单测仍逐项对照），23 项**追加在后面**（`OPENCLAW_EXEC_DENIED_TOOLS`）。
+- 名字逐项对照上游工具表取的（v2026.12.1，`dist/tool-catalog-Bd3m7MiS.mjs` 的 `resolveCoreToolProfilePolicy("coding")` 与组表；只读探针、没起任何 openclaw 进程）：`coding` 档 58 件，禁完合同 19 项余 41 件。新加的 23 项展开后是 27 件，全部落在这 41 件里（没有写错的死条目）；禁完之后 worker 还拿得到 **14 件**：`ls` / `read` / `write` / `edit` / `apply_patch` / `exec` / `view_image` / `image_generate` / `music_generate` / `video_generate` / `skills_read` / `skills_search` / `skill_library` / `decision_evaluate`。
+
+| 类 | 加进 deny 的条目 | 展开后禁掉的工具 |
+|---|---|---|
+| 密钥 / 以 owner 身份对外行动 / 多出来的执行面与挂载面 | `secrets` / `github_publish` / `github_identity_status` / `bundle-mcp` / `code_execution` | 同名 5 件 |
+| 跨会话与 agent 间协作剩下的面 | `sessions` / `sessions_create` / `session_project` / `session_status` / `conversations_list` / `conversations_turn` / `presence` / `agents_wait` | 同名 8 件 |
+| 跨会话记忆与个人指令 | `group:memory` | `memory_search` / `memory_get` / `personal_instructions` |
+| 与人交互 / 改 agent 级状态 | `ask_user` / `suggest_task` / `dismiss_task` / `create_goal` / `update_goal` / `get_goal` / `progress_card` / `skill_workshop` | 同名 8 件 |
+| 出网检索 | `group:web` | `web_search` / `web_fetch` / `x_search` |
+
+- **单测**（`src/app/__tests__/cli-transport-openclaw-exec.test.ts`）：完整清单 42 项逐项断言（合同 19 项在前、收修 23 项在后、无重复、导出常量冻结）；另加一条把「41 → 14」钉住 —— 那 41 件的上游快照写进了测试，新加的每一项都得是快照里真有的工具或工具组成员，禁完剩下的必须恰是那 14 件。上游升版后这个快照要重取。
+- **取舍**：出网检索三件（`group:web`）也禁了。评审把它列在要害里（worker 以 owner 身份出网），代价是 worker 查不了线上资料 —— 任务合同里需要联网查资料的，得由引擎把资料放进合同，或者有意识地从清单里拿掉这一行。模态生成四件与 `exec` 留着：模态任务与跑验收命令要用。
+- **仍然只是配置层**：「配置合法 / 清单对得上」不等于「worker 真机拿到的工具面就是这样」。真机门禁四项不测工具面；要实测得在门禁里加一项（起 exec 后让它 `tools/list` 或试着调一件被禁的工具）。**没做。**
+
+### 11.2 B06a-7：`--config-override` 的数组是替换语义 —— 清单必须整份给出
+
+- 上游 `applyExecConfigOverrides` 把每一层 override `mergeDeep` 到生效配置上，数组是**整体替换**不是并入（`dist/deep-merge-*.mjs`）。⇒ 这份 override 里的 `tools.deny` 会**顶掉**上游用户配置里全局的那一份 `tools.deny`：不在 `OPENCLAW_EXEC_DENIED_TOOLS` 里的全局条目，在 exec 形态下**不生效**。
+- 处置（按裁决，不改行为）：注释改准（`OPENCLAW_EXEC_DENIED_TOOLS` 与 `openclawExecConfigOverride` 的文档注释），并在本节写明 —— **要给 worker 多禁一件，加进 `OPENCLAW_EXEC_DENIED_TOOLS`，不要写在部署侧的全局 `tools.deny` 里**。§9 第 4 条里「`tools.deny` 是 deny wins，不受影响」说的是「被禁的放不回来」，仍然成立；它没说的是「全局 deny 里不在清单上的会被顶掉」，以本节为准。
+- 没做的（留给集成者判断）：把上游全局 `tools.deny` 读出来与清单合并后再放进 override。那样要让 adapter 读 owner 的配置文件（现在它不读），而且 §3 第 3 条的「override 只碰核心键、三份配置都过校验」要重核；本机现状 owner 没配全局 deny，属 latent。
+

@@ -216,7 +216,10 @@ describe('exec 形态：argv（纯函数）', () => {
 // 2. --config-override 的内容
 // ============================================================================
 
-/** 合同里的 deny 清单 —— 故意不 import 被测常量：测的就是「落到命令行上的与合同逐项一致」。 */
+/**
+ * 合同里的 deny 清单（前 19 项）—— 故意不 import 被测常量：测的就是「落到命令行上的与合同逐项一致」。
+ * S00 证据 §6 实施清单第 2 条的 18 项，加第 3 条建议禁掉的 `process`；次序即合同顺序。
+ */
 const SPEC_DENY: readonly string[] = [
   'message',
   'group:messaging',
@@ -239,11 +242,71 @@ const SPEC_DENY: readonly string[] = [
   'process',
 ];
 
-/** 合同里 `--config-override` 的完整内容（逐键）。 */
+/**
+ * wave-a 评审收修 B06a-1 追加的 23 项（同样不 import 被测常量）。合同的 19 项禁完后 `coding` 档仍留给 worker
+ * 41 件，密钥读取 / 对外发布 / 出网检索 / 读别的会话 / 读跨会话记忆 / 改 agent 级状态都还开着。
+ */
+const FIX_DENY: readonly string[] = [
+  'secrets',
+  'github_publish',
+  'github_identity_status',
+  'bundle-mcp',
+  'code_execution',
+  'sessions',
+  'sessions_create',
+  'session_project',
+  'session_status',
+  'conversations_list',
+  'conversations_turn',
+  'presence',
+  'agents_wait',
+  'group:memory',
+  'ask_user',
+  'suggest_task',
+  'dismiss_task',
+  'create_goal',
+  'update_goal',
+  'get_goal',
+  'progress_card',
+  'skill_workshop',
+  'group:web',
+];
+
+/** 落到命令行上的完整清单：合同的 19 项在前（次序不变），收修补的 23 项追加在后。 */
+const FULL_DENY: readonly string[] = [...SPEC_DENY, ...FIX_DENY];
+
+/**
+ * 上游 v2026.12.1 `coding` 档（58 件）禁完合同 19 项后 worker 还拿得到的 41 件 —— 取自上游工具表
+ * （`dist/tool-catalog-Bd3m7MiS.mjs` 的 `resolveCoreToolProfilePolicy("coding")` 与组表），只读探针、没起任何
+ * openclaw 进程。钉在这里是为了让「补的每一项都是真名字」「补完剩哪几件」有据可查；上游升版后这个快照要重取。
+ */
+const CODING_RESIDUAL_AFTER_CONTRACT: readonly string[] = [
+  'agents_wait', 'apply_patch', 'ask_user', 'bundle-mcp', 'code_execution', 'conversations_list',
+  'conversations_turn', 'create_goal', 'decision_evaluate', 'dismiss_task', 'edit', 'exec', 'get_goal',
+  'github_identity_status', 'github_publish', 'image_generate', 'ls', 'memory_get', 'memory_search',
+  'music_generate', 'personal_instructions', 'presence', 'progress_card', 'read', 'secrets', 'session_project',
+  'session_status', 'sessions', 'sessions_create', 'skill_library', 'skill_workshop', 'skills_read',
+  'skills_search', 'suggest_task', 'update_goal', 'video_generate', 'view_image', 'web_fetch', 'web_search',
+  'write', 'x_search',
+];
+
+/** 这份清单用到的、在 41 件里有成员的两个上游工具组（v2026.12.1 组表）。 */
+const GROUPS: Readonly<Record<string, readonly string[]>> = {
+  'group:memory': ['memory_search', 'memory_get', 'personal_instructions'],
+  'group:web': ['web_search', 'web_fetch', 'x_search'],
+};
+
+/** 全部禁完之后 worker 还拿得到的 14 件：文件 5 + exec + 模态生成 4 + 技能只读 3 + decision_evaluate。 */
+const WORKER_TOOLS: readonly string[] = [
+  'apply_patch', 'decision_evaluate', 'edit', 'exec', 'image_generate', 'ls', 'music_generate', 'read',
+  'skill_library', 'skills_read', 'skills_search', 'video_generate', 'view_image', 'write',
+];
+
+/** `--config-override` 的完整内容（逐键）：合同的键值，deny 是整份清单。 */
 const SPEC_OVERRIDE = {
   tools: {
     profile: 'coding',
-    deny: SPEC_DENY,
+    deny: FULL_DENY,
     elevated: { enabled: false },
   },
   agents: { defaults: { skills: [] } },
@@ -264,13 +327,47 @@ describe('exec 形态：--config-override 的内容（工具面按次收窄）',
     expect(args.indexOf('--config-override')).toBeLessThan(args.indexOf('--json'));
   });
 
-  test('deny 清单：19 项、顺序即合同顺序、没有重复；导出常量与之一致且冻结', () => {
+  test('deny 清单：42 项（合同 19 项 + 收修 23 项）、次序固定、没有重复；导出常量与之一致且冻结', () => {
     const deny = openclawExecConfigOverride().tools.deny;
-    expect([...deny]).toEqual(SPEC_DENY);
-    expect(deny).toHaveLength(19);
-    expect(new Set(deny).size).toBe(19);
-    expect([...OPENCLAW_EXEC_DENIED_TOOLS]).toEqual(SPEC_DENY);
+    expect([...deny]).toEqual(FULL_DENY);
+    expect(deny).toHaveLength(42);
+    expect(new Set(deny).size).toBe(42);
+    expect([...OPENCLAW_EXEC_DENIED_TOOLS]).toEqual(FULL_DENY);
     expect(Object.isFrozen(OPENCLAW_EXEC_DENIED_TOOLS)).toBe(true);
+    // 合同那 19 项原样在前（追加式：没有重排、没有删）。
+    expect(FULL_DENY.slice(0, 19)).toEqual(SPEC_DENY);
+    expect(FULL_DENY.slice(19)).toEqual(FIX_DENY);
+  });
+
+  test('收修补的 23 项（B06a-1）：每一项都是 coding 档里真有的工具或工具组；禁完之后 worker 只剩 14 件', () => {
+    const expanded = new Set<string>();
+    for (const entry of FIX_DENY) {
+      const group = Object.prototype.hasOwnProperty.call(GROUPS, entry) ? GROUPS[entry] : null;
+      if (group) {
+        for (const name of group) {
+          // 组里的每一件都得在那 41 件里（组名写错 = 静默不禁）。
+          expect(CODING_RESIDUAL_AFTER_CONTRACT).toContain(name);
+          expanded.add(name);
+        }
+      } else {
+        expect(entry.startsWith('group:')).toBe(false);
+        expect(CODING_RESIDUAL_AFTER_CONTRACT).toContain(entry);
+        expanded.add(entry);
+      }
+    }
+    // 27 件真工具被这 23 项禁掉（两个组各 3 件）；没有一件落在 41 件之外。
+    expect(expanded.size).toBe(27);
+    const left = CODING_RESIDUAL_AFTER_CONTRACT.filter((name) => !expanded.has(name)).sort();
+    expect(left).toEqual([...WORKER_TOOLS].sort());
+    // 要害的那些确实都禁了：密钥 / 对外发布 / 出网 / 读别的会话 / 跨会话记忆 / 拉新会话 / 向外发消息。
+    for (const name of ['secrets', 'github_publish', 'web_fetch', 'web_search', 'x_search', 'bundle-mcp',
+      'sessions', 'sessions_create', 'conversations_turn', 'memory_get', 'memory_search', 'code_execution']) {
+      expect(expanded.has(name)).toBe(true);
+    }
+    // 干活要用的还在：文件 5 件 + exec + 模态生成。
+    for (const name of ['read', 'write', 'edit', 'apply_patch', 'ls', 'exec', 'image_generate', 'view_image']) {
+      expect(left).toContain(name);
+    }
   });
 
   test('每次调用给一份新对象（调用方改了不会串到下一次拼参）', () => {
