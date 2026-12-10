@@ -13,7 +13,9 @@
  * 禁止事项：
  *   1. 等 worker 跑完 —— 泵是逐条 await 唤醒的：真等等于把整个节拍押在一份长任务上。
  *      这里只做「启动确认」（短窗口内退出非 0 ⇒ 失败可报）；窗口过后立即返回，
- *      进程自己跑完自己经 MCP 认领 / 交付（票的 secret 在 prompt 里，凭据投递即唤醒）；
+ *      进程自己跑完自己经 MCP 认领 / 交付（票的 secret 在 prompt 里，凭据投递即唤醒）。
+ *      但「不等」不等于「不管」：跑过确认窗口的进程退出会经 `onProcessExit` 上报
+ *      （SAC FIX4b · R3-02），组合根拿它代没留结局的 worker 收尾；
  *   2. 重复唤醒 —— 同一 `taskId|workerId` 不起第二个进程（在跑登记，进程退出移除；表有界）；
  *   3. 把票的 secret 写进日志 / 事件 / 错误文案 —— secret 只进 prompt（票是凭据：只进不出）；
  *   4. 绕开 ProcessFactory 起进程 —— bwrap 包裹 + `--cwd` 钉任务 worktree + `TMPDIR` 钉数据目录
@@ -108,6 +110,29 @@ async function stderrTail(handle: { readonly stderr: AsyncIterable<string> }): P
   return clipDetail(lines.join('；'));
 }
 
+/**
+ * stdout 逐行收敛进一个有界的缓冲（尾部 ≤8 行、每行 ≤200 字）。
+ * why 不等流闭合：进程退出时流不一定马上闭（假 shim / 半路被杀都可能出现），退出上报要**立刻**拿得到尾巴。
+ */
+async function collectStdoutTail(handle: { readonly stdout: AsyncIterable<string> }, lines: string[]): Promise<void> {
+  for await (const line of handle.stdout) {
+    lines.push(line.length > 200 ? line.slice(0, 200) : line);
+    if (lines.length > 8) lines.splice(0, lines.length - 8);
+  }
+}
+
+/** 进程退出的上报载荷（SAC FIX4b · R3-02：worker 进程退出有人管）。 */
+export interface WakeProcessExitInfo {
+  readonly taskId: string;
+  readonly workerId: string;
+  readonly wakeTicketId: string;
+  readonly channel: string;
+  /** 进程退出码（exit 流被拒 = 没能干净拿到退出码，按 1 上报）。 */
+  readonly exitCode: number;
+  /** stdout 尾巴（有界；没输出为空串）。 */
+  readonly outputTail: string;
+}
+
 /** 通道 / 模型（能力键拆出来的两半）。 */
 interface ChannelAndModel {
   readonly channel: string;
@@ -141,6 +166,14 @@ export interface WakeAdapterOptions {
   readonly now?: () => number;
   /** 日志口（只记元数据，不含票密钥）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 进程退出上报口（SAC FIX4b · R3-02）：跑过启动确认窗口的 worker 进程退出（正常 / 被杀 / 崩掉 /
+   * 干净退出）时 fire-and-forget 调一次 —— worker 没留显式结局就死了，得有人代它收尾
+   * （组合根递 taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
+   * 启动确认窗口内退出非 0 **不**上报：那条路归泵管（重试一次 ⇒ wake_failed ⇒ 下一拍重排，
+   * 任务不该被收成 failed）。回调抛错只进日志，不影响 adapter。
+   */
+  readonly onProcessExit?: (info: WakeProcessExitInfo) => void | Promise<void>;
 }
 
 /** 唤醒成功的回执（泵据此记 `task.wake_spawned`）。 */
@@ -209,10 +242,37 @@ export function createWakeAdapter(
       active.delete(key);
     };
     active.set(key, release);
-    void handle.exit.then(release).catch(release);
     logger(`[wake-adapter] 已起 worker 通道=${channel} 任务=${plan.taskId} worker=${plan.worker.id} 票=${ticket.id}`);
 
-    // 6. 启动确认：窗口内退出非 0 ⇒ 失败（带上 stderr 尾巴）；仍在跑或退出 0 ⇒ 成功（不等跑完）。
+    // 退出上报（FIX4b · R3-02）：stdout 尾巴进一个有界缓冲（流闭不闭合都取得到），
+    // 回调 fire-and-forget、抛错只进日志 —— 上报口坏掉不能把唤醒本身拖死。
+    const stdoutLines: string[] = [];
+    void collectStdoutTail(handle, stdoutLines).catch(() => {});
+    const reportExitOnce = (exitCode: number): void => {
+      const callback = options.onProcessExit;
+      if (callback === undefined) return;
+      void (async () => {
+        try {
+          await callback({
+            taskId: plan.taskId,
+            workerId: plan.worker.id,
+            wakeTicketId: ticket.id,
+            channel,
+            exitCode,
+            outputTail: clipDetail(stdoutLines.join('；')),
+          });
+        } catch (error) {
+          logger(
+            `[wake-adapter] 进程退出上报失败（任务=${plan.taskId} worker=${plan.worker.id}）：${
+              error instanceof Error ? error.message : String(error)
+            }`
+          );
+        }
+      })();
+    };
+
+    // 6. 启动确认：窗口内退出非 0 ⇒ 失败（带上 stderr 尾巴；**不**报退出 —— 这条路归泵的
+    //    重试 / wake_failed / 重排合同管）；仍在跑或窗口内干净退出 ⇒ 成功（不等跑完）。
     const exitWithinWindow = new Promise<number | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), startupConfirmMs);
       timer.unref?.();
@@ -233,6 +293,23 @@ export function createWakeAdapter(
       const tail = await stderrTail(handle);
       throw new Error(`worker 进程启动即退出（exit=${exitCode}）${tail === '' ? '' : `：${tail}`}`);
     }
+    if (exitCode !== null) {
+      // 窗口内干净退出（0）：唤醒算成功，但 worker 已经死了 —— 立刻报退出（有人代它收尾）。
+      release();
+      reportExitOnce(exitCode);
+      return { channel };
+    }
+    // 跑过启动确认窗口 ⇒ 之后的退出（正常 / 被杀 / 崩掉）都报给退出上报口。
+    void handle.exit.then(
+      (code) => {
+        release();
+        reportExitOnce(code);
+      },
+      () => {
+        release();
+        reportExitOnce(1);
+      }
+    );
     return { channel };
   };
 

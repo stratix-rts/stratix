@@ -37,6 +37,7 @@ import { createDefaultMcpServer, type McpServer } from '../../mcp/server';
 import type { ToolCallResult } from '../../mcp/types';
 
 import { createStratixService } from '../stratix-service';
+import { createNodeProcessFactory } from '../../../app/services/cli-transport/node-process';
 
 /** 临时根落在真正的系统 `/tmp`（同 dispatch-pump-wiring.test.ts：TMPDIR 可能被指进别的 git 工作区）。 */
 const SYSTEM_TMP_ROOT = '/tmp';
@@ -117,11 +118,23 @@ function seedPool(root: string): void {
 
 /**
  * 生产同款接线：真 TaskService + 真 pump（wakeEnabled：true/false = 显式注入 1/0、undefined = 不注入走
- * process.env 即缺省）+ shim 工厂 + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
+ * process.env 即缺省；realWorkerExit = 起一个**真** node 子进程当 worker —— 只验退出闭环，argv 合同
+ * 不在这条用例里）+ shim 工厂 + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
  */
-function rig(wakeEnabled: boolean | undefined): Rig {
+function rig(wakeEnabled: boolean | undefined, patch: { readonly realWorkerExit?: boolean } = {}): Rig {
   const root = tempDir();
   const { spawns, factory } = shimFactory();
+  const spawnFactory: ProcessFactory = patch.realWorkerExit
+    ? (command, args, options) => {
+        // 真 spawn：node -e「睡 300ms、吐一行 stdout、exit 0」—— 命令与 argv 合同不验（别处验），只验退出闭环。
+        spawns.push({ command, args, cwd: options.cwd, env: options.env });
+        return createNodeProcessFactory({})(
+          process.execPath,
+          ['-e', `setTimeout(() => { console.log('worker 干了一半就退出'); process.exit(0); }, 300);`],
+          options
+        );
+      }
+    : factory;
   const events: DispatchPumpEvent[] = [];
   const lines: string[] = [];
   // 凭据服务全进程一枚（生产同款）：执行环在认领成功处签发，MCP 守门拿同一实例校验。
@@ -134,7 +147,7 @@ function rig(wakeEnabled: boolean | undefined): Rig {
       intervalMs: NEVER_MS,
       // 显式注入 1 / 0；不注入时泵读 process.env（R3-01 起缺省=开）——用例自行清干净环境变量。
       ...(wakeEnabled === undefined ? {} : { env: { [DISPATCH_WAKE_ENV_VAR]: wakeEnabled ? '1' : '0' } }),
-      wakeProcessFactory: factory,
+      wakeProcessFactory: spawnFactory,
       wakeStartupConfirmMs: WINDOW_MS,
       onEvent: (event) => events.push(event),
     },
@@ -340,6 +353,38 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
       if (previous === undefined) delete process.env[DISPATCH_WAKE_ENV_VAR];
       else process.env[DISPATCH_WAKE_ENV_VAR] = previous;
     }
+  });
+
+  test('worker 进程真退出没报结局 ⇒ 任务收尾 failed + worker_exited_without_result + attempts+1（FIX4b · R3-02）', async () => {
+    rigR = rig(true, { realWorkerExit: true });
+    const { root, service, spawns, lines, server } = rigR;
+    seedPool(root);
+    const queued = enqueuePullTask(rigR);
+    const pump = service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+    const report = await pump.tick();
+    if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+    expect(spawns).toHaveLength(1);
+    // 真进程在跑（窗口 200ms < 300ms 的子进程寿命 ⇒ 唤醒已成功返回，退出在后面发生）。
+    const prompt = spawns[0].args[spawns[0].args.length - 1];
+    const match = /（密钥 ([^）]+)）/.exec(prompt);
+    if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
+    // worker 先认领（真实次序：开工前先认领），然后进程自己退出（没调 complete / fail）。
+    const claim = await successData(server, 'stratix_task_claim', { wake_ticket: match[1], claim: true });
+    expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({
+      status: 'running',
+      pipeline: { attempts: 1 },
+    });
+    const claimEpoch = claim.claim_epoch;
+    if (typeof claimEpoch !== 'number') throw new Error('夹具前置不成立：认领回执没带 claim_epoch');
+    // 等 300ms 的子进程退出 + 泵的退出上报落地（fire-and-forget，要轮询）。
+    await until(() => service.store.getState().tasks?.find((item) => item.id === queued.id)?.status === 'failed', '等退出收尾');
+    const failed = service.store.getState().tasks?.find((item) => item.id === queued.id);
+    expect(failed).toMatchObject({ status: 'failed', pipeline: { attempts: claimEpoch + 1 } });
+    expect(String(failed?.output)).toContain('worker_exited_without_result');
+    expect(String(failed?.output)).toContain('worker 干了一半就退出');
+    // 泵把这次收尾记进了自己的日志（worker 进程退出 … 收尾=failed）。
+    expect(lines.some((line) => line.includes('worker 进程退出') && line.includes('收尾=failed'))).toBe(true);
   });
 });
 

@@ -1055,6 +1055,8 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     factory: NonNullable<Parameters<typeof createDispatchPumpService>[0]['wakeProcessFactory']>,
     patch: {
       readonly env?: Readonly<Record<string, string | undefined>>;
+      /** 注入回合收尾裁决口（R3-02 的退出上报用）。 */
+      readonly endPullTaskRound?: (request: { readonly taskId: string; readonly outputTail: string }) => unknown;
     } = {}
   ) {
     const at = { now: T0 };
@@ -1085,6 +1087,7 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
         rateLimitSnapshot: () => ({ channels: [channel('closed', 0)], now: at.now }),
         readPolicy: () => policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } }, priority: { default: ['mini'], byKind: {} } }),
         readRegistry: () => [record('mini')],
+        ...(patch.endPullTaskRound !== undefined ? { endPullTaskRound: patch.endPullTaskRound } : {}),
       },
     });
     return { service, events, lines, warns, issued, at };
@@ -1188,6 +1191,27 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     expect(next.plans[0]?.wakeTicketId).not.toBe(report.plans[0]?.wakeTicketId);
     h.service.stop();
     for (const spawn of spawns) spawn.fake.exitWith(0);
+  });
+
+  test('worker 进程退出有人管（R3-02）：跑过启动窗口的进程退出 ⇒ endPullTaskRound 端口被调（taskId + outputTail），日志记收尾', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const ends: { readonly taskId: string; readonly outputTail: string }[] = [];
+    const h = wakeHarness(spawns, factory, {
+      env: { STRATIX_DISPATCH_WAKE: '1' },
+      endPullTaskRound: (request) => void ends.push(request),
+    });
+    await tickOf(h.service, T0);
+    await untilSpawns(spawns, 1);
+    // 窗口 60ms 已在 tickOf 里过完 ⇒ 进程此刻退出属于「跑过窗口」的退出，必须上报。
+    spawns[0].fake.exitWith(9);
+    const start = Date.now();
+    while (ends.length === 0) {
+      if (Date.now() - start > 2_000) throw new Error('等待超时：endPullTaskRound 没被调');
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    expect(ends).toEqual([{ taskId: 't1', outputTail: '' }]);
+    expect(h.lines.some((line) => line.includes('worker 进程退出') && line.includes('任务=t1'))).toBe(true);
+    h.service.stop();
   });
 
   test('显式注入 wake 时开关不起作用（注入优先；注入的实现回 void ⇒ 不记 wake_spawned）', async () => {

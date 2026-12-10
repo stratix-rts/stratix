@@ -28,6 +28,7 @@ import {
   createWakeAdapter,
   taskWorktreePath,
   titleFromTask,
+  type WakeProcessExitInfo,
 } from '../services/wake-adapter';
 
 /** 临时根落在真正的系统 `/tmp`（同 dispatch-pump-service.test.ts：os.tmpdir() 可能被指进别的 git 工作区）。 */
@@ -73,10 +74,11 @@ function plan(taskId: string, capabilityKey = 'openclaw+mini'): WakePlan {
   };
 }
 
-/** 可结算的假句柄：exit 由测试手动结算；stderr 收集行。 */
+/** 可结算的假句柄：exit 由测试手动结算；stderr / stdout 各自收集行。 */
 interface FakeHandle extends CliProcessHandle {
   readonly exitWith: (code: number) => void;
   readonly writeErr: (line: string) => void;
+  readonly writeOut: (line: string) => void;
 }
 
 interface SpawnRecord {
@@ -99,9 +101,18 @@ function fakeFactory(): {
       exitWith = resolve;
     });
     const errLines: string[] = [];
+    const outLines: string[] = [];
+    let exitSettled = false;
     const handle: FakeHandle = {
       stdout: (async function* () {
-        /* worker 不往 stdout 写测试关心的东西 */
+        // 退出前排队的行即时吐出（unref 的短睡等新行，不挂 jest）；退出后排干剩余行再关流。
+        while (!exitSettled || outLines.length > 0) {
+          if (outLines.length === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 2).unref?.());
+            continue;
+          }
+          yield outLines.shift() as string;
+        }
       })(),
       stderr: (async function* () {
         for (const line of errLines) yield line;
@@ -110,8 +121,12 @@ function fakeFactory(): {
       killTree: () => {
         /* 测试里不用 */
       },
-      exitWith: (code) => exitWith(code),
+      exitWith: (code) => {
+        exitSettled = true;
+        exitWith(code);
+      },
       writeErr: (line) => errLines.push(line),
+      writeOut: (line) => outLines.push(line),
     };
     spawns.push({ command, args, cwd: options.cwd, env: options.env, handle });
     return handle;
@@ -130,7 +145,7 @@ interface Rig {
 /** 本文件造过的临时根（afterEach 统一清）。 */
 const rigRoots: string[] = [];
 
-function rig(): Rig {
+function rig(patch: { readonly onProcessExit?: (info: WakeProcessExitInfo) => void | Promise<void> } = {}): Rig {
   const dataDir = tempDir();
   rigRoots.push(dataDir);
   const { spawns, factory } = fakeFactory();
@@ -142,6 +157,7 @@ function rig(): Rig {
     getTask: (taskId) => tasks.get(taskId),
     startupConfirmMs: WINDOW_MS,
     logger: (line) => logLines.push(line),
+    ...(patch.onProcessExit !== undefined ? { onProcessExit: patch.onProcessExit } : {}),
   });
   return { dataDir, spawns, wake, logLines, tasks };
 }
@@ -152,6 +168,20 @@ async function untilSpawns(spawns: readonly SpawnRecord[], count: number): Promi
   while (spawns.length < count) {
     if (Date.now() - start > 2_000) throw new Error(`等待 spawn 超时（期望第 ${count} 次）`);
     await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+/** 真睡一小段（退出上报是 fire-and-forget：先让 stdout 缓冲落定再结算退出）。 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 等条件成立（退出回调是 fire-and-forget，要轮询）。 */
+async function until(check: () => boolean, what: string): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > 2_000) throw new Error(`等待超时：${what}`);
+    await sleep(2);
   }
 }
 
@@ -260,6 +290,67 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     rigZ.spawns[0].handle.exitWith(0);
     await expect(pending).resolves.toEqual({ channel: 'openclaw' });
     expect(rigZ.spawns).toHaveLength(1);
+  });
+
+  test('进程退出有人管（R3-02）：跑过启动窗口的进程退出 ⇒ onProcessExit 上报一次（退出码 + stdout 尾巴）', async () => {
+    const exits: WakeProcessExitInfo[] = [];
+    const rigE = rig({ onProcessExit: (info) => void exits.push(info) });
+    await rigE.wake(plan('task_a'), TICKET);
+    // wake 返回 = 窗口已过。写两行 stdout，缓冲落定后让进程以 3 退出（模拟被杀 / 崩掉）。
+    rigE.spawns[0].handle.writeOut('改了 src/main.ts');
+    rigE.spawns[0].handle.writeOut('跑测试ing…');
+    await sleep(20);
+    rigE.spawns[0].handle.exitWith(3);
+    await until(() => exits.length > 0, '等退出上报');
+    expect(exits).toHaveLength(1);
+    expect(exits[0]).toMatchObject({
+      taskId: 'task_a',
+      workerId: 'openclaw+mini#0',
+      wakeTicketId: TICKET.id,
+      channel: 'openclaw',
+      exitCode: 3,
+    });
+    expect(exits[0].outputTail).toContain('改了 src/main.ts');
+    expect(exits[0].outputTail).toContain('跑测试ing…');
+    // 上报不带票密钥；日志里也没有。
+    for (const line of rigE.logLines) expect(line).not.toContain(TICKET.secret);
+  });
+
+  test('启动确认窗口内退出非 0 ⇒ 不上报退出（那条路归泵的重试 / wake_failed 合同管，不该收 failed）', async () => {
+    const exits: WakeProcessExitInfo[] = [];
+    const rigW = rig({ onProcessExit: (info) => void exits.push(info) });
+    const pending = rigW.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigW.spawns, 1);
+    rigW.spawns[0].handle.exitWith(1);
+    await untilSpawns(rigW.spawns, 2);
+    rigW.spawns[1].handle.exitWith(1);
+    await expect(pending).rejects.toThrow('启动即退出');
+    // 重试那口进程也窗内死了 —— 两次都不该触发退出上报。
+    await sleep(30);
+    expect(exits).toEqual([]);
+  });
+
+  test('窗口内干净退出（0）⇒ 唤醒成功且立刻上报 exit=0（worker 已死，得有人代它收尾）', async () => {
+    const exits: WakeProcessExitInfo[] = [];
+    const rigC0 = rig({ onProcessExit: (info) => void exits.push(info) });
+    const pending = rigC0.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigC0.spawns, 1);
+    rigC0.spawns[0].handle.exitWith(0);
+    await expect(pending).resolves.toEqual({ channel: 'openclaw' });
+    await until(() => exits.length > 0, '等退出上报');
+    expect(exits[0]).toMatchObject({ taskId: 'task_a', exitCode: 0 });
+  });
+
+  test('退出上报口抛错 ⇒ 只进日志，唤醒照常成功（上报口坏不能拖死唤醒）', async () => {
+    const rigB = rig({
+      onProcessExit: () => {
+        throw new Error('裁决口坏了');
+      },
+    });
+    await expect(rigB.wake(plan('task_a'), TICKET)).resolves.toEqual({ channel: 'openclaw' });
+    rigB.spawns[0].handle.exitWith(2);
+    await until(() => rigB.logLines.some((line) => line.includes('进程退出上报失败')), '等上报失败的日志');
+    expect(rigB.logLines.some((line) => line.includes('裁决口坏了'))).toBe(true);
   });
 
   test('channel_not_supported：通道不是 openclaw / 能力键解析不出 ⇒ 抛错且一个进程都不起', async () => {

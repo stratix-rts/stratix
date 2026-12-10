@@ -727,6 +727,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               getState: () => store.getState(),
               issueWakeTicket: (input) => executionLoop.issueWakeTicket(input),
               rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
+              // worker 进程退出有人管（SAC FIX4b · R3-02）：无显式结局 ⇒ failed + worker_exited_without_result。
+              endPullTaskRound: (request) => executionLoop.endPullTaskRound(request),
             },
           });
           dispatchPump = pump;

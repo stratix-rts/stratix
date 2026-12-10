@@ -67,7 +67,7 @@ import type { CharacterTask, MissionView } from '../../core/types';
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
-import { createWakeAdapter } from './wake-adapter';
+import { createWakeAdapter, type WakeProcessExitInfo } from './wake-adapter';
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
 export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
@@ -143,6 +143,17 @@ export interface DispatchPumpPorts {
   readonly readPolicy?: () => DispatchPolicy;
   /** 能力登记表（A0）。缺省 = `<dataDir>/capability-registry.json`（每拍读一次，不缓存）。 */
   readonly readRegistry?: () => readonly CapabilityRecord[];
+  /**
+   * 回合收尾裁决口（SAC FIX4b · R3-02）：真唤醒起的 worker 进程退出且没留显式结局时，
+   * 泵代它调这一口（taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
+   * 结构化类型（不 import task-service）：组合根递 `executionLoop.endPullTaskRound` 即可。
+   * 不给这一口 ⇒ 退出上报退化为只移除在跑登记（B05b 的旧行为）。
+   */
+  readonly endPullTaskRound?: (request: {
+    readonly taskId: string;
+    readonly outputTail: string;
+    readonly claimEpoch?: number;
+  }) => unknown;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -474,6 +485,22 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       ? { startupConfirmMs: options.wakeStartupConfirmMs }
       : {}),
     ...(options.logger ? { logger: options.logger } : {}),
+    ...(options.ports.endPullTaskRound !== undefined
+      ? {
+          // 进程退出有人管（SAC FIX4b · R3-02）：worker 没留显式结局就退出 ⇒ 泵代它收尾。
+          // 已显式 complete/fail / 提问挂起 / 被重新认领的，裁决口自己会回 kept（不误伤）。
+          onProcessExit: (info: WakeProcessExitInfo): void => {
+            const outcome = options.ports.endPullTaskRound?.({
+              taskId: info.taskId,
+              outputTail: info.outputTail,
+            }) as { readonly action?: string } | undefined;
+            logger(
+              `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/不在办)'}`
+            );
+          },
+        }
+      : {}),
   }) : logOnlyWake);
   const onEvent = options.onEvent;
 
