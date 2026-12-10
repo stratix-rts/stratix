@@ -15,6 +15,7 @@
 
 import { emitWorldEvent, onWorldEvent, resetBus } from '../../core/bus';
 import { createMissionManager } from '../../core/mission';
+import { buildNeedsYouSummary } from '../../core/needs-you/needs-you-summary';
 import { createSessionManager } from '../../core/session';
 import type { SessionEvent } from '../../core/session/types';
 import {
@@ -4481,6 +4482,57 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
       status: 'completed',
       claim_epoch: 3,
       identity: 'driver-fallback',
+    });
+  });
+
+  test('阻塞提问挂起的任务不计租约：回合结束、没人心跳，租约到点很久也不标过期，提问一直在「需要你」里；拿到回答后原认领接着用', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h, { leaseMs: 60_000 });
+    const other = enqueuePull(h);
+    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true });
+    h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
+    // 这一轮结束（不算交付：停在 needs_copilot 等回答），之后没有心跳。
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
+
+    // 触发一次巡检（别的 worker 来认领会顺带扫租约）：到点的租约照常处理，但等回答的这条不动。
+    expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({ ok: true, receipt: { task_id: other.id } });
+    const blocked = h.store.getState().tasks!.find((entry) => entry.id === task.id)!;
+    expect(blocked).toMatchObject({
+      status: 'running',
+      claim: { workerId: 'worker-a', epoch: 1 },
+      pipeline: { stage: 'needs_copilot', question: { text: '合并前要不要先跑全量测试？' } },
+    });
+    expect(blocked.claim).not.toHaveProperty('expiredAt');
+    expect(buildNeedsYouSummary({ tasks: h.store.getState().tasks }).counts.task_question).toBe(1);
+
+    // 认领还有效 ⇒ 这个 worker 仍然持有它（A1：同一 worker 至多一条在办的拉取式任务 ⇒ 直接回这条）。
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({ ok: true, receipt: { task_id: task.id, claim_epoch: 1 } });
+    // 拿到回答后接着做：一心跳就续上租，结局带原来的 epoch 照常通过。
+    expect(h.service.heartbeatPullTask(task.id)).toMatchObject({ ok: true, claim_epoch: 1 });
+    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '拿到回答，做完了', claimEpoch: 1 })).toMatchObject({
+      ok: true,
+      status: 'completed',
+      claim_epoch: 1,
+    });
+  });
+
+  test('不计租约只认 needs_copilot 这个阶段：阶段挪出去了（回答了提问）而租约早已到点、没人续 ⇒ 下一次巡检照常标过期', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h, { leaseMs: 60_000 });
+    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true });
+    h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
+    // 回答提问（steer）现在还没有入口：直接把阶段挪回在做的样子（回答的切片要把阶段挪出 needs_copilot，并顺手续一次租）。
+    h.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks!.map((entry) => (entry.id === task.id ? { ...entry, pipeline: { ...entry.pipeline!, stage: 'implementing' } } : entry)),
+    }));
+
+    expect(h.service.heartbeatPullTask(task.id)).toMatchObject({ ok: false, code: 'not-claimable', message: expect.stringContaining('租约已过期') });
+    expect(h.store.getState().tasks!.find((entry) => entry.id === task.id)).toMatchObject({
+      status: 'running',
+      claim: { workerId: 'worker-a', epoch: 2, expiredAt: h.time.at() },
+      pipeline: { stage: 'lease_expired', attempts: 1 },
     });
   });
 

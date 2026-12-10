@@ -212,6 +212,7 @@ import {
   pullCandidateExclusion,
   pullTaskTitle,
   selectPullCandidates,
+  PIPELINE_STAGE_NEEDS_COPILOT,
   WORKER_EXITED_WITHOUT_RESULT,
   type IssuedWakeTicket,
   type PullTaskFailReasonCode,
@@ -2846,7 +2847,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
-  /** 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。 */
+  /**
+   * 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。
+   * 停在 needs_copilot 等回答的阻塞提问不计租约（SAC B04）：这一轮已经结束、没人心跳，标过期会把挂起的提问一并抹掉
+   * （任务域的过期迁移把 pipeline 整份换成 lease_expired），提问就从「需要你」里消失。认领与 epoch 保持有效，
+   * 拿到回答后 worker 一心跳就续上租；阶段挪出 needs_copilot 后照常计租约。
+   */
   const sweepPullLeases = (): number => {
     const tasks = deps.getState().tasks;
     if (!tasks) return 0;
@@ -2854,6 +2860,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     for (const task of tasks) {
       const claim = task.claim;
       if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
+      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
       const expiredTask = manager.expireTaskLease(task.id);
       if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
       expired += 1;
