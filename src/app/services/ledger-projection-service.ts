@@ -23,6 +23,12 @@
  *   没跑完」的显式痕迹，人看得见、重跑也安全 —— 重建本身幂等）。syncTask 见哨兵在就跳过
  *   （重建正在整批覆盖，单点同步只会写进会被覆盖的旧快照；跳过只告警一次，不刷日志）。
  *
+ * ============ 陈旧哨兵自愈（SAC FIX6 · L1-M2）============
+ * 修前的缺口：一次失败的 rebuild 留下的哨兵**没人清** —— syncTask 见哨兵就永久跳过，
+ *   投影全量停更，唯一恢复路径（一次成功的 rebuild）没人知道要跑。修后哨兵带持有者
+ *   pid；syncTask / 服务构造（引擎启动）遇到**陈旧**哨兵（持有进程已死 / 旧格式无 pid /
+ *   超 TTL）即清理 + 告警，恢复同步。活哨兵（持有进程还在重建）照旧跳过。
+ *
  * @since SAC L1（合同 designs-2026-12-09/sac/specs/L1-ledger-projection.md）。
  */
 
@@ -77,6 +83,18 @@ const ENUM_VIEWS: readonly TaskResultView[] = ['active', 'done', 'failed'];
 /** 单页上限（DAO 的 listTaskPage 钳到 100 —— 分页纪律照抄，不自造更大的页）。 */
 const PAGE_SIZE = 100;
 
+/**
+ * 陈旧哨兵的年龄上限（SAC FIX6 · L1-M2，TTL 兜底）：pid 判活为主（持有进程死了就是残留），
+ *   TTL 防 pid 复用把残留误判成活重建。rebuild 是分钟级操作（keyset 分页 + 原子写），
+ *   1 小时远远有余；超时即视为残留清理。
+ */
+export const LEDGER_REBUILD_SENTINEL_STALE_MS = 60 * 60 * 1000;
+
+/** 哨兵内容的形状：首行 ISO 时刻，行尾携带持有者 pid（自愈判活的依据）。 */
+function sentinelContent(nowMs: number): string {
+  return `${new Date(nowMs).toISOString()} pid=${process.pid}\n`;
+}
+
 // ============================================================================
 // 服务
 // ============================================================================
@@ -124,6 +142,75 @@ export function createLedgerProjectionService(
   /** 投影文件的绝对路径。 */
   const taskFileOf = (taskId: string): string => path.join(tasksDir, ledgerTaskFileName(taskId));
 
+  // ===== 陈旧哨兵自愈（SAC FIX6 · L1-M2）=====
+
+  interface SentinelInfo {
+    readonly pid: number | null;
+    readonly ageMs: number;
+  }
+
+  /** 读哨兵（pid + 年龄）；读不到 = 没有哨兵（ENOENT）或读失败（按「不知情」处理，不误删）。 */
+  const readSentinelInfo = (): SentinelInfo | null => {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(sentinelPath, 'utf8');
+    } catch {
+      return null;
+    }
+    const pidMatch = /(?:^|\s)pid=(\d+)(?:\s|$)/.exec(raw);
+    let ageMs = 0;
+    try {
+      ageMs = Math.max(0, Date.now() - fs.statSync(sentinelPath).mtimeMs);
+    } catch {
+      ageMs = 0;
+    }
+    return { pid: pidMatch === null ? null : Number(pidMatch[1]), ageMs };
+  };
+
+  /** pid 判活：能发信号 = 活；ESRCH = 死；EPERM = 存在但本进程不可发信号 = 活（保守不删）。 */
+  const pidAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error: unknown) {
+      return (
+        error instanceof Error &&
+        (error as NodeJS.ErrnoException).code === 'EPERM'
+      );
+    }
+  };
+
+  /** 陈旧判定：无 pid 的旧格式 / 手放哨兵 = 必残留；持有进程已死 = 残留；超 TTL = 按残留。 */
+  const sentinelIsStale = (info: SentinelInfo): boolean => {
+    if (info.pid === null) return true;
+    if (info.pid === process.pid) return false; // 本进程自己的重建进行中
+    if (!pidAlive(info.pid)) return true;
+    return info.ageMs > LEDGER_REBUILD_SENTINEL_STALE_MS;
+  };
+
+  /**
+   * 陈旧哨兵自愈：清掉 + 告警，返回是否清理了（true = 调用方可以恢复同步）。
+   * 哨兵读不出来（权限等）⇒ 不动它，维持「重建中」的跳过语义（宁可保守，不误删活哨兵）。
+   */
+  const healStaleSentinel = (): boolean => {
+    const info = readSentinelInfo();
+    if (info === null || !sentinelIsStale(info)) return false;
+    try {
+      fs.unlinkSync(sentinelPath);
+    } catch (error: unknown) {
+      logger(
+        `[LedgerProjection] 陈旧重建哨兵清理失败（${error instanceof Error ? error.message : String(error)}）：按重建中处理，继续跳过同步`
+      );
+      return false;
+    }
+    logger(
+      `[LedgerProjection] 清理陈旧重建哨兵（残留 ${Math.round(info.ageMs / 1000)}s，pid=${info.pid ?? '无'}）：`
+        + `上次 rebuild 中断且持有进程已不在，恢复单任务同步`
+    );
+    warnedSkipWhileRebuilding = false;
+    return true;
+  };
+
   /** 读现有文件的 notes 段（没有文件 / 读失败 = 没有 notes —— 投影坏了不绑架重渲染）。 */
   const readExistingNotes = (taskId: string): string | null => {
     try {
@@ -136,7 +223,7 @@ export function createLedgerProjectionService(
 
   const syncTask = (row: LedgerTaskRow): void => {
     try {
-      if (fs.existsSync(sentinelPath)) {
+      if (fs.existsSync(sentinelPath) && !healStaleSentinel()) {
         if (!warnedSkipWhileRebuilding) {
           warnedSkipWhileRebuilding = true;
           logger(`[LedgerProjection] 重建进行中，跳过单任务同步（${row.id}）；rebuild 完成后会覆盖`);
@@ -198,8 +285,10 @@ export function createLedgerProjectionService(
   const rebuildAll = async (): Promise<LedgerRebuildReport> => {
     if (!db) throw new Error('账本投影服务未接库句柄（rebuild 需要）');
     fs.mkdirSync(tasksDir, { recursive: true });
-    // 哨兵先落（旧哨兵残留 = 上次中断，覆盖重写即可 —— 重建幂等，可重跑）。
-    fs.writeFileSync(sentinelPath, `${new Date().toISOString()}\n`);
+    // 哨兵先落（旧哨兵残留 = 上次中断；先自愈一轮 —— 陈旧的清掉告警，活的覆盖重写）。
+    //   内容带持有者 pid（陈旧判活的依据，见文件头「陈旧哨兵自愈」）。
+    healStaleSentinel();
+    fs.writeFileSync(sentinelPath, sentinelContent(Date.now()));
     try {
       const seen = new Set<string>();
       await forEachDbRow(({ row }) => {
@@ -258,6 +347,10 @@ export function createLedgerProjectionService(
     }
     return { ok: drift.length === 0, checked, drift };
   };
+
+  // 引擎启动清残留（SAC FIX6 · L1-M2）：本服务在组合根（storage）创建 = 引擎启动路径；
+  //   上次进程中断留下的陈旧哨兵在这里清掉，不带着「投影全量停更」的隐疾上线。
+  healStaleSentinel();
 
   return { ledgerDir, syncTask, rebuildAll, verifyAll };
 }

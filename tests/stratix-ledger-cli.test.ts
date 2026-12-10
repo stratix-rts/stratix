@@ -238,4 +238,57 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     expect(after.size).toBe(before.size);
     expect(after.mtimeMs).toBe(before.mtimeMs);
   });
+
+  // ===== 哨兵自愈与落点（SAC FIX6 · L1-M2）=====
+
+  it('陈旧哨兵（持有进程已死）：入口顺手清掉 + 告警，verify 照常跑；活哨兵只报告不动', () => {
+    // 夹具每例重建：先 rebuild 出投影，verify 才有「ok」可言。
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    // 陈旧：pid 是一个已退出的进程 ⇒ 残留。
+    const dead = spawnSync('true');
+    const stalePid = dead.pid ?? 0;
+    fs.mkdirSync(path.join(fx.ledgerDir, 'tasks'), { recursive: true });
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${stalePid}\n`);
+    const healed = run(['verify'], fx.dataDir);
+    expect(healed.status).toBe(0);
+    expect(healed.stderr).toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // 活：pid = 本测试进程（CLI 子进程看它必然活着）⇒ 只报告「重建进行中」，不动哨兵。
+    fs.writeFileSync(sentinel, `2026-12-10T00:00:00.000Z pid=${process.pid}\n`);
+    const live = run(['verify'], fx.dataDir);
+    expect(live.status).toBe(0);
+    expect(live.stderr).toContain('重建进行中');
+    expect(live.stderr).not.toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(true);
+    fs.unlinkSync(sentinel);
+  });
+
+  it('rebuild 的哨兵在首条查询成功之后才落：坏库中断不残留（修前查询前落哨兵 ⇒ 残留）', () => {
+    // 0 字节库文件：sql.js 能开但没有任何表 ⇒ 首条 SELECT 抛 no such table。
+    // 查询期失败发生在哨兵落盘之前 ⇒ 进程以 1 退出且**不留哨兵**（哨兵自愈是兜底，这里是少留）。
+    const dbPath = path.join(fx.dataDir, 'stratix.db.sqlite');
+    fs.writeFileSync(dbPath, Buffer.alloc(0));
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    const broken = run(['rebuild'], fx.dataDir);
+    expect(broken.status).toBe(1);
+    expect(broken.stderr).toContain('no such table');
+    expect(fs.existsSync(sentinel)).toBe(false);
+  });
+
+  it('rebuild 里的哨兵带持有者 pid，成功收尾撤除', () => {
+    const rebuilt = run(['rebuild'], fx.dataDir);
+    expect(rebuilt.status).toBe(0);
+    expect(fs.existsSync(path.join(fx.ledgerDir, '.rebuilding'))).toBe(false);
+    // 哨兵内容无法在成功后观察 —— 用「入口读得出残留的 pid/age 并清掉」钉格式被识别：
+    //   pid 形状由引擎侧单测钉住，这里钉 CLI 入口对同款格式的处置。
+    const dead = spawnSync('true');
+    const sentinel = path.join(fx.ledgerDir, '.rebuilding');
+    fs.writeFileSync(sentinel, `${new Date().toISOString()} pid=${dead.pid ?? 0}\n`);
+    const listed = run(['list'], fx.dataDir);
+    expect(listed.status).toBe(0);
+    expect(listed.stderr).toContain('清理陈旧重建哨兵');
+    expect(fs.existsSync(sentinel)).toBe(false);
+  });
 });
