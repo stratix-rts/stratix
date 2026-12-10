@@ -153,6 +153,14 @@ export interface ServiceStorage {
    *   落盘是驱动的可选能力（口径同迁移脚本）：没有这项能力 = 只写进了内存库，由防抖保存兜底。
    */
   readonly persistTaskStrict?: (record: PersistedTaskRecord) => void;
+  /**
+   * 任务账本投影直同步口（SAC FIX6 · L1-M1）：给**不经 persistTask 的旁路写点**用的补口 ——
+   *   开机孤儿对账（running / queued）直接 upsert DAO，修前那条写路径漏投影同步，
+   *   账本 md 永远停在旧相位（verify 假漂移、救场 CLI 读到旧相位）。
+   * 口径与 persistTask 内部的投影跟写完全同一份（`ledgerTaskRowFromRecord` → syncTask，
+   *   best-effort 自吞；本件没起投影时是空转）。可选：老调用方 / `ledger:false` 拓扑不接。
+   */
+  readonly syncTaskProjection?: (record: PersistedTaskRecord) => void;
   /** 落一条对话消息（character_chat_messages 表；role 词表与表 CHECK 一致）。 */
   readonly persistChatMessage: (message: ChatPersistInput) => void;
   /** 落一条经验事件（exp_events 表；append-only）。 */
@@ -852,6 +860,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   return {
     persistTask,
     persistTaskStrict,
+    // 旁路写点的投影补口（SAC FIX6 · L1-M1）：闭包内部在未起投影时空转，恒可给。
+    syncTaskProjection: syncLedgerProjection,
     persistChatMessage,
     persistExpEvent,
     readTaskOutput,

@@ -211,6 +211,14 @@ export interface OrphanTaskReconcileOptions {
   ) => string | undefined | Promise<string | undefined>;
   /** 现场保存件（缺省 = 不保存现场）。 */
   readonly rescueTaskArtifacts?: TaskArtifactRescue;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：对账把 running 行落成 failed 的**每一次 upsert**
+   *   之后**同调用**一次 —— 让账本 md 跟上这次写。why 必须注入：本对账直接写 DAO（不经
+   *   storage.persistTask）⇒ 修前这条写路径漏同步，投影永远停在旧相位（L1-M1 反例）。
+   * fire-and-forget：投影失败绝不影响对账主路径（注入件自吞错误；组合根给的是
+   *   storage.syncTaskProjection，契约 no-throw）。缺省 = 不接（纯单测 / 无投影拓扑）。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -246,12 +254,23 @@ export async function reconcileOrphanedTasks(
 
   // ===== ① 同步段：终态先落（这一段没有 await ⇒ 调用方在同一个同步块里就能看到终态）=====
   for (const task of tasks) {
-    upsertTask(db, {
+    const finalized: PersistedTaskRecord = {
       ...task,
       status: 'failed',
       output: ORPHAN_TASK_INTERRUPT_REASON,
       endedAt,
-    });
+    };
+    upsertTask(db, finalized);
+    // 账本投影跟写（SAC FIX6 · L1-M1）：旁路写路径（不经 persistTask）也要带上投影，
+    //   否则账本 md 停在旧相位。注入件自吞错误（契约 no-throw），这里仍兜一层：
+    //   投影是派生物，坏投影绝不能打断对账或 project.enter 的读路。
+    try {
+      options.syncLedger?.(finalized);
+    } catch (error) {
+      options.logger?.(
+        `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   // ===== ② 异步段：现场保存（旁路）→ 把现场位置追加进 output =====
@@ -266,7 +285,7 @@ export async function reconcileOrphanedTasks(
         sessionLog: '',
       });
       if (!rescued) continue;
-      upsertTask(db, {
+      const finalized: PersistedTaskRecord = {
         ...task,
         status: 'failed',
         output: appendTaskArtifactNotice(
@@ -274,7 +293,16 @@ export async function reconcileOrphanedTasks(
           taskArtifactRescueNotice(cwd, rescued)
         ),
         endedAt,
-      });
+      };
+      upsertTask(db, finalized);
+      // 账本投影跟写（SAC FIX6 · L1-M1）：output 追加了现场位置，投影同拍更新（口径同上）。
+      try {
+        options.syncLedger?.(finalized);
+      } catch (error) {
+        options.logger?.(
+          `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+        );
+      }
     } catch (error) {
       // 现场保存是旁路：即便注入件违约抛错，终态（①）已经落好，这里只记日志。
       options.logger?.(
@@ -314,6 +342,12 @@ export interface OrphanQueuedReconcileOptions {
    *   还能派的任务比漏作废一条幽灵任务更贵（活任务被无故判死）。
    */
   readonly instanceExists?: (instanceId: string) => boolean;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：queued 行落 failed 的 upsert 之后**同调用**一次
+   *   （口径与 running 对账的 syncLedger 相同 —— 旁路写路径也要带投影，否则账本停旧相位）。
+   * fire-and-forget：投影失败绝不影响对账（注入件契约 no-throw；这里仍兜一层）。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
   /** 终态时间戳来源（测试注入）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -389,12 +423,21 @@ export function reconcileOrphanQueuedTasks(
       reason = 'instance_missing';
       output = `${ORPHAN_QUEUED_NO_INSTANCE_REASON}（副本 ${owner}）`;
     }
-    upsertTask(db, {
+    const finalized: PersistedTaskRecord = {
       ...task,
       status: 'failed',
       output,
       endedAt,
-    });
+    };
+    upsertTask(db, finalized);
+    // 账本投影跟写（SAC FIX6 · L1-M1）：口径同 running 对账 —— 投影失败不碰对账结果。
+    try {
+      options.syncLedger?.(finalized);
+    } catch (error) {
+      options.logger?.(
+        `[orphan-queued-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
     taskIds.push(task.id);
     reasons.push({ taskId: task.id, reason });
   }
@@ -462,6 +505,12 @@ export interface SqliteInstanceDataSourceOptions {
   readonly resolveTaskCwd?: (
     task: PersistedTaskRecord
   ) => string | undefined | Promise<string | undefined>;
+  /**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：透传给 `read()` 内部的孤儿 running 对账 ——
+   *   `project.enter` 每次装载都可能对账出 failed 行，投影必须同拍跟上（口径见
+   *   {@link OrphanTaskReconcileOptions.syncLedger}）。缺省 = 不接。
+   */
+  readonly syncLedger?: (record: PersistedTaskRecord) => void;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -610,6 +659,7 @@ export function createSqliteInstanceDataSource(
       instanceId,
       resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
       ...(options.rescueTaskArtifacts ? { rescueTaskArtifacts: options.rescueTaskArtifacts } : {}),
+      ...(options.syncLedger ? { syncLedger: options.syncLedger } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });

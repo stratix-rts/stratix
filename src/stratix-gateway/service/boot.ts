@@ -504,6 +504,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           rescueTaskArtifacts,
           // 孤儿对账的现场 cwd（task_243）：与开机对账同一个口径（worktree 优先）。
           resolveTaskCwd: resolveOrphanTaskCwd,
+          // 账本投影直同步（SAC FIX6 · L1-M1）：enter 侧孤儿对账的旁路写也要带投影 ——
+          //   存储件没起投影（或没注入）时不接，行为与修前一致。
+          ...(options.storage?.syncTaskProjection
+            ? { syncLedger: options.storage.syncTaskProjection }
+            : {}),
         }),
         pathExists: nodePathExists,
       })
@@ -856,6 +861,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         // 副本真相 = 实例注册表（照 boot 里既有的 instanceRegistry.get 用法）。
         instanceExists: (instanceId) =>
           instanceRegistry.get(instanceId as ProjectInstanceId) != null,
+        // 账本投影直同步（SAC FIX6 · L1-M1）：作废 queued 行的旁路写也要带投影。
+        ...(options.storage?.syncTaskProjection
+          ? { syncLedger: options.storage.syncTaskProjection }
+          : {}),
         logger,
       });
       if (result.reconciled > 0) {
@@ -893,6 +902,11 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     ? reconcileOrphanedTasks(options.db, {
         resolveCwd: resolveOrphanTaskCwd,
         rescueTaskArtifacts,
+        // 账本投影直同步（SAC FIX6 · L1-M1）：running 行落 failed 的旁路写也要带投影 ——
+        //   修前漏同步，账本 md 停在 running 旧相位（verify 假漂移 / 救场 CLI 读旧相位）。
+        ...(options.storage?.syncTaskProjection
+          ? { syncLedger: options.storage.syncTaskProjection }
+          : {}),
         logger,
       })
         .then((result) => {
