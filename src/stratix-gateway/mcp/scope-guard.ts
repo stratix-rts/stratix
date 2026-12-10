@@ -1,10 +1,14 @@
 /**
- * 文件职责：MCP 的**中央 scope guard** —— principal 解析（`Authorization` 头 → 作用域 / legacy）
- *   与作用域白名单判定。全部是纯函数；唯一的调用点是 server.ts 的 tools/call 分支。
+ * 文件职责：MCP 的**中央 scope guard** —— principal 解析（`Authorization` 头 / 工具入参
+ *   `scope_token` 两种载体 → 作用域 / legacy）与作用域白名单判定。全部是纯函数；
+ *   唯一的调用点是 server.ts 的 tools/call 分支。
  *   背景（SAC A3 · DESIGN §10「隔离与凭据」）：worker 会话只能操作它认领的那一个任务。
- *   认领回执里那枚 `st_…` 作用域令牌每次调用都放在 `Authorization: Bearer` 里带过来，
+ *   认领回执里那枚 `st_…` 作用域令牌每次调用都可以放在 `Authorization: Bearer` 里带过来；
+ *   没有头载体能力的 worker（如经嵌入式 exec 起的进程，SAC B05b）可以把它放进工具入参的
+ *   `scope_token` 键随每次调用携带 —— 两种载体同一校验、同一口径，头优先于入参。
  *   这里把它解成 principal，再按白名单 + task_id 一致性判定这次调用放不放行。
- * 输入：Authorization 头原文；凭据校验口（host.taskClaimCredentials）；工具名与入参。
+ * 输入：Authorization 头原文；工具入参（`scope_token` 键）；凭据校验口
+ *   （host.taskClaimCredentials）；工具名与入参。
  * 输出：principal（task / legacy / invalid_scope_token）；判定（放行 / 越界，以及越在哪一条）。
  * 禁止事项：
  *   1. 开第二个入口 —— 守门只在 tools/call 一处做，工具内部不再各写一份
@@ -78,6 +82,26 @@ export function scopeTokenFromAuthorization(authorization: string | undefined): 
   return hasScopeTokenPrefix(credential) ? credential : null;
 }
 
+/**
+ * 工具入参里承载作用域令牌的键（SAC B05b）：没有头载体能力的 worker 用它随每次调用携带令牌。
+ * 与 `Authorization` 头同一校验、同一口径；头里有令牌时入参这份被忽略（头优先）。
+ */
+export const SCOPE_TOKEN_ARG_KEY = 'scope_token';
+
+/**
+ * 从工具入参里取出作用域令牌（SAC B05b 新增的第二种载体）。
+ * - 键不存在 ⇒ null（= 没用这种载体，legacy 判定照旧 —— 与此前逐字一致）；
+ * - 键存在且是字符串 ⇒ **原文返回**（garbage / 空串都交给凭据校验口判 malformed 拒 ——
+ *   与头载体同一把尺：宁可按「格式不合法」拒，也不让写歪的令牌悄悄变回全权的 legacy）；
+ * - 键存在但不是字符串 ⇒ 回空串（同样落进 malformed 拒 —— 宁拒不提权）。
+ * 不看前缀：入参这份照抄头载体的「判据偏严」精神 —— 说了要带令牌就按令牌处理。
+ */
+export function scopeTokenFromCallArgs(args: Readonly<Record<string, unknown>> | undefined): string | null {
+  if (!args || !Object.prototype.hasOwnProperty.call(args, SCOPE_TOKEN_ARG_KEY)) return null;
+  const value = args[SCOPE_TOKEN_ARG_KEY];
+  return typeof value === 'string' ? value : '';
+}
+
 /** 凭据是否以作用域令牌前缀开头（大小写不敏感）；比前缀短的凭据一律不算。 */
 function hasScopeTokenPrefix(credential: string): boolean {
   return credential.slice(0, TASK_SCOPE_TOKEN_PREFIX.length).toLowerCase() === TASK_SCOPE_TOKEN_PREFIX;
@@ -85,16 +109,19 @@ function hasScopeTokenPrefix(credential: string): boolean {
 
 /**
  * 解析一次调用的 principal。
- * - 头里没有 `st_` 作用域令牌 ⇒ legacy（原路径）；
- * - 有且校验通过 ⇒ task（带 taskId / workerId / epoch）；
- * - 有但校验不过 ⇒ invalid_scope_token：凭据端口没接、校验抛错、格式不对、没签发过、过期、吊销，全在这里。
- * 本函数不抛错：校验口的任何异常都收敛成 invalid_scope_token（校验不了就不放行）。
+ * - 两种载体（`Authorization` 头 / 入参 `scope_token`）都没有 `st_` 作用域令牌 ⇒ legacy（原路径）；
+ * - 任一载体有且校验通过 ⇒ task（带 taskId / workerId / epoch）；
+ * - 任一载体有但校验不过 ⇒ invalid_scope_token：凭据端口没接、校验抛错、格式不对、没签发过、
+ *   过期、吊销，全在这里。
+ * 头优先于入参（SAC B05b）：头里带了作用域令牌就只看头的；头没有（或头里不是令牌形状的凭据）
+ * 才看入参。本函数不抛错：校验口的任何异常都收敛成 invalid_scope_token（校验不了就不放行）。
  */
 export function resolveMcpPrincipal(
   authorization: string | undefined,
   credentials: Pick<TaskClaimCredentialService, 'verifyTaskClaimCredential'> | undefined,
+  callArgs?: Readonly<Record<string, unknown>>,
 ): McpPrincipal {
-  const token = scopeTokenFromAuthorization(authorization);
+  const token = scopeTokenFromAuthorization(authorization) ?? scopeTokenFromCallArgs(callArgs);
   if (token === null) return { kind: 'legacy' };
   if (!credentials) {
     return {

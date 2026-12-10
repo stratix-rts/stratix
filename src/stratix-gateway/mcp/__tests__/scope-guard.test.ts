@@ -33,6 +33,7 @@ import {
   evaluateTaskScope,
   resolveMcpPrincipal,
   scopeTokenFromAuthorization,
+  scopeTokenFromCallArgs,
   TASK_SCOPE_VIOLATION_CODE,
   TASK_SCOPE_WHITELIST,
   type McpPrincipal,
@@ -472,6 +473,180 @@ describe('scope guard · principal 解析（纯函数）', () => {
       resolveMcpPrincipal('Bearer st_aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', throwing),
     ).toMatchObject({ kind: 'invalid_scope_token', reason: 'unverifiable' });
     expect(resolveMcpPrincipal(`Bearer ${LEGACY_BEARER}`, throwing)).toEqual({ kind: 'legacy' });
+  });
+});
+
+describe('scope guard · 令牌第二种载体：工具入参 scope_token（SAC B05b）', () => {
+  /** 一份便宜的真凭据服务（不带 server，纯函数段用）。 */
+  function cheapCredentials(): { credentials: TaskClaimCredentialService; clock: { now: number } } {
+    const clock = { now: T0 };
+    const credentials = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => clock.now,
+    });
+    return { credentials, clock };
+  }
+
+  it('scopeTokenFromCallArgs：键不存在 ⇒ null；字符串原文返回；非字符串 ⇒ 空串（宁拒不提权）', () => {
+    expect(scopeTokenFromCallArgs(undefined)).toBeNull();
+    expect(scopeTokenFromCallArgs({})).toBeNull();
+    expect(scopeTokenFromCallArgs({ task_id: TASK })).toBeNull();
+    expect(
+      scopeTokenFromCallArgs({ scope_token: 'st_aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }),
+    ).toBe('st_aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    // 键存在但写歪 / 为空 / 类型不对：都按「带了令牌」处理，交给校验口判 malformed —— 不静默变回 legacy。
+    expect(scopeTokenFromCallArgs({ scope_token: '' })).toBe('');
+    expect(scopeTokenFromCallArgs({ scope_token: 'garbage' })).toBe('garbage');
+    expect(scopeTokenFromCallArgs({ scope_token: 42 })).toBe('');
+    expect(scopeTokenFromCallArgs({ scope_token: null })).toBe('');
+  });
+
+  it('resolveMcpPrincipal：入参令牌校验通过 ⇒ task principal（与头同一把尺：绑定 / 有效期 / 哈希都一样判）', () => {
+    const { credentials, clock } = cheapCredentials();
+    const token = credentials.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL }).token;
+    expect(resolveMcpPrincipal(undefined, credentials, { scope_token: token })).toMatchObject({
+      kind: 'task',
+      taskId: TASK,
+      workerId: WORKER,
+      epoch: 1,
+    });
+    // 过期同样拒：载体不同，口径一致。
+    clock.now = T0 + TTL;
+    expect(resolveMcpPrincipal(undefined, credentials, { scope_token: token })).toMatchObject({
+      kind: 'invalid_scope_token',
+      reason: 'expired',
+    });
+  });
+
+  it('resolveMcpPrincipal：头优先于入参 —— 头里有令牌只看头的；头里不是令牌形状才轮到入参', () => {
+    const { credentials } = cheapCredentials();
+    const token = credentials.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL }).token;
+    const otherToken = credentials
+      .issueTaskClaimCredential({ taskId: OTHER_TASK, workerId: WORKER, epoch: 1, ttlMs: TTL })
+      .token;
+    // 头里有令牌 ⇒ 入参这份被忽略（principal 是头那枚绑定的 TASK，不是入参的 OTHER_TASK）。
+    expect(resolveMcpPrincipal(bearer(token), credentials, { scope_token: otherToken })).toMatchObject({
+      kind: 'task',
+      taskId: TASK,
+    });
+    // 头里是 legacy 凭据（sk-…，不是作用域令牌）⇒ 头不算数，入参这份按令牌处理。
+    expect(resolveMcpPrincipal(`Bearer ${LEGACY_BEARER}`, credentials, { scope_token: token })).toMatchObject({
+      kind: 'task',
+      taskId: TASK,
+    });
+    // 两种载体都没有 ⇒ legacy（原路径，与此前逐字一致）。
+    expect(resolveMcpPrincipal(undefined, credentials, {})).toEqual({ kind: 'legacy' });
+    expect(resolveMcpPrincipal(undefined, credentials, { task_id: TASK })).toEqual({ kind: 'legacy' });
+  });
+
+  it('resolveMcpPrincipal：入参里写歪 / 类型不对的令牌 ⇒ invalid_scope_token（malformed），不退回 legacy', () => {
+    const { credentials } = cheapCredentials();
+    for (const bad of ['garbage', '', 'st_ short', 42, null]) {
+      const principal = resolveMcpPrincipal(undefined, credentials, { scope_token: bad });
+      expect(principal).toMatchObject({ kind: 'invalid_scope_token', reason: 'malformed' });
+    }
+    // 校验口没接也一样拒（宁拒）。
+    expect(resolveMcpPrincipal(undefined, undefined, { scope_token: 'st_a.b' })).toMatchObject({
+      kind: 'invalid_scope_token',
+      reason: 'unverifiable',
+    });
+  });
+
+  // ---- 协议层入口：与头载体同一条守门路径（tools/call 唯一入口）----
+
+  /** 桩 schema：与 B05b 之后的真工具一致地声明 scope_token（五件 worker 协议工具都声明了它）。 */
+  const CARRIER_SCHEMA: JsonSchemaObject = {
+    type: 'object',
+    properties: { task_id: { type: 'string' }, scope_token: { type: 'string' } },
+    additionalProperties: false,
+  };
+
+  interface CarrierRig {
+    readonly server: McpServer;
+    readonly credentials: TaskClaimCredentialService;
+    readonly clock: { now: number };
+    /** 桩被真正执行过的入参（guard 放行才会到这里）。 */
+    readonly calls: Readonly<Record<string, unknown>>[];
+  }
+
+  /** 白名单里挂一件认 scope_token 的桩工具（顶替真 heartbeat），走 tools/call 唯一入口验载体。 */
+  function carrierRig(): CarrierRig {
+    const clock = { now: T0 };
+    const credentials = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => clock.now,
+    });
+    const calls: Record<string, unknown>[] = [];
+    const probe: ToolSpec = {
+      name: 'stratix_task_heartbeat',
+      description: '桩工具：按名字过白名单，验入参令牌载体（SAC B05b）',
+      inputSchema: CARRIER_SCHEMA,
+      errors: [],
+      readOnly: true,
+      handler: (args) => {
+        calls.push(args);
+        const envelope = { ok: true, data: { tool: probe.name } };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(envelope) }], structuredContent: envelope };
+      },
+    };
+    const server = createMcpServer({
+      host: {
+        getWorldState: () => makeStore().getState(),
+        dispatchCommand: () => {
+          /* 桩不派命令 */
+        },
+        taskClaimCredentials: credentials,
+        gapLedger: makeGapLedger([]),
+      },
+      registry: buildToolRegistry(
+        DEFAULT_MCP_TOOLS.filter((tool) => tool.name !== probe.name).concat(probe),
+      ),
+    });
+    return { server, credentials, clock, calls };
+  }
+
+  it('协议层：入参令牌放行本任务（guard 放行 → 桩执行；无头也能拿到作用域约束）', async () => {
+    const rig = carrierRig();
+    const token = rig.credentials
+      .issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL })
+      .token;
+    const outcome = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK, scope_token: token });
+    expect(outcome.envelope.ok).toBe(true);
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.calls[0]).toMatchObject({ task_id: TASK, scope_token: token });
+  });
+
+  it('协议层：入参令牌绑的是别的任务 ⇒ task_scope_violation，桩零执行', async () => {
+    const rig = carrierRig();
+    const otherToken = rig.credentials
+      .issueTaskClaimCredential({ taskId: OTHER_TASK, workerId: WORKER, epoch: 1, ttlMs: TTL })
+      .token;
+    const outcome = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK, scope_token: otherToken });
+    expectScopeViolation(outcome, /与令牌绑定的任务/);
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it('协议层：入参假令牌 / 过期令牌 ⇒ 拒且不退回 legacy；无头无参的同一调用照常放行（legacy 原路径不变）', async () => {
+    const rig = carrierRig();
+    const token = rig.credentials
+      .issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL })
+      .token;
+    // 假令牌（没签发过）：guard 拒，进缺口账本的口径与头载体一致。
+    const bogus = await call(rig.server, 'stratix_task_heartbeat', {
+      task_id: TASK,
+      scope_token: 'st_deadbeef.deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+    });
+    expect(bogus.envelope.error?.code).toBe(TASK_SCOPE_VIOLATION_CODE);
+    expect(rig.calls).toHaveLength(0);
+    // 过期令牌：同一把尺。
+    rig.clock.now = T0 + TTL;
+    const expired = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK, scope_token: token });
+    expect(expired.envelope.error?.code).toBe(TASK_SCOPE_VIOLATION_CODE);
+    expect(rig.calls).toHaveLength(0);
+    // 对照组：无头无参（legacy）的同一调用照常放行 —— 入参载体不影响 legacy 判定。
+    const legacy = await call(rig.server, 'stratix_task_heartbeat', { task_id: TASK });
+    expect(legacy.envelope.ok).toBe(true);
+    expect(rig.calls).toHaveLength(1);
   });
 });
 
