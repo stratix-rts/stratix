@@ -312,6 +312,23 @@ describe('调度泵决策：策略门（SPEC 验收点名）', () => {
     expect(fallback.plans.map((plan) => [plan.taskId, plan.worker.pool, plan.alternatives])).toEqual([['t1', 'pro', ['t2']]]);
   });
 
+  test('评审任务的实现者族排除：同族池无人可领，等太久记 unmatched（原因 = family）；异族池照常派', () => {
+    const waited = T0 - 11 * 60_000;
+    const review = task('rev', { createdAt: waited, labels: { kind: 'review' }, reviewOf: { family: 'mini' } });
+    // 只有同族池：候选全被 family_conflict 挡下 —— 它由任务与策略决定、不会自己清（持续性原因），照报。
+    const sameFamily = decide(state({ tasks: [review], registry: [record('mini')] }), T0);
+    expect(sameFamily.plans).toEqual([]);
+    expect(sameFamily.summary.blocked).toEqual({ family_conflict: 1 });
+    expect(sameFamily.unmatched).toEqual([
+      { taskId: 'rev', queuedMs: 11 * 60_000, reason: 'family', blocks: ['family_conflict'], detail: '没有任何 worker 可领：family_conflict' },
+    ]);
+    // 有异族池 ⇒ 照常派给异族 worker，不报 unmatched。
+    const crossFamily = decide(state({ tasks: [review], registry: [record('mini'), record('pro')] }), T0);
+    expect(crossFamily.plans).toHaveLength(1);
+    expect(crossFamily.plans[0]).toMatchObject({ taskId: 'rev', worker: { pool: 'pro' } });
+    expect(crossFamily.unmatched).toEqual([]);
+  });
+
   test('weighted 分摊：按 weights 把任务摊给各池（已派 / 权重小的先轮到）', () => {
     const policy = policyWith({
       balance: 'weighted',

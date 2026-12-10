@@ -46,8 +46,11 @@
 一条任务 × 一个并发位，依次过门：
 
 1. **不互斥**：A1 的三条排除原样复用（`pullCandidateExclusion`）—— 依赖没满足、范围冲突、被别的任务占着；
-2. **档位**（`tierFloor`，A2）：任务的 family × difficulty 对得上 worker 的 `competence`、且这个档在策略的
-   `tierFloor` 里；登记表里一个 worker 都没有 ⇒ `no_worker`；
+2. **档位与族**（`tierFloor`，A2）：任务的 family × difficulty 对得上 worker 的 `competence`、且这个档在策略的
+   `tierFloor` 里；登记表里一个 worker 都没有 ⇒ `no_worker`。评审任务（kind = review）记了实现者
+   （`reviewOf.family` 直记族，或 `reviewOf.pool` 查策略该池的 `modelFamilies`，SAC FIX3 · F-11）⇒
+   评审 worker 所在池的模型族不得与实现者同族 ⇒ `family_conflict`（自己不评审自己）；
+   任何一边判不出族（实现者池不在策略里 / worker 的池不在策略里 / 任务没记实现者）都不排除；
 3. **模态**（任务的 `needs` 逐项）：worker 没声明具备 ⇒ `modality_missing`；具备但它依赖的通道此刻不通
    （所在的池在退避或熔断中）⇒ `modality_unavailable`；
 4. **标签**：`requires` 得是 worker 标签的子集、`excludes` 与 worker 标签不相交 ⇒ `label_unmet` / `label_excluded`；
@@ -130,7 +133,8 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
   "blocks": ["tier_insufficient"], "detail": "…" }
 ```
 
-`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`reason` 七取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`family`（同族评审：实现者与候选池同模型族，SAC FIX3 · F-11）/
 `busy`（没空位；自 F-22 起不再产生，取值留着兼容旧数据）/ `mutex`（互斥：依赖、范围冲突）。
 `detail` 写明是哪一条不满足。
 同一任务同一原因签名只记一次，原因变了再记；读口 `last.unmatched` 列出当前清单（等得最久的在前）。
@@ -151,6 +155,7 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
 （REVIEW2 实测：单池 4 个并发位、20 条 11 分钟前入队的任务，缺省节流下 3 个位子空着、17 条被报成无人可领）。
 会报的只剩由登记表、策略与任务需求决定的原因：没有合格 worker 画像（`no_worker` / `tier_insufficient`）、
 需求无法满足（`modality_missing` / `label_unmet` / `label_excluded` / `pool_hint` / `pool_reserved`）、
+评审任务的实现者与候选池同模型族（`family_conflict`，SAC FIX3 · F-11）、
 容量用尽（`pool_budget` / `pool_budget_reserved`），以及互斥（`dependency_unmet` / `scope_conflict`）。
 `summary.blocked` 照旧记全：这一拍谁被哪条规则挡下是事实；这里只决定要不要把它报成「无人可领」。
 

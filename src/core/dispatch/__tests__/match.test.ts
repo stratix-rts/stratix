@@ -2,7 +2,8 @@
  * 单测：调度泵的匹配（core/dispatch/match.ts，SAC B05）—— 纯函数，不起 store、不碰总线。
  * 覆盖（SPEC 验收点名）：五类不满足各一例（档位 / 模态 / 标签 / 互斥 / 没空位，外加池不可用）、
  *   得分排序确定、`tierFloor` 与模态用的是 A0 / A2 的真实数据结构（策略走 defaultPolicy + 真实形状，
- *   能力记录走 parseCapabilityRecord，互斥原样走 A1 的 pullCandidateExclusion）。
+ *   能力记录走 parseCapabilityRecord，互斥原样走 A1 的 pullCandidateExclusion）；
+ *   评审任务的实现者模型族排除（SAC FIX3 · F-11：同族评审被拒 / 异族放行）。
  */
 
 import { parseCapabilityRecord, type CapabilityRecord } from '../../capability';
@@ -314,6 +315,42 @@ describe('调度泵匹配：可领', () => {
     const withCache = { ...ctx, exclusions: new Map([[target.id, 'scope_conflict' as const]]) };
     expect(blockOf(target, worker('mini'), withCache)).toBe('scope_conflict');
     expect(blockOf(target, worker('mini'), ctx)).toBe('scope_conflict');
+  });
+});
+
+describe('调度泵匹配：评审任务的实现者族排除（SAC FIX3 · F-11）', () => {
+  test('评审任务记了实现者的族：同族池的 worker 被拒（family_conflict），异族池放行', () => {
+    const target = task('r1', { labels: { kind: 'review' }, reviewOf: { family: 'mini' } });
+    expect(blockOf(target, worker('mini'))).toBe('family_conflict');
+    expect(blockOf(target, worker('pro'), context(), [record('pro')])).toBe('ok');
+  });
+
+  test('实现者只记池：族由策略里该池的 modelFamilies 给 —— 同池被拒、异族放行；池不在策略里判不出族 ⇒ 不排除', () => {
+    const byPool = task('r1', { labels: { kind: 'review' }, reviewOf: { pool: 'mini' } });
+    expect(blockOf(byPool, worker('mini'))).toBe('family_conflict');
+    expect(blockOf(byPool, worker('pro'), context(), [record('pro')])).toBe('ok');
+    expect(blockOf(task('r1', { labels: { kind: 'review' }, reviewOf: { pool: 'nope' } }), worker('mini'))).toBe('ok');
+  });
+
+  test('family 与 pool 都记 ⇒ 两处族都计入排除', () => {
+    const both = task('r1', { labels: { kind: 'review' }, reviewOf: { family: 'pro', pool: 'mini' } });
+    expect(blockOf(both, worker('mini'))).toBe('family_conflict');
+    expect(blockOf(both, worker('pro'), context(), [record('pro')])).toBe('family_conflict');
+  });
+
+  test('只对记了实现者的评审任务生效：非评审任务带了 reviewOf 不排除；评审任务没记实现者也不排除', () => {
+    expect(blockOf(task('t1', { reviewOf: { family: 'mini' } }), worker('mini'))).toBe('ok');
+    expect(blockOf(task('r1', { labels: { kind: 'review' } }), worker('mini'))).toBe('ok');
+    expect(blockOf(task('r1', { labels: { kind: 'review' }, reviewOf: {} }), worker('mini'))).toBe('ok');
+  });
+
+  test('首选池也躲着族冲突走：同族池对不上 ⇒ 首选顺延到异族池；只剩同族池 ⇒ 没有首选', () => {
+    const target = task('r1', { labels: { kind: 'review' }, reviewOf: { family: 'mini' } });
+    const registry = [record('mini'), record('pro')];
+    expect(prepareTaskPools(target, registry, context()).firstChoice).toBe('pro');
+    expect(prepareTaskPools(target, [record('mini')], context()).firstChoice).toBeUndefined();
+    // 与档位门同一道（第 2 道）：门号一致。
+    expect(matchStage('family_conflict')).toBe(matchStage('tier_insufficient'));
   });
 });
 

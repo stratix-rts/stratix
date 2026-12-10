@@ -8,6 +8,7 @@ import {
   type TaskFamily,
   type TaskLabels,
   type TaskPipeline,
+  type TaskReviewOf,
   type TaskRisk,
   type TaskSource,
   type TaskSpec,
@@ -97,6 +98,7 @@ export function createQueuedTask(input: {
   readonly priority?: MissionPriority;
   readonly poolHint?: readonly string[];
   readonly pipeline?: TaskPipeline;
+  readonly reviewOf?: TaskReviewOf;
 }): CharacterTask {
   return {
     id: input.id,
@@ -127,6 +129,7 @@ export function createQueuedTask(input: {
     ...(input.priority !== undefined ? { priority: input.priority } : {}),
     ...(input.poolHint !== undefined ? { poolHint: input.poolHint } : {}),
     ...(input.pipeline !== undefined ? { pipeline: input.pipeline } : {}),
+    ...(input.reviewOf !== undefined ? { reviewOf: input.reviewOf } : {}),
   };
 }
 

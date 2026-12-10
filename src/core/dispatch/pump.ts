@@ -258,11 +258,13 @@ export interface WakePlan {
 }
 
 /**
- * 无人可领的原因（SPEC：档位、模态、池、互斥；另加标签与没空位两条）。
+ * 无人可领的原因（SPEC：档位、模态、池、互斥；另加标签、同族评审与没空位三条）。
  * `busy`（没空位）自 SAC FIX2 · F-22 起不再产生：并发位忙是瞬态门，不计 unmatched
  * （取值留在联合里 —— 读口与事件的形状不变，旧数据还读得出来）。
+ * `family`（同族评审，SAC FIX3 · F-11）：评审任务的实现者与候选池同模型族 —— 由任务与策略决定，
+ * 不会自己清，照报。
  */
-export type UnmatchedReason = 'tier' | 'modality' | 'label' | 'pool' | 'busy' | 'mutex';
+export type UnmatchedReason = 'tier' | 'modality' | 'label' | 'pool' | 'busy' | 'mutex' | 'family';
 
 export interface UnmatchedTask {
   readonly taskId: string;
@@ -680,6 +682,7 @@ const UNMATCHED_REASON: Readonly<Record<MatchBlock, UnmatchedReason>> = {
   held_for_other: 'mutex',
   no_worker: 'tier',
   tier_insufficient: 'tier',
+  family_conflict: 'family',
   modality_missing: 'modality',
   modality_unavailable: 'modality',
   label_unmet: 'label',
