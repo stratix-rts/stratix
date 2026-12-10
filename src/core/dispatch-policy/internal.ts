@@ -25,8 +25,12 @@ export const DISPATCH_POLICY_TOP_LEVEL_FIELDS: readonly string[] = [
   'tierFloor',
 ];
 
-/** pools 里一个池的字段。 */
-export const DISPATCH_POLICY_POOL_FIELDS: readonly string[] = ['modelFamilies', 'concurrency'];
+/** pools 里一个池的字段（SAC FIX3 · A2-5 起追加池级唤醒间隔；只许末尾追加，不改顺序）。 */
+export const DISPATCH_POLICY_POOL_FIELDS: readonly string[] = [
+  'modelFamilies',
+  'concurrency',
+  'wakeIntervalMs',
+];
 
 /** priority 的字段。 */
 export const DISPATCH_POLICY_PRIORITY_FIELDS: readonly string[] = ['default', 'byKind'];

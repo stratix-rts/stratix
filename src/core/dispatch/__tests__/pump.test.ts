@@ -312,6 +312,23 @@ describe('调度泵决策：策略门（SPEC 验收点名）', () => {
     expect(fallback.plans.map((plan) => [plan.taskId, plan.worker.pool, plan.alternatives])).toEqual([['t1', 'pro', ['t2']]]);
   });
 
+  test('评审任务的实现者族排除：同族池无人可领，等太久记 unmatched（原因 = family）；异族池照常派', () => {
+    const waited = T0 - 11 * 60_000;
+    const review = task('rev', { createdAt: waited, labels: { kind: 'review' }, reviewOf: { family: 'mini' } });
+    // 只有同族池：候选全被 family_conflict 挡下 —— 它由任务与策略决定、不会自己清（持续性原因），照报。
+    const sameFamily = decide(state({ tasks: [review], registry: [record('mini')] }), T0);
+    expect(sameFamily.plans).toEqual([]);
+    expect(sameFamily.summary.blocked).toEqual({ family_conflict: 1 });
+    expect(sameFamily.unmatched).toEqual([
+      { taskId: 'rev', queuedMs: 11 * 60_000, reason: 'family', blocks: ['family_conflict'], detail: '没有任何 worker 可领：family_conflict' },
+    ]);
+    // 有异族池 ⇒ 照常派给异族 worker，不报 unmatched。
+    const crossFamily = decide(state({ tasks: [review], registry: [record('mini'), record('pro')] }), T0);
+    expect(crossFamily.plans).toHaveLength(1);
+    expect(crossFamily.plans[0]).toMatchObject({ taskId: 'rev', worker: { pool: 'pro' } });
+    expect(crossFamily.unmatched).toEqual([]);
+  });
+
   test('weighted 分摊：按 weights 把任务摊给各池（已派 / 权重小的先轮到）', () => {
     const policy = policyWith({
       balance: 'weighted',
@@ -352,6 +369,89 @@ describe('调度泵决策：策略门（SPEC 验收点名）', () => {
       tuning
     );
     expect(workersOf(later.plans)).toEqual(['openclaw+mini#0']);
+  });
+
+  test('每池唤醒间隔（SAC FIX3 · A2-5）：策略 pools.*.wakeIntervalMs 各自生效；没写的池回落全局可调项', () => {
+    const tuning: PumpTuning = { ...DEFAULT_PUMP_TUNING, poolWakeIntervalMs: 9_000 };
+    const policy = policyWith({
+      respectPoolHint: true,
+      pools: {
+        mini: { modelFamilies: ['mini'], concurrency: 4, wakeIntervalMs: 1_000 },
+        pro: { modelFamilies: ['pro'], concurrency: 2, wakeIntervalMs: 50_000 },
+      },
+    });
+    const throttledOf = (decision: { poolViews: ReturnType<typeof decide>['poolViews'] }, name: string): number =>
+      decision.poolViews.find((view) => view.pool === name)?.throttledUntil ?? -1;
+
+    // 同一拍里两个池各派一条（各自的任务只点名自己的池）：拍后的池视图按各自的间隔节流
+    // —— mini 1 秒、pro 50 秒，全局的 9 秒这两个池都不再用。
+    const first = decide(
+      state({ tasks: [task('t1', { poolHint: ['mini'] }), task('t2', { poolHint: ['pro'] })], policy }),
+      T0,
+      tuning
+    );
+    expect(ids(first.plans).sort()).toEqual(['t1', 't2']);
+    expect(throttledOf(first, 'mini')).toBe(T0 + 1_000);
+    expect(throttledOf(first, 'pro')).toBe(T0 + 50_000);
+
+    // +2 秒逐池验行为：mini 的间隔（1 秒）已过 ⇒ 照常再叫；pro 的间隔（50 秒）没过 ⇒ 池门拦下
+    // （登记表只留被测池的记录，blocked 才干净地落在 pool_throttled）。
+    const againMini = decide(
+      state({
+        tasks: [task('t1', { poolHint: ['mini'] })],
+        policy,
+        registry: [record('mini')],
+        pools: first.pools,
+        workerWakeAt: first.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(ids(againMini.plans)).toEqual(['t1']);
+    const againPro = decide(
+      state({
+        tasks: [task('t2', { poolHint: ['pro'] })],
+        policy,
+        registry: [record('pro')],
+        pools: first.pools,
+        workerWakeAt: first.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(againPro.plans).toEqual([]);
+    expect(againPro.summary.blocked).toEqual({ pool_throttled: 1 });
+    // 没派成的池节流不动：pro 的 throttledUntil 还是第一拍的 T0 + 50 秒。
+    expect(throttledOf(againPro, 'pro')).toBe(T0 + 50_000);
+
+    // 回落：同一个池删掉 wakeIntervalMs 再走一遍 ⇒ 用全局可调项（9 秒），+2 秒醒不了。
+    const fallbackPolicy = policyWith({
+      respectPoolHint: true,
+      pools: {
+        mini: { modelFamilies: ['mini'], concurrency: 4, wakeIntervalMs: 1_000 },
+        pro: { modelFamilies: ['pro'], concurrency: 2 },
+      },
+    });
+    const fbFirst = decide(
+      state({ tasks: [task('t2', { poolHint: ['pro'] })], policy: fallbackPolicy, registry: [record('pro')] }),
+      T0,
+      tuning
+    );
+    expect(fbFirst.plans).toHaveLength(1);
+    const fbAgain = decide(
+      state({
+        tasks: [task('t2', { poolHint: ['pro'] })],
+        policy: fallbackPolicy,
+        registry: [record('pro')],
+        pools: fbFirst.pools,
+        workerWakeAt: fbFirst.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(fbAgain.plans).toEqual([]);
+    expect(fbAgain.summary.blocked).toEqual({ pool_throttled: 1 });
+    expect(throttledOf(fbAgain, 'pro')).toBe(T0 + 9_000);
   });
 });
 

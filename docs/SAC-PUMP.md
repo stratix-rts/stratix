@@ -46,8 +46,11 @@
 一条任务 × 一个并发位，依次过门：
 
 1. **不互斥**：A1 的三条排除原样复用（`pullCandidateExclusion`）—— 依赖没满足、范围冲突、被别的任务占着；
-2. **档位**（`tierFloor`，A2）：任务的 family × difficulty 对得上 worker 的 `competence`、且这个档在策略的
-   `tierFloor` 里；登记表里一个 worker 都没有 ⇒ `no_worker`；
+2. **档位与族**（`tierFloor`，A2）：任务的 family × difficulty 对得上 worker 的 `competence`、且这个档在策略的
+   `tierFloor` 里；登记表里一个 worker 都没有 ⇒ `no_worker`。评审任务（kind = review）记了实现者
+   （`reviewOf.family` 直记族，或 `reviewOf.pool` 查策略该池的 `modelFamilies`，SAC FIX3 · F-11）⇒
+   评审 worker 所在池的模型族不得与实现者同族 ⇒ `family_conflict`（自己不评审自己）；
+   任何一边判不出族（实现者池不在策略里 / worker 的池不在策略里 / 任务没记实现者）都不排除；
 3. **模态**（任务的 `needs` 逐项）：worker 没声明具备 ⇒ `modality_missing`；具备但它依赖的通道此刻不通
    （所在的池在退避或熔断中）⇒ `modality_unavailable`；
 4. **标签**：`requires` 得是 worker 标签的子集、`excludes` 与 worker 标签不相交 ⇒ `label_unmet` / `label_excluded`；
@@ -79,6 +82,8 @@ pool_hint（硬约束不满足）→ pool_reserved（保留池只给 onlyFor 里
 
 - **claimGrace**（A2 的 `claimGraceMs`）：任务入队起这么久以内，只有**首选池**能领（对这条任务开放、次序最靠前的池）；
   `balance` 为 weighted 时不设窗口。
+- **唤醒节流**（SAC FIX3 · A2-5）：同一个池两次唤醒之间至少隔策略里这个池的 `pools.*.wakeIntervalMs`（可选）；
+  池没写（或策略里没这个池）⇒ 回落 `tuning.poolWakeIntervalMs`（服务按节拍填，`0` = 不节流）。
 - **保留池**（A2 的 `reserve`）：`onlyFor` 之外的任务不给这个池。
 - **预算**（A2 的 `budgets`）：`perHour` 用尽 ⇒ 不派；只剩四分之一且活不在 `reserveFor` 里 ⇒ 不派。
   「本小时已花」靠 `readSpend` 端口递进来（仓库里没有记账，缺省 = 不限）。
@@ -130,7 +135,8 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
   "blocks": ["tier_insufficient"], "detail": "…" }
 ```
 
-`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`reason` 七取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`family`（同族评审：实现者与候选池同模型族，SAC FIX3 · F-11）/
 `busy`（没空位；自 F-22 起不再产生，取值留着兼容旧数据）/ `mutex`（互斥：依赖、范围冲突）。
 `detail` 写明是哪一条不满足。
 同一任务同一原因签名只记一次，原因变了再记；读口 `last.unmatched` 列出当前清单（等得最久的在前）。
@@ -151,6 +157,7 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
 （REVIEW2 实测：单池 4 个并发位、20 条 11 分钟前入队的任务，缺省节流下 3 个位子空着、17 条被报成无人可领）。
 会报的只剩由登记表、策略与任务需求决定的原因：没有合格 worker 画像（`no_worker` / `tier_insufficient`）、
 需求无法满足（`modality_missing` / `label_unmet` / `label_excluded` / `pool_hint` / `pool_reserved`）、
+评审任务的实现者与候选池同模型族（`family_conflict`，SAC FIX3 · F-11）、
 容量用尽（`pool_budget` / `pool_budget_reserved`），以及互斥（`dependency_unmet` / `scope_conflict`）。
 `summary.blocked` 照旧记全：这一拍谁被哪条规则挡下是事实；这里只决定要不要把它报成「无人可领」。
 
@@ -259,7 +266,7 @@ service.stop();                     // 最先停泵、释放租约
 |----|------|------|
 | `intervalMs` | `10_000` | 节拍 |
 | `tuning.maxPlansPerTick` | 8 | 一拍最多派几条（K） |
-| `tuning.poolWakeIntervalMs` | 节拍的九成 | 同一个池两次唤醒的最小间隔（服务填；`0` = 不节流） |
+| `tuning.poolWakeIntervalMs` | 节拍的九成 | 同一个池两次唤醒的最小间隔的**全局回落值**（服务填；`0` = 不节流）；池在 A2 里写了 `pools.*.wakeIntervalMs`（SAC FIX3 · A2-5）就逐池用它，没写的池才用这行 |
 | `tuning.backoffBaseMs` / `backoffMaxMs` / `backoffResetMs` | 60 秒 / 10 分钟 / 10 分钟 | 池退避 |
 | `tuning.probeWindowMs` | 90 秒 | 半开探活窗口 |
 | `tuning.maxTasksPerTick` | 200 | 一拍最多看多少条排队任务（按优先级 / 入队时间取前面的） |
@@ -271,14 +278,16 @@ service.stop();                     // 最先停泵、释放租约
 - **不真的拉起 worker 进程**（端口留好，见 §5）；
 - 不做返修与评审的调度；
 - 不改任务相位、不改票台 —— 认领与否由 A1 裁决；
-- 策略里没有的量（唤醒间隔、得分权重）不往 A2 的文件里塞：唤醒间隔是泵的可调项，得分权重固定。
+- 策略里没有的量（得分权重）不往 A2 的文件里塞：得分权重固定。池级唤醒间隔原本也在这一条里（「是泵的可调项」）——
+  SAC FIX3 · A2-5 起**翻案**：B05 第 4 条「每个池的唤醒间隔来自策略」，`pools.*.wakeIntervalMs` 进了 A2
+  （可选；不写回落 `tuning.poolWakeIntervalMs`，见 §4 / §10）。
 
 ## 12. 测试索引
 
 | 文件 | 覆盖 |
 |------|------|
 | `src/core/dispatch/__tests__/match.test.ts` | 五类不满足各一例、得分排序确定、`tierFloor` 与模态用 A0 / A2 的真实结构 |
-| `src/core/dispatch/__tests__/pump.test.ts` | K 条互不互斥、claimGrace 窗口内低优先池不领、保留池只给指定类、预算用尽停派、退避与半开、租约判法 |
+| `src/core/dispatch/__tests__/pump.test.ts` | K 条互不互斥、claimGrace 窗口内低优先池不领、保留池只给指定类、预算用尽停派、退避与半开、唤醒节流（全局缺省与每池间隔，SAC FIX3 · A2-5）、租约判法 |
 | `src/app/__tests__/dispatch-pump-service.test.ts` | 定时器起止无泄漏、租约互斥与接管、退避与半开、unmatched 去重、各类失败不杀节拍 |
 | `src/stratix-gateway/service/__tests__/dispatch-pump-wiring.test.ts` | 组合根接线 + 端到端（泵签的票，A1 的真认领入口认） |
 

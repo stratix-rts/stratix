@@ -115,7 +115,7 @@ interface MapSpec<V> {
   readonly countUnit?: string;
   /**
    * 这一层该长什么样的白话说明（可选）—— 出现在「必须是对象」的错误文案里。
-   * why 要这句：模型看到「pools 必须是对象」时不知道该给什么形状；说清「池名 → { modelFamilies, concurrency }」
+   * why 要这句：模型看到「pools 必须是对象」时不知道该给什么形状；说清「池名 → { modelFamilies, concurrency, wakeIntervalMs? }」
    * 它就能一次改对，不用来回试。
    */
   readonly shapeHint?: string;
@@ -497,7 +497,17 @@ function validatePoolEntry(
       { integer: true }
     );
   if (modelFamilies === null || concurrency === null) return null;
-  return { modelFamilies, concurrency };
+  const pool: { modelFamilies: string[]; concurrency: number; wakeIntervalMs?: number } = {
+    modelFamilies,
+    concurrency,
+  };
+  // 池级唤醒间隔（SAC FIX3 · A2-5）：可选，写了才验；不写 = 泵回落全局可调项（tuning.poolWakeIntervalMs）。
+  if (policyHasOwn(entry, 'wakeIntervalMs') && entry.wakeIntervalMs !== undefined) {
+    const wakeIntervalMs = positiveNumber(collector, `${poolPath}.wakeIntervalMs`, entry.wakeIntervalMs);
+    if (wakeIntervalMs === null) return null;
+    pool.wakeIntervalMs = wakeIntervalMs;
+  }
+  return pool;
 }
 
 function validatePriority(
@@ -666,7 +676,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
       {
         maxEntries: DISPATCH_POLICY_MAX_POOLS,
         entryUnit: '个池',
-        shapeHint: '池名 → { modelFamilies, concurrency }',
+        shapeHint: '池名 → { modelFamilies, concurrency, wakeIntervalMs? }',
         validateKey: (keyCollector, keyPath, key) => poolNameKey(keyCollector, keyPath, key),
         validateEntry: (entryCollector, keyPath, entryValue) =>
           validatePoolEntry(entryCollector, keyPath, entryValue),

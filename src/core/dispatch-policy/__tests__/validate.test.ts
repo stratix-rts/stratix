@@ -173,7 +173,7 @@ describe('调度策略 · 校验', () => {
       'priority.first',
       'reserve.glm.until',
     ]);
-    expect(nested.text).toContain('pools.local.perHour 不是已知字段（这一层只认：modelFamilies / concurrency）');
+    expect(nested.text).toContain('pools.local.perHour 不是已知字段（这一层只认：modelFamilies / concurrency / wakeIntervalMs）');
     expect(nested.text).toContain('reserve.glm.until 不是已知字段（这一层只认：onlyFor）');
     expect(nested.text).toContain('budgets.plan-b.perDay 不是已知字段（这一层只认：perHour / reserveFor）');
     expect(nested.text).toContain('priority.first 不是已知字段（这一层只认：default / byKind）');
@@ -189,6 +189,41 @@ describe('调度策略 · 校验', () => {
       expect(errors[0].path).toBe(field);
       expect(text).toBe(`${field} 缺失`);
     }
+  });
+
+  it('池级唤醒间隔（SAC FIX3 · A2-5）：可选字段，写了才验；正数保留、显式缺省回落，0 / 负数 / 非数字按路径拒绝', () => {
+    // 写了：规范化结果按字段顺序保留（modelFamilies → concurrency → wakeIntervalMs）；没写的池不出这个键。
+    const valid = validatePolicy(patched((policy) => {
+      section(policy, 'pools').local = { modelFamilies: ['qwen'], concurrency: 2, wakeIntervalMs: 1_500 };
+    }));
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    expect(Object.keys(valid.policy.pools.local)).toEqual(['modelFamilies', 'concurrency', 'wakeIntervalMs']);
+    expect(valid.policy.pools.local.wakeIntervalMs).toBe(1_500);
+    expect(valid.policy.pools['plan-b']).toEqual({ modelFamilies: ['minimax'], concurrency: 2 });
+
+    // 显式 undefined 与没写一样：可选字段，不落键（泵侧回落全局可调项）。
+    const absent = validatePolicy(patched((policy) => {
+      section(policy, 'pools').local = { modelFamilies: ['qwen'], concurrency: 2, wakeIntervalMs: undefined };
+    }));
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(absent.policy.pools.local).toEqual({ modelFamilies: ['qwen'], concurrency: 2 });
+
+    const { text: zero } = expectInvalid(patched((policy) => {
+      section(policy, 'pools').local = { modelFamilies: ['qwen'], concurrency: 2, wakeIntervalMs: 0 };
+    }));
+    expect(zero).toBe('pools.local.wakeIntervalMs 必须是正数（收到 0）');
+
+    const { text: negative } = expectInvalid(patched((policy) => {
+      section(policy, 'pools').glm = { modelFamilies: ['glm'], concurrency: 2, wakeIntervalMs: -1 };
+    }));
+    expect(negative).toBe('pools.glm.wakeIntervalMs 必须是正数（收到 -1）');
+
+    const { text: notNumber } = expectInvalid(patched((policy) => {
+      section(policy, 'pools').glm = { modelFamilies: ['glm'], concurrency: 2, wakeIntervalMs: '5s' };
+    }));
+    expect(notNumber).toBe('pools.glm.wakeIntervalMs 必须是数字（收到 字符串）');
   });
 
   it('嵌套的必填字段也一样：池的 modelFamilies / concurrency、priority 的 default / byKind、reserve 的 onlyFor', () => {
@@ -375,7 +410,7 @@ describe('调度策略 · 校验', () => {
       policy.priority = { default: 'local', byKind: [] };
       policy.weights = null;
     }));
-    expect(text).toContain('pools 必须是对象（池名 → { modelFamilies, concurrency }；收到 数组）');
+    expect(text).toContain('pools 必须是对象（池名 → { modelFamilies, concurrency, wakeIntervalMs? }；收到 数组）');
     expect(text).toContain('priority.default 必须是数组（收到 字符串）');
     expect(text).toContain('priority.byKind 必须是对象（收到 数组）');
     expect(text).toContain('weights 必须是对象（收到 null）');

@@ -14,12 +14,15 @@
  *   5. 在这里决定「一拍派几条」—— 那是 pump.ts 的事，本文件只回答「这一对行不行、谁更合适」。
  *
  * ============ 可领（DESIGN §5.3）============
- *   能力档够（tierFloor 取自策略）∧ 模态全覆盖 ∧ 标签要求满足 ∧ 不互斥 ∧ worker 有空位 ∧ 池可用。
+ *   能力档够（tierFloor 取自策略）∧ 模型族不冲突（评审任务，SAC FIX3 · F-11）∧ 模态全覆盖 ∧
+ *   标签要求满足 ∧ 不互斥 ∧ worker 有空位 ∧ 池可用。
  *   六道门按这个次序判，报**第一条**不满足的（`MatchBlock`）：
  *   ① 不互斥 —— A1 的三条排除原样复用：dependency_unmet / scope_conflict / held_for_other；
- *   ② 档位 —— 任务的 family × difficulty 对得上 worker 的 competence，且这个档在策略的 tierFloor 里
+ *   ② 档位与族 —— 任务的 family × difficulty 对得上 worker 的 competence，且这个档在策略的 tierFloor 里
  *      （登记表里一个 worker 都没有 ⇒ no_worker，也归这道门）；
- *      没标 family 或 difficulty 的任务不过这道门（入队工具的口径是「缺省不标」，没有依据替它定档）；
+ *      评审任务（kind = review）记了实现者（`reviewOf`）⇒ 评审 worker 所在池的模型族
+ *      （策略 `pools.*.modelFamilies`）不得与实现者同族 ⇒ family_conflict（自己不评审自己）；
+ *      没标 family 或 difficulty 的任务不过档位门（入队工具的口径是「缺省不标」，没有依据替它定档）；
  *   ③ 模态 —— needs 逐项：worker 没声明具备 ⇒ modality_missing；具备但它依赖的通道此刻不通
  *      （所在的池在退避或熔断中，DESIGN §4.2）⇒ modality_unavailable；
  *   ④ 标签 —— requires 是 worker 标签的子集、excludes 与 worker 标签不相交；
@@ -128,6 +131,7 @@ export type MatchBlock =
   | 'scope_conflict'
   | 'held_for_other'
   | 'tier_insufficient'
+  | 'family_conflict'
   | 'modality_missing'
   | 'modality_unavailable'
   | 'label_unmet'
@@ -138,7 +142,7 @@ export type MatchBlock =
 /** 六道门的次序（`MatchBlock` 按它归到第几道）。 */
 const MATCH_STAGES: readonly (readonly MatchBlock[])[] = [
   ['dependency_unmet', 'scope_conflict', 'held_for_other'],
-  ['no_worker', 'tier_insufficient'],
+  ['no_worker', 'tier_insufficient', 'family_conflict'],
   ['modality_missing', 'modality_unavailable'],
   ['label_unmet', 'label_excluded'],
   [
@@ -259,12 +263,20 @@ const EXCLUSION_DETAIL: Readonly<Record<Exclude<PullCandidateExclusion, never>, 
   held_for_other: '别的 worker 的唤醒票把这条任务点作首选，软预留还没过',
 };
 
-/** 能力门的几条（没人登记 / 档位 / 模态缺 / 标签）。 */
-type CapabilityBlock = 'no_worker' | 'tier_insufficient' | 'modality_missing' | 'label_unmet' | 'label_excluded';
+/** 能力门的几条（没人登记 / 档位 / 同族评审 / 模态缺 / 标签）。 */
+type CapabilityBlock =
+  | 'no_worker'
+  | 'tier_insufficient'
+  | 'family_conflict'
+  | 'modality_missing'
+  | 'label_unmet'
+  | 'label_excluded';
 
 const CAPABILITY_DETAIL: Readonly<Record<CapabilityBlock, (task: CharacterTask) => string>> = {
   no_worker: () => '能力登记表里没有任何 worker',
   tier_insufficient: (task) => `没有档位够得着 ${task.family ?? '?'}/${task.difficulty ?? '?'} 的 worker`,
+  family_conflict: (task) =>
+    `评审任务 ${task.id} 的实现者与候选 worker 所在池同模型族（评审必须异族，自己不评审自己）`,
   modality_missing: (task) => `没有 worker 具备模态 ${(task.needs ?? []).join(' / ')}`,
   label_unmet: (task) => `没有 worker 带全要求的标签 ${(task.labels?.requires ?? []).join(' / ')}`,
   label_excluded: (task) => `worker 带着任务排除的标签 ${(task.labels?.excludes ?? []).join(' / ')}`,
@@ -334,7 +346,30 @@ export function effectivePoolOrder(
 }
 
 /**
- * 一条记录的能力对不对得上这条任务（档位 / 具备的模态 / 标签；不看此刻的通道通不通）。
+ * 评审任务的实现者模型族（SAC FIX3 · F-11）：`reviewOf.family` 直接记的，加 `reviewOf.pool`
+ * 在策略里的 `modelFamilies`（池不在策略里 / 没写族 ⇒ 判不了，那一份不计入）。
+ * 任务不是评审任务（kind ≠ review）或没记实现者 ⇒ null = 不做族排除。
+ */
+export function implementerFamiliesOf(task: CharacterTask, policy: DispatchPolicy): readonly string[] | null {
+  if (task.labels?.kind !== 'review') return null;
+  const reviewOf = task.reviewOf;
+  if (!reviewOf) return null;
+  const families: string[] = [];
+  if (reviewOf.family !== undefined && reviewOf.family.length > 0) families.push(reviewOf.family);
+  if (reviewOf.pool !== undefined && reviewOf.pool.length > 0) {
+    const fromPool = policy.pools?.[reviewOf.pool]?.modelFamilies;
+    if (fromPool !== undefined) families.push(...fromPool);
+  }
+  return families.length > 0 ? families : null;
+}
+
+/** 这个 worker 所在池的模型族（策略里没这个池 ⇒ undefined = 判不了）。 */
+function reviewerPoolFamilies(pool: string, policy: DispatchPolicy): readonly string[] | undefined {
+  return policy.pools?.[pool]?.modelFamilies;
+}
+
+/**
+ * 一条记录的能力对不对得上这条任务（档位 / 同族评审 / 具备的模态 / 标签；不看此刻的通道通不通）。
  * 对得上返回 null，否则返回第一条不满足的。
  */
 function capabilityBlock(
@@ -347,6 +382,15 @@ function capabilityBlock(
     // 没评测过的族按 unknown（与 A0 的 canTakeDifficulty 同一句）。
     const tier = record.competence?.[family] ?? 'unknown';
     if (!tierFloorFor(difficulty, policy).includes(tier)) return 'tier_insufficient';
+  }
+  // 评审任务的实现者族排除（SAC FIX3 · F-11）：候选池的模型族与实现者有交集 ⇒ 挡下。
+  // 任何一边判不出族（池不在策略里 / 任务没记实现者）都不排除 —— 没有依据就不硬猜。
+  const implementerFamilies = implementerFamiliesOf(task, policy);
+  if (implementerFamilies !== null) {
+    const reviewerFamilies = reviewerPoolFamilies(record.pool ?? record.key, policy);
+    if (reviewerFamilies !== undefined && implementerFamilies.some((one) => reviewerFamilies.includes(one))) {
+      return 'family_conflict';
+    }
   }
   for (const need of task.needs ?? []) {
     // 词表外的模态名：没有 worker 声明具备它 ⇒ 同样按「没模态」处理（不猜它是什么）。

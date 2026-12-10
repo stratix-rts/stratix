@@ -121,6 +121,23 @@ export interface CharacterTask {
   readonly claim?: TaskClaim;
   /** 流水线细分阶段（SAC A1）：任务相位不新增，阶段记在这里。 */
   readonly pipeline?: TaskPipeline;
+  /** 评审任务的实现者线索（SAC FIX3 · F-11）：评审 worker 必须与实现者不同模型族。 */
+  readonly reviewOf?: TaskReviewOf;
+}
+
+/**
+ * 评审任务的实现者线索（SAC FIX3 · F-11）。
+ * 评审任务用它记「这条评审针对的实现活儿是谁做的」，匹配时（`core/dispatch/match.ts`）据此排除
+ * 与实现者同模型族的评审 worker 所在的池（族的词表 = 策略 `pools.*.modelFamilies`）—— 自己不评审自己。
+ * - `family`：实现者的模型族，直接记；
+ * - `pool`：实现者所在的池，族由策略里该池的 `modelFamilies` 给（池不在策略里 ⇒ 判不了，不做排除）。
+ * 两个都不写 ⇒ 不做族排除（老任务按缺省）；两个都写 ⇒ 两处族都计入排除。
+ */
+export interface TaskReviewOf {
+  /** 实现者的模型族（如 `qwen`）。 */
+  readonly family?: string;
+  /** 实现者所在的池名（策略 `pools` 的键）。 */
+  readonly pool?: string;
 }
 
 // ============================================================================
