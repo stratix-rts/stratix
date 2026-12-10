@@ -54,12 +54,12 @@ import {
   pipelineAfterGatesPassed,
 } from '../../core/task/worker-result';
 
-import { resolveRuntimePaths } from './runtime-paths';
 import { killTree } from './cli-transport/node-process';
 import {
   buildPidNamespaceInvocation,
   readHostPidNamespace,
 } from './cli-transport/pid-namespace-command';
+import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
 /** 门禁命令原始输出的字节上限（证据 .log 落全量封顶，gates.json 只进 ≤4000 码点的尾部）。 */
