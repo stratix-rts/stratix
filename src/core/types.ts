@@ -547,6 +547,14 @@ export {
 } from '@stratix/task-engine';
 export type { GoalPhase, TaskGoal } from '@stratix/task-engine';
 
+/**
+ * @since SAC E16 工作链（会话衔接）—— 形状与常量由 @stratix/task-engine 持有，此处原样再导出
+ * （app / gateway 各层只认本契约文件）。link.state 是链自己的状态词表（LINK_STATES 三值），
+ * **不是**任务相位（TaskStatus 六值）—— 两套词表零交集。
+ */
+export { LINK_STATES, isLinkState } from '@stratix/task-engine';
+export type { LinkState, TaskLinkRecord } from '@stratix/task-engine';
+
 // ============================================================================
 // 选择 / 编组
 // ============================================================================

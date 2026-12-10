@@ -158,7 +158,19 @@ const DEFAULT_FILENAME = 'stratix.db';
  * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
  * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensure* 同构同步改（铁律同上）。
  */
-const TARGET_SCHEMA_VERSION = 20;
+/**
+ * v21（SAC E16）：character_tasks 增一列 `link`（工作链会话衔接的在档记录）。
+ *   - `link TEXT`：一段可空 JSON —— TaskLinkRecord（linkId / taskId / approachFingerprint /
+ *     可选 sessionId / scoreHistory / rounds / state / createdAt / 可选 closedAt）。
+ *     NULL = 任务没有链（不在任何衔接判定里，读写口径与 goal 一致：缺省 = 无键，
+ *     不替旧任务编一条默认链）。
+ * why 升版本号（与 v19/v20 同一先例）：link 是「这张表认不认会话衔接」的机器可读标记；
+ *   link.state 是链自己的状态词表（LINK_STATES：open / stalled / closed），**不是**任务
+ *   相位 —— status 的 CHECK 词表一个字不动（纯加列，不重建）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensureLinkColumn 同构同步改（铁律同上）。
+ */
+const TARGET_SCHEMA_VERSION = 21;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -390,6 +402,11 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN goal TEXT');
       changed = true;
     }
+    // 工作链会话衔接（SAC E16，schema v21）：可空、无 DEFAULT；纯加列不重建、不动 status CHECK。
+    if (!columns.has('link')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN link TEXT');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -444,7 +461,9 @@ export class StratixDatabase {
           priority TEXT,
           task_meta TEXT,
           -- goal 爬山循环（SAC E15，schema v20）：可空 JSON（TaskGoal）；NULL = 无 goal 不爬山
-          goal TEXT
+          goal TEXT,
+          -- 工作链会话衔接（SAC E16，schema v21）：可空 JSON（TaskLinkRecord）；NULL = 无链不衔接
+          link TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');

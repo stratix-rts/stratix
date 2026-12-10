@@ -62,7 +62,7 @@ import {
   type CopilotEventPacket,
 } from '../../core/needs-you';
 import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
-import type { CharacterTask, MissionView } from '../../core/types';
+import type { CharacterTask, MissionView, TaskLinkRecord } from '../../core/types';
 
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
@@ -173,6 +173,20 @@ export interface DispatchPumpPorts {
         readonly consumedForTaskId?: string;
       } | null)
     | undefined;
+  /**
+   * 链读口（SAC E16 · 会话衔接）：任务的在档链记录（没有链 ⇒ undefined）。
+   * 结构化类型（不 import 任务服务）：组合根递「读 store 世界态里那条任务的 link 字段」。
+   * 与 {@link setTaskLink} **成对**：两口齐备 adapter 才启用链层（判定 + 结算落账）；
+   * 缺省 = 不接，adapter 退回 E14 的纯池级决策（既有测试与不接链的部署不受扰）。
+   */
+  readonly getTaskLink?: (taskId: string) => TaskLinkRecord | undefined;
+  /** 链写口（SAC E16）：结算位的链推进（轮数 / 分数 / 凭证）与关链；组合根负责 store + 落库 + 投影同步。 */
+  readonly setTaskLink?: (taskId: string, link: TaskLinkRecord) => void;
+  /**
+   * 分数信号读口（SAC E16）：goal 轨迹的最新一行（分数 + 行时刻指纹 `at`）。
+   * 组合根递 goal-service 的 readLatestGoalTrailLine；缺省 = 无分数信号（链终止判据 1 永不触发）。
+   */
+  readonly readTaskScore?: (taskId: string) => { readonly score: number; readonly at: number } | null;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -500,6 +514,14 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     dataDir: options.dataDir,
     factory: options.wakeProcessFactory ?? createNodeProcessFactory({ pidNamespace: true }),
     getTask: (taskId) => options.ports.getState().tasks?.find((task) => task.id === taskId),
+    // 链层三口（SAC E16）：两口齐备才传（adapter 的链层按「读 + 写都在」启用）；
+    // 分数口独立可选（没有 = 无分数信号，链只按换思路关链）。
+    ...(options.ports.getTaskLink !== undefined && options.ports.setTaskLink !== undefined
+      ? { getTaskLink: options.ports.getTaskLink, setTaskLink: options.ports.setTaskLink }
+      : {}),
+    ...(options.ports.readTaskScore !== undefined
+      ? { readTaskScore: options.ports.readTaskScore }
+      : {}),
     ...(options.wakeStartupConfirmMs !== undefined
       ? { startupConfirmMs: options.wakeStartupConfirmMs }
       : {}),

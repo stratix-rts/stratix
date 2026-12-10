@@ -586,7 +586,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       db.initialize();
 
       const version = raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number };
-      expect(version.v).toBe(20);
+      expect(version.v).toBe(21);
       expect(columnNames(raw, 'character_tasks')).toEqual(
         expect.arrayContaining(['session_id', 'source', 'priority', 'task_meta'])
       );
@@ -596,7 +596,7 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
       expect(loadTaskById(raw, 'task_legacy')).not.toHaveProperty('source');
       // 幂等：再启动一次不炸、不再写版本行。
       db.initialize();
-      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(20);
+      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(21);
     } finally {
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -619,7 +619,8 @@ describe('character_tasks 拉取式任务字段（SAC A1，schema v19）', () =>
         const viaDaoColumns = columnNames(viaDao, 'character_tasks');
         // 列名集合逐个相同（两条建表路径认同一张表）。
         expect([...viaDaoColumns].sort()).toEqual([...viaDatabase].sort());
-        expect(viaDaoColumns.slice(-5)).toEqual(['session_id', 'source', 'priority', 'task_meta', 'goal']);
+        // 尾部列序（增量列按落地次序追加；E16 的 link 在 goal 之后，两条路径一致）。
+        expect(viaDaoColumns.slice(-6)).toEqual(['session_id', 'source', 'priority', 'task_meta', 'goal', 'link']);
       } finally {
         viaDao.close();
         fs.rmSync(dir2, { recursive: true, force: true });

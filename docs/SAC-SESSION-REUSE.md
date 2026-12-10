@@ -1,7 +1,9 @@
 # SAC 会话复用（cache-aware dispatch）
 
 > SAC E14。决策器：`src/core/dispatch/session-reuse.ts`（纯函数）；接线：`src/app/services/wake-adapter.ts`。
-> 开关 `STRATIX_SESSION_REUSE`，**缺省 off**；off 时派单 spawn 形态与现状逐字节一致。
+> 开关 `STRATIX_SESSION_REUSE`，**缺省 on**（SAC E16 起 —— 语义升级为「池级 + 链级」完整口径，
+> E14 时代缺省 off；见 [SAC-SESSION-LINKS.md](SAC-SESSION-LINKS.md)）；显式 `=0` 时全链路冷启动，
+> spawn 形态与旧版逐字节一致。
 
 ## 1. 目标
 
@@ -48,8 +50,10 @@
 
 ## 4. 开关与 adapter 行为
 
-`STRATIX_SESSION_REUSE`：`1` 开 / `0` 关 / 没设 ⇒ 关（**缺省 off**）/ 其它 ⇒ 告警一行 + 按关处理
-（解析 `parseSessionReuseSwitch`，与 `STRATIX_SANDBOX_RO` 同款口径）。
+`STRATIX_SESSION_REUSE`：`1` 开 / `0` 关 / 没设 ⇒ **开**（缺省 on，SAC E16 起；E14 时代是 off ——
+E16 把语义升级为「池级 + 链级」完整口径并翻转缺省：交付保留、返修复用、无果才杀）/ 其它 ⇒
+告警一行 + 按关处理（解析 `parseSessionReuseSwitch`，与 `STRATIX_SANDBOX_RO` 同款口径）。
+显式 `=0` 仍是全链路冷启动、行为同旧版（合同红线）。
 
 开关 **on** 时 adapter 每池维护登记：`Map<池键, { sessionId, tasksDone, approxChars }>`：
 
@@ -60,6 +64,9 @@
 - **取不到会话凭证**（信封没有 `sessionId` / stdout 不是信封）→ 不登记、不报错（下一单 cold）；
   会话登记宁可冷启动，不冒险续接。
 - 窗口内非 0 退出（泵的重试路）不动登记 —— 会话没被碰过，重试时按原登记再判。
+- E16 起登记带交付时刻（`lastDeliveredAt`）：RETAINED 池按 `RETAIN_TTL_MS`（缺省 30 分钟）
+  过期销毁（进程随班次生灭，无常驻）；链判定（continue / reapproach）接管时池级决策让位，
+  见 [SAC-SESSION-LINKS.md](SAC-SESSION-LINKS.md) §6。
 
 开关 **off** 时：决策、登记、决策日志一概不跑；spawn 形态与现状逐字节一致（快照断言在
 `src/app/__tests__/wake-adapter.test.ts`）。
@@ -96,8 +103,8 @@ T1 行的 session 实测）—— 那是把 B05b「wake 只接 openclaw」的口
 
 ## 6. 排障
 
-1. **先看开关**：`STRATIX_SESSION_REUSE` 没设或为 `0` ⇒ 一切照旧（无决策日志）；
-   写歪值 ⇒ 启动时一行告警 + 按关处理。
+1. **先看开关**：`STRATIX_SESSION_REUSE` 显式 `=0` ⇒ 一切照旧（无决策日志）；没设 ⇒ **缺省 on**
+   （E16 起，决策日志照跑）；写歪值 ⇒ 启动时一行告警 + 按关处理。
 2. **决策日志**：开关 on 时每次 spawn 一行 `[wake-adapter] 会话复用决策（池=…）= …`；
    reuse 日志里写「exec 通道无续接旗标，本单按冷启动形态起、登记保留」= 当前降级形态，属预期。
 3. **登记为什么没续上**：上一单 exit 非 0（异常退出抹登记）/ stdout 没有带 `sessionId` 的信封
