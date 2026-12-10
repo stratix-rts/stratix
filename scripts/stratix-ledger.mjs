@@ -1,0 +1,451 @@
+#!/usr/bin/env node
+/**
+ * 人工救场 CLI：任务账本投影（SAC 域一 L1 交付三）。
+ *
+ * 用法：
+ *   node scripts/stratix-ledger.mjs list [--phase X]      列任务（读投影目录，不碰库）
+ *   node scripts/stratix-ledger.mjs show <taskId>         打印该任务 md 全文
+ *   node scripts/stratix-ledger.mjs rebuild               全量重建（读 SQLite → 渲染；哨兵保护）
+ *   node scripts/stratix-ledger.mjs verify                全量哈希比对（exit 1 = 有漂移）
+ *   node scripts/stratix-ledger.mjs note <taskId> <文本>   追加人工备注到该 md 的 ## notes 段
+ * 全局选项：--data-dir <目录>（缺省 = resolveRuntimePaths 的 dataDir，即引擎同一份）。
+ *
+ * 纪律（合同 L1-ledger-projection.md）：
+ *   - **零 token 红线**：本脚本是本地进程，任何读写不经模型、不是 agent 工具；
+ *   - 对 SQLite **只读**（引擎现有的 sql.js 打开方式，SELECT 后永不落盘）——rebuild 也只读库，
+ *     投影是派生物，权威在库；
+ *   - note 只改投影文件、不回写库；rebuild 保留已存在文件的 ## notes 段（备注属投影层资产）；
+ *   - 渲染 / 行映射 / notes 契约全部复用 core 纯模块 ledger-projection.ts（node 23 类型剥离直载），
+ *     本文件只做参数解析与 IO 编排 —— 与引擎侧 service 同源，verify 的哈希比对才同标准。
+ *
+ * 退出码：0 = 正常；1 = 漂移 / 文件缺失 / IO 失败；2 = 用法错误。
+ */
+
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import process from 'node:process';
+
+// node 23.11 类型剥离：以下 TS 模块均为零相对依赖（或纯 node 内置依赖），可被 .mjs 直接 import。
+// ⚠️ sqlite-adapter.ts 不能进这张清单：它 import fs-extra（CJS，命名导出探测不到，原生剥离拒载）。
+import { resolveRuntimePaths } from '../src/app/services/runtime-paths.ts';
+import {
+  LEDGER_REBUILD_SENTINEL,
+  appendLedgerNote,
+  composeLedgerFile,
+  extractLedgerNotes,
+  ledgerTaskFileName,
+  ledgerTaskRowFromRecord,
+} from '../src/core/ledger/ledger-projection.ts';
+import initSqlJs from 'sql.js';
+
+// ============================================================================
+// 行 coerce（与 DAO 读口同口径 —— verify 比对双方必须渲染出同一行，别处不抄第二份逻辑）
+// ============================================================================
+
+/** character_tasks 的 status 词表（与表 CHECK 一致；词表外按 DAO 口径归一 failed）。 */
+const TASK_STATUSES = new Set([
+  'queued',
+  'running',
+  'awaiting_approval',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+
+/** 优先级词表（MissionPriority；DAO 读口只放词表内的值，这里同口径）。 */
+const TASK_PRIORITIES = new Set(['P0', 'P1', 'P2', 'P3']);
+
+/**
+ * task_meta JSON → 投影关心的键（poolHint / claim / pipeline）。
+ * 与 DAO 的 parseTaskMeta 同一粗筛：坏 JSON / 坏形状的键丢弃而不是抛（读口不抛）。
+ */
+function parseLedgerMeta(raw) {
+  const meta = {};
+  if (typeof raw !== 'string' || raw.length === 0) return meta;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return meta;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return meta;
+  const source = parsed;
+  if (Array.isArray(source.poolHint) && source.poolHint.every((item) => typeof item === 'string')) {
+    meta.poolHint = source.poolHint;
+  }
+  for (const key of ['claim', 'pipeline']) {
+    const value = source[key];
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) meta[key] = value;
+  }
+  return meta;
+}
+
+/** 裸 SQL 行 → 投影输入记录（LedgerTaskSourceRecord 的 CLI 侧 coerce；字段口径同 DAO 读口）。 */
+function coerceSourceRecord(row) {
+  const meta = parseLedgerMeta(row.task_meta);
+  return {
+    id: String(row.id),
+    prompt: String(row.prompt ?? ''),
+    status: TASK_STATUSES.has(String(row.status)) ? String(row.status) : 'failed',
+    createdAt: Number(row.created_at ?? 0),
+    startedAt: row.started_at === null || row.started_at === undefined ? null : Number(row.started_at),
+    endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
+    ...(TASK_PRIORITIES.has(row.priority) ? { priority: row.priority } : {}),
+    ...(meta.poolHint ? { poolHint: meta.poolHint } : {}),
+    ...(meta.claim ? { claim: meta.claim } : {}),
+    ...(meta.pipeline ? { pipeline: meta.pipeline } : {}),
+  };
+}
+
+// ============================================================================
+// IO 编排
+// ============================================================================
+
+/** 同目录原子写（tmp + rename —— 与引擎的 saveAtomically 同一手法）。 */
+function atomicWrite(file, content) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, content);
+  fs.renameSync(tmp, file);
+}
+
+function fail(message, code = 1) {
+  process.stderr.write(`[stratix-ledger] ${message}\n`);
+  process.exit(code);
+}
+
+function parseArgs(argv) {
+  const args = { _: [], dataDir: null, phase: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--data-dir') {
+      const value = argv[++i];
+      if (!value) fail('--data-dir 需要一个目录参数', 2);
+      args.dataDir = value;
+    } else if (arg === '--phase') {
+      const value = argv[++i];
+      if (!value) fail('--phase 需要一个相位参数', 2);
+      args.phase = value;
+    } else if (arg.startsWith('--')) {
+      fail(`未知选项：${arg}`, 2);
+    } else {
+      args._.push(arg);
+    }
+  }
+  return args;
+}
+
+/** dataDir 解析：--data-dir 优先；缺省 = 引擎同一份（resolveRuntimePaths，env/平台约定）。 */
+function dataDirOf(args) {
+  if (args.dataDir) return path.resolve(args.dataDir);
+  return resolveRuntimePaths().dataDir;
+}
+
+function tasksDirOf(dataDir) {
+  return path.join(dataDir, 'ledger', 'tasks');
+}
+
+function sentinelPathOf(dataDir) {
+  return path.join(dataDir, 'ledger', LEDGER_REBUILD_SENTINEL);
+}
+
+function dbPathOf(dataDir) {
+  // 与 StratixDatabase 同一推导：path.join(dataDir, `${DEFAULT_FILENAME}.sqlite`)。
+  return path.join(dataDir, 'stratix.db.sqlite');
+}
+
+// ============================================================================
+// 只读开库（引擎现有的打开方式：sql.js 加载整个库文件进内存跑 SELECT，永不落盘）
+// ============================================================================
+
+const require = createRequire(import.meta.url);
+let sqlJsReady = null;
+
+/** sql.js 初始化（wasm 从安装包定位 —— 与 sqlite-adapter 的 ensureSqlJs 同一手法）。 */
+function sqlJs() {
+  if (!sqlJsReady) {
+    sqlJsReady = initSqlJs({
+      locateFile: (file) => {
+        if (file.endsWith('.wasm')) {
+          try {
+            return require.resolve(`sql.js/dist/${file}`);
+          } catch {
+            return file;
+          }
+        }
+        return file;
+      },
+    });
+  }
+  return sqlJsReady;
+}
+
+/** 只读连接：SELECT 助手 + close（sql.js 的内存库不 export 就不会写回文件）。 */
+class ReadonlyDb {
+  constructor(conn) {
+    this.conn = conn;
+  }
+
+  /** 跑一条参数化 SELECT，返回全部行（对象数组）。 */
+  all(sql, ...params) {
+    const stmt = this.conn.prepare(sql);
+    try {
+      if (params.length > 0) stmt.bind(params);
+      const rows = [];
+      while (stmt.step()) rows.push(stmt.getAsObject());
+      return rows;
+    } finally {
+      stmt.free();
+    }
+  }
+
+  close() {
+    this.conn.close();
+  }
+}
+
+/** 打开权威库（只读语义）：文件不存在直接报错 —— 不凭空造一个空库（那是写侧的事）。 */
+async function openReadonlyDb(dataDir) {
+  const dbPath = dbPathOf(dataDir);
+  if (!fs.existsSync(dbPath)) {
+    fail(`权威库不存在：${dbPath}（先启动引擎落一次库，或用 --data-dir 指对目录）`);
+  }
+  const SQL = await sqlJs();
+  const conn = new SQL.Database(fs.readFileSync(dbPath));
+  return new ReadonlyDb(conn);
+}
+
+/** 全量枚举任务行（分页 SELECT；sql.js 是进程内快照，翻页口径天然一致）。 */
+function forEachDbRow(db, visit) {
+  const pageSize = 100;
+  let offset = 0;
+  let total = 0;
+  for (;;) {
+    const rows = db.all(
+      `SELECT id, prompt, status, created_at, started_at, ended_at, priority, task_meta
+       FROM character_tasks
+       WHERE status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled')
+       ORDER BY created_at, id
+       LIMIT ? OFFSET ?`,
+      pageSize,
+      offset
+    );
+    for (const row of rows) {
+      visit(coerceSourceRecord(row));
+      total += 1;
+    }
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+  return total;
+}
+
+/** 现有投影的 taskId 集（文件名剥 .md）。 */
+function existingProjectionIds(tasksDir) {
+  const ids = new Set();
+  let entries = [];
+  try {
+    entries = fs.readdirSync(tasksDir, { withFileTypes: true });
+  } catch {
+    return ids;
+  }
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith('.md')) ids.add(entry.name.slice(0, -'.md'.length));
+  }
+  return ids;
+}
+
+function readExistingNotes(file) {
+  try {
+    return extractLedgerNotes(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 命令
+// ---------------------------------------------------------------------------
+
+/** list [--phase X]：读投影目录（不碰库），每行 `taskId\tphase\ttitle`。 */
+function cmdList(args, dataDir) {
+  const tasksDir = tasksDirOf(dataDir);
+  const rows = [];
+  for (const id of existingProjectionIds(tasksDir)) {
+    let content;
+    try {
+      content = fs.readFileSync(path.join(tasksDir, `${id}.md`), 'utf8');
+    } catch {
+      continue;
+    }
+    const firstLine = content.split('\n', 1)[0] ?? '';
+    const heading = /^# (\S+) (.*)$/.exec(firstLine);
+    const phaseMatch = /^- phase: (.*)$/m.exec(content);
+    const taskId = heading ? heading[1] : id;
+    const title = heading ? heading[2] : '';
+    const phase = phaseMatch ? phaseMatch[1].trim() : '';
+    if (args.phase && phase !== args.phase) continue;
+    rows.push([taskId, phase, title]);
+  }
+  rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (const [taskId, phase, title] of rows) {
+    process.stdout.write(`${taskId}\t${phase}\t${title}\n`);
+  }
+  return 0;
+}
+
+/** show <taskId>：打印该 md 全文。 */
+function cmdShow(args, dataDir) {
+  const taskId = args._[1];
+  if (!taskId) fail('用法：show <taskId>', 2);
+  const file = path.join(tasksDirOf(dataDir), ledgerTaskFileName(taskId));
+  let content;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    fail(`投影不存在：${file}（先跑 rebuild）`);
+  }
+  process.stdout.write(content);
+  return 0;
+}
+
+/** rebuild：全量重建（只读库 → 渲染 → 原子写；哨兵保护；notes 保留；孤儿清除）。 */
+async function cmdRebuild(dataDir) {
+  const tasksDir = tasksDirOf(dataDir);
+  const sentinel = sentinelPathOf(dataDir);
+  const db = await openReadonlyDb(dataDir);
+  try {
+    fs.mkdirSync(tasksDir, { recursive: true });
+    fs.writeFileSync(sentinel, `${new Date().toISOString()}\n`);
+    let written = 0;
+    let removedOrphans = 0;
+    try {
+      const seen = new Set();
+      forEachDbRow(db, (record) => {
+        seen.add(record.id);
+        const row = ledgerTaskRowFromRecord(record);
+        const file = path.join(tasksDir, ledgerTaskFileName(record.id));
+        atomicWrite(file, composeLedgerFile(row, readExistingNotes(file)));
+        written += 1;
+      });
+      for (const id of existingProjectionIds(tasksDir)) {
+        if (seen.has(id)) continue;
+        fs.unlinkSync(path.join(tasksDir, `${id}.md`));
+        removedOrphans += 1;
+        process.stderr.write(`[stratix-ledger] 清除孤儿投影（${id}）：任务行已不在权威库\n`);
+      }
+    } catch (error) {
+      process.stderr.write(
+        `[stratix-ledger] 重建中断（哨兵保留，可重跑）：${error instanceof Error ? error.message : String(error)}\n`
+      );
+      fail('rebuild 失败');
+    }
+    fs.unlinkSync(sentinel);
+    process.stdout.write(`rebuilt ${written} task(s) into ${tasksDir}（清除孤儿 ${removedOrphans} 个）\n`);
+    return 0;
+  } finally {
+    db.close(); // 只读纪律：sql.js 内存库不 export，永不写回文件
+  }
+}
+
+/** verify：全量哈希比对（期望 = compose(库渲染, 现有 notes)）；exit 1 = 有漂移。 */
+async function cmdVerify(dataDir) {
+  const tasksDir = tasksDirOf(dataDir);
+  const db = await openReadonlyDb(dataDir);
+  try {
+    const drift = [];
+    let checked = 0;
+    const seen = new Set();
+    forEachDbRow(db, (record) => {
+      seen.add(record.id);
+      const file = path.join(tasksDir, ledgerTaskFileName(record.id));
+      let actual = null;
+      try {
+        actual = fs.readFileSync(file, 'utf8');
+      } catch {
+        actual = null;
+      }
+      if (actual === null) {
+        drift.push(`missing\t${record.id}`);
+        return;
+      }
+      checked += 1;
+      const expected = composeLedgerFile(ledgerTaskRowFromRecord(record), readExistingNotes(file));
+      if (actual !== expected) drift.push(`mismatch\t${record.id}`);
+    });
+    for (const id of existingProjectionIds(tasksDir)) {
+      if (!seen.has(id)) drift.push(`orphan\t${id}`);
+    }
+    if (drift.length > 0) {
+      for (const line of drift) process.stdout.write(`DRIFT ${line}\n`);
+      process.stdout.write(`ledger verify：${drift.length} 条漂移（checked ${checked}）\n`);
+      return 1;
+    }
+    process.stdout.write(`ledger verify：ok（checked ${checked}，无漂移）\n`);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+/** note <taskId> <文本...>：追加人工备注到 ## notes 段（只改投影文件，不回写库）。 */
+function cmdNote(args, dataDir) {
+  const taskId = args._[1];
+  const text = args._.slice(2).join(' ');
+  if (!taskId || text.trim().length === 0) fail('用法：note <taskId> <文本>', 2);
+  const file = path.join(tasksDirOf(dataDir), ledgerTaskFileName(taskId));
+  let content;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    fail(`投影不存在：${file}（先跑 rebuild 再记备注）`);
+  }
+  const stamped = `${new Date().toISOString()} ${text}`;
+  atomicWrite(file, appendLedgerNote(content, stamped));
+  process.stdout.write(`note appended: ${file}\n`);
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
+
+const USAGE = `用法：node scripts/stratix-ledger.mjs <command> [args]
+  list [--phase X]            列任务（taskId / phase / title，读投影目录）
+  show <taskId>               打印该任务 md 全文
+  rebuild                     全量重建（读 SQLite → 渲染；哨兵保护；notes 保留）
+  verify                      全量哈希比对（exit 1 = 有漂移）
+  note <taskId> <文本>        追加人工备注（## notes 段）
+全局选项：--data-dir <目录>（缺省 = 引擎 dataDir）`;
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const command = args._[0];
+  const dataDir = dataDirOf(args);
+  switch (command) {
+    case 'list':
+      process.exit(cmdList(args, dataDir));
+      return;
+    case 'show':
+      process.exit(cmdShow(args, dataDir));
+      return;
+    case 'rebuild':
+      process.exit(await cmdRebuild(dataDir));
+      return;
+    case 'verify':
+      process.exit(await cmdVerify(dataDir));
+      return;
+    case 'note':
+      process.exit(cmdNote(args, dataDir));
+      return;
+    default:
+      process.stderr.write(`${USAGE}\n`);
+      process.exit(2);
+      return;
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`[stratix-ledger] ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+});
