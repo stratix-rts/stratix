@@ -149,6 +149,70 @@ function sentinelPathOf(dataDir) {
   return path.join(dataDir, 'ledger', LEDGER_REBUILD_SENTINEL);
 }
 
+// ---------------------------------------------------------------------------
+// 哨兵自愈（SAC FIX6 · L1-M2）：陈旧残留（持有进程已死 / 旧格式无 pid / 超 TTL）清理 + 告警；
+//   活哨兵（别的进程正在 rebuild）报告不动。引擎侧同一套语义（ledger-projection-service）。
+// ---------------------------------------------------------------------------
+
+/** 陈旧哨兵的年龄上限（与服务同值；rebuild 是分钟级操作，1 小时远远有余）。 */
+const SENTINEL_STALE_MS = 60 * 60 * 1000;
+
+/** pid 判活：能发信号 = 活；ESRCH = 死；EPERM = 存在但不可发信号 = 活（保守不删）。 */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && error.code === 'EPERM';
+  }
+}
+
+/**
+ * 入口统一过一遍哨兵：陈旧 → 清理 + 告警（exit 语义不变）；活 → 告警说明现状。
+ * 只对投影目录操作；失败（权限等）只告警，不挡命令（宁可保守，不误删活哨兵）。
+ */
+function checkSentinel(dataDir) {
+  const sentinel = sentinelPathOf(dataDir);
+  let raw;
+  try {
+    raw = fs.readFileSync(sentinel, 'utf8');
+  } catch {
+    return; // 没有哨兵（常态）
+  }
+  const pidMatch = /(?:^|\s)pid=(\d+)(?:\s|$)/.exec(raw);
+  const pid = pidMatch === null ? null : Number(pidMatch[1]);
+  let ageMs = 0;
+  try {
+    ageMs = Math.max(0, Date.now() - fs.statSync(sentinel).mtimeMs);
+  } catch {
+    ageMs = 0;
+  }
+  // 陈旧判定与服务侧同一把尺：无 pid 旧格式 = 残留；自己的 pid = 不判陈旧（同进程重建中）；
+  //   外部 pid 死了 = 残留；活着但超 TTL = 按 pid 复用兜底判残留。
+  let stale;
+  if (pid === null) stale = true;
+  else if (pid === process.pid) stale = false;
+  else stale = !pidAlive(pid) || ageMs > SENTINEL_STALE_MS;
+  if (stale) {
+    try {
+      fs.unlinkSync(sentinel);
+      process.stderr.write(
+        `[stratix-ledger] 清理陈旧重建哨兵（残留 ${Math.round(ageMs / 1000)}s，pid=${pid ?? '无'}）：`
+          + `上次 rebuild 中断且持有进程已不在\n`
+      );
+    } catch (error) {
+      process.stderr.write(
+        `[stratix-ledger] 陈旧重建哨兵清理失败（${error instanceof Error ? error.message : String(error)}）：留着不挡只读命令\n`
+      );
+    }
+    return;
+  }
+  process.stderr.write(
+    `[stratix-ledger] 重建进行中（pid=${pid}，已跑 ${Math.round(ageMs / 1000)}s）：`
+      + `引擎侧单任务同步会被跳过，等 rebuild 收尾\n`
+  );
+}
+
 function dbPathOf(dataDir) {
   // 与 StratixDatabase 同一推导：path.join(dataDir, `${DEFAULT_FILENAME}.sqlite`)。
   return path.join(dataDir, 'stratix.db.sqlite');
@@ -184,6 +248,8 @@ function sqlJs() {
 class ReadonlyDb {
   constructor(conn) {
     this.conn = conn;
+    /** 本次读入的磁盘快照 mtime（epoch ms，SAC FIX6 · L1-M3）：判断「投影比快照新」的基准。 */
+    this.snapshotMtimeMs = 0;
   }
 
   /** 跑一条参数化 SELECT，返回全部行（对象数组）。 */
@@ -204,38 +270,64 @@ class ReadonlyDb {
   }
 }
 
-/** 打开权威库（只读语义）：文件不存在直接报错 —— 不凭空造一个空库（那是写侧的事）。 */
+/** epoch ms → ISO（输出用；非法时刻兜底原值 —— 与引擎投影同一纪律）。 */
+function toIso(ms) {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? String(ms) : date.toISOString();
+}
+
+/**
+ * 打开权威库（只读语义）：文件不存在直接报错 —— 不凭空造一个空库（那是写侧的事）。
+ *
+ * SAC FIX6 · L1-M3：这里读入的**只是一份磁盘快照**，不是活真相 —— 引擎（sql.js 内存库）
+ *   写后 100ms 防抖落盘，引擎运行中时内存可能领先于磁盘。快照 mtime 记录在连接上，
+ *   rebuild / verify 据此「明示滞后」：比快照新的投影不覆盖（rebuild）、孤儿只隔离不清除。
+ */
 async function openReadonlyDb(dataDir) {
   const dbPath = dbPathOf(dataDir);
   if (!fs.existsSync(dbPath)) {
     fail(`权威库不存在：${dbPath}（先启动引擎落一次库，或用 --data-dir 指对目录）`);
   }
+  let snapshotMtimeMs = 0;
+  try {
+    snapshotMtimeMs = fs.statSync(dbPath).mtimeMs;
+  } catch {
+    snapshotMtimeMs = 0;
+  }
   const SQL = await sqlJs();
   const conn = new SQL.Database(fs.readFileSync(dbPath));
-  return new ReadonlyDb(conn);
+  const db = new ReadonlyDb(conn);
+  db.snapshotMtimeMs = snapshotMtimeMs;
+  return db;
+}
+
+/** 单页查询（rebuild 首条查询要单独跑，见 cmdRebuild；口径与 forEachDbRow 同一条 SQL）。 */
+const PAGE_SIZE = 100;
+
+function queryTaskPage(db, offset) {
+  return db.all(
+    `SELECT id, prompt, status, created_at, started_at, ended_at, priority, task_meta
+     FROM character_tasks
+     WHERE status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled')
+     ORDER BY created_at, id
+     LIMIT ? OFFSET ?`,
+    PAGE_SIZE,
+    offset
+  );
 }
 
 /** 全量枚举任务行（分页 SELECT；sql.js 是进程内快照，翻页口径天然一致）。 */
 function forEachDbRow(db, visit) {
-  const pageSize = 100;
   let offset = 0;
   let total = 0;
   for (;;) {
-    const rows = db.all(
-      `SELECT id, prompt, status, created_at, started_at, ended_at, priority, task_meta
-       FROM character_tasks
-       WHERE status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled')
-       ORDER BY created_at, id
-       LIMIT ? OFFSET ?`,
-      pageSize,
-      offset
-    );
+    const rows = queryTaskPage(db, offset);
     for (const row of rows) {
       visit(coerceSourceRecord(row));
       total += 1;
     }
-    if (rows.length < pageSize) break;
-    offset += pageSize;
+    if (rows.length < PAGE_SIZE) break;
+    offset += PAGE_SIZE;
   }
   return total;
 }
@@ -309,39 +401,111 @@ function cmdShow(args, dataDir) {
   return 0;
 }
 
-/** rebuild：全量重建（只读库 → 渲染 → 原子写；哨兵保护；notes 保留；孤儿清除）。 */
+/**
+ * rebuild 期间的信号守卫（SAC FIX6 · L1-M2）：SIGINT / SIGTERM 先撤哨兵再退出 ——
+ *   被打断的 rebuild 不再留「同步静默停更」的残留（哨兵自愈兜底之外的第一道防线）。
+ * 返回解除函数（正常收尾后摘掉，不影响后续 process.exit 的退出码语义）。
+ */
+function installSentinelSignalGuards(sentinel) {
+  const onSignal = (code) => () => {
+    try {
+      fs.unlinkSync(sentinel);
+    } catch {
+      /* 哨兵已不在 = 无事可做 */
+    }
+    process.exit(code);
+  };
+  const onInt = onSignal(130);
+  const onTerm = onSignal(143);
+  process.once('SIGINT', onInt);
+  process.once('SIGTERM', onTerm);
+  return () => {
+    process.removeListener('SIGINT', onInt);
+    process.removeListener('SIGTERM', onTerm);
+  };
+}
+
+/** rebuild：全量重建（只读库 → 渲染 → 原子写；哨兵保护；notes 保留；孤儿隔离）。 */
 async function cmdRebuild(dataDir) {
   const tasksDir = tasksDirOf(dataDir);
+  const ledgerDir = path.join(dataDir, 'ledger');
+  const orphanedDir = path.join(ledgerDir, 'orphaned');
   const sentinel = sentinelPathOf(dataDir);
   const db = await openReadonlyDb(dataDir);
   try {
     fs.mkdirSync(tasksDir, { recursive: true });
-    fs.writeFileSync(sentinel, `${new Date().toISOString()}\n`);
+    // 哨兵在**首条查询成功之后**才落（SAC FIX6 · L1-M2）：坏库 / 表缺失这类查询期失败
+    //   发生在哨兵之前 —— 不给引擎留「单任务同步静默停更」的残留（哨兵自愈是兜底，这里是少留）。
+    const firstPage = queryTaskPage(db, 0);
+    fs.writeFileSync(sentinel, `${new Date().toISOString()} pid=${process.pid}\n`);
+    const removeSignalGuards = installSentinelSignalGuards(sentinel);
     let written = 0;
+    let skippedNewer = 0;
     let removedOrphans = 0;
+    let failure = null;
     try {
       const seen = new Set();
-      forEachDbRow(db, (record) => {
-        seen.add(record.id);
-        const row = ledgerTaskRowFromRecord(record);
-        const file = path.join(tasksDir, ledgerTaskFileName(record.id));
-        atomicWrite(file, composeLedgerFile(row, readExistingNotes(file)));
-        written += 1;
-      });
+      const snapshotMtime = db.snapshotMtimeMs;
+      const ingest = (rows) => {
+        for (const row of rows) {
+          const record = coerceSourceRecord(row);
+          seen.add(record.id);
+          const file = path.join(tasksDir, ledgerTaskFileName(record.id));
+          // 比快照新的投影不覆盖（SAC FIX6 · L1-M3）：投影的 mtime 晚于磁盘快照 ⇒ 它
+          //   反映的引擎内存状态可能领先于这份快照，用旧快照回写 = 把投影回退到旧相位
+          //   （活引擎的下一次 persist 本会重同步，轮不到这份滞后快照越权）。跳过 + 明示。
+          let currentMtimeMs = null;
+          try {
+            currentMtimeMs = fs.statSync(file).mtimeMs;
+          } catch {
+            currentMtimeMs = null;
+          }
+          if (currentMtimeMs !== null && currentMtimeMs > snapshotMtime) {
+            skippedNewer += 1;
+            process.stderr.write(
+              `[stratix-ledger] 跳过 ${record.id}：投影（mtime=${toIso(currentMtimeMs)}）比快照新（mtime=${toIso(snapshotMtime)}），`
+                + `引擎内存可能领先于磁盘快照 —— 不用旧快照覆盖\n`
+            );
+            continue;
+          }
+          atomicWrite(file, composeLedgerFile(ledgerTaskRowFromRecord(record), readExistingNotes(file)));
+          written += 1;
+        }
+      };
+      ingest(firstPage);
+      let offset = PAGE_SIZE;
+      for (;;) {
+        const rows = queryTaskPage(db, offset);
+        ingest(rows);
+        if (rows.length < PAGE_SIZE) break;
+        offset += PAGE_SIZE;
+      }
+      // 孤儿处理改为**隔离**（SAC FIX6 · L1-M3）：任务行不在本次快照里 ≠ 真孤儿 —— 活引擎
+      //   的行可能还没落盘（≤100ms 防抖窗口）。移进 ledger/orphaned/ 可随时挪回来，
+      //   修前 unlinkSync 直接删活任务的投影，删错不可恢复。
       for (const id of existingProjectionIds(tasksDir)) {
         if (seen.has(id)) continue;
-        fs.unlinkSync(path.join(tasksDir, `${id}.md`));
+        fs.mkdirSync(orphanedDir, { recursive: true });
+        fs.renameSync(path.join(tasksDir, `${id}.md`), path.join(orphanedDir, `${id}.md`));
         removedOrphans += 1;
-        process.stderr.write(`[stratix-ledger] 清除孤儿投影（${id}）：任务行已不在权威库\n`);
+        process.stderr.write(
+          `[stratix-ledger] 隔离孤儿投影（${id}）→ ledger/orphaned/：任务行不在本次快照里（活引擎可能尚未落盘）\n`
+        );
       }
     } catch (error) {
-      process.stderr.write(
-        `[stratix-ledger] 重建中断（哨兵保留，可重跑）：${error instanceof Error ? error.message : String(error)}\n`
-      );
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    removeSignalGuards();
+    if (failure !== null) {
+      process.stderr.write(`[stratix-ledger] 重建中断（哨兵保留，可重跑）：${failure}\n`);
       fail('rebuild 失败');
     }
     fs.unlinkSync(sentinel);
-    process.stdout.write(`rebuilt ${written} task(s) into ${tasksDir}（清除孤儿 ${removedOrphans} 个）\n`);
+    process.stdout.write(
+      `rebuilt ${written} task(s) into ${tasksDir}（清除孤儿 ${removedOrphans} 个`
+        + `${skippedNewer > 0 ? `；跳过比快照新的投影 ${skippedNewer} 个` : ''}`
+        + `；快照 mtime=${toIso(db.snapshotMtimeMs)}）\n`
+    );
     return 0;
   } finally {
     db.close(); // 只读纪律：sql.js 内存库不 export，永不写回文件
@@ -376,12 +540,24 @@ async function cmdVerify(dataDir) {
     for (const id of existingProjectionIds(tasksDir)) {
       if (!seen.has(id)) drift.push(`orphan\t${id}`);
     }
+    // 明示滞后（SAC FIX6 · L1-M3）：比对基准是磁盘快照，不是活引擎 —— 引擎运行中时
+    //   内存库可能领先（写后 100ms 防抖落盘）。两种结论（ok / 有漂移）都要带上这行：
+    //   「漂移」可能是引擎领先于快照，「ok」也可能只是快照落后 —— 结论都以快照为界。
+    const lagNote =
+      `[stratix-ledger] 比对基准 = 磁盘快照（mtime=${toIso(db.snapshotMtimeMs)}）：`
+      + `引擎运行中时内存库可能领先于磁盘快照，结论以快照为界\n`;
     if (drift.length > 0) {
       for (const line of drift) process.stdout.write(`DRIFT ${line}\n`);
-      process.stdout.write(`ledger verify：${drift.length} 条漂移（checked ${checked}）\n`);
+      process.stdout.write(
+        `ledger verify：${drift.length} 条漂移（checked ${checked}；快照 mtime=${toIso(db.snapshotMtimeMs)}）\n`
+      );
+      process.stderr.write(lagNote);
       return 1;
     }
-    process.stdout.write(`ledger verify：ok（checked ${checked}，无漂移）\n`);
+    process.stdout.write(
+      `ledger verify：ok（checked ${checked}，无漂移；快照 mtime=${toIso(db.snapshotMtimeMs)}）\n`
+    );
+    process.stderr.write(lagNote);
     return 0;
   } finally {
     db.close();
@@ -422,6 +598,9 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const command = args._[0];
   const dataDir = dataDirOf(args);
+  // 哨兵自愈 + 报告（SAC FIX6 · L1-M2）：所有投影命令入口统一过一遍 —— 陈旧残留顺手清掉，
+  //   活重建如实告知（让操作者知道此刻 list / verify 的读数可能正在被覆盖）。
+  checkSentinel(dataDir);
   switch (command) {
     case 'list':
       process.exit(cmdList(args, dataDir));

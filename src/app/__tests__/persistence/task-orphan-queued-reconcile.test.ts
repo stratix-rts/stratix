@@ -255,6 +255,50 @@ describe('character_tasks 孤儿 queued 启动对账（task_255）', () => {
     expect(failedById.get('task-198-live-a')?.endedAt).toBe(NOW);
     expect(failedById.get('task-198-live-b')?.endedAt).toBe(NOW);
   });
+
+  // ===== 账本投影跟写（SAC FIX6 · L1-M1）：作废 queued 行的旁路写不再漏投影 =====
+
+  test('syncLedger：作废 queued 行同调一次投影口，内容 = 落库的那一行；健康的行不碰', () => {
+    upsertTask(db, task({ id: 'task-198-ghost', instanceId: 'wsp_live_a' })); // 角色没了 → 作废
+    upsertTask(
+      db,
+      task({ id: 'task-198-healthy', characterId: 'char-alive', instanceId: 'wsp_other' })
+    ); // 角色副本都在 → 不碰
+
+    const synced: PersistedTaskRecord[] = [];
+    const result = reconcileOrphanQueuedTasks(db, {
+      characterExists: (characterId) => characterId === 'char-alive',
+      instanceExists: (instanceId) => instanceId === 'wsp_other',
+      now: () => NOW,
+      syncLedger: (record) => synced.push(record),
+    });
+
+    expect(result.reconciled).toBe(1);
+    expect(synced.map((record) => record.id)).toEqual(['task-198-ghost']);
+    expect(synced[0]).toMatchObject({
+      status: 'failed',
+      output: expect.stringContaining(ORPHAN_QUEUED_NO_CHARACTER_REASON),
+      endedAt: NOW,
+    });
+  });
+
+  test('syncLedger 抛错不伤对账主路径：库行照落 failed，日志点名（fire-and-forget 纪律）', () => {
+    upsertTask(db, task({ id: 'task-198-boom', instanceId: 'wsp_live_a' }));
+    const lines: string[] = [];
+    const result = reconcileOrphanQueuedTasks(db, {
+      characterExists: () => false,
+      now: () => NOW,
+      syncLedger: () => {
+        throw new Error('投影炸了');
+      },
+      logger: (line) => lines.push(line),
+    });
+    // 投影口炸了，对账照常完成：行已落 failed（投影是派生物，坏投影不拖垮主路径）。
+    expect(result.reconciled).toBe(1);
+    expect(loadTaskById(db, 'task-198-boom')?.status).toBe('failed');
+    expect(lines.some((line) => line.includes('账本投影同步失败') && line.includes('task-198-boom')))
+      .toBe(true);
+  });
 });
 
 // ============================================================================

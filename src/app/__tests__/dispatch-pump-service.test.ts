@@ -1199,8 +1199,11 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
         readonly outputTail: string;
         readonly claimEpoch?: number;
       }) => unknown;
-      /** 注入票据召回口（SAC FIX5 · R4-03）：退出上报按 secret 召回认领 epoch。 */
-      readonly recallConsumedWakeTicket?: (secret: string) => { readonly consumedEpoch?: number } | null;
+      /** 注入票据召回口（SAC FIX5 · R4-03）：退出上报按 secret 召回认领 epoch 与实际换来的任务。 */
+      readonly recallConsumedWakeTicket?: (secret: string) => {
+        readonly consumedEpoch?: number;
+        readonly consumedForTaskId?: string;
+      } | null;
     } = {}
   ) {
     const at = { now: T0 };
@@ -1380,6 +1383,37 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(ends).toEqual([]);
     expect(h.lines.some((line) => line.includes('worker 进程退出') && line.includes('无已消费的唤醒票'))).toBe(true);
+    h.service.stop();
+  });
+
+  test('备选认领：绑定票被换成备选后进程退出 ⇒ 收尾的是备选，不是计划点名的首选（SAC FIX6 · N1）', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const ends: { readonly taskId: string; readonly outputTail: string; readonly claimEpoch?: number }[] = [];
+    const h = wakeHarness(spawns, factory, {
+      env: { STRATIX_DISPATCH_WAKE: '1' },
+      endPullTaskRound: (request) => void ends.push(request),
+      // 票消费留档：计划点名 t1（wakeHarness 的唯一任务 = 首选），但首选 90 秒软预留后被别人
+      //   领走，认领入口合法把票换成备选 t-alt —— consumedForTaskId / consumedEpoch 都记的是
+      //   备选那一笔（票消费时记下，两条不同任务的 epoch 通常同为首轮 1，对不上也换不出备选）。
+      recallConsumedWakeTicket: () => ({ consumedEpoch: 1, consumedForTaskId: 't-alt' }),
+    });
+    await tickOf(h.service, T0);
+    await untilSpawns(spawns, 1);
+    // worker 进程无结局退出（崩溃 / 被杀 / 跑完没调 complete）：此刻属于「跑过启动窗口」的退出。
+    spawns[0].fake.exitWith(9);
+    const start = Date.now();
+    while (ends.length === 0) {
+      if (Date.now() - start > 2_000) throw new Error('等待超时：endPullTaskRound 没被调');
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    // 修前的错：上报的 taskId 取计划首选 t1 ⇒ 别人在办的首选被误判 worker_exited_without_result，
+    //   真正在办的备选 t-alt 永远没人收尾。修后：上报绑定票实际换来的备选。
+    expect(ends).toEqual([{ taskId: 't-alt', outputTail: '', claimEpoch: 1 }]);
+    expect(
+      h.lines.some((line) => line.includes('worker 进程退出') && line.includes('任务=t-alt') && line.includes('epoch=1'))
+    ).toBe(true);
+    // 日志明示这次是备选换票（运维可读，secret 不出现）。
+    expect(h.lines.some((line) => line.includes('合法换成备选'))).toBe(true);
     h.service.stop();
   });
 

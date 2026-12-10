@@ -16,6 +16,7 @@ import type { TaskArtifactRescue } from '../../services/task-artifact-rescue';
 import {
   createSqliteInstanceDataSource,
   ORPHAN_TASK_INTERRUPT_REASON,
+  reconcileOrphanedTasks,
 } from '../../services/persistence/instance-loader-node';
 import {
   ensureCharacterTasksTable,
@@ -151,5 +152,56 @@ describe('character_tasks 孤儿 running 启动对账', () => {
     // 保存现场不清理、不提交用户改动。
     expect(git(cwd, 'rev-list', '--count', 'HEAD')).toBe('1\n');
     expect(git(cwd, 'status', '--porcelain')).toContain('new.ts');
+  });
+
+  // ===== 账本投影跟写（SAC FIX6 · L1-M1）：旁路写路径不再漏投影 =====
+
+  test('syncLedger：对账落 failed 的每次 upsert 同调一次投影口，内容 = 落库的那一行；终态行不碰', async () => {
+    upsertTask(db, task()); // running → 会被对账
+    upsertTask(db, task({ id: 'task-done', status: 'completed', endedAt: NOW })); // 终态 → 不碰
+
+    const synced: PersistedTaskRecord[] = [];
+    const result = await reconcileOrphanedTasks(db, {
+      now: () => NOW,
+      syncLedger: (record) => synced.push(record),
+    });
+
+    expect(result.reconciled).toBe(1);
+    // 只有被对账的行跟写投影；已收尾的行一个不碰（幂等口径同库写）。
+    expect(synced.map((record) => record.id)).toEqual(['task-running']);
+    expect(synced[0]).toMatchObject({
+      status: 'failed',
+      output: ORPHAN_TASK_INTERRUPT_REASON,
+      endedAt: NOW,
+    });
+  });
+
+  test('syncLedger 抛错不伤对账主路径：库行照落 failed，日志点名（fire-and-forget 纪律）', async () => {
+    upsertTask(db, task({ id: 'task-ledger-boom' }));
+    const lines: string[] = [];
+    const result = await reconcileOrphanedTasks(db, {
+      now: () => NOW,
+      syncLedger: () => {
+        throw new Error('投影炸了');
+      },
+      logger: (line) => lines.push(line),
+    });
+    // 投影口炸了，对账照常完成：行已落 failed（投影是派生物，坏投影不拖垮主路径）。
+    expect(result.reconciled).toBe(1);
+    expect(loadRecentTasks(db, 'ch-1')[0]).toMatchObject({ id: 'task-ledger-boom', status: 'failed' });
+    expect(lines.some((line) => line.includes('账本投影同步失败') && line.includes('task-ledger-boom')))
+      .toBe(true);
+  });
+
+  test('数据源透传：source.read() 内部的对账也把 syncLedger 带到位（project.enter 路径不漏）', async () => {
+    upsertTask(db, task({ id: 'task-enter-orphan' }));
+    const synced: PersistedTaskRecord[] = [];
+    const source = createSqliteInstanceDataSource(db, {
+      now: () => NOW,
+      syncLedger: (record) => synced.push(record),
+    });
+    await source.read(DEFAULT_INSTANCE_ID);
+    expect(synced.map((record) => record.id)).toEqual(['task-enter-orphan']);
+    expect(synced[0]).toMatchObject({ status: 'failed', endedAt: NOW });
   });
 });

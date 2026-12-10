@@ -447,6 +447,45 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
       booted.stop();
     }
   });
+
+  // ===== 账本投影跟写（SAC FIX6 · L1-M1）：开机孤儿对账的旁路写不再漏投影 =====
+
+  test('开机对账把 running 行落 failed 时，账本投影同拍跟上（修前旁路写漏同步 ⇒ md 不存在/停旧相位）', async () => {
+    const db = dbHandle();
+    // 重启前卡在 running 的行：开机对账（②-b）要把它落 failed —— 这条写**不经 persistTask**，
+    //   修前 storage 的投影跟写覆盖不到它 ⇒ <dataDir>/ledger/tasks/<id>.md 不会出现。
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-ledger-orphan',
+        prompt: '重启前中断的活',
+        status: 'running',
+        output: '',
+        startedAt: T0,
+        endedAt: null,
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const booted = boot(store, makeRecordingTransport().createTransport);
+
+    try {
+      // 库行终态不变量（既有行为）：同步段在 boot 返回前已落。
+      expect(loadTaskById(db, 'task-ledger-orphan')?.status).toBe('failed');
+
+      // 反例断言（SAC FIX6 · L1-M1）：投影 md 同拍出现，相位 = failed、正文带结局行。
+      //   同步段的投影跟写在 bootStratixService 返回前就发生；waitFor 兜住异步调度抖动。
+      const ledgerFile = path.join(root, 'ledger', 'tasks', 'task-ledger-orphan.md');
+      await waitFor(() => fs.existsSync(ledgerFile), '账本投影 md 落位');
+      const content = fs.readFileSync(ledgerFile, 'utf8');
+      expect(content).toContain('# task-ledger-orphan');
+      expect(content).toContain('- phase: failed');
+      expect(content).toContain('- outcome failed at=');
+    } finally {
+      booted.stop();
+    }
+  });
 });
 
 // ============================================================================

@@ -302,11 +302,26 @@ export function ledgerTaskRelPath(taskId: string): string {
 }
 
 /**
+ * `## notes` 标题行的**行首锚定**定位（SAC FIX6 · L1-M4）：返回第一次以整行出现的标题的
+ * 下标（允许行尾空白；允许前面有缩进空白的行**不算** —— 渲染正文里任何自由文本字段
+ * （标题首行 / trail 的 err=）都可能含 `## notes` 字面量，只有「行首 + 整行」才是段标题）；
+ * 没有该段返回 -1。extract / append 共用这一个判定，双向不漂移。
+ */
+export function findLedgerNotesHeading(content: string): number {
+  const re = /^[ \t]*## notes[ \t]*$/gm;
+  const matched = re.exec(content);
+  return matched === null ? -1 : matched.index;
+}
+
+/**
  * 从 md 全文提取 `## notes` 段（含标题行、去掉尾部换行）；没有该段返回 null。
  * notes 按契约是文件的**最后一段**（note 追加即 EOF 追加），提取 = 从标题行到文件尾。
+ * 标题必须行首锚定（findLedgerNotesHeading）：正文里含 `## notes` 字面量（标题 / err
+ * 的自由文本）不冒充段标题 —— 否则每次重渲染都会把正文当成 notes 段越拼越大，
+ * verify 永久漂移（SAC FIX6 · L1-M4 的往返不变式）。
  */
 export function extractLedgerNotes(content: string): string | null {
-  const marker = content.indexOf(LEDGER_NOTES_HEADING);
+  const marker = findLedgerNotesHeading(content);
   if (marker < 0) return null;
   return content.slice(marker).replace(/\n+$/, '');
 }
@@ -325,10 +340,12 @@ export function composeLedgerFile(row: LedgerTaskRow, notes: string | null): str
 /**
  * 往 md 全文追加一条人工备注（纯变换）：有 notes 段 → 追加到段尾（EOF）；
  * 没有 → 先补 `## notes` 标题行。备注行先单行化（多行文本压成一行 —— notes 也是机器可切面）。
+ * 「有没有段」与 extract 用同一个行首锚定判定（findLedgerNotesHeading）：正文里含
+ * `## notes` 字面量时不得把正文当段（否则备注会接在正文后面、标题行永远补不上）。
  */
 export function appendLedgerNote(content: string, noteLine: string): string {
   const line = fitLine(noteLine, LEDGER_TRAIL_LINE_MAX_LEN);
   const base = `${content.replace(/\n+$/, '')}\n`;
-  const hasNotes = content.includes(LEDGER_NOTES_HEADING);
+  const hasNotes = findLedgerNotesHeading(content) >= 0;
   return hasNotes ? `${base}- ${line}\n` : `${base}${LEDGER_NOTES_HEADING}\n- ${line}\n`;
 }

@@ -9,6 +9,7 @@
  * 驱动与既有 DAO 测试一致：真实 sql.js 适配器 + 临时文件库，不 mock SQL。
  */
 
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -214,9 +215,10 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       const { service, ledgerDir, db, flush, warns } = fx;
       upsertTask(db as never, makeRecord('task_r6'));
       flush();
-      // 手动落哨兵模拟重建进行中。
+      // 手动落哨兵模拟重建进行中（SAC FIX6 · L1-M2 起：带持有者 pid 的才是「活重建」；
+      //   无 pid 的哨兵是旧格式残留，会被自愈清掉 —— 那条语义由下面的自愈组覆盖）。
       fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
-      fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), '重建中');
+      fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), `重建中 pid=${process.pid}\n`);
       service.syncTask(taskRow('task_r7', { phase: 'running' }));
       expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_r7.md'))).toBe(false);
       expect(warns.some((line) => line.includes('task_r7'))).toBe(true);
@@ -224,6 +226,100 @@ describe('ledger-projection-service（交付二：薄服务）', () => {
       await service.rebuildAll();
       service.syncTask(taskRow('task_r7', { phase: 'running' }));
       expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_r7.md'))).toBe(true);
+    });
+  });
+
+  // ===== 陈旧哨兵自愈（SAC FIX6 · L1-M2）：一次失败的 rebuild 不再静默停掉全部投影同步 =====
+
+  describe('陈旧哨兵自愈（SAC FIX6 · L1-M2）', () => {
+    /** 造一个确定已死的 pid（spawnSync 返回时进程必然已退出）。 */
+    function deadPid(): number {
+      const done = spawnSync('true');
+      if (done.pid === undefined) throw new Error('夹具前置不成立：拿不到已退出的 pid');
+      return done.pid;
+    }
+
+    it('syncTask 遇持有进程已死的哨兵：清掉 + 告警 + 同步恢复（修前是永久跳过）', () => {
+      const { service, ledgerDir, warns } = fx;
+      fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ledgerDir, LEDGER_REBUILD_SENTINEL),
+        `2026-12-09T00:00:00.000Z pid=${deadPid()}\n`
+      );
+      service.syncTask(taskRow('task_h1', { phase: 'failed' }));
+      // 哨兵被清理；被跳过的投影恢复写出（修前 syncTask 见哨兵就 return，文件永远不出来）。
+      expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_h1.md'))).toBe(true);
+      expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(true);
+    });
+
+    it('无 pid 的旧格式哨兵 = 必残留：自愈同款处理', () => {
+      const { service, ledgerDir, warns } = fx;
+      fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+      fs.writeFileSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL), '2026-12-09T00:00:00.000Z\n');
+      service.syncTask(taskRow('task_h2'));
+      expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
+      expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_h2.md'))).toBe(true);
+      expect(warns.some((line) => line.includes('pid=无'))).toBe(true);
+    });
+
+    it('服务创建（引擎启动）清残留：带着陈旧哨兵上线前先清掉', async () => {
+      const { ledgerDir, warns } = fx;
+      fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ledgerDir, LEDGER_REBUILD_SENTINEL),
+        `2026-12-09T00:00:00.000Z pid=${deadPid()}\n`
+      );
+      const { createLedgerProjectionService } = await import('../services/ledger-projection-service');
+      createLedgerProjectionService({ ledgerDir, logger: (line) => warns.push(line) });
+      expect(fs.existsSync(path.join(ledgerDir, LEDGER_REBUILD_SENTINEL))).toBe(false);
+      expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(true);
+    });
+
+    it('活的外部 pid 但超 TTL（mtime 很老）= 按 pid 复用兜底判陈旧', async () => {
+      const { service, ledgerDir, warns } = fx;
+      // 活的**外部**进程（本进程杀掉前一直活着）—— TTL 兜的是 pid 复用 / 长挂，不是自己的重建。
+      const { spawn } = await import('child_process');
+      const holder = spawn('sleep', ['30']);
+      try {
+        fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+        const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
+        fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${holder.pid ?? 0}\n`);
+        const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+        fs.utimesSync(sentinel, twoHoursAgo, twoHoursAgo);
+        service.syncTask(taskRow('task_h3'));
+        expect(fs.existsSync(sentinel)).toBe(false);
+        expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_h3.md'))).toBe(true);
+        expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(true);
+      } finally {
+        holder.kill();
+      }
+    });
+
+    it('自己的重建（pid = 自己）即使 mtime 很老也不自愈：本进程 rebuildAll 的中断痕迹按合同保留', () => {
+      const { service, ledgerDir, warns } = fx;
+      fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+      const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
+      fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${process.pid}\n`);
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      fs.utimesSync(sentinel, twoHoursAgo, twoHoursAgo);
+      service.syncTask(taskRow('task_h5'));
+      // 同进程的哨兵是「上次 rebuildAll 失败留下的痕迹」（重跑安全的显式标记）⇒ 不清，只跳过。
+      expect(fs.existsSync(sentinel)).toBe(true);
+      expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_h5.md'))).toBe(false);
+      expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(false);
+    });
+
+    it('活哨兵（本进程重建中，pid = 自己、新鲜 mtime）⇒ 照旧跳过、不动哨兵', () => {
+      const { service, ledgerDir, warns } = fx;
+      fs.mkdirSync(path.join(ledgerDir, 'tasks'), { recursive: true });
+      const sentinel = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
+      fs.writeFileSync(sentinel, `重建中 pid=${process.pid}\n`);
+      service.syncTask(taskRow('task_h4'));
+      expect(fs.existsSync(path.join(ledgerDir, 'tasks', 'task_h4.md'))).toBe(false);
+      expect(fs.existsSync(sentinel)).toBe(true);
+      expect(warns.some((line) => line.includes('重建进行中'))).toBe(true);
+      expect(warns.some((line) => line.includes('清理陈旧重建哨兵'))).toBe(false);
     });
   });
 
