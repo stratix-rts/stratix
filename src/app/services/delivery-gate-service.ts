@@ -53,6 +53,7 @@ import {
   pipelineAfterGatesPassed,
 } from '../../core/task/worker-result';
 
+import { enqueueReviewTask } from './review-service';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
@@ -83,8 +84,11 @@ export type DeliveryGateOutcome =
 export interface DeliveryGatePipelineInput {
   /** 刚交付完成的任务快照（completePullTask 成功路径上的 `finished`）。 */
   readonly task: CharacterTask;
-  /** core 写面（只要 store；相位直写与 pipeline 补丁都经它，与 patchPullTaskPipeline 同一先例）。 */
-  readonly manager: Pick<TaskManager, 'store'>;
+  /**
+   * core 写面：store（相位直写与 pipeline 补丁）+ assignTask（SAC C08：过门禁后接一次评审任务入队；
+   * 生产传的是完整 TaskManager，类型只挑这两个口 —— 与 patchPullTaskPipeline 同一先例）。
+   */
+  readonly manager: Pick<TaskManager, 'store' | 'assignTask'>;
   /** 按任务快照落库口（task-service 传 `(t) => persist(taskEventToRecord(t))`，形状单一事实源在那边）。 */
   readonly persistTask: (task: CharacterTask) => void;
   readonly logger?: (line: string) => void;
@@ -457,11 +461,20 @@ export async function runDeliveryGatePipeline(
   };
 
   if (summary.passed) {
-    writeTask((current) => ({
+    const gated = writeTask((current) => ({
       ...current,
       ...taskEscalation,
       pipeline: pipelineAfterGatesPassed(current.pipeline, { lastGateRun: gatesJsonPath, ...pipelineEscalation }),
     }));
+    // SAC C08：过门禁的交付接一次跨模型评审 —— 评审任务入队 fire-and-forget（失败只记日志，不挡交付回执）。
+    void enqueueReviewTask({
+      reviewedTask: gated ?? task,
+      manager: input.manager,
+      persistTask: input.persistTask,
+      gatesEvidencePath: gatesJsonPath,
+      dataDir,
+      logger,
+    }).catch((error: unknown) => logger(`[delivery-gate] ${task.id} 评审任务入队失败：${describe(error)}`));
     return {
       action: 'gates_passed',
       lastGateRun: gatesJsonPath,
