@@ -394,7 +394,11 @@ function renderReport(result) {
   push('## 4. 留给人的提示')
   push()
   if (failed.length === 0 && exitCode === 0) {
-    push('- 没有待处理的人工项：门禁全绿。')
+    push(
+      merged.length === 0
+        ? '- 没有待处理的人工项：本次没有需要合入的分支（全部已合入，被幂等跳过）。'
+        : '- 没有待处理的人工项：门禁全绿。',
+    )
   }
   for (const entry of failed) {
     if (entry.status === 'conflict') {
