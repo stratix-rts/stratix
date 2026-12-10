@@ -205,19 +205,13 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(taskQuestionTool.verb).toBe('question');
   });
 
-  it('错误码目录：持有校验两码、回执绑定码排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable = false', () => {
-    const codes = Object.keys(MCP_ERROR_CATALOG);
-    const internalAt = codes.indexOf('internal_error');
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 3);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 2);
-    // 回执唯一绑定（SAC FIX5 · R4-01）：新码按目录纪律排在 internal_error 之前。
-    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 1);
   it('错误码目录：持有校验两码 + goal 三码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
-    // 段序（envelope.ts 的目录序）：B04 两码 → E15 goal 三码 → internal_error → task_scope_violation 收尾。
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 5);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 4);
+    // 段序（envelope.ts 的目录序，合并后）：B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → internal_error → task_scope_violation 收尾。
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 6);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 5);
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 4);
     expect(codes.slice(internalAt - 3, internalAt)).toEqual([
       'goal_not_found',
       'goal_not_climbing',
