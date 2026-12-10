@@ -48,6 +48,8 @@ import {
 } from '../../core/link';
 import type { IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask, TaskLinkRecord } from '../../core/types';
+import { createEnvelopeUsageCapture } from '../../core/usage/usage-envelope-scan';
+import { extractUsageFromResult, type UsageEvent } from '../../core/usage/usage-extract';
 
 import { buildOpenclawExecArgs } from './cli-transport/adapters/openclaw';
 import {
@@ -245,19 +247,24 @@ async function stderrTail(handle: { readonly stderr: AsyncIterable<string> }): P
  * why 不等流闭合：进程退出时流不一定马上闭（假 shim / 半路被杀都可能出现），退出上报要**立刻**拿得到尾巴。
  * `session` 给了（E14 开关 on）就顺带摘会话凭证与输出量粗估：每行累计字符数；`"sessionId": "…"` 行
  * 覆盖记录（最后一次匹配 = 信封顶层键）。不给（off）⇒ 行为与现状逐字节一致，一个字符都不多收。
+ * `usage` 给了（SAC L2，恒给 —— usage 计量不随会话复用开关）就顺带喂逐行捕获器
+ * （信封顶层 usage 块 + model；状态机只持几个数字，不整段缓冲）。
  */
 async function collectStdoutTail(
   handle: { readonly stdout: AsyncIterable<string> },
   lines: string[],
-  session?: { sessionId: string | null; outputChars: number }
+  session?: { sessionId: string | null; outputChars: number },
+  usage?: { feed(line: string): void }
 ): Promise<void> {
   for await (const line of handle.stdout) {
     lines.push(line.length > 200 ? line.slice(0, 200) : line);
     if (lines.length > 8) lines.splice(0, lines.length - 8);
-    if (session === undefined) continue;
-    session.outputChars += line.length;
-    const matched = SESSION_ID_LINE_RE.exec(line);
-    if (matched !== null) session.sessionId = matched[1] ?? null;
+    if (session !== undefined) {
+      session.outputChars += line.length;
+      const matched = SESSION_ID_LINE_RE.exec(line);
+      if (matched !== null) session.sessionId = matched[1] ?? null;
+    }
+    usage?.feed(line);
   }
 }
 
@@ -346,6 +353,13 @@ export interface WakeAdapterOptions {
   readonly killRounds?: number;
   /** RETAIN_TTL_MS 覆盖（测试注入，毫秒）；缺省读环境变量，再缺省 {@link DEFAULT_RETAIN_TTL_MS}。 */
   readonly retainTtlMs?: number;
+  /**
+   * 班次 usage 上报口（SAC L2）：班次收尾（worker 进程退出、stdout 排干）时，从 exec 信封
+   * 捕到的 usage（`usage-envelope-scan` 逐行捕，不整段缓冲）抽一份 {@link UsageEvent}
+   * fire-and-forget 上报一次 —— 抽不出来（信封没带 usage）⇒ 不上报；上报口抛错只进日志，
+   * 不绑架收尾（与 onProcessExit 同款纪律）。组合根把它接到 usage 账（`usage-ledger-node`）。
+   */
+  readonly onShiftUsage?: (event: UsageEvent) => void;
 }
 
 /** 唤醒成功的回执（泵据此记 `task.wake_spawned`）。 */
@@ -583,9 +597,6 @@ export function createWakeAdapter(
     // 退出上报（FIX4b · R3-02）：stdout 尾巴进一个有界缓冲（流闭不闭合都取得到），
     // 回调 fire-and-forget、抛错只进日志 —— 上报口坏掉不能把唤醒本身拖死。
     const stdoutLines: string[] = [];
-    // E14：开关 on 时顺带摘会话凭证（信封 sessionId 行）与输出量粗估；off ⇒ 不收集（现状逐字节）。
-    const sessionSeen = sessionReuseEnabled ? { sessionId: null as string | null, outputChars: 0 } : undefined;
-    void collectStdoutTail(handle, stdoutLines, sessionSeen).catch(() => {});
     /**
      * E16：链记账的结算位 —— worker 干净退出（exit 0 + 信封摘到会话凭证）时推进链：
      *   - 有 open 链（continue 轮）：轮数 +1（rounds = 已结算轮数）、首次绑定会话凭证、
@@ -670,6 +681,39 @@ export function createWakeAdapter(
         sessionsByPool.delete(poolKey);
       }
     };
+    /**
+     * L2：班次 usage 结算 —— 从逐行捕获的信封 usage（`usage-envelope-scan`：顶层 usage 块 +
+     * 顶层 model）抽一份 {@link UsageEvent} 交给上报口（组合根接 usage 账，写失败只 warn）。
+     * 触发时机在 stdout 排干之后（信封尾部的 usage 块可能比退出信号晚到毫秒级）；抽不出来
+     * （信封没带 usage / 进程没吐信封）⇒ 不上报（取不到不编造）。round 取任务的认领次数
+     * （pipeline.attempts —— 起跑过的轮次；读不到任务 ⇒ 0）；model 兜底用能力键里的配置侧
+     * 模型（信封顶层 model 优先）。上报口抛错只进日志：记账坏掉不能把收尾拖死。
+     */
+    // L2：usage 捕获恒开（计量不随 STRATIX_SESSION_REUSE —— 上下文经济域独立于会话决策）。
+    const usageCapture = createEnvelopeUsageCapture();
+    const settleShiftUsage = (): void => {
+      const report = options.onShiftUsage;
+      if (report === undefined) return;
+      try {
+        const captured = usageCapture.snapshot();
+        if (captured === null) return;
+        const event = extractUsageFromResult(captured, {
+          taskId: plan.taskId,
+          round: options.getTask(plan.taskId)?.pipeline?.attempts ?? 0,
+          at: nowOf(),
+          ...(plan.worker.pool !== '' ? { pool: plan.worker.pool } : {}),
+          ...(model !== undefined ? { model } : {}),
+        });
+        if (event === null) return;
+        report(event);
+      } catch (error) {
+        logger(
+          `[wake-adapter] usage 落账上报失败（任务=${plan.taskId}）：${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    };
     const reportExitOnce = (exitCode: number): void => {
       const callback = options.onProcessExit;
       if (callback === undefined) return;
@@ -694,6 +738,14 @@ export function createWakeAdapter(
         }
       })();
     };
+
+    // stdout 逐行收集：尾巴缓冲（退出上报用）+ 会话凭证（E14，开关 on 才收）+ usage 捕获
+    // （L2，恒开）。排干之后再结算 usage：信封尾部的 usage 块可能比退出信号晚到毫秒级；
+    // 流排干失败也结算（捕到多少算多少，取不到不编造）。
+    const sessionSeen = sessionReuseEnabled ? { sessionId: null as string | null, outputChars: 0 } : undefined;
+    void collectStdoutTail(handle, stdoutLines, sessionSeen, usageCapture)
+      .catch(() => {})
+      .then(() => settleShiftUsage());
 
     // 6. 启动确认：窗口内退出非 0 ⇒ 失败（带上 stderr 尾巴；**不**报退出 —— 这条路归泵的
     //    重试 / wake_failed / 重排合同管）；仍在跑或窗口内干净退出 ⇒ 成功（不等跑完）。
