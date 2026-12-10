@@ -16,6 +16,7 @@ import {
   appendLedgerNote,
   composeLedgerFile,
   extractLedgerNotes,
+  findLedgerNotesHeading,
   ledgerTaskFileName,
   ledgerTaskRelPath,
   ledgerTaskRowFromRecord,
@@ -235,6 +236,63 @@ describe('md 契约操作件（notes / compose / 文件名）', () => {
 
   it('extractLedgerNotes：没有 notes 段返回 null', () => {
     expect(extractLedgerNotes(renderLedgerTask(row))).toBeNull();
+  });
+
+  // ===== 行首锚定（SAC FIX6 · L1-M4）：正文里的 `## notes` 字面量不冒充段标题 =====
+
+  it('往返不变式：标题含 ## notes 字面量 —— 反复重渲染逐字节稳定，不线性膨胀', () => {
+    // 需求里贴 md 片段是常态：prompt 首行带 ## notes ⇒ 渲染正文第一行就含该字面量。
+    // 修前 indexOf 取第一次出现 ⇒ 正文被当成 notes 段，每次重渲染多拼一份正文
+    // （179 → 346 → 513 …），verify 永久漂移。
+    const literalRow: LedgerTaskRow = {
+      ...row,
+      title: '## notes 修复说明（需求贴的 md 片段）',
+    };
+    // notes 段的规范形状（extract 契约：去尾部换行）。
+    const notes = '## notes\n- 2026-12-10 人工救场备注';
+    let file = composeLedgerFile(literalRow, notes);
+    const sizes: number[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      // sync / rebuild 的重渲染路径：compose(行, extract(现有文件))。
+      file = composeLedgerFile(literalRow, extractLedgerNotes(file));
+      sizes.push(file.length);
+    }
+    // 四轮逐字节相同、大小不增长（修前每轮 +167）。
+    expect(extractLedgerNotes(file)).toBe(notes);
+    expect(sizes).toHaveLength(4);
+    expect(new Set(sizes).size).toBe(1);
+    // 正文第一行的字面量仍在（不被吃进 notes 段）。
+    expect(file.split('\n')[0]).toBe(`# ${row.id} ## notes 修复说明（需求贴的 md 片段）`);
+    // verify 的期望值口径同一：期望 = compose(行, extract(现有)) == 现有。
+    expect(composeLedgerFile(literalRow, extractLedgerNotes(file))).toBe(file);
+  });
+
+  it('往返不变式：trail 的 err 摘要含 ## notes 字面量 —— 提取仍指向真段、重渲染稳定', () => {
+    const errRow: LedgerTaskRow = {
+      ...row,
+      trail: ['stage=implementing attempts=1 err=命令输出里贴了 ## notes 标记'],
+    };
+    let file = renderLedgerTask(errRow);
+    for (let round = 0; round < 3; round += 1) {
+      file = composeLedgerFile(errRow, extractLedgerNotes(file));
+    }
+    expect(file).toBe(renderLedgerTask(errRow)); // 无真段：任何一轮都渲染不出 notes 段
+    expect(extractLedgerNotes(file)).toBeNull();
+    // 追加备注时也不把正文当段：先补标题行，备注落段内。
+    const noted = appendLedgerNote(file, '补记');
+    expect(noted).toBe(`${file}${LEDGER_NOTES_HEADING}\n- 补记\n`);
+  });
+
+  it('行首锚定的边界：非行首 / 缩进只认整行标题；note 里的嵌套标题不截断段', () => {
+    // 正文行内出现字面量（非行首）⇒ 不是段标题。
+    expect(findLedgerNotesHeading('# task_x ## notes 后缀')).toBe(-1);
+    expect(findLedgerNotesHeading('- stage=x err=## notes')).toBe(-1);
+    // 真段标题（允许行尾空白）；行首缩进的整行也算（人手贴的容差）。
+    expect(findLedgerNotesHeading('## recent trail\n## notes\n- 备注一\n')).toBe(16);
+    expect(findLedgerNotesHeading('## recent trail\n## notes   \n- 备注一\n')).toBe(16);
+    // 段内容里嵌套的行首标题不截断段：extract 取第一个真标题到 EOF（往返不丢内容）。
+    const nested = '正文\n## notes\n- 备注一\n## notes\n- 备注二\n';
+    expect(extractLedgerNotes(nested)).toBe('## notes\n- 备注一\n## notes\n- 备注二');
   });
 
   it('文件名安全化：白名单字符外替换成 _，路径仍是 tasks/<file>', () => {
