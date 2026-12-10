@@ -130,9 +130,29 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
   "blocks": ["tier_insufficient"], "detail": "…" }
 ```
 
-`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：保留、退避、满、预算…）/
-`busy`（没空位）/ `mutex`（互斥：依赖、范围冲突、被占）。`detail` 写明是哪一条不满足。
+`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`busy`（没空位；自 F-22 起不再产生，取值留着兼容旧数据）/ `mutex`（互斥：依赖、范围冲突）。
+`detail` 写明是哪一条不满足。
 同一任务同一原因签名只记一次，原因变了再记；读口 `last.unmatched` 列出当前清单（等得最久的在前）。
+
+**只认持续性的原因**（SAC FIX2 · F-22）：一条任务这一拍被挡下的原因里只要有一条是**瞬态门**
+（`TRANSIENT_MATCH_BLOCKS`，`src/core/dispatch/pump.ts`），就不算无人可领 ——
+
+| 瞬态门 | 为什么是「此刻」 |
+|--------|-----------------|
+| `claim_grace` | 入队不久，还在优先认领窗口里 |
+| `pool_throttled` | 这个池刚叫醒过（节流） |
+| `pool_backoff` / `pool_breaker_open` / `modality_unavailable` | 上游报错在退避 / 熔断冷却，通道此刻不通 |
+| `pool_half_open` | 半开探活名额被占 |
+| `pool_full` | 在办满了（做完就空出来） |
+| `worker_busy` | 并发位忙 |
+
+这些是「有人能领，只是此刻不行」，过一会儿自己会清；报成「无人可领」是假警报
+（REVIEW2 实测：单池 4 个并发位、20 条 11 分钟前入队的任务，缺省节流下 3 个位子空着、17 条被报成无人可领）。
+会报的只剩由登记表、策略与任务需求决定的原因：没有合格 worker 画像（`no_worker` / `tier_insufficient`）、
+需求无法满足（`modality_missing` / `label_unmet` / `label_excluded` / `pool_hint` / `pool_reserved`）、
+容量用尽（`pool_budget` / `pool_budget_reserved`），以及互斥（`dependency_unmet` / `scope_conflict`）。
+`summary.blocked` 照旧记全：这一拍谁被哪条规则挡下是事实；这里只决定要不要把它报成「无人可领」。
 
 **TODO**：`core/needs-you` 是纯读投影、没有入队入口，本切片不改它 —— 这些事件还**没有**出现在「需要你」收件箱里。
 集成时建议在投影里加一类 `task_unmatched`，入参取 `dispatchPump.snapshot().last?.unmatched`。
@@ -156,7 +176,7 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
       "plans": [{ "plan": { "taskId": "…", "hints": ["…"], "worker": { "id": "…", "capabilityKey": "…", "pool": "…" },
                   "alternatives": ["…"], "probe": false, "requireReview": false, "score": 0.9 },
                   "wakeTicketId": "…", "wakeTicketExpiresAt": 1733800600000, "wakeFailed": false }],
-      "unmatched": [{ "taskId": "…", "queuedMs": 720000, "reason": "pool", "blocks": ["pool_full"], "detail": "…" }],
+      "unmatched": [{ "taskId": "…", "queuedMs": 720000, "reason": "pool", "blocks": ["pool_reserved"], "detail": "…" }],
       "unmatchedNew": 1, "wakeFailed": 0,
       "pools": [{ "pool": "mini", "status": "closed", "capacity": 2, "inFlight": 2 }],
       "problem": null

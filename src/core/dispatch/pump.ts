@@ -33,6 +33,10 @@
  *      的任务，按排队次序取前面的。
  *   6. 无人可领：入队超过策略的 `unmatchedTimeoutMs`、这一拍没有任何 worker 可领、也没被点作备选的
  *      任务 ⇒ `unmatched`（原因写明是哪一条不满足：档位 / 模态 / 标签 / 池 / 没空位 / 互斥）。
+ *      **只认持续性的原因**（SAC FIX2 · F-22）：挡下这条任务的原因里只要有一条是瞬态门
+ *      （`TRANSIENT_MATCH_BLOCKS`：在办占着、刚叫醒过、退避 / 熔断冷却、优先认领窗口、并发位忙、
+ *      通道此刻不通）就不算 —— 那是「有人能领，只是此刻不行」，过一会儿自己会清；
+ *      把它报成「无人可领」是假警报，还会把真问题淹没。
  *
  * ============ 池的退避与半开（DESIGN §9.7）============
  *   池的通道 = 熔断器读口里落着这个池任一 worker 的 runtime（= agent kind）的那些通道。
@@ -253,7 +257,11 @@ export interface WakePlan {
   readonly score: number;
 }
 
-/** 无人可领的原因（SPEC：档位、模态、池、互斥；另加标签与没空位两条）。 */
+/**
+ * 无人可领的原因（SPEC：档位、模态、池、互斥；另加标签与没空位两条）。
+ * `busy`（没空位）自 SAC FIX2 · F-22 起不再产生：并发位忙是瞬态门，不计 unmatched
+ * （取值留在联合里 —— 读口与事件的形状不变，旧数据还读得出来）。
+ */
 export type UnmatchedReason = 'tier' | 'modality' | 'label' | 'pool' | 'busy' | 'mutex';
 
 export interface UnmatchedTask {
@@ -689,6 +697,32 @@ const UNMATCHED_REASON: Readonly<Record<MatchBlock, UnmatchedReason>> = {
   worker_busy: 'busy',
 };
 
+/**
+ * 瞬态门（SAC FIX2 · F-22）：这些门挡下一条任务，是因为**此刻**的状态 —— 在办占着（`pool_full`）、
+ * 这个池刚叫醒过（`pool_throttled`）、上游报错在退避 / 熔断冷却（`pool_backoff` / `pool_breaker_open` /
+ * `modality_unavailable`）、半开探活名额被占（`pool_half_open`）、入队不久还在优先认领窗口（`claim_grace`）、
+ * 并发位忙（`worker_busy`）。它们都会自己清，清了就有人能领 —— 不是「无人可领」。
+ * 所以**只要原因里有一条瞬态门，就不计 unmatched**：只报「没有合格 worker 画像 / 需求无法满足 /
+ * 容量（预算）用尽」这类由登记表、策略与任务需求决定的持续性原因。
+ * why：泵接进组合根之后，池级唤醒节流让一个池一拍只放一条，其余的落在 `pool_throttled`；
+ * 若把它算成无人可领，入队一过 `unmatchedTimeoutMs` 整批任务都会被报成「没人能领」，而 worker 空着。
+ */
+export const TRANSIENT_MATCH_BLOCKS: ReadonlySet<MatchBlock> = new Set<MatchBlock>([
+  'claim_grace',
+  'pool_throttled',
+  'pool_backoff',
+  'pool_breaker_open',
+  'pool_half_open',
+  'pool_full',
+  'worker_busy',
+  'modality_unavailable',
+]);
+
+/** 这条原因是不是瞬态门（瞬态门不计 unmatched）。 */
+export function isTransientMatchBlock(block: MatchBlock): boolean {
+  return TRANSIENT_MATCH_BLOCKS.has(block);
+}
+
 function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -1002,11 +1036,15 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
   for (const plan of plans) alternatives += plan.alternatives.length;
 
   // ---- 6. 无人可领：等超过 unmatchedTimeoutMs、这一拍没有任何 worker 可领、也没被点作备选
+  //       且挡下它的是持续性原因（瞬态门不算，SAC FIX2 · F-22，见 TRANSIENT_MATCH_BLOCKS）。
+  //       `blocked` 摘要照旧记全：这一拍谁被哪条规则挡下是事实；这里只决定要不要把它报成「无人可领」。
   const unmatchedAll: UnmatchedTask[] = [];
   for (const task of considered) {
     if (namedIds.has(task.id)) continue;
     const blocks = stuck.get(task.id);
     if (!blocks || blocks.length === 0) continue;
+    // 同一道门上有工人只是被瞬态条件挡着 ⇒ 清了就有人能领 ⇒ 不报。
+    if (blocks.some(isTransientMatchBlock)) continue;
     const queuedMs = now - task.createdAt;
     if (queuedMs <= policy.unmatchedTimeoutMs) continue;
     const first = blocks[0];
