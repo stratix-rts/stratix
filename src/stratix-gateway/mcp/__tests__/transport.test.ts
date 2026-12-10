@@ -122,6 +122,7 @@ describe('MCP 传输层', () => {
       'stratix_task_complete',
       'stratix_task_fail',
       'stratix_task_question',
+      'stratix_review_submit',
     ]);
   });
 

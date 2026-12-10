@@ -29,6 +29,7 @@
 // 任务域的终态口径与标题上限只有包里那一份（与 tools/task.ts 同源）—— 这里不另抄。
 import { dropSettledTasks, GOAL_TITLE_MAX, MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 
+import type { ReviewSubmitOutcome } from '../../../app/services/review-service';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type {
   PullClaimFailureCode,
@@ -36,6 +37,15 @@ import type {
   PullTaskResultFailure,
 } from '../../../app/services/task-service';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
+import {
+  MAX_REVIEW_FINDINGS,
+  MAX_REVIEW_FINDING_NOTE,
+  MAX_REVIEW_FILE_LENGTH,
+  MAX_REVIEW_NOTE,
+  REVIEW_DECISIONS,
+  REVIEW_SEVERITIES,
+  validateReviewVerdictInput,
+} from '../../../core/review';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   hasTaskDriverControlCharacter,
@@ -868,6 +878,37 @@ function resolveResultIdentity(
   };
 }
 
+/**
+ * 评审裁决提交的身份（SAC C08）—— 与结局三件的 resolveResultIdentity 同一把尺，**少了票这一路**：
+ * 评审服务收不了唤醒票（票绑定在实现者任务的认领上，评审任务是另一条认领；收了票也没法做持有校验），
+ * 所以 schema 不声明 wake_ticket，这里只认两条：自报 worker_id（鉴权退回 driver 授权）或
+ * scope_token（守门校验通过即身份，workerId / epoch 取自令牌）。
+ */
+function resolveReviewIdentity(
+  args: Args,
+  host: McpHost,
+  taskId: string,
+): { readonly workerId: string; readonly claimEpoch?: number } {
+  const workerIdRaw = optionalString(args, 'worker_id');
+  const claimEpoch = optionalInteger(args, 'claim_epoch', { min: 1, max: Number.MAX_SAFE_INTEGER });
+  if (workerIdRaw === undefined) {
+    const scopeToken = optionalString(args, 'scope_token');
+    const verification =
+      scopeToken === undefined ? undefined : host.taskClaimCredentials?.verifyTaskClaimCredential(scopeToken);
+    if (!verification || !verification.ok || verification.scope.taskId !== taskId) {
+      throw new McpToolError('invalid_arguments', '裁决提交需要身份：worker_id 或作用域令牌（scope_token）', {
+        hint: '认领评审任务时凭的凭据原样带上：自报 worker_id（鉴权退回 driver 授权），或带认领回执里的 scope_token（守门校验通过即身份）；唤醒票不支持 —— 裁决提交不走票',
+      });
+    }
+    return { workerId: verification.scope.workerId, claimEpoch: claimEpoch ?? verification.scope.epoch };
+  }
+  authorizeDriver(host, resolveDriver(args, host));
+  return {
+    workerId: normalizeIdentity(workerIdRaw, 'worker_id'),
+    ...(claimEpoch === undefined ? {} : { claimEpoch }),
+  };
+}
+
 /** 有界文本：非空字符串、码点数不超过上限（超了如实拒，不悄悄截断 worker 写的话）。 */
 function boundedText(args: Args, key: string, maxCodePoints: number): string {
   const value = requireString(args, key);
@@ -1205,6 +1246,190 @@ export const taskQuestionTool: ToolSpec = {
               next: '这一轮可以结束：任务停在 needs_copilot 等回答，不会被当成「没结果就走了」。拿到回答后继续，做完调 stratix_task_complete。',
             }
           : { next: '按你的假设继续干；回合结束前必须调 stratix_task_complete 或 stratix_task_fail（回合结束不算交付）。' }),
+      },
+    });
+  },
+};
+
+/** 裁决口的失败面 ⇒ 工具错误：B04 三码同一张映射，not_review_task 归 invalid_arguments（持有校验都过了、任务形状不对）。 */
+function throwReviewSubmitFailure(outcome: Extract<ReviewSubmitOutcome, { ok: false }>, taskId: string): never {
+  const status = outcome.status;
+  switch (outcome.code) {
+    case 'task_not_found':
+      throw new McpToolError('task_not_found', outcome.message, { retryable: false });
+    case 'claim_epoch_mismatch':
+      throw new McpToolError('claim_epoch_mismatch', outcome.message, {
+        retryable: false,
+        details: { task_id: taskId, ...(status === null ? {} : { status }) },
+      });
+    case 'not_review_task':
+      throw new McpToolError('invalid_arguments', outcome.message, {
+        hint: '裁决只对 kind=review 的评审任务提交：先 stratix_task_claim 认领一条评审任务（requires 带 skill:review 的任务）',
+        details: { task_id: taskId, ...(status === null ? {} : { status }) },
+      });
+    case 'task_not_held':
+      throw new McpToolError('task_not_held', outcome.message, {
+        retryable: false,
+        details: {
+          task_id: taskId,
+          ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+          ...(status === null ? {} : { status }),
+        },
+      });
+  }
+}
+
+/** 裁决提交共用的身份入参 schema（结局三件的子集：没有 wake_ticket —— 评审服务收不了票）。 */
+const REVIEW_IDENTITY_PROPERTIES = {
+  worker_id: {
+    type: 'string',
+    minLength: 1,
+    maxLength: MAX_LABEL_LENGTH,
+    description: '自报的 worker 身份（stratix_task_claim 用的那个）：鉴权退回 driver 授权。带了作用域令牌时不需要它。',
+  },
+  driver: {
+    type: 'string',
+    minLength: 1,
+    maxLength: MAX_LABEL_LENGTH,
+    description: '项目活跃驱动者标识（只在自报 worker_id 时用于鉴权）；缺省使用当前 MCP 端点身份。',
+  },
+  claim_epoch: {
+    type: 'integer',
+    minimum: 1,
+    description:
+      '认领回执里的 claim_epoch（fencing）。给了就必须等于评审任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后评审任务被重新认领时，挡住旧回合晚到的裁决。入参 / 作用域令牌两处至少要给得到一处（带作用域令牌调用时缺省取令牌绑定的 epoch）；一处都没有 ⇒ claim_epoch_mismatch。',
+  },
+  scope_token: SCOPE_TOKEN_ARG_PROPERTY,
+} as const;
+
+const REVIEW_SUBMIT_ERRORS = [
+  'invalid_arguments',
+  'driver_not_active',
+  'task_not_found',
+  'task_not_held',
+  'claim_epoch_mismatch',
+  'internal_error',
+] as const;
+
+export const reviewSubmitTool: ToolSpec = {
+  name: 'stratix_review_submit',
+  domain: 'task',
+  verb: 'review',
+  order: 29.93,
+  description: [
+    '评审裁决提交：worker（stratix_task_claim 认领到 kind=review 评审任务的那一方）对自己在办的评审任务',
+    '显式交一份结构化裁决 —— decision（approve / request_changes）+ 逐条 findings（severity + note，file / line 可选）+ 总体 note。',
+    '裁决在评审任务收尾（stratix_task_complete 交付）时生效：approve ⇒ 被评审任务 pipeline.stage = review_passed；',
+    'request_changes ⇒ 被评审任务返修（findings 并进它的 SPEC 附注；两轮返修用完进「需要你」）。',
+    '何时用：评审做完了、结论想结构化地交（评审指令默认要求的方式）。',
+    '何时不用：评审还没做完（继续读代码与 diff）；结构性意见之外还想留正文 —— 正文写进交付摘要（结尾可再放一份等价的 JSON）。',
+    '边界：只对调用方持有的在办 kind=review 任务生效（与结局三件同一把持有校验）。身份两种：自报 worker_id（鉴权退回 driver 授权）',
+    '或作用域令牌（scope_token 入参：守门校验通过即身份，workerId / epoch 取自令牌）。唤醒票不支持 —— 票绑定在实现者任务的认领上，评审提交不走票。',
+    '没调本工具也可以交裁决：交付摘要结尾放一份 {"decision":...,"findings":[...]} 的 JSON，服务读回时解析（结构化字段不猜文本）。',
+    '错误：task_not_held（不可重试：不在办 / 在别的 worker 名下，见 details.reason）/ claim_epoch_mismatch（不可重试：租约已过期、',
+    'epoch 已递增，或入参 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/ task_not_found（不可重试）/',
+    'driver_not_active（自报 worker_id 且 driver 不是活跃驱动者）/ invalid_arguments（裁决结构不合法：decision 词表外、findings 条目缺 severity / note、',
+    '超长，或 task_id 不是评审任务）/ internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '评审任务的 id（stratix_task_claim 认领 kind=review 任务回执里的 task_id）。',
+      },
+      decision: {
+        type: 'string',
+        enum: [...REVIEW_DECISIONS],
+        description:
+          'approve = 交付过评审（被评审任务 review_passed）；request_changes = 要改（被评审任务按 findings 返修）。必填。',
+      },
+      findings: {
+        type: 'array',
+        maxItems: MAX_REVIEW_FINDINGS,
+        items: {
+          type: 'object',
+          properties: {
+            file: {
+              type: 'string',
+              maxLength: MAX_REVIEW_FILE_LENGTH,
+              description: '相关文件（相对被评审任务工作区根的路径，可选）。',
+            },
+            line: { type: 'integer', minimum: 1, description: '相关行号（可选）。' },
+            severity: {
+              type: 'string',
+              enum: [...REVIEW_SEVERITIES],
+              description: 'blocker = 不改不能过；major = 应当改；minor = 可改可不改。',
+            },
+            note: {
+              type: 'string',
+              minLength: 1,
+              maxLength: MAX_REVIEW_FINDING_NOTE,
+              description: `这条发现的一句话说明（最长 ${MAX_REVIEW_FINDING_NOTE} 字）：写清在哪、什么问题、为什么。`,
+            },
+          },
+          required: ['severity', 'note'],
+          additionalProperties: false,
+        },
+        description: '逐条发现（必填；approve 时给空数组）。request_changes 时每条并进被评审任务的 SPEC 附注。',
+      },
+      note: {
+        type: 'string',
+        maxLength: MAX_REVIEW_NOTE,
+        description: `总体意见（可选，最长 ${MAX_REVIEW_NOTE} 字）：给被评审任务 worker 看的返修说明（request_changes 时排在 findings 前）。`,
+      },
+      ...REVIEW_IDENTITY_PROPERTIES,
+    },
+    required: ['task_id', 'decision', 'findings'],
+    additionalProperties: false,
+  },
+  errors: REVIEW_SUBMIT_ERRORS,
+  readOnly: false,
+  handler: (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const decisionRaw = requireString(args, 'decision');
+    const findingsRaw = args['findings'];
+    if (!Array.isArray(findingsRaw)) {
+      throw new McpToolError('invalid_arguments', '参数 findings 缺失或不是数组', {
+        hint: '逐条发现放 findings 数组（approve 时给空数组）；每条 { severity, note, file?, line? }',
+      });
+    }
+    const note = optionalString(args, 'note');
+    // 裁决形状只在 core/review 校验一次（词表、条目归一、长度上限都是它的尺），工具不另抄一套。
+    const validation = validateReviewVerdictInput({
+      decision: decisionRaw,
+      findings: findingsRaw,
+      ...(note === undefined ? {} : { note }),
+    });
+    if (!validation.ok) {
+      throw new McpToolError('invalid_arguments', `裁决不合法：${validation.problems.join('；')}`, {
+        hint: 'decision 是 approve / request_changes；findings 每条带 severity（blocker / major / minor）与 note，file / line 可选',
+      });
+    }
+    const identity = resolveReviewIdentity(args, host, taskId);
+    if (!host.reviewService) {
+      throw new McpToolError('internal_error', '评审裁决口未接入本进程', {
+        hint: '需要与评审服务同进程的 gateway MCP 端点；没有评审服务的宿主不提供裁决口',
+      });
+    }
+    const outcome = host.reviewService.submitVerdict({
+      taskId,
+      ...validation.input,
+      ...identity,
+    });
+    if (!outcome.ok) throwReviewSubmitFailure(outcome, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: taskId,
+        decision: outcome.verdict.decision,
+        findings_count: outcome.verdict.findings.length,
+        ...(outcome.verdict.note !== undefined ? { note: outcome.verdict.note } : {}),
+        reviewer: outcome.verdict.reviewer,
+        reviewed_at: outcome.verdict.reviewedAt,
+        next:
+          '裁决已收下：评审任务收尾（回合结束前调 stratix_task_complete 交付）时按它驱动被评审任务 —— approve ⇒ review_passed，request_changes ⇒ 返修。',
       },
     });
   },

@@ -46,10 +46,11 @@ import {
 import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
+import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
-import type { TaskTransportFactory } from '../app/services/task-service';
+import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
@@ -444,6 +445,18 @@ export async function startGatewayService(
   const labelValidator = createLabelValidator(labelStore);
   const countLabelReferences = createLabelReferenceCounter({ store: service.store, capabilityStore });
   // 自循环读口（mission_1796770596007_7 S2）：副驾摘要 needs_you 段的自循环一路经 host.evalLoops 读同一个服务实例（只读 list）。
+  // 评审服务（SAC C08）：收下 stratix_review_submit 的结构化裁决（暂存进程内、有界），并订阅总线
+  //   task.completed / task.failed —— kind=review 的评审任务收尾时读回裁决驱动被评审任务
+  //   （approve ⇒ review_passed；request_changes ⇒ 返修；用尽 / 读不出 ⇒ 转副驾）。
+  // store 与任务管理器同一份世界态（core/runtime 的 createTaskManager({ store }) 同源）；
+  // 落库与 task-service 同一张表（快照 → 记录 → serviceStorage.persistTask）。
+  // 只挂公共 /mcp：裁决是 worker 的出口，副驾白名单不开它（copilot host 不挂）。
+  const reviewService = createReviewService({
+    manager: { store: service.store },
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+    dataDir,
+    logger: (line) => console.log(line),
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -459,6 +472,8 @@ export async function startGatewayService(
     evalLoops: booted.evalLoops,
     // 作用域凭据端口（SAC A3）：中央 scope guard（mcp/scope-guard.ts）经它校验 Authorization 头里的 `st_…`。
     taskClaimCredentials,
+    // 评审裁决口（SAC C08）：stratix_review_submit 的唯一落点（公共端点；副驾白名单不开它）。
+    reviewService,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
@@ -758,6 +773,11 @@ export async function startGatewayService(
     // service（A4 / task_080）：先停大脑（退执行环 / 养成回路 / runtime 订阅），再停周边子系统。
     await runStep('Stop Stratix service', () => {
       booted.stop();
+    });
+
+    // 评审服务（SAC C08）：退订总线（裁决回读的订阅随进程收尾撤销，避免关停期再消费事件）。
+    await runStep('Stop review service', () => {
+      reviewService.stop();
     });
 
     await runStep('Stop agent runtimes', async () => {
