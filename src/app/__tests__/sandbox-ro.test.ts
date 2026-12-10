@@ -351,13 +351,12 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
       env: { PATH: '/usr/bin', HOME: '/home/x', LANG: 'C.UTF-8', TMPDIR: path.join(dataDir, 'tmp'), SECRET_TOKEN: 'leak-me' },
     });
 
-    void runner({
+    await runner({
       command: 'npm run typecheck',
       cwd: worktree,
       timeoutMs: 5_000,
       env: { SAC_TASK_ID: 't1' },
     });
-    await new Promise((resolve) => setImmediate(resolve));
 
     expect(calls).toHaveLength(1);
     const call = calls[0];
@@ -372,6 +371,9 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
     expect(Object.keys(env).sort()).toEqual([...GATE_ENV_WHITELIST, 'SAC_TASK_ID'].sort());
     expect(env.SECRET_TOKEN).toBeUndefined();
     expect(env.SAC_TASK_ID).toBe('t1');
+    // TMPDIR 钉在 <dataDir>/tmp（那也在可写白名单里；跟宿主那个不一定在白名单里的值走会撞只读根）。
+    expect(env.TMPDIR).toBe(path.join(dataDir, 'tmp'));
+    expect(fs.existsSync(env.TMPDIR)).toBe(true);
   });
 
   test('开关关（STRATIX_SANDBOX_RO=0）：不进沙箱、env 仍是全量（旧形态）', async () => {
@@ -383,8 +385,7 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
       env: { PATH: '/usr/bin', SECRET_TOKEN: 'leak-me', STRATIX_SANDBOX_RO: '0' },
     });
 
-    void runner({ command: 'npm run typecheck', cwd: worktree, timeoutMs: 5_000 });
-    await new Promise((resolve) => setImmediate(resolve));
+    await runner({ command: 'npm run typecheck', cwd: worktree, timeoutMs: 5_000 });
 
     expect(calls).toHaveLength(1);
     const call = calls[0];
@@ -405,8 +406,7 @@ describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => 
       logger: (line) => lines.push(line),
     });
 
-    void runner({ command: 'true', cwd: worktree, timeoutMs: 5_000 });
-    await new Promise((resolve) => setImmediate(resolve));
+    await runner({ command: 'true', cwd: worktree, timeoutMs: 5_000 });
 
     expect(calls[0]?.command).toBe('bash');
     expect(lines.some((line) => line.includes(SANDBOX_RO_ENV_VAR))).toBe(true);

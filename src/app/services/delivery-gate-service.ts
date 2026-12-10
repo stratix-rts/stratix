@@ -192,10 +192,13 @@ function buildGateEnv(
   const source = options.env ?? process.env;
   const env: Record<string, string> = {};
   for (const key of GATE_ENV_WHITELIST) {
+    if (key === 'TMPDIR') continue; // TMPDIR 单独钉（见下），不跟宿主的一起走。
     const value = source[key];
     if (value !== undefined && value !== '') env[key] = value;
   }
-  if (env.TMPDIR === undefined) env.TMPDIR = path.join(options.dataDir, 'tmp');
+  // TMPDIR 钉 `<dataDir>/tmp`：它必定在可写白名单里（白名单缺省就含它），
+  //   跟宿主那个不一定在白名单里的 TMPDIR 走 ⇒ 命令写临时文件会撞只读根。
+  env.TMPDIR = path.join(options.dataDir, 'tmp');
   for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
   return env;
 }
@@ -215,6 +218,10 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
   }
   const sandboxOn = options.sandbox ?? parsed.enabled;
   return async (request) => {
+    if (sandboxOn) {
+      // TMPDIR 的落点必须在白名单里，而白名单只给**已存在**的目录 ⇒ 先把它建出来。
+      await fs.mkdir(path.join(options.dataDir, 'tmp'), { recursive: true });
+    }
     return await new Promise((resolve) => {
       const command = 'bash';
       const commandArgs = ['-lc', request.command];
