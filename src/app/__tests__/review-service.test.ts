@@ -6,6 +6,7 @@
  * 调度策略与能力登记表都注入（不读 dataDir 落盘件）；store / persistTask 用真实 core store + 收集数组。
  */
 
+import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -435,9 +436,11 @@ describe('createReviewService.consumeReviewTaskCompleted（裁决回读驱动被
     expect(target?.pipeline?.stage).toBe('queued');
     expect(target?.pipeline?.lastError).toContain('评审 request_changes');
     expect(target?.spec?.version).toBe(2);
+    // R4-02：附注带上上一轮交付的去向（分支 b / HEAD abc / 归档目录 wt-r1）—— 与门禁侧同一句式。
     expect(target?.spec?.notes).toEqual([
       '评审意见：总体要改',
       '[blocker] src/a.ts:12 登录态没清',
+      `上一轮交付已保留：分支 b（HEAD abc、目录 ${path.join(dataDir, 'wt')}-r1），下一轮在同一工作区路径从该提交接着改`,
     ]);
     expect(target?.startedAt).toBeNull();
     expect(target?.endedAt).toBeNull();
@@ -446,6 +449,109 @@ describe('createReviewService.consumeReviewTaskCompleted（裁决回读驱动被
     expect(gitCalls.some((args) => args.includes('worktree'))).toBe(true);
     service.stop();
   });
+
+  it('评审返修也接工作区（SAC FIX5 · R4-02，真 git）：request_changes ⇒ worktree 归档 + workspace 合同改写（新分支 + 上轮 HEAD），按合同重建起步就带上一轮交付', async () => {
+    // 真 git 夹具（与门禁返修真 git 用例同一形状）：源仓库 + 上一轮 worktree（带一个真提交）。
+    const sourceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-review-rework-src-'));
+    const realData = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-review-rework-data-'));
+    try {
+      const gitIn = (cwd: string, args: readonly string[]): Promise<string> =>
+        new Promise((resolve, reject) => {
+          execFile(
+            'git',
+            [...args],
+            { cwd, timeout: 10_000, windowsHide: true },
+            (error, stdout) => (error ? reject(error) : resolve(stdout))
+          );
+        });
+      await gitIn(sourceRoot, ['init', '-q', '-b', 'main']);
+      await gitIn(sourceRoot, ['config', 'user.email', 't@t']);
+      await gitIn(sourceRoot, ['config', 'user.name', 't']);
+      await fs.writeFile(path.join(sourceRoot, 'base.txt'), 'base\n', 'utf8');
+      await gitIn(sourceRoot, ['add', '-A']);
+      await gitIn(sourceRoot, ['commit', '-qm', 'base']);
+      const baseCommit = (await gitIn(sourceRoot, ['rev-parse', 'HEAD'])).trim();
+      const taskId = 'task_review_rework_real';
+      const directory = path.join(realData, 'task-workspaces', taskId, 'worktree');
+      await fs.mkdir(path.dirname(directory), { recursive: true });
+      await gitIn(sourceRoot, ['worktree', 'add', '-b', `stratix/${taskId}`, directory, baseCommit]);
+      // 上一轮的交付：改文件 + 真提交。
+      await fs.writeFile(path.join(directory, 'feature.txt'), '上一轮的交付\n', 'utf8');
+      await gitIn(directory, ['add', '-A']);
+      await gitIn(directory, ['commit', '-qm', 'round-1 delivery']);
+      const roundOneHead = (await gitIn(directory, ['rev-parse', 'HEAD'])).trim();
+      await fs.writeFile(
+        path.join(realData, 'task-workspaces', 'registry.json'),
+        JSON.stringify({
+          version: 1,
+          tasks: [{
+            taskId,
+            sourceRoot,
+            directory,
+            branch: `stratix/${taskId}`,
+            baseRef: 'HEAD',
+            baseCommit,
+            retainRequested: true,
+            state: 'retained',
+            headCommit: roundOneHead,
+            createdAt: '2026-12-10T00:00:00.000Z',
+          }],
+        }),
+        'utf8'
+      );
+
+      const harness = managerWith();
+      harness.store.patch({
+        tasks: [
+          reviewedTask({
+            id: taskId,
+            workspace: { retain: true, baseRef: 'HEAD', branch: `stratix/${taskId}` },
+          }),
+          reviewTask({ output: REVIEW_OUTPUT, reviewOf: { taskId, pool: 'mini-lane', family: 'mini' } }),
+        ],
+      });
+      // 不注 runGit：走缺省 execGateGit（真 git），与门禁侧同一条归档实现。
+      const service = serviceWith(harness, { dataDir: realData });
+      const outcome = await service.consumeReviewTaskCompleted(reviewTask({ output: REVIEW_OUTPUT, reviewOf: { taskId, pool: 'mini-lane', family: 'mini' } }));
+      expect(outcome).toEqual({ action: 'rework', taskId, round: 2 });
+
+      const saved = harness.store.getState().tasks?.find((item) => item.id === taskId);
+      const archivedDirectory = `${directory}-r1`;
+      const nextBranch = `stratix/${taskId}-r2`;
+      // 合同改写（R4-02 的核心）：下一轮认领拿新分支名 + 上一轮 HEAD 当基点。
+      expect(saved?.workspace).toMatchObject({ retain: true, baseRef: roundOneHead, branch: nextBranch });
+      // 附注带上一轮去向（新 worker 找得到上一轮做了什么）。
+      expect(
+        saved?.spec?.notes?.some(
+          (note) =>
+            note.includes('上一轮交付已保留') &&
+            note.includes(`stratix/${taskId}`) &&
+            note.includes(roundOneHead.slice(0, 12)) &&
+            note.includes(archivedDirectory)
+        )
+      ).toBe(true);
+      // 真 git 效果：分支仍在（原提交可解析）、worktree 挪到 -r1、内容原样。
+      expect((await gitIn(sourceRoot, ['rev-parse', '--verify', `stratix/${taskId}`])).trim()).toBe(roundOneHead);
+      await expect(fs.readFile(path.join(archivedDirectory, 'feature.txt'), 'utf8')).resolves.toBe('上一轮的交付\n');
+      expect(await gitIn(sourceRoot, ['worktree', 'list', '--porcelain'])).toContain(archivedDirectory);
+      // 反例的正面（R4-02 病根）：按**改写后的任务合同**做下一轮认领的 prepare（worktree add -b <合同分支> <原路径> <合同基点>）
+      // 必须走得通，且新工作区起步就带着上一轮的交付。修前合同还是旧分支名（被归档 worktree 占着）⇒ 这里会撞死。
+      const contract = saved?.workspace;
+      if (!contract?.branch || !contract.baseRef) throw new Error('夹具前置不成立：任务合同没有改写出分支与基点');
+      await gitIn(sourceRoot, ['worktree', 'add', '-b', contract.branch, directory, contract.baseRef]);
+      await expect(fs.readFile(path.join(directory, 'feature.txt'), 'utf8')).resolves.toBe('上一轮的交付\n');
+      expect((await gitIn(directory, ['rev-parse', 'HEAD'])).trim()).toBe(roundOneHead);
+      // 登记处：目录指向归档位、分支字段不动、仍 retained。
+      const raw = JSON.parse(
+        await fs.readFile(path.join(realData, 'task-workspaces', 'registry.json'), 'utf8')
+      ) as { tasks: { state: string; directory: string; branch: string }[] };
+      expect(raw.tasks[0]).toMatchObject({ state: 'retained', directory: archivedDirectory, branch: `stratix/${taskId}` });
+      service.stop();
+    } finally {
+      await fs.rm(sourceRoot, { recursive: true, force: true });
+      await fs.rm(realData, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('第 2 轮再被要求返修（attempts=2）→ 转副驾 needs_copilot + 挂起提问', async () => {
     const harness = managerWith();
