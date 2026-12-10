@@ -29,7 +29,11 @@
  *     - Atlas 段 AtlasCopilotResultSegment：自身没有时间戳。
  *
  * 分工：本模块（S1）只做纯函数；把真实实体映射成 NeedsYouInput、按实例过滤，是 S2 的事。
+ * 内容拼装与副驾事件包（event-packet.ts，SAC D11）同层共用：task_question 一路的文案从
+ * buildEventPacket 来，两处不再各写一份（文件内 questionDrafts 注）。
  */
+
+import { buildEventPacket } from './event-packet';
 
 /* ------------------------------------------------------------------ *
  * 出参形状
@@ -311,8 +315,16 @@ function taskDrafts(tasks: readonly NeedsYouTaskInput[] | null | undefined): Nee
  * 拉取式任务的阻塞提问（SAC B04）：worker 调 stratix_task_question 问了阻塞问题，在等人回答 ——
  * 相位还是 running，阶段停在 needs_copilot。since 取提问时刻（实体上已有，不编造）。
  * 回答（steer）不在 B04 范围：action 只指向看详情的既有工具。
+ *
+ * 内容拼装走副驾事件包（SAC D11 ②）：title / detail 从 buildEventPacket 的 task_question 路来，
+ * 本函数不再自己写句子 —— 需求门两轮未过的转副驾（needs_copilot，SAC FIX2）也把提问挂在
+ * pipeline.question 上、进同一个类别，同一份拼装器保证两条出口的话长得一致；
+ * 类别键（task_question）与字段形状不动，事件包是内容的拼装器、不是新类别。
  */
-function questionDrafts(tasks: readonly NeedsYouTaskInput[] | null | undefined): NeedsYouDraft[] {
+function questionDrafts(
+  tasks: readonly NeedsYouTaskInput[] | null | undefined,
+  now: number,
+): NeedsYouDraft[] {
   const out: NeedsYouDraft[] = [];
   for (const task of asList(tasks)) {
     const question = task.pipeline?.question;
@@ -323,16 +335,26 @@ function questionDrafts(tasks: readonly NeedsYouTaskInput[] | null | undefined):
     if (text === undefined || id === undefined) continue;
     const missionId = textOf(task.missionId);
     const assumption = textOf(question?.assumption);
+    // 事件包只管内容（title / reason）；since 仍取实体上的 askedAt，动作仍是看详情的既有工具。
+    const packet = buildEventPacket(
+      {
+        kind: 'task_question',
+        taskId: id,
+        title: task.title,
+        question: assumption === undefined ? { text } : { text, assumption },
+      },
+      now,
+    );
     out.push({
       id: `task_question:${id}`,
       kind: 'task_question',
       blockedKind: 'question',
-      title: textOf(task.title) ?? `任务 ${id}`,
+      title: packet.title,
       ...(missionId === undefined ? {} : { missionId }),
       taskId: id,
       since: finiteOrNull(question?.askedAt),
       action: { tool: 'stratix_task_status', args: { task_id: id } },
-      detail: `worker 阻塞在提问上，等回答：${text}${assumption === undefined ? '' : `；worker 的假设：${assumption}`}`,
+      detail: packet.reason,
     });
   }
   return out;
@@ -535,7 +557,7 @@ export function buildNeedsYouSummary(input?: NeedsYouInput | null): NeedsYouSumm
     draftsById.set(draft.id, { ...existing, since: earlierSince(existing.since, draft.since) });
   };
   for (const draft of taskDrafts(source.tasks)) add(draft);
-  for (const draft of questionDrafts(source.tasks)) add(draft);
+  for (const draft of questionDrafts(source.tasks, now)) add(draft);
   for (const draft of missionDrafts(source.missions)) add(draft);
   for (const draft of gateDrafts(source.requirementGates)) add(draft);
   for (const draft of evalLoopDrafts(source.evalLoops)) add(draft);
