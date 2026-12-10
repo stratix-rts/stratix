@@ -429,7 +429,7 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
   }
 
   test('缺省开（没设 STRATIX_SANDBOX_RO）：整个 exec 形态进 bwrap，根是只读的', async () => {
-    const rigS = rig({});
+    const rigS = rig({ env: {} });
     await rigS.wake(plan('task_a'), TICKET);
 
     expect(rigS.spawns).toHaveLength(1);
@@ -451,7 +451,7 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
   });
 
   test('可写白名单逐项：任务 worktree + <dataDir>/tmp + /tmp（git 目录没有就不给）', async () => {
-    const rigS = rig({});
+    const rigS = rig({ env: {} });
     await rigS.wake(plan('task_a'), TICKET);
 
     const spawn = rigS.spawns[0];
