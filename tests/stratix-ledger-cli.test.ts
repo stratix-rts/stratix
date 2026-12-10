@@ -8,7 +8,9 @@
  *   - note 追加（不回写库）+ rebuild 保留 notes + verify 对 notes 不误报；
  *   - rebuild 幂等（两次逐字节同）；
  *   - 孤儿投影清除；
- *   - 库文件缺失 → 明确报错 exit 1；未知命令 → usage exit 2。
+ *   - 库文件缺失 → 明确报错 exit 1；未知命令 → usage exit 2；
+ *   - 滞后快照防线（SAC FIX6 · L1-M3）：比快照新的投影不被旧快照回写、孤儿隔离进
+ *     ledger/orphaned/、verify 两种结论都明示比对基准（快照 mtime）。
  */
 
 import { spawnSync } from 'child_process';
@@ -19,12 +21,32 @@ import * as path from 'path';
 import { Database } from '@/stratix-database/sqlite-adapter';
 
 import {
+  composeLedgerFile,
+  ledgerTaskRowFromRecord,
+} from '@/core/ledger/ledger-projection';
+
+import {
   ensureCharacterTasksTable,
   upsertTask,
   type PersistedTaskRecord,
 } from '@/app/services/persistence/task-record-dao';
 
 const CLI = path.join(__dirname, '..', 'scripts', 'stratix-ledger.mjs');
+
+/** 任务记录工厂（夹具与 L1-M3 用例共用：造「引擎内存已推进」的投影渲染也要用它）。 */
+function record(id: string, patch: Partial<PersistedTaskRecord> = {}): PersistedTaskRecord {
+  return {
+    id,
+    characterId: 'ch_demo',
+    prompt: `CLI 自测任务 ${id}`,
+    status: 'queued',
+    output: '',
+    createdAt: 1_700_000_000_000 + Number(id.slice(-2)),
+    startedAt: null,
+    endedAt: null,
+    ...patch,
+  };
+}
 
 interface Fixture {
   readonly dataDir: string;
@@ -39,17 +61,6 @@ async function makeFixture(): Promise<Fixture> {
   await db.initialize();
   const like = db as never;
   ensureCharacterTasksTable(like);
-  const record = (id: string, patch: Partial<PersistedTaskRecord> = {}): PersistedTaskRecord => ({
-    id,
-    characterId: 'ch_demo',
-    prompt: `CLI 自测任务 ${id}`,
-    status: 'queued',
-    output: '',
-    createdAt: 1_700_000_000_000 + Number(id.slice(-2)),
-    startedAt: null,
-    endedAt: null,
-    ...patch,
-  });
   upsertTask(like, record('task_c01'));
   upsertTask(
     like,
@@ -290,5 +301,53 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     expect(listed.status).toBe(0);
     expect(listed.stderr).toContain('清理陈旧重建哨兵');
     expect(fs.existsSync(sentinel)).toBe(false);
+  });
+
+  // ===== 滞后快照防线（SAC FIX6 · L1-M3）：CLI 读的是磁盘快照，不是活真相 =====
+
+  it('比快照新的投影不被旧快照回写：引擎已推进 completed，滞后 rebuild 不得回退到 queued（修前被回退）', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    // 引擎内存已把 task_c01 推到 completed（引擎侧 syncTask 同步把投影写成 completed 渲染），
+    //   但磁盘快照还停在 queued（100ms 防抖未落 / 引擎运行中）——此刻 CLI 只能读到滞后快照。
+    const completed = ledgerTaskRowFromRecord(
+      record('task_c01', {
+        status: 'completed',
+        startedAt: 1_700_000_050_000,
+        endedAt: 1_700_000_060_000,
+      })
+    );
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_c01'), composeLedgerFile(completed, null));
+
+    const again = run(['rebuild'], fx.dataDir);
+    expect(again.status).toBe(0);
+    // 明示滞后：跳过计数 + 快照 mtime 打进 stdout，逐条原因打进 stderr。
+    expect(again.stdout).toContain('跳过比快照新的投影');
+    expect(again.stdout).toContain('快照 mtime=');
+    expect(again.stderr).toContain('比快照新');
+    expect(again.stderr).toContain('task_c01');
+    // 关键反例断言：completed 渲染没被滞后快照回退（修前 rebuild 直接覆盖回 '- phase: queued'）。
+    expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_c01'), 'utf8')).toContain('- phase: completed');
+
+    // verify 同口径明示比对基准：completed 投影 vs 滞后快照如实报漂移（不是虚假的「一切正常」），
+    //   并在 stderr 说明结论以快照为界（修前同样的比对却伪装成绝对真相，不提滞后）。
+    const drift = run(['verify'], fx.dataDir);
+    expect(drift.status).toBe(1);
+    expect(drift.stdout).toContain('DRIFT mismatch\ttask_c01');
+    expect(drift.stdout).toContain('快照 mtime=');
+    expect(drift.stderr).toContain('比对基准 = 磁盘快照');
+  });
+
+  it('孤儿投影隔离到 ledger/orphaned/：任务行不在快照里 ≠ 真孤儿（活引擎可能尚未落盘），修前直接 unlink 删错不可恢复', () => {
+    expect(run(['rebuild'], fx.dataDir).status).toBe(0);
+    fs.writeFileSync(ledgerFile(fx.dataDir, 'task_gone'), '# task_gone 幽灵\n');
+    const removed = run(['rebuild'], fx.dataDir);
+    expect(removed.status).toBe(0);
+    expect(removed.stdout).toContain('清除孤儿 1 个');
+    expect(fs.existsSync(ledgerFile(fx.dataDir, 'task_gone'))).toBe(false);
+    // 隔离而不是销毁：原文件进 orphaned/，可随时挪回来。
+    const quarantined = path.join(fx.ledgerDir, 'orphaned', 'task_gone.md');
+    expect(fs.readFileSync(quarantined, 'utf8')).toBe('# task_gone 幽灵\n');
+    expect(removed.stderr).toContain('隔离孤儿投影');
+    expect(removed.stderr).toContain('task_gone');
   });
 });
