@@ -155,6 +155,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '用 stratix_capability_get（不带 key）列全部记录确认 key 的写法；新 worker 用 stratix_worker_profile_set 登记',
   },
+  unknown_pool: {
+    message: '这个池名不在调度策略里',
+    retryable: false,
+    hint: '先用 stratix_dispatch_policy_get 看现有池名（池名：小写字母开头，其后小写字母 / 数字 / -，最长 40 位）；要用的池还没定义就用 stratix_dispatch_policy_set 在 pools 里定义，或改成已有的池',
+  },
   no_claimable_task: {
     message: '没有可认领的任务',
     retryable: true,
@@ -184,11 +189,6 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '认领 epoch 对不上：租约已过期，旧 epoch 的调用一律作废',
     retryable: false,
     hint: '租约过期后 claim_epoch 已递增：重新用 stratix_task_claim 认领这条任务后再报结局；之后在到期前用 stratix_task_heartbeat 续租',
-  },
-  unknown_pool: {
-    message: '这个池名不在调度策略里',
-    retryable: false,
-    hint: '先用 stratix_dispatch_policy_get 看现有池名（池名：小写字母开头，其后小写字母 / 数字 / -，最长 40 位）；要用的池还没定义就用 stratix_dispatch_policy_set 在 pools 里定义，或改成已有的池',
   },
   internal_error: {
     message: '内部异常',

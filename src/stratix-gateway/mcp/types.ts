@@ -94,7 +94,12 @@ export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 export interface JsonSchemaProperty {
   readonly type?: string | readonly string[];
   readonly description?: string;
-  readonly enum?: readonly string[];
+  /**
+   * 取值词表。允许 null 的可枚举字段要把 `null` **写进 enum**（如 competence.*）：
+   * schema 广播出去后，合规的客户端侧校验器按 JSON Schema 语义把 enum 当无条件约束，
+   * enum 不含 null 就会拒掉服务端其实收的 null（wave-a 评审收修 A0-5）。
+   */
+  readonly enum?: readonly (string | null)[];
   readonly items?: JsonSchemaProperty;
   readonly properties?: Readonly<Record<string, JsonSchemaProperty>>;
   readonly required?: readonly string[];
@@ -243,6 +248,12 @@ export type McpErrorCode =
    */
   | 'capability_not_found'
   /**
+   * 画像上的 `pool` 不是调度策略里已定义的池名（wave-a 评审收修 A2-4；docs/MCP-SPEC.md §2.30 / 附录 A）。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_dispatch_policy_get 看现有池、
+   *   或先 stratix_dispatch_policy_set 定义池，而不是反复换着拼写重试。失败信封带 details.pool。
+   */
+  | 'unknown_pool'
+  /**
    * 拉取式认领的四个专用码（SAC A1，docs/MCP-SPEC.md §2.32 / 附录 A）。
    * why 分四码而不并成「认领失败」一码：四者要给模型**不同的下一步** ——
    *   no_claimable_task / claim_conflict 可重试（等一等、换下一条候选），
@@ -261,12 +272,6 @@ export type McpErrorCode =
    */
   | 'task_not_held'
   | 'claim_epoch_mismatch'
-  /**
-   * 画像上的 `pool` 不是调度策略里已定义的池名（wave-a 评审收修 A2-4；docs/MCP-SPEC.md §2.30 / 附录 A）。
-   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_dispatch_policy_get 看现有池、
-   *   或先 stratix_dispatch_policy_set 定义池，而不是反复换着拼写重试。失败信封带 details.pool。
-   */
-  | 'unknown_pool'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——

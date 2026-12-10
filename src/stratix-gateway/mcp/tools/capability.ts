@@ -352,10 +352,10 @@ export const capabilityGetTool: ToolSpec = {
 const COMPETENCE_SCHEMA: JsonSchemaProperty = {
   type: 'object',
   properties: {
-    code: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS], description: `${TIER_DESCRIPTION}（code 族）` },
-    docs: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS], description: `${TIER_DESCRIPTION}（docs 族）` },
-    ui: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS], description: `${TIER_DESCRIPTION}（ui 族）` },
-    analysis: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS], description: `${TIER_DESCRIPTION}（analysis 族）` },
+    code: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS, null], description: `${TIER_DESCRIPTION}（code 族）` },
+    docs: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS, null], description: `${TIER_DESCRIPTION}（docs 族）` },
+    ui: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS, null], description: `${TIER_DESCRIPTION}（ui 族）` },
+    analysis: { type: ['string', 'null'], enum: [...COMPETENCE_TIERS, null], description: `${TIER_DESCRIPTION}（analysis 族）` },
   },
   additionalProperties: false,
 };

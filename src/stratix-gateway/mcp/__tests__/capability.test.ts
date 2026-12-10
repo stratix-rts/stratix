@@ -58,7 +58,7 @@ interface SchemaNode {
   readonly properties?: Record<string, SchemaNode>;
   readonly required?: readonly string[];
   readonly additionalProperties?: boolean;
-  readonly enum?: readonly string[];
+  readonly enum?: readonly (string | null)[];
   readonly minimum?: number;
   readonly maximum?: number;
   readonly maxLength?: number;
@@ -484,7 +484,13 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(Object.keys(competence.properties ?? {})).toEqual(['code', 'docs', 'ui', 'analysis']);
       expect(competence.additionalProperties).toBe(false);
       expect(competence.properties?.code.type).toEqual(['string', 'null']);
-      expect(competence.properties?.code.enum).toEqual([...COMPETENCE_TIERS]);
+      // enum 必须含 null：描述承诺「null = 这个族回到 unknown」，实现也收；不含就是自相矛盾的 schema
+      // （合规的客户端侧校验器会按 enum 拒掉这个 null —— wave-a 评审收修 A0-5）。
+      expect(competence.properties?.code.enum).toEqual([...COMPETENCE_TIERS, null]);
+      for (const family of ['docs', 'ui', 'analysis'] as const) {
+        expect(competence.properties?.[family].type).toEqual(['string', 'null']);
+        expect(competence.properties?.[family].enum).toEqual([...COMPETENCE_TIERS, null]);
+      }
 
       // 模态：起始六项，逐项声明；声明里的键是线上的 via_tool。
       const modalities = fields.modalities as SchemaNode;
@@ -1032,6 +1038,35 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(error?.code).toBe('internal_error');
       expect(error?.hint).toContain('没有落盘');
       expect(fs.readdirSync(dataDir)).toEqual([CAPABILITY_REGISTRY_FILENAME]);
+    });
+  });
+
+  describe('stratix_worker_profile_set · inputSchema 与实现一致（wave-a 评审收修 A0-5）', () => {
+    it('competence.* 的 enum 含 null：四个族的 null 都真的过 schema 门，语义是「这个族回到 unknown」', async () => {
+      const host = makeHost();
+      await call(host, 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: 'hard', docs: 'medium', ui: 'hard', analysis: 'simple' } },
+      });
+      const result = await call(host, 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: null, docs: null, ui: null, analysis: null } },
+      });
+      expect(envelopeOf(result).data?.record).toMatchObject({
+        competence: { code: 'unknown', docs: 'unknown', ui: 'unknown', analysis: 'unknown' },
+      });
+      expect(envelopeOf(result).data?.changed).toEqual(['competence']);
+    });
+
+    it('词表外的档位照旧在门口拒，文案把 null 一并列为合法取值', async () => {
+      const result = await call(makeHost(), 'stratix_worker_profile_set', {
+        key: KEY,
+        patch: { competence: { code: 'high' } },
+      });
+      const error = envelopeOf(result).error;
+      expect(error?.code).toBe('invalid_arguments');
+      expect(error?.message).toContain('competence.code 只能是：simple / medium / hard / unknown / null');
+      expect(fs.existsSync(target)).toBe(false);
     });
   });
 });

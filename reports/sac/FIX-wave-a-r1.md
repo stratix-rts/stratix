@@ -22,7 +22,7 @@
 | 4 | A0-3 副驾端点缺件 | major | **已修** | `224de823` |
 | 5 | A2-1 策略没有消费者 | major | 待核 | — |
 | 6 | A2-3 / A2-4 / A2-6 池名两套规范 / 档位两份实现 | major | **已修** | （提交号见 §2 该条） |
-| 7 | A0-5 inputSchema 与实现不一致 | major | 进行中 | — |
+| 7 | A0-5 inputSchema 与实现不一致 | major | **已修** | （提交号见 §2 该条） |
 | 8 | B06a-1 deny 清单与 S00 不一致 | major | 进行中 | — |
 | 9 | B06a-7 `--config-override` 替换语义没写明 | major | 进行中 | — |
 | 10 | A1-1 / A1-2 认领原子性只在单进程 | major | 未修（见 §4） | — |
@@ -56,6 +56,16 @@
   - **池名规范**：`validate.ts` 新增 `DISPATCH_POLICY_POOL_NAME_PATTERN = /^[a-z][a-z0-9-]{0,39}$/` 与 `DISPATCH_POLICY_POOL_NAME_MAX_LENGTH = 40`，只加在 `pools` 的键上；类别名 / 保留类别名仍是宽规范。
   - **档位判定只剩一份实现**：`DEFAULT_TIER_FLOOR` 由 `COMPETENCE_TIERS.filter((tier) => tierCovers(tier, difficulty))` 生成，取值与原表逐项相同。
 - 用例：`validate.test.ts` +2、`defaults.test.ts` +1、`patch.test` +4、`mcp/__tests__/capability.test.ts` +6、新文件 `mcp/__tests__/pool-semantics.test.ts`（5 条跨切片：策略定义池 × 画像写 pool、池名只有一种写法、策略改了立即生效、副驾端点同一条规则、缺省 tierFloor × `tierCovers` × B05 匹配泵）。定向 19 份 369 passed；`src/architecture` 5 份 31 passed。
+
+### A0-5（major，已修，提交号见本单下一条提交）
+
+- 修了什么（按「显式接受 null」这一支，以实现为准：实现本就收 null、描述也写明「null = 这个族回到 unknown」）：`stratix_worker_profile_set` 的 `competence.code / docs / ui / analysis` 的 `enum` 补上 `null`；`JsonSchemaProperty.enum` 的类型放宽为 `readonly (string | null)[]`；schema 门的 `enum` 不再对 `null` 跳过（enum 含 `null` 才收，与客户端侧校验器同一口径），错误文案把 `null` 列为合法取值。
+- 用例：`tool-contract.test.ts` 新增契约自洽检查（全工具面递归：type 含 `null` ⇔ enum 含 `null`）；`validation.test.ts` +1（enum 含 null 才收 null）；`capability.test.ts` 既有断言改为含 null，并 +2（四个族的 null 过门回到 unknown / 词表外档位的文案列出 null）。`src/stratix-gateway/mcp` 全目录 29 份 653 passed。
+- 对外行为不变：工具面里「type 含 null 且带 enum」的字段只有这四个，它们本就收 null。
+
+### 订正：`unknown_pool` 在错误码目录里的位置
+
+- 提交 `f0eba85c` 把 `unknown_pool` 放在 `internal_error` 的紧前一位，结果 B04 的 `pull-result.test.ts`「持有校验两码排在 internal_error 之前」红了（那条用例按相对位置钉住 `task_not_held` / `claim_epoch_mismatch` 紧挨 `internal_error`）；当时的定向集没含这份文件，全量 jest 才会暴露。**下一条提交把它挪到 `capability_not_found` 之后**（与 A0 的 `unknown_label` / `capability_not_found` 相邻；`internal_error` 之前、`task_scope_violation` 仍是末位这两条约束不变），B04 的用例一字未改、恢复为绿。这是 `f0eba85c` 的一个回归，已在本单内修掉。
 
 ## 3. 与裁决的偏差与取舍
 
