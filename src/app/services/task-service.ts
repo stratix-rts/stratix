@@ -192,6 +192,8 @@
  *   泵跳过 pull 任务（见上方「拉取式任务」一节）。
  *   SAC B04 追加 worker 协议：显式结局 completePullTask / failPullTask / askPullTaskQuestion 与回合收尾
  *   endPullTaskRound（回合结束不算交付）；裁决本身是纯函数（core/task/worker-result.ts），这里只做读-判-写。
+ *   SAC FIX2 · F-05 追加拉取式回合执行环 runPullTaskRound：给认领持有中的 pull 任务跑一轮 worker transport，
+ *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
@@ -2148,6 +2150,42 @@ export type PullRoundEndOutcome =
       readonly attempts?: number;
     };
 
+/** 拉取式回合的起跑入参（SAC FIX2 · F-05）：谁叫 worker 开工，谁调它（泵的唤醒适配器）。 */
+export interface PullRoundRunRequest {
+  readonly taskId: string;
+  /**
+   * 跑这一轮的 agent 种类（worker 的 runtime）；缺省 = 任务此刻所挂角色档案的 agentKind。
+   * 待领池占位角色没绑 kind、调用方又没给 ⇒ 起不了回合（no_runtime）。
+   */
+  readonly agentKind?: AgentKind;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch）；缺省 = 任务当前认领记录的 epoch。
+   * 回合结束时原样交给 endPullTaskRound 做 fencing：回合跑到一半任务被重新认领 ⇒ 这一轮的结束不动它。
+   */
+  readonly claimEpoch?: number;
+}
+
+/** 回合起不了时的拒绝码。 */
+export type PullRoundRunRefusal =
+  | 'task_not_found'
+  | 'not_claimed'
+  | 'stale_round'
+  | 'round_in_flight'
+  | 'no_runtime';
+
+export type PullRoundRunOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** transport 结束那一刻 endPullTaskRound 的裁决（failed = 回合结束无结果；kept = 已有显式结局 / 提问挂起 / 旧回合）。 */
+      readonly round: PullRoundEndOutcome;
+    }
+  | {
+      readonly ok: false;
+      readonly code: PullRoundRunRefusal;
+      readonly message: string;
+    };
+
 /** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
 export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
 /**
@@ -2303,6 +2341,13 @@ export interface TaskService {
    * push 任务与本方法无关（裁决里判 not_pull，不动）。
    */
   endPullTaskRound(request: PullRoundEndRequest): PullRoundEndOutcome;
+  /**
+   * 发起一条拉取式任务的回合（SAC FIX2 · F-05）：给认领持有中的 pull 任务跑一轮 worker transport。
+   * transport 一结束（done / error / 流结束 / 抛错，四条路都算）就调 endPullTaskRound ——
+   * 回合结束不算交付：没有显式 complete / fail ⇒ failed + worker_exited_without_result。
+   * 同一条任务在本进程至多一轮在途；回合结束即清（不留句柄、不起定时器）。
+   */
+  runPullTaskRound(request: PullRoundRunRequest): Promise<PullRoundRunOutcome>;
   /**
    * 签发一张唤醒票（SAC A1；泵在后续切片调用）。纯内存票台：进程重启即清空，在途票作废。
    * 票面第一条任务提示是首选 —— 签发起 90 秒内别的 worker 不能领它（软预留）。
@@ -3363,6 +3408,124 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       reason: WORKER_EXITED_WITHOUT_RESULT,
       attempts: verdict.pipeline.attempts,
     };
+  };
+
+  // ---- 拉取式回合（SAC FIX2 · F-05）：发起 pull 回合的执行环 ----
+
+  /** 在途的拉取式回合（taskId）：同一条任务在本进程至多一轮；回合一结束就清，不持定时器。 */
+  const pullRoundsInFlight = new Set<string>();
+
+  /**
+   * 给认领持有中的 pull 任务跑一轮 worker transport，transport 结束处收尾（回合结束不算交付，SAC B04）。
+   *
+   * why 单独一条执行环、不复用派单式的 runTaskInner：pull 任务认领时就已经是 running（不走 startTask），
+   *   完成与否只认 worker 的显式结局（complete / fail），transport 结束本身不是结局 —— 四条结束路径
+   *   （done / error / 流结束 / 抛错）一律交 endPullTaskRound 裁决：
+   *   · worker 静默退出（没报结局）⇒ failed + worker_exited_without_result + attempts + 1；
+   *   · 回合里已经显式 complete / fail 过 ⇒ 终态不改写（kept / already_settled）；
+   *   · 阻塞提问挂着（needs_copilot）⇒ 不判失败（kept / question_pending）；
+   *   · 回合跑到一半任务被重新认领 ⇒ 旧回合的结束不动它（kept / stale_round，靠起跑时的 epoch）。
+   * 租约 / 轮询 / 工作区都沿用认领时的现场（pullWorkspaces）；谁来叫它开工（泵的唤醒适配器）不在本函数里。
+   */
+  const runPullTaskRound = async (request: PullRoundRunRequest): Promise<PullRoundRunOutcome> => {
+    const taskId = request.taskId;
+    const task = coreTaskById(taskId);
+    if (!task) return { ok: false, code: 'task_not_found', message: `任务 ${taskId} 不存在` };
+    const claim = task.claim;
+    if (!isPullTask(task) || task.status !== 'running' || !claim) {
+      return {
+        ok: false,
+        code: 'not_claimed',
+        message: `任务 ${taskId} 不是认领持有中的拉取式任务（status=${task.status}），起不了回合`,
+      };
+    }
+    const claimEpoch = request.claimEpoch ?? claim.epoch;
+    if (claimEpoch !== claim.epoch) {
+      return {
+        ok: false,
+        code: 'stale_round',
+        message: `任务 ${taskId} 的认领 epoch 是 ${claim.epoch}，这一轮带的是 ${claimEpoch}：任务已被重新认领，旧回合不再起跑`,
+      };
+    }
+    if (pullRoundsInFlight.has(taskId)) {
+      return { ok: false, code: 'round_in_flight', message: `任务 ${taskId} 已有一轮回合在本进程在途` };
+    }
+    const character = characterById(task.characterId);
+    const kind = request.agentKind ?? character?.agentKind ?? null;
+    if (!character || !kind) {
+      return {
+        ok: false,
+        code: 'no_runtime',
+        message: `任务 ${taskId} 起不了回合：没有可用的 agent 种类（任务所挂角色没绑 kind，调用方也没给 agentKind）`,
+      };
+    }
+    const lease = pullWorkspaces.get(taskId) ?? null;
+    const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
+    const prompt = buildTaskPrompt(
+      character,
+      task.prompt,
+      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      undefined,
+      {
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
+        workspaceBlock: buildTaskWorkspaceBlock({
+          taskId,
+          cwd: lease?.cwd ?? null,
+          branch: lease?.branch ?? null,
+        }),
+      }
+    );
+
+    pullRoundsInFlight.add(taskId);
+    let output = '';
+    /** transport 结束处：把这一轮的输出尾部与起跑时的 epoch 交给回合收尾（裁决是纯函数，这里只转交）。 */
+    const end = (): PullRoundRunOutcome => ({
+      ok: true,
+      task_id: taskId,
+      round: endPullTaskRound({ taskId, outputTail: output, claimEpoch }),
+    });
+    try {
+      const transport = transportFor(kind, taskId);
+      recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
+      recorder.step(taskId, '拉取式回合开始', `agent=${kind} worker=${claim.workerId} epoch=${claimEpoch}`);
+      for await (const event of transport.spawn(prompt, {
+        sessionId: null,
+        ...executionOptionsFor(task),
+        cwd,
+        executionEnvironment: lease?.executionEnvironment ?? {},
+      })) {
+        if (event.type === 'message') {
+          output += event.text;
+          continue;
+        }
+        if (event.type === 'session') {
+          rememberTaskSessionId(taskId, kind, event.sessionId);
+          continue;
+        }
+        if (event.type === 'done') {
+          if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
+          recorder.outputTail(taskId, output);
+          return end();
+        }
+        if (event.type === 'error') {
+          // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
+          reportTransportError(kind, event.code);
+          recorder.outputTail(taskId, output);
+          logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);
+          return end();
+        }
+      }
+      // 流自然结束却没有 done / error：runtime 契约上不该发生 —— 对 pull 任务同样只是回合结束。
+      recorder.outputTail(taskId, output);
+      return end();
+    } catch (error) {
+      recorder.outputTail(taskId, output);
+      logger(`[task-service] 拉取式回合抛错（任务 ${taskId}）：${describe(error)}`);
+      return end();
+    } finally {
+      pullRoundsInFlight.delete(taskId);
+    }
   };
 
   /** 租约巡检器（SAC A1）：start() 时起、stop() 时清 —— 定时器不吊住进程（unref）。 */
@@ -5112,6 +5275,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     failPullTask,
     askPullTaskQuestion,
     endPullTaskRound,
+    runPullTaskRound,
     issueWakeTicket: (input: {
       readonly workerId: string;
       readonly taskHints: readonly string[];

@@ -5257,3 +5257,216 @@ describe('fencing 必选：报结局必须带对的认领 epoch（SAC FIX2 · F-
     expect(h.service.completePullTask({ ...bare(task.id), claimEpoch: 3, summary: '新回合的交付' })).toMatchObject({ ok: true });
   });
 });
+
+// ============================================================================
+// SAC FIX2 · F-05：拉取式回合执行环 —— transport 一结束就调回合收尾（回合结束不算交付）
+//   端到端走假 transport：认领 → runPullTaskRound（真的 spawn）→ transport 结束 → endPullTaskRound → 任务终态。
+// ============================================================================
+
+describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）', () => {
+  const message = (text: string): TransportEvent => ({ type: 'message', text });
+  const done = (text: string): TransportEvent => ({ type: 'done', exitCode: 0, text, sessionId: null });
+  const taskOf = (h: PullHarness, taskId: string): CharacterTask => h.store.getState().tasks!.find((entry) => entry.id === taskId)!;
+
+  test('worker 静默退出（只吐了文本、没报结局）⇒ 任务 failed + worker_exited_without_result + attempts + 1', async () => {
+    const h = makePullHarness({ scripts: [scripted(message('做了一半'))] });
+    const task = await claimedPull(h);
+
+    expect(await h.service.runPullTaskRound({ taskId: task.id })).toEqual({
+      ok: true,
+      task_id: task.id,
+      round: {
+        ok: true,
+        task_id: task.id,
+        status: 'failed',
+        action: 'failed',
+        reason: 'worker_exited_without_result',
+        attempts: 2,
+      },
+    });
+    const settled = taskOf(h, task.id);
+    expect(settled.status).toBe('failed');
+    expect(settled.output.startsWith('worker_exited_without_result')).toBe(true);
+    expect(settled.output.endsWith('做了一半')).toBe(true);
+    expect(settled.pipeline).toEqual({ stage: 'implementing', attempts: 2, lastError: 'worker_exited_without_result' });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed', 'task.failed']);
+    expect(h.persisted.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
+    // 真的跑了一轮 worker：派单信封带任务指令与【任务工作区】块；会话一次性（不复用聊天会话）。
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].kind).toBe('claude-code');
+    expect(h.calls[0].options).toMatchObject({ sessionId: null });
+    expect(h.calls[0].prompt).toContain(task.prompt);
+    expect(h.calls[0].prompt).toContain('【任务工作区】');
+  });
+
+  test('transport 正常吐 done（回合走完）但 worker 没调 complete ⇒ 同样按失败收：回合结束不是交付', async () => {
+    const h = makePullHarness({ scripts: [scripted(message('我觉得做完了'), done('我觉得做完了'))] });
+    const task = await claimedPull(h);
+
+    expect(await h.service.runPullTaskRound({ taskId: task.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result', attempts: 2 },
+    });
+    expect(taskOf(h, task.id)).toMatchObject({ status: 'failed', pipeline: { stage: 'implementing', attempts: 2 } });
+  });
+
+  test('transport 出错退出 / 事件流抛错 ⇒ 两条结束路径都收尾成 failed（不留一直 running 的任务）', async () => {
+    const crashed = makePullHarness({ scripts: [scripted({ type: 'error', message: '进程非 0 退出', code: 'nonzero_exit' })] });
+    const crashedTask = await claimedPull(crashed);
+    expect(await crashed.service.runPullTaskRound({ taskId: crashedTask.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result', attempts: 2 },
+    });
+    expect(taskOf(crashed, crashedTask.id).status).toBe('failed');
+
+    const throwing = makePullHarness({
+      scripts: [
+        async function* () {
+          yield message('开头');
+          throw new Error('事件流炸了');
+        },
+      ],
+    });
+    const thrownTask = await claimedPull(throwing);
+    expect(await throwing.service.runPullTaskRound({ taskId: thrownTask.id })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result', attempts: 2 },
+    });
+    expect(taskOf(throwing, thrownTask.id).status).toBe('failed');
+  });
+
+  test('回合里已经显式 complete 过 ⇒ 回合结束不动它：任务仍是 completed，attempts 不加', async () => {
+    let h!: PullHarness;
+    let taskId!: string;
+    const completing: Script = async function* () {
+      yield message('干完了');
+      // worker 在回合里调了 stratix_task_complete（同一进程内的服务入口）。
+      h.service.completePullTask({ taskId, workerId: 'worker-a', claimEpoch: 1, summary: '登录页做完，42 条用例全过', commit: 'abc1234' });
+      yield done('干完了');
+    };
+    h = makePullHarness({ scripts: [completing] });
+    taskId = (await claimedPull(h)).id;
+
+    expect(await h.service.runPullTaskRound({ taskId })).toEqual({
+      ok: true,
+      task_id: taskId,
+      round: { ok: true, task_id: taskId, status: 'completed', action: 'kept', reason: 'already_settled' },
+    });
+    expect(taskOf(h, taskId)).toMatchObject({
+      status: 'completed',
+      output: '登录页做完，42 条用例全过',
+      pipeline: { stage: 'delivered', attempts: 1, commit: 'abc1234' },
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed', 'task.completed']);
+    expect(h.persisted.at(-1)).toMatchObject({ id: taskId, status: 'completed' });
+  });
+
+  test('阻塞提问挂着 ⇒ 回合结束不判失败（kept / question_pending），任务还认领着；在途记录已清，下一轮起得来', async () => {
+    let h!: PullHarness;
+    let taskId!: string;
+    const asking: Script = async function* () {
+      yield message('有个问题得先问');
+      h.service.askPullTaskQuestion({ taskId, workerId: 'worker-a', claimEpoch: 1, question: '登录用哪种鉴权？', blocking: true });
+    };
+    h = makePullHarness({ scripts: [asking] });
+    taskId = (await claimedPull(h)).id;
+
+    expect(await h.service.runPullTaskRound({ taskId })).toMatchObject({
+      ok: true,
+      round: { status: 'running', action: 'kept', reason: 'question_pending' },
+    });
+    expect(taskOf(h, taskId)).toMatchObject({ status: 'running', pipeline: { stage: 'needs_copilot', attempts: 1 } });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+    // 第二轮：不再是 round_in_flight（上一轮结束即清）；提问还挂着 ⇒ 仍不判失败。
+    expect(await h.service.runPullTaskRound({ taskId })).toMatchObject({ ok: true, round: { action: 'kept', reason: 'question_pending' } });
+    expect(h.calls).toHaveLength(2);
+  });
+
+  test('同一条任务在本进程至多一轮在途：第二轮被拒且不重复 spawn；首轮结束后在途记录清掉', async () => {
+    const gate = gated([message('开头')], [done('开头')]);
+    const h = makePullHarness({ scripts: [gate.script] });
+    const task = await claimedPull(h);
+
+    const first = h.service.runPullTaskRound({ taskId: task.id });
+    await flush();
+    expect(h.calls).toHaveLength(1);
+    await expect(h.service.runPullTaskRound({ taskId: task.id })).resolves.toMatchObject({ ok: false, code: 'round_in_flight' });
+    expect(h.calls).toHaveLength(1);
+
+    gate.release();
+    await expect(first).resolves.toMatchObject({ ok: true, round: { action: 'failed', attempts: 2 } });
+    // 在途记录已清：再起一轮报的是「不在办」，不是「在途」。
+    await expect(h.service.runPullTaskRound({ taskId: task.id })).resolves.toMatchObject({ ok: false, code: 'not_claimed' });
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test('起不了回合的四种：任务不存在 / 还没认领 / 带的是旧 epoch / 所挂角色没绑 kind —— 一次都不 spawn', async () => {
+    const queuedHarness = makePullHarness();
+    const queued = enqueuePull(queuedHarness);
+    await expect(queuedHarness.service.runPullTaskRound({ taskId: 'task_nope' })).resolves.toMatchObject({ ok: false, code: 'task_not_found' });
+    await expect(queuedHarness.service.runPullTaskRound({ taskId: queued.id })).resolves.toMatchObject({ ok: false, code: 'not_claimed' });
+    expect(queuedHarness.calls).toHaveLength(0);
+
+    const h = makePullHarness();
+    const claimed = await claimedPull(h);
+    await expect(h.service.runPullTaskRound({ taskId: claimed.id, claimEpoch: 2 })).resolves.toMatchObject({
+      ok: false,
+      code: 'stale_round',
+      message: expect.stringContaining('认领 epoch 是 1，这一轮带的是 2'),
+    });
+    h.setState({ characters: [{ ...poolCharacter, agentKind: null }] });
+    await expect(h.service.runPullTaskRound({ taskId: claimed.id })).resolves.toMatchObject({ ok: false, code: 'no_runtime' });
+    expect(h.calls).toHaveLength(0);
+    expect(taskOf(h, claimed.id)).toMatchObject({ status: 'running', claim: { epoch: 1 } });
+    // 调用方给了 agentKind 就不靠角色档案：起得来，照常跑完一轮并收尾。
+    await expect(h.service.runPullTaskRound({ taskId: claimed.id, agentKind: 'claude-code' })).resolves.toMatchObject({
+      ok: true,
+      round: { action: 'failed', attempts: 2 },
+    });
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test('回合跑到一半任务被重新认领 ⇒ 旧回合的结束不动新认领（kept / stale_round）', async () => {
+    let h!: PullHarness;
+    let taskId!: string;
+    const reClaimedMidway: Script = async function* () {
+      yield message('旧回合还在跑');
+      // 「过期 → 重新认领」现在没有入口：直接把认领记录换成新一份（epoch 已递增），等价于别的 worker 重新认领。
+      h.store.setState((state) => ({
+        ...state,
+        tasks: state.tasks!.map((entry) =>
+          entry.id === taskId ? { ...entry, claim: { ...entry.claim!, epoch: 3 } } : entry,
+        ),
+      }));
+      yield done('旧回合还在跑');
+    };
+    h = makePullHarness({ scripts: [reClaimedMidway] });
+    taskId = (await claimedPull(h)).id;
+
+    expect(await h.service.runPullTaskRound({ taskId })).toMatchObject({
+      ok: true,
+      round: { status: 'running', action: 'kept', reason: 'stale_round' },
+    });
+    expect(taskOf(h, taskId)).toMatchObject({ status: 'running', claim: { epoch: 3 }, pipeline: { attempts: 1 } });
+  });
+
+  test('回合里租约到点了、还没人重新认领 ⇒ 这一轮自己收尾（起跑时的 epoch 随回合结束交出去）', async () => {
+    let h!: PullHarness;
+    let taskId!: string;
+    const outlivesLease: Script = async function* () {
+      yield message('干得慢');
+      h.time.tick(60_000);
+      h.service.heartbeatPullTask(taskId); // 顺带扫租约：标过期、epoch 1 → 2
+      yield message('还没做完');
+    };
+    h = makePullHarness({ scripts: [outlivesLease] });
+    const claimed = await claimedPull(h, { leaseMs: 60_000 });
+    taskId = claimed.id;
+
+    expect(await h.service.runPullTaskRound({ taskId })).toMatchObject({
+      ok: true,
+      round: { action: 'failed', reason: 'worker_exited_without_result', attempts: 2 },
+    });
+    expect(taskOf(h, taskId)).toMatchObject({ status: 'failed', pipeline: { stage: 'lease_expired', attempts: 2 } });
+  });
+});
