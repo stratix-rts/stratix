@@ -190,6 +190,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '租约过期后 claim_epoch 已递增：重新用 stratix_task_claim 认领这条任务后再报结局；之后在到期前用 stratix_task_heartbeat 续租',
   },
+  wake_receipt_mismatch: {
+    message: '唤醒票绑定的任务与这次认领要对上的任务不一致：回执作废',
+    retryable: false,
+    hint: '错在票侧（票是编排方签的），不在你：停下当前任务，向编排方报告这张票的绑定不符，等它重新签票；不要拿同一张票反复重试，也不要改干别的任务',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,

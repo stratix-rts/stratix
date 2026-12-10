@@ -157,6 +157,11 @@ export interface PumpTicket {
   readonly taskHints: readonly string[];
   readonly issuedAt: number;
   readonly expiresAt: number;
+  /**
+   * 票绑定的任务（SAC FIX5 · R4-01）：计划点名的那条首选任务。泵每拍按它校验回执 ——
+   * 票被别的任务换走 ⇒ `task.wake_receipt_mismatch` + 撤票重排。
+   */
+  readonly bindTaskId?: string;
 }
 
 /**
@@ -379,6 +384,20 @@ export type DispatchPumpEvent =
       readonly workerId: string;
       readonly wakeTicketId: string;
       readonly detail: string;
+    }
+  /**
+   * 回执唯一绑定被破坏（SAC FIX5 · R4-01）：绑定票被换成了绑定之外的任务 —— 泵每拍按票据日志
+   * 校验，认领记录挂着这张票的任务 ≠ bindTaskId ⇒ 记告警事件并把票从票据日志撤掉（绑定任务
+   * 当拍即可重排；worker 不受罚 —— 票是泵签的，错配多半在票侧）。taskId = 绑定的任务，
+   * claimedTaskId = 实际换走这张票的任务。
+   */
+  | {
+      readonly type: 'task.wake_receipt_mismatch';
+      readonly at: number;
+      readonly taskId: string;
+      readonly claimedTaskId: string;
+      readonly workerId: string;
+      readonly wakeTicketId: string;
     };
 
 export interface Decision {

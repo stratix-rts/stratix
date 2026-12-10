@@ -92,6 +92,7 @@ import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
 import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
 const MAX_TASK_TIMEOUT_MS = 3_600_000;
@@ -600,7 +601,8 @@ function taskResults(host: McpHost) {
 export const taskResultTool: ToolSpec = {
   name: 'stratix_task_result', domain: 'task', verb: 'result', order: 3.1, readOnly: true,
   description: '读取结构化任务结果信封：状态/failureCode、workspace、changes、真实 verification、writeScope/g2 门状态与违规路径、artifacts 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。失败任务另有 postMortem 段（对现场保存提交跑的验尸门禁，与 g2 同形；没跑则为 null）。',
-  inputSchema: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'], additionalProperties: false },
+  // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查结果不再撞 schema 门。
+  inputSchema: { type: 'object', properties: { task_id: { type: 'string' }, scope_token: SCOPE_TOKEN_ARG_PROPERTY }, required: ['task_id'], additionalProperties: false },
   errors: ['invalid_arguments', 'task_not_found', 'internal_error'],
   handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
@@ -690,6 +692,8 @@ export const taskStatusTool: ToolSpec = {
         default: false,
         description: 'true = 返回执行结果全文；false = 只回摘要。',
       },
+      // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查状态不再撞 schema 门。
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
     required: ['task_id'],
     additionalProperties: false,

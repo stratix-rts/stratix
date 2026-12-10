@@ -203,6 +203,11 @@ export interface WakeProcessExitInfo {
   readonly taskId: string;
   readonly workerId: string;
   readonly wakeTicketId: string;
+  /**
+   * 票 secret（SAC FIX5 · R4-03）：只作票据召回的凭据（泵侧 `recallConsumedWakeTicket` 的键，
+   * 据此拿回这一轮起跑时的认领 epoch）—— 本文件的既不变量：secret 只进 prompt，**不进日志与事件**。
+   */
+  readonly wakeTicketSecret: string;
   readonly channel: string;
   /** 进程退出码（exit 流被拒 = 没能干净拿到退出码，按 1 上报）。 */
   readonly exitCode: number;
@@ -253,6 +258,7 @@ export interface WakeAdapterOptions {
    * 进程退出上报口（SAC FIX4b · R3-02）：跑过启动确认窗口的 worker 进程退出（正常 / 被杀 / 崩掉 /
    * 干净退出）时 fire-and-forget 调一次 —— worker 没留显式结局就死了，得有人代它收尾
    * （组合根递 taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
+   * 上报载荷带票 secret（R4-03）：泵按它召回认领 epoch，收尾必带 fencing。
    * 启动确认窗口内退出非 0 **不**上报：那条路归泵管（重试一次 ⇒ wake_failed ⇒ 下一拍重排，
    * 任务不该被收成 failed）。回调抛错只进日志，不影响 adapter。
    */
@@ -420,6 +426,8 @@ export function createWakeAdapter(
             taskId: plan.taskId,
             workerId: plan.worker.id,
             wakeTicketId: ticket.id,
+            // R4-03：secret 随上报走（泵召回认领 epoch 用），只进回调，不进日志与事件。
+            wakeTicketSecret: ticket.secret,
             channel,
             exitCode,
             outputTail: clipDetail(stdoutLines.join('；')),

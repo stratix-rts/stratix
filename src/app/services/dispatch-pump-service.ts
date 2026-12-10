@@ -136,6 +136,8 @@ export interface DispatchPumpPorts {
     readonly workerId: string;
     readonly taskHints: readonly string[];
     readonly ttlMs?: number;
+    /** 票绑定的任务（SAC FIX5 · R4-01）：计划点名的那条首选任务；认领入口按它校验回执。 */
+    readonly bindTaskId?: string;
   }) => IssuedWakeTicket;
   /** 限流熔断器的只读快照（taskService.rateLimitSnapshot）。缺省 = 没有通道在报错。 */
   readonly rateLimitSnapshot?: () => PumpBreakerSnapshot;
@@ -147,13 +149,22 @@ export interface DispatchPumpPorts {
    * 回合收尾裁决口（SAC FIX4b · R3-02）：真唤醒起的 worker 进程退出且没留显式结局时，
    * 泵代它调这一口（taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
    * 结构化类型（不 import task-service）：组合根递 `executionLoop.endPullTaskRound` 即可。
+   * `claimEpoch` 必带（SAC FIX5 · R4-03，fencing 必选）：从 {@link recallConsumedWakeTicket} 召回的
+   * 认领 epoch —— 上一轮被重新认领过的，按过期轮归档（kept / stale_round），不误伤新 worker 的在办。
    * 不给这一口 ⇒ 退出上报退化为只移除在跑登记（B05b 的旧行为）。
    */
   readonly endPullTaskRound?: (request: {
     readonly taskId: string;
     readonly outputTail: string;
-    readonly claimEpoch?: number;
+    readonly claimEpoch: number;
   }) => unknown;
+  /**
+   * 票据召回口（SAC FIX5 · R4-03）：按票 secret 找回已消费的唤醒票（含换过任务后留档的），
+   * 退出上报据此拿回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）。
+   * 结构化类型：组合根递 `executionLoop.recallConsumedWakeTicket`。
+   * 召不回（票没消费过 / 票台上没这张）⇒ null：没有起跑过的回合，退出上报不代收尾（记日志跳过）。
+   */
+  readonly recallConsumedWakeTicket?: (secret: string) => { readonly consumedEpoch?: number } | null;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -489,14 +500,28 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       ? {
           // 进程退出有人管（SAC FIX4b · R3-02）：worker 没留显式结局就退出 ⇒ 泵代它收尾。
           // 已显式 complete/fail / 提问挂起 / 被重新认领的，裁决口自己会回 kept（不误伤）。
+          // fencing 必选（SAC FIX5 · R4-03）：claimEpoch 从票里召回（票消费时记下的认领 epoch）——
+          // 召不回（worker 压根没认领）⇒ 没有起跑过的回合可收尾，跳过并记日志（任务下一拍自然重排）。
+          // secret 只作召回的键，不进日志。
           onProcessExit: (info: WakeProcessExitInfo): void => {
+            const recalled = options.ports.recallConsumedWakeTicket?.(info.wakeTicketSecret) ?? null;
+            const claimEpoch = recalled?.consumedEpoch;
+            if (claimEpoch === undefined) {
+              logger(
+                `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+                  ` 无已消费的唤醒票（worker 没认领过）：没有可收尾的回合，跳过`
+              );
+              return;
+            }
             const outcome = options.ports.endPullTaskRound?.({
               taskId: info.taskId,
               outputTail: info.outputTail,
+              claimEpoch,
             }) as { readonly action?: string } | undefined;
             logger(
               `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
-                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/不在办)'}`
+                ` epoch=${claimEpoch}` +
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/过期轮)'}`
             );
           },
         }
@@ -555,6 +580,43 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
   };
 
   const unmatchedSignature = (item: UnmatchedTask): string => `${item.reason}|${[...item.blocks].sort().join(',')}`;
+
+  /**
+   * 回执唯一绑定校验（SAC FIX5 · R4-01）：绑定票被换成了绑定之外的任务 ⇒ 回执作废。
+   * 判据是事实，不是推测：任务表里有认领记录挂着这张票（claim.wakeTicketId = 票 id），而那条任务
+   * ≠ bindTaskId —— 说明这张票换来的回执不是票面点名的任务。处置：告警事件
+   * （task.wake_receipt_mismatch）+ 票从泵的票据日志撤掉（不再占并发位 / 软预留，绑定任务当拍重排）。
+   * 认领入口（claimPullTask）在提交前就拦住同一件事；这里兜的是绕过了那道口的账（旧认领 / 异常路径），
+   * 以及把「已经发生的错配」如实告警出来。票的 secret 从不在事件与日志里出现。
+   */
+  const reconcileBoundTickets = (tasks: readonly CharacterTask[], at: number): PumpTicket[] => {
+    if (tickets.length === 0) return tickets;
+    const holderByTicketId = new Map<string, string>();
+    for (const task of tasks) {
+      const ticketId = task.claim?.wakeTicketId;
+      if (ticketId !== undefined) holderByTicketId.set(ticketId, task.id);
+    }
+    let next = tickets;
+    for (const ticket of next) {
+      if (ticket.bindTaskId === undefined) continue;
+      const claimedTaskId = holderByTicketId.get(ticket.id);
+      if (claimedTaskId === undefined || claimedTaskId === ticket.bindTaskId) continue;
+      warn(
+        `[dispatch-pump] 回执绑定不符：票 ${ticket.id} 绑定任务 ${ticket.bindTaskId}，`
+          + `实际被任务 ${claimedTaskId}（worker=${ticket.workerId}）换走 —— 回执作废，绑定任务重排`
+      );
+      pushEvent({
+        type: 'task.wake_receipt_mismatch',
+        at,
+        taskId: ticket.bindTaskId,
+        claimedTaskId,
+        workerId: ticket.workerId,
+        wakeTicketId: ticket.id,
+      });
+      next = next.filter((entry) => entry.id !== ticket.id);
+    }
+    return next;
+  };
 
   const standbyReport = (at: number, retryAt: number): PumpTickReport => ({
     at,
@@ -617,6 +679,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     try {
       const world = options.ports.getState();
       const tasks = world.tasks ?? EMPTY_TASKS;
+      // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
+      // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
+      tickets = reconcileBoundTickets(tasks, at);
       const decision = decide(
         {
           tasks,
@@ -644,6 +709,8 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
             workerId: plan.worker.id,
             taskHints: plan.hints,
             ttlMs: PUMP_WAKE_TICKET_TTL_MS,
+            // 回执唯一绑定（SAC FIX5 · R4-01）：票绑定点名的那条首选任务，认领入口按它校验回执。
+            bindTaskId: plan.taskId,
           });
         } catch (error) {
           // 签票口抛了：这一拍剩下的计划不再签（多半是票台的问题，连签只会连着抛）。
@@ -651,7 +718,14 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
           warn(`[dispatch-pump] ${problem}`);
           break;
         }
-        tickets.push({ id: ticket.id, workerId: plan.worker.id, taskHints: [...plan.hints], issuedAt: at, expiresAt: ticket.expiresAt });
+        tickets.push({
+          id: ticket.id,
+          workerId: plan.worker.id,
+          taskHints: [...plan.hints],
+          issuedAt: at,
+          expiresAt: ticket.expiresAt,
+          bindTaskId: plan.taskId,
+        });
         pushEvent({
           type: 'task.wake_planned',
           at,

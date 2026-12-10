@@ -96,10 +96,11 @@ const MAX_WAKE_TICKET_LENGTH = 512;
  * 作用域令牌的第二种载体（SAC B05b）：工具入参 `scope_token` —— 没有头载体能力的 worker
  * （如经嵌入式 exec 起的进程）随每次调用携带。与 `Authorization: Bearer` 头同一校验、同一口径，
  * 头优先于入参；键不存在时与此前逐字一致（legacy 判定不变）。
- * 五件 worker 协议工具都声明它：guard 跑在 schema 门之前，但 schema 门（additionalProperties:false）
- * 会拒未声明的键 —— 不声明的话带令牌入参的调用过不了门。
+ * 作用域白名单里**已实现**的工具都声明它（worker 协议五件 + 只读四件 status/result/registry/capability_get，
+ * SAC FIX5 · R3-03 半边收口）：guard 跑在 schema 门之前，但 schema 门（additionalProperties:false）
+ * 会拒未声明的键 —— 不声明的话带令牌入参的调用过不了门，worker 被逼着把令牌摘掉（R3 的 E4-C）。
  */
-const SCOPE_TOKEN_ARG_PROPERTY = {
+export const SCOPE_TOKEN_ARG_PROPERTY = {
   type: 'string',
   minLength: 1,
   maxLength: MAX_WAKE_TICKET_LENGTH,
@@ -614,7 +615,7 @@ function claimFailureDetails(
   return Object.keys(details).length === 0 ? undefined : details;
 }
 
-/** 服务里并进 internal_error 的三个失败码（其余四个是 SPEC 点名的认领专用码，原样透出）。 */
+/** 服务里并进 internal_error 的三个失败码（其余五个是认领专用码，原样透出）。 */
 type PullClaimInternalCode = Extract<
   PullClaimFailureCode,
   'workspace_unavailable' | 'persist_failed' | 'invalid_request'
@@ -643,7 +644,7 @@ function claimInternalHint(code: PullClaimInternalCode, claimed: boolean | undef
 
 /**
  * 服务的失败码 → MCP 错误码。
- * why 四个认领专用码原样透出：它们是 SPEC 点名的码，模型据此分流（重试 / 换候选 / 放弃）。
+ * why 五个认领专用码原样透出：它们各自给模型不同的下一步（重试 / 换候选 / 换票 / 放弃）。
  * why 其余三个并进 internal_error：附录 A 里没有它们的码，不凭空造码。
  */
 function throwClaimFailure(outcome: Extract<PullClaimOutcome, { readonly ok: false }>): never {
@@ -653,6 +654,7 @@ function throwClaimFailure(outcome: Extract<PullClaimOutcome, { readonly ok: fal
     case 'claim_conflict':
     case 'task_not_claimable':
     case 'no_claimable_task':
+    case 'wake_receipt_mismatch':
       throw new McpToolError(code, outcome.message, { details: claimFailureDetails(outcome) });
     default:
       throw new McpToolError('internal_error', outcome.message, {
@@ -683,6 +685,7 @@ export const taskClaimTool: ToolSpec = {
     'claim_conflict（可重试：票面的任务已被别人领走或占住；details.next_candidate 是此刻最合适的下一条，带 worker_id 或新票重新认领）/',
     'task_not_claimable（不可重试：票面的任务都领不了 —— 依赖未满足 / 写范围互斥 / 已不在排队，见 details.tasks）/',
     'no_claimable_task（可重试：没有可领的 —— 无候选或全被排除，details.reason 说明是哪种）/',
+    'wake_receipt_mismatch（不可重试：票绑定的任务与这次认领对不上，回执作废、票未消费 —— 向编排方报告换票，别拿同一张票反复重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error（工作区托管器缺失或同步落库失败：任务原样留在池里）。',
   ].join('\n'),
   inputSchema: {
@@ -729,6 +732,7 @@ export const taskClaimTool: ToolSpec = {
     'claim_conflict',
     'task_not_claimable',
     'no_claimable_task',
+    'wake_receipt_mismatch',
     'internal_error',
   ],
   readOnly: false,

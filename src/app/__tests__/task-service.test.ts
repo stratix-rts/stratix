@@ -241,6 +241,8 @@ interface HarnessOptions {
   readonly persistTaskStrict?: (record: TaskPersistRecord) => void;
   /** 唤醒票 secret 随机源（SAC A1；缺省用 Web Crypto，测试里换成确定性的）。 */
   readonly wakeTicketSecret?: () => string;
+  /** 服务日志口（SAC FIX5 · R4-03：过期轮上报归档的轨迹断言用）；缺省静默。 */
+  readonly logger?: (line: string) => void;
   /** 作用域凭据口（SAC A3 × A1 接线）；缺省不注入 ⇒ 回执的 scope_token 为 null（既有行为）。 */
   readonly taskClaimCredentials?: TaskServiceDeps['taskClaimCredentials'];
 }
@@ -336,6 +338,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     ...(options.now ? { now: options.now } : {}),
     ...(options.persistTaskStrict ? { persistTaskStrict: options.persistTaskStrict } : {}),
     ...(options.wakeTicketSecret ? { wakeTicketSecret: options.wakeTicketSecret } : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   });
   const stop = service.start();
@@ -3868,6 +3871,64 @@ describe('拉取式认领：claim:true 一步完成', () => {
   });
 });
 
+describe('拉取式认领：回执唯一绑定（SAC FIX5 · R4-01）', () => {
+  test('等副驾（needs_copilot）在办不再占位：泵叫醒的票要能领到新任务 —— 旧任务的回执顶不掉它', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    const first = await h.service.claimPullTask({ workerId: 'worker-a' });
+    if (!first.ok || first.receipt === null) throw new Error('夹具前置不成立：第一次认领失败');
+    // worker 卡在阻塞提问：任务停在 needs_copilot（仍 running、认领还在）—— 泵为它腾了槽位（R3-10 同款口径）
+    h.service.askPullTaskQuestion({ claimEpoch: 1, taskId: held.id, workerId: 'worker-a', question: '？', blocking: true });
+    expect(h.service.endPullTaskRound({ taskId: held.id, outputTail: '问了一个问题', claimEpoch: 1 })).toMatchObject({
+      ok: true,
+      action: 'kept',
+      reason: 'question_pending',
+    });
+    // 泵按新任务签票叫醒同一个 worker：票绑定新任务（bindTaskId）
+    const next = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [next.id], bindTaskId: next.id });
+
+    const claim = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(claim).toMatchObject({ ok: true, receipt: { task_id: next.id, identity: 'wake_ticket' } });
+    // 旧任务原样：仍在 needs_copilot 等回答，认领没被动过
+    expect(h.store.getState().tasks!.find((task) => task.id === held.id)).toMatchObject({
+      status: 'running',
+      pipeline: { stage: 'needs_copilot' },
+    });
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(2);
+  });
+
+  test('绑定票与在办错配 ⇒ wake_receipt_mismatch：回执作废、票不消费 —— 旧租约过期后同一张票还能领到绑定任务', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    await h.service.claimPullTask({ workerId: 'worker-a' });
+    const next = enqueuePull(h);
+    // 泵不该在 worker 有在办时叫人（这条是防御位）：真发生了，票面绑定的是新任务
+    const ticket = h.service.issueWakeTicket({
+      workerId: 'worker-a',
+      taskHints: [next.id],
+      bindTaskId: next.id,
+      ttlMs: 20 * 60_000,
+    });
+
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'wake_receipt_mismatch',
+    });
+    // 什么都没动：旧任务还在办（租约内）、新任务还在排队、没有第二次 task.claimed
+    expect(h.store.getState().tasks!.find((task) => task.id === held.id)).toMatchObject({ status: 'running' });
+    expect(h.store.getState().tasks!.find((task) => task.id === next.id)?.status).toBe('queued');
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(1);
+    // worker 不受罚 —— 票没被消费：旧任务租约过期（15 分钟）不再占位后，同一张票还能领到绑定任务
+    h.time.tick(16 * 60_000);
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: next.id, identity: 'wake_ticket' },
+    });
+  });
+});
+
 describe('拉取式认领：同步落库失败 ⇒ 回执失败、任务仍是 queued', () => {
   test('严格口抛错 ⇒ persist_failed：没有认领记录、不发 task.claimed；票不消费，修好后同一张票能领', async () => {
     let broken = true;
@@ -4506,7 +4567,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true });
     h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
     // 这一轮结束（不算交付：停在 needs_copilot 等回答），之后没有心跳。
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题', claimEpoch: 1 })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
 
     // 触发一次巡检（别的 worker 来认领会顺带扫租约）：到点的租约照常处理，但等回答的这条不动。
     expect(await h.service.claimPullTask({ workerId: 'worker-b' })).toMatchObject({ ok: true, receipt: { task_id: other.id } });
@@ -4535,7 +4596,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     const task = await claimedPull(h, { leaseMs: 60_000 });
     h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true });
     h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题', claimEpoch: 1 })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
     // 回答提问（steer）现在还没有入口：直接把阶段挪回在做的样子（回答的切片要把阶段挪出 needs_copilot，并顺手续一次租）。
     h.store.setState((state) => ({
       ...state,
@@ -4760,7 +4821,7 @@ describe('拉取式结局：提问（SAC B04）', () => {
     // 提问不是生命周期事件：相位没动
     expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
     // worker 在等回答：这时回合结束是正常的，不算「没交付」
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '' })).toEqual({
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '', claimEpoch: 1 })).toEqual({
       ok: true,
       task_id: task.id,
       status: 'running',
@@ -4786,7 +4847,7 @@ describe('拉取式结局：提问（SAC B04）', () => {
     });
     expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
     // 非阻塞提问挂着 ≠ 在等人：回合结束没有结局照样按失败收
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '尾巴' })).toMatchObject({ ok: true, action: 'failed' });
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '尾巴', claimEpoch: 1 })).toMatchObject({ ok: true, action: 'failed' });
   });
 
   test('task.question_asked 记进任务会话（任务 id / 问题原文 / 是否阻塞 / 假设），终态时会话收尾', async () => {
@@ -4821,7 +4882,7 @@ describe('回合结束不算交付（SAC B04）', () => {
     const task = await claimedPull(h);
     const tail = `做了一半${'输出'.repeat(3_000)}最后的尾巴`;
 
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: tail })).toEqual({
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: tail, claimEpoch: 1 })).toEqual({
       ok: true,
       task_id: task.id,
       status: 'failed',
@@ -4840,7 +4901,7 @@ describe('回合结束不算交付（SAC B04）', () => {
     expect(h.persisted.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
     expect(h.settled).toEqual([]);
     // 收尾之后回合再结束一次 ⇒ 不动（终态不改写历史）
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '' })).toMatchObject({ action: 'kept', reason: 'already_settled' });
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '', claimEpoch: 1 })).toMatchObject({ action: 'kept', reason: 'already_settled' });
     expect(h.store.getState().tasks![0].pipeline?.attempts).toBe(2);
   });
 
@@ -4849,7 +4910,7 @@ describe('回合结束不算交付（SAC B04）', () => {
     const task = await claimedPull(h);
     h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', summary: '交付了', commit: 'abc1234' });
 
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '尾巴' })).toEqual({
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '尾巴', claimEpoch: 1 })).toEqual({
       ok: true,
       task_id: task.id,
       status: 'completed',
@@ -4865,7 +4926,7 @@ describe('回合结束不算交付（SAC B04）', () => {
     h.time.tick(60_000);
     h.service.heartbeatPullTask(task.id);
 
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '' })).toMatchObject({ ok: true, action: 'failed', attempts: 2 });
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '', claimEpoch: 1 })).toMatchObject({ ok: true, action: 'failed', attempts: 2 });
     expect(h.store.getState().tasks![0]).toMatchObject({
       status: 'failed',
       pipeline: { stage: 'lease_expired', attempts: 2, lastError: 'worker_exited_without_result' },
@@ -4886,7 +4947,8 @@ describe('回合结束不算交付（SAC B04）', () => {
   });
 
   test('任务已被重新认领：旧回合（claimEpoch = 旧认领的 epoch）结束 ⇒ kept / stale_round，新 worker 的在办任务不动', async () => {
-    const h = makePullHarness();
+    const logs: string[] = [];
+    const h = makePullHarness({ logger: (line) => logs.push(line) });
     const task = await claimedPull(h);
     // 「回队列后再被别人认领」现在还没有入口（返修轮由后续切片接）：直接把认领记录换成新 worker 的那一条（epoch 已递增）。
     h.store.setState((state) => ({
@@ -4914,16 +4976,20 @@ describe('回合结束不算交付（SAC B04）', () => {
       pipeline: { stage: 'implementing', attempts: 1 },
     });
     expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']); // 旧回合的结束不产生任何收尾事件
-    // 对照：不带 epoch ⇒ 不做 fencing（SPEC 的字面规则：在办就按失败收）—— 起跑时握着认领回执的调用方应当带上它
-    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '旧 worker 的尾巴' })).toMatchObject({
+    // 过期轮上报要留轨迹（SAC FIX5 · R4-03）：记一笔归档日志，任务状态不动。
+    expect(logs.some((line) => line.includes('过期轮上报归档') && line.includes(task.id) && line.includes('epoch=1'))).toBe(true);
+    // 对照（SAC FIX5 · R4-03）：epoch 对不上的上报（比如更旧一轮晚到的）同样按过期轮归档，不改任务状态
+    expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '旧 worker 的尾巴', claimEpoch: 99 })).toMatchObject({
       ok: true,
-      action: 'failed',
+      action: 'kept',
+      reason: 'stale_round',
     });
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running', claim: { workerId: 'worker-b', epoch: 3 } });
   });
 
   test('任务不存在 ⇒ kept / task_not_found（status = null），不抛', () => {
     const h = makePullHarness();
-    expect(h.service.endPullTaskRound({ taskId: 'task_missing', outputTail: '' })).toEqual({
+    expect(h.service.endPullTaskRound({ taskId: 'task_missing', outputTail: '', claimEpoch: 1 })).toEqual({
       ok: true,
       task_id: 'task_missing',
       status: null,
@@ -4939,7 +5005,7 @@ describe('回合结束不算交付（SAC B04）', () => {
     const pushed = assign(h, '派单式的活');
     await flush();
 
-    expect(h.service.endPullTaskRound({ taskId: pushed.id, outputTail: '尾巴' })).toEqual({
+    expect(h.service.endPullTaskRound({ taskId: pushed.id, outputTail: '尾巴', claimEpoch: 1 })).toEqual({
       ok: true,
       task_id: pushed.id,
       status: 'completed',

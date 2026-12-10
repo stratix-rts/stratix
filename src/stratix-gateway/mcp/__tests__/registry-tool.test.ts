@@ -165,4 +165,11 @@ describe('stratix_registry', () => {
     // 既有字段逐字不变（只加字段，追加在末尾）。
     expect(Object.keys(data)).toEqual(['agents', 'characters', 'units', 'totals', 'active_instance_id']);
   });
+
+  it('inputSchema：收可选的 scope_token 入参（SAC FIX5 · R3-03 半边）—— 带作用域令牌的 worker 查名册不再撞 schema 门', () => {
+    const schema = registryTool.inputSchema as { properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: boolean };
+    expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
+    expect(schema.required).toBeUndefined();
+    expect(schema.additionalProperties).toBe(false);
+  });
 });

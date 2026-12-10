@@ -325,7 +325,8 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     });
     expect(exits[0].outputTail).toContain('改了 src/main.ts');
     expect(exits[0].outputTail).toContain('跑测试ing…');
-    // 上报不带票密钥；日志里也没有。
+    // R4-03：secret 随上报走（泵召回认领 epoch 的键），但日志里没有。
+    expect(exits[0].wakeTicketSecret).toBe(TICKET.secret);
     for (const line of rigE.logLines) expect(line).not.toContain(TICKET.secret);
   });
 

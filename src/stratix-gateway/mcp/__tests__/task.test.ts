@@ -25,7 +25,7 @@ import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { countCodePoints } from '../args';
 import { McpToolError, type McpEnvelope } from '../envelope';
 import { createDefaultMcpServer } from '../server';
-import { taskAssignTool, taskCancelTool, taskStatusTool } from '../tools/task';
+import { taskAssignTool, taskCancelTool, taskResultTool, taskStatusTool } from '../tools/task';
 import type { JsonRpcSuccessResponse, McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
@@ -2092,5 +2092,21 @@ describe('stratix_task_assign：在档但被换出活跃副本 ⇒ character_not
       hint: '用 stratix_registry 查可用的角色 id',
     });
     expect(dispatched).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 作用域令牌入参载体（SAC FIX5 · R3-03 半边收口）：白名单里已实现的只读任务工具声明 scope_token，
+// 带令牌的 worker 查状态 / 读结果不再被 schema 门（additionalProperties:false）拒成 invalid_arguments。
+// ============================================================================
+
+describe('stratix_task_status / stratix_task_result · scope_token 入参声明（SAC FIX5 · R3-03 半边）', () => {
+  it('inputSchema：两件工具都收可选的 scope_token（B05b 同一形状），task_id 必填不变', () => {
+    for (const spec of [taskStatusTool, taskResultTool]) {
+      const schema = spec.inputSchema as { properties?: Record<string, unknown>; required?: readonly string[]; additionalProperties?: boolean };
+      expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
+      expect(schema.required).toEqual(['task_id']);
+      expect(schema.additionalProperties).toBe(false);
+    }
   });
 });

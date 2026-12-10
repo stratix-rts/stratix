@@ -244,9 +244,9 @@ describe('MCP 工具面 · 能力登记表', () => {
       expect(spec?.errors).toEqual(['invalid_arguments', 'capability_not_found', 'internal_error']);
     });
 
-    it('inputSchema：只有一个可选的 key（1..200 码点的字符串），封闭对象', async () => {
+    it('inputSchema：可选的 key（1..200 码点的字符串）+ 可选的 scope_token 入参载体（SAC FIX5 · R3-03 半边），封闭对象', async () => {
       const schema = (await listedTool('stratix_capability_get')).inputSchema as SchemaNode;
-      expect(Object.keys(schema.properties ?? {})).toEqual(['key']);
+      expect(Object.keys(schema.properties ?? {})).toEqual(['key', 'scope_token']);
       expect(schema.required).toBeUndefined();
       expect(schema.additionalProperties).toBe(false);
       expect(schema.properties?.key).toEqual({
@@ -255,6 +255,7 @@ describe('MCP 工具面 · 能力登记表', () => {
         maxLength: CAPABILITY_KEY_MAX_LENGTH,
         description: expect.any(String),
       });
+      expect(schema.properties?.scope_token).toMatchObject({ type: 'string', minLength: 1 });
     });
 
     it('description 带四段式（何时用 / 何时不用 / 边界 / 错误）', async () => {

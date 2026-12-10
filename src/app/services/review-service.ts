@@ -330,7 +330,8 @@ const MAX_STORED_VERDICTS = 64;
  * 驱动被评审任务（core/review 的裁决函数）：
  *   - approve ⇒ pipeline.stage = review_passed；
  *   - request_changes ⇒ 返修：findings 并进 SPEC 附注（version + 1）、任务重置 queued、
- *     旧租约作废（claim.epoch + 1 + expiredAt）、工作区回收（C07 同一份 recycleTaskWorkspace）；
+ *     旧租约作废（claim.epoch + 1 + expiredAt）、工作区回收（C07 同一份 archiveReworkWorkspace，
+ *     attempt 同一口径）+ workspace 合同改写（新分支 + 上一轮 HEAD，R4-02 —— 下一轮认领不撞旧分支）；
  *     attempts + 1 > 2 ⇒ 转副驾（needs_copilot + 挂起提问，进「需要你」）。
  * 阶段守卫幂等：被评审任务不在 gates_passed 就不再动（两份裁决晚到 / 重放都无害）。
  */
@@ -439,8 +440,22 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
       addedNotes.push(clamp(`评审意见：${verdict.note}`, MAX_REVIEW_NOTE));
     }
     for (const finding of verdict.findings) addedNotes.push(reviewFindingNote(finding));
-    const recycleProblems = await recycleRetainedWorkspace(target.id);
-    const round = (target.pipeline?.attempts ?? 1) + 1;
+    const attempt = target.pipeline?.attempts ?? 1;
+    const recycle = await recycleRetainedWorkspace(target);
+    const { archived, entry: retained, problems: recycleProblems } = recycle;
+    // 上一轮交付的去向进附注（R3-07 / R4-02：新 worker 要找得到上一轮做了什么）—— 与门禁侧同一句式。
+    const roundOneHead = retained?.headCommit ?? retained?.baseCommit;
+    if (archived && roundOneHead !== undefined && retained !== null) {
+      addedNotes.push(
+        clamp(
+          `上一轮交付已保留：分支 ${retained.branch}（HEAD ${roundOneHead.slice(0, 12)}、目录 ${archived.directory}），下一轮在同一工作区路径从该提交接着改`,
+          MAX_REVIEW_NOTE
+        )
+      );
+    } else if (retained !== null) {
+      addedNotes.push(clamp(`上一轮工作区未归档成功（见服务日志），下一轮认领可能失败`, MAX_REVIEW_NOTE));
+    }
+    const round = attempt + 1;
     writeTarget(target.id, (current) => {
       const spec = current.spec
         ? { ...current.spec, version: current.spec.version + 1, notes: [...(current.spec.notes ?? []), ...addedNotes] }
@@ -452,6 +467,11 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
         startedAt: null,
         endedAt: null,
         ...(current.claim ? { claim: { ...current.claim, epoch: current.claim.epoch + 1, expiredAt: now() } } : {}),
+        // workspace 合同改写（R4-02）：下一轮 prepare 用新分支名 + 上一轮 HEAD 当基点，
+        // 在原路径重建 worktree ⇒ 新 worker 从上一轮的落点接着干（与门禁侧 :636-638 同一改写）。
+        ...(archived && current.workspace && roundOneHead !== undefined
+          ? { workspace: { ...current.workspace, baseRef: roundOneHead, branch: archived.branch } }
+          : {}),
         pipeline: pipelineAfterGateRework(current.pipeline, summary),
       };
     });
@@ -476,22 +496,37 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
     return { action: 'needs_copilot', taskId: target.id, why: 'review_failed' };
   };
 
-  /** 被评审任务 retained 工作区的回收（读不到条目 / 已回收 → 空问题清单，返修照常进行）。 */
-  const recycleRetainedWorkspace = async (taskId: string): Promise<readonly string[]> => {
+  /**
+   * 被评审任务 retained 工作区的回收（SAC FIX5 · R4-02）：归档走 C07 同一份 archiveReworkWorkspace，
+   * attempt 与门禁侧同一口径（`target.pipeline?.attempts ?? 1`）。返回归档结果与登记条目 —— 返修落点
+   * 据此改写任务的工作区合同（新分支 + 上一轮 HEAD），problems 如实上报（「回收有残留」日志由此可达）。
+   */
+  const recycleRetainedWorkspace = async (
+    target: CharacterTask
+  ): Promise<{
+    readonly archived: { readonly directory: string; readonly branch: string } | null;
+    readonly entry: TaskWorkspaceRegistryEntry | null;
+    readonly problems: readonly string[];
+  }> => {
     let entry: TaskWorkspaceRegistryEntry | null = null;
     try {
       entry = (await readTaskWorkspaceRegistry(deps.dataDir)).find(
-        (item) => item.taskId === taskId && item.state === 'retained'
+        (item) => item.taskId === target.id && item.state === 'retained'
       ) ?? null;
     } catch (error) {
-      logger(`[review] ${taskId} 工作区登记处读取失败，跳过回收（下一次认领可能撞目录）：${describe(error)}`);
-      return [];
+      logger(`[review] ${target.id} 工作区登记处读取失败，跳过回收（下一次认领可能撞目录）：${describe(error)}`);
+      return { archived: null, entry: null, problems: [`工作区登记处读取失败：${describe(error)}`] };
     }
-    if (!entry) return [];
-    // 归档（R3-07 语义：不销毁）。attempt 取 1：评审驱动的返修首轮；重复返修撞目录时归档容忍失败只记问题。
-    const archived = await archiveReworkWorkspace(deps.dataDir, entry, 1, runGit, now, logger);
-    if (!archived) logger(`[review] ${taskId} 工作区归档跳过（非 retained 或 move 失败），返修按策略继续`);
-    return [];
+    if (!entry) return { archived: null, entry: null, problems: [] };
+    // 归档（R3-07 语义：不销毁）。attempt 与门禁侧同口径：上一轮跑到第几次，归档目录就叫 -r 几。
+    // 挪不动（git 太老 / 目录被占）只记问题：返修照常裁决，下一轮认领失败是可诊断的普通失败。
+    const archived = await archiveReworkWorkspace(deps.dataDir, entry, target.pipeline?.attempts ?? 1, runGit, now, logger);
+    if (!archived) {
+      const problem = `工作区归档未成功（${entry.directory} 留在原位）`;
+      logger(`[review] ${target.id} ${problem}，返修按策略继续`);
+      return { archived: null, entry, problems: [problem] };
+    }
+    return { archived, entry, problems: [] };
   };
 
   // —— 总线订阅（评审任务完结 → 读回裁决）——评审任务的 completed / failed 都驱动被评审任务。

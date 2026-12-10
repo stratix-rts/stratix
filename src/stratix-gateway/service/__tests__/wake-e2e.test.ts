@@ -20,7 +20,7 @@ import path from 'path';
 
 import { resetBus } from '../../../core/bus';
 import { parseCapabilityRecord } from '../../../core/capability';
-import type { DispatchPumpEvent } from '../../../core/dispatch';
+import type { DispatchPumpEvent, PumpTuning } from '../../../core/dispatch';
 import { defaultPolicy, type DispatchPolicy } from '../../../core/dispatch-policy';
 import { createStore } from '../../../core/store';
 import type { IssuedWakeTicket } from '../../../core/task';
@@ -121,7 +121,10 @@ function seedPool(root: string): void {
  * process.env 即缺省；realWorkerExit = 起一个**真** node 子进程当 worker —— 只验退出闭环，argv 合同
  * 不在这条用例里）+ shim 工厂 + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
  */
-function rig(wakeEnabled: boolean | undefined, patch: { readonly realWorkerExit?: boolean } = {}): Rig {
+function rig(
+  wakeEnabled: boolean | undefined,
+  patch: { readonly realWorkerExit?: boolean; readonly tuning?: Partial<PumpTuning> } = {}
+): Rig {
   const root = tempDir();
   const { spawns, factory } = shimFactory();
   const spawnFactory: ProcessFactory = patch.realWorkerExit
@@ -147,6 +150,8 @@ function rig(wakeEnabled: boolean | undefined, patch: { readonly realWorkerExit?
       intervalMs: NEVER_MS,
       // 显式注入 1 / 0；不注入时泵读 process.env（R3-01 起缺省=开）——用例自行清干净环境变量。
       ...(wakeEnabled === undefined ? {} : { env: { [DISPATCH_WAKE_ENV_VAR]: wakeEnabled ? '1' : '0' } }),
+      // 缺省池唤醒间隔 = 节拍的九成（NEVER_MS 的九成 = 永远节流）；要连着两拍的要例给 0。
+      ...(patch.tuning ? { tuning: patch.tuning } : {}),
       wakeProcessFactory: spawnFactory,
       wakeStartupConfirmMs: WINDOW_MS,
       onEvent: (event) => events.push(event),
@@ -218,6 +223,14 @@ function enqueuePullTask(rigR: Rig): { readonly id: string } {
   });
   if (queued === null) throw new Error('夹具前置不成立：入队被拒');
   return queued;
+}
+
+/** 从开工 prompt 里取出票密钥（凭据只经 prompt 投递；日志行里不许出现）。 */
+function promptSecret(spawn: ShimSpawn): string {
+  const prompt = spawn.args[spawn.args.length - 1];
+  const match = /（密钥 ([^）]+)）/.exec(prompt);
+  if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
+  return match[1];
 }
 
 describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
@@ -413,6 +426,49 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(String(failed?.output)).toContain('worker 干了一半就退出');
     // 泵把这次收尾记进了自己的日志（worker 进程退出 … 收尾=failed）。
     expect(lines.some((line) => line.includes('worker 进程退出') && line.includes('收尾=failed'))).toBe(true);
+  });
+
+  test('旧任务占位反例（SAC FIX5 · R4-01）：等副驾的在办不占槽位 —— 第二张票认领回的是新任务，不是旧任务的回执', async () => {
+    rigR = rig(true, { tuning: { poolWakeIntervalMs: 0 } });
+    const { root, service, spawns, server } = rigR;
+    seedPool(root);
+    const first = enqueuePullTask(rigR);
+    const pump = service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+
+    // 第一拍：唤醒 → worker 认领 → 阻塞提问（needs_copilot：仍 running、认领还在，泵的槽位已为它腾出）
+    await pump.tick();
+    await until(() => spawns.length > 0, '等第一次唤醒');
+    const claim1 = await successData(server, 'stratix_task_claim', { wake_ticket: promptSecret(spawns[0]), claim: true });
+    expect(claim1.task_id).toBe(first.id);
+    const scopeToken1 = claim1.scope_token;
+    if (typeof scopeToken1 !== 'string') throw new Error('夹具前置不成立：认领回执没带 scope_token');
+    await successData(server, 'stratix_task_question', {
+      task_id: first.id,
+      question: '等副驾拍板基点分支',
+      blocking: true,
+      scope_token: scopeToken1,
+    });
+    expect(service.store.getState().tasks?.find((item) => item.id === first.id)).toMatchObject({
+      status: 'running',
+      pipeline: { stage: 'needs_copilot' },
+    });
+
+    // 泵腾了槽位：入队新任务，第二拍叫醒同一个 worker（票绑定新任务）
+    const second = enqueuePullTask(rigR);
+    await pump.tick();
+    await until(() => spawns.length > 1, '等第二次唤醒');
+    const secret2 = promptSecret(spawns[1]);
+
+    // 反例断言（评审 §3.1 验收）：带第二张票认领 ⇒ 回执是新任务；旧任务的回执顶不掉它。
+    // 修前的病：认领入口把 needs_copilot 算在办 ⇒ 短路回旧任务回执，新任务永远领不到。
+    const claim2 = await successData(server, 'stratix_task_claim', { wake_ticket: secret2, claim: true });
+    expect(claim2.task_id).toBe(second.id);
+    // 旧任务原样：仍在 needs_copilot 等回答，没被第二张票碰过
+    expect(service.store.getState().tasks?.find((item) => item.id === first.id)).toMatchObject({
+      status: 'running',
+      pipeline: { stage: 'needs_copilot' },
+    });
   });
 });
 
