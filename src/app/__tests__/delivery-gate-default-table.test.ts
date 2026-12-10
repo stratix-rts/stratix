@@ -229,7 +229,7 @@ describe('R3-04：门禁命令进沙箱（缺省执行口，真 bwrap）', () =>
   it('命令在独立 PID/UTS/IPC namespace 里跑，env 只有白名单 + SAC_*，TMPDIR 钉数据目录', async () => {
     const tmpDir = path.join(dataDir, 'tmp');
     await fs.mkdir(tmpDir, { recursive: true });
-    const run = createGateCommandRunner({ tmpDir });
+    const run = createGateCommandRunner({ dataDir });
     // 哨兵：网关进程环境里的变量不得泄进门禁进程（白名单之外一律不带）。
     process.env.__FIX4A_GATE_SENTINEL__ = 'leak-probe';
     try {
@@ -320,7 +320,7 @@ describe('管线级 E1d：code-light 改动含 .md / .json 必须过', () => {
     const git: GateGitRunner = async (_cwd, args) => (args.includes('diff') ? 'README.md\npackage.json\nsrc/a.ts\n' : '');
     const outcome = await runDeliveryGatePipeline({
       task,
-      manager: { store },
+      manager: { store, assignTask: () => null },
       persistTask: (): void => undefined,
       now: (): number => 5_000,
       dataDir,

@@ -118,7 +118,7 @@ describe('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn �
     store.patch({ tasks: [sandboxTask(taskId)] });
     const outcome = await runDeliveryGatePipeline({
       task: sandboxTask(taskId),
-      manager: { store },
+      manager: { store, assignTask: () => null },
       persistTask: (): void => undefined,
       now: (): number => 5_000,
       dataDir,
@@ -140,11 +140,24 @@ describe('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn �
 
     for (const call of spawnMock.mock.calls as [string, string[], Record<string, unknown>][]) {
       const [command, args, options] = call;
-      // argv：bwrap + 构造器参数原样 + 守卫 + bash -lc <原命令>（一个字节不改）。
+      // argv：bwrap + unshare 三件套 + 只读根（ro-bind / /）+ 可写白名单逐项 --bind
+      //   + 守卫段 + bash -lc <原命令>（合并后 B06b × FIX4a 的沙箱语义）。
       expect(command).toBe('bwrap');
-      expect(args.slice(0, PID_NAMESPACE_BWRAP_ARGS.length)).toStrictEqual([...PID_NAMESPACE_BWRAP_ARGS]);
-      expect(args.slice(PID_NAMESPACE_BWRAP_ARGS.length)).toStrictEqual([
-        '--',
+      expect(args.slice(0, 3)).toStrictEqual(['--unshare-pid', '--unshare-uts', '--unshare-ipc']);
+      const roIndex = args.indexOf('--ro-bind');
+      expect(roIndex).toBeGreaterThan(-1);
+      expect(args.slice(roIndex, roIndex + 3)).toStrictEqual(['--ro-bind', '/', '/']);
+      const whitelistDirs = [directory, path.join(dataDir, 'tmp'), '/tmp'];
+      let searchFrom = roIndex + 3;
+      for (const dir of whitelistDirs) {
+        const bi = args.indexOf('--bind', searchFrom);
+        expect(bi).toBeGreaterThan(-1);
+        expect(args.slice(bi, bi + 3)).toStrictEqual(['--bind', dir, dir]);
+        searchFrom = bi + 3;
+      }
+      const guardIndex = args.indexOf(PID_NAMESPACE_GUARD_SHELL, searchFrom);
+      expect(guardIndex).toBeGreaterThan(-1);
+      expect(args.slice(guardIndex, guardIndex + 7)).toStrictEqual([
         PID_NAMESPACE_GUARD_SHELL,
         '-c',
         PID_NAMESPACE_GUARD_SCRIPT,
@@ -152,8 +165,8 @@ describe('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn �
         readHostPidNamespace(),
         'bash',
         '-lc',
-        expect.any(String),
       ]);
+      expect(typeof args[guardIndex + 7]).toBe('string');
       // env：键集合 = 白名单 + SAC_*；哨兵与其它网关变量不在场。
       const env = options.env as Record<string, string>;
       expect(Object.keys(env).every((key) => expectedEnvKeys.has(key))).toBe(true);
@@ -191,7 +204,7 @@ describe('R3-04：缺省门禁执行口的 argv 与 env 白名单（mock spawn �
       store.patch({ tasks: [sandboxTask(taskId)] });
       const outcome = await runDeliveryGatePipeline({
         task: sandboxTask(taskId),
-        manager: { store },
+        manager: { store, assignTask: () => null },
         persistTask: (): void => undefined,
         now: (): number => 5_000,
         dataDir,

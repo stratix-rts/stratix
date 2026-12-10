@@ -338,7 +338,7 @@ describe('required 失败 → 返修轮', () => {
     store.patch({ tasks: [failedTask] });
     const outcome = await runDeliveryGatePipeline({
       task: failedTask,
-      manager: { store },
+      manager: { store, assignTask: () => null },
       persistTask: (): void => undefined,
       now: (): number => 5_000,
       dataDir: dataRoot,
