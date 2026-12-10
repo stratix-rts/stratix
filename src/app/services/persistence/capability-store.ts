@@ -60,6 +60,12 @@ export interface NodeCapabilityStoreOptions {
   readonly logger?: (line: string) => void;
   /** 时钟（缺省 Date.now）；单测注入固定值。 */
   readonly now?: () => number;
+  /**
+   * 缺 pool 存量记录的回填池（SAC FIX4b · R3-08：pool 必填的迁移口）。
+   * 读到没写 pool 的记录时用它取一个池名回填（组合根给「策略第一个池」），并尽力落盘；
+   * 不给 ⇒ 记录原样放行，但读口告警（`pool_required`）说明它们不进调度（不在任何池）。
+   */
+  readonly defaultPool?: () => string | undefined;
 }
 
 function describe(error: unknown): string {
@@ -117,6 +123,66 @@ export function createNodeCapabilityStore(options: NodeCapabilityStoreOptions): 
     console.warn(`[capability-store] ${line}`);
   });
   const now = options.now ?? ((): number => Date.now());
+  /** pool_required 已告警过的记录键集合（读口每拍读一次，同一批缺 pool 的键只刷一次屏；≤64 键，有界）。 */
+  const poolRequiredWarned = new Set<string>();
+
+  /** 原子写（临时文件 + rename；load 的迁移与对外 save 走同一条路）。失败：清临时文件、打日志、抛错。 */
+  const persist = (registry: CapabilityRegistry): void => {
+    const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      fs.mkdirSync(options.dataDir, { recursive: true });
+      fs.writeFileSync(temporary, `${JSON.stringify(toCapabilityRegistryFile(registry, now()), null, 2)}\n`, {
+        encoding: 'utf8',
+        flag: 'wx',
+      });
+      fs.renameSync(temporary, target);
+    } catch (error) {
+      // 临时文件残留不能让目录留垃圾；清理失败不掩盖原始错误。
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // rename 成功时它已不存在；真的清不掉也不盖住原始错误。
+      }
+      log(`能力登记表落盘失败（${target}）：${describe(error)}`);
+      throw new Error(`写能力登记表文件失败（${target}）：${describe(error)}`);
+    }
+  };
+
+  /**
+   * pool 必填的迁移（FIX4b · R3-08）：读到没写 pool 的存量记录 ⇒
+   *   有 defaultPool ⇒ 回填 + 尽力落盘（写失败只告警，本次读到的是回填后的表，下一拍再试写回）；
+   *   没有 ⇒ 原样放行 + `pool_required` 告警（同一批键只一次）。
+   * 为什么不动 parseCapabilityRecord：A0 文件格式的契约在那边，改它会触发整表降级；
+   *   「缺 pool 不进调度」由调度侧（workerGroupsOf / prepareTaskPools）执行。
+   */
+  const migrateMissingPool = (registry: CapabilityRegistry): CapabilityRegistry => {
+    const missing = registry.records.filter((record) => record.pool === undefined);
+    if (missing.length === 0) return registry;
+    const keys = missing.map((record) => record.key).join('、');
+    const fallback = options.defaultPool?.();
+    if (fallback === undefined || fallback.length === 0) {
+      if (!poolRequiredWarned.has(keys)) {
+        poolRequiredWarned.add(keys);
+        log(
+          `pool_required：${missing.length} 条能力记录没写 pool（键=${keys}），视为不在任何池、不进调度；` +
+            `给 store 的 defaultPool 可自动回填`
+        );
+      }
+      return registry;
+    }
+    const migrated: CapabilityRegistry = {
+      records: sortCapabilityRecords(
+        registry.records.map((record) => (record.pool === undefined ? { ...record, pool: fallback } : record))
+      ),
+    };
+    try {
+      persist(migrated);
+      log(`pool_required：${missing.length} 条能力记录没写 pool（键=${keys}），已回填默认池「${fallback}」并写回登记表`);
+    } catch (error) {
+      log(`pool_required 迁移落盘失败（本次按回填后的表运行，下次读再写回）：${describe(error)}`);
+    }
+    return migrated;
+  };
 
   return {
     load(): CapabilityRegistry {
@@ -143,28 +209,11 @@ export function createNodeCapabilityStore(options: NodeCapabilityStoreOptions): 
         log(`能力登记表文件校验不过（版本或字段不合法），按空表启动（${target}）`);
         return { records: [] };
       }
-      return registry;
+      return migrateMissingPool(registry);
     },
 
     save(registry: CapabilityRegistry): void {
-      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-      try {
-        fs.mkdirSync(options.dataDir, { recursive: true });
-        fs.writeFileSync(temporary, `${JSON.stringify(toCapabilityRegistryFile(registry, now()), null, 2)}\n`, {
-          encoding: 'utf8',
-          flag: 'wx',
-        });
-        fs.renameSync(temporary, target);
-      } catch (error) {
-        // 临时文件残留不能让目录留垃圾；清理失败不掩盖原始错误。
-        try {
-          fs.unlinkSync(temporary);
-        } catch {
-          // rename 成功时它已不存在；真的清不掉也不盖住原始错误。
-        }
-        log(`能力登记表落盘失败（${target}）：${describe(error)}`);
-        throw new Error(`写能力登记表文件失败（${target}）：${describe(error)}`);
-      }
+      persist(registry);
     },
   };
 }

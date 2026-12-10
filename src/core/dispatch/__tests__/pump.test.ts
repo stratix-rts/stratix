@@ -913,6 +913,17 @@ describe('调度泵决策：并发位、摘要、确定性', () => {
     expect(decide(state({ tasks: [task('t1')], registry: [record('long', { key: longName, model: 'm'.repeat(128) })] }), T0).summary.invalidWorkers).toBe(1);
   });
 
+  test('pool 必填（FIX4b · R3-08）：没写 pool 的记录不在任何池 ⇒ 整条不派并发位、计入 invalid（不回退记录键当隐式池）', () => {
+    const poolLess = record('ghost', { key: 'openclaw+ghost', pool: undefined });
+    const { groups, invalid } = workerGroupsOf([record('mini'), poolLess]);
+    expect(groups.map((group) => group.capabilityKey)).toEqual(['openclaw+mini']);
+    expect(invalid).toBe(1);
+    // 决策侧同口径：只有 pool-less 记录 ⇒ 没有可派并发位（invalidWorkers=1），不产生计划。
+    const decision = decide(state({ tasks: [task('t1')], registry: [poolLess] }), T0);
+    expect(decision.plans).toEqual([]);
+    expect(decision.summary.invalidWorkers).toBe(1);
+  });
+
   test('池的在办上限：策略写了取策略的；没写取池内各记录并发位之和', () => {
     const groups = workerGroupsOf([record('mini', { concurrency: 3 }), record('pro'), record('solo')]).groups;
     expect(poolCapacityOf('mini', policyWith(), groups)).toBe(4);

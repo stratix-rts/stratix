@@ -974,6 +974,35 @@ describe('调度泵服务：缺省从数据目录读策略与登记表（每拍�
     expect(degraded.plans).toHaveLength(1);
     expect(warns).toEqual([]);
   });
+
+  test('pool 必填的迁移（FIX4b · R3-08）：缺 pool 的存量记录 ⇒ 按「策略第一个池」回填并写回盘；告警带 pool_required；worker 可派', async () => {
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [task('t1')], defaultPolicySource: true });
+    // 落一份缺 pool 的登记表（旧格式）+ 两池策略（mini 在前）。
+    const poolLess = parseCapabilityRecord({
+      key: 'openclaw+ghost',
+      runtime: 'openclaw',
+      model: 'ghost',
+      competence: { code: 'medium', docs: 'medium', ui: 'medium', analysis: 'medium' },
+    });
+    if (!poolLess) throw new Error('夹具记录不合法');
+    createNodeCapabilityStore({ dataDir: root }).save({ records: [poolLess] });
+    createDispatchPolicyService({ dataDir: root }).set(
+      policyWith({
+        pools: { mini: { modelFamilies: ['mini'], concurrency: 1 }, pro: { modelFamilies: ['pro'], concurrency: 1 } },
+        priority: { default: ['mini', 'pro'], byKind: {} },
+      }),
+      { actor: 'test', reason: '接两个池' }
+    );
+
+    const report = await tickOf(h.service, T0);
+    // 回填成第一个池 mini ⇒ worker 进了 mini 池、出了计划。
+    expect(report.plans.map((entry) => [entry.plan.worker.id, entry.plan.worker.pool])).toEqual([['openclaw+ghost#0', 'mini']]);
+    expect(h.warns.some((line) => line.includes('pool_required') && line.includes('openclaw+ghost'))).toBe(true);
+    // 盘上已写回：读回来 pool=mini。
+    const reread = createNodeCapabilityStore({ dataDir: root, logger: () => {} }).load();
+    expect(reread.records[0]).toMatchObject({ key: 'openclaw+ghost', pool: 'mini' });
+    h.service.stop();
+  });
 });
 
 // ============================================================================

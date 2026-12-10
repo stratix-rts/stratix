@@ -418,6 +418,8 @@ export interface WorkerGroup {
  * 登记表 → 并发位：每条记录 `concurrency`（缺省 1）个位置，身份 `${记录键}#${序号}`，
  * 按（记录键，序号）排。拼不出合法身份（超过 100 字或含空白 / 控制字符 —— 与 MCP 的 worker_id
  * 同一把尺子）的位置不派，计入 `invalid`。
+ * pool 必填（FIX4b · R3-08）：没写 pool 的记录**不在任何池** ⇒ 整条不派并发位（计入 `invalid`，
+ * 不再回退「记录键当隐式池」—— 策略对隐式池没有任何约束，回填归登记表读口的迁移做）。
  */
 export function workerGroupsOf(registry: readonly CapabilityRecord[]): {
   readonly groups: readonly WorkerGroup[];
@@ -427,7 +429,11 @@ export function workerGroupsOf(registry: readonly CapabilityRecord[]): {
   let invalid = 0;
   for (const record of registry) {
     const key = record.key;
-    const pool = record.pool ?? key;
+    const pool = record.pool;
+    if (pool === undefined || pool.length === 0) {
+      invalid += 1;
+      continue;
+    }
     let entry = byKey.get(key);
     if (!entry) {
       entry = { record, pool, slots: [] };

@@ -506,12 +506,22 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
 
   const policyService =
     options.ports.readPolicy === undefined ? createDispatchPolicyService({ dataDir: options.dataDir, warn }) : null;
+  const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
   const capabilityStore =
-    options.ports.readRegistry === undefined ? createNodeCapabilityStore({ dataDir: options.dataDir, logger: warn }) : null;
+    options.ports.readRegistry === undefined
+      ? createNodeCapabilityStore({
+          dataDir: options.dataDir,
+          logger: warn,
+          // pool 必填（SAC FIX4b · R3-08）：缺 pool 的存量记录按策略的第一个池回填（迁移），读口告警带 pool_required。
+          defaultPool: () => {
+            const pools = readPolicy().pools;
+            return pools === undefined ? undefined : Object.keys(pools)[0];
+          },
+        })
+      : null;
   // 副驾事件包存档（SAC D11 ③）：懒加载落盘件 —— 构造与每拍都不碰磁盘，第一条包写入时才读档。
   const copilotEvents =
     options.copilotEvents ?? createNodeCopilotEventArchive({ dataDir: options.dataDir, logger: warn });
-  const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
   const readRegistry =
     options.ports.readRegistry ?? ((): readonly CapabilityRecord[] => capabilityStore?.load().records ?? []);
   const readBreaker = options.ports.rateLimitSnapshot ?? ((): PumpBreakerSnapshot => ({ channels: [], now: now() }));
