@@ -261,6 +261,12 @@ export type McpErrorCode =
    */
   | 'task_not_held'
   | 'claim_epoch_mismatch'
+  /**
+   * 画像上的 `pool` 不是调度策略里已定义的池名（wave-a 评审收修 A2-4；docs/MCP-SPEC.md §2.30 / 附录 A）。
+   * why 单列一码而不并进 invalid_arguments：模型据此去 stratix_dispatch_policy_get 看现有池、
+   *   或先 stratix_dispatch_policy_set 定义池，而不是反复换着拼写重试。失败信封带 details.pool。
+   */
+  | 'unknown_pool'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——

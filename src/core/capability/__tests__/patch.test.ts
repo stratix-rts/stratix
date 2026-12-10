@@ -300,3 +300,46 @@ describe('applyCapabilityPatch：拒绝', () => {
     expect(findCapability(result.registry, KEY)).toEqual(result.record);
   });
 });
+
+describe('applyCapabilityPatch：池必须在调度策略里（wave-a 评审收修 A2-4）', () => {
+  /** 调用方给的判据：这个池名在不在调度策略的 pools 里（策略本身不进 core/capability，只给判据）。 */
+  const pools = (known: readonly string[]) => ({
+    isKnownLabel,
+    isKnownPool: (pool: string): boolean => known.includes(pool),
+  });
+
+  it('给了判据：pool 命中策略里已有的池名 ⇒ 写到记录上', () => {
+    const result = applyCapabilityPatch(emptyCapabilityRegistry(), KEY, { pool: 'mini' }, pools(['mini', 'plan-b']));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.record.pool).toBe('mini');
+    expect(result.changed).toEqual(['pool']);
+  });
+
+  it('给了判据：对不上 ⇒ unknown_pool，带出那个池名；入参登记表一个字不动', () => {
+    const registry = registryOf(fullRecord());
+    const before = JSON.stringify(registry);
+    const result = applyCapabilityPatch(registry, KEY, { pool: 'strong' }, pools(['mini', 'plan-b']));
+    expect(result).toEqual({
+      ok: false,
+      code: 'unknown_pool',
+      message: expect.stringContaining('「strong」'),
+      pool: 'strong',
+    });
+    expect(JSON.stringify(registry)).toBe(before);
+  });
+
+  it('逐字比：差一个字符不算命中（plan_b 不是 plan-b），判据不会被跳过或做归一', () => {
+    const near = applyCapabilityPatch(emptyCapabilityRegistry(), KEY, { pool: 'plan_b' }, pools(['plan-b', 'mini']));
+    expect(near).toMatchObject({ ok: false, code: 'unknown_pool', pool: 'plan_b' });
+  });
+
+  it('没给判据 ⇒ 不查策略（只做 patch 合并的调用方照旧）；pool: null 是清除，不用查', () => {
+    const unchecked = applyCapabilityPatch(emptyCapabilityRegistry(), KEY, { pool: 'not-in-any-policy' }, options);
+    expect(unchecked.ok && unchecked.record.pool).toBe('not-in-any-policy');
+    const cleared = applyCapabilityPatch(registryOf(fullRecord()), KEY, { pool: null }, pools(['mini']));
+    expect(cleared.ok).toBe(true);
+    if (!cleared.ok) return;
+    expect(cleared.record.pool).toBeUndefined();
+  });
+});

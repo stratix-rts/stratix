@@ -40,11 +40,23 @@ import {
 } from './types';
 
 /**
- * 名字（池名 / 任务类别名 / 保留类别名）的形状：字母或数字开头，其后字母 / 数字 / `_` / `-`，1–64 位。
+ * 名字（任务类别名 / 保留类别名）的形状：字母或数字开头，其后字母 / 数字 / `_` / `-`，1–64 位。
+ * 池名**不**用它 —— 池名另有更严的一套（DISPATCH_POLICY_POOL_NAME_PATTERN，见下）。
  * why 要限形状：这些名字会当 JSON 的键、当差异清单里路径的一段（pools.plan-b），将来可能进日志与
  *   状态文件名 —— 含空白、点、斜杠的名字到那时才发现没法用，就已经写在审计里了。
  */
 export const DISPATCH_POLICY_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * 池名的形状：小写字母开头，其后小写字母 / 数字 / `-`，1–40 位（wave-a 评审收修 A2-3）。
+ * why 比别的名字严：池名是 worker 画像上的 `pool` 标注要逐字对上的那个键（调度代码化 A0 × A2），
+ *   两边各写一套形状就总有一边写得进、另一边认不出 —— 这里定成两边共用的最简公共写法
+ *   （不分大小写歧义、不带 `_` / `.`、不超过 40 位）；`__proto__` 一类也落不进这个形状。
+ * 画像那边的口径见 src/core/capability/patch.ts 与 MCP 工具 stratix_worker_profile_set。
+ */
+export const DISPATCH_POLICY_POOL_NAME_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+/** 池名的长度上限（DISPATCH_POLICY_POOL_NAME_PATTERN 允许的最多位数）。 */
+export const DISPATCH_POLICY_POOL_NAME_MAX_LENGTH = 40;
 
 /** 池的个数上限。 */
 export const DISPATCH_POLICY_MAX_POOLS = 64;
@@ -60,6 +72,7 @@ export const DISPATCH_POLICY_MAX_NUMBER: number = Number.MAX_SAFE_INTEGER;
 export const DISPATCH_POLICY_MAX_ISSUES = 50;
 
 const NAME_RULE = '只允许字母 / 数字 / _ / -，1–64 位，以字母或数字开头';
+const POOL_NAME_RULE = '只允许小写字母 / 数字 / -，1–40 位，以小写字母开头';
 
 /** 一处问题：出错的字段路径 + 面向人的一句话。 */
 export interface DispatchPolicyIssue {
@@ -179,6 +192,10 @@ function preview(value: unknown): string {
 
 function isValidName(name: string): boolean {
   return DISPATCH_POLICY_NAME_PATTERN.test(name);
+}
+
+function isValidPoolName(name: string): boolean {
+  return DISPATCH_POLICY_POOL_NAME_PATTERN.test(name);
 }
 
 /** 报「这一层不认识的字段」。 */
@@ -383,10 +400,17 @@ function poolRefItem(poolNames: ReadonlySet<string> | null): ItemValidator<strin
   };
 }
 
-/** 键是名字（池名 / 类别名）。 */
+/** 键是名字（类别名 / 保留类别名；引用池的键先过它、再查池在不在）。 */
 function nameKey(collector: Collector, keyPath: string, key: string): boolean {
   if (isValidName(key)) return true;
   report(collector, keyPath, `${keyPath}「${key}」不是合法的名字（${NAME_RULE}）`);
+  return false;
+}
+
+/** pools 这一层的键是池名：按更严的池名形状判（定义池的地方是池名的唯一出处）。 */
+function poolNameKey(collector: Collector, keyPath: string, key: string): boolean {
+  if (isValidPoolName(key)) return true;
+  report(collector, keyPath, `${keyPath}「${key}」不是合法的名字（池名${POOL_NAME_RULE}）`);
   return false;
 }
 
@@ -643,7 +667,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
         maxEntries: DISPATCH_POLICY_MAX_POOLS,
         entryUnit: '个池',
         shapeHint: '池名 → { modelFamilies, concurrency }',
-        validateKey: (keyCollector, keyPath, key) => nameKey(keyCollector, keyPath, key),
+        validateKey: (keyCollector, keyPath, key) => poolNameKey(keyCollector, keyPath, key),
         validateEntry: (entryCollector, keyPath, entryValue) =>
           validatePoolEntry(entryCollector, keyPath, entryValue),
       },

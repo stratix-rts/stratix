@@ -103,7 +103,7 @@ export const dispatchPolicySetTool: ToolSpec = {
       policy: {
         type: 'object',
         additionalProperties: true,
-        description: '完整的新策略（整份替换，不是补丁）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。',
+        description: '完整的新策略（整份替换，不是补丁）。池名只认小写字母开头，其后小写字母 / 数字 / -（最长 40 位；worker 画像的 pool 要逐字对上它）。必填字段：version / pools / priority / reserve / claimGraceMs / balance / weights / budgets / unmatchedTimeoutMs / respectPoolHint / tierFloor。',
       },
       reason: {
         type: 'string',

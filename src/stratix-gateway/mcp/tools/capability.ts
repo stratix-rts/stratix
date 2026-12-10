@@ -94,6 +94,21 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 「这个池名在不在调度策略里」的判据（wave-a 评审收修 A2-4）：池的唯一权威是策略里的 pools 键名，
+ * 画像上的 pool 只是标注 —— 必须命中其中一个键。没挂调度策略端口（stdio 等宿主）⇒ 无从核对，如实报
+ * internal_error（这不是「策略里没有这个池」）；策略里一个池都没定义 ⇒ 任何池名都对不上。
+ */
+function poolPredicate(host: McpHost): (pool: string) => boolean {
+  if (!host.dispatchPolicy) {
+    throw new McpToolError('internal_error', '本进程没有调度策略，无法核对 patch.pool 是不是策略里已有的池', {
+      hint: '改走与 service 同进程的 HTTP /mcp 端点；这不是「策略里没有这个池」—— 本次修改没有落盘',
+    });
+  }
+  const poolNames = new Set(Object.keys(host.dispatchPolicy.get().policy.pools));
+  return (pool: string): boolean => poolNames.has(pool);
+}
+
 function requireObject(args: Readonly<Record<string, unknown>>, key: string): Readonly<Record<string, unknown>> {
   const value = optionalObject(args, key);
   if (value === undefined) {
@@ -246,12 +261,15 @@ function patchFromWire(raw: Readonly<Record<string, unknown>>): CapabilityPatchI
   return patch;
 }
 
-/** core 的拒绝 → MCP 错误码（`unknown_label` 同名直传并列出是哪些；其余落 invalid_arguments）。 */
+/** core 的拒绝 → MCP 错误码（`unknown_label` / `unknown_pool` 同名直传并列出是哪个；其余落 invalid_arguments）。 */
 function patchError(result: Extract<CapabilityPatchResult, { ok: false }>): McpToolError {
   if (result.code === 'unknown_label') {
     return new McpToolError('unknown_label', result.message, {
       details: { unknown: [...result.unknown] },
     });
+  }
+  if (result.code === 'unknown_pool') {
+    return new McpToolError('unknown_pool', result.message, { details: { pool: result.pool } });
   }
   if (result.code === 'registry_full') {
     return new McpToolError('invalid_arguments', result.message, {
@@ -362,8 +380,9 @@ export const workerProfileSetTool: ToolSpec = {
     `边界：key 的形式是 <通道>+<模型>。patch 里给了的字段才动：competence / modalities 逐键合并，某个键给 null 即清除（族回到 unknown、模态撤掉声明）；`,
     'labels 整体替换；pool / concurrency / templates.charter 给 null 即清掉；templates.playbooks 逐标签合并，给 null 删那一份。空 patch 被拒。',
     `labels 最多 ${MAX_LABELS_PER_RECORD} 个且必须在词表内；章程不超过 ${MAX_CHARTER_CODE_POINTS} 码点，单份剧本不超过 ${MAX_PLAYBOOK_CODE_POINTS} 码点，一条记录最多 ${MAX_PLAYBOOKS_PER_RECORD} 份剧本。`,
+    'pool 必须是调度策略里已定义的池名（池的唯一权威是 stratix_dispatch_policy_get 看到的 pools；画像上的 pool 只是「这个 worker 属于哪个池」的标注）；池名以小写字母开头，其后小写字母 / 数字 / -，最长 40 位。',
     '回执的 changed 列出真正改变了取值的字段（值没变的不列）；重复发同一个 patch 不会产生第二条记录。',
-    '错误：invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ internal_error（本进程没有存储，或写文件失败）。',
+    '错误：invalid_arguments（key 或 patch 形状不对、越界、空 patch、登记表已满）/ unknown_label（labels 里有不在词表里的标签，details.unknown 列出是哪些）/ unknown_pool（pool 不在调度策略里，details.pool 是那个池名；不可重试：先用 stratix_dispatch_policy_get 看现有池，没有就先 stratix_dispatch_policy_set 定义）/ internal_error（本进程没有存储或调度策略，或写文件失败）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -389,7 +408,7 @@ export const workerProfileSetTool: ToolSpec = {
             type: ['string', 'null'],
             minLength: 1,
             maxLength: MAX_POOL_LENGTH,
-            description: '所在的池（小写字母、数字、._-）；null = 清掉。',
+            description: '所在的池：必须是调度策略里已定义的池名（小写字母开头，其后小写字母 / 数字 / -，最长 40 位；对不上 ⇒ unknown_pool）；null = 清掉。',
           },
           concurrency: {
             type: ['integer', 'null'],
@@ -420,7 +439,7 @@ export const workerProfileSetTool: ToolSpec = {
     required: ['key', 'patch'],
     additionalProperties: false,
   },
-  errors: ['invalid_arguments', 'unknown_label', 'internal_error'],
+  errors: ['invalid_arguments', 'unknown_label', 'unknown_pool', 'internal_error'],
   readOnly: false,
   handler: (args, host) => {
     const store = capabilityStore(host);
@@ -432,6 +451,11 @@ export const workerProfileSetTool: ToolSpec = {
     const vocabulary = labels.load();
     const result = applyCapabilityPatch(store.load(), key, patch, {
       isKnownLabel: (label) => hasLabel(vocabulary, label),
+      // pool 给了非 null 的值才核对策略（null = 清掉，不用核对）。判据**用到才造**：形状不对的池名在 core 的
+      // 形状校验那一步就按 invalid_arguments 拒了，轮不到问策略（没挂调度策略端口的宿主也先报形状错）。
+      ...(patch.pool !== undefined && patch.pool !== null
+        ? { isKnownPool: (pool: string): boolean => poolPredicate(host)(pool) }
+        : {}),
     });
     if (!result.ok) throw patchError(result);
     saveRegistry(store, result.registry);
