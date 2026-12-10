@@ -21,6 +21,7 @@ import type { SessionEvent } from '../../core/session/types';
 import {
   createQueuedTask,
   createTaskManager,
+  DEFAULT_QUESTION_TIMEOUT_MS,
   DEFAULT_WAKE_TICKET_TTL_MS,
   WAKE_TICKET_HOLD_MS,
 } from '../../core/task';
@@ -188,6 +189,8 @@ interface HarnessOptions {
   readonly units?: readonly import('../../core/types').UnitView[];
   readonly scripts?: Script[];
   readonly timeoutMs?: number;
+  /** 阻塞提问超时（SAC FIX2 · F-03）；不传 = 服务的缺省 4 小时。 */
+  readonly questionTimeoutMs?: number;
   readonly maxTasks?: number;
   /** 经验权重注入（task_039）；缺省走 exp-config 的临时常量（完成 50 / 失败 10 / 轮 5）。 */
   readonly expWeight?: (source: ExpSource) => number;
@@ -321,6 +324,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     references: options.references,
     timeoutMs: options.timeoutMs,
     onTransportError: options.onTransportError,
+    ...(options.questionTimeoutMs !== undefined ? { questionTimeoutMs: options.questionTimeoutMs } : {}),
     notify: options.notify,
     missionTitle: options.missionTitle,
     onMissionTitle: options.onMissionTitle,
@@ -4544,6 +4548,96 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
       claim: { workerId: 'worker-a', epoch: 2, expiredAt: h.time.at() },
       pipeline: { stage: 'lease_expired', attempts: 1 },
     });
+  });
+
+  // ---- SAC FIX2 · F-03：阻塞提问超时 ----
+
+  /** 触发一次巡检但不认领（claim: false 只看候选；巡检顺带跑）。 */
+  async function sweepOnly(h: PullHarness, workerId = 'worker-b'): Promise<void> {
+    const outcome = await h.service.claimPullTask({ workerId, claim: false });
+    if (!outcome.ok) throw new Error(`夹具前置不成立：巡检入口被拒（${outcome.code}）`);
+  }
+
+  test('F-03 阻塞提问超时（缺省 4 小时）：到点 ⇒ 任务 failed（question_timeout）、attempts + 1、worker 位释放、「需要你」里那一项关闭', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h);
+    const other = enqueuePull(h);
+    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true, claimEpoch: 1 });
+    expect(buildNeedsYouSummary({ tasks: h.store.getState().tasks }).counts.task_question).toBe(1);
+    const of = (id: string): CharacterTask => h.store.getState().tasks!.find((entry) => entry.id === id)!;
+
+    // 差一毫秒到点：不动（不计租约，提问还在「需要你」里；位子还占着 —— 同一个 worker 来认领仍回这条）。
+    h.time.tick(DEFAULT_QUESTION_TIMEOUT_MS - 1);
+    await sweepOnly(h);
+    // （认领时 attempts 已是 1。）
+    expect(of(task.id)).toMatchObject({ status: 'running', pipeline: { stage: 'needs_copilot', attempts: 1 } });
+    expect(buildNeedsYouSummary({ tasks: h.store.getState().tasks }).counts.task_question).toBe(1);
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({ ok: true, receipt: { task_id: task.id, claim_epoch: 1 } });
+
+    // 恰好到点：下一次巡检按失败收。
+    h.time.tick(1);
+    await sweepOnly(h);
+    const timedOut = of(task.id);
+    expect(timedOut.status).toBe('failed');
+    expect(timedOut.output.startsWith('question_timeout：阻塞提问等了')).toBe(true);
+    expect(timedOut.pipeline).toEqual({
+      stage: 'needs_copilot',
+      attempts: 2,
+      lastError: 'question_timeout',
+      question: { text: '合并前要不要先跑全量测试？', askedAt: expect.any(Number) },
+    });
+    // 「需要你」里那一项关闭（只读在办任务）。
+    expect(buildNeedsYouSummary({ tasks: h.store.getState().tasks }).counts.task_question).toBe(0);
+    // 终态收尾走的是既有的那条路：快照落库、task.failed 事件。
+    expect(h.persisted.some((record) => record.id === task.id && record.status === 'failed')).toBe(true);
+    expect(h.taskEvents).toContain('task.failed');
+    // worker 位释放：同一个 worker 现在领得到别的活；旧任务的续租与结局一律不再受理。
+    expect(await h.service.claimPullTask({ workerId: 'worker-a' })).toMatchObject({ ok: true, receipt: { task_id: other.id } });
+    expect(h.service.heartbeatPullTask(task.id)).toMatchObject({ ok: false, code: 'not-claimable' });
+    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '晚了', claimEpoch: 1 })).toMatchObject({
+      ok: false,
+      code: 'task_not_held',
+      reason: 'not_running',
+    });
+    // 幂等：再巡检不重复收尾。
+    h.time.tick(DEFAULT_QUESTION_TIMEOUT_MS);
+    await sweepOnly(h, 'worker-c');
+    expect(of(task.id)).toEqual(timedOut);
+  });
+
+  test('F-03 超时可配：questionTimeoutMs = 5 分钟 ⇒ 5 分钟到点就收；别的任务与非阻塞提问不受影响', async () => {
+    const h = makePullHarness({ questionTimeoutMs: 5 * 60_000 });
+    const blocked = await claimedPull(h);
+    const plain = enqueuePull(h);
+    await h.service.claimPullTask({ workerId: 'worker-b' });
+    const of = (id: string): CharacterTask => h.store.getState().tasks!.find((entry) => entry.id === id)!;
+    expect(of(plain.id).status).toBe('running');
+    h.service.askPullTaskQuestion({ taskId: blocked.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true, claimEpoch: 1 });
+    // 非阻塞提问：阶段不动，照常计租约，不走超时。
+    h.service.askPullTaskQuestion({ taskId: plain.id, workerId: 'worker-b', question: '日志放哪？', blocking: false, claimEpoch: 1 });
+
+    h.time.tick(5 * 60_000 - 1);
+    await sweepOnly(h, 'worker-c');
+    expect(of(blocked.id).status).toBe('running');
+    h.time.tick(1);
+    await sweepOnly(h, 'worker-c');
+    expect(of(blocked.id)).toMatchObject({ status: 'failed', pipeline: { attempts: 2, lastError: 'question_timeout' } });
+    // plain 这条没到点：租约 15 分钟还没到，照常在办。
+    expect(of(plain.id)).toMatchObject({ status: 'running', pipeline: { stage: 'implementing', attempts: 1 } });
+  });
+
+  test('F-03 配歪了（0 / 负数 / NaN）⇒ 回落缺省 4 小时，不会一提问就判失败', async () => {
+    for (const bad of [0, -1, Number.NaN]) {
+      const h = makePullHarness({ questionTimeoutMs: bad });
+      const task = await claimedPull(h);
+      h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '？', blocking: true, claimEpoch: 1 });
+      h.time.tick(DEFAULT_QUESTION_TIMEOUT_MS - 1);
+      await sweepOnly(h);
+      expect(h.store.getState().tasks!.find((entry) => entry.id === task.id)?.status).toBe('running');
+      h.time.tick(1);
+      await sweepOnly(h);
+      expect(h.store.getState().tasks!.find((entry) => entry.id === task.id)?.status).toBe('failed');
+    }
   });
 
   test('没带票也没带 worker_id ⇒ invalid_request（入口层本该先拦）', async () => {

@@ -213,6 +213,37 @@ export function pipelineAfterQuestion(
   };
 }
 
+/** 阻塞提问的缺省超时：4 小时（SAC FIX2 · F-03；服务级可配 `questionTimeoutMs`）。 */
+export const DEFAULT_QUESTION_TIMEOUT_MS = 4 * 60 * 60 * 1000;
+/** 阻塞提问超时按失败收的原因码（系统收尾用的词，不是 worker 自报的 reason_code）。 */
+export const QUESTION_TIMEOUT = 'question_timeout';
+
+/**
+ * 阻塞提问到点了没（SAC FIX2 · F-03）：在办 pull 任务、停在 needs_copilot、带挂起的提问，
+ * 自提问时刻起过了 `timeoutMs`。别的一律不算（push 任务、不在办、阶段已挪出去、没挂起的提问）。
+ */
+export function isPullQuestionTimedOut(
+  task: Pick<CharacterTask, 'source' | 'status' | 'pipeline'>,
+  now: number,
+  timeoutMs: number,
+): boolean {
+  if (!isPullTask(task) || task.status !== 'running') return false;
+  const question = task.pipeline?.question;
+  if (task.pipeline?.stage !== PIPELINE_STAGE_NEEDS_COPILOT || !question) return false;
+  return now - question.askedAt >= timeoutMs;
+}
+
+/** 阻塞提问超时：attempts + 1，lastError 同步成 question_timeout（阶段不动 —— 任务随后按失败收）。 */
+export function pipelineAfterQuestionTimeout(pipeline: TaskPipeline | undefined): TaskPipeline {
+  const base = baseOf(pipeline);
+  return {
+    ...pipeline,
+    stage: base.stage,
+    attempts: base.attempts + 1,
+    lastError: QUESTION_TIMEOUT,
+  };
+}
+
 /** 回合结束没有结局：attempts + 1，lastError 同步（阶段不动）。 */
 export function pipelineAfterRoundEnd(pipeline: TaskPipeline | undefined): TaskPipeline {
   const base = baseOf(pipeline);

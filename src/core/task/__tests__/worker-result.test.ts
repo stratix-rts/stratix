@@ -9,14 +9,18 @@
 import {
   adjudicatePullTaskHolder,
   adjudicateWorkerRoundEnd,
+  DEFAULT_QUESTION_TIMEOUT_MS,
   failReasonText,
+  isPullQuestionTimedOut,
   isPullRoundCurrent,
   isPullTaskFailReasonCode,
   PULL_TASK_FAIL_REASON_CODES,
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
+  pipelineAfterQuestionTimeout,
   pipelineAfterRoundEnd,
+  QUESTION_TIMEOUT,
   WORKER_EXITED_WITHOUT_RESULT,
   WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS,
   workerRoundEndOutput,
@@ -369,5 +373,49 @@ describe('worker-result：输出尾部', () => {
     const output = workerRoundEndOutput('尾巴', 10);
     expect(output.startsWith(`${WORKER_EXITED_WITHOUT_RESULT}：`)).toBe(true);
     expect(output).not.toContain('尾巴');
+  });
+});
+
+describe('worker-result：阻塞提问超时（SAC FIX2 · F-03）', () => {
+  const asked = { text: '合并前要不要先跑全量测试？', askedAt: NOW };
+  /** 认领持有中、停在 needs_copilot 等回答的 pull 任务（NOW 提的问）。 */
+  const waiting = (patch: Partial<CharacterTask> = {}): CharacterTask =>
+    heldTask({ pipeline: pipelineAfterQuestion({ stage: 'implementing', attempts: 1 }, asked, true), ...patch });
+
+  it('缺省 4 小时；自提问起过了这么久才算（恰好到点算，差一毫秒不算）；上限换了按换的算', () => {
+    expect(DEFAULT_QUESTION_TIMEOUT_MS).toBe(4 * 60 * 60 * 1000);
+    const task = waiting();
+    expect(isPullQuestionTimedOut(task, NOW, DEFAULT_QUESTION_TIMEOUT_MS)).toBe(false);
+    expect(isPullQuestionTimedOut(task, NOW + DEFAULT_QUESTION_TIMEOUT_MS - 1, DEFAULT_QUESTION_TIMEOUT_MS)).toBe(false);
+    expect(isPullQuestionTimedOut(task, NOW + DEFAULT_QUESTION_TIMEOUT_MS, DEFAULT_QUESTION_TIMEOUT_MS)).toBe(true);
+    expect(isPullQuestionTimedOut(task, NOW + 10 * DEFAULT_QUESTION_TIMEOUT_MS, DEFAULT_QUESTION_TIMEOUT_MS)).toBe(true);
+    expect(isPullQuestionTimedOut(task, NOW + 5 * 60_000, 5 * 60_000)).toBe(true);
+  });
+
+  it('只认「在办 pull 任务 + needs_copilot + 挂起的提问」，别的一律不算', () => {
+    const muchLater = NOW + 100 * DEFAULT_QUESTION_TIMEOUT_MS;
+    const hour = DEFAULT_QUESTION_TIMEOUT_MS;
+    // 不是 pull 任务 / 已不在办。
+    expect(isPullQuestionTimedOut(waiting({ source: 'push' }), muchLater, hour)).toBe(false);
+    for (const status of ['queued', 'completed', 'failed', 'cancelled'] as const) {
+      expect(isPullQuestionTimedOut(waiting({ status }), muchLater, hour)).toBe(false);
+    }
+    // 阶段挪出去了（回答了）⇒ 不算，哪怕提问记录还留着。
+    expect(isPullQuestionTimedOut(waiting({ pipeline: { stage: 'implementing', attempts: 1, question: asked } }), muchLater, hour)).toBe(false);
+    // 停在 needs_copilot 但没有挂起的提问 ⇒ 没有起点，不算。
+    expect(isPullQuestionTimedOut(waiting({ pipeline: { stage: 'needs_copilot', attempts: 1 } }), muchLater, hour)).toBe(false);
+    // 非阻塞提问（阶段不动）照常计租约，不走这条。
+    expect(isPullQuestionTimedOut(heldTask({ pipeline: pipelineAfterQuestion(undefined, asked, false) }), muchLater, hour)).toBe(false);
+  });
+
+  it('超时后的 pipeline：attempts + 1、lastError = question_timeout、阶段与挂起的提问原样留着（现场）', () => {
+    expect(QUESTION_TIMEOUT).toBe('question_timeout');
+    expect(pipelineAfterQuestionTimeout({ stage: 'needs_copilot', attempts: 2, question: asked, lastError: '别的错' })).toEqual({
+      stage: 'needs_copilot',
+      attempts: 3,
+      question: asked,
+      lastError: 'question_timeout',
+    });
+    expect(pipelineAfterQuestionTimeout(undefined)).toEqual({ stage: 'queued', attempts: 1, lastError: 'question_timeout' });
   });
 });

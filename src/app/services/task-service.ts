@@ -206,14 +206,18 @@ import {
   createWakeTicketTable,
   failReasonText,
   isInFlightTask,
+  isPullQuestionTimedOut,
   isPullTask,
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
+  pipelineAfterQuestionTimeout,
   pullCandidateContextOf,
   pullCandidateExclusion,
   pullTaskTitle,
   selectPullCandidates,
+  DEFAULT_QUESTION_TIMEOUT_MS,
+  QUESTION_TIMEOUT,
   PIPELINE_STAGE_NEEDS_COPILOT,
   WORKER_EXITED_WITHOUT_RESULT,
   type IssuedWakeTicket,
@@ -1691,6 +1695,11 @@ export interface TaskServiceDeps {
   readonly provideProjectContext?: ProjectContextSource;
   /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
+  /**
+   * 阻塞提问的超时（@since SAC FIX2 · F-03）：拉取式任务停在 needs_copilot 等回答，自提问起过了这么久
+   * 还没人回答 ⇒ 按失败收（question_timeout）。缺省（或给的值不是正的有限数）回落 DEFAULT_QUESTION_TIMEOUT_MS（4 小时）。
+   */
+  readonly questionTimeoutMs?: number;
   /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
   readonly idleTimeoutMs?: number;
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
@@ -2371,6 +2380,11 @@ export interface TaskAssignmentMoveStop {
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const askedTimeoutMs = deps.questionTimeoutMs;
+  const questionTimeoutMs =
+    askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
+      ? askedTimeoutMs
+      : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
     'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
@@ -2969,7 +2983,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 阻塞提问超时收尾（SAC FIX2 · F-03）：pipeline 先落地、再按失败收 —— 收尾事件（task.failed ⇒ settlePullTaskTerminal）
+   * 带出去的就是最终那份现场（attempts + 1、lastError = question_timeout）；落快照、关会话、清认领簿记、收工作区
+   * 都在那条既有的收尾路径上。worker 位随之释放（任务不再在办）；「需要你」里的 task_question 一项只读在办任务，随之消失。
+   * 返回收尾后的任务；状态机拒绝（已不在办）返回 null —— 这一拍不再动它。
+   */
+  const failPullQuestionTimeout = (task: CharacterTask, claim: TaskClaim): CharacterTask | null => {
+    const askedAt = task.pipeline?.question?.askedAt;
+    const waitedMs = askedAt === undefined ? questionTimeoutMs : pullNow() - askedAt;
+    recordPullResultEvent(task, 'task.question_timed_out', {
+      task_id: task.id,
+      worker_id: claim.workerId,
+      question_timeout_ms: questionTimeoutMs,
+      waited_ms: waitedMs,
+    });
+    patchPullTaskPipeline(task.id, pipelineAfterQuestionTimeout(task.pipeline));
+    const finished = manager.failTask(
+      task.id,
+      `${QUESTION_TIMEOUT}：阻塞提问等了 ${waitedMs} 毫秒没人回答，任务按失败收（worker 位已释放）`
+    );
+    logger(
+      finished
+        ? `[task-service] 阻塞提问超时：任务 ${task.id} 按失败收（等了 ${waitedMs} 毫秒 / 上限 ${questionTimeoutMs}；worker ${claim.workerId} 的位子已释放）`
+        : `[task-service] 阻塞提问超时：任务 ${task.id} 的失败收尾被状态机拒绝（已不在办）`
+    );
+    return finished;
+  };
+
+  /**
    * 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。
+   * 停在 needs_copilot 的阻塞提问不计租约；但等超过 questionTimeoutMs（缺省 4 小时）⇒ 按失败收（SAC FIX2 · F-03）。
    * 停在 needs_copilot 等回答的阻塞提问不计租约（SAC B04）：这一轮已经结束、没人心跳，标过期会把挂起的提问一并抹掉
    * （任务域的过期迁移把 pipeline 整份换成 lease_expired），提问就从「需要你」里消失。认领与 epoch 保持有效，
    * 拿到回答后 worker 一心跳就续上租；阶段挪出 needs_copilot 后照常计租约。
@@ -2977,11 +3020,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const sweepPullLeases = (): number => {
     const tasks = deps.getState().tasks;
     if (!tasks) return 0;
+    const at = pullNow();
     let expired = 0;
     for (const task of tasks) {
       const claim = task.claim;
       if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
-      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
+      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) {
+        // 不计租约，但等得太久要有个头（SAC FIX2 · F-03）：到点 ⇒ 按失败收，worker 位释放。
+        if (isPullQuestionTimedOut(task, at, questionTimeoutMs)) failPullQuestionTimeout(task, claim);
+        continue;
+      }
       const expiredTask = manager.expireTaskLease(task.id);
       if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
       expired += 1;
