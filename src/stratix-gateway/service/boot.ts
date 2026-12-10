@@ -147,6 +147,7 @@ import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
+import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
@@ -208,6 +209,12 @@ export interface ServiceBootOptions {
    *   （生产路径与测试路径必须一眼分得开）；谁造 service 谁决定用哪个执行器。
    */
   readonly createTransport?: TaskTransportFactory;
+  /**
+   * 任务作用域凭据口（SAC A3 × A1 接线）：给出即交给执行环 —— 拉取式认领成功后经它签发作用域令牌
+   * （`stratix_task_claim` 回执的 `scope_token`）。组合根给的是 MCP 中央 scope guard 校验用的同一个实例。
+   * 缺省 = 执行环不签发（回执的 `scope_token` 为 null；单测 / 嵌入式用法走这条）。
+   */
+  readonly taskClaimCredentials?: TaskClaimCredentialService;
   /** 副驾 transport 注入口；生产缺省为带 agent-file + stream-json 的真实 Kimi。 */
   readonly copilotTransport?: ChatTransportPort;
   /** 专用、已按白名单裁剪的 MCP endpoint；缺省不装常驻会话（嵌入式旧行为）。 */
@@ -536,6 +543,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     taskExecution: {
       ...(options.createTransport ? { createTransport: options.createTransport } : {}),
       ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+      // 作用域凭据口（SAC A3 × A1 接线）：认领成功处签发作用域令牌；与 MCP 守门同一个实例。
+      ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
       rescueTaskArtifacts,
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,

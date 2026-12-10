@@ -344,6 +344,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     persistTask: deps.persistTask,
     // 严格落库口（@since SAC A1）：拉取式任务认领的「同步落库成功后才回执」靠它（缺省 ⇒ 尽力落一次）。
     ...(deps.persistTaskStrict ? { persistTaskStrict: deps.persistTaskStrict } : {}),
+    // 作用域凭据口（@since SAC A3 × A1 接线）：拉取式认领成功后签发 `st_…` 作用域令牌；
+    // 与 MCP 中央 scope guard 校验用的是组合根给的**同一个实例**（缺省 ⇒ 回执的 scope_token 为 null）。
+    ...(deps.taskClaimCredentials ? { taskClaimCredentials: deps.taskClaimCredentials } : {}),
     // 会话域写入面（@since v3.43，task_093）：任务收尾时记 task_run / mission_run 会话（LITE 两事件）。
     sessions: deps.sessions,
     onTaskSettled: deps.onTaskSettled,

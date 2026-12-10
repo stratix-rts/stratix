@@ -596,13 +596,13 @@ const CLAIM_INTERNAL_HINTS: Record<Exclude<PullClaimInternalCode, 'workspace_una
 /**
  * 服务里并进 internal_error 的那三个码各自的下一步。
  * why `workspace_unavailable` 分两种、下一步相反：提交**前**发现执行环缺件 ⇒ 认领没提交、任务还在队列里；
- *   提交**后**工作区备不出来 ⇒ 任务已按失败收尾。服务用 `claimed` 把两者分开，文案不许含糊
- *   （错误文案必须与真实触发条件一一对应）。
+ *   提交**后**执行环境备不出来（隔离工作区建不出来 / 作用域令牌签发失败）⇒ 任务已按失败收尾。
+ *   服务用 `claimed` 把两者分开，文案不许含糊（错误文案必须与真实触发条件一一对应）。
  */
 function claimInternalHint(code: PullClaimInternalCode, claimed: boolean | undefined): string {
   if (code === 'workspace_unavailable') {
     return claimed
-      ? '隔离工作区没备出来：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用后让入队方重新入队'
+      ? '认领后执行环境没备齐（隔离工作区没建出来，或作用域令牌签发失败）：这次认领已提交，任务已按失败收尾（不在待领池里）——确认项目根可用、数据目录可写后让入队方重新入队'
       : '任务声明了隔离工作区，但执行环没有项目根或 worktree 托管器：让界面进入该项目副本后再认领；认领没提交，任务仍在队列里';
   }
   return CLAIM_INTERNAL_HINTS[code];
@@ -640,7 +640,9 @@ export const taskClaimTool: ToolSpec = {
     '何时不用：只看池里有什么、先不领 —— 传 claim:false（仍要带 wake_ticket 或 worker_id：候选对每名 worker 不一样）。',
     '把活放进池里用 stratix_task_enqueue。',
     '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执（identity 标的是那条认领当时凭的凭据，不随这次调用改写），拿到的都能直接开工。',
-    'scope_token 本工具恒为 null（作用域令牌由后续能力接）。',
+    'scope_token：作用域令牌（st_…，明文只随这份回执给一次；同一张票重放回的是同一枚），与这份租约同寿。',
+    '后续调用把它放进 Authorization: Bearer —— 带它的调用只能动这一条任务、只能调作用域白名单里的工具（查状态 / 结果、续租、交付 / 失败 / 提问）；过期或已吊销后带它的调用一律被拒。',
+    '本进程没接凭据口时 scope_token 为 null。',
     `认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 ${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟，到期前用 stratix_task_heartbeat 续租，`,
     '否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。',
     'limit（1–3，缺省 1）只在 claim:false 时生效：最多回几条候选；返回带 returned / total / truncated。',

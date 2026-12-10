@@ -290,12 +290,24 @@ export async function startGatewayService(
   // 与缺口账本同一个 dataDir：service 的任务收尾（解析裁定）、MCP 的拆解登记 / 人工关单拦截 /
   // 副驾摘要（host.requirementGates）与关单守门端口用的都是这一个实例。
   const requirementGates = createNodeRequirementGateLedger({ dataDir });
+  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
+  // 落盘归 service 进程（它管 dataDir）。全进程只有这一个实例，三处共用：执行环在拉取式认领成功处
+  // 签发（wave-a 评审 A3-1 的接线）、中央 scope guard 校验 `Authorization: Bearer st_…`（公共端点与
+  // 副驾端点同一个实例）、收尾处吊销。
+  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
+  // （与缺口账本同一口径）。
+  const taskClaimCredentials = createNodeTaskClaimCredentialService({
+    dataDir,
+    logger: (line) => console.warn(line),
+  });
 
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
         storage: serviceStorage,
         dataDir,
+        // 执行环经它在认领成功处签发作用域令牌；下面两个 MCP host 拿的是同一个实例。
+        taskClaimCredentials,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,
@@ -414,15 +426,6 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
-  // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
-  // 落盘归 service 进程（它管 dataDir）；公共端点与副驾端点拿的是**同一个实例** ——
-  // 服务每次操作都读盘，两个宿主看到的永远是同一份登记表（认领处签发、guard 校验、收尾处吊销）。
-  // 登记表坏了（不是 JSON / 形状不对）⇒ 整份降级为空、所有作用域令牌判无效；这一条留痕用 console.warn
-  // （与缺口账本同一口径）。
-  const taskClaimCredentials = createNodeTaskClaimCredentialService({
-    dataDir,
-    logger: (line) => console.warn(line),
-  });
   // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
   // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
   const dispatchPolicy = createDispatchPolicyService({ dataDir });
