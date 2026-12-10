@@ -285,13 +285,13 @@ import type {
   TransportEvent,
 } from './cli-transport/transport';
 import { MODEL_FLAG_KINDS } from './cli-transport/transport';
+import { runDeliveryGatePipeline } from './delivery-gate-service';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
   type DispatchCwdProvider,
 } from './dispatch-cwd';
 import { defaultExpWeight } from './exp-config';
-import { runDeliveryGatePipeline } from './pipeline-service';
 import {
   resolveProjectContextBlock,
   type ProjectContextSource,

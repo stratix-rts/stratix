@@ -1,7 +1,7 @@
 /**
  * 文件职责：**门禁执行编排**（SAC C07）—— 输入命令清单与工作目录，逐条、顺序、独立地跑，
  *   输出逐条结果与汇总（passed / score）。core 纯逻辑：本模块不做 IO —— spawn 由注入的
- *   `GateCommandRunner` 端口提供（Node 实现在 app 层 pipeline-service，`bash -lc` + 超时 kill）。
+ *   `GateCommandRunner` 端口提供（Node 实现在 app 层 delivery-gate-service，`bash -lc` + 超时 kill）。
  * 输入：门禁清单（GateSpec）、工作目录、命令执行端口、可选环境变量与时钟。
  * 输出：GateRunSummary（逐条 name/command/required/exit/durationMs/logTail + passed + score）。
  * 禁止事项：

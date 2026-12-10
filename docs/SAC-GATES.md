@@ -3,7 +3,7 @@
 > 面向读者：接线方 / 后续切片的实现 agent。本文是 C07 的行为契约速查；裁决纯函数在
 > `src/core/task/worker-result.ts`（§ 末尾三个 `pipelineAfterGates*`），表与校验在
 > `src/core/pipeline/gate-table.ts`，执行编排在 `src/core/pipeline/gate-executor.ts`，
-> IO 编排在 `src/app/services/pipeline-service.ts`。
+> IO 编排在 `src/app/services/delivery-gate-service.ts`。
 
 ## 一、触发点与总流程
 

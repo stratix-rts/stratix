@@ -347,7 +347,7 @@ export function adjudicateWorkerRoundEnd(
 
 /* ------------------------------------------------------------------ *
  * 交付门禁的下一份 pipeline（SAC C07，DESIGN §8.2 G1：required 全过放行，
- * 失败开返修轮最多 2 轮，超限转副驾）。裁决是纯函数；「写」只有 app 层 pipeline-service。
+ * 失败开返修轮最多 2 轮，超限转副驾）。裁决是纯函数；「写」只有 app 层 delivery-gate-service。
  * ------------------------------------------------------------------ */
 
 /** 门禁全过的阶段词（G1 放行；DESIGN §8.3 的 pending_test ↔ completed 中间站）。 */
