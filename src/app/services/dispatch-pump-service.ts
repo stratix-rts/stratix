@@ -67,6 +67,7 @@ import type { CharacterTask, MissionView, TaskLinkRecord } from '../../core/type
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
+import { createUsageLedger } from './usage-ledger-node';
 import { createWakeAdapter, type WakeProcessExitInfo } from './wake-adapter';
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
@@ -514,6 +515,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     dataDir: options.dataDir,
     factory: options.wakeProcessFactory ?? createNodeProcessFactory({ pidNamespace: true }),
     getTask: (taskId) => options.ports.getState().tasks?.find((task) => task.id === taskId),
+    // usage 账（SAC L2）：班次收尾的 usage 事件落 `<dataDir>/usage/YYYY-MM-DD.jsonl`。
+    // append 内部自吞错误只 warn —— 记账失败不绑架唤醒主路径。
+    onShiftUsage: createUsageLedger({ dataDir: options.dataDir, warn }).append,
     // 链层三口（SAC E16）：两口齐备才传（adapter 的链层按「读 + 写都在」启用）；
     // 分数口独立可选（没有 = 无分数信号，链只按换思路关链）。
     ...(options.ports.getTaskLink !== undefined && options.ports.setTaskLink !== undefined

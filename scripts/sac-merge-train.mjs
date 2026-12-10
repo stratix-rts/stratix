@@ -11,11 +11,15 @@
  *     --out <报告路径> [--push]
  *
  * 设计约束（来自 SAC 批次 1 合同 specs/COMMON.md 与 D09 任务书）：
- *   · 只用 node 内置模块，无第三方依赖。
+ *   · 只用 node 内置模块，无第三方依赖（L3 冲突合同查表 import 同目录
+ *     scripts/sac-conflict-contracts.mjs，也只含内置模块）。
  *   · 不切分支：合并落到 --repo 当前检出的分支上。
  *   · CPU 密集型门禁串行跑；若设了 SAC_CPU_LOCK（锁脚本路径），每条门禁都经它执行。
  *   · 幂等：已合入的分支（git merge-base --is-ancestor）自动跳过。
  *   · --push 时才 push + 开 PR；推 master 一律拒绝。
+ *   · 冲突合同查表（L3）：合并冲突时读目标检出 docs/sac-conflict-contracts.json，命中输出
+ *     该文件的合同（拥有段 / 让位规则 / 核对清单），未命中输出「无合同，需副驾裁决」，然后
+ *     照旧停 —— 查表只是停止前多输出信息，不改冲突语义。
  *
  * 环境变量（给端到端用例与特殊现场用）：
  *   SAC_CPU_LOCK            锁脚本路径；未设则不加锁
@@ -32,6 +36,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, existsSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { loadContractTable, findContract, formatContractText } from './sac-conflict-contracts.mjs'
 
 const USAGE = `用法：
   node scripts/sac-merge-train.mjs --repo <检出路径> --base <基线ref> \\
@@ -225,6 +230,48 @@ function conflictedFiles(repo) {
   return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
+/** 冲突合同表在目标检出里的位置（L3：docs/sac-conflict-contracts.json）。 */
+const CONTRACTS_RELATIVE = path.join('docs', 'sac-conflict-contracts.json')
+
+/**
+ * 冲突合同查表（L3 · PLATFORM-DESIGN §5.2）：停止前多输出信息，**不改「冲突即停」语义**。
+ * 表缺失 / 破损 / 文件未命中都不算失败 —— 记为「无合同，需副驾裁决」，列车照旧停。
+ */
+function lookupConflictContracts(repo, conflicts) {
+  const lookup = { table: CONTRACTS_RELATIVE, tableFound: false, note: null, hits: [] }
+  if (conflicts.length === 0) return lookup
+  const { ok, table, problems } = loadContractTable(path.join(repo, CONTRACTS_RELATIVE))
+  if (!ok) {
+    lookup.note = `冲突合同表缺失或破损（${path.join(repo, CONTRACTS_RELATIVE)}）：${problems[0] ?? '未知原因'}`
+    // 表没了 = 谁都没有合同：每个冲突文件照样给一行「无合同，需副驾裁决」（口径与表在但未命中一致）。
+    lookup.hits = conflicts.map((file) => ({ file, found: false }))
+    return lookup
+  }
+  lookup.tableFound = true
+  lookup.hits = conflicts.map((file) => {
+    const found = findContract(table, file)
+    if (found.error) return { file, found: false, note: found.error }
+    return found.contract ? { file, found: true, contract: found.contract } : { file, found: false }
+  })
+  return lookup
+}
+
+/** 查表结果打 stdout（命中 → 合同全文；未命中 → 无合同，需副驾裁决）。 */
+function printConflictContracts(lookup) {
+  if (!lookup) return
+  if (lookup.note) process.stdout.write(`[merge-train] 冲突合同：${lookup.note}\n`)
+  for (const hit of lookup.hits ?? []) {
+    if (hit.found) {
+      process.stdout.write(`[merge-train] 冲突合同命中 ${hit.file}，解冲突前先读：\n`)
+      for (const line of formatContractText(hit.contract).split('\n')) {
+        process.stdout.write(`[merge-train]   ${line}\n`)
+      }
+    } else {
+      process.stdout.write(`[merge-train] 冲突合同 ${hit.file}：无合同，需副驾裁决${hit.note ? `（${hit.note}）` : ''}\n`)
+    }
+  }
+}
+
 function gateCommand(gate) {
   const override = process.env[gate.env]
   const cmd = override && override.trim() ? override.trim() : gate.cmd
@@ -332,6 +379,21 @@ function renderReport(result) {
       push('- **冲突文件清单（未自动解）**：')
       for (const file of entry.conflicts) push(`  - \`${file}\``)
     }
+    if (entry.contractLookup) {
+      push('- **冲突合同查表（L3，停止前的信息输出；解冲突前读，解完跑 `node scripts/sac-conflict-contracts.mjs check <file>` 逐项核对）**：')
+      if (entry.contractLookup.note) push(`  - ${entry.contractLookup.note}`)
+      for (const hit of entry.contractLookup.hits) {
+        if (hit.found) {
+          push(`  - \`${hit.file}\`：**命中合同**`)
+          push()
+          push('  ```text')
+          for (const line of formatContractText(hit.contract).split('\n')) push(`  ${line}`)
+          push('  ```')
+        } else {
+          push(`  - \`${hit.file}\`：无合同，需副驾裁决${hit.note ? `（${hit.note}）` : ''}`)
+        }
+      }
+    }
     if (entry.mergeOutput) {
       push()
       push('合并命令输出尾部：')
@@ -403,7 +465,7 @@ function renderReport(result) {
   for (const entry of failed) {
     if (entry.status === 'conflict') {
       push(
-        `- **\`${entry.branch}\` 冲突未解**：脚本不做自动解冲突，请人工在 \`${repo}\` 里解完后重跑（重跑会跳过已合入的分支）。冲突文件见 §2.${entries.indexOf(entry) + 1}。`,
+        `- **\`${entry.branch}\` 冲突未解**：脚本不做自动解冲突，请人工在 \`${repo}\` 里解完后重跑（重跑会跳过已合入的分支）。冲突文件与合同查表结果见 §2.${entries.indexOf(entry) + 1}。`,
       )
     } else if (entry.status === 'gate-failed') {
       const bad = entry.gates.find((g) => g.rc !== 0)
@@ -445,6 +507,7 @@ function renderReport(result) {
   push('## 5. 口径与说明')
   push()
   push('- 合并：`git merge --no-ff --no-edit <分支>`，串行逐条；冲突即失败，不自动解。')
+  push('- 冲突合同查表（L3）：冲突时读目标检出的 `docs/sac-conflict-contracts.json`，命中输出该文件合同（拥有段 / 让位规则 / 核对清单），未命中输出「无合同，需副驾裁决」；查表只是停止前多输出信息，不改「冲突即停」。')
   push('- 门禁顺序：`npm run build:task-engine` → typecheck ×3 → 全量 `npx jest --maxWorkers=4`。')
   push('- 幂等：`git merge-base --is-ancestor <分支> HEAD` 为真就跳过这条分支。')
   push('- CPU 锁：`SAC_CPU_LOCK` 指向的锁脚本用于串行化 CPU 密集型门禁；未设则不加锁。')
@@ -526,6 +589,10 @@ function main() {
     entry.mergeOutput = tail(merge.output, tailLines)
     if (merge.rc !== 0) {
       entry.conflicts = conflictedFiles(repo)
+      // L3 冲突合同查表：停止前多输出信息（命中 → 合同；未命中 → 无合同，需副驾裁决）。
+      // 查表只读不动现场；下面照旧 abort + 停，语义不变。
+      entry.contractLookup = lookupConflictContracts(repo, entry.conflicts)
+      printConflictContracts(entry.contractLookup)
       const abort = git(repo, ['merge', '--abort'])
       entry.status = entry.conflicts.length ? 'conflict' : 'merge-failed'
       entry.detail = entry.conflicts.length
