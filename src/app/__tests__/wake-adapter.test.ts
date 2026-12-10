@@ -1,0 +1,309 @@
+/**
+ * 文件职责：真唤醒 adapter（app/services/wake-adapter.ts，SAC B05b）的单测 ——
+ *   argv 契约（B06a 嵌入式 exec 形态：`agent exec` / `--cwd` 钉 worktree / `--model` / `--config-override`
+ *   / `--` 后接 prompt）、prompt 合同（票 id + 密钥、任务 id 与标题、worktree 路径、交付协议、≤4000 字）、
+ *   TMPDIR 钉数据目录、目录先建出来、重试一次（第二次成功 / 两次都败）、channel_not_supported、
+ *   任务缺失、同一计划不重复唤醒、启动确认（窗口内退出非 0 失败 / 退出 0 或仍在跑成功）。
+ * 输入：注入的假进程工厂（记录 spawn 并回可结算的句柄）+ 系统 /tmp 下的临时数据目录 + 任务夹具。
+ * 输出：jest 断言。
+ * 禁止事项：
+ *   1. 起真进程 —— 工厂是假的；本文件里没有任何 openclaw 二进制被调用；
+ *   2. 把票的 secret 断言进日志 —— prompt 里可以有（那是凭据投递），logger 收到的行里不许有；
+ *   3. 等整份任务跑完 —— adapter 的合同就是「启动确认后立即返回」。
+ */
+
+import fs from 'fs';
+import path from 'path';
+
+import { parseCapabilityKey } from '../../core/capability';
+import type { WakePlan } from '../../core/dispatch';
+import type { IssuedWakeTicket } from '../../core/task';
+import type { CharacterTask } from '../../core/types';
+import { buildOpenclawExecArgs } from '../services/cli-transport/adapters/openclaw';
+import type { CliProcessHandle } from '../services/cli-transport/transport';
+import {
+  WAKE_CHANNEL_NOT_SUPPORTED,
+  WAKE_PROMPT_MAX_CHARS,
+  buildWakePrompt,
+  createWakeAdapter,
+  taskWorktreePath,
+  titleFromTask,
+} from '../services/wake-adapter';
+
+/** 临时根落在真正的系统 `/tmp`（同 dispatch-pump-service.test.ts：os.tmpdir() 可能被指进别的 git 工作区）。 */
+const SYSTEM_TMP_ROOT = '/tmp';
+
+/** 启动确认窗口（测试用的小窗口；成功路径等满一个窗口，太大会拖慢整个文件）。 */
+const WINDOW_MS = 150;
+
+function tempDir(): string {
+  return fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-wake-adapter-'));
+}
+
+/** 任务夹具：spec.text 用落库格式 `# <标题>\n\n正文`。 */
+function task(id: string, title = `标题 ${id}`): CharacterTask {
+  return {
+    id,
+    characterId: 'ch_unassigned',
+    prompt: `# ${title}\n\n正文`,
+    status: 'queued',
+    createdAt: 1,
+    startedAt: null,
+    endedAt: null,
+    output: '',
+    spec: { text: `# ${title}\n\n正文`, version: 1 },
+  } as unknown as CharacterTask;
+}
+
+const TICKET: IssuedWakeTicket = {
+  id: 'wake_abc123',
+  secret: 'deadbeef'.repeat(8),
+  expiresAt: 9_000_000_000,
+};
+
+function plan(taskId: string, capabilityKey = 'openclaw+mini'): WakePlan {
+  return {
+    taskId,
+    alternatives: [],
+    hints: [taskId],
+    worker: { id: `${capabilityKey}#0`, capabilityKey, pool: 'mini' },
+    probe: false,
+    requireReview: false,
+    score: 1,
+  };
+}
+
+/** 可结算的假句柄：exit 由测试手动结算；stderr 收集行。 */
+interface FakeHandle extends CliProcessHandle {
+  readonly exitWith: (code: number) => void;
+  readonly writeErr: (line: string) => void;
+}
+
+interface SpawnRecord {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly handle: FakeHandle;
+}
+
+/** 假工厂：每次 spawn 记一条，句柄按脚本出（不给脚本 = 永不退出的句柄）。 */
+function fakeFactory(): {
+  readonly spawns: SpawnRecord[];
+  readonly factory: Parameters<typeof createWakeAdapter>[0]['factory'];
+} {
+  const spawns: SpawnRecord[] = [];
+  const factory: Parameters<typeof createWakeAdapter>[0]['factory'] = (command, args, options) => {
+    let exitWith!: (code: number) => void;
+    const exit = new Promise<number>((resolve) => {
+      exitWith = resolve;
+    });
+    const errLines: string[] = [];
+    const handle: FakeHandle = {
+      stdout: (async function* () {
+        /* worker 不往 stdout 写测试关心的东西 */
+      })(),
+      stderr: (async function* () {
+        for (const line of errLines) yield line;
+      })(),
+      exit,
+      killTree: () => {
+        /* 测试里不用 */
+      },
+      exitWith: (code) => exitWith(code),
+      writeErr: (line) => errLines.push(line),
+    };
+    spawns.push({ command, args, cwd: options.cwd, env: options.env, handle });
+    return handle;
+  };
+  return { spawns, factory };
+}
+
+interface Rig {
+  readonly dataDir: string;
+  readonly spawns: SpawnRecord[];
+  readonly wake: (p: WakePlan, t: IssuedWakeTicket) => Promise<{ readonly channel: string }>;
+  readonly logLines: string[];
+  readonly tasks: Map<string, CharacterTask>;
+}
+
+/** 本文件造过的临时根（afterEach 统一清）。 */
+const rigRoots: string[] = [];
+
+function rig(): Rig {
+  const dataDir = tempDir();
+  rigRoots.push(dataDir);
+  const { spawns, factory } = fakeFactory();
+  const tasks = new Map<string, CharacterTask>([['task_a', task('task_a', '给网关补错误码')]]);
+  const logLines: string[] = [];
+  const wake = createWakeAdapter({
+    dataDir,
+    factory,
+    getTask: (taskId) => tasks.get(taskId),
+    startupConfirmMs: WINDOW_MS,
+    logger: (line) => logLines.push(line),
+  });
+  return { dataDir, spawns, wake, logLines, tasks };
+}
+
+/** 等 spawn 发生（spawn 前有两步 await mkdir，不是同步的）。 */
+async function untilSpawns(spawns: readonly SpawnRecord[], count: number): Promise<void> {
+  const start = Date.now();
+  while (spawns.length < count) {
+    if (Date.now() - start > 2_000) throw new Error(`等待 spawn 超时（期望第 ${count} 次）`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+describe('真唤醒 adapter（SAC B05b）', () => {
+  afterEach(() => {
+    for (const dir of rigRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('argv 契约：exec 形态 + --cwd 钉 worktree + --model + --config-override + prompt 是最后一个位置参数', async () => {
+    const rigA = rig();
+    const receipt = await rigA.wake(plan('task_a'), TICKET);
+    expect(receipt).toEqual({ channel: 'openclaw' });
+    expect(rigA.spawns).toHaveLength(1);
+    const spawn = rigA.spawns[0];
+    expect(spawn.command).toBe('openclaw');
+    // argv 与 buildOpenclawExecArgs 的纯函数输出逐字一致（exec 形态的唯一拼法）。
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigA.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(spawn.args[0]).toBe('agent');
+    expect(spawn.args[1]).toBe('exec');
+    // --cwd 钉任务的确定性 worktree；--model 来自能力键的模型段。
+    const cwdIndex = spawn.args.indexOf('--cwd');
+    expect(spawn.args[cwdIndex + 1]).toBe(taskWorktreePath(rigA.dataDir, 'task_a'));
+    const modelIndex = spawn.args.indexOf('--model');
+    expect(spawn.args[modelIndex + 1]).toBe('mini');
+    // --config-override 按次收窄工具面（B06a 的 deny 清单）。
+    const overrideIndex = spawn.args.indexOf('--config-override');
+    expect(JSON.parse(spawn.args[overrideIndex + 1])).toMatchObject({ tools: { profile: 'coding' } });
+    // `--` 之后是 prompt（位置参数）；进程 cwd 与 env 与 --cwd 同源。
+    expect(spawn.args[spawn.args.length - 2]).toBe('--');
+    expect(spawn.cwd).toBe(taskWorktreePath(rigA.dataDir, 'task_a'));
+    expect(spawn.env).toEqual({ TMPDIR: path.join(rigA.dataDir, 'tmp') });
+    // 目录先建出来（git worktree add 允许进已存在的空目录；TMPDIR 上游要 mkdtemp）。
+    expect(fs.existsSync(taskWorktreePath(rigA.dataDir, 'task_a'))).toBe(true);
+    expect(fs.existsSync(path.join(rigA.dataDir, 'tmp'))).toBe(true);
+    // 日志只记元数据，不带票密钥。
+    for (const line of rigA.logLines) expect(line).not.toContain(TICKET.secret);
+  });
+
+  test('prompt 合同：票 id + 密钥、任务 id 与标题、worktree 路径、交付协议（claim / scope_token / complete / fail / question）', async () => {
+    const rigP = rig();
+    await rigP.wake(plan('task_a'), TICKET);
+    const prompt = rigP.spawns[0].args[rigP.spawns[0].args.length - 1];
+    expect(prompt).toContain(TICKET.id);
+    expect(prompt).toContain(TICKET.secret);
+    expect(prompt).toContain('task_a');
+    expect(prompt).toContain('给网关补错误码');
+    expect(prompt).toContain(taskWorktreePath(rigP.dataDir, 'task_a'));
+    expect(prompt).toContain('stratix_task_claim');
+    expect(prompt).toContain('scope_token');
+    expect(prompt).toContain('stratix_task_complete');
+    expect(prompt).toContain('stratix_task_fail');
+    expect(prompt).toContain('stratix_task_question');
+    expect(prompt.length).toBeLessThanOrEqual(WAKE_PROMPT_MAX_CHARS);
+  });
+
+  test('prompt 超长截断到 4000 字以内（标题再长也不超限）', () => {
+    const longTitle = '长'.repeat(5_000);
+    const prompt = buildWakePrompt({
+      ticket: TICKET,
+      taskId: 'task_a',
+      title: longTitle,
+      worktreePath: '/tmp/x',
+    });
+    expect(prompt.length).toBe(WAKE_PROMPT_MAX_CHARS);
+    // 凭据段在最前面：截断也不丢票密钥。
+    expect(prompt).toContain(TICKET.id);
+    expect(prompt).toContain(TICKET.secret);
+  });
+
+  test('启动即退出非 0 ⇒ 重试一次；第二次在跑 ⇒ 成功（工厂恰被调两次、argv 一致）', async () => {
+    const rigR = rig();
+    const pending = rigR.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigR.spawns, 1);
+    // 第一次 spawn 在窗口内以非 0 退出（带一条 stderr）。
+    rigR.spawns[0].handle.writeErr('spawn 前置失败：缺少凭据');
+    rigR.spawns[0].handle.exitWith(1);
+    await untilSpawns(rigR.spawns, 2);
+    await pending;
+    expect(rigR.spawns).toHaveLength(2);
+    // 两次的 argv 与 env 一致（重试不是换一种拼法再试）。
+    expect(rigR.spawns[1].args).toEqual(rigR.spawns[0].args);
+    expect(rigR.spawns[1].env).toEqual(rigR.spawns[0].env);
+    // 重试的日志说明了失败原因与重试意图；所有日志都不带票密钥。
+    expect(rigR.logLines.some((line) => line.includes('重试一次') && line.includes('缺少凭据'))).toBe(true);
+    for (const line of rigR.logLines) expect(line).not.toContain(TICKET.secret);
+  });
+
+  test('两次都在窗口内退出非 0 ⇒ 抛错（重试一次后放弃，不无限重试）', async () => {
+    const rigF = rig();
+    const pending = rigF.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigF.spawns, 1);
+    rigF.spawns[0].handle.exitWith(1);
+    await untilSpawns(rigF.spawns, 2);
+    rigF.spawns[1].handle.exitWith(1);
+    await expect(pending).rejects.toThrow('启动即退出');
+    expect(rigF.spawns).toHaveLength(2);
+  });
+
+  test('窗口内退出 0 ⇒ 成功（worker 跑完即走也是一次成功唤醒）', async () => {
+    const rigZ = rig();
+    const pending = rigZ.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigZ.spawns, 1);
+    rigZ.spawns[0].handle.exitWith(0);
+    await expect(pending).resolves.toEqual({ channel: 'openclaw' });
+    expect(rigZ.spawns).toHaveLength(1);
+  });
+
+  test('channel_not_supported：通道不是 openclaw / 能力键解析不出 ⇒ 抛错且一个进程都不起', async () => {
+    const rigC = rig();
+    await expect(rigC.wake(plan('task_a', 'claude+opus'), TICKET)).rejects.toThrow(WAKE_CHANNEL_NOT_SUPPORTED);
+    await expect(rigC.wake(plan('task_a', '没有加号的键'), TICKET)).rejects.toThrow(WAKE_CHANNEL_NOT_SUPPORTED);
+    expect(rigC.spawns).toHaveLength(0);
+    // parseCapabilityKey 对照组：前一个键确实解析得出（通道段是 claude），只是通道不支持。
+    expect(parseCapabilityKey('claude+opus')?.runtime).toBe('claude');
+  });
+
+  test('首选任务不存在 ⇒ 抛错（不拼空 prompt 假装能开工）', async () => {
+    const rigM = rig();
+    await expect(rigM.wake(plan('task_ghost'), TICKET)).rejects.toThrow('任务不存在');
+    expect(rigM.spawns).toHaveLength(0);
+  });
+
+  test('同一 taskId|workerId 不重复唤醒；进程退出后登记释放、可再叫', async () => {
+    const rigD = rig();
+    await rigD.wake(plan('task_a'), TICKET);
+    // 同一计划再叫 ⇒ 拒（泵会撤票下一拍重排）。
+    await expect(rigD.wake(plan('task_a'), TICKET)).rejects.toThrow('不重复唤醒');
+    expect(rigD.spawns).toHaveLength(1);
+    // 进程退出后登记释放：同一计划可以再叫。
+    rigD.spawns[0].handle.exitWith(0);
+    await rigD.wake(plan('task_a'), TICKET);
+    expect(rigD.spawns).toHaveLength(2);
+  });
+});
+
+describe('真唤醒 adapter：纯函数', () => {
+  test('taskWorktreePath：确定性落点 <dataDir>/task-workspaces/<taskId>/worktree', () => {
+    expect(taskWorktreePath('/data', 'task_1')).toBe(path.join('/data', 'task-workspaces', 'task_1', 'worktree'));
+  });
+
+  test('titleFromTask：spec.text 首行剥 # ；无 spec 退 prompt 首行；都没有退任务 id', () => {
+    expect(titleFromTask(task('task_x', '真标题'))).toBe('真标题');
+    expect(
+      titleFromTask({
+        id: 'task_y',
+        prompt: '# 派单式标题\n\n正文',
+        spec: undefined,
+      } as unknown as CharacterTask)
+    ).toBe('派单式标题');
+    expect(titleFromTask({ id: 'task_z', prompt: '', spec: undefined } as unknown as CharacterTask)).toBe('task_z');
+  });
+});

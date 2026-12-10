@@ -9,9 +9,9 @@
  * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`
  *   的数据面）/ httpResponse（与框架无关的响应）。
  * 禁止事项：
- *   1. 真的拉起 worker 进程 —— 唤醒是可注入端口，缺省实现只打日志并记一条 `task.wake_planned` 事件
- *      （TODO(B05 → 后续切片)：接 worker adapter —— 按 plan.worker 的能力记录找到驱动，把票的 secret
- *      递给 worker 外层循环去调 `stratix_task_claim`）；
+ *   1. 缺省真的拉起 worker 进程 —— 唤醒是可注入端口，**缺省**实现只打日志并记一条 `task.wake_planned`
+ *      事件；开关 `STRATIX_DISPATCH_WAKE=1`（SAC B05b）才接真唤醒 adapter（src/app/services/wake-adapter.ts，
+ *      openclaw 嵌入式 exec 形态、票的 secret 进 prompt）—— 开关关时行为与本注释改前逐字一致；
  *   2. 不持有 leader 租约就泵 —— 每拍先取 / 续租约，**写完回读确认**才算持有；stop 时释放；
  *   3. 改任务相位 / 改票台 —— 泵只签票与叫人，认领的裁决在 A1 的引擎（`claimPullTask`）；
  *   4. 定时器泄漏 —— stop 清定时器、释放租约；幂等；拍没跑完时下一拍跳过（不重入）。
@@ -52,8 +52,10 @@ import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
 import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask, MissionView } from '../../core/types';
 
+import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
+import { createWakeAdapter } from './wake-adapter';
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
 export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
@@ -70,8 +72,37 @@ export const PUMP_WAKE_TICKET_TTL_MS = DEFAULT_CLAIM_LEASE_MS + 10 * 60_000;
  */
 export const MAX_UNMATCHED_SEEN = 1000;
 
-/** 真正叫醒 worker 的端口（缺省实现见文件头；后续切片接 adapter 时由组合根注入）。 */
-export type DispatchPumpWake = (plan: WakePlan, ticket: IssuedWakeTicket) => void | Promise<void>;
+/**
+ * 真唤醒的开关环境变量名（SAC B05b）：值为 `1` 才把缺省 wake 端口接成真唤醒 adapter；
+ * 不设 / 留空 / 其它取值都走缺省的日志实现（行为与 B05b 之前逐字一致）。
+ */
+export const DISPATCH_WAKE_ENV_VAR = 'STRATIX_DISPATCH_WAKE';
+
+/** {@link parseWakeSwitch} 的结果（形状照 openclaw exec 开关的解析）。 */
+export type WakeSwitchParseResult =
+  | { readonly ok: true; readonly enabled: boolean }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * 解析 `STRATIX_DISPATCH_WAKE`（**纯函数**，不读环境 —— 取值由调用方传进来）：
+ * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它 ⇒ 失败（错误文案只说规则，**不回显取值**）。
+ * why 只认 `1`：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
+ * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律当「没开」并告警。
+ */
+export function parseWakeSwitch(value: string | undefined): WakeSwitchParseResult {
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: false };
+  if (value.trim() === '1') return { ok: true, enabled: true };
+  return { ok: false, error: '开关取值非法 —— 只许 1（开）；不设或留空 = 关（唤醒只打日志）' };
+}
+
+/**
+ * 真正叫醒 worker 的端口（缺省实现见文件头）。返回 `{ channel }` = 真的起了 worker（B05b 的
+ * 真唤醒 adapter）；返回 void = 日志实现。泵只按「有没有 channel」决定要不要记 `task.wake_spawned`。
+ */
+export type DispatchPumpWake = (
+  plan: WakePlan,
+  ticket: IssuedWakeTicket
+) => void | { readonly channel: string } | Promise<void | { readonly channel: string }>;
 
 /** 泵依赖的外部读口 / 写口（都可注入；带缺省的三项由数据目录推出来）。 */
 export interface DispatchPumpPorts {
@@ -100,8 +131,20 @@ export interface DispatchPumpSettings {
   readonly intervalMs?: number;
   /** 泵的可调项（缺省见 core/dispatch/pump.ts 的 DEFAULT_PUMP_TUNING；池唤醒间隔缺省 = 节拍的九成）。 */
   readonly tuning?: Partial<PumpTuning>;
-  /** 唤醒 worker 的实现（缺省只打日志并记事件；TODO：后续切片接 adapter）。 */
+  /** 唤醒 worker 的实现（缺省按 `STRATIX_DISPATCH_WAKE` 开关切：关 = 只打日志并记事件；开 = 真唤醒 adapter）。 */
   readonly wake?: DispatchPumpWake;
+  /**
+   * 环境读口（SAC B05b；缺省 process.env）—— 开关 `STRATIX_DISPATCH_WAKE` 从这里读，
+   * 注入它是为了让单测不碰进程级环境变量（同 wiring 测试的 withPumpSwitch 先例）。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * 真唤醒用的子进程工厂（SAC B05b；缺省 = bwrap PID namespace 包裹的直接 spawn ——
+   * 与执行环同一回收边界）。开关关或显式给了 `wake` 时不起作用。
+   */
+  readonly wakeProcessFactory?: ProcessFactory;
+  /** 真唤醒的启动确认窗口毫秒（SAC B05b；缺省 1000）。 */
+  readonly wakeStartupConfirmMs?: number;
   /** 事件外送口（缺省只进泵自己的事件环）。 */
   readonly onEvent?: (event: DispatchPumpEvent) => void;
   /**
@@ -309,14 +352,29 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
   };
   const ttlMs = leaderLeaseTtlMs(intervalMs);
   const leaseStore = options.leaseStore ?? createFileLeaseStore(options.dataDir);
-  const wake: DispatchPumpWake = options.wake ?? ((plan) => {
-    // TODO(B05 → 后续切片)：接 worker adapter，真的把票递给 worker 外层循环。现在只留一行日志。
+  // ---- 缺省 wake 的开关（SAC B05b）：显式注入优先；没注入按 STRATIX_DISPATCH_WAKE 切 ----
+  const env = options.env ?? process.env;
+  const parsedWake = parseWakeSwitch(env[DISPATCH_WAKE_ENV_VAR]);
+  if (!parsedWake.ok) {
+    warn(`[dispatch-pump] ${DISPATCH_WAKE_ENV_VAR} 配置无效，唤醒按缺省日志实现运行：${parsedWake.error}`);
+  }
+  const wakeEnabled = parsedWake.ok && parsedWake.enabled;
+  const logOnlyWake: DispatchPumpWake = (plan) => {
     logger(
       `[dispatch-pump] 唤醒 worker=${plan.worker.id} 任务=${plan.taskId}` +
         `（备选 ${plan.alternatives.length > 0 ? plan.alternatives.join('、') : '无'}）` +
         `${plan.probe ? '【半开探活】' : ''}`
     );
-  });
+  };
+  const wake: DispatchPumpWake = options.wake ?? (wakeEnabled ? createWakeAdapter({
+    dataDir: options.dataDir,
+    factory: options.wakeProcessFactory ?? createNodeProcessFactory({ pidNamespace: true }),
+    getTask: (taskId) => options.ports.getState().tasks?.find((task) => task.id === taskId),
+    ...(options.wakeStartupConfirmMs !== undefined
+      ? { startupConfirmMs: options.wakeStartupConfirmMs }
+      : {}),
+    ...(options.logger ? { logger: options.logger } : {}),
+  }) : logOnlyWake);
   const onEvent = options.onEvent;
 
   const policyService =
@@ -467,14 +525,36 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
         });
         let failed = false;
         try {
-          await wake(plan, ticket);
+          const receipt = await wake(plan, ticket);
+          // 真唤醒成功（SAC B05b）：记 `task.wake_spawned`（channel 是能力登记表的通道段）。
+          // 日志实现回 void ⇒ 不产生这条事件（开关关时事件环与 B05b 之前逐字一致）。
+          if (receipt !== undefined && receipt !== null && typeof receipt === 'object' && 'channel' in receipt) {
+            pushEvent({
+              type: 'task.wake_spawned',
+              at,
+              taskId: plan.taskId,
+              workerId: plan.worker.id,
+              channel: receipt.channel,
+              wakeTicketId: ticket.id,
+            });
+          }
         } catch (error) {
           // 没叫醒 ⇒ 这张票在泵的票据日志里撤掉（不然那个并发位会被占满一整个票期）；下一拍重排。
           // 票台里那张票没人持有 secret，到期自然作废；真有人拿着它来领，认领仍由引擎裁决。
           failed = true;
           wakeFailed += 1;
           tickets = tickets.filter((entry) => entry.id !== ticket.id);
-          warn(`[dispatch-pump] 唤醒 worker 失败（worker=${plan.worker.id} 任务=${plan.taskId}）：${describeError(error)}`);
+          const detail = describeError(error);
+          // 真唤醒重试一次仍失败（SAC B05b）：记 `task.wake_failed`（detail 有界，不含票密钥）。
+          pushEvent({
+            type: 'task.wake_failed',
+            at,
+            taskId: plan.taskId,
+            workerId: plan.worker.id,
+            wakeTicketId: ticket.id,
+            detail: detail.length > 200 ? `…${detail.slice(detail.length - 200)}` : detail,
+          });
+          warn(`[dispatch-pump] 唤醒 worker 失败（worker=${plan.worker.id} 任务=${plan.taskId}）：${detail}`);
         }
         records.push({ plan, wakeTicketId: ticket.id, wakeTicketExpiresAt: ticket.expiresAt, wakeFailed: failed });
       }

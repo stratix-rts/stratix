@@ -351,6 +351,31 @@ export type DispatchPumpEvent =
       readonly reason: UnmatchedReason;
       readonly blocks: readonly MatchBlock[];
       readonly detail: string;
+    }
+  /**
+   * 真唤醒 adapter 成功起了 worker 进程（SAC B05b）：由 pump-service 在 wake 端口成功返回后记入
+   * 同一条事件环（只读投影；不是世界总线事件）。缺省日志实现（wake 开关关）不产生这一条。
+   */
+  | {
+      readonly type: 'task.wake_spawned';
+      readonly at: number;
+      readonly taskId: string;
+      readonly workerId: string;
+      /** 唤醒通道（能力登记表记录的 runtime；B05b 只接 openclaw）。 */
+      readonly channel: string;
+      readonly wakeTicketId: string;
+    }
+  /**
+   * 真唤醒 adapter 重试一次后仍失败（SAC B05b）：pump-service 记入事件环并照旧撤票 ——
+   * 任务下一拍重排（票已撤，软预留随票回收）。detail 是面向日志的一句话，不含 prompt 原文。
+   */
+  | {
+      readonly type: 'task.wake_failed';
+      readonly at: number;
+      readonly taskId: string;
+      readonly workerId: string;
+      readonly wakeTicketId: string;
+      readonly detail: string;
     };
 
 export interface Decision {
