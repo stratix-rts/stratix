@@ -6,7 +6,8 @@
  *     ① 四个写入面（character / mission / task / session manager）—— 同一份 store；
  *     ② core runtime —— 命令分发的唯一裁决点（runtime 后起）；
  *     ③ 养成回路（progression-service）—— exp.gained → 角色成长 + 升级广播；
- *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报。
+ *     ④ 任务执行环（A2，可选接入）—— task.queued → FIFO 出队 → 并发 1 → spawn CLI → 相位回报；
+ *     ⑤ 调度泵（SAC B05，可选接入）—— 定时一拍：匹配排队中的拉取式任务 → 签唤醒票 → 叫 worker。
  * 输入：可选注入端口（store / pipeline / persistExpEvent / persistSession / taskExecution /
  *   onUnhandled / logger）—— 缺省即缺省范式。
  * 输出：一个可独立 boot 的 StratixService：
@@ -78,6 +79,11 @@
  *        mission_1796737326195_6 S2 追加改绑 / 解绑（updateModel）写穿（角色级模型绑定改完即落库）。
  */
 
+import {
+  createDispatchPumpService,
+  type DispatchPumpService,
+  type DispatchPumpSettings,
+} from '../../app/services/dispatch-pump-service';
 import { characterViewToRecord } from '../../app/services/persistence/character-record';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
@@ -193,6 +199,14 @@ export interface StratixServiceOptions {
    *   （此时本模块会就每条 task.queued 记一行警告 —— 如实说清没人干活，不假装成功）。
    */
   readonly taskExecution?: StratixTaskExecutionOptions;
+  /**
+   * 调度泵接线（可选，SAC B05）—— 给出即在**本进程**跑调度泵：定时一拍（缺省 10 秒）读队列与在办 →
+   * 匹配 → 签唤醒票 → 经 `wake` 端口叫 worker。只有接了 `taskExecution` 才起（泵签的票要在执行环的
+   * 同一个票台里才认）。缺省 = 不接。
+   * `dataDir`：leader 租约文件落在哪里（缺省用 `taskExecution.dataDir` —— gateway 启动时它与策略、
+   * 能力登记表是同一个数据目录）；两处都没给就不起泵（如实告警，不假装）。
+   */
+  readonly dispatchPump?: DispatchPumpSettings & { readonly dataDir?: string };
   /** Atlas 全局副驾使用的名册只读口；core 与执行环共用同一解析结果。 */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /**
@@ -299,6 +313,11 @@ export interface StratixService {
    * 存在即代表**本进程**会跑任务（直接 spawn CLI，不经渲染进程 / IPC）。
    */
   readonly taskService: TaskService | null;
+  /**
+   * 调度泵（SAC B05；没接 `dispatchPump` 或没接执行环时为 null）。
+   * 读口 `GET /api/dispatch/pump` 的数据面在它的 `snapshot()`（路由挂载留给集成者，见 docs/SAC-PUMP.md）。
+   */
+  readonly dispatchPump: DispatchPumpService | null;
   /**
    * 对话消息落库口（@since task_158）—— 组合根接好的那一个
    *   （存储件在 → 就是存储件的 persistChatMessage；显式给了 → 就是显式的那个）。
@@ -552,6 +571,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   // 不接 = 任务只落 queued，没人执行 —— 明确记一行警告（如实说清没人干活，不假装成功）。
   let taskService: TaskService | null = null;
   let stopTaskExecution: (() => void) | null = null;
+  let dispatchPump: DispatchPumpService | null = null;
+  let stopDispatchPump: (() => void) | null = null;
   if (options.taskExecution) {
     taskService = createServiceTaskExecution({
       ...options.taskExecution,
@@ -660,7 +681,33 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     };
     // 开机交还（@since task_1796767995938_7）：执行环已订阅总线、挂单已水合之后再交还队列。
     taskService.requeueOnBoot();
+
+    // ⑤ 调度泵（SAC B05，可选接入）：签票与熔断器读口都走上面这同一个执行环实例。
+    if (options.dispatchPump) {
+      const pumpDataDir = options.dispatchPump.dataDir ?? options.taskExecution.dataDir;
+      if (pumpDataDir === undefined) {
+        warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
+      } else {
+        const pump = createDispatchPumpService({
+          ...options.dispatchPump,
+          dataDir: pumpDataDir,
+          logger: options.dispatchPump.logger ?? options.logger,
+          warn: options.dispatchPump.warn ?? warn,
+          ports: {
+            getState: () => store.getState(),
+            issueWakeTicket: (input) => executionLoop.issueWakeTicket(input),
+            rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
+          },
+        });
+        dispatchPump = pump;
+        pump.start();
+        stopDispatchPump = (): void => pump.stop();
+      }
+    }
   } else {
+    if (options.dispatchPump) {
+      warn('[Stratix][service] 接了调度泵但没接任务执行环：泵没有启动（它签的票要在执行环的票台里才认）');
+    }
     stopTaskExecution = onWorldEvent((event) => {
       if (event.type !== 'task.queued') return;
       warn('[Stratix][service] 未接任务执行环：任务只落 queued，不会被执行（接入 taskExecution 端口即可）');
@@ -671,11 +718,13 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    // 逆序收：执行环先退（它订阅总线上的 task.*），再退养成回路，最后退 runtime。
+    // 逆序收：调度泵最先停（它每拍都在读世界态、给执行环签票），再退执行环（它订阅总线上的 task.*），
+    // 再退养成回路，最后退 runtime。
+    stopDispatchPump?.();
     stopTaskExecution?.();
     stopProgression();
     stopRuntime();
   };
 
-  return { store, runtime, character, mission, task, session, taskService, chatPersister, stop };
+  return { store, runtime, character, mission, task, session, taskService, dispatchPump, chatPersister, stop };
 }

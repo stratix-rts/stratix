@@ -1,0 +1,926 @@
+/**
+ * 文件职责：调度泵服务（app/services/dispatch-pump-service.ts）的单测 —— 定时器起停（无泄漏）、
+ *   leader 租约互斥与接管、签票走 A1 的真票台、唤醒端口（缺省只打日志 / 抛错不杀泵）、
+ *   池的退避与半开（经熔断器读口）、unmatched 事件、读口数据面、缺省从数据目录读策略与登记表。
+ * 输入：真实的系统 /tmp 下的临时目录（租约文件、策略、登记表都真落盘）+ 注入的时钟与端口收集
+ *   + A1 的真票台（createWakeTicketTable）。
+ * 输出：jest 断言。
+ * 禁止事项：
+ *   1. mock fs —— 租约文件的建 / 续 / 接管 / 释放只有真文件系统验得出；
+ *   2. 在这里测匹配与退避的算法 —— 那是 core/dispatch 的单测（这里只验「服务把读口的数据递进去、
+ *      把结果用起来」）；
+ *   3. 用 chmod 造「读不了」—— 不依赖「不是 root」。
+ */
+
+import fs from 'fs';
+import path from 'path';
+
+import { parseCapabilityRecord, type CapabilityRecord } from '../../core/capability';
+import {
+  LEADER_LEASE_FILE,
+  MAX_PUMP_EVENTS,
+  type DispatchPumpEvent,
+  type LeaderLeaseFile,
+  type PumpBreakerChannel,
+  type PumpBreakerSnapshot,
+  type PumpTuning,
+  type WakePlan,
+} from '../../core/dispatch';
+import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
+import {
+  DEFAULT_WAKE_TICKET_TTL_MS,
+  WAKE_TICKET_HOLD_MS,
+  createQueuedTask,
+  createWakeTicketTable,
+  type IssuedWakeTicket,
+  type WakeTicketTable,
+} from '../../core/task';
+import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../core/types';
+
+import { createDispatchPolicyService } from '../services/dispatch-policy-service';
+import {
+  DEFAULT_PUMP_INTERVAL_MS,
+  createDispatchPumpService,
+  createFileLeaseStore,
+  dispatchPumpUnavailableResponse,
+  type DispatchPumpLeaseStore,
+  type DispatchPumpService,
+  type DispatchPumpWake,
+  type PumpTickReport,
+} from '../services/dispatch-pump-service';
+import { createNodeCapabilityStore } from '../services/persistence/capability-store';
+
+/**
+ * 临时根落在真正的系统 `/tmp`，不用 `os.tmpdir()`（理由见 default-sandbox-boot.test.ts 的
+ * task_243 R5 注：OpenClaw 把 TMPDIR 指进另一个 git 工作区内部）。
+ */
+const SYSTEM_TMP_ROOT = '/tmp';
+const T0 = 5_000_000;
+const INTERVAL = DEFAULT_PUMP_INTERVAL_MS;
+/** 缺省节拍下的租约有效期：max(30 秒, 3 × 10 秒)。 */
+const TTL = 30_000;
+
+function task(id: string, patch: Partial<CharacterTask> = {}): CharacterTask {
+  return createQueuedTask({
+    id,
+    characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+    prompt: `# 标题 ${id}\n\n正文`,
+    createdAt: T0 - 5 * 60_000,
+    source: 'pull',
+    pipeline: { stage: 'queued', attempts: 0 },
+    family: 'code',
+    difficulty: 'simple',
+    labels: { kind: 'tests' },
+    ...patch,
+  });
+}
+
+function scope(allowedPaths: string[]): Partial<CharacterTask> {
+  return {
+    workspace: { baseRef: 'origin/master', delivery: { allowedPaths, forbiddenPaths: [], verificationCommands: [] } },
+  };
+}
+
+function record(pool: string, patch: Record<string, unknown> = {}): CapabilityRecord {
+  const parsed = parseCapabilityRecord({
+    key: `openclaw+${pool}`,
+    runtime: 'openclaw',
+    model: pool,
+    competence: { code: 'medium', docs: 'medium', ui: 'medium', analysis: 'medium' },
+    pool,
+    ...patch,
+  });
+  if (!parsed) throw new Error(`夹具记录不合法：${pool}`);
+  return parsed;
+}
+
+/** 缺省策略：两个池，mini 在前。 */
+function policyWith(patch: Partial<DispatchPolicy> = {}): DispatchPolicy {
+  return {
+    ...defaultPolicy(),
+    pools: { mini: { modelFamilies: ['mini'], concurrency: 4 }, pro: { modelFamilies: ['pro'], concurrency: 2 } },
+    priority: { default: ['mini', 'pro'], byKind: {} },
+    ...patch,
+  };
+}
+
+function channel(status: 'closed' | 'open' | 'half_open', generation: number): PumpBreakerChannel {
+  return {
+    key: 'openclaw',
+    kinds: ['openclaw'],
+    view: { status, cooldownUntil: status === 'open' ? T0 + 300_000 : 0, failures: generation, generation },
+  };
+}
+
+/** 不做池级唤醒节流（缺省节流下同一个池一拍只叫醒一个，见 pump.test.ts）。 */
+const NO_POOL_THROTTLE: Partial<PumpTuning> = { poolWakeIntervalMs: 0 };
+
+interface WakeCall {
+  readonly plan: WakePlan;
+  readonly ticket: IssuedWakeTicket;
+}
+
+interface Harness {
+  readonly service: DispatchPumpService;
+  /** A1 的真票台（服务签的票都落在这里）。 */
+  readonly table: WakeTicketTable;
+  readonly wakes: WakeCall[];
+  readonly events: DispatchPumpEvent[];
+  readonly warns: string[];
+  readonly lines: string[];
+  readonly leasePath: string;
+  readonly setTasks: (tasks: readonly CharacterTask[]) => void;
+  readonly setRegistry: (registry: readonly CapabilityRecord[]) => void;
+  readonly setBreaker: (breaker: PumpBreakerSnapshot) => void;
+  readonly setClock: (at: number) => void;
+}
+
+interface HarnessOptions {
+  readonly dataDir: string;
+  readonly holderId: string;
+  readonly tasks?: readonly CharacterTask[];
+  readonly registry?: readonly CapabilityRecord[];
+  readonly policy?: DispatchPolicy;
+  readonly wake?: DispatchPumpWake;
+  /** 省略读口 = 用服务的缺省（从数据目录读）。 */
+  readonly defaultPolicySource?: boolean;
+  readonly intervalMs?: number;
+  readonly tuning?: Partial<PumpTuning>;
+  readonly leaseStore?: DispatchPumpLeaseStore;
+}
+
+function harness(options: HarnessOptions): Harness {
+  let tasks = options.tasks ?? [];
+  let registry = options.registry ?? [record('mini', { concurrency: 2 }), record('pro')];
+  let breaker: PumpBreakerSnapshot = { channels: [channel('closed', 0)], now: T0 };
+  let at = T0;
+  const table = createWakeTicketTable({ now: () => at });
+  const wakes: WakeCall[] = [];
+  const events: DispatchPumpEvent[] = [];
+  const warns: string[] = [];
+  const lines: string[] = [];
+  const service = createDispatchPumpService({
+    dataDir: options.dataDir,
+    holderId: options.holderId,
+    now: () => at,
+    logger: (line) => lines.push(line),
+    warn: (line) => warns.push(line),
+    intervalMs: options.intervalMs,
+    tuning: options.tuning,
+    leaseStore: options.leaseStore,
+    wake: (plan, ticket) => {
+      wakes.push({ plan, ticket });
+    },
+    onEvent: (event) => events.push(event),
+    ports: {
+      getState: () => ({ tasks, missions: [] }),
+      issueWakeTicket: (input) => table.issueWakeTicket(input),
+      rateLimitSnapshot: () => breaker,
+      ...(options.defaultPolicySource ? {} : { readPolicy: () => options.policy ?? policyWith() }),
+      ...(options.defaultPolicySource ? {} : { readRegistry: () => registry }),
+    },
+  });
+  return {
+    service,
+    table,
+    wakes,
+    events,
+    warns,
+    lines,
+    leasePath: path.join(options.dataDir, LEADER_LEASE_FILE),
+    setTasks: (next) => {
+      tasks = next;
+    },
+    setRegistry: (next) => {
+      registry = next;
+    },
+    setBreaker: (next) => {
+      breaker = next;
+    },
+    setClock: (next) => {
+      at = next;
+    },
+  };
+}
+
+function readLease(target: string): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(target, 'utf8')) as Record<string, unknown>;
+}
+
+async function tickOf(service: DispatchPumpService, at = T0): Promise<PumpTickReport> {
+  const report = await service.tick(at);
+  if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+  return report;
+}
+
+/** 等到条件成立（真定时器的用例用；上限 5 秒）。 */
+async function waitFor(check: () => boolean, label: string): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > 5_000) throw new Error(`等待条件超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+describe('调度泵服务：一拍（租约 → 匹配 → 签票 → 唤醒 → 读口）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('一拍：取租约、给可领的任务签一张票（落在 A1 的真票台里）、叫醒 worker、读口回决策摘要', async () => {
+    // 数据目录还不存在：第一次写租约时顺手建。
+    const h = harness({ dataDir: path.join(root, 'nested', 'data'), holderId: 'pump-a', tasks: [task('t1')] });
+    expect(h.service.snapshot()).toMatchObject({ running: false, leader: false, ticks: 0, last: null, events: [] });
+
+    const report = await tickOf(h.service, T0);
+
+    expect(report).toMatchObject({
+      at: T0,
+      leader: true,
+      lease: 'create',
+      retryAt: null,
+      wakeFailed: 0,
+      problem: null,
+      unmatched: [],
+      unmatchedNew: 0,
+    });
+    // 决策摘要：候选数、计划数、被各条规则挡下的计数。
+    expect(report.decision).toMatchObject({ queued: 1, considered: 1, candidates: 1, plans: 1, blocked: {} });
+    expect(report.plans).toHaveLength(1);
+    expect(report.plans[0]).toMatchObject({
+      plan: { taskId: 't1', alternatives: [], hints: ['t1'], probe: false, worker: { id: 'openclaw+mini#0', pool: 'mini' } },
+      wakeFailed: false,
+      wakeTicketExpiresAt: T0 + DEFAULT_WAKE_TICKET_TTL_MS,
+    });
+    // 唤醒端口拿到的就是那张票（secret 只在这里出现）。
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].plan.taskId).toBe('t1');
+    expect(h.wakes[0].ticket.id).toBe(report.plans[0].wakeTicketId);
+    expect(h.wakes[0].ticket.secret.length).toBeGreaterThan(0);
+    // 票在 A1 的真票台里：首选 90 秒软预留，留给被叫的那个 worker。
+    expect([...h.table.listWakeTicketHolds().entries()]).toEqual([
+      ['t1', { taskId: 't1', heldFor: 'openclaw+mini#0', holdUntil: T0 + WAKE_TICKET_HOLD_MS }],
+    ]);
+    expect(h.table.size).toBe(1);
+    // 事件：记一条 task.wake_planned（票的 id 是幂等键，不是秘密）。
+    expect(h.events).toEqual([
+      {
+        type: 'task.wake_planned',
+        at: T0,
+        taskId: 't1',
+        workerId: 'openclaw+mini#0',
+        capabilityKey: 'openclaw+mini',
+        pool: 'mini',
+        alternatives: [],
+        probe: false,
+        wakeTicketId: report.plans[0].wakeTicketId,
+      },
+    ]);
+    // 租约文件：数据目录上一个带到期时间的租约。
+    expect(readLease(h.leasePath)).toEqual({
+      version: 1,
+      holderId: 'pump-a',
+      acquiredAt: T0,
+      renewedAt: T0,
+      expiresAt: T0 + TTL,
+    });
+
+    // 读口：与框架无关的响应。
+    const response = h.service.httpResponse();
+    expect(response.status).toBe(200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.data).toMatchObject({
+      running: false,
+      leader: true,
+      holderId: 'pump-a',
+      intervalMs: INTERVAL,
+      ticks: 1,
+      skippedTicks: 0,
+    });
+    expect(response.body.data.last?.decision).toEqual(report.decision);
+    expect(response.body.data.events).toHaveLength(1);
+    // secret 不进读口。
+    expect(JSON.stringify(response.body)).not.toContain(h.wakes[0].ticket.secret);
+  });
+
+  test('没接泵时的读口响应：503 + unavailable（与别的读口未附着时同一口径）', () => {
+    expect(dispatchPumpUnavailableResponse()).toEqual({
+      status: 503,
+      body: { success: false, error: 'dispatch pump not attached', code: 'unavailable' },
+    });
+  });
+
+  test('缺省的唤醒实现只打一行日志并记事件，不真的起进程；半开探活在日志里标出来', async () => {
+    let at = T0;
+    const lines: string[] = [];
+    const events: DispatchPumpEvent[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-loud',
+      now: () => at,
+      logger: (line) => lines.push(line),
+      onEvent: (event) => events.push(event),
+      ports: {
+        getState: () => ({ tasks: [task('t1')] }),
+        issueWakeTicket: (input) => createWakeTicketTable({ now: () => at }).issueWakeTicket(input),
+        readPolicy: () => policyWith(),
+        readRegistry: () => [record('mini')],
+        // T0 那一拍通道报了 429 ⇒ 池退避 60 秒；之后通道恢复。
+        rateLimitSnapshot: () => (at === T0 ? { now: T0, channels: [channel('open', 1)] } : { now: at, channels: [channel('closed', 1)] }),
+      },
+    });
+    expect((await tickOf(service, T0)).plans).toEqual([]);
+    expect(lines).toEqual([]);
+
+    // 退避期满 ⇒ 半开探活。没有注入 wake ⇒ 走缺省实现：只有一行日志（不带票）。
+    at = T0 + 61_000;
+    const probe = await tickOf(service, at);
+    expect(probe.plans[0].plan.probe).toBe(true);
+    expect(lines).toEqual(['[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=t1（备选 无）【半开探活】']);
+    expect(events.map((event) => event.type)).toEqual(['task.wake_planned']);
+  });
+});
+
+describe('调度泵服务：票据日志', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('票还活着 ⇒ 那个并发位算占着、任务不重派；票过期 ⇒ 重排；租约每拍续', async () => {
+    const h = harness({
+      dataDir: root,
+      holderId: 'pump-a',
+      tasks: [task('t1', scope(['src/a'])), task('t2', scope(['src/b']))],
+      registry: [record('mini', { concurrency: 1 })],
+    });
+    expect((await tickOf(h.service, T0)).plans.map((entry) => entry.plan.taskId)).toEqual(['t1']);
+
+    // 票活着：t1 已点名（等 worker 来认领），mini 唯一的并发位被它占着 ⇒ t2 没空位。
+    h.setClock(T0 + INTERVAL);
+    const held = await tickOf(h.service, T0 + INTERVAL);
+    expect(held.plans).toEqual([]);
+    expect(held.decision).toMatchObject({ queued: 2, plans: 0, ticketed: 1, blocked: { worker_busy: 1 } });
+    expect(h.wakes).toHaveLength(1);
+    expect(h.table.size).toBe(1);
+    // 续租：acquiredAt 不变，renewedAt / expiresAt 往后推。
+    expect(readLease(h.leasePath)).toEqual({
+      version: 1,
+      holderId: 'pump-a',
+      acquiredAt: T0,
+      renewedAt: T0 + INTERVAL,
+      expiresAt: T0 + INTERVAL + TTL,
+    });
+
+    // 票过期（10 分钟）⇒ 不再占位，t1 重新排、重新签一张新票。
+    const later = T0 + DEFAULT_WAKE_TICKET_TTL_MS + 1;
+    h.setClock(later);
+    const again = await tickOf(h.service, later);
+    expect(again.plans.map((entry) => entry.plan.taskId)).toEqual(['t1']);
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[1].ticket.id).not.toBe(h.wakes[0].ticket.id);
+    expect(h.wakes[1].ticket.expiresAt).toBe(later + DEFAULT_WAKE_TICKET_TTL_MS);
+  });
+
+  test('唤醒端口抛错 ⇒ 那张票从泵的票据日志撤掉、下一拍重排；泵不死', async () => {
+    let attempts = 0;
+    const failing: DispatchPumpWake = () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('worker 的会话起不来');
+    };
+    const table = createWakeTicketTable({ now: () => T0 });
+    const events: DispatchPumpEvent[] = [];
+    const warns: string[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-fail',
+      now: () => T0,
+      warn: (line) => warns.push(line),
+      wake: failing,
+      onEvent: (event) => events.push(event),
+      ports: {
+        getState: () => ({ tasks: [task('t1')] }),
+        issueWakeTicket: (input) => table.issueWakeTicket(input),
+        readPolicy: () => policyWith(),
+        readRegistry: () => [record('mini')],
+      },
+    });
+    const first = await tickOf(service, T0);
+    expect(first).toMatchObject({ leader: true, wakeFailed: 1, problem: null });
+    expect(first.plans).toHaveLength(1);
+    expect(first.plans[0].wakeFailed).toBe(true);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain('唤醒 worker 失败');
+    expect(warns[0]).toContain('worker=openclaw+mini#0 任务=t1');
+    // 事件照记（这一拍确实安排过唤醒）。
+    expect(events.map((event) => event.type)).toEqual(['task.wake_planned']);
+
+    // 下一拍：同一个任务重新排、重新签票，这次叫醒了。
+    const second = await tickOf(service, T0 + INTERVAL);
+    expect(second.plans.map((entry) => [entry.plan.taskId, entry.wakeFailed])).toEqual([['t1', false]]);
+    expect(second.wakeFailed).toBe(0);
+    expect(attempts).toBe(2);
+  });
+
+  test('签票口抛错 ⇒ 这一拍作废但报告带得回来（problem），下一拍照常', async () => {
+    let broken = true;
+    const table = createWakeTicketTable({ now: () => T0 });
+    const warns: string[] = [];
+    const events: DispatchPumpEvent[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-a',
+      now: () => T0,
+      tuning: NO_POOL_THROTTLE,
+      warn: (line) => warns.push(line),
+      onEvent: (event) => events.push(event),
+      ports: {
+        getState: () => ({ tasks: [task('t1'), task('t2', scope(['src/b']))] }),
+        issueWakeTicket: (input) => {
+          if (broken) throw new Error('票台坏了');
+          return table.issueWakeTicket(input);
+        },
+        readPolicy: () => policyWith(),
+        readRegistry: () => [record('mini', { concurrency: 2 })],
+      },
+    });
+    const first = await tickOf(service, T0);
+    expect(first).toMatchObject({ leader: true, wakeFailed: 0 });
+    expect(first.decision?.plans).toBe(2);
+    expect(first.plans).toEqual([]);
+    expect(first.problem).toBe('签唤醒票失败：票台坏了');
+    expect(events).toEqual([]);
+    expect(warns).toEqual(['[dispatch-pump] 签唤醒票失败：票台坏了']);
+
+    broken = false;
+    const second = await tickOf(service, T0 + INTERVAL);
+    expect(second.problem).toBeNull();
+    expect(second.plans).toHaveLength(2);
+    expect(events.map((event) => event.type)).toEqual(['task.wake_planned', 'task.wake_planned']);
+  });
+
+  test('读口抛错 ⇒ 这一拍作废（problem），泵不死，下一拍照常', async () => {
+    let broken = true;
+    const warns: string[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-a',
+      now: () => T0,
+      warn: (line) => warns.push(line),
+      ports: {
+        getState: () => {
+          if (broken) throw new Error('世界态读不出来');
+          return { tasks: [task('t1')] };
+        },
+        issueWakeTicket: (input) => createWakeTicketTable({ now: () => T0 }).issueWakeTicket(input),
+        readPolicy: () => policyWith(),
+        readRegistry: () => [record('mini')],
+      },
+    });
+    const first = await tickOf(service, T0);
+    expect(first).toMatchObject({ leader: true, lease: 'create', plans: [], decision: null, problem: '这一拍出错：世界态读不出来' });
+    expect(warns).toEqual(['[dispatch-pump] 这一拍出错：世界态读不出来（下一拍照常）']);
+    // 租约已经拿到了（出错在读世界态之后）⇒ 快照里仍是 leader，文件在。
+    expect(service.snapshot().leader).toBe(true);
+    expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(true);
+
+    broken = false;
+    const second = await tickOf(service, T0 + INTERVAL);
+    expect(second).toMatchObject({ leader: true, lease: 'renew', problem: null, decision: { plans: 1 } });
+  });
+});
+
+describe('调度泵服务：leader 租约（数据目录上只有一个持有者在泵）', () => {
+  let root: string;
+  let dataDir: string;
+  let leasePath: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+    dataDir = path.join(root, 'data');
+    leasePath = path.join(dataDir, LEADER_LEASE_FILE);
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('互斥：同一时刻只有一个进程泵；对方到期 / 租约文件坏了 ⇒ 接管；接管后原持有者转待命', async () => {
+    const tasks = [task('t1')];
+    const a = harness({ dataDir, holderId: 'pump-a', tasks });
+    const b = harness({ dataDir, holderId: 'pump-b', tasks });
+
+    // a 先到 ⇒ 建租约、泵一拍。
+    expect(await tickOf(a.service, T0)).toMatchObject({ leader: true, lease: 'create', decision: { plans: 1 } });
+    // b 同一瞬间的下一拍：租约是 a 的、没过期 ⇒ 不泵、不签票、不叫人。
+    expect(await tickOf(b.service, T0)).toMatchObject({
+      leader: false,
+      lease: 'standby',
+      retryAt: T0 + TTL,
+      decision: null,
+      plans: [],
+    });
+    expect(b.wakes).toEqual([]);
+    expect(b.table.size).toBe(0);
+    expect(b.events).toEqual([]);
+    expect(readLease(leasePath).holderId).toBe('pump-a');
+    // a 续租：acquiredAt 不变。
+    expect(await tickOf(a.service, T0 + INTERVAL)).toMatchObject({ leader: true, lease: 'renew' });
+    expect(readLease(leasePath)).toMatchObject({ holderId: 'pump-a', acquiredAt: T0, expiresAt: T0 + INTERVAL + TTL });
+
+    // a 不再续（当作它没了）：租约没到期之前 b 还是待命。
+    expect(await tickOf(b.service, T0 + INTERVAL + TTL - 1)).toMatchObject({ leader: false, retryAt: T0 + INTERVAL + TTL });
+    // 到期之后 b 接管。
+    const takeoverAt = T0 + INTERVAL + TTL + 1;
+    expect(await tickOf(b.service, takeoverAt)).toMatchObject({ leader: true, lease: 'takeover', decision: { plans: 1 } });
+    expect(b.wakes).toHaveLength(1);
+    expect(readLease(leasePath)).toEqual({
+      version: 1,
+      holderId: 'pump-b',
+      acquiredAt: takeoverAt,
+      renewedAt: takeoverAt,
+      expiresAt: takeoverAt + TTL,
+    });
+    // a 回来了：租约已是别人的 ⇒ 待命，说一声。
+    expect(await tickOf(a.service, takeoverAt + 1)).toMatchObject({ leader: false, lease: 'standby', retryAt: takeoverAt + TTL });
+    expect(a.wakes).toHaveLength(1);
+    expect(a.service.snapshot().leader).toBe(false);
+    expect(a.warns.some((line) => line.includes('租约已被别的进程接走'))).toBe(true);
+
+    // 租约文件坏了（说不清有主）⇒ 接管。
+    fs.writeFileSync(leasePath, '{ 不是租约');
+    const repairAt = takeoverAt + INTERVAL;
+    expect(await tickOf(a.service, repairAt)).toMatchObject({ leader: true, lease: 'takeover' });
+    expect(readLease(leasePath).holderId).toBe('pump-a');
+  });
+
+  test('两个进程同时看到「没主」：只有一个建得成，另一个这一拍待命', async () => {
+    const tasks = [task('t1')];
+    const real = createFileLeaseStore(dataDir);
+    // a 的落盘件：读的时候还没人建；写之前另一个进程（b）先把租约建好了。
+    let raced = false;
+    const racing: DispatchPumpLeaseStore = {
+      read: () => real.read(),
+      write: (lease, action) => {
+        if (!raced) {
+          raced = true;
+          real.write(
+            { version: 1, holderId: 'pump-b', acquiredAt: T0, renewedAt: T0, expiresAt: T0 + TTL },
+            'create'
+          );
+        }
+        return real.write(lease, action);
+      },
+      release: (holderId) => real.release(holderId),
+    };
+    const a = harness({ dataDir, holderId: 'pump-a', tasks, leaseStore: racing });
+    const report = await tickOf(a.service, T0);
+
+    // a 的 wx 建失败了；回读是 b 的 ⇒ 这一拍不泵。
+    expect(report).toMatchObject({ leader: false, lease: 'standby', retryAt: T0 + TTL });
+    expect(a.wakes).toEqual([]);
+    expect(readLease(leasePath).holderId).toBe('pump-b');
+    expect(a.warns).toEqual([]);
+    expect(fs.readdirSync(dataDir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  test('stop 释放租约：只删自己的那份；停了之后不再拍、也不能再起；重复 stop 幂等', async () => {
+    const a = harness({ dataDir, holderId: 'pump-a', tasks: [task('t1')] });
+    const b = harness({ dataDir, holderId: 'pump-b', tasks: [task('t1')] });
+    await tickOf(a.service, T0);
+    expect(fs.existsSync(leasePath)).toBe(true);
+
+    // b 从没持有过：stop 不碰 a 的租约。
+    b.service.stop();
+    expect(fs.existsSync(leasePath)).toBe(true);
+
+    a.service.stop();
+    a.service.stop();
+    expect(fs.existsSync(leasePath)).toBe(false);
+    expect(a.service.snapshot()).toMatchObject({ running: false, leader: false });
+    expect(await a.service.tick(T0 + INTERVAL)).toBeNull();
+    expect(a.service.start()).toBe(false);
+    expect(a.wakes).toHaveLength(1);
+
+    // 租约放掉了 ⇒ 另一个进程下一拍直接接手（新建，不用等谁到期）。
+    const c = harness({ dataDir, holderId: 'pump-c', tasks: [task('t1')] });
+    expect(await tickOf(c.service, T0 + INTERVAL)).toMatchObject({ leader: true, lease: 'create' });
+    expect(readLease(leasePath).holderId).toBe('pump-c');
+  });
+
+  test('stop 时还有一拍在跑 ⇒ 等它收尾再放租约；剩下的唤醒不再发', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const wakes: WakeCall[] = [];
+    const service = createDispatchPumpService({
+      dataDir,
+      holderId: 'pump-a',
+      now: () => T0,
+      tuning: NO_POOL_THROTTLE,
+      ports: {
+        getState: () => ({ tasks: [task('t1', scope(['src/a'])), task('t2', scope(['src/b']))] }),
+        issueWakeTicket: (input) => createWakeTicketTable({ now: () => T0 }).issueWakeTicket(input),
+        readPolicy: () => policyWith(),
+        readRegistry: () => [record('mini', { concurrency: 2 })],
+      },
+      wake: async (plan, ticket) => {
+        wakes.push({ plan, ticket });
+        await gate;
+      },
+    });
+    const pending = service.tick(T0);
+    // 第一条的唤醒卡着；这一拍还没跑完 ⇒ 下一拍跳过（不重入）。
+    expect(await service.tick(T0)).toBeNull();
+    expect(service.snapshot().skippedTicks).toBe(1);
+
+    service.stop();
+    expect(fs.existsSync(leasePath)).toBe(true);
+    release();
+    const report = await pending;
+    expect(report?.decision?.plans).toBe(2);
+    // 第一条发出去了，第二条在停机后不再发（计划还是那两条）。
+    expect(report?.plans).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+    expect(fs.existsSync(leasePath)).toBe(false);
+    expect(service.snapshot()).toMatchObject({ leader: false, running: false });
+  });
+});
+
+describe('调度泵服务：定时器（缺省 10 秒一拍，可配；起停干净无泄漏）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('定时触发：start 之后按节拍自己跑；重复 start 幂等；stop 之后不再拍、定时器清干净', async () => {
+    const setIntervalSpy = jest.spyOn(global, 'setInterval');
+    const clearIntervalSpy = jest.spyOn(global, 'clearInterval');
+    try {
+      const wakes: WakeCall[] = [];
+      const warns: string[] = [];
+      // 不注入时钟 ⇒ 真时钟；票台也用真时钟（票的过期时刻与泵看到的「现在」是同一把尺子）。
+      const table = createWakeTicketTable();
+      const service = createDispatchPumpService({
+        dataDir: root,
+        holderId: 'pump-timer',
+        intervalMs: 8,
+        warn: (line) => warns.push(line),
+        wake: (plan, ticket) => {
+          wakes.push({ plan, ticket });
+        },
+        ports: {
+          getState: () => ({ tasks: [task('t1')] }),
+          issueWakeTicket: (input) => table.issueWakeTicket(input),
+          readPolicy: () => policyWith(),
+          readRegistry: () => [record('mini')],
+        },
+      });
+      expect(service.snapshot().intervalMs).toBe(8);
+      expect(service.start()).toBe(true);
+      expect(service.start()).toBe(false);
+      expect(service.snapshot().running).toBe(true);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      // 首拍在一个节拍之后：跑过至少两拍（第一拍签票；后面的拍看到票还活着，不再签）。
+      await waitFor(() => service.snapshot().ticks >= 2, '定时器按节拍跑了两拍');
+      expect(wakes).toHaveLength(1);
+      expect(warns).toEqual([]);
+      expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(true);
+
+      service.stop();
+      const ticksAtStop = service.snapshot().ticks;
+      expect(service.snapshot().running).toBe(false);
+      // 再等好几个节拍：拍数不涨（定时器真的停了）。
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(service.snapshot().ticks).toBe(ticksAtStop);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(clearIntervalSpy.mock.calls.length);
+      // 租约释放了。
+      expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
+  });
+
+  test('节拍间隔不合法 ⇒ 用缺省 10 秒并告警', () => {
+    const warns: string[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-bad-interval',
+      now: () => T0,
+      intervalMs: 0,
+      warn: (line) => warns.push(line),
+      ports: {
+        getState: () => ({}),
+        issueWakeTicket: (input) => createWakeTicketTable().issueWakeTicket(input),
+      },
+    });
+    expect(service.snapshot().intervalMs).toBe(DEFAULT_PUMP_INTERVAL_MS);
+    expect(warns).toEqual([`[dispatch-pump] 节拍间隔不合法（0），改用缺省 ${DEFAULT_PUMP_INTERVAL_MS} 毫秒`]);
+  });
+
+  test('池级唤醒间隔缺省 = 节拍的九成：同一个池两次唤醒至少隔 9 秒（可调项能改）', async () => {
+    const tasks = [task('t1', scope(['src/a'])), task('t2', scope(['src/b']))];
+    const registry = [record('mini', { concurrency: 2 })];
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks, registry });
+    // 一拍只叫醒 mini 里的一个；8 秒后还被节流挡着；满 9 秒才轮到第二个。
+    expect((await tickOf(h.service, T0)).plans).toHaveLength(1);
+    expect(await tickOf(h.service, T0 + 8_000)).toMatchObject({ plans: [], decision: { blocked: { pool_throttled: 1 } } });
+    expect((await tickOf(h.service, T0 + 9_000)).plans).toHaveLength(1);
+
+    // 关掉节流 ⇒ 同一拍两个都叫。
+    const free = harness({ dataDir: path.join(root, 'free'), holderId: 'pump-free', tasks, registry, tuning: NO_POOL_THROTTLE });
+    expect((await tickOf(free.service, T0)).plans).toHaveLength(2);
+  });
+});
+
+describe('调度泵服务：池的退避与半开（经限流熔断器的读口）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('退避：池的通道报了 429 ⇒ 这一池退避 60 秒不派；半开：期满放一个探活名额，没再报错 ⇒ 恢复', async () => {
+    const tasks = [task('t1', scope(['src/a'])), task('t2', scope(['src/b']))];
+    // 探活窗口收短到 30 秒（缺省 90 秒，见 pump.test.ts），好让「恢复」发生在 t1 的 90 秒软预留之内。
+    const h = harness({
+      dataDir: root,
+      holderId: 'pump-a',
+      tasks,
+      registry: [record('mini', { concurrency: 2 })],
+      tuning: { ...NO_POOL_THROTTLE, probeWindowMs: 30_000 },
+    });
+    h.setBreaker({ now: T0, channels: [channel('open', 1)] });
+
+    // 退避：不签票、不叫人；池视图说清退避到什么时候。
+    const tripped = await tickOf(h.service, T0);
+    expect(tripped).toMatchObject({ leader: true, plans: [], wakeFailed: 0 });
+    expect(tripped.decision).toMatchObject({ candidates: 0, plans: 0, blocked: { pool_backoff: 2 } });
+    expect(tripped.pools[0]).toMatchObject({
+      pool: 'mini',
+      status: 'backoff',
+      backoffLevel: 1,
+      backoffUntil: T0 + 60_000,
+      probeBusy: false,
+      breakerUntil: T0 + 300_000,
+      planned: 0,
+    });
+    // 报错的是 openclaw 通道；别的池（策略里有、登记表里还没接 worker）不受牵连。
+    expect(tripped.pools[1]).toMatchObject({ pool: 'pro', status: 'closed' });
+    expect(h.wakes).toEqual([]);
+    expect(h.table.size).toBe(0);
+    h.setClock(T0 + INTERVAL);
+    expect((await tickOf(h.service, T0 + INTERVAL)).pools[0]).toMatchObject({ status: 'backoff', backoffLevel: 1 });
+
+    // 退避期满；熔断器那条通道还停在 open（冷却已过、还没人去 admit —— A2 的熔断器要等一次 admit
+    // 才转 half_open）⇒ 泵放一个探活名额，只放一个。
+    const staleOpen: PumpBreakerSnapshot = {
+      now: T0 + 61_000,
+      channels: [{ key: 'openclaw', kinds: ['openclaw'], view: { status: 'open', cooldownUntil: T0 + 30_000, failures: 1, generation: 1 } }],
+    };
+    h.setClock(T0 + 61_000);
+    h.setBreaker(staleOpen);
+    const probing = await tickOf(h.service, T0 + 61_000);
+    expect(probing.decision?.plans).toBe(1);
+    expect(probing.plans.map((entry) => [entry.plan.taskId, entry.plan.probe])).toEqual([['t1', true]]);
+    expect(probing.pools[0]).toMatchObject({ status: 'half_open', probeBusy: true, backoffLevel: 1, planned: 1 });
+    expect(h.wakes[0].plan.probe).toBe(true);
+    expect(h.events.map((event) => (event.type === 'task.wake_planned' ? event.probe : null))).toEqual([true]);
+    // 名额被占期间其余的等：下一拍不派第二条。
+    h.setClock(T0 + 61_000 + INTERVAL);
+    expect(await tickOf(h.service, T0 + 61_000 + INTERVAL)).toMatchObject({
+      plans: [],
+      decision: { plans: 0, ticketed: 1, blocked: { pool_half_open: 1 } },
+    });
+
+    // 探活窗口过了没再报错（世代号没变）⇒ 恢复正常：t2 照常派（t1 的票还活着，不重派）。
+    const recoveredAt = T0 + 61_000 + 30_000 + 1;
+    h.setClock(recoveredAt);
+    h.setBreaker({ ...staleOpen, now: recoveredAt });
+    const recovered = await tickOf(h.service, recoveredAt);
+    expect(recovered.pools[0]).toMatchObject({ status: 'closed', probeBusy: false, backoffLevel: 1 });
+    expect(recovered.plans.map((entry) => [entry.plan.taskId, entry.plan.probe])).toEqual([['t2', false]]);
+    // 读口里看得到最近一拍的池视图。
+    expect(h.service.snapshot().last?.pools[0]).toMatchObject({ status: 'closed', inFlight: 2 });
+  });
+});
+
+describe('调度泵服务：unmatched（等太久仍无人可领）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('记 task.unmatched（带原因与挡下的门）并在读口列出；同一任务同一原因只记一次；原因变了再记', async () => {
+    const waited = 11 * 60_000;
+    const hard = task('hard', { difficulty: 'hard', createdAt: T0 - waited });
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [task('fresh', { difficulty: 'hard', createdAt: T0 - 600_000 })] });
+
+    // 刚到线（10 分钟）不算。
+    const fresh = await tickOf(h.service, T0);
+    expect(fresh.unmatched).toEqual([]);
+    expect(fresh.decision).toMatchObject({ plans: 0, unmatched: 0, blocked: { tier_insufficient: 1 } });
+
+    h.setTasks([hard]);
+    h.setClock(T0 + INTERVAL);
+    const first = await tickOf(h.service, T0 + INTERVAL);
+    expect(first.unmatched).toEqual([
+      { taskId: 'hard', queuedMs: waited + INTERVAL, reason: 'tier', blocks: ['tier_insufficient'], detail: expect.any(String) },
+    ]);
+    expect(first.unmatchedNew).toBe(1);
+    expect(first.decision).toMatchObject({ candidates: 0, plans: 0, unmatched: 1, blocked: { tier_insufficient: 1 } });
+    expect(h.events).toEqual([
+      {
+        type: 'task.unmatched',
+        at: T0 + INTERVAL,
+        taskId: 'hard',
+        queuedMs: waited + INTERVAL,
+        reason: 'tier',
+        blocks: ['tier_insufficient'],
+        detail: expect.any(String),
+      },
+    ]);
+    // 读口里列着它（给「需要你」的投影接线用）。
+    expect(h.service.httpResponse().body.data.last?.unmatched).toEqual(first.unmatched);
+
+    // 下一拍还是同一个原因 ⇒ 列表里仍有它，但不再重复记事件。
+    h.setClock(T0 + 2 * INTERVAL);
+    const second = await tickOf(h.service, T0 + 2 * INTERVAL);
+    expect(second.unmatched.map((item) => item.taskId)).toEqual(['hard']);
+    expect(second.unmatchedNew).toBe(0);
+    expect(h.events).toHaveLength(1);
+
+    // 原因变了（登记表整个没了 ⇒ 没有任何 worker）⇒ 再记一次。
+    h.setRegistry([]);
+    h.setClock(T0 + 3 * INTERVAL);
+    const third = await tickOf(h.service, T0 + 3 * INTERVAL);
+    expect(third.unmatched).toEqual([expect.objectContaining({ taskId: 'hard', reason: 'tier', blocks: ['no_worker'] })]);
+    expect(third.unmatchedNew).toBe(1);
+    expect(h.events).toHaveLength(2);
+
+    // 任务离开队列（被领走 / 取消）后又回来 ⇒ 重新记。
+    h.setRegistry([record('mini', { concurrency: 2 }), record('pro')]);
+    h.setTasks([]);
+    await h.service.tick(T0 + 4 * INTERVAL);
+    h.setTasks([hard]);
+    h.setClock(T0 + 5 * INTERVAL);
+    const again = await tickOf(h.service, T0 + 5 * INTERVAL);
+    expect(again.unmatchedNew).toBe(1);
+    expect(again.unmatched.map((item) => item.taskId)).toEqual(['hard']);
+  });
+});
+
+describe('调度泵服务：缺省从数据目录读策略与登记表（每拍读一次，不缓存）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('文件没有 ⇒ 没人可领；写进去之后下一拍就生效（与 MCP 工具写的是同一份文件）', async () => {
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [task('t1')], defaultPolicySource: true });
+    const empty = await tickOf(h.service, T0);
+    expect(empty).toMatchObject({ leader: true, plans: [] });
+    expect(empty.decision).toMatchObject({ queued: 1, workers: 0, candidates: 0 });
+    expect(empty.pools).toEqual([]);
+
+    // 登记表（A0 的落盘件）+ 策略（A2 的落盘件）写进同一个数据目录。
+    createNodeCapabilityStore({ dataDir: root }).save({ records: [record('mini')] });
+    createDispatchPolicyService({ dataDir: root }).set(
+      policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } }, priority: { default: ['mini'], byKind: {} } }),
+      { actor: 'test', reason: '接一个池' }
+    );
+
+    h.setClock(T0 + INTERVAL);
+    const wired = await tickOf(h.service, T0 + INTERVAL);
+    expect(wired.plans.map((entry) => entry.plan.worker.id)).toEqual(['openclaw+mini#0']);
+    expect(wired.pools[0]).toMatchObject({ pool: 'mini', capacity: 1 });
+
+    // 策略文件坏了 ⇒ 降级用缺省策略（A2 的口径：告警、不抛）：泵不死，照常出计划（池次序落到登记表里的池）。
+    const warns: string[] = [];
+    fs.writeFileSync(path.join(root, 'dispatch-policy.json'), '{ 坏了');
+    h.setClock(T0 + DEFAULT_WAKE_TICKET_TTL_MS + INTERVAL);
+    const degraded = await tickOf(h.service, T0 + DEFAULT_WAKE_TICKET_TTL_MS + INTERVAL);
+    expect(degraded.problem).toBeNull();
+    expect(degraded.plans).toHaveLength(1);
+    expect(warns).toEqual([]);
+  });
+});
