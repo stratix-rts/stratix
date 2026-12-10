@@ -138,7 +138,9 @@ async function run(input: {
   const persisted: CharacterTask[] = [];
   const outcome = await runDeliveryGatePipeline({
     task: input.task,
-    manager: { store },
+    // assignTask 是 C08 评审任务入队的口：本文件的门禁用例只给它一个如实拒的桩
+    // （入队走 review-service 自己的单测；这里零干扰，gates_passed 分支照旧）。
+    manager: { store, assignTask: () => null },
     persistTask: (snapshot) => persisted.push(snapshot),
     logger: input.loggerLines ? (line) => input.loggerLines!.push(line) : undefined,
     now: input.now ?? (() => 5_000),

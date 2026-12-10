@@ -31,6 +31,7 @@ import {
   taskFailTool,
   taskHeartbeatTool,
   taskQuestionTool,
+  reviewSubmitTool,
 } from './tools/pull';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
@@ -134,6 +135,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskCompleteTool, //     §2.34（SAC B04 worker 协议：显式交付 —— 回合结束不算交付）
   taskFailTool, //         §2.35（SAC B04 worker 协议：显式失败，带原因码）
   taskQuestionTool, //     §2.36（SAC B04 worker 协议：提问 —— 阻塞的进「需要你」，非阻塞只记事件）
+  reviewSubmitTool, //     §2.37（SAC C08 评审裁决提交：跨模型评审的 worker 出口 —— 结构化裁决驱动被评审任务）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

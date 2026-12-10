@@ -176,11 +176,12 @@ const QUESTION_ARGS = { task_id: TASK, question: '用哪个分支？', blocking:
 describe('worker 协议：登记与 inputSchema（契约面）', () => {
   it('三件都在默认清单末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后）；都是写工具、task 域', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
-    expect(names.slice(-4)).toEqual([
+    expect(names.slice(-5)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
       'stratix_task_question',
+      'stratix_review_submit', // §2.37（SAC C08）：排在提问之后，同为 worker 协议的收尾段
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);

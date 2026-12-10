@@ -106,6 +106,7 @@ describe('MCP 工具注册表', () => {
       'stratix_task_complete', //     §2.34（SAC B04 worker 协议：显式交付）
       'stratix_task_fail', //         §2.35（SAC B04 worker 协议：显式失败）
       'stratix_task_question', //     §2.36（SAC B04 worker 协议：提问）
+      'stratix_review_submit', //     §2.37（SAC C08 评审裁决提交）
     ]);
   });
 

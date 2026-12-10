@@ -35,6 +35,7 @@ import type { CapabilityStore } from '../../app/services/persistence/capability-
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
@@ -509,6 +510,16 @@ export interface McpHost {
   readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
   readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
   readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
+  /**
+   * 评审裁决口（SAC C08）—— `stratix_review_submit` 的唯一落点：worker 对**自己持有的在办
+   * kind=review 任务**提交结构化裁决（approve / request_changes + findings）。持有校验与
+   * 结局三件是同一份（`adjudicatePullTaskHolder`），在 app 层 review-service 的一个同步段里，
+   * 工具不另写一套。服务收下后暂存（进程内有界），评审任务收尾事件驱动被评审任务
+   * （approve ⇒ review_passed；request_changes ⇒ 返修；用尽/读不出 ⇒ 转副驾）。
+   * 权威实现 = app/services/review-service.ts 的 `createReviewService`（组合根创建并订阅总线）。
+   * 缺省 = 本进程没有评审服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装收下裁决。
+   */
+  readonly reviewService?: ReviewService;
 }
 
 /**

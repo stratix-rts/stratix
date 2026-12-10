@@ -70,7 +70,7 @@ import {
   readHostPidNamespace,
   SANDBOX_RO_ENV_VAR,
 } from './cli-transport/pid-namespace-command';
-} from './cli-transport/pid-namespace-command';
+import { enqueueReviewTask } from './review-service';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
@@ -101,8 +101,11 @@ export type DeliveryGateOutcome =
 export interface DeliveryGatePipelineInput {
   /** 刚交付完成的任务快照（completePullTask 成功路径上的 `finished`）。 */
   readonly task: CharacterTask;
-  /** core 写面（只要 store；相位直写与 pipeline 补丁都经它，与 patchPullTaskPipeline 同一先例）。 */
-  readonly manager: Pick<TaskManager, 'store'>;
+  /**
+   * core 写面：store（相位直写与 pipeline 补丁）+ assignTask（SAC C08：过门禁后接一次评审任务入队；
+   * 生产传的是完整 TaskManager，类型只挑这两个口 —— 与 patchPullTaskPipeline 同一先例）。
+   */
+  readonly manager: Pick<TaskManager, 'store' | 'assignTask'>;
   /** 按任务快照落库口（task-service 传 `(t) => persist(taskEventToRecord(t))`，形状单一事实源在那边）。 */
   readonly persistTask: (task: CharacterTask) => void;
   readonly logger?: (line: string) => void;
@@ -295,8 +298,8 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
   };
 }
 
-/** 缺省 git 口：execFile + 超时 + 16MB stdout。 */
-const execGateGit: GateGitRunner = (cwd, args) => {
+/** 缺省 git 口：execFile + 超时 + 16MB stdout（导出给 review-service 的裁决返修回收用同一把尺）。 */
+export const execGateGit: GateGitRunner = (cwd, args) => {
   return new Promise<string>((resolve, reject) => {
     execFile(
       'git',
@@ -355,7 +358,7 @@ async function waitForSettledWorkspace(
  * 挪不动（git 太老 / 目录被占）只记问题、按未归档处理：返修照常裁决，下一轮认领失败是
  * 可诊断的普通失败，不绑架返修。
  */
-async function archiveReworkWorkspace(
+export async function archiveReworkWorkspace(
   dataDir: string,
   entry: TaskWorkspaceRegistryEntry,
   attempt: number,
@@ -579,11 +582,20 @@ export async function runDeliveryGatePipeline(
   };
 
   if (summary.passed) {
-    writeTask((current) => ({
+    const gated = writeTask((current) => ({
       ...current,
       ...taskEscalation,
       pipeline: pipelineAfterGatesPassed(current.pipeline, { lastGateRun: gatesJsonPath, ...pipelineEscalation }),
     }));
+    // SAC C08：过门禁的交付接一次跨模型评审 —— 评审任务入队 fire-and-forget（失败只记日志，不挡交付回执）。
+    void enqueueReviewTask({
+      reviewedTask: gated ?? task,
+      manager: input.manager,
+      persistTask: input.persistTask,
+      gatesEvidencePath: gatesJsonPath,
+      dataDir,
+      logger,
+    }).catch((error: unknown) => logger(`[delivery-gate] ${task.id} 评审任务入队失败：${describe(error)}`));
     return {
       action: 'gates_passed',
       lastGateRun: gatesJsonPath,

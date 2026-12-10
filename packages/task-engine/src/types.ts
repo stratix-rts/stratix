@@ -130,14 +130,17 @@ export interface CharacterTask {
  * 评审任务用它记「这条评审针对的实现活儿是谁做的」，匹配时（`core/dispatch/match.ts`）据此排除
  * 与实现者同模型族的评审 worker 所在的池（族的词表 = 策略 `pools.*.modelFamilies`）—— 自己不评审自己。
  * - `family`：实现者的模型族，直接记；
- * - `pool`：实现者所在的池，族由策略里该池的 `modelFamilies` 给（池不在策略里 ⇒ 判不了，不做排除）。
- * 两个都不写 ⇒ 不做族排除（老任务按缺省）；两个都写 ⇒ 两处族都计入排除。
+ * - `pool`：实现者所在的池，族由策略里该池的 `modelFamilies` 给（池不在策略里 ⇒ 判不了，不做排除）；
+ * - `taskId`（SAC C08）：被评审任务的 id —— 评审任务与被评审任务的链路，verdict 回读与幂等扫描都靠它。
+ * 两个身份字段都不写 ⇒ 不做族排除（老任务按缺省）；写了的都计入排除。
  */
 export interface TaskReviewOf {
   /** 实现者的模型族（如 `qwen`）。 */
   readonly family?: string;
   /** 实现者所在的池名（策略 `pools` 的键）。 */
   readonly pool?: string;
+  /** 被评审任务的 id（SAC C08）：裁决回读时由它定位被评审任务；缺了只记事件、不驱动流水线。 */
+  readonly taskId?: string;
 }
 
 // ============================================================================

@@ -2386,6 +2386,71 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ---
 
+### 2.37 `stratix_review_submit`（v1.36 新增）
+
+> **排序位**：第 43 位（排序位 29.93）。
+> **v1.36 新增**：**worker 协议的评审裁决面（SAC C08）** —— 评审 worker 对自己在办的 `kind=review` 任务显式交一份结构化裁决；裁决暂存在评审服务里，评审任务**收尾交付**（`stratix_task_complete`）时生效，驱动被评审任务的下一程（approve → `review_passed`；request_changes → 返修）。
+
+**description**
+
+> 评审裁决提交：worker（stratix_task_claim 认领到 kind=review 评审任务的那一方）对自己在办的评审任务
+> 显式交一份结构化裁决 —— decision（approve / request_changes）+ 逐条 findings（severity + note，file / line 可选）+ 总体 note。
+> 裁决在评审任务收尾（stratix_task_complete 交付）时生效：approve ⇒ 被评审任务 pipeline.stage = review_passed；
+> request_changes ⇒ 被评审任务返修（findings 并进它的 SPEC 附注；两轮返修用完进「需要你」）。
+> 何时用：评审做完了、结论想结构化地交（评审指令默认要求的方式）。
+> 何时不用：评审还没做完（继续读代码与 diff）；结构性意见之外还想留正文 —— 正文写进交付摘要（结尾可再放一份等价的 JSON）。
+> 边界：只对调用方持有的在办 kind=review 任务生效（与结局三件同一把持有校验）。身份两种：自报 worker_id（鉴权退回 driver 授权）
+> 或作用域令牌（scope_token 入参：守门校验通过即身份，workerId / epoch 取自令牌）。唤醒票不支持 —— 票绑定在实现者任务的认领上，评审提交不走票。
+> 没调本工具也可以交裁决：交付摘要结尾放一份 {"decision":...,"findings":[...]} 的 JSON，服务读回时解析（结构化字段不猜文本）。
+> 错误：task_not_held（不可重试：不在办 / 在别的 worker 名下，见 details.reason）/ claim_epoch_mismatch（不可重试：租约已过期、
+> epoch 已递增，或入参 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/ task_not_found（不可重试）/
+> driver_not_active（自报 worker_id 且 driver 不是活跃驱动者）/ invalid_arguments（裁决结构不合法：decision 词表外、findings 条目缺 severity / note、
+> 超长，或 task_id 不是评审任务）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "评审任务的 id（stratix_task_claim 认领 kind=review 任务回执里的 task_id）。" },
+    "decision": { "type": "string", "enum": ["approve", "request_changes"], "description": "approve = 交付过评审（被评审任务 review_passed）；request_changes = 要改（被评审任务按 findings 返修）。必填。" },
+    "findings": { "type": "array", "maxItems": 32, "items": { "type": "object", "properties": { "file": { "type": "string", "maxLength": 200, "description": "相关文件（相对被评审任务工作区根的路径，可选）。" }, "line": { "type": "integer", "minimum": 1, "description": "相关行号（可选）。" }, "severity": { "type": "string", "enum": ["blocker", "major", "minor"], "description": "blocker = 不改不能过；major = 应当改；minor = 可改可不改。" }, "note": { "type": "string", "minLength": 1, "maxLength": 600, "description": "这条发现的一句话说明（最长 600 字）：写清在哪、什么问题、为什么。" } }, "required": ["severity", "note"], "additionalProperties": false }, "description": "逐条发现（必填；approve 时给空数组）。request_changes 时每条并进被评审任务的 SPEC 附注。" },
+    "note": { "type": "string", "maxLength": 2000, "description": "总体意见（可选，最长 2000 字）：给被评审任务 worker 看的返修说明（request_changes 时排在 findings 前）。" },
+    "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "身份（自报）：鉴权退回 driver 授权。带了作用域令牌时必须与令牌是同一个 worker。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在自报 worker_id 时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch。给了就必须等于评审任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的裁决。自报 worker_id 时必给（入参 / 作用域令牌至少一处带得到）；令牌身份时缺省取令牌绑定的 epoch。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随调用携带。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；校验不过一律被拒（不退回无令牌路径）。**不声明 wake_ticket** —— 唤醒票绑定在实现者任务的认领上，评审提交不走票。" }
+  },
+  "required": ["task_id", "decision", "findings"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_review_1", "decision": "request_changes", "findings_count": 1,
+  "note": "总体要改", "reviewer": "openclaw+pro-a3b#0", "reviewed_at": 1796883676305,
+  "next": "裁决已收下：评审任务收尾（回合结束前调 stratix_task_complete 交付）时按它驱动被评审任务 —— approve ⇒ review_passed，request_changes ⇒ 返修。" } }
+```
+
+**裁决的生效时机（本工具不驱动）**：`submitVerdict` 只做**持有校验 + 结构归一 + 暂存**（裁决挂在评审任务的认领上，有界 64 条、满了丢最旧）；真正驱动被评审任务发生在评审任务经总线收尾时（`task.completed` / `task.failed`）：交付 ⇒ 读暂存（没有暂存就从交付摘要尾部的 JSON 解析，读不出 ⇒ 被评审任务 `needs_copilot`）→ `approve` ⇒ `pipeline.stage = review_passed`；`request_changes` ⇒ 被评审任务返修（`note` + findings 并进 SPEC 附注、回收保留的工作区、spec version +1、`status = queued`、认领 epoch +1、`pipeline.stage = queued`、`attempts + 1` 为下一轮）；评审任务失败（没交付就收场）⇒ 被评审任务 `needs_copilot`（评审没做成，不是被评审任务的问题）。
+
+**映射与落点**：经宿主端口 `McpHost.reviewService` 直达 app 层 `createReviewService`（`src/app/services/review-service.ts`，组合根 `src/stratix-gateway/index.ts` 装配）；持有校验复用 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`（与结局三件同一把尺，kind 检查在持有校验之后 —— 不向非持有者泄露任务形状）；`not_review_task` 归 `invalid_arguments`（持有都过了、只是任务形状不对）。评审任务的入队在交付门禁：`gates_passed` 时追加一次 `enqueueReviewTask`（`requires: ['skill:review']`，实现者线索 `reviewOf` = 实现者的池与模型族，跨模型排除语义 = FIX3 族排除：同族 worker 被调度拒、判不出实现者族就不排除）。**副驾白名单不含本工具**（裁决是 worker 的出口）；副驾 host 不挂评审口。
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_held` | 与 §2.34 同一把持有校验：不在办 / 在别的 worker 名下（details 带 `reason`） |
+| `claim_epoch_mismatch` | 入参 / 作用域令牌一处都没带 claim_epoch，或与当前认领对不上 |
+| `task_not_found` | 任务 id 不存在 |
+| `invalid_arguments` | `task_id` / `decision` / `findings` 缺失；`decision` 词表外；`findings` 不是数组 / 条目缺 `severity` / `note` / 超过 32 条 / `severity` 词表外 / 超长；`note` 超 2000 码点；既没有 `worker_id` 也没有 `scope_token`；任务不是 `kind=review`（details 带 `task_id` / `status`）；未知字段 |
+| `driver_not_active` | 自报 worker_id 且 driver 不是活跃驱动者 |
+| `internal_error` | 本进程没接评审口 |
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -2411,6 +2476,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `stratix_task_claim`（v1.29） | app 层 `task-service.claimPullTask`（经宿主端口 `McpHost.claimPullTask`）→ core 的 `TaskManager.claimTask` | **不经 core 命令总线**：读-判-写与同步落库在一个同步段里完成；相位由同一个状态机裁决（只认拉取式的 `queued`），提交前复核互斥 / 软预留 / 依赖，同步落库成功才算认领，见 §2.32 |
 | `stratix_task_heartbeat`（v1.29） | app 层 `task-service.heartbeatPullTask`（经宿主端口 `McpHost.heartbeatPullTask`）→ core 的 `TaskManager.renewTaskLease` | 认领持有中才续（到期的租约先被巡检标过期）；不改相位，见 §2.33 |
 | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（v1.30） | app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（经宿主端口 `McpHost.completePullTask` / `failPullTask` / `askPullTaskQuestion`）→ core 的 `completeTask` / `failTask`（提问不改相位） | **不经 core 命令总线**：持有校验（只对调用方持有的在办 pull 任务生效）+ 读-判-写在一个同步段里完成；`pipeline`（`delivered` / `lastError` / `needs_copilot` / `question` / `commit`）与相位在同一段里落地，见 §2.34–§2.36 |
+| `stratix_review_submit`（v1.36） | app 层 `createReviewService` 的 `submitVerdict`（经宿主端口 `McpHost.reviewService`）→ 暂存裁决，评审任务收尾时由同一服务经总线驱动被评审任务 | **不经 core 命令总线**：持有校验（复用 `adjudicatePullTaskHolder`，只对调用方持有的在办 `kind=review` 任务生效）+ 结构归一在一个同步段里完成；驱动（`review_passed` / 返修 / `needs_copilot`）在评审任务交付 / 失败事件里落地，见 §2.37 |
 | 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
@@ -2557,6 +2623,8 @@ src/stratix-gateway/mcp/
 `fail`（`stratix_task_fail`，§2.35 —— worker 显式声明「这条拉取式任务做不下去」，带原因码收尾成 `failed`）。登记理由：它与 `cancel` **不是同一件事** —— `cancel` 是派单的一方撤掉一条排队中的任务，`fail` 是**干活的 worker** 报告自己没做成；用 `cancel` 硬套会让模型以为可以替别人撤单，也会丢掉「为什么没做成」的原因码。本版不自动重试、不重排。
 
 `question`（`stratix_task_question`，§2.36 —— worker 就一条在办的拉取式任务提问：阻塞的进「需要你」，非阻塞的只记事件）。登记理由：它与 `send` / `status` **都不是同一件事** —— `send` 是发一轮对话，`status` 只读；提问是「我卡住了 / 我要确认一件事」的一次记账，不改相位、不要回复帧。回答（steer）不在本版。
+
+`review`（`stratix_review_submit`，§2.37 —— 评审 worker 对自己在办的 `kind=review` 任务显式交一份结构化裁决）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `complete` 是把任务收尾（这里收尾仍走 `stratix_task_complete`，裁决只是它生效的依据），`update` 是"改字段"；评审裁决是「交一份结论」这一个动作（decision + findings + note 三件结构化载荷），被评审任务怎么改（返修 / 放行）由评审服务按裁决驱动，worker 本身不碰被评审任务。不登记就得用 `complete` 硬套，而 `complete` 不带结构化结论，模型会把裁决文本塞进交付摘要里丢掉结构。
 
 **`complete` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_mission_complete`（§2.22）是**人工**给一条在跑的编组任务关单（`running → done`，父任务聚合验收），`stratix_task_complete`（§2.34）是**worker** 给自己认领持有中的拉取式任务报交付（`running → completed`，不评审）。
 
@@ -2717,6 +2785,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.36 | 2026-12-10 | **新增工具** `stratix_review_submit`（§2.37，SAC C08 · **worker 协议的评审裁决面**）：交付门禁放行（`gates_passed`）后自动排一条 `kind=review` 评审任务（`requires: ['skill:review']`，`reviewOf` 带实现者的池与模型族线索 —— 调度按 FIX3 族排除跨模型评审：同族 worker 认领被拒、判不出实现者族就不排除）；评审 worker 用本工具交结构化裁决（`decision` + `findings` + `note`），持有校验复用 `adjudicatePullTaskHolder`，**不声明 `wake_ticket`**（票绑定实现者认领）；裁决暂存（有界 64），评审任务收尾交付时驱动被评审任务（`approve` → `review_passed`；`request_changes` → 返修：findings 并进 SPEC 附注、工作区回收重建、spec version +1、重新入队；裁决读不出 / 评审任务失败 → `needs_copilot`）。**新增动词** `review` 登记（§4.2）；§3.1 写面清单同步；`tools/list` 新增一件（四十二件 → 四十三件），排序位 29.93 插在 `stratix_task_question` 之后；副驾白名单不动（裁决是 worker 用的） | ✅ 纯增量：既有四十二件工具的名字、参数、语义与缺省行为均未变；交付门禁只追加一次入队调用（`gates_passed` 分支 fire-and-forget，入队失败不挡交付）；不新增错误码（`not_review_task` 归既有的 `invalid_arguments`，`task_not_held` / `claim_epoch_mismatch` 复用附录 A）；评审任务的调度排除读的是既有 `reviewOf` 字段（评审服务写、调度读，同一份字段）。⚠️ **行为变更**：交付过门禁的 pull 任务从此会自动派一条评审任务（此前停在 `gates_passed` 等副驾）；被评审任务 `review_passed` / 返修轮由评审裁决驱动。报告见 `reports/sac/C08-review.md` |
 | v1.35 | 2026-12-10 | **作用域令牌成为结局三件的第三种身份载体**（SAC B05b · F-01 收尾）：`stratix_task_complete` / `_fail` / `_question` 在调用方既没带 `wake_ticket` 也没自报 `worker_id`、只带 `scope_token`（入参）时，工具层在守门之后用同一凭据口再验一次，取令牌绑定的 `workerId` / `epoch` 组持有校验的 holder —— 无头 worker 的完整闭环（claim 拿令牌 → 令牌报结局）不再需要保留票面或自报身份；调用方显式 `claim_epoch` 优先，缺省用令牌绑定的 epoch；三件工具 description 的边界句同步。**边界**：`Authorization` 头载体的结局调用工具层拿不到头，仍要 `wake_ticket` / `worker_id`（行为不变）；带票 / 自报分支与次序全部不变 | ✅ 纯增量：带票 / 自报 worker_id / 两种载体头与入参的既有调用路径逐字不变（令牌支路只在「三样都没有、只有 scope_token」时才走）；不新增错误码（验不过回既有的 `invalid_arguments`）；回执 `identity` 标 `driver-fallback`（不细分）。⚠️ **行为变更**：此前「只有 scope_token」的结局调用一律 `invalid_arguments` 拒（worker 拿令牌交付不了 —— F-01 / F-07 闭环缺口），v1.34 起放行且落入服务层同一把持有校验。报告见 `reports/sac/B05b-real-wake.md` |
 | v1.35 | 2026-12-10 | **作用域令牌的第二种载体：工具入参 `scope_token`**（SAC B05b · F-01；不新增工具、不新增错误码）：① 五件 worker 协议工具（`stratix_task_claim`（仅 `claim:false` 时带它）/ `_heartbeat` / `_complete` / `_fail` / `_question`）的 inputSchema 各新增**可选**入参 `scope_token`（string，1–512 码点）—— 给没有头载体能力的 worker（泵经嵌入式 exec 起的无头进程，DESIGN §9.3）随每次调用携带令牌；② 中央 scope guard（§4.5）的 `resolveMcpPrincipal` 接受两种载体：`Authorization` 头（原有）或工具入参 `scope_token`，**头优先于入参**，同一凭据校验口、同一白名单判定 —— 键存在就按令牌处理（写歪 / 类型不对 ⇒ malformed 拒，不退回 legacy）；其余工具不声明这个键，仍可用头载体；③ `stratix_task_claim` 的 description 同步说明两种载体（§2.32 / §4.5 同步） | ✅ 纯增量：**两种载体都没有 `st_` 令牌的调用（legacy principal）行为逐字不变**（`scope_token` 键不存在 ⇒ 判定路径与 v1.32 之前一致）；既有工具的名字 / 次序 / required / 语义均未变（只加了可选属性）；不新增错误码（越界 / 无效令牌仍回既有的 `task_scope_violation`）。⚠️ **行为变更**：带 `st_` 令牌入参的调用从此落进作用域约束（此前带票 worker 没有任何途径让 guard 约束到它 —— 全部按 legacy 全权放行；v1.33 起 五件 worker 协议工具上带令牌入参的越界调用被拒）；⚠️ stdio 宿主上带令牌入参且本进程没接凭据校验口时按 `unverifiable` 拒（与头载体同一口径）。报告见 `reports/sac/B05b-real-wake.md` |
 | v1.33 | 2026-12-10 | **wave-a 复评收修（FIX3）· 策略池新增可选字段 `wakeIntervalMs`（A2-5 字面闭环）**（REVIEW2 A2-5；不新增工具、不改 inputSchema 的结构）：`stratix_dispatch_policy_set` 的策略 `pools.*` 结构新增**可选**字段 `wakeIntervalMs`（正的有限数，毫秒）—— 这个池两次唤醒之间的最小间隔，调度泵逐池取值，**不写 = 回落泵的全局可调项**（`tuning.poolWakeIntervalMs`，服务按节拍填）。落点：`src/core/dispatch-policy`（types 加可选字段 / internal 的池字段清单末尾追加 `wakeIntervalMs` / validate 按可选正数校验，落盘键序 modelFamilies → concurrency → wakeIntervalMs）与 `src/core/dispatch/pump.ts`（新 `poolWakeIntervalMsOf`：池写了用池的、没写回落全局；节流的两处取值都改走它）；§2.26 示例、§2.27 数字规则同步 | ⚠️ **行为变更**：此前提交带 `pools.*.wakeIntervalMs` 的策略被 `dispatch_policy_invalid` 拒（那一层只认 modelFamilies / concurrency），现在合法并生效 —— 逐池唤醒节流从此可配；没写该字段的池校验与派活行为逐字不变（既有策略文件零改动兼容）。不新增错误码 / 相位 / 持久化面。报告见 `reports/sac/FIX3-wave-a.md` |

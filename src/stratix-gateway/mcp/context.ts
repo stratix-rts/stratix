@@ -20,6 +20,7 @@ import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import type { TaskResultService } from '../../app/services/task-result';
@@ -125,6 +126,12 @@ export interface CoreMcpHostOptions {
   readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
   readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
   readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
+  /**
+   * 评审裁决口（SAC C08），透传到 `host.reviewService`：`stratix_review_submit` 的唯一落点
+   * （持有校验、暂存与回读驱动都在 app 层 review-service，这里只接线）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装收下裁决。
+   */
+  readonly reviewService?: ReviewService;
   /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
 }
@@ -270,6 +277,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.completePullTask ? { completePullTask: options.completePullTask } : {}),
     ...(options.failPullTask ? { failPullTask: options.failPullTask } : {}),
     ...(options.askPullTaskQuestion ? { askPullTaskQuestion: options.askPullTaskQuestion } : {}),
+    ...(options.reviewService ? { reviewService: options.reviewService } : {}),
     // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };
