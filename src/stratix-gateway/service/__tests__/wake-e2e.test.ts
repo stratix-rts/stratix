@@ -197,11 +197,21 @@ function enqueuePullTask(rigR: Rig): { readonly id: string } {
 
 describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
   let rigR: Rig;
+  let previousSandboxRo: string | undefined;
+
+  beforeEach(() => {
+    // 本组用例盯的是**旧形态**唤醒 argv（协议链闭环，不是沙箱形状）⇒ 把沙箱开关钉在关。
+    // 沙箱形态由 app 层 wake-adapter 的专门用例覆盖（SAC B06b）。
+    previousSandboxRo = process.env.STRATIX_SANDBOX_RO;
+    process.env.STRATIX_SANDBOX_RO = '0';
+  });
 
   afterEach(() => {
     resetBus();
     rigR.service.stop();
     fs.rmSync(rigR.root, { recursive: true, force: true });
+    if (previousSandboxRo === undefined) delete process.env.STRATIX_SANDBOX_RO;
+    else process.env.STRATIX_SANDBOX_RO = previousSandboxRo;
   });
 
   test('泵签票 → shim 收到开工 prompt → 票密钥经 MCP 认领换 scope_token → 入参令牌交付放行；伪令牌被守门拒', async () => {

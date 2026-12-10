@@ -18,6 +18,8 @@
  *   3. 把票的 secret 写进日志 / 事件 / 错误文案 —— secret 只进 prompt（票是凭据：只进不出）；
  *   4. 绕开 ProcessFactory 起进程 —— bwrap 包裹 + `--cwd` 钉任务 worktree + `TMPDIR` 钉数据目录
  *      是本切片的执行边界；注入的假 shim 除外（那是测试替身，不是生产路径）。
+ *   5. 自己发明沙箱 —— 只读根 + 最小可写集的形状由 cli-transport/pid-namespace-command.ts
+ *      的构造器说了算（SAC B06b），这里只负责把「这次唤醒的白名单」交给它。
  */
 
 import { mkdir } from 'fs/promises';
@@ -29,6 +31,13 @@ import type { IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask } from '../../core/types';
 
 import { buildOpenclawExecArgs } from './cli-transport/adapters/openclaw';
+import {
+  buildPidNamespaceInvocation,
+  defaultSandboxWritableDirs,
+  parseSandboxRoSwitch,
+  readHostPidNamespace,
+  SANDBOX_RO_ENV_VAR,
+} from './cli-transport/pid-namespace-command';
 import type { ProcessFactory } from './cli-transport/transport';
 
 /** 开工 prompt 的码点上限（SPEC：≤ 4000 字）。 */
@@ -141,6 +150,12 @@ export interface WakeAdapterOptions {
   readonly now?: () => number;
   /** 日志口（只记元数据，不含票密钥）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO`。
+   * why 单独给一个口子：泵的 env 注入口没往这里传（dispatch-pump-service 不在本切片写范围），
+   *   单测要能钉住开关，不能只能靠改全局 process.env。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** 唤醒成功的回执（泵据此记 `task.wake_spawned`）。 */
@@ -168,6 +183,13 @@ export function createWakeAdapter(
       ? options.startupConfirmMs
       : DEFAULT_WAKE_STARTUP_CONFIRM_MS;
   const logger = options.logger ?? ((): void => {});
+  // ---- 沙箱收紧开关（SAC B06b）：只读根 + 最小可写集，缺省开；`STRATIX_SANDBOX_RO=0` 回退。 ----
+  const env = options.env ?? process.env;
+  const sandboxSwitch = parseSandboxRoSwitch(env[SANDBOX_RO_ENV_VAR]);
+  if (sandboxSwitch.error !== undefined) {
+    logger(`[wake-adapter] ${sandboxSwitch.error}`);
+  }
+  const sandboxEnabled = sandboxSwitch.enabled;
   /** 在跑的 worker 进程：`taskId|workerId` → 结算函数（进程退出时移除；表有界 —— 并发位数本来就有限）。 */
   const active = new Map<string, () => void>();
 
@@ -201,7 +223,21 @@ export function createWakeAdapter(
       title: titleFromTask(task),
       worktreePath,
     });
-    const handle = options.factory(command, buildOpenclawExecArgs(prompt, { cwd: worktreePath, model }), {
+    // 5b. 沙箱形状（SAC B06b）：开关开 ⇒ 整个 exec 形态进 bwrap（只读根 + 最小可写集）。
+    //     可写集 = 任务 worktree + `<dataDir>/tmp` + `/tmp` + worktree 的 git 目录（缺省白名单）。
+    //     拼好的 bwrap argv 交给进程工厂；工厂若还会再裹一层，构造器按幂等判定原样透传。
+    const execArgs = buildOpenclawExecArgs(prompt, { cwd: worktreePath, model });
+    let spawnCommand = command;
+    let spawnArgv: readonly string[] = execArgs;
+    if (sandboxEnabled) {
+      const invocation = buildPidNamespaceInvocation(command, execArgs, readHostPidNamespace(), {
+        roRoot: true,
+        writableDirs: defaultSandboxWritableDirs({ worktreePath, dataDir: options.dataDir }),
+      });
+      spawnCommand = invocation.command;
+      spawnArgv = invocation.args;
+    }
+    const handle = options.factory(spawnCommand, spawnArgv, {
       cwd: worktreePath,
       env: { TMPDIR: tmpDir },
     });

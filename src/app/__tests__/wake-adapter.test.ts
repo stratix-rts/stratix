@@ -20,6 +20,7 @@ import type { WakePlan } from '../../core/dispatch';
 import type { IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask } from '../../core/types';
 import { buildOpenclawExecArgs } from '../services/cli-transport/adapters/openclaw';
+import { PID_NAMESPACE_GUARD_ARGV0 } from '../services/cli-transport/pid-namespace-command';
 import type { CliProcessHandle } from '../services/cli-transport/transport';
 import {
   WAKE_CHANNEL_NOT_SUPPORTED,
@@ -130,7 +131,7 @@ interface Rig {
 /** 本文件造过的临时根（afterEach 统一清）。 */
 const rigRoots: string[] = [];
 
-function rig(): Rig {
+function rig(env?: Readonly<Record<string, string | undefined>>): Rig {
   const dataDir = tempDir();
   rigRoots.push(dataDir);
   const { spawns, factory } = fakeFactory();
@@ -142,6 +143,9 @@ function rig(): Rig {
     getTask: (taskId) => tasks.get(taskId),
     startupConfirmMs: WINDOW_MS,
     logger: (line) => logLines.push(line),
+    // 本文件既有断言盯的是**旧形态 argv** ⇒ 默认把沙箱开关钉在关（STRATIX_SANDBOX_RO=0）；
+    // 沙箱形态（缺省开）另有专门的一组用例，见文件末尾的 describe（SAC B06b）。
+    env: env ?? { STRATIX_SANDBOX_RO: '0' },
   });
   return { dataDir, spawns, wake, logLines, tasks };
 }
@@ -305,5 +309,87 @@ describe('真唤醒 adapter：纯函数', () => {
       } as unknown as CharacterTask)
     ).toBe('派单式标题');
     expect(titleFromTask({ id: 'task_z', prompt: '', spec: undefined } as unknown as CharacterTask)).toBe('task_z');
+  });
+});
+
+// ============================================================================
+// 沙箱收紧（SAC B06b）：只读根 + 最小可写集
+// ============================================================================
+
+describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）', () => {
+  afterEach(() => {
+    for (const dir of rigRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** 从包裹后的 argv 里把「内层原命令 + 原 argv」摘出来（形状同 pid-namespace-command.test.ts）。 */
+  function innerInvocation(args: readonly string[]): { command: string; args: string[] } {
+    const guardIndex = args.indexOf(PID_NAMESPACE_GUARD_ARGV0);
+    if (guardIndex === -1) throw new Error('包裹后的 argv 里找不到守卫标记');
+    const commandIndex = guardIndex + 2;
+    return { command: args[commandIndex] as string, args: [...args.slice(commandIndex + 1)] };
+  }
+
+  test('缺省开（没设 STRATIX_SANDBOX_RO）：整个 exec 形态进 bwrap，根是只读的', async () => {
+    const rigS = rig({});
+    await rigS.wake(plan('task_a'), TICKET);
+
+    expect(rigS.spawns).toHaveLength(1);
+    const spawn = rigS.spawns[0];
+    expect(spawn.command).toBe('bwrap');
+    expect(spawn.args).toContain('--ro-bind');
+    // 根是只读的：'--ro-bind' 后面紧跟 '/' '/'；不存在「把整根挂成可写」的那条 '--bind / /'。
+    const roIndex = spawn.args.indexOf('--ro-bind');
+    expect(spawn.args[roIndex + 1]).toBe('/');
+    expect(spawn.args[roIndex + 2]).toBe('/');
+    expect(spawn.args.some((arg, index) => arg === '--bind' && spawn.args[index + 1] === '/')).toBe(false);
+    // 内层还是 B06a 的 exec 形态（一个字节都不丢不改）。
+    const inner = innerInvocation(spawn.args);
+    expect(inner.command).toBe('openclaw');
+    const prompt = inner.args[inner.args.length - 1];
+    expect(inner.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigS.dataDir, 'task_a'), model: 'mini' })
+    );
+  });
+
+  test('可写白名单逐项：任务 worktree + <dataDir>/tmp + /tmp（git 目录没有就不给）', async () => {
+    const rigS = rig({});
+    await rigS.wake(plan('task_a'), TICKET);
+
+    const spawn = rigS.spawns[0];
+    const worktree = taskWorktreePath(rigS.dataDir, 'task_a');
+    const tmpDir = path.join(rigS.dataDir, 'tmp');
+    const binds: string[] = [];
+    spawn.args.forEach((arg, index) => {
+      if (arg === '--bind') binds.push(spawn.args[index + 1] as string);
+    });
+    // 夹具里的 worktree 不是 git 仓 ⇒ 没有 .git 目录可给。
+    expect(binds).toEqual([worktree, tmpDir, '/tmp']);
+    // 每个白名单目录都是成对的 '--bind <dir> <dir>'（源与目标同路径）。
+    binds.forEach((dir) => {
+      const index = spawn.args.indexOf('--bind');
+      expect(spawn.args[spawn.args.indexOf(dir) - 1]).toBe('--bind');
+      expect(spawn.args[spawn.args.indexOf(dir) + 1]).toBe(dir);
+      expect(index).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  test('开关关（STRATIX_SANDBOX_RO=0）：argv 与旧形态逐字一致（不裹 bwrap）', async () => {
+    const rigS = rig({ STRATIX_SANDBOX_RO: '0' });
+    await rigS.wake(plan('task_a'), TICKET);
+
+    const spawn = rigS.spawns[0];
+    expect(spawn.command).toBe('openclaw');
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigS.dataDir, 'task_a'), model: 'mini' })
+    );
+  });
+
+  test('取值不合法 ⇒ 告警一行 + 按关处理（不裹 bwrap）', async () => {
+    const rigS = rig({ STRATIX_SANDBOX_RO: 'yes' });
+    await rigS.wake(plan('task_a'), TICKET);
+
+    expect(rigS.spawns[0].command).toBe('openclaw');
+    expect(rigS.logLines.some((line) => line.includes('STRATIX_SANDBOX_RO'))).toBe(true);
   });
 });

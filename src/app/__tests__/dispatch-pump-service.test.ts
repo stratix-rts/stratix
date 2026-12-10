@@ -1027,11 +1027,18 @@ function pumpFakeFactory(): {
 
 describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）', () => {
   let root: string;
+  let previousSandboxRo: string | undefined;
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-wake-'));
+    // 本组用例盯的是**旧形态**唤醒 argv（泵的接线，不是沙箱形状）⇒ 把沙箱开关钉在关。
+    // 沙箱形态由 wake-adapter 的专门用例覆盖（SAC B06b）。
+    previousSandboxRo = process.env.STRATIX_SANDBOX_RO;
+    process.env.STRATIX_SANDBOX_RO = '0';
   });
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
+    if (previousSandboxRo === undefined) delete process.env.STRATIX_SANDBOX_RO;
+    else process.env.STRATIX_SANDBOX_RO = previousSandboxRo;
   });
 
   /** 等到 spawn 发生（spawn 前有 mkdir 的 await，不是同步的）。 */

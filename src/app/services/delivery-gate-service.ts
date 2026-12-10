@@ -20,7 +20,15 @@
  *   4. 挡交付 —— 工作区缺席 / 登记无条目 / 无门禁表等一切前置不满足都按「放行」收场，
  *      只记 skipped 与原因，绝不把任务卡死在 completed 里不动。
  *
- * @since SAC C07（门禁执行器、保护路径、返修轮）。
+ * ============ 门禁命令的沙箱（SAC B06b · REVIEW3 R3-04）============
+ *   门禁跑的是 **worker 写的代码**：以前它在沙箱外跑，还带着网关进程的**完整环境变量**
+ *   （凭据、令牌、内部地址全在里头）。现在每条命令都经 **同一 bwrap 构造器**
+ *   （cli-transport/pid-namespace-command.ts）进沙箱：只读根 + 最小可写集
+ *   （工作区 + `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录），env 收敛到白名单
+ *   （PATH / HOME / LANG / TMPDIR + 命令自带的 SAC_* 注入）。
+ *   开关：`STRATIX_SANDBOX_RO=1` 缺省开；`=0` 回退旧形态（沙箱外 + 全量 env）。
+ *
+ * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b。
  */
 
 import { execFile, spawn } from 'child_process';
@@ -57,7 +65,11 @@ import {
 import { killTree } from './cli-transport/node-process';
 import {
   buildPidNamespaceInvocation,
+  defaultSandboxWritableDirs,
+  parseSandboxRoSwitch,
   readHostPidNamespace,
+  SANDBOX_RO_ENV_VAR,
+} from './cli-transport/pid-namespace-command';
 } from './cli-transport/pid-namespace-command';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
@@ -105,6 +117,11 @@ export interface DeliveryGatePipelineInput {
   readonly runGit?: GateGitRunner;
   readonly workspaceWaitMs?: number;
   readonly workspacePollMs?: number;
+  /**
+   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO`（沙箱收紧开关）。
+   * 单测要能钉住开关，不能只能靠改全局 process.env。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 function describe(error: unknown): string {
@@ -150,45 +167,97 @@ async function loadGateTableConfig(
 }
 
 /**
- * 门禁进程的环境白名单（R3-04）：网关进程的环境变量（凭据 / 服务配置 / 注入的开关）一个都不带，
- * 只有 PATH / HOME / LANG，外加 TMPDIR 钉到数据目录的 tmp 下；SAC_* 注入口由 runGates 叠加。
+ * 门禁命令的 env 白名单（SAC B06b · REVIEW3 R3-04）：门禁跑的是 **worker 写的代码**，
+ *   以前带着网关进程的**完整环境变量**在沙箱外跑（凭据、令牌、内部地址全在里头）。
+ *   沙箱形态下只给这四个：PATH（找 npm/npx）、HOME（npm 缓存与配置）、LANG（字符集）、
+ *   TMPDIR（临时文件；缺省钉 `<dataDir>/tmp`，那也在可写白名单里）。
+ *   另加命令自带的 `SAC_*` 注入（基点提交号 / 任务 id / 改动清单文件路径）。
  */
-export const GATE_ENV_WHITELIST = ['PATH', 'HOME', 'LANG', 'TMPDIR'] as const;
+export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze(['PATH', 'HOME', 'LANG', 'TMPDIR']);
 
-function gateSandboxEnv(tmpDir: string): Record<string, string> {
-  return {
-    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME ?? os.homedir(),
-    ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
-    TMPDIR: tmpDir,
-  };
+/** 命令执行口的装配选项。 */
+export interface GateCommandRunnerOptions {
+  /** 数据目录（`<dataDir>/tmp` 是 TMPDIR 的缺省落点，也是白名单的一处）。 */
+  readonly dataDir: string;
+  /** 沙箱收紧（只读根 + 最小可写集）；缺省按 `STRATIX_SANDBOX_RO` 解析（缺省开）。 */
+  readonly sandbox?: boolean;
+  /** env 取值来源（缺省 `process.env`）。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 日志口（只记开关裁决，不回显环境变量的值）。 */
+  readonly logger?: (line: string) => void;
+}
+
+/** 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。 */
+function buildGateEnv(
+  options: GateCommandRunnerOptions,
+  requestEnv: Readonly<Record<string, string>> | undefined
+): Record<string, string> {
+  const source = options.env ?? process.env;
+  const env: Record<string, string> = {};
+  for (const key of GATE_ENV_WHITELIST) {
+    if (key === 'TMPDIR') continue; // TMPDIR 单独钉（见下），不跟宿主的一起走。
+    const value = source[key];
+    if (value !== undefined && value !== '') env[key] = value;
+  }
+  // TMPDIR 钉 `<dataDir>/tmp`：它必定在可写白名单里（白名单缺省就含它），
+  //   跟宿主那个不一定在白名单里的 TMPDIR 走 ⇒ 命令写临时文件会撞只读根。
+  env.TMPDIR = path.join(options.dataDir, 'tmp');
+  for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
+  return env;
 }
 
 /**
- * 缺省命令执行口（R3-04）：每条门禁命令经 B06a 的 bwrap PID-namespace 构造器包裹
- * （`buildPidNamespaceInvocation`：unshare-pid/uts/ipc + bind / + proc + dev + die-with-parent
- * + 内层守卫自检，与 worker CLI 同款参数；cwd 由 spawn 指到任务 worktree，沙箱内同一路径可见）。
- * 隔离建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ **fail closed**：该门禁按失败记，
- * 绝不退回宿主直跑 —— 门禁跑的是 worker 刚写出来的代码与配置，宁可判失败也不能放出去裸跑。
- * 环境变量只给白名单 + SAC_*（不带网关完整环境）；`detached` + 超时 `killTree` 杀整棵树（R3-06），
- * `die-with-parent` 兜底网关先死的情况。
+ * 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。
+ * 沙箱形态（SAC B06b）：整条命令经 **同一 bwrap 构造器** 进沙箱（只读根 + 最小可写集），
+ *   env 收敛到白名单 —— 门禁跑的是 worker 写的代码，不该带着网关的全量环境变量在沙箱外跑。
+ * @since SAC B06b 增加了沙箱形态与 env 白名单。
  */
-export function createGateCommandRunner(options: { readonly tmpDir: string }): GateCommandRunner {
+export function createGateCommandRunner(options: GateCommandRunnerOptions): GateCommandRunner {
+  const logger = options.logger ?? ((): void => undefined);
+  const source = options.env ?? process.env;
+  const parsed = parseSandboxRoSwitch(source[SANDBOX_RO_ENV_VAR]);
+  if (options.sandbox === undefined && parsed.error !== undefined) {
+    logger(`[delivery-gate] ${parsed.error}`);
+  }
+  const sandboxOn = options.sandbox ?? parsed.enabled;
   return async (request) => {
-    let invocation;
-    try {
-      invocation = buildPidNamespaceInvocation('bash', ['-lc', request.command], readHostPidNamespace());
-    } catch (error) {
-      return {
-        exit: null,
-        timedOut: false,
-        output: `沙箱建立失败（fail closed，不回退宿主直跑）：${describe(error)}`,
-      };
+    if (sandboxOn) {
+      // TMPDIR 的落点必须在白名单里，而白名单只给**已存在**的目录 ⇒ 先把它建出来。
+      await fs.mkdir(path.join(options.dataDir, 'tmp'), { recursive: true });
     }
     return await new Promise((resolve) => {
-      const child = spawn(invocation.command, [...invocation.args], {
+      const command = 'bash';
+      const commandArgs = ['-lc', request.command];
+      const env = sandboxOn
+        ? buildGateEnv(options, request.env)
+        : { ...source, ...(request.env ?? {}) };
+      let spawnCommand = command;
+      let spawnArgs: readonly string[] = commandArgs;
+      if (sandboxOn) {
+        // 白名单：任务工作区（门禁的 cwd）+ `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录。
+        // 沙箱建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ fail closed：
+        // 门禁跑的是 worker 刚写出来的代码，宁可判失败也不能放出去裸跑（R3-04 / FIX4a）。
+        try {
+        const invocation = buildPidNamespaceInvocation(command, commandArgs, readHostPidNamespace(), {
+          roRoot: true,
+          writableDirs: defaultSandboxWritableDirs({
+            worktreePath: request.cwd,
+            dataDir: options.dataDir,
+          }),
+        });
+        } catch (error) {
+          return {
+            exit: null,
+            timedOut: false,
+            output: `沙箱建立失败（fail closed，不回退宿主直跑）：${error instanceof Error ? error.message : String(error)}`,
+          };
+        }
+        spawnCommand = invocation.command;
+        spawnArgs = invocation.args;
+      }
+      const child = spawn(spawnCommand, [...spawnArgs], {
         cwd: request.cwd,
-        env: { ...gateSandboxEnv(options.tmpDir), ...(request.env ?? {}) },
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       });
@@ -435,7 +504,13 @@ export async function runDeliveryGatePipeline(
   const summary = await runGates({
     gates,
     cwd: entry.directory,
-    run: input.runGateCommand ?? createGateCommandRunner({ tmpDir: gateTmpDir }),
+    run:
+      input.runGateCommand ??
+      createGateCommandRunner({
+        dataDir,
+        ...(input.env !== undefined ? { env: input.env } : {}),
+        ...(input.logger ? { logger: input.logger } : {}),
+      }),
     env: {
       SAC_BASE_COMMIT: entry.baseCommit,
       SAC_TASK_ID: task.id,
