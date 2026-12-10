@@ -3,9 +3,9 @@
  * 驱动：真实 sql.js 适配器 + 临时文件库（与 character-schema-v9 同口径 —— 迁移逻辑的价值
  * 恰在「真 SQL 兼容性」，mock 连接等于把被测对象一起 mock 掉）。
  * 覆盖：
- *   1. v17 老库（characters 无 model 列、schema_version = 17）→ 迁移后：model 列存在、版本升到目标版本（v19）、
+ *   1. v17 老库（characters 无 model 列、schema_version = 17）→ 迁移后：model 列存在、版本升到目标版本（v20）、
  *      其余列（名 / 类型 / 约束 / 默认值）与存量数据逐列不变，存量行 model 落 NULL（= 未绑定）；
- *   2. 全新库：createTables 建表即带 model 列（可空、无 DEFAULT ⇒ 不带 model 的行落 NULL），版本落 19；
+ *   2. 全新库：createTables 建表即带 model 列（可空、无 DEFAULT ⇒ 不带 model 的行落 NULL），版本落 20；
  *   3. 迁移幂等：关库重开再走一遍 initialize 不报错、不改数据、不再写版本行；
  *   4. game-save-dao：ensure 兜底（裸 v17 形状表也能补列，幂等）；
  *   5. 恢复翻译：库里的绑定能还原成视图上的 model（重启恢复的最后一环），未绑定不编默认模型，往返保真。
@@ -103,7 +103,7 @@ async function buildV17Library(dir: string): Promise<void> {
 }
 
 describe('StratixDatabase schema v18（characters.model，mission_1796737326195_6）', () => {
-  test('v17 老库（无 model 列）→ ALTER ADD 补列：其余列与数据不变、存量行 model = NULL、版本升到目标版本 19', async () => {
+  test('v17 老库（无 model 列）→ ALTER ADD 补列：其余列与数据不变、存量行 model = NULL、版本升到目标版本 20', async () => {
     const dir = tempDir();
     try {
       await buildV17Library(dir);
@@ -128,8 +128,8 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
       ]);
       expect(modelColumn(conn)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 });
 
-      // ② 版本 = 当前目标（v18 之后又升到 v19：character_tasks 增 source / priority / task_meta 列）。
-      expect(versionOf(db)).toBe(19);
+      // ② 版本 = 当前目标（v18 之后又升到 v20：v19 = character_tasks 增 source / priority / task_meta 列，v20 = 增 goal 列）。
+      expect(versionOf(db)).toBe(20);
 
       // ③ 其余列逐列不变（名 / 类型 / 约束 / 默认值 / 主键位 / 列序号）。
       for (const col of columnsBefore) {
@@ -149,12 +149,12 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
     }
   });
 
-  test('全新库：建表即带 model 列（可空、无 DEFAULT ⇒ 不带 model 的行落 NULL），版本落 19', async () => {
+  test('全新库：建表即带 model 列（可空、无 DEFAULT ⇒ 不带 model 的行落 NULL），版本落 20', async () => {
     const dir = tempDir();
     try {
       const db = await openAndInitialize(dir);
       const conn = db.getDatabase();
-      expect(versionOf(db)).toBe(19);
+      expect(versionOf(db)).toBe(20);
       expect(modelColumn(conn)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 });
 
       conn
@@ -191,7 +191,7 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
 
       const second = await openAndInitialize(dir);
       expect(() => second.initialize()).not.toThrow();
-      expect(versionOf(second)).toBe(19);
+      expect(versionOf(second)).toBe(20);
       expect(tableInfo(second.getDatabase(), 'characters')).toEqual(afterFirst);
       expect(second.getDatabase().prepare('SELECT * FROM characters').all()).toEqual(rowAfterFirst);
       expect(second.getDatabase().prepare('SELECT version FROM schema_version').all()).toEqual(

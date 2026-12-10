@@ -532,6 +532,21 @@ export type {
   TaskSpec,
 } from '@stratix/task-engine';
 
+/**
+ * @since SAC E15 任务目标（goal 爬山循环）—— 形状与常量由 @stratix/task-engine 持有，此处原样
+ * 再导出（app / gateway 各层只认本契约文件）。goal.phase 是 goal 自己的相位（GOAL_PHASES 四值），
+ * **不是**任务相位（TaskStatus 六值）—— 两套词表零交集，取值域测试在 core/goal 钉住。
+ */
+export {
+  DEFAULT_GOAL_MAX_ROUNDS,
+  GOAL_PHASES,
+  MAX_GOAL_RATIONALE_LEN,
+  MAX_GOAL_ROUNDS,
+  MAX_GOAL_TEXT_LEN,
+  isGoalPhase,
+} from '@stratix/task-engine';
+export type { GoalPhase, TaskGoal } from '@stratix/task-engine';
+
 // ============================================================================
 // 选择 / 编组
 // ============================================================================

@@ -58,6 +58,7 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type TaskStatus } from '../../core/t
 
 import { execGateGit, archiveReworkWorkspace, type GateGitRunner } from './delivery-gate-service';
 import { createDispatchPolicyService } from './dispatch-policy-service';
+import type { GoalPumpHooks } from './goal-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
@@ -313,6 +314,13 @@ export interface ReviewServiceDeps {
   readonly runGit?: GateGitRunner;
   /** 暂存裁决的条数上限（consume 即清；超限丢最旧）。 */
   readonly maxStoredVerdicts?: number;
+  /**
+   * goal 爬山钩子（SAC E15，缺省不接 = 评审驱动不推进 goal）：裁决应用到被评审任务时
+   * 回调 onVerdictApplied（approve / request_changes 都算 —— 裁决进分数）；被评审任务的
+   * 一轮在无可用裁决下收场（评审失败 / 裁决读不出转副驾）时回调 onRoundWithoutVerdict。
+   * 组合根把 goalService.pumpHooks 挂进来；fire-and-forget，不改变本服务的回执。
+   */
+  readonly goalRounds?: Pick<GoalPumpHooks, 'onVerdictApplied' | 'onRoundWithoutVerdict'>;
 }
 
 /** 暂存裁决的缺省上限：正常在办评审任务一只手数得过来，64 条是纯防御值（有界，不随任务数增长）。 */
@@ -391,6 +399,8 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
       endedAt: null,
       pipeline,
     }));
+    // goal 爬山（SAC E15）：这轮在没有可用裁决下收场（评审读不出 / 超限）—— 照实推进（基座分）。
+    deps.goalRounds?.onRoundWithoutVerdict(target);
     logger(`[review] ${target.id} 评审无法自动推进，转副驾（needs_copilot）：${clamp(summary, 120)}`);
     return { action: 'needs_copilot', taskId: target.id, why };
   };
@@ -425,6 +435,8 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
     const verdictStage = nextStageOnVerdict(verdict, target.pipeline?.attempts ?? 0);
     if (verdictStage.action === 'approve') {
       writeTarget(target.id, (current) => ({ ...current, pipeline: pipelineAfterReviewApproved(current.pipeline) }));
+      // goal 爬山（SAC E15）：裁决应用即推进一轮（approve = 满分 ⇒ 收敛）。
+      deps.goalRounds?.onVerdictApplied(target, verdict);
       logger(`[review] ${target.id} 评审通过（${verdict.reviewer}）→ review_passed`);
       return { action: 'approved', taskId: target.id };
     }
@@ -459,6 +471,8 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
       `[review] ${target.id} 评审返修（第 ${round} 轮，${addedNotes.length} 条附注）`
         + (recycleProblems.length > 0 ? `；工作区回收有残留：${recycleProblems.join('；')}` : '')
     );
+    // goal 爬山（SAC E15）：request_changes 的裁决同样应用（负分计负 —— 采纳与否状态机说了算）。
+    deps.goalRounds?.onVerdictApplied(target, verdict);
     return { action: 'rework', taskId: target.id, round };
   };
 
@@ -472,6 +486,8 @@ export function createReviewService(deps: ReviewServiceDeps): ReviewService {
     );
     const pipeline = pipelineAfterGatesExhausted(target.pipeline, summary, { text: summary, askedAt: now() });
     writeTarget(target.id, (current) => ({ ...current, status: 'running', endedAt: null, pipeline }));
+    // goal 爬山（SAC E15）：评审任务失败 = 这轮没有裁决 —— 照实推进（基座分）。
+    deps.goalRounds?.onRoundWithoutVerdict(target);
     logger(`[review] ${target.id} 的评审任务失败，转副驾（needs_copilot）`);
     return { action: 'needs_copilot', taskId: target.id, why: 'review_failed' };
   };

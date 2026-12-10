@@ -4,6 +4,8 @@
  *   给新会话看的上下文（context：SPEC 摘录 / 门禁汇总 / 提问原文 / unmatched 原因 / diff 统计）、何时发生（createdAt）。
  *   五路：交付门禁两轮未过（gates_exhausted）/ 评审打回超限（review_changes_overflow）/
  *   排队任务长期无人可领（unmatched）/ worker 阻塞提问（task_question）/ 回合结束没有交付（worker_exited_without_result）。
+ *   SAC E15 追加 goal 爬山循环的四个状态变化：采纳改写（goal_accepted）/ 达成收敛（goal_converged）/
+ *   触顶未达标（goal_stalled）/ 外部取消（goal_aborted）。
  * 输入：CopilotEventInput —— 调用方（各出口）给的结构化最小形状 + 可选时钟 now。
  * 输出：CopilotEventPacket；另附 jsonl 存档的纯逻辑（追加滚动、逐行编解码、取最近 N 条）。
  * 禁止事项：
@@ -25,13 +27,17 @@
  * 形状
  * ------------------------------------------------------------------ */
 
-/** 五路「叫副驾」的来源。 */
+/** 五路「叫副驾」的来源，外加 goal 爬山循环的四个状态变化（SAC E15：accept / converged / stalled / aborted）。 */
 export type CopilotEventKind =
   | 'gates_exhausted'
   | 'review_changes_overflow'
   | 'unmatched'
   | 'task_question'
-  | 'worker_exited_without_result';
+  | 'worker_exited_without_result'
+  | 'goal_accepted'
+  | 'goal_converged'
+  | 'goal_stalled'
+  | 'goal_aborted';
 
 /** 事件包的上下文段：给短命新会话看的、这一件事的最小事实（DESIGN §12）。可选键缺省不出现。 */
 export interface CopilotEventContext {
@@ -45,6 +51,14 @@ export interface CopilotEventContext {
   readonly unmatchedReason?: string;
   /** 交付 diff 的统计（`git diff --stat` 那一类的汇总文本）。 */
   readonly diffStat?: string;
+  /**
+   * goal 爬山一轮的事实（SAC E15，四个 goal kind 专用；其 kind 不出现键）：
+   * 本轮分数（0–100）/ 本轮完成后的轮次（从 1 起）/ 事件发出时 goal 的版本号。
+   * aborted / 半轮 / 没有可信分数时不带对应键 —— 缺省即「这个事实不存在」，不冒充 0。
+   */
+  readonly goalScore?: number;
+  readonly goalRound?: number;
+  readonly goalVersion?: number;
 }
 
 /** 一份副驾事件包。optional 键缺省不出现；context 恒在（可能为空对象）。 */
@@ -115,13 +129,32 @@ export interface WorkerExitedInput extends PacketInputBase {
   // 回合的输出线索走 detail（原因句）；原文尾部是任务交付证据的一部分，不进包。
 }
 
-/** buildEventPacket 的入参：五路来源各一个变体。 */
+/**
+ * goal 爬山循环的一轮结束（SAC E15）：四个状态变化共用同一形状 ——
+ *   goal_accepted（采纳改写）/ goal_converged（达成收敛）/ goal_stalled（触顶未达标）/
+ *   goal_aborted（外部取消）。一轮的事实（分数 / 轮次 / goal 版本）走 detail 与可选字段；
+ *   门禁证据摘要有就带（gateSummary）。
+ */
+export interface GoalCycleInput extends PacketInputBase {
+  readonly kind: 'goal_accepted' | 'goal_converged' | 'goal_stalled' | 'goal_aborted';
+  /** 本轮分数（0–100；aborted / 没有可信分数时不带）。 */
+  readonly score?: number | null;
+  /** 本轮完成后的轮次（从 1 起；aborted 可能停在半轮，不带）。 */
+  readonly round?: number | null;
+  /** 事件发出时 goal 的版本号。 */
+  readonly goalVersion?: number | null;
+  /** 门禁汇总人话（gateFailureSummary / gates.json 摘要一类；有门禁证据的一轮才有）。 */
+  readonly gateSummary?: string | null;
+}
+
+/** buildEventPacket 的入参：五路来源 + goal 四变体，各一个形状。 */
 export type CopilotEventInput =
   | GatesExhaustedInput
   | ReviewChangesOverflowInput
   | UnmatchedInput
   | TaskQuestionInput
-  | WorkerExitedInput;
+  | WorkerExitedInput
+  | GoalCycleInput;
 
 /* ------------------------------------------------------------------ *
  * 常量：口径
@@ -146,6 +179,10 @@ const DEFAULT_REASON: Readonly<Record<CopilotEventKind, string>> = Object.freeze
   unmatched: '排队超过时限仍无人可领',
   task_question: 'worker 阻塞在提问上，等回答',
   worker_exited_without_result: 'worker 回合结束没有交付，按 worker_exited_without_result 收尾',
+  goal_accepted: 'goal 改写被采纳（严格更优），继续下一轮爬山',
+  goal_converged: 'goal 达成（门禁全绿 + 评审通过），爬山收敛',
+  goal_stalled: '爬山轮次触顶仍未达标',
+  goal_aborted: 'goal 爬山被外部取消',
 });
 
 /* ------------------------------------------------------------------ *
@@ -175,6 +212,16 @@ function clampCodePoints(text: string, budget: number): string {
  * 拼装
  * ------------------------------------------------------------------ */
 
+/** 四个 goal kind 共用的 GoalCycleInput 的收窄（buildEventPacket 的 context 装配用）。 */
+function isGoalCycleInput(input: CopilotEventInput): input is GoalCycleInput {
+  return (
+    input.kind === 'goal_accepted' ||
+    input.kind === 'goal_converged' ||
+    input.kind === 'goal_stalled' ||
+    input.kind === 'goal_aborted'
+  );
+}
+
 /**
  * 把一路「叫副驾」的出口拼成一份事件包（纯函数、零 IO）。
  *
@@ -191,8 +238,22 @@ export function buildEventPacket(input: CopilotEventInput, now?: number | null):
   const createdAt = finiteOr(now, Date.now());
   const specExcerpt = textOf(input.spec) === undefined ? undefined : clampCodePoints(input.spec as string, SPEC_EXCERPT_MAX_CODE_POINTS);
 
-  const context: CopilotEventContext =
-    input.kind === 'gates_exhausted'
+  const context: CopilotEventContext = isGoalCycleInput(input)
+    ? {
+        ...(specExcerpt === undefined ? {} : { specExcerpt }),
+        ...(textOf(input.gateSummary) === undefined ? {} : { gateSummary: input.gateSummary as string }),
+        // goal 一轮的事实字段（SAC E15）：分数要有限数、轮次 / 版本要非负整数 —— 不是就不带键。
+        ...(typeof input.score === 'number' && Number.isFinite(input.score)
+          ? { goalScore: input.score }
+          : {}),
+        ...(typeof input.round === 'number' && Number.isInteger(input.round) && input.round >= 0
+          ? { goalRound: input.round }
+          : {}),
+        ...(typeof input.goalVersion === 'number' && Number.isInteger(input.goalVersion) && input.goalVersion >= 0
+          ? { goalVersion: input.goalVersion }
+          : {}),
+      }
+    : input.kind === 'gates_exhausted'
       ? {
           ...(specExcerpt === undefined ? {} : { specExcerpt }),
           gateSummary: input.gateSummary,

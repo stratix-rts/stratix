@@ -58,6 +58,7 @@ import {
   type DshRunner,
 } from '../../app/services/cli-transport';
 import type { SpawnOptions, TransportEvent } from '../../app/services/cli-transport/transport';
+import type { GoalPumpHooks } from '../../app/services/goal-service';
 import { createNodeTaskContinuationStore } from '../../app/services/persistence/task-continuation-store-node';
 import { createNodeRateLimitBreakerPersistence } from '../../app/services/rate-limit-breaker-store-node';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
@@ -97,6 +98,11 @@ export interface ServiceTaskExecutionDeps extends ServiceTaskExecutionPorts {
    * 单测注入 fake adapter（echo 型测试替身）；生产走真实子进程。
    */
   readonly createTransport?: TaskTransportFactory;
+  /**
+   * goal 爬山循环的泵钩子（SAC E15）：门禁管线出结果 / 裁决落定 / 无裁决收场时推进一轮。
+   * 只在组合根给了 goalService 时挂（缺省 ⇒ 泵不推进，行为与 E15 之前逐字一致）。
+   */
+  readonly goalRounds?: GoalPumpHooks;
 }
 
 /** node-process 工厂的可选参数。 */
@@ -361,6 +367,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     missionTitle: deps.missionTitle,
     onMissionTitle: deps.onMissionTitle,
     pushNotice: deps.pushNotice,
+    // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
+    ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),
     onTaskChunk: deps.onTaskChunk,
     expWeight: deps.expWeight,
     provideContext: deps.provideContext,

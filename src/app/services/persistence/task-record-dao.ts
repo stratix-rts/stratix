@@ -67,11 +67,14 @@ import {
   TASK_DIFFICULTIES,
   TASK_FAMILIES,
   TASK_RISKS,
+  isGoalPhase,
+  type GoalPhase,
   type MissionPriority,
   type ProjectInstanceId,
   type TaskClaim,
   type TaskDifficulty,
   type TaskFamily,
+  type TaskGoal,
   type TaskLabels,
   type TaskPipeline,
   type TaskRisk,
@@ -189,6 +192,11 @@ export interface PersistedTaskRecord {
   readonly poolHint?: readonly string[];
   readonly claim?: TaskClaim;
   readonly pipeline?: TaskPipeline;
+  /**
+   * goal 爬山循环状态（SAC E15，`goal` 列，一段 JSON）。NULL / 老行 / 坏 JSON ⇒ **不带这个键**
+   * （没有 goal 的任务不进爬山循环；读口不抛，粗筛见 parseGoal）。
+   */
+  readonly goal?: TaskGoal;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -240,7 +248,8 @@ const CHARACTER_TASKS_DDL = `
     session_id TEXT,
     source TEXT,
     priority TEXT,
-    task_meta TEXT
+    task_meta TEXT,
+    goal TEXT
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -418,6 +427,20 @@ function ensurePullTaskColumns(db: SqliteDatabaseLike): void {
   }
 }
 
+/**
+ * goal 爬山循环列兑底（SAC E15，schema v20）：`goal`。
+ * 可空、无 DEFAULT，纯加列无需重建（status 的 CHECK 词表一个字不动）；老行保持 NULL。
+ * 与 StratixDatabase 的 migrateTaskExecutionColumns 同构（两处同步改）。
+ */
+function ensureGoalColumn(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0) return;
+  if (columns.some((column) => column.name === 'goal')) return;
+  db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN goal TEXT`);
+}
+
 /** mission_id 列兑底（task_076，不增 schema_version）：可空关联键，纯加列无需重建。 */
 function ensureMissionIdColumn(db: SqliteDatabaseLike): void {
   const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
@@ -485,6 +508,8 @@ export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
   ensureSessionIdColumn(db);
   // 拉取式任务三列兑底（SAC A1）：排在最后 —— 上面的两次 CHECK 重建只搬临时表 DDL 里的列。
   ensurePullTaskColumns(db);
+  // goal 爬山循环列兑底（SAC E15）：同样排在重建之后（纯加列，不参与 INSERT SELECT 搬运）。
+  ensureGoalColumn(db);
 }
 
 /**
@@ -512,8 +537,8 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       character_id = CASE WHEN ${CHARACTER_TASKS_TABLE}.character_id = '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
           AND excluded.character_id <> '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
@@ -535,7 +560,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       session_id = COALESCE(excluded.session_id, ${CHARACTER_TASKS_TABLE}.session_id),
       source = COALESCE(excluded.source, ${CHARACTER_TASKS_TABLE}.source),
       priority = COALESCE(excluded.priority, ${CHARACTER_TASKS_TABLE}.priority),
-      task_meta = COALESCE(excluded.task_meta, ${CHARACTER_TASKS_TABLE}.task_meta)
+      task_meta = COALESCE(excluded.task_meta, ${CHARACTER_TASKS_TABLE}.task_meta),
+      goal = COALESCE(excluded.goal, ${CHARACTER_TASKS_TABLE}.goal)
   `).run(
     record.id,
     record.characterId,
@@ -558,7 +584,8 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     record.sessionId ?? null,
     record.source ?? null,
     record.priority ?? null,
-    serializeTaskMeta(record)
+    serializeTaskMeta(record),
+    serializeGoal(record)
   );
 }
 
@@ -635,6 +662,51 @@ function parseTaskMeta(raw: unknown): TaskMetaRecord {
   return meta;
 }
 
+/**
+ * 记录 → `goal` 列 JSON（SAC E15）：整份 TaskGoal 一段 JSON；没带 goal ⇒ NULL（没有 goal 的任务
+ * 保持 NULL，与字段落地前的历史行逐列相同）。纯序列化 —— 何时写入归 task-service / goal-service。
+ */
+function serializeGoal(record: PersistedTaskRecord): string | null {
+  return record.goal === undefined || record.goal === null ? null : JSON.stringify(record.goal);
+}
+
+/**
+ * `goal` 列 JSON → 记录上的 goal（SAC E15）。**读口不抛**：NULL / 坏 JSON / 形状不对 ⇒ 不带键
+ * （「没有 goal」），绝不把半截状态泄给消费方：
+ *   - text / version / phase / maxRounds / round / bestScore 六个字段全部在场且类型合规才收，
+ *     其中 phase 必须在 GOAL_PHASES 词表内、maxRounds/round/version 必须整数；
+ *   - bestScore 允许 null（还没有任何一轮打分）或有限数；
+ *   - trailFile 可选，只收非空字符串；未知键丢弃。
+ */
+function parseGoal(raw: unknown): { goal?: TaskGoal } {
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+  const source = parsed as Record<string, unknown>;
+  if (typeof source.text !== 'string' || source.text.length === 0) return {};
+  if (typeof source.version !== 'number' || !Number.isInteger(source.version) || source.version < 1) return {};
+  if (!isGoalPhase(source.phase)) return {};
+  if (typeof source.maxRounds !== 'number' || !Number.isInteger(source.maxRounds) || source.maxRounds < 1) return {};
+  if (typeof source.round !== 'number' || !Number.isInteger(source.round) || source.round < 0) return {};
+  if (source.bestScore !== null && (typeof source.bestScore !== 'number' || !Number.isFinite(source.bestScore))) return {};
+  if (source.trailFile !== undefined && typeof source.trailFile !== 'string') return {};
+  const goal: TaskGoal = {
+    text: source.text,
+    version: source.version,
+    phase: source.phase as GoalPhase,
+    maxRounds: source.maxRounds,
+    round: source.round,
+    bestScore: source.bestScore as number | null,
+    ...(typeof source.trailFile === 'string' && source.trailFile.length > 0 ? { trailFile: source.trailFile } : {}),
+  };
+  return { goal };
+}
+
 /** 按稳定任务 id 读取单个快照，供 Atlas 串行编排跨副本推进；不装载任何项目上下文。 */
 export function loadTaskById(
   db: SqliteDatabaseLike,
@@ -642,7 +714,7 @@ export function loadTaskById(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE id = ?
        LIMIT 1`
@@ -658,7 +730,7 @@ export function loadTaskByIdempotencyKey(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE idempotency_key = ?
        LIMIT 1`
@@ -714,7 +786,7 @@ export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): Ta
     params.push(filter.cursor.activityAt, filter.cursor.activityAt, filter.cursor.id);
   }
   const rows = db.prepare(
-    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta,
+    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal,
             ${activity} AS activity_at
      FROM ${CHARACTER_TASKS_TABLE}
      WHERE ${conditions.join(' AND ')}
@@ -774,7 +846,7 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
@@ -836,6 +908,7 @@ function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecor
       ? { priority: row.priority as MissionPriority }
       : {}),
     ...parseTaskMeta(row.task_meta),
+    ...parseGoal(row.goal),
   };
 }
 
@@ -850,7 +923,7 @@ export function loadRunningTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'running'${scope.sql}
        ORDER BY created_at, id`
@@ -874,7 +947,7 @@ export function loadQueuedTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'queued'${scope.sql}
        ORDER BY created_at, id`
@@ -977,7 +1050,7 @@ export function loadInFlightTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status IN ('queued', 'running', 'awaiting_approval')${scope.sql}${ownerFilter}
        ORDER BY created_at, id
@@ -1012,7 +1085,7 @@ export function loadRecentTerminalTasks(
   const excluded = new Set(options.excludeIds ?? []);
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status IN ('completed', 'failed', 'cancelled')${scope.sql}${rosterFilter}
        ORDER BY created_at DESC, id DESC

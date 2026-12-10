@@ -3,6 +3,8 @@
 > SAC D11（2026-12-10）。目标（DESIGN §12）：引擎事件打包成一份**事件包** —— SPEC、问题原文、diff 统计、门禁结果；
 > 副驾在短命新会话里只处理这一件，每次介入 ≤ 5 万 token、与历史无关。
 > 本文档说明事件包的形状、存档、读口，以及各「叫副驾」出口的接线现状。
+> **SAC E15（2026-12-10）增量**：词表追加 goal 爬山循环的四个状态变化（§1.1）；`GET /api/copilot-events`
+> 路由挂载与共享存档实例落地（§2 / §3 —— D11 留给集成者的那一步）。
 
 ## 1. 事件包是什么
 
@@ -10,7 +12,7 @@
 
 ```
 CopilotEventPacket = {
-  kind,            // 五类来源之一
+  kind,            // 五类「叫副驾」来源 + goal 爬山的四个状态变化之一（见 §1.1）
   taskId?,         // 来源任务 id（空白 id 不出现键）
   title,           // 人话标题；缺省「任务 <id>」
   reason,          // 人话原因：为什么需要副驾
@@ -20,6 +22,9 @@ CopilotEventPacket = {
     question,      // worker 的提问原文（假设在 reason 里）
     unmatchedReason,  // core/dispatch 的 UnmatchedReason 粗词
     diffStat,      // 交付 diff 统计
+    goalScore,     // （goal 四 kind）本轮分数 0–100（E15）
+    goalRound,     // （goal 四 kind）本轮完成后的轮次（E15）
+    goalVersion,   // （goal 四 kind）事件发出时 goal 的版本号（E15）
   },
   createdAt,       // 拼装时刻（入参 now，缺省 Date.now()）
 }
@@ -39,6 +44,23 @@ CopilotEventPacket = {
 `needs-you-summary` 的 `task_question` 一路（B04 阻塞提问 + 门禁转副驾挂起的提问，两者都挂 `pipeline.question`）
 的 title / detail 文案改从 `buildEventPacket` 来 —— 同一份拼装器，两处不再各写一份（B04 钉的文案逐字不变）。
 
+### 1.1 goal 爬山的四个状态变化（SAC E15）
+
+任务可以带一个**目标**（goal，爬山循环，`schema v20` 的 `character_tasks.goal` 列）而不是一次性 SPEC：
+worker 干一轮 → 门禁五条 + 评审 verdict 打分 → 状态机按分数决定采纳或保留 goal 的改写 → 继续爬。
+goal 的**状态变化**（不是每一轮）发副驾事件包，副驾不用轮询就知道该来爬山（看 / 提案 / 推进 =
+`stratix_goal_get` / `_propose` / `_advance`，MCP-SPEC §2.38–§2.40）：
+
+| kind | 何时发 | 出口 |
+|------|--------|------|
+| `goal_accepted` | 一轮打分严格更优且有待消费提案 ⇒ 改写被采纳（version + 1） | **已接线**（goal-service `advanceScored` → `emitEvent`） |
+| `goal_converged` | 门禁全绿 + 评审 approve（满分）⇒ 收敛 | **已接线**（同上） |
+| `goal_stalled` | 轮次触顶仍未收敛（如实上报，不假装收敛） | **已接线**（同上） |
+| `goal_aborted` | 外部取消（`stratix goal abort`，CLI） | **已接线**（CLI abort 成功处追加共享档案 `emitGoalAbortedEvent` —— CLI 离线直写 SQLite，不经进程内 emitEvent，事件直接进 `<dataDir>/copilot-events.jsonl`） |
+
+reject-keep（保留原文的轮）**不发**事件：text / version / phase 全没变，不是状态变化；轮次事实在轨迹行里
+（`<dataDir>/task-artifacts/<taskId>/goal-trail.jsonl`，每轮一行）。
+
 ## 2. 存档：`<dataDir>/copilot-events.jsonl`
 
 - 落盘件：`createNodeCopilotEventArchive({ dataDir, logger? })`（`src/app/services/dispatch-pump-service.ts`；
@@ -48,6 +70,11 @@ CopilotEventPacket = {
 - 懒加载：构造与每拍 tick 都不碰磁盘；第一次 append / list 才读档。读档的坏行跳过（`parseCopilotEventPackets`
   返回 `skipped` 计数，不冒充「没有事件」）；落盘失败只告警 —— 存档是旁路观测面，不拦任务调度。
 - 泵经选项注入替身：`createDispatchPumpService({ copilotEvents? })`（缺省 = 上面那个落盘件）。
+- **共享实例（SAC E15 落地）**：`createCopilotEventsArchive(dataDir)`
+  （`src/app/services/persistence/copilot-events-archive-node.ts`）—— 组合根建一个实例，
+  goal-service 的 emitEvent（写）与 `GET /api/copilot-events` 路由（读）共用；
+  每次读都重读文件（文件是真相 —— CLI / 泵可能追加过），追加进程内 promise 链串行化。
+  泵自己的懒加载存档（上面那条）与它并存，写同一份文件。
 
 ## 3. 读口
 
@@ -55,12 +82,12 @@ CopilotEventPacket = {
   同一款只读纪律）：宿主带 `copilotEvents` 端口（结构：`{ list({ limit }) }`，即存档的 `list`）⇒ available；
   没接 ⇒ `not_available`（如实报，不冒充「没有事件包」）；读抛错 ⇒ `unavailable`（读失败不吞）。
   回包：`{ source, limit, returned, packets }`，`packets` **最新的在前**；`limit` 缺省 `COPILOT_EVENTS_DEFAULT_LIMIT = 50`。
-- HTTP 路由**未挂**：`GET /api/copilot-events?limit=<N>` 的挂载留给集成者（与 F-18 的
-  `GET /api/dispatch/pump` 同款处境）。挂载一行（照 `needs-you` 路由的样式）：
-  `app.use('/api/copilot-events', (req, res) => res.json({ success: true, data: readCopilotEvents({ copilotEvents: archive }, Number(req.query.limit ?? 50)) }))`
-  —— 组合根把 `createNodeCopilotEventArchive({ dataDir })` 的实例同时递给泵（写）与这一行（读）。
-- MCP 查询工具**未加**：读写口还没有可在 MCP 面附着的生产端口（见 §4），加了也只是永远
-  `not_available` 的假读口；等接线一起做。
+- HTTP 路由**已挂载**（SAC E15）：`GET /api/copilot-events?limit=<N>`（`src/stratix-gateway/api/routes/copilot-events.ts`，
+  组合根 `src/stratix-gateway/index.ts` 挂载，与 `needs-you` 路由同款样式）。只读：`limit` 缺省 50、上限 500
+  （`COPILOT_EVENTS_ARCHIVE_MAX`），最新的在前，坏行计数 `skipped` 如实带回；宿主没附档案时 503
+  （「读口未附着」，不冒充「没有事件」）。
+- MCP 查询工具**未加**：`readCopilotEvents`（governance.ts）仍在，MCP 面的查询工具留给后续版本
+  （HTTP 读口已覆盖副驾的实际消费路径）。
 
 ## 4. 出口接线现状（给集成者）
 

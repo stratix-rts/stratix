@@ -27,6 +27,7 @@ import type { ContextFileStore } from '../../app/services/context-file';
 import type { DispatchPolicyService } from '../../app/services/dispatch-policy-service';
 import type { EvalOptimizeLoopReader } from '../../app/services/eval-optimize-loop';
 import type { GapLedger, GapRejectionInput } from '../../app/services/gap-ledger';
+import type { GoalService } from '../../app/services/goal-service';
 import type {
   IntegrationPipelineInput,
   IntegrationPipelineReport,
@@ -273,6 +274,16 @@ export type McpErrorCode =
    */
   | 'task_not_held'
   | 'claim_epoch_mismatch'
+  /**
+   * goal 爬山循环的三码（SAC E15，docs/MCP-SPEC.md §2.38–§2.40 / 附录 A）。
+   * why 分三码而不并成一个「goal 失败」：三者要给模型**不同的下一步** ——
+   *   goal_not_found 是这条任务没有 goal（先 stratix goal set 挂载 / 换一条）；
+   *   goal_not_climbing 是 goal 已终态（converged / stalled / aborted，读 phase 照实回报，别再推进）；
+   *   goal_evidence_unreadable 是证据文件读不了（换一份有效证据重试）。失败信封带 details.ref。
+   */
+  | 'goal_not_found'
+  | 'goal_not_climbing'
+  | 'goal_evidence_unreadable'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -520,7 +531,21 @@ export interface McpHost {
    * 缺省 = 本进程没有评审服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装收下裁决。
    */
   readonly reviewService?: ReviewService;
+  /**
+   * goal 爬山循环服务（SAC E15）—— `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`
+   * 的唯一落点：get 只读；propose 只提案不采纳（暂存 latest-wins）；advance 读证据文件
+   * （gates.json / C08 verdict）→ computeGoalScore → 状态机裁决 → 落库 + 轨迹 + 事件。
+   * 权威实现 = app/services/goal-service.ts 的 `createGoalService`（组合根创建并挂到两个 host）。
+   * 缺省 = 本进程没有 goal 服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装推进了一轮。
+   */
+  readonly goalService?: GoalMcpPort;
 }
+
+/**
+ * goal 服务暴露给 MCP 层的最小面（SAC E15）：结构上就是 app 层 GoalService 的只读子集
+ * （describeGoal / proposeGoal / advanceGoal）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
+ */
+export type GoalMcpPort = Pick<GoalService, 'describeGoal' | 'proposeGoal' | 'advanceGoal'>;
 
 /**
  * 一次 MCP 调用的**传输层上下文**（SAC A3）—— 协议层不认识 HTTP / express，传输层只把它需要的

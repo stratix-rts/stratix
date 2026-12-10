@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -2451,6 +2451,155 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ---
 
+### 2.38 `stratix_goal_get`（v1.37 新增）
+
+> **排序位**：第 44 位（排序位 29.94）。
+> **v1.37 新增**：**goal 爬山循环的读面（SAC E15）** —— 读一条任务的 goal（爬山循环状态）：goal 文本与版本、goal 自己的相位（`climbing` / `converged` / `stalled` / `aborted`，**不是任务相位**）、轮次与触顶上限、历史最优分，外加轨迹文件最近几行。主要供给**副驾**：接手带 goal 的任务前先看爬到哪了。
+
+**description**
+
+> goal 只读快照：查一条任务的爬山循环状态 —— goal 文本与版本、相位（climbing / converged / stalled / aborted）、
+> 轮次与触顶上限、历史最优分，外加轨迹文件最近几行（每轮一条：round / goalVersion / score / verdict / accepted / at）。
+> 何时用：接手带 goal 的任务前先看爬到哪了；一轮推进后核对状态机把它带到了哪。
+> 何时不用：要改 goal —— propose 只管提案、advance 才推进；goal 还没挂的任务（先确认 task_id）。
+> 边界：纯只读，不改任何状态；任务不存在或没挂 goal 报 goal_not_found；轨迹文件还没落（挂载后没跑过轮）时 trail_tail 为空。
+> 错误：goal_not_found（不可重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（带 goal 字段的那一条）。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g",
+  "goal": { "text": "让所有测试变绿", "version": 2, "phase": "climbing", "max_rounds": 5, "round": 1, "best_score": 60 },
+  "trail_tail": [ { "round": 1, "goal_version": 1, "score": 0, "verdict": null, "accepted": false, "at": 1797000000000 } ],
+  "pending_proposals": 1,
+  "trail_file": "<dataDir>/task-artifacts/task_g/goal-trail.jsonl" } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService` 的 `describeGoal`（`src/app/services/goal-service.ts`，组合根 `src/stratix-gateway/index.ts` 装配）；只读 `WorldState` 投影里的 `task.goal` 与轨迹文件（读不了 = `trail_tail` 空，不报错 —— 挂载后没跑过轮是常态）。本进程没接 goal 口（stdio 等宿主）⇒ `internal_error`（三件 goal 工具同此守门）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal（details 无；goal 是可选字段，没有 = 没挂） |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
+### 2.39 `stratix_goal_propose`（v1.37 新增）
+
+> **排序位**：第 45 位（排序位 29.95）。
+> **v1.37 新增**：**goal 爬山循环的提案面（SAC E15）** —— 副驾跟进任务时提议下一版 goal 文本。**只提案，不采纳**：提案进服务端暂存（同一条任务只留最新一份，latest-wins），下一轮 `stratix_goal_advance` 或泵的自动推进时，状态机按那轮的分数裁决 —— 严格更优才采纳（`version + 1`）。**采纳权在泵的状态机手里，agent 不能既爬山又改山。**
+
+**description**
+
+> goal 改写提案：认为这条任务的 goal 文本应当改成什么样，就随提案交上来 —— 只提案，**不采纳**。
+> 提案进服务端暂存（同一条任务只留最新一份），下一轮 goal_advance（或泵的自动推进）时状态机会看到它：
+> 只有当那轮严格更优（score > 0 且 > 历史最优）才会被采纳并 version + 1；平分、更差、门禁红一律保留原文。
+> 何时用：干完一轮发现 goal 文本本身该改（方向要收窄 / 验收要改写）。
+> 何时不用：goal 文本没问题、只是这轮没干好（不用提案，下一轮照原文爬）；goal 已终态（提案也没轮次可消费）。
+> 边界：采纳与否不由提案者决定 —— 状态机按打分裁决（agent 不能既爬山又改山）；rationale 只是给人看的附注，
+> 不进轨迹行也不进分数。任务不存在 / 没挂 goal 报 goal_not_found；goal 不在 climbing 报 goal_not_climbing。
+> 错误：goal_not_found（不可重试）/ goal_not_climbing（不可重试）/ invalid_arguments（proposed_text 空白或超长）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（goal 相位为 climbing 的那一条）。" },
+    "proposed_text": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "提议的下一版 goal 文本（最长 20000 字）；空白视同没有提议（采纳不了）。" },
+    "rationale": { "type": "string", "maxLength": 2000, "description": "提案附注（可选，最长 2000 字）：为什么该这么改 —— 给人与评审看，不进分数。" }
+  },
+  "required": ["task_id", "proposed_text"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g", "against_version": 2, "rationale": "方向收窄，先过门禁",
+  "next": "提案已暂存（只提案，未采纳）：下一轮 goal_advance 或泵的自动推进时，状态机按那轮的分数裁决 —— 严格更优才采纳（version + 1）。" } }
+```
+
+**映射与落点**：经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService` 的 `proposeGoal`；提案暂存在**进程内存**（`Map<taskId, 提案>`，有界 64 条、latest-wins、advance 即消费 —— 与 C08 裁决暂存同一款有界纪律），**不进 `WorldState`、不落库**：提案不是状态，采纳后的 goal 才是（由状态机写）。rationale 只进回执与日志（轨迹行的字段面是冻结的），超预算按码点截尾。goal 不在 `climbing`（终态）⇒ `goal_not_climbing`（`details.phase` 带具体相位）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal |
+| `goal_not_climbing` | goal.phase 已是 `converged` / `stalled` / `aborted` 之一（`details.phase`） |
+| `invalid_arguments` | `proposed_text` 缺失 / 空白 / 超 20000 码点；`rationale` 超 2000 码点；未知字段 |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
+### 2.40 `stratix_goal_advance`（v1.37 新增）
+
+> **排序位**：第 46 位（排序位 29.96）。
+> **v1.37 新增**：**goal 爬山循环的推进面（SAC E15）** —— 交证据、打分、让状态机裁决一轮：门禁证据（gates.json，顶层布尔 `passed`）必给，评审裁决（C08 verdict JSON）可选。打分口径：门禁全绿 = 60 基座（红 / 缺证据 = 0，fail-closed）+ approve 40 / request_changes 按 blocker −25 / major −12 / minor −3 计负。泵在门禁 / 评审出口会**自动**推进 —— 本工具是副驾手动推进与补记的口，别与泵抢跑双记账。
+
+**description**
+
+> goal 推进一轮：交证据、打分、让状态机裁决 —— 门禁证据（gates.json，带布尔 passed）必给，
+> 评审裁决（C08 verdict JSON）可选。打分口径：门禁全绿 = 60 基座（红 / 缺证据 = 0）+ approve 40 /
+> request_changes 按 blocker -25 / major -12 / minor -3 计负。裁决：满分收敛（converged）；触顶如实上报（stalled）；
+> 有提案且严格更优才采纳改写（version + 1）；其余保留原文只记轮次与最优分。
+> 何时用：这轮的证据文件在手（gates.json 由交付门禁落盘在 <dataDir>/task-artifacts/<task_id>/gates/），
+> 想立即推进一轮；或复现 / 补记泵漏掉的推进。
+> 何时不用：任务在泵的常规流水里（泵会在门禁 / 评审出口自动推进，别抢跑双记账）；证据还没落盘；goal 已终态。
+> 边界：只应传**这条任务自己的**证据文件路径；ref 读不了或形状不对报 goal_evidence_unreadable（details.ref）。
+> 错误：goal_not_found（不可重试）/ goal_not_climbing（不可重试）/ goal_evidence_unreadable（换有效证据重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "minLength": 1, "description": "任务 id（goal 相位为 climbing 的那一条）。" },
+    "gate_result_ref": { "type": "string", "minLength": 1, "description": "门禁证据文件路径（这条任务的 gates.json —— 交付门禁落盘的那份，顶层要有布尔 passed 字段）。" },
+    "review_verdict_ref": { "type": "string", "minLength": 1, "description": "评审裁决文件路径（可选：C08 verdict JSON，{ decision, findings, note? }）；缺省 = 本轮没有评审结论（只算门禁基座）。" }
+  },
+  "required": ["task_id", "gate_result_ref"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_g", "action": "accept", "score": 57,
+  "goal": { "text": "收窄范围", "version": 3, "phase": "climbing", "max_rounds": 5, "round": 2, "best_score": 57 } } }
+```
+
+**打分与裁决（唯一实现，两处调用）**：分数 = `computeGoalScore(gateResult, reviewVerdict)`（`src/core/goal/score.ts` 纯函数 —— 门禁红或没证据恒 0；绿基座 60；approve +40；request_changes 逐条计负，下限 0）。裁决 = `advanceGoalRound`（`src/core/goal/hill-climb.ts` 纯状态机 —— 满分收敛 `converged`、轮次触顶 `stalled`、有提案且严格更优 `accept`（version + 1）、其余 `reject-keep`）。**泵的自动推进走同一个函数**：task-service 在门禁管线出结果处回调 `onGateOutcome`（绿等评审 / 红按 0 推进），review-service 在裁决应用处回调 `onVerdictApplied`、无裁决收场回调 `onRoundWithoutVerdict`，总线 `task.failed` 由 goal-service 自订阅按 0 推进 —— 一轮只在**一个**出口记账（门禁绿的轮只在「裁决应用」或「无裁决收场」之一推进），MCP 手动口是补记 / 复现用，别与泵抢跑。推进副作用：store 的 `task.goal` 更新 + 同步落库（`character_tasks.goal` 列）+ 轨迹 jsonl 追加一行（`<dataDir>/task-artifacts/<task_id>/goal-trail.jsonl`，字段面冻结：round / goalVersion / score / verdict / accepted / at）+ 状态变化发副驾事件包（`goal_accepted` / `goal_converged` / `goal_stalled` / `goal_aborted` 四 kind —— reject-keep 不是状态变化，不发）。**本工具不改任务相位**：goal.phase 是 goal 自己的字段（GOAL_PHASES 四值），任务 `status` 词表与状态机一字不动。
+
+| 错误码 | 触发 |
+|--------|------|
+| `goal_not_found` | 任务 id 不存在，或任务没挂 goal |
+| `goal_not_climbing` | goal.phase 已是终态（`details.phase`） |
+| `goal_evidence_unreadable` | `gate_result_ref` / `review_verdict_ref` 读不了、不是 JSON、形状不对（门禁证据要顶层布尔 `passed`；评审证据要过 C08 verdict 校验）（`details.ref` 带回读不了的路径；可重试 —— 换有效证据） |
+| `invalid_arguments` | `gate_result_ref` 缺失；未知字段 |
+| `internal_error` | 本进程没接 goal 口 |
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -2477,6 +2626,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `stratix_task_heartbeat`（v1.29） | app 层 `task-service.heartbeatPullTask`（经宿主端口 `McpHost.heartbeatPullTask`）→ core 的 `TaskManager.renewTaskLease` | 认领持有中才续（到期的租约先被巡检标过期）；不改相位，见 §2.33 |
 | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（v1.30） | app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（经宿主端口 `McpHost.completePullTask` / `failPullTask` / `askPullTaskQuestion`）→ core 的 `completeTask` / `failTask`（提问不改相位） | **不经 core 命令总线**：持有校验（只对调用方持有的在办 pull 任务生效）+ 读-判-写在一个同步段里完成；`pipeline`（`delivered` / `lastError` / `needs_copilot` / `question` / `commit`）与相位在同一段里落地，见 §2.34–§2.36 |
 | `stratix_review_submit`（v1.36） | app 层 `createReviewService` 的 `submitVerdict`（经宿主端口 `McpHost.reviewService`）→ 暂存裁决，评审任务收尾时由同一服务经总线驱动被评审任务 | **不经 core 命令总线**：持有校验（复用 `adjudicatePullTaskHolder`，只对调用方持有的在办 `kind=review` 任务生效）+ 结构归一在一个同步段里完成；驱动（`review_passed` / 返修 / `needs_copilot`）在评审任务交付 / 失败事件里落地，见 §2.37 |
+| `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（v1.37） | app 层 `createGoalService` 的 `describeGoal` / `proposeGoal` / `advanceGoal`（经宿主端口 `McpHost.goalService`）→ `computeGoalScore` + `advanceGoalRound`（core/goal 纯函数）裁决后写 `WorldState` 的 `task.goal` + 同步落库 + 轨迹 jsonl + 副驾事件包 | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 goal 自己的相位（GOAL_PHASES 四值，任务的 `goal` 字段），**任务相位（TaskStatus）一字不动** —— goal.phase 不是任务相位（§3.2 口径同样适用）；propose 只进内存暂存（不进 WorldState、不落库），采纳权在状态机。泵在门禁 / 评审出口自动走同一函数（一轮只在一处记账），见 §2.38–§2.40 |
 | 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
@@ -2515,8 +2665,8 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get`）：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat`）：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.37））：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.37））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
 > `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是**活跃 driver 判定**（v1.32 起，SAC FIX2 · A2-2 —— 与 `stratix_task_assign` 同一把尺，不是活跃驱动者连预览的 diff 也不给）加 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
 >
@@ -2625,6 +2775,12 @@ src/stratix-gateway/mcp/
 `question`（`stratix_task_question`，§2.36 —— worker 就一条在办的拉取式任务提问：阻塞的进「需要你」，非阻塞的只记事件）。登记理由：它与 `send` / `status` **都不是同一件事** —— `send` 是发一轮对话，`status` 只读；提问是「我卡住了 / 我要确认一件事」的一次记账，不改相位、不要回复帧。回答（steer）不在本版。
 
 `review`（`stratix_review_submit`，§2.37 —— 评审 worker 对自己在办的 `kind=review` 任务显式交一份结构化裁决）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `complete` 是把任务收尾（这里收尾仍走 `stratix_task_complete`，裁决只是它生效的依据），`update` 是"改字段"；评审裁决是「交一份结论」这一个动作（decision + findings + note 三件结构化载荷），被评审任务怎么改（返修 / 放行）由评审服务按裁决驱动，worker 本身不碰被评审任务。不登记就得用 `complete` 硬套，而 `complete` 不带结构化结论，模型会把裁决文本塞进交付摘要里丢掉结构。
+
+**v1.37 增量（SAC E15，goal 爬山循环）**：`task` 域新增 `_goal_get` / `_goal_propose` / `_goal_advance`（§2.38 / §2.39 / §2.40 —— 读爬山状态 / 提案下一版 goal 文本 / 推进一轮）；没有新开域（goal 是任务上的可选字段，工具名按 `stratix_goal_*` 三段语序，资源词 `goal` 在域与动词之间 —— 与 `stratix_worker_profile_set` 同款语序）。
+
+`propose`（`stratix_goal_propose`，§2.39 —— 副驾对一条任务的 goal 提议下一版文本，**只提案不采纳**）。登记理由：它与 `update` / `edit` **都不是同一件事** —— `update` 是"改字段"（改了就生效），`propose` 交的是一份**待裁决的提案**：进暂存等下一轮打分，严格更优才被状态机采纳（version + 1），平分更差一律保留原文。采纳权在泵的状态机（「agent 不能既爬山又改山」）；用 `update` 硬套会让模型以为提案即生效。
+
+`advance`（`stratix_goal_advance`，§2.40 —— 给一条任务的爬山循环交证据推进一轮：打分 → 状态机裁决 → 落轨迹与事件）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `advance` 不收尾也不改字段，是「这一轮到此为止，按分数走下一步」的一次裁决推进（可能 accept / reject-keep / converged / stalled）；泵在门禁 / 评审出口会自动推进，手动口是补记与复现用。用 `update` 硬套会把"改 goal 字段"与"跑一轮裁决"混成一个动词，模型分不清该不该带证据文件。
 
 **`complete` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_mission_complete`（§2.22）是**人工**给一条在跑的编组任务关单（`running → done`，父任务聚合验收），`stratix_task_complete`（§2.34）是**worker** 给自己认领持有中的拉取式任务报交付（`running → completed`，不评审）。
 
@@ -2785,6 +2941,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.37 | 2026-12-10 | **新增工具** `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40，SAC E15 · **goal 爬山循环**）：任务可以带一个目标（`character_tasks` 新列 `goal`，schema v20，一段可空 JSON —— TaskGoal：text / version / phase / maxRounds / round / bestScore / 可选 trailFile）而不是一次性 SPEC；worker 干一轮 → 门禁五条 + 评审 verdict 打分（`computeGoalScore`：门禁绿基座 60、红恒 0；approve +40；request_changes 按 blocker −25 / major −12 / minor −3 计负，下限 0）→ `advanceGoalRound` 状态机按分数裁决（严格更优才采纳改写 version+1；满分收敛 `converged`；轮次触顶如实 `stalled`；外部取消 `aborted`）。三件工具经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService`；**泵接线**：task-service 门禁管线出结果回调 `onGateOutcome`（绿等评审 / 红按 0）、review-service 裁决应用回调 `onVerdictApplied`、无裁决收场回调 `onRoundWithoutVerdict`、总线 `task.failed` 由 goal-service 自订阅按 0 推进 —— 一轮只在一处记账。**D11 事件衔接**：`CopilotEventKind` 追加 goal 四变体（`goal_accepted` / `goal_converged` / `goal_stalled` / `goal_aborted`，一轮事实 goalScore / goalRound / goalVersion 进 context），经 `GET /api/copilot-events` 出口可见（本版落地了该路由的挂载与共享存档实例，D11 §3 留给集成者的那一步）。**副驾白名单三件全开**（get 只读 / propose 只提案不采纳 / advance 推进 —— 主消费者是副驾）；**新增错误码** `goal_not_found` / `goal_not_climbing` / `goal_evidence_unreadable`（附录 A）；**新增动词** `propose` / `advance` 登记（§4.2）；§2.0 排序位、§3.1 写面清单、§3.4 只读 / 写面分界同步；`tools/list` 新增三件（四十三件 → 四十六件），排序位 29.94–29.96 插在 `stratix_review_submit` 之后；CLI 三命令 `stratix goal set / show / abort`（`scripts/stratix-goal.ts` + `src/app/services/goal-cli.ts`，直写 SQLite、网关重启后进泵视野） | ✅ 纯增量：既有四十三件工具的名字、参数、语义与缺省行为均未变；schema 纯加列（可空、无 DEFAULT，存量行 NULL，status CHECK 词表不动，不重建表）；任务相位词表（TaskStatus）零改动 —— goal.phase 是 goal 自己的字段（GOAL_PHASES 四值），取值域测试钉住两套词表零交集；`tools/list` 顺序在末尾追加（既有工具相对次序不变，客户端提示词缓存只需追加段）；泵钩子是可选注入（不给 = 行为与 v1.36 逐字一致）；⚠️ `GET /api/copilot-events` 从「未挂载」变「已挂载」（D11 留给集成者的挂载点，事件流仍是同一份 jsonl）；⚠️ goal 事件的 context 多三个可选键（`goalScore` / `goalRound` / `goalVersion`，按全量键读 context 的客户端要跟上）。报告见 `reports/sac/E15-goal-hillclimb.md` |
 | v1.36 | 2026-12-10 | **新增工具** `stratix_review_submit`（§2.37，SAC C08 · **worker 协议的评审裁决面**）：交付门禁放行（`gates_passed`）后自动排一条 `kind=review` 评审任务（`requires: ['skill:review']`，`reviewOf` 带实现者的池与模型族线索 —— 调度按 FIX3 族排除跨模型评审：同族 worker 认领被拒、判不出实现者族就不排除）；评审 worker 用本工具交结构化裁决（`decision` + `findings` + `note`），持有校验复用 `adjudicatePullTaskHolder`，**不声明 `wake_ticket`**（票绑定实现者认领）；裁决暂存（有界 64），评审任务收尾交付时驱动被评审任务（`approve` → `review_passed`；`request_changes` → 返修：findings 并进 SPEC 附注、工作区回收重建、spec version +1、重新入队；裁决读不出 / 评审任务失败 → `needs_copilot`）。**新增动词** `review` 登记（§4.2）；§3.1 写面清单同步；`tools/list` 新增一件（四十二件 → 四十三件），排序位 29.93 插在 `stratix_task_question` 之后；副驾白名单不动（裁决是 worker 用的） | ✅ 纯增量：既有四十二件工具的名字、参数、语义与缺省行为均未变；交付门禁只追加一次入队调用（`gates_passed` 分支 fire-and-forget，入队失败不挡交付）；不新增错误码（`not_review_task` 归既有的 `invalid_arguments`，`task_not_held` / `claim_epoch_mismatch` 复用附录 A）；评审任务的调度排除读的是既有 `reviewOf` 字段（评审服务写、调度读，同一份字段）。⚠️ **行为变更**：交付过门禁的 pull 任务从此会自动派一条评审任务（此前停在 `gates_passed` 等副驾）；被评审任务 `review_passed` / 返修轮由评审裁决驱动。报告见 `reports/sac/C08-review.md` |
 | v1.35 | 2026-12-10 | **作用域令牌成为结局三件的第三种身份载体**（SAC B05b · F-01 收尾）：`stratix_task_complete` / `_fail` / `_question` 在调用方既没带 `wake_ticket` 也没自报 `worker_id`、只带 `scope_token`（入参）时，工具层在守门之后用同一凭据口再验一次，取令牌绑定的 `workerId` / `epoch` 组持有校验的 holder —— 无头 worker 的完整闭环（claim 拿令牌 → 令牌报结局）不再需要保留票面或自报身份；调用方显式 `claim_epoch` 优先，缺省用令牌绑定的 epoch；三件工具 description 的边界句同步。**边界**：`Authorization` 头载体的结局调用工具层拿不到头，仍要 `wake_ticket` / `worker_id`（行为不变）；带票 / 自报分支与次序全部不变 | ✅ 纯增量：带票 / 自报 worker_id / 两种载体头与入参的既有调用路径逐字不变（令牌支路只在「三样都没有、只有 scope_token」时才走）；不新增错误码（验不过回既有的 `invalid_arguments`）；回执 `identity` 标 `driver-fallback`（不细分）。⚠️ **行为变更**：此前「只有 scope_token」的结局调用一律 `invalid_arguments` 拒（worker 拿令牌交付不了 —— F-01 / F-07 闭环缺口），v1.34 起放行且落入服务层同一把持有校验。报告见 `reports/sac/B05b-real-wake.md` |
 | v1.35 | 2026-12-10 | **作用域令牌的第二种载体：工具入参 `scope_token`**（SAC B05b · F-01；不新增工具、不新增错误码）：① 五件 worker 协议工具（`stratix_task_claim`（仅 `claim:false` 时带它）/ `_heartbeat` / `_complete` / `_fail` / `_question`）的 inputSchema 各新增**可选**入参 `scope_token`（string，1–512 码点）—— 给没有头载体能力的 worker（泵经嵌入式 exec 起的无头进程，DESIGN §9.3）随每次调用携带令牌；② 中央 scope guard（§4.5）的 `resolveMcpPrincipal` 接受两种载体：`Authorization` 头（原有）或工具入参 `scope_token`，**头优先于入参**，同一凭据校验口、同一白名单判定 —— 键存在就按令牌处理（写歪 / 类型不对 ⇒ malformed 拒，不退回 legacy）；其余工具不声明这个键，仍可用头载体；③ `stratix_task_claim` 的 description 同步说明两种载体（§2.32 / §4.5 同步） | ✅ 纯增量：**两种载体都没有 `st_` 令牌的调用（legacy principal）行为逐字不变**（`scope_token` 键不存在 ⇒ 判定路径与 v1.32 之前一致）；既有工具的名字 / 次序 / required / 语义均未变（只加了可选属性）；不新增错误码（越界 / 无效令牌仍回既有的 `task_scope_violation`）。⚠️ **行为变更**：带 `st_` 令牌入参的调用从此落进作用域约束（此前带票 worker 没有任何途径让 guard 约束到它 —— 全部按 legacy 全权放行；v1.33 起 五件 worker 协议工具上带令牌入参的越界调用被拒）；⚠️ stdio 宿主上带令牌入参且本进程没接凭据校验口时按 `unverifiable` 拒（与头载体同一口径）。报告见 `reports/sac/B05b-real-wake.md` |
@@ -3312,6 +3469,9 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 | `task_not_claimable` | 任务当前不可认领：票面的任务都领不了且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队），或提交前复核不通过；续租时 = 不是认领持有中的拉取式任务，或租约已过期（v1.29） | ❌ | `stratix_task_claim`：`PullClaimOutcome.code='task_not_claimable'`，以及 `TaskClaimOutcome.code` 的 `not-claimable` / `illegal-transition` / `not-found`（`src/core/task/manager.ts` 的 `claimTask`）；`stratix_task_heartbeat` 的 `PullHeartbeatOutcome.code='not-claimable'`（§2.33）。认领时带 `details.tasks` / `details.next_candidate`（提交前复核不通过的那种不带）；续租时不带 |
 | `task_not_held` | 任务不在调用方持有的在办拉取式任务里：不是拉取式任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下（v1.30） | ❌ | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question` 的持有校验（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，§2.34）；`details.task_id` / `details.reason` / `details.status`；文案不泄露持有者是谁。why 单列一码：模型据此分清「换一条」（归属不对）和「重新领这一条」（租约过期，见下一码） |
 | `claim_epoch_mismatch` | 认领 epoch 对不上：租约已过期（`claim_epoch` 已递增），旧 epoch 的结局一律作废；或入参 `claim_epoch` 与认领记录不符（v1.30）；或认领记录带 epoch 而入参 / 唤醒票 / 作用域令牌一处都没给到（v1.32 起：fencing 必选） | ❌ | 同上三件工具的持有校验（认领记录上落了 `expiredAt`）；`details.task_id` / `details.status`；hint =「重新用 stratix_task_claim 认领这条任务后再报结局」 |
+| `goal_not_found` | 任务不存在或没有挂 goal（v1.37） | ❌ | `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40）；goal 是任务的可选字段，没有 = 没挂。hint =「goal 是任务上的可选字段：确认 task_id 没写错；没挂 goal 的任务先用 stratix goal set 挂载（CLI），或换一条带 goal 的任务」。why 单列一码：模型据此去挂 goal 或换任务，而不是对着一条普通任务反复重试 |
+| `goal_not_climbing` | goal 已不在爬山相位（v1.37） | ❌ | 同上三件工具对终态 goal（`converged` / `stalled` / `aborted`）的调用；失败信封带 `details.phase`（具体相位）。hint =「终态 goal 不再推进，读 goal_get 照实回报即可」。why 单列一码：模型据此停止推进（终态不是错误现场，是爬山的正常终点） |
+| `goal_evidence_unreadable` | 证据文件读不了或形状不对（v1.37） | ✅ | `stratix_goal_advance` 的 `gate_result_ref` / `review_verdict_ref`：文件不存在、不是 JSON、顶层没有布尔 `passed`（门禁证据）或过不了 C08 verdict 校验（评审证据）；失败信封带 `details.ref`。hint =「details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema」。why 单列一码：换有效证据重试可成功，与终态拒绝（不可重试）分码 |
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
 | `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
 
