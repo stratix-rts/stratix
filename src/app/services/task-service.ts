@@ -1785,8 +1785,10 @@ export interface TaskServiceDeps {
    * `Authorization: Bearer` 里，中央 scope guard 据此把它限定在认领的这一个任务上。
    * 只在认领的**成功路径**上签发，与这份租约同寿；签不出来 ⇒ 这次认领按失败收尾（没有令牌的认领不开工）。
    * 没给 ⇒ 回执的 `scope_token` 恒为 null（可选端口范式：渲染侧 / 单测不接 ⇒ 行为与此前逐字一致）。
+   * 续期口（SAC FIX2 · F-02）同样是可选项：给了 ⇒ 心跳续租时同步续令牌；没给 ⇒ 只续租（与此前一致）。
    */
-  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>;
+  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>
+    & Partial<Pick<TaskClaimCredentialService, 'extendTaskClaimCredential'>>;
 }
 
 /**
@@ -2035,7 +2037,7 @@ export type PullTaskResultIdentity = 'wake_ticket' | 'driver-fallback';
 /** 三个结局工具共用的寻址与身份（driver 兜底的授权在入口层做过，这里只认身份）。 */
 export interface PullTaskResultAddress {
   readonly taskId: string;
-  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。 */
+  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。票过期不影响报结局（SAC FIX2 · F-23：换过任务的票留档）。 */
   readonly wakeTicket?: string;
   /** 没有票时的身份（自报）。 */
   readonly workerId?: string;
@@ -2148,6 +2150,11 @@ export type PullRoundEndOutcome =
 
 /** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
 export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
+/**
+ * 作用域令牌比租约多活的余量（SAC FIX2 · F-02「令牌与租约同寿」）：令牌有效期 ≥ 当前租约 + 这段余量 ——
+ * 租约到点前后有一点时钟 / 调用延迟时，worker 报结局的那一次调用不会先被 scope guard 以「令牌过期」挡掉。
+ */
+export const PULL_SCOPE_TOKEN_LEASE_GRACE_MS = 5 * 60_000;
 
 /** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
 export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
@@ -2834,7 +2841,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，有效期 = 这份租约的时长。
+   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，
+   * 有效期 = 这份租约的时长 + 余量（SAC FIX2 · F-02：令牌至少活到租约之后 5 分钟）。
+   * 时长是「一段时间」而不是「某个时刻」—— 租约的时刻在任务域的时钟上，令牌的时刻在凭据服务的时钟上，两套不换算。
    * 没接凭据口 ⇒ null；认领不在持有中（已过期）⇒ null（过期不签发）。
    * 签发口抛错原样抛给调用方（claimPullTask 的收尾处决定怎么处置）。
    */
@@ -2848,8 +2857,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       workerId: claim.workerId,
       characterId: claimed.characterId,
       epoch: claim.epoch,
-      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt),
+      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt) + PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
     }).token;
+  };
+
+  /**
+   * 续租之后同步续作用域令牌（SAC FIX2 · F-02）：刚续上的租约还剩 leaseMs ⇒ 令牌续到「此刻起 leaseMs + 余量」。
+   * 续不了（没接续期口 / 续期口抛错）不让心跳失败：租约已经续上并落库，令牌只是跟着租约走的那一个；
+   * 失败留一条日志 —— 令牌没续上时 worker 手里那枚到点会被 scope guard 拒，下一次心跳成功即补上。
+   */
+  const extendPullClaimScopeToken = (renewed: CharacterTask, leaseMs: number): void => {
+    const extend = deps.taskClaimCredentials?.extendTaskClaimCredential;
+    const claim = renewed.claim;
+    if (!extend || !claim) return;
+    try {
+      extend({ taskId: renewed.id, epoch: claim.epoch, ttlMs: leaseMs + PULL_SCOPE_TOKEN_LEASE_GRACE_MS });
+    } catch (error) {
+      logger(`[task-service] 作用域令牌续期失败（任务 ${renewed.id} / epoch ${claim.epoch}）：${describe(error)}`);
+    }
   };
 
   /**
@@ -3045,7 +3070,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         persistPullClaim(claimed);
         // 同步落库成功 ⇒ 票换成这条任务（一次性）。上一行没抛 ⇒ 这一步不可能失败。
-        if (ticketSecret !== null) wakeTickets.consumeWakeTicket(ticketSecret, claimed.id);
+        if (ticketSecret !== null) {
+          // 记下这次认领的 epoch：票过期后 worker 还拿它报结局时，拿它当缺省的 fencing epoch（SAC FIX2 · F-23）。
+          wakeTickets.consumeWakeTicket(ticketSecret, claimed.id, claimed.claim?.epoch);
+        }
       },
     });
     if (!claim.ok) {
@@ -3097,6 +3125,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return { ok: false, code: 'not-claimable', message: `任务 ${taskId} 的续租被状态机拒绝` };
     }
     persist(taskEventToRecord(renewed));
+    // 令牌与租约同寿（SAC FIX2 · F-02）：续租成功 ⇒ 同步把这枚作用域令牌续到「新租约 + 余量」。
+    extendPullClaimScopeToken(renewed, leaseMs);
     return {
       ok: true,
       task_id: renewed.id,
@@ -3144,19 +3174,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
    * 没有票 ⇒ 自报的 worker_id（driver 兜底的授权在入口层做过）。
    * claim_epoch 给了就一并交给持有校验：与任务当前的认领 epoch 对不上 ⇒ claim_epoch_mismatch（fencing）。
+   * 票过期不算失效（SAC FIX2 · F-23）：换过任务的票过期后仍在票台留档里 —— 报结局只要求「这张票换来的就是这条任务」
+   * 且 epoch 对得上，不要求票还在有效期内；票的有效期只管「能不能拿它认领」。没换过任务的票过期即无效。
+   * 没给 claim_epoch 时，缺省用这张票换来的那次认领的 epoch —— 报结局从此带 fencing。
    */
   const resolvePullResultHolder = (
     request: PullTaskResultAddress,
   ): { readonly holder: PullTaskHolder; readonly identity: PullTaskResultIdentity } | PullTaskResultFailure => {
-    const claimEpoch = request.claimEpoch;
     if (request.wakeTicket !== undefined) {
-      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket);
+      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket)
+        ?? wakeTickets.recallConsumedWakeTicket(request.wakeTicket);
       if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
         return {
           ok: false,
           code: 'wake_ticket_invalid',
           status: null,
-          message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+          message: '唤醒票无效：不存在、已过期且没换成过任务，或与 worker_id 不是同一个 worker',
         };
       }
       // 带票时 task_id 必须等于票绑定的任务：这张票换来的是哪条，就只对哪条生效。
@@ -3168,6 +3201,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           message: `唤醒票已换成任务 ${ticket.consumedForTaskId}，不能用来给任务 ${request.taskId} 报结局`,
         };
       }
+      const claimEpoch = request.claimEpoch
+        ?? (ticket.consumedForTaskId !== undefined ? ticket.consumedEpoch : undefined);
       return {
         holder: { taskId: request.taskId, workerId: ticket.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
         identity: 'wake_ticket',
@@ -3182,7 +3217,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     return {
-      holder: { taskId: request.taskId, workerId: request.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
+      holder: { taskId: request.taskId, workerId: request.workerId, ...(request.claimEpoch !== undefined ? { claimEpoch: request.claimEpoch } : {}) },
       identity: 'driver-fallback',
     };
   };

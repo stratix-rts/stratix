@@ -99,7 +99,8 @@ pool_hint（硬约束不满足）→ pool_reserved（保留池只给 onlyFor 里
 ## 5. 唤醒票与唤醒端口
 
 - 每条计划签一张票：`issueWakeTicket({ workerId, taskHints: [首选, 备选…], ttlMs })`，走的是**与认领入口同一个票台**。
-- 票是 A1 的口径：首选软预留 90 秒（别的 worker 不抢），票本身 10 分钟过期；没消费的票占并发位直到过期。
+- 票是 A1 的口径：首选软预留 90 秒（别的 worker 不抢）；票本身：泵签票时显式给 `ttlMs` = 首个租约（15 分钟）+ 10 分钟 = 25 分钟
+  （`PUMP_WAKE_TICKET_TTL_MS`；SAC FIX2 · F-23 —— A1 票台自己的缺省值仍是 10 分钟）；没消费的票占并发位直到过期。
 - `wake(plan, ticket)` 是**可注入端口**。缺省实现只打一行日志并记一条 `task.wake_planned`，**不起进程**。
 
 ```ts

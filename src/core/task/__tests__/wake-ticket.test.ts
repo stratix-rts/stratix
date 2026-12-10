@@ -7,6 +7,7 @@
 import {
   createWakeTicketTable,
   DEFAULT_WAKE_TICKET_TTL_MS,
+  MAX_RETIRED_WAKE_TICKETS,
   MAX_WAKE_TICKET_HINTS,
   MAX_WAKE_TICKETS,
   WAKE_TICKET_HOLD_MS,
@@ -225,6 +226,101 @@ describe('唤醒票：回收与上限', () => {
     const table = createWakeTicketTable({ now: time.now, createSecret: () => '' });
     expect(() => table.issueWakeTicket({ workerId: 'worker-a', taskHints: [] })).toThrow('secret 不能为空');
     expect(table.size).toBe(0);
+  });
+});
+
+describe('唤醒票：换过任务的票过期不丢（SAC FIX2 · F-23）', () => {
+  test('换过任务的票过期后：peek 回 null（不能再拿它认领），recall 仍回票面并带消费时记下的 epoch', () => {
+    const time = clock();
+    const secrets = sequencedSecret();
+    const table = createWakeTicketTable({ now: time.now, createSecret: secrets.next });
+    const { secret } = table.issueWakeTicket({ workerId: 'worker-a', taskHints: ['task_1'], ttlMs: 10_000 });
+    expect(table.consumeWakeTicket(secret, 'task_1', 3)).toBe(true);
+    const consumed = {
+      id: 'wt_1000000_1',
+      workerId: 'worker-a',
+      taskHints: ['task_1'],
+      issuedAt: 1_000_000,
+      expiresAt: 1_010_000,
+      consumedForTaskId: 'task_1',
+      consumedEpoch: 3,
+    };
+    // 还在有效期内：两条路都查得到，且是同一张票面。
+    expect(table.peekWakeTicket(secret)).toEqual(consumed);
+    expect(table.recallConsumedWakeTicket(secret)).toEqual(consumed);
+
+    time.tick(10_000);
+    expect(table.peekWakeTicket(secret)).toBeNull();
+    expect(table.recallConsumedWakeTicket(secret)).toEqual(consumed);
+    // 回收（认领入口每拍顺带做）之后仍在：过期只是离开在册，不是作废。
+    expect(table.sweep()).toBe(0);
+    expect(table.size).toBe(0);
+    expect(table.recallConsumedWakeTicket(secret)).toEqual(consumed);
+  });
+
+  test('没换过任务的票过期即丢（recall 回 null）；没给 epoch 的消费不凭空编一个；未知 / 空 secret 回 null', () => {
+    const time = clock();
+    const secrets = sequencedSecret();
+    const table = createWakeTicketTable({ now: time.now, createSecret: secrets.next });
+    const unused = table.issueWakeTicket({ workerId: 'worker-a', taskHints: [], ttlMs: 1_000 });
+    const used = table.issueWakeTicket({ workerId: 'worker-a', taskHints: [], ttlMs: 60_000 });
+    expect(table.recallConsumedWakeTicket(unused.secret)).toBeNull(); // 没换过任务
+    expect(table.consumeWakeTicket(used.secret, 'task_9')).toBe(true);
+    expect(table.recallConsumedWakeTicket(used.secret)).toEqual(
+      expect.not.objectContaining({ consumedEpoch: expect.anything() }),
+    );
+
+    time.tick(1_000);
+    table.sweep();
+    expect(table.recallConsumedWakeTicket(unused.secret)).toBeNull();
+    expect(table.recallConsumedWakeTicket('nope')).toBeNull();
+    expect(table.recallConsumedWakeTicket('')).toBeNull();
+  });
+
+  test('留档有上限：超出从最旧的丢起；留档满了也不挤占在册的活票', () => {
+    const time = clock();
+    const secrets = sequencedSecret();
+    const table = createWakeTicketTable({ now: time.now, createSecret: secrets.next });
+    const issueConsumedBatch = (): string[] => {
+      const issued: string[] = [];
+      for (let index = 0; index < MAX_WAKE_TICKETS; index += 1) {
+        const { secret } = table.issueWakeTicket({ workerId: 'worker-a', taskHints: [], ttlMs: 1_000 });
+        table.consumeWakeTicket(secret, `task_${index}`, 1);
+        issued.push(secret);
+      }
+      time.tick(1_000);
+      expect(table.sweep()).toBe(0);
+      return issued;
+    };
+    const first = issueConsumedBatch();
+    expect(table.recallConsumedWakeTicket(first[0])).not.toBeNull();
+
+    // 又一批换过任务的票过期：留档只留得下最后 MAX_RETIRED_WAKE_TICKETS 张，第一批全部让位。
+    const second = issueConsumedBatch();
+    expect(table.recallConsumedWakeTicket(first[MAX_WAKE_TICKETS - 1])).toBeNull();
+    expect(table.recallConsumedWakeTicket(second[0])).toMatchObject({ consumedForTaskId: 'task_0', consumedEpoch: 1 });
+
+    // 留档与在册分开计：在册仍能签满上限，且新签的票都在。
+    for (let index = 0; index < MAX_WAKE_TICKETS; index += 1) {
+      table.issueWakeTicket({ workerId: 'worker-b', taskHints: [] });
+    }
+    expect(table.size).toBe(MAX_WAKE_TICKETS);
+    expect(table.recallConsumedWakeTicket(second[0])).not.toBeNull();
+  });
+
+  test('票台满了挤掉已换成任务的票：它离开在册（重放窗口结束），但仍回想得到', () => {
+    const time = clock();
+    const secrets = sequencedSecret();
+    const table = createWakeTicketTable({ now: time.now, createSecret: secrets.next });
+    const first = table.issueWakeTicket({ workerId: 'worker-a', taskHints: ['task_1'] });
+    table.consumeWakeTicket(first.secret, 'task_1', 1);
+    for (let index = 1; index < MAX_WAKE_TICKETS; index += 1) {
+      table.issueWakeTicket({ workerId: 'worker-a', taskHints: [] });
+    }
+    table.issueWakeTicket({ workerId: 'worker-a', taskHints: [] }); // 满了 ⇒ 最老的（first）让位
+    expect(table.size).toBe(MAX_WAKE_TICKETS);
+    expect(table.peekWakeTicket(first.secret)).toBeNull();
+    expect(table.recallConsumedWakeTicket(first.secret)).toMatchObject({ consumedForTaskId: 'task_1', consumedEpoch: 1 });
   });
 });
 

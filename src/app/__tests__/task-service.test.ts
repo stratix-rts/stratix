@@ -63,6 +63,7 @@ import {
   MAX_GENERATED_TASK_TITLE,
   guardTaskCharacter,
   PULL_LEASE_SWEEP_INTERVAL_MS,
+  PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
   TASK_APPROVAL_RESUME_PROMPT,
   TASK_MSG_NOT_INSTALLED,
   TASK_MSG_NO_PROFILE,
@@ -4894,7 +4895,7 @@ describe('拉取式认领：作用域令牌（认领成功处签发）', () => {
     return { ...service, registry, credentials };
   }
 
-  test('接了凭据口：认领成功 ⇒ scope_token 是真令牌 —— 绑定任务 / worker / epoch，有效期 = 这份租约；登记表只有一条且只有哈希', async () => {
+  test('接了凭据口：认领成功 ⇒ scope_token 是真令牌 —— 绑定任务 / worker / epoch，有效期 = 这份租约 + 5 分钟余量；登记表只有一条且只有哈希', async () => {
     const h = scoped();
     const task = enqueuePull(h);
 
@@ -4913,7 +4914,8 @@ describe('拉取式认领：作用域令牌（认领成功处签发）', () => {
         characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
         epoch: 1,
         credentialId: expect.any(String),
-        expiresAt: h.time.at() + 7 * 60_000,
+        // 令牌比租约多活 5 分钟（SAC FIX2 · F-02）。
+        expiresAt: h.time.at() + 7 * 60_000 + PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
       },
     });
     const records = h.registry.load();
@@ -4984,5 +4986,216 @@ describe('拉取式认领：作用域令牌（认领成功处签发）', () => {
       code: 'wake_ticket_invalid',
     });
     expect(empty.registry.load()).toEqual([]);
+  });
+});
+
+// ============================================================================
+
+describe('寿命同寿：令牌跟着租约续、票过期不挡结局（SAC FIX2 · F-02 / F-23）', () => {
+  /** 接了真凭据服务（内存登记表）的夹具；凭据服务的时钟与任务域是同一个。 */
+  function scoped(): PullHarness & {
+    readonly registry: ReturnType<typeof createMemoryTaskClaimCredentialStore>;
+    readonly credentials: { verifyTaskClaimCredential(token: string): TaskClaimCredentialVerification };
+  } {
+    const registry = createMemoryTaskClaimCredentialStore();
+    let service: ReturnType<typeof makePullHarness>;
+    const credentials = createTaskClaimCredentialService({ store: registry, now: () => service.time.now() });
+    service = makePullHarness({ taskClaimCredentials: credentials });
+    return { ...service, registry, credentials };
+  }
+
+  /** 认领成功的回执（夹具前置：认领必须成功且带回执）。 */
+  function receiptOf(outcome: PullClaimOutcome): NonNullable<PullClaimSuccess['receipt']> {
+    const receipt = successOf(outcome).receipt;
+    if (!receipt) throw new Error('夹具前置不成立：认领成功却没带回执');
+    return receipt;
+  }
+
+  test('F-02：认领签发的令牌比这份租约多活 5 分钟 —— 租约到点之后余量之内仍校验得过，再往后才过期', async () => {
+    const h = scoped();
+    const task = enqueuePull(h);
+    const claimedAt = h.time.at();
+    const receipt = receiptOf(await h.service.claimPullTask({ workerId: 'worker-a', leaseMs: 7 * 60_000 }));
+    const token = receipt.scope_token as string;
+    expect(PULL_SCOPE_TOKEN_LEASE_GRACE_MS).toBe(5 * 60_000);
+    expect(receipt.lease_until).toBe(claimedAt + 7 * 60_000);
+
+    h.time.tick(7 * 60_000 + 4 * 60_000);
+    expect(h.credentials.verifyTaskClaimCredential(token)).toMatchObject({
+      ok: true,
+      scope: { taskId: task.id, workerId: 'worker-a', epoch: 1, expiresAt: claimedAt + 7 * 60_000 + 5 * 60_000 },
+    });
+    h.time.tick(60_000);
+    expect(h.credentials.verifyTaskClaimCredential(token)).toMatchObject({ ok: false, reason: 'expired' });
+  });
+
+  test('F-02：心跳续租同步续令牌 —— 令牌活到「续租后的租约 + 5 分钟」，仍是同一枚（不重签，登记表不新增）', async () => {
+    const h = scoped();
+    const task = enqueuePull(h);
+    const token = receiptOf(await h.service.claimPullTask({ workerId: 'worker-a' })).scope_token as string;
+    const claimedAt = h.time.at();
+    const credentialId = h.registry.load()[0].id;
+
+    // 走到第 12 分钟才心跳：原令牌到第 20 分钟就要过期（比原租约多 5 分钟），续租后的租约到第 27 分钟。
+    h.time.tick(12 * 60_000);
+    expect(h.credentials.verifyTaskClaimCredential(token)).toMatchObject({
+      ok: true,
+      scope: { expiresAt: claimedAt + DEFAULT_CLAIM_LEASE_MS + 5 * 60_000 },
+    });
+    expect(h.service.heartbeatPullTask(task.id)).toEqual({
+      ok: true,
+      task_id: task.id,
+      claim_epoch: 1,
+      lease_until: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+    });
+    expect(h.credentials.verifyTaskClaimCredential(token)).toEqual({
+      ok: true,
+      scope: {
+        taskId: task.id,
+        workerId: 'worker-a',
+        characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+        epoch: 1,
+        credentialId,
+        expiresAt: h.time.at() + DEFAULT_CLAIM_LEASE_MS + 5 * 60_000,
+      },
+    });
+    expect(h.registry.load()).toHaveLength(1);
+
+    // 再走 14 分钟（第 26 分钟：原令牌在第 20 分钟早已过期，租约还剩 1 分钟）：又一次心跳 ⇒ 令牌跟着续，始终校验得过。
+    h.time.tick(14 * 60_000);
+    expect(h.service.heartbeatPullTask(task.id)).toMatchObject({ ok: true });
+    expect(h.credentials.verifyTaskClaimCredential(token)).toMatchObject({
+      ok: true,
+      scope: { expiresAt: h.time.at() + DEFAULT_CLAIM_LEASE_MS + 5 * 60_000 },
+    });
+    expect(h.registry.load()).toHaveLength(1);
+  });
+
+  test('F-02：只续不缩（新租约比令牌现有的有效期短 ⇒ 令牌不动）；续期口抛错 / 没接续期口 ⇒ 心跳照常成功', async () => {
+    // ① 只续不缩：认领时租约 1 小时（令牌到 1 小时 + 5 分钟），随后按缺省 15 分钟续租 ⇒ 令牌原有的有效期更长，不动。
+    const long = scoped();
+    const longTask = enqueuePull(long);
+    const claimedAt = long.time.at();
+    successOf(await long.service.claimPullTask({ workerId: 'worker-a', leaseMs: 60 * 60_000 }));
+    long.time.tick(60_000);
+    expect(long.service.heartbeatPullTask(longTask.id)).toMatchObject({
+      ok: true,
+      lease_until: long.time.at() + DEFAULT_CLAIM_LEASE_MS,
+    });
+    expect(long.registry.load()[0].expiresAt).toBe(claimedAt + 65 * 60_000);
+
+    // ② 续期口抛错：租约照常续上并落库，心跳回 ok（失败只留日志）。
+    const extendCalls: unknown[] = [];
+    const throwing = makePullHarness({
+      taskClaimCredentials: {
+        issueTaskClaimCredential: (input) => ({
+          token: `st_${input.taskId}.secret`,
+          credentialId: 'cred-1',
+          taskId: input.taskId,
+          workerId: input.workerId,
+          characterId: input.characterId ?? null,
+          epoch: input.epoch,
+          issuedAt: 0,
+          expiresAt: input.ttlMs,
+        }),
+        extendTaskClaimCredential: (input) => {
+          extendCalls.push(input);
+          throw new Error('登记表写不进去');
+        },
+      },
+    });
+    const throwingTask = enqueuePull(throwing);
+    successOf(await throwing.service.claimPullTask({ workerId: 'worker-a' }));
+    throwing.time.tick(1_000);
+    expect(throwing.service.heartbeatPullTask(throwingTask.id)).toMatchObject({ ok: true, claim_epoch: 1 });
+    expect(extendCalls).toEqual([{ taskId: throwingTask.id, epoch: 1, ttlMs: DEFAULT_CLAIM_LEASE_MS + 5 * 60_000 }]);
+    expect(throwing.store.getState().tasks![0].claim?.leaseUntil).toBe(throwing.time.at() + DEFAULT_CLAIM_LEASE_MS);
+
+    // ③ 只接了签发口（没有续期口）：心跳与此前一致，照常成功。
+    const issueOnly = makePullHarness({
+      taskClaimCredentials: {
+        issueTaskClaimCredential: (input) => ({
+          token: `st_${input.taskId}.secret`,
+          credentialId: 'cred-1',
+          taskId: input.taskId,
+          workerId: input.workerId,
+          characterId: input.characterId ?? null,
+          epoch: input.epoch,
+          issuedAt: 0,
+          expiresAt: input.ttlMs,
+        }),
+      },
+    });
+    const issueOnlyTask = enqueuePull(issueOnly);
+    successOf(await issueOnly.service.claimPullTask({ workerId: 'worker-a' }));
+    expect(issueOnly.service.heartbeatPullTask(issueOnlyTask.id)).toMatchObject({ ok: true });
+  });
+
+  test('F-23（REVIEW2 实测场景）：+11 分钟票已过期、租约还活着 ⇒ 带票报结局照常受理，不再 wake_ticket_invalid', async () => {
+    const h = makePullHarness();
+    const task = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [task.id] });
+    expect(receiptOf(await h.service.claimPullTask({ wakeTicket: ticket.secret }))).toMatchObject({
+      task_id: task.id,
+      claim_epoch: 1,
+      identity: 'wake_ticket',
+    });
+
+    h.time.tick(11 * 60_000);
+    // 票确实死了：拿它再认领（幂等窗口）⇒ wake_ticket_invalid。
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    // 租约还活着：心跳续得上，epoch 没动。
+    expect(h.service.heartbeatPullTask(task.id)).toMatchObject({ ok: true, claim_epoch: 1 });
+
+    expect(h.service.completePullTask({ taskId: task.id, wakeTicket: ticket.secret, summary: '做完了' })).toMatchObject({
+      ok: true,
+      task_id: task.id,
+      status: 'completed',
+      claim_epoch: 1,
+      identity: 'wake_ticket',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'completed', pipeline: { stage: 'delivered' } });
+  });
+
+  test('F-23：过期票留档仍要「换成的是这条任务」且「epoch 对得上」—— 换成别的任务 / 没消费过的过期票 ⇒ wake_ticket_invalid；租约过期 ⇒ claim_epoch_mismatch', async () => {
+    const h = makePullHarness();
+    const own = enqueuePull(h);
+    const other = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [own.id] });
+    const neverUsed = h.service.issueWakeTicket({ workerId: 'worker-b', taskHints: [other.id] });
+    successOf(await h.service.claimPullTask({ wakeTicket: ticket.secret }));
+    h.time.tick(11 * 60_000);
+
+    // 票换成的是 own：拿它给 other 报结局 ⇒ 无效。
+    expect(h.service.completePullTask({ taskId: other.id, wakeTicket: ticket.secret, summary: 'x' })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    // 没消费过的票过期即丢：拿它报结局 ⇒ 无效。
+    expect(h.service.failPullTask({ taskId: own.id, wakeTicket: neverUsed.secret, reasonCode: 'other', detail: '' })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+    // 与票不是同一个 worker ⇒ 无效。
+    expect(h.service.failPullTask({ taskId: own.id, wakeTicket: ticket.secret, workerId: 'worker-b', reasonCode: 'other', detail: '' })).toMatchObject({
+      ok: false,
+      code: 'wake_ticket_invalid',
+    });
+
+    // 租约过期（epoch 1 → 2）后：票留档里的 epoch 是 1 ⇒ 对不上，拒（fencing 由票面 epoch 兜住，调用方没给 claim_epoch 也一样）。
+    h.time.tick(5 * 60_000);
+    expect(h.service.heartbeatPullTask(own.id)).toMatchObject({ ok: false });
+    expect(h.service.failPullTask({ taskId: own.id, wakeTicket: ticket.secret, reasonCode: 'other', detail: '' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: 'running',
+    });
+    expect(h.store.getState().tasks!.find((entry) => entry.id === own.id)).toMatchObject({
+      status: 'running',
+      claim: { epoch: 2 },
+    });
   });
 });

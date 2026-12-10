@@ -24,6 +24,8 @@ import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
+import { DEFAULT_CLAIM_LEASE_MS } from '@stratix/task-engine';
+
 import type { CapabilityRecord } from '../../core/capability';
 import {
   DEFAULT_PUMP_TUNING,
@@ -55,6 +57,13 @@ import { createNodeCapabilityStore } from './persistence/capability-store';
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
 export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
+/**
+ * 泵签发的唤醒票的有效期（SAC FIX2 · F-23「寿命同寿」）：≥ 首个租约（15 分钟）+ 10 分钟。
+ * 票是 worker 认领与报结局的凭据 —— worker 被叫醒、启动会话、读任务、再调认领，全程都要带着它；
+ * 缺省的 10 分钟（DESIGN §9.3）比一份租约还短，worker 按时来认领会因为「票刚过期」白跑一趟。
+ * A1 票台自己的缺省值不动（10 分钟），泵签票时显式给这个值。
+ */
+export const PUMP_WAKE_TICKET_TTL_MS = DEFAULT_CLAIM_LEASE_MS + 10 * 60_000;
 /**
  * unmatched 去重表的条数上限。正常情况下它跟着「排队中的任务数」收放（任务不在队列里了就删），
  * 这里只是兜底 —— 世界态再大也最多记这么多条。
@@ -433,7 +442,11 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
         if (stopped) break;
         let ticket: IssuedWakeTicket;
         try {
-          ticket = options.ports.issueWakeTicket({ workerId: plan.worker.id, taskHints: plan.hints });
+          ticket = options.ports.issueWakeTicket({
+            workerId: plan.worker.id,
+            taskHints: plan.hints,
+            ttlMs: PUMP_WAKE_TICKET_TTL_MS,
+          });
         } catch (error) {
           // 签票口抛了：这一拍剩下的计划不再签（多半是票台的问题，连签只会连着抛）。
           problem = `签唤醒票失败：${describeError(error)}`;

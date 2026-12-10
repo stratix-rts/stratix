@@ -4,8 +4,9 @@
  *   背景（SAC A3 · DESIGN §10「隔离与凭据」）：worker 会话只能操作它认领的那一个任务 ——
  *   认领成功时签发一枚 `st_<id>.<secret>`，worker 之后每次 MCP 调用带 `Authorization: Bearer st_…`；
  *   校验结果由中央 scope guard（src/stratix-gateway/mcp/scope-guard.ts）用来判定放不放行。
- * 输入：签发事实（taskId / workerId / characterId? / epoch / ttlMs）；待校验的令牌；要吊销的 taskId。
- * 输出：令牌明文（**只在签发那一次返回**）；校验结果（通过 = 作用域，不通过 = 原因）；本次吊销的条数。
+ * 输入：签发事实（taskId / workerId / characterId? / epoch / ttlMs）；续期事实（taskId / epoch / ttlMs）；
+ *   待校验的令牌；要吊销的 taskId。
+ * 输出：令牌明文（**只在签发那一次返回**）；校验结果（通过 = 作用域，不通过 = 原因）；本次吊销 / 续期的条数。
  * 禁止事项：
  *   1. 落盘存明文 —— 登记表只存 sha256(token)；明文只出现在签发的返回值里；
  *   2. 留「再取一次令牌」的口子 —— 没有任何方法能把令牌读回来（丢了只能重新签发）；
@@ -49,7 +50,7 @@ export const TASK_CLAIM_CREDENTIAL_DEAD_RETENTION_MS = 24 * 60 * 60 * 1000;
 /** 已失效记录最多留几条（超出从最旧的丢起）。 */
 export const TASK_CLAIM_CREDENTIAL_MAX_DEAD = 256;
 
-/** ttlMs 上限 —— 不签发近乎永久的令牌；要更长由调用方续签。 */
+/** ttlMs 上限 —— 不签发近乎永久的令牌；要更长由调用方续期（extendTaskClaimCredential）。 */
 export const TASK_CLAIM_CREDENTIAL_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface TaskClaimCredentialIssueInput {
@@ -59,6 +60,18 @@ export interface TaskClaimCredentialIssueInput {
   readonly characterId?: string | null;
   /** 认领 epoch（每次认领与租约过期都递增，见 DESIGN §9.6）。 */
   readonly epoch: number;
+  readonly ttlMs: number;
+}
+
+/**
+ * 续期入参（SAC FIX2 · F-02「令牌与租约同寿」）：认领续租时，把这条任务、这个 epoch 的在期令牌
+ * 一并续到「从此刻起至少再活 ttlMs」。
+ */
+export interface TaskClaimCredentialExtendInput {
+  readonly taskId: string;
+  /** 认领 epoch：只续这个 epoch 的令牌（别的 epoch 的在期令牌在签发时已一并吊销，这里也不碰）。 */
+  readonly epoch: number;
+  /** 从此刻起还要活多久（毫秒）。 */
   readonly ttlMs: number;
 }
 
@@ -118,6 +131,13 @@ export type TaskClaimCredentialVerification =
 export interface TaskClaimCredentialService {
   /** 签发一枚令牌：明文只在返回值里出现这一次。 */
   issueTaskClaimCredential(input: TaskClaimCredentialIssueInput): TaskClaimCredentialIssued;
+  /**
+   * 续期（SAC FIX2 · F-02）：把某任务、某 epoch 的在期令牌的有效期续到「不早于 此刻 + ttlMs」。
+   * **只延不缩**（已经活到更晚的不动）；没有可续的在期令牌（没签发过 / 已过期 / 已吊销 / epoch 不符）
+   * ⇒ 不写盘，回 0。返回本次续了的条数。
+   * why 续而不重签：令牌明文只在签发那一次返回 —— 重签等于把 worker 手里那枚作废，它就再也调不了工具。
+   */
+  extendTaskClaimCredential(input: TaskClaimCredentialExtendInput): number;
   /** 校验一枚令牌：过期与吊销都判无效；本函数不抛错（读口异常按 unverifiable 报）。 */
   verifyTaskClaimCredential(token: string): TaskClaimCredentialVerification;
   /** 吊销某任务的全部在期令牌；返回本次吊销的条数（0 = 本来就没有在期的，不写盘）。 */
@@ -387,6 +407,31 @@ export function createTaskClaimCredentialService(
         issuedAt,
         expiresAt: record.expiresAt,
       };
+    },
+
+    extendTaskClaimCredential(input) {
+      const at = now();
+      const taskId = requireIdentifier(input.taskId, 'taskId');
+      const epoch = input.epoch;
+      if (!isSafeNonNegativeInteger(epoch)) throw new Error('epoch 必须是非负安全整数');
+      const ttlMs = input.ttlMs;
+      if (!isSafeNonNegativeInteger(ttlMs) || ttlMs <= 0) throw new Error('ttlMs 必须是正整数毫秒');
+      if (ttlMs > TASK_CLAIM_CREDENTIAL_MAX_TTL_MS) {
+        throw new Error(`ttlMs 不能超过 ${TASK_CLAIM_CREDENTIAL_MAX_TTL_MS} 毫秒`);
+      }
+      const records = compactTaskClaimCredentials(options.store.load(), at);
+      let extended = 0;
+      const next = records.map((record) => {
+        if (record.taskId !== taskId || record.epoch !== epoch || !isLive(record, at)) return record;
+        const expiresAt = Math.max(record.expiresAt, at + ttlMs);
+        if (expiresAt === record.expiresAt) return record;
+        extended += 1;
+        return { ...record, expiresAt };
+      });
+      // 没有可续的在期令牌（没签发过 / 早已过期或吊销 / epoch 不符 / 本来就活到更晚）：不写盘。
+      if (extended === 0) return 0;
+      options.store.save(next);
+      return extended;
     },
 
     verifyTaskClaimCredential(token: string): TaskClaimCredentialVerification {
