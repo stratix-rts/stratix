@@ -302,4 +302,3 @@ echo $?                                                              # 0 = 四�
 - 上游 `applyExecConfigOverrides` 把每一层 override `mergeDeep` 到生效配置上，数组是**整体替换**不是并入（`dist/deep-merge-*.mjs`）。⇒ 这份 override 里的 `tools.deny` 会**顶掉**上游用户配置里全局的那一份 `tools.deny`：不在 `OPENCLAW_EXEC_DENIED_TOOLS` 里的全局条目，在 exec 形态下**不生效**。
 - 处置（按裁决，不改行为）：注释改准（`OPENCLAW_EXEC_DENIED_TOOLS` 与 `openclawExecConfigOverride` 的文档注释），并在本节写明 —— **要给 worker 多禁一件，加进 `OPENCLAW_EXEC_DENIED_TOOLS`，不要写在部署侧的全局 `tools.deny` 里**。§9 第 4 条里「`tools.deny` 是 deny wins，不受影响」说的是「被禁的放不回来」，仍然成立；它没说的是「全局 deny 里不在清单上的会被顶掉」，以本节为准。
 - 没做的（留给集成者判断）：把上游全局 `tools.deny` 读出来与清单合并后再放进 override。那样要让 adapter 读 owner 的配置文件（现在它不读），而且 §3 第 3 条的「override 只碰核心键、三份配置都过校验」要重核；本机现状 owner 没配全局 deny，属 latent。
-
