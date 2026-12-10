@@ -20,7 +20,15 @@
  *   4. 挡交付 —— 工作区缺席 / 登记无条目 / 无门禁表等一切前置不满足都按「放行」收场，
  *      只记 skipped 与原因，绝不把任务卡死在 completed 里不动。
  *
- * @since SAC C07（门禁执行器、保护路径、返修轮）。
+ * ============ 门禁命令的沙箱（SAC B06b · REVIEW3 R3-04）============
+ *   门禁跑的是 **worker 写的代码**：以前它在沙箱外跑，还带着网关进程的**完整环境变量**
+ *   （凭据、令牌、内部地址全在里头）。现在每条命令都经 **同一 bwrap 构造器**
+ *   （cli-transport/pid-namespace-command.ts）进沙箱：只读根 + 最小可写集
+ *   （工作区 + `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录），env 收敛到白名单
+ *   （PATH / HOME / LANG / TMPDIR + 命令自带的 SAC_* 注入）。
+ *   开关：`STRATIX_SANDBOX_RO=1` 缺省开；`=0` 回退旧形态（沙箱外 + 全量 env）。
+ *
+ * @since SAC C07（门禁执行器、保护路径、返修轮）；沙箱形态：@since SAC B06b。
  */
 
 import { execFile, spawn } from 'child_process';
@@ -53,6 +61,13 @@ import {
   pipelineAfterGatesPassed,
 } from '../../core/task/worker-result';
 
+import {
+  buildPidNamespaceInvocation,
+  defaultSandboxWritableDirs,
+  parseSandboxRoSwitch,
+  readHostPidNamespace,
+  SANDBOX_RO_ENV_VAR,
+} from './cli-transport/pid-namespace-command';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
@@ -99,6 +114,11 @@ export interface DeliveryGatePipelineInput {
   readonly runGit?: GateGitRunner;
   readonly workspaceWaitMs?: number;
   readonly workspacePollMs?: number;
+  /**
+   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO`（沙箱收紧开关）。
+   * 单测要能钉住开关，不能只能靠改全局 process.env。
+   */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 function describe(error: unknown): string {
@@ -143,45 +163,115 @@ async function loadGateTableConfig(
   return defaultGateTableConfig();
 }
 
-/** 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。 */
-const spawnGateCommand: GateCommandRunner = async (request) => {
-  return await new Promise((resolve) => {
-    const child = spawn('bash', ['-lc', request.command], {
-      cwd: request.cwd,
-      env: { ...process.env, ...(request.env ?? {}) },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    let truncated = false;
-    let timedOut = false;
-    const append = (chunk: Buffer): void => {
-      if (output.length >= GATE_OUTPUT_MAX_BYTES) {
-        truncated = true;
-        return;
+/**
+ * 门禁命令的 env 白名单（SAC B06b · REVIEW3 R3-04）：门禁跑的是 **worker 写的代码**，
+ *   以前带着网关进程的**完整环境变量**在沙箱外跑（凭据、令牌、内部地址全在里头）。
+ *   沙箱形态下只给这四个：PATH（找 npm/npx）、HOME（npm 缓存与配置）、LANG（字符集）、
+ *   TMPDIR（临时文件；缺省钉 `<dataDir>/tmp`，那也在可写白名单里）。
+ *   另加命令自带的 `SAC_*` 注入（基点提交号 / 任务 id / 改动清单文件路径）。
+ */
+export const GATE_ENV_WHITELIST: readonly string[] = Object.freeze(['PATH', 'HOME', 'LANG', 'TMPDIR']);
+
+/** 命令执行口的装配选项。 */
+export interface GateCommandRunnerOptions {
+  /** 数据目录（`<dataDir>/tmp` 是 TMPDIR 的缺省落点，也是白名单的一处）。 */
+  readonly dataDir: string;
+  /** 沙箱收紧（只读根 + 最小可写集）；缺省按 `STRATIX_SANDBOX_RO` 解析（缺省开）。 */
+  readonly sandbox?: boolean;
+  /** env 取值来源（缺省 `process.env`）。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 日志口（只记开关裁决，不回显环境变量的值）。 */
+  readonly logger?: (line: string) => void;
+}
+
+/** 门禁命令的环境变量（白名单 + 命令自带注入；沙箱形态下**不再**继承网关的全量 env）。 */
+function buildGateEnv(
+  options: GateCommandRunnerOptions,
+  requestEnv: Readonly<Record<string, string>> | undefined
+): Record<string, string> {
+  const source = options.env ?? process.env;
+  const env: Record<string, string> = {};
+  for (const key of GATE_ENV_WHITELIST) {
+    const value = source[key];
+    if (value !== undefined && value !== '') env[key] = value;
+  }
+  if (env.TMPDIR === undefined) env.TMPDIR = path.join(options.dataDir, 'tmp');
+  for (const [key, value] of Object.entries(requestEnv ?? {})) env[key] = value;
+  return env;
+}
+
+/**
+ * 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。
+ * 沙箱形态（SAC B06b）：整条命令经 **同一 bwrap 构造器** 进沙箱（只读根 + 最小可写集），
+ *   env 收敛到白名单 —— 门禁跑的是 worker 写的代码，不该带着网关的全量环境变量在沙箱外跑。
+ * @since SAC B06b 增加了沙箱形态与 env 白名单。
+ */
+export function createGateCommandRunner(options: GateCommandRunnerOptions): GateCommandRunner {
+  const logger = options.logger ?? ((): void => undefined);
+  const source = options.env ?? process.env;
+  const parsed = parseSandboxRoSwitch(source[SANDBOX_RO_ENV_VAR]);
+  if (options.sandbox === undefined && parsed.error !== undefined) {
+    logger(`[delivery-gate] ${parsed.error}`);
+  }
+  const sandboxOn = options.sandbox ?? parsed.enabled;
+  return async (request) => {
+    return await new Promise((resolve) => {
+      const command = 'bash';
+      const commandArgs = ['-lc', request.command];
+      const env = sandboxOn
+        ? buildGateEnv(options, request.env)
+        : { ...source, ...(request.env ?? {}) };
+      let spawnCommand = command;
+      let spawnArgs: readonly string[] = commandArgs;
+      if (sandboxOn) {
+        // 白名单：任务工作区（门禁的 cwd）+ `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录。
+        const invocation = buildPidNamespaceInvocation(command, commandArgs, readHostPidNamespace(), {
+          roRoot: true,
+          writableDirs: defaultSandboxWritableDirs({
+            worktreePath: request.cwd,
+            dataDir: options.dataDir,
+          }),
+        });
+        spawnCommand = invocation.command;
+        spawnArgs = invocation.args;
       }
-      output += chunk.toString('utf8');
-      if (output.length > GATE_OUTPUT_MAX_BYTES) {
-        output = output.slice(0, GATE_OUTPUT_MAX_BYTES);
-        truncated = true;
-      }
-    };
-    child.stdout?.on('data', append);
-    child.stderr?.on('data', append);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, request.timeoutMs);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ exit: null, timedOut: false, output: `进程启动失败：${describe(error)}` });
+      const child = spawn(spawnCommand, [...spawnArgs], {
+        cwd: request.cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      let truncated = false;
+      let timedOut = false;
+      const append = (chunk: Buffer): void => {
+        if (output.length >= GATE_OUTPUT_MAX_BYTES) {
+          truncated = true;
+          return;
+        }
+        output += chunk.toString('utf8');
+        if (output.length > GATE_OUTPUT_MAX_BYTES) {
+          output = output.slice(0, GATE_OUTPUT_MAX_BYTES);
+          truncated = true;
+        }
+      };
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGKILL');
+      }, request.timeoutMs);
+      child.on('error', (error) => {
+        clearTimeout(timer);
+        resolve({ exit: null, timedOut: false, output: `进程启动失败：${describe(error)}` });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (truncated) output += `\n[stratix] 输出截断：超过 ${GATE_OUTPUT_MAX_BYTES} 字节`;
+        resolve({ exit: code, timedOut, output });
+      });
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (truncated) output += `\n[stratix] 输出截断：超过 ${GATE_OUTPUT_MAX_BYTES} 字节`;
-      resolve({ exit: code, timedOut, output });
-    });
-  });
-};
+  };
+}
 
 /** 缺省 git 口：execFile + 超时 + 16MB stdout。 */
 const execGateGit: GateGitRunner = (cwd, args) => {
@@ -393,7 +483,13 @@ export async function runDeliveryGatePipeline(
   const summary = await runGates({
     gates,
     cwd: entry.directory,
-    run: input.runGateCommand ?? spawnGateCommand,
+    run:
+      input.runGateCommand ??
+      createGateCommandRunner({
+        dataDir,
+        ...(input.env !== undefined ? { env: input.env } : {}),
+        ...(input.logger ? { logger: input.logger } : {}),
+      }),
     env: {
       SAC_BASE_COMMIT: entry.baseCommit,
       SAC_TASK_ID: task.id,

@@ -4,7 +4,9 @@
  *   ② 缺省白名单的推导（任务 worktree / `<dataDir>/tmp` / `/tmp` / worktree 的 git 目录）；
  *   ③ **真 bwrap** 冒烟（环境探测：本机没有 bwrap 就 skip 并注明）：沙箱内写 /etc/passwd 失败、
  *      写 worktree 内的文件成功；
- * 输入：临时目录（假 worktree + 假 .git 文件）+ 真 bwrap（冒烟那组）。
+ *   ④ 门禁执行器（app/services/delivery-gate-service.ts）：命令经同一 bwrap 构造器、
+ *      env 收敛到白名单（PATH / HOME / LANG / TMPDIR + 命令自带的 SAC_*）。
+ * 输入：临时目录（假 worktree + 假 .git 文件）+ spawn 打桩（门禁那一组）+ 真 bwrap（冒烟那组）。
  * 输出：jest 断言。
  * 禁止事项：
  *   1. 删 / 放宽既有断言来变绿 —— 本文件只新增断言；
@@ -12,6 +14,7 @@
  */
 
 import { spawnSync } from 'child_process';
+import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
 
@@ -27,6 +30,10 @@ import {
   resolveWorktreeGitDirs,
   SANDBOX_RO_ENV_VAR,
 } from '../services/cli-transport/pid-namespace-command';
+import {
+  createGateCommandRunner,
+  GATE_ENV_WHITELIST,
+} from '../services/delivery-gate-service';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const childProcessModule = require('child_process') as typeof import('child_process');
@@ -288,5 +295,120 @@ describe('沙箱收紧：真 bwrap 冒烟（环境探测）', () => {
     // worktree 在白名单里 ⇒ 写得进去。
     expect(result.stdout).toContain('wt_rc=0');
     expect(fs.existsSync(path.join(worktree, 'ok.txt'))).toBe(true);
+  });
+});
+
+// ============================================================================
+// 4. 门禁执行器：同一构造器 + env 白名单
+// ============================================================================
+
+describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => {
+  interface SpawnCall {
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly options: Record<string, unknown>;
+  }
+
+  let calls: SpawnCall[] = [];
+  let spawnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    calls = [];
+    spawnSpy = jest.spyOn(childProcessModule, 'spawn').mockImplementation(((
+      command: string,
+      args: readonly string[],
+      options: Record<string, unknown>
+    ) => {
+      calls.push({ command, args, options });
+      // 假子进程：够执行口组装句柄即可（stdout/stderr 是空流，close 立刻回来）。
+      const child = new EventEmitter() as unknown as {
+        pid: number;
+        kill: jest.Mock;
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        emit: (event: string, ...args: unknown[]) => boolean;
+      };
+      child.pid = 4242;
+      child.kill = jest.fn();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.emit('close', 0));
+      return child;
+    }) as unknown as typeof childProcessModule.spawn);
+  });
+
+  afterEach(() => {
+    spawnSpy.mockRestore();
+    for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('开关开（缺省）：命令经 bwrap 构造器进沙箱，env 只剩白名单 + 命令自带注入', async () => {
+    const dataDir = tempDir('stratix-sandbox-gate-');
+    const worktree = path.join(dataDir, 'task-workspaces', 't1', 'worktree');
+    fs.mkdirSync(worktree, { recursive: true });
+    const runner = createGateCommandRunner({
+      dataDir,
+      env: { PATH: '/usr/bin', HOME: '/home/x', LANG: 'C.UTF-8', TMPDIR: path.join(dataDir, 'tmp'), SECRET_TOKEN: 'leak-me' },
+    });
+
+    void runner({
+      command: 'npm run typecheck',
+      cwd: worktree,
+      timeoutMs: 5_000,
+      env: { SAC_TASK_ID: 't1' },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.command).toBe('bwrap');
+    expect(call?.args).toContain('--ro-bind');
+    // 内层还是 bash -lc（命令字符串一个字节都不丢）。
+    const inner = innerInvocation(call?.args ?? []);
+    expect(inner.command).toBe('bash');
+    expect(inner.args).toEqual(['-lc', 'npm run typecheck']);
+    // env 收敛：白名单四项 + 命令自带注入；网关的全量 env 一项都不带。
+    const env = call?.options.env as Record<string, string>;
+    expect(Object.keys(env).sort()).toEqual([...GATE_ENV_WHITELIST, 'SAC_TASK_ID'].sort());
+    expect(env.SECRET_TOKEN).toBeUndefined();
+    expect(env.SAC_TASK_ID).toBe('t1');
+  });
+
+  test('开关关（STRATIX_SANDBOX_RO=0）：不进沙箱、env 仍是全量（旧形态）', async () => {
+    const dataDir = tempDir('stratix-sandbox-gate-off-');
+    const worktree = path.join(dataDir, 'task-workspaces', 't1', 'worktree');
+    fs.mkdirSync(worktree, { recursive: true });
+    const runner = createGateCommandRunner({
+      dataDir,
+      env: { PATH: '/usr/bin', SECRET_TOKEN: 'leak-me', STRATIX_SANDBOX_RO: '0' },
+    });
+
+    void runner({ command: 'npm run typecheck', cwd: worktree, timeoutMs: 5_000 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.command).toBe('bash');
+    expect(call?.args).toEqual(['-lc', 'npm run typecheck']);
+    const env = call?.options.env as Record<string, string | undefined>;
+    expect(env.SECRET_TOKEN).toBe('leak-me');
+  });
+
+  test('开关取值非法 ⇒ 告警一行 + 按关处理', async () => {
+    const dataDir = tempDir('stratix-sandbox-gate-bad-');
+    const worktree = path.join(dataDir, 'task-workspaces', 't1', 'worktree');
+    fs.mkdirSync(worktree, { recursive: true });
+    const lines: string[] = [];
+    const runner = createGateCommandRunner({
+      dataDir,
+      env: { STRATIX_SANDBOX_RO: 'maybe' },
+      logger: (line) => lines.push(line),
+    });
+
+    void runner({ command: 'true', cwd: worktree, timeoutMs: 5_000 });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(calls[0]?.command).toBe('bash');
+    expect(lines.some((line) => line.includes(SANDBOX_RO_ENV_VAR))).toBe(true);
   });
 });
