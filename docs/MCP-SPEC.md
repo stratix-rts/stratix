@@ -2113,6 +2113,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 **唤醒票**：`issueWakeTicket({ workerId, taskHints, ttlMs })` → `{ id, secret, expiresAt }`（`src/core/task/wake-ticket.ts`）—— 票台缺省 10 分钟有效、**一次性**，幂等键是票 id；调度泵签票时显式给 `ttlMs` = 首个租约（15 分钟）+ 10 分钟 = 25 分钟（`PUMP_WAKE_TICKET_TTL_MS`，v1.32 起）。票是凭据：**只进不出**（secret 不进回执 / Notice）。票台在内存（每个服务实例一张，进程重启即清空）；本切片只提供签发函数与内存表，**泵在后续切片调用**。
 
+**会话复用（SAC E14）**：泵给 worker 起会话的复用决策由开关 `STRATIX_SESSION_REUSE` 管（缺省 off；off 时 spawn 形态与现状逐字节一致）。五槽缓存结构与决策器常数见 [SAC-SESSION-REUSE.md](SAC-SESSION-REUSE.md)—— 本开关不改任何 MCP 工具的入参语义。
+
 **幂等（§3.4 通则的例外）**：重复**认领**不产生第二个实体，回的是**同一份回执**而不是错误 —— ① 同一张票重复调用 ⇒ 回那一次的结果（票过期之后再重放 ⇒ `wake_ticket_invalid`）；② 同一 worker 已有在办的拉取式任务 ⇒ 直接回那条任务的回执（票不消费）。两种情况下 `identity` 标的都是**那条认领当时**凭的凭据，不随这次调用改写。
 
 | 错误码 | 触发 |
