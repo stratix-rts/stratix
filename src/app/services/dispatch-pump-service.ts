@@ -49,6 +49,17 @@ import {
   type WakePlan,
 } from '../../core/dispatch';
 import { defaultPolicy, type DispatchPolicy } from '../../core/dispatch-policy';
+import {
+  appendCopilotEventPacket,
+  buildEventPacket,
+  COPILOT_EVENTS_ARCHIVE_MAX,
+  COPILOT_EVENTS_DEFAULT_LIMIT,
+  COPILOT_EVENTS_FILE,
+  encodeCopilotEventPacket,
+  latestCopilotEventPackets,
+  parseCopilotEventPackets,
+  type CopilotEventPacket,
+} from '../../core/needs-you';
 import { MAX_WAKE_TICKETS, type IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask, MissionView } from '../../core/types';
 
@@ -170,6 +181,8 @@ export interface DispatchPumpOptions extends DispatchPumpSettings {
   readonly setTimer?: (callback: () => void, intervalMs: number) => () => void;
   /** leader 租约的落盘件（缺省 = `<dataDir>/dispatch-pump-leader.json`）。 */
   readonly leaseStore?: DispatchPumpLeaseStore;
+  /** 副驾事件包存档（SAC D11 ③；缺省 = `<dataDir>/copilot-events.jsonl` 的 jsonl 落盘件）。 */
+  readonly copilotEvents?: CopilotEventArchive;
 }
 
 /** 一拍里签出去的唤醒计划（读口用；票的 secret 不在这里）。 */
@@ -329,6 +342,84 @@ export function createFileLeaseStore(dataDir: string): DispatchPumpLeaseStore {
 }
 
 // ============================================================================
+// 副驾事件包存档（SAC D11 ③）
+// ============================================================================
+
+/** 副驾事件包存档的读 / 追加口（jsonl 落盘件的内存投影；组合根与测试都可注入替身）。 */
+export interface CopilotEventArchive {
+  /** 追加一份事件包（超容量滚动丢弃最旧；落盘失败只告警，不影响调用方）。 */
+  append(packet: CopilotEventPacket): void;
+  /** 取最近的 N 条，最新的在前（limit 缺省 50，收幅到容量上限）。 */
+  list(options?: { readonly limit?: number }): readonly CopilotEventPacket[];
+}
+
+/**
+ * 数据目录上的副驾事件包存档 `<dataDir>/copilot-events.jsonl`（SAC D11 ③）：
+ * 一行一份包（JSON），**只追加**；容量上限 COPILOT_EVENTS_ARCHIVE_MAX = 500 条，超限滚动丢弃最旧
+ * （未到上限走追加，到上限才整档重写 —— 事件被去重与兜底后很少发生，重写有界）。
+ *
+ * 懒加载：构造不碰磁盘，第一次 append / list 才读档（每拍一次的 tick 不为空档付 IO）；
+ * 读档的坏行跳过（parseCopilotEventPackets 计数），落盘失败只告警 —— 存档是旁路观测面，
+ * 不让任务调度为一本记不上的账停下来。
+ */
+export function createNodeCopilotEventArchive(options: {
+  readonly dataDir: string;
+  readonly logger?: (line: string) => void;
+}): CopilotEventArchive {
+  const warn = options.logger ?? ((line: string) => console.warn(line));
+  const target = path.join(options.dataDir, COPILOT_EVENTS_FILE);
+  let packets: CopilotEventPacket[] | null = null;
+
+  const ensureLoaded = (): void => {
+    if (packets !== null) return;
+    let content: string | null = null;
+    try {
+      content = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+    } catch (error) {
+      warn(`[copilot-events] 存档读不了（按空档起）：${error instanceof Error ? error.message : String(error)}`);
+    }
+    packets = [...parseCopilotEventPackets(content).packets];
+  };
+
+  return {
+    append(packet) {
+      ensureLoaded();
+      const before = packets?.length ?? 0;
+      const rolled = appendCopilotEventPacket(packets ?? [], packet);
+      packets = [...rolled];
+      // 只有真的挤掉了旧条目（档已满还追加）才整档重写；未满上限一律走追加。
+      const droppedOldest = before >= COPILOT_EVENTS_ARCHIVE_MAX;
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        if (droppedOldest) {
+          const body = `${rolled.map(encodeCopilotEventPacket).join('\n')}\n`;
+          const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+          try {
+            fs.writeFileSync(temporary, body, { flag: 'wx' });
+            fs.renameSync(temporary, target);
+          } catch (error) {
+            try {
+              fs.unlinkSync(temporary);
+            } catch {
+              // 临时文件本来就没写出来（或已经 rename 走了）：没什么可清的。
+            }
+            throw error;
+          }
+        } else {
+          fs.appendFileSync(target, `${encodeCopilotEventPacket(packet)}\n`);
+        }
+      } catch (error) {
+        warn(`[copilot-events] 存档落盘失败（内存里已记）：${error instanceof Error ? error.message : String(error)}`);
+      }
+    },
+    list(reading) {
+      ensureLoaded();
+      return latestCopilotEventPackets(packets ?? [], reading?.limit ?? COPILOT_EVENTS_DEFAULT_LIMIT);
+    },
+  };
+}
+
+// ============================================================================
 // 服务
 // ============================================================================
 
@@ -381,6 +472,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     options.ports.readPolicy === undefined ? createDispatchPolicyService({ dataDir: options.dataDir, warn }) : null;
   const capabilityStore =
     options.ports.readRegistry === undefined ? createNodeCapabilityStore({ dataDir: options.dataDir, logger: warn }) : null;
+  // 副驾事件包存档（SAC D11 ③）：懒加载落盘件 —— 构造与每拍都不碰磁盘，第一条包写入时才读档。
+  const copilotEvents =
+    options.copilotEvents ?? createNodeCopilotEventArchive({ dataDir: options.dataDir, logger: warn });
   const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
   const readRegistry =
     options.ports.readRegistry ?? ((): readonly CapabilityRecord[] => capabilityStore?.load().records ?? []);
@@ -581,6 +675,19 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
           blocks: item.blocks,
           detail: item.detail,
         });
+        // 副驾事件包（SAC D11 ③）：与事件同一份去重口径 —— 只在新记一条时追加一份包
+        // （瓶颈观察面：追加是旁路，落盘失败只告警，不影响这一拍）。
+        copilotEvents.append(
+          buildEventPacket(
+            {
+              kind: 'unmatched',
+              taskId: item.taskId,
+              unmatchedReason: item.reason,
+              detail: item.detail,
+            },
+            at,
+          ),
+        );
       }
       // 去重表跟着队列收：不在排队里的任务把它的记录删掉（上限兜底）。
       const queuedIds = new Set<string>();

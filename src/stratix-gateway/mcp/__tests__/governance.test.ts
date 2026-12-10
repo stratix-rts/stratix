@@ -11,7 +11,12 @@ import {
   createMemoryTaskDriverStateStore,
   createTaskDriverService,
 } from '../../../app/services/task-driver';
-import type { NeedsYouItem, NeedsYouKind } from '../../../core/needs-you';
+import {
+  buildEventPacket,
+  type CopilotEventPacket,
+  type NeedsYouItem,
+  type NeedsYouKind,
+} from '../../../core/needs-you';
 import { createStore, type CoreStore } from '../../../core/store';
 import {
   DEFAULT_INSTANCE_ID,
@@ -24,7 +29,7 @@ import { createCoreMcpHost } from '../context';
 import { McpToolError } from '../envelope';
 import { buildToolRegistry } from '../registry';
 import { DEFAULT_MCP_TOOLS } from '../server';
-import { copilotStatusTool, missionReadyTool, readNeedsYou } from '../tools/governance';
+import { copilotStatusTool, missionReadyTool, readCopilotEvents, readNeedsYou } from '../tools/governance';
 import type { McpHost, ToolSpec } from '../types';
 
 function mission(
@@ -820,5 +825,48 @@ describe('readNeedsYou：对外读口与 stratix_copilot_status 的 needs_you �
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('readCopilotEvents（SAC D11 ③：副驾事件包的只读读口）', () => {
+  const packetAt = (n: number): CopilotEventPacket =>
+    buildEventPacket({ kind: 'unmatched', taskId: `t-${n}`, unmatchedReason: 'tier' }, 1000 + n);
+
+  test('宿主没有存档读口 ⇒ not_available（如实报，不冒充「没有事件包」）', () => {
+    const section = readCopilotEvents({});
+    expect(section.source).toEqual({ status: 'not_available', reason: expect.any(String) });
+    expect(section.returned).toBe(0);
+    expect(section.packets).toEqual([]);
+    expect(readCopilotEvents({ copilotEvents: null }).source.status).toBe('not_available');
+  });
+
+  test('有读口 ⇒ available：最近的事件包最新的在前，limit 传给存档并原样带出（缺省 50）', () => {
+    let archive: readonly CopilotEventPacket[] = [];
+    const host = {
+      copilotEvents: {
+        list: (options?: { readonly limit?: number }) => [...archive].slice(-(options?.limit ?? 50)).reverse(),
+      },
+    };
+    archive = [packetAt(1), packetAt(2), packetAt(3)];
+    const section = readCopilotEvents(host);
+    expect(section.source).toEqual({ status: 'available' });
+    expect(section.limit).toBe(50);
+    expect(section.returned).toBe(3);
+    expect(section.packets.map((packet) => packet.taskId)).toEqual(['t-3', 't-2', 't-1']);
+    expect(readCopilotEvents(host, 7).packets.map((packet) => packet.taskId)).toEqual(['t-3', 't-2', 't-1']);
+    expect(readCopilotEvents(host, 7).limit).toBe(7);
+  });
+
+  test('读口抛错 ⇒ unavailable（读失败不吞，不冒充「没有事件包」）', () => {
+    const section = readCopilotEvents({
+      copilotEvents: {
+        list: () => {
+          throw new Error('存档读不了');
+        },
+      },
+    });
+    expect(section.source).toEqual({ status: 'unavailable', reason: '存档读不了' });
+    expect(section.packets).toEqual([]);
+    expect(section.returned).toBe(0);
   });
 });

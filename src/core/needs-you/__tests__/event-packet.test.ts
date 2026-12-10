@@ -1,0 +1,227 @@
+/**
+ * 文件职责：`core/needs-you/event-packet`（副驾事件包，SAC D11）的纯函数用例。
+ * 覆盖：五类来源各一例（①）、specExcerpt 的 1500 码点硬预算、可选键缺省不出现键、
+ *   jsonl 存档的滚动丢弃（③）与逐行编解码容错、取最近 N 条的方向与截幅、纯函数快照（④）。
+ * 时钟一律显式传 now：纯函数的用例不依赖真实时钟。
+ */
+
+import {
+  appendCopilotEventPacket,
+  buildEventPacket,
+  COPILOT_EVENTS_ARCHIVE_MAX,
+  COPILOT_EVENTS_DEFAULT_LIMIT,
+  encodeCopilotEventPacket,
+  latestCopilotEventPackets,
+  parseCopilotEventPackets,
+  SPEC_EXCERPT_MAX_CODE_POINTS,
+  taskQuestionReason,
+  type CopilotEventPacket,
+} from '../event-packet';
+
+const NOW = 1_765_000_000_000;
+
+describe('buildEventPacket：五类来源各一例（SAC D11 ①）', () => {
+  test('gates_exhausted：门禁两轮未过 —— 带 gateSummary 与 spec 摘录', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'gates_exhausted',
+        taskId: 'task-1',
+        title: '修登录页',
+        spec: '修好登录页的表单校验',
+        gateSummary: 'typecheck 2 处错误；eslint 1 处错误',
+      },
+      NOW,
+    );
+    expect(packet).toStrictEqual({
+      kind: 'gates_exhausted',
+      taskId: 'task-1',
+      title: '修登录页',
+      reason: '交付门禁两轮未过，转副驾处理',
+      context: {
+        specExcerpt: '修好登录页的表单校验',
+        gateSummary: 'typecheck 2 处错误；eslint 1 处错误',
+      },
+      createdAt: NOW,
+    });
+  });
+
+  test('review_changes_overflow：评审打回超限 —— diffStat 进 context', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'review_changes_overflow',
+        taskId: 'task-2',
+        detail: '第 3 次评审仍是 request_changes',
+        diffStat: ' 3 files changed, 42 insertions(+), 7 deletions(-)',
+      },
+      NOW,
+    );
+    expect(packet).toStrictEqual({
+      kind: 'review_changes_overflow',
+      taskId: 'task-2',
+      title: '任务 task-2',
+      reason: '第 3 次评审仍是 request_changes',
+      context: { diffStat: ' 3 files changed, 42 insertions(+), 7 deletions(-)' },
+      createdAt: NOW,
+    });
+  });
+
+  test('unmatched：排队太久无人可领 —— 原因码进 context，detail 作 reason', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'unmatched',
+        taskId: 'task-3',
+        unmatchedReason: 'no_worker',
+        detail: '登记表里没有合格 worker 画像',
+      },
+      NOW,
+    );
+    expect(packet).toStrictEqual({
+      kind: 'unmatched',
+      taskId: 'task-3',
+      title: '任务 task-3',
+      reason: '登记表里没有合格 worker 画像',
+      context: { unmatchedReason: 'no_worker' },
+      createdAt: NOW,
+    });
+  });
+
+  test('task_question：worker 阻塞提问 —— 提问原文进 context，带假设追加假设句', () => {
+    const withAssumption = buildEventPacket(
+      {
+        kind: 'task_question',
+        taskId: 'task-4',
+        question: { text: '日志放哪？', assumption: '先放 /tmp' },
+      },
+      NOW,
+    );
+    expect(withAssumption).toStrictEqual({
+      kind: 'task_question',
+      taskId: 'task-4',
+      title: '任务 task-4',
+      reason: 'worker 阻塞在提问上，等回答：日志放哪？；worker 的假设：先放 /tmp',
+      context: { question: '日志放哪？' },
+      createdAt: NOW,
+    });
+    const withoutAssumption = buildEventPacket(
+      { kind: 'task_question', taskId: 'task-4', question: { text: '用哪个分支？' } },
+      NOW,
+    );
+    expect(withoutAssumption.reason).toBe('worker 阻塞在提问上，等回答：用哪个分支？');
+    expect(withoutAssumption.context).toStrictEqual({ question: '用哪个分支？' });
+  });
+
+  test('worker_exited_without_result：回合结束没有交付', () => {
+    const packet = buildEventPacket(
+      { kind: 'worker_exited_without_result', taskId: 'task-5', spec: '跑完回归', detail: '会话结束，没报结局' },
+      NOW,
+    );
+    expect(packet).toStrictEqual({
+      kind: 'worker_exited_without_result',
+      taskId: 'task-5',
+      title: '任务 task-5',
+      reason: '会话结束，没报结局',
+      context: { specExcerpt: '跑完回归' },
+      createdAt: NOW,
+    });
+  });
+});
+
+describe('buildEventPacket：拼装口径', () => {
+  test('specExcerpt 按码点截到 1500（不切坏代理对）；没给 spec 不出现键', () => {
+    // 1499 个 BMP 字符 + 1 个增补平面字符 = 1500 码点；再补 5 个码点必被截。
+    const head = '字'.repeat(1499);
+    const spec = `${head}𝄞𝄞𝄞`;
+    const packet = buildEventPacket({ kind: 'gates_exhausted', taskId: 't', spec, gateSummary: 'g' }, NOW);
+    expect(Array.from(packet.context.specExcerpt ?? '').length).toBe(SPEC_EXCERPT_MAX_CODE_POINTS);
+    // 截断落在增补平面字符的边界上：末尾字符必须是完整的 𝄞，不出现孤立代理项。
+    expect((packet.context.specExcerpt ?? '').codePointAt(1499)).toBe(0x1d11e);
+    const bare = buildEventPacket({ kind: 'gates_exhausted', taskId: 't', gateSummary: 'g' }, NOW);
+    expect('specExcerpt' in bare.context).toBe(false);
+  });
+
+  test('缺省 reason 按 kind 给；空白 taskId / title 不出现 taskId 键、标题回退「任务」', () => {
+    const packet = buildEventPacket({ kind: 'unmatched', taskId: '  ', unmatchedReason: 'pool_budget' }, NOW);
+    expect('taskId' in packet).toBe(false);
+    expect(packet.title).toBe('任务');
+    expect(packet.reason).toBe('排队超过时限仍无人可领（pool_budget）');
+    expect(packet.context).toStrictEqual({ unmatchedReason: 'pool_budget' });
+  });
+
+  test('now 缺省取调用时刻；非有限数（NaN）同样回缺省，不进包', () => {
+    const before = Date.now();
+    const packet = buildEventPacket({ kind: 'unmatched', taskId: 't', unmatchedReason: 'mutex' });
+    const after = Date.now();
+    expect(packet.createdAt).toBeGreaterThanOrEqual(before);
+    expect(packet.createdAt).toBeLessThanOrEqual(after);
+    const nanPacket = buildEventPacket({ kind: 'unmatched', taskId: 't', unmatchedReason: 'mutex' }, Number.NaN);
+    expect(nanPacket.createdAt).toBeGreaterThanOrEqual(before);
+    expect(nanPacket.createdAt).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe('taskQuestionReason：与 needs-you task_question detail 同一句（SAC D11 ② 的钉子）', () => {
+  test('带 / 不带假设的两句逐字一致', () => {
+    expect(taskQuestionReason({ text: '日志放哪？', assumption: '先放 /tmp' })).toBe(
+      'worker 阻塞在提问上，等回答：日志放哪？；worker 的假设：先放 /tmp',
+    );
+    expect(taskQuestionReason({ text: '用哪个分支？' })).toBe('worker 阻塞在提问上，等回答：用哪个分支？');
+  });
+});
+
+describe('jsonl 存档纯逻辑（SAC D11 ③）', () => {
+  const packetAt = (n: number): CopilotEventPacket =>
+    buildEventPacket({ kind: 'unmatched', taskId: `task-${n}`, unmatchedReason: 'no_worker' }, NOW + n);
+
+  test('append 超上限滚动丢弃最旧：500 → 501 丢第一条，留下的是最后 500 条', () => {
+    let archive: readonly CopilotEventPacket[] = [];
+    for (let n = 1; n <= COPILOT_EVENTS_ARCHIVE_MAX + 1; n += 1) {
+      archive = appendCopilotEventPacket(archive, packetAt(n));
+    }
+    expect(archive.length).toBe(COPILOT_EVENTS_ARCHIVE_MAX);
+    expect(archive[0]).toStrictEqual(packetAt(2));
+    expect(archive[archive.length - 1]).toStrictEqual(packetAt(COPILOT_EVENTS_ARCHIVE_MAX + 1));
+  });
+
+  test('append 的上限可用入参收窄；非正 / 非有限的上限回缺省 500', () => {
+    let archive: readonly CopilotEventPacket[] = [];
+    for (let n = 1; n <= 4; n += 1) archive = appendCopilotEventPacket(archive, packetAt(n), 3);
+    expect(archive.map((p) => p.taskId)).toStrictEqual(['task-2', 'task-3', 'task-4']);
+    expect(appendCopilotEventPacket([packetAt(1)], packetAt(2), Number.NaN).length).toBe(2);
+  });
+
+  test('encode ⇄ parse 往返：逐行编码后整体解析回同一份列表', () => {
+    const packets = [packetAt(1), packetAt(2), packetAt(3)];
+    const content = packets.map(encodeCopilotEventPacket).join('\n');
+    expect(parseCopilotEventPackets(content)).toStrictEqual({ packets, skipped: 0 });
+    expect(parseCopilotEventPackets('')).toStrictEqual({ packets: [], skipped: 0 });
+    expect(parseCopilotEventPackets(null)).toStrictEqual({ packets: [], skipped: 0 });
+  });
+
+  test('坏行跳过并计数（残缺 JSON / kind 不在词表 / 字段缺型），不冒充「没有事件」', () => {
+    const good = encodeCopilotEventPacket(packetAt(1));
+    const content = [
+      good,
+      '{broken json',
+      JSON.stringify({ kind: 'not_a_kind', title: 'x', reason: 'y', context: {}, createdAt: NOW }),
+      JSON.stringify({ kind: 'unmatched', title: 'x', reason: 'y', createdAt: NOW }), // context 缺
+      JSON.stringify({ kind: 'unmatched', title: 'x', reason: 'y', context: {}, createdAt: 'soon' }), // createdAt 非数
+      '',
+    ].join('\n');
+    const parsed = parseCopilotEventPackets(content);
+    expect(parsed.packets.length).toBe(1);
+    expect(parsed.packets[0]).toStrictEqual(packetAt(1));
+    expect(parsed.skipped).toBe(4);
+  });
+
+  test('latestCopilotEventPackets：最新的在前；limit 缺省 50；上限收到 500；0 / 负数给空', () => {
+    const archive: readonly CopilotEventPacket[] = Array.from({ length: 60 }, (_, i) => packetAt(i + 1));
+    const recent = latestCopilotEventPackets(archive);
+    expect(recent.length).toBe(COPILOT_EVENTS_DEFAULT_LIMIT);
+    expect(recent[0]).toStrictEqual(packetAt(60));
+    expect(recent[recent.length - 1]).toStrictEqual(packetAt(11));
+    expect(latestCopilotEventPackets(archive, 2).map((p) => p.taskId)).toStrictEqual(['task-60', 'task-59']);
+    expect(latestCopilotEventPackets(archive, 0)).toStrictEqual([]);
+    expect(latestCopilotEventPackets(archive, -3)).toStrictEqual([]);
+    expect(latestCopilotEventPackets(archive, Number.NaN)).toStrictEqual([]);
+  });
+});

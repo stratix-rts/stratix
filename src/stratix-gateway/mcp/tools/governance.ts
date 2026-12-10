@@ -16,6 +16,8 @@ import {
 } from '../../../core/mission';
 import {
   buildNeedsYouSummary,
+  COPILOT_EVENTS_DEFAULT_LIMIT,
+  type CopilotEventPacket,
   type NeedsYouEvalLoopInput,
   type NeedsYouSummary,
 } from '../../../core/needs-you';
@@ -566,4 +568,61 @@ export function readNeedsYou(host: NeedsYouReadHost, instanceId: string, now: nu
   const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
   const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
   return needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now });
+}
+
+/* ------------------------------------------------------------------ *
+ * 副驾事件包的只读读口（SAC D11 ③：`GET /api/copilot-events` 的数据面）
+ * ------------------------------------------------------------------ */
+
+/** 副驾事件包存档的最小只读端口：`<dataDir>/copilot-events.jsonl` 的落盘件（app 层
+ *  `createNodeCopilotEventArchive`）或它的注入替身都满足这个结构。 */
+export type CopilotEventsReadPort = {
+  readonly list: (options?: { readonly limit?: number }) => readonly CopilotEventPacket[];
+};
+
+/** 副驾事件包存档的数据源状态：available / not_available（宿主没有读口）/ unavailable（读抛错，不吞）。 */
+export type CopilotEventsSourceStatus =
+  | { readonly status: 'available' }
+  | { readonly status: 'not_available'; readonly reason: string }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+/** `GET /api/copilot-events` 的回包段：最近的事件包（**最新的在前**）+ 逐路如实报数据源在不在。 */
+export interface CopilotEventsSection {
+  readonly source: CopilotEventsSourceStatus;
+  /** 本次读的条数上限（= 调用方给的 limit，缺省 50）。 */
+  readonly limit: number;
+  /** 实际返回的条数（source 非 available 时为 0）。 */
+  readonly returned: number;
+  /** 最近的事件包，最新的在前；存档里认不了的坏行不在列表里（落盘件读的时候另有计数）。 */
+  readonly packets: readonly CopilotEventPacket[];
+}
+
+const COPILOT_EVENTS_NOT_AVAILABLE_REASON = '本进程没有副驾事件包存档读口（未接 dataDir 的宿主）';
+
+/**
+ * 副驾事件包的对外读口（SAC D11 ③）—— **纯读**：不写档、不缓存。
+ * 与「需要你」读口（readNeedsYou）同一款纪律：界面不能调 MCP，但读口只能有一份真相；
+ * HTTP 读口（`GET /api/copilot-events?limit=<N>`）与未来的 MCP 查询工具都走这一个函数。
+ *
+ * 读失败不吞（与 gap_ledger / 自循环一路同款）：存档读不了如实报 unavailable，不冒充「没有事件包」。
+ */
+export function readCopilotEvents(
+  host: { readonly copilotEvents?: CopilotEventsReadPort | null },
+  limit: number = COPILOT_EVENTS_DEFAULT_LIMIT,
+): CopilotEventsSection {
+  if (!host.copilotEvents) {
+    return { source: { status: 'not_available', reason: COPILOT_EVENTS_NOT_AVAILABLE_REASON }, limit, returned: 0, packets: [] };
+  }
+  let packets: readonly CopilotEventPacket[];
+  try {
+    packets = host.copilotEvents.list({ limit });
+  } catch (error) {
+    return {
+      source: { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) },
+      limit,
+      returned: 0,
+      packets: [],
+    };
+  }
+  return { source: { status: 'available' }, limit, returned: packets.length, packets };
 }

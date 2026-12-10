@@ -36,6 +36,13 @@ import {
   type WakeTicketTable,
 } from '../../core/task';
 import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../core/types';
+import {
+  COPILOT_EVENTS_FILE,
+  buildEventPacket,
+  encodeCopilotEventPacket,
+  parseCopilotEventPackets,
+  type CopilotEventPacket,
+} from '../../core/needs-you';
 
 import { createDispatchPolicyService } from '../services/dispatch-policy-service';
 import {
@@ -44,11 +51,13 @@ import {
   PUMP_WAKE_TICKET_TTL_MS,
   createDispatchPumpService,
   createFileLeaseStore,
+  createNodeCopilotEventArchive,
   dispatchPumpUnavailableResponse,
   parseWakeSwitch,
   type DispatchPumpLeaseStore,
   type DispatchPumpService,
   type DispatchPumpWake,
+  type CopilotEventArchive,
   type PumpTickReport,
 } from '../services/dispatch-pump-service';
 import { createNodeCapabilityStore } from '../services/persistence/capability-store';
@@ -150,6 +159,8 @@ interface HarnessOptions {
   readonly intervalMs?: number;
   readonly tuning?: Partial<PumpTuning>;
   readonly leaseStore?: DispatchPumpLeaseStore;
+  /** 注入副驾事件包存档（缺省 = 数据目录上的 jsonl 落盘件）。 */
+  readonly copilotEvents?: CopilotEventArchive;
 }
 
 function harness(options: HarnessOptions): Harness {
@@ -171,6 +182,7 @@ function harness(options: HarnessOptions): Harness {
     intervalMs: options.intervalMs,
     tuning: options.tuning,
     leaseStore: options.leaseStore,
+    ...(options.copilotEvents ? { copilotEvents: options.copilotEvents } : {}),
     wake: (plan, ticket) => {
       wakes.push({ plan, ticket });
     },
@@ -1196,5 +1208,140 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     expect(invalid).toMatchObject({ ok: false });
     if (!invalid.ok) expect(invalid.error).not.toContain('true');
     expect(DISPATCH_WAKE_ENV_VAR).toBe('STRATIX_DISPATCH_WAKE');
+  });
+});
+
+describe('调度泵服务：副驾事件包出口（SAC D11 ③）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('unmatched 出口追加事件包到 <dataDir>/copilot-events.jsonl；同一任务同一原因只追加一次；原因变了再追加', async () => {
+    const waited = 11 * 60_000;
+    const hard = task('hard', { difficulty: 'hard', createdAt: T0 - waited });
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [hard] });
+    const archivePath = path.join(root, COPILOT_EVENTS_FILE);
+    // 懒加载：没事件没落盘（构造与每拍都不为空档付 IO）。
+    expect(fs.existsSync(archivePath)).toBe(false);
+
+    const first = await tickOf(h.service, T0);
+    expect(first.unmatchedNew).toBe(1);
+    const afterFirst = parseCopilotEventPackets(fs.readFileSync(archivePath, 'utf8'));
+    expect(afterFirst.skipped).toBe(0);
+    expect(afterFirst.packets).toStrictEqual([
+      buildEventPacket(
+        { kind: 'unmatched', taskId: 'hard', unmatchedReason: 'tier', detail: first.unmatched[0]?.detail },
+        T0,
+      ),
+    ]);
+
+    // 下一拍同一个原因 ⇒ 不重复追加（与 task.unmatched 事件同一份去重口径）。
+    h.setClock(T0 + INTERVAL);
+    const second = await tickOf(h.service, T0 + INTERVAL);
+    expect(second.unmatchedNew).toBe(0);
+    expect(parseCopilotEventPackets(fs.readFileSync(archivePath, 'utf8')).packets).toHaveLength(1);
+
+    // 原因变了（登记表整个没了 ⇒ 挡下的门变成 no_worker）⇒ 去重签名变了 ⇒ 再追加一份包
+    //（与 task.unmatched 事件同口径：UnmatchedReason 粗词不变，变的是 blocks / 说明）。
+    h.setRegistry([]);
+    h.setClock(T0 + 2 * INTERVAL);
+    const third = await tickOf(h.service, T0 + 2 * INTERVAL);
+    expect(third.unmatchedNew).toBe(1);
+    const packets = parseCopilotEventPackets(fs.readFileSync(archivePath, 'utf8')).packets;
+    expect(packets).toHaveLength(2);
+    expect(packets[1]).toMatchObject({ kind: 'unmatched', taskId: 'hard' });
+    expect(packets[1].reason).not.toBe(packets[0].reason);
+
+    // 存档读口（读口 `GET /api/copilot-events` 的数据面）：最新的在前。
+    const archive = createNodeCopilotEventArchive({ dataDir: root });
+    expect(archive.list({ limit: 5 }).map((packet) => packet.createdAt)).toEqual([
+      T0 + 2 * INTERVAL,
+      T0,
+    ]);
+    h.service.stop();
+  });
+
+  test('copilotEvents 选项可注入替身；注入后缺省落盘件不动', async () => {
+    const appended: CopilotEventPacket[] = [];
+    const memory: CopilotEventArchive = {
+      append: (packet) => appended.push(packet),
+      list: ({ limit } = {}) => [...appended].slice(-(limit ?? 50)).reverse(),
+    };
+    const waited = 11 * 60_000;
+    const hard = task('hard', { difficulty: 'hard', createdAt: T0 - waited });
+    const h = harness({ dataDir: root, holderId: 'pump-a', tasks: [hard], copilotEvents: memory });
+    await tickOf(h.service, T0);
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toMatchObject({ kind: 'unmatched', taskId: 'hard', context: { unmatchedReason: 'tier' } });
+    expect(fs.existsSync(path.join(root, COPILOT_EVENTS_FILE))).toBe(false);
+    h.service.stop();
+  });
+});
+
+describe('createNodeCopilotEventArchive：jsonl 落盘件（SAC D11 ③）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const packetAt = (n: number, at = T0 + n): CopilotEventPacket =>
+    buildEventPacket({ kind: 'unmatched', taskId: `t-${n}`, unmatchedReason: 'tier' }, at);
+
+  test('懒加载 + 追加 + list（最新的在前、limit 缺省收幅）；换新实例从盘上读同一份', () => {
+    const archive = createNodeCopilotEventArchive({ dataDir: root });
+    const archivePath = path.join(root, COPILOT_EVENTS_FILE);
+    expect(fs.existsSync(archivePath)).toBe(false);
+    expect(archive.list()).toEqual([]);
+    expect(fs.existsSync(archivePath)).toBe(false);
+    const one = packetAt(1);
+    const two = packetAt(2);
+    archive.append(one);
+    archive.append(two);
+    expect(fs.readFileSync(archivePath, 'utf8').split('\n').filter((line) => line.trim() !== '')).toHaveLength(2);
+    expect(archive.list()).toEqual([two, one]);
+    expect(archive.list({ limit: 1 })).toEqual([two]);
+    const again = createNodeCopilotEventArchive({ dataDir: root });
+    expect(again.list()).toEqual([two, one]);
+  });
+
+  test('滚动丢弃最旧：档满后再追加走整档重写，档里留下的是最后 500 条', () => {
+    const archivePath = path.join(root, COPILOT_EVENTS_FILE);
+    // 预置 499 条（模拟历史档，直接写文件）。
+    const seeded = Array.from({ length: 499 }, (_, i) => encodeCopilotEventPacket(packetAt(i)));
+    fs.writeFileSync(archivePath, `${seeded.join('\n')}\n`);
+    const archive = createNodeCopilotEventArchive({ dataDir: root });
+    archive.append(packetAt(499, T0 + 499)); // 第 500 条：仍走追加
+    expect(fs.readFileSync(archivePath, 'utf8').split('\n').filter((line) => line.trim() !== '')).toHaveLength(500);
+    archive.append(packetAt(500, T0 + 500)); // 挤掉最旧 ⇒ 整档重写
+    const after = parseCopilotEventPackets(fs.readFileSync(archivePath, 'utf8'));
+    expect(after.packets).toHaveLength(500);
+    expect(after.packets[0]).toMatchObject({ taskId: 't-1' });
+    expect(after.packets[499]).toMatchObject({ taskId: 't-500' });
+    expect(archive.list({ limit: 1 })[0]).toMatchObject({ taskId: 't-500' });
+  });
+
+  test('档里的坏行跳过（不冒充空档整档重写掉）；落盘失败只告警不抛', () => {
+    const archivePath = path.join(root, COPILOT_EVENTS_FILE);
+    fs.writeFileSync(
+      archivePath,
+      ['{broken json', encodeCopilotEventPacket(packetAt(1)), ''].join('\n'),
+    );
+    const archive = createNodeCopilotEventArchive({ dataDir: root });
+    expect(archive.list()).toEqual([packetAt(1)]);
+    // 落盘目标撞上同名目录：读档告警一条、追加失败告警一条，都不抛（旁路观测面不拦任务调度）。
+    fs.rmSync(archivePath);
+    fs.mkdirSync(archivePath);
+    const warns: string[] = [];
+    const failing = createNodeCopilotEventArchive({ dataDir: root, logger: (line) => warns.push(line) });
+    expect(() => failing.append(packetAt(2))).not.toThrow();
+    expect(warns.length).toBeGreaterThanOrEqual(1);
+    expect(warns.some((line) => line.includes('[copilot-events]'))).toBe(true);
   });
 });
