@@ -2015,8 +2015,8 @@ export type PullHeartbeatOutcome =
 
 // ---- 拉取式任务：显式结局 complete / fail / question 与回合收尾（SAC B04）----
 
-/** 结局调用的 worker 身份来源（与认领同一把尺）：票 / 作用域令牌 / driver 兜底。 */
-export type PullTaskResultIdentity = 'wake_ticket' | 'scope_token' | 'driver-fallback';
+/** 结局调用的 worker 身份来源（与认领同一个词表）：票 / driver 兜底。 */
+export type PullTaskResultIdentity = 'wake_ticket' | 'driver-fallback';
 
 /** 三个结局工具共用的寻址与身份（driver 兜底的授权在入口层做过，这里只认身份）。 */
 export interface PullTaskResultAddress {
@@ -2025,7 +2025,7 @@ export interface PullTaskResultAddress {
   readonly wakeTicket?: string;
   /** 没有票时的身份（自报）。 */
   readonly workerId?: string;
-  /** 作用域令牌带来的认领 epoch（DESIGN §9.6：旧 epoch 的结局一律作废）。 */
+  /** 调用方显式给的认领 epoch（MCP 入参 claim_epoch，取自认领回执）：给了就必须等于任务当前的认领 epoch（DESIGN §9.6：旧 epoch 的结局一律作废）。 */
   readonly claimEpoch?: number;
 }
 
@@ -3085,6 +3085,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
    * 没有票 ⇒ 自报的 worker_id（driver 兜底的授权在入口层做过）。
+   * claim_epoch 给了就一并交给持有校验：与任务当前的认领 epoch 对不上 ⇒ claim_epoch_mismatch（fencing）。
    */
   const resolvePullResultHolder = (
     request: PullTaskResultAddress,
@@ -3124,7 +3125,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     return {
       holder: { taskId: request.taskId, workerId: request.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
-      identity: claimEpoch !== undefined ? 'scope_token' : 'driver-fallback',
+      identity: 'driver-fallback',
     };
   };
 

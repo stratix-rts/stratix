@@ -223,7 +223,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['summary', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['commit', 'driver', 'summary', 'task_id', 'wake_ticket', 'worker_id']
+      ['claim_epoch', 'commit', 'driver', 'summary', 'task_id', 'wake_ticket', 'worker_id']
     );
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
   });
@@ -234,7 +234,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['detail', 'reason_code', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['detail', 'driver', 'reason_code', 'task_id', 'wake_ticket', 'worker_id']
+      ['claim_epoch', 'detail', 'driver', 'reason_code', 'task_id', 'wake_ticket', 'worker_id']
     );
     expect(schema.properties?.reason_code?.enum).toEqual([...PULL_TASK_FAIL_REASON_CODES]);
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
@@ -246,7 +246,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['blocking', 'question', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['assumption', 'blocking', 'driver', 'question', 'task_id', 'wake_ticket', 'worker_id']
+      ['assumption', 'blocking', 'claim_epoch', 'driver', 'question', 'task_id', 'wake_ticket', 'worker_id']
     );
     expect(schema.properties?.blocking?.type).toBe('boolean');
     // 阻塞与否没有缺省值：缺省会把阻塞问题悄悄变成非阻塞，人就永远看不到它。
@@ -498,6 +498,32 @@ describe('worker 协议：身份与 claim 同一把尺', () => {
       expect(error.code).toBe('invalid_arguments');
     }
     expect([ports.complete, ports.fail, ports.question]).toEqual([[], [], []]);
+  });
+
+  it('claim_epoch（可选的 fencing 入参，三件同款）：给了 ⇒ 原样交给结局口；不给 ⇒ 请求里没有这个键', async () => {
+    const { host, ports } = stubHost();
+    const server = serverOf(host);
+    await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: 3 });
+    await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, claim_epoch: 3, worker_id: undefined, wake_ticket: 'secret-1' });
+    await callTool(server, 'stratix_task_question', { ...QUESTION_ARGS, claim_epoch: 3 });
+    expect(ports.complete[0]).toMatchObject({ taskId: TASK, workerId: WORKER, claimEpoch: 3 });
+    expect(ports.fail[0]).toMatchObject({ taskId: TASK, wakeTicket: 'secret-1', claimEpoch: 3 });
+    expect(ports.question[0]).toMatchObject({ taskId: TASK, workerId: WORKER, claimEpoch: 3 });
+    await callTool(server, 'stratix_task_complete', COMPLETE_ARGS);
+    expect(ports.complete[1]).not.toHaveProperty('claimEpoch');
+  });
+
+  it('claim_epoch 不是正整数（0 / 负数 / 小数 / 字符串 / 布尔 / null / 超出安全整数）⇒ invalid_arguments，不碰结局口', async () => {
+    const { host, ports } = stubHost();
+    const server = serverOf(host);
+    for (const claimEpoch of [0, -1, 1.5, '3', true, null, Number.MAX_SAFE_INTEGER + 1]) {
+      const error = await failureOf(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: claimEpoch });
+      expect(error.code).toBe('invalid_arguments');
+      expect(error.message).toContain('claim_epoch');
+    }
+    expect([ports.complete, ports.fail, ports.question]).toEqual([[], [], []]);
+    // schema 上也写明是 ≥ 1 的整数（客户端在发请求前就能拦）。
+    for (const tool of TOOLS) expect(tool.inputSchema.properties?.claim_epoch).toMatchObject({ type: 'integer', minimum: 1 });
   });
 });
 

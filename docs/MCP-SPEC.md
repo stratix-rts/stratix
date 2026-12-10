@@ -2173,7 +2173,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 **三件结局工具共用的口径**（§2.34 / §2.35 / §2.36）：
 
 - **只对调用方持有的在办 pull 任务生效**，与 `stratix_task_claim` 同一把尺判 worker 身份：带 `wake_ticket` ⇒ 身份来自票、不问 driver，且 `task_id` 必须**等于这张票换来的那条任务**（票已换成别的任务 ⇒ `wake_ticket_invalid`）；没有票 ⇒ 自报 `worker_id`，鉴权退回 driver 授权（`driver_not_active`）。带 `st_…` 作用域令牌（§4.5）时，`task_id` 必须等于令牌绑定的任务，否则入口的中央 scope guard 直接回 `task_scope_violation`（此时身份仍要带 `wake_ticket` 或 `worker_id`：守门不把令牌里的身份交给工具）。
-- **持有校验**（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在 app 层 `task-service` 的一个同步段里）：任务不在 ⇒ `task_not_found`；不是 pull 任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下 ⇒ `task_not_held`（`details.reason` 说明是哪一种）；租约已过期（`claim_epoch` 已递增）或给出的 epoch 对不上 ⇒ `claim_epoch_mismatch`（DESIGN §9.6：旧 epoch 的结局一律作废）。
+- **持有校验**（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在 app 层 `task-service` 的一个同步段里）：任务不在 ⇒ `task_not_found`；不是 pull 任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下 ⇒ `task_not_held`（`details.reason` 说明是哪一种）；租约已过期（`claim_epoch` 已递增）或给出的 epoch 对不上 ⇒ `claim_epoch_mismatch`（DESIGN §9.6：旧 epoch 的结局一律作废）。「给出的 epoch」就是三件工具的可选入参 `claim_epoch`（取 `stratix_task_claim` 回执里的那个）：同一个 worker 租约过期后重新认领时，旧回合还活着、自报的还是同一个 `worker_id` —— 只比 worker id 挡不住，靠它挡；不带 ⇒ 只按 worker id 与租约状态判。
 - **不在副驾白名单里**：这三件是 worker 用的（副驾只入队，§2.31）。
 - **回合结束不算交付**：`source = pull` 的任务，transport 结束时若没收到显式的 complete / fail，收尾成 `failed`、原因 `worker_exited_without_result`、`pipeline.attempts + 1`、output 带输出尾部 —— 这条规则**不是 MCP 工具**，是 app 层 `task-service` 的服务入口 `endPullTaskRound`（纯函数裁决 `adjudicateWorkerRoundEnd`）；push 任务不受影响。阻塞提问挂起（`pipeline.stage = needs_copilot`）时回合结束**不判失败**（worker 在等回答）。调用方带上这一轮起跑时的认领 epoch（`claimEpoch`）就做 fencing（DESIGN §9.6）：任务已被重新认领 ⇒ 这一轮是旧回合，不动它（`stale_round`）；租约到点了但还没人重新认领的，仍按失败收。
 
@@ -2187,7 +2187,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。
 > 回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。
 > 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
-> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/
 > task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
 > driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
 
@@ -2202,7 +2202,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
     "commit": { "type": "string", "minLength": 1, "maxLength": 100, "description": "提交号（可选）：记进任务现场（pipeline.commit）。" },
     "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
     "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
-    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" }
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。" }
   },
   "required": ["task_id", "summary"],
   "additionalProperties": false
@@ -2225,7 +2226,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 | 错误码 | 触发 |
 |--------|------|
 | `task_not_held` | 不是 pull 任务（`details.reason = not_pull`）/ 不在 `running`（`not_running`；终态不改写历史）/ 没有认领记录（`no_claim`）/ 在别的 worker 名下（`other_worker`，文案不泄露持有者是谁）；`details` 另带 `task_id` 与任务此刻的 `status`（不可重试） |
-| `claim_epoch_mismatch` | 租约已过期（认领记录上落了 `expiredAt`、`claim_epoch` 已递增）：旧 epoch 的结局一律作废；`details` 带 `task_id` 与 `status`（不可重试） |
+| `claim_epoch_mismatch` | 租约已过期（认领记录上落了 `expiredAt`、`claim_epoch` 已递增）：旧 epoch 的结局一律作废；或入参 `claim_epoch` 与任务当前的认领 epoch 对不上（同一个 worker 重新认领后，旧回合晚到的结局）；`details` 带 `task_id` 与 `status`（不可重试） |
 | `task_not_found` | 任务 id 不在状态里（不可重试） |
 | `wake_ticket_invalid` | 票未知 / 已回收，或这张票换来的是**别的**任务（`task_id` 与票绑定的任务不符）（不可重试；不带 `details`） |
 | `driver_not_active` | 没有票、`driver`（缺省 = 当前 MCP 端点身份）不是项目活跃驱动者 |
@@ -2249,7 +2250,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，
 > 任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。
 > 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
-> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/
 > task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
 > driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
 
@@ -2264,7 +2265,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
     "detail": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "具体说明（卡在哪、试过什么；成为 output 的一部分，最长 2000 字）。" },
     "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
     "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
-    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" }
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。" }
   },
   "required": ["task_id", "reason_code", "detail"],
   "additionalProperties": false
@@ -2306,7 +2308,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > 边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；
 > 没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具只管问，不管答：回答（steer）不在本工具。
 > 错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/
-> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/
+> claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/
 > task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/
 > driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。
 
@@ -2322,7 +2324,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
     "assumption": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "worker 打算按哪个假设继续（可选；阻塞时也可以写上「你不答我就按这个来」的打算）。" },
     "wake_ticket": { "type": "string", "minLength": 1, "maxLength": 512, "description": "认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。" },
     "worker_id": { "type": "string", "minLength": 1, "maxLength": 100, "description": "没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。" },
-    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" }
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。" },
+    "claim_epoch": { "type": "integer", "minimum": 1, "description": "认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。" }
   },
   "required": ["task_id", "question", "blocking"],
   "additionalProperties": false
@@ -2677,7 +2680,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
-| v1.30 | 2026-12-10 | **新增工具** `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（§2.34–§2.36，**worker 协议**：显式交付 / 显式失败（原因码 `spec_unclear` / `cannot_reproduce` / `out_of_scope_blocked` / `environment` / `other`）/ 提问（阻塞的进「需要你」））。**落点**：三件都经宿主端口直达 app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（持有校验 = 纯函数 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在一个同步段里），交付 / 失败走 core 既有的 `completeTask` / `failTask`，提问不改相位。**回合结束不算交付**（不是 MCP 工具）：`source = pull` 的任务 transport 结束时没有显式 complete / fail ⇒ app 层 `endPullTaskRound` 收尾成 `failed`、原因 `worker_exited_without_result`、`pipeline.attempts + 1`；push 任务不受影响。**core 契约只增**：`TaskPipeline` 加可选的 `commit` 与 `question`（走既有的 `task_meta` 列，**不加列、不改 DDL**）；`needs_you` 追加第六路 `task_question`（`stratix_copilot_status` 的 `needs_you.counts` 多一个键，窗口保底表同步）。**新增错误码** `task_not_held` / `claim_epoch_mismatch`（附录 A）；**新增动词** `fail` / `question` 登记（§4.2）；§2.0 错误码映射、§3.1 写面清单、§3.2 状态机约束同步；`tools/list` 新增三件（三十九件 → 四十二件），排序位 29.9 / 29.91 / 29.92 插在 `stratix_task_heartbeat` 之后（既有工具之间的相对次序不变）；副驾白名单不动（三件都是 worker 用的） | ✅ 纯增量：既有三十九件工具的名字、参数、语义与缺省行为**均未变**；**不新增命令、不新增相位、不加列**；⚠️ `needs_you.counts` 多一个键 `task_question`（按全量键读 `counts` 的客户端要跟上）；⚠️ 失败信封带 `details` 的码新增两码（见附录 A）；⚠️ 回合结束的收尾入口 `endPullTaskRound` 由**发起 pull 回合的切片**在 transport 结束处调用（本版仓库里还没有发起方）；⚠️ 回答提问（steer）、返修轮重排、评审不在本版 |
+| v1.30 | 2026-12-10 | **新增工具** `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（§2.34–§2.36，**worker 协议**：显式交付 / 显式失败（原因码 `spec_unclear` / `cannot_reproduce` / `out_of_scope_blocked` / `environment` / `other`）/ 提问（阻塞的进「需要你」）；三件都收可选入参 `claim_epoch`（取认领回执里的那个，与当前认领对不上 ⇒ `claim_epoch_mismatch`：挡住同一个 worker 重新认领后旧回合晚到的结局））。**落点**：三件都经宿主端口直达 app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（持有校验 = 纯函数 `core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，读-判-写在一个同步段里），交付 / 失败走 core 既有的 `completeTask` / `failTask`，提问不改相位。**回合结束不算交付**（不是 MCP 工具）：`source = pull` 的任务 transport 结束时没有显式 complete / fail ⇒ app 层 `endPullTaskRound` 收尾成 `failed`、原因 `worker_exited_without_result`、`pipeline.attempts + 1`；push 任务不受影响。**core 契约只增**：`TaskPipeline` 加可选的 `commit` 与 `question`（走既有的 `task_meta` 列，**不加列、不改 DDL**）；`needs_you` 追加第六路 `task_question`（`stratix_copilot_status` 的 `needs_you.counts` 多一个键，窗口保底表同步）。**新增错误码** `task_not_held` / `claim_epoch_mismatch`（附录 A）；**新增动词** `fail` / `question` 登记（§4.2）；§2.0 错误码映射、§3.1 写面清单、§3.2 状态机约束同步；`tools/list` 新增三件（三十九件 → 四十二件），排序位 29.9 / 29.91 / 29.92 插在 `stratix_task_heartbeat` 之后（既有工具之间的相对次序不变）；副驾白名单不动（三件都是 worker 用的） | ✅ 纯增量：既有三十九件工具的名字、参数、语义与缺省行为**均未变**；**不新增命令、不新增相位、不加列**；⚠️ `needs_you.counts` 多一个键 `task_question`（按全量键读 `counts` 的客户端要跟上）；⚠️ 失败信封带 `details` 的码新增两码（见附录 A）；⚠️ 回合结束的收尾入口 `endPullTaskRound` 由**发起 pull 回合的切片**在 transport 结束处调用（本版仓库里还没有发起方）；⚠️ 回答提问（steer）、返修轮重排、评审不在本版 |
 | v1.29 | 2026-12-10 | **新增工具** `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat`（§2.31–§2.33，**拉取式任务面**：把带 SPEC 的活放进待领池 / worker 原子认领一步拿到 SPEC + 交付合同 + 隔离工作区 / 给认领持有中的任务续租）。**落点**：入队 = 既有 `HudCommand.task.assign` 加 `source: 'pull'`，走 core task manager 的入队分支（不找承接人、发 `task.enqueued`，角色队列的泵不出队）；认领与续租经宿主端口直达 app 层 `task-service` 与 core 的 `claimTask` / `renewTaskLease`（读-判-写与同步落库在一个同步段里，无 `await` 让出点）。**core 契约只增**：`task.assign` 的一组可选拉取式字段、两条事件 `task.enqueued` / `task.claimed`、任务字段 `source` / `spec` / `labels` / `family` / `difficulty` / `needs` / `risk` / `priority` / `poolHint` / `claim` / `pipeline` 与三个状态机动作 `claim` / `renewLease` / `expireLease`；**新增动词** `enqueue` / `heartbeat` 登记（§4.2）；**新增错误码** `wake_ticket_invalid` / `claim_conflict` / `task_not_claimable` / `no_claimable_task`（附录 A）；§2.0 错误码映射、§3.1 投影表、§3.2 状态机约束、§3.4 写面清单同步；`tools/list` 新增三件（三十六件 → 三十九件），排序位 29.6–29.8 插在 `worker_profile_set` 之后（既有工具之间的相对次序不变）；副驾白名单只加 `stratix_task_enqueue`（副驾只入队，认领与续租不开给副驾） | ✅ 纯增量：既有三十六件工具的名字、参数、语义与缺省行为**均未变**；**不新增命令、不新增相位**（认领走既有的 `queued → running`；租约过期只标认领记录、相位不变）；⚠️ **新增持久化列**：`character_tasks` 增 `source` / `priority` / `task_meta` 三列（schema v18 → v19；纯加列，存量行不迁，读出按派单式归一）；⚠️ 唤醒票与软预留**只在内存**（进程重启即清空，落盘后置）；⚠️ 失败信封带 `details` 的码新增三码（见附录 A）；拉取式任务的终态收尾（回流 / exp / 编组任务回报）本版未接 |
 | v1.28 | 2026-12-10 | **新增工具** `stratix_label_define` / `stratix_capability_get` / `stratix_worker_profile_set`（§2.28–§2.30，调度代码化 A0 —— **标签词表 + 能力登记表**：`stratix_label_define` 维护受控标签词表 `<dataDir>/label-vocabulary.json`（加 / 移除 / 列；起始词表 21 个，四类命名空间 `kind` / `lang` / `domain` / `skill`）；`stratix_capability_get` 读能力登记表 `<dataDir>/capability-registry.json`（一个「通道 + 模型」能做什么：能力档 / 模态 / 标签 / 池 / 并发 / 提示词模板；不带 key 列摘要、带 key 读全文）；`stratix_worker_profile_set` 按 key 写画像的**声明部分**（key 在就合并、不在就新建；`labels` 必须在词表内；证据只由评测写入、patch 里没有入口）。新开域 `label` / `capability` / `worker` 与动词 `define` / `set`；新增错误码 `unknown_label` / `capability_not_found`） | ✅ 纯增量：既有三十三件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增三件（三十三件 → 三十六件），排在清单末尾（排序位 29.3 / 29.4 / 29.5；既有工具之间的相对次序不变）；⚠️ 新增**两个**文件型持久化面（`label-vocabulary.json` / `capability-registry.json`，service 进程独占写，同目录临时文件 + rename 原子替换，不进 WorldState / SQLite）；不新增状态机、不新增任务相位（两件写工具与 §2.24 / §2.25 同类：不走状态机，守门是内容守门，§3.4）；⚠️ 失败信封带 `details` 的地方从一处变四处（附录 A：`unknown_label` / `capability_not_found` / 移除被引用标签时的 `invalid_arguments`）；⚠️ `stratix_label_define` 带 `action` 枚举（切片合同点名的形状，与附录 C「无万能枚举参数」不一致，见 §2.28）；⚠️ 标签引用计数端口本版未接（恒回 0 ⇒ 词表内标签均可移除，见 §2.28）。报告见 `reports/sac/A0-labels-capability.md` |
 | v1.27 | 2026-12-10 | **新增工具** `stratix_dispatch_policy_get` / `stratix_dispatch_policy_set`（§2.26 / §2.27，**调度策略面**：读当前生效的策略 / 整份替换 —— 不带 `confirm` 只校验并回 diff（回执标 `policy_preview`，零写入），带 `confirm` 才落盘并往只追加的审计账本追加一行 `{ at, actor, reason, diff }`（回执标 `policy_applied`）；新开域 `dispatch_policy` 与动词 `set` 登记；新增错误码 `dispatch_policy_invalid`（策略内容不合规，文案逐字段，`retryable:false`、不带 `details`）；落点是新的 app 层 `DispatchPolicyService`（`<dataDir>/dispatch-policy.json`），校验是 core 的纯模块 `src/core/dispatch-policy`（`validatePolicy` / `diffPolicy` / `defaultPolicy`）；坏文件降级为缺省策略并告警，回执带 `source` / `problem` 说明来路） | ✅ 纯增量：既有三十一件工具的名字、参数、语义与缺省行为**均未变**；`tools/list` 新增两件（三十一件 → 三十三件），排在清单末尾（排序位 29.1 / 29.2；既有工具之间的相对次序不变）；⚠️ 新增**一个**文件型配置面（`<dataDir>/dispatch-policy.json` 与只追加的审计账本 `<dataDir>/dispatch-policy-audit.jsonl`，service 进程独占写，不进 WorldState / SQLite；整个部署共用，不按项目实例隔离）；不新增状态机 / 相位；**不接调度泵** —— 策略由后续切片消费，本版落盘的策略不改变任何派活行为、不动任务记录；鉴权同配置类工具的现行做法（不另设鉴权，§2.27）。报告见 `reports/sac/A2-dispatch-policy.md` |
@@ -3196,7 +3199,7 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 | `wake_ticket_invalid` | 唤醒票无效：票未知 / 已过期 / 已回收，或与同时给出的 `worker_id` 不是同一个 worker（v1.29） | ❌ | `stratix_task_claim` 的 `PullClaimOutcome.code='wake_ticket_invalid'`（§2.32）；不带 `details` |
 | `task_not_claimable` | 任务当前不可认领：票面的任务都领不了且不是被人拿走（依赖未满足 / 写范围互斥 / 已不在排队），或提交前复核不通过；续租时 = 不是认领持有中的拉取式任务，或租约已过期（v1.29） | ❌ | `stratix_task_claim`：`PullClaimOutcome.code='task_not_claimable'`，以及 `TaskClaimOutcome.code` 的 `not-claimable` / `illegal-transition` / `not-found`（`src/core/task/manager.ts` 的 `claimTask`）；`stratix_task_heartbeat` 的 `PullHeartbeatOutcome.code='not-claimable'`（§2.33）。认领时带 `details.tasks` / `details.next_candidate`（提交前复核不通过的那种不带）；续租时不带 |
 | `task_not_held` | 任务不在调用方持有的在办拉取式任务里：不是拉取式任务 / 不在 `running` / 没有认领记录 / 在别的 worker 名下（v1.30） | ❌ | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question` 的持有校验（`core/task/worker-result.ts` 的 `adjudicatePullTaskHolder`，§2.34）；`details.task_id` / `details.reason` / `details.status`；文案不泄露持有者是谁。why 单列一码：模型据此分清「换一条」（归属不对）和「重新领这一条」（租约过期，见下一码） |
-| `claim_epoch_mismatch` | 认领 epoch 对不上：租约已过期（`claim_epoch` 已递增），旧 epoch 的结局一律作废；或调用给出的 epoch 与认领记录不符（v1.30） | ❌ | 同上三件工具的持有校验（认领记录上落了 `expiredAt`）；`details.task_id` / `details.status`；hint =「重新用 stratix_task_claim 认领这条任务后再报结局」 |
+| `claim_epoch_mismatch` | 认领 epoch 对不上：租约已过期（`claim_epoch` 已递增），旧 epoch 的结局一律作废；或入参 `claim_epoch` 与认领记录不符（v1.30） | ❌ | 同上三件工具的持有校验（认领记录上落了 `expiredAt`）；`details.task_id` / `details.status`；hint =「重新用 stratix_task_claim 认领这条任务后再报结局」 |
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
 | `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
 

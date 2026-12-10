@@ -4446,6 +4446,44 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
   });
 
+  test('同一个 worker 过期后重新认领（epoch 1 → 3）：带旧 epoch 的结局 ⇒ claim_epoch_mismatch，新认领的在办任务不动', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h, { leaseMs: 60_000 });
+    h.time.tick(60_000);
+    h.service.heartbeatPullTask(task.id); // 顺带扫租约：标过期、epoch 1 → 2
+    // 「回队列后再认领」现在还没有入口（返修轮由后续切片接）：直接把认领记录换成同一个 worker 重新认领的那一条（epoch 3）。
+    h.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks!.map((entry) =>
+        entry.id === task.id
+          ? { ...entry, claim: { workerId: 'worker-a', epoch: 3, claimedAt: h.time.at(), leaseUntil: h.time.at() + 60_000 } }
+          : entry,
+      ),
+    }));
+
+    // 旧回合还活着、自报同一个 worker_id：只比 worker_id 挡不住，靠认领回执里的 epoch 挡（MCP 入参 claim_epoch）。
+    for (const outcome of [
+      h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '旧进程说做完了', claimEpoch: 1 }),
+      h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '', claimEpoch: 1 }),
+      h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '？', blocking: true, claimEpoch: 1 }),
+    ]) {
+      expect(outcome).toMatchObject({ ok: false, code: 'claim_epoch_mismatch', status: 'running' });
+    }
+    expect(h.store.getState().tasks![0]).toMatchObject({
+      status: 'running',
+      claim: { workerId: 'worker-a', epoch: 3 },
+      pipeline: { stage: 'lease_expired', attempts: 1 },
+    });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+    // 新回合带着自己那份回执的 epoch ⇒ 通过。
+    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '做完了', claimEpoch: 3 })).toMatchObject({
+      ok: true,
+      status: 'completed',
+      claim_epoch: 3,
+      identity: 'driver-fallback',
+    });
+  });
+
   test('没带票也没带 worker_id ⇒ invalid_request（入口层本该先拦）', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h);

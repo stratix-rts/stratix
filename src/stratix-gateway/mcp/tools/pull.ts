@@ -806,10 +806,16 @@ export const taskHeartbeatTool: ToolSpec = {
  * 结局调用的身份入参（三件工具同款，与 claim 同一把尺）：票是凭据 —— 带票不问 driver，worker 身份来自票；
  * 没有票 ⇒ 身份是自报的 worker_id，鉴权退回 driver 授权。
  * 带票时 task_id 必须等于票换来的那条任务（这张票只能对它报结局）—— 那条判定在服务层，票面事实只有它读得到。
+ * claim_epoch（可选的 fencing 入参，DESIGN §9.6）：认领回执里的那个；给了就交服务层与任务当前的认领 epoch 比对 ——
+ * 同一个 worker 租约过期后重新认领时，旧回合晚到的结局靠它挡（只比 worker_id 挡不住）。
  */
-function resolveResultIdentity(args: Args, host: McpHost): { readonly wakeTicket?: string; readonly workerId?: string } {
+function resolveResultIdentity(
+  args: Args,
+  host: McpHost,
+): { readonly wakeTicket?: string; readonly workerId?: string; readonly claimEpoch?: number } {
   const wakeTicket = optionalString(args, 'wake_ticket');
   const workerIdRaw = optionalString(args, 'worker_id');
+  const claimEpoch = optionalInteger(args, 'claim_epoch', { min: 1, max: Number.MAX_SAFE_INTEGER });
   if (wakeTicket === undefined && workerIdRaw === undefined) {
     throw new McpToolError('invalid_arguments', '报结局需要唤醒票（wake_ticket）或 worker_id', {
       hint: '认领时凭的凭据原样带上：泵签发的票放 wake_ticket；没有票的 worker 自报 worker_id（鉴权退回 driver 授权）',
@@ -819,6 +825,7 @@ function resolveResultIdentity(args: Args, host: McpHost): { readonly wakeTicket
   return {
     ...(wakeTicket === undefined ? {} : { wakeTicket }),
     ...(workerIdRaw === undefined ? {} : { workerId: normalizeIdentity(workerIdRaw, 'worker_id') }),
+    ...(claimEpoch === undefined ? {} : { claimEpoch }),
   };
 }
 
@@ -874,7 +881,7 @@ function throwResultFailure(outcome: PullTaskResultFailure, taskId: string): nev
   }
 }
 
-/** 结局三件共用的身份入参 schema（与 claim 同名同义）。 */
+/** 结局三件共用的身份入参 schema（与 claim 同名同义；claim_epoch 是可选的 fencing 入参）。 */
 const RESULT_IDENTITY_PROPERTIES = {
   wake_ticket: {
     type: 'string',
@@ -893,6 +900,12 @@ const RESULT_IDENTITY_PROPERTIES = {
     minLength: 1,
     maxLength: MAX_LABEL_LENGTH,
     description: '项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。',
+  },
+  claim_epoch: {
+    type: 'integer',
+    minimum: 1,
+    description:
+      '认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。',
   },
 } as const;
 
@@ -920,7 +933,7 @@ export const taskCompleteTool: ToolSpec = {
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
     '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
@@ -994,7 +1007,7 @@ export const taskFailTool: ToolSpec = {
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，',
     '任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
@@ -1071,7 +1084,7 @@ export const taskQuestionTool: ToolSpec = {
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具只管问，不管答：回答（steer）不在本工具。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
