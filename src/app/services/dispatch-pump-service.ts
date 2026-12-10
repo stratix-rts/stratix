@@ -149,13 +149,22 @@ export interface DispatchPumpPorts {
    * 回合收尾裁决口（SAC FIX4b · R3-02）：真唤醒起的 worker 进程退出且没留显式结局时，
    * 泵代它调这一口（taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
    * 结构化类型（不 import task-service）：组合根递 `executionLoop.endPullTaskRound` 即可。
+   * `claimEpoch` 必带（SAC FIX5 · R4-03，fencing 必选）：从 {@link recallConsumedWakeTicket} 召回的
+   * 认领 epoch —— 上一轮被重新认领过的，按过期轮归档（kept / stale_round），不误伤新 worker 的在办。
    * 不给这一口 ⇒ 退出上报退化为只移除在跑登记（B05b 的旧行为）。
    */
   readonly endPullTaskRound?: (request: {
     readonly taskId: string;
     readonly outputTail: string;
-    readonly claimEpoch?: number;
+    readonly claimEpoch: number;
   }) => unknown;
+  /**
+   * 票据召回口（SAC FIX5 · R4-03）：按票 secret 找回已消费的唤醒票（含换过任务后留档的），
+   * 退出上报据此拿回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）。
+   * 结构化类型：组合根递 `executionLoop.recallConsumedWakeTicket`。
+   * 召不回（票没消费过 / 票台上没这张）⇒ null：没有起跑过的回合，退出上报不代收尾（记日志跳过）。
+   */
+  readonly recallConsumedWakeTicket?: (secret: string) => { readonly consumedEpoch?: number } | null;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -491,14 +500,28 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       ? {
           // 进程退出有人管（SAC FIX4b · R3-02）：worker 没留显式结局就退出 ⇒ 泵代它收尾。
           // 已显式 complete/fail / 提问挂起 / 被重新认领的，裁决口自己会回 kept（不误伤）。
+          // fencing 必选（SAC FIX5 · R4-03）：claimEpoch 从票里召回（票消费时记下的认领 epoch）——
+          // 召不回（worker 压根没认领）⇒ 没有起跑过的回合可收尾，跳过并记日志（任务下一拍自然重排）。
+          // secret 只作召回的键，不进日志。
           onProcessExit: (info: WakeProcessExitInfo): void => {
+            const recalled = options.ports.recallConsumedWakeTicket?.(info.wakeTicketSecret) ?? null;
+            const claimEpoch = recalled?.consumedEpoch;
+            if (claimEpoch === undefined) {
+              logger(
+                `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+                  ` 无已消费的唤醒票（worker 没认领过）：没有可收尾的回合，跳过`
+              );
+              return;
+            }
             const outcome = options.ports.endPullTaskRound?.({
               taskId: info.taskId,
               outputTail: info.outputTail,
+              claimEpoch,
             }) as { readonly action?: string } | undefined;
             logger(
               `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
-                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/不在办)'}`
+                ` epoch=${claimEpoch}` +
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/过期轮)'}`
             );
           },
         }

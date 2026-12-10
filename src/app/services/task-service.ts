@@ -2139,11 +2139,11 @@ export interface PullRoundEndRequest {
   /** 这一轮的输出（只取尾部进 output）。 */
   readonly outputTail: string;
   /**
-   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch；可选）。给了就做 fencing（DESIGN §9.6）：
-   * 任务已被重新认领 ⇒ 这一轮是旧回合，不动它（kept / stale_round）。
-   * 不给 = 不做 fencing：只看任务此刻在不在办（SPEC 的字面规则）。
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch；必填，SAC FIX5 · R4-03 收口 R3-02 的半边）。
+   * fencing（DESIGN §9.6）：任务已被重新认领 ⇒ 这一轮是旧回合，不动它（kept / stale_round，记一笔归档轨迹）。
+   * 泵的退出上报从唤醒票里召回这一 epoch（票消费时记下的 consumedEpoch）；transport 结束路径用起跑时的那个。
    */
-  readonly claimEpoch?: number;
+  readonly claimEpoch: number;
 }
 
 export type PullRoundEndOutcome =
@@ -2374,6 +2374,12 @@ export interface TaskService {
     readonly ttlMs?: number;
     readonly bindTaskId?: string;
   }): IssuedWakeTicket;
+  /**
+   * 按票 secret 召回已消费的唤醒票（SAC FIX5 · R4-03；含换过任务后留档的），泵在退出上报时
+   * 用它召回这一轮起跑时的认领 epoch（票消费时记下的 `consumedEpoch`）——fencing 必选的 epoch 来源。
+   * 没消费过的票（或票台上没这张票）⇒ null：没有起跑过的回合，无从收尾。
+   */
+  recallConsumedWakeTicket(secret: string): WakeTicketRecord | null;
 }
 
 export const TASK_ASSIGNMENT_MOVE_STOP_REASON = 'Agent 归属移动：强制停止当前工作';
@@ -3468,12 +3474,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const endPullTaskRound = (request: PullRoundEndRequest): PullRoundEndOutcome => {
     const { taskId } = request;
     const task = coreTaskById(taskId);
-    const verdict = adjudicateWorkerRoundEnd(
-      task,
-      request.outputTail,
-      request.claimEpoch === undefined ? undefined : { claimEpoch: request.claimEpoch },
-    );
+    const verdict = adjudicateWorkerRoundEnd(task, request.outputTail, { claimEpoch: request.claimEpoch });
     if (verdict.action === 'none') {
+      if (verdict.reason === 'stale_round') {
+        // 过期轮上报归档留轨迹（SAC FIX5 · R4-03）：只记一笔，不改任务状态（裁决本来就是 kept）。
+        logger(
+          `[task-service] 过期轮上报归档（任务 ${taskId}）：上报的 epoch=${request.claimEpoch}，` +
+            `任务此刻的认领 epoch=${task?.claim?.epoch ?? '无'}；这一轮是旧回合，不动任务状态`
+        );
+      }
       return { ok: true, task_id: taskId, status: verdict.status, action: 'kept', reason: verdict.reason };
     }
     recordPullResultEvent(task as CharacterTask, 'task.round_ended_without_result', { task_id: taskId });
@@ -5370,6 +5379,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       readonly ttlMs?: number;
       readonly bindTaskId?: string;
     }): IssuedWakeTicket => wakeTickets.issueWakeTicket(input),
+    recallConsumedWakeTicket: (secret: string): WakeTicketRecord | null => wakeTickets.recallConsumedWakeTicket(secret),
 
     stopForAssignmentMove: async (characterId: string): Promise<TaskAssignmentMoveStop> => {
       assignmentHolds.add(characterId);

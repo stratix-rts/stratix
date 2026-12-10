@@ -1193,8 +1193,14 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     factory: NonNullable<Parameters<typeof createDispatchPumpService>[0]['wakeProcessFactory']>,
     patch: {
       readonly env?: Readonly<Record<string, string | undefined>>;
-      /** 注入回合收尾裁决口（R3-02 的退出上报用）。 */
-      readonly endPullTaskRound?: (request: { readonly taskId: string; readonly outputTail: string }) => unknown;
+      /** 注入回合收尾裁决口（R3-02 的退出上报用；R4-03 起请求必带 claimEpoch）。 */
+      readonly endPullTaskRound?: (request: {
+        readonly taskId: string;
+        readonly outputTail: string;
+        readonly claimEpoch?: number;
+      }) => unknown;
+      /** 注入票据召回口（SAC FIX5 · R4-03）：退出上报按 secret 召回认领 epoch。 */
+      readonly recallConsumedWakeTicket?: (secret: string) => { readonly consumedEpoch?: number } | null;
     } = {}
   ) {
     const at = { now: T0 };
@@ -1226,6 +1232,9 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
         readPolicy: () => policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } }, priority: { default: ['mini'], byKind: {} } }),
         readRegistry: () => [record('mini')],
         ...(patch.endPullTaskRound !== undefined ? { endPullTaskRound: patch.endPullTaskRound } : {}),
+        ...(patch.recallConsumedWakeTicket !== undefined
+          ? { recallConsumedWakeTicket: patch.recallConsumedWakeTicket }
+          : {}),
       },
     });
     return { service, events, lines, warns, issued, at };
@@ -1331,12 +1340,14 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     for (const spawn of spawns) spawn.fake.exitWith(0);
   });
 
-  test('worker 进程退出有人管（R3-02）：跑过启动窗口的进程退出 ⇒ endPullTaskRound 端口被调（taskId + outputTail），日志记收尾', async () => {
+  test('worker 进程退出有人管（R3-02 基础上 fencing 必选，SAC FIX5 · R4-03）：退出上报带票里召回的认领 epoch', async () => {
     const { spawns, factory } = pumpFakeFactory();
-    const ends: { readonly taskId: string; readonly outputTail: string }[] = [];
+    const ends: { readonly taskId: string; readonly outputTail: string; readonly claimEpoch?: number }[] = [];
     const h = wakeHarness(spawns, factory, {
       env: { STRATIX_DISPATCH_WAKE: '1' },
       endPullTaskRound: (request) => void ends.push(request),
+      // 票台召回口：这一票消费时记下的认领 epoch 是 7（夹具直接给，泵只管转交）。
+      recallConsumedWakeTicket: () => ({ consumedEpoch: 7 }),
     });
     await tickOf(h.service, T0);
     await untilSpawns(spawns, 1);
@@ -1347,8 +1358,28 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
       if (Date.now() - start > 2_000) throw new Error('等待超时：endPullTaskRound 没被调');
       await new Promise((resolve) => setTimeout(resolve, 2));
     }
-    expect(ends).toEqual([{ taskId: 't1', outputTail: '' }]);
-    expect(h.lines.some((line) => line.includes('worker 进程退出') && line.includes('任务=t1'))).toBe(true);
+    // fencing 必选：claimEpoch 必须来自票（consumedEpoch），不是裸报（task-service 侧拿它对认领记录做对账）。
+    expect(ends).toEqual([{ taskId: 't1', outputTail: '', claimEpoch: 7 }]);
+    expect(h.lines.some((line) => line.includes('worker 进程退出') && line.includes('任务=t1') && line.includes('epoch=7'))).toBe(true);
+    h.service.stop();
+  });
+
+  test('票召不回（worker 没认领过就退出）⇒ 没有可收尾的回合：不调 endPullTaskRound，日志记跳过（SAC FIX5 · R4-03）', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const ends: { readonly taskId: string; readonly outputTail: string; readonly claimEpoch?: number }[] = [];
+    const h = wakeHarness(spawns, factory, {
+      env: { STRATIX_DISPATCH_WAKE: '1' },
+      endPullTaskRound: (request) => void ends.push(request),
+      // 召回不到（票没被消费 / 票已不在档）⇒ 泵没有 epoch 可带，绝不能裸报。
+      recallConsumedWakeTicket: () => null,
+    });
+    await tickOf(h.service, T0);
+    await untilSpawns(spawns, 1);
+    spawns[0].fake.exitWith(9);
+    // 给 fire-and-forget 的退出上报留出落地时间；此后 endPullTaskRound 必须仍然没被调。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ends).toEqual([]);
+    expect(h.lines.some((line) => line.includes('worker 进程退出') && line.includes('无已消费的唤醒票'))).toBe(true);
     h.service.stop();
   });
 

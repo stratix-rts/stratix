@@ -729,6 +729,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
               // worker 进程退出有人管（SAC FIX4b · R3-02）：无显式结局 ⇒ failed + worker_exited_without_result。
               endPullTaskRound: (request) => executionLoop.endPullTaskRound(request),
+              // 退出上报的票据召回（SAC FIX5 · R4-03）：泵按票 secret 召回认领 epoch，收尾必带 fencing。
+              recallConsumedWakeTicket: (secret) => executionLoop.recallConsumedWakeTicket(secret),
             },
           });
           dispatchPump = pump;
