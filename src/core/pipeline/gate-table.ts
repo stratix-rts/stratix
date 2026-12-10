@@ -14,9 +14,11 @@
  * @since SAC C07（门禁执行器、保护路径、返修轮）。
  */
 
-import { normalizeRepoRelativePath } from '@stratix/task-engine';
-
-import type { TaskDeliveryContract, TaskRisk } from '@stratix/task-engine';
+import {
+  normalizeRepoRelativePath,
+  type TaskDeliveryContract,
+  type TaskRisk,
+} from '@stratix/task-engine';
 
 /** 一条门禁：名字（证据与失败摘要里的标识）、命令、是否必过、权重（仅记录）与超时。 */
 export interface GateSpec {
