@@ -61,7 +61,11 @@ export type DefaultGateKind = (typeof DEFAULT_GATE_KINDS)[number];
  * code-light 的门禁（缺省表本体）：typecheck×3 + eslint（改动文件）+ 定向 jest（架构守卫）。
  * 改动文件清单不进命令行（防 worker 借文件名注入）：执行器把它写成换行分隔的清单文件，
  * 命令经 `SAC_CHANGED_FILES_FILE` 环境变量拿到路径，`xargs -0` 按 NUL 切成 argv 逐条传给
- * eslint —— 文件名无论含什么字符都不经 shell 展开；清单为空时 `-r` 让 eslint 一条都不跑。
+ * eslint —— 文件名无论含什么字符都不经 shell 展开。
+ * eslint 只收**存在着的** `.ts/.tsx/.js/.mjs/.cjs`（R3-05）：改动清单是 `git diff --name-only`
+ * 的全部文件、含 .md / .json（eslint 报 parsing error）与已删 / 改名的文件（eslint 报
+ * no matching pattern、退出 2），都要在这里滤掉；滤完一条不剩时 `xargs -r` 直接跳过，
+ * eslint 一次都不跑、该门禁按通过计。
  */
 export const CODE_LIGHT_GATES: readonly GateSpec[] = [
   { name: 'typecheck', command: 'npm run typecheck', required: true },
@@ -69,7 +73,15 @@ export const CODE_LIGHT_GATES: readonly GateSpec[] = [
   { name: 'typecheck:tests', command: 'npm run typecheck:tests', required: true },
   {
     name: 'eslint-changed',
-    command: 'tr "\\n" "\\0" < "$SAC_CHANGED_FILES_FILE" | xargs -0 -r npx eslint',
+    command: [
+      'tr "\\n" "\\0" < "$SAC_CHANGED_FILES_FILE"',
+      // 扩展名白名单（-z 按 NUL 分记录，$ 钉记录尾）。
+      "grep -zE '\\.(ts|tsx|js|mjs|cjs)$'",
+      // 存在性过滤：清单里的已删 / 改名文件不交给 eslint（否则 eslint 退出 2）。
+      "{ while IFS= read -r -d '' f; do [ -f \"$f\" ] && printf '%s\\0' \"$f\"; done; }",
+      // 没有可 lint 文件时 -r 让 eslint 一条都不跑（退出 0 = 通过）。
+      'xargs -0 -r npx eslint',
+    ].join(' | '),
     required: true,
   },
   { name: 'jest-arch', command: 'npx jest src/architecture --runInBand', required: true },
@@ -77,21 +89,25 @@ export const CODE_LIGHT_GATES: readonly GateSpec[] = [
 
 /**
  * docs-only 的链接检查（node 单行脚本；命令经 bash -lc 跑，脚本里只用双引号，避免 shell 单引号嵌套）：
- *   读改动清单文件里的 .md，抽出 `](…)` 相对链接，目标不存在 ⇒ 非零退出。
+ *   读改动清单文件里的 .md，抽出 `](…)` 相对链接，目标不存在 ⇒ 非零退出（R3-05）：
+ *   - 目标按**所在文件目录**解析（`path.resolve(path.dirname(f), target)`）——子目录文档里的
+ *     相对链接不再按 cwd（仓库根）误判断链；绝对路径与 `..` 由 resolve 一并处理；
+ *   - 清单里已删除 / 改名的 .md 直接跳过（不再 readFileSync 抛 ENOENT 挂整条门禁）。
  *   http(s) / mailto / 页内锚点不算断链；没有改动 Markdown ⇒ 循环空转，原样通过。
  */
 export const DEFAULT_MD_LINK_CHECK_COMMAND = [
-  "node -e 'const fs=require(\"fs\");",
+  "node -e 'const fs=require(\"fs\"),path=require(\"path\");",
   'const files=fs.readFileSync(process.env.SAC_CHANGED_FILES_FILE,"utf8")',
   '.split("\\n").filter((f)=>f.length>0&&f.endsWith(".md"));',
   'let bad=0;',
   'for(const f of files){',
+  'if(!fs.existsSync(f))continue;',
   'const text=fs.readFileSync(f,"utf8");',
   'for(const m of text.matchAll(/\\]\\(([^)\\s]+)\\)/g)){',
   'const link=m[1];',
   'if(/^(https?:|mailto:|#)/.test(link))continue;',
   'const target=link.split("#")[0];',
-  'if(target.length>0&&!fs.existsSync(target)){console.log("断链 "+f+" -> "+link);bad=1;}',
+  'if(target.length>0&&!fs.existsSync(path.resolve(path.dirname(f),target))){console.log("断链 "+f+" -> "+link);bad=1;}',
   '}}',
   "process.exit(bad)'",
 ].join('');
