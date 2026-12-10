@@ -107,10 +107,18 @@ pool_hint（硬约束不满足）→ pool_reserved（保留池只给 onlyFor 里
   （`PUMP_WAKE_TICKET_TTL_MS`；SAC FIX2 · F-23 —— A1 票台自己的缺省值仍是 10 分钟）；没消费的票占并发位直到过期。
 - `wake(plan, ticket)` 是**可注入端口**。缺省实现只打一行日志并记一条 `task.wake_planned`，**不起进程**。
 
-```ts
-// TODO(B05 → 后续切片)：接 adapter —— 把 ticket.secret 递给 worker 外层循环去调 stratix_task_claim。
-wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 worker 外层循环 */ }
-```
+**真唤醒（SAC B05b）**：环境变量 `STRATIX_DISPATCH_WAKE=1` 时，缺省 wake 换成真 adapter
+（`src/app/services/wake-adapter.ts`）——按 plan 的能力键选通道（`<通道>+<模型>` 在第一个 `+` 处切，
+只接 `openclaw`，其余通道回 `channel_not_supported`），把开工 prompt（≤4000 字：票 id + 票密钥、
+任务 id 与标题、任务 worktree 路径、交付协议一句话）按 B06a 的嵌入式 exec 形态
+（`openclaw agent exec --cwd <任务 worktree> --model … --config-override … -- <prompt>`）起一个 worker 进程：
+走 ProcessFactory（组合根 = bwrap PID namespace 包裹），`--cwd` 钉 `<dataDir>/task-workspaces/<taskId>/worktree`
+（wake 先把它 mkdir 出来），`TMPDIR` 钉 `<dataDir>/tmp`。**启动确认**：短窗口（缺省 1 秒）内退出非 0 ⇒ 失败；
+仍在跑或退出 0 ⇒ 唤醒成功、立即返回（不等任务跑完 —— 泵逐条 await 唤醒，不能被长任务押住）。
+失败重试一次（attempt 上限 2）；第二次仍败 ⇒ 错误交泵：撤票 + 记 `task.wake_failed` + 下一拍重排。
+同一 `taskId|workerId` 已有进程在跑 ⇒ 拒（不叠加第二个进程）。票的 `secret` 只进 prompt（凭据投递即唤醒），
+不进日志、不进事件、不进错误文案。注入的 `wake` 优先于开关（给了 wake 就不造 adapter）。
+exec 形态是 wake 自己的参数，不读 `STRATIX_OPENCLAW_EXEC`（那口开关管既有执行环的形态，语义不同）。
 
 票的 `secret` 只回给被叫的 worker，不进事件、不进读口。
 
@@ -188,7 +196,10 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
 
 没接泵时回 `503 { success: false, error: 'dispatch pump not attached', code: 'unavailable' }`
 （与 needs-you / rate-limit 读口未附着时同一口径 —— 不返回空摘要冒充「一切正常」）。
-只读、不另存；`events` 是泵自己的有界事件环（50 条）。
+只读、不另存；`events` 是泵自己的有界事件环（50 条），事件类型：`task.wake_planned`（签票）、
+`task.wake_spawned`（真唤醒拉起了 worker：`{ taskId, workerId, channel, wakeTicketId }`，SAC B05b）、
+`task.wake_failed`（真唤醒重试一次仍失败：`{ taskId, workerId, wakeTicketId, detail }`，detail 有界 200 字，
+SAC B05b）。
 
 `decision.blocked` 的键是一条任务这一拍被挡下的**那一条**规则：匹配门（`no_worker` / `tier_insufficient` /
 `modality_missing` / `label_unmet` / A1 的 `dependency_unmet` / `scope_conflict` …）、池门（§4 的十个）、
@@ -225,10 +236,13 @@ service.stop();                     // 最先停泵、释放租约
 开关只在起泵那一刻读一次（改了要重启）；其它任何取值（没设、空串、写歪了）都算开。
 `stop()` 先停泵（清定时器、只有自己是持有者才删租约文件），重复调幂等。
 
-**缺省开之后要知道的**：唤醒端口还是日志实现（§5，真唤醒归 B05b），但**票是真的** ——
+**缺省开之后要知道的**：唤醒端口缺省仍是日志实现；设 `STRATIX_DISPATCH_WAKE=1`（SAC B05b）后
+同一处接线换成真 adapter 起进程（§5），成功记 `task.wake_spawned`、失败记 `task.wake_failed`。
+但无论开关，**票是真的** ——
 泵每拍给排队中的任务签票；票面首选的任务自签发起 **90 秒内只让被点名的那个 worker 领**（`WAKE_TICKET_HOLD_MS`），
 没消费的票在过期前（25 分钟）占着那个并发位（泵不再给这个并发位签新票）。
-真唤醒接上之前没人来消费这些票：自报 `worker_id` 的其它 worker 在这 90 秒里领不到被点名的任务（别的任务照常）。
+真唤醒没接上（开关关 / 通道不支持 / 进程失败）时没人来消费这些票：自报 `worker_id` 的其它 worker
+在这 90 秒里领不到被点名的任务（别的任务照常）。
 不想让泵签票的进程设 `STRATIX_DISPATCH_PUMP=0`。
 
 ### 留给集成者的两处（都不在本切片写范围）
@@ -279,9 +293,11 @@ service.stop();                     // 最先停泵、释放租约
 |------|------|
 | `src/core/dispatch/__tests__/match.test.ts` | 五类不满足各一例、得分排序确定、`tierFloor` 与模态用 A0 / A2 的真实结构 |
 | `src/core/dispatch/__tests__/pump.test.ts` | K 条互不互斥、claimGrace 窗口内低优先池不领、保留池只给指定类、预算用尽停派、退避与半开、租约判法 |
-| `src/app/__tests__/dispatch-pump-service.test.ts` | 定时器起止无泄漏、租约互斥与接管、退避与半开、unmatched 去重、各类失败不杀节拍 |
+| `src/app/__tests__/dispatch-pump-service.test.ts` | 定时器起止无泄漏、租约互斥与接管、退避与半开、unmatched 去重、各类失败不杀节拍、真唤醒开关 `STRATIX_DISPATCH_WAKE`（SAC B05b：关 = 逐字旧行为、开 = shim 起 worker + `wake_spawned` / `wake_failed` 事件、注入优先） |
+| `src/app/__tests__/wake-adapter.test.ts` | 真 wake adapter 单测（SAC B05b）：argv / prompt 合同、TMPDIR、重试一次、channel_not_supported、启动确认窗口、不重复唤醒 |
 | `src/stratix-gateway/service/__tests__/dispatch-pump-wiring.test.ts` | 组合根接线 + 端到端（泵签的票，A1 的真认领入口认） |
+| `src/stratix-gateway/service/__tests__/wake-e2e.test.ts` | 生产接线端到端闭环（SAC B05b）：泵签票 → shim 收 prompt → 票密钥经 MCP 认领换 scope_token → 入参令牌交付放行；伪令牌被守门拒；开关关零进程 |
 
 ```bash
-npx jest src/core/dispatch src/app/__tests__/dispatch-pump-service.test.ts src/stratix-gateway/service/__tests__/dispatch-pump-wiring.test.ts --runInBand
+npx jest src/core/dispatch src/app/__tests__/dispatch-pump-service.test.ts src/app/__tests__/wake-adapter.test.ts src/stratix-gateway/service/__tests__/dispatch-pump-wiring.test.ts src/stratix-gateway/service/__tests__/wake-e2e.test.ts --runInBand
 ```

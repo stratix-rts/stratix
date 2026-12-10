@@ -81,3 +81,5 @@ REVIEW2 把 A1-1（认领原子性只在单进程）/ A1-2（50 并发用例证�
 | unmatched 不计瞬态门 | `docs/SAC-PUMP.md` §7 | FIX2 · F-22 |
 | 调度泵缺省起、`STRATIX_DISPATCH_PUMP` 可关 | `docs/SAC-PUMP.md` §9 | FIX2 · F-06 |
 | 调度策略的读与改都要过活跃 driver 判定 | `docs/MCP-SPEC.md` §2.26 / §2.27 | FIX2 · A2-2 |
+| 作用域令牌的两种载体（`Authorization: Bearer` 头、工具入参 `scope_token`）走**同一枚凭据实例的同一套校验**；头优先（头里是令牌形状才轮到入参）；无效令牌一律拒、**永不退回无令牌路径** | `docs/MCP-SPEC.md` §4.5、`src/stratix-gateway/mcp/scope-guard.ts`（`resolveMcpPrincipal`） | B05b · F-01 |
+| 真 worker 唤醒缺省不起进程；`STRATIX_DISPATCH_WAKE=1` 才由 wake adapter 按 B06a exec 形态拉起（注入的 wake 端口优先于开关）；成功 `task.wake_spawned` / 失败（重试一次后）`task.wake_failed`；票密钥只进 prompt，不进日志与事件 | `docs/SAC-PUMP.md` §5 / §9、`src/app/services/wake-adapter.ts` | B05b · F-07 |

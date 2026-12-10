@@ -1,0 +1,298 @@
+/**
+ * 文件职责：真唤醒 → 认领 → 交付的端到端闭环（SAC B05b · F-01 / F-07）——
+ *   走生产同一条组合根接线：createStratixService（真 TaskService + 真 dispatchPump +
+ *   STRATIX_DISPATCH_WAKE=1 的真 wake adapter）+ 同一枚凭据服务实例挂上真 MCP server 的中央守门。
+ *   泵签票 → wake adapter 按 B06a exec 形态起 worker（进程工厂注入假 shim：只记录、不跑真二进制）
+ *   → shim 从开工 prompt 里取出票密钥（凭据投递即唤醒）→ worker 用它走 tools/call
+ *   stratix_task_claim 认领（拿回 scope_token）→ 带 scope_token 入参 stratix_task_complete 交付放行；
+ *   伪令牌被守门拒（task_scope_violation）、任务不受影响。开关关 ⇒ 零进程、事件环与旧行为逐字一致。
+ * 输入：真临时数据目录 + 真登记表 / 策略落盘 + 假 shim 进程工厂 + 真 MCP 协议路径（schema 门 + 信封）。
+ * 输出：jest 断言。
+ * 禁止事项：
+ *   1. 起真进程 —— shim 是测试替身：openclaw 二进制在本文件里一次都没被调用；
+ *   2. 绕过协议 —— claim / complete 都经 server.handlePayload 走完整分发路径（与 HTTP / stdio 同一条路）；
+ *   3. 把票密钥断言进日志 —— prompt 里可以有（凭据投递），logger 收到的行里不许有。
+ */
+
+import fs from 'fs';
+import path from 'path';
+
+import { resetBus } from '../../../core/bus';
+import { parseCapabilityRecord } from '../../../core/capability';
+import type { DispatchPumpEvent } from '../../../core/dispatch';
+import { defaultPolicy, type DispatchPolicy } from '../../../core/dispatch-policy';
+import { createStore } from '../../../core/store';
+import type { IssuedWakeTicket } from '../../../core/task';
+import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
+import { createDispatchPolicyService } from '../../../app/services/dispatch-policy-service';
+import { DISPATCH_WAKE_ENV_VAR } from '../../../app/services/dispatch-pump-service';
+import { createNodeCapabilityStore } from '../../../app/services/persistence/capability-store';
+import { createNodeTaskClaimCredentialService, type TaskClaimCredentialService } from '../../../app/services/task-claim-credential';
+import type { TaskTransportFactory } from '../../../app/services/task-service';
+import type { ProcessFactory, CliProcessHandle } from '../../../app/services/cli-transport/transport';
+
+import { createCoreMcpHost } from '../../mcp/context';
+import { createDefaultMcpServer, type McpServer } from '../../mcp/server';
+import type { ToolCallResult } from '../../mcp/types';
+
+import { createStratixService } from '../stratix-service';
+
+/** 临时根落在真正的系统 `/tmp`（同 dispatch-pump-wiring.test.ts：TMPDIR 可能被指进别的 git 工作区）。 */
+const SYSTEM_TMP_ROOT = '/tmp';
+/** 一个很大的节拍：测试里只手动 tick，不等定时器。 */
+const NEVER_MS = 1_000_000_000;
+/** 启动确认窗口：shim 永不退出 ⇒ 每次唤醒等满一个窗口再回成功，窗口要小。 */
+const WINDOW_MS = 200;
+
+/** 拉取式任务不走旧的出队环；真被调到就是夹具被破坏了。 */
+const idleTransport: TaskTransportFactory = () => {
+  throw new Error('夹具前置不成立：B05b e2e 里不该有人走旧 transport');
+};
+
+function tempDir(): string {
+  return fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-wake-e2e-'));
+}
+
+interface ShimSpawn {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/** 假 shim 工厂：记下每次 spawn，回一个永不退出的句柄（唤醒的启动确认靠窗口超时回成功）。 */
+function shimFactory(): { readonly spawns: ShimSpawn[]; readonly factory: ProcessFactory } {
+  const spawns: ShimSpawn[] = [];
+  const factory: ProcessFactory = (command, args, options) => {
+    spawns.push({ command, args, cwd: options.cwd, env: options.env });
+    const handle: CliProcessHandle = {
+      stdout: (async function* () {
+        /* shim 不往 stdout 写 */
+      })(),
+      stderr: (async function* () {
+        /* shim 不往 stderr 写 */
+      })(),
+      exit: new Promise<number>(() => {
+        /* 永不退出：窗口过后 adapter 即视为唤醒成功 */
+      }),
+      killTree: () => {
+        /* 测试里不用 */
+      },
+    };
+    return handle;
+  };
+  return { spawns, factory };
+}
+
+interface Rig {
+  readonly root: string;
+  readonly service: ReturnType<typeof createStratixService>;
+  readonly spawns: readonly ShimSpawn[];
+  readonly events: DispatchPumpEvent[];
+  readonly lines: readonly string[];
+  readonly server: McpServer;
+}
+
+/** 给数据目录接上「登记表里有一个 openclaw+mini 池 + 池的优先级」（两条用例共用的前置）。 */
+function seedPool(root: string): void {
+  createNodeCapabilityStore({ dataDir: root }).save({
+    records: [
+      parseCapabilityRecord({
+        key: 'openclaw+mini',
+        runtime: 'openclaw',
+        model: 'mini',
+        competence: { code: 'medium', docs: 'medium', ui: 'medium', analysis: 'medium' },
+        pool: 'mini',
+      }) ?? (() => { throw new Error('夹具记录不合法'); })(),
+    ],
+  });
+  const policy: DispatchPolicy = {
+    ...defaultPolicy(),
+    pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } },
+    priority: { default: ['mini'], byKind: {} },
+  };
+  createDispatchPolicyService({ dataDir: root }).set(policy, { actor: 'test', reason: '接一个池' });
+}
+
+/**
+ * 生产同款接线：真 TaskService + 真 pump（wakeEnabled = STRATIX_DISPATCH_WAKE 注入、shim 工厂）
+ * + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
+ */
+function rig(wakeEnabled: boolean): Rig {
+  const root = tempDir();
+  const { spawns, factory } = shimFactory();
+  const events: DispatchPumpEvent[] = [];
+  const lines: string[] = [];
+  // 凭据服务全进程一枚（生产同款）：执行环在认领成功处签发，MCP 守门拿同一实例校验。
+  const taskClaimCredentials: TaskClaimCredentialService = createNodeTaskClaimCredentialService({ dataDir: root });
+  const service = createStratixService({
+    store: createStore(),
+    taskExecution: { createTransport: idleTransport, dataDir: root, taskClaimCredentials },
+    logger: (line) => lines.push(line),
+    dispatchPump: {
+      intervalMs: NEVER_MS,
+      ...(wakeEnabled ? { env: { [DISPATCH_WAKE_ENV_VAR]: '1' } } : {}),
+      wakeProcessFactory: factory,
+      wakeStartupConfirmMs: WINDOW_MS,
+      onEvent: (event) => events.push(event),
+    },
+  });
+  const taskService = service.taskService;
+  const pump = service.dispatchPump;
+  if (taskService === null || pump === null) throw new Error('夹具前置不成立：执行环或泵没起来');
+  // 与组合根同一口径的 MCP host：认领 / 续租 / 结局三件全部指向同一个 taskService 实例。
+  const server = createDefaultMcpServer(
+    createCoreMcpHost({
+      store: service.store,
+      claimPullTask: (request) => taskService.claimPullTask(request),
+      heartbeatPullTask: (taskId) => taskService.heartbeatPullTask(taskId),
+      completePullTask: (request) => taskService.completePullTask(request),
+      failPullTask: (request) => taskService.failPullTask(request),
+      taskClaimCredentials,
+    })
+  );
+  return { root, service, spawns, events, lines, server };
+}
+
+interface Envelope {
+  readonly ok: boolean;
+  readonly data?: Record<string, unknown>;
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** 走完整分发路径（协议层 → 中央守门 → schema 门 → handler），与 HTTP / stdio 同一条路。 */
+async function call(server: McpServer, name: string, args: Record<string, unknown>): Promise<Envelope & { isError?: boolean }> {
+  const response = await server.handlePayload({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name, arguments: args },
+  });
+  if (response === null || 'error' in response) {
+    throw new Error(`工具 ${name} 应回业务信封，却回了协议级失败：${JSON.stringify(response)}`);
+  }
+  const result = response.result as ToolCallResult;
+  return { ...(result.structuredContent as Envelope), isError: result.isError === true };
+}
+
+async function successData(server: McpServer, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const envelope = await call(server, name, args);
+  if (!envelope.ok || envelope.data === undefined) {
+    throw new Error(`工具 ${name} 应当成功，却回了失败信封：${JSON.stringify(envelope.error)}`);
+  }
+  return envelope.data;
+}
+
+/** 入队一条拉取式任务（A1 的入队口：source = pull ⇒ 进待领池）。 */
+function enqueuePullTask(rigR: Rig): { readonly id: string } {
+  const queued = rigR.service.task.assignTask({
+    characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+    prompt: '# 拉取式任务\n\n正文',
+    source: 'pull',
+    labels: { kind: 'code' },
+  });
+  if (queued === null) throw new Error('夹具前置不成立：入队被拒');
+  return queued;
+}
+
+describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
+  let rigR: Rig;
+
+  afterEach(() => {
+    resetBus();
+    rigR.service.stop();
+    fs.rmSync(rigR.root, { recursive: true, force: true });
+  });
+
+  test('泵签票 → shim 收到开工 prompt → 票密钥经 MCP 认领换 scope_token → 入参令牌交付放行；伪令牌被守门拒', async () => {
+    rigR = rig(true);
+    const { root, service, spawns, events, lines, server } = rigR;
+    seedPool(root);
+    const queued = enqueuePullTask(rigR);
+
+    // 泵一拍：签票 → 真 wake adapter 起 shim worker（恒 exec 形态、--cwd 钉确定性 worktree）。
+    const pump = service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+    const report = await pump.tick();
+    if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+    expect(report.plans.map((entry) => entry.plan.taskId)).toEqual([queued.id]);
+    expect(spawns).toHaveLength(1);
+    const spawn = spawns[0];
+    expect(spawn.command).toBe('openclaw');
+    expect(spawn.args[0]).toBe('agent');
+    expect(spawn.args[1]).toBe('exec');
+    const worktreePath = path.join(root, 'task-workspaces', queued.id, 'worktree');
+    expect(spawn.cwd).toBe(worktreePath);
+    expect(fs.existsSync(worktreePath)).toBe(true);
+    expect(spawn.env).toEqual({ TMPDIR: path.join(root, 'tmp') });
+    const cwdFlag = spawn.args.indexOf('--cwd');
+    expect(spawn.args[cwdFlag + 1]).toBe(worktreePath);
+    // 泵记了 wake_spawned（channel 来自 adapter 的回执）。
+    const spawnedEvent = events.find(
+      (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned'
+    );
+    expect(spawnedEvent).toMatchObject({ taskId: queued.id, workerId: 'openclaw+mini#0', channel: 'openclaw' });
+
+    // 凭据投递即唤醒：shim 的 prompt 里有票密钥、任务 id 与标题、worktree、交付协议；密钥不进任何日志行。
+    const prompt = spawn.args[spawn.args.length - 1];
+    const match = /（密钥 ([^）]+)）/.exec(prompt);
+    if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
+    const ticketSecret = match[1];
+    expect(prompt).toContain(queued.id);
+    expect(prompt).toContain('拉取式任务');
+    expect(prompt).toContain(worktreePath);
+    expect(prompt).toContain('stratix_task_claim');
+    expect(prompt).toContain('scope_token');
+    expect(prompt).toContain('stratix_task_complete');
+    for (const line of lines) expect(line).not.toContain(ticketSecret);
+
+    // worker 侧第一步：拿票密钥走真协议认领（没有 Authorization 头 —— 无头 worker 的常态）。
+    const claim = await successData(server, 'stratix_task_claim', { wake_ticket: ticketSecret, claim: true });
+    expect(claim.task_id).toBe(queued.id);
+    expect(claim.worker_id).toBe('openclaw+mini#0');
+    const scopeToken = claim.scope_token;
+    expect(typeof scopeToken).toBe('string');
+    expect(String(scopeToken).startsWith('st_')).toBe(true);
+    expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'running' });
+
+    // 伪令牌在守门就被拒（task_scope_violation、isError 信封），任务不受影响。
+    const forged = await call(server, 'stratix_task_complete', {
+      task_id: queued.id,
+      summary: '伪造令牌想蒙混交付',
+      scope_token: `${String(scopeToken)}x`,
+    });
+    expect(forged.ok).toBe(false);
+    expect(forged.isError).toBe(true);
+    expect(forged.error?.code).toBe('task_scope_violation');
+    expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'running' });
+
+    // worker 侧最后一步：真令牌以入参交付（没有头载体 —— 第二种载体放行），任务收尾成 completed。
+    const summary = '改完了，测试全绿';
+    await successData(server, 'stratix_task_complete', { task_id: queued.id, summary, scope_token: scopeToken });
+    expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({
+      status: 'completed',
+      output: summary,
+    });
+  });
+
+  test('开关关（缺省）⇒ 泵照常签票排计划，但 shim 零调用、无 wake_spawned 事件、日志行逐字旧格式', async () => {
+    rigR = rig(false);
+    const { root, service, spawns, events, lines } = rigR;
+    seedPool(root);
+    const queued = enqueuePullTask(rigR);
+    const pump = service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+    const report = await pump.tick();
+    if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+    expect(report.plans.map((entry) => entry.plan.taskId)).toEqual([queued.id]);
+    // 日志实现照旧：零进程、无两个新事件（task.wake_planned 是既有行为，签票就记）；日志行逐字旧格式。
+    expect(spawns).toHaveLength(0);
+    expect(events.map((event) => event.type)).toEqual(['task.wake_planned']);
+    expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([
+      `[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=${queued.id}（备选 无）`,
+    ]);
+  });
+});
+
+/** 票形状留痕：wake 端口与 adapter 的合同类型（本文件经 shim 与 prompt 间接消费它）。 */
+export type { IssuedWakeTicket };
