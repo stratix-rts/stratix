@@ -120,6 +120,24 @@ describe('renderLedgerTask（交付一：纯渲染器）', () => {
     expect(longLine).toContain(`- ${'x'.repeat(LEDGER_TRAIL_LINE_MAX_LEN)}…`);
   });
 
+  it('「recent」语义（SAC E16）：4 行轨迹取最新 3 条 —— claim 被挤掉，链行与结局在场', () => {
+    // 链行是 E16 新增的 trail 来源（claim → stage → link → outcome 满编 4 行）：
+    // recent trail 渲染尾部 3 条 —— 最新事件（链 / 结局）留场，最老的 claim 让位。
+    const md = renderLedgerTask({
+      ...FULL_ROW,
+      trail: [
+        'claim worker=wk_7 epoch=2',
+        'stage=implementing attempts=1',
+        'link lnk_9 state=stalled rounds=3 session=sess_9',
+        'outcome completed at=2023-11-14T22:18:20.000Z',
+      ],
+    });
+    expect(md).not.toContain('- claim worker=wk_7');
+    expect(md).toContain('- stage=implementing attempts=1');
+    expect(md).toContain('- link lnk_9 state=stalled rounds=3 session=sess_9');
+    expect(md).toContain('- outcome completed at=2023-11-14T22:18:20.000Z');
+  });
+
   it('纯函数：同输入同输出（零 IO 的合同）', () => {
     expect(renderLedgerTask(FULL_ROW)).toBe(renderLedgerTask(FULL_ROW));
   });
@@ -205,6 +223,55 @@ describe('ledgerTaskRowFromRecord（现有任务行 → 投影输入行）', () 
     expect(row.title).toBe('（无标题）');
     expect(row.goalText).toBe('目标全文');
     expect(row.goalPhase).toBe('G1');
+  });
+
+  // ===== 链行（SAC E16）：link 在档 ⇒ trail 的链行，派生序 claim → stage → link → outcome =====
+
+  it('link 在档：链行按派生序插在 stage 与 outcome 之间；无凭证不带 session= 尾巴', () => {
+    const row = ledgerTaskRowFromRecord({
+      id: 'task_l1',
+      prompt: '带链任务',
+      status: 'running',
+      createdAt: 1_000,
+      startedAt: 2_000,
+      claim: { workerId: 'wk_2', epoch: 1 },
+      pipeline: { stage: 'implementing', attempts: 1 },
+      link: { linkId: 'lnk_1', state: 'open', rounds: 2, sessionId: 'sess_1' },
+    });
+    expect(row.trail).toEqual([
+      'claim worker=wk_2 epoch=1',
+      'stage=implementing attempts=1',
+      'link lnk_1 state=open rounds=2 session=sess_1',
+    ]);
+    const noSession = ledgerTaskRowFromRecord({
+      id: 'task_l2',
+      prompt: '无凭证链',
+      status: 'running',
+      createdAt: 1_000,
+      link: { linkId: 'lnk_2', state: 'open', rounds: 1 },
+    });
+    expect(noSession.trail).toEqual(['link lnk_2 state=open rounds=1']);
+  });
+
+  it('link 坏形状不产行也不抛：linkId / state 空串各自跳过（rounds 缺数渲染 ?）', () => {
+    const badLink = ledgerTaskRowFromRecord({
+      id: 'task_l3',
+      prompt: '坏链',
+      status: 'failed',
+      createdAt: 1_000,
+      endedAt: 2_000,
+      link: { linkId: '  ', state: '', rounds: Number.NaN },
+    });
+    // 链行没渲染，outcome 照常。
+    expect(badLink.trail).toEqual(['outcome failed at=1970-01-01T00:00:02.000Z']);
+    const weirdRounds = ledgerTaskRowFromRecord({
+      id: 'task_l4',
+      prompt: 'rounds 缺数',
+      status: 'queued',
+      createdAt: 1_000,
+      link: { linkId: 'lnk_4', state: 'closed', rounds: Number.NaN },
+    });
+    expect(weirdRounds.trail).toEqual(['link lnk_4 state=closed rounds=?']);
   });
 });
 

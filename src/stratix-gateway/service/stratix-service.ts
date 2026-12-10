@@ -84,6 +84,7 @@ import {
   type DispatchPumpService,
   type DispatchPumpSettings,
 } from '../../app/services/dispatch-pump-service';
+import { readLatestGoalTrailLine } from '../../app/services/goal-service';
 import { characterViewToRecord } from '../../app/services/persistence/character-record';
 import type { ChatPersistInput } from '../../app/services/persistence/chat-history';
 import { createSessionPersister } from '../../app/services/persistence/session-persister';
@@ -93,7 +94,7 @@ import type { RequirementGateLedger } from '../../app/services/requirement-gate'
 import { sessionCompressThresholdFromEnv } from '../../app/services/session-compress-config';
 import type { TaskDriverService } from '../../app/services/task-driver';
 import { createTaskReportHandler } from '../../app/services/task-report';
-import type { TaskService, TaskTransportFactory } from '../../app/services/task-service';
+import { taskEventToRecord, type TaskService, type TaskTransportFactory } from '../../app/services/task-service';
 import { onWorldEvent } from '../../core/bus';
 import { createCharacterManager, type CharacterManager } from '../../core/character';
 import type { CommandRejectionPort } from '../../core/command-rejection';
@@ -718,6 +719,9 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
             warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
           }
         } else {
+          // 链落库口（SAC E16）：与 task-service 的 persistTask 同一来源（铁律 6：service 进程独占写）。
+          // 提到闭包外：TS 的控制流收窄穿不进回调，闭包里读 options.taskExecution 会误报 undefined。
+          const persistLinkTask = options.taskExecution.persistTask ?? options.storage?.persistTask;
           const pump = createDispatchPumpService({
             ...pumpSettings,
             dataDir: pumpDataDir,
@@ -731,6 +735,36 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               endPullTaskRound: (request) => executionLoop.endPullTaskRound(request),
               // 退出上报的票据召回（SAC FIX5 · R4-03）：泵按票 secret 召回认领 epoch，收尾必带 fencing。
               recallConsumedWakeTicket: (secret) => executionLoop.recallConsumedWakeTicket(secret),
+              // 工作链三口（SAC E16 · 会话衔接）：读 store 世界态里任务的 link 字段 / 函数式写回 +
+              // 落库（与 task-service 的 persistTask 同一来源 —— 快照全量 upsert，链随任务走）/
+              // goal 轨迹最新一行（分数信号；判据 1 的输入）。
+              // why 接在组合根而不是留给调用方：链记账写的是 store 世界态（真相唯一，铁律 1），
+              //   没人接线的话链只活在 adapter 内存里，重启即失、投影永远漂移。
+              getTaskLink: (taskId) =>
+                store.getState().tasks?.find((task) => task.id === taskId)?.link,
+              setTaskLink: (taskId, link) => {
+                const next = store.setState((state) => ({
+                  ...state,
+                  tasks: state.tasks
+                    ? state.tasks.map((item) => (item.id === taskId ? { ...item, link } : item))
+                    : state.tasks,
+                }));
+                const updated = next.tasks?.find((item) => item.id === taskId);
+                if (updated === undefined || persistLinkTask === undefined) return;
+                try {
+                  persistLinkTask(taskEventToRecord(updated));
+                } catch (error) {
+                  warn(
+                    `[Stratix][service] 工作链落库失败（任务=${taskId}）：${
+                      error instanceof Error ? error.message : String(error)
+                    }`
+                  );
+                }
+              },
+              readTaskScore: (taskId) => {
+                const task = store.getState().tasks?.find((item) => item.id === taskId);
+                return task === undefined ? null : readLatestGoalTrailLine(pumpDataDir, task);
+              },
             },
           });
           dispatchPump = pump;

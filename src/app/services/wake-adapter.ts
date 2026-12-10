@@ -22,10 +22,16 @@
  *      是本切片的执行边界；注入的假 shim 除外（那是测试替身，不是生产路径）。
  *   5. 自己发明沙箱 —— 只读根 + 最小可写集的形状由 cli-transport/pid-namespace-command.ts
  *      的构造器说了算（SAC B06b），这里只负责把「这次唤醒的白名单」交给它；
- *   6. 开关 off 时改变任何行为 —— 会话复用（SAC E14）的决策 / 登记 / 决策日志只在
- *      `STRATIX_SESSION_REUSE=1` 时跑，off 时 spawn 形态与现状逐字节一致（有快照断言）；
- *      reuse 决策在 exec 通道上按冷启动形态落地（通道无续接旗标，见 5c 注释与
- *      docs/SAC-SESSION-REUSE.md）—— 这条降级是明说的，不许悄悄往 exec argv 里塞会话旗标。
+ *   6. 开关 off 时改变任何行为 —— 会话复用（SAC E14/E16）的决策 / 登记 / 决策日志只在
+ *      `STRATIX_SESSION_REUSE=1`（或没设 —— E16 起缺省 on：交付保留、返修复用、无果才杀）时跑；
+ *      显式 `=0` 时全链路（池级 + 链级）冷启动，spawn 形态与 E16 之前的版本逐字节一致（有快照断言）；
+ *      reuse / continue 决策在 exec 通道上按冷启动形态落地（通道无续接旗标，见 5c 注释与
+ *      docs/SAC-SESSION-REUSE.md、docs/SAC-SESSION-LINKS.md）—— 这条降级是明说的，不许悄悄往
+ *      exec argv 里塞会话旗标。
+ *   7. 链记账写进判定 —— 判定位（每次 wake 一次）只产出决策与**关链**一笔写（reapproach 必须在
+ *      起新单前可见，重派才不会二次关链）；轮数 / 分数 / 会话凭证的推进全部在**结算位**
+ *      （worker 干净退出）落账 —— 结算一进程至多一次，天然幂等：重试不重记账、崩溃轮不推进、
+ *      重派幂等重判。分数按轨迹行时刻指纹（`at`）防重：一行只进分数史一次。
  */
 
 import { mkdir } from 'fs/promises';
@@ -34,8 +40,14 @@ import path from 'path';
 import { parseCapabilityKey } from '../../core/capability';
 import { decideSessionReuse } from '../../core/dispatch';
 import type { WakePlan } from '../../core/dispatch';
+import {
+  approachFingerprintOf,
+  DEFAULT_KILL_ROUNDS,
+  resolveLink,
+  type LinkDecision,
+} from '../../core/link';
 import type { IssuedWakeTicket } from '../../core/task';
-import type { CharacterTask } from '../../core/types';
+import type { CharacterTask, TaskLinkRecord } from '../../core/types';
 
 import { buildOpenclawExecArgs } from './cli-transport/adapters/openclaw';
 import {
@@ -63,7 +75,7 @@ const DETAIL_MAX_CHARS = 200;
 // 会话复用开关（SAC E14 · cache-aware dispatch；决策器在 core/dispatch/session-reuse.ts）
 // ============================================================================
 
-/** 会话复用开关的环境变量名：`STRATIX_SESSION_REUSE=1` 开；`=0` / 没设 ⇒ 关（**缺省 off**，E14 合同）。 */
+/** 会话复用开关的环境变量名：`STRATIX_SESSION_REUSE=1` / 没设 ⇒ 开（E16 起缺省 on）；显式 `=0` ⇒ 关。 */
 export const SESSION_REUSE_ENV_VAR = 'STRATIX_SESSION_REUSE';
 
 /** 开关解析结果（形状与 SandboxRoSwitch 同款：enabled + 可选告警文案）。 */
@@ -73,9 +85,14 @@ export interface SessionReuseSwitch {
   readonly error?: string;
 }
 
-/** 解析 `STRATIX_SESSION_REUSE`：`1` 开 / `0` 关 / 没设 ⇒ 关（缺省 off）/ 其它 ⇒ 告警 + 关。 */
+/**
+ * 解析 `STRATIX_SESSION_REUSE`：`1` 开 / `0` 关 / 没设 ⇒ **开**（SAC E16 起缺省 on —— owner
+ * 16:44 定案：交付保留、返修复用、无果才杀）/ 其它 ⇒ 告警 + 关。
+ * E14 时代缺省是 off；E16 把语义升级为「池级 + 链级」完整口径并翻转缺省 —— 显式 `=0` 仍是
+ * 全链路冷启动、行为同旧版（合同红线，有快照断言钉住）。
+ */
 export function parseSessionReuseSwitch(value: string | undefined): SessionReuseSwitch {
-  if (value === undefined || value.trim() === '') return { enabled: false };
+  if (value === undefined || value.trim() === '') return { enabled: true };
   const raw = value.trim();
   if (raw === '1') return { enabled: true };
   if (raw === '0') return { enabled: false };
@@ -85,14 +102,60 @@ export function parseSessionReuseSwitch(value: string | undefined): SessionReuse
   };
 }
 
+// ============================================================================
+// 工作链参数（SAC E16 · 会话衔接；判定器在 core/link/resolve-link.ts）
+// ============================================================================
+
+/** RETAINED 池 TTL 的环境变量名（毫秒；SPEC 交付二：TTL 过期销毁登记 —— 进程随班次生灭，无常驻）。 */
+export const RETAIN_TTL_MS_ENV_VAR = 'RETAIN_TTL_MS';
+
+/** REWORK_KILL_ROUNDS 的环境变量名（链终止判据的轮数；缺省 {@link DEFAULT_KILL_ROUNDS} = 2）。 */
+export const REWORK_KILL_ROUNDS_ENV_VAR = 'REWORK_KILL_ROUNDS';
+
+/** RETAINED 池 TTL 缺省值（SPEC：30 分钟 —— 交付后保留的会话登记，超时销毁）。 */
+export const DEFAULT_RETAIN_TTL_MS = 30 * 60_000;
+
+/** RETAINED 池的全局条目上限（结构性上限 = 每池一条 ≤ 池并发位；这是跨池的兜底，防池数失控）。 */
+export const MAX_RETAINED_SESSIONS = 128;
+
+/** 有界整数环境变量的解析结果（value 恒有值：非法时回缺省 + error 文案）。 */
+interface BoundedIntSwitch {
+  readonly value: number;
+  readonly error?: string;
+}
+
+/**
+ * 有界整数环境变量解析（REWORK_KILL_ROUNDS / RETAIN_TTL_MS 共用）：没设 / 空串 ⇒ 缺省；
+ * 非 ≥min 的整数 ⇒ 缺省 + 告警文案（fail-safe 回缺省，不放大成「永不关链」或「永不过期」）。
+ */
+function parseBoundedIntSwitch(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+): BoundedIntSwitch {
+  if (raw === undefined || raw.trim() === '') return { value: fallback };
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed < min) {
+    return {
+      value: fallback,
+      error: `${name} 取值不合法（需要 ≥ ${min} 的整数），已按缺省 ${fallback} 处理`,
+    };
+  }
+  return { value: parsed };
+}
+
 /**
  * 每池的 worker 会话登记条目（E14）：形状与决策器的 `PrevSessionInfo` 对齐。
  * 登记只在开关 on 时维护；worker 异常退出 / 取不到会话凭证即抹掉（下一单必然 cold）。
+ * `lastDeliveredAt`（E16）：最近一次干净交付的时刻 —— RETAINED 池的 TTL 判据读它
+ * （RETAIN_TTL_MS 缺省 30 分钟，超时销毁登记；进程随班次生灭，无常驻）。
  */
 interface WorkerSessionRecord {
   readonly sessionId: string;
   readonly tasksDone: number;
   readonly approxChars: number;
+  readonly lastDeliveredAt: number;
 }
 
 /**
@@ -263,6 +326,26 @@ export interface WakeAdapterOptions {
    * 任务不该被收成 failed）。回调抛错只进日志，不影响 adapter。
    */
   readonly onProcessExit?: (info: WakeProcessExitInfo) => void | Promise<void>;
+  /**
+   * 链读口（SAC E16）：任务的在档链记录（没有链 ⇒ undefined）。
+   * 链层只在「开关 on + 本口与 {@link setTaskLink} 都接了」时启用 —— 没接端口 = 惰性，
+   * 行为退回 E14 的纯池级决策（渲染侧 / 不接链的单测不受扰）。
+   */
+  readonly getTaskLink?: (taskId: string) => TaskLinkRecord | undefined;
+  /**
+   * 链写口（SAC E16）：结算位的链推进（轮数 / 分数 / 凭证）与关链。组合根负责把记录写进
+   * store 世界态并同步落库 + 投影（写失败只记日志，不绑架唤醒 / 结算）。
+   */
+  readonly setTaskLink?: (taskId: string, link: TaskLinkRecord) => void;
+  /**
+   * 分数信号读口（SAC E16）：goal 轨迹的最新一行（分数 + 行时刻指纹 `at`）。
+   * 没接 / 没有轨迹 ⇒ null = 无分数信号，链终止判据 1 永不触发（主观失效走 angle-change）。
+   */
+  readonly readTaskScore?: (taskId: string) => { readonly score: number; readonly at: number } | null;
+  /** REWORK_KILL_ROUNDS 覆盖（测试注入）；缺省读环境变量，再缺省 {@link DEFAULT_KILL_ROUNDS}。 */
+  readonly killRounds?: number;
+  /** RETAIN_TTL_MS 覆盖（测试注入，毫秒）；缺省读环境变量，再缺省 {@link DEFAULT_RETAIN_TTL_MS}。 */
+  readonly retainTtlMs?: number;
 }
 
 /** 唤醒成功的回执（泵据此记 `task.wake_spawned`）。 */
@@ -297,18 +380,120 @@ export function createWakeAdapter(
     logger(`[wake-adapter] ${sandboxSwitch.error}`);
   }
   const sandboxEnabled = sandboxSwitch.enabled;
-  // ---- 会话复用开关（SAC E14）：缺省 off；off 时连登记与决策都不跑，spawn 形态与现状逐字节一致。 ----
+  // ---- 会话复用开关（SAC E14/E16）：缺省 on；显式 `=0` 时连登记与决策都不跑，spawn 形态与旧版逐字节一致。 ----
   const sessionReuseSwitch = parseSessionReuseSwitch(env[SESSION_REUSE_ENV_VAR]);
   if (sessionReuseSwitch.error !== undefined) {
     logger(`[wake-adapter] ${sessionReuseSwitch.error}`);
   }
   const sessionReuseEnabled = sessionReuseSwitch.enabled;
-  /** 每池的 worker 会话登记（E14）：池键 → 上一会话（sessionId + 已完结任务数 + 累计产出粗估）。 */
+  // ---- 链参数（SAC E16）：REWORK_KILL_ROUNDS（终止判据轮数）/ RETAIN_TTL_MS（保留池 TTL）----
+  const killRoundsSwitch = parseBoundedIntSwitch(
+    REWORK_KILL_ROUNDS_ENV_VAR,
+    env[REWORK_KILL_ROUNDS_ENV_VAR],
+    DEFAULT_KILL_ROUNDS,
+    1,
+  );
+  if (killRoundsSwitch.error !== undefined) {
+    logger(`[wake-adapter] ${killRoundsSwitch.error}`);
+  }
+  const killRounds = options.killRounds ?? killRoundsSwitch.value;
+  const retainTtlSwitch = parseBoundedIntSwitch(
+    RETAIN_TTL_MS_ENV_VAR,
+    env[RETAIN_TTL_MS_ENV_VAR],
+    DEFAULT_RETAIN_TTL_MS,
+    1,
+  );
+  if (retainTtlSwitch.error !== undefined) {
+    logger(`[wake-adapter] ${retainTtlSwitch.error}`);
+  }
+  const retainTtlMs = options.retainTtlMs ?? retainTtlSwitch.value;
+  const nowOf = options.now ?? ((): number => Date.now());
+  /** 每池的 worker 会话登记（E14）：池键 → 上一会话（sessionId + 已完结任务数 + 累计产出粗估 + 最近交付时刻）。 */
   const sessionsByPool = new Map<string, WorkerSessionRecord>();
+  /**
+   * 已消费的分数轨迹行时刻指纹（E16）：taskId → 最近一次**结算位**追进分数史的轨迹行 `at`。
+   * 判定读口据此区分「这行分数已经进链了」（不再重复传给判定器）与「新信号」。进程内存，
+   * 重启即失 —— 失守的代价至多一次分数重记（聚合面 skew，不放大成误杀，见文件头禁止事项 7）。
+   */
+  const consumedScoreAt = new Map<string, number>();
   /** 在跑的 worker 进程：`taskId|workerId` → 结算函数（进程退出时移除；表有界 —— 并发位数本来就有限）。 */
   const active = new Map<string, () => void>();
 
-  const wakeOnce = async (plan: WakePlan, ticket: IssuedWakeTicket): Promise<WakeSpawnReceipt> => {
+  /**
+   * RETAINED 池的 TTL 清扫（E16）：判定读口先销毁过期登记（距上次干净交付超过
+   * {@link retainTtlMs} 的条目）。进程随班次生灭 —— 交付后保留半小时给返修复用，过时即弃，
+   * 下一单必然 cold。每次 wake 判定前跑一趟（表有界，代价可忽略）。
+   */
+  const sweepRetainedExpired = (): void => {
+    const now = nowOf();
+    for (const [poolKey, entry] of sessionsByPool) {
+      if (now - entry.lastDeliveredAt > retainTtlMs) {
+        sessionsByPool.delete(poolKey);
+        logger(
+          `[wake-adapter] RETAINED 会话登记过期销毁（池=${poolKey}，距上次交付 ${now - entry.lastDeliveredAt}ms > RETAIN_TTL_MS=${retainTtlMs}）`
+        );
+      }
+    }
+  };
+
+  /**
+   * 链判定（E16，每次 wake **一次** —— adapter 内部重试不重判）：派单前 resolveLink 三分支。
+   * 判定只产出决策 + 至多一笔**关链**写（reapproach 必须在起新单前可见：重派时旧链已关，
+   * 判定落到 fresh → 冷启动，与 reapproach 的落地形态一致，天然幂等）；轮数 / 分数 / 凭证的
+   * 推进在结算位（settleLinkAdvance）落账。开关 off / 链端口没接 / 任务读不到 ⇒ null（链层让位，
+   * E14 池级决策照旧或整体冷启动）。
+   */
+  const judgeLink = (plan: WakePlan): { decision: LinkDecision; fingerprint: string } | null => {
+    if (!sessionReuseEnabled) return null;
+    sweepRetainedExpired();
+    const { getTaskLink, setTaskLink } = options;
+    if (getTaskLink === undefined || setTaskLink === undefined) return null;
+    const task = options.getTask(plan.taskId);
+    if (task === undefined) return null; // 任务读不到：wakeOnce 会如实失败，链层不抢戏
+    const fingerprint = approachFingerprintOf(task.spec?.text ?? task.prompt);
+    // 分数信号：轨迹最新一行；结算位已把它追进分数史（时刻指纹相同）⇒ 判定不再重复传（防双计）。
+    const scoreLine = options.readTaskScore?.(plan.taskId) ?? null;
+    const scoreConsumed = scoreLine !== null && consumedScoreAt.get(plan.taskId) === scoreLine.at;
+    const record = getTaskLink(plan.taskId);
+    const decision = resolveLink(
+      record === undefined ? [] : [record],
+      {
+        taskId: plan.taskId,
+        approachFingerprint: fingerprint,
+        ...(scoreLine !== null && !scoreConsumed ? { score: scoreLine.score } : {}),
+      },
+      { killRounds },
+    );
+    if (decision.action === 'continue') {
+      logger(
+        `[wake-adapter] 链判定（任务=${plan.taskId}）= continue 链=${decision.linkId} 会话=${decision.sessionId}` +
+          ` —— exec 通道无续接旗标，本单按冷启动形态起`
+      );
+    } else if (decision.action === 'reapproach' && record !== undefined) {
+      logger(
+        `[wake-adapter] 链判定（任务=${plan.taskId}）= reapproach(${decision.reason}) 关链=${decision.closedLinkId}` +
+          `，本单冷启动、产出物引用继承`
+      );
+      // 关链（唯一一笔判定位写）：stalled 爬山无果 / closed 换思路；closedAt 立即可见，
+      // 新链在**本单的结算位**开（settleLinkAdvance 的开链分支）—— 开链那一单算第 1 轮。
+      setTaskLink(plan.taskId, {
+        ...record,
+        state: decision.reason === 'stalled' ? 'stalled' : 'closed',
+        closedAt: nowOf(),
+      });
+    } else if (decision.action === 'fresh') {
+      logger(
+        `[wake-adapter] 链判定（任务=${plan.taskId}）= fresh${decision.note !== undefined ? `（${decision.note}）` : ''} —— 交给池级决策器`
+      );
+    }
+    return { decision, fingerprint };
+  };
+
+  const wakeOnce = async (
+    plan: WakePlan,
+    ticket: IssuedWakeTicket,
+    linkJudgement: { decision: LinkDecision; fingerprint: string } | null,
+  ): Promise<WakeSpawnReceipt> => {
     // 1. 通道：能力键 → <通道>+<模型>；只有 openclaw 有真唤醒实现（B05b 范围）。
     const { channel, model } = channelOf(plan.worker.capabilityKey);
     if (channel !== 'openclaw') {
@@ -340,13 +525,17 @@ export function createWakeAdapter(
     });
     // 5c. 会话复用决策（E14）：开关 on 才算（off ⇒ 一切照旧，连日志都不加）。登记按池记（SPEC 交付二：
     //     `Map<池键, …>`）；决策只读登记、产出 cold / reuse / fork。
+    //     E16 起**链级接管**：continue / reapproach 的会话归属由链判定管（决策日志在 judgeLink），
+    //     池级决策只在 fresh（无链 / 链层没接端口）时跑。
     //     reuse 的**落地形态**：当前 exec 通道没有会话续接旗标 —— 上游 `agent exec` 拒绝
     //     `--session-id` / `--resume`（实测 2026-12-10：`OpenClaw does not recognize option`），而网关
     //     形态虽支持 `--session-id` 却丢 `--cwd` worktree 钉定与 `--config-override` 工具收窄，不可接。
-    //     ⇒ reuse 决策**按冷启动形态起**、登记保留（退出上报按新信封登记新会话）。这是一条明说的降级，
-    //     不是静默：日志写明，通道有续接机制后把这一支换成真复用形态（docs/SAC-SESSION-REUSE.md）。
+    //     ⇒ reuse / continue 决策**按冷启动形态起**、登记保留（退出上报按新信封登记新会话）。这是一条明说的降级，
+    //     不是静默：日志写明，通道有续接机制后把这一支换成真复用形态（docs/SAC-SESSION-REUSE.md、docs/SAC-SESSION-LINKS.md）。
     const poolKey = plan.worker.pool;
-    if (sessionReuseEnabled) {
+    const chainTakesOver =
+      linkJudgement !== null && linkJudgement.decision.action !== 'fresh';
+    if (sessionReuseEnabled && !chainTakesOver) {
       const prev = sessionsByPool.get(poolKey);
       const decision = decideSessionReuse({
         ...(prev !== undefined ? { prev } : {}),
@@ -398,21 +587,85 @@ export function createWakeAdapter(
     const sessionSeen = sessionReuseEnabled ? { sessionId: null as string | null, outputChars: 0 } : undefined;
     void collectStdoutTail(handle, stdoutLines, sessionSeen).catch(() => {});
     /**
+     * E16：链记账的结算位 —— worker 干净退出（exit 0 + 信封摘到会话凭证）时推进链：
+     *   - 有 open 链（continue 轮）：轮数 +1（rounds = 已结算轮数）、首次绑定会话凭证、
+     *     分数按轨迹行时刻指纹防重追加；
+     *   - 无 open 链（fresh 轮，或链刚被本单的 reapproach 判定关掉）：**开链** —— 开链这一单
+     *     算第 1 轮，凭证当场绑定（链上没有「无凭证的 open 链」常态）。
+     * 异常退出 / 取不到凭证 ⇒ 一律不写（崩溃轮不推进，重派幂等重判 —— 文件头禁止事项 7）。
+     * 写口抛错只进日志：结算已经在跑，不能把进程退出上报拖死。
+     */
+    const settleLinkAdvance = (exitCode: number, sessionId: string | null): void => {
+      const judgement = linkJudgement;
+      const { getTaskLink, setTaskLink } = options;
+      if (judgement === null || getTaskLink === undefined || setTaskLink === undefined) return;
+      if (exitCode !== 0 || sessionId === null) return;
+      try {
+        const record = getTaskLink(plan.taskId);
+        if (record !== undefined && record.state === 'open') {
+          const scoreLine = options.readTaskScore?.(plan.taskId) ?? null;
+          const appendScore = scoreLine !== null && consumedScoreAt.get(plan.taskId) !== scoreLine.at;
+          if (appendScore) consumedScoreAt.set(plan.taskId, scoreLine.at);
+          setTaskLink(plan.taskId, {
+            ...record,
+            rounds: record.rounds + 1,
+            ...(record.sessionId === undefined ? { sessionId } : {}),
+            scoreHistory: appendScore ? [...record.scoreHistory, scoreLine.score] : record.scoreHistory,
+          });
+          return;
+        }
+        const now = nowOf();
+        setTaskLink(plan.taskId, {
+          linkId: `lnk_${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          taskId: plan.taskId,
+          approachFingerprint: judgement.fingerprint,
+          sessionId,
+          rounds: 1,
+          scoreHistory: [],
+          state: 'open',
+          createdAt: now,
+        });
+      } catch (error) {
+        logger(
+          `[wake-adapter] 链结算落账失败（任务=${plan.taskId}）：${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+      }
+    };
+    /**
      * E14：退出时的登记结算 —— exit 0 且信封里摘到会话 id ⇒ 登记 / 续登（tasksDone+1、
-     * approxChars 累加本次 output 粗估）；异常退出（FIX4b 路径：exit 非 0 / exit 流失败）或
-     * 取不到凭证 ⇒ 抹掉（SPEC：下一单必然 cold；「取不到就不登记」不报错）。
+     * approxChars 累加本次 output 粗估、lastDeliveredAt 盖当前时刻 —— RETAINED 池的 TTL 起点）；
+     * 异常退出（FIX4b 路径：exit 非 0 / exit 流失败）或取不到凭证 ⇒ 抹掉（SPEC：下一单必然 cold；
+     * 「取不到就不登记」不报错）。登记前先做全局条目上限的最老让位（E16：MAX_RETAINED_SESSIONS
+     * 兜底，结构性上限「每池一条 ≤ 池并发位」之外防池数失控）。
      * 窗口内非 0 退出（泵的重试路）不走这里 —— 会话没被碰过，登记原样留给重试再判。
      */
     const settleSessionRegistration = (exitCode: number): void => {
       if (!sessionReuseEnabled) return;
       const sessionId = sessionSeen?.sessionId ?? null;
       if (exitCode === 0 && sessionId !== null) {
+        while (sessionsByPool.size >= MAX_RETAINED_SESSIONS && !sessionsByPool.has(poolKey)) {
+          let oldestKey: string | null = null;
+          let oldestAt = Number.POSITIVE_INFINITY;
+          for (const [key, entry] of sessionsByPool) {
+            if (entry.lastDeliveredAt < oldestAt) {
+              oldestAt = entry.lastDeliveredAt;
+              oldestKey = key;
+            }
+          }
+          if (oldestKey === null) break;
+          sessionsByPool.delete(oldestKey);
+          logger(`[wake-adapter] RETAINED 池满，最老登记让位（池=${oldestKey}）`);
+        }
         const prev = sessionsByPool.get(poolKey);
         sessionsByPool.set(poolKey, {
           sessionId,
           tasksDone: (prev?.tasksDone ?? 0) + 1,
           approxChars: (prev?.approxChars ?? 0) + (sessionSeen?.outputChars ?? 0),
+          lastDeliveredAt: nowOf(),
         });
+        settleLinkAdvance(exitCode, sessionId);
       } else {
         sessionsByPool.delete(poolKey);
       }
@@ -488,16 +741,18 @@ export function createWakeAdapter(
   };
 
   return async (plan: WakePlan, ticket: IssuedWakeTicket): Promise<WakeSpawnReceipt> => {
+    // E16 链判定：每次 wake 一次（重试不重判）—— RETAINED TTL 清扫也在这一趟。
+    const linkJudgement = judgeLink(plan);
     // SPEC：唤醒失败重试一次（attempt 上限 2）；第二次仍败才把错误交给泵（撤票 + wake_failed）。
     try {
-      return await wakeOnce(plan, ticket);
+      return await wakeOnce(plan, ticket, linkJudgement);
     } catch (first) {
       logger(
         `[wake-adapter] 唤醒失败，重试一次（任务=${plan.taskId} worker=${plan.worker.id}）：${
           first instanceof Error ? first.message : String(first)
         }`
       );
-      return await wakeOnce(plan, ticket);
+      return await wakeOnce(plan, ticket, linkJudgement);
     }
   };
 }

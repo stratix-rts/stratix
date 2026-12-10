@@ -481,6 +481,42 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 最新轨迹行的读口回执：分数 + 轨迹行的时刻指纹（`at` —— E16 链记账的「这行消费过没有」判据）。 */
+export interface LatestGoalTrailLine {
+  readonly score: number;
+  readonly at: number;
+}
+
+/**
+ * 读任务 goal 轨迹的**最新一行**（SAC E16 链判定的分数信号来源；同步读 —— 判定位在派单路径上，
+ * 轨迹是每轮一行的小文件，读尾不从头部全量扫）。从文件尾往回找第一条可解码且分数有限的行；
+ * 文件缺失 / 全坏行 / 没有 goal ⇒ null（没有分数信号，链判据 1 跳过）。**只读，不写不抛**。
+ * 路径规则与 trailPathOf 同一份：goal.trailFile 缺省 ⇒ `<dataDir>/task-artifacts/<taskId>/goal-trail.jsonl`。
+ */
+export function readLatestGoalTrailLine(
+  dataDir: string,
+  task: Pick<CharacterTask, 'id' | 'goal'>,
+): LatestGoalTrailLine | null {
+  if (task.goal === undefined) return null;
+  const trailFile = task.goal.trailFile ?? join(dataDir, 'task-artifacts', task.id, 'goal-trail.jsonl');
+  let raw: string;
+  try {
+    raw = readFileSync(trailFile, 'utf8');
+  } catch {
+    return null; // 轨迹还没落（挂载后没跑过轮）：如实回没有信号
+  }
+  const lines = raw.split('\n');
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index] ?? '';
+    if (line.trim() === '') continue;
+    const decoded = decodeGoalTrailLine(line);
+    if (decoded && Number.isFinite(decoded.score)) {
+      return { score: decoded.score, at: decoded.at };
+    }
+  }
+  return null;
+}
+
 /** 触顶上限的合法化（CLI / 服务共用的小面）：非法值 ⇒ 缺省，超上限夹回。 */
 export function normalizeGoalMaxRounds(value: number | null | undefined): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return DEFAULT_GOAL_MAX_ROUNDS;
