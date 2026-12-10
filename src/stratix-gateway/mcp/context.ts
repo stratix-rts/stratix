@@ -26,7 +26,13 @@ import type { TaskResultService } from '../../app/services/task-result';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
+  PullCompleteOutcome,
+  PullCompleteRequest,
+  PullFailOutcome,
+  PullFailRequest,
   PullHeartbeatOutcome,
+  PullQuestionOutcome,
+  PullQuestionRequest,
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
@@ -111,6 +117,14 @@ export interface CoreMcpHostOptions {
    */
   readonly claimPullTask?: (request: PullClaimRequest) => Promise<PullClaimOutcome>;
   readonly heartbeatPullTask?: (taskId: string) => PullHeartbeatOutcome;
+  /**
+   * 拉取式结局三口（SAC B04），透传到 `host.completePullTask` / `host.failPullTask` / `host.askPullTaskQuestion`；
+   * 生产实现 = app 层 task-service 的同名方法（持有校验与读-判-写只有那一份）。
+   * 缺省 = 不挂这三个键 ⇒ 工具如实报 internal_error，绝不假装收了结局。
+   */
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
+  readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
   /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；词表由另一切片提供，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
 }
@@ -252,6 +266,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 拉取式认领 / 续租口（SAC A1）：没给就不挂这两个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.claimPullTask ? { claimPullTask: options.claimPullTask } : {}),
     ...(options.heartbeatPullTask ? { heartbeatPullTask: options.heartbeatPullTask } : {}),
+    // 拉取式结局三口（SAC B04）：没给就不挂这些键。
+    ...(options.completePullTask ? { completePullTask: options.completePullTask } : {}),
+    ...(options.failPullTask ? { failPullTask: options.failPullTask } : {}),
+    ...(options.askPullTaskQuestion ? { askPullTaskQuestion: options.askPullTaskQuestion } : {}),
     // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };

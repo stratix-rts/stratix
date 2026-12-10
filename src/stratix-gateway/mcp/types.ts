@@ -41,7 +41,13 @@ import type { TaskResultService } from '../../app/services/task-result';
 import type {
   PullClaimOutcome,
   PullClaimRequest,
+  PullCompleteOutcome,
+  PullCompleteRequest,
+  PullFailOutcome,
+  PullFailRequest,
   PullHeartbeatOutcome,
+  PullQuestionOutcome,
+  PullQuestionRequest,
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
@@ -247,6 +253,14 @@ export type McpErrorCode =
   | 'claim_conflict'
   | 'wake_ticket_invalid'
   | 'task_not_claimable'
+  /**
+   * 拉取式结局的持有校验两码（SAC B04，docs/MCP-SPEC.md §2.34–§2.36 / 附录 A）。
+   * why 分两码而不并成「不是你的任务」一码：task_not_held 是**归属**不对（不是 pull 任务 / 不在办 /
+   *   在别的 worker 名下）—— 换哪条任务都不会变；claim_epoch_mismatch 是**租约过期后 epoch 已递增**
+   *   —— 重新认领就能继续。模型据此分清「换一条」和「重新领这一条」。失败信封带 details。
+   */
+  | 'task_not_held'
+  | 'claim_epoch_mismatch'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -471,6 +485,16 @@ export interface McpHost {
    * 契约：回 true = 在词表里；回 false = 不在（工具报 invalid_arguments）。校验口应当是纯查询，不抛错。
    */
   readonly labelValidator?: (label: string) => boolean;
+  /**
+   * 拉取式结局三口（SAC B04）—— `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`
+   * 的唯一落点：只对调用方持有的在办 pull 任务生效，读-判-写在 app 层 task-service 的一个同步段里
+   * （core 零 IO），工具不另写一套持有校验。
+   * 权威实现 = app/services/task-service.ts 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这些键 ⇒ 工具如实报 internal_error，绝不假装收了。
+   */
+  readonly completePullTask?: (request: PullCompleteRequest) => PullCompleteOutcome;
+  readonly failPullTask?: (request: PullFailRequest) => PullFailOutcome;
+  readonly askPullTaskQuestion?: (request: PullQuestionRequest) => PullQuestionOutcome;
 }
 
 /**

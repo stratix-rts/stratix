@@ -1,0 +1,302 @@
+/**
+ * 文件职责：**拉取式任务的结局裁决**（SAC B04，DESIGN §7 / §8.2）—— 纯函数：只回答两件事 ——
+ *   ① 「这个调用方此刻是不是持有这条在办的 pull 任务」（complete / fail / question 三件工具共用的持有校验）；
+ *   ② 「worker 的回合结束了，这条任务该怎么收」（回合结束不算交付）。
+ *   另外给出三件工具落 pipeline 时的下一份 pipeline（阶段 / lastError / 提问 / 提交号）。
+ * 输入：任务快照（只读）、调用方的身份（worker id / 认领 epoch）、回合的输出尾部、时钟。
+ * 输出：裁决结果（成功面带认领记录；失败面带码与原因）与下一份 pipeline。
+ * 禁止事项：
+ *   1. 写状态 / 发事件 / IO / 时钟 —— 读-判-写的「写」只有 app 层 task-service 一处（core 零 IO）；
+ *   2. 新增任务相位 —— 相位仍只有现有六个；「等副驾回答」只落 pipeline.stage = needs_copilot；
+ *   3. 在这里判「交付好不好」—— 评审 / 门禁不在本切片（stratix_task_complete 说交付就是交付）；
+ *   4. 把回合结束当交付 —— 没有显式 complete / fail 的回合一律按失败收（阻塞提问挂起时除外，见下）。
+ *
+ * ============ 持有校验（按先后报第一个命中的）============
+ *   - task_not_found：任务不在状态里；
+ *   - task_not_held：不是 pull 任务 / 不在 running / 没有认领记录 / 认领在别的 worker 名下；
+ *   - claim_epoch_mismatch：租约已过期（epoch 已被递增，调用方手里的必然是旧的）或显式给的 epoch 对不上
+ *     （DESIGN §9.6：旧 epoch 的 complete / fail / 令牌一律拒）。
+ *
+ * ============ 回合结束不算交付（只管 source = pull）============
+ *   回合结束时任务还在 running 且没有挂起的阻塞提问 ⇒ 没收到显式 complete / fail ⇒ 按失败收，
+ *   原因 worker_exited_without_result，attempts + 1。
+ *   例外（阻塞提问挂起，pipeline.stage = needs_copilot）：worker 问了阻塞问题后在等回答，回合结束是
+ *   正常的 —— 这时判失败等于「一提问就自杀」，与「需要你」的用途矛盾，所以不动。
+ *   fencing（调用方给了这一轮的认领 epoch 时，DESIGN §9.6）：任务已经被重新认领 ⇒ 这一轮是旧回合，不动它 ——
+ *   否则旧 worker 的进程晚一步退出，会把新 worker 手里的在办任务按失败收。
+ *   push 任务（source 不是 pull）本模块一律判「不归我管」，行为不变。
+ *
+ * @since SAC B04（worker 协议：显式 complete / fail / question）。
+ */
+
+import { MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
+
+import type { CharacterTask, TaskClaim, TaskPipeline, TaskStatus } from '../types';
+
+import { isPullTask } from './claim';
+
+/** stratix_task_fail 的原因枚举（SPEC 点名的五个）。 */
+export const PULL_TASK_FAIL_REASON_CODES = Object.freeze([
+  'spec_unclear',
+  'cannot_reproduce',
+  'out_of_scope_blocked',
+  'environment',
+  'other',
+] as const);
+
+export type PullTaskFailReasonCode = (typeof PULL_TASK_FAIL_REASON_CODES)[number];
+
+export function isPullTaskFailReasonCode(value: unknown): value is PullTaskFailReasonCode {
+  return (PULL_TASK_FAIL_REASON_CODES as readonly unknown[]).includes(value);
+}
+
+/** 回合结束却没有显式结局时的失败原因（pipeline.lastError 与 output 开头都是它）。 */
+export const WORKER_EXITED_WITHOUT_RESULT = 'worker_exited_without_result';
+
+/**
+ * 回合结束收尾时 output 的码点预算。SPEC 写「输出尾部 2000 字」；core 的任务摘要上限也是 2000
+ * （MAX_TASK_SUMMARY_LEN，超了截尾巴）—— 说明行 + 尾部一起控制在这个数以内，尾部才不会被摘要截掉。
+ */
+export const WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS = MAX_TASK_SUMMARY_LEN;
+
+/** 阶段词（开放词表里的两个新值，DESIGN §8.3）：交付 / 等副驾。 */
+export const PIPELINE_STAGE_DELIVERED = 'delivered';
+export const PIPELINE_STAGE_NEEDS_COPILOT = 'needs_copilot';
+
+/** 持有校验的失败码（MCP 侧原样透出：task_not_found 是既有码，其余两个是本切片加的）。 */
+export type PullTaskHoldCode = 'task_not_found' | 'task_not_held' | 'claim_epoch_mismatch';
+
+/** task_not_held 的具体原因（回执 details.reason）。 */
+export type PullTaskNotHeldReason = 'not_pull' | 'not_running' | 'no_claim' | 'other_worker';
+
+export type PullTaskHoldVerdict =
+  | { readonly ok: true; readonly claim: TaskClaim }
+  | {
+      readonly ok: false;
+      readonly code: PullTaskHoldCode;
+      readonly message: string;
+      /** task_not_held 时必有。 */
+      readonly reason?: PullTaskNotHeldReason;
+      /** 任务此刻的相位（task_not_found 时为 null）。 */
+      readonly status: TaskStatus | null;
+    };
+
+/** 调用方的身份：worker id 必给；epoch 可给（作用域令牌 / 显式 claim_epoch 带来）。 */
+export interface PullTaskHolder {
+  readonly taskId: string;
+  readonly workerId: string;
+  readonly claimEpoch?: number;
+}
+
+/**
+ * 这条在办的 pull 任务是不是这个调用方持有的。
+ * 与 claim 的归属同一把尺：`claim.workerId` 相等、租约没过期；给了 epoch 就必须等于 `claim.epoch`。
+ */
+export function adjudicatePullTaskHolder(
+  task: Pick<CharacterTask, 'id' | 'status' | 'source' | 'claim'> | null,
+  holder: PullTaskHolder,
+): PullTaskHoldVerdict {
+  const { taskId } = holder;
+  if (!task) {
+    return { ok: false, code: 'task_not_found', message: `任务 ${taskId} 不存在`, status: null };
+  }
+  if (!isPullTask(task)) {
+    return {
+      ok: false,
+      code: 'task_not_held',
+      reason: 'not_pull',
+      status: task.status,
+      message: `任务 ${taskId} 不是拉取式任务：结局只能由 worker 显式声明（stratix_task_complete / stratix_task_fail），且只对 pull 任务生效`,
+    };
+  }
+  if (task.status !== 'running') {
+    return {
+      ok: false,
+      code: 'task_not_held',
+      reason: 'not_running',
+      status: task.status,
+      message: `任务 ${taskId} 不在办（当前相位 ${task.status}）：终态不改写历史，排队中的任务还没人持有`,
+    };
+  }
+  const claim = task.claim;
+  if (!claim) {
+    return {
+      ok: false,
+      code: 'task_not_held',
+      reason: 'no_claim',
+      status: task.status,
+      message: `任务 ${taskId} 没有认领记录`,
+    };
+  }
+  if (claim.expiredAt !== undefined) {
+    return {
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: task.status,
+      message: `任务 ${taskId} 的租约已过期，认领 epoch 已递增：旧 epoch 的 complete / fail / question 一律作废`,
+    };
+  }
+  if (holder.claimEpoch !== undefined && holder.claimEpoch !== claim.epoch) {
+    return {
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: task.status,
+      message: `任务 ${taskId} 的认领 epoch 是 ${claim.epoch}，调用给的是 ${holder.claimEpoch}：旧 epoch 的调用一律作废`,
+    };
+  }
+  if (claim.workerId !== holder.workerId) {
+    // 不说持有者是谁（自报的 worker id 之间不互相泄露归属）。
+    return {
+      ok: false,
+      code: 'task_not_held',
+      reason: 'other_worker',
+      status: task.status,
+      message: `任务 ${taskId} 不在调用方名下：只对调用方持有的在办任务生效`,
+    };
+  }
+  return { ok: true, claim };
+}
+
+/* ------------------------------------------------------------------ *
+ * 下一份 pipeline
+ * ------------------------------------------------------------------ */
+
+function baseOf(pipeline: TaskPipeline | undefined): Pick<TaskPipeline, 'stage' | 'attempts'> {
+  return { stage: pipeline?.stage ?? 'queued', attempts: pipeline?.attempts ?? 0 };
+}
+
+/** 显式交付：阶段 delivered，带上 worker 自报的提交号；上一次的 lastError 一并清掉。 */
+export function pipelineAfterDelivery(
+  pipeline: TaskPipeline | undefined,
+  commit: string | undefined,
+): TaskPipeline {
+  return {
+    ...baseOf(pipeline),
+    stage: PIPELINE_STAGE_DELIVERED,
+    ...(commit !== undefined ? { commit } : {}),
+  };
+}
+
+/** 显式失败：阶段不动，lastError 同步成 `<reason_code>：<detail>`。 */
+export function pipelineAfterFail(
+  pipeline: TaskPipeline | undefined,
+  reasonCode: PullTaskFailReasonCode,
+  detail: string,
+): TaskPipeline {
+  return { ...pipeline, ...baseOf(pipeline), lastError: failReasonText(reasonCode, detail) };
+}
+
+/** 提问：阻塞的 ⇒ 阶段 needs_copilot + 挂起的提问；非阻塞的 ⇒ 只追加提问记录，阶段不动。 */
+export function pipelineAfterQuestion(
+  pipeline: TaskPipeline | undefined,
+  question: { readonly text: string; readonly assumption?: string; readonly askedAt: number },
+  blocking: boolean,
+): TaskPipeline {
+  return {
+    ...pipeline,
+    ...baseOf(pipeline),
+    ...(blocking ? { stage: PIPELINE_STAGE_NEEDS_COPILOT } : {}),
+    question,
+  };
+}
+
+/** 回合结束没有结局：attempts + 1，lastError 同步（阶段不动）。 */
+export function pipelineAfterRoundEnd(pipeline: TaskPipeline | undefined): TaskPipeline {
+  const base = baseOf(pipeline);
+  return {
+    ...pipeline,
+    stage: base.stage,
+    attempts: base.attempts + 1,
+    lastError: WORKER_EXITED_WITHOUT_RESULT,
+  };
+}
+
+/** 失败原因的一行文本（output 与 lastError 同一份）。 */
+export function failReasonText(reasonCode: PullTaskFailReasonCode, detail: string): string {
+  const trimmed = detail.trim();
+  return trimmed.length > 0 ? `${reasonCode}：${trimmed}` : reasonCode;
+}
+
+/** 按码点取尾部（不切坏代理对）；budget 是整段 output 的预算。 */
+export function workerRoundEndOutput(outputTail: string, budget: number = WORKER_RESULT_OUTPUT_TAIL_CODE_POINTS): string {
+  const header = `${WORKER_EXITED_WITHOUT_RESULT}：worker 回合已结束，但没有显式交付（没调 stratix_task_complete / stratix_task_fail），不算交付。输出尾部：\n`;
+  const room = Math.max(0, budget - header.length);
+  if (room === 0) return header;
+  // 每个码点至多 2 个 UTF-16 单元 ⇒ 要的那段尾部一定落在最后 room×2 个单元里：
+  // 调用方把整段输出（可能上百万字）交进来，也只按码点拆末尾这一小截，不整段展开。
+  const window = outputTail.length > room * 2 ? outputTail.slice(-(room * 2)) : outputTail;
+  const tail = Array.from(window).slice(-room).join('');
+  return `${header}${tail}`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 回合结束的裁决
+ * ------------------------------------------------------------------ */
+
+/** 回合结束裁决要读的任务字段（认领记录：做 fencing 时看，任务快照上可能没有）。 */
+export type PullRoundTask = Pick<CharacterTask, 'id' | 'status' | 'source' | 'pipeline'> & {
+  readonly claim?: TaskClaim;
+};
+
+export type WorkerRoundEndVerdict =
+  | {
+      readonly action: 'fail';
+      readonly output: string;
+      readonly pipeline: TaskPipeline;
+    }
+  | {
+      readonly action: 'none';
+      readonly reason: 'task_not_found' | 'not_pull' | 'already_settled' | 'stale_round' | 'question_pending';
+      /** 任务此刻的相位（task_not_found / not_pull 时为 null）。 */
+      readonly status: TaskStatus | null;
+    };
+
+/**
+ * 这一轮是哪个认领发起的：起跑时手里的认领 epoch（认领回执的 claim_epoch）。
+ * 给了就做 fencing（DESIGN §9.6）；不给 = 不做（字面规则：在办就按失败收），由调用方决定。
+ */
+export interface PullRoundIdentity {
+  readonly claimEpoch: number;
+}
+
+/**
+ * 这一轮的认领还是不是任务当前的那条认领链（epoch 每次认领、每次过期都递增）：
+ *   - 相等 ⇒ 是（这一轮的租约还在）；
+ *   - 恰好大 1 且已标过期 ⇒ 也是（这一轮的租约到了、还没人重新认领 —— 没交出结果就该由这一轮收尾，
+ *     不留一条永远 running 的死任务）；
+ *   - 其它 ⇒ 不是：已被重新认领（过期后回队列再领 ⇒ epoch ≥ 这一轮 + 2；没过期就回队列再领 ⇒ 大 1 但没标过期）。
+ */
+export function isPullRoundCurrent(
+  claim: Pick<TaskClaim, 'epoch' | 'expiredAt'> | undefined,
+  round: PullRoundIdentity,
+): boolean {
+  if (claim === undefined) return false;
+  if (claim.epoch === round.claimEpoch) return true;
+  return claim.epoch === round.claimEpoch + 1 && claim.expiredAt !== undefined;
+}
+
+/**
+ * worker 的回合结束了：这条任务怎么收。
+ *   - 不是 pull 任务 / 已不在 running（显式 complete / fail 已收尾）/ 这一轮已被重新认领顶掉 / 有挂起的阻塞提问 ⇒ 不动；
+ *   - 否则 ⇒ 按失败收（worker_exited_without_result），output 带输出尾部。
+ */
+export function adjudicateWorkerRoundEnd(
+  task: PullRoundTask | null,
+  outputTail: string,
+  round?: PullRoundIdentity,
+): WorkerRoundEndVerdict {
+  if (!task) return { action: 'none', reason: 'task_not_found', status: null };
+  if (!isPullTask(task)) return { action: 'none', reason: 'not_pull', status: task.status };
+  if (task.status !== 'running') return { action: 'none', reason: 'already_settled', status: task.status };
+  if (round !== undefined && !isPullRoundCurrent(task.claim, round)) {
+    return { action: 'none', reason: 'stale_round', status: task.status };
+  }
+  if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) {
+    return { action: 'none', reason: 'question_pending', status: task.status };
+  }
+  return {
+    action: 'fail',
+    output: workerRoundEndOutput(outputTail),
+    pipeline: pipelineAfterRoundEnd(task.pipeline),
+  };
+}

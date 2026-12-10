@@ -56,13 +56,14 @@ export interface NeedsYouReadPort {
 // 词表（冻结：改文案只改这里）
 // ============================================================================
 
-/** 五类事项的人读名。 */
+/** 六类事项的人读名（task_question：SAC B04 追加 —— 拉取式任务的阻塞提问）。 */
 export const NEEDS_YOU_KIND_LABELS: Readonly<Record<NeedsYouKind, string>> = {
   task_approval: '任务待批准',
   mission_confirm: '编组待确认',
   requirement_gate: '需求门没过',
   eval_loop: '自循环等确认',
   atlas_block: '地图段被挡',
+  task_question: '任务提问待回答',
 };
 
 /** 三种阻塞类型的人读名。 */
@@ -89,6 +90,7 @@ const NEEDS_YOU_KIND_ORDER: readonly NeedsYouKind[] = [
   'requirement_gate',
   'eval_loop',
   'atlas_block',
+  'task_question',
 ];
 
 /** 数据源的固定顺序（说明行按它排）。 */

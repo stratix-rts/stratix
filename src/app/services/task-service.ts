@@ -190,6 +190,8 @@
  *   mission_1796770596115_10（steer S1）所有任务都记下 worker 会话 id 并随快照落库（session_id 列）。
  *   SAC A1 追加拉取式任务：认领入口 claimPullTask / 心跳 heartbeatPullTask / 唤醒票 issueWakeTicket，
  *   泵跳过 pull 任务（见上方「拉取式任务」一节）。
+ *   SAC B04 追加 worker 协议：显式结局 completePullTask / failPullTask / askPullTaskQuestion 与回合收尾
+ *   endPullTaskRound（回合结束不算交付）；裁决本身是纯函数（core/task/worker-result.ts），这里只做读-判-写。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
@@ -197,14 +199,26 @@ import { personaPlanFirst } from '../../core/character/persona';
 import { filterInstanceScope } from '../../core/project/entity-scope';
 import type { SessionManager, SessionTitleService } from '../../core/session';
 import {
+  adjudicatePullTaskHolder,
+  adjudicateWorkerRoundEnd,
   createWakeTicketTable,
+  failReasonText,
   isInFlightTask,
   isPullTask,
+  pipelineAfterDelivery,
+  pipelineAfterFail,
+  pipelineAfterQuestion,
   pullCandidateContextOf,
   pullCandidateExclusion,
   pullTaskTitle,
   selectPullCandidates,
+  PIPELINE_STAGE_NEEDS_COPILOT,
+  WORKER_EXITED_WITHOUT_RESULT,
   type IssuedWakeTicket,
+  type PullTaskFailReasonCode,
+  type PullTaskHolder,
+  type PullTaskHoldCode,
+  type PullTaskNotHeldReason,
   type PullCandidateExcluded,
   type PullCandidateExclusion,
   type TaskManager,
@@ -2000,6 +2014,125 @@ export type PullHeartbeatOutcome =
       readonly message: string;
     };
 
+// ---- 拉取式任务：显式结局 complete / fail / question 与回合收尾（SAC B04）----
+
+/** 结局调用的 worker 身份来源（与认领同一个词表）：票 / driver 兜底。 */
+export type PullTaskResultIdentity = 'wake_ticket' | 'driver-fallback';
+
+/** 三个结局工具共用的寻址与身份（driver 兜底的授权在入口层做过，这里只认身份）。 */
+export interface PullTaskResultAddress {
+  readonly taskId: string;
+  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。 */
+  readonly wakeTicket?: string;
+  /** 没有票时的身份（自报）。 */
+  readonly workerId?: string;
+  /** 调用方显式给的认领 epoch（MCP 入参 claim_epoch，取自认领回执）：给了就必须等于任务当前的认领 epoch（DESIGN §9.6：旧 epoch 的结局一律作废）。 */
+  readonly claimEpoch?: number;
+}
+
+/**
+ * 结局调用的失败面：码原样透出到 MCP —— task_not_found / task_not_held / claim_epoch_mismatch 是
+ * 持有校验的三码（core/task/worker-result.ts），wake_ticket_invalid / invalid_request 是身份解析的。
+ */
+export interface PullTaskResultFailure {
+  readonly ok: false;
+  readonly code: PullTaskHoldCode | 'wake_ticket_invalid' | 'invalid_request';
+  readonly message: string;
+  /** task_not_held 时带：not_pull / not_running / no_claim / other_worker。 */
+  readonly reason?: PullTaskNotHeldReason;
+  /** 任务此刻的相位（task_not_found / 票无效时为 null）。 */
+  readonly status: TaskStatus | null;
+}
+
+export interface PullCompleteRequest extends PullTaskResultAddress {
+  /** 交付摘要（落成任务 output）。 */
+  readonly summary: string;
+  /** worker 自报的提交号（记进任务现场 pipeline.commit）。 */
+  readonly commit?: string;
+}
+
+export type PullCompleteOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly status: 'completed';
+      /** 收尾后的阶段（恒 delivered）。 */
+      readonly stage: 'delivered';
+      /** 记进任务现场的提交号；没给 = null。 */
+      readonly commit: string | null;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+export interface PullFailRequest extends PullTaskResultAddress {
+  readonly reasonCode: PullTaskFailReasonCode;
+  readonly detail: string;
+}
+
+export type PullFailOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      readonly status: 'failed';
+      readonly reason_code: PullTaskFailReasonCode;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+export interface PullQuestionRequest extends PullTaskResultAddress {
+  readonly question: string;
+  readonly blocking: boolean;
+  readonly assumption?: string;
+}
+
+export type PullQuestionOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** 提问不动相位：恒 running。 */
+      readonly status: 'running';
+      /** 阻塞 ⇒ needs_copilot；非阻塞 ⇒ 还是提问之前那个阶段。 */
+      readonly stage: string;
+      readonly blocking: boolean;
+      readonly claim_epoch: number;
+      readonly identity: PullTaskResultIdentity;
+    }
+  | PullTaskResultFailure;
+
+/** 回合收尾的入参：transport 结束时由握着那一轮的执行路径调用。 */
+export interface PullRoundEndRequest {
+  readonly taskId: string;
+  /** 这一轮的输出（只取尾部进 output）。 */
+  readonly outputTail: string;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch；可选）。给了就做 fencing（DESIGN §9.6）：
+   * 任务已被重新认领 ⇒ 这一轮是旧回合，不动它（kept / stale_round）。
+   * 不给 = 不做 fencing：只看任务此刻在不在办（SPEC 的字面规则）。
+   */
+  readonly claimEpoch?: number;
+}
+
+export type PullRoundEndOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** 收尾后的相位（任务不存在时为 null）。 */
+      readonly status: TaskStatus | null;
+      /** failed = 按回合结束无结果收成 failed；kept = 不动。 */
+      readonly action: 'failed' | 'kept';
+      readonly reason:
+        | typeof WORKER_EXITED_WITHOUT_RESULT
+        | 'task_not_found'
+        | 'not_pull'
+        | 'already_settled'
+        | 'stale_round'
+        | 'question_pending';
+      /** action = failed 时带：收尾后的 attempts。 */
+      readonly attempts?: number;
+    };
+
 /** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
 export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
 
@@ -2129,6 +2262,27 @@ export interface TaskService {
    * 孤儿对账落 failed，租约不需要同步落盘）。
    */
   heartbeatPullTask(taskId: string, leaseMs?: number): PullHeartbeatOutcome;
+  /**
+   * 显式交付（SAC B04，stratix_task_complete）：只对调用方持有的在办 pull 任务生效。
+   * 任务收尾成 completed、output = summary、pipeline.stage = delivered、提交号记进 pipeline.commit。
+   */
+  completePullTask(request: PullCompleteRequest): PullCompleteOutcome;
+  /**
+   * 显式失败（SAC B04，stratix_task_fail）：收尾成 failed，output 与 pipeline.lastError 同步成
+   * 「原因码：说明」。
+   */
+  failPullTask(request: PullFailRequest): PullFailOutcome;
+  /**
+   * 提问（SAC B04，stratix_task_question）：记一条 task.question_asked，相位不动。
+   * 阻塞的 ⇒ pipeline.stage = needs_copilot（进「需要你」）；非阻塞的只记事件。
+   */
+  askPullTaskQuestion(request: PullQuestionRequest): PullQuestionOutcome;
+  /**
+   * 回合结束不算交付（SAC B04）：pull 任务的一轮 transport 结束时调用。任务还在 running、没有显式
+   * complete / fail、也没有挂起的阻塞提问 ⇒ 收尾成 failed（worker_exited_without_result），attempts + 1。
+   * push 任务与本方法无关（裁决里判 not_pull，不动）。
+   */
+  endPullTaskRound(request: PullRoundEndRequest): PullRoundEndOutcome;
   /**
    * 签发一张唤醒票（SAC A1；泵在后续切片调用）。纯内存票台：进程重启即清空，在途票作废。
    * 票面第一条任务提示是首选 —— 签发起 90 秒内别的 worker 不能领它（软预留）。
@@ -2693,7 +2847,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     };
   };
 
-  /** 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。 */
+  /**
+   * 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。
+   * 停在 needs_copilot 等回答的阻塞提问不计租约（SAC B04）：这一轮已经结束、没人心跳，标过期会把挂起的提问一并抹掉
+   * （任务域的过期迁移把 pipeline 整份换成 lease_expired），提问就从「需要你」里消失。认领与 epoch 保持有效，
+   * 拿到回答后 worker 一心跳就续上租；阶段挪出 needs_copilot 后照常计租约。
+   */
   const sweepPullLeases = (): number => {
     const tasks = deps.getState().tasks;
     if (!tasks) return 0;
@@ -2701,6 +2860,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     for (const task of tasks) {
       const claim = task.claim;
       if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
+      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
       const expiredTask = manager.expireTaskLease(task.id);
       if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
       expired += 1;
@@ -2897,21 +3057,226 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   /**
    * 拉取式任务离开 running（failed / cancelled，SAC A1）：落快照、清认领簿记、收工作区租约。
    * 工作区沿用现有生命周期 —— 租约不收，登记处会永远停在 active（现场没保存、目录没回收）；
-   * settle 幂等（终态只提交、保存、回收一次），后续切片的显式 complete / fail 再收一次也无妨。
-   * 按失败收：现场保存 + 留证（diff / 日志），工作区去留照任务自己的 retain 声明。
+   * settle 幂等（终态只提交、保存、回收一次），显式 complete / fail 走的也是这里（SAC B04）。
+   * 按失败收：现场保存 + 留证（diff / 日志），工作区去留照任务自己的 retain 声明；
+   * 显式交付（completed）按完成收。
+   * 会话收尾（SAC B04）：提问 / 交付 / 失败记过 task.question_asked 等事件的，终态在这里记上并关掉会话
+   * （不收 = 留下一条永不关闭的会话）。
    */
   const settlePullTaskTerminal = (task: CharacterTask): void => {
     persist(taskEventToRecord(task));
+    recordTaskSession(taskEventToRecord(task));
     const lease = pullWorkspaces.get(task.id) ?? null;
     releasePullBookkeeping(task.id);
     if (!lease) return;
     void lease
-      .settle({ outcome: 'failed', sessionLog: recorder.sessionLog(task.id) })
+      .settle({ outcome: task.status === 'completed' ? 'completed' : 'failed', sessionLog: recorder.sessionLog(task.id) })
       .then(
         (result) => logger(`[task-service] ${taskWorkspaceSettlementNotice(lease, result)}`),
         (error: unknown) =>
           logger(`[task-service] 拉取任务工作区收尾抛错（${task.id}）：${describe(error)}`)
       );
+  };
+
+  // ---- 显式结局（SAC B04）：只对调用方持有的在办 pull 任务生效；裁决是纯函数（core/task/worker-result.ts）----
+
+  /** 把下一份 pipeline 落到任务上（相位不动；manager 没有改 pipeline 的入口，这里经它的 store 写）。 */
+  const patchPullTaskPipeline = (taskId: string, pipeline: TaskPipeline): CharacterTask | null => {
+    const next = manager.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks ? state.tasks.map((task) => (task.id === taskId ? { ...task, pipeline } : task)) : state.tasks,
+    }));
+    return next.tasks?.find((task) => task.id === taskId) ?? null;
+  };
+
+  /**
+   * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
+   * 没有票 ⇒ 自报的 worker_id（driver 兜底的授权在入口层做过）。
+   * claim_epoch 给了就一并交给持有校验：与任务当前的认领 epoch 对不上 ⇒ claim_epoch_mismatch（fencing）。
+   */
+  const resolvePullResultHolder = (
+    request: PullTaskResultAddress,
+  ): { readonly holder: PullTaskHolder; readonly identity: PullTaskResultIdentity } | PullTaskResultFailure => {
+    const claimEpoch = request.claimEpoch;
+    if (request.wakeTicket !== undefined) {
+      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket);
+      if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
+        return {
+          ok: false,
+          code: 'wake_ticket_invalid',
+          status: null,
+          message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+        };
+      }
+      // 带票时 task_id 必须等于票绑定的任务：这张票换来的是哪条，就只对哪条生效。
+      if (ticket.consumedForTaskId !== undefined && ticket.consumedForTaskId !== request.taskId) {
+        return {
+          ok: false,
+          code: 'wake_ticket_invalid',
+          status: null,
+          message: `唤醒票已换成任务 ${ticket.consumedForTaskId}，不能用来给任务 ${request.taskId} 报结局`,
+        };
+      }
+      return {
+        holder: { taskId: request.taskId, workerId: ticket.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
+        identity: 'wake_ticket',
+      };
+    }
+    if (!request.workerId) {
+      return {
+        ok: false,
+        code: 'invalid_request',
+        status: null,
+        message: '报结局需要唤醒票（wake_ticket）或 worker_id',
+      };
+    }
+    return {
+      holder: { taskId: request.taskId, workerId: request.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
+      identity: 'driver-fallback',
+    };
+  };
+
+  /** 身份解析 + 持有校验 + 回读任务；任一不过就把失败面原样交回（不抛）。 */
+  const holdPullTask = (
+    request: PullTaskResultAddress,
+  ):
+    | { readonly task: CharacterTask; readonly claim: TaskClaim; readonly identity: PullTaskResultIdentity }
+    | PullTaskResultFailure => {
+    const resolved = resolvePullResultHolder(request);
+    if (!('holder' in resolved)) return resolved;
+    const task = coreTaskById(request.taskId);
+    const verdict = adjudicatePullTaskHolder(task, resolved.holder);
+    if (!task) {
+      return { ok: false, code: 'task_not_found', message: `任务 ${request.taskId} 不存在`, status: null };
+    }
+    if (!verdict.ok) return verdict;
+    return { task, claim: verdict.claim, identity: resolved.identity };
+  };
+
+  /** 结局事件记进这条任务的会话（没开工过的补一次 begin —— 幂等；没有会话域 = 不记）。 */
+  const recordPullResultEvent = (task: CharacterTask, label: string, payload: unknown): void => {
+    recorder.begin({ taskId: task.id, characterId: task.characterId, prompt: task.prompt });
+    recorder.step(task.id, label, JSON.stringify(payload));
+  };
+
+  const completePullTask = (request: PullCompleteRequest): PullCompleteOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    const commit = request.commit;
+    if (commit !== undefined) recordPullResultEvent(task, 'task_complete', { task_id: task.id, commit });
+    // pipeline 先于相位落地：收尾事件（task.completed）带出去的就是最终那份现场。
+    patchPullTaskPipeline(task.id, pipelineAfterDelivery(task.pipeline, commit));
+    const finished = manager.completeTask(task.id, request.summary);
+    if (!finished) {
+      return {
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status: coreTaskById(task.id)?.status ?? null,
+        message: `任务 ${task.id} 的交付被状态机拒绝（已不在办）`,
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'completed',
+      stage: 'delivered',
+      commit: commit ?? null,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const failPullTask = (request: PullFailRequest): PullFailOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    recordPullResultEvent(task, 'task_fail', {
+      task_id: task.id,
+      reason_code: request.reasonCode,
+      detail: request.detail,
+    });
+    patchPullTaskPipeline(task.id, pipelineAfterFail(task.pipeline, request.reasonCode, request.detail));
+    const finished = manager.failTask(task.id, failReasonText(request.reasonCode, request.detail));
+    if (!finished) {
+      return {
+        ok: false,
+        code: 'task_not_held',
+        reason: 'not_running',
+        status: coreTaskById(task.id)?.status ?? null,
+        message: `任务 ${task.id} 的失败收尾被状态机拒绝（已不在办）`,
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'failed',
+      reason_code: request.reasonCode,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const askPullTaskQuestion = (request: PullQuestionRequest): PullQuestionOutcome => {
+    const held = holdPullTask(request);
+    if (!('task' in held)) return held;
+    const { task, claim, identity } = held;
+    const assumption = request.assumption;
+    recordPullResultEvent(task, 'task.question_asked', {
+      task_id: task.id,
+      question: request.question,
+      blocking: request.blocking,
+      ...(assumption !== undefined ? { assumption } : {}),
+    });
+    const pipeline = pipelineAfterQuestion(
+      task.pipeline,
+      { text: request.question, ...(assumption !== undefined ? { assumption } : {}), askedAt: pullNow() },
+      request.blocking,
+    );
+    patchPullTaskPipeline(task.id, pipeline);
+    return {
+      ok: true,
+      task_id: task.id,
+      status: 'running',
+      stage: pipeline.stage,
+      blocking: request.blocking,
+      claim_epoch: claim.epoch,
+      identity,
+    };
+  };
+
+  const endPullTaskRound = (request: PullRoundEndRequest): PullRoundEndOutcome => {
+    const { taskId } = request;
+    const task = coreTaskById(taskId);
+    const verdict = adjudicateWorkerRoundEnd(
+      task,
+      request.outputTail,
+      request.claimEpoch === undefined ? undefined : { claimEpoch: request.claimEpoch },
+    );
+    if (verdict.action === 'none') {
+      return { ok: true, task_id: taskId, status: verdict.status, action: 'kept', reason: verdict.reason };
+    }
+    recordPullResultEvent(task as CharacterTask, 'task.round_ended_without_result', { task_id: taskId });
+    patchPullTaskPipeline(taskId, verdict.pipeline);
+    const finished = manager.failTask(taskId, verdict.output);
+    if (!finished) {
+      return {
+        ok: true,
+        task_id: taskId,
+        status: coreTaskById(taskId)?.status ?? null,
+        action: 'kept',
+        reason: 'already_settled',
+      };
+    }
+    return {
+      ok: true,
+      task_id: finished.id,
+      status: 'failed',
+      action: 'failed',
+      reason: WORKER_EXITED_WITHOUT_RESULT,
+      attempts: verdict.pipeline.attempts,
+    };
   };
 
   /** 租约巡检器（SAC A1）：start() 时起、stop() 时清 —— 定时器不吊住进程（unref）。 */
@@ -3560,6 +3925,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         dequeue(event.task);
         return;
       case 'task.completed':
+        // 拉取式任务（SAC B04）：显式交付的收尾 —— 落快照、清认领簿记、收工作区（outcome 随相位）；
+        // 回流 / exp 不接（与 task.failed 的 pull 分支同一口径）。
+        if (isPullTask(event.task)) {
+          settlePullTaskTerminal(event.task);
+          return;
+        }
         return;
       default:
         return;
@@ -4651,6 +5022,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     // 拉取式任务（SAC A1）：一步认领 / 心跳续租 / 唤醒票台（见文件头「拉取式任务」一节）。
     claimPullTask,
     heartbeatPullTask,
+    completePullTask,
+    failPullTask,
+    askPullTaskQuestion,
+    endPullTaskRound,
     issueWakeTicket: (input: {
       readonly workerId: string;
       readonly taskHints: readonly string[];

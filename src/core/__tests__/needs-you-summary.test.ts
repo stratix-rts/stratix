@@ -40,7 +40,7 @@ const NOW = 1_700_000_000_000;
 const SECOND = 1_000;
 
 /** 五类计数全 0 的形状（键齐全，缺省也是 0 而不是没有键）。 */
-const EMPTY_COUNTS = { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0 };
+const EMPTY_COUNTS = { task_approval: 0, mission_confirm: 0, requirement_gate: 0, eval_loop: 0, atlas_block: 0, task_question: 0 };
 
 function idsOf(summary: NeedsYouSummary): string[] {
   return summary.items.map((item) => item.id);
@@ -170,7 +170,7 @@ describe('1. 形状：五类输入各一条', () => {
   });
 
   test('summary 一层：counts 五类各 1、oldestWaitingMs 取最大、generatedAt = now', () => {
-    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, task_approval: 1, mission_confirm: 1, requirement_gate: 1, eval_loop: 1, atlas_block: 1 });
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, task_approval: 1, mission_confirm: 1, requirement_gate: 1, eval_loop: 1, atlas_block: 1, task_question: 0 });
     expect(summary.oldestWaitingMs).toBe(300 * SECOND);
     expect(summary.generatedAt).toBe(NOW);
   });
@@ -322,6 +322,8 @@ describe('4b. 窗口按类别保底：积压的待确认编组不把批准 / 提
       eval_loop: 20,
       mission_confirm: 8,
       atlas_block: 4,
+      // SAC B04 追加的一路：阻塞提问与待批准同上限（20），不另设小上限。
+      task_question: 20,
     });
     expect(Object.isFrozen(NEEDS_YOU_WINDOW_BY_KIND)).toBe(true);
   });
@@ -374,7 +376,7 @@ describe('4b. 窗口按类别保底：积压的待确认编组不把批准 / 提
     });
     expect(idsOf(summary)).toStrictEqual(['atlas_block:seg-01', 'atlas_block:seg-02', 'atlas_block:seg-03', 'atlas_block:seg-04']);
     expect(summary.items.map((item) => item.waitingMs)).toStrictEqual([10 * SECOND, 9 * SECOND, 8 * SECOND, 7 * SECOND]);
-    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, atlas_block: 10 });
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, atlas_block: 10, task_question: 0 });
     expect(summary.oldestWaitingMs).toBe(10 * SECOND);
   });
 
@@ -779,5 +781,110 @@ describe('13. 需求门的 detail 写清哪种门、几个问题待答 / 几处�
     });
     expect(idsOf(summary)).toStrictEqual(['requirement_gate:g-1', 'requirement_gate:g-2']);
     expect(summary.counts.requirement_gate).toBe(2);
+  });
+});
+
+// ============================================================================
+// 14. 拉取式任务的阻塞提问（SAC B04：worker 协议 stratix_task_question 的阻塞提问进「需要你」）
+// ============================================================================
+
+describe('14. task_question：阻塞提问挂起的在办 pull 任务（SAC B04）', () => {
+  /** 一条问过阻塞问题、在等回答的在办任务。 */
+  function blockedTask(id: string, patch: Partial<NeedsYouTaskInput> = {}): NeedsYouTaskInput {
+    return {
+      id,
+      status: 'running',
+      title: `实现 ${id}`,
+      missionId: 'm-7',
+      pipeline: { stage: 'needs_copilot', question: { text: '用哪个分支？', askedAt: NOW - 30 * SECOND } },
+      ...patch,
+    };
+  }
+
+  test('在办 + stage = needs_copilot + 挂起的提问 ⇒ 入列一类 task_question（blockedKind = question）', () => {
+    const summary = buildNeedsYouSummary({ tasks: [blockedTask('t-q')], now: NOW });
+    expect(idsOf(summary)).toStrictEqual(['task_question:t-q']);
+    expect(itemOf(summary, 'task_question:t-q')).toStrictEqual({
+      id: 'task_question:t-q',
+      kind: 'task_question',
+      blockedKind: 'question',
+      taskId: 't-q',
+      missionId: 'm-7',
+      title: '实现 t-q',
+      since: NOW - 30 * SECOND,
+      waitingMs: 30 * SECOND,
+      ageUnknown: false,
+      action: { tool: 'stratix_task_status', args: { task_id: 't-q' } },
+      detail: 'worker 阻塞在提问上，等回答：用哪个分支？',
+    });
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, task_question: 1 });
+    expect(summary.oldestWaitingMs).toBe(30 * SECOND);
+  });
+
+  test('带假设 ⇒ detail 追加 worker 的假设', () => {
+    const summary = buildNeedsYouSummary({
+      tasks: [blockedTask('t-q', { pipeline: { stage: 'needs_copilot', question: { text: '日志放哪？', assumption: '先放 /tmp', askedAt: NOW } } })],
+      now: NOW,
+    });
+    expect(itemOf(summary, 'task_question:t-q').detail).toBe(
+      'worker 阻塞在提问上，等回答：日志放哪？；worker 的假设：先放 /tmp',
+    );
+  });
+
+  test('非阻塞提问只记事件、阶段不动 ⇒ 不进「需要你」；已收尾的、阶段已往前走的同样不入列', () => {
+    const summary = buildNeedsYouSummary({
+      tasks: [
+        // 非阻塞：worker 继续干，阶段还是 implementing。
+        blockedTask('t-nonblocking', { pipeline: { stage: 'implementing', question: { text: '日志放哪？', askedAt: NOW } } }),
+        // 问过阻塞问题后已交付。
+        blockedTask('t-done', { status: 'completed', pipeline: { stage: 'delivered' } }),
+        // needs_copilot 但没有挂起的提问（不是 worker 协议记下来的）。
+        blockedTask('t-bare', { pipeline: { stage: 'needs_copilot' } }),
+        // 在办、阶段对得上，但没有提问原文 ⇒ 不编造一条空提问。
+        blockedTask('t-empty', { pipeline: { stage: 'needs_copilot', question: { text: '  ', askedAt: NOW } } }),
+      ],
+      now: NOW,
+    });
+    expect(idsOf(summary)).toStrictEqual([]);
+    expect(summary.counts).toStrictEqual(EMPTY_COUNTS);
+    expect(summary.oldestWaitingMs).toBeNull();
+  });
+
+  test('与待批准任务同在：各算各的类，排序照等待时长', () => {
+    const summary = buildNeedsYouSummary({
+      tasks: [
+        awaitingTask('t-a'),
+        blockedTask('t-q'),
+        blockedTask('t-q2', { pipeline: { stage: 'needs_copilot', question: { text: '早问的', askedAt: NOW - 5 * 60 * SECOND } } }),
+      ],
+      now: NOW,
+    });
+    expect(idsOf(summary)).toStrictEqual(['task_question:t-q2', 'task_question:t-q', 'task_approval:t-a']);
+    expect(summary.counts).toStrictEqual({ ...EMPTY_COUNTS, task_approval: 1, task_question: 2 });
+    expect(summary.oldestWaitingMs).toBe(5 * 60 * SECOND);
+  });
+
+  test('提问没有时刻 ⇒ since / waitingMs 不编造（ageUnknown = true）', () => {
+    const summary = buildNeedsYouSummary({
+      tasks: [blockedTask('t-q', { pipeline: { stage: 'needs_copilot', question: { text: '用哪个分支？' } } })],
+      now: NOW,
+    });
+    const item = itemOf(summary, 'task_question:t-q');
+    expect(item.since).toBeNull();
+    expect(item.waitingMs).toBeNull();
+    expect(item.ageUnknown).toBe(true);
+    expect(summary.oldestWaitingMs).toBeNull();
+  });
+
+  test('窗口保底表：task_question 与待批准同上限（20），键齐全', () => {
+    expect(Object.keys(NEEDS_YOU_WINDOW_BY_KIND)).toStrictEqual([
+      'task_approval',
+      'requirement_gate',
+      'eval_loop',
+      'mission_confirm',
+      'atlas_block',
+      'task_question',
+    ]);
+    expect(NEEDS_YOU_WINDOW_BY_KIND.task_question).toBe(NEEDS_YOU_MAX_ITEMS);
   });
 });

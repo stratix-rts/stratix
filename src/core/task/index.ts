@@ -21,3 +21,5 @@ export * from './pipeline';
 // @since SAC A1：拉取式任务的认领裁决（claim.ts，纯函数）与唤醒票内存票台（wake-ticket.ts）。
 export * from './claim';
 export * from './wake-ticket';
+// @since SAC B04：拉取式任务的结局裁决（worker-result.ts，纯函数）—— 持有校验 / 回合结束不算交付 / 下一份 pipeline。
+export * from './worker-result';

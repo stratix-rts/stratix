@@ -196,6 +196,19 @@ export interface TaskPipeline {
   readonly stage: string;
   readonly attempts: number;
   readonly lastError?: string;
+  /** worker 显式交付时自报的提交号（SAC B04；只有拉取式任务会有）。 */
+  readonly commit?: string;
+  /** 最近一次挂起的阻塞提问（SAC B04：pipeline.stage = needs_copilot 时有值）。 */
+  readonly question?: TaskPipelineQuestion;
+}
+
+/** 挂起的阻塞提问（SAC B04，stratix_task_question）—— 进「需要你」的 task_question 类别。 */
+export interface TaskPipelineQuestion {
+  readonly text: string;
+  /** worker 提问时自带的假设（可以没有）。 */
+  readonly assumption?: string;
+  /** 任务域时钟的毫秒时间戳。 */
+  readonly askedAt: number;
 }
 
 /** 认领租约缺省时长（15 分钟，DESIGN §8.1 的孤儿回收口径）。 */

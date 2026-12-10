@@ -38,6 +38,7 @@ const ZERO_COUNTS: NeedsYouInboxData['counts'] = {
   requirement_gate: 0,
   eval_loop: 0,
   atlas_block: 0,
+  task_question: 0,
 };
 
 /** 一条「不知道等了多久」的待办；传了 waitingMs / ageUnknown 就变成有时长的。 */
@@ -77,7 +78,7 @@ const READY_DATA: NeedsYouInboxData = {
     }),
     item({ id: 'atlas_block:a-1', kind: 'atlas_block' }),
   ],
-  counts: { task_approval: 1, mission_confirm: 1, requirement_gate: 0, eval_loop: 1, atlas_block: 1 },
+  counts: { task_approval: 1, mission_confirm: 1, requirement_gate: 0, eval_loop: 1, atlas_block: 1, task_question: 0 },
   sources: ALL_AVAILABLE,
 };
 
@@ -149,13 +150,14 @@ describe('formatNeedsYouClock / formatFreshness', () => {
 });
 
 describe('词表（冻结）', () => {
-  test('五类事项与三种阻塞类型的文案', () => {
+  test('六类事项与三种阻塞类型的文案（task_question：SAC B04 追加）', () => {
     expect(NEEDS_YOU_KIND_LABELS).toEqual({
       task_approval: '任务待批准',
       mission_confirm: '编组待确认',
       requirement_gate: '需求门没过',
       eval_loop: '自循环等确认',
       atlas_block: '地图段被挡',
+      task_question: '任务提问待回答',
     });
     expect(NEEDS_YOU_BLOCKED_KIND_LABELS).toEqual({ approval: '等批准', question: '等回答', decision: '等裁决' });
   });
@@ -217,7 +219,7 @@ describe('buildNeedsYouViewModel：ready', () => {
       {
         ...READY_DATA,
         items: [...READY_DATA.items, ...extra],
-        counts: { task_approval: 70, mission_confirm: 2, requirement_gate: 0, eval_loop: 1, atlas_block: 1 },
+        counts: { task_approval: 70, mission_confirm: 2, requirement_gate: 0, eval_loop: 1, atlas_block: 1, task_question: 0 },
       },
       { now: T0 },
     );

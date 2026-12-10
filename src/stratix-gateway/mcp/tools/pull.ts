@@ -1,33 +1,46 @@
 /**
- * 文件职责：拉取式任务的三件工具（SAC A1）——
+ * 文件职责：拉取式任务的六件工具（SAC A1 三件 + SAC B04 三件）——
  *   `stratix_task_enqueue`（副驾入队：只把 SPEC 放进待领池，不派给任何角色）/
  *   `stratix_task_claim`（worker 原子认领：一步到位拿到 SPEC + 交付合同 + 隔离工作区）/
- *   `stratix_task_heartbeat`（给认领持有中的任务续租）。
+ *   `stratix_task_heartbeat`（给认领持有中的任务续租）；
+ *   worker 协议（结局只能由 worker 显式声明，回合结束不算交付）：
+ *   `stratix_task_complete`（交付：收尾成 completed）/
+ *   `stratix_task_fail`（干不成：收尾成 failed，带原因码）/
+ *   `stratix_task_question`（提问：阻塞的进「需要你」，非阻塞的只记事件、worker 继续干）。
  * 输入：enqueue = title / prompt（SPEC 全文）/ kind / 标签与档位 / 交付合同；
- *      claim = 唤醒票（wake_ticket）或自报的 worker_id；heartbeat = task_id。
- * 输出：入队回执（标识 + 状态 + 查法 + 认领入口）/ 认领回执或候选清单 / 续租后的租约。
+ *      claim = 唤醒票（wake_ticket）或自报的 worker_id；heartbeat = task_id；
+ *      结局三件 = task_id + 各自载荷（summary / reason_code + detail / question + blocking）+ 与 claim 同一把尺的身份。
+ * 输出：入队回执（标识 + 状态 + 查法 + 认领入口）/ 认领回执或候选清单 / 续租后的租约 / 结局回执。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 入队只发 HudCommand.task.assign（source = 'pull'），建单与相位由 core 裁决；
  *   2. 在工具侧另写一套认领裁决 —— 读-判-写在 app 层 task-service 的 claimPullTask（一次同步段）里，
  *      工具只做入参校验、鉴权回落与结果映射；
  *   3. 把唤醒票的 secret 回显进回执 / Notice —— 票是凭据，只进不出；
  *   4. 在这里查标签词表 —— 词表由另一切片提供；缺省只查形状，词表校验经可注入的 host.labelValidator；
- *   5. 把 claim / heartbeat 开给副驾 —— 副驾只入队（白名单见 copilot.ts；公共端点 /mcp 三件都有）。
+ *   5. 把 claim / heartbeat 开给副驾 —— 副驾只入队（白名单见 copilot.ts；公共端点 /mcp 三件都有）；
+ *   6. SAC B04：结局三件是 **worker 用的**，同样不开给副驾；持有校验（只对调用方持有的在办 pull 任务生效）
+ *      不在工具侧重写一遍 —— 读-判-写在 app 层 task-service，工具只做入参校验、鉴权回落与结果映射。
  *
  * @since SAC A1（任务字段 + stratix_task_enqueue + 原子认领）。
+ * @since SAC B04（worker 协议：stratix_task_complete / stratix_task_fail / stratix_task_question）。
  */
 
 // 任务域的终态口径与标题上限只有包里那一份（与 tools/task.ts 同源）—— 这里不另抄。
-import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
+import { dropSettledTasks, GOAL_TITLE_MAX, MAX_TASK_SUMMARY_LEN } from '@stratix/task-engine';
 
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
-import type { PullClaimFailureCode, PullClaimOutcome } from '../../../app/services/task-service';
+import type {
+  PullClaimFailureCode,
+  PullClaimOutcome,
+  PullTaskResultFailure,
+} from '../../../app/services/task-service';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
   hasTaskDriverControlCharacter,
   isPullTask,
   normalizeTaskDriver,
+  PULL_TASK_FAIL_REASON_CODES,
 } from '../../../core/task';
 import {
   DEFAULT_CLAIM_LEASE_MS,
@@ -74,6 +87,12 @@ const MAX_LABEL_LENGTH = 100;
 const MAX_LABELS_PER_FIELD = 32;
 /** base_ref 的码点上限（git 的 ref 名上限）。 */
 const MAX_BASE_REF_LENGTH = 255;
+/** 提问原文 / 假设的码点上限（提问随 pipeline 进 WorldState 全量广播 ⇒ 必须有界；与任务摘要同尺）。 */
+const MAX_QUESTION_LENGTH = MAX_TASK_SUMMARY_LEN;
+/** 提交号的码点上限（全长 sha1 是 40、sha256 是 64；留余量，不卡死将来的对象格式）。 */
+const MAX_COMMIT_LENGTH = 100;
+/** 提交号形状：恰好一段、不含空白（防把命令输出或多行文本粘进来）。 */
+const COMMIT_SHAPE = /^\S+$/u;
 
 /** 标签形状：<命名空间>:<名字>（两段都非空、不含空白、恰好一个冒号）。 */
 const LABEL_SHAPE = /^[^\s:]+:[^\s:]+$/u;
@@ -774,6 +793,378 @@ export const taskHeartbeatTool: ToolSpec = {
         lease_until: outcome.lease_until,
         lease_ms: DEFAULT_CLAIM_LEASE_MS,
         heartbeat: { tool: 'stratix_task_heartbeat', args: { task_id: outcome.task_id } },
+      },
+    });
+  },
+};
+
+/* ------------------------------------------------------------------ *
+ * worker 协议（SAC B04）：显式 complete / fail / question —— 回合结束不算交付
+ * ------------------------------------------------------------------ */
+
+/**
+ * 结局调用的身份入参（三件工具同款，与 claim 同一把尺）：票是凭据 —— 带票不问 driver，worker 身份来自票；
+ * 没有票 ⇒ 身份是自报的 worker_id，鉴权退回 driver 授权。
+ * 带票时 task_id 必须等于票换来的那条任务（这张票只能对它报结局）—— 那条判定在服务层，票面事实只有它读得到。
+ * claim_epoch（可选的 fencing 入参，DESIGN §9.6）：认领回执里的那个；给了就交服务层与任务当前的认领 epoch 比对 ——
+ * 同一个 worker 租约过期后重新认领时，旧回合晚到的结局靠它挡（只比 worker_id 挡不住）。
+ */
+function resolveResultIdentity(
+  args: Args,
+  host: McpHost,
+): { readonly wakeTicket?: string; readonly workerId?: string; readonly claimEpoch?: number } {
+  const wakeTicket = optionalString(args, 'wake_ticket');
+  const workerIdRaw = optionalString(args, 'worker_id');
+  const claimEpoch = optionalInteger(args, 'claim_epoch', { min: 1, max: Number.MAX_SAFE_INTEGER });
+  if (wakeTicket === undefined && workerIdRaw === undefined) {
+    throw new McpToolError('invalid_arguments', '报结局需要唤醒票（wake_ticket）或 worker_id', {
+      hint: '认领时凭的凭据原样带上：泵签发的票放 wake_ticket；没有票的 worker 自报 worker_id（鉴权退回 driver 授权）',
+    });
+  }
+  if (wakeTicket === undefined) authorizeDriver(host, resolveDriver(args, host));
+  return {
+    ...(wakeTicket === undefined ? {} : { wakeTicket }),
+    ...(workerIdRaw === undefined ? {} : { workerId: normalizeIdentity(workerIdRaw, 'worker_id') }),
+    ...(claimEpoch === undefined ? {} : { claimEpoch }),
+  };
+}
+
+/** 有界文本：非空字符串、码点数不超过上限（超了如实拒，不悄悄截断 worker 写的话）。 */
+function boundedText(args: Args, key: string, maxCodePoints: number): string {
+  const value = requireString(args, key);
+  if (countCodePoints(value) > maxCodePoints) {
+    throw new McpToolError('invalid_arguments', `参数 ${key} 超过 ${maxCodePoints} 字`, {
+      hint: `写短一些（最多 ${maxCodePoints} 字）；细节写进提交信息或工作区里的文件，这里只留要点`,
+    });
+  }
+  return value;
+}
+
+/** 提交号：可给；给了必须是一段不含空白的短文本（原样记进任务现场，不解析、不校验存在）。 */
+function optionalCommit(args: Args): string | undefined {
+  const commit = optionalString(args, 'commit');
+  if (commit === undefined) return undefined;
+  if (!COMMIT_SHAPE.test(commit) || countCodePoints(commit) > MAX_COMMIT_LENGTH) {
+    throw new McpToolError('invalid_arguments', '参数 commit 必须是一个提交号（不含空白的短文本，最长 100 字）', {
+      hint: '只传提交号本身，例如 abc1234 或完整的 40 位哈希；多个提交用最末那个',
+    });
+  }
+  return commit;
+}
+
+/** 结局口的失败面 ⇒ 工具错误（三件工具同一张映射：服务层的码与附录 A 一一对应，不另造码）。 */
+function throwResultFailure(outcome: PullTaskResultFailure, taskId: string): never {
+  const status = outcome.status;
+  switch (outcome.code) {
+    case 'invalid_request':
+      throw new McpToolError('invalid_arguments', outcome.message, {
+        hint: '报结局需要唤醒票（wake_ticket）或 worker_id：认领时凭的凭据原样带上',
+      });
+    case 'wake_ticket_invalid':
+      throw new McpToolError('wake_ticket_invalid', outcome.message, { retryable: false });
+    case 'task_not_found':
+      throw new McpToolError('task_not_found', outcome.message, { retryable: false });
+    case 'claim_epoch_mismatch':
+      throw new McpToolError('claim_epoch_mismatch', outcome.message, {
+        retryable: false,
+        details: { task_id: taskId, ...(status === null ? {} : { status }) },
+      });
+    case 'task_not_held':
+      throw new McpToolError('task_not_held', outcome.message, {
+        retryable: false,
+        details: {
+          task_id: taskId,
+          reason: outcome.reason,
+          ...(status === null ? {} : { status }),
+        },
+      });
+  }
+}
+
+/** 结局三件共用的身份入参 schema（与 claim 同名同义；claim_epoch 是可选的 fencing 入参）。 */
+const RESULT_IDENTITY_PROPERTIES = {
+  wake_ticket: {
+    type: 'string',
+    minLength: 1,
+    maxLength: MAX_WAKE_TICKET_LENGTH,
+    description: '认领时用的唤醒票：带了 ⇒ worker 身份来自票，且只对这张票换来的那条任务生效。',
+  },
+  worker_id: {
+    type: 'string',
+    minLength: 1,
+    maxLength: MAX_LABEL_LENGTH,
+    description: '没有票时的身份（自报）：鉴权退回 driver 授权。带了票时必须与票是同一个 worker。',
+  },
+  driver: {
+    type: 'string',
+    minLength: 1,
+    maxLength: MAX_LABEL_LENGTH,
+    description: '项目活跃驱动者标识（只在没有票时用于鉴权）；缺省使用当前 MCP 端点身份。',
+  },
+  claim_epoch: {
+    type: 'integer',
+    minimum: 1,
+    description:
+      '认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。',
+  },
+} as const;
+
+const RESULT_ERRORS = [
+  'invalid_arguments',
+  'driver_not_active',
+  'wake_ticket_invalid',
+  'task_not_found',
+  'task_not_held',
+  'claim_epoch_mismatch',
+  'internal_error',
+] as const;
+
+export const taskCompleteTool: ToolSpec = {
+  name: 'stratix_task_complete',
+  domain: 'task',
+  verb: 'complete',
+  order: 29.9,
+  description: [
+    '交付：显式声明「这条拉取式任务做完了」—— 任务收尾成 completed，output 是 summary，pipeline.stage = delivered，提交号记进任务现场。',
+    '何时用：worker（stratix_task_claim 认领到任务的那一方）做完了、验收也过了 —— 在回合结束前调一次。',
+    '何时不用：还没做完（继续干，到期前用 stratix_task_heartbeat 续租）；干不成 —— 用 stratix_task_fail；',
+    '有阻塞问题要问 —— 用 stratix_task_question。',
+    '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
+    '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
+    '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
+    'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要交付的任务 id（stratix_task_claim 回执里的 task_id）。',
+      },
+      summary: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_SUMMARY_LEN,
+        description: `交付摘要（成为任务的 output，最长 ${MAX_TASK_SUMMARY_LEN} 字）：做了什么、怎么验证的。`,
+      },
+      commit: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_COMMIT_LENGTH,
+        description: '提交号（可选）：记进任务现场（pipeline.commit）。',
+      },
+      ...RESULT_IDENTITY_PROPERTIES,
+    },
+    required: ['task_id', 'summary'],
+    additionalProperties: false,
+  },
+  errors: RESULT_ERRORS,
+  readOnly: false,
+  handler: (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const summary = boundedText(args, 'summary', MAX_TASK_SUMMARY_LEN);
+    const identity = resolveResultIdentity(args, host);
+    if (!host.completePullTask) {
+      throw new McpToolError('internal_error', '结局口未接入本进程', {
+        hint: '需要与 service 同进程的 gateway MCP 端点；没有执行环的宿主不提供结局口',
+      });
+    }
+    const commit = optionalCommit(args);
+    // 没给的可选键不落 undefined（请求对象里只留真给了的字段）。
+    const outcome = host.completePullTask({ taskId, summary, ...(commit === undefined ? {} : { commit }), ...identity });
+    if (!outcome.ok) throwResultFailure(outcome, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.task_id,
+        status: outcome.status,
+        stage: outcome.stage,
+        commit: outcome.commit,
+        claim_epoch: outcome.claim_epoch,
+        identity: outcome.identity,
+        result: { tool: 'stratix_task_result', args: { task_id: outcome.task_id } },
+      },
+    });
+  },
+};
+
+export const taskFailTool: ToolSpec = {
+  name: 'stratix_task_fail',
+  domain: 'task',
+  verb: 'fail',
+  // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前），所以 29.9 之后用 29.91 / 29.92。
+  order: 29.91,
+  description: [
+    '干不成：显式声明「这条拉取式任务做不下去」—— 任务收尾成 failed，pipeline.lastError 同步成「原因码：说明」。',
+    '何时用：worker（stratix_task_claim 认领到任务的那一方）确认做不成 —— SPEC 说不清、复现不了、被写范围挡住、环境起不来……',
+    '何时不用：只是有个问题想确认、但还能往下做 —— 用 stratix_task_question（blocking:false）；',
+    '不做了想撒手 —— 同样本工具（原因码按实情选），别让回合空结束。',
+    '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，',
+    '任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。',
+    '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
+    'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要报失败的任务 id（stratix_task_claim 回执里的 task_id）。',
+      },
+      reason_code: {
+        type: 'string',
+        enum: PULL_TASK_FAIL_REASON_CODES,
+        description:
+          '原因码：spec_unclear（SPEC 说不清）/ cannot_reproduce（复现不了）/ out_of_scope_blocked（被写范围挡住）/ environment（环境问题）/ other（以上都不是）。',
+      },
+      detail: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_SUMMARY_LEN,
+        description: `具体说明（卡在哪、试过什么；成为 output 的一部分，最长 ${MAX_TASK_SUMMARY_LEN} 字）。`,
+      },
+      ...RESULT_IDENTITY_PROPERTIES,
+    },
+    required: ['task_id', 'reason_code', 'detail'],
+    additionalProperties: false,
+  },
+  errors: RESULT_ERRORS,
+  readOnly: false,
+  handler: (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const reasonCode = optionalEnum(args, 'reason_code', PULL_TASK_FAIL_REASON_CODES);
+    if (reasonCode === undefined) {
+      throw new McpToolError('invalid_arguments', '参数 reason_code 缺失', {
+        hint: `从这五个里选一个：${PULL_TASK_FAIL_REASON_CODES.join(' / ')}`,
+      });
+    }
+    const detail = boundedText(args, 'detail', MAX_TASK_SUMMARY_LEN);
+    const identity = resolveResultIdentity(args, host);
+    if (!host.failPullTask) {
+      throw new McpToolError('internal_error', '结局口未接入本进程', {
+        hint: '需要与 service 同进程的 gateway MCP 端点；没有执行环的宿主不提供结局口',
+      });
+    }
+    const outcome = host.failPullTask({ taskId, reasonCode, detail, ...identity });
+    if (!outcome.ok) throwResultFailure(outcome, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.task_id,
+        status: outcome.status,
+        reason_code: outcome.reason_code,
+        claim_epoch: outcome.claim_epoch,
+        identity: outcome.identity,
+        status_check: { tool: 'stratix_task_status', args: { task_id: outcome.task_id } },
+      },
+    });
+  },
+};
+
+export const taskQuestionTool: ToolSpec = {
+  name: 'stratix_task_question',
+  domain: 'task',
+  verb: 'question',
+  order: 29.92,
+  description: [
+    '提问：记一条 task.question_asked 事件（任务 id / 问题原文 / 是否阻塞 / 假设）。任务相位不动。',
+    '何时用：worker（stratix_task_claim 认领到任务的那一方）干的过程中有问题。',
+    'blocking:true（阻塞）—— 不问清楚没法往下做：pipeline.stage = needs_copilot，这条进「需要你」汇总（类别 task_question，',
+    'stratix_copilot_status 的 needs_you 段），worker 这一轮可以结束（不会被当成「没结果就走了」）。',
+    'blocking:false（非阻塞）—— 只记事件，worker 按自己的假设（assumption）继续干；不进「需要你」。',
+    '何时不用：做完了 —— 用 stratix_task_complete；做不成 —— 用 stratix_task_fail（都不是「问一句」）。',
+    '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具只管问，不管答：回答（steer）不在本工具。',
+    '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
+    'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: {
+        type: 'string',
+        minLength: 1,
+        description: '要提问的任务 id（stratix_task_claim 回执里的 task_id）。',
+      },
+      question: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_QUESTION_LENGTH,
+        description: `问题原文（最长 ${MAX_QUESTION_LENGTH} 字）：要人回答的那一件事。`,
+      },
+      blocking: {
+        type: 'boolean',
+        description: 'true = 阻塞（不答没法往下做，进「需要你」）；false = 非阻塞（只记事件，worker 继续干）。必填。',
+      },
+      assumption: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_QUESTION_LENGTH,
+        description: 'worker 打算按哪个假设继续（可选；阻塞时也可以写上「你不答我就按这个来」的打算）。',
+      },
+      ...RESULT_IDENTITY_PROPERTIES,
+    },
+    required: ['task_id', 'question', 'blocking'],
+    additionalProperties: false,
+  },
+  errors: RESULT_ERRORS,
+  readOnly: false,
+  handler: (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const question = boundedText(args, 'question', MAX_QUESTION_LENGTH);
+    const blockingRaw = args['blocking'];
+    // 必填且必须是布尔：缺省不猜 —— 把阻塞问题当成非阻塞，人就永远看不到它。
+    if (typeof blockingRaw !== 'boolean') {
+      throw new McpToolError('invalid_arguments', '参数 blocking 缺失', {
+        hint: '阻塞（不答没法往下做）传 true；非阻塞（自己按假设继续）传 false',
+      });
+    }
+    const assumption = optionalString(args, 'assumption');
+    if (assumption !== undefined && countCodePoints(assumption) > MAX_QUESTION_LENGTH) {
+      throw new McpToolError('invalid_arguments', `参数 assumption 超过 ${MAX_QUESTION_LENGTH} 字`, {
+        hint: `写短一些（最多 ${MAX_QUESTION_LENGTH} 字）`,
+      });
+    }
+    const identity = resolveResultIdentity(args, host);
+    if (!host.askPullTaskQuestion) {
+      throw new McpToolError('internal_error', '结局口未接入本进程', {
+        hint: '需要与 service 同进程的 gateway MCP 端点；没有执行环的宿主不提供结局口',
+      });
+    }
+    const outcome = host.askPullTaskQuestion({
+      taskId,
+      question,
+      blocking: blockingRaw,
+      ...(assumption === undefined ? {} : { assumption }),
+      ...identity,
+    });
+    if (!outcome.ok) throwResultFailure(outcome, taskId);
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: outcome.task_id,
+        status: outcome.status,
+        stage: outcome.stage,
+        blocking: outcome.blocking,
+        claim_epoch: outcome.claim_epoch,
+        identity: outcome.identity,
+        event: 'task.question_asked',
+        ...(blockingRaw
+          ? {
+              needs_you: 'task_question',
+              next: '这一轮可以结束：任务停在 needs_copilot 等回答，不会被当成「没结果就走了」。拿到回答后继续，做完调 stratix_task_complete。',
+            }
+          : { next: '按你的假设继续干；回合结束前必须调 stratix_task_complete 或 stratix_task_fail（回合结束不算交付）。' }),
       },
     });
   },
