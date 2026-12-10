@@ -224,40 +224,37 @@ export function createGateCommandRunner(options: GateCommandRunnerOptions): Gate
   }
   const sandboxOn = options.sandbox ?? parsed.enabled;
   return async (request) => {
+    let spawnCommand = 'bash';
+    let spawnArgs: readonly string[] = ['-lc', request.command];
     if (sandboxOn) {
       // TMPDIR 的落点必须在白名单里，而白名单只给**已存在**的目录 ⇒ 先把它建出来。
       await fs.mkdir(path.join(options.dataDir, 'tmp'), { recursive: true });
-    }
-    return await new Promise((resolve) => {
-      const command = 'bash';
-      const commandArgs = ['-lc', request.command];
-      const env = sandboxOn
-        ? buildGateEnv(options, request.env)
-        : { ...source, ...(request.env ?? {}) };
-      let spawnCommand = command;
-      let spawnArgs: readonly string[] = commandArgs;
-      if (sandboxOn) {
-        // 白名单：任务工作区（门禁的 cwd）+ `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录。
-        // 沙箱建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ fail closed：
-        // 门禁跑的是 worker 刚写出来的代码，宁可判失败也不能放出去裸跑（R3-04 / FIX4a）。
-        try {
-        const invocation = buildPidNamespaceInvocation(command, commandArgs, readHostPidNamespace(), {
+      // 白名单：任务工作区（门禁的 cwd）+ `<dataDir>/tmp` + `/tmp` + 工作区的 git 目录。
+      // 沙箱建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ fail closed：
+      // 门禁跑的是 worker 刚写出来的代码，宁可判失败也不能放出去裸跑（R3-04 / FIX4a）。
+      try {
+        const invocation = buildPidNamespaceInvocation(spawnCommand, spawnArgs, readHostPidNamespace(), {
           roRoot: true,
           writableDirs: defaultSandboxWritableDirs({
             worktreePath: request.cwd,
             dataDir: options.dataDir,
           }),
         });
-        } catch (error) {
-          return {
-            exit: null,
-            timedOut: false,
-            output: `沙箱建立失败（fail closed，不回退宿主直跑）：${error instanceof Error ? error.message : String(error)}`,
-          };
-        }
         spawnCommand = invocation.command;
         spawnArgs = invocation.args;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          exit: null,
+          timedOut: false,
+          output: `沙箱建立失败（fail closed，不回退宿主直跑）：${message}`,
+        };
       }
+    }
+    const env = sandboxOn
+      ? buildGateEnv(options, request.env)
+      : { ...source, ...(request.env ?? {}) };
+    return await new Promise((resolve) => {
       const child = spawn(spawnCommand, [...spawnArgs], {
         cwd: request.cwd,
         env,
