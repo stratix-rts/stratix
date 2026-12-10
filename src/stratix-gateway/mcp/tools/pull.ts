@@ -202,8 +202,11 @@ function resolveDriver(args: Args, host: McpHost): string {
   );
 }
 
-/** 鉴权回落（与 task_assign 同一把尺）：driver 不是该项目活跃驱动者 ⇒ driver_not_active。 */
-function authorizeDriver(host: McpHost, driver: string): void {
+/**
+ * 鉴权回落（与 task_assign 同一把尺）：driver 不是该项目活跃驱动者 ⇒ driver_not_active。
+ * 导出给同样要过活跃 driver 判定的工具用（调度策略 get / set，SAC FIX2 · A2-2）—— 判法只此一份。
+ */
+export function authorizeDriver(host: McpHost, driver: string): void {
   const instanceId = host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID;
   const rejection = host.drivers?.authorize(instanceId, driver);
   if (rejection) {
