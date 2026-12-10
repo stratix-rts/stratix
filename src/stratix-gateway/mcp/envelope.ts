@@ -194,6 +194,7 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     message: '唤醒票绑定的任务与这次认领要对上的任务不一致：回执作废',
     retryable: false,
     hint: '错在票侧（票是编排方签的），不在你：停下当前任务，向编排方报告这张票的绑定不符，等它重新签票；不要拿同一张票反复重试，也不要改干别的任务',
+  },
   goal_not_found: {
     message: '任务不存在或没有挂 goal',
     retryable: false,

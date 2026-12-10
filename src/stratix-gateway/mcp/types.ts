@@ -280,6 +280,7 @@ export type McpErrorCode =
    * （票是编排方签的），该做的是向编排方报告换票，而不是换条任务硬干、也不是拿同一张票反复重试。
    */
   | 'wake_receipt_mismatch'
+  /**
    * goal 爬山循环的三码（SAC E15，docs/MCP-SPEC.md §2.38–§2.40 / 附录 A）。
    * why 分三码而不并成一个「goal 失败」：三者要给模型**不同的下一步** ——
    *   goal_not_found 是这条任务没有 goal（先 stratix goal set 挂载 / 换一条）；
