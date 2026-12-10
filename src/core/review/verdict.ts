@@ -39,25 +39,25 @@ export function isReviewDecision(value: unknown): value is ReviewDecision {
 
 /** 单条发现的严重度：blocker = 必须返修 / major = 应当返修 / minor = 建议项。 */
 export const REVIEW_SEVERITIES = Object.freeze(['blocker', 'major', 'minor'] as const);
-export type ReviewSeverity = (typeof REVIEW_SEVERITIES)[number];
+export type ReviewVerdictSeverity = (typeof REVIEW_SEVERITIES)[number];
 
-export function isReviewSeverity(value: unknown): value is ReviewSeverity {
+export function isReviewSeverity(value: unknown): value is ReviewVerdictSeverity {
   return typeof value === 'string' && (REVIEW_SEVERITIES as readonly unknown[]).includes(value);
 }
 
 /** 单条评审发现：位置可选（给得出就给，返修的人据此定位）；severity 与 note 必给。 */
-export interface ReviewFinding {
+export interface ReviewVerdictFinding {
   /** 仓库相对路径（advisory：只做非空与长度约束，不做文件系统校验）。 */
   readonly file?: string;
   readonly line?: number;
-  readonly severity: ReviewSeverity;
+  readonly severity: ReviewVerdictSeverity;
   readonly note: string;
 }
 
 /** 提交面的裁决（stratix_review_submit 入参 / 输出解析产物）：reviewer 与 reviewedAt 由收下的一方落。 */
 export interface ReviewVerdictInput {
   readonly decision: ReviewDecision;
-  readonly findings: readonly ReviewFinding[];
+  readonly findings: readonly ReviewVerdictFinding[];
   readonly note?: string;
 }
 
@@ -98,7 +98,7 @@ export function validateReviewVerdictInput(value: unknown): ReviewVerdictValidat
   if (!Array.isArray(source.findings)) {
     problems.push('findings 必须是数组（没有发现也要给空数组）');
   }
-  const findings: ReviewFinding[] = [];
+  const findings: ReviewVerdictFinding[] = [];
   if (Array.isArray(source.findings)) {
     if (source.findings.length > MAX_REVIEW_FINDINGS) {
       problems.push(`findings 最多 ${MAX_REVIEW_FINDINGS} 条`);
@@ -124,7 +124,7 @@ export function validateReviewVerdictInput(value: unknown): ReviewVerdictValidat
 }
 
 /** 单条发现的校验：合法回归一后的发现（只留 file / line / severity / note），否则 null。 */
-function validateReviewFinding(value: unknown): ReviewFinding | null {
+function validateReviewFinding(value: unknown): ReviewVerdictFinding | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const source = value as Readonly<Record<string, unknown>>;
   if (!isReviewSeverity(source.severity)) return null;
@@ -279,7 +279,7 @@ export function pipelineAfterReviewApproved(pipeline: TaskPipeline | undefined):
  * ------------------------------------------------------------------ */
 
 /** 一条发现落进 spec 附注的一行：`[severity] file:line note`（无位置就只 `[severity] note`）。 */
-export function reviewFindingNote(finding: ReviewFinding, maxCodePoints = MAX_REVIEW_FINDING_NOTE): string {
+export function reviewFindingNote(finding: ReviewVerdictFinding, maxCodePoints = MAX_REVIEW_FINDING_NOTE): string {
   const place = finding.file !== undefined
     ? `${finding.file}${finding.line !== undefined ? `:${finding.line}` : ''} `
     : '';

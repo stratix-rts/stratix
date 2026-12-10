@@ -44,7 +44,7 @@ import {
   reviewFindingNote,
   reviewVerdictSummary,
   type ReviewDecision,
-  type ReviewFinding,
+  type ReviewVerdictFinding,
   type ReviewVerdict,
 } from '../../core/review';
 import { isPullTask, type TaskManager } from '../../core/task';
@@ -258,7 +258,7 @@ export interface ReviewSubmitRequest {
   readonly workerId: string;
   readonly claimEpoch?: number;
   readonly decision: ReviewDecision;
-  readonly findings: readonly ReviewFinding[];
+  readonly findings: readonly ReviewVerdictFinding[];
   readonly note?: string;
 }
 
