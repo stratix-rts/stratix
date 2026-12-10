@@ -14,8 +14,9 @@
  * ============ 持有校验（按先后报第一个命中的）============
  *   - task_not_found：任务不在状态里；
  *   - task_not_held：不是 pull 任务 / 不在 running / 没有认领记录 / 认领在别的 worker 名下；
- *   - claim_epoch_mismatch：租约已过期（epoch 已被递增，调用方手里的必然是旧的）或显式给的 epoch 对不上
- *     （DESIGN §9.6：旧 epoch 的 complete / fail / 令牌一律拒）。
+ *   - claim_epoch_mismatch：租约已过期（epoch 已被递增，调用方手里的必然是旧的）、调用**没带** epoch，或给的 epoch 对不上
+ *     （DESIGN §9.6：旧 epoch 的 complete / fail / 令牌一律拒）。fencing 是必选项（SAC FIX2 · F-04）：
+ *     认领记录上有 epoch，调用就必须带一个对的 —— 不带的调用无从证明自己不是旧回合。
  *
  * ============ 回合结束不算交付（只管 source = pull）============
  *   回合结束时任务还在 running 且没有挂起的阻塞提问 ⇒ 没收到显式 complete / fail ⇒ 按失败收，
@@ -81,7 +82,10 @@ export type PullTaskHoldVerdict =
       readonly status: TaskStatus | null;
     };
 
-/** 调用方的身份：worker id 必给；epoch 可给（作用域令牌 / 显式 claim_epoch 带来）。 */
+/**
+ * 调用方的身份：worker id 必给；epoch 由作用域令牌 / 唤醒票 / 显式 claim_epoch 带来。
+ * 认领记录上有 epoch 而这里没给 ⇒ 同样按 claim_epoch_mismatch 拒（SAC FIX2 · F-04）。
+ */
 export interface PullTaskHolder {
   readonly taskId: string;
   readonly workerId: string;
@@ -90,7 +94,8 @@ export interface PullTaskHolder {
 
 /**
  * 这条在办的 pull 任务是不是这个调用方持有的。
- * 与 claim 的归属同一把尺：`claim.workerId` 相等、租约没过期；给了 epoch 就必须等于 `claim.epoch`。
+ * 与 claim 的归属同一把尺：`claim.workerId` 相等、租约没过期；认领记录上有 epoch，调用就必须带同一个
+ * （没带 ⇒ 拒；SAC FIX2 · F-04 —— 只比 worker_id 挡不住「同一个 worker 的旧回合晚到的结局」）。
  */
 export function adjudicatePullTaskHolder(
   task: Pick<CharacterTask, 'id' | 'status' | 'source' | 'claim'> | null,
@@ -136,7 +141,15 @@ export function adjudicatePullTaskHolder(
       message: `任务 ${taskId} 的租约已过期，认领 epoch 已递增：旧 epoch 的 complete / fail / question 一律作废`,
     };
   }
-  if (holder.claimEpoch !== undefined && holder.claimEpoch !== claim.epoch) {
+  if (holder.claimEpoch === undefined && claim.epoch !== undefined) {
+    return {
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: task.status,
+      message: `任务 ${taskId} 的认领 epoch 是 ${claim.epoch}，调用没带 claim_epoch：不带认领 epoch 的结局一律作废（带上认领回执里的 claim_epoch，或认领时用的那张唤醒票 / 作用域令牌）`,
+    };
+  }
+  if (holder.claimEpoch !== claim.epoch) {
     return {
       ok: false,
       code: 'claim_epoch_mismatch',

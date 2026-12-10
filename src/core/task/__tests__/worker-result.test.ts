@@ -1,6 +1,7 @@
 /**
  * 单测：拉取式任务的结局裁决（core/task/worker-result.ts，SAC B04）—— 纯函数，不起 store、不碰总线。
- * 覆盖（SPEC 验收点名）：持有校验的四种拒绝 / 显式 complete / fail / question 落 pipeline /
+ * 覆盖（SPEC 验收点名）：持有校验的拒绝（不存在 / 不归调用方 / 租约过期 / epoch 对不上 / 不带 epoch，SAC FIX2 · F-04）/
+ *   显式 complete / fail / question 落 pipeline /
  *   回合结束无结果 ⇒ worker_exited_without_result（push 任务不受影响、阻塞提问挂起时不判失败）/
  *   回合结束的 fencing（带了这一轮的认领 epoch 时：已被重新认领 ⇒ 不动）。
  */
@@ -77,11 +78,49 @@ describe('worker-result：原因枚举', () => {
 });
 
 describe('worker-result：持有校验（只对调用方持有的在办 pull 任务生效）', () => {
-  const holder = { taskId: 'task-1', workerId: 'worker-a' };
+  /** 调用方带了认领回执里的 epoch（fencing 是必选项，SAC FIX2 · F-04）。 */
+  const holder = { taskId: 'task-1', workerId: 'worker-a', claimEpoch: 1 };
+  /** 不带 epoch 的调用。 */
+  const bare = { taskId: 'task-1', workerId: 'worker-a' };
 
-  it('持有中的 pull 任务 ⇒ 通过，带回认领记录', () => {
+  it('持有中的 pull 任务（带对的 epoch）⇒ 通过，带回认领记录', () => {
     const task = heldTask({ status: 'running', claim: claim() });
     expect(adjudicatePullTaskHolder(task, holder)).toEqual({ ok: true, claim: task.claim });
+  });
+
+  it('不带 epoch 的调用被拒（SAC FIX2 · F-04：fencing 是必选项）—— worker 对、租约没过期也不行 ⇒ claim_epoch_mismatch', () => {
+    const task = heldTask({ status: 'running', claim: claim() });
+    expect(adjudicatePullTaskHolder(task, bare)).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: 'running',
+      message: expect.stringContaining('调用没带 claim_epoch'),
+    });
+    // 顺序：先于 worker 归属（与显式 epoch 对不上时同一口径）；任务不动。
+    expect(adjudicatePullTaskHolder(task, { ...bare, workerId: 'worker-b' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+    });
+  });
+
+  it('旧 epoch 晚到的结局被拒：同一个 worker 重新认领后（epoch 已递增），旧回合带旧 epoch / 不带 epoch 来报结局 ⇒ 一律 claim_epoch_mismatch', () => {
+    // 只比 worker_id 挡不住这一种：新旧认领是同一个 worker。
+    const reClaimed = heldTask({ status: 'running', claim: claim({ workerId: 'worker-a', epoch: 2 }) });
+    expect(adjudicatePullTaskHolder(reClaimed, holder)).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      message: expect.stringContaining('认领 epoch 是 2，调用给的是 1'),
+    });
+    expect(adjudicatePullTaskHolder(reClaimed, bare)).toMatchObject({ ok: false, code: 'claim_epoch_mismatch' });
+    // 新回合自己（带新 epoch）照常通过。
+    expect(adjudicatePullTaskHolder(reClaimed, { ...holder, claimEpoch: 2 })).toEqual({ ok: true, claim: reClaimed.claim });
+  });
+
+  it('认领记录上没有 epoch（任务快照缺这个字段）⇒ 无从比对，只看 worker 归属', () => {
+    const epochless = claim();
+    delete (epochless as { epoch?: number }).epoch;
+    const task = heldTask({ status: 'running', claim: epochless });
+    expect(adjudicatePullTaskHolder(task, bare)).toEqual({ ok: true, claim: epochless });
   });
 
   it('给了 epoch 且等于认领的 epoch ⇒ 通过', () => {

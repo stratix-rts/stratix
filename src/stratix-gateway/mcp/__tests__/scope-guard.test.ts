@@ -168,6 +168,21 @@ const TASK_ID_SCHEMA: JsonSchemaObject = {
   additionalProperties: false,
 };
 
+/**
+ * 结局三件桩的入参形状：与真工具一样声明 `claim_epoch` —— 守门放行后会给这三件补入令牌绑定的
+ * epoch（SAC FIX2 · F-04），桩的 schema 得认这个键才过得了注册表的入参校验。
+ */
+const RESULT_STUB_SCHEMA: JsonSchemaObject = {
+  type: 'object',
+  properties: { task_id: { type: 'string' }, claim_epoch: { type: 'integer' } },
+  additionalProperties: false,
+};
+const RESULT_STUB_TOOLS: ReadonlySet<string> = new Set([
+  'stratix_task_complete',
+  'stratix_task_fail',
+  'stratix_task_question',
+]);
+
 interface Rig {
   readonly server: McpServer;
   readonly host: McpHost;
@@ -209,7 +224,9 @@ function rig(options: { withStubs?: boolean; withCredentials?: boolean } = {}): 
             properties: { claim: { type: 'boolean' }, limit: { type: 'integer' } },
             additionalProperties: false,
           }
-        : TASK_ID_SCHEMA,
+        : RESULT_STUB_TOOLS.has(name)
+          ? RESULT_STUB_SCHEMA
+          : TASK_ID_SCHEMA,
     ),
   );
   // SAC 批次集成（wave-a）：桩**顶替**同名真工具（A1 的 stratix_task_claim / stratix_task_heartbeat 已在
@@ -632,6 +649,12 @@ describe('scope guard · tools/call 入口（协议层 handlePayload）', () => 
       expect([name, outcome.envelope.ok]).toEqual([name, true]);
       expect(r.stubs.get(name)?.calls).toHaveLength(1);
     }
+    // SAC FIX2 · F-04：结局三件放行时入参没带 claim_epoch ⇒ 桩收到的是补了令牌 epoch（1）的入参；
+    // 其余桩收到的入参与调用方给的逐字一致。
+    for (const name of RESULT_STUB_TOOLS) {
+      expect(r.stubs.get(name)?.calls).toEqual([{ task_id: TASK, claim_epoch: 1 }]);
+    }
+    expect(r.stubs.get('stratix_task_heartbeat')?.calls).toEqual([{ task_id: TASK }]);
     expect(r.gaps).toEqual([]);
   });
 

@@ -612,9 +612,62 @@ describe('worker 协议：带作用域令牌时 task_id 必须等于令牌绑定
     const { server, ports, bearer } = tokenRig();
     const envelope = await callTool(server, 'stratix_task_complete', COMPLETE_ARGS, bearer);
     expect(envelope.ok).toBe(true);
+    // 入参没带 claim_epoch ⇒ 守门放行后补上令牌绑定的 epoch（SAC FIX2 · F-04）。
     expect(ports.complete).toEqual([
-      { taskId: TASK, summary: '登录页做完，42 条用例全过', commit: 'abc1234', workerId: WORKER },
+      { taskId: TASK, summary: '登录页做完，42 条用例全过', commit: 'abc1234', workerId: WORKER, claimEpoch: 1 },
     ]);
+  });
+
+  // SAC FIX2 · F-04：fencing 必选 —— 令牌绑定的 epoch 是结局三件的缺省 claim_epoch。
+  it('F-04：带作用域令牌调结局三件、没带 claim_epoch ⇒ 以令牌的 epoch 补入（三件同款）', async () => {
+    const scoped = stubHost();
+    const credentials = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => NOW,
+    });
+    const token = credentials.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 7, ttlMs: 60_000 }).token;
+    const server = serverOf({ ...scoped.host, taskClaimCredentials: credentials });
+    const bearer = `Bearer ${token}`;
+    expect((await callTool(server, 'stratix_task_complete', COMPLETE_ARGS, bearer)).ok).toBe(true);
+    expect((await callTool(server, 'stratix_task_fail', FAIL_ARGS, bearer)).ok).toBe(true);
+    expect((await callTool(server, 'stratix_task_question', QUESTION_ARGS, bearer)).ok).toBe(true);
+    expect(scoped.ports.complete[0]).toMatchObject({ taskId: TASK, claimEpoch: 7 });
+    expect(scoped.ports.fail[0]).toMatchObject({ taskId: TASK, claimEpoch: 7 });
+    expect(scoped.ports.question[0]).toMatchObject({ taskId: TASK, claimEpoch: 7 });
+    // 带票的调用同样补（票与令牌 epoch 由服务层的持有校验比对，这里只验入参被补上）。
+    expect((await callTool(server, 'stratix_task_fail', { ...FAIL_ARGS, wake_ticket: 'ticket-1' }, bearer)).ok).toBe(true);
+    expect(scoped.ports.fail[1]).toMatchObject({ taskId: TASK, wakeTicket: 'ticket-1', claimEpoch: 7 });
+  });
+
+  it('F-04：入参自己带了 claim_epoch ⇒ 原样交出（不被令牌的 epoch 改写）；legacy 调用与别的工具 ⇒ 不注入', async () => {
+    const { host, ports } = stubHost();
+    const credentials = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => NOW,
+    });
+    const token = credentials.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 7, ttlMs: 60_000 }).token;
+    const server = serverOf({ ...host, taskClaimCredentials: credentials });
+
+    // 带了（哪怕与令牌的 epoch 不同）⇒ 原样交给结局口，对不对由持有校验判。
+    expect((await callTool(server, 'stratix_task_complete', { ...COMPLETE_ARGS, claim_epoch: 3 }, `Bearer ${token}`)).ok).toBe(true);
+    expect(ports.complete[0]).toMatchObject({ taskId: TASK, claimEpoch: 3 });
+    // legacy（没带令牌）⇒ 不注入：请求里没有这个键（与此前逐字一致）。
+    expect((await callTool(server, 'stratix_task_fail', FAIL_ARGS)).ok).toBe(true);
+    expect('claimEpoch' in ports.fail[0]).toBe(false);
+    // 令牌过期（校验不过）⇒ 拒在守门，handler 零执行 —— 不会「先注入再放行」。
+    // 签发时表停在 NOW（令牌活 60 秒），校验前把表拨过有效期 —— 签发与校验共用同一只可拨的钟。
+    const deadClock = { now: NOW };
+    const expiredRig = createTaskClaimCredentialService({
+      store: createMemoryTaskClaimCredentialStore(),
+      now: () => deadClock.now,
+    });
+    const dead = expiredRig.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 7, ttlMs: 60_000 }).token;
+    deadClock.now = NOW + 61_000;
+    const deadServer = serverOf({ ...host, taskClaimCredentials: expiredRig });
+    expect((await failureOf(deadServer, 'stratix_task_complete', COMPLETE_ARGS, `Bearer ${dead}`)).code).toBe(
+      TASK_SCOPE_VIOLATION_CODE,
+    );
+    expect(ports.complete).toHaveLength(1);
   });
 });
 

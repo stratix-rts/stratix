@@ -4289,7 +4289,7 @@ describe('拉取式结局：显式 complete（SAC B04）', () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
 
-    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '改完了，测试全绿', commit: 'abc1234' })).toEqual({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', summary: '改完了，测试全绿', commit: 'abc1234' })).toEqual({
       ok: true,
       task_id: task.id,
       status: 'completed',
@@ -4318,7 +4318,7 @@ describe('拉取式结局：显式 complete（SAC B04）', () => {
   test('没给 commit ⇒ 回执 commit = null，pipeline 不落 commit 键', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
-    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '做完了' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', summary: '做完了' })).toMatchObject({
       ok: true,
       commit: null,
     });
@@ -4332,7 +4332,7 @@ describe('拉取式结局：显式 complete（SAC B04）', () => {
     const claimed = await h.service.claimPullTask({ workerId: 'worker-b' });
     successOf(claimed);
 
-    expect(h.service.completePullTask({ taskId: scoped.id, workerId: 'worker-b', summary: '交付', commit: 'deadbeef' })).toMatchObject({ ok: true });
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: scoped.id, workerId: 'worker-b', summary: '交付', commit: 'deadbeef' })).toMatchObject({ ok: true });
     await flush();
     expect(fake.settled).toHaveLength(1);
     expect(fake.settled[0].outcome).toBe('completed');
@@ -4344,18 +4344,18 @@ describe('拉取式结局：显式 complete（SAC B04）', () => {
 describe('拉取式结局：持有校验（只对调用方持有的在办 pull 任务生效）', () => {
   test('任务不存在 ⇒ task_not_found', async () => {
     const h = makePullHarness();
-    expect(h.service.completePullTask({ taskId: 'task_missing', workerId: 'worker-a', summary: 'x' })).toEqual({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: 'task_missing', workerId: 'worker-a', summary: 'x' })).toEqual({
       ok: false,
       code: 'task_not_found',
       message: '任务 task_missing 不存在',
       status: null,
     });
-    expect(h.service.failPullTask({ taskId: 'task_missing', workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: 'task_missing', workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
       ok: false,
       code: 'task_not_found',
       status: null,
     });
-    expect(h.service.askPullTaskQuestion({ taskId: 'task_missing', workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: 'task_missing', workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
       ok: false,
       code: 'task_not_found',
     });
@@ -4366,9 +4366,9 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     const task = await claimedPull(h);
     const rejection = { ok: false, code: 'task_not_held', reason: 'other_worker', status: 'running' };
 
-    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-b', summary: 'x' })).toMatchObject(rejection);
-    expect(h.service.failPullTask({ taskId: task.id, workerId: 'worker-b', reasonCode: 'other', detail: 'x' })).toMatchObject(rejection);
-    expect(h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-b', question: '？', blocking: true })).toMatchObject(rejection);
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-b', summary: 'x' })).toMatchObject(rejection);
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-b', reasonCode: 'other', detail: 'x' })).toMatchObject(rejection);
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-b', question: '？', blocking: true })).toMatchObject(rejection);
     expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running', pipeline: { stage: 'implementing', attempts: 1 } });
     expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
   });
@@ -4376,7 +4376,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
   test('非在办（排队中 / 已收尾）⇒ task_not_held / not_running', async () => {
     const h = makePullHarness();
     const queued = enqueuePull(h);
-    expect(h.service.completePullTask({ taskId: queued.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: queued.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
       ok: false,
       code: 'task_not_held',
       reason: 'not_running',
@@ -4386,15 +4386,15 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     // 另起一副夹具：上面那条还在排队，会是被认领的候选
     const done = makePullHarness();
     const held = await claimedPull(done);
-    expect(done.service.completePullTask({ taskId: held.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({ ok: true });
+    expect(done.service.completePullTask({  claimEpoch: 1,taskId: held.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({ ok: true });
     // 终态不改写历史：再报一次失败 / 交付都被拒
-    expect(done.service.failPullTask({ taskId: held.id, workerId: 'worker-a', reasonCode: 'other', detail: 'x' })).toMatchObject({
+    expect(done.service.failPullTask({  claimEpoch: 1,taskId: held.id, workerId: 'worker-a', reasonCode: 'other', detail: 'x' })).toMatchObject({
       ok: false,
       code: 'task_not_held',
       reason: 'not_running',
       status: 'completed',
     });
-    expect(done.service.completePullTask({ taskId: held.id, workerId: 'worker-a', summary: '再来一次' })).toMatchObject({
+    expect(done.service.completePullTask({  claimEpoch: 1,taskId: held.id, workerId: 'worker-a', summary: '再来一次' })).toMatchObject({
       ok: false,
       code: 'task_not_held',
     });
@@ -4409,17 +4409,17 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
       h.store.getState().tasks!.find((entry) => entry.id === pushed.id)?.status;
     const before = statusOf();
 
-    expect(h.service.completePullTask({ taskId: pushed.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: pushed.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
       ok: false,
       code: 'task_not_held',
       reason: 'not_pull',
     });
-    expect(h.service.failPullTask({ taskId: pushed.id, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: pushed.id, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
       ok: false,
       code: 'task_not_held',
       reason: 'not_pull',
     });
-    expect(h.service.askPullTaskQuestion({ taskId: pushed.id, workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: pushed.id, workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
       ok: false,
       code: 'task_not_held',
       reason: 'not_pull',
@@ -4441,15 +4441,15 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
 
     h.time.tick(60_000);
     h.service.heartbeatPullTask(task.id); // 顺带扫租约：标过期并递增 epoch
-    expect(h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', summary: 'x' })).toMatchObject({
       ok: false,
       code: 'claim_epoch_mismatch',
     });
-    expect(h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
       ok: false,
       code: 'claim_epoch_mismatch',
     });
-    expect(h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '？', blocking: true })).toMatchObject({
       ok: false,
       code: 'claim_epoch_mismatch',
     });
@@ -4499,7 +4499,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
     const h = makePullHarness();
     const task = await claimedPull(h, { leaseMs: 60_000 });
     const other = enqueuePull(h);
-    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true });
+    h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true });
     h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
     // 这一轮结束（不算交付：停在 needs_copilot 等回答），之后没有心跳。
     expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
@@ -4529,7 +4529,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
   test('不计租约只认 needs_copilot 这个阶段：阶段挪出去了（回答了提问）而租约早已到点、没人续 ⇒ 下一次巡检照常标过期', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h, { leaseMs: 60_000 });
-    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true });
+    h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true });
     h.time.tick(2 * DEFAULT_CLAIM_LEASE_MS);
     expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '问了一个问题' })).toMatchObject({ ok: true, status: 'running', action: 'kept', reason: 'question_pending' });
     // 回答提问（steer）现在还没有入口：直接把阶段挪回在做的样子（回答的切片要把阶段挪出 needs_copilot，并顺手续一次租）。
@@ -4549,7 +4549,7 @@ describe('拉取式结局：持有校验（只对调用方持有的在办 pull �
   test('没带票也没带 worker_id ⇒ invalid_request（入口层本该先拦）', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
-    expect(h.service.completePullTask({ taskId: task.id, summary: 'x' })).toMatchObject({ ok: false, code: 'invalid_request' });
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: task.id, summary: 'x' })).toMatchObject({ ok: false, code: 'invalid_request' });
   });
 });
 
@@ -4561,13 +4561,13 @@ describe('拉取式结局：带票时 task_id 必须等于票绑定的任务（�
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [own.id] });
     await h.service.claimPullTask({ wakeTicket: ticket.secret });
 
-    expect(h.service.completePullTask({ taskId: own.id, wakeTicket: ticket.secret, summary: 'x' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: own.id, wakeTicket: ticket.secret, summary: 'x' })).toMatchObject({
       ok: true,
       task_id: own.id,
       identity: 'wake_ticket',
     });
     // 票没换成 other：不能拿它给别的任务报结局（other 还在排队，本来就领不了）
-    expect(h.service.completePullTask({ taskId: other.id, wakeTicket: ticket.secret, summary: 'x' })).toMatchObject({
+    expect(h.service.completePullTask({  claimEpoch: 1,taskId: other.id, wakeTicket: ticket.secret, summary: 'x' })).toMatchObject({
       ok: false,
       code: 'wake_ticket_invalid',
     });
@@ -4579,12 +4579,12 @@ describe('拉取式结局：带票时 task_id 必须等于票绑定的任务（�
     const task = await claimedPull(h);
     const ticket = h.service.issueWakeTicket({ workerId: 'worker-b', taskHints: [] });
 
-    expect(h.service.failPullTask({ taskId: task.id, wakeTicket: 'nope', reasonCode: 'other', detail: '' })).toMatchObject({
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, wakeTicket: 'nope', reasonCode: 'other', detail: '' })).toMatchObject({
       ok: false,
       code: 'wake_ticket_invalid',
     });
     // 票是 worker-b 的、却自报 worker-a ⇒ 当票无效（不泄露票的归属）
-    expect(h.service.failPullTask({ taskId: task.id, wakeTicket: ticket.secret, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, wakeTicket: ticket.secret, workerId: 'worker-a', reasonCode: 'other', detail: '' })).toMatchObject({
       ok: false,
       code: 'wake_ticket_invalid',
     });
@@ -4599,7 +4599,7 @@ describe('拉取式结局：显式 fail（SAC B04）', () => {
       const h = makePullHarness();
       const task = await claimedPull(h);
 
-      expect(h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode, detail: '  复现不了  ' })).toEqual({
+      expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode, detail: '  复现不了  ' })).toEqual({
         ok: true,
         task_id: task.id,
         status: 'failed',
@@ -4621,7 +4621,7 @@ describe('拉取式结局：显式 fail（SAC B04）', () => {
   test('没写说明 ⇒ output 与 lastError 只有原因码', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
-    h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'environment', detail: '' });
+    h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode: 'environment', detail: '' });
     expect(h.store.getState().tasks![0]).toMatchObject({ output: 'environment', pipeline: { lastError: 'environment' } });
   });
 
@@ -4631,7 +4631,7 @@ describe('拉取式结局：显式 fail（SAC B04）', () => {
     const task = enqueuePull(h, { workspace: { baseRef: 'origin/master', delivery: scope(['src/app']) } });
     successOf(await h.service.claimPullTask({ workerId: 'worker-a' }));
 
-    expect(h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'out_of_scope_blocked', detail: '要动 core' })).toMatchObject({ ok: true });
+    expect(h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode: 'out_of_scope_blocked', detail: '要动 core' })).toMatchObject({ ok: true });
     await flush();
     expect(fake.settled).toHaveLength(1);
     expect(fake.settled[0].outcome).toBe('failed');
@@ -4645,7 +4645,7 @@ describe('拉取式结局：提问（SAC B04）', () => {
     const task = await claimedPull(h);
     h.time.tick(1_000);
 
-    expect(h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true, assumption: '先只跑定向' })).toEqual({
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '合并前要不要先跑全量测试？', blocking: true, assumption: '先只跑定向' })).toEqual({
       ok: true,
       task_id: task.id,
       status: 'running',
@@ -4680,7 +4680,7 @@ describe('拉取式结局：提问（SAC B04）', () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
 
-    expect(h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '日志放哪？', blocking: false })).toMatchObject({
+    expect(h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '日志放哪？', blocking: false })).toMatchObject({
       ok: true,
       status: 'running',
       stage: 'implementing',
@@ -4698,8 +4698,8 @@ describe('拉取式结局：提问（SAC B04）', () => {
   test('task.question_asked 记进任务会话（任务 id / 问题原文 / 是否阻塞 / 假设），终态时会话收尾', async () => {
     const h = makePullHarness({ withSessions: true });
     const task = await claimedPull(h);
-    h.service.askPullTaskQuestion({ taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true, assumption: 'origin/master' });
-    h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'spec_unclear', detail: '基点没说' });
+    h.service.askPullTaskQuestion({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', question: '用哪个基点分支？', blocking: true, assumption: 'origin/master' });
+    h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode: 'spec_unclear', detail: '基点没说' });
 
     const types = h.sessionEvents().map((event) => event.type);
     expect(types).toContain('task_started');
@@ -4753,7 +4753,7 @@ describe('回合结束不算交付（SAC B04）', () => {
   test('显式交付之后回合才结束 ⇒ 不动，交付不被改写', async () => {
     const h = makePullHarness();
     const task = await claimedPull(h);
-    h.service.completePullTask({ taskId: task.id, workerId: 'worker-a', summary: '交付了', commit: 'abc1234' });
+    h.service.completePullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', summary: '交付了', commit: 'abc1234' });
 
     expect(h.service.endPullTaskRound({ taskId: task.id, outputTail: '尾巴' })).toEqual({
       ok: true,
@@ -4871,7 +4871,7 @@ describe('拉取式结局：终态收进程（SAC B04）', () => {
     });
     expect(h.store.getState().tasks![0].status).toBe('running');
     // 显式结局才是 pull 任务的受控收尾：收尾后认领簿记清掉、再停 ⇒ not-running
-    h.service.failPullTask({ taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '不做了' });
+    h.service.failPullTask({  claimEpoch: 1,taskId: task.id, workerId: 'worker-a', reasonCode: 'other', detail: '不做了' });
     expect(await h.service.stopTask(task.id, '停')).toMatchObject({ ok: false, code: 'not-running', status: 'failed' });
   });
 });
@@ -5197,5 +5197,63 @@ describe('寿命同寿：令牌跟着租约续、票过期不挡结局（SAC FIX
       status: 'running',
       claim: { epoch: 2 },
     });
+  });
+});
+
+describe('fencing 必选：报结局必须带对的认领 epoch（SAC FIX2 · F-04）', () => {
+  /** 不带 epoch 的调用（driver 兜底身份：只自报 worker_id）。 */
+  const bare = (taskId: string) => ({ taskId, workerId: 'worker-a' });
+
+  test('不带 epoch 的旧回合被拒：worker 对、租约活着，三件结局一律 claim_epoch_mismatch，任务不动', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h);
+
+    expect(h.service.completePullTask({ ...bare(task.id), summary: '做完了' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      status: 'running',
+      message: expect.stringContaining('调用没带 claim_epoch'),
+    });
+    expect(h.service.failPullTask({ ...bare(task.id), reasonCode: 'other', detail: '' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+    });
+    expect(h.service.askPullTaskQuestion({ ...bare(task.id), question: '用哪个分支？', blocking: true })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'running', pipeline: { stage: 'implementing' } });
+    expect(h.taskEvents).toEqual(['task.enqueued', 'task.claimed']);
+
+    // 带上认领回执里的 epoch ⇒ 照常受理。
+    expect(h.service.completePullTask({ ...bare(task.id), claimEpoch: 1, summary: '做完了' })).toMatchObject({
+      ok: true,
+      status: 'completed',
+      claim_epoch: 1,
+    });
+  });
+
+  test('旧 epoch 晚到的结局被拒：同一个 worker 的旧回合，带旧 epoch / 不带 epoch / 带旧票，都动不了现在这份认领', async () => {
+    const h = makePullHarness();
+    const task = await claimedPull(h);
+    // 「过期 → 重新认领」现在没有入口：直接把认领记录换成新一份（epoch 已递增），等价于同一个 worker 重新认领。
+    h.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks!.map((entry) =>
+        entry.id === task.id ? { ...entry, claim: { ...entry.claim!, epoch: 3 } } : entry,
+      ),
+    }));
+
+    expect(h.service.completePullTask({ ...bare(task.id), claimEpoch: 1, summary: '旧回合晚到的交付' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+      message: expect.stringContaining('认领 epoch 是 3，调用给的是 1'),
+    });
+    expect(h.service.completePullTask({ ...bare(task.id), summary: '旧回合、不带 epoch' })).toMatchObject({
+      ok: false,
+      code: 'claim_epoch_mismatch',
+    });
+    expect(h.store.getState().tasks![0]).toMatchObject({ id: task.id, status: 'running', claim: { epoch: 3 } });
+    expect(h.service.completePullTask({ ...bare(task.id), claimEpoch: 3, summary: '新回合的交付' })).toMatchObject({ ok: true });
   });
 });
