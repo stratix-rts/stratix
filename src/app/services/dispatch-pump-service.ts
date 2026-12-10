@@ -9,9 +9,10 @@
  * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`
  *   的数据面）/ httpResponse（与框架无关的响应）。
  * 禁止事项：
- *   1. 缺省真的拉起 worker 进程 —— 唤醒是可注入端口，**缺省**实现只打日志并记一条 `task.wake_planned`
- *      事件；开关 `STRATIX_DISPATCH_WAKE=1`（SAC B05b）才接真唤醒 adapter（src/app/services/wake-adapter.ts，
- *      openclaw 嵌入式 exec 形态、票的 secret 进 prompt）—— 开关关时行为与本注释改前逐字一致；
+ *   1. 重复起 worker 进程 / 起不该起的 —— 缺省 wake 端口是**真唤醒 adapter**（SAC FIX4b · R3-01 起
+ *      `STRATIX_DISPATCH_WAKE` 缺省开，SAC B05b 接的 src/app/services/wake-adapter.ts：openclaw 通道
+ *      嵌入式 exec 形态、票的 secret 进 prompt；其它通道 adapter 如实回 channel_not_supported）；
+ *      显式 `STRATIX_DISPATCH_WAKE=0`（或注入 `wake`）才回退成只打日志的日志实现；
  *   2. 不持有 leader 租约就泵 —— 每拍先取 / 续租约，**写完回读确认**才算持有；stop 时释放；
  *   3. 改任务相位 / 改票台 —— 泵只签票与叫人，认领的裁决在 A1 的引擎（`claimPullTask`）；
  *   4. 定时器泄漏 —— stop 清定时器、释放租约；幂等；拍没跑完时下一拍跳过（不重入）。
@@ -84,8 +85,8 @@ export const PUMP_WAKE_TICKET_TTL_MS = DEFAULT_CLAIM_LEASE_MS + 10 * 60_000;
 export const MAX_UNMATCHED_SEEN = 1000;
 
 /**
- * 真唤醒的开关环境变量名（SAC B05b）：值为 `1` 才把缺省 wake 端口接成真唤醒 adapter；
- * 不设 / 留空 / 其它取值都走缺省的日志实现（行为与 B05b 之前逐字一致）。
+ * 真唤醒的开关环境变量名（SAC B05b；SAC FIX4b · R3-01 起缺省改「开」）：值为 `0` 才显式关
+ * （回退成只打日志的日志实现）；不设 / 留空 / `1` 都接真唤醒 adapter；其它取值不猜 ⇒ 按关跑并告警。
  */
 export const DISPATCH_WAKE_ENV_VAR = 'STRATIX_DISPATCH_WAKE';
 
@@ -96,14 +97,22 @@ export type WakeSwitchParseResult =
 
 /**
  * 解析 `STRATIX_DISPATCH_WAKE`（**纯函数**，不读环境 —— 取值由调用方传进来）：
- * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它 ⇒ 失败（错误文案只说规则，**不回显取值**）。
- * why 只认 `1`：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
- * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律当「没开」并告警。
+ * 缺省 / 空白 / `1` ⇒ 开（FIX4b · R3-01：真唤醒是缺省产品路径，openclaw 通道真起进程；
+ * 其它通道在 adapter 里如实回 channel_not_supported）；`0`（首尾空白不计）⇒ 显式关（日志实现）；
+ * 其它 ⇒ 失败（错误文案只说规则，**不回显取值**），按关跑。
+ * why 写歪的取值仍然按关：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
+ * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律不当「开」并告警 —— 缺省开扩大的是「没表态」的情形，
+ * 不是「表了态但写歪」的情形。
  */
 export function parseWakeSwitch(value: string | undefined): WakeSwitchParseResult {
-  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: false };
-  if (value.trim() === '1') return { ok: true, enabled: true };
-  return { ok: false, error: '开关取值非法 —— 只许 1（开）；不设或留空 = 关（唤醒只打日志）' };
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: true };
+  const trimmed = value.trim();
+  if (trimmed === '1') return { ok: true, enabled: true };
+  if (trimmed === '0') return { ok: true, enabled: false };
+  return {
+    ok: false,
+    error: '开关取值非法 —— 只许 1（开）/ 0（关）；不设或留空 = 开（缺省真唤醒）',
+  };
 }
 
 /**

@@ -330,7 +330,7 @@ describe('调度泵服务：一拍（租约 → 匹配 → 签票 → 唤醒 →
     });
   });
 
-  test('缺省的唤醒实现只打一行日志并记事件，不真的起进程；半开探活在日志里标出来', async () => {
+  test('开关显式关（STRATIX_DISPATCH_WAKE=0）的唤醒实现只打一行日志并记事件，不真的起进程；半开探活在日志里标出来', async () => {
     let at = T0;
     const lines: string[] = [];
     const events: DispatchPumpEvent[] = [];
@@ -340,6 +340,8 @@ describe('调度泵服务：一拍（租约 → 匹配 → 签票 → 唤醒 →
       now: () => at,
       logger: (line) => lines.push(line),
       onEvent: (event) => events.push(event),
+      // 这条用例验的是日志实现的形状（FIX4b · R3-01 起缺省是真唤醒，日志实现要显式关才走）。
+      env: { STRATIX_DISPATCH_WAKE: '0' },
       ports: {
         getState: () => ({ tasks: [task('t1')] }),
         issueWakeTicket: (input) => createWakeTicketTable({ now: () => at }).issueWakeTicket(input),
@@ -485,6 +487,8 @@ describe('调度泵服务：票据日志', () => {
       tuning: NO_POOL_THROTTLE,
       warn: (line) => warns.push(line),
       onEvent: (event) => events.push(event),
+      // 用例主体是票据日志回滚（FIX4b · R3-01 起缺省真唤醒会起真进程，这里显式关掉）。
+      env: { STRATIX_DISPATCH_WAKE: '0' },
       ports: {
         getState: () => ({ tasks: [task('t1'), task('t2', scope(['src/b']))] }),
         issueWakeTicket: (input) => {
@@ -518,6 +522,8 @@ describe('调度泵服务：票据日志', () => {
       holderId: 'pump-a',
       now: () => T0,
       warn: (line) => warns.push(line),
+      // 第二拍会真出计划（FIX4b · R3-01 起缺省真唤醒会起真进程，这里显式关掉）。
+      env: { STRATIX_DISPATCH_WAKE: '0' },
       ports: {
         getState: () => {
           if (broken) throw new Error('世界态读不出来');
@@ -1084,9 +1090,9 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     return { service, events, lines, warns, issued, at };
   }
 
-  test('开关关（缺省 / 未设 / 空串）：wake 仍是日志实现 —— 一个进程都不起、不记 wake_spawned、日志行逐字同旧', async () => {
+  test('开关显式关（STRATIX_DISPATCH_WAKE=0）：wake 仍是日志实现 —— 一个进程都不起、不记 wake_spawned、日志行逐字同旧', async () => {
     const { spawns, factory } = pumpFakeFactory();
-    for (const env of [undefined, { STRATIX_DISPATCH_WAKE: undefined }, { STRATIX_DISPATCH_WAKE: '' }]) {
+    for (const env of [{ STRATIX_DISPATCH_WAKE: '0' }, { STRATIX_DISPATCH_WAKE: ' 0 ' }]) {
       const h = wakeHarness(spawns, factory, { env });
       const report = await tickOf(h.service, T0);
       expect(report.plans).toHaveLength(1);
@@ -1097,6 +1103,25 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
         '[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=t1（备选 无）',
       ]);
       h.service.stop();
+    }
+  });
+
+  test('开关缺省（未设 / 空串）⇒ 开（SAC FIX4b · R3-01）：一拍真起 worker、记 wake_spawned，与显式 1 同一行为', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    for (const env of [undefined, { STRATIX_DISPATCH_WAKE: undefined }, { STRATIX_DISPATCH_WAKE: '' }]) {
+      const before = spawns.length;
+      const h = wakeHarness(spawns, factory, { env });
+      const report = await tickOf(h.service, T0);
+      await untilSpawns(spawns, before + 1);
+      expect(report.plans).toHaveLength(1);
+      expect(report.plans[0]?.wakeFailed).toBe(false);
+      expect(spawns).toHaveLength(before + 1);
+      const spawned = h.events.find(
+        (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned'
+      );
+      expect(spawned).toMatchObject({ taskId: 't1', workerId: 'openclaw+mini#0', channel: 'openclaw' });
+      h.service.stop();
+      spawns[before].fake.exitWith(0);
     }
   });
 
@@ -1198,12 +1223,14 @@ describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）'
     service.stop();
   });
 
-  test('parseWakeSwitch（纯函数）：只认 1 是开；缺省 / 空白是关；其它取值报非法（不回显取值）', () => {
-    expect(parseWakeSwitch(undefined)).toEqual({ ok: true, enabled: false });
-    expect(parseWakeSwitch('')).toEqual({ ok: true, enabled: false });
-    expect(parseWakeSwitch('  ')).toEqual({ ok: true, enabled: false });
+  test('parseWakeSwitch（纯函数）：缺省 / 空白 / 1 是开（R3-01 起缺省真唤醒）；0 是显式关；其它取值报非法（不回显取值）', () => {
+    expect(parseWakeSwitch(undefined)).toEqual({ ok: true, enabled: true });
+    expect(parseWakeSwitch('')).toEqual({ ok: true, enabled: true });
+    expect(parseWakeSwitch('  ')).toEqual({ ok: true, enabled: true });
     expect(parseWakeSwitch('1')).toEqual({ ok: true, enabled: true });
     expect(parseWakeSwitch(' 1 ')).toEqual({ ok: true, enabled: true });
+    expect(parseWakeSwitch('0')).toEqual({ ok: true, enabled: false });
+    expect(parseWakeSwitch(' 0 ')).toEqual({ ok: true, enabled: false });
     const invalid = parseWakeSwitch('true');
     expect(invalid).toMatchObject({ ok: false });
     if (!invalid.ok) expect(invalid.error).not.toContain('true');
