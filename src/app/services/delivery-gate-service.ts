@@ -25,6 +25,7 @@
 
 import { execFile, spawn } from 'child_process';
 import { promises as fs } from 'fs';
+import os from 'os';
 import path from 'path';
 
 import { normalizeRepoRelativePath } from '@stratix/task-engine';
@@ -55,6 +56,10 @@ import {
 
 import { resolveRuntimePaths } from './runtime-paths';
 import { killTree } from './cli-transport/node-process';
+import {
+  buildPidNamespaceInvocation,
+  readHostPidNamespace,
+} from './cli-transport/pid-namespace-command';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
 /** 门禁命令原始输出的字节上限（证据 .log 落全量封顶，gates.json 只进 ≤4000 码点的尾部）。 */
@@ -94,7 +99,7 @@ export interface DeliveryGatePipelineInput {
   readonly dataDir?: string;
   /** kind 词表（DESIGN §5.1）；给了就要求配置表里的 kind 都在集合里，否则整份判废降级。 */
   readonly knownKinds?: readonly string[];
-  /** 命令执行口；缺省 `bash -lc` spawn + 到点 SIGKILL（单测注入假 runner）。 */
+  /** 命令执行口；缺省 bwrap PID-namespace 沙箱 + 环境白名单（R3-04；单测注入假 runner）。 */
   readonly runGateCommand?: GateCommandRunner;
   /** git 执行口；缺省 execFile（单测注入假 runner / 真仓用缺省）。 */
   readonly runGit?: GateGitRunner;
@@ -145,52 +150,81 @@ async function loadGateTableConfig(
 }
 
 /**
- * 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。
- * 超时杀的是**整棵进程树**（R3-06）：spawn 时 `detached` 让 bash 自成进程组组长，到点
- * `killTree`（kill(-pid)）一发收掉组里所有进程 —— jest 的 worker、tsc、npm 底下的 node 这些
- * 孙进程也一起死，管道随之关闭，`close` 在树死后立刻来，执行器不再陪孤儿等到自然退出
- * （旧行为只杀 bash 本身：孙进程还握着管道时 close 迟迟不来，实测超时 300ms 要等 4 秒）。
+ * 门禁进程的环境白名单（R3-04）：网关进程的环境变量（凭据 / 服务配置 / 注入的开关）一个都不带，
+ * 只有 PATH / HOME / LANG，外加 TMPDIR 钉到数据目录的 tmp 下；SAC_* 注入口由 runGates 叠加。
  */
-const spawnGateCommand: GateCommandRunner = async (request) => {
-  return await new Promise((resolve) => {
-    const child = spawn('bash', ['-lc', request.command], {
-      cwd: request.cwd,
-      env: { ...process.env, ...(request.env ?? {}) },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
+export const GATE_ENV_WHITELIST = ['PATH', 'HOME', 'LANG', 'TMPDIR'] as const;
+
+function gateSandboxEnv(tmpDir: string): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+    HOME: process.env.HOME ?? os.homedir(),
+    ...(process.env.LANG !== undefined ? { LANG: process.env.LANG } : {}),
+    TMPDIR: tmpDir,
+  };
+}
+
+/**
+ * 缺省命令执行口（R3-04）：每条门禁命令经 B06a 的 bwrap PID-namespace 构造器包裹
+ * （`buildPidNamespaceInvocation`：unshare-pid/uts/ipc + bind / + proc + dev + die-with-parent
+ * + 内层守卫自检，与 worker CLI 同款参数；cwd 由 spawn 指到任务 worktree，沙箱内同一路径可见）。
+ * 隔离建立不起来（非 Linux / 读不到宿主 ns / bwrap 缺失）⇒ **fail closed**：该门禁按失败记，
+ * 绝不退回宿主直跑 —— 门禁跑的是 worker 刚写出来的代码与配置，宁可判失败也不能放出去裸跑。
+ * 环境变量只给白名单 + SAC_*（不带网关完整环境）；`detached` + 超时 `killTree` 杀整棵树（R3-06），
+ * `die-with-parent` 兜底网关先死的情况。
+ */
+export function createGateCommandRunner(options: { readonly tmpDir: string }): GateCommandRunner {
+  return async (request) => {
+    let invocation;
+    try {
+      invocation = buildPidNamespaceInvocation('bash', ['-lc', request.command], readHostPidNamespace());
+    } catch (error) {
+      return {
+        exit: null,
+        timedOut: false,
+        output: `沙箱建立失败（fail closed，不回退宿主直跑）：${describe(error)}`,
+      };
+    }
+    return await new Promise((resolve) => {
+      const child = spawn(invocation.command, [...invocation.args], {
+        cwd: request.cwd,
+        env: { ...gateSandboxEnv(options.tmpDir), ...(request.env ?? {}) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      });
+      let output = '';
+      let truncated = false;
+      let timedOut = false;
+      const append = (chunk: Buffer): void => {
+        if (output.length >= GATE_OUTPUT_MAX_BYTES) {
+          truncated = true;
+          return;
+        }
+        output += chunk.toString('utf8');
+        if (output.length > GATE_OUTPUT_MAX_BYTES) {
+          output = output.slice(0, GATE_OUTPUT_MAX_BYTES);
+          truncated = true;
+        }
+      };
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        // 杀整棵进程组（bwrap + bash + 孙进程），不是只杀直接子进程（R3-06）。
+        killTree(child, 'SIGKILL');
+      }, request.timeoutMs);
+      child.on('error', (error) => {
+        clearTimeout(timer);
+        resolve({ exit: null, timedOut: false, output: `进程启动失败：${describe(error)}` });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (truncated) output += `\n[stratix] 输出截断：超过 ${GATE_OUTPUT_MAX_BYTES} 字节`;
+        resolve({ exit: code, timedOut, output });
+      });
     });
-    let output = '';
-    let truncated = false;
-    let timedOut = false;
-    const append = (chunk: Buffer): void => {
-      if (output.length >= GATE_OUTPUT_MAX_BYTES) {
-        truncated = true;
-        return;
-      }
-      output += chunk.toString('utf8');
-      if (output.length > GATE_OUTPUT_MAX_BYTES) {
-        output = output.slice(0, GATE_OUTPUT_MAX_BYTES);
-        truncated = true;
-      }
-    };
-    child.stdout?.on('data', append);
-    child.stderr?.on('data', append);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      // 杀整棵进程组（bash + 孙进程），不是只杀 bash 本身（R3-06）。
-      killTree(child, 'SIGKILL');
-    }, request.timeoutMs);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ exit: null, timedOut: false, output: `进程启动失败：${describe(error)}` });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (truncated) output += `\n[stratix] 输出截断：超过 ${GATE_OUTPUT_MAX_BYTES} 字节`;
-      resolve({ exit: code, timedOut, output });
-    });
-  });
-};
+  };
+}
 
 /** 缺省 git 口：execFile + 超时 + 16MB stdout。 */
 const execGateGit: GateGitRunner = (cwd, args) => {
@@ -392,13 +426,16 @@ export async function runDeliveryGatePipeline(
   const taskEscalation = escalated && risk ? { risk } : {};
   const pipelineEscalation = escalated && risk ? { risk, riskEscalated: true as const } : {};
 
-  // ---- 跑门禁（命令来自配置 / delivery 合同；worker 只经清单文件参与）。 ----
+  // ---- 跑门禁（命令来自配置 / delivery 合同；worker 只经清单文件参与）----
+  // 沙箱里 TMPDIR 钉到 <dataDir>/tmp，先保证目录在（jest / tsc 等会往临时目录写）。
+  const gateTmpDir = path.join(dataDir, 'tmp');
+  await fs.mkdir(gateTmpDir, { recursive: true });
   const changedFilesPath = path.join(gatesDirectory, `changed-files-r${attempt}-${runIndex}.txt`);
   await fs.writeFile(changedFilesPath, `${changedFiles.join('\n')}\n`, 'utf8');
   const summary = await runGates({
     gates,
     cwd: entry.directory,
-    run: input.runGateCommand ?? spawnGateCommand,
+    run: input.runGateCommand ?? createGateCommandRunner({ tmpDir: gateTmpDir }),
     env: {
       SAC_BASE_COMMIT: entry.baseCommit,
       SAC_TASK_ID: task.id,
@@ -433,6 +470,11 @@ export async function runDeliveryGatePipeline(
       SAC_BASE_COMMIT: entry.baseCommit,
       SAC_TASK_ID: task.id,
       SAC_CHANGED_FILES_FILE: changedFilesPath,
+    },
+    sandbox: {
+      wrapper: 'bwrap-pid-namespace',
+      tmpDir: gateTmpDir,
+      envWhitelist: [...GATE_ENV_WHITELIST],
     },
     startedAt,
     finishedAt: new Date(now()).toISOString(),

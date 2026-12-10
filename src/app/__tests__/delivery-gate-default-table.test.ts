@@ -10,6 +10,7 @@
  */
 
 import { promises as fs } from 'fs';
+import { readlinkSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
@@ -23,9 +24,12 @@ import {
 import type { GateCommandResult, GateCommandRunner } from '../../core/pipeline/gate-executor';
 import { createStore } from '../../core/store';
 import {
+  createGateCommandRunner,
+  GATE_ENV_WHITELIST,
   runDeliveryGatePipeline,
   type GateGitRunner,
 } from '../services/delivery-gate-service';
+import { readHostPidNamespace } from '../services/cli-transport/pid-namespace-command';
 import type { TaskWorkspaceRegistryEntry } from '../services/task-workspace-lifecycle-node';
 
 let dataDir = '';
@@ -219,6 +223,66 @@ describe('md-links（缺省命令串，真跑）', () => {
     expect(result.exit).toBe(1);
     expect(result.output).toContain('断链');
   });
+});
+
+describe('R3-04：门禁命令进沙箱（缺省执行口，真 bwrap）', () => {
+  it('命令在独立 PID/UTS/IPC namespace 里跑，env 只有白名单 + SAC_*，TMPDIR 钉数据目录', async () => {
+    const tmpDir = path.join(dataDir, 'tmp');
+    await fs.mkdir(tmpDir, { recursive: true });
+    const run = createGateCommandRunner({ tmpDir });
+    // 哨兵：网关进程环境里的变量不得泄进门禁进程（白名单之外一律不带）。
+    process.env.__FIX4A_GATE_SENTINEL__ = 'leak-probe';
+    try {
+      // node 用绝对路径（不依赖沙箱内 PATH 的解析结果），脚本打 env 键 / 三个 ns inode / TMPDIR。
+      const script = [
+        JSON.stringify(process.execPath),
+        // -e 前必须留空格：bash 里 `"/path/node"-e` 会连成一个词（node-e）⇒ command not found。
+        " -e 'const fs=require(\"fs\");",
+        'console.log(JSON.stringify({env:Object.keys(process.env).sort(),',
+        'pid:fs.readlinkSync("/proc/self/ns/pid"),',
+        'uts:fs.readlinkSync("/proc/self/ns/uts"),',
+        'ipc:fs.readlinkSync("/proc/self/ns/ipc"),',
+        "tmp:process.env.TMPDIR}))'",
+      ].join('');
+      const result = await run({
+        command: script,
+        cwd: dataDir,
+        timeoutMs: 30_000,
+        env: { SAC_TASK_ID: 'task_sandbox' },
+      });
+      expect(result.exit).toBe(0);
+      const payload = JSON.parse(result.output) as {
+        env: string[];
+        pid: string;
+        uts: string;
+        ipc: string;
+        tmp: string;
+      };
+      // env：白名单 + 注入口必在场；网关哨兵（任意网关变量）绝不在场。白名单之外的键只允许
+      // `bash -lc` 登录 shell 的 profile 脚本与 bash 自身注入的固定几个（PWD / SHLVL / _ 与
+      // 本机 /etc/profile 的 OMARCHY_PATH 等）——它们来自机器全局配置、不是网关环境；spawn
+      // 边界的「env 恰好 = 白名单 + SAC_*」精确断言在 delivery-gate-sandbox.test.ts。
+      const allowed = new Set<string>([...GATE_ENV_WHITELIST, 'SAC_TASK_ID']);
+      const shellInjected = new Set<string>([
+        'PWD',
+        'SHLVL',
+        '_',
+        'OMARCHY_PATH',
+        'DEBUGINFOD_URLS',
+        'VSSCRIPT_PATH',
+      ]);
+      expect(payload.env.every((key) => allowed.has(key) || shellInjected.has(key))).toBe(true);
+      expect(payload.env).toEqual(expect.arrayContaining(['PATH', 'HOME', 'TMPDIR', 'SAC_TASK_ID']));
+      expect(payload.env).not.toContain('__FIX4A_GATE_SENTINEL__');
+      expect(payload.tmp).toBe(tmpDir);
+      // 三个 namespace 全与宿主不同 ⇒ bwrap 的 unshare-pid/uts/ipc 都生效（argv 断言的行为面）。
+      expect(payload.pid).not.toBe(readHostPidNamespace());
+      expect(payload.uts).not.toBe(readlinkSync('/proc/self/ns/uts'));
+      expect(payload.ipc).not.toBe(readlinkSync('/proc/self/ns/ipc'));
+    } finally {
+      delete process.env.__FIX4A_GATE_SENTINEL__;
+    }
+  }, 30_000);
 });
 
 describe('管线级 E1d：code-light 改动含 .md / .json 必须过', () => {
