@@ -61,6 +61,13 @@ export type McpPrincipal = TaskScopedPrincipal | LegacyPrincipal | InvalidScopeT
  * 判据偏严：scheme（Bearer / bearer / 别的）之后那段凭据**以 `st_` 开头**就当作作用域令牌，
  * 哪怕它后面跟了别的东西（那会在形状校验里判 malformed 而被拒）。宁可把写歪的头判成
  * 「格式不合法」拒掉，也不让它因为拼写差异悄悄变回全权的 legacy 调用。
+ *
+ * 前缀比**大小写不敏感**（`ST_` / `St_` / `sT_` 与 `st_` 一视同仁）：这里认的是「长得像作用域令牌」，
+ * 不是「与签发格式逐字相同」。凭据口的形状校验仍只认小写 `st_`，所以前缀被改了大小写的令牌
+ * （过期 / 已吊销之后被改写的也算）在这里被当作作用域令牌，到校验口判 malformed 拒掉。
+ * why 不按大小写敏感地认：那样把前缀改成大写就绕回 legacy 全权 —— 「令牌一过期，改两个字母
+ * 权限反而变大」（wave-a 评审 A3-2）。返回的是凭据**原文**（不改大小写）：不替调用方把写歪的
+ * 令牌修正成能通过校验的样子。
  */
 export function scopeTokenFromAuthorization(authorization: string | undefined): string | null {
   if (typeof authorization !== 'string') return null;
@@ -68,7 +75,12 @@ export function scopeTokenFromAuthorization(authorization: string | undefined): 
   if (trimmed.length === 0) return null;
   const schemeEnd = trimmed.search(/\s/);
   const credential = schemeEnd === -1 ? trimmed : trimmed.slice(schemeEnd + 1).trim();
-  return credential.startsWith(TASK_SCOPE_TOKEN_PREFIX) ? credential : null;
+  return hasScopeTokenPrefix(credential) ? credential : null;
+}
+
+/** 凭据是否以作用域令牌前缀开头（大小写不敏感）；比前缀短的凭据一律不算。 */
+function hasScopeTokenPrefix(credential: string): boolean {
+  return credential.slice(0, TASK_SCOPE_TOKEN_PREFIX.length).toLowerCase() === TASK_SCOPE_TOKEN_PREFIX;
 }
 
 /**
