@@ -1855,4 +1855,26 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     const legacy = envelopeOf(h.server, 'stratix_world_snapshot', await call(h.server, 'stratix_world_snapshot', {}));
     expect(legacy.ok).toBe(true);
   });
+
+  it('令牌以 scope_token 入参随调用携带也能走通只读工具（SAC FIX5 · R3-03 半边收口）：status / registry 不再撞 schema 门', async () => {
+    const h = await makeScopedHarness();
+    const mine = seedQueued(h);
+    const data = await successData(h.server, 'stratix_task_claim', { worker_id: 'worker-a' });
+    const token = String(data.scope_token);
+
+    // 修前（R3 实测 E4-C）：stratix_task_status / stratix_registry 的入参 schema 没声明 scope_token
+    //（additionalProperties:false）⇒ invalid_arguments「参数 scope_token 不是已知字段」——
+    // worker 认领后第一步查状态就被逼着把令牌摘掉，R3-03 的安全面原地归零。
+    // 修后：白名单里已实现的只读工具都声明了这个键，入参载体与 Authorization 头同一校验（头优先）。
+    const status = envelopeOf(h.server, 'stratix_task_status', await call(h.server, 'stratix_task_status', { task_id: mine.id, scope_token: token }));
+    expect(status).toMatchObject({ ok: true, data: { task_id: mine.id, status: 'running' } });
+
+    // registry 是白名单里不按任务寻址的一件（requiresTaskId:false）：带令牌查询名册放行。
+    const registry = envelopeOf(h.server, 'stratix_registry', await call(h.server, 'stratix_registry', { scope_token: token }));
+    expect(registry.ok).toBe(true);
+
+    // 对照（守门仍拦越界）：带令牌调白名单外的工具，入参载体同样被拒（不是 schema 门，是中央守门）。
+    const outside = envelopeOf(h.server, 'stratix_world_snapshot', await call(h.server, 'stratix_world_snapshot', { scope_token: token }));
+    expect(outside).toMatchObject({ ok: false, error: { code: 'task_scope_violation' } });
+  });
 });

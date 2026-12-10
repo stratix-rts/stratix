@@ -391,7 +391,8 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
   "type": "object",
   "properties": {
     "task_id": { "type": "string" },
-    "include_output": { "type": "boolean", "default": false, "description": "true = 返回执行结果全文；false = 只回摘要。" }
+    "include_output": { "type": "boolean", "default": false, "description": "true = 返回执行结果全文；false = 只回摘要。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" }
   },
   "required": ["task_id"],
   "additionalProperties": false
@@ -641,7 +642,7 @@ mission.create ──▶ mission.assign ──▶ mission.confirm(accept)
 **inputSchema**
 
 ```json
-{ "type": "object", "properties": {}, "additionalProperties": false }
+{ "type": "object", "properties": { "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" } }, "additionalProperties": false }
 ```
 
 **返回（成功）**
@@ -1727,7 +1728,8 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 {
   "type": "object",
   "properties": {
-    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>；缺省列出全部记录的摘要。" }
+    "key": { "type": "string", "minLength": 1, "maxLength": 200, "description": "能力记录的键：<通道>+<模型>；缺省列出全部记录的摘要。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带（v1.40 起本工具也声明，SAC FIX5 · R3-03 半边）。与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）。" }
   },
   "additionalProperties": false
 }
@@ -2085,7 +2087,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 
 **`scope_token`（v1.31 起）**：认领成功处签发的作用域令牌（§4.5），明文只随这份回执给出一次、落盘只存哈希；绑定这条任务 / 这名 worker / 这个 `claim_epoch`，有效期 = 这次认领的租约时长 **+ 5 分钟余量**（v1.32 起；此前 = 租约时长）；`stratix_task_heartbeat` 续租成功时**同步续这枚令牌**（仍是同一枚，不重签），令牌始终比当前租约多活 5 分钟。同一张票重放、同一 worker 已有在办任务时回的是同一份回执（同一枚令牌）。为 `null` 的两种情形：本进程没接凭据口；这条在办任务不是本进程认领的（明文不在本进程，不另签一枚）。签不出来（凭据登记表写失败 / 在期凭据满）时认领按失败收尾（任务 `failed`，回 `internal_error` 并说明任务去向）—— 没有令牌的认领不开工。
 
-**令牌的两种载体（v1.33 起，SAC B05b）**：后续调用把令牌放 `Authorization: Bearer` 头（§4.5），**或**放进五件 worker 协议工具（`stratix_task_claim`（仅 `claim:false`）/ `_heartbeat` / `_complete` / `_fail` / `_question`）的入参 `scope_token` —— 给没有头载体能力的 worker（如泵经嵌入式 exec 起的无头进程）。两种载体**同一校验、同一口径**（哈希 / 有效期 / 任务绑定 / 白名单全一样，`scope-guard.ts` 的一处判定），头优先于入参；键不存在时行为与 v1.32 之前逐字一致（legacy 判定不变）。其余工具不声明这个入参键（运行期 schema 门会拒）—— 它们仍可用头载体；stdio 没有 `Authorization` 头，所以 stdio 宿主上入参载体是唯一能让带票 worker 落进作用域约束的路。
+**令牌的两种载体（v1.33 起，SAC B05b；v1.40 起补齐只读侧）**：后续调用把令牌放 `Authorization: Bearer` 头（§4.5），**或**放进白名单里已实现工具的入参 `scope_token` —— worker 协议五件（`stratix_task_claim`（仅 `claim:false`）/ `_heartbeat` / `_complete` / `_fail` / `_question`）+ `stratix_review_submit`（v1.36 起）+ 四件只读（`stratix_task_status` / `stratix_task_result` / `stratix_registry` / `stratix_capability_get`，v1.40 起）—— 给没有头载体能力的 worker（如泵经嵌入式 exec 起的无头进程）。两种载体**同一校验、同一口径**（哈希 / 有效期 / 任务绑定 / 白名单全一样，`scope-guard.ts` 的一处判定），头优先于入参；键不存在时行为与 v1.32 之前逐字一致（legacy 判定不变）。白名单外的工具不声明这个入参键（运行期 schema 门会拒）—— 它们仍可用头载体；stdio 没有 `Authorization` 头，所以 stdio 宿主上入参载体是唯一能让带票 worker 落进作用域约束的路。修前（v1.33–v1.39）只读四件没声明这个键，带令牌查状态会被 schema 门拒成 `invalid_arguments`（「参数 scope_token 不是已知字段」）—— worker 认领后第一步查状态就被逼着把令牌摘掉，退回 legacy 全权（R3 的 E4-C 实测），R3-03 的安全面原地归零。
 
 **返回（成功 —— `claim:false` 只看候选）**
 
@@ -2788,6 +2790,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.40 | 2026-12-10 | **作用域令牌入参载体补齐只读工具（SAC FIX5 · R3-03 半边收口；不新增工具、不改既有字段语义）**：白名单十件里尚未声明 `scope_token` 入参的四件只读工具补上 —— `stratix_task_status`（§2.3）、`stratix_task_result`、`stratix_registry`（§2.8）、`stratix_capability_get`（§2.29），形状与 v1.33 的五件 worker 协议工具同一份（`st_…` 字符串，512 上限，头优先于入参）；§4.5 两种载体的名单句同步（v1.33–v1.39 的「其余工具不声明这个入参键」就此作废） | ✅ 不新增错误码 / 相位 / 工具；不带令牌的调用逐字不变（键不存在 = legacy 判定照旧）；⚠️ **行为变更**：带作用域令牌调这四件从 `invalid_arguments`（「参数 scope_token 不是已知字段」）变为正常放行（守门按白名单 + 任务绑定判定）—— 真 worker 认领后「查状态」这一步不再被逼着摘令牌（R3-03 的病根）。报告见 `reports/sac/FIX5-r4-majors.md` |
 | v1.39 | 2026-12-10 | **评审返修接上工作区合同改写（SAC FIX5 · R4-02；不新增工具、不改 inputSchema）**：`request_changes` 返修分支的工作区回收从「只归档、任务合同原样」补齐为与 C07 门禁返修同一份落点 —— 归档 attempt 与门禁侧同一口径（`pipeline?.attempts ?? 1`，此前评审侧硬编码 1，第 2 轮起归档目录 / 分支名会与门禁侧口径错位）；归档成功 ⇒ 被评审任务 `workspace` 合同改写（`baseRef` = 上一轮 `headCommit ?? baseCommit`、`branch` = 归档给出的新分支名），SPEC 附注末尾追加上一轮交付的去向（分支 / HEAD / 归档目录）；归档失败 / 登记处读不到 ⇒ 问题如实进「工作区回收有残留」日志（此前该分支不可达，`recycleProblems` 恒空）。真 git 反例：评审 request_changes 后按**改写后的合同**做下一轮认领的 `worktree add` 在原路径成功、起步带上一轮交付 | ✅ 不新增错误码 / 相位 / 工具；没有 retained 工作区登记的任务（无工作区 / 已回收）返修行为逐字不变；⚠️ **行为变更**：有 retained 工作区的被评审任务，评审返修后下一轮认领从上一轮 HEAD 接着干（修前合同还是旧分支名，`worktree add -b 旧分支` 撞归档 worktree ⇒ 认领失败）。报告见 `reports/sac/FIX5-r4-majors.md` |
 | v1.38 | 2026-12-10 | **退出上报 fencing 必选（SAC FIX5 · R4-03，收口 R3-02 的半边；不新增工具、不改 inputSchema）**：app 层 `endPullTaskRound` 的 `claimEpoch` 从可选改为**必填**（不再有「不给 = 不做 fencing」的字面通道）；调度泵的进程退出上报（FIX4b · R3-02）从「裸报 `{taskId, outputTail}`」改为带票召回的认领 epoch —— 唤醒 adapter 的退出载荷新增 `wakeTicketSecret`（只作召回键，不进日志），泵端口新增 `recallConsumedWakeTicket`（组合根递 `taskService.recallConsumedWakeTicket`），按票消费时记下的 `consumedEpoch` 取 epoch 再调收尾；召不回（worker 没认领过就退出）⇒ 不代收尾、记日志跳过（任务下一拍自然重排）。错报（epoch 对不上 = 任务已被重新认领）按过期轮归档：`kept / stale_round` + 归档轨迹日志，不改任务状态（不误伤新 worker 的在办）。§2.34 回合结束句同步 | ✅ 不新增错误码 / 相位 / 工具；transport 结束路径（`runPullTaskRound`）本来就带起跑时的 epoch，行为不变；⚠️ **行为变更**：(a) 泵的退出上报从此必带 epoch —— 修前旧 worker 的迟到退出会把被重新认领后的新 worker 在办误收成 failed（R4-03 的病根）；(b) 没认领过就退出的 worker 不再触发收尾调用（此前裸调一次、靠裁决口回 kept 兜住）；(c) `endPullTaskRound` 对不传 `claimEpoch` 的调用方是类型级破坏（app 内部入口，非 MCP 面）。报告见 `reports/sac/FIX5-r4-majors.md` |
 | v1.37 | 2026-12-10 | **回执唯一绑定（SAC FIX5 · R4-01；不新增工具、不改 inputSchema）**：`issueWakeTicket` 新增可选 `bindTaskId`（票绑定的任务），调度泵签票时带它 = 计划点名的那条首选任务；`stratix_task_claim` 按它校验回执 —— 票面绑定了任务而这次认领要回的是另一条在办任务的回执 ⇒ **新增错误码** `wake_receipt_mismatch`（附录 A，排在 `claim_epoch_mismatch` 之后 / `internal_error` 之前；认领没提交、票不消费、worker 不受罚）；等副驾（`needs_copilot`）的在办任务不再被绑定票的认领当作占位（与调度泵 R3-10 的并发位口径同一句、同一个常量）。泵侧每拍按票据日志对账：票被换成了绑定之外的任务 ⇒ 泵事件环新增 `task.wake_receipt_mismatch`（不进世界总线）+ 告警 + 撤票，绑定任务当拍重排。§2.32 唤醒票 / 幂等 / 错误表与 §2.0 映射表同步 | ✅ 既有行为未变的部分：没绑定 `bindTaskId` 的票（旧形状 / 手工签发）不校验绑定，幂等语义照旧；⚠️ **行为变更**：泵签的票从此带绑定，错配认领从「回旧任务回执」变为 `wake_receipt_mismatch`；带绑定票的认领在 worker 等副驾（`needs_copilot`）时能领到新任务（修前被旧任务回执顶掉，R4-01 的病根）。报告见 `reports/sac/FIX5-r4-majors.md` |

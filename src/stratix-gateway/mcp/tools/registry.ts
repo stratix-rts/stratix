@@ -17,6 +17,7 @@ import { toToolResult } from '../envelope';
 import type { ToolSpec } from '../types';
 
 import { characterOnline } from './common';
+import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 export const registryTool: ToolSpec = {
   name: 'stratix_registry',
@@ -37,7 +38,8 @@ export const registryTool: ToolSpec = {
   ].join('\n'),
   inputSchema: {
     type: 'object',
-    properties: {},
+    // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 查名册不再撞 schema 门。
+    properties: { scope_token: SCOPE_TOKEN_ARG_PROPERTY },
     additionalProperties: false,
   },
   errors: ['internal_error'],

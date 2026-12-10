@@ -46,6 +46,8 @@ import { optionalObject, optionalString, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { JsonSchemaProperty, McpHost, ToolSpec } from '../types';
 
+import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
+
 const TIER_DESCRIPTION = `能力档：${COMPETENCE_TIERS.join(' / ')}；unknown = 没评测过（只能领简单任务且必须过评审）；null = 这个族回到 unknown。`;
 
 /** 线上格式 ↔ 领域格式的三处差异：via_tool / first_pass / out_of_scope / evaluated_at（其余键同名）。 */
@@ -317,6 +319,8 @@ export const capabilityGetTool: ToolSpec = {
         maxLength: CAPABILITY_KEY_MAX_LENGTH,
         description: '能力记录的键：<通道>+<模型>；缺省列出全部记录的摘要。',
       },
+      // scope_token 入参载体（SAC FIX5 · R3-03 半边）：带作用域令牌的 worker 读能力表不再撞 schema 门。
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
     additionalProperties: false,
   },
