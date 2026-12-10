@@ -178,6 +178,8 @@ export interface TaskSpec {
   readonly author?: string;
   /** worker / 副驾写下的假设，交评审核对（DESIGN §15 决策 3）。 */
   readonly assumptions?: readonly string[];
+  /** 返修轮追加的附注（SAC C07）：每轮一条门禁失败摘要（失败门禁名 + 日志首行），version 随之一并递增。 */
+  readonly notes?: readonly string[];
 }
 
 /** 任务标签：kind 单值必有；requires / excludes 是 `<命名空间>:<名字>` 形状的标签。 */
@@ -217,6 +219,15 @@ export interface TaskPipeline {
   readonly commit?: string;
   /** 最近一次挂起的阻塞提问（SAC B04：pipeline.stage = needs_copilot 时有值）。 */
   readonly question?: TaskPipelineQuestion;
+  /**
+   * 最近一次交付门禁运行的汇总文件路径（SAC C07）：
+   * `<dataDir>/task-artifacts/<taskId>/gates/gates.json`，逐条日志在旁边的 `r<attempt>-<n>.log`。
+   */
+  readonly lastGateRun?: string;
+  /** 门禁因交付 diff 命中保护路径而升档后的风险类（SAC C07；与任务自身的 risk 同值镜像）。 */
+  readonly risk?: TaskRisk;
+  /** 保护路径升档标记（SAC C07）：true = 这条任务的交付 diff 命中过 protectedPaths。 */
+  readonly riskEscalated?: boolean;
 }
 
 /** 挂起的阻塞提问（SAC B04，stratix_task_question）—— 进「需要你」的 task_question 类别。 */

@@ -1,0 +1,541 @@
+/**
+ * 文件职责：**交付门禁执行服务**（SAC C07，DESIGN §8.2 G1 / §8.5）—— pull 任务显式交付且相位落到
+ *   completed 之后，由代码（不是 worker）按门禁表跑验证命令、落证据、做裁决：
+ *   required 全过 ⇒ 放行（pipeline.stage = gates_passed）；没过且轮次未用尽 ⇒ 返修（spec 追加附注、
+ *   任务重置回 queued、旧租约作废、工作区回收）；轮次用尽 ⇒ 转副驾（needs_copilot + 「需要你」条目）。
+ *   改动清单碰保护路径 ⇒ 风险升档（task.risk 与 pipeline.risk 双写 + riskEscalated）。
+ * 输入：完成的任务快照、core store 写面、按快照落库口、dataDir（缺省按运行时路径解析）、
+ *   可注入的命令执行口 / git 口 / 时钟 / 日志 / kind 词表。
+ * 输出：结构化裁决（skipped / workspace_missing / gates_passed / rework / needs_copilot）；
+ *   证据落 `<dataDir>/task-artifacts/<taskId>/gates/r<attempt>-<n>.log` + `gates.json`。
+ * 禁止事项：
+ *   1. 在这里判「交付好不好」以外的内容 —— 门禁只跑配置与 delivery 合同里的命令；
+ *   2. 把 worker 可控的文本拼进命令行 —— 命令字符串只来自 pipeline-config.json 与
+ *      `task.workspace.delivery.verificationCommands`；worker 改动的文件清单经
+ *      `SAC_CHANGED_FILES_FILE` 环境变量指向的清单文件交给命令（`xargs -0` 进 argv，
+ *      不经 shell 展开；SAC_BASE_COMMIT / SAC_TASK_ID 同法注入）—— 防注入边界，docs/SAC-GATES.md；
+ *   3. 新增任务相位 —— 返修回 queued / 转副驾挂 running 都是对既有相位的合法改写
+ *      （状态机没有 completed → queued 入口且 task-machine 不在本切片写范围，故经 store 直写，
+ *      与 patchPullTaskPipeline 同一先例；claim.epoch 同步 +1 作废旧 worker 的后续调用）；
+ *   4. 挡交付 —— 工作区缺席 / 登记无条目 / 无门禁表等一切前置不满足都按「放行」收场，
+ *      只记 skipped 与原因，绝不把任务卡死在 completed 里不动。
+ *
+ * @since SAC C07（门禁执行器、保护路径、返修轮）。
+ */
+
+import { execFile, spawn } from 'child_process';
+import { promises as fs } from 'fs';
+import path from 'path';
+
+import { normalizeRepoRelativePath } from '@stratix/task-engine';
+import type { CharacterTask } from '@stratix/task-engine';
+
+import {
+  gateFailureSummary,
+  runGates,
+  type GateCommandRunner,
+  type GateRunRecord,
+} from '../../core/pipeline/gate-executor';
+import {
+  defaultGateTableConfig,
+  findProtectedPathHits,
+  gatesForKind,
+  gatesFromDeliveryContract,
+  raiseRiskToHigh,
+  validateGateTableConfig,
+  type GateTableConfig,
+} from '../../core/pipeline/gate-table';
+import { isPullTask, type TaskManager } from '../../core/task';
+import {
+  gateReworkVerdict,
+  pipelineAfterGateRework,
+  pipelineAfterGatesExhausted,
+  pipelineAfterGatesPassed,
+} from '../../core/task/worker-result';
+
+import { resolveRuntimePaths } from './runtime-paths';
+import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
+
+/** 门禁命令原始输出的字节上限（证据 .log 落全量封顶，gates.json 只进 ≤4000 码点的尾部）。 */
+const GATE_OUTPUT_MAX_BYTES = 1024 * 1024;
+/** git 口的单次超时（与工作区登记处同量级）。 */
+const GATE_GIT_TIMEOUT_MS = 10_000;
+/** 等 settle 落登记的缺省窗口与轮询拍子（settle 是 completePullTask 事件回路里异步 kicked 的）。 */
+const DEFAULT_WORKSPACE_WAIT_MS = 15_000;
+const DEFAULT_WORKSPACE_POLL_MS = 250;
+/** 失败摘要进 spec 附注 / 提问正文的码点预算（附注短、提问长 —— 提问是给副驾看的正文）。 */
+const FAILURE_NOTE_MAX_CODE_POINTS = 600;
+const FAILURE_QUESTION_MAX_CODE_POINTS = 2000;
+/** taskId 的路径安全形状（登记处 safeTaskId 同一把尺；门禁目录名只用它拼）。 */
+const SAFE_TASK_ID = /^[A-Za-z0-9_-]+$/;
+
+/** git 执行口：cwd + 参数 → stdout 文本；抛错 = git 失败（调用方自行容忍）。 */
+export type GateGitRunner = (cwd: string, args: readonly string[]) => Promise<string>;
+
+/** 裁决结果（结构化；调用方 fire-and-forget，不依赖返回值 —— 测试与日志用）。 */
+export type DeliveryGateOutcome =
+  | { readonly action: 'skipped'; readonly reason: 'not_pull' | 'no_workspace' | 'no_workspace_entry' | 'no_gates' | 'bad_task_id' }
+  | { readonly action: 'workspace_missing'; readonly evidencePath: string }
+  | { readonly action: 'gates_passed'; readonly lastGateRun: string; readonly score: number; readonly riskEscalated: boolean }
+  | { readonly action: 'rework'; readonly round: number; readonly evidencePath: string }
+  | { readonly action: 'needs_copilot'; readonly lastGateRun: string; readonly riskEscalated: boolean };
+
+export interface DeliveryGatePipelineInput {
+  /** 刚交付完成的任务快照（completePullTask 成功路径上的 `finished`）。 */
+  readonly task: CharacterTask;
+  /** core 写面（只要 store；相位直写与 pipeline 补丁都经它，与 patchPullTaskPipeline 同一先例）。 */
+  readonly manager: Pick<TaskManager, 'store'>;
+  /** 按任务快照落库口（task-service 传 `(t) => persist(taskEventToRecord(t))`，形状单一事实源在那边）。 */
+  readonly persistTask: (task: CharacterTask) => void;
+  readonly logger?: (line: string) => void;
+  readonly now?: () => number;
+  /** 数据目录；缺省按 resolveRuntimePaths 解析（electron 显式 dataDir 的例外见 docs/SAC-GATES.md）。 */
+  readonly dataDir?: string;
+  /** kind 词表（DESIGN §5.1）；给了就要求配置表里的 kind 都在集合里，否则整份判废降级。 */
+  readonly knownKinds?: readonly string[];
+  /** 命令执行口；缺省 `bash -lc` spawn + 到点 SIGKILL（单测注入假 runner）。 */
+  readonly runGateCommand?: GateCommandRunner;
+  /** git 执行口；缺省 execFile（单测注入假 runner / 真仓用缺省）。 */
+  readonly runGit?: GateGitRunner;
+  readonly workspaceWaitMs?: number;
+  readonly workspacePollMs?: number;
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 临时文件 + rename 的原子写（JSON；与登记处 writeRegistry 同一手法）。 */
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  const temporary = `${filePath}.tmp`;
+  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  await fs.rename(temporary, filePath);
+}
+
+/** 按码点截尾（复用执行器的预算切法，不切坏代理对）。 */
+function clampCodePoints(text: string, budget: number): string {
+  const points = Array.from(text);
+  return points.length <= budget ? text : points.slice(0, budget).join('');
+}
+
+/** 读 `<dataDir>/pipeline-config.json`；缺席按缺省；坏文件 / 校验不过降级缺省 + 一次性告警。 */
+async function loadGateTableConfig(
+  dataDir: string,
+  knownKinds: readonly string[] | undefined,
+  logger: (line: string) => void,
+): Promise<GateTableConfig> {
+  const configPath = path.join(dataDir, 'pipeline-config.json');
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return defaultGateTableConfig();
+    logger(`[delivery-gate] pipeline-config.json 读取失败，降级为缺省门禁表：${describe(error)}`);
+    return defaultGateTableConfig();
+  }
+  try {
+    const verdict = validateGateTableConfig(JSON.parse(raw), knownKinds ? { knownKinds } : undefined);
+    if (verdict.ok) return verdict.config;
+    logger(`[delivery-gate] pipeline-config.json 不合法，降级为缺省门禁表：${verdict.problems.join('；')}`);
+  } catch (error) {
+    logger(`[delivery-gate] pipeline-config.json 不是合法 JSON，降级为缺省门禁表：${describe(error)}`);
+  }
+  return defaultGateTableConfig();
+}
+
+/** 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。 */
+const spawnGateCommand: GateCommandRunner = async (request) => {
+  return await new Promise((resolve) => {
+    const child = spawn('bash', ['-lc', request.command], {
+      cwd: request.cwd,
+      env: { ...process.env, ...(request.env ?? {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let truncated = false;
+    let timedOut = false;
+    const append = (chunk: Buffer): void => {
+      if (output.length >= GATE_OUTPUT_MAX_BYTES) {
+        truncated = true;
+        return;
+      }
+      output += chunk.toString('utf8');
+      if (output.length > GATE_OUTPUT_MAX_BYTES) {
+        output = output.slice(0, GATE_OUTPUT_MAX_BYTES);
+        truncated = true;
+      }
+    };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, request.timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ exit: null, timedOut: false, output: `进程启动失败：${describe(error)}` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (truncated) output += `\n[stratix] 输出截断：超过 ${GATE_OUTPUT_MAX_BYTES} 字节`;
+      resolve({ exit: code, timedOut, output });
+    });
+  });
+};
+
+/** 缺省 git 口：execFile + 超时 + 16MB stdout。 */
+const execGateGit: GateGitRunner = (cwd, args) => {
+  return new Promise<string>((resolve, reject) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: GATE_GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(stdout);
+      }
+    );
+  });
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 等 settle 把登记条目挪出 active（settle 在 completePullTask 的事件回路里异步 kicked；
+ * 门禁要在它的 WIP commit 之后跑，否则 diff 漏最后一个提交）。
+ * 条目**不存在 ⇒ 立即返回**（登记条目在认领时由 prepare 创建、settle 只改状态 —— 交付时该存在
+ * 的条目不存在就是不存在，不会晚到）；条目还在 active 才轮询等 settle，等满窗口按现状继续。
+ */
+async function waitForSettledWorkspace(
+  dataDir: string,
+  taskId: string,
+  waitMs: number,
+  pollMs: number,
+  now: () => number,
+): Promise<{ entry: TaskWorkspaceRegistryEntry | null; waitTimedOut: boolean }> {
+  const readEntry = async (): Promise<TaskWorkspaceRegistryEntry | null> => {
+    const tasks = await readTaskWorkspaceRegistry(dataDir).catch((): readonly TaskWorkspaceRegistryEntry[] => []);
+    return tasks.find((item) => item.taskId === taskId) ?? null;
+  };
+  let entry = await readEntry();
+  if (!entry || entry.state !== 'active') return { entry, waitTimedOut: false };
+  const deadline = now() + waitMs;
+  while (now() < deadline) {
+    await sleep(pollMs);
+    entry = await readEntry();
+    if (entry && entry.state !== 'active') return { entry, waitTimedOut: false };
+  }
+  return { entry, waitTimedOut: true };
+}
+
+/**
+ * 返修前回收工作区：retained 的 worktree 目录与分支会撞下一次 prepare（碰撞检查只看 active 条目，
+ * 但 `worktree add -b` 撞已存在的分支）—— prune → remove → branch -D → fs.rm 兜底 → 登记改 recycled。
+ * 每步容忍失败只记问题（回收不干净会让下一轮认领失败，但那是可诊断的普通失败，不绑架返修裁决）。
+ */
+async function recycleTaskWorkspace(
+  dataDir: string,
+  entry: TaskWorkspaceRegistryEntry,
+  runGit: GateGitRunner,
+  now: () => number,
+  logger: (line: string) => void,
+): Promise<readonly string[]> {
+  const problems: string[] = [];
+  if (entry.state !== 'retained') return problems;
+  const step = async (label: string, operation: () => Promise<void>): Promise<void> => {
+    try {
+      await operation();
+    } catch (error) {
+      problems.push(`${label}：${describe(error)}`);
+    }
+  };
+  await step(`worktree remove ${entry.directory}`, async () => {
+    await runGit(entry.sourceRoot, ['worktree', 'remove', '--force', entry.directory]);
+  });
+  await step('worktree prune', async () => {
+    await runGit(entry.sourceRoot, ['worktree', 'prune']);
+  });
+  await step(`branch -D ${entry.branch}`, async () => {
+    await runGit(entry.sourceRoot, ['branch', '-D', entry.branch]);
+  });
+  await step(`fs.rm ${entry.directory}`, async () => {
+    await fs.rm(entry.directory, { recursive: true, force: true });
+  });
+  // 登记条目改 recycled（本地读-改-写；写整份文件 —— writeRegistry 未导出，形状 v1 稳定）。
+  await step('registry → recycled', async () => {
+    const tasks = await readTaskWorkspaceRegistry(dataDir);
+    const next = tasks.map((item) =>
+      item.taskId === entry.taskId && item.state === 'retained'
+        ? { ...item, state: 'recycled' as const, endedAt: new Date(now()).toISOString() }
+        : item
+    );
+    await writeJsonAtomic(path.join(dataDir, 'task-workspaces', 'registry.json'), { version: 1, tasks: next });
+  });
+  if (problems.length > 0) {
+    logger(`[delivery-gate] 返修回收工作区有残留问题（${entry.taskId}）：${problems.join('；')}`);
+  }
+  return problems;
+}
+
+/** 计算这一轮证据的流水号：扫 `r<attempt>-<n>.log`，同 attempt 取最大 n + 1。 */
+async function nextGateRunIndex(gatesDirectory: string, attempt: number): Promise<number> {
+  try {
+    const names = await fs.readdir(gatesDirectory);
+    let max = 0;
+    for (const name of names) {
+      const match = /^r(\d+)-(\d+)\.log$/.exec(name);
+      if (match && Number(match[1]) === attempt) max = Math.max(max, Number(match[2]));
+    }
+    return max + 1;
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * 交付门禁管线（completePullTask 成功收尾处 fire-and-forget 调用）。
+ * 前置不满足一律 skipped（零写）；工作区缺席写一份「诚实降级」的 gates.json；
+ * 其余按 跑门禁 → 落证据 → 升档 → 裁决 三步走。
+ */
+export async function runDeliveryGatePipeline(
+  input: DeliveryGatePipelineInput
+): Promise<DeliveryGateOutcome> {
+  const { task } = input;
+  const logger = input.logger ?? ((): void => undefined);
+  const now = input.now ?? ((): number => Date.now());
+
+  // ---- 守卫（全部零写）：非 pull / 无工作区配置的任务不在本切片门禁范围，交付照旧放行。 ----
+  if (!isPullTask(task)) return { action: 'skipped', reason: 'not_pull' };
+  if (task.workspace === undefined) return { action: 'skipped', reason: 'no_workspace' };
+  if (!SAFE_TASK_ID.test(task.id)) return { action: 'skipped', reason: 'bad_task_id' };
+
+  const dataDir = input.dataDir ?? resolveRuntimePaths().dataDir;
+  const runGit = input.runGit ?? execGateGit;
+
+  // ---- 等 settle 落登记（超时按现状继续，证据里如实记）。 ----
+  const { entry, waitTimedOut } = await waitForSettledWorkspace(
+    dataDir,
+    task.id,
+    input.workspaceWaitMs ?? DEFAULT_WORKSPACE_WAIT_MS,
+    input.workspacePollMs ?? DEFAULT_WORKSPACE_POLL_MS,
+    now
+  );
+  if (!entry) return { action: 'skipped', reason: 'no_workspace_entry' };
+
+  // ---- 门禁清单：kind 表 → delivery 合同 → 都没有就放行。 ----
+  const config = await loadGateTableConfig(dataDir, input.knownKinds, logger);
+  const kind = task.labels?.kind ?? null;
+  const contract = task.workspace.delivery;
+  const fromTable = gatesForKind(config, kind);
+  const gates = fromTable ?? (contract ? gatesFromDeliveryContract(contract) : null);
+  if (gates === null) return { action: 'skipped', reason: 'no_gates' };
+
+  const attempt = task.pipeline?.attempts ?? 1;
+  const gatesDirectory = path.join(dataDir, 'task-artifacts', task.id, 'gates');
+  await fs.mkdir(gatesDirectory, { recursive: true });
+  const runIndex = await nextGateRunIndex(gatesDirectory, attempt);
+  const gatesJsonPath = path.join(gatesDirectory, 'gates.json');
+
+  // ---- 工作区缺席（回收过 / 外部删了）：写一份诚实降级的证据，放行不挡交付。 ----
+  if (!(await pathExists(entry.directory))) {
+    await writeJsonAtomic(gatesJsonPath, {
+      version: 1,
+      taskId: task.id,
+      attempt,
+      run: runIndex,
+      kind,
+      gateSource: fromTable ? 'table' : 'delivery',
+      workspace: null,
+      skipped: 'workspace_missing',
+      gates: [],
+      passed: true,
+      score: 1,
+    });
+    logger(`[delivery-gate] ${task.id} 的工作区目录已不在（${entry.directory}），门禁跳过、交付放行`);
+    return { action: 'workspace_missing', evidencePath: gatesJsonPath };
+  }
+
+  // ---- 改动清单（相对基点；quotePath=off 保 UTF-8 文件名原样）→ 保护路径命中。 ----
+  let changedFiles: string[] = [];
+  try {
+    const raw = await runGit(entry.directory, [
+      '-c', 'core.quotePath=off', 'diff', '--name-only', `${entry.baseCommit}..HEAD`,
+    ]);
+    changedFiles = raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .flatMap((line) => {
+        try {
+          const normalized = normalizeChangedPath(line);
+          return normalized ? [normalized] : [];
+        } catch (error) {
+          logger(`[delivery-gate] 改动路径不合法，跳过：${line}（${describe(error)}）`);
+          return [];
+        }
+      });
+  } catch (error) {
+    logger(`[delivery-gate] ${task.id} 的改动清单取不到（git diff 失败），按空清单继续：${describe(error)}`);
+  }
+  changedFiles = [...new Set(changedFiles)].sort();
+  const protectedHits = findProtectedPathHits(changedFiles, config.protectedPaths);
+  const escalated = protectedHits.length > 0;
+  const risk = escalated ? raiseRiskToHigh(task.risk) : undefined;
+  // 升档的落库形状：task.risk 与 pipeline.risk 双写 + riskEscalated（risk 必有 —— escalated 蕴含 risk 非空）。
+  const taskEscalation = escalated && risk ? { risk } : {};
+  const pipelineEscalation = escalated && risk ? { risk, riskEscalated: true as const } : {};
+
+  // ---- 跑门禁（命令来自配置 / delivery 合同；worker 只经清单文件参与）。 ----
+  const changedFilesPath = path.join(gatesDirectory, `changed-files-r${attempt}-${runIndex}.txt`);
+  await fs.writeFile(changedFilesPath, `${changedFiles.join('\n')}\n`, 'utf8');
+  const summary = await runGates({
+    gates,
+    cwd: entry.directory,
+    run: input.runGateCommand ?? spawnGateCommand,
+    env: {
+      SAC_BASE_COMMIT: entry.baseCommit,
+      SAC_TASK_ID: task.id,
+      SAC_CHANGED_FILES_FILE: changedFilesPath,
+    },
+    now,
+  });
+
+  // ---- 证据：每条门禁一个 r<attempt>-<n>.log（全量封顶输出），汇总进 gates.json。 ----
+  const startedAt = new Date(now()).toISOString();
+  const logFiles: readonly { name: string; file: string }[] = await Promise.all(
+    summary.gates.map(async (gate, index) => {
+      const file = path.join(gatesDirectory, `r${attempt}-${runIndex + index}.log`);
+      await fs.writeFile(file, gateLogFileBody(gate), 'utf8');
+      return { name: gate.name, file };
+    })
+  );
+  const evidence = {
+    version: 1,
+    taskId: task.id,
+    attempt,
+    run: runIndex,
+    kind,
+    gateSource: fromTable ? ('table' as const) : ('delivery' as const),
+    workspace: { directory: entry.directory, branch: entry.branch, baseCommit: entry.baseCommit },
+    ...(waitTimedOut ? { workspaceWaitTimedOut: true } : {}),
+    baseCommit: entry.baseCommit,
+    changedFilesPath,
+    changedFiles,
+    protectedPathHits: protectedHits,
+    env: {
+      SAC_BASE_COMMIT: entry.baseCommit,
+      SAC_TASK_ID: task.id,
+      SAC_CHANGED_FILES_FILE: changedFilesPath,
+    },
+    startedAt,
+    finishedAt: new Date(now()).toISOString(),
+    passed: summary.passed,
+    score: summary.score,
+    gates: summary.gates,
+    logFiles,
+  };
+  await writeJsonAtomic(gatesJsonPath, evidence);
+
+  // ---- 裁决（core 纯函数）→ 写任务 → 落库。 ----
+  const failureSummary = clampCodePoints(gateFailureSummary(summary.gates), FAILURE_QUESTION_MAX_CODE_POINTS);
+  const writeTask = (mutate: (current: CharacterTask) => CharacterTask): CharacterTask | null => {
+    const next = input.manager.store.setState((state) => ({
+      ...state,
+      tasks: state.tasks ? state.tasks.map((item) => (item.id === task.id ? mutate(item) : item)) : state.tasks,
+    }));
+    const updated = next.tasks?.find((item) => item.id === task.id) ?? null;
+    if (updated) {
+      try {
+        input.persistTask(updated);
+      } catch (error) {
+        logger(`[delivery-gate] ${task.id} 落库回调抛错：${describe(error)}`);
+      }
+    }
+    return updated;
+  };
+
+  if (summary.passed) {
+    writeTask((current) => ({
+      ...current,
+      ...taskEscalation,
+      pipeline: pipelineAfterGatesPassed(current.pipeline, { lastGateRun: gatesJsonPath, ...pipelineEscalation }),
+    }));
+    return {
+      action: 'gates_passed',
+      lastGateRun: gatesJsonPath,
+      score: summary.score,
+      riskEscalated: escalated,
+    };
+  }
+
+  if (gateReworkVerdict(task.pipeline).action === 'rework') {
+    // 附注进 spec（无 spec 的任务按 prompt 造 v1），version 随之一并递增。
+    const note = clampCodePoints(gateFailureSummary(summary.gates), FAILURE_NOTE_MAX_CODE_POINTS);
+    const spec = task.spec
+      ? { ...task.spec, version: task.spec.version + 1, notes: [...(task.spec.notes ?? []), note] }
+      : { text: task.prompt, version: 1, notes: [note] };
+    const pipeline = pipelineAfterGateRework(task.pipeline, failureSummary);
+    await recycleTaskWorkspace(dataDir, entry, runGit, now, logger);
+    const claim = task.claim;
+    writeTask((current) => ({
+      ...current,
+      spec,
+      // 相位回 queued：状态机没有 completed → queued 入口（task-machine 不在本切片写范围），
+      // 直写与 patchPullTaskPipeline 同一先例；claim.epoch +1 + expiredAt 作废旧 worker 的后续调用
+      //（下一次认领机器再 +1，互不依赖）。startedAt/endedAt 清零 = 一轮新的开始。
+      status: 'queued',
+      startedAt: null,
+      endedAt: null,
+      ...(claim ? { claim: { ...claim, epoch: claim.epoch + 1, expiredAt: now() } } : {}),
+      ...taskEscalation,
+      pipeline: { ...pipeline, ...pipelineEscalation },
+    }));
+    return { action: 'rework', round: attempt + 1, evidencePath: gatesJsonPath };
+  }
+
+  // 轮次用尽：转副驾。相位拉回 running + needs_copilot + 挂起提问（B04 task_question 通道落点：
+  // 租约巡检豁免 needs_copilot、F-03 四小时提问超时兜底）。
+  const pipeline = pipelineAfterGatesExhausted(task.pipeline, failureSummary, {
+    text: failureSummary,
+    askedAt: now(),
+  });
+  writeTask((current) => ({
+    ...current,
+    status: 'running',
+    endedAt: null,
+    ...taskEscalation,
+    pipeline: { ...pipeline, ...pipelineEscalation },
+  }));
+  logger(`[delivery-gate] ${task.id} 门禁两轮未过，转副驾（needs_copilot）`);
+  return { action: 'needs_copilot', lastGateRun: gatesJsonPath, riskEscalated: escalated };
+}
+
+/** 改动路径归一化（仓库相对 POSIX；对绝对路径 / .. / .git 拒收）。 */
+function normalizeChangedPath(line: string): string {
+  return normalizeRepoRelativePath(line);
+}
+
+/** 单条门禁的 .log 证据正文（头部元信息 + 全量封顶输出）。 */
+function gateLogFileBody(gate: GateRunRecord): string {
+  const header = [
+    `gate: ${gate.name}`,
+    `command: ${gate.command}`,
+    `required: ${gate.required}`,
+    `exit: ${gate.exit === null ? 'signal/null' : String(gate.exit)}`,
+    `timed_out: ${gate.timedOut}`,
+    `duration_ms: ${gate.durationMs}`,
+    '',
+  ].join('\n');
+  return `${header}${gate.logTail}\n`;
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.stat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
