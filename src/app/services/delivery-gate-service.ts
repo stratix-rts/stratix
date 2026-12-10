@@ -54,6 +54,7 @@ import {
 } from '../../core/task/worker-result';
 
 import { resolveRuntimePaths } from './runtime-paths';
+import { killTree } from './cli-transport/node-process';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
 
 /** 门禁命令原始输出的字节上限（证据 .log 落全量封顶，gates.json 只进 ≤4000 码点的尾部）。 */
@@ -143,13 +144,20 @@ async function loadGateTableConfig(
   return defaultGateTableConfig();
 }
 
-/** 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。 */
+/**
+ * 缺省命令执行口：`bash -lc` spawn，输出双向合并封顶 1MB，到点 SIGKILL（timedOut = true）。
+ * 超时杀的是**整棵进程树**（R3-06）：spawn 时 `detached` 让 bash 自成进程组组长，到点
+ * `killTree`（kill(-pid)）一发收掉组里所有进程 —— jest 的 worker、tsc、npm 底下的 node 这些
+ * 孙进程也一起死，管道随之关闭，`close` 在树死后立刻来，执行器不再陪孤儿等到自然退出
+ * （旧行为只杀 bash 本身：孙进程还握着管道时 close 迟迟不来，实测超时 300ms 要等 4 秒）。
+ */
 const spawnGateCommand: GateCommandRunner = async (request) => {
   return await new Promise((resolve) => {
     const child = spawn('bash', ['-lc', request.command], {
       cwd: request.cwd,
       env: { ...process.env, ...(request.env ?? {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
     let output = '';
     let truncated = false;
@@ -169,7 +177,8 @@ const spawnGateCommand: GateCommandRunner = async (request) => {
     child.stderr?.on('data', append);
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      // 杀整棵进程组（bash + 孙进程），不是只杀 bash 本身（R3-06）。
+      killTree(child, 'SIGKILL');
     }, request.timeoutMs);
     child.on('error', (error) => {
       clearTimeout(timer);

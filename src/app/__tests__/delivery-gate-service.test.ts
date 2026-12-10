@@ -398,6 +398,45 @@ describe('超时 kill（真实 spawn）', () => {
       expect.objectContaining({ name: 'sleepy', exit: null, timedOut: true, required: true }),
     ]);
   }, 15_000);
+
+  it('超时杀整棵树：bash 的孙进程（jest worker 同款，sleep 300 代替）一并被收走，执行器不等孤儿', async () => {
+    const task = pullTask({
+      labels: { kind: 'slow' },
+      pipeline: { stage: 'delivered', attempts: 2 }, // 第 2 轮失败 ⇒ needs_copilot（免走返修路径）
+    });
+    await writeRegistry([registryEntry(dataDir, task.id)]);
+    await fs.mkdir(path.join(dataDir, 'ws', task.id), { recursive: true });
+    const startedAt = Date.now();
+    const { outcome } = await run({
+      task,
+      git: fakeGit('src/a.ts\n'),
+      // 后台 sleep = bash 拉起的孙进程（jest 的 worker 同位）；wait 让 bash 活着等超时。
+      config: {
+        gates: {
+          slow: [{ name: 'sleepy', command: 'sleep 300 & echo "GRANDPID:$!"; wait', required: true, timeoutMs: 300 }],
+        },
+      },
+    });
+    const waitedMs = Date.now() - startedAt;
+    expect(outcome.action).toBe('needs_copilot');
+    // 执行器在树死后立刻收结果，不陪孤儿等到它自然退出（旧行为会等满 sleep 300）。
+    expect(waitedMs).toBeLessThan(10_000);
+    const evidence = await readGatesJson(task.id);
+    const gates = evidence.gates as { logTail: string }[];
+    const grandPid = Number(/GRANDPID:(\d+)/.exec(gates[0].logTail)?.[1]);
+    expect(Number.isFinite(grandPid)).toBe(true);
+    // close 之后孙进程必须已经不在：组杀把 bash 和它拉起的 sleep 一起收掉。
+    let alive = true;
+    for (let attempt = 0; attempt < 20 && alive; attempt += 1) {
+      try {
+        process.kill(grandPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive).toBe(false);
+  }, 15_000);
 });
 
 describe('守卫与降级（不挡交付）', () => {
