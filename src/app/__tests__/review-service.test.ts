@@ -262,3 +262,315 @@ describe('enqueueReviewTask（gates_passed 后自动排评审任务）', () => {
     expect(assigned[0].prompt).toContain(`git -C ${path.join(dataDir, 'worktrees', 'task_src')} diff abc123..HEAD`);
   });
 });
+
+/* ------------------------------------------------------------------ *
+ * 切片三：createReviewService —— 裁决的收下（submitVerdict）与回读驱动（consume*）
+ * ------------------------------------------------------------------ */
+
+import { createReviewService, type ReviewConsumeOutcome, type ReviewService } from '../services/review-service';
+import { emitWorldEvent, resetBus } from '../../core/bus';
+
+const VERDICT_JSON = JSON.stringify({
+  decision: 'request_changes',
+  findings: [{ file: 'src/a.ts', line: 12, severity: 'blocker', note: '登录态没清' }],
+  note: '总体要改',
+});
+
+/** 评审任务交付摘要：正文 + 结尾围栏 JSON（服务回落解析的就是它）。 */
+const REVIEW_OUTPUT = `看完了。\n\`\`\`json\n${VERDICT_JSON}\n\`\`\``;
+
+/** 一条在办的评审任务（认领在 worker-r 名下，链路指向 task_src）。 */
+function reviewTask(overrides: Partial<CharacterTask> = {}): CharacterTask {
+  return {
+    id: 'task_review_1',
+    characterId: 'pool:unclaimed',
+    prompt: '评审',
+    status: 'running',
+    createdAt: 1000,
+    startedAt: 1500,
+    endedAt: null,
+    output: '',
+    source: 'pull',
+    labels: { kind: 'review', requires: ['skill:review'] },
+    claim: { workerId: 'worker-r', epoch: 2, claimedAt: 1500, leaseUntil: 999_999 },
+    reviewOf: { taskId: 'task_src', pool: 'mini-lane', family: 'mini' },
+    pipeline: { stage: 'delivered', attempts: 1 },
+    ...overrides,
+  } as CharacterTask;
+}
+
+function serviceWith(harness: ReturnType<typeof managerWith>, overrides: Partial<Parameters<typeof createReviewService>[0]> = {}): ReviewService {
+  return createReviewService({
+    manager: harness.manager,
+    persistTask: () => undefined,
+    dataDir,
+    now: () => 5_000,
+    ...overrides,
+  });
+}
+
+describe('createReviewService.submitVerdict（裁决的收下）', () => {
+  it('持有校验过了就收下：reviewer / reviewedAt 由服务落，暂存一条', () => {
+    const harness = managerWith();
+    harness.store.patch({ tasks: [reviewedTask(), reviewTask()] });
+    const service = serviceWith(harness);
+    const outcome = service.submitVerdict({
+      taskId: 'task_review_1',
+      workerId: 'worker-r',
+      claimEpoch: 2,
+      decision: 'request_changes',
+      findings: [{ severity: 'blocker', note: '登录态没清' }],
+      note: '总体要改',
+    });
+    expect(outcome.ok).toBe(true);
+    expect(service.pendingVerdictCount()).toBe(1);
+    if (outcome.ok) {
+      expect(outcome.verdict.reviewer).toBe('worker-r');
+      expect(outcome.verdict.reviewedAt).toBe(5_000);
+    }
+    service.stop();
+  });
+
+  it('不是持有者 / epoch 不对 / 不是评审任务 / 任务不存在，各自如实拒', () => {
+    const harness = managerWith();
+    // 一条在办的非评审任务（kind 检查只在持有校验通过后才轮得到 —— 不向非持有者泄露任务形状）。
+    const plainRunning = {
+      ...reviewedTask({ id: 'task_plain' }),
+      status: 'running',
+      startedAt: 1500,
+      endedAt: null,
+    } as CharacterTask;
+    harness.store.patch({ tasks: [reviewedTask(), plainRunning, reviewTask()] });
+    const service = serviceWith(harness);
+    const held = {
+      taskId: 'task_review_1',
+      decision: 'approve' as const,
+      findings: [],
+    };
+    expect(service.submitVerdict({ ...held, workerId: 'worker-x', claimEpoch: 2 }).ok).toBe(false);
+    const wrongEpoch = service.submitVerdict({ ...held, workerId: 'worker-r' });
+    expect(wrongEpoch.ok === false && wrongEpoch.code).toBe('claim_epoch_mismatch');
+    // 持有校验先过（用这条在办任务自己的认领身份），然后才轮到 kind 检查。
+    const notReview = service.submitVerdict({
+      taskId: 'task_plain',
+      workerId: 'openclaw+mini-a3b#2',
+      claimEpoch: 1,
+      decision: 'approve',
+      findings: [],
+    });
+    expect(notReview.ok === false && notReview.code).toBe('not_review_task');
+    const missing = service.submitVerdict({ taskId: 'task_ghost', workerId: 'worker-r', claimEpoch: 1, decision: 'approve', findings: [] });
+    expect(missing.ok === false && missing.code).toBe('task_not_found');
+    expect(service.pendingVerdictCount()).toBe(0);
+    service.stop();
+  });
+
+  it('暂存有界：超过上限丢最旧（不随任务数无界增长）', () => {
+    const harness = managerWith();
+    const tasks: CharacterTask[] = [];
+    for (let index = 0; index < 3; index++) {
+      tasks.push(reviewTask({ id: `task_review_${index}`, claim: { workerId: `worker-${index}`, epoch: 1, claimedAt: 1000, leaseUntil: 999_999 } }));
+    }
+    harness.store.patch({ tasks });
+    const service = serviceWith(harness, { maxStoredVerdicts: 2 });
+    for (let index = 0; index < 3; index++) {
+      const outcome = service.submitVerdict({
+        taskId: `task_review_${index}`,
+        workerId: `worker-${index}`,
+        claimEpoch: 1,
+        decision: 'approve',
+        findings: [],
+      });
+      expect(outcome.ok).toBe(true);
+    }
+    expect(service.pendingVerdictCount()).toBe(2);
+    service.stop();
+  });
+});
+
+describe('createReviewService.consumeReviewTaskCompleted（裁决回读驱动被评审任务）', () => {
+  it('暂存的 approve → 被评审任务 review_passed，暂存清空', async () => {
+    const harness = managerWith();
+    const persisted: CharacterTask[] = [];
+    harness.store.patch({ tasks: [reviewedTask(), reviewTask()] });
+    const service = serviceWith(harness, { persistTask: (snapshot) => persisted.push(snapshot) });
+    service.submitVerdict({
+      taskId: 'task_review_1',
+      workerId: 'worker-r',
+      claimEpoch: 2,
+      decision: 'approve',
+      findings: [],
+    });
+    const outcome = await service.consumeReviewTaskCompleted(reviewTask());
+    expect(outcome).toEqual({ action: 'approved', taskId: 'task_src' });
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.pipeline?.stage).toBe('review_passed');
+    expect(persisted.at(-1)?.pipeline?.stage).toBe('review_passed');
+    expect(service.pendingVerdictCount()).toBe(0);
+    service.stop();
+  });
+
+  it('回落解析输出里的 JSON：request_changes → 返修（SPEC 附注并进 findings、回 queued、旧租约作废、工作区回收）', async () => {
+    const harness = managerWith();
+    const gitCalls: string[][] = [];
+    harness.store.patch({ tasks: [reviewedTask(), reviewTask({ output: REVIEW_OUTPUT })] });
+    await fs.mkdir(path.join(dataDir, 'task-workspaces'), { recursive: true });
+    await fs.writeFile(
+      path.join(dataDir, 'task-workspaces', 'registry.json'),
+      JSON.stringify({
+        version: 1,
+        tasks: [{
+          taskId: 'task_src', sourceRoot: dataDir, directory: path.join(dataDir, 'wt'), branch: 'b',
+          baseRef: 'origin/master', baseCommit: 'abc', retainRequested: true, state: 'retained',
+          createdAt: new Date(1000).toISOString(),
+        }],
+      }),
+      'utf8'
+    );
+    const service = serviceWith(harness, { runGit: async (_cwd, args) => { gitCalls.push([...args]); return ''; } });
+    const outcome = await service.consumeReviewTaskCompleted(reviewTask({ output: REVIEW_OUTPUT }));
+    expect(outcome).toEqual({ action: 'rework', taskId: 'task_src', round: 2 });
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.status).toBe('queued');
+    expect(target?.pipeline?.stage).toBe('queued');
+    expect(target?.pipeline?.lastError).toContain('评审 request_changes');
+    expect(target?.spec?.version).toBe(2);
+    expect(target?.spec?.notes).toEqual([
+      '评审意见：总体要改',
+      '[blocker] src/a.ts:12 登录态没清',
+    ]);
+    expect(target?.startedAt).toBeNull();
+    expect(target?.endedAt).toBeNull();
+    expect(target?.claim?.epoch).toBe(2);
+    expect(target?.claim?.expiredAt).toBe(5_000);
+    expect(gitCalls.some((args) => args.includes('worktree'))).toBe(true);
+    service.stop();
+  });
+
+  it('第 2 轮再被要求返修（attempts=2）→ 转副驾 needs_copilot + 挂起提问', async () => {
+    const harness = managerWith();
+    harness.store.patch({
+      tasks: [
+        reviewedTask({ pipeline: { stage: 'gates_passed', attempts: 2 } }),
+        reviewTask({ output: REVIEW_OUTPUT }),
+      ],
+    });
+    const service = serviceWith(harness);
+    const outcome = await service.consumeReviewTaskCompleted(reviewTask({ output: REVIEW_OUTPUT }));
+    expect(outcome).toEqual({ action: 'needs_copilot', taskId: 'task_src', why: 'verdict' });
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.status).toBe('running');
+    expect(target?.pipeline?.stage).toBe('needs_copilot');
+    expect(target?.pipeline?.question?.text).toContain('评审 request_changes');
+    service.stop();
+  });
+
+  it('裁决读不出（散文、无暂存）→ 如实转副驾，不猜结论', async () => {
+    const harness = managerWith();
+    harness.store.patch({ tasks: [reviewedTask(), reviewTask({ output: '看了一遍，挺好的，没问题。' })] });
+    const service = serviceWith(harness);
+    const outcome = await service.consumeReviewTaskCompleted(reviewTask({ output: '看了一遍，挺好的，没问题。' }));
+    expect(outcome).toEqual({ action: 'needs_copilot', taskId: 'task_src', why: 'unparseable' });
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.pipeline?.stage).toBe('needs_copilot');
+    expect(target?.pipeline?.question?.text).toContain('裁决读不出');
+    service.stop();
+  });
+
+  it('暂存裁决优先于输出里的任何 JSON；consume 之后暂存清掉（第二次完结不再驱动）', async () => {
+    const harness = managerWith();
+    const changesOutput = `\`\`\`json\n${JSON.stringify({ decision: 'request_changes', findings: [] })}\n\`\`\``;
+    harness.store.patch({
+      tasks: [
+        reviewedTask(),
+        reviewTask({ output: changesOutput }),
+      ],
+    });
+    const service = serviceWith(harness);
+    service.submitVerdict({
+      taskId: 'task_review_1',
+      workerId: 'worker-r',
+      claimEpoch: 2,
+      decision: 'approve',
+      findings: [],
+    });
+    // 输出里那份 request_changes 在，但显式提交的 approve 优先 —— 结果是放行不是返修。
+    const first = await service.consumeReviewTaskCompleted(reviewTask({ output: changesOutput }));
+    expect(first).toEqual({ action: 'approved', taskId: 'task_src' });
+    // 第二份（输出里的 request_changes）晚到：目标任务已离开 gates_passed → 幂等跳过。
+    const second = await service.consumeReviewTaskCompleted(reviewTask());
+    expect(second).toEqual({ action: 'skipped', reason: 'target_not_gates_passed' });
+    service.stop();
+  });
+
+  it('链路缺失 / 目标不在 / 目标不在 gates_passed：幂等跳过，不瞎写', async () => {
+    const harness = managerWith();
+    harness.store.patch({ tasks: [reviewedTask()] });
+    const service = serviceWith(harness);
+    expect(await service.consumeReviewTaskCompleted(reviewTask({ reviewOf: undefined }))).toEqual({
+      action: 'skipped', reason: 'no_target',
+    });
+    expect(await service.consumeReviewTaskCompleted(reviewTask({ reviewOf: { taskId: 'task_ghost' } }))).toEqual({
+      action: 'skipped', reason: 'target_missing',
+    });
+    // 目标已离开 gates_passed（比如上一轮已裁决完）：晚到的重放幂等跳过。
+    harness.store.patch({ tasks: [reviewedTask({ pipeline: { stage: 'review_passed', attempts: 1 } })] });
+    expect(
+      await service.consumeReviewTaskCompleted(
+        reviewTask({ reviewOf: { taskId: 'task_src' } })
+      )
+    ).toEqual({ action: 'skipped', reason: 'target_not_gates_passed' });
+    service.stop();
+  });
+});
+
+describe('createReviewService.consumeReviewTaskFailed（评审任务失败 → 目标转副驾）', () => {
+  it('评审任务 failed：被评审任务 needs_copilot，提问正文带评审失败原因', async () => {
+    const harness = managerWith();
+    harness.store.patch({
+      tasks: [
+        reviewedTask(),
+        reviewTask({ pipeline: { stage: 'delivered', attempts: 1, lastError: 'other：环境起不来' } }),
+      ],
+    });
+    const service = serviceWith(harness);
+    const outcome = await service.consumeReviewTaskFailed(reviewTask());
+    expect(outcome).toEqual({ action: 'needs_copilot', taskId: 'task_src', why: 'review_failed' });
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.status).toBe('running');
+    expect(target?.pipeline?.stage).toBe('needs_copilot');
+    expect(target?.pipeline?.question?.text).toContain('评审任务 task_review_1 失败');
+    service.stop();
+  });
+});
+
+describe('createReviewService 与总线（评审任务完结事件驱动回读）', () => {
+  beforeEach(() => {
+    resetBus();
+  });
+
+  afterEach(() => {
+    resetBus();
+  });
+
+  it('task.completed 事件进来 → 裁决自动回读（无需手工调 consume）', async () => {
+    const harness = managerWith();
+    const persisted: CharacterTask[] = [];
+    harness.store.patch({
+      tasks: [
+        reviewedTask(),
+        reviewTask({ output: `\`\`\`json\n${JSON.stringify({ decision: 'approve', findings: [] })}\n\`\`\`` }),
+      ],
+    });
+    const service = serviceWith(harness, { persistTask: (snapshot) => persisted.push(snapshot) });
+    emitWorldEvent({ type: 'task.completed', task: reviewTask({ output: `\`\`\`json\n${JSON.stringify({ decision: 'approve', findings: [] })}\n\`\`\`` }) });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const target = harness.store.getState().tasks?.find((item) => item.id === 'task_src');
+    expect(target?.pipeline?.stage).toBe('review_passed');
+    expect(persisted.at(-1)?.pipeline?.stage).toBe('review_passed');
+    service.stop();
+    expect(await service.consumeReviewTaskCompleted(reviewTask())).toEqual({
+      action: 'skipped', reason: 'target_not_gates_passed',
+    });
+  });
+});

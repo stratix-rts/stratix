@@ -187,8 +187,8 @@ const spawnGateCommand: GateCommandRunner = async (request) => {
   });
 };
 
-/** 缺省 git 口：execFile + 超时 + 16MB stdout。 */
-const execGateGit: GateGitRunner = (cwd, args) => {
+/** 缺省 git 口：execFile + 超时 + 16MB stdout（导出给 review-service 的裁决返修回收用同一把尺）。 */
+export const execGateGit: GateGitRunner = (cwd, args) => {
   return new Promise<string>((resolve, reject) => {
     execFile(
       'git',
@@ -238,8 +238,10 @@ async function waitForSettledWorkspace(
  * 返修前回收工作区：retained 的 worktree 目录与分支会撞下一次 prepare（碰撞检查只看 active 条目，
  * 但 `worktree add -b` 撞已存在的分支）—— prune → remove → branch -D → fs.rm 兜底 → 登记改 recycled。
  * 每步容忍失败只记问题（回收不干净会让下一轮认领失败，但那是可诊断的普通失败，不绑架返修裁决）。
+ * 导出给 review-service（SAC C08）：评审裁决 request_changes 的返修同样要把被评审任务的工作区
+ * 收掉再回队 —— 回收逻辑只有这一份，不复制。
  */
-async function recycleTaskWorkspace(
+export async function recycleTaskWorkspace(
   dataDir: string,
   entry: TaskWorkspaceRegistryEntry,
   runGit: GateGitRunner,
