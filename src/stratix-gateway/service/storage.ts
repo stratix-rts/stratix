@@ -46,6 +46,13 @@
  *   v3.43（task_093 / v3.2a S3）追加会话两张表的写口（persistSession / persistSessionEvent）。
  */
 
+import path from 'path';
+
+// 账本投影（SAC 域一 L1）：任务落库成功后 best-effort 同步 md 投影（<dataDir>/ledger）。
+import {
+  createLedgerProjectionService,
+  type LedgerProjectionService,
+} from '../../app/services/ledger-projection-service';
 // 容量守门 + 从属行随行清理（@since v3.3，task_205 / M2-08）：
 //   ① 事件追加后按副本口径判容量，超限滚动归档最老（落盘口由组合根注入）；
 //   ② 删角色 ⇒ 连同 exp_events / unit_positions 一起删（这两张表无独立池）。
@@ -104,6 +111,8 @@ import {
   type PersistedTaskRecord,
   type PersistedTaskStatRow,
 } from '../../app/services/persistence/task-record-dao';
+// 落库行 → 投影输入行的映射只认 core（同一真相，防两处口径漂移）。
+import { ledgerTaskRowFromRecord } from '../../core/ledger/ledger-projection';
 import { MAX_EXTERNAL_SESSION_ID_LEN } from '../../core/types';
 import { getDatabase, initializeDatabase } from '../../stratix-database';
 
@@ -253,6 +262,12 @@ export interface ServiceStorageOptions {
    * 缺省 = 不归档（缺省即缺省范式：单测与嵌入式用法不写文件）。
    */
   readonly sessionEventGuard?: SessionEventCapacityGuard;
+  /**
+   * 任务账本投影（SAC 域一 L1）：任务落库成功后 best-effort 重渲染 `<dataDir>/ledger/tasks/<id>.md`。
+   * 缺省 = dataDir 给了就起（`<dataDir>/ledger`，owner 已定 dataDir 不进 git）；`false` = 显式关
+   * （单测 / 不想要投影的嵌入式用法）；显式注入（测试打桩）优先于缺省构造。
+   */
+  readonly ledger?: LedgerProjectionService | false;
 }
 
 // ============================================================================
@@ -499,6 +514,34 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   ensureSessionsTable(db);
   ensureSessionEventsTable(db);
 
+  // ===== 任务账本投影（SAC 域一 L1）=====
+  // 显式注入优先（测试打桩）；缺省 dataDir 给了就起（<dataDir>/ledger）；false = 显式关。
+  // why 挂在这里：本模块是 SQLite 的唯一 owner，任务快照的全部写路径（相位快照 / 认领 strict 口 /
+  //   门禁管线回写）都从下面两个口过 —— 接线点选已有写路径，不造重复事件。
+  const ledger: LedgerProjectionService | null =
+    options.ledger === false
+      ? null
+      : (options.ledger ??
+        (options.dataDir
+          ? createLedgerProjectionService({
+              ledgerDir: path.join(options.dataDir, 'ledger'),
+              db,
+              logger,
+            })
+          : null));
+
+  /** 投影同步 best-effort 口：syncTask 契约 no-throw，这里仍兜一层（异形态与落库失败分开记）。 */
+  const syncLedgerProjection = (record: PersistedTaskRecord): void => {
+    if (!ledger) return;
+    try {
+      ledger.syncTask(ledgerTaskRowFromRecord(record));
+    } catch (error: unknown) {
+      logger(
+        `[ServiceStorage] 账本投影同步失败（${record.id}）：${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+
   const persistTask = (record: PersistedTaskRecord): void => {
     try {
       const problem = guardTaskRecord(record);
@@ -507,6 +550,9 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
         return;
       }
       upsertTask(db, record);
+      // 账本投影（SAC 域一 L1）：**落库成功之后** best-effort 同步 —— fire-and-forget，
+      //   投影失败只警告，绝不影响主事务（稳定性红线；syncTask 内部 no-throw，见其文件头）。
+      syncLedgerProjection(record);
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 任务落库失败（${record?.id ?? 'unknown'}）：${error instanceof Error ? error.message : String(error)}`
@@ -522,6 +568,9 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
     if (problem) throw new Error(`任务落库被拒：${problem}`);
     upsertTask(db, record);
     (db as { saveAtomically?: () => void }).saveAtomically?.();
+    // 投影同步在落盘之后（同一 fire-and-forget 口径）：认领路径抛出的异常是「没落上」的
+    //   裁决信号，投影失败绝不能混进那个语义（syncLedgerProjection 内部自吞）。
+    syncLedgerProjection(record);
   };
 
   const persistChatMessage = (message: ChatPersistInput): void => {
