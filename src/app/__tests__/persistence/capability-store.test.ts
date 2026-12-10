@@ -85,7 +85,8 @@ describe('能力登记表 · Node 落盘', () => {
   });
 
   it('落盘往返：乱序保存两条记录 → 换一份 store 实例读回同样的内容，按 key 码位序', () => {
-    const other = record(OTHER_KEY, 'minimax/M3.1-Flash', { labels: ['kind:review'] });
+    // FIX4b · R3-08 起 pool 必填：夹具记录带 pool（缺 pool 的存量记录走下面的迁移 describe）。
+    const other = record(OTHER_KEY, 'minimax/M3.1-Flash', { labels: ['kind:review'], pool: 'remote' });
     const first = makeStore();
     first.save({ records: [other, FULL] });
 
@@ -187,6 +188,49 @@ describe('能力登记表 · Node 落盘', () => {
     it('toCapabilityRegistryFile → parseCapabilityRegistryFile 往返逐字相等', () => {
       const file = toCapabilityRegistryFile({ records: [FULL] }, AT);
       expect(parseCapabilityRegistryFile(JSON.parse(JSON.stringify(file)))).toEqual({ records: [FULL] });
+    });
+  });
+
+  describe('pool 必填的迁移（SAC FIX4b · R3-08）', () => {
+    /** 没写 pool 的存量记录（旧格式；parseCapabilityRecord 的 pool 本就可选）。 */
+    const poolLess = record(OTHER_KEY, 'minimax/M3.1-Flash', { labels: ['kind:review'] });
+
+    it('缺 pool + 给 defaultPool ⇒ 回填默认池、尽力写回盘、告警带 pool_required；盘上是回填后的表', () => {
+      fs.writeFileSync(target, JSON.stringify(toCapabilityRegistryFile({ records: [poolLess] }, AT)), 'utf8');
+      const store = createNodeCapabilityStore({
+        dataDir,
+        logger: (line) => logs.push(line),
+        now: () => AT + 1,
+        defaultPool: () => 'mini',
+      });
+      const loaded = store.load();
+      expect(loaded.records).toHaveLength(1);
+      expect(loaded.records[0]?.key).toBe(OTHER_KEY);
+      expect(loaded.records[0]?.pool).toBe('mini');
+      expect(logs.some((line) => line.includes('pool_required') && line.includes('已回填默认池「mini」'))).toBe(true);
+      // 盘上已写回：换一个实例（同样带 defaultPool）读到 pool=mini，不再告警（没有缺 pool 的记录了）。
+      const rereadLogs: string[] = [];
+      const reread = createNodeCapabilityStore({
+        dataDir,
+        logger: (line) => rereadLogs.push(line),
+        now: () => AT + 2,
+        defaultPool: () => 'mini',
+      }).load();
+      expect(reread.records[0]?.pool).toBe('mini');
+      expect(rereadLogs).toEqual([]);
+    });
+
+    it('缺 pool + 没给 defaultPool ⇒ 原样放行 + pool_required 告警（说明不进调度）；同一批键只告警一次', () => {
+      fs.writeFileSync(target, JSON.stringify(toCapabilityRegistryFile({ records: [poolLess] }, AT)), 'utf8');
+      const store = createNodeCapabilityStore({ dataDir, logger: (line) => logs.push(line), now: () => AT });
+      const first = store.load();
+      expect(first.records[0]?.pool).toBeUndefined();
+      const second = store.load();
+      expect(second.records[0]?.pool).toBeUndefined();
+      // 盘上没被动过（没 defaultPool 不写回）；告警按键去重，两次读只刷一次屏。
+      expect(JSON.parse(fs.readFileSync(target, 'utf8'))).toEqual(toCapabilityRegistryFile({ records: [poolLess] }, AT));
+      expect(logs.filter((line) => line.includes('pool_required'))).toHaveLength(1);
+      expect(logs.some((line) => line.includes('不进调度'))).toBe(true);
     });
   });
 });

@@ -60,6 +60,7 @@ import { MAX_CONCURRENCY, type CapabilityRecord } from '../capability';
 import type { DispatchPolicy } from '../dispatch-policy';
 import {
   WAKE_TICKET_HOLD_MS,
+  PIPELINE_STAGE_NEEDS_COPILOT,
   isInFlightTask,
   isPullTask,
   normalizeTaskDriver,
@@ -418,6 +419,8 @@ export interface WorkerGroup {
  * 登记表 → 并发位：每条记录 `concurrency`（缺省 1）个位置，身份 `${记录键}#${序号}`，
  * 按（记录键，序号）排。拼不出合法身份（超过 100 字或含空白 / 控制字符 —— 与 MCP 的 worker_id
  * 同一把尺子）的位置不派，计入 `invalid`。
+ * pool 必填（FIX4b · R3-08）：没写 pool 的记录**不在任何池** ⇒ 整条不派并发位（计入 `invalid`，
+ * 不再回退「记录键当隐式池」—— 策略对隐式池没有任何约束，回填归登记表读口的迁移做）。
  */
 export function workerGroupsOf(registry: readonly CapabilityRecord[]): {
   readonly groups: readonly WorkerGroup[];
@@ -427,7 +430,11 @@ export function workerGroupsOf(registry: readonly CapabilityRecord[]): {
   let invalid = 0;
   for (const record of registry) {
     const key = record.key;
-    const pool = record.pool ?? key;
+    const pool = record.pool;
+    if (pool === undefined || pool.length === 0) {
+      invalid += 1;
+      continue;
+    }
     let entry = byKey.get(key);
     if (!entry) {
       entry = { record, pool, slots: [] };
@@ -822,6 +829,9 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
     const claim = task.claim;
     // 与 A1 认领入口同一句：认领持有中 = 在办、有认领记录、认领记录没过期。
     if (!isPullTask(task) || !isInFlightTask(task) || !claim || claim.expiredAt !== undefined) continue;
+    // 等副驾的不占位（SAC FIX4b · R3-10）：阻塞提问挂起（needs_copilot）的任务不在 worker 手里
+    // 干活，它在「需要你」队列里等回答 —— 继续算它占并发位 / 池位，worker 就被一条没人干的活占死了。
+    if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
     claimedByWorker.set(claim.workerId, (claimedByWorker.get(claim.workerId) ?? 0) + 1);
   }
   const loads = new Map<string, number>();

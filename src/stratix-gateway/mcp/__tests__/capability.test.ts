@@ -286,6 +286,8 @@ describe('MCP 工具面 · 能力登记表', () => {
               image_gen: { native: false, viaTool: 'image_generate', granted: true },
             },
             labels: ['kind:tests'],
+            // FIX4b · R3-08 起 pool 必填：夹具带上 pool，读口不再告警（缺 pool 的迁移行为在 capability-store 测）。
+            pool: 'local',
             evidence: {
               prior: {
                 code: {
@@ -347,7 +349,7 @@ describe('MCP 工具面 · 能力登记表', () => {
             },
             modalities_supported: ['vision', 'image_gen'],
             labels: ['kind:tests'],
-            pool: null,
+            pool: 'local',
             concurrency: null,
             templates: null,
           },

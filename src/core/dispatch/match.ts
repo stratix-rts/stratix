@@ -85,7 +85,7 @@ export interface DispatchWorker {
   /** 能力记录的键（`<通道>+<模型>`）。 */
   readonly capabilityKey: string;
   readonly record: CapabilityRecord;
-  /** 所在的池：记录写了 pool 就是它；没写 ⇒ 自成一个隐式池（键 = 记录键，策略里对它没有约束）。 */
+  /** 所在的池：能力记录的 pool（FIX4b · R3-08 起**必填** —— 缺 pool 的记录不在任何池，不进调度）。 */
   readonly pool: string;
   /** 这个并发位此刻占着几条在办任务（含没消费的唤醒票）：大于 0 = 没空位。 */
   readonly load: number;
@@ -387,7 +387,8 @@ function capabilityBlock(
   // 任何一边判不出族（池不在策略里 / 任务没记实现者）都不排除 —— 没有依据就不硬猜。
   const implementerFamilies = implementerFamiliesOf(task, policy);
   if (implementerFamilies !== null) {
-    const reviewerFamilies = reviewerPoolFamilies(record.pool ?? record.key, policy);
+    // pool 必填（FIX4b · R3-08）：缺 pool 的记录不在任何池，判不出评审族（不回退记录键当池名猜）。
+    const reviewerFamilies = record.pool === undefined ? undefined : reviewerPoolFamilies(record.pool, policy);
     if (reviewerFamilies !== undefined && implementerFamilies.some((one) => reviewerFamilies.includes(one))) {
       return 'family_conflict';
     }
@@ -416,9 +417,8 @@ export function prepareTaskPools(
   const firstChoice = order.find(
     (pool) =>
       poolStructurallyOpen(task, pool, context.policy) &&
-      records.some(
-        (record) => (record.pool ?? record.key) === pool && capabilityBlock(task, record, context.policy) === null
-      )
+      // pool 必填（FIX4b · R3-08）：缺 pool 的记录不属于任何池 ⇒ 永不入选（不再回退「记录键当隐式池」）。
+      records.some((record) => record.pool === pool && capabilityBlock(task, record, context.policy) === null)
   );
   return { order, firstChoice };
 }

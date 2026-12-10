@@ -5,7 +5,8 @@
  *   泵签票 → wake adapter 按 B06a exec 形态起 worker（进程工厂注入假 shim：只记录、不跑真二进制）
  *   → shim 从开工 prompt 里取出票密钥（凭据投递即唤醒）→ worker 用它走 tools/call
  *   stratix_task_claim 认领（拿回 scope_token）→ 带 scope_token 入参 stratix_task_complete 交付放行；
- *   伪令牌被守门拒（task_scope_violation）、任务不受影响。开关关 ⇒ 零进程、事件环与旧行为逐字一致。
+ *   伪令牌被守门拒（task_scope_violation）、任务不受影响。显式 STRATIX_DISPATCH_WAKE=0 ⇒ 零进程、
+ *   事件环与旧行为逐字一致（FIX4b · R3-01 起缺省=开，所以「关」必须显式注入）。
  * 输入：真临时数据目录 + 真登记表 / 策略落盘 + 假 shim 进程工厂 + 真 MCP 协议路径（schema 门 + 信封）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -36,6 +37,7 @@ import { createDefaultMcpServer, type McpServer } from '../../mcp/server';
 import type { ToolCallResult } from '../../mcp/types';
 
 import { createStratixService } from '../stratix-service';
+import { createNodeProcessFactory } from '../../../app/services/cli-transport/node-process';
 
 /** 临时根落在真正的系统 `/tmp`（同 dispatch-pump-wiring.test.ts：TMPDIR 可能被指进别的 git 工作区）。 */
 const SYSTEM_TMP_ROOT = '/tmp';
@@ -115,12 +117,24 @@ function seedPool(root: string): void {
 }
 
 /**
- * 生产同款接线：真 TaskService + 真 pump（wakeEnabled = STRATIX_DISPATCH_WAKE 注入、shim 工厂）
- * + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
+ * 生产同款接线：真 TaskService + 真 pump（wakeEnabled：true/false = 显式注入 1/0、undefined = 不注入走
+ * process.env 即缺省；realWorkerExit = 起一个**真** node 子进程当 worker —— 只验退出闭环，argv 合同
+ * 不在这条用例里）+ shim 工厂 + 真 MCP server 挂同一枚凭据实例（中央守门用的就是它）。
  */
-function rig(wakeEnabled: boolean): Rig {
+function rig(wakeEnabled: boolean | undefined, patch: { readonly realWorkerExit?: boolean } = {}): Rig {
   const root = tempDir();
   const { spawns, factory } = shimFactory();
+  const spawnFactory: ProcessFactory = patch.realWorkerExit
+    ? (command, args, options) => {
+        // 真 spawn：node -e「睡 300ms、吐一行 stdout、exit 0」—— 命令与 argv 合同不验（别处验），只验退出闭环。
+        spawns.push({ command, args, cwd: options.cwd, env: options.env });
+        return createNodeProcessFactory({})(
+          process.execPath,
+          ['-e', `setTimeout(() => { console.log('worker 干了一半就退出'); process.exit(0); }, 300);`],
+          options
+        );
+      }
+    : factory;
   const events: DispatchPumpEvent[] = [];
   const lines: string[] = [];
   // 凭据服务全进程一枚（生产同款）：执行环在认领成功处签发，MCP 守门拿同一实例校验。
@@ -131,8 +145,9 @@ function rig(wakeEnabled: boolean): Rig {
     logger: (line) => lines.push(line),
     dispatchPump: {
       intervalMs: NEVER_MS,
-      ...(wakeEnabled ? { env: { [DISPATCH_WAKE_ENV_VAR]: '1' } } : {}),
-      wakeProcessFactory: factory,
+      // 显式注入 1 / 0；不注入时泵读 process.env（R3-01 起缺省=开）——用例自行清干净环境变量。
+      ...(wakeEnabled === undefined ? {} : { env: { [DISPATCH_WAKE_ENV_VAR]: wakeEnabled ? '1' : '0' } }),
+      wakeProcessFactory: spawnFactory,
       wakeStartupConfirmMs: WINDOW_MS,
       onEvent: (event) => events.push(event),
     },
@@ -148,6 +163,7 @@ function rig(wakeEnabled: boolean): Rig {
       heartbeatPullTask: (taskId) => taskService.heartbeatPullTask(taskId),
       completePullTask: (request) => taskService.completePullTask(request),
       failPullTask: (request) => taskService.failPullTask(request),
+      askPullTaskQuestion: (request) => taskService.askPullTaskQuestion(request),
       taskClaimCredentials,
     })
   );
@@ -173,6 +189,15 @@ async function call(server: McpServer, name: string, args: Record<string, unknow
   }
   const result = response.result as ToolCallResult;
   return { ...(result.structuredContent as Envelope), isError: result.isError === true };
+}
+
+/** 轮询等条件成立（spawn 前有 mkdir 等异步步，不是同步的）。 */
+async function until(check: () => boolean, what: string): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > 2_000) throw new Error(`等待超时：${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
 }
 
 async function successData(server: McpServer, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -253,6 +278,8 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(prompt).toContain(worktreePath);
     expect(prompt).toContain('stratix_task_claim');
     expect(prompt).toContain('scope_token');
+    // 令牌投递闭环（FIX4b · R3-03）：开工 prompt 明确说了「报结局只带 scope_token 就能收尾」。
+    expect(prompt).toContain('报结局只带 scope_token 就能收尾');
     expect(prompt).toContain('stratix_task_complete');
     for (const line of lines) expect(line).not.toContain(ticketSecret);
 
@@ -264,6 +291,21 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(typeof scopeToken).toBe('string');
     expect(String(scopeToken).startsWith('st_')).toBe(true);
     expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'running' });
+
+    // 令牌投递闭环（FIX4b · R3-03）：结局工具**只带令牌**也能收尾 —— 非阻塞提问（第二件结局工具），
+    // 没带 wake_ticket / worker_id / Authorization 头，凭 scope_token 入参认身份；任务继续在办。
+    const asked = await successData(server, 'stratix_task_question', {
+      task_id: queued.id,
+      question: '拿不准错误码放哪个段，先按相对位置钉住继续干',
+      blocking: false,
+      scope_token: scopeToken,
+    });
+    expect(asked).toMatchObject({
+      task_id: queued.id,
+      status: 'running',
+      stage: 'implementing',
+      blocking: false,
+    });
 
     // 伪令牌在守门就被拒（task_scope_violation、isError 信封），任务不受影响。
     const forged = await call(server, 'stratix_task_complete', {
@@ -285,7 +327,7 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     });
   });
 
-  test('开关关（缺省）⇒ 泵照常签票排计划，但 shim 零调用、无 wake_spawned 事件、日志行逐字旧格式', async () => {
+  test('开关显式关（STRATIX_DISPATCH_WAKE=0）⇒ 泵照常签票排计划，但 shim 零调用、无 wake_spawned 事件、日志行逐字旧格式', async () => {
     rigR = rig(false);
     const { root, service, spawns, events, lines } = rigR;
     seedPool(root);
@@ -301,6 +343,76 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([
       `[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=${queued.id}（备选 无）`,
     ]);
+  });
+
+  test('开关缺省（进程环境未设）⇒ 组合根走真唤醒（FIX4b · R3-01）：起 shim → 票认领 → scope_token 交付', async () => {
+    const previous = process.env[DISPATCH_WAKE_ENV_VAR];
+    delete process.env[DISPATCH_WAKE_ENV_VAR];
+    try {
+      rigR = rig(undefined);
+      const { root, service, spawns, events, server } = rigR;
+      seedPool(root);
+      const queued = enqueuePullTask(rigR);
+      const pump = service.dispatchPump;
+      if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+      const report = await pump.tick();
+      if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+      // 缺省 = 真 adapter：一拍就起 shim worker（与显式 1 同一条路径），日志实现彻底退役。
+      expect(report.plans.map((entry) => entry.plan.taskId)).toEqual([queued.id]);
+      await until(() => spawns.length > 0, '等 shim 被 spawn');
+      expect(spawns).toHaveLength(1);
+      expect(spawns[0].command).toBe('openclaw');
+      expect(events.some((event) => event.type === 'task.wake_spawned')).toBe(true);
+
+      // 走完闭环：票密钥认领 → 真 scope_token 入参交付（缺省路径与显式 1 的协议面完全一致）。
+      const prompt = spawns[0].args[spawns[0].args.length - 1];
+      const match = /（密钥 ([^）]+)）/.exec(prompt);
+      if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
+      const claim = await successData(server, 'stratix_task_claim', { wake_ticket: match[1], claim: true });
+      const scopeToken = claim.scope_token;
+      if (typeof scopeToken !== 'string') throw new Error('夹具前置不成立：认领回执没带 scope_token');
+      await successData(server, 'stratix_task_complete', {
+        task_id: queued.id,
+        summary: '缺省开关下的令牌交付',
+        scope_token: scopeToken,
+      });
+      expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'completed' });
+    } finally {
+      if (previous === undefined) delete process.env[DISPATCH_WAKE_ENV_VAR];
+      else process.env[DISPATCH_WAKE_ENV_VAR] = previous;
+    }
+  });
+
+  test('worker 进程真退出没报结局 ⇒ 任务收尾 failed + worker_exited_without_result + attempts+1（FIX4b · R3-02）', async () => {
+    rigR = rig(true, { realWorkerExit: true });
+    const { root, service, spawns, lines, server } = rigR;
+    seedPool(root);
+    const queued = enqueuePullTask(rigR);
+    const pump = service.dispatchPump;
+    if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+    const report = await pump.tick();
+    if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+    expect(spawns).toHaveLength(1);
+    // 真进程在跑（窗口 200ms < 300ms 的子进程寿命 ⇒ 唤醒已成功返回，退出在后面发生）。
+    const prompt = spawns[0].args[spawns[0].args.length - 1];
+    const match = /（密钥 ([^）]+)）/.exec(prompt);
+    if (match === null) throw new Error('夹具前置不成立：prompt 里没有票密钥段');
+    // worker 先认领（真实次序：开工前先认领），然后进程自己退出（没调 complete / fail）。
+    const claim = await successData(server, 'stratix_task_claim', { wake_ticket: match[1], claim: true });
+    expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({
+      status: 'running',
+      pipeline: { attempts: 1 },
+    });
+    const claimEpoch = claim.claim_epoch;
+    if (typeof claimEpoch !== 'number') throw new Error('夹具前置不成立：认领回执没带 claim_epoch');
+    // 等 300ms 的子进程退出 + 泵的退出上报落地（fire-and-forget，要轮询）。
+    await until(() => service.store.getState().tasks?.find((item) => item.id === queued.id)?.status === 'failed', '等退出收尾');
+    const failed = service.store.getState().tasks?.find((item) => item.id === queued.id);
+    expect(failed).toMatchObject({ status: 'failed', pipeline: { attempts: claimEpoch + 1 } });
+    expect(String(failed?.output)).toContain('worker_exited_without_result');
+    expect(String(failed?.output)).toContain('worker 干了一半就退出');
+    // 泵把这次收尾记进了自己的日志（worker 进程退出 … 收尾=failed）。
+    expect(lines.some((line) => line.includes('worker 进程退出') && line.includes('收尾=failed'))).toBe(true);
   });
 });
 

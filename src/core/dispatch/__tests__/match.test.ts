@@ -352,6 +352,16 @@ describe('调度泵匹配：评审任务的实现者族排除（SAC FIX3 · F-11
     // 与档位门同一道（第 2 道）：门号一致。
     expect(matchStage('family_conflict')).toBe(matchStage('tier_insufficient'));
   });
+
+  test('pool 必填（FIX4b · R3-08）：缺 pool 的记录不属于任何池 ⇒ 不进任何首选池判定（不再回退「记录键当隐式池」）', () => {
+    const poolLess = record('ghostless', { key: 'openclaw+ghostless', pool: undefined });
+    // 旧行为会拿记录键 ghostless 当隐式池、给它出首选；现在它谁都不属于 ⇒ 只有它时没有首选。
+    expect(prepareTaskPools(task('t1'), [poolLess, record('mini')], context()).firstChoice).toBe('mini');
+    expect(prepareTaskPools(task('t1'), [poolLess], context()).firstChoice).toBeUndefined();
+    // 评审任务的族排除同口径：缺 pool 判不出评审族 ⇒ 不排除（可选中与否仍由池归属决定）。
+    const review = task('r1', { labels: { kind: 'review' }, reviewOf: { family: 'mini' } });
+    expect(prepareTaskPools(review, [poolLess, record('pro')], context()).firstChoice).toBe('pro');
+  });
 });
 
 describe('调度泵匹配：得分与排序', () => {

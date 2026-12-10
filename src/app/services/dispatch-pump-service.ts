@@ -9,9 +9,10 @@
  * 输出：DispatchPumpService —— start / stop / tick（手动触发一拍）/ snapshot（读口 `GET /api/dispatch/pump`
  *   的数据面）/ httpResponse（与框架无关的响应）。
  * 禁止事项：
- *   1. 缺省真的拉起 worker 进程 —— 唤醒是可注入端口，**缺省**实现只打日志并记一条 `task.wake_planned`
- *      事件；开关 `STRATIX_DISPATCH_WAKE=1`（SAC B05b）才接真唤醒 adapter（src/app/services/wake-adapter.ts，
- *      openclaw 嵌入式 exec 形态、票的 secret 进 prompt）—— 开关关时行为与本注释改前逐字一致；
+ *   1. 重复起 worker 进程 / 起不该起的 —— 缺省 wake 端口是**真唤醒 adapter**（SAC FIX4b · R3-01 起
+ *      `STRATIX_DISPATCH_WAKE` 缺省开，SAC B05b 接的 src/app/services/wake-adapter.ts：openclaw 通道
+ *      嵌入式 exec 形态、票的 secret 进 prompt；其它通道 adapter 如实回 channel_not_supported）；
+ *      显式 `STRATIX_DISPATCH_WAKE=0`（或注入 `wake`）才回退成只打日志的日志实现；
  *   2. 不持有 leader 租约就泵 —— 每拍先取 / 续租约，**写完回读确认**才算持有；stop 时释放；
  *   3. 改任务相位 / 改票台 —— 泵只签票与叫人，认领的裁决在 A1 的引擎（`claimPullTask`）；
  *   4. 定时器泄漏 —— stop 清定时器、释放租约；幂等；拍没跑完时下一拍跳过（不重入）。
@@ -66,7 +67,7 @@ import type { CharacterTask, MissionView } from '../../core/types';
 import { createNodeProcessFactory, type ProcessFactory } from './cli-transport';
 import { createDispatchPolicyService } from './dispatch-policy-service';
 import { createNodeCapabilityStore } from './persistence/capability-store';
-import { createWakeAdapter } from './wake-adapter';
+import { createWakeAdapter, type WakeProcessExitInfo } from './wake-adapter';
 
 /** 缺省节拍（SPEC：10 秒一拍）。 */
 export const DEFAULT_PUMP_INTERVAL_MS = 10_000;
@@ -84,8 +85,8 @@ export const PUMP_WAKE_TICKET_TTL_MS = DEFAULT_CLAIM_LEASE_MS + 10 * 60_000;
 export const MAX_UNMATCHED_SEEN = 1000;
 
 /**
- * 真唤醒的开关环境变量名（SAC B05b）：值为 `1` 才把缺省 wake 端口接成真唤醒 adapter；
- * 不设 / 留空 / 其它取值都走缺省的日志实现（行为与 B05b 之前逐字一致）。
+ * 真唤醒的开关环境变量名（SAC B05b；SAC FIX4b · R3-01 起缺省改「开」）：值为 `0` 才显式关
+ * （回退成只打日志的日志实现）；不设 / 留空 / `1` 都接真唤醒 adapter；其它取值不猜 ⇒ 按关跑并告警。
  */
 export const DISPATCH_WAKE_ENV_VAR = 'STRATIX_DISPATCH_WAKE';
 
@@ -96,14 +97,22 @@ export type WakeSwitchParseResult =
 
 /**
  * 解析 `STRATIX_DISPATCH_WAKE`（**纯函数**，不读环境 —— 取值由调用方传进来）：
- * 缺省 / 空白 ⇒ 关；`1`（首尾空白不计）⇒ 开；其它 ⇒ 失败（错误文案只说规则，**不回显取值**）。
- * why 只认 `1`：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
- * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律当「没开」并告警。
+ * 缺省 / 空白 / `1` ⇒ 开（FIX4b · R3-01：真唤醒是缺省产品路径，openclaw 通道真起进程；
+ * 其它通道在 adapter 里如实回 channel_not_supported）；`0`（首尾空白不计）⇒ 显式关（日志实现）；
+ * 其它 ⇒ 失败（错误文案只说规则，**不回显取值**），按关跑。
+ * why 写歪的取值仍然按关：这是「起不起真 worker 进程」的形态开关，`true` / `yes` 这类写法各人理解不一；
+ * 认错了就是把长跑进程悄悄放出来。拿不准的取值一律不当「开」并告警 —— 缺省开扩大的是「没表态」的情形，
+ * 不是「表了态但写歪」的情形。
  */
 export function parseWakeSwitch(value: string | undefined): WakeSwitchParseResult {
-  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: false };
-  if (value.trim() === '1') return { ok: true, enabled: true };
-  return { ok: false, error: '开关取值非法 —— 只许 1（开）；不设或留空 = 关（唤醒只打日志）' };
+  if (value === undefined || value.trim().length === 0) return { ok: true, enabled: true };
+  const trimmed = value.trim();
+  if (trimmed === '1') return { ok: true, enabled: true };
+  if (trimmed === '0') return { ok: true, enabled: false };
+  return {
+    ok: false,
+    error: '开关取值非法 —— 只许 1（开）/ 0（关）；不设或留空 = 开（缺省真唤醒）',
+  };
 }
 
 /**
@@ -134,6 +143,17 @@ export interface DispatchPumpPorts {
   readonly readPolicy?: () => DispatchPolicy;
   /** 能力登记表（A0）。缺省 = `<dataDir>/capability-registry.json`（每拍读一次，不缓存）。 */
   readonly readRegistry?: () => readonly CapabilityRecord[];
+  /**
+   * 回合收尾裁决口（SAC FIX4b · R3-02）：真唤醒起的 worker 进程退出且没留显式结局时，
+   * 泵代它调这一口（taskService.endPullTaskRound ⇒ failed + worker_exited_without_result）。
+   * 结构化类型（不 import task-service）：组合根递 `executionLoop.endPullTaskRound` 即可。
+   * 不给这一口 ⇒ 退出上报退化为只移除在跑登记（B05b 的旧行为）。
+   */
+  readonly endPullTaskRound?: (request: {
+    readonly taskId: string;
+    readonly outputTail: string;
+    readonly claimEpoch?: number;
+  }) => unknown;
 }
 
 /** 组合根可给的泵设置（StratixServiceOptions.dispatchPump 与这里同一个形状）。 */
@@ -465,17 +485,43 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
       ? { startupConfirmMs: options.wakeStartupConfirmMs }
       : {}),
     ...(options.logger ? { logger: options.logger } : {}),
+    ...(options.ports.endPullTaskRound !== undefined
+      ? {
+          // 进程退出有人管（SAC FIX4b · R3-02）：worker 没留显式结局就退出 ⇒ 泵代它收尾。
+          // 已显式 complete/fail / 提问挂起 / 被重新认领的，裁决口自己会回 kept（不误伤）。
+          onProcessExit: (info: WakeProcessExitInfo): void => {
+            const outcome = options.ports.endPullTaskRound?.({
+              taskId: info.taskId,
+              outputTail: info.outputTail,
+            }) as { readonly action?: string } | undefined;
+            logger(
+              `[dispatch-pump] worker 进程退出 任务=${info.taskId} worker=${info.workerId} exit=${info.exitCode}` +
+                ` 收尾=${outcome && typeof outcome === 'object' && outcome.action === 'failed' ? 'failed(无结局)' : 'kept(已有结局/提问挂起/不在办)'}`
+            );
+          },
+        }
+      : {}),
   }) : logOnlyWake);
   const onEvent = options.onEvent;
 
   const policyService =
     options.ports.readPolicy === undefined ? createDispatchPolicyService({ dataDir: options.dataDir, warn }) : null;
+  const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
   const capabilityStore =
-    options.ports.readRegistry === undefined ? createNodeCapabilityStore({ dataDir: options.dataDir, logger: warn }) : null;
+    options.ports.readRegistry === undefined
+      ? createNodeCapabilityStore({
+          dataDir: options.dataDir,
+          logger: warn,
+          // pool 必填（SAC FIX4b · R3-08）：缺 pool 的存量记录按策略的第一个池回填（迁移），读口告警带 pool_required。
+          defaultPool: () => {
+            const pools = readPolicy().pools;
+            return pools === undefined ? undefined : Object.keys(pools)[0];
+          },
+        })
+      : null;
   // 副驾事件包存档（SAC D11 ③）：懒加载落盘件 —— 构造与每拍都不碰磁盘，第一条包写入时才读档。
   const copilotEvents =
     options.copilotEvents ?? createNodeCopilotEventArchive({ dataDir: options.dataDir, logger: warn });
-  const readPolicy = options.ports.readPolicy ?? ((): DispatchPolicy => policyService?.get().policy ?? defaultPolicy());
   const readRegistry =
     options.ports.readRegistry ?? ((): readonly CapabilityRecord[] => capabilityStore?.load().records ?? []);
   const readBreaker = options.ports.rateLimitSnapshot ?? ((): PumpBreakerSnapshot => ({ channels: [], now: now() }));

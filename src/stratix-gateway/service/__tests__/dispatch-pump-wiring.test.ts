@@ -7,7 +7,8 @@
  *   ④ 端到端：泵按数据目录里的登记表（A0）与策略（A2）给排队中的拉取式任务签票，
  *      worker 拿这张票来认领 —— A1 的真认领入口（同一个 taskService 实例的票台）认。
  *   ⑤ F-06：开关 `STRATIX_DISPATCH_PUMP`（缺省开、明确写「关」才关）/ `dispatchPump: false` 显式关 /
- *      boot 链路（index.ts → boot.ts → createStratixService）缺省就把泵挂上、stop 收干净 / wake 仍是日志实现。
+ *      boot 链路（index.ts → boot.ts → createStratixService）缺省就把泵挂上、stop 收干净 /
+ *      wake 缺省是真唤醒 adapter（FIX4b · R3-01：STRATIX_DISPATCH_WAKE 缺省开），显式写 0 才回退日志实现。
  * 输入：真临时目录 + 真 boot（createStratixService / bootStratixService）+ 只记录的假唤醒端口（不调真 CLI、不起真 worker）。
  * 输出：jest 断言。
  */
@@ -16,18 +17,28 @@ import fs from 'fs';
 import path from 'path';
 
 import { parseCapabilityRecord } from '../../../core/capability';
-import { LEADER_LEASE_FILE } from '../../../core/dispatch';
+import { LEADER_LEASE_FILE, type DispatchPumpEvent } from '../../../core/dispatch';
 import { defaultPolicy, type DispatchPolicy } from '../../../core/dispatch-policy';
 import { resetBus } from '../../../core/bus';
 import { createStore } from '../../../core/store';
 import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 
 import type { TaskTransportFactory } from '../../../app/services/task-service';
+import type { ProcessFactory } from '../../../app/services/cli-transport/transport';
 import { createDispatchPolicyService } from '../../../app/services/dispatch-policy-service';
-import { DEFAULT_PUMP_INTERVAL_MS } from '../../../app/services/dispatch-pump-service';
+import { DEFAULT_PUMP_INTERVAL_MS, DISPATCH_WAKE_ENV_VAR } from '../../../app/services/dispatch-pump-service';
 import { createNodeCapabilityStore } from '../../../app/services/persistence/capability-store';
 import type { IssuedWakeTicket } from '../../../core/task';
 import type { WakePlan } from '../../../core/dispatch';
+
+/** 轮询等条件成立（spawn 前有 mkdir 等异步步，不是同步的）。 */
+async function until(check: () => boolean, what: string): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > 2_000) throw new Error(`等待超时：${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
 
 import { bootStratixService } from '../boot';
 import {
@@ -242,12 +253,52 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
     }
   });
 
-  test('F-06 wake 端口仍是日志实现：缺省接线下一拍签了票，唤醒只落一行日志（不调真 worker）', async () => {
+  /** 设 / 还原 wake 开关（同 withPumpSwitch：进程级环境变量，用完必须还原）。 */
+  function withWakeSwitch<T>(raw: string | undefined, run: () => T): T {
+    const previous = process.env[DISPATCH_WAKE_ENV_VAR];
+    if (raw === undefined) delete process.env[DISPATCH_WAKE_ENV_VAR];
+    else process.env[DISPATCH_WAKE_ENV_VAR] = raw;
+    try {
+      return run();
+    } finally {
+      if (previous === undefined) delete process.env[DISPATCH_WAKE_ENV_VAR];
+      else process.env[DISPATCH_WAKE_ENV_VAR] = previous;
+    }
+  }
+
+  /** 假 wake 进程工厂：记 spawn、回一个永不退出的句柄（启动确认靠窗口超时回成功）。 */
+  function fakeWakeFactory(): {
+    readonly spawns: { readonly command: string; readonly args: readonly string[]; readonly cwd?: string }[];
+    readonly factory: ProcessFactory;
+  } {
+    const spawns: { command: string; args: readonly string[]; cwd?: string }[] = [];
+    const factory: ProcessFactory = (command, args, options) => {
+      spawns.push({ command, args, cwd: options.cwd });
+      return {
+        stdout: (async function* () {
+          /* 不产生输出 */
+        })(),
+        stderr: (async function* () {
+          /* 不产生输出 */
+        })(),
+        exit: new Promise<number>(() => {
+          /* 永不退出：窗口过后 adapter 视为唤醒成功 */
+        }),
+        killTree: () => {
+          /* 测试里不用 */
+        },
+      };
+    };
+    return { spawns, factory };
+  }
+
+  test('F-06 wake 端口日志实现（显式 STRATIX_DISPATCH_WAKE=0）：缺省接线下一拍签了票，唤醒只落一行日志（不调真 worker）', async () => {
     const lines: string[] = [];
     const service = createStratixService({
       store: createStore(),
       taskExecution: { createTransport: idleTransport, dataDir: root },
       logger: (line) => lines.push(line),
+      dispatchPump: { env: { [DISPATCH_WAKE_ENV_VAR]: '0' } },
     });
     try {
       const pump = service.dispatchPump;
@@ -261,6 +312,53 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
     } finally {
       service.stop();
     }
+  });
+
+  test('F-06 wake 缺省开（FIX4b · R3-01）：缺省接线（不注开关、进程环境未设）走真唤醒 adapter —— shim 起进程、记 wake_spawned、stop 起停干净', async () => {
+    withWakeSwitch(undefined, async () => {
+      const { spawns, factory } = fakeWakeFactory();
+      const lines: string[] = [];
+      const events: DispatchPumpEvent[] = [];
+      const service = createStratixService({
+        store: createStore(),
+        taskExecution: { createTransport: idleTransport, dataDir: root },
+        logger: (line) => lines.push(line),
+        dispatchPump: {
+          intervalMs: NEVER_MS,
+          wakeProcessFactory: factory,
+          wakeStartupConfirmMs: 50,
+          onEvent: (event) => events.push(event),
+        },
+      });
+      try {
+        const pump = service.dispatchPump;
+        if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+        const taskId = seedPoolWithQueuedTask(service);
+        const report = await pump.tick();
+        expect(report?.plans.map((entry) => entry.plan.taskId)).toEqual([taskId]);
+        // 真 adapter：spawn 出 openclaw exec、worktree 目录落盘、wake_spawned 入事件环；日志实现那行没了。
+        await until(() => spawns.length > 0, '等 wake adapter 起 shim worker');
+        expect(spawns).toHaveLength(1);
+        expect(spawns[0].command).toBe('openclaw');
+        expect(spawns[0].args[0]).toBe('agent');
+        expect(spawns[0].args[1]).toBe('exec');
+        const worktreePath = path.join(root, 'task-workspaces', taskId, 'worktree');
+        expect(spawns[0].cwd).toBe(worktreePath);
+        expect(fs.existsSync(worktreePath)).toBe(true);
+        const spawned = events.find(
+          (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned'
+        );
+        expect(spawned).toMatchObject({ taskId, workerId: 'openclaw+mini#0', channel: 'openclaw' });
+        expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([]);
+        // 起停干净：stop 停泵、释放租约，第二次 stop 幂等不抛。
+        service.stop();
+        service.stop();
+        expect(pump.snapshot().running).toBe(false);
+        expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+      } finally {
+        service.stop();
+      }
+    });
   });
 
   test('F-06 开关 STRATIX_DISPATCH_PUMP：明确写「关」才关（压过显式设置）并如实告警；没设 / 写别的值照常起', () => {
