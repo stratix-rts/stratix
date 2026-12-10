@@ -50,12 +50,21 @@ export const DISPATCH_POLICY_TIERS: readonly DispatchPolicyTier[] = [
   'unknown',
 ];
 
-/** 一个池：包含哪些模型族、同时能跑几个。 */
+/** 一个池：包含哪些模型族、同时能跑几个、可选的池级唤醒间隔。 */
 export interface DispatchPolicyPool {
-  /** 模型族（按提供方分族，如 qwen / minimax / glm）；一个 worker 属于哪个池看它的模型落在哪一族。 */
+  /**
+   * 模型族（按提供方分族，如 qwen / minimax / glm）：这个池收哪些族的模型。
+   * 消费者是评审任务的实现者族排除（`core/dispatch/match.ts`，SAC FIX3 · F-11）——
+   * 池归属仍由 worker 画像上的 `pool` 标注逐字决定（A2-4 的口径），不看模型落在哪一族。
+   */
   readonly modelFamilies: readonly string[];
   /** 这个池同时最多在跑几个任务（正整数）。 */
   readonly concurrency: number;
+  /**
+   * 这个池两次唤醒之间的最小间隔（毫秒，正数；SAC FIX3 · A2-5，B05 第 4 条「每个池的唤醒间隔
+   * 来自策略」）。不写 = 用泵的全局可调项（`tuning.poolWakeIntervalMs`，服务按节拍填）。
+   */
+  readonly wakeIntervalMs?: number;
 }
 
 /** 谁先领。 */

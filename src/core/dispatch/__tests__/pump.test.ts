@@ -370,6 +370,89 @@ describe('调度泵决策：策略门（SPEC 验收点名）', () => {
     );
     expect(workersOf(later.plans)).toEqual(['openclaw+mini#0']);
   });
+
+  test('每池唤醒间隔（SAC FIX3 · A2-5）：策略 pools.*.wakeIntervalMs 各自生效；没写的池回落全局可调项', () => {
+    const tuning: PumpTuning = { ...DEFAULT_PUMP_TUNING, poolWakeIntervalMs: 9_000 };
+    const policy = policyWith({
+      respectPoolHint: true,
+      pools: {
+        mini: { modelFamilies: ['mini'], concurrency: 4, wakeIntervalMs: 1_000 },
+        pro: { modelFamilies: ['pro'], concurrency: 2, wakeIntervalMs: 50_000 },
+      },
+    });
+    const throttledOf = (decision: { poolViews: ReturnType<typeof decide>['poolViews'] }, name: string): number =>
+      decision.poolViews.find((view) => view.pool === name)?.throttledUntil ?? -1;
+
+    // 同一拍里两个池各派一条（各自的任务只点名自己的池）：拍后的池视图按各自的间隔节流
+    // —— mini 1 秒、pro 50 秒，全局的 9 秒这两个池都不再用。
+    const first = decide(
+      state({ tasks: [task('t1', { poolHint: ['mini'] }), task('t2', { poolHint: ['pro'] })], policy }),
+      T0,
+      tuning
+    );
+    expect(ids(first.plans).sort()).toEqual(['t1', 't2']);
+    expect(throttledOf(first, 'mini')).toBe(T0 + 1_000);
+    expect(throttledOf(first, 'pro')).toBe(T0 + 50_000);
+
+    // +2 秒逐池验行为：mini 的间隔（1 秒）已过 ⇒ 照常再叫；pro 的间隔（50 秒）没过 ⇒ 池门拦下
+    // （登记表只留被测池的记录，blocked 才干净地落在 pool_throttled）。
+    const againMini = decide(
+      state({
+        tasks: [task('t1', { poolHint: ['mini'] })],
+        policy,
+        registry: [record('mini')],
+        pools: first.pools,
+        workerWakeAt: first.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(ids(againMini.plans)).toEqual(['t1']);
+    const againPro = decide(
+      state({
+        tasks: [task('t2', { poolHint: ['pro'] })],
+        policy,
+        registry: [record('pro')],
+        pools: first.pools,
+        workerWakeAt: first.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(againPro.plans).toEqual([]);
+    expect(againPro.summary.blocked).toEqual({ pool_throttled: 1 });
+    // 没派成的池节流不动：pro 的 throttledUntil 还是第一拍的 T0 + 50 秒。
+    expect(throttledOf(againPro, 'pro')).toBe(T0 + 50_000);
+
+    // 回落：同一个池删掉 wakeIntervalMs 再走一遍 ⇒ 用全局可调项（9 秒），+2 秒醒不了。
+    const fallbackPolicy = policyWith({
+      respectPoolHint: true,
+      pools: {
+        mini: { modelFamilies: ['mini'], concurrency: 4, wakeIntervalMs: 1_000 },
+        pro: { modelFamilies: ['pro'], concurrency: 2 },
+      },
+    });
+    const fbFirst = decide(
+      state({ tasks: [task('t2', { poolHint: ['pro'] })], policy: fallbackPolicy, registry: [record('pro')] }),
+      T0,
+      tuning
+    );
+    expect(fbFirst.plans).toHaveLength(1);
+    const fbAgain = decide(
+      state({
+        tasks: [task('t2', { poolHint: ['pro'] })],
+        policy: fallbackPolicy,
+        registry: [record('pro')],
+        pools: fbFirst.pools,
+        workerWakeAt: fbFirst.workerWakeAt,
+      }),
+      T0 + 2_000,
+      tuning
+    );
+    expect(fbAgain.plans).toEqual([]);
+    expect(fbAgain.summary.blocked).toEqual({ pool_throttled: 1 });
+    expect(throttledOf(fbAgain, 'pro')).toBe(T0 + 9_000);
+  });
 });
 
 describe('调度泵决策：唤醒票与软预留', () => {

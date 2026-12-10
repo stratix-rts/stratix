@@ -108,8 +108,8 @@ export interface PumpTuning {
   /** 一拍最多派几条唤醒计划。 */
   readonly maxPlansPerTick: number;
   /**
-   * 池级唤醒间隔：同一个池两次唤醒之间至少隔多久（防一拍里把整池叫醒）。0 = 不节流。
-   * why 不从策略取：A2 的池只有 modelFamilies / concurrency 两项，没有唤醒间隔。
+   * 池级唤醒间隔的全局回落值：池自己没写 `pools.*.wakeIntervalMs`（A2，SAC FIX3 · A2-5）时用这个。
+   * 同一个池两次唤醒之间至少隔多久（防一拍里把整池叫醒）。0 = 不节流。
    */
   readonly poolWakeIntervalMs: number;
   /** 退避起步时长（SPEC：缺省 60 秒）。 */
@@ -500,6 +500,14 @@ export function poolCapacityOf(pool: string, policy: DispatchPolicy, groups: rea
 }
 
 /**
+ * 池的唤醒间隔：策略的 `pools.*.wakeIntervalMs`（SAC FIX3 · A2-5，B05 第 4 条）；
+ * 策略里没写这个池或池里没写这一项 ⇒ 回落全局可调项（服务按节拍填）。
+ */
+export function poolWakeIntervalMsOf(pool: string, policy: DispatchPolicy, tuning: PumpTuning): number {
+  return policy.pools?.[pool]?.wakeIntervalMs ?? tuning.poolWakeIntervalMs;
+}
+
+/**
  * 把一个池的运行态往前走一格（纯函数：返回下一拍的状态，不改入参）。规则见文件头。
  *
  * @param previous 上一拍的运行态（第一拍 = undefined）。
@@ -846,7 +854,10 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
       breakerUntil,
       probeBusy: runtime.probeStartedAt !== null,
       spent: state.spend?.[pool] ?? 0,
-      throttledUntil: runtime.lastWakeAt === null ? 0 : runtime.lastWakeAt + tuning.poolWakeIntervalMs,
+      throttledUntil:
+        runtime.lastWakeAt === null
+          ? 0
+          : runtime.lastWakeAt + poolWakeIntervalMsOf(pool, policy, tuning),
     };
   }
   // 拍内的工作副本：每成交一条就改这里（后面的任务看到的是拍内的新状态）。
@@ -1001,7 +1012,7 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
       ...livePools[pool],
       inFlight: livePools[pool].inFlight + 1,
       probeBusy: effect.probeStartedAt !== null,
-      throttledUntil: now + tuning.poolWakeIntervalMs,
+      throttledUntil: now + poolWakeIntervalMsOf(pool, policy, tuning),
     };
   }
 
