@@ -15,7 +15,8 @@
  *   2. 在这里做 IO / 摸时钟 / 生成随机数 —— updatedAt 由调用方给，notes 的时刻戳由 CLI 盖；
  *   3. 改 md 段落顺序或字段名 —— 固定段落是「机器可切」的合同：第一行标题带 taskId
  *      （`grep -l <taskId> ledger/tasks/` 一发命中），`- phase:` 等 key: value 行是 list 的解析面；
- *   4. 编造缺字段 —— 字段不存在渲染 `—`（对 schema v20 的 goal 列 tolerant 的同一纪律）。
+ *   4. 编造缺字段 —— 字段不存在渲染 `—`（对 schema v20 的 goal 列 / v21 的 link 列
+ *      tolerant 的同一纪律）。
  *
  * ============ 为什么 trail 从任务行自身派生（而不是读会话事件）============
  * session_events 有按副本容量滚动归档的清理（session-event-archive 会删行）——拿它当 trail
@@ -34,7 +35,7 @@
 /** 标题 / goalText 单行渲染的码点上限（超出截断加省略号 —— md 行不折行，机器可切的前提）。 */
 export const LEDGER_LINE_TEXT_MAX_LEN = 80;
 
-/** trail 摘要行数上限（合同：最近 3 轮）。 */
+/** trail 摘要行数上限（合同：最近 3 轮 —— 超出时保留**最新** 3 条，`recent trail` 的语义）。 */
 export const LEDGER_TRAIL_MAX_LINES = 3;
 
 /** trail 单行的码点上限（err 摘要来源是自由文本，必须掐头）。 */
@@ -77,7 +78,7 @@ export interface LedgerTaskRow {
   readonly reportPath?: string;
   readonly goalText?: string;
   readonly goalPhase?: string;
-  /** 轨迹摘要行（≤ LEDGER_TRAIL_MAX_LINES 条；映射层从任务行自身派生，见文件头）。 */
+  /** 轨迹摘要行（最新 LEDGER_TRAIL_MAX_LINES 条；映射层从任务行自身派生，见文件头）。 */
   readonly trail?: readonly string[];
   /** 最后更新时刻（epoch ms）→ 渲染成 ISO。 */
   readonly updatedAt: number;
@@ -116,6 +117,16 @@ export interface LedgerTaskSourceRecord {
   /** E15 的目标字段（v20 之前不存在）：给了就渲染，缺省 `—`。 */
   readonly goalText?: string;
   readonly goalPhase?: string;
+  /**
+   * E16 的工作链记录（v21 之前不存在）：给了就派生 trail 的链行，缺省无行。
+   * 形状是 TaskLinkRecord 的结构子集（本文件零 import，见文件头禁止事项 1）。
+   */
+  readonly link?: {
+    readonly linkId: string;
+    readonly state: string;
+    readonly rounds: number;
+    readonly sessionId?: string;
+  };
 }
 
 // ============================================================================
@@ -172,7 +183,7 @@ function toIso(epochMs: number): string {
  *   第 6 行   `- goal: <goalPhase|—> <goalText 首行|—>`
  *   第 7 行   `- updated_at: <ISO>`
  *   第 8 行   `## recent trail`
- *   随后      ≤3 条 `- …` 摘要行；没有轨迹时一条 `- （无）`（合同：没有写「（无）」）
+ *   随后      最新 ≤3 条 `- …` 摘要行；没有轨迹时一条 `- （无）`（合同：没有写「（无）」）
  */
 export function renderLedgerTask(row: LedgerTaskRow): string {
   const title = row.title.trim().length > 0 ? fitLine(row.title) : MISSING_TITLE;
@@ -194,10 +205,12 @@ export function renderLedgerTask(row: LedgerTaskRow): string {
     `- updated_at: ${toIso(row.updatedAt)}`,
     '## recent trail',
   ];
+  // 「recent」语义：超过上限时保留**最新**的 3 条（派生序即时间序，见 ledgerTaskRowFromRecord）
+  // —— E16 起每任务可有 4 类轨迹行（认领/阶段/链/结局），掐头的应是「最旧」。
   const trail = (row.trail ?? [])
     .map((line) => toSingleLine(line))
     .filter((line) => line.length > 0)
-    .slice(0, LEDGER_TRAIL_MAX_LINES);
+    .slice(-LEDGER_TRAIL_MAX_LINES);
   if (trail.length === 0) {
     lines.push('- （无）');
   } else {
@@ -250,6 +263,20 @@ function trailPipelineLine(pipeline: NonNullable<LedgerTaskSourceRecord['pipelin
   return line;
 }
 
+/** trail 的链行（SAC E16）：链在档才有；linkId / state 都可用才渲染（DAO 形状粗筛纪律同上）。 */
+function trailLinkLine(link: NonNullable<LedgerTaskSourceRecord['link']>): string | null {
+  const linkId = typeof link.linkId === 'string' ? toSingleLine(link.linkId) : '';
+  const state = typeof link.state === 'string' ? toSingleLine(link.state) : '';
+  if (linkId.length === 0 || state.length === 0) return null;
+  const rounds =
+    typeof link.rounds === 'number' && Number.isFinite(link.rounds) ? link.rounds : '?';
+  let line = `link ${linkId} state=${state} rounds=${rounds}`;
+  if (link.sessionId !== undefined && link.sessionId.length > 0) {
+    line += ` session=${toSingleLine(link.sessionId)}`;
+  }
+  return line;
+}
+
 /** trail 的结局行（终态才有；时刻用收尾时间戳）。 */
 function trailOutcomeLine(record: LedgerTaskSourceRecord): string | null {
   if (!TERMINAL_STATUSES.has(record.status)) return null;
@@ -258,8 +285,8 @@ function trailOutcomeLine(record: LedgerTaskSourceRecord): string | null {
 }
 
 /**
- * 现有任务行 → 投影输入行（纯函数）。trail 从行自带的 claim / pipeline / 终态派生
- * （≤3 条，按认领 → 阶段 → 结局的时间语义排；理由见文件头「为什么 trail 从任务行自身派生」）。
+ * 现有任务行 → 投影输入行（纯函数）。trail 从行自带的 claim / pipeline / link / 终态派生
+ * （按认领 → 阶段 → 链 → 结局的时间语义排；理由见文件头「为什么 trail 从任务行自身派生」）。
  * specPath / reportPath / dependsOn 现场没有对应列（spec 全文在 task_meta、报告在消息表），
  * 恒缺省 → 渲染 `—`；等后续域真有了来源再补映射，不提前编路径。
  */
@@ -269,6 +296,8 @@ export function ledgerTaskRowFromRecord(record: LedgerTaskSourceRecord): LedgerT
   if (claimLine) trail.push(claimLine);
   const stageLine = record.pipeline ? trailPipelineLine(record.pipeline) : null;
   if (stageLine) trail.push(stageLine);
+  const linkLine = record.link ? trailLinkLine(record.link) : null;
+  if (linkLine) trail.push(linkLine);
   const outcome = trailOutcomeLine(record);
   if (outcome) trail.push(outcome);
   return {

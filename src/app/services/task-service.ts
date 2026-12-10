@@ -245,6 +245,7 @@ import type {
   TaskFamily,
   TaskGoal,
   TaskLabels,
+  TaskLinkRecord,
   TaskPipeline,
   TaskRisk,
   TaskSource,
@@ -415,6 +416,12 @@ export interface TaskPersistRecord {
    * goal.phase 是 goal 自己的相位（GOAL_PHASES），**不是**任务相位。
    */
   readonly goal?: TaskGoal;
+  /**
+   * 工作链在档记录（SAC E16）：落库层落进 character_tasks.link 列（一段 JSON）。
+   * 与 core 的 CharacterTask.link 一一对应，随快照搬运；缺省 = 无链（不在任何衔接判定里）。
+   * link.state 是链自己的状态词表（LINK_STATES），**不是**任务相位。
+   */
+  readonly link?: TaskLinkRecord;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -1539,6 +1546,9 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     //   状态机每次推进都经 store 快照走这里，与相位快照同一张车；旧写方无此键时 DAO 的
     //   COALESCE 保护库里的值不被清掉。
     ...(task.goal !== undefined ? { goal: task.goal } : {}),
+    // 工作链（SAC E16）：链记录与 goal 同一张车 —— 结算位的链推进经 store 快照走这里落库；
+    //   旧写方无此键时 DAO 的 COALESCE 保护库里的值不被清掉。
+    ...(task.link !== undefined ? { link: task.link } : {}),
   };
 }
 

@@ -3,7 +3,9 @@
  *   argv 契约（B06a 嵌入式 exec 形态：`agent exec` / `--cwd` 钉 worktree / `--model` / `--config-override`
  *   / `--` 后接 prompt）、prompt 合同（票 id + 密钥、任务 id 与标题、worktree 路径、交付协议、≤4000 字）、
  *   TMPDIR 钉数据目录、目录先建出来、重试一次（第二次成功 / 两次都败）、channel_not_supported、
- *   任务缺失、同一计划不重复唤醒、启动确认（窗口内退出非 0 失败 / 退出 0 或仍在跑成功）。
+ *   任务缺失、同一计划不重复唤醒、启动确认（窗口内退出非 0 失败 / 退出 0 或仍在跑成功）、
+ *   会话复用开关与池级决策（E14）、工作链衔接四形态（E16：continue 降级明说 / reapproach 关链
+ *   + 结算开新链 / RETAINED 池 TTL 过期销毁 / 开关 off 全冷启动逐字节快照）。
  * 输入：注入的假进程工厂（记录 spawn 并回可结算的句柄）+ 系统 /tmp 下的临时数据目录 + 任务夹具。
  * 输出：jest 断言。
  * 禁止事项：
@@ -17,8 +19,9 @@ import path from 'path';
 
 import { parseCapabilityKey } from '../../core/capability';
 import type { WakePlan } from '../../core/dispatch';
+import { approachFingerprintOf } from '../../core/link';
 import type { IssuedWakeTicket } from '../../core/task';
-import type { CharacterTask } from '../../core/types';
+import type { CharacterTask, TaskLinkRecord } from '../../core/types';
 import { buildOpenclawExecArgs } from '../services/cli-transport/adapters/openclaw';
 import { PID_NAMESPACE_GUARD_ARGV0 } from '../services/cli-transport/pid-namespace-command';
 import type { CliProcessHandle } from '../services/cli-transport/transport';
@@ -151,6 +154,10 @@ function rig(
   patch: {
     readonly onProcessExit?: (info: WakeProcessExitInfo) => void | Promise<void>;
     readonly env?: Readonly<Record<string, string | undefined>>;
+    /** 时钟注入（E16 TTL 用例拨时钟用）。 */
+    readonly now?: () => number;
+    /** RETAIN_TTL_MS 覆盖（E16 TTL 用例）。 */
+    readonly retainTtlMs?: number;
   } = {}
 ): Rig {
   const dataDir = tempDir();
@@ -168,6 +175,8 @@ function rig(
     // 沙箱形态（缺省开）另有专门的一组用例，见文件末尾的 describe（SAC B06b）。
     env: patch.env ?? { STRATIX_SANDBOX_RO: '0' },
     ...(patch.onProcessExit !== undefined ? { onProcessExit: patch.onProcessExit } : {}),
+    ...(patch.now !== undefined ? { now: patch.now } : {}),
+    ...(patch.retainTtlMs !== undefined ? { retainTtlMs: patch.retainTtlMs } : {}),
   });
   return { dataDir, spawns, wake, logLines, tasks };
 }
@@ -496,7 +505,7 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
 });
 
 // ============================================================================
-// 会话复用（SAC E14 · STRATIX_SESSION_REUSE，缺省 off）
+// 会话复用（SAC E14 池级 + E16 链级 · STRATIX_SESSION_REUSE，E16 起缺省 on）
 // ============================================================================
 
 /**
@@ -516,11 +525,12 @@ function envelopeLines(sessionId: string, final = '做完了'): readonly string[
   ];
 }
 
-describe('真唤醒 adapter：会话复用开关解析（SAC E14 · parseSessionReuseSwitch）', () => {
-  test('没设 / 空串 ⇒ 关（缺省 off，无告警）；`0` ⇒ 关；`1` ⇒ 开', () => {
-    expect(parseSessionReuseSwitch(undefined)).toEqual({ enabled: false });
-    expect(parseSessionReuseSwitch('')).toEqual({ enabled: false });
-    expect(parseSessionReuseSwitch('   ')).toEqual({ enabled: false });
+describe('真唤醒 adapter：会话复用开关解析（SAC E14/E16 · parseSessionReuseSwitch）', () => {
+  // E16 合同：缺省从 off 翻转为 on（语义升级为「池级 + 链级」完整口径）；显式 `=0` 仍是全链路冷启动。
+  test('没设 / 空串 ⇒ 开（E16 起缺省 on，无告警）；`1` ⇒ 开；`0` ⇒ 关', () => {
+    expect(parseSessionReuseSwitch(undefined)).toEqual({ enabled: true });
+    expect(parseSessionReuseSwitch('')).toEqual({ enabled: true });
+    expect(parseSessionReuseSwitch('   ')).toEqual({ enabled: true });
     expect(parseSessionReuseSwitch('0')).toEqual({ enabled: false });
     expect(parseSessionReuseSwitch('1')).toEqual({ enabled: true });
     expect(parseSessionReuseSwitch(' 1 ')).toEqual({ enabled: true });
@@ -549,17 +559,22 @@ describe('真唤醒 adapter：会话复用接线（SAC E14）', () => {
   const decisionLogs = (lines: readonly string[]): string[] =>
     lines.filter((line) => line.startsWith(DECISION_LOG_PREFIX));
 
-  test('开关 off（没设 / =0）⇒ 快照：argv 与现状 exec 形态逐字节一致，且一条决策日志都没有', async () => {
-    for (const env of [{ STRATIX_SANDBOX_RO: '0' }, { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '0' }]) {
-      const rigO = rig({ env });
-      await rigO.wake(plan('task_a'), TICKET);
-      const spawn = rigO.spawns[0];
-      const prompt = spawn.args[spawn.args.length - 1];
-      expect(spawn.args).toEqual(
-        buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigO.dataDir, 'task_a'), model: 'mini' })
-      );
-      expect(decisionLogs(rigO.logLines)).toEqual([]);
-    }
+  test('开关 off（显式 =0）⇒ 快照：argv 与 E16 之前的 exec 形态逐字节一致，且一条决策日志都没有', async () => {
+    const rigO = rig({ env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '0' } });
+    await rigO.wake(plan('task_a'), TICKET);
+    const spawn = rigO.spawns[0];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigO.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(decisionLogs(rigO.logLines)).toEqual([]);
+  });
+
+  test('缺省 on（没设 STRATIX_SESSION_REUSE）⇒ 池级决策照跑：无登记判 cold（E14 行为成为缺省）', async () => {
+    const rigD = rig({ env: { STRATIX_SANDBOX_RO: '0' } });
+    await rigD.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigD.logLines)).toHaveLength(1);
+    expect(decisionLogs(rigD.logLines)[0]).toContain('= cold');
   });
 
   test('开关取值写歪 ⇒ 告警一行 + 按关处理（无决策日志）', async () => {
@@ -678,7 +693,7 @@ describe('真唤醒 adapter：会话复用接线（SAC E14）', () => {
   });
 
   test('开关 off ⇒ 登记完全不维护：跑完带信封退出也不产生任何决策日志', async () => {
-    const rigD = rig({ env: { STRATIX_SANDBOX_RO: '0' } });
+    const rigD = rig({ env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '0' } });
     const first = rigD.wake(plan('task_a'), TICKET);
     await untilSpawns(rigD.spawns, 1);
     for (const line of envelopeLines('sess-e14-off')) rigD.spawns[0].handle.writeOut(line);
@@ -687,5 +702,222 @@ describe('真唤醒 adapter：会话复用接线（SAC E14）', () => {
     await first;
     await rigD.wake(plan('task_a'), TICKET);
     expect(decisionLogs(rigD.logLines)).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 工作链衔接（SAC E16 · 链判定 / RETAINED 池 TTL / 判定位与结算位的分工）
+// ============================================================================
+
+describe('真唤醒 adapter：工作链衔接（SAC E16）', () => {
+  afterEach(() => {
+    for (const dir of rigRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** task_a 的 spec.text（rig 任务夹具的落库格式）⇒ 思路指纹的输入（同 adapter 的口径）。 */
+  const TASK_A_TEXT = '# 给网关补错误码\n\n正文';
+
+  /** 链记录夹具：taskId 固定 task_a，指纹按夹具文本现算。 */
+  function linkOf(patch: Partial<TaskLinkRecord> = {}): TaskLinkRecord {
+    return {
+      linkId: 'lnk_e16_a',
+      taskId: 'task_a',
+      approachFingerprint: approachFingerprintOf(TASK_A_TEXT),
+      sessionId: 'sess-e16-1',
+      scoreHistory: [],
+      rounds: 2,
+      state: 'open',
+      createdAt: 1_000,
+      ...patch,
+    };
+  }
+
+  /** 链接线 rig：链三口（读 / 写 / 分数）+ 可拨时钟（TTL 与 closedAt / createdAt 的确定性断言用）。 */
+  function chainRig(
+    patch: {
+      readonly env?: Readonly<Record<string, string | undefined>>;
+      readonly retainTtlMs?: number;
+      readonly killRounds?: number;
+    } = {}
+  ): Rig & {
+    readonly links: Map<string, TaskLinkRecord>;
+    readonly linkWrites: { taskId: string; link: TaskLinkRecord }[];
+    readonly scores: Map<string, { score: number; at: number }>;
+    readonly advanceClock: (delta: number) => void;
+  } {
+    const dataDir = tempDir();
+    rigRoots.push(dataDir);
+    const { spawns, factory } = fakeFactory();
+    const tasks = new Map<string, CharacterTask>([['task_a', task('task_a', '给网关补错误码')]]);
+    const links = new Map<string, TaskLinkRecord>();
+    const linkWrites: { taskId: string; link: TaskLinkRecord }[] = [];
+    const scores = new Map<string, { score: number; at: number }>();
+    const clock = { now: 1_000_000 };
+    const logLines: string[] = [];
+    const wake = createWakeAdapter({
+      dataDir,
+      factory,
+      getTask: (taskId) => tasks.get(taskId),
+      startupConfirmMs: WINDOW_MS,
+      logger: (line) => logLines.push(line),
+      env: patch.env ?? { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '1' },
+      getTaskLink: (taskId) => links.get(taskId),
+      setTaskLink: (taskId, link) => {
+        linkWrites.push({ taskId, link });
+        links.set(taskId, link);
+      },
+      readTaskScore: (taskId) => scores.get(taskId) ?? null,
+      now: () => clock.now,
+      ...(patch.retainTtlMs !== undefined ? { retainTtlMs: patch.retainTtlMs } : {}),
+      ...(patch.killRounds !== undefined ? { killRounds: patch.killRounds } : {}),
+    });
+    return {
+      dataDir,
+      spawns,
+      wake,
+      logLines,
+      tasks,
+      links,
+      linkWrites,
+      scores,
+      advanceClock: (delta) => {
+        clock.now += delta;
+      },
+    };
+  }
+
+  const CHAIN_LOG_PREFIX = '[wake-adapter] 链判定';
+  const chainLogs = (lines: readonly string[]): string[] =>
+    lines.filter((line) => line.startsWith(CHAIN_LOG_PREFIX));
+
+  /** 跑完一单（写信封 + 窗口内干净退出）并等 wake 返回 —— 结算位的触发路径。 */
+  async function settleClean(
+    r: Rig,
+    index: number,
+    sessionId: string,
+    pending: Promise<unknown>
+  ): Promise<void> {
+    for (const line of envelopeLines(sessionId, `第 ${index} 单产出`)) {
+      r.spawns[index - 1].handle.writeOut(line);
+    }
+    await sleep(5);
+    r.spawns[index - 1].handle.exitWith(0);
+    await pending;
+  }
+
+  test('continue：链接管（池级决策不跑），exec 无续接旗标按冷启动形态起（日志明说）；结算推进轮数', async () => {
+    const rigC = chainRig();
+    rigC.links.set('task_a', linkOf({ scoreHistory: [40, 61], rounds: 2 }));
+    const pending = rigC.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigC.spawns, 1);
+    // 链判定日志：continue + 会话 id + 降级说明（明说，不静默）；池级决策日志不出现（链接管）。
+    const chainLog = chainLogs(rigC.logLines)[0];
+    expect(chainLog).toContain('= continue');
+    expect(chainLog).toContain('sess-e16-1');
+    expect(chainLog).toContain('exec 通道无续接旗标');
+    expect(rigC.logLines.some((line) => line.includes('会话复用决策'))).toBe(false);
+    // argv：exec 形态原样（不带任何会话旗标 —— 降级是明说的，不是往 argv 里塞旗标）。
+    const spawn = rigC.spawns[0];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigC.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(spawn.args.some((arg) => arg.includes('--session-id') || arg.includes('--resume'))).toBe(false);
+    // 判定位没有写（continue 不关链也不开链）。
+    expect(rigC.linkWrites).toEqual([]);
+    // 干净完结 ⇒ 结算位推进：轮数 +1（rounds = 已结算轮数）、凭证已绑不动、无分数信号不加史。
+    await settleClean(rigC, 1, 'sess-e16-2', pending);
+    expect(rigC.linkWrites).toHaveLength(1);
+    expect(rigC.linkWrites[0].link).toMatchObject({
+      linkId: 'lnk_e16_a',
+      rounds: 3,
+      sessionId: 'sess-e16-1',
+      scoreHistory: [40, 61],
+      state: 'open',
+    });
+  });
+
+  test('reapproach(stalled)：判定位关链一笔写（stalled + closedAt），本单冷启动；结算位开新链（第 1 轮、凭证当场绑定）', async () => {
+    const rigR = chainRig();
+    rigR.links.set('task_a', linkOf({ scoreHistory: [40, 61, 60], rounds: 3 }));
+    rigR.scores.set('task_a', { score: 59, at: 900 });
+    const pending = rigR.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigR.spawns, 1);
+    // 判定日志：stalled + 关哪条链；池级决策不跑（链接管）。
+    const chainLog = chainLogs(rigR.logLines)[0];
+    expect(chainLog).toContain('= reapproach(stalled)');
+    expect(chainLog).toContain('lnk_e16_a');
+    expect(rigR.logLines.some((line) => line.includes('会话复用决策'))).toBe(false);
+    // 判定位唯一一笔写：旧链关成 stalled，closedAt = 判定时钟（重派重判时旧链已关 ⇒ 落 fresh，天然幂等）。
+    expect(rigR.linkWrites).toHaveLength(1);
+    expect(rigR.linkWrites[0].link).toMatchObject({ linkId: 'lnk_e16_a', state: 'stalled', closedAt: 1_000_000 });
+    // argv 照旧 exec 形态（reapproach 也是冷启动形态落地）。
+    const spawn = rigR.spawns[0];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigR.dataDir, 'task_a'), model: 'mini' })
+    );
+    // 干净完结 ⇒ 结算位开新链：新 linkId、第 1 轮、凭证当场绑定、指纹沿用本单判定。
+    await settleClean(rigR, 1, 'sess-e16-new', pending);
+    expect(rigR.linkWrites).toHaveLength(2);
+    expect(rigR.linkWrites[1].link.linkId).not.toBe('lnk_e16_a');
+    expect(rigR.linkWrites[1].link).toMatchObject({
+      taskId: 'task_a',
+      approachFingerprint: approachFingerprintOf(TASK_A_TEXT),
+      sessionId: 'sess-e16-new',
+      rounds: 1,
+      scoreHistory: [],
+      state: 'open',
+      createdAt: 1_000_000,
+    });
+  });
+
+  test('RETAINED 池 TTL：期内 reuse、超时销毁后 cold（RETAIN_TTL_MS + 时钟注入）', async () => {
+    // 不接链三口的 rig：链层让位（judgeLink null），池级决策每一单都跑 —— TTL 的效果在池级读数上看得见。
+    const clock = { now: 1_000_000 };
+    const rigT = rig({
+      env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '1' },
+      retainTtlMs: 500,
+      now: () => clock.now,
+    });
+    // 第一单：cold 起跑、干净完结 ⇒ 登记上（lastDeliveredAt = 当前时钟）。
+    const first = rigT.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigT.spawns, 1);
+    expect(rigT.logLines.filter((line) => line.includes('= cold'))).toHaveLength(1);
+    await settleClean(rigT, 1, 'sess-ttl-1', first);
+    // 第二单（时钟没动，距上次交付 0ms < TTL）：reuse。
+    const second = rigT.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigT.spawns, 2);
+    expect(rigT.logLines.filter((line) => line.includes('= reuse'))).toHaveLength(1);
+    await settleClean(rigT, 2, 'sess-ttl-2', second);
+    // 拨时钟 +501（> TTL 500）：第三单判定前的清扫销毁登记 ⇒ cold + 销毁日志。
+    clock.now += 501;
+    const third = rigT.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigT.spawns, 3);
+    expect(rigT.logLines.some((line) => line.includes('RETAINED 会话登记过期销毁'))).toBe(true);
+    expect(rigT.logLines.filter((line) => line.includes('= cold'))).toHaveLength(2);
+    await third;
+  });
+
+  test('开关 off（显式 =0）：链层整体让位 —— 无链判定 / 无关链写 / 池级也不跑，argv 与旧版逐字节一致', async () => {
+    const rigO = chainRig({ env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '0' } });
+    // 塞一个「开着必杀」的链 + 分数信号：off 时一个字都不许动（合同红线，快照钉住）。
+    rigO.links.set('task_a', linkOf({ scoreHistory: [40, 61, 60], rounds: 3 }));
+    rigO.scores.set('task_a', { score: 59, at: 900 });
+    const pending = rigO.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigO.spawns, 1);
+    expect(chainLogs(rigO.logLines)).toEqual([]);
+    expect(rigO.logLines.some((line) => line.includes('会话复用决策'))).toBe(false);
+    expect(rigO.linkWrites).toEqual([]);
+    const untouched = rigO.links.get('task_a');
+    expect(untouched?.state).toBe('open');
+    expect(untouched?.rounds).toBe(3);
+    expect(untouched?.closedAt).toBeUndefined();
+    const spawn = rigO.spawns[0];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigO.dataDir, 'task_a'), model: 'mini' })
+    );
+    await pending;
   });
 });

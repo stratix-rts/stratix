@@ -82,7 +82,7 @@ describe('character_tasks.goal 列（SAC E15，schema v20）', () => {
         .getDatabase()
         .prepare('SELECT MAX(version) AS v FROM schema_version')
         .get() as { v?: number };
-      expect(row.v).toBe(20);
+      expect(row.v).toBe(21);
     } finally {
       db.close();
     }

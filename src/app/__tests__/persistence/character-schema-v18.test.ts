@@ -129,7 +129,7 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
       expect(modelColumn(conn)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 });
 
       // ② 版本 = 当前目标（v18 之后又升到 v20：v19 = character_tasks 增 source / priority / task_meta 列，v20 = 增 goal 列）。
-      expect(versionOf(db)).toBe(20);
+      expect(versionOf(db)).toBe(21);
 
       // ③ 其余列逐列不变（名 / 类型 / 约束 / 默认值 / 主键位 / 列序号）。
       for (const col of columnsBefore) {
@@ -154,7 +154,7 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
     try {
       const db = await openAndInitialize(dir);
       const conn = db.getDatabase();
-      expect(versionOf(db)).toBe(20);
+      expect(versionOf(db)).toBe(21);
       expect(modelColumn(conn)).toMatchObject({ type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 });
 
       conn
@@ -191,7 +191,7 @@ describe('StratixDatabase schema v18（characters.model，mission_1796737326195_
 
       const second = await openAndInitialize(dir);
       expect(() => second.initialize()).not.toThrow();
-      expect(versionOf(second)).toBe(20);
+      expect(versionOf(second)).toBe(21);
       expect(tableInfo(second.getDatabase(), 'characters')).toEqual(afterFirst);
       expect(second.getDatabase().prepare('SELECT * FROM characters').all()).toEqual(rowAfterFirst);
       expect(second.getDatabase().prepare('SELECT version FROM schema_version').all()).toEqual(

@@ -128,6 +128,11 @@ export interface CharacterTask {
    * goal.phase 是 goal 自己的相位（GOAL_PHASES），**不是**任务相位 —— 任务相位词表不动。
    */
   readonly goal?: TaskGoal;
+  /**
+   * 工作链（SAC E16 · 会话衔接）：本任务当前 / 最近一条链的在档记录。
+   * link.state 是链自己的状态词表（LINK_STATES），**不是**任务相位 —— 任务相位词表不动。
+   */
+  readonly link?: TaskLinkRecord;
 }
 
 /**
@@ -298,4 +303,43 @@ export interface TaskGoal {
    * 缺省 = 没挂这个键，读写方按同一条缺省路径解析（路径规则只有一份，在消费方）。
    */
   readonly trailFile?: string;
+}
+
+// ============================================================================
+// 工作链（SAC E16 · 会话衔接）—— 链状态是链自己的字段，**不是任务相位**（TaskStatus 词表不动）
+// ============================================================================
+
+/** 工作链的状态词表：open 在推进；stalled 爬山无果被关；closed 换思路被关（两态都是终态）。 */
+export const LINK_STATES = ['open', 'stalled', 'closed'] as const;
+export type LinkState = (typeof LINK_STATES)[number];
+
+export function isLinkState(value: unknown): value is LinkState {
+  return typeof value === 'string' && (LINK_STATES as readonly unknown[]).includes(value);
+}
+
+/**
+ * 工作链的在档记录（SAC E16）：一个目标下按同一思路推进的一串动作 ——
+ *   链挂在任务上（v1；program 级是后续）。会话的载体不是任务也不是池，是链：
+ *   同任务同思路 → 续链上的会话；换思路 / 连续无果 → 关链开新链（产出物引用继承）。
+ * 可选字段：没有链的任务不在任何衔接判定里（读写口径与 goal 一致 —— 缺省 = 无键）。
+ */
+export interface TaskLinkRecord {
+  /** 链 id（开链时生成；一条任务同一时刻至多一条 open 链）。 */
+  readonly linkId: string;
+  /** 链挂在哪条任务上（v1 链级 = 任务级）。 */
+  readonly taskId: string;
+  /** 思路指纹（方案文本的哈希；同文本同值，换批次/换角度时调用方传不同指纹即触发换链）。 */
+  readonly approachFingerprint: string;
+  /** 链上复用的会话 id（结算时从 worker 信封回填；还没有 = 链刚开，衔接按 fresh 处理）。 */
+  readonly sessionId?: string;
+  /** 每轮分数（按轮追加；没有分数信号的轮不追加 —— 判据只在有分数时看）。 */
+  readonly scoreHistory: readonly number[];
+  /** 本链下已派发的轮数（开链的那一单算第 1 轮）。 */
+  readonly rounds: number;
+  /** 链状态（LINK_STATES 词表 —— 链自己的字段，不是任务相位）。 */
+  readonly state: LinkState;
+  /** 开链时刻（epoch ms）。 */
+  readonly createdAt: number;
+  /** 关链时刻（epoch ms）；open 链没有这个键。 */
+  readonly closedAt?: number;
 }
