@@ -291,6 +291,7 @@ import {
   type DispatchCwdProvider,
 } from './dispatch-cwd';
 import { defaultExpWeight } from './exp-config';
+import { runDeliveryGatePipeline } from './pipeline-service';
 import {
   resolveProjectContextBlock,
   type ProjectContextSource,
@@ -3356,6 +3357,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         message: `任务 ${task.id} 的交付被状态机拒绝（已不在办）`,
       };
     }
+    // 交付门禁（SAC C07）：在 settle 事件回路的落库之后 fire-and-forget；裁决与返修都在管线里，本函数只管显式交付回执。
+    void runDeliveryGatePipeline({
+      task: finished,
+      manager,
+      persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
+      logger,
+      now: pullNow,
+    }).catch((error: unknown) => logger(`[task-service] 交付门禁管线抛错（${task.id}）：${describe(error)}`));
     return {
       ok: true,
       task_id: finished.id,
