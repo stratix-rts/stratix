@@ -60,6 +60,7 @@ import { MAX_CONCURRENCY, type CapabilityRecord } from '../capability';
 import type { DispatchPolicy } from '../dispatch-policy';
 import {
   WAKE_TICKET_HOLD_MS,
+  PIPELINE_STAGE_NEEDS_COPILOT,
   isInFlightTask,
   isPullTask,
   normalizeTaskDriver,
@@ -828,6 +829,9 @@ export function decide(state: PumpState, now: number, tuning: PumpTuning = DEFAU
     const claim = task.claim;
     // 与 A1 认领入口同一句：认领持有中 = 在办、有认领记录、认领记录没过期。
     if (!isPullTask(task) || !isInFlightTask(task) || !claim || claim.expiredAt !== undefined) continue;
+    // 等副驾的不占位（SAC FIX4b · R3-10）：阻塞提问挂起（needs_copilot）的任务不在 worker 手里
+    // 干活，它在「需要你」队列里等回答 —— 继续算它占并发位 / 池位，worker 就被一条没人干的活占死了。
+    if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
     claimedByWorker.set(claim.workerId, (claimedByWorker.get(claim.workerId) ?? 0) + 1);
   }
   const loads = new Map<string, number>();

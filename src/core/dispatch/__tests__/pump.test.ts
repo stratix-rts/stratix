@@ -924,6 +924,29 @@ describe('调度泵决策：并发位、摘要、确定性', () => {
     expect(decision.summary.invalidWorkers).toBe(1);
   });
 
+  test('等副驾不占池位（FIX4b · R3-10）：阻塞提问挂起（needs_copilot）的认领任务不占并发位 ⇒ 同一位子立刻派新活', () => {
+    const narrow = policyWith({
+      pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } },
+      priority: { default: ['mini'], byKind: {} },
+    });
+    const waiting = (stage: 'needs_copilot' | 'implementing'): CharacterTask => ({
+      ...running(task('waiting'), 'openclaw+mini#0'),
+      pipeline: { stage, attempts: 1 },
+    } as CharacterTask);
+    // 对照：还在 implementing 的认领照旧占位 ⇒ mini 满，新活派不出（pool_full）。
+    const busy = decide(state({ tasks: [waiting('implementing'), task('t1')], registry: [record('mini')], policy: narrow }), T0);
+    expect(busy.plans).toEqual([]);
+    expect(busy.summary.blocked).toEqual({ pool_full: 1 });
+    // needs_copilot ⇒ 不占位：同一位子立刻能派 t1；池的读口（poolViews）也不算它占着。
+    const free = decide(state({ tasks: [waiting('needs_copilot'), task('t1')], registry: [record('mini')], policy: narrow }), T0);
+    expect(free.plans.map((plan) => [plan.taskId, plan.worker.id, plan.worker.pool])).toEqual([
+      ['t1', 'openclaw+mini#0', 'mini'],
+    ]);
+    // 池读数（拍内工作副本）：t1 成交后占 1。waiting 若仍计入，这条计划早就被 pool_full 挡掉
+    //（见对照）、读数也会是 2 —— 所以 inFlight=1 本身就是「挂起者不占池位」的证据。
+    expect(free.poolViews[0]).toMatchObject({ pool: 'mini', capacity: 1, inFlight: 1 });
+  });
+
   test('池的在办上限：策略写了取策略的；没写取池内各记录并发位之和', () => {
     const groups = workerGroupsOf([record('mini', { concurrency: 3 }), record('pro'), record('solo')]).groups;
     expect(poolCapacityOf('mini', policyWith(), groups)).toBe(4);
