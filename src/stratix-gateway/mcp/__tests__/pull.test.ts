@@ -493,7 +493,7 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect(schema.required ?? []).toEqual([]);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['claim', 'driver', 'limit', 'wake_ticket', 'worker_id']
+      ['claim', 'driver', 'limit', 'scope_token', 'wake_ticket', 'worker_id']
     );
     const properties = schema.properties ?? {};
     expect(properties.claim).toMatchObject({ type: 'boolean', default: true });
@@ -503,12 +503,12 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     }
   });
 
-  it('heartbeat：只收 task_id（必填），不收未知字段（没有 worker_id / epoch 入参 —— 持有校验由后续能力接）', () => {
+  it('heartbeat：收 task_id（必填）+ scope_token（可选的令牌载体，SAC B05b），不收未知字段（没有 worker_id / epoch 入参 —— 持有校验由后续能力接）', () => {
     const schema = taskHeartbeatTool.inputSchema;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
     expect(schema.required).toEqual(['task_id']);
-    expect(Object.keys(schema.properties ?? {})).toEqual(['task_id']);
+    expect(Object.keys(schema.properties ?? {})).toEqual(['task_id', 'scope_token']);
     expect(taskHeartbeatTool.inputSchema.properties?.task_id?.description).toBeTruthy();
   });
 });

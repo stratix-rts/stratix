@@ -366,12 +366,18 @@ export function createMcpServer(options: McpServerOptions): McpServer {
             ? (params.arguments as Readonly<Record<string, unknown>>)
             : {};
         // ── 中央 scope guard（SAC A3 · DESIGN §10）：tools/call 的**唯一**守门入口 ──
-        // principal 来自 Authorization 头里的 `st_…` 作用域令牌（经 host.taskClaimCredentials 校验）：
+        // principal 来自两种载体里的 `st_…` 作用域令牌（经 host.taskClaimCredentials 校验）：
+        //   `Authorization` 头（SAC A3）或工具入参 `scope_token`（SAC B05b，给没有头载体能力的
+        //   worker —— 头优先于入参，同一校验、同一口径）：
         //   legacy（没带令牌）⇒ 原路径，行为逐字不变；task ⇒ 只许白名单 + task_id 必须是它绑定的那一个；
         //   令牌无效（过期 / 吊销 / 没签发过 / 校验不了）⇒ 拒，**不退回 legacy**。
         // 排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，
         //   免得拿作用域令牌探出工具面（在白名单但尚未实现的，照常回 -32602 未知工具）。
-        const principal = resolveMcpPrincipal(context?.authorization, options.host.taskClaimCredentials);
+        const principal = resolveMcpPrincipal(
+          context?.authorization,
+          options.host.taskClaimCredentials,
+          toolArgs,
+        );
         const scopeRejection = taskScopeRejection(principal, params.name, toolArgs);
         if (scopeRejection) {
           recordGap(options.host, {

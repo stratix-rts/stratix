@@ -82,6 +82,22 @@ const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
 const MAX_CLAIM_CANDIDATES = 3;
 /** 唤醒票 secret 的码点上限（现役票是 64 位十六进制；留余量，不卡死将来的格式）。 */
 const MAX_WAKE_TICKET_LENGTH = 512;
+/**
+ * 作用域令牌的第二种载体（SAC B05b）：工具入参 `scope_token` —— 没有头载体能力的 worker
+ * （如经嵌入式 exec 起的进程）随每次调用携带。与 `Authorization: Bearer` 头同一校验、同一口径，
+ * 头优先于入参；键不存在时与此前逐字一致（legacy 判定不变）。
+ * 五件 worker 协议工具都声明它：guard 跑在 schema 门之前，但 schema 门（additionalProperties:false）
+ * 会拒未声明的键 —— 不声明的话带令牌入参的调用过不了门。
+ */
+const SCOPE_TOKEN_ARG_PROPERTY = {
+  type: 'string',
+  minLength: 1,
+  maxLength: MAX_WAKE_TICKET_LENGTH,
+  description:
+    '作用域令牌（st_…，认领回执里的 scope_token）的第二种载体：没有 Authorization 头载体能力的调用方随每次调用携带。'
+    + '与 Authorization: Bearer 头同一校验（有效期、任务绑定），头里有令牌时这份被忽略（头优先）；'
+    + '带了它 ⇒ 只能调作用域白名单里的工具、task_id 必须是令牌绑定的那一个，校验不过一律被拒（不退回无令牌路径）。',
+} as const;
 /** 一个标签 / 名字的码点上限（与 driver 标识同尺）。 */
 const MAX_LABEL_LENGTH = 100;
 /** 一条任务每类标签数组的条数上限（标签随 WorldState 全量广播 ⇒ 必须有界）。 */
@@ -648,7 +664,7 @@ export const taskClaimTool: ToolSpec = {
     '把活放进池里用 stratix_task_enqueue。',
     '边界：幂等 —— 同一张票重复认领、或同一 worker 已有在办任务时，回的是同一份回执（identity 标的是那条认领当时凭的凭据，不随这次调用改写），拿到的都能直接开工。',
     'scope_token：作用域令牌（st_…，明文只随这份回执给一次；同一张票重放回的是同一枚），与这份租约同寿。',
-    '后续调用把它放进 Authorization: Bearer —— 带它的调用只能动这一条任务、只能调作用域白名单里的工具（查状态 / 结果、续租、交付 / 失败 / 提问）；过期或已吊销后带它的调用一律被拒。',
+    '后续调用把它放进 Authorization: Bearer 头，或以 scope_token 入参随每次调用携带（两种载体同一校验，头优先）—— 带它的调用只能动这一条任务、只能调作用域白名单里的工具（查状态 / 结果、续租、交付 / 失败 / 提问）；过期或已吊销后带它的调用一律被拒。',
     '本进程没接凭据口时 scope_token 为 null。',
     `认领成功后任务相位 running、pipeline.stage = implementing；租约缺省 ${DEFAULT_CLAIM_LEASE_MS / 60_000} 分钟，到期前用 stratix_task_heartbeat 续租，`,
     '否则被标过期并递增 claim_epoch（旧 epoch 的后续调用一律作废）。',
@@ -692,6 +708,7 @@ export const taskClaimTool: ToolSpec = {
         default: 1,
         description: `claim:false 时最多回几条候选（1–${MAX_CLAIM_CANDIDATES}）；认领时不起作用。`,
       },
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
     additionalProperties: false,
   },
@@ -775,6 +792,7 @@ export const taskHeartbeatTool: ToolSpec = {
         minLength: 1,
         description: '要续租的任务 id（stratix_task_claim 回执里的 task_id）。',
       },
+      scope_token: SCOPE_TOKEN_ARG_PROPERTY,
     },
     required: ['task_id'],
     additionalProperties: false,
@@ -813,10 +831,16 @@ export const taskHeartbeatTool: ToolSpec = {
 
 /**
  * 结局调用的身份入参（三件工具同款，与 claim 同一把尺）：票是凭据 —— 带票不问 driver，worker 身份来自票；
- * 没有票 ⇒ 身份是自报的 worker_id，鉴权退回 driver 授权。
+ * 没有票 ⇒ 身份是自报的 worker_id，鉴权退回 driver 授权；
+ * 两样都没有但带了作用域令牌（scope_token 入参，SAC B05b）⇒ 令牌就是身份：中央守门已经用同一凭据口
+ * 验过它（到得了这里 = 校验通过、绑定本 task_id），这里再验一次拿 workerId 与 epoch 组持有校验的
+ * holder（哈希查表、无副作用；验不过按 invalid_arguments 拒 —— 正常到不了这一步，防御性兜底）。
+ * Authorization 头载体的调用拿不到头（handler 只看得见入参）：仍要 wake_ticket / worker_id（现状不变）。
  * 带票时 task_id 必须等于票换来的那条任务（这张票只能对它报结局）—— 那条判定在服务层，票面事实只有它读得到。
  * claim_epoch（可选的 fencing 入参，DESIGN §9.6）：认领回执里的那个；给了就交服务层与任务当前的认领 epoch 比对 ——
  * 同一个 worker 租约过期后重新认领时，旧回合晚到的结局靠它挡（只比 worker_id 挡不住）。
+ * 令牌载体时调用方没给 claim_epoch 就用令牌绑定的 epoch（守门的 applyTaskScopeDefaults 已补了同一枚，这里再兜一次）；
+ * 调用方显式给了就以调用方的为准（给错了由服务层的 fencing 判 claim_epoch_mismatch，不静默改写）。
  */
 function resolveResultIdentity(
   args: Args,
@@ -826,9 +850,15 @@ function resolveResultIdentity(
   const workerIdRaw = optionalString(args, 'worker_id');
   const claimEpoch = optionalInteger(args, 'claim_epoch', { min: 1, max: Number.MAX_SAFE_INTEGER });
   if (wakeTicket === undefined && workerIdRaw === undefined) {
-    throw new McpToolError('invalid_arguments', '报结局需要唤醒票（wake_ticket）或 worker_id', {
-      hint: '认领时凭的凭据原样带上：泵签发的票放 wake_ticket；没有票的 worker 自报 worker_id（鉴权退回 driver 授权）',
-    });
+    const scopeToken = optionalString(args, 'scope_token');
+    const verification =
+      scopeToken === undefined ? undefined : host.taskClaimCredentials?.verifyTaskClaimCredential(scopeToken);
+    if (!verification || !verification.ok || verification.scope.taskId !== requireString(args, 'task_id')) {
+      throw new McpToolError('invalid_arguments', '报结局需要唤醒票（wake_ticket）、worker_id 或作用域令牌（scope_token）', {
+        hint: '认领时凭的凭据原样带上：泵签发的票放 wake_ticket；没有票的 worker 自报 worker_id（鉴权退回 driver 授权），或带认领回执里的 scope_token（守门校验通过即身份）',
+      });
+    }
+    return { workerId: verification.scope.workerId, claimEpoch: claimEpoch ?? verification.scope.epoch };
   }
   if (wakeTicket === undefined) authorizeDriver(host, resolveDriver(args, host));
   return {
@@ -916,6 +946,7 @@ const RESULT_IDENTITY_PROPERTIES = {
     description:
       '认领回执里的 claim_epoch。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。入参 / wake_ticket / 作用域令牌三处至少要给得到一处（带作用域令牌调用时入口自动补上）；一处都没有 ⇒ claim_epoch_mismatch。',
   },
+  scope_token: SCOPE_TOKEN_ARG_PROPERTY,
 } as const;
 
 const RESULT_ERRORS = [
@@ -939,7 +970,7 @@ export const taskCompleteTool: ToolSpec = {
     '何时不用：还没做完（继续干，到期前用 stratix_task_heartbeat 续租）；干不成 —— 用 stratix_task_fail；',
     '有阻塞问题要问 —— 用 stratix_task_question。',
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
-    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
     '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
     'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
@@ -1013,7 +1044,7 @@ export const taskFailTool: ToolSpec = {
     '何时不用：只是有个问题想确认、但还能往下做 —— 用 stratix_task_question（blocking:false）；',
     '不做了想撒手 —— 同样本工具（原因码按实情选），别让回合空结束。',
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
-    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，',
     '任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
     'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
@@ -1091,7 +1122,7 @@ export const taskQuestionTool: ToolSpec = {
     'blocking:false（非阻塞）—— 只记事件，worker 按自己的假设（assumption）继续干；不进「需要你」。',
     '何时不用：做完了 —— 用 stratix_task_complete；做不成 —— 用 stratix_task_fail（都不是「问一句」）。',
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
-    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具只管问，不管答：回答（steer）不在本工具。',
+    '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权；或只带作用域令牌（scope_token 入参，v1.33 起：守门校验通过即身份，workerId / epoch 取自令牌））。本工具只管问，不管答：回答（steer）不在本工具。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
     'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',

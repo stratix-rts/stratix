@@ -40,10 +40,12 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../cor
 import { createDispatchPolicyService } from '../services/dispatch-policy-service';
 import {
   DEFAULT_PUMP_INTERVAL_MS,
+  DISPATCH_WAKE_ENV_VAR,
   PUMP_WAKE_TICKET_TTL_MS,
   createDispatchPumpService,
   createFileLeaseStore,
   dispatchPumpUnavailableResponse,
+  parseWakeSwitch,
   type DispatchPumpLeaseStore,
   type DispatchPumpService,
   type DispatchPumpWake,
@@ -444,8 +446,13 @@ describe('调度泵服务：票据日志', () => {
     expect(warns).toHaveLength(1);
     expect(warns[0]).toContain('唤醒 worker 失败');
     expect(warns[0]).toContain('worker=openclaw+mini#0 任务=t1');
-    // 事件照记（这一拍确实安排过唤醒）。
-    expect(events.map((event) => event.type)).toEqual(['task.wake_planned']);
+    // 事件照记：这一拍安排过唤醒（wake_planned），端口抛错后再记一笔失败（wake_failed，B05b 起的新合同）。
+    expect(events.map((event) => event.type)).toEqual(['task.wake_planned', 'task.wake_failed']);
+    const failed = events.find(
+      (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_failed' }> => event.type === 'task.wake_failed'
+    );
+    expect(failed).toMatchObject({ taskId: 't1', workerId: 'openclaw+mini#0' });
+    expect(failed?.detail).toContain('worker 的会话起不来');
 
     // 下一拍：同一个任务重新排、重新签票，这次叫醒了。
     const second = await tickOf(service, T0 + INTERVAL);
@@ -948,5 +955,246 @@ describe('调度泵服务：缺省从数据目录读策略与登记表（每拍�
     expect(degraded.problem).toBeNull();
     expect(degraded.plans).toHaveLength(1);
     expect(warns).toEqual([]);
+  });
+});
+
+// ============================================================================
+// 真唤醒开关（SAC B05b）：STRATIX_DISPATCH_WAKE=1 才把缺省 wake 接成真 adapter
+// ============================================================================
+
+/** 可结算的假句柄（与 wake-adapter.test.ts 同一形状；这里是泵接线测试，只关心 spawn 与退出码）。 */
+interface PumpFakeHandle {
+  readonly handle: {
+    readonly stdout: AsyncIterable<string>;
+    readonly stderr: AsyncIterable<string>;
+    readonly exit: Promise<number>;
+    readonly killTree: (signal?: NodeJS.Signals) => void;
+  };
+  readonly exitWith: (code: number) => void;
+}
+
+interface PumpSpawn {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly fake: PumpFakeHandle;
+}
+
+/** 假进程工厂：记录 spawn、句柄可手动结算退出码。 */
+function pumpFakeFactory(): {
+  readonly spawns: PumpSpawn[];
+  readonly factory: NonNullable<Parameters<typeof createDispatchPumpService>[0]['wakeProcessFactory']>;
+} {
+  const spawns: PumpSpawn[] = [];
+  const factory = (command: string, args: readonly string[], options: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> }) => {
+    let resolveExit!: (code: number) => void;
+    const exit = new Promise<number>((resolve) => {
+      resolveExit = resolve;
+    });
+    const fake: PumpFakeHandle = {
+      handle: {
+        stdout: (async function* () {
+          /* 不产生输出 */
+        })(),
+        stderr: (async function* () {
+          /* 不产生输出 */
+        })(),
+        exit,
+        killTree: () => {
+          /* 测试里不用 */
+        },
+      },
+      exitWith: (code) => resolveExit(code),
+    };
+    spawns.push({ command, args, cwd: options.cwd, env: options.env, fake });
+    return fake.handle;
+  };
+  return { spawns, factory };
+}
+
+describe('调度泵服务：真唤醒开关 STRATIX_DISPATCH_WAKE（SAC B05b）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-wake-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /** 等到 spawn 发生（spawn 前有 mkdir 的 await，不是同步的）。 */
+  async function untilSpawns(spawns: readonly PumpSpawn[], count: number): Promise<void> {
+    const start = Date.now();
+    while (spawns.length < count) {
+      if (Date.now() - start > 2_000) throw new Error(`等待 spawn 超时（期望第 ${count} 次）`);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+  }
+
+  /** 造一个「开关 + 假工厂」的服务（任务 / 登记表 / 策略同 harness 的缺省）。 */
+  function wakeHarness(
+    spawns: PumpSpawn[],
+    factory: NonNullable<Parameters<typeof createDispatchPumpService>[0]['wakeProcessFactory']>,
+    patch: {
+      readonly env?: Readonly<Record<string, string | undefined>>;
+    } = {}
+  ) {
+    const at = { now: T0 };
+    const table = createWakeTicketTable({ now: () => at.now });
+    const issued: IssuedWakeTicket[] = [];
+    const events: DispatchPumpEvent[] = [];
+    const lines: string[] = [];
+    const warns: string[] = [];
+    const tasks = [task('t1')];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-wake',
+      now: () => at.now,
+      logger: (line) => lines.push(line),
+      warn: (line) => warns.push(line),
+      wakeStartupConfirmMs: 60,
+      ...(patch.env !== undefined ? { env: patch.env } : {}),
+      wakeProcessFactory: factory,
+      onEvent: (event) => events.push(event),
+      tuning: NO_POOL_THROTTLE,
+      ports: {
+        getState: () => ({ tasks, missions: [] }),
+        issueWakeTicket: (input) => {
+          const ticket = table.issueWakeTicket(input);
+          issued.push(ticket);
+          return ticket;
+        },
+        rateLimitSnapshot: () => ({ channels: [channel('closed', 0)], now: at.now }),
+        readPolicy: () => policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } }, priority: { default: ['mini'], byKind: {} } }),
+        readRegistry: () => [record('mini')],
+      },
+    });
+    return { service, events, lines, warns, issued, at };
+  }
+
+  test('开关关（缺省 / 未设 / 空串）：wake 仍是日志实现 —— 一个进程都不起、不记 wake_spawned、日志行逐字同旧', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    for (const env of [undefined, { STRATIX_DISPATCH_WAKE: undefined }, { STRATIX_DISPATCH_WAKE: '' }]) {
+      const h = wakeHarness(spawns, factory, { env });
+      const report = await tickOf(h.service, T0);
+      expect(report.plans).toHaveLength(1);
+      expect(report.plans[0]?.wakeFailed).toBe(false);
+      expect(spawns).toHaveLength(0);
+      expect(h.events.filter((event) => event.type === 'task.wake_spawned')).toEqual([]);
+      expect(h.lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([
+        '[dispatch-pump] 唤醒 worker=openclaw+mini#0 任务=t1（备选 无）',
+      ]);
+      h.service.stop();
+    }
+  });
+
+  test('开关取值非法 ⇒ 告警 + 按关处理（不猜用户想不想起真进程）', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const h = wakeHarness(spawns, factory, { env: { STRATIX_DISPATCH_WAKE: 'true' } });
+    await tickOf(h.service, T0);
+    expect(spawns).toHaveLength(0);
+    expect(h.warns.some((line) => line.includes('STRATIX_DISPATCH_WAKE') && line.includes('按缺省日志实现'))).toBe(true);
+    h.service.stop();
+  });
+
+  test('开关开：一拍真起 worker（exec argv、--cwd、TMPDIR 钉数据目录）、记 task.wake_spawned、报告 wakeFailed=false', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const h = wakeHarness(spawns, factory, { env: { STRATIX_DISPATCH_WAKE: '1' } });
+    const report = await tickOf(h.service, T0);
+    await untilSpawns(spawns, 1);
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0].command).toBe('openclaw');
+    expect(spawns[0].args[0]).toBe('agent');
+    expect(spawns[0].args[1]).toBe('exec');
+    expect(spawns[0].cwd).toBe(path.join(root, 'task-workspaces', 't1', 'worktree'));
+    expect(spawns[0].env).toEqual({ TMPDIR: path.join(root, 'tmp') });
+    // 票的 secret 进了 prompt（凭据投递），不进日志与事件。
+    const prompt = spawns[0].args[spawns[0].args.length - 1];
+    expect(prompt).toContain(report.plans[0]?.plan.taskId);
+    const ticketSecret = h.issued[0]?.secret;
+    if (ticketSecret === undefined) throw new Error('夹具前置不成立：票读不出来');
+    expect(prompt).toContain(ticketSecret);
+    for (const line of h.lines) expect(line).not.toContain(ticketSecret);
+    // 事件：wake_spawned 带 taskId / workerId / channel / wakeTicketId。
+    const spawned = h.events.find((event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned');
+    expect(spawned).toMatchObject({
+      taskId: 't1',
+      workerId: 'openclaw+mini#0',
+      channel: 'openclaw',
+      wakeTicketId: report.plans[0]?.wakeTicketId,
+    });
+    expect(report.plans[0]).toMatchObject({ wakeFailed: false });
+    expect(report.wakeFailed).toBe(0);
+    h.service.stop();
+    spawns[0].fake.exitWith(0);
+  });
+
+  test('开关开：重试一次仍失败 ⇒ 记 task.wake_failed、票从泵的票据日志撤掉、下一拍重排', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const h = wakeHarness(spawns, factory, { env: { STRATIX_DISPATCH_WAKE: '1' } });
+    const pending = h.service.tick(T0);
+    await untilSpawns(spawns, 1);
+    spawns[0].fake.exitWith(1);
+    await untilSpawns(spawns, 2);
+    spawns[1].fake.exitWith(1);
+    const report = await pending;
+    if (report === null) throw new Error('夹具前置不成立：这一拍被跳过了');
+    expect(report.plans[0]).toMatchObject({ wakeFailed: true });
+    expect(report.wakeFailed).toBe(1);
+    const failed = h.events.find((event): event is Extract<DispatchPumpEvent, { type: 'task.wake_failed' }> => event.type === 'task.wake_failed');
+    expect(failed).toMatchObject({ taskId: 't1', workerId: 'openclaw+mini#0' });
+    expect(failed?.detail).toContain('启动即退出');
+    // 票已撤：同一拍里泵的票据日志不再有这张票（下一拍同一并发位可以重新出计划）。
+    h.at.now = T0 + INTERVAL;
+    const next = await tickOf(h.service, T0 + INTERVAL);
+    expect(next.plans).toHaveLength(1);
+    expect(next.plans[0]?.wakeTicketId).not.toBe(report.plans[0]?.wakeTicketId);
+    h.service.stop();
+    for (const spawn of spawns) spawn.fake.exitWith(0);
+  });
+
+  test('显式注入 wake 时开关不起作用（注入优先；注入的实现回 void ⇒ 不记 wake_spawned）', async () => {
+    const { spawns, factory } = pumpFakeFactory();
+    const injected: string[] = [];
+    const at = { now: T0 };
+    const table = createWakeTicketTable({ now: () => at.now });
+    const events: DispatchPumpEvent[] = [];
+    const service = createDispatchPumpService({
+      dataDir: root,
+      holderId: 'pump-injected',
+      now: () => at.now,
+      env: { STRATIX_DISPATCH_WAKE: '1' },
+      wake: (plan) => {
+        injected.push(plan.taskId);
+      },
+      wakeProcessFactory: factory,
+      onEvent: (event) => events.push(event),
+      tuning: NO_POOL_THROTTLE,
+      ports: {
+        getState: () => ({ tasks: [task('t1')], missions: [] }),
+        issueWakeTicket: (input) => table.issueWakeTicket(input),
+        rateLimitSnapshot: () => ({ channels: [channel('closed', 0)], now: at.now }),
+        readPolicy: () => policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 1 } }, priority: { default: ['mini'], byKind: {} } }),
+        readRegistry: () => [record('mini')],
+      },
+    });
+    const report = await tickOf(service, T0);
+    expect(injected).toEqual(['t1']);
+    expect(spawns).toHaveLength(0);
+    expect(events.some((event) => event.type === 'task.wake_spawned')).toBe(false);
+    expect(report.plans[0]).toMatchObject({ wakeFailed: false });
+    service.stop();
+  });
+
+  test('parseWakeSwitch（纯函数）：只认 1 是开；缺省 / 空白是关；其它取值报非法（不回显取值）', () => {
+    expect(parseWakeSwitch(undefined)).toEqual({ ok: true, enabled: false });
+    expect(parseWakeSwitch('')).toEqual({ ok: true, enabled: false });
+    expect(parseWakeSwitch('  ')).toEqual({ ok: true, enabled: false });
+    expect(parseWakeSwitch('1')).toEqual({ ok: true, enabled: true });
+    expect(parseWakeSwitch(' 1 ')).toEqual({ ok: true, enabled: true });
+    const invalid = parseWakeSwitch('true');
+    expect(invalid).toMatchObject({ ok: false });
+    if (!invalid.ok) expect(invalid.error).not.toContain('true');
+    expect(DISPATCH_WAKE_ENV_VAR).toBe('STRATIX_DISPATCH_WAKE');
   });
 });

@@ -223,7 +223,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['summary', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['claim_epoch', 'commit', 'driver', 'summary', 'task_id', 'wake_ticket', 'worker_id']
+      ['claim_epoch', 'commit', 'driver', 'scope_token', 'summary', 'task_id', 'wake_ticket', 'worker_id']
     );
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
   });
@@ -234,7 +234,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['detail', 'reason_code', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['claim_epoch', 'detail', 'driver', 'reason_code', 'task_id', 'wake_ticket', 'worker_id']
+      ['claim_epoch', 'detail', 'driver', 'reason_code', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
     );
     expect(schema.properties?.reason_code?.enum).toEqual([...PULL_TASK_FAIL_REASON_CODES]);
     for (const property of Object.values(schema.properties ?? {})) expect(property.description).toBeTruthy();
@@ -246,7 +246,7 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(schema.additionalProperties).toBe(false);
     expect([...(schema.required ?? [])].sort()).toEqual(['blocking', 'question', 'task_id']);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['assumption', 'blocking', 'claim_epoch', 'driver', 'question', 'task_id', 'wake_ticket', 'worker_id']
+      ['assumption', 'blocking', 'claim_epoch', 'driver', 'question', 'scope_token', 'task_id', 'wake_ticket', 'worker_id']
     );
     expect(schema.properties?.blocking?.type).toBe('boolean');
     // 阻塞与否没有缺省值：缺省会把阻塞问题悄悄变成非阻塞，人就永远看不到它。
