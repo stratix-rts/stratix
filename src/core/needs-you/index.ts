@@ -12,3 +12,9 @@
  */
 
 export * from './needs-you-summary';
+
+/**
+ * 副驾事件包（SAC D11）：五路「叫副驾」出口的内容拼装器 + jsonl 存档的纯逻辑。
+ * 与收件箱同层、同样纯函数零 IO；上层只认本出口。
+ */
+export * from './event-packet';
