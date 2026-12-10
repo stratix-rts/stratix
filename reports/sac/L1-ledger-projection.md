@@ -59,7 +59,7 @@ SQLite 唯一写侧收口（`persistTask` :545 / `persistTaskStrict` :566 承接
 ### 单测（三个新文件）
 
 - `src/core/ledger/__tests__/ledger-projection.test.ts`（245 行，14 例）：渲染全字段/缺字段/截断/多行压一/trail ≤3、映射 trail 派生顺序/坏形状跳过/updatedAt 链、notes 追加与 compose+extract 往返不变式、文件名安全化。
-- `src/app/__tests__/ledger-projection-service.test.ts`（287 行，16 例）：真实 sql.js 适配器 + 临时文件库；原子写无 tmp 残留/notes 保留/目录不可写只告警不抛/幂等；rebuild 全量/幂等逐字节同/哨兵残留重跑/孤儿清除/窗口内 syncTask 跳过；verify 一致/篡改/notes 免疫/missing+orphan；无库句柄拒绝。
+- `src/app/__tests__/ledger-projection-service.test.ts`（287 行，13 例）：真实 sql.js 适配器 + 临时文件库；原子写无 tmp 残留/notes 保留/目录不可写只告警不抛/幂等；rebuild 全量/幂等逐字节同/哨兵残留重跑/孤儿清除/窗口内 syncTask 跳过；verify 一致/篡改/notes 免疫/missing+orphan；无库句柄拒绝。
 - `tests/stratix-ledger-cli.test.ts`（241 行，7 例）：spawn 真实 node 进程端到端：rebuild→list→show、verify 篡改 exit 1 点名、note 追加+rebuild 保留+不回写库（读库 bytes 搜不到备注）、rebuild 幂等+孤儿清除、missing/orphan 漂移、错误面（exit 1/2）、**CLI 全程只读库**（跑完库文件 mtime/size 不变）。
 
 ## 门禁真实输出（cpu-lock 串行，node 23.11.1 via mise）
