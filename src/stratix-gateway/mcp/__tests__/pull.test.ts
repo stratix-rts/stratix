@@ -19,6 +19,7 @@ import { GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import { toCharacterTask } from '../../../app/services/persistence/instance-loader-node';
+import { createNodeLabelStore } from '../../../app/services/persistence/label-store';
 import {
   ensureCharacterTasksTable,
   loadTaskById,
@@ -45,6 +46,7 @@ import type {
 } from '../../../app/services/task-workspace-lifecycle';
 import { Database } from '../../../stratix-database/sqlite-adapter';
 import { emitCommand, resetBus } from '../../../core/bus';
+import { createLabelValidator } from '../../service/label-ports';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import {
@@ -421,6 +423,10 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(taskClaimTool.verb).toBe('claim');
     expect(taskHeartbeatTool.verb).toBe('heartbeat');
     // 四个认领专用码如实声明（模型据码分流：重试 / 换候选 / 放弃）。
+    // 词表外标签是 unknown_label（wave-a 评审收修 A0-1）：声明的错误码里必须有它。
+    expect(taskEnqueueTool.errors).toEqual(
+      expect.arrayContaining(['invalid_arguments', 'unknown_label', 'task_capacity_exceeded', 'driver_not_active', 'mission_not_found', 'internal_error'])
+    );
     expect(taskClaimTool.errors).toEqual(
       expect.arrayContaining(['wake_ticket_invalid', 'claim_conflict', 'task_not_claimable', 'no_claimable_task'])
     );
@@ -763,7 +769,7 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     expect(data).toMatchObject({ kind: 'review', requires: ['lang:cobol', 'domain:legacy'] });
   });
 
-  it('挂了词表校验口：不在词表里的标签 invalid_arguments；kind 按 kind:<名字> 问；在词表里的照常入队', async () => {
+  it('挂了词表校验口：不在词表里的标签 unknown_label（details.unknown 列出是哪些）；kind 按 kind:<名字> 问；在词表里的照常入队', async () => {
     const vocabulary = new Set(['kind:feature', 'kind:tests', 'lang:ts']);
     const asked: string[] = [];
     const h = makeHarness({
@@ -773,15 +779,18 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
       },
     });
 
-    for (const [name, patch] of [
-      ['requires 不在词表', { requires: ['lang:cobol'] }],
-      ['excludes 不在词表', { excludes: ['skill:review'] }],
-      ['kind 不在词表', { kind: 'review' }],
+    for (const [name, patch, unknown] of [
+      ['requires 不在词表', { requires: ['lang:cobol'] }, 'lang:cobol'],
+      ['excludes 不在词表', { excludes: ['skill:review'] }, 'skill:review'],
+      // kind 是以完整标签 kind:<名字> 去问词表的，报出来的也是这个完整标签。
+      ['kind 不在词表', { kind: 'review' }, 'kind:review'],
     ] as const) {
       const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ ...patch }));
-      expect(error.code).toBe('invalid_arguments');
+      // 词表外 = unknown_label（与 stratix_label_define / stratix_worker_profile_set 同一枚码），不是 invalid_arguments。
+      expect(error.code).toBe('unknown_label');
       expect(error.message).toContain('不在受控词表里');
       expect(error.retryable).toBe(false);
+      expect(error.details).toEqual({ unknown: [unknown] });
     }
     expect(h.store.getState().tasks ?? []).toEqual([]);
 
@@ -790,6 +799,24 @@ describe('stratix_task_enqueue：入队（只放进待领池，不派给任何�
     // kind 是以完整标签 kind:<名字> 去问词表的（词表里它归 kind:* 一类）。
     expect(asked).toContain('kind:review');
     expect(asked.slice(-2)).toEqual(['kind:feature', 'lang:ts']);
+  });
+
+  it('跨切片（A0 词表 × A1 入队）：挂上真词表存储的生产校验口 —— 起始词表里的 kind 照常入队，词表外的 unknown_label', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-pull-label-validator-'));
+    try {
+      // 生产实现（service/label-ports.ts）读的是真落盘词表：文件不存在 ⇒ 起始词表（kind:feature / lang:ts 在里面）。
+      const h = makeHarness({ labelValidator: createLabelValidator(createNodeLabelStore({ dataDir })) });
+
+      const seeded = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ requires: ['lang:ts'] }));
+      expect(seeded).toMatchObject({ kind: 'feature', requires: ['lang:ts'] });
+
+      const unknown = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ kind: 'cobol' }));
+      expect(unknown.code).toBe('unknown_label');
+      expect(unknown.details).toEqual({ unknown: ['kind:cobol'] });
+      expect(h.store.getState().tasks ?? []).toHaveLength(1);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('鉴权同 task_assign：driver 不是该项目的活跃驱动者 ⇒ driver_not_active（零副作用）；显式带活跃 driver 放行', async () => {

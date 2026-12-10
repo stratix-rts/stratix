@@ -456,9 +456,10 @@ export interface McpHost {
   /**
    * 标签引用计数（调度代码化 A0）：移除标签前查「还有多少任务、多少画像在用它」。
    *
-   * why 是端口：任务记录与画像的引用要跨存储数（任务在 SQLite 投影、画像在能力登记表），
-   * 工具层不自己去扫。缺省 = 不挂这个键 ⇒ 工具用 core/labels 恒回 0 的缺省实现（noLabelReferences）——
-   * 任务字段（A1）接上之前没有真实计数可查，后续切片在组合根注入真实实现即可生效，工具层不用改。
+   * why 是端口：任务记录与画像的引用要跨存储数（任务在世界态、画像在能力登记表），工具层不自己去扫。
+   * 生产实现 = service/label-ports.ts 的 `createLabelReferenceCounter`（数世界态里任务单的
+   * kind / requires / excludes 与登记表记录的 labels），组合根（index.ts）挂到两个 host 上。
+   * 缺省 = 不挂这个键 ⇒ 工具用 core/labels 恒回 0 的缺省实现（noLabelReferences；stdio 等宿主）。
    */
   readonly countLabelReferences?: (label: string) => LabelReferenceCount;
   /**
@@ -480,9 +481,11 @@ export interface McpHost {
    * 标签词表校验口（SAC A1）—— `stratix_task_enqueue` 的 requires / excludes（完整标签
    * `<命名空间>:<名字>`）与 kind（按 `kind:<名字>` 问）是否在受控词表里。
    *
-   * why 是端口：词表由另一切片提供（落盘在 service 进程），协议层与工具层不认识词表。
-   * 缺省 = 不挂这个键 ⇒ 工具只查**形状**（`<命名空间>:<名字>`），入队不被一个还没接上的词表卡死。
-   * 契约：回 true = 在词表里；回 false = 不在（工具报 invalid_arguments）。校验口应当是纯查询，不抛错。
+   * why 是端口：词表归调度代码化 A0（落盘在 service 进程），协议层与工具层不认识词表。
+   * 生产实现 = service/label-ports.ts 的 `createLabelValidator`，组合根（index.ts）挂到两个 host 上。
+   * 缺省 = 不挂这个键 ⇒ 工具只查**形状**（`<命名空间>:<名字>`），入队不被词表卡死（stdio 等宿主）。
+   * 契约：回 true = 在词表里；回 false = 不在（工具报 unknown_label，details.unknown 列出是哪些）。
+   * 校验口应当是纯查询，不抛错。
    */
   readonly labelValidator?: (label: string) => boolean;
   /**
