@@ -14,7 +14,7 @@
 
 import { McpToolError, toToolResult } from './envelope';
 import { buildToolRegistry, type ToolRegistry } from './registry';
-import { resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
+import { applyTaskScopeDefaults, resolveMcpPrincipal, taskScopeRejection } from './scope-guard';
 import { capabilityGetTool, workerProfileSetTool } from './tools/capability';
 import { characterCreateTool, characterDeleteTool, characterEditTool } from './tools/character';
 import { chatSendTool } from './tools/chat';
@@ -371,11 +371,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         //   令牌无效（过期 / 吊销 / 没签发过 / 校验不了）⇒ 拒，**不退回 legacy**。
         // 排在注册表查找**之前**：不在白名单的工具名不区分「没注册」与「不许调」，
         //   免得拿作用域令牌探出工具面（在白名单但尚未实现的，照常回 -32602 未知工具）。
-        const scopeRejection = taskScopeRejection(
-          resolveMcpPrincipal(context?.authorization, options.host.taskClaimCredentials),
-          params.name,
-          toolArgs,
-        );
+        const principal = resolveMcpPrincipal(context?.authorization, options.host.taskClaimCredentials);
+        const scopeRejection = taskScopeRejection(principal, params.name, toolArgs);
         if (scopeRejection) {
           recordGap(options.host, {
             surface: 'mcp',
@@ -401,7 +398,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
               });
         }
         try {
-          const result = await tool.handler(toolArgs, options.host);
+          // 结局三件没带 claim_epoch 时，用作用域令牌绑定的 epoch 补上（SAC FIX2 · F-04：fencing 必选）。
+          const result = await tool.handler(applyTaskScopeDefaults(principal, params.name, toolArgs), options.host);
           if (result.isError === true) {
             // 工具自己返回的失败信封（没抛错的那种）同样入账。
             recordGap(options.host, { surface: 'mcp', tool: params.name, code: failureCodeOf(result), args: toolArgs });

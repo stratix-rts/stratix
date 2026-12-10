@@ -192,6 +192,8 @@
  *   泵跳过 pull 任务（见上方「拉取式任务」一节）。
  *   SAC B04 追加 worker 协议：显式结局 completePullTask / failPullTask / askPullTaskQuestion 与回合收尾
  *   endPullTaskRound（回合结束不算交付）；裁决本身是纯函数（core/task/worker-result.ts），这里只做读-判-写。
+ *   SAC FIX2 · F-05 追加拉取式回合执行环 runPullTaskRound：给认领持有中的 pull 任务跑一轮 worker transport，
+ *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
@@ -204,14 +206,18 @@ import {
   createWakeTicketTable,
   failReasonText,
   isInFlightTask,
+  isPullQuestionTimedOut,
   isPullTask,
   pipelineAfterDelivery,
   pipelineAfterFail,
   pipelineAfterQuestion,
+  pipelineAfterQuestionTimeout,
   pullCandidateContextOf,
   pullCandidateExclusion,
   pullTaskTitle,
   selectPullCandidates,
+  DEFAULT_QUESTION_TIMEOUT_MS,
+  QUESTION_TIMEOUT,
   PIPELINE_STAGE_NEEDS_COPILOT,
   WORKER_EXITED_WITHOUT_RESULT,
   type IssuedWakeTicket,
@@ -1689,6 +1695,11 @@ export interface TaskServiceDeps {
   readonly provideProjectContext?: ProjectContextSource;
   /** 单轮执行超时的服务级默认值；任务自身 timeoutMs 优先，缺省再回落 DEFAULT_TASK_TIMEOUT_MS。 */
   readonly timeoutMs?: number;
+  /**
+   * 阻塞提问的超时（@since SAC FIX2 · F-03）：拉取式任务停在 needs_copilot 等回答，自提问起过了这么久
+   * 还没人回答 ⇒ 按失败收（question_timeout）。缺省（或给的值不是正的有限数）回落 DEFAULT_QUESTION_TIMEOUT_MS（4 小时）。
+   */
+  readonly questionTimeoutMs?: number;
   /** idle 超时的服务级默认值；任务自身值优先。缺省 undefined = 不启用，保持既有行为。 */
   readonly idleTimeoutMs?: number;
   /** 输出事件预算的服务级默认值；任务自身值优先。缺省 undefined = 不限。 */
@@ -1785,8 +1796,10 @@ export interface TaskServiceDeps {
    * `Authorization: Bearer` 里，中央 scope guard 据此把它限定在认领的这一个任务上。
    * 只在认领的**成功路径**上签发，与这份租约同寿；签不出来 ⇒ 这次认领按失败收尾（没有令牌的认领不开工）。
    * 没给 ⇒ 回执的 `scope_token` 恒为 null（可选端口范式：渲染侧 / 单测不接 ⇒ 行为与此前逐字一致）。
+   * 续期口（SAC FIX2 · F-02）同样是可选项：给了 ⇒ 心跳续租时同步续令牌；没给 ⇒ 只续租（与此前一致）。
    */
-  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>;
+  readonly taskClaimCredentials?: Pick<TaskClaimCredentialService, 'issueTaskClaimCredential'>
+    & Partial<Pick<TaskClaimCredentialService, 'extendTaskClaimCredential'>>;
 }
 
 /**
@@ -2035,7 +2048,7 @@ export type PullTaskResultIdentity = 'wake_ticket' | 'driver-fallback';
 /** 三个结局工具共用的寻址与身份（driver 兜底的授权在入口层做过，这里只认身份）。 */
 export interface PullTaskResultAddress {
   readonly taskId: string;
-  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。 */
+  /** 唤醒票（与认领同一张）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效。票过期不影响报结局（SAC FIX2 · F-23：换过任务的票留档）。 */
   readonly wakeTicket?: string;
   /** 没有票时的身份（自报）。 */
   readonly workerId?: string;
@@ -2146,8 +2159,49 @@ export type PullRoundEndOutcome =
       readonly attempts?: number;
     };
 
+/** 拉取式回合的起跑入参（SAC FIX2 · F-05）：谁叫 worker 开工，谁调它（泵的唤醒适配器）。 */
+export interface PullRoundRunRequest {
+  readonly taskId: string;
+  /**
+   * 跑这一轮的 agent 种类（worker 的 runtime）；缺省 = 任务此刻所挂角色档案的 agentKind。
+   * 待领池占位角色没绑 kind、调用方又没给 ⇒ 起不了回合（no_runtime）。
+   */
+  readonly agentKind?: AgentKind;
+  /**
+   * 这一轮起跑时的认领 epoch（认领回执的 claim_epoch）；缺省 = 任务当前认领记录的 epoch。
+   * 回合结束时原样交给 endPullTaskRound 做 fencing：回合跑到一半任务被重新认领 ⇒ 这一轮的结束不动它。
+   */
+  readonly claimEpoch?: number;
+}
+
+/** 回合起不了时的拒绝码。 */
+export type PullRoundRunRefusal =
+  | 'task_not_found'
+  | 'not_claimed'
+  | 'stale_round'
+  | 'round_in_flight'
+  | 'no_runtime';
+
+export type PullRoundRunOutcome =
+  | {
+      readonly ok: true;
+      readonly task_id: string;
+      /** transport 结束那一刻 endPullTaskRound 的裁决（failed = 回合结束无结果；kept = 已有显式结局 / 提问挂起 / 旧回合）。 */
+      readonly round: PullRoundEndOutcome;
+    }
+  | {
+      readonly ok: false;
+      readonly code: PullRoundRunRefusal;
+      readonly message: string;
+    };
+
 /** 租约扫描间隔：到期处理最多晚一趟（认领 / 心跳入口还会顺带扫一遍）。 */
 export const PULL_LEASE_SWEEP_INTERVAL_MS = 60_000;
+/**
+ * 作用域令牌比租约多活的余量（SAC FIX2 · F-02「令牌与租约同寿」）：令牌有效期 ≥ 当前租约 + 这段余量 ——
+ * 租约到点前后有一点时钟 / 调用延迟时，worker 报结局的那一次调用不会先被 scope guard 以「令牌过期」挡掉。
+ */
+export const PULL_SCOPE_TOKEN_LEASE_GRACE_MS = 5 * 60_000;
 
 /** TeamPlan 执行单复用 idempotencyKey 标记 evaluation lane；普通执行环只建档，不跑 implementer。 */
 export const TEAM_PLAN_EVALUATION_TASK_PREFIX = 'team-plan-evaluation:';
@@ -2297,6 +2351,13 @@ export interface TaskService {
    */
   endPullTaskRound(request: PullRoundEndRequest): PullRoundEndOutcome;
   /**
+   * 发起一条拉取式任务的回合（SAC FIX2 · F-05）：给认领持有中的 pull 任务跑一轮 worker transport。
+   * transport 一结束（done / error / 流结束 / 抛错，四条路都算）就调 endPullTaskRound ——
+   * 回合结束不算交付：没有显式 complete / fail ⇒ failed + worker_exited_without_result。
+   * 同一条任务在本进程至多一轮在途；回合结束即清（不留句柄、不起定时器）。
+   */
+  runPullTaskRound(request: PullRoundRunRequest): Promise<PullRoundRunOutcome>;
+  /**
    * 签发一张唤醒票（SAC A1；泵在后续切片调用）。纯内存票台：进程重启即清空，在途票作废。
    * 票面第一条任务提示是首选 —— 签发起 90 秒内别的 worker 不能领它（软预留）。
    */
@@ -2319,6 +2380,11 @@ export interface TaskAssignmentMoveStop {
 export function createTaskService(deps: TaskServiceDeps): TaskService {
   const logger = deps.logger ?? ((): void => { /* 缺省静默 */ });
   const defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+  const askedTimeoutMs = deps.questionTimeoutMs;
+  const questionTimeoutMs =
+    askedTimeoutMs !== undefined && Number.isFinite(askedTimeoutMs) && askedTimeoutMs > 0
+      ? askedTimeoutMs
+      : DEFAULT_QUESTION_TIMEOUT_MS;
   const executionOptionsFor = (task: CharacterTask): Pick<
     SpawnOptions,
     'timeoutMs' | 'idleTimeoutMs' | 'maxOutputEvents'
@@ -2834,7 +2900,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
-   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，有效期 = 这份租约的时长。
+   * 给一条刚认领成功的任务签发作用域令牌（SAC A3）：绑定 任务 / worker / epoch，
+   * 有效期 = 这份租约的时长 + 余量（SAC FIX2 · F-02：令牌至少活到租约之后 5 分钟）。
+   * 时长是「一段时间」而不是「某个时刻」—— 租约的时刻在任务域的时钟上，令牌的时刻在凭据服务的时钟上，两套不换算。
    * 没接凭据口 ⇒ null；认领不在持有中（已过期）⇒ null（过期不签发）。
    * 签发口抛错原样抛给调用方（claimPullTask 的收尾处决定怎么处置）。
    */
@@ -2848,8 +2916,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       workerId: claim.workerId,
       characterId: claimed.characterId,
       epoch: claim.epoch,
-      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt),
+      ttlMs: Math.max(1, claim.leaseUntil - claim.claimedAt) + PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
     }).token;
+  };
+
+  /**
+   * 续租之后同步续作用域令牌（SAC FIX2 · F-02）：刚续上的租约还剩 leaseMs ⇒ 令牌续到「此刻起 leaseMs + 余量」。
+   * 续不了（没接续期口 / 续期口抛错）不让心跳失败：租约已经续上并落库，令牌只是跟着租约走的那一个；
+   * 失败留一条日志 —— 令牌没续上时 worker 手里那枚到点会被 scope guard 拒，下一次心跳成功即补上。
+   */
+  const extendPullClaimScopeToken = (renewed: CharacterTask, leaseMs: number): void => {
+    const extend = deps.taskClaimCredentials?.extendTaskClaimCredential;
+    const claim = renewed.claim;
+    if (!extend || !claim) return;
+    try {
+      extend({ taskId: renewed.id, epoch: claim.epoch, ttlMs: leaseMs + PULL_SCOPE_TOKEN_LEASE_GRACE_MS });
+    } catch (error) {
+      logger(`[task-service] 作用域令牌续期失败（任务 ${renewed.id} / epoch ${claim.epoch}）：${describe(error)}`);
+    }
   };
 
   /**
@@ -2899,7 +2983,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   };
 
   /**
+   * 阻塞提问超时收尾（SAC FIX2 · F-03）：pipeline 先落地、再按失败收 —— 收尾事件（task.failed ⇒ settlePullTaskTerminal）
+   * 带出去的就是最终那份现场（attempts + 1、lastError = question_timeout）；落快照、关会话、清认领簿记、收工作区
+   * 都在那条既有的收尾路径上。worker 位随之释放（任务不再在办）；「需要你」里的 task_question 一项只读在办任务，随之消失。
+   * 返回收尾后的任务；状态机拒绝（已不在办）返回 null —— 这一拍不再动它。
+   */
+  const failPullQuestionTimeout = (task: CharacterTask, claim: TaskClaim): CharacterTask | null => {
+    const askedAt = task.pipeline?.question?.askedAt;
+    const waitedMs = askedAt === undefined ? questionTimeoutMs : pullNow() - askedAt;
+    recordPullResultEvent(task, 'task.question_timed_out', {
+      task_id: task.id,
+      worker_id: claim.workerId,
+      question_timeout_ms: questionTimeoutMs,
+      waited_ms: waitedMs,
+    });
+    patchPullTaskPipeline(task.id, pipelineAfterQuestionTimeout(task.pipeline));
+    const finished = manager.failTask(
+      task.id,
+      `${QUESTION_TIMEOUT}：阻塞提问等了 ${waitedMs} 毫秒没人回答，任务按失败收（worker 位已释放）`
+    );
+    logger(
+      finished
+        ? `[task-service] 阻塞提问超时：任务 ${task.id} 按失败收（等了 ${waitedMs} 毫秒 / 上限 ${questionTimeoutMs}；worker ${claim.workerId} 的位子已释放）`
+        : `[task-service] 阻塞提问超时：任务 ${task.id} 的失败收尾被状态机拒绝（已不在办）`
+    );
+    return finished;
+  };
+
+  /**
    * 扫租约：到期的只做「标过期并递增 epoch」（相位不变、不重排、不收进程 —— 后续切片的事）。返回本次标过期的条数。
+   * 停在 needs_copilot 的阻塞提问不计租约；但等超过 questionTimeoutMs（缺省 4 小时）⇒ 按失败收（SAC FIX2 · F-03）。
    * 停在 needs_copilot 等回答的阻塞提问不计租约（SAC B04）：这一轮已经结束、没人心跳，标过期会把挂起的提问一并抹掉
    * （任务域的过期迁移把 pipeline 整份换成 lease_expired），提问就从「需要你」里消失。认领与 epoch 保持有效，
    * 拿到回答后 worker 一心跳就续上租；阶段挪出 needs_copilot 后照常计租约。
@@ -2907,11 +3020,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
   const sweepPullLeases = (): number => {
     const tasks = deps.getState().tasks;
     if (!tasks) return 0;
+    const at = pullNow();
     let expired = 0;
     for (const task of tasks) {
       const claim = task.claim;
       if (!isPullTask(task) || task.status !== 'running' || !claim || claim.expiredAt !== undefined) continue;
-      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) continue;
+      if (task.pipeline?.stage === PIPELINE_STAGE_NEEDS_COPILOT) {
+        // 不计租约，但等得太久要有个头（SAC FIX2 · F-03）：到点 ⇒ 按失败收，worker 位释放。
+        if (isPullQuestionTimedOut(task, at, questionTimeoutMs)) failPullQuestionTimeout(task, claim);
+        continue;
+      }
       const expiredTask = manager.expireTaskLease(task.id);
       if (!expiredTask) continue; // 租约还没到（到没到期由任务域的时钟裁决）
       expired += 1;
@@ -3045,7 +3163,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         }
         persistPullClaim(claimed);
         // 同步落库成功 ⇒ 票换成这条任务（一次性）。上一行没抛 ⇒ 这一步不可能失败。
-        if (ticketSecret !== null) wakeTickets.consumeWakeTicket(ticketSecret, claimed.id);
+        if (ticketSecret !== null) {
+          // 记下这次认领的 epoch：票过期后 worker 还拿它报结局时，拿它当缺省的 fencing epoch（SAC FIX2 · F-23）。
+          wakeTickets.consumeWakeTicket(ticketSecret, claimed.id, claimed.claim?.epoch);
+        }
       },
     });
     if (!claim.ok) {
@@ -3097,6 +3218,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       return { ok: false, code: 'not-claimable', message: `任务 ${taskId} 的续租被状态机拒绝` };
     }
     persist(taskEventToRecord(renewed));
+    // 令牌与租约同寿（SAC FIX2 · F-02）：续租成功 ⇒ 同步把这枚作用域令牌续到「新租约 + 余量」。
+    extendPullClaimScopeToken(renewed, leaseMs);
     return {
       ok: true,
       task_id: renewed.id,
@@ -3144,19 +3267,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 解析结局调用的身份（与认领同一把尺）：带了票 ⇒ 身份来自票，且只对这张票换来的那条任务生效；
    * 没有票 ⇒ 自报的 worker_id（driver 兜底的授权在入口层做过）。
    * claim_epoch 给了就一并交给持有校验：与任务当前的认领 epoch 对不上 ⇒ claim_epoch_mismatch（fencing）。
+   * 票过期不算失效（SAC FIX2 · F-23）：换过任务的票过期后仍在票台留档里 —— 报结局只要求「这张票换来的就是这条任务」
+   * 且 epoch 对得上，不要求票还在有效期内；票的有效期只管「能不能拿它认领」。没换过任务的票过期即无效。
+   * 没给 claim_epoch 时，缺省用这张票换来的那次认领的 epoch —— 报结局从此带 fencing。
    */
   const resolvePullResultHolder = (
     request: PullTaskResultAddress,
   ): { readonly holder: PullTaskHolder; readonly identity: PullTaskResultIdentity } | PullTaskResultFailure => {
-    const claimEpoch = request.claimEpoch;
     if (request.wakeTicket !== undefined) {
-      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket);
+      const ticket = wakeTickets.peekWakeTicket(request.wakeTicket)
+        ?? wakeTickets.recallConsumedWakeTicket(request.wakeTicket);
       if (!ticket || (request.workerId !== undefined && request.workerId !== ticket.workerId)) {
         return {
           ok: false,
           code: 'wake_ticket_invalid',
           status: null,
-          message: '唤醒票无效：不存在、已过期，或与 worker_id 不是同一个 worker',
+          message: '唤醒票无效：不存在、已过期且没换成过任务，或与 worker_id 不是同一个 worker',
         };
       }
       // 带票时 task_id 必须等于票绑定的任务：这张票换来的是哪条，就只对哪条生效。
@@ -3168,6 +3294,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           message: `唤醒票已换成任务 ${ticket.consumedForTaskId}，不能用来给任务 ${request.taskId} 报结局`,
         };
       }
+      const claimEpoch = request.claimEpoch
+        ?? (ticket.consumedForTaskId !== undefined ? ticket.consumedEpoch : undefined);
       return {
         holder: { taskId: request.taskId, workerId: ticket.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
         identity: 'wake_ticket',
@@ -3182,7 +3310,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     return {
-      holder: { taskId: request.taskId, workerId: request.workerId, ...(claimEpoch !== undefined ? { claimEpoch } : {}) },
+      holder: { taskId: request.taskId, workerId: request.workerId, ...(request.claimEpoch !== undefined ? { claimEpoch: request.claimEpoch } : {}) },
       identity: 'driver-fallback',
     };
   };
@@ -3328,6 +3456,124 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       reason: WORKER_EXITED_WITHOUT_RESULT,
       attempts: verdict.pipeline.attempts,
     };
+  };
+
+  // ---- 拉取式回合（SAC FIX2 · F-05）：发起 pull 回合的执行环 ----
+
+  /** 在途的拉取式回合（taskId）：同一条任务在本进程至多一轮；回合一结束就清，不持定时器。 */
+  const pullRoundsInFlight = new Set<string>();
+
+  /**
+   * 给认领持有中的 pull 任务跑一轮 worker transport，transport 结束处收尾（回合结束不算交付，SAC B04）。
+   *
+   * why 单独一条执行环、不复用派单式的 runTaskInner：pull 任务认领时就已经是 running（不走 startTask），
+   *   完成与否只认 worker 的显式结局（complete / fail），transport 结束本身不是结局 —— 四条结束路径
+   *   （done / error / 流结束 / 抛错）一律交 endPullTaskRound 裁决：
+   *   · worker 静默退出（没报结局）⇒ failed + worker_exited_without_result + attempts + 1；
+   *   · 回合里已经显式 complete / fail 过 ⇒ 终态不改写（kept / already_settled）；
+   *   · 阻塞提问挂着（needs_copilot）⇒ 不判失败（kept / question_pending）；
+   *   · 回合跑到一半任务被重新认领 ⇒ 旧回合的结束不动它（kept / stale_round，靠起跑时的 epoch）。
+   * 租约 / 轮询 / 工作区都沿用认领时的现场（pullWorkspaces）；谁来叫它开工（泵的唤醒适配器）不在本函数里。
+   */
+  const runPullTaskRound = async (request: PullRoundRunRequest): Promise<PullRoundRunOutcome> => {
+    const taskId = request.taskId;
+    const task = coreTaskById(taskId);
+    if (!task) return { ok: false, code: 'task_not_found', message: `任务 ${taskId} 不存在` };
+    const claim = task.claim;
+    if (!isPullTask(task) || task.status !== 'running' || !claim) {
+      return {
+        ok: false,
+        code: 'not_claimed',
+        message: `任务 ${taskId} 不是认领持有中的拉取式任务（status=${task.status}），起不了回合`,
+      };
+    }
+    const claimEpoch = request.claimEpoch ?? claim.epoch;
+    if (claimEpoch !== claim.epoch) {
+      return {
+        ok: false,
+        code: 'stale_round',
+        message: `任务 ${taskId} 的认领 epoch 是 ${claim.epoch}，这一轮带的是 ${claimEpoch}：任务已被重新认领，旧回合不再起跑`,
+      };
+    }
+    if (pullRoundsInFlight.has(taskId)) {
+      return { ok: false, code: 'round_in_flight', message: `任务 ${taskId} 已有一轮回合在本进程在途` };
+    }
+    const character = characterById(task.characterId);
+    const kind = request.agentKind ?? character?.agentKind ?? null;
+    if (!character || !kind) {
+      return {
+        ok: false,
+        code: 'no_runtime',
+        message: `任务 ${taskId} 起不了回合：没有可用的 agent 种类（任务所挂角色没绑 kind，调用方也没给 agentKind）`,
+      };
+    }
+    const lease = pullWorkspaces.get(taskId) ?? null;
+    const cwd = lease?.cwd ?? resolveDispatchCwd(cwdProvider, logger, character.id);
+    // 信封与派单式同一份拼装：角色设定 + 任务指令 +（有工作区时）【任务工作区】块 —— 路径由服务侧从租约里取。
+    const prompt = buildTaskPrompt(
+      character,
+      task.prompt,
+      resolveStratixContextBlock(deps.provideContext, character.id, logger) || undefined,
+      undefined,
+      {
+        projectBlock: resolveProjectContextBlock(deps.provideProjectContext, logger, character.id) || undefined,
+        workspaceBlock: buildTaskWorkspaceBlock({
+          taskId,
+          cwd: lease?.cwd ?? null,
+          branch: lease?.branch ?? null,
+        }),
+      }
+    );
+
+    pullRoundsInFlight.add(taskId);
+    let output = '';
+    /** transport 结束处：把这一轮的输出尾部与起跑时的 epoch 交给回合收尾（裁决是纯函数，这里只转交）。 */
+    const end = (): PullRoundRunOutcome => ({
+      ok: true,
+      task_id: taskId,
+      round: endPullTaskRound({ taskId, outputTail: output, claimEpoch }),
+    });
+    try {
+      const transport = transportFor(kind, taskId);
+      recorder.begin({ taskId, characterId: task.characterId, prompt: task.prompt });
+      recorder.step(taskId, '拉取式回合开始', `agent=${kind} worker=${claim.workerId} epoch=${claimEpoch}`);
+      for await (const event of transport.spawn(prompt, {
+        sessionId: null,
+        ...executionOptionsFor(task),
+        cwd,
+        executionEnvironment: lease?.executionEnvironment ?? {},
+      })) {
+        if (event.type === 'message') {
+          output += event.text;
+          continue;
+        }
+        if (event.type === 'session') {
+          rememberTaskSessionId(taskId, kind, event.sessionId);
+          continue;
+        }
+        if (event.type === 'done') {
+          if (event.sessionId !== null) rememberTaskSessionId(taskId, kind, event.sessionId);
+          recorder.outputTail(taskId, output);
+          return end();
+        }
+        if (event.type === 'error') {
+          // worker 进程出错退出：同样只是「回合结束」，不是结局 —— 照常交回合收尾裁决。
+          reportTransportError(kind, event.code);
+          recorder.outputTail(taskId, output);
+          logger(`[task-service] 拉取式回合出错结束（任务 ${taskId}）：${event.message}`);
+          return end();
+        }
+      }
+      // 流自然结束却没有 done / error：runtime 契约上不该发生 —— 对 pull 任务同样只是回合结束。
+      recorder.outputTail(taskId, output);
+      return end();
+    } catch (error) {
+      recorder.outputTail(taskId, output);
+      logger(`[task-service] 拉取式回合抛错（任务 ${taskId}）：${describe(error)}`);
+      return end();
+    } finally {
+      pullRoundsInFlight.delete(taskId);
+    }
   };
 
   /** 租约巡检器（SAC A1）：start() 时起、stop() 时清 —— 定时器不吊住进程（unref）。 */
@@ -5077,6 +5323,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     failPullTask,
     askPullTaskQuestion,
     endPullTaskRound,
+    runPullTaskRound,
     issueWakeTicket: (input: {
       readonly workerId: string;
       readonly taskHints: readonly string[];

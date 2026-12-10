@@ -40,6 +40,7 @@ import { PULL_TASK_UNASSIGNED_CHARACTER_ID, type CharacterTask } from '../../cor
 import { createDispatchPolicyService } from '../services/dispatch-policy-service';
 import {
   DEFAULT_PUMP_INTERVAL_MS,
+  PUMP_WAKE_TICKET_TTL_MS,
   createDispatchPumpService,
   createFileLeaseStore,
   dispatchPumpUnavailableResponse,
@@ -254,7 +255,8 @@ describe('调度泵服务：一拍（租约 → 匹配 → 签票 → 唤醒 →
     expect(report.plans[0]).toMatchObject({
       plan: { taskId: 't1', alternatives: [], hints: ['t1'], probe: false, worker: { id: 'openclaw+mini#0', pool: 'mini' } },
       wakeFailed: false,
-      wakeTicketExpiresAt: T0 + DEFAULT_WAKE_TICKET_TTL_MS,
+      // 泵签的票：首个租约 + 10 分钟（SAC FIX2 · F-23）。
+      wakeTicketExpiresAt: T0 + PUMP_WAKE_TICKET_TTL_MS,
     });
     // 唤醒端口拿到的就是那张票（secret 只在这里出现）。
     expect(h.wakes).toHaveLength(1);
@@ -379,14 +381,37 @@ describe('调度泵服务：票据日志', () => {
       expiresAt: T0 + INTERVAL + TTL,
     });
 
-    // 票过期（10 分钟）⇒ 不再占位，t1 重新排、重新签一张新票。
-    const later = T0 + DEFAULT_WAKE_TICKET_TTL_MS + 1;
+    // 票过期 ⇒ 不再占位，t1 重新排、重新签一张新票。泵签的票比票台缺省的 10 分钟长
+    // （SAC FIX2 · F-23：≥ 首个租约 + 10 分钟）—— 走到票台缺省期限之后它仍占着位，要到泵的期限过了才让位。
+    const stillLive = T0 + DEFAULT_WAKE_TICKET_TTL_MS + 1;
+    h.setClock(stillLive);
+    expect(h.table.peekWakeTicket(h.wakes[0].ticket.secret)).not.toBeNull();
+    expect((await tickOf(h.service, stillLive)).plans).toEqual([]);
+    expect(h.wakes).toHaveLength(1);
+
+    const later = T0 + PUMP_WAKE_TICKET_TTL_MS + 1;
     h.setClock(later);
     const again = await tickOf(h.service, later);
     expect(again.plans.map((entry) => entry.plan.taskId)).toEqual(['t1']);
     expect(h.wakes).toHaveLength(2);
     expect(h.wakes[1].ticket.id).not.toBe(h.wakes[0].ticket.id);
-    expect(h.wakes[1].ticket.expiresAt).toBe(later + DEFAULT_WAKE_TICKET_TTL_MS);
+    expect(h.wakes[1].ticket.expiresAt).toBe(later + PUMP_WAKE_TICKET_TTL_MS);
+  });
+
+  test('泵签的唤醒票有效期 ≥ 首个租约 + 10 分钟（SAC FIX2 · F-23）；票台自己的缺省值仍是 10 分钟', async () => {
+    const h = harness({
+      dataDir: root,
+      holderId: 'pump-a',
+      tasks: [task('t1', scope(['src/a']))],
+      registry: [record('mini', { concurrency: 1 })],
+    });
+    expect((await tickOf(h.service, T0)).plans).toHaveLength(1);
+
+    expect(PUMP_WAKE_TICKET_TTL_MS).toBeGreaterThanOrEqual(15 * 60_000 + 10 * 60_000);
+    expect(h.wakes[0].ticket.expiresAt).toBe(T0 + PUMP_WAKE_TICKET_TTL_MS);
+    // 签票口收到的入参里带着这个 ttlMs（不是落回票台的缺省值）。
+    expect(h.table.peekWakeTicket(h.wakes[0].ticket.secret)).toMatchObject({ expiresAt: T0 + PUMP_WAKE_TICKET_TTL_MS });
+    expect(DEFAULT_WAKE_TICKET_TTL_MS).toBe(10 * 60_000);
   });
 
   test('唤醒端口抛错 ⇒ 那张票从泵的票据日志撤掉、下一拍重排；泵不死', async () => {
@@ -917,8 +942,9 @@ describe('调度泵服务：缺省从数据目录读策略与登记表（每拍�
     // 策略文件坏了 ⇒ 降级用缺省策略（A2 的口径：告警、不抛）：泵不死，照常出计划（池次序落到登记表里的池）。
     const warns: string[] = [];
     fs.writeFileSync(path.join(root, 'dispatch-policy.json'), '{ 坏了');
-    h.setClock(T0 + DEFAULT_WAKE_TICKET_TTL_MS + INTERVAL);
-    const degraded = await tickOf(h.service, T0 + DEFAULT_WAKE_TICKET_TTL_MS + INTERVAL);
+    // 等上一张票过期（泵签的票 = 首个租约 + 10 分钟）后才会再出计划。
+    h.setClock(T0 + INTERVAL + PUMP_WAKE_TICKET_TTL_MS + INTERVAL);
+    const degraded = await tickOf(h.service, T0 + INTERVAL + PUMP_WAKE_TICKET_TTL_MS + INTERVAL);
     expect(degraded.problem).toBeNull();
     expect(degraded.plans).toHaveLength(1);
     expect(warns).toEqual([]);

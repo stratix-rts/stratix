@@ -230,6 +230,8 @@ const INVALID_TOKEN_HINT =
  *   ② 入参里出现的 `task_id` / `taskId` 都等于令牌绑定的任务；
  *   ③ 按任务寻址的工具（状态 / 结果 / 心跳 / 交付 / 提问 / 评审裁决）必须显式带 `task_id` ——
  *      handler 的入参里没有 principal，不带 task_id 的调用无从证明它说的是不是这个任务。
+ * 放行之后另有一步缺省值补入（applyTaskScopeDefaults，SAC FIX2 · F-04）：结局三件的 `claim_epoch`
+ * 没带时用令牌绑定的 epoch 补上。
  */
 export function evaluateTaskScope(
   principal: McpPrincipal,
@@ -287,6 +289,30 @@ export function evaluateTaskScope(
       `只调用白名单里的工具（${whitelistText()}），task_id 只用「${principal.taskId}」；`
       + '需要白名单外的能力就停下，用 stratix_task_question 向副驾提问',
   };
+}
+
+/** 结局三件工具：带作用域令牌调用时，令牌绑定的 epoch 作为缺省 `claim_epoch`（SAC FIX2 · F-04）。 */
+const CLAIM_EPOCH_DEFAULT_TOOLS: ReadonlySet<string> = new Set([
+  'stratix_task_complete',
+  'stratix_task_fail',
+  'stratix_task_question',
+]);
+
+/**
+ * 把 principal 带来的缺省值补进入参（SAC FIX2 · F-04）：principal 为 task、工具是结局三件、
+ * 入参**没带** `claim_epoch` ⇒ 补上令牌绑定的 epoch（fencing 必选：认领回执里的 claim_epoch 就是签令牌时的那个）。
+ * 入参自己带了 `claim_epoch` ⇒ 原样交出去（对不对由持有校验判：令牌 epoch 与入参不一致时不会因此放行）。
+ * legacy / invalid_scope_token、以及别的工具 ⇒ 入参原样返回（同一个引用，行为逐字不变）。
+ * 只做缺省这一件事，不改写调用方给的任何值。
+ */
+export function applyTaskScopeDefaults(
+  principal: McpPrincipal,
+  toolName: string,
+  args: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (principal.kind !== 'task' || !CLAIM_EPOCH_DEFAULT_TOOLS.has(toolName)) return args;
+  if (ownValue(args, 'claim_epoch') !== undefined) return args;
+  return { ...args, claim_epoch: principal.epoch };
 }
 
 /** 新错误码 `task_scope_violation`（附录 A；登记在 envelope.ts 的 MCP_ERROR_CATALOG）。 */

@@ -200,13 +200,17 @@ export interface StratixServiceOptions {
    */
   readonly taskExecution?: StratixTaskExecutionOptions;
   /**
-   * 调度泵接线（可选，SAC B05）—— 给出即在**本进程**跑调度泵：定时一拍（缺省 10 秒）读队列与在办 →
-   * 匹配 → 签唤醒票 → 经 `wake` 端口叫 worker。只有接了 `taskExecution` 才起（泵签的票要在执行环的
-   * 同一个票台里才认）。缺省 = 不接。
+   * 调度泵接线（SAC B05；SAC FIX2 · F-06 起**缺省开**）—— 在**本进程**跑调度泵：定时一拍（缺省 10 秒）读队列与
+   * 在办 → 匹配 → 签唤醒票 → 经 `wake` 端口叫 worker。
+   *   - 省略：接了 `taskExecution` 且有数据目录（`taskExecution.dataDir`）⇒ 起泵（缺省节拍与 tuning）；
+   *   - `false`：显式关 —— 不起、不告警；
+   *   - 对象：显式设置（`intervalMs` / `wake` / `tuning` …），在此基础上起。
+   * 环境变量开关 `STRATIX_DISPATCH_PUMP`（`0` / `false` / `off` / `no` 关；见 `dispatchPumpSwitchEnabled`）是运行方的
+   * 总闸，压过以上三种。只有接了 `taskExecution` 才起（泵签的票要在执行环的同一个票台里才认）。
    * `dataDir`：leader 租约文件落在哪里（缺省用 `taskExecution.dataDir` —— gateway 启动时它与策略、
-   * 能力登记表是同一个数据目录）；两处都没给就不起泵（如实告警，不假装）。
+   * 能力登记表是同一个数据目录）；显式接了泵而两处都没给就不起泵（如实告警，不假装）。
    */
-  readonly dispatchPump?: DispatchPumpSettings & { readonly dataDir?: string };
+  readonly dispatchPump?: (DispatchPumpSettings & { readonly dataDir?: string }) | false;
   /** Atlas 全局副驾使用的名册只读口；core 与执行环共用同一解析结果。 */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /**
@@ -314,7 +318,7 @@ export interface StratixService {
    */
   readonly taskService: TaskService | null;
   /**
-   * 调度泵（SAC B05；没接 `dispatchPump` 或没接执行环时为 null）。
+   * 调度泵（SAC B05；没接执行环 / 没有数据目录 / `dispatchPump: false` / 开关 `STRATIX_DISPATCH_PUMP` 关时为 null）。
    * 读口 `GET /api/dispatch/pump` 的数据面在它的 `snapshot()`（路由挂载留给集成者，见 docs/SAC-PUMP.md）。
    */
   readonly dispatchPump: DispatchPumpService | null;
@@ -324,8 +328,25 @@ export interface StratixService {
    * 缺省 = null（不落库）。
    */
   readonly chatPersister: StratixPersistChatMessagePort | null;
-  /** 收干净：退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅（资源必须可清理）。幂等。 */
+  /**
+   * 收干净：停调度泵（清定时器、释放 leader 租约）→ 退执行环订阅 → 退养成回路订阅 → 退 runtime 订阅
+   * （资源必须可清理）。幂等。
+   */
   stop(): void;
+}
+
+/** 调度泵总闸的环境变量名（SAC FIX2 · F-06）。 */
+export const DISPATCH_PUMP_SWITCH_ENV = 'STRATIX_DISPATCH_PUMP';
+
+/**
+ * 调度泵开不开（SAC FIX2 · F-06）：读环境变量 `STRATIX_DISPATCH_PUMP`，**缺省开**。
+ * 只有明确的「关」才关：`0` / `false` / `off` / `no`（大小写不敏感、首尾空白不计）；
+ * 没设、空串、别的值一律按开 —— 写歪了的开关不该让泵悄悄停摆（宁可照常跑，由日志与读口说话）。
+ * 纯函数：取值由调用方从环境里读出来交进来（缺省那一句读 `process.env`）。
+ */
+export function dispatchPumpSwitchEnabled(raw: string | undefined): boolean {
+  const value = raw?.trim().toLowerCase();
+  return value !== '0' && value !== 'false' && value !== 'off' && value !== 'no';
 }
 
 /**
@@ -682,26 +703,36 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     // 开机交还（@since task_1796767995938_7）：执行环已订阅总线、挂单已水合之后再交还队列。
     taskService.requeueOnBoot();
 
-    // ⑤ 调度泵（SAC B05，可选接入）：签票与熔断器读口都走上面这同一个执行环实例。
-    if (options.dispatchPump) {
-      const pumpDataDir = options.dispatchPump.dataDir ?? options.taskExecution.dataDir;
-      if (pumpDataDir === undefined) {
-        warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
+    // ⑤ 调度泵（SAC B05；SAC FIX2 · F-06 起**缺省开**）：签票与熔断器读口都走上面这同一个执行环实例。
+    //   此前要调用方显式传 `dispatchPump` 才起，而组合根（boot.ts）从没传过 ⇒ 泵在产品里一次都没起过。
+    //   现在缺省 = 起：接了执行环、有数据目录，泵就在本进程跑；`dispatchPump: false` 显式关；
+    //   环境变量 STRATIX_DISPATCH_PUMP 是运行方的总闸，压过以上两种。wake 端口仍是日志实现（B05b 接真适配器）。
+    if (options.dispatchPump !== false) {
+      if (!dispatchPumpSwitchEnabled(process.env[DISPATCH_PUMP_SWITCH_ENV])) {
+        warn('[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵');
       } else {
-        const pump = createDispatchPumpService({
-          ...options.dispatchPump,
-          dataDir: pumpDataDir,
-          logger: options.dispatchPump.logger ?? options.logger,
-          warn: options.dispatchPump.warn ?? warn,
-          ports: {
-            getState: () => store.getState(),
-            issueWakeTicket: (input) => executionLoop.issueWakeTicket(input),
-            rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
-          },
-        });
-        dispatchPump = pump;
-        pump.start();
-        stopDispatchPump = (): void => pump.stop();
+        const pumpSettings = options.dispatchPump ?? {};
+        const pumpDataDir = pumpSettings.dataDir ?? options.taskExecution.dataDir;
+        if (pumpDataDir === undefined) {
+          if (options.dispatchPump !== undefined) {
+            warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
+          }
+        } else {
+          const pump = createDispatchPumpService({
+            ...pumpSettings,
+            dataDir: pumpDataDir,
+            logger: pumpSettings.logger ?? options.logger,
+            warn: pumpSettings.warn ?? warn,
+            ports: {
+              getState: () => store.getState(),
+              issueWakeTicket: (input) => executionLoop.issueWakeTicket(input),
+              rateLimitSnapshot: () => executionLoop.rateLimitSnapshot(),
+            },
+          });
+          dispatchPump = pump;
+          pump.start();
+          stopDispatchPump = (): void => pump.stop();
+        }
       }
     }
   } else {

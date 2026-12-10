@@ -1,7 +1,9 @@
 /**
  * 文件职责：`stratix_dispatch_policy_get` / `stratix_dispatch_policy_set` 的单测 —— 端口未接时如实报错、
  *   读回执带来源、不带 confirm 只预览、带 confirm 落盘并记审计、策略内容不合规报 dispatch_policy_invalid、
- *   入参形状不对在门口挡回（零副作用）。
+ *   入参形状不对在门口挡回（零副作用）；
+ *   活跃 driver 判定（SAC FIX2 · A2-2）—— 项目不由当前端点的 driver 驱动时，读 / 预览 / 落盘一律 driver_not_active，
+ *   且不落任何文件；接管之后放行，审计行的 actor 就是过鉴权的那个身份。
  * 输入：真 MCP server（createMcpServer）+ 真调度策略服务（临时目录）+ 生产装配的 host（createCoreMcpHost）。
  * 输出：jest 断言。
  * 禁止事项：
@@ -21,8 +23,10 @@ import {
   type DispatchPolicyAuditEntry,
   type DispatchPolicyService,
 } from '../../../app/services/dispatch-policy-service';
+import { createTaskDriverService, type TaskDriverService } from '../../../app/services/task-driver';
 import { defaultPolicy } from '../../../core/dispatch-policy';
 import { createStore } from '../../../core/store';
+import { DEFAULT_INSTANCE_ID } from '../../../core/types';
 import { createCoreMcpHost } from '../context';
 import { MCP_ERROR_CATALOG } from '../envelope';
 import { DEFAULT_MCP_TOOLS, createMcpServer } from '../server';
@@ -122,10 +126,12 @@ describe('MCP 工具面 · 调度策略', () => {
     const [read, write] = DEFAULT_MCP_TOOLS.slice(readIndex, readIndex + 2);
     expect(read).toMatchObject({
       name: GET, domain: 'dispatch_policy', verb: 'get', order: 29.1, readOnly: true,
+      errors: ['invalid_arguments', 'driver_not_active', 'internal_error'],
     });
     expect(write).toMatchObject({
       name: SET, domain: 'dispatch_policy', verb: 'set', order: 29.2, readOnly: false,
-      errors: ['invalid_arguments', 'dispatch_policy_invalid', 'internal_error'],
+      // driver_not_active：SAC FIX2 · A2-2 补的活跃 driver 判定（与 stratix_task_assign 同一把尺），不是新错误码。
+      errors: ['invalid_arguments', 'driver_not_active', 'dispatch_policy_invalid', 'internal_error'],
     });
   });
 
@@ -286,6 +292,90 @@ describe('MCP 工具面 · 调度策略', () => {
       expect([JSON.stringify(args), result.isError]).toEqual([JSON.stringify(args), true]);
       expect(envelopeOf(result).error?.code).toBe('invalid_arguments');
     }
+    expect(fs.readdirSync(dataDir)).toEqual([]);
+  });
+
+  // ---- SAC FIX2 · A2-2：活跃 driver 判定（与 stratix_task_assign 同一把尺） ----
+
+  /** 别的 driver 接管了项目。 */
+  const OTHER_DRIVER = 'external:other-agent';
+
+  /** 带驱动者守门的 host：与 gateway 组合根同一口径 —— MCP 面与 core 任务域共用同一个 drivers 服务。 */
+  function makeGuardedHost(options: { readonly defaultDriver: string; readonly activeDriver?: string }): {
+    readonly host: McpHost;
+    readonly drivers: TaskDriverService;
+  } {
+    const drivers = createTaskDriverService();
+    if (options.activeDriver) drivers.claim(DEFAULT_INSTANCE_ID, options.activeDriver);
+    return {
+      drivers,
+      host: createCoreMcpHost({
+        store: createStore(),
+        dispatch: () => undefined,
+        drivers,
+        defaultDriver: options.defaultDriver,
+        dispatchPolicy: makeService(),
+      }),
+    };
+  }
+
+  it('A2-2 项目由别的 driver 驱动 ⇒ 读 / 预览 / 落盘一律 driver_not_active（不可重试），策略文件与审计账本都不出现', async () => {
+    const { host, drivers } = makeGuardedHost({ defaultDriver: 'external:mcp', activeDriver: OTHER_DRIVER });
+    const cases: Array<[string, Record<string, unknown>]> = [
+      [GET, {}],
+      [SET, { policy: policyWithPools(), reason: REASON }],
+      [SET, { policy: policyWithPools(), reason: REASON, confirm: true }],
+    ];
+    for (const [name, args] of cases) {
+      const result = await call(host, name, args);
+      expect([name, result.isError]).toEqual([name, true]);
+      expect(envelopeOf(result).error).toEqual({
+        code: 'driver_not_active',
+        message: `项目「${DEFAULT_INSTANCE_ID}」当前由 driver「${OTHER_DRIVER}」编排；driver「external:mcp」不是活跃驱动者，请先显式接管后再派单`,
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${DEFAULT_INSTANCE_ID} 显式接管 driver=external:mcp，或改用当前活跃 driver`,
+      });
+    }
+    expect(fs.readdirSync(dataDir)).toEqual([]);
+    // 拒绝是只读的先拒：不替调用方改驱动者注册表。
+    expect(drivers.get(DEFAULT_INSTANCE_ID).driver).toBe(OTHER_DRIVER);
+  });
+
+  it('A2-2 没人接管过 ⇒ 项目的活跃 driver 是内置缺省 ui-copilot，公共端点 external:mcp 照样被拒（同 task_assign：不隐式接管）', async () => {
+    const { host } = makeGuardedHost({ defaultDriver: 'external:mcp' });
+    const { error } = envelopeOf(await call(host, SET, { policy: policyWithPools(), reason: REASON, confirm: true }));
+    expect(error).toMatchObject({ code: 'driver_not_active', retryable: false });
+    expect(error?.message).toContain('当前由 driver「ui-copilot」编排；driver「external:mcp」不是活跃驱动者');
+    expect(fs.readdirSync(dataDir)).toEqual([]);
+  });
+
+  it('A2-2 内置副驾被降级时（项目由外部 agent 驱动）：ui-copilot 端点连读也被拒', async () => {
+    const { host } = makeGuardedHost({ defaultDriver: 'ui-copilot', activeDriver: OTHER_DRIVER });
+    const { error } = envelopeOf(await call(host, GET, {}));
+    expect(error).toMatchObject({ code: 'driver_not_active', retryable: false });
+    expect(error?.message).toContain('内置副驾已降级为只读观察与解释');
+  });
+
+  it('A2-2 接管之后放行：读得到、落盘并记审计，审计行的 actor 就是过鉴权的那个身份', async () => {
+    const { host, drivers } = makeGuardedHost({ defaultDriver: 'external:mcp', activeDriver: OTHER_DRIVER });
+    expect(envelopeOf(await call(host, GET, {})).error?.code).toBe('driver_not_active');
+    expect(drivers.claim(DEFAULT_INSTANCE_ID, 'external:mcp').previousDriver).toBe(OTHER_DRIVER);
+
+    expect(envelopeOf(await call(host, GET, {}))).toEqual({
+      ok: true,
+      data: { policy: defaultPolicy(), source: 'default', problem: null, audit_file: DISPATCH_POLICY_AUDIT_FILE_NAME },
+    });
+    const applied = envelopeOf(await call(host, SET, { policy: policyWithPools(), reason: REASON, confirm: true }));
+    expect(applied.error).toBeUndefined();
+    expect(applied.data).toMatchObject({ status: 'policy_applied', actor: 'external:mcp' });
+    expect(JSON.parse(fs.readFileSync(policyPath, 'utf8'))).toEqual(policyWithPools());
+    expect(readAudit()).toMatchObject([{ at: AT, actor: 'external:mcp', reason: REASON }]);
+  });
+
+  it('A2-2 形状门在鉴权之前：入参不合格 + 未授权 ⇒ 仍是 invalid_arguments（两道门都零副作用）', async () => {
+    const { host } = makeGuardedHost({ defaultDriver: 'external:mcp', activeDriver: OTHER_DRIVER });
+    const result = await call(host, SET, { policy: [], reason: REASON, confirm: true });
+    expect(envelopeOf(result).error?.code).toBe('invalid_arguments');
     expect(fs.readdirSync(dataDir)).toEqual([]);
   });
 });

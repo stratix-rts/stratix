@@ -6,7 +6,8 @@
 - 设计合同：`sac/specs/B05-dispatch-pump.md`（以代码为准；偏差见 `reports/sac/B05-dispatch-pump.md`）
 - 源码：`src/core/dispatch/match.ts`（匹配，纯函数）、`src/core/dispatch/pump.ts`（`decide`，纯函数）、
   `src/app/services/dispatch-pump-service.ts`（节拍 / 租约 / 签票 / 唤醒端口）
-- 组合根：`StratixServiceOptions.dispatchPump`（`src/stratix-gateway/service/stratix-service.ts`）
+- 组合根：`StratixServiceOptions.dispatchPump`（`src/stratix-gateway/service/stratix-service.ts`）—— **缺省开**，
+  开关 `STRATIX_DISPATCH_PUMP`（SAC FIX2 · F-06，见 §9）
 
 ## 1. 三层分工
 
@@ -36,6 +37,9 @@
 - `wake` 抛错：这一条记 `wakeFailed`、从票据日志撤掉这张票（下一拍重排）、告警，不影响其余计划，也不杀定时器。
 - 签票口 / 读口抛错：这一拍的报告带 `problem`、告警，下一拍照常。
 - 没接任务执行环时泵**不起**（它签的票要在执行环的票台里才认）—— 组合根如实告警。
+- **缺省开**（SAC FIX2 · F-06）：接了任务执行环、又有数据目录，泵就起，组合根不必显式传 `dispatchPump`
+  （此前要显式传才起，而启动入口从没传过 ⇒ 泵在产品里一次都没起过）。
+  关法见 §9：环境变量 `STRATIX_DISPATCH_PUMP`（总闸）或 `dispatchPump: false`。
 
 ## 3. 匹配（match.ts）
 
@@ -99,7 +103,8 @@ pool_hint（硬约束不满足）→ pool_reserved（保留池只给 onlyFor 里
 ## 5. 唤醒票与唤醒端口
 
 - 每条计划签一张票：`issueWakeTicket({ workerId, taskHints: [首选, 备选…], ttlMs })`，走的是**与认领入口同一个票台**。
-- 票是 A1 的口径：首选软预留 90 秒（别的 worker 不抢），票本身 10 分钟过期；没消费的票占并发位直到过期。
+- 票是 A1 的口径：首选软预留 90 秒（别的 worker 不抢）；票本身：泵签票时显式给 `ttlMs` = 首个租约（15 分钟）+ 10 分钟 = 25 分钟
+  （`PUMP_WAKE_TICKET_TTL_MS`；SAC FIX2 · F-23 —— A1 票台自己的缺省值仍是 10 分钟）；没消费的票占并发位直到过期。
 - `wake(plan, ticket)` 是**可注入端口**。缺省实现只打一行日志并记一条 `task.wake_planned`，**不起进程**。
 
 ```ts
@@ -125,9 +130,29 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
   "blocks": ["tier_insufficient"], "detail": "…" }
 ```
 
-`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：保留、退避、满、预算…）/
-`busy`（没空位）/ `mutex`（互斥：依赖、范围冲突、被占）。`detail` 写明是哪一条不满足。
+`reason` 六取一：`tier`（档位）/ `modality`（模态）/ `label`（标签）/ `pool`（池：硬约束、保留、预算）/
+`busy`（没空位；自 F-22 起不再产生，取值留着兼容旧数据）/ `mutex`（互斥：依赖、范围冲突）。
+`detail` 写明是哪一条不满足。
 同一任务同一原因签名只记一次，原因变了再记；读口 `last.unmatched` 列出当前清单（等得最久的在前）。
+
+**只认持续性的原因**（SAC FIX2 · F-22）：一条任务这一拍被挡下的原因里只要有一条是**瞬态门**
+（`TRANSIENT_MATCH_BLOCKS`，`src/core/dispatch/pump.ts`），就不算无人可领 ——
+
+| 瞬态门 | 为什么是「此刻」 |
+|--------|-----------------|
+| `claim_grace` | 入队不久，还在优先认领窗口里 |
+| `pool_throttled` | 这个池刚叫醒过（节流） |
+| `pool_backoff` / `pool_breaker_open` / `modality_unavailable` | 上游报错在退避 / 熔断冷却，通道此刻不通 |
+| `pool_half_open` | 半开探活名额被占 |
+| `pool_full` | 在办满了（做完就空出来） |
+| `worker_busy` | 并发位忙 |
+
+这些是「有人能领，只是此刻不行」，过一会儿自己会清；报成「无人可领」是假警报
+（REVIEW2 实测：单池 4 个并发位、20 条 11 分钟前入队的任务，缺省节流下 3 个位子空着、17 条被报成无人可领）。
+会报的只剩由登记表、策略与任务需求决定的原因：没有合格 worker 画像（`no_worker` / `tier_insufficient`）、
+需求无法满足（`modality_missing` / `label_unmet` / `label_excluded` / `pool_hint` / `pool_reserved`）、
+容量用尽（`pool_budget` / `pool_budget_reserved`），以及互斥（`dependency_unmet` / `scope_conflict`）。
+`summary.blocked` 照旧记全：这一拍谁被哪条规则挡下是事实；这里只决定要不要把它报成「无人可领」。
 
 **TODO**：`core/needs-you` 是纯读投影、没有入队入口，本切片不改它 —— 这些事件还**没有**出现在「需要你」收件箱里。
 集成时建议在投影里加一类 `task_unmatched`，入参取 `dispatchPump.snapshot().last?.unmatched`。
@@ -151,7 +176,7 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
       "plans": [{ "plan": { "taskId": "…", "hints": ["…"], "worker": { "id": "…", "capabilityKey": "…", "pool": "…" },
                   "alternatives": ["…"], "probe": false, "requireReview": false, "score": 0.9 },
                   "wakeTicketId": "…", "wakeTicketExpiresAt": 1733800600000, "wakeFailed": false }],
-      "unmatched": [{ "taskId": "…", "queuedMs": 720000, "reason": "pool", "blocks": ["pool_full"], "detail": "…" }],
+      "unmatched": [{ "taskId": "…", "queuedMs": 720000, "reason": "pool", "blocks": ["pool_reserved"], "detail": "…" }],
       "unmatchedNew": 1, "wakeFailed": 0,
       "pools": [{ "pool": "mini", "status": "closed", "capacity": 2, "inFlight": 2 }],
       "problem": null
@@ -172,12 +197,13 @@ wake: async (plan, ticket) => { /* 把 { ticket.secret, plan.hints } 交给 work
 
 ## 9. 接线
 
-### 现在就有的（本切片）
+### 现在就有的
 
 ```ts
 const service = createStratixService({
   store,
   taskExecution: { createTransport, dataDir },          // 必须先接执行环
+  // dispatchPump 可以不写：缺省就开（节拍 10 秒、wake 走 §5 的日志实现）。
   dispatchPump: { intervalMs: 10_000 /* 缺省 */, wake /* 可选，见 §5 */ },
 });
 service.dispatchPump?.snapshot();   // 读口数据面
@@ -187,15 +213,27 @@ service.stop();                     // 最先停泵、释放租约
 
 `dispatchPump.dataDir` 缺省取 `taskExecution.dataDir`（租约文件、策略、登记表都从这里读）。
 
-### 留给集成者的三处（都不在本切片写范围）
+**起不起泵**（SAC FIX2 · F-06；产品入口 `index.ts` → `boot.ts` → `createStratixService` 不传任何东西，走的是第一行）：
 
-1. **启动入口** `src/stratix-gateway/service/boot.ts`（`createStratixService({ … taskExecution: {…} })` 那一处）：
+| 怎么传 | 结果 |
+|--------|------|
+| 没提 `dispatchPump` | 接了执行环 + 有数据目录 ⇒ **起**（全用缺省设置）；没有数据目录 ⇒ 不起、静默 |
+| `dispatchPump: { … }` | 按给的去起；没有数据目录 ⇒ 不起 + 告警一行 |
+| `dispatchPump: false` | 显式关：不起、不告警 |
+| 环境变量 `STRATIX_DISPATCH_PUMP` = `0` / `false` / `off` / `no`（大小写、首尾空白不敏感） | **总闸**：压过上面三种，不起 + 告警一行（`[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵`） |
 
-   ```ts
-   ...(options.dataDir ? { dispatchPump: { dataDir: options.dataDir } } : {}),
-   ```
+开关只在起泵那一刻读一次（改了要重启）；其它任何取值（没设、空串、写歪了）都算开。
+`stop()` 先停泵（清定时器、只有自己是持有者才删租约文件），重复调幂等。
 
-2. **HTTP 路由** `src/stratix-gateway/index.ts`（与 `app.use('/api/rate-limit', …)` 同一处）：
+**缺省开之后要知道的**：唤醒端口还是日志实现（§5，真唤醒归 B05b），但**票是真的** ——
+泵每拍给排队中的任务签票；票面首选的任务自签发起 **90 秒内只让被点名的那个 worker 领**（`WAKE_TICKET_HOLD_MS`），
+没消费的票在过期前（25 分钟）占着那个并发位（泵不再给这个并发位签新票）。
+真唤醒接上之前没人来消费这些票：自报 `worker_id` 的其它 worker 在这 90 秒里领不到被点名的任务（别的任务照常）。
+不想让泵签票的进程设 `STRATIX_DISPATCH_PUMP=0`。
+
+### 留给集成者的两处（都不在本切片写范围）
+
+1. **HTTP 路由** `src/stratix-gateway/index.ts`（与 `app.use('/api/rate-limit', …)` 同一处）：
 
    ```ts
    import { dispatchPumpUnavailableResponse } from '../app/services/dispatch-pump-service';
@@ -212,7 +250,7 @@ service.stop();                     // 最先停泵、释放租约
    });
    ```
 
-3. **总线事件**：`WorldEvent` 是封闭联合，本切片没加成员。需要外送时给 `onEvent`
+2. **总线事件**：`WorldEvent` 是封闭联合，本切片没加成员。需要外送时给 `onEvent`
    （事件形状见 `DispatchPumpEvent`）；「需要你」投影见 §7 的 TODO。
 
 ## 10. 可调项

@@ -33,6 +33,7 @@ import {
 } from '../../../app/services/task-claim-credential';
 import { createTaskDriverService, type TaskDriverService } from '../../../app/services/task-driver';
 import {
+  PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
   createTaskService,
   type PullClaimOutcome,
   type TaskPersistRecord,
@@ -1745,7 +1746,7 @@ describe('副驾白名单：enqueue 给副驾，claim 与 heartbeat 不给', () 
 // ============================================================================
 
 describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () => {
-  it('认领成功 ⇒ 回执带非空 st_ 作用域令牌：绑定这条任务 / 这名 worker / 这个 epoch，有效期 = 这份租约；登记表只存一条', async () => {
+  it('认领成功 ⇒ 回执带非空 st_ 作用域令牌：绑定这条任务 / 这名 worker / 这个 epoch，有效期 = 这份租约 + 5 分钟余量；登记表只存一条', async () => {
     const h = await makeScopedHarness();
     const seeded = seedQueued(h);
 
@@ -1768,7 +1769,8 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
         characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
         epoch: 1,
         credentialId: expect.any(String),
-        expiresAt: h.time.at() + DEFAULT_CLAIM_LEASE_MS,
+        // 令牌比租约多活 5 分钟（SAC FIX2 · F-02）。
+        expiresAt: h.time.at() + DEFAULT_CLAIM_LEASE_MS + PULL_SCOPE_TOKEN_LEASE_GRACE_MS,
       },
     });
     // 登记表里只有这一条，且只有哈希（明文不落盘）。
@@ -1792,7 +1794,7 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     expect(h.registry.load()).toHaveLength(1);
   });
 
-  it('认领失败不签发：没有可领的 / 票无效 ⇒ 登记表为空；租约过期后旧令牌随租约失效，也不补签', async () => {
+  it('认领失败不签发：没有可领的 / 票无效 ⇒ 登记表为空；租约过期后旧令牌在余量内仍有效、余量过后才过期，也不补签', async () => {
     const h = await makeScopedHarness();
 
     expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
@@ -1804,8 +1806,13 @@ describe('stratix_task_claim · 作用域令牌（SAC A3 × A1 接线）', () =>
     expect(claimed.task_id).toBe(seeded.id);
     expect(h.registry.load()).toHaveLength(1);
 
-    // 租约到期：令牌与租约同寿 ⇒ 校验判 expired；已过期的认领不再回执（worker-a 这时没有可领的），也没有新签发。
+    // 租约到期：令牌比租约多活 5 分钟（SAC FIX2 · F-02）—— 租约刚过点时令牌还在，走完余量才判 expired；
+    // 已过期的认领不再回执（worker-a 这时没有可领的），也没有新签发。
     h.time.tick(DEFAULT_CLAIM_LEASE_MS + 1);
+    h.credentialClock.now = h.time.at();
+    expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: true });
+    expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');
+    h.time.tick(PULL_SCOPE_TOKEN_LEASE_GRACE_MS);
     h.credentialClock.now = h.time.at();
     expect(h.credentials?.verifyTaskClaimCredential(String(claimed.scope_token))).toMatchObject({ ok: false, reason: 'expired' });
     expect((await failureOf(h.server, 'stratix_task_claim', { worker_id: 'worker-a' })).code).toBe('no_claimable_task');

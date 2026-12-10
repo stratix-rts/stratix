@@ -342,6 +342,8 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
         adapterOptions: resolveServiceAdapterOptions({ dataDir, logger: deps.logger }),
       }),
     persistTask: deps.persistTask,
+    // 阻塞提问超时（@since SAC FIX2 · F-03）：给了才传，缺省由 task-service 回落 4 小时。
+    ...(deps.questionTimeoutMs !== undefined ? { questionTimeoutMs: deps.questionTimeoutMs } : {}),
     // 严格落库口（@since SAC A1）：拉取式任务认领的「同步落库成功后才回执」靠它（缺省 ⇒ 尽力落一次）。
     ...(deps.persistTaskStrict ? { persistTaskStrict: deps.persistTaskStrict } : {}),
     // 作用域凭据口（@since SAC A3 × A1 接线）：拉取式认领成功后签发 `st_…` 作用域令牌；

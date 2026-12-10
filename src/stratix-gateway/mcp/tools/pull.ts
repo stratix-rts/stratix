@@ -202,8 +202,11 @@ function resolveDriver(args: Args, host: McpHost): string {
   );
 }
 
-/** 鉴权回落（与 task_assign 同一把尺）：driver 不是该项目活跃驱动者 ⇒ driver_not_active。 */
-function authorizeDriver(host: McpHost, driver: string): void {
+/**
+ * 鉴权回落（与 task_assign 同一把尺）：driver 不是该项目活跃驱动者 ⇒ driver_not_active。
+ * 导出给同样要过活跃 driver 判定的工具用（调度策略 get / set，SAC FIX2 · A2-2）—— 判法只此一份。
+ */
+export function authorizeDriver(host: McpHost, driver: string): void {
   const instanceId = host.getWorldState().activeInstanceId ?? DEFAULT_INSTANCE_ID;
   const rejection = host.drivers?.authorize(instanceId, driver);
   if (rejection) {
@@ -911,7 +914,7 @@ const RESULT_IDENTITY_PROPERTIES = {
     type: 'integer',
     minimum: 1,
     description:
-      '认领回执里的 claim_epoch（可选）。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。',
+      '认领回执里的 claim_epoch。给了就必须等于任务当前的认领 epoch，对不上 ⇒ claim_epoch_mismatch —— 租约过期后任务被重新认领时，挡住旧回合晚到的结局。入参 / wake_ticket / 作用域令牌三处至少要给得到一处（带作用域令牌调用时入口自动补上）；一处都没有 ⇒ claim_epoch_mismatch。',
   },
 } as const;
 
@@ -939,7 +942,7 @@ export const taskCompleteTool: ToolSpec = {
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具说交付就是交付 —— 这里不评审（评审不在本工具）。',
     '回合结束不算交付：会话结束了却没调本工具或 stratix_task_fail ⇒ 任务按失败收（worker_exited_without_result）。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
@@ -1013,7 +1016,7 @@ export const taskFailTool: ToolSpec = {
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。回合结束同样不算交付：没调本工具或 stratix_task_complete 就结束，',
     '任务也按失败收（原因 worker_exited_without_result）—— 所以干不成要显式报，原因码才准。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),
@@ -1090,7 +1093,7 @@ export const taskQuestionTool: ToolSpec = {
     '边界：只对调用方持有的在办 pull 任务生效（与 claim 同一把尺：带票 ⇒ 身份来自票，且 task_id 必须是这张票换来的那条；',
     '没有票 ⇒ 自报 worker_id，鉴权退回 driver 授权）。本工具只管问，不管答：回答（steer）不在本工具。',
     '错误：task_not_held（不可重试：不是 pull 任务 / 不在办 / 在别的 worker 名下，见 details.reason）/',
-    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上；重新认领后再报）/',
+    'claim_epoch_mismatch（不可重试：租约已过期、epoch 已递增，或入参 claim_epoch 与当前认领对不上，或入参 / 唤醒票 / 作用域令牌一处都没带 claim_epoch；重新认领后再报）/',
     'task_not_found（不可重试）/ wake_ticket_invalid（不可重试）/',
     'driver_not_active（没有票、driver 不是活跃驱动者）/ invalid_arguments / internal_error。',
   ].join('\n'),

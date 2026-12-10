@@ -199,12 +199,14 @@ describe('任务作用域凭据 · 凭据只返回一次，落盘只存哈希', 
     const issued = h.service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
     const secret = secretOf(issued.token);
 
-    // 端口只有这三个方法（没有 get / list / peek 一类能读回令牌的口）。
+    // 端口只有这四个方法（没有 get / list / peek 一类能读回令牌的口；续期口回的是条数）。
     expect(Object.keys(h.service).sort()).toEqual([
+      'extendTaskClaimCredential',
       'issueTaskClaimCredential',
       'revokeTaskClaimCredential',
       'verifyTaskClaimCredential',
     ]);
+    expect(JSON.stringify(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: TTL }))).not.toContain(secret);
     const verified = h.service.verifyTaskClaimCredential(issued.token);
     expect(verified.ok).toBe(true);
     expect(JSON.stringify(verified)).not.toContain(secret);
@@ -385,6 +387,81 @@ describe('任务作用域凭据 · epoch 换代', () => {
     expect(byId.get(sameEpochLater.credentialId)?.revokedAt).toBe(T0 + 500);
     expect(byId.get(bystander.credentialId)?.revokedAt).toBeNull();
     expect(byId.get(fresh.credentialId)?.revokedAt).toBeNull();
+  });
+});
+
+describe('任务作用域凭据 · 续期（SAC FIX2 · F-02：令牌与租约同寿）', () => {
+  it('续期 ⇒ 同一枚令牌（明文不变）的 expiresAt 推到 now + ttlMs；落盘生效（进程重建后仍认新的期限）', () => {
+    const h = harness();
+    const issued = h.service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
+    h.clock.now = T0 + 10 * 60_000;
+
+    expect(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 20 * 60_000 })).toBe(1);
+    const expected = T0 + 10 * 60_000 + 20 * 60_000;
+    expect(h.service.verifyTaskClaimCredential(issued.token)).toMatchObject({ ok: true, scope: { expiresAt: expected } });
+    expect(readRecords(h.file)[0].expiresAt).toBe(expected);
+    expect(h.rebuild().verifyTaskClaimCredential(issued.token)).toMatchObject({ ok: true, scope: { expiresAt: expected } });
+    // 登记表里仍然只有一条、只有哈希：续期不新签、不落明文。
+    expect(readRecords(h.file)).toHaveLength(1);
+    expect(fs.readFileSync(h.file, 'utf8')).not.toContain(secretOf(issued.token));
+  });
+
+  it('只延不缩：要续到的期限不晚于现有的 ⇒ 回 0 且不写盘', () => {
+    const h = harness();
+    h.service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: 60 * 60_000 });
+    const before = fs.readFileSync(h.file, 'utf8');
+    h.clock.now = T0 + 1_000;
+
+    expect(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 60 * 60_000 })).toBe(1); // 1 小时 + 1 秒：更晚，续
+    const extended = fs.readFileSync(h.file, 'utf8');
+    expect(extended).not.toBe(before);
+    expect(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 60 * 60_000 - 1 })).toBe(0); // 更早，不动
+    expect(fs.readFileSync(h.file, 'utf8')).toBe(extended);
+    expect(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 60 * 60_000 })).toBe(0); // 一样晚，不动
+  });
+
+  it('没有可续的在期令牌 ⇒ 回 0：没签发过 / 已过期 / 已吊销 / epoch 不符 / 别的任务的令牌', () => {
+    const h = harness();
+    const expired = h.service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: 1_000 });
+    const otherEpoch = h.service.issueTaskClaimCredential({ taskId: OTHER_TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
+    h.clock.now = T0 + 2_000;
+
+    expect(h.service.extendTaskClaimCredential({ taskId: 'task_never_issued', epoch: 1, ttlMs: TTL })).toBe(0);
+    expect(h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: TTL })).toBe(0); // 已过期的不续（续租也续不上过期的租约）
+    expect(h.service.extendTaskClaimCredential({ taskId: OTHER_TASK, epoch: 2, ttlMs: TTL })).toBe(0); // epoch 不符
+    expect(h.service.verifyTaskClaimCredential(expired.token)).toMatchObject({ ok: false, reason: 'expired' });
+    expect(h.service.verifyTaskClaimCredential(otherEpoch.token)).toMatchObject({ ok: true, scope: { expiresAt: T0 + TTL } });
+
+    h.service.revokeTaskClaimCredential(OTHER_TASK);
+    expect(h.service.extendTaskClaimCredential({ taskId: OTHER_TASK, epoch: 1, ttlMs: TTL })).toBe(0); // 已吊销的不复活
+    expect(h.service.verifyTaskClaimCredential(otherEpoch.token)).toMatchObject({ ok: false, reason: 'revoked' });
+  });
+
+  it('同一任务、同一 epoch 有多枚在期令牌 ⇒ 一并续，回条数', () => {
+    const service = createTaskClaimCredentialService({ store: createMemoryTaskClaimCredentialStore(), now: () => T0 });
+    const first = service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
+    const second = service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
+
+    expect(service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 2 * TTL })).toBe(2);
+    expect(service.verifyTaskClaimCredential(first.token)).toMatchObject({ ok: true, scope: { expiresAt: T0 + 2 * TTL } });
+    expect(service.verifyTaskClaimCredential(second.token)).toMatchObject({ ok: true, scope: { expiresAt: T0 + 2 * TTL } });
+  });
+
+  it('入参不合法一律拒绝（标识形状 / epoch / ttlMs / 超上限）；登记表读不出来 ⇒ 原样抛，不写盘', () => {
+    const h = harness();
+    h.service.issueTaskClaimCredential({ taskId: TASK, workerId: WORKER, epoch: 1, ttlMs: TTL });
+    expect(() => h.service.extendTaskClaimCredential({ taskId: '', epoch: 1, ttlMs: TTL })).toThrow(/taskId/);
+    expect(() => h.service.extendTaskClaimCredential({ taskId: TASK, epoch: -1, ttlMs: TTL })).toThrow(/epoch/);
+    expect(() => h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: 0 })).toThrow(/ttlMs/);
+    expect(() => h.service.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: TASK_CLAIM_CREDENTIAL_MAX_TTL_MS + 1 })).toThrow(
+      /不能超过/
+    );
+
+    const broken = createTaskClaimCredentialService({
+      store: { load: () => { throw new Error('disk on fire'); }, save: () => { throw new Error('不该写盘'); } },
+      now: () => T0,
+    });
+    expect(() => broken.extendTaskClaimCredential({ taskId: TASK, epoch: 1, ttlMs: TTL })).toThrow(/disk on fire/);
   });
 });
 

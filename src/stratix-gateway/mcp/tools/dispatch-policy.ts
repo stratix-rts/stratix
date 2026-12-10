@@ -10,7 +10,9 @@
  *      app/services/dispatch-policy-service.ts；这里只读入参、翻译错误码，一律走 host.dispatchPolicy；
  *   3. 把策略内容不合规报成 invalid_arguments —— 那是「参数形状不对」的码；内容不合规单列
  *      dispatch_policy_invalid，文案逐字段列出问题（模型据此知道改哪个字段，而不是重发同一份）；
- *   4. 把端口缺失报成「策略是空的」—— 没接服务的进程如实报 internal_error，不回一份默认策略充数。
+ *   4. 把端口缺失报成「策略是空的」—— 没接服务的进程如实报 internal_error，不回一份默认策略充数；
+ *   5. 不问调用方是谁就放行（SAC FIX2 · A2-2）—— 两件都先过「活跃 driver」判定（与 task_assign 同一把尺）：
+ *      策略整个部署共用，不是活跃驱动者的端点读写一律 driver_not_active（入参形状不变：身份取端点缺省 driver）。
  */
 
 import {
@@ -24,6 +26,8 @@ import { optionalBoolean, requireString } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+import { authorizeDriver } from './pull';
+
 function dispatchPolicyService(host: McpHost): DispatchPolicyService {
   if (!host.dispatchPolicy) {
     throw new McpToolError('internal_error', '本进程没有调度策略服务（未接 dataDir 的宿主）', {
@@ -31,6 +35,11 @@ function dispatchPolicyService(host: McpHost): DispatchPolicyService {
     });
   }
   return host.dispatchPolicy;
+}
+
+/** 调用方身份：这两个工具没有 driver 入参，取当前 MCP 端点的缺省身份（公共端点 external:mcp，副驾端点 ui-copilot）。 */
+function callerDriver(host: McpHost): string {
+  return host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER;
 }
 
 /** 把服务层的分类错误翻译成 MCP 错误码；其它异常原样抛出（崩溃不冒充业务失败）。 */
@@ -61,16 +70,19 @@ export const dispatchPolicyGetTool: ToolSpec = {
     '何时用：和人商量池的用法之前先看现状；用 stratix_dispatch_policy_set 改完之后核对落盘的结果。',
     '何时不用：查某个 worker 的能力、并发、归属池不在这里。',
     '边界：只读。回执带 source —— file（落盘的那份）/ default（还没有策略文件，用的是不含任何池的缺省策略）/ degraded（策略文件坏了，降级用的缺省策略，problem 写明哪里不对：这时读到的不是你落盘的那份）。已经认领的任务不受策略变更影响。',
-    '错误：invalid_arguments / internal_error。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试；本工具没有 driver 入参，身份取端点的缺省 driver）。',
+    '错误：driver_not_active / invalid_arguments / internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
     properties: {},
     additionalProperties: false,
   },
-  errors: ['invalid_arguments', 'internal_error'],
+  errors: ['invalid_arguments', 'driver_not_active', 'internal_error'],
   readOnly: true,
   handler: (_args, host) => {
+    // 先鉴权、后读（零副作用的先拒；SAC FIX2 · A2-2）。
+    authorizeDriver(host, callerDriver(host));
     const snapshot = runPolicy(() => dispatchPolicyService(host).get());
     return toToolResult({
       ok: true,
@@ -95,7 +107,8 @@ export const dispatchPolicySetTool: ToolSpec = {
     '何时不用：只想看现在的策略用 stratix_dispatch_policy_get；改某个 worker 的并发或归属池不在这里。',
     '怎么用：先不带 confirm 发一次 —— 只校验并回 diff，回执标 policy_preview，什么都不写；diff 与预期一致后，带上 confirm=true 把同样的 policy 与 reason 再发一次才落盘（回执标 policy_applied）。',
     '边界：policy 是完整的新策略，不是补丁 —— 十一个必填字段都得给，不认识的字段拒绝；引用不存在的池、数字不是正数、priority.default 为空等一律不落盘，文案逐字段说明。previous_source 为 degraded 时 diff 是相对缺省策略算的（策略文件坏了），这次落盘会顺手把它修好。本工具只落盘与记审计，不派活：策略什么时候起作用取决于调度泵，已经认领的任务不受影响。',
-    '错误：invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。',
+    '鉴权：与 stratix_task_assign 同一把尺 —— 当前端点的 driver 必须是项目的活跃驱动者，否则 driver_not_active（不可重试；预览与落盘都要过；本工具没有 driver 入参，审计行的 actor 就是它）。',
+    '错误：driver_not_active（当前端点不是项目的活跃驱动者，不可重试）/ invalid_arguments（参数形状不对 / reason 为空或超过 500 码点）/ dispatch_policy_invalid（策略内容不合规）/ internal_error（本进程没有调度策略服务，或写文件、记审计失败 —— 记不上审计时策略文件退回原样）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -119,14 +132,16 @@ export const dispatchPolicySetTool: ToolSpec = {
     required: ['policy', 'reason'],
     additionalProperties: false,
   },
-  errors: ['invalid_arguments', 'dispatch_policy_invalid', 'internal_error'],
+  errors: ['invalid_arguments', 'driver_not_active', 'dispatch_policy_invalid', 'internal_error'],
   readOnly: false,
   handler: (args, host) => {
+    // 先鉴权、后校验 / 落盘（SAC FIX2 · A2-2）：不是活跃驱动者的端点连预览也不给看 diff。
+    authorizeDriver(host, callerDriver(host));
     const service = dispatchPolicyService(host);
     const confirm = optionalBoolean(args, 'confirm', false);
     const meta = {
-      // MCP 面没有「谁在调」的身份，审计行记的是本端点的缺省来源（公共端点 external:mcp）。
-      actor: host.defaultDriver ?? DEFAULT_EXTERNAL_TASK_DRIVER,
+      // MCP 面没有「谁在调」的身份，审计行记的是本端点的缺省来源（公共端点 external:mcp）—— 就是上面鉴权用的那个身份。
+      actor: callerDriver(host),
       reason: requireString(args, 'reason'),
     };
     const outcome = runPolicy(() => (confirm

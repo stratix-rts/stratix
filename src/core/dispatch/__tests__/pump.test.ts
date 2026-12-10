@@ -2,7 +2,7 @@
  * 单测：调度泵的决策（core/dispatch/pump.ts，SAC B05）—— 纯函数，不起 store、不碰总线。
  * 覆盖（SPEC 验收点名）：K 条互不互斥；claimGrace 窗口内低优先池不领；保留池只给指定类；
  *   预算用尽停派；首选加两条备选；软预留与 A1 票台对照；池的退避与半开；摘要计数；
- *   无人可领的原因；leader 租约的判法。
+ *   无人可领的原因（SAC FIX2 · F-22：只认持续性原因，瞬态门一律不计）；leader 租约的判法。
  */
 
 import { parseCapabilityRecord, type CapabilityRecord } from '../../capability';
@@ -16,6 +16,8 @@ import {
   backoffMsFor,
   decide,
   holdsOfPumpTickets,
+  isTransientMatchBlock,
+  TRANSIENT_MATCH_BLOCKS,
   judgeLeaderLease,
   leaderLeaseTtlMs,
   nextLeaderLease,
@@ -32,6 +34,7 @@ import {
   type PumpTuning,
   type WakePlan,
 } from '../pump';
+import type { MatchBlock } from '../match';
 import { pullWriteScopesOverlap } from '../../task';
 import {
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
@@ -536,10 +539,11 @@ describe('调度泵决策：无人可领', () => {
       T0
     );
     expect(decision.plans).toEqual([]);
+    // `nobody` 不在列（SAC FIX2 · F-22）：它谁都能领，只是三个位子此刻都在办（worker_busy）——
+    // 瞬态门不算「无人可领」；`blocked` 摘要里照旧记着它被挡下。
     expect(decision.unmatched.map((item) => [item.taskId, item.reason, item.blocks])).toEqual([
       ['mutex', 'mutex', ['dependency_unmet']],
       ['modality', 'modality', ['modality_missing']],
-      ['nobody', 'busy', ['worker_busy']],
       ['tier', 'tier', ['tier_insufficient']],
       ['label', 'label', ['label_unmet']],
     ]);
@@ -551,7 +555,7 @@ describe('调度泵决策：无人可领', () => {
       worker_busy: 1,
       label_unmet: 1,
     });
-    expect(decision.summary.unmatched).toBe(5);
+    expect(decision.summary.unmatched).toBe(4);
   });
 
   test('超过 unmatchedTimeoutMs 才算；上限 50 条', () => {
@@ -572,6 +576,226 @@ describe('调度泵决策：无人可领', () => {
     expect(decision.summary.workers).toBe(0);
     expect(decision.summary.blocked).toEqual({ no_worker: 1 });
     expect(decision.unmatched[0]).toMatchObject({ reason: 'tier', blocks: ['no_worker'] });
+  });
+
+  // ---- SAC FIX2 · F-22：unmatched 只认持续性原因；瞬态门一律不计 ----
+
+  /** 一个池的运行态（这几条用例要手动摆「此刻」的状态：退避中、熔断冷却、半开名额被占、刚叫醒过）。 */
+  function pool(patch: Partial<PoolRuntime> = {}): PoolRuntime {
+    return {
+      lastWakeAt: null,
+      phase: 'closed',
+      backoffLevel: 0,
+      backoffUntil: 0,
+      probeStartedAt: null,
+      lastErrorAt: null,
+      generations: {},
+      dispatched: 0,
+      ...patch,
+    };
+  }
+
+  test('F-22 反例（REVIEW2 实测场景）：单池 4 个并发位、20 条 11 分钟前入队的任务 ⇒ 一个都不报 unmatched', () => {
+    const twenty = Array.from({ length: 20 }, (_, index) => task(`bulk-${String(index).padStart(2, '0')}`, { createdAt: T0 - 11 * 60_000 - index }));
+    const single = [record('mini', { concurrency: 4 })];
+    const narrow = policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 4 } } });
+    // 服务的缺省节流：池唤醒间隔 = 节拍（10 秒）的九成。
+    const serviceTuning: PumpTuning = { ...DEFAULT_PUMP_TUNING, poolWakeIntervalMs: 9_000 };
+    const throttled = decide(state({ tasks: twenty, registry: single, policy: narrow }), T0, serviceTuning);
+    // 现象本身照旧（一拍一条是 B05 的明示取舍，REVIEW2 F-15 另记）：节流把这一拍压成一条，
+    // 1 条计划 + 2 条备选之外全落在 pool_throttled，3 个位子空着。
+    expect(throttled.plans).toHaveLength(1);
+    expect(throttled.summary).toMatchObject({ plans: 1, blocked: { pool_throttled: 17 }, freeWorkers: 3 });
+    // 修的是判据：入队早就过了 unmatchedTimeoutMs，可这是「有人能领，只是这一拍被节流」⇒ 不报。
+    expect(throttled.summary.unmatched).toBe(0);
+    expect(throttled.unmatched).toEqual([]);
+    // 关掉节流：4 个位子都派上，其余被 pool_full 挡下 —— 池满同样是「此刻」，在办的做完就空出来。
+    const unthrottled = decide(state({ tasks: twenty, registry: single, policy: narrow }), T0, {
+      ...DEFAULT_PUMP_TUNING,
+      poolWakeIntervalMs: 0,
+    });
+    expect(unthrottled.plans).toHaveLength(4);
+    expect(unthrottled.summary.blocked).toEqual({ pool_full: 8 });
+    expect(unthrottled.summary.freeWorkers).toBe(0);
+    expect(unthrottled.summary.unmatched).toBe(0);
+    expect(unthrottled.unmatched).toEqual([]);
+    // 对照：同样这 20 条任务，登记表是空的（真的没人能领）⇒ 照报，一条不少。
+    const nobody = decide(state({ tasks: twenty, registry: [] }), T0);
+    expect(nobody.summary.blocked).toEqual({ no_worker: 20 });
+    expect(nobody.summary.unmatched).toBe(20);
+    expect(nobody.unmatched).toHaveLength(20);
+  });
+
+  test('F-22 瞬态门一条都不计 unmatched：退避 / 熔断冷却 / 半开名额被占 / 刚叫醒过 / 池满 / 通道此刻不通', () => {
+    const old = task('old', { createdAt: T0 - 700_000 });
+    const single = [record('mini')];
+    // 服务缺省的池唤醒间隔（节拍的九成）——「刚叫醒过」那条要用它才看得到节流。
+    const serviceTuning: PumpTuning = { ...DEFAULT_PUMP_TUNING, poolWakeIntervalMs: 9_000 };
+    const cases: [string, Partial<PumpState>, string][] = [
+      [
+        'pool_backoff',
+        { pools: { mini: pool({ phase: 'backoff', backoffLevel: 1, backoffUntil: T0 + 30_000, lastErrorAt: T0 - 30_000 }) } },
+        'pool_backoff',
+      ],
+      [
+        'pool_breaker_open',
+        {
+          pools: { mini: pool({ generations: { openclaw: 1 } }) },
+          breaker: breaker({ status: 'open', cooldownUntil: T0 + 30_000, generation: 1 }),
+        },
+        'pool_breaker_open',
+      ],
+      ['pool_throttled', { pools: { mini: pool({ lastWakeAt: T0 - 1_000 }) } }, 'pool_throttled'],
+    ];
+    for (const [label, patch, block] of cases) {
+      const decision = decide(state({ tasks: [old], registry: single, ...patch }), T0, serviceTuning);
+      expect([label, decision.plans, decision.summary.blocked]).toEqual([label, [], { [block]: 1 }]);
+      expect([label, decision.summary.unmatched, decision.unmatched]).toEqual([label, 0, []]);
+    }
+    // 半开：退避期满放出的探活名额还被占着、通道还开着 ⇒ 其余的记 pool_half_open（瞬态：名额一空就能领）。
+    const tripped = breaker({ status: 'open', cooldownUntil: T0 + 30_000, generation: 1 });
+    const first = decide(state({ tasks: [old], registry: single, breaker: tripped }), T0);
+    const halfOpenAt = T0 + 60_000;
+    const probing = decide(state({ tasks: [old], registry: single, breaker: breaker({ generation: 1 }), pools: first.pools }), halfOpenAt);
+    expect(probing.plans[0]).toMatchObject({ taskId: 'old', probe: true });
+    const probeBusy = decide(
+      state({
+        tasks: [old, task('next')],
+        registry: single,
+        breaker: breaker({ status: 'open', generation: 1 }),
+        pools: probing.pools,
+        workerWakeAt: probing.workerWakeAt,
+      }),
+      halfOpenAt + 10_000
+    );
+    expect(probeBusy.plans).toEqual([]);
+    expect(probeBusy.summary.blocked).toEqual({ pool_half_open: 2 });
+    expect(probeBusy.unmatched).toEqual([]);
+    // 池满：两个位子都在办、策略上限也是 2 ⇒ 第三条被 pool_full 挡下。
+    const two = policyWith({ pools: { mini: { modelFamilies: ['mini'], concurrency: 2 } } });
+    const full = decide(
+      state({
+        tasks: [running(task('a'), 'openclaw+mini#0'), running(task('b'), 'openclaw+mini#1'), old],
+        registry: [record('mini', { concurrency: 2 })],
+        policy: two,
+      }),
+      T0
+    );
+    expect(full.summary.blocked).toEqual({ pool_full: 1 });
+    expect(full.unmatched).toEqual([]);
+    // 并发位忙：位子数少于策略上限 ⇒ 记的是 worker_busy。
+    const busy = decide(
+      state({ tasks: [running(task('a'), 'openclaw+mini#0'), running(task('b'), 'openclaw+mini#1'), old], registry: [record('mini', { concurrency: 2 })] }),
+      T0
+    );
+    expect(busy.summary.blocked).toEqual({ worker_busy: 1 });
+    expect(busy.unmatched).toEqual([]);
+    // 通道此刻不通：worker 具备 vision，但它所在的池在退避 ⇒ modality_unavailable。
+    const seeing = task('see', { needs: ['vision'], createdAt: T0 - 700_000 });
+    const down = decide(
+      state({
+        tasks: [seeing],
+        registry: [record('mini', { modalities: { vision: { native: true } } })],
+        pools: { mini: pool({ phase: 'backoff', backoffLevel: 1, backoffUntil: T0 + 30_000 }) },
+      }),
+      T0
+    );
+    expect(down.summary.blocked).toEqual({ modality_unavailable: 1 });
+    expect(down.unmatched).toEqual([]);
+    // 退避一清，同一条任务就派得出去 —— 这正是它不该被报成「无人可领」的理由。
+    const recovered = decide(
+      state({ tasks: [seeing], registry: [record('mini', { modalities: { vision: { native: true } } })] }),
+      T0
+    );
+    expect(recovered.plans.map((plan) => plan.taskId)).toEqual(['see']);
+  });
+
+  test('F-22 同一道门上有工人只是被瞬态条件挡着 ⇒ 不报；原因全是持续性的才报', () => {
+    const see = task('see', { needs: ['vision'], createdAt: T0 - 700_000 });
+    const blind = record('mini');
+    const seeing = record('pro', { modalities: { vision: { native: true } } });
+    // 甲没声明 vision（持续性）、乙具备但所在的池在退避（瞬态）⇒ 退避一清乙就能领 ⇒ 不报。
+    const mixed = decide(
+      state({
+        tasks: [see],
+        registry: [blind, seeing],
+        pools: { pro: pool({ phase: 'backoff', backoffLevel: 1, backoffUntil: T0 + 30_000 }) },
+      }),
+      T0
+    );
+    // 摘要只记代表原因（同一道门按判的次序的第一条 = modality_missing）；两个原因都在「这条任务被挡下」的清单里。
+    expect(mixed.summary.blocked).toEqual({ modality_missing: 1 });
+    expect(mixed.unmatched).toEqual([]);
+    // 只剩甲（没模态）⇒ 没有任何人能领 ⇒ 照报，原因 = 模态。
+    const hopeless = decide(state({ tasks: [see], registry: [blind] }), T0);
+    expect(hopeless.unmatched).toEqual([expect.objectContaining({ taskId: 'see', reason: 'modality', blocks: ['modality_missing'] })]);
+    // 档位够的那个 worker 此刻忙、其余的档位不够 ⇒ 记的是最靠后的那道门（worker_busy）⇒ 不报。
+    const strongest = record('pro', { competence: { code: 'hard', docs: 'hard', ui: 'hard', analysis: 'hard' } });
+    const hardest = task('hard', { difficulty: 'hard', createdAt: T0 - 700_000 });
+    const waitForTheBusy = decide(
+      state({ tasks: [running(task('occupying'), 'openclaw+pro#0'), hardest], registry: [record('mini'), strongest] }),
+      T0
+    );
+    expect(waitForTheBusy.summary.blocked).toEqual({ worker_busy: 1 });
+    expect(waitForTheBusy.unmatched).toEqual([]);
+    // 硬约束点名的池里没有 worker（pool_hint）、保留池不给这类活（pool_reserved）⇒ 持续性，照报。
+    const hinted = decide(state({ tasks: [task('ghost', { poolHint: ['ghost'], createdAt: T0 - 700_000 })], policy: policyWith({ respectPoolHint: true }) }), T0);
+    expect(hinted.summary.blocked).toEqual({ pool_hint: 1 });
+    expect(hinted.unmatched).toEqual([expect.objectContaining({ taskId: 'ghost', reason: 'pool', blocks: ['pool_hint'] })]);
+  });
+
+  test('F-22 瞬态门清单钉住：七条派单点名的 + 通道此刻不通；其余原因都还算持续性', () => {
+    const every: MatchBlock[] = [
+      'no_worker',
+      'dependency_unmet',
+      'scope_conflict',
+      'held_for_other',
+      'tier_insufficient',
+      'modality_missing',
+      'modality_unavailable',
+      'label_unmet',
+      'label_excluded',
+      'pool_hint',
+      'pool_reserved',
+      'claim_grace',
+      'pool_throttled',
+      'pool_backoff',
+      'pool_breaker_open',
+      'pool_half_open',
+      'pool_full',
+      'pool_budget',
+      'pool_budget_reserved',
+      'worker_busy',
+    ];
+    expect([...TRANSIENT_MATCH_BLOCKS].sort()).toEqual(
+      [
+        'claim_grace',
+        'modality_unavailable',
+        'pool_backoff',
+        'pool_breaker_open',
+        'pool_full',
+        'pool_half_open',
+        'pool_throttled',
+        'worker_busy',
+      ].sort()
+    );
+    expect(every.filter(isTransientMatchBlock).sort()).toEqual([...TRANSIENT_MATCH_BLOCKS].sort());
+    expect(every.filter((block) => !isTransientMatchBlock(block)).sort()).toEqual(
+      [
+        'dependency_unmet',
+        'held_for_other',
+        'label_excluded',
+        'label_unmet',
+        'modality_missing',
+        'no_worker',
+        'pool_budget',
+        'pool_budget_reserved',
+        'pool_hint',
+        'pool_reserved',
+        'scope_conflict',
+        'tier_insufficient',
+      ].sort()
+    );
   });
 });
 
@@ -667,7 +891,7 @@ describe('调度泵：leader 租约的判法', () => {
         probe: false,
         wakeTicketId: 'wt-1',
       },
-      { type: 'task.unmatched', at: T0, taskId: 't2', queuedMs: 1, reason: 'pool', blocks: ['pool_full'], detail: 'x' },
+      { type: 'task.unmatched', at: T0, taskId: 't2', queuedMs: 1, reason: 'pool', blocks: ['pool_budget'], detail: 'x' },
     ];
     expect(events.map((event) => event.type)).toEqual(['task.wake_planned', 'task.unmatched']);
   });
