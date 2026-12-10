@@ -21,13 +21,18 @@
  *   4. 绕开 ProcessFactory 起进程 —— bwrap 包裹 + `--cwd` 钉任务 worktree + `TMPDIR` 钉数据目录
  *      是本切片的执行边界；注入的假 shim 除外（那是测试替身，不是生产路径）。
  *   5. 自己发明沙箱 —— 只读根 + 最小可写集的形状由 cli-transport/pid-namespace-command.ts
- *      的构造器说了算（SAC B06b），这里只负责把「这次唤醒的白名单」交给它。
+ *      的构造器说了算（SAC B06b），这里只负责把「这次唤醒的白名单」交给它；
+ *   6. 开关 off 时改变任何行为 —— 会话复用（SAC E14）的决策 / 登记 / 决策日志只在
+ *      `STRATIX_SESSION_REUSE=1` 时跑，off 时 spawn 形态与现状逐字节一致（有快照断言）；
+ *      reuse 决策在 exec 通道上按冷启动形态落地（通道无续接旗标，见 5c 注释与
+ *      docs/SAC-SESSION-REUSE.md）—— 这条降级是明说的，不许悄悄往 exec argv 里塞会话旗标。
  */
 
 import { mkdir } from 'fs/promises';
 import path from 'path';
 
 import { parseCapabilityKey } from '../../core/capability';
+import { decideSessionReuse } from '../../core/dispatch';
 import type { WakePlan } from '../../core/dispatch';
 import type { IssuedWakeTicket } from '../../core/task';
 import type { CharacterTask } from '../../core/types';
@@ -53,6 +58,57 @@ export const DEFAULT_WAKE_STARTUP_CONFIRM_MS = 1000;
 
 /** 错误文案封顶（字符；超出保留末尾）—— 它会进 `task.wake_failed` 的 detail，必须有界。 */
 const DETAIL_MAX_CHARS = 200;
+
+// ============================================================================
+// 会话复用开关（SAC E14 · cache-aware dispatch；决策器在 core/dispatch/session-reuse.ts）
+// ============================================================================
+
+/** 会话复用开关的环境变量名：`STRATIX_SESSION_REUSE=1` 开；`=0` / 没设 ⇒ 关（**缺省 off**，E14 合同）。 */
+export const SESSION_REUSE_ENV_VAR = 'STRATIX_SESSION_REUSE';
+
+/** 开关解析结果（形状与 SandboxRoSwitch 同款：enabled + 可选告警文案）。 */
+export interface SessionReuseSwitch {
+  readonly enabled: boolean;
+  /** 非空 = 取值不合法（调用方告警；已按关处理）。 */
+  readonly error?: string;
+}
+
+/** 解析 `STRATIX_SESSION_REUSE`：`1` 开 / `0` 关 / 没设 ⇒ 关（缺省 off）/ 其它 ⇒ 告警 + 关。 */
+export function parseSessionReuseSwitch(value: string | undefined): SessionReuseSwitch {
+  if (value === undefined || value.trim() === '') return { enabled: false };
+  const raw = value.trim();
+  if (raw === '1') return { enabled: true };
+  if (raw === '0') return { enabled: false };
+  return {
+    enabled: false,
+    error: `${SESSION_REUSE_ENV_VAR} 取值不合法（只认 1 / 0），已按关处理`,
+  };
+}
+
+/**
+ * 每池的 worker 会话登记条目（E14）：形状与决策器的 `PrevSessionInfo` 对齐。
+ * 登记只在开关 on 时维护；worker 异常退出 / 取不到会话凭证即抹掉（下一单必然 cold）。
+ */
+interface WorkerSessionRecord {
+  readonly sessionId: string;
+  readonly tasksDone: number;
+  readonly approxChars: number;
+}
+
+/**
+ * 冷启动头部字符数的估算（决策输入 `coldStartChars`）：上游会话头部（系统提示 + 角色合同 +
+ * 工作区上下文）的字符量级。**启发式估算，非实测** —— 决策只看 `incomingBriefChars / coldStartChars`
+ * 的比值，量级对即可；wake prompt 封顶 {@link WAKE_PROMPT_MAX_CHARS}（4000），此估算下「尾部增长」
+ * fork 不会对常规开工单触发。transport 带上 usage 后这里换真实头部计量（见 docs/SAC-SESSION-REUSE.md）。
+ */
+export const WAKE_SESSION_HEAD_CHARS_ESTIMATE = 20_000;
+
+/**
+ * exec 信封（pretty JSON，缩进 2 ⇒ 每个键独占一行）里的会话 id 行。取**流里的最后一次**匹配：
+ * 信封顶层键序是 `payloads → … → sessionId`（上游 `writeRuntimeJson` 的拼装次序），最后一次
+ * 匹配即顶层键，payload 文本里偶然出现的字面量不会盖过它。
+ */
+const SESSION_ID_LINE_RE = /"sessionId"\s*:\s*"([^"]+)"/;
 
 /**
  * 任务的 worktree 路径（**确定性**，与 task-workspace-lifecycle-node.ts 同一处推导）：
@@ -124,11 +180,21 @@ async function stderrTail(handle: { readonly stderr: AsyncIterable<string> }): P
 /**
  * stdout 逐行收敛进一个有界的缓冲（尾部 ≤8 行、每行 ≤200 字）。
  * why 不等流闭合：进程退出时流不一定马上闭（假 shim / 半路被杀都可能出现），退出上报要**立刻**拿得到尾巴。
+ * `session` 给了（E14 开关 on）就顺带摘会话凭证与输出量粗估：每行累计字符数；`"sessionId": "…"` 行
+ * 覆盖记录（最后一次匹配 = 信封顶层键）。不给（off）⇒ 行为与现状逐字节一致，一个字符都不多收。
  */
-async function collectStdoutTail(handle: { readonly stdout: AsyncIterable<string> }, lines: string[]): Promise<void> {
+async function collectStdoutTail(
+  handle: { readonly stdout: AsyncIterable<string> },
+  lines: string[],
+  session?: { sessionId: string | null; outputChars: number }
+): Promise<void> {
   for await (const line of handle.stdout) {
     lines.push(line.length > 200 ? line.slice(0, 200) : line);
     if (lines.length > 8) lines.splice(0, lines.length - 8);
+    if (session === undefined) continue;
+    session.outputChars += line.length;
+    const matched = SESSION_ID_LINE_RE.exec(line);
+    if (matched !== null) session.sessionId = matched[1] ?? null;
   }
 }
 
@@ -178,7 +244,7 @@ export interface WakeAdapterOptions {
   /** 日志口（只记元数据，不含票密钥）。 */
   readonly logger?: (line: string) => void;
   /**
-   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO`。
+   * 环境变量来源（缺省 `process.env`）—— 只读 `STRATIX_SANDBOX_RO` 与 `STRATIX_SESSION_REUSE`。
    * why 单独给一个口子：泵的 env 注入口没往这里传（dispatch-pump-service 不在本切片写范围），
    *   单测要能钉住开关，不能只能靠改全局 process.env。
    */
@@ -225,6 +291,14 @@ export function createWakeAdapter(
     logger(`[wake-adapter] ${sandboxSwitch.error}`);
   }
   const sandboxEnabled = sandboxSwitch.enabled;
+  // ---- 会话复用开关（SAC E14）：缺省 off；off 时连登记与决策都不跑，spawn 形态与现状逐字节一致。 ----
+  const sessionReuseSwitch = parseSessionReuseSwitch(env[SESSION_REUSE_ENV_VAR]);
+  if (sessionReuseSwitch.error !== undefined) {
+    logger(`[wake-adapter] ${sessionReuseSwitch.error}`);
+  }
+  const sessionReuseEnabled = sessionReuseSwitch.enabled;
+  /** 每池的 worker 会话登记（E14）：池键 → 上一会话（sessionId + 已完结任务数 + 累计产出粗估）。 */
+  const sessionsByPool = new Map<string, WorkerSessionRecord>();
   /** 在跑的 worker 进程：`taskId|workerId` → 结算函数（进程退出时移除；表有界 —— 并发位数本来就有限）。 */
   const active = new Map<string, () => void>();
 
@@ -258,6 +332,35 @@ export function createWakeAdapter(
       title: titleFromTask(task),
       worktreePath,
     });
+    // 5c. 会话复用决策（E14）：开关 on 才算（off ⇒ 一切照旧，连日志都不加）。登记按池记（SPEC 交付二：
+    //     `Map<池键, …>`）；决策只读登记、产出 cold / reuse / fork。
+    //     reuse 的**落地形态**：当前 exec 通道没有会话续接旗标 —— 上游 `agent exec` 拒绝
+    //     `--session-id` / `--resume`（实测 2026-12-10：`OpenClaw does not recognize option`），而网关
+    //     形态虽支持 `--session-id` 却丢 `--cwd` worktree 钉定与 `--config-override` 工具收窄，不可接。
+    //     ⇒ reuse 决策**按冷启动形态起**、登记保留（退出上报按新信封登记新会话）。这是一条明说的降级，
+    //     不是静默：日志写明，通道有续接机制后把这一支换成真复用形态（docs/SAC-SESSION-REUSE.md）。
+    const poolKey = plan.worker.pool;
+    if (sessionReuseEnabled) {
+      const prev = sessionsByPool.get(poolKey);
+      const decision = decideSessionReuse({
+        ...(prev !== undefined ? { prev } : {}),
+        incomingBriefChars: prompt.length,
+        coldStartChars: WAKE_SESSION_HEAD_CHARS_ESTIMATE,
+        now: Date.now(),
+      });
+      if (decision.action === 'reuse') {
+        logger(
+          `[wake-adapter] 会话复用决策（池=${poolKey}）= reuse session=${decision.sessionId}` +
+            ` —— exec 通道无续接旗标，本单按冷启动形态起、登记保留`
+        );
+      } else if (decision.action === 'fork') {
+        logger(`[wake-adapter] 会话复用决策（池=${poolKey}）= fork（${decision.reason}），本单冷启动并重置登记`);
+        // fork = 弃旧开新：旧登记当场作废（本单跑完的退出上报会登记新会话）。
+        sessionsByPool.delete(poolKey);
+      } else {
+        logger(`[wake-adapter] 会话复用决策（池=${poolKey}）= cold，冷启动`);
+      }
+    }
     // 5b. 沙箱形状（SAC B06b）：开关开 ⇒ 整个 exec 形态进 bwrap（只读根 + 最小可写集）。
     //     可写集 = 任务 worktree + `<dataDir>/tmp` + `/tmp` + worktree 的 git 目录（缺省白名单）。
     //     拼好的 bwrap argv 交给进程工厂；工厂若还会再裹一层，构造器按幂等判定原样透传。
@@ -285,7 +388,29 @@ export function createWakeAdapter(
     // 退出上报（FIX4b · R3-02）：stdout 尾巴进一个有界缓冲（流闭不闭合都取得到），
     // 回调 fire-and-forget、抛错只进日志 —— 上报口坏掉不能把唤醒本身拖死。
     const stdoutLines: string[] = [];
-    void collectStdoutTail(handle, stdoutLines).catch(() => {});
+    // E14：开关 on 时顺带摘会话凭证（信封 sessionId 行）与输出量粗估；off ⇒ 不收集（现状逐字节）。
+    const sessionSeen = sessionReuseEnabled ? { sessionId: null as string | null, outputChars: 0 } : undefined;
+    void collectStdoutTail(handle, stdoutLines, sessionSeen).catch(() => {});
+    /**
+     * E14：退出时的登记结算 —— exit 0 且信封里摘到会话 id ⇒ 登记 / 续登（tasksDone+1、
+     * approxChars 累加本次 output 粗估）；异常退出（FIX4b 路径：exit 非 0 / exit 流失败）或
+     * 取不到凭证 ⇒ 抹掉（SPEC：下一单必然 cold；「取不到就不登记」不报错）。
+     * 窗口内非 0 退出（泵的重试路）不走这里 —— 会话没被碰过，登记原样留给重试再判。
+     */
+    const settleSessionRegistration = (exitCode: number): void => {
+      if (!sessionReuseEnabled) return;
+      const sessionId = sessionSeen?.sessionId ?? null;
+      if (exitCode === 0 && sessionId !== null) {
+        const prev = sessionsByPool.get(poolKey);
+        sessionsByPool.set(poolKey, {
+          sessionId,
+          tasksDone: (prev?.tasksDone ?? 0) + 1,
+          approxChars: (prev?.approxChars ?? 0) + (sessionSeen?.outputChars ?? 0),
+        });
+      } else {
+        sessionsByPool.delete(poolKey);
+      }
+    };
     const reportExitOnce = (exitCode: number): void => {
       const callback = options.onProcessExit;
       if (callback === undefined) return;
@@ -335,6 +460,7 @@ export function createWakeAdapter(
       // 窗口内干净退出（0）：唤醒算成功，但 worker 已经死了 —— 立刻报退出（有人代它收尾）。
       release();
       reportExitOnce(exitCode);
+      settleSessionRegistration(exitCode);
       return { channel };
     }
     // 跑过启动确认窗口 ⇒ 之后的退出（正常 / 被杀 / 崩掉）都报给退出上报口。
@@ -342,10 +468,12 @@ export function createWakeAdapter(
       (code) => {
         release();
         reportExitOnce(code);
+        settleSessionRegistration(code);
       },
       () => {
         release();
         reportExitOnce(1);
+        settleSessionRegistration(1);
       }
     );
     return { channel };

@@ -14,3 +14,4 @@
 
 export * from './match';
 export * from './pump';
+export * from './session-reuse';

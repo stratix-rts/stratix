@@ -24,6 +24,7 @@ import { createStore } from '../../../core/store';
 import { PULL_TASK_UNASSIGNED_CHARACTER_ID } from '../../../core/types';
 
 import type { TaskTransportFactory } from '../../../app/services/task-service';
+import { SANDBOX_RO_ENV_VAR } from '../../../app/services/cli-transport/pid-namespace-command';
 import type { ProcessFactory } from '../../../app/services/cli-transport/transport';
 import { createDispatchPolicyService } from '../../../app/services/dispatch-policy-service';
 import { DEFAULT_PUMP_INTERVAL_MS, DISPATCH_WAKE_ENV_VAR } from '../../../app/services/dispatch-pump-service';
@@ -315,50 +316,63 @@ describe('调度泵接线（StratixService · SAC B05）', () => {
   });
 
   test('F-06 wake 缺省开（FIX4b · R3-01）：缺省接线（不注开关、进程环境未设）走真唤醒 adapter —— shim 起进程、记 wake_spawned、stop 起停干净', async () => {
-    withWakeSwitch(undefined, async () => {
-      const { spawns, factory } = fakeWakeFactory();
-      const lines: string[] = [];
-      const events: DispatchPumpEvent[] = [];
-      const service = createStratixService({
-        store: createStore(),
-        taskExecution: { createTransport: idleTransport, dataDir: root },
-        logger: (line) => lines.push(line),
-        dispatchPump: {
-          intervalMs: NEVER_MS,
-          wakeProcessFactory: factory,
-          wakeStartupConfirmMs: 50,
-          onEvent: (event) => events.push(event),
-        },
+    // 沙箱开关钉在关：本用例断言的是 B06a 的 exec 形态（spawns[0].command === 'openclaw'），
+    // 沙箱形态（B06b 缺省开）另有专门用例（wake-adapter 的 B06b describe）。不钉的话，spawn 形状
+    // 取决于同 worker 里前序文件给进程环境留了什么（既有潜伏缺陷，SAC E14 排查全量 jest 偶挂时定位）。
+    // 用完还原：进程级环境变量，不能漏给后面的用例。
+    const previousSandbox = process.env[SANDBOX_RO_ENV_VAR];
+    process.env[SANDBOX_RO_ENV_VAR] = '0';
+    try {
+      // 必须 await：回调是 async 的 —— 不 await 的话测试在同步前缀跑完就被判分，真正的断言在
+      // 判分之后才作为孤儿续体跑，一挂就是 unhandled rejection、归属到 worker 里下一个文件的用例上。
+      await withWakeSwitch(undefined, async () => {
+        const { spawns, factory } = fakeWakeFactory();
+        const lines: string[] = [];
+        const events: DispatchPumpEvent[] = [];
+        const service = createStratixService({
+          store: createStore(),
+          taskExecution: { createTransport: idleTransport, dataDir: root },
+          logger: (line) => lines.push(line),
+          dispatchPump: {
+            intervalMs: NEVER_MS,
+            wakeProcessFactory: factory,
+            wakeStartupConfirmMs: 50,
+            onEvent: (event) => events.push(event),
+          },
+        });
+        try {
+          const pump = service.dispatchPump;
+          if (pump === null) throw new Error('夹具前置不成立：泵没起来');
+          const taskId = seedPoolWithQueuedTask(service);
+          const report = await pump.tick();
+          expect(report?.plans.map((entry) => entry.plan.taskId)).toEqual([taskId]);
+          // 真 adapter：spawn 出 openclaw exec、worktree 目录落盘、wake_spawned 入事件环；日志实现那行没了。
+          await until(() => spawns.length > 0, '等 wake adapter 起 shim worker');
+          expect(spawns).toHaveLength(1);
+          expect(spawns[0].command).toBe('openclaw');
+          expect(spawns[0].args[0]).toBe('agent');
+          expect(spawns[0].args[1]).toBe('exec');
+          const worktreePath = path.join(root, 'task-workspaces', taskId, 'worktree');
+          expect(spawns[0].cwd).toBe(worktreePath);
+          expect(fs.existsSync(worktreePath)).toBe(true);
+          const spawned = events.find(
+            (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned'
+          );
+          expect(spawned).toMatchObject({ taskId, workerId: 'openclaw+mini#0', channel: 'openclaw' });
+          expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([]);
+          // 起停干净：stop 停泵、释放租约，第二次 stop 幂等不抛。
+          service.stop();
+          service.stop();
+          expect(pump.snapshot().running).toBe(false);
+          expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
+        } finally {
+          service.stop();
+        }
       });
-      try {
-        const pump = service.dispatchPump;
-        if (pump === null) throw new Error('夹具前置不成立：泵没起来');
-        const taskId = seedPoolWithQueuedTask(service);
-        const report = await pump.tick();
-        expect(report?.plans.map((entry) => entry.plan.taskId)).toEqual([taskId]);
-        // 真 adapter：spawn 出 openclaw exec、worktree 目录落盘、wake_spawned 入事件环；日志实现那行没了。
-        await until(() => spawns.length > 0, '等 wake adapter 起 shim worker');
-        expect(spawns).toHaveLength(1);
-        expect(spawns[0].command).toBe('openclaw');
-        expect(spawns[0].args[0]).toBe('agent');
-        expect(spawns[0].args[1]).toBe('exec');
-        const worktreePath = path.join(root, 'task-workspaces', taskId, 'worktree');
-        expect(spawns[0].cwd).toBe(worktreePath);
-        expect(fs.existsSync(worktreePath)).toBe(true);
-        const spawned = events.find(
-          (event): event is Extract<DispatchPumpEvent, { type: 'task.wake_spawned' }> => event.type === 'task.wake_spawned'
-        );
-        expect(spawned).toMatchObject({ taskId, workerId: 'openclaw+mini#0', channel: 'openclaw' });
-        expect(lines.filter((line) => line.startsWith('[dispatch-pump] 唤醒 worker='))).toEqual([]);
-        // 起停干净：stop 停泵、释放租约，第二次 stop 幂等不抛。
-        service.stop();
-        service.stop();
-        expect(pump.snapshot().running).toBe(false);
-        expect(fs.existsSync(path.join(root, LEADER_LEASE_FILE))).toBe(false);
-      } finally {
-        service.stop();
-      }
-    });
+    } finally {
+      if (previousSandbox === undefined) delete process.env[SANDBOX_RO_ENV_VAR];
+      else process.env[SANDBOX_RO_ENV_VAR] = previousSandbox;
+    }
   });
 
   test('F-06 开关 STRATIX_DISPATCH_PUMP：明确写「关」才关（压过显式设置）并如实告警；没设 / 写别的值照常起', () => {

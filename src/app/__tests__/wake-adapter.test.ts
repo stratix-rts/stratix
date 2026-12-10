@@ -27,6 +27,7 @@ import {
   WAKE_PROMPT_MAX_CHARS,
   buildWakePrompt,
   createWakeAdapter,
+  parseSessionReuseSwitch,
   taskWorktreePath,
   titleFromTask,
   type WakeProcessExitInfo,
@@ -490,5 +491,200 @@ describe('真唤醒 adapter：沙箱收紧（SAC B06b · STRATIX_SANDBOX_RO）',
 
     expect(rigS.spawns[0].command).toBe('openclaw');
     expect(rigS.logLines.some((line) => line.includes('STRATIX_SANDBOX_RO'))).toBe(true);
+  });
+});
+
+// ============================================================================
+// 会话复用（SAC E14 · STRATIX_SESSION_REUSE，缺省 off）
+// ============================================================================
+
+/**
+ * exec 信封（pretty JSON、缩进 2、每键一行）的夹具行：writeOut 逐行喂给假句柄。
+ * 键序照上游 `writeRuntimeJson` 的拼装次序（payloads → sessionId），sessionId 在尾部 ——
+ * adapter 的「最后一次匹配」规则靠这个键序认顶层键。
+ */
+function envelopeLines(sessionId: string, final = '做完了'): readonly string[] {
+  return [
+    '{',
+    '  "ok": true,',
+    '  "status": "ok",',
+    `  "final": ${JSON.stringify(final)},`,
+    '  "payloads": [],',
+    `  "sessionId": ${JSON.stringify(sessionId)}`,
+    '}',
+  ];
+}
+
+describe('真唤醒 adapter：会话复用开关解析（SAC E14 · parseSessionReuseSwitch）', () => {
+  test('没设 / 空串 ⇒ 关（缺省 off，无告警）；`0` ⇒ 关；`1` ⇒ 开', () => {
+    expect(parseSessionReuseSwitch(undefined)).toEqual({ enabled: false });
+    expect(parseSessionReuseSwitch('')).toEqual({ enabled: false });
+    expect(parseSessionReuseSwitch('   ')).toEqual({ enabled: false });
+    expect(parseSessionReuseSwitch('0')).toEqual({ enabled: false });
+    expect(parseSessionReuseSwitch('1')).toEqual({ enabled: true });
+    expect(parseSessionReuseSwitch(' 1 ')).toEqual({ enabled: true });
+  });
+
+  test('写歪值 ⇒ 关 + 告警文案带环境变量名（同 SandboxRoSwitch 口径）', () => {
+    const parsed = parseSessionReuseSwitch('yes');
+    expect(parsed.enabled).toBe(false);
+    expect(parsed.error).toContain('STRATIX_SESSION_REUSE');
+  });
+});
+
+describe('真唤醒 adapter：会话复用接线（SAC E14）', () => {
+  afterEach(() => {
+    for (const dir of rigRoots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** 开关 on 的 rig（沙箱照旧钉关，盯的是 exec 形态 argv）。 */
+  function reuseRig(
+    patch: { readonly onProcessExit?: (info: WakeProcessExitInfo) => void | Promise<void> } = {}
+  ): Rig {
+    return rig({ env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '1' }, ...patch });
+  }
+
+  const DECISION_LOG_PREFIX = '[wake-adapter] 会话复用决策';
+  const decisionLogs = (lines: readonly string[]): string[] =>
+    lines.filter((line) => line.startsWith(DECISION_LOG_PREFIX));
+
+  test('开关 off（没设 / =0）⇒ 快照：argv 与现状 exec 形态逐字节一致，且一条决策日志都没有', async () => {
+    for (const env of [{ STRATIX_SANDBOX_RO: '0' }, { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: '0' }]) {
+      const rigO = rig({ env });
+      await rigO.wake(plan('task_a'), TICKET);
+      const spawn = rigO.spawns[0];
+      const prompt = spawn.args[spawn.args.length - 1];
+      expect(spawn.args).toEqual(
+        buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigO.dataDir, 'task_a'), model: 'mini' })
+      );
+      expect(decisionLogs(rigO.logLines)).toEqual([]);
+    }
+  });
+
+  test('开关取值写歪 ⇒ 告警一行 + 按关处理（无决策日志）', async () => {
+    const rigW = rig({ env: { STRATIX_SANDBOX_RO: '0', STRATIX_SESSION_REUSE: 'on' } });
+    await rigW.wake(plan('task_a'), TICKET);
+    expect(rigW.logLines.some((line) => line.includes('STRATIX_SESSION_REUSE'))).toBe(true);
+    expect(decisionLogs(rigW.logLines)).toEqual([]);
+  });
+
+  test('开关 on + 无登记 ⇒ 判 cold、冷启动形态起（argv 不带任何会话旗标）', async () => {
+    const rigC = reuseRig();
+    await rigC.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigC.logLines)).toHaveLength(1);
+    expect(decisionLogs(rigC.logLines)[0]).toContain('= cold');
+    const spawn = rigC.spawns[0];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigC.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(spawn.args.some((arg) => arg.includes('--session-id') || arg.includes('--resume'))).toBe(false);
+  });
+
+  test('开关 on + 上一单干净完结带信封 ⇒ 登记在，下一单判 reuse；reuse 决策按冷启动形态起（明说降级）、登记保留', async () => {
+    const rigR = reuseRig();
+    // 第一单：cold 起跑，跑完写信封（带 sessionId）、窗口内干净退出 ⇒ 登记落上。
+    const first = rigR.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigR.spawns, 1);
+    for (const line of envelopeLines('sess-e14-1', '第一单产出')) rigR.spawns[0].handle.writeOut(line);
+    await sleep(5);
+    rigR.spawns[0].handle.exitWith(0);
+    await first;
+    expect(decisionLogs(rigR.logLines)[0]).toContain('= cold');
+    // 第二单：判 reuse —— argv 仍是 exec 形态（无 --session-id / --resume），日志写明降级。
+    const second = rigR.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigR.spawns, 2);
+    const reuseLog = decisionLogs(rigR.logLines)[1];
+    expect(reuseLog).toContain('= reuse');
+    expect(reuseLog).toContain('sess-e14-1');
+    expect(reuseLog).toContain('冷启动形态');
+    const spawn = rigR.spawns[1];
+    const prompt = spawn.args[spawn.args.length - 1];
+    expect(spawn.args).toEqual(
+      buildOpenclawExecArgs(prompt, { cwd: taskWorktreePath(rigR.dataDir, 'task_a'), model: 'mini' })
+    );
+    expect(spawn.args.some((arg) => arg.includes('--session-id') || arg.includes('--resume'))).toBe(false);
+    // 第二单也干净完结（新信封、新 sessionId）⇒ 登记续上最新会话。
+    for (const line of envelopeLines('sess-e14-2', '第二单产出')) rigR.spawns[1].handle.writeOut(line);
+    await sleep(5);
+    rigR.spawns[1].handle.exitWith(0);
+    await second;
+    // 第三单仍判 reuse 且带新 id（lineage 跟着最新会话走）。
+    await rigR.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigR.logLines)).toHaveLength(3);
+    expect(decisionLogs(rigR.logLines)[2]).toContain('= reuse');
+    expect(decisionLogs(rigR.logLines)[2]).toContain('sess-e14-2');
+  });
+
+  test('开关 on + 异常退出（exit 非 0）⇒ 登记被抹，下一单 cold（FIX4b 路径，SPEC 交付二）', async () => {
+    const rigX = reuseRig();
+    // 第一单登记上（干净完结 + 信封）。
+    const first = rigX.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigX.spawns, 1);
+    for (const line of envelopeLines('sess-e14-x')) rigX.spawns[0].handle.writeOut(line);
+    await sleep(5);
+    rigX.spawns[0].handle.exitWith(0);
+    await first;
+    // 第二单判 reuse；跑过启动窗口后被杀（exit 3，窗口内非 0 退出是泵的重试路、不走登记结算）。
+    const second = rigX.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigX.spawns, 2);
+    expect(decisionLogs(rigX.logLines)[1]).toContain('= reuse');
+    await second;
+    for (const line of envelopeLines('sess-e14-x2')) rigX.spawns[1].handle.writeOut(line);
+    await sleep(5);
+    rigX.spawns[1].handle.exitWith(3);
+    // 第三单：登记已抹 ⇒ cold（即便第二单 stdout 里带着信封 —— 异常退出不给凭证留情面）。
+    await rigX.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigX.logLines)[2]).toContain('= cold');
+  });
+
+  test('开关 on + 干净退出但取不到会话凭证（stdout 没有信封）⇒ 不登记，下一单 cold（取不到不报错）', async () => {
+    const rigN = reuseRig();
+    const first = rigN.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigN.spawns, 1);
+    rigN.spawns[0].handle.writeOut('普通文本输出，不是信封');
+    await sleep(5);
+    rigN.spawns[0].handle.exitWith(0);
+    await first;
+    await rigN.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigN.logLines)[1]).toContain('= cold');
+  });
+
+  test('开关 on + 已完结满 8 个任务 ⇒ 判 fork（task-cap）并重置登记，下一单 cold', async () => {
+    const rigF = reuseRig();
+    // 连续 8 单干净完结（每单信封 + exit 0）⇒ tasksDone 攒到 8。
+    for (let i = 1; i <= 8; i += 1) {
+      const pending = rigF.wake(plan('task_a'), TICKET);
+      await untilSpawns(rigF.spawns, i);
+      for (const line of envelopeLines(`sess-e14-${i}`, `第 ${i} 单产出`)) rigF.spawns[i - 1].handle.writeOut(line);
+      await sleep(5);
+      rigF.spawns[i - 1].handle.exitWith(0);
+      await pending;
+    }
+    expect(rigF.spawns).toHaveLength(8);
+    // 第 9 单：tail 没涨（brief 只有 ~300 字）但任务数到点 ⇒ fork(task-cap)，旧登记当场重置。
+    const ninth = rigF.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigF.spawns, 9);
+    expect(decisionLogs(rigF.logLines)).toHaveLength(9);
+    expect(decisionLogs(rigF.logLines)[8]).toContain('= fork（task-cap）');
+    // fork 那单异常退出（不登记任何新东西）⇒ 登记保持空。
+    await ninth;
+    rigF.spawns[8].handle.exitWith(1);
+    // 第 10 单：登记已重置 ⇒ cold（从零攒起）。
+    await rigF.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigF.logLines)).toHaveLength(10);
+    expect(decisionLogs(rigF.logLines)[9]).toContain('= cold');
+  });
+
+  test('开关 off ⇒ 登记完全不维护：跑完带信封退出也不产生任何决策日志', async () => {
+    const rigD = rig({ env: { STRATIX_SANDBOX_RO: '0' } });
+    const first = rigD.wake(plan('task_a'), TICKET);
+    await untilSpawns(rigD.spawns, 1);
+    for (const line of envelopeLines('sess-e14-off')) rigD.spawns[0].handle.writeOut(line);
+    await sleep(5);
+    rigD.spawns[0].handle.exitWith(0);
+    await first;
+    await rigD.wake(plan('task_a'), TICKET);
+    expect(decisionLogs(rigD.logLines)).toEqual([]);
   });
 });
