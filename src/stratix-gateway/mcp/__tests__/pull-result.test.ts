@@ -202,14 +202,17 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(taskQuestionTool.verb).toBe('question');
   });
 
-  it('错误码目录：持有校验两码排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable = false', () => {
+  it('错误码目录：持有校验两码、回执绑定码排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable = false', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 2);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 1);
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 3);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 2);
+    // 回执唯一绑定（SAC FIX5 · R4-01）：新码按目录纪律排在 internal_error 之前。
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 1);
     expect(codes.at(-1)).toBe('task_scope_violation');
     expect(MCP_ERROR_CATALOG.task_not_held).toMatchObject({ retryable: false });
     expect(MCP_ERROR_CATALOG.claim_epoch_mismatch).toMatchObject({ retryable: false });
+    expect(MCP_ERROR_CATALOG.wake_receipt_mismatch).toMatchObject({ retryable: false });
     // hint 说的是下一步，且点名了 details 里机器要读的键。
     expect(MCP_ERROR_CATALOG.task_not_held.hint).toContain('details.reason');
     // 三件工具如实声明这两个新码。

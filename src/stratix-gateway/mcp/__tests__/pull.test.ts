@@ -423,13 +423,13 @@ describe('拉取式工具：登记与 inputSchema（契约面）', () => {
     expect(taskEnqueueTool.verb).toBe('enqueue');
     expect(taskClaimTool.verb).toBe('claim');
     expect(taskHeartbeatTool.verb).toBe('heartbeat');
-    // 四个认领专用码如实声明（模型据码分流：重试 / 换候选 / 放弃）。
+    // 认领专用码如实声明（模型据码分流：重试 / 换候选 / 换票 / 放弃）。
     // 词表外标签是 unknown_label（wave-a 评审收修 A0-1）：声明的错误码里必须有它。
     expect(taskEnqueueTool.errors).toEqual(
       expect.arrayContaining(['invalid_arguments', 'unknown_label', 'task_capacity_exceeded', 'driver_not_active', 'mission_not_found', 'internal_error'])
     );
     expect(taskClaimTool.errors).toEqual(
-      expect.arrayContaining(['wake_ticket_invalid', 'claim_conflict', 'task_not_claimable', 'no_claimable_task'])
+      expect.arrayContaining(['wake_ticket_invalid', 'claim_conflict', 'task_not_claimable', 'no_claimable_task', 'wake_receipt_mismatch'])
     );
     expect(taskHeartbeatTool.errors).toEqual(expect.arrayContaining(['task_not_found', 'task_not_claimable']));
   });

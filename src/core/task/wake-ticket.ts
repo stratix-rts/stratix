@@ -55,6 +55,12 @@ export interface WakeTicketRecord {
   readonly taskHints: readonly string[];
   readonly issuedAt: number;
   readonly expiresAt: number;
+  /**
+   * 票绑定的任务（SAC FIX5 · R4-01 回执唯一绑定）：泵签票时点名的那条首选任务。
+   * 认领入口据此校验「回执只能是这条任务」—— 票被换成了别的任务 ⇒ 回执作废（回 wake_receipt_mismatch，
+   * 票不消费、worker 不受罚 —— 错在票不在人）。没绑定的票（A1 旧形状 / 手工签发）不做这道校验。
+   */
+  readonly bindTaskId?: string;
   /** 这张票已换成哪条任务（一次性：只在认领成功时记下；之后同一张票再来 = 回同一结果）。 */
   readonly consumedForTaskId?: string;
   /** 这张票换来的那次认领的 epoch（消费时记下）：票过期后报结局，拿它当缺省的 fencing epoch（SAC FIX2 · F-23）。 */
@@ -81,6 +87,8 @@ export interface WakeTicketTable {
     readonly workerId: string;
     readonly taskHints: readonly string[];
     readonly ttlMs?: number;
+    /** 票绑定的任务（SAC FIX5 · R4-01）：泵点名的那条首选任务；给了它，认领入口就按它校验回执。 */
+    readonly bindTaskId?: string;
   }): IssuedWakeTicket;
   /**
    * 查票（不消费）：按 secret 查**仍在有效期内**的票；未知 / 已过期 / 已回收 ⇒ null。
@@ -195,6 +203,7 @@ export function createWakeTicketTable(options: WakeTicketTableOptions = {}): Wak
         taskHints: normalizeTaskHints(input.taskHints),
         issuedAt,
         expiresAt: issuedAt + (input.ttlMs ?? DEFAULT_WAKE_TICKET_TTL_MS),
+        ...(input.bindTaskId !== undefined ? { bindTaskId: input.bindTaskId } : {}),
       };
       records.set(secret, record);
       return { id: record.id, secret, expiresAt: record.expiresAt };

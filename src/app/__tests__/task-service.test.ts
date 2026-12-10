@@ -3868,6 +3868,64 @@ describe('拉取式认领：claim:true 一步完成', () => {
   });
 });
 
+describe('拉取式认领：回执唯一绑定（SAC FIX5 · R4-01）', () => {
+  test('等副驾（needs_copilot）在办不再占位：泵叫醒的票要能领到新任务 —— 旧任务的回执顶不掉它', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    const first = await h.service.claimPullTask({ workerId: 'worker-a' });
+    if (!first.ok || first.receipt === null) throw new Error('夹具前置不成立：第一次认领失败');
+    // worker 卡在阻塞提问：任务停在 needs_copilot（仍 running、认领还在）—— 泵为它腾了槽位（R3-10 同款口径）
+    h.service.askPullTaskQuestion({ claimEpoch: 1, taskId: held.id, workerId: 'worker-a', question: '？', blocking: true });
+    expect(h.service.endPullTaskRound({ taskId: held.id, outputTail: '问了一个问题', claimEpoch: 1 })).toMatchObject({
+      ok: true,
+      action: 'kept',
+      reason: 'question_pending',
+    });
+    // 泵按新任务签票叫醒同一个 worker：票绑定新任务（bindTaskId）
+    const next = enqueuePull(h);
+    const ticket = h.service.issueWakeTicket({ workerId: 'worker-a', taskHints: [next.id], bindTaskId: next.id });
+
+    const claim = await h.service.claimPullTask({ wakeTicket: ticket.secret });
+
+    expect(claim).toMatchObject({ ok: true, receipt: { task_id: next.id, identity: 'wake_ticket' } });
+    // 旧任务原样：仍在 needs_copilot 等回答，认领没被动过
+    expect(h.store.getState().tasks!.find((task) => task.id === held.id)).toMatchObject({
+      status: 'running',
+      pipeline: { stage: 'needs_copilot' },
+    });
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(2);
+  });
+
+  test('绑定票与在办错配 ⇒ wake_receipt_mismatch：回执作废、票不消费 —— 旧租约过期后同一张票还能领到绑定任务', async () => {
+    const h = makePullHarness();
+    const held = enqueuePull(h);
+    await h.service.claimPullTask({ workerId: 'worker-a' });
+    const next = enqueuePull(h);
+    // 泵不该在 worker 有在办时叫人（这条是防御位）：真发生了，票面绑定的是新任务
+    const ticket = h.service.issueWakeTicket({
+      workerId: 'worker-a',
+      taskHints: [next.id],
+      bindTaskId: next.id,
+      ttlMs: 20 * 60_000,
+    });
+
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: false,
+      code: 'wake_receipt_mismatch',
+    });
+    // 什么都没动：旧任务还在办（租约内）、新任务还在排队、没有第二次 task.claimed
+    expect(h.store.getState().tasks!.find((task) => task.id === held.id)).toMatchObject({ status: 'running' });
+    expect(h.store.getState().tasks!.find((task) => task.id === next.id)?.status).toBe('queued');
+    expect(h.taskEvents.filter((type) => type === 'task.claimed')).toHaveLength(1);
+    // worker 不受罚 —— 票没被消费：旧任务租约过期（15 分钟）不再占位后，同一张票还能领到绑定任务
+    h.time.tick(16 * 60_000);
+    expect(await h.service.claimPullTask({ wakeTicket: ticket.secret })).toMatchObject({
+      ok: true,
+      receipt: { task_id: next.id, identity: 'wake_ticket' },
+    });
+  });
+});
+
 describe('拉取式认领：同步落库失败 ⇒ 回执失败、任务仍是 queued', () => {
   test('严格口抛错 ⇒ persist_failed：没有认领记录、不发 task.claimed；票不消费，修好后同一张票能领', async () => {
     let broken = true;

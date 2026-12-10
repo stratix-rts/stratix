@@ -273,6 +273,12 @@ export type McpErrorCode =
    */
   | 'task_not_held'
   | 'claim_epoch_mismatch'
+  /**
+   * 回执唯一绑定被破坏（SAC FIX5 · R4-01，docs/MCP-SPEC.md §2.32 / 附录 A）：唤醒票绑定了任务 A，
+   * 这次认领却要回任务 B 的回执 —— 认领没提交、票没消费。why 单列一码：worker 据此知道**错在票侧**
+   * （票是编排方签的），该做的是向编排方报告换票，而不是换条任务硬干、也不是拿同一张票反复重试。
+   */
+  | 'wake_receipt_mismatch'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——

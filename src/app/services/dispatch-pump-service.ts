@@ -136,6 +136,8 @@ export interface DispatchPumpPorts {
     readonly workerId: string;
     readonly taskHints: readonly string[];
     readonly ttlMs?: number;
+    /** 票绑定的任务（SAC FIX5 · R4-01）：计划点名的那条首选任务；认领入口按它校验回执。 */
+    readonly bindTaskId?: string;
   }) => IssuedWakeTicket;
   /** 限流熔断器的只读快照（taskService.rateLimitSnapshot）。缺省 = 没有通道在报错。 */
   readonly rateLimitSnapshot?: () => PumpBreakerSnapshot;
@@ -556,6 +558,43 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
 
   const unmatchedSignature = (item: UnmatchedTask): string => `${item.reason}|${[...item.blocks].sort().join(',')}`;
 
+  /**
+   * 回执唯一绑定校验（SAC FIX5 · R4-01）：绑定票被换成了绑定之外的任务 ⇒ 回执作废。
+   * 判据是事实，不是推测：任务表里有认领记录挂着这张票（claim.wakeTicketId = 票 id），而那条任务
+   * ≠ bindTaskId —— 说明这张票换来的回执不是票面点名的任务。处置：告警事件
+   * （task.wake_receipt_mismatch）+ 票从泵的票据日志撤掉（不再占并发位 / 软预留，绑定任务当拍重排）。
+   * 认领入口（claimPullTask）在提交前就拦住同一件事；这里兜的是绕过了那道口的账（旧认领 / 异常路径），
+   * 以及把「已经发生的错配」如实告警出来。票的 secret 从不在事件与日志里出现。
+   */
+  const reconcileBoundTickets = (tasks: readonly CharacterTask[], at: number): PumpTicket[] => {
+    if (tickets.length === 0) return tickets;
+    const holderByTicketId = new Map<string, string>();
+    for (const task of tasks) {
+      const ticketId = task.claim?.wakeTicketId;
+      if (ticketId !== undefined) holderByTicketId.set(ticketId, task.id);
+    }
+    let next = tickets;
+    for (const ticket of next) {
+      if (ticket.bindTaskId === undefined) continue;
+      const claimedTaskId = holderByTicketId.get(ticket.id);
+      if (claimedTaskId === undefined || claimedTaskId === ticket.bindTaskId) continue;
+      warn(
+        `[dispatch-pump] 回执绑定不符：票 ${ticket.id} 绑定任务 ${ticket.bindTaskId}，`
+          + `实际被任务 ${claimedTaskId}（worker=${ticket.workerId}）换走 —— 回执作废，绑定任务重排`
+      );
+      pushEvent({
+        type: 'task.wake_receipt_mismatch',
+        at,
+        taskId: ticket.bindTaskId,
+        claimedTaskId,
+        workerId: ticket.workerId,
+        wakeTicketId: ticket.id,
+      });
+      next = next.filter((entry) => entry.id !== ticket.id);
+    }
+    return next;
+  };
+
   const standbyReport = (at: number, retryAt: number): PumpTickReport => ({
     at,
     leader: false,
@@ -617,6 +656,9 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
     try {
       const world = options.ports.getState();
       const tasks = world.tasks ?? EMPTY_TASKS;
+      // 回执唯一绑定（SAC FIX5 · R4-01）：泵每拍先校验绑定票的回执，再看这一拍派什么 ——
+      // 校验掉的票不再占并发位 / 软预留，绑定任务当拍就能重排。
+      tickets = reconcileBoundTickets(tasks, at);
       const decision = decide(
         {
           tasks,
@@ -644,6 +686,8 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
             workerId: plan.worker.id,
             taskHints: plan.hints,
             ttlMs: PUMP_WAKE_TICKET_TTL_MS,
+            // 回执唯一绑定（SAC FIX5 · R4-01）：票绑定点名的那条首选任务，认领入口按它校验回执。
+            bindTaskId: plan.taskId,
           });
         } catch (error) {
           // 签票口抛了：这一拍剩下的计划不再签（多半是票台的问题，连签只会连着抛）。
@@ -651,7 +695,14 @@ export function createDispatchPumpService(options: DispatchPumpOptions): Dispatc
           warn(`[dispatch-pump] ${problem}`);
           break;
         }
-        tickets.push({ id: ticket.id, workerId: plan.worker.id, taskHints: [...plan.hints], issuedAt: at, expiresAt: ticket.expiresAt });
+        tickets.push({
+          id: ticket.id,
+          workerId: plan.worker.id,
+          taskHints: [...plan.hints],
+          issuedAt: at,
+          expiresAt: ticket.expiresAt,
+          bindTaskId: plan.taskId,
+        });
         pushEvent({
           type: 'task.wake_planned',
           at,

@@ -547,6 +547,108 @@ describe('调度泵服务：票据日志', () => {
   });
 });
 
+describe('调度泵服务：回执唯一绑定（SAC FIX5 · R4-01）', () => {
+  let root: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(SYSTEM_TMP_ROOT, 'stratix-dispatch-pump-'));
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('泵签的票带 bindTaskId；票被换成了别的任务 ⇒ task.wake_receipt_mismatch 告警 + 票撤掉、绑定任务当拍重排', async () => {
+    const h = harness({
+      dataDir: path.join(root, 'data'),
+      holderId: 'pump-a',
+      tasks: [task('b1')],
+      registry: [record('mini', { concurrency: 2 })],
+      tuning: NO_POOL_THROTTLE,
+    });
+
+    // 第一拍：b1 排队 ⇒ 计划 b1 → openclaw+mini#0；票绑定 b1
+    const first = await tickOf(h.service, T0);
+    expect(first.plans).toHaveLength(1);
+    const ticketId = first.plans[0].wakeTicketId;
+    expect(h.wakes[0].plan.taskId).toBe('b1');
+    expect(h.wakes[0].ticket.id).toBe(ticketId);
+
+    // worker 没拿这张票领 b1，反而让另一条任务 a1 挂着这张票的认领记录 —— 回执与绑定不符
+    h.setTasks([
+      {
+        ...task('a1'),
+        status: 'running',
+        startedAt: T0 + 1_000,
+        pipeline: { stage: 'implementing', attempts: 1 },
+        claim: {
+          workerId: 'openclaw+mini#0',
+          epoch: 1,
+          claimedAt: T0 + 1_000,
+          leaseUntil: T0 + 901_000,
+          wakeTicketId: ticketId,
+        },
+      },
+      task('b1'),
+    ]);
+
+    // 第二拍：泵校验绑定 ⇒ 告警事件 + 票从票据日志撤掉；b1 不再被这张票占着 ⇒ 当拍重排给空位 #1
+    const second = await tickOf(h.service, T0 + INTERVAL);
+
+    expect(h.events).toEqual([
+      expect.objectContaining({ type: 'task.wake_planned', taskId: 'b1', wakeTicketId: ticketId }),
+      {
+        type: 'task.wake_receipt_mismatch',
+        at: T0 + INTERVAL,
+        taskId: 'b1',
+        claimedTaskId: 'a1',
+        workerId: 'openclaw+mini#0',
+        wakeTicketId: ticketId,
+      },
+      expect.objectContaining({ type: 'task.wake_planned', taskId: 'b1' }),
+    ]);
+    expect(h.warns.some((line) => line.includes('回执绑定不符'))).toBe(true);
+    expect(second.plans).toHaveLength(1);
+    expect(second.plans[0].plan).toMatchObject({ taskId: 'b1', worker: { id: 'openclaw+mini#1' } });
+    expect(second.plans[0].wakeTicketId).not.toBe(ticketId);
+  });
+
+  test('绑定票被它绑定的任务自己换走 ⇒ 不告警、不撤票（合法认领不是错配）', async () => {
+    const h = harness({
+      dataDir: path.join(root, 'data'),
+      holderId: 'pump-a',
+      tasks: [task('b1')],
+      registry: [record('mini', { concurrency: 1 })],
+      tuning: NO_POOL_THROTTLE,
+    });
+
+    const first = await tickOf(h.service, T0);
+    const ticketId = first.plans[0].wakeTicketId;
+
+    // worker 拿这张票领了 b1 本尊：合法，票据日志原样留着（撑幂等窗口）
+    h.setTasks([
+      {
+        ...task('b1'),
+        status: 'running',
+        startedAt: T0 + 1_000,
+        pipeline: { stage: 'implementing', attempts: 1 },
+        claim: {
+          workerId: 'openclaw+mini#0',
+          epoch: 1,
+          claimedAt: T0 + 1_000,
+          leaseUntil: T0 + 901_000,
+          wakeTicketId: ticketId,
+        },
+      },
+    ]);
+
+    const second = await tickOf(h.service, T0 + INTERVAL);
+
+    expect(h.events.every((event) => event.type !== 'task.wake_receipt_mismatch')).toBe(true);
+    expect(h.warns.some((line) => line.includes('回执绑定不符'))).toBe(false);
+    // b1 已在办（认领还在）⇒ 无人可派也不该重排它
+    expect(second.plans).toHaveLength(0);
+  });
+});
+
 describe('调度泵服务：leader 租约（数据目录上只有一个持有者在泵）', () => {
   let root: string;
   let dataDir: string;
