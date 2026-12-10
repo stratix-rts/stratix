@@ -223,7 +223,7 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     for (const line of rigA.logLines) expect(line).not.toContain(TICKET.secret);
   });
 
-  test('prompt 合同：票 id + 密钥、任务 id 与标题、worktree 路径、交付协议（claim / scope_token / complete / fail / question）', async () => {
+  test('prompt 合同：票 id + 密钥、任务 id 与标题、worktree 路径、交付协议（claim / scope_token / 只带令牌收尾 / complete / fail / question）', async () => {
     const rigP = rig();
     await rigP.wake(plan('task_a'), TICKET);
     const prompt = rigP.spawns[0].args[rigP.spawns[0].args.length - 1];
@@ -234,6 +234,9 @@ describe('真唤醒 adapter（SAC B05b）', () => {
     expect(prompt).toContain(taskWorktreePath(rigP.dataDir, 'task_a'));
     expect(prompt).toContain('stratix_task_claim');
     expect(prompt).toContain('scope_token');
+    // 令牌投递闭环（FIX4b · R3-03）：结局三件只带 scope_token 就能收尾，不必再带票 / worker_id。
+    expect(prompt).toContain('报结局只带 scope_token 就能收尾');
+    expect(prompt).toContain('不必再带 wake_ticket / worker_id');
     expect(prompt).toContain('stratix_task_complete');
     expect(prompt).toContain('stratix_task_fail');
     expect(prompt).toContain('stratix_task_question');

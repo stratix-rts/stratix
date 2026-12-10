@@ -66,12 +66,13 @@ export function titleFromTask(task: Pick<CharacterTask, 'id' | 'prompt' | 'spec'
 }
 
 /**
- * 拼开工 prompt（**纯函数**）。一份合同四件事（SPEC B05b）：
+ * 拼开工 prompt（**纯函数**）。一份合同四件事（SPEC B05b；R3-03 补令牌收尾一句）：
  *   ① 唤醒票 id + 票密钥 —— worker 调 `stratix_task_claim { wake_ticket }` 的凭据；
  *   ② 任务 id 与标题；
  *   ③ 任务 worktree 路径 —— `--cwd` 已钉在这里，prompt 里再说一遍是防 `--cwd` 被外层吞掉；
- *   ④ 交付协议一句话 —— 先认领（收到 scope_token 后在同任务上干活，令牌以 `scope_token` 入参
- *      随每次调用携带），结束调 `stratix_task_complete` / `_fail`，卡住调 `_question`。
+ *   ④ 交付协议 —— 先认领（收到 scope_token 后在同任务上干活，令牌以 `scope_token` 入参
+ *      随每次调用携带），**报结局只带 scope_token 就能收尾**（不必再带 wake_ticket / worker_id ——
+ *      结局三件的守门认令牌载体），结束调 `stratix_task_complete` / `_fail`，卡住调 `_question`。
  * 超过 4000 码点截断（标题再长也不至于把凭据挤出去 —— 凭据段在最前面）。
  * 票密钥只出现在这里：调用方不得把它写进日志 / 事件。
  */
@@ -88,7 +89,8 @@ export function buildWakePrompt(input: {
     `工作区：${input.worktreePath}`,
     '协议：先调 stratix_task_claim（wake_ticket 用上面的密钥、claim:true）；',
     '收到回执里的 scope_token 后在同一任务上干活，令牌以 scope_token 入参随每次调用携带；',
-    '做完调 stratix_task_complete，干不成调 stratix_task_fail，卡住调 stratix_task_question。',
+    '报结局只带 scope_token 就能收尾，不必再带 wake_ticket / worker_id：做完调 stratix_task_complete，',
+    '干不成调 stratix_task_fail，卡住调 stratix_task_question。',
   ].join('\n');
   return prompt.length > WAKE_PROMPT_MAX_CHARS ? prompt.slice(0, WAKE_PROMPT_MAX_CHARS) : prompt;
 }

@@ -163,6 +163,7 @@ function rig(wakeEnabled: boolean | undefined, patch: { readonly realWorkerExit?
       heartbeatPullTask: (taskId) => taskService.heartbeatPullTask(taskId),
       completePullTask: (request) => taskService.completePullTask(request),
       failPullTask: (request) => taskService.failPullTask(request),
+      askPullTaskQuestion: (request) => taskService.askPullTaskQuestion(request),
       taskClaimCredentials,
     })
   );
@@ -267,6 +268,8 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(prompt).toContain(worktreePath);
     expect(prompt).toContain('stratix_task_claim');
     expect(prompt).toContain('scope_token');
+    // 令牌投递闭环（FIX4b · R3-03）：开工 prompt 明确说了「报结局只带 scope_token 就能收尾」。
+    expect(prompt).toContain('报结局只带 scope_token 就能收尾');
     expect(prompt).toContain('stratix_task_complete');
     for (const line of lines) expect(line).not.toContain(ticketSecret);
 
@@ -278,6 +281,21 @@ describe('真唤醒 → 认领 → 交付 端到端（SAC B05b）', () => {
     expect(typeof scopeToken).toBe('string');
     expect(String(scopeToken).startsWith('st_')).toBe(true);
     expect(service.store.getState().tasks?.find((item) => item.id === queued.id)).toMatchObject({ status: 'running' });
+
+    // 令牌投递闭环（FIX4b · R3-03）：结局工具**只带令牌**也能收尾 —— 非阻塞提问（第二件结局工具），
+    // 没带 wake_ticket / worker_id / Authorization 头，凭 scope_token 入参认身份；任务继续在办。
+    const asked = await successData(server, 'stratix_task_question', {
+      task_id: queued.id,
+      question: '拿不准错误码放哪个段，先按相对位置钉住继续干',
+      blocking: false,
+      scope_token: scopeToken,
+    });
+    expect(asked).toMatchObject({
+      task_id: queued.id,
+      status: 'running',
+      stage: 'implementing',
+      blocking: false,
+    });
 
     // 伪令牌在守门就被拒（task_scope_violation、isError 信封），任务不受影响。
     const forged = await call(server, 'stratix_task_complete', {
