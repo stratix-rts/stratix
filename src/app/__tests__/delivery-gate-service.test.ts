@@ -4,6 +4,7 @@
  *   dataDir 用临时目录，登记处直接写 registry.json（不经过 worktree 生命周期）。
  */
 
+import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,6 +18,8 @@ import { runDeliveryGatePipeline, type DeliveryGateOutcome, type GateGitRunner }
 import type { TaskWorkspaceRegistryEntry } from '../services/task-workspace-lifecycle-node';
 
 let dataDir = '';
+/** 真 git 用例的额外临时目录（源仓库 / 数据目录），afterEach 一并清。 */
+const extraDirs: string[] = [];
 
 beforeEach(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-gates-'));
@@ -24,6 +27,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await fs.rm(dataDir, { recursive: true, force: true });
+  await Promise.all(extraDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
+  extraDirs.length = 0;
 });
 
 /** 拉取式任务夹具：已交付（completed + delivered），默认第 1 轮（attempts=1）。 */
@@ -213,10 +218,11 @@ describe('全过 → gates_passed（放行 + 证据）', () => {
 });
 
 describe('required 失败 → 返修轮', () => {
-  it('第 1 轮失败：spec 追加附注 + version+1、任务重置 queued、旧租约作废、工作区回收、登记改 recycled', async () => {
+  it('第 1 轮失败：spec 追加附注 + version+1、任务重置 queued、旧租约作废；工作区归档保留（worktree move，无 remove/prune/branch -D），下一轮从上一轮 HEAD 接着干', async () => {
     const task = pullTask();
     await writeRegistry([registryEntry(dataDir, task.id)]);
     await fs.mkdir(path.join(dataDir, 'ws', task.id), { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'ws', task.id, 'round-one.txt'), '上一轮交付', 'utf8');
     const calls: string[] = [];
     const gitCalls: string[][] = [];
     const { outcome, savedTask, persisted } = await run({
@@ -234,24 +240,141 @@ describe('required 失败 → 返修轮', () => {
     expect(savedTask?.spec?.version).toBe(2);
     expect(savedTask?.spec?.notes?.[0]).toContain('typecheck');
     expect(savedTask?.spec?.notes?.[0]).toContain('error TS2345');
+    // 附注带上上一轮交付的去向（R3-07）：分支原样保留 + 证据位置。
+    expect(savedTask?.spec?.notes?.[0]).toContain('上一轮交付已保留');
+    expect(savedTask?.spec?.notes?.[0]).toContain(`stratix/${task.id}`);
     expect(savedTask?.pipeline?.stage).toBe('queued');
     expect(savedTask?.pipeline?.lastError).toContain('typecheck');
     // 门禁照单跑完（失败不提前退出），证据已落。
     expect(calls).toHaveLength(5);
     await expect(readGatesJson(task.id)).resolves.toMatchObject({ passed: false, attempt: 1 });
 
-    // 工作区回收：remove → prune → branch -D，登记条目改 recycled。
-    expect(gitCalls.some((args) => args.slice(0, 3).join(' ') === 'worktree remove --force')).toBe(true);
-    expect(gitCalls.some((args) => args[0] === 'worktree' && args[1] === 'prune')).toBe(true);
-    expect(
-      gitCalls.some((args) => args[0] === 'branch' && args[1] === '-D' && args[2] === `stratix/${task.id}`)
-    ).toBe(true);
+    // 返修不销毁上一轮交付（R3-07）：只有 worktree move（登记跟着走），没有 remove/prune/branch -D。
+    expect(gitCalls.some((args) => args.slice(0, 3).join(' ') === 'worktree remove --force')).toBe(false);
+    expect(gitCalls.some((args) => args[0] === 'worktree' && args[1] === 'prune')).toBe(false);
+    expect(gitCalls.some((args) => args[0] === 'branch' && args[1] === '-D')).toBe(false);
+    expect(gitCalls.some((args) => args[0] === 'worktree' && args[1] === 'move')).toBe(true);
+    // 登记条目仍 retained、目录指向归档位、分支字段不动（归档工作区仍在它上面）。
     const entries = await readRegistry();
-    expect(entries[0].state).toBe('recycled');
-    expect(typeof entries[0].endedAt).toBe('string');
+    expect(entries[0].state).toBe('retained');
+    expect(entries[0].directory).toBe(`${path.join(dataDir, 'ws', task.id)}-r1`);
+    expect(entries[0].branch).toBe(`stratix/${task.id}`);
+    // workspace 合同改写：下一轮新分支名 + 上一轮 HEAD 当基点（fixture 无 headCommit ⇒ 用 baseCommit）。
+    expect(savedTask?.workspace).toMatchObject({
+      retain: true,
+      baseRef: 'base1234abcdef',
+      branch: `stratix/${task.id}-r2`,
+    });
+    // 上一轮交付的文件还在（归档不删东西；物理挪动由真 git 用例证明）。
+    await expect(
+      fs.readFile(path.join(dataDir, 'ws', task.id, 'round-one.txt'), 'utf8')
+    ).resolves.toBe('上一轮交付');
 
     expect(persisted.at(-1)?.status).toBe('queued');
   });
+
+  it('返修后原提交仍在、分支仍在（真 git）：worktree 挪到 -r1、分支原样保留、prepare 形的重建在同一路径成功', async () => {
+    // 真 git 夹具：源仓库 + 上一轮 worktree（带一个真提交），走缺省 execGateGit。
+    const sourceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-gates-rework-src-'));
+    const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-gates-rework-data-'));
+    extraDirs.push(sourceRoot, dataRoot);
+    const gitIn = (cwd: string, args: readonly string[]): Promise<string> =>
+      new Promise((resolve, reject) => {
+        execFile(
+          'git',
+          [...args],
+          { cwd, timeout: 10_000, windowsHide: true },
+          (error, stdout) => (error ? reject(error) : resolve(stdout))
+        );
+      });
+    await gitIn(sourceRoot, ['init', '-q', '-b', 'main']);
+    await gitIn(sourceRoot, ['config', 'user.email', 't@t']);
+    await gitIn(sourceRoot, ['config', 'user.name', 't']);
+    await fs.writeFile(path.join(sourceRoot, 'base.txt'), 'base\n', 'utf8');
+    await gitIn(sourceRoot, ['add', '-A']);
+    await gitIn(sourceRoot, ['commit', '-qm', 'base']);
+    const baseCommit = (await gitIn(sourceRoot, ['rev-parse', 'HEAD'])).trim();
+    const taskId = 'task_rework_real';
+    const directory = path.join(dataRoot, 'task-workspaces', taskId, 'worktree');
+    await fs.mkdir(path.dirname(directory), { recursive: true });
+    await gitIn(sourceRoot, ['worktree', 'add', '-b', `stratix/${taskId}`, directory, baseCommit]);
+    // 上一轮的交付：改文件 + 真提交。
+    await fs.writeFile(path.join(directory, 'feature.txt'), '上一轮的交付\n', 'utf8');
+    await gitIn(directory, ['add', '-A']);
+    await gitIn(directory, ['commit', '-qm', 'round-1 delivery']);
+    const roundOneHead = (await gitIn(directory, ['rev-parse', 'HEAD'])).trim();
+
+    await fs.mkdir(path.join(dataRoot, 'task-workspaces'), { recursive: true });
+    await fs.writeFile(
+      path.join(dataRoot, 'task-workspaces', 'registry.json'),
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            taskId,
+            sourceRoot,
+            directory,
+            branch: `stratix/${taskId}`,
+            baseRef: 'HEAD',
+            baseCommit,
+            retainRequested: true,
+            state: 'retained',
+            headCommit: roundOneHead,
+            createdAt: '2026-12-10T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const failedTask = pullTask({
+      id: taskId,
+      pipeline: { stage: 'delivered', attempts: 1 },
+      workspace: { retain: true },
+      labels: { kind: 'code-light' },
+    });
+    const store = createStore();
+    store.patch({ tasks: [failedTask] });
+    const outcome = await runDeliveryGatePipeline({
+      task: failedTask,
+      manager: { store },
+      persistTask: (): void => undefined,
+      now: (): number => 5_000,
+      dataDir: dataRoot,
+      runGateCommand: fakeRunner({ 'npm run typecheck': { exit: 1, output: 'still broken' } }, []),
+      workspaceWaitMs: 40,
+      workspacePollMs: 10,
+    });
+    expect(outcome).toMatchObject({ action: 'rework', round: 2 });
+
+    const saved = store.getState().tasks?.find((item) => item.id === taskId);
+    const archivedDirectory = `${directory}-r1`;
+    const nextBranch = `stratix/${taskId}-r2`;
+    // 分支仍在、原提交仍在（原分支名 + 提交对象都可解析，且指向上轮 HEAD）。
+    expect((await gitIn(sourceRoot, ['rev-parse', '--verify', `stratix/${taskId}`])).trim()).toBe(roundOneHead);
+    expect((await gitIn(sourceRoot, ['rev-parse', '--verify', `${roundOneHead}^{commit}`])).trim()).toBe(roundOneHead);
+    // 上一轮 worktree 挪到 -r1，内容原样。
+    await expect(fs.readFile(path.join(archivedDirectory, 'feature.txt'), 'utf8')).resolves.toBe('上一轮的交付\n');
+    expect((await gitIn(sourceRoot, ['worktree', 'list', '--porcelain']))).toContain(archivedDirectory);
+    // 下一轮认领 prepare 会做的事（worktree add -b <新分支> <原路径> <上一轮 HEAD>）真的走得通，
+    // 且新工作区起步就带着上一轮的交付。
+    await gitIn(sourceRoot, ['worktree', 'add', '-b', nextBranch, directory, roundOneHead]);
+    await expect(fs.readFile(path.join(directory, 'feature.txt'), 'utf8')).resolves.toBe('上一轮的交付\n');
+    expect((await gitIn(directory, ['rev-parse', 'HEAD'])).trim()).toBe(roundOneHead);
+    // 任务侧：queued + workspace 合同改写 + 附注带上一轮去向。
+    expect(saved?.status).toBe('queued');
+    expect(saved?.workspace).toMatchObject({ baseRef: roundOneHead, branch: nextBranch });
+    expect(saved?.spec?.notes?.[0]).toContain(`分支 stratix/${taskId}`);
+    expect(saved?.spec?.notes?.[0]).toContain(roundOneHead.slice(0, 12));
+    // 登记处：目录指向归档位、分支字段不动、仍 retained。
+    const raw = JSON.parse(
+      await fs.readFile(path.join(dataRoot, 'task-workspaces', 'registry.json'), 'utf8')
+    ) as { tasks: TaskWorkspaceRegistryEntry[] };
+    expect(raw.tasks[0]).toMatchObject({
+      state: 'retained',
+      directory: archivedDirectory,
+      branch: `stratix/${taskId}`,
+    });
+  }, 30_000);
 
   it('spec 缺席的任务按 prompt 造 v1 spec（notes 从零追加）', async () => {
     const task = pullTask({ spec: undefined });

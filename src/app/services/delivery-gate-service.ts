@@ -2,7 +2,7 @@
  * 文件职责：**交付门禁执行服务**（SAC C07，DESIGN §8.2 G1 / §8.5）—— pull 任务显式交付且相位落到
  *   completed 之后，由代码（不是 worker）按门禁表跑验证命令、落证据、做裁决：
  *   required 全过 ⇒ 放行（pipeline.stage = gates_passed）；没过且轮次未用尽 ⇒ 返修（spec 追加附注、
- *   任务重置回 queued、旧租约作废、工作区回收）；轮次用尽 ⇒ 转副驾（needs_copilot + 「需要你」条目）。
+ *   任务重置回 queued、旧租约作废、上一轮工作区归档保留不销毁）；轮次用尽 ⇒ 转副驾（needs_copilot + 「需要你」条目）。
  *   改动清单碰保护路径 ⇒ 风险升档（task.risk 与 pipeline.risk 双写 + riskEscalated）。
  * 输入：完成的任务快照、core store 写面、按快照落库口、dataDir（缺省按运行时路径解析）、
  *   可注入的命令执行口 / git 口 / 时钟 / 日志 / kind 词表。
@@ -240,52 +240,48 @@ async function waitForSettledWorkspace(
 }
 
 /**
- * 返修前回收工作区：retained 的 worktree 目录与分支会撞下一次 prepare（碰撞检查只看 active 条目，
- * 但 `worktree add -b` 撞已存在的分支）—— prune → remove → branch -D → fs.rm 兜底 → 登记改 recycled。
- * 每步容忍失败只记问题（回收不干净会让下一轮认领失败，但那是可诊断的普通失败，不绑架返修裁决）。
+ * 返修前把上一轮的交付现场**挪开归档**，不销毁任何东西（R3-07）：
+ *   `git worktree move` 把上一轮的 worktree 目录挪到 `-r<attempt>`（git 登记跟着走，内容
+ *   一个字节不动），分支**原样保留**（上一轮的提交全在分支上）；worktree 清理只发生在任务
+ *   终态，返修路径上没有 remove / prune / branch -D。
+ * why 必须挪：认领侧 prepare 每次都硬跑 `worktree add -b <branch> <同一目录>`，分支已存在、
+ *   目录已存在都会 fatal（实测）—— 路径必须腾出来，下一轮工作区才能在**同一路径**重建。
+ * 下一轮怎么「接着干」：返修裁决把任务的 workspace 合同改写为 `branch = <branch>-r<round>`、
+ *   `baseRef = 上一轮 HEAD`，prepare 在原路径新建 worktree 时基点就是上一轮的提交 ⇒ 新
+ *   worker 打开工作区看到的是上一轮做完的样子（提交都在祖先链上），接着改，不是从零重做。
+ * 挪不动（git 太老 / 目录被占）只记问题、按未归档处理：返修照常裁决，下一轮认领失败是
+ * 可诊断的普通失败，不绑架返修。
  */
-async function recycleTaskWorkspace(
+async function archiveReworkWorkspace(
   dataDir: string,
   entry: TaskWorkspaceRegistryEntry,
+  attempt: number,
   runGit: GateGitRunner,
   now: () => number,
   logger: (line: string) => void,
-): Promise<readonly string[]> {
-  const problems: string[] = [];
-  if (entry.state !== 'retained') return problems;
-  const step = async (label: string, operation: () => Promise<void>): Promise<void> => {
-    try {
-      await operation();
-    } catch (error) {
-      problems.push(`${label}：${describe(error)}`);
-    }
-  };
-  await step(`worktree remove ${entry.directory}`, async () => {
-    await runGit(entry.sourceRoot, ['worktree', 'remove', '--force', entry.directory]);
-  });
-  await step('worktree prune', async () => {
-    await runGit(entry.sourceRoot, ['worktree', 'prune']);
-  });
-  await step(`branch -D ${entry.branch}`, async () => {
-    await runGit(entry.sourceRoot, ['branch', '-D', entry.branch]);
-  });
-  await step(`fs.rm ${entry.directory}`, async () => {
-    await fs.rm(entry.directory, { recursive: true, force: true });
-  });
-  // 登记条目改 recycled（本地读-改-写；写整份文件 —— writeRegistry 未导出，形状 v1 稳定）。
-  await step('registry → recycled', async () => {
+): Promise<{ readonly directory: string; readonly branch: string } | null> {
+  if (entry.state !== 'retained') return null;
+  const archivedDirectory = `${entry.directory}-r${attempt}`;
+  const nextBranch = `${entry.branch}-r${attempt + 1}`;
+  try {
+    await runGit(entry.sourceRoot, ['worktree', 'move', entry.directory, archivedDirectory]);
+  } catch (error) {
+    logger(`[delivery-gate] 返修归档失败，上一轮工作区留在原位（${entry.taskId}）：${describe(error)}`);
+    return null;
+  }
+  // 登记条目跟着挪（本地读-改-写，写整份文件；分支字段不动 —— 归档工作区仍在它上面）。
+  try {
     const tasks = await readTaskWorkspaceRegistry(dataDir);
     const next = tasks.map((item) =>
       item.taskId === entry.taskId && item.state === 'retained'
-        ? { ...item, state: 'recycled' as const, endedAt: new Date(now()).toISOString() }
+        ? { ...item, directory: archivedDirectory, endedAt: new Date(now()).toISOString() }
         : item
     );
     await writeJsonAtomic(path.join(dataDir, 'task-workspaces', 'registry.json'), { version: 1, tasks: next });
-  });
-  if (problems.length > 0) {
-    logger(`[delivery-gate] 返修回收工作区有残留问题（${entry.taskId}）：${problems.join('；')}`);
+  } catch (error) {
+    logger(`[delivery-gate] 返修归档后登记处更新失败（${entry.taskId}）：${describe(error)}`);
   }
-  return problems;
+  return { directory: archivedDirectory, branch: nextBranch };
 }
 
 /** 计算这一轮证据的流水号：扫 `r<attempt>-<n>.log`，同 attempt 取最大 n + 1。 */
@@ -480,13 +476,24 @@ export async function runDeliveryGatePipeline(
   }
 
   if (gateReworkVerdict(task.pipeline).action === 'rework') {
-    // 附注进 spec（无 spec 的任务按 prompt 造 v1），version 随之一并递增。
-    const note = clampCodePoints(gateFailureSummary(summary.gates), FAILURE_NOTE_MAX_CODE_POINTS);
+    // 上一轮现场挪开归档（不销毁：worktree move + 分支原样保留），下一轮从上一轮 HEAD 接着干。
+    const archived = await archiveReworkWorkspace(dataDir, entry, attempt, runGit, now, logger);
+    const roundOneHead = entry.headCommit ?? entry.baseCommit;
+    // 附注进 spec（无 spec 的任务按 prompt 造 v1），version 随之一并递增；
+    // 附注末尾带上上一轮交付的去向与证据位置（R3-07：新 worker 要找得到上一轮做了什么）。
+    const note = clampCodePoints(
+      [
+        gateFailureSummary(summary.gates),
+        archived
+          ? `上一轮交付已保留：分支 ${entry.branch}（HEAD ${roundOneHead.slice(0, 12)}、目录 ${archived.directory}），下一轮在同一工作区路径从该提交接着改；证据 ${gatesJsonPath}`
+          : `上一轮工作区未归档成功（见服务日志），下一轮认领可能失败`,
+      ].join('；'),
+      FAILURE_NOTE_MAX_CODE_POINTS
+    );
     const spec = task.spec
       ? { ...task.spec, version: task.spec.version + 1, notes: [...(task.spec.notes ?? []), note] }
       : { text: task.prompt, version: 1, notes: [note] };
     const pipeline = pipelineAfterGateRework(task.pipeline, failureSummary);
-    await recycleTaskWorkspace(dataDir, entry, runGit, now, logger);
     const claim = task.claim;
     writeTask((current) => ({
       ...current,
@@ -498,6 +505,11 @@ export async function runDeliveryGatePipeline(
       startedAt: null,
       endedAt: null,
       ...(claim ? { claim: { ...claim, epoch: claim.epoch + 1, expiredAt: now() } } : {}),
+      // workspace 合同改写（R3-07）：下一轮 prepare 用新分支名 + 上一轮 HEAD 当基点，
+      // 在原路径重建 worktree ⇒ 新 worker 从上一轮的落点接着干。
+      ...(archived && current.workspace
+        ? { workspace: { ...current.workspace, baseRef: roundOneHead, branch: archived.branch } }
+        : {}),
       ...taskEscalation,
       pipeline: { ...pipeline, ...pipelineEscalation },
     }));
