@@ -94,6 +94,7 @@ import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
 import { createAtlasCopilotMcpServer } from './mcp/copilot';
 import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
+import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
 import { createMcpHttpRouter } from './mcp/transport/http';
 import type { AtlasMcpHost } from './mcp/types';
 import { openClawProxyManager } from './openclaw/OpenClawProxyManager';
@@ -143,6 +144,28 @@ export interface GatewayServiceOptions {
   copilotTransport?: ChatTransportPort;
   /** 显式 false 关闭常驻主通路，保留规则路由。 */
   copilotEnabled?: boolean;
+  /**
+   * /mcp 端点的 Bearer token（可选鉴权，A34）—— 敏感值走显式注入口 + 环境变量后备，
+   * 不落配置文件明文（与 NOCO_JWT_SECRET / OPENAI_API_KEY 同一取向）。
+   *
+   * 未提供（缺省）= 端点不装 token 门，行为与本选项不存在时逐字一致（OpenClaw 集成零改动）。
+   * 后备输入：环境变量 STRATIX_MCP_TOKEN（systemd LoadCredential 导入的环境同样生效）；
+   * 显式入参优先于环境变量。值只在比对时使用，不进任何日志。
+   * 开了之后 /mcp 与 /mcp/copilot 两个端点同一把尺（留一个不设防等于没设防）。
+   */
+  mcpAuthToken?: string;
+  /**
+   * 端点鉴权的回环豁免开关（仅在配置了 mcpAuthToken 时有意义；缺省 false = 关，保守）。
+   * 开启后，**没带** Bearer 凭据的回环请求（127.0.0.0/8、::1）放行；带了凭据（哪怕错）仍 401。
+   * 后备输入：环境变量 STRATIX_MCP_AUTH_ALLOW_LOOPBACK（'1' / 'true' 为开）。
+   */
+  mcpAuthAllowLoopback?: boolean;
+  /**
+   * 端点鉴权的方法豁免名单（仅在配置了 mcpAuthToken 时有意义；缺省空 = 全部方法都要验，
+   * tools/list 默认**不**豁免 —— 安全保守）。只豁免单对象帧；批量数组帧与解析不了的 body 不豁免。
+   * 后备输入：环境变量 STRATIX_MCP_AUTH_EXEMPT_METHODS（逗号分隔方法名）。
+   */
+  mcpAuthExemptMethods?: readonly string[];
 }
 
 /**
@@ -568,10 +591,20 @@ export async function startGatewayService(
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
+  // /mcp 端点鉴权（A34，可选 Bearer token）：显式入参优先，环境变量 STRATIX_MCP_TOKEN 后备
+  //   （systemd 凭据导入的环境同样生效 —— 凭据只走环境，不落配置文件明文）。
+  //   未配置 = 不装门（两个端点行为与此前逐字一致）；配置了 = /mcp 与 /mcp/copilot 同一把尺。
+  const mcpAuth: McpAuthConfig | null = resolveMcpAuthConfig({
+    explicitToken: options.mcpAuthToken,
+    explicitAllowLoopback: options.mcpAuthAllowLoopback,
+    explicitExemptMethods: options.mcpAuthExemptMethods,
+    env: process.env,
+  });
+  const mcpRouterOptions = mcpAuth ? { auth: mcpAuth } : {};
   app.use('/mcp/copilot', createMcpHttpRouter(createAtlasCopilotMcpServer(copilotMcpHost, {
     observe: (event) => booted.copilotSession?.recordMcpCall(event),
-  })));
-  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost)));
+  }), mcpRouterOptions));
+  app.use('/mcp', createMcpHttpRouter(createDefaultMcpServer(mcpHost), mcpRouterOptions));
 
   // 注册路由
   // （全局 body 解析器挂在 /mcp 之后：MCP 自己解析，其余路由仍吃这一份 5mb 解析器）

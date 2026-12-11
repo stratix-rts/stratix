@@ -29,6 +29,8 @@ import { raw, Router, type NextFunction, type Request, type Response } from 'exp
 
 import { JSON_RPC_ERRORS, jsonRpcError, jsonRpcParseError, type McpServer } from '../server';
 
+import { createMcpBearerAuthGate, isMcpAuthConfigured, type McpBearerAuthOptions } from './bearer-auth';
+
 /** 请求体上限（1mb）—— 工具入参都是短文本，超大 body 一律拒。 */
 const BODY_LIMIT = '1mb';
 
@@ -114,16 +116,34 @@ function mapBodyError(error: unknown): { code: number; message: string; hint: st
 }
 
 /**
+ * HTTP 路由的可选装配项（缺省 = 全部缺省行为，与"没传这份配置"逐字一致）。
+ */
+export interface McpHttpRouterOptions {
+  /**
+   * 端点鉴权门（A34，可选 Bearer token）：配置了才拦 —— 没传 / token 为空白 = 不装门，
+   * 端点行为与未鉴权时代逐字一致（OpenClaw 集成零改动）。门对**全部方法**生效
+   * （没过鉴权连 GET 的 405 都看不见），挂在 raw() 之后、协议分发之前。
+   */
+  readonly auth?: McpBearerAuthOptions;
+}
+
+/**
  * 造一个挂载到 /mcp 的 express 路由。
- * 用法：app.use('/mcp', createMcpHttpRouter(server));
+ * 用法：app.use('/mcp', createMcpHttpRouter(server));   // 无鉴权（缺省）
+ *       app.use('/mcp', createMcpHttpRouter(server, { auth: { token } }));  // 可选 Bearer token 门
  *
  * 挂载约束（组合根必须遵守）：**挂在宿主 app 的全局 body 解析器之前** ——
  * 否则畸形 JSON 会被宿主先解析掉，错误就绕过了本文件（见文件头 why）。
  */
-export function createMcpHttpRouter(server: McpServer): Router {
+export function createMcpHttpRouter(server: McpServer, options: McpHttpRouterOptions = {}): Router {
   const router = Router();
   // 收原始字节（不限 content-type —— content-type 由本文件自己判并给出准确文案）。
   router.use(raw({ limit: BODY_LIMIT, type: () => true }));
+  // 端点鉴权门（可选）：挂在收帧之前 —— 没过门的请求连协议层都到不了；
+  // token 未配置 = 门不存在，行为与此前逐字一致（zero-change 是验收项，不是口号）。
+  if (isMcpAuthConfigured(options.auth?.token)) {
+    router.use(createMcpBearerAuthGate(options.auth as McpBearerAuthOptions));
+  }
 
   router.post('/', async (req: Request, res: Response) => {
     try {
