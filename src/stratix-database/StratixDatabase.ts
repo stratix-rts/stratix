@@ -2,6 +2,8 @@ import path from 'path';
 
 import * as fs from 'fs-extra';
 
+// 目标版本号唯一事实源（SAC D12）：常量本体在零依赖 leaf 里，doctor 自检与本迁移共用同一份。
+import { TARGET_SCHEMA_VERSION } from './schema-version';
 import { Database } from './sqlite-adapter';
 
 const DEFAULT_DATA_DIR = 'stratix-data';
@@ -170,7 +172,6 @@ const DEFAULT_FILENAME = 'stratix.db';
  * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
  * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensureLinkColumn 同构同步改（铁律同上）。
  */
-const TARGET_SCHEMA_VERSION = 21;
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
