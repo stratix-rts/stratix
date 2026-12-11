@@ -243,7 +243,9 @@ describe('sac-backup 编排', () => {
     expect(manifest.backups).toHaveLength(1)
     expect(manifest.current.integrity).toBe('ok')
     expect(manifest.current.tableCount).toBe(2)
-    expect(manifest.current.method).toBe('better-sqlite3')
+    // 三档自动选择（better-sqlite3 → sqlite3-cli → file-copy 拒非空 wal）：断言合法档位而非具体档——
+    // 测试环境不保证 better-sqlite3 可解析（引擎目录绑定缺失时正确降级 sqlite3-cli）。
+    expect(['better-sqlite3', 'sqlite3-cli']).toContain(manifest.current.method)
     // 被清理的是最老的假份（24 假 + 1 新 - keep 24 = 清 1）
     expect(existsSync(path.join(workdir, 'out', 'stratix-hourly-20261211-220000.sqlite'))).toBe(false)
     expect(manifest.backups.some((b) => b.file === manifest.current.file)).toBe(true)
