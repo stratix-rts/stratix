@@ -2667,6 +2667,8 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
         by: STEER_DRIVER,
       });
       expect(error.code).toBe('internal_error');
+      // 拒因要说清是"本进程没有执行环"（不是"任务不行"）—— R2 接线前真机回的就是这句。
+      expect(error.message).toContain('执行环');
     } finally {
       h.stop();
     }
