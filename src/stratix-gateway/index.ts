@@ -489,6 +489,18 @@ export async function startGatewayService(
     ? (taskId: string, reason: string) => service.taskService!.stopTask(taskId, reason)
     : undefined;
   /**
+   * 运行中追加指令端口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）——
+   * 外部 driver 唯一的 steer 入口。
+   *
+   * why 接的是**执行环**（app 层 task-service）：追加要真的「中止当前轮再接一轮」，
+   *   只有它握着 AbortController 与会话 id 台账做得成（core 只判相位、碰不到进程）。
+   *   没接执行环的宿主（不该有）⇒ 不挂这个键 ⇒ 工具如实报 internal_error，绝不假追加。
+   *   与 stopTask 同纪律（停 / 追加都只认执行环那一份语义）。
+   */
+  const steerTask = service.taskService
+    ? (taskId: string, instruction: string, by: string) => service.taskService!.steerTask(taskId, instruction, by)
+    : undefined;
+  /**
    * 拉取式认领 / 续租口（SAC A1）—— 与 stopTask 同款：接的是**执行环**（app 层 task-service）。
    *   认领的读-判-写与同步落库、认领后准备隔离工作区、租约续期，都只有它做得成。
    *   没接执行环的宿主 ⇒ 不挂这两个键 ⇒ stratix_task_claim / stratix_task_heartbeat 如实报
@@ -580,6 +592,9 @@ export async function startGatewayService(
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
+    // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
+    //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
+    ...(steerTask ? { steerTask } : {}),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
@@ -614,6 +629,9 @@ export async function startGatewayService(
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,
     ...(stopTask ? { stopTask } : {}),
+    // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
+    //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
+    ...(steerTask ? { steerTask } : {}),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
