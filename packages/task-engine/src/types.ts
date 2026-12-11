@@ -12,7 +12,30 @@ export const MIN_DECOMPOSITION_CHILDREN = 2;
 export const MAX_DECOMPOSITION_CHILDREN = 6;
 
 export type ProjectInstanceId = string;
-export type MissionPhase = 'draft' | 'pending' | 'confirmed' | 'running' | 'done' | 'cancelled';
+
+/**
+ * 编组任务相位词表（**唯一出处**）。
+ *
+ * @since task_1797009318241_10 新增 `awaiting_review`（待复核）——
+ *   真机证据（2026-12-07，专用实例 aea2050b）：挂 mission_id 的角色任务一进 completed，
+ *   编组任务同一拍就 phase=done，而父会话的复核 / 合并 / 发版验证全发生在 done 之后 ——
+ *   板上 done 不等于已落地。`awaiting_review` 把「活干完了」与「父会话复核后显式关单」拆成两拍。
+ *
+ * 相位语义（改 done 那一拍的事，其余相位不变）：
+ *   draft → pending → confirmed → running → awaiting_review → done
+ *   （running → awaiting_review 是任务完成回报；awaiting_review → running 是返修回路；
+ *     awaiting_review → done 只有显式关单一条路；cancelled 可从任一在办相位进入。）
+ */
+export const MISSION_PHASES = [
+  'draft',
+  'pending',
+  'confirmed',
+  'running',
+  'awaiting_review',
+  'done',
+  'cancelled',
+] as const;
+export type MissionPhase = (typeof MISSION_PHASES)[number];
 
 export interface MissionBrief {
   readonly requirements?: string;

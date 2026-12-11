@@ -2362,9 +2362,11 @@ async function boot(): Promise<void> {
       //   （见上面「读口」那段）—— 写归 service、读归 service 才是同一份真相。
       persistTask: makeTaskRecordPersister(serviceTaskClient),
       // task_076：completed → done；failed 无独立相位，走既有 cancel → cancelled（中止语义）。
+      // @since task_1797009318241_10：completed **不再直接关单** —— 落 awaiting_review（待复核），
+      //   done 只认父会话复核后的显式关闭（stratix_mission_complete / mission.complete 命令）。
       onMissionSettled: (record) => {
         if (!record.missionId) return;
-        if (record.status === 'completed') missionManager.completeMission(record.missionId);
+        if (record.status === 'completed') missionManager.settleMission(record.missionId);
         else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
       },
       // task_155：标题回写 —— worker 首轮回报给出标题 → 写回任务单（占位「生成中…」→ 生成值）。

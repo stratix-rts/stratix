@@ -279,8 +279,8 @@ describe('service 组合根的会话域接线（task_093）', () => {
       '任务跑完'
     );
 
-    // 编组任务真的被收尾了（回报落到了它身上）。
-    expect(service.store.getState().missions.find((m) => m.id === 'mission-live')?.phase).toBe('done');
+    // 编组任务真的收到回报了（落到待复核 —— @since task_1797009318241_10：done 只认显式关单）。
+    expect(service.store.getState().missions.find((m) => m.id === 'mission-live')?.phase).toBe('awaiting_review');
 
     // 会话收尾原因：正常路径**不带** unknown_mission 标记。
     const missionRun = sessionsOf(service).filter((item) => item.kind === 'mission_run');

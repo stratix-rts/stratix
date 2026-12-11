@@ -361,6 +361,9 @@ describe('decomposition materialization', () => {
         current = applyMissionAction(current, { type: 'decide', decision }).next;
       }
       current = applyMissionAction(current, { type: 'start' }).next;
+      // @since task_1797009318241_10：任务完成回报只落待复核（settle），
+      // done 只认复核后的显式关闭（complete）—— 两拍，不是一拍。
+      current = applyMissionAction(current, { type: 'settle' }).next;
       return applyMissionAction(current, { type: 'complete' }).next;
     };
     const doneA = drive(result.children[0]);

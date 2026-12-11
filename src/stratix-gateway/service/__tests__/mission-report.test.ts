@@ -4,13 +4,17 @@
  * 输入：真实 core store + core mission 写入面（不打桩 —— 收尾裁决必须真过一遍 core 状态机）。
  * 输出：jest 断言。
  *      R2（mission_1796617749310_16）追加需求门：挂了门的编组任务，completed 时门没过 ⇒ gate_held（不关单）。
+ * @since task_1797009318241_10：completed 回报落 **awaiting_review**（待复核），不再直接关单 ——
+ *   done 只认复核后的显式关闭（core 的 completeMission）。
  * 禁止事项：
  *   1. 不 mock mission 写入面 —— 被测的正是"回报落空"这条真实路径；
  *   2. 不断言"必须重建编组任务" —— 断链不重建（重建会把断链伪装成新任务）。
  */
 
 import { createRequirementGateLedger, type RequirementGateKind } from '../../../app/services/requirement-gate';
+import { emitCommand, resetBus } from '../../../core/bus';
 import { createMissionManager } from '../../../core/mission';
+import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { MissionView } from '../../../core/types';
 import { settleMissionFromTaskReport } from '../mission-report';
@@ -28,25 +32,71 @@ const MISSION: MissionView = {
 };
 
 describe('settleMissionFromTaskReport（终态回报落点 + 兜底）', () => {
-  it('编组任务存在 → completed 收尾成 done、failed 收尾成 cancelled', () => {
+  it('编组任务存在 → completed 落 awaiting_review（待复核，不是关单）、failed 收尾成 cancelled', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
 
-    const done = settleMissionFromTaskReport({ store, mission }, {
+    // 验收条目 2：角色任务 completed ⇒ 编组任务 running → awaiting_review（**不是 done**）。
+    const settled = settleMissionFromTaskReport({ store, mission }, {
       taskId: 'task_1',
       status: 'completed',
       missionId: 'mission_ok_1',
     });
-    expect(done).toMatchObject({ kind: 'settled', missionId: 'mission_ok_1', phase: 'done' });
+    expect(settled).toMatchObject({ kind: 'settled', missionId: 'mission_ok_1', phase: 'awaiting_review' });
+    expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
+
+    // 验收条目 3：done 只认复核后的显式关闭 —— 显式 completeMission 才落 done。
+    expect(mission.completeMission('mission_ok_1')?.phase).toBe('done');
     expect(store.getState().missions[0]?.phase).toBe('done');
 
-    const cancelled = settleMissionFromTaskReport({ store, mission }, {
-      taskId: 'task_2',
-      status: 'failed',
+    // 已收尾的编组任务不接受再次回报 → 被相位机拒（留痕，不静默）。
+    const again = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_3',
+      status: 'completed',
       missionId: 'mission_ok_1',
     });
-    // 已收尾的编组任务不接受第二次回报 → 被相位机拒（留痕，不静默）。
-    expect(cancelled.kind).toBe('rejected');
+    expect(again.kind).toBe('rejected');
+  });
+
+  it('验收条目 3：running 上直接 completeMission 被拒（空收尾关单的闸门）', () => {
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    // running 不是待复核 ⇒ 显式关单是非法迁移（core 拒，相位不变）。
+    expect(mission.completeMission('mission_ok_1')).toBeNull();
+    expect(store.getState().missions[0]?.phase).toBe('running');
+  });
+
+  it('验收条目 4：返修回路 —— 待复核的编组任务派新任务 ⇒ 拉回 running 并记含新任务 id 的检查点', () => {
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_1', status: 'completed', missionId: 'mission_ok_1',
+    });
+    expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
+
+    // 返修：继续派任务（不取消不重建）⇒ 回到 running。
+    const reopened = mission.reopenMission('mission_ok_1', 'task_r1');
+    expect(reopened?.phase).toBe('running');
+    expect(store.getState().missions[0]?.phase).toBe('running');
+    // 检查点内容含新任务 id（父会话复核时能回看返修链）。
+    const notes = (store.getState().missions[0]?.checkpoints ?? []).map((item) => item.note);
+    expect(notes.some((note) => note.includes('task_r1'))).toBe(true);
+  });
+
+  it('验收条目 6：已在待复核时再来一条 completed 回报 —— 幂等落账，不报错也不改相位', () => {
+    const store = makeStore([MISSION]);
+    const mission = createMissionManager({ store });
+
+    settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_1', status: 'completed', missionId: 'mission_ok_1',
+    });
+    const second = settleMissionFromTaskReport({ store, mission }, {
+      taskId: 'task_2', status: 'completed', missionId: 'mission_ok_1',
+    });
+    expect(second).toMatchObject({ kind: 'settled', phase: 'awaiting_review' });
+    expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
   });
 
   it('编组任务已被删除 → unknown_mission：warn 日志 + Notice 留痕，且不重建编组', () => {
@@ -194,7 +244,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
     ]);
   });
 
-  it('澄清单没有待答问题 ⇒ 门通过：照旧收尾成 done，不写检查点', () => {
+  it('澄清单没有待答问题 ⇒ 门通过：落 awaiting_review（待复核），不写检查点', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
     const gates = makeGates();
@@ -205,13 +255,14 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       { taskId: 'task_1', status: 'completed', missionId: MISSION.id, output: clarifyDelivery([]) }
     );
 
-    expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'done' });
+    expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
+    expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
     expect(store.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
     expect(gates.get(MISSION.id)?.status).toBe('passed');
     expect(gates.listOpen()).toHaveLength(0);
   });
 
-  it('回答后重新交澄清单：上一轮停在待答的门，这一轮通过并关单（裁定以最近一次为准）', () => {
+  it('回答后重新交澄清单：上一轮停在待答的门，这一轮通过并落待复核（裁定以最近一次为准）', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
     const gates = makeGates();
@@ -228,8 +279,8 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       taskId: 'task_2', status: 'completed', missionId: MISSION.id, output: clarifyDelivery([]),
     });
 
-    expect(settled).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'done' });
-    expect(store.getState().missions[0]?.phase).toBe('done');
+    expect(settled).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
+    expect(store.getState().missions[0]?.phase).toBe('awaiting_review');
     expect(gates.get(MISSION.id)).toMatchObject({ status: 'passed', verdictCount: 2, lastTaskId: 'task_2' });
   });
 
@@ -298,7 +349,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
     expect(store.getState().missions[0]?.phase).toBe('running');
   });
 
-  it('没登记门的编组任务：给了账本与输出全文也行为不变（completed ⇒ done、failed ⇒ cancelled）', () => {
+  it('没登记门的编组任务：给了账本与输出全文也行为不变（completed ⇒ awaiting_review、failed ⇒ cancelled）', () => {
     const gates = makeGates();
 
     const doneStore = makeStore([MISSION]);
@@ -306,7 +357,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       { store: doneStore, mission: createMissionManager({ store: doneStore }), requirementGates: gates },
       { taskId: 'task_1', status: 'completed', missionId: MISSION.id, output: rejectedMatchDelivery() }
     );
-    expect(done).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'done' });
+    expect(done).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
     expect(doneStore.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
 
     const cancelledStore = makeStore([MISSION]);
@@ -320,7 +371,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
     expect(gates.listOpen()).toHaveLength(0);
   });
 
-  it('没给账本（deps.requirementGates 缺省）：completed 照旧直接关单，不解析裁定', () => {
+  it('没给账本（deps.requirementGates 缺省）：completed 照旧落待复核，不解析裁定', () => {
     const store = makeStore([MISSION]);
     const mission = createMissionManager({ store });
 
@@ -329,7 +380,7 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       { taskId: 'task_1', status: 'completed', missionId: MISSION.id, output: '没有裁定块' }
     );
 
-    expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'done' });
+    expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'awaiting_review' });
   });
 
   it('failed 终态的门任务不解析裁定：照旧 cancelled，账本里仍是 open（一条裁定都没记）', () => {
@@ -348,6 +399,106 @@ describe('settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2
       expect(outcome).toEqual({ kind: 'settled', missionId: MISSION.id, phase: 'cancelled' });
       expect(gates.get(MISSION.id)).toMatchObject({ status: 'open', verdictCount: 0, lastTaskId: null });
       expect(store.getState().missions[0]?.checkpoints ?? []).toHaveLength(0);
+    }
+  });
+});
+
+/**
+ * 验收条目 9：多步工作流走查 —— 调研 → R1 → R2 → 发版验收**全挂同一条 mission_id**。
+ *
+ * 走的是真链路（core runtime 的 HudCommand → core mission 写入面 → 本文件的回报落点），
+ * 每一步的相位都被断言：
+ *   - 每次 completed 回报**只**把编组任务推到 awaiting_review（不关单）；
+ *   - 返修时继续派任务 ⇒ 拉回 running（不取消不重建）；
+ *   - 父会话复核合并后显式关单 ⇒ done。
+ */
+describe('多步工作流走查（验收条目 9：同一 mission_id 走完调研→R1→R2→发版验收）', () => {
+  const UNITS = [{ id: 'u1', name: 'Neo', status: 'idle' as const, missionId: null, power: 3 }];
+  const CHARACTER = {
+    id: 'ch-1',
+    name: '阿尔法',
+    persona: '冷静的分析师。',
+    level: 1,
+    experience: 0,
+    agentKind: 'claude-code' as const,
+  };
+
+  afterEach(() => {
+    resetBus();
+  });
+
+  it('四个步骤的 completed 只推进到待复核；返修派单拉回在办；复核后显式关单才落 done', () => {
+    const store = createStore({ units: UNITS, characters: [CHARACTER] });
+    const runtime = createCoreRuntime({ store });
+    const stop = runtime.start();
+    try {
+      // ① 建单 → 接单即开工 ⇒ running。
+      emitCommand({ type: 'mission.create', title: '重构总线', unitIds: ['u1'] });
+      const missionId = store.getState().missions[0]!.id;
+      emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
+      expect(store.getState().missions[0]!.phase).toBe('running');
+
+      const mission = createMissionManager({ store });
+      const report = (taskId: string): ReturnType<typeof settleMissionFromTaskReport> =>
+        settleMissionFromTaskReport({ store, mission }, { taskId, status: 'completed', missionId });
+
+      // ② 调研完成 ⇒ 只到待复核（**不是 done**）。
+      emitCommand({ type: 'task.assign', characterId: 'ch-1', prompt: '调研', missionId });
+      const researchTask = store.getState().tasks?.find((task) => task.missionId === missionId)!;
+      expect(report(researchTask.id)).toMatchObject({ kind: 'settled', phase: 'awaiting_review' });
+      expect(store.getState().missions[0]!.phase).toBe('awaiting_review');
+
+      // ③ 复核不通过 ⇒ 返修：继续派任务（不取消不重建）⇒ 拉回 running。
+      emitCommand({ type: 'task.assign', characterId: 'ch-1', prompt: 'R1 返修', missionId });
+      expect(store.getState().missions[0]!.phase).toBe('running');
+      const r1Task = store.getState().tasks?.find((task) => task.prompt === 'R1 返修')!;
+      // 返修链留痕：检查点里含新任务 id（父会话复核时能回看）。
+      const notes = (store.getState().missions[0]!.checkpoints ?? []).map((item) => item.note);
+      expect(notes.some((note) => note.includes(r1Task.id))).toBe(true);
+
+      // ④ R1 完成 ⇒ 又只到待复核。
+      expect(report(r1Task.id)).toMatchObject({ kind: 'settled', phase: 'awaiting_review' });
+      expect(store.getState().missions[0]!.phase).toBe('awaiting_review');
+
+      // ⑤ R2 返修 ⇒ 拉回 running；R2 完成 ⇒ 又只到待复核。
+      emitCommand({ type: 'task.assign', characterId: 'ch-1', prompt: 'R2 返修', missionId });
+      expect(store.getState().missions[0]!.phase).toBe('running');
+      const r2Task = store.getState().tasks?.find((task) => task.prompt === 'R2 返修')!;
+      expect(report(r2Task.id)).toMatchObject({ kind: 'settled', phase: 'awaiting_review' });
+
+      // ⑥ 发版验收：验收任务完成 ⇒ 依然只到待复核（**没有**自动关单）。
+      emitCommand({ type: 'task.assign', characterId: 'ch-1', prompt: '发版验收', missionId });
+      const releaseTask = store.getState().tasks?.find((task) => task.prompt === '发版验收')!;
+      expect(report(releaseTask.id)).toMatchObject({ kind: 'settled', phase: 'awaiting_review' });
+      expect(store.getState().missions[0]!.phase).toBe('awaiting_review');
+      // 空收尾关单的闸门：在待复核上显式关单才是唯一的 done 入口。
+      expect(mission.completeMission(missionId)?.phase).toBe('done');
+      expect(store.getState().missions[0]!.phase).toBe('done');
+    } finally {
+      stop();
+    }
+  });
+
+  it('同一条 mission_id 贯穿四步：任务始终挂在这条编组任务上（不新建、不改 id）', () => {
+    const store = createStore({ units: UNITS, characters: [CHARACTER] });
+    const runtime = createCoreRuntime({ store });
+    const stop = runtime.start();
+    try {
+      emitCommand({ type: 'mission.create', title: '重构总线', unitIds: ['u1'] });
+      const missionId = store.getState().missions[0]!.id;
+      emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
+
+      for (const prompt of ['调研', 'R1 返修', 'R2 返修', '发版验收']) {
+        emitCommand({ type: 'task.assign', characterId: 'ch-1', prompt, missionId });
+      }
+
+      const tasks = store.getState().tasks ?? [];
+      expect(tasks).toHaveLength(4);
+      expect(tasks.every((task) => task.missionId === missionId)).toBe(true);
+      expect(store.getState().missions).toHaveLength(1);
+      expect(store.getState().missions[0]!.id).toBe(missionId);
+    } finally {
+      stop();
     }
   });
 });

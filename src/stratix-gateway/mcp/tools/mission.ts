@@ -13,8 +13,8 @@
  *   1. 绕过 core 总线直接写状态 —— 建任务只发 HudCommand.mission.*，由 core 状态机裁决；
  *   2. 自己判"能不能确认" —— confirm 只认 pending 相位是 core 的裁决，工具不另写一套；
  *      依赖是否满足也**调用 core 的判定**（findMissingDependencies），不在这里另写一份；
- *   3. 在工具里"直接置完成" —— 编组任务只能由 running 走到 done，MCP 不提供这种后门
- *      （docs/MCP-SPEC.md §3.2）；想收尾就派一条带 mission_id 的角色任务；
+ *   3. 在工具里"直接置完成" —— 编组任务只能由 awaiting_review 走到 done，MCP 不提供这种后门
+ *      （docs/MCP-SPEC.md §3.2）；想推进就派一条带 mission_id 的角色任务；
  *   4. 回灌任务输出全文 —— 只回状态与摘要。
  * @since task_201_03 新增 `stratix_mission_decompose`（task_201_02 已在 core 交付原子拆解命令
  *   mission.decompose，本单把它接进 MCP 工具面）：实际写入**只发一条**
@@ -37,6 +37,11 @@
  * @since mission_1796698998842_32 R1 需求门放弃出口：`stratix_mission_cancel` 对 **running 且挂着未通过的需求门** 的编组任务
  *   改派 core 既有的 `mission.cancel`（叫停：running → cancelled，留墓碑）。没挂门 / 门已 passed 的任务行为逐字不变
  *   （仍派 `mission.remove`，running 照旧被拒 `illegal_transition`）；通用的叫停仍只在界面（docs/COMMAND-PARITY.md）。
+ * @since task_1797009318241_10 **done 只认复核后的显式关闭**：编组任务新增 awaiting_review（待复核）相位 ——
+ *   角色任务 completed 只把它带到待复核（settle），父会话复核（合并 / 发版验证）过了再用
+ *   `stratix_mission_complete` 显式关单（awaiting_review → done）；running 上直接关单是非法迁移。
+ *   返修回路：给待复核的编组任务继续派带 mission_id 的角色任务 ⇒ 拉回 running 并记一条含新任务 id 的检查点。
+ *   待复核不占在制名额（mission-queue 的 inProgress 口径不变）、不进就绪队列、不可撤（只能放弃留墓碑）。
  * @since mission_1796734901982_9 容量守门与 core 同口径（照 task_277 在任务侧的修法）：
  *   `stratix_mission_create` 的前置守门原先数 `state.missions` 的**全量长度**（终态历史也算），到上限就直接拒
  *   —— 命令根本发不到 core；而 core 的 createMission 是先丢终态历史腾位、全是非终态才拒。
@@ -463,7 +468,7 @@ export const missionDecomposeTool: ToolSpec = {
     '何时用：父任务太大、要拆成几个先后相依的小任务分头去做（先研究、再实现、再验收）。',
     '何时不用：任务还没建 —— 用 stratix_mission_create；只想看已有子任务与聚合进度 —— 用 stratix_mission_status（单条模式回 parent / children / decomposition / aggregation）；一条独立小任务直接 stratix_mission_create 即可，不必拆。',
     '边界：mission_id 必须指向既存、未收尾、且没拆解过的编组任务（终态拒绝、拆过拒绝）；children 2–6 条，每条 key（≤64 码点、本次拆解内唯一）/ title（≤200 码点）/ brief 四段（requirements / acceptance / deliverables / constraints，每段必填、≤500 码点）必填，units（不传 = 继承父任务的单位；传 [] = 待指派草稿）/ priority（P0–P3，缺省继承父任务）/ instance_id（缺省继承父任务）/ depends_on_keys（≤5 条，只能引用本次拆解内的其他 key，禁止自依赖 / 重复 / 成环）可选；未知字段一律拒绝（不在 MCP 静默去重或截断依赖）。',
-    '需求门：children[i].gate 把子任务登记成需求门（requirement-clarify 需求澄清 / requirement-match 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动关单，也不能用 stratix_mission_complete 人工关单。本进程没有需求门账本（stdio 等宿主）时带 gate 的拆解在派发前被拒。',
+    '需求门：children[i].gate 把子任务登记成需求门（requirement-clarify 需求澄清 / requirement-match 需求对照），由需求守门角色把关；门没过时这条编组任务不会被角色任务 completed 自动推进到待复核（awaiting_review），也不能用 stratix_mission_complete 人工关单。本进程没有需求门账本（stdio 等宿主）时带 gate 的拆解在派发前被拒。',
     '合同与 DAG 在派发命令前用 core 同一份纯函数预校验（不合法回 invalid_arguments，零副作用）；实际落库只经 mission.decompose 命令由 core 原子裁决 —— 子任务**没传 units ⇒ 继承父任务的 units 并落 pending**（与 priority / instance_id 的缺省继承同一口径；父任务自己没有单位时仍是 draft），显式 units: [] ⇒ 待指派草稿（draft），留给确实想先拆后点的调用方；**不擅自 confirm**，用 stratix_mission_confirm 放行、stratix_mission_cancel 撤掉。',
     '拆解后父任务带上拆解审计记录（decomposition），它的收尾要等全部子任务 done（父聚合验收门）；已拆解的父任务不再出现在 stratix_mission_ready 的就绪队列里（活已分给子任务，它只做聚合验收）。回执的 dependency_edges 方向：from = 依赖方子任务（被阻塞的一方），to = 它的前置子任务（要先完成的一方）。',
     '错误：mission_not_found（父任务不存在）/ mission_terminal（父任务已收尾）/ illegal_transition（父任务已拆解过，或 core 拒绝了这次拆解）/',
@@ -556,7 +561,7 @@ export const missionDecomposeTool: ToolSpec = {
               type: 'string',
               enum: [...REQUIREMENT_GATE_KINDS],
               description:
-                '把这条子任务登记成需求门（可选）：requirement-clarify 需求澄清（开工前）/ requirement-match 需求对照（交付后），由需求守门角色把关。门没过时这条编组任务不会被角色任务 completed 自动关单。',
+                '把这条子任务登记成需求门（可选）：requirement-clarify 需求澄清（开工前）/ requirement-match 需求对照（交付后），由需求守门角色把关。门没过时这条编组任务不会被角色任务 completed 自动推进到待复核（awaiting_review）。',
             },
           },
           required: ['key', 'title', 'brief'],
@@ -634,7 +639,7 @@ export const missionDecomposeTool: ToolSpec = {
 
     // ③½ 需求门可用性（mission_1796617749310_16 R2）：有子任务要挂门而本进程没有需求门账本 ⇒ 派发前拒绝。
     //    why 必须在派发之前：拆解由 core 原子落库、登记门是另一步 —— 等拆完才发现没地方登记，
-    //    留下的就是一棵挂不上门的树（门没登记 = 这条子任务完成后会照常自动关单，守门形同虚设）。
+    //    留下的就是一棵挂不上门的树（门没登记 = 这条子任务完成后会照常推进到待复核，守门形同虚设）。
     const gateByKey = new Map<string, RequirementGateKind>(
       children.flatMap((child) => (child.gate ? [[child.spec.key, child.gate] as const] : []))
     );
@@ -728,7 +733,7 @@ export const missionDecomposeTool: ToolSpec = {
           `需求门登记冲突：子任务「${child.title}」（${child.id}）没能登记成 ${kind} 的需求门 —— 拆解已落地，门没挂上`,
           {
             hint:
-              '用 stratix_copilot_status 的 requirement_gates 段核对这条编组任务现有的门；门没挂上的子任务完成后会照常自动关单',
+              '用 stratix_copilot_status 的 requirement_gates 段核对这条编组任务现有的门；门没挂上的子任务完成后会照常推进到待复核',
           }
         );
       }
@@ -794,6 +799,7 @@ export const missionStatusTool: ToolSpec = {
     '何时用：查一条编组任务的进展与它下面的角色任务；回话前确认"这件事推进到哪了"。',
     '何时不用：查单个角色的任务 —— 用 stratix_task_status；查全场忙闲 —— 用 stratix_world_snapshot。',
     '边界：只读。列模式默认返回最近 20 条（limit 可调，上限 100），按创建时间倒序；被截断时 truncated=true。',
+    '相位词表：draft / pending / confirmed / running / awaiting_review（待复核）/ done / cancelled —— running 是活儿在干，awaiting_review 是活儿干完、等着父会话复核（任务完成回报只到这一相位），done 只认复核后的显式关闭（stratix_mission_complete）。',
     '单条与列表都返回 priority（P0 最高，旧数据缺省 P2）与 depends_on（前置编组任务 id，完整保序；无依赖时为空数组）。',
     '单条模式附带该任务下的角色任务摘要（任务 id、承接角色、状态），并读回 brief（结构化正文）与 checkpoints（append-only 记账行，全量，上限 64 条）——',
     '写进去的契约、依赖与记账都读得回来，不必只靠 create 回执里那句"记了哪几段"猜正文。',
@@ -1247,14 +1253,15 @@ export const missionCancelTool: ToolSpec = {
   order: 9,
   description: [
     '撤掉一条**还没开工**的编组任务（mission，draft / pending 相位）—— 它从战场移除，world_snapshot 里不再出现；',
-    '挂着需求门、门卡住了的 running 任务走这条工具的**放弃出口**（任务转 cancelled，留墓碑）。',
+    '挂着需求门、门卡住了的 running 任务，以及**待复核**（awaiting_review）的编组任务，走这条工具的**放弃出口**（任务转 cancelled，留墓碑）。',
     '何时用：自己建的任务不要了 —— 建错了、只是探针、前置依赖永远等不到的悬空任务；清理掉，别让它挂在战场上。',
     '何时用（放弃出口）：running 的编组任务挂着需求门且门没过 —— 待答问题没人能回答、对照被打回又没法返修；放弃后任务转 cancelled 留墓碑，门仍在账本里。',
+    '何时用（放弃出口 · @since task_1797009318241_10）：awaiting_review 的编组任务复核没过、这条单不再要了 —— 放弃后转 cancelled 留墓碑；否则它会一直停在待复核（不可撤：撤掉只认从未开工的相位）。',
     '何时不用：任务已经开工（confirmed / running）且不在放弃出口内（没挂需求门，或门已 passed）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；',
     '任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）；',
     '想放行一条待确认的任务 —— 用 stratix_mission_confirm；只想查 —— 用 stratix_mission_status。',
     '边界：撤掉只认**从未开工**的相位（draft / pending，core 的 canRemoveMission 守门，工具不另写一套）；',
-    '放弃出口只认 running + 挂着未通过的需求门（按需求门账本查），派的是 core 既有的 mission.cancel；',
+    '放弃出口认 running + 挂着未通过的需求门（按需求门账本查）与 awaiting_review，派的是 core 既有的 mission.cancel；',
     '撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失',
     '（需要留痕就派一条带 mission_id 的角色任务，别指望编组任务的记账行当历史）。',
     '错误：mission_not_found（任务不存在）/ illegal_transition（已开工且不在放弃出口内，撤不掉；或叫停没被 core 落地）/ mission_terminal（任务已收尾）/',
@@ -1306,8 +1313,12 @@ export const missionCancelTool: ToolSpec = {
     //   本单只是让 MCP 对「需求门卡住」这一类任务也能走它。
     // 不放宽「撤掉只限未开工」：只在 running 相位查账本，没挂门 / 门已 passed 的进不了放弃分支，
     //   下面的 mission.remove 路径一个字不变。
+    // @since task_1797009318241_10 新增**待复核放弃出口**：awaiting_review 的编组任务也允许放弃
+    //   （cancelled 留墓碑）—— 复核没过、这条单不再要了，父会话需要明确的收尾出口；
+    //   否则它一直停在 awaiting_review（不可撤：canRemoveMission 只认 draft / pending）。
     const gate = before.phase === 'running' ? host.requirementGates?.get(missionId) ?? null : null;
-    const abandoning = gate !== null && gate.status !== 'passed';
+    const gateBlocked = gate !== null && gate.status !== 'passed';
+    const abandoning = before.phase === 'awaiting_review' || gateBlocked;
 
     // 只发命令，能不能成由 core 裁决（撤掉 = canRemoveMission；放弃 = mission.cancel 的相位迁移）。
     host.dispatchCommand(
@@ -1341,10 +1352,13 @@ export const missionCancelTool: ToolSpec = {
         data: {
           mission_id: after.id,
           title: after.title,
-          previous_phase: 'running',
+          previous_phase: before.phase,
           abandoned: true,
-          gate: { kind: gate.kind, status: gate.status },
-          note: '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
+          ...(gate ? { gate: { kind: gate.kind, status: gate.status } } : {}),
+          note:
+            before.phase === 'awaiting_review'
+              ? '复核没过、这条单不再要了：编组任务已放弃（awaiting_review → cancelled，留墓碑）。'
+              : '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
           poll: {
             tool: 'stratix_mission_status',
             args: { mission_id: after.id },
@@ -1367,11 +1381,15 @@ export const missionCancelTool: ToolSpec = {
 };
 
 /**
- * `stratix_mission_complete` —— 把一条 **running** 的编组任务人工关单（running → done）。
+ * `stratix_mission_complete` —— 把一条**待复核**（awaiting_review）的编组任务人工关单（awaiting_review → done）。
  *
- * why（mission_1796653799586_19 K2）：编组任务此前只能靠「挂了 mission_id 的角色任务 completed」自动收尾；
+ * why（mission_1796653799586_19 K2）：编组任务此前只能靠「挂了 mission_id 的角色任务 completed」自动收尾（@since task_1797009318241_10 起是「自动推进到待复核」，关单一律显式）；
  * 没有挂角色任务的编组任务（纯文档单、人工推进的单）在 MCP 面没有出口。本工具只发命令、回读状态 ——
- * 相位守门（只认 running）与父任务聚合验收门（有未 done 的子任务拒绝）都在 core 的 completeMission 里，工具不另写一套。
+ * 相位守门与父任务聚合验收门（有未 done 的子任务拒绝）都在 core 的 completeMission 里，工具不另写一套。
+ *
+ * @since task_1797009318241_10 相位守门从「只认 running」改成「**只认 awaiting_review**」：
+ *   done 只认复核后的**显式关闭** —— 角色任务 completed 只把编组任务带到待复核，
+ *   复核（合并 / 发版验证）过了再由父会话调本工具关单。running 上直接关单是非法迁移。
  */
 export const missionCompleteTool: ToolSpec = {
   name: 'stratix_mission_complete',
@@ -1379,13 +1397,13 @@ export const missionCompleteTool: ToolSpec = {
   verb: 'complete',
   order: 9.1,
   description: [
-    '把一条**进行中**（running）的编组任务（mission）人工关单 —— 相位变成 done。',
-    '何时用：这条编组任务的活儿已经做完或不再需要，但没有任何挂了 mission_id 的角色任务替它自动收尾（纯文档单、人工推进的单）。',
-    '何时不用：任务还没开工（draft / pending / confirmed）—— 没得关，调用会被拒并说明；任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。',
-    '边界：只认 running；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。',
+    '把一条**待复核**（awaiting_review）的编组任务（mission）显式关单 —— 相位变成 done。',
+    '何时用：这条编组任务的活儿已经做完，父会话复核（合并 / 发版验证）也过了 —— done 只认这一次显式关闭。',
+    '何时不用：还在跑的（running）—— 挂了 mission_id 的角色任务完成时会把它带到 awaiting_review，那时再来关；还在待确认 / 已接单的（draft / pending / confirmed）—— 没得关；已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）。',
+    '边界：只认 awaiting_review；父任务还有未 done 的子任务时聚合验收不过，core 会拒绝并回一条说明（illegal_transition，文案带 core 的原话）。',
     '需求门：挂了需求门的编组任务，门没过就不放行 —— 需求澄清还有待答问题 / 需求对照被打回 / 裁定无法解析时拒绝关单，并说明差在哪、下一步怎么办（任务完成 ≠ 门通过）。',
-    '常规路径仍然优先：给角色任务带上 mission_id，任务 completed 时编组任务自动收尾，不需要人工关单。',
-    '错误：mission_not_found（任务不存在）/ illegal_transition（没开工，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
+    '常规路径：给角色任务带上 mission_id，任务 completed 时编组任务落到 awaiting_review（待复核，不占在制名额），复核通过后用本工具显式关单。',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（不在待复核相位，聚合验收未过，或需求门未过）/ mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1464,7 +1482,7 @@ export const missionCompleteTool: ToolSpec = {
           previous_phase: before.phase,
           phase: after.phase,
           closed: true,
-          note: '这条编组任务已关单（running → done）。',
+          note: '这条编组任务已关单（awaiting_review → done）。',
           poll: {
             tool: 'stratix_mission_status',
             args: { mission_id: after.id },
@@ -1473,17 +1491,19 @@ export const missionCompleteTool: ToolSpec = {
       });
     }
 
-    // 没走到 done：把 core 的拒绝原话带出去（没开工 / 聚合验收未过）。
+    // 没走到 done：把 core 的拒绝原话带出去（不在待复核相位 / 聚合验收未过）。
     const rejection = (afterState.notices ?? []).find(
       (notice) => !noticeIdsBefore.has(notice.id) && notice.level === 'warn'
     );
     throw new McpToolError(
       'illegal_transition',
-      `编组任务「${after.title}」没能关单（仍是 ${after.phase} 相位）${rejection ? `：${rejection.text}` : '：只有 running 的编组任务能关单'}`,
+      `编组任务「${after.title}」没能关单（仍是 ${after.phase} 相位）${rejection ? `：${rejection.text}` : '：只有待复核（awaiting_review）的编组任务能关单'}`,
       {
         hint: after.phase === 'running'
-          ? '父任务还有未 done 的子任务时聚合验收不过；先让子任务收尾再关单'
-          : '只有 running 的编组任务能关单；待确认的先用 stratix_mission_confirm 放行',
+          ? '还在跑：角色任务完成会把它带到 awaiting_review（待复核），复核过了再来关单'
+          : after.phase === 'awaiting_review'
+            ? '父任务还有未 done 的子任务时聚合验收不过；先让子任务收尾再关单'
+            : '只有待复核（awaiting_review）的编组任务能关单；待确认的先用 stratix_mission_confirm 放行',
       }
     );
   },

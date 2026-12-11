@@ -9,6 +9,8 @@
  *   4. 按对象的插入序返回 —— 各段顺序沿用 WorldState 的既有顺序（稳定、可预期）。
  */
 
+import { MISSION_PHASES } from '@stratix/task-engine';
+
 import { missionPriorityOf } from '../../../core/mission';
 import type {
   CharacterTask,
@@ -33,14 +35,8 @@ const DOMAINS = ['units', 'missions', 'tasks', 'characters'] as const;
 type Domain = (typeof DOMAINS)[number];
 
 const UNIT_STATUSES: readonly UnitStatus[] = ['idle', 'busy', 'offline', 'error'];
-const MISSION_PHASES: readonly MissionPhase[] = [
-  'draft',
-  'pending',
-  'confirmed',
-  'running',
-  'done',
-  'cancelled',
-];
+// 编组任务相位词表取自 @stratix/task-engine 的唯一出处（@since task_1797009318241_10
+// 增 awaiting_review）—— 快照筛选与 schema 枚举跟相位机同一份词表，不在网关另抄一份。
 const TASK_STATUSES: readonly TaskStatus[] = [
   'queued',
   'running',

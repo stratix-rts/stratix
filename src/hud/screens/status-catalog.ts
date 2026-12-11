@@ -141,7 +141,14 @@ export interface StatusModel {
 const ACTIVE_LINK_PHASES: readonly AgentLinkPhase[] = ['connecting', 'connected', 'reconnecting'];
 
 /** 计入「活跃任务」的相位（= 未收尾）。终态只有 done / cancelled。 */
-const ACTIVE_MISSION_PHASES: readonly MissionPhase[] = ['draft', 'pending', 'confirmed', 'running'];
+/** @since task_1797009318241_10 awaiting_review（待复核）也是未收尾 —— 计入活跃任务。 */
+const ACTIVE_MISSION_PHASES: readonly MissionPhase[] = [
+  'draft',
+  'pending',
+  'confirmed',
+  'running',
+  'awaiting_review',
+];
 
 const METRIC_LABELS: Readonly<Record<StatusMetricId, string>> = {
   units: '单位总数',

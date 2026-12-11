@@ -16,6 +16,7 @@
 
 import { createRequirementGateLedger, type RequirementGateLedger } from '../../../app/services/requirement-gate';
 import { emitCommand } from '../../../core/bus';
+import { createMissionManager } from '../../../core/mission';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
 import type { HudCommand } from '../../../core/types';
@@ -409,11 +410,13 @@ describe('stratix_mission_complete · 需求门拦截', () => {
   });
   }
 
-  it('门已 passed ⇒ 照常关单（running → done）', async () => {
+  it('门已 passed ⇒ 照常关单（待复核 → done）', async () => {
     const gates = makeGates();
     const host = makeHost({ requirementGates: gates });
     const missionId = await gatedMission(host, gates, 'requirement-clarify', clarifyDelivery([]));
     expect(gates.get(missionId)?.status).toBe('passed');
+    // @since task_1797009318241_10：complete 的相位守门只认 awaiting_review ⇒ 先落待复核。
+    createMissionManager({ store }).settleMission(missionId);
 
     const result = await missionCompleteTool.handler({ mission_id: missionId }, host);
     const data = (result.structuredContent as { ok: boolean; data: { phase: string; closed: boolean } }).data;
@@ -424,13 +427,16 @@ describe('stratix_mission_complete · 需求门拦截', () => {
 
   it('没登记门的任务关单行为不变（有账本 / 没账本都照常 done）', async () => {
     const gates = makeGates();
+    const manager = createMissionManager({ store });
     const withLedger = makeHost({ requirementGates: gates });
     const first = await createMission(withLedger, { title: '普通在办编组', units: ['unit_kimi'] });
+    manager.settleMission(first); // @since task_1797009318241_10：先落待复核，再显式关单。
     await missionCompleteTool.handler({ mission_id: first }, withLedger);
     expect(store.getState().missions.find((mission) => mission.id === first)?.phase).toBe('done');
 
     const withoutLedger = makeHost();
     const second = await createMission(withoutLedger, { title: '另一条普通编组', units: ['unit_codex'] });
+    manager.settleMission(second);
     await missionCompleteTool.handler({ mission_id: second }, withoutLedger);
     expect(store.getState().missions.find((mission) => mission.id === second)?.phase).toBe('done');
   });
@@ -535,6 +541,8 @@ describe('stratix_copilot_status · requirement_gates 段', () => {
     emitCommand({ type: 'mission.cancel', missionId: cancelled });
     expect(store.getState().missions.find((mission) => mission.id === cancelled)?.phase).toBe('cancelled');
     const closed = await createMission(host, { title: '先关单后挂门的编组', units: ['unit_codex'] });
+    // @since task_1797009318241_10：先落待复核，再显式关单成 done。
+    createMissionManager({ store }).settleMission(closed);
     await missionCompleteTool.handler({ mission_id: closed }, host);
     expect(store.getState().missions.find((mission) => mission.id === closed)?.phase).toBe('done');
     gates.register({ missionId: closed, kind: 'requirement-match' });

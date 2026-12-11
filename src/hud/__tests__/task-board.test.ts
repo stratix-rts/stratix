@@ -653,6 +653,8 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
   const CONFIRM: MissionAction = { type: 'decide', decision: 'accept' };
   const REJECT: MissionAction = { type: 'decide', decision: 'reject' };
   const START: MissionAction = { type: 'start' };
+  // @since task_1797009318241_10：任务完成回报只落待复核（settle），done 只认复核后的显式关闭（complete）。
+  const SETTLE: MissionAction = { type: 'settle' };
   const COMPLETE: MissionAction = { type: 'complete' };
 
   /** 沿状态机走零步或多步；任何一步没生效（非法迁移）当场红（同 K1 测试的 act）。 */
@@ -841,7 +843,7 @@ describe('待办（编组任务）区（mission_1796649463041_3 K2）', () => {
     };
     expectEmpty();
     // 在制与终态的编组任务不是待办：照样是空态。
-    push(harness, [running('mission_k2_running'), act(running('mission_k2_done'), COMPLETE), act(mission('mission_k2_rejected'), REJECT)]);
+    push(harness, [running('mission_k2_running'), act(act(running('mission_k2_done'), SETTLE), COMPLETE), act(mission('mission_k2_rejected'), REJECT)]);
     expectEmpty();
     // 有过行之后再清空：行要收干净，不留上一份快照的行。
     push(harness, [mission('mission_k2_once')]);

@@ -238,7 +238,8 @@ export interface StratixServiceOptions {
   readonly onCommandRejected?: CommandRejectionPort;
   /**
    * 需求门账本（可选，mission_1796617749310_16 R2）—— 任务收尾时解析需求守门角色裁定的记账口。
-   * 缺省 = 不接：任务 completed 照旧直接关单（与此前完全一致）。
+   * 缺省 = 不接：任务 completed 照旧落待复核（awaiting_review），不解析裁定。
+   * @since task_1797009318241_10：completed 不再直接关单 —— 关单只认复核后的显式关闭。
    */
   readonly requirementGates?: RequirementGateLedger;
   /**
@@ -621,7 +622,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         ? { persistTaskStrict: options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict }
         : {}),
       // 编组任务收尾（task_076 语义，与渲染侧组合根 main-entry.ts 同一口径）：
-      //   任务 completed → mission done；任务 failed → mission cancelled（中止语义）。
+      //   任务 completed → mission awaiting_review（待复核）；任务 failed → mission cancelled（中止语义）。
+      //   @since task_1797009318241_10：completed 不再直接关单（done 只认复核后的显式关闭）。
       // why 组合根兜底接线（而不是留给调用方）：service 进程持有 core runtime（真相唯一），
       //   没人接线的话 —— 任务在 service 里跑完了，mission 却永远停在 running。
       //   那正是「壳关了 agent 照常干活」这条主张要消解的场景（C1 剧本的验收点）。
