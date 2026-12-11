@@ -33,7 +33,6 @@
 
 import { execFile, spawn } from 'child_process';
 import { promises as fs } from 'fs';
-import os from 'os';
 import path from 'path';
 
 import { normalizeRepoRelativePath } from '@stratix/task-engine';
@@ -73,6 +72,7 @@ import {
 import { enqueueReviewTask } from './review-service';
 import { resolveRuntimePaths } from './runtime-paths';
 import { readTaskWorkspaceRegistry, type TaskWorkspaceRegistryEntry } from './task-workspace-lifecycle-node';
+import { ledgerWorkspaceArchived } from './workspace-lifecycle-ledger-node';
 
 /** 门禁命令原始输出的字节上限（证据 .log 落全量封顶，gates.json 只进 ≤4000 码点的尾部）。 */
 const GATE_OUTPUT_MAX_BYTES = 1024 * 1024;
@@ -383,6 +383,22 @@ export async function archiveReworkWorkspace(
     await writeJsonAtomic(path.join(dataDir, 'task-workspaces', 'registry.json'), { version: 1, tasks: next });
   } catch (error) {
     logger(`[delivery-gate] 返修归档后登记处更新失败（${entry.taskId}）：${describe(error)}`);
+  }
+  // SAC W2 交付二：归档成功 ⇒ 落账 archived（门禁与评审两个调用点共用本函数，钩子挂一处盖两边）。
+  // 记账是旁路：no-throw 纪律 + 本地再兜一层 —— 迁移落账的任何异常都不得改写归档的返回语义。
+  try {
+    await ledgerWorkspaceArchived(
+      dataDir,
+      {
+        taskId: entry.taskId,
+        path: archivedDirectory,
+        branch: entry.branch,
+        baseCommit: entry.baseCommit,
+      },
+      logger,
+    );
+  } catch (error) {
+    logger(`[delivery-gate] 返修归档落账异常（${entry.taskId}）：${describe(error)}`);
   }
   return { directory: archivedDirectory, branch: nextBranch };
 }
