@@ -174,9 +174,9 @@ const QUESTION_ARGS = { task_id: TASK, question: '用哪个分支？', blocking:
 // ============================================================================
 
 describe('worker 协议：登记与 inputSchema（契约面）', () => {
-  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 与 E15 的追加）；都是写工具、task 域', () => {
+  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4 的追加）；都是写工具、task 域', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
-    expect(names.slice(-8)).toEqual([
+    expect(names.slice(-11)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
@@ -185,6 +185,9 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_goal_get', //     §2.38–§2.40（SAC E15）：按排序位 29.94–29.96 追加在收尾段之后
       'stratix_goal_propose',
       'stratix_goal_advance',
+      'stratix_program_create', // §2.41–§2.43（SAC W4）：按排序位 29.97–29.99 追加在 goal 段之后
+      'stratix_program_get',
+      'stratix_program_advance',
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);
@@ -205,18 +208,24 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(taskQuestionTool.verb).toBe('question');
   });
 
-  it('错误码目录：持有校验两码 + goal 三码 + 扇出闸码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
+  it('错误码目录：持有校验两码 + goal 三码 + program 三码 + 扇出闸码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
-    // 段序（envelope.ts 的目录序，合并后，含 SAC W1 扇出闸码）：
-    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → fanout_blocked → internal_error → task_scope_violation 收尾。
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 7);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 6);
-    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 5);
-    expect(codes.slice(internalAt - 4, internalAt - 1)).toEqual([
+    // 段序（envelope.ts 的目录序，合并后，含 SAC W1 扇出闸码与 W4 program 三码）：
+    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → W4 program 三码 → fanout_blocked → internal_error → task_scope_violation 收尾。
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 10);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 9);
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 8);
+    expect(codes.slice(internalAt - 7, internalAt - 4)).toEqual([
       'goal_not_found',
       'goal_not_climbing',
       'goal_evidence_unreadable',
+    ]);
+    // program 三码（SAC W4）：紧跟 goal 段之后、扇出闸码之前，离 internal_error 保持距离。
+    expect(codes.slice(internalAt - 4, internalAt - 1)).toEqual([
+      'program_not_found',
+      'program_not_climbing',
+      'program_evidence_unreadable',
     ]);
     // 扇出闸码（SAC W1）紧贴 internal_error 之前，不可重试，details 点名五键。
     expect(codes.indexOf('fanout_blocked')).toBe(internalAt - 1);

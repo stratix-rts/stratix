@@ -10,6 +10,8 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
+import { TARGET_SCHEMA_VERSION } from '../src/stratix-database/schema-version';
+
 const SCRIPT = path.resolve(__dirname, '..', 'scripts', 'sac-doctor.mjs');
 const NODE = process.execPath;
 
@@ -69,9 +71,10 @@ const CLEANUP_OK = { ok: true, detail: '全部收进终态', nonTerminal: [] }
 
 describe('检查① judgeSchemaVersion', () => {
   test('✅：库版本 = 代码目标版本', () => {
-    const check = one('judgeSchemaVersion', { dbVersion: 21 }) as Check
+    // 目标版本跟 TARGET_SCHEMA_VERSION 走（W4 已到 22；夹具硬编码版本号会在下一次 bump 再炸一遍）。
+    const check = one('judgeSchemaVersion', { dbVersion: TARGET_SCHEMA_VERSION }) as Check
     expect(check.ok).toBe(true)
-    expect(check.detail).toContain('21')
+    expect(check.detail).toContain(String(TARGET_SCHEMA_VERSION))
   })
 
   test('❌：库版本落后 / 读不到', () => {

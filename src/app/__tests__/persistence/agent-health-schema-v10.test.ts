@@ -48,7 +48,7 @@ describe('StratixDatabase schema v10（agent_health_events，task_054）', () =>
     const dir = tempDir();
     try {
       const db = await openAndInitialize(dir);
-      expect(versionOf(db)).toBe(21); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）
+      expect(versionOf(db)).toBe(22); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）；v22 = programs 表 + character_tasks 增 program_id 列（SAC W4）
       const tables = (
         db.getDatabase().prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{
           name: string;
@@ -88,7 +88,7 @@ describe('StratixDatabase schema v10（agent_health_events，task_054）', () =>
       raw.close();
 
       const db = await openAndInitialize(dir);
-      expect(versionOf(db)).toBe(21); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）
+      expect(versionOf(db)).toBe(22); // v17（task_206）起目标 schema 是 17（tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）；v22 = programs 表 + character_tasks 增 program_id 列（SAC W4）
       const row = db.getDatabase().prepare(`SELECT id FROM characters WHERE id = 'c_old'`).get() as { id: string };
       expect(row.id).toBe('c_old'); // 老表老行原样
       insertAgentHealthEvent(db.getDatabase(), { kind: 'kimi', event: 'offline', createdAt: 42 });

@@ -45,7 +45,7 @@ import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
-import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -148,6 +148,13 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装推进了一轮。
    */
   readonly goalService?: GoalMcpPort;
+  /**
+   * program 级 goal 编组服务（SAC W4），透传到 `host.programService`：`stratix_program_create` /
+   * `stratix_program_get` / `stratix_program_advance` 的唯一落点（人审证据装载、聚合裁决、
+   * 落库与轨迹都在 app 层 program-service，这里只接线）。
+   * 缺省 = 不挂这个键 ⇒ 工具如实报 internal_error，绝不假装聚合了一轮。
+   */
+  readonly programService?: ProgramMcpPort;
   /** 标签词表校验口（SAC A1），透传到 `host.labelValidator`；生产实现见 service/label-ports.ts，没给 = 工具只查形状。 */
   readonly labelValidator?: (label: string) => boolean;
 }
@@ -298,6 +305,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.reviewService ? { reviewService: options.reviewService } : {}),
     // goal 爬山循环服务（SAC E15）：没给就不挂这个键 —— 三件 goal 工具据此如实报 internal_error。
     ...(options.goalService ? { goalService: options.goalService } : {}),
+    ...(options.programService ? { programService: options.programService } : {}),
     // 标签词表校验口（SAC A1）：没给就不挂这个键 —— 入队工具只查标签形状。
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
   };

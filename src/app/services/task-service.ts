@@ -422,6 +422,11 @@ export interface TaskPersistRecord {
    * link.state 是链自己的状态词表（LINK_STATES），**不是**任务相位。
    */
   readonly link?: TaskLinkRecord;
+  /**
+   * 所属 program（SAC W4）：落库层落进 character_tasks.program_id 列。
+   * 与 core 的 CharacterTask.programId 一一对应，随快照搬运；缺省 = 不属于任何 program。
+   */
+  readonly programId?: string;
 }
 
 // ---- 守门与占位文案（导出供单测断言，别在测试里抄一遍字符串）----
@@ -1549,6 +1554,8 @@ export function taskEventToRecord(task: CharacterTask): TaskPersistRecord {
     // 工作链（SAC E16）：链记录与 goal 同一张车 —— 结算位的链推进经 store 快照走这里落库；
     //   旧写方无此键时 DAO 的 COALESCE 保护库里的值不被清掉。
     ...(task.link !== undefined ? { link: task.link } : {}),
+    // program 编组归属（SAC W4）：attach 后的快照经这里落库；旧写方无此键时 COALESCE 不清账。
+    ...(task.programId !== undefined ? { programId: task.programId } : {}),
   };
 }
 

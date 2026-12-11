@@ -48,6 +48,7 @@ import {
 import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
+import { createProgramService } from '../app/services/program-service';
 import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
@@ -330,6 +331,18 @@ export async function startGatewayService(
     },
   });
 
+  // program 编组服务（SAC W4）：store 与 goal 服务同一个 worldStore 单例、同一份落库口；
+  //   programs 表经 db 连接读写（迁移链已在 init 时把 schema 推到 v22），泵订阅叶子结局事件
+  //   （completed / failed / cancelled）自动聚合推进 —— 与 goal 泵钩子并行的另一条订阅，互不抢记账
+  //   （goal 推进改 task.goal，program 聚合改 programs 行，两边零交集）。
+  const programService = createProgramService({
+    manager: { store: worldStore },
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+    db: db.getDatabase() as unknown as SqliteDatabaseLike,
+    dataDir,
+    logger: (line) => console.log(line),
+  });
+
   // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
   // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
   // why boot 之前建（SAC W1）：扇出闸的生效上限读口（fanoutLimitsFor）要随 bootStratixService 的
@@ -516,6 +529,8 @@ export async function startGatewayService(
     reviewService,
     // goal 爬山口（SAC E15）：三件 goal 工具（get / propose / advance）的落点。
     goalService,
+    // program 编组口（SAC W4）：三件 program 工具（create / get / advance）的落点。
+    programService,
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
@@ -543,6 +558,9 @@ export async function startGatewayService(
     // goal 爬山口（SAC E15）：三件 goal 工具全开在副驾白名单（propose 只提案不采纳 —— 采纳权在状态机），
     //   副驾端点与公共端点用同一个服务实例。
     goalService,
+    // program 编组口（SAC W4）：三件 program 工具全开在副驾白名单（挂叶子 attachTask 是服务面），
+    //   副驾端点与公共端点用同一个服务实例。
+    programService,
     defaultDriver: DEFAULT_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,

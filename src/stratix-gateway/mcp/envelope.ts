@@ -210,6 +210,21 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: 'details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema',
   },
+  program_not_found: {
+    message: 'program 不存在',
+    retryable: false,
+    hint: 'program id 是 stratix_program_create 建档时生成的：确认 program_id 没写错；还没有就先建一个（goal_text 必给）',
+  },
+  program_not_climbing: {
+    message: 'program 已不在推进（终态或不可聚合）',
+    retryable: false,
+    hint: 'details.phase 是 converged / stalled / aborted 之一（回执里有具体值）：终态 program 不再聚合，读 program_get 照实回报即可',
+  },
+  program_evidence_unreadable: {
+    message: '人审证据读不了或形状不对',
+    retryable: true,
+    hint: 'details.ref 是读不了的文件：确认路径存在且可读；人审证据要是一份顶层带布尔 passed 的 JSON（可选 at 毫秒时间戳）',
+  },
   // SAC 批次集成（wave-a）：其它切片新加的码一律排在 internal_error **之前** ——
   // task_scope_violation（SAC A3）必须紧跟 internal_error 且是目录最后一枚（registry.test.ts 钉住了这两点）。
   fanout_blocked: {
