@@ -48,6 +48,7 @@ import {
 import { createNodeRequirementGateLedger } from '../app/services/persistence/requirement-gate-node';
 import { createSessionEventArchiver } from '../app/services/persistence/session-event-archive';
 import { loadTaskById } from '../app/services/persistence/task-record-dao';
+import { createNodeTaskSteerAudit } from '../app/services/persistence/task-steer-audit-node';
 import { createProgramService } from '../app/services/program-service';
 import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
@@ -321,6 +322,11 @@ export async function startGatewayService(
   // 与缺口账本同一个 dataDir：service 的任务收尾（解析裁定）、MCP 的拆解登记 / 人工关单拦截 /
   // 副驾摘要（host.requirementGates）与关单守门端口用的都是这一个实例。
   const requirementGates = createNodeRequirementGateLedger({ dataDir });
+  // 追加指令审计（steer S2b / mission_1796770596115_10）：<dataDir>/task-artifacts/<taskId>/steer.jsonl，只追加。
+  // 与缺口账本同一个 dataDir、同一种姿势（只追加 + 写失败不抛）：任务受理一条追加指令时
+  // 落一行 JSON（who / instruction / at / mode），事后可查"这条任务被人怎么改过"。
+  // 端口经 boot options 穿进执行环（与 taskClaimCredentials 同一条穿线路径）。
+  const taskSteerAudit = createNodeTaskSteerAudit({ dataDir });
   // 任务作用域凭据（SAC A3 · DESIGN §10）：<dataDir>/task-claim-credentials.json，**只存哈希**。
   // 落盘归 service 进程（它管 dataDir）。全进程只有这一个实例，三处共用：执行环在拉取式认领成功处
   // 签发（wave-a 评审 A3-1 的接线）、中央 scope guard 校验 `Authorization: Bearer st_…`（公共端点与
@@ -384,6 +390,9 @@ export async function startGatewayService(
         fanoutLimitsFor: (poolHint) => resolveFanoutLimits(dispatchPolicy.get().policy, poolHint),
         // goal 爬山泵钩子（SAC E15）：门禁管线出结果 / 无裁决收场时推进一轮（裁决落定走 reviewService）。
         goalRounds: goalService.pumpHooks,
+        // 追加指令审计口（steer S2b / mission_1796770596115_10）：受理一条追加指令时落一行审计。
+        // 与 goal 泵钩子同一条穿线路径（boot options → 执行环 → task-service）。
+        onTaskSteer: (entry) => taskSteerAudit.append(entry),
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
         snapshotPath,
         instanceRegistry,

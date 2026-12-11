@@ -370,6 +370,9 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
     ...(deps.goalRounds ? { goalRounds: deps.goalRounds } : {}),
     onTaskChunk: deps.onTaskChunk,
+    // 追加指令审计口（steer S2b / mission_1796770596115_10）：给了才传 ——
+    //   受理一条追加指令时落一行审计（组合根给的落盘实现）。缺省 = 不注（行为不变）。
+    ...(deps.onTaskSteer ? { onTaskSteer: deps.onTaskSteer } : {}),
     expWeight: deps.expWeight,
     provideContext: deps.provideContext,
     // M0 端口（@since v3.3，task_172 / DESIGN-workspace §8「M0-02」「M0-06」行）：

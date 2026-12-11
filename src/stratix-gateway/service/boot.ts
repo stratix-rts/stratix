@@ -149,7 +149,7 @@ import { createStratixContextProvider } from '../../app/services/stratix-context
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
-import type { TaskTransportFactory } from '../../app/services/task-service';
+import type { TaskSteerAuditEntry, TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
@@ -222,6 +222,12 @@ export interface ServiceBootOptions {
    * 缺省 = 泵不推进（行为与 E15 之前逐字一致；单测 / 嵌入式用法走这条）。
    */
   readonly goalRounds?: GoalPumpHooks;
+  /**
+   * 追加指令审计口（steer S2b / mission_1796770596115_10）—— 透传给执行环 ——
+   *   受理一条追加指令时把审计条目交给它（组合根给的是落盘实现，一行一条 JSON）。
+   * 缺省 = 不注：追加指令照常受理，只是没有审计留痕（行为与该端口存在前逐字一致）。
+   */
+  readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
    * 扇出闸的生效上限读口（SAC W1）：透传给 createStratixService → 任务管理器 ——
    * 带 parent 的入队在 core 入队分支按它给的上限复审。组合根给的闭包读 A2 的调度策略文件
@@ -567,6 +573,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
       // goal 爬山泵钩子（SAC E15）：给了才传 —— 门禁出结果 / 裁决落定 / 无裁决收场时推进一轮。
       ...(options.goalRounds ? { goalRounds: options.goalRounds } : {}),
+      // 追加指令审计口（steer S2b）：给了才传 —— 受理一条追加指令时落一行审计。
+      ...(options.onTaskSteer ? { onTaskSteer: options.onTaskSteer } : {}),
       rescueTaskArtifacts,
       // 普通派单仍等价于继承 service cwd；声明 workspace 时这里同时是 git 基点所在项目根。
       cwdProvider: resolveDispatchRoot,
