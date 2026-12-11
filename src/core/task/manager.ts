@@ -187,6 +187,13 @@ export interface TaskManager {
     readonly driver?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
     /**
+     * 可选参考图（本地图片路径数组；派单**前**已校验：不合法零副作用拒收）。
+     *
+     * @since mission_1796617749404_46（S1）：core 只**原样带过**（落进任务快照），不解释、不校验 ——
+     *   校验在宿主端口那一侧做（core 零文件系统 IO，LAW-2）。缺省 = 不带参考图（旧调用方逐字不变）。
+     */
+    readonly referenceFiles?: readonly string[];
+    /**
      * @since SAC A1 拉取式入队（stratix_task_enqueue）：`source: 'pull'` = 任务不派给角色，进待领池
      * （承接人 = 占位 PULL_TASK_UNASSIGNED_CHARACTER_ID，认领时才定）；其余为任务字段，原样落快照。
      */
@@ -327,6 +334,13 @@ class Manager implements TaskManager {
     readonly driver?: string;
     readonly workspace?: import('../types').TaskWorkspaceSpec;
     /**
+     * 可选参考图（本地图片路径数组；派单**前**已校验：不合法零副作用拒收）。
+     *
+     * @since mission_1796617749404_46（S1）：core 只**原样带过**（落进任务快照），不解释、不校验 ——
+     *   校验在宿主端口那一侧做（core 零文件系统 IO，LAW-2）。缺省 = 不带参考图（旧调用方逐字不变）。
+     */
+    readonly referenceFiles?: readonly string[];
+    /**
      * @since SAC A1 拉取式入队（stratix_task_enqueue）：`source: 'pull'` = 任务不派给角色，进待领池
      * （承接人 = 占位 PULL_TASK_UNASSIGNED_CHARACTER_ID，认领时才定）；其余为任务字段，原样落快照。
      */
@@ -417,6 +431,7 @@ class Manager implements TaskManager {
         idempotencyKey: input.idempotencyKey,
         driver,
         workspace: input.workspace,
+        referenceFiles: input.referenceFiles,
         // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
         // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。
         instanceId: target.instanceId !== undefined ? target.instanceId : scope,
@@ -513,6 +528,7 @@ class Manager implements TaskManager {
         idempotencyKey: input.idempotencyKey,
         driver,
         workspace: input.workspace,
+        referenceFiles: input.referenceFiles,
         instanceId: activeScope,
         source: 'pull',
         spec: input.spec ?? { text: prompt, version: 1 },

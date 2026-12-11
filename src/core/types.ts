@@ -2014,6 +2014,18 @@ export type HudCommand =
       driver?: string;
       /** 可选隔离工作区声明；不填保持原 cwd 行为。 */
       workspace?: TaskWorkspaceSpec;
+      /**
+       * 可选参考图（本地图片路径数组）。
+       *
+       * @since mission_1796617749404_46（S1）派单前校验、零副作用拒收：只接受**允许目录内**的
+       *   **现存**图片（绝对路径、扩展名白名单、体积上限都在派单**前**判完 —— 不合法一律
+       *   `invalid_arguments` 拒收，不建单、不派活）。
+       * 形状与 `workspace` 同型（可选 + 缺省即缺省）：缺省 = 不带参考图（旧调用方逐字不变）。
+       * core 与 @stratix/task-engine 都只**原样带过**（落进任务快照），不解释、不校验 ——
+       *   校验口径在宿主端口那一侧（src/app/services/task-reference-files-node.ts），
+       *   core 不做文件系统 IO（LAW-2）。
+       */
+      referenceFiles?: readonly string[];
       createMission?: {
         /** 任务单标题；缺省 / 空 = 占位「生成中…」（由 Agent 首轮回报生成）。 */
         readonly title?: string;

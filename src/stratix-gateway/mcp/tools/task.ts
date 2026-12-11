@@ -1,8 +1,8 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的六个工具。
- * 输入：assign = character / prompt / title / mission_id / timeout_ms / idle_timeout_ms /
- *      max_output_events / origin；status = task_id / include_output；
+ * 输入：assign = character / prompt / title / referenceFiles / mission_id / timeout_ms /
+ *      idle_timeout_ms / max_output_events / origin；status = task_id / include_output；
  *      cancel = task_id / reason / driver。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
@@ -100,6 +100,19 @@ const MAX_TASK_IDLE_TIMEOUT_MS = 3_600_000;
 const MAX_TASK_OUTPUT_EVENTS = 1_000_000;
 
 /**
+ * 参考图（referenceFiles）的三条上限 —— **单一来源**（@since mission_1796617749404_46 S1）。
+ *
+ * why 数值放这里（实现处）而不散成多份本地常量：条数上限在本文件判，体积上限由宿主端口的
+ *   node 实现判（src/app/services/task-reference-files-node.ts）—— 两处若各写一份，改一处
+ *   另一处就悄悄漂了（与 GOAL_TITLE_MAX 的收口教训同款）。
+ * why 这些数比 mcode 的硬上限（20 个 / 合计 100 MB）小一截：CLI 侧的报错是以不可预期的形式
+ *   冒出来的（自己抛、报文还不带可读文案），我们的守门要在**派单前**用可读的文案拒掉。
+ */
+export const MAX_REFERENCE_FILES = 8;
+export const MAX_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_REFERENCE_FILES_TOTAL_BYTES = 50 * 1024 * 1024;
+
+/**
  * 审计来源的合法取值全集（spec §2.0：ui | mcp | script | agent）。
  * why mcp 也在里面：schema 的 `default` 必须在自己的 `enum` 内 —— default 不在 enum 里 = 自相矛盾，
  * 严格模式的 schema 校验器会直接拒收这张 schema（P4 缺口，2026-11-03 MCP 评估）。
@@ -170,6 +183,31 @@ function optionalTitle(args: Readonly<Record<string, unknown>>): string | undefi
   return value;
 }
 
+/**
+ * 读取可选的参考图路径数组（mission_1796617749404_46 S1）。
+ *
+ * why 自己写而不用 optionalStringArray：那一个把显式 `null` 当缺省（返回 undefined）——
+ *   「没给参考图」与「给了个 null」是两回事，后者必须报错（同 optionalTitle 的口径）。
+ *   这里只做**读取 + 形状判**（给了必须是数组、每项必须是非空字符串）；
+ *   条数上限与路径合法性留给调用方按合同逐条抛 invalid_arguments。
+ *
+ * why 逐项 trim：仓内数组入参的既有口径（optionalStringArray）逐项 trim；且最终带进
+ *   core 命令的是**归一后**的 realpath 绝对路径，调用方给的原样串不会原样落库。
+ */
+function optionalReferenceFiles(args: Readonly<Record<string, unknown>>): readonly string[] | undefined {
+  const value = args.referenceFiles;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new McpToolError('invalid_arguments', '参数 referenceFiles 必须是数组');
+  }
+  return value.map((item, index) => {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      throw new McpToolError('invalid_arguments', `参数 referenceFiles[${index}] 必须是非空字符串`);
+    }
+    return item.trim();
+  });
+}
+
 function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspaceSpec | undefined {
   const value = optionalObject(args, 'workspace');
   if (!value) return undefined;
@@ -229,12 +267,13 @@ export const taskAssignTool: ToolSpec = {
     'mission_id 必须来自 stratix_mission_create 的回执（或 stratix_world_snapshot 的 missions 列表）—— 编组任务不存在时一律拒收（mission_not_found），零副作用：不建单、不派活、不起 CLI。',
     'origin 是审计来源（合法取值 mcp / agent / script）：缺省记 mcp；由 agent 经 MCP 派单时必须显式传 origin="agent"（区分"人派的单"与"agent 派的单"）。',
     'idempotencyKey（别名 idempotency_key）是幂等派单键：重复提交返回同一 task_id，不再次入队或执行；回执可用 stratix_task_wait 等待终态。',
+    `referenceFiles 是可选的参考图数组（最多 ${MAX_REFERENCE_FILES} 个本地图片的**绝对路径**）：派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活、不起 CLI）。不给时行为与旧版逐字不变。`,
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
     '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
-    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
+    `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -253,6 +292,12 @@ export const taskAssignTool: ToolSpec = {
         type: 'string',
         description:
           '目标标题（可选）：trim 后 1..80 码点、不含换行。给了就作为需求全文的首行一级标题（"# <标题>" + 空行 + prompt 原文）随任务落库，任务看板与结果信封的 goalTitle 用它；不给时 prompt 逐字节不变，标题由 prompt 首句推导。长度按 trim 后的码点裁决（在本工具的 handler 里做一次；schema 不再按原值判长度）。',
+      },
+      referenceFiles: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description:
+          `参考图（可选）：本地图片的**绝对路径**数组，最多 ${MAX_REFERENCE_FILES} 个。派单前逐条校验 —— 只接受数据目录下的 task-artifacts/ 与 textures/ 两处允许目录里的现存图片（png / jpg / jpeg / webp），单文件 ≤ 10 MB、合计 ≤ 50 MB；不合法一律 invalid_arguments **零副作用拒收**（不建单、不派活）。不给时行为与旧版逐字不变。`,
       },
       mission_id: {
         type: ['string', 'null'],
@@ -427,6 +472,40 @@ export const taskAssignTool: ToolSpec = {
       title = trimmed;
     }
 
+    // ── referenceFiles（参考图）：读取 + 形状校验 + 宿主端口校验（**零副作用**：不建单、不派活）──
+    // why 单独一段且必须在 dispatchCommand 之前：参考图不合法要在**派单前**拒掉 ——
+    //   派出去再发现路径有问题，任务已经在跑了，而执行侧拿到的却是「没有参考图」的那次派单。
+    // why 端口缺失也拒（fail-closed）：校验不了就不能安全派单 ——「不校验就放行」等于把任意
+    //   路径原样递给执行侧（stdio 等没有 dataDir 的宿主因此如实报「当前宿主不支持 referenceFiles」）。
+    const referenceFilesRaw = optionalReferenceFiles(args);
+    let referenceFiles: readonly string[] | undefined;
+    if (referenceFilesRaw !== undefined) {
+      if (referenceFilesRaw.length === 0) {
+        throw new McpToolError('invalid_arguments', 'referenceFiles 不能是空数组', {
+          hint: '要么不给参考图，要么给一张以上；给了空数组等于「以为带了图」',
+        });
+      }
+      if (referenceFilesRaw.length > MAX_REFERENCE_FILES) {
+        throw new McpToolError('invalid_arguments', `referenceFiles 超过 ${MAX_REFERENCE_FILES} 个上限`, {
+          hint: `参考图最多 ${MAX_REFERENCE_FILES} 个；挑要紧的先给`,
+        });
+      }
+      const probe = host.taskReferenceFiles;
+      if (!probe) {
+        throw new McpToolError('invalid_arguments', '当前宿主不支持 referenceFiles', {
+          hint: '本进程没有参考图校验能力（没有数据目录）；换用支持参考图的宿主，或不给 referenceFiles',
+        });
+      }
+      const probed = probe.probe(referenceFilesRaw);
+      if (!probed.ok) {
+        throw new McpToolError('invalid_arguments', probed.reason, {
+          hint: '只接受数据目录下的 task-artifacts/ 与 textures/ 里现存的图片（png / jpg / jpeg / webp，绝对路径）',
+        });
+      }
+      // 带进 core 命令的是**归一后**的绝对路径（realpath 之后）—— 不是调用方给的原样串。
+      referenceFiles = probed.resolved;
+    }
+
     // 需求全文 = 标题首行（可选）+ prompt 原文。
     // why 走 Markdown 一级标题而不是新字段：标题随 prompt 落库 ⇒ 不动数据库、
     //   不动 core 命令；任务看板与结果信封的 goalTitle 由 deriveGoalTitle（task_267_01）从首行剥出。
@@ -550,6 +629,8 @@ export const taskAssignTool: ToolSpec = {
       idempotencyKey,
       driver,
       workspace,
+      // 参考图：缺省时**连键都不带**（命令形状与旧版逐字不变 —— 零变化钉子）。
+      ...(referenceFiles !== undefined ? { referenceFiles } : {}),
     });
 
     // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。

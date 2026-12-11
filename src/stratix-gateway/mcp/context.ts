@@ -45,7 +45,7 @@ import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
 import { readTaskOutputFromDb } from '../service/storage';
 
-import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -96,6 +96,13 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键（与 requirementGates 同款）⇒ 副驾摘要如实报 not_available。
    */
   readonly evalLoops?: Pick<EvalOptimizeLoopReader, 'list'>;
+  /**
+   * 参考图校验口（mission_1796617749404_46 S1），透传到 `host.taskReferenceFiles`；
+   * 生产实现 = `createNodeTaskReferenceFileProbe({ dataDir, ... })`（src/app/services/task-reference-files-node.ts）。
+   * 缺省 = 不挂这个键 —— 派单方给了 referenceFiles 就如实拒收（invalid_arguments），
+   * **不**「不校验就放行」。
+   */
+  readonly taskReferenceFiles?: TaskReferenceFileProbe;
   /** Atlas 全局投影与编排服务；只有同进程 gateway 装配。 */
   readonly atlas?: AtlasMcpHost;
   /**
@@ -254,6 +261,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
   const gapLedger = options.gapLedger;
   const requirementGates = options.requirementGates;
   const evalLoops = options.evalLoops;
+  const taskReferenceFiles = options.taskReferenceFiles;
   const taskResults = options.taskResults;
   const dispatchPolicy = options.dispatchPolicy;
   const labelStore = options.labelStore;
@@ -285,6 +293,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(requirementGates ? { requirementGates } : {}),
     // 自循环读口（mission_1796770596007_7 S2）：没给就不挂这个键 —— needs_you 据此如实报 not_available。
     ...(evalLoops ? { evalLoops } : {}),
+    // 参考图校验口（mission_1796617749404_46 S1）：没给就不挂这个键 —— 派单给了参考图时
+    //   工具据此如实拒收（fail-closed），绝不「不校验就放行」。
+    ...(taskReferenceFiles ? { taskReferenceFiles } : {}),
     // 作用域凭据端口（SAC A3）：没给就不挂这个键 —— 中央 scope guard 据此把 `st_` 令牌判为校验不了而拒。
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
     // 调度策略端口：没给就不挂这个键 —— 工具据此如实报 internal_error。

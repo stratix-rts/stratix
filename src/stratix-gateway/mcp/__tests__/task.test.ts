@@ -8,6 +8,10 @@
  *   2. 不复用全局 worldStore —— 每个用例一份隔离的 store，跑完即弃。
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import { emitCommand } from '../../../core/bus';
@@ -21,11 +25,20 @@ import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-tra
 import { createTaskDriverService } from '../../../app/services/task-driver';
 import type { TaskResultService } from '../../../app/services/task-result';
 import { createTaskService, type TaskPersistRecord } from '../../../app/services/task-service';
+import { createNodeTaskReferenceFileProbe } from '../../../app/services/task-reference-files-node';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { countCodePoints } from '../args';
 import { McpToolError, type McpEnvelope } from '../envelope';
 import { createDefaultMcpServer } from '../server';
-import { taskAssignTool, taskCancelTool, taskResultTool, taskStatusTool } from '../tools/task';
+import {
+  taskAssignTool,
+  taskCancelTool,
+  taskResultTool,
+  taskStatusTool,
+  MAX_REFERENCE_FILES,
+  MAX_REFERENCE_FILE_BYTES,
+  MAX_REFERENCE_FILES_TOTAL_BYTES,
+} from '../tools/task';
 import type { JsonRpcSuccessResponse, McpHost, ToolCallResult } from '../types';
 
 function makeStore(overrides: Partial<WorldState> = {}): CoreStore {
@@ -2108,5 +2121,230 @@ describe('stratix_task_status / stratix_task_result · scope_token 入参声明�
       expect(schema.required).toEqual(['task_id']);
       expect(schema.additionalProperties).toBe(false);
     }
+  });
+});
+
+// ============================================================================
+// referenceFiles（参考图）：派单前零副作用拒收（mission_1796617749404_46 · S1）
+//
+// 口径：**任何**不合法（形状 / 路径 / 目录 / 存在 / 类型 / 体积 / 宿主端口缺失）都在建单前
+//   invalid_arguments 拒收，零副作用（不建单、不派活、不动 mission）。
+// why 要这么严：参考图路径是**调用方给的字符串**，直接递给执行侧等于把宿主文件系统
+//   的读能力暴露出去（软链能指向 /etc/shadow）—— 校验必须在派单前做完。
+// ============================================================================
+
+describe('stratix_task_assign：referenceFiles（参考图）派单前零副作用拒收', () => {
+  let store: CoreStore;
+  let stopRuntime: () => void;
+  let dataDir: string;
+
+  beforeEach(() => {
+    store = makeStore();
+    const runtime = createCoreRuntime({ store });
+    stopRuntime = runtime.start();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-ref-mcp-'));
+    fs.mkdirSync(path.join(dataDir, 'task-artifacts'));
+    fs.mkdirSync(path.join(dataDir, 'textures'));
+  });
+
+  afterEach(() => {
+    stopRuntime();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  /** 派单命令记录器：既记又发（两头都要 —— 见上文 makeRecordingHost 的理由）。 */
+  const makeRecordingHost = (overrides: Partial<CoreMcpHostOptions> = {}) => {
+    const dispatched: HudCommand[] = [];
+    const host = createCoreMcpHost({
+      store,
+      dispatch: (command) => {
+        dispatched.push(command);
+        emitCommand(command);
+      },
+      ...overrides,
+    });
+    return { host, dispatched };
+  };
+
+  /** 真校验口（node 实现 + 临时数据目录）。 */
+  const realProbe = () =>
+    createNodeTaskReferenceFileProbe({
+      dataDir,
+      maxFileBytes: MAX_REFERENCE_FILE_BYTES,
+      maxTotalBytes: MAX_REFERENCE_FILES_TOTAL_BYTES,
+    });
+
+  const assignCommands = (dispatched: readonly HudCommand[]) =>
+    dispatched.filter(
+      (command): command is Extract<HudCommand, { type: 'task.assign' }> =>
+        command.type === 'task.assign'
+    );
+
+  const captureAssignFailure = async (
+    host: McpHost,
+    args: Record<string, unknown>
+  ): Promise<McpToolError> => {
+    try {
+      await callAssign(host, args);
+    } catch (error) {
+      if (!(error instanceof McpToolError)) throw error;
+      return error;
+    }
+    throw new Error(`应当拒单：${JSON.stringify(args)}`);
+  };
+
+  /** 造一张「像图片」的文件。 */
+  const writeImage = (dir: string, name: string): string => {
+    const target = path.join(dir, name);
+    fs.writeFileSync(target, Buffer.alloc(8, 1));
+    return target;
+  };
+
+  it('缺省（不给 referenceFiles）：派单命令逐字不变 —— 连键都不带（零变化钉子）', async () => {
+    const { host, dispatched } = makeRecordingHost();
+
+    const data = await callAssign(host, { character: 'ch_kimi', prompt: '合规正文' });
+
+    expect(data.status).toBe('queued');
+    const sent = assignCommands(dispatched);
+    expect(sent).toHaveLength(1);
+    // 缺省时命令上**没有** referenceFiles 这个键（不是 undefined 值 —— 键本身不存在）。
+    expect('referenceFiles' in sent[0]).toBe(false);
+    // 落库的任务快照上同样没有这个键。
+    const stored = store.getState().tasks?.find((task) => task.id === data.task_id);
+    expect(stored && 'referenceFiles' in stored).toBe(false);
+  });
+
+  it('合法路径：派单命令带上**归一后**的 referenceFiles，core 快照里也是归一后的那份', async () => {
+    const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+    const target = writeImage(path.join(dataDir, 'textures'), 'ref.png');
+    const expected = fs.realpathSync(target);
+
+    const data = await callAssign(host, {
+      character: 'ch_kimi', prompt: '合规正文', referenceFiles: [target],
+    });
+
+    expect(data.status).toBe('queued');
+    const sent = assignCommands(dispatched);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].referenceFiles).toEqual([expected]);
+    // 落进任务快照那一跳（core/runtime.ts 的 task.assign 分支 → manager.assignTask）属于
+    //   **S2 的透传链**（本单只做入参面）；manager 那一段的落法由 core 用例单独钉住
+    //   （src/core/__tests__/task-reference-files.test.ts）。
+  });
+
+  it('形状不合法（非数组 / 空数组 / 元素非字符串）→ invalid_arguments，零派单命令、零建单', async () => {
+    const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+    const cases: ReadonlyArray<{ readonly label: string; readonly value: unknown }> = [
+      { label: '非数组', value: '/tmp/a.png' },
+      { label: '显式 null', value: null },
+      { label: '空数组', value: [] },
+      { label: '元素不是字符串', value: [123] },
+      { label: '元素是空串', value: ['  '] },
+    ];
+
+    for (const { label, value } of cases) {
+      const failure = await captureAssignFailure(host, {
+        character: 'ch_kimi', prompt: '合规正文', referenceFiles: value,
+      });
+      expect({ label, code: failure.code }).toEqual({ label, code: 'invalid_arguments' });
+    }
+
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('超过条数上限 → invalid_arguments（零副作用）', async () => {
+    const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+    const dir = path.join(dataDir, 'textures');
+    const files = Array.from({ length: MAX_REFERENCE_FILES + 1 }, (_, i) => writeImage(dir, `f${i}.png`));
+
+    const failure = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: '合规正文', referenceFiles: files,
+    });
+
+    expect(failure.code).toBe('invalid_arguments');
+    expect(failure.message).toContain(String(MAX_REFERENCE_FILES));
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('路径不合法（相对路径 / 不存在 / 目录外 / 非图片 / 软链逃逸）→ invalid_arguments，零副作用', async () => {
+    const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+    const outside = path.join(dataDir, 'outside.png');
+    fs.writeFileSync(outside, Buffer.alloc(8, 1));
+    const link = path.join(dataDir, 'textures', 'link.png');
+    fs.symlinkSync(outside, link);
+    const notImage = writeImage(path.join(dataDir, 'textures'), 'note.txt');
+
+    const cases: ReadonlyArray<{ readonly label: string; readonly value: string }> = [
+      { label: '相对路径', value: 'textures/a.png' },
+      { label: '不存在', value: path.join(dataDir, 'textures', 'nope.png') },
+      { label: '目录外', value: outside },
+      { label: '非图片扩展名', value: notImage },
+      { label: '软链逃逸', value: link },
+    ];
+
+    for (const { label, value } of cases) {
+      const failure = await captureAssignFailure(host, {
+        character: 'ch_kimi', prompt: '合规正文', referenceFiles: [value],
+      });
+      expect({ label, code: failure.code }).toEqual({ label, code: 'invalid_arguments' });
+    }
+
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('宿主没接校验端口 → invalid_arguments「当前宿主不支持 referenceFiles」（fail-closed，不放行）', async () => {
+    const { host, dispatched } = makeRecordingHost();
+    const target = writeImage(path.join(dataDir, 'textures'), 'ref.png');
+
+    const failure = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: '合规正文', referenceFiles: [target],
+    });
+
+    expect(failure.code).toBe('invalid_arguments');
+    expect(failure.message).toContain('当前宿主不支持 referenceFiles');
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('端口校验失败 → invalid_arguments 并透出原因（零副作用）', async () => {
+    const { host, dispatched } = makeRecordingHost({
+      taskReferenceFiles: { probe: () => ({ ok: false, reason: 'referenceFiles[0] 不存在' }) },
+    });
+
+    const failure = await captureAssignFailure(host, {
+      character: 'ch_kimi', prompt: '合规正文', referenceFiles: ['/tmp/a.png'],
+    });
+
+    expect(failure.code).toBe('invalid_arguments');
+    expect(failure.message).toContain('referenceFiles[0] 不存在');
+    expect(dispatched).toHaveLength(0);
+  });
+
+  it('经真实 MCP 分发路径（统一 schema 门 → handler）同样拒收：invalid_arguments、零派单命令', async () => {
+    const { host, dispatched } = makeRecordingHost({ taskReferenceFiles: realProbe() });
+
+    const envelope = await callAssignViaGate(host, {
+      character: 'ch_kimi', prompt: '合规正文', referenceFiles: [],
+    });
+
+    expect(envelope).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    expect(dispatched).toHaveLength(0);
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('inputSchema：referenceFiles 是可选的字符串数组，required 里没有它', () => {
+    const schema = taskAssignTool.inputSchema as {
+      properties?: Record<string, { type?: string; items?: { type?: string; minLength?: number } }>;
+      required?: readonly string[];
+    };
+    expect(schema.properties?.referenceFiles).toMatchObject({
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+    });
+    expect(schema.required).not.toContain('referenceFiles');
   });
 });

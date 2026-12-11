@@ -88,6 +88,15 @@ export function createQueuedTask(input: {
   readonly idempotencyKey?: string;
   readonly driver?: string;
   readonly workspace?: TaskWorkspaceSpec;
+  /**
+   * 参考图（派单时给的本地图片路径）。
+   *
+   * @since mission_1796617749404_46（S1）：可选字段 —— 缺省 = 不带参考图（行为与旧版逐字不变）。
+   * 形状与 `workspace` 同型（可选 + 缺省即缺省）：core 与本包都只**原样带过**，不解释、不校验 ——
+   *   校验在派单**前**做（MCP 工具层 + 宿主端口，见 src/app/services/task-reference-files-node.ts），
+   *   派单前不合法一律零副作用拒收。
+   */
+  readonly referenceFiles?: readonly string[];
   readonly source?: TaskSource;
   readonly spec?: TaskSpec;
   readonly labels?: TaskLabels;
@@ -119,6 +128,7 @@ export function createQueuedTask(input: {
     ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
     ...(input.driver !== undefined ? { driver: input.driver } : {}),
     ...(input.workspace !== undefined ? { workspace: input.workspace } : {}),
+    ...(input.referenceFiles !== undefined ? { referenceFiles: input.referenceFiles } : {}),
     ...(input.source !== undefined ? { source: input.source } : {}),
     ...(input.spec !== undefined ? { spec: input.spec } : {}),
     ...(input.labels !== undefined ? { labels: input.labels } : {}),

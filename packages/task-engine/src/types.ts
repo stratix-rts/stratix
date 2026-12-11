@@ -97,6 +97,14 @@ export interface CharacterTask {
   readonly driver?: string;
   readonly workspace?: TaskWorkspaceSpec;
   /**
+   * 参考图（派单时给的本地图片路径；派单**前**已校验：只接受允许目录内的现存图片）。
+   *
+   * @since mission_1796617749404_46（S1）：可选字段 —— 缺省 = 不带参考图（行为与旧版逐字不变）。
+   * 形状与 `workspace` 同型（可选 + 缺省即缺省）：core 与本包都只**原样带过**，不解释、不校验 ——
+   *   校验在派单前做（MCP 工具层 + 宿主端口，见 src/app/services/task-reference-files-node.ts）。
+   */
+  readonly referenceFiles?: readonly string[];
+  /**
    * 任务来源（SAC A1）：`push` = 旧的派单式（派给某个角色，进它的 FIFO）；`pull` = 拉取式
    * （副驾只入队，worker 认领时才确定承接人）。**缺省 = push**（旧数据按缺省，不迁历史）。
    */
