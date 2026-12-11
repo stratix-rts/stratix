@@ -2667,6 +2667,8 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
         by: STEER_DRIVER,
       });
       expect(error.code).toBe('internal_error');
+      // 拒因要说清是"本进程没有执行环"（不是"任务不行"）—— R2 接线前真机回的就是这句。
+      expect(error.message).toContain('执行环');
     } finally {
       h.stop();
     }
@@ -2690,5 +2692,30 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     };
     const server = createAtlasCopilotMcpServer(host);
     expect(server).toBeDefined();
+  });
+});
+
+// ============================================================================
+// 组装根断言（mission_1797017875280_20 R4）：createCoreMcpHost 挂不挂 steerTask 键
+// 跟着 options 走。工具层「本进程没有任务执行环」的 internal_error 路径就靠这个键
+// 的有无判定 —— 组装不钉住，接线可以悄悄回退（发版 4dd58214 真机就是这个症状）。
+// 口径照本文件 `expect('findCharacterRecord' in host).toBe(false)` 同款写法。
+// ============================================================================
+
+describe('createCoreMcpHost 组装断言：steerTask 键挂 / 不挂（mission_1797017875280_20 R4）', () => {
+  it('options 给了 steerTask ⇒ host 有该键（且就是同一个函数引用）', () => {
+    const store = makeStore();
+    const steerPort: CoreMcpHostOptions['steerTask'] = async () => {
+      throw new Error('组装断言不该调用端口');
+    };
+    const host = createCoreMcpHost({ store, dispatch: emitCommand, steerTask: steerPort });
+    expect('steerTask' in host).toBe(true);
+    expect(host.steerTask).toBe(steerPort);
+  });
+
+  it('options 没给 steerTask ⇒ host 没有该键（工具据此如实报 internal_error）', () => {
+    const store = makeStore();
+    const host = createCoreMcpHost({ store, dispatch: emitCommand });
+    expect('steerTask' in host).toBe(false);
   });
 });

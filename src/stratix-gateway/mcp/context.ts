@@ -34,6 +34,7 @@ import type {
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
@@ -73,6 +74,15 @@ export interface CoreMcpHostOptions {
    *   绝不"改个状态就算停掉了"（那会留下一条死任务 + 还在跑的进程）。
    */
   readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /**
+   * **运行中追加一条指令**口（mission_1797008960193_18 S3 / mission_1797015750171_1 R2）——
+   * 外部 driver 唯一的 steer 入口。
+   *
+   * 生产实现 = app 层 task-service 的 `steerTask`（权威语义只有那一份：它握着 AbortController
+   *   与会话 id 台账，追加 = 中止当前轮再接一轮）。缺省 = 本进程没有执行环 ⇒ 工具如实报
+   *   internal_error，绝不「改个状态就算追加过了」（那会让 worker 拿着旧口径继续跑）。
+   */
+  readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -285,6 +295,10 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.resolveCharacter ? { findCharacterRecord: options.resolveCharacter } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
+    // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
+    //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
+    //   绝不假装追加成功。
+    ...(options.steerTask ? { steerTask: options.steerTask } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),
