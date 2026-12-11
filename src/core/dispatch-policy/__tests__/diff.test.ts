@@ -159,4 +159,40 @@ describe('调度策略 · 差异清单', () => {
       'unmatchedTimeoutMs',
     ]);
   });
+
+  it('fanout 段（SAC W1）：上限改动逐字段下钻；段整体新增 / 删除各一条；byPool 逐池列（顺序与落盘键序同一口径）', () => {
+    // 基线 → 提额 + 加逐池覆盖：段内按声明序（maxDepth → maxFanoutPerLevel → byPool）。
+    const tightened = patched((policy) => {
+      policy.fanout = {
+        maxDepth: 5,
+        maxFanoutPerLevel: 16,
+        byPool: { local: { maxDepth: 2, maxFanoutPerLevel: 2 } },
+      };
+    });
+    expect(diff(samplePolicy(), tightened)).toEqual([
+      { path: 'fanout', kind: 'added', after: tightened.fanout },
+    ]);
+
+    // 段已在：改上限值 → 逐字段两条（byPool 未动不占条目）。
+    const raised = patched((policy) => {
+      policy.fanout = { maxDepth: 3, maxFanoutPerLevel: 8, byPool: { local: { maxDepth: 2, maxFanoutPerLevel: 2 } } };
+    });
+    expect(diff(tightened, raised)).toEqual([
+      { path: 'fanout.maxDepth', kind: 'changed', before: 5, after: 3 },
+      { path: 'fanout.maxFanoutPerLevel', kind: 'changed', before: 16, after: 8 },
+    ]);
+
+    // byPool 整条新增 / 删除：一条 added / removed（值是整组上限）。
+    expect(diff(raised, patched((policy) => {
+      policy.fanout = { maxDepth: 3, maxFanoutPerLevel: 8, byPool: { glm: { maxDepth: 5, maxFanoutPerLevel: 16 } } };
+    }))).toEqual([
+      { path: 'fanout.byPool.local', kind: 'removed', before: { maxDepth: 2, maxFanoutPerLevel: 2 } },
+      { path: 'fanout.byPool.glm', kind: 'added', after: { maxDepth: 5, maxFanoutPerLevel: 16 } },
+    ]);
+
+    // 段删掉：一条 removed，带改之前的值。
+    expect(diff(tightened, samplePolicy())).toEqual([
+      { path: 'fanout', kind: 'removed', before: tightened.fanout },
+    ]);
+  });
 });

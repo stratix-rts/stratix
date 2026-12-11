@@ -12,6 +12,7 @@
 
 import { emitCommand, onWorldEvent, resetBus } from '../../bus';
 import type { CoreCommandRejection } from '../../command-rejection';
+import { DEFAULT_FANOUT_LIMITS, resolveFanoutLimits } from '../../dispatch/fanout-gate';
 import { createCoreRuntime } from '../../runtime';
 import { createStore, type CoreStore } from '../../store';
 import {
@@ -19,9 +20,10 @@ import {
   MAX_TASK_PROMPT_LEN,
   PULL_TASK_UNASSIGNED_CHARACTER_ID,
   type CharacterTask,
+  type MissionView,
   type WorldEvent,
 } from '../../types';
-import { createTaskManager, type TaskManager } from '..';
+import { createTaskManager, type TaskFanoutLimitsProvider, type TaskManager } from '..';
 
 type TaskEvent = Extract<WorldEvent, { type: 'task.enqueued' | 'task.queued' | 'task.claimed' }>;
 type AssignInput = Parameters<TaskManager['assignTask']>[0];
@@ -646,6 +648,152 @@ describe('租约：续租与过期', () => {
 
     expect(manager.renewTaskLease(claimed.id, 60_000)).toBeNull();
     expect(store.getState()).toBe(expired);
+    off();
+  });
+});
+
+describe('扇出闸（SAC W1）：带 parent 的拉取式入队按注入的上限复审', () => {
+  /** 编组任务夹具：深度回溯只看 id / parentId。 */
+  function mission(id: string, parentId?: string | null): MissionView {
+    return { id, title: `编组 ${id}`, phase: 'running', unitIds: [], createdAt: 1, parentId: parentId ?? null };
+  }
+
+  /** 一套带任务树（root → child → grand）的隔离夹具：上限读口可调、事件与拒绝照旧记录。 */
+  function setupGate(fanoutLimitsFor?: TaskFanoutLimitsProvider) {
+    const time = clock();
+    const store = createStore();
+    seedStore(store);
+    store.setState((state) => ({
+      ...state,
+      missions: [mission('root'), mission('child', 'root'), mission('grand', 'child')],
+    }));
+    const rejections: CoreCommandRejection[] = [];
+    const events: TaskEvent[] = [];
+    const off = onWorldEvent((event) => {
+      if (event.type === 'task.enqueued' || event.type === 'task.queued' || event.type === 'task.claimed') {
+        events.push(event);
+      }
+    });
+    const manager = createTaskManager({
+      store,
+      now: time.now,
+      createId: (prefix) => `${prefix}_${++seq}`,
+      onRejection: (rejection) => rejections.push(rejection),
+      fanoutLimitsFor: fanoutLimitsFor ?? (() => DEFAULT_FANOUT_LIMITS),
+    });
+    return { time, store, manager, rejections, events, off };
+  }
+
+  const ENQUEUE_AT = (missionId: string) => ({
+    characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+    prompt: `# 挂在 ${missionId} 下\n\n正文`,
+    source: 'pull' as const,
+    missionId,
+  });
+
+  test('超深被拒：父任务已在上限层，挂上去会超 ⇒ null + warn Notice（扇出闸拦截）+ 上报 fanout-blocked + 不建单、不发事件', () => {
+    const { store, manager, rejections, events, off } = setupGate(() => ({ maxDepth: 2, maxFanoutPerLevel: 8 }));
+    // grand 在第 2 层（= maxDepth），新任务会到第 3 层 —— 拦。
+    const result = manager.assignTask(ENQUEUE_AT('grand'));
+
+    expect(result).toBeNull();
+    expect(store.getState().tasks ?? []).toHaveLength(0);
+    expect(rejections).toEqual([{ command: 'task.assign', code: 'fanout-blocked', targetId: null, instanceId: null }]);
+    expect(store.getState().notices[0]).toMatchObject({ level: 'warn', source: 'core/task' });
+    expect(store.getState().notices[0].text).toBe('扇出闸拦截：任务树深度已到上限 2 层，这条任务挂上去会到第 3 层');
+    expect(events).toEqual([]);
+    off();
+  });
+
+  test('边界放行：父任务在上限的上一层，新任务恰落第 maxDepth 层 ⇒ 照常建单', () => {
+    const { store, manager, events, off } = setupGate(() => ({ maxDepth: 2, maxFanoutPerLevel: 8 }));
+
+    const task = manager.assignTask(ENQUEUE_AT('child'));
+
+    expect(task?.missionId).toBe('child');
+    expect(store.getState().tasks).toHaveLength(1);
+    expect(eventTypes(events)).toEqual(['task.enqueued']);
+    off();
+  });
+
+  test('超兄弟被拒：父任务名下活跃子任务已达上限 ⇒ null + warn Notice + 上报；终态的不占额度（收尾即腾位）', () => {
+    const { store, manager, rejections, off } = setupGate(() => ({ maxDepth: 9, maxFanoutPerLevel: 2 }));
+    const first = manager.assignTask(ENQUEUE_AT('root'));
+    const second = manager.assignTask(ENQUEUE_AT('root'));
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+
+    // 活跃已 2 条 = 上限 ⇒ 第三条拦。
+    const third = manager.assignTask(ENQUEUE_AT('root'));
+    expect(third).toBeNull();
+    expect(rejections[rejections.length - 1]).toEqual({
+      command: 'task.assign',
+      code: 'fanout-blocked',
+      targetId: null,
+      instanceId: null,
+    });
+    expect(store.getState().notices[0]).toMatchObject({ level: 'warn', source: 'core/task' });
+    expect(store.getState().notices[0].text).toBe('扇出闸拦截：父任务下的活跃子任务已达上限 2 条');
+    expect(store.getState().tasks).toHaveLength(2);
+
+    // 第一条收尾成终态 ⇒ 不占额度，第三条进得来（深度不受终态影响 —— root 仍是 0 层）。
+    manager.cancelTask(first!.id);
+    const retried = manager.assignTask(ENQUEUE_AT('root'));
+    expect(retried?.missionId).toBe('root');
+    expect(store.getState().tasks).toHaveLength(3);
+    off();
+  });
+
+  test('逐池覆盖：上限读口拿到任务的 poolHint —— cloud 池的下限拦、local 池放行', () => {
+    const { store, manager, off } = setupGate((poolHint) =>
+      resolveFanoutLimits(
+        {
+          fanout: {
+            maxDepth: 9,
+            maxFanoutPerLevel: 8,
+            byPool: { cloud: { maxDepth: 9, maxFanoutPerLevel: 1 } },
+          },
+        },
+        poolHint
+      )
+    );
+
+    expect(manager.assignTask({ ...ENQUEUE_AT('root'), poolHint: ['cloud'] })).not.toBeNull();
+    // cloud 名下活跃已 1 条 = 逐池上限 ⇒ 拦。
+    expect(manager.assignTask({ ...ENQUEUE_AT('root'), poolHint: ['cloud'] })).toBeNull();
+    // 同一棵树，local 池用基线（8）⇒ 放行。
+    expect(manager.assignTask({ ...ENQUEUE_AT('root'), poolHint: ['local'] })).not.toBeNull();
+    expect(store.getState().tasks).toHaveLength(2);
+    off();
+  });
+
+  test('没注入上限读口 = 不设闸：同样的超深树照常入队（缺省行为与 W1 之前逐字一致）', () => {
+    const time = clock();
+    const store = createStore();
+    seedStore(store);
+    store.setState((state) => ({
+      ...state,
+      missions: [mission('root'), mission('child', 'root'), mission('grand', 'child')],
+    }));
+    const manager = createTaskManager({ store, now: time.now });
+
+    const task = manager.assignTask(ENQUEUE_AT('grand'));
+
+    expect(task?.missionId).toBe('grand');
+    expect(store.getState().tasks).toHaveLength(1);
+  });
+
+  test('闸只看带 parent 的入队：不挂 missionId 的任务不受深度约束（它本来就不在树上）', () => {
+    const { store, manager, off } = setupGate(() => ({ maxDepth: 1, maxFanoutPerLevel: 1 }));
+
+    const task = manager.assignTask({
+      characterId: PULL_TASK_UNASSIGNED_CHARACTER_ID,
+      prompt: '# 不挂树的活\n\n正文',
+      source: 'pull',
+    });
+
+    expect(task?.missionId).toBeUndefined();
+    expect(store.getState().tasks).toHaveLength(1);
     off();
   });
 });

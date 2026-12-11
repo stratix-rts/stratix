@@ -12,6 +12,7 @@
  * @since SAC B05（调度泵）。
  */
 
+export * from './fanout-gate';
 export * from './match';
 export * from './pump';
 export * from './session-reuse';

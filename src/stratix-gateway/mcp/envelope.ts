@@ -210,6 +210,13 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: true,
     hint: 'details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema',
   },
+  // SAC 批次集成（wave-a）：其它切片新加的码一律排在 internal_error **之前** ——
+  // task_scope_violation（SAC A3）必须紧跟 internal_error 且是目录最后一枚（registry.test.ts 钉住了这两点）。
+  fanout_blocked: {
+    message: '任务树扇出超上限，入队被拦',
+    retryable: false,
+    hint: '扇出闸拦的是树上这个位置：按 details.reason 砍枝（收掉父任务下的活跃子任务，或把任务挂到更浅的父任务上），或经 stratix_dispatch_policy_set 调高 fanout 上限（details.limit 是撞上的那条）后再入队；改参数原样重试没有用',
+  },
   internal_error: {
     message: '内部异常',
     retryable: true,

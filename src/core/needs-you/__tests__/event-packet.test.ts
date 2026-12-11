@@ -220,6 +220,56 @@ describe('goal 爬山的四个状态变化（SAC E15）', () => {
   });
 });
 
+describe('扇出闸拦截（SAC W1）', () => {
+  test('fanout_blocked：撞的哪条上限（reason / limit）与父任务 id 进 context；缺省 reason 指向砍枝', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'fanout_blocked',
+        title: '挂到 wave 下的活',
+        spec: 'SPEC 正文',
+        detail: '父任务 wave 已在第 3 层，新任务会到第 4 层（上限 3 层）',
+        fanoutReason: 'depth',
+        fanoutLimit: 3,
+        fanoutParentId: 'mission-1',
+      },
+      NOW,
+    );
+    expect(packet.kind).toBe('fanout_blocked');
+    expect(packet.title).toBe('挂到 wave 下的活');
+    expect(packet.context).toStrictEqual({
+      specExcerpt: 'SPEC 正文',
+      fanoutReason: 'depth',
+      fanoutLimit: 3,
+      fanoutParentId: 'mission-1',
+    });
+    expect(packet.reason).toBe('父任务 wave 已在第 3 层，新任务会到第 4 层（上限 3 层）');
+  });
+
+  test('fanout 原因不带父任务 id ⇒ 不出 fanoutParentId 键；spec 缺省 ⇒ 不出 specExcerpt；缺省 reason 兜底', () => {
+    const packet = buildEventPacket(
+      { kind: 'fanout_blocked', fanoutReason: 'fanout', fanoutLimit: 8 },
+      NOW,
+    );
+    expect(packet.context).toStrictEqual({ fanoutReason: 'fanout', fanoutLimit: 8 });
+    expect(packet.reason).toBe('任务树扇出超上限，入队被拦');
+  });
+
+  test('jsonl 往返：fanout_blocked 的包经 encode ⇄ parse 无损', () => {
+    const packet = buildEventPacket(
+      {
+        kind: 'fanout_blocked',
+        taskId: 'task-1',
+        fanoutReason: 'fanout',
+        fanoutLimit: 8,
+        fanoutParentId: 'mission-1',
+      },
+      NOW,
+    );
+    const parsed = parseCopilotEventPackets(encodeCopilotEventPacket(packet));
+    expect(parsed).toStrictEqual({ packets: [packet], skipped: 0 });
+  });
+});
+
 describe('jsonl 存档纯逻辑（SAC D11 ③）', () => {
   const packetAt = (n: number): CopilotEventPacket =>
     buildEventPacket({ kind: 'unmatched', taskId: `task-${n}`, unmatchedReason: 'no_worker' }, NOW + n);

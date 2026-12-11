@@ -49,6 +49,7 @@
 
 import { emitWorldEvent } from '../bus';
 import type { CommandRejectionPort } from '../command-rejection';
+import { fanoutTreeFacts, checkFanout, type FanoutLimits } from '../dispatch/fanout-gate';
 import { filterInstanceScope, mergeScopedTrim, scopeOf } from '../project/entity-scope';
 import { worldStore, type CoreStore } from '../store';
 import {
@@ -84,12 +85,20 @@ import {
 /** 由 app 层注入的项目级驱动者裁决；返回字符串表示拒绝原因，null 表示允许。 */
 export type TaskDriverAuthorizer = (instanceId: string, driver: string) => string | null;
 
+/**
+ * 扇出闸的生效上限口（SAC W1）：按这条任务的池提示给一组上限（调度策略逐池覆盖后的结论，
+ * 上限值唯一出处是 core/dispatch/fanout-gate）。由组合根注入（生产 = 读调度策略）；
+ * 缺省 = 不注 —— 任务域不设扇出闸（上限值不能在 core 里另抄一份缺省，谁组合谁给值）。
+ */
+export type TaskFanoutLimitsProvider = (poolHint: readonly string[] | undefined) => FanoutLimits;
+
 /** 命令/调用被拒的机器可读原因。 */
 export type TaskRejectionCode =
   | 'not-found' // 任务不在状态里（或角色不在档）
   | 'empty-prompt'
   | 'prompt-too-long'
   | 'limit-exceeded'
+  | 'fanout-blocked' // 任务树扇出超上限（SAC W1）：深度或每层并发到顶，入队被拒
   | 'illegal-transition';
 
 /**
@@ -144,6 +153,12 @@ export interface TaskManagerOptions {
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   /** 单活跃驱动者守门；缺省用于无外部编排器的独立 core/单测，保持旧行为。 */
   readonly authorizeDriver?: TaskDriverAuthorizer;
+  /**
+   * 扇出闸的生效上限口（SAC W1）：给出即入队分支对**带 parent（missionId）的任务**设闸 ——
+   * 任务树深度或每层活跃并发超上限时拒收（fanout-blocked）。生产组合根注入读调度策略的实现；
+   * 缺省 = 不注（不设闸，行为与此前逐字一致 —— 单测与旧嵌入式装配零负担）。
+   */
+  readonly fanoutLimitsFor?: TaskFanoutLimitsProvider;
 }
 
 export interface TaskManager {
@@ -281,6 +296,7 @@ class Manager implements TaskManager {
   private readonly maxTasks: number;
   private readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
   private readonly authorizeDriver?: TaskDriverAuthorizer;
+  private readonly fanoutLimitsFor?: TaskFanoutLimitsProvider;
   private readonly onRejection?: CommandRejectionPort;
   private seq = 0;
 
@@ -292,6 +308,7 @@ class Manager implements TaskManager {
     this.onRejection = options.onRejection;
     this.resolveCharacter = options.resolveCharacter;
     this.authorizeDriver = options.authorizeDriver;
+    this.fanoutLimitsFor = options.fanoutLimitsFor;
   }
 
   private character(characterId: string, state: WorldState): CharacterView | undefined {
@@ -456,6 +473,25 @@ class Manager implements TaskManager {
       this.reportRejection('task.assign', 'prompt-too-long', null);
       this.notify('warn', `任务指令过长（上限 ${MAX_TASK_PROMPT_LEN} 码点）`);
       return null;
+    }
+
+    // 扇出闸（SAC W1）：带 parent（missionId）的任务，树深或每层活跃并发超上限就拒收 ——
+    // 无限扇出会烧钱失控。上限由组合根注入（读调度策略，逐池覆盖）；没注 = 不设闸。
+    // 树事实从**当下**的状态数（missions 的父子链 + 名下活跃任务），判定结论只有一份
+    // （core/dispatch/fanout-gate）—— MCP 入队口的先拒与这里是同一套算法。
+    if (input.missionId && this.fanoutLimitsFor) {
+      const facts = fanoutTreeFacts(state.missions ?? [], state.tasks ?? [], input.missionId);
+      const decision = facts === null ? null : checkFanout(facts, this.fanoutLimitsFor(input.poolHint));
+      if (decision?.action === 'block') {
+        this.reportRejection('task.assign', 'fanout-blocked', null);
+        this.notify(
+          'warn',
+          decision.reason === 'depth'
+            ? `扇出闸拦截：任务树深度已到上限 ${decision.limit} 层，这条任务挂上去会到第 ${decision.limit + 1} 层`
+            : `扇出闸拦截：父任务下的活跃子任务已达上限 ${decision.limit} 条`
+        );
+        return null;
+      }
     }
 
     const outcome: { task?: CharacterTask } = {};

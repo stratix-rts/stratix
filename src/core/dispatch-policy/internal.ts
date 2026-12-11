@@ -23,6 +23,8 @@ export const DISPATCH_POLICY_TOP_LEVEL_FIELDS: readonly string[] = [
   'unmatchedTimeoutMs',
   'respectPoolHint',
   'tierFloor',
+  // 扇出闸（SAC W1）：可选段，键序仍按声明顺序排在末尾（不改既有键序 —— 落盘字节要稳定）。
+  'fanout',
 ];
 
 /** pools 里一个池的字段（SAC FIX3 · A2-5 起追加池级唤醒间隔；只许末尾追加，不改顺序）。 */
@@ -43,6 +45,19 @@ export const DISPATCH_POLICY_BUDGET_FIELDS: readonly string[] = ['perHour', 'res
 
 /** tierFloor 的字段 = 三个难度（顺序即阅读顺序）。 */
 export const DISPATCH_POLICY_TIER_FLOOR_FIELDS: readonly string[] = ['simple', 'medium', 'hard'];
+
+/** fanout 的字段（SAC W1；顺序即阅读顺序：两个基线上限在前，逐池覆盖表在后）。 */
+export const DISPATCH_POLICY_FANOUT_FIELDS: readonly string[] = [
+  'maxDepth',
+  'maxFanoutPerLevel',
+  'byPool',
+];
+
+/** fanout.byPool 里一条池级覆盖的字段 = 一组上限（FanoutLimits，两个都要写全）。 */
+export const DISPATCH_POLICY_FANOUT_LIMIT_FIELDS: readonly string[] = [
+  'maxDepth',
+  'maxFanoutPerLevel',
+];
 
 /** 纯对象判据：对象且非 null 且非数组（JSON 的 object）。 */
 export function isPolicyRecord(value: unknown): value is Readonly<Record<string, unknown>> {
