@@ -146,3 +146,66 @@ $ git diff --stat origin/master..HEAD
 4. **错误码目录位置**：`task_not_steerable` 放在 `task_not_cancellable` 之后（语义分组），**没有**贴 `internal_error` —— 因为 `pull-result.test.ts` 的段序钉子要求 `fanout_blocked` 紧贴 `internal_error` 之前；两处都排 `internal_error` 之前，满足派单「插在 internal_error 之前」的要求。
 5. **`resume` / `restart` 的通道实测边界**：claude-code 通道流式回报会话 id（可 resume），openclaw 通道运行中只能走 restart；**codex / opencode 的续接未实测**，规范里只写「未实测、不写支持」，没写「支持」。
 6. **环境偏差（不是代码问题）**：本 worktree 的 `node_modules` 是指向主检出 `node_modules` 的软链，其中 `@stratix/task-engine` 指向主检出的**陈旧 dist**（12-07 构建，缺 S1 的 `referenceFiles`）⇒ 开工时 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `referenceFiles` 不存在（**与本单无关**，基线即红）。本单**没有动主检出的任何文件**，改为在本 worktree 内把 `node_modules` 换成「顶层条目软链到共享 node_modules + `@stratix/task-engine` 指向本 worktree 的 `packages/task-engine`」的形态（`packages/task-engine/dist` 由 `npm run typecheck` 自带构建刷新）⇒ 三条 typecheck 全绿。原软链备份在 `/tmp/steer-s3_shared_node_modules_link`（未留在仓内，`git status` 干净）。
+
+---
+
+## R2 复验（task_1797013238200_27）
+
+**性质**：白名单修订后的**同一改动**复验 —— 本单**零实现改动**，只核对基点 + 跑验收 + 补本节。
+
+### R2.1 判罚原因（R1 为何被判 `write_scope_violation`）
+
+SPEC 白名单漏了 **5 个必要同步点**。R1 报告 §3 第 3/4/5 条已如实报出这 5 处（写清了「非动不可」），但派单白名单没放行 ⇒ 仍被记为越界。分类：
+
+| # | 文件 | 为什么是**必要**同步点 | 类别 | 复核行号 |
+|---|---|---|---|---|
+| 1 | `src/stratix-gateway/api/websocket/world-sync/protocol.ts` | `HUD_COMMAND_TYPE_FLAGS` 是 `Record<HudCommand['type'], true>` **类型驱动表** —— core 加 `task.steer` 变体后缺键即**编译报错**（不是可选登记） | 类型驱动表 | `:505` `'task.steer': true,` |
+| 2 | `src/hud/theme/demo-readonly.ts` | 演示模式业务写命令白名单 —— steer 会中止当前轮再跑一轮，与 `task.assign` / `task.cancel` 同类，漏登记 = 演示模式里能改活儿 | 类型驱动表 | `:40` `'task.steer',` |
+| 3 | `src/stratix-gateway/mcp/__tests__/bearer-auth.test.ts` | tools/list 件数断言 49→50（**两处**） | 件数断言 | `:115` / `:333` `toBe(50)` |
+| 4 | `src/stratix-gateway/mcp/__tests__/character-edit.test.ts` | 全局注册表件数断言 `registry.size` 49→50 | 件数断言 | `:280` `toBe(50)` |
+| 5 | `src/stratix-gateway/mcp/__tests__/transport.test.ts` | 工具清单顺序断言 + 「五十件」注释 | 件数断言 | `:93` `'stratix_task_steer',` / `:81` 注释 |
+
+### R2.2 修订后白名单（= 基点实际改动面，逐条核对全在）
+
+| 文件 | 角色 | 在位 |
+| --- | --- | --- |
+| `src/stratix-gateway/mcp/tools/task.ts` | `stratix_task_steer` ToolSpec + `task_not_steerable` 映射 | ✅ |
+| `src/stratix-gateway/mcp/server.ts` / `copilot.ts` / `types.ts` / `envelope.ts` | 注册 / 白名单 / 错误码并集与目录 | ✅ |
+| `src/core/types.ts` / `src/core/runtime.ts` | `task.steer` 变体 + case（`TaskSteerPort`） | ✅ |
+| `src/architecture/command-parity-ledger.ts` / `docs/COMMAND-PARITY.md` | parity 登记 | ✅ |
+| `src/stratix-gateway/api/websocket/world-sync/protocol.ts` / `src/hud/theme/demo-readonly.ts` | 类型驱动表 + 演示拦截 | ✅ |
+| `src/stratix-gateway/mcp/__tests__/task.test.ts` / `registry.test.ts` / `bearer-auth.test.ts` / `character-edit.test.ts` / `transport.test.ts` | 用例与件数断言 | ✅ |
+| `docs/MCP-SPEC.md` | §2.x + 附录 A + §5.5 v1.46 | ✅ |
+| `reports/weak-model/mission_steer_s3.md` | R1 报告（本文件） | ✅ |
+
+基点提交 `faf0cf12` = **18 files changed, 811 insertions(+), 14 deletions(-)**，与上表 18 个文件逐一对上（`git show --stat faf0cf12`）。
+
+### R2.3 基点核对
+
+- `git log --oneline origin/master..HEAD` = 1 条：`faf0cf12`（R1 全部改动在基点内，本单未新增实现提交）。
+- `git diff origin/master..HEAD --stat` 里 `reports/sac/D15-direct.md` 的 **−473 行不是本单删的**：`origin/master` = `c1a9dae9` 比基线 `489cfc07` 多一条 D15-B docs 提交（该文件在那边存在、本分支没有 ⇒ 反向差异）。本单自身改动 = `git diff --stat 489cfc07..HEAD` = 18 files / 811+ / 14−，与 R1 报告 §2 一致。
+
+### R2.4 验收数字（自跑，全部前台等结果）
+
+| 验收命令 | 结果 |
+| --- | --- |
+| `npm run typecheck` | **退出码 0** |
+| `npm run typecheck:app` | **退出码 0** |
+| `npm run typecheck:tests` | **退出码 0** |
+| `npx eslint --max-warnings 0`（`tools/task.ts` `server.ts` `copilot.ts` `core/types.ts` `core/runtime.ts` `command-parity-ledger.ts`） | **退出码 0**（无输出 = 干净） |
+| `npx jest`（`task` `registry` `tool-contract` `bearer-auth` `character-edit` `transport` + `src/architecture` `--runInBand`） | **Test Suites: 11 passed / 11 total；Tests: 189 passed / 189 total；Time: 10.803 s** |
+| `git diff --check` | **退出码 0**（无输出） |
+
+### R2.5 环境偏差（与 R1 同款，本 worktree 复现；**非代码问题**）
+
+本 worktree 的 `node_modules` 同样是「指向共享 node_modules 的软链」，其 `@stratix/task-engine` 指向**共享检出的陈旧 dist**（构建于 12-11 23:41，缺 S1 的 `referenceFiles`）⇒ 开工首跑 `npm run typecheck` 报两处 `src/core/task/manager.ts` 的 `'referenceFiles' does not exist`（**与本单无关**，`git show faf0cf12 --stat` 可见 manager.ts 未被 R1 碰过）。
+
+- 共享检出（`/home/hotjp/Work/stratix-autopilot`）当前在 `52e920ff`，其 `packages/task-engine/src` **也没有** `referenceFiles` ⇒ **不能**用重建共享 dist 的方式绕过（会写出更旧的引擎）。
+- 处置（与 R1 同一手法）：在本 worktree 内把 `node_modules` 换成「顶层 721 条目软链到共享 node_modules + `@stratix/task-engine` 指向**本 worktree 的** `packages/task-engine`」的形态；`packages/task-engine/dist` 由 `npm run typecheck` 自带的 `build:task-engine` 刷新（本 worktree 源码含 `referenceFiles`）⇒ 三条 typecheck 全绿。
+- **未改任何源码、未碰共享检出的文件**；`node_modules` 是仓外产物，`git status --short` 干净。
+
+### R2.6 运行时与写范围
+
+- `node -v` → **v23.11.1**（每条命令前置 `env PATH="$(mise where node@23.11.1)/bin:$PATH"`）
+- 开工时 `pwd` → `/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797013238200_27/worktree`；`git rev-parse --abbrev-ref HEAD` → `stratix/task_1797013238200_27`
+- **写范围**：本单只改 `reports/weak-model/mission_steer_s3.md`（仅文末追加本 R2 一节），**零实现改动**。
