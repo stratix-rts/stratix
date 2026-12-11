@@ -14,6 +14,17 @@
  *                         缺省 `default` —— 与旧行为等价的救场面（旧行 instance_id 为 NULL）。
  *
  * 纪律（合同 L1-ledger-projection.md + W3-ledger-projects.md）：
+ * W5 schema 预检（合同 W5-ledger-schema-preflight.md，R5 评审遗留 L1-M3 边界外情况）：
+ *   五条命令**连库后先跑预检**再干活 —— list / show / note 原本不碰库，现在也为预检连库
+ *   （旧库渲染出的投影是过期形状，指错 --data-dir 读旧库照样要拦）。缺投影列的旧 schema
+ *   库在人话报错处拦截 exit 1，不再裸抛 `no such column: priority`：
+ *   「该库 schema 版本 X 低于投影所需的 vN（缺列：…）。请先启动服务让引擎完成迁移，
+ *   或用 --data-dir 指向正确数据目录」。版本探测优先读 schema_version 表（与引擎
+ *   getSchemaVersion 同一条 SQL），读不到（表缺失）退回列探测口径，消息里如实说明；
+ *   预检判定只看列（version 高但列缺 = 半迁移状态，照样拦）。表本身不存在不算「旧
+ *   schema 缺列」工况，放行给既有查询错误路径（no such table，exit 1）。
+ *
+ * 纪律（合同 L1-ledger-projection.md）：
  *   - **零 token 红线**：本脚本是本地进程，任何读写不经模型、不是 agent 工具；
  *   - 对 SQLite **只读**（引擎现有的 sql.js 打开方式，SELECT 后永不落盘）——rebuild 也只读库，
  *     投影是派生物，权威在库；
@@ -23,7 +34,7 @@
  *   - 分域（W3）：project 段的目录名安全化与引擎侧 ledgerProjectDirName 同口径（本文件不能
  *     import 引擎 service —— DAO 依赖链），缺省 default；入口先跑旧布局迁移（幂等）再干活。
  *
- * 退出码：0 = 正常；1 = 漂移 / 文件缺失 / IO 失败；2 = 用法错误。
+ * 退出码：0 = 正常；1 = 漂移 / 文件缺失 / IO 失败 / schema 预检不过；2 = 用法错误。
  */
 
 import fs from 'node:fs';
@@ -34,6 +45,8 @@ import process from 'node:process';
 // node 23.11 类型剥离：以下 TS 模块均为零相对依赖（或纯 node 内置依赖），可被 .mjs 直接 import。
 // ⚠️ sqlite-adapter.ts 不能进这张清单：它 import fs-extra（CJS，命名导出探测不到，原生剥离拒载）。
 import { resolveRuntimePaths } from '../src/app/services/runtime-paths.ts';
+// W5 预检引用的版本号（唯一事实源，零依赖 leaf —— 就是为 node 直载脚本设计的进口）。
+import { TARGET_SCHEMA_VERSION } from '../src/stratix-database/schema-version.ts';
 import {
   LEDGER_REBUILD_SENTINEL,
   appendLedgerNote,
@@ -396,12 +409,104 @@ async function openReadonlyDb(dataDir) {
   return db;
 }
 
+// ============================================================================
+// W5 schema 预检（合同 W5-ledger-schema-preflight.md）：连库后、任何投影查询前先探测
+//   所需列，缺列 ⇒ 人话报错 exit 1，不裸抛 `no such column`。
+// ============================================================================
+
+/**
+ * 投影所需的列（queryTaskPage 的 SELECT 列清单 —— **单一事实源**：预检与查询都从这里
+ * 取，改查询必改这里，反之亦然）。WHERE（status）与 ORDER BY（created_at, id）引用的列
+ * 都在这份清单里，不需要另列。
+ */
+const PROJECTION_COLUMNS = Object.freeze([
+  'id',
+  'prompt',
+  'status',
+  'created_at',
+  'started_at',
+  'ended_at',
+  'priority',
+  'task_meta',
+]);
+
+/**
+ * 纯逻辑：所需列集合 vs 实际列集合的 diff。
+ * 返回缺列清单，**保持 required 的顺序**（报错文案里清单顺序稳定，不随 PRAGMA 行序漂）；
+ * 空数组 = 列全，预检放行。
+ */
+function missingProjectionColumns(required, actual) {
+  const present = new Set(actual);
+  return required.filter((column) => !present.has(column));
+}
+
+/**
+ * 纯逻辑：预检报错文案（版本 X 已知 / 未知 / 半迁移三态）。
+ * 版本未知（schema_version 表读不到）时如实说明走了列探测口径，不编版本号。
+ */
+function preflightMessage(version, missing) {
+  const missingText = missing.join(', ');
+  const fix = '请先启动服务让引擎完成迁移，或用 --data-dir 指向正确数据目录';
+  if (version === null) {
+    return `该库 schema 版本未知（schema_version 表读不到，按列探测缺列：${missingText}，`
+      + `低于投影所需的 v${TARGET_SCHEMA_VERSION}）。${fix}`;
+  }
+  if (version < TARGET_SCHEMA_VERSION) {
+    return `该库 schema 版本 ${version} 低于投影所需的 v${TARGET_SCHEMA_VERSION}`
+      + `（缺列：${missingText}）。${fix}`;
+  }
+  // 版本号到位但列缺：半迁移状态（迁移中途断电 / 手工动过库），照拦但换个说法不冤枉版本号。
+  return `该库 schema 版本 ${version} 但投影所需列缺失（缺列：${missingText}，`
+    + `库可能处于半迁移状态）。${fix}`;
+}
+
+/** 实际列探测：PRAGMA table_info(character_tasks) → 列名数组；表不存在 → 空数组（不抛）。 */
+function readTaskTableColumns(db) {
+  let rows;
+  try {
+    rows = db.all('PRAGMA table_info(character_tasks)');
+  } catch {
+    return [];
+  }
+  return rows.map((row) => String(row.name));
+}
+
+/**
+ * 版本探测（合同：优先读 schema_version 表）：与引擎 getSchemaVersion 同一条 SQL
+ * （SELECT MAX(version)）；表缺失（抛 no such table）→ null，交由消息层走列探测口径；
+ * 表在但空 → 0（引擎同口径：没有已应用版本 = 基线未迁移）。
+ */
+function readSchemaVersion(db) {
+  let rows;
+  try {
+    rows = db.all('SELECT MAX(version) as version FROM schema_version');
+  } catch {
+    return null;
+  }
+  const value = rows[0]?.version;
+  return typeof value === 'number' ? value : 0;
+}
+
+/**
+ * 预检入口：缺列 → fail()（exit 1，人话文案）；列全 → 放行。
+ * 表不存在（PRAGMA 0 行）不算「旧 schema 缺列」工况 —— 放行给既有查询错误路径
+ * （no such table，exit 1）：那是「指错目录 / 全新空库」，不是「库太旧」，文案不同。
+ */
+function preflightSchema(db) {
+  const actualColumns = readTaskTableColumns(db);
+  if (actualColumns.length === 0) return;
+  const missing = missingProjectionColumns(PROJECTION_COLUMNS, actualColumns);
+  if (missing.length === 0) return;
+  fail(preflightMessage(readSchemaVersion(db), missing), 1);
+}
+
 /** 单页查询（rebuild 首条查询要单独跑，见 cmdRebuild；口径与 forEachDbRow 同一条 SQL）。 */
 const PAGE_SIZE = 100;
 
 function queryTaskPage(db, offset) {
+  // SELECT 列清单 = PROJECTION_COLUMNS（W5 预检的单一事实源，两处同步不再靠人眼）。
   return db.all(
-    `SELECT id, prompt, status, created_at, started_at, ended_at, priority, task_meta, instance_id
+    `SELECT ${PROJECTION_COLUMNS.join(', ')}
      FROM character_tasks
      WHERE status IN ('queued', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled')
      ORDER BY created_at, id
@@ -534,6 +639,7 @@ async function cmdRebuild(args, dataDir) {
   const sentinel = sentinelPathOf(dataDir);
   const domain = projectDirName(args.project);
   const db = await openReadonlyDb(dataDir);
+  preflightSchema(db); // W5 预检：缺列在 mkdir / 落哨兵 / 首条查询之前就拦（exit 1，人话文案）
   try {
     fs.mkdirSync(tasksDir, { recursive: true });
     // 哨兵在**首条查询成功之后**才落（SAC FIX6 · L1-M2）：坏库 / 表缺失这类查询期失败
@@ -622,6 +728,7 @@ async function cmdVerify(args, dataDir) {
   const tasksDir = tasksDirOf(dataDir, args.project);
   const domain = projectDirName(args.project);
   const db = await openReadonlyDb(dataDir);
+  preflightSchema(db); // W5 预检：旧 schema 库的「verify 全绿」是假阴性（渲染要缺列兜底），先拦
   try {
     const drift = [];
     let checked = 0;
@@ -694,6 +801,21 @@ function cmdNote(args, dataDir) {
 // 入口
 // ---------------------------------------------------------------------------
 
+/**
+ * W5 预检包装（list / show / note 用）：这三条原本不碰库，为预检连库 ——
+ * 开库（只读）→ 预检（缺列 exit 1）→ 跑命令 → 关库。rebuild / verify 自己开库，
+ * 在各自入口过预检，不走这里（避免二次开库）。
+ */
+async function withPreflight(dataDir, runCommand) {
+  const db = await openReadonlyDb(dataDir);
+  try {
+    preflightSchema(db);
+    return runCommand();
+  } finally {
+    db.close(); // 只读纪律：sql.js 内存库不 export，永不写回文件
+  }
+}
+
 const USAGE = `用法：node scripts/stratix-ledger.mjs <command> [args]
   list [--phase X]            列任务（taskId / phase / title，读投影目录）
   show <taskId>               打印该任务 md 全文
@@ -715,11 +837,13 @@ async function main() {
   //   活重建如实告知（让操作者知道此刻 list / verify 的读数可能正在被覆盖）。
   checkSentinel(dataDir);
   switch (command) {
+    // W5：五条命令全走预检。list / show / note 经 withPreflight 连库探测后再干活；
+    //   未知命令（default）不连库 —— 用法错误 exit 2 的语义不依赖库的状态。
     case 'list':
-      process.exit(cmdList(args, dataDir));
+      process.exit(await withPreflight(dataDir, () => cmdList(args, dataDir)));
       return;
     case 'show':
-      process.exit(cmdShow(args, dataDir));
+      process.exit(await withPreflight(dataDir, () => cmdShow(args, dataDir)));
       return;
     case 'rebuild':
       process.exit(await cmdRebuild(args, dataDir));
@@ -728,7 +852,7 @@ async function main() {
       process.exit(await cmdVerify(args, dataDir));
       return;
     case 'note':
-      process.exit(cmdNote(args, dataDir));
+      process.exit(await withPreflight(dataDir, () => cmdNote(args, dataDir)));
       return;
     default:
       process.stderr.write(`${USAGE}\n`);
