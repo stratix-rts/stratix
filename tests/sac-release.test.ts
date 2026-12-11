@@ -11,7 +11,7 @@
  * 冒烟失败重试用计数器假 curl：前 N 次 curl 恒红，之后恒绿 —— 覆盖
  * 「release 冒烟红 ⇒ 自动回滚 ⇒ 回滚冒烟绿」这条主链路。
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -249,6 +249,22 @@ describe('judgeSmoke（冒烟门禁三项判定）', () => {
       { api: { ok: false, detail: 'curl 失败' }, serviceProps: { activeState: 'active', subState: 'running', nRestarts: 0, mainPid: '1' }, nRestartsBefore: 0 },
     ]) as { ok: boolean; value: any }
     expect(res.value.ok).toBe(false)
+  })
+})
+
+describe('parseSmokeFullOutput（--full 门禁子进程输出解析）', () => {
+  test('抓「报告已写到」行后面的路径', () => {
+    const res = callPure('parseSmokeFullOutput', [
+      '[sac-smoke-full] a ✅ tools/list 49 件\n[sac-smoke-full] 报告已写到 reports/sac/runs/smoke-full-1.md\n[sac-smoke-full] 真机四项：4/4 绿｜清理：干净｜判定：PASS（退出码 0）\n',
+    ]) as { ok: boolean; value: unknown }
+    expect(res.ok).toBe(true)
+    expect(res.value).toBe('reports/sac/runs/smoke-full-1.md')
+  })
+
+  test('没有「报告已写到」行（脚本崩了）→ null，报告节里就没有指路行', () => {
+    const res = callPure('parseSmokeFullOutput', ['什么都没有\n']) as { ok: boolean; value: unknown }
+    expect(res.ok).toBe(true)
+    expect(res.value).toBeNull()
   })
 })
 
@@ -560,5 +576,214 @@ describe('sac-release.mjs 编排（release / smoke / rollback）', () => {
       SAC_RELEASE_CURL: '/bin/true',
     })
     expect(res.rc).toBe(2)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// --full 档接线（W8）：真机四项冒烟门禁
+//
+// sac-release 内部用 spawnSync 跑冒烟子进程 —— jest 同进程的 http mock 会被
+// spawnSync 阻塞饿死，所以绿路径用「独立子进程 mock MCP server」（异步 spawn，
+// 打印 PORT= 行）喂真 scripts/sac-smoke-full.mjs；红/跳过/回滚路径用替身探针
+// 脚本（打印「报告已写到 …」+ 指定退出码 / 触碰 marker 文件证明跑没跑）。
+// ---------------------------------------------------------------------------
+
+/** 独立 mock MCP 端点：全绿四拍链路（同 tests/sac-smoke-full.test.ts 的 greenTools 夹具形状）。 */
+const MOCK_MCP_SERVER_SRC = `import http from 'node:http'
+const TASK = 'task_mock_full_1'
+const REVIEW = 'task_mock_full_1_review'
+const REQUIRED = [
+  'stratix_task_enqueue', 'stratix_task_claim', 'stratix_task_heartbeat', 'stratix_task_complete',
+  'stratix_goal_get', 'stratix_goal_propose', 'stratix_goal_advance',
+]
+const TOOLS = [...REQUIRED, ...Array.from({ length: 33 }, (_, i) => 'stratix_misc_' + i)]
+const server = http.createServer((req, res) => {
+  let raw = ''
+  req.on('data', (c) => { raw += c })
+  req.on('end', () => {
+    const frame = JSON.parse(raw)
+    let body
+    if (frame.method === 'tools/list') {
+      body = { jsonrpc: '2.0', id: frame.id, result: { tools: TOOLS.map((name) => ({ name })) } }
+    } else {
+      const name = frame.params && frame.params.name
+      const args = (frame.params && frame.params.arguments) || {}
+      let data
+      switch (name) {
+        case 'stratix_driver_status': data = [{ driver: 'external:xunji', instance_id: 'wsp_sandbox' }]; break
+        case 'stratix_task_enqueue': data = { task_id: TASK, status: 'queued' }; break
+        case 'stratix_task_claim':
+          data = args.claim
+            ? {
+              identity: 'driver-fallback', task_id: TASK, worker_id: args.worker_id,
+              scope_token: 'st_mocktoken_abcdef123456', claim_epoch: 1,
+              workspace: { path: '/tmp/mock-wt', branch: 'stratix/' + TASK, baseCommit: 'a'.repeat(40) },
+              lease_until: Date.now() + 15 * 60 * 1000,
+            }
+            : { candidates: [{ task_id: TASK }], freeWorkers: 1 }
+          break
+        case 'stratix_task_complete': data = { task_id: TASK, status: 'completed', stage: 'delivered', claim_epoch: args.claim_epoch }; break
+        case 'stratix_task_list': data = { tasks: [{ taskId: REVIEW, goalTitle: '评审：对任务 ' + TASK }], next_cursor: null }; break
+        case 'stratix_task_cancel': data = { task_id: args.task_id, status: 'cancelled' }; break
+        case 'stratix_task_status': data = { task_id: args.task_id, status: args.task_id === REVIEW ? 'cancelled' : 'completed' }; break
+        default: data = {}
+      }
+      body = { jsonrpc: '2.0', id: frame.id, result: { structuredContent: { ok: true, data } } }
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  })
+})
+server.listen(0, '127.0.0.1', () => { process.stdout.write('PORT=' + server.address().port + '\\n') })
+`
+
+/** 异步拉起 mock MCP server，等 PORT= 行；用完必须 kill()（spawnSync 会饿死同进程 mock，独立子进程不会）。 */
+async function startMockMcp(dir: string): Promise<{ url: string; kill: () => void }> {
+  const server = path.join(dir, 'mock-mcp-server.mjs')
+  writeFileSync(server, MOCK_MCP_SERVER_SRC)
+  const child = spawn(NODE, [server], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let out = ''
+  const port = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`mock MCP server 没打印 PORT（stdout=${out}）`)), 5000)
+    child.on('exit', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`mock MCP server 提前退出 code=${code}（stdout=${out}）`))
+    })
+    child.stdout!.on('data', (chunk: Buffer) => {
+      out += chunk.toString()
+      const m = out.match(/PORT=(\d+)/)
+      if (m) {
+        clearTimeout(timer)
+        resolve(Number(m[1]))
+      }
+    })
+  })
+  return { url: `http://127.0.0.1:${port}/mcp`, kill: () => child.kill('SIGTERM') }
+}
+
+/** 冒烟脚本替身：打印「报告已写到 …」+ 指定退出码；给 marker 时先触碰它（证明有没有被真的执行）。 */
+function makeSmokeFullProbe(dir: string, opts: { rc: number; reportPath: string; marker?: string }): string {
+  const p = path.join(dir, `probe-smoke-full-rc${opts.rc}.mjs`)
+  writeFileSync(
+    p,
+    `import { writeFileSync } from 'node:fs'\n`
+    + (opts.marker ? `writeFileSync(${JSON.stringify(opts.marker)}, 'ran')\n` : '')
+    + `process.stdout.write('报告已写到 ${opts.reportPath}\\n')\n`
+    + `process.exit(${opts.rc})\n`,
+  )
+  chmodSync(p, 0o755)
+  return p
+}
+
+describe('sac-release.mjs --full 档接线（真机四项冒烟门禁）', () => {
+  let repo: string
+  let stubs: string
+
+  beforeEach(() => {
+    repo = makeRepo()
+    stubs = mkdtempSync(path.join(tmpdir(), 'sac-release-full-'))
+    makeFakeSystemctl(stubs)
+    makeFakeCurl(stubs)
+  })
+
+  afterEach(() => {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(stubs, { recursive: true, force: true })
+  })
+
+  test('smoke --full 绿：真机四项真跑（独立子进程 mock MCP 端点），报告含 --full 节且指路明细报告', async () => {
+    const mock = await startMockMcp(stubs)
+    try {
+      const out = path.join(stubs, 'report-smoke-full-green.md')
+      const env = baseEnv(repo, stubs, { STRATIX_MCP_URL: mock.url })
+      const res = run(NODE, [SCRIPT, 'smoke', '--full', '--out', out], repo, env)
+      expect(res.stderr).toBe('')
+      expect(res.rc).toBe(0)
+      const report = readFileSync(out, 'utf8')
+      expect(report).toContain('冒烟全绿（含真机四项）')
+      expect(report).toContain('## 3. 真机四项冒烟（--full）')
+      expect(report).toContain('判定：**PASS**（子进程退出码 0')
+      // 冒烟子进程自己的报告路径被解析出来并指路
+      expect(report).toMatch(/四项明细报告：`.*smoke-full-\d+\.md`/)
+      // --full 红时不该有的回滚节不存在；节号顺延正确
+      expect(report).not.toContain('## 4. 自动回滚')
+      expect(report).toContain('## 4. 留给人的提示')
+      expect(report).toContain('## 5. 口径与说明')
+      // 子进程真跑到交付：stdout 尾部（报告引用的代码块）含四项汇总
+      expect(report).toContain('真机四项：4/4 绿')
+    } finally {
+      mock.kill()
+    }
+  })
+
+  test('smoke --full 红：MCP 端点连不上 → 轻量三项绿但四项红，退出码 1', () => {
+    const out = path.join(stubs, 'report-smoke-full-dead.md')
+    const env = baseEnv(repo, stubs, { STRATIX_MCP_URL: 'http://127.0.0.1:1/mcp' })
+    const res = run(NODE, [SCRIPT, 'smoke', '--full', '--out', out], repo, env)
+    expect(res.rc).toBe(1)
+    const report = readFileSync(out, 'utf8')
+    expect(report).toContain('轻量冒烟绿，但真机四项冒烟红（--full）')
+    expect(report).toContain('## 3. 真机四项冒烟（--full）')
+    expect(report).toContain('判定：**FAIL**（子进程退出码 1')
+    // 轻量三项仍是绿的：红来自四项门禁，不是服务不可用
+    expect(report).toContain('NRestarts 未增')
+  })
+
+  test('smoke --full 轻量红 → 四项门禁整体跳过（冒烟子进程根本不跑），退出码 1', () => {
+    const marker = path.join(stubs, 'full-ran.marker')
+    const probe = makeSmokeFullProbe(stubs, { rc: 1, reportPath: '/tmp/should-not-appear.md', marker })
+    const out = path.join(stubs, 'report-smoke-full-skip.md')
+    const env = baseEnv(repo, stubs, {
+      SAC_FAKE_FAIL_FIRST: '99999',
+      SAC_RELEASE_SMOKE_FULL_SCRIPT: probe,
+    })
+    const res = run(NODE, [SCRIPT, 'smoke', '--full', '--out', out], repo, env)
+    expect(res.rc).toBe(1)
+    expect(existsSync(marker)).toBe(false)
+    const report = readFileSync(out, 'utf8')
+    expect(report).toContain('冒烟门禁红了')
+    expect(report).toContain('（跳过：轻量冒烟红 —— 服务不可用，真机四项没有可测的端点）')
+  })
+
+  test('release --full 四项红 → 发版失败并自动回滚到上一个 tag', () => {
+    const oldSha = git(repo, ['rev-parse', 'master']).stdout.trim()
+    tagAt(repo, 'v-old', '2026-01-01 00:00:00 +0000', oldSha)
+    writeFileSync(path.join(repo, 'c.txt'), 'third\n')
+    git(repo, ['add', '.'])
+    git(repo, ['commit', '-m', 'third'])
+    const probe = makeSmokeFullProbe(stubs, { rc: 1, reportPath: '/tmp/sac-smoke-full-failed.md' })
+    const out = path.join(stubs, 'report-release-full-red.md')
+    const env = baseEnv(repo, stubs, { SAC_RELEASE_SMOKE_FULL_SCRIPT: probe })
+    const res = run(NODE, [SCRIPT, 'release', '--version', 'v-t3', '--full', '--out', out], repo, env)
+    expect(res.rc).toBe(1)
+    const report = readFileSync(out, 'utf8')
+    expect(report).toContain('发版失败')
+    expect(report).toContain('真机四项冒烟红（--full，明细见 sac-smoke-full 的报告）')
+    expect(report).toContain('## 3. 真机四项冒烟（--full）')
+    expect(report).toContain('## 4. 自动回滚')
+    expect(report).toContain('已回滚到')
+    // 部署检出切回旧点；服务重启两次（发版 + 回滚）
+    expect(git(repo, ['rev-parse', 'HEAD']).stdout.trim()).toBe(oldSha)
+    const syslog = readFileSync(env.SAC_FAKE_SYSLOG, 'utf8')
+    expect((syslog.match(/restart/g) ?? []).length).toBe(2)
+  })
+
+  test('release --full 四项绿 → 发版成功，报告含明细报告指路且不回滚', () => {
+    const probe = makeSmokeFullProbe(stubs, { rc: 0, reportPath: '/tmp/sac-smoke-full-fake-report.md' })
+    const out = path.join(stubs, 'report-release-full-green.md')
+    const env = baseEnv(repo, stubs, { SAC_RELEASE_SMOKE_FULL_SCRIPT: probe })
+    const res = run(NODE, [SCRIPT, 'release', '--version', 'v-t4', '--full', '--out', out], repo, env)
+    expect(res.stderr).toBe('')
+    expect(res.rc).toBe(0)
+    const report = readFileSync(out, 'utf8')
+    expect(report).toContain('发版成功')
+    expect(report).toContain('冒烟全绿（含真机四项）')
+    expect(report).toContain('## 3. 真机四项冒烟（--full）')
+    expect(report).toContain('判定：**PASS**（子进程退出码 0')
+    expect(report).toContain('四项明细报告：`/tmp/sac-smoke-full-fake-report.md`')
+    expect(report).not.toContain('## 4. 自动回滚')
+    expect(report).toContain('## 4. 留给人的提示')
+    // 服务只重启一次（没有回滚）
+    expect((readFileSync(env.SAC_FAKE_SYSLOG, 'utf8').match(/restart/g) ?? []).length).toBe(1)
   })
 })
