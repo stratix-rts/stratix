@@ -19,7 +19,12 @@
  *   - 「结论」列只能是「可用」或「不用」；
  *   - 「可用」行的「许可」列必须整体落在白名单：CC0 / CC-BY / CC-BY-SA / OGA-BY / OGA-SA
  *     （前缀匹配，允许带版本号与 3.0+ 写法），出现 GPL 字样或非白名单档位一律拦下；
- *   - 「不用」行放行，只做计数。
+ *   - 「不用」行放行，只做计数；
+ *   - 各列里引用上游原文的「」引文：括号必须成对、直双引号必须成对、不得残留弯引号
+ *     （上游 HTML 里 `&quot;` 与弯引号混用，自动转换容易留下残渣）。
+ *
+ * 归一化顺序（**要紧**）：许可列先做实体 / 引号 / 省略号归一，**再**按分隔符切档位。
+ * 先切后归一会把 `…` 留在记号里，既切不出档位、也比不上游原文，产生假阳性 mismatch。
  *
  * 本脚本**不联网**，只读本仓一个文件；`--selftest` 模式下连仓库文件都不读。
  */
@@ -122,15 +127,91 @@ export function parseLedger(text) {
   return { rows, skipped };
 }
 
+/** HTML 实体对照表（台账里可能出现的那些；数值实体另走 decodeHtmlEntities）。 */
+const HTML_ENTITIES = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  ensp: ' ',
+  emsp: ' ',
+  thinsp: ' ',
+  hellip: '…',
+  mdash: '—',
+  ndash: '–',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+};
+
+/**
+ * 解码 HTML 实体：命名实体查表，数值实体（`&#NN;` / `&#xHH;`）走码点。
+ * @param {string} text
+ * @returns {string}
+ */
+export function decodeHtmlEntities(text) {
+  return String(text ?? '').replace(
+    /&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g,
+    (match, name) => {
+      if (name[0] === '#') {
+        const code =
+          name[1] === 'x' || name[1] === 'X'
+            ? Number.parseInt(name.slice(2), 16)
+            : Number.parseInt(name.slice(1), 10);
+        if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return match;
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return match;
+        }
+      }
+      const key = name.toLowerCase();
+      return Object.prototype.hasOwnProperty.call(HTML_ENTITIES, key)
+        ? HTML_ENTITIES[key]
+        : match;
+    },
+  );
+}
+
+/**
+ * 归一化许可列文本：**实体 → 引号样式 → 省略号**，最后才轮到切分。
+ *
+ * 顺序不能倒：上游 HTML 里 `&quot;` / `&ldquo;` / `…` 混用，
+ * 自动转换到台账时可能留下未解码实体、弯引号、以及 U+2026 省略号。
+ * 若先按分隔符切分、后归一化，省略号会留在记号里——既切不出档位、
+ * 也比不上游原文，于是报出**假阳性** mismatch。归一化必须先于切分。
+ *
+ * @param {string} cell
+ * @returns {string}
+ */
+export function normalizeLicenseCell(cell) {
+  let s = decodeHtmlEntities(cell);
+  // 弯引号 → 直引号
+  s = s.replace(/[‘’‚‛′]/g, "'").replace(/[“”„‟″]/g, '"');
+  // 省略号 → 三个点（U+2026 / U+22EF / 中文连用句点）
+  s = s.replace(/[…⋯]/g, '...').replace(/。{2,}/g, '...');
+  // 零宽与不换行空格
+  s = s.replace(/[\u00a0\u200b\u200c\u200d\u2060\ufeff]/g, ' ');
+  return s.trim();
+}
+
 /**
  * 把许可列按分隔符切成档位记号。
+ *
+ * 切分前一定先过 `normalizeLicenseCell`；省略号（`…` / `...`）也是分隔符，
+ * 这样「CC-BY-SA 3.0 … 某档」这种写法里的每一档都会被独立判定，
+ * 而不是被前面的档位前缀顺带放行。
+ *
  * @param {string} cell
  * @returns {string[]}
  */
 export function splitLicenseTokens(cell) {
-  return cell
-    .split(/[/、，,;；]|\s+and\s+/i)
-    .map((token) => token.trim())
+  return normalizeLicenseCell(cell)
+    .split(/[/、，,;；]|\s+and\s+|\.\.\./i)
+    .map((token) => token.replace(/^[\s"']+|[\s"']+$/g, '').trim())
     .filter((token) => token.length > 0);
 }
 
@@ -158,13 +239,13 @@ export function matchWhitelist(token) {
  */
 export function checkLicenseCell(cell, label) {
   const problems = [];
-  const value = (cell || '').trim();
+  const value = normalizeLicenseCell(cell);
 
   if (/gpl/i.test(value)) {
     problems.push(`${label}：「可用」行的许可列出现 GPL 字样（原文「${value}」），GPL 档不收`);
   }
 
-  const tokens = splitLicenseTokens(value);
+  const tokens = splitLicenseTokens(cell);
   if (tokens.length === 0) {
     problems.push(`${label}：「可用」行的许可列没有可识别的档位`);
     return problems;
@@ -176,6 +257,47 @@ export function checkLicenseCell(cell, label) {
       `${label}：许可档位「${token}」不在白名单（${WHITELIST.join(' / ')}）`,
     );
   }
+  return problems;
+}
+
+/**
+ * 校验各列里引用上游原文的「」引文：
+ *   - 「」必须成对闭合（自动转换常把闭引号吃掉）；
+ *   - 引文里不得残留弯引号（弯引号一律归一为直引号）；
+ *   - 引文里的直双引号必须成对——上游原文的 `"..."` 是一对，
+ *     只剩半个引号就是转换残渣。
+ * @param {string[]} cells
+ * @param {string} label
+ * @returns {string[]}
+ */
+export function checkQuotedSegments(cells, label) {
+  const problems = [];
+  cells.forEach((cell, index) => {
+    const text = cell || '';
+    const open = (text.match(/「/g) || []).length;
+    const close = (text.match(/」/g) || []).length;
+    if (open !== close) {
+      problems.push(
+        `${label}：第 ${index + 1} 列的引用括号不成对（「×${open} / 」×${close}），上游原文引号必须成对闭合`,
+      );
+    }
+    const re = /「([^」]*)」/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const segment = m[1];
+      if (/[‘’‚‛′“”„‟″]/.test(segment)) {
+        problems.push(
+          `${label}：第 ${index + 1} 列的引文里残留弯引号，样式要归一为直引号`,
+        );
+      }
+      const straight = (segment.match(/"/g) || []).length;
+      if (straight % 2 !== 0) {
+        problems.push(
+          `${label}：第 ${index + 1} 列的引文里直双引号不成对（${straight} 个），上游原文的成对引号不能只留一半`,
+        );
+      }
+    }
+  });
   return problems;
 }
 
@@ -210,6 +332,8 @@ export function validateRow(row) {
   if (verdict === VERDICT_USABLE) {
     problems.push(...checkLicenseCell(cells[3] || '', label));
   }
+
+  problems.push(...checkQuotedSegments(cells, label));
 
   return problems;
 }
@@ -295,6 +419,31 @@ export function selftest() {
       name: '表头行与分隔行不计入解析行数',
       expect: 'rows:1',
       text: `${header}\n| [LPC] Terrains | bluecarrot16 | https://opengameart.org/content/lpc-terrains | CC-BY-SA 3.0 | 可用 | 地形层 | 依据 |`,
+    },
+    {
+      name: '许可列的省略号归一后再切分（尾随「…」不得造成假阳性 mismatch）',
+      expect: 'pass',
+      text: `${header}\n| [LPC] Terrains | bluecarrot16 | https://opengameart.org/content/lpc-terrains | CC-BY-SA 3.0 … | 可用 | 地形层 | 上游原文抄录 |`,
+    },
+    {
+      name: '许可列的省略号后面藏着非白名单档位（必须拦下）',
+      expect: 'block',
+      text: `${header}\n| 某包 | 某作者 | https://example.invalid/x | CC-BY-SA 3.0 … Permission granted by author | 可用 | 建筑层 | 省略号后那档要被独立判定 |`,
+    },
+    {
+      name: '许可列的 HTML 实体与弯引号归一（&quot; / &ldquo;）',
+      expect: 'pass',
+      text: `${header}\n| [LPC] Terrains | bluecarrot16 | https://opengameart.org/content/lpc-terrains | &quot;CC-BY-SA 4.0&quot; / &ldquo;CC-BY-SA 3.0&rdquo; | 可用 | 地形层 | 上游原文抄录 |`,
+    },
+    {
+      name: '引文里直双引号不成对（必须拦下）',
+      expect: 'block',
+      text: `${header}\n| [LPC] Walls | bluecarrot16 | https://opengameart.org/content/lpc-walls | CC-BY-SA 3.0 | 可用 | 建筑层 | 署名原文：「"[LPC] Walls" by bluecarrot16, "See CREDITS-walls.txt」 |`,
+    },
+    {
+      name: '引文括号不成对（必须拦下）',
+      expect: 'block',
+      text: `${header}\n| [LPC] Walls | bluecarrot16 | https://opengameart.org/content/lpc-walls | CC-BY-SA 3.0 | 可用 | 建筑层 | 署名原文：「"[LPC] Walls" by bluecarrot16. See CREDITS-walls.txt |`,
     },
   ];
 
