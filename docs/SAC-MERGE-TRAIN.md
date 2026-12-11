@@ -31,13 +31,15 @@ node scripts/sac-merge-train.mjs \
 | `--branches` | 分支列表，逗号分隔，**按给定顺序**逐条合并 |
 | `--out` | markdown 报告输出路径，必填（父目录自动建） |
 | `--push` | 全绿后才 `git push origin HEAD` + `gh pr create --base master --fill` |
+| `--final-review` | 波级跨模型终评（W6，**缺省开**，给这个 flag 等于显式确认） |
+| `--skip-final-review` | 显式跳过终评（报告写明这轮没有终评背书，跳过 = 人签字放行） |
 
 退出码：
 
 | 码 | 含义 |
 |---|---|
 | 0 | 全部成功（含「已合入自动跳过」；没请求 push 时也算成功） |
-| 1 | 有失败：合并冲突 / 门禁红 / `diff --check` 红 / 分支不存在 / 工作区不干净 / push 没推成 |
+| 1 | 有失败：合并冲突 / 门禁红 / `diff --check` 红 / 分支不存在 / 工作区不干净 / push 没推成 / 终评拦截（`request_changes`、verdict 读不出、CC 调用失败） |
 | 2 | 用法错误 |
 
 `gh` 不存在或开 PR 失败**只写进报告**，不改退出码（合同原话：不影响退出码逻辑）。
@@ -60,7 +62,14 @@ for 分支 in --branches（串行）：
             任一红 → 记红的门禁 → 停
 全绿后：
     git diff --check <base>..HEAD
-    --push 时：git push origin HEAD；再 gh pr create --base master --fill
+    波级跨模型终评（W6，--skip-final-review 可跳）：
+        写 brief（本轮 diff + 切片清单与逐切片 stat + 验收点 + verdict 行合同）
+        CC 无头起终评（复用 tmp/sac/cc-run.sh 调用形态，模型 STRATIX_FINAL_REVIEW_MODEL，缺省 MiniMax-M3.1-Flash）
+        verdict approve        → 放行
+        request_changes        → 停车：findings 摘要进 stdout 与报告，没有 push
+        verdict 读不出 / CC 挂 → 停车（宁可拦错、不可放错）
+        终评报告落 <repo>/reports/sac/REVIEW-final-<日期>.md（同日重跑撞名加 -run-<时刻>[-<序>] 后缀）
+    --push 时：git push origin HEAD；再 gh pr create --base master --fill（终评没放行就不走这步）
 ```
 
 - **冲突不自动解**：脚本只记下 `git diff --name-only --diff-filter=U` 的清单，然后 `git merge --abort`
@@ -73,6 +82,12 @@ for 分支 in --branches（串行）：
 - **门禁串行**：一条红就停，不跑后面的分支。合并提交留在目标检出上（可人工回退）。
 - **幂等**：`git merge-base --is-ancestor <分支> HEAD` 为真就跳过这条分支。
   所以中断后重跑 = 接着上次的地方继续。
+- **波级终评（W6 · 合同 `specs/W6-final-review-in-train.md`）**：今天每波手动排终评（R5/R6/R7 模式），
+  现在内建进列车——切片全合入后、进 master（push / PR）前自动跑一轮**跨模型快评**（只验本轮 diff
+  闭环：交付物在 diff 里、没越界、测试随代码走、没有一眼破损）。`verdict: approve` 才放行；
+  `request_changes` / verdict 读不出 / CC 调用失败都停车不 push。终评是 LLM 调用（非 CPU 密集），
+  **不占 `SAC_CPU_LOCK`**。评审员不改文件不提交，终评报告由列车脚本从 CC 输出装配。
+  合并 / 幂等 / 门禁 / 冲突语义一概没动（_30 只加步骤）。
 
 ## 4. 环境变量
 
@@ -87,19 +102,29 @@ for 分支 in --branches（串行）：
 | `SAC_MT_RETRY_MAX` | `2` | 瞬时失败（429 / 网络）重试次数 |
 | `SAC_MT_RETRY_DELAY_MS` | `60000` | 重试间隔 |
 | `SAC_MT_TAIL_LINES` | `20` | 报告里每条命令保留的输出尾行数 |
+| `STRATIX_FINAL_REVIEW_MODEL` | `MiniMax-M3.1-Flash` | 终评模型覆盖（W6） |
+| `STRATIX_FINAL_REVIEW_CMD` | 未设（真调 `claude -p … --output-format json`） | 代替终评 CC 无头命令。给端到端用例注入 mock 用，生产不要设 |
+| `STRATIX_FINAL_REVIEW_REPORT` | `<repo>/reports/sac/REVIEW-final-<日期>.md` | 终评报告路径覆盖 |
+| `SAC_MT_FINAL_REVIEW_TIMEOUT_SEC` | `7200` | 终评 CC 调用超时秒数 |
+| `SAC_MT_FINAL_REVIEW_DIFF_LINES` | `2000` | 终评 brief 内嵌 diff 的最大行数（超出部分让评审员自己跑 git 看） |
 
 门禁命令替换项是给端到端用例用的（把门禁换成恒绿 / 恒红的假命令），生产上不要设。
+终评命令替换项同理：测试注入 mock，不真调 CC。
 
 ## 5. 报告长什么样
 
-报告（`--out` 指的那个文件）有五节：
+报告（`--out` 指的那个文件）有六节：
 
-- **§0 结论** —— 合入 / 跳过 / 失败各几条、最终头、收尾状态。
+- **§0 结论** —— 合入 / 跳过 / 失败各几条、最终头、终评结论一行、收尾状态。
 - **§1 合并顺序与结果** —— 一行一条：分支、分支头、状态、合并提交、冲突文件数。
 - **§2 逐条明细** —— 每条分支的状态、说明、冲突文件清单、冲突合同查表段（命中合同全文 / 无合同需副驾裁决）、合并命令输出尾部、门禁结果表（命令 / 退出码 / 耗时 / 输出尾部）。
 - **§3 收尾** —— `diff --check`、push、PR 三段的结果与输出尾部。
-- **§4 留给人的提示** —— 冲突要人工解哪些、哪个门禁红、哪些分支没处理、推没推出去。
-- **§5 口径与说明** —— 这次用的命令口径与环境。
+- **§4 跨模型终评（W6）** —— 终评状态（approve / request_changes / 读不出 / 没做成 / 跳过）、模型与命令、范围与 diff 行数、verdict 原始行、findings 摘要、stderr 尾部；指向 `reports/sac/REVIEW-final-<日期>.md` 全文。
+- **§5 留给人的提示** —— 冲突要人工解哪些、哪个门禁红、终评拦截怎么处理、哪些分支没处理、推没推出去。
+- **§6 口径与说明** —— 这次用的命令口径与环境。
+
+终评另有自己的全文报告：`<repo>/reports/sac/REVIEW-final-<日期>.md`（verdict / 切片清单 /
+findings / 终评员原始输出 / stderr 尾部；brief 全文以 `.brief.md` 并排落盘）。
 
 ## 6. 边界与注意
 
@@ -121,3 +146,6 @@ npx jest tests/sac-merge-train.test.ts --runInBand
 
 用临时 git 仓库当靶子（不依赖真实 stratix 仓库）：三分支一冲突一正常、全绿、
 幂等重跑、门禁红、分支不存在、`--push` 撞 master —— 断言报告内容与退出码。
+波级终评三路（W6）：缺省触发且 approve 放行（既有全绿语义不变）、`--skip-final-review`
+整步不跑、`request_changes` / verdict 读不出拦停下不 push —— CC 调用全程用注入的 mock
+（`STRATIX_FINAL_REVIEW_CMD`），不真调。
