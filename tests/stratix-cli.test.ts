@@ -756,10 +756,17 @@ describe('status（运维一屏）', () => {
 // ---------------------------------------------------------------------------
 
 describe('错误路径', () => {
-  test('连接拒绝 → exit 1 人话指路', async () => {
-    const res = await runCli(['status'], { env: { STRATIX_MCP_URL: 'http://127.0.0.1:9/mcp' } })
+  test('连接拒绝 → exit 1 人话指路（带真实 errno）', async () => {
+    // 先开再关一个端口：保证这是个真的没有监听、connect 必吃 RST 的端口
+    const victim = http.createServer()
+    await new Promise<void>((resolve) => victim.listen(0, '127.0.0.1', resolve))
+    const addr = victim.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    await new Promise<void>((resolve) => victim.close(() => resolve()))
+    const res = await runCli(['status'], { env: { STRATIX_MCP_URL: `http://127.0.0.1:${port}/mcp` } })
     expect(res.rc).toBe(1)
     expect(res.stderr).toContain('连不上 MCP 端点')
+    expect(res.stderr).toContain('ECONNREFUSED')
     expect(res.stderr).toContain('STRATIX_MCP_URL')
   })
 

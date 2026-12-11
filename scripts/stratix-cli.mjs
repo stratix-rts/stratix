@@ -249,7 +249,13 @@ async function rpc(method, params) {
       signal: AbortSignal.timeout(timeoutMs()),
     })
   } catch (err) {
-    const cause = err?.cause?.code ?? err?.code ?? ''
+    // undici 的连接失败裹在 cause 里；多地址（happy-eyeballs）时是 AggregateError，
+    // 真正的 errno 在 cause.errors[].code —— 取第一个能说明白的。
+    const cause = err?.cause?.code
+      ?? err?.cause?.errors?.find((e) => e?.code)?.code
+      ?? err?.cause?.message
+      ?? err?.code
+      ?? ''
     if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
       die(`MCP 请求超时（${timeoutMs()}ms）：${mcpUrl()} —— 服务卡住了？稍后重试或查服务端日志`)
     }
