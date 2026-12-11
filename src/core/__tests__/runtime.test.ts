@@ -7,6 +7,7 @@
  */
 
 import { emitCommand, emitWorldEvent, onState, onWorldEvent, resetBus, type Unsubscribe } from '../bus';
+import { createMissionManager } from '../mission';
 import type { MissionDecompositionSpec } from '../mission/machine';
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../runtime';
 import { createStore, type CoreStore } from '../store';
@@ -1088,6 +1089,37 @@ describe('HudCommand task.assign + createMission', () => {
     // 任务挂着这条任务单 —— 回报链的钥匙就是它。
     const task = store.getState().tasks?.find((t) => t.characterId === 'ch-1');
     expect(task?.missionId).toBe(missions[0].id);
+  });
+
+  // @since task_1797009318241_10 验收条目 4：返修回路 —— 给待复核的编组任务继续派任务
+  //   ⇒ 拉回 running，并记一条含新任务 id 的检查点（不取消不重建）。
+  test('返修回路：给待复核的编组任务派任务 ⇒ 拉回 running 并写检查点（含新任务 id）', () => {
+    const { store, stop } = harnessWithCharacter();
+    cleanups.push(stop);
+
+    emitCommand({ type: 'mission.create', title: '要返修的活儿', unitIds: ['u1'] });
+    const missionId = store.getState().missions[0].id;
+    emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
+    expect(store.getState().missions[0].phase).toBe('running');
+
+    // 任务完成回报那一拍：编组任务落待复核（awaiting_review）。
+    createMissionManager({ store }).settleMission(missionId);
+    expect(store.getState().missions[0].phase).toBe('awaiting_review');
+
+    // 返修：继续派一条挂在这条编组任务上的任务 ⇒ 拉回 running。
+    emitCommand({
+      type: 'task.assign',
+      characterId: 'ch-1',
+      prompt: '返修 R1',
+      missionId,
+    });
+    expect(store.getState().missions[0].phase).toBe('running');
+
+    // 检查点内容含新任务 id（父会话复核时能回看返修链）。
+    const task = store.getState().tasks?.find((item) => item.missionId === missionId);
+    expect(task).toBeDefined();
+    const notes = (store.getState().missions[0].checkpoints ?? []).map((item) => item.note);
+    expect(notes.some((note) => note.includes(task!.id))).toBe(true);
   });
 
   test('createMission 缺省 → 不立单（既有派工路径一字未改）', () => {

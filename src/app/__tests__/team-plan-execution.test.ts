@@ -151,7 +151,8 @@ function makeHarness(overrides: HarnessOptions = {}) {
     onMissionSettled: (record) => {
       settledMissions.push(record);
       if (!record.missionId) return;
-      if (record.status === 'completed') missions.completeMission(record.missionId);
+      // @since task_1797009318241_10：completed 只落待复核（awaiting_review），关单是显式动作。
+      if (record.status === 'completed') missions.settleMission(record.missionId);
       else missions.cancelMission(record.missionId);
     },
     ...(sessions ? { sessions } : {}),
@@ -402,8 +403,9 @@ test('driver approve_merge 后真实 G2 与租约收尾一次，CharacterTask/Mi
     expect(harness.settledMissions).toEqual([
       expect.objectContaining({ id: taskId, missionId: started.childMissionIds.implement, status: 'completed' }),
     ]);
+    // @since task_1797009318241_10：任务完成只把编组任务推到待复核，关单是复核后的显式动作。
     expect(harness.store.getState().missions.find((mission) => mission.id === started.childMissionIds.implement)?.phase)
-      .toBe('done');
+      .toBe('awaiting_review');
     const taskSession = harness.store.getState().sessions?.find((session) =>
       session.kind === 'task_run' && session.refId === taskId);
     const missionSession = harness.store.getState().sessions?.find((session) =>

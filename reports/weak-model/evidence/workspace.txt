@@ -1,0 +1,93 @@
+$ pwd
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797009318241_10/worktree
+
+$ git rev-parse --abbrev-ref HEAD
+stratix/task_1797009318241_10
+
+$ git rev-parse --short HEAD
+0a567e2e
+
+$ git diff --stat
+ packages/task-engine/src/mission-machine.ts        |  28 +++-
+ packages/task-engine/src/mission-queue.ts          |   4 +
+ packages/task-engine/src/types.ts                  |  25 ++-
+ packages/task-engine/tests/decomposition.test.ts   |   3 +
+ packages/task-engine/tests/mission-machine.test.ts |  38 ++++-
+ packages/task-engine/tests/mission-queue.test.ts   |  20 +++
+ src/app/__tests__/task-service.test.ts             |   8 +-
+ src/app/__tests__/team-plan-execution.test.ts      |   6 +-
+ src/app/main/main-entry.ts                         |   4 +-
+ .../__tests__/mission-completion-guard.test.ts     |  48 ++++--
+ src/core/__tests__/mission-unlock.test.ts          |   3 +-
+ src/core/__tests__/mission.test.ts                 |  87 +++++++---
+ src/core/__tests__/runtime.test.ts                 |  32 ++++
+ src/core/mission/manager.ts                        |  78 ++++++++-
+ src/core/runtime.ts                                |  16 +-
+ .../__tests__/task-board-catalog-backlog.test.ts   |   4 +-
+ src/hud/__tests__/task-board.test.ts               |   4 +-
+ src/hud/panels/agent-catalog.ts                    |   1 +
+ src/hud/panels/log-catalog.ts                      |   2 +
+ src/hud/panels/mission-confirm.ts                  |   1 +
+ src/hud/panels/session-catalog.ts                  |   1 +
+ src/hud/screens/status-catalog.ts                  |   9 +-
+ .../mcp/__tests__/governance.test.ts               |  37 +++++
+ src/stratix-gateway/mcp/__tests__/mission.test.ts  |  47 +++++-
+ .../mcp/__tests__/requirement-gate-tools.test.ts   |  10 +-
+ src/stratix-gateway/mcp/tools/governance.ts        |  37 ++++-
+ src/stratix-gateway/mcp/tools/mission.ts           |  72 +++++---
+ src/stratix-gateway/mcp/tools/world.ts             |  12 +-
+ .../service/__tests__/mission-report.test.ts       | 185 +++++++++++++++++++--
+ .../__tests__/requirement-gate-wiring.test.ts      |  25 ++-
+ .../service/__tests__/session-wiring.test.ts       |   4 +-
+ .../service/__tests__/world-persist.test.ts        |   7 +
+ src/stratix-gateway/service/mission-report.ts      |  22 ++-
+ src/stratix-gateway/service/stratix-service.ts     |   6 +-
+ src/stratix-gateway/service/world-snapshot.ts      |  15 +-
+ 35 files changed, 759 insertions(+), 142 deletions(-)
+
+$ git status --short
+ M packages/task-engine/src/mission-machine.ts
+ M packages/task-engine/src/mission-queue.ts
+ M packages/task-engine/src/types.ts
+ M packages/task-engine/tests/decomposition.test.ts
+ M packages/task-engine/tests/mission-machine.test.ts
+ M packages/task-engine/tests/mission-queue.test.ts
+ M src/app/__tests__/task-service.test.ts
+ M src/app/__tests__/team-plan-execution.test.ts
+ M src/app/main/main-entry.ts
+ M src/core/__tests__/mission-completion-guard.test.ts
+ M src/core/__tests__/mission-unlock.test.ts
+ M src/core/__tests__/mission.test.ts
+ M src/core/__tests__/runtime.test.ts
+ M src/core/mission/manager.ts
+ M src/core/runtime.ts
+ M src/hud/__tests__/task-board-catalog-backlog.test.ts
+ M src/hud/__tests__/task-board.test.ts
+ M src/hud/panels/agent-catalog.ts
+ M src/hud/panels/log-catalog.ts
+ M src/hud/panels/mission-confirm.ts
+ M src/hud/panels/session-catalog.ts
+ M src/hud/screens/status-catalog.ts
+ M src/stratix-gateway/mcp/__tests__/governance.test.ts
+ M src/stratix-gateway/mcp/__tests__/mission.test.ts
+ M src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts
+ M src/stratix-gateway/mcp/tools/governance.ts
+ M src/stratix-gateway/mcp/tools/mission.ts
+ M src/stratix-gateway/mcp/tools/world.ts
+ M src/stratix-gateway/service/__tests__/mission-report.test.ts
+ M src/stratix-gateway/service/__tests__/requirement-gate-wiring.test.ts
+ M src/stratix-gateway/service/__tests__/session-wiring.test.ts
+ M src/stratix-gateway/service/__tests__/world-persist.test.ts
+ M src/stratix-gateway/service/mission-report.ts
+ M src/stratix-gateway/service/stratix-service.ts
+ M src/stratix-gateway/service/world-snapshot.ts
+?? docs/MISSION-LIFECYCLE.md
+?? reports/weak-model/evidence/full-jest-summary.txt
+?? reports/weak-model/evidence/gate1-engine-mission.txt
+?? reports/weak-model/evidence/gate2-engine-test.txt
+?? reports/weak-model/evidence/gate3-gateway-mission.txt
+?? reports/weak-model/evidence/gate4-architecture.txt
+?? reports/weak-model/evidence/gate5-typecheck-app.txt
+?? reports/weak-model/evidence/symlink.txt
+?? reports/weak-model/evidence/workspace.txt
+?? reports/weak-model/task_1797009318241_10.md

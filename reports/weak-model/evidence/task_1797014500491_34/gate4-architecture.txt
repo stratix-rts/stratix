@@ -1,0 +1,54 @@
+PASS src/architecture/__tests__/architecture-laws.test.ts (5.256 s)
+  扫描器自测（注入的违规必须被抓到）
+    ✓ LAW-1：hud 直接 import world 被抓到 (1 ms)
+    ✓ LAW-2：core 直读 fs / 用全局 fetch、document 被抓到
+    ✓ LAW-3：core 里出现 pixelfx 的名字被抓到 (1 ms)
+    ✓ LAW-4：同时认识两条管线的文件被抓到
+    ✓ LAW-5：契约名第二处独立定义被抓到
+    ✓ LAW-5：转发（re-export）不算漂移，不误报
+  本仓架构铁律现状
+    ✓ 扫描器覆盖全部五条铁律
+    ✓ 铁律 LAW-1：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-2：未豁免违规为 0（有违规 = 测试失败） (1 ms)
+    ✓ 铁律 LAW-3：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-4：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 铁律 LAW-5：未豁免违规为 0（有违规 = 测试失败）
+    ✓ 豁免账本账实一致：账本里的每条都还对应着一条真实违规 (1 ms)
+    ✓ 豁免账本没有重复键
+
+PASS src/architecture/__tests__/task-engine-boundary.test.ts
+  @stratix/task-engine architecture boundary
+    ✓ contains no platform, DOM, IO or other Stratix layer dependency (27 ms)
+    ✓ re-exports the same task and mission machine implementations
+    ✓ reuses package delivery gates and result parsing in app compatibility exports
+
+PASS src/architecture/__tests__/command-parity.test.ts
+  架构铁律：界面命令与 MCP 工具对等矩阵（mission_1796653799586_19）
+    ✓ HudCommand 的每个 type 在账本里恰好登记一次（新增命令不登记就红） (1 ms)
+    ✓ MCP 源码里派发了的命令必须登记为 COVERED（补了工具不改账本就红） (1 ms)
+    ✓ 登记为 COVERED 的命令必须有 MCP 对应：源码里的 type 字面量，或账本点名的工具真实存在 (4 ms)
+    ✓ UI_ONLY 与 GAP 都必须写原因；GAP 必须挂后续编组任务 (1 ms)
+    ✓ docs/COMMAND-PARITY.md 的矩阵表与账本逐行一致，统计行不过期
+    ✓ 取数器只认真源码：注释与普通字符串里的 type: 不算，__tests__ 不算，找不到 HudCommand 就抛错 (7 ms)
+
+PASS src/architecture/__tests__/repo-ignore-rules.test.ts
+  仓根 .gitignore 忽略规则（mission_1796618059913_144 / 原 LRA task_287）
+    __fixtures__/ 下的 .log 样本不被忽略（不需要 git add -f）
+      ✓ src/app/services/cli-transport/adapters/__fixtures__/sample/x.log (19 ms)
+    运行期日志仍被忽略
+      ✓ logs/x.log (16 ms)
+      ✓ npm-debug.log.1 (15 ms)
+      ✓ tmp/x.log (12 ms)
+
+PASS src/architecture/__tests__/lint-waivers.test.ts
+  lint 豁免账本（QA-03）
+    ✓ 账本里的每条豁免都写清了理由与后续处置 (1 ms)
+    ✓ 编号不重复
+    ✓ 配置里的每处豁免都在账本里登记了（未登记豁免 ⇒ 失败）
+    ✓ 账本里没有过期条目（配置已收掉 ⇒ 失败，提示去删账本条目）
+
+Test Suites: 5 passed, 5 total
+Tests:       31 passed, 31 total
+Snapshots:   0 total
+Time:        5.84 s, estimated 6 s
+Ran all test suites matching /src\/architecture/i.

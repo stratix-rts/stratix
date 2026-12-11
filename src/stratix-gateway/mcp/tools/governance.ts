@@ -29,6 +29,7 @@ import {
   type CharacterTask,
   type MissionPhase,
   type MissionView,
+  type ProjectInstanceId,
   type WorldState,
 } from '../../../core/types';
 import { optionalInteger, optionalString } from '../args';
@@ -77,7 +78,22 @@ function confirmableReady(queue: MissionQueue): readonly MissionView[] {
   return queue.ready.filter((mission) => !mission.decomposition);
 }
 
-function readyData(queue: MissionQueue) {
+/**
+ * 待复核（awaiting_review）的编组任务清单（@since task_1797009318241_10）——
+ * 活儿干完了、等着父会话复核（合并 / 发版验证）的那一批。
+ * why 单列一段而不是塞进 ready：复核**不是** worker 的活在制 —— 它不占 WIP 名额，
+ * 也不该混进「可开工」的队列里让人误派活；它是一批「等人拍板」的条目，如实单列。
+ */
+function awaitingReviewMissions(
+  missions: readonly MissionView[],
+  instanceId: ProjectInstanceId,
+): readonly MissionView[] {
+  return filterInstanceScope(missions, instanceId).filter(
+    (mission) => mission.phase === 'awaiting_review',
+  );
+}
+
+function readyData(queue: MissionQueue, awaitingReview: readonly MissionView[]) {
   const items = confirmableReady(queue);
   return {
     instance_id: queue.instanceId,
@@ -86,6 +102,11 @@ function readyData(queue: MissionQueue) {
     capacity_available: Math.max(0, queue.limit - queue.inProgress),
     returned: items.length,
     items: items.map(missionItem),
+    // 待复核段（@since task_1797009318241_10）：不占在制名额、不在 ready 队列里，单列如实报。
+    awaiting_review: {
+      count: awaitingReview.length,
+      items: awaitingReview.map(missionItem),
+    },
   };
 }
 
@@ -99,6 +120,7 @@ export const missionReadyTool: ToolSpec = {
     '何时用：选择下一条应确认的 pending mission，或确认当前在制是否已满。',
     '何时不用：查单条任务详情用 stratix_mission_status；查项目完整进度用 stratix_copilot_status。',
     '边界：只读且按 instance_id 隔离；只返回依赖已满足的 pending，按 P0→P3、createdAt、id 稳定排序。',
+    '待复核段（awaiting_review）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务单列 —— 它们不占在制名额（in_progress 只数 confirmed / running），也不在就绪队列里；复核过了用 stratix_mission_complete 显式关单。',
     '已拆解的父任务（带 decomposition 记录）不在队列里 —— 它的活已分给子任务，自己只做聚合验收；要确认开工的是它的 pending 子任务（用 stratix_mission_status 读 children）。',
     'wip_limit 缺省 2，可为 0..100；在制达到上限时 items 为空，并如实返回 in_progress 与 wip_limit，不改任何任务状态。',
     '错误：invalid_arguments / internal_error。',
@@ -118,8 +140,10 @@ export const missionReadyTool: ToolSpec = {
   readOnly: true,
   handler: (args, host) => {
     const state = host.getWorldState();
-    const queue = buildMissionQueue(state.missions, readInstanceId(args, state), readWipLimit(args));
-    return toToolResult({ ok: true, data: readyData(queue) });
+    const instanceId = readInstanceId(args, state);
+    const queue = buildMissionQueue(state.missions, instanceId, readWipLimit(args));
+    const awaitingReview = awaitingReviewMissions(state.missions, instanceId);
+    return toToolResult({ ok: true, data: readyData(queue, awaitingReview) });
   },
 };
 
@@ -462,6 +486,7 @@ export const copilotStatusTool: ToolSpec = {
   order: 10.2,
   description: [
     '一次读取一个项目实例的副驾进度摘要：ready/running/blocked/done、在制、driver、最近交付与风险。',
+    'awaiting_review 段（@since task_1797009318241_10）：活儿干完、等着父会话复核（合并 / 发版验证）的编组任务 —— 单列一档，不并进 running（不占在制名额）也不并进 done（done 只认复核后的显式关闭）。',
     '何时用：副驾汇报项目进展或定位依赖阻断；何时不用：取完整结果信封用 stratix_task_result。',
     '边界：只读、按 instance_id 隔离，wip_limit 缺省 2；blocked 项带未满足依赖的 id、标题与相位。',
     'ready 段与 stratix_mission_ready 同口径：已拆解的父任务（带 decomposition 记录）不列，它的活已分给子任务。',
@@ -495,6 +520,9 @@ export const copilotStatusTool: ToolSpec = {
     const missions = filterInstanceScope(state.missions, instanceId);
     const running = missions.filter((mission) => mission.phase === 'confirmed' || mission.phase === 'running');
     const done = missions.filter((mission) => mission.phase === 'done');
+    // 待复核段（@since task_1797009318241_10）：活儿干完、等父会话拍板的那一批 ——
+    // 单列一档，不并进 running（不占在制名额），也不并进 done（done 只认显式关单）。
+    const awaitingReview = missions.filter((mission) => mission.phase === 'awaiting_review');
     const driver = host.drivers?.get(instanceId) ?? null;
     const delivery = await latestDelivery(host, state, instanceId);
     // 「现在」只取一次：超时风险、缺口账本摘要与 needs_you 共用同一个值。
@@ -508,6 +536,9 @@ export const copilotStatusTool: ToolSpec = {
         instance_id: instanceId,
         ready: { count: confirmableReady(queue).length, items: confirmableReady(queue).map(missionItem) },
         running: { count: running.length, items: running.map(missionItem) },
+        // 待复核档（@since task_1797009318241_10）：done 只认显式关单，所以「活儿干完但还没拍板」
+        // 这一档必须如实单列 —— 少了它，看板上就会把「没关单」读成「还没干完」。
+        awaiting_review: { count: awaitingReview.length, items: awaitingReview.map(missionItem) },
         blocked: {
           count: queue.blocked.length,
           items: queue.blocked.map((blockage) => ({

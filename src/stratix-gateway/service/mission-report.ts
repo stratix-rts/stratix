@@ -2,11 +2,11 @@
  * 文件职责：任务终态 → 编组任务（mission）的**回报落点** —— 含「编组任务已消失」的兜底。
  * 输入：一条任务终态记录（任务 id / 终态 / missionId）+ core store + mission 写入面 + 日志口。
  *      R2 起多两项可选输入：任务输出全文（解析需求门裁定用）+ 需求门账本。
- * 输出：回报结果（已收尾 / 编组任务不存在 / 被相位机拒 / 本单不带编组 / 需求门未过不关单）。
+ * 输出：回报结果（已落相位 / 编组任务不存在 / 被相位机拒 / 本单不带编组 / 需求门未过不关单）。
  * 禁止事项：
  *   1. 静默丢弃回报 —— 回报落空（编组已被撤掉 / 删除）必须**留痕**：warn 日志 + Notice，
  *      绝不"任务跑完了、编组那边一声不响"（评估报告 r4 P1：终态回报静默蒸发，日志零异常）；
- *   2. 自己判相位 —— 收不收尾由 core 的 mission 写入面裁决，这里只判**存在性**
+ *   2. 自己判相位 —— 落不落相位由 core 的 mission 写入面裁决，这里只判**存在性**
  *      （查出来的，不是算出来的 —— 与 mission_cancel 的 unknown 拒绝同口径）；
  *   3. 编造编组任务 —— 编组不存在时**不重建**（重建会把"断链"伪装成"新任务"）；
  *   4. 直接改 store —— 状态写入一律走 core 写入面（铁律：裁决在 core）。
@@ -18,7 +18,13 @@
  *
  * @since mission_1796617749310_16 R2 需求门接进任务收尾：挂了门的编组任务，角色任务 completed 时
  *   先解析需求守门角色写在交付里的裁定（decideRequirementGate）并记进账本 —— 门没过就写检查点、
- *   **不关单**（任务完成 ≠ 门通过）；门过了才照旧交给 core 关单。
+ *   **不关单**（任务完成 ≠ 门通过）；门过了才往下走交给 core（@since task_1797009318241_10 起落
+ *   awaiting_review 待复核，不是直接关单）。
+ *
+ * @since task_1797009318241_10：completed 回报**不再直接关单** —— 走 core 的 settleMission
+ *   把编组任务推到 awaiting_review（待复核）；done 只认父会话复核后的显式关闭
+ *   （stratix_mission_complete）。需求门分支不动（门没过不落任何相位，门过了走 settle）。
+ *   failed → cancelled 的中止语义不动（mission_1796617843257_126 的域）。
  *
  * @since v3.8（task_143）。
  */
@@ -53,11 +59,14 @@ export interface MissionReportInput {
  * 第五态 gate_held（mission_1796617749310_16 R2）：编组任务挂着需求门、这次 completed 回报的裁定没通过 ——
  * 已写检查点、**没有关单**，编组任务留在原相位等回答 / 返修后重新交裁定。
  * `status` 是门的状态（awaiting_answers / rejected / malformed），`questions` / `gaps` 是裁决记下的那一份。
+ *
+ * @since task_1797009318241_10：`settled` 这一态的 phase 在 completed 回报下是
+ *   **awaiting_review**（待复核），不再是 done —— 任务完成 ≠ 关单。
  */
 export type MissionReportOutcome =
   /** 本单不带编组任务：无事可做（不是异常）。 */
   | { readonly kind: 'no_mission' }
-  /** 编组任务已收尾（done / cancelled）。 */
+  /** 编组任务已落相位（completed → awaiting_review；failed → cancelled）。 */
   | { readonly kind: 'settled'; readonly missionId: string; readonly phase: MissionPhase }
   /** 编组任务已不存在（被撤掉 / 删除）—— 回报**无处可落**，已留痕。 */
   | {
@@ -96,7 +105,7 @@ export interface MissionReportDeps {
   readonly now?: () => number;
   /**
    * 需求门账本（可选，mission_1796617749310_16 R2）—— 给了才在 completed 回报时解析需求门裁定。
-   * 缺省 = 不解析：任务 completed 照旧直接关单（与此前完全一致）。
+   * 缺省 = 不解析：任务 completed 照旧落待复核（awaiting_review），不关单。
    */
   readonly requirementGates?: RequirementGateLedger;
 }
@@ -149,7 +158,7 @@ export function settleMissionFromTaskReport(
   // 需求门（mission_1796617749310_16 R2）：任务完成 ≠ 门通过。
   // 挂了门的编组任务，completed 回报先把需求守门角色写在交付文本里的裁定解析出来（decideRequirementGate）
   // 并记进账本 —— 门没过就写检查点、**不关单**（编组任务留在原相位，等回答 / 返修后重新交裁定）；
-  // 门过了才往下走，照旧交给 core 关单。
+  // 门过了才往下走，走 core 的 settle（落 awaiting_review，不是关单）。
   // 只在 completed 时解析：failed 等其他终态与门无关（中止语义不变）；没挂门的编组任务不受影响。
   // 这里仍不判相位：门没过时写不写得上检查点由 core 的写入面裁决（终态任务静默拒）。
   const requirementGates = report.status === 'completed' ? deps.requirementGates : undefined;
@@ -176,10 +185,14 @@ export function settleMissionFromTaskReport(
     }
   }
 
-  // 收尾裁决交给 core（completed → done；failed → cancelled 中止语义）。
+  // 收尾裁决交给 core（completed → awaiting_review 待复核；failed → cancelled 中止语义）。
+  // @since task_1797009318241_10：completed **不再直接关单** —— 任务完成只把编组任务推到
+  //   awaiting_review，done 只认父会话复核后的显式关闭（stratix_mission_complete）。
+  //   真机证据（**旧口径下的观测**，2026-12-07，专用实例 aea2050b）：completed 与 done 同一拍，
+  //   而复核 / 合并 / 发版验证都发生在 done 之后 —— 板上 done 不等于已落地。
   const settled =
     report.status === 'completed'
-      ? deps.mission.completeMission(missionId)
+      ? deps.mission.settleMission(missionId)
       : report.status === 'failed'
         ? deps.mission.cancelMission(missionId)
         : null;

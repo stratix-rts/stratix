@@ -1257,6 +1257,25 @@ describe('stratix_mission_confirm / stratix_mission_cancel', () => {
     expect(mission?.phase).toBe('running');
   });
 
+  // @since task_1797009318241_10 验收条目 5：待复核的编组任务可以放弃（cancelled 留墓碑）。
+  it('cancel：待复核（awaiting_review）的编组任务可以放弃 —— 留墓碑，不从战场消失', async () => {
+    const host = makeHost();
+    const manager = createMissionManager({ store });
+    const created = await callCreate(host, { title: '待复核的编组', units: ['unit_kimi'] });
+    manager.settleMission(created.mission_id as string);
+    expect(
+      store.getState().missions.find((item) => item.id === created.mission_id)?.phase
+    ).toBe('awaiting_review');
+
+    const data = await callTool(missionCancelTool, host, { mission_id: created.mission_id });
+    expect(data.abandoned).toBe(true);
+    expect(data.previous_phase).toBe('awaiting_review');
+
+    // 留墓碑：任务还在名册里，相位是 cancelled（不是撤掉消失）。
+    const mission = store.getState().missions.find((item) => item.id === created.mission_id);
+    expect(mission?.phase).toBe('cancelled');
+  });
+
   it('cancel：任务不存在 → mission_not_found；终态 → mission_terminal', async () => {
     const host = makeHost();
     await expectToolError(
@@ -1320,12 +1339,28 @@ describe('stratix_mission_complete（mission_1796653799586_19 K2：人工关单�
     }
   }
 
-  it('complete：running → done（走 core 的 completeMission，任务真的关单了）', async () => {
+  it('complete：running → 拒绝（空收尾关单的闸门）；待复核 → done（走 core 的 completeMission）', async () => {
     const host = makeHost();
+    const manager = createMissionManager({ store });
     const created = await callCreate(host, { title: '在办的编组', units: ['unit_kimi'] });
+
+    // 验收条目 3：running 上直接关单是非法迁移（done 只认复核后的显式关闭）。
+    const error = await expectToolError(
+      missionCompleteTool,
+      host,
+      { mission_id: created.mission_id },
+      'illegal_transition'
+    );
+    expect(error.message).toContain('running');
+    expect(
+      store.getState().missions.find((item) => item.id === created.mission_id)?.phase
+    ).toBe('running');
+
+    // 任务完成回报那一拍落待复核（awaiting_review），复核后显式关单才落 done。
+    expect(manager.settleMission(created.mission_id as string)?.phase).toBe('awaiting_review');
     const data = await callTool(missionCompleteTool, host, { mission_id: created.mission_id });
 
-    expect(data.previous_phase).toBe('running');
+    expect(data.previous_phase).toBe('awaiting_review');
     expect(data.phase).toBe('done');
     expect(data.closed).toBe(true);
     expect(data.poll).toEqual({
@@ -1362,7 +1397,10 @@ describe('stratix_mission_complete（mission_1796653799586_19 K2：人工关单�
       'mission_not_found'
     );
 
+    const manager = createMissionManager({ store });
     const created = await callCreate(host, { title: '在办的编组', units: ['unit_kimi'] });
+    // 待复核 → done（先落待复核，再显式关单）。
+    manager.settleMission(created.mission_id as string);
     await callTool(missionCompleteTool, host, { mission_id: created.mission_id });
     await expectToolError(
       missionCompleteTool,
@@ -2179,6 +2217,8 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
         missionId: child.mission_id,
         decision: 'accept',
       });
+      // @since task_1797009318241_10：完成任务先落待复核，复核后显式关单。
+      manager.settleMission(child.mission_id);
       expect(manager.completeMission(child.mission_id)?.phase).toBe('done');
     }
 
@@ -2190,7 +2230,7 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
     expect(status.mission?.aggregation).toEqual({ allowed: true, reason: 'ok', incomplete_child_ids: [] });
 
     // 读回说 allowed，core 的父聚合验收门也放行 —— 同一份函数，不是两套口径。
-    // （父任务走既有链到 running：complete 只认 running，MCP 没有也不该有"直接置完成"的后门。）
+    // （父任务走既有链到待复核：complete 只认 awaiting_review，MCP 没有也不该有"直接置完成"的后门。）
     host.dispatchCommand({
       type: 'mission.assign',
       missionId: parent.mission_id,
@@ -2201,6 +2241,7 @@ describe('mission_status 审计读回：父子树与聚合门', () => {
       missionId: parent.mission_id,
       decision: 'accept',
     });
+    manager.settleMission(parent.mission_id);
     expect(manager.completeMission(parent.mission_id)?.phase).toBe('done');
   });
 

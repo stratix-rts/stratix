@@ -44,15 +44,48 @@ describe('mission brief and state machine', () => {
     expect(normalizeDependsOn(many, 'self')).toHaveLength(MAX_MISSION_DEPENDENCIES);
   });
 
-  it('walks draft -> pending -> confirmed -> running -> done', () => {
+  it('walks draft -> pending -> confirmed -> running -> awaiting_review -> done', () => {
     let current = missionAt('draft', { unitIds: [] });
     const actions: readonly MissionAction[] = [
       { type: 'assign', unitIds: ['u1'] }, { type: 'decide', decision: 'accept' },
-      { type: 'start' }, { type: 'complete' },
+      { type: 'start' }, { type: 'settle' }, { type: 'complete' },
     ];
     for (const action of actions) current = applyMissionAction(current, action).next;
     expect(current.phase).toBe('done');
     expect(isTerminalPhase(current.phase)).toBe(true);
+  });
+
+  // @since task_1797009318241_10：done 只认复核后的显式关闭 —— 任务完成回报只到 awaiting_review。
+  it('settle moves running -> awaiting_review and only awaiting_review can be completed', () => {
+    const running = missionAt('running');
+    const settled = applyMissionAction(running, { type: 'settle' });
+    expect(settled.next.phase).toBe('awaiting_review');
+    expect(settled.changed).toBe(true);
+
+    // 验收条目 1：待复核不是终态（isActivePhase 口径：非终态即在办）。
+    expect(isTerminalPhase('awaiting_review')).toBe(false);
+    // 验收条目 1：待复核**不可移除**（canRemoveMission 仍只认 draft / pending）。
+    expect(canRemoveMission(missionAt('awaiting_review'))).toBe(false);
+
+    // 验收条目 3：running 上直接 complete 是非法迁移（空收尾关单的闸门）。
+    expect(applyMissionAction(running, { type: 'complete' }).error).toBe('illegal-transition');
+    // 验收条目 3：待复核上 complete 才放行。
+    expect(applyMissionAction(settled.next, { type: 'complete' }).next.phase).toBe('done');
+    // settle 只认 running（其它相位一律非法迁移）。
+    for (const phase of ['draft', 'pending', 'confirmed', 'awaiting_review'] as const) {
+      expect(applyMissionAction(missionAt(phase), { type: 'settle' }).error).toBe('illegal-transition');
+    }
+  });
+
+  // @since task_1797009318241_10：返修回路 —— 待复核上继续派任务拉回 running。
+  it('reopen moves awaiting_review -> running and is rejected elsewhere', () => {
+    const awaiting = missionAt('awaiting_review');
+    const reopened = applyMissionAction(awaiting, { type: 'reopen' });
+    expect(reopened.next.phase).toBe('running');
+    expect(reopened.changed).toBe(true);
+    for (const phase of ['draft', 'pending', 'confirmed', 'running', 'done', 'cancelled'] as const) {
+      expect(applyMissionAction(missionAt(phase), { type: 'reopen' }).error).toBe('illegal-transition');
+    }
   });
 
   it('keeps reassignment, rejection and cancellation behavior unchanged', () => {
@@ -68,6 +101,7 @@ describe('mission brief and state machine', () => {
       .toBe('illegal-transition');
     expect(applyMissionAction(missionAt('pending'), { type: 'start' }).error).toBe('illegal-transition');
     expect(applyMissionAction(missionAt('confirmed'), { type: 'complete' }).error).toBe('illegal-transition');
+    expect(applyMissionAction(missionAt('running'), { type: 'complete' }).error).toBe('illegal-transition');
     for (const phase of ['done', 'cancelled'] as const) {
       const current = missionAt(phase);
       for (const action of [{ type: 'cancel' }, { type: 'complete' }, { type: 'start' }] as const) {

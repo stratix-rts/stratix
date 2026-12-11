@@ -1,0 +1,29 @@
+PASS packages/task-engine/tests/mission-queue.test.ts
+  mission ready queue
+    ✓ sorts ready work by priority, creation time and id while retaining blockages (2 ms)
+    ✓ projects confirmed and running work against the WIP limit without mutating missions
+    ✓ keeps awaiting_review out of the WIP count and out of the ready queue (1 ms)
+    ✓ uses P2 and the default sandbox for legacy mission records
+
+PASS packages/task-engine/tests/mission-machine.test.ts
+  mission brief and state machine
+    ✓ normalizes brief fields and omits an empty brief (1 ms)
+    ✓ normalizes dependencies without changing the legacy limits
+    ✓ walks draft -> pending -> confirmed -> running -> awaiting_review -> done (1 ms)
+    ✓ settle moves running -> awaiting_review and only awaiting_review can be completed
+    ✓ reopen moves awaiting_review -> running and is rejected elsewhere
+    ✓ keeps reassignment, rejection and cancellation behavior unchanged
+    ✓ rejects illegal transitions and all terminal actions by reference
+    ✓ treats an equivalent assignment as unchanged
+    ✓ bounds checkpoints and protects terminal history (1 ms)
+  mission dependencies and instance isolation
+    ✓ centralizes LRA completion aliases and cancelled dependency settlement
+    ✓ resolves terminal, missing and self dependencies with the existing semantics (1 ms)
+    ✓ does not resolve dependencies across instances and coalesces legacy rows to sandbox
+    ✓ collects only newly unlocked dependents
+
+Test Suites: 2 passed, 2 total
+Tests:       17 passed, 17 total
+Snapshots:   0 total
+Time:        2.307 s
+Ran all test suites matching /packages\/task-engine\/tests\/mission-machine.test.ts|packages\/task-engine\/tests\/mission-queue.test.ts/i.

@@ -1,0 +1,577 @@
+PASS src/stratix-gateway/mcp/__tests__/mission.test.ts
+  stratix_mission_create / stratix_mission_status
+    ✓ auto_confirm=true：一次调用完成建任务→指派→接单开工，直接落到 running (4 ms)
+    ✓ priority 创建后可在单条、列表与 world snapshot 读回；缺省为 P2 (1 ms)
+    ✓ priority 非法取值 → invalid_arguments，且不建任务 (1 ms)
+    ✓ auto_confirm=false：任务停在 pending 待确认（不自己开工）
+    ✓ 单位 id 不存在时静默剔除并在 dropped_units 里报数（不报错、不猜）
+    ✓ 有效名单为空且 auto_confirm=true → illegal_transition（草稿任务不会自己开工）
+    ✓ 创建失败不留孤儿：有效名单为空 + auto_confirm=true → 名册里一条都不多 (1 ms)
+    ✓ 创建失败不留孤儿：units 为空 + auto_confirm=true → 同样零副作用
+    ✓ 失败响应说明"为什么没建成"（不留孤儿的前提下也要说清原因） (1 ms)
+    ✓ 正常路径不回退：auto_confirm=false + 空名单 → 照常建出 draft（可撤）
+    ✓ title 为空 / 超长 → invalid_arguments (1 ms)
+    ✓ 编组任务数已满 → mission_capacity_exceeded（可重试）
+    ✓ 命令没人接管时如实报 internal_error，不假装建任务成功
+    ✓ 建档后才暴露的失败 → 回滚撤下这条任务（错误里带 mission_id 供调用方收尾） (1 ms)
+    ✓ mission_status 单条模式：带回编组任务与其名下角色任务 (1 ms)
+    ✓ mission_status 不存在 → mission_not_found
+    ✓ mission_status 列表模式：按创建时间倒序，带 returned/total/truncated (1 ms)
+  stratix_mission_create：容量守门与 core 同一把尺子（终态历史不算满）
+    ✓ 事故复现：99 条终态历史（done / cancelled）+ 1 条 running ⇒ 不被前置守门拒，照常派发 mission.create (1 ms)
+    ✓ 真的满了仍拒：100 条全是在办任务 ⇒ mission_capacity_exceeded（可重试），文案说清「全是在办任务，腾不出位置」
+    ✓ 副本口径：别的副本的 100 条在办任务不占本副本的位子 ⇒ 照常派发 mission.create (1 ms)
+    ✓ 边界：99 条在办 + 0 条终态 ⇒ 放行（腾位子后 99 < 100，不差一格就误拒）
+  stratix_mission_create：brief / depends_on
+    ✓ brief 与 depends_on 透传到 mission.create 命令载荷 (1 ms)
+    ✓ brief 四段落到 MissionView.brief，回执只报段名（不重复回灌正文）
+    ✓ depends_on 未满足：confirm 被 core 拒绝 → 任务停在 pending，回执报出还差哪几个 (1 ms)
+    ✓ depends_on 已满足（前置进终态）：confirm 通过，直接进入 running
+    ✓ brief 段非字符串 / 段超长 → invalid_arguments（handler 内形状读取器兜底，不静默透传）
+    ✓ brief 段名非法由统一 schema 门拒收 → invalid_arguments，零建档（task_201_06 迁移） (1 ms)
+    ✓ depends_on 超过 32 条 → invalid_arguments（不静默截断依赖链）
+  stratix_mission_checkpoint
+    ✓ 记账成功：追加一条检查点，回执带 mission_id 与计数（状态里真的多了一条） (1 ms)
+    ✓ 连记多条：计数递增，顺序保持（append-only）
+    ✓ 终态任务 → mission_terminal（终态不改写历史，一条都记不上）
+    ✓ 任务不存在 → mission_not_found (1 ms)
+    ✓ note 为空 / 超长 → invalid_arguments
+    ✓ 命令没人接管时如实报 internal_error，不假装记上了
+  mission_status 读回面：brief / depends_on / checkpoints
+    ✓ depends_on 单条与列表完整读回；无依赖统一为空数组 (1 ms)
+    ✓ brief 正文读得回来（create 回执只报段名，status 给全文）
+    ✓ checkpoints 全量读得回来（append-only，顺序即记账顺序，带 at 与计数） (1 ms)
+    ✓ 裸任务（无 brief / 无记账）：brief 不出现，checkpoints 为空数组
+    ✓ 读回面与状态里的事实一致（不是回执自说自话） (1 ms)
+  stratix_mission_confirm / stratix_mission_cancel
+    ✓ confirm：pending → running（走既有确认链，任务真的开工了）
+    ✓ confirm：draft 相位拒绝并说明（没编组可确认） (1 ms)
+    ✓ confirm：已确认过（在跑）→ illegal_transition（不重复确认）
+    ✓ confirm：任务不存在 → mission_not_found；终态 → mission_terminal (1 ms)
+    ✓ confirm：前置依赖未满足 → 不是失败，回执报出还差哪几个（任务停在 pending）
+    ✓ cancel：撤掉一条 draft 编组任务（world_snapshot 里不再出现） (1 ms)
+    ✓ cancel：撤掉一条 pending 编组任务，并把占用的单位释放掉
+    ✓ cancel：已在跑的任务拒绝并说明（撤任务不等于撤活儿） (1 ms)
+    ✓ cancel：待复核（awaiting_review）的编组任务可以放弃 —— 留墓碑，不从战场消失
+    ✓ cancel：任务不存在 → mission_not_found；终态 → mission_terminal (1 ms)
+  stratix_mission_complete（mission_1796653799586_19 K2：人工关单）
+    ✓ complete：running → 拒绝（空收尾关单的闸门）；待复核 → done（走 core 的 completeMission）
+    ✓ complete：pending 拒绝（还没开工，没得关）并说明，状态不变
+    ✓ complete：任务不存在 → mission_not_found；已关单 → mission_terminal；mission_id 为空 → invalid_arguments
+  stratix_mission_decompose
+    ✓ 真核一次拆解：a 依赖 b，返回真实 id / 依赖边 / 合同 / 名单 / 副本归属；store 里只有一棵完整树 (3 ms)
+    ✓ decompose 不擅自 confirm 子任务：子任务分别经既有 confirm / cancel 路径推进 (1 ms)
+    ✓ children 不带 units ⇒ 继承父任务 units 并落 pending；载荷里没有 unitIds 键；没带依赖的子任务 confirm 可开工 (1 ms)
+    ✓ 父任务的单位在拆解前离线 ⇒ 没传 units 的子任务继承时被剔掉，dropped_units 按继承名单报数
+  stratix_mission_decompose：非法入参与 core 拒绝
+    ✓ 未知字段（顶层 / children 条目 / brief 段）由统一 schema 门拒收 → invalid_arguments，dispatch=0（task_201_06 迁移） (1 ms)
+    ✓ 非法 JSON 形状 / 数量 / 空 brief 段 → invalid_arguments，dispatch=0，状态零变化 (1 ms)
+    ✓ 成环 DAG → invalid_arguments（同一份纯函数预校验，零 dispatch、零半成品，错误里带环路径）
+    ✓ 引用拆解外的 key → invalid_arguments（不在 MCP 静默丢弃未知依赖）
+    ✓ 父不存在 → mission_not_found；父终态 → mission_terminal；均零 dispatch (1 ms)
+    ✓ 重复拆解 → illegal_transition（名册里仍是原来那一棵树）
+    ✓ 容量失败 → mission_capacity_exceeded（可重试；core 原子拒绝，零半棵树，错误含真实 Notice 文案） (1 ms)
+    ✓ 命令没人接管时如实报 internal_error（与 create 的诚实口径一致），不假装拆成功
+  mission_status 审计读回：父子树与聚合门
+    ✓ 读回 parent / children / decomposition / depends_on；running + cancelled + missing + 跨副本的 aggregation 完整列出 (1 ms)
+    ✓ 全部子任务 done 后 aggregation allowed=true；父任务随即可收尾（读回与聚合门同一口径） (1 ms)
+    ✓ 无子任务的旧 mission：aggregation 恒 allowed=true、空数组；decomposition / children / parent_id 不出现
+
+  console.warn
+    [Stratix][service] 需求门未过（requirement-clarify / awaiting_answers）：编组任务「mission_gate_1」，任务 task_1797015116285_1 未关单
+
+      381 |   const store = options.store ?? worldStore;
+      382 |   /** 缺省提示出口（只用于「未接执行环」那条警告；其余缺省范式 = 静默）。 */
+    > 383 |   const warn = options.logger ?? ((line: string): void => console.warn(line));
+          |                                                                   ^
+      384 |
+      385 |   // ===== ① 四个写入面（同一份 store；两处写的是同一件事）=====
+      386 |   // 存储件（事件读口的来源；抽出局部量好让下面的闭包不用再判空）。
+
+      at src/stratix-gateway/service/stratix-service.ts:383:67
+      at settleMissionFromTaskReport (src/stratix-gateway/service/mission-report.ts:172:7)
+      at Object.onMissionSettled (src/stratix-gateway/service/stratix-service.ts:649:38)
+      at settle (src/app/services/task-service.ts:4195:16)
+      at completeTaskAndSettle (src/app/services/task-service.ts:4240:19)
+      at runTaskInner (src/app/services/task-service.ts:4829:11)
+      at runTask (src/app/services/task-service.ts:4561:14)
+
+  console.info
+    [Database] Created schema_version table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Running migrations from version 0 to 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added zone_context_id column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added description column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added priority column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added path column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added present_agent_ids column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added started_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added completed_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_tasks table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_messages table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added execution guardrail columns to character_tasks
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added pipeline_id column to character_tasks (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created pipelines table (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created agent_health_events table (task_054)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created custom_agents table (task_056)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created exp_events table (task_061)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created sessions table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created session_events table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Migration complete. Now at version 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Initialized at: /tmp/stratix-requirement-gate-wiring-aV0Z2F/stratix.db.sqlite
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.log
+    [task-service] 限流配额分组：claude-code+minimax（共用熔断）
+
+      at src/stratix-gateway/service/boot.ts:415:69
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797014500491_34/execution/data/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:415:69)
+
+  console.log
+    [Stratix][service] 需求门未过（requirement-clarify / awaiting_answers）：编组任务「mission_gate_1」，任务 task_1797015116422_1 未关单
+
+      at src/stratix-gateway/service/boot.ts:415:69
+
+  console.info
+    [Database] Created schema_version table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Running migrations from version 0 to 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added zone_context_id column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added description column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added priority column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added path column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added present_agent_ids column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added started_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added completed_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_tasks table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_messages table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added execution guardrail columns to character_tasks
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added pipeline_id column to character_tasks (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created pipelines table (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created agent_health_events table (task_054)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created custom_agents table (task_056)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created exp_events table (task_061)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created sessions table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created session_events table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Migration complete. Now at version 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Initialized at: /tmp/stratix-requirement-gate-bare-675GBC/stratix.db.sqlite
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.log
+    [task-service] 限流配额分组：claude-code+minimax（共用熔断）
+
+      at src/stratix-gateway/service/boot.ts:415:69
+
+  console.log
+    [rate-limit-breaker] 限流熔断无快照可恢复（/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797014500491_34/execution/data/rate-limit-breaker.json）：文件不存在
+
+      at Object.logger (src/stratix-gateway/service/boot.ts:415:69)
+
+PASS src/stratix-gateway/service/__tests__/requirement-gate-wiring.test.ts
+  组合根接线：需求门（mission_1796617749310_16 R2）
+    ✓ createStratixService：给了 missionCompletionGuard 且拒绝时 completeMission 返回 null、任务仍待复核 (2 ms)
+    ✓ createStratixService：没给守门时照常 done（行为不变）
+    ✓ createStratixService：requirementGates 接到了缺省的任务收尾回调 —— 任务 completed、门没过 ⇒ 不关单，裁定取自输出全文 (33 ms)
+    ✓ bootStratixService：missionCompletionGuard 与 requirementGates 都透传下去（service 进程入口走的就是这一跳） (111 ms)
+    ✓ createRequirementGateCompletionGuard（组合根用的守门）：没登记门 / 已通过放行，四种未通过状态各给一句 detail (1 ms)
+    ✓ bootStratixService：没给这两个选项时 boot 照常工作（不守门：关单照常 done） (56 ms)
+
+  console.info
+    [Database] Created schema_version table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Running migrations from version 0 to 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added zone_context_id column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added description column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added priority column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added path column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added present_agent_ids column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added started_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added completed_at column to zones table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_tasks table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created zone_messages table
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added execution guardrail columns to character_tasks
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Added pipeline_id column to character_tasks (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created pipelines table (task_051)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created agent_health_events table (task_054)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created custom_agents table (task_056)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created exp_events table (task_061)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created sessions table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Created session_events table (task_092)
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Migration complete. Now at version 22
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.info
+    [Database] Initialized at: /tmp/stratix-session-wiring-AJJ6sT/stratix.db.sqlite
+
+      at log (src/stratix-database/StratixDatabase.ts:260:17)
+
+  console.warn
+    [Stratix][service] 终态回报落空：编组任务「mission-1」已不存在（任务 task_1797015116581_1 / completed）—— 回报未送达（unknown_mission）
+
+      381 |   const store = options.store ?? worldStore;
+      382 |   /** 缺省提示出口（只用于「未接执行环」那条警告；其余缺省范式 = 静默）。 */
+    > 383 |   const warn = options.logger ?? ((line: string): void => console.warn(line));
+          |                                                                   ^
+      384 |
+      385 |   // ===== ① 四个写入面（同一份 store；两处写的是同一件事）=====
+      386 |   // 存储件（事件读口的来源；抽出局部量好让下面的闭包不用再判空）。
+
+      at src/stratix-gateway/service/stratix-service.ts:383:67
+      at settleMissionFromTaskReport (src/stratix-gateway/service/mission-report.ts:139:5)
+      at Object.onMissionSettled (src/stratix-gateway/service/stratix-service.ts:649:38)
+      at settle (src/app/services/task-service.ts:4195:16)
+      at completeTaskAndSettle (src/app/services/task-service.ts:4240:19)
+      at runTaskInner (src/app/services/task-service.ts:4829:11)
+      at runTask (src/app/services/task-service.ts:4561:14)
+
+PASS src/stratix-gateway/service/__tests__/session-wiring.test.ts
+  service 组合根的会话域接线（task_093）
+    ✓ 存储件在 → 组合根自动接管落库口（会话摘要与事件随写随落） (4 ms)
+    ✓ 显式 persistSession 覆盖缺省（显式优先于存储件接管） (1 ms)
+    ✓ 两者皆缺 = 不落库（会话只活在 WorldState 里，不假装落库成功） (1 ms)
+    ✓ 接线：任务收尾记 task_run（全量事件）/ mission_run（LITE 两事件）两条会话，双侧可见 (13 ms)
+    ✓ 编组任务在 → 终态回报真的把它收尾（done），会话收尾原因不带 unknown_mission (9 ms)
+    ✓ world-sync 快照含 sessions 键（会话随快照走，协议无需改动） (1 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/governance.test.ts
+  stratix_mission_ready / stratix_copilot_status
+    ✓ ready 排除依赖阻断与其他实例，按优先级、createdAt、id 稳定排序 (2 ms)
+    ✓ 在制达到 2 时 ready 为空；提高合法上限后仍只有真正 pending 可进入 (1 ms)
+    ✓ 待复核（awaiting_review）单列一段：不占在制名额、不进就绪队列、看板也如实单列 (1 ms)
+    ✓ 摘要一次返回项目进度、阻断原因、真实 driver、最近交付与风险能力状态 (2 ms)
+    ✓ 结果信封的 task 不在 core tasks 时不拼接其他完成任务的时间与摘要
+  已拆解的父任务不进就绪队列（task_1796772010500_5）
+    ✓ stratix_mission_ready 不列带 decomposition 记录的父任务；它的 pending 子任务在（依赖满足时）
+    ✓ 副驾摘要的 ready 段与 stratix_mission_ready 同一口径（读的是同一份就绪队列） (1 ms)
+  stratix_copilot_status · needs_you 段（mission_1796770596007_7 S2）
+    ✓ WorldState 两路：pending 编组按等待时长、再按 id 排（被依赖挡住的带说明）；待批准任务不知道等了多久 ⇒ 殿后；needs_you 是 data 的最后一个键 (1 ms)
+    ✓ 按实例隔离：别的副本的 pending 编组与待批准任务都不入列
+    ✓ 拉取式任务的阻塞提问（SAC B04）：stage = needs_copilot 的在办任务进 needs_you 第六路 task_question；非阻塞提问不入列 (1 ms)
+    ✓ 接了需求门与自循环端口：按 since 排（门 → 副驾 → 人工），action 指向真实工具；别的副本的自循环、running 的不入列 (1 ms)
+    ✓ evalLoops.list() 抛错 ⇒ 这一路如实报 unavailable 并带原因（不吞成「没有在等的自循环」），工具调用照常成功 (1 ms)
+    ✓ 老审计没记副本的 needs_driver 自循环（默认沙盒口径）⇒ 认领目标是请求的副本，不是 loop.instanceId
+    ✓ 25 条 pending 编组 ⇒ items 只取 8 条（编组待确认的类上限），counts 按全量
+    ✓ 积压下批准仍可见：25 条 pending 编组 + 1 条待批准任务 ⇒ items 含那条 task_approval、mission_confirm 恰 8 条（task_1796780416387_8）
+    ✓ createCoreMcpHost：给了 evalLoops 才挂这个键（与 requirementGates 同款）；没给不挂 ⇒ needs_you 如实报 not_available (1 ms)
+  readNeedsYou：对外读口与 stratix_copilot_status 的 needs_you 段同一份拼装（task_1796779191256_3）
+    ✓ 同一 store、同一 now ⇒ readNeedsYou(host, …) 与工具回执里的 needs_you 逐字段相等，且只含请求副本的那条 (1 ms)
+  readCopilotEvents（SAC D11 ③：副驾事件包的只读读口）
+    ✓ 宿主没有存档读口 ⇒ not_available（如实报，不冒充「没有事件包」）
+    ✓ 有读口 ⇒ available：最近的事件包最新的在前，limit 传给存档并原样带出（缺省 50）
+    ✓ 读口抛错 ⇒ unavailable（读失败不吞，不冒充「没有事件包」） (1 ms)
+
+PASS src/stratix-gateway/mcp/__tests__/requirement-gate-tools.test.ts
+  stratix_mission_decompose · children[i].gate（需求门登记）
+    ✓ 带 gate 的拆解：账本按真实 id 登记、回执带 gates 与 gate 字段；发给 core 的 specs 里没有 gate (3 ms)
+    ✓ 没带 gate 的拆解：gates 为空数组、children 条目没有 gate 键、账本一条不记 (1 ms)
+    ✓ gate 值非法 ⇒ invalid_arguments 且带路径（handler 内读取器与统一 schema 门两道都拦），dispatch=0 (1 ms)
+    ✓ 没有账本的宿主带 gate ⇒ 派发前拒绝、零副作用（dispatch=0，名册不变）
+    ✓ 登记冲突（账本拒绝）⇒ internal_error 并说清「拆解已落地、门没挂上」；不回滚拆解 (1 ms)
+  stratix_mission_complete · 需求门拦截
+    ✓ 门未过（awaiting_answers）⇒ 拒绝关单、编组任务相位不变、hint 说清怎么办
+    ✓ 门未过（rejected）⇒ 拒绝关单、编组任务相位不变、hint 说清怎么办 (1 ms)
+    ✓ 门未过（malformed）⇒ 拒绝关单、编组任务相位不变、hint 说清怎么办
+    ✓ 门未过（open）⇒ 拒绝关单、编组任务相位不变、hint 说清怎么办
+    ✓ 门已 passed ⇒ 照常关单（待复核 → done） (1 ms)
+    ✓ 没登记门的任务关单行为不变（有账本 / 没账本都照常 done）
+    ✓ 存在性 / 终态预检仍在需求门之前：不存在的任务回 mission_not_found，已收尾的回 mission_terminal (1 ms)
+  stratix_copilot_status · requirement_gates 段
+    ✓ 没接账本端口的宿主 ⇒ status=not_available
+    ✓ 有账本 ⇒ status=available，列出未通过的门（含 title / phase）；已删除任务上的门不列出、计入 omitted_terminal，排在 gap_ledger 之后 (1 ms)
+    ✓ 终态任务上的门不列出：cancelled / done 各计入 omitted_terminal；没有被过滤的门时 omitted_terminal 如实为 0 (1 ms)
+  stratix_copilot_status · requirement_gates 段按实例过滤（mission_1796770596007_7 S2）
+    ✓ 门登记了别的副本 ⇒ 不列出、计入 omitted_other_instance（门记的副本优先于任务的）；count + 两类省略数 = listOpen().length
+    ✓ 门没记副本（老账本）⇒ 取所属任务的副本；先副本、后终态：别的副本里已收尾的门计入 omitted_other_instance 而不是 omitted_terminal (1 ms)
+  stratix_mission_cancel · 需求门卡住时的放弃出口（mission_1796698998842_32 R1）
+    ✓ running + 门 rejected ⇒ 派发的是 mission.cancel（不是 mission.remove），回执 abandoned=true、gate 如实，任务转 cancelled 留墓碑 (1 ms)
+    ✓ running + 门 awaiting_answers ⇒ 派发的是 mission.cancel（不是 mission.remove），回执 abandoned=true、gate 如实，任务转 cancelled 留墓碑
+    ✓ running + 门 malformed ⇒ 派发的是 mission.cancel（不是 mission.remove），回执 abandoned=true、gate 如实，任务转 cancelled 留墓碑 (1 ms)
+    ✓ running + 门 open ⇒ 派发的是 mission.cancel（不是 mission.remove），回执 abandoned=true、gate 如实，任务转 cancelled 留墓碑
+    ✓ running + 没登记门 ⇒ 仍派 mission.remove 并被拒 illegal_transition（行为不变；有账本 / 没账本的宿主都一样）
+    ✓ running + 门已 passed ⇒ 同上：仍派 mission.remove 并被拒 illegal_transition，任务与门都不动 (1 ms)
+    ✓ 放弃后留下的墓碑再撤一次 ⇒ mission_terminal、零派发（放弃出口不绕过存在性 / 终态预检）
+    ✓ core 没把任务转成 cancelled ⇒ 落到既有的 illegal_transition 报错路径（不新造错误码） (1 ms)
+  需求门错误码 · 现状钉子（mission_1796617749310_16 R2）
+    ✓ 专用码还没进错误码目录：需求门的两种拒绝暂借既有码报出
+
+PASS src/stratix-gateway/service/__tests__/mission-report.test.ts
+  settleMissionFromTaskReport（终态回报落点 + 兜底）
+    ✓ 编组任务存在 → completed 落 awaiting_review（待复核，不是关单）、failed 收尾成 cancelled (1 ms)
+    ✓ 验收条目 3：running 上直接 completeMission 被拒（空收尾关单的闸门）
+    ✓ 验收条目 4：返修回路 —— 待复核的编组任务派新任务 ⇒ 拉回 running 并记含新任务 id 的检查点 (1 ms)
+    ✓ 验收条目 6：已在待复核时再来一条 completed 回报 —— 幂等落账，不报错也不改相位
+    ✓ 编组任务已被删除 → unknown_mission：warn 日志 + Notice 留痕，且不重建编组 (1 ms)
+    ✓ 本单不带编组任务 → no_mission（不报错、不留痕）
+  settleMissionFromTaskReport · 需求门（mission_1796617749310_16 R2：任务完成 ≠ 门通过）
+    ✓ 登记了需求澄清门、交付里还有待答问题 ⇒ gate_held：不关单、写检查点、账本停在 awaiting_answers (1 ms)
+    ✓ 澄清单没有待答问题 ⇒ 门通过：落 awaiting_review（待复核），不写检查点
+    ✓ 回答后重新交澄清单：上一轮停在待答的门，这一轮通过并落待复核（裁定以最近一次为准）
+    ✓ 需求对照门被打回 ⇒ gate_held：gaps 非空、检查点写明差距、编组任务仍是 running (1 ms)
+    ✓ 交付里没有可解析的裁定块 ⇒ gate_held 且 status=malformed（解析不了不算通过）
+    ✓ 没给输出全文的门任务同样按 malformed 拦（缺省不等于通过） (1 ms)
+    ✓ 没登记门的编组任务：给了账本与输出全文也行为不变（completed ⇒ awaiting_review、failed ⇒ cancelled）
+    ✓ 没给账本（deps.requirementGates 缺省）：completed 照旧落待复核，不解析裁定
+    ✓ failed 终态的门任务不解析裁定：照旧 cancelled，账本里仍是 open（一条裁定都没记）
+  多步工作流走查（验收条目 9：同一 mission_id 走完调研→R1→R2→发版验收）
+    ✓ 四个步骤的 completed 只推进到待复核；返修派单拉回在办；复核后显式关单才落 done (2 ms)
+    ✓ 同一条 mission_id 贯穿四步：任务始终挂在这条编组任务上（不新建、不改 id）
+
+PASS src/stratix-gateway/service/__tests__/world-persist.test.ts
+  世界态快照落盘（missions + characters）
+    ✓ 往返：任务（正文 + 检查点）与角色名册都能读回来 (2 ms)
+    ✓ 防抖：一串快速变化只落一次盘 (1 ms)
+    ✓ 相位一致：done / cancelled 的任务重启后仍是终态 (1 ms)
+    ✓ 坏档降级：坏 JSON 读档降级成空态 + 警告，不抛 (1 ms)
+    ✓ 坏档降级：结构不对的档（版本不认识）也降级成空态
+    ✓ 单条脏数据只丢那一条（整档仍可用）
+    ✓ 往返（schema v18 / S2）：带 model ⇄ 不带 model 的角色，真实写盘后原样读回 (1 ms)
+    ✓ 老档（角色记录里没有 model 键）读回后视图不带 model、不抛 (1 ms)
+  世界态快照：拆解关系的落盘与恢复（task_201_02）
+    ✓ 往返：parentId / decomposition / 真实 dependsOn / instanceId 真实写盘后原样读回 (2 ms)
+    ✓ 坏 decomposition 不崩溃也不伪造成合法审计：坏形状整条丢弃，好形状照常守门 (2 ms)
+
+Test Suites: 7 passed, 7 total
+Tests:       152 passed, 152 total
+Snapshots:   0 total
+Time:        3.437 s, estimated 5 s
+Ran all test suites matching /src\/stratix-gateway\/mcp\/__tests__\/governance.test.ts|src\/stratix-gateway\/mcp\/__tests__\/mission.test.ts|src\/stratix-gateway\/mcp\/__tests__\/requirement-gate-tools.test.ts|src\/stratix-gateway\/service\/__tests__\/mission-report.test.ts|src\/stratix-gateway\/service\/__tests__\/requirement-gate-wiring.test.ts|src\/stratix-gateway\/service\/__tests__\/session-wiring.test.ts|src\/stratix-gateway\/service\/__tests__\/world-persist.test.ts/i.

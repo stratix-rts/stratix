@@ -90,6 +90,7 @@ const MISSION_PHASE_LEVELS: Record<MissionPhase, LogLevel> = {
   pending: 'info',
   confirmed: 'info',
   running: 'info',
+  awaiting_review: 'info',
   done: 'info',
   cancelled: 'warn',
 };
@@ -99,6 +100,7 @@ const MISSION_PHASE_LABELS: Record<MissionPhase, string> = {
   pending: '待确认',
   confirmed: '已接收',
   running: '进行中',
+  awaiting_review: '待复核',
   done: '已完成',
   cancelled: '已取消',
 };

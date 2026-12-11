@@ -1,0 +1,623 @@
+PASS src/app/__tests__/task-service.test.ts
+  guardTaskCharacter：出队守门
+    ✓ 三条全过 → ok（返回角色与 kind） (2 ms)
+    ✓ 角色不在档 / 未绑 kind / 未检出 / 快照缺失 → 拒（与 chat-service 同三条，文案独立） (1 ms)
+  buildTaskPrompt：persona 内嵌（任务语境）
+    ✓ 引导语 + 角色设定 + 任务指令；设定在前指令在后；persona 空则只发原文 (1 ms)
+  taskErrorText：错误码 → 人话原因
+    ✓ 带码带消息
+  单任务执行：相位回报 + 全文落库 + 超时透传
+    ✓ queued → running → completed；spawn 带 persona 且不带 sessionId；库里有全文 (20 ms)
+    ✓ 任务 timeoutMs=1800000 覆盖服务默认值，首轮 spawn 收到 1800000 且快照落库 (1 ms)
+    ✓ 任务级 idle 阈值与输出事件预算透传首轮，且随每份快照落库 (1 ms)
+    ✓ 超长输出：状态里是截断摘要，库里是全文
+    ✓ 空输出 → 占位文案（completed 不静默）
+  mission 终态回报（task_076）
+    ✓ completed → 落待复核（awaiting_review，不直接关单）；missionId 随每份快照落库；Notice 带来源与关联 id (1 ms)
+    ✓ failed → 既有 cancel 转移（cancelled，中止语义），Notice 同样关联 mission
+    ✓ 无 missionId 的普通任务保持原行为：快照无关联键，不发 mission Notice (1 ms)
+  守门拦截：不进 transport，直接 failed
+    ✓ agent 未检出 → 任务 failed 且原因可读；状态里看得见；transport 零调用
+    ✓ 未绑 kind 同口径；队列不被死任务堵死（第二条正常执行） (1 ms)
+  FIFO 与并发 1
+    ✓ 同一角色排两条：第一条跑完（release 之前）第二条不动；收尾后立刻接上 (1 ms)
+    ✓ 不同角色互不阻塞：两角色各一条，同时各跑各的 (1 ms)
+    ✓ 失败不自动重试：error 事件 → failed 终态，下一条照常执行
+    ✓ transport 抛异常 → failed 收尾（任务不会被吊死在 running） (1 ms)
+    ✓ 流自然结束无 done → 防御性 failed（runtime 契约上不该发生，发生了也不吊死）
+  取消的队列纪律（task_047）
+    ✓ 排队任务被取消：不进 transport（零 spawn）+ cancelled 快照落库 + 队列继续走下一条 (1 ms)
+    ✓ 外部直发的 task.cancelled 事件同样剔除队列（取消相位真相源在总线，同帧竞态面）
+    ✓ 出队防御：队列里残留的非 queued 任务被跳过（不进 transport），后续任务照常 (1 ms)
+    ✓ 重派：failed 任务的 prompt 派新任务 → 新任务入库并照常执行（新 id，不复用旧任务） (1 ms)
+  单位忙闲派生（经 service 全链路）
+    ✓ running → 单位 busy；收尾 → idle；战场零改动即可读到（规格⑦）
+  start/stop 与重复订阅
+    ✓ stop 后不再消费新任务（订阅退订生效）；重复 start 只订一次 (1 ms)
+  事件转发面：非 queued 生命周期事件也走落库
+    ✓ 外部（测试直发）的 task.started / task.failed 快照照样落库
+  终态副作用：onTaskSettled 回调 + exp.gained 发射（task_039）
+    ✓ completed → 回调恰好一次且带全文（不是摘要）+ exp.gained(task_completed, 默认 50) (1 ms)
+    ✓ transport 报错 → failed 终态也回调 + 发 exp.gained(task_failed, 默认 10)；恰好各一次不双发
+    ✓ 守门拦截（agent 未检出，没进 transport）→ 同样回调 + 发事件（做过就有收获） (1 ms)
+    ✓ 注入 expWeight 换算 amount（task_040 接管口）；权重 0 → 该来源整类不发
+    ✓ 回调抛错不绑架执行回路：任务照常收尾、队列继续、exp 照发 (1 ms)
+    ✓ 外部直发的 task.failed 事件也触发回调与事件（失败相位真相源在总线，不只在 runTask）
+  流式转发：onTaskChunk 端口（task_046）
+    ✓ message 事件的 chunk 按到达顺序转发（与 output 拼接同一顺序） (1 ms)
+    ✓ session / tool_use / tool_result 不转发（任务结果只收 message 文本）
+    ✓ 多角色并行：chunk 各归各的 characterId（互不串台） (1 ms)
+    ✓ 回调抛错不绑架执行回路：任务照常 completed，后续 chunk 照常转发
+    ✓ 守门拦截的任务（从未进 transport）零转发
+  成果物解析落列：completed 才携带 artifacts（task_048）
+    ✓ done 全文可解析 → completed 落库记录与 settled 回调都带 artifacts JSON (1 ms)
+    ✓ 前置快照（queued / running）不解析不带字段 —— 成果物只在 completed 有意义
+    ✓ 纯叙述输出（解析不出文件）→ artifacts 缺省（空串不占字段，报告格式不变）
+    ✓ failed 不带 artifacts（没产出，不是产出不明）
+  buildTaskPrompt：plan-first 追加计划指令
+    ✓ plan-first 人设 → 尾部追加【工作方式】节（含标记词与「单独一行」约束）
+    ✓ 普通人设不追加（没声明就不走门 —— 指令是协议义务，不能强加） (1 ms)
+    ✓ persona 空的 plan-first 退化为纯指令（空 persona 无从判定，也不内嵌）
+  extractPlanDraft：挂起检测与标记剥离（纯函数）
+    ✓ 独占一行的标记命中（容忍前后空白 / CRLF）；返回剥离后 trim 的计划草稿
+    ✓ 多个标记行全部剥离；标记在中间也命中（后面的文本留在草稿里）
+    ✓ 空计划也挂起（空串草稿 —— 空卡自然会被驳回，检测不越权裁决）
+    ✓ 没标记行 → null（普通收尾）；写进句子里的不算（必须是独占一行）
+  审批门全链（plan-first：挂起 → 批准 → 同 session 续发 → 完成）
+    ✓ 计划轮结束 → awaiting_approval：plan 剥离标记存档、事件面、占位（队列不前进） (1 ms)
+    ✓ 批准 → 同 session 续发短指令（不重嵌 persona）→ 完成收尾 + 队列续泵 (2 ms)
+    ✓ 任务 timeout / idle / 输出预算在批准后的续段仍生效
+    ✓ 驳回 → failed(rejected)：output 写死、计划存档、占位释放 + 队列续泵 (1 ms)
+    ✓ session 丢失（CLI 未回 / 无 session 事件）→ 续发退回首发拼装（persona + 计划全文重述） (1 ms)
+    ✓ 普通人设碰巧输出标记行 → 不走门（没指令就没有协议义务），普通完成收尾
+    ✓ 未接持久 store 的宿主（渲染侧降级，行为不变）：重启后批准 → failed 兑底，不留无人驾驶的 running (1 ms)
+  审批续段跨重启恢复（task_249）：挂单不再随进程一起消失
+    ✓ 完整 TaskService 重建：批准只续发一次，kind/cwd/branch/baseCommit/session/引用/进程环境与重启前一致 (4 ms)
+    ✓ 恢复后没有可用 session → 用持久原 prompt + plan + 引用块重讲（不丢任务目标） (1 ms)
+    ✓ 恢复后同角色的新任务仍排队，续段到终态后才出队（不越过还等着批准的挂单） (1 ms)
+    ✓ 重复 / 并发批准只续发一次（续发闸 + 记录消费）
+    ✓ 驳回：只收尾一次，续段记录随之消失
+    ✓ 归属移动强制停止挂起任务：只收尾一次、记录随之消失 (1 ms)
+    ✓ 续段记录损坏（坏 JSON）：零 transport spawn，任务诚实 failed 且原因可读 (2 ms)
+    ✓ 续段记录不可用（未知版本）：零 transport spawn，任务诚实 failed 且原因可读
+    ✓ worktree 租约恢复不了（登记处不一致）：零 transport spawn，任务诚实 failed 且原因可读 (1 ms)
+    ✓ 开机顺序：service.start 时 core 还是空的，之后世界才恢复 —— 首个入口前会水合，不丢挂单
+  上下文注入（task_053）：每条任务 prompt 附带 <stratix-context>
+    ✓ runTask：persona 之后、任务指令之前插入块（任务一次性会话 = 每次都是首发）
+    ✓ 注入件 null / 缺省 / 抛错 → prompt 走原路径，任务照常完成 (1 ms)
+    ✓ buildTaskPrompt 纯函数：块与 plan-first 尾部指令共存（【工作方式】恒在最后）
+    ✓ buildResumedTaskPrompt：session 丢失重讲路径同样带块（首发语义重建）
+  项目契约块注入（task_170 / M0-06）：首发注 <stratix-project>，续发不重注
+    ✓ 首发：prompt 含 <stratix-project> 块，位置在角色设定之后、引用会话之前 (2 ms)
+    ✓ 独立标签：项目块不在 <stratix-context> 内部（两块互不嵌套）
+    ✓ 续发不重注：session 丢失重讲路径的 prompt 不含项目块 (1 ms)
+    ✓ 供给口 null / 缺省 / 抛错 → prompt 不含项目块，任务照常完成 (1 ms)
+    ✓ buildTaskPrompt 纯函数：项目块在角色设定之后、任务指令之前；续发纯函数不带块
+  项目契约块开关（task_171 / M0-07）：关掉 ⇒ 无项目块、任务照跑
+    ✓ 开关关 ⇒ prompt 不含 <stratix-project>，任务照常完成
+    ✓ 开关开（缺省）⇒ prompt 仍含 <stratix-project>（既有行为不变） (1 ms)
+  任务工作区块（task_1796751133278_9）：派单信封带任务号 + 绝对路径 + 分支名
+    buildTaskWorkspaceBlock：纯函数
+      ✓ 有工作区 → 标题 + 任务号 + 绝对路径 + 分支 +「先 cd」+ git rev-parse --abbrev-ref HEAD
+      ✓ 没有独立工作区（cwd: null）→ 写明「无独立工作区」、只要 pwd；不出路径行 / 分支行 / git 指令 (1 ms)
+      ✓ cwd 非空而 branch 为 null → 分支行省略，其余照旧（不抛错）
+      ✓ 「非空」才算有：空串 / undefined 的 cwd 按无独立工作区，空串的分支按无分支
+    buildTaskPrompt：workspaceBlock 的位置与缺省不变
+      ✓ 块在【角色设定】之后、【任务指令】之前；具体在项目契约块之后、引用会话之前 (1 ms)
+      ✓ plan-first 人设：【工作方式】仍在最后
+      ✓ 不传 workspaceBlock → 与既有输出逐字相同（同一个 character / prompt 对比）
+      ✓ 早返回只多一项条件：全空且无标题要求、无工作区块 → 原样返回；只有工作区块 → 保留拼装结构
+    执行路径：工作区段来自租约（不是项目根、不是任务单上声明的分支名）
+      ✓ 任务声明了 workspace → 首发信封带租约的绝对路径、分支与任务号（= 同一份拼装） (1 ms)
+      ✓ 租约给的路径 / 分支与任务单声明的不同 → 信封写租约那份（worker 要去的是实际 worktree） (1 ms)
+      ✓ 任务没有 workspace → 信封写明「无独立工作区」与任务号
+      ✓ 有项目根但任务没声明 workspace → 仍是「无独立工作区」（不拿项目根冒充工作区）
+      ✓ 声明了 workspace：战场现状 / 项目契约快照各只取一次（拼装挪到租约之后，不取两遍） (7 ms)
+      ✓ 租约准备失败 → 照旧 failTask、不进 transport、不拼信封（快照也不取） (1 ms)
+    续段路径：session 丢失重讲
+      ✓ 无租约的重讲 → 续段信封带【任务工作区】（无独立工作区 + 任务号），排在计划全文之前 (1 ms)
+      ✓ 有租约的重讲 → 写的是续段实际要用的那份租约的路径与分支（= 同一份拼装）
+  离线守门：units.online === false → 任务直接 failed + 轻提示（task_054）
+    ✓ 守门第四条：离线角色任务 failed（不进 transport），原因带角色名 (1 ms)
+    ✓ 轻提示去重：队列里 N 条任务只提示一次（恢复即重置） (1 ms)
+    ✓ 守门纯函数：在档 / 已检出但离线 → 拒；单位不带 online（老档）→ 不拦
+  transport 异常上报：error 事件旁路上报健康监测（task_054）
+    ✓ error 事件回调 (kind, code)；aborted 也透传（健康监测那边裁决）
+    ✓ 回调抛错不绑架任务回路（failed 照落） (1 ms)
+  extractGeneratedTaskTitle：首行口径
+    ✓ 带「标题：」标记 → 取标记后的内容
+    ✓ 没标记 → 首行整行就是标题（兜底口径）
+    ✓ markdown 前缀被剥掉（worker 常给标题加 # 或 -）
+    ✓ 空输出 → null（没有标题就不写回）
+    ✓ 超长截断到上限（末尾补省略号）
+  标题回写：worker 首轮回报 → 任务单标题（@since v3.11，task_155）
+    ✓ 标题待生成 → 向 worker 要标题，首轮回报的标题写回任务单 (1 ms)
+    ✓ 标题不是占位 → 不向 worker 要标题，也不覆盖别人的标题
+  受控停止在跑 / 待批准的任务（task_252）
+    ✓ running：停止 → AbortSignal 触发 → 执行收尾 → 终态 failed（既有 aborted 语义）+ 队列下一条继续跑 (1 ms)
+    ✓ 重复停止幂等：第二次不再二次收尾（只有一条 failed 落库 / 一次回流 / 一次 settle） (1 ms)
+    ✓ awaiting_approval：无 CLI 在跑 → 释放审批占位、消费续段记录、worktree 只 settle 一次
+    ✓ 排队中的任务：stopTask 拒（not-running）—— 排队取消仍走既有 task.cancel 命令 (1 ms)
+    ✓ 状态说在跑但本进程没有执行现场 → 如实拒绝（不假停止：状态不许被改写）
+    ✓ 不存在的任务 → not-found（如实说清，不编造）
+  TeamPlan evaluation lane 生命周期
+    ✓ 并发 prepare/start 复用同一租约，重复失败 settle 只迁移和保存一次 (1 ms)
+  角色级模型绑定（task_254_02）：承接角色的 model 透传给 transport
+    ✓ 绑了模型 ⇒ spawn 入参带 model（白名单内的 claude-code）
+    ✓ 没绑模型 ⇒ spawn 入参带 model: null（缺省 = 不指定，CLI 用自己的默认模型）
+    ✓ 续段执行（批准后）同样带同一个 model（同一条任务从头到尾一个模型） (1 ms)
+    ✓ 白名单内的种类（openclaw）：绑了模型 ⇒ spawn 入参带 model + 没有「模型绑定未生效」埋点 (1 ms)
+    ✓ 白名单外的种类（dsh）：绑了模型 ⇒ 任务照常跑 + 恰好一条「模型绑定未生效」埋点 (1 ms)
+    ✓ 不支持指定模型的种类：没绑模型 ⇒ 没有「模型绑定未生效」埋点
+    ✓ 白名单内的种类（claude-code）绑了模型 ⇒ 没有「模型绑定未生效」埋点 (1 ms)
+  worker 会话 id 记账（steer S1）：所有任务都记下并随快照落库
+    ✓ session 事件没来过、done 带会话 id：以 done 为准，终态快照带着它
+    ✓ done 没带会话 id ⇒ 保留 session 事件记下的那个，不再多落快照
+    ✓ 没回报会话 id 的任务：快照序列与内容都不变（不带 sessionId 键） (1 ms)
+    ✓ 自定义 agent（kind = custom:<id>）回报了会话 id 也不记：快照永远不带 sessionId
+    ✓ 审批续段：首轮记下的会话 id 进终态快照；续段换了会话 id 以续段为准 (1 ms)
+  steer（S2）：运行中追加指令，中止当前轮后续一轮
+    ✓ 有会话 id ⇒ resume：同 session 续一轮、只发追加指令、全程不 failed (1 ms)
+    ✓ 没有会话 id ⇒ restart：重发原合同 + 追加指令 + 半成品尾部，新会话 (1 ms)
+    ✓ 拒收面：终态 / 不存在 / 空指令；受理后未接手时再追加 ⇒ already-steering
+    ✓ 停止优先：先受理追加指令再受理停止 ⇒ 按停止收尾、不续轮；反过来追加指令被拒 (1 ms)
+    ✓ 续轮里再追加 ⇒ 再续一轮，每条都留审计，全程不 failed (1 ms)
+    ✓ restart 模式的半成品尾部超过 2000 字 ⇒ 只带最后 2000 字
+  拉取式任务：泵不碰它（SAC A1）
+    ✓ 入队发 task.enqueued（不是 task.queued）：落进待领池，占位角色守门能过也绝不 spawn、不进 FIFO (1 ms)
+    ✓ 防御：pull 任务即便走 task.queued 事件进来，也只落快照、不进角色 FIFO
+    ✓ requeueOnBoot 不把 pull 任务交给旧泵：只交还派单式的；pull 任务原样留在待领池 (1 ms)
+  拉取式认领：claim:false 只看候选
+    ✓ 按（priority P0→P3，没给按 P2；createdAt）排；limit 截断；不认领 (1 ms)
+    ✓ 带票：票面的任务排最前（次序照票面），其余按排名接在后面 (1 ms)
+  拉取式认领：claim:true 一步完成
+    ✓ 不带票：queued → running，写认领记录；发一条 task.claimed；回执带 SPEC / epoch / 租约；认领不 spawn
+    ✓ 同一事件循环里 Promise.all 发 50 次 claim:true 认领同一任务 ⇒ 恰好 1 次成功，其余 no_claimable_task (1 ms)
+    ✓ 同一张票并发认领 50 次 ⇒ 同一份结果、task.claimed 只发一条；之后拿这张票再来仍回同一结果
+    ✓ 同一 worker 已有在办的拉取式任务 ⇒ 直接回那条（带不带票都一样）；别的任务不动、票不消费 (1 ms)
+    ✓ 票面首选 → 备选：首选领不了就领备选（同一张票） (1 ms)
+    ✓ 票无效：不存在 / 已过期 / 与自报的 worker_id 不是同一个 worker ⇒ wake_ticket_invalid；既没票也没 worker_id ⇒ invalid_request
+    ✓ 唤醒票：{ id, secret, expiresAt }，缺省 10 分钟，可覆写
+  拉取式认领：回执唯一绑定（SAC FIX5 · R4-01）
+    ✓ 等副驾（needs_copilot）在办不再占位：泵叫醒的票要能领到新任务 —— 旧任务的回执顶不掉它 (1 ms)
+    ✓ 绑定票与在办错配 ⇒ wake_receipt_mismatch：回执作废、票不消费 —— 旧租约过期后同一张票还能领到绑定任务 (1 ms)
+  拉取式认领：同步落库失败 ⇒ 回执失败、任务仍是 queued
+    ✓ 严格口抛错 ⇒ persist_failed：没有认领记录、不发 task.claimed；票不消费，修好后同一张票能领
+  拉取式认领：候选过滤（依赖 / 写范围互斥 / 软预留）
+    ✓ 依赖未满足：挂的编组任务有未完成的前置 ⇒ 不进候选（dependency_unmet）；前置完成后可领
+    ✓ 写范围前缀重叠：与任何在办任务的 allowedPaths 重叠 ⇒ 不进候选（scope_conflict）；不重叠的照常可领 (1 ms)
+    ✓ 软预留：票面首选 90 秒内别的 worker 领不了（held_for_other），持票人不受限；到点失效 (1 ms)
+  拉取式认领：被抢走与下一条候选（DESIGN §9.5）
+    ✓ 票面的任务已被别的 worker 领走 ⇒ claim_conflict + 票面任务去向 + 下一条候选；票不消费
+    ✓ 票面的任务被别人的票占住（软预留）⇒ 同样是 claim_conflict（占住） (1 ms)
+  拉取式认领：工作区
+    ✓ 落库与认领在先、备 worktree 在后（提交之后唯一的 await）；回执带工作区与验证命令
+    ✓ 执行环缺件（没有 worktree 托管器 / 没有项目根）：声明了工作区的任务不认领，如实回 workspace_unavailable
+    ✓ worktree 备不出来：认领已落地 ⇒ 任务如实 failed、回执 workspace_unavailable；票不退（一票至多一次认领）
+  拉取式租约：心跳与过期
+    ✓ 心跳续租：leaseUntil = now + 缺省 15 分钟，epoch 不变；续租快照落库 (1 ms)
+    ✓ 租约到期只做「标过期并递增 epoch」：相位仍是 running、不重排；过期后心跳被拒；同一 worker 可以领别的
+    ✓ 心跳只认认领持有中的任务：不存在 / 排队中 / 派单式 ⇒ 拒 (1 ms)
+    ✓ 巡检器：start() 起定时器（不吊住进程），每分钟扫一趟到期的租约；stop() 清掉 (1 ms)
+  拉取式结局：显式 complete（SAC B04）
+    ✓ 持有中的 pull 任务：收尾成 completed、output = summary、pipeline.stage = delivered、提交号记进任务现场 (1 ms)
+    ✓ 没给 commit ⇒ 回执 commit = null，pipeline 不落 commit 键
+    ✓ 工作区按完成收：显式交付后租约 settle 一次（outcome = completed） (1 ms)
+  拉取式结局：持有校验（只对调用方持有的在办 pull 任务生效）
+    ✓ 任务不存在 ⇒ task_not_found (1 ms)
+    ✓ 非本人任务 ⇒ task_not_held / other_worker，任务原样不动
+    ✓ 非在办（排队中 / 已收尾）⇒ task_not_held / not_running (1 ms)
+    ✓ 非 pull 任务 ⇒ task_not_held / not_pull（派单式任务不归 worker 协议管）
+    ✓ 租约已过期 / epoch 对不上 ⇒ claim_epoch_mismatch（旧 epoch 的结局一律作废） (1 ms)
+    ✓ 同一个 worker 过期后重新认领（epoch 1 → 3）：带旧 epoch 的结局 ⇒ claim_epoch_mismatch，新认领的在办任务不动
+    ✓ 阻塞提问挂起的任务不计租约：回合结束、没人心跳，租约到点很久也不标过期，提问一直在「需要你」里；拿到回答后原认领接着用 (1 ms)
+    ✓ 不计租约只认 needs_copilot 这个阶段：阶段挪出去了（回答了提问）而租约早已到点、没人续 ⇒ 下一次巡检照常标过期 (1 ms)
+    ✓ F-03 阻塞提问超时（缺省 4 小时）：到点 ⇒ 任务 failed（question_timeout）、attempts + 1、worker 位释放、「需要你」里那一项关闭 (1 ms)
+    ✓ F-03 超时可配：questionTimeoutMs = 5 分钟 ⇒ 5 分钟到点就收；别的任务与非阻塞提问不受影响
+    ✓ F-03 配歪了（0 / 负数 / NaN）⇒ 回落缺省 4 小时，不会一提问就判失败
+    ✓ 没带票也没带 worker_id ⇒ invalid_request（入口层本该先拦）
+  拉取式结局：带票时 task_id 必须等于票绑定的任务（与 claim 同一把尺）
+    ✓ 票换来的那条任务 ⇒ 身份来自票（identity = wake_ticket）；别的任务 ⇒ wake_ticket_invalid
+    ✓ 票未知 / 与 worker_id 不是同一个 worker ⇒ wake_ticket_invalid
+  拉取式结局：显式 fail（SAC B04）
+    ✓ 原因 spec_unclear：收尾成 failed，output 与 pipeline.lastError 同步 (1 ms)
+    ✓ 原因 cannot_reproduce：收尾成 failed，output 与 pipeline.lastError 同步
+    ✓ 原因 out_of_scope_blocked：收尾成 failed，output 与 pipeline.lastError 同步
+    ✓ 原因 environment：收尾成 failed，output 与 pipeline.lastError 同步
+    ✓ 原因 other：收尾成 failed，output 与 pipeline.lastError 同步
+    ✓ 没写说明 ⇒ output 与 lastError 只有原因码 (1 ms)
+    ✓ 工作区按失败收：租约 settle 一次（outcome = failed），会话日志带 task_fail
+  拉取式结局：提问（SAC B04）
+    ✓ 阻塞提问：记 task.question_asked，相位不动，pipeline.stage = needs_copilot；回合结束不判失败
+    ✓ 非阻塞提问：只记事件，pipeline.stage 不动（worker 继续干）；之后照常可以交付
+    ✓ task.question_asked 记进任务会话（任务 id / 问题原文 / 是否阻塞 / 假设），终态时会话收尾
+  回合结束不算交付（SAC B04）
+    ✓ 在办的 pull 任务回合结束、没有显式 complete / fail ⇒ failed + worker_exited_without_result，attempts + 1
+    ✓ 显式交付之后回合才结束 ⇒ 不动，交付不被改写
+    ✓ 租约已过期的在办任务：回合结束同样按失败收（不留一条永远 running 的死任务）
+    ✓ 带了这一轮的认领 epoch、租约到点了但还没人重新认领 ⇒ 同样按失败收（fencing 不拦这一轮自己的收尾）
+    ✓ 任务已被重新认领：旧回合（claimEpoch = 旧认领的 epoch）结束 ⇒ kept / stale_round，新 worker 的在办任务不动 (1 ms)
+    ✓ 任务不存在 ⇒ kept / task_not_found（status = null），不抛
+    ✓ push 任务不受影响：回合收尾入口对它不作为；照常跑完仍是 completed
+  拉取式结局：终态收进程（SAC B04）
+    ✓ 认领持有中的 pull 任务没有本进程的执行现场：stopTask 如实拒绝（no-active-run），不假装停掉 (1 ms)
+  拉取式认领：作用域令牌（认领成功处签发）
+    ✓ 接了凭据口：认领成功 ⇒ scope_token 是真令牌 —— 绑定任务 / worker / epoch，有效期 = 这份租约 + 5 分钟余量；登记表只有一条且只有哈希 (1 ms)
+    ✓ 同一张票重放、同一 worker 再来 ⇒ 同一枚令牌（不另签）；登记表里自始至终只有一条
+    ✓ 签发口抛错 ⇒ 认领按失败收尾：任务 failed、回 workspace_unavailable（claimed:true）、不出回执；票重放回同一份失败 (1 ms)
+    ✓ 工作区备不出来（认领已提交）⇒ 不签发；票无效 / 没有可领的 ⇒ 不签发
+  寿命同寿：令牌跟着租约续、票过期不挡结局（SAC FIX2 · F-02 / F-23）
+    ✓ F-02：认领签发的令牌比这份租约多活 5 分钟 —— 租约到点之后余量之内仍校验得过，再往后才过期 (1 ms)
+    ✓ F-02：心跳续租同步续令牌 —— 令牌活到「续租后的租约 + 5 分钟」，仍是同一枚（不重签，登记表不新增） (1 ms)
+    ✓ F-02：只续不缩（新租约比令牌现有的有效期短 ⇒ 令牌不动）；续期口抛错 / 没接续期口 ⇒ 心跳照常成功 (1 ms)
+    ✓ F-23（REVIEW2 实测场景）：+11 分钟票已过期、租约还活着 ⇒ 带票报结局照常受理，不再 wake_ticket_invalid
+    ✓ F-23：过期票留档仍要「换成的是这条任务」且「epoch 对得上」—— 换成别的任务 / 没消费过的过期票 ⇒ wake_ticket_invalid；租约过期 ⇒ claim_epoch_mismatch (1 ms)
+  fencing 必选：报结局必须带对的认领 epoch（SAC FIX2 · F-04）
+    ✓ 不带 epoch 的旧回合被拒：worker 对、租约活着，三件结局一律 claim_epoch_mismatch，任务不动
+    ✓ 旧 epoch 晚到的结局被拒：同一个 worker 的旧回合，带旧 epoch / 不带 epoch / 带旧票，都动不了现在这份认领 (1 ms)
+  拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）
+    ✓ worker 静默退出（只吐了文本、没报结局）⇒ 任务 failed + worker_exited_without_result + attempts + 1
+    ✓ transport 正常吐 done（回合走完）但 worker 没调 complete ⇒ 同样按失败收：回合结束不是交付 (1 ms)
+    ✓ transport 出错退出 / 事件流抛错 ⇒ 两条结束路径都收尾成 failed（不留一直 running 的任务）
+    ✓ 回合里已经显式 complete 过 ⇒ 回合结束不动它：任务仍是 completed，attempts 不加 (1 ms)
+    ✓ 阻塞提问挂着 ⇒ 回合结束不判失败（kept / question_pending），任务还认领着；在途记录已清，下一轮起得来
+    ✓ 同一条任务在本进程至多一轮在途：第二轮被拒且不重复 spawn；首轮结束后在途记录清掉 (1 ms)
+    ✓ 起不了回合的四种：任务不存在 / 还没认领 / 带的是旧 epoch / 所挂角色没绑 kind —— 一次都不 spawn (1 ms)
+    ✓ 回合跑到一半任务被重新认领 ⇒ 旧回合的结束不动新认领（kept / stale_round）
+    ✓ 回合里租约到点了、还没人重新认领 ⇒ 这一轮自己收尾（起跑时的 epoch 随回合结束交出去） (3 ms)
+
+PASS src/hud/__tests__/task-board.test.ts
+  任务看板纯投影
+    ✓ 四列覆盖六态与依赖阻断；列内保留批量视图的最近活动顺序 (2 ms)
+    ✓ 六字段只取信封事实；core 仅补目标原文与显示名
+    ✓ 卡片正面标签只含显示名；需求全文仍原样保留在 goal
+    ✓ 短标题按渐进披露规则从需求全文推导，不编造
+    ✓ 短标题剥掉行首的方括号全大写机器标记 (1 ms)
+    ✓ 信封带目标标题时用它当短标题；信封没有或只有空白才回退推导
+    ✓ 卡片时间优先取信封的起止时间；快照里没有这条任务也不丢时间
+    ✓ 时间标签取 endedAt ?? startedAt ?? createdAt；快照里没有这条任务就是未记录 (1 ms)
+    ✓ 没有 core 元数据时目标回退到编排段摘要，再回退 taskId
+    ✓ 已完成默认 20 条，更早全部进历史且计数不丢
+    ✓ 验证无证据才是未运行；有命令但没计数绝不伪报零
+    ✓ 本地交付物 URL 逐段转义
+  任务看板组件
+    ✓ 真实信封形状渲染四列，进行中默认展开，其余折叠计数 (46 ms)
+    ✓ 全字段卡片正面：状态独占第一行、标题独占第二行，不再有 card-head 包裹 (12 ms)
+    ✓ 「已完成」列默认紧凑行：正面只有状态 / 标题 / 验证 / 时间四个事实位 (9 ms)
+    ✓ 紧凑行改成两行式：四个事实位不变，验证与时间同属 meta 行，状态 title 给全文 (8 ms)
+    ✓ 样式合同：收缩链写死、紧凑行两行式，不再留单行 flex 残留 (7 ms)
+    ✓ 展开已完成卡片：详情补齐事实段、标识段与需求全文 (15 ms)
+    ✓ 复制 Task ID：成功写「已复制」，缺剪贴板与失败都如实写「复制失败」 (31 ms)
+    ✓ 快照里没有这条任务的 prompt 时只说未记录，不拿段摘要冒充需求全文 (11 ms)
+    ✓ 详情里的需求全文来自信封 goalPrompt；信封也没有才说未记录 (18 ms)
+    ✓ 完成视图游标翻页后，第 21 条起进历史而不是被批量上限截掉 (68 ms)
+    ✓ 点卡片补拉单条信封和原始输出，展开 diff/现场/交付物路径 (11 ms)
+    ✓ 取消/重派/去审批/查看现场全部发既有命令，不修改本地相位 (38 ms)
+    ✓ 自循环每轮差异/共享预算可见，Halt 只调用专用端口且不改 core 相位 (15 ms)
+    ✓ 活跃副驾确认点默认展示待副驾，而不是转人工 (11 ms)
+    ✓ 轮次上限在看板状态与人工摘要中如实显示 (9 ms)
+    ✓ 卸载退订；读取口缺省是明确错误而非假日志 (16 ms)
+  待办（编组任务）区（mission_1796649463041_3 K2）
+    ✓ 结构契约：待办区是默认折叠的 details、排在四列之前且不在列里，计数等于待办总数 (10 ms)
+    ✓ K4 默认折叠：details 不带 open，说明行住在 summary 里并照常更新 (6 ms)
+    ✓ 空态：没有 pending / draft 时计数 0、写「没有待办的编组任务」、说明行写『没有待办的编组任务』、没有行 / 展开按钮 (15 ms)
+    ✓ 排序与内容：P0 / P1 / P2 依序，每行带优先级、标题、时间与「确认」「撤掉」，就绪时状态是「可开工」 (9 ms)
+    ✓ 被阻断：行标 data-blocked、状态写「被阻断：缺 <前置短码>」，「确认」禁用、「撤掉」照渲染（能不能确认由 core 裁决） (9 ms)
+    ✓ 在制已满：说明行写「在制已满 2/2」，就绪的 pending 行状态同文且仍有「确认」 (15 ms)
+    ✓ 草稿：状态写「草稿 · 未指派」，没有「确认」但有「撤掉」；状态说明按 草稿 → 被阻断 → 在制已满 取第一条 (7 ms)
+    ✓ 命令：点「确认」只派 mission.confirm，点「撤掉」只派 mission.remove，全程没有别的命令 (9 ms)
+    ✓ 折叠：11 条只画 10 行 + 「展开全部（11）」；点开后保持展开，待办集合变了重新折叠 (22 ms)
+    ✓ 展开全部按钮不在滚动盒里：盒里只有行、按钮在盒下的 backlog-foot；点开后 foot 清空，展开态保持 (13 ms)
+    ✓ 闸门：签名没变的快照不重写 backlog-rows（0 次），待办变了才重写（1 次） (13 ms)
+    ✓ 转义：标题里的 <script> 不会变成元素，title 属性与 aria-label 是原文 (9 ms)
+    ✓ 样式约束：.backlog 相关规则没有裸十六进制颜色与 z-index，用到的 --srf-* 都在默认皮肤里有定义 (8 ms)
+    ✓ 重连：chrome 重建后待办区按当前快照重画（不留空），展开态保留 (17 ms)
+    ✓ K5 四列分组标题：自绘箭头（aria-hidden）与标题同一行，不再用浏览器自带的折叠标记 (6 ms)
+
+PASS src/hud/__tests__/task-board-catalog-backlog.test.ts
+  任务看板「待办（编组任务）」区视图模型 resolveMissionBacklog
+    空态与降级数据
+      ✓ state 为 null ⇒ 空模型：无行、计数全 0、在制 0、不折叠；limit 取入参（缺省 = DEFAULT_MISSION_WIP_LIMIT） (1 ms)
+      ✓ missions 为缺失（降级数据）⇒ 空模型、不抛
+      ✓ missions 为null（降级数据）⇒ 空模型、不抛
+      ✓ missions 为非数组对象（降级数据）⇒ 空模型、不抛
+      ✓ missions 为字符串（降级数据）⇒ 空模型、不抛
+      ✓ missions 数组里混进空项（降级数据）⇒ 跳过空项、不抛 (1 ms)
+    相位筛选与计数
+      ✓ done / cancelled / confirmed / running 不进行列，pending 与 draft 进行列；各计数正确；快照原顺序不动
+      ✓ 行的形状：pending 行（显式 P0、两个单位）与 draft 行（短 id、没单位） (1 ms)
+    排序
+      ✓ P0 → P1 → P2：P2（早）排在 P1（晚）后面，P1 排在 P0（最晚）后面
+      ✓ 同优先级按创建时间升序；创建时间也相同按 id 升序
+      ✓ draft 与 pending 同一张表排，不分区；没写优先级当 P2
+      ✓ 逐项等于 @stratix/task-engine 的 compareMissionReadiness（P0–P3 全覆盖，没有第二份比较器） (1 ms)
+    作用域：只认当前副本
+      ✓ 别的副本的 pending 不进行列，别的副本的 running 不计入在制；instanceId 缺省 ≠ 当前副本
+      ✓ activeInstanceId 缺省 / null ⇒ 按默认副本算（与 buildMissionQueue 一致）：instanceId 缺省与显式默认副本都算，别的副本不算
+    前置依赖阻断
+      ✓ A 依赖 B（B 还是 pending）⇒ A.blocked，blockedBy 恰好是 B 且 satisfied === false；B 自己不被阻断 (1 ms)
+      ✓ B 完成后（phase 改成 done）⇒ A 不再被阻断，B 离开待办，签名跟着变
+      ✓ draft 的单子也照算阻断（界面照实显示它被谁挡着）
+      ✓ blockedBy 只留未满足的：done / cancelled 的依赖算满足，不进列表；在制中的依赖算未满足
+      ✓ 依赖找不到（不在当前副本里）⇒ 沿用引擎口径视为满足，不自己发明阻断
+    在制上限
+      ✓ 在制已满（2 条 running、limit 2）⇒ atWipLimit，且 rows 仍然给全（同一份状态下就绪队列为空） (1 ms)
+      ✓ confirmed + running 都算在制；恰好等于上限即已满；未到上限 atWipLimit 为 false；limit 取入参
+    折叠阈值
+      ✓ 折叠阈值常量是 10：10 条 pending ⇒ 不折叠；11 条 ⇒ collapsed
+      ✓ 折叠只数待办（pending + draft）：在制与终态不占名额，draft 也占名额 (1 ms)
+  待办区重渲染签名 missionBacklogSignature
+    ✓ state 为 null ⇒ 空串（照 taskBoardMetadataSignature 的手法）
+    ✓ 同输入 ⇒ 同输出
+    ✓ 与待办区无关的变化签名不变：改一条 done 编组任务的 brief、增删 done / cancelled 编组任务 (1 ms)
+    ✓ brief 全文不进签名：pending 编组任务的 brief 变了签名不变
+    ✓ pending 编组任务的优先级变了 ⇒ 签名变
+    ✓ activeInstanceId 变了 ⇒ 签名变（作用域里一条待办都没有也要变）；null 与缺省同义
+    ✓ limit 变了 ⇒ 签名变；不传 limit 与传默认上限等价
+    ✓ 相位变化 ⇒ 签名变：pending → confirmed（在制 +1）、running → done（在制 −1）、draft → pending (1 ms)
+    ✓ 依赖满足情况翻转 ⇒ 签名变；挡路的是哪一条换了 ⇒ 签名变
+    ✓ 单位数变了 ⇒ 签名变 (1 ms)
+    ✓ 行上要画的字变了 ⇒ 签名变：标题、创建时间
+    ✓ 快照里数组的先后变了 ⇒ 签名不变（行的顺序由 compareMissionReadiness 决定）
+    ✓ 只看当前副本：别的副本里的编组任务怎么变，签名都不变
+
+PASS src/app/__tests__/team-plan-execution.test.ts
+  ✓ 真实 core 全链只执行一次，子 DAG / CharacterTask / worktree / evaluation 均可读回且不双跑 (8 ms)
+  ✓ driver approve_merge 后真实 G2 与租约收尾一次，CharacterTask/Mission 与交付证据闭环 (4 ms)
+  ✓ needs_human 由 persist 订阅驱动失败收尾，保留 evaluation 证据且普通 implementer 仍为零 (2 ms)
+  ✓ halted 同样经订阅 settle 为 CharacterTask failed，不遗留 active worktree (6 ms)
+  ✓ evaluation completed 但 G2 write_scope_violation 时 CharacterTask 必须 failed (2 ms)
+  ✓ evaluation completed 但 G2 verification_failed 时 CharacterTask 必须 failed (1 ms)
+  ✓ evaluation 启动失败走失败 rescue/settle，不留 running 或 active 租约 (1 ms)
+  ✓ 并发 execute 共享 single-flight，完成时不重复创建任何实体或 implementer (1 ms)
+  ✓ 阶段失败保留真实上游进度，同幂等键恢复不重复创建父/子 Mission 或 CharacterTask (3 ms)
+  ✓ 非法 allowedPaths [] 在任何 core 写入前拒绝
+  ✓ 非法 allowedPaths ["."] 在任何 core 写入前拒绝 (1 ms)
+  ✓ 非法 allowedPaths ["../outside"] 在任何 core 写入前拒绝
+  ✓ 非法 allowedPaths ["/absolute/path"] 在任何 core 写入前拒绝 (1 ms)
+  ✓ 非法 allowedPaths ["src\\app"] 在任何 core 写入前拒绝
+  ✓ 绕过 HTTP 直接调用 service 时，非数组 allowedPaths 也在 core 零写入前拒绝 (1 ms)
+  ✓ 同一计划 journal 绑定首次写范围，同键冲突不重复创建任何实体 (1 ms)
+  ✓ no-active-driver 在写 core 前真实拒绝
+  ✓ inactive-instance 在写 core 前真实拒绝 (1 ms)
+  ✓ inactive-instance 在写 core 前真实拒绝
+  ✓ 计划生成后缺实施角色，执行在写 core 前真实拒绝
+  ✓ 计划副本不匹配与确认 driver 不符均拒绝，未知计划 404 语义由 API 映射
+
+PASS src/core/__tests__/mission.test.ts
+  createMission：新建即定相位
+    ✓ 指派名单非空 → pending（待确认） (1 ms)
+    ✓ 指派名单为空 → draft（待指派）
+    ✓ 名单去重并截断到 MAX_SELECTION_SIZE（超大编组不许进状态） (1 ms)
+  状态机主路径：draft → pending → confirmed → running → done
+    ✓ draft + assign(非空) → pending
+    ✓ pending + decide(accept) → confirmed
+    ✓ confirmed + start → running
+    ✓ running + settle → awaiting_review；只有待复核能 complete → done（终态） (1 ms)
+    ✓ 一条 happy path 串起来：draft → pending → confirmed → running → awaiting_review → done
+  状态机旁路：拒单 / 改人 / 收回指派 / 叫停
+    ✓ pending + decide(reject) → cancelled（契约里没有 rejected，拒绝即作废）
+    ✓ pending + assign(另一批人) → 仍是 pending（改指派对象，改完重新待确认）
+    ✓ pending + assign(空) → 退回 draft（收回指派）
+    ✓ 任何非终态都能 cancel：draft / pending / confirmed / running
+  状态机非法迁移：原样返回 + 机器可读原因
+    ✓ decide 只能从 pending 出发 (1 ms)
+    ✓ start 只能从 confirmed 出发（重复开工是最容易出的错，必须挡住）
+    ✓ complete 只能从 running 出发
+    ✓ assign 只能在 draft / pending（已开工后换人等于把活悄悄转走）
+    ✓ 终态不可再动：重复 complete / cancel 都不改写历史 (1 ms)
+    ✓ 非法迁移不抛异常（命令总线是同步的，抛异常会打断整轮广播）
+  状态机"实质未变"：不制造无谓广播
+    ✓ pending 指派同一批人（顺序不同也算同一批）→ changed=false 且返回原引用
+    ✓ draft 上反复指派空名单 → changed=false
+  dropSettledMissions：腾位置时只丢终态历史
+    ✓ 位置够用时原样返回
+    ✓ 优先丢终态（done / cancelled），保留在办任务 (1 ms)
+    ✓ 全是在办任务时一条都不丢（调用方据此拒绝新建，而不是静默挤掉某条）
+  manager：命令 → 状态机 → store
+    ✓ createMission 写入 missions，并给被指派单位挂上 missionId
+    ✓ 空标题被拒：不写库，回一条 warn 通知
+    ✓ decideMission(accept) 接单即开工：pending → running 一次写入 (1 ms)
+    ✓ decideMission(reject) 作废任务并释放单位占用
+    ✓ 重复确认被判非法：不改任务状态，回 warn 通知
+    ✓ assignMission 改指派对象；空名单 = 收回指派退回 draft (1 ms)
+    ✓ 已开工的任务不能改指派（非法迁移不写库）
+    ✓ 未知单位被对账丢弃，并给出提示（悬空 id 不许留在任务上）
+    ✓ completeMission 走回报路径：running → awaiting_review → done 并释放单位占用 (1 ms)
+    ✓ cancelMission 释放占用；终态不能再取消
+    ✓ removeMission 撤掉一条没开工的任务：任务消失，单位占用释放（@since v3.6 task_120）
+    ✓ removeMission 只认没开工的任务：在跑的撤不掉（撤任务不等于撤活儿）
+    ✓ removeMission 对终态任务拒绝（历史不改写） (1 ms)
+    ✓ 未知 missionId → not-found：不写库，回 warn 通知
+    ✓ 达到上限后拒绝新建（不静默挤掉在办任务），并回 warn 通知
+    ✓ 超上限新建时先丢终态历史腾位置（在办任务一条都不能少）
+    ✓ 一次命令只写一次 missions（广播有成本：状态变更不能刷两遍） (1 ms)
+  纯投影工具
+    ✓ reconcileAssignedUnits：去重 + 未知丢弃 + 上限截断
+    ✓ syncUnitMissions：非终态占用、终态释放、无变化返回原引用
+  闭环：mission.* 命令 → 状态机 → WorldState 广播
+    ✓ mission.create → missions 更新并广播 (1 ms)
+    ✓ mission.assign → 状态机 → WorldState.missions（确认前改人）
+    ✓ mission.confirm(accept) → 接单开工；mission.confirm(reject) → 作废并释放占用 (1 ms)
+    ✓ mission.cancel 停掉在办任务
+    ✓ mission.complete 只关待复核的编组任务；在跑的关不掉（@since task_1797009318241_10）
+    ✓ mission.* 不再走 onUnhandled（已经落地的命令不许被当成"没接上"） (1 ms)
+  renameMission：改标题不改相位
+    ✓ 非终态 → 改标题（相位原样）
+    ✓ 标题 trim 后为空 → 拒（不擦掉占位又没东西可填）
+    ✓ 终态 → 拒（收尾后的任务不改写历史）
+    ✓ 与现标题相同 → changed=false（不制造无谓广播）
+  manager.applyGeneratedTitle：只补占位标题
+    ✓ 占位标题 → 换成生成的标题（静默，不发 Notice） (1 ms)
+    ✓ 标题不是占位 → 不覆盖（别人的标题不许被 worker 顶掉）
+    ✓ 终态任务 → 不改（终态机只认 running 之后的流转）
+    ✓ 任务不存在 / 空标题 → 静默拒绝
+  manager.decomposeMission：一次原子拆解
+    ✓ 2 个子任务原子落库：parentId / decomposition / 真实 dependsOn / 单位占用一次到位 (1 ms)
+    ✓ 非法 DAG（依赖成环）→ 拒绝：状态引用与 units 不变，没有半棵树
+    ✓ 重复拆解 → 拒绝（审计记录只此一份） (1 ms)
+    ✓ 父任务终态 → 拒绝拆解
+    ✓ 父任务不存在 → not-found：不写库，回 warn 通知
+    ✓ specs 为空 / 数量不在 2..6 → 拒绝
+    ✓ 容量不足 → 拒绝且不挤掉任何在办任务（状态引用与 units 不变） (1 ms)
+    ✓ 容量够但需腾位：只丢终态历史腾位置（在办任务一条不少）
+    ✓ 生成的 id 与既有任务冲突 → 拒绝（拆解绝不覆盖任何已存在的任务）
+    ✓ 未知单位按既有 reconcile 口径丢弃并播报（悬空 id 不进子任务） (1 ms)
+    ✓ 子任务可声明自己的副本归属：跨副本拆解各回各的 scope，容量按副本各查各的
+  completeMission 父聚合验收门（@since task_201_02）
+    ✓ 有未完成子任务 → 拒绝 done，列出全部 incomplete ids（含 cancelled） (1 ms)
+    ✓ 审计声明但 missions 缺失的 child 也阻塞父门（不"看不见就放行"）
+    ✓ 子任务全部 done → 放行；无子任务的旧 mission 行为不变
+    ✓ 跨 instance 子任务按包语义（记录权威）参与父门 (1 ms)
+    ✓ 既有非法状态迁移优先级不变：draft 父任务报"不可执行"，不报聚合验收
+    ✓ 叫停不受父门限制：有未完成子任务的父任务仍可取消
+  manager.decomposeMission：没传 units 的子任务继承父任务并落 pending
+    ✓ 父任务带 1 个单位、6 个子任务都没传 units ⇒ 全部 pending，unitIds 等于父任务的 (1 ms)
+    ✓ 其中一条显式 units: [] ⇒ 那一条是 draft（待指派草稿），其余继承并落 pending
+    ✓ 父任务也是 draft（没单位）⇒ 没传 units 的子任务仍是 draft，并播报一条 info 通知 (1 ms)
+    ✓ 拆解后单位占用不被子任务抢走：unit.missionId 仍是父任务 id
+    ✓ 父任务 units 里有已不存在的单位 ⇒ 继承时被剔掉、dropped_units 报数，其余单位照常继承
+    ✓ 父任务的单位全部已不存在 ⇒ 继承名单被剔空：子任务 draft，dropped 与「没继承到」都播报 (1 ms)
+
+PASS src/core/__tests__/runtime.test.ts
+  HudCommand → 选择状态机 → store → state 广播
+    ✓ unit.select(set) 写入选择集并广播新快照 (1 ms)
+    ✓ unit.select(toggle) 在集合内取消、在集合外加入 (1 ms)
+    ✓ 选择集不含已知单位之外的对象：悬空 id 被对账丢弃
+    ✓ 选择集实质未变时既不改状态也不广播
+  WorldEvent → 选择状态机（world → core 那一半）
+    ✓ unit.click 无修饰键 = 覆盖选择
+    ✓ Shift / Ctrl / ⌘ 点击 = 切换该单位是否在选择集内
+    ✓ 点击已消失的单位不会让悬空 id 进入选择集
+  WorldEvent → 单独聊天框目标（task_214 / IX-03）
+    ✓ unit.chat.open → 裁决出角色并写进 WorldState.chatTarget (1 ms)
+    ✓ 同一角色连点两次 → nonce 递增（消费方据此再次开框）
+    ✓ 未关联角色的单位 / 不存在的单位 → 不写目标（不猜角色）
+  未落地的消息走 onUnhandled（不静默吞掉）
+    ✓ Phase 2 才接的命令被上报，不改动状态；已接线的 ui.navigate 不再上报 (1 ms)
+  ui.navigate → currentScreen（@since v3.6）
+    ✓ 导航到 settings/character：写入 store.currentScreen 并广播
+    ✓ 导航到 main：清空 currentScreen（缺省回落读取方自管），仍广播一次
+    ✓ 导航到 chat：不写 currentScreen（chat 由抽屈自治）；也不广播
+    ✓ 同一屏位重复导航不广播（store 引用未变即不广播约定） (1 ms)
+    ✓ core 算不出坐标的 world 事件被上报而不是硬算
+  生命周期
+    ✓ stop 之后不再响应命令，也不再广播（监听器必须可清理）
+    ✓ 重复 start 不会叠加订阅
+  world 事件：unit.position
+    ✓ 不被当作未处理事件上报
+  world 事件：exp.gained（task_039）
+    ✓ 不进 onUnhandled，也不改任何状态（消费归 app 层 progression-service，task_040）
+  world 事件：level.up（task_040）
+    ✓ 不进 onUnhandled，也不改任何状态（观察面事件，真相在 characters） (1 ms)
+  world 事件：unit.speaking（task_062）
+    ✓ 不进 onUnhandled，也不改任何状态（气泡起止归渲染层）
+  HudCommand unit.move：命令 → 编队终值 → unit.position 广播
+    ✓ 集成：命令 → 逐单位广播终值（网格以目标点为中心）；WorldState 不变
+    ✓ 单个单位 → 目标点本点；空编队 → 零广播零变化
+    ✓ 未知单位静默丢弃（快照与输入有时间差，对账口径同 unit.select） (1 ms)
+    ✓ 选择集不因移动而变（RTS 惯例：选中跟着队伍走）
+  WorldEvent unit.move：战场右击入口，与 HudCommand 同一套落位
+    ✓ 同名事件（方向不同）→ 同样的编队终值广播
+  world 事件：selection.box（带命中 id 的框选闭环）
+    ✓ 带 unitIds → 覆盖选择集并广播一次
+    ✓ additive=true → 并入当前选择集（Shift 加选）
+    ✓ 零命中 → 清空选择（拖空框/点空地 = 明确的取消选择） (1 ms)
+    ✓ 带悬空 id → 对账丢弃（框选命中来自注册表，与快照可能有时间差）
+    ✓ Shift 拖空框 → 加空集 = 无操作（不广播）
+    ✓ 不带 unitIds 的老事件 → 维持「未处理」观测口径（不硬猜）
+  world 事件：agent.online / agent.offline（task_054 接地）
+    ✓ agent.offline → 该 kind 名下单位 online=false；同 kind 多角色一次批量置位；他 kind / 未绑不动
+    ✓ agent.online → 离线单位置回 true（恢复 1 次即回）；缺省单位不广播（幂等不扰动老档）
+    ✓ 事件只携 kind：没绑角色 / 没单位的 kind 照收，零状态变化不崩
+    ✓ 忙闲 status 不被顺手改写（online 与 status 正交）
+  HudCommand camera.center：命令 → 钳制 → world 通道转发
+    ✓ 命令越界坐标被钳进 WORLD_BOUNDS 后转发（事件名同名，方向不同）
+    ✓ 命令边界内坐标原样转发；WorldState 不变、不进 onUnhandled (1 ms)
+  world 事件：camera.center 回环接地（task_057）
+    ✓ 不被当作未处理事件上报（消费者在世界场景，经桥接层转发）
+  HudCommand unit.focus：命令 → world 通道转发（task_218 / IX-05）
+    ✓ 转发同名 WorldEvent（事件名同名，方向不同：命令 hud → core，事件 core → world）
+    ✓ 不再落 unhandled（此前是死命令的核心症状）、也不改任何状态
+    ✓ 与 focus.unit 不混淆：本条只动镜头，不做单位联动（不发 focus.unit）
+  world 事件：unit.focus 回环接地（task_218 / IX-05）
+    ✓ 不被当作未处理事件上报（消费者在世界场景，经桥接层转发）
+  world 事件：camera.moved 接地（task_066）
+    ✓ 不进 onUnhandled，也不改任何状态（视口同步归 app 层小地图订阅）
+  HudCommand selection.reset：重置编组（@since v3.6，task_116）
+    ✓ 清空选择集 + 清空编组槽位，一次广播
+    ✓ 幂等：已经空的再来一次 → 零广播
+    ✓ 不再报「未处理 command」（此前这条命令在 core 侧没人接）
+  HudCommand → 编组槽位（task_058）
+    ✓ unit.group.assign：把当前选择集存入槽位，广播一次（含 info Notice） (1 ms)
+    ✓ assign 存的是副本：之后选择变化不影响已存编组
+    ✓ assign 空选择被拒：warn Notice，槽位不被清空
+    ✓ assign 同槽同成员幂等：零广播（无实质变化）
+    ✓ assign 越界槽位被拒：warn Notice，不改槽位表
+    ✓ unit.group.recall：选中槽位成员（覆盖当前选择）+ info Notice
+    ✓ recall 剔除已消失单位（对账口径同 unit.select）
+    ✓ recall 空槽：不动选择集，warn Notice
+    ✓ recall 成员全部离场：同空槽口径（warn，不动选择集）
+    ✓ recall 召回同一选择集：选择零变化，但 Notice 仍随一次广播送达 (1 ms)
+    ✓ 两条命令都不进 onUnhandled（已是落地命令）
+  HudCommand camera.shake：命令 → 钳制 → world 通道转发
+    ✓ 参数超上限时被钳进安全区间后转发（WorldState 不变）
+    ✓ 区间内的参数原样转发；不进 onUnhandled
+  world 事件：camera.shake 回环接地（task_080）
+    ✓ 不被当作未处理事件上报（消费者在世界场景，经桥接层转发）
+  HudCommand task.assign + createMission
+    ✓ 带 createMission → 立一条占位标题的任务单，落 running，任务挂在这条单上 (1 ms)
+    ✓ 返修回路：给待复核的编组任务派任务 ⇒ 拉回 running 并写检查点（含新任务 id） (1 ms)
+    ✓ createMission 缺省 → 不立单（既有派工路径一字未改）
+  HudCommand mission.decompose：命令 → manager → 同一 store
+    ✓ mission.decompose → 父子树一次落进本运行时的 store（未注入 manager 的默认装配）
+    ✓ 非法 specs → 零半棵树：missions 与 units 引用不变，命令不落 onUnhandled (1 ms)
+    ✓ 既有 mission.* 命令行为不回归：拆解后的子任务照常走 confirm / cancel
+
+PASS src/core/__tests__/mission-completion-guard.test.ts
+  completeMission 关单守门端口（@since mission_1796617749310_16 R1）
+    ✓ 不设守门 ⇒ 行为不变：待复核 → done；pending 仍报不可执行；不存在仍报 not-found (1 ms)
+    ✓ 守门 ok: false ⇒ 返回 null、任务仍是 running、上报 requirement-gate-not-passed、有 warn Notice (1 ms)
+    ✓ 守门 ok: true ⇒ 放行到 done (1 ms)
+    ✓ 任务不是待复核（pending / draft / 已 done）时守门没被调用，仍走原来的路径 (1 ms)
+    ✓ 守门先于父任务聚合验收：有未完成子任务 + 守门拒绝 ⇒ 上报的是 requirement-gate-not-passed (1 ms)
+    ✓ 守门自己抛异常 ⇒ 按没放行处理（fail closed），不向外抛
+    ✓ 守门只拦关单：检查点与叫停不受影响
+
+PASS src/core/__tests__/mission-unlock.test.ts
+  findMissingDependencies：还差哪几个依赖
+    ✓ 无依赖 → 不缺任何东西 (1 ms)
+    ✓ 前置在办 → 缺它；前置 done → 不缺
+    ✓ 前置被 cancelled → 不缺（前置作废不该把整条链锁死） (1 ms)
+    ✓ 依赖查不到 → 不缺（历史被裁掉后不至于永久死锁）
+    ✓ 自依赖 → 缺自己（死结）
+    ✓ 多条依赖：只报没满足的那些
+  口径一致性：isMissionUnlocked ⟺ findMissingDependencies 为空
+    ✓ 两者恒等
+    ✓ 两者恒等
+    ✓ 两者恒等
+    ✓ 两者恒等
+    ✓ 两者恒等
+    ✓ 两者恒等
+  resolveMissionDependencies：逐条依赖的展示形状
+    ✓ 每条依赖带出标题与相位，标出满足与否
+    ✓ 查不到的依赖：标题与相位为 null，但算已满足
+  collectNewlyUnlocked：终态迁移后谁刚解锁
+    ✓ 前置收尾 → 下游任务被算作"刚解锁"
+    ✓ 早就解锁的下游不重复报（差分口径，不是"当前已解锁"）
+    ✓ 不依赖它的任务不算数
+  shortMissionId：id 短码
+    ✓ 长 id 取「前缀_末段」，短 id 原样返回
+  manager：终态迁移触发依赖解锁广播
+    ✓ 前置 done → 下游解锁、状态被广播、并收到"可确认"通知 (1 ms)
+    ✓ 前置 cancelled → 下游同样解锁（作废不等于阻塞）
+  manager：依赖未满足时拒绝确认
+    ✓ confirm 被拒：相位不变，Notice 列出还差哪几个 (1 ms)
+    ✓ 多个缺失依赖：Notice 一次列全
+    ✓ 拒绝与叫停不受依赖守门限制（前置没满足时用户最需要的是能撤掉）
+
+Test Suites: 8 passed, 8 total
+Tests:       488 passed, 488 total
+Snapshots:   0 total
+Time:        3.57 s, estimated 4 s
+Ran all test suites matching /src\/app\/__tests__\/task-service.test.ts|src\/app\/__tests__\/team-plan-execution.test.ts|src\/core\/__tests__\/mission-completion-guard.test.ts|src\/core\/__tests__\/mission-unlock.test.ts|src\/core\/__tests__\/mission.test.ts|src\/core\/__tests__\/runtime.test.ts|src\/hud\/__tests__\/task-board.test.ts|src\/hud\/__tests__\/task-board-catalog-backlog.test.ts/i.

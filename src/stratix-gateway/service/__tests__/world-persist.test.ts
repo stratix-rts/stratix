@@ -142,6 +142,8 @@ describe('世界态快照落盘（missions + characters）', () => {
     expect(done).not.toBeNull();
     expect(done!.phase).toBe('pending');
     expect(missions.decideMission(done!.id, 'accept')).not.toBeNull();
+    // @since task_1797009318241_10：完成任务先落待复核（settle），再显式关单（complete）。
+    expect(missions.settleMission(done!.id)).not.toBeNull();
     expect(missions.completeMission(done!.id)).not.toBeNull();
 
     const cancelled = missions.createMission({ title: '已叫停', unitIds: [unitId!] });
@@ -416,13 +418,17 @@ describe('世界态快照：拆解关系的落盘与恢复（task_201_02）', ()
     // ---- 恢复后的父门仍按原子任务关系工作 ----
     const restoredMissions = createMissionManager({ store: restoredStore });
     // 子任务 a running、b pending → 父任务不能收尾
+    // （@since task_1797009318241_10：complete 的相位守门只认 awaiting_review ⇒ 先落待复核）
+    expect(restoredMissions.settleMission(restoredParent.id)).not.toBeNull();
     expect(restoredMissions.completeMission(restoredParent.id)).toBeNull();
     expect(
       restoredStore.getState().notices.some((n) => n.text.includes('聚合验收未过')),
     ).toBe(true);
     // 子任务全部收尾（b 先收：a 依赖它）→ 父任务放行
     expect(restoredMissions.decideMission(restoredB.id, 'accept')).not.toBeNull();
+    expect(restoredMissions.settleMission(restoredB.id)).not.toBeNull();
     expect(restoredMissions.completeMission(restoredB.id)).not.toBeNull();
+    expect(restoredMissions.settleMission(restoredA.id)).not.toBeNull();
     expect(restoredMissions.completeMission(restoredA.id)).not.toBeNull();
     expect(restoredMissions.completeMission(restoredParent.id)?.phase).toBe('done');
   });
@@ -495,6 +501,7 @@ describe('世界态快照：拆解关系的落盘与恢复（task_201_02）', ()
     const restoredStore = createStore();
     expect(restoreWorldFromSnapshot(restoredStore, snapshot!).missions).toBe(9);
     const restoredMissions = createMissionManager({ store: restoredStore });
+    expect(restoredMissions.settleMission('parent-ok')).not.toBeNull();
     expect(restoredMissions.completeMission('parent-ok')).toBeNull();
     const notice = restoredStore.getState().notices.find((n) => n.text.includes('聚合验收未过'));
     expect(notice).toBeDefined();
