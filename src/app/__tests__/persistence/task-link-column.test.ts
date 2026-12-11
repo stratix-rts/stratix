@@ -88,7 +88,7 @@ describe('character_tasks.link 列（SAC E16，schema v21）', () => {
         .getDatabase()
         .prepare('SELECT MAX(version) AS v FROM schema_version')
         .get() as { v?: number };
-      expect(row.v).toBe(21);
+      expect(row.v).toBe(22);
     } finally {
       db.close();
     }

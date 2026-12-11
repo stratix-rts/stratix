@@ -133,6 +133,12 @@ export interface CharacterTask {
    * link.state 是链自己的状态词表（LINK_STATES），**不是**任务相位 —— 任务相位词表不动。
    */
   readonly link?: TaskLinkRecord;
+  /**
+   * 所属 program（SAC W4 · program 级 goal 编组）：可选 —— 挂了 program 的任务是它的叶子，
+   * task 只挂 SPEC 合同，goal 由 program 的聚合推进（E15 的 task 级 goal 保留兼容）。
+   * 缺省 = 不属于任何 program（读写口径与其余可空字段一致：缺省 = 无键）。
+   */
+  readonly programId?: string;
 }
 
 /**

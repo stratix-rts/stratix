@@ -172,6 +172,22 @@ const DEFAULT_FILENAME = 'stratix.db';
  * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
  * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensureLinkColumn 同构同步改（铁律同上）。
  */
+/**
+ * v22（SAC W4）：**新表 `programs`**（program 级 goal 编组的实体）+ character_tasks 增一列
+ * `program_id`（叶子任务的归属键）。
+ *   - `programs`：id（主键）/ goal_text（program 级 goal 文本）/ goal_version（恒 1，与 E15
+ *     形状对齐）/ goal_phase（复用 E15 的 GoalPhase 词表，CHECK 钉住四值）/ max_rounds / round /
+ *     score_history（JSON 数组，每聚合轮一条）/ human_review（可空 JSON：{ passed, at? } ——
+ *     人审节点，converged 前必须过）/ created_at / updated_at。纯新表，不装旧行，零数据改写。
+ *   - `program_id TEXT`：character_tasks 的可空归属列 —— 挂了 program 的任务是它的叶子；
+ *     NULL = 不属于任何 program（读写口径与 goal / link 一致：缺省 = 无键）。
+ * why 升版本号（与 v19/v20/v21 同一先例）：program_id 是「这张表认不认 program 编组」的
+ *   机器可读标记；programs.goalPhase 复用 E15 的 GoalPhase 词表，**不是**任务相位 ——
+ *   status 的 CHECK 词表一个字不动（纯加列 + 纯新表，不重建）。
+ * 纯加列 → ALTER ADD 兜底（可空、无 DEFAULT，存量行保持 NULL，不迁历史）。
+ * DDL 与 src/app/services/persistence/task-record-dao.ts 的 ensureProgramIdColumn、
+ *   program-record-dao.ts 的 ensureProgramsTable 同构同步改（铁律同上）。
+ */
 
 /**
  * 六张带副本维度的表（design §1.3.2 步 N1 的表清单）。
@@ -213,6 +229,9 @@ const SESSION_EXTERNAL_REFS_TABLE = 'session_external_refs';
 
 /** 联合键反查索引名（session_external_refs(character_id, instance_id)）。 */
 const SESSION_EXTERNAL_REFS_CHARACTER_INDEX = 'idx_session_external_refs_character';
+
+/** programs 表名（SAC W4，schema v22：program 级 goal 编组实体）。 */
+const PROGRAMS_TABLE = 'programs';
 
 /** 复合唯一索引名（characters(role_id, instance_id)）。 */
 const CHARACTERS_ROLE_INSTANCE_INDEX = 'idx_characters_role_instance';
@@ -353,6 +372,8 @@ export class StratixDatabase {
     // v16（task_200）：N4b-1（session_external_refs 表：外部会话引用独立成表，联合键 = R3 判据）。
     // 纯新表 ⇒ 不依赖任何列，排在最后即可。
     this.migrateSessionExternalRefs();
+    // v22（SAC W4）：programs 表（program 级 goal 编组实体）。纯新表 ⇒ 不依赖任何列。
+    this.migratePrograms();
   }
 
   /** 执行护栏三列纯加列：可空、无 DEFAULT，旧行数据不改写；表不存在时交给新建 DDL。 */
@@ -406,6 +427,11 @@ export class StratixDatabase {
     // 工作链会话衔接（SAC E16，schema v21）：可空、无 DEFAULT；纯加列不重建、不动 status CHECK。
     if (!columns.has('link')) {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN link TEXT');
+      changed = true;
+    }
+    // program 编组归属（SAC W4，schema v22）：可空、无 DEFAULT；纯加列不重建、不动 status CHECK。
+    if (!columns.has('program_id')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN program_id TEXT');
       changed = true;
     }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
@@ -464,7 +490,9 @@ export class StratixDatabase {
           -- goal 爬山循环（SAC E15，schema v20）：可空 JSON（TaskGoal）；NULL = 无 goal 不爬山
           goal TEXT,
           -- 工作链会话衔接（SAC E16，schema v21）：可空 JSON（TaskLinkRecord）；NULL = 无链不衔接
-          link TEXT
+          link TEXT,
+          -- program 编组归属（SAC W4，schema v22）：可空；NULL = 不属于任何 program
+          program_id TEXT
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -1128,6 +1156,32 @@ export class StratixDatabase {
     this.db.exec(
       `CREATE INDEX IF NOT EXISTS ${SESSION_EXTERNAL_REFS_CHARACTER_INDEX} ON ${SESSION_EXTERNAL_REFS_TABLE}(character_id, instance_id)`
     );
+  }
+
+  /**
+   * programs 表（@since SAC W4，schema v22）—— program 级 goal 编组的实体（叶子任务经
+   * character_tasks.program_id 反查，本表只存 program 自己的状态）。
+   *
+   * 幂等：IF NOT EXISTS ⇒ 新库 / 老库 / 迁移重跑都直过（可重复执行）。
+   * 零数据改写：纯新表，不装旧行 ⇒ 存量数据一个字节都没动。
+   * why goal_phase 带 CHECK：词表复用 E15 的 GoalPhase（四值、冻结 —— 加值对 E15 也是
+   *   破坏性变更），DB 层钉住与 pipelines.status 同一口径；写面只有 DAO（入参先过形状校验）。
+   */
+  private migratePrograms(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS ${PROGRAMS_TABLE} (
+        id TEXT PRIMARY KEY,
+        goal_text TEXT NOT NULL,
+        goal_version INTEGER NOT NULL,
+        goal_phase TEXT NOT NULL CHECK (goal_phase IN ('climbing', 'converged', 'stalled', 'aborted')),
+        max_rounds INTEGER NOT NULL,
+        round INTEGER NOT NULL,
+        score_history TEXT NOT NULL DEFAULT '[]',
+        human_review TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `);
   }
 
   /**
