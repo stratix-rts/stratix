@@ -35,6 +35,9 @@ const WRITE_COMMANDS: ReadonlySet<HudCommand['type']> = new Set([
   'task.cancel',
   'task.approve',
   'task.reject',
+  // @since mission_1797008960193_18 S3 运行中追加指令(steer):演示模式下一律拦截
+  //   (与 task.assign / task.cancel 同一口径 —— 它会中止当前轮并让任务再跑一轮)。
+  'task.steer',
   'pipeline.start',
   'session.interrupt',
   'session.resume',

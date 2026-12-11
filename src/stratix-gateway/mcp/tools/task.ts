@@ -61,9 +61,11 @@ import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
 import type { PersistedTaskRecord } from '../../../app/services/persistence/task-record-dao';
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
+import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
+  MAX_TASK_DRIVER_LENGTH,
   normalizeTaskDriver,
 } from '../../../core/task';
 import {
@@ -1142,6 +1144,159 @@ export const taskCancelTool: ToolSpec = {
         poll: {
           tool: 'stratix_task_status',
           args: { task_id: taskId },
+        },
+      },
+    });
+  },
+};
+
+/**
+ * 运行中追加一条指令（`stratix_task_steer`，mission_1797008960193_18 S3）。
+ *
+ * why 是**端口**而不是 HudCommand（与 `stratix_task_cancel` 同一纪律）：追加指令要真的
+ *   **中止当前轮并接一轮**（resume = 同会话续一轮 / restart = 重发原合同）——
+ *   那件事只有握着执行现场（AbortController + 会话 id 台账）的 app 层 task-service 做得成，
+ *   core 碰不到进程（core 零 IO 铁律）。工具只做**归属闸**（副本 / driver）与结果映射，
+ *   **不**在工具侧另写一套相位判定：能不能追加由 `TaskService.steerTask` 裁决。
+ *
+ * why 不新增状态词：全程 `running` —— 受理 = 中止当前轮后续一轮，任务相位不变。
+ */
+export const taskSteerTool: ToolSpec = {
+  name: 'stratix_task_steer',
+  domain: 'task',
+  verb: 'steer',
+  order: 4.1,
+  description: [
+    '给**正在跑**的任务追加一条指令：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
+    '何时用：派单后才发现要求有偏差，要当场改口径；worker 跑偏了、卡在某个方向上，需要把它拉回来。',
+    '何时不用：任务还没开跑（queued）或已经收尾 —— 那些任务不接追加指令（task_not_steerable）；要**停**一条任务用 stratix_task_cancel；要**新派**一条用 stratix_task_assign。',
+    '边界：只对**当前副本**且**本进程有执行现场**的任务生效（不在当前副本的任务按 task_not_found 拒；执行不在本进程的任务按 task_not_steerable 拒）；',
+    '追加指令最长 8000 码点（超长拒收，不静默截断）；同一时刻只受理一条追加指令 —— 上一条还没被接手时再来一条，按 task_not_steerable 拒；',
+    '自循环（评估-优化循环）任务不接追加指令（task_not_steerable）；任务已受理停止时也不接（task_not_steerable）；',
+    '归属：追加需要**当前副本的活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
+    '错误：task_not_found（任务不存在 / 不在当前副本）/ task_not_steerable（不接追加指令：没在跑 / 已终态 / 本进程没有它的执行现场 / 上一条还没被接手 / 待批准 / 自循环 / 已受理停止）/ driver_not_active / invalid_arguments / internal_error（本进程没有执行环）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: { type: 'string', description: '任务 id（派单回执里给的那个）。' },
+      instruction: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_STEER_INSTRUCTION_LEN,
+        description: `追加给这条任务的指令（一句话到一段话；trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点，超长拒收）。`,
+      },
+      by: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TASK_DRIVER_LENGTH,
+        description: '追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。',
+      },
+    },
+    required: ['task_id', 'instruction', 'by'],
+    additionalProperties: false,
+  },
+  errors: [
+    'task_not_found',
+    'task_not_steerable',
+    'driver_not_active',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const taskId = requireString(args, 'task_id');
+    const instruction = requireString(args, 'instruction');
+    const by = requireString(args, 'by');
+
+    // 指令长度：码点上限（与 app 层那份**同一个常量** —— 不抄第二份）。
+    if (countCodePoints(instruction) > MAX_TASK_STEER_INSTRUCTION_LEN) {
+      throw new McpToolError(
+        'invalid_arguments',
+        `追加指令最长 ${MAX_TASK_STEER_INSTRUCTION_LEN} 码点（本次 ${countCodePoints(instruction)} 码点）`,
+        { hint: '把指令压到上限以内再发；本工具不静默截断' },
+      );
+    }
+    // 追加者 = 发起方 driver（与 task_cancel 的 driver 同一口径：driver 标识不含空白与控制字符）。
+    const driver = normalizeTaskDriver(by);
+    if (!driver) {
+      throw new McpToolError('invalid_arguments', 'by 不能含空白或控制字符，且最长 100 字', {
+        hint: 'by 写不含空白的短标识（如 external:mcp）',
+      });
+    }
+
+    // ① 存在性是**查**出来的：不在状态里就是 not-found。
+    const state = host.getWorldState();
+    const before = (state.tasks ?? []).find((task) => task.id === taskId);
+    if (!before) {
+      throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
+        hint: '用 stratix_world_snapshot 确认任务 id',
+      });
+    }
+
+    // ② 副本归属：只追加**当前副本**的任务（其它副本的活儿归别的项目管）。
+    const taskInstance = scopeOf(before.instanceId);
+    const activeInstance = scopeOf(state.activeInstanceId);
+    if (taskInstance !== activeInstance) {
+      throw new McpToolError(
+        'task_not_found',
+        `任务「${taskId}」不在当前副本（${activeInstance}）里`,
+        { hint: `该任务属于副本 ${taskInstance}；切到那个副本再追加，或用 stratix_world_snapshot 确认任务 id` },
+      );
+    }
+
+    // ③ driver 归属：追加是编排动作 ⇒ 必须由该项目的**活跃 driver** 发起。
+    const driverRejection = host.drivers?.authorize(taskInstance, driver);
+    if (driverRejection) {
+      throw new McpToolError('driver_not_active', driverRejection, {
+        retryable: false,
+        hint: `先用 stratix_driver_claim 为项目 ${taskInstance} 显式接管 driver=${driver}，或改用当前活跃 driver`,
+      });
+    }
+
+    // ④ 执行现场：本进程没有执行环就**如实说清** —— 绝不"改个状态就算追加过了"。
+    if (!host.steerTask) {
+      throw new McpToolError('internal_error', '本进程没有任务执行环，无法给在跑的任务追加指令', {
+        hint: '追加指令需要与执行环同进程（MCP 与 service 同进程时可用）',
+      });
+    }
+
+    const outcome = await host.steerTask(taskId, instruction, driver);
+    if (!outcome.ok) {
+      // 任务不存在（与上面的查重口径一致：权威实现那边查不到就是不存在）。
+      if (outcome.code === 'not-found') {
+        throw new McpToolError('task_not_found', outcome.message, {
+          hint: '用 stratix_world_snapshot 确认任务 id',
+        });
+      }
+      // 入参不合法（工具侧已先卡过一道，这里是权威实现那侧的兜底）。
+      if (outcome.code === 'invalid-instruction') {
+        throw new McpToolError('invalid_arguments', outcome.message, {
+          hint: `追加指令 trim 后要 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点`,
+        });
+      }
+      // 其余拒因（没在跑 / 已终态 / 本进程没有执行现场 / 上一条还没被接手 / 待批准 /
+      // 自循环 / 已受理停止）统一一码 **task_not_steerable**：details 带拒因原文。
+      throw new McpToolError('task_not_steerable', outcome.message, {
+        retryable: false,
+        hint: '先查 stratix_task_status 看当前相位：只有正在跑（本进程有执行现场）且上一条追加指令已被接手的任务才接追加',
+        details: { code: outcome.code, reason: outcome.message },
+      });
+    }
+
+    return toToolResult({
+      ok: true,
+      data: {
+        taskId: outcome.taskId,
+        /** resume = 中止当前轮后同会话续一轮；restart = 没有会话 id，重发原合同并带追加指令。 */
+        mode: outcome.mode,
+        /** 受理时刻（ms）。 */
+        at: Date.now(),
+        /** 追加指令的码点数。 */
+        instructionChars: countCodePoints(instruction),
+        poll: {
+          tool: 'stratix_task_status',
+          args: { task_id: outcome.taskId },
         },
       },
     });

@@ -21,7 +21,7 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 19 / UI_ONLY 16 / GAP 12（共 47 条 HudCommand，2026-12-08 实测：基线 master `ab1baca0` + mission_1796698998842_32 R1）
+COVERED 20 / UI_ONLY 16 / GAP 12（共 48 条 HudCommand，2026-12-12 实测：mission_1797008960193_18 S3 —— 新增 `task.steer`）
 
 - 12 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`，补齐之前界面能做、agent 做不了的就是这 12 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
@@ -52,6 +52,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `character.contextEnabled.update` | COVERED | `stratix_character_edit` | — | — |
 | `task.assign` | COVERED | `stratix_task_assign` | — | — |
 | `task.cancel` | COVERED | `stratix_task_cancel` | — | — |
+| `task.steer` | COVERED | `stratix_task_steer` | — | — |
 | `session.interrupt` | COVERED | `stratix_session_interrupt` | — | — |
 | `session.resume` | COVERED | `stratix_session_resume` | — | — |
 | `session.fork` | COVERED | `stratix_session_fork` | — | — |

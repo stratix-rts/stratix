@@ -25,7 +25,7 @@ export interface ParityEntry {
 const GAP_FOLLOW_UP = 'mission_1796679285548_11';
 
 export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
-  // —— COVERED（19）：MCP 工具面有对应派发 ——
+  // —— COVERED（20）：MCP 工具面有对应派发 ——
   { command: 'mission.create', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.assign', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.confirm', status: 'COVERED', tool: 'stratix_mission_confirm' },
@@ -42,6 +42,7 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'character.contextEnabled.update', status: 'COVERED', tool: 'stratix_character_edit' },
   { command: 'task.assign', status: 'COVERED', tool: 'stratix_task_assign' },
   { command: 'task.cancel', status: 'COVERED', tool: 'stratix_task_cancel' },
+  { command: 'task.steer', status: 'COVERED', tool: 'stratix_task_steer' },
   { command: 'session.interrupt', status: 'COVERED', tool: 'stratix_session_interrupt' },
   { command: 'session.resume', status: 'COVERED', tool: 'stratix_session_resume' },
   { command: 'session.fork', status: 'COVERED', tool: 'stratix_session_fork' },

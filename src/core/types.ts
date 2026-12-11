@@ -2079,6 +2079,19 @@ export type HudCommand =
    */
   | { type: 'task.reject'; taskId: string }
   /**
+   * @since mission_1797008960193_18 S3 **运行中追加指令**（steer）：给一条**正在跑**的任务
+   *   追加一条新指令。受理 = 中止当前那一轮后**同会话续一轮**（resume）或**重发原合同**
+   *   （restart），任务全程保持 `running`（不新增状态词）；拒绝 = `task_not_steerable`
+   *   （没在跑 / 已终态 / 本进程没有执行现场 / 上一条还没被接手 / 待批准 / 自循环 / 已受理停止）。
+   * 载荷口径：taskId 必须命中 WorldState.tasks；instruction 是追加指令（trim 后 1..8000 码点）；
+   *   by 是追加者（driver）标识，写进审计。
+   * 执行不在 core（core 零 IO 铁律）：runtime 把本命令转交给注入的 steer 端口
+   *   （TaskSteerPort，实现在 app 层 task-service —— 它握着 AbortController 与会话 id 台账），
+   *   未注入时按未落地处理（onUnhandled —— 与 session.resume / pipeline.start 同一口径，
+   *   不假装追加成功）。
+   */
+  | { type: 'task.steer'; taskId: string; instruction: string; by: string }
+  /**
    * @since v3.27（task_051）多 agent 流水线发起：携一份流水线规格（PipelineSpec）与
    *   原始议题（模板变量 {{task}} 的源文本）。执行期编排不在 core（零 IO 铁律 +
    *   编排态不进 WorldState，见 PipelineSpec 的架构定位注）：runtime 把本命令转交给
