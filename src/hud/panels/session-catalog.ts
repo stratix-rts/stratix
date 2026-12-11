@@ -231,6 +231,7 @@ const MISSION_PHASE_LABELS: Record<MissionPhase, string> = {
   pending: '待确认',
   confirmed: '已确认',
   running: '进行中',
+  awaiting_review: '待复核',
   done: '已完成',
   cancelled: '已取消',
 };

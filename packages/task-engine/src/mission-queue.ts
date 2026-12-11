@@ -45,6 +45,10 @@ export function buildMissionQueue(
 ): MissionQueue {
   const scope = scopeOf(instanceId);
   const scoped = missions.filter((mission) => scopeOf(mission.instanceId) === scope);
+  // 在制口径：只数 confirmed / running（@since task_1797009318241_10 口径不变）。
+  // why awaiting_review 不计入在制：那一拍是**父会话在复核**，不是 worker 手上的活在制 ——
+  //   复核不该占 worker 的 WIP 名额（否则父会话一复核，别的任务就没法开工了）。
+  //   同时它也不进 ready（ready 只收 pending）—— 待复核不是「可开工」。
   const inProgress = scoped.filter((mission) =>
     mission.phase === 'confirmed' || mission.phase === 'running').length;
   const ready: MissionView[] = [];

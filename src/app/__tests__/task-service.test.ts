@@ -315,7 +315,8 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     onTaskSettled: (record) => settled.push(record),
     onMissionSettled: (record) => {
       if (!record.missionId) return;
-      if (record.status === 'completed') missionManager.completeMission(record.missionId);
+      // @since task_1797009318241_10：completed 只落待复核（awaiting_review），关单是显式动作。
+      if (record.status === 'completed') missionManager.settleMission(record.missionId);
       else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
     },
     pushNotice: (notice) => store.pushNotice(notice),
@@ -665,7 +666,7 @@ describe('单任务执行：相位回报 + 全文落库 + 超时透传', () => {
 });
 
 describe('mission 终态回报（task_076）', () => {
-  test('completed → completeMission；missionId 随每份快照落库；Notice 带来源与关联 id', async () => {
+  test('completed → 落待复核（awaiting_review，不直接关单）；missionId 随每份快照落库；Notice 带来源与关联 id', async () => {
     const h = makeHarness({
       scripts: [scripted({ type: 'message', text: '完成' }, { type: 'done', exitCode: 0, text: '完成', sessionId: null })],
     });
@@ -676,7 +677,8 @@ describe('mission 终态回报（task_076）', () => {
     h.manager.assignTask({ characterId: 'ch-1', prompt: '侦察北门', missionId: 'mission-1' });
     await flush();
 
-    expect(h.store.getState().missions[0].phase).toBe('done');
+    // 任务完成 ≠ 关单：编组任务落待复核，done 只认复核后的显式关闭。
+    expect(h.store.getState().missions[0].phase).toBe('awaiting_review');
     expect(h.persisted.map((record) => record.status)).toEqual(['queued', 'running', 'completed']);
     expect(h.persisted.every((record) => record.missionId === 'mission-1')).toBe(true);
     expect(h.store.getState().notices).toEqual(expect.arrayContaining([

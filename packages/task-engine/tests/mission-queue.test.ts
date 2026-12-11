@@ -39,6 +39,26 @@ describe('mission ready queue', () => {
     expect(missions[2].phase).toBe('pending');
   });
 
+  // @since task_1797009318241_10：待复核（awaiting_review）不占在制名额，也不进就绪队列。
+  it('keeps awaiting_review out of the WIP count and out of the ready queue', () => {
+    const missions = [
+      mission('confirmed', 'confirmed'),
+      mission('running', 'running'),
+      mission('awaiting', 'awaiting_review'),
+      mission('ready', 'pending'),
+    ];
+    const queue = buildMissionQueue(missions, 'wsp_a');
+    // 在制只数 confirmed / running（口径不变）：待复核不算 worker 的活在制。
+    expect(queue.inProgress).toBe(2);
+    expect(queue.limit).toBe(2);
+    // WIP 已满 ⇒ ready 为空；但待复核那条既不在 ready 也不在 blocked。
+    expect(queue.ready).toEqual([]);
+    expect(queue.blocked.map((item) => item.mission.id)).toEqual([]);
+    // 放宽 WIP 时就绪队列里也没有待复核那条。
+    const relaxed = buildMissionQueue(missions, 'wsp_a', 3);
+    expect(relaxed.ready.map((item) => item.id)).toEqual(['ready']);
+  });
+
   it('uses P2 and the default sandbox for legacy mission records', () => {
     const legacy = { ...mission('legacy', 'pending'), instanceId: undefined, priority: undefined };
     expect(missionPriorityOf(legacy)).toBe(DEFAULT_MISSION_PRIORITY);

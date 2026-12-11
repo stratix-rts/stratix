@@ -23,9 +23,23 @@ export type MissionAction =
   | { type: 'assign'; unitIds: readonly string[] }
   | { type: 'decide'; decision: ConfirmDecision }
   | { type: 'start' }
+  /**
+   * `settle` —— running → awaiting_review（@since task_1797009318241_10）。
+   * why 单独一个动作：任务完成回报**不等于**关单 —— 父会话还要复核（合并 / 发版验证）。
+   * 真机证据（**旧口径下的观测**）：2026-12-07 观测到「角色任务 completed 的同一拍编组任务就 done」，
+   * 复核与发版都发生在 done 之后 ⇒ 板上 done 不代表已落地 ⇒ 拆成 settle / complete 两拍。
+   */
+  | { type: 'settle' }
+  /**
+   * `reopen` —— awaiting_review → running（@since task_1797009318241_10）。
+   * why：返修回路。同一条编组任务继续派返修任务时拉回 running，**不取消不重建**
+   * （取消会留墓碑、重建会断掉检查点与子任务链）。
+   */
+  | { type: 'reopen' }
   | { type: 'complete' }
   | { type: 'cancel' };
 
+/** 终态只有 done / cancelled —— `awaiting_review` 是**在办**相位（等父会话复核，不是 worker 的活在制）。 */
 const TERMINAL_PHASES: readonly MissionPhase[] = ['done', 'cancelled'];
 const COMPLETED_STATUSES: readonly string[] = ['completed', 'success', 'finalized', 'done'];
 
@@ -152,8 +166,20 @@ export function applyMissionAction(current: MissionView, action: MissionAction):
       if (current.phase !== 'confirmed') return reject(current);
       return move(current, 'running');
     }
-    case 'complete': {
+    // running → awaiting_review（@since task_1797009318241_10）：任务完成回报只到「待复核」，
+    // 关单留给父会话显式做（complete）。running 上直接 complete 是非法迁移 —— 空收尾关单的闸门。
+    case 'settle': {
       if (current.phase !== 'running') return reject(current);
+      return move(current, 'awaiting_review');
+    }
+    // awaiting_review → running（@since task_1797009318241_10）：返修回路 —— 继续派返修任务。
+    case 'reopen': {
+      if (current.phase !== 'awaiting_review') return reject(current);
+      return move(current, 'running');
+    }
+    case 'complete': {
+      // 只认 awaiting_review（@since task_1797009318241_10）：done 只认**复核后的显式关闭**。
+      if (current.phase !== 'awaiting_review') return reject(current);
       return move(current, 'done');
     }
     case 'cancel': {

@@ -78,17 +78,24 @@ describe('状态机主路径：draft → pending → confirmed → running → d
     expect(apply(missionAt('confirmed'), { type: 'start' }).next.phase).toBe('running');
   });
 
-  test('running + complete → done（终态）', () => {
-    const done = apply(missionAt('running'), { type: 'complete' }).next;
+  test('running + settle → awaiting_review；只有待复核能 complete → done（终态）', () => {
+    // @since task_1797009318241_10：任务完成回报只落待复核，done 只认复核后的显式关闭。
+    const settled = apply(missionAt('running'), { type: 'settle' }).next;
+    expect(settled.phase).toBe('awaiting_review');
+    expect(isTerminalPhase(settled.phase)).toBe(false);
+    const done = apply(settled, { type: 'complete' }).next;
     expect(done.phase).toBe('done');
     expect(isTerminalPhase(done.phase)).toBe(true);
+    // running 上直接 complete 是非法迁移（空收尾关单的闸门）。
+    expect(apply(missionAt('running'), { type: 'complete' }).error).toBe('illegal-transition');
   });
 
-  test('一条 happy path 串起来：draft → pending → confirmed → running → done', () => {
+  test('一条 happy path 串起来：draft → pending → confirmed → running → awaiting_review → done', () => {
     const actions: MissionAction[] = [
       { type: 'assign', unitIds: ['u1', 'u2'] },
       { type: 'decide', decision: 'accept' },
       { type: 'start' },
+      { type: 'settle' },
       { type: 'complete' },
     ];
     const phases: MissionPhase[] = [];
@@ -99,7 +106,7 @@ describe('状态机主路径：draft → pending → confirmed → running → d
       current = step.next;
       phases.push(current.phase);
     }
-    expect(phases).toEqual(['pending', 'confirmed', 'running', 'done']);
+    expect(phases).toEqual(['pending', 'confirmed', 'running', 'awaiting_review', 'done']);
   });
 });
 
@@ -315,12 +322,19 @@ describe('manager：命令 → 状态机 → store', () => {
     expect(store.getState().notices.some((n) => n.text.includes('1 个不存在的单位'))).toBe(true);
   });
 
-  test('completeMission 走回报路径：running → done 并释放单位占用', () => {
+  test('completeMission 走回报路径：running → awaiting_review → done 并释放单位占用', () => {
     const { store, manager } = setup();
     manager.createMission({ title: '侦察北门', unitIds: ['u1'] });
     manager.decideMission('mission-1', 'accept');
     expect(store.getState().missions[0].phase).toBe('running');
 
+    // running 上直接关单被拒（空收尾关单的闸门：done 只认复核后的显式关闭）。
+    expect(manager.completeMission('mission-1')).toBeNull();
+    expect(store.getState().missions[0].phase).toBe('running');
+    // @since task_1797009318241_10：任务完成回报落待复核，**不**直接关单。
+    expect(manager.settleMission('mission-1')?.phase).toBe('awaiting_review');
+    expect(store.getState().missions[0].phase).toBe('awaiting_review');
+    // 复核后的显式关闭才落 done，并释放单位占用。
     expect(manager.completeMission('mission-1')?.phase).toBe('done');
     expect(store.getState().units[0].missionId).toBeNull();
     // 收尾后不能再操作：重复完成被判非法
@@ -521,15 +535,24 @@ describe('闭环：mission.* 命令 → 状态机 → WorldState 广播', () => 
     expect(store.getState().units[0].missionId).toBeNull();
   });
 
-  test('mission.complete 把在办编组任务关成 done；没开工的关不掉（mission_1796653799586_19 K2）', () => {
+  test('mission.complete 只关待复核的编组任务；在跑的关不掉（@since task_1797009318241_10）', () => {
     const { store, stop } = loop();
     cleanups.push(stop);
 
-    // running → done
+    // running → complete 被拒（空收尾关单的闸门：done 只认复核后的显式关闭）
     emitCommand({ type: 'mission.create', title: '修完城墙', unitIds: ['u1'] });
     const missionId = store.getState().missions[0].id;
     emitCommand({ type: 'mission.confirm', missionId, decision: 'accept' });
     expect(store.getState().missions[0].phase).toBe('running');
+    emitCommand({ type: 'mission.complete', missionId });
+    expect(store.getState().missions[0].phase).toBe('running');
+
+    // 待复核（awaiting_review）→ done：任务完成回报那一拍落待复核，父会话复核后显式关单。
+    store.setState((state) => ({
+      ...state,
+      missions: state.missions.map((mission) =>
+        mission.id === missionId ? { ...mission, phase: 'awaiting_review' } : mission),
+    }));
     emitCommand({ type: 'mission.complete', missionId });
     expect(store.getState().missions[0].phase).toBe('done');
 
@@ -618,7 +641,8 @@ describe('manager.applyGeneratedTitle：只补占位标题', () => {
     const { store, manager } = setup();
     manager.createMission({ title: MISSION_TITLE_PENDING, unitIds: ['u1'] });
     manager.decideMission('mission-1', 'accept');
-    manager.completeMission('mission-1');
+    manager.settleMission('mission-1'); // → awaiting_review（任务完成回报那一拍）
+    manager.completeMission('mission-1'); // → done（复核后的显式关闭）
 
     expect(manager.applyGeneratedTitle('mission-1', '重构总线')).toBeNull();
     expect(store.getState().missions[0].title).toBe(MISSION_TITLE_PENDING);
@@ -842,23 +866,32 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
     manager.decideMission(parent.id, 'accept'); // → running
     const missions = store.getState().missions;
     const ids = { parent: parent.id, a: missions[1].id, b: missions[2].id };
-    /** 把一条子任务推到 done（draft 先指派；pending 先接单）。 */
+    /**
+     * 把一条子任务推到 done（draft 先指派；pending 先接单）。
+     * @since task_1797009318241_10：完成任务先落待复核（settle），再显式关单（complete）。
+     */
     const finishChild = (id: string): void => {
       const mission = store.getState().missions.find((m) => m.id === id)!;
       if (mission.phase === 'draft') manager.assignMission(id, ['u2']);
       manager.decideMission(id, 'accept');
+      manager.settleMission(id);
       manager.completeMission(id);
     };
-    return { store, manager, ids, finishChild };
+    /** 父任务先落待复核（任务完成回报那一拍），再显式关单 —— 相位守门只认 awaiting_review。 */
+    const closeParent = (id: string): ReturnType<typeof manager.completeMission> => {
+      manager.settleMission(id);
+      return manager.completeMission(id);
+    };
+    return { store, manager, ids, finishChild, closeParent };
   }
 
   test('有未完成子任务 → 拒绝 done，列出全部 incomplete ids（含 cancelled）', () => {
-    const { store, manager, ids } = tree();
+    const { store, manager, ids, closeParent } = tree();
     expect(store.getState().missions[0].phase).toBe('running');
 
     // a pending + b draft：两个都未完成
-    expect(manager.completeMission(ids.parent)).toBeNull();
-    expect(store.getState().missions[0].phase).toBe('running'); // 未被推进
+    expect(closeParent(ids.parent)).toBeNull();
+    expect(store.getState().missions[0].phase).toBe('awaiting_review'); // 未被推进到 done
     let notice = store.getState().notices.find((n) => n.text.includes('聚合验收未过'));
     expect(notice).toBeDefined();
     expect(notice!.text).toContain('2 个子任务未完成');
@@ -867,37 +900,38 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
 
     // a cancelled 也算未完成（作废 ≠ 完成）
     manager.cancelMission(ids.a);
-    expect(manager.completeMission(ids.parent)).toBeNull();
+    expect(closeParent(ids.parent)).toBeNull();
     // pushNotice 最新在前：filter 后取 [0] = 最近一次拒绝的通知
     notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
     expect(notice!.text).toContain(ids.a);
-    expect(store.getState().missions[0].phase).toBe('running');
+    expect(store.getState().missions[0].phase).toBe('awaiting_review');
   });
 
   test('审计声明但 missions 缺失的 child 也阻塞父门（不"看不见就放行"）', () => {
-    const { store, manager, ids } = tree();
+    const { store, manager, ids, closeParent } = tree();
     // 模拟"记录声明但子任务缺失"（快照恢复时子任务被判脏丢弃的同一形态）
     store.setState((state) => ({
       ...state,
       missions: state.missions.filter((mission) => mission.id !== ids.a),
     }));
 
-    expect(manager.completeMission(ids.parent)).toBeNull();
+    expect(closeParent(ids.parent)).toBeNull();
     const notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
     expect(notice!.text).toContain(ids.a);
-    expect(store.getState().missions[0].phase).toBe('running');
+    expect(store.getState().missions[0].phase).toBe('awaiting_review');
   });
 
   test('子任务全部 done → 放行；无子任务的旧 mission 行为不变', () => {
-    const { store, manager, ids, finishChild } = tree();
+    const { store, manager, ids, finishChild, closeParent } = tree();
 
     finishChild(ids.b);
     finishChild(ids.a);
-    expect(manager.completeMission(ids.parent)?.phase).toBe('done');
+    expect(closeParent(ids.parent)?.phase).toBe('done');
 
     // 无子任务的 mission 不受这道门影响（既有行为）
     const plain = manager.createMission({ title: '独立任务', unitIds: ['u1'] })!;
     manager.decideMission(plain.id, 'accept');
+    manager.settleMission(plain.id);
     expect(manager.completeMission(plain.id)?.phase).toBe('done');
   });
 
@@ -913,26 +947,33 @@ describe('completeMission 父聚合验收门（@since task_201_02）', () => {
     manager.decideMission(parent.id, 'accept');
 
     // b 还没 done → 即使它在别的副本也阻塞父门
+    // @since task_1797009318241_10：完成任务先落待复核（settle），再显式关单（complete）。
     const finishChild = (id: string): void => {
       const mission = store.getState().missions.find((m) => m.id === id)!;
       if (mission.phase === 'draft') manager.assignMission(id, ['u2']);
       manager.decideMission(id, 'accept');
+      manager.settleMission(id);
       manager.completeMission(id);
     };
     const missions = store.getState().missions;
     const aId = missions[1].id;
     const bId = missions[2].id;
-    expect(manager.completeMission(parent.id)).toBeNull();
+    // 相位守门只认 awaiting_review（@since task_1797009318241_10）：先落待复核再关单。
+    const closeParent = (): ReturnType<typeof manager.completeMission> => {
+      manager.settleMission(parent.id);
+      return manager.completeMission(parent.id);
+    };
+    expect(closeParent()).toBeNull();
 
     finishChild(aId);
     // a 已 done、b（跨副本）未 done → 仍拒绝，且只报 b（记录权威：legacy 口径看不见 b）
-    expect(manager.completeMission(parent.id)).toBeNull();
+    expect(closeParent()).toBeNull();
     const notice = store.getState().notices.filter((n) => n.text.includes('聚合验收未过'))[0];
     expect(notice!.text).toContain('子任务 b');
     expect(notice!.text).not.toContain('子任务 a');
 
     finishChild(bId);
-    expect(manager.completeMission(parent.id)?.phase).toBe('done');
+    expect(closeParent()?.phase).toBe('done');
   });
 
   test('既有非法状态迁移优先级不变：draft 父任务报"不可执行"，不报聚合验收', () => {

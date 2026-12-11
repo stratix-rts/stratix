@@ -88,12 +88,16 @@ interface ReadyData {
   capacity_available: number;
   returned: number;
   items: Array<{ id: string; priority: string }>;
+  /** @since task_1797009318241_10 待复核段（不占在制名额、不在就绪队列里）。 */
+  awaiting_review: { count: number; items: Array<{ id: string; phase: string }> };
 }
 
 interface StatusData {
   instance_id: string;
   ready: { count: number; items: Array<{ id: string }> };
   running: { count: number; items: Array<{ id: string }> };
+  /** @since task_1797009318241_10 待复核段（编组看板单列一档）。 */
+  awaiting_review: { count: number; items: Array<{ id: string; phase: string }> };
   blocked: {
     count: number;
     items: Array<{
@@ -206,6 +210,39 @@ describe('stratix_mission_ready / stratix_copilot_status', () => {
     expect(dispatched).toEqual([]);
 
     await expect(call(missionReadyTool, host, { wip_limit: -1 })).rejects.toBeInstanceOf(McpToolError);
+  });
+
+  // @since task_1797009318241_10 验收条目 1 / 7：待复核单列一段，不占在制名额、不进就绪队列。
+  it('待复核（awaiting_review）单列一段：不占在制名额、不进就绪队列、看板也如实单列', async () => {
+    const store = createStore({
+      activeInstanceId: 'project-a',
+      missions: [
+        mission('running-1', 'running'),
+        mission('awaiting', 'awaiting_review', { title: '等复核的活儿' }),
+        mission('other-instance', 'awaiting_review', { instanceId: 'project-b' }),
+        mission('ready', 'pending'),
+      ],
+    });
+    const { host, dispatched } = harness(store);
+    const before = store.getState();
+
+    const data = await call<ReadyData>(missionReadyTool, host, {});
+    // 在制只数 confirmed / running（口径不变）—— 待复核不占 WIP 名额。
+    expect(data.in_progress).toBe(1);
+    // 待复核不在就绪队列里，但如实单列一段。
+    expect(data.items.map((item) => item.id)).toEqual(['ready']);
+    expect(data.awaiting_review.count).toBe(1);
+    expect(data.awaiting_review.items.map((item) => item.id)).toEqual(['awaiting']);
+    expect(data.awaiting_review.items[0]?.phase).toBe('awaiting_review');
+    expect(dispatched).toEqual([]);
+    expect(store.getState()).toBe(before);
+
+    const status = await call<StatusData>(copilotStatusTool, host, {});
+    expect(status.awaiting_review.count).toBe(1);
+    expect(status.awaiting_review.items.map((item) => item.id)).toEqual(['awaiting']);
+    // 不并进 running（不占在制）、也不并进 done（done 只认显式关单）。
+    expect(status.running.items.map((item) => item.id)).toEqual(['running-1']);
+    expect(status.done.count).toBe(0);
   });
 
   it('摘要一次返回项目进度、阻断原因、真实 driver、最近交付与风险能力状态', async () => {

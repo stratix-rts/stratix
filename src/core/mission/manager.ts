@@ -191,8 +191,24 @@ export interface MissionManager {
    * **当前没有 HudCommand 能到达它**（契约里没有 mission.complete）：world 侧上报完成事件时调用，
    * 或由 agent-link 的回报消息驱动（TODO(v3.x) 接回报链路）。先留出纯逻辑入口，
    * 免得回报落地时再回头改状态机 —— 迁移规则早写在 machine.ts 并有单测兜着。
+   *
+   * @since task_1797009318241_10 相位守门改为**只认 awaiting_review**：done 只认复核后的显式关闭，
+   *   running 上直接 complete 是非法迁移（空收尾关单的闸门）。
    */
   completeMission(missionId: string): MissionView | null;
+  /**
+   * running → awaiting_review：任务完成回报**只到待复核**（@since task_1797009318241_10）。
+   * why：真机观测（2026-12-07）—— 角色任务 completed 的同一拍编组任务就 done，
+   * 而父会话的复核 / 合并 / 发版验证都发生在 done 之后 ⇒ 板上 done 不等于已落地。
+   * 关单只走 completeMission（显式）。
+   */
+  settleMission(missionId: string): MissionView | null;
+  /**
+   * awaiting_review → running：返修回路（@since task_1797009318241_10）——
+   * 同一条编组任务继续派返修任务时拉回在办，**不取消不重建**。
+   * `taskId` 有值时顺带记一条检查点（内容含新任务 id），供父会话复核时回看返修链。
+   */
+  reopenMission(missionId: string, taskId?: string): MissionView | null;
   /**
    * **一次原子拆解**（@since task_201_02）：把父任务拆成 2..6 个子任务，父子树一次落库。
    *
@@ -442,13 +458,15 @@ class Manager implements MissionManager {
   }
 
   completeMission(missionId: string): MissionView | null {
-    // 关单守门端口（mission_1796617749310_16 R1）：在相位守门之前先问，且只问 running 的任务 ——
+    // 关单守门端口（mission_1796617749310_16 R1）：在相位守门之前先问，且只问**待复核**的任务 ——
     // 其余相位照旧走原来的非法迁移路径（说「这一步不可执行」比说「门没过」贴切）。
+    // @since task_1797009318241_10 相位口径改成 awaiting_review：complete 只从待复核出发，
+    //   所以守门也只在待复核时问（否则这道门在新链路上永远不会被问到 —— 门就形同虚设）。
     // 守门自己抛异常按「没放行」处理（fail closed）：本文件的铁律是命令里不抛异常，
     // 而判定出错的门不能被当成通过。
     if (this.completionGuard) {
       const target = this.store.getState().missions.find((item) => item.id === missionId);
-      if (target && target.phase === 'running') {
+      if (target && target.phase === 'awaiting_review') {
         let guard: MissionCompletionGuardResult;
         try {
           guard = this.completionGuard(target);
@@ -472,6 +490,62 @@ class Manager implements MissionManager {
       'mission.complete',
       missionId
     );
+  }
+
+  /**
+   * running → awaiting_review（@since task_1797009318241_10）：任务完成回报的落点。
+   *
+   * why 与 completeMission 分开：任务完成只说明「活干完了」，父会话还要复核
+   * （合并 / 发版验证）。真机观测（2026-12-07）：completed 的同一拍就 done，
+   * 复核与发版都落在 done 之后 ⇒ 板上 done 不代表已落地。
+   *
+   * 口径：只从 running 出发（相位裁决在 machine.ts 的 `settle` 动作里，本文件不另判）；
+   * 非法相位走 commit 的既有拒绝路径（Notice + 缺口账本），不静默。
+   */
+  settleMission(missionId: string): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    if (!current) {
+      this.reportRejection('mission.settle', 'not-found', missionId);
+      return null;
+    }
+    // 已在待复核：幂等 —— 同一条编组任务下的第二个任务完成时，回报照样落地（不报错、不改相位）。
+    // why：并行任务 / 父会话先派返修再复核的顺序下，这条路径是常态而不是异常。
+    if (current.phase === 'awaiting_review') return current;
+    return this.finish(
+      this.commit(missionId, [{ type: 'settle' }]),
+      undefined,
+      'mission.settle',
+      missionId
+    );
+  }
+
+  /**
+   * awaiting_review → running（@since task_1797009318241_10）：返修回路。
+   *
+   * why 不取消不重建：取消会留墓碑（父会话复核时看到的是一条被放弃的任务），
+   * 重建会断掉检查点 / 子任务链 —— 同一条编组任务继续干才对。
+   *
+   * `taskId` 有值时记一条检查点（内容含新任务 id）：父会话复核时能回看返修链。
+   * 记账走 checkpointMission 的同一条路径（静默记账，不发 Notice）。
+   */
+  reopenMission(missionId: string, taskId?: string): MissionView | null {
+    const current = this.store.getState().missions.find((item) => item.id === missionId);
+    // 非待复核相位：**不是错误**，只是「没有返修要拉回」—— 静默返回 null（不改相位、不发 Notice）。
+    // why 静默：派单是高频路径，编组任务多半还在 running —— 每次派单都报一条「非法迁移」warn
+    // 就是拿噪音盖住真正的拒绝。
+    if (!current || current.phase !== 'awaiting_review') return null;
+    const reopened = this.finish(
+      this.commit(missionId, [{ type: 'reopen' }]),
+      undefined,
+      'mission.reopen',
+      missionId
+    );
+    if (!reopened) return null;
+    const trimmed = taskId?.trim() ?? '';
+    if (trimmed.length > 0) {
+      this.checkpointMission(missionId, `返修：继续派任务 ${trimmed}，编组任务回到 running`);
+    }
+    return reopened;
   }
 
   /**

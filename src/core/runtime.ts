@@ -662,7 +662,8 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
    *   而 HUD 派发是 fire-and-forget 的 —— 拿不到新任务单的 id，两步走必然断链。
    *
    * why 立完单就确认开工（accept → running）：任务单要先处在「在办」相位，
-   *   终态回报（completeMission）才有着陆点（终态机只认 running → done）。
+   *   终态回报（settleMission）才有着陆点（@since task_1797009318241_10：
+   *   回报落在 awaiting_review，done 只认显式关单）。
    *
    * 返回任务单 id；立单失败（超上限等）返回 undefined —— 那时任务照常派发（不带任务单），
    *   用户至少还能把活儿派出去（失败原因由 mission manager 的 Notice 如实报出）。
@@ -861,12 +862,13 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       // @since v3.11(task_155):可选 createMission —— **顺带立一条任务单**(提示词直发路径)。
       //   立单与派工在同一个 core runtime 里原子落地:任务单的 id 就是回报链的钥匙
       //   (HUD 派发是 fire-and-forget 的,拿不到新任务单的 id —— 两步走必然断链)。
-      case 'task.assign':
-        task.assignTask({
+      case 'task.assign': {
+        const missionId = launchMissionId(command);
+        const assigned = task.assignTask({
           characterId: command.characterId,
           prompt: command.prompt,
           targetCharacterId: command.targetCharacterId,
-          missionId: launchMissionId(command),
+          missionId,
           timeoutMs: command.timeoutMs,
           idleTimeoutMs: command.idleTimeoutMs,
           maxOutputEvents: command.maxOutputEvents,
@@ -886,7 +888,13 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
           poolHint: command.poolHint,
           pipeline: command.pipeline,
         });
+        // 返修回路（@since task_1797009318241_10）：给**待复核**（awaiting_review）的编组任务
+        //   继续派任务 ⇒ 拉回 running，并记一条含新任务 id 的检查点。
+        // why 接在这里：派单是「同一条编组任务继续派活」的唯一入口，新任务 id 也只有这里拿得到。
+        //   非待复核相位时 reopenMission 是静默 no-op（不改相位、不发 Notice），既有派单行为不变。
+        if (assigned && missionId) mission.reopenMission(missionId, assigned.id);
         return;
+      }
       // @since v3.23 排队任务取消(task_047):同口径直调 manager。相位裁决(仅 queued 可取消)
       // 在状态机,拒绝时 manager 发对应 Notice(running → 提示「先停止」;终态 → 无需取消),
       // 结构化结果(TaskCancelOutcome)不回传 —— 命令通道是 fire-and-forget,UI 反馈靠 Notice。

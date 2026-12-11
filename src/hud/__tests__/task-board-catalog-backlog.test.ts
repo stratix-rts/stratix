@@ -29,6 +29,8 @@ import {
 
 const CONFIRM: MissionAction = { type: 'decide', decision: 'accept' };
 const START: MissionAction = { type: 'start' };
+// @since task_1797009318241_10：任务完成回报只落待复核（settle），done 只认复核后的显式关闭（complete）。
+const SETTLE: MissionAction = { type: 'settle' };
 const COMPLETE: MissionAction = { type: 'complete' };
 const CANCEL: MissionAction = { type: 'cancel' };
 
@@ -54,7 +56,7 @@ function advance(source: MissionView, phase: 'confirmed' | 'running' | 'done'): 
   const confirmed = act(source, CONFIRM);
   if (phase === 'confirmed') return confirmed;
   const running = act(confirmed, START);
-  return phase === 'running' ? running : act(running, COMPLETE);
+  return phase === 'running' ? running : act(act(running, SETTLE), COMPLETE);
 }
 
 /** 一条已完成的编组任务，带需求全文（签名用例要改它）。 */

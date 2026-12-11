@@ -174,7 +174,8 @@ describe('manager：终态迁移触发依赖解锁广播', () => {
 
     manager.decideMission(upstream!.id, 'accept'); // pending → running
     const before = states.length;
-    manager.completeMission(upstream!.id); // running → done
+    manager.settleMission(upstream!.id); // running → awaiting_review（任务完成回报那一拍）
+    manager.completeMission(upstream!.id); // awaiting_review → done
 
     // 1. 有广播（解锁状态随这次广播送到两侧）
     expect(states.length).toBeGreaterThan(before);

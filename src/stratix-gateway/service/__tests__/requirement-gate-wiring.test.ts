@@ -149,13 +149,17 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
     resetBus();
   });
 
-  it('createStratixService：给了 missionCompletionGuard 且拒绝时 completeMission 返回 null、任务仍 running', () => {
+  it('createStratixService：给了 missionCompletionGuard 且拒绝时 completeMission 返回 null、任务仍待复核', () => {
     const store = createStore({ missions: [{ ...GATED_MISSION }] });
     const { guard, asked } = rejectingGuard();
     const service = createStratixService({ store, missionCompletionGuard: guard });
 
+    // @since task_1797009318241_10：守门只在**待复核**（awaiting_review）时问
+    //（complete 的相位守门从 running 改成 awaiting_review —— done 只认复核后的显式关闭）。
+    service.mission.settleMission(GATED_MISSION.id);
+    expect(missionOf(store)?.phase).toBe('awaiting_review');
     expect(service.mission.completeMission(GATED_MISSION.id)).toBeNull();
-    expect(missionOf(store)?.phase).toBe('running');
+    expect(missionOf(store)?.phase).toBe('awaiting_review');
     // 守门确实被问到了（而且是问的这条任务）。
     expect(asked).toEqual([GATED_MISSION.id]);
     // 拒绝留了痕：世界态里有一条 warn Notice（core 的守门播报）。
@@ -168,6 +172,7 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
     const store = createStore({ missions: [{ ...GATED_MISSION }] });
     const service = createStratixService({ store });
 
+    service.mission.settleMission(GATED_MISSION.id);
     expect(service.mission.completeMission(GATED_MISSION.id)).toMatchObject({ id: GATED_MISSION.id, phase: 'done' });
     expect(missionOf(store)?.phase).toBe('done');
 
@@ -229,12 +234,8 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
       const characterId = addWorker(store, booted.service);
 
       try {
-        // ① 关单守门：经 boot 装配的 mission 管理器真的会先问守门。
-        expect(booted.service.mission.completeMission(GATED_MISSION.id)).toBeNull();
-        expect(missionOf(store)?.phase).toBe('running');
-        expect(asked).toEqual([GATED_MISSION.id]);
-
-        // ② 需求门账本：经 boot 装配的缺省任务收尾回调真的拿得到账本与输出全文。
+        // ① 需求门账本：经 boot 装配的缺省任务收尾回调真的拿得到账本与输出全文。
+        //   （门没过 ⇒ 不落任何相位：编组任务留在 running，等回答 / 返修后重新交裁定。）
         const task = booted.service.task.assignTask({
           characterId,
           prompt: '把需求门接进任务收尾',
@@ -246,6 +247,13 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
         expect(gates.get(GATED_MISSION.id)).toMatchObject({ status: 'awaiting_answers', lastTaskId: task.id });
         expect(missionOf(store)?.phase).toBe('running');
         expect(lastNoteOf(store)).toMatch(/^\[需求门·G0 待答\]/);
+
+        // ② 关单守门：经 boot 装配的 mission 管理器真的会先问守门。
+        //   （@since task_1797009318241_10：守门只在待复核相位被问 —— complete 只认 awaiting_review。）
+        booted.service.mission.settleMission(GATED_MISSION.id);
+        expect(booted.service.mission.completeMission(GATED_MISSION.id)).toBeNull();
+        expect(missionOf(store)?.phase).toBe('awaiting_review');
+        expect(asked).toEqual([GATED_MISSION.id]);
       } finally {
         booted.stop();
       }
@@ -299,6 +307,7 @@ describe('组合根接线：需求门（mission_1796617749310_16 R2）', () => {
       const booted = bootStratixService({ store, db, detectAgents: false });
 
       try {
+        booted.service.mission.settleMission(GATED_MISSION.id);
         expect(booted.service.mission.completeMission(GATED_MISSION.id)).toMatchObject({ phase: 'done' });
         expect(missionOf(store)?.phase).toBe('done');
       } finally {
