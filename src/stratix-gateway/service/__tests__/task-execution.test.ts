@@ -20,7 +20,7 @@
  *   3. 用真 CLI（claude / codex …）跑测试 —— 用 echo 型 fake adapter 代替（任务明确允许的测试替身）。
  */
 
-import { onWorldEvent, resetBus } from '../../../core/bus';
+import { emitCommand, onWorldEvent, resetBus } from '../../../core/bus';
 import { createStore, type CoreStore } from '../../../core/store';
 import { createTaskManager } from '../../../core/task';
 import type { CharacterTask, CharacterView, ExpSource, WorldEvent } from '../../../core/types';
@@ -958,5 +958,207 @@ describe('service 侧执行环的受控停止（task_252）', () => {
     // 只 settle 一次（没有第二条 failed 回流）。
     expect(settled.filter((record) => record.id === task.id)).toHaveLength(1);
     expect(calls).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// HUD / world-sync 的 task.steer 接线（mission_1797017966689_24 · R1）
+// ============================================================================
+
+/**
+ * 钉住组合根注入点：createStratixService 把执行环的 steerTask 作为 `taskSteer` 端口传给 core
+ *   runtime ⇒ 经总线 `emitCommand` 发的 `task.steer`（world-sync / HUD 的同一条入口）真的抵达执行环。
+ * 三条用例：
+ *   a. 带执行环：追加指令真达执行环 —— 当前轮 abort 收尾、transport 第二轮被拉起、追加指令进续轮
+ *      prompt，任务状态全程 running（追加指令不新增状态词）；
+ *   b. 带执行环：对已终态任务追加 ⇒ 拒绝面收尾不炸（无 unhandled rejection），warn + Notice 可达
+ *      （不许吞成无声失败）；
+ *   c. 不带执行环：`task.steer` 走 onUnhandled（与 session.resume / pipeline.start 同一口径，
+ *      不假装追加成功），store 里任务状态纹丝不动。
+ */
+describe('HUD task.steer 接线（mission_1797017966689_24 · R1）：组合根把 taskSteer 端口传给 core runtime', () => {
+  let stops: Array<() => void> = [];
+
+  beforeEach(() => {
+    resetBus();
+    stops = [];
+  });
+
+  afterEach(() => {
+    stops.forEach((stop) => stop());
+    resetBus();
+  });
+
+  /** 建一个在档角色 + 「已装 claude-code」检出记录（照本文件既有夹具的构造风格）。 */
+  function registerCharacter(store: CoreStore, service: StratixService, name: string): string {
+    const created = service.character.createCharacter({
+      name,
+      agentKind: 'claude-code',
+      skinId: 'skin-default',
+      persona: '冷静的战术分析师。',
+    });
+    if (!created.ok) throw new Error(`建档失败：${created.code}`);
+    store.setDetectedAgents([
+      { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null },
+    ]);
+    return created.character.id;
+  }
+
+  it('带执行环：task.steer 经总线真达执行环 —— 当前轮 abort 收尾、续轮拉起、指令进续轮 prompt、全程 running', async () => {
+    const store = createStore();
+    const calls: Array<{ prompt: string; aborted: boolean }> = [];
+    let round = 0;
+    // 续轮门照本文件 gatedScript 的惯例**预先建好**：续轮只在 steer 之后被拉起、release 总在续轮
+    //   拉起之后才调 ⇒ 生成器直接 await，不用判「已释放」。不带初值的可空声明：TS 的收窄
+    //   穿不进 Promise 执行器里的赋值，`= null` 初始化会把后面 `?.()` 收窄成 never。
+    let releaseContinuation: () => void = () => { /* 占位（构造时立刻被替换，照 gatedScript 的惯例） */ };
+    const continuationGate = new Promise<void>((resolve) => {
+      releaseContinuation = resolve;
+    });
+
+    // 脚本化 transport（照受控停止那两条用例的风格）：第一轮钉在半路等 AbortSignal（steer 会中止它），
+    //   续轮也钉在半路（等外部 release）—— 好在「追加指令期间」这个窗口里断言状态仍是 running。
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
+        const index = round;
+        round += 1;
+        const record = { prompt, aborted: false };
+        calls.push(record);
+        return {
+          [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
+            yield { type: 'message', text: `第${index + 1}轮开工` };
+            if (index === 0) {
+              const signal = options?.signal;
+              await new Promise<void>((resolve) => {
+                if (!signal || signal.aborted) {
+                  resolve();
+                  return;
+                }
+                signal.addEventListener('abort', () => resolve(), { once: true });
+              });
+              record.aborted = true;
+              // 传输层的既有语义：被取消 ⇒ error{aborted}（进程已终止）。
+              yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+              return;
+            }
+            await continuationGate;
+            yield { type: 'done', exitCode: 0, text: '续轮干完了', sessionId: null };
+          },
+        };
+      },
+    });
+
+    const service = createStratixService({
+      store,
+      taskExecution: { createTransport },
+    });
+    stops.push(() => service.stop());
+    const characterId = registerCharacter(store, service, '欧米伽');
+
+    const task = service.task.assignTask({ characterId, prompt: '原始任务' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'running',
+      '第一轮进入 running'
+    );
+    expect(calls).toHaveLength(1);
+
+    // 经 core bus 发 task.steer（world-sync / HUD 的同一条入口）—— 组合根注入的 taskSteer 端口接住它。
+    emitCommand({ type: 'task.steer', taskId: task.id, instruction: '改成往东', by: 'xunji' });
+
+    // 当前轮被 abort 收尾，续轮真的被拉起；追加指令进了续轮 prompt。
+    await waitFor(() => calls.length === 2, '续轮被拉起');
+    expect(calls[0]?.aborted).toBe(true);
+    expect(calls[1]?.prompt).toContain('改成往东');
+
+    // 全程 running：追加指令期间任务状态不变（续轮还钉在半路 ⇒ 状态必是 running）。
+    expect(store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('running');
+
+    // 续轮收尾 ⇒ completed（追加指令不算失败相位 —— 状态机没有新增状态词）。
+    releaseContinuation();
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+      '续轮收尾'
+    );
+  });
+
+  it('带执行环：对已终态任务发 task.steer ⇒ 收尾路径不炸（无 unhandled rejection），warn + Notice 可达', async () => {
+    const store = createStore();
+    const logLines: string[] = [];
+    const createTransport: TaskTransportFactory = () => ({
+      spawn: (_prompt: string): AsyncIterable<TransportEvent> => ({
+        [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
+          yield { type: 'message', text: '干完了' };
+          yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+        },
+      }),
+    });
+
+    const service = createStratixService({
+      store,
+      logger: (line) => logLines.push(line),
+      taskExecution: { createTransport },
+    });
+    stops.push(() => service.stop());
+    const characterId = registerCharacter(store, service, '贝塔二号');
+
+    const task = service.task.assignTask({ characterId, prompt: '跑完就算' });
+    if (!task) throw new Error('派发失败');
+    await waitFor(
+      () => store.getState().tasks?.find((item) => item.id === task.id)?.status === 'completed',
+      '任务先收尾到终态'
+    );
+
+    // 盯住未接住的 rejection：steerTask 的契约是「失败面装进 code 不抛」，这里钉住收尾路径不炸。
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+    try {
+      emitCommand({ type: 'task.steer', taskId: task.id, instruction: '还追加吗', by: 'xunji' });
+      // warn 反馈可达（logger 一行带 code+message）—— 不许吞成无声失败。
+      await waitFor(
+        () => logLines.some((line) => line.includes('task.steer 未受理（not-running）')),
+        'warn 反馈可达'
+      );
+      await flush(50);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+    expect(rejections).toHaveLength(0);
+
+    // Notice：拒因 code 与 message 都在文案里（照 mission-report 的留痕惯例：warn 级、带来源）。
+    const steerNotice = (store.getState().notices ?? []).find((notice) =>
+      notice.text.includes('追加指令未受理')
+    );
+    expect(steerNotice?.level).toBe('warn');
+    expect(steerNotice?.text).toContain('not-running');
+    expect(steerNotice?.source).toBe('service/stratix-service');
+  });
+
+  it('不带执行环：task.steer 走 onUnhandled（不假装追加成功），任务状态纹丝不动', async () => {
+    const store = createStore();
+    const unhandled: Array<{ channel: string; type: string }> = [];
+    const service = createStratixService({
+      store,
+      onUnhandled: (channel, payload) => {
+        unhandled.push({ channel, type: payload.type });
+      },
+    });
+    stops.push(() => service.stop());
+    const characterId = registerCharacter(store, service, '没人跑的活');
+
+    const task = service.task.assignTask({ characterId, prompt: '没人跑的活' });
+    if (!task) throw new Error('派发失败');
+    expect(service.taskService).toBeNull();
+
+    emitCommand({ type: 'task.steer', taskId: task.id, instruction: '追加一句', by: 'xunji' });
+    await flush();
+
+    // 端口缺席 ⇒ 命令没人接管 ⇒ onUnhandled 收到它（与 session.resume / pipeline.start 同一口径）。
+    expect(unhandled).toContainEqual({ channel: 'command', type: 'task.steer' });
+    // 状态纹丝不动：仍是 queued（没有执行环 ⇒ 也不会有人把它跑起来）。
+    expect(store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('queued');
   });
 });
