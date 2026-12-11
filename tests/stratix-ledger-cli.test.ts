@@ -500,6 +500,8 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     expect(second.status).toBe(0);
     expect(second.stderr).not.toContain('旧单目录布局已迁移');
     expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_legacy'), 'utf8')).toContain('task_legacy 旧布局');
+  });
+
   // ===== W5 schema 预检（合同 W5-ledger-schema-preflight.md）：对未迁移库先探测再查询 =====
 
   it('W5 预检：旧 schema 库（缺 priority/task_meta）五命令全拦，人话点名缺列清单与版本号（修前裸抛 no such column）', async () => {
