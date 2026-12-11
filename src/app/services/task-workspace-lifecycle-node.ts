@@ -23,6 +23,7 @@ import type {
   TaskWorkspaceSettlement,
   TaskWorkspaceSettleInput,
 } from './task-workspace-lifecycle';
+import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 
 export interface NodeTaskWorkspaceLifecycleOptions {
   readonly dataDir: string;
@@ -247,6 +248,19 @@ export function createNodeTaskWorkspaceLifecycle(
       };
       await updateEntry(entry);
 
+      // SAC W2 交付二：认领建 worktree ⇒ 落账 active（登记处里该任务上一轮是 archived 时
+      // 由落账侧判成返修重开 ⇒ restored）。记账是旁路：钩子自身不抛（no-throw 纪律），
+      // 这里再兜一层 catch —— 账本任何异常都不得把已经成功的认领翻成失败。
+      try {
+        await ledgerWorkspaceClaimed(
+          dataDir,
+          { taskId, path: directory, branch, baseCommit },
+          (line) => options.logger?.(line),
+        );
+      } catch (ledgerError) {
+        options.logger?.(`[task-workspace] 工作区落账异常（${taskId}）：${describe(ledgerError)}`);
+      }
+
       return buildLease(entry, executionEnvironment);
     } catch (error) {
       if (created) {
@@ -406,6 +420,15 @@ export function createNodeTaskWorkspaceLifecycle(
     };
     // 登记失败不能伪装成回收成功；目录若已删，git 分支上的 commit 仍在。
     await updateEntry(finalEntry);
+    // SAC W2 交付二：删盘成功（recycled）⇒ 事后记账 destroyed。这是既有删盘路径的记账，
+    // 不是新的删盘决策；同样兜一层 catch —— 记账异常不得把回收收尾翻成失败。
+    if (!retained) {
+      try {
+        await ledgerWorkspaceDestroyed(dataDir, taskId, (line) => options.logger?.(line));
+      } catch (ledgerError) {
+        options.logger?.(`[task-workspace] 工作区销毁落账异常（${taskId}）：${describe(ledgerError)}`);
+      }
+    }
     return {
       directory: lease.cwd, branch: lease.branch, headCommit, retained, artifactDirectory,
       ...(errorText ? { error: errorText } : {}),
