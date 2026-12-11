@@ -349,6 +349,37 @@ export interface ChatRoundOutcome {
   readonly messageId: string | null;
 }
 
+/**
+ * 参考图（referenceFiles）派单前校验的结果。
+ *
+ * @since mission_1796617749404_46（S1）
+ * - `ok: true` → `resolved` 是归一后的绝对路径（realpath 之后），逐条对得上入参顺序；
+ * - `ok: false` → `reason` 是一句人话原因（哪一条、为什么不合法），由工具层原样透出。
+ *
+ * why 不用「抛错」形状：校验失败是**入参不合法**（invalid_arguments），不是宿主故障 ——
+ *   工具层要把它翻译成一条可读的拒收理由，而不是把它当成 internal_error 冒泡。
+ */
+export type TaskReferenceFileProbeResult =
+  | { readonly ok: true; readonly resolved: readonly string[] }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * 参考图校验端口（mission_1796617749404_46 S1）。
+ *
+ * why 是端口而不是工具直接开文件：MCP 工具层**不做文件系统 IO**（src/stratix-gateway/mcp/tools/
+ *   下零 fs import —— 协议层不认识文件），且允许目录挂在宿主管的 dataDir 下（stdio 等宿主没有 dataDir）。
+ *   node 实现见 src/app/services/task-reference-files-node.ts（组合根注入，见 src/stratix-gateway/index.ts）。
+ *
+ * 契约：`probe` 只**校验**，零副作用（不建单、不派活、不落盘）；任一条不合法就整批拒
+ *   （部分通过 = 调用方以为图都带上了）。归一后的路径由工具层带进 core 命令。
+ *
+ * 缺省（宿主没接这个端口）= 本进程无法校验参考图 —— 工具如实拒收（invalid_arguments），
+ *   绝不「不校验就放行」（那等于把任意路径原样递给执行侧）。
+ */
+export interface TaskReferenceFileProbe {
+  readonly probe: (files: readonly string[]) => TaskReferenceFileProbeResult;
+}
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
@@ -458,6 +489,15 @@ export interface McpHost {
    * 契约：`register` 冲突返回 null（不抛）。
    */
   readonly requirementGates?: RequirementGateLedger;
+  /**
+   * 参考图（referenceFiles）派单前校验端口（mission_1796617749404_46 S1）。
+   *
+   * why 是端口：与 contextFile 同款 —— 校验要读盘、要知道宿主的 dataDir（允许目录从它派生），
+   *   而 MCP 工具层零文件系统 IO、stdio 等宿主没有 dataDir。
+   * 缺省 = 本进程没有校验能力（stdio 等宿主）：派单方给了 referenceFiles 就如实拒收
+   *   （invalid_arguments · 「当前宿主不支持 referenceFiles」），**不**「不校验就放行」。
+   */
+  readonly taskReferenceFiles?: TaskReferenceFileProbe;
   /**
    * 自循环（评估-优化循环）的只读读口（mission_1796770596007_7 S2）：副驾摘要 `needs_you` 段的自循环一路只读它。
    *

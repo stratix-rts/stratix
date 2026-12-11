@@ -53,6 +53,7 @@ import { createProgramService } from '../app/services/program-service';
 import { createReviewService } from '../app/services/review-service';
 import { resolveRuntimePaths } from '../app/services/runtime-paths';
 import { createNodeTaskClaimCredentialService } from '../app/services/task-claim-credential';
+import { createNodeTaskReferenceFileProbe } from '../app/services/task-reference-files-node';
 import { createNodeTaskResultService } from '../app/services/task-result-node';
 import { taskEventToRecord, type TaskTransportFactory } from '../app/services/task-service';
 import { createTeamPlanService } from '../app/services/team-plan';
@@ -95,6 +96,7 @@ import { dataStoreService } from './dataStoreService';
 import { createCoreMcpHost } from './mcp/context';
 import { createAtlasCopilotMcpServer } from './mcp/copilot';
 import { createDefaultMcpServer, JSON_RPC_ERRORS, jsonRpcError } from './mcp/server';
+import { MAX_REFERENCE_FILE_BYTES, MAX_REFERENCE_FILES_TOTAL_BYTES } from './mcp/tools/task';
 import { resolveMcpAuthConfig, type McpAuthConfig } from './mcp/transport/bearer-auth';
 import { createMcpHttpRouter } from './mcp/transport/http';
 import type { AtlasMcpHost } from './mcp/types';
@@ -511,6 +513,15 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
+  // 参考图校验口（mission_1796617749404_46 S1）：派单方给的参考图路径由它**派单前**验一遍
+  // （只接受 dataDir 下 task-artifacts/ 与 textures/ 里的现存图片）。允许目录挂在 dataDir 上，
+  // 所以只能由持有 dataDir 的组合根装配 —— MCP 工具层自己不开文件（零 fs import）。
+  // 体积上限取自 mcp/tools/task.ts 的那一份（单一来源，值放实现处）。
+  const taskReferenceFiles = createNodeTaskReferenceFileProbe({
+    dataDir,
+    maxFileBytes: MAX_REFERENCE_FILE_BYTES,
+    maxTotalBytes: MAX_REFERENCE_FILES_TOTAL_BYTES,
+  });
   // 调度配置的落盘件（调度代码化 A0）：<dataDir>/label-vocabulary.json 与 <dataDir>/capability-registry.json。
   // 与 contextFile 同款分工：落盘归 service 进程（它管 dataDir），stratix_label_define /
   // stratix_capability_get / stratix_worker_profile_set 经 host 端口读写，不直接开文件。
@@ -545,6 +556,8 @@ export async function startGatewayService(
     taskResults,
     drivers: booted.drivers,
     contextFile,
+    // 参考图校验口（mission_1796617749404_46 S1）：公共端点与副驾端点同一把尺子。
+    taskReferenceFiles,
     dispatchPolicy,
     // 副驾事件档案口（SAC W1）：入队口的扇出闸拦截经 host.copilotEvents 落同一份 jsonl（D11 管线）。
     copilotEvents: copilotEventsArchive,
@@ -577,6 +590,10 @@ export async function startGatewayService(
     gapLedger,
     requirementGates,
     evalLoops: booted.evalLoops,
+    // 参考图校验口（mission_1796617749404_46 S1）：副驾端点与公共端点同一把尺子
+    //   （副驾白名单里也有 stratix_task_assign —— 没有这个口，派单方在副驾端点给参考图会被
+    //   误拒成「当前宿主不支持」，而宿主其实支持）。
+    taskReferenceFiles,
     // 调度策略 / 词表 / 能力登记表（wave-a 评审 A0-3）：副驾端点与公共端点读的是同一批文件、同一把尺子。
     dispatchPolicy,
     // 副驾事件档案口（SAC W1）：副驾入队撞扇出闸同样经 host.copilotEvents 落同一份 jsonl。
