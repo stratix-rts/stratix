@@ -25,6 +25,7 @@ import { GOAL_MCP_TOOLS } from './tools/goal';
 import { copilotStatusTool, missionReadyTool } from './tools/governance';
 import { labelDefineTool } from './tools/labels';
 import { missionCreateTool, missionCancelTool, missionCompleteTool, missionCheckpointTool, missionConfirmTool, missionDecomposeTool, missionStatusTool } from './tools/mission';
+import { PROGRAM_MCP_TOOLS } from './tools/program';
 import {
   taskClaimTool,
   taskCompleteTool,
@@ -66,7 +67,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套四十六件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套四十九件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -84,7 +85,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（四十六件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（四十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -138,6 +139,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskQuestionTool, //     §2.36（SAC B04 worker 协议：提问 —— 阻塞的进「需要你」，非阻塞只记事件）
   reviewSubmitTool, //     §2.37（SAC C08 评审裁决提交：跨模型评审的 worker 出口 —— 结构化裁决驱动被评审任务）
   ...GOAL_MCP_TOOLS, //    §2.38–§2.40（SAC E15 goal 爬山：get 只读 / propose 只提案 / advance 推进一轮）
+  ...PROGRAM_MCP_TOOLS, // §2.41–§2.43（SAC W4 program 编组：create 建档 / get 只读 / advance 聚合推进）
 ];
 
 function success(id: JsonRpcId, result: unknown): JsonRpcResponse {

@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.43）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.44）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -2609,6 +2609,162 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ---
 
+### 2.41 `stratix_program_create`（v1.44 新增）
+
+> **排序位**：第 47 位（排序位 29.97）。
+> **v1.44 新增**：**program 级 goal 编组的建档面（SAC W4）** —— goal 挂在 program 层（爬山单位 = 目标版本），task 只挂 SPEC 合同：一个 program 下挂多个叶子任务（`character_tasks.program_id`，schema v22 新列），program 的收敛 = **全部叶子收敛 + 人审节点通过**。建档即 `climbing`（round 0、goalVersion 1、人审未过）；叶子经服务面 `attachTask` 挂入（不占工具位），叶子结局上报（终态事件）驱动聚合推进。与 E15 task 级 goal 的分界：单条任务的爬山用 `stratix_goal_*`（§2.38–§2.40），一族任务朝同一目标收敛才用 program。
+
+**description**
+
+> 建 a program（program 级 goal 编组，SAC W4）：goal 挂在 program 层，task 只挂 SPEC 合同 ——
+> 一个 program 下挂多个叶子任务，program 的收敛 = 全部叶子收敛 + 人审节点通过。
+> 建档即 climbing（round 0、人审未过）；叶子经服务面 attachTask 挂入，叶子结局上报时自动聚合推进。
+> 何时用：一族相关任务要朝同一个目标收敛（wave / 里程碑），想在目标层看进度与收敛，而不是逐条任务看。
+> 何时不用：单条任务的爬山 —— 用 stratix_goal_*（task 级 goal，E15）；只是派一批不相干的活 —— 直接入队，不用编组。
+> 边界：goal_text 非空白、最长 20000 码点；max_rounds 正整数（缺省 5，上限 50）—— 聚合轮数触顶如实 stalled；
+> 建档不改任何任务（叶子后挂），也不跑任何一轮聚合。
+> 错误：invalid_arguments（goal_text 空白或超长）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "goal_text": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "program 级目标文本（最长 20000 字）：这族任务共同朝它收敛的一句话目标。" },
+    "max_rounds": { "type": "integer", "minimum": 1, "maximum": 50, "description": "聚合轮数上限（可选，缺省 5，上限 50）：触顶仍未收敛如实 stalled。" }
+  },
+  "required": ["goal_text"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "program": { "id": "program_1", "goal_text": "把 W4 的目标治理 v2 落地", "goal_version": 1, "goal_phase": "climbing",
+               "max_rounds": 5, "round": 0, "score_history": [], "human_review": { "passed": false },
+               "created_at": 1000, "updated_at": 1000 },
+  "next": "program 已建档（climbing，round 0，人审未过）：把叶子任务挂进来（服务面 attachTask），叶子结局上报时自动聚合推进。" } }
+```
+
+**落点**：经宿主端口 `McpHost.programService` 直达 app 层 `createProgramService` 的 `createProgram`；programs 表落一行（schema v22 新实体，DDL 同构两处：`StratixDatabase.migratePrograms` + DAO `ensureProgramsTable`）。**建档不改任何任务**：program 是新实体，叶子后挂 —— 编组入口（`attachTask`）是服务面 / 后续 CLI 的缝，不在 MCP 工具面（合同工具面就三件）；program 的 `goalPhase` 复用 E15 的 `GoalPhase` 四值词表（climbing / converged / stalled / aborted），是 program 自己的字段，**任务相位词表零改动**（§3.2 口径同样适用）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `goal_text` 空白或超 20000 码点；`max_rounds` 非 1–50 正整数；未知字段 |
+| `internal_error` | 本进程没接 program 口 |
+
+---
+
+### 2.42 `stratix_program_get`（v1.44 新增）
+
+> **排序位**：第 48 位（排序位 29.98）。
+> **v1.44 新增**：**program 只读快照** —— goal 文本与相位、轮次与触顶上限、每轮聚合分（score_history）、人审节点状态，外加叶子列表（id / 任务相位 / 最新分数信号）与聚合轨迹最近 10 行（每轮一条：round / goalVersion / score / action / leaves / converged / at）。
+
+**description**
+
+> program 只读快照：查一个 program 的编组状态 —— goal 文本与相位（climbing / converged / stalled / aborted）、
+> 轮次与触顶上限、每轮聚合分（score_history）、人审节点状态，外加叶子列表（id / 任务相位 / 最新分数信号）
+> 与聚合轨迹最近几行（每轮一条：round / goalVersion / score / action / leaves / converged / at）。
+> 何时用：接手一个 program 前先看编到哪了；一轮聚合后核对状态机把它带到了哪；人审前看叶子是否全收敛。
+> 何时不用：要推进 —— advance 才聚合推进；要看单条任务的爬山细节 —— 用 stratix_goal_get（task 级）。
+> 边界：纯只读，不改任何状态；program 不存在报 program_not_found；建档后没聚合过时 trail_tail 为空。
+> 错误：program_not_found（不可重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "program_id": { "type": "string", "minLength": 1, "description": "program id（stratix_program_create 建档回执里的那一个）。" }
+  },
+  "required": ["program_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "program_id": "program_1",
+  "program": { "id": "program_1", "goal_text": "把 W4 的目标治理 v2 落地", "goal_version": 1, "goal_phase": "climbing",
+               "max_rounds": 5, "round": 1, "score_history": [70], "human_review": { "passed": false },
+               "created_at": 1000, "updated_at": 2000 },
+  "leaves": [ { "id": "task_a", "state": "completed", "score": 70 }, { "id": "task_b", "state": "running" } ],
+  "trail_tail": [ { "round": 1, "goal_version": 1, "score": 70, "action": "advance", "leaves": 2, "converged": 1, "at": 2000 } ],
+  "trail_file": "<dataDir>/program-artifacts/program_1/program-trail.jsonl" } }
+```
+
+**读口**：经宿主端口直达 `describeProgram` —— programs 表一行 + 任务面按 `program_id` 捞叶子（store 过滤）+ 叶子分数**只读**各叶子的 goal 轨迹最新一行（E15 的 `readLatestGoalTrailLine`，不推进叶子）+ 轨迹文件尾部解码（坏行跳过）。终态 program 照常可读（get 是只读面）。**叶子无 goal ⇒ 不带 `score` 键**（没有分数信号 ≠ 0 分——0 分只在聚合行里出现）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `program_not_found` | program id 不存在（details 无） |
+| `invalid_arguments` | `program_id` 缺失；未知字段 |
+| `internal_error` | 本进程没接 program 口 |
+
+---
+
+### 2.43 `stratix_program_advance`（v1.44 新增）
+
+> **排序位**：第 49 位（排序位 29.99）。
+> **v1.44 新增**：**program 聚合推进一轮** —— 捞叶子 → 聚合裁决（core 纯状态机，泵同款）→ 落库 + 轨迹。人审证据（可选）传顶层布尔 `passed` 的 JSON：`passed=true` 翻人审节点（`at` 取证据值，缺省取时钟），下一轮聚合即可收敛；不给 = 不动人审字段，只聚合叶子事实。**泵在叶子结局上报时会自动聚合 —— 本工具是人审后立即收敛 / 补记用的口，别与泵抢跑双记账。**
+
+**description**
+
+> program 聚合推进一轮：捞叶子 → 聚合裁决 → 落库 + 轨迹。裁决词表（core 纯状态机，泵同款）：
+> advance（有叶子在爬）/ converged（全叶子 completed 且人审已过）/ blocked-human-review
+> （全叶子已收敛但人审未过 —— 只差人点头，phase 保持 climbing）/ stalled（轮次触顶或无叶可爬且未收敛）。
+> human_review_ref 给人审证据文件（顶层布尔 passed 的 JSON）：passed=true 翻人审节点，
+> 下一轮聚合即可收敛；不给 = 不动人审字段，只聚合叶子事实。
+> 何时用：人审完成想立即看 program 收敛；或复现 / 补记泵漏掉的聚合（叶子结局上报时泵会自动聚合，别抢跑双记账）。
+> 何时不用：program 在泵的常规流水里（叶子终态事件自动触发聚合）；program 已终态（不再聚合）。
+> 边界：只应传这份人审自己的证据文件路径；ref 读不了或形状不对报 program_evidence_unreadable（details.ref）；
+> 聚合分 = 有分数信号的叶子取平均（没有 = 0），分数不参与收敛判据（收敛只看叶子相位 + 人审事实）。
+> 错误：program_not_found（不可重试）/ program_not_climbing（不可重试，details.phase）/
+> program_evidence_unreadable（换有效证据重试）/ internal_error。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "program_id": { "type": "string", "minLength": 1, "description": "program id（goal_phase 为 climbing 的那一个；终态 program 不再聚合）。" },
+    "human_review_ref": { "type": "string", "minLength": 1, "description": "人审证据文件路径（可选：一份顶层带布尔 passed 的 JSON，可选 at 毫秒时间戳）；passed=true 翻人审节点（converged 的必要条件之一）。" }
+  },
+  "required": ["program_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "program_id": "program_1", "action": "advance", "score": 70,
+  "program": { "id": "program_1", "goal_text": "把 W4 的目标治理 v2 落地", "goal_version": 1, "goal_phase": "climbing",
+               "max_rounds": 5, "round": 1, "score_history": [70], "human_review": { "passed": false },
+               "created_at": 1000, "updated_at": 2000 },
+  "leaf_summary": { "total": 2, "converged": 1, "climbing": 1 } } }
+```
+
+**裁决（唯一实现，两处调用）**：裁决 = `advanceProgramRound`（`src/core/goal/program-climb.ts` 纯状态机 —— 优先序：全叶子 completed + 人审已过 `converged` → 全叶子 completed + 人审未过 `blocked-human-review`（phase 保持 climbing，等人审）→ 轮次触顶 / 无叶可爬且未收敛 `stalled` → 其余 `advance`）。聚合分 = `aggregateProgramScore`（同文件纯函数 —— 有分数信号的叶子取平均、四舍五入、夹 0–100，没有信号 = 0 fail-closed；**分数不参与收敛判据**，收敛只看叶子相位 + 人审事实）。**泵的自动聚合走同一个函数**：program-service 自订阅总线 `task.completed` / `task.failed` / `task.cancelled`（带 `program_id` 且 program 在 climbing 时聚合推进），MCP 手动口是人审后立即收敛 / 补记用 —— 一轮只在一处记账。推进副作用：programs 表 upsert（同 id 全字段覆盖）+ 轨迹 jsonl 追加一行（`<dataDir>/program-artifacts/<program_id>/program-trail.jsonl`，字段面冻结）。**本工具不改任务相位**：叶子任务的 `status` / goal 一字不动（E15 task 级 goal 零改动），program 的 `goalPhase` 是 program 自己的字段。终态 program（converged / stalled / aborted）拒绝推进（`program_not_climbing`，details.phase）。
+
+| 错误码 | 触发 |
+|--------|------|
+| `program_not_found` | program id 不存在 |
+| `program_not_climbing` | program.goalPhase 已是终态（`details.phase`） |
+| `program_evidence_unreadable` | `human_review_ref` 读不了、不是 JSON、形状不对（要顶层布尔 `passed`，可选数 `at`）（`details.ref` 带回读不了的路径；可重试 —— 换有效证据） |
+| `invalid_arguments` | `program_id` 缺失；未知字段 |
+| `internal_error` | 本进程没接 program 口 |
+
+---
+
 ## 3. 一致性铁律
 
 ### 3.1 投影而非新功能层
@@ -2636,6 +2792,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `stratix_task_complete` / `stratix_task_fail` / `stratix_task_question`（v1.30） | app 层 `task-service` 的 `completePullTask` / `failPullTask` / `askPullTaskQuestion`（经宿主端口 `McpHost.completePullTask` / `failPullTask` / `askPullTaskQuestion`）→ core 的 `completeTask` / `failTask`（提问不改相位） | **不经 core 命令总线**：持有校验（只对调用方持有的在办 pull 任务生效）+ 读-判-写在一个同步段里完成；`pipeline`（`delivered` / `lastError` / `needs_copilot` / `question` / `commit`）与相位在同一段里落地，见 §2.34–§2.36 |
 | `stratix_review_submit`（v1.36） | app 层 `createReviewService` 的 `submitVerdict`（经宿主端口 `McpHost.reviewService`）→ 暂存裁决，评审任务收尾时由同一服务经总线驱动被评审任务 | **不经 core 命令总线**：持有校验（复用 `adjudicatePullTaskHolder`，只对调用方持有的在办 `kind=review` 任务生效）+ 结构归一在一个同步段里完成；驱动（`review_passed` / 返修 / `needs_copilot`）在评审任务交付 / 失败事件里落地，见 §2.37 |
 | `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41） | app 层 `createGoalService` 的 `describeGoal` / `proposeGoal` / `advanceGoal`（经宿主端口 `McpHost.goalService`）→ `computeGoalScore` + `advanceGoalRound`（core/goal 纯函数）裁决后写 `WorldState` 的 `task.goal` + 同步落库 + 轨迹 jsonl + 副驾事件包 | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 goal 自己的相位（GOAL_PHASES 四值，任务的 `goal` 字段），**任务相位（TaskStatus）一字不动** —— goal.phase 不是任务相位（§3.2 口径同样适用）；propose 只进内存暂存（不进 WorldState、不落库），采纳权在状态机。泵在门禁 / 评审出口自动走同一函数（一轮只在一处记账），见 §2.38–§2.40 |
+| `stratix_program_create` / `stratix_program_get` / `stratix_program_advance`（v1.44） | app 层 `createProgramService` 的 `createProgram` / `describeProgram` / `advanceProgram`（经宿主端口 `McpHost.programService`）→ `advanceProgramRound` + `aggregateProgramScore`（core/goal/program-climb 纯函数）裁决后 upsert programs 表 + 轨迹 jsonl | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 program 自己的相位（GoalPhase 四值，programs 表新实体），**任务相位（TaskStatus）与 E15 的 task.goal 一字不动** —— 叶子分数只读叶子的 goal 轨迹（`readLatestGoalTrailLine`），不推进叶子；挂叶子（`attachTask`）是服务面 / 编组入口缝，不占工具位。泵在叶子结局上报（终态事件）自动走同一函数（一轮只在一处记账），见 §2.41–§2.43 |
 | 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
@@ -2674,8 +2831,8 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41））：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41）/ `stratix_program_get`（v1.44））：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41）/ `stratix_program_create` / `stratix_program_advance`（v1.44））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
 
 > `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是**活跃 driver 判定**（v1.32 起，SAC FIX2 · A2-2 —— 与 `stratix_task_assign` 同一把尺，不是活跃驱动者连预览的 diff 也不给）加 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
 >
@@ -2790,6 +2947,8 @@ src/stratix-gateway/mcp/
 `propose`（`stratix_goal_propose`，§2.39 —— 副驾对一条任务的 goal 提议下一版文本，**只提案不采纳**）。登记理由：它与 `update` / `edit` **都不是同一件事** —— `update` 是"改字段"（改了就生效），`propose` 交的是一份**待裁决的提案**：进暂存等下一轮打分，严格更优才被状态机采纳（version + 1），平分更差一律保留原文。采纳权在泵的状态机（「agent 不能既爬山又改山」）；用 `update` 硬套会让模型以为提案即生效。
 
 `advance`（`stratix_goal_advance`，§2.40 —— 给一条任务的爬山循环交证据推进一轮：打分 → 状态机裁决 → 落轨迹与事件）。登记理由：它与 `complete` / `update` **都不是同一件事** —— `advance` 不收尾也不改字段，是「这一轮到此为止，按分数走下一步」的一次裁决推进（可能 accept / reject-keep / converged / stalled）；泵在门禁 / 评审出口会自动推进，手动口是补记与复现用。用 `update` 硬套会把"改 goal 字段"与"跑一轮裁决"混成一个动词，模型分不清该不该带证据文件。
+
+**v1.44 增量（SAC W4，program 级 goal 编组）**：新增 **`program` 域** `stratix_program_create` / `_get` / `_advance`（§2.41 / §2.42 / §2.43 —— 建一个 program 编组 / 读编组快照 / 聚合推进一轮）；三个动词（`create` / `get` / `advance`）都已在受控表内，**没有新动词**。登记理由（域）：`program` 不是 `mission` 的别名 —— mission 是「一条编组任务」的任务树节点（子任务收尾驱动父任务聚合验收），program 是「一族任务共挂的一个目标档」：goal 挂在 program 层、叶子任务只挂 SPEC 合同，收敛判据是「全叶子收敛 + 人审节点通过」（W4 目标治理 v2，与 mission 的 DAG 验收互不替代）。`advance` 在此域的语义收窄为**聚合裁决**（全 program 一轮，不接证据打分 —— 与 task 级 `advance` 的「交证据打分」不同物，共享动词但域不同）。
 
 **`complete` 已在受控词表内**，但两处用它的工具语义各自收窄、互不重叠：`stratix_mission_complete`（§2.22）是**人工**给一条在跑的编组任务关单（`running → done`，父任务聚合验收），`stratix_task_complete`（§2.34）是**worker** 给自己认领持有中的拉取式任务报交付（`running → completed`，不评审）。
 
@@ -2950,6 +3109,7 @@ worker 会话只能操作它认领的那一个任务（DESIGN §10「隔离与�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.44 | 2026-12-11 | **新增工具** `stratix_program_create` / `stratix_program_get` / `stratix_program_advance`（§2.41–§2.43，SAC W4 · **program 级 goal 编组**，目标治理 v2）：goal 挂在 **program** 层（爬山单位 = 目标版本），task 只挂 SPEC 合同 —— `character_tasks` 新列 `program_id`（schema v22 纯加列，可空无 DEFAULT 存量行 NULL）+ 新实体 **programs 表**（id / goal_text / goal_version / goal_phase / max_rounds / round / score_history / human_review / created_at / updated_at；DDL 同构两处：`StratixDatabase.migratePrograms` + DAO `ensureProgramsTable`）。聚合裁决 = `advanceProgramRound`（`src/core/goal/program-climb.ts` 纯状态机，优先序：全叶子 completed + 人审已过 `converged` → 全叶子 completed + 人审未过 **`blocked-human-review`**（phase 保持 climbing 等人审）→ 轮次触顶 / 无叶可爬且未收敛 `stalled` → `advance`）；聚合分 = `aggregateProgramScore`（有分叶子取平均，无信号 = 0 fail-closed；**分数不参与收敛判据**）。三件工具经宿主端口 `McpHost.programService` 直达 app 层 `createProgramService`；**泵接线**：program-service 自订阅总线 `task.completed` / `task.failed` / `task.cancelled`（叶子带 program_id 且 program 在 climbing 时自动聚合推进，与 MCP 手动口同函数 —— 一轮只在一处记账）；**挂叶子不占工具位**：`attachTask` 是服务面 / 编组入口缝（合同工具面就三件）。**副驾白名单三件全开**；**新增错误码** `program_not_found` / `program_not_climbing` / `program_evidence_unreadable`（附录 A）；**新增域** `program` 登记（§4.2，动词 create / get / advance 全在受控表内，无新动词）；§3.1 写面清单、§3.4 只读 / 写面分界同步；`tools/list` 新增三件（四十六件 → 四十九件），排序位 29.97–29.99 追加在 goal 三件之后 | ✅ 纯增量：既有四十六件工具的名字、参数、语义与缺省行为均未变；schema 纯加列 + 新表（可空、无 DEFAULT，存量行 NULL，status CHECK 词表不动，不重建表；programs 表对缺表老库由迁移链补建）；任务相位词表（TaskStatus）零改动 —— program.goalPhase 复用 E15 的 GoalPhase 四值词表，是 program 自己的字段；E15 task 级 goal 零改动（叶子分数只读叶子的 goal 轨迹最新一行，不推进叶子）；`tools/list` 顺序在末尾追加（既有工具相对次序不变）；泵订阅是服务自带的（program 服务在组合根接线，不接 = 工具面如实报 internal_error）；⚠️ 轨迹文件新增目录 `<dataDir>/program-artifacts/<program_id>/`（与 task-artifacts 平级，消费方按需读）。报告见 `reports/sac/W4-program-goals.md` |
 | v1.43 | 2026-12-11 | **任务树扇出闸（SAC W1 · 不新增工具、不改任何工具的入参）**：`stratix_task_enqueue` 带 `mission_id` 的入队新增扇出闸守门 —— 任务树深度（根 = 0，新节点深度 = 父深度 + 1）超上限或父任务名下活跃子任务（同 mission 的非终态任务，completed / failed / cancelled 不占额度但算深度）数超上限时拒绝入队，错误码 **`fanout_blocked`**（附录 A 新增；失败信封 `details` 带全 mission_id / reason（depth \| fanout）/ limit / depth_of_parent / active_siblings）；上限缺省**深度 3 层 / 每层 8 个**（core/dispatch 的 `DEFAULT_FANOUT_LIMITS`，program → wave → task 三层），调度策略（A2）新增可选 `fanout` 段整体覆盖、`fanout.byPool` 逐池覆盖（`stratix_dispatch_policy_get` / `_set` 可读写）；判定算法只有 core/dispatch `fanout-gate.ts` 一份：MCP 工具层零副作用先拒（错误码 + D11 事件），core 入队分支（`enqueuePullTask`，上限读口经可选注入）复审兜底 —— 拦下的入队发副驾事件包，`CopilotEventKind` 新增 `fanout_blocked`，context 新增 `fanoutReason` / `fanoutLimit` / `fanoutParentId` 三个可选键 | ✅ 不新增工具、`tools/list` 逐字不变（`stratix_task_enqueue` 的入参 schema 零改动）；不带 `mission_id` 的入队与既有策略文件（无 fanout 段的旧 `dispatch-policy.json`）行为逐字不变（fanout 段可选：写了必须写全两个上限值，byPool 键须引用已定义池）；⚠️ **行为变更**：带 `mission_id` 的入队在超深 / 超每层并发时从「正常入队」变「`fanout_blocked` 拒绝」（缺省上限即生效 —— 没写 fanout 段也一样；要旧行为把两个上限调大即可）；⚠️ D11 事件 context 多三个可选键（按全量键读 context 的客户端要跟上）。报告见 `reports/sac/W1-fanout-gate.md` |
 | v1.42 | 2026-12-11 | **会话衔接链判定（SAC E16 · 不新增工具、不改任何工具的入参与语义）**：唤醒票段补一行链判定说明 —— 派单前泵先跑 `resolveLink` 三分支（continue / reapproach / fresh），`continue` / `reapproach` 时会话归属由链决定、`fresh` 才进 E14 池级决策器；`STRATIX_SESSION_REUSE` 的语义升级为「池级 + 链级」完整口径且**缺省从 off 翻转为 on**（E14 段的「缺省 off」句随之改写；显式 `=0` 仍是全链路冷启动、spawn 形态与旧版逐字节一致）；链记录落 `character_tasks.link`（schema v21，一段可空 JSON，纯加列）；账本投影 trail 增链行（`link <linkId> state=<state> rounds=<n>[ session=<id>]`）。链模型见 [SAC-SESSION-LINKS.md](SAC-SESSION-LINKS.md) | ✅ 工具面零改动（名字 / 参数 / 语义 / 错误码 / `tools/list` 全不变）；schema 纯加列（可空、无 DEFAULT，存量行 NULL）；⚠️ **行为变更**：`STRATIX_SESSION_REUSE` 没设时从「不跑决策」变「跑池级 + 链级决策」（决策只影响日志与登记记账，spawn 形态不变；要旧行为显式 `=0`）。报告见 `reports/sac/E16-session-links.md` |
 | v1.41 | 2026-12-10 | **新增工具** `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40，SAC E15 · **goal 爬山循环**）：任务可以带一个目标（`character_tasks` 新列 `goal`，schema v20，一段可空 JSON —— TaskGoal：text / version / phase / maxRounds / round / bestScore / 可选 trailFile）而不是一次性 SPEC；worker 干一轮 → 门禁五条 + 评审 verdict 打分（`computeGoalScore`：门禁绿基座 60、红恒 0；approve +40；request_changes 按 blocker −25 / major −12 / minor −3 计负，下限 0）→ `advanceGoalRound` 状态机按分数裁决（严格更优才采纳改写 version+1；满分收敛 `converged`；轮次触顶如实 `stalled`；外部取消 `aborted`）。三件工具经宿主端口 `McpHost.goalService` 直达 app 层 `createGoalService`；**泵接线**：task-service 门禁管线出结果回调 `onGateOutcome`（绿等评审 / 红按 0）、review-service 裁决应用回调 `onVerdictApplied`、无裁决收场回调 `onRoundWithoutVerdict`、总线 `task.failed` 由 goal-service 自订阅按 0 推进 —— 一轮只在一处记账。**D11 事件衔接**：`CopilotEventKind` 追加 goal 四变体（`goal_accepted` / `goal_converged` / `goal_stalled` / `goal_aborted`，一轮事实 goalScore / goalRound / goalVersion 进 context），经 `GET /api/copilot-events` 出口可见（本版落地了该路由的挂载与共享存档实例，D11 §3 留给集成者的那一步）。**副驾白名单三件全开**（get 只读 / propose 只提案不采纳 / advance 推进 —— 主消费者是副驾）；**新增错误码** `goal_not_found` / `goal_not_climbing` / `goal_evidence_unreadable`（附录 A）；**新增动词** `propose` / `advance` 登记（§4.2）；§2.0 排序位、§3.1 写面清单、§3.4 只读 / 写面分界同步；`tools/list` 新增三件（四十三件 → 四十六件），排序位 29.94–29.96 插在 `stratix_review_submit` 之后；CLI 三命令 `stratix goal set / show / abort`（`scripts/stratix-goal.ts` + `src/app/services/goal-cli.ts`，直写 SQLite、网关重启后进泵视野） | ✅ 纯增量：既有四十三件工具的名字、参数、语义与缺省行为均未变；schema 纯加列（可空、无 DEFAULT，存量行 NULL，status CHECK 词表不动，不重建表）；任务相位词表（TaskStatus）零改动 —— goal.phase 是 goal 自己的字段（GOAL_PHASES 四值），取值域测试钉住两套词表零交集；`tools/list` 顺序在末尾追加（既有工具相对次序不变，客户端提示词缓存只需追加段）；泵钩子是可选注入（不给 = 行为与 v1.36 逐字一致）；⚠️ `GET /api/copilot-events` 从「未挂载」变「已挂载」（D11 留给集成者的挂载点，事件流仍是同一份 jsonl）；⚠️ goal 事件的 context 多三个可选键（`goalScore` / `goalRound` / `goalVersion`，按全量键读 context 的客户端要跟上）。报告见 `reports/sac/E15-goal-hillclimb.md` |
@@ -3488,6 +3648,9 @@ v1.28 起（调度代码化 A0）另有三处带 `details`：`unknown_label`（`
 | `goal_not_found` | 任务不存在或没有挂 goal（v1.41） | ❌ | `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（§2.38–§2.40）；goal 是任务的可选字段，没有 = 没挂。hint =「goal 是任务上的可选字段：确认 task_id 没写错；没挂 goal 的任务先用 stratix goal set 挂载（CLI），或换一条带 goal 的任务」。why 单列一码：模型据此去挂 goal 或换任务，而不是对着一条普通任务反复重试 |
 | `goal_not_climbing` | goal 已不在爬山相位（v1.41） | ❌ | 同上三件工具对终态 goal（`converged` / `stalled` / `aborted`）的调用；失败信封带 `details.phase`（具体相位）。hint =「终态 goal 不再推进，读 goal_get 照实回报即可」。why 单列一码：模型据此停止推进（终态不是错误现场，是爬山的正常终点） |
 | `goal_evidence_unreadable` | 证据文件读不了或形状不对（v1.41） | ✅ | `stratix_goal_advance` 的 `gate_result_ref` / `review_verdict_ref`：文件不存在、不是 JSON、顶层没有布尔 `passed`（门禁证据）或过不了 C08 verdict 校验（评审证据）；失败信封带 `details.ref`。hint =「details.ref 是读不了的文件：确认路径存在且可读；门禁证据要是一份带布尔 passed 的 JSON（gates.json），评审证据要过 C08 verdict schema」。why 单列一码：换有效证据重试可成功，与终态拒绝（不可重试）分码 |
+| `program_not_found` | program 不存在（v1.44） | ❌ | `stratix_program_get` / `stratix_program_advance`（§2.42 / §2.43）；program 是 W4 的独立实体（programs 表），id 只来自 `stratix_program_create` 的建档回执。hint =「确认 program_id 没写错；还没有就先 stratix_program_create 建档」。why 单列一码：模型据此去建档或换 id，而不是对着一串编好的 id 反复重试 |
+| `program_not_climbing` | program 已不在推进相位（v1.44） | ❌ | 同上两件工具对终态 program（`converged` / `stalled` / `aborted`）的调用；失败信封带 `details.phase`（具体相位）。hint =「终态 program 不再聚合推进，用 stratix_program_get 照实读快照即可」。why 单列一码：模型据此停止推进（终态不是错误现场，是编组的正常终点） |
+| `program_evidence_unreadable` | 人审证据文件读不了或形状不对（v1.44） | ✅ | `stratix_program_advance` 的 `human_review_ref`：文件不存在、不是 JSON、顶层没有布尔 `passed`；失败信封带 `details.ref`。hint =「details.ref 是读不了的文件：确认路径存在且可读；人审证据要是一份顶层带布尔 passed 的 JSON（可选 at 毫秒时间戳）」。why 单列一码：换有效证据重试可成功，与终态拒绝（不可重试）分码 |
 | `fanout_blocked` | 任务树扇出超上限，入队被拦（v1.43） | ❌ | `stratix_task_enqueue` 带 `mission_id` 的入队：任务树深度超上限（`details.reason = 'depth'`，缺省 3 层，新节点深度 = 父深度 + 1）或父任务名下活跃子任务数超上限（`details.reason = 'fanout'`，缺省 8 个，同 mission 的非终态任务计数）；失败信封带 `details.mission_id` / `reason` / `limit`（撞上的那条）/ `depth_of_parent` / `active_siblings`，并发一份 `fanout_blocked` 副驾事件。hint =「砍枝或提额：收掉父任务下的活跃子任务、或把任务挂到更浅的父任务（上到根）上；确要放宽就经 stratix_dispatch_policy_set 调高 fanout 上限（details.limit 是撞上的那条），再重新入队」。why 单列一码：拦的是**树上这个位置**而不是参数写错了 —— 模型据此去砍枝（收子任务 / 挂更浅的父任务）或提额，而不是原样重试 |
 | `internal_error` | 内部异常 | ✅ | 工具**主动判定**的内部失败：数据面端口未接（`sendChatRound` / `readSessions` / `requirementGates` / `dispatchPolicy`）、命令没人接管、状态在操作中消失、调度策略文件读不出来或写盘 / 记审计失败（§2.26 / §2.27） |
 | `task_scope_violation` | 带作用域令牌的调用越出了它绑定的那一个任务（中央 scope guard，§4.5；SAC A3） | ❌ | 工具不在作用域白名单 / `stratix_task_claim` 带 `claim:true`（或不传 `claim`）/ `task_id`（或 `taskId`）与令牌绑定的任务不符 / 按任务寻址的工具没带 `task_id` / 作用域令牌过期、已吊销、没签发过或校验不了。只在 `tools/call` 入口由 guard 抛出，不是任何工具自己声明的码；`message` 说清是哪几条不满足 |
