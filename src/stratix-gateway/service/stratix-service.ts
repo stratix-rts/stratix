@@ -112,12 +112,13 @@ import {
   type TaskFanoutLimitsProvider,
   type TaskManager,
 } from '../../core/task';
-import type {
-  CharacterView,
-  HudCommand,
-  InstanceLoaderPort,
-  ProjectArchivePort,
-  WorldEvent,
+import {
+  NOTICE_TTL_MS,
+  type CharacterView,
+  type HudCommand,
+  type InstanceLoaderPort,
+  type ProjectArchivePort,
+  type WorldEvent,
 } from '../../core/types';
 
 import { settleMissionFromTaskReport } from './mission-report';
@@ -371,7 +372,8 @@ export function dispatchPumpSwitchEnabled(raw: string | undefined): boolean {
  *   ① 三 manager 先建 —— 它们只绑 store，纯构造、无 IO、无订阅、无副作用；
  *   ② runtime 后起 —— runtime.start() 接上 store 订阅 + 总线两个通道；
  *   ③ 养成回路最后起 —— 它订阅总线上的 exp.gained，写入面用的是①里的 character manager；
- *   ④ 任务执行环（A2，可选）—— 它订阅总线上的 task.*，晚于 runtime 起（否则漏事件）。
+ *   ④ 任务执行环（A2，可选）—— 它订阅总线上的 task.*，**启动**晚于 runtime（否则漏事件）；
+ *      构造前移到 ② 之前（mission_1797017966689_24 · R1：taskSteer 端口要在 runtime 构造时就拿到它）。
  *
  * why ②③ 分开而不是合并：runtime 的启动让命令开始落地，养成回路的启动让经验事件开始结算，
  *   两者互不依赖先后，但养成回路必须在 runtime 之后启动 —— 否则启动瞬间到达的 exp.gained
@@ -563,54 +565,15 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       : {}),
   });
 
-  // ===== ② core runtime（命令 → 状态机 → store → 广播）=====
-  const runtime = createCoreRuntime({
-    store,
-    character,
-    mission,
-    task,
-    // 会话域写入面（@since v3.43，task_093）：`session.interrupt` 命令的落点 ——
-    // 与上面三个 manager 同一个实例（命令落点与业务侧记账写的是同一份 WorldState.sessions）。
-    session,
-    // task_101：`session.resume` 命令的落点 —— **core 级**恢复（翻状态位 interrupted → active
-    //   + 记一条 resumed 事件 + 建回灌快照；core/session 的 manager.resume 裁决）。
-    //   why 这里只做 core 级：互聊**引擎**（回灌上文后重启轮转）住在渲染进程，
-    //   service 进程不跑互聊 —— 它能改的是"本进程的状态与事件流"这一层真相。
-    //   准入不满足（会话不在 / 非互聊 / 不是被中断的 / 没有事件源）时 manager 如实拒绝，
-    //   状态纹丝不动 —— MCP 侧据此如实报错，不假装恢复成功。
-    sessionResume: (sessionId: string): void => {
-      session.resume(sessionId);
-    },
-    // 流水线编排器端口：未注入时 pipeline.start 走 onUnhandled（未落地口径，不假装成功）。
-    pipeline: options.pipeline,
-    // 副本装载 / 归档端口（@since v3.3，task_181 / M1-07）：`project.enter` / `project.exit`
-    //   的 IO 出口 —— 由组合根注入 app 侧实现（core 不碰 IO，铁律）。
-    //   缺省 = 不接：两条命令按「未落地」处理（走 onUnhandled，不假装切换成功）。
-    ...(options.instanceLoader ? { instanceLoader: options.instanceLoader } : {}),
-    ...(options.projectArchive ? { projectArchive: options.projectArchive } : {}),
-    onUnhandled:
-      options.onUnhandled ??
-      ((channel, payload) => {
-        console.warn(`[Stratix][service] 未处理 ${channel}: ${payload.type}`);
-      }),
-  });
-  const stopRuntime = runtime.start();
-
-  // ===== ③ 养成回路（exp.gained → 角色成长 + 升级广播）=====
-  // 落库口缺省 = 不落库（养成照常，只少一条审计流）—— 与渲染侧的 persistExpEvent 同一范式。
-  const stopProgression = createProgressionService({
-    characterManager: character,
-    logger: options.logger,
-    persistExpEvent: options.persistExpEvent ?? options.storage?.persistExpEvent,
-  }).start();
-
-  // ===== ④ 任务执行环（A2，可选接入）=====
+  // ===== ④前 任务执行环**构造**（A2，可选接入；@since mission_1797017966689_24 · R1 前移）=====
+  // why 构造挪到 ② 之前：core runtime 的 `taskSteer` 端口（HUD / world-sync `task.steer` 命令的落点）
+  //   要委托这**同一个**执行环的 steerTask —— 原装配顺序里执行环在 ④（runtime 之后）才构造，
+  //   ② 构造 runtime 时端口无处可取（端口缺席的根因；真机证据见 mission_18_release_acceptance §5.5）。
+  //   构造只是接线（无订阅、无副作用）；**启动**仍留在 ④、晚于 runtime.start()（否则漏事件）。
   // 接上 = 本进程直接 spawn CLI（不再经渲染进程 → cliChat IPC → Electron main）。
-  // 不接 = 任务只落 queued，没人执行 —— 明确记一行警告（如实说清没人干活，不假装成功）。
+  // 不接 = 任务只落 queued，没人执行 —— 明确记一行警告（如实说清没人干活，不假装成功）；
+  //   `taskSteer` 端口也**不挂** —— runtime 对 `task.steer` 走 onUnhandled（不假装追加成功）。
   let taskService: TaskService | null = null;
-  let stopTaskExecution: (() => void) | null = null;
-  let dispatchPump: DispatchPumpService | null = null;
-  let stopDispatchPump: (() => void) | null = null;
   if (options.taskExecution) {
     taskService = createServiceTaskExecution({
       ...options.taskExecution,
@@ -696,6 +659,94 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       // （LITE 两事件，见 app/services/task-service.ts 文件头）。
       sessions: session,
     });
+  }
+
+  // taskSteer 端口（mission_1797017966689_24 · R1）：HUD / world-sync `task.steer` 命令的落点。
+  // 与 MCP 侧组合根（src/stratix-gateway/index.ts 的 steerTask 闭包）同纪律：委托**同一个**执行环的
+  //   steerTask —— 相位裁决 / 中止当前轮 / 续轮全接执行环那一份语义，不另写一套判定。
+  // TaskSteerPort 返回 void ⇒ 闭包内部必须把 Promise 收尾：ok:true 静默（续轮本身就是反馈）；
+  //   ok:false ⇒ logger warn 一行（带 code+message）+ 落一条 Notice（不许吞成无声失败）；
+  //   steerTask 契约是「失败面装进 code 不抛」，reject 分支只是兜底（意外抛错不变成无人接的 rejection）。
+  const steerTarget = taskService; // 非空别名：TS 的收窄穿不进闭包。
+  const taskSteerPort = steerTarget
+    ? (taskId: string, instruction: string, by: string): void => {
+        void steerTarget.steerTask(taskId, instruction, by).then(
+          (outcome) => {
+            if (outcome.ok) return; // ok:true 静默：续轮本身就是反馈（追加指令已进续轮 prompt）。
+            warn(`[Stratix][service] task.steer 未受理（${outcome.code}）：${outcome.message}`);
+            const at = Date.now();
+            store.pushNotice({
+              id: `notice_task_steer_${taskId}_${at}`,
+              level: 'warn',
+              text: `追加指令未受理（${outcome.code}）：${outcome.message}（任务 ${taskId}）`,
+              createdAt: at,
+              expiresAt: at + NOTICE_TTL_MS,
+              source: 'service/stratix-service',
+            });
+          },
+          (error: unknown) => {
+            warn(
+              `[Stratix][service] task.steer 收尾异常（任务=${taskId}）：${
+                error instanceof Error ? error.message : String(error)
+              }`
+            );
+          }
+        );
+      }
+    : undefined;
+
+  // ===== ② core runtime（命令 → 状态机 → store → 广播）=====
+  const runtime = createCoreRuntime({
+    store,
+    character,
+    mission,
+    task,
+    // 会话域写入面（@since v3.43，task_093）：`session.interrupt` 命令的落点 ——
+    // 与上面三个 manager 同一个实例（命令落点与业务侧记账写的是同一份 WorldState.sessions）。
+    session,
+    // task_101：`session.resume` 命令的落点 —— **core 级**恢复（翻状态位 interrupted → active
+    //   + 记一条 resumed 事件 + 建回灌快照；core/session 的 manager.resume 裁决）。
+    //   why 这里只做 core 级：互聊**引擎**（回灌上文后重启轮转）住在渲染进程，
+    //   service 进程不跑互聊 —— 它能改的是"本进程的状态与事件流"这一层真相。
+    //   准入不满足（会话不在 / 非互聊 / 不是被中断的 / 没有事件源）时 manager 如实拒绝，
+    //   状态纹丝不动 —— MCP 侧据此如实报错，不假装恢复成功。
+    sessionResume: (sessionId: string): void => {
+      session.resume(sessionId);
+    },
+    // 流水线编排器端口：未注入时 pipeline.start 走 onUnhandled（未落地口径，不假装成功）。
+    pipeline: options.pipeline,
+    // taskSteer 端口（mission_1797017966689_24 · R1）：`task.steer` 命令的落点（执行环 steerTask）。
+    //   未接执行环的宿主 ⇒ 不挂这个键 ⇒ runtime 走 onUnhandled（与 session.resume / pipeline.start
+    //   同一口径，不假装追加成功）。
+    ...(taskSteerPort ? { taskSteer: taskSteerPort } : {}),
+    // 副本装载 / 归档端口（@since v3.3，task_181 / M1-07）：`project.enter` / `project.exit`
+    //   的 IO 出口 —— 由组合根注入 app 侧实现（core 不碰 IO，铁律）。
+    //   缺省 = 不接：两条命令按「未落地」处理（走 onUnhandled，不假装切换成功）。
+    ...(options.instanceLoader ? { instanceLoader: options.instanceLoader } : {}),
+    ...(options.projectArchive ? { projectArchive: options.projectArchive } : {}),
+    onUnhandled:
+      options.onUnhandled ??
+      ((channel, payload) => {
+        console.warn(`[Stratix][service] 未处理 ${channel}: ${payload.type}`);
+      }),
+  });
+  const stopRuntime = runtime.start();
+
+  // ===== ③ 养成回路（exp.gained → 角色成长 + 升级广播）=====
+  // 落库口缺省 = 不落库（养成照常，只少一条审计流）—— 与渲染侧的 persistExpEvent 同一范式。
+  const stopProgression = createProgressionService({
+    characterManager: character,
+    logger: options.logger,
+    persistExpEvent: options.persistExpEvent ?? options.storage?.persistExpEvent,
+  }).start();
+
+  // ===== ④ 任务执行环**启动**（构造前移到 ② 之前，见「④前」段；mission_1797017966689_24 · R1）=====
+  // start / 开机交还 / 调度泵的时序**不变**：执行环订阅总线上的 task.*，仍晚于 runtime.start() 起
+  //   （否则漏事件）—— 前移的只是构造（纯接线：无订阅、无副作用；订阅与开机交还都在 start() 里）。
+  let stopTaskExecution: (() => void) | null = null;
+  let dispatchPump: DispatchPumpService | null = null;
+  let stopDispatchPump: (() => void) | null = null;
+  if (taskService) {
     const stopExecutionLoop = taskService.start();
     // 回调里的控制流收窄会失效（taskService 是外层可空变量）⇒ 钉一个非空别名给订阅回调用。
     const executionLoop = taskService;
@@ -730,7 +781,9 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         warn('[Stratix][service] 调度泵被 STRATIX_DISPATCH_PUMP 关闭：本进程不起泵');
       } else {
         const pumpSettings = options.dispatchPump ?? {};
-        const pumpDataDir = pumpSettings.dataDir ?? options.taskExecution.dataDir;
+        // taskService 非空 ⇔ options.taskExecution 给了（两者同生同死，见「④前」段）——
+        //   收窄穿不进这个 if（它判的是 taskService），故用 `?.` 读，语义与原来逐字相同。
+        const pumpDataDir = pumpSettings.dataDir ?? options.taskExecution?.dataDir;
         if (pumpDataDir === undefined) {
           if (options.dispatchPump !== undefined) {
             warn('[Stratix][service] 接了调度泵但没给数据目录：泵没有启动（leader 租约文件要有地方落）');
@@ -738,7 +791,7 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
         } else {
           // 链落库口（SAC E16）：与 task-service 的 persistTask 同一来源（铁律 6：service 进程独占写）。
           // 提到闭包外：TS 的控制流收窄穿不进回调，闭包里读 options.taskExecution 会误报 undefined。
-          const persistLinkTask = options.taskExecution.persistTask ?? options.storage?.persistTask;
+          const persistLinkTask = options.taskExecution?.persistTask ?? options.storage?.persistTask;
           const pump = createDispatchPumpService({
             ...pumpSettings,
             dataDir: pumpDataDir,
