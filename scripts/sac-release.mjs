@@ -6,8 +6,8 @@
  * 的既有手工流程做成一个可重复执行的脚本。
  *
  * 用法：
- *   node scripts/sac-release.mjs release --version <tag> [--ref <ref>] [--out <报告路径>]
- *   node scripts/sac-release.mjs smoke
+ *   node scripts/sac-release.mjs release --version <tag> [--ref <ref>] [--out <报告路径>] [--full]
+ *   node scripts/sac-release.mjs smoke [--full]
  *   node scripts/sac-release.mjs rollback [--out <报告路径>]
  *
  * 子命令：
@@ -18,6 +18,11 @@
  *   smoke     只跑冒烟门禁（可单独验证当前部署）。
  *   rollback  回滚到上一个可用 tag（按创建时间排序取比当前部署更旧的一个；当前部署
  *             不在 tag 列表里则回到最新 tag）→ 重启 → 冒烟 → 报告。
+ *
+ * --full 档（W8）：smoke / release 可加 --full —— 轻量冒烟绿之后再跑真机四项冒烟
+ *   （scripts/sac-smoke-full.mjs：tools/list 工具面 / 入队 / 认领签发 / 带令牌交付 + 清理），
+ *   四项或清理任一红 ⇒ 冒烟整体红；release 里即发版失败并走自动回滚。轻量冒烟红时跳过
+ *   真机四项（服务都没起来，没有可测的端点）。rollback 不受 --full 影响（救场永远轻量）。
  *
  * 设计约束（承 scripts/sac-merge-train.mjs 同款纪律）：
  *   · 只用 node 内置模块，无第三方依赖。
@@ -39,6 +44,10 @@
  *   SAC_RELEASE_SMOKE_TRIES     冒烟轮询次数，缺省 30
  *   SAC_RELEASE_SMOKE_INTERVAL_MS  轮询间隔毫秒，缺省 2000（服务 tsx 冷启动要几秒）
  *   SAC_RELEASE_TAIL_LINES      报告里每步保留的输出尾行数，缺省 20
+ *   SAC_RELEASE_SMOKE_FULL_TIMEOUT  真机四项冒烟子进程的超时毫秒，缺省 300000
+ *   SAC_RELEASE_SMOKE_FULL_SCRIPT   真机四项冒烟脚本路径，缺省与本脚本同目录的 sac-smoke-full.mjs
+ *
+ * 真机四项冒烟脚本继承本进程的环境变量（STRATIX_MCP_URL 等原样传下去）。
  */
 
 import { spawnSync } from 'node:child_process'
@@ -50,15 +59,17 @@ const USAGE = `用法：
   node scripts/sac-release.mjs <子命令> [参数]
 
 子命令：
-  release --version <tag> [--ref <ref>] [--out <报告路径>]
+  release --version <tag> [--ref <ref>] [--out <报告路径>] [--full]
       打 tag 并发版：master（或 --ref 指定的提交）→ 部署检出 → 重启服务 → 冒烟。
       失败自动回滚到上一个 tag。
-  smoke
+  smoke [--full]
       只跑冒烟门禁（API success + 服务 active + NRestarts 未增）。
   rollback [--out <报告路径>]
       回滚到上一个可用 tag（按 tag 创建时间，比当前部署旧一个）。
 
 参数：
+  --full           追加真机四项冒烟（scripts/sac-smoke-full.mjs）：轻量冒烟绿之后再跑，
+                   任一红 ⇒ 冒烟整体红；release 即发版失败并自动回滚
   --version <tag>  发版 tag 名（须匹配前缀 ${'v-'}，如 v-wave-c）
   --ref <ref>      打 tag 的目标提交，缺省 master
   --repo <路径>    tag 目标仓库（refs 共享，任一检出皆可），缺省当前目录
@@ -316,9 +327,33 @@ function renderSmokeSection(smoke) {
   return lines
 }
 
+function renderSmokeFullSection(gate) {
+  if (!gate) return []
+  if (gate.skipped) {
+    return [`- （跳过：${gate.reason}）`]
+  }
+  const lines = []
+  lines.push(`- 判定：**${gate.ok ? 'PASS' : 'FAIL'}**（子进程退出码 ${gate.rc}，耗时 ${gate.durationMs} ms）`)
+  if (gate.reportPath) lines.push(`- 四项明细报告：\`${gate.reportPath}\``)
+  lines.push('- 脚本输出尾部：')
+  lines.push('')
+  lines.push('```')
+  for (const line of String(gate.tail ?? '').split('\n')) lines.push(line)
+  lines.push('```')
+  return lines
+}
+
 export function renderReport(run) {
   const lines = []
   const push = (...ls) => lines.push(...ls)
+  // 节号动态编：--full 档在冒烟门禁后多一节「真机四项」，后面的节顺延；
+  // 没跑 --full 时编号与既有报告逐字节一致。
+  let section = 3
+  const head = (title) => {
+    push(`## ${section}. ${title}`)
+    push()
+    section += 1
+  }
 
   push(`# SAC 发版报告（${run.command}）`)
   push()
@@ -345,9 +380,14 @@ export function renderReport(run) {
   push(...renderSmokeSection(run.smoke))
   push()
 
-  if (run.rollback) {
-    push('## 3. 自动回滚')
+  if (run.smokeFull) {
+    head('真机四项冒烟（--full）')
+    push(...renderSmokeFullSection(run.smokeFull))
     push()
+  }
+
+  if (run.rollback) {
+    head('自动回滚')
     push(`- 原因：${run.rollback.cause}`)
     push(`- 目标：\`${run.rollback.tag}\`（\`${run.rollback.tagSha ?? '—'}\`）—— ${run.rollback.choiceMessage}`)
     push(`- 结论：${run.rollback.verdict}`)
@@ -360,23 +400,19 @@ export function renderReport(run) {
     push()
     push(...renderSmokeSection(run.rollback.smoke))
     push()
-    push('## 4. 留给人的提示')
-    push()
+    head('留给人的提示')
     for (const note of run.notes) push(`- ${note}`)
     push()
-    push('## 5. 口径与说明')
-    push()
+    head('口径与说明')
     push(...(run.footnotes ?? []))
     push()
     return lines.join('\n')
   }
 
-  push('## 3. 留给人的提示')
-  push()
+  head('留给人的提示')
   for (const note of run.notes) push(`- ${note}`)
   push()
-  push('## 4. 口径与说明')
-  push()
+  head('口径与说明')
   push(...(run.footnotes ?? []))
   push()
   return lines.join('\n')
@@ -407,7 +443,39 @@ function readConfig(opts) {
     smokeTries: Number.parseInt(process.env.SAC_RELEASE_SMOKE_TRIES ?? '30', 10) || 30,
     smokeIntervalMs: Number.parseInt(process.env.SAC_RELEASE_SMOKE_INTERVAL_MS ?? '2000', 10) || 2000,
     tailLines: Number.parseInt(process.env.SAC_RELEASE_TAIL_LINES ?? '20', 10) || 20,
+    full: opts.full === true,
+    smokeFullScript: path.resolve(
+      process.env.SAC_RELEASE_SMOKE_FULL_SCRIPT
+        || path.join(path.dirname(fileURLToPath(import.meta.url)), 'sac-smoke-full.mjs'),
+    ),
+    smokeFullTimeoutMs: Number.parseInt(process.env.SAC_RELEASE_SMOKE_FULL_TIMEOUT ?? '300000', 10) || 300000,
     out: opts.out || '',
+  }
+}
+
+/**
+ * 真机四项冒烟门禁（W8 --full 档）：子进程跑 scripts/sac-smoke-full.mjs，
+ * 继承本进程环境（STRATIX_MCP_URL 等原样传下去）。rc 0 = 绿；非 0 = 红（尾部输出进报告）。
+ * 脚本自己的 markdown 报告路径从它的 stdout 行里抓出来，给发版报告指路。
+ */
+export function parseSmokeFullOutput(stdout) {
+  const hit = String(stdout ?? '').split('\n').find((line) => line.includes('报告已写到'))
+  if (!hit) return null
+  const idx = hit.indexOf('报告已写到')
+  return hit.slice(idx + '报告已写到'.length).trim() || null
+}
+
+function runSmokeFullGate(cfg) {
+  const res = runCmd(process.execPath, [cfg.smokeFullScript], cfg.smokeFullTimeoutMs)
+  const reportPath = parseSmokeFullOutput(res.stdout)
+  const output = `${res.stdout}${res.stderr}`.trim()
+  return {
+    ok: res.rc === 0,
+    rc: res.rc,
+    durationMs: res.durationMs,
+    tail: tail(output, cfg.tailLines),
+    reportPath,
+    script: cfg.smokeFullScript,
   }
 }
 
@@ -553,9 +621,20 @@ function doSmoke(cfg) {
   const before = readServiceProps(cfg)
   const smoke = pollAndJudge(cfg, before?.nRestarts ?? 0)
   run.smoke = smoke
-  run.exitCode = smoke.judge.ok ? 0 : 1
+  let smokeFull = null
+  if (cfg.full) {
+    smokeFull = smoke.judge.ok
+      ? runSmokeFullGate(cfg)
+      : { ok: false, skipped: true, reason: '轻量冒烟红 —— 服务不可用，真机四项没有可测的端点', script: cfg.smokeFullScript }
+    run.smokeFull = smokeFull
+    run.notes.push('`--full` 档：轻量冒烟之外追加真机四项（tools/list / 入队 / 认领签发 / 带令牌交付 + 清理），任一红即冒烟红；四项明细见 sac-smoke-full 自己的报告。')
+  }
+  const fullOk = !cfg.full || smokeFull?.ok === true
+  run.exitCode = smoke.judge.ok && fullOk ? 0 : 1
   run.verdict = smoke.judge.ok
-    ? `当前部署（HEAD \`${run.tagSha}\`${deployedTag ? `，tag \`${deployedTag}\`` : '，无发版 tag'}）冒烟全绿。`
+    ? fullOk
+      ? `当前部署（HEAD \`${run.tagSha}\`${deployedTag ? `，tag \`${deployedTag}\`` : '，无发版 tag'}）冒烟全绿（含真机四项）。`
+      : '轻量冒烟绿，但真机四项冒烟红（--full）：端点活着，worker 拉取链路不可用（明细见 §3）。'
     : '冒烟门禁红了：当前部署不可用（明细见 §2）。'
   run.notes.push('`smoke` 只读不改：没动 tag、没动部署检出、没重启服务。')
   return finishRun(cfg, run)
@@ -648,9 +727,23 @@ function doRelease(cfg, tag, ref) {
     }
   }
 
+  // 6b. 真机四项冒烟（--full 档）：轻量冒烟绿之后再跑；红 ⇒ 发版失败走自动回滚。
+  let smokeFull = null
+  if (!failed && cfg.full) {
+    smokeFull = runSmokeFullGate(cfg)
+    run.smokeFull = smokeFull
+    if (!smokeFull.ok) {
+      failed = true
+      failReason = '真机四项冒烟红（--full，明细见 sac-smoke-full 的报告）'
+    }
+  }
+
   if (!failed) {
     run.exitCode = 0
-    run.verdict = `发版成功：\`${tag}\`（\`${run.tagSha}\`）已部署，冒烟全绿。`
+    run.verdict = cfg.full
+      ? `发版成功：\`${tag}\`（\`${run.tagSha}\`）已部署，冒烟全绿（含真机四项）。`
+      : `发版成功：\`${tag}\`（\`${run.tagSha}\`）已部署，冒烟全绿。`
+    if (cfg.full) run.notes.push('`--full` 档：真机四项（tools/list / 入队 / 认领签发 / 带令牌交付 + 清理）全绿才算发版成功。')
     run.notes.push(`出问题时回滚：node scripts/sac-release.mjs rollback（会回到 \`${tag}\` 的上一个 tag）。`)
     return finishRun(cfg, run)
   }
@@ -782,7 +875,7 @@ function finishRun(cfg, run) {
 // ---------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const opts = { command: '', version: '', ref: 'master', repo: '', deploy: '', service: '', out: '', prefix: '', help: false }
+  const opts = { command: '', version: '', ref: 'master', repo: '', deploy: '', service: '', out: '', prefix: '', full: false, help: false }
   const rest = []
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -813,6 +906,9 @@ function parseArgs(argv) {
         break
       case '--prefix':
         opts.prefix = value()
+        break
+      case '--full':
+        opts.full = true
         break
       case '-h':
       case '--help':
