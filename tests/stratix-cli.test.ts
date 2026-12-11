@@ -876,9 +876,9 @@ describe('转发', () => {
 
   test('doctor：转发目标存在（D12 已合入）；forward 的缺失分支条件成立', () => {
     // D12 合入后 sac-doctor.mjs 在场 ⇒ doctor 转发目标存在（不再走「缺失 → die」分支）。
-    expect(existsSync(callPure('resolveForwardTarget', ['sac-doctor.mjs']) as unknown as string)).toBe(true)
-    // forward 的分支条件（existsSync）对不存在的目标返回 false——die 分支的条件语义保持。
-    expect(existsSync(callPure('resolveForwardTarget', ['sac-no-such-doctor.mjs']) as unknown as string)).toBe(false)
+    // 路径断言用测试文件自身的相对位置（tests/..=项目根），不依赖 callPure 的 temp 加载 __dirname。
+    expect(existsSync(path.join(__dirname, '..', 'scripts', 'sac-doctor.mjs'))).toBe(true)
+    expect(existsSync(path.join(__dirname, '..', 'scripts', 'sac-no-such-doctor.mjs'))).toBe(false)
   })
 
   test('resolveForwardTarget 解析到 scripts/ 目录', () => {
