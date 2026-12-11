@@ -12,6 +12,7 @@
  */
 
 import { COMPETENCE_TIERS, tierCovers } from '../capability';
+import { DEFAULT_FANOUT_LIMITS } from '../dispatch/fanout-gate';
 
 import { freezePolicyValue } from './internal';
 import {
@@ -45,7 +46,9 @@ export const DEFAULT_TIER_FLOOR: DispatchPolicyTierFloor = freezePolicyValue(
  * - claimGraceMs 60 秒、unmatchedTimeoutMs 10 分钟：取自 DESIGN §6 的示例值；
  * - balance 取 cheapest-first：空策略没有任何权重，cheapest-first 是只靠 priority.default
  *   就能执行的模式；想按权重分摊的使用者自己把 balance 与 weights 一起写进来；
- * - respectPoolHint 取 false：poolHint 缺省只是建议，不当硬约束。
+ * - respectPoolHint 取 false：poolHint 缺省只是建议，不当硬约束；
+ * - fanout 取 DEFAULT_FANOUT_LIMITS（SAC W1）：缺省深度 3 / 每层 8，byPool 空 ——
+ *   不配置扇出闸时生效的就是它（上限值唯一出处是 core/dispatch/fanout-gate，这里不另抄一份）。
  */
 export function defaultPolicy(): DispatchPolicy {
   return freezePolicyValue({
@@ -60,5 +63,6 @@ export function defaultPolicy(): DispatchPolicy {
     unmatchedTimeoutMs: 600_000,
     respectPoolHint: false,
     tierFloor: DEFAULT_TIER_FLOOR,
+    fanout: { ...DEFAULT_FANOUT_LIMITS, byPool: {} },
   });
 }

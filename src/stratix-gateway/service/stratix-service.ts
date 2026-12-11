@@ -106,7 +106,12 @@ import {
 import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
 import { worldStore, type CoreStore } from '../../core/store';
-import { createTaskManager, type PipelineRunnerPort, type TaskManager } from '../../core/task';
+import {
+  createTaskManager,
+  type PipelineRunnerPort,
+  type TaskFanoutLimitsProvider,
+  type TaskManager,
+} from '../../core/task';
 import type {
   CharacterView,
   HudCommand,
@@ -185,6 +190,14 @@ export interface StratixServiceOptions {
   readonly storage?: ServiceStorage;
   /** 项目级单活跃驱动者；缺省不守门，供独立 core 测试与旧嵌入式装配使用。 */
   readonly drivers?: TaskDriverService;
+  /**
+   * 扇出闸的生效上限读口（SAC W1）—— 注进任务管理器：带 parent 的入队（enqueuePullTask）在
+   * core 入队分支按它给的上限复审（MCP 工具层先拒只是同一算法的提前一拍，真正的闸在 core）。
+   * 生产实现 = 组合根的 `(poolHint) => resolveFanoutLimits(dispatchPolicy.get().policy, poolHint)`
+   * （逐池覆盖读 A2 的策略文件）；缺省 = 不注：任务管理器**不设闸**（行为与此前逐字一致 ——
+   * 独立 core 测试与旧嵌入式装配零负担）。
+   */
+  readonly fanoutLimitsFor?: TaskFanoutLimitsProvider;
   /**
    * 对话消息落库口（可选，@since task_158 / service-split A4 收尾）——
    *   形状 = ChatPersistInput（见 StratixPersistChatMessagePort）。
@@ -483,6 +496,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     ...(options.onCommandRejected ? { onRejection: options.onCommandRejected } : {}),
     ...(options.resolveCharacter ? { resolveCharacter: options.resolveCharacter } : {}),
     ...(options.drivers ? { authorizeDriver: options.drivers.authorize } : {}),
+    // 扇出闸（SAC W1）：没给就不挂这个键 —— 任务管理器不设闸，入队行为与此前逐字一致。
+    ...(options.fanoutLimitsFor ? { fanoutLimitsFor: options.fanoutLimitsFor } : {}),
   });
   // 会话域写入面（@since v3.43，task_093）：纯构造、无 IO、无订阅 —— 与前三个同口径。
   // 持久化口缺省口径（与 exp_events 同一范式）：显式给了用显式的；没给而存储件在 → 用存储件接管；

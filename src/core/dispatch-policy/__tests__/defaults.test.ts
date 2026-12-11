@@ -8,6 +8,7 @@
  */
 
 import { COMPETENCE_TIERS, tierCovers } from '../../capability';
+import { DEFAULT_FANOUT_LIMITS } from '../../dispatch/fanout-gate';
 import { DEFAULT_TIER_FLOOR, defaultPolicy } from '../defaults';
 import { DISPATCH_POLICY_DIFFICULTIES } from '../types';
 import { validatePolicy } from '../validate';
@@ -37,7 +38,16 @@ describe('调度策略 · 缺省值', () => {
         medium: ['medium', 'hard'],
         hard: ['hard'],
       },
+      fanout: { maxDepth: 3, maxFanoutPerLevel: 8, byPool: {} },
     });
+  });
+
+  it('fanout 段（SAC W1）：缺省上限的唯一出处是 core/dispatch/fanout-gate，这里不另抄一份', () => {
+    const policy = defaultPolicy();
+    expect(policy.fanout).toEqual({ ...DEFAULT_FANOUT_LIMITS, byPool: {} });
+    expect(policy.fanout?.maxDepth).toBe(DEFAULT_FANOUT_LIMITS.maxDepth);
+    expect(policy.fanout?.maxFanoutPerLevel).toBe(DEFAULT_FANOUT_LIMITS.maxFanoutPerLevel);
+    expect(policy.fanout).not.toBe(DEFAULT_FANOUT_LIMITS); // 不共享引用（缺省策略每次各得一份）
   });
 
   it('档位下限缺省表单独导出（泵与工具说明引用同一份）', () => {
@@ -69,6 +79,8 @@ describe('调度策略 · 缺省值', () => {
     expect(Object.isFrozen(first.priority.default)).toBe(true);
     expect(Object.isFrozen(first.tierFloor.simple)).toBe(true);
     expect(Object.isFrozen(first.pools)).toBe(true);
+    expect(Object.isFrozen(first.fanout)).toBe(true);
+    expect(Object.isFrozen(first.fanout?.byPool)).toBe(true);
   });
 
   it('档位下限缺省表由 tierCovers 生成（wave-a 评审收修 A2-6）：逐难度逐档与 A0 同结论，且仍是设计里那张表', () => {

@@ -47,15 +47,18 @@ import type {
 } from '../../../app/services/task-workspace-lifecycle';
 import { Database } from '../../../stratix-database/sqlite-adapter';
 import { emitCommand, resetBus } from '../../../core/bus';
+import type { CopilotEventPacket } from '../../../core/needs-you/event-packet';
 import { createLabelValidator } from '../../service/label-ports';
 import { createCoreRuntime } from '../../../core/runtime';
 import { createStore, type CoreStore } from '../../../core/store';
+import type { DispatchPolicyService } from '../../../app/services/dispatch-policy-service';
 import {
   createQueuedTask,
   createTaskManager,
   DEFAULT_EXTERNAL_TASK_DRIVER,
   DEFAULT_WAKE_TICKET_TTL_MS,
   WAKE_TICKET_HOLD_MS,
+  type TaskFanoutLimitsProvider,
 } from '../../../core/task';
 import {
   DEFAULT_CLAIM_LEASE_MS,
@@ -70,6 +73,7 @@ import {
   type AgentKind,
   type CharacterTask,
   type CharacterView,
+  type MissionView,
   type TaskDeliveryContract,
 } from '../../../core/types';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
@@ -206,6 +210,18 @@ interface HarnessOptions {
    * 生产组合根给的是同一个实例。缺省 = 不接 ⇒ 回执的 scope_token 为 null（既有行为）。
    */
   readonly taskClaimCredentials?: TaskClaimCredentialService;
+  /**
+   * 调度策略服务（SAC W1）：挂在 MCP host 上 —— 入队口的扇出闸按它给的上限先拒。
+   * 缺省 = 不挂 ⇒ 用缺省上限（深度 3 / 每层 8）判（与生产「策略文件没写 fanout 段」同口径）。
+   */
+  readonly dispatchPolicy?: DispatchPolicyService;
+  /**
+   * core 任务域的扇出闸上限读口（SAC W1）：生产经 bootStratixService 注进任务管理器。
+   * 缺省 = 不注 ⇒ core 侧不设闸（MCP 先拒仍然生效）。
+   */
+  readonly coreFanoutLimitsFor?: TaskFanoutLimitsProvider;
+  /** 副驾事件档案的收集器（SAC W1）：扇出闸拦截发的事件包落这里（断言用）。 */
+  readonly copilotEvents?: { readonly append: (packet: CopilotEventPacket) => Promise<void> };
 }
 
 const stops: Array<() => void> = [];
@@ -224,6 +240,8 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
     store,
     now: time.now,
     authorizeDriver: options.coreAuthorize ?? ((instanceId, driver) => drivers.authorize(instanceId, driver)),
+    // 扇出闸（SAC W1）：给了才注 —— 缺省不注 = core 侧不设闸（与生产「没接策略面」的降级口径一致）。
+    ...(options.coreFanoutLimitsFor ? { fanoutLimitsFor: options.coreFanoutLimitsFor } : {}),
   });
   stops.push(createCoreRuntime({ store, task: manager }).start());
 
@@ -261,6 +279,9 @@ function makeHarness(options: HarnessOptions = {}): PullHarness {
     defaultDriver: options.defaultDriver ?? DRIVER,
     claimPullTask: (request) => service.claimPullTask(request),
     heartbeatPullTask: (taskId) => service.heartbeatPullTask(taskId),
+    // 扇出闸（SAC W1）：策略面与事件档案口给镜就挂（生产组合根同款 —— 两端点同一份实例）。
+    ...(options.dispatchPolicy ? { dispatchPolicy: options.dispatchPolicy } : {}),
+    ...(options.copilotEvents ? { copilotEvents: options.copilotEvents } : {}),
     ...(options.labelValidator ? { labelValidator: options.labelValidator } : {}),
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
   });
@@ -952,6 +973,181 @@ describe('stratix_task_enqueue：命令没人接管 / core 拒收时不谎报成
     expect(h.store.getState().notices?.map((notice) => notice.text)).toContain(
       `项目「${DEFAULT_INSTANCE_ID}」当前由 driver「${TAKEOVER}」编排；driver「${DRIVER}」不是活跃驱动者，请先显式接管后再派单`
     );
+  });
+});
+
+// ============================================================================
+// 扇出闸（SAC W1）：带 mission_id 的入队，深度 / 每层并发超上限被拒
+// ============================================================================
+
+describe('stratix_task_enqueue：扇出闸（SAC W1）', () => {
+  /** 编组任务夹具（深度回溯只看 id / parentId）。 */
+  function mission(id: string, parentId?: string | null): MissionView {
+    return { id, title: `编组 ${id}`, phase: 'running', unitIds: [], createdAt: BASE, parentId: parentId ?? null };
+  }
+
+  /** 最小策略替身：host 只读 get().policy 的 fanout 段（resolveFanoutLimits 的输入）。 */
+  function fakePolicyService(policy: unknown): DispatchPolicyService {
+    return {
+      get: () => ({ policy }) as ReturnType<DispatchPolicyService['get']>,
+    } as unknown as DispatchPolicyService;
+  }
+
+  it('超深被拒：父任务已在上限层 ⇒ fanout_blocked（details 带全事实）+ 副驾事件包 + 零副作用', async () => {
+    const events: CopilotEventPacket[] = [];
+    const h = makeHarness({
+      dispatchPolicy: fakePolicyService({ fanout: { maxDepth: 2, maxFanoutPerLevel: 8 } }),
+      copilotEvents: { append: async (packet) => { events.push(packet); } },
+    });
+    h.store.setState((state) => ({
+      ...state,
+      missions: [mission('root'), mission('child', 'root'), mission('grand', 'child')],
+    }));
+
+    // grand 在第 2 层（= 上限），新任务会到第 3 层 —— 拦。
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'grand' }));
+    expect(error).toMatchObject({ code: 'fanout_blocked', retryable: false });
+    expect(error.message).toContain('深度超上限');
+    expect(error.details).toEqual({
+      mission_id: 'grand',
+      reason: 'depth',
+      limit: 2,
+      depth_of_parent: 2,
+      active_siblings: 0,
+    });
+    expect(error.hint).toContain('砍枝或提额');
+
+    // 零副作用：没建单；拦截留了痕（事件包 kind / context 的扇出事实齐全）。
+    expect(h.store.getState().tasks ?? []).toEqual([]);
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe('fanout_blocked');
+    expect(events[0].context).toMatchObject({ fanoutReason: 'depth', fanoutLimit: 2, fanoutParentId: 'grand' });
+    expect(events[0].reason).toContain('父任务 grand 已在第 2 层');
+    expect(events[0].reason).toContain('上限 2 层');
+  });
+
+  it('超兄弟被拒：父任务名下活跃子任务已达上限 ⇒ fanout_blocked（reason = fanout）；= 上限 - 1 时放行', async () => {
+    const events: CopilotEventPacket[] = [];
+    const h = makeHarness({
+      dispatchPolicy: fakePolicyService({ fanout: { maxDepth: 9, maxFanoutPerLevel: 2 } }),
+      copilotEvents: { append: async (packet) => { events.push(packet); } },
+    });
+    h.store.setState((state) => ({ ...state, missions: [mission('root')] }));
+    seedQueued(h, { missionId: 'root' });
+
+    // 活跃兄弟 1 条 = 上限 - 1 ⇒ 放行（放行后恰 2 条）。
+    const first = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'root' }));
+    expect(first).toMatchObject({ mission_id: 'root' });
+    expect(events).toHaveLength(0);
+
+    // 活跃兄弟 2 条 = 上限 ⇒ 第二条拦。
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'root' }));
+    expect(error).toMatchObject({ code: 'fanout_blocked', retryable: false });
+    expect(error.message).toContain('每层并发超上限');
+    expect(error.details).toEqual({
+      mission_id: 'root',
+      reason: 'fanout',
+      limit: 2,
+      depth_of_parent: 0,
+      active_siblings: 2,
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0].context).toMatchObject({ fanoutReason: 'fanout', fanoutLimit: 2, fanoutParentId: 'root' });
+  });
+
+  it('逐池覆盖：pool_hint 命中 byPool 的池 ⇒ 用那个池的上限判（没命中的池用基线）', async () => {
+    const h = makeHarness({
+      dispatchPolicy: fakePolicyService({
+        fanout: { maxDepth: 9, maxFanoutPerLevel: 8, byPool: { cloud: { maxDepth: 9, maxFanoutPerLevel: 1 } } },
+      }),
+    });
+    h.store.setState((state) => ({ ...state, missions: [mission('root')] }));
+    seedQueued(h, { missionId: 'root', poolHint: ['cloud'] });
+
+    // cloud 池的每层上限是 1，活跃已 1 条 ⇒ 拦；limit 报的是池级上限。
+    const error = await failureOf(
+      h.server,
+      'stratix_task_enqueue',
+      enqueueArgs({ mission_id: 'root', pool_hint: ['cloud'] })
+    );
+    expect(error.code).toBe('fanout_blocked');
+    expect(error.details).toMatchObject({ reason: 'fanout', limit: 1, active_siblings: 1 });
+  });
+
+  it('宿主没挂策略面 = 缺省上限生效：深度 4 层的树挂第 5 层 ⇒ fanout_blocked（limit = 3）；事件面缺席只少留痕', async () => {
+    const h = makeHarness(); // 没有 dispatchPolicy、没有 copilotEvents
+    h.store.setState((state) => ({
+      ...state,
+      missions: [
+        mission('l0'),
+        mission('l1', 'l0'),
+        mission('l2', 'l1'),
+        mission('l3', 'l2'),
+        mission('l4', 'l3'),
+      ],
+    }));
+
+    // l4 在第 4 层，新任务会到第 5 层 > 缺省 3 —— 没写 fanout 段（连策略面都没挂）也拦。
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'l4' }));
+    expect(error.code).toBe('fanout_blocked');
+    expect(error.details).toMatchObject({ reason: 'depth', limit: 3, depth_of_parent: 4 });
+    // 拦在先拒（零副作用）：没建单。
+    expect(h.store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('缺省上限内的入队照常成功：深度恰在第 maxDepth 层（= 上限）放行 —— 没写 fanout 段的旧用法不受影响', async () => {
+    const h = makeHarness();
+    h.store.setState((state) => ({
+      ...state,
+      missions: [mission('l0'), mission('l1', 'l0'), mission('l2', 'l1')],
+    }));
+
+    // l2 在第 2 层，新任务恰落第 3 层 = 缺省上限 ⇒ 放行。
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'l2' }));
+    expect(data).toMatchObject({ mission_id: 'l2' });
+  });
+
+  it('先拒与落地之间策略被调紧（core 复审拦下）⇒ 按落地后的状态回 fanout_blocked + 事件包', async () => {
+    // 夹具：先拒问的是宽松策略（放行）→ 命令落地那拍有人把上限调紧（core 的读口读到紧策略并拦下）
+    // → 工具复查再问同一份策略（也是紧的）⇒ 按**落地后**的状态重算事实，回 fanout_blocked 而不是谎报成功。
+    const events: CopilotEventPacket[] = [];
+    let current: unknown = { fanout: { maxDepth: 9, maxFanoutPerLevel: 8 } };
+    const dispatchPolicy: DispatchPolicyService = {
+      get: () => ({ policy: current }) as ReturnType<DispatchPolicyService['get']>,
+    } as unknown as DispatchPolicyService;
+    const h = makeHarness({
+      dispatchPolicy,
+      coreFanoutLimitsFor: () => {
+        // core 复审这一拍：策略已调紧（生产里这就是 stratix_dispatch_policy_set 落盘后的下一拍）。
+        current = { fanout: { maxDepth: 1, maxFanoutPerLevel: 8 } };
+        return { maxDepth: 1, maxFanoutPerLevel: 8 };
+      },
+      copilotEvents: { append: async (packet) => { events.push(packet); } },
+    });
+    h.store.setState((state) => ({ ...state, missions: [mission('root'), mission('child', 'root')] }));
+
+    const error = await failureOf(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'child' }));
+    expect(error).toMatchObject({ code: 'fanout_blocked', retryable: false });
+    // 重算按落地后的状态：child 在第 1 层 > core 拦时用的上限 1 —— details 与 core 的判定一致。
+    expect(error.details).toMatchObject({ mission_id: 'child', reason: 'depth', limit: 1, depth_of_parent: 1 });
+    expect(h.store.getState().tasks ?? []).toEqual([]);
+    expect(events).toHaveLength(1);
+    expect(events[0].context).toMatchObject({ fanoutReason: 'depth', fanoutLimit: 1 });
+  });
+
+  it('先拒放行、core 也放行 ⇒ 不发事件、照常建单（双闸都过 = 正常入队）', async () => {
+    const events: CopilotEventPacket[] = [];
+    const h = makeHarness({
+      dispatchPolicy: fakePolicyService({ fanout: { maxDepth: 9, maxFanoutPerLevel: 8 } }),
+      coreFanoutLimitsFor: () => ({ maxDepth: 9, maxFanoutPerLevel: 8 }),
+      copilotEvents: { append: async (packet) => { events.push(packet); } },
+    });
+    h.store.setState((state) => ({ ...state, missions: [mission('root')] }));
+
+    const data = await successData(h.server, 'stratix_task_enqueue', enqueueArgs({ mission_id: 'root' }));
+    expect(data).toMatchObject({ mission_id: 'root' });
+    expect(h.store.getState().tasks).toHaveLength(1);
+    expect(events).toEqual([]);
   });
 });
 

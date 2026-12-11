@@ -53,6 +53,7 @@ import type {
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
+import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, WorldState } from '../../core/types';
@@ -290,6 +291,15 @@ export type McpErrorCode =
   | 'goal_not_found'
   | 'goal_not_climbing'
   | 'goal_evidence_unreadable'
+  /**
+   * 扇出闸拦截（SAC W1 · PLATFORM-DESIGN §3.4）：带 parent 的任务入队时，任务树深度或
+   * 每层活跃并发超上限，入队被拒。
+   * why 单列一码而不并进 task_capacity_exceeded：容量是「副本里任务条数到顶」（等一等就能入），
+   *   这一码是「树上这个位置不允许再挂」（等不掉 —— 得砍枝或提额）—— 模型据此去砍掉
+   *   父任务下的枝或调 stratix_dispatch_policy_set 提高上限，而不是原样重试。
+   * 失败信封带 details（mission_id / reason / limit / depth_of_parent / active_siblings）。
+   */
+  | 'fanout_blocked'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -545,6 +555,16 @@ export interface McpHost {
    * 缺省 = 本进程没有 goal 服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装推进了一轮。
    */
   readonly goalService?: GoalMcpPort;
+  /**
+   * 副驾事件档案的追加口（SAC D11 管线；W1 扇出闸用）—— 拦下的入队发一份 `fanout_blocked`
+   * 事件包，落 `<dataDir>/copilot-events.jsonl`（`GET /api/copilot-events` 读同一份）。
+   *
+   * why 是端口：档案落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件；
+   *   生产实现 = 组合根创建的 CopilotEventsArchive（goalService 的 emitEvent 与读口共用同一实例）。
+   * 缺省 = 本进程没有事件档案（stdio 等宿主）⇒ 拒绝照常返回，只是不发事件包（不留痕 ≠ 没拦）。
+   * 契约：append 是 fire-and-forget（调用方 void + 兜底 catch，写失败不改变回执）。
+   */
+  readonly copilotEvents?: { readonly append: (packet: CopilotEventPacket) => Promise<void> };
 }
 
 /**

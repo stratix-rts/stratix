@@ -38,6 +38,7 @@ import type {
 } from '../../app/services/task-service';
 import { emitCommand } from '../../core/bus';
 import type { LabelReferenceCount } from '../../core/labels';
+import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import type { CharacterView, HudCommand } from '../../core/types';
@@ -106,6 +107,13 @@ export interface CoreMcpHostOptions {
   readonly taskClaimCredentials?: TaskClaimCredentialService;
   /** 调度策略服务；只有接了 dataDir 的 gateway 装配。 */
   readonly dispatchPolicy?: DispatchPolicyService;
+  /**
+   * 副驾事件档案口（D11 管线；SAC W1 扇出闸拦截据此留痕），透传到 `host.copilotEvents`。
+   * 生产实现 = 组合根的 copilotEventsArchive（`<dataDir>/copilot-events.jsonl`，goalService 与
+   * GET /api/copilot-events 共用同一份）；缺省 = 不挂这个键 —— stdio 等宿主没有事件面，
+   * 扇出闸拦截照旧，只是不留痕。
+   */
+  readonly copilotEvents?: { readonly append: (packet: CopilotEventPacket) => Promise<void> };
   /** 标签词表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
   readonly labelStore?: LabelStore;
   /** 能力登记表存储（调度代码化 A0）；只有接了 dataDir 的 gateway 装配。 */
@@ -274,6 +282,8 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.taskClaimCredentials ? { taskClaimCredentials: options.taskClaimCredentials } : {}),
     // 调度策略端口：没给就不挂这个键 —— 工具据此如实报 internal_error。
     ...(dispatchPolicy ? { dispatchPolicy } : {}),
+    // 副驾事件档案口（D11）：没给就不挂这个键 —— 扇出闸拦截不留痕，其余行为不变。
+    ...(options.copilotEvents ? { copilotEvents: options.copilotEvents } : {}),
     // 调度配置存储（调度代码化 A0）：没给就不挂这两个键 —— 三件工具据此如实报 internal_error。
     ...(labelStore ? { labelStore } : {}),
     ...(capabilityStore ? { capabilityStore } : {}),

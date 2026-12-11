@@ -205,18 +205,23 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
     expect(taskQuestionTool.verb).toBe('question');
   });
 
-  it('错误码目录：持有校验两码 + goal 三码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
+  it('错误码目录：持有校验两码 + goal 三码 + 扇出闸码按段序排在 internal_error 之前、task_scope_violation 仍是最后一个；retryable 如目录', () => {
     const codes = Object.keys(MCP_ERROR_CATALOG);
     const internalAt = codes.indexOf('internal_error');
-    // 段序（envelope.ts 的目录序，合并后）：B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → internal_error → task_scope_violation 收尾。
-    expect(codes.indexOf('task_not_held')).toBe(internalAt - 6);
-    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 5);
-    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 4);
-    expect(codes.slice(internalAt - 3, internalAt)).toEqual([
+    // 段序（envelope.ts 的目录序，合并后，含 SAC W1 扇出闸码）：
+    // B04 两码 → FIX5 wake 绑定码 → E15 goal 三码 → fanout_blocked → internal_error → task_scope_violation 收尾。
+    expect(codes.indexOf('task_not_held')).toBe(internalAt - 7);
+    expect(codes.indexOf('claim_epoch_mismatch')).toBe(internalAt - 6);
+    expect(codes.indexOf('wake_receipt_mismatch')).toBe(internalAt - 5);
+    expect(codes.slice(internalAt - 4, internalAt - 1)).toEqual([
       'goal_not_found',
       'goal_not_climbing',
       'goal_evidence_unreadable',
     ]);
+    // 扇出闸码（SAC W1）紧贴 internal_error 之前，不可重试，details 点名五键。
+    expect(codes.indexOf('fanout_blocked')).toBe(internalAt - 1);
+    expect(MCP_ERROR_CATALOG.fanout_blocked).toMatchObject({ retryable: false });
+    expect(MCP_ERROR_CATALOG.fanout_blocked.hint).toContain('details.limit');
     expect(codes.at(-1)).toBe('task_scope_violation');
     expect(MCP_ERROR_CATALOG.task_not_held).toMatchObject({ retryable: false });
     expect(MCP_ERROR_CATALOG.claim_epoch_mismatch).toMatchObject({ retryable: false });

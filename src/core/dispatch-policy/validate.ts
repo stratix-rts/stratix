@@ -14,6 +14,8 @@
 
 import {
   DISPATCH_POLICY_BUDGET_FIELDS,
+  DISPATCH_POLICY_FANOUT_FIELDS,
+  DISPATCH_POLICY_FANOUT_LIMIT_FIELDS,
   DISPATCH_POLICY_POOL_FIELDS,
   DISPATCH_POLICY_PRIORITY_FIELDS,
   DISPATCH_POLICY_RESERVE_FIELDS,
@@ -37,6 +39,8 @@ import {
   type DispatchPolicyReserve,
   type DispatchPolicyTier,
   type DispatchPolicyTierFloor,
+  type FanoutLimits,
+  type FanoutPolicyFanout,
 } from './types';
 
 /**
@@ -629,6 +633,75 @@ function validateTierFloor(
   return { simple, medium, hard };
 }
 
+/** fanout.byPool 里的一条池级覆盖 = 一组上限（FanoutLimits）：两个值都要写全，不做半截覆盖。 */
+function validateFanoutLimitsEntry(
+  collector: Collector,
+  entryPath: string,
+  entryValue: unknown
+): FanoutLimits | null {
+  const entry = closedRecord(collector, entryPath, entryValue, DISPATCH_POLICY_FANOUT_LIMIT_FIELDS);
+  if (entry === null) return null;
+  const rawMaxDepth = requiredField(collector, entryPath, entry, 'maxDepth');
+  const maxDepth = isMissing(rawMaxDepth)
+    ? null
+    : positiveNumber(collector, `${entryPath}.maxDepth`, rawMaxDepth, { integer: true });
+  const rawMaxFanout = requiredField(collector, entryPath, entry, 'maxFanoutPerLevel');
+  const maxFanoutPerLevel = isMissing(rawMaxFanout)
+    ? null
+    : positiveNumber(collector, `${entryPath}.maxFanoutPerLevel`, rawMaxFanout, { integer: true });
+  if (maxDepth === null || maxFanoutPerLevel === null) return null;
+  return { maxDepth, maxFanoutPerLevel };
+}
+
+/**
+ * 扇出闸段（SAC W1，可选段 —— 没写 = 用 core/dispatch 的缺省上限，不在这里补缺省）：
+ * 写了就必须写全 maxDepth / maxFanoutPerLevel（正整数）；byPool 可选，键必须引用 pools 里
+ * 已定义的池（与 reserve / weights / budgets 同一把尺），每条整组覆盖。
+ */
+function validateFanout(
+  collector: Collector,
+  value: unknown,
+  poolNames: ReadonlySet<string> | null
+): FanoutPolicyFanout | null {
+  const section = closedRecord(collector, 'fanout', value, DISPATCH_POLICY_FANOUT_FIELDS);
+  if (section === null) return null;
+  const rawMaxDepth = requiredField(collector, 'fanout', section, 'maxDepth');
+  const maxDepth = isMissing(rawMaxDepth)
+    ? null
+    : positiveNumber(collector, 'fanout.maxDepth', rawMaxDepth, { integer: true });
+  const rawMaxFanout = requiredField(collector, 'fanout', section, 'maxFanoutPerLevel');
+  const maxFanoutPerLevel = isMissing(rawMaxFanout)
+    ? null
+    : positiveNumber(collector, 'fanout.maxFanoutPerLevel', rawMaxFanout, { integer: true });
+  // byPool 可选：没写不出键（可选字段缺省 = 无键，不冒充空表）；写了就按「名字 → 条目」的表验。
+  const rawByPool = policyHasOwn(section, 'byPool') && section.byPool !== undefined
+    ? section.byPool
+    : undefined;
+  const byPool = rawByPool === undefined
+    ? undefined
+    : validateMap(
+      collector,
+      'fanout.byPool',
+      rawByPool,
+      {
+        maxEntries: DISPATCH_POLICY_MAX_POOLS,
+        entryUnit: '条池级覆盖',
+        validateKey: (keyCollector, keyPath, key, names) => poolKey(keyCollector, keyPath, key, names),
+        validateEntry: (entryCollector, keyPath, entryValue) =>
+          validateFanoutLimitsEntry(entryCollector, keyPath, entryValue),
+      },
+      poolNames
+    );
+  if (maxDepth === null || maxFanoutPerLevel === null) return null;
+  // 验过即收窄：null 只会来自 validateMap 的失败（问题已进 collector）——早退，别把 null 带进冻结快照。
+  if (byPool === null) return null;
+  return {
+    maxDepth,
+    maxFanoutPerLevel,
+    ...(byPool === undefined ? {} : { byPool }),
+  };
+}
+
 function validateBalance(collector: Collector, value: unknown): DispatchPolicyBalance | null {
   if (typeof value !== 'string' || !(DISPATCH_POLICY_BALANCE_MODES as readonly string[]).includes(value)) {
     report(
@@ -766,6 +839,14 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
     ? null
     : validateTierFloor(collector, rawTierFloor);
 
+  // fanout 是可选段（SAC W1）：没写不出键（旧档照旧合法），写了就整段验。
+  const rawFanout = policyHasOwn(input, 'fanout') && input.fanout !== undefined
+    ? input.fanout
+    : undefined;
+  const fanout = rawFanout === undefined ? undefined : validateFanout(collector, rawFanout, poolNames);
+  // 验过即收窄：null 只会来自 validateFanout 的失败（问题已进 collector）——早退，别把 null 带进冻结快照。
+  if (fanout === null) return null;
+
   if (
     !versionOk
     || pools === null
@@ -793,6 +874,7 @@ function validateRoot(input: unknown, collector: Collector): DispatchPolicy | nu
     unmatchedTimeoutMs,
     respectPoolHint,
     tierFloor,
+    ...(fanout === undefined ? {} : { fanout }),
   });
 }
 

@@ -556,4 +556,98 @@ describe('调度策略 · 校验', () => {
       expect(text).toContain(`priority.default[2] 引用了不存在的池「${wrong}」`);
     }
   });
+
+  it('fanout 段（SAC W1，可选）：没写不出键（旧档照旧合法），写了整段验、值原样保留、键序固定且冻结', () => {
+    // 没写：规范化输出没有 fanout 键 —— 旧的 dispatch-policy.json（无 fanout 段）逐字合法。
+    const legacy = validatePolicy(samplePolicy());
+    expect(legacy.ok).toBe(true);
+    if (!legacy.ok) return;
+    expect(Object.keys(legacy.policy)).not.toContain('fanout');
+
+    // 写了（基线覆盖）：值原样保留，段内键序固定，顶层 fanout 排在最后。
+    const withFanout = patched((policy) => { policy.fanout = { maxFanoutPerLevel: 10, maxDepth: 5 }; });
+    const valid = validatePolicy(withFanout);
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    const fanout = valid.policy.fanout;
+    expect(fanout).toEqual({ maxDepth: 5, maxFanoutPerLevel: 10 });
+    if (!fanout) return;
+    expect(Object.keys(fanout)).toEqual(['maxDepth', 'maxFanoutPerLevel']);
+    expect(Object.keys(valid.policy)[Object.keys(valid.policy).length - 1]).toBe('fanout');
+    expect(Object.isFrozen(fanout)).toBe(true);
+
+    // 显式 undefined 与没写一样：可选段不落键。
+    const absent = validatePolicy(patched((policy) => { policy.fanout = undefined; }));
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect('fanout' in absent.policy).toBe(false);
+  });
+
+  it('fanout 段：写了就必须写全两个上限值（缺字段不补缺省 —— 不做半截覆盖）', () => {
+    const { errors: missingDepth, text: depthText } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxFanoutPerLevel: 10 };
+    }));
+    expect(missingDepth[0].path).toBe('fanout.maxDepth');
+    expect(depthText).toContain('fanout.maxDepth 缺失');
+
+    const { errors: missingFanout, text: fanoutText } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 5 };
+    }));
+    expect(missingFanout[0].path).toBe('fanout.maxFanoutPerLevel');
+    expect(fanoutText).toContain('fanout.maxFanoutPerLevel 缺失');
+  });
+
+  it('fanout 段：上限必须是正整数；未知字段整段拒绝，文案含字段名', () => {
+    const { text: fractional } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 2.5, maxFanoutPerLevel: 10 };
+    }));
+    expect(fractional).toBe('fanout.maxDepth 必须是正整数（收到 2.5）');
+
+    const { text: zero } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 0, maxFanoutPerLevel: 10 };
+    }));
+    expect(zero).toBe('fanout.maxDepth 必须是正数（收到 0）');
+
+    const { text: notNumber } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 5, maxFanoutPerLevel: 'ten' };
+    }));
+    expect(notNumber).toBe('fanout.maxFanoutPerLevel 必须是数字（收到 字符串）');
+
+    const { errors, text: unknown } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 5, maxFanoutPerLevel: 10, byKind: {} };
+    }));
+    expect(errors[0].path).toBe('fanout.byKind');
+    expect(unknown).toContain('fanout.byKind 不是已知字段（这一层只认：maxDepth / maxFanoutPerLevel / byPool）');
+  });
+
+  it('fanout.byPool：键必须引用已定义的池，每条整组覆盖；没写不出键', () => {
+    // 合法：整组覆盖（两条值都写），池名引用 pools 里已定义的。
+    const valid = validatePolicy(patched((policy) => {
+      policy.fanout = {
+        maxDepth: 3,
+        maxFanoutPerLevel: 8,
+        byPool: { glm: { maxDepth: 5, maxFanoutPerLevel: 16 }, local: { maxDepth: 2, maxFanoutPerLevel: 2 } },
+      };
+    }));
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    // 表键按码点序，条目键序固定。
+    expect(Object.keys(valid.policy.fanout?.byPool ?? {})).toEqual(['glm', 'local']);
+    expect(valid.policy.fanout?.byPool?.glm).toEqual({ maxDepth: 5, maxFanoutPerLevel: 16 });
+    expect(Object.isFrozen(valid.policy.fanout?.byPool)).toBe(true);
+
+    // 引用不存在的池：与 priority / weights 同一把尺（文案含字段路径与现有池清单）。
+    const { errors, text } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 3, maxFanoutPerLevel: 8, byPool: { gpt: { maxDepth: 5, maxFanoutPerLevel: 16 } } };
+    }));
+    expect(errors[0].path).toBe('fanout.byPool.gpt');
+    expect(text).toContain('fanout.byPool.gpt 引用了不存在的池「gpt」');
+    expect(text).toContain('现有池：glm / local / plan-b');
+
+    // 条目半截覆盖：byPool 条目同样必须写全两个值。
+    const { text: half } = expectInvalid(patched((policy) => {
+      policy.fanout = { maxDepth: 3, maxFanoutPerLevel: 8, byPool: { local: { maxDepth: 2 } } };
+    }));
+    expect(half).toContain('fanout.byPool.local.maxFanoutPerLevel 缺失');
+  });
 });

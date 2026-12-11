@@ -57,6 +57,7 @@ import { createTeamPlanService } from '../app/services/team-plan';
 import { createTeamPlanExecutionService } from '../app/services/team-plan-execution';
 import { createWorkerContextHydrator } from '../app/services/worker-context-resolver';
 import { emitCommand, emitWorldEvent, onWorldEvent } from '../core/bus';
+import { resolveFanoutLimits } from '../core/dispatch';
 import { worldStore } from '../core/store';
 import { DEFAULT_EXTERNAL_TASK_DRIVER, DEFAULT_TASK_DRIVER } from '../core/task';
 import { OpenClawConnectionStore } from '../stratix-data-store/OpenClawConnectionStore';
@@ -329,6 +330,12 @@ export async function startGatewayService(
     },
   });
 
+  // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
+  // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
+  // why boot 之前建（SAC W1）：扇出闸的生效上限读口（fanoutLimitsFor）要随 bootStratixService 的
+  //   options 注进任务管理器 —— 闭包只在入队时调 get()，策略文件晚改不影响（与 copilotEventsArchive 同一条穿线路径）。
+  const dispatchPolicy = createDispatchPolicyService({ dataDir });
+
   const booted = ((): BootedStratixService => {
     try {
       return bootStratixService({
@@ -336,6 +343,9 @@ export async function startGatewayService(
         dataDir,
         // 执行环经它在认领成功处签发作用域令牌；下面两个 MCP host 拿的是同一个实例。
         taskClaimCredentials,
+        // 扇出闸生效上限（SAC W1）：带 parent 的入队在 core 入队分支按调度策略复审 ——
+        //   逐池覆盖读 A2 的策略文件（resolveFanoutLimits：fanout 段基线 → byPool 逐池 → 缺省 3 层 / 8 个）。
+        fanoutLimitsFor: (poolHint) => resolveFanoutLimits(dispatchPolicy.get().policy, poolHint),
         // goal 爬山泵钩子（SAC E15）：门禁管线出结果 / 无裁决收场时推进一轮（裁决落定走 reviewService）。
         goalRounds: goalService.pumpHooks,
         db: db.getDatabase() as unknown as SqliteDatabaseLike,
@@ -456,9 +466,6 @@ export async function startGatewayService(
   // 项目级上下文文件（mission_1796653799590_25）：<dataDir>/<instanceId>/context.md。
   // 落盘归 service 进程（它管 dataDir）；MCP 工具经 host.contextFile 端口读写，不直接开文件。
   const contextFile = createNodeContextFileStore({ dataDir });
-  // 调度策略（调度代码化 DESIGN §6）：<dataDir>/dispatch-policy.json 与审计账本 dispatch-policy-audit.jsonl。
-  // 同样落盘归 service 进程；MCP 工具经 host.dispatchPolicy 端口读写，不直接开文件。
-  const dispatchPolicy = createDispatchPolicyService({ dataDir });
   // 调度配置的落盘件（调度代码化 A0）：<dataDir>/label-vocabulary.json 与 <dataDir>/capability-registry.json。
   // 与 contextFile 同款分工：落盘归 service 进程（它管 dataDir），stratix_label_define /
   // stratix_capability_get / stratix_worker_profile_set 经 host 端口读写，不直接开文件。
@@ -494,6 +501,8 @@ export async function startGatewayService(
     drivers: booted.drivers,
     contextFile,
     dispatchPolicy,
+    // 副驾事件档案口（SAC W1）：入队口的扇出闸拦截经 host.copilotEvents 落同一份 jsonl（D11 管线）。
+    copilotEvents: copilotEventsArchive,
     labelStore,
     capabilityStore,
     labelValidator,
@@ -523,6 +532,8 @@ export async function startGatewayService(
     evalLoops: booted.evalLoops,
     // 调度策略 / 词表 / 能力登记表（wave-a 评审 A0-3）：副驾端点与公共端点读的是同一批文件、同一把尺子。
     dispatchPolicy,
+    // 副驾事件档案口（SAC W1）：副驾入队撞扇出闸同样经 host.copilotEvents 落同一份 jsonl。
+    copilotEvents: copilotEventsArchive,
     labelStore,
     capabilityStore,
     labelValidator,

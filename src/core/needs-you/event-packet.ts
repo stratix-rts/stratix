@@ -37,7 +37,9 @@ export type CopilotEventKind =
   | 'goal_accepted'
   | 'goal_converged'
   | 'goal_stalled'
-  | 'goal_aborted';
+  | 'goal_aborted'
+  /** 扇出闸拦截（SAC W1）：任务树深度或每层并发超上限，入队被拒 —— 副驾裁决砍枝或提额。 */
+  | 'fanout_blocked';
 
 /** 事件包的上下文段：给短命新会话看的、这一件事的最小事实（DESIGN §12）。可选键缺省不出现。 */
 export interface CopilotEventContext {
@@ -59,6 +61,14 @@ export interface CopilotEventContext {
   readonly goalScore?: number;
   readonly goalRound?: number;
   readonly goalVersion?: number;
+  /**
+   * 扇出闸一轮的事实（SAC W1，仅 fanout_blocked kind；其 kind 不出现键）：
+   * 撞的是哪条上限（depth = 树深到顶 / fanout = 每层并发到顶）、那条上限的值、
+   * 被挂的父任务 id（砍枝砍哪条 —— 副驾据此找树上的位置）。
+   */
+  readonly fanoutReason?: 'depth' | 'fanout';
+  readonly fanoutLimit?: number;
+  readonly fanoutParentId?: string;
 }
 
 /** 一份副驾事件包。optional 键缺省不出现；context 恒在（可能为空对象）。 */
@@ -147,14 +157,26 @@ export interface GoalCycleInput extends PacketInputBase {
   readonly gateSummary?: string | null;
 }
 
-/** buildEventPacket 的入参：五路来源 + goal 四变体，各一个形状。 */
+/** 扇出闸拦截（SAC W1）：超限的入队被拒 —— 撞了哪条上限与父任务是哪条，进 context。 */
+export interface FanoutBlockedInput extends PacketInputBase {
+  readonly kind: 'fanout_blocked';
+  /** 撞的是哪条上限：depth = 任务树深度到顶 / fanout = 父任务下的活跃子任务到顶。 */
+  readonly fanoutReason: 'depth' | 'fanout';
+  /** 撞上的那条上限的值（深度层数 / 每层活跃子任务条数）。 */
+  readonly fanoutLimit: number;
+  /** 被挂的父任务（编组任务）id；入队没带 parent 时不会走到扇出闸，缺省都该有。 */
+  readonly fanoutParentId?: string | null;
+}
+
+/** buildEventPacket 的入参：五路来源 + goal 四变体 + 扇出闸，各一个形状。 */
 export type CopilotEventInput =
   | GatesExhaustedInput
   | ReviewChangesOverflowInput
   | UnmatchedInput
   | TaskQuestionInput
   | WorkerExitedInput
-  | GoalCycleInput;
+  | GoalCycleInput
+  | FanoutBlockedInput;
 
 /* ------------------------------------------------------------------ *
  * 常量：口径
@@ -183,6 +205,7 @@ const DEFAULT_REASON: Readonly<Record<CopilotEventKind, string>> = Object.freeze
   goal_converged: 'goal 达成（门禁全绿 + 评审通过），爬山收敛',
   goal_stalled: '爬山轮次触顶仍未达标',
   goal_aborted: 'goal 爬山被外部取消',
+  fanout_blocked: '任务树扇出超上限，入队被拦',
 });
 
 /* ------------------------------------------------------------------ *
@@ -220,6 +243,11 @@ function isGoalCycleInput(input: CopilotEventInput): input is GoalCycleInput {
     input.kind === 'goal_stalled' ||
     input.kind === 'goal_aborted'
   );
+}
+
+/** fanout_blocked 的收窄（buildEventPacket 的 context 装配用）。 */
+function isFanoutBlockedInput(input: CopilotEventInput): input is FanoutBlockedInput {
+  return input.kind === 'fanout_blocked';
 }
 
 /**
@@ -267,7 +295,17 @@ export function buildEventPacket(input: CopilotEventInput, now?: number | null):
           ? { unmatchedReason: input.unmatchedReason }
           : input.kind === 'task_question'
             ? { question: input.question.text }
-            : { ...(specExcerpt === undefined ? {} : { specExcerpt }) };
+            : isFanoutBlockedInput(input)
+              ? {
+                  ...(specExcerpt === undefined ? {} : { specExcerpt }),
+                  // 扇出闸的事实（SAC W1）：撞了哪条上限、上限值、父任务是哪条 —— 砍枝要知道砍哪里。
+                  fanoutReason: input.fanoutReason,
+                  fanoutLimit: input.fanoutLimit,
+                  ...(textOf(input.fanoutParentId) === undefined
+                    ? {}
+                    : { fanoutParentId: input.fanoutParentId as string }),
+                }
+              : { ...(specExcerpt === undefined ? {} : { specExcerpt }) };
 
   const reason =
     textOf(input.detail) ??
