@@ -5630,3 +5630,146 @@ describe('拉取式回合：transport 一结束就收尾（SAC FIX2 · F-05）',
     expect(taskOf(h, taskId)).toMatchObject({ status: 'failed', pipeline: { stage: 'lease_expired', attempts: 2 } });
   });
 });
+
+// ============================================================================
+// steer（S2b / mission_1796770596115_10）：竞态与托管工作区
+// ============================================================================
+
+describe('steer（S2b）：竞态与托管工作区', () => {
+  test('归属已移动（assignmentHolds 期间那轮被中止）⇒ 追加指令拒收，且不写审计', async () => {
+    const stuck = gated(
+      [{ type: 'message', text: '做着' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }],
+    );
+    const audits: TaskSteerAuditEntry[] = [];
+    const h = makeHarness({
+      scripts: [stuck.script],
+      onTaskSteer: (entry) => audits.push(entry),
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    // 归属移动：角色被锁住（assignmentHolds 成立），当前那一轮被中止 ⇒ 任务落到 failed。
+    const moving = h.service.stopForAssignmentMove('ch-1');
+    await flush();
+    stuck.release();
+    await flush();
+    const moved = await moving;
+    expect(moved.taskId).toBe(task.id);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'failed' });
+
+    // 归属已经不在这个角色身上了 ⇒ 追加指令拒收（不受理 ⇒ 没有审计、也没有续轮）。
+    const outcome = await h.service.steerTask(task.id, '改成往东', 'xunji');
+    expect(outcome).toMatchObject({ ok: false, code: 'not-running' });
+    expect(audits).toHaveLength(0);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test('同一任务的追加指令在途期间再追加 ⇒ already-steering，被拒的那条不留审计', async () => {
+    const stuck = gated(
+      [{ type: 'message', text: '做着' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }],
+    );
+    const audits: TaskSteerAuditEntry[] = [];
+    const h = makeHarness({
+      scripts: [stuck.script, scripted({ type: 'done', exitCode: 0, text: '续轮完成', sessionId: null })],
+      onTaskSteer: (entry) => audits.push(entry),
+    });
+    const task = assign(h, '原始任务');
+    await flush();
+
+    expect(await h.service.steerTask(task.id, '第一条', 'xunji')).toMatchObject({ ok: true });
+    expect(await h.service.steerTask(task.id, '第二条', 'xunji')).toMatchObject({ ok: false, code: 'already-steering' });
+    // 审计只记**受理**的那一条（被拒的不留痕）。
+    expect(audits.map((entry) => entry.instruction)).toEqual(['第一条']);
+
+    stuck.release();
+    await flush();
+    expect(h.calls).toHaveLength(2);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+  });
+
+  test('托管工作区续轮：首轮被中止不 settle、不走验尸门禁；续轮 completed 才 settle', async () => {
+    const first = gated(
+      [{ type: 'message', text: '第一轮做到一半' }],
+      [{ type: 'error', code: 'aborted', message: 'aborted' }],
+    );
+    const second = gated(
+      [{ type: 'message', text: '续轮做完了' }],
+      [{ type: 'done', exitCode: 0, text: '续轮做完了', sessionId: null }],
+    );
+    const reviewCalls: number[] = [];
+    const postMortemCalls: number[] = [];
+    const settleInputs: TaskWorkspaceSettleInput[] = [];
+    const prepared: TaskWorkspacePrepareInput[] = [];
+    const lifecycle: TaskWorkspaceLifecycle = {
+      prepare: async (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => {
+        prepared.push(input);
+        return {
+          cwd: '/tmp/fake-worktree',
+          branch: 'stratix/fake-task',
+          baseCommit: 'base-commit-1',
+          executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
+          // 交付物审门（reviewDelivery）：只在**成功收尾**时走一次。
+          reviewDelivery: async () => {
+            reviewCalls.push(reviewCalls.length);
+            return null;
+          },
+          // 验尸门禁（postMortem）：失败现场的后验，追加指令中止不算失败 ⇒ 不该被调用。
+          postMortem: async () => {
+            postMortemCalls.push(postMortemCalls.length);
+            return null;
+          },
+          settle: async (settleInput: TaskWorkspaceSettleInput) => {
+            settleInputs.push(settleInput);
+            return {
+              directory: '/tmp/fake-worktree',
+              branch: 'stratix/fake-task',
+              headCommit: 'head-commit-1',
+              retained: true,
+              artifactDirectory: '/tmp/fake-artifacts',
+            };
+          },
+        };
+      },
+    };
+    const audits: TaskSteerAuditEntry[] = [];
+    const h = makeHarness({
+      scripts: [first.script, second.script],
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+      onTaskSteer: (entry) => audits.push(entry),
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '重构登录模块',
+      workspace: { branch: 'stratix/fake-task', retain: true },
+    });
+    await flush();
+    expect(task).not.toBeNull();
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+    expect(prepared).toHaveLength(1);
+
+    expect(await h.service.steerTask(task!.id, '改成往东', 'xunji')).toMatchObject({ ok: true, mode: 'restart' });
+    first.release();
+    await flush();
+
+    // 首轮被追加指令中止：不 settle、不走交付物审门、任务仍是 running，续轮已起。
+    expect(settleInputs).toHaveLength(0);
+    expect(reviewCalls).toHaveLength(0);
+    expect(postMortemCalls).toHaveLength(0);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'running' });
+    expect(h.calls).toHaveLength(2);
+
+    second.release();
+    await flush();
+
+    // 续轮跑完 ⇒ 审门一次、settle 一次（completed），任务落到终态。
+    expect(reviewCalls).toHaveLength(1);
+    expect(settleInputs).toHaveLength(1);
+    expect(settleInputs[0]).toMatchObject({ outcome: 'completed' });
+    expect(postMortemCalls).toHaveLength(0);
+    expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
+    expect(audits).toHaveLength(1);
+  });
+});
