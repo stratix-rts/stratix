@@ -127,6 +127,16 @@ export type UnhandledChannel = 'command' | 'world';
  */
 export type SessionResumePort = (sessionId: string) => void;
 
+/**
+ * 运行中追加指令端口（@since mission_1797008960193_18 S3）—— 追加方的形状。
+ *
+ * why 是**端口**而不是 core 直调：追加指令要真的**中止当前轮并接一轮**（resume = 同会话续一轮 /
+ *   restart = 重发原合同），那件事只有握着执行现场（AbortController + 会话 id 台账）的 app 层
+ *   task-service 做得成 —— core 碰不到进程（core 零 IO 铁律），同 session.resume / pipeline.start
+ *   的纪律：core 只保证"这条命令有人接"，不认"活儿怎么跑"。
+ */
+export type TaskSteerPort = (taskId: string, instruction: string, by: string) => void;
+
 export interface CoreRuntimeOptions {
   /** 状态持有者;默认用 store.ts 的 worldStore 单例(两侧共用同一份世界态)。 */
   readonly store?: CoreStore;
@@ -181,6 +191,14 @@ export interface CoreRuntimeOptions {
    * 未注入时命令按未落地处理（onUnhandled）—— **不假装恢复成功**。
    */
   readonly sessionResume?: SessionResumePort;
+  /**
+   * 运行中追加指令端口（@since mission_1797008960193_18 S3）。
+   * why 是**端口**而不是 core 直调 manager：追加指令要中止当前轮并接一轮（resume / restart）——
+   *   那件事只有握着执行现场（AbortController + 会话 id 台账）的 app 层 task-service 做得成；
+   *   core 只判相位、碰不到进程（core 零 IO 铁律），同 session.resume / pipeline.start 的纪律。
+   * 未注入时命令按未落地处理（onUnhandled）—— **不假装追加成功**。
+   */
+  readonly taskSteer?: TaskSteerPort;
   /**
    * 实例装载端口（@since v3.3，task_177 / M1-03）—— **core 零 IO 的唯一合法出口**。
    * why 注入:端口实现要读注册表 / 库（真实 IO），core 只认形状、不认实现。
@@ -599,6 +617,9 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
   const pipeline = options.pipeline;
   // @since v3.47(task_101 / v3.2b-B2)会话恢复端口:只持引用不构造(见 options.sessionResume 注释)。
   const sessionResume = options.sessionResume;
+  // @since mission_1797008960193_18 S3 运行中追加指令端口:只持引用不构造(见 options.taskSteer 注释)。
+  //   core 零 IO:中止当前轮并接一轮由 app 层 task-service 做,core 只调形状。
+  const taskSteer = options.taskSteer;
   // @since v3.3(task_177 / M1-03)实例装载端口:只持引用不构造(见 options.instanceLoader 注释)。
   //   core 零 IO:端口实现(读注册表/库)由 app 层注入,core 只调形状。
   const instanceLoader = options.instanceLoader;
@@ -881,6 +902,19 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         return;
       case 'task.reject':
         task.rejectTask(command.taskId);
+        return;
+      // @since mission_1797008960193_18 S3 运行中追加指令(steer):转交注入的**steer 端口**
+      //   (app 层 task-service —— 它握着 AbortController 与会话 id 台账;core 零 IO,碰不到进程)。
+      //   受理 = 中止当前轮后续一轮(resume)或重发原合同(restart),任务全程仍 running(不新增状态词);
+      //   拒绝由端口那一侧裁决(没在跑 / 已终态 / 无执行现场 / 上一条还没被接手 / 待批准 / 自循环 …),
+      //   core 不另写一套相位判定(与 task.cancel 交给状态机、stopTask 交给 app 层同一纪律)。
+      //   端口缺席 = 命令没人接管 → 按未落地处理(onUnhandled)—— 不假装追加成功。
+      case 'task.steer':
+        if (taskSteer) {
+          taskSteer(command.taskId, command.instruction, command.by);
+        } else {
+          reportUnhandled('command', command);
+        }
         return;
       // @since v3.43(task_093 / v3.2a S3)会话中断:落到 session manager(与 mission / task 同一口径:
       //   命令直接调 manager,状态裁决在 core/session 的状态机里 —— 已收尾 / 已中断的会话被拒并回 Notice)。

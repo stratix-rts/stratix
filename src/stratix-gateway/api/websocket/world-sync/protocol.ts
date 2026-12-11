@@ -500,6 +500,9 @@ const HUD_COMMAND_TYPE_FLAGS: Readonly<Record<HudCommand['type'], true>> = {
   'task.cancel': true,
   'task.approve': true,
   'task.reject': true,
+  // @since mission_1797008960193_18 S3 运行中追加指令(steer):与 task.cancel 同一模式入册
+  //   (本表由类型驱动,core 加命令类型时必须在此补键 —— 缺键即编译报错)。
+  'task.steer': true,
   'pipeline.start': true,
   // @since v3.40（task_091）会话中断（core/types.ts 新增）。本表由类型驱动，
   // core 加命令类型时必须在此补键 —— 缺键即编译报错（见上方注释「不会静默漂移」）。

@@ -51,6 +51,7 @@ import type {
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
@@ -201,6 +202,15 @@ export type McpErrorCode =
   | 'chat_busy'
   | 'task_not_found'
   | 'task_not_cancellable'
+  /**
+   * 任务**不可追加指令**（stratix_task_steer，§2.44；mission_1797008960193_18 S3）。
+   * why 单列一码而不并进 task_not_cancellable：那一码说的是「停不掉（已终态 / 挂着自循环）」，
+   *   这一码说的是「这条任务现在不接追加指令」—— 拒因有六种（not_running / already_terminal /
+   *   no_active_run / awaiting_approval / evaluation_active / already_steering），模型据此要
+   *   分别去「等它开跑 / 等上一条追加指令被接手 / 换一个在跑的任务」，而不是笼统地重试。
+   * 失败信封带 details（code = 拒因原文，reason = 服务给的原话）。
+   */
+  | 'task_not_steerable'
   | 'task_capacity_exceeded'
   | 'driver_not_active'
   | 'mission_not_found'
@@ -437,6 +447,17 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装停掉了。
    */
   readonly stopTask?: (taskId: string, reason: string) => Promise<TaskStopOutcome>;
+  /**
+   * **运行中追加一条指令**（mission_1797008960193_18 S3）—— 外部 driver 唯一的 steer 入口。
+   *
+   * why 是**端口**而不是 HudCommand（同 stopTask 的纪律）：追加指令要真的**中止当前轮并接一轮**，
+   *   那件事只有握着执行现场（AbortController + 会话 id 台账）的 app 层 task-service 做得成；
+   *   core 只判相位、碰不到进程（core 零 IO 铁律）。
+   *
+   * 权威实现 = app/services/task-service.ts 的 `TaskService.steerTask`（唯一一份语义）。
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装追加成功。
+   */
+  readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
   /** 当前 MCP 端点的缺省来源：公共端点 external:mcp，内置副驾端点 ui-copilot。 */
   readonly defaultDriver?: string;
   /**

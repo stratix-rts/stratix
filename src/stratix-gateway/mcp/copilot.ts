@@ -24,6 +24,8 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_task_list',
   'stratix_task_wait',
   'stratix_task_cancel',
+  // mission_1797008960193_18 S3：给在跑的任务追加一条指令（中止当前轮后续一轮）。
+  'stratix_task_steer',
   'stratix_mission_create',
   'stratix_mission_decompose',
   'stratix_mission_status',

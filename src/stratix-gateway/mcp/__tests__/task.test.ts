@@ -26,6 +26,7 @@ import { createTaskDriverService } from '../../../app/services/task-driver';
 import type { TaskResultService } from '../../../app/services/task-result';
 import { createTaskService, type TaskPersistRecord } from '../../../app/services/task-service';
 import { createNodeTaskReferenceFileProbe } from '../../../app/services/task-reference-files-node';
+import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
 import { createCoreMcpHost, type CoreMcpHostOptions } from '../context';
 import { countCodePoints } from '../args';
 import { McpToolError, type McpEnvelope } from '../envelope';
@@ -35,6 +36,7 @@ import {
   taskCancelTool,
   taskResultTool,
   taskStatusTool,
+  taskSteerTool,
   MAX_REFERENCE_FILES,
   MAX_REFERENCE_FILE_BYTES,
   MAX_REFERENCE_FILES_TOTAL_BYTES,
@@ -2346,5 +2348,347 @@ describe('stratix_task_assign：referenceFiles（参考图）派单前零副作�
       items: { type: 'string', minLength: 1 },
     });
     expect(schema.required).not.toContain('referenceFiles');
+  });
+});
+
+// ============================================================================
+// 运行中追加指令（mission_1797008960193_18 S3 · stratix_task_steer）
+// ============================================================================
+
+/**
+ * 追加指令的真执行环夹具：core 运行时 + 真 task manager + **真 task-service**
+ * （transport 挂起到被 abort ⇒ 复刻 cli-transport 的终止路径）+ 宿主端口 `steerTask`。
+ *
+ * why 用真执行环而不是打桩端口：追加这件事的成败全在
+ *   「当前轮被 abort → 续轮接手 → 相位仍是 running」这条链上 ——
+ *   打桩端口只能证明"工具调了端口"，证明不了"worker 真的换了口径再跑一轮"。
+ */
+describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 S3）', () => {
+  const STEER_DRIVER = DEFAULT_EXTERNAL_TASK_DRIVER;
+
+  interface SteerHarness {
+    readonly host: McpHost;
+    readonly store: CoreStore;
+    readonly manager: ReturnType<typeof createTaskManager>;
+    stop(): void;
+  }
+
+  function makeSteerHarness(options: {
+    /** 角色所属副本（缺省 = 默认沙盒；给别的 id ⇒ 归属闸按「不在当前副本」拒）。 */
+    readonly characterInstanceId?: string;
+    /** 活跃 driver 是否已接管（缺省 = 已接管 STEER_DRIVER）。 */
+    readonly claimDriver?: boolean;
+    /**
+     * 通道在运行中回报的会话 id（缺省 = 不回报 ⇒ 没有会话 id ⇒ 续轮走 restart）。
+     * 回报了 ⇒ 同会话续一轮（resume）。
+     */
+    readonly sessionId?: string;
+    /**
+     * 那一轮跑成什么样：
+     * - `'hang'`（缺省）：一直挂着（被 abort 才收尾）—— 用来打「正在跑」这一档；
+     * - `'done'`：立刻收尾（⇒ 任务落终态）；
+     * - `'plan'`：吐计划后 PLAN_WAIT（⇒ 任务挂 awaiting_approval）。
+     */
+    readonly round?: 'hang' | 'done' | 'plan';
+  } = {}): SteerHarness {
+    const character = {
+      id: 'ch_kimi',
+      name: 'Kimi',
+      // plan-first 人设 ⇒ 计划轮结束即挂起（awaiting_approval）—— 与受控停止那组夹具同款。
+      persona: options.round === 'plan'
+        ? '你是 Kimi\n# 行为规则 RULES\n- 先出计划，经批准后再执行'
+        : '你是 Kimi',
+      level: 7,
+      experience: 120,
+      agentKind: 'kimi' as const,
+      ...(options.characterInstanceId ? { instanceId: options.characterInstanceId } : {}),
+    };
+    const store = makeStore({ characters: [character] });
+    const runtime = createCoreRuntime({ store });
+    const stopRuntime = runtime.start();
+    const manager = createTaskManager({ store });
+    const taskService = createTaskService({
+      getState: () => store.getState(),
+      taskManager: manager,
+      createTransport: () => ({
+        spawn: (_prompt: string, spawnOptions?: SpawnOptions): AsyncIterable<TransportEvent> => ({
+          async *[Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+            // 通道在运行中回报会话 id ⇒ 续轮可 resume（无会话 id 时是 restart）。
+            if (options.sessionId) yield { type: 'session', sessionId: options.sessionId };
+            if (options.round === 'done') {
+              yield { type: 'message', text: '干完了' };
+              yield { type: 'done', exitCode: 0, text: '干完了', sessionId: null };
+              return;
+            }
+            if (options.round === 'plan') {
+              // 计划轮：吐计划 + PLAN_WAIT ⇒ 任务挂起等批准（awaiting_approval）。
+              yield { type: 'message', text: '一、摸底。\nPLAN_WAIT\n' };
+              yield { type: 'done', exitCode: 0, text: '一、摸底。\nPLAN_WAIT\n', sessionId: null };
+              return;
+            }
+            yield { type: 'message', text: '开工了' };
+            const signal = spawnOptions?.signal;
+            if (!signal) return;
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) {
+                resolve();
+                return;
+              }
+              signal.addEventListener('abort', () => resolve(), { once: true });
+            });
+            yield { type: 'error', message: '调用被取消，已终止进程', code: 'aborted' };
+          },
+        }),
+      }),
+    });
+    const stopService = taskService.start();
+    const drivers = createTaskDriverService();
+    if (options.claimDriver !== false) drivers.claim(DEFAULT_INSTANCE_ID, STEER_DRIVER);
+    const host: McpHost = {
+      ...createCoreMcpHost({
+        store,
+        dispatch: emitCommand,
+        drivers,
+        defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
+      }),
+      steerTask: (taskId: string, instruction: string, by: string) =>
+        taskService.steerTask(taskId, instruction, by),
+    };
+    return {
+      host,
+      store,
+      manager,
+      stop: () => {
+        stopService();
+        stopRuntime();
+      },
+    };
+  }
+
+  /** 让微任务跑几拍（执行环是 fire-and-forget 的异步链路）。 */
+  async function flush(times = 24): Promise<void> {
+    for (let i = 0; i < times; i += 1) await Promise.resolve();
+  }
+
+  interface SteerData {
+    readonly taskId: string;
+    readonly mode: 'resume' | 'restart';
+    readonly at: number;
+    readonly instructionChars: number;
+  }
+
+  async function callSteer(
+    host: McpHost,
+    args: Record<string, unknown>,
+  ): Promise<SteerData> {
+    const result = await taskSteerTool.handler(args, host);
+    const envelope = result.structuredContent as { ok: boolean; data: SteerData };
+    expect(envelope.ok).toBe(true);
+    return envelope.data;
+  }
+
+  async function callSteerExpectError(
+    host: McpHost,
+    args: Record<string, unknown>,
+  ): Promise<McpToolError> {
+    try {
+      await taskSteerTool.handler(args, host);
+    } catch (error) {
+      expect(error).toBeInstanceOf(McpToolError);
+      return error as McpToolError;
+    }
+    throw new Error('应当抛错');
+  }
+
+  it('running 相位：受理追加指令 → 回执带 mode / at / instructionChars（有会话 id ⇒ resume）', async () => {
+    const h = makeSteerHarness({ sessionId: 'sess-steer-1' });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      expect(task).not.toBeNull();
+      await flush();
+      expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+      const data = await callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往东走',
+        by: STEER_DRIVER,
+      });
+      expect(data.taskId).toBe(task!.id);
+      expect(data.mode).toBe('resume');
+      expect(data.instructionChars).toBe('改成往东走'.length);
+      expect(data.at).toBeGreaterThan(0);
+      // 相位不变：全程 running（不新增状态词）。
+      expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('没有会话 id 时 mode = restart（重发原合同那一档）', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe('running');
+
+      const data = await callSteer(h.host, {
+        task_id: task!.id,
+        instruction: '改成往西走',
+        by: STEER_DRIVER,
+      });
+      expect(data.mode).toBe('restart');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('任务不存在 → task_not_found', async () => {
+    const h = makeSteerHarness();
+    try {
+      const error = await callSteerExpectError(h.host, {
+        task_id: 'task_ghost',
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('task_not_found');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('不在当前副本的任务 → task_not_found（归属闸，与 task_cancel 同一口径）', async () => {
+    const h = makeSteerHarness({ characterInstanceId: 'wsp_other' });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '别的副本的活' });
+      await flush();
+      const error = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('task_not_found');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('追加方不是该项目的活跃 driver → driver_not_active', async () => {
+    const h = makeSteerHarness({ claimDriver: false });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const error = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('driver_not_active');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('入参非法各档一律 invalid_arguments（缺 instruction / 空白 / 超 8000 码点 / by 缺失 / by 含空白）', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const base = { task_id: task!.id, instruction: '换个方向', by: STEER_DRIVER };
+      const cases: Array<Record<string, unknown>> = [
+        { ...base, instruction: undefined },
+        { ...base, instruction: '   ' },
+        { ...base, instruction: 'x'.repeat(8001) },
+        { ...base, by: undefined },
+        { ...base, by: '   ' },
+        { ...base, by: 'has space' },
+        { ...base, task_id: undefined },
+      ];
+      for (const args of cases) {
+        const error = await callSteerExpectError(h.host, args);
+        expect(error.code).toBe('invalid_arguments');
+      }
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('没在跑的任务（awaiting_approval）→ task_not_steerable（details 带拒因原文）', async () => {
+    const h = makeSteerHarness({ round: 'plan' });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '先出计划的活' });
+      await flush();
+      expect(h.store.getState().tasks!.find((t) => t.id === task!.id)?.status).toBe(
+        'awaiting_approval',
+      );
+      const error = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('task_not_steerable');
+      expect(error.details?.code).toBe('not-running');
+      expect(String(error.details?.reason)).toContain('awaiting_approval');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('已终态的任务 → task_not_steerable（终态不改写历史）', async () => {
+    const h = makeSteerHarness({ round: 'done' });
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '一轮就完的活' });
+      await flush();
+      const status = h.store.getState().tasks!.find((t) => t.id === task!.id)?.status;
+      expect(['completed', 'failed']).toContain(status);
+      const error = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('task_not_steerable');
+      expect(error.details?.code).toBe('not-running');
+      expect(String(error.details?.reason)).toContain(status);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('宿主没有执行环（没接 steerTask 端口）→ internal_error（不假装追加成功）', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const bare: McpHost = {
+        ...createCoreMcpHost({ store: h.store, dispatch: emitCommand }),
+      };
+      const error = await callSteerExpectError(bare, {
+        task_id: task!.id,
+        instruction: '换个方向',
+        by: STEER_DRIVER,
+      });
+      expect(error.code).toBe('internal_error');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('副驾白名单放行：stratix_task_steer 在白名单里，副驾端点也装配得出（无悬空项）', () => {
+    expect(ATLAS_COPILOT_MCP_TOOL_NAMES).toContain('stratix_task_steer');
+    // copilot.ts 装配时校验白名单 ⊆ 默认工具面 ∪ Atlas 工具面 —— 悬空项直接抛错。
+    const host: McpHost = {
+      getWorldState: () => ({
+        units: [],
+        missions: [],
+        selection: { unitIds: [], previewUnitIds: [], revision: 0 },
+        characters: [],
+        tasks: [],
+        notices: [],
+        worldTime: 0,
+        selectionGroups: new Map(),
+      } as unknown as WorldState),
+      dispatchCommand: () => { /* 单测不投命令 */ },
+    };
+    const server = createAtlasCopilotMcpServer(host);
+    expect(server).toBeDefined();
   });
 });

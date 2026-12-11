@@ -37,7 +37,7 @@ import {
 } from './tools/pull';
 import { registryTool } from './tools/registry';
 import { sessionGetTool, sessionInterruptTool, sessionListTool, sessionResumeTool, sessionForkTool } from './tools/session';
-import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskWaitTool } from './tools/task';
+import { taskAssignTool, taskCancelTool, taskListTool, taskResultTool, taskStatusTool, taskSteerTool, taskWaitTool } from './tools/task';
 import { worldSnapshotTool } from './tools/world';
 import type {
   GapRejectionInput,
@@ -67,7 +67,7 @@ export const JSON_RPC_ERRORS = {
 export interface McpServerOptions {
   /** 数据面端口（读世界态 / 投命令 / 读全文输出 / 读会话 / 跑一轮对话）。 */
   readonly host: McpHost;
-  /** 工具注册表；缺省 = 全套四十九件工具（按清单位次注册）。 */
+  /** 工具注册表；缺省 = 全套五十件工具（按清单位次注册）。 */
   readonly registry?: ToolRegistry;
   /** serverInfo（握手应答里回给 client）。 */
   readonly serverInfo?: { readonly name: string; readonly version: string };
@@ -85,7 +85,7 @@ export interface McpServer {
 }
 
 /**
- * 工具面（四十九件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
+ * 工具面（五十件，按**清单位次**注册 —— tools/list 的返回序与之一致）。
  *
  * why 注册序 = 清单序：tools/list 的顺序是**客户端提示词缓存**的一部分，抖动会让缓存失效。
  * 顺序写在每件工具自己的 `order` 字段里（= 工具在清单里的位次），注册表按它排序；
@@ -104,6 +104,7 @@ export const DEFAULT_MCP_TOOLS: readonly ToolSpec[] = [
   taskListTool,
   taskWaitTool,
   taskCancelTool, //       §2.4
+  taskSteerTool, //        §2.44（mission_1797008960193_18 S3：运行中追加指令 —— 位次紧跟 cancel）
   missionCreateTool, //    §2.5
   missionDecomposeTool, // §2.21（task_201_03：mission 域写面 —— 父任务一次拆解成子任务树；位次插在 create 与 status 之间）
   missionStatusTool, //    §2.6

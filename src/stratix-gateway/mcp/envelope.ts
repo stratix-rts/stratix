@@ -93,6 +93,11 @@ export const MCP_ERROR_CATALOG: Readonly<Record<McpErrorCode, Omit<McpErrorPaylo
     retryable: false,
     hint: '先查 stratix_task_status 看当前相位',
   },
+  task_not_steerable: {
+    message: '这条任务现在不接追加指令',
+    retryable: false,
+    hint: '按 details.code 分头处理：not-running / already-terminal 等 ⇒ 换一条在跑的任务；already-steering ⇒ 等上一条追加指令被接手；awaiting-approval ⇒ 先批准或驳回；no-active-run ⇒ 在执行所在的那一侧追加；evaluation-active ⇒ 自循环任务不追加',
+  },
   task_capacity_exceeded: {
     message: '任务队列已满',
     retryable: true,

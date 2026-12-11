@@ -112,7 +112,7 @@ describe('MCP 端点鉴权 · 未配置 token（行为与现状逐字一致）',
     const response = await post(url, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { result: { tools: unknown[] } };
-    expect(body.result.tools.length).toBe(49);
+    expect(body.result.tools.length).toBe(50);
   });
 
   it('未知工具 → 200 + JSON-RPC -32602（协议层错误形状不变，不是 401）', async () => {
@@ -330,7 +330,7 @@ describe('MCP 端点鉴权 · tools/list 豁免配置项', () => {
       const listed = await post(started.url, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
       expect(listed.status).toBe(200);
       const body = (await listed.json()) as { result: { tools: unknown[] } };
-      expect(body.result.tools.length).toBe(49);
+      expect(body.result.tools.length).toBe(50);
 
       const other = await post(started.url, { jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
       await expectUnauthorized(other);
