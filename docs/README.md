@@ -30,6 +30,7 @@
 
 | 文档 | 类型 | 说明 |
 |------|------|------|
+| [GETTING-STARTED.md](./GETTING-STARTED.md) | 入门 | **从零到首单**新手手册：安装启动（含 systemd 形态）/ 配池 / 入队首单 / worker 四拍 / 观测 / 发版回滚 / 验证清单 |
 | [DESIGN-project-map.md](./DESIGN-project-map.md) | 设计（冻结） | **项目 = 副本** 的总设计：M1/M2 多副本落库维度、容量上限、迁移与回滚矩阵 |
 | [DESIGN-canvas-interactions.md](./DESIGN-canvas-interactions.md) | 设计 | **画布交互**总设计：事件矩阵、键击归属优先级链、冲突对裁决 |
 | [DESIGN-asset-pipelines.md](./DESIGN-asset-pipelines.md) | 设计 | **资产管线**总纲：特效（pixelfx）/ 角色（CharacterComposer）两条管线各自闭环 |
