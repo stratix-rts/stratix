@@ -874,11 +874,11 @@ describe('转发', () => {
     expect(res.stderr + res.stdout).toContain('--e13-bogus')
   })
 
-  test('doctor：目标脚本缺失 → exit 1 人话点名 D12', async () => {
-    const res = await runCli(['doctor'])
-    expect(res.rc).toBe(1)
-    expect(res.stderr).toContain('sac-doctor.mjs')
-    expect(res.stderr).toContain('D12')
+  test('doctor：转发目标存在（D12 已合入）；forward 的缺失分支条件成立', () => {
+    // D12 合入后 sac-doctor.mjs 在场 ⇒ doctor 转发目标存在（不再走「缺失 → die」分支）。
+    expect(existsSync(callPure('resolveForwardTarget', ['sac-doctor.mjs']) as unknown as string)).toBe(true)
+    // forward 的分支条件（existsSync）对不存在的目标返回 false——die 分支的条件语义保持。
+    expect(existsSync(callPure('resolveForwardTarget', ['sac-no-such-doctor.mjs']) as unknown as string)).toBe(false)
   })
 
   test('resolveForwardTarget 解析到 scripts/ 目录', () => {
