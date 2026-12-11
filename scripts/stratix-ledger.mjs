@@ -428,6 +428,7 @@ const PROJECTION_COLUMNS = Object.freeze([
   'ended_at',
   'priority',
   'task_meta',
+  'instance_id', // W3 分域：rebuild --project 按 instanceId 过滤，SELECT 必须带（W5×W3 合并实证漏列=分域 0 条）
 ]);
 
 /**
