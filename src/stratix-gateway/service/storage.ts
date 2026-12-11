@@ -542,7 +542,8 @@ export async function createServiceStorage(options: ServiceStorageOptions = {}):
   const syncLedgerProjection = (record: PersistedTaskRecord): void => {
     if (!ledger) return;
     try {
-      ledger.syncTask(ledgerTaskRowFromRecord(record));
+      // W3 分域：project = 行自带的 instanceId（缺省 undefined → 投影层落 default 域）。
+      ledger.syncTask(ledgerTaskRowFromRecord(record), record.instanceId ?? undefined);
     } catch (error: unknown) {
       logger(
         `[ServiceStorage] 账本投影同步失败（${record.id}）：${error instanceof Error ? error.message : String(error)}`

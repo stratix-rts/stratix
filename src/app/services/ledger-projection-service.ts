@@ -1,10 +1,13 @@
 /**
- * 文件职责：**任务账本投影服务**（SAC 域一 L1 交付二）—— SQLite 权威 → `<ledgerDir>/tasks/<id>.md`
+ * 文件职责：**任务账本投影服务**（SAC 域一 L1 交付二）—— SQLite 权威 →
+ *   `<ledgerDir>/<project>/tasks/<id>.md` 分域文件投影（W3 起：project = 任务行的
+ *   instanceId，缺省 `default`；W3 之前的单目录 `<ledgerDir>/tasks/` 由本文件的
+ *   迁移口在构造时自动搬到 `default` 分域，幂等）。
  *   文件投影的三个口：
  *   ① `syncTask(row)`：单任务重渲染 + 原子写（tmp + rename）——**fire-and-forget**：内部全部
  *      try/catch，失败只 logger.warn，绝不向上抛（稳定性红线：投影失败不影响主事务）；
- *   ② `rebuildAll()`：全量重建（读库 → 逐任务渲染；先落 `.rebuilding` 哨兵，中断可重跑；
- *      已存在文件的 `## notes` 段保留；库里已消失的孤儿投影清除）；
+ *   ② `rebuildAll()`：全量重建（读库 → 按行所属分域逐任务渲染；先落 `.rebuilding` 哨兵，
+ *      中断可重跑；已存在文件的 `## notes` 段保留；库里已消失的孤儿投影**按分域**清除）；
  *   ③ `verifyAll()`：全量哈希比对（期望 = compose(库渲染, 现有 notes)），报告漂移清单。
  * 输入：ledgerDir（= `<dataDir>/ledger`，owner 已定 dataDir，不进 git）+ 只读库句柄
  *   （rebuild / verify 用；缺省 = 只有 syncTask 可用）+ 日志口。
@@ -58,6 +61,8 @@ import {
 /** 一条漂移：mismatch = 内容不一致；missing = 库里有、投影没有；orphan = 投影有、库里没有。 */
 export interface LedgerDriftEntry {
   readonly taskId: string;
+  /** 漂移所属分域（W3 起；verify 的报告按域点名，跨域漂移不混在一锅）。 */
+  readonly project: string;
   readonly kind: 'mismatch' | 'missing' | 'orphan';
 }
 
@@ -96,18 +101,58 @@ function sentinelContent(nowMs: number): string {
 }
 
 // ============================================================================
+// 分域路径层（W3：投影按 project 分目录；只动路径，渲染契约原样）
+// ============================================================================
+
+/** 缺省分域名（合同：project 取任务行的 instanceId，缺省 `default`；旧单目录迁移的落点）。 */
+export const LEDGER_DEFAULT_PROJECT = 'default';
+
+/** CLI 隔离区的目录名（W3 之前就有；分域目录枚举时排除，绝不当域扫）。 */
+const ORPHANED_DIR_NAME = 'orphaned';
+
+/**
+ * project 段的目录名：安全化（同 ledgerTaskFileName 的字符白名单）+ 逃逸防护。
+ * 空缺（undefined / null / 空白串）= 缺省域 `default`；白名单外字符换 `_`；
+ *   `.` / `..` 这类纯路径元字符不能当目录名（会逃出 ledgerDir），落 `_`。
+ * 引擎侧唯一权威（CLI 的救场脚本不能 import 本文件 —— DAO 依赖链），CLI 侧按同口径复制。
+ */
+export function ledgerProjectDirName(project?: string | null): string {
+  if (typeof project !== 'string') return LEDGER_DEFAULT_PROJECT;
+  const trimmed = project.trim();
+  if (trimmed.length === 0) return LEDGER_DEFAULT_PROJECT;
+  const safe = trimmed.replace(/[^A-Za-z0-9._-]/g, '_');
+  return safe === '.' || safe === '..' ? '_' : safe;
+}
+
+/** 某分域的 tasks 目录（`<ledgerDir>/<project|default>/tasks`）。 */
+export function ledgerDomainTasksDir(ledgerDir: string, project?: string | null): string {
+  return path.join(ledgerDir, ledgerProjectDirName(project), 'tasks');
+}
+
+/** rebuild / verify 的可选范围：限定单一分域（缺省 = 全部分域）。 */
+export interface LedgerDomainScope {
+  readonly project?: string | null;
+}
+
+// ============================================================================
 // 服务
 // ============================================================================
 
 export interface LedgerProjectionService {
   /** 投影根目录（`<dataDir>/ledger`）。 */
   readonly ledgerDir: string;
-  /** 单任务重渲染 + 原子写。同步签名、内部 no-throw（fire-and-forget 纪律见文件头）。 */
-  syncTask(row: LedgerTaskRow): void;
-  /** 全量重建（哨兵保护、notes 保留、孤儿清除）。库句柄缺省时拒绝（没有真相源可重建）。 */
-  rebuildAll(): Promise<LedgerRebuildReport>;
-  /** 全量哈希比对。库句柄缺省时拒绝。 */
-  verifyAll(): Promise<LedgerVerifyReport>;
+  /**
+   * 单任务重渲染 + 原子写。同步签名、内部 no-throw（fire-and-forget 纪律见文件头）。
+   * `project`（W3）：该行所属分域（任务行的 instanceId）——缺省落 `default` 域。
+   */
+  syncTask(row: LedgerTaskRow, project?: string | null): void;
+  /**
+   * 全量重建（哨兵保护、notes 保留、孤儿按域清除）。库句柄缺省时拒绝（没有真相源可重建）。
+   * `scope.project`（W3）给了 ⇒ 只重建该分域（该域目录之外的文件一眼都不看）；缺省 = 全部域。
+   */
+  rebuildAll(scope?: LedgerDomainScope): Promise<LedgerRebuildReport>;
+  /** 全量哈希比对（`scope.project` 给了 ⇒ 只核对该分域）。库句柄缺省时拒绝。 */
+  verifyAll(scope?: LedgerDomainScope): Promise<LedgerVerifyReport>;
 }
 
 export interface LedgerProjectionServiceOptions {
@@ -126,21 +171,107 @@ function atomicWriteFileSync(file: string, content: string): void {
   fs.renameSync(tmp, file);
 }
 
+// ============================================================================
+// 旧单目录布局迁移（W3 交付四：`ledger/tasks/` → `ledger/default/tasks/`，幂等）
+// ============================================================================
+
+/**
+ * 旧单目录 → default 分域的一次性迁移（幂等：第二次起旧目录不在，直接短路）：
+ *   ① `<ledgerDir>/tasks/` 不存在 ⇒ 已分域（或全新部署），无事可做；
+ *   ② 存在且 default 域目录不在 ⇒ **整目录 rename**（同盘原子，一次搬完，中途断电不留半态）；
+ *   ③ 两者并存 ⇒ 上次迁移被打断 / default 域已有写入：逐文件搬（不撞名的 rename 过去），
+ *      撞名的旧副本隔离进 `ledger/orphaned/`（不删任何数据 —— 谁新谁旧现场无法裁决，留痕给人；
+ *      default 域那份是权威写路径的产物，以它为准）。
+ * 引擎侧触发点：服务构造（= 组合根，引擎启动路径）——「首次跑新版本」即迁移时刻；
+ *   rebuild 是兜底（迁移失败的最坏后果 = 旧投影停在旧目录，rebuild 全量重写新布局）。
+ */
+export function migrateLegacyLedgerLayout(
+  ledgerDir: string,
+  logger: (line: string) => void
+): void {
+  const legacyDir = path.join(ledgerDir, 'tasks');
+  let legacyEntries: fs.Dirent[];
+  try {
+    legacyEntries = fs.readdirSync(legacyDir, { withFileTypes: true });
+  } catch {
+    return; // 旧目录不在（已迁移 / 全新部署）—— 幂等短路
+  }
+  const defaultTasksDir = ledgerDomainTasksDir(ledgerDir, LEDGER_DEFAULT_PROJECT);
+  if (!fs.existsSync(defaultTasksDir)) {
+    try {
+      fs.mkdirSync(path.dirname(defaultTasksDir), { recursive: true });
+      fs.renameSync(legacyDir, defaultTasksDir);
+      logger(
+        `[LedgerProjection] 旧单目录布局已迁移：ledger/tasks/ → ledger/${LEDGER_DEFAULT_PROJECT}/tasks/`
+          + `（${legacyEntries.length} 项）`
+      );
+    } catch (error: unknown) {
+      logger(
+        `[LedgerProjection] 旧布局迁移失败（不挡服务；可重跑，rebuild 也能兜底）：`
+          + `${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    return;
+  }
+  // 双目录并存（上次迁移被打断 / default 域已有写入）：逐文件搬 + 撞名隔离。
+  let moved = 0;
+  let quarantined = 0;
+  const orphanedDir = path.join(ledgerDir, ORPHANED_DIR_NAME);
+  for (const entry of legacyEntries) {
+    if (!entry.isFile()) continue; // 子目录等非常规项不动（旧布局只有平铺文件，防御性保留）
+    const from = path.join(legacyDir, entry.name);
+    try {
+      const to = path.join(defaultTasksDir, entry.name);
+      if (!fs.existsSync(to)) {
+        fs.renameSync(from, to);
+        moved += 1;
+        continue;
+      }
+      fs.mkdirSync(orphanedDir, { recursive: true });
+      fs.renameSync(from, path.join(orphanedDir, entry.name));
+      quarantined += 1;
+      logger(
+        `[LedgerProjection] 迁移撞名（${entry.name}）：default 域已有同名投影，旧副本隔离进 ledger/orphaned/`
+      );
+    } catch (error: unknown) {
+      logger(
+        `[LedgerProjection] 迁移单项失败（${entry.name}，残留项下轮再迁）：`
+          + `${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+  // 空壳撤除（还有残留 = 有单项失败，留着下轮；非空不删 —— 不销毁任何东西）。
+  try {
+    if (fs.readdirSync(legacyDir).length === 0) fs.rmdirSync(legacyDir);
+  } catch {
+    /* 读不动 / 删不动就留着，不影响服务 */
+  }
+  if (moved > 0 || quarantined > 0) {
+    logger(
+      `[LedgerProjection] 断点续迁完成：搬 ${moved} 项、隔离撞名 ${quarantined} 项`
+        + `（旧目录残留项下轮再迁）`
+    );
+  }
+}
+
 export function createLedgerProjectionService(
   options: LedgerProjectionServiceOptions
 ): LedgerProjectionService {
   const logger = options.logger ?? ((line: string): void => console.warn(line));
   const ledgerDir = options.ledgerDir;
-  const tasksDir = path.join(ledgerDir, 'tasks');
   const db = options.db ?? null;
   const pageSize = PAGE_SIZE;
 
-  /** 哨兵在 = 重建进行中（syncTask 的跳过开关）。 */
+  /** 哨兵在 = 重建进行中（syncTask 的跳过开关；一把哨兵管全部域 —— 重建是跨域互斥的）。 */
   const sentinelPath = path.join(ledgerDir, LEDGER_REBUILD_SENTINEL);
   let warnedSkipWhileRebuilding = false;
 
-  /** 投影文件的绝对路径。 */
-  const taskFileOf = (taskId: string): string => path.join(tasksDir, ledgerTaskFileName(taskId));
+  /** 某行投影文件的绝对路径（W3：带分域段 `<ledgerDir>/<project>/tasks/<file>`）。 */
+  const taskFileOf = (taskId: string, project?: string | null): string =>
+    path.join(ledgerDomainTasksDir(ledgerDir, project), ledgerTaskFileName(taskId));
+
+  // ===== 旧布局迁移（W3 交付四，先于一切投影 IO：引擎启动即搬）=====
+  migrateLegacyLedgerLayout(ledgerDir, logger);
 
   // ===== 陈旧哨兵自愈（SAC FIX6 · L1-M2）=====
 
@@ -212,16 +343,16 @@ export function createLedgerProjectionService(
   };
 
   /** 读现有文件的 notes 段（没有文件 / 读失败 = 没有 notes —— 投影坏了不绑架重渲染）。 */
-  const readExistingNotes = (taskId: string): string | null => {
+  const readExistingNotes = (taskId: string, project?: string | null): string | null => {
     try {
-      const current = fs.readFileSync(taskFileOf(taskId), 'utf8');
+      const current = fs.readFileSync(taskFileOf(taskId, project), 'utf8');
       return extractLedgerNotes(current);
     } catch {
       return null;
     }
   };
 
-  const syncTask = (row: LedgerTaskRow): void => {
+  const syncTask = (row: LedgerTaskRow, project?: string | null): void => {
     try {
       if (fs.existsSync(sentinelPath) && !healStaleSentinel()) {
         if (!warnedSkipWhileRebuilding) {
@@ -231,9 +362,9 @@ export function createLedgerProjectionService(
         return;
       }
       warnedSkipWhileRebuilding = false;
-      fs.mkdirSync(tasksDir, { recursive: true });
-      const content = composeLedgerFile(row, readExistingNotes(row.id));
-      atomicWriteFileSync(taskFileOf(row.id), content);
+      fs.mkdirSync(ledgerDomainTasksDir(ledgerDir, project), { recursive: true });
+      const content = composeLedgerFile(row, readExistingNotes(row.id, project));
+      atomicWriteFileSync(taskFileOf(row.id, project), content);
     } catch (error: unknown) {
       // 稳定性红线：投影失败只警告，绝不影响主事务（调用方是任务写路径的提交后钩子）。
       logger(
@@ -244,10 +375,15 @@ export function createLedgerProjectionService(
 
   /**
    * 全量枚举库里的任务行（三段视图 × keyset 翻页），逐行回调。
-   * 行映射用 core 的 ledgerTaskRowFromRecord（同一真相），分页用 DAO 的 listTaskPage（同一读口）。
+   * 行映射用 core 的 ledgerTaskRowFromRecord（同一真相），分页用 DAO 的 listTaskPage（同一读口）；
+   * `project` = 行自带的 instanceId（W3 分域依据；undefined = 未归属行 → 路径层落 default 域）。
    */
   const forEachDbRow = async (
-    visit: (args: { readonly row: LedgerTaskRow; readonly taskId: string }) => void
+    visit: (args: {
+      readonly row: LedgerTaskRow;
+      readonly taskId: string;
+      readonly project: string | undefined;
+    }) => void
   ): Promise<number> => {
     if (!db) throw new Error('账本投影服务未接库句柄（rebuild / verify 需要）');
     let visited = 0;
@@ -256,7 +392,11 @@ export function createLedgerProjectionService(
       for (;;) {
         const page = listTaskPage(db, { view, cursor, limit: pageSize });
         for (const record of page.tasks) {
-          visit({ row: ledgerTaskRowFromRecord(record), taskId: record.id });
+          visit({
+            row: ledgerTaskRowFromRecord(record),
+            taskId: record.id,
+            project: record.instanceId ?? undefined,
+          });
           visited += 1;
         }
         if (!page.nextCursor) break;
@@ -266,12 +406,12 @@ export function createLedgerProjectionService(
     return visited;
   };
 
-  /** 现有投影目录里的 .md 文件集（taskId ← 文件名剥 .md；首次调用确保目录在）。 */
-  const existingProjectionIds = (): Set<string> => {
+  /** 指定目录里的 .md 文件集（taskId ← 文件名剥 .md；读不到 = 空集，不抛）。 */
+  const existingProjectionIds = (dir: string): Set<string> => {
     const ids = new Set<string>();
     let entries: fs.Dirent[] = [];
     try {
-      entries = fs.readdirSync(tasksDir, { withFileTypes: true });
+      entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       return ids;
     }
@@ -282,38 +422,82 @@ export function createLedgerProjectionService(
     return ids;
   };
 
-  const rebuildAll = async (): Promise<LedgerRebuildReport> => {
+  /** 磁盘上现存的分域名（ledgerDir 一级目录；排除 CLI 隔离区 orphaned —— 那不是域）。 */
+  const domainDirNames = (): string[] => {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(ledgerDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const names: string[] = [];
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name !== ORPHANED_DIR_NAME) names.push(entry.name);
+    }
+    return names;
+  };
+
+  /**
+   * 孤儿投影的枚举范围（W3 按域）：scope 限定了域 = 只看那一个域目录；
+   *   全域重建 = 磁盘上现存的所有域目录（库里冒出来的新域此刻还没有目录，不列）。
+   */
+  const sweepDomainNames = (scopeDirName: string | null, writtenDomains: ReadonlySet<string>): string[] => {
+    if (scopeDirName !== null) return [scopeDirName];
+    return Array.from(new Set([...domainDirNames(), ...writtenDomains]));
+  };
+
+  const rebuildAll = async (scope?: LedgerDomainScope): Promise<LedgerRebuildReport> => {
     if (!db) throw new Error('账本投影服务未接库句柄（rebuild 需要）');
-    fs.mkdirSync(tasksDir, { recursive: true });
+    const scopeDirName =
+      scope?.project === undefined || scope?.project === null ? null : ledgerProjectDirName(scope.project);
+    // 根目录先就位（W3 前是 tasks/ 目录顺手把根带出来 —— 分域后各域目录按行现建，根得自己建）。
+    fs.mkdirSync(ledgerDir, { recursive: true });
     // 哨兵先落（旧哨兵残留 = 上次中断；先自愈一轮 —— 陈旧的清掉告警，活的覆盖重写）。
     //   内容带持有者 pid（陈旧判活的依据，见文件头「陈旧哨兵自愈」）。
     healStaleSentinel();
     fs.writeFileSync(sentinelPath, sentinelContent(Date.now()));
     try {
-      const seen = new Set<string>();
-      await forEachDbRow(({ row }) => {
+      // 分域记账（W3）：域名（安全化后）→ 该域已写出的 taskId 集 —— 孤儿判定按域比，
+      //   别域的陈旧副本（行改归属后旧域残留）照样能被本域的孤儿清扫看见。
+      const seenByDomain = new Map<string, Set<string>>();
+      await forEachDbRow(({ row, project }) => {
+        const domain = ledgerProjectDirName(project);
+        if (scopeDirName !== null && domain !== scopeDirName) return;
+        let seen = seenByDomain.get(domain);
+        if (seen === undefined) {
+          seen = new Set<string>();
+          seenByDomain.set(domain, seen);
+        }
         seen.add(row.id);
-        const content = composeLedgerFile(row, readExistingNotes(row.id));
-        atomicWriteFileSync(taskFileOf(row.id), content);
+        fs.mkdirSync(ledgerDomainTasksDir(ledgerDir, domain), { recursive: true });
+        const content = composeLedgerFile(row, readExistingNotes(row.id, project));
+        atomicWriteFileSync(taskFileOf(row.id, project), content);
       });
-      // 孤儿投影清除：任务行已从权威库消失的 .md（派生物不保留墓碑；逐个显式记录）。
+      // 孤儿投影清除（按域）：任务行已从权威库消失的 .md（派生物不保留墓碑；逐个显式记录）。
       let removedOrphans = 0;
-      for (const id of existingProjectionIds()) {
-        if (seen.has(id)) continue;
-        try {
-          fs.unlinkSync(path.join(tasksDir, `${id}.md`));
-          removedOrphans += 1;
-          logger(`[LedgerProjection] 清除孤儿投影（${id}）：任务行已不在权威库`);
-        } catch (error: unknown) {
-          logger(
-            `[LedgerProjection] 孤儿投影清除失败（${id}）：${error instanceof Error ? error.message : String(error)}`
-          );
+      for (const domain of sweepDomainNames(scopeDirName, new Set(seenByDomain.keys()))) {
+        const dir = path.join(ledgerDir, domain, 'tasks');
+        const seen = seenByDomain.get(domain) ?? new Set<string>();
+        for (const id of existingProjectionIds(dir)) {
+          if (seen.has(id)) continue;
+          try {
+            fs.unlinkSync(path.join(dir, `${id}.md`));
+            removedOrphans += 1;
+            logger(`[LedgerProjection] 清除孤儿投影（${domain}/${id}）：任务行已不在权威库`);
+          } catch (error: unknown) {
+            logger(
+              `[LedgerProjection] 孤儿投影清除失败（${domain}/${id}）：${error instanceof Error ? error.message : String(error)}`
+            );
+          }
         }
       }
       // 只有成功跑完才撤哨兵（中途抛错哨兵留下 = 中断痕迹，重跑安全）。
       fs.unlinkSync(sentinelPath);
       warnedSkipWhileRebuilding = false;
-      return { written: seen.size, removedOrphans };
+      return {
+        written: Array.from(seenByDomain.values()).reduce((sum, ids) => sum + ids.size, 0),
+        removedOrphans,
+      };
     } catch (error: unknown) {
       logger(
         `[LedgerProjection] 全量重建中断（哨兵保留，可重跑）：${error instanceof Error ? error.message : String(error)}`
@@ -322,28 +506,42 @@ export function createLedgerProjectionService(
     }
   };
 
-  const verifyAll = async (): Promise<LedgerVerifyReport> => {
+  const verifyAll = async (scope?: LedgerDomainScope): Promise<LedgerVerifyReport> => {
+    const scopeDirName =
+      scope?.project === undefined || scope?.project === null ? null : ledgerProjectDirName(scope.project);
     let checked = 0;
     const drift: LedgerDriftEntry[] = [];
-    const seen = new Set<string>();
-    await forEachDbRow(({ row, taskId }) => {
+    // 分域记账（W3）：同 rebuildAll —— 每域一份已见集，孤儿按域比（跨域陈旧副本不漏报）。
+    const seenByDomain = new Map<string, Set<string>>();
+    await forEachDbRow(({ row, taskId, project }) => {
+      const domain = ledgerProjectDirName(project);
+      if (scopeDirName !== null && domain !== scopeDirName) return;
+      let seen = seenByDomain.get(domain);
+      if (seen === undefined) {
+        seen = new Set<string>();
+        seenByDomain.set(domain, seen);
+      }
       seen.add(taskId);
-      const expected = composeLedgerFile(row, readExistingNotes(taskId));
+      const expected = composeLedgerFile(row, readExistingNotes(taskId, project));
       let actual: string | null = null;
       try {
-        actual = fs.readFileSync(taskFileOf(taskId), 'utf8');
+        actual = fs.readFileSync(taskFileOf(taskId, project), 'utf8');
       } catch {
         actual = null;
       }
       if (actual === null) {
-        drift.push({ taskId, kind: 'missing' });
+        drift.push({ taskId, project: domain, kind: 'missing' });
         return;
       }
       checked += 1;
-      if (actual !== expected) drift.push({ taskId, kind: 'mismatch' });
+      if (actual !== expected) drift.push({ taskId, project: domain, kind: 'mismatch' });
     });
-    for (const id of existingProjectionIds()) {
-      if (!seen.has(id)) drift.push({ taskId: id, kind: 'orphan' });
+    for (const domain of sweepDomainNames(scopeDirName, new Set(seenByDomain.keys()))) {
+      const dir = path.join(ledgerDir, domain, 'tasks');
+      const seen = seenByDomain.get(domain) ?? new Set<string>();
+      for (const id of existingProjectionIds(dir)) {
+        if (!seen.has(id)) drift.push({ taskId: id, project: domain, kind: 'orphan' });
+      }
     }
     return { ok: drift.length === 0, checked, drift };
   };

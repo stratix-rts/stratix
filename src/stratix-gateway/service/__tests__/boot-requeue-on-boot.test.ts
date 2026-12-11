@@ -476,7 +476,8 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
 
       // 反例断言（SAC FIX6 · L1-M1）：投影 md 同拍出现，相位 = failed、正文带结局行。
       //   同步段的投影跟写在 bootStratixService 返回前就发生；waitFor 兜住异步调度抖动。
-      const ledgerFile = path.join(root, 'ledger', 'tasks', 'task-ledger-orphan.md');
+      //   W3 分域：该行无 instanceId ⇒ 投影落 default 域。
+      const ledgerFile = path.join(root, 'ledger', 'default', 'tasks', 'task-ledger-orphan.md');
       await waitFor(() => fs.existsSync(ledgerFile), '账本投影 md 落位');
       const content = fs.readFileSync(ledgerFile, 'utf8');
       expect(content).toContain('# task-ledger-orphan');

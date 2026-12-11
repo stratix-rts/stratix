@@ -10,7 +10,9 @@
  *   - 孤儿投影清除；
  *   - 库文件缺失 → 明确报错 exit 1；未知命令 → usage exit 2；
  *   - 滞后快照防线（SAC FIX6 · L1-M3）：比快照新的投影不被旧快照回写、孤儿隔离进
- *     ledger/orphaned/、verify 两种结论都明示比对基准（快照 mtime）。
+ *     ledger/orphaned/、verify 两种结论都明示比对基准（快照 mtime）；
+ *   - W3 分域：--project 五命令贯通（缺省 default）、域间互不串（A 域 verify 不看 B 域）、
+ *     入口自动迁移旧 ledger/tasks/（幂等跑两次）。
  */
 
 import { spawnSync } from 'child_process';
@@ -104,8 +106,8 @@ function run(
   };
 }
 
-function ledgerFile(dataDir: string, taskId: string): string {
-  return path.join(dataDir, 'ledger', 'tasks', `${taskId}.md`);
+function ledgerFile(dataDir: string, taskId: string, project = 'default'): string {
+  return path.join(dataDir, 'ledger', project, 'tasks', `${taskId}.md`);
 }
 
 // node 23 原生类型剥离首载 + sql.js wasm 初始化较慢，放宽到 45s/用例。
@@ -189,9 +191,12 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     run(['rebuild'], fx.dataDir);
     const snapshot = (): string =>
       fs
-        .readdirSync(path.join(fx.ledgerDir, 'tasks'))
+        .readdirSync(path.join(fx.ledgerDir, 'default', 'tasks'))
         .sort()
-        .map((name) => `${name}\n${fs.readFileSync(path.join(fx.ledgerDir, 'tasks', name), 'utf8')}`)
+        .map(
+          (name) =>
+            `${name}\n${fs.readFileSync(path.join(fx.ledgerDir, 'default', 'tasks', name), 'utf8')}`
+        )
         .join('\n---\n');
     const first = snapshot();
     run(['rebuild'], fx.dataDir);
@@ -258,7 +263,7 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     // 陈旧：pid 是一个已退出的进程 ⇒ 残留。
     const dead = spawnSync('true');
     const stalePid = dead.pid ?? 0;
-    fs.mkdirSync(path.join(fx.ledgerDir, 'tasks'), { recursive: true });
+    fs.mkdirSync(path.join(fx.ledgerDir, 'default', 'tasks'), { recursive: true });
     const sentinel = path.join(fx.ledgerDir, '.rebuilding');
     fs.writeFileSync(sentinel, `2026-12-09T00:00:00.000Z pid=${stalePid}\n`);
     const healed = run(['verify'], fx.dataDir);
@@ -349,5 +354,105 @@ describe('stratix-ledger CLI（人工救场口）', () => {
     expect(fs.readFileSync(quarantined, 'utf8')).toBe('# task_gone 幽灵\n');
     expect(removed.stderr).toContain('隔离孤儿投影');
     expect(removed.stderr).toContain('task_gone');
+  });
+
+  // ===== W3 分域：--project 全命令贯通 + 域间互不串 + 入口自动迁移 =====
+
+  /** W3 夹具：独立 dataDir，四个行分属 proj_a（2）/ proj_b（1）/ NULL→default（1）。 */
+  async function makeProjectFixture(): Promise<{ dataDir: string; ledgerDir: string; closeDb: () => void }> {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-cli-'));
+    const db = new Database(path.join(dataDir, 'stratix.db.sqlite'));
+    await db.initialize();
+    const like = db as never;
+    ensureCharacterTasksTable(like);
+    // createdAt 显式给（record 工厂的 `+Number(id.slice(-2))` 对非数字尾巴是 NaN，落库 NOT NULL 拒收）。
+    upsertTask(like, record('task_a1', { instanceId: 'proj_a' as never, createdAt: 1_700_000_000_010 }));
+    upsertTask(
+      like,
+      record('task_a2', {
+        instanceId: 'proj_a' as never,
+        status: 'running',
+        startedAt: 1_700_000_010_000,
+        createdAt: 1_700_000_000_020,
+      })
+    );
+    upsertTask(like, record('task_b1', { instanceId: 'proj_b' as never, createdAt: 1_700_000_000_030 }));
+    upsertTask(like, record('task_d1', { createdAt: 1_700_000_000_040 })); // NULL instance_id → default 域
+    db.save();
+    return { dataDir, ledgerDir: path.join(dataDir, 'ledger'), closeDb: () => db.close(true) };
+  }
+
+  it('W3 --project：rebuild/list/show/note/verify 全贯通，各自只看所选域', async () => {
+    const pfx = await makeProjectFixture();
+    try {
+      // rebuild：分域落位 —— proj_a 域只写自己的 2 条；别的域的行一个不写。
+      const rbA = run(['rebuild', '--project', 'proj_a'], pfx.dataDir);
+      expect(rbA.status).toBe(0);
+      expect(rbA.stdout).toContain('rebuilt 2 task(s)');
+      expect(rbA.stdout).toContain('project=proj_a');
+      expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_a1', 'proj_a'))).toBe(true);
+      expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_a2', 'proj_a'))).toBe(true);
+      expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_b1', 'proj_a'))).toBe(false);
+      const rbD = run(['rebuild'], pfx.dataDir); // 缺省 = default 域
+      expect(rbD.status).toBe(0);
+      expect(rbD.stdout).toContain('rebuilt 1 task(s)');
+      expect(rbD.stdout).toContain('project=default');
+      expect(fs.existsSync(ledgerFile(pfx.dataDir, 'task_d1'))).toBe(true);
+
+      // list：按域列。
+      const listA = run(['list', '--project', 'proj_a'], pfx.dataDir);
+      expect(listA.status).toBe(0);
+      const linesA = listA.stdout.trim().split('\n');
+      expect(linesA).toHaveLength(2);
+      expect(linesA.every((line) => line.startsWith('task_a'))).toBe(true);
+      const listD = run(['list'], pfx.dataDir);
+      expect(listD.stdout.trim().split('\n')).toHaveLength(1);
+      expect(listD.stdout).toContain('task_d1');
+
+      // show：域隔离 —— proj_a 域里有，default 域里 show 同一 id 必须不存在。
+      const showA = run(['show', 'task_a1', '--project', 'proj_a'], pfx.dataDir);
+      expect(showA.status).toBe(0);
+      expect(showA.stdout).toContain('# task_a1');
+      const showWrongDomain = run(['show', 'task_a1'], pfx.dataDir);
+      expect(showWrongDomain.status).toBe(1);
+      expect(showWrongDomain.stderr).toContain('投影不存在');
+
+      // note：写进所选域的文件；该域 verify 对 notes 不误报。
+      const noted = run(['note', 'task_a1', '人工救场：proj_a 域备注', '--project', 'proj_a'], pfx.dataDir);
+      expect(noted.status).toBe(0);
+      expect(fs.readFileSync(ledgerFile(pfx.dataDir, 'task_a1', 'proj_a'), 'utf8')).toContain(
+        'proj_a 域备注'
+      );
+      expect(run(['verify', '--project', 'proj_a'], pfx.dataDir).status).toBe(0);
+
+      // 互不串：B 域先重建出投影，再把它的文件搞丢（missing）—— A 域 / default 域的 verify
+      //   照常 ok；B 域自己的 verify 点名 missing。
+      expect(run(['rebuild', '--project', 'proj_b'], pfx.dataDir).status).toBe(0);
+      fs.unlinkSync(ledgerFile(pfx.dataDir, 'task_b1', 'proj_b'));
+      expect(run(['verify', '--project', 'proj_a'], pfx.dataDir).status).toBe(0);
+      expect(run(['verify'], pfx.dataDir).status).toBe(0);
+      const driftB = run(['verify', '--project', 'proj_b'], pfx.dataDir);
+      expect(driftB.status).toBe(1);
+      expect(driftB.stdout).toContain('DRIFT missing\ttask_b1');
+    } finally {
+      pfx.closeDb();
+      fs.rmSync(pfx.dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('W3 迁移：CLI 入口自动搬旧 ledger/tasks/ → default 域（幂等跑两次）', () => {
+    // 造旧布局（先于任何命令）：旧目录里有投影，无 default 域目录。
+    fs.mkdirSync(path.join(fx.ledgerDir, 'tasks'), { recursive: true });
+    fs.writeFileSync(path.join(fx.ledgerDir, 'tasks', 'task_legacy.md'), '# task_legacy 旧布局\n');
+    const first = run(['list'], fx.dataDir);
+    expect(first.status).toBe(0);
+    expect(first.stderr).toContain('旧单目录布局已迁移');
+    expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_legacy'), 'utf8')).toContain('task_legacy 旧布局');
+    expect(fs.existsSync(path.join(fx.ledgerDir, 'tasks'))).toBe(false);
+    // 幂等跑第二次：无迁移告警、文件原样。
+    const second = run(['list'], fx.dataDir);
+    expect(second.status).toBe(0);
+    expect(second.stderr).not.toContain('旧单目录布局已迁移');
+    expect(fs.readFileSync(ledgerFile(fx.dataDir, 'task_legacy'), 'utf8')).toContain('task_legacy 旧布局');
   });
 });
