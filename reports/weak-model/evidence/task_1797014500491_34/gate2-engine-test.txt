@@ -1,0 +1,136 @@
+
+> @stratix/task-engine@0.1.0 test
+> jest --config jest.config.cjs
+
+PASS tests/mission-machine.test.ts
+  mission brief and state machine
+    ✓ normalizes brief fields and omits an empty brief (5 ms)
+    ✓ normalizes dependencies without changing the legacy limits
+    ✓ walks draft -> pending -> confirmed -> running -> awaiting_review -> done
+    ✓ settle moves running -> awaiting_review and only awaiting_review can be completed (1 ms)
+    ✓ reopen moves awaiting_review -> running and is rejected elsewhere (1 ms)
+    ✓ keeps reassignment, rejection and cancellation behavior unchanged
+    ✓ rejects illegal transitions and all terminal actions by reference (1 ms)
+    ✓ treats an equivalent assignment as unchanged
+    ✓ bounds checkpoints and protects terminal history (1 ms)
+  mission dependencies and instance isolation
+    ✓ centralizes LRA completion aliases and cancelled dependency settlement (1 ms)
+    ✓ resolves terminal, missing and self dependencies with the existing semantics (1 ms)
+    ✓ does not resolve dependencies across instances and coalesces legacy rows to sandbox
+    ✓ collects only newly unlocked dependents
+
+PASS tests/mission-queue.test.ts
+  mission ready queue
+    ✓ sorts ready work by priority, creation time and id while retaining blockages (7 ms)
+    ✓ projects confirmed and running work against the WIP limit without mutating missions (1 ms)
+    ✓ keeps awaiting_review out of the WIP count and out of the ready queue (1 ms)
+    ✓ uses P2 and the default sandbox for legacy mission records (1 ms)
+
+PASS tests/delivery-gates.test.ts
+  G1 delivery contract
+    ✓ normalizes directory slashes and verification commands (4 ms)
+    ✓ rejects empty contracts and commands (7 ms)
+    ✓ rejects invalid repo-relative path  (1 ms)
+    ✓ rejects invalid repo-relative path . (1 ms)
+    ✓ rejects invalid repo-relative path ..
+    ✓ rejects invalid repo-relative path ../escape (1 ms)
+    ✓ rejects invalid repo-relative path src/../escape
+    ✓ rejects invalid repo-relative path /absolute (1 ms)
+    ✓ rejects invalid repo-relative path C:/absolute (1 ms)
+    ✓ rejects invalid repo-relative path src\escape
+    ✓ rejects invalid repo-relative path .git (1 ms)
+    ✓ rejects invalid repo-relative path src/.git/config (1 ms)
+    ✓ rejects invalid repo-relative path src//file (1 ms)
+    ✓ rejects invalid repo-relative path src/./file
+  G2 write scope audit
+    ✓ allows exact files and descendants but not similar prefixes (1 ms)
+    ✓ gives forbidden paths priority over allowed paths
+    ✓ sorts and deduplicates every disallowed changed path
+
+PASS tests/decomposition.test.ts
+  decomposition contract validation
+    ✓ keeps the declared bounds at two..six children (3 ms)
+    ✓ accepts a valid two-child plan, preserving input order and normalizing fields (2 ms)
+    ✓ keeps legal empty unitIds as a draft to assign (1 ms)
+    ✓ accepts a six-child diamond DAG at the maximum
+    ✓ rejects one and seven children with a structured count issue
+    ✓ rejects any missing brief segment by name (1 ms)
+    ✓ rejects empty and duplicate client keys without dropping the input (1 ms)
+    ✓ rejects an empty title
+    ✓ rejects unknown, self and duplicate dependencies (1 ms)
+    ✓ rejects circular dependencies and names the cycle path
+    ✓ collects all issues in one structured failure (1 ms)
+  decomposition materialization
+    ✓ materializes parentId, real dependsOn ids and the audit record (2 ms)
+    ✓ keeps legal empty unitIds as draft children
+    ✓ treats a missing unitIds as an empty list (draft); inheriting the parent units is the caller job (core) (1 ms)
+    ✓ lets child specs override priority and instance, otherwise inherits the parent (1 ms)
+    ✓ does not mutate the parent or plan inputs (1 ms)
+    ✓ rejects id mapping errors without producing a partial tree (1 ms)
+    ✓ refuses terminal parents and repeated decomposition (1 ms)
+    ✓ refuses an invalid plan instead of materializing it (1 ms)
+    ✓ replays the materialized tree through the state machine and gates the parent
+  parent aggregation gate
+    ✓ keeps childless missions completable (1 ms)
+    ✓ blocks while any same-instance child is not done and lists all offenders
+    ✓ allows once every child is done
+    ✓ counts cancelled as incomplete, not done
+    ✓ isolates children by instance and coalesces legacy scopes to the sandbox (1 ms)
+  parent aggregation gate with decomposition record
+    ✓ blocks a materialized parent while a cross-instance record child is running
+    ✓ allows a materialized parent once every cross-instance record child is done (1 ms)
+    ✓ counts cancelled record children as incomplete
+    ✓ rejects when a declared record child is missing from the missions array (1 ms)
+    ✓ keeps legacy instance isolation for parents without a decomposition record (1 ms)
+    ✓ ignores missions whose parentId points at the parent but are absent from the record
+
+PASS tests/goal-title.test.ts
+  deriveGoalTitle
+    ✓ 默认上限是 80 个码位 (2 ms)
+    ✓ 第一条非空行在第一个句末标号之前截断（标号不保留）
+    ✓ 行首结构记号被剥掉
+    ✓ 行首结构记号叠着数字记号时逐层剥掉 (1 ms)
+    ✓ 行首方括号全大写机器标记被剥掉
+    ✓ 超长按码位截断并追加省略号
+    ✓ 自定义上限同样按码位截断
+    ✓ 需求全文是空串或纯空白时返回空串 (1 ms)
+
+PASS tests/result.test.ts
+  task result envelope
+    ✓ keeps the complete envelope field shape (5 ms)
+    ✓ extracts and sums existing pytest and generic counts without a Jest summary line (1 ms)
+    ✓ treats the Jest Tests: summary line as the only source of test-case counts
+    ✓ projects failed/skipped Jest summaries from the same Tests: line (1 ms)
+    ✓ keeps the pending mapping on the Jest summary line
+    ✓ prefers the last Jest Tests: summary when a log holds several runs
+    ✓ does not add other occurrences in the log to the Jest summary counts
+    ✓ falls back to generic counting when no Jest summary line carries counts (1 ms)
+    ✓ does not coerce unsafe numeric matches into test counts
+    ✓ keeps failure code and non-failure semantics stable
+
+PASS tests/task-machine.test.ts
+  task machine
+    ✓ creates the legacy queued shape and preserves optional dispatch fields (4 ms)
+    ✓ runs queued -> running -> completed and summarizes output
+    ✓ rejects illegal start and complete transitions without changing the reference (1 ms)
+    ✓ allows fail from queued, running and awaiting approval, with a non-empty fallback
+    ✓ only cancels queued work and never active work (1 ms)
+    ✓ supports the existing approval loop and rejection archive
+    ✓ rejects every action on all terminal states (3 ms)
+    ✓ keeps summary and plan caps unchanged
+    ✓ drops only settled history when making room
+  task machine · pull claim (SAC A1)
+    ✓ createQueuedTask carries the pull fields only when given (legacy shape stays byte-identical) (1 ms)
+    ✓ claim: queued → running, writes claim + pipeline + characterId in one transition
+    ✓ claim without characterId keeps the placeholder characterId and omits claim.characterId (1 ms)
+    ✓ claim is rejected unless queued (running / awaiting are someone else's)
+    ✓ renewLease extends leaseUntil and keeps everything else (1 ms)
+    ✓ renewLease is rejected without a claim and after expiry
+    ✓ expireLease: phase stays running, marks expiredAt and bumps epoch; not before the deadline
+    ✓ re-claim after an expired round keeps counting epoch and attempts upward
+
+Test Suites: 7 passed, 7 total
+Tests:       100 passed, 100 total
+Snapshots:   0 total
+Time:        1.005 s, estimated 3 s
+Ran all test suites.

@@ -26,8 +26,8 @@ export type MissionAction =
   /**
    * `settle` —— running → awaiting_review（@since task_1797009318241_10）。
    * why 单独一个动作：任务完成回报**不等于**关单 —— 父会话还要复核（合并 / 发版验证）。
-   * 真机证据：2026-12-07 观测到「角色任务 completed 的同一拍编组任务就 done」，
-   * 复核与发版都发生在 done 之后 ⇒ 板上 done 不代表已落地。
+   * 真机证据（**旧口径下的观测**）：2026-12-07 观测到「角色任务 completed 的同一拍编组任务就 done」，
+   * 复核与发版都发生在 done 之后 ⇒ 板上 done 不代表已落地 ⇒ 拆成 settle / complete 两拍。
    */
   | { type: 'settle' }
   /**
