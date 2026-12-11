@@ -213,6 +213,14 @@ describe('sac-conflict-contracts 查表器 CLI', () => {
 /** 恒绿的假门禁命令（列车只在合并成功后跑门禁，冲突路径根本到不了门禁）。 */
 const GATE_OK = `${NODE} -e "process.exit(0)"`
 
+/**
+ * 恒绿假门禁 + 终评 mock（W6 起列车终评缺省开，全绿路径会经过它）。
+ * 不注入的话，无冲突的全绿用例会真调 `claude` —— 合同口径是测试注入、不真调 CC。
+ */
+const FINAL_REVIEW_OK =
+  `${NODE} -e "console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,` +
+  `model:'mock-final',duration_ms:1,result:'## findings\\n（无）\\n\\nverdict: approve'}))"`
+
 function gateEnv(): Record<string, string> {
   return {
     SAC_MT_GATE_BUILD: GATE_OK,
@@ -221,6 +229,7 @@ function gateEnv(): Record<string, string> {
     SAC_MT_GATE_TYPECHECK_TESTS: GATE_OK,
     SAC_MT_GATE_JEST: GATE_OK,
     SAC_MT_RETRY_DELAY_MS: '1',
+    STRATIX_FINAL_REVIEW_CMD: FINAL_REVIEW_OK,
   }
 }
 
