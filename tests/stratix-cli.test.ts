@@ -12,7 +12,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import * as http from 'node:http'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -1016,5 +1016,435 @@ describe('纯函数', () => {
     const garbage = callPure('parseRpcBody', ['totally not json']) as { ok: boolean; error?: string }
     expect(garbage.ok).toBe(false)
     expect(garbage.error).toContain('无法解析')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// status 完整版（W7 一屏）：MCP 三调用不变 + 本地段（注入桩）+ 快照 + 降级
+// ---------------------------------------------------------------------------
+
+/** doctor 输出桩（renderDoctorOutput 同形：mark + 标签 + ` —— ` 明细；⚠️ 后带空格）。 */
+const STUB_DOCTOR_OUTPUT = [
+  '✅ 库 schema 版本 = 当前 —— 库版本 = 22，代码目标版本 = 22',
+  '✅ 池配置完整性 —— 策略 2 个池（eval、plan-b），worker 记录 3 条；模型映射 / worker 组 / 引用完整',
+  '✅ 账本投影一致性（L1 verify） —— ledger verify：ok',
+  '✅ MCP 工具面计数（≥ 40 + 四拍 + goal 三工具） —— tools/list 46 件 ≥ 40；worker 四拍与 goal 三工具全部在线',
+  '⚠️  worker 通道连通（回环） —— 真机回环被跳过（--skip-loop）—— 只读检查照跑，通道连通性本次未验证',
+  '❌ 发版一致性（部署 HEAD == origin/master + D10 smoke） —— 部署 HEAD a1b2c3d4e5f6 ≠ origin/master e9c1d4e5f6a7 @ /deploy',
+  '✅ L2 usage 落账近 24h 有数据 —— 最近一条班次账目在 2026-12-11T20:00:00.000Z（12 条事件在窗口内）',
+  'doctor 汇总：7 项 —— ✅ 5 / ⚠️ 1 / ❌ 1（有 ❌，退出码 1）',
+].join('\n')
+
+function makeDoctorStub(dir: string, opts: { rc?: number; output?: string } = {}): string {
+  const file = path.join(dir, 'doctor-stub.mjs')
+  const output = (opts.output ?? STUB_DOCTOR_OUTPUT) + '\n'
+  writeFileSync(file, `process.stdout.write(${JSON.stringify(output)});\nprocess.exit(${opts.rc ?? 1});\n`)
+  return file
+}
+
+function makeSystemctlStub(dir: string, body = "echo 'ActiveState=active'\necho 'SubState=running'\necho 'NRestarts=0'\necho 'MainPID=1234'\n"): string {
+  const file = path.join(dir, 'systemctl-stub.sh')
+  writeFileSync(file, `#!/bin/sh\n${body}`, { mode: 0o755 })
+  return file
+}
+
+/** 本地时区的 YYYY-MM-DD（usage 账目文件名；与 core usageDayKey 同口径，测试内独立实现）。 */
+function localDayKey(at: number): string {
+  const d = new Date(at)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${mm}-${dd}`
+}
+
+const STATUS_POLICY: Record<string, unknown> = {
+  version: 1,
+  pools: {
+    'plan-b': { modelFamilies: ['glm'], concurrency: 3 },
+    local: { modelFamilies: ['qwen'], concurrency: 2 },
+  },
+}
+
+const STATUS_REGISTRY: Record<string, unknown> = {
+  records: [{ key: 'a+glm', pool: 'plan-b' }, { key: 'b+qwen', pool: 'local' }, { key: 'c+qwen', pool: 'local' }],
+}
+
+/** 租约时刻取过去固定值 ——「已过期」分支确定，快照稳定。 */
+const STATUS_LEASE: Record<string, unknown> = {
+  version: 1,
+  holderId: 'pump-w7',
+  acquiredAt: 1,
+  renewedAt: 2,
+  expiresAt: 1700000000000,
+}
+
+/** 数据目录夹具：策略 + 登记 + 租约 + 一天 usage 账（3 条全在窗口内，合计固定）。 */
+function makeStatusDataDir(baseDir: string): string {
+  const dataDir = path.join(baseDir, 'data')
+  mkdirSync(path.join(dataDir, 'usage'), { recursive: true })
+  writeFileSync(path.join(dataDir, 'dispatch-policy.json'), JSON.stringify(STATUS_POLICY))
+  writeFileSync(path.join(dataDir, 'capability-registry.json'), JSON.stringify(STATUS_REGISTRY))
+  writeFileSync(path.join(dataDir, 'dispatch-pump-leader.json'), JSON.stringify(STATUS_LEASE))
+  const at = Date.now() - 3_600_000
+  const events = [
+    { taskId: 'task_u1', round: 1, model: 'glm-5.4', inputTokens: 1000, cachedTokens: 500, outputTokens: 100, at },
+    { taskId: 'task_u2', round: 1, model: 'glm-5.4', inputTokens: 1000, cachedTokens: 500, outputTokens: 100, at: at - 60_000 },
+    { taskId: 'task_u3', round: 2, model: 'qwen', inputTokens: 1000, cachedTokens: 500, outputTokens: 100, at: at - 120_000 },
+  ]
+  writeFileSync(
+    path.join(dataDir, 'usage', `${localDayKey(at)}.jsonl`),
+    `${events.map((e) => JSON.stringify(e)).join('\n')}\n`,
+  )
+  return dataDir
+}
+
+function gitInitWithTag(dir: string, tag: string): void {
+  mkdirSync(dir, { recursive: true })
+  const run = (args: string[]): void => {
+    const res = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' })
+    expect(res.status).toBe(0)
+  }
+  expect(spawnSync('git', ['init', dir]).status).toBe(0)
+  run(['config', 'user.email', 'w7-test@example.invalid'])
+  run(['config', 'user.name', 'w7-test'])
+  run(['commit', '--allow-empty', '-m', 'init'])
+  run(['tag', tag])
+}
+
+function maskForSnapshot(text: string, subs: Array<[string, string]>): string {
+  let out = text
+  for (const [from, to] of subs) out = out.split(from).join(to)
+  return out
+}
+
+describe('status 完整版（W7 一屏）', () => {
+  test('MCP 三调用不变 + 本地段全量注入 → 人话一屏（快照）', async () => {
+    const dataDir = makeStatusDataDir(workDir)
+    const systemctlStub = makeSystemctlStub(workDir)
+    const doctorStub = makeDoctorStub(workDir, { rc: 1 })
+    const deployDir = path.join(workDir, 'deploy')
+    gitInitWithTag(deployDir, 'v-w7-snap')
+    const mock = await startMockMcp(
+      defaultResponder({ stratix_driver_status: DRIVER_ROWS, stratix_task_list: TASK_PAGE }),
+    )
+    try {
+      const res = await runCli(['status'], {
+        env: {
+          STRATIX_MCP_URL: mock.url,
+          STRATIX_DATA_DIR: dataDir,
+          STRATIX_STATUS_SYSTEMCTL: systemctlStub,
+          STRATIX_STATUS_DEPLOY: deployDir,
+          STRATIX_STATUS_DOCTOR: doctorStub,
+        },
+      })
+      expect(res.rc).toBe(0)
+      // MCP 仍是三拍，顺序与 view 不变（W7 只加本地段，不动 MCP 面）
+      const calls = mock.requests.slice(1).map((r) => [r.body.params?.name, (r.body.params?.arguments as Record<string, unknown>)?.view])
+      expect(calls).toEqual([
+        ['stratix_driver_status', undefined],
+        ['stratix_task_list', 'active'],
+        ['stratix_task_list', 'failed'],
+      ])
+      expect(res.stdout).toContain(`服务：在线（${mock.url}）`)
+      expect(res.stdout).toContain('在途班次 0（running 0、awaiting_approval 0）｜队列深度 1（queued）')
+      expect(res.stdout).toContain('池位（策略 2 池，合计 5 位）—— 在办占用 0（running+awaiting_approval）')
+      expect(res.stdout).toContain('泵：leader 在位 —— holder=pump-w7')
+      expect(res.stdout).toContain('L2 usage 近 24h：3 条 —— input 3000 / cached 1500（33.3%）/ output 300')
+      expect(res.stdout).toContain(
+        '自检速览（doctor 七项 --skip-loop）：✅库版本 ✅池配置 ✅账本投影 ✅工具面 ⚠️通道 ❌发版 ✅usage —— ✅ 5 / ⚠️ 1 / ❌ 1（详情：stratix doctor）',
+      )
+      // 快照（动态量打码：端口 / 数据目录 / 部署目录；顺序 = 先长后短）
+      const masked = maskForSnapshot(res.stdout, [
+        [mock.url, '<MCP_URL>'],
+        [deployDir, '<DEPLOY>'],
+        [dataDir, '<DATA_DIR>'],
+        [workDir, '<WORK_DIR>'],
+      ])
+      expect(masked).toMatchSnapshot('w7-status-screen')
+    } finally {
+      await mock.close()
+    }
+  })
+
+  test('status --json：三份原样信封 + 新段结构（机器可读）', async () => {
+    const dataDir = makeStatusDataDir(workDir)
+    const systemctlStub = makeSystemctlStub(workDir)
+    const doctorStub = makeDoctorStub(workDir, { rc: 1 })
+    const deployDir = path.join(workDir, 'not-a-repo') // 存在但非 git 仓库 → tag 读不到
+    mkdirSync(deployDir, { recursive: true })
+    const mock = await startMockMcp(
+      defaultResponder({ stratix_driver_status: DRIVER_ROWS, stratix_task_list: TASK_PAGE }),
+    )
+    try {
+      const res = await runCli(['status', '--json'], {
+        env: {
+          STRATIX_MCP_URL: mock.url,
+          STRATIX_DATA_DIR: dataDir,
+          STRATIX_STATUS_SYSTEMCTL: systemctlStub,
+          STRATIX_STATUS_DEPLOY: deployDir,
+          STRATIX_STATUS_DOCTOR: doctorStub,
+        },
+      })
+      expect(res.rc).toBe(0)
+      const parsed = JSON.parse(res.stdout) as { ok: boolean; data: Record<string, unknown> }
+      expect(parsed.ok).toBe(true)
+      const data = parsed.data as {
+        driver: unknown
+        active: unknown
+        failed: unknown
+        service: { url: string; props: Record<string, unknown>; tag: string | null; deployMissing: boolean }
+        shifts: Record<string, unknown>
+        pools: { state: string; pools: Array<Record<string, unknown>>; totalSlots: number }
+        pump: Record<string, unknown>
+        usage: { count: number; totalInput: number; totalCached: number; totalOutput: number; cachedRatio: number }
+        selfcheck: { rc: number; error: string | null; items: unknown[]; counts: Record<string, number> }
+      }
+      // 三份原样（既有语义不动）
+      expect(data.driver).toEqual(DRIVER_ROWS)
+      expect(data.active).toEqual(TASK_PAGE)
+      expect(data.failed).toEqual(TASK_PAGE)
+      // 服务段（D10 describe 口径）
+      expect(data.service).toMatchObject({
+        url: mock.url,
+        props: { activeState: 'active', subState: 'running', nRestarts: 0, mainPid: '1234' },
+        tag: null,
+        deployMissing: false,
+      })
+      // 班次 / 池位 / 泵 / usage / 自检
+      expect(data.shifts).toEqual({ total: 1, running: 0, awaitingApproval: 0, queued: 1, truncated: false })
+      expect(data.pools).toMatchObject({
+        state: 'ok',
+        pools: [
+          { name: 'local', concurrency: 2, workers: 2 },
+          { name: 'plan-b', concurrency: 3, workers: 1 },
+        ],
+        totalSlots: 5,
+      })
+      expect(data.pump).toMatchObject({ state: 'held', holderId: 'pump-w7' })
+      expect(data.usage).toMatchObject({ count: 3, totalInput: 3000, totalCached: 1500, totalOutput: 300 })
+      expect(data.usage.cachedRatio).toBeCloseTo(1 / 3, 5)
+      expect(data.selfcheck).toMatchObject({ rc: 1, error: null, counts: { pass: 5, warn: 1, fail: 1 } })
+      expect(data.selfcheck.items.length).toBe(7)
+    } finally {
+      await mock.close()
+    }
+  })
+
+  test('本地降级全空：systemctl 失败 / 部署不存在 / doctor 脚本缺失 / 空数据目录 → 各段人话，exit 0', async () => {
+    const emptyDataDir = path.join(workDir, 'empty-data')
+    mkdirSync(emptyDataDir, { recursive: true })
+    const mock = await startMockMcp(
+      defaultResponder({ stratix_driver_status: DRIVER_ROWS, stratix_task_list: TASK_PAGE }),
+    )
+    try {
+      const res = await runCli(['status'], {
+        env: {
+          STRATIX_MCP_URL: mock.url,
+          STRATIX_DATA_DIR: emptyDataDir,
+          STRATIX_STATUS_SYSTEMCTL: '/bin/false',
+          STRATIX_STATUS_DEPLOY: path.join(workDir, 'no-such-deploy'),
+          STRATIX_STATUS_DOCTOR: path.join(workDir, 'no-such-doctor.mjs'),
+        },
+      })
+      expect(res.rc).toBe(0)
+      expect(res.stdout).toContain('  systemd：读不到（')
+      expect(res.stdout).toContain('  部署：部署检出不存在（')
+      expect(res.stdout).toContain('池位：策略文件不在（')
+      expect(res.stdout).toContain('泵：无租约文件 —— 泵没在跑或未启用（')
+      expect(res.stdout).toContain('L2 usage 近 24h：无落账（')
+      expect(res.stdout).toContain('自检速览：❌（doctor 跑不了：脚本不在')
+    } finally {
+      await mock.close()
+    }
+  })
+
+  test('doctor 退出码 2 且无检查行 → 自检速览 ❌，其余段照常', async () => {
+    const dataDir = makeStatusDataDir(workDir)
+    const doctorStub = makeDoctorStub(workDir, { rc: 2, output: '' })
+    const mock = await startMockMcp(
+      defaultResponder({ stratix_driver_status: DRIVER_ROWS, stratix_task_list: TASK_PAGE }),
+    )
+    try {
+      const res = await runCli(['status'], {
+        env: {
+          STRATIX_MCP_URL: mock.url,
+          STRATIX_DATA_DIR: dataDir,
+          STRATIX_STATUS_SYSTEMCTL: makeSystemctlStub(workDir),
+          STRATIX_STATUS_DEPLOY: path.join(workDir, 'deploy-empty'),
+          STRATIX_STATUS_DOCTOR: doctorStub,
+        },
+      })
+      expect(res.rc).toBe(0)
+      expect(res.stdout).toContain('自检速览：❌（doctor 没吐出检查行（退出码 2）')
+      expect(res.stdout).toContain('L2 usage 近 24h：3 条')
+    } finally {
+      await mock.close()
+    }
+  })
+
+  test('最近失败展示上限 3 条（合同「最近 3 条告警/失败」），超出折叠', async () => {
+    const failedFive: Record<string, unknown> = {
+      tasks: [1, 2, 3, 4, 5].map((i) => ({
+        taskId: `task_f${i}`,
+        status: i === 4 ? 'cancelled' : 'failed',
+        failureCode: i === 4 ? null : `env_${i}`,
+        goalTitle: `失败任务${i}`,
+      })),
+      next_cursor: null,
+    }
+    const mock = await startMockMcp(
+      defaultResponder({
+        stratix_driver_status: DRIVER_ROWS,
+        stratix_task_list: (args: Record<string, unknown>) => (args?.view === 'failed' ? failedFive : TASK_PAGE),
+      }),
+    )
+    try {
+      const res = await runCli(['status'], {
+        env: {
+          STRATIX_MCP_URL: mock.url,
+          STRATIX_DATA_DIR: path.join(workDir, 'no-data'),
+          STRATIX_STATUS_SYSTEMCTL: '/bin/false',
+          STRATIX_STATUS_DEPLOY: path.join(workDir, 'no-deploy'),
+          STRATIX_STATUS_DOCTOR: '/bin/true',
+        },
+      })
+      expect(res.rc).toBe(0)
+      expect(res.stdout).toContain('最近失败（近 5 条）：5 条')
+      expect(res.stdout).toContain('  - task_f1（失败码 env_1）')
+      expect(res.stdout).toContain('  - task_f3（失败码 env_3）')
+      expect(res.stdout).toContain('  （更早 2 条略 —— task list --phase failed 看全）')
+      expect(res.stdout).not.toContain('task_f4')
+    } finally {
+      await mock.close()
+    }
+  })
+})
+
+describe('status 完整版纯函数（W7）', () => {
+  test('parseDoctorOutput：七项对号短名 + 计数；未知标签截断兜底', () => {
+    const res = callPure('parseDoctorOutput', [`${STUB_DOCTOR_OUTPUT}\ndoctor 汇总：7 项 —— …`]) as {
+      ok: boolean
+      value?: { items: Array<{ mark: string; label: string; short: string }>; counts: Record<string, number> }
+    }
+    expect(res.ok).toBe(true)
+    expect(res.value?.items.map((i) => `${i.mark}${i.short}`)).toEqual([
+      '✅库版本',
+      '✅池配置',
+      '✅账本投影',
+      '✅工具面',
+      '⚠️通道',
+      '❌发版',
+      '✅usage',
+    ])
+    expect(res.value?.items.every((i) => !i.label.includes(' —— '))).toBe(true)
+    expect(res.value?.counts).toEqual({ pass: 5, warn: 1, fail: 1 })
+
+    const unknown = callPure('parseDoctorOutput', ['✅ 某个新增的长长长标签 —— 明细']) as {
+      ok: boolean
+      value?: { items: Array<{ short: string }> }
+    }
+    expect(unknown.value?.items[0].short).toBe('某个新增的长')
+  })
+
+  test('shiftCountsOf：running / awaiting_approval / queued 分桶（awaiting 算在途持有）', () => {
+    const res = callPure('shiftCountsOf', [
+      [
+        { status: 'running' },
+        { status: 'awaiting_approval' },
+        { status: 'awaiting_approval' },
+        { status: 'queued' },
+        { status: 'queued' },
+        { status: 'queued' },
+      ],
+    ]) as { ok: boolean; value?: Record<string, number> }
+    expect(res.value).toEqual({ total: 6, running: 1, awaitingApproval: 2, queued: 3 })
+    const empty = callPure('shiftCountsOf', [null]) as { ok: boolean; value?: Record<string, number> }
+    expect(empty.value).toEqual({ total: 0, running: 0, awaitingApproval: 0, queued: 0 })
+  })
+
+  test('usageInWindow：24h 窗口过滤（未来账与 25h 前的都不要），latestAt 取全量最新', () => {
+    const now = 1_797_000_000_000
+    const events = [
+      { taskId: 'a', round: 1, inputTokens: 100, cachedTokens: 10, outputTokens: 5, at: now - 3_600_000 },
+      { taskId: 'b', round: 1, inputTokens: 200, cachedTokens: 20, outputTokens: 10, at: now - 25 * 3_600_000 },
+      { taskId: 'c', round: 1, inputTokens: 300, cachedTokens: 30, outputTokens: 15, at: now + 3_600_000 },
+      { taskId: 'd', round: 1, inputTokens: 400, cachedTokens: 40, outputTokens: 20, at: now - 23 * 3_600_000 },
+    ]
+    const res = callPure('usageInWindow', [events, { now }]) as {
+      ok: boolean
+      value?: { windowEvents: unknown[]; summary: Record<string, number>; total: number; latestAt: number }
+    }
+    expect(res.value?.windowEvents.map((e) => (e as { taskId: string }).taskId)).toEqual(['a', 'd'])
+    expect(res.value?.summary.totalInput).toBe(500)
+    expect(res.value?.summary.totalCached).toBe(50)
+    expect(res.value?.summary.totalOutput).toBe(25)
+    expect(res.value?.total).toBe(4)
+    expect(res.value?.latestAt).toBe(now + 3_600_000)
+  })
+
+  test('poolRowsOf：按池名码点序 + workers 计数；absent / degraded 都给空行集', () => {
+    const policy = { version: 1, pools: { 'plan-b': { concurrency: 3 }, local: { concurrency: 2 } } }
+    const records = [{ pool: 'local' }, { pool: 'local' }, { pool: 'plan-b' }, { pool: 'other' }]
+    const res = callPure('poolRowsOf', [policy, records]) as { ok: boolean; value?: Array<Record<string, unknown>> }
+    expect(res.value).toEqual([
+      { name: 'local', concurrency: 2, workers: 2 },
+      { name: 'plan-b', concurrency: 3, workers: 1 },
+    ])
+    expect((callPure('poolRowsOf', [null, records]) as { value?: unknown[] }).value).toEqual([])
+    expect((callPure('poolRowsOf', [{ degraded: true, problem: 'x' }, records]) as { value?: unknown[] }).value).toEqual([])
+  })
+
+  test('tagFromDescribe：describe 成功且前缀内才算 tag；失败 / 前缀外都给 null（D10 口径）', () => {
+    const ok = callPure('tagFromDescribe', [{ rc: 0, stdout: 'v-wave-d2\n' }]) as { value?: string | null }
+    expect(ok.value).toBe('v-wave-d2')
+    const foreign = callPure('tagFromDescribe', [{ rc: 0, stdout: 'v3.2\n' }]) as { value?: string | null }
+    expect(foreign.value).toBeNull()
+    const failed = callPure('tagFromDescribe', [{ rc: 128, stdout: '' }]) as { value?: string | null }
+    expect(failed.value).toBeNull()
+  })
+
+  test('renderPumpLine：held 未过期 / 已过期 / absent / corrupt 四形', () => {
+    const now = 1_797_000_000_000
+    const held = callPure('renderPumpLine', [
+      { lease: { state: 'held', holderId: 'pump-1', expiresAt: now + 90_000 }, leasePath: '/d/lease', now },
+    ]) as { value?: string }
+    expect(held.value).toContain('leader 在位 —— holder=pump-1')
+    expect(held.value).toContain('剩 1.5min')
+    const expired = callPure('renderPumpLine', [
+      { lease: { state: 'held', holderId: 'pump-1', expiresAt: now - 1 }, leasePath: '/d/lease', now },
+    ]) as { value?: string }
+    expect(expired.value).toContain('已过期 —— 泵可能停摆')
+    expect(callPure('renderPumpLine', [{ lease: { state: 'absent' }, leasePath: '/d/lease', now }]).value).toContain('无租约文件')
+    expect(callPure('renderPumpLine', [{ lease: { state: 'corrupt' }, leasePath: '/d/lease', now }]).value).toContain('读不出来')
+  })
+
+  test('renderAlertsSection：上限 3 条 + 折叠行；无失败码的（cancelled）带状态标注', () => {
+    const tasks: Array<Record<string, unknown>> = [1, 2, 3, 4, 5].map((i) => ({
+      taskId: `task_f${i}`,
+      status: 'failed',
+      failureCode: `env_${i}`,
+    }))
+    tasks[3] = { taskId: 'task_f4', status: 'cancelled', failureCode: null }
+    const res = callPure('renderAlertsSection', [{ tasks }]) as { value?: string[] }
+    expect(res.value?.[0]).toBe('最近失败（近 5 条）：5 条')
+    expect(res.value?.filter((l) => l.startsWith('  - ')).length).toBe(3)
+    expect(res.value?.[4]).toBe('  （更早 2 条略 —— task list --phase failed 看全）')
+    const cancelled = callPure('renderAlertsSection', [{ tasks: [{ taskId: 'task_x', status: 'cancelled', failureCode: null }] }]) as {
+      value?: string[]
+    }
+    expect(cancelled.value?.[1]).toBe('  - task_x（cancelled）')
+  })
+
+  test('renderSelfcheckSection：错误 / 无检查行 / 正常速览三形', () => {
+    const err = callPure('renderSelfcheckSection', [{ rc: null, stdout: '', error: 'doctor 跑不了：脚本不在 /x' }]) as {
+      value?: string[]
+    }
+    expect(err.value).toEqual(['自检速览：❌（doctor 跑不了：脚本不在 /x）'])
+    const empty = callPure('renderSelfcheckSection', [{ rc: 2, stdout: '', error: null }]) as { value?: string[] }
+    expect(empty.value?.[0]).toContain('doctor 没吐出检查行，退出码 2')
+    const ok = callPure('renderSelfcheckSection', [{ rc: 1, stdout: STUB_DOCTOR_OUTPUT, error: null }]) as {
+      value?: string[]
+    }
+    expect(ok.value?.[0]).toContain('✅库版本 ✅池配置 ✅账本投影 ✅工具面 ⚠️通道 ❌发版 ✅usage')
+    expect(ok.value?.[0]).toContain('—— ✅ 5 / ⚠️ 1 / ❌ 1（详情：stratix doctor）')
   })
 })

@@ -21,6 +21,19 @@
  *   · 错误处理：连接拒绝 / 请求超时 / HTTP 401 / MCP isError / JSON-RPC 错误 /
  *     缺参 → 人话报错 + exit 1。
  *   · 不新增引擎侧任何东西；不碰 goal/link/usage/ledger 域。
+ *   · W7（2026-12-11）：status 升级为一屏完整版 —— MCP 仍是三调用（driver_status +
+ *     task_list active/failed），其余数据全走本地文件与子进程（零模型调用红线不变）：
+ *       - systemd 属性与部署 tag 复用 D10 的 describe 口径（sac-release 的
+ *         parseServiceProps 原样 import + git describe --tags --exact-match）；
+ *       - 池位 / 泵租约读 <dataDir> 的 dispatch-policy.json / capability-registry.json /
+ *         dispatch-pump-leader.json（策略文件口径与 doctor 同：absent / degraded / ok）；
+ *       - L2 usage 近 24h 读 <dataDir>/usage/*.jsonl，聚合复用 core 的 summarizeUsage
+ *         （只读窗口起点之后的账目文件 —— 读口有界，不随天数无界增长）；
+ *       - 自检速览 spawn scripts/sac-doctor.mjs --skip-loop（只读七项，不入队不签票；
+ *         smoke 重试压到 1 次 —— status 的三调用已证明端点活着，别为一口冒烟干等 60s）；
+ *       - 在途班次 / 队列深度派生自 task_list(active) 页（running+awaiting_approval /
+ *         queued，与引擎 claim 持有口径一致 —— awaiting_approval 仍持有认领）。
+ *     --json 是 --raw 的机器可读别名（同一份合并信封，新增本地段字段）。
  *
  * 用法：
  *   node scripts/stratix-cli.mjs <命令> […]
@@ -31,12 +44,24 @@
  *   STRATIX_MCP_URL          MCP 端点（缺省 http://127.0.0.1:7724/mcp）
  *   STRATIX_SESSION_FILE     会话文件路径（缺省 <cwd>/.stratix/session.json）
  *   STRATIX_MCP_TIMEOUT_MS   单次 HTTP 请求超时毫秒（缺省 30000）
+ *   STRATIX_DATA_DIR         引擎数据目录（status 本地读数与引擎同源；runtime-paths 解析）
+ *   STRATIX_STATUS_SYSTEMCTL systemctl 可执行文件（缺省回落 SAC_RELEASE_SYSTEMCTL / systemctl）
+ *   STRATIX_STATUS_DEPLOY    部署检出（缺省回落 SAC_RELEASE_DEPLOY / /home/hotjp/Work/stratix-autopilot）
+ *   STRATIX_STATUS_DOCTOR    自检脚本路径（缺省 scripts/sac-doctor.mjs）
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// node 23.11 类型剥离直载的零依赖 TS leaf（同 stratix-usage / sac-doctor 的进口口径；
+// 全是零相对依赖的叶子，不引引擎 service / DAO 链）。
+import { resolveRuntimePaths } from '../src/app/services/runtime-paths.ts'
+import { DISPATCH_POLICY_VERSION } from '../src/core/dispatch-policy/types.ts'
+import { coerceUsageEvent, summarizeUsage, usageDayKey } from '../src/core/usage/usage-extract.ts'
+// D10 的 describe 判定（systemctl Key=Value 按名解析，列序无关）原样复用，不抄第二份。
+import { parseServiceProps } from './sac-release.mjs'
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_MCP_URL = 'http://127.0.0.1:7724/mcp'
@@ -482,6 +507,426 @@ export function renderDrivers(rows) {
 }
 
 /* ------------------------------------------------------------------ *
+ * W7 · status 一屏（MCP 三调用之外，全部本地读数；纯函数 export 供用例直测）
+ * ------------------------------------------------------------------ */
+
+/** status 的 usage 汇总窗口（合同「近 24h」）。 */
+export const STATUS_USAGE_WINDOW_MS = 24 * 60 * 60 * 1000
+/** status 的最近失败展示条数上限（合同「最近 3 条告警/失败」）。 */
+export const STATUS_ALERT_ROWS = 3
+/** doctor 自检 spawn 的超时上限（doctor 内部预算之上兜底，超了就杀掉如实报）。 */
+const STATUS_DOCTOR_TIMEOUT_MS = 120_000
+/** 部署 tag 的发版前缀（D10 同款：把仓里既有的 v3.2 之类排除在外）。 */
+const STATUS_TAG_PREFIX = process.env.SAC_RELEASE_PREFIX || 'v-'
+
+/** doctor 七项标签 → 速览短名（按标签前缀对号；doctor 改了文案的新项落到截断兜底）。 */
+export const DOCTOR_LABEL_SHORT = [
+  ['库 schema 版本', '库版本'],
+  ['池配置完整性', '池配置'],
+  ['账本投影一致性', '账本投影'],
+  ['worker 通道连通', '通道'],
+  ['MCP 工具面计数', '工具面'],
+  ['发版一致性', '发版'],
+  ['L2 usage', 'usage'],
+]
+
+function shortLabelOf(label) {
+  for (const [prefix, short] of DOCTOR_LABEL_SHORT) {
+    if (label.startsWith(prefix)) return short
+  }
+  return label.slice(0, 6)
+}
+
+/**
+ * doctor 渲染输出（renderDoctorOutput 形状：`✅ 标签 —— 明细`，⚠️ 后带空格）→ 检查项清单。
+ * 只认打头的 ✅/⚠️/❌ 行（汇总行与其它输出忽略）；条数以实际行数为准，不假设 7。
+ */
+export function parseDoctorOutput(stdout) {
+  const items = []
+  for (const rawLine of String(stdout ?? '').split('\n')) {
+    const line = rawLine.trim()
+    const m = /^(✅|⚠️|❌)\s*(.+)$/.exec(line)
+    if (!m) continue
+    const label = m[2].split(' —— ')[0].trim()
+    items.push({ mark: m[1], label, short: shortLabelOf(label) })
+  }
+  return {
+    items,
+    counts: {
+      pass: items.filter((i) => i.mark === '✅').length,
+      warn: items.filter((i) => i.mark === '⚠️').length,
+      fail: items.filter((i) => i.mark === '❌').length,
+    },
+  }
+}
+
+/**
+ * 在办页（view=active）→ { total, running, awaitingApproval, queued }。
+ * 在途班次 = running + awaiting_approval（引擎口径：awaiting_approval 仍持有认领，
+ * core/task/claim.ts 的 isHoldingClaim 同一句判法）；队列深度 = queued。
+ */
+export function shiftCountsOf(tasks) {
+  const list = Array.isArray(tasks) ? tasks : []
+  const counts = { total: list.length, running: 0, awaitingApproval: 0, queued: 0 }
+  for (const t of list) {
+    const status = String(t?.status ?? '')
+    if (status === 'running') counts.running += 1
+    else if (status === 'awaiting_approval') counts.awaitingApproval += 1
+    else if (status === 'queued') counts.queued += 1
+  }
+  return counts
+}
+
+/**
+ * usage 事件 → 24h 窗口聚合（复用 core summarizeUsage，与引擎读口同一份口径）。
+ * 窗口 = at ∈ (now-windowMs, now]（未来的账不进窗口）；latestAt 取全部事件的最新一条
+ * （窗口外也如实报 ——「最近一条是 X」比「不知道」有用）。
+ */
+export function usageInWindow(events, { now = Date.now(), windowMs = STATUS_USAGE_WINDOW_MS } = {}) {
+  const list = Array.isArray(events) ? events : []
+  const windowEvents = list.filter((e) => Number.isFinite(e?.at) && e.at <= now && now - e.at <= windowMs)
+  return {
+    windowEvents,
+    summary: summarizeUsage(windowEvents),
+    total: list.length,
+    latestAt: list.reduce((acc, e) => (Number.isFinite(e?.at) && e.at > acc ? e.at : acc), 0),
+  }
+}
+
+/** 策略 + 能力登记表 → 池位行（按池名码点序；concurrency 非数字按 0 计，不炸）。 */
+export function poolRowsOf(policy, records) {
+  if (!policy || typeof policy !== 'object' || policy.degraded === true) return []
+  const pools = policy.pools ?? {}
+  const registry = Array.isArray(records) ? records : []
+  return Object.keys(pools)
+    .sort()
+    .map((name) => ({
+      name,
+      concurrency: Number(pools[name]?.concurrency) || 0,
+      workers: registry.filter((r) => r?.pool === name).length,
+    }))
+}
+
+/** git describe 输出 → 部署 tag（D10 口径：describe 失败 / 不在前缀内都算「不在 tag 上」）。 */
+export function tagFromDescribe({ rc, stdout }, prefix = STATUS_TAG_PREFIX) {
+  if (rc !== 0) return null
+  const name = String(stdout ?? '').trim()
+  return name && name.startsWith(prefix) ? name : null
+}
+
+/** 服务段：首行「服务：在线」语义不动（既有用例钉住），systemd / 部署两行是其本地补充。 */
+export function renderServiceSection({ url, props, systemdError, serviceName, tag, deployPath, deployMissing }) {
+  const lines = [`服务：在线（${url}）`]
+  if (props) {
+    const state = `${props.activeState}${props.subState ? ` (${props.subState})` : ''}`
+    lines.push(`  systemd：${state}，NRestarts=${props.nRestarts}，pid=${props.mainPid || '—'}（${serviceName}）`)
+  } else {
+    lines.push(`  systemd：读不到（${systemdError ?? 'systemctl --user show 无输出'}）`)
+  }
+  if (deployMissing) lines.push(`  部署：部署检出不存在（${deployPath}）`)
+  else lines.push(tag ? `  部署：${tag} @ ${deployPath}` : `  部署：HEAD 不在 ${STATUS_TAG_PREFIX} tag 上 @ ${deployPath}`)
+  return lines
+}
+
+/** 在办段：班次/队列拆解 + 前 5 条任务行（行形与简版一致）。 */
+export function renderShiftsSection(data) {
+  const tasks = data?.tasks ?? []
+  const counts = shiftCountsOf(tasks)
+  const inFlight = counts.running + counts.awaitingApproval
+  const lines = [
+    `在办任务（view=active）：${counts.total} 条 —— 在途班次 ${inFlight}（running ${counts.running}、awaiting_approval ${counts.awaitingApproval}）｜队列深度 ${counts.queued}（queued）${data?.next_cursor ? '（还有下一页，深度按已取页计）' : ''}`,
+  ]
+  for (const t of tasks.slice(0, 5)) {
+    lines.push(`  - ${t.taskId ?? t.task_id ?? '?'} [${t.status ?? '?'}] ${t.goalTitle ?? t.title ?? ''}`)
+  }
+  return lines
+}
+
+/**
+ * 池位段（数据源 = 策略文件，合同「经 MCP 或策略文件读」）：
+ * 每池给并发位与 worker 记录数；在办占用是全局读数（任务信封不带池归属，
+ * 逐池占用引擎没暴露 —— 不编数，注释留痕）。
+ */
+export function renderPoolSection({ policy, policyPath, records, inFlight }) {
+  if (policy === null) {
+    return [`池位：策略文件不在（${policyPath}）—— 引擎按缺省空池策略运行`]
+  }
+  if (policy.degraded === true) {
+    return [`池位：策略文件不合法（${policy.problem}）—— 引擎按默认空池跑（${policyPath}）`]
+  }
+  const rows = poolRowsOf(policy, records)
+  if (rows.length === 0) return [`池位：策略 0 池 —— 缺省空池（${policyPath}）`]
+  const totalSlots = rows.reduce((acc, r) => acc + r.concurrency, 0)
+  const lines = [`池位（策略 ${rows.length} 池，合计 ${totalSlots} 位）—— 在办占用 ${inFlight}（running+awaiting_approval）：`]
+  const width = Math.max(...rows.map((r) => r.name.length))
+  for (const r of rows) {
+    lines.push(`  ${r.name.padEnd(width)}  ${String(r.concurrency).padStart(3)} 位 · worker ${r.workers}`)
+  }
+  return lines
+}
+
+/** 泵段：leader 租约文件读数（泵运行态唯一落盘件）。 */
+export function renderPumpLine({ lease, leasePath, now = Date.now() }) {
+  if (!lease || lease.state === 'absent') return `泵：无租约文件 —— 泵没在跑或未启用（${leasePath}）`
+  if (lease.state === 'corrupt') return `泵：租约文件读不出来 —— 泵状态未知（${leasePath}）`
+  const tail = lease.expiresAt > now ? `（剩 ${humanWaiting(lease.expiresAt - now)}）` : '（已过期 —— 泵可能停摆）'
+  return `泵：leader 在位 —— holder=${lease.holderId}，租约至 ${formatLeaseUntil(lease.expiresAt)}${tail}`
+}
+
+/** usage 段：24h 汇总一行（input / cached / output；cached 占比按 cachedRatioOf 口径）。 */
+export function renderUsageSection({ usage, usageDir }) {
+  if (usage.total === 0) return [`L2 usage 近 24h：无落账（${usageDir} 不在或为空）`]
+  if (usage.windowEvents.length === 0) {
+    return [`L2 usage 近 24h：窗口内 0 条（最近一条 ${formatLeaseUntil(usage.latestAt)}）`]
+  }
+  const s = usage.summary
+  const pct = `${(s.cachedRatio * 100).toFixed(1)}%`
+  return [`L2 usage 近 24h：${s.count} 条 —— input ${s.totalInput} / cached ${s.totalCached}（${pct}）/ output ${s.totalOutput}`]
+}
+
+/** 失败段：最近失败（取 failed 视图页，展示上限 3 条 —— 合同「最近 3 条告警/失败」）。 */
+export function renderAlertsSection(data, { max = STATUS_ALERT_ROWS } = {}) {
+  const tasks = data?.tasks ?? []
+  const lines = [`最近失败（近 5 条）：${tasks.length} 条`]
+  for (const t of tasks.slice(0, max)) {
+    const id = t.taskId ?? t.task_id ?? '?'
+    const fail = t.failureCode ?? t.failure_code
+    lines.push(`  - ${id}${fail ? `（失败码 ${fail}）` : `（${t.status ?? '?'}）`}`)
+  }
+  if (tasks.length > max) lines.push(`  （更早 ${tasks.length - max} 条略 —— task list --phase failed 看全）`)
+  return lines
+}
+
+/** 自检段：doctor 七项速览（mark + 短名，不展开明细 —— 展开跑 stratix doctor）。 */
+export function renderSelfcheckSection({ rc, stdout, error }) {
+  if (error) return [`自检速览：❌（${error}）`]
+  const parsed = parseDoctorOutput(stdout)
+  if (parsed.items.length === 0) return [`自检速览：❌（doctor 没吐出检查行，退出码 ${rc ?? '?'}）`]
+  const head = parsed.items.map((i) => `${i.mark}${i.short}`).join(' ')
+  const c = parsed.counts
+  return [`自检速览（doctor 七项 --skip-loop）：${head} —— ✅ ${c.pass} / ⚠️ ${c.warn} / ❌ ${c.fail}（详情：stratix doctor）`]
+}
+
+/* ---- W7 status 的本地 IO（cmdStatus 专用；注入点全部走环境变量，测试可换桩） ---- */
+
+function statusServiceName() {
+  return process.env.SAC_RELEASE_SERVICE || 'stratix-autopilot.service'
+}
+
+function statusSystemctlExe() {
+  return process.env.STRATIX_STATUS_SYSTEMCTL || process.env.SAC_RELEASE_SYSTEMCTL || 'systemctl'
+}
+
+function statusDeployPath() {
+  return process.env.STRATIX_STATUS_DEPLOY || process.env.SAC_RELEASE_DEPLOY || '/home/hotjp/Work/stratix-autopilot'
+}
+
+function statusDoctorScript() {
+  return process.env.STRATIX_STATUS_DOCTOR || resolveForwardTarget('sac-doctor.mjs')
+}
+
+/** 一条只读探针（systemctl / git 及注入的桩；超时与失败都给可读 error，不抛）。 */
+function runProbe(exe, args, timeoutMs = 10_000) {
+  let res
+  try {
+    res = spawnSync(exe, args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 })
+  } catch (err) {
+    return { rc: -1, stdout: '', error: `${exe} 起不来：${err?.message ?? err}` }
+  }
+  if (res.error) {
+    const code = res.error.code ?? res.error.message ?? 'unknown'
+    return { rc: -1, stdout: '', error: `${exe} 起不来（${code}）` }
+  }
+  if (res.status !== 0) {
+    const detail = res.stderr?.trim().slice(0, 120)
+    return { rc: res.status ?? -1, stdout: res.stdout ?? '', error: `${exe} 退出码 ${res.status ?? `信号 ${res.signal}`}${detail ? `：${detail}` : ''}` }
+  }
+  return { rc: 0, stdout: res.stdout ?? '', error: null }
+}
+
+/** systemd 属性 + 部署 tag（D10 的 describe 逻辑：同一组 -p 属性、同一句 git describe）。 */
+function readServiceDescribe() {
+  const serviceName = statusServiceName()
+  const probe = runProbe(statusSystemctlExe(), [
+    '--user',
+    'show',
+    serviceName,
+    '-p',
+    'ActiveState',
+    '-p',
+    'SubState',
+    '-p',
+    'NRestarts',
+    '-p',
+    'MainPID',
+  ])
+  const props = probe.rc === 0 ? parseServiceProps(probe.stdout) : null
+  const systemdError = props ? null : probe.rc === 0 ? `${serviceName}：读不到 ActiveState（单元不存在？）` : probe.error
+  const deployPath = statusDeployPath()
+  const deployMissing = !existsSync(deployPath)
+  const tag = deployMissing ? null : tagFromDescribe(runProbe('git', ['-C', deployPath, 'describe', '--tags', '--exact-match', 'HEAD']))
+  return { serviceName, props, systemdError, deployPath, deployMissing, tag }
+}
+
+/** 策略文件快照（与 doctor 同口径：文件不在 = absent；JSON 坏 / 版本不对 = degraded）。 */
+function readPolicySnapshot(dataDir) {
+  const policyPath = path.join(dataDir, 'dispatch-policy.json')
+  let raw
+  try {
+    raw = readFileSync(policyPath, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { snapshot: null, policyPath }
+    return { snapshot: { degraded: true, problem: `读文件失败：${error.message}` }, policyPath }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    return { snapshot: { degraded: true, problem: `不是合法 JSON：${error.message}` }, policyPath }
+  }
+  if (parsed === null || typeof parsed !== 'object' || parsed.version !== DISPATCH_POLICY_VERSION) {
+    return { snapshot: { degraded: true, problem: `version 不是 ${DISPATCH_POLICY_VERSION}（引擎会按坏文件降级）` }, policyPath }
+  }
+  return { snapshot: parsed, policyPath }
+}
+
+function readRegistryRecords(dataDir) {
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(dataDir, 'capability-registry.json'), 'utf8'))
+    return Array.isArray(parsed?.records) ? parsed.records : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 泵 leader 租约文件读数（held 判定做最小形状核：holderId 字符串 + expiresAt 数字；
+ * 深校验是引擎 parseLeaderLease 的事，这里只服务展示）。
+ */
+function readLeaseSnapshot(dataDir) {
+  const leasePath = path.join(dataDir, 'dispatch-pump-leader.json')
+  let raw
+  try {
+    raw = readFileSync(leasePath, 'utf8')
+  } catch (error) {
+    return { lease: { state: error?.code === 'ENOENT' ? 'absent' : 'corrupt' }, leasePath }
+  }
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.holderId === 'string' && Number.isFinite(parsed.expiresAt)) {
+      return { lease: { state: 'held', holderId: parsed.holderId, expiresAt: parsed.expiresAt }, leasePath }
+    }
+  } catch {
+    // 落 corrupt
+  }
+  return { lease: { state: 'corrupt' }, leasePath }
+}
+
+/**
+ * usage 账读口（只读窗口起点当天及之后的账目文件 —— 读口有界：文件按天一份数量线性涨，
+ * 更早的日期字符串直接跳过，不随部署时长无界增长）。坏行跳过（与引擎同一份 coerce）。
+ */
+function readUsageEventsSince(dataDir, sinceMs) {
+  const usageDir = path.join(dataDir, 'usage')
+  let names
+  try {
+    names = readdirSync(usageDir)
+  } catch {
+    return { events: [], usageDir }
+  }
+  const startDay = usageDayKey(sinceMs)
+  const days = names
+    .map((name) => /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name)?.[1] ?? null)
+    .filter((day) => day !== null && day >= startDay)
+    .sort()
+  const events = []
+  for (const day of days) {
+    let body
+    try {
+      body = readFileSync(path.join(usageDir, `${day}.jsonl`), 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of body.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed === '') continue
+      try {
+        const event = coerceUsageEvent(JSON.parse(trimmed))
+        if (event !== null) events.push(event)
+      } catch {
+        // 坏行跳过（读口不炸）
+      }
+    }
+  }
+  return { events, usageDir }
+}
+
+/**
+ * 自检速览：spawn sac-doctor --skip-loop（只读七项；不入队不签票，零模型调用红线同 doctor）。
+ * 不传 --mcp-url：doctor 的七项是「标准部署」级检查（库 / 部署检出 / 冒烟口都在它的缺省
+ * 解析里），让它用自己的缺省端点 —— status 若被 STRATIX_MCP_URL 指去别的实例，自检仍然
+ * 查标准部署，两段口径各自一致。smoke 重试压到 1 次（SAC_RELEASE_SMOKE_TRIES，用户显式
+ * 设过则尊重）：status 能走到这里说明 MCP 三拍都通了，别为一口冒烟的 30×2s 重试干等一分钟。
+ */
+function runDoctorSelfcheck() {
+  const script = statusDoctorScript()
+  if (!existsSync(script)) return { rc: null, stdout: '', error: `doctor 跑不了：脚本不在 ${script}` }
+  let res
+  try {
+    res = spawnSync(process.execPath, [script, '--skip-loop'], {
+      encoding: 'utf8',
+      timeout: STATUS_DOCTOR_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, SAC_RELEASE_SMOKE_TRIES: process.env.SAC_RELEASE_SMOKE_TRIES || '1' },
+    })
+  } catch (err) {
+    return { rc: null, stdout: '', error: `doctor 跑不了：${err?.message ?? err}` }
+  }
+  if (res.error) {
+    return { rc: null, stdout: res.stdout ?? '', error: `doctor 跑不了：进程起不来（${res.error.code ?? res.error.message}）` }
+  }
+  const stdout = res.stdout ?? ''
+  if (res.status === null) {
+    return { rc: -1, stdout, error: `doctor 超时被杀（> ${STATUS_DOCTOR_TIMEOUT_MS}ms）` }
+  }
+  if (parseDoctorOutput(stdout).items.length === 0) {
+    const stderr = (res.stderr ?? '').trim().slice(0, 120)
+    return { rc: res.status, stdout, error: `doctor 没吐出检查行（退出码 ${res.status}）${stderr ? `：${stderr}` : ''}` }
+  }
+  return { rc: res.status, stdout, error: null }
+}
+
+/** status 本地段的总编排（MCP 三拍全绿后才调 —— 连不上时保持既有错误路径）。 */
+function readStatusLocalSources(now = Date.now()) {
+  let dataDir = null
+  let dataDirError = null
+  try {
+    dataDir = resolveRuntimePaths().dataDir
+  } catch (err) {
+    dataDirError = err?.message ?? String(err)
+  }
+  if (!dataDir) {
+    const pathNote = `数据目录解析失败：${dataDirError}`
+    return {
+      dataDir,
+      dataDirError,
+      policy: null,
+      policyPath: pathNote,
+      records: [],
+      lease: { state: 'absent' },
+      leasePath: pathNote,
+      usage: usageInWindow([], { now }),
+      usageDir: pathNote,
+    }
+  }
+  const { snapshot: policy, policyPath } = readPolicySnapshot(dataDir)
+  const records = readRegistryRecords(dataDir)
+  const { lease, leasePath } = readLeaseSnapshot(dataDir)
+  const { events, usageDir } = readUsageEventsSince(dataDir, now - STATUS_USAGE_WINDOW_MS)
+  return { dataDir, dataDirError, policy, policyPath, records, lease, leasePath, usage: usageInWindow(events, { now }), usageDir }
+}
+
+/* ------------------------------------------------------------------ *
  * 命令实现（十命令）
  * ------------------------------------------------------------------ */
 
@@ -630,31 +1075,74 @@ async function cmdTaskReset(argv) {
   print(renderOutcome(envelope.data, target === 'failed' ? '收尾' : '取消'))
 }
 
+/**
+ * status（W7 一屏完整版）：MCP 三调用与简版完全一致（driver_status + task_list
+ * active/failed，顺序与形状不变 —— 既有用例钉死），其后追加本地段：systemd/部署 tag
+ * （D10 describe 口径）、池位/泵租约（<dataDir> 文件）、L2 usage 近 24h（账目文件）、
+ * 自检速览（spawn doctor --skip-loop）。连接拒绝等错误路径发生在 MCP 拍，行为不变。
+ */
 async function cmdStatus(argv) {
-  const { flags } = parseCliArgs(argv, { flags: { ...RAW_FLAG } })
+  const { flags } = parseCliArgs(argv, { flags: { ...RAW_FLAG, json: 'bool' } })
   const driverEnvelope = await callTool('stratix_driver_status', {})
   const activeEnvelope = await callTool('stratix_task_list', { view: 'active', limit: 100 })
   const failedEnvelope = await callTool('stratix_task_list', { view: 'failed', limit: 5 })
-  if (flags.raw) {
-    return printRawEnvelope({
-      ok: true,
-      data: { driver: driverEnvelope.data, active: activeEnvelope.data, failed: failedEnvelope.data },
-    })
+
+  // 本地段（只读；任何一段读不到都降级为人话行，不挡一屏 —— 自检 ❌ 不改变 exit 0 语义）
+  const now = Date.now()
+  const local = readStatusLocalSources(now)
+  const describe = readServiceDescribe()
+  const selfcheck = runDoctorSelfcheck()
+  const shifts = shiftCountsOf(activeEnvelope.data?.tasks ?? [])
+  const poolRows = poolRowsOf(local.policy, local.records)
+  const doc = {
+    driver: driverEnvelope.data,
+    active: activeEnvelope.data,
+    failed: failedEnvelope.data,
+    service: {
+      url: mcpUrl(),
+      props: describe.props,
+      systemdError: describe.systemdError,
+      serviceName: describe.serviceName,
+      tag: describe.tag,
+      deployPath: describe.deployPath,
+      deployMissing: describe.deployMissing,
+    },
+    dataDir: local.dataDir,
+    ...(local.dataDirError ? { dataDirError: local.dataDirError } : {}),
+    shifts: { ...shifts, truncated: Boolean(activeEnvelope.data?.next_cursor) },
+    pools: {
+      state: local.policy === null ? 'absent' : local.policy.degraded === true ? 'degraded' : 'ok',
+      policyPath: local.policyPath,
+      pools: poolRows,
+      totalSlots: poolRows.reduce((acc, r) => acc + r.concurrency, 0),
+    },
+    pump: { ...local.lease, leasePath: local.leasePath },
+    usage: {
+      windowMs: STATUS_USAGE_WINDOW_MS,
+      usageDir: local.usageDir,
+      total: local.usage.total,
+      latestAt: local.usage.latestAt,
+      count: local.usage.summary.count,
+      totalInput: local.usage.summary.totalInput,
+      totalCached: local.usage.summary.totalCached,
+      totalOutput: local.usage.summary.totalOutput,
+      cachedRatio: local.usage.summary.cachedRatio,
+    },
+    selfcheck: { rc: selfcheck.rc, error: selfcheck.error, ...parseDoctorOutput(selfcheck.stdout) },
   }
-  const activeTasks = activeEnvelope.data?.tasks ?? []
-  const failedTasks = failedEnvelope.data?.tasks ?? []
-  const lines = []
-  lines.push(`服务：在线（${mcpUrl()}）`)
-  lines.push(renderDrivers(driverEnvelope.data))
-  lines.push(`在办任务（view=active）：${activeTasks.length} 条`)
-  for (const t of activeTasks.slice(0, 5)) {
-    lines.push(`  - ${t.taskId ?? t.task_id ?? '?'} [${t.status ?? '?'}] ${t.goalTitle ?? t.title ?? ''}`)
+  if (flags.raw || flags.json) {
+    return printRawEnvelope({ ok: true, data: doc })
   }
-  lines.push(`最近失败（近 5 条）：${failedTasks.length} 条`)
-  for (const t of failedTasks.slice(0, 5)) {
-    const fail = t.failureCode ?? t.failure_code
-    lines.push(`  - ${t.taskId ?? t.task_id ?? '?'}${fail ? `（失败码 ${fail}）` : ''}`)
-  }
+  const lines = [
+    ...renderServiceSection(doc.service),
+    renderDrivers(doc.driver),
+    ...renderShiftsSection(doc.active),
+    ...renderPoolSection({ policy: local.policy, policyPath: local.policyPath, records: local.records, inFlight: shifts.running + shifts.awaitingApproval }),
+    renderPumpLine({ lease: local.lease, leasePath: local.leasePath, now }),
+    ...renderUsageSection({ usage: local.usage, usageDir: local.usageDir }),
+    ...renderAlertsSection(doc.failed),
+    ...renderSelfcheckSection({ rc: selfcheck.rc, stdout: selfcheck.stdout, error: selfcheck.error }),
+  ]
   print(lines.join('\n'))
 }
 
@@ -699,7 +1187,11 @@ worker 四拍（无头 agent 干活）：
         stratix_task_fail（会话里正是这条任务时），否则受控停止收尾
 
 运维两件：
-  status [--raw]      一屏：服务在线 + 活跃驱动者 + 在办数 + 最近失败
+  status [--raw] [--json]
+        一屏：服务在线（systemd 属性 / 部署 tag，D10 describe 口径）+ 活跃驱动者 +
+        在途班次 / 队列深度 + 池位 / 泵租约（<dataDir> 策略与租约文件）+
+        L2 usage 近 24h + 最近失败 3 条 + doctor 七项自检速览（--skip-loop，只读不入队）。
+        MCP 三调用之外全走本地文件，零模型调用；--json 同 --raw（机器可读合并信封）
   merge-train […]     转发 scripts/sac-merge-train.mjs（参数透传）
   doctor […]          转发 scripts/sac-doctor.mjs（D12 未合并时明确报错）
 
@@ -707,6 +1199,10 @@ worker 四拍（无头 agent 干活）：
   STRATIX_MCP_URL          MCP 端点（缺省 http://127.0.0.1:7724/mcp）
   STRATIX_SESSION_FILE     会话文件路径（缺省 <cwd>/.stratix/session.json）
   STRATIX_MCP_TIMEOUT_MS   单次请求超时毫秒（缺省 30000）
+  STRATIX_DATA_DIR         引擎数据目录（status 本地读数同源）
+  STRATIX_STATUS_SYSTEMCTL systemctl 可执行文件（status；回落 SAC_RELEASE_SYSTEMCTL）
+  STRATIX_STATUS_DEPLOY    部署检出（status；回落 SAC_RELEASE_DEPLOY）
+  STRATIX_STATUS_DOCTOR    status 自检脚本路径（缺省 scripts/sac-doctor.mjs）
 
 任何失败（连接拒绝 / HTTP 401 / MCP isError / 缺参）都打人话并 exit 1。`
 

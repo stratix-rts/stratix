@@ -1,0 +1,19 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`status 完整版（W7 一屏） MCP 三调用不变 + 本地段全量注入 → 人话一屏（快照）: w7-status-screen 1`] = `
+"服务：在线（<MCP_URL>）
+  systemd：active (running)，NRestarts=0，pid=1234（stratix-autopilot.service）
+  部署：v-w7-snap @ <DEPLOY>
+活跃驱动者：wsp_sandbox → external:xunji（外部编排）
+在办任务（view=active）：1 条 —— 在途班次 0（running 0、awaiting_approval 0）｜队列深度 1（queued）
+  - task_e13_c1 [queued] 写薄 CLI 报告
+池位（策略 2 池，合计 5 位）—— 在办占用 0（running+awaiting_approval）：
+  local     2 位 · worker 2
+  plan-b    3 位 · worker 1
+泵：leader 在位 —— holder=pump-w7，租约至 2023-11-15 06:13:20（已过期 —— 泵可能停摆）
+L2 usage 近 24h：3 条 —— input 3000 / cached 1500（33.3%）/ output 300
+最近失败（近 5 条）：1 条
+  - task_e13_c1（queued）
+自检速览（doctor 七项 --skip-loop）：✅库版本 ✅池配置 ✅账本投影 ✅工具面 ⚠️通道 ❌发版 ✅usage —— ✅ 5 / ⚠️ 1 / ❌ 1（详情：stratix doctor）
+"
+`;
