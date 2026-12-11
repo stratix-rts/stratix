@@ -205,7 +205,7 @@ describe('character_tasks.session_id（steer S1）', () => {
       expect(
         raw.prepare('SELECT session_id, prompt FROM character_tasks WHERE id = ?').get('task_legacy')
       ).toMatchObject({ session_id: null, prompt: '老任务' });
-      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(21);
+      expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v?: number }).v).toBe(22);
       expect(() => db.initialize()).not.toThrow();
       expect(columnNames(raw, 'character_tasks').filter((name) => name === 'session_id')).toHaveLength(1);
     } finally {

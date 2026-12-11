@@ -155,7 +155,7 @@ import { onWorldEvent } from '../../core/bus';
 import type { CommandRejectionPort } from '../../core/command-rejection';
 import type { MissionCompletionGuard } from '../../core/mission';
 import { worldStore, type CoreStore } from '../../core/store';
-import { DEFAULT_TASK_DRIVER } from '../../core/task';
+import { DEFAULT_TASK_DRIVER, type TaskFanoutLimitsProvider } from '../../core/task';
 import {
   DEFAULT_INSTANCE_ID,
   type CharacterView,
@@ -222,6 +222,12 @@ export interface ServiceBootOptions {
    * 缺省 = 泵不推进（行为与 E15 之前逐字一致；单测 / 嵌入式用法走这条）。
    */
   readonly goalRounds?: GoalPumpHooks;
+  /**
+   * 扇出闸的生效上限读口（SAC W1）：透传给 createStratixService → 任务管理器 ——
+   * 带 parent 的入队在 core 入队分支按它给的上限复审。组合根给的闭包读 A2 的调度策略文件
+   * （逐池覆盖）。缺省 = 不注：任务管理器不设闸（行为与 W1 之前逐字一致；单测 / 嵌入式用法走这条）。
+   */
+  readonly fanoutLimitsFor?: TaskFanoutLimitsProvider;
   /** 副驾 transport 注入口；生产缺省为带 agent-file + stream-json 的真实 Kimi。 */
   readonly copilotTransport?: ChatTransportPort;
   /** 专用、已按白名单裁剪的 MCP endpoint；缺省不装常驻会话（嵌入式旧行为）。 */
@@ -545,6 +551,8 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const service = createStratixService({
     store,
     drivers,
+    // 扇出闸（SAC W1）：给了才传 —— 缺席即任务管理器不设闸，入队行为与此前逐字一致。
+    ...(options.fanoutLimitsFor ? { fanoutLimitsFor: options.fanoutLimitsFor } : {}),
     ...(options.onCommandRejected ? { onCommandRejected: options.onCommandRejected } : {}),
     ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
     ...(options.missionCompletionGuard ? { missionCompletionGuard: options.missionCompletionGuard } : {}),

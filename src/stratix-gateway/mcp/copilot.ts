@@ -63,6 +63,11 @@ export const ATLAS_COPILOT_MCP_TOOL_NAMES: readonly string[] = [
   'stratix_goal_get',
   'stratix_goal_propose',
   'stratix_goal_advance',
+  // SAC W4：program 编组三件全开给副驾 —— create 建档、get 只读、advance 聚合推进
+  // （挂叶子 attachTask 是服务面，不占工具位）。顺序 = 注册表里的排序位（29.97 / 29.98 / 29.99）。
+  'stratix_program_create',
+  'stratix_program_get',
+  'stratix_program_advance',
 ];
 
 /** 专用端点在服务端裁掉未授权工具；即使客户端配置被改，也不能越界调用。 */

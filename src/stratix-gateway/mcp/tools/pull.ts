@@ -36,6 +36,14 @@ import type {
   PullClaimOutcome,
   PullTaskResultFailure,
 } from '../../../app/services/task-service';
+import {
+  checkFanout,
+  fanoutTreeFacts,
+  resolveFanoutLimits,
+  type FanoutDecision,
+  type FanoutTreeFacts,
+} from '../../../core/dispatch/fanout-gate';
+import { buildEventPacket } from '../../../core/needs-you/event-packet';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   MAX_REVIEW_FINDINGS,
@@ -68,6 +76,7 @@ import {
   TASK_RISKS,
   type CharacterTask,
   type TaskDeliveryContract,
+  type WorldState,
 } from '../../../core/types';
 import {
   countCodePoints,
@@ -130,6 +139,8 @@ const BARE_NAME_SHAPE = /^[^\s:]+$/u;
 /** core 入队分支拒收时发的 warn Notice 的开头（回读不到任务时据此分辨原因）。 */
 const CORE_REJECTION_CAPACITY_PREFIX = '任务数已达上限';
 const CORE_REJECTION_PROMPT_PREFIXES = ['任务指令过长', '任务指令不能为空'] as const;
+/** core 入队分支的扇出闸拒收（SAC W1）：与工具侧先拒同一句话的开头（文案只有一份出处：core 通知）。 */
+const CORE_REJECTION_FANOUT_PREFIX = '扇出闸拦截';
 
 type Args = Readonly<Record<string, unknown>>;
 
@@ -284,6 +295,83 @@ function enqueueReceipt(task: CharacterTask, title: string) {
   };
 }
 
+/** 扇出闸拦截的全套事实：判定结论 + 树事实 + 生效上限（回执 details 与事件包共用）。 */
+interface FanoutBlock {
+  readonly decision: Extract<FanoutDecision, { action: 'block' }>;
+  readonly facts: FanoutTreeFacts;
+}
+
+/**
+ * 入队口的扇出闸判定（SAC W1）：任务带 parent（mission_id）时，从**当下**状态取树事实，
+ * 按调度策略的生效上限（逐池覆盖，A2 的读取口；宿主没挂策略服务 = 用缺省上限）判放不放。
+ * 不带 parent（含 null）/ 父任务不在名册（存在性先验在它前面报 mission_not_found）⇒ null（不设闸）。
+ * why 判定只在 fanout-gate 一份：MCP 先拒与 core 入队分支的复审是同一套算法，各写一遍必分叉。
+ */
+function fanoutBlockOf(
+  state: WorldState,
+  missionId: string | null,
+  poolHint: readonly string[] | undefined,
+  host: McpHost
+): FanoutBlock | null {
+  if (missionId === null) return null;
+  const policy = host.dispatchPolicy?.get().policy;
+  const limits = resolveFanoutLimits(policy, poolHint);
+  const facts = fanoutTreeFacts(state.missions ?? [], state.tasks ?? [], missionId);
+  if (facts === null) return null;
+  const decision = checkFanout(facts, limits);
+  return decision.action === 'block' ? { decision, facts } : null;
+}
+
+/**
+ * 拦下的入队发一份副驾事件包（D11 管线，kind = fanout_blocked）：火过即忘，写失败不影响回执
+ * （档案口缺席 = stdio 等宿主没有事件面，拒绝照旧，只是不留痕）。
+ */
+function emitFanoutBlockedEvent(
+  host: McpHost,
+  block: FanoutBlock,
+  input: { readonly title: string; readonly spec: string; readonly missionId: string }
+): void {
+  const append = host.copilotEvents?.append;
+  if (!append) return;
+  const packet = buildEventPacket({
+    kind: 'fanout_blocked',
+    title: input.title,
+    spec: input.spec,
+    detail:
+      block.decision.reason === 'depth'
+        ? `父任务 ${input.missionId} 已在第 ${block.facts.depthOfParent} 层，新任务会到第 ${block.facts.depthOfParent + 1} 层（上限 ${block.decision.limit} 层）`
+        : `父任务 ${input.missionId} 下已有 ${block.facts.activeSiblingsOfParent} 个活跃子任务（上限 ${block.decision.limit} 个）`,
+    fanoutReason: block.decision.reason,
+    fanoutLimit: block.decision.limit,
+    fanoutParentId: input.missionId,
+  });
+  void append(packet).catch(() => {
+    // 事件写失败不阻塞主流程（与 goal-service 的 emitEvent 同一口径）；这里没有 logger，静默留待档案口自己报。
+  });
+}
+
+/** 扇出闸拦截的失败信封（details 给全：撞的哪条上限、父任务在哪层、名下几个活跃兄弟）。 */
+function fanoutBlockedError(block: FanoutBlock, missionId: string): McpToolError {
+  const { decision, facts } = block;
+  return new McpToolError(
+    'fanout_blocked',
+    decision.reason === 'depth'
+      ? `任务树深度超上限：父任务在第 ${facts.depthOfParent} 层，这条任务挂上去会到第 ${facts.depthOfParent + 1} 层（上限 ${decision.limit} 层）`
+      : `每层并发超上限：父任务「${missionId}」下已有 ${facts.activeSiblingsOfParent} 个活跃子任务（上限 ${decision.limit} 个）`,
+    {
+      retryable: false,
+      hint: '砍枝或提额：收掉父任务下的活跃子任务、或把任务挂到更浅的父任务（上到根）上；确要放宽就经 stratix_dispatch_policy_set 调高 fanout 上限（details.limit 是撞上的那条），再重新入队',
+      details: {
+        mission_id: missionId,
+        reason: decision.reason,
+        limit: decision.limit,
+        depth_of_parent: facts.depthOfParent,
+        active_siblings: facts.activeSiblingsOfParent,
+      },
+    }
+  );
+}
+
 export const taskEnqueueTool: ToolSpec = {
   name: 'stratix_task_enqueue',
   domain: 'task',
@@ -303,8 +391,10 @@ export const taskEnqueueTool: ToolSpec = {
     '任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。',
     'driver 是入队方的项目活跃驱动者标识（缺省 = 当前 MCP 端点身份）；外部 agent 先用 stratix_driver_claim 显式接管再携同一 driver 入队。',
     'mission_id 给了就把任务挂在那条编组任务上；编组任务不存在时拒收（mission_not_found），零副作用：不建单。',
+    '任务树扇出闸（fanout）：带 mission_id 的入队，深度或每层活跃并发超上限会被拒（fanout_blocked，details 说明撞的是哪条）——',
+    '上限缺省深度 3 层 / 每层 8 个，调度策略的 fanout 段可整体与逐池覆盖；被拦就砍枝（收子任务或挂更浅的父任务）或提额后重试。',
     '错误：invalid_arguments（title / prompt / kind / 标签形状 / 交付合同 / 超时越界、顶层或 delivery 内的未知字段）/',
-    'unknown_label（kind / requires / excludes 不在受控词表，不可重试：先 stratix_label_define）/ driver_not_active（不可重试）/ mission_not_found（不可重试）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。',
+    'unknown_label（kind / requires / excludes 不在受控词表，不可重试：先 stratix_label_define）/ driver_not_active（不可重试）/ mission_not_found（不可重试）/ fanout_blocked（不可重试：任务树扇出超上限，砍枝或提额后再入队）/ task_capacity_exceeded（可重试：在办任务到了上限）/ internal_error。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -436,6 +526,7 @@ export const taskEnqueueTool: ToolSpec = {
     'task_capacity_exceeded',
     'driver_not_active',
     'mission_not_found',
+    'fanout_blocked',
     'internal_error',
   ],
   readOnly: false,
@@ -526,6 +617,15 @@ export const taskEnqueueTool: ToolSpec = {
       });
     }
 
+    // ── 扇出闸先拒（SAC W1，零副作用）：带 parent 的入队，深度 / 每层活跃并发超上限先拒（core 入队分支还会复审）──
+    if (missionId !== null) {
+      const fanoutBlock = fanoutBlockOf(state, missionId, poolHint, host);
+      if (fanoutBlock) {
+        emitFanoutBlockedEvent(host, fanoutBlock, { title, spec: prompt, missionId });
+        throw fanoutBlockedError(fanoutBlock, missionId);
+      }
+    }
+
     // ── 鉴权与容量：与 task_assign 同一把尺（core 入队分支还会再守一次，这里是零副作用的先拒）──
     authorizeDriver(host, driver);
     const capacityScope = scopeOf(state.activeInstanceId);
@@ -583,7 +683,19 @@ export const taskEnqueueTool: ToolSpec = {
             hint: '缩短 prompt（或 title）后重试：需求全文不合规，core 不建单',
           });
         }
-        // 别的拒收（本切片 core 只会因驱动者守门拒 —— 工具层的复查没拦住说明两处口径不一致）：
+        if (coreRejection.text.startsWith(CORE_REJECTION_FANOUT_PREFIX)) {
+          // core 入队分支的扇出闸复审拦下（先拒没拦住 = 先拒与落地之间状态有变，或宿主策略口与 core 口径不一致）：
+          // 按**落地后**的状态重算树事实（与 core 看到的同一拍）回信封；重算不出拦截 = 口径不一致，如实带 core 原话报内部错误。
+          const block = fanoutBlockOf(afterState, missionId, poolHint, host);
+          if (block === null || missionId === null) {
+            throw new McpToolError('internal_error', `入队被 core 扇出闸拒收：${coreRejection.text}`, {
+              hint: '入队口与 core 的扇出闸口径对不上（或判定与落地之间状态有变）：请查服务端日志，别改参数重试',
+            });
+          }
+          emitFanoutBlockedEvent(host, block, { title, spec: prompt, missionId });
+          throw fanoutBlockedError(block, missionId);
+        }
+        // 别的拒收（走到这里 = 驱动者守门拒：工具层的复查没拦住说明两处口径不一致）：
         // 如实带 core 的原话，不谎报成「没人接管」。
         throw new McpToolError('internal_error', `入队被 core 拒收：${coreRejection.text}`, {
           hint: '入队口与 core 的驱动者口径对不上（或 core 新增了拒收条件）：请查服务端日志，别改参数重试',

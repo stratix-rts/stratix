@@ -145,6 +145,8 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     // 工作链（SAC E16）：与 goal 同口径 —— 坏形状的行在 DAO 读口被丢弃，这里只管带回
     //   （衔接判定读的是世界态里的这条链）。
     ...(record.link !== undefined ? { link: record.link } : {}),
+    // program 编组归属（SAC W4）：DAO 读口已滤空值，这里只管带回（program 聚合按它捞叶子）。
+    ...(record.programId !== undefined ? { programId: record.programId } : {}),
     // workspace 只对拉取式任务落盘（task_meta）⇒ 这里带回的也只会是它们的；旧的派单式行照旧不带。
     ...(record.workspace !== undefined ? { workspace: record.workspace } : {}),
   };

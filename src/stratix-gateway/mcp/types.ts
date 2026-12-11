@@ -35,6 +35,7 @@ import type {
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { ProgramService } from '../../app/services/program-service';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
@@ -53,6 +54,7 @@ import type {
   TaskStopOutcome,
 } from '../../app/services/task-service';
 import type { LabelReferenceCount } from '../../core/labels';
+import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, WorldState } from '../../core/types';
@@ -290,6 +292,25 @@ export type McpErrorCode =
   | 'goal_not_found'
   | 'goal_not_climbing'
   | 'goal_evidence_unreadable'
+  /**
+   * program 级 goal 编组的三码（SAC W4，docs/MCP-SPEC.md §2.41–§2.43 / 附录 A）。
+   * why 分三码而不并成一个「program 失败」：三者要给模型**不同的下一步** ——
+   *   program_not_found 是这个 id 没有（先 stratix_program_create 建档 / 换一个）；
+   *   program_not_climbing 是 program 已终态或不可推进（读 details.phase 照实回报，别再聚合）；
+   *   program_evidence_unreadable 是人审证据文件读不了（换一份有效证据重试）。失败信封带 details。
+   */
+  | 'program_not_found'
+  | 'program_not_climbing'
+  | 'program_evidence_unreadable'
+  /**
+   * 扇出闸拦截（SAC W1 · PLATFORM-DESIGN §3.4）：带 parent 的任务入队时，任务树深度或
+   * 每层活跃并发超上限，入队被拒。
+   * why 单列一码而不并进 task_capacity_exceeded：容量是「副本里任务条数到顶」（等一等就能入），
+   *   这一码是「树上这个位置不允许再挂」（等不掉 —— 得砍枝或提额）—— 模型据此去砍掉
+   *   父任务下的枝或调 stratix_dispatch_policy_set 提高上限，而不是原样重试。
+   * 失败信封带 details（mission_id / reason / limit / depth_of_parent / active_siblings）。
+   */
+  | 'fanout_blocked'
   | 'internal_error'
   /**
    * 中央 scope guard 拒绝（SAC A3 · DESIGN §10）：带作用域令牌的调用越出了它绑定的那一个任务 ——
@@ -545,6 +566,24 @@ export interface McpHost {
    * 缺省 = 本进程没有 goal 服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装推进了一轮。
    */
   readonly goalService?: GoalMcpPort;
+  /**
+   * program 级 goal 编组服务（SAC W4）—— `stratix_program_create` / `stratix_program_get` /
+   * `stratix_program_advance` 的唯一落点：create 建档；get 只读快照 + 叶子列表；advance 读
+   * 人审证据（可选）→ 捞叶子 → 聚合裁决 → 落库 + 轨迹。
+   * 权威实现 = app/services/program-service.ts 的 `createProgramService`（组合根创建并挂到两个 host）。
+   * 缺省 = 本进程没有 program 服务（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装聚合了一轮。
+   */
+  readonly programService?: ProgramMcpPort;
+  /**
+   * 副驾事件档案的追加口（SAC D11 管线；W1 扇出闸用）—— 拦下的入队发一份 `fanout_blocked`
+   * 事件包，落 `<dataDir>/copilot-events.jsonl`（`GET /api/copilot-events` 读同一份）。
+   *
+   * why 是端口：档案落盘在 service 进程（dataDir 归它管），协议层与工具层不认识文件；
+   *   生产实现 = 组合根创建的 CopilotEventsArchive（goalService 的 emitEvent 与读口共用同一实例）。
+   * 缺省 = 本进程没有事件档案（stdio 等宿主）⇒ 拒绝照常返回，只是不发事件包（不留痕 ≠ 没拦）。
+   * 契约：append 是 fire-and-forget（调用方 void + 兜底 catch，写失败不改变回执）。
+   */
+  readonly copilotEvents?: { readonly append: (packet: CopilotEventPacket) => Promise<void> };
 }
 
 /**
@@ -552,6 +591,16 @@ export interface McpHost {
  * （describeGoal / proposeGoal / advanceGoal）—— 用 Pick 保持单一事实源，工具层拿不到多余口。
  */
 export type GoalMcpPort = Pick<GoalService, 'describeGoal' | 'proposeGoal' | 'advanceGoal'>;
+
+/**
+ * program 编组服务暴露给 MCP 层的最小面（SAC W4）：结构上就是 app 层 ProgramService 的三口
+ * （createProgram / describeProgram / advanceProgram）—— attachTask 是服务面 / 编组入口缝，
+ * **不进 MCP 端口**（合同工具面三件，挂叶子经服务面）。
+ */
+export type ProgramMcpPort = Pick<
+  ProgramService,
+  'createProgram' | 'describeProgram' | 'advanceProgram'
+>;
 
 /**
  * 一次 MCP 调用的**传输层上下文**（SAC A3）—— 协议层不认识 HTTP / express，传输层只把它需要的

@@ -12,6 +12,14 @@
  */
 
 /**
+ * 扇出闸的上限与策略段形状（SAC W1，PLATFORM-DESIGN §3.4）：类型唯一出处是
+ * core/dispatch/fanout-gate.ts（契约单一事实源 LAW-5）—— 这里只以 import 引用。
+ */
+import type { FanoutLimits, FanoutPolicyFanout } from '../dispatch/fanout-gate';
+
+export type { FanoutLimits, FanoutPolicyFanout };
+
+/**
  * 策略的格式版本。文件里的 version 与它对不上（读不了的旧档或未来格式）按坏文件处理，
  * 不猜着往下读 —— 猜出来的策略会在泵里以没人预料的方式生效。
  */
@@ -118,4 +126,13 @@ export interface DispatchPolicy {
   readonly respectPoolHint: boolean;
   /** 难度 → 够得着的档位。 */
   readonly tierFloor: DispatchPolicyTierFloor;
+  /**
+   * 扇出闸（SAC W1，PLATFORM-DESIGN §3.4；**可选段**）：任务树深度上限与每层并发上限 ——
+   * 超限的入队被拦（fanout_blocked），副驾裁决砍枝或提额。不写 = 用 core/dispatch 的
+   * DEFAULT_FANOUT_LIMITS（缺省深度 3 / 每层 8）；byPool 逐池整组覆盖（哪个池烧得起钱，
+   * 哪个池的闸就可以松 / 紧 —— 池名必须是 pools 里已定义的）。
+   * why 可选而其它段必填：fanout 是 v1 格式的**后加段**，写 fanout 之前落盘的策略文件必须仍然合法
+   * （缺字段不补缺省的纪律只对「写了的段」生效 —— 不写的段走代码里的缺省上限）。
+   */
+  readonly fanout?: FanoutPolicyFanout;
 }

@@ -13,4 +13,4 @@
  *        版本历史见 StratixDatabase.ts 文件头注释）。
  */
 
-export const TARGET_SCHEMA_VERSION = 21;
+export const TARGET_SCHEMA_VERSION = 22;

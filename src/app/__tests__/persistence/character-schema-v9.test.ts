@@ -109,7 +109,7 @@ describe('StratixDatabase schema v9（characters.context_enabled，task_053）',
     const dir = tempDir();
     try {
       const db = await openAndInitialize(dir);
-      expect(versionOf(db)).toBe(21); // v9 断言 +1：新库随目标 schema 走（v17 = task_206 tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）
+      expect(versionOf(db)).toBe(22); // v9 断言 +1：新库随目标 schema 走（v17 = task_206 tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）；v22 = programs 表 + character_tasks 增 program_id 列（SAC W4）
       const cols = columns(db, 'characters');
       expect(cols).toContain('context_enabled');
       // 缺省即开：直接塞一行（走原生 SQL 绕过 DAO 证明 DDL 默认值本身）
@@ -145,7 +145,7 @@ describe('StratixDatabase schema v9（characters.context_enabled，task_053）',
       raw.close();
 
       const db = await openAndInitialize(dir);
-      expect(versionOf(db)).toBe(21); // v9 断言 +1：新库随目标 schema 走（v17 = task_206 tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）
+      expect(versionOf(db)).toBe(22); // v9 断言 +1：新库随目标 schema 走（v17 = task_206 tasks.project_id 退役）；v18 = characters 增 model 列；v19 = character_tasks 增 source / priority / task_meta 列；v20 = character_tasks 增 goal 列（SAC E15）；v21 = character_tasks 增 link 列（SAC E16）；v22 = programs 表 + character_tasks 增 program_id 列（SAC W4）
       expect(columns(db, 'characters')).toContain('context_enabled');
       const row = db.getDatabase()
         .prepare('SELECT context_enabled FROM characters WHERE id = ?')
