@@ -36,6 +36,8 @@ import type {
   TaskRisk,
   TaskSource,
   TaskSpec,
+  // 相位词表（站位投影的 phase 字段用它；@since mission_1796651148231_9）。
+  TaskStatus,
 } from '@stratix/task-engine';
 
 // ============================================================================
@@ -411,7 +413,7 @@ export { MAX_DECOMPOSITION_CHILDREN } from '@stratix/task-engine';
  *   被 cancel（驳回才是它的出口）。
  * **失败不自动重试**：重新派发是用户的显式动作（038 起的派发表单 / 047 的失败重派按钮）。
  */
-export type { TaskStatus } from '@stratix/task-engine';
+export type { TaskStatus };
 
 /**
  * @since v3.25（task_049）计划草稿长度上限。task.plan 随 WorldState.tasks 全量广播
@@ -2277,6 +2279,68 @@ export interface ReplayBeat {
    * why 挂在拍上而不是另开通道：通道即铁律 —— 复用既有 `replay.beat` 通道，不另建总线。
    */
   readonly control?: ReplayControlKind;
+  /**
+   * 站位投影（@since mission_1796651148231_9「unitPoseAt 纯投影与 worldAt(t) 当日回放」）。
+   * 非空 ⇒ 这一拍时刻该角色的站位与相位已经算好（设施锚点 / 手动摆位 / 基地待命位）。
+   * why 挂在拍上：站位投影的实现住在 world（objects/pose-projection），
+   *   而 hud 不能 import world（LAW-1：hud ↔ world 不许互相依赖）——
+   *   站位随拍过总线 ⇒ 契约落在 core（一份真相），实现落在 world（唯一实现）。
+   * why 不是必填：没接投影口的老路径（单测直打 / 未接线的组合根）发拍不带站位，
+   *   消费侧按「有站位用站位、没站位走稳定槽位」裁决。
+   */
+  readonly pose?: UnitPose;
+}
+
+/**
+ * 单位站位的**来源**（@since mission_1796651148231_9）。
+ *   pinned    —— 用户手动摆位（unit_positions 里 pinned=1 的行）⇒ 压过投影；
+ *   projected —— 由当天事件集**纯投影**算出来的（**不落库** —— 位置不是第二份状态）。
+ * why 留两源：手动摆位是用户的显式决定，投影是系统按「任务派到哪座设施」推算的；
+ *   仲裁口径 = 手动压自动（裁决见 world/objects/pose-projection）。
+ */
+export type UnitPoseSource = 'pinned' | 'projected';
+
+/**
+ * 单位在某一时刻的站位 + 相位（@since mission_1796651148231_9）。
+ * 相位走 core 的 TaskStatus 六值（与世界层 TaskPhaseKey 同名同值）—— 不另立词表。
+ */
+export interface UnitPose {
+  /** 世界坐标 x。 */
+  readonly x: number;
+  /** 世界坐标 y。 */
+  readonly y: number;
+  /** 站位来源（pinned = 手动摆位优先于投影）。 */
+  readonly source: UnitPoseSource;
+  /** 相位（TaskStatus 六值）。 */
+  readonly phase: TaskStatus;
+}
+
+/** 带角色的站位（整图快照里的一条）。 */
+export interface CharacterPose extends UnitPose {
+  /** 角色 id。 */
+  readonly characterId: string;
+}
+
+/**
+ * 整图快照的一刻（@since mission_1796651148231_9）—— worldAt(t) 的投影结果。
+ * 谁在哪、在干什么 —— 回放与实时都只读它，不另存一份位置。
+ */
+export interface ReplayPoseSnapshot {
+  /** 这一刻（真实时刻，ms）。 */
+  readonly at: number;
+  /** 在场角色各自的站位与相位（按角色 id 升序 —— 顺序稳定 ⇒ 输出可复现）。 */
+  readonly poses: readonly CharacterPose[];
+}
+
+/**
+ * 60 秒采样的一帧（@since mission_1796651148231_9）。
+ * 帧里的节拍已带那一帧的站位投影（pose）—— 回放化身直接站到投影位置。
+ */
+export interface ReplaySampleFrame {
+  /** 这一帧代表的真实时刻（ms）。 */
+  readonly at: number;
+  /** 这一格里发生的事件（按时刻升序；空 = 这一格没动静）。 */
+  readonly beats: readonly ReplayBeat[];
 }
 
 /**

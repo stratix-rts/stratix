@@ -207,6 +207,12 @@ const INSTANCE_SCOPED_TABLES = [
 const INSTANCE_ID_COLUMN = 'instance_id';
 
 /**
+ * unit_positions 的 pinned 列名（@since mission_1796651148231_9）。
+ * 1 ⇒ 该行是**用户手动摆位**（手动摆位压过投影；投影出来的位置不落库）。
+ */
+const UNIT_POSITIONS_PINNED_COLUMN = 'pinned';
+
+/**
  * role_id 列名（characters 表，design §1.3.2 步 N4a）。
  *
  * 语义：= `.stratix/roster/<role-id>.json` 的角色 id（契约面，M0 的 project-context 已有读取链）
@@ -324,6 +330,8 @@ export class StratixDatabase {
     }
     // task-timeout：纯加列不占新版本号；最新版本老库也要在这里补上，幂等直过新库。
     this.migrateTaskExecutionColumns();
+    // unit_positions 的 pinned 列（@since mission_1796651148231_9）：同样是纯加列、不占版本号。
+    this.migrateUnitPositionPinnedColumn();
     // task-214 契约增补④：task_timeline（纯新表、幂等、不占版本号）—— 最新版本老库也要有。
     this.migrateTaskTimeline();
   }
@@ -952,11 +960,90 @@ export class StratixDatabase {
           x REAL NOT NULL,
           y REAL NOT NULL,
           updated_at INTEGER NOT NULL,
-          instance_id TEXT
+          instance_id TEXT,
+          -- pinned = 1 ⇒ 这行是**用户手动摆位**（手动摆位压过投影，见 world/objects/pose-projection）。
+          -- 投影算出来的位置**不落库** —— 位置不是第二份状态。
+          pinned INTEGER NOT NULL DEFAULT 0
         )
       `);
       log('info', 'Created unit_positions table');
     }
+  }
+
+  /**
+   * unit_positions 补 pinned 列（@since mission_1796651148231_9）—— 纯加列、**不占 schema 版本号**：
+   * 最新版本的老库也要补上（口径仿 migrateTaskExecutionColumns：无条件兜底 + 幂等直过新库）。
+   *
+   * why 默认 0：老库里的那些行全是**旧口径自动写的站位**（投影落库的老做法）⇒ 归「非手动」
+   *   ⇒ 投影压过它们（宁可不压，也不拿陈旧的自动站位压住投影）。
+   */
+  private migrateUnitPositionPinnedColumn(): void {
+    this.ensureUnitPositionsPinnedColumn();
+  }
+
+  /**
+   * 确保 unit_positions 有 pinned 列（幂等；表不存在时交给建表 DDL）。
+   * why 单独一个私有方法：迁移与写路径（markManualUnitPositions）都要它 ——
+   *   DAO 的兜底建表（app/services/persistence/game-save-dao.ts 的 ensureGameSaveTables）
+   *   可能先于本类建表跑，那张表就没有 pinned 列 ⇒ 写之前必须自己兜一次。
+   */
+  private ensureUnitPositionsPinnedColumn(): void {
+    const columns = this.getColumnNames('unit_positions');
+    if (columns.size === 0) return;
+    if (columns.has(UNIT_POSITIONS_PINNED_COLUMN)) return;
+    this.db.exec(
+      `ALTER TABLE unit_positions ADD COLUMN ${UNIT_POSITIONS_PINNED_COLUMN} INTEGER NOT NULL DEFAULT 0`
+    );
+    log('info', 'Added pinned column to unit_positions table');
+  }
+
+  /**
+   * 把给出的站位行标成「用户手动摆位」（@since mission_1796651148231_9）。
+   *
+   * why 在这张表的属主里做，而不是 DAO 里：DAO（app/services/persistence/game-save-dao.ts）
+   *   不在本单的改动面内；而 pinned 的语义是**存档契约**（unit_positions 的表结构）
+   *   ⇒ 归表结构属主（StratixDatabase），DAO 的批量 upsert 照旧写坐标。
+   * why 由调用方决定哪些是手动摆位：调用方是那条写通道的属主（主进程），
+   *   它知道这条通道只走手动摆位（见 game-save-coordinator 的通道口径）。
+   * why 幂等：重复标记同一行没有副作用（UPDATE 写同一个值）。
+   */
+  public markManualUnitPositions(
+    entries: readonly { readonly characterId: string }[]
+  ): void {
+    if (entries.length === 0) return;
+    this.ensureUnitPositionsPinnedColumn();
+    const stmt = this.db.prepare(
+      `UPDATE unit_positions SET ${UNIT_POSITIONS_PINNED_COLUMN} = 1 WHERE character_id = ?`
+    );
+    for (const entry of entries) stmt.run(entry.characterId);
+  }
+
+  /**
+   * 读手动摆位（pinned=1）的行（@since mission_1796651148231_9）。
+   *
+   * why 需要它：投影的仲裁要「手动摆位压过投影」⇒ 手动摆位的行必须读得出来。
+   *   渲染侧目前还拿不到这个标记（DAO 的 SELECT 还没带 pinned 列 —— 见报告的接缝清单），
+   *   这条读口先在存档层立住（主进程 / 单测用）。
+   */
+  public loadManualUnitPositions(): Array<{
+    readonly characterId: string;
+    readonly x: number;
+    readonly y: number;
+    readonly instanceId: string | null;
+  }> {
+    this.ensureUnitPositionsPinnedColumn();
+    const rows = this.db
+      .prepare(
+        `SELECT character_id, x, y, instance_id FROM unit_positions WHERE ${UNIT_POSITIONS_PINNED_COLUMN} = 1`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      characterId: String(row.character_id),
+      x: Number(row.x),
+      y: Number(row.y),
+      instanceId:
+        row.instance_id === null || row.instance_id === undefined ? null : String(row.instance_id),
+    }));
   }
 
   private migrateAgentColumns(): void {
@@ -1795,7 +1882,10 @@ export class StratixDatabase {
         x REAL NOT NULL,
         y REAL NOT NULL,
         updated_at INTEGER NOT NULL,
-        instance_id TEXT
+        instance_id TEXT,
+        -- pinned = 1 ⇒ 用户手动摆位（@since mission_1796651148231_9；手动压过投影）。
+        --   投影算出来的位置不落库（位置是算出来的，不是存出来的第二份状态）。
+        pinned INTEGER NOT NULL DEFAULT 0
       );
 
       -- 角色对话历史表（@since v3.15，task_036）：role ∈ user|assistant|system|error（error 为旧行兼容）；

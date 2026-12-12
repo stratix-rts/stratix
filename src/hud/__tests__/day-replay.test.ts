@@ -244,6 +244,52 @@ describe('回放控制器', () => {
     expect(controller.state.playing).toBe(false);
   });
 
+  test('接了投影口：拖动定位喂那一刻的整图快照（每一拍带站位）', async () => {
+    const { controller, beats } = makeController({
+      projection: {
+        worldAt: (at) => ({
+          at,
+          poses: [
+            { characterId: 'a', x: 10, y: 20, source: 'projected', phase: 'running' },
+          ],
+        }),
+        sample60s: () => [],
+      },
+    });
+    await controller.load();
+    controller.seek(2500);
+    // 化身据此站到投影位置（不再一律站稳定槽位）。
+    expect(beats[1].pose).toEqual({ x: 10, y: 20, source: 'projected', phase: 'running' });
+    expect(beats[2].pose).toEqual({ x: 10, y: 20, source: 'projected', phase: 'running' });
+  });
+
+  test('接了投影口：60 秒模式喂采样帧（画面不变的帧被压掉）', async () => {
+    const { controller, beats, timers } = makeController({
+      projection: {
+        worldAt: (at) => ({ at, poses: [] }),
+        // 三条事件被采样压成一帧（画面没变的那两格不演）。
+        sample60s: () => [
+          {
+            at: 1000,
+            beats: [
+              {
+                at: 1000,
+                kind: 'spawn',
+                characterId: 'a',
+                pose: { x: 1, y: 2, source: 'projected', phase: 'running' },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await controller.load();
+    controller.play();
+    timers.advance(10_000);
+    expect(beats.filter((beat) => beat.kind !== 'reset')).toHaveLength(1);
+    expect(beats[1].pose).toEqual({ x: 1, y: 2, source: 'projected', phase: 'running' });
+  });
+
   test('停播会清掉未触发的定时器（资源必须可清理）', async () => {
     const { controller, timers } = makeController();
     await controller.load();

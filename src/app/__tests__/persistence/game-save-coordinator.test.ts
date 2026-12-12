@@ -342,9 +342,9 @@ describe('coordinator 档案落库（订阅 state 广播）', () => {
 });
 
 describe('coordinator 站位落库（防抖）', () => {
-  it('unit.position 进缓冲，防抖窗口后批量落库；同角色只留最新坐标', async () => {
+  it('自动站位（unit.position）不再落库 —— 投影不落库（位置不是第二份状态）', async () => {
     const { api, store, stopRuntime } = harness();
-    store.setState((s) => ({ ...s, characters: [character()] }));
+    store.setState((s) => ({ ...s, characters: [character()], units: [unit('unit_character_1')] }));
 
     const coordinator = createGameSaveCoordinator({ api, store, debounceMs: 1000 });
     coordinator.start();
@@ -352,6 +352,24 @@ describe('coordinator 站位落库（防抖）', () => {
 
     emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_1', x: 1, y: 2 });
     emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_1', x: 3, y: 4 });
+    jest.advanceTimersByTime(5000);
+
+    expect(api.saveUnitPositions).not.toHaveBeenCalled();
+    expect(coordinator.pendingPositionCount).toBe(0);
+    coordinator.stop();
+    stopRuntime();
+  });
+
+  it('用户手动摆位（unit.move）落库（这条通道只走手动摆位 ⇒ 主进程落 pinned=1）', async () => {
+    const { api, store, stopRuntime } = harness();
+    store.setState((s) => ({ ...s, characters: [character()], units: [unit('unit_character_1')] }));
+
+    const coordinator = createGameSaveCoordinator({ api, store, debounceMs: 1000 });
+    coordinator.start();
+    await flushMicrotasks();
+
+    // 右击移动 = 用户显式指定站位（world 通道的 unit.move）。
+    emitWorldEvent({ type: 'unit.move', unitIds: ['unit_character_1'], x: 500, y: 600 });
     expect(coordinator.pendingPositionCount).toBe(1);
 
     jest.advanceTimersByTime(999);
@@ -359,7 +377,9 @@ describe('coordinator 站位落库（防抖）', () => {
 
     jest.advanceTimersByTime(1);
     expect(api.saveUnitPositions).toHaveBeenCalledTimes(1);
-    expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([{ characterId: 'character_1', x: 3, y: 4 }]);
+    expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([
+      { characterId: 'character_1', x: 500, y: 600 },
+    ]);
     expect(coordinator.pendingPositionCount).toBe(0);
 
     coordinator.stop();
@@ -374,8 +394,8 @@ describe('coordinator 站位落库（防抖）', () => {
     coordinator.start();
     await flushMicrotasks();
 
-    emitWorldEvent({ type: 'unit.position', unitId: 'gateway-unit-7', x: 1, y: 1 });
-    emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_unknown', x: 2, y: 2 });
+    emitWorldEvent({ type: 'unit.move', unitIds: ['gateway-unit-7'], x: 1, y: 1 });
+    emitWorldEvent({ type: 'unit.move', unitIds: ['unit_character_unknown'], x: 2, y: 2 });
     jest.advanceTimersByTime(5000);
 
     expect(api.saveUnitPositions).not.toHaveBeenCalled();
@@ -385,18 +405,20 @@ describe('coordinator 站位落库（防抖）', () => {
 
   it('stop 立即冲刷未落盘的缓冲（页面卸载不丢最后一段站位）', async () => {
     const { api, store, stopRuntime } = harness();
-    store.setState((s) => ({ ...s, characters: [character()] }));
+    store.setState((s) => ({ ...s, characters: [character()], units: [unit('unit_character_1')] }));
 
     const coordinator = createGameSaveCoordinator({ api, store, debounceMs: 1000 });
     coordinator.start();
     await flushMicrotasks();
 
-    emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_1', x: 9, y: 8 });
+    emitWorldEvent({ type: 'unit.move', unitIds: ['unit_character_1'], x: 9, y: 8 });
     coordinator.stop();
     await flushMicrotasks();
 
     expect(api.saveUnitPositions).toHaveBeenCalledTimes(1);
-    expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([{ characterId: 'character_1', x: 9, y: 8 }]);
+    expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([
+      { characterId: 'character_1', x: 9, y: 8 },
+    ]);
     stopRuntime();
   });
 

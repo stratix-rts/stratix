@@ -107,7 +107,7 @@
 import Phaser from 'phaser';
 
 import { emitCommand, emitState, emitWorldEvent, onState, onWorldEvent } from '../../core/bus';
-import { createCharacterManager } from '../../core/character';
+import { createCharacterManager, CHARACTER_UNIT_ID_PREFIX } from '../../core/character';
 import { createMissionManager } from '../../core/mission';
 import { expWeightFor } from '../../core/progression';
 import { scopeOf } from '../../core/project/entity-scope';
@@ -271,7 +271,14 @@ import { REDUCED_MOTION_KEY } from '../../world/motion';
 // 昼夜模式键（@since mission_1796651148230_5）：缺省按系统本地时间，用户偏好可覆盖（world 零 DOM）。
 // 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
 //   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
-import { BUILDING_SIZE, MapBoard } from '../../world/objects/task-building';
+import {
+  sample60s as samplePoses60s,
+  worldAt as worldPoseAt,
+  type ManualPlacement,
+} from '../../world/objects/pose-projection';
+import { BUILDING_SIZE, MapBoard, type MapBuilding } from '../../world/objects/task-building';
+// 站位投影（@since mission_1796651148231_9）：回放化身站哪 = 投影（手动摆位 > 设施锚点 > 基地待命位）。
+//   算法只有一份（world 侧）；hud 不许 import world（LAW-1）⇒ 组合根把实现接给 hud 的回放控制器。
 // 站位种子键（@since v3.3，task_185 / M1-11）：**按副本分区** —— 旧全局键只用于一次性迁移，迁完即删。
 import {
   LEGACY_UNIT_POSITION_SEED_KEY,
@@ -1024,6 +1031,50 @@ async function boot(): Promise<void> {
   // 单位位置累积表（单位 id → 世界坐标）：小地图与快捷键居中共用同一份 ——
   //   位置真相在世界层，组合根是唯一能拿到它的地方（与 task_058 快捷键居中同一口径）。
   const minimapPositions = new Map<string, Point>();
+
+  // ===== 回放投影口（@since mission_1796651148231_9）=====
+  // 回放化身站哪 = **投影**（world/objects/pose-projection）：手动摆位压过设施锚点，
+  //   锚点压过基地待命位。算法只有一份（world 侧），hud 不许 import world（LAW-1）
+  //   ⇒ 组合根在这里把实现接给 hud 的回放控制器（形状见 hud/components/replay/replay-projection）。
+  //
+  // 建筑锚点：用 world 那块对账板（MapBoard）的**同一份输入**（当前副本的 missions + tasks）
+  //   喂一块镜像板 ⇒ 投影出来的锚点与主画布上的建筑严丝合缝（小地图那块板同款口径）。
+  const replayMapBoard = new MapBoard({ bounds: DEFAULT_WORLD_BOUNDS });
+  /** 站位种子（读档给的站位）—— 投影侧的手动摆位来源（见下方 pinned 注）。 */
+  let replayRestoredPositions: ReadonlyMap<string, Point> = new Map();
+  /**
+   * 投影用的手动摆位（pinned=1 的行）。
+   *
+   * ★ 接缝（下一单补，见报告的接缝清单）：存档的**读口**还没带 pinned 列
+   *   （DAO 的 SELECT 不读它 —— app/services/persistence/game-save-dao.ts 不在本单的改动面内）
+   *   ⇒ 渲染侧此刻分不出「这行是用户手动摆的」还是「老口径自动写的」
+   *   ⇒ 一律按**非手动**处理：宁可不压投影，也不拿陈旧的自动站位压住投影。
+   *   读口补上 pinned 之后，这里改成按标记过滤即可（口径只在这一处）。
+   */
+  const replayManualPlacements = (): ManualPlacement[] => {
+    const placements: ManualPlacement[] = [];
+    for (const [unitId, point] of replayRestoredPositions) {
+      if (!unitId.startsWith(CHARACTER_UNIT_ID_PREFIX)) continue;
+      placements.push({
+        characterId: unitId.slice(CHARACTER_UNIT_ID_PREFIX.length),
+        x: point.x,
+        y: point.y,
+        pinned: false,
+      });
+    }
+    return placements;
+  };
+  /** 投影用的建筑锚点（当前副本的对账结果）。 */
+  const replayBuildings = (): readonly MapBuilding[] => {
+    const state = worldStore.getState();
+    const scope = scopeOf(state.activeInstanceId);
+    const missions = (state.missions ?? []).filter(
+      (mission) => scopeOf(mission.instanceId) === scope
+    );
+    const tasks = (state.tasks ?? []).filter((task) => scopeOf(task.instanceId) === scope);
+    return replayMapBoard.sync(missions, tasks).buildings;
+  };
+
   const replayController = createReplayController({
     port: createDayReplayPort({
       baseUrl: serviceBaseUrl,
@@ -1032,6 +1083,19 @@ async function boot(): Promise<void> {
     // why 不复用 task.* 事件：那条通道上有任务执行与落库的订阅者，重演会把今天的活儿再跑一遍。
     emitBeat: (beat) => {
       emitWorldEvent({ type: 'replay.beat', beat });
+    },
+    // 站位投影（@since mission_1796651148231_9）：回放模式喂**整图快照 / 采样帧**，
+    //   每一拍带上那一刻的站位 ⇒ 回放化身站到投影位置（不再一律站稳定槽位）。
+    projection: {
+      worldAt: (at, beats) => {
+        const snapshot = worldPoseAt(at, beats, replayManualPlacements(), replayBuildings());
+        return { at: snapshot.at, poses: snapshot.units };
+      },
+      sample60s: (beats, from, to) =>
+        samplePoses60s(beats, { from, to }, {
+          buildings: replayBuildings(),
+          manualPlacements: replayManualPlacements(),
+        }),
     },
     // 时间戳角标：回放时刻（null = 收角标）。
     setClock: (at) => replayClock.setTime(at),
@@ -1929,6 +1993,8 @@ async function boot(): Promise<void> {
   });
   // 站位种子灌进位置累积表（表本身在上方建 —— 小地图 / 快捷键居中都用它）。
   for (const [unitId, point] of injection.positionsByUnitId) minimapPositions.set(unitId, point);
+  // 站位种子也给回放投影留一份（投影侧的手动摆位来源；口径见上方 replayManualPlacements 的注）。
+  replayRestoredPositions = injection.positionsByUnitId;
 
   // 相机位姿（最近一次 camera.moved）：视口矩形 = 位姿 × 当前视口尺寸。
   //   why 记**位姿**而不是记矩形：窗口 resize / 面板开合时相机的位姿（中心 + 缩放）**不变**，

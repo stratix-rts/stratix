@@ -552,6 +552,13 @@ export function setupIPC() {
       //   「当前是哪个副本」的状态（多一条同步通道 + 一份生命周期），口径会分裂到两个进程。
       //   DAO 层按 COALESCE 语义落库：来件没带归属就**不清**原值。
       upsertUnitPositions(db, entries);
+      // 这条通道**只走手动摆位**（@since mission_1796651148231_9）：投影算出来的站位不落库
+      //   ⇒ 走这条通道的行一律是用户手动摆的位 ⇒ 把 pinned 列落成 1（手动摆位压过投影，
+      //   仲裁口径见 world/objects/pose-projection）。
+      //   why 由主进程盖而不是载荷带：载荷形状不变（老渲染层 / 老测试不受影响），
+      //   而「这条通道只走手动摆位」是**通道级**的事实 —— 归通道的属主（这里）声明。
+      //   why 落库语句放在表结构属主（StratixDatabase）：DAO 那层不在本单的改动面内。
+      getDatabase().markManualUnitPositions(entries);
       return { ok: true };
     } catch (error: any) {
       console.error('[Electron] game:saveUnitPositions failed:', error);

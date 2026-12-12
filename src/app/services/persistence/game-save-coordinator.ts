@@ -2,7 +2,11 @@
  * 文件职责：游戏存档协调器（task_033）—— 渲染侧的持久化编排：
  *   ① 启动恢复：loadSnapshot（IPC → 主进程 DAO）→ 构造「注入 core store 的角色/单位 + 交给战场的站位种子」；
  *   ② 档案落库：订阅 core 广播，characters 数组实质变化时把**变化的档案**存回主进程；
- *   ③ 站位落库：订阅 world 通道的 unit.position 事件，防抖（默认 3s）批量存回主进程。
+ *   ③ 站位落库（@since mission_1796651148231_9 改口径）：**只落用户手动摆位**。
+ *      ★ 投影出来的站位**不再自动落库** —— 位置是**算出来的**（world/objects/pose-projection），
+ *        落库就是第二份状态（库里说他在哪、战场说他在哪，两份会漂）。
+ *      ★ 手动摆位的判据 = world 通道的 unit.move（右击移动 = 用户显式指定站位）；
+ *        落库时带 pinned=1 ⇒ 投影仲裁时**手动压过投影**（见 pose-projection 的仲裁口径）。
  *      ★ 落库时**带上副本归属**（@since v3.3，task_210 / M2-11）：站位是按副本归属的事实，
  *        不带归属的行会被 COALESCE 归回默认沙盒 ⇒ 非沙盒副本读站位读不到。
  * 输入：GameSaveApi（preload 暴露的 IPC 面）、core/bus、core/store。
@@ -23,12 +27,14 @@
  *
  * @since v3.12，task_033；v3.43（task_080 / service-split A4）把纯翻译拆到 character-record.ts，
  *        本文件保留再导出（向后兼容）。
+ * @since mission_1796651148231_9：站位落库口径改为「只落手动摆位 + pinned=1」（自动站位不落库）。
  */
 
 import { onState, onWorldEvent, type Unsubscribe } from '../../../core/bus';
 import { scopeOf } from '../../../core/project/entity-scope';
 import { worldStore, type CoreStore } from '../../../core/store';
 import { type CharacterView } from '../../../core/types';
+import { computeFormationSlots } from '../../../core/unit/formation';
 
 import {
   buildRestoreInjection,
@@ -66,6 +72,9 @@ export interface GameSaveApi {
    * ★ 条目可带 `instanceId`（@since v3.3，task_210 / M2-11）：副本归属随条目一起落库
    *   （主进程那层拿不到副本归属 —— 归属由渲染侧在**事件到达时**盖上，见 start 里的说明）。
    *   不带 = 未归属 ⇒ 行落 NULL（步 N2 的 COALESCE 口径归默认沙盒）。
+   * ★ 这条通道**只走手动摆位**（@since mission_1796651148231_9）：投影出来的站位不落库，
+   *   所以走这条通道的行一律是用户手动摆的位 ⇒ 主进程把落库的行标成 pinned=1
+   *   （手动摆位压过投影，仲裁口径见 world/objects/pose-projection）。
    */
   saveUnitPositions(entries: readonly PersistedUnitPosition[]): Promise<GameSaveWriteResult>;
 }
@@ -115,14 +124,14 @@ export interface GameSaveCoordinator {
    */
   restore(): Promise<RestoreInjection>;
   /**
-   * 接上两条订阅（档案 diff 落库 + 站位防抖落库）。必须在 restore 注入**之后**调：
+   * 接上两条订阅（档案 diff 落库 + 手动站位防抖落库）。必须在 restore 注入**之后**调：
    * 先订阅后注入的话，注入那批档案会被 diff 当成"新变化"整批回写一遍（无害但白费 IPC）。
    * 返回 stop；重复 start 是 no-op。
    */
   start(): () => void;
   /** 退订 + 立即冲刷未落盘的站位缓冲（尽力而为，失败只警告）。 */
   stop(): void;
-  /** 仅供单测观测：当前缓冲里待落库的站位数。 */
+  /** 仅供单测观测：当前缓冲里待落库的**手动摆位**条数。 */
   readonly pendingPositionCount: number;
 }
 
@@ -135,7 +144,12 @@ export function createGameSaveCoordinator(options: GameSaveCoordinatorOptions): 
   // 按「同 id 比引用」diff，只把真变了的那几条送去 IPC（全量回写既慢也会把 created_at 语义搅浑）。
   const knownCharacters = new Map<string, CharacterView>();
   let lastCharactersRef: readonly CharacterView[] = [];
-  // 站位缓冲：characterId → 最新坐标（同一单位高频上报只留最后一个）。
+  /**
+   * 待落库的**手动摆位**（characterId → 条目）。
+   * 只有被 unit.move（右击移动 = 用户显式指定站位）认领过的坐标才进这里
+   * ⇒ 走这条通道的行全是用户摆的位（主进程据此把 pinned 列落成 1），
+   *   投影算出来的站位一律不落库。
+   */
   const positionBuffer = new Map<string, PersistedUnitPosition>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
@@ -211,25 +225,36 @@ export function createGameSaveCoordinator(options: GameSaveCoordinatorOptions): 
     });
 
     const offWorld = onWorldEvent((event) => {
-      if (event.type !== 'unit.position') return;
-      const characterId = characterIdFromUnitId(event.unitId);
-      // 非角色单位（无前缀）或台账外单位不入库：unit_positions 的键必须是真实角色。
-      if (characterId === null || !knownCharacters.has(characterId)) return;
-      // 副本归属（@since v3.3，task_210 / M2-11）：站位是**按副本归属的事实** ⇒ 落库要带归属，
-      //   否则该行会被 COALESCE 归回默认沙盒 ⇒ 非沙盒副本读站位读不到。
-      //   why 在**事件到达时**取归属（不是落库时）：防抖窗口（默认 3s）里可能切副本
-      //   ⇒ 落库那一刻再取会把上一副本的坐标盖上下一副本的归属。
-      //   why 归属源 = 当前活跃副本（store.activeInstanceId）：与 M1 桥接层的过滤同源
-      //   （world/bridge/bus-adapter.ts 的 currentScope = scopeOf(state.activeInstanceId)）。
-      const instanceId = writeSideInstanceId(scopeOf(store.getState().activeInstanceId));
-      positionBuffer.set(characterId, {
-        characterId,
-        x: event.x,
-        y: event.y,
-        // 默认沙盒 ⇒ 不带这个键（行保持 NULL ⇒ 沙盒路径与写侧补齐前逐字节一致）。
-        ...(instanceId ? { instanceId } : {}),
-      });
-      scheduleFlush();
+      // 站位落库的唯一入口 = **用户手动摆位**（world 通道的 unit.move = 右击移动）。
+      // why 不再订阅 unit.position 自动落库（@since mission_1796651148231_9）：
+      //   unit.position 既是投影/编队落位的结果，也是手动移动的结果 —— 自动落库 = 第二份状态
+      //   （库里说他在哪、战场说他在哪，两份会漂）。位置改成**算出来的**（world/objects/pose-projection），
+      //   库里只留用户手动摆的位（pinned=1），仲裁时手动压过投影。
+      if (event.type !== 'unit.move') return;
+      // 落位口径与 runtime 的 applyUnitMove 完全一致（同一个纯函数 computeFormationSlots）
+      //   ⇒ 存下来的就是屏幕上看到的终值（不另写一份布局口径）。
+      const known = new Set(store.getState().units.map((unit) => unit.id));
+      const ordered = event.unitIds.filter((unitId) => known.has(unitId));
+      for (const slot of computeFormationSlots(ordered, { x: event.x, y: event.y })) {
+        const characterId = characterIdFromUnitId(slot.unitId);
+        // 非角色单位（无前缀）或台账外单位不入库：unit_positions 的键必须是真实角色。
+        if (characterId === null || !knownCharacters.has(characterId)) continue;
+        // 副本归属（@since v3.3，task_210 / M2-11）：站位是**按副本归属的事实** ⇒ 落库要带归属，
+        //   否则该行会被 COALESCE 归回默认沙盒 ⇒ 非沙盒副本读站位读不到。
+        //   why 在**事件到达时**取归属（不是落库时）：防抖窗口（默认 3s）里可能切副本
+        //   ⇒ 落库那一刻再取会把上一副本的坐标盖上下一副本的归属。
+        //   why 归属源 = 当前活跃副本（store.activeInstanceId）：与 M1 桥接层的过滤同源
+        //   （world/bridge/bus-adapter.ts 的 currentScope = scopeOf(state.activeInstanceId)）。
+        const instanceId = writeSideInstanceId(scopeOf(store.getState().activeInstanceId));
+        positionBuffer.set(characterId, {
+          characterId,
+          x: slot.x,
+          y: slot.y,
+          // 默认沙盒 ⇒ 不带这个键（行保持 NULL ⇒ 沙盒路径与写侧补齐前逐字节一致）。
+          ...(instanceId ? { instanceId } : {}),
+        });
+      }
+      if (positionBuffer.size > 0) scheduleFlush();
     });
 
     stops = [

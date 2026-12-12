@@ -28,7 +28,7 @@ import * as path from 'path';
 import { emitWorldEvent, resetBus } from '@/core/bus';
 import { createCoreRuntime } from '@/core/runtime';
 import { createStore } from '@/core/store';
-import { DEFAULT_INSTANCE_ID, type CharacterView } from '@/core/types';
+import { DEFAULT_INSTANCE_ID, type CharacterView, type UnitView } from '@/core/types';
 import { Database } from '@/stratix-database/sqlite-adapter';
 
 import {
@@ -154,6 +154,11 @@ function character(): CharacterView {
   };
 }
 
+/** 一个够用的单位（手动摆位要过「单位在册」这一关）。 */
+function unit(id: string): UnitView {
+  return { id, name: id, status: 'idle', missionId: null, power: 0 };
+}
+
 /** 真总线 + 真 runtime：store.setState 的变更必须经 runtime 广播才能到协调器（与生产同链路）。 */
 function harness(): {
   api: GameSaveApi & { saveUnitPositions: jest.Mock };
@@ -191,12 +196,18 @@ describe('渲染侧：站位落库带上副本归属（task_210 / M2-11）', () 
     const { api, store, stopRuntime } = harness();
 
     // ===== 非沙盒副本 A：写出的站位必须带 A 的归属 =====
-    store.setState((s) => ({ ...s, activeInstanceId: INSTANCE_A, characters: [character()] }));
+    store.setState((s) => ({
+      ...s,
+      activeInstanceId: INSTANCE_A,
+      characters: [character()],
+      units: [unit('unit_character_1')],
+    }));
     const coordinator = createGameSaveCoordinator({ api, store, debounceMs: 1000 });
     coordinator.start();
     await flushMicrotasks();
 
-    emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_1', x: 3, y: 4 });
+    // 手动摆位（unit.move = 右击移动）才落库（@since mission_1796651148231_9：投影不落库）。
+    emitWorldEvent({ type: 'unit.move', unitIds: ['unit_character_1'], x: 3, y: 4 });
     jest.advanceTimersByTime(1000);
     expect(api.saveUnitPositions).toHaveBeenCalledTimes(1);
     expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([
@@ -211,7 +222,7 @@ describe('渲染侧：站位落库带上副本归属（task_210 / M2-11）', () 
     sandboxCoordinator.start();
     await flushMicrotasks();
 
-    emitWorldEvent({ type: 'unit.position', unitId: 'unit_character_1', x: 5, y: 6 });
+    emitWorldEvent({ type: 'unit.move', unitIds: ['unit_character_1'], x: 5, y: 6 });
     jest.advanceTimersByTime(1000);
     expect(api.saveUnitPositions).toHaveBeenCalledTimes(1);
     expect(api.saveUnitPositions.mock.calls[0]?.[0]).toEqual([
