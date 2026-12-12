@@ -514,6 +514,14 @@ export async function startGatewayService(
    *   挂上只是让两个端点的数据面保持同一份（将来开白名单不必再补接线）。
    */
   const taskService = service.taskService;
+  /**
+   * 限流熔断器的只读快照口（@since task_1797090875678_1）—— 派单**受理前**的熔断前置拒绝用。
+   *
+   * why 接的是**执行环**（app 层 task-service）：熔断器就在那儿（它握着 transport 的准入），
+   *   `rateLimitSnapshot()` 是它唯一的只读投影 —— 同一份真相，不另造一份。
+   *   没接执行环的宿主 ⇒ 不挂这个键 ⇒ 派单行为逐字不变。
+   */
+  const rateLimitSnapshot = taskService ? () => taskService.rateLimitSnapshot() : undefined;
   const pullClaims = taskService
     ? {
         claimPullTask: (request: Parameters<typeof taskService.claimPullTask>[0]) =>
@@ -605,6 +613,9 @@ export async function startGatewayService(
     // 残单收编口（task_1797086285215_18）：status / cancel 在世界态里找不到这条任务时，
     //   从账本把它收编进来（三口径对齐：list 看得见 ⇒ status / cancel / world_snapshot 也看得见）。
     adoptResidualTask: booted.adoptResidualTask,
+    // 熔断快照读口（task_1797090875678_1）：派单受理前的熔断前置拒绝据此生效
+    //   （通道冷却中 ⇒ 拒收 + retryAfterMs，零副作用）；没接执行环 ⇒ 不挂这个键。
+    ...(rateLimitSnapshot ? { rateLimitSnapshot } : {}),
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -646,6 +657,9 @@ export async function startGatewayService(
     // 残单收编口（task_1797086285215_18）：副驾端点与公共端点同一把尺子（副驾白名单里也有
     //   stratix_task_status / stratix_task_cancel —— 不挂这个键 ⇒ 副驾端点仍会撞 task_not_found）。
     adoptResidualTask: booted.adoptResidualTask,
+    // 熔断快照读口（task_1797090875678_1）：副驾端点与公共端点同一把尺子（副驾白名单里也有
+    //   stratix_task_assign —— 不挂这个键 ⇒ 副驾端点的派单照样受理一条注定秒失败的单）。
+    ...(rateLimitSnapshot ? { rateLimitSnapshot } : {}),
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

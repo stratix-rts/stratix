@@ -52,6 +52,7 @@ import type {
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskRateLimitSnapshot,
   TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
@@ -436,6 +437,16 @@ export interface McpHost {
    * 组合根的权威实现 = service/boot.ts 的 `resolveCharacter`（与派单 cwd 同一把尺子）。
    */
   readonly findCharacterRecord?: (characterId: string) => CharacterView | undefined;
+  /**
+   * **限流熔断器的只读快照**（@since task_1797090875678_1）—— 派单**受理前**的熔断前置拒绝用。
+   *
+   * why 是端口：熔断器住在 app 层 task-service（`rateLimitSnapshot()` 是它唯一的只读面），
+   *   MCP 工具层不碰 app 层 ⇒ 组合根（src/stratix-gateway/index.ts）把那份快照原样递进来。
+   *   判据见 tools/breaker-gate.ts（与 app 层 `admit` 同一口径，**只读**）。
+   *
+   * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
+   */
+  readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
   /**
    * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
    * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`
