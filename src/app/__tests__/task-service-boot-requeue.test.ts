@@ -26,8 +26,14 @@ import type { SpawnOptions, TransportEvent } from '../services/cli-transport/tra
 import {
   createTaskService,
   TEAM_PLAN_EVALUATION_TASK_PREFIX,
+  type RestartResumeMarker,
   type TaskTransportFactory,
 } from '../services/task-service';
+import type {
+  TaskWorkspaceLease,
+  TaskWorkspaceLeaseRef,
+  TaskWorkspaceLifecycle,
+} from '../services/task-workspace-lifecycle';
 
 // ============================================================================
 // 夹具
@@ -64,6 +70,7 @@ const T0 = 1_700_000_000_000;
 interface SpawnRecord {
   readonly prompt: string;
   readonly kind: AgentKind;
+  readonly options?: SpawnOptions;
 }
 
 type Script = (record: SpawnRecord) => AsyncGenerator<TransportEvent>;
@@ -97,7 +104,7 @@ function makeFactory(scripts: Script[]): { factory: TaskTransportFactory; calls:
   let index = 0;
   const factory: TaskTransportFactory = (kind: AgentKind) => ({
     spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
-      const record: SpawnRecord = { prompt, kind };
+      const record: SpawnRecord = { prompt, kind, options };
       calls.push(record);
       const script = scripts[Math.min(index, scripts.length - 1)];
       index += 1;
@@ -112,6 +119,7 @@ interface HarnessOptions {
   readonly scripts?: Script[];
   /** getState 的 tasks 覆盖（③：模拟老快照 / 裁剪态的 tasks 缺省）。 */
   readonly tasks?: () => Pick<WorldState, 'tasks'>['tasks'];
+  readonly workspaceLifecycle?: TaskWorkspaceLifecycle;
 }
 
 interface Harness {
@@ -127,6 +135,7 @@ interface Harness {
   seed(characterId: string, prompt: string, patch?: { readonly idempotencyKey?: string }): CharacterTask;
   setClock(at: number): void;
   statusOf(taskId: string): CharacterTask['status'] | undefined;
+  markResume(taskId: string, marker: RestartResumeMarker): void;
 }
 
 let clock = 0;
@@ -158,6 +167,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     createTransport: factory,
     taskManager: manager,
     logger: (line) => lines.push(line),
+    ...(options.workspaceLifecycle ? { workspaceLifecycle: options.workspaceLifecycle } : {}),
   });
   return {
     service,
@@ -177,6 +187,14 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       clock = at;
     },
     statusOf: (taskId) => store.getState().tasks?.find((task) => task.id === taskId)?.status,
+    markResume: (taskId, marker) => {
+      store.setState((state) => ({
+        ...state,
+        tasks: state.tasks?.map((task) => task.id === taskId
+          ? Object.assign({}, task, { restartResume: marker })
+          : task),
+      }));
+    },
   };
 }
 
@@ -406,5 +424,104 @@ describe('TaskService.requeueOnBoot：开机把合法 queued 任务重新交给�
     expect(h.calls[1]?.prompt).toContain('后排的那条');
     await waitFor(() => h.statusOf(second.id) === 'completed', '第二条收尾');
     expect(h.calls).toHaveLength(2);
+  });
+
+  it('S2：带 restartResume 的主轮按落库 session 续接；无标记任务仍逐字传 null', async () => {
+    const h = makeHarness();
+    const resumed = h.seed('ch-a', '重启后续接');
+    const fresh = h.seed('ch-a', '普通首发');
+    h.markResume(resumed.id, { sessionId: 'session-resume', interruptedAt: T0 });
+    h.start();
+
+    h.service.requeueOnBoot();
+    await waitFor(
+      () => [resumed, fresh].every((task) => h.statusOf(task.id) === 'completed'),
+      '续接与普通任务都收尾',
+    );
+
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[0]?.options?.sessionId).toBe('session-resume');
+    expect(h.calls[1]?.options?.sessionId).toBeNull();
+  });
+
+  it('S2：续接租约恢复成功 ⇒ 同一 cwd / 分支块 / session，绝不 prepare 新工作区', async () => {
+    const ref: TaskWorkspaceLeaseRef = {
+      taskId: '',
+      directory: '/data/task-workspaces/task/worktree',
+      branch: 'stratix/task',
+      baseCommit: 'base-commit',
+      executionEnvironment: { dataDir: '/data/execution/data', logDir: '/data/execution/logs' },
+    };
+    const lease: TaskWorkspaceLease = {
+      cwd: ref.directory,
+      branch: ref.branch,
+      baseCommit: ref.baseCommit,
+      executionEnvironment: ref.executionEnvironment,
+      reviewDelivery: async () => null,
+      settle: async () => ({
+        directory: ref.directory,
+        branch: ref.branch,
+        headCommit: 'head-commit',
+        retained: true,
+        artifactDirectory: null,
+      }),
+    };
+    const prepare = jest.fn(async (): Promise<TaskWorkspaceLease> => {
+      throw new Error('续接不得新建工作区');
+    });
+    const restore = jest.fn(async () => lease);
+    const h = makeHarness({ workspaceLifecycle: { prepare, restore } });
+    const resumed = h.seed('ch-a', '恢复同一工作区');
+    const marker = { ...ref, taskId: resumed.id };
+    h.markResume(resumed.id, {
+      sessionId: 'session-workspace',
+      interruptedAt: T0,
+      workspaceLeaseRef: marker,
+    });
+    h.start();
+
+    h.service.requeueOnBoot();
+    await waitFor(() => h.statusOf(resumed.id) === 'completed', '恢复租约后收尾');
+
+    expect(restore).toHaveBeenCalledWith(marker);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(h.calls[0]?.options).toMatchObject({
+      sessionId: 'session-workspace',
+      cwd: ref.directory,
+      executionEnvironment: ref.executionEnvironment,
+    });
+    expect(h.calls[0]?.prompt).toContain(ref.directory);
+    expect(h.calls[0]?.prompt).toContain(ref.branch);
+  });
+
+  it('S2：续接租约恢复不了 ⇒ 零 transport spawn，任务诚实 failed 且原因可读', async () => {
+    const prepare = jest.fn(async (): Promise<TaskWorkspaceLease> => {
+      throw new Error('不应新建工作区');
+    });
+    const restore = jest.fn(async (): Promise<TaskWorkspaceLease | null> => null);
+    const h = makeHarness({ workspaceLifecycle: { prepare, restore } });
+    const resumed = h.seed('ch-a', '租约已经找不回');
+    const ref: TaskWorkspaceLeaseRef = {
+      taskId: resumed.id,
+      directory: '/missing/worktree',
+      branch: 'stratix/missing',
+      baseCommit: 'base-commit',
+      executionEnvironment: {},
+    };
+    h.markResume(resumed.id, {
+      sessionId: 'session-lost-workspace',
+      interruptedAt: T0,
+      workspaceLeaseRef: ref,
+    });
+    h.start();
+
+    h.service.requeueOnBoot();
+    await waitFor(() => h.statusOf(resumed.id) === 'failed', '恢复失败收尾');
+
+    expect(h.calls).toHaveLength(0);
+    expect(prepare).not.toHaveBeenCalled();
+    const failed = h.store.getState().tasks?.find((task) => task.id === resumed.id);
+    expect(failed?.output).toContain('工作区登记不一致或已回收');
+    expect(failed?.output).toContain('/missing/worktree');
   });
 });

@@ -3,7 +3,7 @@
  *   实现（instance-loader.ts）提供两件有 IO 的零件：
  *   ① 路径可达性判定（`nodePathExists`）；
  *   ② 实例数据源（`createSqliteInstanceDataSource`）—— 恢复前先把本副本的孤儿 running
- *      任务对账为 failed（对账实现住在本文件的 `reconcileOrphanedTasks`，开机恢复也用它），
+ *      任务对账为 queued 待续或 failed（对账实现住在本文件的 `reconcileOrphanedTasks`，开机恢复也用它），
  *      再从**真实的 SQLite 行**读出 characters / units / sessions / tasks，
  *      配上**内存态**的 missions，整份交给 store。
  * 输入：一个 better-sqlite3 兼容的数据库连接（SqliteDatabaseLike）+ mission 来源口。
@@ -14,7 +14,7 @@
  *      库里没有 instance_id 列，行按「全局行」进出（默认沙盒 = 现有全部数据）；
  *   3. 造数据 —— 读不到就是读不到（空集合），不编造角色 / 任务 / 会话；
  *   4. 直接写 store —— 内存态仍只由端口实现经 store.replaceEntities 落（一次写入一次广播）；
- *      这里唯一的写是 SQLite 孤儿任务终态对账（对账件自己的写），不重跑任务、不发执行事件。
+ *      这里唯一的写是 SQLite 孤儿任务对账（对账件自己的写），不执行任务、不发执行事件。
  *
  * why 行 → 视图的翻译住在这里而不是 DAO：DAO 只搬数据（行 ↔ 持久化记录），
  *   「持久化记录 ↔ core 视图」是**core 契约的形状**，归 app 层的翻译件（与 character-record.ts 同源纪律）。
@@ -40,7 +40,9 @@
  * @since v3.3（task_179 / M1-05）。
  */
 
+import { execFile } from 'child_process';
 import { existsSync } from 'fs';
+import path from 'path';
 
 import { MAX_CHARACTERS_PER_INSTANCE } from '../../../core/capacity';
 import { toCharacterUnit } from '../../../core/character';
@@ -62,6 +64,12 @@ import {
   type TaskArtifactRescue,
 } from '../task-artifact-rescue';
 import { parseTaskArtifactsJson } from '../task-artifacts';
+import type { RestartResumeMarker } from '../task-service';
+import type { TaskWorkspaceLeaseRef } from '../task-workspace-lifecycle';
+import {
+  readTaskWorkspaceRegistry,
+  type TaskWorkspaceRegistryEntry,
+} from '../task-workspace-lifecycle-node';
 
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
@@ -195,8 +203,8 @@ export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
 // ============================================================================
 
 /**
- * **启动恢复时的孤儿 running 任务对账**（task_243）——
- *   把「执行进程已随 service 消失」的 running 任务行落成**既有 failed 终态**。
+ * **启动恢复时的孤儿 running 任务对账**（task_243；S2 分流）——
+ *   session、工作区与现场占用三类证据齐全时转既有 queued 待续，否则落既有 failed。
  *
  * 为什么住在 node 侧这个既有文件里（而不是另起一件）：对账是**启动恢复**的义务，
  *   不是「读某副本」的副作用 —— 开机是大厅态（activeInstanceId = null），
@@ -205,17 +213,14 @@ export function toSessionRecord(record: PersistedSessionRecord): SessionRecord {
  *   两个调用方（开机恢复 / 进副本读口）共用这一份实现 ⇒ 口径不会漂移。
  *
  * 禁止事项：
- *   1. 重新入队 / 调用 transport —— 进程已消失，任务**绝不自动重跑**（task_164 合同）；
- *   2. 发明新状态词 —— 复用既有 failed 终态（status='failed'），失败原因写进 output；
+ *   1. 调用 transport —— 对账只改库行与 task_meta；证据齐全也只转 queued，由既有泵续接
+ *      （设计 B1 改写 task_164 的「绝不重新入队」，续接不是盲目重跑）；
+ *   2. 发明新状态词 / 失败分类码 —— 只用 queued / failed，失败仍带 S1 的「重启中断：」前缀；
  *   3. 碰 queued / completed / failed / cancelled —— 只有 running 是孤儿；
- *   4. 把「保存现场」当前置 —— 现场保存是旁路：它坏了也必须把任务落成 failed；
+ *   4. 证据不齐仍重派 —— session、工作区或占用证据任一缺失都诚实 failed 并写明缺口；
  *   5. 跨副本改写 —— 每条行只在自己的副本里收尾（instance_id 原样保留）。
  *
- * ============ 两段式：终态先落，现场后补 ============
- *   ① **同步段**（无 await）：先把 running 行落成 failed（output=中断原因、endedAt=now）。
- *      调用方在同一个同步块里就能看到终态 —— 开机那一刻库里不该再有「进程已死却仍 running」的行。
- *   ② **异步段**（现场保存）：git 现场是 IO，不能挡住终态；保存完把现场位置**追加**进 output。
- *      两段写的是同一行、同一 endedAt ⇒ 幂等（重复对账不会改写终态时间）。
+ * 工作区与分支证据需要异步只读 IO；failed 行的现场保存仍是旁路，保存失败不改写对账结论。
  */
 
 export interface OrphanTaskReconcileOptions {
@@ -239,7 +244,7 @@ export interface OrphanTaskReconcileOptions {
   /** 现场保存件（缺省 = 不保存现场）。 */
   readonly rescueTaskArtifacts?: TaskArtifactRescue;
   /**
-   * 任务账本投影同步口（SAC FIX6 · L1-M1）：对账把 running 行落成 failed 的**每一次 upsert**
+   * 任务账本投影同步口（SAC FIX6 · L1-M1）：对账改写 running 行的**每一次 upsert**
    *   之后**同调用**一次 —— 让账本 md 跟上这次写。why 必须注入：本对账直接写 DAO（不经
    *   storage.persistTask）⇒ 修前这条写路径漏同步，投影永远停在旧相位（L1-M1 反例）。
    * fire-and-forget：投影失败绝不影响对账主路径（注入件自吞错误；组合根给的是
@@ -253,17 +258,177 @@ export interface OrphanTaskReconcileOptions {
 }
 
 export interface OrphanTaskReconcileResult {
-  /** 对账成 failed 的行数。 */
+  /** 对账成 failed 的行数（保留既有调用方口径）。 */
   readonly reconciled: number;
-  /** 被对账的任务 id（审计 / 日志用）。 */
+  /** 对账成 failed 的任务 id（保留既有调用方口径）。 */
   readonly taskIds: readonly string[];
+  /** 证据齐全、转 queued 待续的行数；旧调用方的降级结果可缺省。 */
+  readonly requeued?: number;
+  /** 转 queued 待续的任务 id；旧调用方的降级结果可缺省。 */
+  readonly requeuedTaskIds?: readonly string[];
+}
+
+export const RESTART_RESUME_TASK_META_KEY = 'restartResume';
+export const RESTART_EVIDENCE_GAP_TASK_META_KEY = 'restartEvidenceGap';
+
+const RESTART_REQUEUE_LOG_MAX_IDS = 20;
+
+type TaskMeta = Record<string, unknown>;
+
+function readTaskMeta(db: SqliteDatabaseLike, taskId: string): TaskMeta {
+  const row = db.prepare('SELECT task_meta FROM character_tasks WHERE id = ?').get(taskId) as
+    | { task_meta?: unknown }
+    | undefined;
+  if (typeof row?.task_meta !== 'string' || row.task_meta.length === 0) return {};
+  try {
+    const parsed: unknown = JSON.parse(row.task_meta);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as TaskMeta
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function updateTaskMeta(
+  db: SqliteDatabaseLike,
+  taskId: string,
+  update: (meta: TaskMeta) => TaskMeta
+): void {
+  const next = update({ ...readTaskMeta(db, taskId) });
+  db.prepare('UPDATE character_tasks SET task_meta = ? WHERE id = ?').run(
+    Object.keys(next).length > 0 ? JSON.stringify(next) : null,
+    taskId
+  );
+}
+
+function upsertTaskPreservingUnknownMeta(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
+  const original = readTaskMeta(db, record.id);
+  upsertTask(db, record);
+  updateTaskMeta(db, record.id, (current) => ({ ...original, ...current }));
+}
+
+function isLeaseRef(value: unknown): value is TaskWorkspaceLeaseRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const ref = value as Partial<TaskWorkspaceLeaseRef>;
+  return typeof ref.taskId === 'string' && typeof ref.directory === 'string' &&
+    typeof ref.branch === 'string' && typeof ref.baseCommit === 'string' &&
+    typeof ref.executionEnvironment === 'object' && ref.executionEnvironment !== null;
+}
+
+function parseRestartResumeMarker(value: unknown): RestartResumeMarker | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const marker = value as Partial<RestartResumeMarker>;
+  if (typeof marker.sessionId !== 'string' || marker.sessionId.length === 0) return null;
+  if (typeof marker.interruptedAt !== 'number' || !Number.isFinite(marker.interruptedAt)) return null;
+  if (marker.workspaceLeaseRef !== undefined && !isLeaseRef(marker.workspaceLeaseRef)) return null;
+  return {
+    sessionId: marker.sessionId,
+    interruptedAt: marker.interruptedAt,
+    ...(marker.workspaceLeaseRef ? { workspaceLeaseRef: marker.workspaceLeaseRef } : {}),
+  };
+}
+
+function withRestartResumeMarker(record: PersistedTaskRecord, db: SqliteDatabaseLike): CharacterTask {
+  const marker = parseRestartResumeMarker(readTaskMeta(db, record.id)[RESTART_RESUME_TASK_META_KEY]);
+  const task = toCharacterTask(record);
+  return marker ? Object.assign(task, { restartResume: marker }) : task;
+}
+
+function runGit(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', ['-C', cwd, ...args], {
+      timeout: 10_000,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+  });
+}
+
+function workspaceDataDir(taskId: string, cwd: string): string | null {
+  const taskDirectory = path.dirname(cwd);
+  const workspacesDirectory = path.dirname(taskDirectory);
+  if (path.basename(cwd) !== 'worktree' || path.basename(taskDirectory) !== taskId ||
+      path.basename(workspacesDirectory) !== 'task-workspaces') return null;
+  return path.dirname(workspacesDirectory);
+}
+
+interface WorkspaceEvidence {
+  readonly leaseRef: TaskWorkspaceLeaseRef | null;
+  readonly missing: readonly string[];
+}
+
+async function inspectWorkspaceEvidence(
+  task: PersistedTaskRecord,
+  options: OrphanTaskReconcileOptions
+): Promise<WorkspaceEvidence> {
+  let cwd: string | undefined;
+  try {
+    cwd = await options.resolveCwd?.(task);
+  } catch {
+    return task.workspace
+      ? { leaseRef: null, missing: ['工作区登记缺'] }
+      : { leaseRef: null, missing: [] };
+  }
+  const dataDir = cwd ? workspaceDataDir(task.id, cwd) : null;
+  // 旧的派单式行不把 workspace 写进 task_meta；登记处返回的标准 worktree 路径仍可证明它声明过工作区。
+  if (!task.workspace && !dataDir) return { leaseRef: null, missing: [] };
+  if (!cwd || !dataDir) return { leaseRef: null, missing: ['工作区登记缺'] };
+
+  let entries: readonly TaskWorkspaceRegistryEntry[];
+  try {
+    entries = await readTaskWorkspaceRegistry(dataDir);
+  } catch {
+    return { leaseRef: null, missing: ['工作区登记缺'] };
+  }
+  const own = entries.find((entry) => entry.taskId === task.id && entry.state === 'active');
+  if (!own) return { leaseRef: null, missing: ['工作区登记缺'] };
+
+  const missing: string[] = [];
+  const occupiedBy = entries.find((entry) => entry.taskId !== task.id && entry.state === 'active' &&
+    (entry.directory === own.directory || entry.branch === own.branch));
+  if (occupiedBy) missing.push(`分支被占（${occupiedBy.taskId}）`);
+  if (!existsSync(own.directory) || own.directory !== cwd) {
+    missing.push('路径或分支不一致');
+  } else {
+    try {
+      const [inside, branch] = await Promise.all([
+        runGit(own.directory, ['rev-parse', '--is-inside-work-tree']),
+        runGit(own.directory, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      ]);
+      if (inside !== 'true' || branch !== own.branch) missing.push('路径或分支不一致');
+    } catch {
+      missing.push('路径或分支不一致');
+    }
+  }
+  if (missing.length > 0) return { leaseRef: null, missing };
+
+  const executionRoot = path.join(dataDir, 'task-workspaces', task.id, 'execution');
+  return {
+    leaseRef: {
+      taskId: task.id,
+      directory: own.directory,
+      branch: own.branch,
+      baseCommit: own.baseCommit,
+      executionEnvironment: {
+        dataDir: path.join(executionRoot, 'data'),
+        logDir: path.join(executionRoot, 'logs'),
+      },
+    },
+    missing: [],
+  };
+}
+
+function summarizeTaskIds(taskIds: readonly string[]): string {
+  const shown = taskIds.slice(0, RESTART_REQUEUE_LOG_MAX_IDS).join(', ');
+  return taskIds.length > RESTART_REQUEUE_LOG_MAX_IDS ? `${shown} 等 ${taskIds.length} 条` : shown;
 }
 
 /**
- * 对账：把范围内仍处于 running 的任务行落成既有 failed 终态。
+ * 对账：证据齐全的 running 行转 queued 待续；证据缺失的行落 failed 并写明缺口。
  *
  * 幂等：只认 running 行 ⇒ 已收尾的行（completed / failed / cancelled）与 queued 行一个不碰；
- *   重复调用第二次是空转（没有 running 行可对账）。
+ *   重复调用第二次是空转；续接轮再次成为 running 时可重新判证据、再次分流。
  */
 export async function reconcileOrphanedTasks(
   db: SqliteDatabaseLike,
@@ -275,33 +440,89 @@ export async function reconcileOrphanedTasks(
     db,
     options.instanceId === undefined ? {} : { instanceId: options.instanceId }
   );
-  if (tasks.length === 0) return { reconciled: 0, taskIds: [] };
+  if (tasks.length === 0) return { reconciled: 0, taskIds: [], requeued: 0, requeuedTaskIds: [] };
 
-  const endedAt = (options.now ?? Date.now)();
+  const interruptedAt = (options.now ?? Date.now)();
+  const failed: Array<{
+    readonly task: PersistedTaskRecord;
+    readonly record: PersistedTaskRecord;
+    readonly missing: readonly string[];
+  }> = [];
+  const requeuedTaskIds: string[] = [];
 
-  // ===== ① 同步段：终态先落（这一段没有 await ⇒ 调用方在同一个同步块里就能看到终态）=====
-  for (const task of tasks) {
-    const finalized: PersistedTaskRecord = {
-      ...task,
-      status: 'failed',
-      output: ORPHAN_TASK_INTERRUPT_REASON,
-      endedAt,
-    };
-    upsertTask(db, finalized);
-    // 账本投影跟写（SAC FIX6 · L1-M1）：旁路写路径（不经 persistTask）也要带上投影，
-    //   否则账本 md 停在旧相位。注入件自吞错误（契约 no-throw），这里仍兜一层：
-    //   投影是派生物，坏投影绝不能打断对账或 project.enter 的读路。
+  const syncLedger = (record: PersistedTaskRecord): void => {
     try {
-      options.syncLedger?.(finalized);
+      options.syncLedger?.(record);
     } catch (error) {
       options.logger?.(
-        `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
+        `[orphan-reconcile] 账本投影同步失败（${record.id}）：${error instanceof Error ? error.message : String(error)}`
       );
     }
+  };
+  const persistFailed = (
+    record: PersistedTaskRecord,
+    missing: readonly string[]
+  ): void => {
+    upsertTaskPreservingUnknownMeta(db, record);
+    updateTaskMeta(db, record.id, (meta) => {
+      delete meta[RESTART_RESUME_TASK_META_KEY];
+      meta[RESTART_EVIDENCE_GAP_TASK_META_KEY] = {
+        interruptedAt,
+        missingEvidence: [...missing],
+        note: `续接证据缺口：${missing.join('；')}`,
+      };
+      return meta;
+    });
+    syncLedger(record);
+  };
+
+  for (const task of tasks) {
+    const sessionId = typeof task.sessionId === 'string' ? task.sessionId.trim() : '';
+    const workspace = sessionId
+      ? await inspectWorkspaceEvidence(task, options)
+      : { leaseRef: null, missing: [] };
+    const missing = [
+      ...(sessionId ? [] : ['session 缺']),
+      ...workspace.missing,
+    ];
+    if (missing.length > 0) {
+      const record: PersistedTaskRecord = {
+        ...task,
+        status: 'failed',
+        output: ORPHAN_TASK_INTERRUPT_REASON,
+        endedAt: interruptedAt,
+      };
+      persistFailed(record, missing);
+      failed.push({ task, record, missing });
+      continue;
+    }
+
+    const record: PersistedTaskRecord = {
+      ...task,
+      status: 'queued',
+      output: '',
+      startedAt: null,
+      endedAt: null,
+      sessionId: task.sessionId,
+    };
+    upsertTaskPreservingUnknownMeta(db, record);
+    const marker: RestartResumeMarker = {
+      sessionId,
+      interruptedAt,
+      ...(workspace.leaseRef ? { workspaceLeaseRef: workspace.leaseRef } : {}),
+    };
+    updateTaskMeta(db, task.id, (meta) => {
+      delete meta[RESTART_EVIDENCE_GAP_TASK_META_KEY];
+      meta[RESTART_RESUME_TASK_META_KEY] = marker;
+      return meta;
+    });
+    syncLedger(record);
+    requeuedTaskIds.push(task.id);
   }
 
-  // ===== ② 异步段：现场保存（旁路）→ 把现场位置追加进 output =====
-  for (const task of tasks) {
+  // 现场保存只服务 failed 行；queued 待续行必须保留原 worktree 给同一 session 接着做。
+  for (const entry of failed) {
+    const { task } = entry;
     try {
       const cwd = await options.resolveCwd?.(task);
       if (!options.rescueTaskArtifacts || !cwd) continue;
@@ -313,32 +534,31 @@ export async function reconcileOrphanedTasks(
       });
       if (!rescued) continue;
       const finalized: PersistedTaskRecord = {
-        ...task,
-        status: 'failed',
+        ...entry.record,
         output: appendTaskArtifactNotice(
-          ORPHAN_TASK_INTERRUPT_REASON,
+          entry.record.output,
           taskArtifactRescueNotice(cwd, rescued)
         ),
-        endedAt,
       };
-      upsertTask(db, finalized);
-      // 账本投影跟写（SAC FIX6 · L1-M1）：output 追加了现场位置，投影同拍更新（口径同上）。
-      try {
-        options.syncLedger?.(finalized);
-      } catch (error) {
-        options.logger?.(
-          `[orphan-reconcile] 账本投影同步失败（${task.id}）：${error instanceof Error ? error.message : String(error)}`
-        );
-      }
+      persistFailed(finalized, entry.missing);
     } catch (error) {
-      // 现场保存是旁路：即便注入件违约抛错，终态（①）已经落好，这里只记日志。
       options.logger?.(
         `[orphan-reconcile] 孤儿任务现场保存失败（${task.id}）：${describe(error)}`
       );
     }
   }
 
-  return { reconciled: tasks.length, taskIds: tasks.map((task) => task.id) };
+  if (requeuedTaskIds.length > 0) {
+    options.logger?.(
+      `[orphan-reconcile] 转待续 ${requeuedTaskIds.length} 条（${summarizeTaskIds(requeuedTaskIds)}）`
+    );
+  }
+  return {
+    reconciled: failed.length,
+    taskIds: failed.map((entry) => entry.task.id),
+    requeued: requeuedTaskIds.length,
+    requeuedTaskIds,
+  };
 }
 
 // ============================================================================
@@ -677,11 +897,9 @@ export function createSqliteInstanceDataSource(
       });
     }
 
-    // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 failed。
-    //   进程消失时执行环随之消失，running 已不可能再收到终态 —— 只做「保存现场 → failed」，
-    //   绝不重新入队或调用 transport（task_164 合同）。任务派发 cwd 的唯一口径是活跃副本
-    //   项目根，因此在其所属副本恢复时，resolveInstanceRoot(instanceId) 就是这条中断任务
-    //   最后的执行 cwd（组合根给了更准的 resolveTaskCwd 时以它为准）。
+    // 在构造恢复快照之前对账：本次读回的内存态与 SQLite 都直接看到 queued 待续或 failed。
+    //   设计 B1 改写 task_164 的「绝不重新入队」：仅证据齐全的行转 queued，且仍不调用 transport；
+    //   证据不足照旧 failed。cwd 优先取组合根的工作区登记路径，普通任务才回落项目根。
     await reconcileOrphanedTasks(db, {
       instanceId,
       resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
@@ -726,7 +944,8 @@ export function createSqliteInstanceDataSource(
 
     // 任务装载：**在办优先 + 历史公平**（task_1796769725970_1，选段逻辑见 loadInstanceTasks）。
     //   总量不超过 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
-    const tasks = loadInstanceTasks(db, { instanceId, characters, taskWindow }).map(toCharacterTask);
+    const tasks = loadInstanceTasks(db, { instanceId, characters, taskWindow })
+      .map((record) => withRestartResumeMarker(record, db));
 
     const missions: readonly MissionView[] = options.missions?.(instanceId) ?? [];
 

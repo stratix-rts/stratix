@@ -25,12 +25,13 @@
  *     再分家不迟（那时再在两侧文件头同步改说明）。
  *
  * ============ 任务会话与聊天会话隔离（规格④）============
- * 常规任务**每次都是独立会话**：spawn 恒传 sessionId=null（一次性会话，跑完即弃），
+ * 常规任务首发传 sessionId=null；任务会话与聊天会话仍严格隔离：
  *   - 不读角色的 externalSessionId（那是聊天会话的落库回执）；
  *   - 不把 CLI 回报的 session id 回写角色档案（回写会污染下一次聊天的续会话判断）；
- *   - session 事件对常规任务直接忽略。
- * 推论：常规任务没有「续发」，每一轮都是首发 → **persona 每次内嵌**（buildTaskPrompt，
- *   与 chat-service 的 buildFirstPrompt 同一拼装式样，措辞换成任务语境）。
+ *   - session id 只记任务行与任务内存台账，供 steer、审批续段和开机续接使用。
+ * 主轮统一内嵌 persona（buildTaskPrompt，与 chat-service 的 buildFirstPrompt 同一拼装式样，
+ *   措辞换成任务语境）。**开机续接例外（S2 / 设计 B1）**：仅带 task_meta.restartResume
+ *   标记的 queued 任务传落库 sessionId，续接同一任务；普通首发仍逐字传 null。
  * **审批门例外（@since v3.25，task_049）**：plan-first 任务的计划轮**要记 session id**
  *   （挂单表的sessionId 字段，不回写角色档案）—— 批准后的续发复用 035 的会话延续语义：
  *   同 sessionId 续发只发短指令「计划已批准，按计划执行」（persona / 计划都在会话上下文里）；
@@ -345,6 +346,17 @@ export interface TaskTransportPort {
 
 /** transport 工厂：agent 种类 → transport（生产复用 chat-transport-bridge 的 IPC 工厂；单测打桩）。 */
 export type TaskTransportFactory = (kind: AgentKind) => TaskTransportPort;
+
+/** task_meta.restartResume 的水合形状；只用于开机后的同 session 续接，不是任务相位。 */
+export interface RestartResumeMarker {
+  readonly sessionId: string;
+  readonly interruptedAt: number;
+  readonly workspaceLeaseRef?: TaskWorkspaceLeaseRef;
+}
+
+export function restartResumeMarkerOf(task: CharacterTask): RestartResumeMarker | null {
+  return (task as CharacterTask & { readonly restartResume?: RestartResumeMarker }).restartResume ?? null;
+}
 
 /**
  * 任务落库记录（与 SQLite tasks 表一行同构）。
@@ -1364,14 +1376,14 @@ export interface TaskPromptOptions {
 
 /**
  * 任务指令拼装：角色设定引导语 + persona + 任务指令。
- * 任务会话是**一次性**的（每轮独立会话，无续发），所以每次都内嵌 persona ——
- * 与 chat-service.buildFirstPrompt 的差别只有措辞（任务语境 vs 对话语境），拼装式样刻意一致。
+ * 主轮（普通首发与开机续接）都内嵌 persona —— 与 chat-service.buildFirstPrompt 的差别只有措辞
+ * （任务语境 vs 对话语境），拼装式样刻意一致。
  * @since v3.25（task_049）：plan-first 人设（personaPlanFirst）追加尾部指令 —— 要求 agent
  * 先输出执行计划并以单独一行 TASK_PLAN_WAIT_MARKER 结束。标记词从 core 契约取，不另抄一份
  * （prompt 指令、挂起检测、展示剥离三方必须是同一个词，见 types.ts 的 TASK_PLAN_WAIT_MARKER）。
- * @since v3.29（task_053）可选第三参 contextBlock：<stratix-context> 战场现状块。任务会话
- * 一次性 → 每次执行都是首发语义，每条任务的 prompt 都注入（插入位置在 persona 之后、
- * 【任务指令】之前；plan-first 的【工作方式】尾部指令恒在最后）。传 undefined 走原路径。
+ * @since v3.29（task_053）可选第三参 contextBlock：<stratix-context> 战场现状块。每条主轮
+ * prompt 都注入（插入位置在 persona 之后、【任务指令】之前；plan-first 的【工作方式】尾部指令
+ * 恒在最后）。传 undefined 走原路径。
  * @since v3.49（task_107）可选第四参 referenceBlock：@会话引用的注入块
  * （【引用会话 <title>(<id>) 摘要/时间线】…）。插在 persona 之后、战场现状块之前 ——
  * 引用是"这次任务要接着的那段历史"，属于**上下文**（不是指令），位置与战场现状块同层。
@@ -1751,8 +1763,8 @@ export interface TaskServiceDeps {
   readonly expWeight?: (source: ExpSource) => number;
   /**
    * context-source 注入件（@since v3.29，task_053；缺省不注入）。零 IO：组合根用
-   * createStratixContextProvider 组装。任务会话一次性（每条任务都是首发）→
-   * 每次执行取一次快照（resolveStratixContextBlock；异常吞掉不绑架任务回路）。
+   * createStratixContextProvider 组装。主轮（首发与开机续接同口径）每次执行取一次快照
+   * （resolveStratixContextBlock；异常吞掉不绑架任务回路）。
    */
   readonly provideContext?: StratixContextSource;
   /**
@@ -3962,14 +3974,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * why 找不到就失败而不是"没有工作区地跑"：续段必须落在**同一个** worktree / 分支 / 基点上，
    *   换地方跑 = 交付物落在另一个目录 ⇒ 与重启前不等价。
    */
-  const resolveContinuationLease = async (
-    entry: AwaitingEntry
+  const restoreTaskWorkspaceLease = async (
+    ref: TaskWorkspaceLeaseRef
   ): Promise<
-    { readonly ok: true; readonly lease: TaskWorkspaceLease | null } | { readonly ok: false; readonly reason: string }
+    { readonly ok: true; readonly lease: TaskWorkspaceLease } | { readonly ok: false; readonly reason: string }
   > => {
-    if (entry.workspaceLease) return { ok: true, lease: entry.workspaceLease };
-    const ref = entry.workspaceLeaseRef;
-    if (!ref) return { ok: true, lease: null };
     const lifecycle = deps.workspaceLifecycle;
     if (!lifecycle || typeof lifecycle.restore !== 'function') {
       return { ok: false, reason: '当前执行环不支持工作区恢复，无法续发隔离工作区任务' };
@@ -3987,6 +3996,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       };
     }
     return { ok: true, lease };
+  };
+
+  const resolveContinuationLease = async (
+    entry: AwaitingEntry
+  ): Promise<
+    { readonly ok: true; readonly lease: TaskWorkspaceLease | null } | { readonly ok: false; readonly reason: string }
+  > => {
+    if (entry.workspaceLease) return { ok: true, lease: entry.workspaceLease };
+    const ref = entry.workspaceLeaseRef;
+    if (!ref) return { ok: true, lease: null };
+    return restoreTaskWorkspaceLease(ref);
   };
 
   /**
@@ -4713,10 +4733,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     let output = '';
     // task_049：计划轮要记 session id（批准后同 session 续发）。
     // steer S1（mission_1796770596115_10）：常规任务也记 —— 所有任务的会话 id 都落库（rememberTaskSessionId）。
-    let sessionId: string | null = null;
+    const restartResume = restartResumeMarkerOf(task);
+    let sessionId: string | null = restartResume?.sessionId ?? null;
     const sourceCwd = resolveDispatchCwd(cwdProvider, logger, character.id);
     let workspaceLease: TaskWorkspaceLease | null = null;
-    if (task.workspace) {
+    if (restartResume?.workspaceLeaseRef) {
+      const restored = await restoreTaskWorkspaceLease(restartResume.workspaceLeaseRef);
+      if (!restored.ok) {
+        manager.failTask(task.id, restored.reason);
+        return 'settled';
+      }
+      workspaceLease = restored.lease;
+      recorder.step(task.id, '工作区已恢复', `${workspaceLease.branch} @ ${workspaceLease.cwd}`);
+    } else if (task.workspace) {
       if (!deps.workspaceLifecycle || !sourceCwd) {
         manager.failTask(task.id, '任务声明了隔离工作区，但当前执行环没有项目根或 worktree 托管器');
         return 'settled';
@@ -4734,8 +4763,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
       }
     }
     const cwd = workspaceLease?.cwd ?? sourceCwd;
-    // persona 每次内嵌（常规任务会话隔离 → 无续发，每条任务都是首发）；plan-first 追加计划指令
-    //（见文件头）。task_053：首发语义 → 同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
+    // persona 每次内嵌（开机续接也沿用同一信封）；plan-first 追加计划指令（见文件头）。
+    // task_053：同样附战场现状块（每任务一次；快照取件异常吞掉不绑架任务）。
     // task_107：@会话引用块插在 persona 之后、战场现状块之前（上下文头部）。
     // task_170（M0-06）：项目契约块与战场现状块**同一注入点**（这里取一次快照）——
     //   独立标签（不嵌进战场现状块内）、位置在角色设定之后、引用会话之前；**只在首发注入**
@@ -4854,10 +4883,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           `已绑定模型 ${character.model}，但 ${kind} 的 CLI 不支持指定模型，按默认模型执行`
         );
       }
-      // sessionId 恒 null：常规任务会话一次性，不复用聊天会话也不跨任务续接（见文件头「会话隔离」）。
+      // 常规首发仍是新会话；仅开机对账写入 restartResume 标记的任务按落库 session 续接。
       // cwd：派发链的唯一取值点（task_166 / §8 M0-02）—— 取活跃实例的项目根；M0 下为 undefined。
       for await (const event of transport.spawn(prompt, {
-        sessionId: null,
+        sessionId: restartResume?.sessionId ?? null,
         signal: activeRuns.get(task.characterId)?.controller.signal,
         ...executionOptionsFor(task),
         cwd,
