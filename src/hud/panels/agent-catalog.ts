@@ -721,6 +721,12 @@ export function buildTaskRejectCommand(taskId: string | null | undefined): HudCo
   return { type: 'task.reject', taskId };
 }
 
+/** 一次集火只追加一轮；相位与后端确认点仍由 core / evaluation 服务裁决。 */
+export function buildTaskRetryCommand(taskId: string | null | undefined): HudCommand | null {
+  if (!taskId) return null;
+  return { type: 'task.steer', taskId, instruction: '战场集火：追加一轮尝试', by: 'battlefield-user', additionalAttempts: 1 };
+}
+
 // ============================================================================
 // 渲染签名（perf：WorldState 高频广播，侧栏只渲染真正变了的那次）
 // ============================================================================

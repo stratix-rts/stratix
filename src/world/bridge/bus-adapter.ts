@@ -336,6 +336,8 @@ export interface WorldScenePort {
    * 载荷只携 characterId：战场认单位的方式与任务事件一致（按 characterId 反查单位）。
    */
   syncLevelUp?(characterId: string, toLevel: number): void;
+  /** 任务完成经验事件 → 单位头顶飘字；amount 原样来自 exp.gained。 */
+  syncExpGained?(characterId: string, amount: number): void;
   /**
    * 活跃副本视图钩子（@since v3.3，task_187 / M1-13）：state 通道上的 `projectInstances`
    * 里**当前活跃副本**那一条转发进场景 —— 战场据此画「进副本仪式」的副本名牌
@@ -400,6 +402,8 @@ export interface WorldEventSink {
    * 的 unit.move 共用同一套编队落位（core/unit/formation）与 unit.position 终值广播。
    */
   unitMove(unitIds: readonly string[], x: number, y: number): void;
+  /** 右键命中单位；是否可集火及目标任务由 core 裁决。 */
+  unitFocusFire(unitId: string): void;
   /**
    * 单位气泡（@since v3.3，task_077）：要求某个单位冒一句话。
    * 走 WorldEvent 的 unit.bubble —— 消费者是气泡系统（task_076）；本任务只发事件，
@@ -639,6 +643,9 @@ export function createWorldBridge(
       case 'level.up':
         port.syncLevelUp?.(event.characterId, event.toLevel);
         break;
+      case 'exp.gained':
+        if (event.source === 'task_completed') port.syncExpGained?.(event.characterId, event.amount);
+        break;
       default:
         break;
     }
@@ -681,6 +688,11 @@ export function createWorldBridge(
     unitMove(unitIds: readonly string[], x: number, y: number): void {
       if (destroyed) return;
       emitWorldEvent({ type: 'unit.move', unitIds: [...unitIds], x, y });
+    },
+
+    unitFocusFire(unitId: string): void {
+      if (destroyed) return;
+      emitWorldEvent({ type: 'unit.focus-fire', unitId });
     },
 
     unitBubble(unitId: string, text: string): void {

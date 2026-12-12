@@ -6,6 +6,8 @@
  * 返回的 TaskResultEnvelope 投影，输出全文只用于卡片展开后的审计视图。
  */
 
+import type { TaskRetryResult } from '../../core/types';
+
 import { DEFAULT_SESSION_HISTORY_BASE_URL } from './session-history/session-history';
 import type {
   TaskResultEnvelope,
@@ -84,6 +86,42 @@ export function createTaskBoardClient(options: TaskBoardClientOptions = {}) {
         throw new Error('读取任务原始输出返回了非法内容');
       }
       return data.output;
+    },
+
+    async continueEvaluation(taskId: string, additionalAttempts: number): Promise<TaskRetryResult> {
+      const envelope = await getJson(
+        `${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/result`,
+        '读取集火确认上下文',
+      ) as TaskResultEnvelope;
+      const driverId = envelope.evaluation?.driverAction?.driverId;
+      if (!driverId) throw new Error('这条任务当前没有可确认的活跃副驾请求');
+      const state = await requestJson(
+        `${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/evaluation/confirmation`,
+        '集火追加尝试',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            driverId,
+            decision: 'continue',
+            summary: '战场集火：用户确认追加一轮尝试',
+            additionalAttempts,
+          }),
+        },
+      ) as {
+        readonly taskId: string;
+        readonly status: string;
+        readonly currentAttempt: number;
+        readonly maxAttempts: number;
+        readonly confirmations?: readonly unknown[];
+      };
+      return {
+        taskId: state.taskId,
+        status: state.status,
+        currentAttempt: state.currentAttempt,
+        maxAttempts: state.maxAttempts,
+        confirmationCount: state.confirmations?.length ?? 0,
+      };
     },
 
     async haltEvaluation(taskId: string): Promise<unknown> {

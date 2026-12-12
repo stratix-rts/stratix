@@ -124,6 +124,7 @@ import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
 // 装在 hud-root（画布之上的一层）：按钮要走 HUD 侧的既有能力（向导建档 / 命令行），
 // world 侧没有这条通道（world 只发 WorldEvent）—— 明确不在 world 侧做按钮。
 import { mountBattlefieldEmpty } from '../../hud/components/battlefield-empty/battlefield-empty';
+import { mountBattlefieldTaskDialog } from '../../hud/components/battlefield-task-dialog/battlefield-task-dialog';
 import { mountCharacterChatDrawer, CHARACTER_CHAT_DRAWER_TAG, type StratCharacterChatDrawerElement } from '../../hud/components/chat-drawer/chat-drawer';
 // ⌘K 命令面板（@since v3.9，task_150）：全应用键盘可达 —— 命令定义在共享注册表
 //   （hud/lib/command-registry.ts），底栏 composer 与本面板共用一份事实源。
@@ -386,6 +387,7 @@ import {
 import { formatTaskArtifactsBlock, parseTaskArtifactsJson } from '../services/task-artifacts';
 import { createTaskBoardClient } from '../services/task-board-client';
 import { createTaskReportHandler } from '../services/task-report';
+import { runTaskRetry } from '../services/task-retry';
 import { createTaskService } from '../services/task-service';
 import { createTeamPlanClient } from '../services/team-plan-client';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
@@ -1465,6 +1467,19 @@ async function boot(): Promise<void> {
     },
     hudRoot
   );
+  const { element: battlefieldTaskDialog, unmount: unmountBattlefieldTaskDialog } = mountBattlefieldTaskDialog(
+    {
+      dispatch: (command) => adapter.dispatch(command),
+      subscribe: (handler) => adapter.subscribe(handler),
+      occlusion: occlusionController,
+    },
+    hudSide,
+  );
+  const stopBattlefieldTaskEvents = onWorldEvent((event) => {
+    if (event.type === 'task.retry.requested') battlefieldTaskDialog.openRetry(event.task);
+    else if (event.type === 'task.retry.succeeded') battlefieldTaskDialog.completeRetry(event.result);
+    else if (event.type === 'task.retry.failed') battlefieldTaskDialog.failRetry(event.taskId, event.message);
+  });
   const onNewTaskOpen = (event: Event): void => {
     const title = (event as CustomEvent<{ title?: string }>).detail?.title ?? '';
     newTaskDialog.open({ title });
@@ -2321,6 +2336,9 @@ async function boot(): Promise<void> {
     // task_051：流水线编排器端口 —— runtime 只把 pipeline.start 转发给它（core 不执行编排，
     // 见 core/task/pipeline.ts 架构注）；未注入时命令按未落地处理（与 agent-link 同口径）。
     pipeline: pipelineService,
+    taskRetry: (taskId, additionalAttempts) => {
+      void runTaskRetry(taskId, additionalAttempts, () => taskBoard.continueEvaluation(taskId, additionalAttempts));
+    },
     onUnhandled: (channel: UnhandledChannel, payload: HudCommand | WorldEvent) => {
       console.warn(`[Stratix] 未处理 ${channel}: ${payload.type}`);
     },
@@ -2580,6 +2598,8 @@ async function boot(): Promise<void> {
       // 新建任务对话框（task_112）：撤事件监听 + 卸元素（元素内部退订总线与遮挡登记）。
       hudSide.removeEventListener(NEW_TASK_OPEN_EVENT, onNewTaskOpen);
       unmountNewTaskDialog();
+      stopBattlefieldTaskEvents();
+      unmountBattlefieldTaskDialog();
       stopAgentDetection();
       // 远程 store（task_083）：退订快照广播 + 关连接 + 停重连定时器（资源必须可清理）。
       stopRemoteFeed?.();

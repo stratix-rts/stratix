@@ -317,6 +317,13 @@ export const OVERLAY_REGISTRY: readonly OverlayRegistration[] = Object.freeze([
     note: '新任务对话框：焦点面（打开时它是当前唯一该点的东西）。',
   },
   {
+    id: 'battlefield-task-dialog',
+    layer: 'spotlight',
+    zone: 'full-screen',
+    host: '#hud-side',
+    note: '战场任务卡：计划批准 / 驳回与集火 confirmation 的焦点面。',
+  },
+  {
     id: 'confirm-dialog',
     layer: 'max',
     zone: 'full-screen',

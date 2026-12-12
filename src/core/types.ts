@@ -2115,8 +2115,17 @@ export type HudCommand =
    *   （TaskSteerPort，实现在 app 层 task-service —— 它握着 AbortController 与会话 id 台账），
    *   未注入时按未落地处理（onUnhandled —— 与 session.resume / pipeline.start 同一口径，
    *   不假装追加成功）。
+   * 可选 additionalAttempts 是集火变体：仅 failed 自循环可用，提交 continue 并追加真实轮次；
+   *   不新增命令词，也不走运行中 steer 端口。
    */
-  | { type: 'task.steer'; taskId: string; instruction: string; by: string }
+  | {
+      type: 'task.steer';
+      taskId: string;
+      instruction: string;
+      by: string;
+      /** 给出即走 failed 自循环的 continue + additionalAttempts，不走运行中 steer 端口。 */
+      additionalAttempts?: number;
+    }
   /**
    * @since v3.27（task_051）多 agent 流水线发起：携一份流水线规格（PipelineSpec）与
    *   原始议题（模板变量 {{task}} 的源文本）。执行期编排不在 core（零 IO 铁律 +
@@ -2279,8 +2288,25 @@ export interface ReplayBeat {
  */
 export type CameraViewMode = 'overview' | 'battlefield';
 
+/** 集火 confirmation 已落库后的可见读数；全部来自评估服务返回，不由 UI 推算。 */
+export interface TaskRetryResult {
+  readonly taskId: string;
+  readonly status: string;
+  readonly currentAttempt: number;
+  readonly maxAttempts: number;
+  readonly confirmationCount: number;
+}
+
 export type WorldEvent =
   | { type: 'unit.click'; unitId: string; mods: ClickMods }
+  /** 右键命中单位；core 解析该单位角色的最新失败任务，world 不解释任务归属。 */
+  | { type: 'unit.focus-fire'; unitId: string }
+  /** core 已找到可集火的失败任务，HUD 据此弹出真实 confirmation 确认卡。 */
+  | { type: 'task.retry.requested'; task: CharacterTask }
+  /** 后端已接受 continue + additionalAttempts；载荷是后端返回的真实轮次。 */
+  | { type: 'task.retry.succeeded'; result: TaskRetryResult }
+  /** confirmation 未落地；UI 必须撤掉等待态并展示真实错误。 */
+  | { type: 'task.retry.failed'; taskId: string; message: string }
   /**
    * @since task_239_02_01 RTS 全项目总览里的有效项目标记点击。
    * world 只上报表现层命中；组合根翻译成既有 project.enter，core 不在这里复制进入裁决。

@@ -94,6 +94,7 @@ function makePointer(options: PointerOptions = {}): PointerStub {
 interface FakeUnit {
   id: string;
   status: string;
+  characterId?: string | null;
   position: { x: number; y: number };
 }
 
@@ -103,6 +104,7 @@ interface BridgeRecorder {
   unitChatOpen: jest.Mock;
   selectionBox: jest.Mock;
   unitMove: jest.Mock;
+  unitFocusFire: jest.Mock;
   unitBubble: jest.Mock;
   soundCue: jest.Mock;
   flushCamera: jest.Mock;
@@ -142,6 +144,7 @@ interface SceneInternals {
   speechLayer: { speak: jest.Mock };
   speechPicker: SpeechCopyPicker;
   selectedUnitIds: readonly string[];
+  failedTaskCharacterIds: Set<string>;
   units: {
     sync: (units: readonly UnitView[]) => unknown;
     get: (id: string) => { position: { x: number; y: number } } | undefined;
@@ -191,6 +194,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     unitChatOpen: jest.fn(),
     selectionBox: jest.fn(),
     unitMove: jest.fn(),
+    unitFocusFire: jest.fn(),
     unitBubble: jest.fn(),
     soundCue: jest.fn(),
     flushCamera: jest.fn(),
@@ -474,17 +478,19 @@ describe('矩阵 P4 × O2 · 右键短按命中空白 ⇒ 对选中编队下达�
   });
 });
 
-describe('矩阵 P4 × O1 · 右键短按命中「卡住」的单位 ⇒ 集火支援', () => {
-  test('P4×O1：命中 error 态单位 ⇒ 气泡改走支援池', () => {
-    const stuck: FakeUnit = { id: 'u2', status: 'error', position: { x: 400, y: 400 } };
+describe('矩阵 P4 × O1 · 右键短按命中「卡住」的单位 ⇒ 真实集火手势', () => {
+  test('P4×O1：命中有失败任务的单位 ⇒ 只发 unit.focus-fire，不伪造支援效果', () => {
+    const stuck: FakeUnit = { id: 'u2', status: 'error', characterId: 'c2', position: { x: 400, y: 400 } };
     const h = makeHarness({ hit: (x, y) => (x === 400 && y === 400 ? stuck : null) });
+    h.internals.failedTaskCharacterIds = new Set(['c2']);
     h.select(['u1']);
 
     h.click({ x: 400, y: 400, right: true });
 
-    const text = h.bridge.unitBubble.mock.calls[0][1] as string;
-    expect(SPEECH_EVENT_POOLS.support).toContain(text);
-    expect(h.internals.taskFxLayer.footPulse).toHaveBeenCalled();
+    expect(h.bridge.unitFocusFire).toHaveBeenCalledWith('u2');
+    expect(h.bridge.unitBubble).not.toHaveBeenCalled();
+    expect(h.bridge.unitMove).not.toHaveBeenCalled();
+    expect(h.internals.taskFxLayer.footPulse).not.toHaveBeenCalled();
   });
 
   test('P4×O1：未命中卡住单位 ⇒ 仍是移动指令池', () => {

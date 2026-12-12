@@ -190,7 +190,7 @@ export interface CommandAckMessage {
 /**
  * 可上行的世界事件（@since v3.3，task_156）—— **状态语义**事件白名单。
  *
- * why 只有这四条：它们改变世界真相（选择集 / 单位落位 / 导演开关），远程模式下必须由
+ * why 只放行业务手势：它们需要改变世界真相或触发真实业务裁决，远程模式下必须由
  *   **service 侧的 core** 裁决（铁律 2「裁决在 core」—— 本地没有真相，本地裁决就是第二份真相）。
  *   纯视图事件（camera.moved / replay.beat / fx.sound / unit.bubble …）是本机表现，
  *   service 不需要 —— 上行只会拿视图态污染真相（且 camera.moved 每 120ms 一条，纯烧带宽）。
@@ -204,7 +204,7 @@ export interface CommandAckMessage {
  */
 export type ForwardableWorldEvent = Extract<
   WorldEvent,
-  { type: 'unit.click' | 'selection.box' | 'unit.move' | 'camera.director' | 'unit.chat.open' }
+  { type: 'unit.click' | 'selection.box' | 'unit.move' | 'camera.director' | 'unit.chat.open' | 'unit.focus-fire' }
 >;
 
 /**
@@ -220,6 +220,7 @@ const FORWARDABLE_WORLD_EVENT_FLAGS: Readonly<Record<ForwardableWorldEvent['type
   'unit.move': true,
   'camera.director': true,
   'unit.chat.open': true,
+  'unit.focus-fire': true,
 };
 
 /** 上行白名单的类型名清单（常量，供客户端 / 文档 / 单测对齐）。 */
@@ -229,6 +230,7 @@ export const FORWARDABLE_WORLD_EVENT_TYPES: readonly ForwardableWorldEvent['type
   'unit.move',
   'camera.director',
   'unit.chat.open',
+  'unit.focus-fire',
 ] as const;
 
 /**
@@ -287,7 +289,11 @@ export type PushableWorldEvent = Extract<
       | 'unit.focus'
       | 'focus.unit'
       | 'camera.center'
-      | 'camera.shake';
+      | 'camera.shake'
+      | 'task.retry.requested'
+      | 'task.retry.succeeded'
+      | 'task.retry.failed'
+      | 'exp.gained';
   }
 >;
 
@@ -305,6 +311,10 @@ const PUSHABLE_WORLD_EVENT_FLAGS: Readonly<Record<PushableWorldEvent['type'], tr
   'focus.unit': true,
   'camera.center': true,
   'camera.shake': true,
+  'task.retry.requested': true,
+  'task.retry.succeeded': true,
+  'task.retry.failed': true,
+  'exp.gained': true,
 };
 
 /** 下行白名单的类型名清单（常量，供 service 端点 / 客户端 / 文档 / 单测对齐）。 */
@@ -316,6 +326,10 @@ export const PUSHABLE_WORLD_EVENT_TYPES: readonly PushableWorldEvent['type'][] =
   'focus.unit',
   'camera.center',
   'camera.shake',
+  'task.retry.requested',
+  'task.retry.succeeded',
+  'task.retry.failed',
+  'exp.gained',
 ] as const;
 
 /** 类型层面的 never 断言（T 非 never 时编译报错）。 */
@@ -343,7 +357,7 @@ export type UpstreamDownstreamEventOverlap = AssertNever<
  *   world 桥接层照旧驱动 tween（unit-layer 的 applyUnitPosition）、小地图累积表照旧更新、
  *   落库订阅者照旧落 unit_positions —— **三处自动恢复，无需各自新增代码**。
  *
- * 载荷 = 白名单化的视图事件（`PUSHABLE_WORLD_EVENT_TYPES` 七条：`unit.position` / `camera.overview` /
+ * 载荷 = 白名单化的视图与真实结果事件（`PUSHABLE_WORLD_EVENT_TYPES`：`unit.position` / `camera.overview` /
  *   `camera.exit-overview` + @since task_1796739545866_18 core 转发的 `unit.focus` / `focus.unit` /
  *   `camera.center` / `camera.shake`）—— 与上行白名单**互斥**。
  * 多客户端：广播给全体已注册客户端（同 `camera.overview`，不分发起方 —— 本期接受）。
@@ -672,6 +686,7 @@ export function isForwardableWorldEvent(value: unknown): value is ForwardableWor
     // @since v3.3（task_214 / IX-03）双击开聊天框：载荷只带单位 id
     //   （单位 → 角色的映射由 core 裁决 —— 协议层不解释业务）。
     case 'unit.chat.open':
+    case 'unit.focus-fire':
       return isNonEmptyString(value.unitId);
     default:
       return false;
@@ -722,6 +737,27 @@ export function isPushableWorldEvent(value: unknown): value is PushableWorldEven
       return isFiniteNumber(value.x) && isFiniteNumber(value.y);
     case 'camera.shake':
       return isFiniteNumber(value.durationMs) && isFiniteNumber(value.intensity);
+    case 'task.retry.requested':
+      return isRecord(value.task)
+        && isNonEmptyString(value.task.id)
+        && isNonEmptyString(value.task.characterId)
+        && value.task.status === 'failed';
+    case 'task.retry.succeeded':
+      return isRecord(value.result)
+        && isNonEmptyString(value.result.taskId)
+        && isNonEmptyString(value.result.status)
+        && isFiniteNumber(value.result.currentAttempt)
+        && Number.isInteger(value.result.currentAttempt)
+        && value.result.currentAttempt >= 0
+        && isPositiveInt(value.result.maxAttempts)
+        && isPositiveInt(value.result.confirmationCount);
+    case 'task.retry.failed':
+      return isNonEmptyString(value.taskId) && isNonEmptyString(value.message);
+    case 'exp.gained':
+      return isNonEmptyString(value.characterId)
+        && ['task_completed', 'task_failed', 'chat_round'].includes(String(value.source))
+        && isFiniteNumber(value.amount)
+        && value.amount > 0;
     default:
       return false;
   }

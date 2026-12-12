@@ -44,12 +44,14 @@ import { INTERACTION_FX_METRICS } from '../theme';
 
 import { SpriteFxLayer } from './sprite-fx-layer';
 import {
+  EXP_FLOAT_STYLE,
   INTERACTION_FX_STYLE,
   MOVE_RIPPLE_STYLE,
   QUEUED_BADGE_STYLE,
   TASK_FX_STYLE,
   cardFlipScaleX,
   cardFlipShowsFront,
+  expGainLabel,
   flowDashSegments,
   flowFadeAlpha,
   flagClothScale,
@@ -94,6 +96,12 @@ interface TaskFxNode {
   readonly container: Phaser.GameObjects.Container;
   readonly graphic: Phaser.GameObjects.Graphics;
   kind: TaskMarkerKind;
+}
+
+interface ExpFloatNode {
+  readonly text: Phaser.GameObjects.Text;
+  readonly tween: Phaser.Tweens.Tween;
+  rise: number;
 }
 
 /** 一面旗（task_077）：显示节点 + 动画状态 + 飘动相位。 */
@@ -162,6 +170,7 @@ export class TaskFxLayer {
    * 节点数 ≤ 场上单位数（每次对账全量收放，不随时间膨胀）。
    */
   private readonly queuedBadges = new Map<string, QueuedBadgeNode>();
+  private readonly expFloats = new Map<string, ExpFloatNode>();
   private timer: Phaser.Time.TimerEvent | null = null;
   private destroyed = false;
 
@@ -204,6 +213,7 @@ export class TaskFxLayer {
       if (!live.has(id)) this.removeNode(id);
     }
     this.repositionQueuedBadges();
+    this.repositionExpFloats();
   }
 
   destroy(): void {
@@ -223,6 +233,7 @@ export class TaskFxLayer {
       flag.container.destroy();
     }
     this.flags.clear();
+    for (const unitId of [...this.expFloats.keys()]) this.removeExpFloat(unitId);
     // 精灵特效（task_161）：显示对象与实例账本一并回收（资源必须可清理）。
     this.spriteFx.destroy();
   }
@@ -370,6 +381,61 @@ export class TaskFxLayer {
       const node = this.queuedBadges.get(unitId);
       if (node) this.placeQueuedBadge(node, object.position);
     }
+  }
+
+  showExpGained(unitId: string, amount: number): boolean {
+    if (this.destroyed) return false;
+    const object = this.registry.get(unitId);
+    const label = expGainLabel(amount);
+    if (!object || !label) return false;
+    this.removeExpFloat(unitId);
+    const text = this.scene.add.text(object.position.x, object.position.y - EXP_FLOAT_STYLE.yAboveUnit, label, {
+      fontFamily: EXP_FLOAT_STYLE.fontFamily,
+      fontSize: `${EXP_FLOAT_STYLE.fontSize}px`,
+      color: EXP_FLOAT_STYLE.color,
+      stroke: EXP_FLOAT_STYLE.stroke,
+      strokeThickness: 4,
+    }).setOrigin(0.5, 0.5).setDepth(6).setName('task-exp-float');
+    const state = { rise: 0 };
+    const tween = this.scene.tweens.add({
+      targets: state,
+      rise: EXP_FLOAT_STYLE.risePx,
+      duration: EXP_FLOAT_STYLE.ttlMs - EXP_FLOAT_STYLE.holdMs,
+      delay: EXP_FLOAT_STYLE.holdMs,
+      ease: 'Cubic.easeOut',
+      onUpdate: () => {
+        const node = this.expFloats.get(unitId);
+        if (!node) return;
+        node.rise = state.rise;
+        node.text.setAlpha(1 - state.rise / EXP_FLOAT_STYLE.risePx);
+        this.placeExpFloat(unitId);
+      },
+      onComplete: () => this.removeExpFloat(unitId),
+    });
+    this.expFloats.set(unitId, { text, tween, rise: 0 });
+    return true;
+  }
+
+  private placeExpFloat(unitId: string): void {
+    const node = this.expFloats.get(unitId);
+    const object = this.registry.get(unitId);
+    if (!node || !object) return;
+    node.text.setPosition(object.position.x, object.position.y - EXP_FLOAT_STYLE.yAboveUnit - node.rise);
+  }
+
+  private repositionExpFloats(): void {
+    for (const unitId of [...this.expFloats.keys()]) {
+      if (!this.registry.get(unitId)) this.removeExpFloat(unitId);
+      else this.placeExpFloat(unitId);
+    }
+  }
+
+  private removeExpFloat(unitId: string): void {
+    const node = this.expFloats.get(unitId);
+    if (!node) return;
+    this.expFloats.delete(unitId);
+    node.tween.remove();
+    node.text.destroy();
   }
 
   // ==========================================================================

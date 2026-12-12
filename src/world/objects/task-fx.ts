@@ -96,6 +96,23 @@ export const TASK_FX_STYLE: TaskFxStyle = {
   tickMs: 33,
 };
 
+export const EXP_FLOAT_STYLE = Object.freeze({
+  ttlMs: 1800,
+  holdMs: 900,
+  risePx: 24,
+  yAboveUnit: 92,
+  fontSize: 14,
+  fontFamily: NAMETAG_STYLE.fontFamily,
+  color: `#${WORLD_PALETTE.success.toString(16).padStart(6, '0')}`,
+  stroke: `#${WORLD_PALETTE.background.toString(16).padStart(6, '0')}`,
+});
+
+/** 只格式化真实经验事件；非法数值不生成一条看似合理的飘字。 */
+export function expGainLabel(amount: number): string | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return `+${amount} EXP · 完成任务`;
+}
+
 // ============================================================================
 // 右击移动的目标点涟漪样式（@since v3.21，task_045）
 // ============================================================================

@@ -137,6 +137,9 @@ export type SessionResumePort = (sessionId: string) => void;
  */
 export type TaskSteerPort = (taskId: string, instruction: string, by: string) => void;
 
+/** 集火追加尝试的 IO 端口；实现方提交既有 evaluation confirmation。 */
+export type TaskRetryPort = (taskId: string, additionalAttempts: number) => void;
+
 export interface CoreRuntimeOptions {
   /** 状态持有者;默认用 store.ts 的 worldStore 单例(两侧共用同一份世界态)。 */
   readonly store?: CoreStore;
@@ -199,6 +202,8 @@ export interface CoreRuntimeOptions {
    * 未注入时命令按未落地处理（onUnhandled）—— **不假装追加成功**。
    */
   readonly taskSteer?: TaskSteerPort;
+  /** 战场集火 confirmation 端口；未注入时 task.steer(additionalAttempts) 明确失败。 */
+  readonly taskRetry?: TaskRetryPort;
   /**
    * 实例装载端口（@since v3.3，task_177 / M1-03）—— **core 零 IO 的唯一合法出口**。
    * why 注入:端口实现要读注册表 / 库（真实 IO），core 只认形状、不认实现。
@@ -620,6 +625,7 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
   // @since mission_1797008960193_18 S3 运行中追加指令端口:只持引用不构造(见 options.taskSteer 注释)。
   //   core 零 IO:中止当前轮并接一轮由 app 层 task-service 做,core 只调形状。
   const taskSteer = options.taskSteer;
+  const taskRetry = options.taskRetry;
   // @since v3.3(task_177 / M1-03)实例装载端口:只持引用不构造(见 options.instanceLoader 注释)。
   //   core 零 IO:端口实现(读注册表/库)由 app 层注入,core 只调形状。
   const instanceLoader = options.instanceLoader;
@@ -634,6 +640,28 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
   //   exit 若插进 enter 的 IO 中途,会把「刚载入还没落稳」的实例直接归档卸载。
   let switchChain: Promise<void> = Promise.resolve();
   const reportUnhandled = options.onUnhandled ?? ((): void => { /* 默认不打扰;dev 入口与单测会注入 */ });
+
+  const rejectTaskRetry = (taskId: string, message: string): void => {
+    const at = Date.now();
+    store.pushNotice({
+      id: `notice_task_retry_${taskId}_${at}`,
+      level: 'warn',
+      text: message,
+      createdAt: at,
+      expiresAt: at + NOTICE_TTL_MS,
+      source: 'core/task',
+    });
+    emitWorldEvent({ type: 'task.retry.failed', taskId, message });
+  };
+
+  const latestFailedTaskForUnit = (unitId: string) => {
+    const state = store.getState();
+    const characterId = state.units.find((unit) => unit.id === unitId)?.characterId;
+    if (!characterId) return null;
+    return (state.tasks ?? [])
+      .filter((task) => task.characterId === characterId && task.status === 'failed')
+      .sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+  };
 
   /**
    * @since v3.1 这五条命令由 agent-link 消费(它自己订阅同一通道)。
@@ -917,7 +945,26 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
       //   拒绝由端口那一侧裁决(没在跑 / 已终态 / 无执行现场 / 上一条还没被接手 / 待批准 / 自循环 …),
       //   core 不另写一套相位判定(与 task.cancel 交给状态机、stopTask 交给 app 层同一纪律)。
       //   端口缺席 = 命令没人接管 → 按未落地处理(onUnhandled)—— 不假装追加成功。
+      //   additionalAttempts 是集火变体：core 先验 failed 相位，再交 taskRetry 端口提交真实 confirmation。
       case 'task.steer':
+        if (command.additionalAttempts !== undefined) {
+          const target = (store.getState().tasks ?? []).find((item) => item.id === command.taskId);
+          if (!target || target.status !== 'failed') {
+            rejectTaskRetry(command.taskId, '只有失败任务可以通过集火追加尝试');
+            return;
+          }
+          if (!Number.isSafeInteger(command.additionalAttempts) || command.additionalAttempts <= 0) {
+            rejectTaskRetry(command.taskId, '追加轮次必须是正整数');
+            return;
+          }
+          if (!taskRetry) {
+            reportUnhandled('command', command);
+            rejectTaskRetry(command.taskId, '评估确认服务未接上，未追加尝试');
+            return;
+          }
+          taskRetry(command.taskId, command.additionalAttempts);
+          return;
+        }
         if (taskSteer) {
           taskSteer(command.taskId, command.instruction, command.by);
         } else {
@@ -1053,6 +1100,11 @@ export function createCoreRuntime(options: CoreRuntimeOptions = {}): CoreRuntime
         const characterId = unit?.characterId ?? null;
         if (!characterId) return;
         store.setChatTarget(characterId);
+        return;
+      }
+      case 'unit.focus-fire': {
+        const target = latestFailedTaskForUnit(event.unitId);
+        if (target) emitWorldEvent({ type: 'task.retry.requested', task: target });
         return;
       }
       // @since v3.21 框选闭环(task_045):命中判定在世界侧(core 无坐标),上报方把 id 补在事件上 ——

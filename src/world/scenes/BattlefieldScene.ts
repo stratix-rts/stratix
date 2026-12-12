@@ -39,7 +39,7 @@
  *   - 浏览器指针输入（按下 / 移动 / 松开 / 滚轮）+ 键盘 ESC（@since v3.3，task_079：回全景；
  *     @since v3.3 task_217 / IX-04：ESC 的归属链 = 仪式 > 输入焦点 > 画布 ——
  *     聊天框里打字时画布让路，见 keyboard-priority.ts）。
- * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / camera.moved /
+ * 输出：把交互转成 WorldEvent（unit.click / selection.box / unit.move / unit.focus-fire / camera.moved /
  *   camera.viewmode），经桥接层发回 core。
  * 镜头编排（@since v3.3，task_079）：拖拽平移带**橡皮筋回弹**（拉出边界 → 松手弹回）；
  *   滚轮缩放夹在 0.6-1.6x；双击单位 = 跟随镜头（再双击解除）；ESC = 两态切换
@@ -254,6 +254,8 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
   private readonly taskRegionFraming = new FirstRegionFraming();
   /** 最近一次真实任务→建筑投影；M0 镜头据此定位地块，不猜坐标。 */
   private mapBuildings: readonly MapBuilding[] = [];
+  /** 仅用于识别右键集火手势；任务能否追加由 core 再裁决。 */
+  private failedTaskCharacterIds = new Set<string>();
   /** 建筑层（@since v3.3，task_078）：任务建筑三态 + 区域点亮。 */
   private buildingLayer!: BuildingLayer;
   /**
@@ -469,6 +471,7 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     // 首个非空任务区域的取景闸门：复位（本次进场允许重新取景一次）。
     this.taskRegionFraming.reset();
     this.mapBuildings = [];
+    this.failedTaskCharacterIds = new Set();
   }
 
   create(): void {
@@ -701,6 +704,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    * 场景只负责把结果画出来（objects/task-building 的纯映射 + objects/building-layer 的绘制）。
    */
   syncTasks(missions: readonly MissionView[], tasks: readonly CharacterTask[]): void {
+    this.failedTaskCharacterIds = new Set(
+      tasks.filter((task) => task.status === 'failed').map((task) => task.characterId),
+    );
     const result = this.mapBoard.sync(missions, tasks);
     this.mapBuildings = result.buildings;
     this.buildingLayer.sync(result);
@@ -1177,6 +1183,12 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     this.fxRouter.play('levelUp', unit.position.x, unit.position.y);
   }
 
+  syncExpGained(characterId: string, amount: number): void {
+    for (const unit of this.units.list()) {
+      if (unit.characterId === characterId) this.taskFxLayer.showExpGained(unit.id, amount);
+    }
+  }
+
   /**
    * 单位联动（@since v3.4，task_092；由桥接层转发 world 通道的 focus.unit）。
    *
@@ -1602,8 +1614,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   ② 目标点**双重涟漪**（两圈先后 300ms 扩散）；
    *   ③ 单位头顶冒一句「移动指令已下达」类气泡（@since v3.3，task_219 / IX-06：从
    *      core/theme/bubble-copy.ts 的移动指令池随机抽，不再是常量「收到」）；
-   *   ④ 右键落在**卡住**的单位上 = 集火支援：换成支援池的一句 + 脚下位移脉冲一次。
-   *   ⑤ 目标点升起**信号弹**（@since v3.3，task_161：sheet 动画特效）。
+   *   ④ 右键命中有失败任务的单位 = 只上报 unit.focus-fire，由 core 打开真实追加尝试流程；
+   *      不再播支援话术、脉冲或移动来冒充业务效果。
+   *   ⑤ 普通移动目标点升起**信号弹**（@since v3.3，task_161：sheet 动画特效）。
    * 指令上报（编队落位在 core 算）与特效同一次动作发出 —— 画面与逻辑同帧，不分先后。
    */
   private issueMoveCommand(pointer: Phaser.Input.Pointer): void {
@@ -1619,28 +1632,23 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
    *   走的仍是生产路径（不另起一条"给特效用"的捷径）。
    */
   issueMoveCommandAt(target: Point): void {
-    if (this.selectedUnitIds.length === 0) return;
-
-    // 集火判定：右键命中一个**卡住**（error）的单位 = 支援它（不是单纯移动）。
     const hit = this.unitLayer.hitTest(target.x, target.y);
-    const focusFire = hit !== null && hit.status === 'error';
-    // 话术键（@since v3.3，task_219 / IX-06）：移动指令 / 集火支援各有一池文案。
-    // why 不再是常量「收到」：同一句反复出现像卡带（文案池见 core/theme/bubble-copy.ts）。
-    const bubbleKind: SpeechKey = focusFire ? 'support' : 'move';
+    if (hit?.characterId && this.failedTaskCharacterIds.has(hit.characterId)) {
+      this.bridge.unitFocusFire(hit.id);
+      return;
+    }
+    if (this.selectedUnitIds.length === 0) return;
 
     for (const unitId of this.selectedUnitIds) {
       const unit = this.units.get(unitId);
       if (!unit) continue;
       this.taskFxLayer.commandFlow(unit.position, target);
-      // 每个单位各抽一句（抽取器保证同一池内连续两次必不同）。
-      this.bridge.unitBubble(unitId, this.speechPicker.pick(bubbleKind));
-      if (focusFire) this.taskFxLayer.footPulse(unit.position.x, unit.position.y);
+      this.bridge.unitBubble(unitId, this.speechPicker.pick('move'));
     }
 
     this.taskFxLayer.doubleRipple(target.x, target.y);
-    // 指令特效（@since v3.3，task_161）：信号弹在目标点升起 —— 叠加在流动虚线之上。
     this.fxRouter.play('command', target.x, target.y);
-    this.bridge.soundCue(focusFire ? 'focus' : 'command');
+    this.bridge.soundCue('command');
     this.bridge.unitMove(this.selectedUnitIds, target.x, target.y);
   }
 

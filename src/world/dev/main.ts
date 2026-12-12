@@ -92,7 +92,14 @@ function describe(event: WorldEvent): string {
       return `${event.type.padEnd(15)} ${event.instanceId}`;
     // 双击开聊天框（@since v3.3，task_214 / IX-03）：画布双击 agent → 打开该 agent 的单独聊天框。
     case 'unit.chat.open':
+    case 'unit.focus-fire':
       return `${event.type.padEnd(15)} ${event.unitId}`;
+    case 'task.retry.requested':
+      return `${event.type.padEnd(15)} ${event.task.id}`;
+    case 'task.retry.succeeded':
+      return `${event.type.padEnd(15)} ${event.result.taskId} :: ${event.result.currentAttempt}/${event.result.maxAttempts}`;
+    case 'task.retry.failed':
+      return `${event.type.padEnd(15)} ${event.taskId} :: ${event.message}`;
     case 'selection.box':
       return `selection.box   ${Math.round(event.bounds.width)}×${Math.round(event.bounds.height)} @ ${Math.round(event.bounds.x)},${Math.round(event.bounds.y)}`;
     case 'camera.moved':
