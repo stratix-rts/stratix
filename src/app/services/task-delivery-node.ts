@@ -21,10 +21,11 @@ import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-e
 /**
  * 本地扩展（不改 packages/task-engine 里的 `TaskDeliveryVerificationRecord` —— 该目录不在本单允许写入范围）：
  * 合同验证记录不带 `kind`（缺省即 'contract'，向后兼容，空追加时 audit 字面与既有输出完全一致）；
- * 类型耦合扫追加的记录显式带 `kind: 'type-coupling-sweep'`。
+ * 类型耦合扫追加的记录显式带 `kind: 'type-coupling-sweep'`；写范围失败记录补 `logPath` 指向持久审计。
  */
 type TaskDeliveryVerificationRecordWithKind = TaskDeliveryVerificationRecord & {
   readonly kind?: 'contract' | 'type-coupling-sweep';
+  readonly logPath?: string;
 };
 
 /** 类型耦合扫在审计里的留痕字段；仅在「确有追加」或「扫描被放弃」时出现，空选择不写（形状不变）。 */
@@ -268,7 +269,9 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       headCommit,
       changes,
       verificationCommands: contract.verificationCommands,
-      verification,
+      verification: writeScope.status === 'failed'
+        ? verification.map((record) => ({ ...record, logPath: input.auditPath }))
+        : verification,
       writeScope,
       auditPath: input.auditPath,
       startedAt,
