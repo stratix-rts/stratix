@@ -70,6 +70,116 @@ export const PALETTE_CSS_VARS: Readonly<Record<PaletteKey, string>> = Object.fre
 });
 
 /**
+ * 中性兜底灰（**唯一事实源**）—— 取消态窗光 / 无皮肤单位的兜底色。
+ *
+ * why 落 core 而不是散在 world 里：取消态窗光（灰）与「没有皮肤时的单位色」是同一个灰，
+ *   两处各写一份 '#94a3b8' 就是两份色值真相（改了一处另一处不变）。
+ *   故色值在此，world/theme.ts 的 DEFAULT_UNIT_COLOR 由它换算而来。
+ */
+export const NEUTRAL_GRAY = '#94a3b8';
+
+/**
+ * 昼夜模式键（同一套建模的两套调色覆层）。
+ *
+ * why 是「模式」不是「皮肤」：皮肤（skin-registry）换的是 chrome 配色与角色身份色，
+ *   昼夜换的是**场景灯光** —— 天空 / 地面 / 网格 / 墙面 / 屋顶 / 窗光。
+ *   两者正交，故另起一套键，不塞进 PaletteKey。
+ */
+export type TimeMode = 'day' | 'night';
+
+/** 昼夜 token 的键（天空 / 地面 / 网格 / 墙面 / 屋顶 / 窗光）。 */
+export type TimeTokenKey = 'sky' | 'ground' | 'grid' | 'wall' | 'roof' | 'windowLight';
+
+/** 一套昼夜 token（十六进制色）。 */
+export type TimeTokenSet = Readonly<Record<TimeTokenKey, string>>;
+
+/**
+ * 昼夜两套 token —— **场景灯光的唯一事实源**。
+ *
+ * ★ 纪律：色值只此一份。world 侧（src/world/visual-spec.ts）只做 hex → 数字色换算，
+ *   hud 侧（src/hud/theme/visual-tokens.ts）只做 hex → CSS 变量；谁都不许另抄一份。
+ *
+ * ============ 六个键各是什么（渲染侧的读法）============
+ *   sky        相机背景（战场画布之外那片 —— 视野边缘的「天」）。
+ *   ground     战场底板（地面底色；建筑与单位站在它上面）。
+ *   grid       地面格网线色（贴地装饰，低亮度是设计意图）。
+ *   wall       建筑墙面（完工塔身）。
+ *   roof       建筑屋顶（屋顶帽）。
+ *   windowLight 窗玻璃底色：白天是映天光的浅色玻璃（不点亮），夜里是未点亮的暗窗；
+ *               **夜里点亮的窗另按任务状态取语义色**（琥珀/翠绿/绯红/灰，见 WINDOW_LIGHT_COLORS）。
+ *
+ * ============ 为什么白天的地面/墙面也是深色 ============
+ *   七个语义色一字不改（不占色相），而它们大多直接画在地面/墙面上 ——
+ *   地面若太亮，单位青蓝（#4fc3f7）与装饰紫（#8a6bff）立刻读不出来。
+ *   故白天的地面/墙面取「能兜住语义色」的中深调，白天与夜里的差别落在
+ *   **天空更亮 / 格网更亮 / 墙面更亮更冷 / 屋顶更暖** 上（对比度读数见交付报告）。
+ */
+export const DAY_NIGHT_TOKENS: Readonly<Record<TimeMode, TimeTokenSet>> = Object.freeze({
+  day: Object.freeze({
+    sky: '#5f93cc',
+    ground: '#28324e',
+    grid: '#6d84b5',
+    wall: '#545c70',
+    roof: '#c9824a',
+    windowLight: '#a9c0de',
+  }),
+  night: Object.freeze({
+    sky: '#0d1126',
+    ground: '#10152a',
+    grid: '#1a2140',
+    wall: '#39415a',
+    roof: '#1e1b2e',
+    windowLight: '#0e1226',
+  }),
+});
+
+/**
+ * 窗光四态（任务状态 → 窗子的光）。
+ *
+ * why 四态而不是三态：failed 与 cancelled 是两种不同的结局 ——
+ *   失败是「出了问题」（绯红），取消是「不做了」（灰）。合并成一个布尔（现状）之后，
+ *   窗子的光就分不出「停工」与「撤回」两种语义。
+ */
+export type WindowLightState = 'progress' | 'success' | 'danger' | 'cancelled';
+
+/**
+ * 窗光四态的颜色（琥珀=推进/待批，翠绿=完成，绯红=失败，灰=取消）。
+ *
+ * why 三个颜色直接引用语义色：窗光不另立色相 —— 任务类型不占色相是 task-214 的硬约束，
+ *   窗光必须复用同一批语义色，否则同一个琥珀在两处含义不同。
+ */
+export const WINDOW_LIGHT_COLORS: Readonly<Record<WindowLightState, string>> = Object.freeze({
+  progress: VISUAL_PALETTE.progress,
+  success: VISUAL_PALETTE.success,
+  danger: VISUAL_PALETTE.danger,
+  cancelled: NEUTRAL_GRAY,
+});
+
+/**
+ * 昼夜切换的度量（时段边界 / 过渡时长 / 巡检间隔 / 偏好存储键）。
+ *
+ * why 边界收编自 AMBIENCE_METRICS.warmHours：那边「19 点起入夜变暖」已经在钉「几点算入夜」，
+ *   本块把它**统一**成一条边界（19:00 = 入夜 = 白天结束），暖色格网窗口（19–24）落在夜里模式内 ——
+ *   于是「夜里网格微微发暖」这个老彩蛋原样保留，只是现在它明确是「夜」的子现象。
+ *
+ * 昼 6:00–19:00 / 夜 19:00–6:00（跨天）。
+ */
+export const DAY_NIGHT_METRICS = Object.freeze({
+  /** 白天的起始整点（本地时间；6:00 起算白天）。 */
+  dayStartHour: 6,
+  /** 白天的结束整点（本地时间；19:00 起算夜里）。 */
+  dayEndHour: 19,
+  /** 昼夜切换的过渡时长（ms）—— reduced-motion 下为 0（直切，见 world/time-mode.ts）。 */
+  transitionMs: 900,
+  /** 过渡期间的重绘量化档数（把过渡切成 N 档重绘，不逐帧重画整层地面与全部建筑）。 */
+  transitionSteps: 12,
+  /** 巡检间隔（ms）：多久看一眼真实时间 / 用户偏好（与氛围彩蛋的巡检同频）。 */
+  pollIntervalMs: 60_000,
+  /** 用户偏好的存储键（localStorage；与 DEMO_MODE.storageKey 同族的展示偏好通道）。 */
+  preferenceStorageKey: 'stratix.day-night-mode',
+});
+
+/**
  * 十六进制色 → 数字色（Phaser 的 0xRRGGBB）。
  * 只吃 6 位 `#rrggbb`（本模块的色值都是这个形态）；不合法的输入抛错 —— 静默吞掉会让
  * 战场画出一个说不清来源的颜色，比报错难查得多。
@@ -86,6 +196,18 @@ export function hexToNumber(hex: string): number {
  * 十六进制色 → `rgba(...)` 字符串（带透明度）。
  * 用于「同一语义色 + 不同 alpha」的场合（战场浮标底衬等）—— 免得为了半透明再抄一份 rgba 字面量。
  */
+/**
+ * 数字色（Phaser 的 0xRRGGBB）→ 十六进制字符串（`#rrggbb`）。
+ *
+ * why 需要反向换算：Phaser 的 Text.setColor 只吃字符串，
+ *   而战场 token 在 world 侧是**数字色**（渲染要数字色）—— 文字色要回字符串。
+ *   故换算入口只此一处（免得各处各写一遍 toString(16).padStart）。
+ */
+export function numberToHex(color: number): string {
+  const value = Math.max(0, Math.min(0xffffff, Math.floor(color)));
+  return `#${value.toString(16).padStart(6, '0')}`;
+}
+
 export function hexToRgba(hex: string, alpha: number): string {
   const value = hexToNumber(hex);
   const r = (value >> 16) & 0xff;

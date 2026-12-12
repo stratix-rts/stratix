@@ -21,9 +21,10 @@
 
 import Phaser from 'phaser';
 
+import type { TimeMode } from '../../core/theme/visual-spec';
 import type { Bounds } from '../../core/types';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
-import { AMBIENCE_METRICS, WORLD_PALETTE } from '../theme';
+import { AMBIENCE_METRICS, WORLD_PALETTE, numberToHex, type WorldTimeTokens } from '../theme';
 
 import { warmColor } from './ambience-layout';
 import {
@@ -79,6 +80,13 @@ export const GROUND_STYLE: GroundStyle = Object.freeze({
   vignetteAlpha: 0.55,
 });
 
+/**
+ * 坐标刻度文字的缺省色（夜里模式沿用它）。
+ * why 单列一个常量：白天模式改用当天的格网色（见 applyTimeTokens），
+ *   切回夜里时必须能回到这个缺省值 —— 写死在样式对象里会被上一次切换改掉。
+ */
+const DEFAULT_LABEL_COLOR = GROUND_STYLE.labelColor;
+
 export interface GroundLayerOptions {
   readonly style?: GroundStyle;
   /** 战场边界；缺省用 core 的 WORLD_BOUNDS。 */
@@ -93,13 +101,15 @@ export interface GroundLayerOptions {
 export class GroundLayer {
   private readonly scene: Phaser.Scene;
   private readonly bounds: Bounds;
-  private readonly style: GroundStyle;
+  private style: GroundStyle;
   private readonly objects: Phaser.GameObjects.GameObject[] = [];
   private destroyed = false;
   /** 格网图形（入夜变暖时重画它 —— 见 setWarmth）。 */
   private gridGraphics: Phaser.GameObjects.Graphics | null = null;
   /** 暖度（0 = 常态，1 = 入夜变暖；@since v3.3，task_079 的氛围彩蛋）。 */
   private warmth = 0;
+  /** 四角坐标文字（昼夜切换时要改字色 —— 见 repaintLabels）。 */
+  private readonly labelTexts: Phaser.GameObjects.Text[] = [];
 
   constructor(scene: Phaser.Scene, options: GroundLayerOptions = {}) {
     this.scene = scene;
@@ -110,6 +120,30 @@ export class GroundLayer {
     this.drawGrid();
     this.drawCornerTicks();
     this.drawVignette();
+  }
+
+  /**
+   * 应用昼夜 token（**只换调色覆层，不动建模**）。
+   *
+   * what 换：格网线色（贴地那层最该随灯光变的东西）+ 坐标刻度文字色。
+   * what 不换：底板渐变（白压一层做柔光，两种光照下都成立）、
+   *   边缘渐晕（阴影不是灯光）、四角刻度（装饰语义色，不占昼夜）。
+   * why 只重画格网与字色：地面是静态层，整层重建会白扔已画好的渐晕与刻度（perf）。
+   *
+   * @param tokens 当模式的 token（数字色；由 world/visual-spec 从 core 换算而来）。
+   * @param mode 当前模式（白天刻度字用当天的格网色，夜里沿用缺省灰）。
+   */
+  applyTimeTokens(tokens: WorldTimeTokens, mode: TimeMode): void {
+    if (this.destroyed) return;
+    this.style = {
+      ...this.style,
+      gridColor: tokens.grid,
+      // 坐标字是「地图家具」，跟着格网走；但夜里的格网故意压得很低亮度
+      //   （低亮度是网格的设计意图），拿来当字色会糊掉 —— 夜里仍用缺省灰。
+      labelColor: mode === 'day' ? numberToHex(tokens.grid) : DEFAULT_LABEL_COLOR,
+    };
+    this.paintGrid();
+    this.repaintLabels();
   }
 
   /**
@@ -210,7 +244,16 @@ export class GroundLayer {
       text.setOrigin(label.origin, label.origin);
       text.setDepth(GROUND_DEPTH.grid);
       this.objects.push(text);
+      this.labelTexts.push(text);
     }
+  }
+
+  /**
+   * 重刷坐标文字色（昼夜切换时改字色，不重建文字对象）。
+   * why 不重建：文字对象带 canvas 纹理，重建一次就是一次贴图分配（perf）。
+   */
+  private repaintLabels(): void {
+    for (const text of this.labelTexts) text.setColor(this.style.labelColor);
   }
 
   /**

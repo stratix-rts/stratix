@@ -18,10 +18,23 @@
  *   hud 侧是 src/hud/theme/visual-tokens.ts。门面不同，事实只有一份。
  */
 
-import { VISUAL_PALETTE, hexToNumber } from '../core/theme/visual-spec';
+import {
+  DAY_NIGHT_TOKENS,
+  VISUAL_PALETTE,
+  WINDOW_LIGHT_COLORS,
+  hexToNumber,
+  type TimeMode,
+  type TimeTokenKey,
+  type TimeTokenSet,
+  type WindowLightState,
+} from '../core/theme/visual-spec';
 
 export {
   AMBIENCE_METRICS,
+  DAY_NIGHT_METRICS,
+  DAY_NIGHT_TOKENS,
+  NEUTRAL_GRAY,
+  WINDOW_LIGHT_COLORS,
   CAMERA_METRICS,
   DIRECTOR_FRAME_METRICS,
   DIRECTOR_METRICS,
@@ -37,6 +50,7 @@ export {
   UNIT_ANIMATION_METRICS,
   hexToNumber,
   hexToRgba,
+  numberToHex,
 } from '../core/theme/visual-spec';
 
 /** 战场调色板（Phaser 数字色）。色值由唯一事实源换算而来，不另立一份表。 */
@@ -56,3 +70,40 @@ export const WORLD_PALETTE = Object.freeze({
   /** 事件流 / 装饰。 */
   accent: hexToNumber(VISUAL_PALETTE.accent),
 });
+
+/** 战场侧的昼夜 token 形状（数字色；键与 core 的 TimeTokenKey 一一对应）。 */
+export type WorldTimeTokens = Readonly<Record<TimeTokenKey, number>>;
+
+/**
+ * 战场侧的昼夜 token（Phaser 数字色）—— **只做换算，不另立色表**。
+ *
+ * why 门面形态与 WORLD_PALETTE 同构：战场侧只认数字色，色值真相仍在 core
+ *   （src/core/theme/visual-spec.ts 的 DAY_NIGHT_TOKENS）。
+ */
+export const WORLD_TIME_TOKENS: Readonly<
+  Record<TimeMode, Readonly<Record<TimeTokenKey, number>>>
+> = Object.freeze({
+  day: toWorldTimeTokens(DAY_NIGHT_TOKENS.day),
+  night: toWorldTimeTokens(DAY_NIGHT_TOKENS.night),
+});
+
+/** 窗光四态的战场色（数字色；取消态灰 = core 的 NEUTRAL_GRAY）。 */
+export const WORLD_WINDOW_LIGHT_COLORS: Readonly<Record<WindowLightState, number>> =
+  Object.freeze({
+    progress: hexToNumber(WINDOW_LIGHT_COLORS.progress),
+    success: hexToNumber(WINDOW_LIGHT_COLORS.success),
+    danger: hexToNumber(WINDOW_LIGHT_COLORS.danger),
+    cancelled: hexToNumber(WINDOW_LIGHT_COLORS.cancelled),
+  });
+
+/** 一套昼夜 token（十六进制）→ 数字色（供插值后的过渡帧换算）。 */
+export function toWorldTimeTokens(tokens: TimeTokenSet): Readonly<Record<TimeTokenKey, number>> {
+  return Object.freeze({
+    sky: hexToNumber(tokens.sky),
+    ground: hexToNumber(tokens.ground),
+    grid: hexToNumber(tokens.grid),
+    wall: hexToNumber(tokens.wall),
+    roof: hexToNumber(tokens.roof),
+    windowLight: hexToNumber(tokens.windowLight),
+  });
+}

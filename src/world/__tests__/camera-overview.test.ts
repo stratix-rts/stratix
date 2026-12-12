@@ -283,7 +283,7 @@ describe('task_224 / S2a：BattlefieldScene 视图态接线', () => {
     }
 
     function building(id: string, x: number, y: number): MapBuilding {
-      return { id, regionId: 'r1', x, y, state: 'foundation', failed: false };
+      return { id, regionId: 'r1', x, y, state: 'foundation', failed: false, windowLight: 'progress' };
     }
 
     /** 真实 new 出来的场景 + 真实桥接层（port 就是场景自己）；镜头相关成员打桩。 */

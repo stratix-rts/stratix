@@ -245,7 +245,7 @@ import pixelLayerCss from '../../hud/theme/skin-pixel-layer.css?inline';
 import { createThemeController, defaultThemeStorage } from '../../hud/theme/theme-controller';
 import defaultCss from '../../hud/theme/tokens-default.css?inline';
 import pixelCss from '../../hud/theme/tokens-pixel.css?inline';
-import { installVisualTokens } from '../../hud/theme/visual-tokens';
+import { installTimeModeTokens, installVisualTokens } from '../../hud/theme/visual-tokens';
 import { defineStratButton } from '../../hud/widgets/strat-button';
 import { CharacterComposer } from '../../world/appearance/character-composer';
 // 角色上场的长相裁决（@since v3.8，task_140）：角色没自带外观时按 agent 种类取品牌预设 / 随机合成。
@@ -266,6 +266,7 @@ import { overviewPose } from '../../world/camera/camera-nav';
 import { INPUT_FOCUS_KEY } from '../../world/input-focus';
 // 动效降级标志（@since v3.8，task_140）：reduced-motion 时入场直接落位（world 零 DOM，判在 app 层）。
 import { REDUCED_MOTION_KEY } from '../../world/motion';
+// 昼夜模式键（@since mission_1796651148230_5）：缺省按系统本地时间，用户偏好可覆盖（world 零 DOM）。
 // 任务对账板（@since 2026-12-08「忠实投影」）：主画布的建筑层吃的是这块板；
 //   小地图要投影同样的区域 / 建筑几何 ⇒ 组合根用**同一份输入**喂另一块板（口径见接线注）。
 import { BUILDING_SIZE, MapBoard } from '../../world/objects/task-building';
@@ -282,6 +283,7 @@ import { LobbyScene } from '../../world/scenes/LobbyScene';
 import { FxAssetScene } from '../../world/scenes/fx-asset-scene';
 // 场景切换策略（@since v3.3，task_186 / M1-12）：大厅 ⇄ 战场互斥、FxAssetScene 常驻 —— 唯一切换入口。
 import { switchToBattlefield, switchToLobby } from '../../world/scenes/scene-switch';
+import { DAY_NIGHT_MODE_KEY } from '../../world/time-mode';
 import { createDemoTaskPort } from '../demo/demo-task-port';
 // 入口 HTML 相对站点根的目录层数（音频基址等相对 URL 的事实源，见 app/entry-paths.ts）。
 import { ENTRY_PATH_DEPTH } from '../entry-paths';
@@ -391,9 +393,11 @@ import { createProjectFocusMemory } from '../services/world-navigation-preferenc
 // 相机视图态端口（@since task_224 / S2b）：顶栏品牌位双态与读屏播报的真相源 ——
 //   契约在 HUD（CameraViewPort），实现在本层；只认 world 通道上的 camera.viewmode。
 import { createCameraViewPort } from './camera-view-port';
+// 昼夜模式的用户偏好（@since mission_1796651148230_5）：URL 覆盖 / localStorage 偏好。
 // 自定义 agent 注册端口（@since v3.32，task_056）：向导扫描步的「+ 添加自定义 agent」表单 /
 // 设置屏的注册管理经它进主进程（IPC 面 = preload 的 customAgents）。非 Electron → null，降级。
 import { customAgentsIpcPort } from './custom-agents-bridge';
+import { currentTimeMode, startTimeModeSync } from './day-night-preference';
 import {
   isOnboardingForced,
   isRemoteModeEnabled,
@@ -719,6 +723,11 @@ async function boot(): Promise<void> {
   // 视觉调色板 token（@since v3.3，task_110）：把唯一事实源（core/theme/visual-spec.ts）的
   // 七色语义色注入成 CSS 变量（--srf-visual-*）—— HUD 与战场读同一份色值。
   installVisualTokens();
+  // 昼夜 token（@since mission_1796651148230_5）：两套都注入，生效的那套由 <html> 上的
+  //   data-srf-time-mode 标记选（hud/theme/visual-tokens.ts）。
+  installTimeModeTokens();
+  // 昼夜同步器：把当前模式打到 <html> 上（HUD 读口）；页面销毁时必须停（定时器不许留在后台）。
+  const stopTimeModeSync = startTimeModeSync();
   // 动效 token（@since v3.9，task_147）：把唯一事实源（core/theme/motion-spec.ts）的
   //   时长 / 缓动 / 环境循环时长注入成 CSS 变量（--srf-motion-*）——
   //   **必须早于任何 HUD 组件挂载**：组件样式里写的 var(--srf-motion-hover) 等
@@ -2197,6 +2206,10 @@ async function boot(): Promise<void> {
         // 动效降级（task_140）：reduced-motion 时入场直接落位 / 下场直接移除。
         // why 在 app 层判：world 零 DOM —— matchMedia 只有组合根能碰（见 world/motion.ts）。
         booting.registry.set(REDUCED_MOTION_KEY, prefersReducedMotion());
+        // 昼夜模式（@since mission_1796651148230_5）：缺省按系统本地时间，用户偏好可覆盖。
+        // why 塞**探针**而不是快照值：偏好随时可改（设置里改 / 本地时间跨过 19 点），
+        //   快照值会过期；探针每次现取（与 INPUT_FOCUS_KEY 同一模式）。
+        booting.registry.set(DAY_NIGHT_MODE_KEY, () => currentTimeMode());
         // 输入焦点探针（@since v3.3，task_217 / IX-04）：画布键盘让路用的事实 ——
         //   聊天框里打字时按 ESC / 字符，画布不许抢（design §3 C-04）。
         // why 塞**探针**而不是布尔：焦点随时会变，world 每次现取（缓存必然过期）。
@@ -2448,6 +2461,8 @@ async function boot(): Promise<void> {
     () => {
       stopOnboardingWatch();
       onboarding.dispose();
+      // 昼夜同步器（@since mission_1796651148230_5）：页面销毁前停掉巡检定时器（不留后台轮询）。
+      stopTimeModeSync();
       // 角色烘焙订阅（task_195 / CP-01）：退总线订阅（页面销毁前退干净，与其它订阅同一纪律）。
       stopCharacterBakeWatch();
       stopProjectFocusMemory();
