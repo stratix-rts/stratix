@@ -21,6 +21,7 @@ function makeStore(): CoreStore {
         level: 5,
         experience: 40,
         agentKind: 'codex',
+        model: 'newapi/qwen4-35b-a3b',
         externalSessionId: 'sess_secret',
       },
       {
@@ -73,6 +74,7 @@ interface RegistryData {
     id: string;
     name: string;
     agent_kind: string | null;
+    model: string | null;
     level: number;
     online: boolean | null;
     unit_id: string | null;
@@ -115,18 +117,21 @@ describe('stratix_registry', () => {
     expect(data.totals).toEqual({ agents: 2, characters: 2, units: 2 });
   });
 
-  it('角色条目带绑定种类、等级、在线位与战场单位；不含人设与外部会话凭据', async () => {
+  it('角色条目带绑定种类、模型、等级、在线位与战场单位；不含人设与外部会话凭据', async () => {
     const data = await callRegistry(makeStore());
 
     expect(data.characters[0]).toEqual({
       id: 'ch_codex',
       name: 'Codex',
       agent_kind: 'codex',
+      model: 'newapi/qwen4-35b-a3b',
       level: 5,
       online: true,
       unit_id: 'unit_codex',
     });
     expect(data.characters[1].online).toBe(false);
+    expect(data.characters[1].model).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(data.characters[1], 'model')).toBe(true);
 
     const serialized = JSON.stringify(data);
     expect(serialized).not.toContain('不该被回灌的人设');
@@ -164,6 +169,10 @@ describe('stratix_registry', () => {
     expect(data.active_instance_id).toBe('wsp_uc_active');
     // 既有字段逐字不变（只加字段，追加在末尾）。
     expect(Object.keys(data)).toEqual(['agents', 'characters', 'units', 'totals', 'active_instance_id']);
+  });
+
+  it('description 写明 model 及未绑定的 null 语义', () => {
+    expect(registryTool.description).toContain('model=null 表示未绑定');
   });
 
   it('inputSchema：收可选的 scope_token 入参（SAC FIX5 · R3-03 半边）—— 带作用域令牌的 worker 查名册不再撞 schema 门', () => {

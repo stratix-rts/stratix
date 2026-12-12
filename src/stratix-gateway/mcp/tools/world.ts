@@ -185,8 +185,8 @@ export const worldSnapshotTool: ToolSpec = {
     '何时用：派单前确认"谁现在空闲"、判断某任务的进展、汇报当前战况。',
     '何时不用：只想看一条任务的细节 —— 用 stratix_task_status；只想看某条编组任务 —— 用 stratix_mission_status。',
     '边界：只读，不改变任何状态。默认只回计数与精简条目（每段最多 limit 条，默认 20、上限 100）；',
-    '被截断时 truncated=true 且 returned < total。不返回角色人设全文与任务输出全文。',
-    '错误：invalid_arguments（过滤器取值非法）。',
+    '被截断时 truncated=true 且 returned < total。characters 条目带 model（角色级模型绑定；null = 未绑定）。',
+    '不返回角色人设全文与任务输出全文。错误：invalid_arguments（过滤器取值非法）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -314,6 +314,7 @@ export const worldSnapshotTool: ToolSpec = {
           id: character.id,
           name: character.name,
           agent_kind: character.agentKind ?? null,
+          model: character.model ?? null,
           level: character.level,
           online: characterOnline(state, character.id),
         })),
