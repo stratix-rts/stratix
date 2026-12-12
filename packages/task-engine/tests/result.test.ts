@@ -159,4 +159,12 @@ describe('task result envelope', () => {
     // 没带前缀的普通失败仍是泛化码（不放宽既有口径）。
     expect(taskFailureCode({ status: 'failed', output: '工作区创建失败但没带前缀' })).toBe('task_failed');
   });
+
+  it.each([
+    ['结构化限流', 'CLI 触发上游限流：上游限流（429），请稍后重试'],
+    ['stderr 配额行', 'CLI 触发上游限流：上游配额已耗尽\n上游原文：429 已达到 Token Plan 用量上限'],
+    ['熔断快速失败', 'CLI 触发上游限流：限流熔断冷却中，本次未启动 CLI'],
+  ])('maps the %s failure prefix to rate_limited', (_source, output) => {
+    expect(taskFailureCode({ status: 'failed', output })).toBe('rate_limited');
+  });
 });

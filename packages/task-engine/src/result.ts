@@ -159,6 +159,7 @@ export function taskFailureCode(record: {
     ['执行超时', 'timeout'],
     ['CLI 异常退出', 'nonzero_exit'],
     ['CLI 报错', 'cli_error'],
+    ['CLI 触发上游限流', 'rate_limited'],
     // 「重启中断：」前缀 = 开机对账把 running 行落成 failed 时的中断原因（@since task_1797093090600_11 · S1）。
     // why 挨着「已中断」放：两者都是「人话可辨的中断码」——「已中断」= 人工停止（既有 aborted 口径不动），
     //   「重启中断」= 网关重启打断（新增分类码）；相邻放便于对照，且顺序**不影响**判定
