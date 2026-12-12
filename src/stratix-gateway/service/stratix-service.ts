@@ -103,7 +103,7 @@ import {
   type MissionCompletionGuard,
   type MissionManager,
 } from '../../core/mission';
-import { createCoreRuntime, type CoreRuntime, type UnhandledChannel } from '../../core/runtime';
+import { createCoreRuntime, type CoreRuntime, type TaskRetryPort, type UnhandledChannel } from '../../core/runtime';
 import { createSessionManager, type SessionManager, type SessionPersistPort } from '../../core/session';
 import { worldStore, type CoreStore } from '../../core/store';
 import {
@@ -176,6 +176,8 @@ export interface StratixServiceOptions {
    * 未注入时 pipeline.start 按「未落地」处理（与 agent-link 命令同一口径，走 onUnhandled）。
    */
   readonly pipeline?: PipelineRunnerPort;
+  /** 战场集火 confirmation 端口；生产由 boot 接真实评估服务。 */
+  readonly taskRetry?: TaskRetryPort;
   /**
    * 经验事件落库口（可选）—— 见 StratixPersistExpEventPort。缺省 = 不落库。
    */
@@ -724,6 +726,7 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
     },
     // 流水线编排器端口：未注入时 pipeline.start 走 onUnhandled（未落地口径，不假装成功）。
     pipeline: options.pipeline,
+    ...(options.taskRetry ? { taskRetry: options.taskRetry } : {}),
     // taskSteer 端口（mission_1797017966689_24 · R1）：`task.steer` 命令的落点（执行环 steerTask）。
     //   未接执行环的宿主 ⇒ 不挂这个键 ⇒ runtime 走 onUnhandled（与 session.resume / pipeline.start
     //   同一口径，不假装追加成功）。

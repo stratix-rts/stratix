@@ -150,6 +150,7 @@ import { createStratixContextProvider } from '../../app/services/stratix-context
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
 import { createTaskDriverService, type TaskDriverService } from '../../app/services/task-driver';
+import { runTaskRetry } from '../../app/services/task-retry';
 import type { TaskSteerAuditEntry, TaskTransportFactory } from '../../app/services/task-service';
 import { readTaskWorkspaceRegistry } from '../../app/services/task-workspace-lifecycle-node';
 import { onWorldEvent } from '../../core/bus';
@@ -555,9 +556,31 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   const drivers = createTaskDriverService({
     ...(options.dataDir ? { store: createNodeTaskDriverStateStore(options.dataDir) } : {}),
   });
+  let evalLoops: EvalOptimizeLoopService | null = null;
   const service = createStratixService({
     store,
     drivers,
+    taskRetry: (taskId, additionalAttempts) => {
+      void runTaskRetry(taskId, additionalAttempts, async () => {
+        const loops = evalLoops;
+        if (!loops) throw new Error('评估确认服务尚未就绪');
+        const driverId = loops.getForTask(taskId)?.driverAction?.driverId;
+        if (!driverId) throw new Error('这条任务当前没有可确认的活跃副驾请求');
+        const state = await loops.decideForTask(taskId, {
+          driverId,
+          decision: 'continue',
+          summary: '战场集火：用户确认追加一轮尝试',
+          additionalAttempts,
+        });
+        return state ? {
+          taskId: state.taskId,
+          status: state.status,
+          currentAttempt: state.currentAttempt,
+          maxAttempts: state.maxAttempts,
+          confirmationCount: state.confirmations?.length ?? 0,
+        } : null;
+      });
+    },
     // 扇出闸（SAC W1）：给了才传 —— 缺席即任务管理器不设闸，入队行为与此前逐字一致。
     ...(options.fanoutLimitsFor ? { fanoutLimitsFor: options.fanoutLimitsFor } : {}),
     ...(options.onCommandRejected ? { onCommandRejected: options.onCommandRejected } : {}),
@@ -702,7 +725,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
       base?.removeEventListener('abort', onAbort);
     }
   };
-  const evalLoops = createEvalOptimizeLoopService({
+  evalLoops = createEvalOptimizeLoopService({
     implementer: evalAgent,
     reviewer: evalAgent,
     verifier: createNodeEvalOptimizeVerifier(),

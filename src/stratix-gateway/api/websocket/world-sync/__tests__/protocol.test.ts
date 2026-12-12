@@ -267,6 +267,13 @@ describe('isEventForwardMessage / isForwardableWorldEvent', () => {
     expect(isForwardableWorldEvent({ type: 'unit.chat.open', unitId: '' })).toBe(false);
   });
 
+  it('合法样例 5：unit.focus-fire（右键命中后的集火手势）', () => {
+    const event = { type: 'unit.focus-fire', unitId: 'u1' };
+    expect(isForwardableWorldEvent(event)).toBe(true);
+    expect(isEventForwardMessage({ type: 'event.forward', event })).toBe(true);
+    expect(isForwardableWorldEvent({ type: 'unit.focus-fire', unitId: '' })).toBe(false);
+  });
+
   it('非法样例 1：纯视图事件不上行（camera.moved / replay.beat 不在白名单）', () => {
     expect(isForwardableWorldEvent({ type: 'camera.moved', center: { x: 1, y: 2 }, zoom: 1 })).toBe(
       false,
@@ -297,13 +304,14 @@ describe('isEventForwardMessage / isForwardableWorldEvent', () => {
     expect(isEventForwardMessage({ type: 'command.forward', event: click })).toBe(false);
   });
 
-  it('白名单词表：恰好五条状态语义事件（task_214 追加 unit.chat.open）', () => {
+  it('白名单词表：六条状态语义事件（含战场集火手势）', () => {
     expect(FORWARDABLE_WORLD_EVENT_TYPES).toEqual([
       'unit.click',
       'selection.box',
       'unit.move',
       'camera.director',
       'unit.chat.open',
+      'unit.focus-fire',
     ]);
   });
 
@@ -383,7 +391,7 @@ describe('event.push（下行事件面）', () => {
     expect(isEventPushMessage({ type: 'event.forward', event: position })).toBe(false);
   });
 
-  it('白名单词表：位置共享与顶栏全景视图指令 + core 转发的四条视图指令（@since task_1796739545866_18 / mission_34 S3）', () => {
+  it('白名单词表：视图指令 + 集火确认回执 + 真实经验事件', () => {
     expect(PUSHABLE_WORLD_EVENT_TYPES).toEqual([
       'unit.position',
       'camera.overview',
@@ -392,7 +400,25 @@ describe('event.push（下行事件面）', () => {
       'focus.unit',
       'camera.center',
       'camera.shake',
+      'task.retry.requested',
+      'task.retry.succeeded',
+      'task.retry.failed',
+      'exp.gained',
     ]);
+  });
+
+  it('集火回执与真实经验事件可下行，非法数值被拒', () => {
+    const events: WorldEvent[] = [
+      { type: 'task.retry.succeeded', result: { taskId: 't1', status: 'running', currentAttempt: 2, maxAttempts: 2, confirmationCount: 1 } },
+      { type: 'task.retry.failed', taskId: 't1', message: '真实失败' },
+      { type: 'exp.gained', characterId: 'c1', source: 'task_completed', amount: 37 },
+    ];
+    for (const event of events) {
+      expect(isPushableWorldEvent(event)).toBe(true);
+      expect(createEventPushMessage(event)).toEqual({ type: 'event.push', event });
+    }
+    expect(isPushableWorldEvent({ type: 'exp.gained', characterId: 'c1', source: 'task_completed', amount: 0 })).toBe(false);
+    expect(isPushableWorldEvent({ type: 'task.retry.succeeded', result: { taskId: 't1', status: 'running', currentAttempt: -1, maxAttempts: 2, confirmationCount: 1 } })).toBe(false);
   });
 
   it('★ @since task_1796739545866_18 / mission_34 S3：四条 core 转发的视图指令在下行白名单内 —— 造得出 push 消息且编解码往返载荷原样', () => {
