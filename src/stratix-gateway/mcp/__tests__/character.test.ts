@@ -145,6 +145,22 @@ describe('stratix_character_create', () => {
     expect(host.getWorldState().characters).toHaveLength(0);
   });
 
+  it.each([
+    ['小KiMi', 'model-or-cli-name'],
+    ['最强助手', 'capability-or-placeholder'],
+    ['绘岚v2', 'model-pattern'],
+    ['NEO', 'model-pattern'],
+  ])('非法人格名 %s → invalid_arguments + details.reason，且名册不变', async (name, reason) => {
+    const host = makeHost();
+    const error = await expectToolError(host, { name });
+
+    expect(error.code).toBe('invalid_arguments');
+    expect(error.details).toEqual({ reason });
+    expect(error.hint).toContain('名字应是人格局名，不含型号/评价');
+    expect(error.toEnvelope().error.details).toEqual({ reason });
+    expect(host.getWorldState().characters).toHaveLength(0);
+  });
+
   it('重名拒绝（大小写不敏感）：invalid_arguments，且名册不变', async () => {
     const host = makeHost();
     await callCreate(host, { name: 'Neo' });

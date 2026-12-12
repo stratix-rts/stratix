@@ -6,6 +6,7 @@
  *   2. 在本文件写逻辑 —— 出口只做再导出。
  *
  * 分层：growth（纯函数，算等级/经验：CharacterView 级状态机，**数值真相在 core/progression**，task_040 起）
+ *   + name（纯函数，显示名形状与人格名合法性）
  *   + persona（纯函数，改提示词合法性）
  *   + profile（纯函数，建档合法性 / AgentProfile 投影）
  *   → manager（写 store + 上报 Notice）。
@@ -30,6 +31,7 @@
 
 export * from './delete-guard';
 export * from './growth';
+export * from './name';
 export * from './persona';
 export * from './profile';
 export * from './unit-projection';
