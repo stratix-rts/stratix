@@ -111,8 +111,8 @@
  *   ★ 交互序号防串台（照原 Atlas 页 _copilotInteraction 的做法）：取消之后原请求的回执到达 ⇒ 对不上号 ⇒ 丢弃。
  */
 
-// 相位判定（@since v3.11，task_155）：在办任务条要认出「非终态」的任务单 ——
-//   判据只认 core/mission 这一份（hud 不自建相位词表）。
+// 相位判定（@since v3.11，task_155）：在办任务条只认「非终态且已开工」的任务单 ——
+//   终态守卫复用 core/mission；core 尚无「已开工」守卫时按 core 相位主线显式收敛。
 import { isTerminalPhase } from '../../core/mission';
 import type { AtlasCopilotSubmitResult } from '../../core/project/atlas-copilot';
 import type { ProjectDriverState } from '../../core/task/driver';
@@ -237,6 +237,14 @@ const SECTION_LABELS: Record<'selection' | 'global', string> = {
  * why 要截：标题栏只有一行，30 字以上必然被裁；与其让 UI 裁，不如口径先裁（两边一致）。
  */
 const TASK_TITLE_MAX_LENGTH = 30;
+
+// core/mission 的 isActivePhase 只排除终态，没有「已开工」守卫；按 core 相位主线，
+// confirmed 已接单，running / awaiting_review 是开工后相位，draft / pending 仍在排队。
+const STARTED_MISSION_PHASES: readonly MissionView['phase'][] = [
+  'confirmed',
+  'running',
+  'awaiting_review',
+];
 
 // —— 副驾工具栏（@since task_222）的模块级常量 ——
 /** driver 徽标的 id（textarea 的 aria-describedby 指向它；shadow DOM 内 id 作用域 = 本面板）。 */
@@ -2256,7 +2264,7 @@ export function defineCommandPanel(): typeof HTMLElement {
     /**
      * 在办任务条渲染（@since v3.11，task_155）：**只读**的回显条。
      *
-     * 显示当前在办任务单（最近一条非终态）的标题与相位：
+     * 显示当前在办任务单（最近一条非终态且已开工）的标题与相位：
      *   标题先是占位「生成中…」，Agent 首轮回报后变成生成的标题 —— 这一条就是那个变化的可见处。
      *
      * why 从 WorldState 现算而不是本地存：任务单真相在 core（铁律④：判断权在 core）。
@@ -2285,14 +2293,18 @@ export function defineCommandPanel(): typeof HTMLElement {
     }
 
     /**
-     * 当前在办任务单（@since v3.11，task_155）：最近一条**非终态**的任务单。
+     * 当前在办任务单（@since v3.11，task_155）：最近一条**非终态且已开工**的任务单。
      * 倒序找（后创建的更可能是用户刚发的那条 —— 与 command-catalog 的 findMissionFor 同一口径）。
+     * @since mission_1796646958234_2：draft / pending 是排队，不能抢在真正的在办任务前面。
      */
     private currentMission(): MissionView | null {
       const missions = this._state?.missions ?? [];
       for (let i = missions.length - 1; i >= 0; i -= 1) {
         const mission = missions[i];
-        if (!isTerminalPhase(mission.phase)) return mission;
+        if (
+          !isTerminalPhase(mission.phase)
+          && STARTED_MISSION_PHASES.includes(mission.phase)
+        ) return mission;
       }
       return null;
     }
