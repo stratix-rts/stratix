@@ -25,12 +25,12 @@ export interface ParityEntry {
 const GAP_FOLLOW_UP = 'mission_1796679285548_11';
 
 export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
-  // —— COVERED（20）：MCP 工具面有对应派发 ——
+  // —— COVERED（26）：MCP 工具面有对应派发 ——
   { command: 'mission.create', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.assign', status: 'COVERED', tool: 'stratix_mission_create' },
   { command: 'mission.confirm', status: 'COVERED', tool: 'stratix_mission_confirm' },
   { command: 'mission.remove', status: 'COVERED', tool: 'stratix_mission_cancel' },
-  { command: 'mission.cancel', status: 'COVERED', tool: 'stratix_mission_cancel', reason: '只对「running 且挂着未通过需求门」的编组任务开放放弃出口（mission_1796698998842_32 R1）；通用的叫停（任意非终态 → cancelled，留墓碑）仍只在界面，后续见 mission_1796679285548_11。' },
+  { command: 'mission.cancel', status: 'COVERED', tool: 'stratix_mission_halt', reason: '通用叫停（任意非终态 → cancelled，留墓碑）由 stratix_mission_halt 提供（mission_1796679285548_11）；stratix_mission_cancel 的「撤掉」路径与两条窄口（需求门放弃出口 / 挂载结清释放口）派的是同一条 mission.cancel。' },
   { command: 'mission.checkpoint', status: 'COVERED', tool: 'stratix_mission_checkpoint' },
   { command: 'mission.decompose', status: 'COVERED', tool: 'stratix_mission_decompose' },
   { command: 'mission.complete', status: 'COVERED', tool: 'stratix_mission_complete' },
@@ -43,6 +43,12 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'task.assign', status: 'COVERED', tool: 'stratix_task_assign' },
   { command: 'task.cancel', status: 'COVERED', tool: 'stratix_task_cancel' },
   { command: 'task.steer', status: 'COVERED', tool: 'stratix_task_steer' },
+  { command: 'task.approve', status: 'COVERED', tool: 'stratix_task_approve' },
+  { command: 'task.reject', status: 'COVERED', tool: 'stratix_task_reject' },
+  { command: 'camera.overview', status: 'COVERED', tool: 'stratix_camera_enter_overview' },
+  { command: 'camera.exit-overview', status: 'COVERED', tool: 'stratix_camera_exit_overview' },
+  { command: 'camera.center', status: 'COVERED', tool: 'stratix_camera_center' },
+  { command: 'unit.focus', status: 'COVERED', tool: 'stratix_camera_focus_unit' },
   { command: 'session.interrupt', status: 'COVERED', tool: 'stratix_session_interrupt' },
   { command: 'session.resume', status: 'COVERED', tool: 'stratix_session_resume' },
   { command: 'session.fork', status: 'COVERED', tool: 'stratix_session_fork' },
@@ -63,17 +69,11 @@ export const COMMAND_PARITY_LEDGER: readonly ParityEntry[] = [
   { command: 'project.enter', status: 'UI_ONLY', reason: 'MCP 不持有「当前项目」视图态，各工具显式传 instance。' },
   { command: 'project.exit', status: 'UI_ONLY', reason: 'MCP 不持有「当前项目」视图态，各工具显式传 instance。' },
   { command: 'chat.send', status: 'UI_ONLY', reason: '发往外部会话（link）的消息由人在界面发起；agent 对外发送需 owner 明确授权，未开放。' },
-  // —— GAP（12）：界面能做、agent 经 MCP 做不了 ——
-  { command: 'task.approve', status: 'GAP', reason: '审批待批准的角色任务，目前只有界面能点。', followUp: GAP_FOLLOW_UP },
-  { command: 'task.reject', status: 'GAP', reason: '驳回待批准的角色任务，目前只有界面能点。', followUp: GAP_FOLLOW_UP },
+  // —— GAP（6）：界面能做、agent 经 MCP 做不了 ——
   { command: 'unit.move', status: 'GAP', reason: '移动单位的世界位置，MCP 无工具。', followUp: GAP_FOLLOW_UP },
   { command: 'unit.group.assign', status: 'GAP', reason: '把单位编入编组，MCP 无工具。', followUp: GAP_FOLLOW_UP },
   { command: 'unit.group.recall', status: 'GAP', reason: '把编组召回，MCP 无工具。', followUp: GAP_FOLLOW_UP },
   { command: 'unit.select', status: 'GAP', reason: '选择单位（unit.move 的输入），MCP 无工具。', followUp: GAP_FOLLOW_UP },
-  { command: 'unit.focus', status: 'GAP', reason: '把镜头对到某个单位；截图型 agent 需要。', followUp: GAP_FOLLOW_UP },
-  { command: 'camera.center', status: 'GAP', reason: '把镜头对到世界点；截图型 agent 需要。', followUp: GAP_FOLLOW_UP },
-  { command: 'camera.overview', status: 'GAP', reason: '进入全局总览；截图型 agent 需要。', followUp: GAP_FOLLOW_UP },
-  { command: 'camera.exit-overview', status: 'GAP', reason: '退出总览回战场（界面自 wave 2a 起已有），MCP 无工具。', followUp: GAP_FOLLOW_UP },
   { command: 'pipeline.start', status: 'GAP', reason: '启动一条流水线，MCP 无工具。', followUp: GAP_FOLLOW_UP },
   { command: 'character.appearance.update', status: 'GAP', reason: '改角色外观；stratix_character_edit 不含外观。', followUp: GAP_FOLLOW_UP },
 ];

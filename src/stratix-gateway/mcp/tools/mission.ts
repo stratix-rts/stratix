@@ -2,12 +2,12 @@
  * 文件职责：`stratix_mission_create`（建编组任务）、`stratix_mission_decompose`（一次拆解成子任务树）、
  *   `stratix_mission_status`（查编组任务）、`stratix_mission_checkpoint`（记检查点）、
  *   `stratix_mission_confirm`（确认并开工）、`stratix_mission_cancel`（撤掉没开工的编组任务；
- *   需求门卡住的 running 任务经它放弃）
- *   —— 战场编组域的六个工具。
+ *   需求门卡住的 running 任务经它放弃）、`stratix_mission_complete`（复核后显式关单）、
+ *   `stratix_mission_halt`（通用叫停）—— 战场编组域的八个工具。
  * 输入：create = title / units / auto_confirm / brief / depends_on；
  *      decompose = mission_id / children（key / title / units / priority / instance_id / brief / depends_on_keys）；
  *      status = mission_id（缺省即列表）/ limit；checkpoint = mission_id / note；
- *      confirm = mission_id；cancel = mission_id。
+ *      confirm / cancel / complete / halt = mission_id。
  * 输出：受理回执（标识 + 相位 + 查法 poll）或编组任务与其名下角色任务的摘要。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 建任务只发 HudCommand.mission.*，由 core 状态机裁决；
@@ -36,7 +36,7 @@
  *   `stratix_mission_complete` 对门没过的编组任务直接拒绝（任务完成 ≠ 门通过）。
  * @since mission_1796698998842_32 R1 需求门放弃出口：`stratix_mission_cancel` 对 **running 且挂着未通过的需求门** 的编组任务
  *   改派 core 既有的 `mission.cancel`（叫停：running → cancelled，留墓碑）。没挂门 / 门已 passed 的任务行为逐字不变
- *   （仍派 `mission.remove`，running 照旧被拒 `illegal_transition`）；通用的叫停仍只在界面（docs/COMMAND-PARITY.md）。
+ *   （仍派 `mission.remove`，running 照旧被拒 `illegal_transition`）；通用叫停现由 `stratix_mission_halt` 提供。
  * @since task_1797009318241_10 **done 只认复核后的显式关闭**：编组任务新增 awaiting_review（待复核）相位 ——
  *   角色任务 completed 只把它带到待复核（settle），父会话复核（合并 / 发版验证）过了再用
  *   `stratix_mission_complete` 显式关单（awaiting_review → done）；running 上直接关单是非法迁移。
@@ -1553,6 +1553,130 @@ export const missionCancelTool: ToolSpec = {
         : `编组任务「${title}」当前是 ${phase} 相位，只有还没开工的任务（draft / pending）能撤掉`,
       { hint: cancelRejectionHint(phase) }
     );
+  },
+};
+
+/**
+ * `stratix_mission_halt` —— **通用叫停**：任意**非终态**的编组任务 → cancelled 并留终态墓碑
+ * （mission_1796679285548_11；core 既有 HudCommand `mission.cancel`）。
+ *
+ * why 另起一件工具、不改 `stratix_mission_cancel` 的语义：那一件是「**撤掉**」（core 的
+ *   mission.remove，只认从未开工的 draft / pending，撤掉后任务从世界态消失、不留墓碑），
+ *   外加两条窄口（需求门卡住时的放弃出口 / 挂载任务已结清时的受控释放口）。
+ *   「通用叫停」是第三件事：**任何**非终态相位（draft / pending / confirmed / running / awaiting_review）
+ *   都直接转 cancelled 留墓碑 —— 与界面顶栏「停止任务」是同一个动作（core 的 mission.cancel）。
+ *   两条语义混在一件工具里，模型分不清「撤掉」与「叫停」的差别（一个从名册消失、一个留墓碑）。
+ * why 叫停不改挂载任务：core 的 mission.cancel 只迁移**编组任务自己**的相位
+ *   （在制名额随终态归还），名下挂载的角色任务**照跑**（撤任务不等于撤活儿 —— 同 core 口径）。
+ *   工具如实把还在跑的挂载任务报出来（mounted_tasks），让调用方知道还要逐条停。
+ * why 不设 driver 闸：mission 域的既有 MCP 工具（create / confirm / cancel / complete）都不设
+ *   driver 闸（编排权在项目级 driver，由 stratix_driver_claim 显式接管，不由每条工具各设一遍），
+ *   且 core 的 mission.cancel 不区分发起人、界面的「停止任务」按钮也不区分 —— 与界面等价是本单的目标。
+ */
+export const missionHaltTool: ToolSpec = {
+  name: 'stratix_mission_halt',
+  domain: 'mission',
+  verb: 'halt',
+  order: 9.2,
+  description: [
+    '**叫停**一条编组任务（mission）：任何非终态相位（draft / pending / confirmed / running / awaiting_review）'
+      + '→ cancelled 并留终态墓碑 —— 与界面顶栏「停止任务」是同一个动作。',
+    '何时用：这条编组任务不要了，但已经发生过什么、需要留痕（撤掉会让它从名册消失、不留墓碑）；'
+      + '任务卡在某个相位上、占着在制名额又没法收尾。',
+    '何时不用：任务还没开工、想让它**从名册里消失**（不留痕）—— 用 stratix_mission_cancel（撤掉）；',
+    '任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）；',
+    '要放行一条待确认的任务 —— 用 stratix_mission_confirm；要人工关单收尾 —— 用 stratix_mission_complete。',
+    '边界：只认**非终态**（终态任务回 mission_terminal）；叫停 = 转 cancelled 留墓碑（在制名额随终态归还）；',
+    '叫停**不停挂载的角色任务** —— 名下还在跑 / 待批准的角色任务照跑（core 的 mission.cancel 只改编组任务相位）；',
+    '回执里的 mounted_tasks 报出还没收尾的挂载任务（要停它们逐条用 stratix_task_cancel）；',
+    '本工具只发 core 既有的 mission.cancel 命令，**不**另写一套相位规则。',
+    '错误：mission_not_found（任务不存在）/ mission_terminal（任务已收尾）/',
+    'illegal_transition（叫停没被 core 落地）/ invalid_arguments（mission_id 为空）/',
+    'internal_error（叫停过程中编组任务从名册消失）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      mission_id: {
+        type: 'string',
+        minLength: 1,
+        description: '编组任务 id（见 stratix_mission_status）。',
+      },
+    },
+    required: ['mission_id'],
+    additionalProperties: false,
+  },
+  errors: [
+    'mission_not_found',
+    'mission_terminal',
+    'illegal_transition',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const missionId = requireString(args, 'mission_id');
+
+    // 一次快照读两样：名册（存在性 / 相位）与挂载任务（回执要如实报「还在跑的活儿」）。
+    // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
+    const world = host.getWorldState();
+    const before = (world.missions ?? []).find((item) => item.id === missionId);
+    if (!before) {
+      throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
+        hint: '用 stratix_mission_status 列出编组任务，确认 id',
+      });
+    }
+    // 终态拒绝：历史不改写（core 的终态铁律）。
+    if (isTerminalPhase(before.phase)) {
+      throw new McpToolError(
+        'mission_terminal',
+        `编组任务「${before.title}」已收尾（${before.phase} 相位），不能叫停`,
+        { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
+      );
+    }
+
+    // 挂载任务快照（叫停**不停**它们 —— 事实要说出来，别让调用方以为整棵树都停了）。
+    const mounted = mountedTaskState(world, missionId);
+
+    // 只发命令：能不能成由 core 裁决（mission.cancel 的相位迁移）。
+    host.dispatchCommand({ type: 'mission.cancel', missionId });
+
+    const after = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
+    if (!after) {
+      throw new McpToolError('internal_error', '编组任务在叫停过程中从名册里消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (after.phase !== 'cancelled') {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${after.title}」没能叫停：core 没有把它转成 cancelled（当前 ${after.phase} 相位）`,
+        { hint: '先查 stratix_mission_status 看当前相位；叫停只对非终态生效' }
+      );
+    }
+    return toToolResult({
+      ok: true,
+      data: {
+        mission_id: after.id,
+        title: after.title,
+        previous_phase: before.phase,
+        phase: after.phase,
+        halted: true,
+        mounted_tasks: {
+          total: mounted.total,
+          active: mounted.active.map((item) => ({ id: item.id, status: item.status })),
+        },
+        note: mounted.active.length > 0
+          ? `编组任务已叫停（${before.phase} → cancelled，留终态墓碑）；`
+            + `名下还有 ${mounted.active.length} 条挂载任务没收尾（${describeActiveMountedTasks(mounted.active)}）—— `
+            + '叫停不停挂载任务（撤任务不等于撤活儿），要停它们逐条用 stratix_task_cancel。'
+          : `编组任务已叫停（${before.phase} → cancelled，留终态墓碑）；名下挂载任务已全部收尾。`,
+        poll: {
+          tool: 'stratix_mission_status',
+          args: { mission_id: after.id },
+        },
+      },
+    });
   },
 };
 

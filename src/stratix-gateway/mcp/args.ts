@@ -59,6 +59,25 @@ export function optionalStringOrNull(args: Args, key: string): string | null | u
   return trimmed.length === 0 ? null : trimmed;
 }
 
+/**
+ * 必填数字（有限数）。
+ *
+ * why 与 optionalInteger 分开：optionalInteger 只收**整数**（计数、超时这类量），
+ *   而世界坐标这类量可以是小数（相机对中 @since mission_1796679285548_11）。
+ * why 显式拒 NaN / Infinity：JSON 里写不出这两个值，但工具 handler 也可能被直构调用
+ *   （单测绕过注册表的 schema 门）—— NaN 进了钳制函数就是一条静默的坏落点。
+ */
+export function requireNumber(args: Args, key: string): number {
+  const value = args[key];
+  if (value === undefined || value === null) {
+    throw invalid(`参数 ${key} 缺失`, `补齐必填参数 ${key} 后重试`);
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw invalid(`参数 ${key} 必须是有限数字`);
+  }
+  return value;
+}
+
 /** 选填布尔（缺省回落 given 默认值）。 */
 export function optionalBoolean(args: Args, key: string, fallback: boolean): boolean {
   const value = args[key];

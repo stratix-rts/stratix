@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.47）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.49）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -12,7 +12,7 @@
 
 - [0. 设计前提](#0-设计前提)：[0.1 消费者与心智模型](#01-消费者与心智模型)｜[0.2 权威依据](#02-权威依据)｜[0.3 范围与非目标](#03-范围与非目标)｜[0.4 术语](#04-术语)｜[0.5 拓扑定位](#05-拓扑定位新旧拓扑对比)
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
-- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)
+- [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)｜[2.45 mission_halt](#245-stratix_mission_halt)｜[2.46 task_approve](#246-stratix_task_approve)｜[2.47 task_reject](#247-stratix_task_reject)｜[2.48 camera_enter_overview](#248-stratix_camera_enter_overview)｜[2.49 camera_exit_overview](#249-stratix_camera_exit_overview)｜[2.50 camera_center](#250-stratix_camera_center)｜[2.51 camera_focus_unit](#251-stratix_camera_focus_unit)｜[2.52 task_result](#252-stratix_task_result)｜[2.53 task_list](#253-stratix_task_list)｜[2.54 task_wait](#254-stratix_task_wait)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
 - [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)｜[4.7 任务契约字段增补（task-214）](#47-任务契约字段增补task-214)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
@@ -46,7 +46,7 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 
 **范围内**：工具的命名、参数、返回、错误语义；工具与 Stratix 内部状态机的映射；扩展与演进流程。
 
-**范围外（第一期明确不做）**：❌ MCP resources / prompts 暴露（第一期只做 tools，resources/prompts 取舍待第二期单独评审）；❌ 渲染层操作（相机、选择集、小地图、编组槽位、主题色，见 §3.3）；❌ 文件系统读写（agent 自带文件工具，Stratix 的磁盘不是共享工作面）；❌ 流式推送（MCP 是请求-响应模型，实时流靠轮询快照获得）。
+**范围外（第一期明确不做）**：❌ MCP resources / prompts 暴露（第一期只做 tools，resources/prompts 取舍待第二期单独评审）；❌ 未开放的渲染层操作（选择集、小地图、编组槽位、主题色，见 §3.3；v1.48 起仅开放相机总览 / 对中 / 聚焦四件）；❌ 文件系统读写（agent 自带文件工具，Stratix 的磁盘不是共享工作面）；❌ 流式推送（MCP 是请求-响应模型，实时流靠轮询快照获得）。
 
 ### 0.4 术语
 
@@ -199,6 +199,74 @@ Stratix 是本地 agent 团队指挥台：角色绑定 CLI agent（Claude Code /
 **工具清单的确定性顺序**：`tools/list` 按每件工具自己的**排序位**（`ToolSpec.order` = 工具在清单里的位次）稳定返回；同位再按工具名**码位序**兜底（不用 `localeCompare` —— locale 相关排序跨环境不稳定）。不排序或按注册顺序排会让客户端提示词缓存随服务重启抖动 —— 顺序稳定是缓存友好的前提，也是 MCP 分页游标语义的前提。
 
 **排序位 ≠ 本文档的条目号**：两者**不再逐一对应**，是两套编号。条目号按「只加不删」递增（新条目永远追加在末尾，如 §2.9）；排序位按**域聚拢**（`mission` 域的工具挨在一起）。新增工具时：条目号取当前最大条目号 +1，排序位插进自己域的位置 —— 既有工具之间的相对次序不变。
+
+**注册工具矩阵（57 件）**：下表由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 的实际排序生成，`src/stratix-gateway/mcp/__tests__/registry.test.ts` 逐行钉住；不要手改。在仓库根目录运行以下命令，用输出替换标记之间的内容：
+
+```bash
+npx tsx -e "import { DEFAULT_MCP_TOOLS } from './src/stratix-gateway/mcp/server'; import { buildToolRegistry } from './src/stratix-gateway/mcp/registry'; const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools(); console.log('| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |'); console.log('|---:|---|---|---|---:|---|'); tools.forEach((tool, index) => console.log('| ' + (index + 1) + ' | \`' + tool.name + '\` | ' + (tool.domain ?? '—') + ' | ' + (tool.verb ?? '—') + ' | ' + (tool.order ?? '—') + ' | ' + (tool.readOnly ? '只读' : '写') + ' |'));"
+```
+
+<!-- MCP-TOOL-MATRIX:START -->
+| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |
+|---:|---|---|---|---:|---|
+| 1 | `stratix_world_snapshot` | world | snapshot | 1 | 只读 |
+| 2 | `stratix_driver_status` | driver | status | 1.1 | 只读 |
+| 3 | `stratix_driver_claim` | driver | claim | 1.2 | 写 |
+| 4 | `stratix_task_assign` | task | assign | 2 | 写 |
+| 5 | `stratix_task_status` | task | status | 3 | 只读 |
+| 6 | `stratix_task_result` | task | result | 3.1 | 只读 |
+| 7 | `stratix_task_list` | task | list | 3.2 | 只读 |
+| 8 | `stratix_task_wait` | task | wait | 3.3 | 只读 |
+| 9 | `stratix_task_cancel` | task | cancel | 4 | 写 |
+| 10 | `stratix_task_steer` | task | steer | 4.1 | 写 |
+| 11 | `stratix_task_approve` | task | approve | 4.2 | 写 |
+| 12 | `stratix_task_reject` | task | reject | 4.3 | 写 |
+| 13 | `stratix_mission_create` | mission | create | 5 | 写 |
+| 14 | `stratix_mission_decompose` | mission | decompose | 5.5 | 写 |
+| 15 | `stratix_mission_status` | mission | status | 6 | 只读 |
+| 16 | `stratix_mission_checkpoint` | mission | checkpoint | 7 | 写 |
+| 17 | `stratix_mission_confirm` | mission | confirm | 8 | 写 |
+| 18 | `stratix_mission_cancel` | mission | cancel | 9 | 写 |
+| 19 | `stratix_mission_complete` | mission | complete | 9.1 | 写 |
+| 20 | `stratix_mission_halt` | mission | halt | 9.2 | 写 |
+| 21 | `stratix_chat_send` | chat | send | 10 | 写 |
+| 22 | `stratix_mission_ready` | mission | ready | 10.1 | 只读 |
+| 23 | `stratix_copilot_status` | copilot | status | 10.2 | 只读 |
+| 24 | `stratix_registry` | registry | list | 11 | 只读 |
+| 25 | `stratix_session_list` | session | list | 12 | 只读 |
+| 26 | `stratix_session_get` | session | get | 13 | 只读 |
+| 27 | `stratix_session_interrupt` | session | interrupt | 14 | 写 |
+| 28 | `stratix_session_resume` | session | resume | 15 | 写 |
+| 29 | `stratix_session_fork` | session | fork | 16 | 写 |
+| 30 | `stratix_character_create` | character | create | 17 | 写 |
+| 31 | `stratix_character_delete` | character | delete | 18 | 写 |
+| 32 | `stratix_character_edit` | character | edit | 19 | 写 |
+| 33 | `stratix_context_get` | context | get | 28.1 | 只读 |
+| 34 | `stratix_context_append` | context | append | 28.2 | 写 |
+| 35 | `stratix_context_compact` | context | compact | 28.3 | 写 |
+| 36 | `stratix_dispatch_policy_get` | dispatch_policy | get | 29.1 | 只读 |
+| 37 | `stratix_dispatch_policy_set` | dispatch_policy | set | 29.2 | 写 |
+| 38 | `stratix_label_define` | label | define | 29.3 | 写 |
+| 39 | `stratix_capability_get` | capability | get | 29.4 | 只读 |
+| 40 | `stratix_worker_profile_set` | worker | set | 29.5 | 写 |
+| 41 | `stratix_task_enqueue` | task | enqueue | 29.6 | 写 |
+| 42 | `stratix_task_claim` | task | claim | 29.7 | 写 |
+| 43 | `stratix_task_heartbeat` | task | heartbeat | 29.8 | 写 |
+| 44 | `stratix_task_complete` | task | complete | 29.9 | 写 |
+| 45 | `stratix_task_fail` | task | fail | 29.91 | 写 |
+| 46 | `stratix_task_question` | task | question | 29.92 | 写 |
+| 47 | `stratix_review_submit` | task | review | 29.93 | 写 |
+| 48 | `stratix_goal_get` | task | get | 29.94 | 只读 |
+| 49 | `stratix_goal_propose` | task | propose | 29.95 | 写 |
+| 50 | `stratix_goal_advance` | task | advance | 29.96 | 写 |
+| 51 | `stratix_program_create` | program | create | 29.97 | 写 |
+| 52 | `stratix_program_get` | program | get | 29.98 | 只读 |
+| 53 | `stratix_program_advance` | program | advance | 29.99 | 写 |
+| 54 | `stratix_camera_enter_overview` | camera | enter | 30 | 写 |
+| 55 | `stratix_camera_exit_overview` | camera | exit | 30.1 | 写 |
+| 56 | `stratix_camera_center` | camera | center | 30.2 | 写 |
+| 57 | `stratix_camera_focus_unit` | camera | focus | 30.3 | 写 |
+<!-- MCP-TOOL-MATRIX:END -->
 
 **返回信封**：统一信封，成功 `ok=true`；失败 `ok=false` 且 MCP 结果带 `isError=true`（业务失败），**协议级/参数级失败**走 JSON-RPC error（不设 `isError`）。完整定义见[附录 A](#附录-a返回信封与错误码总表)；传输层各类失败的具体错误码见 [§4.4 传输层错误信封](#44-mcp-server-的接入方式)。
 
@@ -2820,6 +2888,445 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `internal_error` | 本进程没有执行环（宿主没接 `steerTask` 端口） |
 
 
+### 2.45 `stratix_mission_halt`（v1.48 新增）
+
+> **排序位**：第 20 位（排序位 9.2，紧跟 `stratix_mission_complete`）。
+> **v1.48 新增**：**通用叫停** —— 任意**非终态**的编组任务 → `cancelled` 并留终态墓碑（core 既有 HudCommand `mission.cancel`），与界面顶栏「停止任务」同一个动作。此前 MCP 侧只有 `stratix_mission_cancel`（**撤掉**没开工的 + 两条窄口），通用的叫停只有界面能点 —— 对等账本 `mission_1796679285548_11` 的第一条 GAP。
+> **与 `stratix_mission_cancel` 的分工**（两件工具，语义不重叠）：`_cancel` 撤的是**从未开工**的任务（`mission.remove`，从名册消失、不留墓碑）+ 两条窄口（需求门放弃出口 / 挂载结清释放口）；`_halt` 叫停的是**任意非终态**的任务（`mission.cancel`，留终态墓碑）。
+
+**description**
+
+> 叫停一条编组任务（mission）：任何非终态相位（draft / pending / confirmed / running / awaiting_review）→ cancelled 并留终态墓碑 —— 与界面顶栏「停止任务」是同一个动作。
+> 何时用：这条编组任务不要了，但已经发生过什么、需要留痕（撤掉会让它从名册消失、不留墓碑）；任务卡在某个相位上、占着在制名额又没法收尾。
+> 何时不用：任务还没开工、想让它从名册里消失（不留痕）—— 用 `stratix_mission_cancel`（撤掉）；任务已收尾（done / cancelled）—— 终态不改写历史（回 `mission_terminal`）；要放行一条待确认的任务 —— 用 `stratix_mission_confirm`；要人工关单收尾 —— 用 `stratix_mission_complete`。
+> 边界：只认非终态（终态任务回 `mission_terminal`）；叫停 = 转 `cancelled` 留墓碑（在制名额随终态归还）；叫停**不停**挂载的角色任务 —— 名下还在跑 / 待批准的角色任务照跑（core 的 `mission.cancel` 只改编组任务相位）；回执里的 `mounted_tasks` 报出还没收尾的挂载任务（要停它们逐条用 `stratix_task_cancel`）；本工具只发 core 既有的 `mission.cancel` 命令，**不**另写一套相位规则。
+> 错误：`mission_not_found`（任务不存在）/ `mission_terminal`（任务已收尾）/ `illegal_transition`（叫停没被 core 落地）/ `invalid_arguments`（`mission_id` 为空）/ `internal_error`（叫停过程中任务从名册消失）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "mission_id": { "type": "string", "minLength": 1, "description": "编组任务 id（见 stratix_mission_status）。" }
+  },
+  "required": ["mission_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "mission_id": "mission_1", "title": "摸清北门部署", "previous_phase": "running", "phase": "cancelled",
+  "halted": true,
+  "mounted_tasks": { "total": 1, "active": [{ "id": "task_1", "status": "running" }] },
+  "note": "编组任务已叫停（running → cancelled，留终态墓碑）；名下还有 1 条挂载任务没收尾（在跑）—— 叫停不停挂载任务（撤任务不等于撤活儿），要停它们逐条用 stratix_task_cancel。",
+  "poll": { "tool": "stratix_mission_status", "args": { "mission_id": "mission_1" } } } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `mission_not_found` | 编组任务不存在 |
+| `mission_terminal` | 编组任务已收尾（done / cancelled）—— 终态不改写历史 |
+| `illegal_transition` | 叫停没被 core 落地（回读到的相位不是 `cancelled`） |
+| `invalid_arguments` | `mission_id` 缺失 / 为空 |
+| `internal_error` | 叫停过程中编组任务从名册消失（不应发生；查 core 运行时） |
+
+---
+
+### 2.46 `stratix_task_approve`（v1.48 新增）
+
+> **排序位**：第 11 位（排序位 4.2，紧跟 `stratix_task_steer`）。
+> **v1.48 新增**：**批准**一条待批准（`awaiting_approval`）的角色任务的执行计划 —— core 既有 HudCommand `task.approve`（`awaiting_approval → running`，发 `task.approved` 事件，app 层 task-service 听见后续执行）。此前只有界面能点（HUD agent 面板的「批准」按钮）—— 对等账本 `mission_1796679285548_11` 的第二条 GAP。
+
+**description**
+
+> 批准一条**待批准**的角色任务的执行计划 —— 放行它继续执行（与界面 agent 面板的「批准」同一个动作）。
+> 何时用：角色提交了执行计划（任务停在 `awaiting_approval`），计划看着没问题，放它开工；外部 agent 接手一条挂起等批准的任务（此前只有界面能点，agent 只能干等）。
+> 何时不用：计划不对 —— 用 `stratix_task_reject`（驳回直达 `failed`，不留半截执行）；任务还没提交计划（queued / running）—— 没有可批的计划（回 `illegal_transition`）；要停一条在跑的任务 —— 用 `stratix_task_cancel`；要追加指令 —— 用 `stratix_task_steer`。
+> 边界：只认 `awaiting_approval` 相位（core 的状态机裁决，工具不另写一套）；批准 = 任务回 `running` 续执行（app 层听 core 的 `task.approved` 事件接手续执行 —— 工具不自己起执行环）；批准需要当前副本的**活跃 driver 身份**（`driver_not_active`）与副本归属（不在当前副本的任务按 `task_not_found` 拒）；批准不改任务的目标 / 合同内容（那要用 `stratix_task_steer` 追加指令）。
+> 错误：`task_not_found`（任务不存在 / 不在当前副本）/ `illegal_transition`（任务不在待批准相位）/ `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有 core 运行时接管这条命令）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id（待批准的那条角色任务）。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1", "status": "running", "previous_status": "awaiting_approval", "approved": true,
+  "note": "计划已批准：任务回到 running 续执行（core 状态机裁决，app 层听 task.approved 事件接手）。",
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1" } } } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_found` | 任务不存在；或不在当前副本（`scopeOf` 归属闸，与 `stratix_task_cancel` 同一口径） |
+| `illegal_transition` | 任务不在待批准相位（queued / running / 终态都没有可批的计划）；重复批准同一条任务也走这一码 |
+| `driver_not_active` | 发起方不是该项目的活跃 driver |
+| `invalid_arguments` | `task_id` 缺失或为空 |
+| `internal_error` | 派发前后任务都还在待批准相位 —— 本进程没有 core 运行时接管这条命令（不假装批准成功） |
+
+---
+
+### 2.47 `stratix_task_reject`（v1.48 新增）
+
+> **排序位**：第 12 位（排序位 4.3，紧跟 `stratix_task_approve`）。
+> **v1.48 新增**：**驳回**一条待批准（`awaiting_approval`）的角色任务的执行计划 —— core 既有 HudCommand `task.reject`（`awaiting_approval → failed`，`reason=rejected`，计划原文留在 `task.plan`）。此前只有界面能点（HUD agent 面板的「驳回」按钮）—— 对等账本 `mission_1796679285548_11` 的第三条 GAP。
+> **与 `stratix_task_cancel` 的分工**：驳回是「看过计划后说不行」的显式裁决；取消是「排错了队」的撤单 —— core 的两条命令，语义与终态都不同。
+
+**description**
+
+> 驳回一条**待批准**的角色任务的执行计划 —— 计划不对，说不行，任务直达 `failed`（与界面 agent 面板的「驳回」同一个动作）。
+> 何时用：角色提交了执行计划（任务停在 `awaiting_approval`），计划跑偏 / 不合要求，别让它开工；外部 agent 接手一条挂起等批准的计划（此前只有界面能点，agent 只能干等）。
+> 何时不用：计划没问题 —— 用 `stratix_task_approve`；任务还没提交计划（queued / running）—— 没有可驳的计划（回 `illegal_transition`）；要撤掉一条排队的任务 —— 用 `stratix_task_cancel`（那是撤单，不是裁决计划）。
+> 边界：只认 `awaiting_approval` 相位（core 的状态机裁决，工具不另写一套）；驳回 = 任务直达 `failed`（失败原因写死为「计划被驳回」，计划原文留在 `task.plan` 存档里）；驳回需要当前副本的**活跃 driver 身份**（`driver_not_active`）与副本归属（不在当前副本的任务按 `task_not_found` 拒）。
+> 错误：`task_not_found`（任务不存在 / 不在当前副本）/ `illegal_transition`（任务不在待批准相位）/ `driver_not_active` / `invalid_arguments` / `internal_error`（本进程没有 core 运行时接管这条命令）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id（待批准的那条角色任务）。" },
+    "driver": { "type": "string", "minLength": 1, "maxLength": 100, "description": "项目活跃驱动者标识；缺省使用当前 MCP 端点身份。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "task_id": "task_1", "status": "failed", "previous_status": "awaiting_approval", "rejected": true,
+  "note": "计划已驳回：任务直达 failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan 里）。",
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1" } } } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `task_not_found` | 任务不存在；或不在当前副本（`scopeOf` 归属闸） |
+| `illegal_transition` | 任务不在待批准相位；重复驳回同一条任务也走这一码 |
+| `driver_not_active` | 发起方不是该项目的活跃 driver |
+| `invalid_arguments` | `task_id` 缺失或为空 |
+| `internal_error` | 派发前后任务都还在待批准相位 —— 本进程没有 core 运行时接管这条命令 |
+
+---
+
+### 2.48 `stratix_camera_enter_overview`（v1.48 新增）
+
+> **排序位**：第 54 位（排序位 30，相机域新开的第一件）。
+> **v1.48 新增**：**相机域**（`camera`）新开 —— 四件工具把镜头对到要看的地方，截图型 agent 此前只能看着界面能点、自己做不了。对应 core 既有 HudCommand `camera.overview`（core 转发同名 WorldEvent，世界层落位）。
+> **相机域的共同口径**（四件都一样）：core **不持有相机状态** —— `WorldState` 里没有相机字段，相机位姿的真相在世界层；因此这四件的回执只报「命令已投递」，**不报镜头位姿**（§3.1：投影而非新功能层）。
+
+**description**
+
+> 把战场镜头切到**总览**（俯瞰全局）—— 与界面顶栏的「总览」是同一个动作。
+> 何时用：截图型 agent 要一眼看全局布阵；要看整片战场的态势，而不是某个单位的特写。
+> 何时不用：要看清某一个单位 —— 用 `stratix_camera_focus_unit`；要把镜头对到某个坐标 —— 用 `stratix_camera_center`；已经进总览、要回到战场视角 —— 用 `stratix_camera_exit_overview`。
+> 边界：只切镜头，不改任何任务 / 角色 / 单位的业务状态；命令走 core → world 通道（core 只转发同名事件，世界层执行落位）；本工具不报镜头位姿 —— 相机位姿的真相在世界层（`WorldState` 里没有相机字段），回执只说「命令已投递」。
+> 错误：`invalid_arguments`（带了本工具不认的字段）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "command": "camera.overview", "view": "overview", "dispatched": true,
+  "note": "命令已投递到 core → world 通道：镜头落位由世界层执行（core 不持有相机状态，WorldState 里没有相机字段）—— 本回执只报「已投递」，不报镜头位姿。",
+  "next": { "tool": "stratix_camera_exit_overview", "hint": "看完总览要回到战场视角时用它" } } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 带了本工具不认的字段（schema 门） |
+
+---
+
+### 2.49 `stratix_camera_exit_overview`（v1.48 新增）
+
+> **排序位**：第 55 位（排序位 30.1，紧跟 `stratix_camera_enter_overview`）。
+> **v1.48 新增**：从总览态退回战场视角 —— core 既有 HudCommand `camera.exit-overview`。与进入总览分成两件工具（不是一个带 `mode` 参数的工具）—— §1.1「一个工具只做一个动作」。
+
+**description**
+
+> 从**总览**态退回战场视角 —— 与界面顶栏总览位上的「返回战场」是同一个动作。
+> 何时用：在总览里看完了，要回到正常视角继续盯某处。
+> 何时不用：还没进总览 —— 用 `stratix_camera_enter_overview`；要看某个单位 —— 用 `stratix_camera_focus_unit`；要把镜头对到某个坐标 —— 用 `stratix_camera_center`。
+> 边界：只切镜头，不改任何任务 / 角色 / 单位的业务状态，也不改编组任务相位；落位由世界层执行（core 只转发同名事件），本工具不报镜头位姿。
+> 错误：`invalid_arguments`（带了本工具不认的字段）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "command": "camera.exit-overview", "view": "battlefield", "dispatched": true,
+  "note": "命令已投递到 core → world 通道：镜头落位由世界层执行（core 不持有相机状态，WorldState 里没有相机字段）—— 本回执只报「已投递」，不报镜头位姿。",
+  "next": { "tool": "stratix_camera_enter_overview", "hint": "要再看一眼全局时用它" } } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | 带了本工具不认的字段（schema 门） |
+
+---
+
+### 2.50 `stratix_camera_center`（v1.48 新增）
+
+> **排序位**：第 56 位（排序位 30.2，紧跟 `stratix_camera_exit_overview`）。
+> **v1.48 新增**：把战场镜头对到**世界坐标** (x, y) —— core 既有 HudCommand `camera.center`（core 用 `core/camera.ts` 的 `clampWorldPoint` 钳进世界边界 `0..3200 × 0..2400` 后转发同名 WorldEvent）。
+
+**description**
+
+> 把战场镜头对到**世界坐标** (x, y) —— 与界面小地图上点一下跳转是同一个动作。
+> 何时用：知道要看的位置的世界坐标（世界边界 0..3200 × 0..2400），要精确取景。
+> 何时不用：只知道单位名 —— 用 `stratix_camera_focus_unit`；要全局俯瞰 —— 用 `stratix_camera_enter_overview`；要给单位描边 + 引导弧线 —— 那是界面内部的单位联动（`focus.unit`），不经 MCP 暴露。
+> 边界：坐标超出世界边界时**不拒收**，由 core 钳回边界内（回执的 `center` 是钳制后的落点，`clamped` 标记是否真的钳过）；只动镜头，不改任何状态；世界层会按视口再钳一次（视口比世界边界小）。
+> 错误：`invalid_arguments`（`x` / `y` 缺失，或不是有限数字）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "x": { "type": "number", "description": "世界坐标 x（世界边界 0..3200；超界由 core 钳回边界内）。" },
+    "y": { "type": "number", "description": "世界坐标 y（世界边界 0..2400；超界由 core 钳回边界内）。" }
+  },
+  "required": ["x", "y"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "command": "camera.center", "requested": { "x": 1200, "y": 800 },
+  "center": { "x": 1200, "y": 800 }, "clamped": false, "dispatched": true,
+  "note": "命令已投递到 core → world 通道：镜头落位由世界层执行（core 不持有相机状态，WorldState 里没有相机字段）—— 本回执只报「已投递」，不报镜头位姿。" } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `x` / `y` 缺失，或不是有限数字（`NaN` / `Infinity` 不收） |
+
+---
+
+### 2.51 `stratix_camera_focus_unit`（v1.48 新增）
+
+> **排序位**：第 57 位（排序位 30.3，相机域末件）。
+> **v1.48 新增**：把战场镜头对到**某个单位** —— core 既有 HudCommand `unit.focus`（core 转发同名 WorldEvent，世界层按 `unitId` 查单位并把镜头对过去）。与界面 agent 卡片上的「聚焦」是同一个动作。
+
+**description**
+
+> 把战场镜头对到**某个单位** —— 与界面 agent 卡片上的「聚焦」是同一个动作（只动镜头）。
+> 何时用：截图型 agent 要看某个单位的近景；要把镜头落在某个角色身上。
+> 何时不用：只知道坐标 —— 用 `stratix_camera_center`；要全局俯瞰 —— 用 `stratix_camera_enter_overview`；要给单位描边 + 引导弧线 —— 那是界面内部的单位联动（`focus.unit`），不经 MCP 暴露。
+> 边界：单位不在当前副本的名册里就拒收（`invalid_arguments`，不派一条注定不落位的命令）；单位在场但世界层没落位时，世界层不动镜头（不猜位置）—— 这一层的事实只有世界层有；只动镜头，不改任务 / 角色 / 单位的业务状态。
+> 错误：`invalid_arguments`（`unit_id` 缺失，或不是名册里的单位 id）。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "unit_id": { "type": "string", "minLength": 1, "description": "单位 id（stratix_world_snapshot 的 units 段里那个）。" }
+  },
+  "required": ["unit_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "command": "unit.focus", "unit_id": "unit_kimi",
+  "unit": { "id": "unit_kimi", "name": "Kimi", "status": "idle" }, "dispatched": true,
+  "note": "命令已投递到 core → world 通道：镜头落位由世界层执行（core 不持有相机状态，WorldState 里没有相机字段）—— 本回执只报「已投递」，不报镜头位姿。" } }
+```
+
+| 错误码 | 触发 |
+|--------|------|
+| `invalid_arguments` | `unit_id` 缺失 / 为空，或不是当前副本名册里的单位 id（用 `stratix_world_snapshot` 的 units 段列真实 id） |
+
+---
+
+### 2.52 `stratix_task_result`（v1.49 补齐既有工具规范）
+
+> **排序位**：第 6 位（排序位 3.1，紧跟 `stratix_task_status`）。
+> **既有工具**：拉取一条角色任务的结构化结果信封；v1.49 只补齐规范条目，不新增工具、不改变入参或返回。
+
+**description**
+
+> 读取结构化任务结果信封：状态 / `failureCode`、`workspace`、`changes`、真实 `verification`、`writeScope` / `g2` 门状态与违规路径、`artifacts` 和编排依赖；G2 数据来自持久审计，服务重建后仍可读取。失败任务另有 `postMortem` 段（对现场保存提交跑的验尸门禁，与 `g2` 同形；没跑则为 `null`）。
+> **何时用**：任务完成后读取交付文件、提交、验证结果和失败原因；需要机器可处理的完整交付证据，而不是 `stratix_task_status` 的输出摘要。
+> **何时不用**：只看任务当前相位与输出摘要 —— 用 `stratix_task_status`；批量浏览多条任务 —— 用 `stratix_task_list`；等待任务到终态 —— 用 `stratix_task_wait`。
+> **边界**：只读；经宿主端口 `McpHost.taskResults.get` 读取，宿主未接结果读口时回 `internal_error`，不以 `WorldState` 摘要伪造完整信封。单条结果可含 `goalPrompt`（需求全文），批量列表不带它。带作用域令牌的 worker 可经 `scope_token` 入参读取自己绑定的任务；`task_id` 与令牌绑定不一致时由中央 scope guard 拒绝。
+> **错误**：`invalid_arguments` / `task_not_found` / `internal_error`。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id。" },
+    "scope_token": { "type": "string", "minLength": 1, "maxLength": 512, "description": "作用域令牌（st_…）的入参载体；与 Authorization: Bearer 头同一校验，头优先。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "taskId": "task_1754..._3", "characterId": "ch_kimi", "instanceId": "wsp_sandbox",
+  "driver": "external:mcp", "status": "completed", "failureCode": null,
+  "workspace": { "path": "/…/worktree", "branch": "stratix/task_1754..._3", "baseCommit": "3c721e44", "headCommit": "0036de99", "wipCommit": null },
+  "changes": { "files": [], "untracked": [] },
+  "verification": { "command": "npm test", "exitCode": 0, "passed": 12, "failed": 0, "skipped": 0, "logPath": null },
+  "writeScope": null, "g2": null, "artifacts": { "reportPath": null, "rescueDir": null, "diffPath": null, "sessionLogPath": null },
+  "dependsOn": [], "blockedBy": null, "segments": [], "postMortem": null } }
+```
+
+> 示例只展示信封主要字段；完整类型以 `packages/task-engine/src/result.ts` 的 `TaskResultEnvelope` 与 `src/app/services/task-result.ts` 的扩展为准。`goalPrompt` 只在单条读口出现；`evaluation`、`goalTitle` 与起止时间按持久记录如实返回，读不到为 `null`，不编造。
+
+**映射**：只读 `McpHost.taskResults.get(taskId)`（`src/stratix-gateway/mcp/tools/task.ts` 的 `taskResultTool`）→ app 层 `TaskResultService`（`src/app/services/task-result.ts`）。不经过 core 命令总线，不改任务相位。
+
+---
+
+### 2.53 `stratix_task_list`（v1.49 补齐既有工具规范）
+
+> **排序位**：第 7 位（排序位 3.2，紧跟 `stratix_task_result`）。
+> **既有工具**：批量拉取结构化结果信封；v1.49 只补齐规范条目。
+
+**description**
+
+> 按 `view=active|done|failed` 与可选 `instance` / `driver` 读取批量结果信封；`next_cursor` 非空时原样作为下一次调用的 `cursor` 继续翻页。
+> **何时用**：浏览当前在办、已完成或失败的一批任务；需要逐条交付证据但还不需要等待某一条终态。
+> **何时不用**：已知道任务 id、要读完整单条结果（含 `goalPrompt`）—— 用 `stratix_task_result`；要等某条任务结束 —— 用 `stratix_task_wait`；只看世界态摘要 —— 用 `stratix_task_status`。
+> **边界**：只读；`view` 缺省 `active`，`limit` 缺省 20、范围 1..100；游标必须与当前 `view` / `instance` / `driver` 过滤条件配套，失效或不匹配回 `invalid_arguments`，不静默从第一页重读。批量信封不带 `goalPrompt`，避免列表体积随需求全文膨胀。宿主未接结果读口回 `internal_error`。
+> **错误**：`invalid_arguments` / `internal_error`。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "view": { "type": "string", "enum": ["active", "done", "failed"], "default": "active" },
+    "instance": { "type": "string", "description": "可选：只读指定副本。" },
+    "cursor": { "type": "string", "description": "上一页返回的 next_cursor，原样传入。" },
+    "driver": { "type": "string", "description": "可选：只读指定来源发起的任务。" },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+  },
+  "additionalProperties": false
+}
+```
+
+**返回（成功）**
+
+```json
+{ "ok": true, "data": {
+  "tasks": [
+    { "taskId": "task_1754..._3", "characterId": "ch_kimi", "instanceId": "wsp_sandbox",
+      "driver": "external:mcp", "status": "running", "failureCode": null,
+      "workspace": null, "changes": { "files": [], "untracked": [] },
+      "verification": { "command": null, "exitCode": null, "passed": null, "failed": null, "skipped": null, "logPath": null },
+      "artifacts": { "reportPath": null, "rescueDir": null, "diffPath": null, "sessionLogPath": null }, "dependsOn": [], "blockedBy": null, "segments": [] }
+  ],
+  "next_cursor": "cursor_…" } }
+```
+
+`next_cursor=null` 表示没有下一页；非空时保持其它过滤参数不变继续翻页。
+
+**映射**：只读 `McpHost.taskResults.list({ view, instanceId, driver, cursor, limit })`；不经过 core 命令总线。
+
+---
+
+### 2.54 `stratix_task_wait`（v1.49 补齐既有工具规范）
+
+> **排序位**：第 8 位（排序位 3.3，紧跟 `stratix_task_list`）。
+> **既有工具**：有界长等待一条任务并返回结构化结果；v1.49 只补齐规范条目。
+
+**description**
+
+> 长等待一条任务到 `completed` / `failed` / `cancelled`，终态立即返回完整结果信封，调用方无需手写轮询。`timeout` 为毫秒（0..60000，缺省 30000）；超时返回 `timed_out=true` 与当时真实相位。
+> **何时用**：派单或认领后需要等这一条任务收尾，再读取交付结果；不希望自行实现轮询循环。
+> **何时不用**：只想立即查一次 —— 用 `stratix_task_result` / `stratix_task_status`；要同时浏览多条任务 —— 用 `stratix_task_list`。
+> **边界**：只读，不因为等待而修改任务；最长等待 60000ms。超时**不是**任务失败，也不取消任务，返回当时的结果信封并标 `timed_out=true`；任务已到终态时立即返回 `timed_out=false`。宿主未接结果读口回 `internal_error`。
+> **错误**：`invalid_arguments` / `task_not_found` / `internal_error`。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "task_id": { "type": "string", "description": "任务 id。" },
+    "timeout": { "type": "integer", "minimum": 0, "maximum": 60000, "default": 30000, "description": "最长等待毫秒数；0 表示不等待。" }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}
+```
+
+**返回（成功 · 已到终态）**
+
+```json
+{ "ok": true, "data": {
+  "taskId": "task_1754..._3", "characterId": "ch_kimi", "instanceId": "wsp_sandbox",
+  "driver": "external:mcp", "status": "completed", "failureCode": null,
+  "workspace": null, "changes": { "files": [], "untracked": [] },
+  "verification": { "command": "npm test", "exitCode": 0, "passed": 12, "failed": 0, "skipped": 0, "logPath": null },
+  "artifacts": { "reportPath": null, "rescueDir": null, "diffPath": null, "sessionLogPath": null }, "dependsOn": [], "blockedBy": null, "segments": [],
+  "timed_out": false } }
+```
+
+超时形状相同，但 `status` 是当时真实相位、`timed_out=true`；完整信封字段同 §2.52。
+
+**映射**：只读 `McpHost.taskResults.wait(taskId, timeout)`；不经过 core 命令总线。
+
 ---
 
 ## 3. 一致性铁律
@@ -2851,9 +3358,15 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `stratix_review_submit`（v1.36） | app 层 `createReviewService` 的 `submitVerdict`（经宿主端口 `McpHost.reviewService`）→ 暂存裁决，评审任务收尾时由同一服务经总线驱动被评审任务 | **不经 core 命令总线**：持有校验（复用 `adjudicatePullTaskHolder`，只对调用方持有的在办 `kind=review` 任务生效）+ 结构归一在一个同步段里完成；驱动（`review_passed` / 返修 / `needs_copilot`）在评审任务交付 / 失败事件里落地，见 §2.37 |
 | `stratix_goal_get` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41） | app 层 `createGoalService` 的 `describeGoal` / `proposeGoal` / `advanceGoal`（经宿主端口 `McpHost.goalService`）→ `computeGoalScore` + `advanceGoalRound`（core/goal 纯函数）裁决后写 `WorldState` 的 `task.goal` + 同步落库 + 轨迹 jsonl + 副驾事件包 | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 goal 自己的相位（GOAL_PHASES 四值，任务的 `goal` 字段），**任务相位（TaskStatus）一字不动** —— goal.phase 不是任务相位（§3.2 口径同样适用）；propose 只进内存暂存（不进 WorldState、不落库），采纳权在状态机。泵在门禁 / 评审出口自动走同一函数（一轮只在一处记账），见 §2.38–§2.40 |
 | `stratix_program_create` / `stratix_program_get` / `stratix_program_advance`（v1.44） | app 层 `createProgramService` 的 `createProgram` / `describeProgram` / `advanceProgram`（经宿主端口 `McpHost.programService`）→ `advanceProgramRound` + `aggregateProgramScore`（core/goal/program-climb 纯函数）裁决后 upsert programs 表 + 轨迹 jsonl | **不经 core 命令总线**：读-判-写在同步段里完成；改的是 program 自己的相位（GoalPhase 四值，programs 表新实体），**任务相位（TaskStatus）与 E15 的 task.goal 一字不动** —— 叶子分数只读叶子的 goal 轨迹（`readLatestGoalTrailLine`），不推进叶子；挂叶子（`attachTask`）是服务面 / 编组入口缝，不占工具位。泵在叶子结局上报（终态事件）自动走同一函数（一轮只在一处记账），见 §2.41–§2.43 |
-| 其余七件 | 无（只读） | 读 `WorldState` 投影 / 会话库投影 |
+| `stratix_mission_halt`（v1.48） | `HudCommand.mission.cancel` | core 状态机裁决（任意**非终态** → `cancelled` 留墓碑）；与界面顶栏「停止任务」同一个动作；叫停**不停**挂载任务（回执报出还在跑的挂载任务），见 §2.45 |
+| `stratix_task_approve` / `stratix_task_reject`（v1.48） | `HudCommand.task.approve` / `HudCommand.task.reject` | core 状态机裁决（只认 `awaiting_approval`）；批准后 app 层 task-service 听 core 的 `task.approved` 事件接手续执行（工具不自己起执行环），见 §2.46 / §2.47 |
+| `stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit`（v1.48） | `HudCommand.camera.overview` / `.exit-overview` / `.center` / `HudCommand.unit.focus` | core **只转发同名 WorldEvent**，世界层落位（core 不持有相机状态，`WorldState` 里没有相机字段）；回执只报「命令已投递」，见 §2.48–§2.51 |
+| `stratix_task_result` / `stratix_task_list` / `stratix_task_wait` | app 层 `TaskResultService.get` / `.list` / `.wait`（经宿主端口 `McpHost.taskResults`） | 只读结构化结果信封；单条 / 批量 / 有界等待三种读法，均不改任务相位，见 §2.52–§2.54 |
+| 其余只读工具 | 无（只读） | 读 `WorldState` 投影、会话库投影或各自只读服务；完整清单见 §2.0 注册工具矩阵 |
 
 > （`stratix_session_fork` 已上线、规范条目待补 —— 它同样落在既有 `HudCommand.session.*` 面上，不改变本表的投影口径。）
+>
+> **相机域四件是「投影」的一种例外形态**（v1.48，§2.48–§2.51）：它们既不改 `WorldState`、也不写任何持久化表 —— core 只转发同名 WorldEvent、世界层落位（相机位姿的真相在世界层）。因此这四件的回执**没有任何可在 `WorldState` 里对上的字段**：只报「命令已投递」+ 钳制后的落点（`camera.center`）—— 读不出来的位姿就不编（编一个「镜头已对过去」就是撒谎）。
 
 ### 3.2 状态机约束对 MCP 同样生效
 
@@ -2869,6 +3382,8 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | **拆解过的父任务收尾需全部子任务 done（父聚合验收门）** | `core/mission/manager.ts` 的 `completeMission` 前置 `evaluateParentMissionCompletion`（记录权威：含 cancelled / 记录声明但缺失 / 跨副本子任务） | 不存在绕过聚合门的完成通道；`stratix_mission_decompose`（§2.21）只拆不完成，`stratix_mission_status`（§2.6）的 `aggregation` 读回与这道守门是**同一个函数** |
 | **已拆解的父任务不进就绪队列** | `stratix-gateway/mcp/tools/governance.ts` 的 `confirmableReady`：带 `decomposition` 记录的 pending 父任务不列（`stratix_mission_ready` 与 `stratix_copilot_status` 的 ready 段读的是同一份队列、同一口径） | 已拆解的父任务不出现在 ready 清单里（活已分给子任务，自己只做聚合验收）；要确认开工的是它的 pending 子任务，父子关系用 `stratix_mission_status`（§2.6）读回。父任务**不会**在最后一个子任务 done 时自动关单：`complete` 只认 `running`，停在 `pending` 的父任务要先经 `stratix_mission_confirm` 进 `running` 才能 `stratix_mission_complete`，不打算收尾的用 `stratix_mission_cancel` 撤掉 |
 | **需要你收件箱是只读投影** | `stratix-gateway/mcp/tools/governance.ts` 的 `needs_you` 拼装（把世界态 / 需求门账本 / 自循环读口翻成入参）→ `core/needs-you` 的 `buildNeedsYouSummary` | `stratix_copilot_status` 的 `needs_you` 段不改相位、不发命令；`action` 只是处理它的工具名与参数（v1.24） |
+| **任务计划批准 / 驳回只认 `awaiting_approval`**（v1.48） | `core/task/machine.ts` 的 `approve` / `reject` 分支 | `stratix_task_approve` / `stratix_task_reject` 对其它相位回 `illegal_transition`（没有可批的计划）；重复批准 / 驳回同一条任务也走这一码 |
+| **编组任务的「叫停」认任意非终态**（v1.48） | `core/mission/machine.ts` 的 `cancel` 分支（终态守卫在 `applyMissionAction` 入口） | `stratix_mission_halt` 对终态回 `mission_terminal`；**撤掉**（从名册消失、不留墓碑）仍只认从未开工的相位 —— 那是 `stratix_mission_cancel`（§2.15），两件事不同物 |
 | 终态不改写历史 | 两个 machine 的终态守卫 | 重复取消 / 重复回报一律拒绝；终态任务不接受检查点记账 → `mission_terminal` |
 | 失败不自动重试 | `core/task/machine.ts`（无 retry 动作） | 重派 = 新的一次 `stratix_task_assign` |
 | 队列/历史上限 | `MAX_TASKS=100` / `MAX_MISSIONS=100` / `MAX_CHARACTERS=64`（**每副本**口径 = 单副本名册上限；跨副本总量上限另在落库层 `MAX_CHARACTERS_TOTAL`） | 满则拒绝并回 `*_capacity_exceeded`，绝不静默挤掉在办条目（角色名册满 → `invalid_arguments` + hint 先移除不需要的角色，§2.16） |
@@ -2881,7 +3396,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 | 不暴露 | 理由 |
 |--------|------|
-| 渲染层操作（相机、选择集、小地图、编组槽位、主题色） | 渲染层是给**人**看的交互面；agent 调度任务不需要"把镜头挪过去"。且坐标真相在世界层（`UnitView` 刻意不含坐标，`src/core/types.ts` 第 156 行），暴露它等于把渲染细节写进接口契约 |
+| 未开放的渲染层操作（选择集、小地图、编组槽位、主题色） | 渲染层交互默认只给人用，不暴露实现机制。v1.48 仅按对等账本开放相机总览 / 对中 / 聚焦四件（§2.48–§2.51）；它们只投既有 HudCommand、不暴露镜头位姿。单位坐标仍在世界层，MCP 不把渲染细节另存成真相源 |
 | Electron 生命周期（启动、退出、重载、更新） | 桌面壳的操作权属于用户；agent 进程不该有能力关掉用户的应用 |
 | 文件系统（读写仓库、读日志文件） / 流式推送（订阅 WorldState 广播） | agent 自带文件工具，Stratix 的磁盘不是共享工作面（文件面也无法做有界广播）；MCP 工具调用是请求-响应，实时流靠轮询快照获得，暴露订阅会带来"连接常驻 + 断线补偿"一整套协议负担 |
 
@@ -2889,8 +3404,9 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 
 ### 3.4 只读面与写面的分界
 
-- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41）/ `stratix_program_get`（v1.44））：读投影，无副作用，可随时调用、可并发调用。
-- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41）/ `stratix_program_create` / `stratix_program_advance`（v1.44））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **只读工具**（`stratix_world_snapshot` / `stratix_task_status` / `stratix_task_result` / `stratix_task_list` / `stratix_task_wait` / `stratix_mission_status` / `stratix_registry` / `stratix_session_list` / `stratix_session_get` / `stratix_context_get` / `stratix_dispatch_policy_get` / `stratix_capability_get` / `stratix_goal_get`（v1.41）/ `stratix_program_get`（v1.44））：读投影，无副作用，可随时调用、可并发调用。
+- **写工具**（`stratix_task_assign` / `stratix_task_cancel` / `stratix_mission_create` / `stratix_mission_checkpoint` / `stratix_mission_confirm` / `stratix_mission_cancel` / `stratix_mission_complete` / `stratix_mission_decompose` / `stratix_chat_send` / `stratix_session_interrupt` / `stratix_session_resume` / `stratix_character_create` / `stratix_character_delete` / `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` / `stratix_label_define` / `stratix_worker_profile_set` / `stratix_task_enqueue` / `stratix_task_claim` / `stratix_task_heartbeat` / `stratix_goal_propose` / `stratix_goal_advance`（v1.41）/ `stratix_program_create` / `stratix_program_advance`（v1.44）/ `stratix_task_approve` / `stratix_task_reject` / `stratix_mission_halt`（v1.48））：产生状态迁移（或记账写入），须遵守 §3.2 的状态机约束。
+- **相机域四件**（`stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit`，v1.48）：**既不产生状态迁移，也不写 `WorldState`** —— core 只转发同名 WorldEvent、世界层落位（相机位姿的真相在世界层，`WorldState` 里没有相机字段）。它们是 §3.1「投影而非新功能层」的极端形态：回执只报「命令已投递」，**不报镜头位姿**（报不出来就不编）。
 
 > `stratix_context_append` / `stratix_context_compact` / `stratix_dispatch_policy_set` 是 v1.27 时**仅有的三件不走状态机**的写工具 —— 前两件写的是项目级上下文文件（§2.24 / §2.25），第三件写的是调度策略文件（§2.27），都不进 `WorldState`、不进 SQLite，因此没有「相位迁移」可言；前两件的守门是**内容守门**（单行 / 非空白 / ≤400 码点 / 全文 ≤2000 码点 / 压缩后必须更短），第三件的守门是**活跃 driver 判定**（v1.32 起，SAC FIX2 · A2-2 —— 与 `stratix_task_assign` 同一把尺，不是活跃驱动者连预览的 diff 也不给）加 core 的 `validatePolicy` 逐字段校验，拒绝时文件一个字都不改。
 >
@@ -2948,7 +3464,7 @@ src/stratix-gateway/mcp/
 
 ### 4.2 域前缀与命名位
 
-**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_cancel` / `_steer`，§2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、无域（`stratix_registry`）。
+**已占用域**（第一期）：`world`（`stratix_world_snapshot`）、`driver`（`_status` / `_claim`，项目级单活跃驱动者）、`task`（`_assign` / `_status` / `_result` / `_list` / `_wait` / `_cancel` / `_steer` / `_approve` / `_reject` 等，完整清单见 §2.0；`_steer` 见 §2.44 —— **运行中追加指令**：给一条正在跑的任务追加一条新指令，中止当前轮后续一轮，任务相位不变）、`mission`（`_create` / `_status` / `_checkpoint` / `_confirm` / `_cancel` / `_complete`，§2.5 / §2.6 / §2.9 / §2.14 / §2.15 / §2.22 —— 编组域的建 / 查 / 记账 + **生命周期收尾**：确认开工、撤掉没开工的、人工关单）、`chat`（`_send`）、`session`（`_list` / `_get` / `_interrupt` / `_resume`，§2.10 / §2.11 / §2.12 / §2.13 —— 会话域的读面 + 写面）、`context`（`_get` / `_append` / `_compact`，§2.23 / §2.24 / §2.25 —— 项目级上下文：读 / 追加 / 压缩）、`character`（`_create`，§2.16 —— **名册供给**：建一个 agent 角色档案，建档即上场；`_delete`，§2.17 —— **名册清理**：删掉一个角色档案，角色与它的战场单位一并撤下；`_edit`，§2.18 —— **名册维护**：改一个已有角色档案的名字 / 人设 / 上下文开关）、`dispatch_policy`（`_get` / `_set`，§2.26 / §2.27 —— 调度策略：读当前生效的策略 / 整份替换，先预览 diff、确认后落盘并记审计）、`label`（`_define`，§2.28 —— **受控标签词表**：加 / 移除 / 列，任务与画像的标签只能取自这份词表）、`capability`（`_get`，§2.29 —— **能力登记表读面**：列摘要 / 读全文）、`worker`（`_profile_set`，§2.30 —— **画像声明写面**：按 key 写能力档 / 模态 / 标签 / 池 / 并发 / 模板）、`camera`（`_enter_overview` / `_exit_overview` / `_center` / `_focus_unit`，§2.48–§2.51 —— **镜头面**：把镜头对到要看的地方；core 只转发同名 WorldEvent、世界层落位（**不持有相机状态** —— `WorldState` 里没有相机字段）、回执只报「命令已投递」；`unit` 域**仍空着** —— `unit.move` / `unit.select` 等留给次批 `mission_1796679285548_11`，本批不预占它）、无域（`stratix_registry`）。
 
 **预留命名位**：
 
@@ -2987,6 +3503,22 @@ src/stratix-gateway/mcp/
 `set`（`stratix_worker_profile_set`，§2.30 —— 按 key 写一个 worker 画像的声明部分，key 在就合并、不在就新建）。登记理由：它与 `update` / `edit` **不是同一件事** —— `update` 是「改字段」、`edit` 是「改档」且对象**必须已存在**；这里是「按 key 写入一份声明」：不存在的 key 就新建，并且**不碰证据**（证据只由评测写入，这里没有入口）。用 `update` / `edit` 硬套会让模型以为得先有一个「建画像」的工具，而登记一个新 worker 恰恰就是这一步。⚠️ 语序是 `<域>_<资源>_<动词>`（`worker` / `profile` / `set`，与 `stratix_atlas_dispatch_status` 同一语序），与附录 C 模板 `<域>_<动词>_<资源>` 相反 —— 名字由切片合同逐字给定；域登记为 `worker`、动词登记为 `set`。
 
 `steer`（`stratix_task_steer`，§2.44 —— 给一条**正在跑**的任务追加一条新指令：中止当前那一轮，按新指令再跑一轮，任务全程仍是 `running`）。登记理由：它与 `update` / `assign` / `cancel` **都不是同一件事** —— `update` 的语义是"改字段"（改一条任务的某条属性），`assign` 是"派活"（把活交给某个角色），`cancel` 是"撤掉一条还没开跑的活"；`steer` 是「活儿已经在跑了，我要当场改口径」—— 它不改任务的任何字段，也不新建任务，它做的是**中止当前轮 + 接一轮**，没有别的动词能说清这件事（用 `update` 硬套会让模型以为改个字段就行、任务照跑不误；用 `cancel` 硬套会把"改口径"说成"撤单"，模型会以为该任务被收尾了）。
+
+**v1.49 规范补齐（拉取结果三件）**：`result`（`stratix_task_result`，§2.52）是读取一条任务的结构化结果信封，与 `status` 的相位 / 输出摘要不同；`wait`（`stratix_task_wait`，§2.54）是有界等待一条任务到终态并读回结果，与 `get` / `status` 的立即读取不同。`list`（`stratix_task_list`，§2.53）已在受控词表内。这三件均为既有只读工具，本次只补登记，不改变工具面。
+
+**v1.48 增量（对等缺口首批 · mission_1796679285548_11）**：**新增域** `camera`（§2.48–§2.51 —— 镜头面）；`mission` 域新增 `_halt`（§2.45），`task` 域新增 `_approve` / `_reject`（§2.46 / §2.47）；七个新动词（`halt` / `approve` / `reject` / `enter` / `exit` / `center` / `focus`）逐个登记如下。
+
+`halt`（`stratix_mission_halt`，§2.45 —— 通用叫停：任意**非终态**的编组任务 → `cancelled` 留终态墓碑）。登记理由：它与 `cancel` **不是同一件事** —— `cancel` 撤的是一条**从未开工**的任务（撤掉后从名册消失、不留墓碑），`halt` 叫停的是**任意非终态**的任务（转 `cancelled`、留墓碑）：一个是「这活儿还没开始，删掉」，一个是「这活儿停在这儿，记一笔留痕」。用 `cancel` 硬套会让模型以为叫停后任务会从名册里消失（它不会 —— 墓碑要留着查）；用 `remove` 硬套更糟（core 的 `mission.remove` 只认 `draft` / `pending`，叫停在跑的任务会直接被状态机拒）。
+
+`approve`（`stratix_task_approve`，§2.46 —— 批准一条待批准的执行计划）。登记理由：它与 `confirm`（§2.14 的编组任务放行）**不是同一件事** —— `confirm` 放行的是「这条编组本身准不准开工」，`approve` 放行的是「这个角色交上来的执行计划准不准执行」；也不该用 `update` 硬套（`update` 的语义是"改字段"，这里是走状态机的相位迁移：`awaiting_approval → running`）。core 本来就把 `task.approve` / `task.reject` 分成两条命令 —— 合成一件带枚举参数的工具会让模型分不清"批了"还是"毙了"。
+
+`reject`（`stratix_task_reject`，§2.47 —— 驳回一条待批准的执行计划）。登记理由：它与 `cancel` **不是同一件事** —— `cancel` 是派单的一方撤掉一条排队中的任务（§2.4 的 `stratix_task_cancel`），`reject` 是**看过计划之后的裁决**（直达 `failed`，失败原因写死为"计划被驳回"，计划原文留在 `task.plan` 存档里）：一个是"排错了队"，一个是"计划不行"。用 `cancel` 硬套会把"裁决计划"说成"撤单"，模型会以为任务还能继续排队（实际上它已经终态失败了）。
+
+`enter`（`stratix_camera_enter_overview`，§2.48 —— 进总览）与 `exit`（`stratix_camera_exit_overview`，§2.49 —— 退出总览回战场）。登记理由：这两件是**一对**动作（进 / 出总览态），共享同一份资源（总览视角）；§1.1 要求「一个工具只做一个动作」—— 用一件带 `mode` / `op` 枚举参数的工具会让模型在"进还是出"上猜，而进 / 出在界面上本来就是两个按钮。用 `start` / `stop` 硬套会把"切一个视角"说成"开 / 关一件事"（进总览不创建任何东西，退出也不销毁任何东西）。
+
+`center`（`stratix_camera_center`，§2.50 —— 把镜头对到世界坐标）。登记理由：它与 `focus`（§2.51 把镜头对到某个单位）**不是同一件事** —— `center` 的入参是**世界坐标**（x / y），落点由 core 钳进世界边界后交给世界层；`focus` 的入参是**单位 id**，坐标换算只能在世界侧做（core 不持有单位坐标）。用 `focus` 硬套会让模型以为传坐标也行；用 `update` 硬套会把"动镜头"说成"改字段"。
+
+`focus`（`stratix_camera_focus_unit`，§2.51 —— 把镜头对到某个单位）。登记理由：它与 `select`（选择单位）**不是同一件事** —— `select` 改的是**选择态**（哪些单位被选中，影响后续的移动 / 编组命令），`focus` 只动**镜头**（单位选没选中都一样）；也不该用 `center` 硬套（坐标只有世界层有）。注意与 UI_ONLY 的 `focus.unit`（§3.4 之外的界面单位联动：描边 + 引导弧线，不动镜头）区分：那条命令不进 MCP，本条只动镜头。
 
 **v1.29 增量（SAC A1，拉取式任务面）**：`task` 域新增 `_enqueue` / `_claim` / `_heartbeat`（§2.31 / §2.32 / §2.33 —— 把活放进待领池 / 从待领池原子认领 / 给认领持有中的任务续租）；没有新开域。
 
@@ -3239,6 +3771,8 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.49 | 2026-12-12 | **规范与实现对账（不新增工具）**：§2.0 新增 57 件注册工具矩阵，由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 生成并由 `registry.test.ts` 逐行钉住；为既有拉取结果三件补 §2.52 `stratix_task_result`、§2.53 `stratix_task_list`、§2.54 `stratix_task_wait`；§3.1 / §3.4 补三件只读映射，§4.2 补 `result` / `wait` 动词登记；§0.3 / §3.3 删除与 v1.48 相机四件冲突的旧“相机一律不暴露”口径；§2.45 通用叫停明确覆盖 `confirmed`，并声明既有 `internal_error` 异常面 | ✅ 工具数量、名字、注册顺序、inputSchema 与运行行为均未变；仅文档和文档一致性测试补齐；`stratix_mission_halt.errors` 补上其实际会抛出的既有 `internal_error`，不新增错误码 |
+| v1.48 | 2026-12-12 | **新增工具七件**（§2.45–§2.51，mission_1796679285548_11 · **对等缺口补齐首批**：通用叫停 / 审批 / 相机四条）：`stratix_mission_halt`（§2.45 —— 任意**非终态**的编组任务 → `cancelled` 留终态墓碑，派 core 既有 `HudCommand.mission.cancel`；**新工具名**，`stratix_mission_cancel` 的「撤掉」语义与两条窄口**一字未改**）/ `stratix_task_approve`（§2.46）+ `stratix_task_reject`（§2.47 —— 派 core 既有 `HudCommand.task.approve` / `.reject`，`awaiting_approval → running` / `failed`）/ `stratix_camera_enter_overview`（§2.48）+ `stratix_camera_exit_overview`（§2.49）+ `stratix_camera_center`（§2.50）+ `stratix_camera_focus_unit`（§2.51 —— 派 core 既有 `camera.overview` / `.exit-overview` / `.center` / `unit.focus`，core 只转发同名 WorldEvent、世界层落位）。**新增域** `camera` 登记（§4.2）；**七个新动词** `halt` / `approve` / `reject` / `enter` / `exit` / `center` / `focus` 登记（§4.2）；对等账本 docs/COMMAND-PARITY.md 六条 GAP → COVERED（COVERED 20 → 26 / GAP 12 → 6）；`tools/list` 新增七件（五十件 → 五十七件），排序位 4.2 / 4.3 插在 `stratix_task_steer` 之后、9.2 插在 `stratix_mission_complete` 之后、30–30.3 追加在清单末尾（既有工具之间的相对次序不变）；**未新增错误码**（七件全部取自附录 A 既有码） | ✅ 纯增量：既有五十件工具的名字、参数、语义与缺省行为**均未变**；`stratix_mission_cancel` / `stratix_task_cancel` 的既有分支与回执**逐字未动**；任务相位词表（TaskStatus）与编组相位词表（MissionPhase）零改动 —— 叫停 / 批准 / 驳回都不新增状态词；**不新增持久化表**、**不新增状态机**（七件全部落到 core 既有 HudCommand）；⚠️ 相机四件的回执**不含镜头位姿**（core 不持有相机状态，`WorldState` 里没有相机字段）—— 落位由世界层执行，工具只报「命令已投递」；⚠️ 审批两件需要当前副本的**活跃 driver 身份**（`driver_not_active`），与 `stratix_task_assign` / `_cancel` / `_steer` 同一把尺；⚠️ 叫停**不停**挂载的角色任务（撤任务不等于撤活儿 —— 回执报出还没收尾的挂载任务）；⚠️ 本批**未**把七件开进副驾白名单（副驾工具面是另一项裁决，父会话待定） |
 | v1.47 | 2026-12-12 | **core 任务契约字段增补**（§4.7 新增，task-214 · mission_1796651148231_8 · **不改任何工具的入参 / 返回形状**）：`CharacterTask` 增四个可选字段 —— `kind`（任务类型；**词表由项目类型包定义，core 绝不按 prompt 猜**；缺省归一 `general`）/ `approvedAt` / `cancelledAt`（批准 / 取消时刻，毫秒）/ `artifacts`（成果清单 `{files, summary}`，完成时另发一条 `task.artifacts` 事件）；新增 **append-only、按天分区**的 `task_timeline` 事件表（生命周期事件此前只走总线、落库查不到「这单中间发生过什么」）；表现层把 `failed` 与 `cancelled` 拆成两个布尔（**只动表现映射，任务域终态规则未改**）；`SoundId` 扩容三个（`approval` / `cancelled` / `artifact` —— 这三种拍此前是哑的） | ✅ 纯增量：既有工具的名字、入参、语义与返回投影**均未变**（新字段暂不进 MCP 投影 —— 加投影字段属另一次带版本号的变更）；任务状态词表（TaskStatus）零改动；新增字段全部**可选** —— 旧数据缺这些字段不炸、缺省即缺省；`character_tasks` 三列为纯加列（可空、无 DEFAULT），**不占 schema 版本号** |
 | v1.46 | 2026-12-12 | **新增工具** `stratix_task_steer`（§2.44，mission_1797008960193_18 S3 · **运行中追加指令**）：给一条**正在跑**的任务追加一条新指令 —— 中止当前那一轮，按新指令再跑一轮；**任务相位全程仍是 `running`**（不新增状态词）。落点 = app 层 `TaskService.steerTask`（经宿主端口 `McpHost.steerTask`）—— 与 `stratix_task_cancel` 的受控停止同一纪律（中止当前轮 + 接一轮只有握着执行现场的 app 层执行环做得成，core 零 IO）。两种续接：**resume** = 同会话短指令（不重发原合同，原合同仍是交付依据）/ **restart** = 重发原合同 + 追加段 + 半成品尾部（上限 2000 字）；自循环任务拒收（fail-closed）。**新增错误码** `task_not_steerable`（附录 A；`TaskSteerOutcome` 的非受理分支五码统一并进它，失败信封带 `details`：`code` + `reason`）；**新增动词** `steer` 登记（§4.2）；**新增界面命令** `HudCommand.task.steer`（core 契约增补一行 —— runtime 转交给注入的 `TaskSteerPort`，未注入按未落地处理），并登记进对等账本 docs/COMMAND-PARITY.md（COVERED）；**副驾白名单全开**；`tools/list` 新增一件（四十九件 → 五十件），排序位 4.1 插在 `stratix_task_cancel` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有四十九件工具的名字、参数、语义与缺省行为**均未变**；任务相位词表（TaskStatus）零改动 —— steer 不新增状态词；**不新增持久化表**（审计复用既有 `<dataDir>/task-artifacts/<taskId>/steer.jsonl`）；⚠️ 宿主没接 `steerTask` 端口时本工具如实报 `internal_error`（不假装追加成功）；⚠️ `resume` 依赖通道在运行中回报会话 id（claude-code 通道流式回报；openclaw 通道运行中只能走 restart）；codex / opencode 的续接**未实测**，本版不写「支持」 |
 | v1.45 | 2026-12-11 | **HTTP 端点可选 Bearer token 门（§4.6 新增，A34 · 不新增工具、不改任何工具的入参与语义）**：`/mcp` 与 `/mcp/copilot` 两个挂载点支持可选传输层鉴权 —— 未配置 token = 门不存在（行为与未鉴权时代逐字一致）；配置了 = **全部**请求（不限方法）须带 `Authorization: Bearer <token>`，缺 / 错 / 非 Bearer 形状一律 **HTTP 401** + `WWW-Authenticate` + JSON-RPC error 帧（`id: null`，code **`-32000`**，`data.received_authorization` 只报 missing / malformed / bearer 形状、不回显凭据）；token 走 SecretRef 风格（显式入参 `GatewayServiceOptions.mcpAuthToken` 优先，环境变量 `STRATIX_MCP_TOKEN` 后备，systemd LoadCredential 导入的环境同样生效）；**两个豁免开关缺省全关**：tools/list 默认同样保护（豁免名单 `mcpAuthExemptMethods` / `STRATIX_MCP_AUTH_EXEMPT_METHODS` 须显式配，且只豁免单对象帧 —— 批量数组帧与畸形 body 不豁免）、回环豁免（`mcpAuthAllowLoopback` / `STRATIX_MCP_AUTH_ALLOW_LOOPBACK`）只豁"没带凭据"的回环请求、带了错凭据仍 401；比对走 SHA-256 + timingSafeEqual；§4.4 硬约束 1 补 401 例外口径 | ✅ 未配置 token 时端点行为与 v1.44 逐字一致（`createMcpHttpRouter` 第二参可选，缺省 = 无门；既有调用方零改动）；工具面 / `tools/list` / 错误码总表（附录 A 业务码）零改动 —— `-32000` 是传输层实现自定义区段码，不进附录 A；⚠️ **行为变更（仅限显式开启 token 的部署）**：没带 / 带错凭据的请求从"正常进协议层"变"HTTP 401"（worker 的 `Authorization: Bearer st_…` 头载体会被端点门拦 —— 这类部署的 worker 改带端点 token（scope guard 视为 legacy）或换入参 `scope_token` 载体）；⚠️ 端点 token 不要用 `st_` 前缀（作用域令牌保留形状，撞形状必拒）。报告见 `reports/sac/A34-mcp-auth.md` |

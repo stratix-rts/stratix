@@ -1,9 +1,10 @@
 /**
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
- *   —— 角色任务域的六个工具。
+ *   —— 角色任务域的写面。
  * 输入：assign = character / prompt / title / referenceFiles / mission_id / timeout_ms /
  *      idle_timeout_ms / max_output_events / origin；status = task_id / include_output；
- *      cancel = task_id / reason / driver。
+ *      cancel = task_id / reason / driver；
+ *      approve / reject = task_id / driver（计划批准与驳回 —— mission_1796679285548_11）。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 派单只发 HudCommand.task.assign，由 core 状态机裁决落库；
@@ -1314,3 +1315,246 @@ export const taskSteerTool: ToolSpec = {
     });
   },
 };
+
+/**
+ * 计划批准 / 驳回（`stratix_task_approve` / `stratix_task_reject`；mission_1796679285548_11）。
+ *
+ * why 这两条此前只有界面能点：HUD 的 agent 面板渲染「批准 / 驳回」两个按钮（src/hud/panels/
+ *   agent-catalog.ts 的 buildTaskApproveCommand / buildTaskRejectCommand），直接派 core 的
+ *   `task.approve` / `task.reject` 命令。外部 agent 手上只有 MCP 这条路 ⇒ 计划挂起来等人点按钮时，
+ *   agent 只能干等（对等账本 GAP：task.approve / task.reject）。
+ * why 批准 / 驳回分成两件工具而不是一件带 decision 的工具：§1.1「一个工具只做一个动作」——
+ *   「看过计划说行」与「看过计划说不行」是两个动作、两个后果（一个回 running 续执行，一个直达
+ *   failed），合成一件带枚举参数的工具会让模型在"我到底批没批"上分不清。
+ * why 落点是 core 既有命令：core 的 task.approve / task.reject 已经是完整的状态机迁移
+ *   （awaiting_approval → running / failed），app 层 task-service 听 `task.approved` 事件接手续执行
+ *   —— 工具侧**不**另写一套相位规则，也不自己续执行。
+ */
+export const taskApproveTool: ToolSpec = {
+  name: 'stratix_task_approve',
+  domain: 'task',
+  verb: 'approve',
+  order: 4.2,
+  description: [
+    '批准一条**待批准**的角色任务的执行计划 —— 放行它继续执行（与界面 agent 面板的「批准」同一个动作）。',
+    '何时用：角色提交了执行计划（任务停在 awaiting_approval），计划看着没问题，放它开工；',
+    '外部 agent 接手一条挂起等批准的任务（此前只有界面能点，agent 只能干等）。',
+    '何时不用：计划不对 —— 用 stratix_task_reject（驳回直达 failed，不留半截执行）；',
+    '任务还没提交计划（queued / running）—— 没有可批的计划（回 illegal_transition）；',
+    '要停一条在跑的任务 —— 用 stratix_task_cancel；要追加指令 —— 用 stratix_task_steer。',
+    '边界：只认 awaiting_approval 相位（core 的状态机裁决，工具不另写一套）；批准 = 任务回 running 续执行',
+    '（app 层听 core 的 task.approved 事件接手续执行 —— 工具不自己起执行环）；',
+    '批准需要当前副本的**活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
+    '批准不改任务的目标 / 合同内容（那要用 steer 追加指令）。',
+    '错误：task_not_found（任务不存在 / 不在当前副本）/ illegal_transition（任务不在待批准相位）/',
+    'driver_not_active / invalid_arguments / internal_error（本进程没有 core 运行时接管这条命令）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: { type: 'string', description: '任务 id（待批准的那条角色任务）。' },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
+    },
+    required: ['task_id'],
+    additionalProperties: false,
+  },
+  errors: [
+    'task_not_found',
+    'illegal_transition',
+    'driver_not_active',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const { taskId, previousStatus } = guardTaskApproval(args, host, 'approve');
+
+    // 只发命令：批准 / 驳回的相位迁移由 core 状态机裁决（工具侧不另写相位规则）。
+    host.dispatchCommand({ type: 'task.approve', taskId });
+
+    // 回读核对：命令通道是 fire-and-forget（runtime 不回传结果），只能靠状态差分确认落地。
+    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    if (!after) {
+      throw new McpToolError('internal_error', '批准过程中任务从状态里消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (after.status === 'awaiting_approval') {
+      // 派发前后都是待批准 ⇒ core 没收下这条命令（本进程没有 core 运行时接管）。
+      throw new McpToolError(
+        'internal_error',
+        '批准未落地：任务仍在待批准相位（本进程没有 core 运行时接管这条命令）',
+        { hint: '确认 Stratix 运行时在本进程已启动后再批准' }
+      );
+    }
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: after.id,
+        status: after.status,
+        previous_status: previousStatus,
+        approved: true,
+        note:
+          after.status === 'running'
+            ? '计划已批准：任务回到 running 续执行（core 状态机裁决，app 层听 task.approved 事件接手）。'
+            : `计划已批准：任务已离开待批准相位（当前 ${after.status} 相位）—— 批准动作由 core 状态机裁决。`,
+        poll: {
+          tool: 'stratix_task_status',
+          args: { task_id: after.id },
+        },
+      },
+    });
+  },
+};
+
+/**
+ * 计划驳回 —— 计划不对时说不行（与界面 agent 面板的「驳回」同一个动作）。
+ *
+ * 与取消分开：驳回是「看过计划后说不行」的显式裁决（awaiting_approval → failed，reason=rejected），
+ * 不是「排错了队」的取消（task.cancel）；语义、终态与界面入口都不同（core 的两条命令）。
+ */
+export const taskRejectTool: ToolSpec = {
+  name: 'stratix_task_reject',
+  domain: 'task',
+  verb: 'reject',
+  order: 4.3,
+  description: [
+    '驳回一条**待批准**的角色任务的执行计划 —— 计划不对，说不行，任务直达 failed（与界面 agent 面板的「驳回」同一个动作）。',
+    '何时用：角色提交了执行计划（任务停在 awaiting_approval），计划跑偏 / 不合要求，别让它开工；',
+    '外部 agent 接手一条挂起等批准的计划（此前只有界面能点，agent 只能干等）。',
+    '何时不用：计划没问题 —— 用 stratix_task_approve；',
+    '任务还没提交计划（queued / running）—— 没有可驳的计划（回 illegal_transition）；',
+    '要撤掉一条排队的任务 —— 用 stratix_task_cancel（那是撤单，不是裁决计划）。',
+    '边界：只认 awaiting_approval 相位（core 的状态机裁决，工具不另写一套）；',
+    '驳回 = 任务直达 failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan 存档里）；',
+    '驳回需要当前副本的**活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）。',
+    '错误：task_not_found（任务不存在 / 不在当前副本）/ illegal_transition（任务不在待批准相位）/',
+    'driver_not_active / invalid_arguments / internal_error（本进程没有 core 运行时接管这条命令）。',
+  ].join('\n'),
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: { type: 'string', description: '任务 id（待批准的那条角色任务）。' },
+      driver: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 100,
+        description: '项目活跃驱动者标识；缺省使用当前 MCP 端点身份。',
+      },
+    },
+    required: ['task_id'],
+    additionalProperties: false,
+  },
+  errors: [
+    'task_not_found',
+    'illegal_transition',
+    'driver_not_active',
+    'invalid_arguments',
+    'internal_error',
+  ],
+  readOnly: false,
+  handler: async (args, host) => {
+    const { taskId, previousStatus } = guardTaskApproval(args, host, 'reject');
+
+    host.dispatchCommand({ type: 'task.reject', taskId });
+
+    const after = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+    if (!after) {
+      throw new McpToolError('internal_error', '驳回过程中任务从状态里消失了（不应发生）', {
+        hint: '查服务端日志确认 core 运行时是否异常',
+      });
+    }
+    if (after.status === 'awaiting_approval') {
+      throw new McpToolError(
+        'internal_error',
+        '驳回未落地：任务仍在待批准相位（本进程没有 core 运行时接管这条命令）',
+        { hint: '确认 Stratix 运行时在本进程已启动后再驳回' }
+      );
+    }
+    return toToolResult({
+      ok: true,
+      data: {
+        task_id: after.id,
+        status: after.status,
+        previous_status: previousStatus,
+        rejected: true,
+        note:
+          after.status === 'failed'
+            ? '计划已驳回：任务直达 failed（失败原因写死为「计划被驳回」，计划原文留在 task.plan 里）。'
+            : `计划已驳回：任务已离开待批准相位（当前 ${after.status} 相位）—— 驳回动作由 core 状态机裁决。`,
+        poll: {
+          tool: 'stratix_task_status',
+          args: { task_id: after.id },
+        },
+      },
+    });
+  },
+};
+
+/**
+ * 审批两件工具共用的前置闸（存在性 → 副本归属 → driver 归属 → 相位）。
+ *
+ * why 顺序照抄 `stratix_task_cancel` 的受控停止分支：先查得到（存在性是**查**出来的，不是判出来的），
+ *   再查归属（副本），再查身份（driver），最后才轮到相位 —— 前面三道闸各有各的下一步
+ *   （换 id / 切副本 / 接管 driver），不能混成一句话；相位的拒因要最具体，放在最后说。
+ * why 相位判据只认 awaiting_approval：core 的 task.approve / task.reject 只认这一相位
+ *   （core/task/manager.ts 的 approveTask / rejectTask → 状态机迁移）—— 工具侧判的是**同一件事**
+ *   （好让回执说清「不是停不掉，是这一步本来就不该做」），不是另立一套规则。
+ *
+ * @returns 任务 id 与**派发前**的相位（回读对比用 —— 前后都是待批准 ⇒ 命令没人接管）。
+ */
+function guardTaskApproval(
+  args: Readonly<Record<string, unknown>>,
+  host: McpHost,
+  action: 'approve' | 'reject'
+): { readonly taskId: string; readonly previousStatus: string } {
+  const taskId = requireString(args, 'task_id');
+
+  const state = host.getWorldState();
+  const before = (state.tasks ?? []).find((task) => task.id === taskId);
+  if (!before) {
+    throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
+      hint: '用 stratix_world_snapshot 确认任务 id',
+    });
+  }
+
+  // ① 副本归属：只审批**当前副本**的任务（其它副本的活儿归别的项目管）。
+  const taskInstance = scopeOf(before.instanceId);
+  const activeInstance = scopeOf(state.activeInstanceId);
+  if (taskInstance !== activeInstance) {
+    throw new McpToolError(
+      'task_not_found',
+      `任务「${taskId}」不在当前副本（${activeInstance}）里`,
+      { hint: `该任务属于副本 ${taskInstance}；切到那个副本再${action === 'approve' ? '批准' : '驳回'}，或用 stratix_world_snapshot 确认任务 id` }
+    );
+  }
+
+  // ② driver 归属：审批是编排动作（放行 / 否决一条角色任务的执行计划）⇒ 必须由该项目的**活跃 driver** 发起。
+  const driver = normalizeTaskDriver(optionalString(args, 'driver')
+    ?? host.defaultDriver
+    ?? DEFAULT_EXTERNAL_TASK_DRIVER);
+  if (!driver) throw new McpToolError('invalid_arguments', 'driver 不能含空白或控制字符，且最长 100 字');
+  const driverRejection = host.drivers?.authorize(taskInstance, driver);
+  if (driverRejection) {
+    throw new McpToolError('driver_not_active', driverRejection, {
+      retryable: false,
+      hint: `先用 stratix_driver_claim 为项目 ${taskInstance} 显式接管 driver=${driver}，或改用当前活跃 driver`,
+    });
+  }
+
+  // ③ 相位：只有**待批准**的计划能批准 / 驳回。
+  if (before.status !== 'awaiting_approval') {
+    throw new McpToolError(
+      'illegal_transition',
+      `任务「${taskId}」当前是 ${before.status} 相位，只有待批准（awaiting_approval）的任务能${action === 'approve' ? '批准' : '驳回'}`,
+      { hint: '先查 stratix_task_status 看当前相位：待批准的任务带 plan（等批准的计划），别的相位没有可批的计划' }
+    );
+  }
+
+  return { taskId, previousStatus: before.status };
+}
