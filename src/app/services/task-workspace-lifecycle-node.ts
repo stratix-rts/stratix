@@ -2,14 +2,14 @@
  * 任务级 git worktree 的 Node 实现：task → workspace → branch。
  *
  * 主检出只被读取并用于 `git worktree add/remove`；所有 add/commit 都在租约目录执行。
- * 登记处 = <dataDir>/task-workspaces/registry.json，回收只删目录，不删分支或登记。
+ * 登记处 = <dataDir>/task-workspaces/registry.json；回收只删目录并把登记迁成 reclaimed，不删分支或条目。
  */
 
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import path from 'path';
 
-import type { TaskDeliveryContract } from '../../core/types';
+import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
 import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
@@ -45,6 +45,8 @@ export type NodeTaskDeliveryReviewer = (
   input: NodeTaskDeliveryReviewInput
 ) => Promise<TaskDeliveryReview>;
 
+export type TaskWorkspaceRegistryState = 'active' | 'retained' | 'recycled' | 'reclaimed';
+
 export interface TaskWorkspaceRegistryEntry {
   readonly taskId: string;
   readonly sourceRoot: string;
@@ -53,7 +55,7 @@ export interface TaskWorkspaceRegistryEntry {
   readonly baseRef: string;
   readonly baseCommit: string;
   readonly retainRequested: boolean;
-  readonly state: 'active' | 'retained' | 'recycled';
+  readonly state: TaskWorkspaceRegistryState;
   readonly createdAt: string;
   readonly endedAt?: string;
   readonly outcome?: 'completed' | 'failed';
@@ -178,6 +180,299 @@ export async function readTaskWorkspaceRegistry(
   return (await readRegistry(path.join(dataDir, 'task-workspaces', 'registry.json'))).tasks;
 }
 
+export interface WorkspaceGcConfig {
+  readonly retainDays: number;
+  readonly maxTotalGb: number;
+}
+
+export const DEFAULT_WORKSPACE_GC_CONFIG: WorkspaceGcConfig = {
+  retainDays: 7,
+  maxTotalGb: 50,
+};
+
+export interface TaskWorkspaceGcOptions {
+  readonly dataDir: string;
+  /** 任务相位必须来自任务真相源；查不到或读取失败都按不可确证终态跳过。 */
+  readonly getTaskStatus: (taskId: string) => TaskStatus | null | undefined | Promise<TaskStatus | null | undefined>;
+  /** 除登记态外，再查执行环持有的在途租约；缺省时只以登记处 active 为活跃租约。 */
+  readonly hasActiveLease?: (taskId: string) => boolean | Promise<boolean>;
+  readonly now?: () => number;
+  readonly logger?: (line: string) => void;
+}
+
+export interface TaskWorkspaceGcDeletion {
+  readonly taskId: string;
+  readonly directory: string;
+  readonly bytes: number;
+  readonly reason: 'expired' | 'capacity';
+  readonly registryUpdated: boolean;
+}
+
+export interface TaskWorkspaceGcSkip {
+  readonly taskId: string;
+  readonly directory: string;
+  readonly reason:
+    | 'task_not_found'
+    | 'task_status_unavailable'
+    | 'task_not_terminal'
+    | 'active_lease'
+    | 'already_reclaimed'
+    | 'unsafe_directory'
+    | 'directory_missing'
+    | 'within_retention_and_capacity'
+    | 'delete_failed'
+    | 'registry_update_failed';
+  readonly detail?: string;
+}
+
+export interface TaskWorkspaceGcResult {
+  readonly config: WorkspaceGcConfig;
+  readonly initialTotalBytes: number;
+  readonly finalTotalBytes: number;
+  readonly reclaimedBytes: number;
+  readonly deleted: readonly TaskWorkspaceGcDeletion[];
+  readonly skipped: readonly TaskWorkspaceGcSkip[];
+}
+
+interface WorkspaceGcFact {
+  readonly directory: string;
+  readonly bytes: number;
+  readonly mtimeMs: number;
+}
+
+interface WorkspaceGcCandidate extends WorkspaceGcFact {
+  readonly entry: TaskWorkspaceRegistryEntry;
+  readonly sortAt: number;
+  readonly expired: boolean;
+}
+
+const WORKSPACE_GC_DAY_MS = 24 * 60 * 60 * 1000;
+const WORKSPACE_GC_GB_BYTES = 1024 ** 3;
+const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set(['completed', 'failed', 'cancelled']);
+
+function validWorkspaceGcNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+async function loadWorkspaceGcConfig(
+  dataDir: string,
+  logger: (line: string) => void,
+): Promise<WorkspaceGcConfig> {
+  const configPath = path.join(dataDir, 'workspace-gc.json');
+  let raw: string;
+  try {
+    raw = await fs.readFile(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ...DEFAULT_WORKSPACE_GC_CONFIG };
+    logger(`[workspace-gc] workspace-gc.json 读取失败，降级为缺省配置：${describe(error)}`);
+    return { ...DEFAULT_WORKSPACE_GC_CONFIG };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<WorkspaceGcConfig> | null;
+    if (
+      parsed !== null && typeof parsed === 'object' &&
+      validWorkspaceGcNumber(parsed.retainDays) && validWorkspaceGcNumber(parsed.maxTotalGb)
+    ) {
+      return { retainDays: parsed.retainDays, maxTotalGb: parsed.maxTotalGb };
+    }
+    logger('[workspace-gc] workspace-gc.json 不合法或缺字段，降级为缺省配置（retainDays=7，maxTotalGb=50）');
+  } catch (error) {
+    logger(`[workspace-gc] workspace-gc.json 不是合法 JSON，降级为缺省配置：${describe(error)}`);
+  }
+  return { ...DEFAULT_WORKSPACE_GC_CONFIG };
+}
+
+function managedWorkspaceDirectory(dataDir: string, entry: TaskWorkspaceRegistryEntry): string | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(entry.taskId)) return null;
+  const root = path.resolve(dataDir, 'task-workspaces');
+  const directory = path.resolve(entry.directory);
+  if (path.dirname(directory) !== path.join(root, entry.taskId)) return null;
+  return /^worktree(-r\d+)?$/.test(path.basename(directory)) ? directory : null;
+}
+
+async function workspaceDirectorySize(target: string): Promise<number> {
+  const stat = await fs.lstat(target);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return stat.size;
+  let total = 0;
+  for (const child of await fs.readdir(target, { withFileTypes: true })) {
+    total += await workspaceDirectorySize(path.join(target, child.name));
+  }
+  return total;
+}
+
+function gcSkip(
+  entry: TaskWorkspaceRegistryEntry,
+  reason: TaskWorkspaceGcSkip['reason'],
+  detail?: string,
+): TaskWorkspaceGcSkip {
+  return {
+    taskId: entry.taskId,
+    directory: entry.directory,
+    reason,
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/**
+ * 显式工作区 GC：先核任务终态与活跃租约，再按最老优先删超期项；容量仍超标才删未超期项。
+ * 只删登记目录并把对应条目迁成 reclaimed，不删分支、登记条目或 execution 现场。
+ */
+export async function gcTaskWorkspaces(options: TaskWorkspaceGcOptions): Promise<TaskWorkspaceGcResult> {
+  const logger = options.logger ?? ((): void => undefined);
+  const now = options.now ?? Date.now;
+  const config = await loadWorkspaceGcConfig(options.dataDir, logger);
+  const registryPath = path.join(options.dataDir, 'task-workspaces', 'registry.json');
+  const registry = await readRegistry(registryPath);
+  const facts = new Map<TaskWorkspaceRegistryEntry, WorkspaceGcFact | null>();
+  const countedDirectories = new Set<string>();
+  let totalBytes = 0;
+
+  for (const entry of registry.tasks) {
+    const directory = managedWorkspaceDirectory(options.dataDir, entry);
+    if (!directory || !(await pathExists(directory))) {
+      facts.set(entry, null);
+      continue;
+    }
+    const stat = await fs.lstat(directory);
+    const bytes = await workspaceDirectorySize(directory);
+    facts.set(entry, { directory, bytes, mtimeMs: stat.mtimeMs });
+    if (!countedDirectories.has(directory)) {
+      countedDirectories.add(directory);
+      totalBytes += bytes;
+    }
+  }
+
+  const deleted: TaskWorkspaceGcDeletion[] = [];
+  const skipped: TaskWorkspaceGcSkip[] = [];
+  const candidates: WorkspaceGcCandidate[] = [];
+  const cutoff = now() - config.retainDays * WORKSPACE_GC_DAY_MS;
+
+  for (const entry of registry.tasks) {
+    let status: TaskStatus | null | undefined;
+    try {
+      status = await options.getTaskStatus(entry.taskId);
+    } catch (error) {
+      skipped.push(gcSkip(entry, 'task_status_unavailable', describe(error)));
+      continue;
+    }
+    if (status === null || status === undefined) {
+      skipped.push(gcSkip(entry, 'task_not_found'));
+      continue;
+    }
+    if (!TERMINAL_TASK_STATUSES.has(status)) {
+      skipped.push(gcSkip(entry, 'task_not_terminal', status));
+      continue;
+    }
+
+    let activeLease = entry.state === 'active';
+    try {
+      activeLease ||= await options.hasActiveLease?.(entry.taskId) ?? false;
+    } catch (error) {
+      skipped.push(gcSkip(entry, 'active_lease', `租约状态读取失败：${describe(error)}`));
+      continue;
+    }
+    if (activeLease) {
+      skipped.push(gcSkip(entry, 'active_lease', entry.state === 'active' ? '登记态 active' : undefined));
+      continue;
+    }
+    if (entry.state === 'reclaimed') {
+      skipped.push(gcSkip(entry, 'already_reclaimed'));
+      continue;
+    }
+
+    const fact = facts.get(entry);
+    if (!managedWorkspaceDirectory(options.dataDir, entry)) {
+      skipped.push(gcSkip(entry, 'unsafe_directory'));
+      continue;
+    }
+    if (!fact) {
+      skipped.push(gcSkip(entry, 'directory_missing'));
+      continue;
+    }
+    const createdAt = Date.parse(entry.createdAt);
+    const sortAt = Number.isFinite(createdAt) ? createdAt : fact.mtimeMs;
+    candidates.push({ entry, ...fact, sortAt, expired: sortAt <= cutoff });
+  }
+
+  candidates.sort((left, right) =>
+    left.sortAt - right.sortAt || left.entry.taskId.localeCompare(right.entry.taskId)
+  );
+  const maxTotalBytes = config.maxTotalGb * WORKSPACE_GC_GB_BYTES;
+  const initialTotalBytes = totalBytes;
+  let reclaimedBytes = 0;
+
+  for (const candidate of candidates) {
+    const { entry, directory, bytes } = candidate;
+    let currentStatus: TaskStatus | null | undefined;
+    try {
+      currentStatus = await options.getTaskStatus(entry.taskId);
+      if (currentStatus === null || currentStatus === undefined || !TERMINAL_TASK_STATUSES.has(currentStatus)) {
+        skipped.push(gcSkip(entry, 'task_not_terminal', currentStatus ?? '任务已消失'));
+        continue;
+      }
+      if (entry.state === 'active' || await options.hasActiveLease?.(entry.taskId)) {
+        skipped.push(gcSkip(entry, 'active_lease'));
+        continue;
+      }
+    } catch (error) {
+      skipped.push(gcSkip(entry, 'task_status_unavailable', describe(error)));
+      continue;
+    }
+
+    if (!candidate.expired && totalBytes <= maxTotalBytes) {
+      skipped.push(gcSkip(entry, 'within_retention_and_capacity'));
+      continue;
+    }
+    const reason = candidate.expired ? 'expired' : 'capacity';
+    try {
+      const latest = await readRegistry(registryPath);
+      const current = latest.tasks.find((item) => item.taskId === entry.taskId);
+      if (!current || current.state === 'active' || current.directory !== entry.directory) {
+        skipped.push(gcSkip(entry, 'active_lease', '删除前登记已变化'));
+        continue;
+      }
+      await fs.rm(directory, { recursive: true, force: false });
+      totalBytes = Math.max(0, totalBytes - bytes);
+      reclaimedBytes += bytes;
+    } catch (error) {
+      const detail = describe(error);
+      skipped.push(gcSkip(entry, 'delete_failed', detail));
+      continue;
+    }
+
+    let registryUpdated = false;
+    try {
+      const latest = await readRegistry(registryPath);
+      let found = false;
+      const tasks = latest.tasks.map((item) => {
+        if (item.taskId !== entry.taskId) return item;
+        found = true;
+        return { ...item, state: 'reclaimed' as const };
+      });
+      if (!found) throw new Error('登记条目已消失');
+      await writeRegistry(registryPath, { version: 1, tasks });
+      registryUpdated = true;
+    } catch (error) {
+      const detail = `目录已删，登记迁移失败：${describe(error)}`;
+      skipped.push(gcSkip(entry, 'registry_update_failed', detail));
+    }
+    deleted.push({ taskId: entry.taskId, directory, bytes, reason, registryUpdated });
+    logger(`[workspace-gc] 已回收 ${entry.taskId}：${directory}（${reason}，${bytes} bytes）`);
+  }
+
+  for (const item of skipped) {
+    logger(
+      `[workspace-gc] 跳过 ${item.taskId}：${item.directory}` +
+      `（${item.reason}${item.detail ? `；${item.detail}` : ''}）`,
+    );
+  }
+  logger(
+    `[workspace-gc] 完成：回收 ${deleted.length} 个，跳过 ${skipped.length} 个；` +
+    `目录总量 ${initialTotalBytes} → ${totalBytes} bytes（上限 ${maxTotalBytes} bytes）`,
+  );
+  return { config, initialTotalBytes, finalTotalBytes: totalBytes, reclaimedBytes, deleted, skipped };
+}
+
 /**
  * 分支可用性探针的结果（@since task_1797096446632_29；R2 判据修正 @since task_1797100435829_3）。
  *
@@ -193,22 +488,22 @@ export interface BranchAvailabilityProbe {
   readonly worktreePath: string | null;
   /** 占用该分支的任务 id（工作区登记处里**任何 state** 的那条，见 occupiedByTaskState）。 */
   readonly occupiedByTaskId: string | null;
-  /** 占用者那条登记的 state（active / retained / recycled）；null = 登记处里没有归属。 */
-  readonly occupiedByTaskState: 'active' | 'retained' | 'recycled' | null;
+  /** 占用者那条登记的 state；null = 登记处里没有归属。 */
+  readonly occupiedByTaskState: TaskWorkspaceRegistryState | null;
   /**
    * **信息位**：该分支上是否挂着一个**无归属**的活 worktree（可回收重建的迹象）。
    *
    * why 不再是放行判据（R2 真机事故 2026-12-13 02:1x）：旧判据
    *   `reusable = exists && worktreePath !== null && occupiedByTaskId === null`
-   *   是**虚构**的 —— 创建路径（`task-service`）永远 `git worktree add -b <分支> <新路径>`，
-   *   从不复用既有目录/分支 ⇒ 分支已存在时 `worktree add -b` **必败**。
+   *   是**虚构**的 —— 当时创建路径只有 `git worktree add -b <分支> <新路径>`，
+   *   目录还在就复用 ⇒ 分支已存在时 `worktree add -b` **必败**。
    *   真机证据：对已存在分支 assign ⇒ 前置校验放行 ⇒ 创建相位秒败 ⇒ 任务落 failed
    *   （task_1797099434081_7）。故本字段只当**理由细节**用，不参与 available 判定。
    */
   readonly reusable: boolean;
   /**
-   * **放行判据（单源）**：分支不存在 ⇒ 可用；分支已存在 ⇒ 不可用（无论目录在不在盘、
-   * 登记处有没有占用行）—— 与创建行为逐字一致。
+   * **放行判据（单源）**：分支不存在 ⇒ 可用；分支已存在 ⇒ 不可用，唯一例外是登记态
+   * reclaimed 且目录已回收 —— prepare 会接回这个保留分支，不再执行 `worktree add -b`。
    */
   readonly available: boolean;
   /** 人话原因（available=false 时给派单方看）；null = 没理由（可用）。 */
@@ -225,9 +520,9 @@ export interface BranchAvailabilityProbe {
  *   时拒绝全部派单会把整条链路打死；而工作区创建失败的**后果**已经被分类码
  *   `workspace_unavailable` 兜住（任务如实 failed、编组任务不被连带取消）⇒ 放行是安全的。
  *
- * 判据（R2 @since task_1797100435829_3）：**分支已存在 ⇒ 一律不可用**（refs/heads 可 verify
- *   即算），与创建行为逐字一致 —— 创建路径永远 `git worktree add -b <分支> <新路径>`，
- *   从不复用既有分支/目录。旧的「可复用就放行」判据是虚构的（真机事故 2026-12-13 02:1x）。
+ * 判据（R2 @since task_1797100435829_3）：**分支已存在 ⇒ 不可用**（refs/heads 可 verify
+ *   即算），与创建行为逐字一致；旧的「目录还在且无归属 ⇒ 可复用」判据是虚构的
+ *   （真机事故 2026-12-13 02:1x）。GC reclaimed 是唯一例外：目录已删，prepare 明确接回旧分支。
  */
 export async function probeBranchAvailability(input: {
   readonly sourceCwd: string;
@@ -258,7 +553,7 @@ export async function probeBranchAvailability(input: {
     worktreePath = await findWorktreeForBranch(input.sourceCwd, branch, gitOptions);
   }
   let occupiedByTaskId: string | null = null;
-  let occupiedByTaskState: 'active' | 'retained' | 'recycled' | null = null;
+  let occupiedByTaskState: TaskWorkspaceRegistryState | null = null;
   if (input.dataDir) {
     try {
       const registry = await readTaskWorkspaceRegistry(input.dataDir);
@@ -284,13 +579,15 @@ export async function probeBranchAvailability(input: {
       reason: null,
     };
   }
-  // 判据（R2）：分支已存在 ⇒ 一律不可用 —— 与创建行为（永远 `git worktree add -b <分支> <新路径>`）
-  // 逐字一致；目录在不在盘、登记处有没有占用行都**不改变**这个结论。
-  const reason = occupiedByTaskId
-    ? `分支「${branch}」已存在，且由任务 ${occupiedByTaskId} 的工作区占用（state=${occupiedByTaskState}）`
-    : worktreePath
-      ? `分支「${branch}」已存在（该分支上挂着活工作区 ${worktreePath}）`
-      : `分支「${branch}」已存在（可能是遗留分支或陈旧 worktree）`;
+  // 只有 GC 已删目录的 reclaimed 分支可由 prepare 接回；其它既有分支仍一律拒绝。
+  const reclaimedBranch = occupiedByTaskState === 'reclaimed' && worktreePath === null;
+  const reason = reclaimedBranch
+    ? null
+    : occupiedByTaskId
+      ? `分支「${branch}」已存在，且由任务 ${occupiedByTaskId} 的工作区占用（state=${occupiedByTaskState}）`
+      : worktreePath
+        ? `分支「${branch}」已存在（该分支上挂着活工作区 ${worktreePath}）`
+        : `分支「${branch}」已存在（可能是遗留分支或陈旧 worktree）`;
   return {
     branch,
     exists,
@@ -298,7 +595,7 @@ export async function probeBranchAvailability(input: {
     occupiedByTaskId,
     occupiedByTaskState,
     reusable,
-    available: false,
+    available: reclaimedBranch,
     reason,
   };
 }
@@ -311,7 +608,7 @@ export async function probeBranchAvailability(input: {
  *   创建相位 `git worktree add -b` 秒败 ⇒ 任务落 failed。故**任何 state** 的条目都算「有归属」。
  *
  * why 优先 active：同一个分支上若有在办任务，报在办任务（处置=先回收/等它收尾）；
- *   否则取最近登记的那条（retained / recycled），并把 state 写进 reason（处置=回收工作区）。
+ *   否则取最近登记的那条（retained / recycled / reclaimed）；只有 reclaimed 放行接回分支。
  */
 function pickBranchOwner(
   registry: readonly TaskWorkspaceRegistryEntry[],
@@ -391,15 +688,9 @@ export function createNodeTaskWorkspaceLifecycle(
   const prepare = (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => mutate(async () => {
     const taskId = safeTaskId(input.taskId);
     const sourceRoot = (await runGit(input.sourceCwd, ['rev-parse', '--show-toplevel'], gitOptions)).trim();
-    const baseRef = input.workspace.baseRef ?? 'HEAD';
     const branch = input.workspace.branch ?? `stratix/${taskId}`;
     const retainRequested = input.workspace.retain ?? true;
     await runGit(sourceRoot, ['check-ref-format', '--branch', branch], gitOptions);
-    const baseCommit = (await runGit(
-      sourceRoot,
-      ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`],
-      gitOptions
-    )).trim();
     const directory = path.join(dataDir, 'task-workspaces', taskId, 'worktree');
     const registry = await readRegistry(registryPath);
     const collision = registry.tasks.find((item) =>
@@ -408,11 +699,23 @@ export function createNodeTaskWorkspaceLifecycle(
     if (collision) {
       throw new Error(`工作区/分支已被并行任务 ${collision.taskId} 占用：${branch}`);
     }
+    const reuseReclaimedBranch = pickBranchOwner(registry.tasks, branch)?.state === 'reclaimed';
+    const baseRef = reuseReclaimedBranch ? branch : input.workspace.baseRef ?? 'HEAD';
+    const baseCommit = (await runGit(
+      sourceRoot,
+      ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`],
+      gitOptions
+    )).trim();
 
     let created = false;
     try {
       await fs.mkdir(path.dirname(directory), { recursive: true });
-      await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
+      if (reuseReclaimedBranch) {
+        await runGit(sourceRoot, ['worktree', 'prune'], gitOptions);
+        await runGit(sourceRoot, ['worktree', 'add', directory, branch], gitOptions);
+      } else {
+        await runGit(sourceRoot, ['worktree', 'add', '-b', branch, directory, baseCommit], gitOptions);
+      }
       created = true;
       await prepareWorktreeIgnoredFiles(sourceRoot, directory);
       const executionRoot = path.join(dataDir, 'task-workspaces', taskId, 'execution');
