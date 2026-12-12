@@ -472,7 +472,7 @@ export interface CliProcessHandle {
   readonly stdout: AsyncIterable<string>;
   /** stderr 逐行。 */
   readonly stderr: AsyncIterable<string>;
-  /** 进程退出码（promise 在进程结束时 settle）。 */
+  /** 主进程退出码（在进程 exit 时 settle，不等待后代继承的 stdio 关闭）。 */
   readonly exit: Promise<number>;
   /**
    * 本轮 CLI **主进程**的 pid（@since task_1797063003098_3）。

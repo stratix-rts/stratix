@@ -104,7 +104,9 @@ export interface FakeProcessFactory {
   pushStdout(line: string): void;
   /** 推一行 stderr。 */
   pushStderr(line: string): void;
-  /** 结束进程（给退出码）。 */
+  /** 只落地退出码，保留 stdout/stderr（模拟后代继承并占住管道）。 */
+  exit(exitCode?: number): void;
+  /** 结束进程（给退出码，同时关闭两路输出）。 */
   close(exitCode?: number): void;
 }
 
@@ -168,6 +170,7 @@ export function createFakeProcessFactory(
     kills,
     pushStdout: (line: string): void => stdout.push(line),
     pushStderr: (line: string): void => stderr.push(line),
+    exit: (exitCode = 0): void => settle(exitCode),
     close: (exitCode = 0): void => {
       stdout.end();
       stderr.end();

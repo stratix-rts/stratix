@@ -21,6 +21,7 @@
  */
 
 import { execFile, spawn, type ChildProcessByStdio } from 'child_process';
+import { constants as osConstants } from 'os';
 import type { Readable } from 'stream';
 
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
@@ -129,8 +130,17 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
     });
 
     const exit = new Promise<number>((resolve) => {
-      child.once('close', (code) => resolve(typeof code === 'number' ? code : 1));
-      // error（ENOENT 等）也会走到 close，但 code 为 null —— 上面的兜底给 1。
+      child.once('exit', (code, signal) => {
+        if (typeof code === 'number') {
+          resolve(code);
+          return;
+        }
+        const signalNumber = signal === null ? undefined : osConstants.signals[signal];
+        resolve(typeof signalNumber === 'number' ? 128 + signalNumber : 1);
+      });
+      // ENOENT 等 spawn error 不保证再发 exit；error 必须独立兜底，否则句柄永不 settle。
+      child.once('error', () => resolve(1));
+      // 不听 close：后代继承 stdout/stderr 时 close 会等管道，进程其实已经死了。
     });
 
     const stderrStream = lineIterator(child.stderr);
