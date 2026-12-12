@@ -46,21 +46,17 @@
 // 形状与常量（导出供单测断言，别在测试里抄一遍数值）
 // ============================================================================
 
-/** 一个被改动的文件：path 必有；added/removed 只有解析到统计才有（路径行规约无统计）。 */
-export interface TaskArtifactFile {
-  readonly path: string;
-  /** 新增行数（diff 块 / 摘要句解析得到）。 */
-  readonly added?: number;
-  /** 删除行数（同上）。 */
-  readonly removed?: number;
-}
+/**
+ * 成果物的**形状** —— 契约面在 @stratix/task-engine（task-214 契约增补⑤：成果物升为
+ * 正式契约字段，不再只是 DB 列）。此处只**类型别名**地再导出，不另立一份 ——
+ * 两份形状各改各的正是「契约漂移」的成因。
+ *
+ * why 只是类型别名、不把常量也搬过来：本模块是**纯正则**模块（文件头的「不引入新依赖」
+ *   纪律）—— 类型导入不产生运行时代码，常量留在本地（空成果物是两个字面量，搬不搬无风险）。
+ */
+import type { TaskArtifactFile, TaskArtifacts } from '@stratix/task-engine';
 
-/** 任务成果物：文件改动清单 + 关键结论句。两者都可空（解析不出的克制面）。 */
-export interface TaskArtifacts {
-  readonly files: readonly TaskArtifactFile[];
-  /** 关键结论句（输出尾部 / 头部提炼）；识别不出为 ''（不编造）。 */
-  readonly summary: string;
-}
+export type { TaskArtifactFile, TaskArtifacts };
 
 /** 空成果物（解析不出的统一落点；冻结防共享可变）。 */
 export const EMPTY_TASK_ARTIFACTS: Readonly<TaskArtifacts> = Object.freeze({ files: [], summary: '' });

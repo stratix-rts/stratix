@@ -12,8 +12,9 @@
  *      失败烟雾是唯一的例外也是唯一的共享 timer（task_210_01）：全层至多一个，
  *      有失败工地才跑，无失败即停掉并置空句柄，重复 sync 不叠加；
  *   4. 重复点亮同一个区域 —— 点亮是**一次性过渡**（MapBoard 只报一次跳变，本层再兜一层已点亮集合）；
- *   5. 只比 state 不比 failed 就跳过重画 —— queued↔failed/cancelled 的 state 都是地基，
- *      failed 标志变化（红叉/烟雾的增删）必须同样触发重画（task_210_01 修的真实缺陷）。
+ *   5. 只比 state 不比 failed / cancelled 就跳过重画 —— queued↔failed/cancelled 的 state 都是地基，
+ *      failed / cancelled 标志变化（红叉/烟雾的增删）必须同样触发重画（task_210_01 修的真实缺陷；
+ *      task-214 契约增补③把两个标志拆开后，两跳都要比）。
  *
  * ★ 三态与 core 的对应（见 objects/task-building.ts 头注）：
  *   地基 = queued / failed / cancelled；施工 = running / awaiting_approval；完工 = completed。
@@ -408,9 +409,15 @@ export class BuildingLayer {
         this.drawBuilding(node);
         continue;
       }
-      // failed 标志与 state 同判：queued↔failed/cancelled 的 state 都是地基，
+      // failed / cancelled 标志与 state 同判：queued↔failed/cancelled 的 state 都是地基，
       // 只比 state 会漏掉红叉/烟雾的增删（task_210_01 的真实缺陷）。
-      if (node.building.state !== building.state || node.building.failed !== building.failed) {
+      // why 也比 cancelled（task-214 契约增补③）：queued↔cancelled 同 state 同 failed 位，
+      //   只比前两者的话「灰叉该出现」这一跳会被漏掉。
+      if (
+        node.building.state !== building.state ||
+        node.building.failed !== building.failed ||
+        node.building.cancelled !== building.cancelled
+      ) {
         node.building = building;
         node.litWindows = 0;
         this.stopCrane(node);
@@ -486,10 +493,13 @@ export class BuildingLayer {
     graphic.fillRect(half - corner, -half, corner, 3);
     graphic.fillRect(-half, half - 3, corner, 3);
     graphic.fillRect(half - corner, half - 3, corner, 3);
-    if (building.failed) {
+    if (building.failed || building.cancelled) {
       // 停工工地：状态色叉 —— 失败 = 绯红（danger），取消 = 灰（cancelled）。
       // why 取消不再画红叉：取消是「不做了」，与失败（出了问题）不是一回事，
       //   合成稿里这两种窗光本来就不同（绯红 vs 灰）。
+      // why 两个布尔都收：task-214 契约增补③把 failed / cancelled 拆开后，
+      //   「画叉」这一件事覆盖两种结局（叉的颜色仍由窗光四态给），而
+      //   「出烟」只归失败（烟 = 工地出了问题；干净停工的工地不该冒烟）。
       const mark = WORLD_WINDOW_LIGHT_COLORS[building.windowLight];
       graphic.lineStyle(2, mark, 0.9);
       graphic.lineBetween(-half + 8, -half + 8, half - 8, half - 8);
@@ -501,7 +511,7 @@ export class BuildingLayer {
       building.windowLight,
       WINDOW_COUNT,
       SITE_WINDOWS,
-      building.failed ? 0.8 : 0.45
+      building.failed || building.cancelled ? 0.8 : 0.45
     );
   }
 

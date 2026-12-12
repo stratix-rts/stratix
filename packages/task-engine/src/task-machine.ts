@@ -4,6 +4,7 @@ import {
   type CharacterTask,
   type MissionPriority,
   type ProjectInstanceId,
+  type TaskArtifacts,
   type TaskDifficulty,
   type TaskFamily,
   type TaskLabels,
@@ -26,7 +27,7 @@ export interface TaskTransition {
 
 export type TaskAction =
   | { type: 'start'; at: number }
-  | { type: 'complete'; at: number; output: string }
+  | { type: 'complete'; at: number; output: string; artifacts?: TaskArtifacts }
   | { type: 'fail'; at: number; reason: string }
   | { type: 'cancel'; at: number }
   | { type: 'requestApproval'; at: number; plan: string }
@@ -108,6 +109,11 @@ export function createQueuedTask(input: {
   readonly poolHint?: readonly string[];
   readonly pipeline?: TaskPipeline;
   readonly reviewOf?: TaskReviewOf;
+  /**
+   * 任务类型（task-214 契约增补①）：**原样带过**（词表由项目类型包定义，core 不校验）。
+   * 缺省 = 不带这个键（老数据 / 老调用方逐字不变；读口按 resolveTaskKind 归一）。
+   */
+  readonly kind?: string;
 }): CharacterTask {
   return {
     id: input.id,
@@ -140,6 +146,8 @@ export function createQueuedTask(input: {
     ...(input.poolHint !== undefined ? { poolHint: input.poolHint } : {}),
     ...(input.pipeline !== undefined ? { pipeline: input.pipeline } : {}),
     ...(input.reviewOf !== undefined ? { reviewOf: input.reviewOf } : {}),
+    // 任务类型（task-214 契约增补①）：给了才带这个键（缺省 = 无键，与其余可空字段同款）。
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
   };
 }
 
@@ -156,6 +164,8 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
       return move(current, 'completed', {
         endedAt: action.at,
         output: summarizeTaskOutput(action.output),
+        // 成果物清单（task-214 契约增补⑤）：给了就写进契约字段（正式契约，不再只是 DB 列）。
+        ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
       });
     }
     case 'fail': {
@@ -170,7 +180,9 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
     }
     case 'approve': {
       if (current.status !== 'awaiting_approval') return reject(current);
-      return move(current, 'running');
+      // 批准时刻（task-214 契约增补②）：批准是**一次事件**，时刻要落在契约里（此前只有
+      // 「回 running」这个相位变化，批准发生过没有查不到）。
+      return move(current, 'running', { approvedAt: action.at });
     }
     case 'reject': {
       if (current.status !== 'awaiting_approval') return reject(current);
@@ -180,6 +192,9 @@ export function applyTaskAction(current: CharacterTask, action: TaskAction): Tas
       if (current.status !== 'queued') return reject(current);
       return move(current, 'cancelled', {
         endedAt: action.at,
+        // 取消时刻（task-214 契约增补②）：与 failed 的 endedAt 分开 —— 「什么时候取消的」
+        // 与「什么时候收尾的」是两个问题（取消只发生在排队期）。
+        cancelledAt: action.at,
         output: '任务在排队时被取消',
       });
     }

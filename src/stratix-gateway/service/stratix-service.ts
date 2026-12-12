@@ -580,6 +580,15 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
       // 任务全文的落库口（A3）：显式给了就用显式的；没给而存储件在 → 落 service 侧库
       // （铁律 6：SQLite 由 service 进程独占写）。
       persistTask: options.taskExecution.persistTask ?? options.storage?.persistTask,
+      // 任务时间线（task-214 契约增补④）：append-only 的事件流。与 persistTask 同一来源 ——
+      //   service 进程持有 core runtime（真相唯一），写归 service（铁律 6）。
+      //   缺省口径：显式给了用显式的；没给而存储件在 → 走存储件的 persistTimeline。
+      ...(options.taskExecution.persistTimeline ?? options.storage?.persistTimeline
+        ? {
+            persistTimeline:
+              options.taskExecution.persistTimeline ?? options.storage?.persistTimeline,
+          }
+        : {}),
       // 严格落库口（@since SAC A1）：认领同步落盘用；与上一行同一来源（存储件有就接）。
       ...(options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict
         ? { persistTaskStrict: options.taskExecution.persistTaskStrict ?? options.storage?.persistTaskStrict }

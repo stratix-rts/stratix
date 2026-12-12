@@ -360,6 +360,7 @@ import { taskRecordApi, makeTaskRecordPersister, makeTaskStatsProvider } from '.
 // 任务快照的服务侧端口（A4 收尾 / task_158 写半边；B 轨收尾 / task_159_01 读半边）：
 // 写归 service，读也归 service —— 旧 IPC 读通道只作本地直连模式的回退（铁律 7）。
 import {
+  appendServiceTimeline,
   createServiceTaskClient,
   createTaskRecordPort,
 } from '../services/persistence/task-service-client';
@@ -2374,6 +2375,16 @@ async function boot(): Promise<void> {
       //   读侧（loadTasks / taskStats）在 B 轨收尾 / task_159_01 也切到了 service 的只读 API
       //   （见上面「读口」那段）—— 写归 service、读归 service 才是同一份真相。
       persistTask: makeTaskRecordPersister(serviceTaskClient),
+      // 任务时间线（task-214 契约增补④）：append-only 的事件流 —— 生命周期事件只走总线，
+      //   落盘后「这单挂过没 / 批准过没 / 取消过没」才查得到（回放也不再只有 4 类节拍）。
+      //   写归 service（铁律 6：SQLite 只由 service 进程写）；失败只记日志，不绑架任务回路。
+      persistTimeline: (entry) => {
+        void appendServiceTimeline(entry, { baseUrl: serviceBaseUrl }).then((result) => {
+          if (!result.ok) {
+            console.warn(`[TaskTimeline] 时间线追加被拒（${entry.taskId}/${entry.type}）：${result.error ?? 'unknown'}`);
+          }
+        });
+      },
       // task_076：completed → done；failed 无独立相位，走既有 cancel → cancelled（中止语义）。
       // @since task_1797009318241_10：completed **不再直接关单** —— 落 awaiting_review（待复核），
       //   done 只认父会话复核后的显式关闭（stratix_mission_complete / mission.complete 命令）。

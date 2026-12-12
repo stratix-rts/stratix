@@ -1021,13 +1021,27 @@ export const DEMO_MODE = Object.freeze({
 });
 
 /**
- * 演示声音包的键（DEMO-PLAN §10「四音 + 里程碑」）。
+ * 声音包的键（DEMO-PLAN §10「四音 + 里程碑」+ @since task-214 契约增补⑥ 扩充三条）。
  *   select —— 选中 ack（短哔）；command —— 派活（哒）；complete —— 完成（上行双音）；
  *   error —— 报错（低鸣）；milestone —— 里程碑（完成音 + 上行琶音）。
+ *   **task-214 新增**：approval —— 待批 / 批准（任务审批门）；cancelled —— 取消（不做了）；
+ *   artifact —— 成果清单（这单产出了东西）。
  * why 与 SoundCue（战场的 cue 词表）分开：SoundCue 是**战场动作**的闭集，
  *   这里是**声音**的闭集 —— 一个 cue 可以映射到同一声音（如 command / claim / focus 都是「哒」）。
+ *
+ * why 扩这三个（task-214 契约增补⑥）：此前五种声音覆盖不到**新契约带来的三种结局** ——
+ *   任务挂起等批准、任务被取消、任务交出成果物清单。事件面有了（task.awaiting_approval /
+ *   task.approved / task.cancelled / task.artifacts），声音面不跟上 ⇒ 这三种拍是哑的。
  */
-export type SoundId = 'select' | 'command' | 'complete' | 'error' | 'milestone';
+export type SoundId =
+  | 'select'
+  | 'command'
+  | 'complete'
+  | 'error'
+  | 'milestone'
+  | 'approval'
+  | 'cancelled'
+  | 'artifact';
 
 /**
  * 单音符的合成参数（WebAudio 振荡器 + 包络 —— 零音频文件）。
@@ -1083,7 +1097,7 @@ export const SOUND_METRICS: Readonly<{
   milestoneEvery: MARQUEE_METRICS.milestoneEvery,
   /** 同一动作两条通道的重复抑制窗口（ms）：完成音只响一声。 */
   duplicateSuppressMs: 600,
-  /** 五音的合成参数表（键 = SoundId）。 */
+  /** 声音词表的合成参数表（键 = SoundId）。 */
   sounds: Object.freeze({
     /**
      * 选中 ack：880Hz 短哔 80ms（规格原文「880Hz 哔 80ms」）。
@@ -1159,6 +1173,50 @@ export const SOUND_METRICS: Readonly<{
         gain: 0.32,
         waveform: 'sine' as const,
         delayMs: 500,
+      }),
+    ]),
+    /**
+     * 待批 / 批准（@since task-214 契约增补⑥）：E5 → A5 上行双音（各 110ms，柔一点）。
+     * why 与 complete 区分：complete 是 C5 → E5（收工的大双音），这一组更高更短 ——
+     *   「等你点头」不是「干完了」，听感上不该撞。
+     */
+    approval: Object.freeze([
+      Object.freeze({ frequency: 659.25, durationMs: 110, gain: 0.3, waveform: 'sine' as const }),
+      Object.freeze({
+        frequency: 880,
+        durationMs: 130,
+        gain: 0.3,
+        waveform: 'sine' as const,
+        delayMs: 110,
+      }),
+    ]),
+    /**
+     * 取消（@since task-214 契约增补⑥）：A4 → E4 下行双音（三角波，各 130ms）。
+     * why 用三角波 + 下行：取消是「不做了」—— 不是报错（error 是低鸣），
+     *   也不是完成（complete 是上行）；下行 = 收工但没成果。
+     */
+    cancelled: Object.freeze([
+      Object.freeze({ frequency: 440, durationMs: 130, gain: 0.28, waveform: 'triangle' as const }),
+      Object.freeze({
+        frequency: 329.63,
+        durationMs: 160,
+        gain: 0.26,
+        waveform: 'triangle' as const,
+        delayMs: 130,
+      }),
+    ]),
+    /**
+     * 成果清单（@since task-214 契约增补⑥）：C6 → E6 短促双叮（各 70ms）。
+     * why 又高又短：这是「东西交出来了」的提示音，比完成音更轻（完成才是大事）。
+     */
+    artifact: Object.freeze([
+      Object.freeze({ frequency: 1046.5, durationMs: 70, gain: 0.26, waveform: 'sine' as const }),
+      Object.freeze({
+        frequency: 1318.51,
+        durationMs: 90,
+        gain: 0.24,
+        waveform: 'sine' as const,
+        delayMs: 70,
       }),
     ]),
   }),

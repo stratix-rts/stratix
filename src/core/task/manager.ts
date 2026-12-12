@@ -60,6 +60,7 @@ import {
   type CharacterTask,
   type CharacterView,
   type MissionPriority,
+  type TaskArtifacts,
   type NoticeLevel,
   type TaskDifficulty,
   type TaskFamily,
@@ -207,11 +208,21 @@ export interface TaskManager {
     readonly priority?: MissionPriority;
     readonly poolHint?: readonly string[];
     readonly pipeline?: TaskPipeline;
+    /**
+     * 任务类型（task-214 契约增补①）：**原样带过**（词表由项目类型包定义，core 不校验）。
+     * 缺省 = 不带这个键（老调用方逐字不变；读口按 resolveTaskKind 归一）。
+     */
+    readonly kind?: string;
   }): CharacterTask | null;
   /** queued → running：开工（app 层 task-service 出队后调用）。 */
   startTask(taskId: string): CharacterTask | null;
-  /** running → completed：收尾，output 收全文、状态里只存摘要（machine.summarizeTaskOutput）。 */
-  completeTask(taskId: string, output: string): CharacterTask | null;
+  /**
+   * running → completed：收尾，output 收全文、状态里只存摘要（machine.summarizeTaskOutput）。
+   *
+   * @since task-214 契约增补⑤：可选带成果物清单 —— 带了就写进契约字段（`artifacts`），
+   *   并另发一条 `task.artifacts` 成果清单事件。缺省 = 无成果物（老调用方逐字不变）。
+   */
+  completeTask(taskId: string, output: string, artifacts?: TaskArtifacts): CharacterTask | null;
   /** queued | running → failed：失败收尾（含守门拦截的直达路径）。**不自动重试**（规格）。 */
   failTask(taskId: string, reason: string): CharacterTask | null;
   /**
@@ -354,6 +365,11 @@ class Manager implements TaskManager {
     readonly priority?: MissionPriority;
     readonly poolHint?: readonly string[];
     readonly pipeline?: TaskPipeline;
+    /**
+     * 任务类型（task-214 契约增补①）：**原样带过**（词表由项目类型包定义，core 不校验）。
+     * 缺省 = 不带这个键（老调用方逐字不变；读口按 resolveTaskKind 归一）。
+     */
+    readonly kind?: string;
   }): CharacterTask | null {
     const prompt = input.prompt.trim();
     const driver = normalizeTaskDriver(input.driver ?? DEFAULT_TASK_DRIVER);
@@ -435,6 +451,8 @@ class Manager implements TaskManager {
         // 新任务跟随承接角色的当前归属（Atlas 移动后可能不等于活跃实例）；
         // 旧任务从不回写。未标归属的老角色保持原来的活跃实例口径。
         instanceId: target.instanceId !== undefined ? target.instanceId : scope,
+        // 任务类型（task-214 契约增补①）：原样带过（给了才带这个键）。
+        kind: input.kind,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(state.tasks ?? [], scoped, kept), task];
@@ -540,6 +558,8 @@ class Manager implements TaskManager {
         priority: input.priority,
         poolHint: input.poolHint,
         pipeline: input.pipeline ?? { stage: 'queued', attempts: 0 },
+        // 任务类型（task-214 契约增补①）：原样带过（给了才带这个键）。
+        kind: input.kind,
       });
       outcome.task = task;
       const tasks = [...mergeScopedTrim(current.tasks ?? [], scoped, kept), task];
@@ -565,13 +585,26 @@ class Manager implements TaskManager {
     });
   }
 
-  completeTask(taskId: string, output: string): CharacterTask | null {
-    return this.transition(taskId, { type: 'complete', at: this.now(), output }, {
+  /**
+   * 收尾（running → completed）：output 收全文、状态里只存摘要（machine.summarizeTaskOutput）。
+   *
+   * @since task-214 契约增补⑤：可选带成果物清单 —— 带了就写进契约字段（`artifacts`），
+   *   并在完成事件之后**另发一条 `task.artifacts` 成果清单事件**（结构化产出与文本输出分开走）。
+   *   不带 = 无成果物（老调用方逐字不变；事件也不发 —— 没有清单就别造一拍）。
+   */
+  completeTask(taskId: string, output: string, artifacts?: TaskArtifacts): CharacterTask | null {
+    const at = this.now();
+    const task = this.transition(taskId, { type: 'complete', at, output, artifacts }, {
       event: 'task.completed',
       syncWorking: false,
-      notice: (task, character) =>
-        this.notify('info', `「${character?.name ?? task.characterId}」任务完成：${firstLine(task.output)}`),
+      notice: (task2, character) =>
+        this.notify('info', `「${character?.name ?? task2.characterId}」任务完成：${firstLine(task2.output)}`),
     });
+    // 成果清单事件在完成事件**之后**发：先「完成」再「产出了什么」—— 读侧按时间序接。
+    if (task && artifacts) {
+      emitWorldEvent({ type: 'task.artifacts', task, artifacts, at });
+    }
+    return task;
   }
 
   failTask(taskId: string, reason: string): CharacterTask | null {

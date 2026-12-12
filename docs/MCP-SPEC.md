@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.46）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.47）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -14,7 +14,7 @@
 - [1. 工具设计五原则](#1-工具设计五原则)：[1.1 动词 + 资源命名，单动作工具](#11-原则一动词--资源命名单动作工具)｜[1.2 合并发生在工具内部](#12-原则二合并发生在工具内部)｜[1.3 返回 meaningful context](#13-原则三返回-meaningful-context)｜[1.4 token 效率](#14-原则四token-效率)｜[1.5 描述工程](#15-原则五描述工程)
 - [2. 第一期工具面](#2-第一期工具面)：[2.0 通用约定](#20-通用约定)｜[2.1 world_snapshot](#21-stratix_world_snapshot)｜[2.2 task_assign](#22-stratix_task_assign)｜[2.3 task_status](#23-stratix_task_status)｜[2.4 task_cancel](#24-stratix_task_cancel)｜[2.5 mission_create](#25-stratix_mission_create)｜[2.6 mission_status](#26-stratix_mission_status)｜[2.7 chat_send](#27-stratix_chat_send)｜[2.8 registry](#28-stratix_registry)｜[2.9 mission_checkpoint](#29-stratix_mission_checkpoint)｜[2.10 session_list](#210-stratix_session_list)｜[2.11 session_get](#211-stratix_session_get)｜[2.12 session_interrupt](#212-stratix_session_interrupt)｜[2.13 session_resume](#213-stratix_session_resume)｜[2.14 mission_confirm](#214-stratix_mission_confirm)｜[2.15 mission_cancel](#215-stratix_mission_cancel)｜[2.16 character_create](#216-stratix_character_create)｜[2.17 character_delete](#217-stratix_character_delete)｜[2.18 character_edit](#218-stratix_character_edit)｜[2.19 driver_status](#219-stratix_driver_status)｜[2.20 driver_claim](#220-stratix_driver_claim)｜[2.21 mission_decompose](#221-stratix_mission_decompose)｜[2.22 mission_complete](#222-stratix_mission_complete)｜[2.23 context_get](#223-stratix_context_get)｜[2.24 context_append](#224-stratix_context_append)｜[2.25 context_compact](#225-stratix_context_compact)｜[2.26 dispatch_policy_get](#226-stratix_dispatch_policy_get)｜[2.27 dispatch_policy_set](#227-stratix_dispatch_policy_set)｜[2.28 label_define](#228-stratix_label_define)｜[2.29 capability_get](#229-stratix_capability_get)｜[2.30 worker_profile_set](#230-stratix_worker_profile_set)｜[2.31 task_enqueue](#231-stratix_task_enqueue)｜[2.32 task_claim](#232-stratix_task_claim)｜[2.33 task_heartbeat](#233-stratix_task_heartbeat)｜[2.34 task_complete](#234-stratix_task_complete)｜[2.35 task_fail](#235-stratix_task_fail)｜[2.36 task_question](#236-stratix_task_question)｜[2.37 review_submit](#237-stratix_review_submit)｜[2.38 goal_get](#238-stratix_goal_get)｜[2.39 goal_propose](#239-stratix_goal_propose)｜[2.40 goal_advance](#240-stratix_goal_advance)｜[2.41 program_create](#241-stratix_program_create)｜[2.42 program_get](#242-stratix_program_get)｜[2.43 program_advance](#243-stratix_program_advance)｜[2.44 task_steer](#244-stratix_task_steer)
 - [3. 一致性铁律](#3-一致性铁律)：[3.1 投影而非新功能层](#31-投影而非新功能层)｜[3.2 状态机约束](#32-状态机约束对-mcp-同样生效)｜[3.3 不暴露的能力](#33-mcp-不暴露的能力)｜[3.4 只读与写的分界](#34-只读面与写面的分界)
-- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)
+- [4. 扩展规范](#4-扩展规范)：[4.1 工具注册表架构](#41-工具注册表架构)｜[4.2 域前缀与命名位](#42-域前缀与命名位)｜[4.3 新工具上线流程](#43-新工具提案到上线的流程)｜[4.4 MCP server 接入方式](#44-mcp-server-的接入方式)｜[4.5 作用域令牌与中央 scope guard](#45-作用域令牌与中央-scope-guard)｜[4.6 端点鉴权（可选 Bearer token）](#46-端点鉴权可选-bearer-token)｜[4.7 任务契约字段增补（task-214）](#47-任务契约字段增补task-214)
 - [5. 版本与演进](#5-版本与演进)：[5.1 变更原则](#51-工具面变更原则)｜[5.2 重命名与废弃](#52-重命名与废弃)｜[5.3 变更分类](#53-变更分类与流程)｜[5.4 维护责任](#54-规范文档的维护责任)｜[5.5 演进记录](#55-版本演进记录只加不删)
 - [6. v2 设计章](#6-v2-设计章四条工程模式草案--未实现)（**未实现**）：[6.0 四模式总览](#60-四模式总览)｜[6.1 waterfall 工具管线](#61-waterfall-工具管线)｜[6.2 capability seam 三件套](#62-capability-seam-三件套)｜[6.3 事件日志 + 投影](#63-事件日志--投影)｜[6.4 可逆注册](#64-可逆注册)｜[6.5 交叉约束与落地顺序](#65-四模式的交叉约束与落地顺序)
 - [附录](#附录-a返回信封与错误码总表)：[A 信封与错误码](#附录-a返回信封与错误码总表)｜[B description 模板](#附录-bdescription-写作模板)｜[C 评审清单](#附录-c新工具评审清单)
@@ -3154,6 +3154,52 @@ HTTP 端点（`/mcp` 与 `/mcp/copilot` 两个挂载点，**同一把尺**）支
 
 
 
+### 4.7 任务契约字段增补（task-214 · v1.47 新增）
+
+本节记的是 **core 任务契约的字段增补**（`@stratix/task-engine` 的 `CharacterTask` + `src/core/types.ts`）。
+按 §5.3「改变状态机约束 → core 契约变更」的口径：**工具面签名一个字没改**，本节只把新字段的语义、
+来源与落盘口径写清楚，让读这份规范的人知道「任务现在多了什么、这些字段准不准」。
+
+**工具面不变（重要）**：本次增补**不改任何 MCP 工具的入参 / 返回形状**。新字段是 core 契约字段，
+MCP 工具的返回投影（§2.2 / §2.3 / §2.31–§2.35）**暂不带**它们 —— 给投影加字段就是改工具面
+（§5.1「只加不删」允许纯增量，但那是另一次带版本号的变更，不夹带在本次契约增补里）。
+下表的「MCP 可见性」列写的就是这一点。
+
+| 字段 | 类型 | 语义 | 来源 / 落盘 | MCP 可见性 |
+|------|------|------|------------|------------|
+| `kind` | `string`（可选） | 任务类型（例：`development` / `teaching`）。**词表由项目类型包定义**，core 只搬运字符串、**绝不按 prompt 猜类型**；缺省归一为 `general`（`DEFAULT_TASK_KIND`） | `stratix_task_assign` / `stratix_task_enqueue` 之外的派单路径（core `assignTask`）传入；落 `character_tasks.kind`（可空列，老行 = NULL） | 暂不带（工具面未变） |
+| `approvedAt` | `number`（可选，毫秒） | 批准时刻 —— `awaiting_approval → running` 的那一刻 | core 状态机 `approve` 动作盖上；落 `character_tasks.approved_at` | 暂不带 |
+| `cancelledAt` | `number`（可选，毫秒） | 取消时刻 —— `queued → cancelled` 的那一刻 | core 状态机 `cancel` 动作盖上；落 `character_tasks.cancelled_at` | 暂不带 |
+| `artifacts` | `{ files: {path, added?, removed?}[], summary }`（可选） | 成果清单：这单**产出了什么**的正式契约（此前只有 DB 列，契约面没有 ⇒ 读侧只能看到一段文本输出） | `complete` 动作可带；完成时另发一条 `task.artifacts` 事件（成果清单事件） | 暂不带 |
+
+**时间线（`task_timeline`）**：任务生命周期事件（queued / started / claimed / awaiting_approval /
+approved / completed / failed / cancelled / artifacts）此前**只走总线**——发出去就没了，落库的只有
+「任务行」的最新快照，于是「这单中间发生过什么」查不到。增补一张 **append-only、按天分区**的
+事件表（`task_timeline`，`day` 列 = 本地日历日，索引 `(day, at)` 与 `(task_id, at)`）：
+
+| 口径 | 内容 |
+|------|------|
+| 只追加 | 模块面**只提供 INSERT**，没有 UPDATE / DELETE 口（改写一条已落的时间线 = 毁证） |
+| 按天分区 | `day` 圈小一天的读面；读口**有界**（默认 500 条 / 次，取最近 N 条并按时间正序返回） |
+| 与任务行并存 | 时间线回答「经过了什么」，`character_tasks` 回答「现在是什么」—— 两份都在是刻意的 |
+| 老库兼容 | 表不存在 ⇒ 启动即建（幂等）；老数据缺新字段 ⇒ 读出来缺省即缺省，不炸 |
+
+**表现层 failed / cancelled 拆分（只动表现映射，不动终态语义）**：`MapBuilding.failed` 此前把
+「失败」与「取消」并成一个布尔 ⇒ 表现层分不出「出了问题」与「不做了」。增补把两者拆成
+`failed` / `cancelled` 两个布尔（取消 = 灰提示、**不出烟**），**任务域的终态规则一个字没改**
+（cancelled 仍是终态：不可批准、不可重启）。
+
+**SoundId 扩容**：`select / command / complete / error / milestone` 之外增 `approval`（挂起 / 批准）、
+`cancelled`（取消）、`artifact`（成果清单）—— 此前这三种拍是哑的（事件面有了，声音面不跟上）。
+
+**向后兼容**：以上新增字段全部**可选**，旧数据缺这些字段时不炸、缺省即缺省（读口按缺省归一，
+不编造值）；`character_tasks` 的三列是**纯加列**（可空、无 DEFAULT），不占 schema 版本号
+（与 `session_id` 同款纪律）。
+
+
+
+---
+
 ---
 
 ## 5. 版本与演进
@@ -3193,6 +3239,7 @@ HTTP 端点（`/mcp` 与 `/mcp/copilot` 两个挂载点，**同一把尺**）支
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.47 | 2026-12-12 | **core 任务契约字段增补**（§4.7 新增，task-214 · mission_1796651148231_8 · **不改任何工具的入参 / 返回形状**）：`CharacterTask` 增四个可选字段 —— `kind`（任务类型；**词表由项目类型包定义，core 绝不按 prompt 猜**；缺省归一 `general`）/ `approvedAt` / `cancelledAt`（批准 / 取消时刻，毫秒）/ `artifacts`（成果清单 `{files, summary}`，完成时另发一条 `task.artifacts` 事件）；新增 **append-only、按天分区**的 `task_timeline` 事件表（生命周期事件此前只走总线、落库查不到「这单中间发生过什么」）；表现层把 `failed` 与 `cancelled` 拆成两个布尔（**只动表现映射，任务域终态规则未改**）；`SoundId` 扩容三个（`approval` / `cancelled` / `artifact` —— 这三种拍此前是哑的） | ✅ 纯增量：既有工具的名字、入参、语义与返回投影**均未变**（新字段暂不进 MCP 投影 —— 加投影字段属另一次带版本号的变更）；任务状态词表（TaskStatus）零改动；新增字段全部**可选** —— 旧数据缺这些字段不炸、缺省即缺省；`character_tasks` 三列为纯加列（可空、无 DEFAULT），**不占 schema 版本号** |
 | v1.46 | 2026-12-12 | **新增工具** `stratix_task_steer`（§2.44，mission_1797008960193_18 S3 · **运行中追加指令**）：给一条**正在跑**的任务追加一条新指令 —— 中止当前那一轮，按新指令再跑一轮；**任务相位全程仍是 `running`**（不新增状态词）。落点 = app 层 `TaskService.steerTask`（经宿主端口 `McpHost.steerTask`）—— 与 `stratix_task_cancel` 的受控停止同一纪律（中止当前轮 + 接一轮只有握着执行现场的 app 层执行环做得成，core 零 IO）。两种续接：**resume** = 同会话短指令（不重发原合同，原合同仍是交付依据）/ **restart** = 重发原合同 + 追加段 + 半成品尾部（上限 2000 字）；自循环任务拒收（fail-closed）。**新增错误码** `task_not_steerable`（附录 A；`TaskSteerOutcome` 的非受理分支五码统一并进它，失败信封带 `details`：`code` + `reason`）；**新增动词** `steer` 登记（§4.2）；**新增界面命令** `HudCommand.task.steer`（core 契约增补一行 —— runtime 转交给注入的 `TaskSteerPort`，未注入按未落地处理），并登记进对等账本 docs/COMMAND-PARITY.md（COVERED）；**副驾白名单全开**；`tools/list` 新增一件（四十九件 → 五十件），排序位 4.1 插在 `stratix_task_cancel` 之后（既有工具之间的相对次序不变） | ✅ 纯增量：既有四十九件工具的名字、参数、语义与缺省行为**均未变**；任务相位词表（TaskStatus）零改动 —— steer 不新增状态词；**不新增持久化表**（审计复用既有 `<dataDir>/task-artifacts/<taskId>/steer.jsonl`）；⚠️ 宿主没接 `steerTask` 端口时本工具如实报 `internal_error`（不假装追加成功）；⚠️ `resume` 依赖通道在运行中回报会话 id（claude-code 通道流式回报；openclaw 通道运行中只能走 restart）；codex / opencode 的续接**未实测**，本版不写「支持」 |
 | v1.45 | 2026-12-11 | **HTTP 端点可选 Bearer token 门（§4.6 新增，A34 · 不新增工具、不改任何工具的入参与语义）**：`/mcp` 与 `/mcp/copilot` 两个挂载点支持可选传输层鉴权 —— 未配置 token = 门不存在（行为与未鉴权时代逐字一致）；配置了 = **全部**请求（不限方法）须带 `Authorization: Bearer <token>`，缺 / 错 / 非 Bearer 形状一律 **HTTP 401** + `WWW-Authenticate` + JSON-RPC error 帧（`id: null`，code **`-32000`**，`data.received_authorization` 只报 missing / malformed / bearer 形状、不回显凭据）；token 走 SecretRef 风格（显式入参 `GatewayServiceOptions.mcpAuthToken` 优先，环境变量 `STRATIX_MCP_TOKEN` 后备，systemd LoadCredential 导入的环境同样生效）；**两个豁免开关缺省全关**：tools/list 默认同样保护（豁免名单 `mcpAuthExemptMethods` / `STRATIX_MCP_AUTH_EXEMPT_METHODS` 须显式配，且只豁免单对象帧 —— 批量数组帧与畸形 body 不豁免）、回环豁免（`mcpAuthAllowLoopback` / `STRATIX_MCP_AUTH_ALLOW_LOOPBACK`）只豁"没带凭据"的回环请求、带了错凭据仍 401；比对走 SHA-256 + timingSafeEqual；§4.4 硬约束 1 补 401 例外口径 | ✅ 未配置 token 时端点行为与 v1.44 逐字一致（`createMcpHttpRouter` 第二参可选，缺省 = 无门；既有调用方零改动）；工具面 / `tools/list` / 错误码总表（附录 A 业务码）零改动 —— `-32000` 是传输层实现自定义区段码，不进附录 A；⚠️ **行为变更（仅限显式开启 token 的部署）**：没带 / 带错凭据的请求从"正常进协议层"变"HTTP 401"（worker 的 `Authorization: Bearer st_…` 头载体会被端点门拦 —— 这类部署的 worker 改带端点 token（scope guard 视为 legacy）或换入参 `scope_token` 载体）；⚠️ 端点 token 不要用 `st_` 前缀（作用域令牌保留形状，撞形状必拒）。报告见 `reports/sac/A34-mcp-auth.md` |
 | v1.44 | 2026-12-11 | **新增工具** `stratix_program_create` / `stratix_program_get` / `stratix_program_advance`（§2.41–§2.43，SAC W4 · **program 级 goal 编组**，目标治理 v2）：goal 挂在 **program** 层（爬山单位 = 目标版本），task 只挂 SPEC 合同 —— `character_tasks` 新列 `program_id`（schema v22 纯加列，可空无 DEFAULT 存量行 NULL）+ 新实体 **programs 表**（id / goal_text / goal_version / goal_phase / max_rounds / round / score_history / human_review / created_at / updated_at；DDL 同构两处：`StratixDatabase.migratePrograms` + DAO `ensureProgramsTable`）。聚合裁决 = `advanceProgramRound`（`src/core/goal/program-climb.ts` 纯状态机，优先序：全叶子 completed + 人审已过 `converged` → 全叶子 completed + 人审未过 **`blocked-human-review`**（phase 保持 climbing 等人审）→ 轮次触顶 / 无叶可爬且未收敛 `stalled` → `advance`）；聚合分 = `aggregateProgramScore`（有分叶子取平均，无信号 = 0 fail-closed；**分数不参与收敛判据**）。三件工具经宿主端口 `McpHost.programService` 直达 app 层 `createProgramService`；**泵接线**：program-service 自订阅总线 `task.completed` / `task.failed` / `task.cancelled`（叶子带 program_id 且 program 在 climbing 时自动聚合推进，与 MCP 手动口同函数 —— 一轮只在一处记账）；**挂叶子不占工具位**：`attachTask` 是服务面 / 编组入口缝（合同工具面就三件）。**副驾白名单三件全开**；**新增错误码** `program_not_found` / `program_not_climbing` / `program_evidence_unreadable`（附录 A）；**新增域** `program` 登记（§4.2，动词 create / get / advance 全在受控表内，无新动词）；§3.1 写面清单、§3.4 只读 / 写面分界同步；`tools/list` 新增三件（四十六件 → 四十九件），排序位 29.97–29.99 追加在 goal 三件之后 | ✅ 纯增量：既有四十六件工具的名字、参数、语义与缺省行为均未变；schema 纯加列 + 新表（可空、无 DEFAULT，存量行 NULL，status CHECK 词表不动，不重建表；programs 表对缺表老库由迁移链补建）；任务相位词表（TaskStatus）零改动 —— program.goalPhase 复用 E15 的 GoalPhase 四值词表，是 program 自己的字段；E15 task 级 goal 零改动（叶子分数只读叶子的 goal 轨迹最新一行，不推进叶子）；`tools/list` 顺序在末尾追加（既有工具相对次序不变）；泵订阅是服务自带的（program 服务在组合根接线，不接 = 工具面如实报 internal_error）；⚠️ 轨迹文件新增目录 `<dataDir>/program-artifacts/<program_id>/`（与 task-artifacts 平级，消费方按需读）。报告见 `reports/sac/W4-program-goals.md` |

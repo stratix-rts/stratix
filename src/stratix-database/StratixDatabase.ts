@@ -233,6 +233,12 @@ const SESSION_EXTERNAL_REFS_CHARACTER_INDEX = 'idx_session_external_refs_charact
 /** programs 表名（SAC W4，schema v22：program 级 goal 编组实体）。 */
 const PROGRAMS_TABLE = 'programs';
 
+/**
+ * task_timeline 表名（task-214 契约增补④：append-only、按天分区的任务事件流）。
+ * 与 src/app/services/persistence/task-timeline-dao.ts 的 DDL 同构（两处同步改）。
+ */
+const TASK_TIMELINE_TABLE = 'task_timeline';
+
 /** 复合唯一索引名（characters(role_id, instance_id)）。 */
 const CHARACTERS_ROLE_INSTANCE_INDEX = 'idx_characters_role_instance';
 
@@ -318,6 +324,8 @@ export class StratixDatabase {
     }
     // task-timeout：纯加列不占新版本号；最新版本老库也要在这里补上，幂等直过新库。
     this.migrateTaskExecutionColumns();
+    // task-214 契约增补④：task_timeline（纯新表、幂等、不占版本号）—— 最新版本老库也要有。
+    this.migrateTaskTimeline();
   }
 
   private ensureSchemaVersionTable(): void {
@@ -434,6 +442,20 @@ export class StratixDatabase {
       this.db.exec('ALTER TABLE character_tasks ADD COLUMN program_id TEXT');
       changed = true;
     }
+    // task-214 契约增补三列（kind / approved_at / cancelled_at）：可空、无 DEFAULT；纯加列，
+    //   不重建、不动 status CHECK、不占 schema 版本号（与 session_id 同款纪律）。
+    if (!columns.has('kind')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN kind TEXT');
+      changed = true;
+    }
+    if (!columns.has('approved_at')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN approved_at INTEGER');
+      changed = true;
+    }
+    if (!columns.has('cancelled_at')) {
+      this.db.exec('ALTER TABLE character_tasks ADD COLUMN cancelled_at INTEGER');
+      changed = true;
+    }
     // 部分唯一索引：老行与未提供 key 的任务均为 NULL，可重复；同一 key 只允许一条。
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_character_tasks_idempotency ON character_tasks(idempotency_key) WHERE idempotency_key IS NOT NULL'
@@ -492,7 +514,11 @@ export class StratixDatabase {
           -- 工作链会话衔接（SAC E16，schema v21）：可空 JSON（TaskLinkRecord）；NULL = 无链不衔接
           link TEXT,
           -- program 编组归属（SAC W4，schema v22）：可空；NULL = 不属于任何 program
-          program_id TEXT
+          program_id TEXT,
+          -- task-214 契约增补：任务类型（kind，词表由项目类型包定义）/ 批准时刻 / 取消时刻
+          kind TEXT,
+          approved_at INTEGER,
+          cancelled_at INTEGER
         )
       `);
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_character_tasks_character ON character_tasks(character_id, created_at)');
@@ -1182,6 +1208,34 @@ export class StratixDatabase {
         updated_at INTEGER NOT NULL
       )
     `);
+  }
+
+  /**
+   * task_timeline 表（task-214 契约增补④）：**append-only、按天分区**的任务事件流。
+   *
+   * why 不占 schema 版本号：建表是纯新表、幂等（IF NOT EXISTS），与 migrateTaskExecutionColumns
+   *   同款纪律（纯加列 / 纯新表不占版本号）—— 版本号是「迁移链跑到哪了」的标记，
+   *   而这张表的创建**无条件**执行（最新版老库也会建），版本号对它没有信息量。
+   * why 需要它：任务生命周期事件只走总线（发出去就没了）⇒ 「这单挂过没 / 批准过没」查不到。
+   */
+  private migrateTaskTimeline(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS ${TASK_TIMELINE_TABLE} (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        character_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT ''
+      )
+    `);
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_task_timeline_day ON task_timeline(day, at)'
+    );
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_task_timeline_task ON task_timeline(task_id, at)'
+    );
   }
 
   /**

@@ -536,16 +536,29 @@ describe('声音包：手势激活', () => {
 
 describe('声音包：真实音源优先（task_087）', () => {
   test('五个声音各自对应一个语义文件名的真实音源', () => {
-    expect(SFX_FILES.select.file).toBe('select.mp3');
-    expect(SFX_FILES.command.file).toBe('dispatch.mp3');
-    expect(SFX_FILES.complete.file).toBe('complete.mp3');
-    expect(SFX_FILES.error.file).toBe('error.mp3');
-    expect(SFX_FILES.milestone.file).toBe('milestone.mp3');
+    // why 用 `?.file`（表是 Partial —— task-214 契约增补⑥ 的三个新声音没有真实音源）：
+    //   断言的是「有文件的那几个指向哪个语义文件名」，没有条目的那些另有断言（走合成器）。
+    expect(SFX_FILES.select?.file).toBe('select.mp3');
+    expect(SFX_FILES.command?.file).toBe('dispatch.mp3');
+    expect(SFX_FILES.complete?.file).toBe('complete.mp3');
+    expect(SFX_FILES.error?.file).toBe('error.mp3');
+    expect(SFX_FILES.milestone?.file).toBe('milestone.mp3');
     // 每个文件都带出处与许可（Attribution）。
     for (const spec of Object.values(SFX_FILES)) {
-      expect(spec.attribution).toContain('Freesound');
-      expect(spec.attribution).toContain('CC0');
+      expect(spec?.attribution).toContain('Freesound');
+      expect(spec?.attribution).toContain('CC0');
     }
+  });
+
+  test('task-214 契约增补⑥：新增的三个声音无真实音源 ⇒ 直接走合成器（不发注定 404 的请求）', () => {
+    // 没有条目 = 没有文件（诚实：仓里确实没有这三个 mp3）。
+    expect(SFX_FILES.approval).toBeUndefined();
+    expect(SFX_FILES.cancelled).toBeUndefined();
+    expect(SFX_FILES.artifact).toBeUndefined();
+    // 但合成参数是齐的（SOUND_METRICS 是唯一事实源）。
+    expect(SOUND_METRICS.sounds.approval.length).toBeGreaterThan(0);
+    expect(SOUND_METRICS.sounds.cancelled.length).toBeGreaterThan(0);
+    expect(SOUND_METRICS.sounds.artifact.length).toBeGreaterThan(0);
   });
 
   test('音频根 URL 按入口深度算相对基址（http 与 file:// 同一条规则）', () => {

@@ -18,6 +18,7 @@ import {
   upsertTask,
   type PersistedTaskRecord,
 } from '../services/persistence/task-record-dao';
+import { toCharacterTask } from '../services/persistence/instance-loader-node';
 import { createNodeTaskArtifactRescue } from '../services/task-artifact-rescue-node';
 import { createNodeTaskResultService } from '../services/task-result-node';
 import { taskFailureCode } from '../services/task-result';
@@ -357,7 +358,8 @@ test('wait 在 core 真实终态到来时立即返回；预算耗尽只报 timed
   ensureCharacterTasksTable(db);
   upsertTask(db, task({ id: 'task_wait' }));
   const store = createStore({
-    tasks: [{ ...task({ id: 'task_wait' }) }],
+    // 库行 → core 任务视图（task-214 起两条形状不同：成果物在库里是 JSON 串、在契约面是结构化对象）。
+    tasks: [toCharacterTask(task({ id: 'task_wait' }))],
     characters: [{ id: 'ch_1', name: 'One', persona: '', level: 1, experience: 0 }],
   });
   const manager = createTaskManager({ store, now: () => 2000 });
@@ -375,7 +377,7 @@ test('wait 在 core 真实终态到来时立即返回；预算耗尽只报 timed
   upsertTask(db, task({ id: 'task_timeout' }));
   store.setState((state) => ({
     ...state,
-    tasks: [...(state.tasks ?? []), { ...task({ id: 'task_timeout' }) }],
+    tasks: [...(state.tasks ?? []), toCharacterTask(task({ id: 'task_timeout' }))],
   }));
   const timeout = await service.wait('task_timeout', 20);
   expect(timeout).toMatchObject({ timedOut: true, result: { status: 'queued' } });

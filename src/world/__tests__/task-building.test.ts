@@ -19,6 +19,7 @@ import {
   FREE_REGION_ID,
   FREE_REGION_NAME,
   MapBoard,
+  buildingCancelled,
   buildingFailed,
   buildingStateFor,
   regionCellCenters,
@@ -79,11 +80,15 @@ describe('buildingStateFor：任务相位 → 建筑三态', () => {
     expect(buildingStateFor(makeTask('t4', 'completed'))).toBe('done');
   });
 
-  test('failed / cancelled → 仍是地基，但带失败标记（停工工地）', () => {
+  test('failed / cancelled → 仍是地基，但两个结局各带各的标记（task-214 契约增补③拆开）', () => {
     expect(buildingStateFor(makeTask('t5', 'failed'))).toBe('foundation');
     expect(buildingFailed(makeTask('t5', 'failed'))).toBe(true);
-    expect(buildingFailed(makeTask('t6', 'cancelled'))).toBe(true);
+    expect(buildingCancelled(makeTask('t5', 'failed'))).toBe(false);
+    // 取消**不是**失败：表现层要分得出「出了问题」与「不做了」。
+    expect(buildingFailed(makeTask('t6', 'cancelled'))).toBe(false);
+    expect(buildingCancelled(makeTask('t6', 'cancelled'))).toBe(true);
     expect(buildingFailed(makeTask('t7', 'running'))).toBe(false);
+    expect(buildingCancelled(makeTask('t7', 'running'))).toBe(false);
   });
 });
 
@@ -240,7 +245,7 @@ describe('MapBoard：任务被认领的跳变（task_077 翻卡）', () => {
 });
 
 describe('MapBoard：失败工地的标志与恢复（task_210_01）', () => {
-  test('failed / cancelled → 仍是地基态但 failed=true；其他状态 failed=false', () => {
+  test('failed / cancelled → 仍是地基态；两个结局各带各的标志（task-214 契约增补③拆开）', () => {
     const board = new MapBoard();
     const result = board.sync(
       [makeMission('m1')],
@@ -249,10 +254,14 @@ describe('MapBoard：失败工地的标志与恢复（task_210_01）', () => {
     const byId = new Map(result.buildings.map((building) => [building.id, building]));
     expect(byId.get('t1')?.state).toBe('foundation');
     expect(byId.get('t1')?.failed).toBe(true);
+    expect(byId.get('t1')?.cancelled).toBe(false);
     expect(byId.get('t2')?.state).toBe('foundation');
-    expect(byId.get('t2')?.failed).toBe(true);
+    // 取消不是失败：failed 位为假，cancelled 位为真（表现层据此分得出两种结局）。
+    expect(byId.get('t2')?.failed).toBe(false);
+    expect(byId.get('t2')?.cancelled).toBe(true);
     expect(byId.get('t3')?.state).toBe('foundation');
     expect(byId.get('t3')?.failed).toBe(false);
+    expect(byId.get('t3')?.cancelled).toBe(false);
   });
 
   test('queued → failed：state 不变（都是地基）但 failed 标志翻真，不报任何事件', () => {

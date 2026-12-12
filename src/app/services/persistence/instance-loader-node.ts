@@ -61,6 +61,7 @@ import {
   taskArtifactRescueNotice,
   type TaskArtifactRescue,
 } from '../task-artifact-rescue';
+import { parseTaskArtifactsJson } from '../task-artifacts';
 
 import { recordToCharacterView } from './character-record';
 import { ensureGameSaveTables, loadCharacters, type SqliteDatabaseLike } from './game-save-dao';
@@ -149,6 +150,16 @@ export function toCharacterTask(record: PersistedTaskRecord): CharacterTask {
     ...(record.programId !== undefined ? { programId: record.programId } : {}),
     // workspace 只对拉取式任务落盘（task_meta）⇒ 这里带回的也只会是它们的；旧的派单式行照旧不带。
     ...(record.workspace !== undefined ? { workspace: record.workspace } : {}),
+    // task-214 契约增补：任务类型 / 批准时刻 / 取消时刻 —— DAO 读口已滤空值，这里只管带回
+    //   （老行不带这些键 ⇒ 恢复出来的老任务与字段落地前逐字相同）。
+    ...(record.kind !== undefined ? { kind: record.kind } : {}),
+    ...(record.approvedAt !== undefined ? { approvedAt: record.approvedAt } : {}),
+    ...(record.cancelledAt !== undefined ? { cancelledAt: record.cancelledAt } : {}),
+    // 成果物清单（task-214 契约增补⑤）：库里存的是 JSON 串，契约面是结构化对象 ——
+    //   这里解析（宽容：坏 JSON / 老行 ⇒ 不带这个键，读口按「无成果物」处理）。
+    ...(record.artifacts && parseTaskArtifactsJson(record.artifacts)
+      ? { artifacts: parseTaskArtifactsJson(record.artifacts)! }
+      : {}),
   };
 }
 

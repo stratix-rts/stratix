@@ -210,6 +210,21 @@ export interface PersistedTaskRecord {
    * NULL / 老行 / 空串 ⇒ **不带这个键**（不属于任何 program；读写口径与 goal / link 一致）。
    */
   readonly programId?: string;
+  /**
+   * 任务类型（task-214 契约增补①，`kind` 列）：**词表由项目类型包定义**，本 DAO 只搬运。
+   * NULL / 缺省 / 空串 = 没给类型（读口按 DEFAULT_TASK_KIND 归一，不炸）。
+   */
+  readonly kind?: string;
+  /**
+   * 批准时刻（task-214 契约增补②，`approved_at` 列）：awaiting_approval → running 的那一刻。
+   * NULL / 缺省 = 没被批准过（老行按缺省，不炸）。
+   */
+  readonly approvedAt?: number | null;
+  /**
+   * 取消时刻（task-214 契约增补②，`cancelled_at` 列）：queued → cancelled 的那一刻。
+   * NULL / 缺省 = 没被取消过（老行按缺省，不炸）。
+   */
+  readonly cancelledAt?: number | null;
 }
 
 /** 词表导出给 IPC 校验层用（主进程拒绝表外 status，别让脏词进 CHECK 约束炸 IPC）。 */
@@ -264,7 +279,11 @@ const CHARACTER_TASKS_DDL = `
     task_meta TEXT,
     goal TEXT,
     link TEXT,
-    program_id TEXT
+    program_id TEXT,
+    -- task-214 契约增补：任务类型（kind）/ 批准时刻 / 取消时刻。纯加列 ⇒ 老行 = NULL（缺省即没有）。
+    kind TEXT,
+    approved_at INTEGER,
+    cancelled_at INTEGER
   )`;
 
 /** 五态重建的临时表名（task_047，v4 → v5）。 */
@@ -557,6 +576,29 @@ export function ensureCharacterTasksTable(db: SqliteDatabaseLike): void {
   ensureLinkColumn(db);
   // program 编组归属列兑底（SAC W4）：同 goal / link —— 纯加列，排在重建之后。
   ensureProgramIdColumn(db);
+  // task-214 契约增补三列（kind / approved_at / cancelled_at）：纯加列，排在重建之后。
+  ensureCoreContractColumns(db);
+}
+
+/**
+ * task-214 契约增补三列兑底（kind / approved_at / cancelled_at）：纯加列，可空、无 DEFAULT，
+ * 老行保持 NULL（读口按缺省归一，不迁历史）—— 与 session_id 同款纪律（不占 schema 版本号）。
+ */
+function ensureCoreContractColumns(db: SqliteDatabaseLike): void {
+  const columns = db.prepare(`PRAGMA table_info(${CHARACTER_TASKS_TABLE})`).all() as Array<{
+    name?: string;
+  }>;
+  if (columns.length === 0) return;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has('kind')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN kind TEXT`);
+  }
+  if (!names.has('approved_at')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN approved_at INTEGER`);
+  }
+  if (!names.has('cancelled_at')) {
+    db.exec(`ALTER TABLE ${CHARACTER_TASKS_TABLE} ADD COLUMN cancelled_at INTEGER`);
+  }
 }
 
 /**
@@ -584,8 +626,8 @@ function ensureArtifactsColumn(db: SqliteDatabaseLike): void {
 export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord): void {
   db.prepare(`
     INSERT INTO ${CHARACTER_TASKS_TABLE}
-      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       character_id = CASE WHEN ${CHARACTER_TASKS_TABLE}.character_id = '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
           AND excluded.character_id <> '${PULL_TASK_UNASSIGNED_CHARACTER_ID}'
@@ -610,7 +652,10 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
       task_meta = COALESCE(excluded.task_meta, ${CHARACTER_TASKS_TABLE}.task_meta),
       goal = COALESCE(excluded.goal, ${CHARACTER_TASKS_TABLE}.goal),
       link = COALESCE(excluded.link, ${CHARACTER_TASKS_TABLE}.link),
-      program_id = COALESCE(excluded.program_id, ${CHARACTER_TASKS_TABLE}.program_id)
+      program_id = COALESCE(excluded.program_id, ${CHARACTER_TASKS_TABLE}.program_id),
+      kind = COALESCE(excluded.kind, ${CHARACTER_TASKS_TABLE}.kind),
+      approved_at = COALESCE(excluded.approved_at, ${CHARACTER_TASKS_TABLE}.approved_at),
+      cancelled_at = COALESCE(excluded.cancelled_at, ${CHARACTER_TASKS_TABLE}.cancelled_at)
   `).run(
     record.id,
     record.characterId,
@@ -636,7 +681,10 @@ export function upsertTask(db: SqliteDatabaseLike, record: PersistedTaskRecord):
     serializeTaskMeta(record),
     serializeGoal(record),
     serializeLink(record),
-    typeof record.programId === 'string' && record.programId.length > 0 ? record.programId : null
+    typeof record.programId === 'string' && record.programId.length > 0 ? record.programId : null,
+    typeof record.kind === 'string' && record.kind.length > 0 ? record.kind : null,
+    record.approvedAt ?? null,
+    record.cancelledAt ?? null
   );
 }
 
@@ -813,7 +861,7 @@ export function loadTaskById(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE id = ?
        LIMIT 1`
@@ -829,7 +877,7 @@ export function loadTaskByIdempotencyKey(
 ): PersistedTaskRecord | null {
   const row = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE idempotency_key = ?
        LIMIT 1`
@@ -885,7 +933,7 @@ export function listTaskPage(db: SqliteDatabaseLike, filter: TaskPageFilter): Ta
     params.push(filter.cursor.activityAt, filter.cursor.activityAt, filter.cursor.id);
   }
   const rows = db.prepare(
-    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id,
+    `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at,
             ${activity} AS activity_at
      FROM ${CHARACTER_TASKS_TABLE}
      WHERE ${conditions.join(' AND ')}
@@ -945,7 +993,7 @@ export function loadRecentTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE character_id = ?${scope.sql}
        ORDER BY created_at DESC, id DESC
@@ -1013,6 +1061,14 @@ function toPersistedTaskRecord(row: Record<string, unknown>): PersistedTaskRecor
     ...(typeof row.program_id === 'string' && row.program_id.length > 0
       ? { programId: row.program_id }
       : {}),
+    // task-214 契约增补：任务类型 / 批准时刻 / 取消时刻 —— NULL / 老行 ⇒ 不带键（读口按缺省归一）。
+    ...(typeof row.kind === 'string' && row.kind.length > 0 ? { kind: row.kind } : {}),
+    ...(row.approved_at === null || row.approved_at === undefined
+      ? {}
+      : { approvedAt: Number(row.approved_at) }),
+    ...(row.cancelled_at === null || row.cancelled_at === undefined
+      ? {}
+      : { cancelledAt: Number(row.cancelled_at) }),
   };
 }
 
@@ -1027,7 +1083,7 @@ export function loadRunningTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'running'${scope.sql}
        ORDER BY created_at, id`
@@ -1051,7 +1107,7 @@ export function loadQueuedTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status = 'queued'${scope.sql}
        ORDER BY created_at, id`
@@ -1154,7 +1210,7 @@ export function loadInFlightTasks(
   const scope = instanceScopeWhere(options.instanceId, 'AND ');
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status IN ('queued', 'running', 'awaiting_approval')${scope.sql}${ownerFilter}
        ORDER BY created_at, id
@@ -1189,7 +1245,7 @@ export function loadRecentTerminalTasks(
   const excluded = new Set(options.excludeIds ?? []);
   const rows = db
     .prepare(
-      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id
+      `SELECT id, character_id, prompt, status, output, created_at, started_at, ended_at, artifacts, plan, pipeline_id, mission_id, instance_id, timeout_ms, idle_timeout_ms, max_output_events, idempotency_key, driver, session_id, source, priority, task_meta, goal, link, program_id, kind, approved_at, cancelled_at
        FROM ${CHARACTER_TASKS_TABLE}
        WHERE status IN ('completed', 'failed', 'cancelled')${scope.sql}${rosterFilter}
        ORDER BY created_at DESC, id DESC
