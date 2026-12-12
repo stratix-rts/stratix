@@ -41,6 +41,18 @@
  *     - session 续接、模型归属、视觉 ⇒ 无成功样例 ⇒ documented / unknown。
  *   真实成功样例一到，Manifest 的这几项才能升 verified（见 manifest.ts 的 minimax 条目）。
  *
+ * ============ stream-json 信封实测补强（@since task_1797038240485_19，2026-12-12）============
+ *   真机事故 task_1797038335850_21（agent=minimax，completed 却零 message 事件、worker 有
+ *   WIP 提交 62b99ccd）暴露：上面的保守形状**漏认了 mcode 0.8.3 的真实信封** ——
+ *   dist（@minimax-ai/code run-exec-command chunk）实测 exec stream-json 每行是
+ *   `{schemaVersion,sequence,timestampMs,runId,sessionId,turnId,type,item}`：
+ *     - 正文 = `type:'item.completed'` + `item:{type:'agent_message',content}`（delta 同形，contentDelta）；
+ *     - 会话 = `type:'session.started'` / `'session.resumed'`（顶层 sessionId）；
+ *     - 终局 = `type:'turn.completed'`（text 是重复正文，不上送）/ `'turn.failed'` / `'exec.completed'`。
+ *   旧解析只认顶层 text / content ⇒ 信封正文**静默蒸发**（parse 返 []，不报错不崩），
+ *   执行环零 message 可转发 ⇒ completed 后回执「任务完成，无文本输出」。
+ *   解析现在按实测形状认信封（保守形状继续认，向后兼容）；仍不许仿造别家 CLI 的私有字段。
+ *
  * @since task_217_02_02
  */
 
@@ -141,15 +153,16 @@ export function assertMinimaxPermission(value: MinimaxPermissionPolicy): Minimax
 /**
  * 解析一行 mcode stream-json。
  *
- * 保守归一口径（**按 stream-json 合同，不按 claude 私有字段猜**）：
- *   - system / session 类事件 → 只产 session（会话 id 原样透传）；
- *   - assistant 事件 → 文本产 message；
+ * 归一口径（**mcode 0.8.3 exec 信封实测形状优先，保守形状向后兼容**）：
+ *   - system / session 家族（含实测的 `session.started` / `session.resumed`）→ 只产 session；
+ *   - assistant / message / text / **`item.completed`（item.agent_message 信封）** → 文本产 message；
  *   - tool_use / tool_call / tool_result → 按实际字段归一（工具名 / 入参 / 回执文本）；
- *   - result 事件且 `is_error=true` → 产 error{code:'cli_error'}；
+ *   - result / `turn.completed` / `turn.failed` / `exec.completed` → 见 parseMinimaxResult；
  *   - 未知形状 → 跳过（协议演进留口，不因为不认识就崩）。
  *
- * why 不认「像 claude 的字段」：mcode 的真实事件形状本轮**没有成功样例**（凭据被挡），
- *   认错字段就是伪造能力 —— 只认语义明确的通用形状，并在 Manifest 标 documented。
+ * why 认信封：真机事故 task_1797038335850_21 里正文全在 `item.agent_message.content`，
+ *   旧解析（只认顶层 text / content）把它静默丢成 [] ⇒ 执行环零 message 可转发。
+ *   「按 claude 私有字段猜」的红线不动 —— 这里的信封形状出自 mcode 自己的 dist 取证。
  */
 export function parseMinimaxLine(line: string): readonly TransportEvent[] {
   const doc = tryParseJson(line);
@@ -172,12 +185,22 @@ export function parseMinimaxLine(line: string): readonly TransportEvent[] {
       events.push(...parseMinimaxText(doc));
       events.push(...parseMinimaxToolEvent(doc, type));
       return events;
+    // mcode 0.8.3 exec 实测形状：只认 `item.completed` 的全文行（item.agent_message 信封）。
+    // why 不转 delta 行（item.started/updated 的 contentDelta）：那是同一段正文的前缀流，
+    //   转发就是把回复重复一遍；而活性归看门狗管 —— 空闲判定吃**原始行**（runtime 在解析前
+    //   就 noteOutputActivity），delta 行照常喂狗，不转发也不影响判活（与 dsh final 防重复同一纪律）。
+    case 'item.completed':
+      events.push(...parseMinimaxText(doc));
+      return events;
     case 'tool_use':
     case 'tool_call':
       return parseMinimaxToolEvent(doc, type);
     case 'tool_result':
       return parseMinimaxToolResult(doc);
     case 'result':
+    case 'turn.completed':
+    case 'turn.failed':
+    case 'exec.completed':
       return parseMinimaxResult(doc);
     default:
       // 未知形状：静默跳过（不臆造事件）。
@@ -185,19 +208,52 @@ export function parseMinimaxLine(line: string): readonly TransportEvent[] {
   }
 }
 
-/** 会话类事件名（system / session 家族）—— 这类事件**只**产 session。 */
+/**
+ * 会话类事件名（system / session 家族）—— 这类事件**只**产 session。
+ *
+ * mcode 0.8.3 exec 实测（dist @minimax-ai/code run-exec-command-*.js `ensureStarted`，
+ * 真机事故 task_1797038335850_21 取证）：首三行是 `exec.started` / `session.started`（续接 =
+ * `session.resumed`）/ `turn.started`，都是**顶层 sessionId 信封** ⇒ `session.started` /
+ * `session.resumed` 两行在这里折成 session（exec.started / turn.started 无 id，落 default 跳过）。
+ */
 function isSessionEvent(type: string): boolean {
-  return type === 'system' || type === 'session' || type.startsWith('session.');
+  return (
+    type === 'system' || type === 'session' || type === 'session.started' || type.startsWith('session.')
+  );
 }
 
-/** assistant 类事件的文本抽取（顶层 text / content 字符串 / content 文本块）。 */
+/**
+ * assistant 类事件的文本抽取。
+ *
+ * 按取文本的优先级认三种形状：
+ *   1. **mcode 信封**（0.8.3 exec 实测形状，dist run-exec-command `itemEvent` /
+ *      真机事故 task_1797038335850_21 取证）：`{type:'item.completed', item:{type:'agent_message',
+ *      content:'…'}}` —— item 里 type=agent_message 的 `content` 字段就是回复全文。
+ *      why 这条排最前：真机事故里 worker 全程在干活（WIP 提交 62b99ccd），回执却
+ *      「任务完成，无文本输出」—— 就是这个形状被旧解析静默丢弃，事件零转发。
+ *   2. 顶层 `text`；
+ *   3. 顶层 `content`（字符串或 `{type:'text',text}` 块数组 —— 保守归一时留的形状）。
+ *
+ * delta 的 `contentDelta` **不在这里上送**（转发只认 item.completed 的全文，
+ * 防前缀流把回复重复一遍 —— 见 parseMinimaxLine 的 item.completed case 注）。
+ */
 function parseMinimaxText(doc: Record<string, unknown>): readonly TransportEvent[] {
   const events: TransportEvent[] = [];
+  // 形状 ①：mcode 信封 —— item.agent_message 的 content（全文行）。
+  for (const raw of asArray(doc.item)) {
+    const item = asRecord(raw);
+    if (!item) continue;
+    if (asString(item.type) !== 'agent_message') continue;
+    const text = asString(item.content);
+    if (text) return [...events, { type: 'message', text }];
+  }
+  // 形状 ②：顶层 text。
   const direct = asString(doc.text);
   if (direct) {
     events.push({ type: 'message', text: direct });
     return events;
   }
+  // 形状 ③：顶层 content（字符串 / text 块数组）。
   const content = doc.content;
   if (typeof content === 'string') {
     if (content.length > 0) events.push({ type: 'message', text: content });
@@ -238,10 +294,35 @@ function parseMinimaxToolResult(doc: Record<string, unknown>): readonly Transpor
   return [{ type: 'tool_result', ...(tool ? { tool } : {}), ...(text ? { text } : {}), ...(id ? { id } : {}) }];
 }
 
-/** result 事件：is_error 为真 → 明确的 cli_error（不产成功 done）。 */
+/**
+ * result / 终局事件：失败产明确 error，成功不重复上送正文。
+ *
+ * 两代形状都认：
+ *   - 保守归一时的 `result`（`is_error:true` → cli_error，沿用原口径）；
+ *   - mcode 0.8.3 exec 实测终局（dist `complete()`，真机事故 task_1797038335850_21 取证）：
+ *       `{type:'turn.completed', text:…}` / `{type:'turn.failed', status:…, error:{message}}` /
+ *       `{type:'exec.completed', result:{status:'succeeded'|…, output?}}`。
+ *     why `turn.completed.text` 不上送：正常流里正文已经以 `item.completed` 的 message
+ *     走过（同一段文本不重复上送 —— 与 claude result 的既有口径一致）；解析器无流级状态，
+ *     兜底空产出交给 runtime 的收尾语义（保持无状态纯函数）。
+ */
 function parseMinimaxResult(doc: Record<string, unknown>): readonly TransportEvent[] {
   if (doc.is_error === true) {
     const message = asString(doc.result) ?? asString(doc.error) ?? asString(doc.message) ?? 'mcode 执行失败';
+    return [{ type: 'error', message, code: 'cli_error' }];
+  }
+  const type = asString(doc.type);
+  if (type === 'turn.completed') {
+    return []; // 成功终局：正文已在 item.completed 上送过，这里不再重复。
+  }
+  if (type === 'turn.failed' || (type === 'exec.completed' && asRecord(doc.result)?.['status'] !== 'succeeded')) {
+    const failure = asRecord(doc.error) ?? asRecord(doc.result);
+    const message =
+      asString(doc.text) ??
+      asString(failure?.['message']) ??
+      asString(doc.error) ??
+      asString(doc.result) ??
+      'mcode 执行失败';
     return [{ type: 'error', message, code: 'cli_error' }];
   }
   return [];
