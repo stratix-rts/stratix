@@ -28,17 +28,16 @@
  * ============ 回读核对落点（任务要求 4）============
  * 语义对齐 src/stratix-gateway/mcp/context.ts 的既有口径：**投命令 → 回读状态 → 核对落点**。
  * 差别：MCP 是「一次性读回」（工具调用是同步语义），本端点是**流式**的 ——
- *   故落点核对是一个**探针**：投命令后盯着 store，落点出现即回 ok；
+ *   故落点核对是一个**探针**：投命令后盯着 store 与 core 转发的 WorldEvent，落点出现即回 ok；
  *   超过 WORLD_SYNC_ACK_TIMEOUT_MS 仍无落点 → 回 internal_error（**超时不是成功**，铁律 4）。
- * 落点判定（按顶层字段引用比对 —— core 的状态更新一律换新引用，未变则连引用都不换）：
- *   · 有字段变了（除 notices 外）→ 落地（ok）；
+ * 落点判定：
+ *   · 有顶层字段变了（除 notices 外）→ 落地（ok；状态更新一律换新引用，按引用比对）；
+ *   · 映射内命令收到 core 转发的同名 WorldEvent → 落地（ok；纯视图命令不改 WorldState）；
  *   · 只多了 warn/error 级 Notice → core 状态机拒绝了这条命令（rejected）；
- *   · 什么都没变 → 落点没出现 → 等到超时 → internal_error。
+ *   · 状态与对应事件都没出现 → 落点没出现 → 等到超时 → internal_error。
  *
- * 已知边界（记在 task_082.md 的契约缺口里，本单不改契约层）：
- *   ① core 的「无状态变更型」命令（unit.move / camera.center —— 落点在世界层坐标而非 WorldState）
- *      在本端点会被判为「无落点」→ 超时回 internal_error；
- *   ② 落点核对是**观测**而非精确归因：核对窗口内若其它来源也改了状态，会被判为落地。
+ * 已知边界：落点核对是**观测**而非精确归因：核对窗口内若其它来源也改了状态或广播同名事件，
+ *   会被判为落地。
  *
  * 配套契约：docs/WORLD-SYNC.md｜protocol.ts（B1 契约层，不在本单改动）
  */
@@ -68,6 +67,22 @@ import { WorldSyncSession, type WorldSyncEndpointPort, type WorldSyncSocket } fr
 // ============================================================================
 // 落点探针（回读核对）
 // ============================================================================
+
+/**
+ * core 只转发同名 WorldEvent、不写 WorldState 的命令（mission_1796741176592_20）。
+ * 事件名以 src/core/types.ts:2364 的 WorldEvent 判别联合为唯一词表；同名转发实现见
+ * src/core/runtime.ts:739-788。只登记这组纯视图命令，不把其它命令无条件判成成功。
+ */
+const COMMAND_FORWARDED_WORLD_EVENT_TYPES: Readonly<
+  Partial<Record<HudCommand['type'], WorldEvent['type']>>
+> = {
+  'unit.focus': 'unit.focus',
+  'focus.unit': 'focus.unit',
+  'camera.center': 'camera.center',
+  'camera.overview': 'camera.overview',
+  'camera.exit-overview': 'camera.exit-overview',
+  'camera.shake': 'camera.shake',
+};
 
 /** 落点判定的三种结局。 */
 type LandingOutcome = 'landed' | 'rejected' | 'timeout';
@@ -124,7 +139,7 @@ function isStructuralChange(prev: WorldState | null, next: WorldState): boolean 
 }
 
 /**
- * 落点探针：投命令后盯着状态面，落点出现即结算。
+ * 落点探针：投命令后盯着状态面与 core 转发的 WorldEvent，落点出现即结算。
  *
  * why 做成「探针」而不是「一次性读回」：core 绝大多数命令同步落地，但也有异步落地的
  *   （如执行环接手排队任务）—— 一次性读回会把「还没落地」误判成失败。
@@ -132,6 +147,9 @@ function isStructuralChange(prev: WorldState | null, next: WorldState): boolean 
 class LandingProbe {
   /** 投命令前的状态快照（引用）。 */
   private readonly before: WorldState;
+
+  /** core 应转发的同名 WorldEvent；null = 这条命令没有事件落点。 */
+  private readonly expectedEventType: WorldEvent['type'] | null;
 
   /** 是否已结算。 */
   private settled = false;
@@ -148,8 +166,9 @@ class LandingProbe {
   /** 超时定时器。 */
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(before: WorldState) {
+  constructor(before: WorldState, expectedEventType: WorldEvent['type'] | null = null) {
     this.before = before;
+    this.expectedEventType = expectedEventType;
   }
 
   /** 拒绝证据（rejected 时非空）。 */
@@ -172,6 +191,12 @@ class LandingProbe {
         return;
       }
     }
+    this.settle('landed');
+  }
+
+  /** 观察 core 转发的 WorldEvent；只有命令登记的同名事件才算落点。 */
+  observeWorldEvent(event: WorldEvent): void {
+    if (this.settled || event.type !== this.expectedEventType) return;
     this.settle('landed');
   }
 
@@ -225,8 +250,8 @@ export interface WorldSyncEndpointOptions {
    *   且单测要能起一个「内存 service 实例」而不牵动全局总线单例。
    * 缺省 = **不订阅**（没有下行源就没有下行事件 —— 如实不推，不假装有）。
    *
-   * 语义：端点把 core 总线上**下行白名单内**的事件（`unit.position` / `camera.overview` / `camera.exit-overview`）广播给
-   *   所有已 hello 的连接；白名单外的一律不推（纯视图事件 + 防回环的第一道闸）。
+   * 语义：端点先把 core 总线上的事件喂给落点探针（仅命令映射内的同名事件可结算），再把
+   *   **下行白名单内**的事件广播给所有已 hello 的连接；白名单外的一律不推（防回环的第一道闸）。
    */
   readonly subscribeWorldEvents?: (
     handler: (event: WorldEvent) => void,
@@ -342,7 +367,10 @@ export class WorldSyncEndpoint implements WorldSyncEndpointPort {
     // 下行事件流（@since v3.3，task_216 / IX-02）：订阅 core 总线 → 白名单内的事件广播给全体客户端。
     const subscribe = options.subscribeWorldEvents;
     if (subscribe) {
-      this.unsubscribeWorldEvents = subscribe((event) => this.pushWorldEvent(event));
+      this.unsubscribeWorldEvents = subscribe((event) => {
+        for (const probe of Array.from(this.probes)) probe.observeWorldEvent(event);
+        this.pushWorldEvent(event);
+      });
     }
     this.startHeartbeat();
   }
@@ -418,7 +446,10 @@ export class WorldSyncEndpoint implements WorldSyncEndpointPort {
     const store = this.store;
     if (!store) return createNotAttachedAck(commandId);
 
-    const probe = new LandingProbe(store.getState());
+    const probe = new LandingProbe(
+      store.getState(),
+      COMMAND_FORWARDED_WORLD_EVENT_TYPES[command.type] ?? null
+    );
     this.probes.add(probe);
     try {
       try {
