@@ -25,7 +25,7 @@ import { createNodeTaskResultService } from '../services/task-result-node';
 import { taskFailureCode } from '../services/task-result';
 import type { TaskResultEnvelope } from '../services/task-result';
 import { deriveGoalTitle } from '@stratix/task-engine';
-import { createNodeTaskWorkspaceLifecycle } from '../services/task-workspace-lifecycle-node';
+import { createNodeTaskWorkspaceLifecycle, readTaskWorkspaceRegistry } from '../services/task-workspace-lifecycle-node';
 import type { EvalOptimizeLoopState } from '../services/eval-optimize-loop';
 
 const temps: string[] = [];
@@ -223,6 +223,57 @@ test('G2 headCommit 在工作区回收后仍回填最终 WIP 提交，baseCommit
   expect(result?.g2?.headCommit).not.toBe(review!.audit.headCommit);
   await expect(readFile(path.join(settlement.artifactDirectory!, 'commit.txt'), 'utf8'))
     .resolves.toContain('chore(stratix): WIP task_g2_recycled');
+  db.close();
+});
+
+test('referenceFiles 写入交付审计，结果信封单条与批量逐字段一致（除 goalPrompt）', async () => {
+  const repo = await temp('stratix-result-reference-files-repo-');
+  const dataDir = await temp('stratix-result-reference-files-data-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'reference-files@example.invalid');
+  git(repo, 'config', 'user.name', 'Reference Files Result Test');
+  await writeFile(path.join(repo, 'tracked.txt'), 'base\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  const referenceFiles = [
+    '/data/task-artifacts/task_reference/a.png',
+    '/data/textures/b.webp',
+  ] as const;
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_reference', sourceCwd: repo, referenceFiles,
+    workspace: {
+      retain: true,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  const review = await lease.reviewDelivery();
+  expect(review?.audit.referenceFiles).toEqual(referenceFiles);
+  const auditDocument = JSON.parse(await readFile(review!.auditPath, 'utf8')) as {
+    referenceFiles?: readonly string[];
+  };
+  expect(auditDocument.referenceFiles).toEqual(referenceFiles);
+  const [registryEntry] = await readTaskWorkspaceRegistry(dataDir);
+  expect(registryEntry.referenceFiles).toEqual(referenceFiles);
+  expect(registryEntry.deliveryAudit?.referenceFiles).toEqual(referenceFiles);
+
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_reference', status: 'completed', output: 'done', endedAt: 2 }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const single = await service.get('task_reference');
+  const page = await service.list({ view: 'done' });
+  const listed = page.tasks.find((item) => item.taskId === 'task_reference');
+
+  expect(single).toMatchObject({ referenceFiles, g2: { referenceFiles } });
+  expect(listed).toMatchObject({ referenceFiles, g2: { referenceFiles } });
+  expect({ ...listed, goalPrompt: single?.goalPrompt }).toEqual(single);
   db.close();
 });
 

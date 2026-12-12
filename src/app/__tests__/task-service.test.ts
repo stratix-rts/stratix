@@ -3077,6 +3077,60 @@ describe('TeamPlan evaluation lane 生命周期', () => {
 });
 
 // ============================================================================
+// referenceFiles S2：任务记录 → SpawnOptions（首发、审批续段与工作区准备）
+// ============================================================================
+
+describe('referenceFiles S2：任务记录透传到 transport', () => {
+  const files = ['/data/task-artifacts/task_1/a.png', '/data/textures/b.webp'] as const;
+  const minimaxCharacter: CharacterView = { ...character, agentKind: 'minimax' };
+  const detectedMinimax: DetectedAgent = {
+    kind: 'minimax', tier: 'T1', installed: true, status: 'installed', version: '0.8.3', path: '/fake/mcode',
+  };
+
+  test('首发 spawn 收到任务记录原清单，工作区 prepare 收到同一份清单', async () => {
+    const lifecycle = makeFakeWorkspaceLifecycle();
+    const h = makeHarness({
+      characters: [minimaxCharacter], detected: [detectedMinimax],
+      workspaceLifecycle: lifecycle, cwdProvider: () => '/repo',
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '看完图了', sessionId: null })],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-1', prompt: '看图评审', referenceFiles: files,
+      workspace: { branch: 'stratix/reference-files', retain: true },
+    });
+    expect(task).not.toBeNull();
+    await flush();
+
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].options?.referenceFiles).toEqual(files);
+    expect(lifecycle.prepared).toHaveLength(1);
+    expect(lifecycle.prepared[0].referenceFiles).toEqual(files);
+  });
+
+  test('计划批准后的续段仍带同一任务记录的 referenceFiles', async () => {
+    const h = makeHarness({
+      characters: [{ ...planFirstCharacter, agentKind: 'minimax' }], detected: [detectedMinimax],
+      scripts: [
+        planRoundScript(),
+        scripted({ type: 'done', exitCode: 0, text: '续段看完图了', sessionId: 'plan-sess-7' }),
+      ],
+    });
+    const task = h.manager.assignTask({
+      characterId: 'ch-3', prompt: '先看图出计划', referenceFiles: files,
+    });
+    expect(task).not.toBeNull();
+    await flush();
+    expect(h.calls[0].options?.referenceFiles).toEqual(files);
+
+    h.manager.approveTask(task!.id);
+    await flush();
+
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1].options?.referenceFiles).toEqual(files);
+  });
+});
+
+// ============================================================================
 // 角色级模型绑定（task_254_02）：承接角色的 model → transport 的 spawn 入参
 // ============================================================================
 

@@ -442,6 +442,9 @@ export function createMinimaxAdapter(options: MinimaxAdapterOptions = {}): CliAd
       //   没传才回落到工厂配置（**既有行为不变**：没传 spawn 入参时仍用工厂配置那份）。
       const model = spawnOptions.model ?? options.model;
       if (model) args.push('--model', model);
+      for (const referenceFile of spawnOptions.referenceFiles ?? []) {
+        args.push('--file', referenceFile);
+      }
       args.push('--permission', permission);
       if (options.outputSchema) args.push('--output-schema', options.outputSchema);
       if (isPositiveFinite(options.timeoutMs)) {

@@ -600,6 +600,15 @@ describe('minimax（mcode）：双 bin + node 门槛 + 受控旗标', () => {
     expect(full[full.indexOf('--max-steps') + 1]).toBe('7');
   });
 
+  test('referenceFiles 按数组顺序逐个透传为可重复 --file；缺省不加旗标', () => {
+    const files = ['/data/task-artifacts/t1/a.png', '/data/textures/b.webp'] as const;
+    const args = createMinimaxAdapter().buildArgs('看图评审', { referenceFiles: files });
+    const occurrences = args.flatMap((arg, index) => arg === '--file' ? [args[index + 1]] : []);
+    expect(occurrences).toEqual(files);
+    expect(args.filter((arg) => arg === '--file')).toHaveLength(2);
+    expect(createMinimaxAdapter().buildArgs('纯文本')).not.toContain('--file');
+  });
+
   test('timeout / max-steps 只在明确给出且有限正数时加（非有限 / 非正数不加）', () => {
     const none = createMinimaxAdapter().buildArgs('x');
     expect(none).not.toContain('--timeout');

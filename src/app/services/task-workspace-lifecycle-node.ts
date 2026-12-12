@@ -12,7 +12,7 @@ import path from 'path';
 import type { TaskDeliveryContract, TaskStatus } from '../../core/types';
 
 import type { TaskArtifactRescue } from './task-artifact-rescue';
-import type { TaskDeliveryAudit, TaskDeliveryReview } from './task-delivery';
+import type { TaskDeliveryReview } from './task-delivery';
 import { createNodeTaskDeliveryReviewer, type NodeTaskDeliveryReviewInput } from './task-delivery-node';
 import type { TaskExecutionEnvironment } from './task-execution-environment';
 import type {
@@ -22,6 +22,8 @@ import type {
   TaskWorkspacePrepareInput,
   TaskWorkspaceSettlement,
   TaskWorkspaceSettleInput,
+  TaskDeliveryAuditRecord,
+  TaskWorkspaceDeliveryReview,
 } from './task-workspace-lifecycle';
 import { ledgerWorkspaceClaimed, ledgerWorkspaceDestroyed } from './workspace-lifecycle-ledger-node';
 
@@ -63,7 +65,8 @@ export interface TaskWorkspaceRegistryEntry {
   readonly artifactDirectory?: string | null;
   readonly error?: string;
   readonly delivery?: TaskDeliveryContract;
-  readonly deliveryAudit?: TaskDeliveryAudit;
+  readonly referenceFiles?: readonly string[];
+  readonly deliveryAudit?: TaskDeliveryAuditRecord;
 }
 
 interface RegistryFile {
@@ -166,11 +169,15 @@ async function readRegistry(filePath: string): Promise<RegistryFile> {
   }
 }
 
-async function writeRegistry(filePath: string, registry: RegistryFile): Promise<void> {
+async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const temporary = `${filePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
-  await fs.writeFile(temporary, `${JSON.stringify(registry, null, 2)}\n`, 'utf8');
+  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
   await fs.rename(temporary, filePath);
+}
+
+async function writeRegistry(filePath: string, registry: RegistryFile): Promise<void> {
+  await writeJsonAtomic(filePath, registry);
 }
 
 /** 读取登记处（验收/排障共用，不需要理解 worktree 内部结构）。 */
@@ -731,6 +738,7 @@ export function createNodeTaskWorkspaceLifecycle(
         taskId, sourceRoot, directory, branch, baseRef, baseCommit, retainRequested,
         state: 'active', createdAt: new Date().toISOString(),
         ...(input.workspace.delivery ? { delivery: input.workspace.delivery } : {}),
+        ...(input.referenceFiles !== undefined ? { referenceFiles: [...input.referenceFiles] } : {}),
       };
       await updateEntry(entry);
 
@@ -772,18 +780,29 @@ export function createNodeTaskWorkspaceLifecycle(
     executionEnvironment: TaskExecutionEnvironment
   ): TaskWorkspaceLease => {
     let current = entry;
-    let review: Promise<TaskDeliveryReview | null> | null = null;
+    let review: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
     let settlement: Promise<TaskWorkspaceSettlement> | null = null;
-    let postMortemReview: Promise<TaskDeliveryReview | null> | null = null;
+    let postMortemReview: Promise<TaskWorkspaceDeliveryReview | null> | null = null;
+    const withReferenceFiles = async (
+      result: TaskDeliveryReview,
+    ): Promise<TaskWorkspaceDeliveryReview> => {
+      if (current.referenceFiles === undefined) return result;
+      const audit: TaskDeliveryAuditRecord = {
+        ...result.audit,
+        referenceFiles: [...current.referenceFiles],
+      };
+      await writeJsonAtomic(result.auditPath, audit);
+      return { ...result, audit };
+    };
     const lease: TaskWorkspaceLease = {
       cwd: current.directory,
       branch: current.branch,
       baseCommit: current.baseCommit,
       executionEnvironment,
-      reviewDelivery: (): Promise<TaskDeliveryReview | null> => {
+      reviewDelivery: (): Promise<TaskWorkspaceDeliveryReview | null> => {
         if (!current.delivery) return Promise.resolve(null);
         review ??= mutate(async () => {
-          const result = await reviewDelivery({
+          const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
             baseCommit: current.baseCommit,
@@ -791,6 +810,7 @@ export function createNodeTaskWorkspaceLifecycle(
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'delivery.json'),
             executionEnvironment,
           });
+          const result = await withReferenceFiles(reviewed);
           current = { ...current, deliveryAudit: result.audit };
           await updateEntry(current);
           return result;
@@ -808,12 +828,12 @@ export function createNodeTaskWorkspaceLifecycle(
        *   审计文件落点，命令怎么跑、写范围怎么审必须只有一份实现 —— 否则两边会漂移。
        * why 不写登记项的 deliveryAudit：那是 G2 的位置；验尸是旁路，不能冒充 G2。
        */
-      postMortem: (): Promise<TaskDeliveryReview | null> => {
+      postMortem: (): Promise<TaskWorkspaceDeliveryReview | null> => {
         if (!current.delivery) return Promise.resolve(null);
         postMortemReview ??= mutate(async () => {
           // 工作区已回收（retain=false）⇒ 没有现场保存提交可审。
           if (!(await pathExists(current.directory))) return null;
-          return reviewDelivery({
+          const reviewed = await reviewDelivery({
             taskId: current.taskId,
             cwd: current.directory,
             baseCommit: current.baseCommit,
@@ -821,6 +841,7 @@ export function createNodeTaskWorkspaceLifecycle(
             auditPath: path.join(dataDir, 'task-artifacts', current.taskId, 'post-mortem.json'),
             executionEnvironment,
           });
+          return withReferenceFiles(reviewed);
         });
         return postMortemReview;
       },

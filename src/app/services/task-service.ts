@@ -3745,6 +3745,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         ...executionOptionsFor(task),
         cwd,
         executionEnvironment: lease?.executionEnvironment ?? {},
+        referenceFiles: task.referenceFiles,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -4844,6 +4845,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           taskId: task.id,
           sourceCwd,
           workspace: task.workspace,
+          ...(task.referenceFiles !== undefined ? { referenceFiles: task.referenceFiles } : {}),
         });
         recorder.step(task.id, '工作区已创建', `${workspaceLease.branch} @ ${workspaceLease.cwd}`);
       } catch (error) {
@@ -4897,6 +4899,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
           cwd,
           executionEnvironment: workspaceLease?.executionEnvironment ?? {},
           model: character.model ?? null,
+          referenceFiles: task.referenceFiles,
         })) {
           if (event.type === 'message') {
             roundOutput += event.text;
@@ -4985,6 +4988,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   缺省 = 不指定（`null` ⇒ adapter 一个旗标都不加，CLI 用自己的默认模型）。
         //   同一条任务从头到尾用同一个模型（首次执行与续段执行同一口径）。
         model: character.model ?? null,
+        referenceFiles: task.referenceFiles,
       })) {
         if (event.type === 'message') {
           output += event.text;
@@ -5163,6 +5167,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
         //   续段执行用同一个承接角色的档案模型（一条任务从头到尾一个模型）。
         //   ⚠️ 「模型绑定未生效」埋点**只在首次执行发**（每条任务最多一条），续段这一处不发。
         model: character.model ?? null,
+        referenceFiles: task.referenceFiles,
       })) {
         if (event.type === 'message') {
           output += event.text;
