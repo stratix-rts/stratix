@@ -25,6 +25,8 @@ interface Harness {
   readonly dir: string;
   readonly db: Database;
   readonly booted: BootedStratixService;
+  /** chdir 之前的进程 cwd（还原用 —— jest 会复用 worker 进程，cwd 泄漏会带偏下一个测试文件）。 */
+  readonly originCwd: string;
 }
 
 function instance(instanceId: string, root: string): ProjectInstanceView {
@@ -53,81 +55,108 @@ function project(dir: string, id: string): string {
   return root;
 }
 
+/**
+ * 建夹具：临时目录 + 真库 + 真 boot + 真执行环。
+ *
+ * ============ 为什么把进程 cwd 钉到临时目录（测试隔离，mission_1797015926361_5）============
+ *   「待分配」（角色没有归属实例）的派单，cwd 与项目契约块都来自**进程 cwd**
+ *   （boot.ts 的 `resolveDispatchRoot`：`resolveInstanceRoot(...) ?? nodeProcessCwd()`）。
+ *   而项目契约块是从 `<cwd>/.stratix` 读的 —— 于是**共享检出根目录下只要有 `.stratix/`，
+ *   这条用例就会拿到真实检出的项目块**，`expect(prompt).not.toContain('<stratix-project>')` 红。
+ *   （实测：cwd 含 `.stratix/project.json` + `.stratix/roster` ⇒ 1 红 4 绿；把 `.stratix` 挪走 ⇒ 5/5 绿。）
+ *
+ *   ⇒ 处置：夹具**自己** chdir 到自己的临时目录（该目录下没有 `.stratix` ⇒ 没有项目块），
+ *     断言一条都不放宽（`not.toContain('<stratix-project>')` 原样保留；`toBe(process.cwd())`
+ *     跟着 chdir 一起走 —— 两边都指临时目录，等式照样成立且更有意义）。
+ *   ⇒ 收尾必须**还原 cwd**：jest 会复用 worker 进程跑下一个测试文件，cwd 泄漏会把
+ *     依赖「cwd == 仓根」的文件（如 project-context-loader.test.ts 扫 `src/core`）带偏。
+ */
 async function makeHarness(
   transport: TaskTransportFactory,
 ): Promise<Harness> {
   resetBus();
+  const originCwd = process.cwd();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stratix-atlas-move-'));
-  const alpha = project(dir, 'alpha');
-  const beta = project(dir, 'beta');
-  const missing = path.join(dir, 'missing');
-  const registry = createInMemoryInstanceRegistry([
-    instance('wsp_alpha', alpha),
-    instance('wsp_beta', beta),
-    instance('wsp_missing', missing),
-  ]);
-  const db = new Database(path.join(dir, 'world.sqlite'));
-  await db.initialize();
-  ensureGameSaveTables(db);
-  ensureCharacterTasksTable(db);
-  upsertTask(db, {
-    id: 'task_history',
-    characterId: CHARACTER_ID,
-    prompt: '历史任务',
-    status: 'completed',
-    output: 'done',
-    createdAt: NOW,
-    startedAt: NOW,
-    endedAt: NOW,
-    instanceId: 'wsp_alpha',
-  });
-  upsertCharacters(db, [{
-    id: CHARACTER_ID,
-    name: '移动甲',
-    agentKind: 'claude-code',
-    persona: '认真干活',
-    level: 2,
-    exp: 30,
-    appearanceJson: null,
-    bodyType: null,
-    skinId: null,
-    externalSessionId: null,
-    contextEnabled: true,
-    createdAt: NOW,
-    instanceId: 'wsp_alpha',
-  }]);
-  upsertSessionRecord(db, {
-    id: 'session_history',
-    kind: 'character_chat',
-    title: '移动前会话',
-    participants: [CHARACTER_ID],
-    status: 'closed',
-    refId: null,
-    createdAt: NOW,
-    lastEventAt: NOW,
-    closedAt: NOW,
-    eventCount: 1,
-    instanceId: 'wsp_alpha',
-  });
-  ensureExpEventsTable(db);
-  db.prepare(
-    'INSERT INTO exp_events (character_id, delta, reason, level, created_at, instance_id) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(CHARACTER_ID, 7, 'task_completed', null, NOW, 'wsp_alpha');
-  const store = createStore();
-  const booted = bootStratixService({
-    db: db as unknown as SqliteDatabaseLike,
-    store,
-    instanceRegistry: registry,
-    dataDir: dir,
-    createTransport: transport,
-    detectAgents: false,
-    logger: () => undefined,
-  });
-  store.setState((state) => ({ ...state, activeInstanceId: 'wsp_alpha' }));
-  store.setDetectedAgents([{
-    kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null,
-  }]);
-  return { dir, db, booted };
+  // 钉 cwd 到本夹具的临时目录（realpath 归一 —— 与 nodeProcessCwd() 的口径一致，
+  // 保证 `options.cwd` 与 `process.cwd()` 是同一个绝对路径字符串）。
+  process.chdir(fs.realpathSync(dir));
+  try {
+    const alpha = project(dir, 'alpha');
+    const beta = project(dir, 'beta');
+    const missing = path.join(dir, 'missing');
+    const registry = createInMemoryInstanceRegistry([
+      instance('wsp_alpha', alpha),
+      instance('wsp_beta', beta),
+      instance('wsp_missing', missing),
+    ]);
+    const db = new Database(path.join(dir, 'world.sqlite'));
+    await db.initialize();
+    ensureGameSaveTables(db);
+    ensureCharacterTasksTable(db);
+    upsertTask(db, {
+      id: 'task_history',
+      characterId: CHARACTER_ID,
+      prompt: '历史任务',
+      status: 'completed',
+      output: 'done',
+      createdAt: NOW,
+      startedAt: NOW,
+      endedAt: NOW,
+      instanceId: 'wsp_alpha',
+    });
+    upsertCharacters(db, [{
+      id: CHARACTER_ID,
+      name: '移动甲',
+      agentKind: 'claude-code',
+      persona: '认真干活',
+      level: 2,
+      exp: 30,
+      appearanceJson: null,
+      bodyType: null,
+      skinId: null,
+      externalSessionId: null,
+      contextEnabled: true,
+      createdAt: NOW,
+      instanceId: 'wsp_alpha',
+    }]);
+    upsertSessionRecord(db, {
+      id: 'session_history',
+      kind: 'character_chat',
+      title: '移动前会话',
+      participants: [CHARACTER_ID],
+      status: 'closed',
+      refId: null,
+      createdAt: NOW,
+      lastEventAt: NOW,
+      closedAt: NOW,
+      eventCount: 1,
+      instanceId: 'wsp_alpha',
+    });
+    ensureExpEventsTable(db);
+    db.prepare(
+      'INSERT INTO exp_events (character_id, delta, reason, level, created_at, instance_id) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(CHARACTER_ID, 7, 'task_completed', null, NOW, 'wsp_alpha');
+    const store = createStore();
+    const booted = bootStratixService({
+      db: db as unknown as SqliteDatabaseLike,
+      store,
+      instanceRegistry: registry,
+      dataDir: dir,
+      createTransport: transport,
+      detectAgents: false,
+      logger: () => undefined,
+    });
+    store.setState((state) => ({ ...state, activeInstanceId: 'wsp_alpha' }));
+    store.setDetectedAgents([{
+      kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: null, path: null,
+    }]);
+    return { dir, db, booted, originCwd };
+  } catch (error) {
+    // 装配失败 ⇒ 还原 cwd 并清临时目录（否则 cwd 泄漏到下一个测试文件）。
+    process.chdir(originCwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function immediateFactory(calls: Array<{ prompt: string; options?: SpawnOptions }>): TaskTransportFactory {
@@ -153,6 +182,9 @@ async function waitFor(predicate: () => boolean, label: string): Promise<void> {
 }
 
 function cleanup(h: Harness): void {
+  // 先还原进程 cwd（jest 复用 worker 进程 —— cwd 泄漏会带偏下一个测试文件），
+  // 再停服务、关库、删临时目录（cwd 已在临时目录里时不能先删）。
+  process.chdir(h.originCwd);
   h.booted.stop();
   h.db.close();
   fs.rmSync(h.dir, { recursive: true, force: true });
@@ -322,6 +354,8 @@ describe('Atlas Agent 归属移动（真实 service 接线）', () => {
         () => h.booted.service.store.getState().tasks?.find((task) => task.id === unassigned?.id)?.status === 'completed',
         '待分配任务收尾',
       );
+      // 待分配 ⇒ cwd = 进程 cwd（夹具已 chdir 到本夹具的临时目录）；断言不放宽，
+      // 两边指的是同一个绝对路径（临时目录），且该目录下没有 `.stratix` ⇒ 没有项目块。
       expect(calls[1]?.options?.cwd).toBe(process.cwd());
       expect(calls[1]?.prompt).not.toContain('<stratix-project>');
       expect((await moves.move({ unitId: UNIT_ID, targetInstanceId: 'wsp_beta' }))).toMatchObject({
