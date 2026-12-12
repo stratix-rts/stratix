@@ -91,6 +91,7 @@ import { parseTaskArtifactsJson } from '../services/task-artifacts';
 import { taskFailureCode } from '../services/task-result';
 import { createProjectContextProvider } from '../services/project-context';
 import type {
+  TaskWorkspaceDeliveryReview,
   TaskWorkspaceLease,
   TaskWorkspaceLeaseRef,
   TaskWorkspaceLifecycle,
@@ -5838,5 +5839,119 @@ describe('steer（S2b）：竞态与托管工作区', () => {
     expect(postMortemCalls).toHaveLength(0);
     expect(h.store.getState().tasks![0]).toMatchObject({ status: 'completed' });
     expect(audits).toHaveLength(1);
+  });
+});
+
+// ============================================================================
+// 收尾证据完整性：类型耦合扫追加记录（task_1797118332506_1 回归）
+// ============================================================================
+
+describe('托管工作区收尾：交付证据完整性对耦合扫追加记录的判定', () => {
+  const verificationCommands = ['npm run typecheck', 'npx jest src/stratix-gateway --silent', 'git diff --check'];
+  const auditPath = '/tmp/fake-artifacts/task_1/gates/delivery.json';
+  const verificationRecord = (command: string, exitCode = 0) => ({
+    command,
+    cwd: '/tmp/fake-worktree',
+    exitCode,
+    timedOut: false,
+    durationMs: 1,
+    stdout: '',
+    stderr: '',
+  });
+
+  function makeReview(options: { contractRecords?: number; sweepExitCode?: number } = {}): TaskWorkspaceDeliveryReview {
+    const failed = (options.sweepExitCode ?? 0) !== 0;
+    const contractRecords = verificationCommands
+      .slice(0, options.contractRecords ?? verificationCommands.length)
+      .map((command) => verificationRecord(command));
+    const sweepRecord = {
+      ...verificationRecord('npx jest src/stratix-gateway --silent', options.sweepExitCode ?? 0),
+      kind: 'type-coupling-sweep',
+    };
+    return {
+      status: failed ? 'failed' : 'passed',
+      failureCode: failed ? 'verification_failed' : null,
+      auditPath,
+      audit: {
+        version: 1,
+        taskId: 'task_1',
+        status: failed ? 'failed' : 'passed',
+        failureCode: failed ? 'verification_failed' : null,
+        baseCommit: 'base-commit-1',
+        headCommit: 'head-commit-1',
+        changes: ['src/app/__tests__/task-service.test.ts'],
+        verificationCommands,
+        verification: [...contractRecords, sweepRecord],
+        writeScope: {
+          status: 'passed',
+          allowedPaths: ['src/app/__tests__/task-service.test.ts'],
+          forbiddenPaths: [],
+          violations: [],
+        },
+        auditPath,
+        startedAt: '2026-12-13T00:00:00.000Z',
+        endedAt: '2026-12-13T00:00:01.000Z',
+      },
+    };
+  }
+
+  async function runWithReview(review: TaskWorkspaceDeliveryReview) {
+    const settleInputs: TaskWorkspaceSettleInput[] = [];
+    const lifecycle: TaskWorkspaceLifecycle = {
+      prepare: async () => ({
+        cwd: '/tmp/fake-worktree',
+        branch: 'stratix/fake-task',
+        baseCommit: 'base-commit-1',
+        executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
+        reviewDelivery: async () => review,
+        settle: async (input: TaskWorkspaceSettleInput) => {
+          settleInputs.push(input);
+          return {
+            directory: '/tmp/fake-worktree',
+            branch: 'stratix/fake-task',
+            headCommit: 'head-commit-1',
+            retained: true,
+            artifactDirectory: '/tmp/fake-artifacts/task_1',
+          };
+        },
+      }),
+    };
+    const h = makeHarness({
+      scripts: [scripted({ type: 'done', exitCode: 0, text: '完成', sessionId: null })],
+      workspaceLifecycle: lifecycle,
+      cwdProvider: () => '/tmp/project-root',
+    });
+    const assigned = h.manager.assignTask({
+      characterId: 'ch-1',
+      prompt: '补回归钉子',
+      workspace: { branch: 'stratix/fake-task', retain: true },
+    })!;
+    await flush();
+    const task = h.store.getState().tasks!.find((entry) => entry.id === assigned.id)!;
+    return { task, settleInputs };
+  }
+
+  test('三条合同命令全绿 + 一条全绿耦合扫追加记录 ⇒ completed，不误判交付证据不完整', async () => {
+    const { task, settleInputs } = await runWithReview(makeReview());
+
+    expect(task.status).toBe('completed');
+    expect(task.output).not.toContain('交付证据不完整');
+    expect(settleInputs).toEqual([expect.objectContaining({ outcome: 'completed' })]);
+  });
+
+  test('耦合扫追加记录失败且 review 已 failed ⇒ 沿原失败救援路径收尾', async () => {
+    const { task, settleInputs } = await runWithReview(makeReview({ sweepExitCode: 1 }));
+
+    expect(task.status).toBe('failed');
+    expect(task.output).toContain('交付验证失败');
+    expect(task.output).toContain('exit=1');
+    expect(settleInputs).toEqual([expect.objectContaining({ outcome: 'failed' })]);
+  });
+
+  test('三条合同命令只回两条非 sweep 记录 ⇒ 追加记录不能补足漏跑，仍判交付证据不完整', async () => {
+    const { task } = await runWithReview(makeReview({ contractRecords: 2 }));
+
+    expect(task.status).toBe('failed');
+    expect(task.output).toContain('交付证据不完整');
   });
 });
