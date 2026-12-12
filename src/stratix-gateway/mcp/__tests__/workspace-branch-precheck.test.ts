@@ -1,6 +1,6 @@
 /**
- * 文件职责：**工作区分支的前置拒绝**（task_1797096446632_29）——
- *   派单受理前校验「指定分支已存在且没有该分支的可复用 worktree」⇒ 零副作用拒收
+ * 文件职责：**工作区分支的前置拒绝**（task_1797096446632_29；R2 判据修正 task_1797100435829_3）——
+ *   派单受理前校验「指定分支已存在」⇒ 零副作用拒收
  *   （invalid_arguments / 不建单、不派活、不动编组任务相位）；
  *   分支可用、或未显式指定分支（缺省 stratix/<task_id>）⇒ 行为逐字不变。
  * 输入：真实 core 运行时（createCoreRuntime + createStore）+ core 总线（emitCommand）；
@@ -89,7 +89,7 @@ describe('工作区分支的前置拒绝（task_1797096446632_29）', () => {
     stopRuntime();
   });
 
-  it('指定分支已存在且无可复用 worktree ⇒ 拒收（invalid_arguments），零副作用', async () => {
+  it('指定分支已存在 ⇒ 拒收（invalid_arguments），零副作用', async () => {
     const host = createCoreMcpHost({
       store,
       dispatch: emitCommand,
@@ -112,7 +112,39 @@ describe('工作区分支的前置拒绝（task_1797096446632_29）', () => {
     expect(thrown?.details?.branch).toBe('stratix/task_1797084819244_12');
     expect(String(thrown?.message)).toContain('分支');
     expect(String(thrown?.hint)).toContain('分支名');
+    expect(String(thrown?.hint)).toContain('git branch -D / 回收工作区');
     // 零副作用铁律：一条单都没建，编组任务相位原样未动。
+    expect(store.getState().tasks ?? []).toEqual([]);
+  });
+
+  it('R2：分支已存在 + 目录在盘 + 仅 retained 占用 ⇒ 拒收（零副作用）', async () => {
+    // 真机事故 2026-12-13 02:1x：旧口径只数 active 占用 ⇒ retained 的工作区被当「无主」⇒
+    //   前置校验放行 ⇒ 创建相位 `git worktree add -b` 秒败 ⇒ 任务落 failed。
+    const host = createCoreMcpHost({
+      store,
+      dispatch: emitCommand,
+      branchAvailability: async ({ branch }) => probeOf({
+        branch,
+        occupiedByTaskId: 'task_retained',
+        reason: `分支「${branch}」已存在，且由任务 task_retained 的工作区占用（state=retained）`,
+      }),
+    });
+
+    let thrown: McpToolError | null = null;
+    try {
+      await assignCall(host, {
+        character: 'ch_kimi',
+        prompt: '在保留态工作区占用的分支上干活',
+        workspace: { branch: 'stratix/task_1797099344179_1' },
+      });
+    } catch (error) {
+      thrown = error as McpToolError;
+    }
+    expect(thrown).toBeInstanceOf(McpToolError);
+    expect(thrown?.code).toBe('invalid_arguments');
+    expect(thrown?.details?.reason).toBe('branch_unavailable');
+    expect(thrown?.details?.occupiedByTaskId).toBe('task_retained');
+    expect(String(thrown?.message)).toContain('state=retained');
     expect(store.getState().tasks ?? []).toEqual([]);
   });
 

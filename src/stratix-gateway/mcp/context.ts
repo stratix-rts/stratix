@@ -77,7 +77,7 @@ export interface CoreMcpHostOptions {
   readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
   /**
    * **工作区分支可用性探针**（@since task_1797096446632_29）—— 接到 `host.branchAvailability`：
-   * 派单**受理前**据此做分支前置校验（指定分支已被占用 ⇒ 零副作用拒收）。
+   * 派单**受理前**据此做分支前置校验（指定分支已存在 ⇒ 零副作用拒收；R2 判据 @since task_1797100435829_3）。
    * 生产实现 = app 层 `probeBranchAvailability`（git + 工作区登记处的只读探针，
    * 见 app/services/task-workspace-lifecycle-node.ts）。
    * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。

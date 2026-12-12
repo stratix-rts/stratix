@@ -404,13 +404,23 @@ export interface TaskReferenceFileProbe {
  */
 export interface McpBranchAvailability {
   readonly branch: string;
-  /** 可用 = 可以受理这条派单（分支不存在，或分支上的工作区可复用）。 */
+  /**
+   * 可用 = 可以受理这条派单。
+   *
+   * R2 判据（@since task_1797100435829_3）：**分支不存在才可用** —— 分支已存在一律不可用
+   * （与创建行为一致：创建永远 `git worktree add -b <分支> <新路径>`，从不复用既有分支）。
+   */
   readonly available: boolean;
   /** 分支在仓库里已存在。 */
   readonly exists: boolean;
-  /** 该分支上的工作区可复用（活着的 worktree 且无在办任务占用）。 */
+  /**
+   * 信息位：该分支上是否挂着**无归属**的活工作区（可回收重建的迹象）。
+   *
+   * why 不再决定 available（R2）：旧口径「有可复用工作区就放行」是虚构判据 ——
+   *   真机事故 2026-12-13 02:1x：放行 ⇒ 创建相位 `git worktree add -b` 秒败 ⇒ 任务落 failed。
+   */
   readonly reusable: boolean;
-  /** 占用该分支的在办任务 id（没有就 null）。 */
+  /** 占用该分支的任务 id（登记处里**任何 state** 的那条；没有就 null）。 */
   readonly occupiedByTaskId: string | null;
   /** 人话原因（available=false 时给派单方看）。 */
   readonly reason: string | null;
@@ -469,7 +479,8 @@ export interface McpHost {
   readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
   /**
    * **工作区分支可用性探针**（@since task_1797096446632_29）—— 派单**受理前**的
-   * 分支前置校验用：指定分支已存在且没有可复用的工作区 ⇒ 零副作用拒收。
+   * 分支前置校验用：指定分支已存在 ⇒ 零副作用拒收（R2：与创建行为逐字一致，
+   * 不再区分「有没有可复用的工作区」）。
    *
    * why 是端口：分支占用要问 git（`refs/heads/<branch>` + `git worktree list`）与工作区登记处
    *   —— MCP 工具层零 fs / 零子进程（见本文件头纪律），问不到就不问。
@@ -478,6 +489,7 @@ export interface McpHost {
    *
    * 契约：
    *   - **只读** —— 探针不许建 worktree、不许改登记处（受理前零副作用）；
+   *   - 判据 = 分支不存在（`refs/heads/<branch>` 解析不出来）才可用；
    *   - 探不出来（不是 git 仓库 / git 不在）⇒ 回 `available: true`（放行）——
    *     工作区创建失败的**后果**由分类码 `workspace_unavailable` 兜住（任务 failed、编组任务不连带取消）；
    *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
