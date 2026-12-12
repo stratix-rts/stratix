@@ -138,6 +138,13 @@ export async function prepareWorktreeIgnoredFiles(sourceRoot: string, directory:
     }
   }
 
+  const enginePackage = path.join(directory, 'packages', 'task-engine');
+  const engineLink = path.join(directory, 'src', 'node_modules', '@stratix', 'task-engine');
+  if (await pathExists(enginePackage) && !(await pathExists(engineLink))) {
+    await fs.mkdir(path.dirname(engineLink), { recursive: true });
+    await fs.symlink('../../../packages/task-engine', engineLink, 'dir');
+  }
+
   const includeFile = path.join(sourceRoot, '.worktreeinclude');
   if (!(await pathExists(includeFile))) return;
   const text = await fs.readFile(includeFile, 'utf8');
