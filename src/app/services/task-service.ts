@@ -4265,7 +4265,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     if (review && (
       !settled.settlement || settled.settlement.error || !settled.settlement.artifactDirectory ||
       !review.auditPath || !review.audit.baseCommit || !review.audit.headCommit ||
-      review.audit.verification.length !== review.audit.verificationCommands.length
+      // 耦合扫（task_1797114243802_63）会把追加套件记录（kind='type-coupling-sweep'）并进 verification，
+      // 但它不是合同命令：完整性比对只数合同命令自身，追加记录不构成证据缺失。
+      // 事故 task_1797118332506_1：G2 passed、3 合同命令全绿，4≠3 裸长度比对误杀 delivery_evidence_incomplete。
+      review.audit.verification.filter((record) => (record as { kind?: string }).kind !== 'type-coupling-sweep').length !==
+        review.audit.verificationCommands.length
     )) {
       manager.failTask(
         task.id,
