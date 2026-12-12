@@ -5,6 +5,9 @@
  * 禁止事项：不引入真实 core 依赖 —— 本用例只关心注册表这一层。
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+
 import { createStore } from '../../../core/store';
 import { createCoreMcpHost } from '../context';
 import { ATLAS_COPILOT_MCP_TOOL_NAMES, createAtlasCopilotMcpServer } from '../copilot';
@@ -61,7 +64,7 @@ describe('MCP 工具注册表', () => {
     expect(registry.listTools().map((tool) => tool.name)).toEqual(registered);
   });
 
-  it('工具面按清单位次返回（五十件，顺序固定）', () => {
+  it('工具面按清单位次返回（五十七件，顺序固定）', () => {
     const registry = buildToolRegistry(DEFAULT_MCP_TOOLS);
     expect(registry.listTools().map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot', // §2.1
@@ -74,6 +77,8 @@ describe('MCP 工具注册表', () => {
       'stratix_task_wait',
       'stratix_task_cancel', //    §2.4
       'stratix_task_steer', //   §2.44（mission_1797008960193_18 S3：运行中追加指令）
+      'stratix_task_approve', // §2.46（mission_1796679285548_11：批准待批准的执行计划）
+      'stratix_task_reject', //  §2.47（mission_1796679285548_11：驳回待批准的执行计划）
       'stratix_mission_create', // §2.5
       'stratix_mission_decompose', // §2.21（task_201_03：位次插在 create 与 status 之间）
       'stratix_mission_status', // §2.6
@@ -81,6 +86,7 @@ describe('MCP 工具注册表', () => {
       'stratix_mission_confirm', //  §2.14（mission 域写面：放行待确认的编组任务）
       'stratix_mission_cancel', //   §2.15（mission 域写面：撤掉没开工的编组任务）
       'stratix_mission_complete',
+      'stratix_mission_halt', //  §2.45（mission_1796679285548_11：通用叫停 —— 任意非终态 → cancelled 留墓碑）
       'stratix_chat_send', //      §2.7
       'stratix_mission_ready',
       'stratix_copilot_status',
@@ -114,7 +120,31 @@ describe('MCP 工具注册表', () => {
       'stratix_program_create', //    §2.41（SAC W4 program 编组：建档）
       'stratix_program_get', //       §2.42（SAC W4 program 编组：只读快照 + 叶子列表）
       'stratix_program_advance', //   §2.43（SAC W4 program 编组：聚合推进一轮）
+      'stratix_camera_enter_overview', // §2.48（mission_1796679285548_11：相机域新开 —— 进总览）
+      'stratix_camera_exit_overview', //  §2.49（mission_1796679285548_11：退出总览回战场）
+      'stratix_camera_center', //         §2.50（mission_1796679285548_11：镜头对到世界坐标）
+      'stratix_camera_focus_unit', //     §2.51（mission_1796679285548_11：镜头对到某个单位）
     ]);
+  });
+
+  it('docs/MCP-SPEC.md 的注册工具矩阵与 DEFAULT_MCP_TOOLS 逐行一致', () => {
+    const doc = fs.readFileSync(
+      path.resolve(__dirname, '..', '..', '..', '..', 'docs', 'MCP-SPEC.md'),
+      'utf8',
+    );
+    const match = doc.match(
+      /<!-- MCP-TOOL-MATRIX:START -->\n([\s\S]*?)\n<!-- MCP-TOOL-MATRIX:END -->/,
+    );
+    expect(match).not.toBeNull();
+    const tools = buildToolRegistry(DEFAULT_MCP_TOOLS).listTools();
+    const expected = [
+      '| 位次 | MCP 工具 | 域 | 动作 | 排序位 | 读写 |',
+      '|---:|---|---|---|---:|---|',
+      ...tools.map((tool, index) =>
+        `| ${index + 1} | \`${tool.name}\` | ${tool.domain ?? '—'} | ${tool.verb ?? '—'} | ${tool.order ?? '—'} | ${tool.readOnly ? '只读' : '写'} |`
+      ),
+    ];
+    expect(match?.[1].split('\n')).toEqual(expected);
   });
 
   it('拆解工具插在 create 与 status 之间（mission 域聚拢，既有工具相对次序不变）', () => {

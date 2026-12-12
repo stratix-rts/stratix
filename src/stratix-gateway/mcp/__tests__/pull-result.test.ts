@@ -174,9 +174,11 @@ const QUESTION_ARGS = { task_id: TASK, question: '用哪个分支？', blocking:
 // ============================================================================
 
 describe('worker 协议：登记与 inputSchema（契约面）', () => {
-  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4 的追加）；都是写工具、task 域', () => {
+  it('三件都在 B04 段末尾（位次 29.9 / 29.91 / 29.92，排在 heartbeat 之后；其后只有 C08 / E15 / W4 与相机域的追加）；都是写工具、task 域', () => {
     const names = DEFAULT_MCP_TOOLS.map((tool) => tool.name);
-    expect(names.slice(-11)).toEqual([
+    // mission_1796679285548_11 首批在清单末尾追加了相机四件（排序位 30–30.3）
+    //   ⇒ B04 收尾段往后挪四位，段内相对次序不变。
+    expect(names.slice(-15)).toEqual([
       'stratix_task_heartbeat',
       'stratix_task_complete',
       'stratix_task_fail',
@@ -188,6 +190,10 @@ describe('worker 协议：登记与 inputSchema（契约面）', () => {
       'stratix_program_create', // §2.41–§2.43（SAC W4）：按排序位 29.97–29.99 追加在 goal 段之后
       'stratix_program_get',
       'stratix_program_advance',
+      'stratix_camera_enter_overview', // §2.48–§2.51（mission_1796679285548_11 首批：相机域四件，排序位 30–30.3）
+      'stratix_camera_exit_overview',
+      'stratix_camera_center',
+      'stratix_camera_focus_unit',
     ]);
     // 位次是 JS 数：29.10 就是 29.1（会排到 29.2 之前）⇒ 29.9 之后用 29.91 / 29.92。
     expect([taskCompleteTool.order, taskFailTool.order, taskQuestionTool.order]).toEqual([29.9, 29.91, 29.92]);

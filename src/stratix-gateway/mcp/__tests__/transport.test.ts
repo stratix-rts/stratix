@@ -78,8 +78,9 @@ describe('MCP 传输层', () => {
     });
 
     const body = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    // 五十件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
-    // W4 追加三件 program 工具、S3 追加一件 task_steer）。
+    // 五十七件工具，按清单位次（顺序写在工具自己的 order 字段里，与注册顺序无关；E15 追加三件 goal 工具、
+    // W4 追加三件 program 工具、S3 追加一件 task_steer、mission_1796679285548_11 首批追加七件
+    // —— 通用叫停 / 审批两件 / 相机四件）。
     expect(body.result.tools.map((tool) => tool.name)).toEqual([
       'stratix_world_snapshot',
       'stratix_driver_status',
@@ -91,6 +92,8 @@ describe('MCP 传输层', () => {
       'stratix_task_wait',
       'stratix_task_cancel',
       'stratix_task_steer',
+      'stratix_task_approve', // mission_1796679285548_11
+      'stratix_task_reject', //  mission_1796679285548_11
       'stratix_mission_create',
       'stratix_mission_decompose',
       'stratix_mission_status',
@@ -98,6 +101,7 @@ describe('MCP 传输层', () => {
       'stratix_mission_confirm',
       'stratix_mission_cancel',
       'stratix_mission_complete',
+      'stratix_mission_halt', // mission_1796679285548_11（通用叫停）
       'stratix_chat_send',
       'stratix_mission_ready',
       'stratix_copilot_status',
@@ -131,6 +135,10 @@ describe('MCP 传输层', () => {
       'stratix_program_create', // SAC W4：program 编组三件（29.97–29.99）
       'stratix_program_get',
       'stratix_program_advance',
+      'stratix_camera_enter_overview', // mission_1796679285548_11（相机四件）
+      'stratix_camera_exit_overview',
+      'stratix_camera_center',
+      'stratix_camera_focus_unit',
     ]);
   });
 

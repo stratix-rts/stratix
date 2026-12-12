@@ -21,9 +21,9 @@ agent 那一侧能用的只有 MCP 工具面（`src/stratix-gateway/mcp/tools/*.
 
 ## 现状
 
-COVERED 20 / UI_ONLY 16 / GAP 12（共 48 条 HudCommand，2026-12-12 实测：mission_1797008960193_18 S3 —— 新增 `task.steer`）
+COVERED 26 / UI_ONLY 16 / GAP 6（共 48 条 HudCommand，2026-12-12 实测：mission_1796679285548_11 首批 —— 通用叫停 / 审批 / 相机四条）
 
-- 12 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`，补齐之前界面能做、agent 做不了的就是这 12 件。
+- 6 条 GAP 全部挂在后续编组任务 `mission_1796679285548_11`（次批：`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`），补齐之前界面能做、agent 做不了的就是这 6 件。
 - 统计行由测试按账本现算并比对；账本一变，这一行与下面的矩阵表必须跟着变。
 
 ## 矩阵
@@ -31,7 +31,7 @@ COVERED 20 / UI_ONLY 16 / GAP 12（共 48 条 HudCommand，2026-12-12 实测：m
 表由账本生成，**不要手改**。在仓库根目录跑下面这条命令，把输出原样贴到表头下面（`tsx` 是仓内已有的依赖）：
 
 ```bash
-env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PARITY_LEDGER } from './src/architecture/command-parity-ledger'; for (const e of COMMAND_PARITY_LEDGER) console.log('| \`' + e.command + '\` | ' + e.status + ' | ' + (e.tool ? '\`' + e.tool + '\`' : '—') + ' | ' + (e.followUp ?? '—') + ' | ' + (e.reason ?? '—') + ' |');"
+env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PARITY_LEDGER } from './src/architecture/command-parity-ledger'; console.log('|---|---|---|---|---|'); for (const e of COMMAND_PARITY_LEDGER) console.log('| \`' + e.command + '\` | ' + e.status + ' | ' + (e.tool ? '\`' + e.tool + '\`' : '—') + ' | ' + (e.followUp ?? '—') + ' | ' + (e.reason ?? '—') + ' |');"
 ```
 
 | 命令 | 状态 | MCP 工具 | 后续单 | 说明 |
@@ -40,7 +40,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `mission.assign` | COVERED | `stratix_mission_create` | — | — |
 | `mission.confirm` | COVERED | `stratix_mission_confirm` | — | — |
 | `mission.remove` | COVERED | `stratix_mission_cancel` | — | — |
-| `mission.cancel` | COVERED | `stratix_mission_cancel` | — | 只对「running 且挂着未通过需求门」的编组任务开放放弃出口（mission_1796698998842_32 R1）；通用的叫停（任意非终态 → cancelled，留墓碑）仍只在界面，后续见 mission_1796679285548_11。 |
+| `mission.cancel` | COVERED | `stratix_mission_halt` | — | 通用叫停（任意非终态 → cancelled，留墓碑）由 stratix_mission_halt 提供（mission_1796679285548_11）；stratix_mission_cancel 的「撤掉」路径与两条窄口（需求门放弃出口 / 挂载结清释放口）派的是同一条 mission.cancel。 |
 | `mission.checkpoint` | COVERED | `stratix_mission_checkpoint` | — | — |
 | `mission.decompose` | COVERED | `stratix_mission_decompose` | — | — |
 | `mission.complete` | COVERED | `stratix_mission_complete` | — | — |
@@ -53,6 +53,12 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `task.assign` | COVERED | `stratix_task_assign` | — | — |
 | `task.cancel` | COVERED | `stratix_task_cancel` | — | — |
 | `task.steer` | COVERED | `stratix_task_steer` | — | — |
+| `task.approve` | COVERED | `stratix_task_approve` | — | — |
+| `task.reject` | COVERED | `stratix_task_reject` | — | — |
+| `camera.overview` | COVERED | `stratix_camera_enter_overview` | — | — |
+| `camera.exit-overview` | COVERED | `stratix_camera_exit_overview` | — | — |
+| `camera.center` | COVERED | `stratix_camera_center` | — | — |
+| `unit.focus` | COVERED | `stratix_camera_focus_unit` | — | — |
 | `session.interrupt` | COVERED | `stratix_session_interrupt` | — | — |
 | `session.resume` | COVERED | `stratix_session_resume` | — | — |
 | `session.fork` | COVERED | `stratix_session_fork` | — | — |
@@ -72,16 +78,10 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 | `project.enter` | UI_ONLY | — | — | MCP 不持有「当前项目」视图态，各工具显式传 instance。 |
 | `project.exit` | UI_ONLY | — | — | MCP 不持有「当前项目」视图态，各工具显式传 instance。 |
 | `chat.send` | UI_ONLY | — | — | 发往外部会话（link）的消息由人在界面发起；agent 对外发送需 owner 明确授权，未开放。 |
-| `task.approve` | GAP | — | mission_1796679285548_11 | 审批待批准的角色任务，目前只有界面能点。 |
-| `task.reject` | GAP | — | mission_1796679285548_11 | 驳回待批准的角色任务，目前只有界面能点。 |
 | `unit.move` | GAP | — | mission_1796679285548_11 | 移动单位的世界位置，MCP 无工具。 |
 | `unit.group.assign` | GAP | — | mission_1796679285548_11 | 把单位编入编组，MCP 无工具。 |
 | `unit.group.recall` | GAP | — | mission_1796679285548_11 | 把编组召回，MCP 无工具。 |
 | `unit.select` | GAP | — | mission_1796679285548_11 | 选择单位（unit.move 的输入），MCP 无工具。 |
-| `unit.focus` | GAP | — | mission_1796679285548_11 | 把镜头对到某个单位；截图型 agent 需要。 |
-| `camera.center` | GAP | — | mission_1796679285548_11 | 把镜头对到世界点；截图型 agent 需要。 |
-| `camera.overview` | GAP | — | mission_1796679285548_11 | 进入全局总览；截图型 agent 需要。 |
-| `camera.exit-overview` | GAP | — | mission_1796679285548_11 | 退出总览回战场（界面自 wave 2a 起已有），MCP 无工具。 |
 | `pipeline.start` | GAP | — | mission_1796679285548_11 | 启动一条流水线，MCP 无工具。 |
 | `character.appearance.update` | GAP | — | mission_1796679285548_11 | 改角色外观；stratix_character_edit 不含外观。 |
 
@@ -100,8 +100,8 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 
 ## 双向都没有的命令
 
-- 目前没有。K1 时唯一一条双向都缺的 `mission.complete`（关单）已由 K2 补上：`HudCommand.mission.complete` + MCP 工具 `stratix_mission_complete`（`docs/MCP-SPEC.md` §2.22），登记在上面的矩阵里（COVERED，计入共 47 条）。
-- 关单的常规路径仍是「挂了 `mission_id` 的角色任务 completed 自动收尾」；`mission.complete` 只是给没有挂角色任务的编组任务（纯文档单、人工推进的单）补的出口，两条路走 core 的同一个 `completeMission`（聚合验收门不因人工关单放宽）。
+- 目前没有。K1 时唯一一条双向都缺的 `mission.complete`（关单）已由 K2 补上：`HudCommand.mission.complete` + MCP 工具 `stratix_mission_complete`（`docs/MCP-SPEC.md` §2.22），登记在上面的矩阵里（COVERED，计入共 48 条）。
+- 挂了 `mission_id` 的角色任务 completed 会把编组任务推进到 `awaiting_review`；父会话复核后再用 `stratix_mission_complete` 显式关单。没有挂角色任务的编组任务（纯文档单、人工推进的单）也走同一工具，两条路都由 core 的 `completeMission` 裁决（聚合验收门不因人工关单放宽）。
 
 ## 维护规则
 
@@ -111,4 +111,7 @@ env PATH="$(mise where node@23.11.1)/bin:$PATH" npx tsx -e "import { COMMAND_PAR
 
 ## 后续
 
-- `mission.cancel`（mission_1796698998842_32 R1）这次只补了「需求门卡住」这一种情形：running 的编组任务挂着未通过的需求门时，`stratix_mission_cancel` 可以放弃它（转 `cancelled`、留墓碑）。通用的叫停 —— 没挂门、或门已通过的任意非终态任务 —— 仍只在界面，继续挂在 `mission_1796679285548_11`。
+- **通用的叫停已补齐**（mission_1796679285548_11 首批）：`stratix_mission_halt` 派 core 既有的 `mission.cancel`，任意非终态相位（draft / pending / running / awaiting_review）→ `cancelled` 留终态墓碑 —— 与界面顶栏「停止任务」同一个动作。`stratix_mission_cancel` 的语义**一个字没动**（它仍是「撤掉没开工的」+ 两条窄口：需求门放弃出口 / 挂载结清释放口）。账本的 `mission.cancel` 行按本批要求指向新工具 `stratix_mission_halt`。
+- **审批已补齐**：`stratix_task_approve` / `stratix_task_reject` 派 core 既有的 `task.approve` / `task.reject`（awaiting_approval → running / failed）。
+- **相机四条已补齐**：`stratix_camera_enter_overview` / `stratix_camera_exit_overview` / `stratix_camera_center` / `stratix_camera_focus_unit` 派 core 既有的 `camera.overview` / `camera.exit-overview` / `camera.center` / `unit.focus`（core 转发同名 WorldEvent，世界层落位）。
+- **剩下的 6 条 GAP**（`unit.move` / `unit.group.assign` / `unit.group.recall` / `unit.select` / `pipeline.start` / `character.appearance.update`）仍在 `mission_1796679285548_11` 的次批里。
