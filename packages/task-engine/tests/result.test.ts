@@ -2,6 +2,7 @@ import {
   EMPTY_TASK_RESULT_CHANGES,
   taskFailureCode,
   taskVerificationCounts,
+  WORKSPACE_UNAVAILABLE_FAILURE_CODE,
   type TaskResultEnvelope,
 } from '@stratix/task-engine';
 
@@ -102,5 +103,51 @@ describe('task result envelope', () => {
     // 顺序无歧义：两个前缀互不为前缀、匹配锚定串首 ⇒ 表内次序不影响判定。
     expect(taskFailureCode({ status: 'failed', output: '重启中断：x' })).toBe('restart_interrupted');
     expect(taskFailureCode({ status: 'failed', output: '已中断：x' })).toBe('aborted');
+  });
+
+  // task_1797096446632_29：工作区创建失败（基础设施相位）要有自己的失败分类码。
+  it('maps the workspace creation prefix to workspace_unavailable', () => {
+    // app 侧写入失败 output 时用的人话前缀（前缀即判据）。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '隔离工作区创建失败：fatal: a branch named \'stratix/task_x\' already exists',
+    })).toBe('workspace_unavailable');
+    // 尾部追加现场信息不破坏判定（与 restart_interrupted 同款纪律）。
+    expect(taskFailureCode({
+      status: 'failed',
+      output: '隔离工作区创建失败：工作区/分支已被并行任务 task_y 占用：stratix/task_x',
+    })).toBe('workspace_unavailable');
+    // 常量与表里的码逐字一致（别处引的是常量，不是另一份字面量）。
+    expect(WORKSPACE_UNAVAILABLE_FAILURE_CODE).toBe('workspace_unavailable');
+  });
+
+  it('keeps the workspace prefix order-safe against every other prefix', () => {
+    // 判据锚定在串首且带「：」⇒ 两个前缀要同时命中，必须互为前缀（其中一个是另一个的前缀）。
+    // 这里逐条钉住：新前缀与既有前缀**互不为前缀** ⇒ 表内次序不影响判定。
+    const otherPrefixes = [
+      '写范围越界',
+      '交付验证失败',
+      '交付证据不完整',
+      '空闲超时',
+      '输出预算耗尽',
+      'CLI 拉起失败',
+      '执行超时',
+      'CLI 异常退出',
+      'CLI 报错',
+      '重启中断',
+      '已中断',
+    ];
+    const workspace = '隔离工作区创建失败';
+    for (const prefix of otherPrefixes) {
+      expect(workspace.startsWith(prefix)).toBe(false);
+      expect(prefix.startsWith(workspace)).toBe(false);
+      // 顺序无关的实证：既有前缀仍判各自的码。
+      expect(taskFailureCode({ status: 'failed', output: `${prefix}：x` })).not.toBe('workspace_unavailable');
+    }
+    // 新前缀也不该被别的前缀抢走（表内次序无关）。
+    expect(taskFailureCode({ status: 'failed', output: '隔离工作区创建失败：x' }))
+      .toBe('workspace_unavailable');
+    // 没带前缀的普通失败仍是泛化码（不放宽既有口径）。
+    expect(taskFailureCode({ status: 'failed', output: '工作区创建失败但没带前缀' })).toBe('task_failed');
   });
 });

@@ -197,6 +197,8 @@
  *   transport 一结束（done / error / 流结束 / 抛错）就调 endPullTaskRound —— 回合结束规则从此有调用方。
  */
 
+import { missionDispositionForTaskFailure, taskFailureCode } from '@stratix/task-engine';
+
 import { emitWorldEvent, onWorldEvent } from '../../core/bus';
 import { personaPlanFirst } from '../../core/character/persona';
 import { filterInstanceScope } from '../../core/project/entity-scope';
@@ -1711,6 +1713,21 @@ export interface TaskServiceDeps {
    * 且 record.missionId 非空时调用；组合根分别接 completeMission / cancelMission。
    */
   readonly onMissionSettled?: (record: TaskPersistRecord) => void;
+  /**
+   * **基础设施相位失败的编组回报**（@since task_1797096446632_29；缺省不回报）。
+   *
+   * why 单开一个口（而不是复用 onMissionSettled）：onMissionSettled 的语义是
+   *   「任务终态 ⇒ 编组任务落相位」（completed ⇒ 待复核 / failed ⇒ 中止）——
+   *   而基础设施相位失败（工作区创建失败）**不落任何相位**：编组任务留在原相位。
+   *   复用那个口就得给它塞一个「别取消」的约定 —— 组合根（main-entry.ts）读不懂就会照旧取消。
+   *   分开两个口 ⇒ 「不动编组相位」这件事由**本服务**裁决（判据只有一份：
+   *   @stratix/task-engine 的 missionDispositionForTaskFailure），组合根只负责留痕。
+   *
+   * 组合根接法：service 侧接 mission-report 的 hold 分支（写检查点 + Notice）；
+   *   没接这个口的宿主 ⇒ 编组任务同样不被取消（因为压根不走 onMissionSettled），
+   *   只是少了检查点那一行留痕。
+   */
+  readonly onMissionInfrastructureFailure?: (record: TaskPersistRecord) => void;
   /** 追加指令的审计口（steer S2，缺省不记）：每受理一条调一次；抛错只记日志。 */
   readonly onTaskSteer?: (entry: TaskSteerAuditEntry) => void;
   /**
@@ -4286,7 +4303,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     if (record.missionId) {
       const missionId = record.missionId;
-      if (deps.onMissionSettled) {
+      // ── 编组处置分流（@since task_1797096446632_29）──
+      // 判据只有一份：@stratix/task-engine 的 missionDispositionForTaskFailure
+      //   （分类码由 taskFailureCode 从失败输出的人话前缀推出）。
+      // `hold` = 基础设施相位失败（工作区创建失败）⇒ **不**走 onMissionSettled
+      //   （那个口的语义是「failed ⇒ 编组任务中止」）⇒ 编组任务留在原相位，不被连带取消。
+      // 其余失败（worker 干砸了）⇒ 口径逐字不变：照旧中止。
+      const failureCode = taskFailureCode({ status: record.status, output: record.output });
+      const disposition = missionDispositionForTaskFailure(failureCode);
+      if (disposition === 'hold') {
+        if (deps.onMissionInfrastructureFailure) {
+          try {
+            deps.onMissionInfrastructureFailure(record);
+          } catch (error) {
+            logger(
+              `[task-service] 基础设施失败留痕抛错（${record.id}/${missionId}）：${describe(error)}`
+            );
+          }
+        }
+        logger(
+          `[task-service] 基础设施相位失败（${failureCode ?? 'unknown'}）：任务 ${record.id} 落 failed，` +
+            `编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`
+        );
+      } else if (deps.onMissionSettled) {
         try {
           deps.onMissionSettled(record);
         } catch (error) {
@@ -4301,7 +4340,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
             level: record.status === 'completed' ? 'info' : 'warn',
             text: record.status === 'completed'
               ? '角色任务已完成，已回报关联 mission'
-              : '角色任务失败，关联 mission 按中止收尾',
+              : disposition === 'hold'
+                ? '角色任务因基础设施相位失败（工作区创建失败）落 failed —— 关联 mission **不连带中止**（留在原相位，可重派）'
+                : '角色任务失败，关联 mission 按中止收尾',
             createdAt: at,
             expiresAt: at + NOTICE_TTL_MS,
             source: 'app/task-service',

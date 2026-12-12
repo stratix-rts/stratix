@@ -10,6 +10,7 @@ import {
   type MissionView,
   type ProjectInstanceId,
 } from './types';
+import { WORKSPACE_UNAVAILABLE_FAILURE_CODE } from './result';
 
 export type MissionErrorCode = 'illegal-transition';
 
@@ -82,6 +83,47 @@ function move(
 }
 
 export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables', 'constraints'] as const;
+
+/**
+ * 任务失败 → 编组任务的**处置**（@since task_1797096446632_29）。
+ *
+ * - `abort` —— **既有口径**（逐字不变）：任务 failed ⇒ 编组任务 cancelled（中止语义）。
+ *   判据 = 失败分类码不在 hold 名单里；worker 干砸了（含交付门不过、CLI 报错、超时…）都走这条。
+ * - `hold` —— **基础设施相位失败**：任务如实落 failed，但**不**把编组任务打成 cancelled ——
+ *   编组任务留在原相位（可重派 / 等上层重试）。理由：工作区（git worktree）建不出来是
+ *   「干活的地方没腾出来」，不是「这单做砸了」；连带 cancel 会把同编组下**已完成待复核**的
+ *   任务一并打死（真机事故 2026-12-12 22:5x：任务因 `git worktree add -b` 失败即落 failed，
+ *   编组任务 mission_1797084794236_11 被连带打成 cancelled，而它下面的 R5 任务已完成待复核）。
+ *
+ * why 分类码由 result.ts 的前缀表给出（人话前缀 → 机器码）：本函数**只读分类码**，
+ * 不自己认人话、不自己判前缀 —— 判据只有一份（`taskFailureCode`）。
+ *
+ * why 相位词表不变：`hold` 不是新相位 —— 编组任务**不动**（留在原相位），只是**不**触发
+ * 那条 failed → cancelled 的转移。检查点 / 审计由上层写（写明「基础设施相位失败，不连带 cancel」）。
+ */
+export type MissionTaskFailureDisposition = 'abort' | 'hold';
+
+/**
+ * 触发 `hold` 的失败分类码名单。
+ *
+ * why 是名单不是单条 if：往后还会有别的基础设施相位失败（磁盘满、凭据过期…），
+ * 名单是它们的唯一登记处 —— 判据仍然只有 `taskFailureCode` 一份。
+ */
+const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
+  WORKSPACE_UNAVAILABLE_FAILURE_CODE,
+]);
+
+/**
+ * 编组任务对一次任务失败的处置（@since task_1797096446632_29）。
+ *
+ * @param failureCode 失败分类码（`taskFailureCode(...)` 的结果）；null / 未知码 ⇒ `abort`（既有口径）。
+ */
+export function missionDispositionForTaskFailure(
+  failureCode: string | null
+): MissionTaskFailureDisposition {
+  if (failureCode === null) return 'abort';
+  return HOLD_ON_TASK_FAILURE_CODES.has(failureCode) ? 'hold' : 'abort';
+}
 
 export function normalizeBrief(brief: MissionBrief | undefined): MissionBrief | undefined {
   if (!brief) return undefined;

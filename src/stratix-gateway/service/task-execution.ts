@@ -370,6 +370,12 @@ export function createServiceTaskExecution(deps: ServiceTaskExecutionDeps): Task
     sessions: deps.sessions,
     onTaskSettled: deps.onTaskSettled,
     onMissionSettled: deps.onMissionSettled,
+    // 基础设施相位失败的编组留痕（@since task_1797096446632_29）：工作区创建失败 ⇒
+    //   任务如实 failed，但**不**把编组任务打成 cancelled（留在原相位，可重派）。
+    //   给了才传（缺省 ⇒ 组合根自己接默认实现，见 stratix-service.ts）。
+    ...(deps.onMissionInfrastructureFailure
+      ? { onMissionInfrastructureFailure: deps.onMissionInfrastructureFailure }
+      : {}),
     // 编组任务存在性读口（@since v3.8 / task_143）：任务收尾时标出"回报落空"，
     //   让 mission_run 会话的收尾原因如实写明（回报去向可追踪）。
     missionExists: deps.missionExists,

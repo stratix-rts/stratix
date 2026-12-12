@@ -121,7 +121,7 @@ import {
   type WorldEvent,
 } from '../../core/types';
 
-import { settleMissionFromTaskReport } from './mission-report';
+import { holdMissionForInfrastructureFailure, settleMissionFromTaskReport } from './mission-report';
 import type { ServiceStorage } from './storage';
 import { createServiceTaskExecution, type ServiceTaskExecutionPorts } from './task-execution';
 
@@ -633,6 +633,31 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
               status: record.status,
               missionId: record.missionId ?? null,
               // 输出全文：需求门裁定（围栏代码块）写在交付里，任务收尾据此解析。
+              output: record.output,
+            }
+          );
+        }),
+      // 基础设施相位失败的编组留痕（@since task_1797096446632_29）：
+      //   工作区创建失败（失败分类码 workspace_unavailable）⇒ 任务如实 failed，
+      //   但**不**把编组任务打成 cancelled（留在原相位，可重派）。
+      //   why 单开一个口：onMissionSettled 的语义是「任务终态 ⇒ 编组任务落相位」，
+      //   而这一档**不落任何相位** —— 判据（哪些失败码属于基础设施相位）由 @stratix/task-engine
+      //   的 missionDispositionForTaskFailure 一份给出，task-service 负责分流。
+      //   留痕 = 编组任务上的**检查点** + Notice（绝不静默）。
+      onMissionInfrastructureFailure:
+        options.taskExecution.onMissionInfrastructureFailure ??
+        ((record) => {
+          holdMissionForInfrastructureFailure(
+            {
+              store,
+              mission,
+              logger: warn,
+              ...(options.requirementGates ? { requirementGates: options.requirementGates } : {}),
+            },
+            {
+              taskId: record.id,
+              status: record.status,
+              missionId: record.missionId ?? null,
               output: record.output,
             }
           );

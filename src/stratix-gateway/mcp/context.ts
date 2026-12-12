@@ -52,7 +52,7 @@ import type {
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
 
-import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
+import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpBranchAvailability, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
 
 
 export interface CoreMcpHostOptions {
@@ -75,6 +75,17 @@ export interface CoreMcpHostOptions {
    * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环的宿主）。
    */
   readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
+  /**
+   * **工作区分支可用性探针**（@since task_1797096446632_29）—— 接到 `host.branchAvailability`：
+   * 派单**受理前**据此做分支前置校验（指定分支已被占用 ⇒ 零副作用拒收）。
+   * 生产实现 = app 层 `probeBranchAvailability`（git + 工作区登记处的只读探针，
+   * 见 app/services/task-workspace-lifecycle-node.ts）。
+   * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环 / 没有 git 的宿主）。
+   */
+  readonly branchAvailability?: (input: {
+    readonly branch: string;
+    readonly characterId?: string;
+  }) => Promise<McpBranchAvailability>;
   /**
    * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
    * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
@@ -319,6 +330,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     // 熔断快照读口（@since task_1797090875678_1）：没给就不挂这个键 —— 派单受理前的
     //   熔断前置拒绝据此缺席（没有执行环的宿主：派单行为逐字不变）。
     ...(options.rateLimitSnapshot ? { rateLimitSnapshot: options.rateLimitSnapshot } : {}),
+    // 分支可用性探针（@since task_1797096446632_29）：派单受理前的分支前置校验据此生效
+    //   （指定分支已被占用 ⇒ 零副作用拒收）；没给就不挂这个键 —— 派单行为逐字不变。
+    ...(options.branchAvailability ? { branchAvailability: options.branchAvailability } : {}),
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),

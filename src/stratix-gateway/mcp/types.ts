@@ -396,6 +396,26 @@ export interface TaskReferenceFileProbe {
   readonly probe: (files: readonly string[]) => TaskReferenceFileProbeResult;
 }
 
+/**
+ * 分支可用性探针的结果（@since task_1797096446632_29）—— 派单受理前的前置校验用。
+ *
+ * why 带这么多字段：拒收时要把**为什么**拒说清楚（分支被谁占着 / 只是分支名被占了），
+ *   派单方据此决定「换个分支名」还是「先回收占用」。
+ */
+export interface McpBranchAvailability {
+  readonly branch: string;
+  /** 可用 = 可以受理这条派单（分支不存在，或分支上的工作区可复用）。 */
+  readonly available: boolean;
+  /** 分支在仓库里已存在。 */
+  readonly exists: boolean;
+  /** 该分支上的工作区可复用（活着的 worktree 且无在办任务占用）。 */
+  readonly reusable: boolean;
+  /** 占用该分支的在办任务 id（没有就 null）。 */
+  readonly occupiedByTaskId: string | null;
+  /** 人话原因（available=false 时给派单方看）。 */
+  readonly reason: string | null;
+}
+
 /** Atlas 全局 MCP 的窄服务面；实现复用 HTTP/Atlas 已有的同一批服务实例。 */
 export interface AtlasMcpHost {
   readonly projection: Pick<AtlasProjectionService, 'snapshot'>;
@@ -447,6 +467,25 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
    */
   readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
+  /**
+   * **工作区分支可用性探针**（@since task_1797096446632_29）—— 派单**受理前**的
+   * 分支前置校验用：指定分支已存在且没有可复用的工作区 ⇒ 零副作用拒收。
+   *
+   * why 是端口：分支占用要问 git（`refs/heads/<branch>` + `git worktree list`）与工作区登记处
+   *   —— MCP 工具层零 fs / 零子进程（见本文件头纪律），问不到就不问。
+   *   权威实现见 app/services/task-workspace-lifecycle-node.ts 的 `probeBranchAvailability`，
+   *   组合根接线见 src/stratix-gateway/index.ts。
+   *
+   * 契约：
+   *   - **只读** —— 探针不许建 worktree、不许改登记处（受理前零副作用）；
+   *   - 探不出来（不是 git 仓库 / git 不在）⇒ 回 `available: true`（放行）——
+   *     工作区创建失败的**后果**由分类码 `workspace_unavailable` 兜住（任务 failed、编组任务不连带取消）；
+   *   - 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 不挂这个键 ⇒ 派单行为逐字不变。
+   */
+  readonly branchAvailability?: (input: {
+    readonly branch: string;
+    readonly characterId?: string;
+  }) => Promise<McpBranchAvailability>;
   /**
    * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
    * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`
