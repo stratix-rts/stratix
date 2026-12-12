@@ -301,17 +301,16 @@ describe('IX-02 下行事件通道（task_216）：右击移动的端到端闭�
     remote.emitCommand({ type: 'camera.shake', durationMs: 120, intensity: 0.004 });
     await new Promise<void>((resolve) => setTimeout(resolve, 120));
 
-    // ===== 断言 ①：回执现状（钉住已知边界，不是本单要的东西）=====
-    //   端点以「WorldState 顶层字段引用变了」为落点（endpoint.ts 的 LandingProbe）；纯视图命令
-    //   不改 store ⇒ 等到 ackTimeoutMs 回 internal_error「无落点」—— 与 unit.move / camera.center
-    //   同一条**既有**已知边界（endpoint.ts 文件头「已知边界 ①」，不在本单写范围）。
-    //   端点哪天能认出「视图命令已转发」时这里会红 ⇒ 届时改断言。
+    // ===== 断言 ①：回执语义修正（mission_1796741176592_20）=====
+    //   unit.focus 不改 WorldState，但真实 core runtime 会转发同名 WorldEvent；端点收到该事件
+    //   即确认落点并立即回 ok:true。这里修正 S3 钉住旧缺陷的断言，不是把失败放行成成功：
+    //   未收到对应事件仍超时 internal_error，core 拒绝仍 rejected（endpoint.test.ts 有反例）。
     const focusAck = pair.client
       .messagesOfType<CommandAckMessage>('command.ack')
       .find((ack) => ack.commandId === focusCommandId);
-    expect(focusAck?.ok).toBe(false);
-    expect(focusAck?.error?.code).toBe('internal_error');
-    // 镜头动不动看的是下行事件（下面的 ②–④），不是这张回执。
+    expect(focusAck?.ok).toBe(true);
+    expect(focusAck?.error).toBeUndefined();
+    // 下行事件与成功回执各自证明一条链路：事件驱动场景，回执确认 core 已转发。
 
     // ===== 断言 ②：端点下行四条 event.push，载荷原样 =====
     const pushes = pair.client.messagesOfType<EventPushMessage>('event.push');

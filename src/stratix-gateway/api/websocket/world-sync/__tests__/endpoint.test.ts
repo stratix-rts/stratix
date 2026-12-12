@@ -12,6 +12,8 @@
  *   ⑧ camera.exit-overview 下行，载荷只有 type（task_224 / S2a）；
  *   ⑨ 下行白名单补入 core 转发的四条视图指令（unit.focus / focus.unit / camera.center / camera.shake）：
  *      各下行一次、载荷原样、广播给全体已注册客户端；形状不对的不推（task_1796739545866_18 / mission_34 S3）；
+ *   ⑩ 同名 WorldEvent 是纯视图命令的落点；其它事件不冒名、core 拒绝与无落点超时不变
+ *      （mission_1796741176592_20）；
  *   ＋ 协议错误（坏帧 / 版本不兼容 / 未注册就发命令 / 方向反了）与心跳踢死链。
  *
  * 传输层用**注入式内存 duplex socket**（不起真端口、不连真 TCP）——
@@ -21,7 +23,7 @@
 import { emitCommand, emitWorldEvent, onWorldEvent, resetBus } from '@/core/bus';
 import { createCoreRuntime } from '@/core/runtime';
 import { createStore, type CoreStore } from '@/core/store';
-import type { Notice, UnitView } from '@/core/types';
+import type { HudCommand, Notice, UnitView, WorldEvent } from '@/core/types';
 
 import { WorldSyncEndpoint } from '../endpoint';
 import {
@@ -72,6 +74,21 @@ function startRuntime(store: CoreStore): () => void {
   const runtime = createCoreRuntime({ store });
   return runtime.start();
 }
+
+const PURE_VIEW_COMMANDS: ReadonlyArray<{
+  readonly command: HudCommand;
+  readonly eventType: WorldEvent['type'];
+}> = [
+  { command: { type: 'unit.focus', unitId: 'u-alpha' }, eventType: 'unit.focus' },
+  { command: { type: 'focus.unit', unitId: 'u-alpha' }, eventType: 'focus.unit' },
+  { command: { type: 'camera.center', x: 300, y: 400 }, eventType: 'camera.center' },
+  { command: { type: 'camera.overview' }, eventType: 'camera.overview' },
+  { command: { type: 'camera.exit-overview' }, eventType: 'camera.exit-overview' },
+  {
+    command: { type: 'camera.shake', durationMs: 120, intensity: 0.004 },
+    eventType: 'camera.shake',
+  },
+];
 
 // ---------------------------------------------------------------------------
 // 用例
@@ -142,6 +159,97 @@ describe('world-sync 端点（task_082）', () => {
     expect(acks[0].seq).toBeGreaterThan(0);
     // 落点是真的落进了 core store（回读核对不是空转）
     expect(store.getState().currentScreen).toBe('settings');
+  });
+
+  it.each(PURE_VIEW_COMMANDS)(
+    '⑩ $command.type 收到 core 转发的同名 WorldEvent 后立即 ok（mission_1796741176592_20）',
+    async ({ command, eventType }) => {
+      const store = createStore({ units: [makeUnit('u-alpha')] });
+      runtimeStops.push(startRuntime(store));
+      const { endpoint } = makeEndpoint({ store, ackTimeoutMs: 80 });
+      const { client, server } = createDuplexPair();
+      endpoint.accept(server);
+      client.send(hello('electron-1'));
+      const before = store.getState();
+
+      client.send(forward(`cmd-${eventType}`, command));
+      await flush();
+
+      const acks = client.messagesOfType<CommandAckMessage>('command.ack');
+      expect(acks).toHaveLength(1);
+      expect(acks[0]).toMatchObject({ commandId: `cmd-${eventType}`, ok: true });
+      expect(acks[0].error).toBeUndefined();
+      expect(store.getState()).toBe(before);
+      const pushes = client.messagesOfType<EventPushMessage>('event.push');
+      expect(pushes).toHaveLength(1);
+      expect(pushes[0].event.type).toBe(eventType);
+    },
+  );
+
+  it('⑩ 有状态变更命令仍由 WorldState 探针判落点（mission_1796741176592_20）', async () => {
+    const store = createStore();
+    runtimeStops.push(startRuntime(store));
+    const { endpoint } = makeEndpoint({ store });
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    client.send(forward('cmd-state-probe', { type: 'ui.navigate', screen: 'settings' }));
+    await flush();
+
+    expect(client.messagesOfType<CommandAckMessage>('command.ack')[0]?.ok).toBe(true);
+    expect(store.getState().currentScreen).toBe('settings');
+    expect(client.messagesOfType<EventPushMessage>('event.push')).toHaveLength(0);
+  });
+
+  it('⑩ core 拒绝非法参数仍回 rejected（mission_1796741176592_20）', async () => {
+    const store = createStore();
+    runtimeStops.push(startRuntime(store));
+    const { endpoint } = makeEndpoint({ store });
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    client.send(forward('cmd-rejected', { type: 'unit.group.assign', group: 0 }));
+    await flush();
+
+    const ack = client.messagesOfType<CommandAckMessage>('command.ack')[0];
+    expect(ack?.ok).toBe(false);
+    expect(ack?.error?.code).toBe('rejected');
+  });
+
+  it('⑩ 异名 WorldEvent 不算落点，未收到同名事件仍超时（mission_1796741176592_20）', async () => {
+    const store = createStore();
+    const { endpoint } = makeEndpoint({ store, ackTimeoutMs: 40, dispatch: () => {} });
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+
+    client.send(forward('cmd-wrong-event', { type: 'unit.focus', unitId: 'u-alpha' }));
+    emitWorldEvent({ type: 'camera.overview' });
+    await wait(100);
+
+    const ack = client.messagesOfType<CommandAckMessage>('command.ack')[0];
+    expect(ack?.ok).toBe(false);
+    expect(ack?.error?.code).toBe('internal_error');
+  });
+
+  it('⑩ core 不拒绝但无状态与事件落点的命令仍超时（mission_1796741176592_20）', async () => {
+    const store = createStore();
+    runtimeStops.push(startRuntime(store));
+    const { endpoint } = makeEndpoint({ store, ackTimeoutMs: 40 });
+    const { client, server } = createDuplexPair();
+    endpoint.accept(server);
+    client.send(hello('electron-1'));
+    const before = store.getState();
+
+    client.send(forward('cmd-no-landing', { type: 'theme.set', themeId: 'pixel' }));
+    await wait(100);
+
+    const ack = client.messagesOfType<CommandAckMessage>('command.ack')[0];
+    expect(ack?.ok).toBe(false);
+    expect(ack?.error?.code).toBe('internal_error');
+    expect(store.getState()).toBe(before);
   });
 
   it('③ 无人接管命令超时 → internal_error ack（绝不假装成功）', async () => {
