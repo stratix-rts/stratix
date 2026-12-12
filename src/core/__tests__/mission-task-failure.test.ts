@@ -1,5 +1,8 @@
 import type { CoreCommandRejection } from '../command-rejection';
-import { createMissionManager } from '../mission';
+import {
+  createMissionManager,
+  MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS,
+} from '../mission';
 import { createStore } from '../store';
 import type { MissionPhase } from '../types';
 
@@ -54,6 +57,20 @@ describe('noteTaskFailure（mission_1796617843257_126）', () => {
     expect(mission.checkpoints?.[0].note).toContain('写范围越界');
     expect(mission.checkpoints?.[1].note).toContain('task-second');
     expect(mission.checkpoints?.[1].note).toContain('验证失败');
+  });
+
+  test('超长 output 只取含失败码的首行，note 按码点截断并以省略号结尾', () => {
+    const h = setup();
+    const output = `[cli_error] ${'🚨'.repeat(400)}\n不应进入检查点的全量回报`;
+
+    const result = h.manager.noteTaskFailure(MISSION_ID, 'task-long', output);
+
+    const note = result?.checkpoints?.[0].note ?? '';
+    expect(Array.from(note)).toHaveLength(MAX_MISSION_FAILURE_CHECKPOINT_NOTE_CODE_POINTS);
+    expect(note.startsWith('角色任务 task-long 失败：[cli_error] 🚨')).toBe(true);
+    expect(note.endsWith('…')).toBe(true);
+    expect(note).not.toContain('不应进入检查点的全量回报');
+    expect(result?.phase).toBe('running');
   });
 
   test('失败记账后显式 cancel 仍可将 running 编组任务终态化', () => {
