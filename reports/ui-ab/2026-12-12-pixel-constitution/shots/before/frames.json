@@ -1,0 +1,405 @@
+{
+  "capturedAt": "2026-12-12T06:32:48.147Z",
+  "constitution": {
+    "pixelArt": false,
+    "roundPixels": false
+  },
+  "framesPerSample": 10,
+  "sequences": {
+    "phase_queued": [
+      "i3-1",
+      "i3-0",
+      "i3-1",
+      "i3-0"
+    ],
+    "phase_running": [
+      "i1-1",
+      "i1-0",
+      "i1-1",
+      "i1-0"
+    ],
+    "phase_awaiting_approval": [
+      "i3-1",
+      "i3-0",
+      "i3-1",
+      "i3-0"
+    ],
+    "phase_completed": [
+      "i1-1",
+      "i1-0",
+      "i1-1",
+      "i1-0"
+    ],
+    "phase_failed": [
+      "i3-1",
+      "i3-0",
+      "i3-1",
+      "i3-0"
+    ],
+    "phase_cancelled": [
+      "i1-1",
+      "i1-0",
+      "i1-1",
+      "i1-0"
+    ],
+    "march_static": [
+      "i3-1",
+      "i3-0",
+      "i3-1",
+      "i3-0"
+    ],
+    "march_moving": [
+      "i1-1",
+      "1-8",
+      "1-1",
+      "3-3",
+      "3-5",
+      "3-7",
+      "1-8",
+      "1-4",
+      "3-6"
+    ]
+  },
+  "raw": [
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-1"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-1"
+      },
+      {
+        "id": "march_moving",
+        "frame": "i1-1"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "1-8"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "1-1"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "3-3"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "3-5"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "3-7"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "1-8"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-1"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-1"
+      },
+      {
+        "id": "march_moving",
+        "frame": "1-4"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-1"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-1"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-1"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-1"
+      },
+      {
+        "id": "march_moving",
+        "frame": "1-4"
+      }
+    ],
+    [
+      {
+        "id": "phase_queued",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_running",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_awaiting_approval",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_completed",
+        "frame": "i1-0"
+      },
+      {
+        "id": "phase_failed",
+        "frame": "i3-0"
+      },
+      {
+        "id": "phase_cancelled",
+        "frame": "i1-0"
+      },
+      {
+        "id": "march_static",
+        "frame": "i3-0"
+      },
+      {
+        "id": "march_moving",
+        "frame": "3-6"
+      }
+    ]
+  ]
+}
