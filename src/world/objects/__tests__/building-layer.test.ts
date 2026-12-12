@@ -29,6 +29,7 @@ import { BuildingLayer, BUILDING_STYLE, SMOKE_PUFF_COUNT, WINDOW_COUNT, smokePha
 import { WORLD_PALETTE } from '../../theme';
 import type { WindowLightState } from '../../../core/theme/visual-spec';
 import type { BuildingState, MapBuilding, MapSyncResult } from '../task-building';
+import type { TaskPhaseKey } from '../../appearance/phase-animation';
 
 /** Graphics 桩记录的一条绘制原语（带绘制时的活跃颜色/透明度）。 */
 interface DrawOp {
@@ -194,10 +195,12 @@ class FakeRectangle {
   }
 }
 
-/** Text 桩（区域名浮字用）。 */
+/** Text 桩（区域名浮字 + 相位记号用）。 */
 class FakeText {
   destroyed = false;
-  readonly text: string;
+  text: string;
+  visible = true;
+  color = '';
   constructor(_x: number, _y: number, text: string) {
     this.text = text;
   }
@@ -205,6 +208,18 @@ class FakeText {
     return this;
   }
   setDepth(): this {
+    return this;
+  }
+  setVisible(visible: boolean): this {
+    this.visible = visible;
+    return this;
+  }
+  setText(text: string): this {
+    this.text = text;
+    return this;
+  }
+  setColor(color: string): this {
+    this.color = color;
     return this;
   }
   destroy(): void {
@@ -315,6 +330,7 @@ interface NodePeek {
   readonly body: FakeGraphics;
   readonly crane: FakeGraphics;
   readonly smoke: FakeGraphics;
+  readonly phaseMark: FakeText;
   craneTween: { remove: jest.Mock } | null;
   building: MapBuilding;
   litWindows: number;
@@ -349,17 +365,35 @@ function makeBuilding(
   failed = false,
   x = 100,
   y = 100,
-  cancelled = false
+  cancelledOrPhase: boolean | TaskPhaseKey = false
 ): MapBuilding {
+  // 第六参兼容两种口径（task-214 契约增补③ 与 mission_1796651148231_6 各自的夹具习惯）：
+  //   传布尔 = 只给 cancelled 位；传相位串 = 直接钉相位（cancelled 顺带推出 cancelled 位）。
+  const cancelled =
+    typeof cancelledOrPhase === 'boolean' ? cancelledOrPhase : cancelledOrPhase === 'cancelled';
+  const phase: TaskPhaseKey =
+    typeof cancelledOrPhase === 'string'
+      ? cancelledOrPhase
+      : cancelled
+        ? 'cancelled'
+        : failed
+          ? 'failed'
+          : state === 'done'
+            ? 'completed'
+            : state === 'building'
+              ? 'running'
+              : 'queued';
   return {
     id,
     regionId: 'm1',
     x,
     y,
     state,
+    // 相位（@since mission_1796651148231_6）：建筑模型带六相位（记号 / 冒烟都按它裁决）。
+    phase,
     failed,
     cancelled,
-    windowLight: windowLightFor(state, failed),
+    windowLight: phase === 'cancelled' ? 'cancelled' : windowLightFor(state, failed),
   };
 }
 
@@ -752,5 +786,80 @@ describe('烟雾相位：按建筑 id 确定性错开（禁 Math.random）', () 
       expect(phase).toBeLessThan(period);
     }
     expect(new Set(phases).size).toBeGreaterThan(1);
+  });
+});
+
+describe('六相位在建筑上的可辨表现（@since mission_1796651148231_6）', () => {
+  test('失败 = 红叉 + 冒烟；取消 = 灰斜杠 + 不冒烟（两种结局分得开）', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+
+    layer.sync(
+      makeSyncResult([
+        makeBuilding('tf', 'foundation', true, 100, 100, 'failed'),
+        makeBuilding('tc', 'foundation', true, 200, 100, 'cancelled'),
+      ])
+    );
+
+    const failedNode = peek(layer).buildings.get('tf');
+    const cancelledNode = peek(layer).buildings.get('tc');
+
+    // 失败：两笔 danger 色的叉 + 三团烟。
+    expect(failedNode && dangerCrossLines(failedNode.body)).toBe(2);
+    expect(failedNode && smokeCircles(failedNode.smoke)).toBe(SMOKE_PUFF_COUNT);
+    // 取消：只有一笔斜杠（不是叉），且**不冒烟**。
+    expect(cancelledNode && dangerCrossLines(cancelledNode.body)).toBe(0);
+    expect(cancelledNode && cancelledNode.body.primitives.filter((p) => p.op === 'lineBetween').length).toBe(1);
+    expect(cancelledNode && smokeCircles(cancelledNode.smoke)).toBe(0);
+    // 只有失败进失败集合（共享烟雾 timer 的依据）。
+    expect(peek(layer).failedIds.has('tf')).toBe(true);
+    expect(peek(layer).failedIds.has('tc')).toBe(false);
+  });
+
+  test('推进中 = 吊臂摆动；等裁决 = 吊臂停摆 + 头顶问号（工程暂停）', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+
+    layer.sync(makeSyncResult([makeBuilding('tr', 'building', false, 100, 100, 'running')]));
+    const runningNode = peek(layer).buildings.get('tr');
+    expect(runningNode && runningNode.craneTween).not.toBeNull();
+    expect(runningNode && runningNode.phaseMark.visible).toBe(false);
+
+    layer.sync(
+      makeSyncResult([makeBuilding('tr', 'building', false, 100, 100, 'awaiting_approval')])
+    );
+    // 吊臂停（tween 移除、句柄置空）⇒ 画面上是「暂停的工地」。
+    expect(runningNode && runningNode.craneTween).toBeNull();
+    // 头顶问号挂上。
+    expect(runningNode && runningNode.phaseMark.visible).toBe(true);
+    expect(runningNode && runningNode.phaseMark.text).toBe('?');
+  });
+
+  test('排队 / 完工 不挂问号（记号只给待裁决）', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(
+      makeSyncResult([
+        makeBuilding('tq', 'foundation', false, 100, 100, 'queued'),
+        makeBuilding('td', 'done', false, 200, 100, 'completed'),
+      ])
+    );
+    const queuedNode = peek(layer).buildings.get('tq');
+    const doneNode = peek(layer).buildings.get('td');
+    expect(queuedNode && queuedNode.phaseMark.visible).toBe(false);
+    expect(doneNode && doneNode.phaseMark.visible).toBe(false);
+  });
+
+  test('相位变化即重画（state 不变也要重画 —— 记号与吊臂跟着相位走）', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(makeSyncResult([makeBuilding('t1', 'building', false, 100, 100, 'running')]));
+    const node = peek(layer).buildings.get('t1');
+    const clearBefore = node ? node.body.clearCount : 0;
+
+    layer.sync(
+      makeSyncResult([makeBuilding('t1', 'building', false, 100, 100, 'awaiting_approval')])
+    );
+    expect(node && node.body.clearCount).toBe(clearBefore + 1);
   });
 });

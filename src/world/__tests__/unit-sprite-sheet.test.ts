@@ -7,7 +7,9 @@
 import {
   MAX_UNIT_SHEET_TEXTURES,
   UNIT_BAND_IDLE_ROWS,
+  UNIT_BAND_LAYOUT,
   UNIT_BAND_WALK_ROWS,
+  UNIT_FRAME_GROUPS,
   UNIT_FRAME_SIZE,
   UNIT_IDLE_ADVANCE_EVERY,
   UNIT_IDLE_CYCLE,
@@ -15,14 +17,18 @@ import {
   UNIT_SHEET_COLUMNS,
   UNIT_SHEET_ROWS,
   UNIT_SPRITE_SCALE,
+  UNIT_SPRITE_SCALE_DESIRED,
+  UNIT_SPRITE_SCALE_VERDICT,
   UNIT_WALK_CYCLE,
   UNIT_WALK_DIRECTION,
   UNIT_WALK_FPS,
   advanceIdleTick,
   resolveUnitSheetKey,
+  unitBandHasGroup,
   unitBandHasIdleRows,
   unitBandRowCount,
   unitFrameName,
+  unitGroupFrameName,
   unitIdleFrameName,
   unitSheetTextureKey,
 } from '../objects/unit-sprite-sheet';
@@ -48,10 +54,46 @@ describe('单位形象精灵表（几何与命名）', () => {
     expect(UNIT_WALK_DIRECTION).toBe(2);
   });
 
-  test('精灵带 8 行：走路 4 行 + idle 4 行（站着不迈步才有 idle 行可播）', () => {
+  test('精灵带 17 行：走路 4 + idle 4 + emote 4 + hurt 1 + sit 4（六相位各有行可播）', () => {
     expect(UNIT_BAND_WALK_ROWS).toBe(4);
     expect(UNIT_BAND_IDLE_ROWS).toBe(4);
-    expect(UNIT_SHEET_ROWS).toBe(8);
+    expect(UNIT_SHEET_ROWS).toBe(17);
+    // 五个分组按固定顺序排（行偏移由顺序累加 —— 顺序变了老缓存全对不上）。
+    expect(UNIT_FRAME_GROUPS.map((group) => group.key)).toEqual([
+      'walk',
+      'idle',
+      'emote',
+      'hurt',
+      'sit',
+    ]);
+    // 每组的行偏移首尾相接（不重不漏）。
+    let expectedStart = 0;
+    for (const slot of UNIT_BAND_LAYOUT) {
+      expect(slot.startRow).toBe(expectedStart);
+      expectedStart += slot.rows;
+    }
+    expect(expectedStart).toBe(UNIT_SHEET_ROWS);
+    // hurt 只有 1 行（LPC 的 hurt 素材本身不分方向）。
+    const hurt = UNIT_BAND_LAYOUT.find((slot) => slot.group.key === 'hurt');
+    expect(hurt?.rows).toBe(1);
+    expect(hurt?.group.directional).toBe(false);
+  });
+
+  test('分组帧名各带各的前缀（hurt 没有方向段 —— 素材只有一行）', () => {
+    expect(unitGroupFrameName('walk', 2, 3)).toBe('2-3');
+    expect(unitGroupFrameName('idle', 2, 1)).toBe('i2-1');
+    expect(unitGroupFrameName('emote', 2, 1)).toBe('e2-1');
+    expect(unitGroupFrameName('sit', 2, 0)).toBe('s2-0');
+    expect(unitGroupFrameName('hurt', 2, 1)).toBe('h1');
+  });
+
+  test('精灵带装不下某组时如实判否（旧缓存带只有 8 行 ⇒ 没有 emote / hurt / sit）', () => {
+    expect(unitBandHasGroup(256, 'walk')).toBe(true);
+    expect(unitBandHasGroup(256, 'idle')).toBe(false);
+    expect(unitBandHasGroup(512, 'idle')).toBe(true);
+    expect(unitBandHasGroup(512, 'emote')).toBe(false);
+    expect(unitBandHasGroup(UNIT_SHEET_ROWS * UNIT_FRAME_SIZE, 'emote')).toBe(true);
+    expect(unitBandHasGroup(UNIT_SHEET_ROWS * UNIT_FRAME_SIZE, 'sit')).toBe(true);
   });
 
   test('idle 帧序沿用 LPC 的 cycle 表（[0, 0, 1] —— 同一份真相）', () => {
@@ -91,6 +133,21 @@ describe('单位形象精灵表（几何与命名）', () => {
     // perf 硬约束：纹理缓存必须封顶（不许无限增长）。
     expect(MAX_UNIT_SHEET_TEXTURES).toBeGreaterThan(0);
     expect(Number.isFinite(MAX_UNIT_SHEET_TEXTURES)).toBe(true);
+  });
+
+  test('精灵缩放走像素宪法：期望值 0.8 不是整数比 ⇒ 降级到最近的整数比（1:1）', () => {
+    // 期望值留档（设计意图：64px 帧缩到约 51px）。
+    expect(UNIT_SPRITE_SCALE_DESIRED).toBe(0.8);
+    const verdict = UNIT_SPRITE_SCALE_VERDICT;
+    // 0.8 不是整数比（4:5）⇒ 宪法判它不合规，并给出降级结果。
+    expect(verdict.ok).toBe(false);
+    if (verdict.ok) throw new Error('0.8 不该被判为合规');
+    expect(verdict.requested).toBe(0.8);
+    // 最近的整数比是 1:1（0.8 离 1 比离 1/2 近）⇒ 1 世界像素 = 1 源像素。
+    expect(verdict.scale).toBe(1);
+    expect(verdict.ratio).toBe('1:1');
+    // 实际取值 = 宪法裁决结果。
+    expect(UNIT_SPRITE_SCALE).toBe(verdict.scale);
   });
 
   test('要不要形象精灵：认角色 id 即可（长相由形象源按 agent 种类兜底裁决）', () => {

@@ -116,6 +116,7 @@ import { createSessionManager } from '../../core/session';
 import { worldStore } from '../../core/store';
 import { createTaskManager } from '../../core/task';
 import { DEFAULT_TASK_DRIVER } from '../../core/task/driver';
+import { PIXEL_CONSTITUTION } from '../../core/theme/pixel-constitution';
 import { TOPBAR_METRICS } from '../../core/theme/visual-spec';
 import { DEFAULT_INSTANCE_ID, type Bounds, type CameraState, type CharacterAppearance, type CharacterTask, type DetectedAgent, type HudCommand, type MissionView, type Point, type ProjectInstanceId, type UnitView, type ViewportSize, type WorldEvent, type WorldState } from '../../core/types';
 import { createHudBusAdapter } from '../../hud/bridge/bus-adapter';
@@ -2188,6 +2189,12 @@ async function boot(): Promise<void> {
     type: Phaser.AUTO,
     parent: battlefieldHost,
     backgroundColor: '#0f131b',
+    // 像素宪法（core/theme/pixel-constitution.ts）：战场开像素模式 ——
+    //   纹理最近邻（不糊）+ 显示位置取整（换帧不抖）。
+    // why 取值不写死在这儿：采样模式只有一个事实源（宪法）——
+    //   战场与形象预览共用同一份，两处各写一个 true 早晚会漂。
+    pixelArt: PIXEL_CONSTITUTION.pixelArt,
+    roundPixels: PIXEL_CONSTITUTION.roundPixels,
     scale: { mode: Phaser.Scale.RESIZE },
     scene: [BattlefieldScene, FxAssetScene, LobbyScene],
     // 形象精灵源在 boot 前就位（场景自己实例化，构造器拿不到注入 —— 走 game.registry）。

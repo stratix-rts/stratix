@@ -74,25 +74,37 @@ const BASE_OF: Readonly<Record<UnitAnimationState, UnitAnimationBase>> = Object.
 });
 
 /**
- * 任务生命周期相位（@since v3.8，task_141）—— **角色任务**（core/task 的 CharacterTask）的相位，
- * 驱动单位的动画基态。
+ * 任务生命周期相位（@since v3.8，task_141；@since mission_1796651148231_6 扩到六相位）——
+ *   **角色任务**（core/task 的 CharacterTask）的相位，驱动单位的动画基态。
  *
  * why 与 UnitStatus 分开：status 是契约冻结的忙闲（idle/busy/offline/error），
  *   词表里**没有**「刚干完」「卡住了」这两种业务语义；而八态动画需要它们
- *   （完成 = 庆祝、失败 = 卡住）。故任务相位另起一个四态词表，由事件流驱动。
- * - 'none'      = 没有在办任务（静息；基态按 075 的老派生走）
- * - 'running'   = 任务在跑 → 工作态
- * - 'completed' = 任务刚完成 → 收工站直（庆祝演出是正交瞬态，基态回待机）
- * - 'failed'    = 任务失败 → 卡住态（❗ + 灰度 + 抖动）
+ *   （完成 = 庆祝、失败 = 卡住）。故任务相位另起一个词表，由事件流驱动。
+ * - 'none'              = 没有在办任务（静息；基态按 075 的老派生走）
+ * - 'queued'            = 单子排着还没开工 → 待机（角色挂「待办」牌）
+ * - 'running'           = 任务在跑 → 工作态
+ * - 'awaiting_approval' = 等裁决 → 待机（角色开口问：emote 行 + 问号牌）
+ * - 'completed'         = 任务刚完成 → 收工站直（庆祝演出是正交瞬态，基态回待机）
+ * - 'failed'            = 任务失败 → 卡住态（❗ + 灰度 + 抖动）
+ * - 'cancelled'         = 任务被取消 → 待机（角色坐下：sit 行 + 灰斜杠）
+ *
+ * 六个相位与 core 的 TaskStatus 一一对应且同名（映射见 appearance/phase-animation.ts）。
  *
  * 相位板的实现见 appearance/task-animation.ts（纯逻辑，单测在那）。
  */
-export type UnitTaskPhase = 'none' | 'running' | 'completed' | 'failed';
+export type UnitTaskPhase =
+  | 'none'
+  | 'queued'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
 
 /**
  * 姿态计算需要的业务态镜像（只读）。
  * why 不直接吃 UnitView：渲染层每个 tick 都拿得到 UnitObject，但**表现层不该重新解析业务语义** ——
- * 这里收窄成四个布尔/枚举，便于单测穷举。
+ *   这里收窄成四个布尔/枚举，便于单测穷举。
  */
 export interface UnitAnimationContext {
   /** 业务态（idle / busy / offline / error）。 */
@@ -109,7 +121,7 @@ export interface UnitAnimationContext {
    * 任务生命周期相位（@since v3.8，task_141）：缺省 = 'none'（无任务相位信息）。
    *
    * why 可选而非必填：契约增补不许破既有构造点（单测夹具 / 老调用方）——
-   * 缺省即 075 的老行为（busy→working / error→stuck / 无任务→摸鱼）。
+   *   缺省即 075 的老行为（busy→working / error→stuck / 无任务→摸鱼）。
    */
   readonly taskPhase?: UnitTaskPhase;
   /**
@@ -255,8 +267,8 @@ export class UnitAnimationController {
    * 强制一个状态（dev 逐态验收用；传 null 回到业务态自动派生）。
    *
    * why 强制态连叠加层一起裁决：验收「待机」要看到**干净的**待机（没有选中环、没有 hover 放大）；
-   * 反过来强制「选中」要看到虚线环 —— 所以强制态是整套切换，不是只换基态。
-   * 传 'clicked' / 'completed' 时同时把瞬态动画重新起拍（否则按下按钮后动画已经放完了）。
+   *   反过来强制「选中」要看到虚线环 —— 所以强制态是整套切换，不是只换基态。
+   *   传 'clicked' / 'completed' 时同时把瞬态动画重新起拍（否则按下按钮后动画已经放完了）。
    */
   setForcedState(state: UnitAnimationState | null, nowMs = 0): void {
     this.forcedState = state;
@@ -511,18 +523,20 @@ export class UnitAnimationController {
 /**
  * 基态派生（生产路径）：业务态 + 任务相位 → 动画基态。
  *
- * 优先级（@since v3.8，task_141 补任务相位）：
+ * 优先级（@since v3.8，task_141 补任务相位；@since mission_1796651148231_6 补六相位）：
  * 1. offline → 待机基态 + 生命感全停（离线是全局强信号，盖过任务相位 —— 灰显由渲染层叠加）；
  * 2. 任务相位 'failed' → 卡住态（❗ + 灰度 + 抖动）；
  * 3. status 'error' → 卡住态（agent-link 的远端真相，同 075 口径）；
  * 4. 任务相位 'running' **或** status 'busy' → 工作态（前倾 + 微颤 + 头顶进度弧）；
- * 5. 任务相位 'completed' → 待机基态（收工站直；庆祝演出是正交瞬态，见 pose 的完成段）；
+ * 5. 其余相位（'completed' / 'queued' / 'awaiting_approval' / 'cancelled'）→ 待机基态
+ *    （收工站直 / 排队等着 / 等裁决 / 坐下不干 —— 这四种在画面上靠**相位表现**区分，
+ *    骨架姿态都是「站着不动」）；
  * 6. idle 且**无任务** → 摸鱼态（规格「摸鱼态（无任务空闲）」，DEMO-PLAN §2）；
  * 7. idle 且有任务 → 待机态。
  *
  * why 第 4 条要「相位 或 busy」两个信号：相位是**事件流**（task.started 来了才有），
- * busy 是**状态快照**（读档恢复时事件早没了，但状态里还写着它在跑）——
- * 两个都成立才敢判「它在干活」。
+ *   busy 是**状态快照**（读档恢复时事件早没了，但状态里还写着它在跑）——
+ *   两个都成立才敢判「它在干活」。
  */
 function resolveBase(ctx: UnitAnimationContext): UnitAnimationBase {
   if (ctx.status === 'offline') return 'idle';
@@ -530,7 +544,16 @@ function resolveBase(ctx: UnitAnimationContext): UnitAnimationBase {
   if (phase === 'failed') return 'stuck';
   if (ctx.status === 'error') return 'stuck';
   if (phase === 'running' || ctx.status === 'busy') return 'working';
-  if (phase === 'completed') return 'idle';
+  // 排队 / 等裁决 / 已取消 / 刚完成：骨架都是「站着」（相位表现另有画法 —— 见
+  // appearance/phase-animation.ts 的六相位规格表）。
+  if (
+    phase === 'completed' ||
+    phase === 'queued' ||
+    phase === 'awaiting_approval' ||
+    phase === 'cancelled'
+  ) {
+    return 'idle';
+  }
   if (!ctx.hasMission) return 'slacking';
   return 'idle';
 }
@@ -594,8 +617,8 @@ function easeOutCubic(u: number): number {
  * 单位 id + 盐 → [0, 1) 的确定性哈希值。
  *
  * why 不用 Math.random()：相位要「可重现」（节点重建不换相位、单测可断言），
- * 又要「不同 id 散开」（同前缀 id 族用裸 FNV 会塌缩在窄区间，故加末置雪崩混合，
- * 同 unit-presence.breathPhaseFor 的口径）。
+ *   又要「不同 id 散开」（同前缀 id 族用裸 FNV 会塌缩在窄区间，故加末置雪崩混合，
+ *   同 unit-presence.breathPhaseFor 的口径）。
  */
 function hashUnit01(unitId: string, salt: number): number {
   let hash = (0x811c9dc5 ^ salt) >>> 0;

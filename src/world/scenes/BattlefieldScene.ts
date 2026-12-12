@@ -983,7 +983,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
     //   开工 → 工作态（前倾 + 微颤 + 头顶进度弧）；
     //   完成 → 收工站直（庆祝演出是**正交瞬态**，由 triggerCompleted 单独起拍）；
     //   失败 → 卡住态（❗ + 灰度 + 抖动，驻留到下一条任务事件）；
-    //   挂起（awaiting_approval）→ 撤相位 —— 挂起不算忙（core 已回收 busy，基态自然回静息）。
+    //   挂起（awaiting_approval）→ 待裁决相位（emote 行 + 头顶问号）——
+    //   此前是撤相位（挂起不算忙，core 已回收 busy），但那样「在等你批」在画面上完全看不出来；
+    //   忙闲口径不变（挂起仍不算忙，见 unit-animation 的 resolveBase），变的是**表现相位**。
     //
     // why 事件与快照两路都走同一块相位板：一次跳变只演一次庆祝（板按 taskId 去重），
     //   谁先到都行（本地直连模式事件先到，远程模式快照先到）。
@@ -995,7 +997,9 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
             ? 'completed'
             : phase === 'failed'
               ? 'failed'
-              : 'none';
+              : phase === 'awaiting_approval'
+                ? 'awaiting_approval'
+                : 'none';
       const transition = this.unitLayer.setTaskPhase(unitId, next, task.id);
       // 人设个性动作（@since task_210_03_02）：角色声明了动作 + 此刻正是它的上演时刻
       //   ⇒ 起一次叠加姿态（敬礼 / 转圈 / 挠头）。

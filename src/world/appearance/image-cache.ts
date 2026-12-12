@@ -14,8 +14,17 @@
  *   不设上限则切角色/换装时位图只增不减，直接吃爆渲染进程内存（perf 硬约束：资源要有界、要能回收）。
  */
 
-/** 默认缓存上限（张位图）。与历史实现一致（MAX_CACHE_SIZE = 100）。 */
-export const MAX_CACHE_SIZE = 100;
+/**
+ * 默认缓存上限（张位图）。
+ *
+ * @since mission_1796651148231_6：100 → 320。
+ * why 提上去：合成一名角色现在要**五组动画**（walk / idle / emote / hurt / sit）
+ *   （六相位各有可辨的 LPC 表现，规格见 world/appearance/phase-animation.ts），
+ *   十余个部位 × 五个动画 ≈ 60 张位图/角色 —— 上限 100 只装得下一个半角色，
+ *   切角色就整轮重取（白烧带宽）。
+ * why 320 仍有界：LPC 单张位图 64×256 ≈ 64KB 解码后 ⇒ 320 张 ≈ 20MB，有界可回收。
+ */
+export const MAX_CACHE_SIZE = 320;
 
 /** 缓存构造选项。 */
 export interface LruCacheOptions<T> {

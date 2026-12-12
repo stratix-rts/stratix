@@ -27,19 +27,17 @@ import type { CharacterAppearance } from '../../core/types';
 import { CharacterComposer } from '../../world/appearance/character-composer';
 import {
   ANIMATION_OFFSETS,
-  DEFAULT_ANIMATION,
   FRAME_SIZE,
 } from '../../world/appearance/constants';
 import { PartRegistry } from '../../world/appearance/part-registry';
 import {
-  UNIT_BAND_WALK_ROWS,
+  UNIT_BAND_LAYOUT,
+  UNIT_FRAME_GROUPS,
   UNIT_SHEET_COLUMNS,
   UNIT_SHEET_ROWS,
+  type UnitFrameGroup,
 } from '../../world/objects/unit-sprite-sheet';
-import type { UnitSpriteSource } from '../../world/objects/unit-sprite-source';
-
-/** idle 动画名（LPC 素材里的动画名，见 ANIMATION_OFFSETS.idle）。 */
-const IDLE_ANIMATION = 'idle';
+import type { UnitSheetBand, UnitSpriteSource } from '../../world/objects/unit-sprite-source';
 
 /** 合成源构造选项。 */
 export interface UnitSpriteSourceOptions {
@@ -120,78 +118,64 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
   };
 
   /**
-   * 裁出精灵表里的"走路 4 行 + idle 4 行"（共 8 行），并按走路帧裁掉用不到的列。
+   * 裁出精灵带里的**五组行**（walk / idle / emote / hurt / sit，见 unit-sprite-sheet 的
+   * UNIT_BAND_LAYOUT），并逐组判空 —— 素材缺某个动画时那一组全透明 ⇒ 那一组**不可用**。
    *
-   * why 8 行：站着干活的人不该迈步 —— 静止的单位播 idle 行（渲染层按"有没有在移动"选行）。
-   *   上半 4 行从走路动画的行偏移起裁，下半 4 行从 idle 动画的行偏移起裁。
+   * why 五组：六个相位要各有可辨的 LPC 表现（规格见 world/appearance/phase-animation.ts）——
+   *   running → idle 循环 · awaiting_approval → emote · failed → hurt · cancelled/offline → sit。
+   *   素材只给得出这四个动作（+ walk），排队 / 完成由叠加件与庆祝演出补。
+   *
+   * why 逐组判空而不是整条判空：素材的部位层各自支持不同的动画
+   *   （LPC 的 item-metadata 里 animations 字段逐件不同）——
+   *   合成器跳过不支持该动画的层 ⇒ 那一组可能是**半空**或**全空**。
+   *   全空的组交出去会让单位切到一张透明帧（看着像消失了），故如实报出可用分组。
    */
-  const cropWalkBand = (source: HTMLCanvasElement): HTMLCanvasElement => {
-    const walk = ANIMATION_OFFSETS[DEFAULT_ANIMATION];
-    const idle = ANIMATION_OFFSETS[IDLE_ANIMATION];
-    // 列数取自帧序事实源（world/objects/unit-sprite-sheet）：走路帧最大列号 + 1。
+  const cropPhaseBand = (
+    source: HTMLCanvasElement
+  ): { readonly band: HTMLCanvasElement; readonly groups: readonly UnitFrameGroup[] } => {
     const width = UNIT_SHEET_COLUMNS * FRAME_SIZE;
-    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
-
     const band = createCanvas();
     band.width = width;
     band.height = UNIT_SHEET_ROWS * FRAME_SIZE;
     const ctx = band.getContext('2d');
-    if (!ctx) return band;
+    if (!ctx) return { band, groups: ['walk'] };
     ctx.clearRect(0, 0, band.width, band.height);
-    // 上半：走路 4 行（上下左右）。
-    ctx.drawImage(
-      source,
-      0, walk, width, walkHeight,
-      0, 0, width, walkHeight
-    );
-    // 下半：idle 4 行（上下左右）—— 静止时播的那几行。
-    ctx.drawImage(
-      source,
-      0, idle, width, walkHeight,
-      0, walkHeight, width, walkHeight
-    );
-    return band;
+    for (const slot of UNIT_BAND_LAYOUT) {
+      const offset = ANIMATION_OFFSETS[slot.group.animation];
+      if (offset === undefined) continue;
+      const sourceWidth = slot.columns * FRAME_SIZE;
+      const sourceHeight = slot.rows * FRAME_SIZE;
+      ctx.drawImage(
+        source,
+        0, offset, sourceWidth, sourceHeight,
+        0, slot.startRow * FRAME_SIZE, sourceWidth, sourceHeight
+      );
+    }
+    const groups: UnitFrameGroup[] = [];
+    for (const slot of UNIT_BAND_LAYOUT) {
+      const blank = isBlankRegion(band, slot.startRow * FRAME_SIZE, slot.rows * FRAME_SIZE);
+      if (!blank) groups.push(slot.group.key);
+    }
+    return { band, groups };
   };
 
-  /**
-   * idle 那几行全空 ⇒ 只交出走路那 4 行（= 今天的精灵带）。
-   *
-   * why：旧烘焙缓存（没有 idle 行的旧版本）裁出来的带，下半是全透明的 ——
-   *   交出去的话渲染层会切到一张空帧（单位看着像"消失了"），比不切更糟。
-   *   回落到只带走路行，行为与今天逐字一致。
-   *
-   * @param band 裁出来的精灵带（8 行）。
-   * @param reason 回落原因（写进警告行）。
-   */
-  const dropIdleRows = (band: HTMLCanvasElement, reason: string): HTMLCanvasElement => {
-    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
-    const width = band.width;
-    const walkOnly = createCanvas();
-    walkOnly.width = width;
-    walkOnly.height = walkHeight;
-    const ctx = walkOnly.getContext('2d');
-    if (!ctx) return walkOnly;
-    ctx.clearRect(0, 0, width, walkHeight);
-    ctx.drawImage(
-      band,
-      0, 0, width, walkHeight,
-      0, 0, width, walkHeight
-    );
-    console.warn(`[UnitSpriteSource] ${reason}，回落只带 walk`);
-    return walkOnly;
-  };
-
-  /** 精灵带的 idle 那几行是不是全空（读不出像素时按"有内容"处理）。 */
-  const hasNoIdleRows = (band: HTMLCanvasElement): boolean => {
-    const walkHeight = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
-    return isBlankRegion(band, walkHeight, band.height - walkHeight);
+  /** 这一条带里可用的分组（至少要有走路行 —— 没有它就是一张没用的带）。 */
+  const usableGroups = (
+    groups: readonly UnitFrameGroup[],
+    characterId: string
+  ): readonly UnitFrameGroup[] | null => {
+    if (!groups.includes('walk')) {
+      console.warn(`[UnitSpriteSource] 角色 ${characterId} 的素材没有走路行，回落占位形象`);
+      return null;
+    }
+    return groups;
   };
 
   return {
     async loadWalkBand(
       characterId: string,
       appearance: CharacterAppearance | null
-    ): Promise<HTMLCanvasElement | null> {
+    ): Promise<UnitSheetBand | null> {
       try {
         // 元数据没加载出来就没有部位可选（注册表会退化成空表）。
         await registry.loadMetadata();
@@ -202,19 +186,16 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
         if (!effective) return null;
 
         // ===== 运行时优先读烘焙缓存图（@since v3.3，task_195 / CP-01）=====
-        // why 在最前面：缓存图是**整精灵图**，裁走路那 4 行即可 —— 省掉整轮合成
+        // why 在最前面：缓存图是**整精灵图**，裁出那几组行即可 —— 省掉整轮合成
         //   （合成要逐层取图 + 画 832×3456，是战场进场的最大一笔开销）。
         // 没缓存 / 缓存图是空的 → 落回现状的直合成（静默降级，用户无感知）。
         if (loadCachedSheet) {
           const cached = await loadCachedSheet(characterId, effective);
           if (cached) {
-            const cachedBand = cropWalkBand(cached);
-            if (!isBlankBand(cachedBand)) {
-              // 旧缓存整图可能没有 idle 行（下半全空）→ 只交走路那 4 行。
-              if (hasNoIdleRows(cachedBand)) {
-                return dropIdleRows(cachedBand, `角色 ${characterId} 的缓存整图没有 idle 行`);
-              }
-              return cachedBand;
+            const cropped = cropPhaseBand(cached);
+            if (!isBlankBand(cropped.band)) {
+              const groups = usableGroups(cropped.groups, characterId);
+              if (groups) return { canvas: cropped.band, groups };
             }
             console.warn(`[UnitSpriteSource] 角色 ${characterId} 的缓存整图为空，回落直合成`);
           }
@@ -228,24 +209,25 @@ export function createUnitSpriteSource(options: UnitSpriteSourceOptions): UnitSp
           const target = sheet ?? (sheet = createCanvas());
           const composed = await composer.composeCharacter(selections, {
             bodyType: effective.bodyType,
-            // 同时合成走路与 idle（站着不迈步 —— 渲染层按"有没有在移动"选行）。
-            animations: [DEFAULT_ANIMATION, IDLE_ANIMATION],
+            // 一次合成五组行（walk / idle / emote / hurt / sit）——
+            //   六相位各有可辨的 LPC 表现（规格见 world/appearance/phase-animation.ts）。
+            // why 一次合成完：合成要逐层取图（每层每个动画一张位图），
+            //   分批合成等于把取图开销乘一遍。
+            animations: UNIT_FRAME_GROUPS.map((group) => group.animation),
             targetCanvas: target,
           });
-          const band = cropWalkBand(composed.canvas);
+          const cropped = cropPhaseBand(composed.canvas);
           // 素材缺失的**真降级**：整条精灵带全透明 = 一张看不见的图 ——
           // 与其贴一张空图（战场看着像"没这个单位"），不如回落到占位形象。
-          if (isBlankBand(band)) {
+          if (isBlankBand(cropped.band)) {
             console.warn(
               `[UnitSpriteSource] 角色 ${characterId} 的素材全缺失，回落占位形象`
             );
             return null;
           }
-          // 素材里没有 idle 行（部分部位不支持 idle）→ 回落只带走路行（与今天一致）。
-          if (hasNoIdleRows(band)) {
-            return dropIdleRows(band, `角色 ${characterId} 的素材没有 idle 行`);
-          }
-          return band;
+          const groups = usableGroups(cropped.groups, characterId);
+          if (!groups) return null;
+          return { canvas: cropped.band, groups };
         });
       } catch (error) {
         console.warn(`[UnitSpriteSource] 角色 ${characterId} 的形象合成失败：`, error);

@@ -24,6 +24,7 @@
 
 import Phaser from 'phaser';
 
+import { PIXEL_CONSTITUTION } from '../../core/theme/pixel-constitution';
 import {
   ANIMATION_CONFIGS,
   ANIMATION_OFFSETS,
@@ -135,7 +136,10 @@ export function createPhaserPreviewGame(host: HTMLElement): PreviewGameHandle {
     parent: host,
     width: PREVIEW_SIZE,
     height: PREVIEW_SIZE,
-    pixelArt: true,
+    // 像素宪法（core/theme/pixel-constitution.ts）：采样模式只有一个事实源 ——
+    //   预览与战场用同一份（此前这里是手写的 true，战场那边没有 ⇒ 两套采样口径）。
+    pixelArt: PIXEL_CONSTITUTION.pixelArt,
+    roundPixels: PIXEL_CONSTITUTION.roundPixels,
     transparent: true,
     scene: [sceneConfig],
     scale: { mode: Phaser.Scale.NONE },

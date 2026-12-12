@@ -36,6 +36,7 @@
 import type { CharacterTask } from '../../core/types';
 import { UNIT_ANIMATION_METRICS } from '../theme';
 
+import { phaseKeyForTaskStatus } from './phase-animation';
 import type { UnitTaskPhase } from './unit-animation';
 
 /**
@@ -57,7 +58,15 @@ export const TASK_ANIMATION_METRICS = Object.freeze({
  * - 'entered-running'= 切入工作态
  * - 'entered-completed' = 切入完成态（**这里起庆祝**）
  * - 'entered-failed' = 切入卡住态
+ * - 'entered-queued' = 切入排队态（@since mission_1796651148231_6）
+ * - 'entered-awaiting_approval' = 切入待裁决态（@since mission_1796651148231_6）
+ * - 'entered-cancelled' = 切入取消态（@since mission_1796651148231_6）
  * - 'cleared'        = 相位被撤掉（任务撤单 / 挂起不算忙）
+ *
+ * why 六相位各有各的迁移名（@since mission_1796651148231_6）：
+ *   迁移名是**给人看的语义**（「切进了哪一态」），不是布尔。
+ *   若把排队 / 待裁决 / 取消一律归成 'entered-failed'，
+ *   快照路会拿它去触发「挠头」手势（搞砸的动作）—— 取消一单却挠头，是明显读错。
  */
 export type TaskPhaseTransition =
   | 'unchanged'
@@ -65,6 +74,9 @@ export type TaskPhaseTransition =
   | 'entered-running'
   | 'entered-completed'
   | 'entered-failed'
+  | 'entered-queued'
+  | 'entered-awaiting_approval'
+  | 'entered-cancelled'
   | 'cleared';
 
 /**
@@ -88,6 +100,10 @@ export interface TaskPhaseView {
  *   why 不能只看 createdAt：新单排队（queued）会把刚跑完的那单挤掉，
  *   收尾的那一刻就看不见「完成了」，庆祝也就丢了。
  *
+ * @since mission_1796651148231_6：**六个相位都带出来**（此前 queued / awaiting_approval /
+ *   cancelled 一律塌成 'none'，于是「等裁决」与「被取消」在画面上完全看不出来）。
+ *   忙闲口径不变（只有 running 算忙）—— 变的是**表现相位**，不是忙闲判定。
+ *
  * @param tasks 全量任务清单（WorldState.tasks）
  * @param characterId 角色 id（= 单位上的 characterId）
  */
@@ -108,10 +124,8 @@ export function taskPhaseView(
     }
   }
   if (!best) return { phase: 'none' };
-  if (best.status === 'completed') return { phase: 'completed', taskId: best.id };
-  if (best.status === 'failed') return { phase: 'failed', taskId: best.id };
-  // queued / awaiting_approval / cancelled → 不算忙（core 也不给单位置 busy）。
-  return { phase: 'none', taskId: best.id };
+  // 状态 → 相位：一一对应且同名（词表见 appearance/phase-animation.ts）。
+  return { phase: phaseKeyForTaskStatus(best.status), taskId: best.id };
 }
 
 /** 任务的「最近活动时间」（ms）：收尾 > 开工 > 派单。 */
@@ -180,9 +194,22 @@ export class TaskPhaseBoard {
     this.entries.set(unitId, { phase, sinceMs: nowMs, taskId });
     if (phase === 'completed' && taskId !== undefined) this.celebrated.set(unitId, taskId);
     if (!prev) return 'seeded';
-    if (phase === 'running') return 'entered-running';
-    if (phase === 'completed') return 'entered-completed';
-    return 'entered-failed';
+    switch (phase) {
+      case 'running':
+        return 'entered-running';
+      case 'completed':
+        return 'entered-completed';
+      case 'failed':
+        return 'entered-failed';
+      case 'queued':
+        return 'entered-queued';
+      case 'awaiting_approval':
+        return 'entered-awaiting_approval';
+      case 'cancelled':
+        return 'entered-cancelled';
+      default:
+        return 'unchanged';
+    }
   }
 
   /**

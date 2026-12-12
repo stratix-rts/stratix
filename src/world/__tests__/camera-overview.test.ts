@@ -289,6 +289,7 @@ describe('task_224 / S2a：BattlefieldScene 视图态接线', () => {
         x,
         y,
         state: 'foundation',
+        phase: 'queued',
         failed: false,
         cancelled: false,
         windowLight: 'progress',
