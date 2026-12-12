@@ -121,6 +121,10 @@ export interface TaskResultEnvelope<TEvaluation = unknown> {
  */
 export const WORKSPACE_UNAVAILABLE_FAILURE_CODE = 'workspace_unavailable';
 
+/** 挂单任务相对基线没有非空合并 diff 时的失败分类码。 */
+export const ZERO_CHANGE_FAILURE_CODE = 'zero_change';
+export const ZERO_CHANGE_FAILURE_PREFIX = '零改动交付';
+
 /**
  * 失败任务 → 失败分类码（**分类码**，不是任务相位；相位词表不变）。
  *
@@ -138,6 +142,7 @@ export function taskFailureCode(record: {
   if (record.status !== 'failed') return null;
   const output = record.output;
   const prefixes: readonly [string, string][] = [
+    [ZERO_CHANGE_FAILURE_PREFIX, ZERO_CHANGE_FAILURE_CODE],
     ['写范围越界', 'write_scope_violation'],
     ['交付验证失败', 'verification_failed'],
     ['交付证据不完整', 'delivery_evidence_incomplete'],

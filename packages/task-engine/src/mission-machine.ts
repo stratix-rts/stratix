@@ -10,7 +10,7 @@ import {
   type MissionView,
   type ProjectInstanceId,
 } from './types';
-import { WORKSPACE_UNAVAILABLE_FAILURE_CODE } from './result';
+import { WORKSPACE_UNAVAILABLE_FAILURE_CODE, ZERO_CHANGE_FAILURE_CODE } from './result';
 
 export type MissionErrorCode = 'illegal-transition';
 
@@ -89,9 +89,9 @@ export const MISSION_BRIEF_FIELDS = ['requirements', 'acceptance', 'deliverables
  *
  * - `abort` —— **既有口径**（逐字不变）：任务 failed ⇒ 编组任务 cancelled（中止语义）。
  *   判据 = 失败分类码不在 hold 名单里；worker 干砸了（含交付门不过、CLI 报错、超时…）都走这条。
- * - `hold` —— **基础设施相位失败**：任务如实落 failed，但**不**把编组任务打成 cancelled ——
- *   编组任务留在原相位（可重派 / 等上层重试）。理由：工作区（git worktree）建不出来是
- *   「干活的地方没腾出来」，不是「这单做砸了」；连带 cancel 会把同编组下**已完成待复核**的
+ * - `hold` —— **可重派失败**：任务如实落 failed，但**不**把编组任务打成 cancelled ——
+ *   编组任务留在原相位（可重派 / 等上层重试）。工作区建不出来不是 worker 干砸了；
+ *   零改动交付则没有可复核的交付物，两者都不能推动编组收尾。连带 cancel 还会把同编组下**已完成待复核**的
  *   任务一并打死（真机事故 2026-12-12 22:5x：任务因 `git worktree add -b` 失败即落 failed，
  *   编组任务 mission_1797084794236_11 被连带打成 cancelled，而它下面的 R5 任务已完成待复核）。
  *
@@ -106,11 +106,13 @@ export type MissionTaskFailureDisposition = 'abort' | 'hold';
 /**
  * 触发 `hold` 的失败分类码名单。
  *
- * why 是名单不是单条 if：往后还会有别的基础设施相位失败（磁盘满、凭据过期…），
+ * why 是名单不是单条 if：可重派失败不止工作区基础设施故障，挂单零改动也没有交付物可复核；
  * 名单是它们的唯一登记处 —— 判据仍然只有 `taskFailureCode` 一份。
  */
 const HOLD_ON_TASK_FAILURE_CODES: ReadonlySet<string> = new Set([
   WORKSPACE_UNAVAILABLE_FAILURE_CODE,
+  // 挂单任务没有交付物：任务 failed，但编组留在原相位等重派，不得收尾。
+  ZERO_CHANGE_FAILURE_CODE,
 ]);
 
 /**

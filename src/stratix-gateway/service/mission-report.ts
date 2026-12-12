@@ -35,6 +35,7 @@
  *   **不把编组任务打成 cancelled**（留在原相位，可重派），写**检查点** + Notice 后返回
  *   `infrastructure_failure`。判据只有一份（@stratix/task-engine 的
  *   `missionDispositionForTaskFailure`），有别的分类码的失败仍照旧中止。
+ *   零改动交付复用同一 hold 返回形状：任务落 `failed/zero_change`，编组保持原相位，检查点写明补救。
  *
  * @since v3.8（task_143）。
  */
@@ -220,9 +221,12 @@ export function holdMissionForInfrastructureFailure(
     report.status === 'failed'
       ? taskFailureCode({ status: 'failed', output: report.output ?? '' }) ?? 'unknown'
       : 'unknown';
-  const note =
-    `基础设施相位失败（${code}）：任务「${report.taskId}」的工作区未建出来（失败发生在干活之前）` +
-    `—— 编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`;
+  const zeroChange = code === 'zero_change';
+  const note = zeroChange
+    ? `零改动交付（${code}）：任务「${report.taskId}」相对基线没有非空合并 diff` +
+      `—— 编组任务「${missionId}」**不收尾**（留在原相位；报告落在 reports/ 且至少一个非空提交后重派）`
+    : `基础设施相位失败（${code}）：任务「${report.taskId}」的工作区未建出来（失败发生在干活之前）` +
+      `—— 编组任务「${missionId}」**不连带中止**（留在原相位，可重派）`;
   // 检查点：编组任务的履历里留下这一行（写不写得上去由 core 的写入面裁决 —— 终态任务静默拒）。
   deps.mission.checkpointMission(missionId, note);
   logger(`[Stratix][service] ${note}`);

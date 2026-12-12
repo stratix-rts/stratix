@@ -637,8 +637,8 @@ export function createStratixService(options: StratixServiceOptions = {}): Strat
             }
           );
         }),
-      // 基础设施相位失败的编组留痕（@since task_1797096446632_29）：
-      //   工作区创建失败（失败分类码 workspace_unavailable）⇒ 任务如实 failed，
+      // 可重派失败的编组留痕（@since task_1797096446632_29）：
+      //   工作区创建失败（workspace_unavailable）/ 零改动交付（zero_change）⇒ 任务如实 failed，
       //   但**不**把编组任务打成 cancelled（留在原相位，可重派）。
       //   why 单开一个口：onMissionSettled 的语义是「任务终态 ⇒ 编组任务落相位」，
       //   而这一档**不落任何相位** —— 判据（哪些失败码属于基础设施相位）由 @stratix/task-engine

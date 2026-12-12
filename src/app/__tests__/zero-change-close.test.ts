@@ -1,0 +1,246 @@
+import { resetBus } from '../../core/bus';
+import { createMissionManager } from '../../core/mission';
+import { createStore, type CoreStore } from '../../core/store';
+import { createTaskManager } from '../../core/task';
+import type { CharacterView, DetectedAgent, WorldState } from '../../core/types';
+import type { TaskDeliveryReview } from '../services/task-delivery';
+import { taskFailureCode } from '../services/task-result';
+import {
+  createTaskService,
+  type TaskPersistRecord,
+  type TaskServiceDeps,
+  type TaskTransportFactory,
+} from '../services/task-service';
+import type {
+  TaskWorkspaceLease,
+  TaskWorkspaceLifecycle,
+  TaskWorkspacePrepareInput,
+  TaskWorkspaceSettleInput,
+} from '../services/task-workspace-lifecycle';
+
+const CHARACTER: CharacterView = {
+  id: 'ch-zero-change',
+  name: '衡镜',
+  persona: '按交付合同验收。',
+  level: 1,
+  experience: 0,
+  agentKind: 'claude-code',
+  skinId: null,
+  externalSessionId: null,
+};
+
+const DETECTED: readonly DetectedAgent[] = [
+  { kind: 'claude-code', tier: 'T1', installed: true, status: 'installed', version: '1.0.0', path: '/usr/bin/claude' },
+];
+
+const MISSION_ID = 'mission_zero_change';
+const BASE_COMMIT = 'base-commit';
+const AUDIT_PATH = '/tmp/fake-artifacts/delivery.json';
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 24; index += 1) await Promise.resolve();
+}
+
+interface HarnessOptions {
+  readonly headCommit: string;
+  readonly changes: readonly string[];
+}
+
+function makeHarness(options: HarnessOptions) {
+  resetBus();
+  const store = createStore();
+  store.setState((state) => ({
+    ...state,
+    characters: [CHARACTER],
+    detectedAgents: [...DETECTED],
+    missions: [{
+      id: MISSION_ID,
+      title: '零改动交付门禁',
+      phase: 'running',
+      unitIds: [],
+      createdAt: 1,
+    }],
+  }));
+  const manager = createTaskManager({ store, now: () => 1000 });
+  const missionManager = createMissionManager({ store, now: () => 1000 });
+  const settled: TaskPersistRecord[] = [];
+  const missionReports: TaskPersistRecord[] = [];
+  const heldReports: TaskPersistRecord[] = [];
+  const workspaceSettlements: TaskWorkspaceSettleInput[] = [];
+  const createTransport: TaskTransportFactory = () => ({
+    spawn: async function* spawn() {
+      yield { type: 'message' as const, text: '执行完毕' };
+      yield { type: 'done' as const, exitCode: 0, text: '执行完毕', sessionId: null };
+    },
+  });
+  const workspaceLifecycle: TaskWorkspaceLifecycle = {
+    prepare: async (input: TaskWorkspacePrepareInput): Promise<TaskWorkspaceLease> => ({
+      cwd: '/tmp/fake-worktree',
+      branch: input.workspace.branch ?? 'stratix/zero-change',
+      baseCommit: BASE_COMMIT,
+      executionEnvironment: { dataDir: '/tmp/fake-exec/data', logDir: '/tmp/fake-exec/logs' },
+      reviewDelivery: async (): Promise<TaskDeliveryReview> => ({
+        status: 'passed',
+        failureCode: null,
+        auditPath: AUDIT_PATH,
+        audit: {
+          version: 1,
+          taskId: input.taskId,
+          status: 'passed',
+          failureCode: null,
+          baseCommit: BASE_COMMIT,
+          headCommit: options.headCommit,
+          changes: options.changes,
+          verificationCommands: ['npm test'],
+          verification: [{
+            command: 'npm test',
+            cwd: '/tmp/fake-worktree',
+            exitCode: 0,
+            timedOut: false,
+            durationMs: 1,
+            stdout: '1 passed',
+            stderr: '',
+          }],
+          writeScope: {
+            status: 'passed',
+            allowedPaths: ['reports'],
+            forbiddenPaths: [],
+            violations: [],
+          },
+          auditPath: AUDIT_PATH,
+          startedAt: '2026-12-13T00:00:00.000Z',
+          endedAt: '2026-12-13T00:00:00.001Z',
+        },
+      }),
+      settle: async (settleInput: TaskWorkspaceSettleInput) => {
+        workspaceSettlements.push(settleInput);
+        return {
+          directory: '/tmp/fake-worktree',
+          branch: 'stratix/zero-change',
+          headCommit: options.headCommit,
+          retained: true,
+          artifactDirectory: '/tmp/fake-artifacts',
+        };
+      },
+    }),
+  };
+  const deps: TaskServiceDeps = {
+    getState: (): WorldState => store.getState(),
+    createTransport,
+    taskManager: manager,
+    persistTask: () => undefined,
+    onTaskSettled: (record) => settled.push(record),
+    onMissionSettled: (record) => {
+      missionReports.push(record);
+      if (!record.missionId) return;
+      if (record.status === 'completed') missionManager.settleMission(record.missionId);
+      else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
+    },
+    onMissionInfrastructureFailure: (record) => heldReports.push(record),
+    workspaceLifecycle,
+    cwdProvider: () => '/tmp/project-root',
+  };
+  const service = createTaskService(deps);
+  const stop = service.start();
+  return { store, manager, settled, missionReports, heldReports, workspaceSettlements, stop };
+}
+
+function assignWorkspaceTask(
+  manager: ReturnType<typeof createTaskManager>,
+  missionId?: string,
+) {
+  const task = manager.assignTask({
+    characterId: CHARACTER.id,
+    prompt: '交付一份报告',
+    ...(missionId === undefined ? {} : { missionId }),
+    workspace: {
+      branch: 'stratix/zero-change',
+      retain: true,
+      delivery: {
+        allowedPaths: ['reports'],
+        forbiddenPaths: [],
+        verificationCommands: ['npm test'],
+      },
+    },
+  });
+  expect(task).not.toBeNull();
+  return task!;
+}
+
+afterEach(() => resetBus());
+
+describe('挂单任务的零改动 completed 不得触发编组收尾', () => {
+  it.each([
+    { scenario: '没有任何提交', headCommit: BASE_COMMIT },
+    { scenario: '全部提交都是空提交', headCommit: 'empty-commit' },
+  ])('$scenario ⇒ failed/zero_change，编组保持 running', async ({ headCommit }) => {
+    const h = makeHarness({ headCommit, changes: [] });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      const stored = h.store.getState().tasks?.find((item) => item.id === task.id);
+      expect(stored?.status).toBe('failed');
+      expect(stored?.output).toContain('零改动交付：相对基线没有非空合并 diff');
+      expect(stored?.output).toContain('reports/');
+      expect(stored?.output).toContain('重派');
+      expect(taskFailureCode({ status: 'failed', output: stored?.output ?? '' })).toBe('zero_change');
+      expect(h.store.getState().missions[0]?.phase).toBe('running');
+      expect(h.missionReports).toHaveLength(0);
+      expect(h.heldReports.map((record) => record.id)).toEqual([task.id]);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['failed']);
+      expect(h.settled.at(-1)).toMatchObject({ id: task.id, status: 'failed' });
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('挂单且有非空合并 diff ⇒ completed，编组照常进入 awaiting_review', async () => {
+    const h = makeHarness({ headCommit: 'delivery-commit', changes: ['reports/delivery.md'] });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      expect(h.store.getState().missions[0]?.phase).toBe('awaiting_review');
+      expect(h.missionReports.map((record) => record.status)).toEqual(['completed']);
+      expect(h.heldReports).toHaveLength(0);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('不挂单且零改动 ⇒ 照旧 completed，不进入编组 hold 分支', async () => {
+    const h = makeHarness({ headCommit: BASE_COMMIT, changes: [] });
+    try {
+      const task = assignWorkspaceTask(h.manager);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      expect(h.store.getState().missions[0]?.phase).toBe('running');
+      expect(h.missionReports).toHaveLength(0);
+      expect(h.heldReports).toHaveLength(0);
+      expect(h.workspaceSettlements.map((input) => input.outcome)).toEqual(['completed']);
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('空提交与非空提交混合 ⇒ 按合并 diff 判定，completed 行为不变', async () => {
+    const h = makeHarness({
+      headCommit: 'empty-and-nonempty-commits',
+      changes: ['reports/mixed.md'],
+    });
+    try {
+      const task = assignWorkspaceTask(h.manager, MISSION_ID);
+      await flush();
+
+      expect(h.store.getState().tasks?.find((item) => item.id === task.id)?.status).toBe('completed');
+      expect(h.store.getState().missions[0]?.phase).toBe('awaiting_review');
+      expect(h.heldReports).toHaveLength(0);
+    } finally {
+      h.stop();
+    }
+  });
+});
