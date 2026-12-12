@@ -59,7 +59,18 @@ function tempDir(prefix: string): string {
  *   「别的任务工作区 / 主检出必须只读」这类断言只有在它们**不在 /tmp 下**时才测得出来。
  */
 function outsideTmpDir(prefix: string): string {
-  const base = fs.existsSync('/var/tmp') ? '/var/tmp' : os.homedir();
+  const preferred = fs.existsSync('/var/tmp') ? '/var/tmp' : os.homedir();
+  let base = preferred;
+  try {
+    const dir = fs.mkdtempSync(path.join(base, prefix));
+    roots.push(dir);
+    return dir;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EROFS' && code !== 'EACCES' && code !== 'EPERM') throw error;
+    // 外层只读沙箱里 /var/tmp 与 HOME 可能都不可写；工作区仍满足「非 /tmp、非本用例白名单」。
+    base = process.cwd();
+  }
   const dir = fs.mkdtempSync(path.join(base, prefix));
   roots.push(dir);
   return dir;

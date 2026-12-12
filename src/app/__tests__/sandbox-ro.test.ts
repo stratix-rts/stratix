@@ -367,18 +367,25 @@ describe('沙箱收紧：真工厂落参（只读收口 R2）', () => {
 
   test('没给沙箱策略 ⇒ 参数与本单之前逐字一致（整根可写、env 里没有提示）', () => {
     const worktree = tempDir('stratix-sandbox-factory-off-');
-    const factory = createNodeProcessFactory({ pidNamespace: true });
+    const inheritedHint = process.env[SANDBOX_HINT_ENV_VAR];
+    delete process.env[SANDBOX_HINT_ENV_VAR];
+    try {
+      const factory = createNodeProcessFactory({ pidNamespace: true });
 
-    factory('bash', ['-lc', 'true'], { cwd: worktree });
+      factory('bash', ['-lc', 'true'], { cwd: worktree });
 
-    expect(calls).toHaveLength(1);
-    const call = calls[0];
-    const args = call?.args ?? [];
-    expect(args).toContain('--bind');
-    expect(args).not.toContain('--ro-bind');
-    expect(args[args.indexOf('--bind') + 1]).toBe('/');
-    const env = call?.options.env as Record<string, string>;
-    expect(env[SANDBOX_HINT_ENV_VAR]).toBeUndefined();
+      expect(calls).toHaveLength(1);
+      const call = calls[0];
+      const args = call?.args ?? [];
+      expect(args).toContain('--bind');
+      expect(args).not.toContain('--ro-bind');
+      expect(args[args.indexOf('--bind') + 1]).toBe('/');
+      const env = call?.options.env as Record<string, string>;
+      expect(env[SANDBOX_HINT_ENV_VAR]).toBeUndefined();
+    } finally {
+      if (inheritedHint === undefined) delete process.env[SANDBOX_HINT_ENV_VAR];
+      else process.env[SANDBOX_HINT_ENV_VAR] = inheritedHint;
+    }
   });
 });
 

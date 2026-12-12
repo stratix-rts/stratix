@@ -251,6 +251,11 @@ export interface OrphanTaskReconcileOptions {
    *   storage.syncTaskProjection，契约 no-throw）。缺省 = 不接（纯单测 / 无投影拓扑）。
    */
   readonly syncLedger?: (record: PersistedTaskRecord) => void;
+  /**
+   * 每行 running 转 queued 待续后的交接口；组合根把它接到 task-service 的既有入队路径。
+   * fire-and-forget：同步抛错与异步拒绝都只记日志，不改变对账结果，也不阻断后续行。
+   */
+  readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -329,7 +334,10 @@ function parseRestartResumeMarker(value: unknown): RestartResumeMarker | null {
   };
 }
 
-function withRestartResumeMarker(record: PersistedTaskRecord, db: SqliteDatabaseLike): CharacterTask {
+export function toCharacterTaskWithRestartResume(
+  record: PersistedTaskRecord,
+  db: SqliteDatabaseLike
+): CharacterTask {
   const marker = parseRestartResumeMarker(readTaskMeta(db, record.id)[RESTART_RESUME_TASK_META_KEY]);
   const task = toCharacterTask(record);
   return marker ? Object.assign(task, { restartResume: marker }) : task;
@@ -459,6 +467,17 @@ export async function reconcileOrphanedTasks(
       );
     }
   };
+  const handoffRequeued = (record: PersistedTaskRecord): void => {
+    if (!options.onTaskRequeued) return;
+    const logFailure = (error: unknown): void => {
+      options.logger?.(`[orphan-reconcile] 待续交接失败（${record.id}）：${describe(error)}`);
+    };
+    try {
+      void Promise.resolve(options.onTaskRequeued(record)).catch(logFailure);
+    } catch (error) {
+      logFailure(error);
+    }
+  };
   const persistFailed = (
     record: PersistedTaskRecord,
     missing: readonly string[]
@@ -517,6 +536,7 @@ export async function reconcileOrphanedTasks(
       return meta;
     });
     syncLedger(record);
+    handoffRequeued(record);
     requeuedTaskIds.push(task.id);
   }
 
@@ -758,6 +778,8 @@ export interface SqliteInstanceDataSourceOptions {
    *   {@link OrphanTaskReconcileOptions.syncLedger}）。缺省 = 不接。
    */
   readonly syncLedger?: (record: PersistedTaskRecord) => void;
+  /** 透传 running 转 queued 的逐行交接口；缺省 = 只落库，由调用方决定何时交给泵。 */
+  readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;
   /** 日志口（缺省静默）。 */
@@ -905,6 +927,7 @@ export function createSqliteInstanceDataSource(
       resolveCwd: (task) => options.resolveTaskCwd?.(task) ?? projectRoot,
       ...(options.rescueTaskArtifacts ? { rescueTaskArtifacts: options.rescueTaskArtifacts } : {}),
       ...(options.syncLedger ? { syncLedger: options.syncLedger } : {}),
+      ...(options.onTaskRequeued ? { onTaskRequeued: options.onTaskRequeued } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.logger ? { logger: options.logger } : {}),
     });
@@ -945,7 +968,7 @@ export function createSqliteInstanceDataSource(
     // 任务装载：**在办优先 + 历史公平**（task_1796769725970_1，选段逻辑见 loadInstanceTasks）。
     //   总量不超过 MAX_TASKS（随 WorldState 全量广播，体积必须有界）。
     const tasks = loadInstanceTasks(db, { instanceId, characters, taskWindow })
-      .map((record) => withRestartResumeMarker(record, db));
+      .map((record) => toCharacterTaskWithRestartResume(record, db));
 
     const missions: readonly MissionView[] = options.missions?.(instanceId) ?? [];
 
