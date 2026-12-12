@@ -2,7 +2,7 @@
  * 文件职责：`stratix_task_assign`（派单）/ `stratix_task_status`（查单）/ `stratix_task_cancel`（取消）
  *   —— 角色任务域的写面。
  * 输入：assign = character / prompt / title / referenceFiles / mission_id / timeout_ms /
- *      idle_timeout_ms / max_output_events / origin；status = task_id / include_output；
+ *      idle_timeout_ms / max_output_events / baselinePreflight / origin；status = task_id / include_output；
  *      cancel = task_id / reason / driver；
  *      approve / reject = task_id / driver（计划批准与驳回 —— mission_1796679285548_11）。
  * 输出：受理回执（标识 + 状态 + 查法 poll）或任务状态与结果摘要 / 全文。
@@ -66,6 +66,11 @@
 //
 // dropSettledTasks（@since task_277）：任务域「什么算终态」只有包里那一份定义 —— 这里
 //   **不另写**一份终态口径（抄一份必然漂移：core 丢终态、工具不丢，两边对不齐）。
+import { exec, execFile } from 'child_process';
+import { existsSync, promises as fs } from 'fs';
+import os from 'os';
+import path from 'path';
+
 import { dropSettledTasks, GOAL_TITLE_MAX } from '@stratix/task-engine';
 
 import { REFERENCE_FILE_FLAG_KINDS } from '../../../app/services/cli-transport/transport';
@@ -73,6 +78,7 @@ import type { PersistedTaskRecord } from '../../../app/services/persistence/task
 import { normalizeTaskDeliveryContract } from '../../../app/services/task-delivery';
 import type { TaskResultListPage, TaskWaitResult } from '../../../app/services/task-result';
 import { MAX_TASK_STEER_INSTRUCTION_LEN } from '../../../app/services/task-service';
+import { prepareWorktreeIgnoredFiles } from '../../../app/services/task-workspace-lifecycle-node';
 import { filterInstanceScope, scopeOf } from '../../../core/project/entity-scope';
 import {
   DEFAULT_EXTERNAL_TASK_DRIVER,
@@ -260,6 +266,394 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   }
 }
 
+interface VerificationIgnoreRule {
+  readonly source: string;
+  readonly kind: 'ignorePatterns' | 'ignores' | '.eslintignore';
+  readonly pattern: string;
+}
+
+interface StaticVerificationViolation {
+  readonly referencedPath: string;
+  readonly rule: VerificationIgnoreRule;
+}
+
+interface VerificationCommandRule {
+  readonly commandType: 'eslint';
+  readonly extractArguments: (command: string) => readonly string[] | null;
+  readonly judge: (
+    args: readonly string[],
+    baselineRoot: string,
+  ) => Promise<readonly StaticVerificationViolation[]>;
+}
+
+interface BaselineVerificationResult {
+  readonly commandIndex: number;
+  readonly command: string;
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+}
+
+interface BaselineProcessError extends Error {
+  readonly code?: number | string | null;
+  readonly killed?: boolean;
+  readonly signal?: string | null;
+}
+
+const BASELINE_COMMAND_TIMEOUT_MS = 60_000;
+const BASELINE_COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
+const SHELL_OPERATORS = new Set([';', '&', '&&', '|', '||']);
+const ESLINT_VALUE_OPTIONS = new Set([
+  '-c', '--config', '-f', '--format', '-o', '--output-file', '--parser', '--parser-options',
+  '--plugin', '--rule', '--rulesdir', '--ext', '--ignore-path', '--ignore-pattern',
+  '--resolve-plugins-relative-to', '--stdin-filename', '--max-warnings', '--cache-location',
+  '--cache-strategy', '--flag',
+]);
+
+function tokenizeShellCommand(command: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: 'single' | 'double' | null = null;
+  let hasValue = false;
+  const pushWord = () => {
+    if (!hasValue) return;
+    tokens.push(current);
+    current = '';
+    hasValue = false;
+  };
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    const next = command[index + 1];
+    if (char === '\\' && next === '\n') {
+      index += 1;
+      continue;
+    }
+    if (quote === 'single') {
+      if (char === "'") quote = null;
+      else current += char;
+      hasValue = true;
+      continue;
+    }
+    if (char === '\\' && next !== undefined) {
+      current += next;
+      hasValue = true;
+      index += 1;
+      continue;
+    }
+    if (quote === 'double') {
+      if (char === '"') quote = null;
+      else current += char;
+      hasValue = true;
+      continue;
+    }
+    if (char === "'") {
+      quote = 'single';
+      hasValue = true;
+    } else if (char === '"') {
+      quote = 'double';
+      hasValue = true;
+    } else if (/\s/.test(char)) {
+      pushWord();
+      if (char === '\n') tokens.push(';');
+    } else if (char === ';' || char === '&' || char === '|') {
+      pushWord();
+      if ((char === '&' || char === '|') && next === char) {
+        tokens.push(`${char}${char}`);
+        index += 1;
+      } else {
+        tokens.push(char);
+      }
+    } else {
+      current += char;
+      hasValue = true;
+    }
+  }
+  pushWord();
+  return tokens;
+}
+
+function extractEslintArguments(command: string): readonly string[] | null {
+  const tokens = tokenizeShellCommand(command);
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const npxEslint = token === 'npx' && tokens[index + 1] === 'eslint';
+    const eslintExecutable = path.posix.basename(token.replace(/\\/g, '/')) === 'eslint';
+    if (!npxEslint && !eslintExecutable) continue;
+    const start = npxEslint ? index + 2 : index + 1;
+    const args: string[] = [];
+    for (let cursor = start; cursor < tokens.length && !SHELL_OPERATORS.has(tokens[cursor]); cursor += 1) {
+      args.push(tokens[cursor]);
+    }
+    return args;
+  }
+  return null;
+}
+
+function globPatternSource(pattern: string): string {
+  let source = '';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index];
+    if (char === '*') {
+      let end = index;
+      while (pattern[end + 1] === '*') end += 1;
+      if (end > index) {
+        if (pattern[end + 1] === '/') {
+          source += '(?:.*/)?';
+          end += 1;
+        } else {
+          source += '.*';
+        }
+        index = end;
+      } else {
+        source += '[^/]*';
+      }
+    } else if (char === '?') {
+      source += '[^/]';
+    } else {
+      source += /[\\^$.|+()[\]{}]/.test(char) ? `\\${char}` : char;
+    }
+  }
+  return source;
+}
+
+function ignorePatternMatches(patternValue: string, candidate: string): boolean {
+  let pattern = patternValue.trim();
+  if (!pattern) return false;
+  if (pattern.startsWith('\\#') || pattern.startsWith('\\!')) pattern = pattern.slice(1);
+  if (pattern.startsWith('!')) pattern = pattern.slice(1);
+  const rooted = pattern.startsWith('/');
+  pattern = pattern.replace(/^\.\//, '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!pattern) return false;
+  const hasSlash = rooted || pattern.includes('/');
+  const body = globPatternSource(pattern);
+  const expression = new RegExp(`${hasSlash ? '^' : '(?:^|/)'}${body}(?:/|$)`);
+  return expression.test(candidate) || expression.test(`${candidate}/__stratix_preflight_child__`);
+}
+
+function ignoredByRule(pathValue: string, rules: readonly VerificationIgnoreRule[]): VerificationIgnoreRule | null {
+  let ignoredBy: VerificationIgnoreRule | null = null;
+  for (const rule of rules) {
+    const negated = rule.pattern.startsWith('!') && !rule.pattern.startsWith('\\!');
+    if (ignorePatternMatches(rule.pattern, pathValue)) ignoredBy = negated ? null : rule;
+  }
+  return ignoredBy;
+}
+
+function ignoreRuleLines(text: string, source: string, kind: VerificationIgnoreRule['kind']): VerificationIgnoreRule[] {
+  return text.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'))
+    .map((pattern) => ({ source, kind, pattern }));
+}
+
+async function readEslintIgnoreRules(baselineRoot: string): Promise<readonly VerificationIgnoreRule[]> {
+  const configNames = [
+    'eslint.config.cjs', 'eslint.config.js', '.eslintrc.cjs', '.eslintrc.js', '.eslintrc.json',
+  ];
+  const configName = configNames.find((name) => existsSync(path.join(baselineRoot, name)));
+  const flatConfig = configName?.startsWith('eslint.config.') ?? false;
+  const rules: VerificationIgnoreRule[] = [];
+  try {
+    if (configName) {
+      const configPath = path.join(baselineRoot, configName);
+      const loaded = configName.endsWith('.json')
+        ? JSON.parse(await fs.readFile(configPath, 'utf8')) as unknown
+        : (() => {
+            delete require.cache[require.resolve(configPath)];
+            return require(configPath) as unknown;
+          })();
+      const configs = Array.isArray(loaded) ? loaded : [loaded];
+      const kind = flatConfig ? 'ignores' as const : 'ignorePatterns' as const;
+      for (const config of configs) {
+        if (!config || typeof config !== 'object') continue;
+        const record = config as Record<string, unknown>;
+        const patterns = flatConfig
+          ? record.ignores
+          : Array.isArray(record.ignorePatterns) ? record.ignorePatterns : record.ignores;
+        if (!Array.isArray(patterns)) continue;
+        for (const pattern of patterns) {
+          if (typeof pattern === 'string') rules.push({ source: configName, kind, pattern });
+        }
+      }
+    }
+    if (!flatConfig && existsSync(path.join(baselineRoot, '.eslintignore'))) {
+      const text = await fs.readFile(path.join(baselineRoot, '.eslintignore'), 'utf8');
+      rules.push(...ignoreRuleLines(text, '.eslintignore', '.eslintignore'));
+    }
+  } catch {
+    return [];
+  }
+  return rules;
+}
+
+async function judgeEslintIgnoredPaths(
+  args: readonly string[],
+  baselineRoot: string,
+): Promise<readonly StaticVerificationViolation[]> {
+  if (args.includes('--no-ignore')) return [];
+  const targets: string[] = [];
+  let positionalOnly = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!positionalOnly && arg === '--') {
+      positionalOnly = true;
+      continue;
+    }
+    if (!positionalOnly && arg.startsWith('-')) {
+      const option = arg.split('=', 1)[0];
+      if (!arg.includes('=') && ESLINT_VALUE_OPTIONS.has(option)) index += 1;
+      continue;
+    }
+    targets.push(arg);
+  }
+  if (targets.length === 0) return [];
+  const rules = await readEslintIgnoreRules(baselineRoot);
+  for (const target of targets) {
+    const absolute = path.resolve(baselineRoot, target);
+    const relative = path.relative(baselineRoot, absolute);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+    const normalized = relative.split(path.sep).join('/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const sample = normalized
+      .replace(/\*\*/g, '__stratix_preflight_dir__')
+      .replace(/\*/g, '__stratix_preflight_file__')
+      .replace(/\?/g, 'x');
+    const rule = ignoredByRule(sample, rules);
+    if (rule) return [{ referencedPath: target, rule }];
+  }
+  return [];
+}
+
+const STATIC_VERIFICATION_COMMAND_RULES: readonly VerificationCommandRule[] = [{
+  commandType: 'eslint',
+  extractArguments: extractEslintArguments,
+  judge: judgeEslintIgnoredPaths,
+}];
+
+function runBaselineGit(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', [...args], {
+      cwd,
+      timeout: 10_000,
+      maxBuffer: BASELINE_COMMAND_MAX_BUFFER,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+  });
+}
+
+function runBaselineVerificationCommand(
+  command: string,
+  cwd: string,
+  temporaryDirectory: string,
+): Promise<Omit<BaselineVerificationResult, 'commandIndex'>> {
+  return new Promise((resolve) => {
+    exec(command, {
+      cwd,
+      env: { ...process.env, TMPDIR: temporaryDirectory },
+      timeout: BASELINE_COMMAND_TIMEOUT_MS,
+      maxBuffer: BASELINE_COMMAND_MAX_BUFFER,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error: BaselineProcessError | null) => {
+      const timedOut = error?.killed === true || error?.signal === 'SIGTERM';
+      const exitCode = error
+        ? typeof error.code === 'number' ? error.code : error.killed || error.signal ? -1 : 127
+        : 0;
+      resolve({ command, exitCode, timedOut });
+    });
+  });
+}
+
+async function runBaselinePreflight(
+  commands: readonly string[],
+  baseRef: string,
+): Promise<void> {
+  const baselineRoot = process.cwd();
+  const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'stratix-baseline-preflight-'));
+  const worktreeDirectory = path.join(temporaryDirectory, 'worktree');
+  const commandTmp = path.join(temporaryDirectory, 'tmp');
+  let worktreeAdded = false;
+  try {
+    await runBaselineGit(baselineRoot, ['worktree', 'add', '--detach', '--', worktreeDirectory, baseRef]);
+    worktreeAdded = true;
+    await prepareWorktreeIgnoredFiles(baselineRoot, worktreeDirectory);
+    await fs.mkdir(commandTmp, { recursive: true });
+    const results: BaselineVerificationResult[] = [];
+    for (let index = 0; index < commands.length; index += 1) {
+      const result = await runBaselineVerificationCommand(commands[index], worktreeDirectory, commandTmp);
+      results.push({ commandIndex: index + 1, ...result });
+    }
+    const failures = results.filter((result) => result.exitCode !== 0 || result.timedOut);
+    if (failures.length > 0) {
+      const summary = results.map((result) =>
+        `第 ${result.commandIndex} 条=${result.timedOut ? '超时' : result.exitCode}`
+      ).join('，');
+      throw new McpToolError(
+        'invalid_arguments',
+        `baselinePreflight 基线实跑未通过（${summary}）—— 本次不派单`,
+        {
+          retryable: false,
+          hint: '先在基线工作区修复验收命令或其依赖，再重新派单；每条命令独立限时 60 秒并串行执行',
+          details: { reason: 'baseline_verification_failed', results },
+        },
+      );
+    }
+  } catch (error) {
+    if (error instanceof McpToolError) throw error;
+    throw new McpToolError(
+      'invalid_arguments',
+      `baselinePreflight 无法完成基线实跑：${error instanceof Error ? error.message : String(error)} —— 本次不派单`,
+      {
+        retryable: false,
+        hint: '确认基线是可用 git 仓库、base_ref 可解析且验收命令可执行后重试',
+        details: { reason: 'baseline_preflight_unavailable' },
+      },
+    );
+  } finally {
+    try {
+      if (worktreeAdded) await runBaselineGit(baselineRoot, ['worktree', 'remove', '--force', worktreeDirectory]);
+    } finally {
+      await fs.rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+}
+
+async function preflightVerificationCommands(
+  commands: readonly string[],
+  baselinePreflight: boolean,
+  baseRef: string,
+): Promise<void> {
+  const baselineRoot = process.cwd();
+  for (let commandIndex = 0; commandIndex < commands.length; commandIndex += 1) {
+    const command = commands[commandIndex];
+    for (const rule of STATIC_VERIFICATION_COMMAND_RULES) {
+      const args = rule.extractArguments(command);
+      if (!args) continue;
+      const violations = await rule.judge(args, baselineRoot);
+      const violation = violations[0];
+      if (!violation) continue;
+      throw new McpToolError(
+        'invalid_arguments',
+        `第 ${commandIndex + 1} 条验收命令引用了路径「${violation.referencedPath}」，被 ` +
+          `${violation.rule.source} 的 ${violation.rule.kind} 规则「${violation.rule.pattern}」ignore —— ` +
+          '该命令在基线上必红，本次不派单',
+        {
+          retryable: false,
+          hint: '从 ESLint 验收命令中移除被 ignore 的路径，或改用仓库实际支持的验收命令后重试',
+          details: {
+            reason: 'verification_command_statically_ignored',
+            commandType: rule.commandType,
+            commandIndex: commandIndex + 1,
+            command,
+            referencedPath: violation.referencedPath,
+            ignoreRule: violation.rule,
+          },
+        },
+      );
+    }
+  }
+  if (baselinePreflight) await runBaselinePreflight(commands, baseRef);
+}
+
 export const taskAssignTool: ToolSpec = {
   name: 'stratix_task_assign',
   domain: 'task',
@@ -277,6 +671,8 @@ export const taskAssignTool: ToolSpec = {
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
+    '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
+    'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',
     'workspace.retain 缺省 true（保留目录）；false 会在自动 WIP commit、保存 commit/diff/log/交付审计后回收目录，分支与登记记录保留。',
     'mission_id 给了就把该任务挂在这条编组任务上，任务终态自动回报给它（完成 → 编组任务落到待复核（awaiting_review），父会话复核后用 stratix_mission_complete 显式关单；失败 → 按中止收尾（cancelled））。',
@@ -369,7 +765,12 @@ export const taskAssignTool: ToolSpec = {
       verificationCommands: {
         type: 'array',
         items: { type: 'string', minLength: 1 },
-        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。',
+        description: 'worker done 后在任务 worktree 内逐条真实执行的交付验证命令；全部 exit 0 才可 completed。派单前默认静态拒绝引用仓库 ignore 路径的 ESLint 命令。',
+      },
+      baselinePreflight: {
+        type: 'boolean',
+        default: false,
+        description: '显式 true 时在 base_ref 对应的临时基线 worktree 串行实跑全部 verificationCommands（每条 60 秒上限）；任一非 0 或超时即 invalid_arguments 零副作用拒收，details.results 带各条退出码。缺省 false，不实跑。',
       },
       origin: {
         type: 'string',
@@ -434,6 +835,12 @@ export const taskAssignTool: ToolSpec = {
       });
     }
     const workspace = { ...workspaceValue, delivery: requiredDelivery(args) };
+    const baselinePreflight = optionalBoolean(args, 'baselinePreflight', false);
+    await preflightVerificationCommands(
+      workspace.delivery?.verificationCommands ?? [],
+      baselinePreflight,
+      workspace.baseRef ?? 'HEAD',
+    );
     const camelKey = optionalString(args, 'idempotencyKey');
     const snakeKey = optionalString(args, 'idempotency_key');
     if (camelKey && snakeKey && camelKey !== snakeKey) {
