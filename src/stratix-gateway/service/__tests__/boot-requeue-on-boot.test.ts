@@ -22,7 +22,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import type { TransportEvent } from '../../../app/services/cli-transport/transport';
+import { taskFailureCode } from '@stratix/task-engine';
+
+import type { SpawnOptions, TransportEvent } from '../../../app/services/cli-transport/transport';
 import {
   ensureGameSaveTables,
   type SqliteDatabaseLike,
@@ -83,11 +85,17 @@ async function waitFor(check: () => boolean, label: string, timeoutMs = 10_000):
 }
 
 /** 假 transport 工厂：只记每次 spawn 的 prompt，立刻正常收尾（不调真 CLI）。 */
-function makeRecordingTransport(): { createTransport: TaskTransportFactory; prompts: string[] } {
+function makeRecordingTransport(): {
+  createTransport: TaskTransportFactory;
+  prompts: string[];
+  spawnOptions: Array<SpawnOptions | undefined>;
+} {
   const prompts: string[] = [];
+  const spawnOptions: Array<SpawnOptions | undefined> = [];
   const createTransport: TaskTransportFactory = () => ({
-    spawn: (prompt: string): AsyncIterable<TransportEvent> => {
+    spawn: (prompt: string, options?: SpawnOptions): AsyncIterable<TransportEvent> => {
       prompts.push(prompt);
+      spawnOptions.push(options);
       return {
         [Symbol.asyncIterator]: async function* run(): AsyncGenerator<TransportEvent> {
           yield { type: 'message', text: 'ok' };
@@ -96,7 +104,7 @@ function makeRecordingTransport(): { createTransport: TaskTransportFactory; prom
       };
     },
   });
-  return { createTransport, prompts };
+  return { createTransport, prompts, spawnOptions };
 }
 
 /** 「claude-code 已装」的检出记录（生产由开机探测写入；这里显式写，走真实写入口）。 */
@@ -271,6 +279,83 @@ describe('service 开机恢复：合法 queued 任务重新交给任务泵（tas
         '[task-service] 开机重新入队 1 条排队任务：task-requeue-live',
       ]);
     } finally {
+      booted.stop();
+    }
+  });
+
+  test('带 session 证据的 running 行开机转待续，定向交接后被泵接走并续用 session', async () => {
+    const db = dbHandle();
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-restart-resume-boot',
+        prompt: '重启后续接这一条',
+        status: 'running',
+        output: '',
+        endedAt: null,
+        sessionId: 'session-restart-resume-boot',
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const booted = boot(store, transport.createTransport);
+
+    try {
+      const result = await booted.orphanReconcile;
+      expect(result).toMatchObject({
+        reconciled: 0,
+        requeued: 1,
+        requeuedTaskIds: ['task-restart-resume-boot'],
+      });
+      await waitFor(
+        () => loadTaskById(db, 'task-restart-resume-boot')?.status === 'completed',
+        '开机待续任务被泵执行并收尾',
+      );
+
+      expect(transport.prompts).toHaveLength(1);
+      expect(transport.spawnOptions[0]?.sessionId).toBe('session-restart-resume-boot');
+      expect(store.getState().tasks?.find((task) => task.id === 'task-restart-resume-boot')?.status)
+        .toBe('completed');
+    } finally {
+      await booted.orphanReconcile;
+      booted.stop();
+    }
+  });
+
+  test('缺 session 证据的 running 行开机照旧 failed，结果分类为 restart_interrupted', async () => {
+    const db = dbHandle();
+    upsertTask(
+      db,
+      taskRow({
+        id: 'task-restart-no-evidence',
+        status: 'running',
+        output: '',
+        endedAt: null,
+        sessionId: null,
+      }),
+    );
+
+    const store = createStore();
+    store.setDetectedAgents([CLAUDE_DETECTED]);
+    const transport = makeRecordingTransport();
+    const booted = boot(store, transport.createTransport);
+
+    try {
+      const result = await booted.orphanReconcile;
+      expect(result).toMatchObject({
+        reconciled: 1,
+        taskIds: ['task-restart-no-evidence'],
+        requeued: 0,
+      });
+      const record = loadTaskById(db, 'task-restart-no-evidence');
+      expect(record?.status).toBe('failed');
+      expect(taskFailureCode({ status: 'failed', output: record?.output ?? '' }))
+        .toBe('restart_interrupted');
+      expect(transport.prompts).toHaveLength(0);
+    } finally {
+      await booted.orphanReconcile;
       booted.stop();
     }
   });
