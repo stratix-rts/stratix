@@ -381,6 +381,62 @@ describe('E2 就绪态', () => {
     expect(summaryText(panel)).toContain('进行中');
   });
 
+  test('只有 draft / pending 排队任务 ⇒ 摘要不显示在办任务', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+
+    await emitAndSettle(harness, copilotState({
+      missions: [
+        mission('m-draft', '待指派任务', 'draft'),
+        mission('m-pending', '待确认任务', 'pending'),
+      ],
+    }));
+
+    expect(summaryText(harness.panel)).toBe('');
+  });
+
+  test('running 后面还有 pending ⇒ 摘要仍显示 running 那条', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+
+    await emitAndSettle(harness, copilotState({
+      missions: [
+        mission('m-running', '真正在办的任务', 'running'),
+        mission('m-pending', '后排待确认任务', 'pending'),
+      ],
+    }));
+
+    expect(summaryText(harness.panel)).toContain('真正在办的任务');
+    expect(summaryText(harness.panel)).toContain('进行中');
+    expect(summaryText(harness.panel)).not.toContain('后排待确认任务');
+  });
+
+  test('awaiting_review 返修 / 复核相位 ⇒ 仍算在办', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+
+    await emitAndSettle(harness, copilotState({
+      missions: [mission('m-review', '等待复核的任务', 'awaiting_review')],
+    }));
+
+    expect(summaryText(harness.panel)).toContain('等待复核的任务');
+    expect(summaryText(harness.panel)).toContain('待复核');
+  });
+
+  test('编组任务全是终态 ⇒ 摘要回落为空', async () => {
+    const harness = mountPanel({ copilot: makeFakePort() });
+    mounted.push(harness.unmount);
+
+    await emitAndSettle(harness, copilotState({
+      missions: [
+        mission('m-done', '已完成任务', 'done'),
+        mission('m-cancelled', '已取消任务', 'cancelled'),
+      ],
+    }));
+
+    expect(summaryText(harness.panel)).toBe('');
+  });
+
   test('`/` 开头的输入 ⇒ 收件人临时变「命令」，回到自由文本再变回「副驾」', async () => {
     const harness = mountPanel({ copilot: makeFakePort() });
     mounted.push(harness.unmount);
