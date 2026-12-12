@@ -1,0 +1,195 @@
+/**
+ * 单测：空闲看门狗的「子进程活跃豁免」（@since task_1797063003098_3）。
+ *
+ * 背景（周报聚合任务连续两轮被 idle_timeout 误杀）：委派型 worker 委派子代理后
+ *   主进程 stdout 静默等待，旧判定只看输出流 ⇒ 把「有活跃子进程的静默」当挂死杀掉。
+ *   修复口径：空闲**到点时**先对主进程的进程树拍快照 ——
+ *   `rootAlive && activeChildren > 0` ⇒ 有活 progeny 的静默：顺延，不杀；
+ *   其余（没 pid / 探测不到 / 根已死 / 无活跃子进程）⇒ 照杀。
+ *
+ * 覆盖四块：
+ *   1. 主进程静默但子进程活跃 → 不杀（合同指定的两条路径之一）；
+ *   2. 全静默 → 到点照杀（合同指定的另一条路径，也是门禁：行为与改动前一致）；
+ *   3. 缺省探测口（不注入）⇒ 恒不豁免 —— 增强**缺席**时行为与改动前逐字一致；
+ *   4. 子进程退干净后的下一个周期 → 到点照杀（豁免不许变成无限续命）。
+ *
+ * 假 stdout 流与假工厂见 helpers/fake-process.ts（本单给它加了可选 pid 上报）。
+ */
+
+import { createClaudeAdapter } from '../adapters/claude';
+import { createCliTransport } from '../runtime';
+import {
+  createProcChildProcessActivityProbe,
+  PROC_ROOT,
+} from '../proc-activity';
+import type { ChildProcessActivityProbe } from '../transport';
+import { collect, createFakeProcessFactory } from '../../../__tests__/helpers/fake-process';
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('waitFor 超时');
+    await delay(10);
+  }
+}
+
+describe('runtime：空闲看门狗的子进程活跃豁免（task_1797063003098_3）', () => {
+  test('主进程静默但子进程活跃：超过 idle 阈值也不杀，顺延等待（合同路径①）', async () => {
+    // 根活着、名下挂着 1 个「子代理」子进程 —— 快照每次都这么答。
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 1 });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424242 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+
+    const pumping = collect(transport.spawn('等子代理回报', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
+    await waitFor(() => fake.calls.length === 1);
+
+    // 静默横跨多个 idle 周期（90ms >> 30ms）：每一次到点都被快照豁免、顺延。
+    await delay(90);
+    expect(fake.kills).toEqual([]); // 一次都没杀
+
+    // 子进程退干净 + 主进程出声 ⇒ 正常收尾，仍然是 done 不是 idle_timeout。
+    fake.pushStdout(JSON.stringify({ type: 'result', is_error: false }));
+    fake.close(0);
+    const events = await pumping;
+
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: 'done', exitCode: 0 });
+  });
+
+  test('全静默：到点照杀，错误码与文案与改动前逐字一致（合同路径② · 门禁钉子）', async () => {
+    // 根活着但没有子进程 —— 这就是「真静默」，必须按时杀。
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 0 });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424243 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+
+    const events = await collect(transport.spawn('真挂死', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'error',
+      code: 'idle_timeout',
+      message: '连续 25ms 无输出，已终止进程',
+    });
+  });
+
+  test('缺省探测口（不注入）：快照答「根已死」⇒ 不豁免，照杀（增强缺席 = 零行为变更）', async () => {
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424244 });
+    const transport = createCliTransport(createClaudeAdapter(), { factory: fake.factory });
+
+    const events = await collect(transport.spawn('没有探测口', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+
+  test('句柄没带 pid：无法取证 ⇒ 照杀（fail closed，不猜）', async () => {
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: 3 });
+    const fake = createFakeProcessFactory({ autoClose: false }); // 不传 pid
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+
+    const events = await collect(transport.spawn('没有 pid', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+
+  test('子进程退干净：下一个 idle 周期到点照杀（豁免不是无限续命）', async () => {
+    let children = 2;
+    const probe: ChildProcessActivityProbe = () => ({ rootAlive: true, activeChildren: children });
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424245 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+
+    const pumping = collect(transport.spawn('子代理收工', { timeoutMs: 5_000, idleTimeoutMs: 30 }));
+    await waitFor(() => fake.calls.length === 1);
+
+    await delay(70); // 前两个周期有子进程 ⇒ 顺延
+    expect(fake.kills).toEqual([]);
+
+    children = 0; // 子代理全部退出，主进程继续静默
+    await waitFor(() => fake.kills.length > 0, 2000); // 下一个周期必须杀
+    const events = await pumping;
+
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+
+  test('探测口抛错：按「真静默」照杀（fail closed，绝不因探测挂掉而漏杀）', async () => {
+    const probe: ChildProcessActivityProbe = () => {
+      throw new Error('/proc 爆了');
+    };
+    const fake = createFakeProcessFactory({ autoClose: false, pid: 424246 });
+    const transport = createCliTransport(createClaudeAdapter(), {
+      factory: fake.factory,
+      childProcessActivityProbe: probe,
+    });
+
+    const events = await collect(transport.spawn('探测口坏', { timeoutMs: 5_000, idleTimeoutMs: 25 }));
+
+    expect(fake.kills).toEqual(['SIGTERM']);
+    expect(events[0]).toMatchObject({ type: 'error', code: 'idle_timeout' });
+  });
+});
+
+describe('proc-activity：/proc 进程树快照（真实实现）', () => {
+  test('对着本测试进程自己拍快照：根活着、无子进程（jest 主进程没有孩子）', () => {
+    const probe = createProcChildProcessActivityProbe();
+    const snapshot = probe(process.pid);
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.rootAlive).toBe(true);
+    expect(snapshot?.activeChildren).toBe(0);
+  });
+
+  test('对不存在的 pid：根已死 ⇒ 不豁免（照杀口径）', () => {
+    const probe = createProcChildProcessActivityProbe();
+    const snapshot = probe(4_000_000_000); // pid 上限内的空号
+    expect(snapshot).toEqual({ rootAlive: false, activeChildren: 0 });
+  });
+
+  test('非 Linux 平台：探测不了 ⇒ null（合同：仅 Linux 本机部署）', () => {
+    // 不 monkey-patch process.platform（污染全局）：直接验证「非法 pid 同样交 null」
+    // 的 fail-closed 形状 —— 真平台分派在生产只可能是 linux（部署口径写死）。
+    const probe = createProcChildProcessActivityProbe();
+    expect(probe(0)).toBeNull();
+    expect(probe(-1)).toBeNull();
+    expect(probe(Number.NaN)).toBeNull();
+  });
+
+  test('活子进程计数：spawn 一只 sleep 子进程后快照立刻数到它，退出后归零', async () => {
+    const { spawn } = await import('child_process');
+    const child = spawn('sleep', ['0.4'], { stdio: 'ignore' });
+    // 等进程真正起来（uv_spawn 是异步的 —— 不等就有可能 /proc 里还没这一条）。
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', () => resolve());
+      child.once('error', (error) => reject(error));
+    });
+    const probe = createProcChildProcessActivityProbe();
+    try {
+      const during = probe(process.pid);
+      expect(during?.rootAlive).toBe(true);
+      expect(during?.activeChildren).toBeGreaterThanOrEqual(1);
+    } finally {
+      child.kill('SIGKILL');
+    }
+    // 子进程退出并收割后，同一把探测口必须数到 0（僵尸不数 —— 否则会放宽门禁）。
+    await new Promise((resolve) => child.once('exit', resolve));
+    await waitFor(() => probe(process.pid)?.activeChildren === 0, 2000);
+    expect(probe(process.pid)?.activeChildren).toBe(0);
+    expect(PROC_ROOT).toBe('/proc');
+  });
+});

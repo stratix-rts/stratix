@@ -475,6 +475,17 @@ export interface CliProcessHandle {
   /** 进程退出码（promise 在进程结束时 settle）。 */
   readonly exit: Promise<number>;
   /**
+   * 本轮 CLI **主进程**的 pid（@since task_1797063003098_3）。
+   *
+   * why 可选而不必选：拿 pid 是**增强**不是**依赖** —— 真实工厂（node-process.ts）从
+   *   `child.pid` 带上它；假工厂 / 拉起即失败的路径没有 pid ⇒ `undefined`。
+   *   缺它时空闲看门狗的「子进程活跃豁免」自动退化为「只看 stdout」——
+   *   行为与本单之前逐字一致（**绝不让增强把既有路径弄坏**）。
+   * 用途只有一条：空闲到点时向**进程树快照口**报名「看这棵树的根在哪」——
+   *   见 {@link ChildProcessActivityProbe}。
+   */
+  readonly pid?: number;
+  /**
    * 终止**整个进程树**（子进程自己拉的孙进程也要死）。
    * why 必须杀树：claude / codex / kimi 都会再拉自己的子进程（bash / 工具），
    *   只 kill 直接子进程会留下孤儿进程继续跑（perf 硬约束：资源必须可回收）。
@@ -492,6 +503,53 @@ export type ProcessFactory = (
     readonly executionEnvironment?: TaskExecutionEnvironment;
   }
 ) => CliProcessHandle;
+
+// ============================================================================
+// 子进程活跃探测口（注入点 —— @since task_1797063003098_3）
+// ============================================================================
+
+/**
+ * 一次进程树快照：**指定进程还活着吗** + 它名下有没有**活的直接子进程**。
+ *
+ * why 分开两个字段（task_1797063003098_3）：
+ *   - `rootAlive` 回答「这条 CLI 主进程还在吗」—— 快照过期时（进程刚退出）它是 false，
+ *     豁免**立即失效**，绝不给一条已经死掉的进程续命；
+ *   - `activeChildren` 回答「它名下还有没有干活的直接子进程」—— 这才是「委派后静默等待」
+ *     与「挂死」的分界线（runtimes 里子代理 CLI 进程就是主进程的直接子进程）。
+ */
+export interface ProcessTreeSnapshot {
+  /** 探测目标的主进程此刻是否仍活着（false = 已退出 / 快照过期）。 */
+  readonly rootAlive: boolean;
+  /**
+   * 活着的**直接子进程**个数（排除僵尸与已收割的）。
+   * 大于 0 = 主进程还有正在干活的子进程（如子代理 CLI）⇒ 静默不算真静默。
+   */
+  readonly activeChildren: number;
+}
+
+/**
+ * 子进程活跃探测口：对「以 {@link CliProcessHandle.pid} 为根的进程树」拍一次快照。
+ *
+ * why 是本单的**唯一豁免依据口**：空闲看门狗到点时先问这里一次 ——
+ *   `rootAlive && activeChildren > 0` 才顺延，其余一律照杀（**真静默必须按时杀**，这是门禁）。
+ * 端口化（而不是在 runtime 里直接读 `/proc`）与 cwd 供给口同一理由：
+ *   「怎么数进程」是**供给问题**，runtime 只做裁决 —— 单测注入假快照，不用真起进程树。
+ *
+ * 缺省实现 = {@link defaultChildProcessActivityProbe}（恒「无子进程」）⇒
+ *   不装这个依赖时空闲判定与之前逐字一致 —— **增强缺席不改变任何既有行为**。
+ * 生产实现见 {@link ./proc-activity.ts}（Linux 本机部署，读 `/proc`，不引第三方包）。
+ */
+export type ChildProcessActivityProbe = (pid: number) => ProcessTreeSnapshot | null;
+
+/**
+ * 缺省子进程活跃探测实现：恒交回「无子进程」的快照（= 不豁免）。
+ * why 单独导出而不是「没传就不调」：让「缺省行为」有**唯一一份真相**，可被单测钉住
+ *   （与 {@link defaultCwdProvider} 同款纪律）—— 没有探测口时，静默就是真静默。
+ */
+export const defaultChildProcessActivityProbe: ChildProcessActivityProbe = (): ProcessTreeSnapshot => ({
+  rootAlive: false,
+  activeChildren: 0,
+});
 
 // ============================================================================
 // cwd 供给端口（注入点 —— @since v3.44，task_165 / docs/DESIGN-workspace.md §8 M0-01）

@@ -144,6 +144,10 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
         },
       },
       exit,
+      // 主进程 pid（@since task_1797063003098_3）：空闲看门狗的「子进程活跃豁免」要拿它
+      //   当进程树快照的根。spawn 尚未成功（pid 还没发下来）时如实 undefined ——
+      //   豁免自动退化，行为与本单之前逐字一致。
+      ...(typeof child.pid === 'number' && child.pid > 0 ? { pid: child.pid } : {}),
       killTree: (signal: NodeJS.Signals = 'SIGTERM') => killTree(child, signal, platform),
     };
 

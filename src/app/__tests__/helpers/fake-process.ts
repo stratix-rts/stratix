@@ -76,6 +76,12 @@ export interface FakeProcessFactoryOptions {
    * 缺省 true；传 false 时由测试自己控制（取消场景：进程一直不结束）。
    */
   readonly autoClose?: boolean;
+  /**
+   * 桩句柄上报的主进程 pid（@since task_1797063003098_3）。
+   * 缺省不带（undefined）—— 与「拉起即失败」的形状一致；空闲看门狗的
+   * 「子进程活跃豁免」用例传一个正整数进来。
+   */
+  readonly pid?: number;
 }
 
 export interface FakeProcessFactory {
@@ -134,6 +140,7 @@ export function createFakeProcessFactory(
       stdout: stdout.stream,
       stderr: stderr.stream,
       exit,
+      ...(options.pid !== undefined ? { pid: options.pid } : {}),
       killTree: (signal?: NodeJS.Signals): void => {
         kills.push(signal);
         // 真实实现里 killTree 会让进程退出 → stdout 结束、退出码落地。

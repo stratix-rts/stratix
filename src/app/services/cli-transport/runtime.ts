@@ -70,9 +70,11 @@ import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { resolveSpawnEnv } from './spawn-env';
 import {
+  defaultChildProcessActivityProbe,
   defaultCwdProvider,
   getRemoteStopHooks,
   stderrTail,
+  type ChildProcessActivityProbe,
   type CliAdapter,
   type CliFailureContext,
   type CliProcessHandle,
@@ -167,6 +169,14 @@ export interface CliTransportDeps {
    * @since mission_1796622577507_9：重试通知诊断（`diagnoseRetry`）共用同一个值（没有另开一个旋钮）。
    */
   readonly failureDiagnosisTimeoutMs?: number;
+  /**
+   * 子进程活跃探测口（@since task_1797063003098_3）：空闲看门狗到点时，对以
+   *   {@link CliProcessHandle.pid} 为根的进程树拍快照，用于区分
+   *   「真静默」（杀）与「有活跃子进程的静默」（顺延）。
+   * 缺省 = {@link defaultChildProcessActivityProbe}（恒「无子进程」）⇒ 行为与本单之前逐字一致；
+   * 生产装配传 {@link ./proc-activity.ts} 的 createProcChildProcessActivityProbe（Linux 本机）。
+   */
+  readonly childProcessActivityProbe?: ChildProcessActivityProbe;
 }
 
 /**
@@ -179,6 +189,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
   const cwdProvider = deps.cwdProvider ?? defaultCwdProvider;
   /** 失败后诊断的有界等待（ms）—— 单测可注入小值。 */
   const diagnosisTimeoutMs = deps.failureDiagnosisTimeoutMs ?? FAILURE_DIAGNOSIS_TIMEOUT_MS;
+  /**
+   * 子进程活跃探测口（@since task_1797063003098_3）：缺省恒「无子进程」⇒
+   *   空闲判定与之前逐字一致（增强缺席 = 零行为变更）。
+   */
+  const activityProbe = deps.childProcessActivityProbe ?? defaultChildProcessActivityProbe;
 
   /**
    * 解析子进程工作目录（@since v3.44，task_165 / DESIGN-workspace §8 M0-01）。
@@ -306,6 +321,11 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       ...(seenUsage !== undefined ? { usage: seenUsage } : {}),
       ...(seenCostUsd !== undefined ? { costUsd: seenCostUsd } : {}),
     });
+    /**
+     * 读本轮主进程 pid（@since task_1797063003098_3）：句柄是拉起后才造出来的，
+     *   到点时再读 —— 早读会拿到 undefined。
+     */
+    const currentPid = (): number | undefined => handle.pid;
 
     /**
      * TERM 之后**有界**的 KILL 兜底定时器（@since task_241）。
@@ -354,6 +374,43 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     }
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    /**
+     * 空闲到点的**裁决**（@since task_1797063003098_3）：先问一次进程树快照，
+     *   把「委派子代理后的静默等待」与「真挂死」分开 —— 只在确实**全静默**时才杀。
+     *
+     * 口径（门禁：**真静默必须按时杀**，本函数绝不放宽）：
+     *   - 没有 pid / 探测口交 null / 根已死 / 没有活跃子进程 ⇒ **照杀**（与改动前逐字一致）；
+     *   - `rootAlive && activeChildren > 0` ⇒ 有活 progeny 的静默：**不杀**，顺延下一个 idle 周期，
+     *     并打一行日志（运维要能从 session.log 里看出「为什么没杀」—— 周报事故正是死在无证据）。
+     *     每次顺延**重新计时**：子代理退出后主进程若继续静默，下一个周期到点时快照变了 ⇒ 照杀。
+     *     绝不无限续：只要子进程退干净，静默照样到点死（杀的能力从不让渡）。
+     */
+    const onIdleDeadline = (): void => {
+      idleTimer = undefined;
+      const pid = currentPid();
+      // 没有 pid（拉起即失败 / 桩句柄没带）⇒ 无法取证 ⇒ 按「真静默」照杀 —— 门禁绝不放宽。
+      // 探测口**抛错**同样按「无法取证」照杀（fail closed）：探测是增强不是依赖，
+      //   它坏了绝不能把「真挂死」放跑；只记一行日志，不让异常炸出定时器回调。
+      let snapshot: ReturnType<ChildProcessActivityProbe> = null;
+      if (pid !== undefined) {
+        try {
+          snapshot = activityProbe(pid);
+        } catch (error) {
+          logger(`[cli-transport] 子进程活跃探测失败（按真静默处理）：${describe(error)}`);
+        }
+      }
+      if (snapshot !== null && snapshot.rootAlive && snapshot.activeChildren > 0) {
+        logger(
+          `[cli-transport] idle ${effective.idleTimeoutMs}ms 到点：主进程 ${pid} 仍有 ` +
+            `${snapshot.activeChildren} 个活跃子进程（子代理还在干活），顺延等待`
+        );
+        noteOutputActivity();
+        return;
+      }
+      terminate('idle_timeout');
+    };
+
     const noteOutputActivity = (): void => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
@@ -362,7 +419,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         effective.idleTimeoutMs !== undefined &&
         effective.idleTimeoutMs > 0
       ) {
-        idleTimer = setTimeout(() => terminate('idle_timeout'), effective.idleTimeoutMs);
+        idleTimer = setTimeout(onIdleDeadline, effective.idleTimeoutMs);
       }
     };
     // 首 token 也受 idle 看门狗保护；缺省 / 非正数不装 timer ⇒ 未传参数时行为不变。
