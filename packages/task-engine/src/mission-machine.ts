@@ -212,9 +212,33 @@ export function renameMission(current: MissionView, title: string): MissionTrans
 export function isMissionUnlocked(
   mission: MissionView,
   allMissions: readonly MissionView[],
+  options?: MissionGateDependencyOptions,
 ): boolean {
-  return findMissingDependencies(mission, allMissions).length === 0;
+  return findMissingDependencies(mission, allMissions, options).length === 0;
 }
+
+/**
+ * 门依赖（需求门）的判定信息 —— **可选参数**，缺省 = 现有行为一字不变。
+ *
+ * why 需要它：需求门（requirement-clarify 需求澄清 / requirement-match 需求对照）挂在**编组任务**上，
+ *   门没过（门那条 cancelled / 没收尾）时下游**不许**自动解锁。但「哪些依赖是门」只有需求门账本
+ *   （requirement-gates.jsonl）知道 —— 引擎不认识账本、也不该认识 ⇒ 由调用方把门依赖的 id 与种类
+ *   喂进来，引擎只管按门判据判满足与否（**不给编组任务加第二份门状态字段**）。
+ *
+ * why 门判据只认 'done'：普通依赖「cancelled 算满足」（撤了就不挡路），门依赖不一样 ——
+ *   门被取消 = 门没过（真机证据 2026-12-08：G0 需求门编组任务被 core 打成 cancelled 后，
+ *   依赖它的实施子任务立刻可确认，G0 形同虚设）。所以门依赖 cancelled / awaiting_review /
+ *   running / pending 一律不满足，只有显式关单的 'done' 才算门通过。
+ */
+export interface MissionGateDependencyOptions {
+  /** 门依赖的编组任务 id 集合：这些依赖只有 phase='done' 才算满足。 */
+  readonly gateDependencyIds?: ReadonlySet<string>;
+  /** 门依赖的种类（requirement-clarify / requirement-match）—— 只作机器可读原因用。 */
+  readonly gateKinds?: ReadonlyMap<string, string>;
+}
+
+/** 门依赖未满足时的机器可读原因（写在依赖明细的 reason 上）。 */
+export const GATE_DEPENDENCY_NOT_PASSED = 'gate-not-passed';
 
 export interface MissionDependencyStatus {
   readonly id: string;
@@ -222,6 +246,14 @@ export interface MissionDependencyStatus {
   readonly title: string | null;
   readonly phase: MissionPhase | null;
   readonly satisfied: boolean;
+  /**
+   * 未满足的机器可读原因。
+   * 门依赖没通过 = 'gate-not-passed'（见 GATE_DEPENDENCY_NOT_PASSED）；
+   * 普通依赖**不出现**这个键（它的语义没变，不给它安一个新原因）。
+   */
+  readonly reason?: string;
+  /** 门依赖的种类（门依赖才有这个键；普通依赖不出现）。 */
+  readonly gateKind?: string;
 }
 
 export function scopeOf(instanceId?: ProjectInstanceId | null): ProjectInstanceId {
@@ -236,28 +268,52 @@ function filterInstanceScope<T extends { readonly instanceId?: ProjectInstanceId
   return items.filter((item) => scopeOf(item.instanceId) === scope);
 }
 
+/**
+ * 门依赖的满足判据：**只有 'done' 才算门通过**。
+ *
+ * why 门判据与普通依赖不同：普通依赖「cancelled 算满足」（前置撤了就不挡路），
+ *   门依赖撤了 / 失败了 = **门没过**（真机证据 2026-12-08 10:41，master 5e8fe523：
+ *   G0 需求门编组任务被 core 打成 cancelled 后，依赖它的实施子任务立刻可确认）。
+ *   门那条编组任务没有 'failed' 相位（任务 failed ⇒ 编组任务 cancelled），
+ *   所以「失败来源」与「直接取消来源」在判定层都到达 phase='cancelled' —— 判据只有一条。
+ * why 找不到门任务也不算过：门那条被撤下 / 删了 ≠ 门过了，账本里的门还在，只是没人收尾。
+ */
+export function isGateDependencySatisfied(phase: MissionPhase | null): boolean {
+  return phase === 'done';
+}
+
 export function resolveMissionDependencies(
   mission: MissionView,
   allMissions: readonly MissionView[],
+  options?: MissionGateDependencyOptions,
 ): MissionDependencyStatus[] {
   const dependsOn = mission.dependsOn ?? [];
   if (dependsOn.length === 0) return [];
   const byId = new Map(
     filterInstanceScope(allMissions, scopeOf(mission.instanceId)).map((item) => [item.id, item]),
   );
+  const gateIds = options?.gateDependencyIds;
+  const gateKinds = options?.gateKinds;
   return dependsOn.map((depId) => {
     const dep = byId.get(depId);
+    const isGate = gateIds?.has(depId) === true;
     const satisfied = depId === mission.id
       ? false
-      : dep
-        ? isDependencyStatusSatisfied(dep.phase)
-        : true;
+      : isGate
+        ? isGateDependencySatisfied(dep?.phase ?? null)
+        : dep
+          ? isDependencyStatusSatisfied(dep.phase)
+          : true;
+    const gateKind = isGate ? gateKinds?.get(depId) : undefined;
     return {
       id: depId,
       shortId: shortMissionId(depId),
       title: dep?.title ?? null,
       phase: dep?.phase ?? null,
       satisfied,
+      // 普通依赖的形状逐字不变（不给它安新原因、不给它加门字段）。
+      ...(isGate && gateKind !== undefined ? { gateKind } : {}),
+      ...(isGate && !satisfied ? { reason: GATE_DEPENDENCY_NOT_PASSED } : {}),
     };
   });
 }
@@ -265,8 +321,9 @@ export function resolveMissionDependencies(
 export function findMissingDependencies(
   mission: MissionView,
   allMissions: readonly MissionView[],
+  options?: MissionGateDependencyOptions,
 ): string[] {
-  return resolveMissionDependencies(mission, allMissions)
+  return resolveMissionDependencies(mission, allMissions, options)
     .filter((dep) => !dep.satisfied)
     .map((dep) => dep.id);
 }
@@ -285,6 +342,7 @@ export function collectNewlyUnlocked(
   before: readonly MissionView[],
   after: readonly MissionView[],
   finishedId: string,
+  options?: MissionGateDependencyOptions,
 ): MissionView[] {
   const beforeById = new Map(before.map((mission) => [mission.id, mission]));
   const unlocked: MissionView[] = [];
@@ -292,9 +350,9 @@ export function collectNewlyUnlocked(
     if (mission.id === finishedId) continue;
     if (!(mission.dependsOn ?? []).includes(finishedId)) continue;
     const previous = beforeById.get(mission.id);
-    const wasUnlocked = previous ? isMissionUnlocked(previous, before) : false;
+    const wasUnlocked = previous ? isMissionUnlocked(previous, before, options) : false;
     if (wasUnlocked) continue;
-    if (isMissionUnlocked(mission, after)) unlocked.push(mission);
+    if (isMissionUnlocked(mission, after, options)) unlocked.push(mission);
   }
   return unlocked;
 }

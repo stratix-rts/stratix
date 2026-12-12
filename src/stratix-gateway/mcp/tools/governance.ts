@@ -36,6 +36,10 @@ import { optionalInteger, optionalString } from '../args';
 import { toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+// 需求门依赖的判定信息（task_1797091811197_5）：就绪队列要认门 —— 门没过的那条**不算 ready**
+//   （门真相在需求门账本里；mission.ts 从账本读出门依赖的 id / kind）。
+import { gateDependencyOptions } from './mission';
+
 /**
  * 「需要你」收件箱的**最小只读端口**（task_1796779191256_3）—— 拼装 `needs_you` 段只读这三个口：
  *   世界态（待批准任务 / pending 编组）、需求门账本、自循环读口（后两个缺省 = 宿主没接，如实报 not_available）。
@@ -141,7 +145,12 @@ export const missionReadyTool: ToolSpec = {
   handler: (args, host) => {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
-    const queue = buildMissionQueue(state.missions, instanceId, readWipLimit(args));
+    const queue = buildMissionQueue(
+      state.missions,
+      instanceId,
+      readWipLimit(args),
+      gateDependencyOptions(host, state.missions ?? [])
+    );
     const awaitingReview = awaitingReviewMissions(state.missions, instanceId);
     return toToolResult({ ok: true, data: readyData(queue, awaitingReview) });
   },
@@ -516,7 +525,12 @@ export const copilotStatusTool: ToolSpec = {
   handler: async (args, host) => {
     const state = host.getWorldState();
     const instanceId = readInstanceId(args, state);
-    const queue = buildMissionQueue(state.missions, instanceId, readWipLimit(args));
+    const queue = buildMissionQueue(
+      state.missions,
+      instanceId,
+      readWipLimit(args),
+      gateDependencyOptions(host, state.missions ?? [])
+    );
     const missions = filterInstanceScope(state.missions, instanceId);
     const running = missions.filter((mission) => mission.phase === 'confirmed' || mission.phase === 'running');
     const done = missions.filter((mission) => mission.phase === 'done');
@@ -595,7 +609,12 @@ export const copilotStatusTool: ToolSpec = {
 export function readNeedsYou(host: NeedsYouReadHost, instanceId: string, now: number = Date.now()): NeedsYouSection {
   const state = host.getWorldState();
   // 在制上限用缺省值：它只影响就绪队列的 ready 段，这里只取 blocked 清单（与上限无关）。
-  const queue = buildMissionQueue(state.missions, instanceId, DEFAULT_MISSION_WIP_LIMIT);
+  const queue = buildMissionQueue(
+    state.missions,
+    instanceId,
+    DEFAULT_MISSION_WIP_LIMIT,
+    gateDependencyOptions(host, state.missions ?? [])
+  );
   const missionsById = new Map((state.missions ?? []).map((mission) => [mission.id, mission]));
   const scopedGates = scopedRequirementGates(host, missionsById, instanceId);
   return needsYouSection({ host, state, instanceId, blocked: queue.blocked, scopedGates, now });
