@@ -1279,11 +1279,15 @@ export class BattlefieldScene extends Phaser.Scene implements WorldScenePort {
       ? this.mapBuildings.find((item) => item.id === beat.taskId) ?? null
       : null;
     if (building) this.buildingLayer.highlight(building.id);
-    const position = building ?? replayAvatarPosition(
-      avatar,
-      unit ? unit.position : null,
-      DEFAULT_WORLD_BOUNDS
-    );
+    // 站位投影优先（@since mission_1796651148231_9）：拍里带了投影 ⇒ 化身站投影位置
+    //   （手动摆位压过设施锚点）；没带 ⇒ 沿用老口径（建筑锚点 → 真实单位位置 → 稳定槽位）。
+    const position = avatar.pose
+      ? { x: avatar.pose.x, y: avatar.pose.y }
+      : building ?? replayAvatarPosition(
+          avatar,
+          unit ? unit.position : null,
+          DEFAULT_WORLD_BOUNDS
+        );
     this.replayLayer.upsert(avatar, position);
 
     // 自动导演镜头：镜头跟到这一拍的角色身上（合并到帧末落位 —— 见 focusReplay）。

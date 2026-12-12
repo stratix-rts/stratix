@@ -22,12 +22,20 @@
  *     每一拍顺带把角标跳到那一刻（镜头由 world 侧随节拍自己跟）。
  *   stop()   —— 停：清掉未触发的定时器（资源必须可清理）。
  *
+ * ============ 站位投影（@since mission_1796651148231_9）============
+ *   接了投影口（deps.projection）之后，回放模式喂的不再是「裸节拍」：
+ *     - seek ⇒ 喂那一刻的**整图快照**（worldAt(t)）：每一拍带上那一刻的站位，
+ *       化身站到投影位置（手动摆位压过设施锚点，锚点压过基地待命位）。
+ *     - play ⇒ 喂**采样帧**（sample60s）：60 秒网格取帧、**跳过与前一帧全同的帧**
+ *       （画面不变的时段不必再演），帧里的拍已经带好站位。
+ *   没接投影口 ⇒ 老口径（逐条裸节拍 + 稳定槽位落位），行为不变。
+ *
  * @since v3.3（task_082）。
  * @since v3.4（task_094）Z6 沉浸层接线：播放期间通过注入口 setImmersive 占用沉浸层
  *   （L1 降对比、L2 收起）；播完 / 停掉 / 释放时归还 —— 层级回手动档。
  */
 
-import type { ReplayBeat } from '../../../core/types';
+import type { ReplayBeat, UnitPose } from '../../../core/types';
 
 import {
   capReplayEntries,
@@ -36,6 +44,7 @@ import {
   type DayReplayEntry,
   type DayReplayPort,
 } from './replay-catalog';
+import type { ReplayProjectionPort } from './replay-projection';
 
 /** 定时器口（单测注入假定时器；缺省用全局 setTimeout）。 */
 export interface ReplayTimers {
@@ -74,6 +83,15 @@ export interface ReplayControllerDeps {
    * why 是注入口而不是控制器自己发命令：控制器零总线依赖（见文件头禁止事项 2）。
    */
   readonly setImmersive?: (active: boolean) => void;
+  /**
+   * **回放投影口**（@since mission_1796651148231_9）—— 回放模式喂什么由它决定：
+   *   - 拖动定位（seek）：喂那一刻的**整图快照**（worldAt(t)）⇒ 化身站到投影位置；
+   *   - 60 秒模式（play）：喂**采样帧**（sample60s，跳过与前一帧全同的帧）⇒ 画面不变就不演。
+   * 缺省 = 不接（控制器照旧按条目逐拍演，化身走稳定槽位 —— 单测直打控制器时不必接线）。
+   * why 是注入口而不是 hud 自己 import world：铁律（见文件头禁止事项 1）hud 只认识 core，
+   *   投影实现住在 world（objects/pose-projection），由组合根把实现接进来。
+   */
+  readonly projection?: ReplayProjectionPort;
   /** 定时器口（缺省全局 setTimeout）。 */
   readonly timers?: ReplayTimers;
 }
@@ -161,6 +179,68 @@ export function createReplayController(deps: ReplayControllerDeps): ReplayContro
     label: entry.label,
   });
 
+  /** 当天的节拍集（投影口吃的是节拍 —— 投影只认「谁 / 做了什么 / 什么时候」）。 */
+  const beatsOf = (): ReplayBeat[] => entries.map(beatOf);
+
+  /** 拍的查表键（采样帧里的拍要找回原条目 —— 跑马灯的文案必须来自原条目，不能反推）。 */
+  const beatKeyOf = (beat: {
+    readonly at: number;
+    readonly kind: string;
+    readonly characterId?: string;
+    readonly taskId?: string;
+  }): string =>
+    `${beat.at}|${beat.kind}|${beat.characterId ?? ''}|${beat.taskId ?? ''}`;
+
+  /**
+   * 那一刻的站位（角色 id → 站位）。
+   * why 拖动定位用**快照**而不是逐拍算：拖动要跟手 ⇒ 一次投影算完那一刻的全图，
+   *   逐拍再算就是 N 次投影（拖一次 = N 帧的卡顿）。
+   */
+  const posesAt = (at: number): Map<string, UnitPose> | null => {
+    if (!deps.projection) return null;
+    const snapshot = deps.projection.worldAt(at, beatsOf());
+    const poses = new Map<string, UnitPose>();
+    for (const pose of snapshot.poses) {
+      const { characterId, ...unit } = pose;
+      poses.set(characterId, unit);
+    }
+    return poses;
+  };
+
+  /** 播放的一步：一拍 + 它的原条目（条目只给 UI 反馈用）。 */
+  interface PlaybackStep {
+    readonly at: number;
+    readonly beat: ReplayBeat;
+    readonly entry?: DayReplayEntry;
+  }
+
+  /**
+   * 播放步序列。
+   * why 60 秒模式走采样：采样帧**跳过与前一帧全同的帧** ⇒ 画面不变的时段不必再演
+   *   （一整天里大半是没人干活的时候）。
+   * why 帧里的拍已经带好站位投影 ⇒ 化身直接站到投影位置（不用逐拍再算）。
+   */
+  const playbackSteps = (): PlaybackStep[] => {
+    if (!deps.projection || entries.length === 0) {
+      return entries.map((entry) => ({ at: entry.at, beat: beatOf(entry), entry }));
+    }
+    const beats = beatsOf();
+    const frames = deps.projection.sample60s(beats, beats[0].at, beats[beats.length - 1].at);
+    const entryByKey = new Map<string, DayReplayEntry>();
+    for (const entry of entries) entryByKey.set(beatKeyOf(beatOf(entry)), entry);
+    const steps: PlaybackStep[] = [];
+    for (const frame of frames) {
+      for (const beat of frame.beats) {
+        steps.push({ at: beat.at, beat, entry: entryByKey.get(beatKeyOf(beat)) });
+      }
+    }
+    // 采样把整段静止都压掉了 ⇒ 极端情况下可能一帧不剩（当天只有静止）；
+    //   这时退回逐条演（宁可口播多一点，也不要「点了没反应」）。
+    return steps.length > 0
+      ? steps
+      : entries.map((entry) => ({ at: entry.at, beat: beatOf(entry), entry }));
+  };
+
   const stop = (): void => {
     clearPending();
     if (playing) {
@@ -196,9 +276,13 @@ export function createReplayController(deps: ReplayControllerDeps): ReplayContro
       stop();
       // 清场先走：回放不叠在上一帧的残留上（拖回早的时刻要看到「那一刻」而不是「那一刻 + 后来」）。
       emit({ at, kind: 'reset' });
+      // 站位投影（@since mission_1796651148231_9）：那一刻的整图快照 ⇒ 化身站投影位置。
+      const poses = posesAt(at);
       for (const entry of entries) {
         if (entry.at > at) break;
-        emit(beatOf(entry), entry);
+        const beat = beatOf(entry);
+        const pose = poses?.get(entry.characterId);
+        emit(pose ? { ...beat, pose } : beat, entry);
       }
       cursorAt = at;
       deps.setClock(at);
@@ -217,12 +301,14 @@ export function createReplayController(deps: ReplayControllerDeps): ReplayContro
       playing = true;
       // 演出开始 → 占用沉浸层（L1 降对比、L2 收起；Z6，@since v3.4，task_094）。
       deps.setImmersive?.(true);
-      const gap = replayGapMs(entries.length);
+      // 步序列：接了投影口 ⇒ 采样帧（跳过画面不变的帧）；没接 ⇒ 逐条条目（老口径）。
+      const steps = playbackSteps();
+      const gap = replayGapMs(steps.length);
       let index = 0;
       const step = (): void => {
         if (!playing) return;
-        const entry = entries[index];
-        if (!entry) {
+        const current = steps[index];
+        if (!current) {
           playing = false;
           pendingTimer = null;
           // 演完了 → 释放沉浸占用（层级回手动档）。
@@ -232,9 +318,9 @@ export function createReplayController(deps: ReplayControllerDeps): ReplayContro
           return;
         }
         index += 1;
-        emit(beatOf(entry), entry);
-        cursorAt = entry.at;
-        deps.setClock(entry.at);
+        emit(current.beat, current.entry);
+        cursorAt = current.at;
+        deps.setClock(current.at);
         notify();
         pendingTimer = timers.setTimeout(step, gap);
       };

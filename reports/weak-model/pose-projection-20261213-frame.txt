@@ -1,0 +1,36 @@
+帧：t = 40000ms（当天第 40 秒）
+图例：# 完工工地  + 施工工地  . 地基   大写=投影站位  小写=手动摆位(pinned)
+
+  ch_a  (1447, 1200)  source=projected  phase=completed
+  ch_b  (2400, 300)  source=pinned  phase=running
+
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                            b                   
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                     A +  #                                     
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                

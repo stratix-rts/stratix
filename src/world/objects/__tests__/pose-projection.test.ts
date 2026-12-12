@@ -1,0 +1,286 @@
+/**
+ * 单测：**站位纯投影与整图快照**（mission_1796651148231_9）。
+ *
+ * 覆盖 SPEC 的五条验收点：
+ *   ① pinned 优先 —— 用户手动摆位压过投影；
+ *   ② 投影随事件变化 —— 派发前 / 派发后 / 完工后，站位与相位都跟着事件走；
+ *   ③ 刷新幂等 —— 同输入必同输出（重算不会漂）；
+ *   ④ 60s 采样压缩 —— 60 秒网格取帧，跳过与前一帧全同的帧；
+ *   ⑤ pinned 列迁移 —— 老库补列、存量行归「非手动」、标记写入可读回。
+ *
+ * why 建筑锚点用真 MapBoard 造（而不是手搓坐标）：
+ *   投影必须复用**同一套**建筑落位（禁止发明第二份布局）——
+ *   用真板子跑一遍，锚点对不上就是回归。
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import type { CharacterTask, MissionView, ReplayBeat } from '../../../core/types';
+import { MapBoard, type MapBuilding } from '../task-building';
+import {
+  POSE_SAMPLE_GRID_MS,
+  baseStandbyPosition,
+  sample60s,
+  unitPoseAt,
+  worldAt,
+  type ManualPlacement,
+} from '../pose-projection';
+import { StratixDatabase } from '../../../stratix-database/StratixDatabase';
+import { Database } from '../../../stratix-database/sqlite-adapter';
+
+// ============================================================================
+// 夹具
+// ============================================================================
+
+function makeTask(id: string, status: CharacterTask['status'] = 'running'): CharacterTask {
+  return {
+    id,
+    characterId: `char-${id}`,
+    prompt: `任务 ${id}`,
+    status,
+    createdAt: 1,
+    startedAt: null,
+    endedAt: null,
+    output: '',
+    missionId: null,
+  };
+}
+
+function makeMission(id: string): MissionView {
+  return { id, title: `区域 ${id}`, phase: 'running', unitIds: [], createdAt: 1 };
+}
+
+/** 真板子算出的建筑（投影的锚点来源）。 */
+function realBuildings(): readonly MapBuilding[] {
+  const board = new MapBoard({ bounds: { x: 0, y: 0, width: 3200, height: 2400 } });
+  return board.sync([makeMission('m1')], [makeTask('t1', 'running'), makeTask('t2', 'running')])
+    .buildings;
+}
+
+const EVENTS: readonly ReplayBeat[] = [
+  { at: 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+  { at: 2_000, kind: 'work', characterId: 'ch_a', taskId: 't1' },
+  { at: 3_000, kind: 'done', characterId: 'ch_a', taskId: 't1' },
+];
+
+const PINNED: readonly ManualPlacement[] = [
+  { characterId: 'ch_a', x: 111, y: 222, pinned: true },
+];
+
+describe('unitPoseAt：pinned 优先 + 投影随事件变化', () => {
+  const buildings = realBuildings();
+  const anchor = buildings.find((item) => item.id === 't1');
+
+  test('事件缺省 ⇒ 基地待命位（投影来源，相位待命）', () => {
+    const pose = unitPoseAt('ch_a', 0, EVENTS, [], buildings);
+    expect(pose.source).toBe('projected');
+    expect(pose.phase).toBe('queued');
+    expect(pose).toEqual({
+      x: baseStandbyPosition('ch_a').x,
+      y: baseStandbyPosition('ch_a').y,
+      source: 'projected',
+      phase: 'queued',
+    });
+  });
+
+  test('派发之后 ⇒ 站到那座设施的锚点（复用真板子的建筑坐标）', () => {
+    expect(anchor).toBeDefined();
+    const pose = unitPoseAt('ch_a', 1_500, EVENTS, [], buildings);
+    expect(pose.source).toBe('projected');
+    expect(pose.phase).toBe('running');
+    expect(pose.x).toBe(anchor?.x);
+    expect(pose.y).toBe(anchor?.y);
+  });
+
+  test('完工之后 ⇒ 相位走 completed，位置仍在那座设施上', () => {
+    const pose = unitPoseAt('ch_a', 3_500, EVENTS, [], buildings);
+    expect(pose.phase).toBe('completed');
+    expect(pose.x).toBe(anchor?.x);
+  });
+
+  test('出错之后 ⇒ 相位走 failed', () => {
+    const events: ReplayBeat[] = [
+      { at: 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+      { at: 2_000, kind: 'error', characterId: 'ch_a', taskId: 't1' },
+    ];
+    expect(unitPoseAt('ch_a', 2_500, events, [], buildings).phase).toBe('failed');
+  });
+
+  test('pinned 优先：手动摆位压过投影（位置取手动那份，相位仍按事件走）', () => {
+    const pose = unitPoseAt('ch_a', 1_500, EVENTS, PINNED, buildings);
+    expect(pose.source).toBe('pinned');
+    expect(pose.x).toBe(111);
+    expect(pose.y).toBe(222);
+    // 相位是「在干什么」—— 手动摆位不改变它。
+    expect(pose.phase).toBe('running');
+  });
+
+  test('pinned=false 的行不压投影（只有真手动摆位才优先）', () => {
+    const loose: ManualPlacement[] = [{ characterId: 'ch_a', x: 111, y: 222, pinned: false }];
+    const pose = unitPoseAt('ch_a', 1_500, EVENTS, loose, buildings);
+    expect(pose.source).toBe('projected');
+    expect(pose.x).toBe(anchor?.x);
+  });
+
+  test('刷新幂等：同输入两次调用逐字相同（重算不漂）', () => {
+    const first = unitPoseAt('ch_a', 1_500, EVENTS, PINNED, buildings);
+    const second = unitPoseAt('ch_a', 1_500, EVENTS, PINNED, buildings);
+    expect(second).toEqual(first);
+    // 整图快照同样幂等。
+    expect(worldAt(1_500, EVENTS, PINNED, buildings)).toEqual(worldAt(1_500, EVENTS, PINNED, buildings));
+  });
+
+  test('worldAt：整图快照给出在场角色与建筑相位', () => {
+    const snapshot = worldAt(2_500, EVENTS, [], buildings);
+    expect(snapshot.at).toBe(2_500);
+    expect(snapshot.units.map((unit) => unit.characterId)).toEqual(['ch_a']);
+    expect(snapshot.units[0].phase).toBe('running');
+    const t1 = snapshot.buildings.find((item) => item.id === 't1');
+    expect(t1?.phase).toBe('running');
+    expect(t1?.state).toBe('building');
+    // 完工事件之后 ⇒ 建筑转完工。
+    const later = worldAt(3_500, EVENTS, [], buildings);
+    expect(later.buildings.find((item) => item.id === 't1')?.state).toBe('done');
+  });
+
+  test('控制拍与 reset 不参与投影（它们是控制流，不是内容）', () => {
+    const events: ReplayBeat[] = [
+      { at: 500, kind: 'reset' },
+      { at: 600, kind: 'work', characterId: 'ch_a', taskId: 't1', control: 'pause' },
+      { at: 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+    ];
+    const pose = unitPoseAt('ch_a', 700, events, [], buildings);
+    expect(pose.phase).toBe('queued');
+  });
+});
+
+describe('sample60s：60 秒网格采样 + 压缩规则', () => {
+  const base = 1_700_000_000_000;
+
+  test('跳过与前一帧全同的帧（画面不变的时段被压掉）', () => {
+    const events: ReplayBeat[] = [
+      { at: base + 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+      { at: base + 2_000, kind: 'work', characterId: 'ch_a', taskId: 't1' },
+    ];
+    const window = { from: base, to: base + 10 * POSE_SAMPLE_GRID_MS };
+    const frames = sample60s(events, window);
+    // 第一格（开工）留；后面九格画面不变 ⇒ 全被跳过。
+    expect(frames).toHaveLength(1);
+    expect(frames[0].beats).toHaveLength(2);
+  });
+
+  test('状态变了 ⇒ 该帧留下（换单子也算变）', () => {
+    const events: ReplayBeat[] = [
+      { at: base + 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+      { at: base + 2 * POSE_SAMPLE_GRID_MS + 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't2' },
+    ];
+    const window = { from: base, to: base + 10 * POSE_SAMPLE_GRID_MS };
+    const frames = sample60s(events, window);
+    expect(frames).toHaveLength(2);
+    expect(frames[1].beats[0].taskId).toBe('t2');
+  });
+
+  test('帧里的节拍带站位投影（化身站到投影位置）', () => {
+    const buildings = realBuildings();
+    const events: ReplayBeat[] = [
+      { at: base + 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+    ];
+    const frames = sample60s(events, { from: base, to: base + POSE_SAMPLE_GRID_MS }, { buildings });
+    const pose = frames[0].beats[0].pose;
+    const anchor = buildings.find((item) => item.id === 't1');
+    expect(pose?.source).toBe('projected');
+    expect(pose?.x).toBe(anchor?.x);
+  });
+
+  test('采样是幂等的（同输入同输出）', () => {
+    const events: ReplayBeat[] = [
+      { at: base + 1_000, kind: 'spawn', characterId: 'ch_a', taskId: 't1' },
+      { at: base + 3 * POSE_SAMPLE_GRID_MS, kind: 'done', characterId: 'ch_a', taskId: 't1' },
+    ];
+    const window = { from: base, to: base + 6 * POSE_SAMPLE_GRID_MS };
+    expect(sample60s(events, window)).toEqual(sample60s(events, window));
+  });
+});
+
+describe('unit_positions 的 pinned 列（建表 + 老库迁移 + 标记读写）', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pose-projection-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /**
+   * 造一个开了自动保存的库。
+   * why 关自动保存：sql.js 的自动保存是 100ms 防抖落盘 —— 测试跑完就把临时目录删了，
+   *   那个定时器再落地盘就是「往已删目录里写」⇒ 进程崩（与被测逻辑无关的噪声）。
+   */
+  async function openDb(filename: string): Promise<StratixDatabase> {
+    const db = new StratixDatabase({ dataDir: dir, filename });
+    await db.init();
+    db.getDatabase().setAutoSaveEnabled(false);
+    return db;
+  }
+
+  function columnsOf(db: StratixDatabase): string[] {
+    const rows = db.getDatabase()
+      .prepare('PRAGMA table_info(unit_positions)')
+      .all() as Array<{ name: string }>;
+    return rows.map((row) => row.name);
+  }
+
+  test('新库建表就带 pinned 列', async () => {
+    const db = await openDb('fresh');
+    db.initialize();
+    expect(columnsOf(db)).toContain('pinned');
+  });
+
+  test('老库（无 pinned 列）迁移后补上，存量行归「非手动」', async () => {
+    // 先造一个「老口径」的库：unit_positions 没有 pinned 列，且有一行老站位。
+    const legacyPath = path.join(dir, 'legacy.sqlite');
+    const legacy = new Database(legacyPath);
+    await legacy.initialize();
+    legacy.setAutoSaveEnabled(false);
+    legacy.exec(`
+      CREATE TABLE IF NOT EXISTS unit_positions (
+        character_id TEXT PRIMARY KEY,
+        x REAL NOT NULL,
+        y REAL NOT NULL,
+        updated_at INTEGER NOT NULL,
+        instance_id TEXT
+      )
+    `);
+    legacy.exec(
+      "INSERT INTO unit_positions (character_id, x, y, updated_at) VALUES ('ch_old', 1, 2, 3)"
+    );
+    legacy.save();
+
+    const db = await openDb('legacy');
+    db.initialize();
+    expect(columnsOf(db)).toContain('pinned');
+    // 存量行是老口径的自动站位 ⇒ 归「非手动」（不压投影）。
+    expect(db.loadManualUnitPositions()).toEqual([]);
+  });
+
+  test('标记手动摆位后可读回（pinned=1 的行才在手动摆位里）', async () => {
+    const db = await openDb('manual');
+    db.initialize();
+    db.getDatabase().exec(
+      "INSERT INTO unit_positions (character_id, x, y, updated_at) VALUES ('ch_a', 10, 20, 1)"
+    );
+    db.getDatabase().exec(
+      "INSERT INTO unit_positions (character_id, x, y, updated_at) VALUES ('ch_b', 30, 40, 1)"
+    );
+    db.markManualUnitPositions([{ characterId: 'ch_a' }]);
+    const manual = db.loadManualUnitPositions();
+    expect(manual).toHaveLength(1);
+    expect(manual[0].characterId).toBe('ch_a');
+    expect(manual[0].x).toBe(10);
+    expect(manual[0].y).toBe(20);
+  });
+});

@@ -20,7 +20,7 @@
  */
 
 import { REPLAY_METRICS } from '../../core/theme/visual-spec';
-import type { Bounds, Point, ReplayBeat } from '../../core/types';
+import type { Bounds, Point, ReplayBeat, UnitPose } from '../../core/types';
 
 /** 回放相位（= core 的 ReplayBeatKind 去掉 reset —— reset 是控制流不是相位）。 */
 export type ReplayPhase = 'spawn' | 'work' | 'done' | 'error';
@@ -37,6 +37,12 @@ export interface ReplayAvatar {
   readonly at: number;
   /** 短句（节拍的 label）。 */
   readonly label: string;
+  /**
+   * 站位投影（@since mission_1796651148231_9）—— 这一拍算出来的站位与相位。
+   * 非空 ⇒ 化身站到投影位置（手动摆位 / 设施锚点 / 基地待命位）。
+   * why 可选：没接投影口的老路径（单测直打 / 未接线的组合根）不带站位 ⇒ 走稳定槽位。
+   */
+  readonly pose?: UnitPose;
 }
 
 /** 终态相位（到了就不再被后来的节拍改写 —— 完成了就是完成了）。 */
@@ -87,17 +93,22 @@ export function replayAnchorId(characterId: string): string {
 }
 
 /**
- * 回放化身的落位：**优先真实单位的位置**，角色不在场才走稳定槽位。
+ * 回放化身的落位：**优先站位投影**，其次真实单位的位置，角色不在场才走稳定槽位。
  *
- * why 优先真实单位：角色还在战场上时，回放化身就该站在他那儿（观众认得出是谁）；
- *   角色已经离场（历史角色常常如此）时走槽位网格 —— 化身不能凭空消失，
- *   也不能叠在别人的位置上（槽位是稳定哈希分配的）。
+ * why 投影优先（@since mission_1796651148231_9）：回放演的是**历史站位**——
+ *   投影算的是「那一刻他在哪」（手动摆位压过设施锚点，锚点压过待命位）；
+ *   实时单位位置是**当下**的位置，拿它顶替历史站位 = 回放讲的是另一段故事。
+ * why 仍保留真实单位位置：没接投影口的老路径（单测直打 / 未接线的组合根）里，
+ *   角色还在战场上时，化身就该站在他那儿（观众认得出是谁）。
+ * why 仍保留稳定槽位：角色已经离场（历史角色常常如此）时走槽位网格 ——
+ *   化身不能凭空消失，也不能叠在别人的位置上（槽位是稳定哈希分配的）。
  */
 export function replayAvatarPosition(
   avatar: ReplayAvatar,
   unitPosition: Point | null,
   bounds: Bounds
 ): Point {
+  if (avatar.pose) return { x: avatar.pose.x, y: avatar.pose.y };
   if (unitPosition) return { x: unitPosition.x, y: unitPosition.y };
   return replaySlotPosition(avatar.slotIndex, bounds);
 }
@@ -145,6 +156,8 @@ export class ReplayBoard {
       slotIndex: this.slotFor(characterId),
       at: beat.at,
       label: beat.label ?? '',
+      // 站位投影（@since mission_1796651148231_9）：拍里带了才算，没带就是没有。
+      ...(beat.pose ? { pose: beat.pose } : {}),
     };
     this.avatars.set(characterId, avatar);
     return avatar;
