@@ -103,6 +103,9 @@ import {
  */
 export const KILL_ESCALATION_DELAY_MS = 2000;
 
+/** 主进程退出后 stdio 连续无活动的排干上界；持续有数据就顺延，不截断缓冲事件。 */
+export const PROCESS_EXIT_DRAIN_TIMEOUT_MS = 250;
+
 /**
  * 失败后诊断钩子的**有界等待**（ms）—— @since task_253。
  *
@@ -374,6 +377,8 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     }
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let processHasExited = false;
+    let extendExitDrain: () => void = () => { /* 主进程退出前没有排干计时 */ };
 
     /**
      * 空闲到点的**裁决**（@since task_1797063003098_3）：先问一次进程树快照，
@@ -414,7 +419,9 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const noteOutputActivity = (): void => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
+      extendExitDrain();
       if (
+        !processHasExited &&
         terminateReason === null &&
         effective.idleTimeoutMs !== undefined &&
         effective.idleTimeoutMs > 0
@@ -446,6 +453,39 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       }
     }
 
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+    let stdioDrainTimedOut = false;
+    let notifyExitDrainTimeout: () => void = () => { /* 占位 */ };
+    const exitDrainTimeout = new Promise<void>((resolve) => {
+      notifyExitDrainTimeout = resolve;
+    });
+    const processExit = handle.exit.then((code) => {
+      processHasExited = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      timer = undefined;
+      idleTimer = undefined;
+      extendExitDrain = () => {
+        if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
+        exitDrainTimer = setTimeout(() => {
+          stdioDrainTimedOut = true;
+          logger(
+            `[cli-transport] ${adapter.kind} 进程退出：exitCode=${code}；` +
+              `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms 无 stdio 活动且仍未排干，强杀残留进程树`
+          );
+          try {
+            handle.killTree('SIGKILL');
+          } catch (error) {
+            logger(`[cli-transport] 退出后清理残留进程树失败：${describe(error)}`);
+          }
+          notifyExitDrainTimeout();
+        }, PROCESS_EXIT_DRAIN_TIMEOUT_MS);
+      };
+      extendExitDrain();
+      return code;
+    });
+    const stdoutLines = linesUntilProcessExit(handle.stdout, processExit, exitDrainTimeout);
+
     // stderr 单独收着：CLI 把日志写 stderr 是常态，只有在**失败**时才是有用信息。
     //
     // —— stderr 收割（@since v3.31，task_055）——
@@ -466,6 +506,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     const stderrRateLimits: StderrRateLimitEvent[] = [];
     const stderrPump = (async (): Promise<void> => {
       for await (const line of handle.stderr) {
+        extendExitDrain();
         if (stderrSize >= 64 * 1024) continue; // stderr 也要有界（perf：数据不许无限增长）
         stderrChunks.push(line);
         stderrSize += line.length + 1;
@@ -512,7 +553,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
 
     try {
       if (adapter.outputMode === 'jsonl') {
-        for await (const line of handle.stdout) {
+        for await (const line of stdoutLines) {
           if (line.trim().length === 0) continue;
           noteOutputActivity();
           // —— 重试通知诊断（@since mission_1796622577507_9）——
@@ -541,7 +582,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         // why 整段收：逐行上送会把一段回答拆成几十条聊天记录；
         //   而 pretty-print 的 JSON 逐行解必然失败（每行都不是完整 JSON）。
         const chunks: string[] = [];
-        for await (const line of handle.stdout) {
+        for await (const line of stdoutLines) {
           if (line.trim().length > 0) noteOutputActivity();
           chunks.push(line);
         }
@@ -570,12 +611,19 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
         }
       }
 
-      const exitCode = await handle.exit;
+      const exitCode = await processExit;
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = undefined;
-      // 进程退出后排干 stderr（exit 在 stdio 关闭后落地，泵此时必然很快结束）：
-      // 一是为了非 0 退出的错误尾巴更完整，二是让 stderr 收割的 session 事件先于收尾事件上送。
-      await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
+      // 主进程退出不等于 stdio 已 EOF：后代可能继承并占住管道。正常路径排干 stderr；
+      // 异常路径由 exitDrainTimeout 强杀残留进程树，终态不再被一路敞开的管道拖住。
+      if (!stdioDrainTimedOut) {
+        await Promise.race([
+          stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ }),
+          exitDrainTimeout,
+        ]);
+      }
+      if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
+      exitDrainTimer = undefined;
       for (const event of stderrSessions) {
         if (event.type !== 'session') continue; // 类型双保险（钩子契约已限 session/error）
         if (!applySession(event.sessionId)) continue; // 与 stdout 重复的同一个 id 不重复上送
@@ -625,6 +673,18 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
           // 「已终止进程」说的是本地 CLI 进程（只是网关的客户端）—— 文案必须说准是谁被终止了。
           message: `${message.replace('已终止进程', '已终止本地 CLI 进程')}；${note}`,
           code: terminateReason,
+        };
+        return;
+      }
+
+      if (stdioDrainTimedOut) {
+        failed = true;
+        yield {
+          type: 'error',
+          message:
+            `${adapter.binary} 退出码 ${exitCode}；退出后 ` +
+            `${PROCESS_EXIT_DRAIN_TIMEOUT_MS}ms stdio 仍未排干，已强杀残留进程树`,
+          code: exitCode === 0 ? 'cli_error' : 'nonzero_exit',
         };
         return;
       }
@@ -697,6 +757,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       // KILL 兜底定时器随本轮结束一起撤掉：进程已经退出（或已被强杀），不必再补一刀。
       if (killTimer !== undefined) clearTimeout(killTimer);
+      if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
       if (effective.signal) effective.signal.removeEventListener('abort', onAbort);
       // 用量日志（@since B06a）：本轮见到过用量才打、只打一行 —— 成功 / 自报失败 / 非零退出同一口径。
       if (seenUsage !== undefined) {
@@ -705,7 +766,7 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
             (seenCostUsd !== undefined ? ` costUsd=${seenCostUsd}` : '')
         );
       }
-      await stderrPump.catch(() => { /* stderr 读失败不影响主流程 */ });
+      void stderrPump.catch(() => { /* 主路径已排干；提前退出只压 rejection */ });
     }
   }
 
@@ -713,7 +774,99 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     kind: adapter.kind,
     binary: adapter.binary,
     buildArgs: (prompt, options) => adapter.buildArgs(prompt, options),
-    spawn: (prompt, options) => run(prompt, options ?? {}),
+    spawn: (prompt, options) => independentEventPump(run(prompt, options ?? {}), (error) => {
+      logger(`[cli-transport] ${adapter.kind} 事件泵异常：${describe(error)}`);
+      return { type: 'error', message: `CLI 事件泵失败：${describe(error)}`, code: 'cli_error' };
+    }),
+  };
+}
+
+const STDOUT_PROCESS_EXITED = Symbol('stdout-process-exited');
+const STDOUT_DRAIN_TIMED_OUT = Symbol('stdout-drain-timed-out');
+
+/**
+ * 逐行读 stdout，同时盯住主进程退出。退出后保留同一个 pending next 继续排干，
+ * 不另发 next（否则竞速输掉的那次读取会吞掉一行）；排干到点则结束并交收尾报错。
+ */
+async function* linesUntilProcessExit(
+  lines: AsyncIterable<string>,
+  processExit: Promise<number>,
+  drainTimeout: Promise<void>
+): AsyncGenerator<string> {
+  const iterator = lines[Symbol.asyncIterator]();
+  let exited = false;
+  let pending = iterator.next();
+  for (;;) {
+    const result = await Promise.race([
+      pending,
+      exited
+        ? drainTimeout.then(() => STDOUT_DRAIN_TIMED_OUT)
+        : processExit.then(() => STDOUT_PROCESS_EXITED),
+    ]);
+    if (result === STDOUT_PROCESS_EXITED) {
+      exited = true;
+      continue;
+    }
+    if (result === STDOUT_DRAIN_TIMED_OUT) return;
+    if (typeof result === 'symbol') return;
+    if (result.done) return;
+    yield result.value;
+    pending = iterator.next();
+  }
+}
+
+/**
+ * 把生产协程与调用方的 `next()` 解耦：stdout 的读取、退出裁决和 idle 计时不能被
+ * 一次业务事件消费拖住。队列只缓冲已经产生的完整事件，不丢、不截断、不重排。
+ */
+function independentEventPump(
+  source: AsyncIterable<TransportEvent>,
+  onError: (error: unknown) => TransportEvent
+): AsyncIterable<TransportEvent> {
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<TransportEvent> {
+      const sourceIterator = source[Symbol.asyncIterator]();
+      const queue: TransportEvent[] = [];
+      let ended = false;
+      let wake: (() => void) | undefined;
+      const notify = (): void => {
+        const resolve = wake;
+        wake = undefined;
+        resolve?.();
+      };
+      const pumping = (async (): Promise<void> => {
+        try {
+          for (;;) {
+            const next = await sourceIterator.next();
+            if (next.done) break;
+            queue.push(next.value);
+            notify();
+          }
+        } catch (error) {
+          queue.push(onError(error));
+        } finally {
+          ended = true;
+          notify();
+        }
+      })();
+
+      return {
+        async next(): Promise<IteratorResult<TransportEvent>> {
+          while (queue.length === 0 && !ended) {
+            await new Promise<void>((resolve) => { wake = resolve; });
+          }
+          if (queue.length > 0) return { done: false, value: queue.shift() as TransportEvent };
+          return { done: true, value: undefined };
+        },
+        async return(): Promise<IteratorResult<TransportEvent>> {
+          await sourceIterator.return?.();
+          await pumping;
+          ended = true;
+          notify();
+          return { done: true, value: undefined };
+        },
+      };
+    },
   };
 }
 
