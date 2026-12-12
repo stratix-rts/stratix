@@ -1,6 +1,7 @@
 /** task_182：真实 SQLite + git worktree + HTTP 的结果信封/批量/等待验收。 */
 
 import { execFileSync } from 'child_process';
+import { existsSync } from 'fs';
 import express from 'express';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import http from 'http';
@@ -135,7 +136,9 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   await writeFile(path.join(lease.cwd, 'new-dir', 'untracked.txt'), 'new file\n', 'utf8');
   const review = await lease.reviewDelivery();
   expect(review?.status).toBe('passed');
-  await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  expect(review?.audit.headCommit).toBe(lease.baseCommit);
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  expect(settlement.headCommit).not.toBe(lease.baseCommit);
 
   const db = new Database(path.join(dataDir, 'tasks.sqlite'));
   await db.initialize();
@@ -154,7 +157,7 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
       forbiddenPaths: ['new-dir/blocked.txt'], violations: [], auditPath: review!.auditPath,
     },
     g2: {
-      status: 'passed', failureCode: null, baseCommit: lease.baseCommit,
+      status: 'passed', failureCode: null, baseCommit: lease.baseCommit, headCommit: settlement.headCommit,
       changes: ['new-dir/untracked.txt', 'tracked.txt'], auditPath: review!.auditPath,
       verification: [{ cwd: lease.cwd, exitCode: 0, timedOut: false, stdout: persistedStdout, stderr: '' }],
     },
@@ -169,6 +172,57 @@ test('G2 scope/verification/audit 在结果服务重新构造后仍从持久证�
   expect(afterRestart?.verification.command).toBe(afterRestart?.g2?.verification[0]?.command);
   expect(afterRestart?.g2).toEqual(beforeRestart?.g2);
   await expect(readFile(afterRestart!.g2!.auditPath, 'utf8')).resolves.toContain('persisted verification');
+  db.close();
+});
+
+test('G2 headCommit 在工作区回收后仍回填最终 WIP 提交，baseCommit 不变', async () => {
+  const repo = await temp('stratix-result-g2-recycled-repo-');
+  const dataDir = await temp('stratix-result-g2-recycled-data-');
+  git(repo, 'init');
+  git(repo, 'config', 'user.email', 'g2-recycled@example.invalid');
+  git(repo, 'config', 'user.name', 'G2 Recycled Result Test');
+  await writeFile(path.join(repo, 'tracked.txt'), 'old\n', 'utf8');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, 'commit', '-m', 'base');
+  const lifecycle = createNodeTaskWorkspaceLifecycle({
+    dataDir, rescueTaskArtifacts: createNodeTaskArtifactRescue({ dataDir }),
+  });
+  const lease = await lifecycle.prepare({
+    taskId: 'task_g2_recycled', sourceCwd: repo, workspace: {
+      retain: false,
+      delivery: {
+        allowedPaths: ['tracked.txt'], forbiddenPaths: [],
+        verificationCommands: ['node -e "process.exit(0)"'],
+      },
+    },
+  });
+  await writeFile(path.join(lease.cwd, 'tracked.txt'), 'new\n', 'utf8');
+  const review = await lease.reviewDelivery();
+  expect(review?.audit.headCommit).toBe(lease.baseCommit);
+  const settlement = await lease.settle({ outcome: 'completed', sessionLog: '{"type":"completed"}\n' });
+  expect(settlement.retained).toBe(false);
+  expect(settlement.headCommit).not.toBe(lease.baseCommit);
+  expect(existsSync(lease.cwd)).toBe(false);
+
+  const db = new Database(path.join(dataDir, 'tasks.sqlite'));
+  await db.initialize();
+  ensureCharacterTasksTable(db);
+  upsertTask(db, task({ id: 'task_g2_recycled', status: 'completed', output: 'done', endedAt: 2 }));
+  const service = createNodeTaskResultService({ db, dataDir, store: createStore() });
+  const result = await service.get('task_g2_recycled');
+
+  expect(result).toMatchObject({
+    workspace: {
+      baseCommit: lease.baseCommit, headCommit: settlement.headCommit, wipCommit: settlement.headCommit,
+    },
+    g2: {
+      baseCommit: lease.baseCommit, headCommit: settlement.headCommit, changes: ['tracked.txt'],
+    },
+    artifacts: { rescueDir: settlement.artifactDirectory },
+  });
+  expect(result?.g2?.headCommit).not.toBe(review!.audit.headCommit);
+  await expect(readFile(path.join(settlement.artifactDirectory!, 'commit.txt'), 'utf8'))
+    .resolves.toContain('chore(stratix): WIP task_g2_recycled');
   db.close();
 });
 
