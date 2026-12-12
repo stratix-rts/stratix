@@ -42,6 +42,18 @@
                    空 id、含换行、超 128 码点在派单前直接拒绝（零副作用：不 discover、
                    不 driver_claim、不建单不派活）。
 
+写范围缺省（仅 assign 生效）：
+  --allowed-path 每给一条，脚本额外派生一条「同目录树 __tests__」缺省白名单并入合同
+  （显式条目保持原样、顺序不变；派生条目在回显里标注 derived）：
+    - 目录条目 D：取 D 最后一段替换为 __tests__（src/app/services → src/app/__tests__）；
+    - 文件条目 F：先取 parent 目录，再同规则
+      （src/app/services/cli-transport.ts → src/app/__tests__）；
+    - 任一段已是 __tests__ 的条目不派生；派生结果与既有条目、彼此之间去重。
+  动机：实证回放（task_1797038240485_19）里交付把测试放在 src/app/__tests__/，
+  而 allowed_paths 只列了 src/stratix-gateway/service/__tests__ ——
+  门禁判 write_scope_violation，好交付被冤杀。
+  **只补白名单**：forbidden 判定与门禁的拒绝语义一律不动。
+
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
   --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
                    再调用 stratix_task_result 打印真实结果。
@@ -149,6 +161,80 @@ def mission_id_text(value: str) -> str:
         raise argparse.ArgumentTypeError(
             f"不能超过 {MAX_MISSION_ID_CODE_POINTS} 码点（收到 {len(trimmed)} 码点）")
     return trimmed
+
+
+# 写范围缺省：派单合同里为每个 allowed-path 自动补「被测源码同目录树的 __tests__」。
+# 实证回放（task_1797038240485_19，dsh 通道）：交付完整、自验全绿，测试放在
+# src/app/__tests__/cli-transport-output-events-p0.test.ts（被测源码在
+# src/app/services/ 下），但 SPEC 的 allowed_paths 只列了
+# src/stratix-gateway/service/__tests__ —— 门禁判 write_scope_violation，
+# 好交付差点被冤杀。这里只补**缺省白名单**；forbidden 判定与门禁拒绝语义一律不动。
+TEST_SCOPE_DIR_NAME = "__tests__"
+
+
+def _normalize_scope_entry(entry) -> str:
+    """把一条 allowed-path 条目折成可比对的形态（去首尾空白、去尾部斜杠）。"""
+    return str(entry).strip().rstrip("/")
+
+
+def _looks_like_file_entry(segment: str) -> bool:
+    """末段看起来是文件名（有扩展名）还是目录名。
+
+    判定口径：末段含 '.' 且点前后都非空 ⇒ 文件（cli-transport.ts）；
+    '.storybook' / '.gitignore' 这类点开头或点结尾的段一律当目录名 ——
+    目录名带点在本仓是常态，误判成文件只会少派生一条白名单，不会越权。
+    """
+    name, dot, extension = segment.rpartition(".")
+    return bool(dot) and bool(name) and bool(extension)
+
+
+def _derive_test_scope_path(entry) -> str | None:
+    """把一条 allowed-path 条目折成它的缺省 __tests__ 目录（折不出返回 None）。
+
+    规则（SPEC 钉死，示例逐字对齐）：
+      - 目录条目 D：取 D 最后一段替换为 __tests__
+        （src/app/services → src/app/__tests__）；
+      - 文件条目 F：先取 parent 目录，再同规则
+        （src/app/services/cli-transport.ts → src/app/__tests__）；
+      - 任一段已是 __tests__ 的条目不派生（避免 __tests__/__tests__）；
+      - 非法路径（空、绝对路径、含 . / .. 段）不派生 ——
+        这类条目本来就该被 MCP 侧合同校验拒收，脚本不替它编造白名单。
+    """
+    normalized = _normalize_scope_entry(entry)
+    if not normalized or normalized.startswith("/") or normalized.startswith("~"):
+        return None
+    segments = [segment for segment in normalized.split("/") if segment]
+    if not segments or any(segment in (".", "..") for segment in segments):
+        return None
+    if TEST_SCOPE_DIR_NAME in segments:
+        return None
+    base = segments[:-1] if _looks_like_file_entry(segments[-1]) else segments
+    if not base:
+        return None
+    # 「取 base 最后一段替换为 __tests__」= base 的父目录 + __tests__。
+    parent = base[:-1]
+    return "/".join([*parent, TEST_SCOPE_DIR_NAME])
+
+
+def deriveDefaultTestScopePaths(entries: list[str]) -> list[str]:
+    """把 allowed-path 条目折成缺省的 __tests__ 写范围（纯函数、去重、保序）。
+
+    返回的是**派生**条目（不含显式条目本身）：调用方把它并到合同的
+    allowed_paths 里，显式条目保持原样、顺序不变。
+
+    去重口径：派生结果与既有条目（归一化后比较）、派生结果彼此都去重；
+    显式条目本身不在这里去重 —— 那是既有行为，本函数不改它。
+    """
+    explicit = {_normalize_scope_entry(entry) for entry in (entries or [])}
+    derived: list[str] = []
+    seen: set[str] = set()
+    for entry in (entries or []):
+        candidate = _derive_test_scope_path(entry)
+        if candidate is None or candidate in explicit or candidate in seen:
+            continue
+        seen.add(candidate)
+        derived.append(candidate)
+    return derived
 
 
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
@@ -351,7 +437,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--branch")
     ap.add_argument("--no-retain", dest="retain", action="store_false", default=True)
     ap.add_argument("--allowed-path", action="append", default=[],
-                    help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次")
+                    help="允许写入的 repo-relative 文件或目录前缀；可重复，至少一次；"
+                         "每条额外派生一条「同目录树 __tests__」缺省白名单并入合同"
+                         "（目录条目 src/app/services → src/app/__tests__；"
+                         "文件条目 src/app/services/cli-transport.ts → src/app/__tests__）")
     ap.add_argument("--forbidden-path", action="append", default=[],
                     help="禁止写入的 repo-relative 文件或目录前缀；可重复，优先于 allowed")
     ap.add_argument("--verification-command", action="append", default=[],
@@ -451,11 +540,16 @@ def main(argv: list[str] | None = None) -> int:
     workspace = {"base_ref": a.base_ref, "retain": a.retain}
     if a.branch:
         workspace["branch"] = a.branch
+    # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
+    # 「同目录树 __tests__」白名单 —— 只补白名单，forbidden 判定不动。
+    explicit_allowed_paths = list(a.allowed_path)
+    derived_allowed_paths = deriveDefaultTestScopePaths(explicit_allowed_paths)
+    allowed_paths = explicit_allowed_paths + derived_allowed_paths
     args = {
         "character": a.character,
         "prompt": prompt,
         "workspace": workspace,
-        "allowedPaths": a.allowed_path,
+        "allowedPaths": allowed_paths,
         "forbiddenPaths": a.forbidden_path,
         "verificationCommands": a.verification_command,
         "origin": a.origin,
@@ -496,6 +590,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{key}: {value}")
     # 回执里的目标标题：派单方给了才有，没给（或回执没带）是 null。
     print(f"title: {summary_value(out.get('title') if isinstance(out, dict) else None)}")
+    # 写范围回显：显式条目与派生条目分开列，派生条目标注 derived ——
+    # 调用方一眼能看出哪些白名单是脚本补的（补的只是缺省 __tests__，不是越权）。
+    print(f"allowed_paths (explicit): {', '.join(explicit_allowed_paths) or 'none'}")
+    print(f"allowed_paths (derived): {', '.join(derived_allowed_paths) or 'none'}")
     if a.wait:
         if not task_id:
             print("assign 回执缺少 task_id，无法等待", file=sys.stderr)
