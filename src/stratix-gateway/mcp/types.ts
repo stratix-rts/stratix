@@ -35,6 +35,7 @@ import type {
 import type { CapabilityStore } from '../../app/services/persistence/capability-store';
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import type { PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { ProgramService } from '../../app/services/program-service';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
@@ -435,6 +436,24 @@ export interface McpHost {
    * 组合根的权威实现 = service/boot.ts 的 `resolveCharacter`（与派单 cwd 同一把尺子）。
    */
   readonly findCharacterRecord?: (characterId: string) => CharacterView | undefined;
+  /**
+   * **残单收编**（@since task_1797086285215_18）—— 把「账本里在办、世界态里没有」的任务行
+   * 收编进世界态，让 `stratix_task_status` / `stratix_task_cancel` / `stratix_world_snapshot`
+   * 与账本口径（`stratix_task_list`）读到同一批任务。
+   *
+   * why 是**端口**：收编要读库（账本）+ 写世界态（内存态）—— 这两样 MCP 工具层都不碰
+   *   （工具层零 fs / 零 sqlite，协议层不认识存储件）；权威实现见
+   *   app/services/persistence/task-world-adoption.ts，组合根接线见 service/boot.ts。
+   *
+   * 契约：
+   *   - **不写账本** —— 收编只把那一行进世界态（内存态回填），账本那一行一个字都不改；
+   *   - 只收编**在办**行（queued / running / awaiting_approval）—— 终态行是历史，历史不在世界态里；
+   *   - 只收编**本副本**的行（COALESCE 口径：缺省 ⇒ 默认沙盒）—— 世界态口径是按副本的；
+   *   - 幂等：世界态里已有的 id 回 `already_present`（不重复装）。
+   *
+   * 缺省 = 本进程没有账本通路（stdio 等宿主）⇒ 不挂这个键 ⇒ 工具行为逐字不变。
+   */
+  readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** Agent 任务结果信封/批量/等待读口；与 HTTP 共用同一服务实例。 */
   readonly taskResults?: TaskResultService;
   /** 项目级单活跃驱动者；生产 gateway 与 core manager 注入同一实例。 */

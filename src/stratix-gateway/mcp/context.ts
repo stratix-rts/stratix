@@ -19,6 +19,7 @@ import type { SqliteDatabaseLike } from '../../app/services/persistence/game-sav
 import type { LabelStore } from '../../app/services/persistence/label-store';
 import { createSessionReader } from '../../app/services/persistence/session-reader';
 import { loadTaskByIdempotencyKey, type PersistedTaskRecord } from '../../app/services/persistence/task-record-dao';
+import type { ResidualAdoptionOutcome } from '../../app/services/persistence/task-world-adoption';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
 import type { ReviewService } from '../../app/services/review-service';
 import type { TaskClaimCredentialService } from '../../app/services/task-claim-credential';
@@ -44,11 +45,11 @@ import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
+import { readTaskOutputFromDb } from '../service/storage';
 import type {
   TaskPathAuthorizationInput,
   TaskPathAuthorizationOutcome,
 } from '../service/task-path-authorization';
-import { readTaskOutputFromDb } from '../service/storage';
 
 import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
 
@@ -66,6 +67,12 @@ export interface CoreMcpHostOptions {
    * （@since mission_1796650494948_11 R2）。缺省 = 不挂这个键（角色守门的行为逐字不变）。
    */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /**
+   * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
+   * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
+   * 缺省 = 不挂这个键 ⇒ 工具行为逐字不变（没有账本通路的宿主）。
+   */
+  readonly adoptResidualTask?: (taskId: string) => ResidualAdoptionOutcome;
   /** 同进程任务结果读口；stdio 等无 service 的宿主不挂。 */
   readonly taskResults?: TaskResultService;
   readonly drivers?: TaskDriverService;
@@ -301,6 +308,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
     // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。
     ...(options.resolveCharacter ? { findCharacterRecord: options.resolveCharacter } : {}),
+    // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
+    //   保持旧口径（status / cancel 只认世界态里已有的任务）。
+    ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),
     // 受控停止端口（@since task_252）：缺省不挂这个键 —— 工具据此如实报"本进程没有执行环"。
     ...(options.stopTask ? { stopTask: options.stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：

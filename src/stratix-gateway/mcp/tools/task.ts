@@ -765,6 +765,36 @@ export const taskWaitTool: ToolSpec = {
   },
 };
 
+/**
+ * 在世界态里找一条任务；**世界态里没有**且宿主带收编口 ⇒ 从账本把这条**残单**收编进来再找一次。
+ *
+ * ★ 为什么需要这一步（@since task_1797086285215_18，真机事故 mission_1797072108265_46）：
+ *   `stratix_task_list` 直读账本（`character_tasks` 表），而 `stratix_task_status` /
+ *   `stratix_task_cancel` / `stratix_world_snapshot` 读的是**世界态**。service 开机是**大厅态**
+ *   （任务不进内存态 —— 进副本才读库）⇒ 重启前排队的行留在账本里、**不在**世界态里
+ *   ⇒ 三口径不一致：list 看得见、status / cancel 报 task_not_found、world_snapshot 里没有。
+ *   那条行从此**既占列表又不可操作**（没人能认领、没人能撤）。
+ *
+ *   收编（adopt）把这一行**装进世界态**：它于是是一条**真的在办**的任务 ——
+ *   查得到、停得掉、撤得掉（撤掉后账本那一行落 cancelled ⇒ 离开在办列表）。
+ *   收编**不改账本**（只回填内存态），所以「查一条单」不产生任何持久副作用。
+ *
+ *   why 不在**开机**时水合：开机水合会打破被三处单测钉死的大厅态铁律
+ *   （「开机这一拍交还 0 条」—— 装进去的派单活会被 `requeueOnBoot()` 交给任务泵当场开跑）。
+ *   ⇒ 收编只发生在**有人问**的时候（按需），不改变开机行为。
+ *
+ * 边界：宿主没挂收编口（stdio 等无账本通路）⇒ 只认世界态（旧口径逐字不变）。
+ */
+function findTaskForRead(host: McpHost, taskId: string): CharacterTask | undefined {
+  const present = (host.getWorldState().tasks ?? []).find((task) => task.id === taskId);
+  if (present) return present;
+  if (!host.adoptResidualTask) return undefined;
+  const outcome = host.adoptResidualTask(taskId);
+  if (outcome.reason !== 'adopted' && outcome.reason !== 'already_present') return undefined;
+  // 收编是同步写世界态 ⇒ 重读一次世界态拿**权威**那份（工具层不拿端口回执里的副本当真相）。
+  return (host.getWorldState().tasks ?? []).find((task) => task.id === taskId) ?? outcome.task;
+}
+
 export const taskStatusTool: ToolSpec = {
   name: 'stratix_task_status',
   domain: 'task',
@@ -800,13 +830,13 @@ export const taskStatusTool: ToolSpec = {
     const taskId = requireString(args, 'task_id');
     const includeOutput = optionalBoolean(args, 'include_output', false);
 
-    const state = host.getWorldState();
-    const task = (state.tasks ?? []).find((item) => item.id === taskId);
+    const task = findTaskForRead(host, taskId);
     if (!task) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
         hint: '用 stratix_world_snapshot 确认任务 id',
       });
     }
+    const state = host.getWorldState();
 
     const character = state.characters.find((c) => c.id === task.characterId);
     const summary = task.output ?? '';
@@ -993,13 +1023,15 @@ export const taskCancelTool: ToolSpec = {
     const taskId = requireString(args, 'task_id');
 
     // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
-    const state = host.getWorldState();
-    const before = (state.tasks ?? []).find((task) => task.id === taskId);
+    //   —— 但「不在状态里」有两种：真没有，或**残单**（账本里有、在办、世界态里还没有）。
+    //   后者按需收编（见 findTaskForRead）⇒ 收编后它就是一条能撤的在办任务。
+    const before = findTaskForRead(host, taskId);
     if (!before) {
       throw new McpToolError('task_not_found', `任务「${taskId}」不存在`, {
         hint: '用 stratix_world_snapshot 确认任务 id',
       });
     }
+    const state = host.getWorldState();
     const previousStatus = before.status;
 
     // ── 排队取消（既有口径，逐字保留）──

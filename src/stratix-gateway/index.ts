@@ -602,6 +602,9 @@ export async function startGatewayService(
     defaultDriver: DEFAULT_EXTERNAL_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：角色守门据此把「在档但被换出活跃副本」与「不存在」分开报。
     resolveCharacter: booted.resolveCharacter,
+    // 残单收编口（task_1797086285215_18）：status / cancel 在世界态里找不到这条任务时，
+    //   从账本把它收编进来（三口径对齐：list 看得见 ⇒ status / cancel / world_snapshot 也看得见）。
+    adoptResidualTask: booted.adoptResidualTask,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
@@ -640,6 +643,9 @@ export async function startGatewayService(
     defaultDriver: DEFAULT_TASK_DRIVER,
     // 在档角色回查（mission_1796650494948_11 R2）：副驾端点与公共端点同一把尺子。
     resolveCharacter: booted.resolveCharacter,
+    // 残单收编口（task_1797086285215_18）：副驾端点与公共端点同一把尺子（副驾白名单里也有
+    //   stratix_task_status / stratix_task_cancel —— 不挂这个键 ⇒ 副驾端点仍会撞 task_not_found）。
+    adoptResidualTask: booted.adoptResidualTask,
     ...(stopTask ? { stopTask } : {}),
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。

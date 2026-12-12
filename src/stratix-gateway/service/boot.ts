@@ -142,6 +142,10 @@ import {
   loadTaskById,
   type PersistedTaskRecord,
 } from '../../app/services/persistence/task-record-dao';
+import {
+  adoptResidualTask as adoptResidualTaskIntoWorld,
+  type ResidualAdoptionOutcome,
+} from '../../app/services/persistence/task-world-adoption';
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
@@ -301,6 +305,15 @@ export interface BootedStratixService {
    * 守门据此把「在档但被换出活跃副本」与「不存在」分开报。只读，不改任何写路径。
    */
   readonly resolveCharacter: (characterId: string) => CharacterView | undefined;
+  /**
+   * **残单收编**（@since task_1797086285215_18）：把「账本里在办、世界态里没有」的任务行
+   * 收编进世界态（内存态回填；**不写账本**）。组合根把它接到 MCP host 的
+   * `adoptResidualTask` 端口 —— `stratix_task_status` / `stratix_task_cancel` 在世界态里
+   * 找不到这条任务时收编它，三口径（list / status+cancel / world_snapshot）就此对齐。
+   *
+   * 无数据库（没给 db）⇒ 收编无从谈起（没有账本可读）⇒ 回 `not_found`（工具层照旧报 task_not_found）。
+   */
+  readonly adoptResidualTask: (taskId: string) => ResidualAdoptionOutcome;
   /** 项目级单活跃驱动者；无 dataDir 时使用进程内存实现，守门语义不变。 */
   readonly drivers: TaskDriverService;
   /**
@@ -448,6 +461,17 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     if (inMemory || !options.db) return inMemory;
     const persisted = loadCharacters(options.db).find((character) => character.id === characterId);
     return persisted ? recordToCharacterView(persisted) ?? undefined : undefined;
+  };
+  // 残单收编（@since task_1797086285215_18）：账本里在办、世界态里没有的那一行 ⇒ 装进世界态。
+  //   why 在 boot 里给：这一层同时握着**世界态**（store）与**账本**（db）—— MCP 工具层两样都不碰。
+  //   why 不在 boot 里**主动**收编：开机水合会打破被三处单测钉死的大厅态铁律
+  //   （「任务不进内存态 ⇒ 开机这一拍交还 0 条」）—— 收编只发生在**有人问**的时候。
+  const adoptResidualTask = (taskId: string) => {
+    if (!options.db) return { reason: 'not_found' } as const;
+    return adoptResidualTaskIntoWorld(store, options.db, {
+      taskId,
+      instanceId: store.getState().activeInstanceId,
+    });
   };
   const resolveDispatchInstanceId = (characterId?: string) => {
     const state = store.getState();
@@ -1003,7 +1027,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   return {
     service, restore, snapshot, persister, detection, atlas, agentMoves, copilot, collaboration, jointDebug,
     integrationPipeline, copilotSession, backendPreferences, copilotModel, copilotAgents, drivers, evalLoops,
-    resolveCharacter,
+    resolveCharacter, adoptResidualTask,
     orphanReconcile, orphanQueuedReconcile, evalLoopReconcile, stop,
   };
 }
