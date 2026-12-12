@@ -9,7 +9,8 @@
  * 禁止事项：
  *   1. 绕过 core 总线直接写状态 —— 派单只发 HudCommand.task.assign，由 core 状态机裁决落库；
  *   2. 自己判"能不能派" —— 前置守门走 common.ts 的 guardCharacter（与 app 层 guardTaskCharacter
- *      同一份判定口径），**不改变 app 层出队时的裁决权**；
+ *      同一份判定口径），**不改变 app 层出队时的裁决权**；熔断前置拒绝（breaker-gate.ts）
+ *      同样只**读**熔断器的快照，不另写熔断判据、不放宽它；
  *   3. 回显角色人设全文 —— 人设不进回执（那是角色自己的设定，不是这次派单的结果）；
  *   4. 把 origin 当鉴权凭据 —— origin 是审计留痕（调用方自称），不构成任何信任；
  *   5. 在工具侧另写一套相位判定 —— 排队取消能不能成由 core 状态机裁决，工具只读回结果；
@@ -45,6 +46,14 @@
  *   schema 门（mcp/validation.ts + registry.ts 注册时包装）替代 —— 全部工具按各自
  *   inputSchema 在 handler 之前拒收未知字段（invalid_arguments、零副作用）。本文件不再
  *   保留第二份字段词表；camelCase 拒收的合同语义不变，执行点从 handler 内移到统一门。
+ * @since task_1797090875678_1 **熔断前置拒绝**：目标角色绑定的 CLI 通道正在熔断（冷却未过）时，
+ *   派单在**受理前**直接拒收（character_offline / 可重试 / details 带 retryAfterMs）——
+ *   不建单、不起 CLI、不动编组任务相位。
+ *   why 在受理前拦：熔断的真正裁决在 app 层出队时（transport spawn 前那一次 admit），
+ *   那时任务已经建了、编组任务已经挂上了 —— 任务秒失败 ⇒ 父编组任务被连带取消
+ *   （2026-12-12 事故：两条任务 1ms 内相继 failed，两个父编组任务随后自动取消）。
+ *   判据只**读**熔断器的快照（app 层 rateLimitSnapshot()），不另写熔断判据、
+ *   **不放宽**熔断本身（出队时那一次 admit 仍照旧裁决）。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -94,6 +103,7 @@ import {
 import { McpToolError, toToolResult } from '../envelope';
 import type { McpHost, ToolSpec } from '../types';
 
+import { breakerGateBlock } from './breaker-gate';
 import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
 // 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
 import { beginInFlightPlacement, endInFlightPlacement } from './mission';
@@ -276,7 +286,8 @@ export const taskAssignTool: ToolSpec = {
     'driver 是派单来源与项目活跃驱动者标识；外部 agent 先用 stratix_driver_claim 显式接管，再携同一 driver 派单。非活跃 driver 返回 driver_not_active。',
     '角色在档但不在当前活跃副本的世界态里（有客户端切走了副本）→ character_not_in_active_instance（不可重试）：错误信封带 details（character_id / character_instance / active_instance）；',
     '让界面切回该角色所在的副本，不要换 id 重试。',
-    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试）/',
+    '目标角色绑定的 CLI 通道正在熔断（上游限流 / 配额耗尽，冷却未过）→ **直接拒收**：错误信封带 details.retryAfterMs（冷却剩余毫秒）与 details.channel（可重试）—— 本次不建单、不起 CLI、不动编组任务相位；等冷却结束后再派单。',
+    '错误：unknown_character / character_not_in_active_instance / character_unbound / agent_not_installed / character_offline（可重试 —— 含通道熔断，details 带 retryAfterMs）/',
     'task_capacity_exceeded（可重试）/ mission_not_found（mission_id 不存在，不可重试）/',
     `invalid_arguments（prompt 为空或超长、title 为空 / 含换行 / 超 ${GOAL_TITLE_MAX} 码点、referenceFiles 非数组 / 空 / 超 ${MAX_REFERENCE_FILES} 个 / 路径不合法 / 不在允许目录 / 不是图片 / 超体积、timeout_ms / idle_timeout_ms / max_output_events 越界、origin 非法、顶层未知字段 —— 如把 mission_id 写成 camelCase 的 missionId，一律拒收不做静默兼容）。`,
   ].join('\n'),
@@ -607,6 +618,38 @@ export const taskAssignTool: ToolSpec = {
         retryable: false,
         hint: `先用 stratix_driver_claim 为项目 ${instanceId} 显式接管 driver=${driver}，或改用当前活跃 driver`,
       });
+    }
+    // ── 熔断前置拒绝（@since task_1797090875678_1）：通道冷却中 ⇒ 拒收，零副作用 ──
+    //   why 必须在**受理前**拦：熔断的真正裁决在 app 层出队时（transport spawn 前那一次
+    //   admit）—— 那时任务**已经建了**、编组任务**已经挂上**了：任务秒失败（上游限流）
+    //   ⇒ 零改动即终态 ⇒ 父编组任务被连带取消（2026-12-12 事故：两条任务 1ms 内相继
+    //   failed，两个父编组任务随后自动取消）。受理前说清楚 = 不建单、不起 CLI、
+    //   不动编组任务相位。
+    //   判据与 retryAfterMs 都来自熔断器的只读快照（app 层 rateLimitSnapshot()）——
+    //   本文件零状态、不另算冷却、不新增熔断判据（口径见 tools/breaker-gate.ts）。
+    //   错误码复用 `character_offline`（附录 A 既有码，retryable=true）：语义 = 「这个角色
+    //   现在跑不了，等会儿再来」；真实原因（熔断 / 冷却剩余）写进 message 与 details。
+    const breakerBlock = breakerGateBlock(host.rateLimitSnapshot?.(), character?.agentKind ?? null);
+    if (breakerBlock) {
+      const seconds = Math.ceil(breakerBlock.retryAfterMs / 1000);
+      const limitReason = breakerBlock.rateLimitKind === 'quota_exhausted' ? '上游配额耗尽' : '上游限流';
+      throw new McpToolError(
+        'character_offline',
+        `角色「${character?.name ?? characterId}」绑定的 CLI 通道「${breakerBlock.channel}」正在熔断（${limitReason}），冷却还剩约 ${seconds} 秒 —— 本次不派单`,
+        {
+          retryable: true,
+          hint: `等冷却结束后再派单（details.retryAfterMs 毫秒后重试）；别换角色绕开 —— 同一配额分组内的通道共用一份配额`,
+          details: {
+            reason: 'rate_limit_breaker_open',
+            channel: breakerBlock.channel,
+            kinds: breakerBlock.kinds,
+            agentKind: character?.agentKind ?? null,
+            retryAfterMs: breakerBlock.retryAfterMs,
+            cooldownUntil: breakerBlock.cooldownUntil,
+            rateLimitKind: breakerBlock.rateLimitKind,
+          },
+        }
+      );
     }
     // ── 容量守门（@since task_277）：与 core 的 assignTask **同一把尺子** ──
     // why 口径必须与 core 一致（事故：2026-12-07，重启后 MCP 派单入口全死）：

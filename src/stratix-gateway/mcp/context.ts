@@ -35,6 +35,7 @@ import type {
   PullHeartbeatOutcome,
   PullQuestionOutcome,
   PullQuestionRequest,
+  TaskRateLimitSnapshot,
   TaskSteerOutcome,
   TaskStopOutcome,
 } from '../../app/services/task-service';
@@ -67,6 +68,13 @@ export interface CoreMcpHostOptions {
    * （@since mission_1796650494948_11 R2）。缺省 = 不挂这个键（角色守门的行为逐字不变）。
    */
   readonly resolveCharacter?: (characterId: string) => CharacterView | undefined;
+  /**
+   * 限流熔断器的只读快照（@since task_1797090875678_1），接到 `host.rateLimitSnapshot`：
+   * 派单**受理前**据此做熔断前置拒绝（通道冷却中 ⇒ 拒收 + retryAfterMs，零副作用）。
+   * 生产实现 = app 层 task-service 的 `rateLimitSnapshot()`（权威熔断态只有那一份）。
+   * 缺省 = 不挂这个键 ⇒ 派单行为逐字不变（没有执行环的宿主）。
+   */
+  readonly rateLimitSnapshot?: () => TaskRateLimitSnapshot;
   /**
    * 残单收编口（@since task_1797086285215_18）—— 接到 `host.adoptResidualTask`：
    * 把「账本里在办、世界态里没有」的行收编进世界态（三口径对齐用）。
@@ -308,6 +316,9 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     ...(options.defaultDriver ? { defaultDriver: options.defaultDriver } : {}),
     // 在档角色回查（mission_1796650494948_11 R2）：没给就不挂这个键 —— 守门据此保持旧口径。
     ...(options.resolveCharacter ? { findCharacterRecord: options.resolveCharacter } : {}),
+    // 熔断快照读口（@since task_1797090875678_1）：没给就不挂这个键 —— 派单受理前的
+    //   熔断前置拒绝据此缺席（没有执行环的宿主：派单行为逐字不变）。
+    ...(options.rateLimitSnapshot ? { rateLimitSnapshot: options.rateLimitSnapshot } : {}),
     // 残单收编口（@since task_1797086285215_18）：缺省不挂这个键 —— 没有账本通路的宿主
     //   保持旧口径（status / cancel 只认世界态里已有的任务）。
     ...(options.adoptResidualTask ? { adoptResidualTask: options.adoptResidualTask } : {}),
