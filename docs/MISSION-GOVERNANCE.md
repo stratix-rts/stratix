@@ -90,6 +90,7 @@
 以下来自 `/home/hotjp/Work/long-run-agent` 的真实实现，抽 `@stratix/task-engine`（task_192）时逐条对照移植，**不要重新发明**：
 
 1. **完成不是单一状态**：`completed` 之外还有 `optimizing`（返修中）与 `truly_completed`（真实完成）。区分"自称完成"与"验证后完成"，并允许 `optimizing → in_progress` 的返修回路（`task_manager.py:590-680`）。→ 对应我们的真实验证门与 eval loop，但**状态语义要显式建模**，别只在服务层隐式表达。
+   - **任务侧失败检查点（mission_1796617843257_126，合并 ba87b95c）**：挂 mission_id 的角色任务 failed 时，core/mission 仅在编组任务 running 时追加含任务 id 与失败原因的检查点并保持 running（note ≤300 码点，超长取首行要义，不整段塞 output）；非 running 结构化拒绝，显式撤单仍走 mission.cancel / mission.remove（`src/core/mission/machine.ts` noteMissionTaskFailure、`src/core/mission/manager.ts` noteTaskFailure）。
 2. **宪章强制（constitution enforcement）**：置为 completed 前必须过宪章校验，不达标不能完成（`task_manager.py:590`、`_validate_constitution:844`）。→ 这就是 G2 交付门的强制化。
 3. **卡死恢复走"唯一受控通道"，而不是放开状态机**：`in_progress → pending` 平时非法，但为"worker 超时被 kill"留一个**受审计的专用入口**（`task_manager.py:784-803` 注释明写这是唯一允许的绕过）。→ 对应孤儿对账/恢复；**不许为了省事放宽整个状态机**。
 4. **锁与孤儿锁接管**：锁带 session_id、孤儿检测、父子任务锁继承（`locks_manager.py:41-82`）。→ 多 agent 占用与接管；一律源码级移植进 @stratix/task-engine，不做运行时调用。
