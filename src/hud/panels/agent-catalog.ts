@@ -51,15 +51,32 @@ import {
 //   与新建任务对话框的「派发」同一算法（一份择人口径，不各写一份）。
 import { recommendAssignees } from './task-assign-catalog';
 
-/** 侧栏的三种形态。判定输入只有 WorldState.selection.unitIds.length，面板本地不留副本。 */
+/**
+ * 侧栏的三种形态。判定输入只有 WorldState.selection.unitIds.length，面板本地不留副本。
+ *
+ * @deprecated 'group'（编组形态）已标记废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+ *   取证结论：编组形态的三个动作控件 core 都真实消费（不是死命令），但**全是单单位级动作**；
+ *   core 侧不存在与本形态对应的「编组」实体（core 的编组语义是槽位表 selectionGroups，
+ *   本面板零接入），面板也不提供任何编组级操作 ⇒ 整体判定「半截」。
+ *   本轮（chore(deprecate)）**只加注释、不改逻辑、不删代码**；拆调用点清单见废弃文档。
+ *   'empty' / 'single' 两个形态**不在废弃范围**。
+ */
 export type AgentPanelMode = 'empty' | 'single' | 'group';
 
-/** 侧栏用户动作。三条动作各自映射到一条 HudCommand（映射表见 buildAgentCommand）。 */
+/**
+ * 侧栏用户动作。三条动作各自映射到一条 HudCommand（映射表见 buildAgentCommand）。
+ *
+ * @deprecated 'inspect'（看详情）**只被编组形态使用**（唯一渲染点：agent-panel.ts 的 renderRow），
+ *   随编组形态一并废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+ *   'focus' / 'remove' 在 single 形态同样在用，**不在废弃范围**。
+ */
 export type AgentPanelAction = 'inspect' | 'focus' | 'remove';
 
 /**
  * 编组形态下最多渲染多少行（perf 硬约束：选择集契约上限 MAX_SELECTION_SIZE=256，
  *   200+ 行的侧栏既挤爆视口也让每次重绘变贵）。超出的只计数不渲染，并明确告诉用户还剩多少。
+ *
+ * @deprecated 随编组形态废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
  */
 export const MAX_VISIBLE_GROUP_ROWS = 50;
 
@@ -251,7 +268,13 @@ export interface TaskApprovalModel {
   readonly summary: string;
 }
 
-/** 编组形态的一行。字段是详情的子集 —— 行内空间小，只放能一眼扫完的读数。 */
+/**
+ * 编组形态的一行。字段是详情的子集 —— 行内空间小，只放能一眼扫完的读数。
+ *
+ * @deprecated 随编组形态废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+ *   纯投影（无命令）：statusLabel / statusTone / online / missionTitle 均来自 core 广播的
+ *   state.units 与 state.missions；行内动作控件的读数见 UnitRowModel 外的渲染层 renderRow。
+ */
 export interface UnitRowModel {
   readonly id: string;
   readonly name: string;
@@ -267,8 +290,15 @@ export interface AgentPanelModel {
   /** 抬头文案：说清此刻侧栏在看谁（单选=名字，编组="已选中 N 个"，空=提示语）。 */
   readonly summary: string;
   readonly detail: UnitDetailModel | null;
+  /**
+   * 编组形态的行集合（single / empty 形态恒为空数组）。
+   * @deprecated 随编组形态废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+   */
   readonly rows: readonly UnitRowModel[];
-  /** 编组形态下未渲染的选中单位数（>0 才渲染"还有 N 个"提示，避免假装列全了）。 */
+  /**
+   * 编组形态下未渲染的选中单位数（>0 才渲染"还有 N 个"提示，避免假装列全了）。
+   * @deprecated 随编组形态废弃 —— 见 docs/deprecations/agent-panel-group-mode.md。
+   */
   readonly overflow: number;
 }
 
@@ -483,7 +513,15 @@ export function resolveAgentPanel(state: WorldState | null): AgentPanelModel {
     return { mode: 'single', summary: detail.name, detail, rows: [], overflow: 0 };
   }
 
-  // 编组：按 core 给出的选择顺序渲染（框选的视觉顺序），不重排 —— 排序权不在 hud。
+  /**
+   * 编组：按 core 给出的选择顺序渲染（框选的视觉顺序），不重排 —— 排序权不在 hud。
+   *
+   * @deprecated 【编组形态已标记废弃】—— 见 docs/deprecations/agent-panel-group-mode.md。
+   *   取证：三个动作控件（inspect / focus / remove）core 都真实消费，但全是单单位级动作；
+   *   core 侧没有与本形态对应的「编组」实体可闭环（core 的编组语义是槽位表 selectionGroups，
+   *   本面板零接入），面板也没有任何编组级操作 ⇒ 整体判定「半截」。
+   *   本轮只加注释、不改逻辑、不删代码。
+   */
   const all = selectedIds.map((id) => toRow(state, byId.get(id) ?? missingUnit(id)));
   const rows = all.slice(0, MAX_VISIBLE_GROUP_ROWS);
   return {
@@ -525,6 +563,7 @@ function missingUnit(id: string): UnitView {
 export function buildAgentCommand(action: AgentPanelAction, unitId: string): HudCommand | null {
   if (!unitId) return null;
   switch (action) {
+    // @deprecated 'inspect' 只被编组形态使用，随编组形态一并废弃（docs/deprecations/agent-panel-group-mode.md）。
     case 'inspect':
       return { type: 'unit.select', unitIds: [unitId], mode: 'set' };
     case 'focus':
