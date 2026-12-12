@@ -207,7 +207,7 @@ describe('service 侧存储归一（createServiceStorage）', () => {
     resetBus();
     const service = createStratixService({ store: createStore(), storage });
     const created = service.character.createCharacter({
-      name: '存储测试角色',
+      name: '存储员',
       agentKind: 'claude-code',
       skinId: 'skin-default',
     });

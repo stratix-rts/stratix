@@ -728,7 +728,7 @@ describe('与角色域协作', () => {
 
     emitCommand({
       type: 'character.create',
-      name: '测试员',
+      name: '当值员',
       agentKind: 'claude-code',
       skinId: 'skin-default',
     });

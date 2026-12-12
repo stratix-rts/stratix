@@ -1374,14 +1374,14 @@ describe('CharacterManager.updateName：改名写库投影（@since v3.35，task
     expect(store.getState().notices[0]?.text).toContain('同名');
   });
 
-  test('改名豁免自己：Neo → NEO 是合法改名（不是重名）', () => {
+  test('改名豁免自己：Neo → neo 是合法改名（不是重名）', () => {
     const a = characterAt({ id: 'c-a', name: 'Neo' });
     const { store, manager } = renameHarness([a], []);
 
-    const result = manager.updateName('c-a', 'NEO');
+    const result = manager.updateName('c-a', 'neo');
 
     expect(result.ok).toBe(true);
-    expect(store.getState().characters[0]?.name).toBe('NEO');
+    expect(store.getState().characters[0]?.name).toBe('neo');
   });
 
   test('空名 / 纯空白 → 拒发 + warn Notice，状态不变', () => {
