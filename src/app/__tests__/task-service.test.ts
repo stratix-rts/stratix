@@ -315,9 +315,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     onTaskSettled: (record) => settled.push(record),
     onMissionSettled: (record) => {
       if (!record.missionId) return;
-      // @since task_1797009318241_10：completed 只落待复核（awaiting_review），关单是显式动作。
+      // completed 落待复核；failed 记检查点并保持 running（mission_1796617843257_126）。
       if (record.status === 'completed') missionManager.settleMission(record.missionId);
-      else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
+      else if (record.status === 'failed') {
+        missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+      }
     },
     pushNotice: (notice) => store.pushNotice(notice),
     onTaskChunk: options.onTaskChunk ?? ((characterId, chunk) => chunks.push({ characterId, chunk })),
@@ -686,7 +688,7 @@ describe('mission 终态回报（task_076）', () => {
     ]));
   });
 
-  test('failed → 既有 cancel 转移（cancelled，中止语义），Notice 同样关联 mission', async () => {
+  test('failed → 保持 running + 检查点含任务 id 与原因（mission_1796617843257_126），Notice 关联 mission', async () => {
     const h = makeHarness({
       scripts: [scripted({ type: 'error', message: '超时', code: 'timeout' })],
     });
@@ -694,13 +696,22 @@ describe('mission 终态回报（task_076）', () => {
       missions: [{ id: 'mission-2', title: '守住西门', phase: 'running', unitIds: [], createdAt: 1 }],
     });
 
-    h.manager.assignTask({ characterId: 'ch-1', prompt: '增援西门', missionId: 'mission-2' });
+    const task = h.manager.assignTask({ characterId: 'ch-1', prompt: '增援西门', missionId: 'mission-2' });
     await flush();
 
+    const mission = h.store.getState().missions[0];
     expect(h.store.getState().tasks![0].status).toBe('failed');
-    expect(h.store.getState().missions[0].phase).toBe('cancelled');
+    expect(mission.phase).toBe('running');
+    expect(mission.checkpoints).toHaveLength(1);
+    expect(mission.checkpoints?.[0].note).toContain(task!.id);
+    expect(mission.checkpoints?.[0].note).toContain('超时');
     expect(h.store.getState().notices).toEqual(expect.arrayContaining([
-      expect.objectContaining({ source: 'app/task-service', missionId: 'mission-2', level: 'warn' }),
+      expect.objectContaining({
+        source: 'app/task-service',
+        missionId: 'mission-2',
+        level: 'warn',
+        text: expect.stringContaining('保持 running'),
+      }),
     ]));
   });
 
