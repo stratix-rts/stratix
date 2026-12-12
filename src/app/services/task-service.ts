@@ -290,7 +290,6 @@ import type {
   TransportEvent,
 } from './cli-transport/transport';
 import { MODEL_FLAG_KINDS } from './cli-transport/transport';
-import { runDeliveryGatePipeline } from './delivery-gate-service';
 import {
   defaultDispatchCwdProvider,
   resolveDispatchCwd,
@@ -3507,13 +3506,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     // 交付门禁（SAC C07）：在 settle 事件回路的落库之后 fire-and-forget；裁决与返修都在管线里，本函数只管显式交付回执。
     // goal 爬山钩子（SAC E15）：管线裁决出来推进一轮（绿等评审 / 红按 0 推进）—— 同一条 then 链，零额外 IO。
-    void runDeliveryGatePipeline({
-      task: finished,
-      manager,
-      persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
-      logger,
-      now: pullNow,
-    })
+    void import('./delivery-gate-service')
+      .then(({ runDeliveryGatePipeline }) => runDeliveryGatePipeline({
+        task: finished,
+        manager,
+        persistTask: (snapshot) => persist(taskEventToRecord(snapshot)),
+        logger,
+        now: pullNow,
+      }))
       .then((outcome) => {
         deps.goalRounds?.onGateOutcome(finished, outcome);
       })
