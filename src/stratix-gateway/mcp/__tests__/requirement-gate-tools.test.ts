@@ -779,17 +779,46 @@ describe('stratix_mission_cancel · 需求门卡住时的放弃出口（mission_
     });
   }
 
-  it('running + 没登记门 ⇒ 仍派 mission.remove 并被拒 illegal_transition（行为不变；有账本 / 没账本的宿主都一样）', async () => {
+  /**
+   * 给一条编组任务挂一条**在跑**的角色任务。
+   * why 写世界态而不是派命令：角色任务的相位由 app 层执行环驱动（MCP 单测没有执行环，
+   *   也没有对应的 HudCommand）—— 这里要的是「世界态长这样」的那份事实。
+   */
+  function mountRunningTask(missionId: string, id = 'task_live'): void {
+    store.setState((state) => ({
+      ...state,
+      tasks: [
+        ...(state.tasks ?? []),
+        {
+          id,
+          characterId: 'ch_kimi',
+          prompt: '跑这条活儿',
+          status: 'running',
+          createdAt: 1,
+          startedAt: 1,
+          endedAt: null,
+          output: '',
+          missionId,
+        },
+      ],
+    }));
+  }
+
+  // @since mission_1797038335850_21 R1d：受控释放口放行的是「挂载任务已结清」的 running ——
+  //   「没挂门的 running 不走放弃分支」这条保护改挂在「名下还有活儿在跑」的情形上（语义不变，措辞随新合同更新）。
+  it('running + 没登记门 + 名下有在跑的挂载任务 ⇒ 仍拒、零派发（行为不变；有账本 / 没账本的宿主都一样）', async () => {
     const gates = makeGates();
     const first = await runningMission(gates, null, '没挂门的在办编组');
+    mountRunningTask(first.missionId);
 
     const error = await toolError(missionCancelTool, first.host, { mission_id: first.missionId });
 
-    expect(first.dispatched).toEqual([{ type: 'mission.remove', missionId: first.missionId }]);
+    // 零派发：受控释放口的结清自查在派发前完成 ⇒ 不再发那条注定被 core 拒的 mission.remove。
+    expect(first.dispatched).toHaveLength(0);
     expect(error.code).toBe('illegal_transition');
-    expect(error.message).toContain('只有还没开工的任务（draft / pending）能撤掉');
+    expect(error.message).toContain('挂载任务没收尾');
+    expect(error.message).toContain('在跑 1 条');
     expect(error.hint).toContain('撤任务不等于撤活儿');
-    expect(error.hint).toContain('挂着需求门且门没过的可以放弃');
     expect(store.getState().missions.find((mission) => mission.id === first.missionId)?.phase).toBe('running');
 
     // 没接需求门账本端口的宿主：同一条路径、同一个报法。
@@ -802,24 +831,29 @@ describe('stratix_mission_cancel · 需求门卡住时的放弃出口（mission_
       },
     });
     const second = await createMission(bare, { title: '没账本宿主的在办编组', units: ['unit_codex'] });
+    mountRunningTask(second, 'task_live_bare');
     dispatched.length = 0;
 
     const bareError = await toolError(missionCancelTool, bare, { mission_id: second });
 
-    expect(dispatched).toEqual([{ type: 'mission.remove', missionId: second }]);
+    expect(dispatched).toHaveLength(0);
     expect(bareError.code).toBe('illegal_transition');
+    expect(bareError.message).toContain('挂载任务没收尾');
     expect(store.getState().missions.find((mission) => mission.id === second)?.phase).toBe('running');
   });
 
-  it('running + 门已 passed ⇒ 同上：仍派 mission.remove 并被拒 illegal_transition，任务与门都不动', async () => {
+  // @since mission_1797038335850_21 R1d：门已 passed 的 running 走的是**受控释放口**（挂载结清时放行），
+  //   这条保护改挂在「名下还有活儿在跑」的情形上：门已过 + 活儿在跑 ⇒ 仍拒、零派发，任务与门都不动。
+  it('running + 门已 passed + 名下有在跑的挂载任务 ⇒ 同上：仍拒、零派发，任务与门都不动', async () => {
     const gates = makeGates();
     const { host, missionId, dispatched } = await runningMission(gates, {
       kind: 'requirement-clarify',
       delivery: clarifyDelivery([]),
     });
     expect(gates.get(missionId)?.status).toBe('passed');
+    mountRunningTask(missionId);
 
-    // 不经 toolError：先钉「派的是 mission.remove」再钉抛错 —— 放弃条件一旦被放宽，先红在派发这条断言上。
+    // 不经 toolError：先钉「一条命令都不发」再钉抛错 —— 放弃条件一旦被放宽，先红在派发这条断言上。
     //    handler 是同步抛的，所以包一层 async 函数再 try/catch（直接 .then 的拒绝分支接不住同步抛）。
     const outcome: unknown = await (async (): Promise<unknown> => {
       try {
@@ -829,11 +863,11 @@ describe('stratix_mission_cancel · 需求门卡住时的放弃出口（mission_
       }
     })();
 
-    expect(dispatched).toEqual([{ type: 'mission.remove', missionId }]);
+    expect(dispatched).toHaveLength(0);
     expect(outcome).toBeInstanceOf(McpToolError);
     const error = outcome as McpToolError;
     expect(error.code).toBe('illegal_transition');
-    expect(error.message).toContain('只有还没开工的任务（draft / pending）能撤掉');
+    expect(error.message).toContain('挂载任务没收尾');
     expect(store.getState().missions.find((mission) => mission.id === missionId)?.phase).toBe('running');
     expect(gates.get(missionId)?.status).toBe('passed');
   });

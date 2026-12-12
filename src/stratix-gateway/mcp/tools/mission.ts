@@ -48,6 +48,11 @@
  *   现在判定积木与 core 逐条同源：按当前副本过滤 → dropSettledMissions → kept.length >= MAX_MISSIONS 才算真满。`stratix_mission_decompose` 不受影响（它没有前置容量守门，容量一直由 core 裁决）。
  */
 
+// 任务域「什么算终态」只有 @stratix/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
+//   dropSettledTasks 同一个源头：受控释放口（R1d）要判「挂载任务结清没」，工具层抄一份必然漂移
+//   （core 丢终态、工具不丢 ⇒ 明明收尾的活儿被当成在跑，释放口永远不放行）。
+import { isTerminalTaskStatus, type TaskStatus } from '@stratix/task-engine';
+
 // 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
 //   不在 MCP 复制第二份词表（两处词表一漂移，工具收下的 gate 就会被账本拒）。
 import {
@@ -1245,7 +1250,61 @@ export const missionConfirmTool: ToolSpec = {
  * core 早就有 mission.cancel（叫停：任意非终态 → cancelled，留墓碑），界面一直有 —— 本单只是让 MCP 对
  * 「需求门卡住」这一类任务也能走它。**不放宽**「撤掉只限未开工」：没挂门、或门已 passed 的 running 任务
  * 进不了放弃分支，mission.remove 路径一个字不变（照旧 illegal_transition）。
+ *
+ * @since mission_1797038335850_21 R1d **受控释放口**：running / awaiting_review 且**挂载任务已结清**
+ *   （名下没有任何非终态的角色任务）的编组任务也能被本工具叫停 —— 派 core 既有的 mission.cancel
+ *   （转 cancelled 留墓碑，在制名额随终态归还）。
+ *   why 要这个口子：WIP 死锁实证（2026-12-12 01:14 与 05:52-05:57 两轮，专用实例）——
+ *   mission_1797017875280_20 / mission_1797025774403_2 等相位 running、挂载任务为 0（确认后从未派出）
+ *   或全终态，撤不掉（mission.remove 只认 draft / pending）、关不掉（mission_complete 只认
+ *   awaiting_review → done 且要求聚合验收），父会话只能手动假关单才能腾出在制名额。
+ *   判据放在工具层（host.getWorldState() 自查）：core 只判相位，不认识「挂载任务」这件事。
+ *   **不放宽**「撤任务不等于撤活儿」：名下还有在跑 / 待批准的挂载任务时仍然拒（illegal_transition）。
  */
+
+/**
+ * 挂载任务结清判定（受控释放口 R1d 的唯一判据）。
+ *
+ * 「挂载」= 角色任务带 mission_id 派发（那条 id 是终态回报链的钥匙）；「结清」= 名下**没有任何非终态**
+ * 的挂载任务（终态口径取 @stratix/task-engine 的 isTerminalTaskStatus —— 任务域只有那一份定义）。
+ * why 在工具层判：core 的相位机只认 mission 自己的相位，不认识挂载任务（core 零 IO 铁律）；
+ *   而「这条单还有没有活儿在跑」正是释放口该不该放行的唯一问题。
+ */
+function mountedTaskState(
+  world: WorldState,
+  missionId: string
+): {
+  readonly total: number;
+  readonly active: ReadonlyArray<{ readonly id: string; readonly status: TaskStatus }>;
+} {
+  const mounted = (world.tasks ?? []).filter((task) => (task.missionId ?? null) === missionId);
+  const active = mounted
+    .filter((task) => !isTerminalTaskStatus(task.status))
+    .map((task) => ({ id: task.id, status: task.status }));
+  return { total: mounted.length, active };
+}
+
+/**
+ * 非终态挂载任务的现状摘要（说人话：还差什么才结清）。
+ */
+function describeActiveMountedTasks(
+  active: ReadonlyArray<{ readonly id: string; readonly status: TaskStatus }>
+): string {
+  const labels: Record<TaskStatus, string> = {
+    queued: '排队中',
+    running: '在跑',
+    awaiting_approval: '待批准',
+    completed: '已完成',
+    failed: '已失败',
+    cancelled: '已取消',
+  };
+  const counts = new Map<TaskStatus, number>();
+  for (const task of active) counts.set(task.status, (counts.get(task.status) ?? 0) + 1);
+  return Array.from(counts.entries())
+    .map(([status, count]) => `${labels[status]} ${count} 条`)
+    .join('、');
+}
+
 export const missionCancelTool: ToolSpec = {
   name: 'stratix_mission_cancel',
   domain: 'mission',
@@ -1257,14 +1316,16 @@ export const missionCancelTool: ToolSpec = {
     '何时用：自己建的任务不要了 —— 建错了、只是探针、前置依赖永远等不到的悬空任务；清理掉，别让它挂在战场上。',
     '何时用（放弃出口）：running 的编组任务挂着需求门且门没过 —— 待答问题没人能回答、对照被打回又没法返修；放弃后任务转 cancelled 留墓碑，门仍在账本里。',
     '何时用（放弃出口 · @since task_1797009318241_10）：awaiting_review 的编组任务复核没过、这条单不再要了 —— 放弃后转 cancelled 留墓碑；否则它会一直停在待复核（不可撤：撤掉只认从未开工的相位）。',
-    '何时不用：任务已经开工（confirmed / running）且不在放弃出口内（没挂需求门，或门已 passed）—— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说明；',
+    '何时用（受控释放口 · @since mission_1797038335850_21 R1d）：running / awaiting_review 的编组任务**名下挂载的角色任务已全部收尾**（挂载任务为 0，或全是终态）—— 这条单没有活儿在跑，撤不掉也关不掉（撤掉只认未开工、关单只认待复核），却一直占着在制名额：取消它，任务转 cancelled 留墓碑，在制名额立即归还。',
+    '何时不用：任务已经开工（confirmed / running）且名下**还有在跑 / 待批准的挂载任务** —— 撤任务不等于撤活儿（角色任务还在跑），调用会被拒并说清还差哪几条挂载任务；',
     '任务已收尾（done / cancelled）—— 终态不改写历史（回 mission_terminal）；',
     '想放行一条待确认的任务 —— 用 stratix_mission_confirm；只想查 —— 用 stratix_mission_status。',
     '边界：撤掉只认**从未开工**的相位（draft / pending，core 的 canRemoveMission 守门，工具不另写一套）；',
     '放弃出口认 running + 挂着未通过的需求门（按需求门账本查）与 awaiting_review，派的是 core 既有的 mission.cancel；',
+    '受控释放口认 running / awaiting_review + 挂载任务已结清（工具层用 world state 自查：名下没有任何非终态挂载任务），同样派 core 既有的 mission.cancel；',
     '撤掉的是任务本身 —— 它占用的单位一并释放，它身上的检查点记账也随任务一起消失',
     '（需要留痕就派一条带 mission_id 的角色任务，别指望编组任务的记账行当历史）。',
-    '错误：mission_not_found（任务不存在）/ illegal_transition（已开工且不在放弃出口内，撤不掉；或叫停没被 core 落地）/ mission_terminal（任务已收尾）/',
+    '错误：mission_not_found（任务不存在）/ illegal_transition（已开工且名下还有在跑 / 待批准的挂载任务，撤不掉；或叫停没被 core 落地）/ mission_terminal（任务已收尾）/',
     'invalid_arguments（mission_id 为空）。',
   ].join('\n'),
   inputSchema: {
@@ -1290,8 +1351,10 @@ export const missionCancelTool: ToolSpec = {
   handler: (args, host) => {
     const missionId = requireString(args, 'mission_id');
 
+    // 一次快照读两样：名册（存在性 / 相位）与挂载任务（受控释放口的结清判据）。
     // 存在性是**查**出来的（不是判出来的）：不在状态里就是 not-found。
-    const before = (host.getWorldState().missions ?? []).find((item) => item.id === missionId);
+    const world = host.getWorldState();
+    const before = (world.missions ?? []).find((item) => item.id === missionId);
     if (!before) {
       throw new McpToolError('mission_not_found', `编组任务「${missionId}」不存在`, {
         hint: '用 stratix_mission_status 列出编组任务，确认 id',
@@ -1318,7 +1381,31 @@ export const missionCancelTool: ToolSpec = {
     //   否则它一直停在 awaiting_review（不可撤：canRemoveMission 只认 draft / pending）。
     const gate = before.phase === 'running' ? host.requirementGates?.get(missionId) ?? null : null;
     const gateBlocked = gate !== null && gate.status !== 'passed';
-    const abandoning = before.phase === 'awaiting_review' || gateBlocked;
+
+    // ── 受控释放口（R1d）───────────────────────────────────────────────────────
+    // running / awaiting_review 且**挂载任务已结清**（名下没有任何非终态的角色任务）⇒ 放行叫停。
+    // why 要它：WIP 死锁实证（2026-12-12 01:14 / 05:52-05:57）—— 相位 running、挂载任务为 0（确认后
+    //   从未派出）或全终态的编组任务，撤不掉（mission.remove 只认 draft / pending）、关不掉
+    //   （mission_complete 只认 awaiting_review → done），父会话只能手动假关单才能腾出在制名额。
+    // 需求门放弃出口**优先**于它：门卡住时不能因为「还有活儿在跑」就把出口堵死 —— 那是 R1 的现状，
+    //   本单一个字不动（回归保护）；下面的挂载检查只管「没挂门 / 门已过」这一路。
+    const releasable = before.phase === 'running' || before.phase === 'awaiting_review';
+    const mounted = mountedTaskState(world, missionId);
+    const abandoning = gateBlocked || (releasable && mounted.active.length === 0);
+
+    // 挂载任务没收尾 ⇒ 维持现行拒绝（撤任务不等于撤活儿），并且**一条命令都不发**。
+    // why 零派发：旧路径发的是 mission.remove，在 running / awaiting_review 上**注定**被 core 的
+    //   canRemoveMission 拒（它只认 draft / pending）—— 白跑一趟，还多出一条「已开工或已收尾」的
+    //   噪音 Notice（说的还不是真因：真因是有活儿在跑）。真正的拒因只有工具层说得出来。
+    if (releasable && !abandoning) {
+      throw new McpToolError(
+        'illegal_transition',
+        `编组任务「${before.title}」当前是 ${before.phase} 相位，名下还有 ${mounted.active.length} 条挂载任务没收尾（${describeActiveMountedTasks(mounted.active)}）—— 撤任务不等于撤活儿`,
+        {
+          hint: '撤任务不等于撤活儿 —— 先让挂载任务收尾：用 stratix_task_cancel 停掉在跑的 / 撤掉排队的挂载任务；它们全部收尾后再取消这条编组任务（挂载结清时本工具会放行，任务转 cancelled 留墓碑）',
+        }
+      );
+    }
 
     // 只发命令，能不能成由 core 裁决（撤掉 = canRemoveMission；放弃 = mission.cancel 的相位迁移）。
     host.dispatchCommand(
@@ -1347,6 +1434,25 @@ export const missionCancelTool: ToolSpec = {
 
     if (abandoning && after?.phase === 'cancelled') {
       // 放弃成功：任务转 cancelled 留墓碑（还在名册里），门仍在账本里 —— 账本只追加，本工具不动它。
+      if (gate && gateBlocked) {
+        // 需求门放弃出口（R1）：回执逐字不变（回归保护 —— R1 的既有契约，一个字段都不动）。
+        return toToolResult({
+          ok: true,
+          data: {
+            mission_id: after.id,
+            title: after.title,
+            previous_phase: before.phase,
+            abandoned: true,
+            gate: { kind: gate.kind, status: gate.status },
+            note: '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
+            poll: {
+              tool: 'stratix_mission_status',
+              args: { mission_id: after.id },
+            },
+          },
+        });
+      }
+      // 受控释放口（R1d）：挂载任务已结清 ⇒ 放行叫停。回执多报「结清依据」（挂了几条、还差几条）。
       return toToolResult({
         ok: true,
         data: {
@@ -1354,11 +1460,13 @@ export const missionCancelTool: ToolSpec = {
           title: after.title,
           previous_phase: before.phase,
           abandoned: true,
+          released: true,
+          mounted_tasks: { total: mounted.total, active: 0 },
           ...(gate ? { gate: { kind: gate.kind, status: gate.status } } : {}),
           note:
             before.phase === 'awaiting_review'
-              ? '复核没过、这条单不再要了：编组任务已放弃（awaiting_review → cancelled，留墓碑）。'
-              : '这是需求门卡住时的放弃出口：编组任务已叫停（running → cancelled，留墓碑），门仍在需求门账本里。',
+              ? '复核没过、这条单不再要了：编组任务已放弃（awaiting_review → cancelled，留墓碑）；挂载任务已结清，在制名额立即归还。'
+              : '挂载任务已结清（名下没有在跑 / 待批准的活儿）：编组任务已叫停（running → cancelled，留墓碑），在制名额立即归还。',
           poll: {
             tool: 'stratix_mission_status',
             args: { mission_id: after.id },
@@ -1562,7 +1670,7 @@ function cancelRejectionHint(phase: MissionPhase): string {
     case 'confirmed':
       return '已开工的任务撤不掉（撤任务不等于撤活儿）—— 等它跑完，或先把它自己收尾';
     case 'running':
-      return '已开工的任务撤不掉（撤任务不等于撤活儿）—— 等它跑完，或先把它自己收尾；挂着需求门且门没过的可以放弃（仍用本工具，任务转 cancelled 留墓碑）';
+      return '已开工的任务撤不掉（撤任务不等于撤活儿）—— 名下还有在跑 / 待批准的挂载任务；等它们收尾后（挂载结清）本工具会放行；挂着需求门且门没过的可以放弃（仍用本工具，任务转 cancelled 留墓碑）';
     default:
       return '用 stratix_mission_status 看当前相位';
   }

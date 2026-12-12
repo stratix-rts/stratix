@@ -1239,9 +1239,44 @@ describe('stratix_mission_confirm / stratix_mission_cancel', () => {
     expect(store.getState().units.find((unit) => unit.id === 'unit_kimi')?.missionId).toBeNull();
   });
 
-  it('cancel：已在跑的任务拒绝并说明（撤任务不等于撤活儿）', async () => {
+  // @since mission_1797038335850_21 R1d 受控释放口：在跑但**挂载任务结清**的编组任务可以叫停
+  //   （转 cancelled 留墓碑，在制名额归还）—— 旧口径下它撤不掉也关不掉，只能靠父会话手动假关单腾位子。
+  //   详细的四分支钉住见 mission-release-port.test.ts；这里只钉主路径不回归。
+  it('cancel：在跑但挂载任务结清的编组任务 ⇒ 受控释放口放行（转 cancelled 留墓碑）', async () => {
     const host = makeHost();
     const created = await callCreate(host, { title: '在跑的编组', units: ['unit_kimi'] });
+
+    const data = await callTool(missionCancelTool, host, { mission_id: created.mission_id });
+    expect(data.abandoned).toBe(true);
+    expect(data.released).toBe(true);
+    expect(data.previous_phase).toBe('running');
+
+    // 留墓碑：任务还在名册里，相位是 cancelled（不是撤掉消失）。
+    const mission = store.getState().missions.find((item) => item.id === created.mission_id);
+    expect(mission?.phase).toBe('cancelled');
+  });
+
+  it('cancel：在跑且名下还有活儿 ⇒ 拒绝并说明（撤任务不等于撤活儿）', async () => {
+    const host = makeHost();
+    const created = await callCreate(host, { title: '在跑的编组', units: ['unit_kimi'] });
+    // 名下挂一条在跑的活儿：撤任务不等于撤活儿 ⇒ 仍拒（夹具写世界态：任务相位由 app 层执行环驱动）。
+    store.setState((state) => ({
+      ...state,
+      tasks: [
+        ...(state.tasks ?? []),
+        {
+          id: 'task_live',
+          characterId: 'ch_kimi',
+          prompt: '跑这条活儿',
+          status: 'running',
+          createdAt: 1,
+          startedAt: 1,
+          endedAt: null,
+          output: '',
+          missionId: created.mission_id,
+        },
+      ],
+    }));
 
     const error = await expectToolError(
       missionCancelTool,
@@ -1250,6 +1285,7 @@ describe('stratix_mission_confirm / stratix_mission_cancel', () => {
       'illegal_transition'
     );
     expect(error.message).toContain('running');
+    expect(error.message).toContain('挂载任务没收尾');
     expect(error.hint).toContain('撤任务不等于撤活儿');
 
     // 拒绝不改变状态（还在跑）。
