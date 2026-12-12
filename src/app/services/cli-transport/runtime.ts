@@ -66,8 +66,15 @@
  * @since v3.8（task_023）
  */
 
-import { resolveTaskExecutionEnv } from '../task-execution-environment';
+import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from '../task-execution-environment';
 
+import { parseSandboxRoSwitch, SANDBOX_RO_ENV_VAR } from './pid-namespace-command';
+import {
+  buildSandboxWhitelist,
+  isSandboxRoChannel,
+  resolveTaskWorkspacePath,
+  type SandboxPolicy,
+} from './sandbox-whitelist';
 import { resolveSpawnEnv } from './spawn-env';
 import {
   defaultChildProcessActivityProbe,
@@ -183,6 +190,40 @@ export interface CliTransportDeps {
 }
 
 /**
+ * 只读收口（R2）：这一轮 spawn 要不要收紧到只读根、收紧成什么样。
+ *
+ * 口径（**三条同时成立**才收紧）：
+ *   ① 这是一次**任务执行**（带 executionEnvironment）—— 普通聊天不收紧；
+ *   ② 通道在六通道口径内（claude-code / openclaw / kimi / minimax / codex / dsh）；
+ *   ③ 沙箱开关没被显式关掉（`STRATIX_SANDBOX_RO`，缺省开 —— 与 wake-adapter /
+ *      delivery-gate-service 同一口径）。
+ * 白名单由**同一处构造函数**算（sandbox-whitelist.ts）—— 六通道共用，不许每通道各写一份。
+ */
+function resolveSandboxPolicy(input: {
+  readonly kind: string;
+  readonly cwd?: string;
+  readonly executionEnvironment?: TaskExecutionEnvironment;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): SandboxPolicy | undefined {
+  if (!input.executionEnvironment) return undefined;
+  if (!isSandboxRoChannel(input.kind)) return undefined;
+  const workspacePath = resolveTaskWorkspacePath({
+    cwd: input.cwd,
+    executionEnvironment: input.executionEnvironment,
+  });
+  const executionDirs = [input.executionEnvironment.dataDir, input.executionEnvironment.logDir].filter(
+    (dir): dir is string => typeof dir === 'string' && dir.length > 0
+  );
+  return {
+    writableDirs: buildSandboxWhitelist({
+      workspacePath,
+      executionDirs,
+      env: input.env,
+    }),
+  };
+}
+
+/**
  * 造一个 CliTransport。
  * why adapter 与 runtime 分开：adapter 是纯函数（拼参数 + 解析一行），
  *   可以对着样例 JSONL 单测；runtime 只管进程生命周期，测一次就够。
@@ -253,11 +294,25 @@ export function createCliTransport(adapter: CliAdapter, deps: CliTransportDeps):
     //   不是调用方原样那份，而是解析后的这份。既有 adapter 都不读 `cwd` ⇒ 它们的 argv 逐字不变。
     const buildOptions: SpawnOptions = spawnCwd === undefined ? effective : { ...effective, cwd: spawnCwd };
     const startedAt = Date.now();
+    // —— 只读收口（R2 · @since task_1797095522556_21）——
+    //   六通道的**任务** spawn 缺省把根收紧成只读 + 白名单开洞；
+    //   沙箱开关（STRATIX_SANDBOX_RO，缺省开）与 wake-adapter / delivery-gate-service 同一口径。
+    const sandboxSwitch = parseSandboxRoSwitch(process.env[SANDBOX_RO_ENV_VAR]);
+    if (sandboxSwitch.error !== undefined) logger(`[cli-transport] ${sandboxSwitch.error}`);
+    const sandbox = sandboxSwitch.enabled
+      ? resolveSandboxPolicy({
+        kind: adapter.kind,
+        cwd: spawnCwd,
+        executionEnvironment,
+        env: envAssembly.env,
+      })
+      : undefined;
     try {
       handle = deps.factory(adapter.binary, adapter.buildArgs(prompt, buildOptions), {
         cwd: spawnCwd,
         env,
         ...(executionEnvironment ? { executionEnvironment } : {}),
+        ...(sandbox ? { sandbox } : {}),
       });
     } catch (error) {
       yield { type: 'error', message: `拉起 ${adapter.binary} 失败：${describe(error)}`, code: 'spawn_failed' };

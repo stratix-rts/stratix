@@ -176,7 +176,7 @@ function isReservedSandboxPath(target: string): boolean {
 }
 
 /** 去重 + 剔除保留前缀（顺序保持首次出现 —— argv 的顺序即契约）。 */
-function sanitizeWritableDirs(dirs: readonly string[]): string[] {
+export function sanitizeWritableDirs(dirs: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const dir of dirs) {

@@ -34,6 +34,8 @@ import {
   createGateCommandRunner,
   GATE_ENV_WHITELIST,
 } from '../services/delivery-gate-service';
+import { createNodeProcessFactory } from '../services/cli-transport';
+import { SANDBOX_HINT_ENV_VAR } from '../services/cli-transport/sandbox-whitelist';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const childProcessModule = require('child_process') as typeof import('child_process');
@@ -299,7 +301,89 @@ describe('沙箱收紧：真 bwrap 冒烟（环境探测）', () => {
 });
 
 // ============================================================================
-// 4. 门禁执行器：同一构造器 + env 白名单
+// 4. 真工厂落参：只读根 + 白名单洞 + 拒写提示（R2）
+// ============================================================================
+
+describe('沙箱收紧：真工厂落参（只读收口 R2）', () => {
+  interface SpawnCall {
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly options: Record<string, unknown>;
+  }
+
+  let calls: SpawnCall[] = [];
+  let spawnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    calls = [];
+    spawnSpy = jest.spyOn(childProcessModule, 'spawn').mockImplementation(((
+      command: string,
+      args: readonly string[],
+      options: Record<string, unknown>
+    ) => {
+      calls.push({ command, args, options });
+      const child = new EventEmitter() as unknown as {
+        pid: number;
+        kill: jest.Mock;
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        emit: (event: string, ...args: unknown[]) => boolean;
+      };
+      child.pid = 4242;
+      child.kill = jest.fn();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      setImmediate(() => child.emit('exit', 0));
+      return child;
+    }) as unknown as typeof childProcessModule.spawn);
+  });
+
+  afterEach(() => {
+    spawnSpy.mockRestore();
+    for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('给了沙箱策略 ⇒ 根只读（--ro-bind / /）+ 白名单逐个开洞 + env 里有拒写提示', () => {
+    const worktree = tempDir('stratix-sandbox-factory-');
+    const factory = createNodeProcessFactory({ pidNamespace: true });
+
+    factory('bash', ['-lc', 'true'], {
+      cwd: worktree,
+      sandbox: { writableDirs: [worktree, '/tmp'] },
+    });
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    expect(call?.command).toBe('bwrap');
+    const args = call?.args ?? [];
+    // 根只读；白名单逐个开洞（顺序即给定顺序）。
+    expect(args[args.indexOf('--ro-bind') + 1]).toBe('/');
+    expect(boundDirs(args)).toEqual([worktree, '/tmp']);
+    // env 里有可读的拒写提示（白名单范围 + EROFS 口径）。
+    const env = call?.options.env as Record<string, string>;
+    expect(env[SANDBOX_HINT_ENV_VAR]).toContain('EROFS');
+    expect(env[SANDBOX_HINT_ENV_VAR]).toContain(worktree);
+  });
+
+  test('没给沙箱策略 ⇒ 参数与本单之前逐字一致（整根可写、env 里没有提示）', () => {
+    const worktree = tempDir('stratix-sandbox-factory-off-');
+    const factory = createNodeProcessFactory({ pidNamespace: true });
+
+    factory('bash', ['-lc', 'true'], { cwd: worktree });
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0];
+    const args = call?.args ?? [];
+    expect(args).toContain('--bind');
+    expect(args).not.toContain('--ro-bind');
+    expect(args[args.indexOf('--bind') + 1]).toBe('/');
+    const env = call?.options.env as Record<string, string>;
+    expect(env[SANDBOX_HINT_ENV_VAR]).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// 5. 门禁执行器：同一构造器 + env 白名单
 // ============================================================================
 
 describe('沙箱收紧：门禁执行器（SAC B06b · REVIEW3 R3-04）', () => {

@@ -27,6 +27,7 @@ import type { Readable } from 'stream';
 import { resolveTaskExecutionEnv } from '../task-execution-environment';
 
 import { buildPidNamespaceInvocation, readHostPidNamespace } from './pid-namespace-command';
+import { buildSandboxHint, SANDBOX_HINT_ENV_VAR } from './sandbox-whitelist';
 import type { CliProcessHandle, ProcessFactory } from './transport';
 
 export interface NodeProcessFactoryOptions {
@@ -85,7 +86,7 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
       if (command !== 'claude') throw new Error(`演示模式只允许内置离线 CLI，已拒绝执行：${command}`);
       effectiveCommand = demoCli;
     }
-    const mergedEnv = spawnOptions.env ? { ...env, ...spawnOptions.env } : env;
+    let mergedEnv = spawnOptions.env ? { ...env, ...spawnOptions.env } : env;
 
     // —— PID namespace 包裹（@since task_244_02）——
     // 接缝在「demo effectiveCommand 裁决之后、spawn 之前」：demo 模式替换出来的
@@ -100,13 +101,25 @@ export function createNodeProcessFactory(options: NodeProcessFactoryOptions = {}
           `PID namespace 隔离仅支持 Linux（当前平台：${platform}），已拒绝启动外部 CLI`
         );
       }
+      // —— 只读收口（R2 · @since task_1797095522556_21）——
+      //   给了沙箱策略 ⇒ 根改成只读（--ro-bind / /）+ 白名单逐个开洞（--bind 源 目标）。
+      //   没给 ⇒ 参数与本单之前逐字一致（--bind / /，根可写）。
+      //   why 白名单由上层算：路径口径（任务工作区 / git 目录 / 缓存）属于传输层语义，
+      //     本文件只负责把它落成 bwrap 参数。
+      const sandbox = spawnOptions.sandbox;
       const invocation = buildPidNamespaceInvocation(
         effectiveCommand,
         args,
-        readHostPidNamespace()
+        readHostPidNamespace(),
+        sandbox ? { roRoot: true, writableDirs: sandbox.writableDirs } : undefined
       );
       spawnCommand = invocation.command;
       spawnArgs = invocation.args;
+      if (sandbox) {
+        // 可读的拒写提示：白名单范围 + 「EROFS = 越界写入被拒」。
+        //   只在**真的收紧了**的时候写进 env —— 提示必须与实际一致。
+        mergedEnv = { ...mergedEnv, [SANDBOX_HINT_ENV_VAR]: buildSandboxHint(sandbox.writableDirs) };
+      }
     }
 
     const child = spawn(spawnCommand, [...spawnArgs], {

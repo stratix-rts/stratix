@@ -27,6 +27,8 @@
 import type { AgentKind } from '../../../core/types';
 import type { TaskExecutionEnvironment } from '../task-execution-environment';
 
+import type { SandboxPolicy } from './sandbox-whitelist';
+
 /** 本目录支持的 CLI agent 种类（与 core 的 AgentKind 同词表 —— T1 五家）。 */
 export type CliTransportKind = AgentKind;
 
@@ -501,6 +503,12 @@ export type ProcessFactory = (
     readonly cwd?: string;
     readonly env?: Readonly<Record<string, string>>;
     readonly executionEnvironment?: TaskExecutionEnvironment;
+    /**
+     * 只读收口策略（@since task_1797095522556_21）：可写洞清单。
+     *   给了 ⇒ 工厂把子进程关进**只读根**（根只读 + 白名单开洞）；
+     *   不给 ⇒ 行为与本单之前逐字一致。
+     */
+    readonly sandbox?: SandboxPolicy;
   }
 ) => CliProcessHandle;
 
