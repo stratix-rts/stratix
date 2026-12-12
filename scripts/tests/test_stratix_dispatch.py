@@ -125,7 +125,9 @@ class DispatchTest(unittest.TestCase):
             },
             "origin": "agent",
             "driver": "external:test",
-            "allowedPaths": ["src/app", "scripts/tool.py"],
+            # 显式条目原样保留，后面追加派生的「同目录树 __tests__」缺省白名单
+            # （src/app → src/__tests__；scripts/tool.py 的 parent 是 scripts → __tests__）。
+            "allowedPaths": ["src/app", "scripts/tool.py", "src/__tests__", "__tests__"],
             "forbiddenPaths": ["src/app/secret.ts", "scripts/old.py"],
             "verificationCommands": ["npm test", "npm run typecheck"],
             "timeout_ms": 1800000,
