@@ -254,6 +254,7 @@ export interface OrphanTaskReconcileOptions {
   /**
    * 每行 running 转 queued 待续后的交接口；组合根把它接到 task-service 的既有入队路径。
    * fire-and-forget：同步抛错与异步拒绝都只记日志，不改变对账结果，也不阻断后续行。
+   * 缺省 = 证据齐全的行也退化为 failed，避免落 queued 后无人接走。
    */
   readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
   /** 终态时间戳来源（测试可注入固定值）。 */
@@ -457,6 +458,7 @@ export async function reconcileOrphanedTasks(
     readonly missing: readonly string[];
   }> = [];
   const requeuedTaskIds: string[] = [];
+  const unhandedTaskIds: string[] = [];
 
   const syncLedger = (record: PersistedTaskRecord): void => {
     try {
@@ -504,15 +506,18 @@ export async function reconcileOrphanedTasks(
       ...(sessionId ? [] : ['session 缺']),
       ...workspace.missing,
     ];
-    if (missing.length > 0) {
+    const handoffMissing = missing.length === 0 && !options.onTaskRequeued;
+    if (missing.length > 0 || handoffMissing) {
+      const gaps = handoffMissing ? ['交接未装配'] : missing;
       const record: PersistedTaskRecord = {
         ...task,
         status: 'failed',
         output: ORPHAN_TASK_INTERRUPT_REASON,
         endedAt: interruptedAt,
       };
-      persistFailed(record, missing);
-      failed.push({ task, record, missing });
+      persistFailed(record, gaps);
+      failed.push({ task, record, missing: gaps });
+      if (handoffMissing) unhandedTaskIds.push(task.id);
       continue;
     }
 
@@ -568,6 +573,11 @@ export async function reconcileOrphanedTasks(
     }
   }
 
+  if (unhandedTaskIds.length > 0) {
+    options.logger?.(
+      `[orphan-reconcile] 交接未装配，${unhandedTaskIds.length} 条退化为 failed（${summarizeTaskIds(unhandedTaskIds)}）`
+    );
+  }
   if (requeuedTaskIds.length > 0) {
     options.logger?.(
       `[orphan-reconcile] 转待续 ${requeuedTaskIds.length} 条（${summarizeTaskIds(requeuedTaskIds)}）`
@@ -778,7 +788,7 @@ export interface SqliteInstanceDataSourceOptions {
    *   {@link OrphanTaskReconcileOptions.syncLedger}）。缺省 = 不接。
    */
   readonly syncLedger?: (record: PersistedTaskRecord) => void;
-  /** 透传 running 转 queued 的逐行交接口；缺省 = 只落库，由调用方决定何时交给泵。 */
+  /** 透传 running 转 queued 的逐行交接口；缺省 = 证据齐全的行也退化为 failed，不制造无人接走的 queued。 */
   readonly onTaskRequeued?: (record: PersistedTaskRecord) => void | Promise<void>;
   /** 终态时间戳来源（测试可注入固定值）。 */
   readonly now?: () => number;

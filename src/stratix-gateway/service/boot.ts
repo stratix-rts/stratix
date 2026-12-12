@@ -149,6 +149,7 @@ import {
 import { createProjectContextProvider } from '../../app/services/project-context';
 import { createProjectContextLoader } from '../../app/services/project-context-loader';
 import type { RequirementGateLedger } from '../../app/services/requirement-gate';
+import { createResumePumpHandoff } from '../../app/services/resume-pump-handoff';
 import { resolveRuntimePaths } from '../../app/services/runtime-paths';
 import { createStratixContextProvider } from '../../app/services/stratix-context';
 import { createNodeTaskArtifactRescue } from '../../app/services/task-artifact-rescue-node';
@@ -335,7 +336,7 @@ export interface BootedStratixService {
    *
    * 语义：
    *   - 无数据库（没给 db）⇒ **null**（压根没对账这一件事 —— 不用「0 对账」冒充做过）；
-   *   - 有数据库 ⇒ resolve 时**全部收尾已完成**（终态先落 + 现场保存 + 日志都结束）；
+   *   - 有数据库 ⇒ resolve 时**全部收尾已完成**（queued / failed 已落库 + 现场保存 + 日志都结束）；
    *   - 对账本身失败 ⇒ 记日志后 resolve 成「0 对账」（不挡 boot，与快照恢复降级同口径）。
    */
   readonly orphanReconcile: Promise<OrphanTaskReconcileResult> | null;
@@ -507,6 +508,10 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     dataDir: options.dataDir ?? resolveRuntimePaths().dataDir,
     logger,
   });
+  let taskService: StratixService['taskService'] = null;
+  const onTaskRequeued = options.db
+    ? createResumePumpHandoff({ db: options.db, getTaskService: () => taskService })
+    : undefined;
   /**
    * 孤儿任务的执行现场目录（cwd）—— **一个口径，两处用**（开机对账 / 进副本读口）。
    *
@@ -555,6 +560,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
           ...(options.storage?.syncTaskProjection
             ? { syncLedger: options.storage.syncTaskProjection }
             : {}),
+          ...(onTaskRequeued ? { onTaskRequeued } : {}),
         }),
         pathExists: nodePathExists,
       })
@@ -647,6 +653,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
     resolveCharacter,
     logger,
   });
+  taskService = service.taskService;
   const listCharacters = (instanceId: string): readonly CharacterView[] => {
     const byId = new Map<string, CharacterView>();
     if (options.db) {
@@ -970,13 +977,14 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
   // why 原来没生效：旧实现把对账挂在 `project.enter` 的读口上 ⇒ 开机是大厅态
   //   （activeInstanceId = null），没人进副本 ⇒ 那次 read 永远不发生（真机证据）。
   //   对账是**启动恢复**的义务，不是「读某副本」的副作用 ⇒ 落到开机这一层。
-  // 口径：落既有 failed 终态（output = 服务重启导致执行中断 + 现场位置），不重跑、不新增状态词。
+  // 口径：与副本水合共用 reconcileOrphanedTasks 及同一个交接回调：证据齐全转 queued 并交给泵，
+  //   证据缺失落 failed（output = 服务重启导致执行中断 + 现场位置），不新增状态词。
+  //   对账只认 running 行 ⇒ 任一路径先完成，后一路径都是空转，不再由先后顺序决定结局。
   //   失败只记日志不挡 boot（读档恢复不因对账卡死 —— 与快照恢复降级同口径）。
   //
   // R4：这条异步对账不再是**游离**的 `void` —— boot 保存并交出**实际那个 Promise**
   //   （含 then/catch 的日志收尾）⇒ 调用方能等到「现场保存 + 最终 upsert + 日志」全部收完。
-  //   同步终态先落（① 段）与异步 rescue 旁路（② 段）的语义**不变**：调用点仍在同一个同步块里，
-  //   终态在 boot 返回前就已落库（① 段里没有 await）。
+  //   句柄覆盖完整证据检查、库行分流与异步 rescue 旁路，调用点仍在同一个同步块里。
   const orphanReconcile: Promise<OrphanTaskReconcileResult> | null = options.db
     ? reconcileOrphanedTasks(options.db, {
         resolveCwd: resolveOrphanTaskCwd,
@@ -986,6 +994,7 @@ export function bootStratixService(options: ServiceBootOptions = {}): BootedStra
         ...(options.storage?.syncTaskProjection
           ? { syncLedger: options.storage.syncTaskProjection }
           : {}),
+        ...(onTaskRequeued ? { onTaskRequeued } : {}),
         logger,
       })
         .then((result) => {

@@ -119,6 +119,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
       resolveCwd: () => entry.directory,
       now: () => NOW,
       logger: (line) => lines.push(line),
+      onTaskRequeued: () => undefined,
     });
 
     expect(result).toEqual({
@@ -156,7 +157,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
   test('无工作区任务仅凭 session 证据转 queued，不伪造租约引用', async () => {
     upsertTask(db, task({ workspace: undefined }));
 
-    const result = await reconcileOrphanedTasks(db, { now: () => NOW });
+    const result = await reconcileOrphanedTasks(db, { now: () => NOW, onTaskRequeued: () => undefined });
 
     expect(result.requeued).toBe(1);
     expect(loadTaskById(db, 'task-running')?.status).toBe('queued');
@@ -164,6 +165,24 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
       sessionId: 'session-1',
       interruptedAt: NOW,
     });
+  });
+
+  test('交接未装配 ⇒ 证据齐全也退化为 failed，并写明降级条数', async () => {
+    upsertTask(db, task({ workspace: undefined }));
+    const lines: string[] = [];
+
+    const result = await reconcileOrphanedTasks(db, {
+      now: () => NOW,
+      logger: (line) => lines.push(line),
+    });
+
+    expect(result).toMatchObject({ reconciled: 1, taskIds: ['task-running'], requeued: 0 });
+    expect(loadTaskById(db, 'task-running')).toMatchObject({
+      status: 'failed',
+      output: ORPHAN_TASK_INTERRUPT_REASON,
+      endedAt: NOW,
+    });
+    expect(lines).toContain('[orphan-reconcile] 交接未装配，1 条退化为 failed（task-running）');
   });
 
   test('每行转待续后交接一次；回调可水合落库 restartResume 标记', async () => {
@@ -272,7 +291,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
 
   test('幂等复跑不动 queued；续接轮再次 running 时按原证据重新分流', async () => {
     upsertTask(db, task({ workspace: undefined }));
-    await reconcileOrphanedTasks(db, { now: () => NOW });
+    await reconcileOrphanedTasks(db, { now: () => NOW, onTaskRequeued: () => undefined });
     const first = meta()[RESTART_RESUME_TASK_META_KEY];
 
     const repeated = await reconcileOrphanedTasks(db, { now: () => NOW + 1_000 });
@@ -286,7 +305,10 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
       startedAt: NOW + 2_000,
       sessionId: 'session-2',
     });
-    const again = await reconcileOrphanedTasks(db, { now: () => NOW + 3_000 });
+    const again = await reconcileOrphanedTasks(db, {
+      now: () => NOW + 3_000,
+      onTaskRequeued: () => undefined,
+    });
     expect(again.requeuedTaskIds).toEqual(['task-running']);
     expect(loadTaskById(db, 'task-running')?.sessionId).toBe('session-2');
     expect(meta()[RESTART_RESUME_TASK_META_KEY]).toEqual({
@@ -299,13 +321,59 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
     const entry = makeWorkspace();
     upsertTask(db, task({ workspace: undefined }));
 
-    await reconcileOrphanedTasks(db, { resolveCwd: () => entry.directory, now: () => NOW });
+    await reconcileOrphanedTasks(db, {
+      resolveCwd: () => entry.directory,
+      now: () => NOW,
+      onTaskRequeued: () => undefined,
+    });
 
     expect(loadTaskById(db, 'task-running')?.status).toBe('queued');
     expect(meta()[RESTART_RESUME_TASK_META_KEY].workspaceLeaseRef).toMatchObject({
       directory: entry.directory,
       branch: entry.branch,
     });
+  });
+
+  test.each(['启动对账先行', '副本水合先行'])('%s：两条路径结局一致，且只交接一次', async (order) => {
+    upsertTask(db, task({ workspace: undefined }));
+    const character: CharacterView = {
+      id: 'ch-1',
+      name: '续接测试',
+      persona: '测试',
+      level: 1,
+      experience: 0,
+      agentKind: 'claude-code',
+      skinId: null,
+      externalSessionId: null,
+    };
+    const handedOff: string[] = [];
+    const onTaskRequeued = (record: PersistedTaskRecord): void => {
+      handedOff.push(record.id);
+    };
+    const source = createSqliteInstanceDataSource(db, {
+      characters: () => [character],
+      now: () => NOW,
+      onTaskRequeued,
+    });
+
+    if (order === '启动对账先行') {
+      await reconcileOrphanedTasks(db, { now: () => NOW, onTaskRequeued });
+      await source.read(DEFAULT_INSTANCE_ID);
+    } else {
+      await source.read(DEFAULT_INSTANCE_ID);
+      await reconcileOrphanedTasks(db, { now: () => NOW, onTaskRequeued });
+    }
+
+    expect(loadTaskById(db, 'task-running')).toMatchObject({
+      status: 'queued',
+      sessionId: 'session-1',
+      endedAt: null,
+    });
+    expect(meta()[RESTART_RESUME_TASK_META_KEY]).toEqual({
+      sessionId: 'session-1',
+      interruptedAt: NOW,
+    });
+    expect(handedOff).toEqual(['task-running']);
   });
 
   test('read() 水合 queued 行时把 restartResume 标记交给既有开机泵', async () => {
@@ -323,6 +391,7 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
     const source = createSqliteInstanceDataSource(db, {
       characters: () => [character],
       now: () => NOW,
+      onTaskRequeued: () => undefined,
     });
 
     const snapshot = await source.read(DEFAULT_INSTANCE_ID);
