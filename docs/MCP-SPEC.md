@@ -1994,6 +1994,7 @@ why 分开：任务级记账回答「这条任务走到哪了」，项目级上�
 > kind 必填，传裸名字（如 tests / feature / review，不带 kind: 前缀）；requires / excludes 是 <命名空间>:<名字> 形状的标签（如 lang:ts）。
 > kind / requires / excludes 必须在受控词表里（不在 ⇒ unknown_label，details.unknown 列出是哪些；先用 stratix_label_define 查词表 / 加标签）。
 > delivery 必填：allowedPaths（非空）与 verificationCommands（非空），forbiddenPaths 可缺省为 []；认领时 Stratix 据此建隔离 worktree，base_ref 缺省 origin/master。
+> 引擎用例已入门禁（task_1797095573995_23）：交付合同的 `verificationCommands` **固定追加一条** `npm --prefix packages/task-engine run test`（引擎自带 runner，在任务 worktree 内真实执行）；引擎用例同时已被根 jest 的 `roots` 收编（`packages/task-engine/tests`），故全量 `npx jest` 与 CI 的引擎切片都自动覆盖它 —— 但那条显式命令不可省：根 jest 覆盖的是「仓里有这些用例」，显式命令覆盖的是「**本次交付的这份 worktree 里**引擎用例真跑过」。
 > priority（P0–P3）是候选排序的第一键，缺省按 P2；family / difficulty / risk / needs / pool_hint 原样落在任务上，匹配与池策略由后续切片读。
 > timeout_ms 缺省 600000、上限 3600000；idle_timeout_ms 缺省不启用，传 0 用推荐默认 180000。
 > 任务落进当前活跃副本（回执 instance_id），计入该副本的在办任务上限；入队后相位 queued、pipeline.stage = queued。

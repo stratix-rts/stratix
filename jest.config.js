@@ -1,7 +1,7 @@
 /** @type {import('jest').Config} */
 module.exports = {
   testEnvironment: 'node',
-  roots: ['<rootDir>/tests', '<rootDir>/src'],
+  roots: ['<rootDir>/tests', '<rootDir>/src', '<rootDir>/packages/task-engine/tests'],
   setupFiles: ['<rootDir>/tests/jest.setup.ts'],
   // Only run Jest unit tests (not Playwright tests)
   testMatch: [

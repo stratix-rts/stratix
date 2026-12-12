@@ -27,6 +27,14 @@ jobs:
       - run: npm run doctor
       - run: npm run check:lockfile
       - run: npx jest tests/agent-platform/ProviderRegistry.test.ts tests/runtime --runInBand
+      # 引擎用例入门禁（task_1797095573995_23）：根 jest 的 roots 已收编 packages/task-engine/tests，
+      # 这里用**根配置**跑引擎用例 —— 与本地/交付门禁的 `npx jest` 同一条路径，
+      # 保证「引擎用例能被根 jest 收编」这件事在 CI 里被真跑一次（不是只钉配置）。
+      - run: npx jest packages/task-engine --runInBand
+      # 引擎自带 runner 也跑一遍：派单合同追加的验收命令就是
+      # `npm --prefix packages/task-engine run test`，CI 里先验一次，
+      # 免得门禁命令在 CI 环境本身就跑不起来（引擎包无自有 node_modules，靠根 node_modules/.bin 兜底）。
+      - run: npm --prefix packages/task-engine run test
       - run: npm run build
       - run: npm run smoke:production
       - run: npm run build:electron
