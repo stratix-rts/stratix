@@ -1,10 +1,10 @@
-# WorkerRecord 档案后评估 S2 报告
+# WorkerRecord 档案后评估 S2（R2）报告
 
 ```text
 $ pwd
-/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797107193694_23/worktree
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797109751738_38/worktree
 $ git rev-parse --abbrev-ref HEAD
-stratix/task_1797107193694_23
+stratix/task_1797109751738_38
 ```
 
 ## 范围与模块取舍
@@ -13,12 +13,21 @@ stratix/task_1797107193694_23
 
 模块按现有 `-node` 持久化命名拆开：
 
-- `src/app/services/worker-record-store-node.ts`：Node 文件读写、version 1 形状校验、50 条样本窗口、20 条聚合调用、stale 落盘。
+- `src/app/services/worker-record-store-node.ts`：Node 文件读写、version 1 形状校验、50 条样本上限、20 条聚合调用、stale 落盘。
 - `src/app/services/worker-record-service.ts`：纯样本映射、终态事件订阅、fire-and-forget 串行编排、60 秒定时器。
-- `src/stratix-gateway/service/stratix-service.ts:790`：仿 progression 在组合根创建服务；`src/stratix-gateway/service/stratix-service.ts:918` 启动，`src/stratix-gateway/service/stratix-service.ts:925` 停机清理。
-- `src/stratix-gateway/service/boot.ts:600`、`:633-635`、`:864`：数据库和 dataDir 同时存在时接生产结果读口；等 copilot / jointDebug / evalLoops 装配后再构造 `TaskResultService`，避免终态读取丢掉评估或交付证据。
+- `src/stratix-gateway/service/stratix-service.ts:790-804`：仿 progression 在组合根创建 WorkerRecord 服务；`:918` 启动订阅和定时器，`:925` 停机清理。
+- `src/stratix-gateway/service/boot.ts:600`、`:631-639`：数据库和 dataDir 同时存在时接生产结果读口；`:864-873` 等 copilot / jointDebug / evalLoops 装配后再构造 `TaskResultService`，避免终态读取丢掉评估或交付证据。
 
-没有改 `task-service.ts` 的收尾路径。取舍是：事件订阅可以覆盖 completed / failed / cancelled 的统一相位事实，且旁路异常天然不进入收尾调用栈；completed 全文在当前调用栈落库后，Promise 队列才异步读结果信封。没有新增 WorldState 字段或广播，也没有改 registry / `mission_ready`。
+没有改 `task-service.ts` 的收尾路径。事件订阅覆盖 completed / failed / cancelled 的统一相位事实，旁路异常不进入收尾调用栈；completed 全文在当前调用栈落库后，Promise 队列才异步读结果信封。没有新增 WorldState 字段或广播，也没有改 registry / `mission_ready`。
+
+## cherry-pick 与新版接线
+
+以 `e332aeee` 为基线执行 `git cherry-pick 2582b9e0`，生成接续提交 `bd76cfbf`。没有冲突，不需要手工冲突修复；逐文件结果如下：
+
+- `src/app/services/worker-record-service.ts`、`worker-record-store-node.ts`、`src/app/__tests__/worker-record-service.test.ts`：作为新文件直接接入。
+- `src/stratix-gateway/service/boot.ts`：干净应用；结果读口仍在新版开机对账统一分流结构中，孤儿对账逻辑未改。
+- `src/stratix-gateway/service/stratix-service.ts`：Git 自动合并；WorkerRecord 构造仍在 progression 之后、执行环启动仍在既有位置，stop 顺序保留新版权限上限与执行环接线，未覆盖其改动。
+- 上轮报告 `worker-record-s2-20261213.md` 不沿用为本单交付，改以本 R2 报告记录当前工作区、基线与验收结果。
 
 ## 样本逐字段映射
 
@@ -40,10 +49,10 @@ stratix/task_1797107193694_23
 
 ## 原子写、损坏降级与并发口径
 
-- 文件形状为 `{ version: 1, characters: { [characterId]: { samples, record } } }`，读写实现位于 `worker-record-store-node.ts:113`、`:162`。
+- 文件形状为 `{ version: 1, characters: { [characterId]: { samples, record } } }`，写入实现位于 `worker-record-store-node.ts:113-122`，追加与 stale 落盘位于 `:162-197`。
 - 每次写入先建 dataDir，再写同目录 `.<pid>.<random>.tmp`，随后 `rename` 覆盖正式文件；finally 清理可能残留的临时文件。测试实际 spy 到临时文件与 rename，并确认目录无临时文件残留。
 - 追加后按 `endedAt` 排序保留最近 50 条，再调用 S1 聚合；S1 自己按 `endedAt` 取最近 20 条。
-- append 与 stale 共用实例内 Promise 串行队列，每次 mutation 重读最新文件，避免本实例的定时器与终态事件互相覆盖。跨进程没有文件锁，不支持多 writer；生产只在单个 service 组合根创建一个实例（`stratix-service.ts:790-792` 的注释钉住此前提）。
+- append 与 stale 共用实例内 Promise 串行队列，每次 mutation 重读最新文件，避免本实例的定时器与终态事件互相覆盖。跨进程没有文件锁，不支持多 writer；生产只在单个 service 组合根创建一个实例，`stratix-service.ts:791` 的注释钉住此前提。
 - 文件不存在返回空 version 1；坏 JSON、形状非法或读取失败均整份降级为空，不半恢复。每个 Store 实例只告警一次，随后新样本可从空状态重新落盘。
 
 ## stale 常量与生命周期
@@ -78,12 +87,9 @@ stratix/task_1797107193694_23
 | --- | ---: | --- |
 | `npm run typecheck` | 0 | task-engine 构建与生产 TypeScript 检查通过。 |
 | `npx jest src/app/__tests__/progression-service.test.ts src/app/__tests__/worker-record.test.ts --silent` | 0 | 2 suites / 34 tests 全过。 |
-| `npx jest src/app/__tests__/worker-record-service.test.ts --runInBand` | 0 | 1 suite / 9 tests 全过。 |
-| `npx jest src/app/__tests__/worker-record-service.test.ts src/stratix-gateway/service/__tests__/stratix-service.test.ts --silent --runInBand` | 0 | 2 suites / 15 tests 全过（附加组合根回归）。 |
-| `npx tsc -p tsconfig.test.json --noEmit` | 0 | 测试 TypeScript 检查通过（附加）。 |
-| `npx eslint src/app/services/worker-record-service.ts src/app/services/worker-record-store-node.ts src/stratix-gateway/service/stratix-service.ts src/stratix-gateway/service/boot.ts` | 0 | 通过（附加；测试文件被仓库 ESLint ignore，未计入此命令）。 |
-| `npx jest --silent` | 0 | 691 suites / 11382 tests 通过，1 suite / 19 tests 跳过，1 snapshot 通过；总耗时 167.83s。 |
-| `git diff --check` | 0 | 干净。 |
+| `npx jest src/app/__tests__/worker-record-service.test.ts --silent --runInBand` | 0 | 1 suite / 9 tests 全过。 |
+| `npx jest --silent` | 0 | 693 suites / 11401 tests 通过，1 suite / 19 tests 跳过，1 snapshot 通过；总耗时 156.547s。 |
+| `git diff --check` | 0 | 干净。另以 `git diff --check e332aeee` 核对基线差异，退出码同为 0；写范围仅五个实现/测试文件及本 R2 报告。 |
 
 ## 未做事项
 
