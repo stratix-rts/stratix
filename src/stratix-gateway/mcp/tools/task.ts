@@ -91,11 +91,11 @@ import {
   requireString,
 } from '../args';
 import { McpToolError, toToolResult } from '../envelope';
-// 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
-import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 import type { McpHost, ToolSpec } from '../types';
 
 import { CHARACTER_NOT_IN_ACTIVE_INSTANCE, guardCharacter } from './common';
+// 派单在途挂载占位（task_1797043642850_4）：受理即占位，堵「assign 在途 × mission_cancel 误判结清」的竞态窗口。
+import { beginInFlightPlacement, endInFlightPlacement } from './mission';
 import { SCOPE_TOKEN_ARG_PROPERTY } from './pull';
 
 /** 单任务超时的合法上限（60 分钟）；下限保持 1000ms。 */
