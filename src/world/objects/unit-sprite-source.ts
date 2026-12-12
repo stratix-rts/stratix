@@ -16,6 +16,8 @@
 
 import type { CharacterAppearance } from '../../core/types';
 
+import type { UnitFrameGroup } from './unit-sprite-sheet';
+
 /**
  * 形象精灵源在 Phaser game registry 里的键。
  * why 走 registry：BattlefieldScene 由 Phaser 自己实例化（构造器拿不到注入），
@@ -23,26 +25,42 @@ import type { CharacterAppearance } from '../../core/types';
  */
 export const UNIT_SPRITE_SOURCE_KEY = 'strat.unit-sprite-source';
 
+/**
+ * 一条精灵带（**带 + 哪些行分组真有帧**）。
+ *
+ * @since mission_1796651148231_6：精灵带现在有五组行（walk / idle / emote / hurt / sit），
+ *   但**不是每组都一定有帧** —— 旧烘焙缓存只有 walk + idle，
+ *   素材本身缺某个动画时那一组也是空的（切过去单位看着像消失了）。
+ *   故实现方要**如实报出**哪些组可用，渲染层据此回落（见 unit-frame-runner.frameGroupFor）。
+ */
+export interface UnitSheetBand {
+  /** 精灵带画布（行布局见 unit-sprite-sheet.ts 的 UNIT_BAND_LAYOUT）。 */
+  readonly canvas: HTMLCanvasElement;
+  /** 这条带里**真的有帧**的行分组（至少含 walk）。 */
+  readonly groups: readonly UnitFrameGroup[];
+}
+
 /** 形象精灵源（world 侧的依赖面）。 */
 export interface UnitSpriteSource {
   /**
-   * 取某角色的精灵带（带里可能含 idle 行）。
+   * 取某角色的精灵带（带里可能含 idle / emote / hurt / sit 行）。
    *
    * why 名字还叫 loadWalkBand：端口签名不动（避免大面积改名），
-   *   但**带里可能带 idle 行** —— 站着不动的单位播 idle 行，站着干活的人不该迈步。
-   *   实现方（旧烘焙缓存 / 素材不支持 idle）可能只交出走路那 4 行，
-   *   渲染层按纹理里有没有 idle 帧自行判断（见 unit-layer.ts 的 applyFrame）。
+   *   但**带里可能带多组行** —— 站着不动的单位播 idle 行，等裁决的播 emote 行，
+   *   站着干活的人不该迈步。
+   *   实现方（旧烘焙缓存 / 素材不支持某个动画）可能只交出走路那 4 行，
+   *   渲染层按交出来的 groups 自行判断（见 unit-layer.ts 的 applyFrame）。
    *
    * @param characterId 角色 id（world 侧用它做纹理 key 与缓存键）。
    * @param appearance 角色外观（体型 + 部位变体）。
    *   **可为 null**（@since v3.8，task_140）：角色没自带外观（老档案 / 没绑种类）时，
    *   由**实现方**按 agent 种类取品牌预设或随机合成（见 world/appearance/character-look.ts）——
    *   world 层不认"品牌预设"这份知识，端口只负责"给我一张能看的脸"。
-   * @returns 精灵带画布；null = 取不到（素材缺失 / 合成失败 / 素材全是空的）
+   * @returns 精灵带（画布 + 可用分组）；null = 取不到（素材缺失 / 合成失败 / 素材全是空的）
    *   —— 渲染侧据此回落到占位形体，不画空白。
    */
   loadWalkBand(
     characterId: string,
     appearance: CharacterAppearance | null
-  ): Promise<HTMLCanvasElement | null>;
+  ): Promise<UnitSheetBand | null>;
 }

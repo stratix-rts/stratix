@@ -30,11 +30,21 @@ import type {
 } from '../../../core/types';
 
 /**
- * 单位任务相位（与 world 的 UnitTaskPhase **同词表**：主画布单位头顶的相位徽标就这四个值）。
+ * 单位任务相位（与 world 的 UnitTaskPhase **同词表**：主画布单位头顶的相位徽标就这几个值）。
  * why 这里只做词表镜像、不做判定：判定口径在 world/appearance/task-animation 的 taskPhaseView，
  *   组合根把它注入进来（phaseOf）—— 两处各判一份必然漂移（"在跑"与"排着"差一格就会看错人）。
+ *
+ * @since mission_1796651148231_06：扩到**六相位**（与 core 的 TaskStatus 一一对应）——
+ *   此前排队 / 待裁决 / 取消一律塌成 'none'，小地图上看不出「这单还没开工 / 在等你批 / 被取消了」。
  */
-export type MinimapTaskPhase = 'none' | 'running' | 'completed' | 'failed';
+export type MinimapTaskPhase =
+  | 'none'
+  | 'queued'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
 
 /**
  * 任务建筑三态（与 world 的 BuildingState 同词表：地基 / 施工 / 完工）。

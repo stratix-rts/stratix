@@ -392,7 +392,7 @@ describe('角色烘焙静默降级（task_196 / CP-02）', () => {
 
       // 用户看到的仍是可用结果（一条精灵带），不是错误、不是空场。
       expect(band).not.toBeNull();
-      expect(band?.height).toBeGreaterThan(0);
+      expect(band?.canvas.height).toBeGreaterThan(0);
     });
   });
 });

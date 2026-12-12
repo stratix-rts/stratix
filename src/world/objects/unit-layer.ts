@@ -65,6 +65,7 @@ import Phaser from 'phaser';
 
 import type { PersonalityGestureKind } from '../../core/theme/personality';
 import type { Bounds, CharacterAppearance, UnitStatus } from '../../core/types';
+import { phaseSpec, type PhaseOverlayKind, type TaskPhaseKey } from '../appearance/phase-animation';
 import { TaskPhaseBoard, type TaskPhaseTransition } from '../appearance/task-animation';
 import {
   type UnitAnimationContext,
@@ -74,6 +75,7 @@ import {
 import { readReducedMotion } from '../motion';
 import {
   resolveUnitColor,
+  DEFAULT_UNIT_COLOR,
   FOCUS_LINK_METRICS,
   INTERACTION_FX_METRICS,
   UNIT_ANIMATION_METRICS,
@@ -88,6 +90,14 @@ import {
   entranceDirection,
   entranceStartPosition,
 } from './unit-entrance';
+import {
+  advanceUnitFrames,
+  bandSlotFor,
+  frameGroupFor,
+  initialUnitFrameState,
+  unitFrameNameFor,
+  type UnitFrameState,
+} from './unit-frame-runner';
 import { UNIT_HIT_RADIUS, type UnitObject } from './unit-object';
 import {
   BREATH_STYLE,
@@ -105,23 +115,20 @@ import {
 import type { UnitRegistry } from './unit-registry';
 import {
   MAX_UNIT_SHEET_TEXTURES,
-  UNIT_BAND_IDLE_ROWS,
-  UNIT_BAND_WALK_ROWS,
+  UNIT_FRAME_GROUPS,
   UNIT_FRAME_SIZE,
-  UNIT_IDLE_CYCLE,
   UNIT_SPRITE_SCALE,
   UNIT_WALK_CYCLE,
   UNIT_WALK_DIRECTION,
   UNIT_WALK_FPS,
-  advanceIdleTick,
-  unitBandHasIdleRows,
-  unitBandRowCount,
+  unitBandHasGroup,
   unitFrameName,
-  unitIdleFrameName,
+  unitGroupFrameName,
   unitSheetTextureKey,
   resolveUnitSheetKey,
+  type UnitFrameGroup,
 } from './unit-sprite-sheet';
-import type { UnitSpriteSource } from './unit-sprite-source';
+import type { UnitSheetBand, UnitSpriteSource } from './unit-sprite-source';
 
 const UNIT_RADIUS = UNIT_HIT_RADIUS * 0.8;
 
@@ -166,6 +173,8 @@ const ANIM_STYLE = {
   alert: { halfWidth: 7, height: 12, barWidth: 2, barHeight: 5 },
   /** 摸鱼 z：字号 + 相对头顶的横向偏移 + 起始 y。 */
   zzz: { fontSize: 16, x: 22, y: -42 },
+  /** 相位叠加件（待办牌 / 问号 / 取消斜杠）：位置与字号（@since mission_1796651148231_6）。 */
+  phaseMark: { fontSize: 15, x: -20, y: -40 },
   /** 点击涟漪：描边粗细 + 白色（规格钦定「白圈」——白不是语义色，故不进调色板）。 */
   ripple: { lineWidth: 2, color: 0xffffff },
   /** 落地星尘：三角边长基准 + 水平压扁系数（贴地散开）。 */
@@ -176,6 +185,24 @@ const ANIM_STYLE = {
 const FACE_INK_COLOR = WORLD_PALETTE.background;
 /** 灰度化 50% 的目标中性灰（非语义色，同离线灰口径留在渲染层本地）。 */
 const GRAYSCALE_TARGET = 0x808080;
+
+/**
+ * 相位叠加件的画法（@since mission_1796651148231_6）：**kind → 字形 + 颜色**。
+ *
+ * why 用叠加件补相位：排队 / 待裁决 / 取消三个相位在 LPC 素材里没有专属动作
+ *   （素材给的是 idle / emote / hurt / sit）—— 但「这单还没开工 / 在等你批 / 被取消了」
+ *   必须一眼可辨，故在头顶挂一个记号（工具挂件的画法，同 sprite-fx-layer 的叠加件风格）。
+ *
+ * why 颜色这么分：待办 / 待裁决用**琥珀**（= 推进档的语义色），
+ *   取消用**中性灰**（= 取消档的语义色）—— 不新增色值，也不占用失败的红（❗ 独占）。
+ */
+const PHASE_MARK_STYLE: Readonly<Record<PhaseOverlayKind, { readonly glyph: string; readonly color: number }>> =
+  Object.freeze({
+    none: Object.freeze({ glyph: '', color: 0x000000 }),
+    pending: Object.freeze({ glyph: '…', color: WORLD_PALETTE.progress }),
+    question: Object.freeze({ glyph: '?', color: WORLD_PALETTE.accent }),
+    cancelled: Object.freeze({ glyph: '×', color: DEFAULT_UNIT_COLOR }),
+  });
 
 /**
  * 移动动画手感（task_045）。血缘：v2 MovementSystem.DEFAULT_SPEED=300 常速口径 ——
@@ -236,7 +263,7 @@ interface UnitNode {
   readonly eyes: readonly Phaser.GameObjects.Ellipse[];
   /** 天线（根部为支点，整体旋转 ±5°）。 */
   readonly antenna: Phaser.GameObjects.Container;
-  /** 头顶覆盖物容器（进度弧 / ❗ / z 序列）。 */
+  /** 头顶覆盖物容器（进度弧 / ❗ / z 序列 / 相位叠加件）。 */
   readonly head: Phaser.GameObjects.Container;
   /** 头顶环形进度弧（工作态，琥珀）。 */
   readonly progressArc: Phaser.GameObjects.Graphics;
@@ -244,6 +271,14 @@ interface UnitNode {
   readonly alertIcon: Phaser.GameObjects.Graphics;
   /** 摸鱼 z 序列（三枚 Text）。 */
   readonly zzzIcons: readonly Phaser.GameObjects.Text[];
+  /**
+   * 相位叠加件（@since mission_1796651148231_6）：待办牌 / 问号 / 取消斜杠。
+   * why 单独一枚：LPC 素材只给得出 idle / emote / hurt / sit 四个动作，
+   *   「排队 / 待裁决 / 取消」得靠头顶挂件补 —— 挂件是**代码绘制**的，不占素材。
+   */
+  readonly phaseMark: Phaser.GameObjects.Text;
+  /** 相位叠加件的当前键（变了才 setText —— 文本重渲是纹理级开销）。 */
+  phaseMarkKey: string;
   /** 脚下旋转虚线选择环（直径 64px，2s/圈）。 */
   readonly selectionRing: Phaser.GameObjects.Graphics;
   /**
@@ -266,19 +301,21 @@ interface UnitNode {
   sprite: Phaser.GameObjects.Sprite | null;
   /** 当前精灵对应的角色 id（换角色 → 换精灵）。 */
   spriteCharacterId: string | null;
-  /** 走路动画的帧下标（cycle 里的下标，不是精灵表列号）。 */
-  frameIndex: number;
   /**
-   * idle 拍子（0..UNIT_IDLE_ADVANCE_EVERY-1）：静止时每攒够一拍才换一次 idle 姿势。
-   * why 要拍子：idle 是 1fps，走路是 8fps —— 不设拍子的话 idle 会抖成 8fps。
+   * 帧序进度（@since mission_1796651148231_6：五组行共用一份进度）。
+   *
+   * why 从三个散计数（frameIndex / idleTick / idleFrameIndex）合成一份：
+   *   现在精灵带里有**五组行**（walk / idle / emote / hurt / sit），
+   *   每组都要记自己走到帧序第几步 —— 散着记迟早漏一组。
+   *   规则（挑哪一组 / 推进一拍 / 取帧名）全在 unit-frame-runner.ts（纯逻辑，可单测）。
    */
-  idleTick: number;
+  frames: UnitFrameState;
   /**
-   * idle 帧在 idle 帧序（UNIT_IDLE_CYCLE）里的下标。
-   * why 与 idleTick 分开两个计数器：拍子只答"该不该换姿势"（对 8 取模），
-   *   帧序下标答"换成哪个姿势"（LPC 的 idle 帧序是 [0, 0, 1]）—— 一个计数器存不下两件事。
+   * 上一拍播的行分组（@since mission_1796651148231_6）。
+   * why 要记：换了组（idle → emote）即便帧序下标没变也得换帧，
+   *   而「帧没变就不重设」的判据需要知道上一拍是哪一组。
    */
-  idleFrameIndex: number;
+  lastGroup: UnitFrameGroup;
   /** 当前朝向行号（task_045：随移动方向转面；血缘 = v2 getDirection 的 4 行简化版）。 */
   direction: number;
   /** 进行中的移动 tween（null = 静止）；新目标会顶掉旧的（重下令就改道）。 */
@@ -319,8 +356,12 @@ interface UnitNode {
 interface SheetEntry {
   readonly key: string;
   lastUsed: number;
-  /** 这张精灵带里有没有 idle 行（旧缓存只有走路 4 行 → 行为与今天逐字一致）。 */
-  readonly hasIdle: boolean;
+  /**
+   * 这张精灵带里**可用**的行分组（@since mission_1796651148231_6）。
+   * why 不是布尔：现在有五组行（walk / idle / emote / hurt / sit），
+   *   旧缓存带只有 walk + idle —— 「有没有 idle」这一个布尔装不下了。
+   */
+  readonly groups: readonly UnitFrameGroup[];
 }
 
 /**
@@ -589,7 +630,14 @@ export class UnitLayer {
     taskId?: string,
   ): TaskPhaseTransition {
     if (this.destroyed) return 'unchanged';
-    return this.taskPhases.apply(unitId, phase, this.scene.time.now, taskId);
+    const transition = this.taskPhases.apply(unitId, phase, this.scene.time.now, taskId);
+    // 相位变了 ⇒ 该播的行组也变了（idle → emote / hurt / sit）：
+    //   立刻换帧，别等下一拍（8fps ≈ 125ms —— 那半秒里角色还站着装没事）。
+    if (transition !== 'unchanged') {
+      const node = this.nodes.get(unitId);
+      if (node) this.applyFrame(node);
+    }
+    return transition;
   }
 
   /**
@@ -834,6 +882,18 @@ export class UnitLayer {
         .setVisible(false)
     );
     const head = this.scene.add.container(0, 0, [progressArc, alertIcon, ...zzzIcons]);
+    // 相位叠加件（@since mission_1796651148231_6）：待办 / 问号 / 取消斜杠 —— 默认隐藏。
+    const phaseMark = this.scene.add
+      .text(ANIM_STYLE.phaseMark.x, ANIM_STYLE.phaseMark.y, '', {
+        fontFamily: NAMETAG_STYLE.fontFamily,
+        fontSize: `${ANIM_STYLE.phaseMark.fontSize}px`,
+        color: NAMETAG_STYLE.nameColor,
+        stroke: NAMETAG_STYLE.strokeColor,
+        strokeThickness: NAMETAG_STYLE.strokeWidth,
+      })
+      .setOrigin(0.5, 0.5)
+      .setVisible(false);
+    head.add(phaseMark);
     // rig 内层序：thruster → body → face →（精灵后插）→ head。
     // 精灵 attach 时 moveTo 到 index 3（压在脸上、垫在头顶覆盖物下）。
     const rig = this.scene.add.container(0, 0, [thruster, body, face, head]);
@@ -933,6 +993,8 @@ export class UnitLayer {
       progressArc,
       alertIcon,
       zzzIcons,
+      phaseMark,
+      phaseMarkKey: '',
       selectionRing,
       popRing,
       ripple,
@@ -943,9 +1005,8 @@ export class UnitLayer {
       speakingTag,
       sprite: null,
       spriteCharacterId: null,
-      frameIndex: 0,
-      idleTick: 0,
-      idleFrameIndex: 0,
+      frames: initialUnitFrameState(),
+      lastGroup: 'walk',
       direction: UNIT_WALK_DIRECTION,
       moveTween: null,
       entrance: 'waiting',
@@ -1207,7 +1268,7 @@ export class UnitLayer {
    * why 拷进 Phaser 自己的画布：Phaser 的 CanvasTexture 直接引用源画布，
    * 源画布一旦被复用（下一张精灵带）画面就会串。这里拷贝一份，各角色互不影响。
    */
-  private createSheetTexture(characterId: string, band: HTMLCanvasElement): void {
+  private createSheetTexture(characterId: string, band: UnitSheetBand): void {
     if (this.destroyed) return;
     const key = unitSheetTextureKey(characterId);
     if (this.scene.textures.exists(key)) return;
@@ -1217,40 +1278,36 @@ export class UnitLayer {
       this.evictOldestSheet();
     }
 
-    const texture = this.scene.textures.createCanvas(key, band.width, band.height);
+    const source = band.canvas;
+    const texture = this.scene.textures.createCanvas(key, source.width, source.height);
     if (!texture) return;
     const ctx = texture.getContext();
     if (!ctx) return;
-    ctx.drawImage(band, 0, 0);
+    ctx.drawImage(source, 0, 0);
     texture.refresh();
 
-    // 帧：按画布**实际行数**注册（前 4 行走路，够 8 行时再注册 4 行 idle）。
-    // why 按实际行数：旧缓存整图裁出来的带只有 4 行 —— 那条带没有 idle 帧，
+    // 帧：按**可用分组**逐组注册（@since mission_1796651148231_6：五组行）。
+    // why 按可用分组注册而不是按画布行数：素材缺某个动画时那一组是空的，
     //   注册不存在的帧会让渲染层切到一张空图（单位看着像消失了）。
-    const rowCount = unitBandRowCount(band.height);
-    const walkRows = Math.min(UNIT_BAND_WALK_ROWS, rowCount);
-    for (let row = 0; row < walkRows; row += 1) {
-      for (const column of UNIT_WALK_CYCLE) {
-        texture.add(
-          unitFrameName(row, column),
-          0,
-          column * UNIT_FRAME_SIZE,
-          row * UNIT_FRAME_SIZE,
-          UNIT_FRAME_SIZE,
-          UNIT_FRAME_SIZE
-        );
-      }
-    }
-
-    const hasIdle = unitBandHasIdleRows(band.height);
-    if (hasIdle) {
-      for (let row = 0; row < UNIT_BAND_IDLE_ROWS; row += 1) {
-        for (const column of new Set(UNIT_IDLE_CYCLE)) {
+    const groups = band.groups.filter((group) => {
+      const slot = bandSlotFor(group);
+      if (!slot) return false;
+      // 画布得装得下这一组（老缓存带只有 8 行 ⇒ 没有 emote / hurt / sit）。
+      return unitBandHasGroup(source.height, group);
+    });
+    for (const group of groups) {
+      const slot = bandSlotFor(group);
+      if (!slot) continue;
+      const spec = UNIT_FRAME_GROUPS.find((item) => item.key === group);
+      if (!spec) continue;
+      const directions = spec.directional ? spec.rows : 1;
+      for (let row = 0; row < directions; row += 1) {
+        for (const column of new Set(spec.cycle)) {
           texture.add(
-            unitIdleFrameName(row, column),
+            unitGroupFrameName(group, row, column),
             0,
             column * UNIT_FRAME_SIZE,
-            (UNIT_BAND_WALK_ROWS + row) * UNIT_FRAME_SIZE,
+            (slot.startRow + row) * UNIT_FRAME_SIZE,
             UNIT_FRAME_SIZE,
             UNIT_FRAME_SIZE
           );
@@ -1258,33 +1315,36 @@ export class UnitLayer {
       }
     }
 
-    this.sheets.set(characterId, { key, lastUsed: Date.now(), hasIdle });
+    this.sheets.set(characterId, { key, lastUsed: Date.now(), groups });
   }
 
-  /** 这个单位用的精灵带里有没有 idle 行（没有 = 旧缓存带，行为与今天逐字一致）。 */
-  private sheetHasIdle(node: UnitNode): boolean {
-    if (!node.spriteCharacterId) return false;
-    return this.sheets.get(node.spriteCharacterId)?.hasIdle === true;
+  /** 这个单位用的精灵带里**可用**的行分组（没有 = 旧缓存带，行为与今天逐字一致）。 */
+  private sheetGroups(node: UnitNode): readonly UnitFrameGroup[] {
+    if (!node.spriteCharacterId) return [];
+    return this.sheets.get(node.spriteCharacterId)?.groups ?? [];
   }
 
   /**
-   * 给单位贴上"该贴的那一帧"（按「有没有在移动」选行）。
+   * 给单位贴上"该贴的那一帧"（按「有没有在移动」+ 任务相位选行组）。
    *
    * why 站着不动也要走这一步：单位静止时播 idle 行（LPC 的 idle 帧），
-   *   移动时才播走路帧 —— 站着干活的人不该迈步。
+   *   移动时才播走路帧 —— 站着干活的人不该迈步（原地踏步修复）。
+   *   相位再叠一层：等裁决播 emote 行、失败播 hurt 行、取消 / 离线播 sit 行
+   *   （六相位各有可辨的 LPC 表现，规格见 appearance/phase-animation.ts）。
    * 转面（faceDirection）与贴精灵（attachSprite）都走这里，
    *   免得转面后停在错误的帧行上。
    */
   private applyFrame(node: UnitNode): void {
     const sprite = node.sprite;
     if (!sprite) return;
-    if (this.sheetHasIdle(node) && !this.isMoving(node)) {
-      const idleColumn = UNIT_IDLE_CYCLE[node.idleFrameIndex] ?? 0;
-      sprite.setFrame(unitIdleFrameName(node.direction, idleColumn));
-      return;
-    }
-    const column = UNIT_WALK_CYCLE[node.frameIndex] ?? 0;
-    sprite.setFrame(unitFrameName(node.direction, column));
+    const object = this.registry.get(node.id);
+    const group = frameGroupFor({
+      phase: this.taskPhases.phaseFor(node.id, this.scene.time.now),
+      online: object?.online ?? true,
+      moving: this.isMoving(node),
+      available: this.sheetGroups(node),
+    });
+    sprite.setFrame(unitFrameNameFor(node.frames, group, node.direction));
   }
 
   /** 淘汰最久未用的一张精灵表（用它的那几个单位回落到占位圆）。 */
@@ -1329,9 +1389,7 @@ export class UnitLayer {
 
     node.sprite = sprite;
     node.spriteCharacterId = characterId;
-    node.frameIndex = 0;
-    node.idleTick = 0;
-    node.idleFrameIndex = 0;
+    node.frames = initialUnitFrameState();
     // 新贴的精灵要继承当前离线位（task_054）：离线期间纹理才合成回来时，不能亮一帧原色。
     sprite.setTint(online ? ONLINE_SPRITE_TINT : OFFLINE_SPRITE_TINT);
     // 占位圆缩成脚下的小色点：业务态 / 皮肤色仍然看得见（形象本身不编码业务态）。
@@ -1352,9 +1410,7 @@ export class UnitLayer {
       node.sprite = null;
     }
     node.spriteCharacterId = null;
-    node.frameIndex = 0;
-    node.idleTick = 0;
-    node.idleFrameIndex = 0;
+    node.frames = initialUnitFrameState();
     node.body.setRadius(UNIT_RADIUS);
     // 回到占位体：脸部（眼睛 + 天线）重新可见。
     node.face.setVisible(true);
@@ -1376,36 +1432,38 @@ export class UnitLayer {
     });
   }
 
-  /** 推进一帧（全体单位同一套节奏，看起来像一支队伍；各行各面，task_045）。 */
+  /**
+   * 推进一帧（全体单位同一套节奏，看起来像一支队伍；各行各面，task_045）。
+   *
+   * @since mission_1796651148231_6：挑哪一组 / 推进一拍 / 取帧名全在
+   *   unit-frame-runner.ts（纯逻辑，可单测）—— 本方法只负责把结果写进显示对象。
+   */
   private advanceFrames(): void {
     for (const [id, node] of this.nodes) {
       if (!node.sprite) continue;
-      // 离线静止（task_062）：掉线单位不再迈步（与呼吸同步停 —— 静止灰显更「死」，
+      // 离线单位（task_062）：掉线单位不再迈步（与呼吸同步停 —— 静止灰显更「死」，
       // 规格①；在线位是健康信号，不该被走路帧的「活着感」盖住）。
-      if (this.registry.get(id)?.online === false) continue;
-
-      // 没有 idle 帧的旧精灵带：与今天逐字一致（推进走路帧）。
-      if (!this.sheetHasIdle(node)) {
-        node.frameIndex = (node.frameIndex + 1) % UNIT_WALK_CYCLE.length;
+      // 离线时播 sit 行（坐着不动）—— 但**不推进**（离线是静止的）。
+      const object = this.registry.get(id);
+      const online = object?.online ?? true;
+      const group = frameGroupFor({
+        phase: this.taskPhases.phaseFor(id, this.scene.time.now),
+        online,
+        moving: this.isMoving(node),
+        available: this.sheetGroups(node),
+      });
+      if (!online) {
+        // 离线：只换帧（sit 行），不推进帧序（离线是静止的）。
         this.applyFrame(node);
         continue;
       }
-
-      if (this.isMoving(node)) {
-        // 移动 tween 进行中：推进走路帧（与今天一致），idle 拍子归零。
-        node.frameIndex = (node.frameIndex + 1) % UNIT_WALK_CYCLE.length;
-        node.idleTick = 0;
-        this.applyFrame(node);
-        continue;
-      }
-
-      // 静止：走路帧序不动（站着不迈步），idle 拍子走 —— 走满一圈才换一次 idle 姿势。
-      const nextTick = advanceIdleTick(node.idleTick);
-      node.idleTick = nextTick;
-      if (nextTick === 0) {
-        node.idleFrameIndex = (node.idleFrameIndex + 1) % UNIT_IDLE_CYCLE.length;
-        this.applyFrame(node);
-      }
+      const before = node.frames;
+      const after = advanceUnitFrames(before, group);
+      node.frames = after;
+      // 帧没变就别写 setFrame（重设同一帧是多余的纹理查找）。
+      const changed = after.index[group] !== before.index[group] || group !== node.lastGroup;
+      node.lastGroup = group;
+      if (changed) this.applyFrame(node);
     }
   }
 
@@ -1514,6 +1572,9 @@ export class UnitLayer {
     };
     const pose = object.animation.pose(ctx, now);
 
+    // —— 头顶：相位叠加件（@since mission_1796651148231_6）——
+    this.applyPhaseMark(node, ctx.taskPhase ?? 'none');
+
     // —— rig 变换（人设个性动作以**叠加姿态**的方式写进来；gesture 为 null 时逐字节同旧）——
     node.rig.rotation = Phaser.Math.DegToRad(pose.leanDeg + (pose.gesture?.tiltDeg ?? 0));
     node.rig.x = pose.tremorOffsetX + pose.shakeOffsetX;
@@ -1597,6 +1658,31 @@ export class UnitLayer {
         );
       }
     }
+  }
+
+  /**
+   * 相位叠加件的兑现（@since mission_1796651148231_6）。
+   *
+   * 口径：**只有三种相位挂件**（排队 / 待裁决 / 取消）——
+   *   推进中靠头顶进度弧、完成靠庆祝演出、失败靠 ❗ + 灰度（各有各的画法，不必再挂一件）。
+   *
+   * why 变了才 setText：文本重渲是纹理级开销（每 tick 盲写 = 每单位每 60ms 一次重绘）。
+   */
+  private applyPhaseMark(node: UnitNode, phase: UnitTaskPhase): void {
+    const spec =
+      phase === 'none' ? null : phaseSpec(phase as TaskPhaseKey);
+    const kind: PhaseOverlayKind = spec ? spec.overlay : 'none';
+    const style = PHASE_MARK_STYLE[kind];
+    const key = `${kind}`;
+    if (node.phaseMarkKey === key) return;
+    node.phaseMarkKey = key;
+    if (kind === 'none') {
+      node.phaseMark.setVisible(false);
+      return;
+    }
+    node.phaseMark.setText(style.glyph);
+    node.phaseMark.setColor(`#${style.color.toString(16).padStart(6, '0')}`);
+    node.phaseMark.setVisible(true);
   }
 
   /** presence tick 定时器（构造即起，全场一个；destroy 收 —— 同 animTimer 口径）。 */

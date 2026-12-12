@@ -1,16 +1,25 @@
 /**
  * 集成测试：单位形象精灵源（app/services/unit-sprite-source.ts）。
- * 覆盖：合成 → 裁出走路 4 行、合成失败降级返 null、并发请求串行化（共用画布不互踩）。
+ * 覆盖：合成 → 裁出**五组行**（walk / idle / emote / hurt / sit）、逐组判空、
+ *   合成失败降级返 null、并发请求串行化（共用画布不互踩）。
  *
  * 边界说明：这里只测"服务这一侧"的编排逻辑 —— 合成器与注册表都是**假实现**，
  *   真素材（1.3G LPC）的画面效果归 task_029 的实机手测。
+ *
+ * @since mission_1796651148231_6：精灵带从 8 行（walk + idle）扩到 17 行（五组），
+ *   并如实报出**哪些组真的有帧**（素材缺某个动画时那一组是空的）。
  */
 
 import { createFakeCanvas } from '../../world/appearance/__tests__/helpers/fakes';
 import type { CharacterComposer } from '../../world/appearance/character-composer';
-import { ANIMATION_OFFSETS, DEFAULT_ANIMATION, FRAME_SIZE } from '../../world/appearance/constants';
+import { ANIMATION_OFFSETS, FRAME_SIZE } from '../../world/appearance/constants';
 import type { PartRegistry } from '../../world/appearance/part-registry';
-import { UNIT_BAND_WALK_ROWS, UNIT_SHEET_COLUMNS, UNIT_SHEET_ROWS } from '../../world/objects/unit-sprite-sheet';
+import {
+  UNIT_BAND_LAYOUT,
+  UNIT_FRAME_GROUPS,
+  UNIT_SHEET_COLUMNS,
+  UNIT_SHEET_ROWS,
+} from '../../world/objects/unit-sprite-sheet';
 import { createUnitSpriteSource } from '../services/unit-sprite-source';
 
 /** 假注册表：记录调用，返回固定的默认部位与解析结果。 */
@@ -57,30 +66,32 @@ function createFakeComposer(options: {
 
 const APPEARANCE = { bodyType: 'male' as const, parts: { hair: 'black' } };
 
-/** 精灵带里走路那几行的高度（像素）。 */
-const WALK_ROWS_HEIGHT = UNIT_BAND_WALK_ROWS * FRAME_SIZE;
-
 /**
  * 造一批**能读像素**的假画布（普通假画布没有 getImageData，判不了空白）。
- * why 需要：判"idle 那几行是不是全空"是这次的关键分支（旧缓存回落）。
+ * why 需要：判"某一组行是不是全空"是这次的关键分支（素材缺某个动画）。
  *
- * @param options.blankIdle true = idle 那几行全透明；false = 全都有内容。
+ * @param options.blankGroups 那几组行全透明；不填 = 全都有内容。
  */
-function createPixelCanvasFactory(options: { blankIdle?: boolean } = {}): {
+function createPixelCanvasFactory(options: { blankGroups?: readonly string[] } = {}): {
   createCanvas: () => HTMLCanvasElement;
   canvases: HTMLCanvasElement[];
 } {
   const canvases: HTMLCanvasElement[] = [];
   const content = new Uint8ClampedArray([0, 0, 0, 255]);
   const blank = new Uint8ClampedArray([0, 0, 0, 0]);
+  const blankRows = new Set<number>();
+  for (const slot of UNIT_BAND_LAYOUT) {
+    if (!options.blankGroups?.includes(slot.group.key)) continue;
+    for (let row = 0; row < slot.rows; row += 1) blankRows.add(slot.startRow + row);
+  }
   const createCanvas = (): HTMLCanvasElement => {
     const ctx = {
       drawImage: jest.fn(),
       clearRect: jest.fn(),
       imageSmoothingEnabled: true,
-      // 按读取区域判空白：idle 那几行（y ≥ 走路行高度）可单独为空。
+      // 按读取区域判空白：命中"空组"的行返回透明数据。
       getImageData: jest.fn((_x: number, y: number) => ({
-        data: options.blankIdle && y >= WALK_ROWS_HEIGHT ? blank : content,
+        data: blankRows.has(Math.floor(y / FRAME_SIZE)) ? blank : content,
       })),
     };
     const canvas = {
@@ -96,7 +107,7 @@ function createPixelCanvasFactory(options: { blankIdle?: boolean } = {}): {
 }
 
 describe('单位形象精灵源（app 层实现）', () => {
-  test('合成后裁出走路 4 行 + idle 4 行（宽度 = 走路列数 × 64，高 = 8 × 64）', async () => {
+  test('合成后裁出五组行（宽度 = 精灵带列数 × 64，高 = 17 × 64）', async () => {
     const registry = createFakeRegistry();
     const composer = createFakeComposer();
     const band = createFakeCanvas();
@@ -110,40 +121,34 @@ describe('单位形象精灵源（app 层实现）', () => {
     const result = await source.loadWalkBand('character_1', APPEARANCE);
 
     expect(result).not.toBeNull();
-    expect(result?.width).toBe(UNIT_SHEET_COLUMNS * FRAME_SIZE);
-    expect(result?.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
-    // 裁剪的源区域从走路动画的行偏移开始（不是从精灵表顶部）。
-    expect(band.drawImage).toHaveBeenCalledWith(
-      expect.anything(),
-      0,
-      ANIMATION_OFFSETS[DEFAULT_ANIMATION],
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      WALK_ROWS_HEIGHT,
-      0,
-      0,
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      WALK_ROWS_HEIGHT
-    );
-    // 下半 4 行从 idle 动画的行偏移起裁（站着不迈步时播的就是这几行）。
-    expect(band.drawImage).toHaveBeenCalledWith(
-      expect.anything(),
-      0,
-      ANIMATION_OFFSETS.idle,
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      WALK_ROWS_HEIGHT,
-      0,
-      WALK_ROWS_HEIGHT,
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      WALK_ROWS_HEIGHT
-    );
-    // 合成时走路与 idle 两个动画都要合成。
+    expect(result?.canvas.width).toBe(UNIT_SHEET_COLUMNS * FRAME_SIZE);
+    expect(result?.canvas.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
+    // 五组行都裁到了（每组从它在整精灵表里的行偏移起裁，落到带里的自己的行段）。
+    for (const slot of UNIT_BAND_LAYOUT) {
+      const sourceWidth = slot.columns * FRAME_SIZE;
+      const sourceHeight = slot.rows * FRAME_SIZE;
+      expect(band.drawImage).toHaveBeenCalledWith(
+        expect.anything(),
+        0,
+        ANIMATION_OFFSETS[slot.group.animation],
+        sourceWidth,
+        sourceHeight,
+        0,
+        slot.startRow * FRAME_SIZE,
+        sourceWidth,
+        sourceHeight
+      );
+    }
+    // 合成时五组动画都要合成（一次合成完 —— 分批等于把取图开销乘一遍）。
     expect(composer.composeCharacter).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ animations: [DEFAULT_ANIMATION, 'idle'] })
+      expect.objectContaining({
+        animations: UNIT_FRAME_GROUPS.map((group) => group.animation),
+      })
     );
   });
 
-  test('裁出的带高 8 行 ⇒ 带里含 idle 帧（渲染层据此注册 idle 帧名）', async () => {
+  test('五组都有内容 ⇒ 报出的可用分组就是五组（渲染层据此注册五组帧）', async () => {
     const registry = createFakeRegistry();
     const composer = createFakeComposer();
     const { createCanvas } = createPixelCanvasFactory();
@@ -157,40 +162,43 @@ describe('单位形象精灵源（app 层实现）', () => {
     const result = await source.loadWalkBand('character_1', APPEARANCE);
 
     expect(result).not.toBeNull();
-    // 8 行 = 走路 4 行 + idle 4 行 ⇒ 渲染层能给第 4–7 行注册 idle 帧。
-    expect(result?.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
-    expect(result?.height).toBeGreaterThan(WALK_ROWS_HEIGHT);
+    expect(result?.groups).toEqual(['walk', 'idle', 'emote', 'hurt', 'sit']);
+    expect(result?.canvas.height).toBe(UNIT_SHEET_ROWS * FRAME_SIZE);
   });
 
-  test('缓存整图下半空白（旧缓存没有 idle 行）⇒ 只交出走路 4 行', async () => {
+  test('素材缺某组动画（那一组全空）⇒ 如实报出缺哪组，其余照常用', async () => {
     const registry = createFakeRegistry();
     const composer = createFakeComposer();
-    const { createCanvas } = createPixelCanvasFactory({ blankIdle: true });
-    const cachedSheet = createFakeCanvas();
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    // 老缓存带的典型形态：只有走路与 idle（emote / hurt / sit 是空的）。
+    const { createCanvas } = createPixelCanvasFactory({ blankGroups: ['emote', 'hurt', 'sit'] });
 
-    try {
-      const source = createUnitSpriteSource({
-        registry,
-        composer,
-        createCanvas,
-        loadCachedSheet: async () => cachedSheet.canvas,
-      });
+    const source = createUnitSpriteSource({
+      registry,
+      composer,
+      createCanvas,
+    });
 
-      const result = await source.loadWalkBand('character_1', APPEARANCE);
+    const result = await source.loadWalkBand('character_1', APPEARANCE);
 
-      // 交出的画布只有走路 4 行（= 今天的行为）—— 不交出下半空白的 8 行。
-      expect(result?.height).toBe(WALK_ROWS_HEIGHT);
-      expect(result?.height).toBe(4 * FRAME_SIZE);
-      // 走的是缓存路径，没重新合成。
-      expect(composer.composeCharacter).not.toHaveBeenCalled();
-      // 并且有一行说明为什么回落。
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('缓存整图没有 idle 行')
-      );
-    } finally {
-      warn.mockRestore();
-    }
+    expect(result).not.toBeNull();
+    expect(result?.groups).toEqual(['walk', 'idle']);
+  });
+
+  test('连走路行都空 ⇒ 返 null（回落占位形象，不贴一张看不见的图）', async () => {
+    const registry = createFakeRegistry();
+    const composer = createFakeComposer();
+    const { createCanvas } = createPixelCanvasFactory({
+      blankGroups: UNIT_FRAME_GROUPS.map((group) => group.key),
+    });
+
+    const source = createUnitSpriteSource({
+      registry,
+      composer,
+      createCanvas,
+    });
+
+    const result = await source.loadWalkBand('character_1', APPEARANCE);
+    expect(result).toBeNull();
   });
 
   test('合成前先等素材元数据就绪（没有元数据就没有部位可选）', async () => {
@@ -243,18 +251,20 @@ describe('单位形象精灵源（app 层实现）', () => {
     const result = await source.loadWalkBand('character_1', APPEARANCE);
 
     expect(result).not.toBeNull();
-    // 缓存整图被裁成走路带，**没有**再走一遍合成。
+    // 缓存整图被裁成精灵带，**没有**再走一遍合成。
     expect(composer.composeCharacter).not.toHaveBeenCalled();
+    const walkSlot = UNIT_BAND_LAYOUT.find((slot) => slot.group.key === 'walk');
+    expect(walkSlot).toBeDefined();
     expect(band.drawImage).toHaveBeenCalledWith(
       cachedSheet.canvas,
       0,
-      ANIMATION_OFFSETS[DEFAULT_ANIMATION],
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      4 * FRAME_SIZE,
+      ANIMATION_OFFSETS.walk,
+      (walkSlot?.columns ?? 0) * FRAME_SIZE,
+      (walkSlot?.rows ?? 0) * FRAME_SIZE,
       0,
       0,
-      UNIT_SHEET_COLUMNS * FRAME_SIZE,
-      4 * FRAME_SIZE
+      (walkSlot?.columns ?? 0) * FRAME_SIZE,
+      (walkSlot?.rows ?? 0) * FRAME_SIZE
     );
   });
 
@@ -276,7 +286,8 @@ describe('单位形象精灵源（app 层实现）', () => {
     expect(composer.composeCharacter).toHaveBeenCalledTimes(1);
   });
 
-  test('并发请求串行执行（合成共用一张画布，同时跑会互踩画面）', async () => {    const registry = createFakeRegistry();
+  test('并发请求串行执行（合成共用一张画布，同时跑会互踩画面）', async () => {
+    const registry = createFakeRegistry();
     const track = { current: 0, max: 0 };
     const composer = createFakeComposer({ track });
     const band = createFakeCanvas();

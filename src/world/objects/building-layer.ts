@@ -24,6 +24,7 @@
 import Phaser from 'phaser';
 
 import type { TimeMode, WindowLightState } from '../../core/theme/visual-spec';
+import { phaseSpec } from '../appearance/phase-animation';
 import {
   DEFAULT_UNIT_COLOR,
   VISUAL_PALETTE,
@@ -31,6 +32,7 @@ import {
   WORLD_TIME_TOKENS,
   WORLD_WINDOW_LIGHT_COLORS,
   hexToRgba,
+  numberToHex,
   type WorldTimeTokens,
 } from '../theme';
 
@@ -41,6 +43,12 @@ import {
   type MapRegion,
   type MapSyncResult,
 } from './task-building';
+
+/** 相位记号（等裁决的「?」）的字号与纵向位置（建筑头顶）。 */
+const PHASE_MARK_FONT_SIZE = 18;
+const PHASE_MARK_Y = -BUILDING_SIZE / 2 - 20;
+/** 相位记号的颜色（琥珀 = 推进档的语义色 —— 与窗光「待批」同档）。 */
+const PHASE_MARK_COLOR = numberToHex(WORLD_PALETTE.progress);
 
 /** 建筑/区域层的深度（渲染次序：区域底色 < 建筑 < 单位(0)）。 */
 export const BUILDING_DEPTH = Object.freeze({
@@ -169,6 +177,11 @@ interface BuildingNode {
   readonly crane: Phaser.GameObjects.Graphics | null;
   /** 失败烟雾画布（仅失败工地绘制；烟雾 tick 只 clear/重画这一小块，不动建筑主体）。 */
   readonly smoke: Phaser.GameObjects.Graphics;
+  /**
+   * 相位记号（@since mission_1796651148231_6）：等裁决时头顶的「?」——
+   *   「推进中」与「等裁决」在建筑上必须分得开（前者吊臂在转，后者工程暂停）。
+   */
+  readonly phaseMark: Phaser.GameObjects.Text;
   craneTween: Phaser.Tweens.Tween | null;
   /** 当态模型（重绘时按它取三态与失败标记）。 */
   building: MapBuilding;
@@ -410,7 +423,13 @@ export class BuildingLayer {
       }
       // failed 标志与 state 同判：queued↔failed/cancelled 的 state 都是地基，
       // 只比 state 会漏掉红叉/烟雾的增删（task_210_01 的真实缺陷）。
-      if (node.building.state !== building.state || node.building.failed !== building.failed) {
+      // 相位也要同判（@since mission_1796651148231_6）：running ↔ awaiting_approval
+      // 的 state 同为「施工」，但一个要转吊臂、一个要挂问号 —— 只比 state 会漏。
+      if (
+        node.building.state !== building.state ||
+        node.building.failed !== building.failed ||
+        node.building.phase !== building.phase
+      ) {
         node.building = building;
         node.litWindows = 0;
         this.stopCrane(node);
@@ -442,11 +461,24 @@ export class BuildingLayer {
     container.add(crane);
     const smoke = this.scene.add.graphics();
     container.add(smoke);
+    // 相位记号（等裁决的「?」）：默认隐藏，由 drawBuilding 按相位裁决。
+    const phaseMark = this.scene.add
+      .text(0, PHASE_MARK_Y, '?', {
+        fontFamily: this.style.fontFamily,
+        fontSize: `${PHASE_MARK_FONT_SIZE}px`,
+        color: PHASE_MARK_COLOR,
+        stroke: '#0f131b',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5)
+      .setVisible(false);
+    container.add(phaseMark);
     return {
       container,
       body,
       crane,
       smoke,
+      phaseMark,
       craneTween: null,
       building,
       litWindows: 0,
@@ -459,6 +491,9 @@ export class BuildingLayer {
     const graphic = node.body;
     graphic.clear();
     const building = node.building;
+    // 相位记号（@since mission_1796651148231_6）：只有「等裁决」挂问号。
+    const mark = phaseSpec(building.phase).buildingMark;
+    node.phaseMark.setVisible(mark === 'pending');
 
     if (building.state === 'foundation') {
       this.drawFoundation(graphic, building);
@@ -467,14 +502,20 @@ export class BuildingLayer {
 
     if (building.state === 'building') {
       this.drawScaffold(graphic, building);
-      this.drawCrane(node);
+      // 吊臂只在**推进中**转：等裁决 = 工程暂停（吊臂停 + 头顶问号）——
+      //   这样「推进中」与「等裁决」在建筑上一眼分得开。
+      if (building.phase === 'awaiting_approval') {
+        this.stopCrane(node);
+      } else {
+        this.drawCrane(node);
+      }
       return;
     }
 
     this.drawTower(graphic, node.litWindows, building);
   }
 
-  /** 地基：灰描边空框 + 四角角块（失败/取消的工地加一道状态色叉）。 */
+  /** 地基：灰描边空框 + 四角角块（失败画叉 / 取消画斜杠 —— 两种结局分得开）。 */
   private drawFoundation(graphic: Phaser.GameObjects.Graphics, building: MapBuilding): void {
     const half = BUILDING_SIZE / 2;
     const color = this.style.foundationColor;
@@ -486,14 +527,20 @@ export class BuildingLayer {
     graphic.fillRect(half - corner, -half, corner, 3);
     graphic.fillRect(-half, half - 3, corner, 3);
     graphic.fillRect(half - corner, half - 3, corner, 3);
-    if (building.failed) {
-      // 停工工地：状态色叉 —— 失败 = 绯红（danger），取消 = 灰（cancelled）。
-      // why 取消不再画红叉：取消是「不做了」，与失败（出了问题）不是一回事，
-      //   合成稿里这两种窗光本来就不同（绯红 vs 灰）。
-      const mark = WORLD_WINDOW_LIGHT_COLORS[building.windowLight];
-      graphic.lineStyle(2, mark, 0.9);
-      graphic.lineBetween(-half + 8, -half + 8, half - 8, half - 8);
-      graphic.lineBetween(half - 8, -half + 8, -half + 8, half - 8);
+    // 停工工地：失败 = 绯红叉，取消 = 灰斜杠（@since mission_1796651148231_6）。
+    // why 记号也要分开：此前两者都是「叉」（只靠颜色分），而取消**不冒烟** ——
+    //   叉 + 烟 = 出了事；斜杠 + 不冒烟 = 不做了。
+    const mark = phaseSpec(building.phase).buildingMark;
+    if (mark === 'cross' || mark === 'slash') {
+      const ink = WORLD_WINDOW_LIGHT_COLORS[building.windowLight];
+      graphic.lineStyle(2, ink, 0.9);
+      if (mark === 'cross') {
+        graphic.lineBetween(-half + 8, -half + 8, half - 8, half - 8);
+        graphic.lineBetween(half - 8, -half + 8, -half + 8, half - 8);
+      } else {
+        // 斜杠（只画一道）：读作「这单被划掉了」。
+        graphic.lineBetween(-half + 8, half - 8, half - 8, -half + 8);
+      }
     }
     // 未开工的工地：暗一档的琥珀窗光（待办 ⇒ 窗是暗的，推进中才亮）。
     this.drawWindowGrid(
@@ -556,11 +603,14 @@ export class BuildingLayer {
   // ==========================================================================
 
   /**
-   * 失败标记落地：红叉由 drawBuilding 画；这里管烟雾的进出场与共享 timer 的开停。
-   * failed=true 时先画一帧（不等下一个 tick 才见烟）。
+   * 失败标记落地：记号由 drawBuilding 画；这里管烟雾的进出场与共享 timer 的开停。
+   *
+   * @since mission_1796651148231_6：**只有失败才冒烟** ——
+   *   取消（不做了）不冒烟（此前两者都冒 ⇒ 画面上分不出这两种结局）。
    */
   private applyFailure(node: BuildingNode, failed: boolean): void {
-    if (failed) {
+    const smokes = phaseSpec(node.building.phase).smoke;
+    if (failed && smokes) {
       this.failedIds.add(node.building.id);
       this.drawSmoke(node);
     } else {

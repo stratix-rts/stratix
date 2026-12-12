@@ -48,7 +48,7 @@
  */
 
 import { resolveAccent } from '../../../core/theme/skin-registry';
-import { MINIMAP_METRICS, VISUAL_PALETTE } from '../../../core/theme/visual-spec';
+import { MINIMAP_METRICS, NEUTRAL_GRAY, VISUAL_PALETTE } from '../../../core/theme/visual-spec';
 import { WORLD_BOUNDS } from '../../../core/types';
 import type { Bounds, HudCommand, Point } from '../../../core/types';
 import { zVar } from '../../theme/layer-tokens';
@@ -584,10 +584,18 @@ export function defineStratMinimap(): typeof HTMLElement {
       switch (phase) {
         case 'running':
           return this.token('--srf-visual-progress', VISUAL_PALETTE.progress);
+        // 排队 / 待裁决：与推进同属「进行中那一档」（琥珀）——
+        //   小地图是粗粒度投影，细分留给主画布（那边有专属的叠加件与 LPC 行）。
+        case 'queued':
+        case 'awaiting_approval':
+          return this.token('--srf-visual-progress', VISUAL_PALETTE.progress);
         case 'completed':
           return this.token('--srf-visual-success', VISUAL_PALETTE.success);
         case 'failed':
           return this.token('--srf-visual-danger', VISUAL_PALETTE.danger);
+        case 'cancelled':
+          // 取消 = 中性灰（与建筑窗光的取消档同色，见 WINDOW_LIGHT_COLORS.cancelled）。
+          return this.token('--srf-text-disabled', NEUTRAL_GRAY);
         default:
           return null;
       }

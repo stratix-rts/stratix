@@ -33,6 +33,11 @@
 
 import type { WindowLightState } from '../../core/theme/visual-spec';
 import type { Bounds, CharacterTask, MissionView, Point } from '../../core/types';
+import {
+  phaseKeyForTaskStatus,
+  phaseSpec,
+  type TaskPhaseKey,
+} from '../appearance/phase-animation';
 import { DEFAULT_WORLD_BOUNDS } from '../camera/camera-math';
 
 /** 建筑的三态（DEMO-PLAN §5「任务建筑三态」）。 */
@@ -93,7 +98,15 @@ export interface MapBuilding {
   readonly y: number;
   /** 建筑态。 */
   readonly state: BuildingState;
-  /** 是否为失败/取消的工地（表现上给一圈绯红提示，仍是「地基」态）。 */
+  /**
+   * 任务相位（**六相位**，@since mission_1796651148231_6）。
+   *
+   * why 要带这一维：建筑三态只分得出「地基 / 施工 / 完工」，
+   *   分不出「推进中」与「等裁决」、也分不出「失败」与「取消」——
+   *   而这两种结局在画面上必须分得开（叉 + 烟 vs 斜杠 + 不冒烟）。
+   */
+  readonly phase: TaskPhaseKey;
+  /** 是否为失败/取消的工地（表现上给一圈提示，仍是「地基」态）。 */
   readonly failed: boolean;
   /**
    * 窗光四态（渲染层据此点窗：夜里按状态点亮，白天只有玻璃底色）。
@@ -122,22 +135,36 @@ export interface MapSyncResult {
  *   awaiting_approval → 施工中（等裁决，工期未停 —— 与 core 的「非终态」口径一致）
  *   completed         → 完工
  *   failed/cancelled  → 地基（工地停了；另给 failed 标记做红提示）
+ *
+ * @since mission_1796651148231_6：三态的映射改从**六相位规格表**取
+ *   （appearance/phase-animation.ts）—— 建筑侧与角色侧共用同一份相位口径。
  */
 export function buildingStateFor(task: CharacterTask): BuildingState {
-  switch (task.status) {
-    case 'running':
-    case 'awaiting_approval':
-      return 'building';
-    case 'completed':
-      return 'done';
-    default:
-      return 'foundation';
-  }
+  return phaseSpec(phaseKeyForTaskStatus(task.status)).building;
+}
+
+/**
+ * 角色任务状态 → 任务相位（六相位）。
+ * @param task 角色任务。
+ */
+export function buildingPhaseFor(task: CharacterTask): TaskPhaseKey {
+  return phaseKeyForTaskStatus(task.status);
 }
 
 /** 失败/取消的工地（仍是地基态，另作红色提示）。 */
 export function buildingFailed(task: CharacterTask): boolean {
   return task.status === 'failed' || task.status === 'cancelled';
+}
+
+/**
+ * 只有**失败**才冒烟（@since mission_1796651148231_6）。
+ *
+ * why 把「取消」摘出去：取消是「不做了」，失败是「出了问题」——
+ *   两者都冒烟 ⇒ 画面上分不出这两种结局（此前正是如此）。
+ *   取消另有记号（斜杠，灰色）。
+ */
+export function buildingSmokes(task: CharacterTask): boolean {
+  return phaseSpec(phaseKeyForTaskStatus(task.status)).smoke;
 }
 
 /**
@@ -378,6 +405,7 @@ export class MapBoard {
       x: regionX + spacingX * (column + 0.5),
       y: blockTop + spacingY * (row + 0.5),
       state: buildingStateFor(task),
+      phase: buildingPhaseFor(task),
       failed: buildingFailed(task),
       windowLight: windowLightStateFor(task),
     };
