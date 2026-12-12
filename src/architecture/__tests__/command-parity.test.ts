@@ -36,6 +36,18 @@ function ledgerRow(entry: (typeof COMMAND_PARITY_LEDGER)[number]): string {
   return `| \`${entry.command}\` | ${entry.status} | ${entry.tool ? `\`${entry.tool}\`` : '—'} | ${entry.followUp ?? '—'} | ${entry.reason ?? '—'} |`;
 }
 
+function expectHudCommandFailure(source: string, message: RegExp): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'command-parity-invalid-'));
+  try {
+    const contract = path.join(root, 'src', 'core', 'types.ts');
+    fs.mkdirSync(path.dirname(contract), { recursive: true });
+    fs.writeFileSync(contract, source);
+    expect(() => listHudCommandTypes(root)).toThrow(message);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe('架构铁律：界面命令与 MCP 工具对等矩阵（mission_1796653799586_19）', () => {
   const commands = listHudCommandTypes(REPO_ROOT);
   const literals = collectMcpCommandLiterals(REPO_ROOT, commands);
@@ -115,6 +127,8 @@ describe('架构铁律：界面命令与 MCP 工具对等矩阵（mission_179665
         ].join('\n'),
       );
       write('src/stratix-gateway/mcp/__tests__/a.test.ts', 'const t = { type: \'a.two\' };');
+      write('src/stratix-gateway/mcp/__tests__/b.ts', 'const t = { type: \'a.two\' };');
+      write('src/stratix-gateway/mcp/tools/c.test.ts', 'const t = { type: \'a.two\' };');
       const types = listHudCommandTypes(root);
       expect(types).toEqual(['a.one', 'a.two']);
       const found = collectMcpCommandLiterals(root, types);
@@ -127,5 +141,26 @@ describe('架构铁律：界面命令与 MCP 工具对等矩阵（mission_179665
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('HudCommand 联合成员不是对象字面量类型时拒绝静默跳过', () => {
+    expectHudCommandFailure(
+      ['interface Extra { type: \'a.two\' }', 'export type HudCommand = { type: \'a.one\' } | Extra;'].join('\n'),
+      /src\/core\/types\.ts:2：HudCommand 的这个成员不是对象字面量类型/,
+    );
+  });
+
+  it('HudCommand 成员的 type 不是字符串字面量时拒绝静默跳过', () => {
+    expectHudCommandFailure(
+      'export type HudCommand = { type: \'a.one\' } | { type: string };',
+      /src\/core\/types\.ts:1：HudCommand 的这个成员不是 `\{ type: '<字符串字面量>', … \}` 的形状/,
+    );
+  });
+
+  it('HudCommand 在但不是联合类型时拒绝在空名单上通过', () => {
+    expectHudCommandFailure(
+      'export type HudCommand = { type: \'a.one\' };',
+      /HudCommand 在，但已不是联合类型/,
+    );
   });
 });
