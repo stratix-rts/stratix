@@ -44,6 +44,10 @@ import type { SessionReadPort } from '../../core/session/types';
 import { worldStore, type CoreStore } from '../../core/store';
 import type { CharacterView, HudCommand } from '../../core/types';
 import { getDatabase } from '../../stratix-database';
+import type {
+  TaskPathAuthorizationInput,
+  TaskPathAuthorizationOutcome,
+} from '../service/task-path-authorization';
 import { readTaskOutputFromDb } from '../service/storage';
 
 import type { GoalMcpPort , AtlasMcpHost, ChatRoundOutcome, McpHost, ProgramMcpPort, TaskReferenceFileProbe } from './types';
@@ -83,6 +87,10 @@ export interface CoreMcpHostOptions {
    *   internal_error，绝不「改个状态就算追加过了」（那会让 worker 拿着旧口径继续跑）。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /** G2 写范围补授权与同一工作区复验口；缺省不挂时工具如实报 internal_error。 */
+  readonly authorizeTaskPaths?: (
+    input: TaskPathAuthorizationInput,
+  ) => Promise<TaskPathAuthorizationOutcome>;
   /**
    * 角色对话口（跑一轮、等回复）；缺省 = 不提供。
    *
@@ -299,6 +307,7 @@ export function createCoreMcpHost(options: CoreMcpHostOptions = {}): McpHost {
     //   缺省不挂这个键 —— 工具据此如实报"本进程没有任务执行环"（internal_error），
     //   绝不假装追加成功。
     ...(options.steerTask ? { steerTask: options.steerTask } : {}),
+    ...(options.authorizeTaskPaths ? { authorizeTaskPaths: options.authorizeTaskPaths } : {}),
     // 会话读口：默认同进程直读 SQLite（会话历史本体不进广播 —— 见 readSessionsFromDatabase）。
     readSessions,
     ...(atlas ? { atlas } : {}),

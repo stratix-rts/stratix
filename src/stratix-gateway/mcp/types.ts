@@ -59,6 +59,10 @@ import type { CopilotEventPacket } from '../../core/needs-you/event-packet';
 import type { AtlasCopilotStatusResult } from '../../core/project/atlas-copilot';
 import type { SessionReadPort } from '../../core/session/types';
 import type { CharacterView, HudCommand, WorldState } from '../../core/types';
+import type {
+  TaskPathAuthorizationInput,
+  TaskPathAuthorizationOutcome,
+} from '../service/task-path-authorization';
 
 /** 缺口账本「记一笔」的入参（转发自 app/services/gap-ledger.ts —— 协议层只认这个形状，不拉数据面依赖）。 */
 export type { GapRejectionInput };
@@ -458,6 +462,10 @@ export interface McpHost {
    * 缺省 = 本进程没有执行环（stdio 等宿主）⇒ 工具如实报 internal_error，绝不假装追加成功。
    */
   readonly steerTask?: (taskId: string, instruction: string, by: string) => Promise<TaskSteerOutcome>;
+  /** G2 写范围补授权与同一工作区复验口；权威实现见 service/task-path-authorization.ts。 */
+  readonly authorizeTaskPaths?: (
+    input: TaskPathAuthorizationInput,
+  ) => Promise<TaskPathAuthorizationOutcome>;
   /** 当前 MCP 端点的缺省来源：公共端点 external:mcp，内置副驾端点 ui-copilot。 */
   readonly defaultDriver?: string;
   /**

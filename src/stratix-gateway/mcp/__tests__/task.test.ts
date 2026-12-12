@@ -2588,6 +2588,93 @@ describe('stratix_task_steer：运行中追加指令（mission_1797008960193_18 
     }
   });
 
+  it('allowed_paths 分路只调补授权端口：透传理由与路径，返回同一工作区的 G2 复验结果', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const calls: unknown[] = [];
+      const authorizeTaskPaths: NonNullable<McpHost['authorizeTaskPaths']> = async (input) => {
+        calls.push(input);
+        return {
+          ok: true,
+          taskId: input.taskId,
+          taskStatus: 'running',
+          addedPaths: ['src/app/__tests__/helpers'],
+          allowedPaths: ['src/app', 'src/app/__tests__/helpers'],
+          forbiddenPaths: [],
+          at: 1234,
+          auditPath: '/data/task-artifacts/task/path-authorizations.jsonl',
+          workspace: { path: '/data/worktree', branch: 'stratix/task', baseCommit: 'abc123' },
+          g2: null,
+        };
+      };
+      const host: McpHost = {
+        ...h.host,
+        steerTask: async () => { throw new Error('补授权不得中止执行轮'); },
+        authorizeTaskPaths,
+      };
+      const result = await taskSteerTool.handler({
+        task_id: task!.id,
+        allowed_paths: ['src/app/__tests__/helpers'],
+        reason: 'SPEC 漏授权共享夹具',
+        by: STEER_DRIVER,
+      }, host);
+      expect(result.structuredContent).toMatchObject({
+        ok: true,
+        data: {
+          taskId: task!.id,
+          taskStatus: 'running',
+          addedPaths: ['src/app/__tests__/helpers'],
+          at: 1234,
+          workspace: { path: '/data/worktree' },
+          g2: null,
+        },
+      });
+      expect(calls).toEqual([{
+        taskId: task!.id,
+        allowedPaths: ['src/app/__tests__/helpers'],
+        reason: 'SPEC 漏授权共享夹具',
+        by: STEER_DRIVER,
+      }]);
+      expect(h.store.getState().tasks?.[0].status).toBe('running');
+    } finally {
+      h.stop();
+    }
+  });
+
+  it('补授权参数互斥且理由必填；宿主没接端口时如实 internal_error', async () => {
+    const h = makeSteerHarness();
+    try {
+      const task = h.manager.assignTask({ characterId: 'ch_kimi', prompt: '跑很久的活' });
+      await flush();
+      const mixed = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        instruction: '同时给两种操作',
+        allowed_paths: ['src/shared'],
+        reason: '不应受理',
+        by: STEER_DRIVER,
+      });
+      expect(mixed.code).toBe('invalid_arguments');
+      const missingReason = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        allowed_paths: ['src/shared'],
+        by: STEER_DRIVER,
+      });
+      expect(missingReason.code).toBe('invalid_arguments');
+      const missingPort = await callSteerExpectError(h.host, {
+        task_id: task!.id,
+        allowed_paths: ['src/shared'],
+        reason: '补授权',
+        by: STEER_DRIVER,
+      });
+      expect(missingPort.code).toBe('internal_error');
+      expect(missingPort.message).toContain('补授权');
+    } finally {
+      h.stop();
+    }
+  });
+
   it('入参非法各档一律 invalid_arguments（缺 instruction / 空白 / 超 8000 码点 / by 缺失 / by 含空白）', async () => {
     const h = makeSteerHarness();
     try {
@@ -2717,5 +2804,16 @@ describe('createCoreMcpHost 组装断言：steerTask 键挂 / 不挂（mission_1
     const store = makeStore();
     const host = createCoreMcpHost({ store, dispatch: emitCommand });
     expect('steerTask' in host).toBe(false);
+  });
+
+  it('authorizeTaskPaths 端口同样按 options 透传，缺省不伪装可用', () => {
+    const store = makeStore();
+    const authorizeTaskPaths: NonNullable<CoreMcpHostOptions['authorizeTaskPaths']> = async () => {
+      throw new Error('组装断言不该调用端口');
+    };
+    const wired = createCoreMcpHost({ store, dispatch: emitCommand, authorizeTaskPaths });
+    expect(wired.authorizeTaskPaths).toBe(authorizeTaskPaths);
+    const bare = createCoreMcpHost({ store, dispatch: emitCommand });
+    expect('authorizeTaskPaths' in bare).toBe(false);
   });
 });

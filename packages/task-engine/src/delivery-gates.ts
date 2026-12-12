@@ -84,6 +84,28 @@ export function normalizeTaskDeliveryContract(contract: TaskDeliveryContract): T
   return { allowedPaths, forbiddenPaths, verificationCommands };
 }
 
+export interface TaskAllowedPathsSupplement {
+  readonly contract: TaskDeliveryContract;
+  readonly addedPaths: readonly string[];
+}
+
+export function supplementTaskAllowedPaths(
+  contract: TaskDeliveryContract,
+  additionalPaths: readonly string[],
+): TaskAllowedPathsSupplement {
+  if (additionalPaths.length === 0) throw new Error('allowed_paths 必须是非空数组');
+  const current = normalizeTaskDeliveryContract(contract);
+  const addedPaths = [...new Set(additionalPaths.map(normalizeRepoRelativePath))]
+    .filter((candidate) => !current.allowedPaths.includes(candidate));
+  return {
+    contract: normalizeTaskDeliveryContract({
+      ...current,
+      allowedPaths: [...current.allowedPaths, ...addedPaths],
+    }),
+    addedPaths,
+  };
+}
+
 function matchesPathPrefix(candidate: string, prefix: string): boolean {
   return candidate === prefix || candidate.startsWith(`${prefix}/`);
 }

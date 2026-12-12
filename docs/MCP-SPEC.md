@@ -1,6 +1,6 @@
 # Stratix MCP 接口设计规范（第一期工具面 + 扩展规范）
 
-> **状态**：第一期工具面冻结（Spec v1.49）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
+> **状态**：第一期工具面冻结（Spec v1.50）＋ §6 v2 设计章（**未实现**，见 §6 抬头）　**性质**：规范文档（不含实现代码）
 > **适用范围**：Stratix 对外提供的 MCP server 及其工具面（tool surface）
 > **取代**：`docs/MCP_SERVER_DESIGN.md`（v2 Zone 时代草案 —— Zone 已按 `docs/REFACTOR_PLAN_V3.md` D5 决策砍掉，其中 `stratix.list_zones` 等工具面不再成立）
 > **维护责任**：见 [§5.4](#54-规范文档的维护责任)
@@ -2832,21 +2832,25 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 | `invalid_arguments` | `program_id` 缺失；未知字段 |
 | `internal_error` | 本进程没接 program 口 |
 
-### 2.44 `stratix_task_steer`（v1.46 新增）
+### 2.44 `stratix_task_steer`（v1.46 新增；v1.50 增补 G2 补授权复验）
 
 > **排序位**：第 50 位（排序位 4.1，紧跟 `stratix_task_cancel`）。
 > **v1.46 新增**：**运行中追加指令**（steer）—— 给一条**正在跑**的任务追加一条新指令：中止当前那一轮，按新指令再跑一轮；任务全程仍是 `running`（**不新增状态词**）。落点 = app 层 `TaskService.steerTask`（经宿主端口 `McpHost.steerTask`）—— 与 `stratix_task_cancel` 的受控停止同一纪律：中止当前轮 + 接一轮要真的**杀进程 / 换会话**，那是 app 层执行环的事（core 零 IO，碰不到进程）。
+> **v1.50 增补**：同一工具新增 **G2 补授权复验**分路（`allowed_paths + reason`，与 `instruction` 互斥）：父会话可对 `running`、所属编组 `awaiting_review`，或因 `write_scope_violation` 失败的任务增量增补 `allowedPaths`；不删既有条目、不改 `forbiddenPaths`。已有交付审计时，在原登记工作区复跑同一套 G2，不重派任务、不新建 worktree、不改任务相位或原失败历史。落点 = `TaskPathAuthorizationService`（经宿主端口 `McpHost.authorizeTaskPaths`）。
 
 **description**
 
-> 给正在跑的任务追加一条指令：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。
-> 何时用：派单后才发现要求有偏差，要当场改口径；worker 跑偏了、卡在某个方向上，需要把它拉回来。
-> 何时不用：任务还没开跑（queued）或已经收尾 —— 那些任务不接追加指令（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。
-> 边界：只对当前副本且本进程有执行现场的任务生效（不在当前副本的任务按 task_not_found 拒；执行不在本进程的任务按 task_not_steerable 拒）；
-> 追加指令最长 8000 码点（超长拒收，不静默截断）；同一时刻只受理一条追加指令 —— 上一条还没被接手时再来一条，按 task_not_steerable 拒；
-> 自循环（评估-优化循环）任务不接追加指令（task_not_steerable）；任务已受理停止时也不接（task_not_steerable）；
-> 归属：追加需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）。
-> 错误：task_not_found（任务不存在 / 不在当前副本）/ task_not_steerable（不接追加指令）/ driver_not_active / invalid_arguments / internal_error（本进程没有执行环）。
+> 给任务追加一条指令，或为 G2 写范围合同增补 allowed_paths。
+> 普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。
+> 补授权（allowed_paths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。
+> 何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths。
+> 何时不用：两种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。
+> 边界：只对当前副本生效；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。
+> 门禁不放宽：增补只覆盖列出的 allowed_paths；清单外路径、forbiddenPaths 命中、验证命令失败或证据不完整仍然 failed。复验不改写任务相位或原失败历史，只更新最新 G2 审计。
+> 追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。
+> 自循环（评估-优化循环）任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。
+> 归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。
+> 错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环）。
 
 **inputSchema**
 
@@ -2855,15 +2859,20 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
   "type": "object",
   "properties": {
     "task_id": { "type": "string", "description": "任务 id（派单回执里给的那个）。" },
-    "instruction": { "type": "string", "minLength": 1, "maxLength": 8000, "description": "追加给这条任务的指令（一句话到一段话；trim 后 1..8000 码点，超长拒收）。" },
-    "by": { "type": "string", "minLength": 1, "maxLength": 100, "description": "追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。" }
+    "instruction": { "type": "string", "minLength": 1, "maxLength": 8000, "description": "普通追加指令；与 allowed_paths 二选一。trim 后 1..8000 码点。" },
+    "allowed_paths": {
+      "type": "array", "items": { "type": "string", "minLength": 1 },
+      "description": "G2 补授权路径；与 instruction 二选一。只增量合并，禁止绝对路径、..、反斜杠和 .git。"
+    },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "补授权理由（allowed_paths 必填，会写进授权审计）；最长 2000 码点。" },
+    "by": { "type": "string", "minLength": 1, "maxLength": 100, "description": "发起方 driver，会写进审计；不含空白与控制字符，最长 100 字。" }
   },
-  "required": ["task_id", "instruction", "by"],
+  "required": ["task_id", "by"],
   "additionalProperties": false
 }
 ```
 
-**返回（成功）**
+**返回（成功 · 普通追加）**
 
 ```json
 { "ok": true, "data": {
@@ -2871,21 +2880,43 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
   "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1" } } } }
 ```
 
-**裁决（唯一实现）**：裁决 = `TaskService.steerTask`（app 层 `src/app/services/task-service.ts`，唯一一份语义）—— 工具只做**归属闸**（副本 / driver）与结果映射，**不在工具侧另写一套相位判定**（同 `stratix_task_cancel` 的纪律：能不能成由握着执行现场的那一侧裁决）。
+**返回（成功 · 补授权复验）**
+
+```json
+{ "ok": true, "data": {
+  "taskId": "task_1", "taskStatus": "failed",
+  "addedPaths": ["src/app/__tests__/helpers"],
+  "allowedPaths": ["src/app", "src/app/__tests__/helpers"],
+  "forbiddenPaths": [], "at": 1765500000000,
+  "auditPath": "<dataDir>/task-artifacts/task_1/path-authorizations.jsonl",
+  "workspace": { "path": "<dataDir>/task-workspaces/task_1/worktree", "branch": "stratix/task_1", "baseCommit": "c263e54a" },
+  "g2": {
+    "status": "passed", "failureCode": null, "violations": [],
+    "auditPath": "<dataDir>/task-artifacts/task_1/delivery-recheck.json"
+  },
+  "poll": { "tool": "stratix_task_status", "args": { "task_id": "task_1" } } } }
+```
+
+`running` 且尚无交付审计时 `g2 = null`：只增补合同，不伪造尚未发生的复验结果。已有交付审计时，`g2.status = failed` 仍是一次成功受理的补授权（工具回 `ok: true`），表示复验如实完成但门禁没有通过；`violations` 列出仍未授权或命中 `forbiddenPaths` 的路径。
+
+**裁决（唯一实现）**：普通追加 = `TaskService.steerTask`（app 层 `src/app/services/task-service.ts`）；补授权 = `createTaskPathAuthorizationService`（`src/stratix-gateway/service/task-path-authorization.ts`）。工具只做**归属闸**（副本 / driver）、两种入参互斥与结果映射，**不在工具侧另写一套相位或 G2 判定**。
 
 - **resume**（= 同会话短指令）：这条任务**有会话 id**（S1 落库）⇒ 续轮在同一会话上下文里只发追加指令（**不重发原合同** —— 同会话里已有原合同，重发会重复注入）；原合同仍是交付依据。
 - **restart**（= 重发原合同 + 追加段 + 半成品尾部）：这条任务**没有会话 id** ⇒ 续轮重发原合同 + 「追加指令」段 + 【任务工作区】块；首轮被中止时已产出的文本**不丢**（带尾部，上限 2000 字）。
 - **自循环任务拒收**：自循环（评估-优化循环）走既有 evaluation halt 那套状态机，普通追加**不冒名** —— 按 `task_not_steerable` 拒（fail-closed）。
-- **全程 running**：受理 = 中止当前轮 + 接一轮，任务相位**不变**（不新增状态词）；审计落 `<dataDir>/task-artifacts/<taskId>/steer.jsonl`（`who` / `instruction` / `at` / `mode`）。
+- **全程 running**：普通追加受理 = 中止当前轮 + 接一轮，任务相位**不变**（不新增状态词）；审计落 `<dataDir>/task-artifacts/<taskId>/steer.jsonl`（`who` / `instruction` / `at` / `mode`）。
+- **补授权只增不删**：`supplementTaskAllowedPaths` 归一、去重并追加路径；既有 `allowedPaths`、`forbiddenPaths`、`verificationCommands` 均保留，重复增补只记 `addedPaths: []`。`forbiddenPaths` 永远优先，不能用更宽的 allowed 前缀盖住禁写路径。
+- **同一交付复验**：服务把新合同同步进任务快照 / SQLite 与 `<dataDir>/task-workspaces/registry.json`，随后在该条目原有的 `directory` 上以原 `baseCommit` 调同一个 `createNodeTaskDeliveryReviewer`；最新结果写 `<dataDir>/task-artifacts/<taskId>/delivery-recheck.json` 并回写登记处。不重派、不新建 worktree，任务 `status` 与原失败审计不改写。
+- **补授权审计**：每次受理追加一行 `<dataDir>/task-artifacts/<taskId>/path-authorizations.jsonl`，字段含 `taskId` / `at` / `by` / `reason` / `addedPaths` / 完整新合同 / 原工作区坐标 / `previousG2` / `g2`。
 - ⚠️ **通道实测边界**：`resume` 需要通道在运行中回报会话 id —— claude-code 通道流式回报（可 resume）；openclaw 通道的会话 id 在 CLI 返回时才回报 ⇒ **运行中只能走 restart**。codex / opencode 的续接**未实测**，本版不写「支持」。
 
 | 错误码 | 触发 |
 |--------|------|
 | `task_not_found` | 任务不存在；或不在当前副本（`scopeOf` 归属闸，与 `stratix_task_cancel` 同一口径） |
-| `task_not_steerable` | 这条任务现在不接追加指令：`not-running`（没在跑 / 已终态 / 待批准）/ `no-active-run`（本进程没有它的执行现场）/ `already-steering`（上一条还没被接手）/ `stopping`（已受理停止）/ `evaluation-active`（自循环任务）—— 失败信封带 `details`（`code` = 拒因原文，`reason` = 服务给的原话） |
+| `task_not_steerable` | 普通追加不接：`not-running` / `no-active-run` / `already-steering` / `stopping` / `evaluation-active`；补授权不接：`not-authorizable`（相位不符）/ `workspace-unavailable`（无托管工作区交付合同）/ `not-write-scope-violation`（failed 但不是 G2 写范围失败）—— 失败信封带 `details`（`code` = 拒因原文，`reason` = 服务给的原话） |
 | `driver_not_active` | 追加方（`by`）不是该项目的活跃 driver |
-| `invalid_arguments` | `task_id` / `instruction` / `by` 缺失或非法；指令超 8000 码点；`by` 含空白或控制字符 |
-| `internal_error` | 本进程没有执行环（宿主没接 `steerTask` 端口） |
+| `invalid_arguments` | `task_id` / `by` 缺失或非法；普通追加的 `instruction` 缺失、空白或超 8000 码点；补授权的 `allowed_paths` 为空或路径非法、`reason` 缺失或超 2000 码点；两种操作混用；`by` 含空白或控制字符 |
+| `internal_error` | 本进程没有对应执行环（普通追加没接 `steerTask`，或补授权没接 `authorizeTaskPaths` 端口） |
 
 
 ### 2.45 `stratix_mission_halt`（v1.48 新增）
@@ -3339,7 +3370,7 @@ worker 位随之释放，`needs_you` 里的 `task_question` 一项消失（它�
 |----------|------|------|
 | `stratix_task_assign` | `HudCommand.task.assign` | app 层 `task-service` 出队执行 |
 | `stratix_task_cancel` | `queued` → `HudCommand.task.cancel`；`running` / `awaiting_approval` → app 层注入端口 `TaskService.stopTask` | core 状态机裁决排队取消；受控停止由 app 层执行环裁决（中止那一轮 → 既有 `failed` 收尾） |
-| `stratix_task_steer`（v1.46） | `HudCommand.task.steer` → app 层注入端口 `TaskService.steerTask` | 与 `stratix_task_cancel` 的受控停止同一纪律：中止当前轮 + 接一轮只有握着执行现场的 app 层执行环做得成；任务相位全程 `running`（不新增状态词），见 §2.44 |
+| `stratix_task_steer`（v1.46；v1.50 增补） | 普通追加：`HudCommand.task.steer` → app 层注入端口 `TaskService.steerTask`；补授权：`McpHost.authorizeTaskPaths` → `TaskPathAuthorizationService` | 普通追加中止当前轮 + 接一轮；补授权只增量改交付合同、落审计并在原 worktree 复跑 G2。两者都不新增状态词，见 §2.44 |
 | `stratix_mission_create` | `HudCommand.mission.create` + `.assign` + `.confirm` | 内部串起，见 §1.2 |
 | `stratix_mission_checkpoint` | `HudCommand.mission.checkpoint` | core 追加一条 append-only 记账（不改相位） |
 | `stratix_mission_confirm` | `HudCommand.mission.confirm` | core 状态机裁决（只认 `pending`）；回读核对是否真的落到 `running` |
@@ -3502,7 +3533,7 @@ src/stratix-gateway/mcp/
 
 `set`（`stratix_worker_profile_set`，§2.30 —— 按 key 写一个 worker 画像的声明部分，key 在就合并、不在就新建）。登记理由：它与 `update` / `edit` **不是同一件事** —— `update` 是「改字段」、`edit` 是「改档」且对象**必须已存在**；这里是「按 key 写入一份声明」：不存在的 key 就新建，并且**不碰证据**（证据只由评测写入，这里没有入口）。用 `update` / `edit` 硬套会让模型以为得先有一个「建画像」的工具，而登记一个新 worker 恰恰就是这一步。⚠️ 语序是 `<域>_<资源>_<动词>`（`worker` / `profile` / `set`，与 `stratix_atlas_dispatch_status` 同一语序），与附录 C 模板 `<域>_<动词>_<资源>` 相反 —— 名字由切片合同逐字给定；域登记为 `worker`、动词登记为 `set`。
 
-`steer`（`stratix_task_steer`，§2.44 —— 给一条**正在跑**的任务追加一条新指令：中止当前那一轮，按新指令再跑一轮，任务全程仍是 `running`）。登记理由：它与 `update` / `assign` / `cancel` **都不是同一件事** —— `update` 的语义是"改字段"（改一条任务的某条属性），`assign` 是"派活"（把活交给某个角色），`cancel` 是"撤掉一条还没开跑的活"；`steer` 是「活儿已经在跑了，我要当场改口径」—— 它不改任务的任何字段，也不新建任务，它做的是**中止当前轮 + 接一轮**，没有别的动词能说清这件事（用 `update` 硬套会让模型以为改个字段就行、任务照跑不误；用 `cancel` 硬套会把"改口径"说成"撤单"，模型会以为该任务被收尾了）。
+`steer`（`stratix_task_steer`，§2.44 —— 普通追加是给一条**正在跑**的任务追加一条新指令：中止当前那一轮，按新指令再跑一轮，任务全程仍是 `running`；v1.50 同工具增补 G2 补授权复验分路）。登记理由：它与 `update` / `assign` / `cancel` **都不是同一件事** —— `update` 的语义是"改字段"（改一条任务的某条属性），`assign` 是"派活"（把活交给某个角色），`cancel` 是"撤掉一条还没开跑的活"；`steer` 的普通追加是「活儿已经在跑了，我要当场改口径」—— 它做的是**中止当前轮 + 接一轮**；补授权则只增补交付合同并复验，不中止执行、不重派任务，也不借 `update` 伪装成任意字段修改。
 
 **v1.49 规范补齐（拉取结果三件）**：`result`（`stratix_task_result`，§2.52）是读取一条任务的结构化结果信封，与 `status` 的相位 / 输出摘要不同；`wait`（`stratix_task_wait`，§2.54）是有界等待一条任务到终态并读回结果，与 `get` / `status` 的立即读取不同。`list`（`stratix_task_list`，§2.53）已在受控词表内。这三件均为既有只读工具，本次只补登记，不改变工具面。
 
@@ -3771,6 +3802,7 @@ approved / completed / failed / cancelled / artifacts）此前**只走总线**�
 
 | 版本 | 日期 | 变更 | 兼容性 |
 |------|------|------|--------|
+| v1.50 | 2026-12-12 | **G2 补授权复验通道**（§2.44，task_1797083164388_6 R5 · 不新增工具）：`stratix_task_steer` 新增 `allowed_paths + reason` 分路，与 `instruction` 互斥；允许父会话对 `running`、所属编组 `awaiting_review` 或因 `write_scope_violation` 失败的交付增量增补 allowedPaths。新增 `supplementTaskAllowedPaths`（只增不删、归一去重）与 `TaskPathAuthorizationService`（任务 / SQLite / worktree 登记处同步、append-only 授权审计、原工作区 G2 复验）；公共与副驾 host 接 `authorizeTaskPaths` 端口；§3.1 / §4.2 同步 | ✅ 工具数量、名字、注册顺序与既有普通 steer 行为不变；任务相位词表零改动；不新增错误码或持久化表；**门禁不放宽**——清单外路径、forbiddenPaths、验证失败与证据不全仍 failed；复验不改任务相位或原失败历史。报告见 `reports/weak-model/task-1797083164388-6-g2-path-authorization.md` |
 | v1.49 | 2026-12-12 | **规范与实现对账（不新增工具）**：§2.0 新增 57 件注册工具矩阵，由 `DEFAULT_MCP_TOOLS` 经 `buildToolRegistry` 生成并由 `registry.test.ts` 逐行钉住；为既有拉取结果三件补 §2.52 `stratix_task_result`、§2.53 `stratix_task_list`、§2.54 `stratix_task_wait`；§3.1 / §3.4 补三件只读映射，§4.2 补 `result` / `wait` 动词登记；§0.3 / §3.3 删除与 v1.48 相机四件冲突的旧“相机一律不暴露”口径；§2.45 通用叫停明确覆盖 `confirmed`，并声明既有 `internal_error` 异常面 | ✅ 工具数量、名字、注册顺序、inputSchema 与运行行为均未变；仅文档和文档一致性测试补齐；`stratix_mission_halt.errors` 补上其实际会抛出的既有 `internal_error`，不新增错误码 |
 | v1.48 | 2026-12-12 | **新增工具七件**（§2.45–§2.51，mission_1796679285548_11 · **对等缺口补齐首批**：通用叫停 / 审批 / 相机四条）：`stratix_mission_halt`（§2.45 —— 任意**非终态**的编组任务 → `cancelled` 留终态墓碑，派 core 既有 `HudCommand.mission.cancel`；**新工具名**，`stratix_mission_cancel` 的「撤掉」语义与两条窄口**一字未改**）/ `stratix_task_approve`（§2.46）+ `stratix_task_reject`（§2.47 —— 派 core 既有 `HudCommand.task.approve` / `.reject`，`awaiting_approval → running` / `failed`）/ `stratix_camera_enter_overview`（§2.48）+ `stratix_camera_exit_overview`（§2.49）+ `stratix_camera_center`（§2.50）+ `stratix_camera_focus_unit`（§2.51 —— 派 core 既有 `camera.overview` / `.exit-overview` / `.center` / `unit.focus`，core 只转发同名 WorldEvent、世界层落位）。**新增域** `camera` 登记（§4.2）；**七个新动词** `halt` / `approve` / `reject` / `enter` / `exit` / `center` / `focus` 登记（§4.2）；对等账本 docs/COMMAND-PARITY.md 六条 GAP → COVERED（COVERED 20 → 26 / GAP 12 → 6）；`tools/list` 新增七件（五十件 → 五十七件），排序位 4.2 / 4.3 插在 `stratix_task_steer` 之后、9.2 插在 `stratix_mission_complete` 之后、30–30.3 追加在清单末尾（既有工具之间的相对次序不变）；**未新增错误码**（七件全部取自附录 A 既有码） | ✅ 纯增量：既有五十件工具的名字、参数、语义与缺省行为**均未变**；`stratix_mission_cancel` / `stratix_task_cancel` 的既有分支与回执**逐字未动**；任务相位词表（TaskStatus）与编组相位词表（MissionPhase）零改动 —— 叫停 / 批准 / 驳回都不新增状态词；**不新增持久化表**、**不新增状态机**（七件全部落到 core 既有 HudCommand）；⚠️ 相机四件的回执**不含镜头位姿**（core 不持有相机状态，`WorldState` 里没有相机字段）—— 落位由世界层执行，工具只报「命令已投递」；⚠️ 审批两件需要当前副本的**活跃 driver 身份**（`driver_not_active`），与 `stratix_task_assign` / `_cancel` / `_steer` 同一把尺；⚠️ 叫停**不停**挂载的角色任务（撤任务不等于撤活儿 —— 回执报出还没收尾的挂载任务）；⚠️ 本批**未**把七件开进副驾白名单（副驾工具面是另一项裁决，父会话待定） |
 | v1.47 | 2026-12-12 | **core 任务契约字段增补**（§4.7 新增，task-214 · mission_1796651148231_8 · **不改任何工具的入参 / 返回形状**）：`CharacterTask` 增四个可选字段 —— `kind`（任务类型；**词表由项目类型包定义，core 绝不按 prompt 猜**；缺省归一 `general`）/ `approvedAt` / `cancelledAt`（批准 / 取消时刻，毫秒）/ `artifacts`（成果清单 `{files, summary}`，完成时另发一条 `task.artifacts` 事件）；新增 **append-only、按天分区**的 `task_timeline` 事件表（生命周期事件此前只走总线、落库查不到「这单中间发生过什么」）；表现层把 `failed` 与 `cancelled` 拆成两个布尔（**只动表现映射，任务域终态规则未改**）；`SoundId` 扩容三个（`approval` / `cancelled` / `artifact` —— 这三种拍此前是哑的） | ✅ 纯增量：既有工具的名字、入参、语义与返回投影**均未变**（新字段暂不进 MCP 投影 —— 加投影字段属另一次带版本号的变更）；任务状态词表（TaskStatus）零改动；新增字段全部**可选** —— 旧数据缺这些字段不炸、缺省即缺省；`character_tasks` 三列为纯加列（可空、无 DEFAULT），**不占 schema 版本号** |

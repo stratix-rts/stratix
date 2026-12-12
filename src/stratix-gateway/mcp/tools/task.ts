@@ -1166,13 +1166,12 @@ export const taskCancelTool: ToolSpec = {
 /**
  * 运行中追加一条指令（`stratix_task_steer`，mission_1797008960193_18 S3）。
  *
- * why 是**端口**而不是 HudCommand（与 `stratix_task_cancel` 同一纪律）：追加指令要真的
- *   **中止当前轮并接一轮**（resume = 同会话续一轮 / restart = 重发原合同）——
- *   那件事只有握着执行现场（AbortController + 会话 id 台账）的 app 层 task-service 做得成，
- *   core 碰不到进程（core 零 IO 铁律）。工具只做**归属闸**（副本 / driver）与结果映射，
- *   **不**在工具侧另写一套相位判定：能不能追加由 `TaskService.steerTask` 裁决。
+ * 普通追加仍是**端口**而不是 HudCommand（与 `stratix_task_cancel` 同一纪律）：要真的
+ * 中止当前轮并接一轮，只有握着执行现场的 app 层 task-service 做得成。带 `allowed_paths`
+ * 时走补授权端口：不杀进程，只增量改交付合同、落审计并复跑同一 worktree 的 G2。
+ * 两种分支都只在这里做副本 / driver 归属与结果映射，相位与门禁由各自权威实现裁决。
  *
- * why 不新增状态词：全程 `running` —— 受理 = 中止当前轮后续一轮，任务相位不变。
+ * why 不新增状态词：普通 steer 全程 `running`；补授权复验也不改写任务相位或原失败历史。
  */
 export const taskSteerTool: ToolSpec = {
   name: 'stratix_task_steer',
@@ -1180,14 +1179,17 @@ export const taskSteerTool: ToolSpec = {
   verb: 'steer',
   order: 4.1,
   description: [
-    '给**正在跑**的任务追加一条指令：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
-    '何时用：派单后才发现要求有偏差，要当场改口径；worker 跑偏了、卡在某个方向上，需要把它拉回来。',
-    '何时不用：任务还没开跑（queued）或已经收尾 —— 那些任务不接追加指令（task_not_steerable）；要**停**一条任务用 stratix_task_cancel；要**新派**一条用 stratix_task_assign。',
-    '边界：只对**当前副本**且**本进程有执行现场**的任务生效（不在当前副本的任务按 task_not_found 拒；执行不在本进程的任务按 task_not_steerable 拒）；',
-    '追加指令最长 8000 码点（超长拒收，不静默截断）；同一时刻只受理一条追加指令 —— 上一条还没被接手时再来一条，按 task_not_steerable 拒；',
-    '自循环（评估-优化循环）任务不接追加指令（task_not_steerable）；任务已受理停止时也不接（task_not_steerable）；',
-    '归属：追加需要**当前副本的活跃 driver 身份**（driver_not_active）与副本归属（不在当前副本的任务按 task_not_found 拒）；',
-    '错误：task_not_found（任务不存在 / 不在当前副本）/ task_not_steerable（不接追加指令：没在跑 / 已终态 / 本进程没有它的执行现场 / 上一条还没被接手 / 待批准 / 自循环 / 已受理停止）/ driver_not_active / invalid_arguments / internal_error（本进程没有执行环）。',
+    '给任务追加一条指令，或为 G2 写范围合同增补 allowed_paths。',
+    '普通追加（instruction）：中止当前那一轮，按新指令再跑一轮（同会话续一轮 resume / 重发原合同 restart），任务全程仍是 running。',
+    '补授权（allowed_paths + reason）：只增量合并允许写入的 repo-relative 路径，不删除既有条目、不修改 forbiddenPaths；落授权审计。已有 G2 审计时，在同一 worktree 重跑全部 verificationCommands 与写范围门禁。',
+    '何时用：运行中改口径用 instruction；SPEC 漏授权导致或可能导致 write_scope_violation 时用 allowed_paths。',
+    '何时不用：两种字段不能同时给；任务还没开跑（queued）或已经收尾且不是 G2 写范围失败 —— 不接追加（task_not_steerable）；要停一条任务用 stratix_task_cancel；要新派一条用 stratix_task_assign。',
+    '边界：只对当前副本生效；普通追加还要求本进程有执行现场。补授权接受 running、所属编组 awaiting_review，或已有 write_scope_violation 审计的 failed 交付；其它失败不能借补授权翻绿。',
+    '门禁不放宽：增补只覆盖列出的 allowed_paths；清单外路径、forbiddenPaths 命中、验证命令失败或证据不完整仍然 failed。复验不改写任务相位或原失败历史，只更新最新 G2 审计。',
+    '追加指令最长 8000 码点；补授权理由最长 2000 码点；同一时刻只受理一条普通追加指令。',
+    '自循环任务不接普通追加；任务已受理停止时也不接（task_not_steerable）。',
+    '归属：两种操作都需要当前副本的活跃 driver 身份（driver_not_active）与副本归属（不在当前副本按 task_not_found 拒）。',
+    '错误：task_not_found / task_not_steerable / driver_not_active / invalid_arguments / internal_error（本进程没有对应执行环）。',
   ].join('\n'),
   inputSchema: {
     type: 'object',
@@ -1197,7 +1199,18 @@ export const taskSteerTool: ToolSpec = {
         type: 'string',
         minLength: 1,
         maxLength: MAX_TASK_STEER_INSTRUCTION_LEN,
-        description: `追加给这条任务的指令（一句话到一段话；trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点，超长拒收）。`,
+        description: `普通追加指令；与 allowed_paths 二选一。trim 后 1..${MAX_TASK_STEER_INSTRUCTION_LEN} 码点。`,
+      },
+      allowed_paths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1 },
+        description: 'G2 补授权路径；与 instruction 二选一。只增量合并，禁止绝对路径、..、反斜杠和 .git。',
+      },
+      reason: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 2000,
+        description: '补授权理由（allowed_paths 必填，会写进授权审计）；最长 2000 码点。',
       },
       by: {
         type: 'string',
@@ -1206,7 +1219,7 @@ export const taskSteerTool: ToolSpec = {
         description: '追加者标识（= 发起方 driver，会写进审计）；不含空白与控制字符，最长 100 字。',
       },
     },
-    required: ['task_id', 'instruction', 'by'],
+    required: ['task_id', 'by'],
     additionalProperties: false,
   },
   errors: [
@@ -1219,11 +1232,26 @@ export const taskSteerTool: ToolSpec = {
   readOnly: false,
   handler: async (args, host) => {
     const taskId = requireString(args, 'task_id');
-    const instruction = requireString(args, 'instruction');
+    const pathAuthorization = args.allowed_paths !== undefined || args.reason !== undefined;
+    const additionalPaths = optionalStringArray(args, 'allowed_paths');
     const by = requireString(args, 'by');
+    let reason: string | undefined;
+    if (pathAuthorization) {
+      if (args.instruction !== undefined) {
+        throw new McpToolError('invalid_arguments', 'instruction 与 allowed_paths 不能同时给出');
+      }
+      if (!additionalPaths || additionalPaths.length === 0) {
+        throw new McpToolError('invalid_arguments', 'allowed_paths 必须是非空 repo-relative 路径数组');
+      }
+      reason = requireString(args, 'reason');
+      if (countCodePoints(reason) > 2000) {
+        throw new McpToolError('invalid_arguments', '补授权理由最长 2000 码点');
+      }
+    }
+    const instruction = pathAuthorization ? '' : requireString(args, 'instruction');
 
     // 指令长度：码点上限（与 app 层那份**同一个常量** —— 不抄第二份）。
-    if (countCodePoints(instruction) > MAX_TASK_STEER_INSTRUCTION_LEN) {
+    if (!pathAuthorization && countCodePoints(instruction) > MAX_TASK_STEER_INSTRUCTION_LEN) {
       throw new McpToolError(
         'invalid_arguments',
         `追加指令最长 ${MAX_TASK_STEER_INSTRUCTION_LEN} 码点（本次 ${countCodePoints(instruction)} 码点）`,
@@ -1267,7 +1295,51 @@ export const taskSteerTool: ToolSpec = {
       });
     }
 
-    // ④ 执行现场：本进程没有执行环就**如实说清** —— 绝不"改个状态就算追加过了"。
+    // ④ 补授权与普通 steer 分路：前者不杀进程，只在同一工作区更新合同并复验 G2。
+    if (pathAuthorization) {
+      if (!host.authorizeTaskPaths) {
+        throw new McpToolError('internal_error', '本进程没有 G2 补授权执行环', {
+          hint: '补授权需要与任务存储及 worktree 登记处同进程的 gateway MCP 端点',
+        });
+      }
+      const outcome = await host.authorizeTaskPaths({
+        taskId,
+        allowedPaths: additionalPaths ?? [],
+        reason: reason ?? '',
+        by: driver,
+      });
+      if (!outcome.ok) {
+        if (outcome.code === 'not-found') {
+          throw new McpToolError('task_not_found', outcome.message);
+        }
+        if (outcome.code === 'invalid-paths') {
+          throw new McpToolError('invalid_arguments', outcome.message, {
+            hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
+          });
+        }
+        throw new McpToolError('task_not_steerable', outcome.message, {
+          retryable: false,
+          details: { code: outcome.code, reason: outcome.message },
+        });
+      }
+      return toToolResult({
+        ok: true,
+        data: {
+          taskId: outcome.taskId,
+          taskStatus: outcome.taskStatus,
+          addedPaths: outcome.addedPaths,
+          allowedPaths: outcome.allowedPaths,
+          forbiddenPaths: outcome.forbiddenPaths,
+          at: outcome.at,
+          auditPath: outcome.auditPath,
+          workspace: outcome.workspace,
+          g2: outcome.g2,
+          poll: { tool: 'stratix_task_status', args: { task_id: outcome.taskId } },
+        },
+      });
+    }
+
+    // ⑤ 普通追加的执行现场：本进程没有执行环就**如实说清**。
     if (!host.steerTask) {
       throw new McpToolError('internal_error', '本进程没有任务执行环，无法给在跑的任务追加指令', {
         hint: '追加指令需要与执行环同进程（MCP 与 service 同进程时可用）',

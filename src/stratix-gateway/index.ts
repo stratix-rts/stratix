@@ -115,6 +115,7 @@ import {
   captureTaskEngineBuildEvidence,
   withTaskEngineBuildEvidence,
 } from './service/task-engine-build-evidence';
+import { createTaskPathAuthorizationService } from './service/task-path-authorization';
 
 
 
@@ -568,6 +569,11 @@ export async function startGatewayService(
     logger: (line) => console.log(line),
     goalRounds: goalService.pumpHooks,
   });
+  const taskPathAuthorization = createTaskPathAuthorizationService({
+    dataDir,
+    store: service.store,
+    persistTask: (snapshot) => serviceStorage.persistTask(taskEventToRecord(snapshot)),
+  });
   const mcpHost = createCoreMcpHost({
     store: service.store,
     taskResults,
@@ -600,6 +606,7 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   公共端点挂上 —— 外部 driver 从这里给在跑的任务追加一条指令。
     ...(steerTask ? { steerTask } : {}),
+    authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });
@@ -637,6 +644,7 @@ export async function startGatewayService(
     // 运行中追加指令口（mission_1797008960193_18 S3 · mission_1797015750171_1 R2）：
     //   副驾端点一并挂上（与 stopTask 同款）—— 数据面保持同一份，将来开白名单不必再补接线。
     ...(steerTask ? { steerTask } : {}),
+    authorizeTaskPaths: (input) => taskPathAuthorization.authorize(input),
     ...(pullClaims ? pullClaims : {}),
     ...(atlasMcp ? { atlas: atlasMcp } : {}),
   });

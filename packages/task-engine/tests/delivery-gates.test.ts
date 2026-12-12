@@ -2,6 +2,7 @@ import {
   auditTaskWriteScope,
   normalizeRepoRelativePath,
   normalizeTaskDeliveryContract,
+  supplementTaskAllowedPaths,
 } from '@stratix/task-engine';
 
 describe('G1 delivery contract', () => {
@@ -32,6 +33,42 @@ describe('G1 delivery contract', () => {
     'rejects invalid repo-relative path %s',
     (candidate) => expect(() => normalizeRepoRelativePath(candidate)).toThrow(),
   );
+});
+
+describe('G2 allowedPaths supplement', () => {
+  const contract = {
+    allowedPaths: ['src/app'],
+    forbiddenPaths: ['src/app/blocked.ts'],
+    verificationCommands: ['npm test'],
+  };
+
+  it('normalizes and incrementally merges paths without removing existing entries', () => {
+    expect(supplementTaskAllowedPaths(contract, [' src/shared/ ', 'src/app', 'src/shared']))
+      .toEqual({
+        contract: {
+          allowedPaths: ['src/app', 'src/shared'],
+          forbiddenPaths: ['src/app/blocked.ts'],
+          verificationCommands: ['npm test'],
+        },
+        addedPaths: ['src/shared'],
+      });
+  });
+
+  it('rejects an empty supplement and invalid paths before changing the contract', () => {
+    expect(() => supplementTaskAllowedPaths(contract, [])).toThrow('allowed_paths');
+    expect(() => supplementTaskAllowedPaths(contract, ['../escape'])).toThrow('路径');
+    expect(contract).toEqual({
+      allowedPaths: ['src/app'],
+      forbiddenPaths: ['src/app/blocked.ts'],
+      verificationCommands: ['npm test'],
+    });
+  });
+
+  it('does not let a supplement override forbidden paths', () => {
+    const { contract: supplemented } = supplementTaskAllowedPaths(contract, ['src']);
+    expect(auditTaskWriteScope(['src/app/blocked.ts', 'src/shared/new.ts'], supplemented))
+      .toMatchObject({ status: 'failed', violations: ['src/app/blocked.ts'] });
+  });
 });
 
 describe('G2 write scope audit', () => {
