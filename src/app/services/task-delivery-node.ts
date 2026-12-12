@@ -12,7 +12,31 @@ import {
   type TaskDeliveryReview,
   type TaskDeliveryVerificationRecord,
 } from './task-delivery';
+import {
+  isTypeCouplingSweepSkipped,
+  planTypeCouplingSweep,
+} from './task-delivery-coupling';
 import { resolveTaskExecutionEnv, type TaskExecutionEnvironment } from './task-execution-environment';
+
+/**
+ * 本地扩展（不改 packages/task-engine 里的 `TaskDeliveryVerificationRecord` —— 该目录不在本单允许写入范围）：
+ * 合同验证记录不带 `kind`（缺省即 'contract'，向后兼容，空追加时 audit 字面与既有输出完全一致）；
+ * 类型耦合扫追加的记录显式带 `kind: 'type-coupling-sweep'`。
+ */
+type TaskDeliveryVerificationRecordWithKind = TaskDeliveryVerificationRecord & {
+  readonly kind?: 'contract' | 'type-coupling-sweep';
+};
+
+/** 类型耦合扫在审计里的留痕字段；仅在「确有追加」或「扫描被放弃」时出现，空选择不写（形状不变）。 */
+type TaskDeliveryAuditWithTypeCouplingSweep = TaskDeliveryAudit & {
+  readonly typeCouplingSweep?: {
+    readonly status: 'appended' | 'skipped';
+    readonly suites: readonly string[];
+    readonly truncated: boolean;
+    readonly durationMs: number;
+    readonly skipReason?: string;
+  };
+};
 
 interface ProcessError extends Error {
   readonly code?: number | string | null;
@@ -67,6 +91,45 @@ function boundedOutput(text: string, limit: number): { text: string; truncated: 
   };
 }
 
+function runVerificationCommand(
+  command: string,
+  cwd: string,
+  env: ReturnType<typeof resolveTaskExecutionEnv>,
+  timeoutMs: number,
+  maxBuffer: number,
+  maxOutputChars: number,
+): Promise<TaskDeliveryVerificationRecordWithKind> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    exec(command, {
+      cwd,
+      env,
+      timeout: timeoutMs,
+      maxBuffer,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (error: ProcessError | null, stdout, stderr) => {
+      const timedOut = error?.killed === true || error?.signal === 'SIGTERM';
+      const exitCode = error
+        ? typeof error.code === 'number' ? error.code : error.killed || error.signal ? -1 : 127
+        : 0;
+      const boundedStdout = boundedOutput(stdout, maxOutputChars);
+      const boundedStderr = boundedOutput(stderr, maxOutputChars);
+      resolve({
+        command,
+        cwd,
+        exitCode,
+        timedOut,
+        durationMs: Date.now() - started,
+        stdout: boundedStdout.text,
+        stderr: boundedStderr.text,
+        ...(boundedStdout.truncated ? { stdoutTruncated: true } : {}),
+        ...(boundedStderr.truncated ? { stderrTruncated: true } : {}),
+      });
+    });
+  });
+}
+
 async function hasNodeModulesSymlink(cwd: string): Promise<boolean> {
   try {
     return (await fs.lstat(path.join(cwd, 'node_modules'))).isSymbolicLink();
@@ -116,38 +179,16 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       return { status: 'failed', failureCode: audit.failureCode, auditPath: input.auditPath, audit };
     }
 
-    const verification: TaskDeliveryVerificationRecord[] = [];
+    const verification: TaskDeliveryVerificationRecordWithKind[] = [];
     for (const command of contract.verificationCommands) {
-      const started = Date.now();
-      const record = await new Promise<TaskDeliveryVerificationRecord>((resolve) => {
-        exec(command, {
-          cwd: input.cwd,
-          env: resolveTaskExecutionEnv(process.env, input.executionEnvironment),
-          timeout: timeoutMs,
-          maxBuffer,
-          windowsHide: true,
-          encoding: 'utf8',
-        }, (error: ProcessError | null, stdout, stderr) => {
-          const timedOut = error?.killed === true || error?.signal === 'SIGTERM';
-          const exitCode = error
-            ? typeof error.code === 'number' ? error.code : error.killed || error.signal ? -1 : 127
-            : 0;
-          const boundedStdout = boundedOutput(stdout, maxOutputChars);
-          const boundedStderr = boundedOutput(stderr, maxOutputChars);
-          resolve({
-            command,
-            cwd: input.cwd,
-            exitCode,
-            timedOut,
-            durationMs: Date.now() - started,
-            stdout: boundedStdout.text,
-            stderr: boundedStderr.text,
-            ...(boundedStdout.truncated ? { stdoutTruncated: true } : {}),
-            ...(boundedStderr.truncated ? { stderrTruncated: true } : {}),
-          });
-        });
-      });
-      verification.push(record);
+      verification.push(await runVerificationCommand(
+        command,
+        input.cwd,
+        resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+        timeoutMs,
+        maxBuffer,
+        maxOutputChars,
+      ));
     }
 
     const baseCommit = input.baseCommit;
@@ -179,7 +220,46 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
     ) failureCode = 'verification_failed';
     else if (evidenceError) failureCode = 'delivery_evidence_incomplete';
 
-    const audit: TaskDeliveryAudit = {
+    // ── 类型耦合扫（mission_1797113821059_71 · G2 增补）───────────────────────────────
+    // 触发条件：合同内全部验证命令通过且写入范围无违例（failureCode === null）。
+    // 合同命令只要有一个红（或写入范围违例 / 证据缺失），这里直接跳过 —— 失败路径与增补前逐字节一致。
+    // 聚合命令红了同样判 verification_failed：追加集本身就是验证集的一部分；
+    // 它的记录带 kind: 'type-coupling-sweep'，父会话据此与合同命令区分。
+    let typeCouplingSweep: TaskDeliveryAuditWithTypeCouplingSweep['typeCouplingSweep'];
+    if (failureCode === null) {
+      const plan = await planTypeCouplingSweep(changes, input.cwd);
+      if (isTypeCouplingSweepSkipped(plan)) {
+        // 扫描超预算 / 读目录异常：如实留痕 skipped，不判失败（任务口径：放弃追加 ≠ 失败）。
+        typeCouplingSweep = {
+          status: 'skipped',
+          suites: [],
+          truncated: false,
+          durationMs: plan.durationMs,
+          skipReason: plan.skipReason,
+        };
+      } else if (plan.suites.length > 0) {
+        const suites = [...plan.suites];
+        const command = `npx jest ${suites.join(' ')} --silent`;
+        const record = await runVerificationCommand(
+          command,
+          input.cwd,
+          resolveTaskExecutionEnv(process.env, input.executionEnvironment),
+          timeoutMs,
+          maxBuffer,
+          maxOutputChars,
+        );
+        verification.push({ ...record, kind: 'type-coupling-sweep' });
+        typeCouplingSweep = {
+          status: 'appended',
+          suites,
+          truncated: plan.truncated,
+          durationMs: plan.durationMs,
+        };
+        if (record.exitCode !== 0 || record.timedOut) failureCode = 'verification_failed';
+      }
+    }
+
+    const audit: TaskDeliveryAuditWithTypeCouplingSweep = {
       version: 1,
       taskId: input.taskId,
       status: failureCode ? 'failed' : 'passed',
@@ -194,6 +274,7 @@ export function createNodeTaskDeliveryReviewer(options: NodeTaskDeliveryOptions 
       startedAt,
       endedAt: new Date().toISOString(),
       ...(evidenceError ? { evidenceError } : {}),
+      ...(typeCouplingSweep ? { typeCouplingSweep } : {}),
     };
     try {
       await atomicWriteJson(input.auditPath, audit);
