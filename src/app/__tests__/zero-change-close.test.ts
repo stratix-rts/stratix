@@ -134,7 +134,9 @@ function makeHarness(options: HarnessOptions) {
       missionReports.push(record);
       if (!record.missionId) return;
       if (record.status === 'completed') missionManager.settleMission(record.missionId);
-      else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
+      else if (record.status === 'failed') {
+        missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+      }
     },
     onMissionInfrastructureFailure: (record) => heldReports.push(record),
     workspaceLifecycle,

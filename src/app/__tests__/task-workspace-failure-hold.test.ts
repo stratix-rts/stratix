@@ -4,7 +4,7 @@
  * 输出：jest 断言。
  * 禁止事项：
  *   1. 不 mock 状态机 —— 任务相位、失败分类码、编组任务相位都要真过一遍；
- *   2. 不放宽既有口径 —— 普通 worker 失败仍必须照旧走 onMissionSettled（中止编组任务）。
+ *   2. 普通 worker 失败仍走 onMissionSettled，由 noteTaskFailure 记检查点并保持 running。
  */
 
 import { resetBus } from '../../core/bus';
@@ -124,7 +124,9 @@ function makeHarness(options: {
     onMissionSettled: (record) => {
       if (!record.missionId) return;
       if (record.status === 'completed') missionManager.settleMission(record.missionId);
-      else if (record.status === 'failed') missionManager.cancelMission(record.missionId);
+      else if (record.status === 'failed') {
+        missionManager.noteTaskFailure(record.missionId, record.id, record.output);
+      }
     },
     onMissionInfrastructureFailure: (record) => infraFailures.push(record),
     pushNotice: (notice) => {
@@ -168,7 +170,7 @@ describe('工作区创建失败 ⇒ 编组任务不被连带取消（task_179709
     expect(h.notices.some((text) => text.includes('不连带中止'))).toBe(true);
   });
 
-  it('防回归：普通 worker 失败仍照旧中止编组任务（failed → cancelled）', async () => {
+  it('普通 worker 失败走 onMissionSettled：保持 running + 失败检查点（mission_1796617843257_126）', async () => {
     const h = makeHarness({ prepareFails: false });
     const task = h.manager.assignTask({
       characterId: CHARACTER.id,
@@ -180,9 +182,11 @@ describe('工作区创建失败 ⇒ 编组任务不被连带取消（task_179709
     await flush();
 
     const stored = h.store.getState().tasks!.find((item) => item.id === task!.id);
+    const mission = h.store.getState().missions?.[0];
     expect(stored?.status).toBe('failed');
-    // 普通失败 ⇒ 走 onMissionSettled ⇒ 编组任务被中止（既有口径逐字不变）。
     expect(h.infraFailures).toHaveLength(0);
-    expect(h.store.getState().missions?.[0]?.phase).toBe('cancelled');
+    expect(mission?.phase).toBe('running');
+    expect(mission?.checkpoints?.[0].note).toContain(task!.id);
+    expect(mission?.checkpoints?.[0].note).toContain('worker 崩了');
   });
 });

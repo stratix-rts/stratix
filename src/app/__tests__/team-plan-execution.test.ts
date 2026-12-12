@@ -151,9 +151,9 @@ function makeHarness(overrides: HarnessOptions = {}) {
     onMissionSettled: (record) => {
       settledMissions.push(record);
       if (!record.missionId) return;
-      // @since task_1797009318241_10：completed 只落待复核（awaiting_review），关单是显式动作。
+      // completed 落待复核；failed 记检查点并保持 running（mission_1796617843257_126）。
       if (record.status === 'completed') missions.settleMission(record.missionId);
-      else missions.cancelMission(record.missionId);
+      else missions.noteTaskFailure(record.missionId, record.id, record.output);
     },
     ...(sessions ? { sessions } : {}),
     cwdProvider: () => '/real/project',

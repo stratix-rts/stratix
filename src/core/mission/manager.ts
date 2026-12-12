@@ -71,6 +71,7 @@ import {
   findMissingDependencies,
   isTerminalPhase,
   materializeMissionDecomposition,
+  noteMissionTaskFailure,
   renameMission,
   shortMissionId,
   validateMissionDecomposition,
@@ -203,6 +204,12 @@ export interface MissionManager {
    * 关单只走 completeMission（显式）。
    */
   settleMission(missionId: string): MissionView | null;
+  /**
+   * 角色任务失败检查点（@since mission_1796617843257_126）：仅 running 编组任务可记账，
+   * 追加含角色任务 id 与失败原因的检查点，编组任务保持 running。
+   * 返回 null = 编组任务不存在或不在 running；拒绝通过 onRejection 上报并发出 warn Notice，不抛异常。
+   */
+  noteTaskFailure(missionId: string, taskId: string, reason: string): MissionView | null;
   /**
    * awaiting_review → running：返修回路（@since task_1797009318241_10）——
    * 同一条编组任务继续派返修任务时拉回在办，**不取消不重建**。
@@ -517,6 +524,35 @@ class Manager implements MissionManager {
       'mission.settle',
       missionId
     );
+  }
+
+  noteTaskFailure(missionId: string, taskId: string, reason: string): MissionView | null {
+    const outcome: { mission?: MissionView } = {};
+    this.store.setState((state) => {
+      const index = state.missions.findIndex((mission) => mission.id === missionId);
+      if (index < 0) return state;
+      const step = noteMissionTaskFailure(state.missions[index], taskId, reason, this.now());
+      if (step.error || !step.changed) return state;
+      const missions = state.missions.slice();
+      missions[index] = step.next;
+      outcome.mission = step.next;
+      return { ...state, missions };
+    });
+    if (!outcome.mission) {
+      const current = this.store.getState().missions.find((mission) => mission.id === missionId);
+      this.reportRejection(
+        'mission.note-task-failure',
+        current ? 'illegal-transition' : 'not-found',
+        missionId
+      );
+      this.notify(
+        'warn',
+        current
+          ? `角色任务 ${taskId} 的失败检查点未记：编组任务「${current.title}」处于 ${current.phase}，仅 running 可记账`
+          : `角色任务 ${taskId} 的失败检查点未记：编组任务 ${missionId} 不存在`
+      );
+    }
+    return outcome.mission ?? null;
   }
 
   /**
