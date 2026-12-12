@@ -60,8 +60,10 @@ import {
   footPulseRadius,
   mixColorT,
   queuedBadgeBackdrop,
+  queuedBadgeFontSize,
   queuedBadgeLabel,
   queuedBadgeOffset,
+  queuedBadgeTwoCharText,
   shouldShowQueuedBadge,
   type InteractionFxStyle,
   type MoveRippleStyle,
@@ -125,14 +127,19 @@ export interface QueuedBadgeEntry {
   readonly queuedCount: number | null;
 }
 
-/** 一枚待办徽标的显示节点（task_223 / S5）：底衬（圆 / 胶囊）+ 居中数字，同装一个容器跟位。无动画。 */
+/** 一枚待办徽标的显示节点（task_223 / S5）：底衬（圆）+ 居中数字，同装一个容器跟位。无动画。 */
 interface QueuedBadgeNode {
   readonly container: Phaser.GameObjects.Container;
   readonly graphic: Phaser.GameObjects.Graphics;
   readonly text: Phaser.GameObjects.Text;
   /**
-   * 此刻画在 graphic 上的底衬形状（task_223 / S5 R3）。可写：文案在「单数字 ↔ 9+」之间跨过形状时
-   * 原地重画底衬并改记这里 —— 容器 / graphic / text 三个显示对象始终是同一批，不新建。
+   * 此刻的语义文案（「2」/「9+」，不带换行）。task_1797104160370_10：text.text 存的是
+   * 拆行后的显示串（「9\n+」），不能当对账键 —— 「9+」→「9+」要用语义 label 判等才不会重写。
+   */
+  label: string;
+  /**
+   * 此刻画在 graphic 上的底衬形状。task_1797104160370_10 / S5 R3 复审收敛为单形状族：
+   * 恒为圆，字段保留（fake 断言仍走这里），「圆 ↔ 胶囊」的分叉已删。
    */
   backdrop: QueuedBadgeBackdrop;
 }
@@ -276,17 +283,17 @@ export class TaskFxLayer {
       if (!node) {
         node = this.createQueuedBadgeNode(label);
         this.queuedBadges.set(entry.unitId, node);
-      } else if (node.text.text !== label) {
-        // 底衬形状跟着文案的字符数走（task_223 / S5 R3）：
-        //   - 形状没变（单数字 ↔ 单数字、9+ ↔ 9+）⇒ 只换文字；
-        //   - 形状变了（圆 ↔ 胶囊）⇒ 同一个 graphic 上 clear() 后重画 —— 不新建 container / graphic / text。
-        const backdrop = queuedBadgeBackdrop(label);
-        if (backdrop.kind !== node.backdrop.kind) {
-          node.graphic.clear();
-          this.drawQueuedBadgeBackdrop(node.graphic, backdrop);
-          node.backdrop = backdrop;
+      } else if (node.label !== label) {
+        // 底衬只有圆（task_1797104160370_10 / S5 R3 复审：单形状族），原地换文案只剩两件事：
+        // 字号跟着文案走（单数字原字号、「9+」缩放字号）+ 双字符拆两行；底衬不重画，也没有 clear() 分叉。
+        // why 对账键用 node.label（语义文案）而不是 text.text：text 存的是拆行后的显示串（「9\n+」），
+        //   拿它跟 label 判等会让「9+」→「9+」每次都重写一遍文字。
+        const fontSize = queuedBadgeFontSize(label);
+        if (node.text.style.fontSize !== `${fontSize}px`) {
+          node.text.setFontSize(fontSize);
         }
-        node.text.setText(label);
+        node.text.setText(queuedBadgeTwoCharText(label));
+        node.label = label;
       }
       this.placeQueuedBadge(node, object.position);
     }
@@ -299,7 +306,8 @@ export class TaskFxLayer {
   }
 
   /**
-   * 建一枚徽标节点：底衬（单数字 = 圆，「9+」= 胶囊）+ 居中数字；深度与头顶任务浮标同一档（照 createNode：depth 5）。
+   * 建一枚徽标节点：底衬（圆，task_1797104160370_10 / S5 R3 复审：单形状族）+ 居中数字；
+   * 「9+」的字号按 queuedBadgeFontSize 缩小（圆不变）；深度与头顶任务浮标同一档（照 createNode：depth 5）。
    */
   private createQueuedBadgeNode(label: string): QueuedBadgeNode {
     const style = QUEUED_BADGE_STYLE;
@@ -307,9 +315,9 @@ export class TaskFxLayer {
     const graphic = this.scene.add.graphics();
     this.drawQueuedBadgeBackdrop(graphic, backdrop);
     const text = this.scene.add
-      .text(0, 0, label, {
+      .text(0, 0, queuedBadgeTwoCharText(label), {
         fontFamily: style.fontFamily,
-        fontSize: `${style.fontSize}px`,
+        fontSize: `${queuedBadgeFontSize(label)}px`,
         color: style.textColor,
       })
       .setOrigin(0.5, 0.5);
@@ -317,33 +325,24 @@ export class TaskFxLayer {
     // 名字与头顶浮标（'task-fx'）区分开：按名查找时不会把它当成相位浮标。
     container.setName('task-queued-badge');
     container.setDepth(5);
-    return { container, graphic, text, backdrop };
+    return { container, graphic, text, label, backdrop };
   }
 
   /**
-   * 画徽标底衬（task_223 / S5 R3）：圆（单数字）或胶囊（「9+」），图形中心 = 容器原点。
-   * 只往 graphic 上画、不清不建 —— 建节点与原地重画共用这一处，两种形状的取色不会分叉。
+   * 画徽标底衬（task_1797104160370_10 / S5 R3 复审：单形状族 = 圆），图形中心 = 容器原点。
+   * 只往 graphic 上画、不清不建 —— 建节点与原地重画共用这一处，取色口径不分叉。
    */
   private drawQueuedBadgeBackdrop(graphic: Phaser.GameObjects.Graphics, backdrop: QueuedBadgeBackdrop): void {
     const style = QUEUED_BADGE_STYLE;
     // 底衬：压住任意底色，数字在草地 / 暗板上都可读（同 ✓/! 浮标的底衬口径）。
     graphic.fillStyle(style.backdropColor, style.backdropAlpha);
-    if (backdrop.kind === 'circle') {
-      graphic.fillCircle(0, 0, backdrop.radius);
-      return;
-    }
-    graphic.fillRoundedRect(
-      -backdrop.width / 2,
-      -backdrop.height / 2,
-      backdrop.width,
-      backdrop.height,
-      backdrop.radius,
-    );
+    graphic.fillCircle(0, 0, backdrop.radius);
   }
 
   /**
    * 徽标落点 = 单位锚点 + 样式偏移（右下方；避开头顶浮标与名签）。
-   * 胶囊比圆宽，中心按 queuedBadgeOffset 右移 —— 左缘不动，宽出来的部分不往单位身上长。
+   * 底衬只有圆（task_1797104160370_10 / S5 R3 复审：单形状族），圆心恒为同一偏移 ——
+   * 徽标到单位身体轮廓的贴身距离恒为 QUEUED_BADGE_GAP（≈ −0.20，轻微压边），与条数无关。
    */
   private placeQueuedBadge(node: QueuedBadgeNode, position: Point): void {
     const offset = queuedBadgeOffset(node.backdrop);

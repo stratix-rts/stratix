@@ -40,7 +40,14 @@ import type { CharacterTask, Point, UnitStatus } from '../../core/types';
 import type { SpriteFxKind } from '../appearance/fx-atlas';
 import { INTERACTION_FX_METRICS, WORLD_PALETTE } from '../theme';
 
+import { UNIT_HIT_RADIUS } from './unit-object';
 import { NAMETAG_STYLE } from './unit-presence';
+
+/**
+ * 单位身体的可视半径：unit-layer.ts 的模块内常量 UNIT_RADIUS = UNIT_HIT_RADIUS × 0.8（不导出，
+ * 本文件按同一公式从导出的 UNIT_HIT_RADIUS 推导 —— 徽标贴身距离的口径以它为准）。
+ */
+const UNIT_BODY_RADIUS = UNIT_HIT_RADIUS * 0.8;
 
 // ============================================================================
 // 样式常量（变体钩子：全部可调参数集中一处）
@@ -537,7 +544,7 @@ export function flowFadeAlpha(progress: number, fadeRatio: number): number {
 export interface QueuedBadgeStyle {
   /**
    * 徽标圆心相对单位锚点的偏移（世界像素）：右下方，避开头顶浮标与名签。
-   * 胶囊（「9+」）的中心在此基础上右移（见 queuedBadgeOffset）：左缘不动，不靠近单位身体。
+   * 徽标只有一种底衬（圆，task_223 R3 复审收敛为单形状族），圆心恒在此处。
    */
   readonly offsetX: number;
   readonly offsetY: number;
@@ -555,19 +562,23 @@ export interface QueuedBadgeStyle {
    */
   readonly backdropAlpha: number;
   /**
-   * 两位文案（「9+」）用的胶囊：宽 / 高 / 圆角（取值 22 / 14 / 7）。单数字仍用半径 radius 的圆。
-   * why 胶囊：强视觉模型看图指出「9+」两个字挤在直径 14 的圆里 —— 左右各只剩约 1 个游戏像素。
-   * 高 = 圆直径 ⇒ 数字不用挪，竖直方向的占位（y ∈ [11, 25]）也不变。
+   * 双字符文案（「9+」）在圆内的字号缩放系数（task_223 R3 复审：单形状族）。
+   * 「9+」仍用半径 radius 的圆，只是文字缩到 fontSize × fontScaleTwoChar（10 × 0.6 = 6px），
+   * 字符串用 queuedBadgeTwoCharText 拆成两行（9 上 + 下），圆内宽高双方向都装得下 ——
+   * 字号再往上探就出圆（探针实测 0.75 已压边），故取 0.6 留出安全边。
    */
-  readonly pillWidth: number;
-  readonly pillHeight: number;
-  readonly pillRadius: number;
+  readonly fontScaleTwoChar: number;
 }
 
 /**
  * 待办徽标默认样式（设计稿 §2.3 的数字：右下方 +14 / +18、半径 7、10px）。
  * 徽标不随单位状态改色（failed 的红留给头顶的 ! —— 徽标只报「排着几条」，不抢读）。
- * R3（task_223）：底衬 α0.6 → 0.85（网格线透出）；「9+」改用胶囊 22 × 14、圆角 7（挤在圆里）。
+ * R3（task_223）：底衬 α0.6 → 0.85（网格线透出）；「9+」曾用胶囊 22 × 14（R3 复审收敛回单圆，见下）。
+ * R3 复审（2026-12-13，task_1797104160370_10）：形状族收敛为**只有圆** ——
+ *   复审看图指出「9+」胶囊与单数字圆两种形状同屏混用（形状族不统一），且胶囊的矩形包围盒
+ *   对单位身体咬边更深（探针：圆贴身距离 −0.20；胶囊包围盒角点 √(7²+11²)−16 ≈ −2.96）。
+ *   收敛后全条数共用同一个圆心 (+14, +18) 与半径 7 ⇒ 贴身距离恒为 QUEUED_BADGE_GAP ≈ −0.20；
+ *   「9+」的文字以 0.6 缩放字号拆两行（9 / +）放进同一个圆，不另设形状。
  */
 export const QUEUED_BADGE_STYLE: QueuedBadgeStyle = Object.freeze({
   offsetX: 14,
@@ -578,10 +589,23 @@ export const QUEUED_BADGE_STYLE: QueuedBadgeStyle = Object.freeze({
   textColor: NAMETAG_STYLE.nameColor,
   backdropColor: WORLD_PALETTE.background,
   backdropAlpha: 0.85,
-  pillWidth: 22,
-  pillHeight: 14,
-  pillRadius: 7,
+  fontScaleTwoChar: 0.6,
 });
+
+/**
+ * 徽标底衬到单位身体轮廓的贴身距离（task_1797104160370_10 / S5 R3 复审）：
+ *   gap = ‖(offsetX, offsetY)‖ − UNIT_BODY_RADIUS − radius = √(14² + 18²) − 16 − 7 ≈ −0.20 px。
+ * 一处定义、处处引用：形状族收敛后三种文案（1 / 2 / 9+）的底衬形状与圆心完全一致，
+ * gap 由本常量唯一给出（负值 = 轻微压边，是设计稿「贴着身体右下」的原意，非缺陷）。
+ */
+export const QUEUED_BADGE_GAP = Math.hypot(QUEUED_BADGE_STYLE.offsetX, QUEUED_BADGE_STYLE.offsetY) -
+  UNIT_BODY_RADIUS -
+  QUEUED_BADGE_STYLE.radius;
+
+/** 双字符文案（「9+」）在圆内的字号：10 × 0.6 = 6px（探针：0.75 起文字出圆）。 */
+export const QUEUED_BADGE_TWO_CHAR_FONT_SIZE = Math.round(
+  QUEUED_BADGE_STYLE.fontSize * QUEUED_BADGE_STYLE.fontScaleTwoChar,
+);
 
 /**
  * 徽标文案（task_223 / S5）：0 条 / 未知 ⇒ 不画（null）；1–9 ⇒ 数字；超过 9 ⇒ 「9+」。
@@ -609,26 +633,39 @@ export function shouldShowQueuedBadge(
   return queuedBadgeLabel(unit.queuedCount) !== null;
 }
 
-/** 徽标底衬的形状（task_223 / S5 R3）：单字符 = 圆；两个及以上字符（「9+」）= 胶囊。 */
-export type QueuedBadgeBackdrop =
-  | { readonly kind: 'circle'; readonly radius: number }
-  | { readonly kind: 'pill'; readonly width: number; readonly height: number; readonly radius: number };
+/**
+ * 徽标底衬的形状（task_1797104160370_10 / S5 R3 复审收敛）：只有圆一种 ——
+ * 1–9 与「9+」共用圆心 (+14, +18)、半径 radius，形状族不再随文案长度分裂。
+ */
+export type QueuedBadgeBackdrop = { readonly kind: 'circle'; readonly radius: number };
 
-/** 按文案定底衬形状（纯函数）。 */
-export function queuedBadgeBackdrop(label: string): QueuedBadgeBackdrop {
-  const style = QUEUED_BADGE_STYLE;
-  // 按码点数（[...label]），不按 UTF-16 码元：文案来自 queuedBadgeLabel，只有 ASCII 数字与「+」，两种数法一致。
-  if ([...label].length <= 1) return { kind: 'circle', radius: style.radius };
-  return { kind: 'pill', width: style.pillWidth, height: style.pillHeight, radius: style.pillRadius };
+/** 按文案定底衬形状（纯函数）。形状只看半径，与文案长度无关（单形状族）。 */
+export function queuedBadgeBackdrop(_label: string): QueuedBadgeBackdrop {
+  return { kind: 'circle', radius: QUEUED_BADGE_STYLE.radius };
 }
 
 /**
- * 徽标中心相对单位锚点的偏移（task_223 / S5 R3）：胶囊比圆宽出的部分全部长在右侧 ——
- * 左缘位置不变（不靠近单位身体）。
+ * 徽标中心相对单位锚点的偏移（task_1797104160370_10 / S5 R3 复审收敛）：
+ * 底衬只有圆，圆心恒为 (offsetX, offsetY) —— 与文案长度无关。
  */
-export function queuedBadgeOffset(backdrop: QueuedBadgeBackdrop): { readonly x: number; readonly y: number } {
-  const style = QUEUED_BADGE_STYLE;
-  if (backdrop.kind === 'circle') return { x: style.offsetX, y: style.offsetY };
-  // 左缘 = offsetX − radius（圆的左缘）；胶囊中心 = 左缘 + 胶囊宽 / 2 = offsetX + (胶囊宽 − 圆直径) / 2。
-  return { x: style.offsetX + (backdrop.width - 2 * style.radius) / 2, y: style.offsetY };
+export function queuedBadgeOffset(_backdrop: QueuedBadgeBackdrop): { readonly x: number; readonly y: number } {
+  return { x: QUEUED_BADGE_STYLE.offsetX, y: QUEUED_BADGE_STYLE.offsetY };
+}
+
+/**
+ * 双字符文案（「9+」）在圆内的文字内容：拆成两行（9 在上、+ 在下）。
+ * why 两行：缩放后 6px 的「9+」横排宽 ≈ 7.2px，加内边距在直径 14 的圆里横向放不下；
+ * 拆两行后每行只有 1 个字符，宽高双方向都进圆（探针实测）。
+ */
+export function queuedBadgeTwoCharText(label: string): string {
+  return [...label].join('\n');
+}
+
+/**
+ * 圆内文字的字号（task_1797104160370_10）：单字符原字号；「9+」缩放到
+ * QUEUED_BADGE_TWO_CHAR_FONT_SIZE（探针：0.75 起文字出圆，0.6 有安全边）。
+ */
+export function queuedBadgeFontSize(label: string): number {
+  if ([...label].length <= 1) return QUEUED_BADGE_STYLE.fontSize;
+  return QUEUED_BADGE_TWO_CHAR_FONT_SIZE;
 }

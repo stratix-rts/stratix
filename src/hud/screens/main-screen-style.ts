@@ -223,6 +223,14 @@ export const MAIN_SCREEN_STYLE = `
     color: var(--srf-text-muted);
     font-size: var(--srf-font-size-caption);
     white-space: nowrap;
+    /* 右锚吸到操作簇（@since task_1797104160370_10 / S8a）：auto margin 从 .hud-actions
+       挪到胶囊上。S8a 把胶囊缩成「N 会话 + 徽标」后，旧布局（actions margin-left:auto）
+       把自由空间全部堆在「胶囊 ↔ 按钮」之间 —— 胶囊越短缝越宽（M4 batchB 复审扣分项：
+       「空隙全部堆在右侧 … 顶栏视觉重心左偏」）。现在自由空间全被推到胶囊**左侧**
+       （任务文案与胶囊之间），胶囊右缘 → .hud-actions 首个按钮（项目抽屉开关）左缘的距离
+       恒等于顶栏自身的 gap —— var(--srf-space-room)，即**一个间距 token**；
+       无论 .hud-task 吃没吃到 max-width:48% 的上限，这段距离都不随胶囊宽度漂移。 */
+    margin-left: auto;
   }
   .hud-capsule-item { display: inline-flex; align-items: baseline; gap: var(--srf-spacing-xxs); }
   .hud-capsule-value {
@@ -237,7 +245,9 @@ export const MAIN_SCREEN_STYLE = `
     align-items: center;
     flex-wrap: wrap;
     gap: var(--srf-spacing-sm);
-    margin-left: auto;
+    /* 右锚改由 .hud-capsule 承担（@since task_1797104160370_10 / S8a）：胶囊 margin-left:auto
+       把自由空间收进「文案 ↔ 胶囊」之间，这里不再另推 —— 胶囊与按钮簇之间只剩顶栏 gap
+       （一个间距 token）。见 .hud-capsule 注释。 */
   }
   .hud-notice-badge {
     min-width: 18px;

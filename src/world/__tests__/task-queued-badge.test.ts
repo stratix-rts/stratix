@@ -2,8 +2,9 @@
  * 单测：单位身旁待办徽标的显示层（world/objects/task-fx-layer.ts · syncQueuedBadges，task_223 / S5）。
  * 覆盖：
  *   - 对账四件事：建节点 / 换文案 / 跟位 / 回收（A 有 B 无 · 2 → 12 → 0 · 总览态 · 离线 · 条数未知）；
- *   - 底衬形状随文案（task_223 / S5 R3）：单数字 = 圆、「9+」= 胶囊；跨形状在原 graphic 上重画、不新建节点，
- *     同形状只换文字；胶囊中心右移到 +18（左缘与圆齐平）；
+ *   - 单形状族（task_1797104160370_10 / S5 R3 复审）：一切文案都是同一个圆（圆心 +14/+18、半径 7）——
+ *     「9+」不再变胶囊，靠字号缩到 6px + 拆两行进圆；同文案重复 sync 不重画、不重写、不挪位；
+ *     跨文案也不需要 clear（底衬从不改形状），只有字号变化时 setFontSize 一次；
  *   - 与头顶相位浮标分账：两套生命周期，互不顶替、互不混账；
  *   - sync() 让徽标跟位、单位离场即收；destroy() 之后不抛不建；
  *   - 接缝：S3 的 AtlasUnitSummary.queuedTaskCount 原样画到徽标上。
@@ -20,7 +21,7 @@ import type Phaser from 'phaser';
 import type { AtlasUnitStatus } from '../../core/project/atlas-projection';
 import { summarizeAtlasUnits } from '../../core/project/atlas-projection';
 import type { CharacterTask, UnitView } from '../../core/types';
-import { QUEUED_BADGE_STYLE, TaskFxBoard } from '../objects/task-fx';
+import { QUEUED_BADGE_STYLE, QUEUED_BADGE_TWO_CHAR_FONT_SIZE, TaskFxBoard } from '../objects/task-fx';
 import { TaskFxLayer, type QueuedBadgeEntry } from '../objects/task-fx-layer';
 import type { UnitRegistry } from '../objects/unit-registry';
 
@@ -32,9 +33,9 @@ class FakeGraphics {
   /** fillStyle 的记录。语义 = 「此刻画在这个 graphic 上的东西」：clear() 会连它一起清（同 Phaser 的命令缓冲）。 */
   readonly fills: Array<{ color: number; alpha: number }> = [];
   readonly circles: Array<{ x: number; y: number; radius: number }> = [];
-  /** fillRoundedRect 的记录（task_223 / S5 R3：「9+」的胶囊底衬）。 */
+  /** fillRoundedRect 的记录（task_223 / S5 R3 曾给「9+」配胶囊底衬；R3 复审收敛单圆后恒为空，保留记录面以防回归）。 */
   readonly roundedRects: Array<{ x: number; y: number; width: number; height: number; radius: number }> = [];
-  /** clear() 的调用次数（task_223 / S5 R3：形状变了才清）。 */
+  /** clear() 的调用次数（单形状族后底衬从不重画，正常路径应为 0）。 */
   clearCalls = 0;
   destroyed = false;
 
@@ -71,6 +72,8 @@ class FakeText {
   readonly origins: Array<readonly [number, number]> = [];
   /** setText 的调用流水（文案没变就不许重写：文字重渲是纹理级开销）。 */
   readonly setTextCalls: string[] = [];
+  /** setFontSize 的调用流水（跨文案换字号时才有调用；node 假件照 Phaser Text 的最小面实现）。 */
+  readonly setFontSizeCalls: number[] = [];
   destroyed = false;
 
   constructor(
@@ -82,6 +85,11 @@ class FakeText {
 
   setOrigin(x: number, y: number): this {
     this.origins.push([x, y]);
+    return this;
+  }
+  setFontSize(px: number): this {
+    this.setFontSizeCalls.push(px);
+    this.style.fontSize = `${px}px`;
     return this;
   }
   setText(text: string): this {
@@ -240,7 +248,7 @@ describe('syncQueuedBadges：建 / 换文案 / 跟位 / 回收（task_223 / S5�
     expect(markersOf(h.containers)).toHaveLength(0);
   });
 
-  test('A 涨到 12 条 ⇒ 不新建节点，文案换成「9+」（R3：底衬随之换成胶囊，中心右移到 +18）', () => {
+  test('A 涨到 12 条 ⇒ 不新建节点，文案换成两行「9\\n+」（R3 复审：底衬仍是同一个圆，字号缩到 6px）', () => {
     const h = makeLayer([UNIT_A, UNIT_B]);
     h.layer.syncQueuedBadges([entry('A', 2)], BATTLEFIELD);
     const badge = badgesOf(h.containers)[0];
@@ -252,11 +260,12 @@ describe('syncQueuedBadges：建 / 换文案 / 跟位 / 回收（task_223 / S5�
     expect(h.texts).toHaveLength(1);
     expect(badgesOf(h.containers)[0]).toBe(badge);
     expect(badge.destroyed).toBe(false);
-    expect(text.text).toBe('9+');
-    expect(text.setTextCalls).toEqual(['9+']);
-    // R3：「2」→「9+」跨了形状（圆 → 胶囊），胶囊比圆宽 ⇒ 中心右移 4（118 = 100 + 18），左缘不动。
-    // （形状怎么换见下一组「底衬形状随文案」用例。）
-    expect([badge.x, badge.y]).toEqual([118, 218]);
+    expect(text.text).toBe('9\n+');
+    expect(text.setTextCalls).toEqual(['9\n+']);
+    // R3 复审：形状族唯一 ⇒ 底衬零动作、圆心不动（114 = 100 + 14）；「9+」只改文字与字号。
+    // （字号 / 文案的分账细节见下一组「单形状族」用例。）
+    expect([badge.x, badge.y]).toEqual([114, 218]);
+    expect(text.setFontSizeCalls).toEqual([QUEUED_BADGE_TWO_CHAR_FONT_SIZE]);
   });
 
   test('A 降到 0 ⇒ 回收（容器连同底衬圆与数字一起销毁）', () => {
@@ -340,72 +349,66 @@ describe('syncQueuedBadges：建 / 换文案 / 跟位 / 回收（task_223 / S5�
 });
 
 // ---------------------------------------------------------------------------
-// task_223 / S5 R3：底衬形状随文案 —— 单数字 = 圆，「9+」= 胶囊（底衬加实到 α0.85）
+// task_1797104160370_10 / S5 R3 复审：单形状族 —— 一切文案都是同一个圆（「9+」缩字号 + 拆两行）
 // ---------------------------------------------------------------------------
 
-/** 一枚胶囊底衬在 graphic 上应有的记录：图形中心 = 容器原点（x = −宽 / 2、y = −高 / 2）。 */
-const PILL_RECT = { x: -11, y: -7, width: 22, height: 14, radius: 7 };
-/** 一枚底衬（圆或胶囊）的取色：背景色 × 样式表的 α。 */
+/** 一枚圆底衬在 graphic 上应有的记录：圆心 = 容器原点 (0, 0)、半径 = 样式表的 radius。 */
+const CIRCLE_SHAPE = { x: 0, y: 0, radius: QUEUED_BADGE_STYLE.radius };
+/** 底衬的取色：背景色 × 样式表的 α。 */
 const BACKDROP_FILL = {
   color: QUEUED_BADGE_STYLE.backdropColor,
   alpha: QUEUED_BADGE_STYLE.backdropAlpha,
 };
 
-describe('syncQueuedBadges：底衬形状随文案（task_223 / S5 R3）', () => {
-  test('① 首次就是「9+」⇒ 画的是胶囊（一个 fillRoundedRect，宽 22 高 14），位置 = 锚点 + (18, 18)', () => {
+describe('syncQueuedBadges：单形状族（task_1797104160370_10 / S5 R3 复审）', () => {
+  test('① 首次就是「9+」⇒ 仍是同一个圆（无胶囊），文字 6px 两行，位置 = 锚点 + (14, 18)', () => {
     const moved: FakeUnit = { id: 'A', status: 'idle', position: { x: 100, y: 200 } };
     const h = makeLayer([moved, UNIT_B]);
 
     h.layer.syncQueuedBadges([entry('A', 12), entry('B', 3)], BATTLEFIELD);
 
     expect(h.containers).toHaveLength(2);
-    const pill = badgesOf(h.containers)[0];
-    const graphic = pill.children[0] as FakeGraphics;
-    const text = pill.children[1] as FakeText;
+    const badge = badgesOf(h.containers)[0];
+    const graphic = badge.children[0] as FakeGraphics;
+    const text = badge.children[1] as FakeText;
     const circle = badgesOf(h.containers)[1];
-    // 底衬：胶囊（一个 fillRoundedRect），没有圆；取色与圆徽标同一套（背景色 × 样式表的 α）
-    expect(graphic.roundedRects).toEqual([PILL_RECT]);
-    expect(graphic.circles).toEqual([]);
+    // 底衬：只有圆，不存在胶囊（roundedRects 恒空）；取色同一套（背景色 × 样式表的 α）
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
+    expect(graphic.roundedRects).toEqual([]);
     expect(graphic.fills).toEqual([BACKDROP_FILL]);
     expect(graphic.clearCalls).toBe(0);
-    // 数字：仍是 10px、名签字体与主色，origin (0.5, 0.5) 落在胶囊中心
-    expect(text.text).toBe('9+');
+    // 数字：「9+」拆两行、字号缩到 6px；字体与主色不变，origin (0.5, 0.5) 落在圆心
+    expect(text.text).toBe('9\n+');
     expect([text.x, text.y]).toEqual([0, 0]);
     expect(text.origins).toEqual([[0.5, 0.5]]);
     expect(text.style).toEqual({
       fontFamily: QUEUED_BADGE_STYLE.fontFamily,
-      fontSize: `${QUEUED_BADGE_STYLE.fontSize}px`,
+      fontSize: `${QUEUED_BADGE_TWO_CHAR_FONT_SIZE}px`,
       color: QUEUED_BADGE_STYLE.textColor,
     });
-    // 位置：胶囊中心 = 锚点 + (18, 18)；同一批里单数字的 B 仍在 +14
-    expect([pill.x, pill.y]).toEqual([118, 218]);
+    // 位置：两种文案共用同一个圆心 (+14, +18)
+    expect([badge.x, badge.y]).toEqual([114, 218]);
     expect([circle.x, circle.y]).toEqual([314, 418]);
-    // 左缘与圆齐平：18 − 11 = 7 = 14 − 7 —— 胶囊比圆宽出的 8 个像素全在右侧（右缘 29），不往单位身上长
-    expect(pill.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(100 + 7);
-    // 同一个锚点上圆徽标的左缘（100 + 14 − 7）：胶囊左缘与它相等
-    expect(pill.x - QUEUED_BADGE_STYLE.pillWidth / 2).toBe(
-      100 + QUEUED_BADGE_STYLE.offsetX - QUEUED_BADGE_STYLE.radius,
-    );
-    expect(pill.x + QUEUED_BADGE_STYLE.pillWidth / 2).toBe(100 + 29);
-    // 深度与容器名：与圆徽标同一档
-    expect(pill.depth).toBe(5);
-    expect(pill.name).toBe(BADGE_NAME);
+    // 深度与容器名：同圆徽标同一档
+    expect(badge.depth).toBe(5);
+    expect(badge.name).toBe(BADGE_NAME);
 
-    // 跟位：单位挪了，胶囊徽标仍按 +18 跟着走（节点记得自己是胶囊，不回落到圆的 +14），跟位不重画
+    // 跟位：单位挪了，徽标按同一个圆心跟走，跟位不重画、不改字号
     moved.position = { x: 500, y: 600 };
     h.layer.sync();
-    expect([pill.x, pill.y]).toEqual([518, 618]);
+    expect([badge.x, badge.y]).toEqual([514, 618]);
     expect([circle.x, circle.y]).toEqual([314, 418]); // 没动的单位不动
-    expect([graphic.clearCalls, graphic.roundedRects.length]).toEqual([0, 1]);
+    expect([graphic.clearCalls, graphic.circles.length]).toEqual([0, 1]);
+    expect(text.setFontSizeCalls).toEqual([]);
   });
 
-  test('② 「2」→「9+」⇒ 不新建节点：原 graphic 被 clear() 一次、原地重画成胶囊，位置右移到 +18', () => {
+  test('② 「2」→「9+」⇒ 不新建节点、不 clear、不重画底衬：只 setFontSize + 换文字，位置不动', () => {
     const h = makeLayer([UNIT_A]);
     h.layer.syncQueuedBadges([entry('A', 2)], BATTLEFIELD);
     const badge = badgesOf(h.containers)[0];
     const graphic = badge.children[0] as FakeGraphics;
     const text = badge.children[1] as FakeText;
-    expect(graphic.circles).toEqual([{ x: 0, y: 0, radius: QUEUED_BADGE_STYLE.radius }]);
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
     expect([graphic.roundedRects, graphic.clearCalls]).toEqual([[], 0]);
     // add.container / add.graphics / add.text 到此为止各建了几个
     const created = [h.containers.length, h.graphics.length, h.texts.length];
@@ -418,27 +421,30 @@ describe('syncQueuedBadges：底衬形状随文案（task_223 / S5 R3）', () =>
     expect(badge.destroyed).toBe(false);
     expect(badge.children[0]).toBe(graphic);
     expect(badge.children[1]).toBe(text);
-    // 原 graphic：清了一次、重画成胶囊（圆没了）；填充样式在 clear() 之后重发（Phaser 的 clear 清得掉它）
-    expect(graphic.clearCalls).toBe(1);
-    expect(graphic.circles).toEqual([]);
-    expect(graphic.roundedRects).toEqual([PILL_RECT]);
+    // 形状族唯一 ⇒ 底衬不用动：没 clear、没重画（圆原样）、填充样式不重发
+    expect(graphic.clearCalls).toBe(0);
+    expect(graphic.circles).toBe(graphic.circles); // 同一个数组引用：圆没被清掉重画
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
+    expect(graphic.roundedRects).toEqual([]);
     expect(graphic.fills).toEqual([BACKDROP_FILL]);
-    // 文字：同一个 text 对象，只写了一次
+    // 文字：同一个 text 对象，setFontSize 到 6px + 写一次「9\n+」
     expect(h.texts[0]).toBe(text);
-    expect(text.text).toBe('9+');
-    expect(text.setTextCalls).toEqual(['9+']);
-    // 位置：中心右移 4（114 → 118），竖直方向不动
-    expect([badge.x, badge.y]).toEqual([118, 218]);
+    expect(text.text).toBe('9\n+');
+    expect(text.setFontSizeCalls).toEqual([QUEUED_BADGE_TWO_CHAR_FONT_SIZE]);
+    expect(text.setTextCalls).toEqual(['9\n+']);
+    // 位置：单形状族没有中心位移 —— x 不动（114），竖直方向也不动
+    expect([badge.x, badge.y]).toEqual([114, 218]);
   });
 
-  test('③ 「9+」→「8」⇒ 同理：同一个 graphic 重画回圆，位置回到 +14', () => {
+  test('③ 「9+」→「8」⇒ 同理：底衬零动作，setFontSize 回 10px + 换文字，位置不动', () => {
     const h = makeLayer([UNIT_A]);
     h.layer.syncQueuedBadges([entry('A', 10)], BATTLEFIELD);
     const badge = badgesOf(h.containers)[0];
     const graphic = badge.children[0] as FakeGraphics;
     const text = badge.children[1] as FakeText;
-    expect([badge.x, badge.y]).toEqual([118, 218]);
-    expect([graphic.clearCalls, graphic.circles.length, graphic.roundedRects.length]).toEqual([0, 0, 1]);
+    expect([badge.x, badge.y]).toEqual([114, 218]);
+    expect([graphic.clearCalls, graphic.circles.length, graphic.roundedRects.length]).toEqual([0, 1, 0]);
+    expect(text.setFontSizeCalls).toEqual([]);
     const created = [h.containers.length, h.graphics.length, h.texts.length];
 
     h.layer.syncQueuedBadges([entry('A', 8)], BATTLEFIELD);
@@ -447,17 +453,20 @@ describe('syncQueuedBadges：底衬形状随文案（task_223 / S5 R3）', () =>
     expect(badgesOf(h.containers)).toEqual([badge]);
     expect(badge.children[0]).toBe(graphic);
     expect(badge.children[1]).toBe(text);
-    // 原 graphic：又清了一次（累计 1）、重画回圆（胶囊没了）
-    expect(graphic.clearCalls).toBe(1);
+    // 底衬仍是一个圆、clear 数不变；字号回到原值，文案换回单字符
+    expect(graphic.clearCalls).toBe(0);
     expect(graphic.roundedRects).toEqual([]);
-    expect(graphic.circles).toEqual([{ x: 0, y: 0, radius: QUEUED_BADGE_STYLE.radius }]);
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
     expect(graphic.fills).toEqual([BACKDROP_FILL]);
     expect(text.text).toBe('8');
     expect(text.setTextCalls).toEqual(['8']);
+    // 创建「9+」时 6px 是 style 初值（不走 setFontSize）；此刻 9+ → 8 才第一次调：回到 10px
+    expect(text.setFontSizeCalls).toEqual([QUEUED_BADGE_STYLE.fontSize]);
+    expect(text.style.fontSize).toBe(`${QUEUED_BADGE_STYLE.fontSize}px`);
     expect([badge.x, badge.y]).toEqual([114, 218]);
   });
 
-  test('④ 「5」→「6」（同为单数字）⇒ 不 clear、不重画，只换文字；「9+」→「9+」（同为胶囊）连文字都不写', () => {
+  test('④ 「5」→「6」（同为单字符）⇒ 只换文字；「10」→「15」（同为「9+」）连文字都不写', () => {
     const h = makeLayer([UNIT_A]);
     h.layer.syncQueuedBadges([entry('A', 5)], BATTLEFIELD);
     const badge = badgesOf(h.containers)[0];
@@ -467,62 +476,71 @@ describe('syncQueuedBadges：底衬形状随文案（task_223 / S5 R3）', () =>
 
     h.layer.syncQueuedBadges([entry('A', 6)], BATTLEFIELD);
 
-    // 底衬原样：没 clear（还是同一个数组，没被清空），fillStyle 没有重发，也没多画一个圆 / 胶囊
+    // 底衬原样：没 clear（还是同一个数组，没被清空），fillStyle 没有重发，也没多画一个圆
     expect(graphic.clearCalls).toBe(0);
     expect(graphic.circles).toBe(circlesDrawn);
-    expect(graphic.circles).toEqual([{ x: 0, y: 0, radius: QUEUED_BADGE_STYLE.radius }]);
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
     expect(graphic.fills).toEqual([BACKDROP_FILL]);
     expect(graphic.roundedRects).toEqual([]);
-    // 只换文字；位置不动
+    // 只换文字；字号与位置都不动
     expect(text.setTextCalls).toEqual(['6']);
     expect(text.text).toBe('6');
+    expect(text.setFontSizeCalls).toEqual([]);
     expect([badge.x, badge.y]).toEqual([114, 218]);
 
-    // 先跨到胶囊（这一次该 clear 一次），再在胶囊之间走：10 → 15 条，文案都是「9+」
+    // 「9+」之间走：5 → 10 条，文案都是「9+」（字号已在第一次跨文案时设过）
     h.layer.syncQueuedBadges([entry('A', 10)], BATTLEFIELD);
-    expect([graphic.clearCalls, text.text, badge.x]).toEqual([1, '9+', 118]);
-    const rectsDrawn = graphic.roundedRects;
+    expect([text.text, badge.x, badge.y]).toEqual(['9\n+', 114, 218]);
+    const fontSizeCallsAtPill = text.setFontSizeCalls.length;
 
     h.layer.syncQueuedBadges([entry('A', 15)], BATTLEFIELD);
 
-    // 形状没变、文案也没变 ⇒ 不 clear、不重画、不写文字、不挪位
-    expect([graphic.clearCalls, graphic.roundedRects.length]).toEqual([1, 1]);
-    expect(graphic.roundedRects).toBe(rectsDrawn);
-    expect(graphic.roundedRects).toEqual([PILL_RECT]);
+    // 形状没变、文案也没变 ⇒ 不 clear、不重画、不写文字、不改字号、不挪位
+    expect([graphic.clearCalls, graphic.circles.length]).toEqual([0, 1]);
+    expect(graphic.circles).toBe(circlesDrawn);
+    expect(graphic.circles).toEqual([CIRCLE_SHAPE]);
     expect(graphic.fills).toEqual([BACKDROP_FILL]);
-    expect(text.setTextCalls).toEqual(['6', '9+']);
-    expect([badge.x, badge.y]).toEqual([118, 218]);
+    expect(text.setTextCalls).toEqual(['6', '9\n+']);
+    expect(text.setFontSizeCalls).toHaveLength(fontSizeCallsAtPill);
+    expect([badge.x, badge.y]).toEqual([114, 218]);
     expect([h.containers.length, h.graphics.length, h.texts.length]).toEqual([1, 1, 1]);
   });
 
-  test('⑤ 来回跨形状多次：每跨一次 clear 一次并落回对应的中心；同形状之间 0 次', () => {
+  test('⑤ 来回跨文案多次：底衬永远零动作、位置恒为 (+14, +18)；setFontSize 只在跨字号时出现', () => {
     const h = makeLayer([UNIT_A]);
-    const badgeAt: Array<[string, number, number, number]> = []; // [文案, x, y, 累计 clear 次数]
+    const trail: Array<[string, number, number, number]> = []; // [文案, x, y, 累计 setFontSize 次数]
     h.layer.syncQueuedBadges([entry('A', 9)], BATTLEFIELD);
     const badge = badgesOf(h.containers)[0];
     const graphic = badge.children[0] as FakeGraphics;
     const text = badge.children[1] as FakeText;
-    badgeAt.push([text.text, badge.x, badge.y, graphic.clearCalls]);
-    // 9 → 10 → 12 → 99 → 8 → 5 → 9 → 10：跨形状的只有 9→9+、9+→8、9→9+ 三步
+    trail.push([text.text, badge.x, badge.y, text.setFontSizeCalls.length]);
+    // 9 → 10 → 12 → 99 → 8 → 5 → 9 → 10：字号变化的只有 9→9+（缩）、9+→8（回）、9→9+（再缩）
     for (const count of [10, 12, 99, 8, 5, 9, 10]) {
       h.layer.syncQueuedBadges([entry('A', count)], BATTLEFIELD);
-      badgeAt.push([text.text, badge.x, badge.y, graphic.clearCalls]);
+      trail.push([text.text, badge.x, badge.y, text.setFontSizeCalls.length]);
     }
 
-    expect(badgeAt).toEqual([
+    expect(trail).toEqual([
       ['9', 114, 218, 0],
-      ['9+', 118, 218, 1], // 圆 → 胶囊
-      ['9+', 118, 218, 1],
-      ['9+', 118, 218, 1],
-      ['8', 114, 218, 2], // 胶囊 → 圆
+      ['9\n+', 114, 218, 1],
+      ['9\n+', 114, 218, 1],
+      ['9\n+', 114, 218, 1],
+      ['8', 114, 218, 2],
       ['5', 114, 218, 2],
       ['9', 114, 218, 2],
-      ['9+', 118, 218, 3], // 圆 → 胶囊
+      ['9\n+', 114, 218, 3],
     ]);
-    // 终态：胶囊、取色不变、始终是同一批 3 个显示对象
-    expect([graphic.circles, graphic.roundedRects, graphic.fills]).toEqual([[], [PILL_RECT], [BACKDROP_FILL]]);
+    // 终态：底衬仍是最初那一个圆、取色不变、始终是同一批 3 个显示对象；全程 0 次 clear
+    expect(graphic.clearCalls).toBe(0);
+    expect([graphic.circles, graphic.roundedRects, graphic.fills]).toEqual([[CIRCLE_SHAPE], [], [BACKDROP_FILL]]);
     expect([h.containers.length, h.graphics.length, h.texts.length]).toEqual([1, 1, 1]);
-    expect(text.setTextCalls).toEqual(['9+', '8', '5', '9', '9+']);
+    expect(text.setTextCalls).toEqual(['9\n+', '8', '5', '9', '9\n+']);
+    // setFontSize 的三步值：10 → 6 → 10 → 6（初值 10 不走 setFontSize）
+    expect(text.setFontSizeCalls).toEqual([
+      QUEUED_BADGE_TWO_CHAR_FONT_SIZE,
+      QUEUED_BADGE_STYLE.fontSize,
+      QUEUED_BADGE_TWO_CHAR_FONT_SIZE,
+    ]);
   });
 });
 
@@ -535,7 +553,7 @@ describe('syncQueuedBadges：对账的边界（task_223 / S5）', () => {
     expect(h.containers).toHaveLength(1);
     expect(h.texts).toHaveLength(1);
     // 初值「2」是建节点时给的，不走 setText；此后每次变化各写一次
-    expect(h.texts[0].setTextCalls).toEqual(['5', '9', '9+', '1']);
+    expect(h.texts[0].setTextCalls).toEqual(['5', '9', '9\n+', '1']);
     expect(h.texts[0].text).toBe('1');
   });
 
@@ -771,7 +789,7 @@ test('接缝：AtlasUnitSummary.queuedTaskCount（S3）⇒ 徽标文案就是各
     liveBadgesOf(h.containers).map((container) => [container.x, container.y]),
   ).toEqual([
     [114, 218],
-    [318, 418], // R3：乙的「9+」是胶囊 ⇒ 中心右移 4（300 + 18）
+    [314, 418], // R3 复审：乙的「9+」也是同一个圆 ⇒ 圆心与单数字一致（300 + 14）
   ]);
-  expect(h.texts.map((text) => text.text)).toEqual(['2', '9+']);
+  expect(h.texts.map((text) => text.text)).toEqual(['2', '9\n+']);
 });
