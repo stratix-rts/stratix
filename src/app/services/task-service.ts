@@ -265,6 +265,7 @@ import {
   DEFAULT_CLAIM_LEASE_MS,
   DEFAULT_MISSION_PRIORITY,
   DEFAULT_TASK_TIMEOUT_MS,
+  MAX_TASKS,
   isBindableAgentKind,
   isCustomAgentKind,
   MISSION_TITLE_PENDING,
@@ -2338,6 +2339,12 @@ export interface TaskService {
    */
   start(): () => void;
   /**
+   * 对账把一条 running 行转 queued 后，直接将该行交给本执行环。
+   * 大厅态尚未水合任务时先收编进 WorldState；start 前只排队，start 后走既有 FIFO 出队。
+   * 非 queued、拉取式、评估单、重复入队或世界态容量已满时不交还。
+   */
+  requeueTask(task: CharacterTask): { readonly requeuedTaskIds: readonly string[] };
+  /**
    * **开机把合法 queued 任务重新交给任务泵**（@since task_1796767995938_7）—— 等价于重放 task.queued。
    *
    * why 需要：`start()` 只做订阅与挂单水合，**不扫 store 里已有的 queued 任务**；内存队列是闭包里的
@@ -2600,6 +2607,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
 
   /** characterId → 待执行队列（FIFO；队头即下一个执行）。 */
   const queues = new Map<string, CharacterTask[]>();
+  let started = false;
   /** 正在执行的角色集合（并发 1 的执行纪律；core 侧另有状态机兜底）。 */
   const busy = new Set<string>();
   /** 归属事务期间锁住出队；运行中的那一条仍由 activeRuns 负责 abort 与现场保存。 */
@@ -4580,7 +4588,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     const queue = queues.get(task.characterId) ?? [];
     queue.push(task);
     queues.set(task.characterId, queue);
-    pump(task.characterId);
+    if (started) pump(task.characterId);
   };
 
   /**
@@ -4671,9 +4679,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
    * 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）。
    * 口径与宿主接线见接口 JSDoc：只交还、不改相位、幂等、纯内存零 IO。
    */
-  const requeueOnBoot = (): { readonly requeuedTaskIds: readonly string[] } => {
-    const tasks = deps.getState().tasks;
-    if (!tasks) return { requeuedTaskIds: [] };
+  const requeueTasks = (
+    tasks: readonly CharacterTask[]
+  ): { readonly requeuedTaskIds: readonly string[] } => {
     const queued = tasks
       .filter((task) => task.status === 'queued')
       // 拉取式任务的「queued」是在池里等认领，不归旧泵（SAC A1）。
@@ -4700,6 +4708,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     }
     return { requeuedTaskIds };
   };
+
+  const requeueTask = (task: CharacterTask): { readonly requeuedTaskIds: readonly string[] } => {
+    if (task.status !== 'queued' || isPullTask(task) ||
+        task.idempotencyKey?.startsWith(TEAM_PLAN_EVALUATION_TASK_PREFIX)) {
+      return { requeuedTaskIds: [] };
+    }
+    let available = false;
+    manager.store.setState((current) => {
+      const tasks = current.tasks ?? [];
+      const existing = tasks.find((item) => item.id === task.id);
+      if (existing) {
+        available = existing.status === 'queued';
+        return current;
+      }
+      if (tasks.length >= MAX_TASKS) return current;
+      available = true;
+      return { ...current, tasks: [...tasks, task] };
+    });
+    return available ? requeueTasks([task]) : { requeuedTaskIds: [] };
+  };
+
+  const requeueOnBoot = (): { readonly requeuedTaskIds: readonly string[] } =>
+    requeueTasks(deps.getState().tasks ?? []);
 
   const trackActiveRun = (task: CharacterTask): ActiveTaskRun => {
     let finish = (): void => { /* 构造时替换 */ };
@@ -5546,13 +5577,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     start: (): (() => void) => {
       if (stop) return stop;
       const off = onWorldEvent(handleEvent);
+      started = true;
       // @since task_249：订阅**之后**再水合（损坏记录要 failTask ⇒ 会发 task.failed 事件，
       //   没订阅就收不到落库/回流）。世界尚未恢复的宿主（service 进程开机时）这一拍扑空，
       //   后续入口（enqueue / approve / isBusy）会再水合。
       hydrateAwaitingEntries();
+      for (const characterId of queues.keys()) pump(characterId);
       // 拉取式任务的租约巡检（SAC A1）：到期的只标过期并递增 epoch；stop 时清定时器。
       startPullLeaseSweeper();
       stop = () => {
+        started = false;
         off();
         stopPullLeaseSweeper();
         stop = null;
@@ -5572,7 +5606,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskService {
     stopTask,
     steerTask,
 
-    // 开机把合法 queued 任务重新交给任务泵（@since task_1796767995938_7）：幂等、纯内存、零 IO。
+    // 对账转 queued 的定向交接与既有开机全量交还共用同一条入队路径。
+    requeueTask,
     requeueOnBoot,
 
     // 限流熔断的只读快照（@since task_264）：读口（HTTP / 调试）唯一的数据面。

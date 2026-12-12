@@ -14,7 +14,7 @@ import type { CharacterTask, TaskWorkspaceSpec } from '@stratix/task-engine';
 import { buildNeedsYouSummary } from '../../core/needs-you/needs-you-summary';
 import type { GateCommandResult, GateCommandRunner } from '../../core/pipeline/gate-executor';
 import { createStore } from '../../core/store';
-import { runDeliveryGatePipeline, type DeliveryGateOutcome, type GateGitRunner } from '../services/delivery-gate-service';
+import { createGateCommandRunner, runDeliveryGatePipeline, type DeliveryGateOutcome, type GateGitRunner } from '../services/delivery-gate-service';
 import type { TaskWorkspaceRegistryEntry } from '../services/task-workspace-lifecycle-node';
 
 let dataDir = '';
@@ -535,6 +535,11 @@ describe('超时 kill（真实 spawn）', () => {
     const { outcome } = await run({
       task,
       git: fakeGit('src/a.ts\n'),
+      // 本例断言的是外层进程组杀树；直跑 bash 才能让日志 PID 与测试进程同 namespace。
+      runner: createGateCommandRunner({
+        dataDir,
+        env: { ...process.env, STRATIX_SANDBOX_RO: '0' },
+      }),
       // 后台 sleep = bash 拉起的孙进程（jest 的 worker 同位）；wait 让 bash 活着等超时。
       config: {
         gates: {

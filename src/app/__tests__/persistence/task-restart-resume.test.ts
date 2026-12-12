@@ -12,6 +12,7 @@ import {
   reconcileOrphanedTasks,
   RESTART_EVIDENCE_GAP_TASK_META_KEY,
   RESTART_RESUME_TASK_META_KEY,
+  toCharacterTaskWithRestartResume,
 } from '../../services/persistence/instance-loader-node';
 import {
   ensureCharacterTasksTable,
@@ -163,6 +164,49 @@ describe('开机对账 S2：证据齐全转 queued 同 session 待续', () => {
       sessionId: 'session-1',
       interruptedAt: NOW,
     });
+  });
+
+  test('每行转待续后交接一次；回调可水合落库 restartResume 标记', async () => {
+    upsertTask(db, task({ workspace: undefined }));
+    const handedOff: PersistedTaskRecord[] = [];
+
+    const result = await reconcileOrphanedTasks(db, {
+      now: () => NOW,
+      onTaskRequeued: (record) => {
+        handedOff.push(record);
+        expect(toCharacterTaskWithRestartResume(record, db)).toMatchObject({
+          status: 'queued',
+          restartResume: { sessionId: 'session-1', interruptedAt: NOW },
+        });
+      },
+    });
+
+    expect(result.requeuedTaskIds).toEqual(['task-running']);
+    expect(handedOff).toHaveLength(1);
+    expect(handedOff[0]).toMatchObject({ id: 'task-running', status: 'queued' });
+  });
+
+  test('交接回调同步抛错 / 异步拒绝均自吞，不阻断后续待续行', async () => {
+    upsertTask(db, task({ id: 'task-a', workspace: undefined }));
+    upsertTask(db, task({ id: 'task-b', workspace: undefined }));
+    const lines: string[] = [];
+
+    const result = await reconcileOrphanedTasks(db, {
+      now: () => NOW,
+      logger: (line) => lines.push(line),
+      onTaskRequeued: (record) => {
+        if (record.id === 'task-a') throw new Error('sync handoff failed');
+        return Promise.reject(new Error('async handoff failed'));
+      },
+    });
+    await Promise.resolve();
+
+    expect(result).toMatchObject({ reconciled: 0, requeued: 2 });
+    expect(loadTaskById(db, 'task-a')?.status).toBe('queued');
+    expect(loadTaskById(db, 'task-b')?.status).toBe('queued');
+    expect(lines).toContain('[orphan-reconcile] 待续交接失败（task-a）：sync handoff failed');
+    expect(lines).toContain('[orphan-reconcile] 待续交接失败（task-b）：async handoff failed');
+    expect(lines).toContain('[orphan-reconcile] 转待续 2 条（task-a, task-b）');
   });
 
   test('缺 session ⇒ failed + restart_interrupted 前缀 + 人话缺口', async () => {
