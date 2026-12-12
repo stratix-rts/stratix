@@ -2,8 +2,8 @@
  * 文件职责：**分支可用性探针**（task_1797096446632_29；R2 判据修正 task_1797100435829_3）的真 git 单测。
  * 输入：临时 git 仓库（真 init / 真分支 / 真 worktree）+ 临时 dataDir（工作区登记处）。
  * 输出：jest 断言。
- * 判据（R2）：**分支已存在 ⇒ 一律不可用**（refs/heads 可 verify 即算）—— 与创建行为
- *   （永远 `git worktree add -b <分支> <新路径>`，从不复用既有分支）逐字一致。
+ * 判据（R2）：**分支已存在 ⇒ 不可用**（refs/heads 可 verify 即算），唯一例外是
+ *   GC reclaimed 且目录已删 —— 创建路径会接回该分支，而不是再次 `worktree add -b`。
  * 禁止事项：
  *   1. 不打桩 git —— 判据（refs/heads/<branch> 存在与否、`git worktree list` 的归属）必须真跑一遍；
  *   2. 不在探针里写任何东西 —— 探完仓库状态不变（只读铁律）。
