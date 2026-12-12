@@ -65,8 +65,18 @@ export function appearanceCanonicalForm(appearance: CharacterAppearance): string
  *   两路独立哈希拼一起，碰撞概率降到可以忽略，代价只是几行代码。
  */
 export function appearanceFingerprint(appearance: CharacterAppearance): string {
-  const canonical = appearanceCanonicalForm(appearance);
-  return `${hex8(fnv1a(canonical))}${hex8(djb2(canonical))}`;
+  return textFingerprint(appearanceCanonicalForm(appearance));
+}
+
+/**
+ * 任意文本的指纹（16 位十六进制）—— 两路哈希（与外观指纹同一套口径）。
+ *
+ * why 抽出来：建筑合成器的烘焙缓存键要走**同一套 key 规则**
+ *   （规范化文本 → 两路哈希 → 16 位十六进制，见 building-bake-cache-key.ts），
+ *   复用这一个函数 = 两边口径不会漂。
+ */
+export function textFingerprint(text: string): string {
+  return `${hex8(fnv1a(text))}${hex8(djb2(text))}`;
 }
 
 /**

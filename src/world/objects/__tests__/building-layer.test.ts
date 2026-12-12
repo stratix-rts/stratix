@@ -26,10 +26,11 @@ jest.mock('phaser', () => ({
 }));
 
 import { BuildingLayer, BUILDING_STYLE, SMOKE_PUFF_COUNT, WINDOW_COUNT, smokePhaseForId } from '../building-layer';
-import { WORLD_PALETTE } from '../../theme';
+import { WORLD_PALETTE, WORLD_WINDOW_LIGHT_COLORS } from '../../theme';
 import type { WindowLightState } from '../../../core/theme/visual-spec';
 import type { BuildingState, MapBuilding, MapSyncResult } from '../task-building';
 import type { TaskPhaseKey } from '../../appearance/phase-animation';
+import type { BuildingLayerKey } from '../../appearance/building-part-registry';
 
 /** Graphics 桩记录的一条绘制原语（带绘制时的活跃颜色/透明度）。 */
 interface DrawOp {
@@ -46,6 +47,7 @@ class FakeGraphics {
   x = 0;
   y = 0;
   angle = 0;
+  visible = true;
   clearCount = 0;
   readonly primitives: DrawOp[] = [];
   private currentColor = 0;
@@ -59,6 +61,11 @@ class FakeGraphics {
   setPosition(x: number, y: number): this {
     this.x = x;
     this.y = y;
+    return this;
+  }
+
+  setVisible(visible: boolean): this {
+    this.visible = visible;
     return this;
   }
 
@@ -327,13 +334,14 @@ function makeScene(): SceneStub {
 /** 测试窥探：BuildingLayer 的私有句柄（烟雾 timer / 失败集合 / 节点表）。 */
 interface NodePeek {
   readonly container: FakeContainer;
-  readonly body: FakeGraphics;
+  readonly layers: Readonly<Record<BuildingLayerKey, FakeGraphics>>;
   readonly crane: FakeGraphics;
   readonly smoke: FakeGraphics;
   readonly phaseMark: FakeText;
   craneTween: { remove: jest.Mock } | null;
   building: MapBuilding;
   litWindows: number;
+  slotCount: number;
   timers: FakeTimer[];
 }
 
@@ -389,6 +397,16 @@ function makeBuilding(
     x,
     y,
     state,
+    visualState:
+      phase === 'failed'
+        ? 'damaged'
+        : phase === 'cancelled'
+          ? 'abandoned'
+          : state === 'done'
+            ? 'complete'
+            : state === 'building'
+              ? 'construction'
+              : 'foundation',
     // 相位（@since mission_1796651148231_6）：建筑模型带六相位（记号 / 冒烟都按它裁决）。
     phase,
     failed,
@@ -443,7 +461,7 @@ describe('失败工地的红叉与烟雾（task_210_01）', () => {
 
     const node = peek(layer).buildings.get('t1');
     expect(node).toBeDefined();
-    expect(node && dangerCrossLines(node.body)).toBe(2);
+    expect(node && dangerCrossLines(node.layers.status)).toBe(2);
     expect(node && smokeCircles(node.smoke)).toBe(SMOKE_PUFF_COUNT);
     expect(peek(layer).failedIds.has('t1')).toBe(true);
     expect(peek(layer).smokeTimer).not.toBeNull();
@@ -455,14 +473,14 @@ describe('失败工地的红叉与烟雾（task_210_01）', () => {
     const layer = new BuildingLayer(scene);
     layer.sync(makeSyncResult([makeBuilding('t1', 'foundation')]));
     const node = peek(layer).buildings.get('t1');
-    expect(node && dangerCrossLines(node.body)).toBe(0);
+    expect(node && dangerCrossLines(node.layers.status)).toBe(0);
     expect(node && smokeCircles(node.smoke)).toBe(0);
-    const clearCountBefore = node ? node.body.clearCount : 0;
+    const clearCountBefore = node ? node.layers.status.clearCount : 0;
 
     layer.sync(makeSyncResult([makeBuilding('t1', 'foundation', true)]));
 
-    expect(node && node.body.clearCount).toBe(clearCountBefore + 1);
-    expect(node && dangerCrossLines(node.body)).toBe(2);
+    expect(node && node.layers.status.clearCount).toBe(clearCountBefore + 1);
+    expect(node && dangerCrossLines(node.layers.status)).toBe(2);
     expect(node && smokeCircles(node.smoke)).toBe(SMOKE_PUFF_COUNT);
     expect(peek(layer).smokeTimer).not.toBeNull();
   });
@@ -474,12 +492,12 @@ describe('失败工地的红叉与烟雾（task_210_01）', () => {
     const node = peek(layer).buildings.get('t1');
     const timer = peek(layer).smokeTimer;
     expect(timer).not.toBeNull();
-    const clearCountBefore = node ? node.body.clearCount : 0;
+    const clearCountBefore = node ? node.layers.status.clearCount : 0;
 
     layer.sync(makeSyncResult([makeBuilding('t1', 'foundation')]));
 
-    expect(node && node.body.clearCount).toBe(clearCountBefore + 1);
-    expect(node && dangerCrossLines(node.body)).toBe(0);
+    expect(node && node.layers.status.clearCount).toBe(clearCountBefore + 1);
+    expect(node && dangerCrossLines(node.layers.status)).toBe(0);
     expect(node && node.smoke.primitives).toHaveLength(0);
     expect(peek(layer).failedIds.size).toBe(0);
     expect(timer && timer.removed).toBe(true);
@@ -496,7 +514,7 @@ describe('失败工地的红叉与烟雾（task_210_01）', () => {
       makeSyncResult([makeBuilding('t1', 'building')], { claimedBuildingIds: ['t1'] })
     );
 
-    expect(node && dangerCrossLines(node.body)).toBe(0);
+    expect(node && dangerCrossLines(node.layers.status)).toBe(0);
     expect(node && node.smoke.primitives).toHaveLength(0);
     expect(node && node.crane.primitives.length).toBeGreaterThan(0);
     expect(node && node.craneTween).not.toBeNull();
@@ -516,16 +534,13 @@ describe('失败工地的红叉与烟雾（task_210_01）', () => {
 
     expect(peek(layer).smokeTimer).toBeNull();
     expect(node && node.smoke.primitives).toHaveLength(0);
-    expect(delayedTimers).toHaveLength(WINDOW_COUNT);
+    expect(delayedTimers).toHaveLength(1);
     for (const timer of delayedTimers) timer.callback();
-    expect(node && node.litWindows).toBe(WINDOW_COUNT);
-    // 屋顶灯：窗户全亮后才亮起（windowColor 的圆，y = -54）。
+    expect(node && node.litWindows).toBe(1);
+    // 屋顶灯：窗户全亮后才亮起（窗光色圆点；高度由确定性变体决定）。
     const lamp = node
-      ? node.body.primitives.find(
-          (primitive) =>
-            primitive.op === 'fillCircle' &&
-            primitive.color === WORLD_PALETTE.success &&
-            primitive.args[1] === -54
+      ? node.layers.roof.primitives.find(
+          (primitive) => primitive.op === 'fillCircle' && primitive.color === WORLD_PALETTE.success
         )
       : undefined;
     expect(lamp).toBeDefined();
@@ -634,13 +649,13 @@ describe('既有三态行为不回退（施工吊臂 / 完工逐窗亮灯）', (
     expect(node && node.crane.primitives).toHaveLength(0);
   });
 
-  test('完工逐窗亮灯：6 个一次性延时逐个点亮，全亮后屋顶灯亮起', () => {
+  test('完工逐窗亮灯：每个实际窗位一个一次性延时，全亮后屋顶灯亮起', () => {
     const { scene, delayedTimers } = makeScene();
     const layer = new BuildingLayer(scene);
     layer.sync(makeSyncResult([makeBuilding('t1', 'foundation')]));
     layer.sync(makeSyncResult([makeBuilding('t1', 'done')], { completedBuildingIds: ['t1'] }));
 
-    expect(delayedTimers).toHaveLength(WINDOW_COUNT);
+    expect(delayedTimers).toHaveLength(1);
     expect(
       delayedTimers.every(
         (timer, index) => timer.delay === index * BUILDING_STYLE.windowIntervalMs
@@ -652,17 +667,17 @@ describe('既有三态行为不回退（施工吊臂 / 完工逐窗亮灯）', (
     delayedTimers[0].callback();
     expect(node && node.litWindows).toBe(1);
     for (const timer of delayedTimers) timer.callback();
-    expect(node && node.litWindows).toBe(WINDOW_COUNT);
+    expect(node && node.litWindows).toBe(1);
 
-    // 全亮：6 扇窗（fillRect）+ 屋顶灯（fillCircle）都是 success 色。
+    // 全亮：实际窗（fillRect）+ 屋顶灯（fillCircle）都是 success 色。
     const litRects = node
-      ? node.body.primitives.filter(
+      ? node.layers.openings.primitives.filter(
           (primitive) => primitive.op === 'fillRect' && primitive.color === WORLD_PALETTE.success
         )
       : [];
-    expect(litRects).toHaveLength(WINDOW_COUNT);
+    expect(litRects).toHaveLength(1);
     const lamp = node
-      ? node.body.primitives.find(
+      ? node.layers.roof.primitives.find(
           (primitive) =>
             primitive.op === 'fillCircle' && primitive.color === WORLD_PALETTE.success
         )
@@ -692,7 +707,7 @@ describe('destroy：共享烟雾 timer 与既有清理全到位，销毁后 sync
     expect(smokeTimer).not.toBeNull();
     expect(smokeTimer && smokeTimer.removed).toBe(false);
     expect(craneTween).not.toBeNull();
-    expect(delayedTimers).toHaveLength(WINDOW_COUNT);
+    expect(delayedTimers).toHaveLength(3);
     const graphicsCount = graphics.length;
     const rectanglesCount = rectangles.length;
     const smokeClearCount = failedNode ? failedNode.smoke.clearCount : 0;
@@ -740,10 +755,10 @@ describe('烟雾 tick：只重画失败节点的烟雾（不全图重建）', ()
     const failedNode = peek(layer).buildings.get('tf');
     const queuedNode = peek(layer).buildings.get('tk');
     const doneNode = peek(layer).buildings.get('td');
-    const queuedClearCount = queuedNode ? queuedNode.body.clearCount : 0;
-    const doneClearCount = doneNode ? doneNode.body.clearCount : 0;
-    const queuedBodyOps = queuedNode ? queuedNode.body.primitives.length : 0;
-    const doneBodyOps = doneNode ? doneNode.body.primitives.length : 0;
+    const queuedClearCount = queuedNode ? queuedNode.layers.base.clearCount : 0;
+    const doneClearCount = doneNode ? doneNode.layers.base.clearCount : 0;
+    const queuedBodyOps = queuedNode ? queuedNode.layers.base.primitives.length : 0;
+    const doneBodyOps = doneNode ? doneNode.layers.base.primitives.length : 0;
     const smokeClearCount = failedNode ? failedNode.smoke.clearCount : 0;
     const timer = eventTimers[0];
 
@@ -752,10 +767,10 @@ describe('烟雾 tick：只重画失败节点的烟雾（不全图重建）', ()
     expect(peek(layer).smokeTicks).toBe(1);
     expect(failedNode && failedNode.smoke.clearCount).toBe(smokeClearCount + 1);
     expect(failedNode && smokeCircles(failedNode.smoke)).toBe(SMOKE_PUFF_COUNT);
-    expect(queuedNode && queuedNode.body.clearCount).toBe(queuedClearCount);
-    expect(doneNode && doneNode.body.clearCount).toBe(doneClearCount);
-    expect(queuedNode && queuedNode.body.primitives).toHaveLength(queuedBodyOps);
-    expect(doneNode && doneNode.body.primitives).toHaveLength(doneBodyOps);
+    expect(queuedNode && queuedNode.layers.base.clearCount).toBe(queuedClearCount);
+    expect(doneNode && doneNode.layers.base.clearCount).toBe(doneClearCount);
+    expect(queuedNode && queuedNode.layers.base.primitives).toHaveLength(queuedBodyOps);
+    expect(doneNode && doneNode.layers.base.primitives).toHaveLength(doneBodyOps);
 
     // 多失败节点：一轮 tick 每个失败工地各重画一次（互不遗漏）。
     layer.sync(
@@ -771,7 +786,7 @@ describe('烟雾 tick：只重画失败节点的烟雾（不全图重建）', ()
     timer.callback();
     expect(failedNode && failedNode.smoke.clearCount).toBe(failedClearBefore + 1);
     expect(secondFailed && secondFailed.smoke.clearCount).toBe(secondClearBefore + 1);
-    expect(queuedNode && queuedNode.body.clearCount).toBe(queuedClearCount);
+    expect(queuedNode && queuedNode.layers.base.clearCount).toBe(queuedClearCount);
   });
 });
 
@@ -805,11 +820,11 @@ describe('六相位在建筑上的可辨表现（@since mission_1796651148231_6�
     const cancelledNode = peek(layer).buildings.get('tc');
 
     // 失败：两笔 danger 色的叉 + 三团烟。
-    expect(failedNode && dangerCrossLines(failedNode.body)).toBe(2);
+    expect(failedNode && dangerCrossLines(failedNode.layers.status)).toBe(2);
     expect(failedNode && smokeCircles(failedNode.smoke)).toBe(SMOKE_PUFF_COUNT);
     // 取消：只有一笔斜杠（不是叉），且**不冒烟**。
-    expect(cancelledNode && dangerCrossLines(cancelledNode.body)).toBe(0);
-    expect(cancelledNode && cancelledNode.body.primitives.filter((p) => p.op === 'lineBetween').length).toBe(1);
+    expect(cancelledNode && dangerCrossLines(cancelledNode.layers.status)).toBe(0);
+    expect(cancelledNode && cancelledNode.layers.status.primitives.filter((p) => p.op === 'lineBetween').length).toBe(1);
     expect(cancelledNode && smokeCircles(cancelledNode.smoke)).toBe(0);
     // 只有失败进失败集合（共享烟雾 timer 的依据）。
     expect(peek(layer).failedIds.has('tf')).toBe(true);
@@ -850,16 +865,102 @@ describe('六相位在建筑上的可辨表现（@since mission_1796651148231_6�
     expect(doneNode && doneNode.phaseMark.visible).toBe(false);
   });
 
-  test('相位变化即重画（state 不变也要重画 —— 记号与吊臂跟着相位走）', () => {
+  test('同为施工态的相位变化只改记号与吊臂，不重画六层', () => {
     const { scene } = makeScene();
     const layer = new BuildingLayer(scene);
     layer.sync(makeSyncResult([makeBuilding('t1', 'building', false, 100, 100, 'running')]));
     const node = peek(layer).buildings.get('t1');
-    const clearBefore = node ? node.body.clearCount : 0;
+    const clearBefore = node ? Object.values(node.layers).map((graphic) => graphic.clearCount) : [];
 
     layer.sync(
       makeSyncResult([makeBuilding('t1', 'building', false, 100, 100, 'awaiting_approval')])
     );
-    expect(node && node.body.clearCount).toBe(clearBefore + 1);
+    expect(node && Object.values(node.layers).map((graphic) => graphic.clearCount)).toEqual(
+      clearBefore
+    );
+    expect(node?.phaseMark.visible).toBe(true);
+  });
+});
+
+
+describe('建筑合成器：六层增量接线与 mission 窗位表', () => {
+  test('地基 → 施工 → 隐藏只切层可见性，六层绘制原语都不重画', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(makeSyncResult([makeBuilding('t1', 'foundation')]));
+    const node = peek(layer).buildings.get('t1');
+    const clearCounts = () => Object.values(node!.layers).map((graphic) => graphic.clearCount);
+    const before = clearCounts();
+
+    layer.sync(makeSyncResult([makeBuilding('t1', 'building')]));
+    expect(node?.layers.accessory.visible).toBe(true);
+    expect(clearCounts()).toEqual(before);
+
+    layer.sync(
+      makeSyncResult([{ ...makeBuilding('t1', 'foundation'), visualState: 'hidden' }])
+    );
+    expect(node && Object.values(node.layers).every((graphic) => !graphic.visible)).toBe(true);
+    expect(clearCounts()).toEqual(before);
+  });
+
+  test('窗数随同 mission 任务数从 2 增至 4，完工延时链也按 4 扇窗', () => {
+    const { scene, delayedTimers } = makeScene();
+    const layer = new BuildingLayer(scene);
+    layer.sync(
+      makeSyncResult([makeBuilding('t1', 'foundation'), makeBuilding('t2', 'building')])
+    );
+    expect(peek(layer).buildings.get('t1')?.slotCount).toBe(2);
+    expect(peek(layer).buildings.get('t1')?.layers.openings.primitives).toHaveLength(2);
+
+    layer.sync(
+      makeSyncResult([
+        makeBuilding('t1', 'done'),
+        makeBuilding('t2', 'building'),
+        makeBuilding('t3', 'foundation', true),
+        makeBuilding('t4', 'foundation', false, 100, 100, 'cancelled'),
+        ],
+        { completedBuildingIds: ['t1'] }
+      )
+    );
+
+    const node = peek(layer).buildings.get('t1');
+    expect(node?.slotCount).toBe(4);
+    expect(node?.layers.openings.primitives).toHaveLength(4);
+    expect(delayedTimers).toHaveLength(4);
+    for (const timer of delayedTimers) timer.callback();
+    expect(node?.layers.openings.primitives.map((primitive) => primitive.color)).toEqual([
+      WORLD_PALETTE.success,
+      WORLD_PALETTE.progress,
+      WORLD_PALETTE.danger,
+      WORLD_WINDOW_LIGHT_COLORS.cancelled,
+    ]);
+
+    layer.sync(
+      makeSyncResult([
+        makeBuilding('t1', 'done'),
+        makeBuilding('t2', 'building'),
+        makeBuilding('t3', 'foundation', true),
+        makeBuilding('t4', 'foundation', false, 100, 100, 'cancelled'),
+        makeBuilding('t5', 'foundation'),
+      ])
+    );
+    expect(node?.slotCount).toBe(5);
+    expect(node?.litWindows).toBe(5);
+    expect(node?.layers.openings.primitives[4].color).toBe(WORLD_PALETTE.progress);
+  });
+
+  test('任务超过工序槽时窗数封顶 6', () => {
+    const { scene } = makeScene();
+    const layer = new BuildingLayer(scene);
+    const buildings = Array.from({ length: WINDOW_COUNT + 1 }, (_, index) =>
+      makeBuilding(`t${index}`, 'foundation')
+    );
+    layer.sync(makeSyncResult(buildings));
+
+    for (const building of buildings) {
+      const node = peek(layer).buildings.get(building.id);
+      expect(node?.slotCount).toBe(WINDOW_COUNT);
+      expect(node?.layers.openings.primitives).toHaveLength(WINDOW_COUNT);
+    }
   });
 });

@@ -1,7 +1,8 @@
 /**
- * 文件职责：**把任务建筑与区域点亮画到战场上**（task_078）—— 三态建筑（地基 / 施工 / 完工）
+ * 文件职责：**把任务建筑与区域点亮画到战场上**（task_078）—— 建筑合成器出料、渲染层落笔
  *   + 区域点亮过渡（底色 5%→12%，1s）+ 区域名浮字。
- *   方案来源：docs/DEMO-PLAN.md §5「任务建筑三态（05）」+「区域点亮（05）」。
+ *   方案来源：docs/DEMO-PLAN.md §5「任务建筑三态（05）」+「区域点亮（05）」
+ *     + reports/design/task-214/concepts/SYNTHESIS.md §1（建筑合成器：六层 × 变体 × 配方 × 种子 × 烘焙缓存）。
  * 输入：Phaser 场景 + MapBoard 的对账产物（MapSyncResult：区域 / 建筑 / 本次跳变事件）。
  * 输出：与建筑一一对应的显示节点 + 每个区域一块底色矩形 + 点亮时的一次性浮字。
  * 禁止事项：
@@ -14,10 +15,16 @@
  *   4. 重复点亮同一个区域 —— 点亮是**一次性过渡**（MapBoard 只报一次跳变，本层再兜一层已点亮集合）；
  *   5. 只比 state 不比 failed / cancelled 就跳过重画 —— queued↔failed/cancelled 的 state 都是地基，
  *      failed / cancelled 标志变化（红叉/烟雾的增删）必须同样触发重画（task_210_01 修的真实缺陷；
- *      task-214 契约增补③把两个标志拆开后，两跳都要比）。
+ *      task-214 契约增补③把两个标志拆开后，两跳都要比）；
+ *   6. 在本层里另画一套建筑 —— **画什么**归建筑合成器（appearance/building-composer.ts），
+ *      本层只把「绘制指令」翻译成 Graphics 调用；自己再画一遍就是两份真相。
  *
- * ★ 三态与 core 的对应（见 objects/task-building.ts 头注）：
- *   地基 = queued / failed / cancelled；施工 = running / awaiting_approval；完工 = completed。
+ * ★ 六态与 core 的对应（见 objects/task-building.ts 的 buildingVisualStateFor）：
+ *   地基 = queued；施工中 = running / awaiting_approval；完工 = completed；
+ *   受损 = failed；废弃 = cancelled；隐藏 = 不画（当前世界层不触发）。
+ *
+ * ★ 窗 = 任务，窗的光 = 状态：窗位表按**该 mission 下的任务数**给（工序槽 ≤ 6），
+ *   每扇窗的光 = 那个任务的状态色（琥珀 / 翠绿 / 绯红 / 灰）。
  *
  * @since v3.3（task_078）。
  */
@@ -25,13 +32,26 @@
 import Phaser from 'phaser';
 
 import type { TimeMode, WindowLightState } from '../../core/theme/visual-spec';
+import {
+  BuildingComposer,
+  facilitySeed,
+  recipeForSeed,
+  variantForSeed,
+  type BuildingComposeSpec,
+  type BuildingComposition,
+} from '../appearance/building-composer';
+import {
+  BUILDING_LAYER_KEYS,
+  BUILDING_MAX_SLOTS,
+  type BuildingDrawOp,
+  type BuildingLayerKey,
+} from '../appearance/building-part-registry';
 import { phaseSpec } from '../appearance/phase-animation';
 import {
   DEFAULT_UNIT_COLOR,
   VISUAL_PALETTE,
   WORLD_PALETTE,
   WORLD_TIME_TOKENS,
-  WORLD_WINDOW_LIGHT_COLORS,
   hexToRgba,
   numberToHex,
   type WorldTimeTokens,
@@ -40,6 +60,7 @@ import {
 
 import {
   BUILDING_SIZE,
+  buildingVisualStateForPhase,
   type MapBuilding,
   type MapRegion,
   type MapSyncResult,
@@ -61,40 +82,11 @@ export const BUILDING_DEPTH = Object.freeze({
   floatText: 1,
 });
 
-/** 窗户数量（2 列 × 3 行）。 */
-export const WINDOW_COUNT = 6;
+/** 单栋设施窗位上限；实际窗数取所属 mission 的任务数。 */
+export const WINDOW_COUNT = BUILDING_MAX_SLOTS;
 
 /**
- * 窗位布局（相对建筑中心的世界坐标）。
- *
- * why 分两套：塔身与工地**不是同一个高度** —— 塔身 64px 高、窗在上面三排；
- *   工地（脚手架 / 地基）只有 48px 见方，窗得小一号、往里收。
- *   建模不动（塔身的窗位与既有实现逐字一致），只把「光」换掉。
- */
-export interface WindowLayout {
-  /** 窗位列的 x（世界坐标，相对建筑中心）。 */
-  readonly columns: readonly number[];
-  /** 窗子行的 y（世界坐标，相对建筑中心）。 */
-  readonly rows: readonly number[];
-  /** 窗子边长（px）。 */
-  readonly size: number;
-}
-
-/** 塔身窗位（2 列 × 3 行；与既有塔身窗户同位 —— 建模不改）。 */
-export const TOWER_WINDOWS: WindowLayout = Object.freeze({
-  columns: Object.freeze([-14, 6]),
-  rows: Object.freeze([-30, -14, 2]),
-  size: 8,
-});
-
-/** 工地窗位（脚手架 / 地基通用；更小更靠内）。 */
-export const SITE_WINDOWS: WindowLayout = Object.freeze({
-  columns: Object.freeze([-12, 4]),
-  rows: Object.freeze([-12, 0, 12]),
-  size: 6,
-});
-
-/** 失败烟雾的烟团数（克制：三团小烟，升起即散 —— 不做浓烟滚滚）。 */
+ * 失败烟雾的烟团数（克制：三团小烟，升起即散 —— 不做浓烟滚滚）。 */
 export const SMOKE_PUFF_COUNT = 3;
 
 /**
@@ -174,7 +166,7 @@ export const BUILDING_STYLE: BuildingStyle = Object.freeze({
 /** 一栋建筑的显示节点。 */
 interface BuildingNode {
   readonly container: Phaser.GameObjects.Container;
-  readonly body: Phaser.GameObjects.Graphics;
+  readonly layers: Readonly<Record<BuildingLayerKey, Phaser.GameObjects.Graphics>>;
   readonly crane: Phaser.GameObjects.Graphics | null;
   /** 失败烟雾画布（仅失败工地绘制；烟雾 tick 只 clear/重画这一小块，不动建筑主体）。 */
   readonly smoke: Phaser.GameObjects.Graphics;
@@ -184,12 +176,33 @@ interface BuildingNode {
    */
   readonly phaseMark: Phaser.GameObjects.Text;
   craneTween: Phaser.Tweens.Tween | null;
-  /** 当态模型（重绘时按它取三态与失败标记）。 */
+  /** 当态模型（重绘时按它取六态与失败标记）。 */
   building: MapBuilding;
   /** 已点亮的窗户数（逐个点亮动画的进度）。 */
   litWindows: number;
+  /** 当前六层合成产物；增量切态时与下一份逐层比较。 */
+  composition: BuildingComposition;
+  /**
+   * 本栋的窗数（= 该 mission 下的任务数，上限 6 —— 一窗一任务）。
+   *
+   * why 记在节点上：逐窗点亮的延时链长度按它给（任务有几个就点几扇，
+   *   不是固定六扇 —— 那是「工序槽」的上限，不是这栋楼的窗数）。
+   */
+  slotCount: number;
   /** 逐窗点亮的延时链（画完即焚，节点销毁时一并撤掉）。 */
   timers: Phaser.Time.TimerEvent[];
+}
+
+/**
+ * 一个区域的**窗位表**（窗 = 任务，光 = 任务状态）。
+ *
+ * why 按区域算而不是按建筑算：窗位表是**这条街区的工序槽** ——
+ *   同一街区的任务共用一张窗位表（每个任务占一扇窗），
+ *   窗数因此随该 mission 下的任务数变化（工序槽上限 6）。
+ */
+interface RegionSlotPlan {
+  /** 各扇窗的光（按任务序，与区域里建筑的顺序一致）。 */
+  readonly lights: readonly WindowLightState[];
 }
 
 /** 一个区域的显示节点（底色矩形 + 区域模型）。 */
@@ -204,13 +217,22 @@ export interface BuildingLayerOptions {
 }
 
 /**
- * 建筑层：把 MapBoard 的对账结果画成建筑与区域底色，并驱动三态动画。
+ * 建筑层：把 MapBoard 的对账结果画成建筑与区域底色，并驱动六态与施工动画。
  */
 export class BuildingLayer {
   private readonly scene: Phaser.Scene;
   private readonly style: BuildingStyle;
+  /** 建筑合成器（六层 × 变体 × 配方 × 种子 → 绘制指令；层产物自带 LRU）。 */
+  private readonly composer = new BuildingComposer();
   private readonly buildings = new Map<string, BuildingNode>();
   private readonly regions = new Map<string, RegionNode>();
+  /**
+   * 区域 id → 窗位表（各扇窗的光；按该区域的任务序）。
+   *
+   * why 每次对账重算：窗位表是**表现层投影**（窗 = 任务，光 = 任务状态），
+   *   数据源就是本次对账给的任务列表 —— 不另存一份任务真相（真相在 core）。
+   */
+  private readonly slotPlans = new Map<string, RegionSlotPlan>();
   /** 失败工地的建筑 id 集合（烟雾 tick 只画这些 —— 非失败建筑零开销）。 */
   private readonly failedIds = new Set<string>();
   /** 全层共享的烟雾 timer（至多一个；没有失败工地即停掉并置空）。 */
@@ -241,11 +263,34 @@ export class BuildingLayer {
    */
   sync(result: MapSyncResult): void {
     if (this.destroyed) return;
+    this.syncSlotPlans(result.buildings);
     this.syncRegions(result.regions);
     this.syncBuildings(result.buildings);
 
     for (const id of result.completedBuildingIds) this.startWindowLighting(id);
     for (const id of result.clearedRegionIds) this.lightRegion(id);
+  }
+
+  /**
+   * 窗位表对账：按区域把任务的光排成一列（窗 = 任务，光 = 任务状态）。
+   *
+   * why 从建筑列表反推而不是另存一份：MapBoard 给的 buildings 就是**该区域的任务**
+   *   （建筑 = 任务，区域 = mission），顺序即任务序 —— 这里只是把它排成窗位，
+   *   不新增任何任务真相（真相在 core 的任务状态机）。
+   *
+   * @param buildings 本次对账的建筑列表。
+   */
+  private syncSlotPlans(buildings: readonly MapBuilding[]): void {
+    const plans = new Map<string, WindowLightState[]>();
+    for (const building of buildings) {
+      const bucket = plans.get(building.regionId);
+      if (bucket) bucket.push(building.windowLight);
+      else plans.set(building.regionId, [building.windowLight]);
+    }
+    this.slotPlans.clear();
+    for (const [regionId, lights] of plans) {
+      this.slotPlans.set(regionId, { lights });
+    }
   }
 
   /** 释放全部显示对象与定时器（场景 shutdown 时调用）。 */
@@ -259,6 +304,8 @@ export class BuildingLayer {
     this.buildings.clear();
     for (const node of this.regions.values()) node.rect.destroy();
     this.regions.clear();
+    this.slotPlans.clear();
+    this.composer.clearCache();
   }
 
   /**
@@ -274,7 +321,7 @@ export class BuildingLayer {
     if (this.destroyed) return;
     this.timeTokens = tokens;
     this.timeMode = mode;
-    for (const node of this.buildings.values()) this.drawBuilding(node);
+    for (const node of this.buildings.values()) this.refreshComposition(node);
   }
 
   /** M0：高亮一条真实任务建筑；全图只保留一个焦点和一个呼吸 tween。 */
@@ -409,7 +456,7 @@ export class BuildingLayer {
   // 内部：建筑
   // ==========================================================================
 
-  /** 建筑节点对账：新建 / 换态或换失败标记重画 / 销节点。 */
+  /** 建筑节点对账：新建 / 增量换态 / 销节点。 */
   private syncBuildings(buildings: readonly MapBuilding[]): void {
     const live = new Set<string>();
     for (const building of buildings) {
@@ -419,29 +466,33 @@ export class BuildingLayer {
         node = this.createBuilding(building);
         this.buildings.set(building.id, node);
         this.applyFailure(node, building.failed);
-        this.drawBuilding(node);
+        this.syncCrane(node);
         continue;
       }
-      // failed / cancelled 标志与 state 同判：queued↔failed/cancelled 的 state 都是地基，
-      // 只比 state 会漏掉红叉/烟雾的增删（task_210_01 的真实缺陷）。
-      // why 也比 cancelled（task-214 契约增补③）：queued↔cancelled 同 state 同 failed 位，
-      //   只比前两者的话「灰叉该出现」这一跳会被漏掉。
-      // why 也比相位（@since mission_1796651148231_6）：running ↔ awaiting_approval
-      //   的 state 同为「施工」，但一个要转吊臂、一个要挂问号 —— 只比 state 会漏。
+
+      const previousVisualState =
+        node.building.visualState ?? buildingVisualStateForPhase(node.building.phase);
+      const nextVisualState =
+        building.visualState ?? buildingVisualStateForPhase(building.phase);
+      const visualStateChanged = previousVisualState !== nextVisualState;
+      const phaseChanged = node.building.phase !== building.phase;
+      const failureChanged = node.building.failed !== building.failed;
+      node.building = building;
+      if (visualStateChanged) node.litWindows = 0;
+      const nextSlotCount = Math.min(
+        this.slotPlans.get(building.regionId)?.lights.length ?? 1,
+        BUILDING_MAX_SLOTS
+      );
       if (
-        node.building.state !== building.state ||
-        node.building.failed !== building.failed ||
-        node.building.cancelled !== building.cancelled ||
-        node.building.phase !== building.phase
+        nextVisualState === 'complete' &&
+        node.litWindows >= node.slotCount &&
+        nextSlotCount > node.slotCount
       ) {
-        node.building = building;
-        node.litWindows = 0;
-        this.stopCrane(node);
-        this.applyFailure(node, building.failed);
-        this.drawBuilding(node);
-      } else {
-        node.building = building;
+        node.litWindows = nextSlotCount;
       }
+      this.refreshComposition(node);
+      if (failureChanged || phaseChanged) this.applyFailure(node, building.failed);
+      if (visualStateChanged || phaseChanged) this.syncCrane(node);
       node.container.setPosition(building.x, building.y);
     }
     for (const [id, node] of Array.from(this.buildings.entries())) {
@@ -450,22 +501,24 @@ export class BuildingLayer {
       this.disposeBuilding(node);
       this.buildings.delete(id);
     }
-    // 兜底对账（幂等）：上面删节点路径可能清空了失败集合，共享 timer 该停就停。
     this.reconcileSmokeTimer();
   }
 
-  /** 建节点：主体 + 吊臂 + 烟雾画布（吊臂/烟雾各自单独 Graphics，重画互不牵连）。 */
+  /** 建节点：六层 + 吊臂 + 烟雾画布；六层初次烘焙后，切态不再整栋重画。 */
   private createBuilding(building: MapBuilding): BuildingNode {
     const container = this.scene.add.container(building.x, building.y);
     container.setDepth(BUILDING_DEPTH.building);
-    const body = this.scene.add.graphics();
-    container.add(body);
+    const layers = {} as Record<BuildingLayerKey, Phaser.GameObjects.Graphics>;
+    for (const layer of BUILDING_LAYER_KEYS) {
+      const graphic = this.scene.add.graphics();
+      layers[layer] = graphic;
+      container.add(graphic);
+    }
     const crane = this.scene.add.graphics();
     crane.setPosition(0, -BUILDING_SIZE / 2 - 6);
     container.add(crane);
     const smoke = this.scene.add.graphics();
     container.add(smoke);
-    // 相位记号（等裁决的「?」）：默认隐藏，由 drawBuilding 按相位裁决。
     const phaseMark = this.scene.add
       .text(0, PHASE_MARK_Y, '?', {
         fontFamily: this.style.fontFamily,
@@ -477,100 +530,112 @@ export class BuildingLayer {
       .setOrigin(0.5, 0.5)
       .setVisible(false);
     container.add(phaseMark);
-    return {
+
+    const spec = this.composeSpecFor(building, 0);
+    const composition = this.composer.compose(spec);
+    const node: BuildingNode = {
       container,
-      body,
+      layers,
       crane,
       smoke,
       phaseMark,
       craneTween: null,
       building,
       litWindows: 0,
+      composition,
+      slotCount: spec.windowLights.length,
       timers: [],
+    };
+    for (const layer of BUILDING_LAYER_KEYS) {
+      this.renderLayer(node.layers[layer], composition.layers[layer].ops);
+      node.layers[layer].setVisible(composition.visibleLayers.includes(layer));
+    }
+    node.phaseMark.setVisible(phaseSpec(building.phase).buildingMark === 'pending');
+    return node;
+  }
+
+  /** 合成输入全部来自 MapBoard 投影与昼夜 token；这里不读取或推断任务真相。 */
+  private composeSpecFor(building: MapBuilding, litWindows: number): BuildingComposeSpec {
+    const seed = facilitySeed(building.id);
+    const windowLights = (
+      this.slotPlans.get(building.regionId)?.lights ?? [building.windowLight]
+    ).slice(0, BUILDING_MAX_SLOTS);
+    const visualState = building.visualState ?? buildingVisualStateForPhase(building.phase);
+    const complete = visualState === 'complete';
+    return {
+      facilityId: building.id,
+      variant: variantForSeed(seed),
+      recipe: recipeForSeed(seed),
+      seed,
+      state: visualState,
+      windowLights,
+      litWindows: complete ? Math.min(litWindows, windowLights.length) : windowLights.length,
+      ownLight: building.windowLight,
+      wallColor: this.timeTokens.wall,
+      roofColor: this.timeTokens.roof,
+      glassColor: this.timeTokens.windowLight,
+      windowAlpha:
+        this.timeMode === 'night'
+          ? 1
+          : building.failed || building.cancelled
+            ? 0.8
+            : complete || visualState === 'construction'
+              ? 0.8
+              : 0.45,
     };
   }
 
-  /** 按建筑态重画主体。 */
-  private drawBuilding(node: BuildingNode): void {
-    const graphic = node.body;
+  /** 只重画内容变化的层；仅可见性变化的层直接复用已烘焙的 Graphics。 */
+  private refreshComposition(node: BuildingNode): void {
+    const spec = this.composeSpecFor(node.building, node.litWindows);
+    const update = this.composer.updateState(node.composition, spec);
+    for (const layer of update.changedLayers) {
+      const graphic = node.layers[layer];
+      graphic.setVisible(update.composition.visibleLayers.includes(layer));
+      if (node.composition.layers[layer] !== update.composition.layers[layer]) {
+        this.renderLayer(graphic, update.composition.layers[layer].ops);
+      }
+    }
+    node.composition = update.composition;
+    node.slotCount = spec.windowLights.length;
+    node.phaseMark.setVisible(phaseSpec(node.building.phase).buildingMark === 'pending');
+  }
+
+  private renderLayer(
+    graphic: Phaser.GameObjects.Graphics,
+    ops: readonly BuildingDrawOp[]
+  ): void {
     graphic.clear();
-    const building = node.building;
-    // 相位记号（@since mission_1796651148231_6）：只有「等裁决」挂问号。
-    const mark = phaseSpec(building.phase).buildingMark;
-    node.phaseMark.setVisible(mark === 'pending');
-
-    if (building.state === 'foundation') {
-      this.drawFoundation(graphic, building);
-      return;
-    }
-
-    if (building.state === 'building') {
-      this.drawScaffold(graphic, building);
-      // 吊臂只在**推进中**转：等裁决 = 工程暂停（吊臂停 + 头顶问号）——
-      //   这样「推进中」与「等裁决」在建筑上一眼分得开。
-      if (building.phase === 'awaiting_approval') {
-        this.stopCrane(node);
-      } else {
-        this.drawCrane(node);
-      }
-      return;
-    }
-
-    this.drawTower(graphic, node.litWindows, building);
-  }
-
-  /** 地基：灰描边空框 + 四角角块（失败画叉 / 取消画斜杠 —— 两种结局分得开）。 */
-  private drawFoundation(graphic: Phaser.GameObjects.Graphics, building: MapBuilding): void {
-    const half = BUILDING_SIZE / 2;
-    const color = this.style.foundationColor;
-    graphic.lineStyle(2, color, this.style.foundationAlpha);
-    graphic.strokeRect(-half, -half, BUILDING_SIZE, BUILDING_SIZE);
-    graphic.fillStyle(color, this.style.foundationAlpha);
-    const corner = 10;
-    graphic.fillRect(-half, -half, corner, 3);
-    graphic.fillRect(half - corner, -half, corner, 3);
-    graphic.fillRect(-half, half - 3, corner, 3);
-    graphic.fillRect(half - corner, half - 3, corner, 3);
-    // 停工工地：失败 = 绯红叉，取消 = 灰斜杠（@since mission_1796651148231_6）。
-    // why 记号也要分开：此前两者都是「叉」（只靠颜色分），而取消**不冒烟** ——
-    //   叉 + 烟 = 出了事；斜杠 + 不冒烟 = 不做了。
-    // why 记号形状取相位规格表、墨色取窗光四态（task-214 契约增补③）：
-    //   形状（叉 vs 斜杠）跟相位走，颜色（绯红 vs 灰）跟窗光走 —— 两个维度都来自真实状态。
-    const mark = phaseSpec(building.phase).buildingMark;
-    if (mark === 'cross' || mark === 'slash') {
-      const ink = WORLD_WINDOW_LIGHT_COLORS[building.windowLight];
-      graphic.lineStyle(2, ink, 0.9);
-      if (mark === 'cross') {
-        graphic.lineBetween(-half + 8, -half + 8, half - 8, half - 8);
-        graphic.lineBetween(half - 8, -half + 8, -half + 8, half - 8);
-      } else {
-        // 斜杠（只画一道）：读作「这单被划掉了」。
-        graphic.lineBetween(-half + 8, half - 8, half - 8, -half + 8);
+    for (const op of ops) {
+      switch (op.kind) {
+        case 'fillRect':
+          graphic.fillStyle(op.color, op.alpha);
+          graphic.fillRect(op.x, op.y, op.width, op.height);
+          break;
+        case 'strokeRect':
+          graphic.lineStyle(op.lineWidth, op.color, op.alpha);
+          graphic.strokeRect(op.x, op.y, op.width, op.height);
+          break;
+        case 'fillCircle':
+          graphic.fillStyle(op.color, op.alpha);
+          graphic.fillCircle(op.x, op.y, op.radius);
+          break;
+        case 'line':
+          graphic.lineStyle(op.lineWidth, op.color, op.alpha);
+          graphic.lineBetween(op.x1, op.y1, op.x2, op.y2);
+          break;
       }
     }
-    // 未开工的工地：暗一档的琥珀窗光（待办 ⇒ 窗是暗的，推进中才亮）。
-    this.drawWindowGrid(
-      graphic,
-      building.windowLight,
-      WINDOW_COUNT,
-      SITE_WINDOWS,
-      building.failed || building.cancelled ? 0.8 : 0.45
-    );
   }
 
-  /** 施工中：脚手架框 + 交叉斜撑 + 琥珀窗光（推进 / 待批）。 */
-  private drawScaffold(graphic: Phaser.GameObjects.Graphics, building: MapBuilding): void {
-    const half = BUILDING_SIZE / 2;
-    const color = this.style.scaffoldColor;
-    graphic.lineStyle(2, color, 0.85);
-    graphic.strokeRect(-half, -half, BUILDING_SIZE, BUILDING_SIZE);
-    graphic.lineStyle(1, color, 0.5);
-    graphic.lineBetween(-half, -half, half, half);
-    graphic.lineBetween(half, -half, -half, half);
-    graphic.lineStyle(2, color, 0.85);
-    graphic.lineBetween(-half, -half - 6, half, -half - 6);
-    // 在建工地的窗光：琥珀（progress = 推进 / 待批）。
-    this.drawWindowGrid(graphic, building.windowLight, WINDOW_COUNT, SITE_WINDOWS, 0.9);
+  private syncCrane(node: BuildingNode): void {
+    const visualState =
+      node.building.visualState ?? buildingVisualStateForPhase(node.building.phase);
+    if (visualState === 'construction' && node.building.phase === 'running') {
+      this.drawCrane(node);
+    } else {
+      this.stopCrane(node);
+    }
   }
 
   /** 吊臂：枢轴在脚手架顶上方，臂身左右摆 ±craneSwingDeg。 */
@@ -609,7 +674,7 @@ export class BuildingLayer {
   // ==========================================================================
 
   /**
-   * 失败标记落地：记号由 drawBuilding 画；这里管烟雾的进出场与共享 timer 的开停。
+   * 失败标记落地：记号由状态件层画；这里管烟雾的进出场与共享 timer 的开停。
    *
    * @since mission_1796651148231_6：**只有失败才冒烟** ——
    *   取消（不做了）不冒烟（此前两者都冒 ⇒ 画面上分不出这两种结局）。
@@ -684,67 +749,6 @@ export class BuildingLayer {
     }
   }
 
-  /** 完工：实心小塔 + 窗户（逐个点亮）+ 屋顶灯（全部点亮后亮起）。 */
-  private drawTower(
-    graphic: Phaser.GameObjects.Graphics,
-    litWindows: number,
-    building: MapBuilding
-  ): void {
-    // 塔身 / 屋顶帽走**昼夜 token**（墙 / 顶）—— 同一套建模，只换灯光。
-    const bodyColor = this.timeTokens.wall;
-    // 塔身（底边与地基框底边对齐）。
-    graphic.fillStyle(bodyColor, 0.92);
-    graphic.fillRect(-18, -40, 36, 64);
-    // 屋顶帽。
-    graphic.fillStyle(this.timeTokens.roof, 1);
-    graphic.fillRect(-12, -48, 24, 8);
-
-    // 窗户：2 列 × 3 行，逐个点亮（未点亮的画成当模式的窗玻璃底色）。
-    this.drawWindowGrid(graphic, building.windowLight, litWindows, TOWER_WINDOWS, 0.8);
-
-    // 屋顶灯：窗户全亮后才亮（收尾的仪式感）。
-    if (litWindows >= WINDOW_COUNT) {
-      graphic.fillStyle(WORLD_WINDOW_LIGHT_COLORS[building.windowLight], 1);
-      graphic.fillCircle(0, -54, 3);
-    }
-  }
-
-  /**
-   * 画一排窗（**同一套建模，只换光**）。
-   *
-   * - 点亮的窗 = 任务状态色（琥珀=推进/待批 · 翠绿=完成 · 绯红=失败 · 灰=取消）；
-   * - 没点亮的窗 = 当模式的窗玻璃底色（夜里近黑，白天映天光）；
-   * - 夜里点亮时 alpha 拉满（灯是亮的），白天压一档（白天的窗是反光，不是灯）。
-   *
-   * @param state 窗光四态（来自 MapBuilding.windowLight）。
-   * @param litCount 已点亮的窗数（逐窗点亮的演出进度）。
-   * @param layout 窗位布局（塔身 / 工地两套）。
-   * @param dayAlpha 白天模式下点亮窗的透明度（夜里恒为 1）。
-   */
-  private drawWindowGrid(
-    graphic: Phaser.GameObjects.Graphics,
-    state: WindowLightState,
-    litCount: number,
-    layout: WindowLayout,
-    dayAlpha: number
-  ): void {
-    const lightColor = WORLD_WINDOW_LIGHT_COLORS[state];
-    const night = this.timeMode === 'night';
-    let index = 0;
-    for (const y of layout.rows) {
-      for (const x of layout.columns) {
-        const lit = index < litCount;
-        if (lit) {
-          graphic.fillStyle(lightColor, night ? 1 : dayAlpha);
-        } else {
-          graphic.fillStyle(this.timeTokens.windowLight, 1);
-        }
-        graphic.fillRect(x, y, layout.size, layout.size);
-        index += 1;
-      }
-    }
-  }
-
   /**
    * 逐窗点亮：每 windowIntervalMs（200ms）点亮一扇。
    * 用一次性延时链而不是常驻定时器 —— 画完即焚（perf）。
@@ -754,12 +758,12 @@ export class BuildingLayer {
     if (!node) return;
     this.clearTimers(node);
     node.litWindows = 0;
-    this.drawBuilding(node);
+    this.refreshComposition(node);
 
-    for (let index = 0; index < WINDOW_COUNT; index += 1) {
+    for (let index = 0; index < node.slotCount; index += 1) {
       const timer = this.scene.time.delayedCall(index * this.style.windowIntervalMs, () => {
         node.litWindows = index + 1;
-        this.drawBuilding(node);
+        this.refreshComposition(node);
       });
       node.timers.push(timer);
     }

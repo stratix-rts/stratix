@@ -21,8 +21,15 @@ import { COMPOSER_VERSION_SOURCE_FILES } from '../../composer-version';
  * @param dir 合成器源码目录（缺省 = 本文件上两级 = src/world/appearance）。
  */
 export function computeComposerSourceHash(dir: string = join(__dirname, '../..')): string {
+  return computeSourceHash(COMPOSER_VERSION_SOURCE_FILES, dir);
+}
+
+export function computeSourceHash(
+  files: readonly string[],
+  dir: string = join(__dirname, '../..')
+): string {
   const hash = createHash('sha256');
-  for (const file of COMPOSER_VERSION_SOURCE_FILES) {
+  for (const file of files) {
     hash.update(readFileSync(join(dir, file)));
   }
   return hash.digest('hex').slice(0, 8);

@@ -33,6 +33,7 @@
 
 import type { WindowLightState } from '../../core/theme/visual-spec';
 import type { Bounds, CharacterTask, MissionView, Point } from '../../core/types';
+import type { BuildingVisualState } from '../appearance/building-part-registry';
 import {
   phaseKeyForTaskStatus,
   phaseSpec,
@@ -98,6 +99,8 @@ export interface MapBuilding {
   readonly y: number;
   /** 建筑态。 */
   readonly state: BuildingState;
+  /** 建筑合成器六态（MapBoard 必定投影；可选仅为兼容旧结构化夹具）。 */
+  readonly visualState?: BuildingVisualState;
   /**
    * 任务相位（**六相位**，@since mission_1796651148231_6）。
    *
@@ -162,6 +165,28 @@ export function buildingStateFor(task: CharacterTask): BuildingState {
  */
 export function buildingPhaseFor(task: CharacterTask): TaskPhaseKey {
   return phaseKeyForTaskStatus(task.status);
+}
+
+/** 任务 → 建筑合成器六态。 */
+export function buildingVisualStateFor(task: CharacterTask): BuildingVisualState {
+  return buildingVisualStateForPhase(buildingPhaseFor(task));
+}
+
+/** 相位 → 六态；隐藏态由渲染方显式选择，core 不伪造第七种任务状态。 */
+export function buildingVisualStateForPhase(phase: TaskPhaseKey): BuildingVisualState {
+  switch (phase) {
+    case 'running':
+    case 'awaiting_approval':
+      return 'construction';
+    case 'completed':
+      return 'complete';
+    case 'failed':
+      return 'damaged';
+    case 'cancelled':
+      return 'abandoned';
+    default:
+      return 'foundation';
+  }
 }
 
 /**
@@ -433,6 +458,7 @@ export class MapBoard {
       x: regionX + spacingX * (column + 0.5),
       y: blockTop + spacingY * (row + 0.5),
       state: buildingStateFor(task),
+      visualState: buildingVisualStateFor(task),
       phase: buildingPhaseFor(task),
       failed: buildingFailed(task),
       cancelled: buildingCancelled(task),
