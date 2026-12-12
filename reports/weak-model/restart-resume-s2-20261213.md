@@ -1,15 +1,16 @@
 # 开机对账分流 S2：证据齐全转 queued 同 session 续接
 
-## 开工定位
+## 开工定位（R2）
 
 ```text
 $ pwd
-/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797094150475_15/worktree
+/home/hotjp/Work/stratix-autopilot-data/task-workspaces/task_1797095693263_26/worktree
 $ git rev-parse --abbrev-ref HEAD
-stratix/task_1797094150475_15
+stratix/task_1797095693263_26
 ```
 
 角色：衡镜（kimi-code / k3.1-pro）。未 push、未开 PR、未 merge。
+R2 按追加指令从只读分支 `stratix/task_1797094150475_15` cherry-pick `06453f89`，落地提交为 `25e46605`；实现与测试语义零变更。
 
 ## 实现
 
@@ -72,7 +73,7 @@ stratix/task_1797094150475_15
 - 租约恢复成功复用 cwd / 分支块 / executionEnvironment / session，且不 prepare（`:447`）。
 - 租约恢复失败零 transport spawn，任务 failed 且原因可读（`:497`）。
 
-## 验证结果
+## R1 验证结果（捡回前记录）
 
 - `npx jest src/app/__tests__/persistence src/app/__tests__/task-service-boot-requeue.test.ts --silent`
   - 通过：64 suites，543 tests。
@@ -95,3 +96,20 @@ stratix/task_1797094150475_15
 - `reports/weak-model/restart-resume-s2-20261213.md`（本报告）
 
 未改 `src/stratix-gateway`、`src/world`、`src/hud`、`docs`、`packages/task-engine`、`src/app/services/cli-transport`，未改主检出或其它任务工作区。
+
+## R2 门禁重跑记录
+
+- 捡回核对：`git diff --exit-code 06453f89 HEAD -- <实现与测试 4 文件>` 返回 0；cherry-pick 无冲突，未重新实现。
+- `npx jest src/app/__tests__/persistence src/app/__tests__/task-service-boot-requeue.test.ts --silent`
+  - 通过：64 suites，544 tests，0 failed。
+- `npm run typecheck`
+  - 通过：0 错；task-engine 构建成功。
+- `npm --prefix packages/task-engine run test`
+  - 通过：8 suites，113 tests，0 failed。这是本轮采用的引擎独立测试命令，未使用根 Jest 越 roots 跑引擎。
+- `npx jest --silent`
+  - 未全绿：671 suites 通过、2 failed、1 skipped；11169 tests 通过、2 failed、19 skipped。
+  - `tests/stratix-agent/runtime/SessionRuntime.test.ts:872` 的耗时断言首轮失败；与下一条一起隔离 `--runInBand` 复跑后通过，属于首轮时序波动。
+  - `src/app/__tests__/delivery-gate-service.test.ts:563` 的「超时杀整棵树」仍失败：`process.kill(grandPid, 0)` 探测后孙进程仍存活；隔离 `--runInBand` 复跑仍失败，与 R1 记录一致。
+  - 两个失败文件及其实现均不在本单改动中；未修改无关代码、未放宽门禁，因此 R2 不能声明满足「全量 0 失败」。
+- 隔离复跑命令：`npx jest src/app/__tests__/delivery-gate-service.test.ts tests/stratix-agent/runtime/SessionRuntime.test.ts --silent --runInBand`
+  - 结果：SessionRuntime 35 tests 全过；delivery-gate-service 仅上述 1 条失败，其余通过。
