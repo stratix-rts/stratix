@@ -54,6 +54,19 @@
  *   （2026-12-12 事故：两条任务 1ms 内相继 failed，两个父编组任务随后自动取消）。
  *   判据只**读**熔断器的快照（app 层 rateLimitSnapshot()），不另写熔断判据、
  *   **不放宽**熔断本身（出队时那一次 admit 仍照旧裁决）。
+ * @since mission_1797119057482_6 **写范围自洽预检**：allowedPaths 与 forbiddenPaths
+ *   自相矛盾时在**派单前**拒收（invalid_arguments / 零副作用：不建单、不建工作区、
+ *   不占角色、不起 CLI），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。
+ *   事故（2026-12-09，task_1796762516479_22）：合同把
+ *   `src/stratix-gateway/service/__tests__/character-survives-entity-replace.test.ts`
+ *   列进 allowedPaths，同时把前缀 `src/stratix-gateway/service` 列进 forbiddenPaths ——
+ *   门禁口径 forbidden 优先 ⇒ worker 怎么写都越界，任务注定失败。
+ *   口径：allowed 条目**等于**某条 forbidden，或**落在**某条 forbidden 的**路径段前缀**之下
+ *   （`src/a/b` 压住 `src/a/b/c`，但**不**压住 `src/a/bc`）⇒ 判矛盾。
+ *   why 在派单前拦：门禁的 forbidden 优先语义**不改**（G2 仍然照旧裁决），
+ *   本单只把「注定越界」的合同拦在它建单之前。
+ *   派生 __tests__ 白名单（脚本层 assign 自动派生）同样参与本检查 —— 派生条目由
+ *   scripts/stratix-dispatch.py 在本地判（MCP 侧不派生，见 requiredDelivery 注释）。
  */
 
 // 目标标题的码点上限 —— **单一来源**（@since task_271）：@stratix/task-engine 的
@@ -243,6 +256,60 @@ function optionalWorkspace(args: Readonly<Record<string, unknown>>): TaskWorkspa
   };
 }
 
+/**
+ * 写范围自洽冲突（mission_1797119057482_6）：一条 allowed 被一条 forbidden 压住。
+ *
+ * `allowedPath` —— 被压住的那条 allowed 条目（原文，归一后）；
+ * `forbiddenPath` —— 压住它的 forbidden 条目（原文，归一后）。
+ */
+interface ScopeConsistencyConflict {
+  readonly allowedPath: string;
+  readonly forbiddenPath: string;
+}
+
+/**
+ * 路径段前缀判定（与 task-engine 的 matchesPathPrefix 同一口径）。
+ *
+ * why 按**路径段**比而不是裸字符串前缀：`src/a/b` 压住 `src/a/b/c`，
+ * 但**不**压住 `src/a/bc` —— 后者是另一个目录，裸 startsWith 会把它误判成越界。
+ */
+function isPathPrefix(prefix: string, candidate: string): boolean {
+  return candidate === prefix || candidate.startsWith(`${prefix}/`);
+}
+
+/**
+ * 找第一对「allowed 被 forbidden 压住」的条目；没有矛盾返回 null。
+ *
+ * why 只判这一个方向：forbidden 落在 allowed **之内**（allowed=`src/a`、
+ * forbidden=`src/a/secret.ts`）是**收窄**写范围，不是矛盾 —— 那种合同照旧受理。
+ * 反过来（allowed 落在 forbidden 之内）才是矛盾：门禁 forbidden 优先 ⇒
+ * 允许写的那条路径根本写不了 ⇒ worker 无论怎么写都越界。
+ */
+function findScopeConsistencyConflict(
+  allowedPaths: readonly string[],
+  forbiddenPaths: readonly string[],
+): ScopeConsistencyConflict | null {
+  for (const allowedPath of allowedPaths) {
+    for (const forbiddenPath of forbiddenPaths) {
+      if (isPathPrefix(forbiddenPath, allowedPath)) {
+        return { allowedPath, forbiddenPath };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 自洽预检的拒收文案 —— **与 scripts/stratix-dispatch.py 同源**（两边必须同步）。
+ *
+ * why 两处都要有：脚本层在本地先拦一层（不发 MCP 请求、零副作用），
+ * MCP 层是权威兜底（任何直连 MCP 的调用方都拦得住）—— 两处给**同一份点名**，
+ * 免得同一份合同在两层看到两种说法。
+ */
+function scopeConsistencyConflictMessage(conflict: ScopeConsistencyConflict): string {
+  return `写范围合同自相矛盾：allowedPaths「${conflict.allowedPath}」被 forbiddenPaths「${conflict.forbiddenPath}」压住 —— 本次不派单`;
+}
+
 function requiredDelivery(args: Readonly<Record<string, unknown>>) {
   const allowedPaths = optionalStringArray(args, 'allowedPaths');
   const forbiddenPaths = optionalStringArray(args, 'forbiddenPaths') ?? [];
@@ -257,13 +324,31 @@ function requiredDelivery(args: Readonly<Record<string, unknown>>) {
       hint: '给出会在任务 worktree 内真实执行的验收命令，例如 verificationCommands:["npm test -- --runInBand"]',
     });
   }
+  let delivery: ReturnType<typeof normalizeTaskDeliveryContract>;
   try {
-    return normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
+    delivery = normalizeTaskDeliveryContract({ allowedPaths, forbiddenPaths, verificationCommands });
   } catch (error) {
     throw new McpToolError('invalid_arguments', error instanceof Error ? error.message : String(error), {
       hint: '路径只接受非空 repo-relative POSIX 文件/目录前缀；禁止绝对路径、..、反斜杠和 .git',
     });
   }
+  // 自洽预检（mission_1797119057482_6）：放在归一**之后**判 —— 归一后的路径
+  // 才是真正落库、门禁真正比对的形态（尾斜杠、空白都在归一里去掉）。
+  // why 派生 __tests__ 白名单也管得到：脚本层派单时会把派生条目并进 allowedPaths
+  // 一起送过来，MCP 层看到的就是合并后的完整清单。
+  const conflict = findScopeConsistencyConflict(delivery.allowedPaths, delivery.forbiddenPaths);
+  if (conflict) {
+    throw new McpToolError('invalid_arguments', scopeConsistencyConflictMessage(conflict), {
+      retryable: false,
+      hint: '调整 allowedPaths 或 forbiddenPaths：没有任何 allowed 条目可以等于 forbidden 条目或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc）',
+      details: {
+        reason: 'scope_consistency_conflict',
+        allowedPath: conflict.allowedPath,
+        forbiddenPath: conflict.forbiddenPath,
+      },
+    });
+  }
+  return delivery;
 }
 
 interface VerificationIgnoreRule {
@@ -671,6 +756,7 @@ export const taskAssignTool: ToolSpec = {
     'max_output_events 是输出事件数预算：缺省不限；传 0 使用默认 10000，正整数表示自定义上限；超额以 output_budget_exceeded 失败。',
     'workspace 必填并声明隔离工作区：base_ref 缺省 HEAD，branch 缺省 stratix/<task_id>；Stratix 创建 git worktree 并以其为 agent cwd。',
     'allowedPaths（非空）与 verificationCommands（非空）必填，forbiddenPaths 可缺省 []：它们是持久化交付合同，不是提示词建议。',
+    '派单前写范围自洽预检：任一 allowedPaths 条目等于某条 forbiddenPaths、或落在其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc），直接 invalid_arguments 零副作用拒收（不建单、不建工作区、不占角色），message 与 details 点名「哪一条 allowed 被哪一条 forbidden 压住」。forbidden 落在 allowed 之内（收窄写范围）不算矛盾，照旧受理。',
     '派单前静态预检默认开启：ESLint 验收命令若引用仓库 ignore 规则覆盖的路径，直接 invalid_arguments 零副作用拒收，并指出命令序号、路径与 ignore 规则。',
     'baselinePreflight=true 时另在 base_ref 对应的临时基线 worktree 串行实跑全部验收命令（每条上限 60 秒）；任一条非 0 或超时即零副作用拒收，回执带各条退出码；临时工作区与产物用后即清。缺省 false，不实跑。',
     'worker 返回 done 后，G2 会在 worktree 内真实逐条执行验证并审计 baseCommit 到当前工作区的已跟踪/untracked 文件；forbidden 优先，越界或验证失败均走 failed。',

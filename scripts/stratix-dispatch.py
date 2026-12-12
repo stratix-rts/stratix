@@ -54,6 +54,19 @@
   门禁判 write_scope_violation，好交付被冤杀。
   **只补白名单**：forbidden 判定与门禁的拒绝语义一律不动。
 
+写范围自洽预检（仅 assign 生效）：
+  显式与派生条目合并后先做自洽检查：任一 allowed 条目**等于**某条 forbidden 条目，
+  或**落在**其路径段前缀之下（src/a/b 压住 src/a/b/c，但不压住 src/a/bc）⇒
+  本地直接拒派（退出码 2，零副作用：不 discover、不 driver_claim、不发 MCP 请求），
+  报错文案点名「哪一条 allowed 被哪一条 forbidden 压住」。
+  动机：2026-12-09 事故（task_1796762516479_22）里合同同时把
+  src/stratix-gateway/service/__tests__/character-survives-entity-replace.test.ts
+  列进 allowed、把前缀 src/stratix-gateway/service 列进 forbidden ——
+  门禁 forbidden 优先 ⇒ worker 怎么写都越界。
+  本地先拦一层是与 MCP 层（src/stratix-gateway/mcp/tools/task.ts）同一口径的兜底：
+  两处的判定规则与点名文案负有**同步义务**（改一处必须同步另一处）。
+  门禁的 forbidden 优先语义不改 —— 本单只拦「注定越界」的合同。
+
 等待语义（assign 与 result 复用同一个 wait_until_terminal 实现）：
   --wait           先用 stratix_task_wait 循环等待任务进入终态，拿到终态后
                    再调用 stratix_task_result 打印真实结果。
@@ -235,6 +248,64 @@ def deriveDefaultTestScopePaths(entries: list[str]) -> list[str]:
         seen.add(candidate)
         derived.append(candidate)
     return derived
+
+
+def _is_valid_scope_entry(entry: str) -> bool:
+    """一条写范围条目是否是合法的 repo-relative POSIX 路径前缀。
+
+    口径与 MCP 侧 normalizeRepoRelativePath **逐条对齐**（绝对路径、Windows 盘符、
+    反斜杠、空段、. / .. 段、.git 一律非法；尾斜杠先剥掉）。
+    why 脚本要先认一遍：非法路径的裁决权在 MCP 侧（那边报「路径非法」）——
+    脚本本地预检不该把非法路径抢先报成「自相矛盾」，那会让同一个坏合同
+    在两层得到两种说法。非法条目在这里被跳过，交给 MCP 按路径合法性拒。
+    """
+    normalized = _normalize_scope_entry(entry)
+    if not normalized or "\0" in normalized or "\\" in normalized or normalized.startswith("/"):
+        return False
+    if re.match(r"^[A-Za-z]:", normalized):
+        return False
+    segments = normalized.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        return False
+    return ".git" not in segments
+
+
+def find_scope_consistency_conflict(allowed_paths: list[str],
+                                    forbidden_paths: list[str]) -> tuple[str, str] | None:
+    """返回第一对「allowed 被 forbidden 压住」的条目；没有矛盾返回 None。
+
+    口径与 MCP 侧 task.ts 的 findScopeConsistencyConflict 一致：
+      - allowed 条目**等于** forbidden 条目 ⇒ 矛盾；
+      - allowed 条目**落在** forbidden 条目的**路径段前缀**之下 ⇒ 矛盾
+        （src/a/b 压住 src/a/b/c，但**不**压住 src/a/bc —— 按路径段比，不按裸字符串前缀）。
+      - 反方向（forbidden 落在 allowed 之内）是收窄写范围，**不算**矛盾。
+
+    归一口径：去首尾空白、去尾斜杠（与 MCP 侧 normalizeRepoRelativePath 的
+    归一结果对齐 —— 门禁比对的是归一后的路径）。
+    非法条目（绝对路径、.. 等）跳过：它们的裁决权在 MCP 侧（那边报路径非法）。
+    """
+    normalized_forbidden = [
+        _normalize_scope_entry(entry) for entry in forbidden_paths
+        if _is_valid_scope_entry(entry)
+    ]
+    for raw_allowed in allowed_paths:
+        if not _is_valid_scope_entry(raw_allowed):
+            continue
+        allowed = _normalize_scope_entry(raw_allowed)
+        for forbidden in normalized_forbidden:
+            if allowed == forbidden or allowed.startswith(forbidden + "/"):
+                return allowed, forbidden
+    return None
+
+
+def scope_consistency_conflict_message(allowed: str, forbidden: str) -> str:
+    """自洽预检的拒收文案 —— **与 MCP 侧 task.ts 同源**（两边必须同步）。
+
+    why 同一份点名：脚本层本地先拦（不发 MCP 请求、零副作用），MCP 层是权威兜底；
+    两处给同一句文案，同一份合同在两层看到同一种说法。
+    """
+    return (f"写范围合同自相矛盾：allowedPaths「{allowed}」被 "
+            f"forbiddenPaths「{forbidden}」压住 —— 本次不派单")
 
 
 def request(base: str, method: str, params: dict, timeout: float = 90) -> dict:
@@ -442,7 +513,9 @@ def parser() -> argparse.ArgumentParser:
                          "（目录条目 src/app/services → src/app/__tests__；"
                          "文件条目 src/app/services/cli-transport.ts → src/app/__tests__）")
     ap.add_argument("--forbidden-path", action="append", default=[],
-                    help="禁止写入的 repo-relative 文件或目录前缀；可重复，优先于 allowed")
+                    help="禁止写入的 repo-relative 文件或目录前缀；可重复，优先于 allowed；"
+                         "与 allowed（含派生 __tests__ 条目）相等或构成路径段前缀关系时，"
+                         "本地零副作用拒派（不 discover、不 driver_claim、不发 MCP 请求）")
     ap.add_argument("--verification-command", action="append", default=[],
                     help="在任务 worktree 内真实执行的验收命令；可重复，至少一次")
     ap.add_argument("--timeout-ms", type=int, help="可选：透传任务每轮 CLI 超时 timeout_ms")
@@ -512,6 +585,17 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error("--max-output-events 不能为负数")
             if a.max_output_events > MAX_OUTPUT_EVENTS:
                 ap.error(f"--max-output-events 不能超过 {MAX_OUTPUT_EVENTS}")
+        # 写范围自洽预检（与 MCP 侧 task.ts 的 findScopeConsistencyConflict 同口径）：
+        # 必须在 discover / driver_claim **之前**拒 —— 零副作用（不发 MCP 请求、
+        # 不 discover、不 driver_claim、不建单不派活）。
+        # 派生条目一并参与：脚本自动补的「同目录树 __tests__」白名单若被 forbidden
+        # 压住，那份合同同样自相矛盾（派出去必然越界）。
+        explicit_allowed_paths = list(a.allowed_path)
+        derived_allowed_paths = deriveDefaultTestScopePaths(explicit_allowed_paths)
+        conflict = find_scope_consistency_conflict(
+            explicit_allowed_paths + derived_allowed_paths, a.forbidden_path)
+        if conflict is not None:
+            ap.error(scope_consistency_conflict_message(*conflict))
 
     base = discover()
     print(f"# MCP: {base}", file=sys.stderr)
@@ -542,8 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         workspace["branch"] = a.branch
     # 写范围缺省：显式条目原样保留（既有行为零改动），再并入派生出来的
     # 「同目录树 __tests__」白名单 —— 只补白名单，forbidden 判定不动。
-    explicit_allowed_paths = list(a.allowed_path)
-    derived_allowed_paths = deriveDefaultTestScopePaths(explicit_allowed_paths)
+    # （显式/派生两份清单在上面自洽预检那一步已算好，这里直接复用。）
     allowed_paths = explicit_allowed_paths + derived_allowed_paths
     args = {
         "character": a.character,
