@@ -51,7 +51,15 @@
 // 任务域「什么算终态」只有 @stratix/task-engine 那一份（isTerminalTaskStatus）—— 与 task.ts 取
 //   dropSettledTasks 同一个源头：受控释放口（R1d）要判「挂载任务结清没」，工具层抄一份必然漂移
 //   （core 丢终态、工具不丢 ⇒ 明明收尾的活儿被当成在跑，释放口永远不放行）。
-import { isTerminalTaskStatus, type TaskStatus } from '@stratix/task-engine';
+// 需求门依赖的判定口径（task_1797091811197_5）：「门依赖只有 done 才算满足」这条判据在
+//   @stratix/task-engine 的 mission-machine 里（可选参数，缺省 = 旧行为一字不变），
+//   「哪些依赖是门」只有需求门账本知道 —— 工具层从账本读出门依赖的 id / kind 喂进去。
+import {
+  GATE_DEPENDENCY_NOT_PASSED,
+  isTerminalTaskStatus,
+  type MissionGateDependencyOptions,
+  type TaskStatus,
+} from '@stratix/task-engine';
 
 // 需求门（mission_1796617749310_16 R2）：gate 的取值词表与合法性判定用账本模块的同一份 ——
 //   不在 MCP 复制第二份词表（两处词表一漂移，工具收下的 gate 就会被账本拒）。
@@ -59,6 +67,7 @@ import {
   REQUIREMENT_GATE_KINDS,
   isRequirementGateKind,
   type RequirementGateKind,
+  type RequirementGateLedger,
   type RequirementGateStatus,
 } from '../../../app/services/requirement-gate';
 // ★ 从 core/mission 的**统一出口**取（core/mission/index.ts 的铁律：上层只认出口，不跨层 import 子文件）。
@@ -74,6 +83,7 @@ import {
   isTerminalPhase,
   missionPriorityOf,
   reconcileAssignedUnits,
+  resolveMissionDependencies,
   validateMissionDecomposition,
   type MissionDecompositionIssue,
 } from '../../../core/mission';
@@ -91,6 +101,7 @@ import {
   type MissionDecompositionSpec,
   type MissionPhase,
   type MissionPriority,
+  type MissionView,
   type WorldState,
 } from '../../../core/types';
 import {
@@ -187,6 +198,8 @@ export const missionCreateTool: ToolSpec = {
     'auto_confirm=true 时若有效名单为空（units 为空或单位 id 全不存在），任务接不了单 —— **不建档**（零副作用：',
     '名册里不会留下孤儿草稿），返回 illegal_transition 并说明为什么没建成；只想立一条待指派的草稿就传',
     'auto_confirm=false。编组任务上限 100 条，超限拒绝新建。',
+    'depends_on 指到需求门那条编组任务时：门只有显式关单（done）才算通过 —— 门没过的任务**不会**自动开工，',
+    '停在 pending，回执的 blocked_by_gates 报出门那条的 id / 门种类 / 当前相位（此时 auto_confirm_applied=false）。',
     'priority 为 P0/P1/P2/P3，P0 最高、缺省 P2；就绪队列用 stratix_mission_ready 查询。',
     'brief 是这条任务的结构化正文契约：requirements 需求 / acceptance 验收标准 / deliverables 交付物 / constraints 约束，',
     '四段都可省，只记不校验。depends_on 是前置编组任务 id 列表（上限 32）：**带依赖的编组会在依赖满足前拒绝 confirm** ——',
@@ -363,7 +376,15 @@ export const missionCreateTool: ToolSpec = {
     });
 
     // ③ 接单开工 —— accept 在 core 内部合并 decide + start，落点即 running。
-    if (autoConfirm) {
+    //    需求门依赖（task_1797091811197_5）：门没过 ⇒ **不派 confirm**（零副作用地停在 pending）。
+    //    why 工具层自己判：core 的 confirm 守门只认普通依赖（cancelled 算满足），
+    //    不认识需求门（门真相在账本里）—— 真机证据 2026-12-08 10:41：门那条被 core 打成 cancelled 后，
+    //    依赖它的实施子任务立刻可确认（confirmed=true / phase=running / blocked_by=None），G0 形同虚设。
+    const gateOptions = gateDependencyOptions(host, [created]);
+    const gateBlockers = autoConfirm
+      ? unsatisfiedGateDependencies(created, host.getWorldState().missions ?? [], gateOptions)
+      : [];
+    if (autoConfirm && gateBlockers.length === 0) {
       host.dispatchCommand({
         type: 'mission.confirm',
         missionId: created.id,
@@ -382,9 +403,10 @@ export const missionCreateTool: ToolSpec = {
     // 依赖未满足时 core 会拒绝 confirm（任务停在 pending）—— 这**不是失败**：任务已建成，
     // 只是还不能开工。判定用 core 的同一份函数（findMissingDependencies），不在这里另写依赖规则
     // （core 守门与 HUD 展示共用一份口径，MCP 抄第三份必然漂移）。
+    // 需求门依赖按门判据算（门没过 ⇒ 不算满足）：门依赖 id / kind 从账本读（gateDependencyOptions）。
     const missingDependencies =
       autoConfirm && mission.phase === 'pending'
-        ? findMissingDependencies(mission, finalState.missions ?? [])
+        ? findMissingDependencies(mission, finalState.missions ?? [], gateOptions)
         : [];
 
     if (autoConfirm && mission.phase !== 'running' && missingDependencies.length === 0) {
@@ -431,12 +453,19 @@ export const missionCreateTool: ToolSpec = {
         ...(mission.dependsOn ? { depends_on: [...mission.dependsOn] } : {}),
         // 还差哪几个前置（只在 confirm 被依赖守门拒绝时出现）。
         ...(missingDependencies.length > 0 ? { blocked_by_dependencies: missingDependencies } : {}),
+        // 门没过时另报门的事实（门 id / 种类 / 当前相位）—— 前置清单里只有一个 id，
+        //   光看 id 不知道"卡在门上"还是"卡在普通前置上"。
+        ...(gateBlockers.length > 0 ? { blocked_by_gates: gateBlockers.map(gateBlockerOut) } : {}),
         next:
           missingDependencies.length > 0
             ? {
                 tool: 'stratix_mission_status',
                 args: { mission_id: mission.id },
-                hint: '前置任务收尾后用 stratix_mission_confirm 放行这条（依赖未满足时确认会被 core 拒绝）',
+                hint:
+                  gateBlockers.length > 0
+                    ? `需求门没过（${gateBlockers.map((blocker) => `${blocker.id} 当前相位 ${blocker.phase ?? 'unknown'}`).join('；')}）：` +
+                      '重派问初任务或新建门任务，门收尾（done）后再用 stratix_mission_confirm 放行这条'
+                    : '前置任务收尾后用 stratix_mission_confirm 放行这条（依赖未满足时确认会被 core 拒绝）',
               }
             : {
                 tool: 'stratix_task_assign',
@@ -1116,6 +1145,9 @@ export const missionConfirmTool: ToolSpec = {
     '边界：只认 pending 相位（core 的 decide 口径，工具不另写一套）；确认 = 接单并开工（core 内部合并 decide + start），',
     '不产生终态墓碑。前置依赖未满足时 core 拒绝确认 —— 这**不是失败**：任务还在 pending，回执的',
     'blocked_by_dependencies 报出还差哪几个前置，等前置收尾后再确认一次即可。',
+    '需求门依赖（前置是需求门那条编组任务时）：门只有显式关单（done）才算通过 —— 门被取消 / 没收尾时',
+    '本条**不放行**，确认被拒（回 illegal_transition，message 点名门那条的 id / 门种类 / 当前相位，',
+    'details.gates 给结构化事实，hint 给出路：重派问初任务或新建门任务）。原样重试没用（retryable=false）。',
     '确认不派活：确认只是让编组任务开工，具体做什么仍要派带 mission_id 的角色任务。',
     '错误：mission_not_found（任务不存在）/ illegal_transition（相位不对：draft 无编组可确认 / 已确认过）/',
     'mission_terminal（任务已收尾）/ invalid_arguments（mission_id 为空）。',
@@ -1157,6 +1189,22 @@ export const missionConfirmTool: ToolSpec = {
         `编组任务「${before.title}」已收尾（${before.phase} 相位），不能再确认`,
         { hint: '终态任务不改写历史；要继续就新建一条编组任务' }
       );
+    }
+
+    // 需求门依赖（task_1797091811197_5）：门没过 ⇒ 下游**不放行**，在派发前拦（零副作用：
+    //   不发 confirm ⇒ 相位留在 pending、不建任务、不改门那条）。
+    //   why 工具层自己判：core 的 confirm 守门只认普通依赖（cancelled 算满足），不认识需求门
+    //   （门真相在需求门账本里，core 不读账本）—— 真机证据 2026-12-08 10:41（master 5e8fe523）：
+    //   G0 需求门编组任务被 core 打成 cancelled 后，依赖它的实施子任务立刻可确认
+    //   （confirmed=true / phase=running / blocked_by=None），G0 形同虚设。
+    //   门判据：只有 phase='done' 才算门通过（cancelled / awaiting_review / running / pending 一律不算）。
+    const gateOptions = gateDependencyOptions(host, [before]);
+    const gateBlockers =
+      before.phase === 'pending'
+        ? unsatisfiedGateDependencies(before, host.getWorldState().missions ?? [], gateOptions)
+        : [];
+    if (gateBlockers.length > 0) {
+      throw gateBlockError(before, gateBlockers);
     }
 
     // 确认 —— 只发命令，落相位由 core 裁决（decide + start 在 core 内部合并 → running；
@@ -1201,7 +1249,7 @@ export const missionConfirmTool: ToolSpec = {
     // 没到 running：两种可能 —— ① 前置依赖未满足，core 守门拒绝（任务还在 pending，**不是失败**）；
     // ② 相位本来就不对（draft 没编组可确认 / 已确认过）。
     if (after.phase === 'pending') {
-      const missing = findMissingDependencies(after, state.missions ?? []);
+      const missing = findMissingDependencies(after, state.missions ?? [], gateOptions);
       if (missing.length > 0) {
         return toToolResult({
           ok: true,
@@ -1836,6 +1884,137 @@ function requirementGateHoldHint(
     case 'open':
       return '需求门还没有裁定：让需求守门角色交一份澄清单 / 对照单，门过了再关单';
   }
+}
+
+/**
+ * 需求门依赖的判定信息 —— 从**需求门账本**读（引擎不认识账本）。
+ *
+ * why 从账本读：「哪些依赖是门」只有 requirement-gates.jsonl 知道（门挂在编组任务上，
+ *   拆解时登记、裁定时更新）—— **不给编组任务加第二份门状态字段**。
+ * why 只看这些任务的前置边：判据只对「依赖边上的门」有意义；没挂门的依赖边一律走普通判据
+ *   （cancelled 依旧算满足）。
+ */
+export function gateDependencyOptions(
+  host: { readonly requirementGates?: RequirementGateLedger },
+  missions: readonly MissionView[]
+): MissionGateDependencyOptions {
+  const ledger = host.requirementGates;
+  if (!ledger) return EMPTY_GATE_DEPENDENCY_OPTIONS;
+  const gateDependencyIds = new Set<string>();
+  const gateKinds = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const mission of missions) {
+    for (const depId of mission.dependsOn ?? []) {
+      if (seen.has(depId)) continue;
+      seen.add(depId);
+      // 账本里查得到 ⇒ 这条依赖是门（哪怕门那条编组任务已经被撤下 / 不在名册里 —— 那也还是门没过）。
+      const gate = ledger.get(depId);
+      if (!gate) continue;
+      gateDependencyIds.add(depId);
+      gateKinds.set(depId, gate.kind);
+    }
+  }
+  if (gateDependencyIds.size === 0) return EMPTY_GATE_DEPENDENCY_OPTIONS;
+  return { gateDependencyIds, gateKinds };
+}
+
+/** 没挂门时的空判定信息（共享一份，省得每次造新 Set / Map）。 */
+const EMPTY_GATE_DEPENDENCY_OPTIONS: MissionGateDependencyOptions = {
+  gateDependencyIds: new Set<string>(),
+  gateKinds: new Map<string, string>(),
+};
+
+/** 没通过的门依赖（机器可读的事实：门 id / 种类 / 当前相位）。 */
+interface GateBlocker {
+  readonly id: string;
+  readonly kind: string;
+  readonly phase: MissionPhase | null;
+  readonly title: string | null;
+}
+
+/**
+ * 未通过的门依赖（用引擎的同一份判定：reason='gate-not-passed'）。
+ * why 按 reason 挑而不按 id 挑：门判据与普通判据在引擎里分开，普通依赖未满足时**没有** reason。
+ */
+function unsatisfiedGateDependencies(
+  mission: MissionView,
+  allMissions: readonly MissionView[],
+  options: MissionGateDependencyOptions
+): GateBlocker[] {
+  return resolveMissionDependencies(mission, allMissions, options)
+    .filter((dep) => !dep.satisfied && dep.reason === GATE_DEPENDENCY_NOT_PASSED)
+    .map((dep) => ({
+      id: dep.id,
+      kind: dep.gateKind ?? 'requirement-gate',
+      phase: dep.phase,
+      title: dep.title,
+    }));
+}
+
+/** 门种类的中文说法（机器可读的 kind 旁边补一句人话）。 */
+function gateKindLabel(kind: string): string {
+  if (kind === 'requirement-clarify') return '需求澄清（requirement-clarify）';
+  if (kind === 'requirement-match') return '需求对照（requirement-match）';
+  return kind;
+}
+
+/** 门没过时回执里的门事实（结构化字段：调用方要拿 id 去重派问初任务）。 */
+function gateBlockerOut(blocker: GateBlocker): Record<string, unknown> {
+  return {
+    mission_id: blocker.id,
+    kind: blocker.kind,
+    phase: blocker.phase,
+    reason: GATE_DEPENDENCY_NOT_PASSED,
+  };
+}
+
+/**
+ * 门没过 ⇒ 下游不能确认开工：失败信封（**可操作**：点名门的那条编组任务、门种类、当前相位，
+ * 并给出出路 —— 重派问初任务或新建门任务）。
+ *
+ * why 用 illegal_transition 而不是新错误码：错误码目录（envelope.ts 的 MCP_ERROR_CATALOG）里
+ *   没有「门没过」这一码，而 docs/MCP-SPEC.md 在本单写范围外（不能加码）——
+ *   与本文件既有的两处门拒绝（关单被拦、放弃出口）同一口径：illegal_transition + 说人话的 message。
+ * why retryable=false：原样重试不可能成功（门没过就是没过），出路是**换动作**（重派 / 新建门）。
+ */
+function gateBlockError(mission: MissionView, blockers: readonly GateBlocker[]): McpToolError {
+  const facts = blockers
+    .map((blocker) => `${blocker.id}（${gateKindLabel(blocker.kind)}，当前相位 ${blocker.phase ?? 'unknown'}）`)
+    .join('；');
+  return new McpToolError(
+    'illegal_transition',
+    `编组任务「${mission.title}」不能确认开工：需求门未通过 —— ${facts}`,
+    {
+      retryable: false,
+      hint: gateBlockHint(blockers),
+      details: {
+        reason: GATE_DEPENDENCY_NOT_PASSED,
+        gates: blockers.map(gateBlockerOut),
+      },
+    }
+  );
+}
+
+/** 门没过时给模型的下一步（按门那条的当前相位说人话）。 */
+function gateBlockHint(blockers: readonly GateBlocker[]): string {
+  return blockers
+    .map((blocker) => {
+      const where = `需求门 ${blocker.id}（${gateKindLabel(blocker.kind)}）`;
+      switch (blocker.phase) {
+        case 'cancelled':
+          return `${where}已被取消 —— 门没过就放行下游等于没有门：给这条门任务重派一条带 mission_id 的问初任务（需求守门角色重新交澄清单 / 对照单），或新建门任务（一条新的门编组任务）并把它作为本条的前置`;
+        case 'running':
+        case 'confirmed':
+          return `${where}还在办：等它收尾（显式关单到 done）后再确认本条；若最终失败 / 被取消，重派问初任务或新建门任务`;
+        case 'awaiting_review':
+          return `${where}待复核：父会话复核后显式关单（done）再确认本条；复核不通过就重派问初任务或新建门任务`;
+        case 'pending':
+          return `${where}还没开工：先确认门任务并派问初任务，门收尾（done）后再确认本条`;
+        default:
+          return `${where}未通过（当前相位 ${blocker.phase ?? 'unknown'}）：重派问初任务或新建门任务，门收尾（done）后再确认本条`;
+      }
+    })
+    .join('；');
 }
 
 /**

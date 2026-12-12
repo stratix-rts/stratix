@@ -1,4 +1,8 @@
-import { resolveMissionDependencies, type MissionDependencyStatus } from './mission-machine';
+import {
+  resolveMissionDependencies,
+  type MissionDependencyStatus,
+  type MissionGateDependencyOptions,
+} from './mission-machine';
 import {
   DEFAULT_INSTANCE_ID,
   DEFAULT_MISSION_PRIORITY,
@@ -42,6 +46,7 @@ export function buildMissionQueue(
   missions: readonly MissionView[],
   instanceId?: ProjectInstanceId | null,
   limit = DEFAULT_MISSION_WIP_LIMIT,
+  options?: MissionGateDependencyOptions,
 ): MissionQueue {
   const scope = scopeOf(instanceId);
   const scoped = missions.filter((mission) => scopeOf(mission.instanceId) === scope);
@@ -55,7 +60,7 @@ export function buildMissionQueue(
   const blocked: MissionBlockage[] = [];
   for (const mission of scoped) {
     if (mission.phase !== 'pending') continue;
-    const dependencies = resolveMissionDependencies(mission, scoped)
+    const dependencies = resolveMissionDependencies(mission, scoped, options)
       .filter((dependency) => !dependency.satisfied);
     if (dependencies.length > 0) blocked.push({ mission, dependencies });
     else ready.push(mission);
