@@ -1,7 +1,7 @@
 /**
  * 文件职责：RTS 画布总览态的**项目标记 2.0**（@since task_223 / S4b）—— 照 S4a 的数据模型
  *   `projectMarkerModel` 把每个项目画成一张卡片：活跃竖条 / 在办与待办胶囊 / 异常胶囊 /
- *   Agent 点阵 / 底部行；活跃项目超过 4 个时降级成轻量形态（只画 底板 / 竖条 / 标题 / 在办 / 异常红点）。
+ *   Agent 点阵 / 底部行；活跃项目超过 4 个时降级成轻量形态（保留 底板 / 竖条 / 标题 / 在办 / 待办 / 异常信号）。
  *   卡片**屏幕尺寸恒定**：排版在屏幕空间做（世界边界 ∩ 相机实际看到的范围，再 × zoom；交集 @since task_223 / S4c），
  *   容器落回世界坐标并按 1 / zoom 缩放 ——
  *   镜头缩到 0.3 倍，卡片在屏幕上还是 320×120、文字还是 18px。旧卡片是世界空间的 640×200，
@@ -405,7 +405,7 @@ export class ProjectOverviewLayer {
     unit: number,
   ): Phaser.GameObjects.GameObject[] {
     const parts: Phaser.GameObjects.GameObject[] = [this.drawPlate(item, cardWidth, cardHeight, unit, 12)];
-    const strip = this.drawActiveStrip(model, cardHeight, unit, 12, 12);
+    const strip = this.drawActiveStrip(model, cardHeight, unit, 12, 12, item.archived);
     if (strip !== null) parts.push(strip);
     const titleFontSize = screenFontSize(18, unit);
     // 异常胶囊先定位（第 1 行右对齐），标题才知道自己还能占多宽。
@@ -438,7 +438,7 @@ export class ProjectOverviewLayer {
     return parts;
   }
 
-  /** 轻量形态（桌面 320×64 / 窄屏 288×64）：只画 底板 / 活跃竖条 / 标题 / 在办胶囊 / 异常红点。 */
+  /** 轻量形态（桌面 320×64 / 窄屏 288×64）：保留在办 / 待办；异常时整卡红描边并画红点。 */
   private lightParts(
     item: ProjectOverviewItem,
     model: ProjectMarkerModel,
@@ -446,8 +446,10 @@ export class ProjectOverviewLayer {
     cardHeight: number,
     unit: number,
   ): Phaser.GameObjects.GameObject[] {
-    const parts: Phaser.GameObjects.GameObject[] = [this.drawPlate(item, cardWidth, cardHeight, unit, 10)];
-    const strip = this.drawActiveStrip(model, cardHeight, unit, 10, 8);
+    const parts: Phaser.GameObjects.GameObject[] = [
+      this.drawPlate(item, cardWidth, cardHeight, unit, 10, model.anomaly !== null),
+    ];
+    const strip = this.drawActiveStrip(model, cardHeight, unit, 10, 8, item.archived);
     if (strip !== null) parts.push(strip);
     const hasAnomalyDot = model.anomaly !== null;
     // 标题的右界：有异常红点时让到红点左边，否则留 12 的边距。
@@ -465,6 +467,7 @@ export class ProjectOverviewLayer {
       item.directoryMissing ? LIGHT_DIRECTORY_SUFFIX : '',
     ));
     parts.push(...this.drawMetricCapsule(22, 34, 64, 22, unit, 12, WORLD_PALETTE.accent, model.metrics[0]));
+    parts.push(...this.drawMetricCapsule(94, 34, 64, 22, unit, 12, WORLD_PALETTE.grid, model.metrics[1]));
     if (hasAnomalyDot) {
       // 异常红点：直径 8，左上角 (卡宽 − 12 − 8, 12)。
       const diameter = 8 * unit;
@@ -476,15 +479,16 @@ export class ProjectOverviewLayer {
     return parts;
   }
 
-  /** 底板：圆角矩形 + 一圈描边（当前副本 6、其余 2；目录丢失红 / 当前主色 / 已归档暗 / 其余紫）。 */
+  /** 底板：不透明圆角矩形 + 一圈描边；轻量异常态整卡红描边，避免只剩红点可辨。 */
   private drawPlate(
     item: ProjectOverviewItem,
     cardWidth: number,
     cardHeight: number,
     unit: number,
     radius: number,
+    anomalous = false,
   ): Phaser.GameObjects.Graphics {
-    const borderColor = item.directoryMissing
+    const borderColor = anomalous || item.directoryMissing
       ? WORLD_PALETTE.danger
       : item.current
         ? WORLD_PALETTE.unit
@@ -492,24 +496,30 @@ export class ProjectOverviewLayer {
           ? WORLD_PALETTE.grid
           : WORLD_PALETTE.accent;
     const plate = this.scene.add.graphics();
-    plate.fillStyle(WORLD_PALETTE.background, 0.94);
+    plate.fillStyle(WORLD_PALETTE.background, 1);
     plate.fillRoundedRect(0, 0, cardWidth, cardHeight, radius * unit);
     plate.lineStyle(Math.max(MIN_STROKE_WIDTH, (item.current ? 6 : 2) * unit), borderColor, 1);
     plate.strokeRoundedRect(0, 0, cardWidth, cardHeight, radius * unit);
     return plate;
   }
 
-  /** 活跃竖条：宽 6、左上角 (x, y)、高 = 卡高 − 2y；true 青 / false 灰 / null 不画（未知不冒充否）。 */
+  /** 活跃竖条：宽 6；归档用可辨的既有紫色，其余 true 青 / false 灰 / null 不画（未知不冒充否）。 */
   private drawActiveStrip(
     model: ProjectMarkerModel,
     cardHeight: number,
     unit: number,
     x: number,
     y: number,
+    archived = false,
   ): Phaser.GameObjects.Graphics | null {
     if (model.activeStrip === null) return null;
     const strip = this.scene.add.graphics();
-    strip.fillStyle(model.activeStrip ? WORLD_PALETTE.unit : WORLD_PALETTE.grid, 1);
+    const color = archived
+      ? WORLD_PALETTE.accent
+      : model.activeStrip
+        ? WORLD_PALETTE.unit
+        : WORLD_PALETTE.grid;
+    strip.fillStyle(color, 1);
     strip.fillRect(x * unit, y * unit, 6 * unit, cardHeight - y * 2 * unit);
     return strip;
   }

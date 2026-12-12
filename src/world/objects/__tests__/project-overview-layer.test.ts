@@ -39,7 +39,7 @@ function fakeTextWidth(text: string, fontSize: number): number {
 
 class FakeGraphics {
   readonly borders: Array<{ width: number; color: number }> = [];
-  /** fillStyle 的记录（底板的 α0.94 在这里查）。 */
+  /** fillStyle 的记录（底板的不透明填充在这里查）。 */
   readonly fills: Array<{ color: number; alpha: number }> = [];
   /** fillRoundedRect / strokeRoundedRect 的记录；stroke 的颜色取最近一次 lineStyle。 */
   readonly roundedRects: Array<{
@@ -474,13 +474,13 @@ test('S4b：当前副本的完整形态 —— 槽位表逐项（底板 / 竖条
   })]);
 
   const [plate, strip, anomalyCapsule, activeCapsule, queuedCapsule, dots] = graphicsOf(containers[0]);
-  // 底板：圆角 12、底色 α0.94、当前副本 6px 主色描边
+  // 底板：圆角 12、底色完全不透明、当前副本 6px 主色描边
   expect(plate.roundedRects).toEqual([
     { x: 0, y: 0, width: 320, height: 120, radius: 12, color: WORLD_PALETTE.background, kind: 'fill' },
     { x: 0, y: 0, width: 320, height: 120, radius: 12, color: WORLD_PALETTE.unit, kind: 'stroke' },
   ]);
   expect(plate.borders).toEqual([{ width: 6, color: WORLD_PALETTE.unit }]);
-  expect(plate.fills).toEqual([{ color: WORLD_PALETTE.background, alpha: 0.94 }]);
+  expect(plate.fills).toEqual([{ color: WORLD_PALETTE.background, alpha: 1 }]);
   // 活跃竖条：x=12 y=12 宽 6 高 = 卡高 − 24
   expect(strip.rects).toEqual([{ x: 12, y: 12, width: 6, height: 96, color: WORLD_PALETTE.unit }]);
   // 异常胶囊「待审批」：文字宽 36 + 16 = 52、右缘离卡右边 12；高 22、y=11、圆角 11；红描边
@@ -579,13 +579,14 @@ test('S4b：未知态照实画 —— 非当前副本不把 null 洗成 0 / 否 
   unknown.destroy();
 });
 
-test('S4b：活跃项目超过 4 个 ⇒ 轻量形态（320×64）—— 只画 底板 / 竖条 / 标题 / 在办 / 异常红点', () => {
+test('S4b：活跃项目超过 4 个 ⇒ 轻量形态（320×64）—— 保留在办 / 待办与异常信号', () => {
   const { scene, containers, texts } = fakeScene();
   const layer = new ProjectOverviewLayer(scene, BOUNDS);
   const light = ['a', 'b', 'c', 'd', 'e'].map((suffix) => item({
     instanceId: `wsp_${suffix}`,
     projectName: `项目${suffix}`,
     activeTaskCount: 0,
+    queuedTaskCount: suffix === 'b' ? 3 : null,
     ...(suffix === 'a' ? { directoryMissing: true } : {}),
     ...(suffix === 'b' ? { hasAnomaly: true } : {}),
   }));
@@ -595,7 +596,7 @@ test('S4b：活跃项目超过 4 个 ⇒ 轻量形态（320×64）—— 只画 
   for (const container of containers) {
     expect(cardSizeOf(container)).toEqual(PROJECT_MARKER_SIZE.light.desktop);
     const graphics = graphicsOf(container);
-    // 底板圆角 10；竖条 x=10 y=8 宽 6 高 = 卡高 − 16；在办胶囊 64×22、圆角 11、紫描边
+    // 底板圆角 10；竖条 x=10 y=8 宽 6 高 = 卡高 − 16；在办 / 待办胶囊 64×22、圆角 11
     expect(graphics[0].roundedRects[0].radius).toBe(10);
     expect(graphics[0].borders).toHaveLength(1);
     expect(graphics[1].rects).toEqual([{ x: 10, y: 8, width: 6, height: 48, color: WORLD_PALETTE.unit }]);
@@ -603,23 +604,30 @@ test('S4b：活跃项目超过 4 个 ⇒ 轻量形态（320×64）—— 只画 
       { x: 22, y: 34, width: 64, height: 22, radius: 11, color: WORLD_PALETTE.accent, kind: 'stroke' },
     ]);
     expect(graphics[2].borders).toEqual([{ width: 1.5, color: WORLD_PALETTE.accent }]);
-    // 不画点阵 / 待办胶囊 / 底部行；只有带异常的那个多一枚红点
-    expect(graphics).toHaveLength(container === containers[1] ? 4 : 3);
+    expect(graphics[3].roundedRects).toEqual([
+      { x: 94, y: 34, width: 64, height: 22, radius: 11, color: WORLD_PALETTE.grid, kind: 'stroke' },
+    ]);
+    expect(graphics[3].borders).toEqual([{ width: 1.5, color: WORLD_PALETTE.grid }]);
+    // 不画点阵 / 底部行；只有带异常的那个多一枚红点
+    expect(graphics).toHaveLength(container === containers[1] ? 5 : 4);
   }
-  // 目录丢失：标题后拼「 · 目录丢失」、红色；在办 0 用暗色
+  // 目录丢失：标题后拼「 · 目录丢失」、红色；在办 0 用暗色，待办未知保留占位
   expect(textsOf(containers[0]).map(viewOf)).toEqual([
     { text: '项目a · 目录丢失', x: 22, y: 10, fontSize: 16, color: VISUAL_PALETTE.danger, origin: [0, 0] },
     { text: '在办 0', x: 54, y: 45, fontSize: 12, color: NAMETAG_STYLE.lvColor, origin: [0.5, 0.5] },
+    { text: '待办 —', x: 126, y: 45, fontSize: 12, color: NAMETAG_STYLE.lvColor, origin: [0.5, 0.5] },
   ]);
   expect(graphicsOf(containers[0])[0].borders[0].color).toBe(WORLD_PALETTE.danger);
-  // 异常红点：直径 8，左上角 (320 − 12 − 8, 12)
-  expect(graphicsOf(containers[1])[3].circles).toEqual([{ x: 304, y: 16, radius: 4, color: WORLD_PALETTE.danger }]);
-  expect(textsOf(containers[1]).map((text) => text.text)).toEqual(['项目b', '在办 0']);
+  // 异常：整卡红描边，红点直径 8，左上角 (320 − 12 − 8, 12)；待办数字不丢
+  expect(graphicsOf(containers[1])[0].borders[0].color).toBe(WORLD_PALETTE.danger);
+  expect(graphicsOf(containers[1])[4].circles).toEqual([{ x: 304, y: 16, radius: 4, color: WORLD_PALETTE.danger }]);
+  expect(textsOf(containers[1]).map((text) => text.text)).toEqual(['项目b', '在办 0', '待办 3']);
   expect(textsOf(containers[4]).map(viewOf)).toEqual([
     { text: '项目e', x: 22, y: 10, fontSize: 16, color: NAMETAG_STYLE.nameColor, origin: [0, 0] },
     { text: '在办 0', x: 54, y: 45, fontSize: 12, color: NAMETAG_STYLE.lvColor, origin: [0.5, 0.5] },
+    { text: '待办 —', x: 126, y: 45, fontSize: 12, color: NAMETAG_STYLE.lvColor, origin: [0.5, 0.5] },
   ]);
-  expect(texts.map((text) => text.text).filter((text) => /待办|点击进入|不可进入|暂无/.test(text))).toEqual([]);
+  expect(texts.map((text) => text.text).filter((text) => /点击进入|不可进入|暂无/.test(text))).toEqual([]);
 
   // 活跃数回落到 ≤ 4 ⇒ 自动恢复完整形态
   layer.sync(light.slice(0, 4));
@@ -883,17 +891,17 @@ test('S4b：颜色规则逐态 —— 底板描边 / 标题 / 活跃竖条，四
     titleColor: VISUAL_PALETTE.unit,
     strip: WORLD_PALETTE.unit,
   });
-  // 已归档：描边与标题都压暗；活跃位仍是已知的 true ⇒ 竖条照画青色
+  // 已归档：描边与标题都压暗；色条使用既有紫色，与深色底板可辨
   expect(mount({ archived: true })).toEqual({
     border: { width: 2, color: WORLD_PALETTE.grid },
     titleColor: NAMETAG_STYLE.lvColor,
-    strip: WORLD_PALETTE.unit,
+    strip: WORLD_PALETTE.accent,
   });
   // 目录丢失：描边与标题都红（归档优先级让给目录丢失）
   expect(mount({ archived: true, directoryMissing: true })).toEqual({
     border: { width: 2, color: WORLD_PALETTE.danger },
     titleColor: VISUAL_PALETTE.danger,
-    strip: WORLD_PALETTE.unit,
+    strip: WORLD_PALETTE.accent,
   });
   expect(mount({ current: true, directoryMissing: true })).toEqual({
     border: { width: 6, color: WORLD_PALETTE.danger },
@@ -927,6 +935,70 @@ test('S4b：点阵五色齐 —— offline 暗色、idle 灰；单位再多也�
   expect(dots).toHaveLength(8);
   expect(dots.every((circle) => circle.color === WORLD_PALETTE.success)).toBe(true);
   expect(textsOf(containers[1]).map((text) => text.text)).toContain('+1');
+  layer.destroy();
+});
+
+// ═══════════════════ 项目标记 2.0 R2：四条看图扣分项的场景回归 ═══════════════════
+
+test('R2-①：归档项目已知零 Agent 时显示占位；单位未知时仍不冒充零', () => {
+  const { scene, containers } = fakeScene();
+  const layer = new ProjectOverviewLayer(scene, BOUNDS);
+  const archived = item({ instanceId: 'wsp_archived', archived: true, active: false, units: [] });
+  layer.sync([archived]);
+  expect(textsOf(containers[0]).map((text) => text.text)).toContain('暂无 Agent');
+
+  layer.sync([{ ...archived, units: null }]);
+  expect(textsOf(containers[1]).map((text) => text.text)).not.toContain('暂无 Agent');
+  layer.destroy();
+});
+
+test('R2-②：归档卡左侧色条使用既有视觉紫 token，与不透明底色可辨', () => {
+  const { scene, containers } = fakeScene();
+  const layer = new ProjectOverviewLayer(scene, BOUNDS);
+  layer.sync([item({ archived: true, active: false })]);
+
+  const [plate, strip] = graphicsOf(containers[0]);
+  expect(plate.fills).toEqual([{ color: WORLD_PALETTE.background, alpha: 1 }]);
+  expect(strip.rects).toEqual([{ x: 12, y: 12, width: 6, height: 96, color: WORLD_PALETTE.accent }]);
+  expect(strip.rects[0].color).not.toBe(WORLD_PALETTE.background);
+  expect(strip.rects[0].color).not.toBe(WORLD_PALETTE.grid);
+  layer.destroy();
+});
+
+test('R2-③：异常矮卡整卡红描边且保留待办数字；正常矮卡仍用紫描边', () => {
+  const { scene, containers } = fakeScene();
+  const layer = new ProjectOverviewLayer(scene, BOUNDS);
+  layer.sync(['a', 'b', 'c', 'd', 'e'].map((suffix) => item({
+    instanceId: `wsp_${suffix}`,
+    projectName: `项目${suffix}`,
+    hasAnomaly: suffix === 'd',
+    queuedTaskCount: suffix === 'd' ? 3 : 0,
+  })));
+
+  expect(graphicsOf(containers[0])[0].borders).toEqual([{ width: 2, color: WORLD_PALETTE.accent }]);
+  const anomaly = containers[3];
+  expect(graphicsOf(anomaly)[0].borders).toEqual([{ width: 2, color: WORLD_PALETTE.danger }]);
+  expect(graphicsOf(anomaly)[3].roundedRects).toEqual([
+    { x: 94, y: 34, width: 64, height: 22, radius: 11, color: WORLD_PALETTE.grid, kind: 'stroke' },
+  ]);
+  expect(textsOf(anomaly).map((text) => text.text)).toEqual(['项目d', '在办 2', '待办 3']);
+  layer.destroy();
+});
+
+test('R2-④：完整与轻量卡片底板均完全不透明，地图单位不能透过卡片形成剪影', () => {
+  const { scene, containers } = fakeScene();
+  const layer = new ProjectOverviewLayer(scene, BOUNDS);
+  layer.sync([item()]);
+  layer.sync(['a', 'b', 'c', 'd', 'e'].map((suffix) => item({ instanceId: `wsp_${suffix}` })));
+
+  for (const card of [containers[0], containers[5]]) {
+    const plate = graphicsOf(card)[0];
+    const size = cardSizeOf(card);
+    expect(plate.fills).toEqual([{ color: WORLD_PALETTE.background, alpha: 1 }]);
+    expect(plate.roundedRects[0]).toMatchObject({
+      x: 0, y: 0, width: size.width, height: size.height, color: WORLD_PALETTE.background, kind: 'fill',
+    });
+  }
   layer.destroy();
 });
 
@@ -1008,9 +1080,9 @@ describe('排版边界 = 世界边界 ∩ 相机视野（task_223 / S4c）', () 
     for (const card of containers) {
       expect(cardSizeOf(card).width).toBeCloseTo(241.25, 10);
       expect(cardSizeOf(card).height).toBeCloseTo(64, 10);
-      // 轻量形态：底板 / 竖条 / 在办胶囊 三笔图形、标题 / 在办 两行字；字号保底 11
-      expect(graphicsOf(card)).toHaveLength(3);
-      expect(textsOf(card).map((text) => text.text)[1]).toBe('在办 2');
+      // 轻量形态：底板 / 竖条 / 在办 / 待办四笔图形、标题 / 在办 / 待办三行字；字号保底 11
+      expect(graphicsOf(card)).toHaveLength(4);
+      expect(textsOf(card).map((text) => text.text).slice(1)).toEqual(['在办 2', '待办 —']);
       expect(textsOf(card).every((text) => text.fontSize >= 11)).toBe(true);
     }
     expect(textsOf(containers[6])[0].text).toBe('项目6');
