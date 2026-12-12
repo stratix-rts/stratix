@@ -111,6 +111,11 @@ export {
 } from './node-process';
 
 export {
+  createProcChildProcessActivityProbe,
+  PROC_ROOT,
+} from './proc-activity';
+
+export {
   buildPidNamespaceInvocation,
   readHostPidNamespace,
   PID_NAMESPACE_BWRAP_ARGS,
@@ -137,10 +142,12 @@ export {
   asArray,
   asRecord,
   asString,
+  defaultChildProcessActivityProbe,
   defaultCwdProvider,
   stderrTail,
   tryParseJson,
   MAX_STDERR_TAIL,
+  type ChildProcessActivityProbe,
   type CliAdapter,
   type CliOutputMode,
   type CliProcessHandle,
@@ -148,6 +155,7 @@ export {
   type CliTransportKind,
   type CwdProvider,
   type ProcessFactory,
+  type ProcessTreeSnapshot,
   type SpawnOptions,
   type TransportErrorCode,
   type TransportEvent,
@@ -158,8 +166,14 @@ import type { AgentKind } from '../../../core/types';
 import { createAdapter, type CliAdapterOptions, type CustomAgentAdapterSpec } from './adapters';
 import { createCustomAdapter } from './adapters/custom';
 import { createNodeProcessFactory } from './node-process';
+import { createProcChildProcessActivityProbe } from './proc-activity';
 import { createCliTransport } from './runtime';
-import type { CliTransport, CwdProvider, ProcessFactory } from './transport';
+import type {
+  ChildProcessActivityProbe,
+  CliTransport,
+  CwdProvider,
+  ProcessFactory,
+} from './transport';
 
 /** 一站式造 transport 的依赖面（子进程工厂 / 工作目录供给口 / 日志口）。 */
 export interface TransportDeps {
@@ -172,6 +186,12 @@ export interface TransportDeps {
   readonly cwdProvider?: CwdProvider;
   /** 日志口（缺省静默）。 */
   readonly logger?: (line: string) => void;
+  /**
+   * 子进程活跃探测口（@since task_1797063003098_3）：缺省 = 生产实现
+   *   {@link createProcChildProcessActivityProbe}（读 /proc，仅 Linux）；
+   *   单测注入假快照。缺省与生产路径都**不改变**空闲看门狗的门禁口径（真静默仍到点杀）。
+   */
+  readonly childProcessActivityProbe?: ChildProcessActivityProbe;
 }
 
 /**
@@ -191,6 +211,7 @@ export function createTransportFor(
     factory,
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
+    childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
   });
 }
 
@@ -209,5 +230,6 @@ export function createTransportForCustomAgent(
     factory,
     cwdProvider: deps.cwdProvider,
     logger: deps.logger,
+    childProcessActivityProbe: deps.childProcessActivityProbe ?? createProcChildProcessActivityProbe(),
   });
 }
